@@ -37,6 +37,7 @@ struct fe_expr;
 struct fe_function;
 struct fe_init;
 struct fe_irgen;
+struct fe_omp;
 struct fe_record;
 struct fe_stmt;
 struct fe_type;
@@ -98,6 +99,7 @@ struct fe_options {
 	int no_codegen;		/* tests: parse, sema, constants and initializers, but no IR */
 	void (*test_hook)(void *argument, const struct fe_expr *expr);	/* tests: called with every typed full expression */
 	void *test_hook_argument;
+	int openmp;		/* -fopenmp: OpenMP directives are parsed, checked and translated (fe_omp.h); 0 by default, when a "#pragma omp" line never reaches the front end */
 };
 
 
@@ -227,6 +229,38 @@ enum fe_char_kind {
 };
 
 /*
+ * The kinds of pragma lines the front end receives from the preprocessor.
+ */
+enum fe_pragma_kind {
+	FE_PRAGMA_OMP,		/* #pragma omp and _Pragma("omp ..."), with fe_options.openmp */
+	FE_PRAGMA_LOOP		/* ivdep, vector, novector, simd, GCC ivdep|unroll|novector, with pp_options.loop_pragmas */
+};
+
+/*
+ * One pragma line between PP_TOKEN_PRAGMA_BEGIN and PP_TOKEN_PRAGMA_END,
+ * attached to the next ordinary token (EOF included) by the token source
+ * (arena, lives as long as the translation).
+ *
+ * The entries of statements, block items and external declarations
+ * process the first pragma of the current token that is not claimed yet;
+ * fe_advance diagnoses a pragma still unclaimed when its token is consumed
+ * (an OpenMP directive is an error, a loop pragma a warning), so every
+ * pragma is diagnosed at most once.  Lookahead counts ordinary tokens
+ * only, so how far the parser has peeked does not change where a pragma
+ * is attached.
+ */
+struct fe_pragma {
+	enum fe_pragma_kind kind;
+	const char *name;		/* the BEGIN spelling (interned): "omp", "ivdep", ... */
+	struct zc_loc loc;		/* the BEGIN */
+	struct zc_loc end_loc;		/* the END */
+	const struct pp_token *tokens;	/* the tokens between BEGIN and END, copied (arena); NULL when none */
+	unsigned token_count;
+	int claimed;			/* processed by an entry, or diagnosed; set only through fe_pragma_claim and fe_skip_token */
+	struct fe_pragma *next;		/* the next pragma attached to the same token, in source order; NULL at the last */
+};
+
+/*
  * One token as the parser sees it.
  */
 struct fe_token {
@@ -248,6 +282,7 @@ struct fe_token {
 	size_t element_count;		/* FE_T_STRING: elements including the terminating zero */
 	unsigned element_size;		/* FE_T_STRING: 1, or the wchar_t size */
 	int from_system_header;		/* the pp token carried PP_TOKEN_SYSTEM_HEADER */
+	struct fe_pragma *pragmas;	/* the pragma lines met just before this token, in source order; NULL for none */
 };
 
 /*
@@ -268,6 +303,26 @@ struct fe_lexer {
 	const char *kw_spelling[FE_KW_COUNT * 2];	/* interned keyword spellings (two per keyword at most) */
 	enum fe_keyword kw_value[FE_KW_COUNT * 2];
 	unsigned kw_count;
+	const struct pp_token *array;	/* while array_active: the pp tokens read in place of pp_next (a pragma's tokens) */
+	unsigned array_count;
+	unsigned array_next;		/* the index of the next array token to read */
+	struct zc_loc array_end_loc;	/* the place of the FE_T_EOF read after the array */
+	int array_active;		/* 1 between fe_lexer_push_array and fe_lexer_pop (an array of 0 tokens is still active) */
+	unsigned long pragmas_claimed;	/* how many pragmas were claimed so far: a loop that recovers from an error tells progress by it */
+};
+
+/*
+ * The state of a token source that fe_lexer_push_array saves and
+ * fe_lexer_pop puts back: the lookahead ring and the pp token read past a
+ * string literal run.
+ */
+struct fe_lexer_saved {
+	struct fe_token ahead[4];
+	unsigned ahead_start;
+	unsigned ahead_count;
+	struct pp_token pending;
+	int has_pending;
+	int at_end;
 };
 
 
@@ -285,6 +340,48 @@ const struct fe_token *fe_peek(struct fe_lexer *lexer, unsigned distance);
  * Consumes the current token.
  */
 void fe_advance(struct fe_lexer *lexer);
+
+/*
+ * Makes the token source read count pp tokens (a pragma line's tokens)
+ * in place of the preprocessor, and then FE_T_EOF at end_loc for every
+ * further read, until fe_lexer_pop.
+ *
+ * The lookahead ring, the pending pp token, has_pending and at_end are
+ * first saved into *saved, then the ring is emptied and has_pending and
+ * at_end are set to 0.  Only the call of pp_next is replaced: a pp token
+ * pending after a string literal run is still read first, and keywords,
+ * numbers, characters and string literals (with their concatenation) are
+ * converted as from the preprocessor.  tokens may be NULL when count is
+ * 0.  tokens, end_loc and saved must outlive the push.  Pushing while an
+ * array is active is an internal error (directives do not nest).
+ *
+ * Procedure referenced: [OMP52] 3.1 (the directive-specification is a
+ * sequence of preprocessing tokens; clause arguments are C expressions).
+ */
+void fe_lexer_push_array(struct fe_lexer *lexer, const struct pp_token *tokens, unsigned count, const struct zc_loc *end_loc, struct fe_lexer_saved *saved);
+
+/*
+ * Ends the array of fe_lexer_push_array: the rest of the array and any
+ * token read from it into the ring or into pending are dropped, and the
+ * ring, pending, has_pending and at_end are put back from *saved, so the
+ * tokens peeked before the push (up to 4) are read again as they were.
+ * Popping with no array active is an internal error.
+ */
+void fe_lexer_pop(struct fe_lexer *lexer, const struct fe_lexer_saved *saved);
+
+/*
+ * Consumes the current token as error recovery does: every pragma of the
+ * token not yet claimed is claimed silently (fe_pragma_claim), then the
+ * token is consumed with fe_advance, which then has nothing to diagnose.
+ */
+void fe_skip_token(struct fe_lexer *lexer);
+
+/*
+ * Marks pragma as processed: claimed becomes 1 and pragmas_claimed grows
+ * by 1.  Claiming a pragma twice is an internal error.  Every claim goes
+ * through here, so pragmas_claimed counts the progress of the entries.
+ */
+void fe_pragma_claim(struct fe_lexer *lexer, struct fe_pragma *pragma);
 
 /*
  * Consumes and returns 1 when it matches.
@@ -993,7 +1090,8 @@ enum fe_stmt_kind {
 	FE_S_NULL, FE_S_EXPR, FE_S_COMPOUND, FE_S_DECL,
 	FE_S_IF, FE_S_SWITCH, FE_S_WHILE, FE_S_DO, FE_S_FOR,
 	FE_S_GOTO, FE_S_CONTINUE, FE_S_BREAK, FE_S_RETURN,
-	FE_S_LABEL, FE_S_CASE, FE_S_DEFAULT
+	FE_S_LABEL, FE_S_CASE, FE_S_DEFAULT,
+	FE_S_OMP			/* an OpenMP construct or stand-alone directive (fe_omp.h); only with fe_options.openmp */
 };
 
 /*
@@ -1046,7 +1144,19 @@ struct fe_stmt {
 	struct fe_scope_record *scope;	/* COMPOUND, FOR (C99): the symbols the block declared (for irgen slot creation) */
 	int has_vla;			/* COMPOUND, FOR: a VLA is declared inside (irgen saves and restores the stack) */
 	const struct fe_vla_scope *vla_scope;	/* GOTO, CASE, DEFAULT, SWITCH: the innermost variable length array in scope at the statement, NULL for none */
+	struct fe_omp *omp;		/* OMP: the construct (fe_omp.h); NULL for every other kind */
 };
+
+/*
+ * An FE_S_OMP statement uses body, never items or else_body: body is the
+ * same statement as omp->body (NULL for a stand-alone directive; for
+ * sections and parallel sections an FE_S_COMPOUND of the section
+ * statements, each an FE_S_OMP of kind section whose body is the block of
+ * that section's statements).  So every walk that follows items, body and
+ * else_body without looking at the kind (the goto and variable length
+ * array checks among them) goes into the construct's statements too.
+ * Only the walks that dispatch on the kind read omp.
+ */
 
 /*
  * The symbols declared by one block, in declaration order.
@@ -1244,6 +1354,9 @@ struct fe_ctx {
 	unsigned long extension_warned;	/* bit per E1 extension already warned under pedantic */
 	unsigned long compound_literal_count;	/* names of file-scope compound literal objects (C99) */
 	const struct fe_type *bitint_types[2][FE_BITINT_MAXWIDTH + 1];	/* C23: [0][N] is _BitInt(N), [1][N] unsigned _BitInt(N), made on first use by fe_type_bitint; NULL before */
+	struct fe_omp *omp_innermost;	/* the innermost OpenMP construct open while its statement is parsed (the outer ones through fe_omp.parent); NULL outside every construct */
+	int omp_requires_mem_order;	/* enum fe_omp_mem_order of a "requires atomic_default_mem_order" seen so far; FE_OMP_MO_NONE (0) for none */
+	int omp_statement_place;	/* enum fe_omp_place: where the next fe_parse_statement stands, set by the caller just before the call and read and reset to FE_OMP_AS_SUBSTATEMENT (0) by fe_parse_statement on entry; a caller that sets nothing (if, while and the other substatements) gives 0 */
 };
 
 
@@ -1321,6 +1434,18 @@ struct fe_stmt *fe_parse_statement(struct fe_ctx *ctx);
  * 6.6.2; open_scope 0 for a function body (the prototype scope is used).
  */
 struct fe_stmt *fe_parse_compound(struct fe_ctx *ctx, int open_scope);
+
+/*
+ * Reads block items in a scope of their own until the current token is
+ * '}' or EOF or carries an unclaimed "omp section" pragma, and returns
+ * them as an FE_S_COMPOUND (the '}' is not consumed).  loc is the place
+ * of the returned statement.  Never NULL; an empty sequence gives a
+ * compound of 0 items.  Used with openmp only.
+ *
+ * Procedure referenced: [OMP52] 11.3 (sections: each section is a
+ * structured block sequence) and the glossary's structured block sequence.
+ */
+struct fe_stmt *fe_parse_block_sequence(struct fe_ctx *ctx, const struct zc_loc *loc);
 
 /*
  * Body, labels check; 0 / -1.

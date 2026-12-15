@@ -2849,3 +2849,64 @@ encode_utf16(
 	/* Succeeded: the elements are appended. */
 	return 1;
 }
+
+/*
+ * Makes the token source read a pragma's pp tokens in place of the
+ * preprocessor until fe_lexer_pop, after saving its state into *saved.
+ */
+void
+fe_lexer_push_array(
+	struct fe_lexer *lexer,
+	const struct pp_token *tokens,
+	unsigned count,
+	const struct zc_loc *end_loc,
+	struct fe_lexer_saved *saved)
+{
+	ZC_UNUSED_PARAMETER(lexer);
+	ZC_UNUSED_PARAMETER(tokens);
+	ZC_UNUSED_PARAMETER(count);
+	ZC_UNUSED_PARAMETER(end_loc);
+	ZC_UNUSED_PARAMETER(saved);
+
+	ZC_STUB();
+}
+
+/*
+ * Ends the array of fe_lexer_push_array and puts the saved state back.
+ */
+void
+fe_lexer_pop(
+	struct fe_lexer *lexer,
+	const struct fe_lexer_saved *saved)
+{
+	ZC_UNUSED_PARAMETER(lexer);
+	ZC_UNUSED_PARAMETER(saved);
+
+	ZC_STUB();
+}
+
+/*
+ * Consumes the current token after claiming its unclaimed pragmas silently.
+ */
+void
+fe_skip_token(
+	struct fe_lexer *lexer)
+{
+	ZC_UNUSED_PARAMETER(lexer);
+
+	ZC_STUB();
+}
+
+/*
+ * Marks a pragma as processed and counts the claim.
+ */
+void
+fe_pragma_claim(
+	struct fe_lexer *lexer,
+	struct fe_pragma *pragma)
+{
+	ZC_UNUSED_PARAMETER(lexer);
+	ZC_UNUSED_PARAMETER(pragma);
+
+	ZC_STUB();
+}

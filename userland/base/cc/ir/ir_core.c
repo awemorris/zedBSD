@@ -152,9 +152,11 @@ ir_module_free(
 {
 	size_t symbol_number;
 	size_t block_number;
+	size_t region_number;
 	struct ir_symbol *symbol;
 	struct ir_func *func;
 	struct ir_block *block;
+	struct ir_omp_region *region;
 
 	/* Releases what each symbol owns outside the arena. */
 	for (symbol_number = 0;
@@ -185,6 +187,16 @@ ir_module_free(
 		zc_vec_free(&func->params);
 		zc_vec_free(&func->slots);
 		zc_vec_free(&func->vreg_types);
+
+		/* The OpenMP regions left before outlining, with the copies of each. */
+		for (region_number = 0;
+		     region_number < func->omp_regions.count;
+		     region_number++) {
+			region = zc_vec_at(&func->omp_regions, region_number);
+			zc_vec_free(&region->copies);
+		}
+
+		zc_vec_free(&func->omp_regions);
 	}
 
 	/* Releases the symbol list, the name table and the arena. */
@@ -605,6 +617,7 @@ ir_func_new(
 	zc_vec_init(&func->slots, sizeof(struct ir_slot));
 	zc_vec_init(&func->blocks, sizeof(struct ir_block *));
 	zc_vec_init(&func->vreg_types, sizeof(enum ir_type));
+	zc_vec_init(&func->omp_regions, sizeof(struct ir_omp_region));
 	placeholder = zc_vec_push(&func->vreg_types);
 	*placeholder = IR_VOID;
 
@@ -1902,4 +1915,48 @@ symbol_of(
 
 	/* Succeeded: the symbol the entry points at. */
 	return *entry;
+}
+
+/*
+ * Returns how many operand positions an instruction has.
+ */
+unsigned
+ir_inst_operand_count(
+	const struct ir_inst *inst)
+{
+	ZC_UNUSED_PARAMETER(inst);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Returns the operand at a position below ir_inst_operand_count.
+ */
+struct ir_operand *
+ir_inst_operand_at(
+	struct ir_inst *inst,
+	unsigned index)
+{
+	ZC_UNUSED_PARAMETER(inst);
+	ZC_UNUSED_PARAMETER(index);
+
+	ZC_STUB();
+	return NULL;
+}
+
+/*
+ * Copies an instruction deeply into the module's arena.
+ */
+void
+ir_inst_copy(
+	struct ir_module *module,
+	struct ir_inst *dst,
+	const struct ir_inst *src)
+{
+	ZC_UNUSED_PARAMETER(module);
+	ZC_UNUSED_PARAMETER(dst);
+	ZC_UNUSED_PARAMETER(src);
+
+	ZC_STUB();
 }

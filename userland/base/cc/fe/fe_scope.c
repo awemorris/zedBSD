@@ -29,6 +29,7 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
+#include "fe/fe_omp.h"
 
 static struct fe_scope *scope_new(struct fe_ctx *ctx, enum fe_scope_kind kind);
 static void scope_release(struct fe_scope *scope);
@@ -394,5 +395,23 @@ lookup_tag_from(
 	}
 
 	/* No such tag is visible. */
+	return NULL;
+}
+
+/*
+ * Looks name up in the ordinary name space, innermost scope first, and
+ * gives the scope that declared it through *scope: the symbol or NULL.
+ */
+struct fe_symbol *
+fe_scope_lookup_scope(
+	struct fe_ctx *ctx,
+	const char *name,
+	struct fe_scope **scope)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(name);
+	ZC_UNUSED_PARAMETER(scope);
+
+	ZC_STUB();
 	return NULL;
 }

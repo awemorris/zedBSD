@@ -293,6 +293,79 @@ struct ir_func {
 	uint32_t vreg_count;		/* registers are 1 .. vreg_count */
 	struct zc_vec vreg_types;	/* enum ir_type, index = vreg */
 	int calls_alloca;
+	struct zc_vec omp_regions;	/* struct ir_omp_region, in the order om_region_begin made them; empty (made by ir_func_new) in a function with no OpenMP region and after outlining */
+};
+
+/*
+ * The kinds of OpenMP regions a function body can hold before outlining.
+ */
+enum ir_omp_kind {
+	IR_OMP_PARALLEL,		/* a parallel construct: the range runs as the body of __zomp_fork */
+	IR_OMP_TASK			/* a task construct (not made yet) */
+};
+
+/*
+ * Flags of an OpenMP region.  The proc_bind bits use the same place and
+ * values as the proc_bind bits of the runtime's fork flags (0 for no
+ * clause, else the omp_proc_bind_t value: 2 primary, 3 close, 4 spread),
+ * so outlining passes them on unchanged.
+ *
+ * Values referenced: [OMP52] 10.1.4 (proc_bind) and 18.3.1 (the values of
+ * omp_proc_bind_t).
+ */
+#define IR_OMP_F_PROC_BIND_SHIFT	8
+#define IR_OMP_F_PROC_BIND_MASK		0xf00U
+#define IR_OMP_F_UNTIED			0x10000U	/* TASK: untied clause */
+#define IR_OMP_F_MERGEABLE		0x20000U	/* TASK: mergeable clause */
+
+/*
+ * One value a TASK region copies into its context when the task is made.
+ */
+struct ir_omp_copy {
+	uint32_t private_slot;		/* the slot inside the region that receives the copy */
+	struct ir_operand source;	/* the address of the original: a VREG made before the region, or a GLOBAL */
+	uint64_t size;
+	unsigned align;
+	uint32_t copy_func;		/* the symbol of a function that copies (deep copies of other languages); IR_NONE copies the bytes */
+};
+
+/*
+ * One OpenMP region of a function before outlining: a range of blocks,
+ * slots and registers that the region made, which outlining moves into a
+ * function of its own.  Every range is [begin, end).
+ *
+ * om_region_begin records the begin numbers and om_region_end the end
+ * numbers; everything the front end makes in between belongs to the
+ * region (so a slot made inside is private to each thread).  The rules
+ * every region keeps (ir_verify checks them):
+ *  1. A terminator in the range jumps inside the range or to block_end.
+ *  2. A block outside the range jumps into it only at block_begin.
+ *  3. The slots and registers of the range are not used outside it.
+ *  4. A register made outside the range is not assigned inside it.
+ *  5. No IR_VASTART inside the range.
+ *  6. Nested regions are inside their parent's range; siblings do not
+ *     overlap; parent agrees with the nesting.
+ *  7. The registers of num_threads and if_value are made outside.
+ *  8. ir_opt_run never sees a function with a region (outlining first).
+ *
+ * Procedure referenced: [OMP52] 10.1 (parallel: the structured block runs
+ * as the implicit task of each thread of the new team).
+ */
+struct ir_omp_region {
+	enum ir_omp_kind kind;
+	uint32_t parent;		/* the index of the enclosing region in omp_regions, IR_NONE at the outermost */
+	uint32_t block_begin;		/* the entry block of the region */
+	uint32_t block_end;		/* the end of the block range (not included), which is also the number of the exit block */
+	uint32_t slot_begin;		/* [slot_begin, slot_end): the slots made inside, private to each thread */
+	uint32_t slot_end;
+	ir_vreg vreg_begin;		/* [vreg_begin, vreg_end): the registers made inside */
+	ir_vreg vreg_end;
+	struct ir_operand num_threads;	/* an I32 VREG (made before the region) or IMM, or NONE without the clause */
+	struct ir_operand if_value;	/* an I32 VREG or IMM (0: run on one thread), or NONE without the clause */
+	unsigned flags;			/* IR_OMP_F_* */
+	struct ir_operand priority;	/* TASK: NONE without the clause */
+	struct ir_operand final_value;	/* TASK: NONE without the clause */
+	struct zc_vec copies;		/* struct ir_omp_copy (TASK); made empty by om_region_begin, freed by ir_module_free */
 };
 
 /*
@@ -367,6 +440,8 @@ struct ir_module {
 	int may_be_shared;		/* the object may go into a shared object (-G, -shared, -fPIC): C17 TLS model choice */
 	int pic;			/* 1 when the code must be position independent (a dynamic link or -fPIC and its kin); x86_64, arm64 and riscv64 do not read it */
 	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
+	int openmp;			/* the translation unit was compiled with -fopenmp: the outlining pass may run; 0 by default */
+	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */
 };
 
 /* "No such symbol, block or slot". */
@@ -633,6 +708,35 @@ struct ir_operand ir_opd_global(uint32_t symbol, int64_t offset);
 struct ir_operand ir_opd_block(uint32_t block);
 
 /*
+ * Returns how many operand positions inst has: a[0] to a[2], and for an
+ * IR_CALL with a description also the callee, every argument and the
+ * result address (arg_count + 2 more).  Every register and block an
+ * instruction refers to is at one of these positions or in its
+ * switch_table.  The positions of an operation that does not use them
+ * hold IR_OPD_NONE.
+ */
+unsigned ir_inst_operand_count(const struct ir_inst *inst);
+
+/*
+ * Returns the operand at index, below ir_inst_operand_count: a[0] to
+ * a[2], then the callee, the arguments in order and the result address of
+ * a call.  The pointer points into the instruction or into its call
+ * description in the module arena, so a change through it changes every
+ * instruction that shares that description: change only the copies
+ * ir_inst_copy made.  An index out of range is an internal error.
+ */
+struct ir_operand *ir_inst_operand_at(struct ir_inst *inst, unsigned index);
+
+/*
+ * Copies src into dst, deeply: a call description (with its argument
+ * array) and a switch table are copied into module's arena, so dst and
+ * src share nothing and either can be changed alone.  Every other field
+ * is copied as it is.  dst and src must not be the same instruction.
+ * Every path that copies IR instructions uses this function.
+ */
+void ir_inst_copy(struct ir_module *module, struct ir_inst *dst, const struct ir_inst *src);
+
+/*
  * Emission.  Each ir_emit_* returns the result register, or 0 for an
  * operation without one.
  */
@@ -876,6 +980,7 @@ struct ir_interp_options {
 	uint64_t step_limit;		/* instructions; 0 means 100000000 */
 	unsigned depth_limit;		/* nested calls; 0 means 10000 */
 	uint64_t memory_limit;		/* bytes of heap and stack; 0 means 256 MiB */
+	unsigned omp_team;		/* the team size of a __zomp_fork the interpreter runs as one thread after another (every worksharing to thread 0, barriers doing nothing); 0 and 1 mean a team of 1 */
 };
 
 /*

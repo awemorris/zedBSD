@@ -40,6 +40,13 @@ cc_SRCS := \
 	fe/fe_init.c \
 	fe/fe_irgen.c \
 	fe/fe_main.c \
+	fe/fe_omp.c \
+	fe/fe_omp_check.c \
+	fe/fe_omp_irgen.c \
+	fe/fe_omp_loop.c \
+	fe/fe_omp_refs.c \
+	fe/fe_omp_sema.c \
+	fe/fe_omp_split.c \
 	fe/fe_scope.c \
 	fe/fe_sema.c \
 	fe/fe_stmt.c \
@@ -52,6 +59,14 @@ cc_SRCS := \
 	ir/ir_parse.c \
 	ir/ir_print.c \
 	ir/ir_verify.c \
+	omp/om_atomic.c \
+	omp/om_loop.c \
+	omp/om_outline.c \
+	omp/om_reduce.c \
+	omp/om_region.c \
+	omp/om_rt.c \
+	omp/om_sync.c \
+	omp/om_task.c \
 	cg/cg_emit.c \
 	cg/cg_frame.c \
 	cg/cg_live.c \
@@ -147,6 +162,13 @@ c89_SRCS := \
 	fe/fe_init.c \
 	fe/fe_irgen.c \
 	fe/fe_main.c \
+	fe/fe_omp.c \
+	fe/fe_omp_check.c \
+	fe/fe_omp_irgen.c \
+	fe/fe_omp_loop.c \
+	fe/fe_omp_refs.c \
+	fe/fe_omp_sema.c \
+	fe/fe_omp_split.c \
 	fe/fe_scope.c \
 	fe/fe_sema.c \
 	fe/fe_stmt.c \
@@ -159,6 +181,14 @@ c89_SRCS := \
 	ir/ir_parse.c \
 	ir/ir_print.c \
 	ir/ir_verify.c \
+	omp/om_atomic.c \
+	omp/om_loop.c \
+	omp/om_outline.c \
+	omp/om_reduce.c \
+	omp/om_region.c \
+	omp/om_rt.c \
+	omp/om_sync.c \
+	omp/om_task.c \
 	cg/cg_emit.c \
 	cg/cg_frame.c \
 	cg/cg_live.c \
@@ -254,6 +284,13 @@ c99_SRCS := \
 	fe/fe_init.c \
 	fe/fe_irgen.c \
 	fe/fe_main.c \
+	fe/fe_omp.c \
+	fe/fe_omp_check.c \
+	fe/fe_omp_irgen.c \
+	fe/fe_omp_loop.c \
+	fe/fe_omp_refs.c \
+	fe/fe_omp_sema.c \
+	fe/fe_omp_split.c \
 	fe/fe_scope.c \
 	fe/fe_sema.c \
 	fe/fe_stmt.c \
@@ -266,6 +303,14 @@ c99_SRCS := \
 	ir/ir_parse.c \
 	ir/ir_print.c \
 	ir/ir_verify.c \
+	omp/om_atomic.c \
+	omp/om_loop.c \
+	omp/om_outline.c \
+	omp/om_reduce.c \
+	omp/om_region.c \
+	omp/om_rt.c \
+	omp/om_sync.c \
+	omp/om_task.c \
 	cg/cg_emit.c \
 	cg/cg_frame.c \
 	cg/cg_live.c \
@@ -361,6 +406,13 @@ c17_SRCS := \
 	fe/fe_init.c \
 	fe/fe_irgen.c \
 	fe/fe_main.c \
+	fe/fe_omp.c \
+	fe/fe_omp_check.c \
+	fe/fe_omp_irgen.c \
+	fe/fe_omp_loop.c \
+	fe/fe_omp_refs.c \
+	fe/fe_omp_sema.c \
+	fe/fe_omp_split.c \
 	fe/fe_scope.c \
 	fe/fe_sema.c \
 	fe/fe_stmt.c \
@@ -373,6 +425,14 @@ c17_SRCS := \
 	ir/ir_parse.c \
 	ir/ir_print.c \
 	ir/ir_verify.c \
+	omp/om_atomic.c \
+	omp/om_loop.c \
+	omp/om_outline.c \
+	omp/om_reduce.c \
+	omp/om_region.c \
+	omp/om_rt.c \
+	omp/om_sync.c \
+	omp/om_task.c \
 	cg/cg_emit.c \
 	cg/cg_frame.c \
 	cg/cg_live.c \
@@ -468,6 +528,13 @@ c11_SRCS := \
 	fe/fe_init.c \
 	fe/fe_irgen.c \
 	fe/fe_main.c \
+	fe/fe_omp.c \
+	fe/fe_omp_check.c \
+	fe/fe_omp_irgen.c \
+	fe/fe_omp_loop.c \
+	fe/fe_omp_refs.c \
+	fe/fe_omp_sema.c \
+	fe/fe_omp_split.c \
 	fe/fe_scope.c \
 	fe/fe_sema.c \
 	fe/fe_stmt.c \
@@ -480,6 +547,14 @@ c11_SRCS := \
 	ir/ir_parse.c \
 	ir/ir_print.c \
 	ir/ir_verify.c \
+	omp/om_atomic.c \
+	omp/om_loop.c \
+	omp/om_outline.c \
+	omp/om_reduce.c \
+	omp/om_region.c \
+	omp/om_rt.c \
+	omp/om_sync.c \
+	omp/om_task.c \
 	cg/cg_emit.c \
 	cg/cg_frame.c \
 	cg/cg_live.c \
@@ -575,6 +650,13 @@ c23_SRCS := \
 	fe/fe_init.c \
 	fe/fe_irgen.c \
 	fe/fe_main.c \
+	fe/fe_omp.c \
+	fe/fe_omp_check.c \
+	fe/fe_omp_irgen.c \
+	fe/fe_omp_loop.c \
+	fe/fe_omp_refs.c \
+	fe/fe_omp_sema.c \
+	fe/fe_omp_split.c \
 	fe/fe_scope.c \
 	fe/fe_sema.c \
 	fe/fe_stmt.c \
@@ -587,6 +669,14 @@ c23_SRCS := \
 	ir/ir_parse.c \
 	ir/ir_print.c \
 	ir/ir_verify.c \
+	omp/om_atomic.c \
+	omp/om_loop.c \
+	omp/om_outline.c \
+	omp/om_reduce.c \
+	omp/om_region.c \
+	omp/om_rt.c \
+	omp/om_sync.c \
+	omp/om_task.c \
 	cg/cg_emit.c \
 	cg/cg_frame.c \
 	cg/cg_live.c \

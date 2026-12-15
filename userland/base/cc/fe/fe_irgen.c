@@ -26,6 +26,7 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
+#include "fe/fe_omp.h"
 
 
 static int is_const_object(const struct fe_type *type);
@@ -877,6 +878,12 @@ fe_irgen_stmt(
 	case FE_S_CONTINUE:
 	case FE_S_BREAK:
 		status = gen_break_continue(gen, stmt);
+		break;
+
+	case FE_S_OMP:
+		/* An OpenMP construct reaches here only with openmp, before its translation is written. */
+		zc_error(gen->ctx->diag, &stmt->loc, "OpenMP constructs are not supported yet");
+		status = -1;
 		break;
 	}
 
@@ -2045,6 +2052,31 @@ temporary_slot(
 
 	/* Succeeded: the slot. */
 	return number;
+}
+
+/*
+ * Returns the frame slot of a local object, making it at the first call.
+ */
+uint32_t
+fe_irgen_local_slot(
+	struct fe_irgen *gen,
+	struct fe_symbol *symbol)
+{
+	/* The same slot as the declaration's irgen gives. */
+	return local_slot(gen, symbol);
+}
+
+/*
+ * Returns a new frame slot for a temporary of size and align.
+ */
+uint32_t
+fe_irgen_temporary_slot(
+	struct fe_irgen *gen,
+	uint64_t size,
+	unsigned align)
+{
+	/* A new slot each time, as for the temporaries of expressions. */
+	return temporary_slot(gen, size, align);
 }
 
 /* Emits the copy of an aggregate between two addresses. */

@@ -15,7 +15,8 @@
 #    list, test data or man page under userland/base/cc is missing from it.
 # 2. With BASE, no header of the manifest differs from BASE.
 # 3. Every header compiles alone with gcc and clang.
-# 4. Every .c file but the conformance test programs (tests/c90, c99, c17)
+# 4. Every .c file but the conformance test programs (tests/c90, c99, c17,
+#    and the OpenMP programs of tests/omp) and the C11 tests/omprun_tls.c
 #    compiles with gcc and clang with no warning.
 # 5. The remaining unwritten bodies are counted (judged by stub-map.sh).
 # 6. No comment or string names design documents, sections, questions,
@@ -74,7 +75,7 @@ for header in $(grep '\.h$' tests/manifest.txt | grep -v '^tests/c[0-9][0-9]/');
 done
 
 # 4. Every source, with both compilers, warnings as errors.
-for source in $(grep '\.c$' tests/manifest.txt | grep -v '^tests/c[0-9][0-9]/'); do
+for source in $(grep '\.c$' tests/manifest.txt | grep -v -e '^tests/c[0-9][0-9]/' -e '^tests/omp/' -e '^tests/omprun_tls\.c$'); do
 	object=$outdir/$(echo "$source" | tr / _ | sed 's/\.c$/.o/')
 	for compiler in gcc clang; do
 		if ! $compiler $flags -c "$source" -o "$object" > "$outdir/source.log" 2>&1; then

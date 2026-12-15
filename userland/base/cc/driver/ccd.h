@@ -136,6 +136,8 @@ struct ccd_options {
 	int pic_option;			/* 1 after the last of -fPIC -fpic -fPIE -fpie, -1 after the last of -fno-pic -fno-PIC -fno-pie -fno-PIE, 0 when none was given */
 	int link_kind_given;		/* 1 when -static, -shared, -pie or -B chose link_kind; 0 when it is the default */
 	const char *default_flags;	/* the platform's default target options (words separated by spaces), read before the command line; "" for none */
+	int openmp;			/* 1 after the last of -fopenmp and -fno-openmp was -fopenmp; 0 by default.  Passed on to the preprocessor, the front end, the module and the link only when the driver's OpenMP switch is on */
+	int warn_unknown_pragmas;	/* -1 when neither -Wunknown-pragmas nor -Wno-unknown-pragmas was given (no warning; -Wall does not imply it), 0 after -Wno-unknown-pragmas, 1 after -Wunknown-pragmas, the last one winning; -1 from ccd_options_init */
 };
 
 /*
