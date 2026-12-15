@@ -9,6 +9,8 @@
  * Implements the zedBSD cron userland command.
  */
 
+#include "userland/base/common/allow.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +28,12 @@
 
 #ifndef CRON_SPOOL
 #define CRON_SPOOL "/var/spool/cron"
+#endif
+#ifndef CRON_ALLOW
+#define CRON_ALLOW "/etc/cron.allow"
+#endif
+#ifndef CRON_DENY
+#define CRON_DENY "/etc/cron.deny"
 #endif
 #ifndef AT_SPOOL
 #define AT_SPOOL "/var/spool/at"
@@ -52,7 +60,8 @@ enum spool_verdict {
 	SPOOL_LINKED,
 	SPOOL_WRITABLE,
 	SPOOL_WRONG_OWNER,
-	SPOOL_REPLACED
+	SPOOL_REPLACED,
+	SPOOL_DENIED
 };
 
 /*
@@ -99,6 +108,7 @@ static void execute_at_job(uid_t uid, FILE *stream, const char *job_id, int mail
 static int at_job_wants_mail(FILE *stream);
 static int become_user(const struct passwd *account);
 static void run_at_jobs(time_t current);
+static int table_user_allowed(uid_t uid);
 static int at_job_name(const char *name, long long *when, uid_t *uid);
 static int spool_uid_parse(const char *text, const char **end, uid_t *uid);
 static enum spool_verdict spool_open(int directory, const char *name, uid_t expected, struct stat *status, FILE **stream);
@@ -220,6 +230,7 @@ run_periodic(
 	int descriptor;
 	int parsed;
 	int known;
+	int allowed;
 
 	/* Opens the spool of cron tables, not a link put in its place. */
 	descriptor = open(CRON_SPOOL, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -263,6 +274,21 @@ run_periodic(
 			known = refused_before(&status);
 			if (!known)
 				spool_refuse(CRON_SPOOL, entry->d_name, verdict, &status, uid);
+			refused_remember(&status);
+			continue;
+		}
+
+		/*
+		 * Runs the table only when its owner may still use cron: a table
+		 * installed before the user was denied, or before the allow list
+		 * was made, is left alone until the lists name the user again.
+		 */
+		allowed = table_user_allowed(uid);
+		if (!allowed) {
+			(void)fclose(stream);
+			known = refused_before(&status);
+			if (!known)
+				spool_refuse(CRON_SPOOL, entry->d_name, SPOOL_DENIED, &status, uid);
 			refused_remember(&status);
 			continue;
 		}
@@ -881,6 +907,30 @@ spool_open(
 	return SPOOL_TRUSTED;
 }
 
+/*
+ * Tells whether the user may use cron according to the allow and deny
+ * lists, which are read afresh each time so that a change to them takes
+ * effect on the next minute.  A user with no account may not.
+ */
+static int
+table_user_allowed(
+	uid_t uid)
+{
+	struct passwd account, *found;
+	char account_buffer[2048];
+	int error;
+	int allowed;
+
+	/* Finds the name the lists would give the user under. */
+	error = getpwuid_r(uid, &account, account_buffer, sizeof(account_buffer), &found);
+	if (error != 0 || found == NULL)
+		return 0;
+
+	/* Consults the lists, which let the superuser through whatever they say. */
+	allowed = allow_check(CRON_ALLOW, CRON_DENY, uid, account.pw_name);
+	return allowed;
+}
+
 /* Logs that a spool entry was not read, and why. */
 static void
 spool_refuse(
@@ -908,6 +958,9 @@ spool_refuse(
 		break;
 	case SPOOL_REPLACED:
 		reason = "changed while it was opened";
+		break;
+	case SPOOL_DENIED:
+		reason = "its user may not use cron";
 		break;
 	default:
 		reason = "unreadable";

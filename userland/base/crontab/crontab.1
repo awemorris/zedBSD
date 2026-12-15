@@ -8,7 +8,7 @@ Install, show or remove the crontab of the calling user, which \fBcron\fR reads.
 .PP
 The crontab is kept in \fB/var/spool/cron\fR, which only root may write, so \fBcrontab\fR is set-user-ID root. It runs with the rights of the calling user, and takes root's only to read \fB/etc/cron.allow\fR and \fB/etc/cron.deny\fR and to make, show or remove the caller's own crontab, which it leaves owned by the caller with the mode 0600. The \fIfile\fR is opened with the caller's rights.
 .PP
-When \fB/etc/cron.allow\fR exists, only the users it names may use \fBcrontab\fR; otherwise, when \fB/etc/cron.deny\fR exists, everyone but the users it names may; when neither exists, only root may. Each file holds one user name a line. Root may whatever the files say.
+When \fB/etc/cron.allow\fR exists, only the users it names may use \fBcrontab\fR; otherwise, when \fB/etc/cron.deny\fR exists, everyone but the users it names may; when neither exists, only root may. Each file holds one user name a line. Root may whatever the files say. \fBcron\fR reads the same files each minute, so a user who is denied after installing a crontab stops running it.
 .PP
 A line of more than 1022 bytes, or a crontab of more than 262144 bytes, is refused, and the old crontab is kept.
 .SH OPTIONS

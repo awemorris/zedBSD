@@ -11,14 +11,17 @@
  * Host test of which spool entries cron trusts (userland/base/cron/main.c):
  * a cron table or an at job is run only when it is a regular file reached
  * without a link, has one name, is writable by its owner alone, and is owned
- * by the user its name gives.  It also checks that the daemon makes its
- * spools private when it starts, and leaves a link in a spool's place alone.  The daemon's own pass over each spool is run
+ * by the user its name gives.  A cron table is also run only while its user
+ * may use cron by the allow and deny lists; an at job is not checked against
+ * them again.  It also checks that the daemon makes its spools private when
+ * it starts, and leaves a link in a spool's place alone.  The daemon's own
+ * pass over each spool is run
  * on directories made under BASE, and a job is seen to run by the output
  * file the daemon opens for it.  Run it as an ordinary user, not root.
  *
  *   cc -std=gnu99 -Wall -Wextra -Werror -Wno-format-truncation \
  *      -fsanitize=address,undefined \
- *      tests/cron-spool-host-test.c -o build/tmp/cron-spool-host-test
+ *      -I. tests/cron-spool-host-test.c -o build/tmp/cron-spool-host-test
  *   build/tmp/cron-spool-host-test build/tmp
  *
  * It prints one line a case and "cron-spool-host-test: PASS" at the end.
@@ -34,6 +37,10 @@ static char test_cron_spool[512];
 static char test_at_spool[512];
 static char test_output_spool[512];
 
+/* The allow and deny lists of the case being run, in the case's directory. */
+static char test_cron_allow[512];
+static char test_cron_deny[512];
+
 /* What the daemon logged since the case started. */
 static int test_logged;
 static char test_last_log[1024];
@@ -43,11 +50,14 @@ static void test_syslog(int priority, const char *format, ...);
 #define CRON_SPOOL test_cron_spool
 #define AT_SPOOL test_at_spool
 #define OUTPUT_SPOOL test_output_spool
+#define CRON_ALLOW test_cron_allow
+#define CRON_DENY test_cron_deny
 #define syslog test_syslog
 #define main cron_main
 #include "../userland/base/cron/main.c"
 #undef main
 #undef syslog
+#include "../userland/base/common/allow.c"
 
 /* The directory every case's spools are made under. */
 static char test_base[512];
@@ -62,6 +72,7 @@ static void expect(int condition, const char *name, const char *what);
 static void test_uid_names(void);
 static void test_cron_tables(void);
 static void test_cron_repeat(void);
+static void test_cron_lists(void);
 static void test_at_jobs(void);
 static void test_spool_prepare(void);
 
@@ -99,6 +110,7 @@ main(
 	test_uid_names();
 	test_cron_tables();
 	test_cron_repeat();
+	test_cron_lists();
 	test_at_jobs();
 	test_spool_prepare();
 
@@ -148,6 +160,15 @@ case_begin(
 	(void)mkdir(test_cron_spool, 0700);
 	(void)mkdir(test_at_spool, 0700);
 	(void)mkdir(test_output_spool, 0700);
+
+	/*
+	 * Names the case's lists and makes an empty deny list, which lets every
+	 * user use cron; with neither list only root may.  The allow list is
+	 * not made until a case asks for one.
+	 */
+	snprintf(test_cron_allow, sizeof(test_cron_allow), "%s/allow", directory);
+	snprintf(test_cron_deny, sizeof(test_cron_deny), "%s/deny", directory);
+	make_file(test_cron_deny, "", 0600);
 
 	/* Starts the log afresh. */
 	test_logged = 0;
@@ -386,6 +407,93 @@ test_cron_repeat(void)
 	(void)chmod(path, 0400);
 	run_periodic(now);
 	expect(test_logged == 2, "cron-repeat", "logged again after the file changed");
+}
+
+/* Checks that the allow and deny lists decide whether a table runs. */
+static void
+test_cron_lists(void)
+{
+	char path[600], output[600], name[32], line[64];
+	struct passwd *account;
+	unsigned long me;
+	FILE *probe;
+	time_t now;
+
+	me = (unsigned long)getuid();
+	snprintf(name, sizeof(name), "%lu", me);
+	account = getpwuid(getuid());
+	if (account == NULL) {
+		printf("  FAIL cron-lists: the test user has no account\n");
+		test_failures++;
+		return;
+	}
+	now = time(NULL);
+
+	/* A table whose user the deny list names does not run, and is logged once. */
+	case_begin("cron-deny-self");
+	snprintf(path, sizeof(path), "%s/%s", test_cron_spool, name);
+	make_file(path, "* * * * * true\n", 0600);
+	snprintf(output, sizeof(output), "%s/cron.%s.1", test_output_spool, name);
+	snprintf(line, sizeof(line), "%s\n", account->pw_name);
+	make_file(test_cron_deny, line, 0600);
+	run_periodic(now);
+	expect(!exists(output), "cron-deny-self", "the job did not run");
+	expect(test_logged == 1 && strstr(test_last_log, "may not use cron") != NULL, "cron-deny-self", "the refusal was logged");
+	run_periodic(now);
+	expect(test_logged == 1, "cron-deny-self", "the next pass did not log it again");
+
+	/* Emptying the deny list lets the same table run again. */
+	make_file(test_cron_deny, "", 0600);
+	run_periodic(now);
+	expect(exists(output), "cron-deny-self", "the job ran once the deny list was emptied");
+
+	/* An allow list that does not name the user keeps the table from running. */
+	case_begin("cron-allow-other");
+	snprintf(path, sizeof(path), "%s/%s", test_cron_spool, name);
+	make_file(path, "* * * * * true\n", 0600);
+	snprintf(output, sizeof(output), "%s/cron.%s.1", test_output_spool, name);
+	make_file(test_cron_allow, "nobody-at-all\n", 0600);
+	run_periodic(now);
+	expect(!exists(output), "cron-allow-other", "the job did not run");
+	expect(test_logged == 1 && strstr(test_last_log, "may not use cron") != NULL, "cron-allow-other", "the refusal was logged");
+
+	/* An allow list that names the user lets the table run. */
+	case_begin("cron-allow-self");
+	snprintf(path, sizeof(path), "%s/%s", test_cron_spool, name);
+	make_file(path, "* * * * * true\n", 0600);
+	snprintf(output, sizeof(output), "%s/cron.%s.1", test_output_spool, name);
+	snprintf(line, sizeof(line), "%s\n", account->pw_name);
+	make_file(test_cron_allow, line, 0600);
+	run_periodic(now);
+	expect(exists(output), "cron-allow-self", "the job ran");
+	expect(test_logged == 0, "cron-allow-self", "nothing was logged");
+
+	/* With neither list only root may use cron. */
+	case_begin("cron-no-lists");
+	snprintf(path, sizeof(path), "%s/%s", test_cron_spool, name);
+	make_file(path, "* * * * * true\n", 0600);
+	snprintf(output, sizeof(output), "%s/cron.%s.1", test_output_spool, name);
+	snprintf(test_cron_deny, sizeof(test_cron_deny), "%s/absent", test_base);
+	run_periodic(now);
+	expect(!exists(output), "cron-no-lists", "the job did not run");
+	expect(test_logged == 1 && strstr(test_last_log, "may not use cron") != NULL, "cron-no-lists", "the refusal was logged");
+
+	/* A deny list that cannot be read keeps the table from running. */
+	case_begin("cron-deny-unreadable");
+	snprintf(path, sizeof(path), "%s/%s", test_cron_spool, name);
+	make_file(path, "* * * * * true\n", 0600);
+	snprintf(output, sizeof(output), "%s/cron.%s.1", test_output_spool, name);
+	(void)chmod(test_cron_deny, 0000);
+	probe = fopen(test_cron_deny, "r");
+	if (probe != NULL) {
+		/* Whoever can read it whatever its mode (root) cannot show the case. */
+		fclose(probe);
+		printf("  skip cron-deny-unreadable: the list is readable\n");
+		return;
+	}
+	run_periodic(now);
+	expect(!exists(output), "cron-deny-unreadable", "the job did not run");
+	expect(test_logged == 1, "cron-deny-unreadable", "the refusal was logged");
 }
 
 /* Checks which at jobs run, and that every due one is removed. */

@@ -49,6 +49,15 @@ by the user its name gives, and cannot be written by its group or by
 others; any other entry is skipped, and
 .BR cron (8)
 logs it once.
+.PP
+.BR cron (8)
+also looks at
+.I cron.allow
+and
+.I cron.deny
+each minute, and runs a crontab only while the lists let its user use cron.
+A crontab installed before its user was denied is skipped and logged once
+until the lists let the user again; the file is left in place.
 The time is the local time of
 .BR cron (8).
 .PP
@@ -180,13 +189,5 @@ Run a command at 3:15 every morning, and another on Mondays at 8:00:
 .BR cron (8),
 .BR at (1)
 .SH BUGS
-.I cron.allow
-and
-.I cron.deny
-are read by
-.BR crontab (1)
-alone: a crontab installed before its user was denied keeps running until
-root removes it.
-.PP
 A command that runs long delays the commands after it, and the minutes
 that pass while it runs are not looked at.

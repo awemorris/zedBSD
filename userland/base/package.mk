@@ -176,7 +176,7 @@ STANDALONE_INSTALL_LIBDIR = $(if $(filter /,$(PREFIX)),/lib,$(patsubst %/,%,$(PR
 standalone_libdir = $(if $(filter usr/lib,$(1)),$(call standalone_bindir,usr/lib),$(STANDALONE_INSTALL_LIBDIR))
 STANDALONE_INSTALL_INCLUDEDIR = $(if $(filter /,$(PREFIX)),/include,$(patsubst %/,%,$(PREFIX))/include)
 STANDALONE_TERMINFO_DIR = $(strip $(if $(filter /,$(PREFIX)),\
-	/lib/terminfo,$(patsubst %/,%,$(PREFIX))/share/terminfo))
+	/share/terminfo,$(patsubst %/,%,$(PREFIX))/share/terminfo))
 
 ################################################
 # Compile and link flags

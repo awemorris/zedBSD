@@ -45,7 +45,7 @@ main(
 	int option;
 	int status;
 
-	directory = "/lib/terminfo";
+	directory = "/share/terminfo";
 	status = 0;
 
 	/* Parse each command-line option. */
