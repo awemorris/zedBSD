@@ -569,7 +569,20 @@ test_typeof_errors(void)
 	/* In the syntax-only mode the operand is passed over and the declaration is read. */
 	check_flags("int a;\ntypeof(a + 1) x;\ntypeof(int *) y;\ntypeof_unqual(a) z = 1;\n", FE_STD_C23, FE_TEST_SYNTAX_ONLY, 0);
 	check_flags("int a;\nauto n = 1;\nvoid f(void)\n{\n\tauto m = 2;\n\ttypeof(m) k = m;\n}\n", FE_STD_C23, FE_TEST_SYNTAX_ONLY, 0);
-}
+
+	/* The declared names are in scope afterwards, and a block needs the type specifier that typeof is. */
+	check_flags("void f(void)\n{\n\ttypeof(1) k;\n\tk;\n\tauto m = 2;\n\tm;\n}\n", FE_STD_C23, FE_TEST_SYNTAX_ONLY, 0);
+
+	/* The operand is passed over, so a name in it need not be declared, and a typedef of the specifier is a type. */
+	check_flags("typeof(unknown_name) x;\n", FE_STD_C23, FE_TEST_SYNTAX_ONLY, 0);
+	check_flags("typedef typeof(unknown_name) T;\nT v;\nvoid f(void)\n{\n\tT w;\n}\n", FE_STD_C23, FE_TEST_SYNTAX_ONLY, 0);
+	check_flags("void f(void)\n{\n\ttypeof(unknown_name) w;\n}\n", FE_STD_C23, FE_TEST_SYNTAX_ONLY, 0);
+
+	/* A missing parenthesis is one error. */
+	check_errors("typeof(1 y;\n", FE_STD_C23, 1);
+
+	/* The operand of a variably modified type is evaluated once for the declaration, not once for each declarator. */
+	check_run("int main(void)\n{\n\tint n = 2;\n\tint (*p)[n] = 0;\n\ttypeof((n++, p)) q, r;\n\treturn n;\n}\n", 3);}
 
 /*
  * Checks nullptr and its conversions.
@@ -601,7 +614,8 @@ test_nullptr_basic(void)
 	check_run("int main(void)\n{\n\tint x;\n\tint *p = &x;\n\treturn p == nullptr;\n}\n", 0);
 	check_run("int main(void)\n{\n\tint x;\n\tint *p = &x;\n\treturn nullptr != p;\n}\n", 1);
 
-	/* The conversion to bool is false. */
+	/* The conversion to bool is false, in a cast and in an initialization or assignment. */
+	check_run("int main(void)\n{\n\tbool b = nullptr;\n\tbool c = true;\n\tc = nullptr;\n\treturn b + c;\n}\n", 0);
 	check_run("int main(void)\n{\n\treturn (bool)nullptr;\n}\n", 0);
 
 	/* An object of type nullptr_t takes 0 and nullptr, and converts to a pointer as null. */
@@ -878,6 +892,12 @@ test_auto_errors(void)
 	check_errors("void f(void)\n{\n\tauto q = (void (*)(struct { int x; } *))0;\n}\n", FE_STD_C23, 1);
 	check_errors("void f(void)\n{\n\tauto q = (struct {\n\t\tint x;\n\t} *)0;\n}\n", FE_STD_C23, 1);
 
+	/* The keyword on a line after the declarator is as late as one on the same line. */
+	check_errors("void f(void)\n{\n\tauto q = (\n\t\tstruct { int x; } *)0;\n}\n", FE_STD_C23, 1);
+
+	/* A structure that a header declared is another file's, and the initializer only names it. */
+	check_errors("#include <time.h>\nvoid f(void)\n{\n\tauto q = (struct tm *)0;\n}\n", FE_STD_C23, 0);
+
 	/* A structure that was declared before, complete or not, is only named by the initializer. */
 	check_errors("struct s { int x; };\nvoid f(void)\n{\n\tauto q = (struct s *)0;\n\tauto r = (struct s (*)(void))0;\n}\n", FE_STD_C23, 0);
 	check_errors("struct t;\nvoid f(void)\n{\n\tauto q = (struct t *)0;\n}\n", FE_STD_C23, 0);
@@ -887,10 +907,14 @@ test_auto_errors(void)
 	check_errors("void f(void)\n{\n\tauto z = z;\n\tint w = z;\n}\n", FE_STD_C23, 1);
 
 	/* auto cannot be written twice or with typedef, in either order, and it is no inference then. */
-	check_errors("auto auto x = 1;\n", FE_STD_C23, 1);
-	check_errors("auto typedef int T;\n", FE_STD_C23, 1);
-	check_errors("typedef auto int T;\n", FE_STD_C23, 1);
-	check_errors("typedef auto T = 1;\n", FE_STD_C23, 1);
+	check_message("auto auto x = 1;\n", FE_STD_C23, 0, 1, "duplicate 'auto'");
+	check_message("auto typedef int T;\n", FE_STD_C23, 0, 1, "multiple storage classes");
+	check_message("typedef auto int T;\n", FE_STD_C23, 0, 1, "multiple storage classes");
+	check_message("typedef auto T = 1;\n", FE_STD_C23, 0, 1, "multiple storage classes");
+
+	/* The initializer of an inferred object of static storage is a constant. */
+	check_message("int y;\nauto z = y;\n", FE_STD_C23, 0, 1, "not constant");
+	check_message("int y;\nvoid f(void)\n{\n\tstatic auto z = y;\n}\n", FE_STD_C23, 0, 1, "not constant");
 
 	/* With a type specifier auto cannot stand with another storage class; the old rule of an automatic object holds at file scope. */
 	check_errors("void f(void)\n{\n\tstatic auto int s = 1;\n}\n", FE_STD_C23, 1);

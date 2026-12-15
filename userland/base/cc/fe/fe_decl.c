@@ -7275,9 +7275,8 @@ inferred_init(
 		}
 	}
 
-	/* The initializer is one store at the start of the object. */
+	/* The initializer is one store at the start of the object; the arena hands out zeroed bytes, so the offset is 0 already. */
 	init = zc_arena_alloc(&ctx->arena, sizeof(*init), 8);
-	memset(init, 0, sizeof(*init));
 	init->type = type;
 	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION)
 		init->is_aggregate = 1;
@@ -7286,8 +7285,6 @@ inferred_init(
 	zc_vec_free(&init->strings);
 
 	item = zc_arena_alloc(&ctx->arena, sizeof(*item), 8);
-	memset(item, 0, sizeof(*item));
-	item->offset = 0;
 	item->type = type;
 	item->value = converted;
 	init->items = item;
