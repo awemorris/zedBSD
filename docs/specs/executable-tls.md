@@ -65,7 +65,7 @@ library only passes it back to the loader and to `thread_create`.
   (`KERN_TLS_ALIGN_MAX`); a non-trivial alignment must be a power of two and
   `p_offset` and `p_vaddr` must agree modulo the alignment. On m68k and
   PowerPC `p_vaddr` must also be a multiple of the alignment. A bad TLS header
-  makes `exec` fail with `ENOEXEC` ([source](../../src/kern/elf.c)).
+  makes `exec` fail with `ENOEXEC` ([source](../../src/kern/exec/elf.c)).
 - Static executables with `PT_TLS` are accepted on amd64, i386, m68k, PowerPC,
   riscv64 and arm64.
 - `exec` builds the first TLS block and TCB in the new address space before

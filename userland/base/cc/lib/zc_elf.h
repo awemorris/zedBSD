@@ -165,7 +165,7 @@
  *
  * Values referenced: [GABI] 2013 draft (10 June 2013), "Program Header", Segment Types and Segment Flag Bits.
  * PT_GNU_STACK and PT_GNU_RELRO are OS-specific values outside [GABI]; these are the values the tree's
- * kernel loader (src/kern/elf.c) and mk/tools/check-dynamic-elf.py read.
+ * kernel loader (src/kern/exec/elf.c) and mk/tools/check-dynamic-elf.py read.
  */
 #define ZC_PT_NULL	0U
 #define ZC_PT_LOAD	1U

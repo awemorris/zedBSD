@@ -14,7 +14,7 @@
  * from the receive rule of the interface.
  *
  * Build and run from the top of the tree:
- *   cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude src/kern/sysv-msg-logic.c \
+ *   cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude src/kern/ipc/sysv-msg-logic.c \
  *      tests/sysv-msg-logic-host-test.c -o build/tmp/sysv-msg-logic-host-test
  *   build/tmp/sysv-msg-logic-host-test
  */

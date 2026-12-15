@@ -3,7 +3,7 @@ id: apps.files.thumbnails
 title: Files と Settings の縮小画像を keiland-preview の子（sandbox）が作る
 status: active
 areas: [files, settings, sandbox]
-paths: [userland/desktop/preview/, userland/desktop/files/thumb.c, userland/desktop/files/thumb-cache.c, userland/desktop/settings/look.c, src/kern/sandbox.c]
+paths: [userland/desktop/preview/, userland/desktop/files/thumb.c, userland/desktop/files/thumb-cache.c, userland/desktop/settings/look.c, src/kern/proc/sandbox.c]
 machine: either
 human: look
 since: ws168

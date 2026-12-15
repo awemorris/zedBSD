@@ -3,7 +3,7 @@
 #
 #   sh tests/klog-hal-line-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/kern/klog-hal-line.c; the
+# Each mutation changes one thing in a copy of src/kern/klog.c; the
 # test must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last
 # line with the count; exits 1 if any mutation survived or did not apply or
 # did not build.
@@ -11,7 +11,7 @@
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 WORK=${1:-$ROOT/build/tmp/klog-hal-line-mut}
-SRC=src/kern/klog-hal-line.c
+SRC=src/kern/klog.c
 mkdir -p "$WORK"
 survived=0
 n=0
@@ -21,8 +21,7 @@ mutate() {
 	id=$1
 	expr=$2
 	n=$((n + 1))
-	mkdir -p "$WORK/$id/src/kern" "$WORK/$id/include/kern" "$WORK/$id/tests"
-	cp "$ROOT/include/kern/klog-hal-line.h" "$WORK/$id/include/kern/klog-hal-line.h"
+	mkdir -p "$WORK/$id/src/kern" "$WORK/$id/tests"
 	cp "$ROOT/$SRC" "$WORK/$id/$SRC"
 	cp "$ROOT/tests/klog-hal-line-host-test.c" "$WORK/$id/tests/klog-hal-line-host-test.c"
 	perl -0pi -e "$expr" "$WORK/$id/$SRC"
@@ -31,7 +30,9 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	if ! cc -std=gnu11 -O1 -Wall -Wextra -I"$WORK/$id/include" \
+	if ! cc -std=gnu11 -O1 -Wall -Wextra \
+	    -I"$ROOT/include" -I"$WORK/$id/src" -I"$ROOT/src" \
+	    -ffunction-sections -Wl,--gc-sections \
 	    -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    "$WORK/$id/tests/klog-hal-line-host-test.c" -o "$WORK/$id/test" \
 	    >"$WORK/$id/build.log" 2>&1; then

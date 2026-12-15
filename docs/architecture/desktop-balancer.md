@@ -17,9 +17,9 @@ which priority level each user thread would rather have.
   again at a later look.
 - The balancer runs in its own kernel thread. The decisions themselves are
   pure functions of what the thread saw
-  ([desktop-balancer-policy.c](../../src/kern/desktop-balancer-policy.c)), so
+  ([desktop-balancer-policy.c](../../src/kern/sched/desktop-balancer-policy.c)), so
   they can be tested away from the kernel; the thread
-  ([desktop-balancer.c](../../src/kern/desktop-balancer.c)) keeps each
+  ([desktop-balancer.c](../../src/kern/sched/desktop-balancer.c)) keeps each
   thread's history.
 - Inputs: the scheduler's per-thread run counters, the time of the last input
   event, whether the thread's process has presented to a display or submitted

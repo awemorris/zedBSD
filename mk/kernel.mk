@@ -18,94 +18,93 @@ KERN_SOURCES := \
 	src/kern/main.c \
 	src/kern/init.c \
 	src/kern/boot.c \
-	src/kern/fd-object.c \
+	src/kern/vfs/fd-object.c \
 	src/kern/sysctl.c \
-	src/kern/resource.c \
+	src/kern/proc/resource.c \
 	src/kern/panic.c \
 	src/kern/entry.c \
 	src/kern/lock.c \
 	src/kern/waitq.c \
-	src/kern/pipe.c \
-	src/kern/cdev.c \
-	src/kern/devfs.c \
-	src/kern/devfs-attr.c \
+	src/kern/vfs/pipe.c \
+	src/kern/dev/cdev.c \
+	src/kern/dev/devfs.c \
+	src/kern/dev/devfs-attr.c \
 	src/kern/kcrt.c \
 	src/kern/heap.c \
 	src/kern/random.c \
-	src/kern/random-crypto.c \
-	src/kern/system-event.c \
+	src/kern/dev/system-event.c \
 	src/kern/shutdown.c \
-	src/kern/pmem.c \
-	src/kern/cache.c \
-	src/kern/dcache.c \
-	src/kern/uncached.c \
-	src/kern/irq.c \
+	src/kern/dev/pmem.c \
+	src/kern/block/cache.c \
+	src/kern/dev/dcache.c \
+	src/kern/dev/uncached.c \
+	src/kern/dev/irq.c \
 	src/kern/clock.c \
-	src/kern/timer.c \
-	src/kern/sched.c \
-	src/kern/thread.c \
-	src/kern/robust.c \
-	src/kern/robust-logic.c \
-	src/kern/sleep.c \
-	src/kern/buf.c \
-	src/kern/readahead.c \
-	src/kern/writeback.c \
-	src/kern/poll.c \
-	src/kern/usync.c \
-	src/kern/disk.c \
-	src/kern/device-io.c \
-	src/kern/io.c \
-	src/kern/inode.c \
-	src/kern/process.c \
-	src/kern/block-identity.c \
-	src/kern/vfs.c \
-	src/kern/file.c \
-	src/kern/namei.c \
-	src/kern/path-buffer.c \
-	src/kern/namecache.c \
-	src/kern/mount.c \
-	src/kern/backing-claim.c \
-	src/kern/filedesc.c \
-	src/kern/acl.c \
-	src/kern/quota.c \
-	src/kern/tty.c \
-	src/kern/tty-csi.c \
-	src/kern/tty-input.c \
-	src/kern/tty-output.c \
-	src/kern/tty-line.c \
-	src/kern/text-display.c \
-	src/kern/partition.c \
+	src/kern/proc/timer.c \
+	src/kern/sched/sched.c \
+	src/kern/proc/thread.c \
+	src/kern/proc/robust.c \
+	src/kern/proc/robust-logic.c \
+	src/kern/power/sleep.c \
+	src/kern/block/buf.c \
+	src/kern/block/readahead.c \
+	src/kern/block/writeback.c \
+	src/kern/vfs/poll.c \
+	src/kern/proc/usync.c \
+	src/kern/block/disk.c \
+	src/kern/dev/device-io.c \
+	src/kern/block/io.c \
+	src/kern/vfs/inode.c \
+	src/kern/proc/process.c \
+	src/kern/block/block-identity.c \
+	src/kern/vfs/vfs.c \
+	src/kern/vfs/file.c \
+	src/kern/vfs/namei.c \
+	src/kern/vfs/path-buffer.c \
+	src/kern/vfs/namecache.c \
+	src/kern/vfs/mount.c \
+	src/kern/block/backing-claim.c \
+	src/kern/vfs/filedesc.c \
+	src/kern/vfs/acl.c \
+	src/kern/vfs/quota.c \
+	src/kern/tty/tty.c \
+	src/kern/tty/tty-csi.c \
+	src/kern/tty/tty-input.c \
+	src/kern/tty/tty-output.c \
+	src/kern/tty/tty-line.c \
+	src/kern/tty/text-display.c \
+	src/kern/block/partition.c \
 	src/kern/klog.c \
-	src/kern/klog-hal-line.c \
-	src/kern/ptrace.c \
-	src/kern/freeze.c \
-	src/kern/handle.c \
-	src/kern/record-lock.c \
-	src/kern/ipc-logic.c \
-	src/kern/sysv-ipc.c \
-	src/kern/sysv-msg.c \
-	src/kern/sysv-msg-logic.c \
-	src/kern/sysv-shm.c \
-	src/kern/sysv-shm-logic.c \
-	src/kern/posix-mq.c \
-	src/kern/posix-mq-logic.c \
-	src/kern/cred.c \
-	src/kern/signal.c \
-	src/kern/cwdinfo.c \
-	src/kern/elf.c \
-	src/kern/exec.c \
-	src/kern/exec-args.c \
-	src/kern/exec-stack.c \
-	src/kern/sandbox.c \
-	src/kern/user-probe.c \
+	src/kern/proc/ptrace.c \
+	src/kern/power/freeze.c \
+	src/kern/vfs/handle.c \
+	src/kern/vfs/record-lock.c \
+	src/kern/ipc/ipc-logic.c \
+	src/kern/ipc/sysv-ipc.c \
+	src/kern/ipc/sysv-msg.c \
+	src/kern/ipc/sysv-msg-logic.c \
+	src/kern/ipc/sysv-shm.c \
+	src/kern/ipc/sysv-shm-logic.c \
+	src/kern/ipc/posix-mq.c \
+	src/kern/ipc/posix-mq-logic.c \
+	src/kern/proc/cred.c \
+	src/kern/proc/signal.c \
+	src/kern/vfs/cwdinfo.c \
+	src/kern/exec/elf.c \
+	src/kern/exec/exec.c \
+	src/kern/exec/exec-args.c \
+	src/kern/exec/exec-stack.c \
+	src/kern/proc/sandbox.c \
+	src/kern/fault.c \
+	src/kern/test/user-probe.c \
 	src/kern/syscall.c \
 	src/kern/uaccess.c \
 	src/kern/sha256.c \
-	src/kern/tmpfs.c \
-	src/kern/tmpfs-dir.c \
-	src/kern/tmpfs-pages.c \
-	src/kern/tmpfs-slab.c \
-	src/kern/test-checkpoint.c \
+	src/kern/tmpfs/tmpfs.c \
+	src/kern/tmpfs/tmpfs-dir.c \
+	src/kern/tmpfs/tmpfs-pages.c \
+	src/kern/tmpfs/tmpfs-slab.c \
+	src/kern/test/test-checkpoint.c \
 	src/kern/vm/swap.c \
 	src/kern/vm/swap-control.c \
 	src/kern/vm/swap-header.c \
@@ -1550,10 +1549,10 @@ endif
 ifneq ($(filter y,$(CONFIG_KERN_THERMAL)),)
 KERN_CPPFLAGS += -DCONFIG_KERN_THERMAL=1
 KERN_SOURCES += \
-	src/kern/cpuperf.c \
-	src/kern/thermal.c \
-	src/kern/thermal-guard.c \
-	src/kern/thermal-device.c
+	src/kern/power/cpuperf.c \
+	src/kern/power/thermal.c \
+	src/kern/power/thermal-guard.c \
+	src/kern/power/thermal-device.c
 ifneq ($(filter y,$(CONFIG_DRIVER_ACPI)),)
 KERN_SOURCES += \
 	src/drivers/acpi/acpi-thermal.c
@@ -1565,9 +1564,9 @@ endif
 ifneq ($(filter y,$(CONFIG_KERN_DESKTOP_BALANCER)),)
 KERN_CPPFLAGS += -DCONFIG_KERN_DESKTOP_BALANCER=1
 KERN_SOURCES += \
-	src/kern/desktop-balancer.c \
-	src/kern/desktop-balancer-policy.c \
-	src/kern/sched-hint.c
+	src/kern/sched/desktop-balancer.c \
+	src/kern/sched/desktop-balancer-policy.c \
+	src/kern/sched/sched-hint.c
 KERN_MANPAGES += desktop-balancer
 endif
 

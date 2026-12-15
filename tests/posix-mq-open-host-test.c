@@ -6,7 +6,7 @@
  */
 
 /*
- * Host unit test for mq_open in src/kern/posix-mq.c (BUG-787).
+ * Host unit test for mq_open in src/kern/ipc/posix-mq.c (BUG-787).
  *
  * O_CREAT has no effect on a queue that already exists: the open must not
  * look at the attributes, so a zero or over-limit attribute does not fail
@@ -18,7 +18,7 @@
  *
  * cc -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude -Isrc \
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
- *    src/kern/ipc-logic.c src/kern/posix-mq-logic.c \
+ *    src/kern/ipc/ipc-logic.c src/kern/ipc/posix-mq-logic.c \
  *    tests/posix-mq-open-host-test.c -o <out> && <out>
  *
  * -DMQ_TEST_SOURCE=\"path\" tests another copy of posix-mq.c (mutations).
@@ -40,7 +40,7 @@
 #include <uapi/fcntl.h>
 #include <uapi/posix-mq.h>
 
-/* Host stubs for the kernel primitives used by src/kern/posix-mq.c. */
+/* Host stubs for the kernel primitives used by src/kern/ipc/posix-mq.c. */
 #define KERN_KERN_CLOCK_H
 #define KERN_KERN_CRED_H
 #define KERN_KERN_FILE_H
@@ -272,7 +272,7 @@ static int filedesc_get_file(struct filedesc *fd, int d, struct file **f) { (voi
 #ifdef MQ_TEST_SOURCE
 #include MQ_TEST_SOURCE
 #else
-#include "kern/posix-mq.c"
+#include "kern/ipc/posix-mq.c"
 #endif
 
 static void

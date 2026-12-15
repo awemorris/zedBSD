@@ -19,7 +19,7 @@
  *
  * Build and run from the top of the tree (LP64 user):
  *   cc -std=c99 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
- *      -DKERN_USER_ABI_LP64 -Iinclude src/kern/exec-stack.c \
+ *      -DKERN_USER_ABI_LP64 -Iinclude src/kern/exec/exec-stack.c \
  *      tests/exec-stack-host-test.c -o build/tmp/exec-stack-host-test
  *   build/tmp/exec-stack-host-test
  *

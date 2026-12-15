@@ -6,12 +6,14 @@
  */
 
 /*
- * User trap handling and the test probes that observe it.
+ * The entries the HAL calls for a trap it cannot finish itself.
  *
- * The HAL reports every user-mode interrupt and fault here.  A page fault
- * is first offered to the address space; every other fault, or a page
- * fault the address space rejects, becomes a signal.  The probe records
- * let tests observe the last trap without a debugger.
+ * The HAL reports every user-mode interrupt and fault to
+ * kernel_user_fault_handler().  A page fault is first offered to the address
+ * space; every other fault, or a page fault the address space rejects,
+ * becomes a signal.  A fault of the kernel's own mode goes to
+ * kernel_sys_fault_handler(), which keeps it in the log and leaves the stop
+ * to the HAL.
  */
 
 #include "kern/user-probe.h"
@@ -27,11 +29,6 @@
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
-
-volatile struct user_fault_probe user_fault_probe;
-
-_Static_assert(sizeof(user_fault_probe.fault_address) == sizeof(uintptr_t),
-	       "user fault address width must match uintptr_t");
 
 /*
  * Handles a user-mode fault.
@@ -195,18 +192,6 @@ out:
 
 	/* Reports whether the trap was handled. */
 	return result;
-}
-
-/*
- * Clears the fault probe.
- */
-void
-user_probe_init(
-	void)
-{
-	/* Invalidates the record and restarts its counter. */
-	user_fault_probe.magic = 0;
-	user_fault_probe.count = 0;
 }
 
 /*

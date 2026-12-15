@@ -29,7 +29,7 @@
  * user), the shells and commands, and the sftp subsystem.  The monitor
  * stays to sign re-exchanges and to write the login records, and ends
  * when the session process does.  The kernel refuses to let one process
- * trace another that changed its identity (src/kern/cred.c), so the
+ * trace another that changed its identity (src/kern/proc/cred.c), so the
  * pre-authentication processes of two connections, both uid sshd, cannot
  * read each other.
  *

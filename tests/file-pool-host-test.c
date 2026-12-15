@@ -8,7 +8,7 @@
 /*
  * Runs the pool of open files on the host.
  *
- * The kernel source src/kern/file.c is included into this file, so the
+ * The kernel source src/kern/vfs/file.c is included into this file, so the
  * pool functions (the limit for a machine's memory, the chunked table, the
  * free list, and the places kept for the superuser) run as they are built.
  * Only what they call outside the file is replaced here.  The rest of
@@ -50,7 +50,7 @@
 #define hal_atomic_relax() test_relax()
 static void test_relax(void);
 
-#include "../src/kern/file.c"
+#include "../src/kern/vfs/file.c"
 
 int printf(const char *, ...);
 void abort(void);

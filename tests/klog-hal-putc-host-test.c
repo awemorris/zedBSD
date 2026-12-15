@@ -8,7 +8,7 @@
 /*
  * Runs the kernel log's path for the HAL's characters on the host.
  *
- * The kernel source src/kern/klog.c and the line pool it uses are included
+ * The kernel source src/kern/klog.c, with the line pool in it, is included
  * into this file, so the log runs as it is built.  Everything the log calls
  * outside the file is replaced here: the interrupt state and the CPU
  * number can be set by a case, the spin lock refuses a second take by the
@@ -42,7 +42,6 @@
  * The last line is "klog-hal-putc-host-test: PASS".
  */
 
-#include "../src/kern/klog-hal-line.c"
 #include "../src/kern/klog.c"
 
 #define CHECK(condition)						\

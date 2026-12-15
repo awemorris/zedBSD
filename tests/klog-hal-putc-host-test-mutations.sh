@@ -21,7 +21,6 @@ mutate() {
 	n=$((n + 1))
 	mkdir -p "$WORK/$id/src/kern" "$WORK/$id/tests"
 	cp "$ROOT/src/kern/klog.c" "$WORK/$id/src/kern/klog.c"
-	cp "$ROOT/src/kern/klog-hal-line.c" "$WORK/$id/src/kern/klog-hal-line.c"
 	cp "$ROOT/tests/klog-hal-putc-host-test.c" "$WORK/$id/tests/klog-hal-putc-host-test.c"
 	perl -0pi -e "$expr" "$WORK/$id/src/kern/klog.c"
 	if cmp -s "$ROOT/src/kern/klog.c" "$WORK/$id/src/kern/klog.c"; then

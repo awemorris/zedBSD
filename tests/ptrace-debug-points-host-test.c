@@ -8,7 +8,7 @@
 /*
  * Runs the kernel's PT_SET_DEBUG_POINTS request on the host.
  *
- * The kernel source src/kern/ptrace.c is included into this file, so the
+ * The kernel source src/kern/proc/ptrace.c is included into this file, so the
  * request runs as it is built.  The processor's debug point setter is a
  * model that records how often it is called and with which set, and the
  * address range of user processes is modelled as [0x10000, 0x800000000000).
@@ -31,7 +31,7 @@
  * The last line is "ptrace-debug-points-host-test: PASS".
  */
 
-#include "../src/kern/ptrace.c"
+#include "../src/kern/proc/ptrace.c"
 
 int printf(const char *, ...);
 void abort(void);

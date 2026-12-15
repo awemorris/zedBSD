@@ -14,7 +14,7 @@
  * are read to their end without showing up as text.
  *
  * Build and run from the top of the tree:
- *   cc -std=c99 -O2 -Wall -Wextra -Werror -Isrc src/kern/tty-csi.c \
+ *   cc -std=c99 -O2 -Wall -Wextra -Werror -Isrc src/kern/tty/tty-csi.c \
  *      tests/tty-csi-host-test.c -o build/tmp/tty-csi-host-test
  *   build/tmp/tty-csi-host-test
  */
@@ -22,7 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "kern/tty-csi.h"
+#include "kern/tty/tty-csi.h"
 
 /* The console grid the position checks clamp against. */
 #define TEST_ROWS 25U

@@ -4,7 +4,7 @@
 #   sh tests/exec-stack-host-test-mutations.sh [WORKDIR]
 #
 # Each mutation changes one thing in a copy of include/kern/exec-stack.h or
-# src/kern/exec-stack.c; the test must FAIL for it.  Prints `Mn: KILLED` or
+# src/kern/exec/exec-stack.c; the test must FAIL for it.  Prints `Mn: KILLED` or
 # `Mn: SURVIVED` and a last line with the count; exits 1 if any mutation
 # survived or did not apply.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -23,7 +23,7 @@ mutate() {
 	n=$((n + 1))
 	mkdir -p "$WORK/$id/kern"
 	cp "$ROOT/include/kern/exec-stack.h" "$WORK/$id/kern/exec-stack.h"
-	cp "$ROOT/src/kern/exec-stack.c" "$WORK/$id/exec-stack.c"
+	cp "$ROOT/src/kern/exec/exec-stack.c" "$WORK/$id/exec-stack.c"
 	if [ "$which" = h ]; then
 		target="$WORK/$id/kern/exec-stack.h"
 	else
@@ -31,7 +31,7 @@ mutate() {
 	fi
 	perl -0pi -e "$expr" "$target"
 	if { [ "$which" = h ] && cmp -s "$ROOT/include/kern/exec-stack.h" "$target"; } ||
-	    { [ "$which" = c ] && cmp -s "$ROOT/src/kern/exec-stack.c" "$target"; }; then
+	    { [ "$which" = c ] && cmp -s "$ROOT/src/kern/exec/exec-stack.c" "$target"; }; then
 		echo "$id: NOT APPLIED"
 		survived=$((survived + 1))
 		return

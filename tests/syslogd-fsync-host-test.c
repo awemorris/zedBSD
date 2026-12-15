@@ -134,7 +134,7 @@ static void
 test_panic_lines(void)
 {
 	check(panic_in("kernel panic: out of memory\n") == 1, "panic line");
-	check(panic_in("fatal: src/kern/sched.c:10: queue empty\n") == 1,
+	check(panic_in("fatal: src/kern/sched/sched.c:10: queue empty\n") == 1,
 	      "fatal line");
 	check(panic_in("boot ok\nkernel panic: x\n") == 1, "panic after other line");
 	check(panic_in("boot ok\nfatal: a:1: b") == 1, "last line without newline");

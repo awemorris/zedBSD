@@ -6,7 +6,7 @@
  */
 
 /*
- * Host unit test for the character device registry in src/kern/cdev.c.
+ * Host unit test for the character device registry in src/kern/dev/cdev.c.
  *
  * Two published devices never share a name or a device number, because the
  * device number is what stat reports and what devfs keys permissions by.  A
@@ -36,7 +36,7 @@
 #include <uapi/poll.h>
 #include <uapi/types.h>
 
-/* Host stubs for the kernel headers used by src/kern/cdev.c. */
+/* Host stubs for the kernel headers used by src/kern/dev/cdev.c. */
 #define KERN_KERN_ATOMIC_H
 #define KERN_KERN_FILE_H
 #define KERN_KERN_KCRT_H
@@ -172,7 +172,7 @@ kern_logf(const char *format, ...)
 }
 
 #ifndef CDEV_TEST_SOURCE
-#define CDEV_TEST_SOURCE "../src/kern/cdev.c"
+#define CDEV_TEST_SOURCE "../src/kern/dev/cdev.c"
 #endif
 #include CDEV_TEST_SOURCE
 

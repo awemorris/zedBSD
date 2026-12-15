@@ -22,13 +22,13 @@ General rules:
   fields.
 - Node mode is 0666 by default; this does not override the handlers' own
   privilege checks or the graphics ownership rule. Node policy is in
-  [`devfs.c`](../../src/kern/devfs.c).
+  [`devfs.c`](../../src/kern/dev/devfs.c).
 
 ## Text console: `/dev/console`
 
 Declared in [`<uapi/console.h>`](../../include/uapi/console.h), served by
 [`console.c`](../../src/drivers/generic/console.c) and
-[`tty.c`](../../src/kern/tty.c). Reading, writing, polling and termios take the
+[`tty.c`](../../src/kern/tty/tty.c). Reading, writing, polling and termios take the
 ordinary TTY path. The text display controls use ioctl group `'c'`:
 
 | Number | Request (`KERN_CONSOLE_`) | Record |

@@ -25,4 +25,4 @@ AAT の image。
 人が撮影を見て判断（needs-person）。
 
 ## 注記
-原因（2026-10-09 P1）: 新しい pty の大きさが console の text の大きさ（例 160 列）で、ls がその幅で並べ、Emacs の窓で折り返していた。kernel（`src/kern/tty.c`）で新しい pty の大きさを 0 にした。崩れていたら BUG-242 を再び開く（`stty size` の値を ticket に）。 helper は `plan/tools/aat/scenarios/helpers_bugs.py`、一覧と読み方は `plan/agents/bug-ui-sweep-20261008.md`（q911）。
+原因（2026-10-09 P1）: 新しい pty の大きさが console の text の大きさ（例 160 列）で、ls がその幅で並べ、Emacs の窓で折り返していた。kernel（`src/kern/tty/tty.c`）で新しい pty の大きさを 0 にした。崩れていたら BUG-242 を再び開く（`stty size` の値を ticket に）。 helper は `plan/tools/aat/scenarios/helpers_bugs.py`、一覧と読み方は `plan/agents/bug-ui-sweep-20261008.md`（q911）。

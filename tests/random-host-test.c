@@ -11,7 +11,7 @@
  *
  * cc -std=c99 -O1 -Wall -Wextra -Werror -DHAL_ARCH_X86_64 -Iinclude -Isrc \
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
- *    tests/random-host-test.c src/kern/random-crypto.c -o <out> && <out>
+ *    tests/random-host-test.c -o <out> && <out>
  */
 
 #include <stdbool.h>

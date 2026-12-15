@@ -182,7 +182,7 @@ extern "C" {
 
 /*
  * The value of a terminal control character that is disabled; the
- * terminal driver uses the same byte (src/kern/tty.c, TTY_VDISABLE).
+ * terminal driver uses the same byte (src/kern/tty/tty.c, TTY_VDISABLE).
  */
 #define _POSIX_VDISABLE ((unsigned char)0xff)
 

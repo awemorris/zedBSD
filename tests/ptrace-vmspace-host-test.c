@@ -9,7 +9,7 @@
  * Runs the kernel's reads and writes of a traced process on the host
  * (BUG-792).
  *
- * The kernel source src/kern/ptrace.c is included into this file, so the
+ * The kernel source src/kern/proc/ptrace.c is included into this file, so the
  * requests run as they are built.  The address space of the traced process
  * is a model that counts the references taken and given back, and refuses
  * any use of it while none is held: a tracer that reads a process while the
@@ -34,7 +34,7 @@
  * The last line is "ptrace-vmspace-host-test: PASS".
  */
 
-#include "../src/kern/ptrace.c"
+#include "../src/kern/proc/ptrace.c"
 
 int printf(const char *, ...);
 void abort(void);

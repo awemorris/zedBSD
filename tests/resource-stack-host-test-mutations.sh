@@ -3,7 +3,7 @@
 #
 #   sh tests/resource-stack-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/kern/resource.c or
+# Each mutation changes one thing in a copy of src/kern/proc/resource.c or
 # include/kern/exec-stack.h; the test must FAIL for it.  Prints `Mn: KILLED`
 # or `Mn: SURVIVED` and a last line with the count; exits 1 if any mutation
 # survived, did not apply or did not build.
@@ -24,13 +24,13 @@ mutate() {
 	n=$((n + 1))
 	mkdir -p "$WORK/$id/kern"
 	cp "$ROOT/include/kern/exec-stack.h" "$WORK/$id/kern/exec-stack.h"
-	cp "$ROOT/src/kern/resource.c" "$WORK/$id/resource.c"
+	cp "$ROOT/src/kern/proc/resource.c" "$WORK/$id/resource.c"
 	if [ "$which" = h ]; then
 		target="$WORK/$id/kern/exec-stack.h"
 		original="$ROOT/include/kern/exec-stack.h"
 	else
 		target="$WORK/$id/resource.c"
-		original="$ROOT/src/kern/resource.c"
+		original="$ROOT/src/kern/proc/resource.c"
 	fi
 	perl -0pi -e "$expr" "$target"
 	if cmp -s "$original" "$target"; then
@@ -38,7 +38,7 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	sed "s|\"../src/kern/resource.c\"|\"$WORK/$id/resource.c\"|" "$ROOT/tests/resource-stack-host-test.c" > "$WORK/$id/test.c"
+	sed "s|\"../src/kern/proc/resource.c\"|\"$WORK/$id/resource.c\"|" "$ROOT/tests/resource-stack-host-test.c" > "$WORK/$id/test.c"
 	if ! clang -std=gnu11 -O1 -Wall -Wextra -ffreestanding -nostdinc -isystem "$RES" \
 	    -DKERN_UAPI_NATIVE -I"$WORK/$id" -I"$ROOT/include" -I"$ROOT/include/libc" -I"$ROOT/src" \
 	    "$WORK/$id/test.c" -o "$WORK/$id/test" >"$WORK/$id/build.log" 2>&1; then
