@@ -7465,7 +7465,12 @@ sys_linkat_call(
 	if (error == 0)
 		parent_valid = 1;
 
-	/* Links under the mount's namespace transaction. */
+	/*
+	 * Links under the mount's namespace transaction.
+	 *
+	 * The target was resolved outside the transaction, so inode_link
+	 * checks again that it still has a name.
+	 */
 	if (error == 0)
 		mount_vfs_transaction_enter(parent.p_mount);
 	if (error == 0)

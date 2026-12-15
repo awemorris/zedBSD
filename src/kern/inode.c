@@ -2623,6 +2623,17 @@ inode_link_locked(
 	if (readonly(directory))
 		return EROFS;
 
+	/*
+	 * Refuses a target whose last name was removed.
+	 *
+	 * The caller resolved the target before it entered the namespace
+	 * transaction, so a removal that won the transaction may have taken
+	 * the last name since.  Linking it again would give a name to an
+	 * inode that is already marked dead.
+	 */
+	if ((target->i_flags & INODE_DEAD) != 0)
+		return ENOENT;
+
 	/* Excludes conflicting claims on the target for the link. */
 	error = backing_mutation_begin_inode(target, &guard);
 	if (error != 0)
