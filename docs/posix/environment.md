@@ -35,7 +35,7 @@ A variable is `supported` when its name appears as a string in `src/libc`, the s
 | `HOME` | supported | P | referenced in api, bluetoothd, common, newgrp, nohup, openbsd-glob.c |
 | `IFS` | supported | P | referenced in sh |
 | `LANG` | supported | P | referenced in catalog.c, i18n, locale, locale.c, sh, ssh |
-| `LANGUAGE` | missing | P | no reference in the tree |
+| `LANGUAGE` | supported | P | read by the gettext family, not used when the locale of the category is C or POSIX (`src/libc/locale.c`) |
 | `LC_ALL` | supported | P | referenced in i18n, locale, locale.c, sh |
 | `LC_COLLATE` | supported | P | referenced in locale, localedef |
 | `LC_CTYPE` | supported | P | referenced in locale, localedef, sh |

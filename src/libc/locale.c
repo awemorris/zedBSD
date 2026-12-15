@@ -48,6 +48,10 @@ static mbstate_t bootstrap_states[3];
 #define DOMAIN_BINDING_COUNT 16U
 #define DOMAIN_CODESET_LENGTH 64U
 #define MESSAGE_CATALOG_COUNT 16U
+#define PLURAL_NODE_COUNT 64U
+#define PLURAL_DEPTH_LIMIT 24U
+#define LANGUAGE_LENGTH 1024U
+#define LOCALE_NAME_LENGTH 64U
 
 struct domain_binding {
 	char name[TEXTDOMAIN_MAX + 1U];
@@ -58,8 +62,54 @@ struct domain_binding {
 	unsigned codeset_set;
 };
 
+enum plural_operation {
+	PLURAL_VARIABLE,
+	PLURAL_NUMBER,
+	PLURAL_NOT,
+	PLURAL_MULTIPLY,
+	PLURAL_DIVIDE,
+	PLURAL_REMAINDER,
+	PLURAL_ADD,
+	PLURAL_SUBTRACT,
+	PLURAL_LESS,
+	PLURAL_GREATER,
+	PLURAL_LESS_EQUAL,
+	PLURAL_GREATER_EQUAL,
+	PLURAL_EQUAL,
+	PLURAL_NOT_EQUAL,
+	PLURAL_AND,
+	PLURAL_OR,
+	PLURAL_CONDITIONAL
+};
+
+/*
+ * One node of a plural expression.
+ *
+ * The operands are indexes of other nodes.  An expression is a tree that
+ * lives in the node array of its catalog, so it needs no allocation.
+ */
+struct plural_node {
+	unsigned long value;
+	uint8_t operation;
+	uint8_t first;
+	uint8_t second;
+	uint8_t third;
+};
+
+struct plural_parser {
+	const char *cursor;
+	struct plural_node *nodes;
+	unsigned count;
+	unsigned depth;
+	int failed;
+};
+
 struct message_catalog {
 	char path[PATH_MAX + 1U];
+	struct plural_node plural_nodes[PLURAL_NODE_COUNT];
+	unsigned long plural_forms;
+	unsigned plural_root;
+	unsigned plural_valid;
 	unsigned char *data;
 	size_t size;
 	uint32_t strings;
@@ -685,6 +735,441 @@ catalog_validate(struct message_catalog *catalog)
 	return 1;
 }
 
+/*
+ * Finds the entry of a message catalog whose original string is the given
+ * identifier, and gives the translated strings of the entry.
+ *
+ * A plural entry's original is the singular and the plural identifier
+ * separated by a null byte, and its translation is the forms separated the
+ * same way; the identifier matches an original when it equals the original
+ * or its first part.
+ */
+static int
+catalog_entry(struct message_catalog *catalog, const char *identifier,
+	      const char **translated, uint32_t *translated_length)
+{
+	const unsigned char *data = catalog->data;
+	size_t identifier_length = strlen(identifier);
+	uint32_t index;
+
+	for (index = 0; index < catalog->strings; index++) {
+		uint32_t length = catalog_word(
+		    data + catalog->originals + index * 8U, catalog->swapped);
+		uint32_t offset =
+		    catalog_word(data + catalog->originals + index * 8U + 4U,
+				 catalog->swapped);
+
+		if (length < identifier_length ||
+		    memcmp(data + offset, identifier, identifier_length) != 0 ||
+		    (length != identifier_length &&
+		     data[offset + identifier_length] != 0))
+			continue;
+		*translated_length =
+		    catalog_word(data + catalog->translations + index * 8U,
+				 catalog->swapped);
+		*translated = (const char *)data +
+			      catalog_word(data + catalog->translations +
+					       index * 8U + 4U,
+					   catalog->swapped);
+		return 1;
+	}
+	return 0;
+}
+
+static void
+plural_space(struct plural_parser *parser)
+{
+	while (*parser->cursor == ' ' || *parser->cursor == '\t')
+		parser->cursor++;
+}
+
+static unsigned
+plural_node_add(struct plural_parser *parser, unsigned operation,
+		unsigned long value, unsigned first, unsigned second,
+		unsigned third)
+{
+	struct plural_node *node;
+
+	if (parser->count >= PLURAL_NODE_COUNT) {
+		parser->failed = 1;
+		return 0;
+	}
+	node = &parser->nodes[parser->count];
+	node->operation = (uint8_t)operation;
+	node->value = value;
+	node->first = (uint8_t)first;
+	node->second = (uint8_t)second;
+	node->third = (uint8_t)third;
+	return parser->count++;
+}
+
+static unsigned plural_conditional(struct plural_parser *parser);
+
+static unsigned
+plural_primary(struct plural_parser *parser)
+{
+	unsigned long value = 0;
+	unsigned result;
+
+	plural_space(parser);
+	if (parser->failed || parser->depth >= PLURAL_DEPTH_LIMIT) {
+		parser->failed = 1;
+		return 0;
+	}
+	if (*parser->cursor == 'n') {
+		parser->cursor++;
+		return plural_node_add(parser, PLURAL_VARIABLE, 0, 0, 0, 0);
+	}
+	if (*parser->cursor == '(') {
+		parser->cursor++;
+		parser->depth++;
+		result = plural_conditional(parser);
+		parser->depth--;
+		plural_space(parser);
+		if (*parser->cursor != ')') {
+			parser->failed = 1;
+			return 0;
+		}
+		parser->cursor++;
+		return result;
+	}
+	if (*parser->cursor < '0' || *parser->cursor > '9') {
+		parser->failed = 1;
+		return 0;
+	}
+	while (*parser->cursor >= '0' && *parser->cursor <= '9') {
+		unsigned digit = (unsigned)(*parser->cursor - '0');
+
+		if (value > (ULONG_MAX - digit) / 10UL) {
+			parser->failed = 1;
+			return 0;
+		}
+		value = value * 10UL + digit;
+		parser->cursor++;
+	}
+	return plural_node_add(parser, PLURAL_NUMBER, value, 0, 0, 0);
+}
+
+static unsigned
+plural_unary(struct plural_parser *parser)
+{
+	unsigned operand;
+
+	plural_space(parser);
+	if (*parser->cursor == '!' && parser->cursor[1] != '=') {
+		parser->cursor++;
+		if (parser->depth >= PLURAL_DEPTH_LIMIT) {
+			parser->failed = 1;
+			return 0;
+		}
+		parser->depth++;
+		operand = plural_unary(parser);
+		parser->depth--;
+		return plural_node_add(parser, PLURAL_NOT, 0, operand, 0, 0);
+	}
+	return plural_primary(parser);
+}
+
+/*
+ * Reads one binary operator at the cursor out of a table of operator
+ * spellings and returns its operation, or -1 when the cursor is at none of
+ * them.  A longer spelling is listed before a shorter one it starts with.
+ */
+static int
+plural_operator(struct plural_parser *parser, const char *const *spellings,
+		const uint8_t *operations)
+{
+	unsigned index;
+
+	plural_space(parser);
+	for (index = 0; spellings[index] != NULL; index++) {
+		size_t length = strlen(spellings[index]);
+
+		if (strncmp(parser->cursor, spellings[index], length) == 0) {
+			parser->cursor += length;
+			return operations[index];
+		}
+	}
+	return -1;
+}
+
+static unsigned plural_level(struct plural_parser *parser, unsigned level);
+
+static unsigned
+plural_binary(struct plural_parser *parser, unsigned level,
+	      const char *const *spellings, const uint8_t *operations)
+{
+	unsigned left = plural_level(parser, level + 1U);
+	int operation;
+
+	while (!parser->failed) {
+		unsigned right;
+
+		operation = plural_operator(parser, spellings, operations);
+		if (operation < 0)
+			break;
+		right = plural_level(parser, level + 1U);
+		left = plural_node_add(parser, (unsigned)operation, 0, left,
+				       right, 0);
+	}
+	return left;
+}
+
+/*
+ * Reads the operators of one precedence level of the expression of a plural
+ * form, from the loosest binding level 0 (||) to the tightest level 5.
+ */
+static unsigned
+plural_level(struct plural_parser *parser, unsigned level)
+{
+	static const char *const or_spellings[] = {"||", NULL};
+	static const uint8_t or_operations[] = {PLURAL_OR};
+	static const char *const and_spellings[] = {"&&", NULL};
+	static const uint8_t and_operations[] = {PLURAL_AND};
+	static const char *const equal_spellings[] = {"==", "!=", NULL};
+	static const uint8_t equal_operations[] = {PLURAL_EQUAL,
+						   PLURAL_NOT_EQUAL};
+	static const char *const relation_spellings[] = {"<=", ">=", "<", ">",
+							 NULL};
+	static const uint8_t relation_operations[] = {
+	    PLURAL_LESS_EQUAL, PLURAL_GREATER_EQUAL, PLURAL_LESS,
+	    PLURAL_GREATER};
+	static const char *const add_spellings[] = {"+", "-", NULL};
+	static const uint8_t add_operations[] = {PLURAL_ADD, PLURAL_SUBTRACT};
+	static const char *const multiply_spellings[] = {"*", "/", "%", NULL};
+	static const uint8_t multiply_operations[] = {
+	    PLURAL_MULTIPLY, PLURAL_DIVIDE, PLURAL_REMAINDER};
+
+	switch (level) {
+	case 0U:
+		return plural_binary(parser, 0U, or_spellings, or_operations);
+	case 1U:
+		return plural_binary(parser, 1U, and_spellings, and_operations);
+	case 2U:
+		return plural_binary(parser, 2U, equal_spellings,
+				     equal_operations);
+	case 3U:
+		return plural_binary(parser, 3U, relation_spellings,
+				     relation_operations);
+	case 4U:
+		return plural_binary(parser, 4U, add_spellings, add_operations);
+	case 5U:
+		return plural_binary(parser, 5U, multiply_spellings,
+				     multiply_operations);
+	default:
+		return plural_unary(parser);
+	}
+}
+
+static unsigned
+plural_conditional(struct plural_parser *parser)
+{
+	unsigned condition = plural_level(parser, 0U);
+	unsigned yes, no;
+
+	plural_space(parser);
+	if (parser->failed || *parser->cursor != '?')
+		return condition;
+	parser->cursor++;
+	if (parser->depth >= PLURAL_DEPTH_LIMIT) {
+		parser->failed = 1;
+		return 0;
+	}
+	parser->depth++;
+	yes = plural_conditional(parser);
+	plural_space(parser);
+	if (*parser->cursor != ':') {
+		parser->failed = 1;
+		parser->depth--;
+		return 0;
+	}
+	parser->cursor++;
+	no = plural_conditional(parser);
+	parser->depth--;
+	return plural_node_add(parser, PLURAL_CONDITIONAL, 0, condition, yes,
+			       no);
+}
+
+/*
+ * Evaluates one node for the count n.  It gives 0 when the expression
+ * divides by zero, and the value through the result.
+ */
+static int
+plural_evaluate(const struct plural_node *nodes, unsigned index,
+		unsigned long n, unsigned long *result)
+{
+	const struct plural_node *node = &nodes[index];
+	unsigned long left, right;
+
+	switch (node->operation) {
+	case PLURAL_VARIABLE:
+		*result = n;
+		return 1;
+	case PLURAL_NUMBER:
+		*result = node->value;
+		return 1;
+	case PLURAL_NOT:
+		if (!plural_evaluate(nodes, node->first, n, &left))
+			return 0;
+		*result = left == 0;
+		return 1;
+	case PLURAL_AND:
+	case PLURAL_OR:
+		if (!plural_evaluate(nodes, node->first, n, &left))
+			return 0;
+		if ((node->operation == PLURAL_AND) == (left == 0)) {
+			*result = left != 0;
+			return 1;
+		}
+		if (!plural_evaluate(nodes, node->second, n, &right))
+			return 0;
+		*result = right != 0;
+		return 1;
+	case PLURAL_CONDITIONAL:
+		if (!plural_evaluate(nodes, node->first, n, &left))
+			return 0;
+		return plural_evaluate(nodes, left != 0 ? node->second
+							: node->third,
+				       n, result);
+	default:
+		break;
+	}
+	if (!plural_evaluate(nodes, node->first, n, &left) ||
+	    !plural_evaluate(nodes, node->second, n, &right))
+		return 0;
+	switch (node->operation) {
+	case PLURAL_MULTIPLY:
+		*result = left * right;
+		return 1;
+	case PLURAL_DIVIDE:
+	case PLURAL_REMAINDER:
+		if (right == 0)
+			return 0;
+		*result = node->operation == PLURAL_DIVIDE ? left / right
+							   : left % right;
+		return 1;
+	case PLURAL_ADD:
+		*result = left + right;
+		return 1;
+	case PLURAL_SUBTRACT:
+		*result = left - right;
+		return 1;
+	case PLURAL_LESS:
+		*result = left < right;
+		return 1;
+	case PLURAL_GREATER:
+		*result = left > right;
+		return 1;
+	case PLURAL_LESS_EQUAL:
+		*result = left <= right;
+		return 1;
+	case PLURAL_GREATER_EQUAL:
+		*result = left >= right;
+		return 1;
+	case PLURAL_EQUAL:
+		*result = left == right;
+		return 1;
+	case PLURAL_NOT_EQUAL:
+		*result = left != right;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Reads the Plural-Forms line of the header of a catalog, which is the
+ * translation of the empty identifier, into the catalog.
+ *
+ * A catalog without the line, or with one that cannot be read, keeps the
+ * rule of two forms where only 1 selects the first.
+ */
+static void
+catalog_plural_load(struct message_catalog *catalog)
+{
+	static const char name[] = "Plural-Forms:";
+	const char *header;
+	uint32_t header_length;
+	struct plural_parser parser;
+	unsigned long forms = 0;
+	unsigned root = 0;
+	unsigned have_forms = 0, have_plural = 0;
+	const char *line;
+
+	catalog->plural_valid = 0;
+	if (!catalog_entry(catalog, "", &header, &header_length))
+		return;
+	for (line = header; *line != '\0'; line++) {
+		if (line != header && line[-1] != '\n')
+			continue;
+		if (strncmp(line, name, sizeof(name) - 1U) == 0)
+			break;
+	}
+	if (*line == '\0')
+		return;
+	memset(&parser, 0, sizeof(parser));
+	parser.cursor = line + sizeof(name) - 1U;
+	parser.nodes = catalog->plural_nodes;
+	for (;;) {
+		plural_space(&parser);
+		if (strncmp(parser.cursor, "nplurals", 8U) == 0) {
+			parser.cursor += 8U;
+			plural_space(&parser);
+			if (*parser.cursor++ != '=')
+				return;
+			plural_space(&parser);
+			if (*parser.cursor < '0' || *parser.cursor > '9')
+				return;
+			forms = 0;
+			while (*parser.cursor >= '0' && *parser.cursor <= '9') {
+				forms = forms * 10UL +
+					(unsigned)(*parser.cursor++ - '0');
+				if (forms > 1000UL)
+					return;
+			}
+			have_forms = 1;
+		} else if (strncmp(parser.cursor, "plural", 6U) == 0) {
+			parser.cursor += 6U;
+			plural_space(&parser);
+			if (*parser.cursor++ != '=')
+				return;
+			parser.count = 0;
+			root = plural_conditional(&parser);
+			plural_space(&parser);
+			if (parser.failed ||
+			    (*parser.cursor != ';' && *parser.cursor != '\n' &&
+			     *parser.cursor != '\0'))
+				return;
+			have_plural = 1;
+		} else
+			break;
+		plural_space(&parser);
+		if (*parser.cursor != ';')
+			break;
+		parser.cursor++;
+	}
+	if (!have_forms || !have_plural || forms == 0)
+		return;
+	catalog->plural_forms = forms;
+	catalog->plural_root = root;
+	catalog->plural_valid = 1;
+}
+
+/*
+ * Gives the number of the form that the catalog selects for n.
+ */
+static unsigned long
+catalog_plural_form(const struct message_catalog *catalog, unsigned long n)
+{
+	unsigned long form;
+
+	if (catalog->plural_valid &&
+	    plural_evaluate(catalog->plural_nodes, catalog->plural_root, n,
+			    &form))
+		return form < catalog->plural_forms ? form : 0UL;
+	return n != 1UL ? 1UL : 0UL;
+}
+
 static struct message_catalog *
 catalog_cached_locked(const char *path)
 {
@@ -743,6 +1228,7 @@ catalog_load(const char *path)
 		free(loaded.data);
 		return NULL;
 	}
+	catalog_plural_load(&loaded);
 	locale_lock();
 	catalog = catalog_cached_locked(path);
 	if (catalog != NULL) {
@@ -781,12 +1267,28 @@ message_locale(int category, locale_t locale)
 	return __atomic_load_n(&global_category[category], __ATOMIC_ACQUIRE);
 }
 
+static const char *const message_category_names[LOCALE_CATEGORY_COUNT] = {
+    "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY",
+    "LC_MESSAGES"};
+
+static int
+locale_name_is_c(const char *name)
+{
+	return !strcmp(name, "C") || !strcmp(name, "POSIX");
+}
+
+/*
+ * Builds dirname/localename/categoryname/textdomainname.mo.
+ *
+ * The trailing slashes of the directory of the domain are dropped.
+ */
 static int
 message_catalog_path(char *path, size_t size, const char *domainname,
-		     struct __locale *locale)
+		     const char *category_name, const char *locale_name)
 {
 	struct domain_binding *binding;
 	const char *directory;
+	size_t directory_length;
 	int length;
 
 	locale_lock();
@@ -794,8 +1296,12 @@ message_catalog_path(char *path, size_t size, const char *domainname,
 	directory = binding != NULL && binding->directory_set
 			? binding->directory
 			: default_locale_directory;
-	length = snprintf(path, size, "%s/%s/LC_MESSAGES/%s.mo", directory,
-			  locale->name, domainname);
+	directory_length = strlen(directory);
+	while (directory_length != 0 && directory[directory_length - 1U] == '/')
+		directory_length--;
+	length = snprintf(path, size, "%.*s/%s/%s/%s.mo",
+			  (int)directory_length, directory, locale_name,
+			  category_name, domainname);
 	locale_unlock();
 	return length >= 0 && (size_t)length < size;
 }
@@ -804,46 +1310,157 @@ static const char *
 catalog_translation(struct message_catalog *catalog, const char *identifier,
 		    unsigned long int number, int plural)
 {
-	const unsigned char *data = catalog->data;
-	size_t identifier_length = strlen(identifier);
-	uint32_t index;
+	const char *translated;
+	uint32_t translated_length;
+	unsigned long form = 0;
 
-	for (index = 0; index < catalog->strings; index++) {
-		uint32_t length = catalog_word(
-		    data + catalog->originals + index * 8U, catalog->swapped);
-		uint32_t offset =
-		    catalog_word(data + catalog->originals + index * 8U + 4U,
-				 catalog->swapped);
-		uint32_t translated_length;
-		uint32_t translated_offset;
-		const char *translated;
-		unsigned form;
+	if (!catalog_entry(catalog, identifier, &translated,
+			   &translated_length))
+		return NULL;
+	if (plural)
+		form = catalog_plural_form(catalog, number);
+	while (form != 0) {
+		size_t current = strlen(translated) + 1U;
 
-		if (length < identifier_length ||
-		    memcmp(data + offset, identifier, identifier_length) != 0 ||
-		    (length != identifier_length &&
-		     data[offset + identifier_length] != 0))
+		if (current > translated_length)
+			return NULL;
+		translated += current;
+		translated_length -= (uint32_t)current;
+		form--;
+	}
+	return translated[0] != '\0' ? translated : NULL;
+}
+
+/*
+ * Looks a message up in the catalogs of one locale name.
+ *
+ * The name is tried as it is, then with parts of it left out, the most
+ * specific first and down to the language alone: a modifier counts for more
+ * than a territory, and a territory for more than a codeset.  A name with no
+ * language before its first dot, underscore or at sign, or with a slash, is
+ * not a locale name.
+ */
+static const char *
+message_lookup_name(const char *domain, const char *category_name,
+		    const char *name, const char *identifier,
+		    unsigned long int number, int plural)
+{
+	char language[LOCALE_NAME_LENGTH];
+	const char *territory, *codeset, *modifier, *end;
+	size_t language_length, territory_length, codeset_length,
+	    modifier_length;
+	unsigned present, mask;
+
+	if (strchr(name, '/') != NULL)
+		return NULL;
+	end = name + strlen(name);
+	modifier = strchr(name, '@');
+	codeset = strchr(name, '.');
+	if (modifier != NULL && codeset != NULL && codeset > modifier)
+		codeset = NULL;
+	territory = strchr(name, '_');
+	if ((modifier != NULL && territory != NULL && territory > modifier) ||
+	    (codeset != NULL && territory != NULL && territory > codeset))
+		territory = NULL;
+	language_length = (size_t)((territory != NULL   ? territory
+				    : codeset != NULL   ? codeset
+				    : modifier != NULL ? modifier
+						       : end) -
+				   name);
+	territory_length =
+	    territory == NULL
+		? 0U
+		: (size_t)((codeset != NULL   ? codeset
+			    : modifier != NULL ? modifier
+					       : end) -
+			   territory);
+	codeset_length =
+	    codeset == NULL
+		? 0U
+		: (size_t)((modifier != NULL ? modifier : end) - codeset);
+	modifier_length = modifier == NULL ? 0U : (size_t)(end - modifier);
+	if (language_length == 0 || strlen(name) >= sizeof(language))
+		return NULL;
+	present = (codeset != NULL ? 1U : 0U) | (territory != NULL ? 2U : 0U) |
+		  (modifier != NULL ? 4U : 0U);
+	for (mask = present + 1U; mask-- != 0;) {
+		struct message_catalog *catalog;
+		char path[PATH_MAX + 1U];
+		size_t length = language_length;
+
+		if ((mask & ~present) != 0)
 			continue;
-		translated_length =
-		    catalog_word(data + catalog->translations + index * 8U,
-				 catalog->swapped);
-		translated_offset =
-		    catalog_word(data + catalog->translations + index * 8U + 4U,
-				 catalog->swapped);
-		translated = (const char *)data + translated_offset;
-		form = plural && number != 1 ? 1U : 0U;
-		while (form != 0) {
-			size_t current = strlen(translated) + 1U;
-
-			if (current > translated_length)
-				return NULL;
-			translated += current;
-			translated_length -= (uint32_t)current;
-			form--;
+		memcpy(language, name, language_length);
+		if (mask & 2U) {
+			memcpy(language + length, territory, territory_length);
+			length += territory_length;
 		}
-		return translated[0] != '\0' ? translated : NULL;
+		if (mask & 1U) {
+			memcpy(language + length, codeset, codeset_length);
+			length += codeset_length;
+		}
+		if (mask & 4U) {
+			memcpy(language + length, modifier, modifier_length);
+			length += modifier_length;
+		}
+		language[length] = '\0';
+		if (!message_catalog_path(path, sizeof(path), domain,
+					  category_name, language))
+			continue;
+		catalog = catalog_load(path);
+		if (catalog != NULL) {
+			const char *translated = catalog_translation(
+			    catalog, identifier, number, plural);
+
+			if (translated != NULL)
+				return translated;
+		}
 	}
 	return NULL;
+}
+
+/*
+ * Looks a message up for the locale of a category: the names of LANGUAGE
+ * first, then the locale itself.
+ *
+ * LANGUAGE is not used when the locale is C or POSIX, and a C or POSIX name
+ * in it ends the search without a translation.
+ */
+static const char *
+message_lookup(const char *domain, int category, const char *locale_name,
+	       const char *identifier, unsigned long int number, int plural)
+{
+	const char *category_name = message_category_names[category];
+	const char *list = NULL;
+	const char *translated;
+	char languages[LANGUAGE_LENGTH];
+
+	if (locale_name_is_c(locale_name))
+		return NULL;
+	if (getenv != NULL)
+		list = getenv("LANGUAGE");
+	if (list != NULL && list[0] != '\0' &&
+	    strlen(list) < sizeof(languages)) {
+		char *entry, *next;
+
+		strcpy(languages, list);
+		for (entry = languages; entry != NULL; entry = next) {
+			next = strchr(entry, ':');
+			if (next != NULL)
+				*next++ = '\0';
+			if (entry[0] == '\0')
+				continue;
+			if (locale_name_is_c(entry))
+				return NULL;
+			translated = message_lookup_name(
+			    domain, category_name, entry, identifier, number,
+			    plural);
+			if (translated != NULL)
+				return translated;
+		}
+	}
+	return message_lookup_name(domain, category_name, locale_name,
+				   identifier, number, plural);
 }
 
 static char *
@@ -851,20 +1468,19 @@ message_translate(const char *domainname, const char *identifier,
 		  const char *plural_identifier, unsigned long int number,
 		  int category, locale_t locale)
 {
-	struct message_catalog *catalog;
 	struct __locale *selected;
 	const char *translated;
 	char domain[TEXTDOMAIN_MAX + 1U];
-	char path[PATH_MAX + 1U];
+	char locale_name[LOCALE_NAME_LENGTH];
 	int saved_errno = errno;
 
 	locale_cancel_point();
+	locale_initialize();
 	selected = message_locale(category, locale);
 	if (selected == NULL || identifier == NULL)
-		return (char *)(number == 1 || plural_identifier == NULL
-				    ? identifier
-				    : plural_identifier);
+		goto fallback;
 	locale_lock();
+	strcpy(locale_name, selected->name);
 	if (domainname == NULL)
 		strcpy(domain, current_textdomain);
 	else if (strlen(domainname) <= TEXTDOMAIN_MAX)
@@ -872,17 +1488,13 @@ message_translate(const char *domainname, const char *identifier,
 	else
 		domain[0] = '\0';
 	locale_unlock();
-	if (domain[0] == '\0' ||
-	    !message_catalog_path(path, sizeof(path), domain, selected))
+	if (domain[0] == '\0')
 		goto fallback;
-	catalog = catalog_load(path);
-	if (catalog != NULL) {
-		translated = catalog_translation(catalog, identifier, number,
-						 plural_identifier != NULL);
-		if (translated != NULL) {
-			errno = saved_errno;
-			return (char *)translated;
-		}
+	translated = message_lookup(domain, category, locale_name, identifier,
+				    number, plural_identifier != NULL);
+	if (translated != NULL) {
+		errno = saved_errno;
+		return (char *)translated;
 	}
 fallback:
 	errno = saved_errno;
