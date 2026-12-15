@@ -10,8 +10,11 @@
  *
  * Clauses: 6.2.1.5.
  *
- * The sizes are those of the LP64 targets: int has 32 bits, long has 64
- * bits, so long can represent every value of unsigned int.
+ * The expected results depend on whether long can represent every value of
+ * unsigned int.  It can where long is wider than int (the LP64 targets); where
+ * long and int have the same width (the ILP32 targets) the operands are
+ * converted to unsigned long instead, so those checks compare against
+ * sizeof(long) == sizeof(int).
  */
 
 #include <limits.h>
@@ -121,12 +124,12 @@ check_integer_operands(void)
 	C90_CHECK(minus_one + 0U == UINT_MAX);
 	C90_CHECK(negative_seven / 2U == 2147483644U);
 
-	/* 6.2.1.5: when one operand is long and the other unsigned int, long is used because it holds all the unsigned int values. */
+	/* 6.2.1.5: when one operand is long and the other unsigned int, long is used if it holds all the unsigned int values; otherwise both become unsigned long. */
 	C90_CHECK(sizeof(long_minus_one + one_unsigned) == sizeof(long));
-	C90_CHECK(long_minus_one < one_unsigned);
-	C90_CHECK(-1L < 1U);
+	C90_CHECK((long_minus_one < one_unsigned) == (sizeof(long) > sizeof(int)));
+	C90_CHECK((-1L < 1U) == (sizeof(long) > sizeof(int)));
 	C90_CHECK(long_minus_one + one_unsigned == 0L);
-	C90_CHECK((long_minus_one + 0U) < 0);
+	C90_CHECK(((long_minus_one + 0U) < 0) == (sizeof(long) > sizeof(int)));
 
 	/* 6.2.1.5: when one operand is unsigned long the other is converted to unsigned long. */
 	C90_CHECK(sizeof(minus_one + one_unsigned_long) == sizeof(unsigned long));

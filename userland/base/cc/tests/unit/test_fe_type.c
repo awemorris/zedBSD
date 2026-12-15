@@ -60,6 +60,51 @@ static const unsigned union_unnamed_align[] = { 1, 4, 1 };
 static const unsigned long_zero_size[] = { 9, 16, 9 };
 static const unsigned long_zero_align[] = { 1, 8, 1 };
 
+/*
+ * The six integer types left after the integral promotions, in the order the
+ * usual arithmetic conversion tables below are indexed by.
+ */
+static const enum fe_type_kind arith_kinds[6] = {
+	FE_TY_INT, FE_TY_UINT, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG
+};
+
+/*
+ * The common type of every ordered pair of arith_kinds on an LP64 target
+ * (long is 64 bits wide, so long holds every unsigned int and long long does
+ * not hold every unsigned long), worked out by hand from C99 6.3.1.8.
+ */
+static const enum fe_type_kind arith_lp64[6][6] = {
+	{ FE_TY_INT, FE_TY_UINT, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_UINT, FE_TY_UINT, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_LONG, FE_TY_LONG, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_ULONG, FE_TY_ULONG, FE_TY_ULONG, FE_TY_ULONG, FE_TY_ULLONG, FE_TY_ULLONG },
+	{ FE_TY_LLONG, FE_TY_LLONG, FE_TY_LLONG, FE_TY_ULLONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG }
+};
+
+/*
+ * The same on an ILP32 target (long is 32 bits wide as int is, so unsigned int
+ * and long give unsigned long and long long holds every unsigned long).  Only
+ * the pairs (unsigned int, long) and (unsigned long, long long) differ from LP64.
+ */
+static const enum fe_type_kind arith_ilp32[6][6] = {
+	{ FE_TY_INT, FE_TY_UINT, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_UINT, FE_TY_UINT, FE_TY_ULONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_LONG, FE_TY_ULONG, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_ULONG, FE_TY_ULONG, FE_TY_ULONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_LLONG, FE_TY_LLONG, FE_TY_LLONG, FE_TY_LLONG, FE_TY_LLONG, FE_TY_ULLONG },
+	{ FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG, FE_TY_ULLONG }
+};
+
+/* The targets the usual arithmetic conversion tables are checked on, and which table each follows (1 for ILP32). */
+static const struct {
+	const char *name;
+	int ilp32;
+} arith_targets[] = {
+	{ "x86_64", 0 }, { "arm64", 0 }, { "riscv64", 0 }, { "ppc64", 0 },
+	{ "i386", 1 }, { "ppc32", 1 }, { "m68k", 1 }
+};
+
 static int open_unit(struct fe_test_unit *unit, const char *target);
 static const struct fe_type *basic(struct fe_test_unit *unit, enum fe_type_kind kind);
 static void set_member(struct fe_member *member, const char *name, const struct fe_type *type);
@@ -1458,6 +1503,16 @@ test_type_usual_arith(void)
 	struct fe_record *enumeration;
 	const struct fe_type *const_int;
 	const struct fe_type *volatile_uint;
+	const struct fe_type *const_long;
+	const struct fe_type *volatile_ulong;
+	const enum fe_type_kind (*table)[6];
+	const enum fe_type_kind enum_bases[3] = { FE_TY_UINT, FE_TY_LONG, FE_TY_ULONG };
+	const enum fe_type_kind narrow_kinds[4] = { FE_TY_CHAR, FE_TY_SHORT, FE_TY_USHORT, FE_TY_BOOL };
+	unsigned target_index;
+	unsigned row;
+	unsigned column;
+	unsigned base_index;
+	unsigned narrow_index;
 
 	open_unit(&unit, "x86_64");
 
@@ -1505,6 +1560,50 @@ test_type_usual_arith(void)
 	CHECK(fe_type_usual_arith(&unit.ctx, const_int, volatile_uint) == basic(&unit, FE_TY_UINT));
 	CHECK(fe_type_usual_arith(&unit.ctx, const_int, const_int) == basic(&unit, FE_TY_INT));
 	fe_test_close(&unit);
+
+	/* Every ordered pair of the six integer types, on each LP64 and ILP32 target. */
+	for (target_index = 0; target_index < ZC_COUNTOF(arith_targets); target_index++) {
+		open_unit(&unit, arith_targets[target_index].name);
+		if (arith_targets[target_index].ilp32 != 0)
+			table = arith_ilp32;
+		else
+			table = arith_lp64;
+
+		for (row = 0; row < 6; row++) {
+			for (column = 0; column < 6; column++) {
+				CHECK(fe_type_usual_arith(&unit.ctx, basic(&unit, arith_kinds[row]), basic(&unit, arith_kinds[column])) == basic(&unit, table[row][column]));
+			}
+		}
+
+		/* An enumeration whose underlying type is unsigned int, long or unsigned long meets the same table through its underlying type. */
+		for (base_index = 0; base_index < 3; base_index++) {
+			enumeration = fe_record_new(&unit.ctx, FE_TY_ENUM, "B", NULL);
+			enumeration->enum_underlying = basic(&unit, enum_bases[base_index]);
+			row = 1 + base_index;
+			for (column = 0; column < 6; column++) {
+				CHECK(fe_type_usual_arith(&unit.ctx, enumeration->type, basic(&unit, arith_kinds[column])) == basic(&unit, table[row][column]));
+				CHECK(fe_type_usual_arith(&unit.ctx, basic(&unit, arith_kinds[column]), enumeration->type) == basic(&unit, table[column][row]));
+			}
+		}
+
+		/* A type that is promoted first (char, short, _Bool) is int, so it meets unsigned int and long as int does. */
+		for (narrow_index = 0; narrow_index < 4; narrow_index++) {
+			for (column = 0; column < 6; column++) {
+				CHECK(fe_type_usual_arith(&unit.ctx, basic(&unit, narrow_kinds[narrow_index]), basic(&unit, arith_kinds[column])) == basic(&unit, table[0][column]));
+				CHECK(fe_type_usual_arith(&unit.ctx, basic(&unit, arith_kinds[column]), basic(&unit, narrow_kinds[narrow_index])) == basic(&unit, table[column][0]));
+			}
+		}
+
+		/* The qualifiers of the operands are not in the result, whichever way the pair goes. */
+		const_long = fe_type_qualified(&unit.ctx, basic(&unit, FE_TY_LONG), FE_QUAL_CONST);
+		volatile_uint = fe_type_qualified(&unit.ctx, basic(&unit, FE_TY_UINT), FE_QUAL_VOLATILE);
+		volatile_ulong = fe_type_qualified(&unit.ctx, basic(&unit, FE_TY_ULONG), FE_QUAL_VOLATILE);
+		CHECK(fe_type_usual_arith(&unit.ctx, const_long, volatile_uint) == basic(&unit, table[2][1]));
+		CHECK(fe_type_usual_arith(&unit.ctx, volatile_uint, const_long) == basic(&unit, table[1][2]));
+		CHECK(fe_type_usual_arith(&unit.ctx, volatile_ulong, basic(&unit, FE_TY_LLONG)) == basic(&unit, table[3][4]));
+		CHECK(fe_type_usual_arith(&unit.ctx, const_long, const_long) == basic(&unit, FE_TY_LONG));
+		fe_test_close(&unit);
+	}
 }
 
 /* Checks type ir. */

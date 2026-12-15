@@ -193,6 +193,9 @@ check_conversion_rank(void)
 	/* 6.3.1.8: unsigned long against long long becomes unsigned long long unless long long holds all of unsigned long. */
 	C99_CHECK(((one_long - 2LL) > 0) == wide_longs);
 
+	/* 6.3.1.8: unsigned int against long becomes unsigned long only where long is as wide as int. */
+	C99_CHECK(((zero_unsigned - 1L) > 0) == (sizeof(long) == sizeof(int)));
+
 	/* 6.3.1.1: types of lower rank are promoted, and the sum with a long long has the type long long. */
 	C99_CHECK(small + 1LL == 0);
 	C99_CHECK(sizeof(small + 1LL) == sizeof(long long));
