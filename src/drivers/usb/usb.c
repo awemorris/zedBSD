@@ -27,6 +27,10 @@
 #include <kern/kcrt.h>
 #include <kern/lock.h>
 #include <kern/waitq.h>
+#include <kern/boot.h>
+#include <kern/platform.h>
+#include <kern/thread.h>
+#include <drivers/usb/usb-deadline.h>
 
 #define USB_REQ_GET_DESCRIPTOR 6U
 #define USB_REQ_CLEAR_FEATURE 1U
@@ -38,6 +42,21 @@
 #define USB_RESET_RECOVERY_MS 20U
 #define USB_PORT_RESET_MS 50U
 #define USB_CANCEL_TIMEOUT_MS 1000U
+
+/*
+ * The time-limit thread runs at the default level: inside a host
+ * controller driver's cancel it may yield to wait for that driver's own
+ * threads, which run at the default level, and a thread above them would
+ * never let them run.
+ */
+#define USB_TIMEOUT_PRIORITY		SCHED_PRIORITY_DEFAULT
+/* How long the thread waits before it looks again at a transfer it could not yet cancel. */
+#define USB_TIMEOUT_REARM_MS		100U
+/* Under usb.timeout-test=1 every limited transfer expires at random within this. */
+#define USB_TIMEOUT_TEST_MS		2U
+#define USB_TIMEOUT_TEST_TOKEN		"usb.timeout-test=1"
+/* Under usb.timeout-test=1 the counts are logged at each this many ends as well. */
+#define USB_TIMEOUT_TEST_REPORT		1024U
 
 /* The longest a synchronous waiter sleeps before it looks at its URB again unwoken. */
 #define USB_SYNC_SLEEP_MAX_MS 10U
@@ -231,6 +250,19 @@ struct drv_usb_urb {
 	struct usb_submit_commit *submit_commit;
 	unsigned submit_commit_pending;
 	refcount_t references;
+	/*
+	 * The core's time limit of a transfer with a callback (the head of this
+	 * file).  The entry, timeout_armed and timeout_rearms change only under
+	 * usb_timeout_lock; timeout_hold is set and cleared by the time-limit
+	 * thread under that lock.  timeout_generation counts the submissions
+	 * that armed a limit, to catch a URB submitted again while the thread
+	 * holds it.
+	 */
+	struct drv_usb_deadline timeout_entry;
+	unsigned timeout_armed;
+	unsigned timeout_hold;
+	unsigned timeout_rearms;
+	unsigned timeout_generation;
 	uintptr_t hcd_private[6];
 	/*
 	 * The times of the last submission while hw.usb.trace was on; all 0
@@ -266,6 +298,25 @@ static atomic_uint_t usb_topology_gate;
 static struct spinlock usb_sync_lock;
 static struct wait_queue usb_sync_waitq;
 static unsigned usb_sync_waiters;
+
+/*
+ * The time limits of transfers with a callback: the entries ordered by
+ * expiry, the lock that guards them and every timeout_armed and
+ * timeout_rearms, and the thread that ends the transfers whose limit
+ * passed.  The counts are the thread's, except refused.
+ */
+static struct spinlock usb_timeout_lock;
+static struct wait_queue usb_timeout_waitq;
+static struct drv_usb_deadline *usb_timeout_head;
+static struct thread *usb_timeout_thread;
+static unsigned usb_timeout_test;
+static uint32_t usb_timeout_test_seed;
+static uint64_t usb_timeout_fired;
+static uint64_t usb_timeout_rearmed;
+static uint64_t usb_timeout_gone;
+static uint64_t usb_timeout_failed;
+static unsigned usb_timeout_refused;
+static unsigned usb_timeout_refused_logged;
 
 /*
  * Forward declaration
@@ -381,6 +432,16 @@ static int host_interface_reset_endpoints(struct drv_usb_host_interface *alterna
 static int endpoint_binding_pin(struct drv_usb_interface *interface, struct drv_usb_interface **pinned_owner);
 static int endpoint_clear_halt_request(struct drv_usb_device *device, struct drv_usb_endpoint *endpoint, unsigned *accepted);
 static void endpoint_binding_unpin(struct drv_usb_interface *owner);
+static void usb_timeout_worker(void *argument);
+static void usb_timeout_arm(struct drv_usb_urb *urb);
+static void usb_timeout_disarm(struct drv_usb_urb *urb);
+static void usb_timeout_insert_locked(struct drv_usb_urb *urb, uint64_t when);
+static void usb_timeout_fire(struct drv_usb_urb *urb, unsigned generation);
+static int usb_timeout_refuse(const struct drv_usb_urb *urb);
+static int usb_timeout_is_power_of_two(uint64_t count);
+static struct drv_usb_urb *usb_timeout_urb(struct drv_usb_deadline *entry);
+static void urb_release(struct drv_usb_urb *urb);
+static void usb_timeout_report(const struct drv_usb_urb *urb, enum drv_usb_deadline_verdict verdict, int error, int fired);
 
 /*
  * Brings the USB subsystem into service.
@@ -389,6 +450,10 @@ int
 drv_usb_init(
 	void)
 {
+	const char *line;
+	int error;
+	int test_present;
+
 	/* Handles the usb initialized condition. */
 	if (usb_initialized)
 		return EALREADY;
@@ -401,6 +466,37 @@ drv_usb_init(
 	spin_init(&usb_sync_lock, LOCK_RANK_POLL, "usb sync wait");
 	waitq_init(&usb_sync_waitq, "usb sync wait");
 	usb_sync_waiters = 0;
+
+	/* Prepares the list and the lock of the transfers' time limits. */
+	spin_init(&usb_timeout_lock, LOCK_RANK_POLL, "usb timeout");
+	waitq_init(&usb_timeout_waitq, "usb timeout");
+	usb_timeout_head = NULL;
+
+	/* Looks in the loader's line for the token that shortens the time limits for a test. */
+	test_present = 0;
+	line = kern_boot_handoff("boot.command-line");
+	if (line != NULL)
+		test_present = kern_boot_parameters_token_present(line, USB_TIMEOUT_TEST_TOKEN);
+	if (test_present)
+		usb_timeout_test = 1U;
+
+	/* Starts the one thread that ends the transfers whose time limit passed. */
+	error = kthread_create(usb_timeout_worker, NULL, USB_TIMEOUT_PRIORITY, &usb_timeout_thread);
+	if (error != 0) {
+		kern_logf("usb: time limit thread not started (%d)\n", error);
+
+		/* The USB core stays out of service. */
+		return error;
+	}
+	thread_start(usb_timeout_thread);
+	kern_logf("usb: transfer time limits served by the core thread\n");
+
+	/* Seeds the random limits of the test and says that they are on. */
+	if (usb_timeout_test != 0U) {
+		usb_timeout_test_seed = (uint32_t)sched_ticks() | 1U;
+		kern_logf("usb: usb.timeout-test=1: every transfer time limit is 0 to %u ms\n", USB_TIMEOUT_TEST_MS);
+	}
+
 	usb_initialized = true;
 	kern_logf("usb: URB completion contract q009-release-acquire-v1\n");
 
@@ -2134,6 +2230,10 @@ drv_usb_urb_reserve_sync(
 		return EBUSY;
 	}
 
+	/* Refuses the URB while the time-limit thread still holds it. */
+	if (usb_timeout_refuse(u))
+		return EBUSY;
+
 	/* Handles the capacity condition. */
 	if (capacity <= u->sync_capacity)
 		return 0;
@@ -2190,6 +2290,10 @@ drv_usb_urb_reserve_transfer(
 		/* Failed. */
 		return EBUSY;
 	}
+
+	/* Refuses the URB while the time-limit thread still holds it. */
+	if (usb_timeout_refuse(urb))
+		return EBUSY;
 
 	/* Handles the urb reserve availability. */
 	hcd = urb->device->bus->hcd;
@@ -2353,6 +2457,14 @@ drv_usb_urb_setup(
 		return EBUSY;
 	}
 
+	/* Refuses the URB while the time-limit thread still holds it. */
+	if (usb_timeout_refuse(u))
+		return EBUSY;
+
+	/* The core's time limit does not serve isochronous transfers. */
+	if (u->endpoint->type == DRV_USB_TRANSFER_ISOCHRONOUS && cb != NULL && t != 0)
+		return EINVAL;
+
 	/* Handles the u condition. */
 	if (u->transfer_capacity != 0 && n > u->transfer_capacity)
 		return EINVAL;
@@ -2406,6 +2518,10 @@ drv_usb_urb_setup_stream(struct drv_usb_urb *u, unsigned stream_id,
 		return EINVAL;
 	if (atomic_raw_load_acquire(&u->status) == DRV_USB_URB_PENDING ||
 	    atomic_raw_load_acquire(&u->hcd_owned) != 0)
+		return EBUSY;
+
+	/* Refuses the URB while the time-limit thread still holds it. */
+	if (usb_timeout_refuse(u))
 		return EBUSY;
 	if (stream_id != 0) {
 		if (u->endpoint->type != DRV_USB_TRANSFER_BULK ||
@@ -2513,6 +2629,10 @@ drv_usb_urb_setup_isochronous(
 	status = atomic_raw_load_acquire(&u->status);
 	owned = atomic_raw_load_acquire(&u->hcd_owned);
 	if (status == DRV_USB_URB_PENDING || owned != 0)
+		return EBUSY;
+
+	/* Nor while the time-limit thread still holds it. */
+	if (usb_timeout_refuse(u))
 		return EBUSY;
 
 	/* Each packet within the buffer, without wrapping, and not empty. */
@@ -2629,6 +2749,10 @@ drv_usb_urb_submit(
 	if (atomic_raw_load_acquire(&urb->status) == DRV_USB_URB_PENDING)
 		return EINVAL;
 
+	/* Refuses the URB while the time-limit thread still holds it (read after the status and the owner). */
+	if (usb_timeout_refuse(urb))
+		return EBUSY;
+
 	/* Checks the hal atomic load acquire result. */
 	device = urb->device;
 	if (atomic_raw_load_acquire(&device->bus->stopping) != 0)
@@ -2692,6 +2816,14 @@ drv_usb_urb_submit(
 	__atomic_store_n(&urb->submit_commit, &commit, __ATOMIC_RELEASE);
 
 	/*
+	 * Puts the transfer's time limit on the list before it can be
+	 * published PENDING: a publisher that sees PENDING then always sees
+	 * the limit armed.  Nothing after this point fails before the status
+	 * store.
+	 */
+	usb_timeout_arm(urb);
+
+	/*
 	 * Publish PENDING only after the terminal path can observe the complete
 	 * commit handoff.  A concurrent cancel which sees PENDING can therefore
 	 * never enter its callback ahead of the short-gate release.
@@ -2743,6 +2875,9 @@ drv_usb_urb_submit(
 	/* Checks the operation status. */
 	if (error != 0) {
 		atomic_raw_store_release(&urb->status, DRV_USB_URB_IDLE);
+
+		/* The transfer never started: takes its time limit off before the controller's reference goes. */
+		usb_timeout_disarm(urb);
 		urb_hcd_put(urb);
 	}
 
@@ -2948,7 +3083,13 @@ drv_usb_urb_drain(
 
 		/* Checks the operation status. */
 		owned = atomic_raw_load_acquire(&u->hcd_owned);
-		if (status != DRV_USB_URB_PENDING && owned == 0)
+
+		/*
+		 * Not retired while the time-limit thread holds the URB, which it
+		 * reads after the status and the owner.
+		 */
+		if (status != DRV_USB_URB_PENDING && owned == 0 &&
+		    atomic_raw_load_acquire(&u->timeout_hold) == 0)
 			return 0;
 
 		/* Checks the sched ticks result. */
@@ -2969,7 +3110,10 @@ drv_usb_urb_retired(
 	/* Both, as drv_usb_urb_drain looks at them. */
 	status = atomic_raw_load_acquire(&u->status);
 	owned = atomic_raw_load_acquire(&u->hcd_owned);
-	if (status != DRV_USB_URB_PENDING && owned == 0)
+
+	/* Still in use while the time-limit thread holds it, read after the other two. */
+	if (status != DRV_USB_URB_PENDING && owned == 0 &&
+	    atomic_raw_load_acquire(&u->timeout_hold) == 0)
 		return 1;
 
 	/* Not yet. */
@@ -7645,6 +7789,12 @@ urb_publish_terminal(
 	}
 
 	/*
+	 * This path won the end of the submission: takes its time limit off
+	 * the list before anything else can submit the URB again.
+	 */
+	usb_timeout_disarm(urb);
+
+	/*
 	 * Publish the protocol halt before the terminal status and callback.
 	 * HCDs keep their endpoint publication barrier until this function
 	 * returns, so a rearm cannot cross the hardware-halt/core-latch
@@ -7759,6 +7909,13 @@ urb_hcd_put(
 		if (atomic_raw_fetch_add_release(&urb->device->hcd_urb_count,
 						 (unsigned)-1) == 0)
 			__builtin_trap();
+
+		/*
+		 * The time limit comes off the list before hcd_owned says the
+		 * URB may be submitted again, so a late limit never meets a
+		 * later submission.
+		 */
+		usb_timeout_disarm(urb);
 		urb_admission_put(urb);
 		atomic_raw_store_release(&urb->hcd_owned, 0U);
 		urb_put(urb);
@@ -7810,11 +7967,34 @@ static void
 urb_put(
 	struct drv_usb_urb *urb)
 {
-	struct drv_usb_device *device;
-
 	/* Checks the refcount put result. */
 	if (!refcount_put(&urb->references))
 		return;
+
+	/* The last reference: releases the URB's storage. */
+	urb_release(urb);
+}
+
+/*
+ * Frees a transfer whose last reference is gone.  Traps when the time-limit
+ * list still knows the URB, which would be a use after free.
+ */
+static void
+urb_release(
+	struct drv_usb_urb *urb)
+{
+	struct drv_usb_device *device;
+	unsigned long irq;
+	unsigned linked;
+
+	/* Looks at the time-limit state of the URB under the lock that guards it. */
+	irq = spin_lock_irqsave(&usb_timeout_lock);
+
+	linked = urb->timeout_entry.linked;
+	if (linked != 0 || urb->timeout_armed != 0 || urb->timeout_hold != 0)
+		__builtin_trap();
+
+	spin_unlock_irqrestore(&usb_timeout_lock, irq);
 
 	/* Handles the transfer reservation availability. */
 	device = urb->device;
@@ -8705,6 +8885,368 @@ urb_cancel_to(
 
 	/* Returns the computed result. */
 	return published ? 0 : EALREADY;
+}
+
+/* Gives the transfer an entry of the time-limit list belongs to. */
+static struct drv_usb_urb *
+usb_timeout_urb(
+	struct drv_usb_deadline *entry)
+{
+	/* The entry sits inside its transfer, so the transfer starts that far before it. */
+	return (struct drv_usb_urb *)((char *)entry -
+				      offsetof(struct drv_usb_urb, timeout_entry));
+}
+
+/* Tells whether a count is one of the few at which the log speaks. */
+static int
+usb_timeout_is_power_of_two(
+	uint64_t count)
+{
+	/* Zero never is. */
+	if (count == 0)
+		return 0;
+
+	/* A power of two has a single bit set. */
+	if ((count & (count - 1U)) != 0)
+		return 0;
+
+	/* Succeeded: it is one. */
+	return 1;
+}
+
+/*
+ * Puts a transfer's entry on the time-limit list.  The caller holds
+ * usb_timeout_lock.  The core never inserts an entry that is linked: it
+ * traps, because that would be two submissions of one URB at once.
+ */
+static void
+usb_timeout_insert_locked(
+	struct drv_usb_urb *urb,
+	uint64_t when)
+{
+	/* An entry already on the list means the state machine broke. */
+	if (urb->timeout_entry.linked != 0)
+		__builtin_trap();
+
+	/* Orders the entry among the others by its expiry. */
+	drv_usb_deadline_insert(&usb_timeout_head, &urb->timeout_entry, when);
+
+	/* Wakes the thread when the new entry is the earliest, so it sleeps until the right time. */
+	if (usb_timeout_head == &urb->timeout_entry)
+		waitq_wake_all(&usb_timeout_waitq);
+}
+
+/*
+ * Gives a transfer about to be published PENDING its time limit.  Does
+ * nothing for a transfer without a callback or without a limit.
+ */
+static void
+usb_timeout_arm(
+	struct drv_usb_urb *urb)
+{
+	unsigned long irq;
+	uint64_t when;
+	uint64_t span;
+
+	/* A synchronous waiter times its own transfer; a limit of 0 means none. */
+	if (urb->callback == NULL || urb->timeout_ms == 0)
+		return;
+
+	/* Takes the list's lock; submit may run from a completion in interrupt context. */
+	irq = spin_lock_irqsave(&usb_timeout_lock);
+
+	/*
+	 * Decides when the transfer expires.  The test knob replaces the limit
+	 * by a pseudo-random 0 to USB_TIMEOUT_TEST_MS, so that the end of the
+	 * transfer and its limit race all the time.
+	 */
+	if (usb_timeout_test == 0U) {
+		when = sched_ticks() + kern_ms_to_ticks(urb->timeout_ms);
+	} else {
+		usb_timeout_test_seed = usb_timeout_test_seed * 1103515245U + 12345U;
+		span = kern_ms_to_ticks(USB_TIMEOUT_TEST_MS) + 1U;
+		when = sched_ticks() + (uint64_t)((usb_timeout_test_seed >> 16) % span);
+	}
+
+	/*
+	 * Starts the submission's time limit: no rearm yet, a new generation
+	 * (the thread compares it to catch a URB submitted again while it
+	 * holds it) and armed, before the entry is visible to the thread.
+	 */
+	urb->timeout_rearms = 0;
+	atomic_raw_store_relaxed(&urb->timeout_generation,
+				 urb->timeout_generation + 1U);
+	atomic_raw_store_relaxed(&urb->timeout_armed, 1U);
+	usb_timeout_insert_locked(urb, when);
+
+	spin_unlock_irqrestore(&usb_timeout_lock, irq);
+}
+
+/*
+ * Takes a transfer's time limit off the list and clears its armed state.
+ * Called by the path that won the end of the submission, by a submit whose
+ * enqueue failed and by urb_hcd_put before it clears hcd_owned.  Safe for a
+ * transfer that was never armed.
+ */
+static void
+usb_timeout_disarm(
+	struct drv_usb_urb *urb)
+{
+	unsigned long irq;
+	unsigned armed;
+
+	/* A transfer that is not armed, or already disarmed, needs nothing. */
+	armed = atomic_raw_load_acquire(&urb->timeout_armed);
+	if (armed == 0)
+		return;
+
+	/* Takes the entry off, unless the thread has taken it, and clears armed. */
+	irq = spin_lock_irqsave(&usb_timeout_lock);
+
+	drv_usb_deadline_remove(&usb_timeout_head, &urb->timeout_entry);
+	atomic_raw_store_release(&urb->timeout_armed, 0U);
+
+	spin_unlock_irqrestore(&usb_timeout_lock, irq);
+}
+
+/*
+ * Tells whether the time-limit thread holds a transfer, which the caller
+ * must then refuse to reuse.  Counts the refusal and logs it at powers of
+ * two.  The caller reads this after the transfer's status and hcd_owned.
+ */
+static int
+usb_timeout_refuse(
+	const struct drv_usb_urb *urb)
+{
+	unsigned hold;
+	unsigned count;
+
+	/* A transfer the thread does not hold may be used. */
+	hold = atomic_raw_load_acquire(&urb->timeout_hold);
+	if (hold == 0)
+		return 0;
+
+	/* Counts the refusal; a driver that reuses a URB too early shows up here. */
+	count = atomic_raw_fetch_add_relaxed(&usb_timeout_refused, 1U) + 1U;
+	if (usb_timeout_is_power_of_two(count))
+		kern_logf("usb: timeout: a held transfer was refused (%u so far)\n", count);
+
+	/* Refused: the caller reports EBUSY. */
+	return 1;
+}
+
+/*
+ * Ends the transfers whose time limit passed.  One thread serves every bus:
+ * it sleeps until the earliest expiry, holds the transfer and tries to
+ * cancel it.
+ */
+static void
+usb_timeout_worker(
+	void *argument)
+{
+	struct drv_usb_deadline *entry;
+	struct drv_usb_urb *urb;
+	unsigned long irq;
+	uint64_t observed;
+	uint64_t when;
+	unsigned generation;
+	int last;
+
+	(void)argument;
+
+	/* Serves the list for as long as the kernel runs. */
+	for (;;) {
+		/* Takes the earliest expired entry, or sleeps until the next expiry. */
+		irq = spin_lock_irqsave(&usb_timeout_lock);
+
+		entry = drv_usb_deadline_take_expired(&usb_timeout_head, sched_ticks());
+		if (entry == NULL) {
+			/* Nothing expired: sleeps until the earliest entry, or until an insert wakes it. */
+			observed = waitq_sequence(&usb_timeout_waitq);
+			(void)drv_usb_deadline_next(&usb_timeout_head, &when);
+			(void)waitq_sleep(&usb_timeout_waitq, &usb_timeout_lock, observed, when, 0);
+
+			spin_unlock_irqrestore(&usb_timeout_lock, irq);
+			continue;
+		}
+
+		/*
+		 * Holds the transfer: a reference keeps it alive, and
+		 * timeout_hold makes every other path treat it as still in use.
+		 * The generation names this submission.
+		 */
+		urb = usb_timeout_urb(entry);
+		refcount_get(&urb->references);
+		atomic_raw_store_release(&urb->timeout_hold, 1U);
+		generation = urb->timeout_generation;
+
+		spin_unlock_irqrestore(&usb_timeout_lock, irq);
+
+		/* Tries to end the transfer at its limit. */
+		usb_timeout_fire(urb, generation);
+
+		/*
+		 * Lets the transfer go.  The reference and the hold end in one
+		 * lock section, so a drain that sees the hold gone also sees no
+		 * reference of this thread.
+		 */
+		irq = spin_lock_irqsave(&usb_timeout_lock);
+
+		last = refcount_put(&urb->references);
+		atomic_raw_store_release(&urb->timeout_hold, 0U);
+
+		spin_unlock_irqrestore(&usb_timeout_lock, irq);
+
+		/* The thread held the last reference: frees the transfer. */
+		if (last)
+			urb_release(urb);
+	}
+}
+
+/*
+ * Tries to cancel a transfer whose time limit passed and decides what to do
+ * with its entry.  The caller holds the transfer (timeout_hold).
+ */
+static void
+usb_timeout_fire(
+	struct drv_usb_urb *urb,
+	unsigned generation)
+{
+	enum drv_usb_deadline_verdict verdict;
+	unsigned long irq;
+	unsigned stopping;
+	unsigned status;
+	unsigned current_generation;
+	unsigned armed;
+	unsigned claimed;
+	unsigned pending;
+	int error;
+
+	/* Tries first not to touch the controller when the bus is stopping, then when the transfer is not pending. */
+	stopping = atomic_raw_load_acquire(&urb->device->bus->stopping);
+	status = atomic_raw_load_acquire(&urb->status);
+	if (stopping != 0) {
+		/* Stopping ends every transfer another way. */
+		error = ENODEV;
+	} else if (status != DRV_USB_URB_PENDING) {
+		/* Not pending: either still being submitted or already over. */
+		error = EAGAIN;
+	} else {
+		/* A transfer submitted again while held means the hold rule broke. */
+		current_generation = atomic_raw_load_acquire(&urb->timeout_generation);
+		if (current_generation != generation)
+			__builtin_trap();
+
+		/* Cancels the transfer; a success publishes DRV_USB_URB_TIMEOUT. */
+		error = urb_cancel_to(urb, DRV_USB_URB_TIMEOUT);
+	}
+
+	/* Decides, with the list's lock held, what became of the transfer. */
+	irq = spin_lock_irqsave(&usb_timeout_lock);
+
+	if (urb->timeout_generation != generation)
+		__builtin_trap();
+	armed = atomic_raw_load_acquire(&urb->timeout_armed);
+	claimed = atomic_raw_load_acquire(&urb->terminal_claimed);
+	status = atomic_raw_load_acquire(&urb->status);
+	pending = 0;
+	if (status == DRV_USB_URB_PENDING)
+		pending = 1;
+	verdict = drv_usb_deadline_judge(error, armed, claimed, pending,
+					 urb->timeout_rearms);
+
+	/* Puts the entry back, in the same lock section, when the cancel was too early. */
+	if (verdict == DRV_USB_DEADLINE_REARM) {
+		urb->timeout_rearms++;
+		usb_timeout_insert_locked(urb, sched_ticks() + kern_ms_to_ticks(USB_TIMEOUT_REARM_MS));
+	}
+
+	/* Counts what happened; only this thread writes the counts. */
+	if (error == 0)
+		usb_timeout_fired++;
+	else if (verdict == DRV_USB_DEADLINE_REARM)
+		usb_timeout_rearmed++;
+	else if (verdict == DRV_USB_DEADLINE_REPORT)
+		usb_timeout_failed++;
+	else
+		usb_timeout_gone++;
+
+	spin_unlock_irqrestore(&usb_timeout_lock, irq);
+
+	/* Logs what is worth a line. */
+	usb_timeout_report(urb, verdict, error, error == 0);
+}
+
+/*
+ * Logs the time limits' outcomes sparsely: the first of each kind and then
+ * at each power of two, and a summary line.  Called only by the time-limit
+ * thread, outside the lock.
+ */
+static void
+usb_timeout_report(
+	const struct drv_usb_urb *urb,
+	enum drv_usb_deadline_verdict verdict,
+	int error,
+	int fired)
+{
+	const struct drv_usb_device *device;
+	uint64_t advanced;
+	uint64_t total;
+	unsigned refused;
+	int summary;
+
+	device = urb->device;
+
+	/* Which count this call moved, to decide when the summary is due. */
+	if (fired)
+		advanced = usb_timeout_fired;
+	else if (verdict == DRV_USB_DEADLINE_REARM)
+		advanced = usb_timeout_rearmed;
+	else if (verdict == DRV_USB_DEADLINE_REPORT)
+		advanced = usb_timeout_failed;
+	else
+		advanced = usb_timeout_gone;
+
+	/* Names the transfer of the first and of every power-of-two end at the limit. */
+	if (fired && usb_timeout_is_power_of_two(usb_timeout_fired)) {
+		kern_logf("usb%u: device %u endpoint 0x%02x: transfer ended at its time limit\n",
+			  device->bus->number, device->address,
+			  urb->endpoint->descriptor.address);
+	}
+
+	/* Names a cancel the controller refused. */
+	if (verdict == DRV_USB_DEADLINE_REPORT &&
+	    usb_timeout_is_power_of_two(usb_timeout_failed)) {
+		kern_logf("usb%u: device %u endpoint 0x%02x: time limit cancel failed (%d)\n",
+			  device->bus->number, device->address,
+			  urb->endpoint->descriptor.address, error);
+	}
+
+	/* The summary is due when this count reached a power of two. */
+	summary = usb_timeout_is_power_of_two(advanced);
+
+	/* It is also due when the refusals of reused transfers reached a new power of two. */
+	refused = atomic_raw_load_acquire(&usb_timeout_refused);
+	if (refused != usb_timeout_refused_logged &&
+	    usb_timeout_is_power_of_two(refused)) {
+		usb_timeout_refused_logged = refused;
+		summary = 1;
+	}
+
+	/* Under the test knob every USB_TIMEOUT_TEST_REPORT ends are summarized as well. */
+	total = usb_timeout_fired + usb_timeout_rearmed + usb_timeout_gone + usb_timeout_failed;
+	if (usb_timeout_test != 0U && total % USB_TIMEOUT_TEST_REPORT == 0)
+		summary = 1;
+
+	/* Logs the summary. */
+	if (summary) {
+		kern_logf("usb: timeout: fired %llu rearmed %llu gone %llu failed %llu refused %u\n",
+			  (unsigned long long)usb_timeout_fired,
+			  (unsigned long long)usb_timeout_rearmed,
+			  (unsigned long long)usb_timeout_gone,
+			  (unsigned long long)usb_timeout_failed,
+			  refused);
+	}
 }
 
 /* Takes the control endpoint of a device and waits for it. */
