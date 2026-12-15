@@ -9,7 +9,9 @@
  * Host test of the panic path's state machine in src/kern/panic.c: which
  * CPU owns a panic, what a second entry on the owner or on another CPU
  * does, that the stage only moves forward, how the other CPUs are asked to
- * stop and counted, and where the reset or the halt is reached.
+ * stop and counted, and where the reset or the halt is reached; and what
+ * kernel_fatal_handler() does with a stop the HAL has already printed and
+ * propagated.
  *
  * The kernel source is included, and everything it calls outside it is a
  * stand-in defined here: the CPU identity, the stop of a CPU (which jumps
@@ -80,12 +82,19 @@ static char log_text[OUT_SIZE];
 static char records[RECORDS_MAX][RECORD_SIZE];
 static unsigned record_count;
 static unsigned last_stage;
+static int console_published;		/* kern_log_console_current() answers the kernel's console */
+static int log_quiet;			/* kern_log_quiet() answers this */
+static int hal_fatal_calls_handler;	/* hal_fatal() goes on into kernel_fatal_handler() */
+static int stage_seen_wait;		/* a stand-in was called with the stage at WAIT */
+static unsigned reveal_stage[4];	/* the stage at each reveal */
+static size_t reveal_out_length[4];	/* how much output there was at each reveal */
 
 /* Hooks a scenario sets to cause a nested panic or a late park. */
 static void (*record_hook)(void);
 static void (*notify_hook)(void);
 static void (*reset_hook)(void);
 static void (*counter_hook)(void);
+static void (*reveal_hook)(void);
 static unsigned counter_hook_at;
 
 static void expect(int condition, const char *what);
@@ -167,11 +176,12 @@ hal_fatal(
 	int line,
 	const char *message)
 {
-	(void)file;
-	(void)line;
-	(void)message;
 	note_stage("hal_fatal");
 	fatal_calls++;
+
+	/* The HAL of P9 finishes its stop in the kernel; a scenario asks for that. */
+	if (hal_fatal_calls_handler)
+		kernel_fatal_handler(file, line, message);
 	longjmp(env, EXIT_HAL_FATAL);
 }
 
@@ -195,7 +205,13 @@ hal_putc(
 kern_log_console_fn
 kern_log_console_current(void)
 {
-	return NULL;
+	return console_published ? kern_text_kernel_putc : NULL;
+}
+
+int
+kern_log_quiet(void)
+{
+	return log_quiet;
 }
 
 void
@@ -223,8 +239,22 @@ kern_text_putc_fatal(
 void
 kern_text_reveal_fatal(void)
 {
+	void (*hook)(void);
+
 	note_stage("reveal");
+	if (reveal_calls < 4U) {
+		reveal_stage[reveal_calls] = panic_stage;
+		reveal_out_length[reveal_calls] = out_length;
+	}
 	reveal_calls++;
+
+	/* The real one ends the quiet boot's silence. */
+	log_quiet = 0;
+	if (reveal_hook != NULL) {
+		hook = reveal_hook;
+		reveal_hook = NULL;
+		hook();
+	}
 }
 
 void
@@ -348,6 +378,8 @@ note_stage(
 		       last_stage, (unsigned)panic_stage, where);
 	}
 	last_stage = panic_stage;
+	if (panic_stage == KERN_PANIC_STAGE_WAIT)
+		stage_seen_wait = 1;
 }
 
 /* Runs a scenario; returns how it ended. */
@@ -397,7 +429,14 @@ world_reset(void)
 	reset_hook = NULL;
 	counter_hook = NULL;
 	counter_hook_at = 0U;
+	reveal_hook = NULL;
 	last_stage = 0U;
+	console_published = 0;
+	log_quiet = 0;
+	hal_fatal_calls_handler = 0;
+	stage_seen_wait = 0;
+	memset(reveal_stage, 0, sizeof(reveal_stage));
+	memset(reveal_out_length, 0, sizeof(reveal_out_length));
 	ring_reset();
 	world_cpus(3U, 0U, 0x6U);
 }
@@ -450,6 +489,30 @@ static void
 call_fatal_nested(void)
 {
 	kern_fatal("nested.c", 7, "again");
+}
+
+static void
+call_handler(void)
+{
+	kernel_fatal_handler("f.c", 1, "m");
+}
+
+static void
+call_handler_null(void)
+{
+	kernel_fatal_handler(NULL, 7, NULL);
+}
+
+static void
+call_handler_nested(void)
+{
+	kernel_fatal_handler("n.c", 9, "again");
+}
+
+static void
+call_hal_fatal(void)
+{
+	hal_fatal("h.c", 3, "hal");
 }
 
 static void
@@ -812,6 +875,168 @@ test_init_message(void)
 	       "init: panic.action=halt says so");
 }
 
+
+/* The reboot policy's full report, as the HAL's stop leaves it to the kernel. */
+#define HANDLER_COUNTDOWN \
+	"panic: rebooting in 10 s (boot parameter panic.action=halt keeps the machine stopped): " \
+	"10 9 8 7 6 5 4 3 2 1 \npanic: rebooting now\n"
+
+/* K1-K8: what the handler does with a stop, by policy, console and quiet. */
+static void
+test_handler(void)
+{
+	/* K1: before the policy is read the CPU parks and nothing else is touched. */
+	world_reset();
+	memset(&panic_policy, 0, sizeof(panic_policy));
+	expect(run(call_handler) == EXIT_PARK, "handler unset: parks");
+	expect(record_count == 0U && reveal_calls == 0U, "handler unset: no record, no reveal");
+	expect(panic_owner == 0U, "handler unset: takes no ownership");
+	expect(panic_stop_request == 0U, "handler unset: no stop request");
+	expect(out[0] == '\0', "handler unset: prints nothing");
+
+	/* K2: reboot, no console published, loud: record, one reveal before and one after, countdown, reset. */
+	world_reset();
+	expect(run(call_handler) == EXIT_RESET, "handler reboot: resets");
+	expect(reset_calls == 1U, "handler reboot: reset once");
+	expect(record_count == 1U, "handler reboot: one record");
+	expect(strcmp(records[0], "fatal: f.c:1: m\n") == 0, "handler reboot: the record is the stop's line");
+	expect(reveal_calls == 2U, "handler reboot: the console is shown before and after");
+	expect(reveal_out_length[0] == 0U && reveal_out_length[1] == 0U,
+	       "handler reboot: both showings come before any output");
+	expect(reveal_stage[1] < KERN_PANIC_STAGE_WAIT, "handler reboot: the second showing is before the wait");
+	expect(notified[0] == 0U && notified[1] == 0U && notified[2] == 0U,
+	       "handler reboot: no CPU is notified; the HAL stopped them");
+	expect(panic_stop_request == 1U, "handler reboot: the stop request is marked");
+	expect(strcmp(out, HANDLER_COUNTDOWN) == 0, "handler reboot: only the countdown is printed (loud)");
+	expect(stage_seen_wait == 1, "handler reboot: the wait stage is passed");
+	expect(panic_stage == KERN_PANIC_STAGE_RESET, "handler reboot: the stage is RESET");
+	expect(clock_now >= 10000U, "handler reboot: the wait lasted 10 s of counter");
+	expect(out_find("other CPUs") < 0L, "handler reboot: no line about the other CPUs");
+
+	/* K3: a published console already has the HAL's text in the ring: no record. */
+	world_reset();
+	console_published = 1;
+	expect(run(call_handler) == EXIT_RESET, "handler published: resets");
+	expect(record_count == 0U, "handler published: no record");
+	expect(strcmp(out, HANDLER_COUNTDOWN) == 0, "handler published: loud draws nothing again");
+	expect(reveal_calls == 2U, "handler published: two showings");
+
+	/* K4: quiet with a published console draws the stop's line, after the first showing. */
+	world_reset();
+	console_published = 1;
+	log_quiet = 1;
+	expect(run(call_handler) == EXIT_RESET, "handler quiet: resets");
+	expect(strncmp(out, "fatal: f.c:1: m\n", 16) == 0, "handler quiet: the stop's line is drawn first");
+	expect(strcmp(out + 16, HANDLER_COUNTDOWN) == 0, "handler quiet: the countdown follows");
+	expect(reveal_calls == 2U, "handler quiet: two showings");
+	expect(reveal_out_length[0] == 0U, "handler quiet: the first showing is before the drawing");
+	expect(reveal_out_length[1] == 16U, "handler quiet: the second showing is after it");
+	expect(log_quiet == 0, "handler quiet: the log is no longer quiet");
+	expect(record_count == 0U, "handler quiet: the ring has the HAL's text already");
+
+	/* K5: quiet before a console was published: the HAL's text is on the early console, so no drawing; recorded. */
+	world_reset();
+	log_quiet = 1;
+	expect(run(call_handler) == EXIT_RESET, "handler quiet early: resets");
+	expect(out_find("fatal:") < 0L, "handler quiet early: nothing is drawn");
+	expect(record_count == 1U, "handler quiet early: the line is recorded");
+
+	/* K6: a stop without a site or a message is named. */
+	world_reset();
+	expect(run(call_handler_null) == EXIT_RESET, "handler null: resets");
+	expect(strcmp(records[0], "fatal: ?:7: unknown\n") == 0, "handler null: the record names the unknowns");
+
+	/* K7: halt policy: the others are stopped already, so this CPU parks; the request is still marked. */
+	world_reset();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	expect(run(call_handler) == EXIT_PARK, "handler halt: parks");
+	expect(reset_calls == 0U, "handler halt: no reset");
+	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "handler halt: the stage is HALTING");
+	expect(reveal_calls == 1U, "handler halt: one showing");
+	expect(panic_stop_request == 1U, "handler halt: the stop request is marked");
+	expect(notified[1] == 0U && notified[2] == 0U, "handler halt: nobody is notified");
+	expect(out[0] == '\0', "handler halt: nothing is printed (loud)");
+
+	/* K8: no counter, so no wait can be kept: halts like the halt policy. */
+	world_reset();
+	counter_available = 0;
+	expect(run(call_handler) == EXIT_PARK, "handler no counter: parks");
+	expect(reset_calls == 0U, "handler no counter: no reset");
+	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "handler no counter: the stage is HALTING");
+	expect(reveal_calls == 1U, "handler no counter: one showing");
+}
+
+/* K9: a CPU that enters while another owns the panic keeps its line and parks, once. */
+static void
+test_handler_non_owner(void)
+{
+	world_reset();
+	world_cpus(3U, 1U, 0U);
+	panic_owner = 3U;
+	panic_stage = KERN_PANIC_STAGE_REPORT;
+	panic_depth = 1U;
+	expect(run(call_handler) == EXIT_PARK, "handler non-owner: parks");
+	expect(record_count == 1U, "handler non-owner: keeps its line");
+	expect(reveal_calls == 0U, "handler non-owner: does not show the console");
+	expect(out[0] == '\0', "handler non-owner: prints nothing");
+	expect(panic_owner == 3U && panic_stage == KERN_PANIC_STAGE_REPORT, "handler non-owner: the owner's state is unchanged");
+	expect(panic_stop_request == 0U, "handler non-owner: does not mark the request");
+	expect(run(call_handler) == EXIT_PARK, "handler non-owner again: parks");
+	expect(record_count == 1U, "handler non-owner again: records nothing more");
+}
+
+/* K10-K14: the handler after a stop that the panic path or the wait already has under way. */
+static void
+test_handler_nested(void)
+{
+	/* K10: kern_fatal left the stop to the HAL (halt policy); the HAL's callback is a second entry and halts. */
+	world_reset();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	hal_fatal_calls_handler = 1;
+	expect(run(call_fatal) == EXIT_HALT, "handler after kern_fatal: halts");
+	expect(fatal_calls == 1U, "handler after kern_fatal: the HAL was reached once");
+	expect(record_count == 2U, "handler after kern_fatal: only kern_fatal's records");
+	expect(reveal_calls == 1U, "handler after kern_fatal: one showing");
+	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "handler after kern_fatal: the stage is HALTING");
+	expect(reset_calls == 0U, "handler after kern_fatal: no reset");
+
+	/* K11: a fault left to the HAL, then the HAL's own stop after its print: a second entry and a halt. */
+	world_reset();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	hal_fatal_calls_handler = 1;
+	expect(run(call_fault) == EXIT_RETURN, "handler after fault: the fault returns to the HAL");
+	expect(run(call_hal_fatal) == EXIT_HALT, "handler after fault: the HAL's stop halts");
+	expect(fatal_calls == 1U, "handler after fault: the HAL was reached once");
+	expect(record_count == 1U, "handler after fault: only the fault's record");
+	expect(reset_calls == 0U, "handler after fault: no reset");
+
+	/* K12: a stop in the wait of kern_fatal's reboot resets at once. */
+	world_reset();
+	counter_hook = call_handler_nested;
+	counter_hook_at = 40U;
+	expect(run(call_fatal) == EXIT_RESET, "handler in kern_fatal wait: resets");
+	expect(reset_calls == 1U, "handler in kern_fatal wait: reset once");
+	expect(clock_now < 10000U, "handler in kern_fatal wait: the countdown was cut short");
+
+	/* K13: a stop while the handler shows the console is a nested entry that goes on silently to the reset. */
+	world_reset();
+	reveal_hook = call_handler_nested;
+	expect(run(call_handler) == EXIT_RESET, "handler in reveal: resets");
+	expect(panic_quiet == 1U, "handler in reveal: the nested entry silences the output");
+	expect(out[0] == '\0', "handler in reveal: nothing is printed");
+	expect(reset_calls == 1U, "handler in reveal: reset once");
+	expect(notified[1] == 1U && notified[2] == 1U, "handler in reveal: the others are asked to stop by the panic path");
+
+	/* K14: a stop in the handler's own wait resets at once. */
+	world_reset();
+	counter_hook = call_handler_nested;
+	counter_hook_at = 40U;
+	expect(run(call_handler) == EXIT_RESET, "handler in its wait: resets");
+	expect(reset_calls == 1U, "handler in its wait: reset once");
+	expect(clock_now < 10000U, "handler in its wait: the countdown was cut short");
+	expect(out_find("rebooting now") < 0L, "handler in its wait: the last line is not reached");
+}
+
 int
 main(void)
 {
@@ -827,6 +1052,9 @@ main(void)
 	test_fault();
 	test_check_stop();
 	test_init_message();
+	test_handler();
+	test_handler_non_owner();
+	test_handler_nested();
 
 	/* Reports. */
 	printf("%d checks, %d failed\n", checks, failures);
