@@ -3,6 +3,8 @@
 #
 # SPDX-License-Identifier: Zlib
 
+include mk/kernel.mk
+
 #
 # The 68040 Macintosh kernel, built with GCC (mk/toolchain-gcc/).
 #

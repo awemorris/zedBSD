@@ -101,7 +101,7 @@ For what each stage builds, and what happens on a platform that has no file for 
 |---|---|---|
 | `config.mk` | The list of options and their default values | platform `Makefile`s, `userland.mk` |
 | `test-config.mk` | Options for tests | the end of `config.mk` |
-| `kernel.mk` | Kernel source and define lists, depending on the options | platform `vmunix.mk` (except `mac68k`), `userland.mk` |
+| `kernel.mk` | Kernel source and define lists, depending on the options | platform `vmunix.mk`, `userland.mk` |
 | `test-kernel.mk` | Kernel defines and sources for tests and debugging | the end of `kernel.mk` |
 | `libc.mk` | The libc and libm source lists | platform `libc.mk` |
 | `userland.mk` | Selection of userland packages and the build rules (`programs`) | platform `programs.mk` |
@@ -144,7 +144,7 @@ It holds only the defaults (`?= n`); the `-D` flags and sources for these option
    `test-kernel.mk`.
 
 `ZEDBSD_KERNEL_MK_INCLUDED` prevents a double include, because both the platform `vmunix.mk` and `userland.mk` (which
-needs `KERN_MANPAGES`) read the file (the `vmunix.mk` of `mac68k` does not). After reading `kernel.mk`, the platform
+needs `KERN_MANPAGES`) read the file. After reading `kernel.mk`, the platform
 `vmunix.mk` rebuilds `KERN_CPPFLAGS` with `:=` and takes in `$(KERN_CPPFLAGS)` (the part `kernel.mk` built) inside it.
 
 **`test-kernel.mk`** adds defines and sources for tests and debugging (the PC/AT serial mirror, the RPi serial console,
@@ -270,7 +270,7 @@ targets):
 | `defaults.mk` | `ARCHITECTURE` and `BOARD`, the defaults of `CONFIG_*`, and the list of packages to include with `CONFIG_USERLAND_PROGRAMS +=` | (variables only) |
 | `libc.mk` | Reads `mk/libc.mk` and sets the platform's flags (`<ARCH>_LIBC_STATIC_CFLAGS`, `..._DYNAMIC_CFLAGS`) and rules | `libc-platform`. In `$(BUILD)/libc/`: `libc.a`, `libc.so`, `libm.a`, `libpthread.a`, `libdl.a`, `librt.a` and `libxnet.a` (empty archives: the C library carries their functions), `libutil.a`/`.so`, `ld.so` (`src/rtld`), `libc.o`, `crt0.o`, `crt1.o`, `libzedbsd-compiler-rt.a`/`.o` and `libclang_rt.builtins.a` |
 | `sysroot.mk` | Copies the public headers (`include/libc`, `include/uapi`, `userland/desktop/include`) to `$(BUILD)/sysroot/usr/include`, and the libraries, crt files and linker scripts (`user.ld`, `vmunix.ld`) under `usr/lib`; shared libraries are also placed in `$(BUILD)/dynamic/`. Finally it links a small program as a check | `sysroot-platform`, stamp `$(BUILD)/sysroot/.zedbsd-sysroot-complete` |
-| `vmunix.mk` | Reads `mk/kernel.mk` (except on `mac68k`) and sets `KERN_CPPFLAGS` and `KERN_CFLAGS`, the HAL and platform kernel sources (`KERN_SOURCES`, `KERN_ASM`), the object list `VMUNIX_OBJS` and the link rule | `vmunix-platform`, `$(BUILD)/vmunix`. After linking, it checks that there are no unresolved symbols |
+| `vmunix.mk` | Reads `mk/kernel.mk` and sets `KERN_CPPFLAGS` and `KERN_CFLAGS`, the HAL and platform kernel sources (`KERN_SOURCES`, `KERN_ASM`), the object list `VMUNIX_OBJS` and the link rule | `vmunix-platform`, `$(BUILD)/vmunix`. After linking, it checks that there are no unresolved symbols |
 | `firmware.mk` | Fetches firmware and device trees (an empty target on platforms that have none) | `firmware-platform`, `firmware-licenses-platform` |
 | `bootloader.mk` | Builds the files used for booting (an empty target on platforms that have none) | `bootloader-platform` |
 | `programs.mk` | Reads `mk/userland.mk` and sets `USER_CPPFLAGS` and `USER_CFLAGS`, which are passed to the package makes | `programs` (defined by `userland.mk`) |
@@ -305,12 +305,12 @@ How complete the set of stage files is on each platform:
   stage files (`vmunix.mk` uses the `vmunix.ld` of `$(PLATFORM)`, so this platform's linker script is the one used).
   Because the x86_64 `vmunix.mk` sets `KERN_CPPFLAGS` afresh, the `Makefile` adds `-DPCI_INTEL_MID_QUIRKS` (the SoC's PCI
   bus has functions at every slot and fixed BARs) after reading it; no other platform sets this define.
-- `mac68k`: has no `libc.mk`, `sysroot.mk`, `programs.mk`, `rootfs.mk` or `user.ld`; it has a `firmware.mk`, but the
-  `Makefile` does not read it. As the comment in `image.mk` says, run `image-platform` directly, not `make ... disk`.
-  The kernel uses the headers in `include/libc` rather than a libc, and `vmunix.mk` lists only the HAL and platform
-  sources without reading `mk/kernel.mk` (it is a small bring-up kernel, so this is intended). `defaults.mk` sets
-  `PLATFORM_TOOLCHAIN := gcc`, and the `Makefile` reads `mk/toolchain-gcc/gcc.mk` (`toolchain-platform` is
-  `toolchain-gcc`, and `toolchain-cached-platform` is `toolchain-gcc-cached`).
+- `mac68k`: has no `user.ld`. Its `libc.mk`, `sysroot.mk`, `programs.mk` and `rootfs.mk` hold only an empty target (the
+  kernel uses the headers in `include/libc` rather than a libc, and `image.mk` makes the minimal root itself), and its
+  `firmware.mk` is read. `vmunix.mk` reads `mk/kernel.mk`, so the kernel links the common sources with the HAL, and
+  `make PLATFORM=mac68k disk` works. `defaults.mk` sets `PLATFORM_TOOLCHAIN := gcc`, and the `Makefile` reads
+  `mk/toolchain-gcc/gcc.mk` (`toolchain-platform` is `toolchain-gcc`, and `toolchain-cached-platform` is
+  `toolchain-gcc-cached`).
 - `macppc64`: has no `zedbsd.cfg`. Its `Makefile` defines no `toolchain-cached-platform`.
 - `macppc32`: has a `zedbsd.cfg`, but `image.mk` does not use it.
 - `rpi4`, `rpi5` and `vf2`: `firmware.mk` fetches the firmware and device tree. The fetch into the cache checks the size

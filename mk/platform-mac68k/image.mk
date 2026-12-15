@@ -16,8 +16,7 @@
 # naming it in MAC68K_DRIVER_DUMP; such an image is not to be handed on.
 #
 # The platform has no C library and no root tree yet: the root is a
-# minimal tree with the root marker alone, and image-platform is run
-# directly (make ... image-platform), not through "make disk".
+# minimal tree with the root marker alone.
 #
 
 DISK_IMAGE_ARTIFACT := $(BUILD)/hdd-image.img

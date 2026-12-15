@@ -5435,6 +5435,7 @@ sys_stat_path_call(
 	/* Reads the arguments from where this entry point puts them. */
 	process = current_process();
 	held = NULL;
+	namei_flags = 0;
 	if (at) {
 		pathname_address = args[1];
 		status_address = args[2];
@@ -5467,7 +5468,6 @@ sys_stat_path_call(
 
 	/* Walks to the path, following the final link unless told not to. */
 	if (error == 0) {
-		namei_flags = 0;
 		if (nofollow ||
 		    (at && ((int)args[3] & AT_SYMLINK_NOFOLLOW) != 0))
 			namei_flags = NAMEI_NOFOLLOW_FINAL;
