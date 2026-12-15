@@ -161,7 +161,12 @@ A description is the file
 .IB name .zti
 in it.
 When it is not set or is empty the programs that read descriptions use
-.IR /lib/terminfo .
+.IR /share/terminfo ,
+and look in
+.I /lib/terminfo
+and
+.I /usr/share/terminfo
+for a description that is not there.
 .BR setupterm (3),
 .BR tput (1),
 .BR tabs (1),
@@ -677,17 +682,6 @@ ZEDBSD_AMBIGUOUS_WIDE=1 vi notes.txt
 .BR man (1),
 .BR hier (7)
 .SH BUGS
-The terminfo functions read descriptions from
-.I /lib/terminfo
-when
-.B TERMINFO
-is not set, while the build installs them in
-.IR /share/terminfo ,
-and
-.B login
-and the graphical login do not set
-.BR TERMINFO .
-.PP
 .B LOCPATH
 names directories that hold a file for each locale, while the default place
 is the file

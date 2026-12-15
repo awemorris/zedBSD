@@ -17,7 +17,7 @@ TERM
 The terminal type, used when none is named on the command line.
 .TP
 TERMINFO
-The directory of the terminal descriptions. It is \fB/lib/terminfo\fR if it is unset or empty.
+The directory of the terminal descriptions. It is \fB/share/terminfo\fR if it is unset or empty, and then \fB/lib/terminfo\fR and \fB/usr/share/terminfo\fR are tried for a description it does not hold.
 .SH EXIT STATUS
 .TP
 0
