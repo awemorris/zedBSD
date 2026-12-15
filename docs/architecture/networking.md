@@ -890,7 +890,10 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   reduction (PRR) and undoes it when the resends were needless (D-SACK,
   Eifel, F-RTO; 1.3.5).  A timeout is checked for being spurious (F-RTO) and
   otherwise rewinds every segment after the oldest (go-back-N) and restarts
-  in slow start.
+  in slow start.  The recovery a timeout starts clears every loss mark, so a
+  segment found lost after it is a go-back-N resend lost again: the oldest
+  is resent at once and the others by the SACK resends, as in a fast
+  recovery (1.3.4).
 - **Congestion control.**  Reno, CUBIC (RFC 9438, the default) and BBR
   (version 3, 1.3.9), chosen per socket (`TCP_CONGESTION`) or by default
   (`net.tcp.congestion`).  For Reno and CUBIC, slow start grows by at most
@@ -1015,9 +1018,16 @@ the reach of the path.  Each step builds and is checked on its own.
   resent in this recovery"; with RACK off an entry IsLost finds counts as
   lost too), all but the oldest: the oldest entry is resent by the timer's
   immediate resend (the fast retransmit, a partial acknowledgement, or the
-  oldest found lost in a fast recovery by whichever detection, at once and
+  oldest found lost in a recovery by whichever detection, at once and
   outside the window, as RFC 6675's step (4.3)), and the SACK resends pass
-  it by.  With RACK on a partial acknowledgement resends the new oldest only
+  it by.  This holds in the recovery a timeout started as well: a timeout
+  clears the marks, so a mark set after it is a loss of the go-back-N's
+  own resend (RFC 8985 section 6.2 step 5, RFC 6675 section 5.1), and the
+  entries sent again by the go-back-N are the ones in the sent part of the
+  ring (the unsent ones go in order by themselves).  An acknowledgement
+  that stops in the middle of an entry the go-back-N had made unsent
+  counts the entry as sent, and what is left of it goes at once from
+  `SND.UNA`, as the timer's resend, rather than waiting for the timeout.  With RACK on a partial acknowledgement resends the new oldest only
   when it is marked lost.  SetPipe counts a lost entry as out of the
   network.  Each send also takes the connection's next send number
   (`tx_order`), which breaks RACK's ties between equal send times: a resend

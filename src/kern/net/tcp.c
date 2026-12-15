@@ -7587,7 +7587,8 @@ tcp_sack_clear_locked(
 }
 
 /*
- * Resends, within a fast recovery, the holes the SACK blocks show lost
+ * Resends, within a fast recovery or the recovery a timeout started, the
+ * holes the SACK blocks show lost
  * (RFC 6675 section 5, NextSeg's first rule): from the lowest, a segment
  * not held, not yet resent in this recovery, with more than
  * (DupThresh - 1) segments' bytes held above it (IsLost), while what is
@@ -7629,10 +7630,8 @@ tcp_sack_resend(
 	for (resends = 0; resends < TCP_SACK_RESENDS_MAX; resends++) {
 		irq = spin_lock_irqsave(&socket->lock);
 
-		/* Only within a fast recovery with SACK. */
-		if (endpoint->tcp.sack_on == 0 ||
-		    endpoint->tcp.recovery == 0 ||
-		    endpoint->tcp.recovery_by_timeout != 0) {
+		/* Only within a recovery with SACK. */
+		if (endpoint->tcp.sack_on == 0 || endpoint->tcp.recovery == 0) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 			return;
 		}
@@ -16069,6 +16068,7 @@ tcp_segment_input(
 	int offered_wscale;
 	int offered_sack;
 	int within_max;
+	int rewound_part;
 	int before;
 	int retired;
 	int wake;
@@ -16738,6 +16738,7 @@ tcp_segment_input(
 		 * not while a thread is sending them.
 		 */
 		within_max = tcp_sequence_at_or_before(acknowledgement, endpoint->tcp.send_max);
+		rewound_part = 0;
 		if (acknowledges_unsent && endpoint->tcp.send_flushing == 0 && within_max) {
 			while (endpoint->tcp.send_unsent != 0) {
 				slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
@@ -16747,6 +16748,12 @@ tcp_segment_input(
 				endpoint->tcp.send_queue[slot].rewound = 0;
 				endpoint->tcp.send_queue[slot].fresh = 0;
 				endpoint->tcp.send_unsent--;
+
+				/* An entry the acknowledgement stops in the middle of is sent in part only: its rest was never sent again. */
+				before = tcp_sequence_before(acknowledgement,
+				    endpoint->tcp.send_queue[slot].sequence + endpoint->tcp.send_queue[slot].advance);
+				if (before)
+					rewound_part = 1;
 			}
 
 			/* Where the acknowledgement lies now that those entries are sent. */
@@ -16786,6 +16793,19 @@ tcp_segment_input(
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retire_acknowledged(endpoint, acknowledgement, timestamped && endpoint->tcp.ts_on != 0,
 			    timestamp_echo, &retransmit);
+
+			/*
+			 * What is left of an entry the acknowledgement stopped in the
+			 * middle of goes now, from SND.UNA, as the timer's resend:
+			 * the entry counts as sent and nothing else would send the
+			 * rest before the timeout.
+			 */
+			if (rewound_part && tcp_sent_count_locked(endpoint) != 0 && endpoint->tcp.send_flushing == 0) {
+				if (endpoint->tcp.retransmit_immediate == 0)
+					endpoint->tcp.counters.immediate_resends++;
+				endpoint->tcp.retransmit_immediate = endpoint->tcp.recovery != 0 ? TCP_IMMEDIATE_LOSS : TCP_IMMEDIATE_PROBE;
+				endpoint->tcp.retransmit_deadline = sched_ticks();
+			}
 		} else {
 			endpoint->tcp.counters.acks_outside++;
 		}
@@ -17063,11 +17083,9 @@ tcp_segment_input(
 			endpoint->tcp.counters.immediate_resends++;
 		}
 
-		/* A fast recovery with SACK resends the holes the blocks show (RFC 6675 section 5). */
+		/* A recovery with SACK resends the holes the blocks show (RFC 6675 section 5). */
 		sack_resend = 0;
-		if (endpoint->tcp.sack_on != 0 &&
-		    endpoint->tcp.recovery != 0 &&
-		    endpoint->tcp.recovery_by_timeout == 0)
+		if (endpoint->tcp.sack_on != 0 && endpoint->tcp.recovery != 0)
 			sack_resend = 1;
 
 		/*
@@ -19258,16 +19276,19 @@ tcp_rack_timer_locked(
 }
 
 /*
- * Schedules the oldest segment's resend at once when a fast recovery runs
- * and a loss detection has found it lost but it has not gone again in this
+ * Schedules the oldest segment's resend at once when a recovery runs and a
+ * loss detection has found it lost but it has not gone again in this
  * recovery.  RFC 6675 section 5 step (4.3) has the first segment of a
  * recovery sent whatever the window allows, and RFC 8985 section 6.2 step 5
  * has every segment found lost sent again; the SACK resends leave the oldest
  * to the timer's path (its backoff, its Karn and Eifel bookkeeping), so the
  * path has to be asked for it whichever detection marked the oldest and
- * whenever it did, at the recovery's start or later.  A resend the device
- * refused keeps its wait, which this does not shorten.  Reports whether a
- * resend is now due; the caller holds the socket lock.
+ * whenever it did, at the recovery's start or later.  This holds for the
+ * recovery a timeout started too: a timeout clears every loss mark, so an
+ * oldest segment found lost after it is one its go-back-N resend lost
+ * again, and waiting for the next timeout would double the wait.  A resend
+ * the device refused keeps its wait, which this does not shorten.  Reports
+ * whether a resend is now due; the caller holds the socket lock.
  *
  * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
  * (tcp_cwnd_reduction: the window is left to take one retransmission on
@@ -19280,8 +19301,8 @@ tcp_recovery_oldest_due_locked(
 {
 	const struct tcp_pending *oldest;
 
-	/* Only a fast recovery: a timeout's recovery resends in sequence from the oldest by itself. */
-	if (endpoint->tcp.recovery == 0 || endpoint->tcp.recovery_by_timeout != 0)
+	/* Only within a recovery. */
+	if (endpoint->tcp.recovery == 0)
 		return 0;
 
 	/* A data segment sent, and not yet delivered, held, or sent again in this recovery. */

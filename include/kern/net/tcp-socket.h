@@ -870,7 +870,10 @@ struct tcp_socket {
 	 * that recover (the answers to the resends of a spurious timeout) until
 	 * an acknowledgement goes beyond it (review-1 M1).  Duplicates count
 	 * only while the oldest segment fits the window (review-1 G1): the
-	 * answers to a closed window are not losses.
+	 * answers to a closed window are not losses.  The loss marks a timeout
+	 * clears are set again only for the resends it made lost, so the loss
+	 * resends (the oldest by the timer, the others by tcp_sack_resend) run
+	 * in that recovery as in a fast one.
 	 */
 	unsigned duplicate_acks;
 	uint32_t recover;
