@@ -235,6 +235,9 @@ vi_undo_back(
 		error = vi_buffer_apply(&editor->buffer, &group->changes[index - 1], 1);
 		if (error != 0)
 			return error;
+
+		/* The marks move as the change is taken back. */
+		vi_marks_adjust(editor, &group->changes[index - 1], 1, group->serial, index - 1);
 	}
 
 	/* Moves to the older state and the place the command started. */
@@ -274,6 +277,9 @@ vi_undo_forward(
 		error = vi_buffer_apply(&editor->buffer, &group->changes[index], 0);
 		if (error != 0)
 			return error;
+
+		/* The marks move as the change is made again. */
+		vi_marks_adjust(editor, &group->changes[index], 0, group->serial, index);
 	}
 
 	/* Moves to the newer state and the place the command started. */
@@ -371,6 +377,9 @@ vi_edit(
 			free(change.text);
 		return error;
 	}
+
+	/* The marks move with the change; the group will be named by the next serial. */
+	vi_marks_adjust(editor, &change, 0, editor->undo.next_serial, group->count);
 
 	/* Records the change for u. */
 	if (merged) {

@@ -396,7 +396,8 @@ ex_info(
  * Writes one line of the output of a command such as print.
  *
  * Line mode writes it to the standard output.  The screen has room for
- * one message line, so it shows the last line written.
+ * one message line, so it shows the last line written; all of the lines
+ * are kept for the typed : line that wrote them to show.
  */
 void
 ex_write_line(
@@ -406,8 +407,15 @@ ex_write_line(
 {
 	size_t room;
 
-	/* The screen keeps the line as its message, cut to fit. */
+	/* The screen keeps the line as its message, cut to fit, and in the list of lines the command wrote. */
 	if (!editor->ex_mode) {
+		if (editor->output_count < EX_OUTPUT_LINE_LIMIT) {
+			if (ex_string_append(&editor->output, text, length) == 0) {
+				if (ex_string_append(&editor->output, "\n", 1) == 0)
+					editor->output_count++;
+			}
+		}
+
 		room = sizeof(editor->message) - 1;
 		if (length > room) {
 			length = room;

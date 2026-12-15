@@ -416,7 +416,8 @@ parse_one(
 	size_t base;
 	size_t last_line;
 	unsigned long number;
-	int index;
+	struct vi_position at;
+	int status;
 	int sign;
 	int error;
 	char name;
@@ -450,15 +451,21 @@ parse_one(
 		name = position[1];
 		position += 2;
 		if (name == '\'' || name == '`') {
-			base = editor->previous_context;
+			status = vi_mark_get(editor, '\'', &at);
+			if (status != 0) {
+				ex_error(editor, "Previous context not set");
+				return -1;
+			}
+
+			base = at.line + 1;
 		} else if (name >= 'a' && name <= 'z') {
-			index = name - 'a';
-			if (!editor->mark_set[index]) {
+			status = vi_mark_get(editor, name, &at);
+			if (status != 0) {
 				ex_error(editor, "Mark %c not set", name);
 				return -1;
 			}
 
-			base = editor->marks[index];
+			base = at.line + 1;
 		} else {
 			ex_error(editor, "Invalid mark name");
 			return -1;

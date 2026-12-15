@@ -459,6 +459,44 @@ vi_screen_center(
 }
 
 /*
+ * Finds the last line a screen that starts at a line shows whole.
+ *
+ * The count is made with the rows each line takes, as drawing does, so
+ * that the page commands know the screen without waiting for it to be
+ * drawn.  A first line taller than the screen is the last one itself.
+ */
+size_t
+vi_screen_bottom_for(
+	struct vi_editor *editor,
+	size_t top)
+{
+	size_t bottom;
+	size_t line;
+	int text_rows;
+	int used;
+	int needed;
+
+	/* The last row is the status line; the rest show text. */
+	text_rows = editor->terminal.rows - 1;
+	if (text_rows < 1)
+		text_rows = 1;
+
+	/* Adds lines while they fit in the rows that are left. */
+	bottom = top;
+	used = 0;
+	for (line = top; line < editor->buffer.count; line++) {
+		needed = line_rows(editor, line);
+		if (used + needed > text_rows)
+			break;
+		used += needed;
+		bottom = line;
+	}
+
+	/* Succeeded: the last line that fits. */
+	return bottom;
+}
+
+/*
  * Decodes the UTF-8 sequence at an offset.  Returns its length with the
  * code point, or 0 when the byte there does not start a valid sequence.
  */
