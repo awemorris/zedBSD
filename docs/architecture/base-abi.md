@@ -31,8 +31,8 @@ needs a newer base from one that does not.
 | Place | Form | Used by |
 | --- | --- | --- |
 | `<uapi/abi.h>` (and `<sys/abi.h>`) in the sysroot | `KERN_ABI_VERSION` | ports and other builds of packages |
-| sysctl `kern.abiversion` (`KERN_ABIVERSION`, `{CTL_KERN, 17}`) | `int` | `pkg` on a running system |
-| `/usr/share/zedbsd/abi-version` | one line, the integer | `pkg -r ROOT` for a target that is not running; systems without the sysctl |
+| sysctl `kern.abiversion` (`KERN_ABIVERSION`, `{CTL_KERN, 17}`) | `int` | `sysctl(8)`, and the note `pkg` adds to a refusal |
+| `/usr/share/zedbsd/abi-version` | one line, the integer | `pkg`, for the running system and for `-r ROOT` |
 
 The kernel returns the value it was built with. The file is made at build
 time from the header (the `sysctl` package's Makefile), so the number is
@@ -49,7 +49,15 @@ written in one place.
   the version the system has, unless `-f` is given. A package without the key
   is accepted. A `base-abi` that is not a positive integer makes the package
   malformed and it is refused. `pkg info` shows the value.
-- The running base is read from `kern.abiversion`; when it does not exist,
-  from `/usr/share/zedbsd/abi-version`; when that does not exist, it is 1.
-  With `-r ROOT`, the base that matters is the target's, so `pkg` reads
-  `ROOT/usr/share/zedbsd/abi-version` and falls back to 1.
+- The base `pkg` compares with is the one its files carry: it reads
+  `/usr/share/zedbsd/abi-version` (`ROOT/usr/share/zedbsd/abi-version` with
+  `-r ROOT`) and falls back to 1 when the file is absent or is not a positive
+  integer. The kernel's `kern.abiversion` is not used for the decision: the
+  base ABI is mostly the C library's symbols, headers and structures, which
+  are the files', and the kernel is replaced on its own (`sysinst upgrade
+  kernel`, a kernel built by hand). Taking the kernel's answer would let a new
+  kernel over an old C library accept a package for the new base. When the
+  kernel is newer than the files, `pkg` adds one line to the refusal that says
+  so and names `sysinst upgrade rootfs`. A kernel older than the files is not
+  an obstacle: after an upgrade of the root file system that has not been
+  restarted, the files are the new base's and the packages for it are accepted.

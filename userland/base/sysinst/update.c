@@ -263,10 +263,12 @@ upgrade_all(
 	size_t i;
 	int difference;
 	int too_new;
+	int noted;
 	int error;
 
 	/* Lists the installed packages. */
 	*changed = 0;
+	noted = 0;
 	memset(&names, 0, sizeof(names));
 	error = db_list(conf, &names);
 	if (error != 0) {
@@ -304,6 +306,10 @@ upgrade_all(
 		too_new = update_base_abi_too_new(conf, entry, &system_base_abi);
 		if (too_new && !conf->force) {
 			pkg_warning("%s-%s needs base ABI %u, this system has %u; not updated (-f updates it anyway)", entry->name, entry->version, entry->base_abi, system_base_abi);
+			if (!noted) {
+				conf_base_abi_note(conf);
+				noted = 1;
+			}
 			continue;
 		}
 
@@ -464,6 +470,7 @@ update_visit(
 	too_new = update_base_abi_too_new(plan->conf, entry, &system_base_abi);
 	if (too_new && !plan->conf->force) {
 		pkg_error("%s-%s needs base ABI %u, this system has %u (use -f to install anyway)", entry->name, entry->version, entry->base_abi, system_base_abi);
+		conf_base_abi_note(plan->conf);
 		return EINVAL;
 	}
 

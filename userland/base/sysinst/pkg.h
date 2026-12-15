@@ -236,6 +236,7 @@ int pkg_names_has(const struct pkg_names *names, const char *name);
 int conf_init(struct pkg_conf *conf, const char *root, const char *settings);
 int conf_require_writer(const struct pkg_conf *conf);
 unsigned conf_base_abi(const struct pkg_conf *conf);
+void conf_base_abi_note(const struct pkg_conf *conf);
 
 /* meta.c */
 int meta_parse(const char *text, size_t length, struct pkg_meta *meta);
