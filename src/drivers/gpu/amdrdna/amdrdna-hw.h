@@ -545,6 +545,7 @@ enum amdrdna_dcn_register {
 	AMDRDNA_DCN_DP_MSA_3,
 	AMDRDNA_DCN_DP_MSA_4,
 	AMDRDNA_DCN_HOTPLUG_LINE,
+	AMDRDNA_DCN_HOTPLUG_PAD,
 	AMDRDNA_DCN_REGISTER_COUNT
 };
 
@@ -720,7 +721,10 @@ enum amdrdna_connector_kind {
  * connector's object word and kind, the encoder's object word and the
  * transmitter it is, the I2C line's identifier (0 for none) and the
  * register index of its pad's output word (from the pin table, 0 when the
- * table lacks it), and the hot-plug pin (0 for none).
+ * table lacks it), the hot-plug pin (0 for none) with the pin table's
+ * register and bit for it (0 when it lacks the pin), and whether the
+ * board carries HDMI above 340 MHz on the encoder (true when the encoder
+ * has no capability record).
  */
 struct amdrdna_vbios_connector {
 	uint16_t connector_object;
@@ -730,6 +734,26 @@ struct amdrdna_vbios_connector {
 	uint8_t ddc_identifier;
 	uint32_t ddc_pad_register;
 	uint8_t hotplug_pin;
+	uint32_t hotplug_pad_register;	/* the pin table's register of the hot-plug pin; 0 when none */
+	uint8_t hotplug_shift;		/* the pin's bit in that register */
+	bool hdmi_6g;			/* the board carries TMDS over 340 MHz on this encoder (true without a caps record) */
+};
+
+/* The most display paths the driver keeps. */
+#define AMDRDNA_VBIOS_CONNECTORS	8U
+
+/* No hot-plug line. */
+#define AMDRDNA_HOTPLUG_NONE		255U
+
+/*
+ * A display path of the board as the driver uses it: the video BIOS's
+ * path, its I2C line (1 to 6; its AUX channel is one less) and its
+ * hot-plug line.
+ */
+struct amdrdna_output_path {
+	struct amdrdna_vbios_connector connector;
+	unsigned ddc_line;	/* 0 when the pin table names no line */
+	unsigned hotplug;	/* AMDRDNA_HOTPLUG_NONE when the board names none */
 };
 
 /* The words the largest display routine's parameters take (the transmitter's 16 bytes and 16 reserved). */
@@ -1822,6 +1846,21 @@ amdrdna_vbios_connector(
 	const struct amdrdna_vbios_info *info,
 	unsigned transmitter,
 	struct amdrdna_vbios_connector *connector);
+
+int
+amdrdna_vbios_connectors(
+	const uint8_t *image,
+	size_t length,
+	const struct amdrdna_vbios_info *info,
+	struct amdrdna_vbios_connector *list,
+	unsigned max,
+	unsigned *count);
+
+unsigned
+amdrdna_hotplug_line_of_pin(
+	uint32_t pad_register,
+	uint8_t shift,
+	uint32_t hotplug_a);
 
 int
 amdrdna_picture_check(
