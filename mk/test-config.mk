@@ -29,15 +29,9 @@ CONFIG_KERNEL_USB_HID_CHECKPOINT  ?= n
 
 # [Kernel Test: Thermal Injection] (/dev/thermal-inject)
 CONFIG_THERMAL_TEST_INJECT        ?= n
-ifneq ($(filter y,$(CONFIG_THERMAL_TEST_INJECT)),)
-CONFIG_CPPFLAGS += -DCONFIG_THERMAL_TEST_INJECT=1
-endif
 
 # [Kernel Test: x86_64 Local APIC in x2APIC mode] (moves xAPIC-mode CPUs to x2APIC when CPUID has it)
 CONFIG_X86_64_LAPIC_FORCE_X2APIC  ?= n
-ifneq ($(filter y,$(CONFIG_X86_64_LAPIC_FORCE_X2APIC)),)
-CONFIG_CPPFLAGS += -DCONFIG_X86_64_LAPIC_FORCE_X2APIC=1
-endif
 
 # [Kernel Test: Desktop Thread Balancer Stress] (desktop_balancer.classes=, desktop_balancer.stress=1)
 #  - Depends: CONFIG_KERN_DESKTOP_BALANCER

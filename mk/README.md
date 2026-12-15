@@ -131,6 +131,7 @@ At the start are `PLATFORM`, `ARCHITECTURE`, `BOARD` and `VARIANT` (empty by def
 
 **`test-config.mk`** holds the options for kernel test features (`CONFIG_KERNEL_TEST_CHECKPOINTS`,
 `CONFIG_INPUT_TEST_INJECT` and so on). It is `include`d from the "Tests" section of `config.mk`.
+It holds only the defaults (`?= n`); the `-D` flags and sources for these options belong in `test-kernel.mk`, because `test-config.mk` is read before the user's `ZEDBSD_CONFIGMK`.
 
 **`kernel.mk`** builds the kernel source list. It proceeds as follows.
 
