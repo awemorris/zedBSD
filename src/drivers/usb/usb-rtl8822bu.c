@@ -289,6 +289,7 @@ struct rtl8822bu_adapter {
 	uint16_t bulk_max_packet_size;
 	struct drv_usb_urb *rx_urb;
 	uint8_t *rx_buffer;
+	unsigned rx_buffer_reserved;
 	struct net_device *net_device;
 	struct wlan_station *station;
 	struct rtl8822bu_board_info board;
@@ -738,20 +739,40 @@ static int rtl8822bu_attach(
 
 	mutex_lock(&adapter->lifecycle_lock);
 
-	adapter->rx_buffer = kern_malloc(RTL8822BU_RX_BUFFER_SIZE);
-
-	/* Handles the rx buffer availability. */
-	if (adapter->rx_buffer == NULL) {
-		error = ENOMEM;
-		goto fail_locked;
-	}
-
 	adapter->rx_urb =
 		drv_usb_urb_alloc(adapter->usb_device, adapter->bulk_in, 0U);
 
 	/* Handles the rx urb availability. */
 	if (adapter->rx_urb == NULL) {
 		error = ENOMEM;
+		goto fail_locked;
+	}
+
+	/* Receives in the transfer's own reserved staging when the controller offers one. */
+	error = drv_usb_urb_reserve_transfer(adapter->rx_urb,
+					     RTL8822BU_RX_BUFFER_SIZE);
+	if (error == 0) {
+		size_t capacity;
+
+		adapter->rx_buffer =
+			drv_usb_urb_reserved_buffer(adapter->rx_urb, &capacity);
+		if (adapter->rx_buffer == NULL ||
+		    capacity < RTL8822BU_RX_BUFFER_SIZE) {
+			adapter->rx_buffer = NULL;
+			error = EIO;
+			goto fail_locked;
+		}
+		adapter->rx_buffer_reserved = 1U;
+	} else if (error == EOPNOTSUPP || error == EMSGSIZE) {
+		/* Falls back to a driver buffer copied by the core. */
+		adapter->rx_buffer = kern_malloc(RTL8822BU_RX_BUFFER_SIZE);
+
+		/* Handles the rx buffer availability. */
+		if (adapter->rx_buffer == NULL) {
+			error = ENOMEM;
+			goto fail_locked;
+		}
+	} else {
 		goto fail_locked;
 	}
 
@@ -8284,8 +8305,11 @@ rtl8822bu_usb_resources_free(
 	drv_usb_urb_free(adapter->rx_urb);
 	adapter->rx_urb = NULL;
 
-	/* Handles the rx buffer availability. */
-	if (adapter->rx_buffer != NULL) {
+	/* Handles the rx buffer availability; a reserved staging went with its URB. */
+	if (adapter->rx_buffer_reserved) {
+		adapter->rx_buffer = NULL;
+		adapter->rx_buffer_reserved = 0U;
+	} else if (adapter->rx_buffer != NULL) {
 		kern_memset(adapter->rx_buffer, 0, RTL8822BU_RX_BUFFER_SIZE);
 		kern_free(adapter->rx_buffer);
 		adapter->rx_buffer = NULL;
