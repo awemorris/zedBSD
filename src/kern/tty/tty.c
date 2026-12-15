@@ -91,6 +91,23 @@
  * longer one is cut short (the line itself is kept whole).
  */
 #define TTY_ECHO_MAX (256U * 6U + 4U)
+
+/*
+ * The longest the last close of a serial port waits for the output it holds
+ * to be taken by its driver, in milliseconds.  A driver that never takes it
+ * (output stopped by a flow-control character that never goes on) must not
+ * hold the close for ever.
+ */
+#define TTY_PORT_CLOSE_DRAIN_MS 2000U
+
+/*
+ * The port's input admission is worked out for the most queue places one
+ * received byte can take; the line discipline's own count of the most
+ * places one byte takes must be the same number, or a byte admitted could
+ * still be dropped for want of room.
+ */
+_Static_assert(TTY_PORT_INPUT_COST_MAX == TTY_INPUT_BYTES_MAX,
+    "the port's input admission and the line discipline disagree on the cost of one byte");
 #define TTY_VDISABLE ((cc_t)0xffU)
 
 /*
@@ -531,7 +548,7 @@ static void tty_line_apply(struct tty *tty, const struct tty_line_request *reque
 static void tty_line_drain(struct tty *tty);
 static void tty_line_break(struct tty *tty, int duration);
 static void tty_line_send_control(struct tty *tty, uint8_t byte);
-static void tty_console_input_feed(uint8_t byte, enum tty_line_error error);
+static void tty_input_feed(struct tty *tty, uint8_t byte, enum tty_line_error error);
 static void tty_input_literal_locked(struct tty *tty, const uint8_t *bytes, unsigned count, struct tty_input_result *result);
 static int pty_handle_valid_locked(const struct pty_handle *handle);
 static ssize_t pty_output_bytes(struct pty_pair *pair, const uint8_t *bytes, size_t length, int nonblocking);
@@ -543,6 +560,18 @@ static int tty_backend_send_control(struct tty *tty, struct file *file, uint8_t 
 static void pty_input_byte(struct pty_pair *pair, uint8_t byte);
 static struct tty_port * tty_backend_port(struct tty *tty);
 static ssize_t tty_output_port(struct tty *tty, struct tty_port *tp, struct file *file, const uint8_t *bytes, size_t size, int echo);
+static const struct tty_port_ops * tty_port_call_begin(struct tty_port *tp, void **port);
+static void tty_port_call_end(struct tty_port *tp);
+static void tty_port_output_ready(struct tty_port *tp);
+static void tty_port_send_control(struct tty_port *tp, uint8_t byte);
+static void tty_port_input_room(struct tty_port *tp);
+static void tty_backend_input_room(struct tty *tty);
+static ssize_t tty_port_output_bytes(struct tty_port *tp, const uint8_t *bytes, size_t length, int nonblocking, int *unkicked);
+static int tty_port_drain_ring(struct tty_port *tp);
+static void tty_port_wait_ring_empty(struct tty_port *tp, unsigned milliseconds);
+static int tty_port_flush_ring(struct tty_port *tp);
+static int tty_port_hardware_closed(struct tty *tty);
+static enum tty_port_input_action tty_port_input_decide(struct tty *tty);
 static enum tty_port_state tty_port_state_get(const struct tty_port *tp);
 static void tty_port_state_set_locked(struct tty_port *tp, enum tty_port_state state);
 static struct tty_port * tty_port_allocate(void);
@@ -874,7 +903,7 @@ tty_console_input_byte(
 	uint8_t byte)
 {
 	/* A keyboard or a serial line without an error report: plain data. */
-	tty_console_input_feed(byte, TTY_LINE_ERROR_NONE);
+	tty_input_feed(&console_ttys[active_vt], byte, TTY_LINE_ERROR_NONE);
 }
 
 /*
@@ -911,29 +940,28 @@ tty_console_input_byte_status(
 		return;
 
 	/* Feeds the byte with the error the line reported for it. */
-	tty_console_input_feed(byte, error);
+	tty_input_feed(&console_ttys[active_vt], byte, error);
 }
 
 /*
- * Runs one received byte through the active console's line discipline.
+ * Runs one received byte through a terminal's line discipline.
  *
  * The error decides what becomes of the byte: ordinary input, a drop, a
- * literal run of bytes, or an interrupt.  Only the active terminal sees
- * it, as only the active terminal is shown.
+ * literal run of bytes, or an interrupt.  A console's caller names the
+ * active terminal, as only the active terminal is shown; a serial port's
+ * caller names the port's terminal.
  */
 static void
-tty_console_input_feed(
+tty_input_feed(
+	struct tty *tty,
 	uint8_t byte,
 	enum tty_line_error error)
 {
-	struct tty *tty;
 	struct tty_input_result result;
 	enum tty_input_action action;
 	unsigned long irq;
 	unsigned count;
 	uint8_t bytes[TTY_INPUT_BYTES_MAX];
-
-	tty = &console_ttys[active_vt];
 
 	/* Decides under the lock what the byte becomes, and runs it through the terminal. */
 	irq = spin_lock_irqsave(&tty->lock);
@@ -963,6 +991,13 @@ tty_console_input_feed(
 	}
 
 	spin_unlock_irqrestore(&tty->lock, irq);
+
+	/*
+	 * Tells the end that carries the output when a flow-control character
+	 * stopped or released it.  A console has no end to tell.
+	 */
+	if (result.flow_changed)
+		tty_backend_set_flow(tty, result.output_stopped);
 
 	if (result.notify)
 		poll_notify();
@@ -1002,6 +1037,7 @@ tty_instance_read(
 {
 	struct process *process;
 	int error;
+	int closed;
 	int nonblocking;
 	ssize_t result;
 
@@ -1014,6 +1050,11 @@ tty_instance_read(
 	if (buffer == NULL || tty == NULL)
 		return -EINVAL;
 	if (size == 0)
+		return 0;
+
+	/* A serial port whose hardware is closed has no input to give: end of file. */
+	closed = tty_port_hardware_closed(tty);
+	if (closed != 0)
 		return 0;
 
 	/* A background process is stopped or refused first. */
@@ -1041,6 +1082,7 @@ tty_instance_write(
 {
 	struct process *process;
 	int error;
+	int closed;
 
 	if (curthread != NULL)
 		process = curthread->proc;
@@ -1050,6 +1092,11 @@ tty_instance_write(
 	/* Rejects a missing terminal. */
 	if (tty == NULL)
 		return -EINVAL;
+
+	/* A serial port whose hardware is closed has nobody to send to: output would only pile up. */
+	closed = tty_port_hardware_closed(tty);
+	if (closed != 0)
+		return -EIO;
 
 	/* A background process is stopped or refused first. */
 	error = tty_background(tty, process, TTY_BACKGROUND_WRITE);
@@ -1407,11 +1454,16 @@ tty_output_pty(
 }
 
 /*
- * Sends bytes to a serial port's terminal.
+ * Queues a run of bytes for a serial port's driver under the terminal's
+ * output flags.
  *
- * The output is not held for the port's driver yet: every byte is taken
- * and dropped, so a write to a port does not wait and does not reach any
- * other terminal.
+ * What one byte becomes is queued as a unit, so that a newline and its
+ * carriage return are not split by a full ring.  A write waits for room
+ * in the ring.  An echo and a file that must not sleep do not wait: the
+ * input path that sends an echo runs on the driver's own thread, and if
+ * that thread waited for the driver to take output, nothing would ever
+ * take it.  An echo that does not fit is dropped; a write that must not
+ * sleep takes what fits and is told to try again for the rest.
  */
 static ssize_t
 tty_output_port(
@@ -1422,14 +1474,77 @@ tty_output_port(
 	size_t size,
 	int echo)
 {
-	(void)tty;
-	(void)tp;
-	(void)file;
-	(void)bytes;
-	(void)echo;
+	struct tty_output_step step;
+	size_t done;
+	unsigned oflag;
+	unsigned column;
+	int nonblocking;
+	int unkicked;
+	int error;
+	ssize_t written;
 
-	/* Reports every byte taken. */
-	return (ssize_t)size;
+	/* Queues the bytes each byte is sent as, one byte at a time. */
+	done = 0;
+	unkicked = 0;
+	while (done < size) {
+		/* An echo never waits for room, whatever the file would do. */
+		nonblocking = tty_output_nonblocking(file);
+		if (echo)
+			nonblocking = 1;
+
+		/* Reads the flags and the column the byte is processed against. */
+		tty_output_snapshot(tty, &oflag, &column);
+		tty_output_process(oflag, &column, bytes[done], &step);
+
+		/* A byte that is dropped (a carriage return at column 0 under ONOCR) queues nothing. */
+		if (step.length != 0) {
+			written = tty_port_output_bytes(tp, step.bytes, step.length, nonblocking, &unkicked);
+
+			/* Nothing was queued: reports what was written before, or why not. */
+			if (written <= 0) {
+				if (unkicked)
+					tty_port_output_ready(tp);
+				if (done != 0)
+					return (ssize_t)done;
+				if (echo)
+					return 0;
+				if (written < 0)
+					return written;
+				return -EAGAIN;
+			}
+		}
+
+		/* The byte is on its way, so the column moves with it. */
+		tty_output_set_column(tty, oflag, column);
+		done++;
+
+		/* An echo and a file that must not sleep do not wait out a delay. */
+		if (echo || step.delay_milliseconds == 0)
+			continue;
+
+		/* A file that must not sleep does not wait either; its flags may have changed. */
+		nonblocking = tty_output_nonblocking(file);
+		if (nonblocking)
+			continue;
+
+		/* Tells the driver what is queued before the wait, so the delay is between bytes on the wire. */
+		if (unkicked) {
+			tty_port_output_ready(tp);
+			unkicked = 0;
+		}
+
+		/* Waits out the delay; a signal ends the write with what was sent. */
+		error = tty_output_sleep(tty, step.delay_milliseconds);
+		if (error != 0)
+			break;
+	}
+
+	/* Tells the driver that bytes are waiting for it. */
+	if (unkicked)
+		tty_port_output_ready(tp);
+
+	/* Reports the bytes written. */
+	return (ssize_t)done;
 }
 
 /*
@@ -1817,8 +1932,11 @@ tty_instance_poll(
 	short events,
 	short *revents)
 {
+	struct tty_port *tp;
 	short result;
 	unsigned long irq;
+	unsigned ring_room;
+	unsigned gone;
 	int readable;
 
 	result = 0;
@@ -1840,8 +1958,33 @@ tty_instance_poll(
 		result |= events & (POLLIN | POLLRDNORM);
 	if (!tty->output_stopped)
 		result |= events & (POLLOUT | POLLWRNORM);
+	gone = tty->hungup;
 
 	spin_unlock_irqrestore(&tty->lock, irq);
+
+	/*
+	 * A serial port is writable only while its ring has room, and is hung
+	 * up once its driver is gone.  The port's lock is taken after the
+	 * terminal's is given up.
+	 */
+	tp = tty_backend_port(tty);
+	if (tp != NULL) {
+		irq = spin_lock_irqsave(&tp->lock);
+
+		ring_room = tty_port_ring_room(&tp->ring);
+		if (tp->ops == NULL)
+			gone = 1;
+
+		spin_unlock_irqrestore(&tp->lock, irq);
+
+		/* A full ring takes no write until the driver has taken some. */
+		if (ring_room == 0U)
+			result &= ~(POLLOUT | POLLWRNORM);
+
+		/* A port that was hung up or taken from its driver reports the hangup. */
+		if (gone != 0U)
+			result |= POLLHUP;
+	}
 
 	*revents = result;
 
@@ -2390,7 +2533,10 @@ tty_port_number(
 /*
  * Gives a port's driver the output written to its terminal.
  *
- * Not implemented yet.
+ * The oldest bytes go first.  Nothing is given while output is stopped
+ * (IXON or TCOOFF), or once the port was taken from its driver.  The
+ * writers waiting for room in the ring are woken, and so are those that
+ * poll for it.
  */
 size_t
 tty_port_output_take(
@@ -2398,18 +2544,77 @@ tty_port_output_take(
 	uint8_t *buffer,
 	size_t capacity)
 {
-	(void)tp;
-	(void)buffer;
-	(void)capacity;
+	unsigned long irq;
+	unsigned stopped;
+	unsigned wanted;
+	unsigned taken;
 
-	/* Not implemented yet. */
-	return 0;
+	/* Reads whether flow control holds the output back. */
+	irq = spin_lock_irqsave(&tp->tty.lock);
+
+	stopped = tp->tty.output_stopped;
+
+	spin_unlock_irqrestore(&tp->tty.lock, irq);
+
+	/* Output that is stopped stays in the ring. */
+	if (stopped != 0U)
+		return 0;
+
+	/* The ring never holds more than its size, so a larger capacity asks for no more. */
+	wanted = TTY_PORT_OUTPUT_MAX;
+	if (capacity < (size_t)wanted)
+		wanted = (unsigned)capacity;
+
+	/* Takes the oldest bytes, unless the driver was taken from the port. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	taken = 0;
+	if (tp->ops != NULL)
+		taken = tty_port_ring_take(&tp->ring, buffer, wanted);
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Nothing taken, nothing changed for the writers. */
+	if (taken == 0U)
+		return 0;
+
+	/* The ring has room now: the writers and drains waiting on it go on, and so do the pollers for room. */
+	waitq_wake_all(&tp->output_waitq);
+	poll_notify();
+
+	/* Reports the bytes handed to the driver. */
+	return (size_t)taken;
 }
 
 /*
  * Runs bytes a port received through its terminal's line discipline.
  *
- * Not implemented yet.
+ * A byte is taken only when the input queue surely has room for every
+ * place it may take there, so the line discipline never drops a byte that
+ * was taken for want of room.  The line discipline drops a byte for want
+ * of room by two tests, on the queue as it is when the byte is added:
+ *
+ *   canonical text:  input_used + places > TTY_INPUT_MAX - 1
+ *   raw:             input_used + places > TTY_INPUT_MAX
+ *
+ * where places is 1 to TTY_INPUT_BYTES_MAX (PARMRK marks).  The admission
+ * takes the byte only when TTY_INPUT_MAX - input_used is at least
+ * TTY_PORT_INPUT_COST_MAX, and one more in canonical mode; with places
+ * at most that cost, neither test can then refuse the byte.  (A line that
+ * grows to the longest canonical line is cut by the line discipline
+ * whatever the room; that is a rule about lines, not about room.)  The
+ * room cannot shrink between the admission and the feed: the bytes of a
+ * port's terminal are added by this function only, called by the driver's
+ * one worker, and the readers only remove them.  A change of the terminal
+ * mode from raw to canonical in that very gap may still make a byte miss
+ * the one place it needed; the line discipline then drops it as it drops
+ * any byte that finds the queue full.
+ *
+ * When a byte has to wait, room_wanted is raised before the room is
+ * looked at once more, so that a reader that makes room afterwards finds
+ * it raised and tells the driver, and a reader that made room before is
+ * seen by the second look.  Whoever lowers it owes the driver one
+ * input_room call.
  */
 size_t
 tty_port_input(
@@ -2418,13 +2623,80 @@ tty_port_input(
 	size_t count,
 	enum tty_line_error error)
 {
-	(void)tp;
-	(void)bytes;
-	(void)count;
-	(void)error;
+	struct tty *tty;
+	enum tty_port_input_action action;
+	unsigned long irq;
+	unsigned soft_cflag;
+	unsigned expected;
+	unsigned opens;
+	unsigned released;
+	size_t taken;
+	int driver_gone;
 
-	/* Not implemented yet. */
-	return 0;
+	tty = &tp->tty;
+
+	/* Reads whether anybody can read what arrives: a port with no file open, or no driver, takes it all and drops it. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	opens = tp->opens;
+	driver_gone = 0;
+	if (tp->ops == NULL)
+		driver_gone = 1;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	if (opens == 0U || driver_gone != 0)
+		return count;
+
+	/* A receiver that CREAD switched off drops what arrives (XBD 11.2.4). */
+	irq = spin_lock_irqsave(&tp->line.lock);
+
+	soft_cflag = tp->line.soft_cflag;
+
+	spin_unlock_irqrestore(&tp->line.lock, irq);
+
+	if ((soft_cflag & CREAD) == 0U)
+		return count;
+
+	/* Runs the bytes through the line discipline one at a time, for as long as the queue has room for one. */
+	taken = 0;
+	while (taken < count) {
+		/* Decides whether the next byte surely fits. */
+		action = tty_port_input_decide(tty);
+
+		if (action == TTY_PORT_INPUT_WAIT) {
+			/*
+			 * Asks to be told when a reader makes room, then looks
+			 * again, so that room made between the two looks is not
+			 * missed.
+			 */
+			__atomic_store_n(&tp->room_wanted, 1U, __ATOMIC_SEQ_CST);
+			action = tty_port_input_decide(tty);
+
+			/* Still no room: the driver waits for input_room, and offers the rest again. */
+			if (action == TTY_PORT_INPUT_WAIT)
+				break;
+
+			/*
+			 * Room came in between.  Lowers the request ourselves
+			 * unless a reader did, and tells the driver, which
+			 * offers the byte again.
+			 */
+			expected = 1U;
+			released = (unsigned)__atomic_compare_exchange_n(&tp->room_wanted, &expected, 0U, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+			if (released != 0U)
+				tty_port_input_room(tp);
+
+			break;
+		}
+
+		/* Runs the byte through the terminal: queued, or dropped by the line discipline where no reader would make room. */
+		tty_input_feed(tty, bytes[taken], error);
+		taken++;
+	}
+
+	/* Reports how many bytes the terminal took. */
+	return taken;
 }
 
 /*
@@ -2615,6 +2887,337 @@ tty_port_handle_live(
 }
 
 /*
+ * Begins a driver operation that never sleeps.
+ *
+ * The call is counted so that a withdrawal waits for it; the driver is
+ * called with no lock held.  Reports the operations, or NULL when the port
+ * was taken from its driver and nothing may be called.
+ */
+static const struct tty_port_ops *
+tty_port_call_begin(
+	struct tty_port *tp,
+	void **port)
+{
+	const struct tty_port_ops *ops;
+	unsigned long irq;
+
+	/* Reads the driver and counts the call in, in one step. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	ops = tp->ops;
+	if (ops != NULL) {
+		/* A running call keeps a withdrawal waiting until it ends. */
+		tp->calls++;
+		*port = tp->port;
+	}
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Reports the driver's operations, if there is a driver. */
+	return ops;
+}
+
+/* Ends a driver operation that never sleeps. */
+static void
+tty_port_call_end(
+	struct tty_port *tp)
+{
+	unsigned long irq;
+
+	/* Counts the call out, which may let a withdrawal go on. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	if (tp->calls != 0U)
+		tp->calls--;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+}
+
+/* Tells the driver that the ring holds bytes for it. */
+static void
+tty_port_output_ready(
+	struct tty_port *tp)
+{
+	const struct tty_port_ops *ops;
+	void *port;
+
+	/* A port without a driver has nobody to tell. */
+	ops = tty_port_call_begin(tp, &port);
+	if (ops == NULL)
+		return;
+
+	/* The driver wakes its worker to take the bytes. */
+	ops->output_ready(port);
+
+	tty_port_call_end(tp);
+}
+
+/* Has the driver send one flow-control byte ahead of the output not yet sent. */
+static void
+tty_port_send_control(
+	struct tty_port *tp,
+	uint8_t byte)
+{
+	const struct tty_port_ops *ops;
+	void *port;
+
+	/* A port without a driver has nowhere to send. */
+	ops = tty_port_call_begin(tp, &port);
+	if (ops == NULL)
+		return;
+
+	/* The driver queues the byte for its worker. */
+	ops->send_control(port, byte);
+
+	tty_port_call_end(tp);
+}
+
+/* Tells the driver that the terminal has room for input again. */
+static void
+tty_port_input_room(
+	struct tty_port *tp)
+{
+	const struct tty_port_ops *ops;
+	void *port;
+
+	/* A port without a driver has nobody to tell. */
+	ops = tty_port_call_begin(tp, &port);
+	if (ops == NULL)
+		return;
+
+	/* The driver wakes its worker to offer the input it held back. */
+	ops->input_room(port);
+
+	tty_port_call_end(tp);
+}
+
+/*
+ * Decides whether the next received byte of a port's terminal surely fits
+ * its input queue.
+ */
+static enum tty_port_input_action
+tty_port_input_decide(
+	struct tty *tty)
+{
+	enum tty_port_input_action action;
+	unsigned long irq;
+
+	/* Reads the queue and the mode together, so that the answer matches one state of the terminal. */
+	irq = spin_lock_irqsave(&tty->lock);
+
+	action = tty_port_input_admit(tty->input_used, tty->line_used, TTY_INPUT_MAX, tty->termios.c_lflag);
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+
+	/* Reports what to do with the byte. */
+	return action;
+}
+
+/*
+ * Puts one unit of output in a port's ring, waiting for room unless told
+ * not to.
+ *
+ * The unit goes in whole or not at all.  The driver is told of the bytes
+ * put by earlier calls (unkicked) before this one sleeps, as it would
+ * otherwise never take them and make room.  Reports the length put,
+ * -EAGAIN when it did not fit and waiting was not allowed, -EIO when the
+ * port has no driver, was hung up or has no hardware open, and a negative
+ * error when a signal ended the wait.
+ */
+static ssize_t
+tty_port_output_bytes(
+	struct tty_port *tp,
+	const uint8_t *bytes,
+	size_t length,
+	int nonblocking,
+	int *unkicked)
+{
+	unsigned long irq;
+	uint64_t sequence;
+	unsigned room;
+	unsigned hungup;
+	int error;
+
+	/* Waits for room in the ring and puts the unit in. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	for (;;) {
+		/* A port with no driver, no hardware open or a hangup takes no more output. */
+		hungup = __atomic_load_n(&tp->tty.hungup, __ATOMIC_RELAXED);
+		if (tp->ops == NULL || tp->opened == 0U || hungup != 0U) {
+			spin_unlock_irqrestore(&tp->lock, irq);
+			return -EIO;
+		}
+
+		/* The unit fits: puts it in. */
+		room = tty_port_ring_room(&tp->ring);
+		if (room >= (unsigned)length) {
+			(void)tty_port_ring_put(&tp->ring, bytes, (unsigned)length);
+			*unkicked = 1;
+
+			spin_unlock_irqrestore(&tp->lock, irq);
+			return (ssize_t)length;
+		}
+
+		/* A caller that must not wait is told to try again. */
+		if (nonblocking) {
+			spin_unlock_irqrestore(&tp->lock, irq);
+			return -EAGAIN;
+		}
+
+		/* Tells the driver what it has not been told of, then looks at the ring again. */
+		if (*unkicked) {
+			spin_unlock_irqrestore(&tp->lock, irq);
+
+			tty_port_output_ready(tp);
+			*unkicked = 0;
+
+			irq = spin_lock_irqsave(&tp->lock);
+			continue;
+		}
+
+		/*
+		 * Sleeps until the driver makes room.  EAGAIN means a wakeup
+		 * came while the sleep had the lock dropped to look for signals,
+		 * and the loop looks again.
+		 */
+		sequence = waitq_sequence(&tp->output_waitq);
+		error = waitq_sleep(&tp->output_waitq, &tp->lock, sequence, 0, WAITQ_INTERRUPTIBLE);
+		if (error != 0 && error != EAGAIN) {
+			spin_unlock_irqrestore(&tp->lock, irq);
+			return -error;
+		}
+	}
+}
+
+/*
+ * Waits until the driver has taken all the output of a port's ring.
+ *
+ * Reports 0 when the ring is empty, EINTR when a signal ended the wait,
+ * and EIO when the port has no driver or was hung up.
+ */
+static int
+tty_port_drain_ring(
+	struct tty_port *tp)
+{
+	unsigned long irq;
+	uint64_t sequence;
+	unsigned hungup;
+	int error;
+
+	/* Sleeps while bytes remain and the driver can still take them. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	for (;;) {
+		/* A port with no driver or a hangup will never take the rest. */
+		hungup = __atomic_load_n(&tp->tty.hungup, __ATOMIC_RELAXED);
+		if (tp->ops == NULL || hungup != 0U) {
+			spin_unlock_irqrestore(&tp->lock, irq);
+			return EIO;
+		}
+
+		/* The driver has taken everything. */
+		if (tty_port_ring_used(&tp->ring) == 0U)
+			break;
+
+		/* Sleeps until the driver takes some; EAGAIN means look again. */
+		sequence = waitq_sequence(&tp->output_waitq);
+		error = waitq_sleep(&tp->output_waitq, &tp->lock, sequence, 0, WAITQ_INTERRUPTIBLE);
+		if (error != 0 && error != EAGAIN) {
+			spin_unlock_irqrestore(&tp->lock, irq);
+			return error;
+		}
+	}
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Succeeded: the ring is empty. */
+	return 0;
+}
+
+/*
+ * Waits a bounded time until the driver has taken the output of a port's
+ * ring.
+ *
+ * The last close uses it so that what a program wrote is sent before the
+ * hardware is closed, without a driver that does not take it holding the
+ * close for ever.  A signal does not end the wait.
+ */
+static void
+tty_port_wait_ring_empty(
+	struct tty_port *tp,
+	unsigned milliseconds)
+{
+	unsigned long irq;
+	uint64_t deadline;
+	uint64_t sequence;
+	uint64_t now;
+	unsigned used;
+	int error;
+
+	/* A wait never ends early, so the deadline rounds the time up. */
+	deadline = clock_ticks_ceil() + kern_ms_to_ticks(milliseconds);
+
+	/* Sleeps until the ring is empty, the driver is gone, or the time has passed. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	for (;;) {
+		/* A port with no driver sends nothing more. */
+		if (tp->ops == NULL)
+			break;
+
+		/* The driver has taken everything. */
+		used = tty_port_ring_used(&tp->ring);
+		if (used == 0U)
+			break;
+
+		/* The time has passed. */
+		now = clock_ticks();
+		if (now >= deadline)
+			break;
+
+		/* Sleeps until the driver takes some or the deadline; EAGAIN means look again. */
+		sequence = waitq_sequence(&tp->output_waitq);
+		error = waitq_sleep(&tp->output_waitq, &tp->lock, sequence, deadline, 0);
+		if (error != 0 && error != EAGAIN)
+			break;
+	}
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+}
+
+/*
+ * Discards the output a port's ring holds.
+ *
+ * Reports 0, or EIO when the port has no driver.
+ */
+static int
+tty_port_flush_ring(
+	struct tty_port *tp)
+{
+	unsigned long irq;
+
+	/* Empties the ring while the driver is there. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	if (tp->ops == NULL) {
+		spin_unlock_irqrestore(&tp->lock, irq);
+		return EIO;
+	}
+
+	tty_port_ring_clear(&tp->ring);
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* The writers have room now, and so do the pollers for it. */
+	waitq_wake_all(&tp->output_waitq);
+	poll_notify();
+
+	/* Succeeded: the ring is empty. */
+	return 0;
+}
+
+/*
  * Readies the hardware for the first open file of a port.
  *
  * The port's mutex is held.  Nothing is done when the hardware is ready
@@ -2747,6 +3350,9 @@ tty_port_last_close(
 
 	/* A withdrawn port has no driver to tell; its hardware is gone. */
 	if (ops != NULL) {
+		/* Gives the driver a bounded time to take what the programs wrote. */
+		tty_port_wait_ring_empty(tp, TTY_PORT_CLOSE_DRAIN_MS);
+
 		/* Waits for what the driver took to leave the wire. */
 		(void)ops->drain(port);
 
@@ -4893,6 +5499,7 @@ tty_ioctl_instance(
 	uint8_t character;
 	int duration;
 	int line_present;
+	int closed;
 	struct tty_line_request line_request;
 
 	/* Names the calling process, if the request came from one. */
@@ -4903,6 +5510,26 @@ tty_ioctl_instance(
 	error = 0;
 	index = 0;
 	(void)index;
+
+	/*
+	 * A serial port whose hardware is closed takes no request that would
+	 * act on the line or the cable; the requests that only read or only
+	 * change the terminal's own state go on.
+	 */
+	closed = tty_port_hardware_closed(tty);
+	if (closed != 0) {
+		/* Refuses the requests that reach the line or the cable. */
+		switch (request) {
+		case TCSETS:
+		case TCSETSW:
+		case TCSETSF:
+		case TCSBRK:
+		case TCXONC:
+			return EIO;
+		default:
+			break;
+		}
+	}
 
 	switch (request) {
 	case TCGETS:
@@ -5266,6 +5893,70 @@ tty_backend_port(
 	return NULL;
 }
 
+/*
+ * Tells a serial port's driver that a reader made room in the input queue.
+ *
+ * Only the call that lowers room_wanted from 1 owes the driver the
+ * input_room call, so one request is answered once however many readers
+ * and the input path race for it.
+ */
+static void
+tty_backend_input_room(
+	struct tty *tty)
+{
+	struct tty_port *tp;
+	unsigned expected;
+	unsigned owed;
+
+	/* A terminal that is not a serial port has no driver to tell. */
+	tp = tty_backend_port(tty);
+	if (tp == NULL)
+		return;
+
+	/* Takes the request down, if one is up. */
+	expected = 1U;
+	owed = (unsigned)__atomic_compare_exchange_n(&tp->room_wanted, &expected, 0U, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+	if (owed == 0U)
+		return;
+
+	/* The driver offers the input it held back. */
+	tty_port_input_room(tp);
+}
+
+/*
+ * Tells whether a terminal is a serial port whose hardware is not open.
+ *
+ * Reached from the controlling terminal, which may name a port after all
+ * its files were closed and the hardware with them.
+ */
+static int
+tty_port_hardware_closed(
+	struct tty *tty)
+{
+	struct tty_port *tp;
+	unsigned long irq;
+	unsigned opened;
+
+	/* A terminal that is not a serial port is never closed in this sense. */
+	tp = tty_backend_port(tty);
+	if (tp == NULL)
+		return 0;
+
+	/* Reads whether the driver's open has succeeded and its close not yet run. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	opened = tp->opened;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Not opened: the hardware is closed. */
+	if (opened == 0U)
+		return 1;
+
+	/* Succeeded: the hardware is open. */
+	return 0;
+}
+
 /* Tells a pseudo terminal master whether slave output is flow-stopped. */
 static void
 tty_backend_set_flow(
@@ -5273,12 +5964,23 @@ tty_backend_set_flow(
 	unsigned stopped)
 {
 	struct pty_pair *pair;
+	struct tty_port *tp;
 	unsigned long irq;
 
-	/* A console has no master to tell. */
+	/*
+	 * A serial port's driver is told when output may go on, since it has
+	 * bytes to take that it was not allowed to; a console has no end to
+	 * tell.
+	 */
 	pair = tty_backend_pair(tty);
-	if (pair == NULL)
+	if (pair == NULL) {
+		tp = tty_backend_port(tty);
+		if (tp != NULL && stopped == 0U)
+			tty_port_output_ready(tp);
+
 		return;
+	}
+
 	irq = spin_lock_irqsave(&pair->lock);
 
 	pair->slave_output_stopped = stopped != 0;
@@ -5294,6 +5996,7 @@ tty_backend_drain(
 	struct file *file)
 {
 	struct pty_pair *pair;
+	struct tty_port *tp;
 	unsigned long irq;
 	uint64_t sequence;
 	int error;
@@ -5302,9 +6005,17 @@ tty_backend_drain(
 
 	(void)file;
 
-	/* Console writes reach the HAL synchronously and have no queued bytes. */
-	if (pair == NULL)
+	/* Console writes reach the HAL synchronously and have no queued bytes; a serial port's are in its ring. */
+	if (pair == NULL) {
+		tp = tty_backend_port(tty);
+		if (tp != NULL) {
+			error = tty_port_drain_ring(tp);
+			if (error != 0)
+				return error;
+		}
+
 		return 0;
+	}
 
 	/* Sleeps while bytes remain and the master can still read them. */
 	irq = spin_lock_irqsave(&pair->lock);
@@ -5336,15 +6047,25 @@ tty_backend_flush_output(
 	struct file *file)
 {
 	struct pty_pair *pair;
+	struct tty_port *tp;
 	unsigned long irq;
+	int error;
 
 	pair = tty_backend_pair(tty);
 
 	(void)file;
 
-	/* A console has nothing queued. */
-	if (pair == NULL)
+	/* A console has nothing queued; a serial port empties its ring. */
+	if (pair == NULL) {
+		tp = tty_backend_port(tty);
+		if (tp != NULL) {
+			error = tty_port_flush_ring(tp);
+			if (error != 0)
+				return error;
+		}
+
 		return 0;
+	}
 
 	/* Empties the ring while the master is open. */
 	irq = spin_lock_irqsave(&pair->lock);
@@ -5373,12 +6094,19 @@ tty_backend_send_control(
 	uint8_t byte)
 {
 	struct pty_pair *pair;
+	struct tty_port *tp;
 	ssize_t result;
 	int nonblocking;
 
-	/* A virtual console sends the character on its serial line, if it has one. */
+	/* A serial port's driver sends the character ahead of its output; a virtual console sends it on its serial line, if it has one. */
 	pair = tty_backend_pair(tty);
 	if (pair == NULL) {
+		tp = tty_backend_port(tty);
+		if (tp != NULL) {
+			tty_port_send_control(tp, byte);
+			return 0;
+		}
+
 		tty_line_send_control(tty, byte);
 		return 0;
 	}
@@ -5409,11 +6137,18 @@ tty_send_control_now(
 	uint8_t byte)
 {
 	struct pty_pair *pair;
+	struct tty_port *tp;
 	ssize_t written;
 
-	/* A virtual console sends the character on its serial line, if it has one. */
+	/* A serial port's driver sends the character without waiting; a virtual console sends it on its serial line, if it has one. */
 	pair = tty_backend_pair(tty);
 	if (pair == NULL) {
+		tp = tty_backend_port(tty);
+		if (tp != NULL) {
+			tty_port_send_control(tp, byte);
+			return 0;
+		}
+
 		tty_line_send_control(tty, byte);
 		return 0;
 	}
@@ -5473,6 +6208,9 @@ tty_input_unthrottle(
 	unsigned owed;
 	int error;
 	uint8_t byte;
+
+	/* A reader made room, which a serial port's driver may be waiting to hear of. */
+	tty_backend_input_room(tty);
 
 	/* Decides under the lock whether the sender has been stopped and may go on. */
 	owed = 0;
