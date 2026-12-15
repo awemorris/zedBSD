@@ -261,6 +261,28 @@ m68040_fp_restore:
 	rts
 	.size m68040_fp_restore,.-m68040_fp_restore
 
+	/*
+	 * Saves the floating-point unit's internal state frame to the buffer
+	 * at the argument (M68040_FP_FRAME_MAX bytes), and restores it.  After
+	 * a floating-point exception FSAVE has to be the first floating-point
+	 * instruction, or the exception is reported again.
+	 */
+	.globl m68040_fp_state_save
+	.type m68040_fp_state_save,@function
+m68040_fp_state_save:
+	move.l 4(%sp),%a0
+	fsave (%a0)
+	rts
+	.size m68040_fp_state_save,.-m68040_fp_state_save
+
+	.globl m68040_fp_state_restore
+	.type m68040_fp_state_restore,@function
+m68040_fp_state_restore:
+	move.l 4(%sp),%a0
+	frestore (%a0)
+	rts
+	.size m68040_fp_state_restore,.-m68040_fp_state_restore
+
 	/* The vector table: every vector enters at the same place. */
 	.section .rodata.vectors,"a"
 	.balign 1024

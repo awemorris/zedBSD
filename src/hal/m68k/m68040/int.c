@@ -14,6 +14,7 @@
 #include "asm.h"
 #include "board.h"
 #include "defs.h"
+#include "fault.h"
 #include "int.h"
 #include "space.h"
 #include "task.h"
@@ -80,6 +81,7 @@ static const uint8_t *frame_extra(const struct m68040_trap_frame *frame);
 static uint32_t frame_long(const struct m68040_trap_frame *frame, unsigned offset);
 static uint16_t frame_word(const struct m68040_trap_frame *frame, unsigned offset);
 static void classify(const struct m68040_trap_frame *frame, struct int_fault *fault);
+static void settle_fp_state(void);
 static void take_interrupt(struct m68040_trap_frame *frame, unsigned level, int from_user);
 static void take_syscall(struct m68040_trap_frame *frame);
 static void take_user_fault(struct m68040_trap_frame *frame);
@@ -195,17 +197,14 @@ classify(
 	unsigned vector;
 	uint16_t status;
 
-	/* Starts from a fault with no mode and no address. */
-	fault->cause = HAL_TRAP_CAUSE_OTHER;
+	/* Starts from the vector's cause, with no mode and no address. */
+	vector = frame_vector(frame);
+	fault->cause = m68040_fault_cause(vector);
 	fault->mode = HAL_TRAP_MODE_NONE;
 	fault->address = 0;
 
-	/* Chooses by the vector. */
-	vector = frame_vector(frame);
-	switch (vector) {
-	case M68040_VECTOR_ACCESS:
-		/* The format-7 frame names the address and the kind of access. */
-		fault->cause = HAL_TRAP_CAUSE_PAGE_FAULT;
+	/* The access error's frame names the address and the kind of access. */
+	if (vector == M68040_VECTOR_ACCESS) {
 		fault->address = frame_long(frame, FRAME7_FAULT_ADDRESS);
 		status = frame_word(frame, FRAME7_SPECIAL_STATUS);
 		if ((status & SSW_TM_MASK) == SSW_TM_CODE) {
@@ -215,22 +214,6 @@ classify(
 		} else {
 			fault->mode = HAL_TRAP_MODE_WRITE;
 		}
-
-		break;
-	case M68040_VECTOR_ADDRESS:
-		fault->cause = HAL_TRAP_CAUSE_ALIGNMENT;
-		break;
-	case M68040_VECTOR_ILLEGAL:
-	case M68040_VECTOR_PRIVILEGE:
-	case M68040_VECTOR_LINE_A:
-	case M68040_VECTOR_LINE_F:
-		fault->cause = HAL_TRAP_CAUSE_ILLEGAL_INSN;
-		break;
-	case M68040_VECTOR_TRACE:
-		fault->cause = HAL_TRAP_CAUSE_BREAKPOINT;
-		break;
-	default:
-		break;
 	}
 }
 
@@ -286,6 +269,29 @@ take_syscall(
 }
 
 /*
+ * Leaves the floating-point unit free of the exception that a fault of
+ * user code reported.
+ *
+ * The first floating-point instruction after such an exception must be
+ * FSAVE, or the exception is reported again, this time to the kernel's own
+ * save of the task's registers.  The state is saved here, the flags that
+ * keep the exception pending are cleared, and a busy state is restored.
+ */
+static void
+settle_fp_state(
+	void)
+{
+	uint32_t state[M68040_FP_FRAME_MAX / 4];
+
+	/* FSAVE first, before any other floating-point instruction. */
+	m68040_fp_state_save(state);
+
+	/* A busy state goes back without the exception pending. */
+	if (m68040_fp_frame_settle((uint8_t *)state))
+		m68040_fp_state_restore(state);
+}
+
+/*
  * Hands a fault of user code to the kernel, which either fixes it or
  * arranges the task's end.
  */
@@ -295,6 +301,10 @@ take_user_fault(
 {
 	struct int_fault fault;
 	int handled;
+
+	/* The floating-point unit is cleaned up before anything else uses it. */
+	if (m68040_fault_fp_pending(frame_vector(frame), (unsigned)frame->format >> 12))
+		settle_fp_state();
 
 	/* The kernel sees the cause and the task's frame. */
 	classify(frame, &fault);
