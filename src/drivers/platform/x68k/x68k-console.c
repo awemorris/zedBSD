@@ -24,9 +24,9 @@
 
 #include "drivers/platform/x68k/x68k-console.h"
 
-#include <kern/platform.h>
-#include <kern/klog.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/text-display.h>
 #include <uapi/errno.h>
 
 /* The grid the console reports, the platform's text screen's. */

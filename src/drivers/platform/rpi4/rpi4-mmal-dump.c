@@ -15,11 +15,11 @@
  */
 
 #include "drivers/platform/rpi4/rpi4-mmal-dump.h"
-#include <kern/cdev.h>
-#include <kern/file.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 /* The device's number (a major of its own) and name. */

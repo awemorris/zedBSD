@@ -10,7 +10,7 @@
  */
 
 #include "drivers/platform/pc98/graphics/display-auto.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 
 static int auto_enter(void *context, struct pc98_display_info *info);

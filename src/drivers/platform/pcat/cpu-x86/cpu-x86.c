@@ -22,13 +22,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/boot.h>
-#include <kern/cpuperf.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/platform.h>
-#include <kern/cpu.h>
-#include <kern/types.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/cpuperf.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/cpu.h>
+#include <drivers/kapi/types.h>
 #include <uapi/errno.h>
 
 #include "cpu-x86.h"

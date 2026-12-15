@@ -28,9 +28,9 @@
 
 #include "drivers/platform/mac99/mac99-i2c.h"
 #include <drivers/i2c/i2c.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>

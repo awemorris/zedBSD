@@ -12,9 +12,9 @@
 #include "drivers/platform/x68k/x68k-spc-disk.h"
 
 #include <uapi/errno.h>
-#include <kern/disk.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/sysctl.h>
-#include "kern/klog.h"
+#include "drivers/kapi/klog.h"
 
 #define SPC_TARGET_COUNT 7U
 #define SPC_LUN 0U

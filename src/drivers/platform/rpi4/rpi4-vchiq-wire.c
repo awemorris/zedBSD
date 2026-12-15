@@ -11,8 +11,8 @@
  */
 
 #include "drivers/platform/rpi4/rpi4-vchiq-wire.h"
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The slot zero occupies one whole slot, before the data slots. */

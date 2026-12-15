@@ -16,7 +16,7 @@
  */
 
 #include <drivers/platform/rpi5/rpi5-serror.h>
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 
 /* ISR_EL1's bit of a pending SError. */
 #define ISR_SERROR_PENDING	(1ULL << 8)

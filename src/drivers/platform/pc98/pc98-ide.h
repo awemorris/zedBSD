@@ -12,7 +12,7 @@
 #ifndef KERN_DRIVERS_IDE_PC98_H
 #define KERN_DRIVERS_IDE_PC98_H
 
-#include "kern/disk.h"
+#include "drivers/kapi/disk.h"
 
 struct kern_boot_device;
 

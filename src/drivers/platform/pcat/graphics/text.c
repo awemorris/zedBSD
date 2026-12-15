@@ -17,14 +17,17 @@
  */
 
 #include <uapi/errno.h>
-#include <kern/device-io.h>
-#include <kern/text-display.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/clock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/cpu.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/sched-priority.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -35,7 +38,7 @@
 #include "../serial-mirror.h"
 
 #ifdef KERN_TEST_TEXT_END_SECONDS
-#include <kern/platform.h>
+#include <drivers/kapi/platform.h>
 #endif
 
 #define TEXT_GLYPH_WIDTH	8U

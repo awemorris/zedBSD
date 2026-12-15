@@ -48,11 +48,11 @@
 #include "drivers/platform/visionfive2/vf2-vpu-probe.h"
 #include "drivers/gpu/powervr/firmware-file.h"
 #include "drivers/vpu/wave5.h"
-#include <kern/dcache.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /* Where the streams are and how large one may be. */

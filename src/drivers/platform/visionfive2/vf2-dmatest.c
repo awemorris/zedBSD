@@ -23,12 +23,12 @@
 #include <drivers/platform/visionfive2/vf2-dmac.h>
 #include <drivers/platform/visionfive2/vf2-dmatest-core.h>
 #include <drivers/platform/visionfive2/vf2-dmatest.h>
-#include <kern/cdev.h>
-#include <kern/dcache.h>
-#include <kern/file.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /* The device's number (a major of its own) and name. */

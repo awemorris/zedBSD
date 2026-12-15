@@ -21,7 +21,7 @@
 #include "drivers/platform/visionfive2/vf2-crg.h"
 #include "drivers/platform/visionfive2/vf2-pmu.h"
 #include "drivers/gpu/powervr/powervr.h"
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
 /*

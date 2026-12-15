@@ -52,12 +52,12 @@
 #include "drivers/platform/mac99/mac99-pci.h"
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/kcrt.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /* Where the ports are in the bridge's register block, and their size. */

@@ -27,9 +27,10 @@
 
 #include <drivers/mmc/sdhci.h>
 #include <drivers/platform/zybo/zynq-slcr.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/errno.h>
 
 /*

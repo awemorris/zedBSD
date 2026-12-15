@@ -33,14 +33,14 @@
 #if CONFIG_DRIVER_VF2_VPU_PROBE
 #include "drivers/platform/visionfive2/vf2-vpu-probe.h"
 #endif
-#include <kern/cdev.h>
-#include <kern/file.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /*

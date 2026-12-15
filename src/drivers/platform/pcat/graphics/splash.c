@@ -36,7 +36,7 @@
 
 #include "splash.h"
 
-#include <kern/clock.h>
+#include <drivers/kapi/clock.h>
 #include <stdbool.h>
 #include <stddef.h>
 

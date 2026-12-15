@@ -22,9 +22,9 @@
 
 #include <stddef.h>
 
-#include <kern/device-io.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /*

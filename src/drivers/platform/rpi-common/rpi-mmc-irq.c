@@ -20,10 +20,10 @@
  */
 
 #include "drivers/platform/rpi-common/rpi-mmc-irq.h"
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/irq.h>
-#include <kern/lock.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 /*

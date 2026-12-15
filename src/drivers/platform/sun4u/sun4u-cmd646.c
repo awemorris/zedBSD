@@ -14,12 +14,12 @@
 
 #include "drivers/platform/sun4u/sun4u-cmd646.h"
 
-#include <kern/disk.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/sysctl.h>
 
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/device-io.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/device-io.h"
 
 /*
  * The ATA command block registers, by their offset, and the control

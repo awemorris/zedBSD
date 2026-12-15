@@ -19,11 +19,11 @@
 
 #include "drivers/platform/mac99/mac99-ethernet.h"
 #include <drivers/ethernet/sungem.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /*

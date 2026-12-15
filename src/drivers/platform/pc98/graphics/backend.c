@@ -13,14 +13,14 @@
 #include "drivers/platform/pc98/graphics/pc98.h"
 #include "drivers/platform/pc98/graphics/display-auto.h"
 #include "drivers/platform/pc98/graphics/display.h"
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
 
-#include "kern/klog.h"
-#include "kern/text-display.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/text-display.h"
 #include "text.h"
 #include <uapi/errno.h>
-#include "kern/pmem.h"
+#include "drivers/kapi/pmem.h"
 
 #define CIRRUS_PADDR 0xf0000000U
 /* One GDC plane, and the Cirrus aperture. */
