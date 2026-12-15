@@ -1,6 +1,6 @@
 #!/bin/sh
 # Static checks of the vfork wait: the order of the tie to the wait in
-# fork_process(), the owner of the System V segments, and the exec's clearing
+# fork_process(), the borrowing mark it sets, the owner of the System V segments, and the exec's clearing
 # of the borrowing mark.
 #
 #   sh tests/process-vfork-order-static-test.sh [ROOT]
@@ -39,6 +39,20 @@ check(fork_at >= 0 and bind_at >= 0 and begin_at >= 0,
       "fork_process names thread_fork, vfork_wait_bind and thread_start")
 check(fork_at < bind_at < begin_at,
       "vfork_wait_bind comes after thread_fork and before thread_start")
+
+# The tie is made after the last way out of the failure path, so a failure
+# leaves nothing tied; the last `goto fail` is before it.
+fail_at = body.rfind("goto fail")
+check(fail_at >= 0 and fail_at < bind_at,
+      "vfork_wait_bind comes after the last goto fail of fork_process")
+
+# A vfork child marks that it borrows the parent's address space, in the
+# branch that takes the reference to it.
+share_at = body.find("vmspace_ref(parent->vmspace)")
+share_end = body.find("} else {", share_at) if share_at >= 0 else -1
+check(share_at >= 0 and share_end > share_at and
+      "vfork_borrowing = 1" in body[share_at:share_end],
+      "fork_process sets vfork_borrowing = 1 where a vfork child shares the space")
 
 # The System V code does not look at the wait.
 check("vfork_wait" not in sysv, "sysv-ipc.c has no vfork_wait")
