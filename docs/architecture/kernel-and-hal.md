@@ -33,6 +33,13 @@ Similarly, within the memory management subsystem:
 - Exclusive access to page contents
 are three independent guarantees. Kernel subsystems must never infer one guarantee from the existence of another.
 
+#### The main stack and the commit limit
+The main thread's stack is one fixed anonymous mapping made at `exec`, with a one-page guard below it. Its size is the soft `RLIMIT_STACK` rounded up to a page and held between 128 KiB and 64 MiB, but never less than 8 MiB, so a program that raises its soft limit after `exec` (up to what the mapping holds) still has room. The whole size is charged to the commit limit at `exec` (and again by `fork` for the child); the charge is returned when the address space is destroyed. Nothing is charged or changed later, and `setrlimit` neither adds nor returns commit.
+
+Physical pages are not allocated up front. A stack page is allocated when it is first touched and is paged in and out like any other private anonymous page. The soft limit is enforced at that first touch: a page deeper than the soft limit allows is refused (the access fails with SIGSEGV), while a page that was already reached stays usable even if the limit is lowered afterwards. The part of the mapping between the soft limit and the end of the mapping is never used. `KERN_PROC_STACK` reports the stack the soft limit allows, with the one-page guard size, and `pthread_getattr_np` of the main thread follows it.
+
+The commit limit (about the physical memory free at boot, less 256 KiB, plus the swap) is the promise that every committed page has a place in memory or in swap, so a fault inside committed memory waits for reclaim rather than failing. zedBSD assumes the swap is large enough for this; a shortage of commit is a swap-sizing matter, described in [Sizing swap](../howto/boot-and-storage.md#sizing-swap).
+
 ---
 
 ## 2. The Two-Tier OS Architecture: POSIX and libkeiland (The OPENSTEP Analogy)

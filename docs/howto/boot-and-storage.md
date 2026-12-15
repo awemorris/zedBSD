@@ -118,6 +118,43 @@ Swap is either a swap partition, selected by `swap0=PARTUUID=`, or a
 `/swapfile` on the UFS root with an `/etc/fstab` entry that normal startup
 activates after mounting root.
 
+### Sizing swap
+
+zedBSD assumes that swap is large enough. The kernel does not overcommit:
+every private mapping is charged when it is made, against a commit limit of
+about the physical memory free at boot, less 256 KiB, plus the swap. A
+machine that runs out of commit is a machine whose swap is too small; the fix
+is more swap, not a change to the programs.
+
+What a process is charged, in full when it starts or maps, whether or not the
+pages are ever touched:
+
+- its main stack: the soft `RLIMIT_STACK`, but at least 8 MiB and at most
+  64 MiB (a shell started with `ulimit -s unlimited` makes every child take
+  64 MiB);
+- each `pthread` stack, 1 MiB by default;
+- its heap, data and every other anonymous mapping.
+
+The pages themselves are taken from physical memory only when a program first
+touches them, and a page that is not in use goes out to swap like any other
+private page. A stack that is mostly untouched costs commit, not memory.
+
+As a guide, take swap of at least
+
+    (processes x main stack + threads x 1 MiB + anonymous working set) - RAM
+
+For example 400 processes with the default 8 MiB stack charge 3.2 GiB for the
+main stacks alone. The whole-disk install makes a 16 GiB swap partition, which
+is enough for such a machine. The `/swapfile` the installer makes without a
+swap partition is at most 2 GiB - 4 KiB; on a machine that runs many processes
+choose a swap partition instead.
+
+When the commit limit is reached, `exec`, `fork` and `mmap` fail with `ENOMEM`;
+processes that are already running are not killed because of it. Read the
+limit, the bytes committed and the bytes available with `sysctl vm.commit`.
+`swapoff` is refused with `ENOMEM` while the bytes committed exceed what is
+left of the limit once that swap is gone.
+
 ### Replacing the kernel of an installed system
 
 The loader reads the kernel from the UFS root without replaying the journal,
