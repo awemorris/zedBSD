@@ -230,6 +230,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	uuencode \
 	val \
 	vi \
+	ex \
 	volumed \
 	wc \
 	what \
