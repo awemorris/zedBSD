@@ -87,8 +87,6 @@ toolchain:
 toolchain-cached:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-cached-platform $(EXPORT_LIST)
 
-# A board's bootloader may take files from the firmware's cache, which only
-# one make may fill at a time.
 bootloader: firmware
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile bootloader-platform $(EXPORT_LIST)
 
@@ -130,9 +128,6 @@ rootfs: vmunix userland
 
 disk: vmunix rootfs firmware bootloader
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile image-platform $(EXPORT_LIST)
-
-# Foreign targets. (targets: browser-win32, terminal-win32)
-include mk/foreign.mk
 
 # Cross targets.
 include mk/cross-env.mk
