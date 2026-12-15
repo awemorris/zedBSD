@@ -2111,18 +2111,18 @@ test_machine_features(void)
 	pp_options_init(&pp_options, &zc_target_i386);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_i386, 0);
-	CHECK_U64(pp_options.predefines.count, base);
+	CHECK_U64(pp_options.predefines.count, base + 10);
 	ccd_add_feature_macros(&pp_options, &zc_target_i386, ZC_FEAT_SOFT_FLOAT);
-	CHECK_U64(pp_options.predefines.count, base);
+	CHECK_U64(pp_options.predefines.count, base + 20);
 	ccd_add_feature_macros(&pp_options, &zc_target_i386, ZC_FEAT_X86_486);
-	CHECK_U64(pp_options.predefines.count, base + 2);
+	CHECK_U64(pp_options.predefines.count, base + 20 + 2 + 10);
 	pp_options_free(&pp_options);
 
-	/* A 586: the 486's and the 586's (four more); a 686: all ten. */
+	/* The ten lock-free macros of the CPU come with each set (a 386, 486 or 586 and up is one of three groups).  A 586: the 486's and the 586's (four more); a 686: all ten. */
 	pp_options_init(&pp_options, &zc_target_i386);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_i386, ccd_close_features(&zc_target_i386, ZC_FEAT_X86_586));
-	CHECK_U64(pp_options.predefines.count, base + 6);
+	CHECK_U64(pp_options.predefines.count, base + 6 + 10);
 	found = 0;
 	for (index = base; index < pp_options.predefines.count; index++) {
 		define = zc_vec_at(&pp_options.predefines, index);
@@ -2141,7 +2141,7 @@ test_machine_features(void)
 	pp_options_init(&pp_options, &zc_target_i386);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_i386, all_i386);
-	CHECK_U64(pp_options.predefines.count, base + 10);
+	CHECK_U64(pp_options.predefines.count, base + 10 + 10);
 	found = 0;
 	for (index = base; index < pp_options.predefines.count; index++) {
 		define = zc_vec_at(&pp_options.predefines, index);
@@ -2163,7 +2163,7 @@ test_machine_features(void)
 	pp_options_init(&pp_options, &zc_target_m68k);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_M68K_881);
-	CHECK_U64(pp_options.predefines.count, base + 3);
+	CHECK_U64(pp_options.predefines.count, base + 3 + 10);
 	found = 0;
 	for (index = base; index < pp_options.predefines.count; index++) {
 		define = zc_vec_at(&pp_options.predefines, index);
@@ -2182,7 +2182,7 @@ test_machine_features(void)
 	pp_options_init(&pp_options, &zc_target_m68k);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_M68K_040);
-	CHECK_U64(pp_options.predefines.count, base + 2);
+	CHECK_U64(pp_options.predefines.count, base + 2 + 10);
 	count = 0;
 	for (index = base; index < pp_options.predefines.count; index++) {
 		define = zc_vec_at(&pp_options.predefines, index);
@@ -2198,10 +2198,10 @@ test_machine_features(void)
 	pp_options_init(&pp_options, &zc_target_m68k);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_SOFT_FLOAT);
-	CHECK_U64(pp_options.predefines.count, base + 2);
+	CHECK_U64(pp_options.predefines.count, base + 2 + 10);
 	pp_options_free(&pp_options);
 
-	/* The targets that have no feature macros, and a run with no target. */
+	/* The targets that have no CPU macros, and a run with no target. */
 	pp_options_init(&pp_options, &zc_target_x86_64);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, 0);
@@ -2212,8 +2212,160 @@ test_machine_features(void)
 	pp_options_init(&pp_options, &zc_target_ppc64);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_ppc64, ZC_FEAT_PPC_FSQRT);
-	CHECK_U64(pp_options.predefines.count, base);
+	CHECK_U64(pp_options.predefines.count, base + 10);
 	pp_options_free(&pp_options);
+}
+
+/*
+ * Returns the value of the predefined macro name among the predefines from index from on, or -1 when it is not defined.
+ */
+static int
+predefine_value(
+	const struct pp_options *pp_options,
+	size_t from,
+	const char *name)
+{
+	const struct pp_define *define;
+	size_t length;
+	size_t index;
+	int different;
+
+	/* A define reads "NAME=value" when it has a value. */
+	length = strlen(name);
+	for (index = from; index < pp_options->predefines.count; index++) {
+		define = zc_vec_at(&pp_options->predefines, index);
+		different = strncmp(define->text, name, length);
+		if (different != 0)
+			continue;
+		if (define->text[length] != '=')
+			continue;
+
+		/* Succeeded: the value after the equal sign. */
+		return atoi(define->text + length + 1);
+	}
+
+	/* Not defined. */
+	return -1;
+}
+
+/*
+ * Counts the predefines from index from on whose text starts with prefix.
+ */
+static size_t
+count_predefines_with_prefix(
+	const struct pp_options *pp_options,
+	size_t from,
+	const char *prefix)
+{
+	const struct pp_define *define;
+	size_t count;
+	size_t index;
+	int different;
+
+	/* Compares each text with the prefix. */
+	count = 0;
+	for (index = from; index < pp_options->predefines.count; index++) {
+		define = zc_vec_at(&pp_options->predefines, index);
+		different = strncmp(define->text, prefix, strlen(prefix));
+		if (different == 0)
+			count++;
+	}
+
+	/* Succeeded: the count. */
+	return count;
+}
+
+/*
+ * Checks the lock-free macros of the four targets with a lock-free table to apply.
+ *
+ * Expected values: [C17] 7.17.1p2 gives 2 for always lock-free and 1 for
+ * lock-free for some objects (here: through the library); the widths of
+ * the CPUs' own instructions are [SDM2] (CMPXCHG and XADD from the 486,
+ * CMPXCHG8B from the 586), [PEM32] 8 (lwarx and stwcx.: 4 bytes), [PEM64] 8
+ * (ldarx and stdcx.: 8 bytes) and [M68KPRM] CAS (4 bytes), and the type
+ * sizes are those of each ABI's type table: 1, 1, 2, 4, 4, 2, 4, long (4,
+ * 8 on ppc64), 8 and pointer (4, 8 on ppc64) bytes in the order of names.
+ * So a type is 2 when its size is no more than the width and 1 otherwise.
+ */
+static void
+test_atomic_lock_free_macros(void)
+{
+	static const char *const names[10] = {
+		"__ZCC_ATOMIC_BOOL_LOCK_FREE",
+		"__ZCC_ATOMIC_CHAR_LOCK_FREE",
+		"__ZCC_ATOMIC_CHAR16_T_LOCK_FREE",
+		"__ZCC_ATOMIC_CHAR32_T_LOCK_FREE",
+		"__ZCC_ATOMIC_WCHAR_T_LOCK_FREE",
+		"__ZCC_ATOMIC_SHORT_LOCK_FREE",
+		"__ZCC_ATOMIC_INT_LOCK_FREE",
+		"__ZCC_ATOMIC_LONG_LOCK_FREE",
+		"__ZCC_ATOMIC_LLONG_LOCK_FREE",
+		"__ZCC_ATOMIC_POINTER_LOCK_FREE"
+	};
+	static const struct {
+		const char *target;
+		unsigned features;
+		int expected[10];
+	} cases[] = {
+		/* An i386 386: no atomic instruction at all, so every type goes through the library. */
+		{ "i386", 0, { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
+		{ "i386", ZC_FEAT_SOFT_FLOAT, { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
+		/* A 486: 1, 2 and 4 bytes; the long long (8 bytes) is not. */
+		{ "i386", ZC_FEAT_X86_486, { 2, 2, 2, 2, 2, 2, 2, 2, 1, 2 } },
+		/* A 586: CMPXCHG8B takes the 8 bytes. */
+		{ "i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586, { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 } },
+		{ "i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686, { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 } },
+		/* ppc32: 4 bytes. */
+		{ "ppc32", 0, { 2, 2, 2, 2, 2, 2, 2, 2, 1, 2 } },
+		/* ppc64: 8 bytes, the long is 8 bytes as well. */
+		{ "ppc64", ZC_FEAT_PPC_FSQRT, { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 } },
+		/* m68k: 4 bytes. */
+		{ "m68k", ZC_FEAT_M68K_881, { 2, 2, 2, 2, 2, 2, 2, 2, 1, 2 } },
+		{ "m68k", ZC_FEAT_M68K_040, { 2, 2, 2, 2, 2, 2, 2, 2, 1, 2 } },
+		{ "m68k", ZC_FEAT_SOFT_FLOAT, { 2, 2, 2, 2, 2, 2, 2, 2, 1, 2 } }
+	};
+	static const char *const no_names[] = { "x86_64", "arm64", "riscv64" };
+	const struct zc_target *target;
+	struct pp_options pp_options;
+	size_t base;
+	size_t index;
+	size_t name;
+	int value;
+
+	/* Each target and feature set has its ten macros with the expected values. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		target = zc_target_find(cases[index].target);
+		CHECK_I64(target != NULL, 1);
+		if (target == NULL)
+			continue;
+
+		pp_options_init(&pp_options, target);
+		base = pp_options.predefines.count;
+		ccd_add_feature_macros(&pp_options, target, ccd_close_features(target, cases[index].features));
+		for (name = 0; name < 10; name++) {
+			value = predefine_value(&pp_options, base, names[name]);
+			CHECK_I64(value, cases[index].expected[name]);
+		}
+
+		/* Nothing but the ten, and no GCC name: a header that sees a GCC name chooses the GCC builtins. */
+		CHECK_U64(count_predefines_with_prefix(&pp_options, 0, "__ZCC_ATOMIC_"), 10);
+		CHECK_U64(count_predefines_with_prefix(&pp_options, 0, "__GCC_ATOMIC_"), 0);
+		pp_options_free(&pp_options);
+	}
+
+	/* The three 64-bit targets of the first release have no such macros. */
+	for (index = 0; index < ZC_COUNTOF(no_names); index++) {
+		target = zc_target_find(no_names[index]);
+		CHECK_I64(target != NULL, 1);
+		if (target == NULL)
+			continue;
+
+		pp_options_init(&pp_options, target);
+		ccd_add_feature_macros(&pp_options, target, ccd_close_features(target, target->default_features));
+		CHECK_U64(count_predefines_with_prefix(&pp_options, 0, "__ZCC_ATOMIC_"), 0);
+		CHECK_U64(count_predefines_with_prefix(&pp_options, 0, "__GCC_ATOMIC_"), 0);
+		pp_options_free(&pp_options);
+	}
 }
 
 /* Checks the position independent code choice and the default link kind of each target. */
@@ -2992,6 +3144,7 @@ main(void)
 	test_machine_m68k();
 	test_machine_defaults();
 	test_machine_features();
+	test_atomic_lock_free_macros();
 	test_machine_pic_and_link();
 	test_machine_end_to_end();
 	test_runtime_lowering_end_to_end();

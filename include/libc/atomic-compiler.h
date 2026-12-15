@@ -21,21 +21,66 @@ extern "C" {
 #if defined(__ZEDBSD_CC__)
 
 /*
- * The zedBSD C compiler does every atomic operation on an object of 1, 2,
- * 4 or 8 bytes with the processor's atomic instructions, so every standard
- * integer type and the pointers are always lock-free (C17 7.17.1p2: the
- * value 2).  Each value stays a #if expression, as 7.17.1 requires.
+ * The zedBSD C compiler does the atomic operations on an object of 1, 2, 4
+ * or 8 bytes with the processor's atomic instructions, or through the C
+ * library when the processor has none for that size.  On the targets whose
+ * answer depends on the processor (i386, ppc32, ppc64 and m68k) the compiler
+ * predefines __ZCC_ATOMIC_*_LOCK_FREE: 2 when the type is always lock-free,
+ * 1 when it is lock-free only for some objects or goes through the library
+ * (C17 7.17.1p2).  On the other targets every standard integer type and the
+ * pointers are always lock-free.  Each value stays a #if expression, as
+ * 7.17.1 requires.
  */
-#define __KERN_ATOMIC_BOOL_LOCK_FREE		2
-#define __KERN_ATOMIC_CHAR_LOCK_FREE		2
+#if defined(__ZCC_ATOMIC_BOOL_LOCK_FREE)
+#define __KERN_ATOMIC_BOOL_LOCK_FREE	__ZCC_ATOMIC_BOOL_LOCK_FREE
+#else
+#define __KERN_ATOMIC_BOOL_LOCK_FREE	2
+#endif
+#if defined(__ZCC_ATOMIC_CHAR_LOCK_FREE)
+#define __KERN_ATOMIC_CHAR_LOCK_FREE	__ZCC_ATOMIC_CHAR_LOCK_FREE
+#else
+#define __KERN_ATOMIC_CHAR_LOCK_FREE	2
+#endif
+#if defined(__ZCC_ATOMIC_CHAR16_T_LOCK_FREE)
+#define __KERN_ATOMIC_CHAR16_T_LOCK_FREE	__ZCC_ATOMIC_CHAR16_T_LOCK_FREE
+#else
 #define __KERN_ATOMIC_CHAR16_T_LOCK_FREE	(__SIZEOF_SHORT__ <= 8 ? 2 : 0)
+#endif
+#if defined(__ZCC_ATOMIC_CHAR32_T_LOCK_FREE)
+#define __KERN_ATOMIC_CHAR32_T_LOCK_FREE	__ZCC_ATOMIC_CHAR32_T_LOCK_FREE
+#else
 #define __KERN_ATOMIC_CHAR32_T_LOCK_FREE	(__SIZEOF_INT__ <= 8 ? 2 : 0)
+#endif
+#if defined(__ZCC_ATOMIC_WCHAR_T_LOCK_FREE)
+#define __KERN_ATOMIC_WCHAR_T_LOCK_FREE	__ZCC_ATOMIC_WCHAR_T_LOCK_FREE
+#else
 #define __KERN_ATOMIC_WCHAR_T_LOCK_FREE	(__SIZEOF_WCHAR_T__ <= 8 ? 2 : 0)
-#define __KERN_ATOMIC_SHORT_LOCK_FREE		(__SIZEOF_SHORT__ <= 8 ? 2 : 0)
-#define __KERN_ATOMIC_INT_LOCK_FREE		(__SIZEOF_INT__ <= 8 ? 2 : 0)
-#define __KERN_ATOMIC_LONG_LOCK_FREE		(__SIZEOF_LONG__ <= 8 ? 2 : 0)
-#define __KERN_ATOMIC_LLONG_LOCK_FREE		(__SIZEOF_LONG_LONG__ <= 8 ? 2 : 0)
+#endif
+#if defined(__ZCC_ATOMIC_SHORT_LOCK_FREE)
+#define __KERN_ATOMIC_SHORT_LOCK_FREE	__ZCC_ATOMIC_SHORT_LOCK_FREE
+#else
+#define __KERN_ATOMIC_SHORT_LOCK_FREE	(__SIZEOF_SHORT__ <= 8 ? 2 : 0)
+#endif
+#if defined(__ZCC_ATOMIC_INT_LOCK_FREE)
+#define __KERN_ATOMIC_INT_LOCK_FREE	__ZCC_ATOMIC_INT_LOCK_FREE
+#else
+#define __KERN_ATOMIC_INT_LOCK_FREE	(__SIZEOF_INT__ <= 8 ? 2 : 0)
+#endif
+#if defined(__ZCC_ATOMIC_LONG_LOCK_FREE)
+#define __KERN_ATOMIC_LONG_LOCK_FREE	__ZCC_ATOMIC_LONG_LOCK_FREE
+#else
+#define __KERN_ATOMIC_LONG_LOCK_FREE	(__SIZEOF_LONG__ <= 8 ? 2 : 0)
+#endif
+#if defined(__ZCC_ATOMIC_LLONG_LOCK_FREE)
+#define __KERN_ATOMIC_LLONG_LOCK_FREE	__ZCC_ATOMIC_LLONG_LOCK_FREE
+#else
+#define __KERN_ATOMIC_LLONG_LOCK_FREE	(__SIZEOF_LONG_LONG__ <= 8 ? 2 : 0)
+#endif
+#if defined(__ZCC_ATOMIC_POINTER_LOCK_FREE)
+#define __KERN_ATOMIC_POINTER_LOCK_FREE	__ZCC_ATOMIC_POINTER_LOCK_FREE
+#else
 #define __KERN_ATOMIC_POINTER_LOCK_FREE	(__SIZEOF_POINTER__ <= 8 ? 2 : 0)
+#endif
 
 /*
  * The compiler's atomic builtins take the memory orders as the integers 0

@@ -454,6 +454,7 @@ tests/unit/test_fe_bitint.c
 tests/unit/test_fe_bitint_gen.c
 tests/unit/test_fe_builtin.c
 tests/unit/test_fe_c17.c
+tests/unit/test_fe_c17_targets.c
 tests/unit/test_fe_c23.c
 tests/unit/test_fe_c23_decl.c
 tests/unit/test_fe_c23_tags.c
