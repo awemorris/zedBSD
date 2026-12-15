@@ -16,11 +16,9 @@
  * compress (the .Z format) is expanded as well, with compress's own LZW
  * decoder.
  *
- * Expansion is streaming: the input is read through one buffer of fixed
- * size and the data is written as it comes out, so the memory used does
- * not depend on the size of the file.  Compression still holds a file's
- * data in memory whole, because libz-compat's deflate takes all of its
- * input before it compresses.
+ * Expansion and compression are both streaming: the input is read through
+ * one buffer of fixed size and the result is written as it comes out, so
+ * the memory used does not depend on the size of the file.
  */
 
 #include "userland/base/common/lzw.h"
@@ -734,8 +732,10 @@ process_file(
 }
 
 /*
- * Compresses one input into one gzip member on a descriptor.  Reports the
- * sizes of the member and of the data it holds.
+ * Compresses one input into one gzip member on a descriptor.  The input is
+ * read and compressed piece by piece and the member is written as it comes
+ * out, so the memory used does not depend on the size of the input.  Reports
+ * the sizes of the member and of the data it holds.
  */
 static int
 compress_input(
@@ -749,6 +749,7 @@ compress_input(
 	unsigned char header[GZIP_HEADER_LENGTH];
 	unsigned char trailer[GZIP_TRAILER_LENGTH];
 	unsigned char *chunk;
+	unsigned char *packed;
 	z_stream stream;
 	uLong checksum;
 	uint64_t size;
@@ -759,10 +760,16 @@ compress_input(
 	int result;
 	int error;
 
-	/* Allocates the buffer the data passes through. */
+	/* Allocates the buffer the data passes through, and the one the compressed data comes out in. */
 	chunk = malloc(GZIP_CHUNK);
 	if (chunk == NULL) {
 		report_system_error(input->name);
+		return GZIP_FAILURE;
+	}
+	packed = malloc(GZIP_CHUNK);
+	if (packed == NULL) {
+		report_system_error(input->name);
+		free(chunk);
 		return GZIP_FAILURE;
 	}
 
@@ -771,46 +778,9 @@ compress_input(
 	error = deflateInit2(&stream, options->level, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
 	if (error != Z_OK) {
 		report_error(input->name, "cannot start the compression");
+		free(packed);
 		free(chunk);
 		return GZIP_FAILURE;
-	}
-
-	/*
-	 * Gives the compressor every byte of the input, and keeps the CRC-32
-	 * and the length of the data for the trailer.
-	 */
-	checksum = crc32(0UL, NULL, 0U);
-	size = 0;
-	for (;;) {
-		count = read(input->descriptor, chunk, GZIP_CHUNK);
-		if (count < 0) {
-			/* A read interrupted by a signal is tried again. */
-			if (errno == EINTR)
-				continue;
-			report_system_error(input->name);
-			(void)deflateEnd(&stream);
-			free(chunk);
-			return GZIP_FAILURE;
-		}
-
-		/* The input ends. */
-		if (count == 0)
-			break;
-
-		/* Counts the piece in the trailer's sums. */
-		checksum = crc32(checksum, chunk, (uInt)count);
-		size += (uint64_t)count;
-
-		/* Hands the piece to the compressor, which keeps it. */
-		stream.next_in = chunk;
-		stream.avail_in = (uInt)count;
-		error = deflate(&stream, Z_NO_FLUSH);
-		if (error != Z_OK) {
-			report_error(input->name, "out of memory");
-			(void)deflateEnd(&stream);
-			free(chunk);
-			return GZIP_FAILURE;
-		}
 	}
 
 	/*
@@ -840,6 +810,7 @@ compress_input(
 		if (error != 0) {
 			report_system_error(input->name);
 			(void)deflateEnd(&stream);
+			free(packed);
 			free(chunk);
 			return GZIP_FAILURE;
 		}
@@ -852,38 +823,99 @@ compress_input(
 		if (error != 0) {
 			report_system_error(input->name);
 			(void)deflateEnd(&stream);
+			free(packed);
 			free(chunk);
 			return GZIP_FAILURE;
 		}
 		written += strlen(stored_name) + 1U;
 	}
 
-	/* Compresses the whole input and writes the stream as it comes out. */
+	/*
+	 * Gives the compressor every byte of the input piece by piece, writes
+	 * what it puts out as it does, and keeps the CRC-32 and the length of
+	 * the data for the trailer.
+	 */
+	checksum = crc32(0UL, NULL, 0U);
+	size = 0;
+	for (;;) {
+		count = read(input->descriptor, chunk, GZIP_CHUNK);
+		if (count < 0) {
+			/* A read interrupted by a signal is tried again. */
+			if (errno == EINTR)
+				continue;
+			report_system_error(input->name);
+			(void)deflateEnd(&stream);
+			free(packed);
+			free(chunk);
+			return GZIP_FAILURE;
+		}
+
+		/* The input ends. */
+		if (count == 0)
+			break;
+
+		/* Counts the piece in the trailer's sums. */
+		checksum = crc32(checksum, chunk, (uInt)count);
+		size += (uint64_t)count;
+
+		/* Hands the piece to the compressor, until it has taken all of it and has no more output waiting. */
+		stream.next_in = chunk;
+		stream.avail_in = (uInt)count;
+		do {
+			stream.next_out = packed;
+			stream.avail_out = GZIP_CHUNK;
+			result = deflate(&stream, Z_NO_FLUSH);
+			if (result != Z_OK) {
+				report_error(input->name, "compression failed");
+				(void)deflateEnd(&stream);
+				free(packed);
+				free(chunk);
+				return GZIP_FAILURE;
+			}
+
+			/* Writes what came out. */
+			produced = GZIP_CHUNK - stream.avail_out;
+			error = write_whole(output_descriptor, packed, produced);
+			if (error != 0) {
+				report_system_error(input->name);
+				(void)deflateEnd(&stream);
+				free(packed);
+				free(chunk);
+				return GZIP_FAILURE;
+			}
+			written += produced;
+		} while (stream.avail_out == 0U);
+	}
+
+	/* Ends the stream, writing the rest as it comes out. */
 	do {
-		stream.next_out = chunk;
+		stream.next_out = packed;
 		stream.avail_out = GZIP_CHUNK;
 		result = deflate(&stream, Z_FINISH);
 		if (result != Z_OK && result != Z_STREAM_END) {
 			report_error(input->name, "compression failed");
 			(void)deflateEnd(&stream);
+			free(packed);
 			free(chunk);
 			return GZIP_FAILURE;
 		}
 
 		/* Writes what came out. */
 		produced = GZIP_CHUNK - stream.avail_out;
-		error = write_whole(output_descriptor, chunk, produced);
+		error = write_whole(output_descriptor, packed, produced);
 		if (error != 0) {
 			report_system_error(input->name);
 			(void)deflateEnd(&stream);
+			free(packed);
 			free(chunk);
 			return GZIP_FAILURE;
 		}
 		written += produced;
 	} while (result != Z_STREAM_END);
 
-	/* The compressor and the buffer are no longer needed. */
+	/* The compressor and the buffers are no longer needed. */
 	(void)deflateEnd(&stream);
+	free(packed);
 	free(chunk);
 
 	/* Writes the trailer: the CRC-32 of the data and its length modulo 2^32. */
