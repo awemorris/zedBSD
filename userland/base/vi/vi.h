@@ -103,8 +103,11 @@
 #define VI_KEY_CONTROL_N 0x0e
 #define VI_KEY_CONTROL_P 0x10
 #define VI_KEY_RETURN 0x0d
+#define VI_KEY_CONTROL_Q 0x11
 #define VI_KEY_CONTROL_R 0x12
+#define VI_KEY_CONTROL_T 0x14
 #define VI_KEY_CONTROL_U 0x15
+#define VI_KEY_CONTROL_V 0x16
 #define VI_KEY_CONTROL_W 0x17
 #define VI_KEY_CONTROL_Y 0x19
 #define VI_KEY_CONTROL_Z 0x1a
@@ -575,6 +578,43 @@ struct ex_command {
 };
 
 /*
+ * What input mode knows of the text being typed.
+ *
+ * Erasing may take back only what was typed, so the state keeps where this
+ * input began (session_start), where the typed text on the cursor's line
+ * begins (line_start) and the run of blanks autoindent, or a CONTROL-T typed
+ * before anything else, gave the line (from indent_start to indent_end;
+ * the run is empty when the two are equal).  lines_made counts the lines this
+ * input made.  replace is set for R, which writes over the characters of
+ * the line while overwrite holds; saved keeps, for each character written
+ * over, the characters it took the place of, so that erasing puts them
+ * back.  indent_override is the indent a CONTROL-D after ^ took away, for
+ * the next line made.  first_key is set until the first key of the input
+ * is taken, and previous_typed is the character the key before was.
+ */
+struct vi_input_saved {
+	char bytes[8];
+	unsigned char length;
+};
+
+struct vi_input {
+	struct vi_position session_start;
+	size_t line_start;
+	size_t indent_start;
+	size_t indent_end;
+	size_t lines_made;
+	int replace;
+	int overwrite;
+	struct vi_input_saved *saved;
+	size_t saved_count;
+	size_t saved_capacity;
+	char *indent_override;
+	size_t indent_override_length;
+	int first_key;
+	int previous_typed;
+};
+
+/*
  * The whole state of one editing session.
  *
  * changed is set by any edit of the buffer during the running command, so
@@ -608,10 +648,10 @@ struct ex_command {
  * runs again.  open_mode is set while the screen is the one line of the
  * open command.  insert_label names the insert command for the showmode
  * option.  highlight marks, in highlight_line from highlight_start to
- * highlight_end, the text a substitute asks about.  indent_active says
- * that the indent of the line being typed was supplied by autoindent, and
- * indent_restore that the indent a CONTROL-D with ^ took away, of
- * indent_restore_columns columns, returns on the next line.
+ * highlight_end, the text a substitute asks about.  typing is the state of
+ * the text being typed in input mode, last_input the text the last input
+ * mode took, which a NUL typed first puts in again.  map_bypass makes the
+ * next key skip the maps (the key after a CONTROL-V).
  */
 struct vi_editor {
 	struct vi_buffer buffer;
@@ -629,7 +669,10 @@ struct vi_editor {
 	struct vi_terminal terminal;
 	char *file_name;
 	struct vi_position cursor;
-	struct vi_position insert_start;
+	struct vi_input typing;
+	char *last_input;
+	size_t last_input_length;
+	int map_bypass;
 	size_t want_column;
 	size_t top;
 	size_t top_skip;
@@ -689,9 +732,6 @@ struct vi_editor {
 	size_t highlight_line;
 	size_t highlight_start;
 	size_t highlight_end;
-	int indent_active;
-	int indent_restore;
-	size_t indent_restore_columns;
 	unsigned char *global_marks;
 	size_t global_length;
 	size_t global_hint;
@@ -768,11 +808,25 @@ void vi_bell(struct vi_editor *editor);
 void vi_cursor_clamp(struct vi_editor *editor);
 void vi_cursor_first_nonblank(struct vi_editor *editor);
 int vi_read_line(struct vi_editor *editor, char prompt);
+int vi_editor_literal_key(struct vi_editor *editor);
+int vi_key_is_text(int key);
+int vi_key_ends_input(int key);
+int vi_read_character(struct vi_editor *editor, int key, char *text, size_t *length);
+void vi_report_error(struct vi_editor *editor, int error);
+int vi_char_class(struct vi_editor *editor, struct vi_position position);
+int vi_input_motion(struct vi_editor *editor, int key, struct vi_position *target);
+void vi_open_enter(struct vi_editor *editor);
+
+/* input.c */
+void vi_input_start(struct vi_editor *editor, unsigned long count, int replace);
+void vi_input_open(struct vi_editor *editor, int above, unsigned long count);
+void vi_input_free(struct vi_editor *editor);
+int vi_input_erase_char(const struct vi_editor *editor);
+int vi_input_kill_char(const struct vi_editor *editor);
 size_t vi_indent_bytes(const char *text, size_t length);
 size_t vi_indent_columns(const char *text, size_t length, long tabstop);
 size_t vi_indent_text(char *out, size_t size, size_t columns, long tabstop);
 size_t vi_indent_decrease(size_t columns, long shiftwidth);
-void vi_open_enter(struct vi_editor *editor);
 
 /* mark.c */
 void vi_mark_set(struct vi_editor *editor, int name, struct vi_position at);

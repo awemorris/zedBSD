@@ -332,6 +332,7 @@ set(MIKUTERM_VI_SOURCES
 	${MIKUTERM_ROOT}/userland/base/vi/undo.c
 	${MIKUTERM_ROOT}/userland/base/vi/mark.c
 	${MIKUTERM_ROOT}/userland/base/vi/register.c
+	${MIKUTERM_ROOT}/userland/base/vi/input.c
 	${MIKUTERM_ROOT}/userland/base/vi/file.c
 	${MIKUTERM_ROOT}/userland/base/common/terminfo.c
 	${MIKUTERM_ROOT}/userland/desktop/terminal/width.c
