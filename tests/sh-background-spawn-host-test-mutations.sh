@@ -1,7 +1,10 @@
 #!/bin/sh
 # Mutation check of tests/sh-background-spawn-host-test.sh.
 #
-#   sh tests/sh-background-spawn-host-test-mutations.sh [WORKDIR]
+#   [ONLY="M3 M8"] sh tests/sh-background-spawn-host-test-mutations.sh [WORKDIR]
+#
+# ONLY names the mutations to run (default all; the mutations are independent,
+# so several runs with different lists and WORKDIRs can go side by side).
 #
 # Each mutation changes one thing in a copy of exec.c or jobs.c of the sh; the
 # test must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last line
@@ -18,6 +21,10 @@ mutate() {
 	id=$1
 	file=$2
 	expr=$3
+	case " ${ONLY:-$id} " in
+	*" $id "*) ;;
+	*) return ;;
+	esac
 	mkdir -p "$WORK/$id/src"
 	cp "$ROOT"/userland/base/sh/*.c "$WORK/$id/src/"
 	perl -0pe "$expr" "$ROOT/userland/base/sh/$file" > "$WORK/$id/src/$file"

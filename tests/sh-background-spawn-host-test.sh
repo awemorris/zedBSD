@@ -85,6 +85,9 @@ chmod +x noshebang
 
 # B2f: a redirection that opens a file may wait (a FIFO), so it is the subshell's.
 check "B2f redirection to a file is forked" "1 0" "$(forks '/bin/sleep 0.2 >/dev/null 2>&1 </dev/null & wait')"
+# A redirection that opens a file, whose word is a number, is a file named so, not a copy.
+check "B2l output to a file named 5 is forked" "1 0" "$(forks '/bin/sleep 0.2 >5 & wait')"
+check "B2m input from a file named 5 is forked" "1 0" "$(forks '/bin/cat <5 & wait')"
 check "B2g input redirection is forked" "1 0" "$(forks '/bin/cat </dev/null & wait')"
 check "B2h descriptor 0 as a source is forked" "1 0" "$(forks '/bin/sleep 0.2 3<&0 & wait')"
 check "B2i a watched variable is forked" "1 0" "$(forks 'HISTSIZE=1 /bin/sleep 0.2 & wait')"
@@ -117,6 +120,17 @@ shell-still-here
 three
 two" "$out"
 
+# B4b: a redirection around a spawn is the program's, and the shell's own descriptors are put back.
+rm -f o3
+out=$(run 20 'exec 3>o3; /bin/echo four >&3 & wait; /bin/echo five 1>&3 2>&1 3>&- & wait
+echo shell-output-ok; echo six >&3; exec 3>&-; /bin/cat o3' | sort)
+check "B4b redirections around a spawn" "five
+four
+shell-output-ok
+six" "$out"
+out=$(run 20 'exec 3>o3b; /bin/true 3>&- & wait; echo still-open >&3; exec 3>&-; /bin/cat o3b')
+check "B4c a descriptor closed for the program stays open in the shell" "still-open" "$out"
+
 # B5: a redirection that fails gives a job that ended with an error, once.
 out=$(run 20 '/bin/echo x > /nonexistent-dir/file & p=$!; wait $p; echo rc=$?; echo after')
 count=$(printf '%s\n' "$out" | grep -c nonexistent-dir)
@@ -129,17 +143,20 @@ check "B5d failed descriptor copy: status and shell go on" "rc=2
 after" "$(printf '%s\n' "$out" | grep -v 'Bad file descriptor')"
 
 # B6: assignments are the program's environment, and are put back after.
-out=$(run 20 'X=old; export X; Y=1
-X=new Y=2 /usr/bin/env > env.out &
+# (The output goes to descriptor 3, a copy: a redirection that opens a file is the subshell's.)
+out=$(run 20 'X=old; export X; Y=1; exec 3>env.out
+X=new Y=2 /usr/bin/env >&3 &
 wait
+exec 3>&-
 grep -E "^(X|Y)=" env.out | sort
 echo "X=$X Y=${Y-unset}"
-unset Z; Z=1 /usr/bin/env > env2.out & wait; echo "Z=${Z-unset}"; grep -c "^Z=1" env2.out')
+unset Z; exec 3>env2.out; Z=1 /usr/bin/env >&3 & wait; exec 3>&-; echo "Z=${Z-unset}"; grep -c "^Z=1" env2.out')
 check "B6 assignments" "X=new
 Y=2
 X=old Y=1
 Z=unset
 1" "$out"
+check "B6b assignments with a spawn" "0 1" "$(forks 'exec 3>/dev/null; X=1 /bin/true >&3 & wait')"
 
 # B7: a read-only name in an assignment is the subshell's error: the shell goes on.
 out=$(run 20 'readonly R=1; R=2 /bin/true & p=$!; wait $p; echo rc=$?; echo "R=$R"')
@@ -157,6 +174,11 @@ check "B9 standard input" "from-file
 done" "$out"
 out=$(printf 'shell-input\n' | run 20 '/bin/cat 2>&1 & wait; echo done')
 check "B9b spawned program reads /dev/null" "done" "$out"
+
+# B9c: an input the command copies from another descriptor is its own (no /dev/null over it), and it is spawned.
+out=$(printf 'shell-input\n' | run 20 'exec 3<in.txt 4>a3; /bin/cat <&3 >&4 & wait; exec 3<&- 4>&-; /bin/cat a3')
+check "B9c copied standard input is kept" "from-file" "$out"
+check "B9d copied standard input is spawned" "0 1" "$(forks 'exec 3</dev/null 4>/dev/null; /bin/cat <&3 >&4 & wait')"
 
 # B10: without job control the program ignores SIGINT and SIGQUIT, and the
 # shell's own handling is back after the spawn.
