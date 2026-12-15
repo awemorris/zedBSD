@@ -76,6 +76,7 @@ KERN_SOURCES := \
 	src/kern/text-display.c \
 	src/kern/partition.c \
 	src/kern/klog.c \
+	src/kern/klog-hal-line.c \
 	src/kern/ptrace.c \
 	src/kern/freeze.c \
 	src/kern/handle.c \

@@ -75,6 +75,7 @@ KERN_SOURCES += \
 	src/hal/x86_64/bsp-pcat/boot.c \
 	src/hal/x86_64/bsp-pcat/handoff-validation.c \
 	src/hal/x86_64/bsp-pcat/cons.c \
+	src/hal/x86_64/bsp-pcat/early-log.c \
 	src/hal/x86_64/bsp-pcat/pic.c \
 	src/hal/x86_64/bsp-pcat/clock.c \
 	src/hal/x86_64/bsp-pcat/acpi.c \

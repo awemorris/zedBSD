@@ -18,6 +18,7 @@
 #include <hal/hal.h>
 #include <drivers/disklabel/disklabel.h>
 #include <kern/disk.h>
+#include <kern/klog.h>
 #include <kern/platform.h>
 #include <kern/partition.h>
 #include "drivers/platform/x68k/x68k-console.h"
@@ -178,9 +179,9 @@ kern_platform_debug_write(
 	if (text == NULL)
 		return;
 
-	/* Emits every byte through the HAL. */
+	/* Emits every byte through the console, without recording it again. */
 	while (*text != '\0') {
-		hal_putc((unsigned char)*text);
+		kern_log_console_putc((unsigned char)*text);
 		text++;
 	}
 }

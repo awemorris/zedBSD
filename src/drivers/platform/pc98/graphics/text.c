@@ -24,6 +24,7 @@
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
 #include <kern/lock.h>
+#include <kern/klog.h>
 #include <kern/text-display.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -446,9 +447,9 @@ drv_pc98_text_end(
 
 	/* The kernel's characters come here, not to the hardware layer's early console, from now on. */
 	foreign = 0;
-	published = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	published = kern_log_console_current();
 	if (published == NULL) {
-		__atomic_store_n(&kernel_putc, drv_pc98_text_putc, __ATOMIC_RELEASE);
+		kern_log_console_publish(drv_pc98_text_putc);
 	} else if (published != drv_pc98_text_putc) {
 		foreign = 1;
 	}

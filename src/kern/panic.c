@@ -40,9 +40,9 @@ static void
 panic_puts(
 	const char *string)
 {
-	/* Emits every byte in order. */
+	/* Emits every byte in order; the fatal record keeps the text in the ring. */
 	while (*string != '\0')
-		hal_putc((unsigned char)*string++);
+		kern_log_console_putc((unsigned char)*string++);
 }
 
 /*

@@ -36,15 +36,18 @@
 #include <unistd.h>
 
 #include <drivers/generic/serial-console.h>
+#include <kern/klog.h>
 #include <kern/platform.h>
 #include <kern/text-display.h>
 #include <kern/tty.h>
 
 /*
- * The kernel's character path, which the console under test publishes into
- * when nobody has; the same variable the hardware layer defines.
+ * The HAL's character path, which publishing a console sets; the same
+ * variable the hardware layer defines.  The routine a console published
+ * to draw with is kept apart, as the log keeps it.
  */
 void (*kernel_putc)(int c);
+static kern_log_console_fn published_draw;
 
 /*
  * The text operations the console registered, kept so the cases can write
@@ -74,6 +77,7 @@ static void test_expect(int condition, const char *what);
 static void first_output(int character);
 static void second_output(int character);
 static void other_kernel_putc(int character);
+static void log_hal_putc(int character);
 static void test_prepare(void);
 static unsigned test_before_set(void);
 static unsigned test_after_set(void);
@@ -103,6 +107,33 @@ kern_text_kernel_putc(
 {
 	/* The cases never write through it; they compare its address. */
 	(void)character;
+}
+
+/*
+ * Stands for the log's publication: keeps the routine and sets the HAL's path.
+ */
+void
+kern_log_console_publish(
+	kern_log_console_fn draw)
+{
+	/* Ignores a missing routine, as the log does. */
+	if (draw == NULL)
+		return;
+
+	/* The routine comes first, then the path the HAL prints through. */
+	published_draw = draw;
+	kernel_putc = log_hal_putc;
+}
+
+/*
+ * Stands for the log's report of the published routine.
+ */
+kern_log_console_fn
+kern_log_console_current(
+	void)
+{
+	/* The routine a console published, if any. */
+	return published_draw;
 }
 
 /*
@@ -204,6 +235,15 @@ other_kernel_putc(
 	(void)character;
 }
 
+/* Stands for the log's entry the HAL prints through. */
+static void
+log_hal_putc(
+	int character)
+{
+	/* The cases never write through it; they compare its address. */
+	(void)character;
+}
+
 /* Publishes the console as a board's start-up does, so its operations are known. */
 static void
 test_prepare(
@@ -227,6 +267,7 @@ test_before_set(
 	test_expect(early_count == 1U && early_last == 'a', "the hardware layer's console got the character");
 	test_expect(first_count == 0U, "no board function was called");
 	test_expect(kernel_putc == NULL, "the kernel's path is not published yet");
+	test_expect(kern_log_console_current() == NULL, "no routine is published yet");
 
 	/* Reports how many checks failed. */
 	return test_failures;
@@ -247,7 +288,8 @@ test_after_set(
 	test_expect(early_count == 0U, "the hardware layer's console was not called");
 
 	/* The kernel's own characters are the text layer's path. */
-	test_expect(kernel_putc == kern_text_kernel_putc, "the kernel's path is the text layer's");
+	test_expect(kern_log_console_current() == kern_text_kernel_putc, "the published routine is the text layer's");
+	test_expect(kernel_putc == log_hal_putc, "the HAL prints through the log");
 
 	/* Reports how many checks failed. */
 	return test_failures;
@@ -260,12 +302,12 @@ test_published_before(
 {
 	/* Publishes another console first, then gives the board's function. */
 	test_prepare();
-	kernel_putc = other_kernel_putc;
+	kern_log_console_publish(other_kernel_putc);
 	drv_serial_console_set_output(first_output);
 	registered_ops->putc('c');
 
 	/* The other console keeps the kernel's path; the console's characters still go to the board. */
-	test_expect(kernel_putc == other_kernel_putc, "the other console's path was kept");
+	test_expect(kern_log_console_current() == other_kernel_putc, "the other console's routine was kept");
 	test_expect(first_count == 1U && first_last == 'c', "the board's function got the character");
 	test_expect(early_count == 0U, "the hardware layer's console was not called");
 
@@ -282,6 +324,7 @@ test_second_set(
 	test_prepare();
 	drv_serial_console_set_output(first_output);
 	kernel_putc = NULL;
+	published_draw = NULL;
 
 	/* Gives a second function. */
 	drv_serial_console_set_output(second_output);
@@ -290,7 +333,7 @@ test_second_set(
 	/* The first function stays, and nothing is published again. */
 	test_expect(first_count == 1U && first_last == 'd', "the first function kept the characters");
 	test_expect(second_count == 0U, "the second function was not called");
-	test_expect(kernel_putc == NULL, "the second call published nothing");
+	test_expect(kernel_putc == NULL && kern_log_console_current() == NULL, "the second call published nothing");
 
 	/* Reports how many checks failed. */
 	return test_failures;

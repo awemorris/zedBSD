@@ -84,8 +84,16 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   `hal_memset`, `hal_memcpy`). Used only in the HAL and early kernel setup.
 - **Early Console**: `hal_putchar()`, `hal_putc()`, `hal_puts()`, and `hal_printf()`.
   Before the kernel console is ready, writes go to the early hardware UART or
-  firmware framebuffer. Once `kernel_putc` is registered, early logging delegates
-  to the kernel log buffer.
+  firmware framebuffer. Once the kernel's console publishes its drawing routine
+  (`kern_log_console_publish()`), `kernel_putc` is the kernel log's entry for the
+  HAL's characters: every character goes into a line of its CPU (no lock is
+  waited for, so it works from a fault or a non-maskable interrupt), and the
+  complete line reaches the log buffer, whether the log is quiet or not. The
+  screen shows the character unless the log is quiet. The kernel's own records
+  and text that is not the HAL's (a fatal stop's text, a terminal's output with
+  no screen) draw through the same routine without being recorded again.
+  On the PC/AT, what the early console printed before the handover is kept in a
+  copy that the kernel adds to the log once (`hal_get_arch_handoff("pcat.console-log")`).
 - **Diagnostics**: `HAL_ASSERT(expr)` and `HAL_FATAL(msg)` halt the CPU with file
   and line diagnostics.
 

@@ -228,8 +228,8 @@ void kern_text_resume(void);
 
 /*
  * The quiet console: reveal shows it and makes the log loud;
- * kernel_putc is the kernel's own character path (the HAL's lines, a fatal
- * error), which goes to the log while the console is quiet.
+ * kern_text_kernel_putc draws one character of the kernel's own (the
+ * routine the log draws with, see kern/klog.h), whatever the log is doing.
  */
 void kern_text_reveal(void);
 void kern_text_reveal_fatal(void);
@@ -238,14 +238,14 @@ void kern_text_progress(void);
 void kern_text_progress_end(void);
 
 /*
- * The kernel's console output, or NULL until a console draws it.
+ * The character path the HAL prints through, or NULL until a console draws.
  *
- * A console driver publishes its character routine here with a release
- * store once it can draw, and reads it with an acquire load to see whether
- * another path was published first. Once it is set, the early console
- * hands every character to it. It is called from interrupt context and
- * from a fatal error, so the routine must not sleep and must take only
- * interrupt-safe locks.
+ * A console driver publishes its routine that draws a character with
+ * kern_log_console_publish(), which sets this to the log's entry
+ * (kern_log_hal_putc()) with a release store; a driver reads
+ * kern_log_console_current() to see whether another routine was published
+ * first.  Once it is set, the early console hands every character to it.
+ * It is called from interrupt context and from a fatal error.
  */
 extern void (*kernel_putc)(int c);
 

@@ -19,6 +19,7 @@
 #include <hal/hal.h>
 
 #include "kern/clock.h"
+#include "kern/klog.h"
 #include "kern/platform.h"
 #include "kern/pmem.h"
 
@@ -378,8 +379,8 @@ void
 kern_console_early_putc(
 	int character)
 {
-	/* The platform chooses which console is current. */
-	hal_putc(character);
+	/* The platform chooses which console is current; the log does not record it. */
+	kern_log_console_putc(character);
 }
 
 /*

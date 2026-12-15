@@ -108,7 +108,7 @@ line gives the totals and the result:
 The last two lines tell how the HAL's own output reaches the log on this boot: the
 `console` line names the `kernel_putc` the kernel published and whether the log is
 quiet, and the `hal_printf probe` line is written with `hal_printf()`, so it is in
-`dmesg` only when that output is recorded there.
+`dmesg` whether the log is quiet or not.
 
 ## 2. Block-device selectors
 
@@ -213,7 +213,8 @@ it never falls back to another init.
 ## 7. Console and login
 
 **`kmsg=console|quiet`.** Where kernel messages go. `console` (the default
-when absent) also writes every message on the console. `quiet` keeps them in
+when absent) also writes every message on the console, and the HAL's own
+lines too. `quiet` keeps them in
 the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port;
 the text console keeps what is written but does not draw it, so a boot logo
 stays on the screen. The console is shown again when a process first reads it
