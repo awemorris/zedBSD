@@ -343,7 +343,7 @@ static struct sched_cpu_time *cpuperf_governor_times;
  * and guarded by the mutex; NULL when the allocation failed, and then the
  * scheduler keeps placing threads by CPU number.
  */
-static struct sched_cpu_place *cpuperf_places;
+static struct kern_cpu_place *cpuperf_places;
 static struct cpuperf_place_reading *cpuperf_place_readings;
 
 static int cpuperf_receiver_apply(void *context, const struct kern_thermal_strategy *strategy, uint32_t *flags);

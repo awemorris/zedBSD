@@ -13,7 +13,9 @@
 #define KERN_KERN_SCHED_H
 
 #include <kern/clock.h>
+#include <kern/cpu.h>
 #include <kern/sched-hint.h>
+#include <kern/sched-priority.h>
 #include <kern/types.h>
 #include <stdint.h>
 
@@ -21,10 +23,6 @@ struct process;
 struct thread;
 struct spinlock;
 
-#define SCHED_PRIOR_LEVELS	16
-#define SCHED_PRIOR_HIGH	0
-#define SCHED_PRIOR_LOW		15
-#define SCHED_PRIORITY_DEFAULT	8
 /*
  * The time a thread runs before another of its priority gets a turn.  It
  * is set in milliseconds and counted in ticks, at least one: the
@@ -217,33 +215,6 @@ sched_yield(void);
  */
 void
 sched_preempt_point(void);
-
-/*
- * Disable/enable preemption on the current CPU (nesting).  While disabled the
- * scheduler tick defers the context switch; enable runs any deferred resched.
- */
-void
-kern_preempt_disable(void);
-void
-kern_preempt_enable(void);
-
-/*
- * Report the number of the CPU the caller runs on.
- *
- * The answer is stable only while the caller cannot move: with preemption
- * or interrupts disabled, or in interrupt context.
- */
-unsigned
-kern_cpu_current(void);
-
-/*
- * Reports how many CPUs the kernel runs on.
- *
- * Any context, no lock.  CPUs are numbered 0 .. count - 1, and the count
- * does not change once the secondary CPUs have joined the scheduler.
- */
-unsigned
-kern_cpu_count(void);
 
 /* Test-only: current CPU's kern_preempt_disable() nesting depth. */
 unsigned

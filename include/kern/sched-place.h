@@ -48,18 +48,19 @@
 #ifndef KERN_KERN_SCHED_PLACE_H
 #define KERN_KERN_SCHED_PLACE_H
 
+#include <kern/cpu.h>
 #include <kern/types.h>
 #include <stddef.h>
 #include <stdint.h>
 
 /* The rank of the fastest CPU, and the most any CPU is given. */
-#define SCHED_PLACE_RANK_FASTEST	1000U
+#define SCHED_PLACE_RANK_FASTEST	KERN_CPU_PLACE_RANK_FASTEST
 
 /*
  * The rank of an efficient core when no measured speed is known: below
  * any performance core, as the kinds alone say nothing finer.
  */
-#define SCHED_PLACE_RANK_EFFICIENT	700U
+#define SCHED_PLACE_RANK_EFFICIENT	KERN_CPU_PLACE_RANK_EFFICIENT
 
 /*
  * The weights of a core in a CPU's score, each above any rank, so that
@@ -81,17 +82,12 @@
 #define SCHED_PLACE_FASTER_DEN		8U
 
 /*
- * What one CPU is, for placing threads.
- *
- * sibling names the next CPU of the same core, so that the CPUs of one
- * core form a ring; a CPU alone in its core names itself.  rank is the
- * speed one thread gets on the CPU while the rest of its core is idle,
- * 0..SCHED_PLACE_RANK_FASTEST, comparable across the kinds of core.
+ * What one CPU is, for placing threads, is struct kern_cpu_place
+ * (<kern/cpu.h>): sibling names the next CPU of the same core, so that the
+ * CPUs of one core form a ring; a CPU alone in its core names itself.  rank
+ * is the speed one thread gets on the CPU while the rest of its core is
+ * idle, 0..SCHED_PLACE_RANK_FASTEST, comparable across the kinds of core.
  */
-struct sched_cpu_place {
-	uint16_t sibling;
-	uint16_t rank;
-};
 
 /*
  * Publishes the description of every CPU for placing threads.
@@ -104,7 +100,7 @@ struct sched_cpu_place {
  */
 void
 sched_cpu_places_set(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count);
 
 /* Tests one CPU's bit in a set of KERN_CPU_MASK_WORDS words. */
@@ -132,7 +128,7 @@ sched_place_bit(
  */
 static inline int
 sched_place_core_idle(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count,
 	const uint64_t *quiet,
 	unsigned cpu)
@@ -167,7 +163,7 @@ sched_place_core_idle(
  */
 static inline unsigned
 sched_place_score(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count,
 	const uint64_t *idle,
 	const uint64_t *quiet,
@@ -210,7 +206,7 @@ sched_place_score(
  */
 static inline kern_cpu_id_t
 sched_place_choose(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count,
 	const uint64_t *idle,
 	const uint64_t *quiet,
@@ -261,7 +257,7 @@ sched_place_choose(
  */
 static inline int
 sched_place_better_idle(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count,
 	const uint64_t *idle,
 	const uint64_t *quiet,
@@ -342,7 +338,7 @@ sched_place_clearly_faster(
  */
 static inline kern_cpu_id_t
 sched_place_wake(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count,
 	const uint64_t *idle,
 	const uint64_t *quiet,

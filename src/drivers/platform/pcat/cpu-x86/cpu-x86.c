@@ -749,7 +749,7 @@ cpu_x86_places_publish(
 	unsigned count)
 {
 	struct cpux86_topology place;
-	struct sched_cpu_place *places;
+	struct kern_cpu_place *places;
 	const struct cpu_x86_start_reading *reading;
 	const struct cpu_x86_start_reading *other;
 	unsigned cpu;
