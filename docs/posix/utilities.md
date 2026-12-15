@@ -169,5 +169,15 @@ A utility counts as present when `userland/base` has a program of that name or t
 
 Summary of the 155 utilities: 1 missing, 9 n/a, 9 partial, 136 supported.
 
+### Collating sequence
+
+The utilities that order or compare text by the collating sequence of `LC_COLLATE` call `setlocale(LC_ALL, "")` at start and compare with `strcoll`, so that the order follows the locale named by `LANG` or `LC_*` (in the `C` locale it is the byte order). Read in the source:
+
+- `sort` (the text keys, after `-d`, `-f` and `-i` have dropped or folded characters; the numeric, month and version keys and the final whole-line tie-break are unchanged), `join` (the keys), `comm`, `expr` (`<`, `>` and the other string comparisons) and `awk` (`<`, `<=`, `>`, `>=`, `==` and `!=` of two strings; a comparison of two numbers or numeric strings is numeric).
+- `ls` orders names with `strcoll` and, where that finds them equal, by byte. It sets `LC_CTYPE` to `C.UTF-8` and `LC_COLLATE` from the environment, because `strcoll` decodes UTF-8 only when `LC_CTYPE` says so.
+- `test` and `[` (the shell's built-in and `/bin/test` share one source): `<` and `>` use `strcoll`; `=` and `!=` compare bytes.
+
+Not changed, so still in byte order: `diff -r` (the order of the names in a directory), `asort` and `asorti` of `awk` (gawk extensions), and `make`'s `$(sort)`. `uniq` was not read against its reference page and is not changed. The shell reads `LANG` and `LC_*` once at start (see [shell.md](shell.md#pattern-matching-and-collation)).
+
 Programs of `userland/base` that the standard does not list (`ifconfig`, `mount`, `top`, ...) are zedBSD's own and are not part of this comparison.
 

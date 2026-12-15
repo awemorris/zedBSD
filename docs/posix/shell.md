@@ -151,8 +151,8 @@ The `Code` column is `Base` unless the reference page marks the feature; `Base-o
 | m6 | backslash in pattern | XCU 2.13.1 | Base | supported | H | output as expected |
 | m7 | quoted pattern is literal | XCU 2.13.1 | Base | supported | H | output as expected |
 | m8 | slash not matched by * | XCU 2.13.2 | Base | supported | H | output as expected: a last component with no pattern character is looked up, so `*/f` gives only the paths that exist |
-| m9 | collating symbol [[.a.]] | XCU 2.13.1 | Base | supported | H | output as expected; the shell collates by byte, so a collating symbol names one character (also as a range end point) |
-| m10 | equivalence class [[=a=]] | XCU 2.13.1 | Base | supported | H | output as expected; an equivalence class holds only the character that names it |
+| m9 | collating symbol [[.a.]] | XCU 2.13.1 | Base | supported | H | output as expected. The shell now hands the bracket expression to `fnmatch` (see [the note after the table](#pattern-matching-and-collation)): `[.x.]` of one character is that character and may end a range, `[.ch.]` of several characters is a collating element of the locale, which is taken as one unit. |
+| m10 | equivalence class [[=a=]] | XCU 2.13.1 | Base | supported | H | output as expected. `[=a=]` stands for every character that has the weight of `a` at the first level of the locale in use (in the `C` locale, `a` alone); a multi-character `[=ch=]` is a collating element, and a name that is none matches nothing |
 | b1 | break outside loop is not fatal | XCU 2.14.1 | Base | supported | H | output as expected |
 | b2 | : colon | XCU 2.14.2 | Base | supported | H | output as expected |
 | b3 | continue | XCU 2.14.3 | Base | supported | H | output as expected |
@@ -228,6 +228,17 @@ The `Code` column is `Base` unless the reference page marks the feature; `Base-o
 | b73 | PS1 default for non-root is $  | XCU 2.5.3 | Base | supported | H | output as expected |
 | b74 | ${x%%pattern} with bracket | XCU 2.6.2 | Base | supported | H | output as expected |
 | b75 | command substitution in subshell environment | XCU 2.12 | Base | supported | H | output as expected |
+
+## Pattern matching and collation
+
+The rows above (m1 to m10, e32 to e34, b74) were run when the shell used the host's `fnmatch`. Since then the shell's patterns and its sorting follow the locale in use, and these parts of the code were read and run in host tests with the C library of the tree (not on a target machine):
+
+- **Locale at start.** `main` of the shell calls `setlocale(LC_ALL, "")` once, from the environment it starts with. A later assignment to `LANG` or `LC_*` inside the shell does not change the locale of the running shell.
+- **Bracket expressions.** `glob.c` finds where a bracket expression ends and asks `fnmatch` (src/libc/fnmatch.c) whether the start of the name is in it; a quoted character and a leading `^` are escaped first, so that only `!` negates. A bracket that names a collating symbol or an equivalence class is tried against the first characters of the name (at most 32) and the longest start that matches is taken, so `[[.ch.]]` takes the two characters `ch` of a locale that has that element. Only that longest start is used: if the rest of the pattern then fails, the shell does not try a shorter start (`[[.ch.]c]h` does not match `ch`, although `c` then `h` would). The standard leaves this case open.
+- **Ranges and classes.** A range is by code point, not by the collating sequence. `[:alpha:]` and the other classes test a single byte, so a character beyond ASCII in a UTF-8 locale is in none of them (the classes are not yet made through `wctype`).
+- **`?`, `*` and ordinary characters.** These are compared by byte: `?` takes one byte, so it does not match a multibyte character as a whole (`?` against `á` in a UTF-8 locale fails; `??` matches it).
+- **Order of pathname expansion.** The matches of one field are sorted with `strcoll` (XCU 2.14.3); in the `C` locale that is the byte order.
+- **Other uses of the collating sequence.** The `<` and `>` of `test` and `[` (the shell's built-in and `/bin/test` share one source) use `strcoll`, as does the order of the names that `set` prints; `=` and `!=` compare bytes.
 
 ## What was not examined
 

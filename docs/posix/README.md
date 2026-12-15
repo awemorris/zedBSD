@@ -40,7 +40,7 @@ The survey was made at commit `a8a987eb1a`. The interfaces that the tree gained 
 
 The revised rows were run in host tests (depth `H`): the source files of the C library compiled for the host, renamed, and driven with expected values worked out from the standard (an exact rational computation for the floating-point output). A fake file system or database stands in where a function opens files. **None of these rows was run on a target machine**; where a row says "not run on a target" the gap is that, not a failure. The 113-bit `long double` of arm64 and riscv64 was run on the host only, because the machines at hand are x86_64.
 
-Later changes of the tree were read in again from the source, without a new host run of this survey: the asynchronous I/O functions (now in `src/libc/aio.c`), the message queues (now in the kernel), `PATH_MAX`, `ARG_MAX` and `pathconf`, the wide-character `scanf` functions, and the terminal flags of the console's serial line. Their rows say what was read.
+Later changes of the tree were read in again from the source, without a new host run of this survey: the asynchronous I/O functions (now in `src/libc/aio.c`), the message queues (now in the kernel), `PATH_MAX`, `ARG_MAX` and `pathconf`, the wide-character `scanf` functions, and the terminal flags of the console's serial line. Their rows say what was read. The collating parts were read again as well: the bracket expressions of `regcomp`, `fnmatch` and the shell's patterns, the order of the shell's pathname expansion, and the utilities that compare text with `strcoll` (rows of `regcomp`, `fnmatch`, [the shell](shell.md#pattern-matching-and-collation), [the utilities](utilities.md#collating-sequence)); these were run in host tests, not on a target machine.
 
 ## Scope
 
