@@ -35,8 +35,20 @@ enum pp_token_kind {
 	PP_TOKEN_STRING_LITERAL,	/* "x" or L"x", raw spelling with quotes */
 	PP_TOKEN_PUNCTUATOR,		/* operators and punctuators of 6.1.5 and 6.1.6 */
 	PP_TOKEN_OTHER,			/* any other single non-white-space character */
-	PP_TOKEN_HEADER_NAME		/* <x> or "x", only inside #include; never returned by pp_next */
+	PP_TOKEN_HEADER_NAME,		/* <x> or "x", only inside #include; never returned by pp_next */
+	PP_TOKEN_PRAGMA_BEGIN,		/* the start of a pragma line passed to the front end; spelling: the interned name space ("omp", "ivdep", "vector", "novector", "simd", "GCC") */
+	PP_TOKEN_PRAGMA_END		/* the end of that pragma line; spelling: the interned empty string */
 };
+
+/*
+ * A pragma line the front end receives (an OpenMP directive with openmp,
+ * a loop pragma with loop_pragmas) comes from pp_next as
+ * PP_TOKEN_PRAGMA_BEGIN, the tokens of the line after the name, and
+ * PP_TOKEN_PRAGMA_END.  The tokens between BEGIN and END are ordinary
+ * tokens; a BEGIN never comes between another BEGIN and its END.  Every
+ * other pragma line is dropped as before.  The flag PP_TOKEN_PRAGMA below
+ * is a different thing: the whole line kept for -E output.
+ */
 
 /* Token flags. */
 #define PP_TOKEN_LEADING_SPACE	0x01U	/* white space (or a comment) came before it on its line */
@@ -116,6 +128,9 @@ struct pp_options {
 	int pedantic_errors;		/* -pedantic-errors: those warnings are errors */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH given */
 	long source_epoch;		/* seconds since 1970-01-01 UTC */
+	int openmp;			/* -fopenmp: #pragma omp lines go to the front end as PRAGMA_BEGIN ... PRAGMA_END with their macros expanded, and _OPENMP is predefined as 200505 ([OMP52] 3.1, 3.2); 0 by default */
+	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
+	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
 };
 
 struct pp_state;
@@ -411,6 +426,14 @@ struct pp_state {
 	const char *name_has_embed;	/* interned "__has_embed" (C23 6.10.2): as name_has_include */
 	const char *name_has_c_attribute;	/* interned "__has_c_attribute" (C23 6.10.2): as name_has_include; 0 for every attribute before C23 */
 	struct pp_embed_source *embeds;	/* the #embed expansions being read, innermost first; NULL for none */
+	int in_pragma_line;		/* 1 from the PRAGMA_BEGIN pp_next returned until its PRAGMA_END: a _Pragma operator met then is an error */
+	const char *name_omp;		/* interned "omp": the name space of OpenMP directives ([OMP52] 3.1) */
+	const char *name_gcc;		/* interned "GCC": loop pragmas "GCC ivdep", "GCC unroll", "GCC novector" */
+	const char *name_ivdep;		/* interned "ivdep" */
+	const char *name_vector;	/* interned "vector" */
+	const char *name_novector;	/* interned "novector" */
+	const char *name_simd;		/* interned "simd" */
+	const char *name_unroll;	/* interned "unroll" */
 };
 
 /*

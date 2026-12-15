@@ -2200,3 +2200,19 @@ dump_optional(
 
 	fe_expr_dump(expr, out);
 }
+
+/*
+ * Reads block items in a scope of their own up to '}', EOF or an
+ * unclaimed "omp section" pragma, as an FE_S_COMPOUND.
+ */
+struct fe_stmt *
+fe_parse_block_sequence(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(loc);
+
+	ZC_STUB();
+	return NULL;
+}

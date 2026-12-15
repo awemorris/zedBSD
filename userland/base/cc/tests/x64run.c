@@ -605,3 +605,29 @@ x64run_is_allocated(
 
 	return 1;
 }
+
+/*
+ * Loads obj as x64run_load does and binds its local-exec TLS references
+ * into the caller's area: 0, or -1 with message filled.
+ */
+int
+x64run_load_tls(
+	const struct zc_obj *obj,
+	const struct x64run_import *imports,
+	size_t import_count,
+	struct x64run_tls *tls,
+	struct x64run_image *image,
+	char *message,
+	size_t message_size)
+{
+	ZC_UNUSED_PARAMETER(obj);
+	ZC_UNUSED_PARAMETER(imports);
+	ZC_UNUSED_PARAMETER(import_count);
+	ZC_UNUSED_PARAMETER(tls);
+	ZC_UNUSED_PARAMETER(image);
+	ZC_UNUSED_PARAMETER(message);
+	ZC_UNUSED_PARAMETER(message_size);
+
+	ZC_STUB();
+	return -1;
+}
