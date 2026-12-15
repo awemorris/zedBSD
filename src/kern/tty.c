@@ -1810,7 +1810,7 @@ tty_pty_register(
 	}
 
 	/* Reports why the registration failed. */
-	error = cdev_register("ptmx", 0x00010001U, &pty_ptmx_ops, NULL);
+	error = cdev_register("ptmx", 0x0001000aU, &pty_ptmx_ops, NULL);
 	if (error != 0)
 		return error;
 
@@ -3904,7 +3904,7 @@ tty_ioctl_instance(
 		tty_line_break(tty, duration);
 		return 0;
 	default:
-		return EOPNOTSUPP;
+		return ENOTTY;
 	}
 }
 

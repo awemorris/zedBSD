@@ -845,8 +845,8 @@ graphics_ioctl_locked(
 		/* Returns the computed result. */
 		return function_result;
 	default:
-		/* Failed. */
-		return EOPNOTSUPP;
+		/* A request this device does not define is not one it can answer. */
+		return ENOTTY;
 	}
 }
 

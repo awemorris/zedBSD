@@ -127,6 +127,40 @@ A driver gives each of its nodes a value of its own: the devices of the kernel
 use a class number in the upper 16 bits and the number of the unit in the
 lower 16 bits, for example 0x00010003 for
 .IR /dev/null .
+.PP
+Two published devices do not have the same device number: a registration whose
+.I rdev
+is already held by a published device fails with
+.BR EEXIST ,
+and the kernel logs which device holds the number.
+The classes (the upper 16 bits) that the devices of the kernel use are:
+.RS
+.nf
+0x0001	console (0), graphics (1), system (2), null (3), zero (4),
+0x0001	full (5), random (6), urandom (7), thermal (8), thermal-inject (9),
+0x0001	ptmx (10), ttyv (0x10 to 0x19), tty (0x20)
+0x0002	pty slaves
+0x0003	input event nodes
+0x0009	gpu
+0x000a	audio
+0x000b	acpi
+0x000d	backlight
+0x000e	input-inject
+0x000f	hidraw
+0x0010	smartcard
+0x0011	typec
+0x0012	bluetooth (bt-hci)
+0x0013	input bridge
+0x0014	the /dev/fd nodes (the minor is the descriptor)
+0x0016	mmal-dump
+0x0017	cam
+0x0018	vf2-dmatest
+0x0019	fpga
+0x001a	vf2 probe
+0x001b	wave5 test
+.fi
+.RE
+The classes 0x0004 to 0x0008, 0x000c, 0x0015 and 0x001c and above are free.
 .SS Registering
 .TP
 .B cdev_register
@@ -238,9 +272,13 @@ in the program's memory; the operation reads and writes that memory with
 .BR copyin (9)
 and
 .BR copyout (9).
-It returns 0 or a positive error number.
+It returns 0 or a positive error number;
+.B ENOTTY
+for a request the device does not define, and
+.B EOPNOTSUPP
+for one it defines but cannot carry out.
 Without the operation the request fails with
-.BR EOPNOTSUPP .
+.BR ENOTTY .
 .TP
 .B poll
 Called to ask which of the conditions in
@@ -319,7 +357,8 @@ is null (for
 The generation could not be allocated.
 .TP
 .B EEXIST
-A device of that name is published.
+A device of that name is published, or a published device has the same
+.IR rdev .
 .TP
 .B EOVERFLOW
 The registry's counters cannot grow: the number of published devices or the

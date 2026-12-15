@@ -28,7 +28,7 @@ the structures are defined in
 and
 .IR <uapi/mountinfo.h> .
 A request that the device does not know fails with
-.BR EOPNOTSUPP .
+.BR ENOTTY .
 .SH IOCTLS
 .SS Information (any user)
 .TP
@@ -220,11 +220,6 @@ for those requests.
 .TP
 .B system: thermal emergency: turning the power off instead
 A halt or restart was asked during a thermal emergency.
-.SH BUGS
-A request number that the device does not know fails with
-.B EOPNOTSUPP
-and not with
-.BR ENOTTY .
 .SH SEE ALSO
 .BR ioctl (2),
 .BR console (4),

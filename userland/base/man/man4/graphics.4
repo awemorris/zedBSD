@@ -95,7 +95,7 @@ All requests use the group
 and the structures of
 .IR <uapi/graphics.h> .
 Unknown requests fail with
-.BR EOPNOTSUPP .
+.BR ENOTTY .
 Any of the drawing requests fails with
 .B EINVAL
 for a rectangle or point that is outside the entered mode, and with
@@ -183,20 +183,6 @@ The PC/AT variant found no Cirrus adapter.
 .TP
 .B graphics: PC-98 driver unavailable
 The PC-98 variant could not be prepared.
-.SH BUGS
-.B /dev/graphics
-has the same device number (0x00010001) as
-.BR /dev/ptmx
-of
-.BR pty (4).
-The owner and mode recorded by
-.BR chown (1)
-and
-.BR chmod (1)
-are kept by device number, so on a kernel that has both devices a change made
-to one is seen on the other, and
-.BR stat (2)
-gives both the same device number.
 .SH SEE ALSO
 .BR gpu (4),
 .BR console (4),

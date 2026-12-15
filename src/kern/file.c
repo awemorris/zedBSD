@@ -844,7 +844,7 @@ file_ioctl(
 	if (request == KERN_FILE_FORMAT_RESERVE)
 		return file_format_ioctl(file, argument);
 	if (file->f_ops == NULL || file->f_ops->ioctl == NULL)
-		return EOPNOTSUPP;
+		return ENOTTY;
 
 	/*
 	 * ioctl backends synchronize their own state.  A blocking ioctl

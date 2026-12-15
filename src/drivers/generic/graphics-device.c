@@ -1026,7 +1026,7 @@ graphics_ioctl_locked(
 	case KERN_GRAPHICS_GET_GLYPH:
 		return graphics_glyph(argument);
 	default:
-		return EOPNOTSUPP;
+		return ENOTTY;
 	}
 }
 
