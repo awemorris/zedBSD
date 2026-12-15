@@ -19,12 +19,17 @@
  * in, that a table and a job land in the spool under the caller's name with
  * mode 0600 and are given to the caller, that root's rights are taken only
  * for the lists and the spool and never for the caller's own input, and
- * that a spool others may write, or a link in its place, is refused.
+ * that a spool others may write, or a link in its place, is refused.  The
+ * cases of crontab -e run a real editor, a script, in a real child process
+ * that gives up the made-up rights, and check that the table is installed or
+ * kept, that the file the editor worked on is always removed, and that
+ * the signals and the open files are as the caller left them.
  *
  *   cc -std=gnu99 -Wall -Wextra -Werror -Wno-format-truncation -I. \
  *      -fsanitize=address,undefined \
  *      tests/cron-command-host-test.c tests/cron-command-host-crontab.c \
- *      tests/cron-command-host-at.c -o build/tmp/cron-command-host-test
+ *      tests/cron-command-host-at.c userland/base/at/timespec.c \
+ *      -o build/tmp/cron-command-host-test
  *   build/tmp/cron-command-host-test build/tmp
  *
  * Run it from the top of the tree as an ordinary user.  It prints one line
@@ -36,6 +41,8 @@
 #include "cron-command-host-test.h"
 #include "userland/base/common/allow.h"
 
+#include <limits.h>
+#include <signal.h>
 #include <stdarg.h>
 
 /* The caller's made-up name, which the lists are written with. */
@@ -46,6 +53,17 @@ uid_t test_program_uid;
 uid_t test_caller_uid;
 gid_t test_caller_gid;
 uid_t test_effective_uid;
+uid_t test_real_uid;
+uid_t test_saved_uid;
+gid_t test_real_gid;
+gid_t test_effective_gid;
+gid_t test_saved_gid;
+
+/*
+ * The file the editor's child writes the calls it recorded to, just before
+ * it runs the program: the child's record is in the child's memory alone.
+ */
+char test_child_calls[512];
 
 /* The calls the command made since the test last forgot them. */
 struct test_call test_calls[TEST_CALL_MAX];
@@ -66,6 +84,15 @@ static char test_case[600];
 /* How many checks failed. */
 static int test_failures;
 
+/* What the last command wrote to the standard error. */
+static char test_error[4096];
+
+/* How many commands have been run, which names the files of their captured output. */
+static int test_run_count;
+
+/* The directory the editor's files are made in, which the command is told by TMPDIR. */
+static char test_tmp[700];
+
 static void record(const char *operation, const char *path, uid_t owner, gid_t group);
 static void case_begin(const char *name);
 static void make_file(const char *path, const char *text, mode_t mode);
@@ -76,9 +103,19 @@ static int run_captured(int (*command)(int, char **), int argc, char **argv, cha
 static int call_raised(const char *operation, const char *path);
 static int raised_only_where_needed(void);
 static int find_job(const char *spool, char *name, size_t size);
+static void format_call(const struct test_call *call, char *line, size_t size);
+static void edit_case_begin(const char *name, const char *mode);
+static int edit_run(char *output, size_t size);
+static void table_path(char *path, size_t size);
+static int table_is(const char *text);
+static int same_signal(int number, void (*handler)(int));
 static void test_allow_lists(void);
 static void test_crontab_install(void);
 static void test_crontab_refusals(void);
+static void test_crontab_edit(void);
+static void test_crontab_edit_refusals(void);
+static void test_crontab_edit_signals(void);
+static void test_crontab_edit_files(void);
 static void test_at_submit(void);
 static void test_at_refusals(void);
 
@@ -91,7 +128,9 @@ main(
 	char **argv)
 {
 	char pattern[512];
+	char base[512];
 	char *made;
+	char *resolved;
 
 	/* Refuses to run without a base directory, or as root. */
 	if (argc != 2) {
@@ -107,9 +146,21 @@ main(
 	test_program_uid = getuid();
 	test_caller_uid = test_program_uid + 4242;
 	test_caller_gid = (gid_t)(test_caller_uid + 1);
+	test_real_uid = test_caller_uid;
+	test_saved_uid = test_program_uid;
+	test_real_gid = test_caller_gid;
+	test_effective_gid = test_caller_gid;
+	test_saved_gid = test_caller_gid;
+
+	/* Names the base directory by an absolute path, which TMPDIR must be. */
+	resolved = realpath(argv[1], base);
+	if (resolved == NULL) {
+		perror(argv[1]);
+		return 1;
+	}
 
 	/* Makes this run's own directory. */
-	snprintf(pattern, sizeof(pattern), "%s/cron-command-host-test.XXXXXX", argv[1]);
+	snprintf(pattern, sizeof(pattern), "%s/cron-command-host-test.XXXXXX", base);
 	made = mkdtemp(pattern);
 	if (made == NULL) {
 		perror("mkdtemp");
@@ -121,6 +172,10 @@ main(
 	test_allow_lists();
 	test_crontab_install();
 	test_crontab_refusals();
+	test_crontab_edit();
+	test_crontab_edit_refusals();
+	test_crontab_edit_signals();
+	test_crontab_edit_files();
 	test_at_submit();
 	test_at_refusals();
 
@@ -135,11 +190,11 @@ main(
 	return 0;
 }
 
-/* Reports the made-up caller as the real user. */
+/* Reports the made-up real user ID. */
 uid_t
 test_getuid(void)
 {
-	return test_caller_uid;
+	return test_real_uid;
 }
 
 /* Reports the effective user ID the command last set. */
@@ -149,27 +204,123 @@ test_geteuid(void)
 	return test_effective_uid;
 }
 
-/* Reports the made-up caller's group as the real group. */
+/* Reports the made-up real group ID. */
 gid_t
 test_getgid(void)
 {
-	return test_caller_gid;
+	return test_real_gid;
 }
 
-/* Changes the made-up effective user ID as the kernel would let a set-user-ID root program. */
+/* Reports the made-up effective group ID. */
+gid_t
+test_getegid(void)
+{
+	return test_effective_gid;
+}
+
+/* Reports the made-up real, effective and saved user IDs. */
+int
+test_getresuid(
+	uid_t *real,
+	uid_t *effective,
+	uid_t *saved)
+{
+	*real = test_real_uid;
+	*effective = test_effective_uid;
+	*saved = test_saved_uid;
+	return 0;
+}
+
+/* Reports the made-up real, effective and saved group IDs. */
+int
+test_getresgid(
+	gid_t *real,
+	gid_t *effective,
+	gid_t *saved)
+{
+	*real = test_real_gid;
+	*effective = test_effective_gid;
+	*saved = test_saved_gid;
+	return 0;
+}
+
+/*
+ * Changes the made-up effective user ID as the kernel would: root may take
+ * any, and others only the real or the saved one.  A change that is made is
+ * recorded, with the state it was made in.
+ */
 int
 test_seteuid(
 	uid_t uid)
 {
-	/* Refuses a user ID that is neither the caller's nor the program's. */
-	if (uid != test_caller_uid && uid != test_program_uid) {
+	/* Refuses a user ID the program may not take. */
+	if (test_effective_uid != test_program_uid &&
+	    uid != test_real_uid &&
+	    uid != test_saved_uid) {
 		errno = EPERM;
 		return -1;
 	}
 
 	/* Takes the user ID. */
+	record("seteuid", "", uid, (gid_t)-1);
 	test_effective_uid = uid;
 	return 0;
+}
+
+/*
+ * Sets the made-up user IDs as the kernel would: root sets the real, the
+ * effective and the saved one, and others only the effective one, to the
+ * real or the saved one.
+ */
+int
+test_setuid(
+	uid_t uid)
+{
+	/* Root gives up everything at once. */
+	if (test_effective_uid == test_program_uid) {
+		record("setuid", "", uid, (gid_t)-1);
+		test_real_uid = uid;
+		test_effective_uid = uid;
+		test_saved_uid = uid;
+		return 0;
+	}
+
+	/* Another program may only move between the IDs it already has. */
+	if (uid == test_real_uid || uid == test_saved_uid) {
+		record("setuid", "", uid, (gid_t)-1);
+		test_effective_uid = uid;
+		return 0;
+	}
+
+	/* Refuses any other. */
+	errno = EPERM;
+	return -1;
+}
+
+/* Sets the made-up group IDs by the same rule as the user IDs. */
+int
+test_setgid(
+	gid_t gid)
+{
+	/* Root gives up everything at once. */
+	if (test_effective_uid == test_program_uid) {
+		record("setgid", "", (uid_t)-1, gid);
+		test_real_gid = gid;
+		test_effective_gid = gid;
+		test_saved_gid = gid;
+		return 0;
+	}
+
+	/* Another program may only move between the IDs it already has. */
+	if (gid == test_real_gid || gid == test_saved_gid) {
+		record("setgid", "", (uid_t)-1, gid);
+		test_effective_gid = gid;
+		return 0;
+	}
+
+	/* Refuses any other. */
+	errno = EPERM;
+	return -1;
 }
 
 /* Names the made-up caller, and root. */
@@ -306,6 +457,132 @@ test_fchown(
 	return 0;
 }
 
+/* Makes a temporary file, recording its name and the mode it was made with. */
+int
+test_mkstemp(
+	char *template)
+{
+	struct stat status;
+	int descriptor;
+	int error;
+
+	/* Makes the file for real, which the account may. */
+	descriptor = mkstemp(template);
+	if (descriptor < 0)
+		return -1;
+
+	/* Records the name made and its mode. */
+	record("mkstemp", template, (uid_t)-1, (gid_t)-1);
+	error = fstat(descriptor, &status);
+	if (error == 0 && test_call_count > 0)
+		test_calls[test_call_count - 1].mode = status.st_mode & 07777;
+
+	/* Succeeded: the file is open. */
+	return descriptor;
+}
+
+/* Removes a file, recording the call. */
+int
+test_unlink(
+	const char *path)
+{
+	record("unlink", path, (uid_t)-1, (gid_t)-1);
+	return unlink(path);
+}
+
+/*
+ * Examines an open file.  The file the account made stands for root's when
+ * root's rights are in effect, and for the caller's when they are not, which
+ * is whose it would be on the system.
+ */
+int
+test_fstat(
+	int descriptor,
+	struct stat *status)
+{
+	int error;
+
+	/* Examines the file for real. */
+	error = fstat(descriptor, status);
+	if (error != 0)
+		return -1;
+
+	/* Gives the account's file to the effective user. */
+	if (test_effective_uid != test_program_uid && status->st_uid == test_program_uid)
+		status->st_uid = test_effective_uid;
+
+	/* Succeeded: the file is described. */
+	return 0;
+}
+
+/*
+ * Runs a program in place of the caller's: writes the calls this process
+ * recorded to the test's file for the test to read, then runs it for real.
+ */
+int
+test_execl(
+	const char *path,
+	const char *argument,
+	...)
+{
+	char *arguments[32];
+	char line[1100];
+	va_list list;
+	FILE *stream;
+	const char *next;
+	int count;
+	int index;
+
+	/* Gathers the arguments, the first included, up to the end mark. */
+	count = 0;
+	arguments[count++] = (char *)argument;
+	va_start(list, argument);
+	for (;;) {
+		next = va_arg(list, const char *);
+		if (next == NULL || count >= 31)
+			break;
+		arguments[count++] = (char *)next;
+	}
+	va_end(list);
+	arguments[count] = NULL;
+
+	/* Records the program that is run, then writes everything recorded. */
+	record("execl", path, (uid_t)-1, (gid_t)-1);
+	stream = fopen(test_child_calls, "w");
+	if (stream == NULL)
+		return -1;
+	for (index = 0; index < test_call_count; index++) {
+		format_call(&test_calls[index], line, sizeof(line));
+		fputs(line, stream);
+	}
+	fclose(stream);
+
+	/* Runs the program. */
+	return execv(path, arguments);
+}
+
+/* Writes one recorded call as a line the test can compare. */
+static void
+format_call(
+	const struct test_call *call,
+	char *line,
+	size_t size)
+{
+	long owner;
+	long group;
+
+	/* Writes an ID that was not given as -1. */
+	owner = -1;
+	if (call->owner != (uid_t)-1)
+		owner = (long)call->owner;
+	group = -1;
+	if (call->group != (gid_t)-1)
+		group = (long)call->group;
+
+	snprintf(line, size, "%s|%s|%d|%ld|%ld|%o\n", call->operation, call->path, call->raised,
+		 owner, group, (unsigned)call->mode);
+}
+
 /* Records one call and whether root's rights were in effect. */
 static void
 record(
@@ -326,6 +603,7 @@ record(
 	call->raised = test_effective_uid == test_program_uid;
 	call->owner = owner;
 	call->group = group;
+	call->mode = 0;
 }
 
 /* Makes a case's spools, names its lists and forgets the calls. */
@@ -445,32 +723,50 @@ run_captured(
 	size_t size)
 {
 	char path[700];
+	char error_path[700];
 	int saved;
+	int saved_error;
 	int caught;
 	int status;
 
-	/* Sends the standard output to a file of the case's. */
-	snprintf(path, sizeof(path), "%s/output.%d", test_case, test_call_count);
+	/* Sends the standard output and the standard error to files of the case's. */
+	test_run_count++;
+	snprintf(path, sizeof(path), "%s/output.%d", test_case, test_run_count);
+	snprintf(error_path, sizeof(error_path), "%s/error.%d", test_case, test_run_count);
 	fflush(stdout);
 	saved = dup(STDOUT_FILENO);
 	caught = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	(void)dup2(caught, STDOUT_FILENO);
+	(void)close(caught);
+	saved_error = dup(STDERR_FILENO);
+	caught = open(error_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	(void)dup2(caught, STDERR_FILENO);
 	(void)close(caught);
 
 	/*
 	 * Runs the command as the kernel starts a set-user-ID root program:
 	 * the caller's real user ID and root's effective one, no calls recorded.
 	 */
+	test_real_uid = test_caller_uid;
 	test_effective_uid = test_program_uid;
+	test_saved_uid = test_program_uid;
+	test_real_gid = test_caller_gid;
+	test_effective_gid = test_caller_gid;
+	test_saved_gid = test_caller_gid;
 	test_call_count = 0;
+	optind = 0;
 	status = command(argc, argv);
 
-	/* Puts the standard output back and reads what was caught. */
+	/* Puts the standard output and the standard error back and reads what was caught. */
 	fflush(stdout);
 	(void)dup2(saved, STDOUT_FILENO);
 	(void)close(saved);
+	(void)dup2(saved_error, STDERR_FILENO);
+	(void)close(saved_error);
 	output[0] = '\0';
 	(void)read_file(path, output, size);
+	test_error[0] = '\0';
+	(void)read_file(error_path, test_error, sizeof(test_error));
 
 	/* Reports the command's status. */
 	return status;
@@ -755,6 +1051,415 @@ test_crontab_refusals(void)
 	snprintf(path, sizeof(path), "%s/%lu", target, (unsigned long)test_caller_uid);
 	expect(status_code == 1 && !exists(path), "crontab-refusals", "a link in the spool's place is refused");
 	expect(test_effective_uid == test_caller_uid, "crontab-refusals", "a refusal ends with the caller's rights");
+}
+
+/*
+ * The script the editor cases run as the editor.  ED_MODE says what it does
+ * to the file it is given as its last argument.
+ */
+static const char test_editor_script[] =
+	"#!/bin/sh\n"
+	"umask 022\n"
+	"for last; do :; done\n"
+	"case \"$ED_MODE\" in\n"
+	"append) echo '0 * * * * true' >> \"$last\" ;;\n"
+	"fail) exit 1 ;;\n"
+	"rename) echo '0 * * * * renamed' > \"$last.new\"; mv \"$last.new\" \"$last\" ;;\n"
+	"big) yes '# xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' | head -c 307200 >> \"$last\" ;;\n"
+	"kill) kill -INT $$ ;;\n"
+	"fds) ls -l /proc/$$/fd > \"$ED_OUT\"; echo '0 * * * * fds' >> \"$last\" ;;\n"
+	"symlink) ln -sf \"$ED_TARGET\" \"$last\" ;;\n"
+	"mode) chmod 0666 \"$last\"; echo '0 * * * * mode' >> \"$last\" ;;\n"
+	"args) echo \"# a1=$1 a2=$2 n=$#\" >> \"$last\" ;;\n"
+	"esac\n";
+
+/* The program named vi that the editor cases find through PATH. */
+static const char test_vi_script[] =
+	"#!/bin/sh\n"
+	"for last; do :; done\n"
+	"echo '# vi' >> \"$last\"\n";
+
+/* The made-up table the cases that need an old one install first. */
+static const char test_old_table[] = "30 1 * * * old\n";
+
+/* Makes a case for crontab -e: its lists, the editor, a directory for the editor's files, and the environment. */
+static void
+edit_case_begin(
+	const char *name,
+	const char *mode)
+{
+	char path[700];
+
+	/* Makes the case's directories and files. */
+	case_begin(name);
+	make_file(test_cron_deny, "", 0644);
+	snprintf(test_tmp, sizeof(test_tmp), "%s/tmp", test_case);
+	(void)mkdir(test_tmp, 0700);
+	snprintf(path, sizeof(path), "%s/bin", test_case);
+	(void)mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/bin/vi", test_case);
+	make_file(path, test_vi_script, 0755);
+	snprintf(path, sizeof(path), "%s/ed.sh", test_case);
+	make_file(path, test_editor_script, 0755);
+	snprintf(test_child_calls, sizeof(test_child_calls), "%s/child-calls", test_case);
+
+	/* Tells the editor, and the command, what to do. */
+	(void)setenv("EDITOR", path, 1);
+	(void)setenv("TMPDIR", test_tmp, 1);
+	(void)setenv("ED_MODE", mode, 1);
+	snprintf(path, sizeof(path), "%s/fds", test_case);
+	(void)setenv("ED_OUT", path, 1);
+	snprintf(path, sizeof(path), "%s/target", test_case);
+	(void)setenv("ED_TARGET", path, 1);
+}
+
+/* Runs crontab -e. */
+static int
+edit_run(
+	char *output,
+	size_t size)
+{
+	char *edit[] = {"crontab", "-e", NULL};
+
+	return run_captured(crontab_main, 2, edit, output, size);
+}
+
+/* Writes the path of the caller's table in the spool. */
+static void
+table_path(
+	char *path,
+	size_t size)
+{
+	snprintf(path, size, "%s/%lu", test_cron_spool, (unsigned long)test_caller_uid);
+}
+
+/* Tells whether the caller's table in the spool holds exactly the text. */
+static int
+table_is(
+	const char *text)
+{
+	char path[700], found[4096];
+	int error;
+
+	/* Reads the table. */
+	table_path(path, sizeof(path));
+	error = read_file(path, found, sizeof(found));
+	if (error != 0)
+		return 0;
+
+	/* Compares it. */
+	if (strcmp(found, text) != 0)
+		return 0;
+
+	/* The same. */
+	return 1;
+}
+
+/* Tells whether a signal is set to the handler. */
+static int
+same_signal(
+	int number,
+	void (*handler)(int))
+{
+	struct sigaction action;
+	int error;
+
+	/* Reads the signal's handling. */
+	error = sigaction(number, NULL, &action);
+	if (error != 0)
+		return 0;
+	if (action.sa_handler != handler)
+		return 0;
+
+	/* The same. */
+	return 1;
+}
+
+/* Checks that crontab -e installs what the editor leaves, and runs the child as the caller alone. */
+static void
+test_crontab_edit(void)
+{
+	char output[4096], path[700], expected[1100], text[8192], found[8192];
+	char *list[] = {"crontab", "-l", NULL};
+	char *lines[256];
+	struct test_call want;
+	char *cursor;
+	char *next;
+	int status_code;
+	int index;
+	int made;
+	int count;
+	int error;
+
+	/* Runs with no table yet, the editor adds a line. */
+	edit_case_begin("crontab-edit-new", "append");
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 0, "crontab-edit", "no table: crontab -e succeeds");
+	expect(table_is("0 * * * * true\n"), "crontab-edit", "no table: the table is the editor's line");
+	expect(find_job(test_tmp, path, sizeof(path)) == 0, "crontab-edit", "no table: no temporary file is left");
+	table_path(path, sizeof(path));
+	expect(call_raised("renameat", strrchr(path, '/') + 1) == 1, "crontab-edit", "no table: the table is renamed into place with root's rights");
+	expect(test_effective_uid == test_caller_uid, "crontab-edit", "no table: the command ends with the caller's rights");
+
+	/* Checks that the temporary file is made, opened again and removed with the caller's rights. */
+	made = -1;
+	path[0] = '\0';
+	for (index = 0; index < test_call_count; index++) {
+		if (strcmp(test_calls[index].operation, "mkstemp") == 0) {
+			made = index;
+			snprintf(path, sizeof(path), "%s", test_calls[index].path);
+		}
+	}
+	snprintf(expected, sizeof(expected), "%s/crontab.", test_tmp);
+	expect(made >= 0 && strncmp(path, expected, strlen(expected)) == 0, "crontab-edit", "the temporary file is made in TMPDIR");
+	expect(made >= 0 && test_calls[made].raised == 0, "crontab-edit", "the temporary file is made with the caller's rights");
+	expect(made >= 0 && test_calls[made].mode == 0600, "crontab-edit", "the temporary file is made with mode 0600");
+	expect(call_raised("open", path) == 0, "crontab-edit", "the temporary file is opened again with the caller's rights");
+	expect(call_raised("unlink", path) == 0, "crontab-edit", "the temporary file is removed with the caller's rights");
+
+	/* Checks the last four calls of the child: it took root, gave up the group and the user, and ran the shell. */
+	error = read_file(test_child_calls, text, sizeof(text));
+	expect(error == 0, "crontab-edit", "the child wrote its calls down");
+	count = 0;
+	cursor = text;
+	for (;;) {
+		next = strchr(cursor, '\n');
+		if (next == NULL || count >= 256)
+			break;
+		*next = '\0';
+		lines[count] = cursor;
+		count++;
+		cursor = next + 1;
+	}
+	expect(count >= 4, "crontab-edit", "the child recorded at least four calls");
+	for (index = 0; index < 4; index++) {
+		memset(&want, 0, sizeof(want));
+		want.owner = (uid_t)-1;
+		want.group = (gid_t)-1;
+		if (index == 0) {
+			snprintf(want.operation, sizeof(want.operation), "seteuid");
+			want.owner = test_program_uid;
+		} else if (index == 1) {
+			snprintf(want.operation, sizeof(want.operation), "setgid");
+			want.group = test_caller_gid;
+			want.raised = 1;
+		} else if (index == 2) {
+			snprintf(want.operation, sizeof(want.operation), "setuid");
+			want.owner = test_caller_uid;
+			want.raised = 1;
+		} else {
+			snprintf(want.operation, sizeof(want.operation), "execl");
+			snprintf(want.path, sizeof(want.path), "/bin/sh");
+		}
+		format_call(&want, expected, sizeof(expected));
+		expected[strlen(expected) - 1] = '\0';
+		expect(count >= 4 && strcmp(lines[count - 4 + index], expected) == 0, "crontab-edit", expected);
+	}
+
+	/* Runs with an old table, the editor adds a line to it. */
+	edit_case_begin("crontab-edit-old", "append");
+	table_path(path, sizeof(path));
+	make_file(path, test_old_table, 0600);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 0, "crontab-edit", "old table: crontab -e succeeds");
+	expect(table_is("30 1 * * * old\n0 * * * * true\n"), "crontab-edit", "old table: the old line and the new one");
+	status_code = run_captured(crontab_main, 2, list, output, sizeof(output));
+	expect(status_code == 0 && strcmp(output, "30 1 * * * old\n0 * * * * true\n") == 0, "crontab-edit", "old table: crontab -l shows both");
+
+	/* Runs vi when EDITOR is unset, and when it is empty. */
+	edit_case_begin("crontab-edit-vi", "append");
+	snprintf(path, sizeof(path), "%s/bin:%s", test_case, getenv("PATH"));
+	(void)setenv("PATH", path, 1);
+	(void)unsetenv("EDITOR");
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 0 && table_is("# vi\n"), "crontab-edit", "EDITOR unset: vi is run");
+	(void)setenv("EDITOR", "", 1);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 0 && table_is("# vi\n# vi\n"), "crontab-edit", "EDITOR empty: vi is run");
+	expect(find_job(test_tmp, path, sizeof(path)) == 0, "crontab-edit", "vi: no temporary file is left");
+
+	/* Splits the editor's name into words, with the file as the last argument. */
+	edit_case_begin("crontab-edit-args", "args");
+	snprintf(path, sizeof(path), "%s/ed.sh -x", test_case);
+	(void)setenv("EDITOR", path, 1);
+	status_code = edit_run(output, sizeof(output));
+	snprintf(expected, sizeof(expected), "# a1=-x a2=%s/crontab.", test_tmp);
+	table_path(path, sizeof(path));
+	error = read_file(path, found, sizeof(found));
+	expect(status_code == 0 && error == 0, "crontab-edit", "EDITOR with an option: succeeds");
+	expect(error == 0 && strncmp(found, expected, strlen(expected)) == 0, "crontab-edit", "EDITOR with an option: it is the first argument, the file the second");
+	expect(error == 0 && strstr(found, " n=2\n") != NULL, "crontab-edit", "EDITOR with an option: two arguments");
+
+	/* Checks that a replacement of the file by rename is read. */
+	edit_case_begin("crontab-edit-rename", "rename");
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 0 && table_is("0 * * * * renamed\n"), "crontab-edit", "a file renamed over the copy is read");
+	expect(find_job(test_tmp, path, sizeof(path)) == 0, "crontab-edit", "rename: no temporary file is left");
+}
+
+/* Checks what crontab -e refuses, and that the old table and the directory of the copy stay as they were. */
+static void
+test_crontab_edit_refusals(void)
+{
+	char output[4096], path[700], link[700];
+	char *both[] = {"crontab", "-e", "-l", NULL};
+	char *file[] = {"crontab", "-e", path, NULL};
+	char *unknown[] = {"crontab", "-x", NULL};
+	char *twice[] = {"crontab", "-r", "-e", NULL};
+	int status_code;
+
+	/* Exits 1 when the editor does, and leaves the table. */
+	edit_case_begin("crontab-edit-fail", "fail");
+	table_path(path, sizeof(path));
+	make_file(path, test_old_table, 0600);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 1, "crontab-edit-refusals", "an editor that fails: exit 1");
+	expect(strstr(test_error, "editor exited with status 1") != NULL, "crontab-edit-refusals", "an editor that fails: it is said");
+	expect(table_is(test_old_table), "crontab-edit-refusals", "an editor that fails: the table is as it was");
+	expect(find_job(test_tmp, link, sizeof(link)) == 0, "crontab-edit-refusals", "an editor that fails: no temporary file is left");
+
+	/* Refuses a usage that is not one: two operations, an operation and a file, an unknown option. */
+	status_code = run_captured(crontab_main, 3, both, output, sizeof(output));
+	expect(status_code == 2 && strstr(test_error, "usage: crontab [file]") != NULL, "crontab-edit-refusals", "-e -l is a usage error");
+	status_code = run_captured(crontab_main, 3, twice, output, sizeof(output));
+	expect(status_code == 2, "crontab-edit-refusals", "-r -e is a usage error");
+	status_code = run_captured(crontab_main, 3, file, output, sizeof(output));
+	expect(status_code == 2, "crontab-edit-refusals", "-e FILE is a usage error");
+	status_code = run_captured(crontab_main, 2, unknown, output, sizeof(output));
+	expect(status_code == 2 && strstr(test_error, "usage: crontab [file]") != NULL, "crontab-edit-refusals", "-x is a usage error");
+	expect(call_raised("open", test_cron_spool) == -1, "crontab-edit-refusals", "a usage error leaves the spool alone");
+	expect(table_is(test_old_table), "crontab-edit-refusals", "a usage error leaves the table alone");
+
+	/* Refuses a table that is too large, and keeps the old one. */
+	edit_case_begin("crontab-edit-big", "big");
+	table_path(path, sizeof(path));
+	make_file(path, test_old_table, 0600);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 1, "crontab-edit-refusals", "300 KiB: exit 1");
+	expect(strstr(test_error, "table too large") != NULL, "crontab-edit-refusals", "300 KiB: it is said");
+	expect(table_is(test_old_table), "crontab-edit-refusals", "300 KiB: the table is as it was");
+	expect(find_job(test_tmp, link, sizeof(link)) == 0, "crontab-edit-refusals", "300 KiB: no temporary file is left");
+
+	/* Refuses a copy the editor replaced by a link, and one that others may write. */
+	edit_case_begin("crontab-edit-link", "symlink");
+	table_path(path, sizeof(path));
+	make_file(path, test_old_table, 0600);
+	snprintf(link, sizeof(link), "%s/target", test_case);
+	make_file(link, "0 * * * * evil\n", 0600);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 1 && strstr(test_error, "table not changed") != NULL, "crontab-edit-refusals", "a link: refused");
+	expect(table_is(test_old_table), "crontab-edit-refusals", "a link: the table is as it was");
+	expect(find_job(test_tmp, path, sizeof(path)) == 0, "crontab-edit-refusals", "a link: no temporary file is left");
+	expect(exists(link), "crontab-edit-refusals", "a link: its target is untouched");
+	(void)setenv("ED_MODE", "mode", 1);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 1 && strstr(test_error, "not a private regular file") != NULL, "crontab-edit-refusals", "mode 0666: refused");
+	expect(table_is(test_old_table), "crontab-edit-refusals", "mode 0666: the table is as it was");
+	expect(find_job(test_tmp, path, sizeof(path)) == 0, "crontab-edit-refusals", "mode 0666: no temporary file is left");
+}
+
+/* Checks that crontab -e leaves the signals as the caller had them, and that the editor can be interrupted. */
+static void
+test_crontab_edit_signals(void)
+{
+	struct sigaction ignore, default_action, old_child, old_interrupt, old_quit;
+	char output[4096], path[700];
+	int status_code;
+
+	memset(&ignore, 0, sizeof(ignore));
+	ignore.sa_handler = SIG_IGN;
+	sigemptyset(&ignore.sa_mask);
+	memset(&default_action, 0, sizeof(default_action));
+	default_action.sa_handler = SIG_DFL;
+	sigemptyset(&default_action.sa_mask);
+
+	/* Runs with the caller ignoring the end of a child, as a caller may. */
+	edit_case_begin("crontab-edit-chld", "append");
+	(void)sigaction(SIGCHLD, &ignore, &old_child);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 0 && table_is("0 * * * * true\n"), "crontab-edit-signals", "SIGCHLD ignored by the caller: the table is installed");
+	expect(same_signal(SIGCHLD, SIG_IGN), "crontab-edit-signals", "SIGCHLD ignored by the caller: it is ignored again after");
+	(void)sigaction(SIGCHLD, &old_child, NULL);
+	expect(find_job(test_tmp, path, sizeof(path)) == 0, "crontab-edit-signals", "SIGCHLD ignored by the caller: no temporary file is left");
+
+	/* Runs an editor that kills itself with SIGINT. */
+	edit_case_begin("crontab-edit-int", "kill");
+	table_path(path, sizeof(path));
+	make_file(path, test_old_table, 0600);
+	(void)sigaction(SIGINT, &default_action, &old_interrupt);
+	(void)sigaction(SIGQUIT, &ignore, &old_quit);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 1 && strstr(test_error, "editor killed by signal 2") != NULL, "crontab-edit-signals", "an editor killed by SIGINT: it is said, exit 1");
+	expect(table_is(test_old_table), "crontab-edit-signals", "an editor killed by SIGINT: the table is as it was");
+	expect(find_job(test_tmp, path, sizeof(path)) == 0, "crontab-edit-signals", "an editor killed by SIGINT: no temporary file is left");
+	expect(same_signal(SIGINT, SIG_DFL), "crontab-edit-signals", "SIGINT is the caller's again after");
+	expect(same_signal(SIGQUIT, SIG_IGN), "crontab-edit-signals", "SIGQUIT is the caller's again after");
+	(void)sigaction(SIGINT, &old_interrupt, NULL);
+	(void)sigaction(SIGQUIT, &old_quit, NULL);
+
+	/* Runs with the caller ignoring SIGINT, as a command put in the background does. */
+	edit_case_begin("crontab-edit-ign", "append");
+	(void)sigaction(SIGINT, &ignore, &old_interrupt);
+	status_code = edit_run(output, sizeof(output));
+	expect(status_code == 0 && table_is("0 * * * * true\n"), "crontab-edit-signals", "SIGINT ignored by the caller: the table is installed");
+	expect(same_signal(SIGINT, SIG_IGN), "crontab-edit-signals", "SIGINT ignored by the caller: it is ignored again after");
+	(void)sigaction(SIGINT, &old_interrupt, NULL);
+}
+
+/* Checks which files the editor can reach, and where the copy is made. */
+static void
+test_crontab_edit_files(void)
+{
+	char output[4096], path[700], expected[1100], found[8192], long_directory[2100];
+	int status_code;
+	int error;
+	int index;
+	int made;
+	int removed;
+
+	/* Lists the files the editor holds open, and looks for the program's. */
+	edit_case_begin("crontab-edit-fds", "fds");
+	status_code = edit_run(output, sizeof(output));
+	snprintf(path, sizeof(path), "%s/fds", test_case);
+	error = read_file(path, found, sizeof(found));
+	expect(status_code == 0 && error == 0 && strstr(found, "->") != NULL, "crontab-edit-files", "the editor listed its open files");
+	snprintf(expected, sizeof(expected), "%s/cron", test_case);
+	expect(error == 0 && strstr(found, expected) == NULL, "crontab-edit-files", "the editor holds no spool, allow list or deny list");
+	snprintf(expected, sizeof(expected), "%s/crontab.", test_tmp);
+	expect(error == 0 && strstr(found, expected) == NULL, "crontab-edit-files", "the editor holds no temporary file");
+
+	/* Makes the copy in /tmp when TMPDIR is not an absolute path. */
+	edit_case_begin("crontab-edit-reltmp", "append");
+	(void)setenv("TMPDIR", "relative/directory", 1);
+	status_code = edit_run(output, sizeof(output));
+	made = -1;
+	removed = -1;
+	for (index = 0; index < test_call_count; index++) {
+		if (strcmp(test_calls[index].operation, "mkstemp") == 0)
+			made = index;
+	}
+	expect(status_code == 0 && made >= 0 && strncmp(test_calls[made].path, "/tmp/crontab.", 13) == 0, "crontab-edit-files", "a relative TMPDIR: the copy is in /tmp");
+	if (made >= 0)
+		removed = call_raised("unlink", test_calls[made].path);
+	expect(removed == 0, "crontab-edit-files", "a relative TMPDIR: the copy is removed");
+
+	/* Makes the copy in /tmp when TMPDIR is too long. */
+	edit_case_begin("crontab-edit-longtmp", "append");
+	memset(long_directory, 'a', sizeof(long_directory) - 1);
+	long_directory[0] = '/';
+	long_directory[2000] = '\0';
+	(void)setenv("TMPDIR", long_directory, 1);
+	status_code = edit_run(output, sizeof(output));
+	made = -1;
+	removed = -1;
+	for (index = 0; index < test_call_count; index++) {
+		if (strcmp(test_calls[index].operation, "mkstemp") == 0)
+			made = index;
+	}
+	expect(status_code == 0 && made >= 0 && strncmp(test_calls[made].path, "/tmp/crontab.", 13) == 0, "crontab-edit-files", "a TMPDIR of 2000 bytes: the copy is in /tmp");
+	if (made >= 0)
+		removed = call_raised("unlink", test_calls[made].path);
+	expect(removed == 0, "crontab-edit-files", "a TMPDIR of 2000 bytes: the copy is removed");
 }
 
 /* Checks that at queues, lists and removes jobs with root's rights only in the spool. */
