@@ -262,12 +262,13 @@ unsigned vm_commit_total_fits(uint64_t anon, uint64_t pinned, uint64_t t_limit);
  * there are, how large each kind is and how many CPUs the HAL may be using.
  */
 
-/* The kinds of token: faults and reads (F), writes (W), the page-out worker's own write (W_PAGEOUT) and the journal (WJ). */
+/* The kinds of token: faults and reads (F), writes (W), the page-out worker's own write (W_PAGEOUT), the journal (WJ) and the spare for a write that goes through the file (WF). */
 enum vm_io_token_kind {
 	VM_IO_TOKEN_F,
 	VM_IO_TOKEN_W,
 	VM_IO_TOKEN_W_PAGEOUT,
-	VM_IO_TOKEN_WJ
+	VM_IO_TOKEN_WJ,
+	VM_IO_TOKEN_WF
 };
 
 /* The most a block of the arena may span, in pages: the largest block size of a file system (64 KiB) and a header page. */
@@ -300,22 +301,25 @@ struct vm_io_token_shape {
 	uint64_t budget;
 };
 
-/* How many tokens of each kind there are; the W count includes the page-out worker's and the shared ones, and the journal has one more. */
+/* How many tokens of each kind there are; the W count includes the page-out worker's and the shared ones, and the journal has one more.  There is one WF in the system and it is not counted in w. */
 struct vm_io_token_counts {
 	uint64_t f;
 	uint64_t w;
+	uint64_t wf;
 };
 
 /* What the floors are computed from. */
 struct vm_floor_input {
 	uint64_t token_f;
 	uint64_t token_w;
+	uint64_t token_wf;
 	uint64_t cpus;
 	uint64_t free_min_old;
 	uint64_t smax_pages;
 	struct vm_io_token_shape shape_f;
 	struct vm_io_token_shape shape_w;
 	struct vm_io_token_shape shape_wj;
+	struct vm_io_token_shape shape_wf;
 };
 
 /* The floors, in pages. */
@@ -425,15 +429,17 @@ enum vm_shortage_cause {
 	VM_SHORTAGE_FLOOR_FRAME,
 	VM_SHORTAGE_FLOOR_KERNEL,
 	VM_SHORTAGE_LINE_CONTIG,
-	VM_SHORTAGE_LEDGER
+	VM_SHORTAGE_LEDGER,
+	VM_SHORTAGE_IO_FALLBACK
 };
 
-/* A refused request's cause and size, and the counters at the moment it was refused. */
+/* A refused request's cause and size, and the counters at the moment it was refused: the pages freed, the releases of the books and the returns of the WF token. */
 struct vm_shortage {
 	enum vm_shortage_cause cause;
 	uint64_t pages;
 	uint64_t freed_mark;
 	uint64_t ledger_mark;
+	uint64_t wf_mark;
 };
 
 /* The wait between two looks at memory starts at 10 ms, doubles and stops at 1 s. */
@@ -482,7 +488,10 @@ uint64_t vm_io_arena_slot_page(const struct vm_io_token_shape *shape, uint64_t s
 /* Starts a token in the free state with the given memory. */
 void vm_io_token_init(struct vm_io_token_state *token, const struct vm_io_token_shape *shape);
 
-/* Hands a free token to a holder; returns 0, or -1 if it is not free. */
+/* Tells whether a kind of token is only ever taken without waiting: the holder of one that is busy goes on by another way. */
+unsigned vm_io_token_kind_try_only(enum vm_io_token_kind kind);
+
+/* Hands a free token to a holder, without waiting; returns 0, or -1 if it is not free. */
 int vm_io_token_take(struct vm_io_token_state *token);
 
 /* Counts a nested get by the holder; returns 0, or -1 if the token is not in use. */
@@ -503,7 +512,7 @@ int vm_io_token_adopt(struct vm_io_token_state *token);
 /* Ends an adoption, or returns -1 when none is open. */
 int vm_io_token_unadopt(struct vm_io_token_state *token);
 
-/* Takes a slot of the arena for a block of the class; gives its number in *slot. */
+/* Takes a slot of the arena for a block of the class; gives its number in *slot.  A one-page block that finds no small page takes a free large slot, which it gives back as a large slot. */
 enum vm_io_alloc_result vm_io_token_alloc(struct vm_io_token_state *token, enum vm_io_arena_class block, uint64_t *slot);
 
 /* Gives a slot back; a draining token whose last claim ends is freed. */
@@ -515,8 +524,8 @@ int vm_io_token_charge(struct vm_io_token_state *token, uint64_t pages);
 /* Gives pages of the budget back; returns 0, or EINVAL if more is given back than was taken. */
 int vm_io_token_uncharge(struct vm_io_token_state *token, uint64_t pages);
 
-/* Tells whether pages of the cache may sit below the floor on top of those already there. */
-unsigned vm_line_below_allowed(uint64_t lines_below, uint64_t pages, uint64_t rline);
+/* Tells whether pages may be taken below the floor on top of the lines already there and the frames of tmpfs owed (floor_debt). */
+unsigned vm_line_below_allowed(uint64_t lines_below, uint64_t floor_debt, uint64_t pages, uint64_t rline);
 
 /* Tells whether the lines below the floor are past half of what is allowed, so the page-out should be woken. */
 unsigned vm_line_below_pressure(uint64_t lines_below, uint64_t rline);
@@ -557,8 +566,8 @@ uint64_t vm_phys_book_read_begin(const struct vm_phys_book *book);
 /* Tells whether a read that began at the given sequence saw a whole pair. */
 unsigned vm_phys_book_read_valid(const struct vm_phys_book *book, uint64_t sequence_before);
 
-/* Tells whether a request that was refused can try again now. */
-unsigned vm_shortage_ready(const struct vm_shortage *why, uint64_t freed_now, uint64_t ledger_now, uint64_t exact_free, uint64_t lf, uint64_t lk, unsigned timed_review);
+/* Tells whether a request that was refused can try again now; wf_returns_now counts the returns of the WF token and wf_free tells whether it is free at this moment. */
+unsigned vm_shortage_ready(const struct vm_shortage *why, uint64_t freed_now, uint64_t ledger_now, uint64_t wf_returns_now, uint64_t exact_free, uint64_t lf, uint64_t lk, unsigned wf_free, unsigned timed_review);
 
 /* Gives how long to sleep before the n-th review of memory by the clock, in milliseconds. */
 uint64_t vm_shortage_review_ms(unsigned review);

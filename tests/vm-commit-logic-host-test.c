@@ -1547,9 +1547,10 @@ floor_input_by_hand(
 {
 	struct vm_floor_input input;
 
-	/* F: no large slot, 16 small pages, 51 below the floor.  W: one large slot, 16 small, 52.  WJ: two large, 32 small, 51.  A block of the arena is at most 17 pages. */
+	/* F: no large slot, 16 small pages, 51 below the floor.  W: one large slot, 16 small, 52.  WJ: two large, 32 small, 51.  WF (one in the system): two large, 16 small, 51.  A block of the arena is at most 17 pages. */
 	input.token_f = token_f;
 	input.token_w = token_w;
+	input.token_wf = 1;
 	input.cpus = cpus;
 	input.free_min_old = free_min_old;
 	input.smax_pages = 17;
@@ -1562,6 +1563,9 @@ floor_input_by_hand(
 	input.shape_wj.large_slots = 2;
 	input.shape_wj.small_pages = 32;
 	input.shape_wj.budget = 51;
+	input.shape_wf.large_slots = 2;
+	input.shape_wf.small_pages = 16;
+	input.shape_wf.budget = 51;
 
 	/* Succeeded: the input. */
 	return input;
@@ -1607,46 +1611,49 @@ test_floors(void)
 	struct vm_floors floors;
 	struct vm_io_token_counts counts;
 
-	/* 8 GiB, 8 CPUs: 18 F tokens and 4 W; Rline 18*51 + 3*52 + 51 = 1125; the old free_min is a 512th of 2097152 pages = 4096. */
+	/* 8 GiB, 8 CPUs: 18 F tokens, 4 W and the WF; Rline 18*51 + 3*52 + 51 + 51 = 1176; Lk 1240, gap 620, Lk + gap 1860 under the old free_min, a 512th of 2097152 pages = 4096. */
 	input = floor_input_by_hand(18, 4, 8, 4096);
 	floors = vm_commit_limits_compute(&input);
-	check_machine("8G", &floors, 1125, 64, 1189, 594, 4096, 4161, 18 * 16 + 3 * 33 + 66);
-	check_u64("8G arena 453", floors.arena_pages, 453);
+	check_machine("8G", &floors, 1176, 64, 1240, 620, 4096, 4161, 18 * 16 + 3 * 33 + 66 + 50);
+	check_u64("8G arena 503", floors.arena_pages, 503);
 
 	/* The helper gives the same input from the CPUs and the RAM. */
 	input = vm_floor_input_for(8, 2097152, 0);
 	floors = vm_commit_limits_compute(&input);
-	check_machine("8G helper", &floors, 1125, 64, 1189, 594, 4096, 4161, 453);
+	check_machine("8G helper", &floors, 1176, 64, 1240, 620, 4096, 4161, 503);
 
-	/* 2 GiB, 16 CPUs: 34 F tokens; Rline 34*51 + 156 + 51 = 1941; Lk 2069; the gap 1034; Lf is Lk + gap = 3103 (above the old 1024). */
+	/* 2 GiB, 16 CPUs: 34 F tokens; Rline 34*51 + 156 + 51 + 51 = 1992; Lk 2120; the gap 1060; Lf is Lk + gap = 3180 (above the old 1024); Rres 3180 + 128 + 1. */
 	input = floor_input_by_hand(34, 4, 16, 1024);
 	floors = vm_commit_limits_compute(&input);
-	check_machine("2G", &floors, 1941, 128, 2069, 1034, 3103, 3232, 34 * 16 + 3 * 33 + 66);
-	check_u64("2G arena 709", floors.arena_pages, 709);
+	check_machine("2G", &floors, 1992, 128, 2120, 1060, 3180, 3309, 34 * 16 + 3 * 33 + 66 + 50);
+	check_u64("2G arena 759", floors.arena_pages, 759);
 	input = vm_floor_input_for(16, 524288, 0);
 	floors = vm_commit_limits_compute(&input);
-	check_machine("2G helper", &floors, 1941, 128, 2069, 1034, 3103, 3232, 709);
+	check_machine("2G helper", &floors, 1992, 128, 2120, 1060, 3180, 3309, 759);
 
-	/* 512 MiB, 4 CPUs, small memory: 2 F and 3 W tokens; Rline 2*51 + 2*52 + 51 = 257; Lk 289; the gap is the 256 floor; Lf 545 above the old 256. */
+	/* 512 MiB, 4 CPUs, small memory: 2 F and 3 W tokens; Rline 2*51 + 2*52 + 51 + 51 = 308; Lk 340; the gap is the 256 floor (half of Lk is 170); Lf 596 above the old 256; Rres 596 + 32 + 1. */
 	input = floor_input_by_hand(2, 3, 4, 256);
 	floors = vm_commit_limits_compute(&input);
-	check_machine("512M", &floors, 257, 32, 289, 256, 545, 578, 2 * 16 + 2 * 33 + 66);
-	check_u64("512M arena 164", floors.arena_pages, 164);
+	check_machine("512M", &floors, 308, 32, 340, 256, 596, 629, 2 * 16 + 2 * 33 + 66 + 50);
+	check_u64("512M arena 214", floors.arena_pages, 214);
 	input = vm_floor_input_for(4, 131072, 1);
 	floors = vm_commit_limits_compute(&input);
-	check_machine("512M helper", &floors, 257, 32, 289, 256, 545, 578, 164);
+	check_machine("512M helper", &floors, 308, 32, 340, 256, 596, 629, 214);
 
 	/* The small-memory build keeps 2 and 3 tokens whatever the CPUs. */
 	counts = vm_io_token_counts_for(64, 1);
 	check_u64("small f", counts.f, 2);
 	check_u64("small w", counts.w, 3);
+	check_u64("small wf", counts.wf, 1);
 	counts = vm_io_token_counts_for(8, 0);
 	check_u64("8 cpu f", counts.f, 18);
 	check_u64("8 cpu w", counts.w, 4);
+	check_u64("8 cpu wf", counts.wf, 1);
 	counts = vm_io_token_counts_for(0, 0);
 	check_u64("0 cpu f", counts.f, 2);
 	counts = vm_io_token_counts_for(UINT64_MAX, 0);
 	check_u64("max cpu f", counts.f, UINT64_MAX);
+	check_u64("max cpu wf", counts.wf, 1);
 
 	/* The old free_min: a 512th of the RAM, at least 256 pages, with the edge at 131072 pages. */
 	check_u64("free_min 8G", vm_free_min_old(2097152), 4096);
@@ -1658,10 +1665,18 @@ test_floors(void)
 
 	/* The gap is half of Lk, but never under 256: Lk 511 and 512 and 513 give 256, 514 gives 257.  One W token (the journal's) with the budget set to Lk and no HAL pages. */
 	input = floor_input_by_hand(0, 1, 0, 0);
+	input.token_wf = 0;
 	input.shape_wj.budget = 511;
 	floors = vm_commit_limits_compute(&input);
 	check_u64("gap lk 511", floors.delta_k, 256);
 	check_u64("lk 511", floors.lk, 511);
+	check_u64("no wf arena", floors.arena_pages, 66);
+	check_u64("no wf rline", floors.rline, 511);
+	input.token_wf = 2;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("two wf arena", floors.arena_pages, 66 + 100);
+	check_u64("two wf rline", floors.rline, 511 + 102);
+	input.token_wf = 0;
 	input.shape_wj.budget = 512;
 	floors = vm_commit_limits_compute(&input);
 	check_u64("gap lk 512", floors.delta_k, 256);
@@ -1695,21 +1710,21 @@ test_floors(void)
 	input.cpus = 9;
 	floors = vm_commit_limits_compute(&input);
 	check_u64("cpu rhal0", floors.rhal0, 72);
-	check_u64("cpu lk", floors.lk, 1125 + 72);
+	check_u64("cpu lk", floors.lk, 1176 + 72);
 	check_u64("cpu rres", floors.rres, 4096 + 72 + 1);
 	input = floor_input_by_hand(19, 4, 8, 4096);
 	floors = vm_commit_limits_compute(&input);
-	check_u64("one more f rline", floors.rline, 1125 + 51);
-	check_u64("one more f arena", floors.arena_pages, 453 + 16);
+	check_u64("one more f rline", floors.rline, 1176 + 51);
+	check_u64("one more f arena", floors.arena_pages, 503 + 16);
 	input = floor_input_by_hand(18, 5, 8, 4096);
 	floors = vm_commit_limits_compute(&input);
-	check_u64("one more w rline", floors.rline, 1125 + 52);
-	check_u64("one more w arena", floors.arena_pages, 453 + 33);
+	check_u64("one more w rline", floors.rline, 1176 + 52);
+	check_u64("one more w arena", floors.arena_pages, 503 + 33);
 	input = floor_input_by_hand(18, 4, 8, 4096);
 	input.shape_wj.large_slots = 1;
 	floors = vm_commit_limits_compute(&input);
-	check_u64("wj one large arena", floors.arena_pages, 453 - 17);
-	check_u64("wj one large rline", floors.rline, 1125);
+	check_u64("wj one large arena", floors.arena_pages, 503 - 17);
+	check_u64("wj one large rline", floors.rline, 1176);
 
 	/* With Lf at the old free_min the reserve counts Lf, not Lk + gap. */
 	input = floor_input_by_hand(18, 4, 8, 5000);
@@ -1726,8 +1741,8 @@ test_floors(void)
 	check_u64("max rres", floors.rres, UINT64_MAX);
 	input = floor_input_by_hand(0, 0, 0, 0);
 	floors = vm_commit_limits_compute(&input);
-	check_u64("no w rline", floors.rline, 51);
-	check_u64("no w arena", floors.arena_pages, 66);
+	check_u64("no w rline", floors.rline, 51 + 51);
+	check_u64("no w arena", floors.arena_pages, 66 + 50);
 
 	/* The reserve feeds the limits: 8 GiB with Rres 4161 leaves T of 2097152 - 4161 and 64 MiB for root's P. */
 	input = vm_floor_input_for(8, 2097152, 0);
@@ -1755,6 +1770,12 @@ test_arena(void)
 	check_u64("W small", shape.small_pages, 16);
 	check_u64("W budget", shape.budget, 52);
 	check_u64("W arena", vm_io_arena_pages(&shape, 17), 33);
+	shape = vm_io_token_shape_for(VM_IO_TOKEN_WF);
+	check_u64("WF large", shape.large_slots, 2);
+	check_u64("WF small", shape.small_pages, 16);
+	check_u64("WF budget", shape.budget, 51);
+	check_u64("WF arena", vm_io_arena_pages(&shape, 17), 50);
+	check_u64("WF arena with smax 9", vm_io_arena_pages(&shape, 9), 2 * 9 + 16);
 	shape = vm_io_token_shape_for(VM_IO_TOKEN_W_PAGEOUT);
 	check_u64("W pageout large", shape.large_slots, 1);
 	check_u64("W pageout small", shape.small_pages, 16);
@@ -1857,9 +1878,12 @@ test_token(void)
 	check_u64("too big", vm_io_token_alloc(&token, VM_IO_ARENA_TOO_BIG, &slot), VM_IO_ALLOC_TOO_BIG);
 	check_u64("live 34", token.live, 34);
 
-	/* The large and the small slots do not use each other's: a freed large slot does not help a small block. */
+	/* A freed large slot serves a block of one page when every small page is used, and is a large slot again when that block is given back. */
 	check_u64("free large 0", vm_io_token_free_slot(&token, 0), VM_IO_TOKEN_STILL);
-	check_u64("small still refused", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NO_SLOT);
+	check_u64("small takes the large slot", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("small in large slot number", slot, 0);
+	check_u64("large refused while a small block holds it", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_NO_SLOT);
+	check_u64("free the small block in the large slot", vm_io_token_free_slot(&token, 0), VM_IO_TOKEN_STILL);
 	check_u64("large reused", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
 	check_u64("large reused slot", slot, 0);
 
@@ -2005,10 +2029,10 @@ test_token(void)
 	}
 
 	/* The lines below the floor are held to Rline, and press when past half. */
-	check_true("lines allowed at the edge", vm_line_below_allowed(1100, 25, 1125) == 1);
-	check_true("lines refused one over", vm_line_below_allowed(1100, 26, 1125) == 0);
-	check_true("lines allowed none at rline", vm_line_below_allowed(1125, 0, 1125) == 1);
-	check_true("lines refused wrap", vm_line_below_allowed(UINT64_MAX, 2, 1125) == 0);
+	check_true("lines allowed at the edge", vm_line_below_allowed(1100, 0, 25, 1125) == 1);
+	check_true("lines refused one over", vm_line_below_allowed(1100, 0, 26, 1125) == 0);
+	check_true("lines allowed none at rline", vm_line_below_allowed(1125, 0, 0, 1125) == 1);
+	check_true("lines refused wrap", vm_line_below_allowed(UINT64_MAX, 0, 2, 1125) == 0);
 	check_true("lines pressure at half", vm_line_below_pressure(562, 1125) == 0);
 	check_true("lines pressure past half", vm_line_below_pressure(563, 1125) == 1);
 	check_true("lines pressure of none", vm_line_below_pressure(0, 0) == 0);
@@ -2238,42 +2262,42 @@ test_shortage(void)
 	why.pages = 4;
 	why.freed_mark = 100;
 	why.ledger_mark = 7;
-	check_true("frame no progress", vm_shortage_ready(&why, 100, 7, 5000, 1000, 2000, 0) == 0);
-	check_true("frame progress short", vm_shortage_ready(&why, 101, 7, 1003, 1000, 2000, 0) == 0);
-	check_true("frame progress enough", vm_shortage_ready(&why, 101, 7, 1004, 1000, 2000, 0) == 1);
-	check_true("frame uses Lf, not Lk", vm_shortage_ready(&why, 101, 7, 1500, 1000, 2000, 0) == 1);
-	check_true("frame timed no progress short", vm_shortage_ready(&why, 100, 7, 1003, 1000, 2000, 1) == 0);
-	check_true("frame timed no progress enough", vm_shortage_ready(&why, 100, 7, 1004, 1000, 2000, 1) == 1);
-	check_true("frame ledger is not a reason", vm_shortage_ready(&why, 100, 8, 100, 1000, 2000, 0) == 0);
-	check_true("frame freed went back", vm_shortage_ready(&why, 99, 7, 5000, 1000, 2000, 0) == 0);
+	check_true("frame no progress", vm_shortage_ready(&why, 100, 7, 0, 5000, 1000, 2000, 0, 0) == 0);
+	check_true("frame progress short", vm_shortage_ready(&why, 101, 7, 0, 1003, 1000, 2000, 0, 0) == 0);
+	check_true("frame progress enough", vm_shortage_ready(&why, 101, 7, 0, 1004, 1000, 2000, 0, 0) == 1);
+	check_true("frame uses Lf, not Lk", vm_shortage_ready(&why, 101, 7, 0, 1500, 1000, 2000, 0, 0) == 1);
+	check_true("frame timed no progress short", vm_shortage_ready(&why, 100, 7, 0, 1003, 1000, 2000, 0, 1) == 0);
+	check_true("frame timed no progress enough", vm_shortage_ready(&why, 100, 7, 0, 1004, 1000, 2000, 0, 1) == 1);
+	check_true("frame ledger is not a reason", vm_shortage_ready(&why, 100, 8, 0, 100, 1000, 2000, 0, 0) == 0);
+	check_true("frame freed went back", vm_shortage_ready(&why, 99, 7, 0, 5000, 1000, 2000, 0, 0) == 0);
 
 	/* A floor on the kernel's allocations uses Lk. */
 	why.cause = VM_SHORTAGE_FLOOR_KERNEL;
-	check_true("kernel Lk short", vm_shortage_ready(&why, 101, 7, 2003, 1000, 2000, 0) == 0);
-	check_true("kernel Lk enough", vm_shortage_ready(&why, 101, 7, 2004, 1000, 2000, 0) == 1);
-	check_true("kernel no progress", vm_shortage_ready(&why, 100, 7, 9999, 1000, 2000, 0) == 0);
-	check_true("kernel timed", vm_shortage_ready(&why, 100, 7, 2004, 1000, 2000, 1) == 1);
-	check_true("kernel timed short", vm_shortage_ready(&why, 100, 7, 2003, 1000, 2000, 1) == 0);
+	check_true("kernel Lk short", vm_shortage_ready(&why, 101, 7, 0, 2003, 1000, 2000, 0, 0) == 0);
+	check_true("kernel Lk enough", vm_shortage_ready(&why, 101, 7, 0, 2004, 1000, 2000, 0, 0) == 1);
+	check_true("kernel no progress", vm_shortage_ready(&why, 100, 7, 0, 9999, 1000, 2000, 0, 0) == 0);
+	check_true("kernel timed", vm_shortage_ready(&why, 100, 7, 0, 2004, 1000, 2000, 0, 1) == 1);
+	check_true("kernel timed short", vm_shortage_ready(&why, 100, 7, 0, 2003, 1000, 2000, 0, 1) == 0);
 
 	/* A contiguous line of 8 pages waits for 8 pages to be freed and Lf plus 8 to be free. */
 	why.cause = VM_SHORTAGE_LINE_CONTIG;
 	why.pages = 8;
-	check_true("line 7 freed", vm_shortage_ready(&why, 107, 7, 9999, 1000, 2000, 0) == 0);
-	check_true("line 8 freed short", vm_shortage_ready(&why, 108, 7, 1007, 1000, 2000, 0) == 0);
-	check_true("line 8 freed enough", vm_shortage_ready(&why, 108, 7, 1008, 1000, 2000, 0) == 1);
-	check_true("line uses Lf", vm_shortage_ready(&why, 108, 7, 1100, 1000, 5000, 0) == 1);
-	check_true("line 1 freed", vm_shortage_ready(&why, 101, 7, 9999, 1000, 2000, 0) == 0);
+	check_true("line 7 freed", vm_shortage_ready(&why, 107, 7, 0, 9999, 1000, 2000, 0, 0) == 0);
+	check_true("line 8 freed short", vm_shortage_ready(&why, 108, 7, 0, 1007, 1000, 2000, 0, 0) == 0);
+	check_true("line 8 freed enough", vm_shortage_ready(&why, 108, 7, 0, 1008, 1000, 2000, 0, 0) == 1);
+	check_true("line uses Lf", vm_shortage_ready(&why, 108, 7, 0, 1100, 1000, 5000, 0, 0) == 1);
+	check_true("line 1 freed", vm_shortage_ready(&why, 101, 7, 0, 9999, 1000, 2000, 0, 0) == 0);
 
 	/* A request the books refused waits for the books' release counter and nothing else. */
 	why.cause = VM_SHORTAGE_LEDGER;
-	check_true("ledger same", vm_shortage_ready(&why, 100, 7, 9999, 1000, 2000, 0) == 0);
-	check_true("ledger same timed", vm_shortage_ready(&why, 999, 7, 9999, 1000, 2000, 1) == 0);
-	check_true("ledger one more", vm_shortage_ready(&why, 100, 8, 0, 1000, 2000, 0) == 1);
+	check_true("ledger same", vm_shortage_ready(&why, 100, 7, 0, 9999, 1000, 2000, 0, 0) == 0);
+	check_true("ledger same timed", vm_shortage_ready(&why, 999, 7, 0, 9999, 1000, 2000, 0, 1) == 0);
+	check_true("ledger one more", vm_shortage_ready(&why, 100, 8, 0, 0, 1000, 2000, 0, 0) == 1);
 
 	/* A floor and a request that do not fit in a count stop at the maximum and wait. */
 	why.cause = VM_SHORTAGE_FLOOR_FRAME;
 	why.pages = UINT64_MAX;
-	check_true("wrap pages", vm_shortage_ready(&why, 101, 7, 1000, 1000, 2000, 0) == 0);
+	check_true("wrap pages", vm_shortage_ready(&why, 101, 7, 0, 1000, 1000, 2000, 0, 0) == 0);
 
 	/* The wait of the clock review: 10, 20, 40, 80, 160, 320, 640, then 1000 ms. */
 	check_u64("review 0", vm_shortage_review_ms(0), 10);
@@ -2286,6 +2310,220 @@ test_shortage(void)
 	check_u64("review 7", vm_shortage_review_ms(7), 1000);
 	check_u64("review 8", vm_shortage_review_ms(8), 1000);
 	check_u64("review many", vm_shortage_review_ms(1000000), 1000);
+}
+
+/* Checks the WF token: taken without waiting, one in the system, and its arena. */
+static void
+test_wf_token(void)
+{
+	struct vm_io_token_shape shape;
+	struct vm_io_token_state token;
+	uint64_t slot;
+	uint64_t slots[20];
+	unsigned index;
+
+	/* Only WF is a kind that nobody waits for. */
+	check_true("F may be waited for", vm_io_token_kind_try_only(VM_IO_TOKEN_F) == 0);
+	check_true("W may be waited for", vm_io_token_kind_try_only(VM_IO_TOKEN_W) == 0);
+	check_true("W pageout may be waited for", vm_io_token_kind_try_only(VM_IO_TOKEN_W_PAGEOUT) == 0);
+	check_true("WJ may be waited for", vm_io_token_kind_try_only(VM_IO_TOKEN_WJ) == 0);
+	check_true("WF is only tried", vm_io_token_kind_try_only(VM_IO_TOKEN_WF) == 1);
+
+	/* The one WF token is taken at once, and a second try is refused at once and changes nothing. */
+	shape = vm_io_token_shape_for(VM_IO_TOKEN_WF);
+	vm_io_token_init(&token, &shape);
+	check_u64("wf take", vm_io_token_take(&token), 0);
+	check_u64("wf take busy", vm_io_token_take(&token), -1);
+	check_u64("wf busy state", token.state, VM_IO_TOKEN_STATE_IN_USE);
+	check_u64("wf busy nest", token.nest, 1);
+	check_u64("wf budget 51", vm_io_token_charge(&token, 51), 0);
+	check_u64("wf budget 52 refused", vm_io_token_charge(&token, 1), ENOSPC);
+	check_u64("wf uncharge", vm_io_token_uncharge(&token, 51), 0);
+
+	/* A WF token whose holder has left but whose block is alive is not free to take. */
+	check_u64("wf alloc", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("wf put with a block", vm_io_token_put(&token), VM_IO_TOKEN_DRAINING);
+	check_u64("wf draining take", vm_io_token_take(&token), -1);
+	check_u64("wf block back frees it", vm_io_token_free_slot(&token, slot), VM_IO_TOKEN_FREED);
+	check_u64("wf take again", vm_io_token_take(&token), 0);
+	check_u64("wf put", vm_io_token_put(&token), VM_IO_TOKEN_FREED);
+
+	/* Two large slots and 16 small pages; the slots are numbered 0, 1 and 2..17. */
+	check_u64("wf take for slots", vm_io_token_take(&token), 0);
+	check_u64("wf large 0", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("wf large 0 slot", slot, 0);
+	check_u64("wf large 1", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("wf large 1 slot", slot, 1);
+	check_u64("wf large 2 refused", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_NO_SLOT);
+	for (index = 0;
+	     index < 16;
+	     index++) {
+		check_u64("wf small", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slots[index]), VM_IO_ALLOC_OK);
+		check_u64("wf small slot", slots[index], 2 + index);
+	}
+	check_u64("wf both large slots used, no small", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NO_SLOT);
+	check_u64("wf live", token.live, 18);
+	check_u64("wf the end of the arena", vm_io_arena_slot_page(&shape, 17, 17), 34 + 15);
+	check_u64("wf no slot 18", vm_io_arena_slot_page(&shape, 17, 18), UINT64_MAX);
+}
+
+/* Checks that a block of one page that finds no small page takes a free large slot, and that nothing else changes. */
+static void
+test_arena_fallback(void)
+{
+	struct vm_io_token_shape shape;
+	struct vm_io_token_state token;
+	uint64_t slot;
+	uint64_t slots[16];
+	unsigned index;
+
+	/* A write token has one large slot and 16 small pages: the 17th block of one page takes the large slot. */
+	shape = vm_io_token_shape_for(VM_IO_TOKEN_W);
+	vm_io_token_init(&token, &shape);
+	check_u64("w take", vm_io_token_take(&token), 0);
+	for (index = 0;
+	     index < 16;
+	     index++)
+		check_u64("w small", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slots[index]), VM_IO_ALLOC_OK);
+	check_u64("w 17th small", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("w 17th small in the large slot", slot, 0);
+	check_u64("w large bit", token.large_used, 1);
+	check_u64("w live 17", token.live, 17);
+	check_u64("w 18th small refused", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NO_SLOT);
+	check_u64("w large refused", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_NO_SLOT);
+
+	/* Giving it back leaves the slot a large one: a large block takes it and a small block still takes the small pages first. */
+	check_u64("w give the large slot back", vm_io_token_free_slot(&token, 0), VM_IO_TOKEN_STILL);
+	check_u64("w large bit cleared", token.large_used, 0);
+	check_u64("w large block", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("w large block slot", slot, 0);
+	check_u64("w free it", vm_io_token_free_slot(&token, 0), VM_IO_TOKEN_STILL);
+	check_u64("w free a small page", vm_io_token_free_slot(&token, 1 + 5), VM_IO_TOKEN_STILL);
+	check_u64("w small prefers a small page", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("w small page slot", slot, 1 + 5);
+	check_u64("w large bit still clear", token.large_used, 0);
+
+	/* A large block never takes a small page: the large slot used, a small page free, the large block is refused. */
+	check_u64("w large block 2", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("w free a small page 2", vm_io_token_free_slot(&token, 1 + 3), VM_IO_TOKEN_STILL);
+	check_u64("w large refused with a small page free", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_NO_SLOT);
+
+	/* A draining token whose last block is the small one in a large slot is freed by giving that slot back. */
+	check_u64("w free the large block", vm_io_token_free_slot(&token, 0), VM_IO_TOKEN_STILL);
+	for (index = 0;
+	     index < 16;
+	     index++) {
+		if (index == 3)
+			continue;
+		check_u64("w free small", vm_io_token_free_slot(&token, 1 + index), VM_IO_TOKEN_STILL);
+	}
+	check_u64("w live 0", token.live, 0);
+	for (index = 0;
+	     index < 17;
+	     index++)
+		check_u64("w refill", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("w put while 17 are alive", vm_io_token_put(&token), VM_IO_TOKEN_DRAINING);
+	check_u64("w the small block in the large slot ends the drain", vm_io_token_free_slot(&token, 0), VM_IO_TOKEN_STILL);
+	for (index = 0;
+	     index < 16;
+	     index++) {
+		if (index == 15)
+			check_u64("w last block frees", vm_io_token_free_slot(&token, 1 + index), VM_IO_TOKEN_FREED);
+		else
+			check_u64("w block", vm_io_token_free_slot(&token, 1 + index), VM_IO_TOKEN_STILL);
+	}
+
+	/* A read token has no large slot: the 17th block of one page is refused. */
+	shape = vm_io_token_shape_for(VM_IO_TOKEN_F);
+	vm_io_token_init(&token, &shape);
+	check_u64("f take", vm_io_token_take(&token), 0);
+	for (index = 0;
+	     index < 16;
+	     index++)
+		check_u64("f small", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("f 17th small refused", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NO_SLOT);
+
+	/* A token that nobody holds and a block too big are answered as before. */
+	vm_io_token_init(&token, &shape);
+	check_u64("free token small", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NOT_HELD);
+	check_u64("take again", vm_io_token_take(&token), 0);
+	check_u64("too big", vm_io_token_alloc(&token, VM_IO_ARENA_TOO_BIG, &slot), VM_IO_ALLOC_TOO_BIG);
+}
+
+/* Checks the bound on the lines below the floor together with the frames of tmpfs that are owed. */
+static void
+test_floor_debt(void)
+{
+	/* The sum of the lines, the debt and the new pages may reach Rline (1176 here) and not pass it. */
+	check_true("debt edge", vm_line_below_allowed(1000, 100, 76, 1176) == 1);
+	check_true("debt one over", vm_line_below_allowed(1000, 100, 77, 1176) == 0);
+	check_true("lines count", vm_line_below_allowed(1001, 100, 76, 1176) == 0);
+	check_true("debt counts", vm_line_below_allowed(1000, 101, 76, 1176) == 0);
+	check_true("debt alone at the edge", vm_line_below_allowed(0, 1176, 0, 1176) == 1);
+	check_true("debt alone one over", vm_line_below_allowed(0, 1177, 0, 1176) == 0);
+	check_true("debt alone then one page", vm_line_below_allowed(0, 1176, 1, 1176) == 0);
+	check_true("lines alone at the edge", vm_line_below_allowed(1176, 0, 0, 1176) == 1);
+	check_true("lines and debt split the edge", vm_line_below_allowed(588, 588, 0, 1176) == 1);
+	check_true("lines and debt split over", vm_line_below_allowed(588, 589, 0, 1176) == 0);
+	check_true("no debt is the old bound", vm_line_below_allowed(1100, 0, 76, 1176) == 1);
+	check_true("no debt one over", vm_line_below_allowed(1100, 0, 77, 1176) == 0);
+
+	/* A rline of 0 allows nothing, but a request for nothing with nothing below. */
+	check_true("rline 0 empty", vm_line_below_allowed(0, 0, 0, 0) == 1);
+	check_true("rline 0 one page", vm_line_below_allowed(0, 0, 1, 0) == 0);
+	check_true("rline 0 one debt", vm_line_below_allowed(0, 1, 0, 0) == 0);
+
+	/* Counts that do not fit stop at the maximum and are refused. */
+	check_true("saturated debt", vm_line_below_allowed(0, UINT64_MAX, 1, 1176) == 0);
+	check_true("saturated lines and debt", vm_line_below_allowed(UINT64_MAX, UINT64_MAX, 0, 1176) == 0);
+	check_true("saturated pages", vm_line_below_allowed(1, 1, UINT64_MAX, 1176) == 0);
+	check_true("saturated lines", vm_line_below_allowed(UINT64_MAX, 1, 0, 1176) == 0);
+}
+
+/* Checks when a write that found no memory and no WF token may try again. */
+static void
+test_io_fallback_wait(void)
+{
+	struct vm_shortage why;
+
+	/* The request was refused when WF had been returned 5 times. */
+	why.cause = VM_SHORTAGE_IO_FALLBACK;
+	why.pages = 1;
+	why.freed_mark = 100;
+	why.ledger_mark = 7;
+	why.wf_mark = 5;
+
+	/* Nothing returned and a clock review does not ask whether WF is free: no. */
+	check_true("fallback same, busy", vm_shortage_ready(&why, 100, 7, 5, 9999, 1000, 2000, 0, 0) == 0);
+	check_true("fallback same, free, not a review", vm_shortage_ready(&why, 100, 7, 5, 9999, 1000, 2000, 1, 0) == 0);
+	check_true("fallback same, busy, review", vm_shortage_ready(&why, 100, 7, 5, 9999, 1000, 2000, 0, 1) == 0);
+
+	/* A return of WF is enough, whatever the memory is. */
+	check_true("fallback returned", vm_shortage_ready(&why, 100, 7, 6, 0, 1000, 2000, 0, 0) == 1);
+	check_true("fallback returned, review", vm_shortage_ready(&why, 100, 7, 6, 0, 1000, 2000, 0, 1) == 1);
+	check_true("fallback returned long ago", vm_shortage_ready(&why, 100, 7, 500, 0, 1000, 2000, 0, 0) == 1);
+	check_true("fallback count went back", vm_shortage_ready(&why, 100, 7, 4, 9999, 1000, 2000, 1, 0) == 0);
+
+	/* A review by the clock finds WF free. */
+	check_true("fallback review, free", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 1, 1) == 1);
+	check_true("fallback review, busy", vm_shortage_ready(&why, 100, 7, 5, 9999, 1000, 2000, 0, 1) == 0);
+
+	/* Freed pages and the books' releases do not wake it. */
+	check_true("fallback freed pages", vm_shortage_ready(&why, 999, 7, 5, 9999, 1000, 2000, 0, 0) == 0);
+	check_true("fallback ledger", vm_shortage_ready(&why, 100, 8, 5, 9999, 1000, 2000, 0, 0) == 0);
+
+	/* The returns of WF wake no other cause. */
+	why.cause = VM_SHORTAGE_FLOOR_FRAME;
+	why.pages = 4;
+	check_true("frame ignores WF", vm_shortage_ready(&why, 100, 7, 99, 5000, 1000, 2000, 1, 1) == 1);
+	check_true("frame ignores WF returns", vm_shortage_ready(&why, 100, 7, 99, 1003, 1000, 2000, 1, 1) == 0);
+	check_true("frame no progress ignores WF", vm_shortage_ready(&why, 100, 7, 99, 5000, 1000, 2000, 1, 0) == 0);
+	why.cause = VM_SHORTAGE_FLOOR_KERNEL;
+	check_true("kernel ignores WF", vm_shortage_ready(&why, 100, 7, 99, 5000, 1000, 2000, 1, 0) == 0);
+	why.cause = VM_SHORTAGE_LINE_CONTIG;
+	check_true("line ignores WF", vm_shortage_ready(&why, 101, 7, 99, 5000, 1000, 2000, 1, 1) == 0);
+	why.cause = VM_SHORTAGE_LEDGER;
+	check_true("ledger ignores WF", vm_shortage_ready(&why, 100, 7, 99, 9999, 1000, 2000, 1, 1) == 0);
 }
 
 /* Checks which errors of a write may pass. */
@@ -2542,6 +2780,10 @@ main(
 	test_phys_torn();
 	test_shortage();
 	test_transient();
+	test_wf_token();
+	test_arena_fallback();
+	test_floor_debt();
+	test_io_fallback_wait();
 	test_fork_prealloc();
 	test_pinned();
 
