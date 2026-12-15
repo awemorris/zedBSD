@@ -1036,6 +1036,7 @@ keyword_equal(
 {
 	size_t length;
 	size_t index;
+	char lower;
 
 	trim_span(&begin, &end);
 
@@ -1048,7 +1049,8 @@ keyword_equal(
 	for (index = 0;
 	     index < length;
 	     index++) {
-		if (lower_ascii(begin[index]) != word[index])
+		lower = lower_ascii(begin[index]);
+		if (lower != word[index])
 			return 0;
 	}
 
