@@ -125,7 +125,7 @@ resource_limits_default(
 	limits->values[RLIMIT_NOFILE].current = KERN_OPEN_MAX;
 	limits->values[RLIMIT_NOFILE].maximum = KERN_OPEN_MAX;
 	limits->values[RLIMIT_STACK].current = EXEC_STACK_DEFAULT_SIZE;
-	limits->values[RLIMIT_STACK].maximum = EXEC_STACK_HARD_MAX;
+	limits->values[RLIMIT_STACK].maximum = RLIM_INFINITY;
 	limits->values[RLIMIT_AS].current = address_cap;
 	limits->values[RLIMIT_AS].maximum = address_cap;
 	limits->values[RLIMIT_CPU].current = RLIM_INFINITY;
@@ -362,7 +362,7 @@ resource_cap(
 		cap = KERN_OPEN_MAX;
 		break;
 	case RLIMIT_STACK:
-		cap = EXEC_STACK_HARD_MAX;
+		cap = RLIM_INFINITY;
 		break;
 	case RLIMIT_AS:
 		cap = vmspace_address_cap();

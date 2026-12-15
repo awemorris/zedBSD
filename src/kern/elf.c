@@ -126,7 +126,6 @@ struct normalized_image {
 	size_t static_data_size;
 	uintptr_t program_headers;
 	uintptr_t load_bias;
-	size_t stack_size;
 	uint16_t program_header_size;
 	uint16_t program_header_count;
 	unsigned has_interpreter;
@@ -1016,7 +1015,6 @@ validate_and_load(
 	uint64_t start;
 	uint64_t end;
 	uint64_t expected_size;
-	uint64_t requested;
 	uint64_t other_start;
 	uint64_t other_end;
 	uint64_t span;
@@ -1068,7 +1066,6 @@ validate_and_load(
 	/* Starts from the default stack size and the normalized headers. */
 	vmspace_layout_init();
 	kern_memset(image, 0, sizeof(*image));
-	image->stack_size = EXEC_STACK_DEFAULT_SIZE;
 	error = read_headers(lease, elf_class, &header, &programs, &file_size);
 	if (error != 0)
 		return error;
@@ -1142,24 +1139,18 @@ validate_and_load(
 			continue;
 		}
 
-		/* PT_GNU_STACK must ask for a non-executable stack, sized in pages. */
+		/*
+		 * PT_GNU_STACK must ask for a non-executable stack.  Its size is
+		 * not used: the kernel sizes the stack from RLIMIT_STACK.
+		 */
 		if (program->type == PT_GNU_STACK) {
-			requested = program->memsz;
 			stack_count++;
 			if (stack_count != 1 ||
 			    program->filesz != 0 ||
 			    (program->flags & ~(PF_R | PF_W | PF_X)) != 0 ||
 			    (program->flags & (PF_R | PF_W)) != (PF_R | PF_W) ||
-			    (program->flags & PF_X) != 0 ||
-			    requested > EXEC_STACK_HARD_MAX)
+			    (program->flags & PF_X) != 0)
 				goto invalid;
-			if (requested != 0) {
-				requested = (requested + PAGE_SIZE - 1U) &
-				    ~(uint64_t)(PAGE_SIZE - 1U);
-				if (requested == 0 || requested > EXEC_STACK_HARD_MAX)
-					goto invalid;
-				image->stack_size = (size_t)requested;
-			}
 
 			continue;
 		}
@@ -1471,7 +1462,6 @@ copy_image32(
 	destination->static_data_size = source->static_data_size;
 	destination->program_headers = source->program_headers;
 	destination->load_bias = source->load_bias;
-	destination->stack_size = source->stack_size;
 	destination->program_header_size = source->program_header_size;
 	destination->program_header_count = source->program_header_count;
 	destination->has_interpreter = source->has_interpreter;
@@ -1491,7 +1481,6 @@ copy_image64(
 	destination->static_data_size = source->static_data_size;
 	destination->program_headers = source->program_headers;
 	destination->load_bias = source->load_bias;
-	destination->stack_size = source->stack_size;
 	destination->program_header_size = source->program_header_size;
 	destination->program_header_count = source->program_header_count;
 	destination->has_interpreter = source->has_interpreter;

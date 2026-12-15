@@ -18,6 +18,7 @@
 #include <uapi/limits.h>
 #include <uapi/stat.h>
 #include <kern/page.h>
+#include <kern/exec-stack.h>
 
 struct file;
 struct file_content_lease;
@@ -25,9 +26,6 @@ struct process;
 struct ucred;
 struct vmspace;
 
-#define EXEC_STACK_DEFAULT_SIZE		(1024U * 1024U)
-#define EXEC_STACK_HARD_MAX		(1024U * 1024U)
-#define EXEC_STACK_GUARD_SIZE		KERN_PAGE_SIZE
 #define EXEC_INTERP_MAX			64U
 #define EXEC_INTERP_PATH		"/lib/ld.so"
 #define EXEC_SHEBANG_LINE_MAX		256U
@@ -54,7 +52,6 @@ struct elf32_image_info {
 	size_t static_data_size;
 	uintptr_t program_headers;
 	uintptr_t load_bias;
-	size_t stack_size;
 	uint16_t program_header_size;
 	uint16_t program_header_count;
 	unsigned has_interpreter;
@@ -68,7 +65,6 @@ struct elf64_image_info {
 	size_t static_data_size;
 	uintptr_t program_headers;
 	uintptr_t load_bias;
-	size_t stack_size;
 	uint16_t program_header_size;
 	uint16_t program_header_count;
 	unsigned has_interpreter;
@@ -162,7 +158,6 @@ elf64_load_interpreter(
 int
 exec_build_initial_stack(
 	struct vmspace *vm,
-	size_t stack_size,
 	char *const argv[],
 	char *const envp[],
 	const struct exec_auxv_info *aux,
