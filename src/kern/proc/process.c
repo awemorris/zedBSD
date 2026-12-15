@@ -127,6 +127,7 @@ static uid_t process_real_uid(struct process *process);
 static int wait_selector_matches(const struct process *child, pid_t selector, pid_t caller_pgrp);
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
 static void process_stop_notify(void *argument);
+static int process_continue_locked(struct process *process, int report_continued);
 static void process_exit_cleanup(int thread_status) __attribute__((noreturn));
 static unsigned process_kill_others_locked(struct process *process);
 static void process_thread_exit_publish_locked(struct process *process, struct thread *thread);
@@ -2178,6 +2179,17 @@ process_stop_current(
 	/* The first arrival starts the generation and counts its targets. */
 	process_irq = spin_lock_irqsave(&process->lock);
 
+	/*
+	 * A thread with a kill pending neither starts nor joins a stop, and
+	 * ends any stop under way: the process is about to die, and a stop
+	 * begun after the sender's continue would never be woken.
+	 */
+	if (signal_kill_pending_locked(curthread)) {
+		(void)process_continue_locked(process, 0);
+		spin_unlock_irqrestore(&process->lock, process_irq);
+		return;
+	}
+
 	if (!process->stop_requested) {
 		if (signo == 0 || process->state != PROCESS_RUNNING) {
 			spin_unlock_irqrestore(&process->lock, process_irq);
@@ -2213,18 +2225,28 @@ process_stop_current(
 		}
 	}
 
-	/* Acknowledges the generation once per thread. */
-	if (curthread->stop_generation != process->stop_generation) {
-		curthread->stop_generation = process->stop_generation;
-		process->stop_ack_count++;
-	}
-
 	/*
 	 * Re-evaluate after every wake.  A target may retire before reaching
 	 * its safe point; thread_sched_retired() then shrinks the generation
 	 * target and wakes an acknowledged waiter to finish the transition.
 	 */
 	while (process->stop_requested) {
+		/* A kill seen after a wake ends the stop. */
+		if (signal_kill_pending_locked(curthread)) {
+			(void)process_continue_locked(process, 0);
+			break;
+		}
+
+		/*
+		 * Acknowledges the generation in force, once per thread.  A
+		 * newer generation can have begun while this thread slept in
+		 * an older one, and it counts this thread as a target.
+		 */
+		if (curthread->stop_generation != process->stop_generation) {
+			curthread->stop_generation = process->stop_generation;
+			process->stop_ack_count++;
+		}
+
 		if (process->state == PROCESS_RUNNING &&
 		    process->stop_ack_count == process->stop_target_count) {
 			process->state = PROCESS_STOPPED;
@@ -2273,30 +2295,20 @@ process_stop_requested(
 }
 
 /*
- * Resumes a stopped or stopping process.
- *
- * Reports whether the process was actually stopped; a resumed stop is
- * reported to the parent when asked.
+ * Cancels a stop and wakes the sleeping threads; the caller holds
+ * process->lock.  A caller passing a nonzero report_continued also holds
+ * the process tree lock, so that the notification is ordered after the stop.
+ * Reports whether the process had been stopped.
  */
-int
-process_continue(
+static int
+process_continue_locked(
 	struct process *process,
 	int report_continued)
 {
 	struct thread *thread;
-	unsigned long process_irq;
-	unsigned long tree_irq;
 	int continued;
 
 	continued = 0;
-
-	/* Ignores a missing process or the kernel process. */
-	if (process == NULL || process == &process0)
-		return 0;
-
-	/* Cancels the stop and wakes the sleeping threads. */
-	tree_irq = spin_lock_irqsave(&process_tree_lock);
-	process_irq = spin_lock_irqsave(&process->lock);
 
 	if (process->stop_requested || process->state == PROCESS_STOPPED) {
 		continued = process->state == PROCESS_STOPPED;
@@ -2314,6 +2326,32 @@ process_continue(
 		}
 	}
 
+	return continued;
+}
+
+/*
+ * Resumes a stopped or stopping process.
+ *
+ * Reports whether the process was actually stopped; a resumed stop is
+ * reported to the parent when asked.
+ */
+int
+process_continue(
+	struct process *process,
+	int report_continued)
+{
+	unsigned long process_irq;
+	unsigned long tree_irq;
+	int continued;
+
+	/* Ignores a missing process or the kernel process. */
+	if (process == NULL || process == &process0)
+		return 0;
+
+	/* Cancels the stop and wakes the sleeping threads. */
+	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_irq = spin_lock_irqsave(&process->lock);
+	continued = process_continue_locked(process, report_continued);
 	spin_unlock_irqrestore(&process->lock, process_irq);
 
 	/* Notifies the parent under the tree lock, ordered after the stop. */
