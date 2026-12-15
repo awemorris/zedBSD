@@ -154,28 +154,16 @@ kern_text_putc(
 }
 
 /*
- * Writes one character of the kernel's own (published as kernel_putc).
+ * Draws one character of the kernel's own on the console.
  *
- * The log does not use this path while it is quiet, so a character here is
- * one the HAL prints itself (its progress lines, a fatal error): on a quiet
- * console it goes to the log instead (the ring and the debug port), so that
- * dmesg has it and the screen stays as it is.
+ * This is the routine the log draws with (kern_log_console_publish()): it
+ * only draws.  The log records the characters the HAL prints before it calls
+ * this, and keeps them off the screen while it is quiet.
  */
 void
 kern_text_kernel_putc(
 	int character)
 {
-	char byte;
-	int quiet;
-
-	/* A quiet console: the log keeps the character. */
-	quiet = kern_log_quiet();
-	if (quiet) {
-		byte = (char)character;
-		kern_log_write(&byte, 1U);
-		return;
-	}
-
 	/* The character on the console. */
 	kern_text_putc(character);
 }

@@ -1186,10 +1186,7 @@ text_console_start(
 	/* Keeps early output until the complete text backend can draw and report snapshot mutations. */
 	ready = drv_pcat_text_ready();
 	if (ready != 0) {
-		__atomic_store_n(
-			&kernel_putc,
-			kern_text_kernel_putc,
-			__ATOMIC_RELEASE);
+		kern_log_console_publish(kern_text_kernel_putc);
 
 		/* The kernel's console draws a full screen at a time, so the framebuffer gets the faster mapping. */
 		if (linear_pixels != NULL)

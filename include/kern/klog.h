@@ -67,6 +67,55 @@ kern_log_write_unblocked(
 	size_t length);
 
 /*
+ * The routine that draws one character of the kernel's console, and the
+ * calls that publish it.
+ *
+ * The HAL prints its own text a character at a time through kernel_putc, which
+ * is published together with the routine and always records into the ring
+ * (and draws unless the log is quiet).  The routine itself only draws, so the
+ * kernel can write to the console without recording a second time.  It is
+ * called from interrupt context and from a fatal stop, so it must not sleep
+ * and must take only interrupt-safe locks.
+ */
+typedef void (*kern_log_console_fn)(int character);
+
+/*
+ * Publishes the routine that draws the kernel's console, and makes the HAL
+ * print through the log from now on.  Ignores a missing routine.
+ */
+void
+kern_log_console_publish(
+	kern_log_console_fn draw);
+
+/*
+ * Reports the published routine, or NULL while the HAL's early console is
+ * the only console.
+ */
+kern_log_console_fn
+kern_log_console_current(void);
+
+/*
+ * Draws one character on the kernel's console without recording it: with
+ * the published routine, or with the HAL's early console before one is
+ * published.  For text the kernel records on its own, or that is not the
+ * kernel's to record.
+ */
+void
+kern_log_console_putc(
+	int character);
+
+/*
+ * Takes one character that the HAL prints (the published kernel_putc).
+ *
+ * The character is put into a line of its CPU, which reaches the ring when
+ * it is complete; it is drawn too, unless the log is quiet.  It takes no
+ * lock and waits for none, so it can run in any context the HAL prints in.
+ */
+void
+kern_log_hal_putc(
+	int character);
+
+/*
  * Logs one step of the boot with the milliseconds since the kernel's clock
  * started ("boot: at N ms: STEP"), so that dmesg shows where a boot spends
  * its time, also when the log is quiet.

@@ -33,16 +33,13 @@
 #include <kern/atomic.h>
 #include <kern/clock.h>
 #include <kern/graphics-backend.h>
+#include <kern/klog.h>
 #include <kern/lock.h>
 #include <kern/platform.h>
 #include <kern/sched.h>
 #include <kern/text-display.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
-
-#ifdef KERN_TEST_TEXT_SUSPEND_SECONDS
-#include <kern/klog.h>
-#endif
 
 /* The grid a serial terminal is assumed to have when there is no screen. */
 #define TEXT_SERIAL_COLUMNS	80U
@@ -274,10 +271,10 @@ drv_fb_text_init(
 		return;
 
 	/* Takes the kernel's characters over from the hardware layer, unless another path has them. */
-	published = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	published = kern_log_console_current();
 	if (published == NULL) {
 		__atomic_store_n(&text_published, 1, __ATOMIC_RELEASE);
-		__atomic_store_n(&kernel_putc, kern_text_kernel_putc, __ATOMIC_RELEASE);
+		kern_log_console_publish(kern_text_kernel_putc);
 	}
 }
 
@@ -604,10 +601,10 @@ text_end(
 
 	/* The kernel's characters come here, not to the hardware layer's early console, from now on. */
 	foreign = 0;
-	published = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	published = kern_log_console_current();
 	if (published == NULL) {
 		__atomic_store_n(&text_published, 1, __ATOMIC_RELEASE);
-		__atomic_store_n(&kernel_putc, kern_text_kernel_putc, __ATOMIC_RELEASE);
+		kern_log_console_publish(kern_text_kernel_putc);
 	} else if (published != kern_text_kernel_putc) {
 		foreign = 1;
 	}
