@@ -9,6 +9,32 @@
 
 /*
  * USB host core
+ *
+ * Time limits of transfers with a callback.  drv_usb_urb_submit puts a
+ * URB that has a callback and a non-zero limit on one list ordered by
+ * expiry (usb-deadline.h) before it publishes it PENDING, and sets
+ * timeout_armed.  One kernel thread sleeps until the earliest expiry,
+ * takes that entry, holds the URB (a reference and timeout_hold) and
+ * cancels it to DRV_USB_URB_TIMEOUT.  Rules that keep an old limit off a
+ * later submission of the same URB:
+ *  - only usb_timeout_disarm takes the entry off and clears
+ *    timeout_armed, under usb_timeout_lock: the publisher that won
+ *    terminal_claimed, a submission whose enqueue failed, and urb_hcd_put
+ *    before it clears hcd_owned; the thread never clears it;
+ *  - the thread puts an entry back only under that lock, while
+ *    timeout_armed is set and terminal_claimed is not
+ *    (drv_usb_deadline_judge);
+ *  - while timeout_hold is set, submit, every setup and reservation
+ *    return EBUSY, and drain and retired say the URB is in use; each
+ *    reads status and hcd_owned before timeout_hold; the thread drops its
+ *    reference and clears timeout_hold under the lock together;
+ *  - an entry is never inserted while linked, a URB is never freed while
+ *    its entry is linked, armed or held, and a URB is never submitted
+ *    again while held (timeout_generation): each traps.
+ * usb_timeout_lock is taken with interrupts off, never together with
+ * usb_sync_lock, and never held across a call into a host controller
+ * driver, a callback or the log.  Isochronous URBs with a callback take
+ * no limit.
  */
 
 #include <drivers/usb/usb.h>
