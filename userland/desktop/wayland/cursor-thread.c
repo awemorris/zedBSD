@@ -108,7 +108,8 @@ kwl_cursor_thread_start(
  * first (100 ms each at most; it waited for each when it presented it, so
  * this is the end's check).  Returns ETIMEDOUT when a copy did not
  * finish, so that the main thread does not destroy objects the GPU may
- * still use; 0 otherwise.
+ * still use; 0 otherwise (a lost device counts as finished: it runs
+ * nothing, so its objects may be destroyed).
  */
 int
 kwl_cursor_thread_stop(
@@ -277,6 +278,13 @@ kwl_cursor_thread_step(
  * it presented it, so the fences are signalled already unless the GPU is
  * stuck; a fence that does not signal sets stop_failed (the objects must
  * not be destroyed under the GPU).
+ *
+ * A wait that returns VK_ERROR_DEVICE_LOST is not a copy that did not
+ * finish: a lost device runs no copy or present any more, and the
+ * Vulkan specification ("Lost Device") lets its objects be destroyed, so
+ * the loss ends the waits and clears stop_failed, also when an earlier
+ * fence timed out.  The answer holds for a fence signalled long before
+ * the loss, as the device's sticky error is what the wait reports.
  */
 void
 kwl_cursor_thread_finish(
@@ -294,6 +302,12 @@ kwl_cursor_thread_finish(
 		if (cursor->fences[index] == VK_NULL_HANDLE)
 			continue;
 		result = vkWaitForFences(cursor->device, 1U, &cursor->fences[index], VK_TRUE, KWL_CURSOR_FENCE_WAIT_NS);
+		if (result == VK_ERROR_DEVICE_LOST) {
+			/* The device is lost: nothing of the plane is in use, whatever an earlier fence said. */
+			cursor->stop_failed = 0U;
+			printf("KWL CURSOR_PLANE finish lost result=%d\n", (int)result);
+			break;
+		}
 		if (result != VK_SUCCESS)
 			cursor->stop_failed = 1U;
 	}
