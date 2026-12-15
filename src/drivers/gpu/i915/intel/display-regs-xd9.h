@@ -196,7 +196,8 @@
  *
  * Values referenced: Intel Kaby Lake PRM Volume 2c, Command Reference:
  * Registers (TRANS_MULT, TRANSCONF, TRANS_DDI_FUNC_CTL, PIPE_MISC,
- * PIPE_FRMCNT).
+ * PIPE_FRMCNT), and Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (_TRANSA_MSA_MISC, _TRANS_EDP_MSA_MISC).
  */
 #define I915_XD9_TRANS_EDP			3U
 #define I915_XD9_TRANS_OFFSET(trans)		((trans) == I915_XD9_TRANS_EDP ? 0xf000U : 0x1000U * (trans))
@@ -205,6 +206,7 @@
 #define I915_XD9_TRANSCONF_ENABLE		(1U << 31)
 #define I915_XD9_TRANSCONF_STATE		(1U << 30)
 #define I915_XD9_TRANS_DDI_FUNC(trans)		(0x60400U + I915_XD9_TRANS_OFFSET(trans))
+#define I915_XD9_TRANS_MSA_MISC(trans)		(0x60410U + I915_XD9_TRANS_OFFSET(trans))
 #define I915_XD9_DDI_FUNC_ENABLE		(1U << 31)
 #define I915_XD9_DDI_FUNC_DDI_SHIFT		28U
 #define I915_XD9_DDI_FUNC_DDI_MASK		(7U << 28)

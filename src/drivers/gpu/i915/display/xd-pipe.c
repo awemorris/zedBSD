@@ -77,6 +77,8 @@ static uint32_t i915_xd_pipe_pair(uint32_t lower, uint32_t upper);
 static uint32_t i915_xd_pipe_vrr_word(const struct i915_xd_platform *platform, const struct i915_xd_vrr *vrr);
 static int i915_xd_pipe_scanline_moves(struct i915_xd_io *io, unsigned pipe);
 static uint32_t i915_xd_pipe_chicken(unsigned trans);
+static uint32_t i915_xd_pipe_msa_word(const struct i915_xd_msa *msa);
+static uint32_t i915_xd_pipe_scaler_phase(uint32_t scale);
 
 /*
  * Writes a transcoder's DisplayPort M/N values: the data M with the
@@ -353,35 +355,25 @@ drv_i915_xd_pipe_msa(
 	unsigned trans,
 	const struct i915_xd_msa *msa)
 {
-	uint32_t word;
-
-	/* The clock and the depth. */
-	word = I915_XD_MSA_SYNC_CLOCK;
-	switch (msa->bpp) {
-	case 24U:
-		word |= I915_XD_MSA_BPC_8;
-		break;
-	case 30U:
-		word |= I915_XD_MSA_BPC_10;
-		break;
-	case 36U:
-		word |= I915_XD_MSA_BPC_12;
-		break;
-	default:
-		word |= I915_XD_MSA_BPC_6;
-		break;
-	}
-
-	/* The colour format. */
-	if (msa->cea_rgb)
-		word |= I915_XD_MSA_CEA_RGB;
-	if (msa->ycbcr444)
-		word |= I915_XD_MSA_YCBCR_444_BT709;
-	if (msa->vsc_sdp)
-		word |= I915_XD_MSA_VSC_SDP;
-
 	/* The word. */
-	drv_i915_xd_io_write(io, I915_XD_TRANS_MSA_MISC(trans), word);
+	drv_i915_xd_io_write(io, I915_XD_TRANS_MSA_MISC(trans), i915_xd_pipe_msa_word(msa));
+}
+
+/*
+ * Writes a display 9 transcoder's MSA word (the eDP transcoder's sits
+ * 0xf000 after transcoder A's), in the layout of drv_i915_xd_pipe_msa.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_ddi.c
+ * (intel_ddi_set_dp_msa).
+ */
+void
+drv_i915_xd9_pipe_msa(
+	struct i915_xd_io *io,
+	unsigned trans,
+	const struct i915_xd_msa *msa)
+{
+	/* The word. */
+	drv_i915_xd_io_write(io, I915_XD9_TRANS_MSA_MISC(trans), i915_xd_pipe_msa_word(msa));
 }
 
 /*
@@ -1393,6 +1385,10 @@ drv_i915_xd9_plane_fault(
 
 /*
  * Configures a display 9 pipe and transcoder EDP (0x6f000) for a panel mode.
+ * The eDP transcoder has no pixel multiplier, so TRANS_MULT is left alone.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_display.c
+ * (hsw_configure_cpu_transcoder, which skips TRANS_MULT for the eDP transcoder).
  */
 void
 drv_i915_xd9_edp_configure(
@@ -1425,7 +1421,6 @@ drv_i915_xd9_edp_configure(
 	drv_i915_xd_io_write(io, 0x60010U + off, ((mode->vtotal - 1U) << 16) | (mode->vdisplay - 1U));
 	drv_i915_xd_io_write(io, 0x60014U + off, ((mode->vsync_end - 1U) << 16) | (mode->vsync_start - 1U));
 
-	drv_i915_xd_io_write(io, I915_XD9_TRANS_MULT(I915_XD9_TRANS_EDP), 0U);
 	drv_i915_xd_io_write(io, I915_XD9_TRANSCONF(I915_XD9_TRANS_EDP), 0U);
 	drv_i915_xd_io_posting_read(io, I915_XD9_TRANSCONF(I915_XD9_TRANS_EDP));
 }
@@ -1466,17 +1461,43 @@ drv_i915_xd9_edp_func(
 }
 
 /*
- * Enables pipe scaler 0 on a display 9 pipe to scale PIPESRC to dst_width x dst_height.
+ * Enables pipe scaler 0 on a display 9 pipe to scale PIPESRC (src_width x
+ * src_height) to dst_width x dst_height.  Pipes A and B have two scalers and
+ * use the first in high quality mode; pipe C has one.  Both initial phases
+ * follow the scale factor; PS_WIN_SZ goes last and arms the other writes.
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (PS_SCALER_EN, SKL_PS_SCALER_MODE_HQ, PS_BINDING_PIPE, PS_Y_PHASE,
+ * PS_UV_RGB_PHASE, PS_WIN_XSIZE, PS_WIN_YSIZE).
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_scaler.c
+ * (skl_pfit_enable, skl_scaler_calc_phase, skl_update_scaler).
  */
 void
 drv_i915_xd9_scaler_on(
 	struct i915_xd_io *io,
 	unsigned pipe,
+	uint32_t src_width,
+	uint32_t src_height,
 	uint32_t dst_width,
 	uint32_t dst_height)
 {
-	/* PS_WIN_SZ is the arming register for PS_CTRL and PS_WIN_POS on Gen9. */
-	drv_i915_xd_io_write(io, I915_XD_PS_CTRL(pipe, 0U), I915_XD_PS_CTRL_ENABLE);
+	uint32_t ctrl;
+	uint32_t hphase;
+	uint32_t vphase;
+
+	/* The enable, bound to the pipe; a pipe of two scalers runs the first in high quality. */
+	ctrl = I915_XD_PS_CTRL_ENABLE;
+	if (pipe != 2U)
+		ctrl |= I915_XD_PS_CTRL_MODE_HQ;
+
+	/* The initial phases of the two directions. */
+	hphase = i915_xd_pipe_scaler_phase((uint32_t)(((uint64_t)src_width << 16) / dst_width));
+	vphase = i915_xd_pipe_scaler_phase((uint32_t)(((uint64_t)src_height << 16) / dst_height));
+
+	/* PS_WIN_SZ is the arming register for the others on Gen9. */
+	drv_i915_xd_io_write(io, I915_XD_PS_CTRL(pipe, 0U), ctrl);
+	drv_i915_xd_io_write(io, I915_XD_PS_VPHASE(pipe, 0U), vphase);
+	drv_i915_xd_io_write(io, I915_XD_PS_HPHASE(pipe, 0U), hphase);
 	drv_i915_xd_io_write(io, I915_XD_PS_WIN_POS(pipe, 0U), 0U);
 	drv_i915_xd_io_write(io, I915_XD_PS_WIN_SZ(pipe, 0U), (dst_width << 16) | dst_height);
 }
@@ -1634,4 +1655,74 @@ i915_xd_pipe_chicken(
 
 	/* Succeeded: the word of the index. */
 	return I915_XD_CHICKEN_TRANS(trans);
+}
+
+/*
+ * Builds a DisplayPort stream's MSA word: a synchronous clock, the colour
+ * depth (an unknown depth is sent as 6 bits), CEA RGB for limited range,
+ * YCbCr 4:4:4, and the pointer to the VSC SDP.
+ */
+static uint32_t
+i915_xd_pipe_msa_word(
+	const struct i915_xd_msa *msa)
+{
+	uint32_t word;
+
+	/* The clock and the depth. */
+	word = I915_XD_MSA_SYNC_CLOCK;
+	switch (msa->bpp) {
+	case 24U:
+		word |= I915_XD_MSA_BPC_8;
+		break;
+	case 30U:
+		word |= I915_XD_MSA_BPC_10;
+		break;
+	case 36U:
+		word |= I915_XD_MSA_BPC_12;
+		break;
+	default:
+		word |= I915_XD_MSA_BPC_6;
+		break;
+	}
+
+	/* The colour format. */
+	if (msa->cea_rgb)
+		word |= I915_XD_MSA_CEA_RGB;
+	if (msa->ycbcr444)
+		word |= I915_XD_MSA_YCBCR_444_BT709;
+	if (msa->vsc_sdp)
+		word |= I915_XD_MSA_VSC_SDP;
+
+	/* Succeeded: the word. */
+	return word;
+}
+
+/*
+ * Computes a scaler's initial phase word for a scale factor (the source
+ * over the destination in 16.16): the offset of the first destination
+ * sample, half a step in from the edge, in u2.13 with the trip bit set
+ * when the phase is not negative.  The Y phase is 0.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_scaler.c
+ * (skl_scaler_calc_phase with one sub-sample and no chroma siting).
+ */
+static uint32_t
+i915_xd_pipe_scaler_phase(
+	uint32_t scale)
+{
+	int32_t phase;
+	uint32_t trip;
+
+	/* Half a step in from -0.5. */
+	phase = -0x8000 + (int32_t)(scale / 2U);
+	trip = 0U;
+
+	/* A negative phase wraps into 16 bits; a positive one sets the trip bit. */
+	if (phase < 0)
+		phase = 0x10000 + phase;
+	else
+		trip = I915_XD_PS_PHASE_TRIP;
+
+	/* Succeeded: the phase in the UV/RGB field. */
+	return (((uint32_t)phase >> 2) & I915_XD_PS_PHASE_MASK) | trip;
 }
