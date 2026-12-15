@@ -6,7 +6,7 @@
 # The page cache (src/kern/vm/) opens handles for whoever touches a page,
 # so each file_open_resolved_class() call there must give class 0 (a user's
 # open).  The path lookup (src/kern/vfs/namei.c) and the overlay
-# (src/drivers/fs/overlayfs.c) open on behalf of a caller, so they must use
+# (src/kern/fs/overlayfs.c) open on behalf of a caller, so they must use
 # file_open_resolved_caller() or file_open_resolved_class(), never the
 # privileged file_open_resolved().  Prints PASS, or what is wrong and
 # exits 1.  Nothing is written.
@@ -43,13 +43,13 @@ fi
 
 # No privileged file_open_resolved( in namei.c and overlayfs.c.
 if git grep -n -E '(^|[^_[:alnum:]])file_open_resolved\(' -- \
-    src/kern/vfs/namei.c src/drivers/fs/overlayfs.c; then
+    src/kern/vfs/namei.c src/kern/fs/overlayfs.c; then
 	echo "a privileged file_open_resolved() call in namei.c or overlayfs.c"
 	fail=1
 fi
 
 # The callers are there (a check of nothing would pass whatever is done).
-if ! git grep -q 'file_open_resolved_caller(' -- src/drivers/fs/overlayfs.c; then
+if ! git grep -q 'file_open_resolved_caller(' -- src/kern/fs/overlayfs.c; then
 	echo "no file_open_resolved_caller() call in overlayfs.c"
 	fail=1
 fi

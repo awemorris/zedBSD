@@ -19,7 +19,7 @@ The system enforces strict boundaries of responsibility across its layers.
 | **Loader** | Boot protocol negotiation, hardware discovery passing, and initial kernel staging; [UEFI loader](../../bootloader/uefi/bootx64.c) and [boot parameters](../specs/kernel-boot-parameters.md) | Retains boot handoff parameters (ACPI tables, GOP framebuffer) and transfers execution to HAL. On amd64 UEFI the framebuffer is optional: without a GOP whose mode the kernel can use (a machine without a monitor), the loader boots on and hands over a version-eight handoff with the framebuffer flag clear, which the x86_64 HAL accepts ([handoff](../../bootloader/include/amd64-handoff.h)) |
 | **HAL** | Architecture-dependent page tables, context switching, interrupt controllers, CPU topology, and firmware display handover; [HAL interface](../../include/hal/hal.h), [x86_64 address spaces](../../src/hal/x86_64/space.c) | Hides CPU/MMU quirks; does not manage process lifetime, reference counts, or VFS policy |
 | **Kernel** | Process/thread scheduling, VM objects, file descriptors, VFS, socket layers, and synchronization; [process](../../src/kern/proc/process.c), [thread](../../src/kern/proc/thread.c), [VM](../../src/kern/vm/), [file descriptors](../../src/kern/vfs/filedesc.c) | Provides POSIX primitives and zedBSD syscall contracts (`include/uapi`) |
-| **Drivers** | Bus discovery (PCI, USB, I2C), block storage, network MAC/PHY, GPU submission, and audio codecs; [generic](../../src/drivers/generic), [PCI](../../src/drivers/pci), [USB](../../src/drivers/usb), [filesystems](../../src/drivers/fs) | Device teardown must retire DMA and inflight requests before resource reclamation |
+| **Drivers** | Bus discovery (PCI, USB, I2C), block storage, network MAC/PHY, GPU submission, and audio codecs; [generic](../../src/drivers/generic), [PCI](../../src/drivers/pci), [USB](../../src/drivers/usb), [filesystems](../../src/kern/fs) | Device teardown must retire DMA and inflight requests before resource reclamation |
 | **Core Userland** | System initialization, device policy daemons, and C library; [init](../../userland/base/init), [networkd](../../userland/base/networkd), [audiod](../../userland/base/audiod), [sessiond](../../userland/base/sessiond), [libc](../../src/libc) | Sits on Tier 1 POSIX syscalls; manages system-wide state and policy |
 | **Application Framework** | **libkeiland** (Tier 2 "Second OS API"); [libkeiland](../../userland/desktop/include/keiland/keiland.h) | Unified application API spanning UI, peripherals, communications, and media; abstracted from display backends and underlying OS |
 | **Compositor & Protocols** | Keiland compositor, Wayland protocol engine, X11 compatibility server; [keiland](../../userland/desktop/keiland) | Multiplexes graphics, touch/input routing, and surface presentation; serves as the native display backend on zedBSD |
@@ -150,7 +150,7 @@ Virtual File System (VFS) [src/kern/vfs/file.c]
        +---> Cache & Buffer Subsystem [src/kern/block/cache.c, src/kern/block/buf.c]
        |        | (Writeback & Backing Claims)
        |        v
-       +---> Filesystem Drivers (UFS [src/drivers/fs/ufs.c], FAT [src/drivers/fs/fat.c])
+       +---> Filesystem Drivers (UFS [src/kern/fs/ufs.c], FAT [src/kern/fs/fat.c])
                 | (Block I/O / BIO Requests)
                 v
        Disk I/O Subsystem [src/kern/block/disk.c]

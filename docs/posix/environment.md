@@ -100,9 +100,9 @@ Summary of the 80 variables: 27 missing, 9 n/a, 44 supported. The variables with
 
 | Item | Code | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- |
-| `/dev/null` | Base | supported | R | src/drivers/generic/memory-device.c registers `null` |
-| `/dev/tty` | Base | supported | R | src/drivers/generic/console.c registers `tty` (the controlling terminal) |
-| `/dev/console` | Base | supported | R | src/drivers/generic/console.c registers `console` |
+| `/dev/null` | Base | supported | R | src/kern/dev/memory-device.c registers `null` |
+| `/dev/tty` | Base | supported | R | src/kern/tty/console-device.c registers `tty` (the controlling terminal) |
+| `/dev/console` | Base | supported | R | src/kern/tty/console-device.c registers `console` |
 | `/tmp` as a directory the system provides | Base | supported | R | mk/rootfs.mk creates `tmp` in the root file system; its sticky bit and permissions were not checked |
 | `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/ptmx`, `/dev/pts` | Base | supported | R | extensions the standard does not list; present in memory-device.c, tty.c and devfs.c |
 

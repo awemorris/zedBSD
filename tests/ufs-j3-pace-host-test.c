@@ -7,11 +7,11 @@
 
 /*
  * Host unit test for the pace of the batched journal's interval commit in
- * src/drivers/fs/ufs-j3-pace.h: fast commits keep the flusher's one second,
+ * src/kern/fs/ufs-j3-pace.h: fast commits keep the flusher's one second,
  * a slow commit stretches the interval to four times its length, and the
  * interval stops at thirty seconds.
  *
- * cc -std=c99 -O1 -Wall -Wextra -Werror -Isrc/drivers/fs \
+ * cc -std=c99 -O1 -Wall -Wextra -Werror -Isrc/kern/fs \
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
  *    tests/ufs-j3-pace-host-test.c -o <out> && <out>
  */
