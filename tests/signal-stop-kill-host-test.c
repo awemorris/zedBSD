@@ -13,7 +13,8 @@
  * result into an interrupt.  The ordinary stop cases are checked too.
  *
  * signal_deliver_on_user_return() is run too, for a thread that exec retires
- * (D1, D2): it takes no signal but a kill.
+ * (D1, D2): it takes no signal but a kill, also when the retirement comes
+ * while the thread is stopped (D3) or in a stop of the tracer (D4).
  *
  * The kernel source src/kern/proc/signal.c is included into this file.  The
  * spin locks are replaced by ones that record which lock is held,
@@ -101,7 +102,6 @@ UNUSED_STUB(process_find_next_ref);
 UNUSED_STUB(process_release);
 UNUSED_STUB(process_stop_requested);
 UNUSED_STUB(process_timer_notification_complete);
-UNUSED_STUB(process_trace_stop);
 UNUSED_STUB(sched_accounting_kernel_enter);
 UNUSED_STUB(sched_accounting_kernel_leave);
 UNUSED_STUB(sched_interrupt);
@@ -161,6 +161,24 @@ process_stop_current(int signo)
 		stop_hook();
 }
 
+/* What the trace-stop stub saw, and what the test makes happen in it. */
+static unsigned trace_calls;
+static int trace_result;
+static void (*trace_hook)(void);
+
+int
+process_trace_stop(int kind, int signo, const siginfo_t *info)
+{
+	(void)kind;
+	(void)signo;
+	(void)info;
+	CHECK(held_lock == NULL);
+	trace_calls++;
+	if (trace_hook != NULL)
+		trace_hook();
+	return trace_result;
+}
+
 /* A kill sent to the process while it is stopped. */
 static void
 hook_process_kill(void)
@@ -173,6 +191,14 @@ static void
 hook_retire(void)
 {
 	thread.terminate_requested = 1;
+}
+
+/* A retirement and a kill come together. */
+static void
+hook_retire_and_kill(void)
+{
+	thread.terminate_requested = 1;
+	process.signal_pending |= SIGNAL_BIT(SIGKILL);
 }
 
 /* Starts each case from a live process with nothing pending. */
@@ -190,6 +216,9 @@ reset(void)
 	stop_calls = 0;
 	stop_signo = 0;
 	stop_hook = NULL;
+	trace_calls = 0;
+	trace_result = -1;
+	trace_hook = NULL;
 	frame_reads = 0;
 	exit_calls = 0;
 	exit_signo = 0;
@@ -305,6 +334,62 @@ main(void)
 	CHECK(exit_signo == SIGKILL);
 	CHECK(frame_reads == 0);
 	CHECK((process.signal_pending & SIGNAL_BIT(SIGINT)) != 0);
+	CHECK(held_lock == NULL);
+
+	/*
+	 * D3: the retirement comes during a default stop, which the delivery
+	 * took first.  The stop is taken, the handled signal after it is
+	 * not, and no frame is built.  (SIGXCPU numbers above SIGSTOP; a
+	 * lower signal such as SIGINT would be taken before the stop.)
+	 */
+	reset();
+	send_process(SIGSTOP);
+	send_process(SIGXCPU);
+	process.signal_actions[SIGXCPU].handler = 0x1000U;
+	stop_hook = hook_retire;
+	signal_deliver_on_user_return();
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGSTOP);
+	CHECK(frame_reads == 0);
+	CHECK(exit_calls == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGSTOP)) == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGXCPU)) != 0);
+	CHECK(thread.terminate_requested == 1);
+	CHECK(held_lock == NULL);
+
+	/*
+	 * D4: the retirement comes during the stop of the tracer, which
+	 * asks for no signal to be delivered; the delivery starts again and
+	 * takes nothing but a kill.
+	 */
+	reset();
+	process.traced = 1;
+	send_process(SIGINT);
+	send_process(SIGXCPU);
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	process.signal_actions[SIGXCPU].handler = 0x1000U;
+	trace_result = 0;
+	trace_hook = hook_retire;
+	signal_deliver_on_user_return();
+	CHECK(trace_calls == 1);
+	CHECK(stop_calls == 0);
+	CHECK(frame_reads == 0);
+	CHECK(exit_calls == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGXCPU)) != 0);
+	CHECK(held_lock == NULL);
+
+	/* D5: a kill that comes during the stop of the tracer is still taken. */
+	reset();
+	process.traced = 1;
+	send_process(SIGINT);
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	trace_result = 0;
+	trace_hook = hook_retire_and_kill;
+	if (__builtin_setjmp(exit_jump) == 0)
+		signal_deliver_on_user_return();
+	CHECK(exit_calls == 1);
+	CHECK(exit_signo == SIGKILL);
+	CHECK(frame_reads == 0);
 	CHECK(held_lock == NULL);
 
 	printf("signal-stop-kill-host-test: PASS\n");

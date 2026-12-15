@@ -2155,7 +2155,9 @@ process_waitpid(
  * The first thread to arrive starts a stop generation and interrupts
  * its siblings; the thread that completes the generation publishes the
  * stopped state and notifies the parent.  Every thread sleeps until
- * process_continue().
+ * process_continue(), except one that exec retires: it leaves without
+ * ending the stop, which the thread that execs takes on its way back to user
+ * mode.
  */
 void
 process_stop_current(

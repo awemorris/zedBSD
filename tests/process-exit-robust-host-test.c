@@ -24,6 +24,10 @@
  *   - no lock is held at the call (the walk may fault and sleep);
  *   - for the owner, the call comes before the SysV shared memory of the
  *     process is detached, and before the process is marked as exiting.
+ * It also runs the exit of a thread that exec retires, with a stop under way,
+ * through thread_exit() and thread_sched_retired() of thread.c, which is
+ * included too: the thread leaves the stop generation once and does not own
+ * the exit of the process.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -41,6 +45,7 @@
  */
 
 #include "../src/kern/proc/process.c"
+#include "../src/kern/proc/thread.c"
 
 int printf(const char *, ...);
 void abort(void);
@@ -107,10 +112,17 @@ locks_held(void)
 
 static struct thread *current_thread;
 
-struct thread *
-thread_current(void)
+/* thread_current() of thread.c finds the thread through the task. */
+hal_task_t
+hal_task_get_current(void)
 {
 	return current_thread;
+}
+
+void *
+hal_task_get_private(hal_task_t task)
+{
+	return task;
 }
 
 /* The end of the exiting thread: back to the test. */
@@ -194,8 +206,6 @@ int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
 { (void)process; (void)signo; (void)info; return 0; }
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
-void thread_ref(struct thread *thread) { (void)thread; }
-void thread_release(struct thread *thread) { (void)thread; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
 uint64_t sched_ticks(void) { return 0; }
 void sched_sleep(uint64_t deadline) { (void)deadline; CHECK(0); }
@@ -213,7 +223,17 @@ void kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
  */
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
+UNUSED_STUB(clock_ticks);
 UNUSED_STUB(clock_ticks_ceil);
+UNUSED_STUB(hal_task_create);
+UNUSED_STUB(hal_task_get_space);
+UNUSED_STUB(sched_add);
+UNUSED_STUB(sched_complete_switch);
+UNUSED_STUB(sched_nice_priority);
+UNUSED_STUB(sched_prepare_thread);
+UNUSED_STUB(sched_set_cpu);
+UNUSED_STUB(sched_wait_task);
+UNUSED_STUB(vmspace_user_range_valid);
 UNUSED_STUB(cred_alloc_root);
 UNUSED_STUB(cred_ref);
 UNUSED_STUB(cwdinfo_clone);
@@ -224,12 +244,10 @@ UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
 UNUSED_STUB(hal_task_destroy);
 UNUSED_STUB(hal_task_fork_current);
-UNUSED_STUB(hal_task_get_current);
 UNUSED_STUB(hal_task_set_private);
 UNUSED_STUB(kern_calloc);
 UNUSED_STUB(kern_clock_timer_armed);
 UNUSED_STUB(kernel_wait_task);
-UNUSED_STUB(kthread_create);
 UNUSED_STUB(resource_limits_default);
 UNUSED_STUB(sched_sleep_locked);
 UNUSED_STUB(sched_sleep_locked_notify);
@@ -237,9 +255,6 @@ UNUSED_STUB(sched_yield);
 UNUSED_STUB(signal_kill_pending_locked);
 UNUSED_STUB(signal_fatal_pending);
 UNUSED_STUB(signal_fork);
-UNUSED_STUB(thread_fork);
-UNUSED_STUB(thread_start);
-UNUSED_STUB(thread_wait);
 UNUSED_STUB(vmspace_fork);
 UNUSED_STUB(vmspace_reap_pending);
 UNUSED_STUB(vmspace_ref);
@@ -275,6 +290,7 @@ fixture_init(
 	fixture->thread.tid = pid * 10;
 	fixture->thread.task = &fixture->thread;
 	fixture->thread.state = THREAD_RUNNING;
+	refcount_init(&fixture->thread.refs, 2);
 }
 
 /* Links a process under a parent. */
@@ -366,6 +382,7 @@ test_killed_sibling(void)
 	second.tid = 301;
 	second.task = &second;
 	second.state = THREAD_RUNNING;
+	refcount_init(&second.refs, 2);
 	child_fx.thread.proc_next = &second;
 	child_fx.process.thread_count = 2;
 
@@ -387,12 +404,81 @@ test_killed_sibling(void)
 	current_thread = NULL;
 }
 
+/*
+ * A thread that exec retires leaves through the exit path of a thread while
+ * a stop is under way, and then through the retirement of the scheduler.
+ * It is not the last thread, so it does not own the exit of the process; it
+ * leaves the stop generation once, at the exit, and not again when it is
+ * retired.  The thread that execs stays a target.
+ */
+static void
+test_retired_thread_leaves_stop(
+	int acknowledged)
+{
+	world_init();
+	kern_memset(&second, 0, sizeof(second));
+	second.proc = &child_fx.process;
+	second.tid = 301;
+	second.task = &second;
+	second.state = THREAD_RUNNING;
+	refcount_init(&second.refs, 2);
+	child_fx.thread.proc_next = &second;
+	child_fx.process.thread_count = 2;
+
+	/* A stop is under way; the thread that execs is the first thread. */
+	child_fx.process.stop_requested = 1;
+	child_fx.process.stop_generation = 5;
+	child_fx.process.stop_signo = SIGSTOP;
+	child_fx.process.stop_target_count = 2;
+	child_fx.thread.stop_generation = 4;
+	if (acknowledged) {
+		second.stop_generation = 5;
+		child_fx.process.stop_ack_count = 1;
+	} else {
+		second.stop_generation = 4;
+		child_fx.process.stop_ack_count = 0;
+	}
+	second.terminate_requested = 1;
+
+	/* The retired thread ends through the exit path of a thread. */
+	current_thread = &second;
+	if (__builtin_setjmp(exit_buffer) == 0)
+		thread_exit(0);
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(robust_count == 1);
+	CHECK(robust_thread == &second);
+	CHECK(second.exit_committed == 1);
+
+	/* It does not own the exit: the process and its stop go on. */
+	CHECK(child_fx.process.state == PROCESS_RUNNING);
+	CHECK(sysv_at == 0);
+	CHECK(child_fx.process.stop_requested == 1);
+	CHECK(child_fx.process.stop_target_count == 1);
+	CHECK(child_fx.process.stop_ack_count == 0);
+
+	/* The scheduler retires it; the generation is not reduced twice. */
+	second.state = THREAD_EXITING;
+	current_thread = NULL;
+	thread_sched_retired(&second);
+	CHECK(!locks_held());
+	CHECK(second.state == THREAD_ZOMBIE);
+	CHECK(child_fx.process.state == PROCESS_RUNNING);
+	CHECK(child_fx.process.stop_requested == 1);
+	CHECK(child_fx.process.stop_target_count == 1);
+	CHECK(child_fx.process.stop_ack_count == 0);
+	CHECK(child_fx.thread.exit_committed == 0);
+	CHECK(refcount_load(&second.refs) == 2);
+}
+
 int
 main(void)
 {
 	test_owner_exit(0);
 	test_owner_exit(1);
 	test_killed_sibling();
+	test_retired_thread_leaves_stop(1);
+	test_retired_thread_leaves_stop(0);
 	printf("process-exit-robust-host-test: PASS\n");
 	return 0;
 }

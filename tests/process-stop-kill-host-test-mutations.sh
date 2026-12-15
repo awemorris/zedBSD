@@ -150,6 +150,14 @@ mutate rm3 '		if (curthread->terminate_requested)
 			(void)process_continue_locked(process, 0);
 			break;
 		}'
+# rm4: a thread's exit does not wake the acknowledged sleepers.
+mutate rm4 '		if (member != thread &&
+		    member->state == THREAD_SLEEPING &&
+		    member->stop_generation == process->stop_generation)
+			sched_wakeup(member);' '		if (member != thread &&
+		    member->state == THREAD_SLEEPING &&
+		    member->stop_generation == process->stop_generation)
+			(void)member;'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
