@@ -348,6 +348,7 @@ install_check_platform(
 		base_abi = conf_base_abi(state->conf);
 		if (state->meta.base_abi > base_abi && !state->conf->force) {
 			pkg_error("%s-%s needs base ABI %u, this system has %u (use -f to install anyway)", state->meta.name, state->meta.version, state->meta.base_abi, base_abi);
+			conf_base_abi_note(state->conf);
 			return EINVAL;
 		}
 	}

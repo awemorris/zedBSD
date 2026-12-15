@@ -27,6 +27,7 @@
 #include "pkg.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -156,43 +157,61 @@ conf_require_writer(
 /*
  * Tells the base ABI version of the system the packages are for.
  *
- * With a root (-r or PKG_ROOT) that is the root's own base, which is not
- * the running one when a system is being installed: its file under the
- * root.  Without a root it is the larger of the running kernel's answer and
- * the file: after an upgrade of the base system that has not been restarted
- * yet, the files are the new base's while the kernel is still the old one,
- * and a package for the new base is not to be refused for that.  A base that
- * has neither (one from before the version existed) is 1.
+ * It is the version the root's files carry: ROOT/usr/share/zedbsd/abi-version,
+ * where the root is the argument of -r or PKG_ROOT, or the running system's
+ * own files when there is none.  The base ABI is mostly the C library's
+ * symbols, headers and structures, which belong to the files and not to the
+ * kernel (the kernel is replaced by itself), so the running kernel's answer is
+ * not used here.  A base that has no file (one from before the version
+ * existed) is 1.
  */
 unsigned
 conf_base_abi(
 	const struct pkg_conf *conf)
 {
-	unsigned from_kernel;
-	unsigned from_file;
 	unsigned version;
 
-	/* A root of its own is read as it is. */
-	if (conf->root[0] != '\0') {
-		version = conf_abi_from_file(conf->root);
-		if (version == 0U)
-			version = 1U;
-		return version;
-	}
-
-	/* The running system answers by sysctl, and its files by the file. */
-	from_kernel = conf_abi_from_kernel();
-	from_file = conf_abi_from_file("");
-
-	/* The larger of the two is the base the packages may be for. */
-	version = from_kernel;
-	if (from_file > version)
-		version = from_file;
+	/* The root's own file, or the running system's when there is no root. */
+	version = conf_abi_from_file(conf->root);
 	if (version == 0U)
 		version = 1U;
 
 	/* Reports the version. */
 	return version;
+}
+
+/*
+ * Explains a refusal for a base ABI when the running kernel is newer than the
+ * system's files.
+ *
+ * That is the one case where the kernel's answer helps the reader: the kernel
+ * was replaced and the files of the base system were not.  Nothing is written
+ * for a root of its own (its files are another system's), or when the kernel
+ * is not newer or does not say.
+ */
+void
+conf_base_abi_note(
+	const struct pkg_conf *conf)
+{
+	unsigned from_kernel;
+	unsigned from_file;
+
+	/* A root of its own is not the running system. */
+	if (conf->root[0] != '\0')
+		return;
+
+	/* Asks the kernel; one that does not say has nothing to add. */
+	from_kernel = conf_abi_from_kernel();
+	if (from_kernel == 0U)
+		return;
+
+	/* A base without the file is 1, as conf_base_abi tells. */
+	from_file = conf_base_abi(conf);
+	if (from_kernel <= from_file)
+		return;
+
+	/* Tells the way out: the kernel is newer than the files. */
+	fprintf(stderr, "sysinst: note: the running kernel is base ABI %u but the system's files are base ABI %u; upgrade the root file system (sysinst upgrade rootfs)\n", from_kernel, from_file);
 }
 
 /* Asks the kernel for kern.abiversion; returns 0 when it does not say. */

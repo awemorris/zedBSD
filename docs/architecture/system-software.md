@@ -166,9 +166,10 @@ those an install on the target makes.
   reboot-required` and exit status 3; only the packages failing, with nothing
   put in place, is exit status 1 and no `DONE`.
 - The base ABI the packages are checked against, for the running system, is the
-  larger of the running kernel's `kern.abiversion` and the file
-  `/usr/share/zedbsd/abi-version`: after an upgrade that has not been
-  restarted the files are the new base's and the kernel the old one.
+  file `/usr/share/zedbsd/abi-version` alone (the kernel's `kern.abiversion` is
+  not used, because the kernel can be newer than the C library): after an
+  upgrade that has not been restarted the files are the new base's and the
+  kernel the old one, and the packages for the new base are accepted.
 
 ## Default packages
 
