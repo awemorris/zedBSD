@@ -100,7 +100,7 @@ mutate M22 's/\t\tpanic_finish_stopped\(\);\n\n\t\/\* Otherwise this CPU/\t\tpan
 # M23: the handler resets instead of parking when the machine stays stopped.
 mutate M23 's/\t\/\* Otherwise this CPU stays stopped too\. \*\/\n\tpanic_stage = KERN_PANIC_STAGE_HALTING;\n\thal_cpu_park\(\);/\tpanic_reset_now();/'
 # M24: a CPU that is not the owner goes on to show the console.
-mutate M24 's/\tif \(!owner\)\n\t\tpanic_park_self\(\);\n\n\t\/\* Reads whether/\n\t\/* Reads whether/'
+mutate M24 's/\tif \(!owner\)\n\t\tpanic_takeover\(record\);\n\n\t\/\* Reads whether/\n\t\/* Reads whether/'
 # M25: the second showing before the countdown is left out.
 mutate M25 's/(for a CPU that opened its interrupts after the first showing\. \*\/\n)\tif \(panic_quiet == 0U\)\n\t\tkern_text_reveal_fatal\(\);\n/$1/'
 # M26: a stop without a site is not named.
@@ -111,6 +111,36 @@ mutate M27 's/(kernel_fatal_handler\(.*?)reason = "unknown";/$1reason = "";/s'
 mutate M28 's/(for a CPU that opened its interrupts after the first showing\. \*\/\n.*?)\tpanic_wait\(\);\n/$1/s'
 # M29: the handler draws the line before a console was published.
 mutate M29 's/if \(was_quiet && kern_log_console_current\(\) != NULL\)/if (was_quiet)/'
+# M30: a CPU that took over does not wait the slack.
+mutate M30 's/#define PANIC_TAKEOVER_SLACK_SECONDS 5U/#define PANIC_TAKEOVER_SLACK_SECONDS 0U/'
+# M31: a CPU that took over resets without waiting.
+mutate M31 's/\tif \(!panic_takeover_wait\(seconds\)\)\n\t\tpanic_park_self\(\);\n/\t(void)seconds;\n/'
+# M32: a CPU that took over resets although the policy halts.
+mutate M32 's/(panic_takeover\(\n\tconst char \*record\)\n\{\n\tuint32_t seconds;\n.*?)\tif \(!panic_can_reboot\(\)\)\n\t\tpanic_park_self\(\);\n/$1/s'
+# M33: a CPU that took over resets when the counter stops answering during the wait.
+mutate M33 's/\tif \(!panic_takeover_wait\(seconds\)\)\n\t\tpanic_park_self\(\);\n/\t(void)panic_takeover_wait(seconds);\n/'
+# M34: the takeover writes the owner's stage.
+mutate M34 's/(panic_takeover_reset\(void\)\n\{\n)/$1\tpanic_stage = KERN_PANIC_STAGE_RESET;\n/'
+# M35: the takeover does not leave its lines on the screen for a while.
+mutate M35 's/\t\t\(void\)panic_takeover_wait\(PANIC_TAKEOVER_SHOW_SECONDS\);\n//'
+# M36: the takeover does not show the console.
+mutate M36 's/\t\tkern_text_reveal_fatal\(\);\n\t\tpanic_puts\(record\);\n\t\tpanic_puts\("panic: the CPU/\t\tpanic_puts(record);\n\t\tpanic_puts("panic: the CPU/'
+# M37: the takeover does not draw its own line.
+mutate M37 's/\t\tpanic_puts\(record\);\n\t\tpanic_puts\("panic: the CPU/\t\tpanic_puts("panic: the CPU/'
+# M38: the takeover draws its lines in the other order.
+mutate M38 's/\t\tpanic_puts\(record\);\n(\t\tpanic_puts\("panic: the CPU[^\n]*\n)/$1\t\tpanic_puts(record);\n/'
+# M39: the takeover draws although the owner's report had gone wrong.
+mutate M39 's/\tif \(panic_quiet == 0U\) \{\n\t\tkern_text_reveal_fatal\(\);\n\t\tpanic_puts\(record\);/\tif (1) {\n\t\tkern_text_reveal_fatal();\n\t\tpanic_puts(record);/'
+# M40: the takeover parks when the counter fails while its lines are shown.
+mutate M40 's/\t\t\(void\)panic_takeover_wait\(PANIC_TAKEOVER_SHOW_SECONDS\);/\t\tif (!panic_takeover_wait(PANIC_TAKEOVER_SHOW_SECONDS))\n\t\t\tpanic_park_self();/'
+# M41: the handler does not look for the takeover's mark first.
+mutate M41 's/\tif \(takeover != 0U && takeover == \(unsigned\)hal_cpu_current\(\) \+ 1U\)\n\t\tpanic_takeover_reset\(\);\n//'
+# M42: the mark is set after the lines are drawn.
+mutate M42 's/(\tatomic_raw_store_release\(&panic_takeover_cpu, \(unsigned\)hal_cpu_current\(\) \+ 1U\);\n)//; s/(\t\t\(void\)panic_takeover_wait\(PANIC_TAKEOVER_SHOW_SECONDS\);\n\t\}\n)/$1\tatomic_raw_store_release(&panic_takeover_cpu, (unsigned)hal_cpu_current() + 1U);\n/'
+# M43: the handler resets on any mark, not only its own CPU's.
+mutate M43 's/takeover != 0U && takeover == \(unsigned\)hal_cpu_current\(\) \+ 1U/takeover != 0U/'
+# M44: the mark is not set when the owner's report had gone wrong.
+mutate M44 's/(\tatomic_raw_store_release\(&panic_takeover_cpu, \(unsigned\)hal_cpu_current\(\) \+ 1U\);\n)(.*?\tif \(panic_quiet == 0U\) \{\n)/$2$1/s'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"

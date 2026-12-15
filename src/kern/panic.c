@@ -29,6 +29,8 @@
  *   hal       A stop the HAL reported is received by kernel_fatal_handler().
  *             The HAL has printed and stopped the other CPUs, so the stop
  *             step is skipped; the rest is the same as for kern_fatal().
+ *             A CPU that the HAL stops while another CPU owns the panic
+ *             waits past the owner's wait and resets in its place.
  *   others    A CPU that sees panic_stop_request in a timer or notification
  *             handler parks through kern_panic_check_stop().
  */
@@ -84,6 +86,15 @@ static volatile unsigned panic_quiet;
 /* 1 once the owner has asked every other CPU to stop. */
 static volatile unsigned panic_stop_request;
 
+/* 0, or the CPU that resets in the owner's place plus 1; written once, by that CPU only. */
+static volatile unsigned panic_takeover_cpu;
+
+/* How many seconds past the panic's wait a CPU that took over waits for the owner to reset. */
+#define PANIC_TAKEOVER_SLACK_SECONDS 5U
+
+/* How many seconds a CPU that took over leaves its report on the screen before it resets. */
+#define PANIC_TAKEOVER_SHOW_SECONDS 2U
+
 /* How many 32-bit words a mask of one bit for each possible CPU takes. */
 #define PANIC_CPU_WORDS ((HAL_CPU_MAX + 31U) / 32U)
 
@@ -103,6 +114,9 @@ static int panic_can_reboot(void);
 static int panic_counter_runs(void);
 static void panic_park_self(void) __attribute__((noreturn));
 static void panic_halt_here(void) __attribute__((noreturn));
+static void panic_takeover(const char *record) __attribute__((noreturn));
+static void panic_takeover_reset(void) __attribute__((noreturn));
+static int panic_takeover_wait(uint32_t seconds);
 static void panic_stop_others(void);
 static unsigned panic_bit_set(volatile unsigned *bits, hal_cpu_id_t cpu);
 static unsigned panic_stopped_count(const struct hal_cpu_mask *asked, hal_cpu_id_t self);
@@ -204,7 +218,12 @@ __libc_panic(
  * start parks.  It then shows the console once more, counts down and
  * resets; or it parks when the policy or the platform halts.  A CPU that
  * enters while another CPU owns the panic keeps the same line in the ring
- * and parks.  Never returns.
+ * and parks, or, when the policy resets, waits for the owner's reset and,
+ * when none comes, resets in the owner's place: it first shows the console,
+ * draws its own line and a line that it takes over and waits a short
+ * while, but resets without drawing when the owner's report had gone wrong,
+ * and at once when the HAL stops this CPU again while it draws.  Never
+ * returns.
  */
 void
 kernel_fatal_handler(
@@ -217,9 +236,15 @@ kernel_fatal_handler(
 	const char *reason;
 	int owner;
 	int was_quiet;
+	unsigned takeover;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
+
+	/* A stop of the HAL while this CPU draws in the owner's place: the drawing is given up and the machine resets. */
+	takeover = atomic_raw_load_acquire(&panic_takeover_cpu);
+	if (takeover != 0U && takeover == (unsigned)hal_cpu_current() + 1U)
+		panic_takeover_reset();
 
 	/* Before the policy is read the ring, the console and the owner are not ready; this is the HAL's own halt. */
 	if (panic_policy.action == KERN_PANIC_ACTION_UNSET)
@@ -242,9 +267,9 @@ kernel_fatal_handler(
 	if (kern_log_console_current() == NULL)
 		kern_log_record_fatal(record);
 
-	/* A CPU that is not the owner has left its line in the ring and stops. */
+	/* A CPU that is not the owner has left its line in the ring; it stops, or resets if the owner never does. */
 	if (!owner)
-		panic_park_self();
+		panic_takeover(record);
 
 	/* Reads whether the boot was quiet before the console is shown, which ends it. */
 	was_quiet = kern_log_quiet();
@@ -824,6 +849,88 @@ panic_halt_here(void)
 	(void)hal_irq_disable();
 	for (;;)
 		hal_halt();
+}
+
+/*
+ * Waits a number of seconds by the counter; returns 0 if the counter cannot be read.
+ */
+static int
+panic_takeover_wait(
+	uint32_t seconds)
+{
+	uint64_t start;
+	uint64_t now;
+	uint64_t frequency;
+
+	/* Starts at the first reading. */
+	start = 0U;
+	frequency = 0U;
+	if (!kern_rtc_read_counter(&start, &frequency) || frequency == 0U)
+		return 0;
+
+	/* Reads until the wait is over. */
+	for (;;) {
+		now = 0U;
+		if (!kern_rtc_read_counter(&now, &frequency) || frequency == 0U)
+			return 0;
+		if (kern_panic_wait_over(start, now, frequency, seconds))
+			return 1;
+		hal_compiler_barrier();
+	}
+}
+
+/*
+ * Resets the machine in the place of the owner, and halts if that does not take effect.
+ *
+ * The stage is the owner's, so it is not written.
+ */
+static void
+panic_takeover_reset(void)
+{
+	/* Nothing on this CPU interrupts the reset. */
+	(void)hal_irq_disable();
+	if (kern_platform_panic_reset != NULL)
+		kern_platform_panic_reset();
+
+	/* The reset did not take effect; nothing more can be done. */
+	for (;;)
+		hal_halt();
+}
+
+/*
+ * Ends a CPU that entered while another CPU owns the panic.
+ *
+ * The HAL stopped the owner, or the owner is still reporting.  When the
+ * policy resets, waits past the owner's own wait and then resets in its
+ * place, after showing why; otherwise parks.
+ */
+static void
+panic_takeover(
+	const char *record)
+{
+	uint32_t seconds;
+
+	/* A machine that stays stopped keeps this CPU stopped too. */
+	if (!panic_can_reboot())
+		panic_park_self();
+
+	/* The owner resets within its wait; one that did not is taken to have stopped. */
+	seconds = panic_policy.wait_seconds + PANIC_TAKEOVER_SLACK_SECONDS;
+	if (!panic_takeover_wait(seconds))
+		panic_park_self();
+
+	/* Marks this CPU before drawing, so that a stop of the HAL while it draws resets. */
+	atomic_raw_store_release(&panic_takeover_cpu, (unsigned)hal_cpu_current() + 1U);
+
+	/* The owner's report went wrong, so a report is not drawn; the reset comes at once. */
+	if (panic_quiet == 0U) {
+		kern_text_reveal_fatal();
+		panic_puts(record);
+		panic_puts("panic: the CPU that owned the panic stopped; resetting in 2 s\n");
+		(void)panic_takeover_wait(PANIC_TAKEOVER_SHOW_SECONDS);
+	}
+
+	panic_takeover_reset();
 }
 
 /*
