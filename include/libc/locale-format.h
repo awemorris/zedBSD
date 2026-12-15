@@ -22,7 +22,9 @@ extern "C" {
 
 #define KERN_LOCALE_MAGIC "ZLOCALE1"
 #define KERN_LOCALE_MAGIC_SIZE 8U
-#define KERN_LOCALE_VERSION 1U
+#define KERN_LOCALE_VERSION 2U
+/* The oldest version a reader accepts: version 1 records hold only strings. */
+#define KERN_LOCALE_VERSION_MIN 1U
 #define KERN_LOCALE_HEADER_SIZE 28U
 #define KERN_LOCALE_ENTRY_SIZE 16U
 
@@ -110,6 +112,23 @@ enum kern_locale_key {
 	KERN_LOCALE_KEYS(KERN_LOCALE_ENUM)
 #undef KERN_LOCALE_ENUM
 	KERN_LOCALE_KEY_COUNT
+};
+
+/*
+ * Keys of the binary tables of a version 2 record.  Their entries follow
+ * the string keys (entries stay sorted by key); a value is a run of
+ * big-endian 32-bit words, its length a multiple of 4, with no terminator.
+ */
+enum kern_locale_blob {
+	KERN_LOCALE_BLOB_FIRST = 0x100,
+	KERN_LOCALE_BLOB_CTYPE_CLASS_NAMES = KERN_LOCALE_BLOB_FIRST,
+	KERN_LOCALE_BLOB_CTYPE_CLASSES,
+	KERN_LOCALE_BLOB_CTYPE_TOUPPER,
+	KERN_LOCALE_BLOB_CTYPE_TOLOWER,
+	KERN_LOCALE_BLOB_COLLATE_HEADER,
+	KERN_LOCALE_BLOB_COLLATE_CHARS,
+	KERN_LOCALE_BLOB_COLLATE_ELEMENTS,
+	KERN_LOCALE_BLOB_LIMIT
 };
 
 static inline uint32_t

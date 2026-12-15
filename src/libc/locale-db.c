@@ -24,6 +24,9 @@ struct zed_locale_record {
 	unsigned char *data;
 	size_t size;
 	const char *values[KERN_LOCALE_KEY_COUNT];
+	const unsigned char *blobs[KERN_LOCALE_BLOB_LIMIT -
+				   KERN_LOCALE_BLOB_FIRST];
+	uint32_t blob_sizes[KERN_LOCALE_BLOB_LIMIT - KERN_LOCALE_BLOB_FIRST];
 	unsigned utf8;
 	unsigned used;
 };
@@ -108,6 +111,42 @@ zed_locale_record_utf8(const struct zed_locale_record *record)
 	return record->utf8;
 }
 
+/*
+ * Returns a binary table of the record and its size in bytes, or NULL when
+ * the record holds no such table.  Only the size and the 4-byte alignment of
+ * the words are checked here; the reader of a table checks its shape.
+ */
+const unsigned char *
+zed_locale_record_blob(const struct zed_locale_record *record,
+		       enum kern_locale_blob blob, uint32_t *size)
+{
+	unsigned index;
+
+	if (size != NULL)
+		*size = 0;
+	if (blob < KERN_LOCALE_BLOB_FIRST || blob >= KERN_LOCALE_BLOB_LIMIT)
+		return NULL;
+	index = (unsigned)blob - (unsigned)KERN_LOCALE_BLOB_FIRST;
+	if (record->blobs[index] == NULL)
+		return NULL;
+	if (size != NULL)
+		*size = record->blob_sizes[index];
+	return record->blobs[index];
+}
+
+/* Returns the category a binary table belongs to, or -1 for a bad key. */
+static int
+blob_category(uint32_t key)
+{
+	if (key >= KERN_LOCALE_BLOB_CTYPE_CLASS_NAMES &&
+	    key <= KERN_LOCALE_BLOB_CTYPE_TOLOWER)
+		return LC_CTYPE;
+	if (key >= KERN_LOCALE_BLOB_COLLATE_HEADER &&
+	    key <= KERN_LOCALE_BLOB_COLLATE_ELEMENTS)
+		return LC_COLLATE;
+	return -1;
+}
+
 static int
 range_valid(size_t size, uint32_t offset, uint32_t length)
 {
@@ -123,10 +162,13 @@ record_validate(struct zed_locale_record *record)
 	uint32_t strings;
 	uint32_t index;
 	uint32_t previous = 0;
+	uint32_t version;
 
 	if (record->size < KERN_LOCALE_HEADER_SIZE ||
-	    memcmp(data, KERN_LOCALE_MAGIC, KERN_LOCALE_MAGIC_SIZE) != 0 ||
-	    kern_locale_get32(data + 8U) != KERN_LOCALE_VERSION ||
+	    memcmp(data, KERN_LOCALE_MAGIC, KERN_LOCALE_MAGIC_SIZE) != 0)
+		return 0;
+	version = kern_locale_get32(data + 8U);
+	if (version < KERN_LOCALE_VERSION_MIN || version > KERN_LOCALE_VERSION ||
 	    kern_locale_get32(data + 12U) != KERN_LOCALE_HEADER_SIZE)
 		return 0;
 	count = kern_locale_get32(data + 16U);
@@ -146,7 +188,23 @@ record_validate(struct zed_locale_record *record)
 		uint32_t offset = kern_locale_get32(entry + 8U);
 		uint32_t length = kern_locale_get32(entry + 12U);
 
-		if (key <= previous || key >= KERN_LOCALE_KEY_COUNT ||
+		if (key <= previous)
+			return 0;
+		if (key >= KERN_LOCALE_BLOB_FIRST) {
+			/* A binary table: only a version 2 record has them. */
+			if (version < 2U || key >= KERN_LOCALE_BLOB_LIMIT ||
+			    category != (uint32_t)blob_category(key) ||
+			    length % 4U != 0 || offset < strings ||
+			    !range_valid(record->size, offset, length))
+				return 0;
+			record->blobs[key - KERN_LOCALE_BLOB_FIRST] =
+			    data + offset;
+			record->blob_sizes[key - KERN_LOCALE_BLOB_FIRST] =
+			    length;
+			previous = key;
+			continue;
+		}
+		if (key >= KERN_LOCALE_KEY_COUNT ||
 		    category != (uint32_t)key_categories[key] ||
 		    offset < strings || length == UINT32_MAX ||
 		    !range_valid(record->size, offset, length + 1U) ||
