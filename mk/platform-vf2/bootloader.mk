@@ -44,8 +44,9 @@ $(EFI_DIR)/bootriscv64.bin: $(EFI_DIR)/bootriscv64.elf
 	$(OBJCOPY) -O binary $< $@
 
 $(EFI_DIR)/BOOTRISCV64.EFI: $(EFI_DIR)/bootriscv64.elf $(EFI_DIR)/bootriscv64.bin mk/platform-vf2/tools/make-bootriscv64.py mk/platform-vf2/tools/check-bootriscv64.py
-	$(PYTHON) mk/platform-vf2/tools/make-bootriscv64.py --force --elf $(EFI_DIR)/bootriscv64.elf --binary $(EFI_DIR)/bootriscv64.bin $@
-	$(PYTHON) mk/platform-vf2/tools/check-bootriscv64.py --elf $(EFI_DIR)/bootriscv64.elf $@
+	$(PYTHON) mk/platform-vf2/tools/make-bootriscv64.py --force --elf $(EFI_DIR)/bootriscv64.elf --binary $(EFI_DIR)/bootriscv64.bin $@.tmp
+	$(PYTHON) mk/platform-vf2/tools/check-bootriscv64.py --elf $(EFI_DIR)/bootriscv64.elf $@.tmp
+	mv -f $@.tmp $@
 
 -include $(EFI_OBJS:.o=.d)
 

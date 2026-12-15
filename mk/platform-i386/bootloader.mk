@@ -39,8 +39,9 @@ $(BUILD)/uefi/BOOTX32.EFI: $(BUILD)/uefi/bootx32.o \
 			   $(BUILD)/uefi/root-config.o \
 			   $(BUILD)/uefi/common-ufs-read.o \
 			   $(BUILD)/uefi/transition.o
-	$(EFI_LD) /subsystem:efi_application /entry:efi_main /base:0 /fixed:no /timestamp:0 /nodefaultlib /out:$@ $(filter %.o,$^)
-	@test -z "$$($(EFI_NM) -u $@ | grep -Ev ' (__bss_start__|__bss_end__|__end__|___tls_start__|___tls_end__)$$')" || { $(EFI_NM) -u $@; exit 1; }
+	$(EFI_LD) /subsystem:efi_application /entry:efi_main /base:0 /fixed:no /timestamp:0 /nodefaultlib /out:$@.tmp $(filter %.o,$^)
+	@test -z "$$($(EFI_NM) -u $@.tmp | grep -Ev ' (__bss_start__|__bss_end__|__end__|___tls_start__|___tls_end__)$$')" || { $(EFI_NM) -u $@.tmp; exit 1; }
+	@mv -f $@.tmp $@
 
 $(BUILD)/uefi/bootx32.o: $(UEFI_LOADER)/bootx32.c
 	@mkdir -p $(dir $@)
