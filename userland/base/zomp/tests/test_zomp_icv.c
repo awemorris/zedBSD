@@ -209,7 +209,11 @@ main(
 {
 	int status;
 
-	/* Runs as the child of case 5c: only the one-time setup, with the environment it was given. */
+	/*
+	 * Runs as the child of case 5c: the library's constructor has already
+	 * read the environment it was given (with 1 level); the call here
+	 * with another value must change and show nothing more.
+	 */
 	if (argc >= 2 && strcmp(argv[1], "init-child") == 0) {
 		zomp_icv_init(3);
 		return 0;
@@ -1458,9 +1462,13 @@ test_init(void)
 	struct zomp_task_icv task;
 	const char *format;
 
-	/* The first call fills zomp_global and sets the device ICVs from it. */
+	/*
+	 * The library's constructor made the first call at load, with the
+	 * levels the runtime builds (1), so zomp_global and the device ICVs
+	 * are filled and a call with another value changes nothing.
+	 */
 	zomp_icv_init(2);
-	CHECK_I64(zomp_global.levels_supported, 2);
+	CHECK_I64(zomp_global.levels_supported, 1);
 	CHECK(zomp_global.num_procs >= 1);
 	CHECK_I64(atomic_load_explicit(&zomp_device.nteams, memory_order_relaxed), zomp_global.nteams);
 	CHECK_I64(atomic_load_explicit(&zomp_device.teams_thread_limit, memory_order_relaxed), zomp_global.teams_thread_limit);
@@ -1477,7 +1485,7 @@ test_init(void)
 	/* A second call does nothing: neither the levels nor a changed device ICV. */
 	atomic_store_explicit(&zomp_device.nteams, 77, memory_order_relaxed);
 	zomp_icv_init(5);
-	CHECK_I64(zomp_global.levels_supported, 2);
+	CHECK_I64(zomp_global.levels_supported, 1);
 	CHECK_I64(atomic_load_explicit(&zomp_device.nteams, memory_order_relaxed), 77);
 }
 
@@ -1548,7 +1556,7 @@ run_init_child(
 static void
 test_init_environment(void)
 {
-	char *verbose_environment[] = { "OMP_DISPLAY_ENV=verbose", "OMP_NUM_THREADS=2,1", NULL };
+	char *verbose_environment[] = { "OMP_DISPLAY_ENV=verbose", "OMP_NUM_THREADS=2,1", "OMP_MAX_ACTIVE_LEVELS=3", NULL };
 	char *true_environment[] = { "OMP_DISPLAY_ENV=TRUE", "OMP_DYNAMIC=true", NULL };
 	char *false_environment[] = { "OMP_DISPLAY_ENV=false", "OMP_NUM_THREADS=3", NULL };
 	char *empty_environment[] = { NULL };
@@ -1556,14 +1564,21 @@ test_init_environment(void)
 	char output[8192];
 	int status;
 
-	/* verbose: the display with the runtime's own lines; levels 3 come from the child's call. */
+	/*
+	 * verbose: the display with the runtime's own lines.  The constructor
+	 * made the first call with the 1 level the runtime builds, so the
+	 * requested 3 active levels are clamped to 1 and nested is false; the
+	 * child's own call with 3 changes nothing and shows nothing again.
+	 */
 	status = run_init_child(verbose_environment, output, sizeof(output));
 	CHECK_I64(status, 0);
 	CHECK(strncmp(output, "OPENMP DISPLAY ENVIRONMENT BEGIN\n  _OPENMP = '200505'\n", 54) == 0);
 	CHECK(strstr(output, "  [host] OMP_NUM_THREADS = '2,1'\n") != NULL);
-	CHECK(strstr(output, "  [host] OMP_MAX_ACTIVE_LEVELS = '3'\n") != NULL);
-	CHECK(strstr(output, "  [host] OMP_NESTED = 'true'\n") != NULL);
-	CHECK(strstr(output, "  [host] ZOMP_LEVELS_SUPPORTED = '3'\n") != NULL);
+	CHECK(strstr(output, "  [host] OMP_MAX_ACTIVE_LEVELS = '1'\n") != NULL);
+	CHECK(strstr(output, "  [host] OMP_NESTED = 'false'\n") != NULL);
+	CHECK(strstr(output, "  [host] ZOMP_LEVELS_SUPPORTED = '1'\n") != NULL);
+	CHECK(strstr(output, "OPENMP DISPLAY ENVIRONMENT BEGIN\n") == output);
+	CHECK(strstr(output + 1, "OPENMP DISPLAY ENVIRONMENT BEGIN\n") == NULL);
 	CHECK(strstr(output, "  [host] ZOMP_NUM_PROCS = '") != NULL);
 	CHECK(strstr(output, "OPENMP DISPLAY ENVIRONMENT END\n") != NULL);
 
