@@ -745,6 +745,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/display/gmbus.c \
 	src/drivers/gpu/xe/display/hdmi.c \
 	src/drivers/gpu/xe/display/connector.c \
+	src/drivers/gpu/xe/display/cdclk.c \
 	src/drivers/gpu/xe/display/pipe.c \
 	src/drivers/gpu/xe/display/outputs.c \
 	src/drivers/gpu/xe/display/planes.c \
