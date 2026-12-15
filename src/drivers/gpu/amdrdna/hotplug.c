@@ -20,6 +20,15 @@
  * the stage itself act as if the line had read a level, which checks the
  * output's off and on without anybody at the cable.
  *
+ * The driver shows one output: the timing generator, the plane and the
+ * encoder's front end stay the firmware's, and only the encoder's back
+ * end, its transmitter, the AUX and I2C lines and the hot-plug line move.
+ * While the output's monitor is gone and another connector of the card has
+ * one, the output moves to the first such connector in the board's order
+ * once that monitor's EDID (and DisplayPort receiver) reads, and shows that
+ * monitor's preferred mode; it stays there while that monitor is
+ * connected, and a second monitor is not shown.
+ *
  * It takes the node's present and display locks (when the GPU device has
  * a display) and the display's mode lock, in that order, so it never
  * runs inside a presentation or a mode set.
@@ -65,11 +74,17 @@
 #define HOTPLUG_LOOK_FRAMES		30U
 #define HOTPLUG_FRAME_WAIT_US		50000U
 
+/* How long a connector settles before it is read again (an HDMI sink's hot-plug filter is 500 ms). */
+#define HOTPLUG_MOVE_RETRY_US		500000U
+
 static int hotplug_run(struct amdrdna_device *device, unsigned asked_level);
 static int hotplug_gone(struct amdrdna_device *device);
 static int hotplug_there(struct amdrdna_device *device);
 static int hotplug_short(struct amdrdna_device *device);
 static int hotplug_retrain(struct amdrdna_device *device);
+static int hotplug_move(struct amdrdna_device *device);
+static int hotplug_move_read(struct amdrdna_device *device, const struct amdrdna_output_place *place);
+static const char *hotplug_kind_name(unsigned kind);
 static uint32_t hotplug_frames(struct amdrdna_device *device, unsigned frames);
 
 /*
@@ -325,7 +340,10 @@ hotplug_run(
 	unsigned asked_level)
 {
 	struct amdrdna_node *node;
+	unsigned long irq;
 	bool monitor_in;
+	bool present;
+	int moved;
 	int error;
 
 	/* The line settles, then its level; a request names its own; a short pulse is acted on as it is. */
@@ -362,6 +380,16 @@ hotplug_run(
 			error = hotplug_gone(device);
 		}
 
+		/* The output's monitor is not there: another connector's monitor may take the output. */
+		irq = spin_lock_irqsave(&device->display.lock);
+		present = device->display.connected;
+		spin_unlock_irqrestore(&device->display.lock, irq);
+		if (!present) {
+			moved = hotplug_move(device);
+			if (error == 0)
+				error = moved;
+		}
+
 		mutex_unlock(&device->display.mode_lock);
 	}
 
@@ -376,6 +404,217 @@ hotplug_run(
 
 	/* Succeeded: the output follows the monitor. */
 	return 0;
+}
+
+/*
+ * Moves the output to another connector's monitor, when the output's own
+ * monitor is gone and another path of the board has one (its hot-plug
+ * line's level).  The paths are tried in the board's order: the transmitter
+ * is initialised by the video BIOS, the sink (EDID and, for DisplayPort,
+ * the receiver) is read (again after 500 ms when it does not, the way an
+ * HDMI sink's hot-plug settles) and only a sink that read and has a mode
+ * to show takes the output; a path that does not read is left out of this
+ * try.  The caller holds the node's display lock (when there is one) and
+ * the display's mode lock.  The output stays dark where it was when no
+ * path read.
+ *
+ * Returns 0 (the output moved, or there was nowhere to move to); ENOENT
+ * when no other output could be read; or the error of the mode set.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_link_encoder_hw_init: the transmitter initialised before its
+ * link is used) and
+ * drivers/gpu/drm/amd/display/dc/link/link_detection.c
+ * (detect_link_and_local_sink: a sink is read before the link takes it).
+ */
+static int
+hotplug_move(
+	struct amdrdna_device *device)
+{
+	struct amdrdna_output_place place;
+	struct amdrdna_timing preferred;
+	struct amdrdna_display *display;
+	const struct amdrdna_output_path *path;
+	unsigned long irq;
+	uint32_t connected;
+	uint32_t tried;
+	unsigned target;
+	unsigned old_back;
+	unsigned old_kind;
+	unsigned old_line;
+	unsigned front;
+	unsigned tries;
+	bool present;
+	bool empty;
+	bool dark_done;
+	int read;
+	int error;
+
+	/* The output's monitor and the others' lines, as the interrupts left them. */
+	display = &device->display;
+	irq = spin_lock_irqsave(&display->lock);
+	present = display->connected;
+	connected = display->others_connected;
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* Nowhere to move to: nothing is said. */
+	tried = 0U;
+	target = amdrdna_output_move_target(display->paths, display->path_count, device->gop.output, present, connected, tried);
+	if (target == AMDRDNA_OUTPUT_STAY)
+		return 0;
+
+	/* Tries the paths with a monitor in the board's order. */
+	dark_done = false;
+	for (tries = 0U; tries < display->path_count && target != AMDRDNA_OUTPUT_STAY; tries++) {
+		path = &display->paths[target];
+		place.transmitter = path->connector.transmitter;
+		place.kind = amdrdna_output_kind_of(path->connector.kind, true);
+		place.hotplug = path->hotplug;
+		place.tmds_by_edid = true;
+
+		/* The old output dark (once), then the transmitter of the path initialised as a driver does for every output at start. */
+		if (!dark_done) {
+			dark_done = true;
+			if (!display->output_dark) {
+				error = amdrdna_mode_output(device, false);
+				if (error != 0)
+					amdrdna_mark("A13 move note: the output's off failed (%d)", error);
+			}
+		}
+		error = amdrdna_mode_transmitter_init(device, path->connector.transmitter, path->connector.connector_object, path->hotplug);
+		if (error != 0)
+			amdrdna_mark("A13 move note: transmitter %c did not initialise (%d)", (int)('A' + path->connector.transmitter), error);
+
+		/* Reads the sink; once more after the line settled. */
+		read = hotplug_move_read(device, &place);
+		if (read != 0) {
+			kern_usleep_range(HOTPLUG_MOVE_RETRY_US, HOTPLUG_MOVE_RETRY_US + HOTPLUG_STEP_US);
+			read = hotplug_move_read(device, &place);
+		}
+		if (read != 0) {
+			empty = (device->sink_next.kind == AMDRDNA_OUTPUT_DP && device->sink_next.dp.branch && device->sink_next.dp.sink_count == 0U);
+			if (empty && read == ENOENT) {
+				amdrdna_mark("A13 move note: no display behind the converter on transmitter %c", (int)('A' + path->connector.transmitter));
+			} else {
+				amdrdna_mark("A13 move note: transmitter %c did not read (%d); trying the next path", (int)('A' + path->connector.transmitter), read);
+			}
+			tried |= 1U << target;
+			target = amdrdna_output_move_target(display->paths, display->path_count, device->gop.output, present, connected, tried);
+			continue;
+		}
+
+		/* A monitor that shows none of its modes here does not take the output. */
+		if (!amdrdna_sink_preferred(&device->sink_next, &preferred)) {
+			amdrdna_mark("A13 move note: the monitor on transmitter %c shows none of its modes here", (int)('A' + path->connector.transmitter));
+			tried |= 1U << target;
+			target = amdrdna_output_move_target(display->paths, display->path_count, device->gop.output, present, connected, tried);
+			continue;
+		}
+
+		/* The sink read and has a mode: the output moves. */
+		old_back = device->gop.output;
+		old_kind = device->gop.output_kind;
+		old_line = device->gop.output_hotplug;
+		front = device->gop.output_front;
+		amdrdna_mark("A13 move: transmitter %c (%s) -> %c (%s), hot-plug line %u -> %u",
+		    (int)('A' + old_back),
+		    hotplug_kind_name(old_kind),
+		    (int)('A' + place.transmitter),
+		    hotplug_kind_name(device->sink_next.kind),
+		    old_line,
+		    place.hotplug);
+
+		/* The output's place, the sink and the link (nothing is trained on the new one yet). */
+		device->gop.output = place.transmitter;
+		device->gop.output_kind = device->sink_next.kind;
+		device->gop.output_hotplug = place.hotplug;
+		device->sink_next.ready = true;
+		device->sink = device->sink_next;
+		display->link.good = false;
+		display->link.from_firmware = false;
+		display->moved = true;
+
+		/* The hot-plug line the interrupts follow now. */
+		irq = spin_lock_irqsave(&display->lock);
+		display->hotplug = place.hotplug;
+		display->has_hotplug = true;
+		display->short_on = (device->gop.output_kind == AMDRDNA_OUTPUT_DP);
+		display->connected = true;
+		spin_unlock_irqrestore(&display->lock, irq);
+		amdrdna_display_watch(device);
+
+		/* The front end joins the new back end. */
+		amdrdna_mode_move_encoder(device, front, old_back, device->gop.output, device->gop.output_kind);
+
+		/* The new monitor's preferred mode; the compositor learns of the new monitor whatever the set did. */
+		error = amdrdna_mode_set(device, &preferred, 0U);
+		amdrdna_display_topology_move(device);
+		if (error != 0) {
+			amdrdna_mark("A13 move fail: the mode %ux%u was not set (%d)", preferred.width, preferred.height, error);
+			return error;
+		}
+
+		/* Succeeded: the output shows the monitor of the other connector. */
+		amdrdna_mark("A13 move ok %ux%u@%u.%03u",
+		    preferred.width,
+		    preferred.height,
+		    (unsigned)(preferred.refresh_millihz / 1000U),
+		    (unsigned)(preferred.refresh_millihz % 1000U));
+		return 0;
+	}
+
+	/* No other output could be read: the output stays dark where it was. */
+	amdrdna_mark("A13 move fail: no other output could be read");
+	return ENOENT;
+}
+
+/*
+ * Reads the sink on a path the output may move to: 0 when it read, and a
+ * DisplayPort converter has a display behind it; else the error (ENOENT
+ * for a converter with none).
+ */
+static int
+hotplug_move_read(
+	struct amdrdna_device *device,
+	const struct amdrdna_output_place *place)
+{
+	struct amdrdna_sink *next;
+	int read;
+
+	/* The sink, into the thread's own record. */
+	next = &device->sink_next;
+	read = amdrdna_sink_read_at(device, place, next);
+	if (read != 0)
+		return read;
+
+	/* A converter with no display behind it has nothing to show. */
+	if (next->kind == AMDRDNA_OUTPUT_DP && next->dp.branch && next->dp.sink_count == 0U)
+		return ENOENT;
+
+	/* Succeeded: a sink to show. */
+	return 0;
+}
+
+/* Names a signal for the log. */
+static const char *
+hotplug_kind_name(
+	unsigned kind)
+{
+	/* The signals the driver drives. */
+	switch (kind) {
+	case AMDRDNA_OUTPUT_DP:
+		return "DP";
+	case AMDRDNA_OUTPUT_HDMI:
+		return "HDMI";
+	case AMDRDNA_OUTPUT_DVI:
+		return "DVI";
+	default:
+		break;
+	}
+
+	/* Another one. */
+	return "other";
 }
 
 /*

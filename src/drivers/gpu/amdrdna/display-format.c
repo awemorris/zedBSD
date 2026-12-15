@@ -605,6 +605,57 @@ amdrdna_output_kind_of(
 }
 
 /*
+ * Picks the display path the output moves to.
+ *
+ * The output stays while its own monitor is there.  Without it, the first
+ * path of the board, in the board's order, whose hot-plug line says a
+ * monitor is connected, that has a connector the driver drives, that is
+ * not the output's own and that was not tried yet is the one.
+ */
+unsigned
+amdrdna_output_move_target(
+	const struct amdrdna_output_path *paths,
+	unsigned count,
+	unsigned transmitter,
+	bool present,
+	uint32_t connected,
+	uint32_t tried)
+{
+	unsigned index;
+
+	/* The output's own monitor is there: the output stays. */
+	if (present)
+		return AMDRDNA_OUTPUT_STAY;
+
+	/* The first path with a monitor, in the board's order. */
+	for (index = 0U; index < count; index++) {
+		/* The output's own transmitter is not a place to move to. */
+		if (paths[index].connector.transmitter == transmitter)
+			continue;
+
+		/* A connector the driver does not drive. */
+		if (paths[index].connector.kind == AMDRDNA_CONNECTOR_OTHER)
+			continue;
+
+		/* A path already tried this time. */
+		if (index < 32U && (tried & (1U << index)) != 0U)
+			continue;
+
+		/* A path without a line, or whose line says no monitor is there. */
+		if (paths[index].hotplug >= 32U)
+			continue;
+		if ((connected & (1U << paths[index].hotplug)) == 0U)
+			continue;
+
+		/* Succeeded: the path. */
+		return index;
+	}
+
+	/* No path with a monitor: stay. */
+	return AMDRDNA_OUTPUT_STAY;
+}
+
+/*
  * The encoder back end's control: bits 14:8 choose the front end the back
  * end takes its stream from (one bit each), and bits 18:16 are the mode
  * (0 for DisplayPort SST, 2 for DVI, 3 for HDMI).
