@@ -3177,6 +3177,10 @@ tty_background(
 		if (signal_fatal_pending(thread_current()) != SIGNAL_FATAL_NONE)
 			return EINTR;
 
+		/* A signal already deliverable is taken before the group is stopped. */
+		if (signal_pending_unblocked(thread_current()))
+			return EINTR;
+
 		/*
 		 * The default action consumes the signal by stopping this
 		 * process.  Other members of the group receive an ordinary
@@ -3192,6 +3196,14 @@ tty_background(
 		 * access the terminal may now permit.
 		 */
 		if (signal_fatal_pending(thread_current()) != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		/*
+		 * A signal that came during the stop reaches user mode before the
+		 * terminal is tried again; the call restarts after an SA_RESTART
+		 * handler and stops anew if the group is still in the background.
+		 */
+		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
 
 		/* SIGCONT does not necessarily foreground the group. */

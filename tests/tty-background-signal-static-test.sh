@@ -1,0 +1,65 @@
+#!/bin/sh
+# Static check of how tty_background() takes a deliverable signal: the shape of
+# the code in tty.c, which has no host test harness.  The function returns
+# EINTR when a signal is already deliverable, before the group is stopped and
+# again after the stop, so that the signal reaches user mode instead of the
+# thread stopping once more.
+#
+#   sh tests/tty-background-signal-static-test.sh [ROOT [TTY.C]]
+#
+# The optional TTY.C names a copy of src/kern/tty/tty.c to check (the mutation
+# check uses it).  A failed check prints a line starting with "FAIL:"; the last
+# line is `tty-background-signal-static-test: PASS` or `FAIL`.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=${1:-$(cd "$(dirname -- "$0")/.." && pwd)}
+TTY=${2:-$ROOT/src/kern/tty/tty.c}
+exec /usr/bin/python3 -I - "$TTY" <<'PY'
+import sys
+
+failed = 0
+
+
+def check(ok, what):
+    global failed
+    if not ok:
+        print("FAIL: " + what)
+        failed = 1
+
+
+tty = open(sys.argv[1]).read()
+begin = tty.index("\ntty_background(\n")
+body = tty[begin:tty.index("\n}\n", begin)]
+
+pending = "signal_pending_unblocked(thread_current())"
+check(body.count(pending) == 2,
+      "tty_background has two checks for a deliverable signal")
+check(body.count("signal_fatal_pending(") == 2,
+      "tty_background has two fatal checks")
+
+fatal_before = body.find("signal_fatal_pending(")
+fatal_after = body.rfind("signal_fatal_pending(")
+group = body.find("process_signal_pgrp_except(")
+stop = body.find("process_stop_current(signo);")
+before = body.find(pending)
+after = body.rfind(pending)
+end = len(body)
+
+# The first check follows the fatal check and precedes the signal to the group.
+check(0 <= fatal_before < before < group,
+      "tty_background: the check for a deliverable signal before the stop "
+      "follows the fatal check and precedes the signal to the group")
+# The second follows the stop and its fatal check, and ends the loop.
+check(0 <= stop < fatal_after < after < end,
+      "tty_background: the check for a deliverable signal after the stop "
+      "follows the stop and its fatal check")
+# Each check ends the call with EINTR.
+for name, at in (("before", before), ("after", after)):
+    if at >= 0:
+        tail = body[at:].split("\n")
+        check(len(tail) > 1 and tail[1].strip() == "return EINTR;",
+              "tty_background: the check " + name + " the stop returns EINTR")
+
+print("tty-background-signal-static-test: " + ("FAIL" if failed else "PASS"))
+sys.exit(failed)
+PY

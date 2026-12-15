@@ -10,7 +10,10 @@
  * pending states make a thread sure to leave without returning to user
  * mode: a SIGKILL for the thread or its process (whatever the signal mask
  * says), an exiting process, and an exec's request to retire the thread.
- * Other signals must not count.
+ * Other signals must not count.  It also checks signal_pending_unblocked(),
+ * which tty_background() asks for a signal to deliver: handlers, masks,
+ * ignored dispositions and the signals another thread's sigtimedwait()
+ * claims.
  *
  * The kernel source src/kern/proc/signal.c is included into this file.  The
  * spin locks are replaced by ones that record which lock is held, and every
@@ -111,6 +114,7 @@ UNUSED_STUB(thread_exit);
 
 static struct process process;
 static struct thread thread;
+static struct thread other;
 
 /* Starts each case from a live process with nothing pending. */
 static void
@@ -118,6 +122,7 @@ reset(void)
 {
 	memset(&process, 0, sizeof(process));
 	memset(&thread, 0, sizeof(thread));
+	memset(&other, 0, sizeof(other));
 	process.state = PROCESS_RUNNING;
 	thread.proc = &process;
 	held_lock = NULL;
@@ -188,6 +193,60 @@ main(void)
 	thread.signal_pending = SIGNAL_BIT(SIGKILL);
 	thread.terminate_requested = 1;
 	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_NONE);
+	CHECK(lock_takes == 0);
+
+	/* S11: a signal with a handler is deliverable until it is blocked. */
+	reset();
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	process.signal_pending = SIGNAL_BIT(SIGINT);
+	CHECK(signal_pending_unblocked(&thread) == 1);
+	thread.signal_mask = SIGNAL_BIT(SIGINT);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+
+	/* S12: an ignored signal and an ignored-by-default one do not count. */
+	reset();
+	process.signal_actions[SIGINT].handler = (uintptr_t)SIG_IGN;
+	process.signal_pending = SIGNAL_BIT(SIGINT) | SIGNAL_BIT(SIGCHLD);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+
+	/* S13: a handler makes SIGCONT deliverable; the default does not. */
+	reset();
+	process.signal_pending = SIGNAL_BIT(SIGCONT);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+	process.signal_actions[SIGCONT].handler = 0x1000U;
+	CHECK(signal_pending_unblocked(&thread) == 1);
+
+	/* S14: a default action that ends the process is deliverable. */
+	reset();
+	thread.signal_pending = SIGNAL_BIT(SIGTERM);
+	CHECK(signal_pending_unblocked(&thread) == 1);
+
+	/* S15: a process signal a sigtimedwait() of another thread claims is not. */
+	reset();
+	process.signal_actions[SIGUSR1].handler = 0x1000U;
+	process.signal_pending = SIGNAL_BIT(SIGUSR1);
+	process.threads = &other;
+	other.proc_next = &thread;
+	thread.proc_next = NULL;
+	other.proc = &process;
+	other.signal_waiting = 1;
+	other.signal_wait_set = SIGNAL_BIT(SIGUSR1);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+	other.signal_waiting = 0;
+	CHECK(signal_pending_unblocked(&thread) == 1);
+
+	/* S16: the lock is taken once and released; no thread or process. */
+	reset();
+	process.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_pending_unblocked(&thread) == 1);
+	CHECK(lock_takes == 1);
+	CHECK(lock_releases == 1);
+	CHECK(held_lock == NULL);
+	reset();
+	CHECK(signal_pending_unblocked(NULL) == 0);
+	thread.proc = NULL;
+	thread.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_pending_unblocked(&thread) == 0);
 	CHECK(lock_takes == 0);
 
 	printf("signal-fatal-host-test: PASS\n");
