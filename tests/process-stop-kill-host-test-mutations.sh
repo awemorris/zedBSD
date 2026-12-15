@@ -119,6 +119,37 @@ mutate pm4 '	while (process->stop_requested) {
 mutate pm5 '			if (thread->state == THREAD_SLEEPING)
 				sched_wakeup(thread);' '			if (thread->state == THREAD_SLEEPING)
 				(void)thread;'
+# rm1: a thread that exec retires does not leave the stop.
+mutate rm1 '		if (curthread->terminate_requested)
+			break;
+' ''
+# rm2: the retire check comes before the kill check.
+mutate rm2 '		if (signal_kill_pending_locked(curthread)) {
+			(void)process_continue_locked(process, 0);
+			break;
+		}
+
+		/*
+		 * A thread that exec retires leaves the stop without ending
+		 * it: the stop stays for the threads that remain, and the
+		 * thread that execs takes it on its way back to user mode.
+		 */
+		if (curthread->terminate_requested)
+			break;
+' '		if (curthread->terminate_requested)
+			break;
+
+		if (signal_kill_pending_locked(curthread)) {
+			(void)process_continue_locked(process, 0);
+			break;
+		}
+'
+# rm3: the retired thread ends the stop as it leaves.
+mutate rm3 '		if (curthread->terminate_requested)
+			break;' '		if (curthread->terminate_requested) {
+			(void)process_continue_locked(process, 0);
+			break;
+		}'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

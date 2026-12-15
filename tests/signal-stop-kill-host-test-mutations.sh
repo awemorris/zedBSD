@@ -28,7 +28,8 @@ build_run() {
 		-I"$ROOT/include/libc" -I"$ROOT/src" \
 		"$ROOT/tests/signal-stop-kill-host-test.c" -o "$WORK/$1" \
 		>"$WORK/$1.log" 2>&1 || return 2
-	"$WORK/$1" >>"$WORK/$1.log" 2>&1
+	timeout 60 "$WORK/$1" >>"$WORK/$1.log" 2>&1 && return 0
+	return 1
 }
 
 # mutate ID OLD NEW: replaces the first OLD (an exact string) with NEW in a
@@ -47,12 +48,25 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
 		survived=$((survived + 1))
 		return
 	fi
-	if build_run "$id" "$WORK/$id.c"; then
+	build_run "$id" "$WORK/$id.c"
+	case $? in
+	0)
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
-	else
-		echo "$id: KILLED"
-	fi
+		;;
+	1)
+		if grep -q '^FAIL ' "$WORK/$id.log"; then
+			echo "$id: KILLED ($(grep -m1 '^FAIL ' "$WORK/$id.log"))"
+		else
+			echo "$id: FAILED WITHOUT A CHECK"
+			survived=$((survived + 1))
+		fi
+		;;
+	*)
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+		;;
+	esac
 }
 
 build_run base "$SRC" || { echo "unmutated source fails"; cat "$WORK/base.log"; exit 1; }
@@ -73,6 +87,9 @@ mutate sm2 '	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
 mutate sm3 '	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
 		return SIGNAL_STOP_RETURN_INTERRUPT;' '	if (signal_kill_pending(thread))
 		return SIGNAL_STOP_RETURN_INTERRUPT;'
+# dm1: a thread that exec retires takes any signal, not only a kill.
+mutate dm1 '	if (thread->terminate_requested &&
+	    !signal_kill_pending_locked(thread)) {' '	if (0) {'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

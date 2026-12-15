@@ -99,6 +99,45 @@ check(body.count("stop_ack_count++") == 1 and
       body.find("stop_ack_count++") > loop,
       "process_stop_current acknowledges only in the loop")
 
+# process.c: the loop leaves for a thread that exec retires, after the kill
+# check and before the acknowledgement, without ending the stop.
+retire = body.find("curthread->terminate_requested", loop)
+check(retire >= 0, "process_stop_current tests terminate_requested in the loop")
+check(retire >= 0 and inside < retire < body.find("stop_ack_count++"),
+      "process_stop_current: the retire check is after the kill check and "
+      "before the acknowledgement")
+if retire >= 0:
+    after = body[retire:retire + 120].split("\n")
+    check(after[1].strip() == "break;",
+          "process_stop_current: a retired thread breaks out of the loop")
+
+# signal.c: a thread that exec retires takes only a kill in the delivery, and
+# exits after it in the return-to-user handler.
+signal = open(root + "/src/kern/proc/signal.c").read()
+begin = signal.index("\nsignal_deliver_on_user_return(\n")
+body = signal[begin:signal.index("\n}\n", begin)]
+label = body.find("\nretry:\n")
+guard = body.find("thread->terminate_requested &&", label)
+gather = body.find("pending = (thread->signal_pending", label)
+check(label >= 0 and 0 <= label < guard < gather,
+      "signal_deliver_on_user_return: the retire guard is between retry and "
+      "the gathering of pending signals")
+if guard >= 0:
+    check("!signal_kill_pending_locked(thread)" in body[guard:guard + 80],
+          "signal_deliver_on_user_return: the retire guard lets a kill pass")
+    check("return;" in body[guard:gather],
+          "signal_deliver_on_user_return: the retire guard returns")
+
+begin = signal.index("\nkernel_user_return_handler(\n")
+body = signal[begin:signal.index("\n}\n", begin)]
+deliver = body.find("signal_deliver_on_user_return();")
+exit_at = body.find("thread_exit(0);", deliver)
+close = body.find("hal_irq_disable()", deliver)
+check(deliver >= 0 and deliver < exit_at < close,
+      "kernel_user_return_handler: a retired thread exits after the delivery")
+check("curthread->terminate_requested" in body[deliver:exit_at],
+      "kernel_user_return_handler: the exit is for a retired thread")
+
 print("stop-kill-static-test: " + ("FAIL" if failed else "PASS"))
 sys.exit(failed)
 PY
