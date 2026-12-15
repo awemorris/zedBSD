@@ -34,6 +34,7 @@
 #include "kern/lock.h"
 #include "kern/net.h"
 #include "kern/page.h"
+#include "kern/panic.h"
 #include "kern/platform.h"
 #include "kern/process.h"
 #include "kern/random.h"
@@ -309,6 +310,33 @@ kern_memory_get_stats(
 }
 
 /*
+ * Starts the thread that panics on purpose when panic.test= asks for one.
+ */
+int
+kern_panic_test_start(void)
+{
+	struct thread *thread;
+	int error;
+
+	/* Nothing is started unless a test panic was asked for. */
+	if (!kern_panic_test_pending())
+		return 0;
+
+	/* Creates the thread, and runs it as the other one-shot kernel threads are. */
+	error = kthread_create(kern_panic_test_main, NULL,
+			       SCHED_PRIORITY_DEFAULT, &thread);
+	if (error != 0) {
+		kern_logf("panic: the test panic thread is not started (%d)\n",
+			  error);
+		return error;
+	}
+	thread->detached = 1;
+	thread_start(thread);
+
+	return 0;
+}
+
+/*
  * Enters the kernel from the boot loader on the boot CPU.
  *
  * The subsystems come up in dependency order, the secondary CPUs are
@@ -340,6 +368,9 @@ kernel_entry(
 	quiet = kern_boot_parameters_token_present(hal_get_arch_handoff("boot.command-line"), "kmsg=quiet");
 	if (quiet)
 		kern_log_set_quiet(1);
+
+	/* Reads what a panic does, so that a panic from here on follows panic.action=. */
+	kern_panic_init(hal_get_arch_handoff("boot.command-line"));
 	kern_logf("boot: kernel heap, process, and scheduler initialization\n");
 	kern_heap_init(&kernel_heap, kernel_heap_storage, KERNEL_HEAP_SIZE);
 #ifdef KERN_KERNEL_HEAP_TRACE
@@ -411,6 +442,9 @@ kernel_entry(
 	if (error != 0)
 		kern_logf("lockup: the detector is not started (%d)\n", error);
 
+	/* Starts the thread that panics on purpose when panic.test= asks for one. */
+	(void)kern_panic_test_start();
+
 	/* Starts the reaper and the network stack. */
 	if (process_reaper_start() != 0)
 		hal_fatal(__FILE__, __LINE__,
@@ -453,6 +487,9 @@ void
 kernel_secondary_entry(
 	hal_cpu_id_t cpu)
 {
+	/* A CPU started while a panic is stopping the others stops too. */
+	kern_panic_check_stop();
+
 	/* Refuses the boot CPU or a CPU that is not the caller. */
 	if (cpu == 0 || cpu != hal_cpu_current())
 		hal_fatal(__FILE__, __LINE__, "invalid secondary CPU entry");

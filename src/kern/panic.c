@@ -10,8 +10,13 @@
  */
 
 #include "hal/hal.h"
+#include "kern/atomic.h"
+#include "kern/boot.h"
+#include "kern/clock.h"
 #include "kern/klog.h"
 #include "kern/panic.h"
+#include "kern/platform.h"
+#include "kern/sched.h"
 #include "kern/text-display.h"
 #include <stddef.h>
 #include <kern/kcrt.h>
@@ -33,6 +38,44 @@ static const char *const panic_parameter_names[PANIC_PARAMETER_COUNT] = {
 	"panic.test"
 };
 
+/*
+ * The policy, written once by kern_panic_init() before any other CPU runs
+ * and only read after it.  Zero until then, which is an action of UNSET and
+ * so a halt.
+ */
+static struct kern_panic_policy panic_policy;
+
+/* 0 while no panic is under way, else the number of the CPU that owns it, plus 1. */
+static volatile unsigned panic_owner;
+
+/* The enum kern_panic_stage of the owner; only the owner writes it. */
+static volatile unsigned panic_stage;
+
+/* How many times the owner has entered the panic path; only the owner writes it. */
+static volatile unsigned panic_depth;
+
+/* 1 once the owner prints nothing more; only the owner writes it. */
+static volatile unsigned panic_quiet;
+
+/* 1 once the owner has asked every other CPU to stop. */
+static volatile unsigned panic_stop_request;
+
+/* How many other CPUs have stopped for the panic. */
+static volatile unsigned panic_parked;
+
+/* The address the fault test loads from, held in a variable so the load is a real one. */
+static volatile uintptr_t panic_test_fault_address = KERN_PANIC_TEST_FAULT_ADDRESS;
+
+static void panic_puts(const char *string);
+static void panic_put_number(unsigned number);
+static int panic_enter(void);
+static int panic_can_reboot(void);
+static void panic_park_self(void) __attribute__((noreturn));
+static void panic_halt_here(void) __attribute__((noreturn));
+static void panic_stop_others(void);
+static void panic_wait(void);
+static void panic_finish(void) __attribute__((noreturn));
+static void panic_reset_now(void) __attribute__((noreturn));
 static int panic_is_separator(char byte);
 static int panic_token_next(const char *line, size_t capacity, size_t *position, const char **token, size_t *length);
 static int panic_token_value(const char *token, size_t token_length, const char *name, const char **value, size_t *value_length);
@@ -59,15 +102,45 @@ __stdio_console_write(
 }
 
 /*
- * Writes a terminated string through the console character path.
+ * Writes a terminated string to the console on the panic path.
+ *
+ * Once the kernel's own console is the one drawn on, this goes through
+ * the character write that takes its lock for a bounded time and never
+ * wakes a reader, so that a lock held by a stopped CPU cannot keep the
+ * report from reaching the reset.  A console another platform published,
+ * or the HAL's early console, is written as before.  Nothing is written
+ * once a nested panic has asked for silence.
  */
 static void
 panic_puts(
 	const char *string)
 {
+	/* A nested panic prints nothing more. */
+	if (panic_quiet != 0U)
+		return;
+
 	/* Emits every byte in order; the fatal record keeps the text in the ring. */
-	while (*string != '\0')
-		kern_log_console_putc((unsigned char)*string++);
+	while (*string != '\0') {
+		if (kern_log_console_current() == kern_text_kernel_putc)
+			kern_text_putc_fatal((unsigned char)*string);
+		else
+			kern_log_console_putc((unsigned char)*string);
+		string++;
+	}
+}
+
+/*
+ * Writes a number in decimal to the console on the panic path.
+ */
+static void
+panic_put_number(
+	unsigned number)
+{
+	char digits[16];
+
+	/* Formats into a buffer on the stack; no allocation. */
+	(void)kern_snprintf(digits, sizeof(digits), "%u", number);
+	panic_puts(digits);
 }
 
 /*
@@ -77,37 +150,17 @@ __attribute__((noreturn)) void
 __libc_panic(
 	const char *message)
 {
-	char record[256];
-	const char *reason;
-
-	/* Nothing on this CPU interrupts the stop from here on. */
-	(void)hal_irq_disable();
-
-	/* Names a panic that came without a message. */
-	reason = message;
-	if (reason == NULL)
-		reason = "unknown";
-
-	/* Keeps the reason in the ring, where a debugger or a later dmesg reads it (BUG-158). */
-	(void)kern_snprintf(record, sizeof(record), "kernel panic: %s\n", reason);
-	kern_log_record_fatal(record);
-
-	/* The console is shown for the panic, over a quiet boot or a graphics mode. */
-	kern_text_reveal_fatal();
-
-	/* Prints the panic message, substituting a marker for a missing one. */
-	panic_puts("kernel panic: ");
-	panic_puts(reason);
-	panic_puts("\n");
-
-	/* Halts permanently with interrupts disabled. */
-	(void)hal_irq_disable();
-	for (;;)
-		hal_halt();
+	/* A fatal condition of the libc subset is a fatal condition of the kernel. */
+	kern_fatal("libc", 0, message);
 }
 
 /*
  * Reports a fatal kernel condition and stops the machine.
+ *
+ * The first CPU to get here owns the panic.  It records the stop in the
+ * ring, shows the console, and then either resets the machine after the
+ * wait the policy gives, or asks the other CPUs to stop and leaves the
+ * stop to the HAL.
  */
 void
 kern_fatal(
@@ -116,11 +169,16 @@ kern_fatal(
 	const char *message)
 {
 	char record[256];
+	char caller[48];
 	const char *site;
 	const char *reason;
+	int owner;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
+
+	/* Takes the entry first, so that a fault in the work below is a nested panic. */
+	owner = panic_enter();
 
 	/* Names a stop that came without a site or a message. */
 	site = file;
@@ -135,18 +193,33 @@ kern_fatal(
 			    site, line, reason);
 	kern_log_record_fatal(record);
 
+	/* A CPU that is not the owner has left its line in the ring and stops. */
+	if (!owner)
+		panic_park_self();
+
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
-	/* The HAL owns the stop; it records the site and never returns. */
+	/* Names the caller, which the HAL's own trace no longer starts with. */
+	(void)kern_snprintf(caller, sizeof(caller), "fatal: caller %lx\n",
+			    (unsigned long)(uintptr_t)__builtin_return_address(0));
+	kern_log_record_fatal(caller);
+	panic_puts(caller);
+
+	/* Resets after the wait when the policy and the platform allow it. */
+	if (panic_can_reboot()) {
+		panic_puts(record);
+		panic_finish();
+	}
+
+	/* Otherwise the other CPUs stop first and the HAL owns the stop; it records the site and never returns. */
+	panic_stage = KERN_PANIC_STAGE_HALTING;
+	panic_stop_others();
 	hal_fatal(file, line, message);
 
 	/* The HAL does not return; this keeps the stop in place if it ever did. */
-	(void)hal_irq_disable();
-	for (;;)
-		hal_halt();
+	panic_halt_here();
 }
-
 /*
  * Fills a policy with the defaults.
  */
@@ -406,18 +479,49 @@ void
 kern_panic_init(
 	const char *line)
 {
-	/* Nothing is read. */
-	(void)line;
+	unsigned bits;
+
+	/* Reads the three parameters; one that is refused keeps its default. */
+	bits = kern_panic_policy_read(line, KERN_BOOT_PARAMETERS_STORAGE_SIZE,
+				      &panic_policy);
+
+	/* Says what a panic will do. */
+	if (panic_policy.action == KERN_PANIC_ACTION_HALT)
+		kern_logf("panic: a panic halts the machine (panic.action=halt)\n");
+	else if (kern_platform_panic_reset == NULL)
+		kern_logf("panic: a panic halts the machine: this platform has no reset for it\n");
+	else
+		kern_logf("panic: a panic reboots the machine after %u s (panic.action=halt keeps it stopped)\n",
+			  (unsigned)panic_policy.wait_seconds);
+
+	/* Says which parameters were not used as written. */
+	if ((bits & KERN_PANIC_POLICY_BAD_ACTION) != 0U)
+		kern_logf("panic: panic.action= is not reboot or halt, or is given twice; the default is used\n");
+	if ((bits & KERN_PANIC_POLICY_BAD_WAIT) != 0U)
+		kern_logf("panic: panic.wait= is not a number of seconds, or is given twice; the default is used\n");
+	if ((bits & KERN_PANIC_POLICY_CLAMPED_WAIT) != 0U)
+		kern_logf("panic: panic.wait= is above %u s; %u s is used\n",
+			  (unsigned)KERN_PANIC_WAIT_MAX_SECONDS,
+			  (unsigned)KERN_PANIC_WAIT_MAX_SECONDS);
+	if ((bits & KERN_PANIC_POLICY_BAD_TEST) != 0U)
+		kern_logf("panic: panic.test= is not SECONDS[,fatal|,fault] within %u s, or is given twice; no test panic\n",
+			  (unsigned)KERN_PANIC_TEST_MAX_SECONDS);
+
+	/* Says when a test panic comes. */
+	if (panic_policy.test_kind != KERN_PANIC_TEST_NONE)
+		kern_logf("panic: a test panic (%s) comes in %u s, as panic.test= asks\n",
+			  panic_policy.test_kind == KERN_PANIC_TEST_FAULT ? "fault" : "fatal",
+			  (unsigned)panic_policy.test_seconds);
 }
 
 /*
- * Starts the thread that panics on purpose when panic.test= asks for one.
+ * Reports whether panic.test= asked for a test panic.
  */
 int
-kern_panic_test_start(void)
+kern_panic_test_pending(void)
 {
-	/* No test is started. */
-	return 0;
+	/* A valid panic.test= left a kind. */
+	return panic_policy.test_kind != KERN_PANIC_TEST_NONE;
 }
 
 /*
@@ -430,11 +534,40 @@ kern_panic_fault(
 	uintptr_t address,
 	uintptr_t error_code)
 {
-	/* The stop is left to the HAL. */
-	(void)vector;
-	(void)pc;
-	(void)address;
-	(void)error_code;
+	char record[160];
+	int owner;
+
+	/* Nothing on this CPU interrupts the stop from here on. */
+	(void)hal_irq_disable();
+
+	/* Takes the entry first, so that a fault in the work below is a nested panic. */
+	owner = panic_enter();
+
+	/* Keeps the fault in the ring, where a debugger or a later dmesg reads it. */
+	(void)kern_snprintf(record, sizeof(record),
+			    "fatal: supervisor fault vector=%lu pc=0x%lx address=0x%lx error=0x%lx\n",
+			    (unsigned long)vector,
+			    (unsigned long)pc,
+			    (unsigned long)address,
+			    (unsigned long)error_code);
+	kern_log_record_fatal(record);
+
+	/* A CPU that is not the owner has left its line in the ring and stops. */
+	if (!owner)
+		panic_park_self();
+
+	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
+	kern_text_reveal_fatal();
+
+	/* Resets after the wait when the policy and the platform allow it. */
+	if (panic_can_reboot()) {
+		panic_puts(record);
+		panic_finish();
+	}
+
+	/* Otherwise the other CPUs stop and the HAL prints the registers and halts. */
+	panic_stage = KERN_PANIC_STAGE_HALTING;
+	panic_stop_others();
 }
 
 /*
@@ -443,7 +576,273 @@ kern_panic_fault(
 void
 kern_panic_check_stop(void)
 {
-	/* No panic stops the others. */
+	/* Most of the time no panic is under way. */
+	if (atomic_raw_load_acquire(&panic_stop_request) == 0U)
+		return;
+
+	/* The CPU that asked is the one that goes on. */
+	if (atomic_raw_load_acquire(&panic_owner) == (unsigned)hal_cpu_current() + 1U)
+		return;
+
+	panic_park_self();
+}
+
+/*
+ * Takes the panic path's entry on this CPU.
+ *
+ * Returns 1 for the first entry of the panic, which then reports it, and
+ * 0 for a CPU that entered while another CPU owns the panic: the caller
+ * keeps its line in the ring and stops.  A second entry on the owner never
+ * returns; it goes on as kern_panic_reentry_step() says.
+ */
+static int
+panic_enter(void)
+{
+	enum kern_panic_reentry step;
+	unsigned self;
+	unsigned expected;
+
+	/* Names this CPU as the owner when no CPU is. */
+	self = (unsigned)hal_cpu_current() + 1U;
+	expected = 0U;
+	if (atomic_raw_compare_exchange(&panic_owner, &expected, self)) {
+		panic_depth = 1U;
+		panic_quiet = 0U;
+		panic_stage = KERN_PANIC_STAGE_REPORT;
+		return 1;
+	}
+
+	/* Another CPU is panicking. */
+	if (expected != self)
+		return 0;
+
+	/* This CPU is panicking already; the stage tells what the next entry does. */
+	panic_depth++;
+	step = kern_panic_reentry_step((enum kern_panic_stage)panic_stage,
+				       panic_depth);
+
+	/* The report went wrong: nothing more is printed, and the panic goes on. */
+	if (step == KERN_PANIC_REENTRY_CONTINUE_QUIET) {
+		panic_quiet = 1U;
+		if (panic_can_reboot())
+			panic_finish();
+		panic_stage = KERN_PANIC_STAGE_HALTING;
+		panic_stop_others();
+		panic_halt_here();
+	}
+
+	/* The stop or the wait went wrong: resets at once. */
+	if (step == KERN_PANIC_REENTRY_RESET)
+		panic_reset_now();
+
+	/* Nothing more can be done on this CPU. */
+	panic_halt_here();
+}
+
+/*
+ * Reports whether the panic ends in a reset: the policy says so, the
+ * platform has a reset for it, and a counter can time the wait.
+ */
+static int
+panic_can_reboot(void)
+{
+	uint64_t counter;
+	uint64_t frequency;
+
+	/* Before the policy is read, or with panic.action=halt, the machine halts. */
+	if (panic_policy.action != KERN_PANIC_ACTION_REBOOT)
+		return 0;
+
+	/* A platform without a reset for a panic halts. */
+	if (kern_platform_panic_reset == NULL)
+		return 0;
+
+	/* Without a counter the wait cannot be kept; the machine halts as it did. */
+	counter = 0U;
+	frequency = 0U;
+	if (!kern_rtc_read_counter(&counter, &frequency) || frequency == 0U)
+		return 0;
+
+	return 1;
+}
+
+/*
+ * Stops this CPU for a panic on another one.
+ */
+static void
+panic_park_self(void)
+{
+	/* Counts this CPU among the stopped ones, then stops for good. */
+	(void)atomic_raw_fetch_add_release(&panic_parked, 1U);
+	hal_cpu_park();
+}
+
+/*
+ * Halts this CPU for good.
+ */
+static void
+panic_halt_here(void)
+{
+	/* Nothing brings this CPU back. */
+	panic_stage = KERN_PANIC_STAGE_HALTING;
+	(void)hal_irq_disable();
+	for (;;)
+		hal_halt();
+}
+
+/*
+ * Asks every other CPU to stop, and waits a second for them.
+ */
+static void
+panic_stop_others(void)
+{
+	struct hal_cpu_mask ready;
+	hal_cpu_id_t self;
+	hal_cpu_id_t cpu;
+	unsigned others;
+	uint64_t start;
+	uint64_t now;
+	uint64_t frequency;
+	int counted;
+
+	/* Marks the request before the notifications, which the handlers answer. */
+	atomic_raw_store_release(&panic_stop_request, 1U);
+
+	/* Notifies each CPU that is up, one at a time, so that one failure does not spare the rest. */
+	hal_cpu_ready_mask(&ready);
+	self = hal_cpu_current();
+	others = 0U;
+	for (cpu = 0U; cpu < hal_cpu_count(); cpu++) {
+		if (cpu == self || !hal_cpu_mask_test(&ready, cpu))
+			continue;
+		others++;
+		(void)hal_cpu_notify(cpu);
+	}
+
+	/* A machine of one CPU has no one to wait for. */
+	if (others == 0U)
+		return;
+
+	/* Waits a second for them, by the counter; without one the wait is skipped. */
+	start = 0U;
+	frequency = 0U;
+	counted = kern_rtc_read_counter(&start, &frequency) && frequency != 0U;
+	while (counted && atomic_raw_load_acquire(&panic_parked) < others) {
+		now = 0U;
+		if (!kern_rtc_read_counter(&now, &frequency) || frequency == 0U)
+			break;
+		if (kern_panic_wait_over(start, now, frequency, 1U))
+			break;
+		hal_compiler_barrier();
+	}
+
+	/* A CPU that did not stop is a diagnosis by its absence from the count. */
+	panic_puts("panic: ");
+	panic_put_number(atomic_raw_load_acquire(&panic_parked));
+	panic_puts(" of ");
+	panic_put_number(others);
+	panic_puts(" other CPUs stopped\n");
+}
+
+/*
+ * Waits the policy's seconds with the report on the screen, counting down.
+ */
+static void
+panic_wait(void)
+{
+	uint64_t start;
+	uint64_t now;
+	uint64_t frequency;
+	uint32_t seconds;
+	uint32_t left;
+	uint32_t shown;
+
+	/* Marks the stage before the wait so that a nested panic resets. */
+	panic_stage = KERN_PANIC_STAGE_WAIT;
+
+	/* A wait of 0 s, or no counter to keep it with, goes straight to the reset. */
+	seconds = panic_policy.wait_seconds;
+	start = 0U;
+	frequency = 0U;
+	if (seconds != 0U && kern_rtc_read_counter(&start, &frequency) &&
+	    frequency != 0U) {
+		panic_puts("panic: rebooting in ");
+		panic_put_number(seconds);
+		panic_puts(" s (boot parameter panic.action=halt keeps the machine stopped): ");
+
+		/* Prints each second left once, on one line. */
+		shown = 0U;
+		for (;;) {
+			now = 0U;
+			if (!kern_rtc_read_counter(&now, &frequency) ||
+			    frequency == 0U)
+				break;
+			left = kern_panic_seconds_left(start, now, frequency,
+						       seconds);
+			if (left == 0U)
+				break;
+			if (left != shown) {
+				panic_put_number(left);
+				panic_puts(" ");
+				shown = left;
+			}
+			hal_compiler_barrier();
+		}
+		panic_puts("\n");
+	}
+
+	panic_puts("panic: rebooting now\n");
+}
+
+/*
+ * Stops the others, waits, and resets.
+ */
+static void
+panic_finish(void)
+{
+	/* Each step moves the stage forward, so that a nested panic knows where this one was. */
+	panic_stage = KERN_PANIC_STAGE_STOP;
+	panic_stop_others();
+	panic_wait();
+	panic_reset_now();
+}
+
+/*
+ * Resets the machine through the platform, and halts if that does not take effect.
+ */
+static void
+panic_reset_now(void)
+{
+	/* A platform without a panic reset never gets here, but a halt is the safe answer. */
+	panic_stage = KERN_PANIC_STAGE_RESET;
+	if (kern_platform_panic_reset != NULL)
+		kern_platform_panic_reset();
+
+	panic_halt_here();
+}
+
+/*
+ * The body of the thread that panics on purpose.
+ */
+void
+kern_panic_test_main(
+	void *argument)
+{
+	uint64_t deadline;
+
+	(void)argument;
+
+	/* Sleeps until the time panic.test= gave, waking again if it is called early. */
+	deadline = sched_ticks() +
+		   kern_ms_to_ticks((uint64_t)panic_policy.test_seconds * 1000U);
+	while (sched_ticks() < deadline)
+		sched_sleep(deadline);
+
+	/* A fault in this thread is a supervisor fault, since it has no user side. */
+	if (panic_policy.test_kind == KERN_PANIC_TEST_FAULT)
+		(void)*(volatile uint32_t *)panic_test_fault_address;
+
+	KERN_FATAL("test panic requested by panic.test=");
 }
 
 /*

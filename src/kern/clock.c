@@ -38,6 +38,7 @@
 #include "kern/usync.h"
 #include "kern/waitq.h"
 #include "kern/lock.h"
+#include "kern/panic.h"
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
@@ -161,6 +162,9 @@ kernel_timer_handler(
 	uint64_t next;
 
 	hal_irq_send_eoi(acknowledge);
+
+	/* A CPU that a panic on another one asked to stop does not go on. */
+	kern_panic_check_stop();
 
 	/* CPU 0 counts the interrupt, or takes the counter up. */
 	if (cpu == 0)
@@ -355,6 +359,9 @@ kernel_cpu_notify_handler(
 	hal_irq_ack_t acknowledge)
 {
 	hal_irq_send_eoi(acknowledge);
+
+	/* A CPU that a panic on another one asked to stop does not go on. */
+	kern_panic_check_stop();
 
 	/* Counts the notification for the delivery probe. */
 	if (cpu < HAL_CPU_MAX)
