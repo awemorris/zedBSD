@@ -1517,6 +1517,7 @@ KERN_SOURCES += \
 	src/drivers/usb/usb-serial.c \
 	src/drivers/usb/usb-serial-fifo.c \
 	src/drivers/usb/usb-serial-ids.c
+KERN_MANPAGES += usb-serial
 endif
 
 # [USB serial adapter: Prolific PL2303]
@@ -1525,6 +1526,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_PL2303=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-pl2303.c \
 	src/drivers/usb/usb-pl2303-proto.c
+KERN_MANPAGES += usb-pl2303
 endif
 
 # [USB serial adapter: FTDI]
@@ -1533,6 +1535,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_FTDI=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-ftdi.c \
 	src/drivers/usb/usb-ftdi-proto.c
+KERN_MANPAGES += usb-ftdi
 endif
 
 # [Generic Bluetooth HCI]

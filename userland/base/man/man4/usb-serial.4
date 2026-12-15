@@ -1,0 +1,300 @@
+.TH USB-SERIAL 4
+.SH NAME
+usb-serial \- USB serial adapters: the terminals /dev/ttyU
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_SERIAL=y
+/dev/ttyU\fIN\fP
+.fi
+.PP
+The option is chosen by either adapter driver,
+.BR usb-pl2303 (4)
+or
+.BR usb-ftdi (4),
+and is not set by itself.
+The code needs the USB core,
+.BR usb (4).
+On x86_64 the common part and both adapter drivers are part of the kernel
+by default; on the other platforms they are off.
+.SH DESCRIPTION
+The adapters that
+.BR usb-pl2303 (4)
+and
+.BR usb-ftdi (4)
+drive turn a USB port into one or more UARTs.
+The common part, which this page describes, makes each UART a terminal: a node
+.BI /dev/ttyU N
+that is used like any other terminal, with
+.BR tty (4),
+.BR tcgetattr (3)
+and
+.BR tcsendbreak (3).
+The adapter drivers know the chip; the common part knows the transfers, the
+queue of received bytes and the removal of the device.
+.SS The node
+Each UART has one node.
+A PL2303 adapter has one UART, an FT232R or FT232H adapter has one, an FT2232
+adapter has two and an FT4232 adapter has four.
+The number
+.I N
+is the lowest of 0 to 15 that is free when the UART is attached, so the order
+in which adapters are plugged in decides the numbers; at most 16 ports exist
+at once.
+The kernel writes a line to its log when a port appears and one when it goes,
+which is the way to learn which adapter has which number.
+.PP
+The node is made when the adapter is attached and no transfer is made until
+the first open.
+It is removed when the adapter is unplugged.
+If a file is still open on it, the number stays taken until every such file is
+closed, and an adapter plugged in meanwhile gets the next number.
+.PP
+The node has mode 0660, owner root and group
+.BR dialer .
+That group has the number 68 and is listed in
+.B /etc/group
+with the account
+.B user
+as a member; add other accounts to it to let them use a port.
+.SS Settings
+The settings are those of any terminal, within what the adapter can do:
+.IP \(bu 3
+the speeds that
+.I <termios.h>
+names, from
+.B B75
+to
+.B B230400
+(a PL2303 adapter takes all of them, an FTDI adapter those from
+.BR B200 ;
+the chips can go faster, but the header names no speed above
+.BR B230400 );
+.IP \(bu 3
+5 to 8 data bits (FTDI: 7 and 8), no parity, even or odd parity, and one or
+two stop bits;
+.IP \(bu 3
+software flow control,
+.B IXON
+and
+.BR IXOFF ,
+which the terminal does itself.
+.PP
+A speed is taken when the adapter can make a rate within 3% of it; the speed
+that
+.BR tcgetattr (3)
+reports is then the one that was asked.
+Input and output speeds that differ are not taken.
+An item that the adapter cannot take is left as it was, and
+.BR tcgetattr (3)
+reports the line as it really is.
+Any program that has the node open may change the line.
+.PP
+A port starts at 9600 baud, 8 data bits, no parity and one stop bit, with
+.BR CREAD ,
+.B CLOCAL
+and
+.BR HUPCL ,
+and the other flags of a pseudo-terminal.
+The settings stay when the last file is closed, so
+.B stty
+run with the port as its standard input can set a speed for a program that
+opens the port later.
+Unplugging the adapter and plugging it in again restores the initial
+settings.
+.SS Opening and closing
+The first open readies the adapter, gives it the settings, and raises DTR and
+RTS (not when the speed is
+.BR B0 ).
+A session leader that opens the port without
+.B O_NOCTTY
+takes it as its controlling terminal.
+Because
+.B CLOCAL
+is set at first, an open does not wait for a carrier; with
+.B CLOCAL
+cleared and DCD down, an open that may block waits until DCD is raised.
+.PP
+The last close waits, for at most two seconds, until the driver has taken what
+was written and then, for at most two seconds more, until the adapter has sent
+it; then it lowers DTR and RTS if
+.B HUPCL
+is set, and quiets the adapter.
+A speed of
+.B B0
+lowers DTR and RTS, and any other speed raises them again.
+.SS Break, hangup and removal
+.BR tcsendbreak (3)
+sends a break: 250 ms for a duration of 0, 250 ms times the duration for 1 to
+10, and 2.5 s above that.
+An adapter that cannot send a break ignores the request.
+A break that is received is dealt with by the input flags of the terminal,
+.BR IGNBRK ,
+.B BRKINT
+and
+.BR PARMRK ;
+parity and framing errors follow
+.BR INPCK ,
+.B IGNPAR
+and
+.BR PARMRK .
+.PP
+When DCD falls and
+.B CLOCAL
+is clear, and when the adapter is unplugged, the terminal is hung up: the
+foreground group of its session receives
+.B SIGHUP
+and
+.B SIGCONT
+and the session loses the terminal, a
+.BR read (2)
+returns 0 and a
+.BR write (2)
+fails with
+.BR EIO .
+After an unplug,
+.BR ioctl (2)
+fails with
+.B EIO
+and
+.BR poll (2)
+reports
+.BR POLLHUP .
+A hangup caused by DCD ends when every file of the port has been closed.
+An unplug does not disturb the kernel, whatever is open; the program closes
+its files when it likes.
+.SS Receiving and sending
+Received bytes are queued, up to 4096 of them, before they reach the terminal.
+The adapter is asked for more only while the queue has room, so a reader that
+is slow holds the adapter back instead of making the kernel drop bytes.
+What a sender that does not stop sends beyond the adapter's own buffer is
+lost in the adapter.
+If bytes are dropped in the kernel after all, the number is logged when the
+adapter goes.
+.PP
+Bytes written wait in a ring of 4096 bytes in the terminal; a writer waits for
+room, or fails with
+.B EAGAIN
+under
+.BR O_NONBLOCK .
+.BR tcdrain (3)
+waits until the adapter has sent what it was given.
+.SS Wiring and testing
+Connect the adapter's TX to the other device's RX, its RX to the other's TX
+and the signal grounds together.
+The logic levels depend on the adapter (3.3 V or 5 V logic on a bare module,
+RS-232 levels on one with a DB9 connector) and are not set by the driver.
+.PP
+The test program
+.B serial-loop
+(only in the test images) checks a port on a real adapter:
+.PP
+.nf
+serial-loop -d /dev/ttyU0 -b 115200 loop    # TX wired to RX
+serial-loop -d /dev/ttyU0 sweep             # speeds from 1200 up
+serial-loop -d /dev/ttyU0 break             # a break and its mark
+serial-loop -d /dev/ttyU0 hangup            # unplug while it waits
+serial-loop -d /dev/ttyU0 info              # the line's settings
+.fi
+.PP
+Each run ends with one line,
+.BI "serial-loop: " mode " PASS|FAIL|SKIP " detail ,
+and exits with 0 for PASS, 1 for FAIL and 3 for SKIP.
+.SH FILES
+.TP
+.BI /dev/ttyU N
+One for each UART of an adapter, 0 to 15.
+Mode 0660, owner root, group
+.BR dialer .
+.TP
+.B /etc/group
+Names the group
+.BR dialer .
+.SH DIAGNOSTICS
+.TP
+.BI ttyU N ": " driver " " detail
+The port appeared.
+.I driver
+is
+.B usb-pl2303
+or
+.BR usb-ftdi ;
+.I detail
+names the chip and where it is plugged in, for example
+.BR "PL2303 HX at usb1 port 2" .
+An FTDI chip with several UARTs gives the channel too,
+for example
+.BR "FT2232H channel B at usb1 port 2" .
+.TP
+.BI ttyU N ": removed"
+The node was taken away.
+.TP
+.BI "usb-serial: ttyU" N ": " n " received bytes were dropped for want of room"
+Written when the adapter goes: the queue of received bytes was full.
+.TP
+.BI "usb-serial: ttyU" N ": " n " transfers to the device failed"
+Written when the adapter goes: transfers of written bytes failed.
+.TP
+.BI "usb-serial: ttyU" N ": the " pipe " pipe stopped at " stage " after " n " failures in a row (" e )
+A pipe,
+.BR "bulk in" ,
+.B "bulk out"
+or
+.BR interrupt ,
+kept failing and is not used again until the adapter is attached again.
+After that the bytes written are discarded.
+.TP
+.BI "usb-serial: ttyU" N ": the bulk in transfer did not retire (" e )
+.TP
+.BI "usb-serial: ttyU" N ": the interrupt transfer did not retire (" e )
+A transfer could not be stopped when the last file of the port was closed; the
+pipe is given up.
+.SH BUGS
+Only the Prolific PL2303 and the FTDI adapters are served.
+CDC ACM adapters (many microcontroller boards and USB modems), CP210x, CH34x
+and other chips are not.
+.PP
+Hardware flow control
+.RB ( CRTSCTS ),
+speeds above 230400, the requests that read and set the modem lines
+.RB ( TIOCMGET ,
+.BR TIOCMSET ,
+.B TIOCMBIS
+and
+.BR TIOCMBIC ),
+and the requests that hold a break on and off
+.RB ( TIOCSBRK
+and
+.BR TIOCCBRK )
+are not available: the headers do not have them.
+The adapters' own flow control stays off.
+The modem inputs are read, but only a fall of DCD is used.
+.PP
+A port that is unplugged keeps its number until every file on it is closed.
+.PP
+After the pipe that carries written bytes has been given up, bytes written
+are discarded and a log line says so; the
+.BR write (2)
+does not fail with
+.B EIO
+until the adapter is removed.
+.PP
+There are no names that tell which adapter a node belongs to (the log has
+that), no
+.B ttyUSB
+names, and no
+.B cu
+or
+.B tip
+command.
+.B stty
+takes the terminal on its standard input only, so a port is set with
+.B stty 115200 < /dev/ttyU0
+and not with a file operand.
+.SH SEE ALSO
+.BR usb-pl2303 (4),
+.BR usb-ftdi (4),
+.BR usb (4),
+.BR tty (4),
+.BR tcgetattr (3),
+.BR tcsendbreak (3),
+.BR stty (1)

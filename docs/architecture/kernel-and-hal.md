@@ -182,7 +182,49 @@ The kernel enforces clean, flicker-free handover rules:
 
 ---
 
-## 6. Interfaces and Policy Guidelines
+## 6. Terminals and USB Serial Adapters
+
+A terminal is the object a process reads and writes through the line discipline of [tty.c](../../src/kern/tty/tty.c): canonical input, echo, signals, job control, output processing and `termios`. The discipline is shared; what differs is the backend that supplies the bytes.
+
+| Backend | Nodes | What is on the other side |
+| --- | --- | --- |
+| **Console** | `/dev/console`, `/dev/ttyv0` to `ttyv3` | The text display and keyboard, and when the platform has one a single serial line that mirrors the console (`serial-console(4)`) |
+| **Pseudo-terminal** | `/dev/ptmx`, `/dev/pts/N` | A process that holds the master side |
+| **Serial port** | `/dev/ttyU0` to `/dev/ttyU15` | One UART of a USB serial adapter |
+
+A serial port is a terminal like the others, with a line that has its own hardware: a speed, a character format, the modem lines DTR, RTS, CTS, DSR, DCD and RI, and a break. The device it belongs to can also vanish at any moment. The rules that follow from that:
+
+- **The driver sees a narrow interface.** A driver registers a port with `tty_port_register()` and a table of operations ([include/kern/tty.h](../../include/kern/tty.h)): open, close, set the line, drive the modem lines, start and stop a break, drain, and "output is ready". The terminal layer calls them from process context, one at a time for a port (the port's mutex); the operations that must not sleep only note the work and wake the driver. In the other direction the driver gives the terminal received bytes (`tty_port_input()`), takes output (`tty_port_output_take()`) and reports the modem lines (`tty_port_modem_status()`). The terminal layer knows no chip.
+- **Input is never dropped by the terminal layer.** `tty_port_input()` takes a byte only when the input queue surely has room for it, and tells the driver when room comes back. A driver that cannot deliver a byte holds it and holds the adapter back; losing a byte for want of room in the queue is not allowed (the sender is stopped by flow control instead). A canonical queue that is full of one unfinished line drops, as the console does, because no reader would ever make room.
+- **Output waits in a ring.** Writers put bytes in a ring of 4096 bytes in the terminal layer and the driver takes them; a writer waits for room, so a slow line slows the writer instead of growing memory.
+- **A port is hung up when its carrier falls or the device goes.** The foreground group of the controlling session receives `SIGHUP` and `SIGCONT` and the session loses the terminal; later reads return 0 and writes fail with `EIO`. The driver's `tty_port_withdraw()` returns only when no operation of the driver is running or will be called, so the driver may then free its own state.
+- **The port's memory outlives the device.** A process holds its controlling terminal by pointer, so the `struct tty` of a port slot is allocated once and never freed; a slot is reused for the next port of the same number only after every file of the old one is closed, and a process with a stale reference finds it stale through the association generation.
+
+### USB serial adapters
+
+An adapter is made a terminal in three layers. Each depends only on the layer below it.
+
+```
+ /dev/ttyU<N>    terminal layer: serial-port backend of tty.c
+      |  tty_port_* (include/kern/tty.h)
+ usb-serial      common layer: transfers, worker thread, receive queue, detach
+      |  drv_usb_serial_chip (include/drivers/usb/usb-serial.h)
+ usb-pl2303, usb-ftdi    chip drivers: control transfers, packet format
+```
+
+- **Common layer** ([usb-serial.c](../../src/drivers/usb/usb-serial.c)). For each UART it owns the bulk IN, bulk OUT and (if the chip has one) interrupt IN transfers and one worker thread. Completion callbacks only mark work and wake the worker; the worker retires the transfers, hands what they hold to the chip driver, moves bytes to the terminal and submits the next transfers. Received bytes wait in a queue of 4096 entries (a byte with the error the chip reported for it). A bulk IN transfer is put on the bus only while the queue has room for it, so a slow reader holds the adapter back and, when hardware flow control is on, the adapter lowers RTS. A pipe that stalls is recovered by stopping all of the port's transfers and clearing the halt; a pipe that keeps failing (more than eight transfers in a row) is given up and logged. Removal withdraws the terminal, stops every transfer and the worker, removes the node and frees the port.
+- **Chip drivers** ([usb-pl2303.c](../../src/drivers/usb/usb-pl2303.c), [usb-ftdi.c](../../src/drivers/usb/usb-ftdi.c)). They match by vendor and product ([ID tables](../../src/drivers/usb/usb-serial-ids.c)), tell the chip generation apart, run the chip's startup, and implement what only the chip knows: the speed encoding, the line format, DTR and RTS, the break, the drain, and how its bulk and interrupt data carry the modem lines and line errors. An FTDI chip with several UARTs binds once for each interface, so each UART is a port of its own. The arithmetic (speed divisors, line coding, status bits, ID lookup) is in separate source files that touch no device.
+- **Match and attach.** A driver takes an interface only when the host controller can run several transfers at once (all PC controllers can). A chip the driver does not know, and the JTAG interface of a few FTDI-based boards, are refused with a line in the log.
+
+The drivers are compiled in by default on x86_64 (`CONFIG_DRIVER_USB_SERIAL`, `CONFIG_DRIVER_USB_PL2303`, `CONFIG_DRIVER_USB_FTDI`) and off elsewhere.
+
+Not implemented: hardware flow control (`CRTSCTS`), speeds above 230400, and the requests that read and set the modem lines and hold a break (`TIOCMGET`, `TIOCMSET`, `TIOCMBIS`, `TIOCMBIC`, `TIOCSBRK`, `TIOCCBRK`) are not yet part of the terminal interface, although the drivers and the terminal layer already carry the information (the adapter's own flow control is set to off, the modem inputs are read, the break is sent by `tcsendbreak`). Also not implemented: CDC ACM and other chips (the common layer is shaped for them to be added as chip drivers), the bit-bang and MPSSE modes of FTDI chips, and persistent names for a particular adapter.
+
+The user-visible interface is in [Serial ports](../specs/control-devices.md#serial-ports-devttyun).
+
+---
+
+## 7. Interfaces and Policy Guidelines
 
 - **Public C Headers:** Public libc symbols live in [include/libc](../../include/libc); kernel UAPI structures live in [include/uapi](../../include/uapi). Applications must compile against target sysroots rather than relying on host Linux/BSD headers.
 - **Input and Control Separation:** Event input ([evdev](../specs/evdev.md)) and graphical display ([control-devices](../specs/control-devices.md)) have independent file descriptors. Holding a graphics lease does not grant unmediated access to raw input devices without appropriate session capability tokens.
@@ -191,7 +233,7 @@ The kernel enforces clean, flicker-free handover rules:
 
 ---
 
-## 7. Related Architecture Documents
+## 8. Related Architecture Documents
 
 - [Keiland Desktop Architecture](keiland.md): Detailed specifications of the Keiland desktop, tablet and phone modes, client lifecycle, and Wayland extensions.
 - [HAL and BSP Architecture](hal-and-bsp.md): HAL subsystems, machine primitives, and instructions for porting zedBSD to new architectures and boards.

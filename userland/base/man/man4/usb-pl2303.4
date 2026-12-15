@@ -1,0 +1,170 @@
+.TH USB-PL2303 4
+.SH NAME
+usb-pl2303 \- Prolific PL2303 USB serial adapters
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_PL2303=y
+/dev/ttyU\fIN\fP
+.fi
+.PP
+Depends on
+.B CONFIG_DRIVER_USB
+and
+.BR CONFIG_DRIVER_USB_SERIAL ,
+which
+.BR usb-serial (4)
+describes and which makes the nodes.
+On x86_64 the option is on by default.
+.SH DESCRIPTION
+The
+.B usb-pl2303
+driver runs the adapters and cables that are built on a Prolific PL2303 chip.
+It binds to an interface whose vendor and product numbers are in its table and
+that has a bulk IN and a bulk OUT endpoint, and hands the chip's one UART to
+.BR usb-serial (4),
+which makes it the terminal
+.BI /dev/ttyU N
+and tells how a program uses it.
+The driver needs a host controller that can run several transfers at once; all
+the PC controllers can.
+.PP
+The driver finds out which generation of the chip it has from the device
+descriptor, and for two releases from one read of a register that only some
+chips answer.
+A chip it does not know is not taken and the kernel logs a line.
+.SS The chip's generations
+.TP
+.B H
+The first generation; highest speed 1228800 baud.
+The descriptor has device class 2, or a control endpoint packet other than 64
+bytes.
+.TP
+.B HX
+6000000 baud.
+USB release 1.01 or 1.10, and a device release other than 0x0400.
+.TP
+.B HXD
+12000000 baud.
+USB release 1.01 or 1.10 and device release 0x0400.
+.TP
+.B TA
+6000000 baud.
+USB release 2.00, device release 0x0300, and the chip answers the probe read.
+.TP
+.B TB
+12000000 baud.
+USB release 2.00, device release 0x0500, and the chip answers the probe read.
+.TP
+.B G
+12000000 baud; the family of the PL2303GC, GB, GT, GL, GE and GS.
+The other known releases with USB release 2.00, and the chips of releases
+0x0300 and 0x0500 that do not answer the probe read.
+
+.PP
+The log line of a port names the type, for example
+.BR "ttyU0: usb-pl2303 PL2303 HX at usb1 port 2" .
+.PP
+The speed of the line is sent as a number for the G types.
+For the others the speeds of the chip's table (75, 150, 300, 600, 1200, 1800,
+2400, 3600, 4800, 7200, 9600, 14400, 19200, 28800, 38400, 57600, 115200,
+230400, 460800, 614400, 921600, 1228800, 2457600, 3000000 and 6000000) are
+sent as they are, and any other speed as a divisor; a speed is taken only when
+the chip makes a rate within 3% of it.
+The terminal takes the names of
+.I <termios.h>
+only, which end at 230400 baud, so the higher speeds of the table cannot be
+asked for.
+.PP
+The line takes 5 to 8 data bits, no, even or odd parity, and one or two stop
+bits (two stop bits with 5 data bits are sent as one and a half).
+The chip is sent a new line only when it differs from the last one it was
+sent, because the chip may lose bytes when the same line is sent again.
+.SS Modem lines, break and errors
+DTR and RTS are driven by a control request.
+The chip tells the state of DCD, DSR, RI and CTS, and the line errors that
+come with the data, in its interrupt endpoint.
+A byte with a break, framing, parity or overrun error is marked from what the
+interrupt said before the data: a break marks the last byte of the transfer,
+a parity or framing error marks every byte of it, and an overrun marks the
+first byte (the terminal treats an overrun as data).
+The terminal then handles it by
+.BR IGNBRK ,
+.BR BRKINT ,
+.BR IGNPAR ,
+.B PARMRK
+and
+.BR INPCK .
+.PP
+A break is sent by a request that holds the line low until a second request
+ends it;
+.BR tcsendbreak (3)
+makes both.
+A clone of the HXD type that stalls the request that reads the line coding
+cannot send a break, and
+.BR tcsendbreak (3)
+then does nothing.
+.PP
+Some adapters keep the interrupt endpoint on interface 0 and the data on
+another interface.
+For these the driver takes interface 0 as well.
+For a few phones the status byte is the first byte of the interrupt transfer
+and not the ninth.
+.PP
+When the last file is closed the driver waits, within the time the terminal
+allows, for the characters the chip may still hold (256 of them, at the
+present speed and format) to leave the wire.
+.SH HARDWARE
+The driver takes 77 pairs of vendor and product numbers of 36 vendors: the
+products of Prolific (vendor 0x067b: 0x2303, 0x04bb, 0x1234, 0xaaa0, 0xaaa2,
+0xaaa8, 0x0611, 0x0612, 0x0609, 0x331a, 0x0307, 0xe1f1, the PL2303TB 0x2304
+and the PL2303G products 0x23a3, 0x23b3, 0x23c3, 0x23d3, 0x23e3 and 0x23f3)
+and the adapters, cables and phone cables of other makers that use the chip,
+among them ATEN, I-O Data, Elecom, Belkin, Corega, HP, Sony, IBM, ADLINK,
+Siemens, Nokia (CA-42), BenQ, RATOC and Tripp Lite.
+The table is in
+.BR src/drivers/usb/usb-serial-ids.c ;
+a product that is not in it is not taken.
+.SH FILES
+.TP
+.BI /dev/ttyU N
+The terminal of the adapter; see
+.BR usb-serial (4).
+.SH DIAGNOSTICS
+.TP
+.BI ttyU N ": usb-pl2303 PL2303 " type " at usb" b " port " p
+An adapter was taken.
+.TP
+.BI "usb-pl2303: unknown chip (bcdUSB " u ", bcdDevice " d )
+The descriptor, or the probe, names no generation the driver knows; the
+adapter is not used.
+.TP
+.BI "usb-pl2303: the break could not be ended (" e )
+The request that ends a break at the last close failed.
+.TP
+.B usb: PL2303 serial driver registration failed
+The driver could not be registered with the USB core.
+.SH BUGS
+The first open of the H type does not clear a halt on both pipes as other
+drivers of the chip do, because the kernel clears a halt only where it has
+seen the stall.
+The H type is the oldest generation and should work without it.
+.PP
+The state of DCD is not known until the first interrupt transfer arrives; the
+driver has no request that reads it at the open.
+A port with
+.B CLOCAL
+cleared waits for DCD in its open, and keeps waiting if the chip sends no
+interrupt.
+The initial setting has
+.B CLOCAL
+on, so ordinary use does not meet this.
+.PP
+Speeds above 230400 baud, hardware flow control and the requests that read the
+modem lines are not available; see
+.BR usb-serial (4).
+.SH SEE ALSO
+.BR usb-serial (4),
+.BR usb-ftdi (4),
+.BR usb (4),
+.BR tty (4),
+.BR tcsendbreak (3)
