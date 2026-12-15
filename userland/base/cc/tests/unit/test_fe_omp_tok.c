@@ -337,7 +337,7 @@ test_claim(void)
 	CHECK_U64(unit.diag.error_count, 1);
 	CHECK_U64(unit.diag.warning_count, 0);
 	CHECK(fe_test_diag_contains(&unit, "test.c:1:") != 0);
-	CHECK(fe_test_diag_contains(&unit, "error: OpenMP directive cannot appear here") != 0);
+	CHECK(fe_test_diag_contains(&unit, "error: OpenMP directive cannot appear here\n") != 0);
 	CHECK_U64(unit.ctx.lexer.pragmas_claimed, 1);
 	fe_test_close(&unit);
 
@@ -350,7 +350,7 @@ test_claim(void)
 	fe_advance(&unit.ctx.lexer);
 	CHECK_U64(unit.diag.error_count, 0);
 	CHECK_U64(unit.diag.warning_count, 1);
-	CHECK(fe_test_diag_contains(&unit, "warning: pragma ignored here") != 0);
+	CHECK(fe_test_diag_contains(&unit, "warning: pragma ignored here\n") != 0);
 	CHECK(fe_test_diag_contains(&unit, "test.c:1:") != 0);
 	fe_test_close(&unit);
 
@@ -535,6 +535,7 @@ test_array(void)
 	CHECK(pragma != NULL);
 	if (pragma != NULL) {
 		CHECK_U64(unit.ctx.lexer.has_pending, 1);
+		memset(&saved, 0x5A, sizeof(saved));
 		fe_pragma_claim(&unit.ctx.lexer, pragma);
 		fe_lexer_push_array(&unit.ctx.lexer, pragma->tokens, pragma->token_count, &pragma->end_loc, &saved);
 		CHECK_U64(unit.ctx.lexer.has_pending, 0);
@@ -557,6 +558,40 @@ test_array(void)
 		CHECK_U64(peeked->kind, FE_T_EOF);
 		CHECK(peeked->pragmas == NULL);
 		CHECK_U64(unit.diag.error_count, 0);
+	}
+
+	fe_test_close(&unit);
+
+	/* Expected from the same rule: a string run inside the array leaves a pp token of its own pending, and the pop puts the held-back END of the input back over it. */
+	open_source(&unit, "x;\n#pragma omp sizeof(\"ab\") y\n", 0);
+	fe_advance(&unit.ctx.lexer);
+	fe_advance(&unit.ctx.lexer);
+	peeked = fe_peek(&unit.ctx.lexer, 0);
+	CHECK_U64(peeked->kind, FE_T_EOF);
+	pragma = peeked->pragmas;
+	CHECK(pragma != NULL);
+	if (pragma != NULL) {
+		CHECK_U64(pragma->token_count, 5);
+		memset(&saved, 0x5A, sizeof(saved));
+		fe_pragma_claim(&unit.ctx.lexer, pragma);
+		fe_lexer_push_array(&unit.ctx.lexer, pragma->tokens, pragma->token_count, &pragma->end_loc, &saved);
+		token = take(&unit);
+		CHECK_U64(token.keyword, FE_KW_SIZEOF);
+		token = take(&unit);
+		expect_punct(&token, FE_P_LPAREN);
+		token = take(&unit);
+		CHECK_U64(token.kind, FE_T_STRING);
+		peeked = fe_peek(&unit.ctx.lexer, 0);
+		expect_punct(peeked, FE_P_RPAREN);
+		fe_lexer_pop(&unit.ctx.lexer, &saved);
+		CHECK_U64(unit.ctx.lexer.has_pending, 1);
+		CHECK_U64(unit.ctx.lexer.pending.kind, PP_TOKEN_END);
+		peeked = fe_peek(&unit.ctx.lexer, 0);
+		CHECK_U64(peeked->kind, FE_T_EOF);
+		CHECK(peeked->pragmas == pragma);
+		fe_advance(&unit.ctx.lexer);
+		peeked = fe_peek(&unit.ctx.lexer, 0);
+		CHECK_U64(peeked->kind, FE_T_EOF);
 	}
 
 	fe_test_close(&unit);
@@ -709,6 +744,15 @@ test_source(void)
 	expect_omp_one(token->pragmas, "barrier", 1);
 	CHECK_U64(unit.diag.error_count, 1);
 	fe_pragma_claim(&unit.ctx.lexer, token->pragmas);
+	fe_test_close(&unit);
+
+	/* Expected from C90 6.1: "##" outside a macro definition is a preprocessing token that is no parser token; it is diagnosed and dropped like the stray character, and the pragma goes on. */
+	open_source(&unit, "#pragma omp barrier\n##\nx;\n", 0);
+	token = fe_peek(&unit.ctx.lexer, 0);
+	expect_ident(token, "x");
+	CHECK_U64(pragma_count(token), 1);
+	CHECK_U64(unit.diag.error_count, 1);
+	fe_skip_token(&unit.ctx.lexer);
 	fe_test_close(&unit);
 
 	/* Expected from the same rule: a pragma before and a pragma after the stray character are both on the next token, in order. */
