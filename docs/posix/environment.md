@@ -62,7 +62,7 @@ A variable is `supported` when its name appears as a string in `src/libc`, the s
 | `MBOX` | missing | P | no reference in the tree |
 | `MORE` | missing | P | no reference in the tree |
 | `MSGVERB` | supported | P | referenced in fmtmsg.c |
-| `NLSPATH` | supported | P | referenced in catalog.c |
+| `NLSPATH` | supported | H | read by `catopen` and the gettext family, ignored in a process with set-ID privileges; see [xsi](xsi.md) |
 | `NPROC` | missing | P | no reference in the tree |
 | `OLDPWD` | supported | P | referenced in sh |
 | `OPTARG` | supported | P | referenced in sh |

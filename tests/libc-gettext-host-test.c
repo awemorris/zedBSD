@@ -15,18 +15,29 @@
  * derived by hand from XSH gettext and from the plural expression written in
  * the catalog; none is copied from an output of the code.
  *
+ * With the argument "nlspath" it runs the checks of NLSPATH instead: the
+ * templates of NLSPATH in the gettext family and in catopen (which
+ * src/libc/catalog.c and src/libc/locale.c share) and the default path of
+ * catopen, which the build points at a directory of the test.  The two sets
+ * run in two processes because the cache of message catalogs in locale.c holds
+ * only 16 files and never gives one up.
+ *
  * It is built by tests/libc-gettext-host-test.sh, which gives the names the
  * library defines a zed_ prefix.
  */
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "include/libc/catalog-format.h"
 
 #define CATEGORY_CTYPE 0
 #define CATEGORY_TIME 2
@@ -44,6 +55,21 @@ char *zed_dcngettext(const char *, const char *, const char *, unsigned long,
 char *zed_dngettext(const char *, const char *, const char *, unsigned long);
 char *zed_dcgettext_l(const char *, const char *, int, void *);
 void *zed_newlocale(int, const char *, void *);
+void *zed_catopen(const char *, int);
+char *zed_catgets(void *, int, int, const char *);
+int zed_catclose(void *);
+
+#define NL_CAT_LOCALE 1
+
+/*
+ * The values of the library's ABI that differ from the host's.
+ *
+ * src/libc/catalog.c is built with the zedBSD headers, so the errno values it
+ * sets and the flags it passes to open are the library's, not the host's.
+ */
+#define ZED_ENOENT 6
+#define ZED_O_CLOEXEC 0x4000
+#define ZED_O_NOFOLLOW 0x40000
 
 #define GLOBAL_LOCALE ((void *)(intptr_t)-1)
 
@@ -51,6 +77,42 @@ int *
 __libc_errno_location(void)
 {
 	return &errno;
+}
+
+/*
+ * Opens a file for catopen, translating the flags of the library's ABI.
+ *
+ * tests/libc-gettext-host-test.sh builds catalog.c with open renamed to this
+ * function.  Only the flags catopen uses (read only, close on exec, no
+ * following of a symbolic link) are translated.
+ */
+int
+zed_test_open(const char *path, int flags)
+{
+	int host_flags = O_RDONLY;
+
+	if ((flags & ZED_O_CLOEXEC) != 0)
+		host_flags |= O_CLOEXEC;
+	if ((flags & ZED_O_NOFOLLOW) != 0)
+		host_flags |= O_NOFOLLOW;
+	return open(path, host_flags);
+}
+
+/*
+ * Tells the library whether the process runs with privileges.
+ *
+ * The library calls secure_getenv for NLSPATH; the real one answers NULL for a
+ * process started setuid.  1 makes this stand-in answer NULL, 0 makes it read
+ * the environment.
+ */
+static int test_secure;
+
+char *
+secure_getenv(const char *name)
+{
+	if (test_secure != 0)
+		return NULL;
+	return getenv(name);
 }
 
 static unsigned test_total;
@@ -105,13 +167,11 @@ make_directories(const char *path)
 }
 
 /*
- * Writes a little endian message catalog to root/locale/category/domain.mo.
+ * Writes a little endian message catalog to the file path.
  */
 static void
-write_catalog(const char *locale, const char *category, const char *domain,
-	      const struct entry *entries, unsigned count)
+write_catalog_at(const char *path, const struct entry *entries, unsigned count)
 {
-	char path[1024];
 	unsigned char *data;
 	size_t size = 28U + 16U * count;
 	size_t at;
@@ -144,8 +204,6 @@ write_catalog(const char *locale, const char *category, const char *domain,
 		       entries[index].translation_length);
 		at += entries[index].translation_length + 1U;
 	}
-	snprintf(path, sizeof(path), "%s/%s/%s/%s.mo", root, locale, category,
-		 domain);
 	make_directories(path);
 	file = fopen(path, "wb");
 	if (file == NULL || fwrite(data, 1, size, file) != size ||
@@ -154,6 +212,20 @@ write_catalog(const char *locale, const char *category, const char *domain,
 		exit(2);
 	}
 	free(data);
+}
+
+/*
+ * Writes a little endian message catalog to root/locale/category/domain.mo.
+ */
+static void
+write_catalog(const char *locale, const char *category, const char *domain,
+	      const struct entry *entries, unsigned count)
+{
+	char path[1024];
+
+	snprintf(path, sizeof(path), "%s/%s/%s/%s.mo", root, locale, category,
+		 domain);
+	write_catalog_at(path, entries, count);
 }
 
 static void
@@ -480,24 +552,456 @@ test_errno(void)
 	language(NULL);
 }
 
+/*
+ * Sets or removes an environment variable.
+ */
+static void
+set_environment(const char *name, const char *value)
+{
+	if (value == NULL)
+		unsetenv(name);
+	else
+		setenv(name, value, 1);
+}
+
+/*
+ * Sets NLSPATH to a template list built from printf-style pieces.
+ */
+static void
+nlspath_is(const char *format, ...)
+{
+	char value[8192];
+	va_list arguments;
+
+	va_start(arguments, format);
+	vsnprintf(value, sizeof(value), format, arguments);
+	va_end(arguments);
+	setenv("NLSPATH", value, 1);
+}
+
+/*
+ * Writes the text of a file that is not a catalog.
+ */
+static void
+write_text(const char *path, const char *text)
+{
+	FILE *file;
+
+	make_directories(path);
+	file = fopen(path, "wb");
+	if (file == NULL || fputs(text, file) == EOF || fclose(file) != 0) {
+		printf("cannot write %s\n", path);
+		exit(2);
+	}
+}
+
+/*
+ * Writes a message catalog of the catopen format with the one message
+ * set 1, number 1 to root/relative.
+ */
+static void
+write_cat(const char *relative, const char *text)
+{
+	char path[1024];
+	unsigned char data[256];
+	size_t length = strlen(text);
+	size_t total = KERN_CATALOG_HEADER_SIZE + KERN_CATALOG_ENTRY_SIZE;
+	FILE *file;
+
+	snprintf(path, sizeof(path), "%s/%s", root, relative);
+	memset(data, 0, sizeof(data));
+	memcpy(data, KERN_CATALOG_MAGIC, KERN_CATALOG_MAGIC_SIZE);
+	kern_catalog_put32(data + 8, KERN_CATALOG_VERSION);
+	kern_catalog_put32(data + 12, KERN_CATALOG_HEADER_SIZE);
+	/* One entry, which starts after the header, then the strings. */
+	kern_catalog_put32(data + 16, 1);
+	kern_catalog_put32(data + 20, KERN_CATALOG_HEADER_SIZE);
+	kern_catalog_put32(data + 24, (uint32_t)total);
+	kern_catalog_put32(data + 28, 1);
+	kern_catalog_put32(data + 32, 1);
+	kern_catalog_put32(data + 36, (uint32_t)total);
+	kern_catalog_put32(data + 40, (uint32_t)length);
+	memcpy(data + total, text, length);
+	total += length + 1U;
+	make_directories(path);
+	file = fopen(path, "wb");
+	if (file == NULL || fwrite(data, 1, total, file) != total ||
+	    fclose(file) != 0) {
+		printf("cannot write %s\n", path);
+		exit(2);
+	}
+}
+
+/*
+ * Makes an empty directory below root.
+ */
+static void
+make_empty_directory(const char *relative)
+{
+	char path[1024];
+
+	snprintf(path, sizeof(path), "%s/%s/x", root, relative);
+	make_directories(path);
+}
+
+static void
+write_nlspath_catalogs(void)
+{
+	char path[1024];
+	static const struct entry nl_cu[] = {
+	    ENTRY("", "Plural-Forms: nplurals=2; plural=n != 1;\n"),
+	    ENTRY("hello", "NL-hello"),
+	    ENTRY("apple\0apples", "NL-apple\0NL-apples"),
+	};
+	static const struct entry nl_l[] = {ENTRY("hello", "NL-l")};
+	static const struct entry nl_c[] = {ENTRY("hello", "NL-c")};
+	static const struct entry nl_t[] = {ENTRY("hello", "NL-t")};
+	static const struct entry nl_pct[] = {ENTRY("hello", "NL-pct")};
+	static const struct entry nl_n[] = {ENTRY("hello", "NL-N")};
+	static const struct entry nl_other[] = {ENTRY("only-other", "NL-other")};
+
+	snprintf(path, sizeof(path), "%s/nls/C.UTF-8/dom.mo", root);
+	write_catalog_at(path, nl_cu, 3);
+	snprintf(path, sizeof(path), "%s/nls/C/dom.mo", root);
+	write_catalog_at(path, nl_l, 1);
+	snprintf(path, sizeof(path), "%s/nls/UTF-8/dom.mo", root);
+	write_catalog_at(path, nl_c, 1);
+	snprintf(path, sizeof(path), "%s/nls/xy/dom.mo", root);
+	write_catalog_at(path, nl_t, 1);
+	snprintf(path, sizeof(path), "%s/nls/%%/dom.mo", root);
+	write_catalog_at(path, nl_pct, 1);
+	snprintf(path, sizeof(path), "%s/cwd/dom", root);
+	write_catalog_at(path, nl_n, 1);
+	snprintf(path, sizeof(path), "%s/nls/C.UTF-8/other.mo", root);
+	write_catalog_at(path, nl_other, 1);
+	snprintf(path, sizeof(path), "%s/bad/dom.mo", root);
+	write_text(path, "this is not a message catalog\n");
+
+	write_cat("cat/de_DE.UTF-8@euro/app.cat", "K-L");
+	write_cat("cat/de/DE/UTF-8/app.cat", "K-ltc");
+	write_cat("cat/C.UTF-8/app.cat", "K-msg");
+	write_cat("cat/xy/app.cat", "K-empty");
+	write_cat("cat/%x/app.cat", "K-x");
+	write_cat("cwd/app", "K-N");
+	make_empty_directory("k10/x");
+	write_cat("k10evil/app.cat", "K-evil");
+	snprintf(path, sizeof(path), "%s/cat/bad.cat", root);
+	write_text(path, "this is not a catalog either\n");
+	write_cat("def/de_DE.UTF-8@euro/app.cat", "K-def");
+	make_empty_directory("k17");
+	write_cat("app.cat", "K-up");
+	write_cat("cat/de/xy/app.cat", "K-at");
+	make_empty_directory("cwd2");
+}
+
+/* The directory the process started in, to which a test returns after chdir. */
+static int home_directory;
+
+static void
+go_to(const char *relative)
+{
+	char path[1024];
+
+	snprintf(path, sizeof(path), "%s/%s", root, relative);
+	if (chdir(path) != 0) {
+		printf("cannot chdir to %s\n", path);
+		exit(2);
+	}
+}
+
+static void
+go_home(void)
+{
+	if (fchdir(home_directory) != 0) {
+		printf("cannot return to the first directory\n");
+		exit(2);
+	}
+}
+
+static void
+test_gettext_nlspath(void)
+{
+	char long_value[8192];
+	char filler[4101];
+	void *explicit_locale;
+
+	/* The messages locale is C.UTF-8: %L C.UTF-8, %l C, %t empty, %c UTF-8. */
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	language(NULL);
+
+	nlspath_is("%s/nls/%%L/%%N.mo", root);
+	check_string("n1 NLSPATH comes before the directory of the domain",
+		     zed_dgettext("dom", "hello"), "NL-hello");
+
+	language("xx");
+	check_string("n2 NLSPATH comes before LANGUAGE",
+		     zed_dgettext("dom", "hello"), "NL-hello");
+	language(NULL);
+
+	nlspath_is("%s/none/%%N.mo", root);
+	check_string("n3 no catalog in NLSPATH goes on to the directory",
+		     zed_dgettext("dom", "hello"), "CU-msg");
+
+	nlspath_is("%s/none/%%N.mo:%s/nls/%%l/%%N.mo", root, root);
+	check_string("n4 the second template, with %l",
+		     zed_dgettext("dom", "hello"), "NL-l");
+
+	nlspath_is("%s/nls/%%c/%%N.mo", root);
+	check_string("n5 %c has no dot", zed_dgettext("dom", "hello"),
+		     "NL-c");
+
+	nlspath_is("%s/nls/x%%ty/%%N.mo", root);
+	check_string("n6 %t is empty here", zed_dgettext("dom", "hello"),
+		     "NL-t");
+
+	nlspath_is("%s/nls/%%%%/%%N.mo", root);
+	check_string("n7 %% is one percent sign",
+		     zed_dgettext("dom", "hello"), "NL-pct");
+
+	go_to("cwd");
+	setenv("NLSPATH", ":", 1);
+	check_string("n8 an empty template is %N",
+		     zed_dgettext("dom", "hello"), "NL-N");
+	go_home();
+
+	go_to("cwd");
+	nlspath_is("%s/none/x::", root);
+	check_string("n9 an empty template between colons is %N",
+		     zed_dgettext("dom", "hello"), "NL-N");
+	go_home();
+
+	nlspath_is("%s/bad/%%N.mo:%s/nls/%%L/%%N.mo", root, root);
+	check_string("n10 a file that is not a catalog is passed over",
+		     zed_dgettext("dom", "hello"), "NL-hello");
+
+	nlspath_is("%s/nls/%%L/other.mo", root);
+	check_string("n11 a catalog without the message decides: the message",
+		     zed_dgettext("dom", "hello"), "hello");
+
+	nlspath_is("%s/nls/%%L/other.mo:%s/nls/%%L/%%N.mo", root, root);
+	check_string("n11b the next template is not tried",
+		     zed_dgettext("dom", "hello"), "hello");
+
+	nlspath_is("%s/nls/%%L/other.mo", root);
+	check_string("n11c a plural picks by n",
+		     zed_dngettext("dom", "apple", "apples", 2), "apples");
+
+	nlspath_is("%s/nls/%%L/%%N.mo", root);
+	zed_setlocale(CATEGORY_MESSAGES, "C");
+	check_string("n12 a C locale is not searched",
+		     zed_dgettext("dom", "hello"), "hello");
+
+	explicit_locale = zed_newlocale(MASK_MESSAGES, "C.UTF-8", NULL);
+	check_string("n13 %L is the locale given",
+		     zed_dcgettext_l("dom", "hello", CATEGORY_MESSAGES,
+				     explicit_locale),
+		     "NL-hello");
+
+	zed_setlocale(CATEGORY_TIME, "C.UTF-8");
+	check_string("n14 %L is the locale of the category",
+		     zed_dcgettext("dom", "hello", CATEGORY_TIME),
+		     "NL-hello");
+	zed_setlocale(CATEGORY_TIME, "C");
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+
+	check_string("n15 a plural uses the expression of the catalog",
+		     zed_dngettext("dom", "apple", "apples", 2), "NL-apples");
+
+	test_secure = 1;
+	check_string("n16 a process with privileges does not read NLSPATH",
+		     zed_dgettext("dom", "hello"), "CU-msg");
+	test_secure = 0;
+
+	setenv("NLSPATH", "", 1);
+	check_string("n17 an empty NLSPATH is not used",
+		     zed_dgettext("dom", "hello"), "CU-msg");
+
+	memset(filler, 'a', sizeof(filler) - 1U);
+	filler[sizeof(filler) - 1U] = '\0';
+	snprintf(long_value, sizeof(long_value), "%s/%s/%%N.mo:%s/nls/%%L/%%N.mo",
+		 root, filler, root);
+	setenv("NLSPATH", long_value, 1);
+	check_string("n18 a template longer than PATH_MAX is passed over",
+		     zed_dgettext("dom", "hello"), "NL-hello");
+
+	nlspath_is("%s/nls/%%L/%%N.mo", root);
+	errno = EDOM;
+	(void)zed_dgettext("dom", "hello");
+	test_total++;
+	if (errno != EDOM) {
+		test_failures++;
+		printf("FAIL n19 errno changed to %d by a lookup in NLSPATH\n",
+		       errno);
+	}
+
+	unsetenv("NLSPATH");
+}
+
+/*
+ * Opens a catalog and checks the text of set 1, message 1; "" as the
+ * expected text means the open must fail with the given errno.
+ */
+static void
+check_catopen(const char *what, const char *name, int flag,
+	      const char *expected, int expected_errno)
+{
+	void *catalog;
+	const char *got;
+
+	errno = 0;
+	catalog = zed_catopen(name, flag);
+	if (catalog == (void *)(intptr_t)-1) {
+		test_total++;
+		if (expected[0] != '\0' || errno != expected_errno) {
+			test_failures++;
+			printf("FAIL %s: catopen failed (errno %d), expected "
+			       "\"%s\"\n",
+			       what, errno, expected);
+		}
+		return;
+	}
+	got = zed_catgets(catalog, 1, 1, "d");
+	check_string(what, got, expected);
+	zed_catclose(catalog);
+}
+
+static void
+test_catopen(void)
+{
+	char path[1024];
+
+	zed_setlocale(CATEGORY_MESSAGES, "C");
+	set_environment("LANG", NULL);
+	unsetenv("NLSPATH");
+
+	snprintf(path, sizeof(path), "%s/cat/C.UTF-8/app.cat", root);
+	check_catopen("c1 a name with a slash is a path", path, 0, "K-msg", 0);
+
+	set_environment("LANG", "de_DE.UTF-8@euro");
+	nlspath_is("%s/cat/%%L/%%N.cat", root);
+	check_catopen("c2 %L is the whole name", "app", 0, "K-L", 0);
+
+	nlspath_is("%s/cat/%%l/%%t/%%c/%%N.cat", root);
+	check_catopen("c3 %l %t %c", "app", 0, "K-ltc", 0);
+
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	nlspath_is("%s/cat/%%L/%%N.cat", root);
+	check_catopen("c4 NL_CAT_LOCALE takes LC_MESSAGES", "app",
+		      NL_CAT_LOCALE, "K-msg", 0);
+	zed_setlocale(CATEGORY_MESSAGES, "C");
+
+	go_to("cwd");
+	setenv("NLSPATH", ":", 1);
+	check_catopen("c5 an empty template is %N", "app", 0, "K-N", 0);
+	go_home();
+
+	nlspath_is("%s/cat/bad.cat:%s/cat/%%L/%%N.cat", root, root);
+	check_catopen("c6 a file that is not a catalog is passed over", "app",
+		      0, "K-L", 0);
+
+	nlspath_is("%s/cat/%%L/%%N.cat", root);
+	test_secure = 1;
+	check_catopen("c7 a process with privileges uses the default path",
+		      "app", 0, "K-def", 0);
+	test_secure = 0;
+
+	go_to("cwd2");
+	setenv("NLSPATH", "", 1);
+	check_catopen("c8 an empty NLSPATH is %N, then the default path",
+		      "app", 0, "K-def", 0);
+	go_home();
+
+	go_to("cwd");
+	setenv("NLSPATH", "", 1);
+	check_catopen("c8b the %N of an empty NLSPATH comes first", "app", 0,
+		      "K-N", 0);
+	go_home();
+
+	set_environment("LANG", NULL);
+	nlspath_is("%s/cat/x%%Ly/%%N.cat", root);
+	check_catopen("c9 an undefined %L is empty", "app", 0, "K-empty", 0);
+
+	set_environment("LANG", "x/../../k10evil");
+	nlspath_is("%s/k10/%%L/%%N.cat", root);
+	check_catopen("c10 a locale with a slash is undefined", "app", 0, "",
+		      ZED_ENOENT);
+
+	set_environment("LANG", "de_DE.UTF-8@euro");
+	nlspath_is("%s/cat/%%x/%%N.cat", root);
+	check_catopen("c11 an unknown conversion is copied", "app", 0, "K-x",
+		      0);
+
+	set_environment("LANG", NULL);
+	unsetenv("NLSPATH");
+	check_catopen("c12 an empty name", "", 0, "", ZED_ENOENT);
+
+	set_environment("LANG", "de_DE.UTF-8@euro");
+	nlspath_is("%s/none/%%N.cat", root);
+	check_catopen("c13 no catalog in NLSPATH goes on to the default path",
+		      "app", 0, "K-def", 0);
+
+	unsetenv("NLSPATH");
+	check_catopen("c14 no NLSPATH: the default path", "app", 0, "K-def",
+		      0);
+
+	set_environment("LANG", "zz");
+	check_catopen("c15 neither has it", "app", 0, "", ZED_ENOENT);
+
+	set_environment("LANG", "..");
+	nlspath_is("%s/k17/%%L/%%N.cat", root);
+	check_catopen("c16 a locale with no language is undefined", "app", 0,
+		      "", ZED_ENOENT);
+
+	set_environment("LANG", "de@x.y");
+	nlspath_is("%s/cat/%%l/x%%cy/%%N.cat", root);
+	check_catopen("c17 a dot behind the at sign is not a codeset", "app",
+		      0, "K-at", 0);
+
+	set_environment("LANG", NULL);
+	unsetenv("NLSPATH");
+}
+
 int
 main(int argc, char **argv)
 {
+	char resolved[PATH_MAX];
+	int nlspath_mode;
+
 	if (argc < 2) {
-		printf("usage: %s WORKDIR\n", argv[0]);
+		printf("usage: %s WORKDIR [nlspath]\n", argv[0]);
 		return 2;
 	}
-	root = argv[1];
+	nlspath_mode = argc >= 3 && strcmp(argv[2], "nlspath") == 0;
+	if (realpath(argv[1], resolved) == NULL) {
+		/* The directory does not exist yet; make it, then resolve. */
+		make_directories(argv[1]);
+		mkdir(argv[1], 0755);
+		if (realpath(argv[1], resolved) == NULL) {
+			printf("cannot resolve %s\n", argv[1]);
+			return 2;
+		}
+	}
+	root = resolved;
+	home_directory = open(".", O_RDONLY | O_DIRECTORY);
+	if (home_directory < 0)
+		return 2;
 	unsetenv("LANGUAGE");
+	unsetenv("NLSPATH");
 	write_catalogs();
 	zed_bindtextdomain("dom", root);
-	test_c_locale();
-	test_categories();
-	zed_setlocale(CATEGORY_TIME, "C");
-	test_language_list();
-	test_directory();
-	test_plural();
-	test_errno();
+	if (nlspath_mode) {
+		write_nlspath_catalogs();
+		test_gettext_nlspath();
+		test_catopen();
+	} else {
+		test_c_locale();
+		test_categories();
+		zed_setlocale(CATEGORY_TIME, "C");
+		test_language_list();
+		test_directory();
+		test_plural();
+		test_errno();
+	}
 	printf("libc-gettext-host-test: %u checks, %u failed\n", test_total,
 	       test_failures);
 	printf("libc-gettext-host-test: %s\n",

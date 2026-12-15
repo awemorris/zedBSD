@@ -13,6 +13,7 @@
 #include "src/libc/locale-collate.h"
 #include "src/libc/locale-ctype.h"
 #include "src/libc/locale-db.h"
+#include "src/libc/nlspath.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -119,6 +120,40 @@ struct message_catalog {
 	unsigned used;
 };
 
+/*
+ * The parts of a locale name that the conversions of an NLSPATH template
+ * take.
+ *
+ * One instance is built for a single expansion and points into the locale
+ * name it was made from, so it lives no longer than that name.  A locale name
+ * that is not defined gives empty parts, which is what XBD 8.2 asks of a
+ * conversion with no value.
+ */
+struct nlspath_parts {
+	const char *whole;
+	size_t whole_length;
+	const char *language;
+	size_t language_length;
+	const char *territory;
+	size_t territory_length;
+	const char *codeset;
+	size_t codeset_length;
+};
+
+/*
+ * What the walk over the templates of NLSPATH is looking for in a gettext
+ * lookup, and what it found.
+ *
+ * It is made by message_lookup_nlspath for one lookup and handed to
+ * nlspath_try_catalog through the context of __zed_nlspath_search.
+ */
+struct nlspath_lookup {
+	const char *identifier;
+	unsigned long int number;
+	int plural;
+	const char *translated;
+};
+
 static char global_locale_composite[LOCALE_COMPOSITE_LENGTH];
 static struct __locale named_locales[NAMED_LOCALE_COUNT];
 static struct domain_binding domain_bindings[DOMAIN_BINDING_COUNT];
@@ -140,6 +175,10 @@ extern void __pthread_cancel_point(void) __attribute__((weak));
 static const void *locale_thread_value;
 
 static const void *thread_locale_exchange(const void *replacement, int change);
+static void nlspath_split_locale(const char *locale, struct nlspath_parts *parts);
+static int nlspath_append(char *result, size_t capacity, size_t *used, const char *text, size_t text_length);
+static int nlspath_try_catalog(const char *path, void *context);
+static int message_lookup_nlspath(const char *domain, const char *locale_name, const char *identifier, unsigned long int number, int plural, const char **translated);
 
 static void
 locale_cancel_point(void)
@@ -1453,8 +1492,338 @@ message_lookup_name(const char *domain, const char *category_name,
 }
 
 /*
- * Looks a message up for the locale of a category: the names of LANGUAGE
- * first, then the locale itself.
+ * Splits a locale name into the parts the NLSPATH conversions take.
+ *
+ * A name that holds a slash, or whose language is empty (the name is empty or
+ * starts with '_', '.' or '@'), is not a locale name, so every part comes
+ * back empty.  Otherwise the language runs up to the first '_' or '.', the
+ * territory from a '_' up to the next '.', and the codeset from the first '.'
+ * on.  A modifier starts at the first '@', and a '_' or '.' behind it is part
+ * of the modifier, not of the name.
+ *
+ * POSIX.1-2024 XBD 8.2 (NLSPATH).
+ */
+static void
+nlspath_split_locale(const char *locale, struct nlspath_parts *parts)
+{
+	const char *slash;
+	const char *modifier;
+	const char *dot;
+	const char *underscore;
+	const char *language_end;
+	const char *territory_end;
+	size_t whole_length;
+
+	/* Starts with every part empty, the value of an undefined conversion. */
+	parts->whole = "";
+	parts->whole_length = 0;
+	parts->language = "";
+	parts->language_length = 0;
+	parts->territory = "";
+	parts->territory_length = 0;
+	parts->codeset = "";
+	parts->codeset_length = 0;
+
+	/* No locale is defined when none was given. */
+	if (locale == NULL)
+		return;
+
+	/* A name with a slash would leave the directory the template names. */
+	slash = strchr(locale, '/');
+	if (slash != NULL)
+		return;
+
+	/* A name with no language in front is not a locale name either. */
+	if (locale[0] == '\0' || locale[0] == '_' || locale[0] == '.' ||
+	    locale[0] == '@')
+		return;
+
+	/* The whole name is what %L takes, modifier included. */
+	whole_length = strlen(locale);
+	parts->whole = locale;
+	parts->whole_length = whole_length;
+
+	/* Finds where the modifier starts; only the text before it is split. */
+	modifier = strchr(locale, '@');
+	if (modifier == NULL)
+		modifier = locale + whole_length;
+
+	/* Finds the first '.' and the first '_' in front of the modifier. */
+	dot = memchr(locale, '.', (size_t)(modifier - locale));
+	underscore = memchr(locale, '_', (size_t)(modifier - locale));
+
+	/* A '_' behind the '.' belongs to the codeset, not to a territory. */
+	if (underscore != NULL && dot != NULL && underscore > dot)
+		underscore = NULL;
+
+	/* The language ends where the territory or the codeset begins. */
+	if (underscore != NULL)
+		language_end = underscore;
+	else if (dot != NULL)
+		language_end = dot;
+	else
+		language_end = modifier;
+
+	/* Takes the language, which is at least one byte long. */
+	parts->language = locale;
+	parts->language_length = (size_t)(language_end - locale);
+
+	/* The territory runs from the '_' to the '.' or to the modifier. */
+	if (underscore != NULL) {
+		if (dot != NULL)
+			territory_end = dot;
+		else
+			territory_end = modifier;
+
+		/* Takes the territory, which may be empty (as in "de_"). */
+		parts->territory = underscore + 1;
+		parts->territory_length =
+		    (size_t)(territory_end - (underscore + 1));
+	}
+
+	/* The codeset runs from the '.' to the modifier. */
+	if (dot != NULL) {
+		parts->codeset = dot + 1;
+		parts->codeset_length = (size_t)(modifier - (dot + 1));
+	}
+}
+
+/*
+ * Appends text to the pathname being built, if it still fits with the null
+ * byte that ends it.
+ *
+ * Reports 0 and leaves the pathname as it was when it does not fit.
+ */
+static int
+nlspath_append(char *result, size_t capacity, size_t *used, const char *text,
+	       size_t text_length)
+{
+	/* Refuses text that would take the room of the ending null byte. */
+	if (text_length >= capacity - *used)
+		return 0;
+
+	/* Copies the text behind what was built. */
+	memcpy(result + *used, text, text_length);
+	*used += text_length;
+
+	/* Succeeded: the text is part of the pathname. */
+	return 1;
+}
+
+/*
+ * Expands one template of NLSPATH into a pathname.
+ *
+ * The conversions are those of XBD 8.2: %N is the name, %L the locale name
+ * and %l, %t and %c its language, territory and codeset.  The contract is in
+ * nlspath.h.
+ *
+ * POSIX.1-2024 XBD 8.2 (NLSPATH).
+ */
+int
+__zed_nlspath_expand(char *result, size_t capacity, const char *template,
+		     size_t length, const char *name, const char *locale)
+{
+	struct nlspath_parts parts;
+	const char *text;
+	size_t text_length;
+	size_t used;
+	size_t index;
+	int fits;
+	char conversion;
+
+	/* An empty template is the same as "%N". */
+	if (length == 0) {
+		template = "%N";
+		length = 2;
+	}
+
+	/* Splits the locale name once for every conversion that needs it. */
+	nlspath_split_locale(locale, &parts);
+
+	/* Copies the template, replacing each conversion by its value. */
+	used = 0;
+	index = 0;
+	while (index < length) {
+		text = template + index;
+		text_length = 1;
+		index++;
+
+		/*
+		 * A '%' with a character behind it starts a conversion; one
+		 * that ends the template stays as it is.
+		 */
+		if (text[0] == '%' && index < length) {
+			conversion = template[index];
+			index++;
+			if (conversion == 'N') {
+				text = name;
+				text_length = strlen(name);
+			} else if (conversion == 'L') {
+				text = parts.whole;
+				text_length = parts.whole_length;
+			} else if (conversion == 'l') {
+				text = parts.language;
+				text_length = parts.language_length;
+			} else if (conversion == 't') {
+				text = parts.territory;
+				text_length = parts.territory_length;
+			} else if (conversion == 'c') {
+				text = parts.codeset;
+				text_length = parts.codeset_length;
+			} else if (conversion == '%') {
+				/* "%%" is one '%'. */
+				text_length = 1;
+			} else {
+				/* Any other conversion is copied as it is. */
+				text_length = 2;
+			}
+		}
+
+		/* Stops when the pathname outgrows the room it has. */
+		fits = nlspath_append(result, capacity, &used, text,
+				      text_length);
+		if (!fits)
+			return 0;
+	}
+
+	/* Ends the pathname. */
+	result[used] = '\0';
+
+	/* Succeeded: result holds the pathname of the template. */
+	return 1;
+}
+
+/*
+ * Offers the pathname of each template of an NLSPATH value in turn.
+ *
+ * The walk stops at the first template try_path accepts.  A template whose
+ * pathname does not fit in PATH_MAX is passed over.  The contract is in
+ * nlspath.h.
+ *
+ * POSIX.1-2024 XBD 8.2 (NLSPATH), XSH catopen, XSH gettext.
+ */
+int
+__zed_nlspath_search(const char *templates, const char *name,
+		     const char *locale,
+		     int (*try_path)(const char *path, void *context),
+		     void *context)
+{
+	char path[PATH_MAX + 1U];
+	const char *begin;
+	const char *end;
+	size_t length;
+	int fits;
+	int stopped;
+
+	/* Visits each template, from the first to the last. */
+	begin = templates;
+	for (;;) {
+		end = strchr(begin, ':');
+		if (end != NULL)
+			length = (size_t)(end - begin);
+		else
+			length = strlen(begin);
+
+		/* Expands the template into the pathname it names. */
+		fits = __zed_nlspath_expand(path, sizeof(path), begin, length,
+					    name, locale);
+
+		/* Offers the pathname, unless the template did not fit. */
+		if (fits) {
+			stopped = try_path(path, context);
+			if (stopped != 0)
+				return stopped;
+		}
+
+		/* Stops after the last template. */
+		if (end == NULL)
+			break;
+
+		/* Goes on to the template behind the colon. */
+		begin = end + 1;
+	}
+
+	/* Every template was offered and none was accepted. */
+	return 0;
+}
+
+/*
+ * Loads the message catalog a pathname names and looks the message up in it.
+ *
+ * Accepts the pathname, so the walk stops, when it names a valid catalog,
+ * whether or not the catalog translates the message; a file that cannot be
+ * read or is not a catalog is passed over (XSH gettext, XBD 8.2).
+ */
+static int
+nlspath_try_catalog(const char *path, void *context)
+{
+	struct nlspath_lookup *lookup = context;
+	struct message_catalog *catalog;
+
+	/* Loads the catalog, or takes it from the cache. */
+	catalog = catalog_load(path);
+	if (catalog == NULL)
+		return 0;
+
+	/* Looks the message up; no translation leaves it to the caller. */
+	lookup->translated = catalog_translation(
+	    catalog, lookup->identifier, lookup->number, lookup->plural);
+
+	/* Accepted: the first valid catalog decides the lookup. */
+	return 1;
+}
+
+/*
+ * Looks a message up in the catalogs the templates of NLSPATH name.
+ *
+ * This is the first step of the order of XSH gettext.  It does nothing when
+ * NLSPATH is absent, empty, or ignored because the process runs with
+ * privileges (XBD 8.1).  When a template names a valid catalog the lookup is
+ * decided there: *translated is the translation, or NULL when the catalog
+ * has none, and the caller must not try another source.
+ *
+ * Reports 1 when a catalog decided the lookup and 0 when the caller goes on.
+ *
+ * POSIX.1-2024 XSH gettext, XBD 8.1, XBD 8.2 (NLSPATH).
+ */
+static int
+message_lookup_nlspath(const char *domain, const char *locale_name,
+		       const char *identifier, unsigned long int number,
+		       int plural, const char **translated)
+{
+	struct nlspath_lookup lookup;
+	const char *value;
+	int decided;
+
+	/* Reads NLSPATH, which a program run with privileges does not see. */
+	value = secure_getenv("NLSPATH");
+	if (value == NULL)
+		return 0;
+
+	/* An empty NLSPATH is the same as none for gettext. */
+	if (value[0] == '\0')
+		return 0;
+
+	/* Walks the templates until one names a valid catalog. */
+	lookup.identifier = identifier;
+	lookup.number = number;
+	lookup.plural = plural;
+	lookup.translated = NULL;
+	decided = __zed_nlspath_search(value, domain, locale_name,
+				       nlspath_try_catalog, &lookup);
+	if (!decided)
+		return 0;
+
+	/* Hands the translation, if there is one, to the caller. */
+	*translated = lookup.translated;
+
+	/* Decided: no later source may change the answer. */
+	return 1;
+}
+
+/*
+ * Looks a message up for the locale of a category: the templates of NLSPATH
+ * first, then the names of LANGUAGE, then the locale itself.
  *
  * LANGUAGE is not used when the locale is C or POSIX, and a C or POSIX name
  * in it ends the search without a translation.
@@ -1467,9 +1836,20 @@ message_lookup(const char *domain, int category, const char *locale_name,
 	const char *list = NULL;
 	const char *translated;
 	char languages[LANGUAGE_LENGTH];
+	int decided;
 
 	if (locale_name_is_c(locale_name))
 		return NULL;
+
+	/*
+	 * NLSPATH comes first; a catalog it names decides the lookup, with or
+	 * without a translation.
+	 */
+	decided = message_lookup_nlspath(domain, locale_name, identifier,
+					 number, plural, &translated);
+	if (decided)
+		return translated;
+
 	if (getenv != NULL)
 		list = getenv("LANGUAGE");
 	if (list != NULL && list[0] != '\0' &&
