@@ -50,7 +50,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `echo` | Base | dir+builtin | supported | H | installed; shell case(s) b49 as expected |
 | `ed` | Base | dir | supported | P | installed |
 | `env` | Base | dir | supported | P | installed |
-| `ex` | UP | dir | partial | P | the package `userland/base/ex` builds `ex` from the sources of `userland/base/vi` (it is not yet in the default package lists of the platforms); the edit options, `EXINIT`, `.exrc`, `map`, `abbreviate`, `preserve` and `recover` are implemented, but `tag` and `-t` are not (they need `ctags`, which is missing) |
+| `ex` | UP | dir | partial | P | the package `userland/base/ex` builds `ex` from the sources of `userland/base/vi`; the edit options, `EXINIT`, `.exrc`, `map`, `abbreviate`, `preserve` and `recover` are implemented, but `tag` and `-t` are not (they need `ctags`, which is missing) |
 | `expand` | Base | dir | supported | P | installed |
 | `expr` | Base | dir | supported | P | installed |
 | `false` | Base | dir+builtin | supported | H | installed; shell case(s) b47 as expected |
