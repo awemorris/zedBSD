@@ -6450,6 +6450,26 @@ drv_xe_native_power(
 	return error;
 }
 
+/* Reports whether the panel's power is wanted on. */
+int
+drv_xe_native_power_wanted(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+
+	/* Without the native display the firmware's panel stays on. */
+	native = device->native;
+	if (native == NULL)
+		return 1;
+
+	/* The wanted power of the last request. */
+	if (native->power_on == 0U)
+		return 0;
+
+	/* Succeeded: the panel's power is wanted on. */
+	return 1;
+}
+
 /* Reports whether the device may enter a system sleep for its display. */
 int
 drv_xe_native_sleep_allowed(

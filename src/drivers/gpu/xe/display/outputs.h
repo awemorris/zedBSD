@@ -72,7 +72,9 @@ struct xe_user_object;
  * the display buffer split, pipe B's power well, the AUX channel's power,
  * the PHY's PLL, the transcoder clock, the DDI buffer, the DisplayPort
  * sink woken (it is put to sleep again), the AVI InfoFrame, the
- * transcoder, the plane, and the sink's scrambling over SCDC.
+ * transcoder, the plane, and the sink's scrambling over SCDC.  The first
+ * step of all is the output's user of the device's runtime power
+ * management (rpm.h): a lit output keeps the device awake.
  */
 #define XE_LIT_FRAMES			0x0001U
 #define XE_LIT_DC_OFF			0x0002U
@@ -89,6 +91,7 @@ struct xe_user_object;
 #define XE_LIT_PIPE			0x1000U
 #define XE_LIT_PLANE			0x2000U
 #define XE_LIT_SCDC			0x4000U
+#define XE_LIT_USER			0x8000U
 
 struct xe_outputs;
 
@@ -198,6 +201,16 @@ struct xe_outputs {
 	 */
 	unsigned park;
 	unsigned parked;
+
+	/*
+	 * Nonzero (under the thread lock) while the park is the runtime
+	 * sleep's: the parked thread then looks at the ports once every
+	 * XE_OUTPUTS_RUNTIME_POLL_MS, waking the device for it, and runtime_due
+	 * is when (a tick of sched_ticks(); 0 before the park began its first
+	 * wait).
+	 */
+	unsigned runtime;
+	uint64_t runtime_due;
 
 	/* Nonzero when the sleep turned a lit output off (under the mutex); the wake moves the sequence on for it. */
 	unsigned sleep_lit;
@@ -468,6 +481,9 @@ drv_xe_outputs_poll_once(
 	struct xe_outputs *outputs,
 	int *changed);
 
+/* How often the thread of a device in the runtime sleep looks at the ports, in milliseconds. */
+#define XE_OUTPUTS_RUNTIME_POLL_MS	10000U
+
 /*
  * Parks the display for the runtime sleep: precondition, the panel is off
  * (its power off) and every external output is dark.  The hotplug thread
@@ -475,7 +491,10 @@ drv_xe_outputs_poll_once(
  * the device first), the Type-C ports are let go (drv_xe_tc_sleep()), and
  * under the outputs' mutex the power demand is lowered
  * (drv_xe_native_demand_lower()).  Without outputs only the power demand
- * is lowered.  May sleep.
+ * is lowered.  While parked, the thread wakes the device every
+ * XE_OUTPUTS_RUNTIME_POLL_MS (a get of the runtime power management), looks
+ * at the ports once (drv_xe_outputs_poll_once()) and gives the device back.
+ * May sleep.
  */
 void
 drv_xe_display_runtime_park(

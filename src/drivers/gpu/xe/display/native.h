@@ -1136,6 +1136,18 @@ drv_xe_native_power(
 	unsigned state);
 
 /*
+ * Reports whether the panel's power is wanted on: the power the last
+ * display power request (or a wake) left, which holds the device awake
+ * (the display's user of the runtime power management) while it is on.
+ * It is 1 at the start, and without the native display, where the
+ * firmware's panel is never turned off.  Takes no lock; the caller holds
+ * the lease mutex, under which the wanted power changes.
+ */
+int
+drv_xe_native_power_wanted(
+	struct xe_device *device);
+
+/*
  * Reports whether the device may enter a system sleep for its display:
  * 0, or EBUSY (a line) without the native display, after the display
  * core failed, or once rises of the CD clock are stopped (its rise_off,

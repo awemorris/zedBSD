@@ -139,7 +139,8 @@
 
 static void xe_outputs_thread(void *argument);
 static int xe_outputs_poll_step(struct xe_outputs *outputs, int *moved_out);
-static void xe_outputs_thread_park(struct xe_outputs *outputs);
+static void xe_outputs_thread_park(struct xe_outputs *outputs, unsigned runtime);
+static void xe_outputs_runtime_poll(struct xe_outputs *outputs);
 static void xe_outputs_thread_unpark(struct xe_outputs *outputs);
 static int xe_outputs_change(struct xe_outputs *outputs, struct xe_output *output, unsigned live);
 static int xe_outputs_probe(struct xe_outputs *outputs, struct xe_output *output);
@@ -1505,8 +1506,30 @@ xe_outputs_thread(
 		while (outputs->park != 0U && outputs->stop == 0U) {
 			outputs->parked = 1U;
 			waitq_wake_all(&outputs->thread_queue);
+
+			/* A runtime sleep's park looks at the ports now and then; any other park sleeps until it ends. */
+			deadline = 0U;
+			if (outputs->runtime != 0U) {
+				if (outputs->runtime_due == 0U)
+					outputs->runtime_due = sched_ticks() + kern_ms_to_ticks(XE_OUTPUTS_RUNTIME_POLL_MS);
+				deadline = outputs->runtime_due;
+			}
+
+			/* The look is due: the thread gives the lock back, wakes the device for it and parks again (or goes on when the wake ended the park). */
+			if (deadline != 0U && sched_ticks() >= deadline) {
+				outputs->runtime_due = 0U;
+
+				spin_unlock_irqrestore(&outputs->thread_lock, irq);
+
+				xe_outputs_runtime_poll(outputs);
+
+				irq = spin_lock_irqsave(&outputs->thread_lock);
+
+				continue;
+			}
+
 			observed = waitq_sequence(&outputs->thread_queue);
-			(void)waitq_sleep(&outputs->thread_queue, &outputs->thread_lock, observed, 0U, 0U);
+			(void)waitq_sleep(&outputs->thread_queue, &outputs->thread_lock, observed, deadline, 0U);
 		}
 		outputs->parked = 0U;
 		stop = outputs->stop;
@@ -1546,6 +1569,39 @@ xe_outputs_thread(
 	waitq_wake_all(&outputs->thread_queue);
 
 	spin_unlock_irqrestore(&outputs->thread_lock, irq);
+}
+
+/*
+ * One look at the ports of a device in the runtime sleep: the device is
+ * woken (a get, which the resume's unpark answers by ending the thread's
+ * park), the ports are looked at twice (a change tells the sessions as a
+ * poll does), and the device is given back, so it sleeps again after its
+ * delay.  Called by the hotplug thread, with no lock held.
+ */
+static void
+xe_outputs_runtime_poll(
+	struct xe_outputs *outputs)
+{
+	struct xe_device *device;
+	int changed;
+	int error;
+
+	device = outputs->device;
+
+	/* Wakes the device. */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0) {
+		kern_logf("xe: outputs: the device could not wake for the periodic look at the ports: %d\n", error);
+		return;
+	}
+
+	/* Looks at the ports; the device is awake until the look is over. */
+	changed = 0;
+	(void)drv_xe_outputs_poll_once(outputs, &changed);
+	kern_logf("xe: outputs: periodic look at the ports while the device sleeps: %s\n", (changed != 0) ? "a change" : "no change");
+
+	/* The device may sleep again after its delay. */
+	drv_xe_rpm_put(&device->rpm);
 }
 
 /*
@@ -1731,6 +1787,18 @@ xe_outputs_light(
 	outputs->steps = 0U;
 	outputs->mode_index = mode_index;
 	outputs->timing = connector->modes.modes[mode_index];
+
+	/*
+	 * A lit output keeps the device awake.  The caller's entry holds a
+	 * user, so this one is taken without waiting (the user the entry
+	 * gives back is the entry's own).
+	 */
+	error = drv_xe_rpm_get(&outputs->device->rpm);
+	if (error != 0) {
+		error = EIO;
+		goto fail;
+	}
+	outputs->steps |= XE_LIT_USER;
 
 	/*
 	 * The panel's overlay picture is taken off the planes before the
@@ -2317,6 +2385,10 @@ xe_outputs_off(
 	outputs->armed_surface = 0U;
 	outputs->armed_latched = 0U;
 	outputs->way = 0U;
+
+	/* The output's user of the device goes with it, the last thing: nothing is lit, so the device may sleep. */
+	if ((steps & XE_LIT_USER) != 0U)
+		drv_xe_rpm_put(&outputs->device->rpm);
 }
 
 /*
@@ -2817,7 +2889,7 @@ drv_xe_outputs_sleep(
 	mutex_unlock(&outputs->lock);
 
 	/* Asks the thread to stop at the head of its loop and waits until it has, without the mutex. */
-	xe_outputs_thread_park(outputs);
+	xe_outputs_thread_park(outputs, 0U);
 
 	/* The lit output goes dark as a release does it; its lease and buffers stay, and the wake moves the sequence on for it. */
 	mutex_lock(&outputs->lock);
@@ -2885,7 +2957,8 @@ drv_xe_outputs_wake(
  */
 static void
 xe_outputs_thread_park(
-	struct xe_outputs *outputs)
+	struct xe_outputs *outputs,
+	unsigned runtime)
 {
 	uint64_t observed;
 	unsigned long irq;
@@ -2893,6 +2966,8 @@ xe_outputs_thread_park(
 	irq = spin_lock_irqsave(&outputs->thread_lock);
 
 	outputs->park = 1U;
+	outputs->runtime = runtime;
+	outputs->runtime_due = 0U;
 	waitq_wake_all(&outputs->thread_queue);
 	while (outputs->parked == 0U && outputs->running != 0U && outputs->stop == 0U) {
 		observed = waitq_sequence(&outputs->thread_queue);
@@ -2912,6 +2987,8 @@ xe_outputs_thread_unpark(
 	irq = spin_lock_irqsave(&outputs->thread_lock);
 
 	outputs->park = 0U;
+	outputs->runtime = 0U;
+	outputs->runtime_due = 0U;
 	waitq_wake_all(&outputs->thread_queue);
 
 	spin_unlock_irqrestore(&outputs->thread_lock, irq);
@@ -3000,7 +3077,7 @@ drv_xe_display_runtime_park(
 	}
 
 	/* The thread stops without the mutex, then the ports go (under the mutex, in tc.c). */
-	xe_outputs_thread_park(outputs);
+	xe_outputs_thread_park(outputs, 1U);
 	drv_xe_tc_sleep(device);
 
 	mutex_lock(&outputs->lock);
