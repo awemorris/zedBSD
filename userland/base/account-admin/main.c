@@ -16,7 +16,9 @@
  * caller who is not root gives its password, the operation (add,
  * remove, reset-password, group-add, group-remove, system-language)
  * and its arguments; system-language sets the login screen's
- * language, /etc/keiland/language, and has no target account.  A
+ * language, /etc/keiland/language, and has no target account.  Root
+ * alone may also set the system's time zone, /etc/timezone
+ * (system-timezone and the zone's Olson name).  A
  * caller whose real user ID is 0 gives no password: one of root's
  * operations (user-add, user-modify, user-remove) and its keys.
  * Nothing comes from the command line, and from the environment only
@@ -96,6 +98,14 @@
 #endif
 #ifndef ADMIN_LANGUAGE_DIRECTORY
 #define ADMIN_LANGUAGE_DIRECTORY	"/etc/keiland"
+#endif
+
+/*
+ * The system's time zone: the Olson name of the zone the machine is in,
+ * one line, read by the programs that start after it is written.
+ */
+#ifndef ADMIN_TIMEZONE_FILE
+#define ADMIN_TIMEZONE_FILE	"/etc/timezone"
 #endif
 
 /*
@@ -246,6 +256,7 @@ static void admin_answer(int reason);
 static void admin_standard_descriptors(void);
 static void admin_wipe(char *buffer, size_t size);
 static int admin_system_language(const struct admin_request *request);
+static int admin_system_timezone(const struct admin_request *request);
 
 /*
  * Reads the request, checks the caller, and carries the request out.
@@ -524,6 +535,12 @@ admin_apply(
 	/* The system's language touches no account file, so it takes no lock. */
 	if (request->operation == ADMIN_SYSTEM_LANGUAGE) {
 		reason = admin_system_language(request);
+		return reason;
+	}
+
+	/* Nor does the system's time zone. */
+	if (request->operation == ADMIN_SYSTEM_TIMEZONE) {
+		reason = admin_system_timezone(request);
 		return reason;
 	}
 
@@ -2627,5 +2644,33 @@ admin_system_language(
 		return ADMIN_FAILED;
 
 	/* Succeeded: the login screen shows the language from its next start. */
+	return ADMIN_OK;
+}
+
+/*
+ * Sets the system's time zone: the one line of ADMIN_TIMEZONE_FILE,
+ * replaced atomically, readable by everyone.  The name was checked when
+ * the request was read.  Returns ADMIN_OK or ADMIN_FAILED (said in the
+ * log).
+ */
+static int
+admin_system_timezone(
+	const struct admin_request *request)
+{
+	char line[80];
+	int written;
+	int error;
+
+	/* The line. */
+	written = snprintf(line, sizeof(line), "%s\n", request->name);
+	if (written < 0 || (size_t)written >= sizeof(line))
+		return ADMIN_FAILED;
+
+	/* The file, replaced. */
+	error = admin_write(ADMIN_TIMEZONE_FILE, 0644, line, (size_t)written);
+	if (error != 0)
+		return ADMIN_FAILED;
+
+	/* Succeeded: the programs that start from now on read the new zone. */
 	return ADMIN_OK;
 }

@@ -42,7 +42,8 @@
 /*
  * The operations: Settings' six, which a caller who is not root asks
  * for with its password, then root's three, which only a caller whose
- * real user ID is 0 asks for, without a password.
+ * real user ID is 0 asks for, without a password, and the system time
+ * zone, which only root asks for (through its own line form).
  */
 enum admin_operation {
 	ADMIN_ADD,
@@ -53,7 +54,8 @@ enum admin_operation {
 	ADMIN_SYSTEM_LANGUAGE,
 	ADMIN_USER_ADD,
 	ADMIN_USER_MODIFY,
-	ADMIN_USER_REMOVE
+	ADMIN_USER_REMOVE,
+	ADMIN_SYSTEM_TIMEZONE
 };
 
 /*
@@ -136,6 +138,7 @@ int admin_display_valid(const char *display);
 int admin_shell_valid(const char *shell);
 int admin_groups_valid(const char *groups, int may_be_empty);
 int admin_language_valid(const char *language);
+int admin_timezone_valid(const char *zone);
 int admin_field(const char *text, size_t length, const char *name, unsigned index, const char **field, size_t *field_length);
 long admin_number_field(const char *text, size_t length, const char *name, unsigned index);
 int admin_number_used(const char *text, size_t length, unsigned index, long number);

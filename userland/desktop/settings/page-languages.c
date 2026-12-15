@@ -20,8 +20,8 @@
  *                     screen (the system's, which the desktop reads,
  *                     ws188-p002: libkeiland's
  *                     kl_system_machine_login_language), changed through
- *                     the desktop's account administration (account-admin's
- *                     system-language) with the administrator's password.
+ *                     the compositor's dialog, in which the administrator
+ *                     allows the change, and account-admin's system-language.
  */
 
 #include "settings.h"

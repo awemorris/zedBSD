@@ -39,6 +39,8 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-printers.c \
 	userland/desktop/settings/page-bluetooth.c \
 	userland/desktop/settings/page-languages.c \
+	userland/desktop/settings/page-date-time.c \
+	userland/desktop/settings/timezone.c \
 	userland/desktop/settings/storage.c \
 	userland/desktop/settings/storage-scan.c \
 	userland/desktop/settings/storage-trash.c \
