@@ -3054,6 +3054,7 @@ test_verify_after_each_pass(void)
 	     index < sizeof(sample_files) / sizeof(sample_files[0]);
 	     index++) {
 		path = zc_path_join(relative, sample_files[index]);
+		zc_buf_init(&contents);
 		error = zc_file_read(path, &contents);
 		CHECK_I64(error, 0);
 		if (error == 0) {
@@ -3104,6 +3105,7 @@ test_side_effect_ops_kept(void)
 	     file_number < sizeof(sample_files) / sizeof(sample_files[0]);
 	     file_number++) {
 		path = zc_path_join(relative, sample_files[file_number]);
+		zc_buf_init(&contents);
 		error = zc_file_read(path, &contents);
 		CHECK_I64(error, 0);
 		if (error != 0) {
@@ -3518,6 +3520,7 @@ test_equivalence(void)
 	     index < sizeof(ir_files) / sizeof(ir_files[0]);
 	     index++) {
 		path = zc_path_join(ir_dir, ir_files[index]);
+		zc_buf_init(&contents);
 		error = zc_file_read(path, &contents);
 		CHECK_I64(error, 0);
 		if (error == 0) {
