@@ -36,6 +36,9 @@ static void test_parse_accepts(void);
 static void test_parse_rejects(void);
 static void test_parse_limits(void);
 static void test_parse_capacity(void);
+static void test_wait_step(void);
+static void test_tick_ms(void);
+static void test_wait_sequence(void);
 static void test_due(void);
 static void test_sender(void);
 static void test_summary_due(void);
@@ -60,6 +63,9 @@ main(
 	test_parse_rejects();
 	test_parse_limits();
 	test_parse_capacity();
+	test_wait_step();
+	test_tick_ms();
+	test_wait_sequence();
 	test_due();
 	test_sender();
 	test_summary_due();
@@ -241,6 +247,126 @@ test_parse_capacity(void)
 	memcpy(heap, "amd64.nmi-te", 12U);
 	expect(amd64_nmi_test_parse(heap, 12U, &seconds, &rounds) == 0, "exact heap buffer holding half the name");
 	free(heap);
+}
+
+/*
+ * What one tick does about arming: nothing without the parameter, arm when the counter reads, give up at the limit.
+ */
+static void
+test_wait_step(void)
+{
+	/* Without the parameter nothing happens, whatever the counter does. */
+	expect(amd64_nmi_test_wait_step(0, 0, 0U) == AMD64_NMI_TEST_WAIT_NONE, "no parameter, no counter: nothing");
+	expect(amd64_nmi_test_wait_step(0, 1, 0U) == AMD64_NMI_TEST_WAIT_NONE, "no parameter, counter: nothing");
+	expect(amd64_nmi_test_wait_step(0, 0, 999999U) == AMD64_NMI_TEST_WAIT_NONE, "no parameter, past the limit: nothing");
+
+	/* A readable counter arms, even after a long wait. */
+	expect(amd64_nmi_test_wait_step(1, 1, 0U) == AMD64_NMI_TEST_WAIT_ARM, "counter readable: arm");
+	expect(amd64_nmi_test_wait_step(1, 1, AMD64_NMI_TEST_WAIT_MS - 1U) == AMD64_NMI_TEST_WAIT_ARM, "counter readable late: arm");
+	expect(amd64_nmi_test_wait_step(1, 1, AMD64_NMI_TEST_WAIT_MS) == AMD64_NMI_TEST_WAIT_ARM, "counter readable at the limit: arm");
+
+	/* An unreadable counter is waited for until the limit, then given up. */
+	expect(amd64_nmi_test_wait_step(1, 0, 0U) == AMD64_NMI_TEST_WAIT_KEEP, "counter unreadable: keep waiting");
+	expect(amd64_nmi_test_wait_step(1, 0, AMD64_NMI_TEST_WAIT_MS - 1U) == AMD64_NMI_TEST_WAIT_KEEP, "one millisecond short of the limit: keep");
+	expect(amd64_nmi_test_wait_step(1, 0, AMD64_NMI_TEST_WAIT_MS) == AMD64_NMI_TEST_WAIT_GIVE_UP, "limit reached: give up");
+	expect(amd64_nmi_test_wait_step(1, 0, 999999U) == AMD64_NMI_TEST_WAIT_GIVE_UP, "past the limit: give up");
+}
+
+/*
+ * The milliseconds one tick spans.
+ */
+static void
+test_tick_ms(void)
+{
+	/* The fastest and slowest ticks of the HAL, and one between. */
+	expect(amd64_nmi_test_tick_ms(1000U) == 1U, "1000 Hz is 1 ms");
+	expect(amd64_nmi_test_tick_ms(100U) == 10U, "100 Hz is 10 ms");
+	expect(amd64_nmi_test_tick_ms(10U) == 100U, "10 Hz is 100 ms");
+
+	/* A rate that cannot be measured by. */
+	expect(amd64_nmi_test_tick_ms(0U) == 1000U, "0 Hz counts a second");
+	expect(amd64_nmi_test_tick_ms(4000000000U) == 1U, "a huge rate counts a millisecond");
+}
+
+/*
+ * Plays a run of ticks: the counter fails unreadable_ticks times and then reads.
+ *
+ * Mirrors the hook's loop: a tick that finds the counter unreadable adds its
+ * span to the wait before the step is decided.  Returns the step that ended the
+ * run, and the number of ticks it took in *ticks (0 when the run never ended
+ * within max_ticks).
+ */
+static enum amd64_nmi_test_wait
+play_ticks(
+	int parsed,
+	uint32_t unreadable_ticks,
+	uint32_t tick_hz,
+	uint32_t max_ticks,
+	uint32_t *ticks)
+{
+	enum amd64_nmi_test_wait step;
+	uint64_t waited_ms;
+	uint32_t index;
+	int ok;
+
+	/* Ticks until the step is neither NONE nor KEEP. */
+	waited_ms = 0;
+	*ticks = 0;
+	for (index = 0; index < max_ticks; index++) {
+		ok = index >= unreadable_ticks;
+		if (!ok)
+			waited_ms += amd64_nmi_test_tick_ms(tick_hz);
+		step = amd64_nmi_test_wait_step(parsed, ok, waited_ms);
+		if (step == AMD64_NMI_TEST_WAIT_NONE || step == AMD64_NMI_TEST_WAIT_ARM || step == AMD64_NMI_TEST_WAIT_GIVE_UP) {
+			*ticks = index + 1U;
+			return step;
+		}
+	}
+
+	/* Still waiting. */
+	return AMD64_NMI_TEST_WAIT_KEEP;
+}
+
+/*
+ * The counter fails N times and reads at the N+1st tick: the hook arms there; if it never reads, it gives up once at the limit.
+ */
+static void
+test_wait_sequence(void)
+{
+	enum amd64_nmi_test_wait step;
+	uint32_t ticks;
+
+	/* N = 0: armed at the first tick. */
+	step = play_ticks(1, 0U, 1000U, 100000U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_ARM && ticks == 1U, "reads at once: armed at tick 1");
+
+	/* N = 7: unreadable for 7 ticks, armed at the 8th. */
+	step = play_ticks(1, 7U, 1000U, 100000U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_ARM && ticks == 8U, "unreadable 7 times: armed at tick 8");
+
+	/* N = 29999 at 1000 Hz: 29999 ms waited, still armed at the next tick. */
+	step = play_ticks(1, 29999U, 1000U, 100000U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_ARM && ticks == 30000U, "unreadable 29999 times at 1000 Hz: armed at tick 30000");
+
+	/* Never readable at 1000 Hz: gives up at the 30000th tick, 30 s. */
+	step = play_ticks(1, 0xffffffffU, 1000U, 100000U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_GIVE_UP && ticks == 30000U, "never readable at 1000 Hz: gives up at tick 30000");
+
+	/* Never readable at 10 Hz: gives up after 300 ticks, the same 30 s. */
+	step = play_ticks(1, 0xffffffffU, 10U, 100000U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_GIVE_UP && ticks == 300U, "never readable at 10 Hz: gives up at tick 300");
+
+	/* Readable at tick 301 of 10 Hz is already too late; the 300th tick gave up. */
+	step = play_ticks(1, 300U, 10U, 100000U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_GIVE_UP && ticks == 300U, "unreadable 300 times at 10 Hz: given up first");
+
+	/* The run ends once: after it ended no further tick is played, so it gave up exactly once. */
+	step = play_ticks(1, 0xffffffffU, 1000U, 29999U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_KEEP && ticks == 0U, "29999 ticks short of the limit: still waiting");
+
+	/* No parameter: the very first tick ends it with nothing to do. */
+	step = play_ticks(0, 0xffffffffU, 1000U, 100000U, &ticks);
+	expect(step == AMD64_NMI_TEST_WAIT_NONE && ticks == 1U, "no parameter: nothing at the first tick");
 }
 
 /*

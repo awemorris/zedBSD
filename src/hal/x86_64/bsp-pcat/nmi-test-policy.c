@@ -94,6 +94,50 @@ amd64_nmi_test_parse(
 }
 
 /*
+ * Decides what a tick does about arming the hook.
+ */
+enum amd64_nmi_test_wait
+amd64_nmi_test_wait_step(
+	int parsed,
+	int counter_ok,
+	uint64_t waited_ms)
+{
+	/* Without the parameter there is nothing to arm. */
+	if (!parsed)
+		return AMD64_NMI_TEST_WAIT_NONE;
+
+	/* A readable counter starts the rounds. */
+	if (counter_ok)
+		return AMD64_NMI_TEST_WAIT_ARM;
+
+	/* A counter that stayed unreadable for the whole wait is not coming. */
+	if (waited_ms >= AMD64_NMI_TEST_WAIT_MS)
+		return AMD64_NMI_TEST_WAIT_GIVE_UP;
+
+	/* Tries again at a later tick. */
+	return AMD64_NMI_TEST_WAIT_KEEP;
+}
+
+/*
+ * Tells how many milliseconds one tick of a CPU spans.
+ */
+uint32_t
+amd64_nmi_test_tick_ms(
+	uint32_t tick_hz)
+{
+	/* A rate of 0 has no period to divide by; counts a whole second. */
+	if (tick_hz == 0U)
+		return 1000U;
+
+	/* A rate above 1000 Hz still counts a millisecond, so that the wait is never endless. */
+	if (tick_hz > 1000U)
+		return 1U;
+
+	/* Succeeded: the period of the rate in milliseconds. */
+	return 1000U / tick_hz;
+}
+
+/*
  * Reports whether round number fired (counted from 0) is due.
  */
 int

@@ -29,6 +29,9 @@
 /* How many seconds after the last round the summary waits for the last NMIs to be counted. */
 #define AMD64_NMI_TEST_SETTLE_SECONDS 2U
 
+/* How many milliseconds the hook waits for the timecounter before it gives up arming. */
+#define AMD64_NMI_TEST_WAIT_MS        30000U
+
 /*
  * What one CPU counted: the NMIs it received in ring 0 and in ring 3, and
  * the rounds it sent.
@@ -48,6 +51,14 @@ enum amd64_nmi_test_result {
 	AMD64_NMI_TEST_NO_RING3
 };
 
+/* What a tick does about arming the hook. */
+enum amd64_nmi_test_wait {
+	AMD64_NMI_TEST_WAIT_NONE = 0,	/* no parameter was given: nothing to do */
+	AMD64_NMI_TEST_WAIT_KEEP,	/* the counter is not readable yet: try again at a later tick */
+	AMD64_NMI_TEST_WAIT_ARM,	/* the counter is readable: start the rounds from it */
+	AMD64_NMI_TEST_WAIT_GIVE_UP	/* the counter stayed unreadable for too long: stop trying */
+};
+
 /*
  * Finds the token amd64.nmi-test=SECONDS,ROUNDS in the boot command line.
  *
@@ -59,6 +70,25 @@ enum amd64_nmi_test_result {
  * *seconds and *rounds, or 0 and changes nothing when there is no valid token.
  */
 int amd64_nmi_test_parse(const char *text, size_t capacity, uint32_t *seconds, uint32_t *rounds);
+
+/*
+ * Decides what a tick does about arming the hook.
+ *
+ * The timecounter is chosen after the first ticks, so the hook cannot start
+ * its clock at the first one.  parsed is whether a valid parameter was found,
+ * counter_ok whether the counter was readable with a rate at this tick, and
+ * waited_ms how many milliseconds of ticks (see amd64_nmi_test_tick_ms) found
+ * it unreadable so far, counting this tick when it did.  Returns NONE when
+ * parsed is 0, ARM when the counter is readable, GIVE_UP once waited_ms has
+ * reached AMD64_NMI_TEST_WAIT_MS, and KEEP otherwise.
+ */
+enum amd64_nmi_test_wait amd64_nmi_test_wait_step(int parsed, int counter_ok, uint64_t waited_ms);
+
+/*
+ * Tells how many milliseconds one tick of a CPU spans at tick_hz ticks a
+ * second, at least 1; 1000 for a rate of 0, which is no rate to measure by.
+ */
+uint32_t amd64_nmi_test_tick_ms(uint32_t tick_hz);
 
 /*
  * Reports whether round number fired (counted from 0) is due.

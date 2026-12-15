@@ -15,7 +15,8 @@
  * kernel is configured with AMD64_NMI_TEST, and even then does nothing unless
  * the boot command line carries amd64.nmi-test=SECONDS,ROUNDS.
  *
- * SECONDS after the first tick the hook sends round 0, and one more round a
+ * SECONDS after the hook is armed (the first tick at which the timecounter
+ * reads) the hook sends round 0, and one more round a
  * second after that, ROUNDS rounds in all.  A round is one NMI broadcast to
  * every other CPU; even rounds are sent from CPU 0 and odd rounds from another
  * CPU, so that CPU 0 receives some too.  A machine with one CPU sends each round to itself.
@@ -26,7 +27,9 @@
  * kernel log (dmesg) with kern_logf() from the tick, an ordinary interrupt
  * that may take the log's lock, and never from the NMI.  The lines are:
  *
- *   - "armed", or "not armed" when the counter is unusable, once at the start.
+ *   - "armed" once the timecounter can be read, or "not armed" when it still
+ *     cannot be read after AMD64_NMI_TEST_WAIT_MS.  The timecounter is chosen
+ *     some time after the first tick, so the hook tries again at later ticks.
  *   - One line for each round sent.
  *   - Two seconds after the last round, one line for each CPU with the NMIs it
  *     received against the NMIs it should have, then a "done" line with the
@@ -47,19 +50,26 @@
 #include "nmi-test-policy.h"
 
 /*
- * Where the hook is: 0 not looked at yet, 1 being set up by one CPU, 2 set up.
- * Moves forward only.
+ * Where the hook is, moving forward only:
+ *   0 not looked at yet;
+ *   1 the boot parameter is being read by one CPU;
+ *   2 the parameter was given and the hook waits for the timecounter;
+ *   3 one CPU is arming the hook or giving up;
+ *   4 settled: hook_armed tells whether rounds are sent.
  */
 static uint32_t hook_state;
 
-/* Whether the boot parameter asked for rounds; written before hook_state becomes 2. */
+/* How many milliseconds of CPU 0's ticks found the timecounter unreadable; added by CPU 0's tick only. */
+static uint32_t hook_waited_ms;
+
+/* Whether the hook was armed; written before hook_state becomes 4. */
 static uint32_t hook_armed;
 
 /* The delay of the first round and the number of rounds, from the parameter. */
 static uint32_t hook_seconds;
 static uint32_t hook_rounds;
 
-/* The counter value at the first tick, from which the rounds are timed. */
+/* The counter value when the hook was armed, from which the rounds are timed. */
 static uint64_t hook_start;
 
 /* How many rounds were claimed so far; each is claimed by one CPU only. */
@@ -81,7 +91,8 @@ static struct amd64_nmi_test_tally hook_tally[AMD64_SMP_MAX_CPUS];
 /* The summary's copy of hook_tally, static because it is too large for an interrupt stack. */
 static struct amd64_nmi_test_tally hook_snapshot[AMD64_SMP_MAX_CPUS];
 
-static void hook_setup(void);
+static int hook_setup(void);
+static void hook_wait(hal_cpu_id_t cpu);
 static void hook_summarize(uint32_t fired);
 static void hook_report(void);
 
@@ -105,7 +116,7 @@ amd64_nmi_test_tick(
 	int ok;
 	int error;
 
-	/* Sets the hook up once, on the first tick of any CPU. */
+	/* Reads the parameter once, on the first tick of any CPU. */
 	state = __atomic_load_n(&hook_state, __ATOMIC_ACQUIRE);
 	if (state == 0U) {
 		expected = 0U;
@@ -116,15 +127,26 @@ amd64_nmi_test_tick(
 						      __ATOMIC_ACQ_REL,
 						      __ATOMIC_ACQUIRE);
 		if (claimed) {
-			hook_setup();
-			__atomic_store_n(&hook_state, 2U, __ATOMIC_RELEASE);
+			/* Waits for the timecounter when the parameter was given, and settles when it was not. */
+			if (hook_setup())
+				__atomic_store_n(&hook_state, 2U, __ATOMIC_RELEASE);
+			else
+				__atomic_store_n(&hook_state, 4U, __ATOMIC_RELEASE);
 		}
 		return;
 	}
 
-	/* Waits for the setup to finish, and stops here when nothing was asked. */
-	if (state != 2U)
+	/* Tries to arm the hook at a later tick, while the timecounter is not readable yet. */
+	if (state == 2U) {
+		hook_wait(cpu);
 		return;
+	}
+
+	/* Waits for the setup or the arming to finish. */
+	if (state != 4U)
+		return;
+
+	/* Stops here when the hook was not armed. */
 	if (hook_armed == 0U)
 		return;
 
@@ -210,34 +232,85 @@ amd64_nmi_test_received(
 }
 
 /*
- * Reads the boot parameter and starts the clock of the rounds.
+ * Reads the boot parameter, and tells whether it was given.
  */
-static void
+static int
 hook_setup(void)
 {
 	const char *text;
-	uint64_t frequency;
 	int found;
-	int ok;
 
 	/* Looks for the parameter in the boot command line. */
 	hook_armed = 0;
 	text = hal_get_arch_handoff("boot.command-line");
 	found = amd64_nmi_test_parse(text, 3072U, &hook_seconds, &hook_rounds);
-	if (!found)
-		return;
 
-	/* Starts timing from now. */
-	ok = hal_rtc_read_counter(&hook_start, &frequency);
-	if (!ok) {
-		/* Says why nothing will be sent, since the parameter was given. */
-		kern_logf("amd64 nmi-test: not armed, the timecounter is unavailable\n");
-		return;
+	/* Succeeded: the caller waits for the timecounter when the parameter was given. */
+	return found;
+}
+
+/*
+ * Arms the hook at the first tick that can read the timecounter, or gives up after the wait.
+ *
+ * Runs at every tick while hook_state is 2.  Only CPU 0's ticks add to the
+ * wait, so that the limit does not shorten with the number of CPUs; the CPU
+ * that moves the state from 2 to 3 is the only one that arms or gives up.
+ */
+static void
+hook_wait(
+	hal_cpu_id_t cpu)
+{
+	enum amd64_nmi_test_wait step;
+	uint64_t counter;
+	uint64_t frequency;
+	uint32_t waited;
+	uint32_t added;
+	uint32_t expected;
+	int claimed;
+	int ok;
+
+	/* Tries to read the counter; one without a rate cannot time the rounds. */
+	counter = 0;
+	frequency = 0;
+	ok = hal_rtc_read_counter(&counter, &frequency);
+	if (ok && frequency == 0U)
+		ok = 0;
+
+	/* Adds this tick to the wait when it found the counter unreadable; only CPU 0's ticks count. */
+	waited = __atomic_load_n(&hook_waited_ms, __ATOMIC_RELAXED);
+	if (!ok && cpu == 0) {
+		added = amd64_nmi_test_tick_ms(hal_rtc_get_tick_hz());
+		waited = __atomic_add_fetch(&hook_waited_ms, added, __ATOMIC_RELAXED);
 	}
 
-	/* Arms the hook and says so. */
-	hook_armed = 1;
-	kern_logf("amd64 nmi-test: armed, first round after %u s, %u rounds\n", hook_seconds, hook_rounds);
+	/* Decides: keeps waiting, arms, or gives up. */
+	step = amd64_nmi_test_wait_step(1, ok, waited);
+	if (step != AMD64_NMI_TEST_WAIT_ARM && step != AMD64_NMI_TEST_WAIT_GIVE_UP)
+		return;
+
+	/* Claims the arming, so that two CPUs never arm or give up twice. */
+	expected = 2U;
+	claimed = __atomic_compare_exchange_n(&hook_state,
+					      &expected,
+					      3U,
+					      0,
+					      __ATOMIC_ACQ_REL,
+					      __ATOMIC_ACQUIRE);
+	if (!claimed)
+		return;
+
+	/* Starts timing from this tick and says so. */
+	if (step == AMD64_NMI_TEST_WAIT_ARM) {
+		hook_start = counter;
+		hook_armed = 1;
+		kern_logf("amd64 nmi-test: armed, first round after %u s, %u rounds\n", hook_seconds, hook_rounds);
+	} else {
+		/* Says why nothing will be sent, since the parameter was given. */
+		kern_logf("amd64 nmi-test: not armed, the timecounter is unavailable\n");
+	}
+
+	/* Lets the other CPUs' ticks see the result. */
+	__atomic_store_n(&hook_state, 4U, __ATOMIC_RELEASE);
 }
 
 /*

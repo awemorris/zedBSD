@@ -65,7 +65,7 @@ names `boot=`, `root=` and a singular `swap=` do not exist.
 
 `amd64.nmi-test=SECONDS,ROUNDS` is read only by an amd64 kernel built with
 `CONFIG_AMD64_NMI_TEST=y`; any other kernel passes it over. SECONDS (0 to 86400) is
-the delay of the first round after the first scheduler tick and ROUNDS (1 to 1000) is
+the delay of the first round after the hook is armed and ROUNDS (1 to 1000) is
 the number of rounds, one a second; a round is one NMI broadcast to every other CPU
 (to itself on a machine with one CPU). The hook counts the NMIs each CPU receives, by
 the ring they hit, and writes its lines to the kernel log (`dmesg`) from the
@@ -81,8 +81,11 @@ amd64 nmi-test: console kernel_putc 0xffffffff80123456 quiet 1
 amd64 nmi-test: hal_printf probe
 ```
 
-`not armed, the timecounter is unavailable` replaces the first line when the
-parameter is valid but the counter cannot time the rounds. A round line is written
+The hook arms at the first scheduler tick at which the timecounter can be read (the
+timecounter is chosen some time after the first ticks), so the `armed` line appears a
+little after the kernel's start. `not armed, the timecounter is unavailable` replaces
+it when the parameter is valid but the counter stays unreadable for 30 seconds of
+CPU 0's ticks. A round line is written
 for each round sent; `error` is the code of the send, 0 when it went out. Two
 seconds after the last round, one `cpu` line for each CPU shows the NMIs it received
 against the NMIs it should have (every round sent by another CPU), and the `done`

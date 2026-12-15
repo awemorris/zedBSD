@@ -105,5 +105,20 @@ mutate M27 's/(\t\/\* A missing NMI is the worst[^\n]*\n\tif \(lost\)\n\t\tretur
 # M28: two result names are swapped.
 mutate M28 's/return "LOST";/return "EXTRA";/; s/return "EXTRA";\n\tcase AMD64_NMI_TEST_NO_RING3/return "LOST";\n\tcase AMD64_NMI_TEST_NO_RING3/'
 
+# M29: an unreadable counter is given up on at once (the hook does not retry).
+mutate M29 's/if \(waited_ms >= AMD64_NMI_TEST_WAIT_MS\)\n\t\treturn AMD64_NMI_TEST_WAIT_GIVE_UP;\n\n\t\/\* Tries again at a later tick\. \*\/\n\treturn AMD64_NMI_TEST_WAIT_KEEP;/return AMD64_NMI_TEST_WAIT_GIVE_UP;/'
+# M30: the wait has no limit (the hook never gives up).
+mutate M30 's/if \(waited_ms >= AMD64_NMI_TEST_WAIT_MS\)/if (0)/'
+# M31: the limit is off by one.
+mutate M31 's/waited_ms >= AMD64_NMI_TEST_WAIT_MS/waited_ms > AMD64_NMI_TEST_WAIT_MS/'
+# M32: a readable counter is not armed from.
+mutate M32 's/if \(counter_ok\)\n\t\treturn AMD64_NMI_TEST_WAIT_ARM;//'
+# M33: no parameter does not stop the hook.
+mutate M33 's/if \(!parsed\)\n\t\treturn AMD64_NMI_TEST_WAIT_NONE;//'
+# M34: a tick counts as a fixed millisecond whatever its rate.
+mutate M34 's/return 1000U \/ tick_hz;/return 1U;/'
+# M35: a zero rate counts nothing.
+mutate M35 's/if \(tick_hz == 0U\)\n\t\treturn 1000U;/if (tick_hz == 0U)\n\t\treturn 0U;/'
+
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
