@@ -1898,12 +1898,26 @@ fake_tty_received_count(void)
 const uint8_t *
 fake_tty_received(void)
 {
+	static const uint8_t none[65536];
+
+	/* Nothing received yet: a valid pointer, so a comparison against it fails as a check and does not trap. */
+	if (fake.received == NULL)
+		return none;
+
+	/* Succeeded: the bytes the terminal took. */
 	return fake.received;
 }
 
 const uint8_t *
 fake_tty_received_errors(void)
 {
+	static const uint8_t none[65536];
+
+	/* Nothing received yet: a valid pointer, as for the bytes. */
+	if (fake.received_error == NULL)
+		return none;
+
+	/* Succeeded: the error class of each byte the terminal took. */
 	return fake.received_error;
 }
 

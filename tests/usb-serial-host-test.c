@@ -910,6 +910,7 @@ test_close_held_back(void)
 {
 	uint8_t data[512];
 	size_t before;
+	size_t calls;
 
 	test_begin();
 	fake_tty_room_silent(0U);
@@ -923,8 +924,13 @@ test_close_held_back(void)
 	CHECK(fake_tty_received_count() == 0U);
 
 	/* Closes, then opens with the terminal's room back, but the terminal is not told of it. */
+	calls = fake_tty_input_calls();
 	fake_tty_ops()->close(fake_tty_port());
 	CHECK(chip.close_calls == 1U);
+
+	/* The bytes that were held back are gone: a worker round after the close offers the terminal nothing. */
+	(void)test_service();
+	CHECK(fake_tty_input_calls() == calls);
 	fake_tty_room_silent(4096U);
 	CHECK(test_open() == 0);
 	(void)test_service();
