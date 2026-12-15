@@ -22,6 +22,7 @@
 #include "kern/fat.h"
 #include "kern/klog.h"
 #include "kern/namei.h"
+#include "kern/panic.h"
 
 #include <uapi/errno.h>
 
@@ -64,6 +65,9 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("cpuperf.hwp"),
 	PARAMETER_NAME("watchdog"),
 	PARAMETER_NAME("watchdog.stop"),
+	PARAMETER_NAME("panic.action"),
+	PARAMETER_NAME("panic.wait"),
+	PARAMETER_NAME("panic.test"),
 	PARAMETER_NAME("file.limit"),
 	/*
 	 * logo= names the picture the boot loader draws; the loader keeps it
@@ -173,6 +177,7 @@ kern_boot_parameters_parse(
 	size_t input_capacity)
 {
 	enum kern_boot_parameter_key key;
+	enum kern_panic_parameter panic_parameter;
 	size_t length;
 	size_t scan_limit;
 	size_t position;
@@ -362,6 +367,28 @@ kern_boot_parameters_parse(
 			error = parameter_seconds(key, parameters->storage + value_start, value_length);
 			if (error != 0) {
 				error = parse_error(parameters, error);
+				return error;
+			}
+		}
+
+		/*
+		 * panic.action= (reboot or halt), panic.wait= (a number of
+		 * seconds) and panic.test= (a number of seconds, then optionally
+		 * ,fatal or ,fault) have the form the panic policy reads them in.
+		 * The panic policy reads the loader's line by itself, before this
+		 * parse, and brings the values into their range.
+		 */
+		if (key == KERN_BOOT_PARAMETER_PANIC_ACTION ||
+		    key == KERN_BOOT_PARAMETER_PANIC_WAIT ||
+		    key == KERN_BOOT_PARAMETER_PANIC_TEST) {
+			if (key == KERN_BOOT_PARAMETER_PANIC_ACTION)
+				panic_parameter = KERN_PANIC_PARAMETER_ACTION;
+			else if (key == KERN_BOOT_PARAMETER_PANIC_WAIT)
+				panic_parameter = KERN_PANIC_PARAMETER_WAIT;
+			else
+				panic_parameter = KERN_PANIC_PARAMETER_TEST;
+			if (!kern_panic_value_check(panic_parameter, parameters->storage + value_start, value_length)) {
+				error = parse_error(parameters, EINVAL);
 				return error;
 			}
 		}
