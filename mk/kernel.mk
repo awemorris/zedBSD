@@ -67,12 +67,12 @@ KERN_SOURCES := \
 	src/kern/vfs/filedesc.c \
 	src/kern/vfs/acl.c \
 	src/kern/vfs/quota.c \
-	src/kern/tty.c \
-	src/kern/tty-csi.c \
-	src/kern/tty-input.c \
-	src/kern/tty-output.c \
-	src/kern/tty-line.c \
-	src/kern/text-display.c \
+	src/kern/tty/tty.c \
+	src/kern/tty/tty-csi.c \
+	src/kern/tty/tty-input.c \
+	src/kern/tty/tty-output.c \
+	src/kern/tty/tty-line.c \
+	src/kern/tty/text-display.c \
 	src/kern/block/partition.c \
 	src/kern/klog.c \
 	src/kern/ptrace.c \

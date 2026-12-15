@@ -28,7 +28,7 @@ General rules:
 
 Declared in [`<uapi/console.h>`](../../include/uapi/console.h), served by
 [`console.c`](../../src/drivers/generic/console.c) and
-[`tty.c`](../../src/kern/tty.c). Reading, writing, polling and termios take the
+[`tty.c`](../../src/kern/tty/tty.c). Reading, writing, polling and termios take the
 ordinary TTY path. The text display controls use ioctl group `'c'`:
 
 | Number | Request (`KERN_CONSOLE_`) | Record |

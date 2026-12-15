@@ -15,7 +15,7 @@
  *
  * Build and run from the top of the tree:
  *   cc -std=c99 -O2 -Wall -Wextra -Werror -DKERN_UAPI_NATIVE -Isrc -Iinclude \
- *      src/kern/tty-output.c tests/tty-output-host-test.c \
+ *      src/kern/tty/tty-output.c tests/tty-output-host-test.c \
  *      -o build/tmp/tty-output-host-test
  *   build/tmp/tty-output-host-test
  */
@@ -25,7 +25,7 @@
 
 #include <uapi/termios.h>
 
-#include "kern/tty-output.h"
+#include "kern/tty/tty-output.h"
 
 /*
  * The number of checks that failed.
