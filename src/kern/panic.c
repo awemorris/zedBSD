@@ -7,6 +7,27 @@
 
 /*
  * Kernel panic and the console sink used by the kernel's libc subset.
+ *
+ * What a panic does, and what each entry into the panic path does:
+ *
+ *   owner     The first CPU in takes panic_owner and is the only CPU that
+ *             reports.  Any other CPU that enters keeps one line in the
+ *             log's ring and parks; one that enters again parks at once.
+ *   stage     The owner moves panic_stage forward only: REPORT, then STOP
+ *             (asking the other CPUs to stop), WAIT (the countdown), RESET,
+ *             or HALTING when the policy or the platform keeps the machine
+ *             stopped.  A second entry on the owner reads the stage through
+ *             kern_panic_reentry_step(): during the report it prints no more
+ *             and goes on, during the stop or the wait it resets at once,
+ *             and otherwise (or past the depth limit) it halts.
+ *   reboot    With panic.action=reboot, a platform reset and a counter to
+ *             time the wait, the owner prints the report, stops the other
+ *             CPUs (waiting up to a second for each to park), counts down
+ *             panic.wait= seconds and calls the platform's reset.
+ *   halt      Otherwise the owner asks the other CPUs to stop and leaves the
+ *             stop, with its own report, to the HAL.
+ *   others    A CPU that sees panic_stop_request in a timer or notification
+ *             handler parks through kern_panic_check_stop().
  */
 
 #include "hal/hal.h"
@@ -60,8 +81,14 @@ static volatile unsigned panic_quiet;
 /* 1 once the owner has asked every other CPU to stop. */
 static volatile unsigned panic_stop_request;
 
-/* How many other CPUs have stopped for the panic. */
-static volatile unsigned panic_parked;
+/* How many 32-bit words a mask of one bit for each possible CPU takes. */
+#define PANIC_CPU_WORDS ((HAL_CPU_MAX + 31U) / 32U)
+
+/* One bit for each CPU that has stopped for the panic. */
+static volatile unsigned panic_parked_bits[PANIC_CPU_WORDS];
+
+/* One bit for each CPU that has entered the panic path while another CPU owned it. */
+static volatile unsigned panic_entered_bits[PANIC_CPU_WORDS];
 
 /* The address the fault test loads from, held in a variable so the load is a real one. */
 static volatile uintptr_t panic_test_fault_address = KERN_PANIC_TEST_FAULT_ADDRESS;
@@ -70,9 +97,12 @@ static void panic_puts(const char *string);
 static void panic_put_number(unsigned number);
 static int panic_enter(void);
 static int panic_can_reboot(void);
+static int panic_counter_runs(void);
 static void panic_park_self(void) __attribute__((noreturn));
 static void panic_halt_here(void) __attribute__((noreturn));
 static void panic_stop_others(void);
+static unsigned panic_bit_set(volatile unsigned *bits, hal_cpu_id_t cpu);
+static unsigned panic_stopped_count(const struct hal_cpu_mask *asked, hal_cpu_id_t self);
 static void panic_wait(void);
 static void panic_finish(void) __attribute__((noreturn));
 static void panic_reset_now(void) __attribute__((noreturn));
@@ -173,6 +203,7 @@ kern_fatal(
 	const char *site;
 	const char *reason;
 	int owner;
+	int reboot;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
@@ -200,6 +231,11 @@ kern_fatal(
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
+	/* A reset prints the record first, as the HAL would, and the caller after it. */
+	reboot = panic_can_reboot();
+	if (reboot)
+		panic_puts(record);
+
 	/* Names the caller, which the HAL's own trace no longer starts with. */
 	(void)kern_snprintf(caller, sizeof(caller), "fatal: caller %lx\n",
 			    (unsigned long)(uintptr_t)__builtin_return_address(0));
@@ -207,10 +243,8 @@ kern_fatal(
 	panic_puts(caller);
 
 	/* Resets after the wait when the policy and the platform allow it. */
-	if (panic_can_reboot()) {
-		panic_puts(record);
+	if (reboot)
 		panic_finish();
-	}
 
 	/* Otherwise the other CPUs stop first and the HAL owns the stop; it records the site and never returns. */
 	panic_stage = KERN_PANIC_STAGE_HALTING;
@@ -490,6 +524,9 @@ kern_panic_init(
 		kern_logf("panic: a panic halts the machine (panic.action=halt)\n");
 	else if (kern_platform_panic_reset == NULL)
 		kern_logf("panic: a panic halts the machine: this platform has no reset for it\n");
+	else if (!panic_counter_runs())
+		kern_logf("panic: a panic reboots the machine after %u s once the clock counter runs, and halts it until then (panic.action=halt keeps it stopped)\n",
+			  (unsigned)panic_policy.wait_seconds);
 	else
 		kern_logf("panic: a panic reboots the machine after %u s (panic.action=halt keeps it stopped)\n",
 			  (unsigned)panic_policy.wait_seconds);
@@ -612,9 +649,12 @@ panic_enter(void)
 		return 1;
 	}
 
-	/* Another CPU is panicking. */
-	if (expected != self)
+	/* Another CPU is panicking; one that was here before parks without recording again. */
+	if (expected != self) {
+		if (panic_bit_set(panic_entered_bits, hal_cpu_current()) != 0U)
+			panic_park_self();
 		return 0;
+	}
 
 	/* This CPU is panicking already; the stage tells what the next entry does. */
 	panic_depth++;
@@ -628,7 +668,9 @@ panic_enter(void)
 			panic_finish();
 		panic_stage = KERN_PANIC_STAGE_HALTING;
 		panic_stop_others();
-		panic_halt_here();
+
+		/* Stops every CPU through the HAL, which prints nothing. */
+		hal_cpu_panic_all();
 	}
 
 	/* The stop or the wait went wrong: resets at once. */
@@ -646,9 +688,6 @@ panic_enter(void)
 static int
 panic_can_reboot(void)
 {
-	uint64_t counter;
-	uint64_t frequency;
-
 	/* Before the policy is read, or with panic.action=halt, the machine halts. */
 	if (panic_policy.action != KERN_PANIC_ACTION_REBOOT)
 		return 0;
@@ -658,6 +697,19 @@ panic_can_reboot(void)
 		return 0;
 
 	/* Without a counter the wait cannot be kept; the machine halts as it did. */
+	return panic_counter_runs();
+}
+
+/*
+ * Reports whether the clock counter can be read now, with a rate.
+ */
+static int
+panic_counter_runs(void)
+{
+	uint64_t counter;
+	uint64_t frequency;
+
+	/* A counter that answers with a rate times the wait. */
 	counter = 0U;
 	frequency = 0U;
 	if (!kern_rtc_read_counter(&counter, &frequency) || frequency == 0U)
@@ -673,7 +725,7 @@ static void
 panic_park_self(void)
 {
 	/* Counts this CPU among the stopped ones, then stops for good. */
-	(void)atomic_raw_fetch_add_release(&panic_parked, 1U);
+	(void)panic_bit_set(panic_parked_bits, hal_cpu_current());
 	hal_cpu_park();
 }
 
@@ -697,6 +749,7 @@ static void
 panic_stop_others(void)
 {
 	struct hal_cpu_mask ready;
+	struct hal_cpu_mask asked;
 	hal_cpu_id_t self;
 	hal_cpu_id_t cpu;
 	unsigned others;
@@ -712,9 +765,12 @@ panic_stop_others(void)
 	hal_cpu_ready_mask(&ready);
 	self = hal_cpu_current();
 	others = 0U;
+	asked = ready;
 	for (cpu = 0U; cpu < hal_cpu_count(); cpu++) {
-		if (cpu == self || !hal_cpu_mask_test(&ready, cpu))
+		if (cpu == self || !hal_cpu_mask_test(&ready, cpu)) {
+			hal_cpu_mask_clear(&asked, cpu);
 			continue;
+		}
 		others++;
 		(void)hal_cpu_notify(cpu);
 	}
@@ -727,7 +783,7 @@ panic_stop_others(void)
 	start = 0U;
 	frequency = 0U;
 	counted = kern_rtc_read_counter(&start, &frequency) && frequency != 0U;
-	while (counted && atomic_raw_load_acquire(&panic_parked) < others) {
+	while (counted && panic_stopped_count(&asked, self) < others) {
 		now = 0U;
 		if (!kern_rtc_read_counter(&now, &frequency) || frequency == 0U)
 			break;
@@ -736,12 +792,64 @@ panic_stop_others(void)
 		hal_compiler_barrier();
 	}
 
+	/* Without a counter nothing was waited for, so only the request is reported. */
+	if (!counted) {
+		panic_puts("panic: asked ");
+		panic_put_number(others);
+		panic_puts(" other CPUs to stop\n");
+		return;
+	}
+
 	/* A CPU that did not stop is a diagnosis by its absence from the count. */
 	panic_puts("panic: ");
-	panic_put_number(atomic_raw_load_acquire(&panic_parked));
+	panic_put_number(panic_stopped_count(&asked, self));
 	panic_puts(" of ");
 	panic_put_number(others);
 	panic_puts(" other CPUs stopped\n");
+}
+
+/*
+ * Sets the bit of a CPU in a mask of words, and returns what it was before
+ * (0 or 1; a CPU beyond the mask is never set).
+ */
+static unsigned
+panic_bit_set(
+	volatile unsigned *bits,
+	hal_cpu_id_t cpu)
+{
+	unsigned bit;
+	unsigned before;
+
+	/* A CPU number the masks cannot hold has no bit. */
+	if (cpu >= HAL_CPU_MAX)
+		return 0U;
+
+	bit = 1U << (cpu % 32U);
+	before = atomic_raw_fetch_or_release(&bits[cpu / 32U], bit);
+	return (before & bit) != 0U ? 1U : 0U;
+}
+
+/*
+ * Counts the CPUs of a mask that have stopped for the panic.
+ */
+static unsigned
+panic_stopped_count(
+	const struct hal_cpu_mask *asked,
+	hal_cpu_id_t self)
+{
+	hal_cpu_id_t cpu;
+	unsigned count;
+
+	/* Only a CPU that was asked counts, so one that stopped on its own does not. */
+	count = 0U;
+	for (cpu = 0U; cpu < hal_cpu_count() && cpu < HAL_CPU_MAX; cpu++) {
+		if (cpu == self || !hal_cpu_mask_test(asked, cpu))
+			continue;
+		if ((atomic_raw_load_acquire(&panic_parked_bits[cpu / 32U]) &
+		     (1U << (cpu % 32U))) != 0U)
+			count++;
+	}
+	return count;
 }
 
 /*
@@ -844,8 +952,12 @@ kern_panic_test_main(
 		sched_sleep(deadline);
 
 	/* A fault in this thread is a supervisor fault, since it has no user side. */
-	if (panic_policy.test_kind == KERN_PANIC_TEST_FAULT)
+	if (panic_policy.test_kind == KERN_PANIC_TEST_FAULT) {
 		(void)*(volatile uint32_t *)panic_test_fault_address;
+
+		/* Reaching here means the load did not fault, which the test must not pass as a fault. */
+		KERN_FATAL("panic.test=fault: the load did not fault");
+	}
 
 	KERN_FATAL("test panic requested by panic.test=");
 }
