@@ -138,6 +138,9 @@
 #define XE_OUTPUTS_OVERLAY_LAST		5U
 
 static void xe_outputs_thread(void *argument);
+static int xe_outputs_poll_step(struct xe_outputs *outputs, int *moved_out);
+static void xe_outputs_thread_park(struct xe_outputs *outputs);
+static void xe_outputs_thread_unpark(struct xe_outputs *outputs);
 static int xe_outputs_change(struct xe_outputs *outputs, struct xe_output *output, unsigned live);
 static int xe_outputs_probe(struct xe_outputs *outputs, struct xe_output *output);
 static int xe_outputs_light(struct xe_outputs *outputs, struct xe_output *output, uint32_t mode_index);
@@ -534,6 +537,23 @@ void
 drv_xe_outputs_poll(
 	struct xe_outputs *outputs)
 {
+	int moved;
+
+	/* One look; a sleep's hold is a poll that does nothing. */
+	(void)xe_outputs_poll_step(outputs, &moved);
+}
+
+/*
+ * One look at every port's live status, as the poll takes it.  Returns 0
+ * with *moved 1 when an output's topology changed (the sequence moved and
+ * the GPU framework was told), or EBUSY with nothing looked at while a
+ * sleep holds the outputs.
+ */
+static int
+xe_outputs_poll_step(
+	struct xe_outputs *outputs,
+	int *moved_out)
+{
 	struct xe_output *output;
 	unsigned live[XE_PORTS_MAX];
 	unsigned changed;
@@ -543,13 +563,15 @@ drv_xe_outputs_poll(
 	int moved;
 	int error;
 
+	*moved_out = 0;
+
 	/* Reads and filters the live status of every port, and takes each change in. */
 	mutex_lock(&outputs->lock);
 
 	/* A sleep holds the outputs: no port is looked at (the thread is parked, so this is for a poll that began before). */
 	if (drv_xe_display_held(outputs->device, XE_HOLD_OUTPUTS)) {
 		mutex_unlock(&outputs->lock);
-		return;
+		return EBUSY;
 	}
 
 	drv_xe_ports_live(outputs->de, &outputs->ports, live);
@@ -597,6 +619,10 @@ drv_xe_outputs_poll(
 	/* The hotplug registrations and the pollers hear of a new sequence. */
 	if (moved)
 		xe_outputs_tell(outputs, sequence);
+
+	/* Succeeded: whether a topology changed. */
+	*moved_out = moved;
+	return 0;
 }
 
 /*
@@ -2777,8 +2803,6 @@ drv_xe_outputs_sleep(
 	struct xe_device *device)
 {
 	struct xe_outputs *outputs;
-	uint64_t observed;
-	unsigned long irq;
 
 	/* A device without outputs has nothing to rest. */
 	outputs = device->outputs;
@@ -2793,16 +2817,7 @@ drv_xe_outputs_sleep(
 	mutex_unlock(&outputs->lock);
 
 	/* Asks the thread to stop at the head of its loop and waits until it has, without the mutex. */
-	irq = spin_lock_irqsave(&outputs->thread_lock);
-
-	outputs->park = 1U;
-	waitq_wake_all(&outputs->thread_queue);
-	while (outputs->parked == 0U && outputs->running != 0U && outputs->stop == 0U) {
-		observed = waitq_sequence(&outputs->thread_queue);
-		(void)waitq_sleep(&outputs->thread_queue, &outputs->thread_lock, observed, 0U, 0U);
-	}
-
-	spin_unlock_irqrestore(&outputs->thread_lock, irq);
+	xe_outputs_thread_park(outputs);
 
 	/* The lit output goes dark as a release does it; its lease and buffers stay, and the wake moves the sequence on for it. */
 	mutex_lock(&outputs->lock);
@@ -2829,7 +2844,6 @@ drv_xe_outputs_wake(
 	struct xe_device *device)
 {
 	struct xe_outputs *outputs;
-	unsigned long irq;
 	uint64_t sequence;
 	int moved;
 
@@ -2859,57 +2873,173 @@ drv_xe_outputs_wake(
 		xe_outputs_tell(outputs, sequence);
 
 	/* The thread polls at once. */
+	xe_outputs_thread_unpark(outputs);
+
+	/* Succeeded: nothing is lit, the next frame lights. */
+	return 0;
+}
+
+/*
+ * Asks the hotplug thread to stop at the head of its loop, before it
+ * polls, and waits until it has (or has left), without the mutex.
+ */
+static void
+xe_outputs_thread_park(
+	struct xe_outputs *outputs)
+{
+	uint64_t observed;
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&outputs->thread_lock);
+
+	outputs->park = 1U;
+	waitq_wake_all(&outputs->thread_queue);
+	while (outputs->parked == 0U && outputs->running != 0U && outputs->stop == 0U) {
+		observed = waitq_sequence(&outputs->thread_queue);
+		(void)waitq_sleep(&outputs->thread_queue, &outputs->thread_lock, observed, 0U, 0U);
+	}
+
+	spin_unlock_irqrestore(&outputs->thread_lock, irq);
+}
+
+/* Lets the parked hotplug thread go; it polls at the head of its loop at once. */
+static void
+xe_outputs_thread_unpark(
+	struct xe_outputs *outputs)
+{
+	unsigned long irq;
+
 	irq = spin_lock_irqsave(&outputs->thread_lock);
 
 	outputs->park = 0U;
 	waitq_wake_all(&outputs->thread_queue);
 
 	spin_unlock_irqrestore(&outputs->thread_lock, irq);
-
-	/* Succeeded: nothing is lit, the next frame lights. */
-	return 0;
 }
 
-/* Turns every lit external output off. */
+/*
+ * Turns every lit external output off as a release does, under the
+ * mutex.  The lease, its buffers and the sequence stay: the next frame
+ * lights.  The steps of the turning off do not report an error, so the
+ * result is 0.
+ */
 int
 drv_xe_outputs_dark_all(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_outputs *outputs;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* A device without outputs has nothing lit. */
+	outputs = device->outputs;
+	if (outputs == NULL)
+		return 0;
+
+	mutex_lock(&outputs->lock);
+
+	xe_outputs_off(outputs);
+
+	mutex_unlock(&outputs->lock);
+
+	/* Succeeded: every output is dark. */
+	return 0;
 }
 
-/* Polls every port twice in one call. */
+/*
+ * Looks at every port twice in one call, XE_OUTPUTS_POLL_MS apart, so the
+ * debounce settles a change as the thread's two polls do.  A sleep that
+ * holds the outputs is EBUSY (before the second look, too).
+ */
 int
 drv_xe_outputs_poll_once(
 	struct xe_outputs *outputs,
 	int *changed)
 {
-	UNUSED_PARAMETER(outputs);
-	UNUSED_PARAMETER(changed);
+	int moved;
+	int again;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	*changed = 0;
+
+	/* The first look. */
+	error = xe_outputs_poll_step(outputs, &moved);
+	if (error != 0)
+		return error;
+
+	/* The second look, after the poll's period. */
+	sched_sleep(sched_ticks() + kern_ms_to_ticks(XE_OUTPUTS_POLL_MS));
+	error = xe_outputs_poll_step(outputs, &again);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: whether either look took a change in. */
+	if (moved != 0 || again != 0)
+		*changed = 1;
+	return 0;
 }
 
-/* Parks the display for the runtime sleep. */
+/*
+ * Parks the display for the runtime sleep: the hotplug thread stops
+ * (the outputs are not held), the Type-C ports are let go, and the power
+ * demand is lowered under the mutex.
+ */
 void
 drv_xe_display_runtime_park(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_outputs *outputs;
 
-	/* XXX unimplemented. */
+	outputs = device->outputs;
+
+	/* Without outputs only the power demand is lowered. */
+	if (outputs == NULL) {
+		drv_xe_native_demand_lower(device);
+		return;
+	}
+
+	/* The thread stops without the mutex, then the ports go (under the mutex, in tc.c). */
+	xe_outputs_thread_park(outputs);
+	drv_xe_tc_sleep(device);
+
+	mutex_lock(&outputs->lock);
+
+	drv_xe_native_demand_lower(device);
+
+	mutex_unlock(&outputs->lock);
 }
 
-/* Unparks the display after the runtime sleep. */
+/*
+ * Unparks the display after the runtime sleep: the power demand is raised
+ * back before anything else touches the display (an external output's
+ * lighting waits for the device to be awake), the detection is enabled,
+ * the ports are read again, and the thread is let go.
+ */
 void
 drv_xe_display_runtime_unpark(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_outputs *outputs;
+	int error;
 
-	/* XXX unimplemented. */
+	outputs = device->outputs;
+
+	/* Without outputs only the power demand is raised. */
+	if (outputs == NULL) {
+		error = drv_xe_native_demand_restore(device);
+		if (error != 0)
+			kern_logf("xe: outputs: the power demand was not raised back: %d\n", error);
+		return;
+	}
+
+	mutex_lock(&outputs->lock);
+
+	error = drv_xe_native_demand_restore(device);
+	if (error != 0)
+		kern_logf("xe: outputs: the power demand was not raised back: %d\n", error);
+	drv_xe_ports_detect_enable(outputs->de, &outputs->ports);
+
+	mutex_unlock(&outputs->lock);
+
+	/* The ports are read again, nothing is lit; the thread polls at once. */
+	drv_xe_tc_wake(device);
+	xe_outputs_thread_unpark(outputs);
 }

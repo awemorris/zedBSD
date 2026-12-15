@@ -1053,6 +1053,21 @@ drv_xe_native_oui_wait(
 	struct xe_device *device);
 
 /*
+ * Sets (on nonzero) or clears the light's bit (XE_HOLD_LIGHT) in the
+ * native display's dark set (the power off's holds), atomically.  The
+ * backlight calls it for the light's cold power off and on and for a wake
+ * that finds the panel not lit.
+ *
+ * Preconditions: the caller holds the backlight's mutex (the family's
+ * lock, under which the bit is set and cleared); takes no lock.  Without
+ * the native display nothing is done.
+ */
+void
+drv_xe_native_dark_light(
+	struct xe_device *device,
+	int on);
+
+/*
  * Rests the panel for a system sleep: the overlay yields
  * (drv_xe_overlay_yield()), the cursor's and the count's sleep holds are
  * set (each under its lock), the panel's state is recorded when it is lit
