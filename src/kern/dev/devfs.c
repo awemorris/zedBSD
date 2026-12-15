@@ -117,6 +117,7 @@ static DEVFS_HIGH int hidraw_name(const char *name);
 static DEVFS_HIGH int bridge_name(const char *name);
 static DEVFS_HIGH int smartcard_name(const char *name);
 static DEVFS_HIGH int bluetooth_name(const char *name);
+static DEVFS_HIGH int serial_port_name(const char *name);
 static DEVFS_HIGH int camera_name(const char *name);
 static DEVFS_HIGH int gpu_name(const char *name);
 static DEVFS_HIGH int backlight_name(const char *name);
@@ -474,6 +475,35 @@ bluetooth_name(
 	return 1;
 }
 
+/* Identifies the serial ports' nodes, /dev/ttyU<n>. */
+static DEVFS_HIGH int
+serial_port_name(
+	const char *name)
+{
+	size_t stem;
+	size_t i;
+	int comparison;
+
+	/* Serial port nodes are named ttyU<n>. */
+	stem = sizeof(TTY_PORT_NAME) - 1U;
+	comparison = kern_strncmp(name, TTY_PORT_NAME, stem);
+	if (comparison != 0)
+		return 0;
+
+	/* At least one digit follows. */
+	if (name[stem] == '\0')
+		return 0;
+
+	/* Nothing but digits follows. */
+	for (i = stem; name[i] != '\0'; i++) {
+		if (name[i] < '0' || name[i] > '9')
+			return 0;
+	}
+
+	/* Succeeded: the name is a serial port's. */
+	return 1;
+}
+
 /* Identifies the cameras' nodes, /dev/cam<n>. */
 static DEVFS_HIGH int
 camera_name(
@@ -578,6 +608,7 @@ devfs_cdev_inode(
 	int bluetooth;
 	int bridge;
 	int camera;
+	int serial;
 	int gpu;
 	int thermal;
 	int thermal_match;
@@ -610,7 +641,8 @@ devfs_cdev_inode(
 	 * the machine's heat and power strategy.  A GPU is
 	 * root's and the video group's until sessiond gives it to the seat's
 	 * user: a member of that group starts a desktop from the text
-	 * console.
+	 * console.  A serial port is read and written by root and the dialer
+	 * group: whoever opens it talks to whatever is on the cable.
 	 */
 	backlight = backlight_name(device->name);
 	raw = hidraw_name(device->name);
@@ -618,6 +650,7 @@ devfs_cdev_inode(
 	bluetooth = bluetooth_name(device->name);
 	bridge = bridge_name(device->name);
 	camera = camera_name(device->name);
+	serial = serial_port_name(device->name);
 	gpu = gpu_name(device->name);
 
 	/* Recognizes the thermal node, which has its own mode and group, and the injection node. */
@@ -646,18 +679,23 @@ devfs_cdev_inode(
 		mode = 0600U;
 	else if (gpu)
 		mode = GPU_NODE_MODE;
+	else if (serial)
+		mode = TTY_PORT_NODE_MODE;
 	else
 		mode = 0666U;
 
 	/*
 	 * A GPU's group is the video group, the thermal node's the desktop
-	 * group; every other node's is wheel.
+	 * group, a serial port's the dialer group; every other node's is
+	 * wheel.
 	 */
 	group = 0;
 	if (gpu)
 		group = GPU_NODE_GROUP;
 	else if (thermal)
 		group = KERN_THERMAL_NODE_GROUP;
+	else if (serial)
+		group = TTY_PORT_NODE_GROUP;
 
 	/* Describes the device; the inode starts dead until it is published. */
 	cdev_ref(device);
