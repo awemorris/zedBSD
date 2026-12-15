@@ -2223,14 +2223,12 @@ venus_queue_wait_locked(
 	unsigned flags,
 	unsigned long *irq)
 {
-	struct thread *thread;
 	uint64_t observed;
 	unsigned collected;
 	int error;
 
 	/* Ordinary threads register their sleep atomically with the completion condition. */
-	thread = thread_current();
-	if (thread != NULL && (thread->flags & THREAD_FLAG_IDLE) == 0U) {
+	if (!kern_thread_in_idle()) {
 		observed = waitq_sequence(&transport->queue_waitq);
 		transport->sleep_total++;
 		error = waitq_sleep(&transport->queue_waitq, &transport->queue_lock, observed, deadline, flags);
@@ -2753,7 +2751,7 @@ venus_worker_stop(
 		}
 
 		/* Lets the woken worker finish its final condition check and exit. */
-		sched_sleep(now + kern_ms_to_ticks(VENUS_WORKER_EXIT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(VENUS_WORKER_EXIT_POLL_MS));
 	}
 
 	/* Null now proves the thread no longer retains transport storage. */

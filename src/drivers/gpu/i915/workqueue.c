@@ -105,8 +105,7 @@ drv_i915_workqueue_create(
 
 	/* The worker reclaims itself when it leaves. */
 	queue->worker = thread;
-	thread->detached = 1U;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the worker runs and waits for work. */
 	return 0;
@@ -396,8 +395,7 @@ drv_i915_timer_queue_create(
 
 	/* The thread reclaims itself when it leaves. */
 	timers->thread = thread;
-	thread->detached = 1U;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the timer thread runs and waits for armed works. */
 	return 0;

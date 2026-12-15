@@ -1860,7 +1860,7 @@ executor_main(
 
 		/* The mutex is not handed off: a decoder or ioctl waiting for it gets a turn between steps. */
 		if (error == 0) {
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		}
 		if (error != EAGAIN)

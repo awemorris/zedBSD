@@ -1169,8 +1169,7 @@ i915_start_launch(void)
 		}
 
 		/* The worker reclaims itself when the bring-up returns. */
-		thread->detached = 1U;
-		thread_start(thread);
+		kern_thread_start_detached(thread);
 	}
 }
 

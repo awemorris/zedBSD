@@ -363,7 +363,7 @@ drv_venus_display_stop(
 			return ETIMEDOUT;
 
 		/* A short ordinary sleep lets the requested worker leave its current wait and return. */
-		sched_sleep(now + kern_ms_to_ticks(VENUS_DISPLAY_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(VENUS_DISPLAY_POLL_MS));
 	}
 
 	/* A successful reap consumes the creator's only thread reference. */
@@ -1391,7 +1391,7 @@ display_refresh_boundary(
 			target = deadline;
 		if (target <= now)
 			target = now + 1U;
-		sched_sleep(target);
+		kern_thread_sleep_until(target);
 	}
 
 	/* Succeeded: the boundary after the cursor. */
@@ -2327,7 +2327,7 @@ display_next_refresh(
 
 	/* Tick quantization preserves average cadence without claiming physical host vblank. */
 	while (now < target) {
-		sched_sleep(target);
+		kern_thread_sleep_until(target);
 		now = clock_ticks();
 	}
 

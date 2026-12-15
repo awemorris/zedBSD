@@ -413,8 +413,7 @@ drv_i915_test_render_generality(
 	}
 
 	/* The thread reclaims itself when the steps are done. */
-	thread->detached = 1U;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 	kern_logf("i915: vke2: the steps run once the node is published\n");
 }
 

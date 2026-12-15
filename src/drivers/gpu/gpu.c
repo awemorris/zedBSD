@@ -3124,10 +3124,8 @@ gpu_timing_record(
 
 	/* The current thread. */
 	thread = curthread;
-	tid = thread->tid;
-	pid = 0;
-	if (thread->proc != NULL)
-		pid = thread->proc->pid;
+	tid = kern_thread_tid(thread);
+	pid = kern_thread_pid(thread);
 
 	irq = spin_lock_irqsave(&gpu_timing_lock);
 
@@ -4385,7 +4383,7 @@ gpu_refresh_watcher_stop(
 
 		/* Lets the woken watcher leave its wait. */
 		pause_ticks = kern_ms_to_ticks(GPU_WORKER_EXIT_POLL_MS);
-		sched_sleep(now + pause_ticks);
+		kern_thread_sleep_until(now + pause_ticks);
 	}
 
 	/* Successful reap consumes the creator's retained thread reference. */
@@ -8326,9 +8324,7 @@ gpu_import_refused(
 
 	/* The process that asked for the import. */
 	thread = curthread;
-	pid = 0;
-	if (thread->proc != NULL)
-		pid = thread->proc->pid;
+	pid = kern_thread_pid(thread);
 
 	/* The refusal, with the refusals left out before it. */
 	kern_logf("gpu: import refused at %s: error %d, %llu bytes, pid %d (%u not logged before)\n",
@@ -10674,7 +10670,7 @@ gpu_monitor_stop(
 		}
 
 		/* Lets the woken worker leave its final condition check. */
-		sched_sleep(now + kern_ms_to_ticks(GPU_WORKER_EXIT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(GPU_WORKER_EXIT_POLL_MS));
 	}
 
 	/* Successful reap consumes the creator's retained thread reference. */

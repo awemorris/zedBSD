@@ -27,7 +27,7 @@
 /*
  * The thread every creation hands out.
  *
- * Only its detached flag is ever written; nothing runs on it.
+ * Nothing runs on it.
  */
 static struct thread host_thread;
 
@@ -85,6 +85,19 @@ kthread_create(
  */
 void
 thread_start(
+	struct thread *thread)
+{
+	UNUSED_PARAMETER(thread);
+
+	/* Counts the start; the entry is never called. */
+	host_threads_started++;
+}
+
+/*
+ * Starts a kernel thread that nobody will join; on the host it is only counted.
+ */
+void
+kern_thread_start_detached(
 	struct thread *thread)
 {
 	UNUSED_PARAMETER(thread);

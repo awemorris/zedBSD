@@ -523,8 +523,7 @@ drv_i915_test_render_compute(
 	}
 
 	/* The thread reclaims itself when the steps are done. */
-	thread->detached = 1U;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 	kern_logf("i915: vkcs: the steps run once the node is published\n");
 }
 
