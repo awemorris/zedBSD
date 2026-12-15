@@ -837,9 +837,10 @@ vm_free_min_old(
  * A fault or read (F) needs no large block and 16 small pages; a write (W),
  * which includes the page-out worker's own, needs one large block for the
  * file system's block map and 16 small pages; a journal commit (WJ) needs
- * two large blocks and 32 small pages.  The budget below the floor is the
- * lines of three levels of indirect blocks, and a write adds one frame of
- * tmpfs.
+ * two large blocks and 32 small pages; the spare for a write that goes
+ * through the file (WF) needs two large blocks and 16 small pages.  The
+ * budget below the floor is the lines of three levels of indirect blocks,
+ * and a write adds one frame of tmpfs.
  */
 struct vm_io_token_shape
 vm_io_token_shape_for(
@@ -859,6 +860,8 @@ vm_io_token_shape_for(
 	} else if (kind == VM_IO_TOKEN_WJ) {
 		shape.large_slots = 2;
 		shape.small_pages = 32U;
+	} else if (kind == VM_IO_TOKEN_WF) {
+		shape.large_slots = 2;
 	}
 
 	/* Succeeded: the shape. */
@@ -870,7 +873,8 @@ vm_io_token_shape_for(
  *
  * Faults and reads get two per CPU and two more.  Writes get four: one for
  * the page-out worker, one for the journal and two shared; a small-memory
- * build has three, with one shared.
+ * build has three, with one shared.  There is one WF token in any build; it
+ * is not one of the writes.
  */
 struct vm_io_token_counts
 vm_io_token_counts_for(
@@ -882,6 +886,7 @@ vm_io_token_counts_for(
 	/* Counts for the usual build. */
 	counts.f = vm_logic_add(vm_logic_mul(cpus, 2U), 2U);
 	counts.w = 4U;
+	counts.wf = 1U;
 
 	/* A small-memory build keeps the smallest set that can make progress. */
 	if (small_memory != 0) {
@@ -916,8 +921,8 @@ vm_io_arena_pages(
  * Gives the arena, the budget below the floor, the two floors and the reserve.
  *
  * Every token but the journal's one is counted by its kind: all the F
- * tokens, and the W tokens other than the journal's.  Rline is the budgets
- * of all the tokens added; the kernel floor Lk is Rline and what the HAL may
+ * tokens, the W tokens other than the journal's, the journal's own and the
+ * WF tokens.  Rline is the budgets of all the tokens added; the kernel floor Lk is Rline and what the HAL may
  * hold, the gap above it is half of Lk or 1 MiB, and the frame floor is the
  * larger of the old free_min and Lk and the gap.  The reserve Rres is that
  * floor, what the HAL may hold and one page.
@@ -931,9 +936,11 @@ vm_commit_limits_compute(
 	uint64_t arena_f;
 	uint64_t arena_w;
 	uint64_t arena_wj;
+	uint64_t arena_wf;
 	uint64_t line_f;
 	uint64_t line_w;
 	uint64_t line_wj;
+	uint64_t line_wf;
 
 	/* The journal has a token of its own, so one W token is not of the shared shape. */
 	other_w = vm_logic_sub(input->token_w, 1U);
@@ -942,13 +949,15 @@ vm_commit_limits_compute(
 	arena_f = vm_logic_mul(input->token_f, vm_io_arena_pages(&input->shape_f, input->smax_pages));
 	arena_w = vm_logic_mul(other_w, vm_io_arena_pages(&input->shape_w, input->smax_pages));
 	arena_wj = vm_io_arena_pages(&input->shape_wj, input->smax_pages);
-	floors.arena_pages = vm_logic_add(vm_logic_add(arena_f, arena_w), arena_wj);
+	arena_wf = vm_logic_mul(input->token_wf, vm_io_arena_pages(&input->shape_wf, input->smax_pages));
+	floors.arena_pages = vm_logic_add(vm_logic_add(arena_f, arena_w), vm_logic_add(arena_wj, arena_wf));
 
 	/* Sums the budget below the floor of every token. */
 	line_f = vm_logic_mul(input->token_f, input->shape_f.budget);
 	line_w = vm_logic_mul(other_w, input->shape_w.budget);
 	line_wj = input->shape_wj.budget;
-	floors.rline = vm_logic_add(vm_logic_add(line_f, line_w), line_wj);
+	line_wf = vm_logic_mul(input->token_wf, input->shape_wf.budget);
+	floors.rline = vm_logic_add(vm_logic_add(line_f, line_w), vm_logic_add(line_wj, line_wf));
 
 	/* The HAL may hold a few pages for each CPU outside the kernel's calls. */
 	floors.rhal0 = vm_logic_mul(input->cpus, VM_FLOOR_HAL_PAGES_PER_CPU);
@@ -981,12 +990,14 @@ vm_floor_input_for(
 	counts = vm_io_token_counts_for(cpus, small_memory);
 	input.token_f = counts.f;
 	input.token_w = counts.w;
+	input.token_wf = counts.wf;
 	input.cpus = cpus;
 	input.free_min_old = vm_free_min_old(ram_pages);
 	input.smax_pages = VM_IO_SMAX_PAGES;
 	input.shape_f = vm_io_token_shape_for(VM_IO_TOKEN_F);
 	input.shape_w = vm_io_token_shape_for(VM_IO_TOKEN_W);
 	input.shape_wj = vm_io_token_shape_for(VM_IO_TOKEN_WJ);
+	input.shape_wf = vm_io_token_shape_for(VM_IO_TOKEN_WF);
 
 	/* Succeeded: the input. */
 	return input;
@@ -1192,7 +1203,27 @@ vm_io_token_init(
 }
 
 /*
+ * Tells whether a kind of token is only taken without waiting.
+ *
+ * The WF token is a spare that a write which could not get memory tries
+ * for; whoever finds it busy goes on by another way and never waits for it.
+ */
+unsigned
+vm_io_token_kind_try_only(
+	enum vm_io_token_kind kind)
+{
+	/* The spare is the one kind nobody waits for. */
+	if (kind == VM_IO_TOKEN_WF)
+		return 1;
+
+	/* Succeeded: the others may be waited for. */
+	return 0;
+}
+
+/*
  * Hands a free token to a holder.
+ *
+ * It never waits: a token that is not free is refused.
  */
 int
 vm_io_token_take(
@@ -1335,8 +1366,11 @@ vm_io_token_unadopt(
  *
  * A small block takes a free small page, a large one a free large slot; a
  * block that is too big, or a class with no free slot, is refused and the
- * caller charges the kernel book instead.  The number of the slot is that
- * of vm_io_arena_slot_page().
+ * caller charges the kernel book instead.  A small block that finds every
+ * small page used takes a free large slot, which is a large slot again when
+ * it is given back; a large block never takes a small page, as the small
+ * pages do not touch.  The number of the slot is that of
+ * vm_io_arena_slot_page().
  */
 enum vm_io_alloc_result
 vm_io_token_alloc(
@@ -1362,9 +1396,15 @@ vm_io_token_alloc(
 		*slot = index;
 	} else {
 		index = vm_io_bitmap_take(&token->small_used, token->shape.small_pages);
-		if (index == UINT64_MAX)
-			return VM_IO_ALLOC_NO_SLOT;
-		*slot = token->shape.large_slots + index;
+		if (index != UINT64_MAX) {
+			*slot = token->shape.large_slots + index;
+		} else {
+			/* No small page is free: a free large slot serves a block of one page. */
+			index = vm_io_bitmap_take(&token->large_used, token->shape.large_slots);
+			if (index == UINT64_MAX)
+				return VM_IO_ALLOC_NO_SLOT;
+			*slot = index;
+		}
 	}
 
 	/* Counts the block. */
@@ -1457,16 +1497,21 @@ vm_io_token_uncharge(
  * Tells whether pages of the cache may sit below the floor.
  *
  * All the lines below the floor, those of live tokens and those left in
- * the cache, stay within Rline.
+ * the cache, and the frames of tmpfs that were taken below the floor and
+ * not yet freed (floor_debt), stay within Rline together.
  */
 unsigned
 vm_line_below_allowed(
 	uint64_t lines_below,
+	uint64_t floor_debt,
 	uint64_t pages,
 	uint64_t rline)
 {
+	uint64_t owed;
+
 	/* The total after the new pages may reach Rline but not pass it. */
-	if (vm_logic_add(lines_below, pages) > rline)
+	owed = vm_logic_add(vm_logic_add(lines_below, floor_debt), pages);
+	if (owed > rline)
 		return 0;
 
 	/* Succeeded: allowed. */
@@ -1684,15 +1729,19 @@ vm_phys_book_read_valid(
  * count moved, because the HAL frees pages without counting them.  A line
  * that needs contiguous pages needs that many pages to have been freed.  A
  * request that the books refused waits for the books to release something.
+ * A write that found no memory and no WF token waits for the WF token to be
+ * returned; a review by the clock needs only that the token is free now.
  */
 unsigned
 vm_shortage_ready(
 	const struct vm_shortage *why,
 	uint64_t freed_now,
 	uint64_t ledger_now,
+	uint64_t wf_returns_now,
 	uint64_t exact_free,
 	uint64_t lf,
 	uint64_t lk,
+	unsigned wf_free,
 	unsigned timed_review)
 {
 	uint64_t progress;
@@ -1704,6 +1753,15 @@ vm_shortage_ready(
 	/* A request the books refused waits for a release of the books. */
 	if (why->cause == VM_SHORTAGE_LEDGER) {
 		if (ledger_now > why->ledger_mark)
+			return 1;
+		return 0;
+	}
+
+	/* A write that went through the file waits for the spare token. */
+	if (why->cause == VM_SHORTAGE_IO_FALLBACK) {
+		if (wf_returns_now > why->wf_mark)
+			return 1;
+		if (timed_review != 0 && wf_free != 0)
 			return 1;
 		return 0;
 	}
