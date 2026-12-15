@@ -66,3 +66,11 @@ CONFIG_MT792X_TEST_FATAL ?= n
 ifneq ($(filter y,$(CONFIG_MT792X_TEST_FATAL)),)
 KERN_CPPFLAGS += -DCONFIG_MT792X_TEST_FATAL=1
 endif
+
+# [Kernel Test] amd64 NMI test hook (boot parameter amd64.nmi-test=SECONDS,ROUNDS; x86_64 only)
+ifeq ($(PLATFORM)$(CONFIG_AMD64_NMI_TEST),x86_64y)
+KERN_CPPFLAGS += -DAMD64_NMI_TEST=1
+KERN_SOURCES += \
+	src/hal/x86_64/bsp-pcat/nmi-test-policy.c \
+	src/hal/x86_64/bsp-pcat/nmi-test.c
+endif

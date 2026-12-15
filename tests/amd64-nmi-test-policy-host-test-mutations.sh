@@ -1,0 +1,82 @@
+#!/bin/sh
+# Mutation check of tests/amd64-nmi-test-policy-host-test.c.
+#
+#   sh tests/amd64-nmi-test-policy-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of src/hal/x86_64/bsp-pcat/nmi-test-policy.c;
+# the test must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a
+# last line with the count; exits 1 if any mutation survived or did not
+# apply or did not build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/amd64-nmi-test-policy-mut}
+SRC=src/hal/x86_64/bsp-pcat/nmi-test-policy.c
+mkdir -p "$WORK"
+survived=0
+n=0
+
+# mutate ID PERL-EXPRESSION: applies the expression to a copy of the source and runs the test.
+mutate() {
+	id=$1
+	expr=$2
+	n=$((n + 1))
+	rm -rf "${WORK:?}/$id"
+	mkdir -p "$WORK/$id/src/hal/x86_64/bsp-pcat" "$WORK/$id/tests"
+	cp "$ROOT/src/hal/x86_64/bsp-pcat/nmi-test-policy.h" "$WORK/$id/src/hal/x86_64/bsp-pcat/nmi-test-policy.h"
+	cp "$ROOT/$SRC" "$WORK/$id/$SRC"
+	cp "$ROOT/tests/amd64-nmi-test-policy-host-test.c" "$WORK/$id/tests/amd64-nmi-test-policy-host-test.c"
+	perl -0pi -e "$expr" "$WORK/$id/$SRC"
+	if cmp -s "$ROOT/$SRC" "$WORK/$id/$SRC"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	if ! cc -std=gnu11 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT/include" \
+	    "$WORK/$id/tests/amd64-nmi-test-policy-host-test.c" -o "$WORK/$id/test" \
+	    >"$WORK/$id/build.log" 2>&1; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+		return
+	fi
+	if timeout 60 "$WORK/$id/test" >"$WORK/$id/run.log" 2>&1; then
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+	else
+		echo "$id: KILLED ($(grep -c '^FAIL' "$WORK/$id/run.log") checks failed)"
+	fi
+}
+
+# M1: the name is not compared to the end (a lookalike token matches).
+mutate M1 's/index < name_length; index\+\+/index < name_length - 1U; index++/'
+# M2: a tab does not separate tokens.
+mutate M2 's/c == .\\t. \|\| //'
+# M3: zero rounds are accepted.
+mutate M3 's/ok && parsed_rounds >= 1U &&/ok \&\&/'
+# M4: the seconds limit is off by one.
+mutate M4 's/if \(number > limit\)/if (number >= limit)/'
+# M5: a token with trailing junk is accepted.
+mutate M5 's/\(text\[position\] == .\\0. \|\| is_separator\(text\[position\]\)\)\) \{/1) {/'
+# M6: the comma is not required.
+mutate M6 's/if \(ok && position < capacity && text\[position\] == .,.\) \{/if (ok) {/'
+# M7: a round is due one counter step early.
+mutate M7 's/if \(elapsed < target\)/if (elapsed + 1U < target)/'
+# M8: the round spacing is ignored (every round is due with round 0).
+mutate M8 's/\(uint64_t\)seconds \+ \(uint64_t\)fired/(uint64_t)seconds/'
+# M9: rounds past the last are still due.
+mutate M9 's/if \(fired >= rounds\)\n\t\treturn 0;/if (fired > rounds)\n\t\treturn 0;/'
+# M10: a zero frequency is not refused.
+mutate M10 's/if \(frequency == 0U\)\n\t\treturn 0;//'
+# M11: odd rounds also come from CPU 0.
+mutate M11 's/return cpu != 0U;/return 1;/'
+# M12: even rounds come from any CPU.
+mutate M12 's/if \(\(fired & 1U\) == 0U\)\n\t\treturn cpu == 0U;/if ((fired \& 1U) == 0U)\n\t\treturn 1;/'
+# M13: a single CPU system never sends.
+mutate M13 's/if \(cpu_count <= 1U\)\n\t\treturn cpu == 0U;/if (cpu_count <= 1U)\n\t\treturn 0;/'
+# M14: the capacity is not honoured when comparing the name.
+mutate M14 's/position \+ index >= capacity \|\| //'
+# M15: a number needs no digit.
+mutate M15 's/if \(digits == 0\)\n\t\treturn 0;//'
+
+echo "mutations: $n, not killed: $survived"
+test "$survived" -eq 0

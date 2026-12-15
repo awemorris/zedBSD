@@ -42,3 +42,6 @@ endif
 # [Kernel Test: Desktop Thread Balancer Stress] (desktop_balancer.classes=, desktop_balancer.stress=1)
 #  - Depends: CONFIG_KERN_DESKTOP_BALANCER
 CONFIG_KERN_DESKTOP_BALANCER_TEST ?= n
+
+# [Kernel Test: x86_64 NMI] (boot parameter amd64.nmi-test=SECONDS,ROUNDS sends plain NMIs to the other CPUs, to check that an NMI neither kills a process nor stops the machine)
+CONFIG_AMD64_NMI_TEST             ?= n

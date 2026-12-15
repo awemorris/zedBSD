@@ -100,6 +100,11 @@
 /* An interrupt command sent to every other CPU as a non-maskable interrupt. */
 #define ICR_PANIC_NMI_ALL_OTHERS      0x000c0400U
 
+#ifdef AMD64_NMI_TEST
+/* An interrupt command sent to the sending CPU alone as a non-maskable interrupt (test builds). */
+#define ICR_TEST_NMI_SELF             0x00040400U
+#endif
+
 /* CPUID leaf 1's ECX: the local APIC timer has the TSC-deadline mode. */
 #define CPUID_TSC_DEADLINE            (1U << 24)
 
@@ -707,6 +712,32 @@ amd64_lapic_panic_all(
 	for (;;)
 		asm_hlt();
 }
+
+#ifdef AMD64_NMI_TEST
+/*
+ * Sends one plain NMI: to every other CPU, or to this CPU alone.
+ *
+ * Unlike amd64_lapic_panic_all() it asks no CPU to stop and returns.
+ */
+int
+amd64_lapic_test_nmi(
+	int to_self)
+{
+	int error;
+
+	/* Sends the burst to this CPU alone. */
+	if (to_self) {
+		error = send_icr(0, ICR_TEST_NMI_SELF);
+		return error;
+	}
+
+	/* Sends the burst to every other CPU. */
+	error = send_icr(0, ICR_PANIC_NMI_ALL_OTHERS);
+
+	/* Reports the delivery result. */
+	return error;
+}
+#endif
 
 /* Reads one volatile local APIC register. */
 static uint32_t

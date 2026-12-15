@@ -52,4 +52,12 @@ int amd64_lapic_notify(uint32_t apic_id);
 int amd64_lapic_send_vector(uint32_t apic_id, uint8_t vector);
 void amd64_lapic_panic_all(void) __attribute__((noreturn));
 
+#ifdef AMD64_NMI_TEST
+/*
+ * Sends one plain NMI, not the panic stop: to every other CPU, or to the
+ * current CPU when to_self is nonzero.  Test builds only.
+ */
+int amd64_lapic_test_nmi(int to_self);
+#endif
+
 #endif

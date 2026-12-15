@@ -18,6 +18,9 @@
 #include "../../x86/rtc.h"
 #include "lapic.h"
 #include "timecounter.h"
+#ifdef AMD64_NMI_TEST
+#include "nmi-test.h"
+#endif
 
 static int first_tick = 1;
 
@@ -59,6 +62,11 @@ clock_handler(
 	/* Arms this CPU's next tick first, when TSC deadlines time it. */
 	cpu = hal_cpu_current();
 	amd64_lapic_timer_tick(cpu);
+
+#ifdef AMD64_NMI_TEST
+	/* Test builds only: lets the NMI test hook send its bursts. */
+	amd64_nmi_test_tick(cpu);
+#endif
 
 	/* Limits the one-time diagnostic to the BSP. */
 	if (cpu != 0)
