@@ -2081,7 +2081,7 @@ service_worker(
 			net_device_schedule_poll(device->net);
 
 		/* Sleeps until the next service. */
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(EQOS_POLL_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(EQOS_POLL_MS));
 	}
 }
 

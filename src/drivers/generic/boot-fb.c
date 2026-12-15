@@ -694,7 +694,7 @@ fb_end_test(
 		if (now >= deadline)
 			break;
 
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 
 	/* Ends over the screen's range. */

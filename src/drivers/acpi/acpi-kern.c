@@ -366,7 +366,7 @@ drv_acpi_os_sleep(
 	deadline = clock_ticks() + ticks;
 
 	/* Sleeps until that tick. */
-	sched_sleep(deadline);
+	kern_thread_sleep_until(deadline);
 }
 
 /*

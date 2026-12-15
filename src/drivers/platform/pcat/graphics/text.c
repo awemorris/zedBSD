@@ -1329,7 +1329,7 @@ text_splash_ticker(
 	/* Each turn after a short sleep. */
 	(void)argument;
 	for (turns = 0; turns < TEXT_SPLASH_TICKS_MAX; turns++) {
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(TEXT_SPLASH_TICK_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(TEXT_SPLASH_TICK_MS));
 
 		/* Serializes the spinner with the other console writers. */
 		irq = spin_lock_irqsave(&text_lock);
@@ -1395,7 +1395,7 @@ text_end_test(
 	/* The wait, whole even if the sleep comes back early. */
 	deadline = clock_ticks() + kern_ms_to_ticks((uint64_t)KERN_TEST_TEXT_END_SECONDS * 1000U);
 	while (clock_ticks() < deadline)
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 
 	/* The framebuffer the boot handed over, if there is one. */
 	error = kern_boot_framebuffer("pcat.framebuffer", &framebuffer);

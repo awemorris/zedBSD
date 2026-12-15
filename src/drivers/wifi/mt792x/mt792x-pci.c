@@ -339,8 +339,7 @@ drv_pci_mt792x_devices_ready(void)
 		return;
 	}
 
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 }
 
 /*
@@ -1495,7 +1494,7 @@ pci_publisher_sleep(
 {
 	(void)context;
 
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }
 
 /*
@@ -2009,7 +2008,7 @@ pci_station_close(
 		if (clock_ticks() >= deadline)
 			return ETIMEDOUT;
 
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

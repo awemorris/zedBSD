@@ -4354,7 +4354,7 @@ link_worker(
 
 		/* Sleeps until the next service. */
 		deadline = clock_ticks() + kern_ms_to_ticks(INTEL_GBE_POLL_MS);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 }
 

@@ -412,6 +412,14 @@ drv_acpi_object_release(
 	(void)object;
 }
 
+/* The sleep coordinator's note of what woke the system; the host has none. */
+void
+kern_sleep_note_wake(
+	unsigned reason)
+{
+	(void)reason;
+}
+
 #include "../src/drivers/acpi/acpi-power.c"
 
 static struct drv_acpi_node ac_node = { "AC" };

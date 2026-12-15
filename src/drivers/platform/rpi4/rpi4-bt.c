@@ -476,8 +476,7 @@ drv_rpi4_bt_probe(
 	atomic_raw_store_release(&bt_probe_state, PROBE_RUNNING);
 
 	/* Starts the thread; nobody joins it, it runs for as long as the kernel does. */
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread brings the controller up in the background. */
 	return 0;

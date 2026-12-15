@@ -63,7 +63,7 @@
 #include <kern/panic.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <kern/uaccess.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
@@ -422,7 +422,7 @@ wait_for(
 		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
-		sched_sleep(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
 	}
 
 	/* Succeeded: the bits read as expected. */
@@ -780,7 +780,7 @@ configure_logic(
 		now = clock_ticks();
 		if (now >= deadline)
 			break;
-		sched_sleep(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
 	}
 
 	/* Clears what the transfer raised, but not PCFG_DONE, which is the logic's answer. */

@@ -457,6 +457,6 @@ console_input_worker(
 		now = clock_ticks();
 		poll_ticks = kern_ms_to_ticks(RPI_CONSOLE_POLL_MS);
 		wake = now + poll_ticks;
-		sched_sleep(wake);
+		kern_thread_sleep_until(wake);
 	}
 }

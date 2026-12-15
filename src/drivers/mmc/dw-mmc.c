@@ -560,7 +560,7 @@ drv_dw_mmc_attach(
 	unit->last_status = 0;
 	unit->command_classes = 0;
 	unit->bus_step = DW_MMC_BUS_AS_SET;
-	memset(&unit->card, 0, sizeof(unit->card));
+	kern_memset(&unit->card, 0, sizeof(unit->card));
 
 	/* Resets the controller and powers the card with its clock at 400 kHz. */
 	error = setup_controller(unit, config);

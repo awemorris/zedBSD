@@ -289,9 +289,6 @@ static unsigned tco_stop_said;
 /* Nonzero once one thread has said that an overdue sleep stopped the reloads. */
 static unsigned tco_overdue_said;
 
-/* The sleep's own check, weak so that a build without the sleep's coordinator links. */
-extern int kern_sleep_overdue(uint64_t now) __attribute__((weak));
-
 /*
  * The reloading threads, one per CPU, made by tco_threads_start() before
  * any of them runs.  The start keeps them here rather than on its stack;
@@ -1113,7 +1110,7 @@ tco_counting(void)
 
 	/* Reads the count, waits for more than two counts, and reads it again. */
 	before = (uint16_t)(tco_read16(TCO_RELOAD) & TCO_COUNT_MASK);
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(TCO_COUNT_CHECK_MS));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(TCO_COUNT_CHECK_MS));
 	after = (uint16_t)(tco_read16(TCO_RELOAD) & TCO_COUNT_MASK);
 
 	/* A count that stood still has no clock. */
@@ -1149,7 +1146,7 @@ tco_threads_start(void)
 			break;
 
 		/* Binds the thread to its CPU for good. */
-		error = sched_set_cpu(tco_threads[made], (kern_cpu_id_t)made, SCHED_CPU_BOUND);
+		error = kern_thread_bind_cpu(tco_threads[made], (kern_cpu_id_t)made);
 		if (error != 0) {
 			(void)thread_abort_new(tco_threads[made]);
 			break;
@@ -1169,10 +1166,8 @@ tco_threads_start(void)
 	tco.running = 1U;
 
 	/* Starts every thread; each releases itself if it ever ends. */
-	for (cpu = 0U; cpu < count; cpu++) {
-		tco_threads[cpu]->detached = 1;
-		thread_start(tco_threads[cpu]);
-	}
+	for (cpu = 0U; cpu < count; cpu++)
+		kern_thread_start_detached(tco_threads[cpu]);
 
 	/* Succeeded: the threads reload the counter. */
 	return 0;
@@ -1204,7 +1199,7 @@ tco_thread_main(
 		tco_stamp(cpu);
 
 		/* Sleeps until the next turn. */
-		sched_sleep(now + tco.period_ticks);
+		kern_thread_sleep_until(now + tco.period_ticks);
 	}
 }
 
@@ -1236,9 +1231,7 @@ tco_stamp(
 	}
 
 	/* A sleep whose way in or out is overdue gets no more reloads: the counter runs out. */
-	overdue = 0;
-	if (kern_sleep_overdue != NULL)
-		overdue = kern_sleep_overdue(clock_ticks());
+	overdue = kern_sleep_overdue(clock_ticks());
 	if (overdue) {
 		expected = 0U;
 		said = __atomic_compare_exchange_n(&tco_overdue_said, &expected, 1U, false,

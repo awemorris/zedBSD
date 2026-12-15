@@ -1805,6 +1805,6 @@ poll_worker(
 
 		/* Sleeps on scheduler ticks until the next pass. */
 		deadline = clock_ticks() + kern_ms_to_ticks(GEM_POLL_MS);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 }

@@ -281,8 +281,7 @@ drv_rpi4_wifi_probe(
 	atomic_raw_store_release(&wifi_probe_state, PROBE_RUNNING);
 
 	/* Starts the thread; nobody joins it, its retirement releases it. */
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread brings the chip up in the background. */
 	return 0;

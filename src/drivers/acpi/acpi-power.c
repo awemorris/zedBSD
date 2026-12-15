@@ -66,13 +66,6 @@
 #define BATTERY_RECHECK_FIRST_MS	2000U
 #define BATTERY_RECHECK_SECOND_MS	10000U
 
-/*
- * The note of what woke the system from S0 idle (kern/power/sleep.c).
- * It is weak so that the host test, which builds this file alone, links
- * without the kernel; power_note_wake() tests it first.
- */
-extern void kern_sleep_note_wake(unsigned reason) __attribute__((weak));
-
 /* The largest GPE number ACPI has (the blocks hold at most 256 events). */
 #define GPE_NUMBER_MAX		0xffU
 
@@ -470,15 +463,11 @@ enable_events(
 	kern_logf("acpi: %s wakes the system through GPE 0x%x\n", device->subject, (unsigned)gpe);
 }
 
-/* Notes for a sleep under way what woke the system, when the kernel has the sleep's coordinator. */
+/* Notes for a sleep under way what woke the system. */
 static void
 power_note_wake(
 	unsigned reason)
 {
-	/* The host test has no coordinator. */
-	if (kern_sleep_note_wake == NULL)
-		return;
-
 	/* The note. */
 	kern_sleep_note_wake(reason);
 }

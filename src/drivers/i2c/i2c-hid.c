@@ -1392,5 +1392,5 @@ sleep_ms(
 	unsigned milliseconds)
 {
 	/* At least one tick. */
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U);
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U);
 }
