@@ -492,10 +492,11 @@ signal_process_kill_pending_locked(
 /*
  * Makes SIGKILL pending on one thread and interrupts it.
  *
- * The kill is recorded on the thread alone, as signal_send_thread_info()
- * records it, but without taking the process lock, so that an exiting
- * process can kill every other thread in the same critical section that
- * publishes its exit.
+ * This is the kill an exiting process puts on each other thread inside the
+ * critical section that publishes its exit; it is recorded on the thread
+ * alone and without taking the process lock.  A SIGKILL a user sends to a
+ * thread is not this: signal_send_thread_info() records that for the whole
+ * process.
  */
 void
 signal_kill_thread_locked(
@@ -1339,7 +1340,8 @@ signal_send_thread(
  * Sends a signal with its information to one thread.
  *
  * The discard and ignore rules are those of a process-directed signal;
- * the signal itself is recorded on the thread alone.
+ * the signal itself is recorded on the thread alone, except SIGKILL, which
+ * ends the whole process and is recorded for it.
  */
 int
 signal_send_thread_info(
@@ -1361,6 +1363,14 @@ signal_send_thread_info(
 	process = thread->proc;
 	if (process == NULL || !signal_valid(signo))
 		return EINVAL;
+
+	/*
+	 * SIGKILL ends the whole process whichever thread it names, so it is
+	 * recorded for the process: every thread sees it, and a target that
+	 * is already leaving cannot strand it.
+	 */
+	if (signo == SIGKILL)
+		return signal_send_process_info(process, SIGKILL, info);
 
 	/* Applies the mutual discard of SIGCONT and the stop signals. */
 	irq = spin_lock_irqsave(&process->lock);
@@ -1403,9 +1413,9 @@ signal_send_thread_info(
 
 	signal_timer_completions_run(process, completions, completion_count);
 
-	/* Continues a stopped process for SIGCONT and SIGKILL. */
-	if (signo == SIGCONT || signo == SIGKILL)
-		(void)process_continue(process, signo == SIGCONT);
+	/* Continues a stopped process for SIGCONT. */
+	if (signo == SIGCONT)
+		(void)process_continue(process, 1);
 
 	/* Reports the sent signal. */
 	return 0;
