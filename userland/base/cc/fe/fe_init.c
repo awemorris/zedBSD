@@ -2634,14 +2634,9 @@ named_aggregate_source(
 	uint64_t base;
 	int status;
 
-	/* The name of a constexpr object, or a compound literal with constexpr. */
-	object = NULL;
-	if (expr->kind == FE_E_IDENT)
+	/* The name of a constexpr object, which is also what names a compound literal with constexpr once it is typed. */
+	if (expr->kind == FE_E_IDENT) {
 		object = expr->symbol;
-	else if (expr->kind == FE_E_COMPOUND_LITERAL)
-		object = expr->literal_object;
-
-	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_COMPOUND_LITERAL) {
 		if (object == NULL || object->is_constexpr == 0 || object->constexpr_init == NULL)
 			return 0;
 

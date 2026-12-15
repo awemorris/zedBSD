@@ -234,7 +234,7 @@ eval(
 	 * Procedure referenced: [C23] 6.6p6 to p10 (named constants and compound
 	 * literal constants as operands of constant expressions).
 	 */
-	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_MEMBER || expr->kind == FE_E_COMPOUND_LITERAL) {
+	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_MEMBER) {
 		status = eval_named_constant(ctx, expr, value);
 		if (status == 1) {
 			if (value->kind == FE_CONST_FLOAT && context == FE_CONST_INTEGRAL)
@@ -1427,7 +1427,6 @@ eval_address(
 
 	case FE_E_IDENT:
 	case FE_E_MEMBER:
-	case FE_E_COMPOUND_LITERAL:
 		/* A named constant of pointer type is a null pointer, which is a null address constant. */
 		status = eval_named_constant(ctx, expr, value);
 		if (status == 1 && value->kind != FE_CONST_INT)
@@ -1650,7 +1649,7 @@ eval_nullptr(
 	}
 
 	/* A named constant of type nullptr_t is the null pointer. */
-	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_MEMBER || expr->kind == FE_E_COMPOUND_LITERAL) {
+	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_MEMBER) {
 		status = eval_named_constant(ctx, expr, value);
 		if (status == 1 && value->kind != FE_CONST_INT)
 			status = 0;
@@ -2515,17 +2514,6 @@ locate_named_part(
 		return 1;
 	}
 
-	/* A compound literal with constexpr is a compound literal constant. */
-	if (expr->kind == FE_E_COMPOUND_LITERAL) {
-		object = expr->literal_object;
-		if (object == NULL || object->is_constexpr == 0 || object->constexpr_init == NULL)
-			return 0;
-
-		*init = object->constexpr_init;
-		*offset = 0;
-		return 1;
-	}
-
 	/* Nothing but a member access can name a part of a constant. */
 	if (expr->kind != FE_E_MEMBER || expr->member == NULL || expr->left->type == NULL)
 		return 0;
@@ -2685,15 +2673,6 @@ is_named_constant_node(
 	/* An identifier of a constexpr object. */
 	if (expr->kind == FE_E_IDENT) {
 		object = expr->symbol;
-		if (object != NULL && object->is_constexpr != 0 && object->constexpr_init != NULL)
-			return 1;
-
-		return 0;
-	}
-
-	/* A compound literal with constexpr. */
-	if (expr->kind == FE_E_COMPOUND_LITERAL) {
-		object = expr->literal_object;
 		if (object != NULL && object->is_constexpr != 0 && object->constexpr_init != NULL)
 			return 1;
 

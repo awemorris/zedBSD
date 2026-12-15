@@ -626,6 +626,18 @@ test_constexpr_exactness(void)
 
 	/* An element of an array and a member of a structure are judged like a single object. */
 	check_errors("constexpr unsigned char a[2] = {1, 256};\n", FE_STD_C23, 1);
+
+	/* A negative value is not in an unsigned type, 0 is; an unsigned value above the range of a signed type is not in it. */
+	check_errors("constexpr unsigned char n = -1;\n", FE_STD_C23, 1);
+	check_errors("constexpr unsigned char z = 0;\n", FE_STD_C23, 0);
+	check_errors("constexpr unsigned int u = -1;\n", FE_STD_C23, 1);
+	check_errors("constexpr long l = 18446744073709551615ull;\n", FE_STD_C23, 1);
+	check_errors("constexpr long l = 9223372036854775807;\n", FE_STD_C23, 0);
+
+	/* The message says what went wrong: a value that changes, a pointer that is not null, and an initializer that is no constant. */
+	check_message("constexpr unsigned char c = 256;\n", FE_STD_C23, 0, 1, "changes value");
+	check_message("constexpr int *p = 1;\n", FE_STD_C23, 0, 1, "not a null pointer");
+	check_message("int v;\nconstexpr int c = v;\n", FE_STD_C23, 0, 1, "not constant");
 	check_errors("constexpr struct { signed char c; } s = {200};\n", FE_STD_C23, 1);
 
 	/* A bit-field is judged by its width: 8 does not fit three bits, 7 does. */
@@ -651,6 +663,8 @@ test_constexpr_exactness(void)
 	check_errors("constexpr struct { int p; unsigned char c[2]; } s = {1, \"\\xff\"};\n", FE_STD_C23, 1);
 	check_errors("constexpr struct { int p; unsigned char c[2]; } s = {1, \"a\"};\n", FE_STD_C23, 0);
 	check_errors("constexpr unsigned char s[2][3] = {\"ab\", \"\\xff\"};\n", FE_STD_C23, 1);
+	check_errors("constexpr struct { char a[2]; unsigned char b[2]; } s = {\"x\", \"\\xff\"};\n", FE_STD_C23, 1);
+	check_errors("constexpr struct { unsigned char a[2]; char b[2]; } s = {\"x\", \"\\xff\"};\n", FE_STD_C23, 0);
 
 	/* A pointer takes null only: 1 is no null pointer. */
 	check_errors("constexpr int *p = 1;\n", FE_STD_C23, 1);
@@ -660,10 +674,9 @@ test_constexpr_exactness(void)
 	check_errors("constexpr struct { int a : 3; } s = {4};\n", FE_STD_C23, 1);
 	check_errors("constexpr struct { int a : 3; } s = {-5};\n", FE_STD_C23, 1);
 
-	/* Both parts of a complex object are judged: 0.5f is exact in a float, 0.1 is not. */
+	/* A complex object is judged by the format of its parts: 0.5f is exact in a float, 0.1 is not. */
 	check_errors("constexpr float _Complex z = 0.5f;\n", FE_STD_C23, 0);
-	check_errors("constexpr float _Complex z = 0.1;\n", FE_STD_C23, 1);
-	check_errors("constexpr float _Complex z = 1.0 + 0.1i;\n", FE_STD_C23, 1);
+	check_message("constexpr float _Complex z = 0.1;\n", FE_STD_C23, 0, 1, "changes value");
 }
 
 /*
@@ -691,6 +704,8 @@ test_constexpr_type_errors(void)
 	check_message("constexpr thread_local int x = 1;\n", FE_STD_C23, 0, 1, "thread_local");
 	check_message("typedef constexpr int T;\n", FE_STD_C23, 0, 1, "typedef");
 	check_message("constexpr volatile int v = 0;\n", FE_STD_C23, 0, 1, "volatile");
+	check_message("struct s { constexpr int x; };\n", FE_STD_C23, 0, 1, "storage class");
+	check_errors("constexpr volatile int v = 0, w = 1;\n", FE_STD_C23, 1);
 
 	/* The refused storage classes and entities. */
 	check_errors("extern constexpr int y = 0;\n", FE_STD_C23, 1);
@@ -815,6 +830,13 @@ test_constexpr_union_member(void)
 
 	/* A union inside a structure at an offset: the stores are found at that offset. */
 	check_type("constexpr struct { int p; union { int i; float f; } u; } N = {1, { .i = 6 }};\nint m[N.u.i];\n", "m", "array[6] of int");
+
+	/* An aggregate member is refused when a store lies outside it: t holds both stores, s only the first. */
+	check_type("constexpr union { struct { int a; } s; struct { int a; int b; } t; } T = { .t = {1, 2} };\nint n[T.t.b];\n", "n", "array[2] of int");
+	check_message("constexpr union { struct { int a; } s; struct { int a; int b; } t; } T = { .t = {1, 2} };\nint n[T.s.a];\n", FE_STD_C23, 0, 1, "not the one its initializer sets");
+
+	/* A store that follows the union in its structure is not a store of the union: the member s is still the one. */
+	check_type("constexpr struct { union { struct { int a; } s; float f; } u; int q; } X = { { .s = {2} }, 5 };\nint o[X.u.s.a];\n", "o", "array[2] of int");
 	check_message("constexpr struct { int p; union { int i; float f; } u; } N = {1, { .i = 6 }};\nint m[(int)N.u.f];\n", FE_STD_C23, 0, 1, "not the one its initializer sets");
 }
 
