@@ -584,27 +584,21 @@ usb_bt_buffer_prepare(
 	unsigned *reserved)
 {
 	size_t capacity;
-	int error;
 
 	/* No transfer to reserve for. */
 	if (urb == NULL)
 		return ENOMEM;
 
-	/* The staging of the transfer itself. */
-	error = drv_usb_urb_reserve_transfer(urb, size);
-	if (error == 0) {
+	/* The staging of the transfer itself, when the reservation gives enough. */
+	if (drv_usb_urb_reserve_transfer(urb, size) == 0) {
 		*buffer = drv_usb_urb_reserved_buffer(urb, &capacity);
-		if (*buffer == NULL || capacity < size) {
-			*buffer = NULL;
-			return EIO;
+		if (*buffer != NULL && capacity >= size) {
+			*reserved = 1U;
+			return 0;
 		}
-		*reserved = 1U;
-		return 0;
 	}
 
-	/* Not offered: the driver's own buffer. */
-	if (error != EOPNOTSUPP && error != EMSGSIZE)
-		return error;
+	/* Not reserved (whatever the reason): the driver's own buffer. */
 	*buffer = kern_malloc(size);
 	if (*buffer == NULL)
 		return ENOMEM;
@@ -1812,7 +1806,7 @@ usb_bt_sco_start(
 			bt->sco_in_reserved |= 1U << index;
 		if (error != 0) {
 			usb_bt_sco_free(bt);
-			return error;
+			return ENOMEM;
 		}
 	}
 
@@ -1825,7 +1819,7 @@ usb_bt_sco_start(
 			bt->sco_out_reserved |= 1U << index;
 		if (error != 0) {
 			usb_bt_sco_free(bt);
-			return error;
+			return ENOMEM;
 		}
 	}
 
