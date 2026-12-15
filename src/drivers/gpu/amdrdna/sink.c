@@ -1290,9 +1290,10 @@ sink_edid_aux(
 /*
  * Works out the highest pixel clock the output's signal carries: the
  * signal's limit (a DisplayPort link's from its receiver's rate and
- * lanes; the boot display clock for a signal of no known limit) and the
- * sink's range limit.  The display clock the board runs now is the
- * plan's to judge (sink_carried()).
+ * lanes and a converter's HDMI sink's highest TMDS clock; the boot
+ * display clock for a signal of no known limit) and, but for a
+ * DisplayPort output, the sink's range limit.  The display clock the
+ * board runs now is the plan's to judge (sink_carried()).
  */
 static void
 sink_limit(
@@ -1322,6 +1323,12 @@ sink_limit(
 		dp_limit = amdrdna_dp_limit_khz(&sink->dp);
 		if (sink->dpcd_read && dp_limit < limit)
 			limit = dp_limit;
+
+		/* A converter's HDMI sink says its own highest TMDS clock (DisplayPort has no range limit of its own). */
+		if (sink->dp.branch && sink->edid.max_tmds_khz != 0U && sink->edid.max_tmds_khz < limit) {
+			limit = sink->edid.max_tmds_khz;
+			amdrdna_mark("A10 note: the HDMI sink behind the converter says max TMDS %ukHz", limit);
+		}
 		break;
 	default:
 		limit = device->vbios_info.boot_display_clock_10khz * 10U;
@@ -1347,9 +1354,11 @@ sink_limit(
 	if (device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
 		limit = device->display.firmware_mode.pixel_khz;
 
-	/* The sink's own range limit. */
-	if (sink->edid.max_pixel_khz != 0U && sink->edid.max_pixel_khz < limit)
-		limit = sink->edid.max_pixel_khz;
+	/* The sink's own range limit; a DisplayPort output is not held to it (the link and the converter's clock decide). */
+	if (device->gop.output_kind != AMDRDNA_OUTPUT_DP && device->gop.output_kind != AMDRDNA_OUTPUT_DP_MST) {
+		if (sink->edid.max_pixel_khz != 0U && sink->edid.max_pixel_khz < limit)
+			limit = sink->edid.max_pixel_khz;
+	}
 	sink->limit_khz = limit;
 }
 

@@ -9,7 +9,9 @@
  * The decode of a sink's EDID (amdrdna-sink.h): the base block's vendor,
  * product, version, input and screen size, its detailed timings, its
  * established and standard timings, the display name and the range limits'
- * highest pixel clock, and the detailed timings of the CTA-861 extensions.
+ * highest pixel clock, the detailed timings of the CTA-861 extensions, and
+ * their data blocks: the video identification codes, and the HDMI sink's
+ * highest TMDS clock and SCDC.
  *
  * The decode is pure: it reads the bytes a caller read over DDC or AUX
  * and copies the values out.  A block whose checksum is wrong ends the
@@ -112,16 +114,101 @@ static const uint8_t edid_header[EDID_HEADER_BYTES] = { 0x00U, 0xffU, 0xffU, 0xf
 #define DISPLAY_RANGE_CLOCK_KHZ		10000U
 
 /*
- * A CTA-861 extension block: its tag (byte 0, 0x02) and the offset of its
- * detailed timings (byte 2; 0 for none, 4 when no data blocks come before
- * them), after which descriptors run to the checksum.
+ * A CTA-861 extension block: its tag (byte 0, 0x02), its revision (byte 1)
+ * and the offset of its detailed timings (byte 2; 0 for none, 4 when no
+ * data blocks come before them), after which descriptors run to the
+ * checksum.  From revision 3 the data blocks run from byte 4 to that
+ * offset less 1 (only when the offset is 4 to 127; below 4 or over 127
+ * the block has none).  A data block's first byte holds its tag in bits
+ * 7:5 (2 video, 3 vendor-specific, 7 extended: the payload's first byte is
+ * then the extended tag) and its payload length in bits 4:0.
  *
  * Values referenced: CTA-861-G section 7.5 (the extension's tag, revision
- * and detailed timing offset).
+ * and detailed timing offset), Linux v7.2 drivers/gpu/drm/drm_edid.c (the
+ * data block tags, the range the data blocks fill and the offset's
+ * lower and upper limits).
  */
 #define CTA_TAG				0x02U
+#define CTA_REVISION_AT			1U
 #define CTA_DETAIL_OFFSET_AT		2U
 #define CTA_DETAIL_FIRST		4U
+#define CTA_DATA_REVISION		3U
+#define CTA_DATA_END_MAX		127U
+#define CTA_DATA_TAG_SHIFT		5U
+#define CTA_DATA_LENGTH_MASK		0x1fU
+#define CTA_DATA_VIDEO			2U
+#define CTA_DATA_VENDOR			3U
+#define CTA_DATA_EXTENDED		7U
+
+/*
+ * The video data block's one-byte short video descriptors: 1 to 127 and
+ * 193 to 253 are the video identification code, 129 to 192 are the code
+ * (the value less 128) of a native format, and 0, 128, 254 and 255 name
+ * none.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/drm_edid.c (the rule that
+ * takes the code out of a short video descriptor).
+ */
+#define SVD_NATIVE_FIRST		129U
+#define SVD_NATIVE_LAST			192U
+#define SVD_NATIVE_MASK			0x7fU
+#define SVD_NONE_LOW			0U
+#define SVD_NONE_MID			128U
+#define SVD_NONE_HIGH_FIRST		254U
+
+/*
+ * The vendor-specific and extended data blocks of an HDMI sink.  Byte
+ * numbers count from the data block's first byte as 0.
+ *   HDMI vendor block (tag 3): payload at least 5, bytes 1 to 3 the OUI
+ *   00-0C-03 (03 0C 00 in the bytes); with a payload of at least 7, byte 7
+ *   is the highest TMDS clock in units of 5 MHz (0 for none).  The block
+ *   says the sink takes HDMI.
+ *   HDMI Forum vendor block (tag 3): payload at least 7, bytes 1 to 3 the
+ *   OUI C4-5D-D8 (D8 5D C4 in the bytes).
+ *   HDMI Forum sink capability block (tag 7): payload at least 7, byte 1
+ *   (the extended tag) 0x79; the bytes after it are as in the Forum vendor
+ *   block.
+ *   Both Forum blocks: byte 5 is the highest TMDS character rate in units
+ *   of 5 MHz, and bit 7 of byte 6 says the sink has SCDC.
+ * The highest TMDS clock is the HDMI vendor block's (when not 0), replaced
+ * by a Forum block's only when that is over 340 MHz.  SCDC is present when
+ * a Forum block says so.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/drm_edid.c (the HDMI and
+ * HDMI Forum IEEE OUIs, the sink capability block's extended tag, each
+ * block's least length, the positions and the unit of the highest TMDS
+ * clock and the SCDC bit, and the rule that a Forum block's rate replaces
+ * the vendor block's only over 340 MHz).
+ */
+#define HDMI_OUI_AT			1U
+#define HDMI_VSDB_MIN			5U
+#define HDMI_VSDB_TMDS_MIN		7U
+#define HDMI_VSDB_TMDS_AT		7U
+#define HDMI_FORUM_MIN			7U
+#define HDMI_FORUM_EXTENDED_TAG_AT	1U
+#define HDMI_FORUM_EXTENDED_SCDB	0x79U
+#define HDMI_FORUM_TMDS_AT		5U
+#define HDMI_FORUM_FLAGS_AT		6U
+#define HDMI_FORUM_SCDC			0x80U
+#define HDMI_TMDS_UNIT_KHZ		5000U
+#define HDMI_TMDS_SINGLE_LINK_KHZ	340000U
+
+/*
+ * The HDMI vendor block's OUI 00-0C-03, in the order of the block's bytes.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/drm_edid.c (the HDMI IEEE
+ * OUI).
+ */
+static const uint8_t hdmi_oui[3] = { 0x03U, 0x0cU, 0x00U };
+
+/*
+ * The HDMI Forum vendor block's OUI C4-5D-D8, in the order of the block's
+ * bytes.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/drm_edid.c (the HDMI Forum
+ * IEEE OUI).
+ */
+static const uint8_t hdmi_forum_oui[3] = { 0xd8U, 0x5dU, 0xc4U };
 
 /*
  * A standard timing: the active width as (byte 0 + 31) * 8 (byte 0 of 1
@@ -212,6 +299,77 @@ static const struct monitor_timing standard_timings[STANDARD_KNOWN] = {
 	{ 1920U, 1200U, 60U, 2080U, 1235U, 154000U, 48U, 32U, 3U, 6U, MONITOR_H_POSITIVE }
 };
 
+/*
+ * The CTA-861 video formats a video identification code names, the ones
+ * that are progressive without a repeated pixel: the code and the
+ * monitor timing (the size, the totals, the pixel clock in kHz, the front
+ * porches and sync widths, and the polarities; the nominal refresh is
+ * left 0, the totals and clock give it).
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/drm_edid.c (the CTA mode
+ * table for codes 1 to 127: the pixel clock, the active, sync start, sync
+ * end and total of each direction, and the polarities; the front porch is
+ * the sync start less the active, the sync width the sync end less the
+ * sync start), CTA-861-G section 4 (the video formats).
+ */
+struct vic_timing {
+	uint8_t vic;
+	struct monitor_timing timing;
+};
+
+#define VIC_COUNT			42U
+
+static const struct vic_timing vic_timings[VIC_COUNT] = {
+	{ 1U, { 640U, 480U, 0U, 800U, 525U, 25175U, 16U, 96U, 10U, 2U, 0U } },
+	{ 2U, { 720U, 480U, 0U, 858U, 525U, 27000U, 16U, 62U, 9U, 6U, 0U } },
+	{ 3U, { 720U, 480U, 0U, 858U, 525U, 27000U, 16U, 62U, 9U, 6U, 0U } },
+	{ 4U, { 1280U, 720U, 0U, 1650U, 750U, 74250U, 110U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 16U, { 1920U, 1080U, 0U, 2200U, 1125U, 148500U, 88U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 17U, { 720U, 576U, 0U, 864U, 625U, 27000U, 12U, 64U, 5U, 5U, 0U } },
+	{ 18U, { 720U, 576U, 0U, 864U, 625U, 27000U, 12U, 64U, 5U, 5U, 0U } },
+	{ 19U, { 1280U, 720U, 0U, 1980U, 750U, 74250U, 440U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 31U, { 1920U, 1080U, 0U, 2640U, 1125U, 148500U, 528U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 32U, { 1920U, 1080U, 0U, 2750U, 1125U, 74250U, 638U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 33U, { 1920U, 1080U, 0U, 2640U, 1125U, 74250U, 528U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 34U, { 1920U, 1080U, 0U, 2200U, 1125U, 74250U, 88U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 60U, { 1280U, 720U, 0U, 3300U, 750U, 59400U, 1760U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 61U, { 1280U, 720U, 0U, 3960U, 750U, 74250U, 2420U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 62U, { 1280U, 720U, 0U, 3300U, 750U, 74250U, 1760U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 63U, { 1920U, 1080U, 0U, 2200U, 1125U, 297000U, 88U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 64U, { 1920U, 1080U, 0U, 2640U, 1125U, 297000U, 528U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 65U, { 1280U, 720U, 0U, 3300U, 750U, 59400U, 1760U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 66U, { 1280U, 720U, 0U, 3960U, 750U, 74250U, 2420U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 67U, { 1280U, 720U, 0U, 3300U, 750U, 74250U, 1760U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 68U, { 1280U, 720U, 0U, 1980U, 750U, 74250U, 440U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 69U, { 1280U, 720U, 0U, 1650U, 750U, 74250U, 110U, 40U, 5U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 72U, { 1920U, 1080U, 0U, 2750U, 1125U, 74250U, 638U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 73U, { 1920U, 1080U, 0U, 2640U, 1125U, 74250U, 528U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 74U, { 1920U, 1080U, 0U, 2200U, 1125U, 74250U, 88U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 75U, { 1920U, 1080U, 0U, 2640U, 1125U, 148500U, 528U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 76U, { 1920U, 1080U, 0U, 2200U, 1125U, 148500U, 88U, 44U, 4U, 5U, MONITOR_BOTH_POSITIVE } },
+	{ 93U, { 3840U, 2160U, 0U, 5500U, 2250U, 297000U, 1276U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 94U, { 3840U, 2160U, 0U, 5280U, 2250U, 297000U, 1056U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 95U, { 3840U, 2160U, 0U, 4400U, 2250U, 297000U, 176U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 96U, { 3840U, 2160U, 0U, 5280U, 2250U, 594000U, 1056U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 97U, { 3840U, 2160U, 0U, 4400U, 2250U, 594000U, 176U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 98U, { 4096U, 2160U, 0U, 5500U, 2250U, 297000U, 1020U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 99U, { 4096U, 2160U, 0U, 5280U, 2250U, 297000U, 968U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 100U, { 4096U, 2160U, 0U, 4400U, 2250U, 297000U, 88U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 101U, { 4096U, 2160U, 0U, 5280U, 2250U, 594000U, 968U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 102U, { 4096U, 2160U, 0U, 4400U, 2250U, 594000U, 88U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 103U, { 3840U, 2160U, 0U, 5500U, 2250U, 297000U, 1276U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 104U, { 3840U, 2160U, 0U, 5280U, 2250U, 297000U, 1056U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 105U, { 3840U, 2160U, 0U, 4400U, 2250U, 297000U, 176U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 106U, { 3840U, 2160U, 0U, 5280U, 2250U, 594000U, 1056U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+	{ 107U, { 3840U, 2160U, 0U, 4400U, 2250U, 594000U, 176U, 88U, 8U, 10U, MONITOR_BOTH_POSITIVE } },
+};
+
+/* What the data blocks said of the HDMI clocks, before the rule that picks one. */
+struct edid_hdmi {
+	uint32_t vendor_khz;
+	uint32_t forum_khz;
+};
+
 /* The millihertz of a hertz, and the hertz of a kHz. */
 #define EDID_MILLI			1000U
 
@@ -220,13 +378,19 @@ static void edid_vendor(const uint8_t *block, struct amdrdna_edid *edid);
 static void edid_descriptor(const uint8_t *descriptor, struct amdrdna_edid *edid, bool preferred);
 static void edid_established(const uint8_t *block, struct amdrdna_edid *edid);
 static void edid_standard(const uint8_t *block, struct amdrdna_edid *edid);
+static void edid_cta_data(const uint8_t *block, struct amdrdna_edid *edid, struct edid_hdmi *hdmi);
+static void edid_video(uint8_t descriptor, struct amdrdna_edid *edid);
+static void edid_vendor_block(const uint8_t *data, unsigned length, struct amdrdna_edid *edid, struct edid_hdmi *hdmi);
+static void edid_forum_block(const uint8_t *data, struct amdrdna_edid *edid, struct edid_hdmi *hdmi);
 static void edid_add(struct amdrdna_edid *edid, const struct amdrdna_timing *timing);
 static void edid_monitor_timing(const struct monitor_timing *known, uint8_t source, struct amdrdna_timing *timing);
 static uint32_t edid_refresh(uint32_t pixel_khz, uint32_t h_total, uint32_t v_total);
 
 /*
  * Decodes the EDID in bytes (length bytes, whole blocks): the base block,
- * then each CTA-861 extension's detailed timings.
+ * then each CTA-861 extension's detailed timings, then each one's data
+ * blocks (the detailed timings first, so the listed modes' limit never
+ * drops one for a video identification code).
  *
  * Returns 0 with edid filled, or EINVAL when the base block is short, has
  * no header or a wrong checksum.
@@ -242,8 +406,10 @@ amdrdna_edid_decode(
 	unsigned offset;
 	unsigned extension;
 	bool good;
+	struct edid_hdmi hdmi;
 
 	/* Nothing read yet. */
+	hdmi = (struct edid_hdmi){ 0 };
 	*edid = (struct amdrdna_edid){ 0 };
 
 	/* The base block: whole, with its header and checksum. */
@@ -296,6 +462,15 @@ amdrdna_edid_decode(
 			offset += EDID_DESCRIPTOR_BYTES;
 		}
 	}
+
+	/* The data blocks of each CTA-861 extension that was whole. */
+	for (extension = 1U; extension < edid->blocks; extension++)
+		edid_cta_data(bytes + (size_t)extension * AMDRDNA_EDID_BLOCK_BYTES, edid, &hdmi);
+
+	/* The highest TMDS clock: the vendor block's, replaced by the Forum's only over 340 MHz. */
+	edid->max_tmds_khz = hdmi.vendor_khz;
+	if (hdmi.forum_khz > HDMI_TMDS_SINGLE_LINK_KHZ)
+		edid->max_tmds_khz = hdmi.forum_khz;
 
 	/* Succeeded: the sink is described. */
 	return 0;
@@ -533,6 +708,123 @@ edid_standard(
 		edid_monitor_timing(&known, AMDRDNA_TIMING_STANDARD, &timing);
 		edid_add(edid, &timing);
 	}
+}
+
+/*
+ * Reads the data blocks of one whole extension block: not a CTA-861 block,
+ * one before revision 3 and one whose detailed timing offset leaves no
+ * room are skipped.  A block whose length runs past the offset ends the
+ * reading (what was read before it stays).
+ */
+static void
+edid_cta_data(
+	const uint8_t *block,
+	struct amdrdna_edid *edid,
+	struct edid_hdmi *hdmi)
+{
+	unsigned end;
+	unsigned at;
+	unsigned length;
+	unsigned tag;
+	unsigned index;
+
+	/* A CTA-861 block of revision 3 on, with an offset of 4 to 127. */
+	if (block[0] != CTA_TAG || block[CTA_REVISION_AT] < CTA_DATA_REVISION)
+		return;
+	end = block[CTA_DETAIL_OFFSET_AT];
+	if (end < CTA_DETAIL_FIRST || end > CTA_DATA_END_MAX)
+		return;
+
+	/* Each data block from byte 4 to the offset. */
+	at = CTA_DETAIL_FIRST;
+	while (at < end) {
+		length = block[at] & CTA_DATA_LENGTH_MASK;
+		tag = (unsigned)block[at] >> CTA_DATA_TAG_SHIFT;
+		if (at + 1U + length > end)
+			break;
+		if (tag == CTA_DATA_VIDEO) {
+			/* Each short video descriptor of the block. */
+			for (index = 0U; index < length; index++)
+				edid_video(block[at + 1U + index], edid);
+		} else if (tag == CTA_DATA_VENDOR) {
+			edid_vendor_block(block + at, length, edid, hdmi);
+		} else if (tag == CTA_DATA_EXTENDED && length >= HDMI_FORUM_MIN) {
+			if (block[at + HDMI_FORUM_EXTENDED_TAG_AT] == HDMI_FORUM_EXTENDED_SCDB)
+				edid_forum_block(block + at, edid, hdmi);
+		}
+		at += 1U + length;
+	}
+}
+
+/* Lists the mode a short video descriptor names, when its code is one the table has. */
+static void
+edid_video(
+	uint8_t descriptor,
+	struct amdrdna_edid *edid)
+{
+	struct amdrdna_timing timing;
+	unsigned vic;
+	unsigned entry;
+
+	/* Which code: a native format's is the value less 128; some values name none. */
+	vic = descriptor;
+	if (descriptor == SVD_NONE_LOW || descriptor == SVD_NONE_MID || descriptor >= SVD_NONE_HIGH_FIRST)
+		return;
+	if (descriptor >= SVD_NATIVE_FIRST && descriptor <= SVD_NATIVE_LAST)
+		vic = descriptor & SVD_NATIVE_MASK;
+
+	/* The code's timing, when the table has it. */
+	for (entry = 0U; entry < VIC_COUNT; entry++) {
+		if (vic_timings[entry].vic != vic)
+			continue;
+		edid_monitor_timing(&vic_timings[entry].timing, AMDRDNA_TIMING_VIC, &timing);
+		edid_add(edid, &timing);
+		return;
+	}
+}
+
+/* Reads a vendor-specific data block (its first byte, then its payload of length bytes): the HDMI one or the HDMI Forum one. */
+static void
+edid_vendor_block(
+	const uint8_t *data,
+	unsigned length,
+	struct amdrdna_edid *edid,
+	struct edid_hdmi *hdmi)
+{
+	unsigned index;
+	bool vendor;
+	bool forum;
+
+	/* Which OUI. */
+	vendor = length >= HDMI_VSDB_MIN;
+	forum = length >= HDMI_FORUM_MIN;
+	for (index = 0U; index < 3U; index++) {
+		if (data[HDMI_OUI_AT + index] != hdmi_oui[index])
+			vendor = false;
+		if (data[HDMI_OUI_AT + index] != hdmi_forum_oui[index])
+			forum = false;
+	}
+
+	/* The HDMI block: the sink takes HDMI, and may say its highest TMDS clock. */
+	if (vendor) {
+		edid->hdmi = true;
+		if (length >= HDMI_VSDB_TMDS_MIN && data[HDMI_VSDB_TMDS_AT] != 0U)
+			hdmi->vendor_khz = (uint32_t)data[HDMI_VSDB_TMDS_AT] * HDMI_TMDS_UNIT_KHZ;
+	}
+	if (forum)
+		edid_forum_block(data, edid, hdmi);
+}
+
+/* Reads the bytes the two HDMI Forum blocks share: the highest TMDS character rate and the SCDC bit. */
+static void
+edid_forum_block(
+	const uint8_t *data,
+	struct amdrdna_edid *edid,
+	struct edid_hdmi *hdmi)
+{
+	hdmi->forum_khz = (uint32_t)data[HDMI_FORUM_TMDS_AT] * HDMI_TMDS_UNIT_KHZ;
+	if ((data[HDMI_FORUM_FLAGS_AT] & HDMI_FORUM_SCDC) != 0U)
+		edid->scdc = true;
 }
 
 /* Adds a mode to the list unless it is full or lists the same size and refresh already. */

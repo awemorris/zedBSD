@@ -17,16 +17,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The bytes of an EDID block, the blocks the driver reads at most, and the modes it lists at most. */
+/* The bytes of an EDID block, the blocks the driver reads at most, and the modes it lists at most (the detailed ones come first, the video identification codes after). */
 #define AMDRDNA_EDID_BLOCK_BYTES	128U
 #define AMDRDNA_EDID_BLOCKS		4U
-#define AMDRDNA_EDID_MODES		32U
+#define AMDRDNA_EDID_MODES		48U
 
-/* Where a listed mode came from: the preferred detailed timing, another detailed timing, an established or a standard timing. */
+/* Where a listed mode came from: the preferred detailed timing, another detailed timing, an established or a standard timing, a CTA-861 video identification code. */
 #define AMDRDNA_TIMING_PREFERRED	1U
 #define AMDRDNA_TIMING_DETAILED		2U
 #define AMDRDNA_TIMING_ESTABLISHED	3U
 #define AMDRDNA_TIMING_STANDARD		4U
+#define AMDRDNA_TIMING_VIC		5U
 
 /*
  * One timing: the pixel clock in kHz (0 when unknown), the active,
@@ -58,7 +59,11 @@ struct amdrdna_timing {
  * block announces, the vendor letters, product code and serial number,
  * the version and revision, a digital input, the screen size in mm, the
  * display name, the range limits' highest pixel clock in kHz (0 when not
- * given), and the modes.
+ * given), the HDMI sink's highest TMDS clock in kHz (its vendor block, or
+ * the HDMI Forum's when that says over 340 MHz; 0 when not said), whether
+ * a CTA block carries the HDMI vendor block (the sink takes HDMI, not only
+ * DVI), whether an HDMI Forum block says the sink has SCDC (scrambling
+ * over 340 MHz), and the modes.
  */
 struct amdrdna_edid {
 	unsigned blocks;
@@ -73,6 +78,9 @@ struct amdrdna_edid {
 	uint32_t height_mm;
 	char name[14];
 	uint32_t max_pixel_khz;
+	uint32_t max_tmds_khz;
+	bool hdmi;
+	bool scdc;
 	struct amdrdna_timing modes[AMDRDNA_EDID_MODES];
 	unsigned mode_count;
 };
