@@ -17,7 +17,7 @@
 #include <drivers/camera/cam.h>
 #include <drivers/usb/usb-uvc-desc.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /*

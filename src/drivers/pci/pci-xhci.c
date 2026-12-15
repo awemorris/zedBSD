@@ -19,23 +19,23 @@
 #include <drivers/pci/pci-xhci-queue.h>
 #include <drivers/pci/pci-xhci-retry.h>
 #include <drivers/usb/usb.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/atomic.h>
-#include <kern/io-stats.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/io-stats.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include "kern/irq.h"
-#include "kern/panic.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/panic.h"
+#include "drivers/kapi/sched-priority.h"
 
 #define XHCI_USBCMD 0x00U
 

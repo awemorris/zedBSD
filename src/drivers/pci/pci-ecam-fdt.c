@@ -20,11 +20,11 @@
 
 #include <drivers/pci/pci-ecam-fdt.h>
 #include <drivers/generic/dma.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /*

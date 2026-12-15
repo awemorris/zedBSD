@@ -11,7 +11,7 @@
 
 #include <drivers/usb/usb-rtl815x.h>
 #include <uapi/errno.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * The fields of the first-generation receive descriptor: the frame length

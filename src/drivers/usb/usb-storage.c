@@ -17,19 +17,20 @@
 #include <drivers/usb/usb-storage-sched.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/disk.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/sysctl.h>
-#include <kern/partition.h>
-#include <kern/vfs.h>
-#include <kern/io-stats.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/waitq.h>
-#include <kern/thread.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/partition.h>
+#include <drivers/kapi/vfs.h>
+#include <drivers/kapi/io-stats.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/thread.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define USB_MASS_STORAGE_CLASS		0x08U
 #define USB_MASS_STORAGE_SCSI		0x06U

@@ -15,12 +15,12 @@
 #include <drivers/acpi/acpi.h>
 #endif
 #include <uapi/errno.h>
-#include <kern/pmem.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include "kern/irq.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/pmem.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/irq.h"
+#include <drivers/kapi/kcrt.h>
 
 #define PCI_CONFIG_ADDRESS 0x0cf8U
 #define PCI_CONFIG_DATA 0x0cfcU

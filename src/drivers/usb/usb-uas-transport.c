@@ -13,11 +13,10 @@
 
 #include <drivers/usb/usb.h>
 #include <drivers/usb/usb-uas.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/clock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/clock.h>
 #include <uapi/errno.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 static int uas_stream_submit(struct drv_usb_uas_transport *, unsigned, unsigned, void *, size_t);
 static int uas_super_transfer(struct drv_usb_uas_transport *, struct drv_usb_uas_command *, uint8_t *, void *, size_t);

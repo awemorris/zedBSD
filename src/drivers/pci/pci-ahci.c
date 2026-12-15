@@ -19,22 +19,21 @@
 #include <drivers/pci/pci-ahci.h>
 #include <drivers/pci/pci-ahci-protocol.h>
 #include <drivers/pci/pci.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/clock.h>
-#include <kern/disk.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/sysctl.h>
 
 #include <limits.h>
 #include <stddef.h>
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
 
 /* PCI configuration space: the command register and the MSI capability. */
 #define AHCI_PCI_COMMAND		0x04U

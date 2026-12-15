@@ -27,10 +27,10 @@
 #include <drivers/usb/usb-uvc.h>
 #include <drivers/usb/usb.h>
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 /* Marks a parameter a function takes for its signature's sake. */

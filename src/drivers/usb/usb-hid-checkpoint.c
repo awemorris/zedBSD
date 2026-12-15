@@ -13,13 +13,13 @@
 
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 #include <stdint.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define USB_HID_CLASS			0x03U
 #define CHECKPOINT_DRAIN_TIMEOUT_MS	5000U

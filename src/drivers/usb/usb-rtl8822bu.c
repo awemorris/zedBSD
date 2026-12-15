@@ -18,19 +18,18 @@
 #include <drivers/usb/usb-rtl8822bu.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/clock.h>
-#include <kern/lock.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
-#include <kern/net/wlan.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/net/wlan.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../wifi/rtl8822b/rtl8822b-internal.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/atomic.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/atomic.h"
 
 /*
  * The host fixture substitutes an immutable in-memory lease.  Production

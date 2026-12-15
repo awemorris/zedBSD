@@ -14,17 +14,18 @@
 #include <drivers/usb/usb.h>
 #include <drivers/usb/usb-uas.h>
 #include <drivers/usb/usb-storage-scsi.h>
-#include <kern/disk.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/sysctl.h>
-#include <kern/partition.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/partition.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include <kern/kcrt.h>
-#include <kern/clock.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define UAS_CONTROL_POLL_MS 1000U
 #define UAS_CONTROL_STOP_MS 20000U

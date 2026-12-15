@@ -40,14 +40,13 @@
  */
 
 #include <drivers/pci/pci.h>
-#include <kern/kcrt.h>
-#include <kern/clock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
 
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
 
 /*
  * The configuration space registers the save and the restore use: the

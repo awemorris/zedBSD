@@ -37,12 +37,12 @@
 #include <drivers/pci/pci-pcat.h>
 #include <drivers/pci/pci-window.h>
 #include <drivers/pci/pci.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #if defined(CONFIG_DRIVER_GRAPHICS) && CONFIG_DRIVER_GRAPHICS
 #include "drivers/platform/pcat/graphics/backend.h"
 #endif
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 /* The most windows and busy ranges kept; more are dropped and logged. */
