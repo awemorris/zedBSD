@@ -53,8 +53,11 @@ struct kern_text_range;
 /* The priority of a framebuffer the firmware left behind. */
 #define DRV_GRAPHICS_PRIORITY_FIRMWARE	0
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /* The priority of a driver that programs the display card itself. */
 #define DRV_GRAPHICS_PRIORITY_CARD	100
+#endif
 
 /*
  * One chunk of one row of a blit, as the front end hands it to a backend.

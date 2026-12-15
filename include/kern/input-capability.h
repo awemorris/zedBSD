@@ -9,16 +9,22 @@
 #define INPUT_BITS_PER_WORD (sizeof(unsigned long) * 8U)
 #define INPUT_BIT_WORDS(maximum)                                               \
 	(((maximum) + 1U + INPUT_BITS_PER_WORD - 1U) / INPUT_BITS_PER_WORD)
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 #define INPUT_EVENT_BITS_SIZE                                                  \
 	(INPUT_BIT_WORDS(EV_MAX) * sizeof(unsigned long))
+#endif
 #define INPUT_KEY_BITS_SIZE                                                    \
 	(INPUT_BIT_WORDS(KEY_MAX) * sizeof(unsigned long))
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 #define INPUT_REL_BITS_SIZE                                                    \
 	(INPUT_BIT_WORDS(REL_MAX) * sizeof(unsigned long))
 #define INPUT_ABS_BITS_SIZE                                                    \
 	(INPUT_BIT_WORDS(ABS_MAX) * sizeof(unsigned long))
 #define INPUT_MSC_BITS_SIZE                                                    \
 	(INPUT_BIT_WORDS(MSC_MAX) * sizeof(unsigned long))
+#endif
 #define INPUT_CAPABILITY_COUNT_MAX                                             \
 	((EV_MAX + 1U) + (KEY_MAX + 1U) + (REL_MAX + 1U) +                 \
 	 (ABS_MAX + 1U) + (MSC_MAX + 1U))

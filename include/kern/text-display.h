@@ -71,8 +71,11 @@ struct kern_text_range {
 	uint64_t bytes;
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /* The most ranges one call to kern_text_end() takes. */
 #define KERN_TEXT_END_RANGES	4U
+#endif
 
 /*
  * Reports whether [physical, physical + bytes) meets one of the count
@@ -221,6 +224,8 @@ struct kern_text_ops {
  */
 void kern_text_register(const struct kern_text_ops *ops);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /* Reports whether a board has published character output. */
 int kern_text_ready(void);
 
@@ -234,6 +239,7 @@ int kern_text_set_cursor(unsigned row, unsigned column);
 void kern_text_get_cursor(unsigned *row, unsigned *column, int *visible);
 void kern_text_show_cursor(int visible);
 void kern_text_update_cursor(void);
+#endif
 void kern_text_suspend(void);
 void kern_text_resume(void);
 
@@ -242,6 +248,8 @@ void kern_text_resume(void);
  * kern_text_kernel_putc draws one character of the kernel's own (the
  * routine the log draws with, see kern/klog.h), whatever the log is doing.
  */
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 void kern_text_reveal(void);
 void kern_text_reveal_fatal(void);
 
@@ -252,10 +260,16 @@ void kern_text_reveal_fatal(void);
  * path only.
  */
 void kern_text_putc_fatal(int character);
+#endif
 void kern_text_kernel_putc(int character);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 void kern_text_progress(void);
+#endif
 void kern_text_progress_end(void);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /*
  * The character path the HAL prints through, or NULL until a console draws.
  *
@@ -267,6 +281,7 @@ void kern_text_progress_end(void);
  * It is called from interrupt context and from a fatal error.
  */
 extern void (*kernel_putc)(int c);
+#endif
 
 /*
  * Tells whether two descriptions of a screen are the same screen: the
@@ -352,6 +367,8 @@ int kern_text_restart(const struct kern_boot_framebuffer *surface);
  */
 void kern_text_set_return(int (*give_back)(void));
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /*
  * Asks the display core to give the display back to the console now.
  *
@@ -359,6 +376,7 @@ void kern_text_set_return(int (*give_back)(void));
  * registered.  Thread context, no lock held.
  */
 int kern_text_return(void);
+#endif
 
 /* Renders or queries an optional retained-cell snapshot, without reading display memory. */
 int kern_text_snapshot(struct kern_text_snapshot *snapshot);

@@ -73,9 +73,12 @@ struct cdev {
 	atomic_uint_t published;
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /* Explicitly unpublishes all devices; boot initialization does not call it. */
 void
 cdev_reset(void);
+#endif
 
 int
 cdev_register(
@@ -122,6 +125,8 @@ uint64_t
 cdev_generation(
 	const struct cdev *device);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 struct cdev *
 cdev_find_ref(
 	const char *name);
@@ -148,6 +153,7 @@ cdev_count(void);
 int
 cdev_file_read_never_waits(
 	struct file *file);
+#endif
 
 /*
  * Reads the driver data of one open of a device.
@@ -285,6 +291,9 @@ cdev_caller_access(
 	const struct file *file,
 	uid_t *caller_euid);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 extern const struct file_ops cdev_file_ops;
+#endif
 
 #endif

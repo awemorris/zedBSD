@@ -25,8 +25,11 @@
 #define INPUT_KEY_HOME       0x13eU
 #define INPUT_KEY_END        0x13fU
 #define INPUT_KEY_F1         0x162U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 #define INPUT_KEY_F4         0x165U
 #define INPUT_KEY_F10        0x16bU
+#endif
 
 #define INPUT_KEY_SHIFT_SYMBOL 0x170U
 #define INPUT_KEY_CAPS_LOCK    0x171U

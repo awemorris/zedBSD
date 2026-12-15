@@ -16,12 +16,15 @@ struct file;
 struct process;
 struct file_ops;
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 int
 tty_console_init(void);
 
 void
 tty_console_input_event(
 	uint32_t event);
+#endif
 
 /*
  * Holds the keyboard away from the console while a graphical display owns
@@ -135,6 +138,8 @@ tty_console_input_byte_status(
 	uint8_t byte,
 	enum tty_line_error error);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /* Counts an open of the console or one of its terminals. */
 void
 tty_console_line_open(void);
@@ -300,6 +305,7 @@ extern const struct file_ops tty_pty_slave_file_ops;
 #ifdef KERN_TTY_TEST
 int
 tty_test_vlnext_ixon(void);
+#endif
 #endif
 
 #endif

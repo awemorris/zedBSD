@@ -7,6 +7,10 @@
 #include <uapi/io-stats.h>
 
 void io_stats_record(enum io_stat_event event, uint64_t bytes);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 void io_stats_snapshot(struct io_stats *snapshot);
+#endif
 
 #endif
