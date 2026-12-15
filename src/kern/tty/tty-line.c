@@ -17,16 +17,90 @@
 #include "tty-line.h"
 
 /*
- * Works out what value asks of a line whose settings are current.
+ * Works out what value asks of a console's serial line, whose settings are
+ * current.
  *
- * An item that the terminal does not ask for in a form the line can take
- * keeps the line's present value, so the request never names a setting the
- * line would have to guess.
+ * A speed below the lowest is not taken, as a slow send would hold off
+ * interrupts for long.
  */
 void
 tty_line_request_make(
 	const struct termios *value,
 	const struct tty_line_settings *current,
+	struct tty_line_request *request)
+{
+	/* The console's line takes any speed from the lowest up. */
+	tty_line_request_make_bounded(value, current, TTY_LINE_BAUD_MIN, UINT32_MAX, request);
+}
+
+/*
+ * Writes the line's settings into value.
+ *
+ * The control modes the line cannot hold itself come from soft_cflag, the
+ * ones the line holds from current.
+ */
+void
+tty_line_fill_termios(
+	struct termios *value,
+	const struct tty_line_settings *current,
+	unsigned soft_cflag,
+	int hungup)
+{
+	unsigned cflag;
+
+	/* Drops what the line decides, and keeps the bits it does not. */
+	cflag = value->c_cflag;
+	cflag &= ~(CSIZE | CSTOPB | PARENB | PARODD | TTY_LINE_SOFT_CFLAG);
+
+	/* Reports the character size; a size outside 5 to 8 is shown as 8. */
+	if (current->char_bits == 5)
+		cflag |= CS5;
+	else if (current->char_bits == 6)
+		cflag |= CS6;
+	else if (current->char_bits == 7)
+		cflag |= CS7;
+	else
+		cflag |= CS8;
+
+	/* Reports two stop bits. */
+	if (current->stop_bits == 2)
+		cflag |= CSTOPB;
+
+	/* Reports the parity. */
+	if (current->parity == TTY_LINE_PARITY_EVEN)
+		cflag |= PARENB;
+	else if (current->parity == TTY_LINE_PARITY_ODD)
+		cflag |= PARENB | PARODD;
+
+	/* Reports the modes the line keeps for every terminal. */
+	cflag |= soft_cflag & TTY_LINE_SOFT_CFLAG;
+	value->c_cflag = cflag;
+
+	/* Reports B0 while the modem lines are down, and the speed otherwise. */
+	if (hungup != 0) {
+		value->c_ispeed = B0;
+		value->c_ospeed = B0;
+	} else {
+		value->c_ispeed = current->baud;
+		value->c_ospeed = current->baud;
+	}
+}
+
+/*
+ * Works out what value asks of a line whose settings are current and that
+ * takes speeds from baud_min to baud_max.
+ *
+ * An item that the terminal does not ask for in a form the line can take
+ * keeps the line's present value, so the request never names a setting the
+ * line would have to guess.  The flow control is never asked for: wanted
+ * starts as the line's own, so its flow stays.
+ */
+void
+tty_line_request_make_bounded(
+	const struct termios *value,
+	const struct tty_line_settings *current,
+	uint32_t baud_min,
+	uint32_t baud_max,
 	struct tty_line_request *request)
 {
 	unsigned size_bits;
@@ -91,16 +165,15 @@ tty_line_request_make(
 	/*
 	 * Decides whether the speed can be taken.  A speed of B0 hangs the
 	 * line up and leaves the speed alone.  The line has one divisor, so
-	 * different speeds in and out cannot be taken.  A speed below the
-	 * lowest is not taken, as a slow send would hold off interrupts for
-	 * long.
+	 * different speeds in and out cannot be taken.  A speed outside the
+	 * line's own range is not taken.
 	 */
 	baud_taken = 0;
 	if (output_speed == 0)
 		request->hangup = 1;
 	else if (input_speed != output_speed)
 		baud_taken = 0;
-	else if (output_speed < TTY_LINE_BAUD_MIN)
+	else if (output_speed < baud_min || output_speed > baud_max)
 		baud_taken = 0;
 	else
 		baud_taken = 1;
@@ -111,80 +184,4 @@ tty_line_request_make(
 		if (output_speed != current->baud)
 			request->items |= TTY_LINE_ITEM_BAUD;
 	}
-}
-
-/*
- * Writes the line's settings into value.
- *
- * The control modes the line cannot hold itself come from soft_cflag, the
- * ones the line holds from current.
- */
-void
-tty_line_fill_termios(
-	struct termios *value,
-	const struct tty_line_settings *current,
-	unsigned soft_cflag,
-	int hungup)
-{
-	unsigned cflag;
-
-	/* Drops what the line decides, and keeps the bits it does not. */
-	cflag = value->c_cflag;
-	cflag &= ~(CSIZE | CSTOPB | PARENB | PARODD | TTY_LINE_SOFT_CFLAG);
-
-	/* Reports the character size; a size outside 5 to 8 is shown as 8. */
-	if (current->char_bits == 5)
-		cflag |= CS5;
-	else if (current->char_bits == 6)
-		cflag |= CS6;
-	else if (current->char_bits == 7)
-		cflag |= CS7;
-	else
-		cflag |= CS8;
-
-	/* Reports two stop bits. */
-	if (current->stop_bits == 2)
-		cflag |= CSTOPB;
-
-	/* Reports the parity. */
-	if (current->parity == TTY_LINE_PARITY_EVEN)
-		cflag |= PARENB;
-	else if (current->parity == TTY_LINE_PARITY_ODD)
-		cflag |= PARENB | PARODD;
-
-	/* Reports the modes the line keeps for every terminal. */
-	cflag |= soft_cflag & TTY_LINE_SOFT_CFLAG;
-	value->c_cflag = cflag;
-
-	/* Reports B0 while the modem lines are down, and the speed otherwise. */
-	if (hungup != 0) {
-		value->c_ispeed = B0;
-		value->c_ospeed = B0;
-	} else {
-		value->c_ispeed = current->baud;
-		value->c_ospeed = current->baud;
-	}
-}
-
-/*
- * Works out what value asks of a line that takes speeds from baud_min to
- * baud_max.
- *
- * Not implemented yet.
- */
-void
-tty_line_request_make_bounded(
-	const struct termios *value,
-	const struct tty_line_settings *current,
-	uint32_t baud_min,
-	uint32_t baud_max,
-	struct tty_line_request *request)
-{
-	(void)value;
-	(void)current;
-	(void)baud_min;
-	(void)baud_max;
-	(void)request;
-
-	/* Not implemented yet. */
 }
