@@ -202,7 +202,9 @@ kwl_buffer_get(
 }
 
 /*
- * Reports a buffer's size: a wl_shm buffer's, or a GPU image's.
+ * Reports a buffer's size: a wl_shm buffer's, a GPU image's, or, for a GPU
+ * buffer whose image was let go, the size it had (0 by 0 when it never
+ * had one).
  */
 void
 kwl_buffer_size(
@@ -218,8 +220,15 @@ kwl_buffer_size(
 	}
 
 	/* A GPU buffer's size is its image's. */
-	*width = buffer->import->width;
-	*height = buffer->import->height;
+	if (buffer->import != NULL) {
+		*width = buffer->import->width;
+		*height = buffer->import->height;
+		return;
+	}
+
+	/* Without an image (let go on a GPU loss), the size it was imported with. */
+	*width = buffer->gpu_width;
+	*height = buffer->gpu_height;
 }
 
 /*

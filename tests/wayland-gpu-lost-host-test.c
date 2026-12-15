@@ -20,7 +20,8 @@
  * buffer stays, that a surface showing a wl_shm buffer is marked to be
  * copied again while another is not, that the output is marked not open,
  * and that every configured toplevel and the desktop are configured again
- * while a failed client's windows are not.
+ * while a failed client's windows are not, and that every buffer's count of
+ * the drawings that read it starts again.
  *
  * It last checks the device's return (kwl_gpu_tick): that the first
  * question is asked at once, that an answer of no device waits 250 ms and
@@ -693,6 +694,10 @@ case_release_clients(void)
 	shm_buffer.kind = KWL_BUFFER;
 	shm_buffer.shm = &shm_info;
 
+	/* Both were read by many drawings of the compositor that goes. */
+	gpu_buffer.read_drawing = 5000U;
+	shm_buffer.read_drawing = 7U;
+
 	/* A surface showing the wl_shm buffer, one showing the GPU buffer, a dead one. */
 	shm_surface.kind = KWL_SURFACE;
 	shm_surface.current = &shm_buffer;
@@ -741,6 +746,10 @@ case_release_clients(void)
 	check(overlays_released == 1U, "clients: one overlay hold released");
 	check(gpu_buffer.import == NULL, "clients: the buffer has no image");
 	check(client.objects == &gpu_buffer, "clients: buffers stay in the list");
+
+	/* The count of drawings that read each buffer starts again, with or without an image. */
+	check(gpu_buffer.read_drawing == 0U, "clients: GPU buffer's read count reset");
+	check(shm_buffer.read_drawing == 0U, "clients: wl_shm buffer's read count reset");
 
 	/* Every surface of every client lost its copy, a failed client's and a dead surface included. */
 	check(shm_images_destroyed == 4U, "clients: each surface's copy destroyed");
