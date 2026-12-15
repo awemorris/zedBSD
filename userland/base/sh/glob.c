@@ -857,6 +857,7 @@ match_component(
 	size_t step;
 	size_t name_step;
 	int matched;
+	int different;
 
 	/* An empty pattern matches only an empty name. */
 	if (length == 0)
@@ -892,7 +893,8 @@ match_component(
 	/* An ordinary character matches the character of the name with the same bytes. */
 	step = sh_character_length(pattern, length);
 	name_step = sh_character_length(name, MB_LEN_MAX);
-	if (step != name_step || memcmp(pattern, name, step) != 0)
+	different = memcmp(pattern, name, step);
+	if (step != name_step || different != 0)
 		return 0;
 
 	/* Succeeded: whether the rest matches. */
@@ -921,6 +923,8 @@ match_star(
 		/* Or one character further on. */
 		if (*name == '\0')
 			break;
+
+		/* The next character, all of its bytes. */
 		name += sh_character_length(name, MB_LEN_MAX);
 	}
 

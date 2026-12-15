@@ -1675,6 +1675,8 @@ character_starts(
 		step = sh_character_length(value + index, length - index);
 		index += step;
 	}
+
+	/* The end of the value ends the last character. */
 	starts[length] = 1;
 
 	/* Succeeded: the marks. */
@@ -1720,6 +1722,8 @@ trim(
 		start = trim_prefix(value, length, text, marks, longest, candidate, starts);
 	else
 		end = trim_suffix(value, length, text, marks, longest, candidate, starts);
+
+	/* Releases what the search used. */
 	free(starts);
 	free(candidate);
 	free(text);
@@ -1756,8 +1760,12 @@ trim_prefix(
 		size = cut;
 		if (longest)
 			size = length - cut;
+
+		/* A length inside a character is not tried. */
 		if (!starts[size])
 			continue;
+
+		/* Matches the prefix of this size. */
 		memcpy(candidate, value, size);
 		candidate[size] = '\0';
 		matched = sh_glob_match(text, marks, candidate);
@@ -1793,8 +1801,12 @@ trim_suffix(
 		from = length - cut;
 		if (longest)
 			from = cut;
+
+		/* A start inside a character is not tried. */
 		if (!starts[from])
 			continue;
+
+		/* Matches the suffix from here. */
 		memcpy(candidate, value + from, length - from);
 		candidate[length - from] = '\0';
 		matched = sh_glob_match(text, marks, candidate);
@@ -2837,9 +2849,15 @@ replace_pattern(
 			place.start++;
 			continue;
 		}
+
+		/* Finds how many bytes the character takes. */
 		step = sh_character_length(value + place.start, length - place.start);
+
+		/* Appends the bytes of the character. */
 		for (kept = 0; kept < step; kept++)
 			append_char(&out, value[place.start + kept], X_QUOTED);
+
+		/* Goes on after the character. */
 		place.start += step;
 	}
 

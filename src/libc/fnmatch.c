@@ -112,6 +112,8 @@ character_class(const char *name, size_t length, unsigned long character,
 {
 	char copy[CHARCLASS_NAME_MAX + 1];
 	wctype_t type;
+	wint_t other;
+	int member;
 
 	/* A name that is too long is no class. */
 	if (length > CHARCLASS_NAME_MAX)
@@ -129,14 +131,21 @@ character_class(const char *name, size_t length, unsigned long character,
 		return 0;
 
 	/* The character itself. */
-	if (iswctype((wint_t)character, type) != 0)
+	member = iswctype((wint_t)character, type);
+	if (member != 0)
 		return 1;
 
 	/* Or, when case does not count, the same letter in the other case. */
 	if (flags & FNM_CASEFOLD) {
-		if (iswctype(towlower((wint_t)character), type) != 0)
+		other = towlower((wint_t)character);
+		member = iswctype(other, type);
+		if (member != 0)
 			return 1;
-		if (iswctype(towupper((wint_t)character), type) != 0)
+
+		/* The letter in upper case. */
+		other = towupper((wint_t)character);
+		member = iswctype(other, type);
+		if (member != 0)
 			return 1;
 	}
 
@@ -447,11 +456,14 @@ bracket(const char **pattern_pointer, const char *string, int flags,
 static int
 match(const char *pattern, const char *string, int flags, int component_start)
 {
-	for (;;) {
-		unsigned long expected;
-		unsigned long actual;
-		size_t step;
+	unsigned long expected;
+	unsigned long actual;
+	unsigned long folded_expected;
+	unsigned long folded_actual;
+	size_t step;
 
+	/* Matches one element of the pattern at a time. */
+	for (;;) {
 		switch (*pattern) {
 		case '\0':
 			return *string == '\0' ||
@@ -518,9 +530,16 @@ match(const char *pattern, const char *string, int flags, int component_start)
 		literal:
 			if (*string == '\0')
 				return 0;
+
+			/* Reads the character of the string. */
 			step = read_character(string, &actual);
-			if (fold(expected, flags) != fold(actual, flags))
+
+			/* Compares the codes, folded when case does not count. */
+			folded_expected = fold(expected, flags);
+			folded_actual = fold(actual, flags);
+			if (folded_expected != folded_actual)
 				return 0;
+
 			component_start =
 			    (flags & FNM_PATHNAME) && *string == '/';
 			string += step;
