@@ -1401,6 +1401,7 @@ vkenc_submit_frame(
 	StdVideoEncodeH264SliceHeader std_slice;
 	StdVideoEncodeH264ReferenceInfo std_setup_ref;
 	StdVideoEncodeH264ReferenceInfo std_l0_ref;
+	StdVideoEncodeH264ReferenceListsInfo ref_lists;
 	VkVideoEncodeH264DpbSlotInfoKHR setup_dpb_info;
 	VkVideoEncodeH264DpbSlotInfoKHR l0_dpb_info;
 	VkVideoEncodeH264NaluSliceInfoKHR slice_info;
@@ -1639,6 +1640,24 @@ vkenc_submit_frame(
 	std_pic.PicOrderCnt = (int32_t)(enc->frame_num * 2U);
 	std_pic.flags.IdrPicFlag = is_idr ? 1U : 0U;
 	std_pic.flags.is_reference = 1U;
+
+	/*
+	 * A P picture names its reference by DPB slot index in RefPicList0
+	 * (VUID-vkCmdEncodeVideoKHR-pNext-08352, -08339, -08353); the driver
+	 * does not take pReferenceSlots[0] in place of a missing list.
+	 */
+	if (!is_idr) {
+		unsigned entry;
+
+		memset(&ref_lists, 0, sizeof(ref_lists));
+		for (entry = 0U; entry < STD_VIDEO_H264_MAX_NUM_LIST_REF; entry++) {
+			ref_lists.RefPicList0[entry] = STD_VIDEO_H264_NO_REFERENCE_PICTURE;
+			ref_lists.RefPicList1[entry] = STD_VIDEO_H264_NO_REFERENCE_PICTURE;
+		}
+		ref_lists.num_ref_idx_l0_active_minus1 = 0U;
+		ref_lists.RefPicList0[0] = (uint8_t)enc->prev_dpb;
+		std_pic.pRefLists = &ref_lists;
+	}
 
 	memset(&std_slice, 0, sizeof(std_slice));
 	std_slice.slice_type = is_idr ?
