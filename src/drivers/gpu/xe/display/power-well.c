@@ -119,50 +119,84 @@ static void xe_de_wake_release_locked(struct xe_de *de);
 static void xe_de_dc_write(struct xe_de *de, uint32_t state);
 
 /*
- * Prepares a display engine.  Nothing is written; the enable word's DC
- * bits as the firmware left them are read, and no one holds the states
- * off yet.
+ * Prepares a device's display power state: the DC states as the firmware
+ * left them are read (the only time the enable word is read for it), none
+ * is allowed yet, and no one holds them off or the wake lock.  Nothing is
+ * written.
+ */
+void
+drv_xe_de_power_init(
+	struct xe_de_power *power,
+	const struct xe_mmio *mmio,
+	unsigned wake_supported)
+{
+	/* The lock. */
+	spin_init(&power->lock, LOCK_RANK_DEVICE, "xe display power");
+
+	/* The wake lock is off until DC states are enabled. */
+	power->wake_supported = wake_supported;
+	power->wake_on = 0U;
+	power->wake_users = 0U;
+	power->wake_taken = 0U;
+	power->wake_timeouts = 0U;
+
+	/* The DC states as the firmware left them, none allowed yet, and no holder. */
+	power->dc_enabled = drv_xe_mmio_read32(mmio, XE_DE_DC_ENABLE) & XE_DE_DC_MASK;
+	power->dc_allowed = 0U;
+	power->dc_off_users = 0U;
+
+	/* No well taken over yet. */
+	power->wells_taken = 0U;
+
+	/* No display gate until the engine's owner names one. */
+	power->gate = NULL;
+}
+
+/*
+ * Prepares a view of the display engine: the register block, and the
+ * device's power state (NULL for a view that reads registers only).
  */
 void
 drv_xe_de_init(
 	struct xe_de *de,
 	const struct xe_mmio *mmio,
-	unsigned wake_supported)
+	struct xe_de_power *power)
 {
-	/* The registers and the lock. */
+	/* The registers and the power state. */
 	de->mmio = mmio;
-	spin_init(&de->lock, LOCK_RANK_DEVICE, "xe display engine");
-
-	/* The wake lock is off until DC states are enabled. */
-	de->wake_supported = wake_supported;
-	de->wake_on = 0U;
-	de->wake_users = 0U;
-	de->wake_taken = 0U;
-	de->wake_timeouts = 0U;
-
-	/* The DC states as the firmware left them, none allowed yet, and no holder. */
-	de->dc_enabled = drv_xe_mmio_read32(mmio, XE_DE_DC_ENABLE) & XE_DE_DC_MASK;
-	de->dc_allowed = 0U;
-	de->dc_off_users = 0U;
-
-	/* No well taken over yet. */
-	de->wells_taken = 0U;
-
-	/* No display gate until the engine's owner names one. */
-	de->gate = NULL;
+	de->power = power;
 }
 
 /*
  * Names the device's display gate that the engine's AUX messages, GMBUS
- * transfers and CD clock changes hold.
+ * transfers and CD clock changes hold.  The device has one gate: naming
+ * it again changes nothing.
  */
 void
 drv_xe_de_gate_set(
 	struct xe_de *de,
 	struct mutex *gate)
 {
-	/* Records the gate; NULL means none is held. */
-	de->gate = gate;
+	/* A view without the power state holds no gate. */
+	if (de->power == NULL)
+		return;
+
+	/* Records the gate once; NULL means none is held. */
+	if (de->power->gate != gate)
+		de->power->gate = gate;
+}
+
+/* Returns the device's display gate, or NULL when none is held. */
+struct mutex *
+drv_xe_de_gate(
+	const struct xe_de *de)
+{
+	/* A view without the power state holds no gate. */
+	if (de->power == NULL)
+		return NULL;
+
+	/* Succeeded: the gate the owner named. */
+	return de->power->gate;
 }
 
 /*
@@ -293,6 +327,7 @@ drv_xe_de_wells_take(
 	struct xe_de *de,
 	uint32_t *taken)
 {
+	struct xe_de_power *power;
 	uint32_t firmware;
 	uint32_t request;
 	uint32_t last;
@@ -300,6 +335,11 @@ drv_xe_de_wells_take(
 	int error;
 
 	*taken = 0U;
+
+	/* A view without the power state cannot take a well over. */
+	power = de->power;
+	if (power == NULL)
+		return EINVAL;
 
 	/* Power well 2 first, then the pipes' wells, which depend on it. */
 	for (index = XE_DE_WELL_2; index <= XE_DE_WELL_PIPE_D; index++) {
@@ -323,11 +363,11 @@ drv_xe_de_wells_take(
 
 		/* The firmware's request goes, so the driver's alone keeps the well. */
 		(void)drv_xe_de_rmw(de, XE_DE_WELL_FIRMWARE, request, 0U);
-		de->wells_taken |= 1U << index;
+		power->wells_taken |= 1U << index;
 	}
 
 	/* Succeeded: the lit wells are the driver's. */
-	*taken = de->wells_taken;
+	*taken = power->wells_taken;
 	return 0;
 }
 
@@ -344,26 +384,32 @@ void
 drv_xe_de_dc_off_get(
 	struct xe_de *de)
 {
+	struct xe_de_power *power;
 	unsigned long enabled;
 	uint32_t config;
 	uint32_t control;
 	unsigned users;
 
-	/* One more holder; the first switches the wake lock off and withdraws its request. */
-	enabled = spin_lock_irqsave(&de->lock);
+	/* A view without the power state holds nothing. */
+	power = de->power;
+	if (power == NULL)
+		return;
 
-	de->dc_off_users++;
-	users = de->dc_off_users;
-	if (users == 1U && de->wake_on != 0U) {
+	/* One more holder; the first switches the wake lock off and withdraws its request. */
+	enabled = spin_lock_irqsave(&power->lock);
+
+	power->dc_off_users++;
+	users = power->dc_off_users;
+	if (users == 1U && power->wake_on != 0U) {
 		config = drv_xe_mmio_read32(de->mmio, XE_DE_WAKE_CONFIG);
 		drv_xe_mmio_write32(de->mmio, XE_DE_WAKE_CONFIG, config & ~XE_DE_WAKE_CONFIG_ENABLE);
 		control = drv_xe_mmio_read32(de->mmio, XE_DE_WAKE_CONTROL);
 		drv_xe_mmio_write32(de->mmio, XE_DE_WAKE_CONTROL, control & ~XE_DE_WAKE_REQUEST);
-		de->wake_on = 0U;
-		de->wake_taken = 0U;
+		power->wake_on = 0U;
+		power->wake_taken = 0U;
 	}
 
-	spin_unlock_irqrestore(&de->lock, enabled);
+	spin_unlock_irqrestore(&power->lock, enabled);
 
 	/* A later holder finds the states off already. */
 	if (users != 1U)
@@ -388,27 +434,33 @@ void
 drv_xe_de_dc_off_put(
 	struct xe_de *de)
 {
+	struct xe_de_power *power;
 	unsigned long enabled;
 	uint32_t allowed;
 	uint32_t config;
 	unsigned users;
 
-	/* One holder fewer; the last switches the wake lock on where the display uses it, before the states. */
-	enabled = spin_lock_irqsave(&de->lock);
+	/* A view without the power state holds nothing. */
+	power = de->power;
+	if (power == NULL)
+		return;
 
-	if (de->dc_off_users != 0U)
-		de->dc_off_users--;
-	users = de->dc_off_users;
-	allowed = de->dc_allowed;
-	if (users == 0U && allowed != 0U && de->wake_supported != 0U && de->wake_on == 0U) {
+	/* One holder fewer; the last switches the wake lock on where the display uses it, before the states. */
+	enabled = spin_lock_irqsave(&power->lock);
+
+	if (power->dc_off_users != 0U)
+		power->dc_off_users--;
+	users = power->dc_off_users;
+	allowed = power->dc_allowed;
+	if (users == 0U && allowed != 0U && power->wake_supported != 0U && power->wake_on == 0U) {
 		config = drv_xe_mmio_read32(de->mmio, XE_DE_WAKE_CONFIG);
 		drv_xe_mmio_write32(de->mmio, XE_DE_WAKE_CONFIG, config | XE_DE_WAKE_CONFIG_ENABLE);
-		de->wake_on = 1U;
-		if (de->wake_users != 0U)
+		power->wake_on = 1U;
+		if (power->wake_users != 0U)
 			xe_de_wake_take_locked(de);
 	}
 
-	spin_unlock_irqrestore(&de->lock, enabled);
+	spin_unlock_irqrestore(&power->lock, enabled);
 
 	/* Holders remain, or no state is allowed: the states stay off. */
 	if (users != 0U || allowed == 0U)
@@ -426,14 +478,20 @@ drv_xe_de_dc_allow(
 	struct xe_de *de,
 	uint32_t allowed)
 {
+	struct xe_de_power *power;
 	unsigned long enabled;
 
+	/* A view without the power state records nothing. */
+	power = de->power;
+	if (power == NULL)
+		return;
+
 	/* Records the states; only the DC bits are taken. */
-	enabled = spin_lock_irqsave(&de->lock);
+	enabled = spin_lock_irqsave(&power->lock);
 
-	de->dc_allowed = allowed & XE_DE_DC_MASK;
+	power->dc_allowed = allowed & XE_DE_DC_MASK;
 
-	spin_unlock_irqrestore(&de->lock, enabled);
+	spin_unlock_irqrestore(&power->lock, enabled);
 }
 
 /*
@@ -544,27 +602,29 @@ xe_de_wake_get(
 	struct xe_de *de,
 	uint32_t offset)
 {
+	struct xe_de_power *power;
 	unsigned long enabled;
 	int covers;
 
-	/* A display without the wake lock never holds it. */
-	if (de->wake_supported == 0U)
+	/* A view without the power state, and a display without the wake lock, never hold it. */
+	power = de->power;
+	if (power == NULL || power->wake_supported == 0U)
 		return 0;
 
 	/* Counts the access as a holder when the lock covers the register. */
-	enabled = spin_lock_irqsave(&de->lock);
+	enabled = spin_lock_irqsave(&power->lock);
 
-	covers = drv_xe_de_wake_covers(offset, de->dc_enabled);
+	covers = drv_xe_de_wake_covers(offset, power->dc_enabled);
 	if (!covers) {
-		spin_unlock_irqrestore(&de->lock, enabled);
+		spin_unlock_irqrestore(&power->lock, enabled);
 		return 0;
 	}
 
-	de->wake_users++;
-	if (de->wake_on != 0U && de->wake_taken == 0U)
+	power->wake_users++;
+	if (power->wake_on != 0U && power->wake_taken == 0U)
 		xe_de_wake_take_locked(de);
 
-	spin_unlock_irqrestore(&de->lock, enabled);
+	spin_unlock_irqrestore(&power->lock, enabled);
 
 	/* Succeeded: the access holds the lock. */
 	return 1;
@@ -584,21 +644,23 @@ xe_de_wake_put(
 	struct xe_de *de,
 	int held)
 {
+	struct xe_de_power *power;
 	unsigned long enabled;
 
 	/* An access that did not hold it has nothing to end. */
 	if (!held)
 		return;
+	power = de->power;
 
 	/* One holder fewer; the last lets the lock go. */
-	enabled = spin_lock_irqsave(&de->lock);
+	enabled = spin_lock_irqsave(&power->lock);
 
-	if (de->wake_users != 0U)
-		de->wake_users--;
-	if (de->wake_users == 0U && de->wake_taken != 0U)
+	if (power->wake_users != 0U)
+		power->wake_users--;
+	if (power->wake_users == 0U && power->wake_taken != 0U)
 		xe_de_wake_release_locked(de);
 
-	spin_unlock_irqrestore(&de->lock, enabled);
+	spin_unlock_irqrestore(&power->lock, enabled);
 }
 
 /*
@@ -612,8 +674,11 @@ static void
 xe_de_wake_take_locked(
 	struct xe_de *de)
 {
+	struct xe_de_power *power;
 	uint32_t value;
 	int error;
+
+	power = de->power;
 
 	/* Sets the request. */
 	value = drv_xe_mmio_read32(de->mmio, XE_DE_WAKE_CONTROL);
@@ -622,12 +687,12 @@ xe_de_wake_take_locked(
 	/* Waits for the acknowledgment, reading without a pause. */
 	error = drv_xe_mmio_wait32(de->mmio, XE_DE_WAKE_CONTROL, XE_DE_WAKE_ACK, XE_DE_WAKE_ACK, XE_DE_WAKE_TIMEOUT_US, 0, NULL);
 	if (error != 0) {
-		de->wake_timeouts++;
+		power->wake_timeouts++;
 		return;
 	}
 
 	/* The DMC left its state and stays out until the release. */
-	de->wake_taken = 1U;
+	power->wake_taken = 1U;
 }
 
 /*
@@ -641,20 +706,23 @@ static void
 xe_de_wake_release_locked(
 	struct xe_de *de)
 {
+	struct xe_de_power *power;
 	uint32_t value;
 	int error;
+
+	power = de->power;
 
 	/* Clears the request. */
 	value = drv_xe_mmio_read32(de->mmio, XE_DE_WAKE_CONTROL);
 	drv_xe_mmio_write32(de->mmio, XE_DE_WAKE_CONTROL, value & ~XE_DE_WAKE_REQUEST);
 
 	/* The lock is not held from here on, whether or not the acknowledgment goes in time. */
-	de->wake_taken = 0U;
+	power->wake_taken = 0U;
 
 	/* Waits for the acknowledgment to go. */
 	error = drv_xe_mmio_wait32(de->mmio, XE_DE_WAKE_CONTROL, XE_DE_WAKE_ACK, 0U, XE_DE_WAKE_TIMEOUT_US, 0, NULL);
 	if (error != 0)
-		de->wake_timeouts++;
+		power->wake_timeouts++;
 }
 
 /*
@@ -671,11 +739,14 @@ xe_de_dc_write(
 	struct xe_de *de,
 	uint32_t state)
 {
+	struct xe_de_power *power;
 	unsigned long enabled;
 	uint32_t word;
 	uint32_t value;
 	unsigned rewrites;
 	unsigned rereads;
+
+	power = de->power;
 
 	/* The word with its DC bits replaced. */
 	word = drv_xe_de_read(de, XE_DE_DC_ENABLE);
@@ -707,9 +778,9 @@ xe_de_dc_write(
 	}
 
 	/* Records the states the word now enables. */
-	enabled = spin_lock_irqsave(&de->lock);
+	enabled = spin_lock_irqsave(&power->lock);
 
-	de->dc_enabled = value & XE_DE_DC_MASK;
+	power->dc_enabled = value & XE_DE_DC_MASK;
 
-	spin_unlock_irqrestore(&de->lock, enabled);
+	spin_unlock_irqrestore(&power->lock, enabled);
 }

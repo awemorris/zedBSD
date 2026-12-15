@@ -476,7 +476,7 @@ drv_xe_native_init(
 	}
 
 	/* Reads the firmware's pipe and plane, writing nothing. */
-	drv_xe_de_init(&probe, &device->gts[XE_GT_PRIMARY].mmio, 0U);
+	drv_xe_de_init(&probe, &device->gts[XE_GT_PRIMARY].mmio, NULL);
 	xe_native_read(&probe, memory->planes[0].pipe, &firmware);
 
 	/* Decides whether they can be taken over. */
@@ -633,8 +633,8 @@ drv_xe_native_init(
 	    native->refresh_millihz,
 	    (native->dmc.loaded != 0) ? "loaded" : "not loaded",
 	    (unsigned)native->dmc.version,
-	    (unsigned)native->de.wells_taken,
-	    (unsigned)native->de.dc_enabled);
+	    (unsigned)native->de.power->wells_taken,
+	    (unsigned)native->de.power->dc_enabled);
 	xe_native_log_panel(native);
 
 	/* Succeeded: presentations flip from here on. */
@@ -3273,7 +3273,7 @@ xe_native_core_start(
 	device = native->device;
 
 	/* The display engine, with the wake lock where the version uses it, and its DC states off. */
-	drv_xe_de_init(&native->de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	drv_xe_de_init(&native->de, &device->gts[XE_GT_PRIMARY].mmio, &device->de_power);
 	drv_xe_de_dc_off_get(&native->de);
 
 	/* The wells the firmware lit become the driver's. */
@@ -4342,6 +4342,7 @@ xe_native_cdclk_change(
 	struct xe_native *native,
 	uint32_t target_khz)
 {
+	struct mutex *gate;
 	int error;
 
 	/* A watch after an earlier update ends before this change's watch begins. */
@@ -4349,15 +4350,16 @@ xe_native_cdclk_change(
 	xe_native_underrun_begin(native);
 
 	/* Holds the display gate for the change. */
-	if (native->de.gate != NULL)
-		mutex_lock(native->de.gate);
+	gate = drv_xe_de_gate(&native->de);
+	if (gate != NULL)
+		mutex_lock(gate);
 
 	/* Moves the clock. */
 	error = drv_xe_cdclk_set(&native->de, &native->cdclk, target_khz);
 
 	/* Lets the display gate go. */
-	if (native->de.gate != NULL)
-		mutex_unlock(native->de.gate);
+	if (gate != NULL)
+		mutex_unlock(gate);
 
 	/* The change is watched for an underrun until the next operation two frames later. */
 	native->underrun_pending = native->observing;

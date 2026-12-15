@@ -658,18 +658,20 @@ xe_aux_once(
 	uint8_t *reply,
 	unsigned *reply_length)
 {
+	struct mutex *gate;
 	int error;
 
 	/* Holds the display gate for the message. */
-	if (aux->de->gate != NULL)
-		mutex_lock(aux->de->gate);
+	gate = drv_xe_de_gate(aux->de);
+	if (gate != NULL)
+		mutex_lock(gate);
 
 	/* Sends the message and collects its reply. */
 	error = xe_aux_once_gated(aux, message, length, reply, reply_length);
 
 	/* Lets the display gate go. */
-	if (aux->de->gate != NULL)
-		mutex_unlock(aux->de->gate);
+	if (gate != NULL)
+		mutex_unlock(gate);
 
 	/* Reports what the message came to. */
 	return error;

@@ -188,6 +188,7 @@ xe_gmbus_transfer(
 	uint8_t *data,
 	unsigned count)
 {
+	struct mutex *gate;
 	int first;
 	int error;
 
@@ -197,19 +198,20 @@ xe_gmbus_transfer(
 
 	/* The transfer, under the display gate for its one run (the gate is let go before a retry). */
 	first = 0;
-	if (de->gate != NULL)
-		mutex_lock(de->gate);
+	gate = drv_xe_de_gate(de);
+	if (gate != NULL)
+		mutex_lock(gate);
 	error = xe_gmbus_once(de, pin, segment, address, indexed, offset, read, data, count, &first);
-	if (de->gate != NULL)
-		mutex_unlock(de->gate);
+	if (gate != NULL)
+		mutex_unlock(gate);
 
 	/* Once more, with the gate taken again, when the first cycle was refused. */
 	if (error == ENXIO && first) {
-		if (de->gate != NULL)
-			mutex_lock(de->gate);
+		if (gate != NULL)
+			mutex_lock(gate);
 		error = xe_gmbus_once(de, pin, segment, address, indexed, offset, read, data, count, &first);
-		if (de->gate != NULL)
-			mutex_unlock(de->gate);
+		if (gate != NULL)
+			mutex_unlock(gate);
 	}
 
 	/* Reports a transfer that failed twice, or once with another error. */
