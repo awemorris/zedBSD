@@ -12,6 +12,9 @@
  * without taking the stop, and one that comes during the stop turns the
  * result into an interrupt.  The ordinary stop cases are checked too.
  *
+ * signal_deliver_on_user_return() is run too, for a thread that exec retires
+ * (D1, D2): it takes no signal but a kill.
+ *
  * The kernel source src/kern/proc/signal.c is included into this file.  The
  * spin locks are replaced by ones that record which lock is held,
  * process_stop_current() is replaced by a recorder that runs a hook of the
@@ -86,10 +89,8 @@ UNUSED_STUB(copyout);
 UNUSED_STUB(cred_is_superuser);
 UNUSED_STUB(cred_process_ref);
 UNUSED_STUB(cred_release);
-UNUSED_STUB(exit1_signal);
 UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
-UNUSED_STUB(hal_task_get_user_context);
 UNUSED_STUB(hal_task_signal_discard);
 UNUSED_STUB(hal_task_signal_enter);
 UNUSED_STUB(kern_freeze_user_return);
@@ -107,11 +108,43 @@ UNUSED_STUB(sched_interrupt);
 UNUSED_STUB(sched_preempt_point);
 UNUSED_STUB(sched_sleep_locked);
 UNUSED_STUB(sched_ticks);
-UNUSED_STUB(thread_current);
 UNUSED_STUB(thread_exit);
 
 static struct process process;
 static struct thread thread;
+
+struct thread *
+thread_current(void)
+{
+	return &thread;
+}
+
+/* A frame is never built for a retired thread. */
+static unsigned frame_reads;
+
+int
+hal_task_get_user_context(uintptr_t *pc, uintptr_t *sp, intptr_t *retval)
+{
+	(void)pc;
+	(void)sp;
+	(void)retval;
+	frame_reads++;
+	CHECK(0);
+	return -1;
+}
+
+/* A fatal signal ends the call; the test resumes where it set the jump. */
+static void *exit_jump[5];
+static unsigned exit_calls;
+static int exit_signo;
+
+void
+exit1_signal(int signo)
+{
+	exit_calls++;
+	exit_signo = signo;
+	__builtin_longjmp(exit_jump, 1);
+}
 
 /* What the stop stub saw, and what the test makes happen during the stop. */
 static unsigned stop_calls;
@@ -157,6 +190,9 @@ reset(void)
 	stop_calls = 0;
 	stop_signo = 0;
 	stop_hook = NULL;
+	frame_reads = 0;
+	exit_calls = 0;
+	exit_signo = 0;
 }
 
 /* Marks a signal pending for the process, as the sender does. */
@@ -241,6 +277,34 @@ main(void)
 	    SIGNAL_STOP_RETURN_REDISPATCH);
 	CHECK(stop_calls == 1);
 	CHECK(stop_signo == SIGTSTP);
+	CHECK(held_lock == NULL);
+
+	/*
+	 * D1: a thread that exec retires takes no signal but a kill; a
+	 * handled signal stays pending for the new image.
+	 */
+	reset();
+	send_process(SIGINT);
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	thread.terminate_requested = 1;
+	signal_deliver_on_user_return();
+	CHECK(frame_reads == 0);
+	CHECK(exit_calls == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGINT)) != 0);
+	CHECK(held_lock == NULL);
+
+	/* D2: a kill is still taken by a thread that exec retires. */
+	reset();
+	send_process(SIGKILL);
+	send_process(SIGINT);
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	thread.terminate_requested = 1;
+	if (__builtin_setjmp(exit_jump) == 0)
+		signal_deliver_on_user_return();
+	CHECK(exit_calls == 1);
+	CHECK(exit_signo == SIGKILL);
+	CHECK(frame_reads == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGINT)) != 0);
 	CHECK(held_lock == NULL);
 
 	printf("signal-stop-kill-host-test: PASS\n");

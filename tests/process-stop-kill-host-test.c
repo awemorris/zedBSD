@@ -28,6 +28,11 @@
  *   - a cancel between the completed stop and its notification suppresses
  *     the notification (H6);
  *   - a kill for a sibling thread does not end the stop (H7);
+ *   - a thread that exec retires leaves the stop without ending it, whether
+ *     it left a sleep (H9), arrived before the stop or while it was under
+ *     way (H10, H10b), or has a kill pending as well (H11); the stop stays
+ *     for the threads that remain and completes without the retired one
+ *     (H12);
  *   - no lock is held when a call returns, and the kill is read under the
  *     process lock (H8, checked in every case).
  *
@@ -641,6 +646,191 @@ test_sibling_kill(void)
 	CHECK(notify_sleeps == 0);
 }
 
+/*
+ * Starts a stop under way that a thread about to retire (thread A) has
+ * acknowledged and sleeps in, with the thread that execs (thread B) not yet
+ * at its safe point.
+ */
+static void
+world_retire(void)
+{
+	world_init(1);
+	proc.stop_requested = 1;
+	proc.stop_generation = 5;
+	proc.stop_signo = SIGSTOP;
+	proc.stop_target_count = 2;
+	proc.stop_ack_count = 1;
+	thread_a.stop_generation = 5;
+	thread_b.stop_generation = 4;
+}
+
+/* H9: a thread retired while it sleeps in a stop leaves without ending it. */
+static void
+hook_retire(
+	unsigned sleeps)
+{
+	CHECK(sleeps == 1);
+	CHECK(!locks_held());
+	thread_a.terminate_requested = 1;
+}
+
+static void
+test_retire_in_stop(void)
+{
+	world_retire();
+	sleep_hook = hook_retire;
+
+	process_stop_current(0);
+
+	CHECK(!locks_held());
+	CHECK(proc.stop_requested == 1);
+	CHECK(proc.state == PROCESS_RUNNING);
+	CHECK(proc.stop_generation == 5);
+	CHECK(proc.stop_target_count == 2);
+	CHECK(proc.stop_ack_count == 1);
+	CHECK(plain_sleeps == 1);
+	CHECK(notify_sleeps == 0);
+	CHECK(woken_count == 0);
+	CHECK(continued_reports == 0);
+	CHECK(stopped_reports == 0);
+}
+
+/* H10: a thread already retired starts a stop but does not acknowledge it. */
+static void
+test_retire_starts_stop(void)
+{
+	world_init(1);
+	thread_a.terminate_requested = 1;
+
+	process_stop_current(SIGSTOP);
+
+	CHECK(!locks_held());
+	CHECK(proc.stop_requested == 1);
+	CHECK(proc.stop_generation == 1);
+	CHECK(proc.stop_signo == SIGSTOP);
+	CHECK(proc.stop_target_count == 2);
+	CHECK(proc.stop_ack_count == 0);
+	CHECK(proc.state == PROCESS_RUNNING);
+	CHECK(listed(interrupted, interrupted_count, &thread_b));
+	CHECK(!listed(interrupted, interrupted_count, &thread_a));
+	CHECK(plain_sleeps == 0);
+	CHECK(notify_sleeps == 0);
+	CHECK(stopped_reports == 0);
+}
+
+/* H10b: a thread already retired does not join a stop under way. */
+static void
+test_retire_joins_stop(void)
+{
+	world_retire();
+	thread_a.stop_generation = 4;
+	thread_a.terminate_requested = 1;
+
+	process_stop_current(0);
+
+	CHECK(!locks_held());
+	CHECK(proc.stop_requested == 1);
+	CHECK(proc.stop_target_count == 2);
+	CHECK(proc.stop_ack_count == 1);
+	CHECK(thread_a.stop_generation == 4);
+	CHECK(proc.state == PROCESS_RUNNING);
+	CHECK(plain_sleeps == 0);
+	CHECK(notify_sleeps == 0);
+	CHECK(stopped_reports == 0);
+}
+
+/* H11: a kill on a retired thread still ends the stop. */
+static void
+hook_retire_and_kill(
+	unsigned sleeps)
+{
+	CHECK(sleeps == 1);
+	thread_a.terminate_requested = 1;
+	proc.signal_pending |= KILL_BIT;
+}
+
+static void
+test_retire_and_kill(void)
+{
+	/* Both are seen at the entry. */
+	world_retire();
+	thread_a.terminate_requested = 1;
+	thread_b.state = THREAD_SLEEPING;
+	proc.signal_pending = KILL_BIT;
+
+	process_stop_current(0);
+
+	check_not_stopped();
+	CHECK(listed(woken, woken_count, &thread_b));
+	CHECK(plain_sleeps == 0);
+	CHECK(notify_sleeps == 0);
+
+	/* Both come while the thread sleeps in the stop. */
+	world_retire();
+	thread_b.state = THREAD_SLEEPING;
+	sleep_hook = hook_retire_and_kill;
+
+	process_stop_current(0);
+
+	check_not_stopped();
+	CHECK(listed(woken, woken_count, &thread_b));
+	CHECK(plain_sleeps == 1);
+	CHECK(notify_sleeps == 0);
+}
+
+/*
+ * H12: the thread that execs completes the stop once the retired one has
+ * left.  The retired thread's exit takes it out of the generation.
+ */
+static void
+hook_complete_stop(
+	unsigned sleeps)
+{
+	CHECK(sleeps == 1);
+	CHECK(!locks_held());
+	CHECK(proc.state == PROCESS_STOPPED);
+	CHECK(proc.stop_target_count == 1);
+	CHECK(proc.stop_ack_count == 1);
+	CHECK(proc.wait_stopped == 1);
+	CHECK(proc.wait_status == ((SIGSTOP << 8) | 0x7f));
+	CHECK(stopped_reports == 1);
+	CHECK(stopped_generation == 5);
+	CHECK(process_continue(&proc, 1) == 1);
+}
+
+static void
+test_retire_then_exec_stops(void)
+{
+	unsigned long irq;
+
+	world_retire();
+	sleep_hook = hook_retire;
+	process_stop_current(0);
+	CHECK(proc.stop_requested == 1);
+	CHECK(plain_sleeps == 1);
+
+	/* The retired thread exits; the stop is not ended. */
+	irq = spin_lock_irqsave(&proc.lock);
+	process_thread_exit_publish_locked(&proc, &thread_a);
+	spin_unlock_irqrestore(&proc.lock, irq);
+	CHECK(proc.stop_requested == 1);
+	CHECK(proc.stop_target_count == 1);
+	CHECK(proc.stop_ack_count == 0);
+
+	/* The thread that execs takes the stop on its way back. */
+	plain_sleeps = 0;
+	sleep_hook = hook_complete_stop;
+	current_thread = &thread_b;
+	process_stop_current(0);
+
+	CHECK(!locks_held());
+	CHECK(proc.stop_requested == 0);
+	CHECK(proc.state == PROCESS_RUNNING);
+	CHECK(stopped_reports == 1);
+	CHECK(continued_reports == 1);
+	CHECK(notify_sleeps == 1);
+}
+
 int
 main(void)
 {
@@ -653,6 +843,11 @@ main(void)
 	test_next_generation();
 	test_cancel_before_report();
 	test_sibling_kill();
+	test_retire_in_stop();
+	test_retire_starts_stop();
+	test_retire_joins_stop();
+	test_retire_and_kill();
+	test_retire_then_exec_stops();
 	printf("process-stop-kill-host-test: PASS\n");
 	return 0;
 }

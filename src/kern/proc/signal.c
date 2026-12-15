@@ -549,6 +549,10 @@ kernel_user_return_handler(
 		process_stop_current(0);
 	signal_deliver_on_user_return();
 
+	/* A thread retired while it delivered exits rather than return. */
+	if (curthread != NULL && curthread->terminate_requested)
+		thread_exit(0);
+
 	/* Closes the window again. */
 	if (!hal_irq_disable())
 		HAL_FATAL("user-return callback returned with IRQs disabled");
@@ -1039,6 +1043,16 @@ signal_deliver_on_user_return(
 retry:
 	/* Gathers the unblocked pending signals, always including the unmaskable. */
 	irq = spin_lock_irqsave(&process->lock);
+
+	/*
+	 * A thread that exec retires takes no signal but a kill: the other
+	 * signals stay pending for the image that exec builds.
+	 */
+	if (thread->terminate_requested &&
+	    !signal_kill_pending_locked(thread)) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return;
+	}
 
 	pending = (thread->signal_pending |
 	    (process->signal_pending & ~signal_wait_claims_locked(process))) &

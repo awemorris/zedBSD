@@ -2238,6 +2238,14 @@ process_stop_current(
 		}
 
 		/*
+		 * A thread that exec retires leaves the stop without ending
+		 * it: the stop stays for the threads that remain, and the
+		 * thread that execs takes it on its way back to user mode.
+		 */
+		if (curthread->terminate_requested)
+			break;
+
+		/*
 		 * Acknowledges the generation in force, once per thread.  A
 		 * newer generation can have begun while this thread slept in
 		 * an older one, and it counts this thread as a target.
