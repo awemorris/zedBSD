@@ -27,7 +27,9 @@
 #include <uapi/system.h>
 #include <uapi/sysctl.h>
 
-#define TOP_MAX_PROCESSES 256U
+/* How many processes the first space of a snapshot holds; each growth doubles it. */
+#define TOP_FIRST_PROCESSES 256U
+
 #define TOP_CLEAR_SCREEN "\033[H\033[2J"
 #define fputs(text, stream)                                                    \
 	((void)(stream),                                                       \
@@ -53,12 +55,17 @@ struct top_cpu_sample {
 };
 
 /*
- * The processes' CPU times at the last sample, which each draw replaces.
+ * The processes' CPU times at the last sample, which each draw replaces: in
+ * the order of the processes' IDs, the order the kernel gives them in.
  *
  * A draw turns the CPU time each process used since this sample into its
- * %CPU.  top_previous_count is 0 until the first sample.
+ * %CPU.  top_previous_count is 0 until the first sample.  The space grows
+ * with the number of processes.
  */
-static struct top_cpu_sample top_previous[TOP_MAX_PROCESSES];
+static struct top_cpu_sample *top_previous;
+
+/* How many entries top_previous has room for. */
+static size_t top_previous_capacity;
 
 /* How many entries of top_previous the last sample filled. */
 static size_t top_previous_count;
@@ -67,7 +74,8 @@ static size_t top_previous_count;
 static struct timespec top_previous_time;
 
 static void draw(int fd, int batch);
-static int snapshot(int fd, struct process_info *p, size_t *n);
+static int snapshot(int fd, struct process_info **p, size_t *n);
+static int grow(void **items, size_t *capacity, size_t element_size, size_t wanted);
 static void human(uint64_t bytes, char out[16]);
 static const char *user_name(uid_t uid, char b[16]);
 static char state_letter(unsigned state);
@@ -77,7 +85,8 @@ static int cpu_totals(uint64_t totals[4]);
 static void cpu_prime(int fd);
 static void cpu_remember(const struct process_info *processes, size_t count, const struct timespec *when);
 static double cpu_elapsed(const struct timespec *now);
-static double cpu_percent(const struct process_info *process, double elapsed);
+static double cpu_percent(const struct process_info *process, double elapsed, size_t *cursor);
+static int cpu_previous_ticks(size_t *cursor, int32_t pid, uint64_t *ticks);
 
 /*
  * Runs the top command.
@@ -194,15 +203,17 @@ draw(
 	char ub[16], virt[16];
 	const char *u;
 	struct vm_statistics vm;
-	struct process_info p[TOP_MAX_PROCESSES];
+	struct process_info *p;
 	struct timespec now;
 	double elapsed;
 	uint64_t ticks;
 	size_t count, i;
+	size_t cursor;
 	unsigned running, sleeping, stopped, zombie;
 	char total[16], freeb[16], used[16], swap[16], swapfree[16];
 
 	count = 0;
+	cursor = 0;
 	running = 0;
 	sleeping = 0;
 	stopped = 0;
@@ -210,7 +221,7 @@ draw(
 
 	/* Handles a failed ioctl operation. */
 	if (ioctl(fd, KERN_SYSTEM_GET_VMSTAT, &vm) != 0 ||
-	    snapshot(fd, p, &count) != 0)
+	    snapshot(fd, &p, &count) != 0)
 
 		/* Returns the computed result. */
 		return;
@@ -263,7 +274,7 @@ draw(
 		printf("%7d %-8.8s  20   0 %7s      0      0 %c %5.1f  0.0 "
 		       "%3llu:%02llu.%02llu %s\n",
 		       p[i].pid, u, virt, state_letter(p[i].state),
-		       cpu_percent(&p[i], elapsed),
+		       cpu_percent(&p[i], elapsed, &cursor),
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ / 60U),
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ % 60U),
 		       (unsigned long long)(ticks % KERN_PROCESS_TIMES_HZ * 100U / KERN_PROCESS_TIMES_HZ),
@@ -274,40 +285,101 @@ draw(
 
 	/* This draw's CPU times are what the next one measures from. */
 	cpu_remember(p, count, &now);
+	free(p);
 }
 
-/* Supports the snapshot operation. */
+/*
+ * Takes every process, in the order of its ID, into a space got with malloc
+ * that the caller frees, however many there are.  Returns 0 with the
+ * processes and their count, or -1 (and no space) when the kernel fails or
+ * the space cannot be had.
+ */
 static int
 snapshot(
 	int fd,
-	struct process_info *p,
+	struct process_info **p,
 	size_t *n)
 {
+	struct process_info *items;
+	size_t capacity;
 	int32_t cursor;
 	size_t used;
 
-	/* Continue while the operation condition remains true. */
+	/* Starts with no space. */
+	items = NULL;
+	capacity = 0;
 	cursor = -1;
 	used = 0;
-	while (used < TOP_MAX_PROCESSES) {
-		memset(&p[used], 0, sizeof(p[used]));
-		p[used].pid = cursor;
+
+	/* Continue while the operation condition remains true. */
+	for (;;) {
+		/* Makes room for one more. */
+		if (used == capacity &&
+		    grow((void **)(void *)&items, &capacity, sizeof(*items), 0) != 0) {
+			free(items);
+			return -1;
+		}
+		memset(&items[used], 0, sizeof(items[used]));
+		items[used].pid = cursor;
 
 		/* Handles a failed ioctl operation. */
-		if (ioctl(fd, KERN_SYSTEM_GET_PROCESS, &p[used]) != 0) {
+		if (ioctl(fd, KERN_SYSTEM_GET_PROCESS, &items[used]) != 0) {
 			/* Handles the reported system error. */
 			if (errno == ENOENT)
 				break;
 
 			/* Reports operation failure. */
+			free(items);
 			return -1;
 		}
-		p[used].command[KERN_SYSTEM_PROCESS_COMMAND_MAX - 1U] = '\0';
-		cursor = p[used].pid;
+		items[used].command[KERN_SYSTEM_PROCESS_COMMAND_MAX - 1U] = '\0';
+		cursor = items[used].pid;
 		used++;
 	}
+	*p = items;
 	*n = used;
 	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Makes a space of items hold at least wanted entries (one more than it
+ * holds when wanted is 0): the first space holds TOP_FIRST_PROCESSES, and
+ * each growth doubles it, keeping what it holds.  Returns 0, or -1 when the
+ * size cannot be counted or the space cannot be had (the old space stays).
+ */
+static int
+grow(
+	void **items,
+	size_t *capacity,
+	size_t element_size,
+	size_t wanted)
+{
+	void *space;
+	size_t size;
+
+	/* Works out the new count of entries: the first space, or doublings until it is larger and holds enough. */
+	size = *capacity;
+	if (size == 0U)
+		size = TOP_FIRST_PROCESSES;
+	while (size < wanted || size <= *capacity) {
+		if (size > SIZE_MAX / 2U)
+			return -1;
+		size *= 2U;
+	}
+
+	/* Refuses a size that cannot be counted. */
+	if (size > SIZE_MAX / element_size)
+		return -1;
+
+	/* Gets the space. */
+	space = realloc(*items, size * element_size);
+	if (space == NULL)
+		return -1;
+	*items = space;
+	*capacity = size;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -507,20 +579,21 @@ static void
 cpu_prime(
 	int fd)
 {
-	struct process_info processes[TOP_MAX_PROCESSES];
+	struct process_info *processes;
 	struct timespec now;
 	struct timespec pause;
 	size_t count;
 	int status;
 
 	/* The processes now; without them the first draw shows no share. */
-	status = snapshot(fd, processes, &count);
+	status = snapshot(fd, &processes, &count);
 	if (status != 0)
 		return;
 
 	/* Remembers their CPU time and when it was read. */
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	cpu_remember(processes, count, &now);
+	free(processes);
 
 	/* The moment the first draw's %CPU covers. */
 	pause.tv_sec = 0;
@@ -536,15 +609,24 @@ cpu_remember(
 	const struct timespec *when)
 {
 	size_t index;
+	int error;
+
+	/* Makes room for every process; without it the draw has no sample to measure from. */
+	top_previous_count = 0;
+	while (top_previous_capacity < count) {
+		error = grow((void **)(void *)&top_previous, &top_previous_capacity, sizeof(*top_previous), count);
+		if (error != 0)
+			return;
+	}
 
 	/* Each process's CPU time. */
-	for (index = 0; index < count && index < TOP_MAX_PROCESSES; index++) {
+	for (index = 0; index < count; index++) {
 		top_previous[index].pid = processes[index].pid;
 		top_previous[index].cpu_ticks = processes[index].cpu_ticks;
 	}
 
 	/* How many there are, and when they were read. */
-	top_previous_count = index;
+	top_previous_count = count;
 	top_previous_time = *when;
 }
 
@@ -574,28 +656,30 @@ cpu_elapsed(
  * share of one CPU over the time elapsed.  A process the sample lacks
  * started since, so all its time counts.  A process busy on several CPUs
  * passes 100.
+ *
+ * The processes are asked for in the order of their IDs, with the same
+ * cursor, which starts at 0: the sample is read once from its start to its
+ * end over all the asks.
  */
 static double
 cpu_percent(
 	const struct process_info *process,
-	double elapsed)
+	double elapsed,
+	size_t *cursor)
 {
 	uint64_t previous_ticks;
 	uint64_t ticks;
-	size_t index;
+	int found;
 
 	/* No interval: no share can be told. */
 	if (elapsed <= 0.0)
 		return 0.0;
 
-	/* The time the process had used at the sample. */
+	/* The time the process had used at the sample; a process the sample lacks used none. */
 	previous_ticks = 0;
-	for (index = 0; index < top_previous_count; index++) {
-		if (top_previous[index].pid == process->pid) {
-			previous_ticks = top_previous[index].cpu_ticks;
-			break;
-		}
-	}
+	found = cpu_previous_ticks(cursor, process->pid, &previous_ticks);
+	if (!found)
+		previous_ticks = 0;
 
 	/* The time used since; a reused pid whose new process has less counts that one's alone. */
 	ticks = process->cpu_ticks;
@@ -604,4 +688,30 @@ cpu_percent(
 
 	/* The share of one CPU over the interval. */
 	return 100.0 * (double)ticks / (elapsed * (double)KERN_PROCESS_TIMES_HZ);
+}
+
+/*
+ * Finds a process in the last sample.  The sample and the processes asked
+ * for are both in the order of their IDs, so the cursor, which starts at 0
+ * and only moves forward, passes each entry of the sample once over a draw.
+ * Returns 1 with the CPU time the sample holds, or 0 when it has none for
+ * the process.
+ */
+static int
+cpu_previous_ticks(
+	size_t *cursor,
+	int32_t pid,
+	uint64_t *ticks)
+{
+	/* Passes the entries of processes gone before this one. */
+	while (*cursor < top_previous_count && top_previous[*cursor].pid < pid)
+		(*cursor)++;
+
+	/* The sample does not have the process. */
+	if (*cursor >= top_previous_count || top_previous[*cursor].pid != pid)
+		return 0;
+
+	/* The sample's time of the process. */
+	*ticks = top_previous[*cursor].cpu_ticks;
+	return 1;
 }
