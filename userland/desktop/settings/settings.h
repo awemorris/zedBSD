@@ -777,7 +777,7 @@ struct se_timezone {
 	int region;
 	int chosen;
 	struct kl_process *proc;
-	char answer[64];
+	char answer[128];
 	char message[SE_MESSAGE];
 	int message_bad;
 };

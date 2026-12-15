@@ -124,202 +124,206 @@ msg	Languages and input	语言和输入
 # userland/desktop/locale/settings.keys:67
 msg	How you type, and the language of the desktop's words.	您的输入方式以及桌面显示语言。
 # userland/desktop/locale/settings.keys:68
-msg	Keys to know	常用快捷键
+msg	Your time zone	您的时区
 # userland/desktop/locale/settings.keys:69
-msg	{1} is quick to use from the keyboard.	使用键盘可快速操作 {1}。
+msg	The time for everyone on this computer.	此计算机上所有人使用的时间。
 # userland/desktop/locale/settings.keys:70
-msg	You are all set	已准备就绪
+msg	Keys to know	常用快捷键
 # userland/desktop/locale/settings.keys:71
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	开始使用 {1} 将在“今天”打开文件管理器。您随时可在“设置 > 关于”中再次打开欢迎界面。
+msg	{1} is quick to use from the keyboard.	使用键盘可快速操作 {1}。
 # userland/desktop/locale/settings.keys:72
-msg	Open App Home (tap the key)	打开应用主屏幕（轻按该键）
+msg	You are all set	已准备就绪
 # userland/desktop/locale/settings.keys:73
-msg	Wiseview: every window at a glance	Wiseview：所有窗口一览无余
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	开始使用 {1} 将在“今天”打开文件管理器。您随时可在“设置 > 关于”中再次打开欢迎界面。
 # userland/desktop/locale/settings.keys:74
-msg	Switch between windows	在窗口之间切换
+msg	Open App Home (tap the key)	打开应用主屏幕（轻按该键）
 # userland/desktop/locale/settings.keys:75
-msg	Lock the screen	锁定屏幕
+msg	Wiseview: every window at a glance	Wiseview：所有窗口一览无余
 # userland/desktop/locale/settings.keys:76
-msg	Move between desktops	在桌面之间切换
+msg	Switch between windows	在窗口之间切换
 # userland/desktop/locale/settings.keys:77
-msg	Switch the input language	切换输入语言
+msg	Lock the screen	锁定屏幕
+# userland/desktop/locale/settings.keys:78
+msg	Move between desktops	在桌面之间切换
 # userland/desktop/locale/settings.keys:79
-msg	Blue	蓝色
-# userland/desktop/locale/settings.keys:80
-msg	Purple	紫色
+msg	Switch the input language	切换输入语言
 # userland/desktop/locale/settings.keys:81
-msg	Pink	粉色
+msg	Blue	蓝色
 # userland/desktop/locale/settings.keys:82
-msg	Red	红色
+msg	Purple	紫色
 # userland/desktop/locale/settings.keys:83
-msg	Orange	橙色
+msg	Pink	粉色
 # userland/desktop/locale/settings.keys:84
-msg	Yellow	黄色
+msg	Red	红色
 # userland/desktop/locale/settings.keys:85
-msg	Green	绿色
+msg	Orange	橙色
 # userland/desktop/locale/settings.keys:86
-msg	Graphite	石墨色
+msg	Yellow	黄色
+# userland/desktop/locale/settings.keys:87
+msg	Green	绿色
 # userland/desktop/locale/settings.keys:88
-msg	Mail	邮件
-# userland/desktop/locale/settings.keys:89
-msg	Calendar	日历
+msg	Graphite	石墨色
 # userland/desktop/locale/settings.keys:90
+msg	Mail	邮件
+# userland/desktop/locale/settings.keys:91
+msg	Calendar	日历
+# userland/desktop/locale/settings.keys:92
 msg	Phone	电话
-# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-notifications.c:96
 msg	Browser	浏览器
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:350
 msg	Output Device	输出设备
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:382
 msg	Input Device	输入设备
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:351
 msg	Sound service	音频服务
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	设备
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:353
 msg	No output devices	无输出设备
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:384
 msg	No input devices	无输入设备
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:416
 msg	Audio Format	音频格式
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:418
 msg	Format	格式
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:418
 msg	No audio formats	无音频格式
-# userland/desktop/locale/settings.keys:103
+# userland/desktop/locale/settings.keys:105
 msg	Chinese (Pinyin)	中文（拼音）
-# userland/desktop/locale/settings.keys:104
-msg	Simple Pinyin input method: type pinyin and choose a character.	简易拼音输入法：输入拼音并选择汉字。
 # userland/desktop/locale/settings.keys:106
-msg	Pointer speed	指针速度
-# userland/desktop/locale/settings.keys:107
-msg	Slow	慢
+msg	Simple Pinyin input method: type pinyin and choose a character.	简易拼音输入法：输入拼音并选择汉字。
 # userland/desktop/locale/settings.keys:108
-msg	Fast	快
+msg	Pointer speed	指针速度
 # userland/desktop/locale/settings.keys:109
-msg	Repeat rate	重复速率
+msg	Slow	慢
 # userland/desktop/locale/settings.keys:110
-msg	Delay before repeat	重复前延迟
+msg	Fast	快
 # userland/desktop/locale/settings.keys:111
-msg	Short	短
+msg	Repeat rate	重复速率
 # userland/desktop/locale/settings.keys:112
-msg	Long	长
+msg	Delay before repeat	重复前延迟
 # userland/desktop/locale/settings.keys:113
-msg	Acceleration	加速度
-# userland/desktop/locale/settings.keys:114, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	无
+msg	Short	短
+# userland/desktop/locale/settings.keys:114
+msg	Long	长
 # userland/desktop/locale/settings.keys:115
-msg	Mild	弱
-# userland/desktop/locale/settings.keys:116
-msg	Medium	中
+msg	Acceleration	加速度
+# userland/desktop/locale/settings.keys:116, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	无
 # userland/desktop/locale/settings.keys:117
-msg	Strong	强
+msg	Mild	弱
 # userland/desktop/locale/settings.keys:118
-msg	English (US)	英语（美国）
+msg	Medium	中
 # userland/desktop/locale/settings.keys:119
-msg	English (US, International)	英语（美国国际）
+msg	Strong	强
 # userland/desktop/locale/settings.keys:120
-msg	French (AZERTY)	法语（AZERTY）
+msg	English (US)	英语（美国）
 # userland/desktop/locale/settings.keys:121
-msg	Spanish	西班牙语
+msg	English (US, International)	英语（美国国际）
 # userland/desktop/locale/settings.keys:122
-msg	German	德语
+msg	French (AZERTY)	法语（AZERTY）
 # userland/desktop/locale/settings.keys:123
-msg	Japanese (JIS)	日语（JIS）
+msg	Spanish	西班牙语
+# userland/desktop/locale/settings.keys:124
+msg	German	德语
 # userland/desktop/locale/settings.keys:125
+msg	Japanese (JIS)	日语（JIS）
+# userland/desktop/locale/settings.keys:127
 msg	Files here	此处的文件
-# userland/desktop/locale/settings.keys:126
-msg	Other folders	其他文件夹
 # userland/desktop/locale/settings.keys:128
-msg	Address	地址
-# userland/desktop/locale/settings.keys:129, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
-msg	Port	端口
+msg	Other folders	其他文件夹
 # userland/desktop/locale/settings.keys:130
+msg	Address	地址
+# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
+msg	Port	端口
+# userland/desktop/locale/settings.keys:132
 msg	Path or queue	路径或队列
-# userland/desktop/locale/settings.keys:131
+# userland/desktop/locale/settings.keys:133
 msg	Name	名称
-# userland/desktop/locale/settings.keys:135
+# userland/desktop/locale/settings.keys:137
 msg	Audio	音频
-# userland/desktop/locale/settings.keys:136
+# userland/desktop/locale/settings.keys:138
 msg	Computer	电脑
-# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-network.c:1179
 msg	IPv4 address	IPv4 地址
-# userland/desktop/locale/settings.keys:139, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:141, userland/desktop/settings/page-network.c:1180
 msg	Subnet mask	子网掩码
-# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-wired.c:100
+# userland/desktop/locale/settings.keys:142, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	IPv4 路由器
-# userland/desktop/locale/settings.keys:141
-msg	DNS server 1	DNS 服务器 1
-# userland/desktop/locale/settings.keys:142
-msg	DNS server 2	DNS 服务器 2
 # userland/desktop/locale/settings.keys:143
-msg	Optional	可选
+msg	DNS server 1	DNS 服务器 1
 # userland/desktop/locale/settings.keys:144
-msg	From DHCP when empty	留空时由 DHCP 获取
+msg	DNS server 2	DNS 服务器 2
+# userland/desktop/locale/settings.keys:145
+msg	Optional	可选
 # userland/desktop/locale/settings.keys:146
-msg	Tokyo	东京
-# userland/desktop/locale/settings.keys:147
-msg	Seoul	首尔
+msg	From DHCP when empty	留空时由 DHCP 获取
 # userland/desktop/locale/settings.keys:148
-msg	Shanghai	上海
+msg	Tokyo	东京
 # userland/desktop/locale/settings.keys:149
-msg	Taipei	台北
+msg	Seoul	首尔
 # userland/desktop/locale/settings.keys:150
-msg	Hong Kong	香港
+msg	Shanghai	上海
 # userland/desktop/locale/settings.keys:151
-msg	Singapore	新加坡
+msg	Taipei	台北
 # userland/desktop/locale/settings.keys:152
-msg	Bangkok	曼谷
+msg	Hong Kong	香港
 # userland/desktop/locale/settings.keys:153
-msg	Kolkata	加尔各答
+msg	Singapore	新加坡
 # userland/desktop/locale/settings.keys:154
-msg	Dubai	迪拜
+msg	Bangkok	曼谷
 # userland/desktop/locale/settings.keys:155
-msg	London	伦敦
+msg	Kolkata	加尔各答
 # userland/desktop/locale/settings.keys:156
-msg	Paris	巴黎
+msg	Dubai	迪拜
 # userland/desktop/locale/settings.keys:157
-msg	Berlin	柏林
+msg	London	伦敦
 # userland/desktop/locale/settings.keys:158
-msg	Madrid	马德里
+msg	Paris	巴黎
 # userland/desktop/locale/settings.keys:159
-msg	Rome	罗马
+msg	Berlin	柏林
 # userland/desktop/locale/settings.keys:160
-msg	Moscow	莫斯科
+msg	Madrid	马德里
 # userland/desktop/locale/settings.keys:161
-msg	New York	纽约
+msg	Rome	罗马
 # userland/desktop/locale/settings.keys:162
-msg	Chicago	芝加哥
+msg	Moscow	莫斯科
 # userland/desktop/locale/settings.keys:163
-msg	Denver	丹佛
+msg	New York	纽约
 # userland/desktop/locale/settings.keys:164
-msg	Los Angeles	洛杉矶
+msg	Chicago	芝加哥
 # userland/desktop/locale/settings.keys:165
-msg	Anchorage	安克雷奇
+msg	Denver	丹佛
 # userland/desktop/locale/settings.keys:166
-msg	Honolulu	檀香山
+msg	Los Angeles	洛杉矶
 # userland/desktop/locale/settings.keys:167
-msg	Toronto	多伦多
+msg	Anchorage	安克雷奇
 # userland/desktop/locale/settings.keys:168
-msg	Mexico City	墨西哥城
+msg	Honolulu	檀香山
 # userland/desktop/locale/settings.keys:169
-msg	Sao Paulo	圣保罗
+msg	Toronto	多伦多
 # userland/desktop/locale/settings.keys:170
-msg	Sydney	悉尼
+msg	Mexico City	墨西哥城
 # userland/desktop/locale/settings.keys:171
-msg	Perth	珀斯
+msg	Sao Paulo	圣保罗
 # userland/desktop/locale/settings.keys:172
-msg	Auckland	奥克兰
+msg	Sydney	悉尼
 # userland/desktop/locale/settings.keys:173
-msg	Cairo	开罗
+msg	Perth	珀斯
 # userland/desktop/locale/settings.keys:174
-msg	Johannesburg	约翰内斯堡
+msg	Auckland	奥克兰
 # userland/desktop/locale/settings.keys:175
+msg	Cairo	开罗
+# userland/desktop/locale/settings.keys:176
+msg	Johannesburg	约翰内斯堡
+# userland/desktop/locale/settings.keys:177
 msg	UTC	UTC
 # userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
 msg	Cancel	取消
-# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:260
+# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	关闭
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:250
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
 msg	Back	返回
 # userland/desktop/settings/network.c:381, userland/desktop/settings/network.c:431, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	正在连接到 {1}...
@@ -1281,31 +1285,31 @@ msg	Some items could not be removed from the Trash ({1}).	部分项目无法从�
 msg	Search settings	搜索设置
 # userland/desktop/settings/ui.c:589
 msg	Search	搜索
-# userland/desktop/settings/welcome.c:167, userland/desktop/settings/welcome.c:168
+# userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	跳过
-# userland/desktop/settings/welcome.c:256
+# userland/desktop/settings/welcome.c:264
 msg	Next	下一步
-# userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/welcome.c:266
 msg	Start using {1}	开始使用 {1}
-# userland/desktop/settings/welcome.c:427
+# userland/desktop/settings/welcome.c:435
 msg	Files could not be opened. Open it from App Home.	无法打开文件管理器。请从应用主屏幕打开。
-# userland/desktop/settings/welcome.c:441
+# userland/desktop/settings/welcome.c:449
 msg	The installer could not be started. Open it from App Home.	无法启动安装程序。请从应用主屏幕打开。
-# userland/desktop/settings/welcome.c:568
+# userland/desktop/settings/welcome.c:593
 msg	Welcome to {1}, {2}	欢迎使用 {1}，{2}
-# userland/desktop/settings/welcome.c:575
+# userland/desktop/settings/welcome.c:600
 msg	Let's set up a few things. You can change each of them later in Settings.	让我们先进行一些基本设置。您稍后可在“设置”中更改它们。
-# userland/desktop/settings/welcome.c:611
+# userland/desktop/settings/welcome.c:636
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此电脑的磁盘上，或稍后从应用主屏幕安装。
-# userland/desktop/settings/welcome.c:616
+# userland/desktop/settings/welcome.c:641
 msg	Install to this PC	安装到此电脑
-# userland/desktop/settings/welcome.c:645
+# userland/desktop/settings/welcome.c:670
 msg	There is no scale to choose now. Press Next to go on.	当前没有可选的缩放比例。请按“下一步”继续。
-# userland/desktop/settings/welcome.c:795
+# userland/desktop/settings/welcome.c:820
 msg	Try the key again, or press Next and connect later in Settings.	请重试密钥，或按“下一步”稍后在“设置”中连接。
-# userland/desktop/settings/welcome.c:804
+# userland/desktop/settings/welcome.c:829
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	未发现 Wi-Fi 或有线连接。请按“下一步”继续；稍后可在“设置 > 以太网”或“Wi-Fi”中连接。
-# userland/desktop/settings/welcome.c:865
+# userland/desktop/settings/welcome.c:890
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	无法将欢迎界面标记为已完成；下次登录时将再次显示。请再次按以继续。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	仅 network 组成员可更改有线设置。

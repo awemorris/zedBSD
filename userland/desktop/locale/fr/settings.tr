@@ -124,202 +124,206 @@ msg	Languages and input	Langues et saisie
 # userland/desktop/locale/settings.keys:67
 msg	How you type, and the language of the desktop's words.	Votre méthode de saisie et la langue du bureau.
 # userland/desktop/locale/settings.keys:68
-msg	Keys to know	Raccourcis utiles
+msg	Your time zone	Votre fuseau horaire
 # userland/desktop/locale/settings.keys:69
-msg	{1} is quick to use from the keyboard.	{1} est rapide à utiliser au clavier.
+msg	The time for everyone on this computer.	L'heure pour tous ceux qui utilisent cet ordinateur.
 # userland/desktop/locale/settings.keys:70
-msg	You are all set	Tout est prêt
+msg	Keys to know	Raccourcis utiles
 # userland/desktop/locale/settings.keys:71
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Commencer à utiliser {1} ouvre Fichiers sur Aujourd'hui. L'écran d'accueil reste accessible dans Réglages > À propos.
+msg	{1} is quick to use from the keyboard.	{1} est rapide à utiliser au clavier.
 # userland/desktop/locale/settings.keys:72
-msg	Open App Home (tap the key)	Ouvrir App Home (appuyez sur la touche)
+msg	You are all set	Tout est prêt
 # userland/desktop/locale/settings.keys:73
-msg	Wiseview: every window at a glance	Wiseview : toutes les fenêtres d'un coup d'œil
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Commencer à utiliser {1} ouvre Fichiers sur Aujourd'hui. L'écran d'accueil reste accessible dans Réglages > À propos.
 # userland/desktop/locale/settings.keys:74
-msg	Switch between windows	Basculer entre les fenêtres
+msg	Open App Home (tap the key)	Ouvrir App Home (appuyez sur la touche)
 # userland/desktop/locale/settings.keys:75
-msg	Lock the screen	Verrouiller l'écran
+msg	Wiseview: every window at a glance	Wiseview : toutes les fenêtres d'un coup d'œil
 # userland/desktop/locale/settings.keys:76
-msg	Move between desktops	Se déplacer entre les bureaux
+msg	Switch between windows	Basculer entre les fenêtres
 # userland/desktop/locale/settings.keys:77
-msg	Switch the input language	Changer la langue de saisie
+msg	Lock the screen	Verrouiller l'écran
+# userland/desktop/locale/settings.keys:78
+msg	Move between desktops	Se déplacer entre les bureaux
 # userland/desktop/locale/settings.keys:79
-msg	Blue	Bleu
-# userland/desktop/locale/settings.keys:80
-msg	Purple	Violet
+msg	Switch the input language	Changer la langue de saisie
 # userland/desktop/locale/settings.keys:81
-msg	Pink	Rose
+msg	Blue	Bleu
 # userland/desktop/locale/settings.keys:82
-msg	Red	Rouge
+msg	Purple	Violet
 # userland/desktop/locale/settings.keys:83
-msg	Orange	Orange
+msg	Pink	Rose
 # userland/desktop/locale/settings.keys:84
-msg	Yellow	Jaune
+msg	Red	Rouge
 # userland/desktop/locale/settings.keys:85
-msg	Green	Vert
+msg	Orange	Orange
 # userland/desktop/locale/settings.keys:86
-msg	Graphite	Graphite
+msg	Yellow	Jaune
+# userland/desktop/locale/settings.keys:87
+msg	Green	Vert
 # userland/desktop/locale/settings.keys:88
-msg	Mail	Courrier
-# userland/desktop/locale/settings.keys:89
-msg	Calendar	Calendrier
+msg	Graphite	Graphite
 # userland/desktop/locale/settings.keys:90
+msg	Mail	Courrier
+# userland/desktop/locale/settings.keys:91
+msg	Calendar	Calendrier
+# userland/desktop/locale/settings.keys:92
 msg	Phone	Téléphone
-# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-notifications.c:96
 msg	Browser	Navigateur
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:350
 msg	Output Device	Périphérique de sortie
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:382
 msg	Input Device	Périphérique d'entrée
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:351
 msg	Sound service	Service audio
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	Périphérique
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:353
 msg	No output devices	Aucun périphérique de sortie
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:384
 msg	No input devices	Aucun périphérique d'entrée
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:416
 msg	Audio Format	Format audio
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:418
 msg	Format	Format
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:418
 msg	No audio formats	Aucun format audio
-# userland/desktop/locale/settings.keys:103
+# userland/desktop/locale/settings.keys:105
 msg	Chinese (Pinyin)	Chinois (Pinyin)
-# userland/desktop/locale/settings.keys:104
-msg	Simple Pinyin input method: type pinyin and choose a character.	Méthode de saisie Pinyin simple : tapez en pinyin et choisissez un caractère.
 # userland/desktop/locale/settings.keys:106
-msg	Pointer speed	Vitesse du pointeur
-# userland/desktop/locale/settings.keys:107
-msg	Slow	Lent
+msg	Simple Pinyin input method: type pinyin and choose a character.	Méthode de saisie Pinyin simple : tapez en pinyin et choisissez un caractère.
 # userland/desktop/locale/settings.keys:108
-msg	Fast	Rapide
+msg	Pointer speed	Vitesse du pointeur
 # userland/desktop/locale/settings.keys:109
-msg	Repeat rate	Vitesse de répétition
+msg	Slow	Lent
 # userland/desktop/locale/settings.keys:110
-msg	Delay before repeat	Délai avant répétition
+msg	Fast	Rapide
 # userland/desktop/locale/settings.keys:111
-msg	Short	Court
+msg	Repeat rate	Vitesse de répétition
 # userland/desktop/locale/settings.keys:112
-msg	Long	Long
+msg	Delay before repeat	Délai avant répétition
 # userland/desktop/locale/settings.keys:113
-msg	Acceleration	Accélération
-# userland/desktop/locale/settings.keys:114, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	Aucun
+msg	Short	Court
+# userland/desktop/locale/settings.keys:114
+msg	Long	Long
 # userland/desktop/locale/settings.keys:115
-msg	Mild	Faible
-# userland/desktop/locale/settings.keys:116
-msg	Medium	Moyenne
+msg	Acceleration	Accélération
+# userland/desktop/locale/settings.keys:116, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	Aucun
 # userland/desktop/locale/settings.keys:117
-msg	Strong	Forte
+msg	Mild	Faible
 # userland/desktop/locale/settings.keys:118
-msg	English (US)	Anglais (US)
+msg	Medium	Moyenne
 # userland/desktop/locale/settings.keys:119
-msg	English (US, International)	Anglais (US international)
+msg	Strong	Forte
 # userland/desktop/locale/settings.keys:120
-msg	French (AZERTY)	Français (AZERTY)
+msg	English (US)	Anglais (US)
 # userland/desktop/locale/settings.keys:121
-msg	Spanish	Espagnol
+msg	English (US, International)	Anglais (US international)
 # userland/desktop/locale/settings.keys:122
-msg	German	Allemand
+msg	French (AZERTY)	Français (AZERTY)
 # userland/desktop/locale/settings.keys:123
-msg	Japanese (JIS)	Japonais (JIS)
+msg	Spanish	Espagnol
+# userland/desktop/locale/settings.keys:124
+msg	German	Allemand
 # userland/desktop/locale/settings.keys:125
+msg	Japanese (JIS)	Japonais (JIS)
+# userland/desktop/locale/settings.keys:127
 msg	Files here	Fichiers ici
-# userland/desktop/locale/settings.keys:126
-msg	Other folders	Autres dossiers
 # userland/desktop/locale/settings.keys:128
-msg	Address	Adresse
-# userland/desktop/locale/settings.keys:129, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
-msg	Port	Port
+msg	Other folders	Autres dossiers
 # userland/desktop/locale/settings.keys:130
+msg	Address	Adresse
+# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
+msg	Port	Port
+# userland/desktop/locale/settings.keys:132
 msg	Path or queue	Chemin ou file
-# userland/desktop/locale/settings.keys:131
+# userland/desktop/locale/settings.keys:133
 msg	Name	Nom
-# userland/desktop/locale/settings.keys:135
+# userland/desktop/locale/settings.keys:137
 msg	Audio	Audio
-# userland/desktop/locale/settings.keys:136
+# userland/desktop/locale/settings.keys:138
 msg	Computer	Ordinateur
-# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-network.c:1179
 msg	IPv4 address	Adresse IPv4
-# userland/desktop/locale/settings.keys:139, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:141, userland/desktop/settings/page-network.c:1180
 msg	Subnet mask	Masque de sous-réseau
-# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-wired.c:100
+# userland/desktop/locale/settings.keys:142, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	Routeur IPv4
-# userland/desktop/locale/settings.keys:141
-msg	DNS server 1	Serveur DNS 1
-# userland/desktop/locale/settings.keys:142
-msg	DNS server 2	Serveur DNS 2
 # userland/desktop/locale/settings.keys:143
-msg	Optional	Facultatif
+msg	DNS server 1	Serveur DNS 1
 # userland/desktop/locale/settings.keys:144
-msg	From DHCP when empty	Via DHCP si vide
+msg	DNS server 2	Serveur DNS 2
+# userland/desktop/locale/settings.keys:145
+msg	Optional	Facultatif
 # userland/desktop/locale/settings.keys:146
-msg	Tokyo	Tokyo
-# userland/desktop/locale/settings.keys:147
-msg	Seoul	Séoul
+msg	From DHCP when empty	Via DHCP si vide
 # userland/desktop/locale/settings.keys:148
-msg	Shanghai	Shanghai
+msg	Tokyo	Tokyo
 # userland/desktop/locale/settings.keys:149
-msg	Taipei	Taipei
+msg	Seoul	Séoul
 # userland/desktop/locale/settings.keys:150
-msg	Hong Kong	Hong Kong
+msg	Shanghai	Shanghai
 # userland/desktop/locale/settings.keys:151
-msg	Singapore	Singapour
+msg	Taipei	Taipei
 # userland/desktop/locale/settings.keys:152
-msg	Bangkok	Bangkok
+msg	Hong Kong	Hong Kong
 # userland/desktop/locale/settings.keys:153
-msg	Kolkata	Calcutta
+msg	Singapore	Singapour
 # userland/desktop/locale/settings.keys:154
-msg	Dubai	Dubaï
+msg	Bangkok	Bangkok
 # userland/desktop/locale/settings.keys:155
-msg	London	Londres
+msg	Kolkata	Calcutta
 # userland/desktop/locale/settings.keys:156
-msg	Paris	Paris
+msg	Dubai	Dubaï
 # userland/desktop/locale/settings.keys:157
-msg	Berlin	Berlin
+msg	London	Londres
 # userland/desktop/locale/settings.keys:158
-msg	Madrid	Madrid
+msg	Paris	Paris
 # userland/desktop/locale/settings.keys:159
-msg	Rome	Rome
+msg	Berlin	Berlin
 # userland/desktop/locale/settings.keys:160
-msg	Moscow	Moscou
+msg	Madrid	Madrid
 # userland/desktop/locale/settings.keys:161
-msg	New York	New York
+msg	Rome	Rome
 # userland/desktop/locale/settings.keys:162
-msg	Chicago	Chicago
+msg	Moscow	Moscou
 # userland/desktop/locale/settings.keys:163
-msg	Denver	Denver
+msg	New York	New York
 # userland/desktop/locale/settings.keys:164
-msg	Los Angeles	Los Angeles
+msg	Chicago	Chicago
 # userland/desktop/locale/settings.keys:165
-msg	Anchorage	Anchorage
+msg	Denver	Denver
 # userland/desktop/locale/settings.keys:166
-msg	Honolulu	Honolulu
+msg	Los Angeles	Los Angeles
 # userland/desktop/locale/settings.keys:167
-msg	Toronto	Toronto
+msg	Anchorage	Anchorage
 # userland/desktop/locale/settings.keys:168
-msg	Mexico City	Mexico
+msg	Honolulu	Honolulu
 # userland/desktop/locale/settings.keys:169
-msg	Sao Paulo	São Paulo
+msg	Toronto	Toronto
 # userland/desktop/locale/settings.keys:170
-msg	Sydney	Sydney
+msg	Mexico City	Mexico
 # userland/desktop/locale/settings.keys:171
-msg	Perth	Perth
+msg	Sao Paulo	São Paulo
 # userland/desktop/locale/settings.keys:172
-msg	Auckland	Auckland
+msg	Sydney	Sydney
 # userland/desktop/locale/settings.keys:173
-msg	Cairo	Le Caire
+msg	Perth	Perth
 # userland/desktop/locale/settings.keys:174
-msg	Johannesburg	Johannesburg
+msg	Auckland	Auckland
 # userland/desktop/locale/settings.keys:175
+msg	Cairo	Le Caire
+# userland/desktop/locale/settings.keys:176
+msg	Johannesburg	Johannesburg
+# userland/desktop/locale/settings.keys:177
 msg	UTC	UTC
 # userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
 msg	Cancel	Annuler
-# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:260
+# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	Fermer
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:250
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
 msg	Back	Retour
 # userland/desktop/settings/network.c:381, userland/desktop/settings/network.c:431, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Connexion à {1}...
@@ -1281,31 +1285,31 @@ msg	Some items could not be removed from the Trash ({1}).	Certains éléments n'
 msg	Search settings	Rechercher dans les réglages
 # userland/desktop/settings/ui.c:589
 msg	Search	Rechercher
-# userland/desktop/settings/welcome.c:167, userland/desktop/settings/welcome.c:168
+# userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	Ignorer
-# userland/desktop/settings/welcome.c:256
+# userland/desktop/settings/welcome.c:264
 msg	Next	Suivant
-# userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/welcome.c:266
 msg	Start using {1}	Commencer à utiliser {1}
-# userland/desktop/settings/welcome.c:427
+# userland/desktop/settings/welcome.c:435
 msg	Files could not be opened. Open it from App Home.	Impossible d'ouvrir Fichiers. Ouvrez-le depuis App Home.
-# userland/desktop/settings/welcome.c:441
+# userland/desktop/settings/welcome.c:449
 msg	The installer could not be started. Open it from App Home.	Impossible de lancer l'installateur. Ouvrez-le depuis App Home.
-# userland/desktop/settings/welcome.c:568
+# userland/desktop/settings/welcome.c:593
 msg	Welcome to {1}, {2}	Bienvenue dans {1}, {2}
-# userland/desktop/settings/welcome.c:575
+# userland/desktop/settings/welcome.c:600
 msg	Let's set up a few things. You can change each of them later in Settings.	Configurons quelques éléments. Vous pourrez les modifier plus tard dans Réglages.
-# userland/desktop/settings/welcome.c:611
+# userland/desktop/settings/welcome.c:636
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} fonctionne depuis son image d'installation. Vous pouvez l'installer sur le disque maintenant, ou plus tard depuis App Home.
-# userland/desktop/settings/welcome.c:616
+# userland/desktop/settings/welcome.c:641
 msg	Install to this PC	Installer sur ce PC
-# userland/desktop/settings/welcome.c:645
+# userland/desktop/settings/welcome.c:670
 msg	There is no scale to choose now. Press Next to go on.	Aucune échelle à choisir maintenant. Appuyez sur Suivant pour continuer.
-# userland/desktop/settings/welcome.c:795
+# userland/desktop/settings/welcome.c:820
 msg	Try the key again, or press Next and connect later in Settings.	Réessayez la clé, ou appuyez sur Suivant pour vous connecter plus tard dans Réglages.
-# userland/desktop/settings/welcome.c:804
+# userland/desktop/settings/welcome.c:829
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Aucune connexion Wi-Fi ni filaire détectée. Appuyez sur Suivant ; Réglages > Ethernet ou Wi-Fi permet de vous connecter plus tard.
-# userland/desktop/settings/welcome.c:865
+# userland/desktop/settings/welcome.c:890
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	L'écran d'accueil n'a pas pu être marqué comme terminé ; il réapparaîtra à la prochaine connexion. Appuyez à nouveau pour continuer.
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	Seul un membre du groupe network peut modifier les paramètres filaires.

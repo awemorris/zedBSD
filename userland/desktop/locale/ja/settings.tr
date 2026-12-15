@@ -124,202 +124,206 @@ msg	Languages and input	言語と入力
 # userland/desktop/locale/settings.keys:67
 msg	How you type, and the language of the desktop's words.	入力のしかたと、デスクトップの言葉の言語。
 # userland/desktop/locale/settings.keys:68
-msg	Keys to know	覚えておきたいキー
+msg	Your time zone	あなたの時間帯
 # userland/desktop/locale/settings.keys:69
-msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
+msg	The time for everyone on this computer.	このコンピューターを使う全員に共通の時刻です。
 # userland/desktop/locale/settings.keys:70
-msg	You are all set	準備ができました
+msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:71
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
+msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
 # userland/desktop/locale/settings.keys:72
-msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
+msg	You are all set	準備ができました
 # userland/desktop/locale/settings.keys:73
-msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
 # userland/desktop/locale/settings.keys:74
-msg	Switch between windows	ウインドウを切り替える
+msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
 # userland/desktop/locale/settings.keys:75
-msg	Lock the screen	画面をロック
+msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
 # userland/desktop/locale/settings.keys:76
-msg	Move between desktops	デスクトップを移る
+msg	Switch between windows	ウインドウを切り替える
 # userland/desktop/locale/settings.keys:77
-msg	Switch the input language	入力の言語を切り替える
+msg	Lock the screen	画面をロック
+# userland/desktop/locale/settings.keys:78
+msg	Move between desktops	デスクトップを移る
 # userland/desktop/locale/settings.keys:79
-msg	Blue	青
-# userland/desktop/locale/settings.keys:80
-msg	Purple	紫
+msg	Switch the input language	入力の言語を切り替える
 # userland/desktop/locale/settings.keys:81
-msg	Pink	ピンク
+msg	Blue	青
 # userland/desktop/locale/settings.keys:82
-msg	Red	赤
+msg	Purple	紫
 # userland/desktop/locale/settings.keys:83
-msg	Orange	オレンジ
+msg	Pink	ピンク
 # userland/desktop/locale/settings.keys:84
-msg	Yellow	黄
+msg	Red	赤
 # userland/desktop/locale/settings.keys:85
-msg	Green	緑
+msg	Orange	オレンジ
 # userland/desktop/locale/settings.keys:86
-msg	Graphite	グラファイト
+msg	Yellow	黄
+# userland/desktop/locale/settings.keys:87
+msg	Green	緑
 # userland/desktop/locale/settings.keys:88
-msg	Mail	メール
-# userland/desktop/locale/settings.keys:89
-msg	Calendar	カレンダー
+msg	Graphite	グラファイト
 # userland/desktop/locale/settings.keys:90
+msg	Mail	メール
+# userland/desktop/locale/settings.keys:91
+msg	Calendar	カレンダー
+# userland/desktop/locale/settings.keys:92
 msg	Phone	電話
-# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-notifications.c:96
 msg	Browser	ブラウザー
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:350
 msg	Output Device	出力デバイス
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:382
 msg	Input Device	入力デバイス
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:351
 msg	Sound service	サウンドサービス
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	デバイス
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:353
 msg	No output devices	出力デバイスがありません
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:384
 msg	No input devices	入力デバイスがありません
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:416
 msg	Audio Format	音声フォーマット
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:418
 msg	Format	フォーマット
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:418
 msg	No audio formats	音声フォーマットがありません
-# userland/desktop/locale/settings.keys:103
+# userland/desktop/locale/settings.keys:105
 msg	Chinese (Pinyin)	中国語（ピンイン）
-# userland/desktop/locale/settings.keys:104
-msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
 # userland/desktop/locale/settings.keys:106
-msg	Pointer speed	ポインター速度
-# userland/desktop/locale/settings.keys:107
-msg	Slow	遅い
+msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
 # userland/desktop/locale/settings.keys:108
-msg	Fast	速い
+msg	Pointer speed	ポインター速度
 # userland/desktop/locale/settings.keys:109
-msg	Repeat rate	リピート速度
+msg	Slow	遅い
 # userland/desktop/locale/settings.keys:110
-msg	Delay before repeat	リピート開始までの遅延
+msg	Fast	速い
 # userland/desktop/locale/settings.keys:111
-msg	Short	短い
+msg	Repeat rate	リピート速度
 # userland/desktop/locale/settings.keys:112
-msg	Long	長い
+msg	Delay before repeat	リピート開始までの遅延
 # userland/desktop/locale/settings.keys:113
-msg	Acceleration	加速度
-# userland/desktop/locale/settings.keys:114, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	なし
+msg	Short	短い
+# userland/desktop/locale/settings.keys:114
+msg	Long	長い
 # userland/desktop/locale/settings.keys:115
-msg	Mild	弱
-# userland/desktop/locale/settings.keys:116
-msg	Medium	中
+msg	Acceleration	加速度
+# userland/desktop/locale/settings.keys:116, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	なし
 # userland/desktop/locale/settings.keys:117
-msg	Strong	強
+msg	Mild	弱
 # userland/desktop/locale/settings.keys:118
-msg	English (US)	英語 (US)
+msg	Medium	中
 # userland/desktop/locale/settings.keys:119
-msg	English (US, International)	英語 (US インターナショナル)
+msg	Strong	強
 # userland/desktop/locale/settings.keys:120
-msg	French (AZERTY)	フランス語 (AZERTY)
+msg	English (US)	英語 (US)
 # userland/desktop/locale/settings.keys:121
-msg	Spanish	スペイン語
+msg	English (US, International)	英語 (US インターナショナル)
 # userland/desktop/locale/settings.keys:122
-msg	German	ドイツ語
+msg	French (AZERTY)	フランス語 (AZERTY)
 # userland/desktop/locale/settings.keys:123
-msg	Japanese (JIS)	日本語 (JIS)
+msg	Spanish	スペイン語
+# userland/desktop/locale/settings.keys:124
+msg	German	ドイツ語
 # userland/desktop/locale/settings.keys:125
+msg	Japanese (JIS)	日本語 (JIS)
+# userland/desktop/locale/settings.keys:127
 msg	Files here	このフォルダーのファイル
-# userland/desktop/locale/settings.keys:126
-msg	Other folders	その他のフォルダー
 # userland/desktop/locale/settings.keys:128
-msg	Address	アドレス
-# userland/desktop/locale/settings.keys:129, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
-msg	Port	ポート
+msg	Other folders	その他のフォルダー
 # userland/desktop/locale/settings.keys:130
+msg	Address	アドレス
+# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
+msg	Port	ポート
+# userland/desktop/locale/settings.keys:132
 msg	Path or queue	パスまたはキュー
-# userland/desktop/locale/settings.keys:131
+# userland/desktop/locale/settings.keys:133
 msg	Name	名前
-# userland/desktop/locale/settings.keys:135
+# userland/desktop/locale/settings.keys:137
 msg	Audio	オーディオ
-# userland/desktop/locale/settings.keys:136
+# userland/desktop/locale/settings.keys:138
 msg	Computer	コンピューター
-# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-network.c:1179
 msg	IPv4 address	IPv4 アドレス
-# userland/desktop/locale/settings.keys:139, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:141, userland/desktop/settings/page-network.c:1180
 msg	Subnet mask	サブネットマスク
-# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-wired.c:100
+# userland/desktop/locale/settings.keys:142, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	IPv4 ルーター
-# userland/desktop/locale/settings.keys:141
-msg	DNS server 1	DNS サーバー 1
-# userland/desktop/locale/settings.keys:142
-msg	DNS server 2	DNS サーバー 2
 # userland/desktop/locale/settings.keys:143
-msg	Optional	任意
+msg	DNS server 1	DNS サーバー 1
 # userland/desktop/locale/settings.keys:144
-msg	From DHCP when empty	空欄時は DHCP から取得
+msg	DNS server 2	DNS サーバー 2
+# userland/desktop/locale/settings.keys:145
+msg	Optional	任意
 # userland/desktop/locale/settings.keys:146
-msg	Tokyo	東京
-# userland/desktop/locale/settings.keys:147
-msg	Seoul	ソウル
+msg	From DHCP when empty	空欄時は DHCP から取得
 # userland/desktop/locale/settings.keys:148
-msg	Shanghai	上海
+msg	Tokyo	東京
 # userland/desktop/locale/settings.keys:149
-msg	Taipei	台北
+msg	Seoul	ソウル
 # userland/desktop/locale/settings.keys:150
-msg	Hong Kong	香港
+msg	Shanghai	上海
 # userland/desktop/locale/settings.keys:151
-msg	Singapore	シンガポール
+msg	Taipei	台北
 # userland/desktop/locale/settings.keys:152
-msg	Bangkok	バンコク
+msg	Hong Kong	香港
 # userland/desktop/locale/settings.keys:153
-msg	Kolkata	コルカタ
+msg	Singapore	シンガポール
 # userland/desktop/locale/settings.keys:154
-msg	Dubai	ドバイ
+msg	Bangkok	バンコク
 # userland/desktop/locale/settings.keys:155
-msg	London	ロンドン
+msg	Kolkata	コルカタ
 # userland/desktop/locale/settings.keys:156
-msg	Paris	パリ
+msg	Dubai	ドバイ
 # userland/desktop/locale/settings.keys:157
-msg	Berlin	ベルリン
+msg	London	ロンドン
 # userland/desktop/locale/settings.keys:158
-msg	Madrid	マドリード
+msg	Paris	パリ
 # userland/desktop/locale/settings.keys:159
-msg	Rome	ローマ
+msg	Berlin	ベルリン
 # userland/desktop/locale/settings.keys:160
-msg	Moscow	モスクワ
+msg	Madrid	マドリード
 # userland/desktop/locale/settings.keys:161
-msg	New York	ニューヨーク
+msg	Rome	ローマ
 # userland/desktop/locale/settings.keys:162
-msg	Chicago	シカゴ
+msg	Moscow	モスクワ
 # userland/desktop/locale/settings.keys:163
-msg	Denver	デンバー
+msg	New York	ニューヨーク
 # userland/desktop/locale/settings.keys:164
-msg	Los Angeles	ロサンゼルス
+msg	Chicago	シカゴ
 # userland/desktop/locale/settings.keys:165
-msg	Anchorage	アンカレッジ
+msg	Denver	デンバー
 # userland/desktop/locale/settings.keys:166
-msg	Honolulu	ホノルル
+msg	Los Angeles	ロサンゼルス
 # userland/desktop/locale/settings.keys:167
-msg	Toronto	トロント
+msg	Anchorage	アンカレッジ
 # userland/desktop/locale/settings.keys:168
-msg	Mexico City	メキシコシティ
+msg	Honolulu	ホノルル
 # userland/desktop/locale/settings.keys:169
-msg	Sao Paulo	サンパウロ
+msg	Toronto	トロント
 # userland/desktop/locale/settings.keys:170
-msg	Sydney	シドニー
+msg	Mexico City	メキシコシティ
 # userland/desktop/locale/settings.keys:171
-msg	Perth	パース
+msg	Sao Paulo	サンパウロ
 # userland/desktop/locale/settings.keys:172
-msg	Auckland	オークランド
+msg	Sydney	シドニー
 # userland/desktop/locale/settings.keys:173
-msg	Cairo	カイロ
+msg	Perth	パース
 # userland/desktop/locale/settings.keys:174
-msg	Johannesburg	ヨハネスブルグ
+msg	Auckland	オークランド
 # userland/desktop/locale/settings.keys:175
+msg	Cairo	カイロ
+# userland/desktop/locale/settings.keys:176
+msg	Johannesburg	ヨハネスブルグ
+# userland/desktop/locale/settings.keys:177
 msg	UTC	UTC
 # userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
 msg	Cancel	キャンセル
-# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:260
+# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	閉じる
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:250
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
 msg	Back	戻る
 # userland/desktop/settings/network.c:381, userland/desktop/settings/network.c:431, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	{1} に接続中...
@@ -1281,31 +1285,31 @@ msg	Some items could not be removed from the Trash ({1}).	ゴミ箱から一部�
 msg	Search settings	設定を検索
 # userland/desktop/settings/ui.c:589
 msg	Search	検索
-# userland/desktop/settings/welcome.c:167, userland/desktop/settings/welcome.c:168
+# userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	スキップ
-# userland/desktop/settings/welcome.c:256
+# userland/desktop/settings/welcome.c:264
 msg	Next	次へ
-# userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/welcome.c:266
 msg	Start using {1}	{1} を使い始める
-# userland/desktop/settings/welcome.c:427
+# userland/desktop/settings/welcome.c:435
 msg	Files could not be opened. Open it from App Home.	Files を開けませんでした。App Home から開いてください。
-# userland/desktop/settings/welcome.c:441
+# userland/desktop/settings/welcome.c:449
 msg	The installer could not be started. Open it from App Home.	インストーラを起動できませんでした。App Home から開いてください。
-# userland/desktop/settings/welcome.c:568
+# userland/desktop/settings/welcome.c:593
 msg	Welcome to {1}, {2}	{1} へようこそ、{2} さん
-# userland/desktop/settings/welcome.c:575
+# userland/desktop/settings/welcome.c:600
 msg	Let's set up a few things. You can change each of them later in Settings.	いくつか設定しましょう。どれもあとで設定から変えられます。
-# userland/desktop/settings/welcome.c:611
+# userland/desktop/settings/welcome.c:636
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} はインストール用のイメージから動いています。この PC のディスクへ今インストールすることも、あとで App Home から行うこともできます。
-# userland/desktop/settings/welcome.c:616
+# userland/desktop/settings/welcome.c:641
 msg	Install to this PC	この PC にインストール
-# userland/desktop/settings/welcome.c:645
+# userland/desktop/settings/welcome.c:670
 msg	There is no scale to choose now. Press Next to go on.	今は選べる拡大率がありません。「次へ」で進みます。
-# userland/desktop/settings/welcome.c:795
+# userland/desktop/settings/welcome.c:820
 msg	Try the key again, or press Next and connect later in Settings.	キーをもう一度試すか、「次へ」を押してあとで設定から接続してください。
-# userland/desktop/settings/welcome.c:804
+# userland/desktop/settings/welcome.c:829
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > LAN」または「Wi-Fi」から接続できます。
-# userland/desktop/settings/welcome.c:865
+# userland/desktop/settings/welcome.c:890
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	network グループのメンバーのみが有線設定を変更できます。
