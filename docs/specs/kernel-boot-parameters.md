@@ -265,7 +265,7 @@ loaders do not read these keys.
 
 | Key held | Change to the record | Screen |
 | --- | --- | --- |
-| Ctrl (either) | every `kmsg=` and `logo=` token removed, `kmsg=console` appended | no logo; 640x480 is requested when `video=` names no mode |
+| Ctrl (either) | every `kmsg=` and `logo=` token removed, `panic.action=halt` appended unless the record has a `panic.action=`, then `kmsg=console` appended | no logo; 640x480 is requested when `video=` names no mode |
 | Shift (either) | every `login=` token removed, `login=console` appended | logo as configured |
 | both | both rewrites | no logo |
 | neither | unchanged | unchanged |
@@ -277,14 +277,18 @@ loaders do not read these keys.
   firmware that reports held state, and Shift with a letter may not be
   reported as Shift, so Space is used.
 - Ctrl shows kernel messages from the start, so the last message before a
-  stop stays on the screen. Shift makes `sessiond` give up and starts the
-  console getty. Ctrl alone keeps `login=graphical`, so the display driver
+  stop stays on the screen. It also adds `panic.action=halt` (section 13), so
+  that a panic does not reset the machine after its wait and wipe that
+  screen; a `panic.action=` the configuration already has, with either value,
+  is kept and nothing is added, because the kernel refuses a name given twice.
+  Shift makes `sessiond` give up and starts the console getty. Ctrl alone keeps `login=graphical`, so the display driver
   and the greeter may still take the screen later.
 - Tokens are matched by their whole name, never by a value
   (`rootpart=PARTLABEL=kmsg=quiet` is kept). Dropping comes before appending
   because a name may not occur twice. An appended token that would exceed
   3071 bytes is left out; the kernel's default for an absent `kmsg=` or
-  `login=` is `console`, so the meaning holds.
+  `login=` is `console`, so the meaning holds. `panic.action=halt` is
+  appended before `kmsg=console`, so a record with little room keeps it first.
 - The loader prints `Boot: kernel messages (Ctrl)`, `Boot: console login
   (Shift)` and `A64 PARAMS OVERRIDE <record>` to the firmware console and
   debug port; on screen these are best effort. `dmesg` keeps the record the
@@ -651,7 +655,9 @@ A machine that must stay stopped for a test or a debugger is started with
 `panic.action=halt`: add the line `panic.action=halt` to `zedbsd.cfg` on a PC,
 or ` panic.action=halt` to the line in `cmdline.txt` on a Raspberry Pi 5. On a
 PC with the UEFI loader, a one-time `zedonce.cfg` carrying that line holds one
-boot only. A panic test is started the same way:
+boot only, and holding Ctrl while the loader starts (section 8) adds it for
+that one boot when the configuration has no `panic.action=` of its own. A
+panic test is started the same way:
 
 ```text
 panic.test=60            # fatal after 60 s, then the wait and the reset
