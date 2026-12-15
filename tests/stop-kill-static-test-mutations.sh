@@ -3,10 +3,10 @@
 #
 #   sh tests/stop-kill-static-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of one of the four files the
-# static test reads (syscall.c, tty.c, process.c, signal.c); the copies are
-# laid out under WORKDIR as a small tree, and the static test, run on that
-# tree, must FAIL (its log holds a "FAIL:" line).  Prints `skN: KILLED` or
+# Each mutation changes one thing in a copy of one of the files the static
+# test reads (syscall.c, tty.c, process.c, signal.c, exec.c, ptrace.c); the
+# copies are laid out under WORKDIR as a small tree, and the static test, run
+# on that tree, must FAIL (its log holds a "FAIL:" line).  Prints `skN: KILLED` or
 # `skN: SURVIVED` and a last line with the count; exits 1 if any mutation
 # survived or did not apply.  The unmutated tree must PASS first.  The tree's
 # source is not changed.
@@ -21,7 +21,8 @@ survived=0
 n=0
 
 # The files of the tree the test reads, relative to the root.
-FILES="src/kern/syscall.c src/kern/tty/tty.c src/kern/proc/process.c src/kern/proc/signal.c"
+FILES="src/kern/syscall.c src/kern/tty/tty.c src/kern/proc/process.c src/kern/proc/signal.c \
+	src/kern/exec/exec.c src/kern/proc/ptrace.c"
 
 # make_tree DIR: copies the files the test reads into a tree under DIR.
 make_tree() {
@@ -137,6 +138,34 @@ mutate sk7 src/kern/proc/signal.c '	/* A thread retired while it delivered exits
 		HAL_FATAL("user-return callback returned with IRQs disabled");
 	if (curthread != NULL && curthread->terminate_requested)
 		thread_exit(0);'
+
+# sk8: the exec stop is not preceded by the end of an open stop.
+mutate sk8 src/kern/exec/exec.c '		if (process_stop_requested(curthread))
+			process_stop_current(0);
+' ''
+# sk9: the open stop is finished after the exec stop begins.
+mutate sk9 src/kern/exec/exec.c '		if (process_stop_requested(curthread))
+			process_stop_current(0);
+		(void)process_trace_stop(PTRACE_STOP_EXEC, SIGTRAP, NULL);' '		(void)process_trace_stop(PTRACE_STOP_EXEC, SIGTRAP, NULL);
+		if (process_stop_requested(curthread))
+			process_stop_current(0);'
+# sk10: the open stop is finished whether or not one is requested.
+mutate sk10 src/kern/exec/exec.c '		if (process_stop_requested(curthread))
+			process_stop_current(0);' '		process_stop_current(0);'
+# sk11: the open stop is finished for an untraced process too.
+mutate sk11 src/kern/exec/exec.c '	if (process->traced) {
+		/*
+		 * A stop that was under way' '	if (process_stop_requested(curthread))
+		process_stop_current(0);
+	if (process->traced) {
+		/*
+		 * A stop that was under way' '		if (process_stop_requested(curthread))
+			process_stop_current(0);
+		(void)process_trace_stop' '		(void)process_trace_stop'
+# sk12: trace_thread has no fallback to a live thread.
+mutate sk12 src/kern/proc/ptrace.c '	if (requested == 0) {' '	if (0) {'
+# sk13: the trace record of a stop no trace stop joined is not written.
+mutate sk13 src/kern/proc/process.c '			if (process->traced && !process->trace_stopped) {' '			if (0) {'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

@@ -2360,6 +2360,26 @@ process_stop_current(
 			process->wait_stopped = 1;
 			process->wait_continued = 0;
 			notify = 1;
+
+			/*
+			 * A traced process that stops without one of its
+			 * threads going through process_trace_stop() (a
+			 * stop signal taken at the return of an interrupted
+			 * call, for one) still has to tell its tracer which
+			 * thread to continue and why it stopped; without it
+			 * a request naming the stop finds no thread.  A stop
+			 * a trace stop joined already carries its own record
+			 * and keeps it.
+			 */
+			if (process->traced && !process->trace_stopped) {
+				process->trace_thread = curthread->tid;
+				process->trace_stop_kind = PTRACE_STOP_SIGNAL;
+				process->trace_signal = -1;
+				kern_memset(&process->trace_siginfo, 0,
+				    sizeof(process->trace_siginfo));
+				process->trace_siginfo.si_signo =
+				    process->stop_signo;
+			}
 		}
 
 		if (notify) {

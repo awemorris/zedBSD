@@ -159,5 +159,28 @@ mutate rm4 '		if (member != thread &&
 		    member->stop_generation == process->stop_generation)
 			(void)member;'
 
+# tr1: a stop no trace stop took leaves no record for the tracer.
+mutate tr1 '			if (process->traced && !process->trace_stopped) {' '			if (0 && process->traced && !process->trace_stopped) {'
+# tr2: the record is written over the one a joined trace stop wrote.
+mutate tr2 '			if (process->traced && !process->trace_stopped) {' '			if (process->traced) {'
+# tr3: the record is written for a process nobody traces too.
+mutate tr3 '			if (process->traced && !process->trace_stopped) {' '			if (!process->trace_stopped) {'
+# tr4: the record names no thread.
+mutate tr4 '				process->trace_thread = curthread->tid;
+				process->trace_stop_kind = PTRACE_STOP_SIGNAL;' '				process->trace_stop_kind = PTRACE_STOP_SIGNAL;'
+# tr5: the record names the wrong kind of stop.
+mutate tr5 '				process->trace_stop_kind = PTRACE_STOP_SIGNAL;
+				process->trace_signal = -1;' '				process->trace_signal = -1;'
+# tr6: the record leaves the signal the tracer last chose in place.
+mutate tr6 '				process->trace_signal = -1;
+				kern_memset(&process->trace_siginfo, 0,' '				kern_memset(&process->trace_siginfo, 0,'
+# tr7: the record leaves the description of the earlier stop in place.
+mutate tr7 '				kern_memset(&process->trace_siginfo, 0,
+				    sizeof(process->trace_siginfo));
+				process->trace_siginfo.si_signo =' '				process->trace_siginfo.si_signo ='
+# tr8: the record carries no stop signal.
+mutate tr8 '				process->trace_siginfo.si_signo =
+				    process->stop_signo;' '				process->trace_siginfo.si_signo = 0;'
+
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
