@@ -49,14 +49,15 @@ struct mount;
  *
  * Each cache object holds a read handle and may hold a writer handle, two
  * slots of the table of open file descriptions, and the cache must leave
- * the table to the processes: it takes at most a quarter of it, which an
- * eighth of the table's size gives.  A machine with a small table gets a
- * small cache.
+ * the table to the processes.  Its size follows from the least the table
+ * may be (KERN_FILE_MAX), an eighth of it, so the cache takes at most a
+ * quarter of the least table, and a smaller share of a table that has
+ * grown.  A machine with a small table gets a small cache.
  */
 #define VM_OBJECT_CACHE_OBJECTS		(KERN_FILE_MAX / 8U)
 _Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
 	       VM_OBJECT_CACHE_OBJECTS <= KERN_FILE_MAX / 8U,
-	       "the page cache's file objects must fit in a quarter of the file table");
+	       "the page cache's file objects must fit in a quarter of the least file table");
 /* How many cheapest objects one eviction tries when a page walk finds them busy. */
 #define VM_OBJECT_EVICT_ATTEMPTS	8U
 #define VM_OBJECT_CACHE_PAGES		16U /* Bounded transfer vector, not retention. */

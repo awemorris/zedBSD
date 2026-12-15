@@ -64,6 +64,7 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("cpuperf.hwp"),
 	PARAMETER_NAME("watchdog"),
 	PARAMETER_NAME("watchdog.stop"),
+	PARAMETER_NAME("file.limit"),
 	/*
 	 * logo= names the picture the boot loader draws; the loader keeps it
 	 * in the line it hands over.  The kernel knows the name only so that
@@ -100,6 +101,7 @@ static int parameter_separator(char character);
 static int parameter_word(enum kern_boot_parameter_key key, const char *value, size_t length);
 static int parameter_text_is(const char *value, size_t length, const char *word);
 static int parameter_seconds(enum kern_boot_parameter_key key, const char *value, size_t length);
+static int parameter_count(const char *value, size_t length);
 static int display_mode_number(const char *text, size_t length, size_t *position, uint32_t maximum, uint32_t *value);
 static size_t skip_separators(const char *text, size_t position, size_t length);
 static int selector_text(const char *text, size_t maximum, int device_name);
@@ -364,6 +366,15 @@ kern_boot_parameters_parse(
 			}
 		}
 
+		/* file.limit= gives a number of open files. */
+		if (key == KERN_BOOT_PARAMETER_FILE_LIMIT) {
+			error = parameter_count(parameters->storage + value_start, value_length);
+			if (error != 0) {
+				error = parse_error(parameters, error);
+				return error;
+			}
+		}
+
 		/* display.mode= is a mode written WxH or WxH@R. */
 		if (key == KERN_BOOT_PARAMETER_DISPLAY_MODE) {
 			error = kern_boot_display_mode_parse(parameters->storage + value_start, value_length, &mode_width, &mode_height, &mode_refresh);
@@ -596,6 +607,32 @@ parameter_seconds(
 	}
 
 	/* Succeeded: a number of seconds. */
+	return 0;
+}
+
+/*
+ * Checks the value of file.limit= (a number of open files): one to nine
+ * decimal digits.  The file table reads it when it is set up and brings
+ * the number into its own range.
+ */
+static int
+parameter_count(
+	const char *value,
+	size_t length)
+{
+	size_t index;
+
+	/* Refuses an empty value or one longer than nine digits. */
+	if (length == 0U || length > 9U)
+		return EINVAL;
+
+	/* Refuses anything but decimal digits. */
+	for (index = 0; index < length; index++) {
+		if (value[index] < '0' || value[index] > '9')
+			return EINVAL;
+	}
+
+	/* Succeeded: a number. */
 	return 0;
 }
 

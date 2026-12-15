@@ -38,6 +38,7 @@ mac0=
 display= display.mode= i915.start= i915.debug= i915.gen9= xe.start= xe.debug=
 dc8200.zerocopy=
 cpuperf= cpuperf.hwp= watchdog= watchdog.stop=
+file.limit=
 logo=                  (the boot loader's; passed over unchecked)
 uefi-runtime=          (the boot loader's; passed over unchecked)
 desktop_balancer=      (only in a kernel built with the desktop thread balancer)
@@ -451,6 +452,17 @@ scheduler or a panic lets the counter expire and resets the machine.
 (at most 86400) after arming, to show the reset; it has no effect without
 `watchdog=`. The parser accepts a decimal number of at most six digits (and
 `off` for `watchdog=`); the driver checks the range.
+
+**`file.limit=N`.** The most open files the kernel's table holds. The table
+grows with the machine's memory, one file for every 64 KiB of it (from
+`KERN_FILE_MAX`, which is 2048 on most machines and 256 in a build for a small
+memory, to 1048576 files), and this number sets it lower: below `KERN_FILE_MAX`
+it is `KERN_FILE_MAX`, and above what the memory gives it is what the memory
+gives. It is for trying the
+full table, and the places kept in it for the superuser, on a machine with few
+files open. The value is one to nine decimal digits; anything else is a parse
+error. The kernel log line `kern: file table holds up to N open files` ends
+with `(boot parameter)` when the parameter was given.
 
 **`desktop_balancer=on|off`.** Default `on`; `off` keeps the
 [desktop thread balancer](../architecture/desktop-balancer.md) from starting.

@@ -29,10 +29,12 @@
 #include <stdint.h>
 
 /*
- * How many open file descriptions the whole system has.  A kernel for a
- * machine of a few MiB keeps fewer: each is about 180 bytes of static
- * memory, and such a machine runs a handful of processes.  The size of the
- * page cache's share of them follows from it.
+ * The fewest open file descriptions the whole system may hold.  The pool
+ * of them grows with the machine's memory (file_pool_init() sizes it): it
+ * takes memory as descriptions are opened, and never gives it back, so the
+ * most that were open at once stays taken.  A kernel for a machine of a few
+ * MiB keeps fewer.  The size of the page cache's share of them follows from
+ * this least size.
  */
 #if CONFIG_KERN_SMALL_MEMORY
 #define KERN_FILE_MAX 256U
@@ -306,6 +308,19 @@ file_open_resolved(
 	struct file **result);
 
 int
+file_open_resolved_class(
+	const struct path *resolved,
+	int flags,
+	struct file **result,
+	int privileged);
+
+int
+file_open_resolved_caller(
+	const struct path *resolved,
+	int flags,
+	struct file **result);
+
+int
 file_create_pseudo(
 	const struct file_ops *ops,
 	int flags,
@@ -517,6 +532,13 @@ file_status_flags_update(
 struct inode *
 file_vm_inode(
 	struct file *file);
+
+/*
+ * Sets the pool of open files up for the machine's memory.  The first
+ * description cannot be taken before it.
+ */
+int
+file_pool_init(void);
 
 void
 file_pool_reset(void);

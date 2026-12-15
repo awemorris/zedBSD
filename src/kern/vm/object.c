@@ -830,7 +830,8 @@ retry_lookup:
 			return EOPNOTSUPP;
 		}
 
-		error = file_open_resolved(&file->f_path, O_RDONLY | O_NOFOLLOW, &object->file);
+		error = file_open_resolved_class(&file->f_path,
+		    O_RDONLY | O_NOFOLLOW, &object->file, 0);
 		if (error != 0) {
 			vm_object_destroy(object);
 			return error;

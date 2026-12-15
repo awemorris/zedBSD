@@ -1449,7 +1449,7 @@ overlay_open_journal(
 		flags = O_RDWR;
 	else
 		flags = O_RDONLY;
-	error = file_open_resolved(&path, flags, &state->journal[slot]);
+	error = file_open_resolved_caller(&path, flags, &state->journal[slot]);
 	path_release(&path);
 
 	/* Reports the failure. */
@@ -3221,9 +3221,10 @@ overlay_copy_up_regular(
 
 	/* Copies the contents. */
 	path_set(&temp_path, parent_upper.p_mount, temp_inode);
-	error = file_open_resolved(&lower, O_RDONLY, &source);
+	error = file_open_resolved_caller(&lower, O_RDONLY, &source);
 	if (error == 0)
-		error = file_open_resolved(&temp_path, O_RDWR, &destination);
+		error = file_open_resolved_caller(&temp_path, O_RDWR,
+		    &destination);
 	buffer = kern_malloc(4096U);
 	if (error == 0 && buffer == NULL)
 		error = ENOMEM;
@@ -4542,7 +4543,7 @@ overlay_directory_empty(
 	/* Reads the first entry of the merged listing. */
 	path_init(&path);
 	path_set(&path, inode->i_mount, inode);
-	error = file_open_resolved(&path, O_RDONLY | O_DIRECTORY, &file);
+	error = file_open_resolved_caller(&path, O_RDONLY | O_DIRECTORY, &file);
 	path_release(&path);
 	if (error != 0)
 		return error;
@@ -4975,7 +4976,7 @@ overlay_regular_open(
 		real_flags = (real_flags & ~O_ACCMODE) | O_RDONLY;
 
 	/* Opens the real file behind the overlay file. */
-	error = file_open_resolved(&visible, real_flags, &info->real);
+	error = file_open_resolved_caller(&visible, real_flags, &info->real);
 	path_release(&visible);
 	if (error != 0) {
 		kern_free(info);
@@ -5263,7 +5264,7 @@ overlay_dir_open_phase(
 	else if (path.p_inode == NULL || path.p_inode->i_type != INODE_DIR)
 		error = ENOENT;
 	else
-		error = file_open_resolved(&path, O_RDONLY | O_DIRECTORY,
+		error = file_open_resolved_caller(&path, O_RDONLY | O_DIRECTORY,
 		    &cursor->active);
 	path_release(&path);
 
@@ -5523,7 +5524,7 @@ overlay_directory_fsync(
 	error = overlay_path_snapshot(file->f_inode, OVERLAY_PATH_UPPER,
 	    &upper_path);
 	if (error == 0) {
-		error = file_open_resolved(&upper_path,
+		error = file_open_resolved_caller(&upper_path,
 		    O_RDONLY | O_DIRECTORY, &upper);
 		path_release(&upper_path);
 		if (error != 0)
@@ -5583,8 +5584,8 @@ overlay_cleanup_temps(
 	 * Deletion can change FAT directory offsets.  Delete one and restart.
 	 */
 	for (;;) {
-		error = file_open_resolved(directory, O_RDONLY | O_DIRECTORY,
-		    &file);
+		error = file_open_resolved_caller(directory,
+		    O_RDONLY | O_DIRECTORY, &file);
 		if (error != 0)
 			return error;
 		eof = 0;
@@ -5631,7 +5632,8 @@ overlay_cleanup_temps(
 	}
 
 	/* With the current directory stable, recursively inspect children. */
-	error = file_open_resolved(directory, O_RDONLY | O_DIRECTORY, &file);
+	error = file_open_resolved_caller(directory, O_RDONLY | O_DIRECTORY,
+	    &file);
 	if (error != 0)
 		return error;
 	eof = 0;

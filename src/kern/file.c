@@ -24,6 +24,8 @@
 #include "kern/cache-memory.h"
 #include "kern/disk.h"
 #include "kern/page.h"
+#include "kern/pmem.h"
+#include "kern/sched.h"
 #include "kern/namei.h"
 #include "kern/cred.h"
 #include "kern/record-lock.h"
@@ -31,6 +33,7 @@
 #include "kern/process.h"
 #include "kern/thread.h"
 #include "kern/vm-object.h"
+#include "kern/boot.h"
 #include "kern/fat.h"
 #include "file-alloc-retry.h"
 #include <kern/kcrt.h>
@@ -46,10 +49,38 @@ static int file_substitute_descriptor(struct inode *inode, int flags,
 #include <uapi/fcntl.h>
 
 /*
- * The open file descriptions of the whole system; KERN_FILE_MAX says how
- * many.
+ * The open file descriptions of the whole system live in a pool that
+ * grows by chunks as they are needed.  The most it may hold follows the
+ * machine's memory, one description for every 64 KiB of it, but never
+ * fewer than KERN_FILE_MAX and never more than FILE_POOL_LIMIT_MAX.
+ *
+ * A chunk is one page of places (FILE_POOL_CHUNK of them, worked out from
+ * the size of a place), so that growing the pool never asks for more than
+ * one page of memory.  A chunk is never given back while the pool lives,
+ * so it is taken straight from the page allocator: taking it from the
+ * kernel heap would use up the small fixed heap, which keeps what the
+ * kernel allocates in small pieces.  The table of the chunks is taken once,
+ * with kern_calloc; a table of two pages or more comes from the page
+ * allocator too, and a smaller one (a small limit) from the fixed heap, once.
  */
-#define FILE_MAX KERN_FILE_MAX
+#define FILE_POOL_BYTES_PER_FILE 65536U
+#define FILE_POOL_LIMIT_MAX 1048576U
+
+/*
+ * How many descriptions at the end of the pool only the superuser and the
+ * kernel itself may take: 1/32 of it, and at least 32 (but no more than a
+ * quarter of a pool that small).
+ *
+ * Who counts as the taker is decided where a description is asked for.
+ * An open or a pipe made for a process, and the handles an overlay opens
+ * inside for it, are charged to that process's credential.  The handles the
+ * page cache keeps open of its own accord are never the reserve's: they
+ * are taken as an unprivileged taker.  The kernel's own opens (a mount,
+ * swap-on) and a call with no process may use the reserve.  A pool that
+ * users have filled to its limit less the reserve can then still be cleared
+ * by a login of the superuser.
+ */
+#define FILE_POOL_RESERVE_MIN 32U
 
 /*
  * How many cached file handles one open gives back before it reports that
@@ -86,9 +117,49 @@ struct file_format_extents {
 	unsigned capacity;
 };
 
-static struct file files[FILE_MAX] VFS_BSS;
+/*
+ * One place of the pool.  The description is the first member, so that a
+ * description gives back its place by a cast.
+ */
+struct file_pool_slot {
+	struct file file;
+	struct file_pool_slot *next_free;
+	uint8_t used;
+};
 
-static uint8_t file_used[FILE_MAX] VFS_BSS;
+/* How many places a chunk of one page holds. */
+#define FILE_POOL_CHUNK \
+	((unsigned)(KERN_PAGE_SIZE / sizeof(struct file_pool_slot)))
+_Static_assert(sizeof(struct file_pool_slot) <= KERN_PAGE_SIZE,
+    "a place of the file pool fits in a page");
+_Static_assert(FILE_POOL_CHUNK * sizeof(struct file_pool_slot) <=
+    KERN_PAGE_SIZE, "a chunk of the file pool is at most a page");
+
+/*
+ * A chunk of the pool, and the physical address its page was taken at,
+ * which the page allocator needs to take the page back.
+ */
+struct file_pool_chunk {
+	struct file_pool_slot *slots;
+	hal_physaddr_t paddr;
+};
+
+struct file_pool_state {
+	struct file_pool_chunk *chunks;
+	struct file_pool_slot *free_list;
+	void *(*alloc)(size_t);
+	void (*release)(void *);
+	void *(*chunk_alloc)(hal_physaddr_t *);
+	void (*chunk_release)(void *, hal_physaddr_t);
+	unsigned chunk_count;
+	unsigned chunk_max;
+	unsigned growing;
+	unsigned limit;
+	unsigned used;
+	unsigned reserve;
+};
+
+static struct file_pool_state file_pool;
 
 static struct spinlock file_pool_lock = {
 	{ 0 }, LOCK_RANK_FILE, "file pool", 0, 0
@@ -176,6 +247,9 @@ static int file_format_collect_extent(uint64_t file_block, uint64_t disk_block, 
 static int file_format_finalize(struct file *file, struct backing_claim *claim, uint64_t size);
 static int file_format_ioctl(struct file *file, uintptr_t argument);
 static struct file * file_alloc(void);
+static struct file * file_alloc_privileged(void);
+static int file_alloc_privileged_for(const struct ucred *cred);
+static struct file * file_alloc_giving_back(int privileged);
 static void file_free(struct file *file);
 static int file_io_is_positional(enum file_io_kind kind);
 static int file_io_is_write(enum file_io_kind kind);
@@ -314,8 +388,7 @@ file_openat_cred(
 	 * not leave a namespace or data side effect behind.  A full table
 	 * first gives back the page cache's idle handles.
 	 */
-	file = file_alloc_retry(file_alloc, vm_object_cache_evict_one,
-	    FILE_ALLOC_EVICT_LIMIT);
+	file = file_alloc_giving_back(file_alloc_privileged_for(cred));
 	if (file == NULL)
 		return ENFILE;
 
@@ -502,13 +575,18 @@ fail_file:
 }
 
 /*
- * Opens an already resolved path without creation or truncation.
+ * Opens an already resolved path without creation or truncation, taking
+ * the description from the part of the pool the caller may use.
+ *
+ * A nonzero privileged lets it take the places kept for the superuser and
+ * the kernel; zero leaves them alone.
  */
 FILE_HIGH int
-file_open_resolved(
+file_open_resolved_class(
 	const struct path *resolved,
 	int flags,
-	struct file **result)
+	struct file **result,
+	int privileged)
 {
 	struct file *file;
 	struct file *substitute;
@@ -537,7 +615,10 @@ file_open_resolved(
 		return EISDIR;
 
 	/* Binds a new file to the path and runs the backend open. */
-	file = file_alloc();
+	if (privileged != 0)
+		file = file_alloc_privileged();
+	else
+		file = file_alloc();
 	if (file == NULL)
 		return ENFILE;
 	if (file_access_writable(flags) &&
@@ -580,6 +661,34 @@ file_open_resolved(
 
 	*result = file;
 	return 0;
+}
+
+/*
+ * Opens an already resolved path for the kernel itself: the places kept
+ * for the superuser and the kernel are open to it.
+ */
+FILE_HIGH int
+file_open_resolved(
+	const struct path *resolved,
+	int flags,
+	struct file **result)
+{
+	return file_open_resolved_class(resolved, flags, result, 1);
+}
+
+/*
+ * Opens an already resolved path on behalf of the calling thread: the
+ * places kept for the superuser are open to it only when its credential
+ * is the superuser's, or when no process is calling.
+ */
+FILE_HIGH int
+file_open_resolved_caller(
+	const struct path *resolved,
+	int flags,
+	struct file **result)
+{
+	return file_open_resolved_class(resolved, flags, result,
+	    file_alloc_privileged_for(NULL));
 }
 
 /*
@@ -822,8 +931,11 @@ file_create_pseudo(
 	if (ops == NULL || result == NULL)
 		return EINVAL;
 
-	/* Takes one file from the pool. */
-	file = file_alloc();
+	/*
+	 * Takes one file from the pool, as the calling thread may.  A full
+	 * pool first gives back the page cache's idle handles.
+	 */
+	file = file_alloc_giving_back(file_alloc_privileged_for(NULL));
 	if (file == NULL)
 		return ENFILE;
 
@@ -3094,18 +3206,475 @@ file_vm_inode(
 }
 
 /*
+ * Works out the most open files a machine of that much memory may hold.
+ *
+ * One for every 64 KiB, not fewer than KERN_FILE_MAX and not more than
+ * FILE_POOL_LIMIT_MAX.
+ */
+static size_t
+file_pool_limit_for_memory(
+	uint64_t physical_total)
+{
+	uint64_t limit;
+
+	/* One description for every 64 KiB of memory. */
+	limit = physical_total / FILE_POOL_BYTES_PER_FILE;
+
+	/* Keeps it between the smallest table and the largest one. */
+	if (limit < KERN_FILE_MAX)
+		limit = KERN_FILE_MAX;
+	if (limit > FILE_POOL_LIMIT_MAX)
+		limit = FILE_POOL_LIMIT_MAX;
+
+	/* Reports the limit. */
+	return (size_t)limit;
+}
+
+/*
+ * Brings the number the boot parameter file.limit= gives into the pool's
+ * range: not below KERN_FILE_MAX, not above the limit the machine's memory
+ * allows.  Reports the machine's limit when there is no parameter or it is
+ * not a number; the parser has already checked that it is one.
+ */
+static size_t
+file_pool_limit_given(
+	size_t computed,
+	const char *text,
+	int *given)
+{
+	unsigned long long number;
+	size_t index;
+
+	*given = 0;
+
+	/* Without the parameter the machine's memory decides. */
+	if (text == NULL || text[0] == '\0')
+		return computed;
+
+	/* Reads the decimal number, which is short enough not to overflow. */
+	number = 0;
+	for (index = 0; text[index] != '\0'; index++) {
+		if (text[index] < '0' || text[index] > '9' || index >= 9U)
+			return computed;
+		number = number * 10U + (unsigned)(text[index] - '0');
+	}
+
+	/* Keeps the number between the least table and the machine's limit. */
+	*given = 1;
+	if (number < KERN_FILE_MAX)
+		return KERN_FILE_MAX;
+	if (number > computed)
+		return computed;
+	return (size_t)number;
+}
+
+/*
+ * Works out how many descriptions at the end of a pool are the superuser's.
+ */
+static unsigned
+file_pool_reserve_for(
+	unsigned slots)
+{
+	unsigned reserve;
+
+	/* A thirty-second of the pool, but at least 32 of it. */
+	reserve = slots / 32U;
+	if (reserve < FILE_POOL_RESERVE_MIN)
+		reserve = FILE_POOL_RESERVE_MIN;
+
+	/* A very small pool keeps most of it for everyone. */
+	if (reserve > slots / 4U)
+		reserve = slots / 4U;
+
+	/* Reports the count. */
+	return reserve;
+}
+
+/*
+ * Gives back every chunk of a pool that is no longer in use, and the table
+ * of them.
+ */
+static void
+file_pool_release_all(
+	const struct file_pool_state *state)
+{
+	unsigned i;
+
+	for (i = 0; i < state->chunk_count; i++)
+		state->chunk_release(state->chunks[i].slots,
+		    state->chunks[i].paddr);
+	if (state->chunks != NULL)
+		state->release(state->chunks);
+}
+
+/*
+ * Prepares the pool to hold up to limit descriptions, taken in chunks.
+ *
+ * Only the table of the chunks is taken now, with alloc (it is cleared
+ * here).  chunk_alloc gives a zeroed chunk of one page and the address its
+ * page was taken at; chunk_release takes that page back.  A pool that holds
+ * a description, or is taking a chunk, cannot be set up again.
+ */
+static int
+file_pool_setup(
+	size_t limit,
+	void *(*alloc)(size_t),
+	void (*release)(void *),
+	void *(*chunk_alloc)(hal_physaddr_t *),
+	void (*chunk_release)(void *, hal_physaddr_t))
+{
+	struct file_pool_state old;
+	struct file_pool_chunk *chunks;
+	unsigned long irq;
+	unsigned chunk_max;
+
+	/* Refuses what has no whole chunk, or no way to take memory. */
+	if (alloc == NULL || release == NULL || chunk_alloc == NULL ||
+	    chunk_release == NULL || limit < FILE_POOL_CHUNK ||
+	    limit > FILE_POOL_LIMIT_MAX)
+		return EINVAL;
+	chunk_max = (unsigned)((limit + FILE_POOL_CHUNK - 1U) / FILE_POOL_CHUNK);
+
+	/* Takes the table of the chunks; it starts zeroed. */
+	chunks = alloc((size_t)chunk_max * sizeof(*chunks));
+	if (chunks == NULL)
+		return ENOMEM;
+	kern_memset(chunks, 0, (size_t)chunk_max * sizeof(*chunks));
+
+	irq = spin_lock_irqsave(&file_pool_lock);
+
+	/* Replaces an earlier pool that holds nothing and is not growing. */
+	if (file_pool.chunks != NULL &&
+	    (file_pool.used != 0U || file_pool.growing != 0U)) {
+		spin_unlock_irqrestore(&file_pool_lock, irq);
+		release(chunks);
+		return EBUSY;
+	}
+	old = file_pool;
+
+	/* Starts empty. */
+	kern_memset(&file_pool, 0, sizeof(file_pool));
+	file_pool.chunks = chunks;
+	file_pool.alloc = alloc;
+	file_pool.release = release;
+	file_pool.chunk_alloc = chunk_alloc;
+	file_pool.chunk_release = chunk_release;
+	file_pool.chunk_max = chunk_max;
+	file_pool.limit = (unsigned)limit;
+	file_pool.reserve = file_pool_reserve_for((unsigned)limit);
+
+	spin_unlock_irqrestore(&file_pool_lock, irq);
+
+	/* Gives back what the earlier pool held. */
+	file_pool_release_all(&old);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Lets go of the pool's lock, and of the hold on preemption a taker that is
+ * taking a chunk has.
+ */
+static void
+file_pool_unlock(
+	unsigned long irq,
+	int preempt_off)
+{
+	spin_unlock_irqrestore(&file_pool_lock, irq);
+	if (preempt_off)
+		kern_preempt_enable();
+}
+
+/*
+ * Takes a place of the pool and starts it with one reference.
+ *
+ * An unprivileged taker leaves the reserve alone.  The pool grows by one
+ * chunk when it has no free place, taking the memory without the lock.
+ * Reports NULL when the pool is full or has no memory to grow.
+ *
+ * Preemption is off from before a taker counts itself as growing until it
+ * has registered the chunk.  Other takers wait for the chunk by looking
+ * again; were the grower preempted on a CPU a higher priority waiter spins
+ * on, the grower would never run again.  Taking the page (hal_pmem_alloc)
+ * takes only a spin lock, so it does not sleep.
+ */
+static struct file *
+file_pool_take(
+	int privileged)
+{
+	struct file_pool_slot *slot;
+	struct file_pool_slot *chunk;
+	hal_physaddr_t paddr;
+	unsigned long irq;
+	unsigned i;
+	int preempt_off;
+
+	preempt_off = 0;
+	irq = spin_lock_irqsave(&file_pool_lock);
+
+	for (;;) {
+		/* A pool that is not set up has nothing to give. */
+		if (file_pool.used >= file_pool.limit ||
+		    (!privileged &&
+		    file_pool.used >= file_pool.limit - file_pool.reserve)) {
+			file_pool_unlock(irq, preempt_off);
+			return NULL;
+		}
+
+		/* Takes the first free place. */
+		slot = file_pool.free_list;
+		if (slot != NULL) {
+			file_pool.free_list = slot->next_free;
+			slot->next_free = NULL;
+			slot->used = 1U;
+			file_pool.used++;
+			file_pool_unlock(irq, preempt_off);
+			return &slot->file;
+		}
+
+		/*
+		 * No place is free.  When every chunk the pool may have is
+		 * taken or being taken, a chunk that is being taken will bring
+		 * places in a moment, so this taker looks again; with none
+		 * being taken the pool is full.
+		 */
+		if (file_pool.chunk_count + file_pool.growing >=
+		    file_pool.chunk_max) {
+			if (file_pool.growing == 0U) {
+				file_pool_unlock(irq, preempt_off);
+				return NULL;
+			}
+			file_pool_unlock(irq, preempt_off);
+			preempt_off = 0;
+			hal_atomic_relax();
+			irq = spin_lock_irqsave(&file_pool_lock);
+			continue;
+		}
+
+		/* Stops being preempted before counting as a grower. */
+		if (!preempt_off) {
+			spin_unlock_irqrestore(&file_pool_lock, irq);
+			kern_preempt_disable();
+			preempt_off = 1;
+			irq = spin_lock_irqsave(&file_pool_lock);
+			continue;
+		}
+
+		/* Grows by a chunk, taking the memory without the lock. */
+		file_pool.growing++;
+		spin_unlock_irqrestore(&file_pool_lock, irq);
+
+		chunk = file_pool.chunk_alloc(&paddr);
+
+		irq = spin_lock_irqsave(&file_pool_lock);
+		file_pool.growing--;
+		if (chunk == NULL) {
+			/* Another taker may have brought places meanwhile. */
+			if (file_pool.free_list != NULL)
+				continue;
+			file_pool_unlock(irq, preempt_off);
+			return NULL;
+		}
+
+		/* Registers the chunk and puts its places on the free list. */
+		file_pool.chunks[file_pool.chunk_count].slots = chunk;
+		file_pool.chunks[file_pool.chunk_count].paddr = paddr;
+		file_pool.chunk_count++;
+		for (i = FILE_POOL_CHUNK; i > 0U; i--) {
+			chunk[i - 1U].next_free = file_pool.free_list;
+			file_pool.free_list = &chunk[i - 1U];
+		}
+	}
+}
+
+/*
+ * Gives a place back to the pool.
+ */
+static void
+file_pool_put(
+	struct file *file)
+{
+	struct file_pool_slot *slot;
+	unsigned long irq;
+
+	/* The description is the first member of its place. */
+	slot = (struct file_pool_slot *)file;
+
+	irq = spin_lock_irqsave(&file_pool_lock);
+
+	/* A place that is not taken has nothing to give back. */
+	if (slot->used != 0U) {
+		slot->used = 0U;
+		slot->next_free = file_pool.free_list;
+		file_pool.free_list = slot;
+		file_pool.used--;
+	}
+
+	spin_unlock_irqrestore(&file_pool_lock, irq);
+}
+
+/*
+ * Counts the places taken.
+ */
+static unsigned
+file_pool_used(
+	void)
+{
+	unsigned long irq;
+	unsigned count;
+
+	irq = spin_lock_irqsave(&file_pool_lock);
+	count = file_pool.used;
+	spin_unlock_irqrestore(&file_pool_lock, irq);
+
+	/* Reports the count. */
+	return count;
+}
+
+/*
+ * Calls a function on every place that is taken.
+ *
+ * The function may give the place back.
+ */
+static void
+file_pool_for_each_used(
+	void (*visit)(struct file *))
+{
+	struct file_pool_slot *chunk;
+	unsigned long irq;
+	unsigned chunk_count;
+	unsigned c;
+	unsigned i;
+	unsigned taken;
+
+	irq = spin_lock_irqsave(&file_pool_lock);
+	chunk_count = file_pool.chunk_count;
+	spin_unlock_irqrestore(&file_pool_lock, irq);
+
+	/* A chunk is never given back, so those counted stay in place. */
+	for (c = 0; c < chunk_count; c++) {
+		chunk = file_pool.chunks[c].slots;
+		for (i = 0; i < FILE_POOL_CHUNK; i++) {
+			irq = spin_lock_irqsave(&file_pool_lock);
+			taken = chunk[i].used;
+			spin_unlock_irqrestore(&file_pool_lock, irq);
+			if (taken != 0U)
+				visit(&chunk[i].file);
+		}
+	}
+}
+
+/*
+ * Takes the table of the chunks, once.  Of two pages or more it comes from
+ * the page allocator; a smaller one (a small limit) from the fixed kernel
+ * heap, which is allowed for one allocation.
+ */
+static void *
+file_pool_table_alloc(
+	size_t size)
+{
+	return kern_calloc(1, size);
+}
+
+/*
+ * Takes one page for a chunk, zeroed, straight from the page allocator, and
+ * reports the physical address it was taken at.  The kernel heap is not
+ * used: a chunk is never given back, and the fixed heap is small.
+ * Reports NULL when there is no page.
+ */
+static void *
+file_pool_chunk_alloc(
+	hal_physaddr_t *paddr)
+{
+	void *chunk;
+
+	/* Takes a page. */
+	if (hal_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr) != HAL_OK)
+		return NULL;
+
+	/* Addresses it in the kernel; a page that cannot be is given back. */
+	chunk = hal_pmem_to_kernel(*paddr);
+	if (chunk == NULL) {
+		(void)hal_pmem_free(paddr, KERN_PAGE_SIZE);
+		return NULL;
+	}
+
+	/* The page is not zeroed. */
+	kern_memset(chunk, 0, KERN_PAGE_SIZE);
+	return chunk;
+}
+
+/*
+ * Gives the page of a chunk back.
+ */
+static void
+file_pool_chunk_release(
+	void *chunk,
+	hal_physaddr_t paddr)
+{
+	(void)chunk;
+	(void)hal_pmem_free(&paddr, KERN_PAGE_SIZE);
+}
+
+/*
+ * Sets the file pool up for the machine's memory.
+ *
+ * Runs once, before the first description is taken.
+ */
+int
+file_pool_init(
+	void)
+{
+	struct kern_memstat memory;
+	const struct kern_boot_parameters *parameters;
+	const char *text;
+	size_t limit;
+	int given;
+	int error;
+
+	/* Runs once. */
+	if (file_pool.chunks != NULL)
+		return 0;
+
+	/* Sizes the pool for the memory there is, or as file.limit= says. */
+	kern_memstat(&memory);
+	limit = file_pool_limit_for_memory(memory.physical_total);
+	parameters = kern_boot_parameters_current();
+	text = NULL;
+	if (parameters != NULL)
+		text = kern_boot_parameters_value(parameters,
+		    KERN_BOOT_PARAMETER_FILE_LIMIT);
+	limit = file_pool_limit_given(limit, text, &given);
+	error = file_pool_setup(limit, file_pool_table_alloc, kern_free,
+	    file_pool_chunk_alloc, file_pool_chunk_release);
+	if (error != 0)
+		return error;
+
+	/* Reports how many files may be open. */
+	kern_logf("kern: file table holds up to %u open files%s\n",
+	    (unsigned)limit, given ? " (boot parameter)" : "");
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Closes one open file of the pool. */
+static void
+file_pool_close_one(
+	struct file *file)
+{
+	(void)file_close(file);
+}
+
+/*
  * Closes every open file in the pool.
  */
 void
 file_pool_reset(
 	void)
 {
-	unsigned i;
-
-	for (i = 0; i < FILE_MAX; i++) {
-		if (file_used[i])
-			(void)file_close(&files[i]);
-	}
+	file_pool_for_each_used(file_pool_close_one);
 }
 
 /*
@@ -3115,52 +3684,77 @@ unsigned
 file_count(
 	void)
 {
-	unsigned i;
-	unsigned count;
-	unsigned long irq;
-
-	/* Counts the occupied slots of the file pool. */
-	count = 0;
-	irq = spin_lock_irqsave(&file_pool_lock);
-
-	for (i = 0; i < FILE_MAX; i++) {
-		if (file_used[i] != 0)
-			count++;
-	}
-
-	spin_unlock_irqrestore(&file_pool_lock, irq);
-
 	/* Reports the live file count. */
-	return count;
+	return file_pool_used();
 }
 
-/* Takes a zeroed file from the pool with one reference. */
+/*
+ * Takes a zeroed file from the pool with one reference.
+ *
+ * The superuser and the kernel may take the pool's last places; anyone
+ * else may not.
+ */
+static struct file *
+file_alloc_as(
+	int privileged)
+{
+	struct file *file;
+
+	/* Takes a place and starts it with one reference. */
+	file = file_pool_take(privileged);
+	if (file == NULL)
+		return NULL;
+	kern_memset(file, 0, sizeof(*file));
+	refcount_init(&file->f_refs, 1);
+	(void)mutex_init(&file->f_lock, LOCK_RANK_FILE, "open file");
+
+	/* Reports the new file. */
+	return file;
+}
+
+/* Takes a file as a user process does. */
 static struct file *
 file_alloc(
 	void)
 {
-	unsigned i;
-	unsigned long irq;
+	return file_alloc_as(0);
+}
 
-	/* Takes the first free slot and starts it with one reference. */
-	irq = spin_lock_irqsave(&file_pool_lock);
+/* Takes a file as the superuser or the kernel does. */
+static struct file *
+file_alloc_privileged(
+	void)
+{
+	return file_alloc_as(1);
+}
 
-	for (i = 0; i < FILE_MAX; i++) {
-		if (!file_used[i]) {
-			file_used[i] = 1;
-			kern_memset(&files[i], 0, sizeof(files[i]));
-			refcount_init(&files[i].f_refs, 1);
-			(void)mutex_init(&files[i].f_lock, LOCK_RANK_FILE,
-			    "open file");
-			spin_unlock_irqrestore(&file_pool_lock, irq);
-			return &files[i];
-		}
-	}
+/*
+ * Takes a description for a taker that is or is not privileged.  A full
+ * pool first asks the page cache to give back idle handles.
+ */
+static struct file *
+file_alloc_giving_back(
+	int privileged)
+{
+	return file_alloc_retry(privileged ? file_alloc_privileged :
+	    file_alloc, vm_object_cache_evict_one, FILE_ALLOC_EVICT_LIMIT);
+}
 
-	spin_unlock_irqrestore(&file_pool_lock, irq);
-
-	/* Reports an exhausted pool. */
-	return NULL;
+/*
+ * Tells whether a credential may take the pool's last places.
+ *
+ * Without one, the credential of the calling thread decides; without a
+ * calling process the kernel itself is asking.
+ */
+static int
+file_alloc_privileged_for(
+	const struct ucred *cred)
+{
+	if (cred == NULL)
+		cred = cred_current();
+	if (cred == NULL)
+		return 1;
+	return cred_is_superuser(cred);
 }
 
 /* Returns a file to the pool. */
@@ -3168,21 +3762,9 @@ static void
 file_free(
 	struct file *file)
 {
-	unsigned i;
-	unsigned long irq;
-
-	/* Empties the slot and marks it free again. */
-	irq = spin_lock_irqsave(&file_pool_lock);
-
-	for (i = 0; i < FILE_MAX; i++) {
-		if (&files[i] == file) {
-			kern_memset(file, 0, sizeof(*file));
-			file_used[i] = 0;
-			break;
-		}
-	}
-
-	spin_unlock_irqrestore(&file_pool_lock, irq);
+	/* Empties the description and gives its place back. */
+	kern_memset(file, 0, sizeof(*file));
+	file_pool_put(file);
 }
 
 /* Tests whether an operation carries its own offset. */
