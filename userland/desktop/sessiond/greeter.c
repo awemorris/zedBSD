@@ -104,6 +104,9 @@ static void greeter_reason(void);
 /* The line greeter_reason last found (empty when none), for the console's sentence. */
 static char greeter_reason_line[256];
 
+/* Whether the last greeter sessiond ran said READY (it took the display), whatever way it ended. */
+static int greeter_last_ready;
+
 /*
  * Runs one greeter until a user logs in, it ends, or sessiond stops.
  *
@@ -133,6 +136,7 @@ sessiond_greeter_run(
 	int plugged;
 
 	/* The greeter a Log Out started, or a new one. */
+	greeter_last_ready = 0;
 	memset(&greeter, 0, sizeof(greeter));
 	greeter.socket = -1;
 	if (daemon->greeter_pid > 0) {
@@ -140,6 +144,7 @@ sessiond_greeter_run(
 		greeter.socket = daemon->greeter_socket;
 		greeter.started = daemon->greeter_started;
 		greeter.ready = 1;
+		greeter_last_ready = 1;
 		daemon->greeter_pid = 0;
 		daemon->greeter_socket = -1;
 		error = greeter_account_find(&greeter_account);
@@ -645,6 +650,7 @@ greeter_request(
 	match = strcmp(line, "READY");
 	if (match == 0) {
 		greeter->ready = 1;
+		greeter_last_ready = 1;
 		sessiond_log("SESSIOND HANDOFF greeter ready: go");
 		greeter_reply(greeter, "GO");
 
@@ -922,4 +928,15 @@ const char *
 sessiond_greeter_last_reason(void)
 {
 	return greeter_reason_line;
+}
+
+/*
+ * Tells whether the last greeter sessiond ran said READY, whatever way it
+ * ended (a greeter that took the display and then failed is not a GPU that
+ * could not be used).
+ */
+int
+sessiond_greeter_last_ready(void)
+{
+	return greeter_last_ready;
 }
