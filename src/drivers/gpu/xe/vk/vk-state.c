@@ -50,14 +50,15 @@
 #define XE_GFX_PUSH_ALLOC_PS_KB	16U
 
 /*
- * The most threads of the vertex stage, and of one pixel shader
- * dispatcher.
+ * The most threads of the vertex stage, of the geometry stage, and of one
+ * pixel shader dispatcher.
  *
  * Values referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c
- * (XEHP_FEATURES max_vs_threads 546 and max_threads_per_psd 64, which
- * XE2_FEATURES keeps).
+ * (XEHP_FEATURES max_vs_threads 546, max_gs_threads 336 and
+ * max_threads_per_psd 64, which XE2_FEATURES keeps).
  */
 #define XE_GFX_VS_THREADS		546U
+#define XE_GFX_GS_THREADS		336U
 #define XE_GFX_PS_THREADS_PER_PSD	64U
 
 /*
@@ -65,6 +66,19 @@
  * the URB of any Xe2 part, so the allocation fits whatever the size.
  */
 #define XE_GFX_URB_FALLBACK_KB		256U
+
+/*
+ * An URB entry's unit (64 bytes), the largest entry a stage allocates (512
+ * units, the most a geometry kernel's output takes) and the bytes of an 8
+ * KiB chunk.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/common/intel_urb_config.c
+ * (intel_get_urb_config: 64 bytes to an entry size, 8 KiB chunks),
+ * src/intel/compiler/brw_eu_defines.h (GFX7_MAX_GS_URB_ENTRY_SIZE_BYTES).
+ */
+#define XE_GFX_URB_UNIT_BYTES		64U
+#define XE_GFX_URB_MAX_ENTRY_UNITS	512U
+#define XE_GFX_URB_CHUNK_BYTES		(XE2_URB_CHUNK_KB * 1024U)
 
 /*
  * The R32G32B32A32_FLOAT surface format of the element a generated index
@@ -135,7 +149,7 @@ static const uint32_t xe_gfx_compare_functions[8] = {
  */
 #define XE_GFX_CONSTANT_UNIT_BYTES	32U
 
-/* The 3DSTATE_CONSTANT_* commands of the five stages, the vertex stage first. */
+/* The 3DSTATE_CONSTANT_* commands of the five stages, the vertex stage first (the geometry stage's is the fourth). */
 static const uint32_t xe_gfx_constant_opcodes[5] = {
 	XE2_CMD_CONSTANT_VS,
 	XE2_CMD_CONSTANT_HS,
@@ -212,7 +226,9 @@ static uint32_t xe_blend_write_disables(uint32_t disable);
 static void xe_state_stencil(const struct xe_gfx_draw_state *state, uint32_t *depth_state, uint32_t *masks, uint32_t *references);
 static int xe_state_depth_surface(const struct xe_gfx_draw_state *state, const struct xe_gfx_image *image, int stencil, uint32_t mocs, struct xe2_depth_surface *surface);
 static void xe_state_depth_layers(const struct xe_gfx_draw_state *state, uint32_t *layer, uint32_t *layers);
-static void xe_state_push_alloc(struct xe_gfx_batch *batch);
+static void xe_state_push_alloc(struct xe_gfx_batch *batch, int geometry);
+static uint32_t xe_state_round_share(uint32_t wants, uint32_t remaining, uint32_t total);
+static void xe_state_emit_urb_stage(struct xe_gfx_batch *batch, uint32_t opcode, const struct xe_gfx_urb_stage *stage);
 static int xe_state_viewport_source(const struct xe_gfx_draw_state *state, const uint32_t **viewport, const VkRect2D **scissor);
 static void xe_state_write_viewport(uint32_t *dynamic, const uint32_t *viewport, const VkRect2D *scissor);
 static void xe_state_write_blend(uint32_t *dynamic, const struct xe_gfx_draw_state *state, const struct xe_gfx_image *target);
@@ -238,9 +254,10 @@ static void xe_state_textures(struct xe_gfx_textures *textures, uint32_t count, 
  *
  * The code pointers and lists borrow the pipeline's binaries, which live
  * until the pipeline is released.  Each fragment input takes the VUE slot
- * the vertex kernel writes its location to (the fit check made sure there
- * is one), or the point sprite's coordinate, or the primitive's number
- * the setup gives for gl_PrimitiveID no stage writes.
+ * the last stage before the pixel stage (the geometry kernel when there is
+ * one, else the vertex kernel) writes its location to (the fit check made
+ * sure there is one), or the point sprite's coordinate, or the primitive's
+ * number the setup gives for gl_PrimitiveID no stage writes.
  */
 void
 drv_xe_gfx_pipeline_kernels(
@@ -248,7 +265,9 @@ drv_xe_gfx_pipeline_kernels(
 	struct xe_gfx_kernels *kernels)
 {
 	const struct xe_shader_binary *vertex;
+	const struct xe_shader_binary *geometry;
 	const struct xe_shader_binary *fragment;
+	const struct xe_shader_binary *last;
 	uint32_t location;
 	uint32_t index;
 	uint32_t slot;
@@ -256,7 +275,13 @@ drv_xe_gfx_pipeline_kernels(
 	/* Starts from nothing. */
 	kern_memset(kernels, 0, sizeof(*kernels));
 	vertex = pipeline->vs_binary;
+	geometry = pipeline->gs_binary;
 	fragment = pipeline->fs_binary;
+
+	/* The last stage before the pixel stage writes the VUE the setup reads. */
+	last = vertex;
+	if (geometry != NULL)
+		last = geometry;
 
 	/* Takes the code of both kernels. */
 	kernels->vs_code = vertex->code;
@@ -274,13 +299,34 @@ drv_xe_gfx_pipeline_kernels(
 	for (index = 0U; index < kernels->vs_input_count && index < XE_GFX_MAX_VERTEX_ATTRIBUTES; index++)
 		kernels->vs_inputs[index] = vertex->input_locations[index];
 
-	/* Takes the vertex kernel's varyings, its point size, and the images it samples. */
-	kernels->varyings = vertex->varying_count;
-	kernels->vs_point_size = vertex->writes_point_size;
+	/* Takes the last stage's varyings and whether it writes the point size, the vertex kernel's own varyings, and the images the vertex kernel samples. */
+	kernels->varyings = last->varying_count;
+	kernels->vs_point_size = last->writes_point_size;
+	kernels->vs_varyings = vertex->varying_count;
 	kernels->vs_samplers = vertex->sampler_count;
 	kernels->vs_sampler_sets = vertex->sampler_set;
 	kernels->vs_sampler_bindings = vertex->sampler_binding;
 	kernels->vs_sampler_elements = vertex->sampler_element;
+
+	/* Takes the geometry kernel's code, payload, push data and what 3DSTATE_GS and the URB are given. */
+	if (geometry != NULL) {
+		kernels->gs_code = geometry->code;
+		kernels->gs_bytes = geometry->code_bytes;
+		kernels->gs_grf_start = geometry->dispatch_grf_start;
+		kernels->gs_push.regs = geometry->push_regs;
+		kernels->gs_push.constant_bytes = geometry->push_constant_bytes;
+		kernels->gs_push.block_count = geometry->block_count;
+		kernels->gs_push.blocks = geometry->blocks;
+		kernels->gs_vertices_in = geometry->vertices_in;
+		kernels->gs_output_topology = geometry->output_topology;
+		kernels->gs_output_vertex_hwords = geometry->output_vertex_hwords;
+		kernels->gs_control_hwords = geometry->control_data_hwords;
+		kernels->gs_control_format = geometry->control_data_format;
+		kernels->gs_urb_entry_size = geometry->urb_entry_size;
+		kernels->gs_invocations = geometry->invocations;
+		kernels->gs_primitive_id = geometry->uses_primitive_id;
+		kernels->gs_writes_layer = geometry->writes_layer;
+	}
 
 	/* Finds the VUE slot of each fragment input. */
 	kernels->ps_inputs_mapped = 1U;
@@ -295,14 +341,14 @@ drv_xe_gfx_pipeline_kernels(
 			continue;
 		}
 
-		/* Any other input comes from the slot the vertex kernel writes its location to. */
-		for (slot = 0U; slot < vertex->varying_count; slot++) {
-			if (vertex->varying_locations[slot] == location)
+		/* Any other input comes from the slot the last stage writes its location to. */
+		for (slot = 0U; slot < last->varying_count; slot++) {
+			if (last->varying_locations[slot] == location)
 				break;
 		}
 
-		/* gl_PrimitiveID that the vertex kernel does not write is the setup's. */
-		if (slot == vertex->varying_count) {
+		/* gl_PrimitiveID that no stage writes is the setup's. */
+		if (slot == last->varying_count) {
 			slot = 0U;
 			if (location == DRV_GPU_SHADER_LOCATION_PRIMITIVE_ID)
 				kernels->ps_primitive_id_mask |= 1U << index;
@@ -341,7 +387,8 @@ drv_xe_gfx_pipeline_kernels(
  * The slot's surface and dynamic heaps are cleared and refilled: the
  * binding table with the render targets and the sampled textures, the
  * samplers, the coarse pixel state (none), blend, the viewports and the
- * scissor, then each kernel's push data.  The viewport and the scissor are
+ * scissor, then each kernel's push data (the geometry kernel's when there
+ * is one).  The viewport and the scissor are
  * the pipeline's, or the ones the command buffer set when the pipeline
  * declares them dynamic.  Returns EINVAL or ENOTSUP for a draw whose
  * bindings cannot be written; the slot is then partly written.
@@ -406,6 +453,13 @@ drv_xe_gfx_write_state(
 	error = drv_xe_gfx_write_push(slot + XE_GFX_PS_PUSH_BUFFER, state, &kernels->ps_push);
 	if (error != 0)
 		return error;
+
+	/* And the geometry kernel's, when the draw has one. */
+	if (kernels->gs_code != NULL) {
+		error = drv_xe_gfx_write_push(slot + XE_GFX_GS_PUSH_BUFFER, state, &kernels->gs_push);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the slot holds everything the batch points at. */
 	return 0;
@@ -499,13 +553,30 @@ drv_xe_gfx_emit_setup(
 /*
  * Returns the 3D_Prim_Topo_Type of a pipeline's Vulkan topology: the
  * point, line and triangle lists, the line and triangle strips and the
- * triangle fan; 0 for one with adjacency or of patches, which the draw
- * path does not take.
+ * triangle fan, and the lists and strips with adjacency for a pipeline
+ * with a geometry kernel; 0 for one with adjacency and no geometry kernel,
+ * or of patches, which the draw path does not take.
  */
 uint32_t
 drv_xe_gfx_topology(
 	const struct xe_gfx_pipeline *pipeline)
 {
+	/* The topologies with adjacency, which only a geometry kernel reads, pass on as the hardware names them. */
+	if (pipeline->gs_binary != NULL) {
+		switch (pipeline->topology) {
+		case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY:
+			return XE2_3DPRIM_LINELIST_ADJ;
+		case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY:
+			return XE2_3DPRIM_LINESTRIP_ADJ;
+		case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
+			return XE2_3DPRIM_TRILIST_ADJ;
+		case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY:
+			return XE2_3DPRIM_TRISTRIP_ADJ;
+		default:
+			break;
+		}
+	}
+
 	/* Vulkan's topology, as the hardware names it. */
 	switch (pipeline->topology) {
 	case VK_PRIMITIVE_TOPOLOGY_POINT_LIST:
@@ -815,8 +886,8 @@ drv_xe_gfx_emit_index_buffer(
 }
 
 /*
- * Returns a draw's VUE entry size in 64-byte units of four 16-byte slots:
- * the vertex fetcher writes the attributes into the entry the vertex
+ * Returns a draw's vertex VUE entry size in 64-byte units of four 16-byte
+ * slots: the vertex fetcher writes the attributes into the entry the vertex
  * kernel then overwrites with the header, the position and the varyings,
  * so it holds the larger of the two.
  *
@@ -829,8 +900,8 @@ drv_xe_gfx_vue_entry_size(
 {
 	uint32_t slots;
 
-	/* The header and the position, then the varyings; or the attributes when there are more. */
-	slots = 2U + kernels->varyings;
+	/* The header and the position, then the vertex kernel's own varyings; or the attributes when there are more. */
+	slots = 2U + kernels->vs_varyings;
 	if (kernels->vs_input_count > slots)
 		slots = kernels->vs_input_count;
 
@@ -839,15 +910,186 @@ drv_xe_gfx_vue_entry_size(
 }
 
 /*
+ * Splits the URB past the push constants between the vertex and the
+ * geometry stage.
+ *
+ * Each stage first gets the chunks its fewest entries take (64 vertex
+ * entries, 2 geometry entries), and what the URB has left goes in
+ * proportion to what each stage could still use, up to its most entries
+ * (3832 vertex, 1548 geometry); the geometry stage takes what the vertex
+ * stage's share leaves.  The stages lie one after the other after the 32
+ * KiB of push constants, the vertex stage first.  An entry of fewer than
+ * nine units is allocated in multiples of eight entries.  Entry sizes are
+ * given in bytes and taken up to whole 64-byte units; gs_entry_bytes 0 is
+ * a pipeline without a geometry stage.  Returns 0, EINVAL for an entry of
+ * no or of an impossible size, or ENOSPC when the fewest entries do not
+ * fit.
+ *
+ * The share is worked out in whole numbers: a stage's part of what is
+ * left is its wants times what is left over what all want, rounded to the
+ * nearest chunk (halves up), where Mesa rounds the same quotient in
+ * single precision.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/common/intel_urb_config.c
+ * (intel_get_urb_config).
+ */
+int
+drv_xe_gfx_urb_split(
+	uint32_t urb_kb,
+	uint32_t vs_entry_bytes,
+	uint32_t gs_entry_bytes,
+	struct xe_gfx_urb *urb)
+{
+	uint64_t vs_bytes;
+	uint64_t gs_bytes;
+	uint32_t vs_size;
+	uint32_t gs_size;
+	uint32_t vs_granularity;
+	uint32_t gs_granularity;
+	uint32_t vs_min;
+	uint32_t gs_min;
+	uint32_t vs_chunks;
+	uint32_t gs_chunks;
+	uint32_t vs_wants;
+	uint32_t gs_wants;
+	uint32_t urb_chunks;
+	uint32_t needs;
+	uint32_t wants;
+	uint32_t remaining;
+	uint32_t share;
+	uint32_t entries;
+
+	/* An entry has a size; the largest the compilers make is 512 units. */
+	vs_size = (vs_entry_bytes + XE_GFX_URB_UNIT_BYTES - 1U) / XE_GFX_URB_UNIT_BYTES;
+	gs_size = (gs_entry_bytes + XE_GFX_URB_UNIT_BYTES - 1U) / XE_GFX_URB_UNIT_BYTES;
+	if (vs_size == 0U || vs_size > XE_GFX_URB_MAX_ENTRY_UNITS || gs_size > XE_GFX_URB_MAX_ENTRY_UNITS)
+		return EINVAL;
+	vs_bytes = (uint64_t)vs_size * XE_GFX_URB_UNIT_BYTES;
+	gs_bytes = (uint64_t)gs_size * XE_GFX_URB_UNIT_BYTES;
+
+	/* The fewest entries each stage takes, in multiples of eight when an entry is small. */
+	vs_granularity = 1U;
+	if (vs_size < 9U)
+		vs_granularity = 8U;
+	gs_granularity = 1U;
+	if (gs_size < 9U)
+		gs_granularity = 8U;
+	vs_min = (XE2_URB_VS_MIN_ENTRIES + vs_granularity - 1U) / vs_granularity * vs_granularity;
+	gs_min = 0U;
+	if (gs_size != 0U)
+		gs_min = (XE2_URB_GS_MIN_ENTRIES + gs_granularity - 1U) / gs_granularity * gs_granularity;
+
+	/* Gives each stage the chunks its fewest entries take, and notes how many more it could use. */
+	urb_chunks = urb_kb / XE2_URB_CHUNK_KB;
+	vs_chunks = (uint32_t)((vs_min * vs_bytes + XE_GFX_URB_CHUNK_BYTES - 1U) / XE_GFX_URB_CHUNK_BYTES);
+	vs_wants = (uint32_t)((XE2_URB_VS_MAX_ENTRIES * vs_bytes + XE_GFX_URB_CHUNK_BYTES - 1U) / XE_GFX_URB_CHUNK_BYTES) - vs_chunks;
+	gs_chunks = 0U;
+	gs_wants = 0U;
+	if (gs_size != 0U) {
+		gs_chunks = (uint32_t)((gs_min * gs_bytes + XE_GFX_URB_CHUNK_BYTES - 1U) / XE_GFX_URB_CHUNK_BYTES);
+		gs_wants = (uint32_t)((XE2_URB_GS_MAX_ENTRIES * gs_bytes + XE_GFX_URB_CHUNK_BYTES - 1U) / XE_GFX_URB_CHUNK_BYTES) - gs_chunks;
+	}
+
+	/* The fewest entries must fit past the push constants. */
+	needs = XE2_URB_VS_START_CHUNK + vs_chunks + gs_chunks;
+	if (needs > urb_chunks)
+		return ENOSPC;
+
+	/* Metes out what is left in proportion to the wants: the vertex stage's share, then all the rest to the geometry stage. */
+	wants = vs_wants + gs_wants;
+	remaining = urb_chunks - needs;
+	if (remaining > wants)
+		remaining = wants;
+	if (remaining > 0U) {
+		share = xe_state_round_share(vs_wants, remaining, wants);
+		vs_chunks += share;
+		remaining -= share;
+		gs_chunks += remaining;
+	}
+
+	/* Counts the entries each stage's chunks hold, no more than it takes and in its multiples. */
+	urb->vs.entries = 0U;
+	urb->gs.entries = 0U;
+	entries = (uint32_t)((uint64_t)vs_chunks * XE_GFX_URB_CHUNK_BYTES / vs_bytes);
+	if (entries > XE2_URB_VS_MAX_ENTRIES)
+		entries = XE2_URB_VS_MAX_ENTRIES;
+	urb->vs.entries = entries / vs_granularity * vs_granularity;
+	if (gs_size != 0U) {
+		entries = (uint32_t)((uint64_t)gs_chunks * XE_GFX_URB_CHUNK_BYTES / gs_bytes);
+		if (entries > XE2_URB_GS_MAX_ENTRIES)
+			entries = XE2_URB_GS_MAX_ENTRIES;
+		urb->gs.entries = entries / gs_granularity * gs_granularity;
+	}
+	if (urb->vs.entries < vs_min || urb->gs.entries < gs_min)
+		return ENOSPC;
+
+	/* Lays the stages out one after the other past the push constants; a stage with no entries starts at the first. */
+	urb->vs.start = XE2_URB_VS_START_CHUNK;
+	urb->vs.entry_size = vs_size;
+	urb->gs.start = XE2_URB_VS_START_CHUNK;
+	urb->gs.entry_size = 0U;
+	if (gs_size != 0U) {
+		urb->gs.start = XE2_URB_VS_START_CHUNK + vs_chunks;
+		urb->gs.entry_size = gs_size;
+	}
+
+	/* Succeeded: the stages have their chunks. */
+	return 0;
+}
+
+/*
+ * Returns a stage's share of the chunks left: wants * remaining / total,
+ * rounded to the nearest whole chunk, halves up.
+ */
+static uint32_t
+xe_state_round_share(
+	uint32_t wants,
+	uint32_t remaining,
+	uint32_t total)
+{
+	uint64_t product;
+
+	/* Nothing wanted shares nothing. */
+	if (total == 0U)
+		return 0U;
+
+	/* Rounds the quotient to the nearest in whole numbers. */
+	product = (uint64_t)wants * remaining;
+	return (uint32_t)((2U * product + total) / (2U * (uint64_t)total));
+}
+
+/*
+ * Emits the 3DSTATE_URB_ALLOC command of one stage: its first chunk and
+ * entry size, and its number of entries (zero for none).
+ */
+static void
+xe_state_emit_urb_stage(
+	struct xe_gfx_batch *batch,
+	uint32_t opcode,
+	const struct xe_gfx_urb_stage *stage)
+{
+	/* The command; the chunk it starts at (as every slice's) and the entry's size less one; the entries. */
+	drv_xe_batch_emit(batch, XE2_3D_HEADER(opcode, XE2_URB_ALLOC_DWORDS));
+	if (stage->entries == 0U) {
+		drv_xe_batch_emit(batch, (stage->start << 10) | (stage->start << 21));
+		drv_xe_batch_emit(batch, 0U);
+		return;
+	}
+	drv_xe_batch_emit(batch, (stage->start << 10) | (stage->start << 21) | (stage->entry_size - 1U));
+	drv_xe_batch_emit(batch, stage->entries | (stage->entries << 16));
+}
+
+/*
  * Emits the push constant and URB allocations.
  *
- * The push constant space goes 8 KiB to the vertex stage and 16 KiB to the
- * pixel stage.  The vertex stage owns the URB past the push constants:
- * entries of vs_entry_size 64-byte units, as many as fit in urb_kb (the
- * GuC's figure, or XE_GFX_URB_FALLBACK_KB when it gave none), at most 3832,
- * a multiple of eight when an entry is smaller than nine units.  The hull,
- * domain and geometry stages get none.  Returns ENOSPC when no vertex entry
- * fits; nothing is emitted then.
+ * The push constant space goes 8 KiB to the vertex stage, 8 KiB to the
+ * geometry stage when the draw has one, and 16 KiB to the pixel stage.  The
+ * URB past the push constants is the vertex stage's and the geometry
+ * stage's, as drv_xe_gfx_urb_split() splits it: entries of vs_entry_size
+ * and gs_entry_size 64-byte units (the geometry stage's zero for none), as
+ * many as fit in urb_kb (the GuC's figure, or XE_GFX_URB_FALLBACK_KB when
+ * it gave none).  The hull and domain stages get none.  Returns ENOSPC when
+ * the fewest entries do not fit; nothing is emitted then.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/common/intel_urb_config.c
  * (intel_get_urb_config).
@@ -856,43 +1098,36 @@ int
 drv_xe_gfx_emit_urb(
 	struct xe_gfx_batch *batch,
 	uint32_t vs_entry_size,
+	uint32_t gs_entry_size,
 	uint32_t urb_kb)
 {
+	struct xe_gfx_urb urb;
+	struct xe_gfx_urb_stage none;
 	uint32_t opcode;
-	uint32_t chunks;
-	uint32_t entries;
+	int error;
 
-	/* The URB's chunks past the push constants, for the vertex stage. */
+	/* Splits the URB past the push constants, sized by the GuC. */
 	if (urb_kb == 0U)
 		urb_kb = XE_GFX_URB_FALLBACK_KB;
-	chunks = urb_kb / XE2_URB_CHUNK_KB;
-	if (chunks <= XE2_URB_VS_START_CHUNK)
-		return ENOSPC;
-	chunks -= XE2_URB_VS_START_CHUNK;
-
-	/* Counts the entries those chunks hold. */
-	entries = (chunks * XE2_URB_CHUNK_KB * 1024U) / (vs_entry_size * 64U);
-	if (entries > XE2_URB_VS_MAX_ENTRIES)
-		entries = XE2_URB_VS_MAX_ENTRIES;
-	if (vs_entry_size < 9U)
-		entries &= ~7U;
-	if (entries == 0U)
-		return ENOSPC;
+	error = drv_xe_gfx_urb_split(urb_kb, vs_entry_size * XE_GFX_URB_UNIT_BYTES, gs_entry_size * XE_GFX_URB_UNIT_BYTES, &urb);
+	if (error != 0)
+		return error;
 
 	/* Splits the push constant space between the stages. */
-	xe_state_push_alloc(batch);
+	xe_state_push_alloc(batch, gs_entry_size != 0U);
 
 	/* Gives the vertex stage its URB past the push constants. */
-	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_URB_ALLOC_VS, XE2_URB_ALLOC_DWORDS));
-	drv_xe_batch_emit(batch, (XE2_URB_VS_START_CHUNK << 10) | (XE2_URB_VS_START_CHUNK << 21) | (vs_entry_size - 1U));
-	drv_xe_batch_emit(batch, entries | (entries << 16));
+	xe_state_emit_urb_stage(batch, XE2_CMD_URB_ALLOC_VS, &urb.vs);
 
-	/* Gives the hull, domain and geometry stages no URB entries. */
-	for (opcode = XE2_CMD_URB_ALLOC_HS; opcode <= XE2_CMD_URB_ALLOC_GS; opcode++) {
-		drv_xe_batch_emit(batch, XE2_3D_HEADER(opcode, XE2_URB_ALLOC_DWORDS));
-		drv_xe_batch_emit(batch, (XE2_URB_VS_START_CHUNK << 10) | (XE2_URB_VS_START_CHUNK << 21));
-		drv_xe_batch_emit(batch, 0U);
-	}
+	/* Gives the hull and domain stages no URB entries. */
+	none.start = XE2_URB_VS_START_CHUNK;
+	none.entries = 0U;
+	none.entry_size = 0U;
+	for (opcode = XE2_CMD_URB_ALLOC_HS; opcode < XE2_CMD_URB_ALLOC_GS; opcode++)
+		xe_state_emit_urb_stage(batch, opcode, &none);
+
+	/* Gives the geometry stage its chunks and entries, or none as the hull and domain stages. */
+	xe_state_emit_urb_stage(batch, XE2_CMD_URB_ALLOC_GS, &urb.gs);
 
 	/* Succeeded: the push constants and the URB are allocated. */
 	return 0;
@@ -901,10 +1136,10 @@ drv_xe_gfx_emit_urb(
 /*
  * Emits the 3DSTATE_CONSTANT_* commands of all five stages.
  *
- * The vertex and the pixel stage each read their own push data, as many
- * registers as the kernel uses, from buffer 3, whose address is a GPU
- * address (buffer 0's alone may be relative to the dynamic state base); a
- * stage that reads nothing gets an empty command.
+ * The vertex, the geometry and the pixel stage each read their own push
+ * data, as many registers as the kernel uses, from buffer 3, whose address
+ * is a GPU address (buffer 0's alone may be relative to the dynamic state
+ * base); a stage that reads nothing gets an empty command.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_draw.c
  * (cmd_buffer_emit_push_constant).
@@ -914,6 +1149,8 @@ drv_xe_gfx_emit_constants(
 	struct xe_gfx_batch *batch,
 	uint64_t vs_push_va,
 	uint32_t vs_push_regs,
+	uint64_t gs_push_va,
+	uint32_t gs_push_regs,
 	uint64_t ps_push_va,
 	uint32_t ps_push_regs,
 	uint32_t mocs)
@@ -927,12 +1164,15 @@ drv_xe_gfx_emit_constants(
 	for (stage = 0U; stage < 5U; stage++) {
 		drv_xe_batch_emit(batch, XE2_3D_HEADER(xe_gfx_constant_opcodes[stage], XE2_CONSTANT_DWORDS) | (mocs << 8));
 
-		/* The vertex stage (first) and the pixel stage (last) read push data; the others none. */
+		/* The vertex stage (first), the geometry stage (fourth) and the pixel stage (last) read push data; the others none. */
 		push_regs = 0U;
 		push_va = 0U;
 		if (stage == 0U) {
 			push_regs = vs_push_regs;
 			push_va = vs_push_va;
+		} else if (stage == 3U) {
+			push_regs = gs_push_regs;
+			push_va = gs_push_va;
 		} else if (stage == 4U) {
 			push_regs = ps_push_regs;
 			push_va = ps_push_va;
@@ -961,9 +1201,10 @@ drv_xe_gfx_emit_constants(
 /*
  * Emits the fixed functions a draw programs besides its kernels: the
  * pointers to the colour calculator, blend, viewport, scissor and coarse
- * pixel state in the slot's dynamic heap; the hull, tessellation, domain
- * and geometry stages off; stream output only for rasterizer discard; one
- * replica of each primitive; the samples and the sample mask.
+ * pixel state in the slot's dynamic heap; the hull, tessellation and
+ * domain stages off; the geometry stage, off unless the draw's kernels
+ * have one; stream output only for rasterizer discard; one replica of each
+ * primitive; the samples and the sample mask.
  */
 void
 drv_xe_gfx_emit_fixed(
@@ -982,11 +1223,11 @@ drv_xe_gfx_emit_fixed(
 	drv_xe_batch_pointer(batch, XE2_CMD_SCISSOR_STATE_POINTERS, XE_GFX_DYN_SCISSOR);
 	drv_xe_batch_pointer(batch, XE2_CMD_CPS_POINTERS, XE_GFX_DYN_CPS);
 
-	/* Turns the stages the executor does not use off. */
+	/* Turns the stages the executor does not use off, and the geometry stage on or off as the draw has it. */
 	drv_xe_batch_zero(batch, XE2_CMD_HS, XE2_HS_DWORDS);
 	drv_xe_batch_zero(batch, XE2_CMD_TE, XE2_TE_DWORDS);
 	drv_xe_batch_zero(batch, XE2_CMD_DS, XE2_DS_DWORDS);
-	drv_xe_batch_zero(batch, XE2_CMD_GS, XE2_GS_DWORDS);
+	drv_xe_gfx_emit_geometry_shader(batch, fixed->kernels);
 	drv_xe_batch_zero(batch, XE2_CMD_PRIMITIVE_REPLICATION, XE2_PRIMITIVE_REPLICATION_DWORDS);
 
 	/* Stops the primitives before the rasterizer when the pipeline discards them. */
@@ -1046,12 +1287,62 @@ drv_xe_gfx_emit_vertex_shader(
 }
 
 /*
+ * Emits 3DSTATE_GS: the geometry kernel when the draw has one (NULL kernels
+ * or none: the stage off, an empty command).
+ *
+ * The kernel runs SIMD16, one input primitive to a channel (an invocation
+ * of one, when it runs several times for each), with statistics.  Its
+ * payload carries the input vertices' URB handles and, when it reads it,
+ * the primitive's number, then its push data from the binary's
+ * dispatch_grf_start; no vertex data is pushed (the URB read length is 0),
+ * the kernel pulls every input through the handles.  The vertex count of
+ * each thread's output is dynamic, written by the kernel at the start of
+ * its output URB entry.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
+ * (emit_3dstate_gs).
+ */
+void
+drv_xe_gfx_emit_geometry_shader(
+	struct xe_gfx_batch *batch,
+	const struct xe_gfx_kernels *kernels)
+{
+	struct xe2_geometry_stage stage;
+	uint32_t words[XE2_GS_DWORDS];
+
+	/* A draw without a geometry kernel turns the stage off. */
+	if (kernels == NULL || kernels->gs_code == NULL) {
+		drv_xe_batch_zero(batch, XE2_CMD_GS, XE2_GS_DWORDS);
+		return;
+	}
+
+	/* Describes the kernel and what it takes and gives. */
+	kern_memset(&stage, 0, sizeof(stage));
+	stage.kernel_offset = kernels->gs_offset;
+	stage.vertices_in = kernels->gs_vertices_in;
+	stage.grf_start = kernels->gs_grf_start;
+	stage.topology = kernels->gs_output_topology;
+	stage.vertex_hwords = kernels->gs_output_vertex_hwords;
+	stage.control_hwords = kernels->gs_control_hwords;
+	stage.control_format = kernels->gs_control_format;
+	stage.invocations = kernels->gs_invocations;
+	stage.primitive_id = kernels->gs_primitive_id;
+	stage.threads = XE_GFX_GS_THREADS;
+
+	/* Packs the command and appends it. */
+	xe2_pack_geometry_shader(words, &stage);
+	drv_xe_batch_words(batch, words, XE2_GS_DWORDS);
+}
+
+/*
  * Emits 3DSTATE_CLIP, SF and RASTER of an ordinary Vulkan pipeline.
  *
- * A vertex kernel that writes the point size has the setup take the point
+ * A last stage that writes the point size has the setup take the point
  * width from each vertex; any other draws its points one pixel wide.  The
- * clipper sends every primitive to layer 0 (no stage the executor runs
- * writes the layer).  The rasterizer fills, outlines or dots polygons as
+ * clipper takes each primitive's layer from the VUE only when the last
+ * stage writes it (a geometry kernel), else layer 0; the setup
+ * dereferences the URB a primitive at a time when a geometry kernel is the
+ * last stage.  The rasterizer fills, outlines or dots polygons as
  * the pipeline's polygon mode says, clips at the near and far planes
  * unless the depth is clamped (to the viewport's depth range, by
  * CC_VIEWPORT), and offsets the depth by the pipeline's depth bias, or the
@@ -1076,6 +1367,8 @@ drv_xe_gfx_emit_raster(
 	uint32_t point_width;
 	uint32_t linear;
 	uint32_t multisample;
+	uint32_t zero_layer;
+	uint32_t deref;
 
 	/* The clipper prepares the linear barycentrics when the pixel kernel reads them. */
 	pipeline = state->pipeline;
@@ -1083,19 +1376,30 @@ drv_xe_gfx_emit_raster(
 	if (kernels->ps_linear_barycentrics != 0U)
 		linear = XE2_CLIP_NON_PERSPECTIVE_BARYCENTRIC;
 
+	/* Forces render target array index 0 unless the last stage writes the layer (Vulkan: a layer not written is layer 0). */
+	zero_layer = XE2_CLIP_FORCE_ZERO_RTA_INDEX;
+	if (kernels->gs_writes_layer != 0U)
+		zero_layer = 0U;
+
+	/* The setup dereferences the URB a primitive at a time when a geometry kernel is the last stage, 32 entries at a time otherwise. */
+	deref = 0U;
+	if (kernels->gs_code != NULL)
+		deref = XE2_SF_DEREF_PER_POLY;
+
 	/*
 	 * Clips with statistics, early cull and 8-bit subpixel precision; the
 	 * D3D API mode (z in [0, 1]), viewport XY test and guardband, and the
 	 * linear barycentrics when asked; a fan's provoking vertex is the
 	 * second of each triangle (Vulkan's first-vertex convention); point
-	 * widths 0.125 .. 255.875 and the forced layer 0.
+	 * widths 0.125 .. 255.875 and the forced layer 0 (unless a stage writes
+	 * the layer).
 	 */
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_CLIP, XE2_CLIP_DWORDS));
 	drv_xe_batch_emit(batch, (1U << 10) | (1U << 18));
 	drv_xe_batch_emit(batch,
 			  (1U << 31) | (1U << 30) | (1U << 28) | (1U << 26) | linear |
 			  (XE2_FAN_PROVOKING_SECOND << XE2_CLIP_FAN_PROVOKING_SHIFT));
-	drv_xe_batch_emit(batch, (1U << 17) | (2047U << 6) | XE2_CLIP_FORCE_ZERO_RTA_INDEX);
+	drv_xe_batch_emit(batch, (1U << 17) | (2047U << 6) | zero_layer);
 
 	/* The point width comes from the vertices when the vertex kernel writes it, else it is 1.0 from state. */
 	point_width = XE2_SF_POINT_WIDTH_ONE | XE2_SF_POINT_WIDTH_FROM_STATE;
@@ -1109,7 +1413,7 @@ drv_xe_gfx_emit_raster(
 	 */
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_SF, XE2_SF_DWORDS));
 	drv_xe_batch_emit(batch, (1U << 1) | (1U << 10) | (128U << 12));
-	drv_xe_batch_emit(batch, 0U);
+	drv_xe_batch_emit(batch, deref);
 	drv_xe_batch_emit(batch, point_width | (1U << 14) | (XE2_FAN_PROVOKING_SECOND << XE2_SF_FAN_PROVOKING_SHIFT));
 
 	/* Translates the pipeline's cull mode; front and back together cull both. */
@@ -1844,12 +2148,14 @@ xe_state_depth_surface(
 
 /*
  * Splits the 32 KiB of push constants between the stages: 8 KiB to the
- * vertex stage, none to the hull, domain and geometry stages, and 16 KiB
- * to the pixel stage from 16 KiB.
+ * vertex stage, none to the hull and domain stages, 8 KiB from 8 KiB to
+ * the geometry stage when the draw has one (none otherwise), and 16 KiB to
+ * the pixel stage from 16 KiB.
  */
 static void
 xe_state_push_alloc(
-	struct xe_gfx_batch *batch)
+	struct xe_gfx_batch *batch,
+	int geometry)
 {
 	uint32_t opcode;
 
@@ -1857,9 +2163,17 @@ xe_state_push_alloc(
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_PUSH_CONSTANT_ALLOC_VS, XE2_PUSH_CONSTANT_ALLOC_DWORDS));
 	drv_xe_batch_emit(batch, XE_GFX_PUSH_ALLOC_VS_KB);
 
-	/* Gives the hull, domain and geometry stages none. */
-	for (opcode = XE2_CMD_PUSH_CONSTANT_ALLOC_HS; opcode <= XE2_CMD_PUSH_CONSTANT_ALLOC_GS; opcode++)
+	/* Gives the hull and domain stages none. */
+	for (opcode = XE2_CMD_PUSH_CONSTANT_ALLOC_HS; opcode < XE2_CMD_PUSH_CONSTANT_ALLOC_GS; opcode++)
 		drv_xe_batch_zero(batch, opcode, XE2_PUSH_CONSTANT_ALLOC_DWORDS);
+
+	/* Gives the geometry stage the 8 KiB after the vertex stage's, or none. */
+	if (geometry != 0) {
+		drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_PUSH_CONSTANT_ALLOC_GS, XE2_PUSH_CONSTANT_ALLOC_DWORDS));
+		drv_xe_batch_emit(batch, (XE_GFX_PUSH_ALLOC_VS_KB << 16) | XE_GFX_PUSH_ALLOC_GS_KB);
+	} else {
+		drv_xe_batch_zero(batch, XE2_CMD_PUSH_CONSTANT_ALLOC_GS, XE2_PUSH_CONSTANT_ALLOC_DWORDS);
+	}
 
 	/* Gives the pixel stage the last 16 KiB. */
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_PUSH_CONSTANT_ALLOC_PS, XE2_PUSH_CONSTANT_ALLOC_DWORDS));

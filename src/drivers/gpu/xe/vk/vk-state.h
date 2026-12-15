@@ -34,8 +34,8 @@
 struct xe_gfx_batch;
 
 /*
- * The kernels of a draw (vertex, pixel) and what has to be programmed
- * around them.
+ * The kernels of a draw (vertex, geometry when the pipeline has one, pixel)
+ * and what has to be programmed around them.
  *
  * It is filled from a pipeline's compiled binaries
  * (drv_xe_gfx_pipeline_kernels()), or for a rectangle from the executor's
@@ -49,9 +49,14 @@ struct xe_gfx_kernels {
 	const uint32_t *ps_code;
 	uint32_t ps_bytes;
 
+	/* The geometry kernel's code and size; NULL and zero when the pipeline has no geometry stage. */
+	const uint32_t *gs_code;
+	uint32_t gs_bytes;
+
 	/* Where the kernels start, as offsets from the instruction base. */
 	uint32_t vs_offset;
 	uint32_t ps_offset;
+	uint32_t gs_offset;
 
 	/* The vertex kernel's first payload register and push data. */
 	uint32_t vs_grf_start;
@@ -61,9 +66,36 @@ struct xe_gfx_kernels {
 	uint32_t vs_input_count;
 	uint32_t vs_inputs[XE_GFX_MAX_VERTEX_ATTRIBUTES];
 
-	/* The VUE slots after the position the vertex kernel writes, and nonzero when it writes the point size. */
+	/*
+	 * The VUE slots after the position the last stage before the pixel
+	 * stage writes (the geometry kernel when there is one, else the vertex
+	 * kernel), and nonzero when it writes the point size.
+	 */
 	uint32_t varyings;
 	uint32_t vs_point_size;
+
+	/* The vertex kernel's own VUE slots after the position, which size its URB entries. */
+	uint32_t vs_varyings;
+
+	/*
+	 * The geometry kernel: its first payload register and push data, the
+	 * vertices of an input primitive, the output topology, the output
+	 * vertex and the control data header in 32-byte units, the control
+	 * data's format, the output URB entry in 64-byte units, the times it
+	 * runs for each primitive, whether it reads the primitive's number,
+	 * and whether it writes the layer.  All zero without a geometry kernel.
+	 */
+	uint32_t gs_grf_start;
+	struct xe_gfx_push_layout gs_push;
+	uint32_t gs_vertices_in;
+	uint32_t gs_output_topology;
+	uint32_t gs_output_vertex_hwords;
+	uint32_t gs_control_hwords;
+	uint32_t gs_control_format;
+	uint32_t gs_urb_entry_size;
+	uint32_t gs_invocations;
+	uint32_t gs_primitive_id;
+	uint32_t gs_writes_layer;
 
 	/*
 	 * The fragment inputs: when ps_inputs_mapped is nonzero, the pixel
@@ -173,14 +205,34 @@ struct xe_gfx_primitive {
 };
 
 /*
+ * How the URB past the push constants is split between the vertex and the
+ * geometry stage: for each the first 8 KiB chunk, the number of entries and
+ * an entry's size in 64-byte units (the geometry stage's are zero without
+ * one).
+ */
+struct xe_gfx_urb_stage {
+	uint32_t start;
+	uint32_t entries;
+	uint32_t entry_size;
+};
+
+struct xe_gfx_urb {
+	struct xe_gfx_urb_stage vs;
+	struct xe_gfx_urb_stage gs;
+};
+
+/*
  * The fixed-function state of a draw the batch programs besides the
- * kernels: the samples and the sample mask, and nonzero when the
- * rasterizer discards everything.
+ * kernels: the samples and the sample mask, nonzero when the rasterizer
+ * discards everything, and the kernels, for their geometry stage.
  */
 struct xe_gfx_fixed {
 	uint32_t samples;
 	uint32_t sample_mask;
 	uint32_t rasterizer_discard;
+
+	/* The draw's kernels, whose geometry kernel (if any) the geometry stage runs; NULL for none. */
+	const struct xe_gfx_kernels *kernels;
 };
 
 void drv_xe_gfx_pipeline_kernels(const struct xe_gfx_pipeline *pipeline, struct xe_gfx_kernels *kernels);
@@ -191,11 +243,13 @@ uint32_t drv_xe_gfx_topology(const struct xe_gfx_pipeline *pipeline);
 int drv_xe_gfx_emit_vertex_input(struct xe_gfx_batch *batch, const struct xe_gfx_draw_state *state, const struct xe_gfx_kernels *kernels, uint32_t mocs);
 int drv_xe_gfx_emit_index_buffer(struct xe_gfx_batch *batch, const struct xe_gfx_draw_state *state, uint32_t mocs);
 uint32_t drv_xe_gfx_vue_entry_size(const struct xe_gfx_kernels *kernels);
-int drv_xe_gfx_emit_urb(struct xe_gfx_batch *batch, uint32_t vs_entry_size, uint32_t urb_kb);
-void drv_xe_gfx_emit_constants(struct xe_gfx_batch *batch, uint64_t vs_push_va, uint32_t vs_push_regs, uint64_t ps_push_va, uint32_t ps_push_regs, uint32_t mocs);
+int drv_xe_gfx_urb_split(uint32_t urb_kb, uint32_t vs_entry_bytes, uint32_t gs_entry_bytes, struct xe_gfx_urb *urb);
+int drv_xe_gfx_emit_urb(struct xe_gfx_batch *batch, uint32_t vs_entry_size, uint32_t gs_entry_size, uint32_t urb_kb);
+void drv_xe_gfx_emit_constants(struct xe_gfx_batch *batch, uint64_t vs_push_va, uint32_t vs_push_regs, uint64_t gs_push_va, uint32_t gs_push_regs, uint64_t ps_push_va, uint32_t ps_push_regs, uint32_t mocs);
 void drv_xe_gfx_emit_fixed(struct xe_gfx_batch *batch, const struct xe_gfx_fixed *fixed);
 uint32_t drv_xe_gfx_samples_log2(uint32_t samples);
 void drv_xe_gfx_emit_vertex_shader(struct xe_gfx_batch *batch, const struct xe_gfx_kernels *kernels);
+void drv_xe_gfx_emit_geometry_shader(struct xe_gfx_batch *batch, const struct xe_gfx_kernels *kernels);
 void drv_xe_gfx_emit_raster(struct xe_gfx_batch *batch, const struct xe_gfx_draw_state *state, const struct xe_gfx_kernels *kernels);
 void drv_xe_gfx_emit_pixel_shader(struct xe_gfx_batch *batch, const struct xe_gfx_kernels *kernels);
 void drv_xe_gfx_emit_ps_blend(struct xe_gfx_batch *batch, const struct xe_gfx_pipeline *pipeline);
