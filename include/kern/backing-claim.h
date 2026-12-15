@@ -6,6 +6,7 @@
 
 struct backing_claim;
 struct disk;
+struct file;
 struct inode;
 
 enum backing_claim_owner {
@@ -28,11 +29,12 @@ struct backing_mutation_guard {
 	unsigned active;
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Claim and mutation calls; kernel only. */
 int backing_claim_prepare_inode(struct inode *, enum backing_claim_owner,
 				struct backing_claim **);
 int backing_claim_finalize(struct backing_claim *,
 			   const struct backing_claim_extent *, unsigned);
-struct file;
 /* Includes optional file-owned metadata without changing the logical data map. */
 int backing_claim_finalize_file(struct backing_claim *, struct file *,
 	const struct backing_claim_extent *, unsigned);
@@ -67,5 +69,6 @@ int backing_claim_check_teardown(struct disk *);
 int backing_claim_find_extent_owner(struct disk *, uint64_t, uint64_t,
 				    const struct backing_claim *,
 				    const struct backing_claim **);
+#endif
 
 #endif

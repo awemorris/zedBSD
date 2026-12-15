@@ -14,6 +14,8 @@
 #include <kern/net/wlan-link.h>
 #include <uapi/wlan.h>
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Scan and connect timings; kernel only. */
 #define WLAN_SCAN_DEADLINE_TICKS kern_ms_to_ticks(15000U)
 #define WLAN_SCAN_TUNE_DEADLINE_TICKS kern_ms_to_ticks(500U)
 /* Software scans listen for 100 ms actively, or 200 ms without probes. */
@@ -22,8 +24,12 @@
 /* Firmware completion is required; this is a timeout, never a dwell delay. */
 #define WLAN_SCAN_OFFLOAD_DEADLINE_TICKS kern_ms_to_ticks(1000U)
 #define WLAN_CONNECT_DEADLINE_TICKS kern_ms_to_ticks(30000U)
+#endif
 #define WLAN_CONNECT_TRANSITION_TICKS kern_ms_to_ticks(1000U)
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Frame size limit; kernel only. */
 #define WLAN_MANAGEMENT_FRAME_MAX 2304U
+#endif
 
 #define WLAN_SCAN_CHANNEL_MAX 51U
 #define WLAN_SCAN_CHANNEL_ACTIVE_ALLOWED 0x00000001U
@@ -79,7 +85,10 @@ enum wlan_fullmac_event {
 	WLAN_FULLMAC_EVENT_AUTHORIZED = 2
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Clock hook for tests; kernel only. */
 typedef uint64_t (*wlan_clock_fn)(void *context);
+#endif
 
 enum wlan_radio_frame_class {
 	WLAN_RADIO_FRAME_MANAGEMENT = 1,
@@ -283,7 +292,10 @@ struct wlan_radio_ops {
 	int (*tx_ba_stop)(void *context, uint64_t generation, uint8_t tid);
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Core setup; kernel only. */
 void wlan_core_init(void);
+#endif
 
 /* The caller owns a live device reference while attach runs and must serialize
  * the entire call against net_device_gone(), device destruction, and device
@@ -327,9 +339,12 @@ int wlan_station_stop_busy(struct wlan_station *station);
 /* Terminal driver teardown cancels future retries, returning EBUSY while an
  * existing retry owns the station/context. Retry teardown after dropping locks. */
 int wlan_station_stop_cancel(struct wlan_station *station);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Retirement thread entry; kernel only. */
 /* Called only by the independent retirement thread, or a deterministic fixture.
  * Station ownership protects the device and driver context across each callback. */
 void wlan_retirement_run(uint64_t now_ticks);
+#endif
 /*
  * Asks the retirement thread to call the driver's restart on its next pass,
  * outside the network worker and every common lease.  Repeated requests before
@@ -343,15 +358,20 @@ void wlan_station_restart_request(struct wlan_station *station);
 int wlan_station_quiesce_begin(struct wlan_station *station);
 void wlan_station_quiesce_end(struct wlan_station *station);
 int wlan_station_detach(struct wlan_station *station);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Terminal shutdown; kernel only. */
 /* Terminal shutdown closes every admission gate in one pass and returns
  * EBUSY if an admitted operation still needs to be joined by a retry. */
 int wlan_station_shutdown_all(void);
+#endif
 
 /* This has the exact shape of net_device_ops.ioctl and receives only a
  * kernel-local, exact-size request selected by the INET dispatcher. */
 int wlan_station_ioctl(struct net_device *device, unsigned long request,
 	void *argument);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Frame parsing; kernel only. */
 int wlan_frame_parse_bss(const uint8_t *frame, size_t length,
 	int32_t rssi_dbm, uint8_t channel_hint,
 	struct wlan_bss_record *result);
@@ -374,14 +394,18 @@ struct wlan_frame_parse_note {
 int wlan_frame_parse_bss_noted(const uint8_t *frame, size_t length,
 	int32_t rssi_dbm, uint8_t channel_hint,
 	struct wlan_bss_record *result, struct wlan_frame_parse_note *note);
+#endif
 
 int wlan_station_report_scan_frame(struct wlan_station *station,
 	uint64_t generation, const uint8_t *frame, size_t length,
 	int32_t rssi_dbm, uint8_t channel_hint);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Scan results from the parser; kernel only. */
 /* Frame/BSS reports are bounded poll/thread-context ingestion.  A USB/IRQ
  * completion must enqueue a bounded copy and let its poll path call these. */
 int wlan_station_report_scan_bss(struct wlan_station *station,
 	uint64_t generation, const struct wlan_bss_record *bss);
+#endif
 /* These methods are IRQ-safe latches: they never invoke driver methods,
  * wait for a control gate, parse frames, or publish a snapshot. */
 int wlan_station_report_scan_channel_ready(struct wlan_station *station,
@@ -449,12 +473,17 @@ int wlan_station_report_link_loss(struct wlan_station *station,
 int wlan_station_transmit(struct wlan_station *station,
 	struct packet_buf *packet);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Timer and work entry points; kernel only. */
 void wlan_timer_run(uint64_t now_ticks);
 uint64_t wlan_timer_next_deadline(void);
 /* Persistent work predicate for the network worker's final pre-sleep check.
  * START/ready/error remain visible here even if the edge wakeup was lost. */
 int wlan_work_pending(void);
+#endif
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Test hooks; kernel only. */
 #ifdef WLAN_TESTING
 typedef void (*wlan_station_test_hook_fn)(void *context);
 struct wlan_station_test_snapshot {
@@ -519,6 +548,7 @@ int wlan_station_test_transmit_eapol(struct wlan_station *station,
  */
 int wlan_station_test_seed_link(struct wlan_station *station,
 	const struct wlan_link_capabilities *link);
+#endif
 #endif
 
 #endif

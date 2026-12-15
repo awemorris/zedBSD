@@ -14,7 +14,10 @@
 
 #include "kern/disk.h"
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The table size; kernel only. */
 #define PARTITION_MAX		16U
+#endif
 /*
  * The partitions all disks publish together.  A kernel for a machine of a
  * few MiB keeps two disks' worth.
@@ -52,6 +55,8 @@ struct partition_scheme {
 	int (*scan)(const struct partition_scheme *scheme, struct disk *disk, struct partition *entries, unsigned capacity);
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The partition scanner and its schemes; kernel only. */
 void
 partition_set_scheme(
 	const struct partition_scheme *scheme);
@@ -68,12 +73,16 @@ partition_scan(
 int
 partition_create_disk(
 	struct partition *partition);
+#endif
 
 int partition_reload(struct disk *);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Claimed reload and reset; kernel only. */
 int partition_reload_claimed(struct disk *, const struct backing_claim *);
 
 void
 partition_reset(void);
+#endif
 
 unsigned
 partition_count(void);
@@ -82,8 +91,11 @@ const struct partition *
 partition_at(
 	unsigned index);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* EFI system partition test; kernel only. */
 int
 partition_disk_is_efi_system(
 	const struct disk *disk);
+#endif
 
 #endif
