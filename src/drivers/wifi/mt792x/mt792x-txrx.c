@@ -22,6 +22,7 @@
 #include <kern/klog.h>
 #include <kern/net/net-device.h>
 
+#include "mt792x-devices.h"
 #include "mt792x-frame.h"
 #include "mt792x-hw.h"
 #include "mt792x-regs.h"
@@ -53,6 +54,10 @@
 
 /* How many event packets of an epoch have their ring descriptor length logged. */
 #define MT792X_TXRX_EVENT_LOG_MAX 4U
+
+/* How many connac3 TX-free notices are logged word by word, and how many words of each at most. */
+#define MT792X_TXRX_TXFREE_LOG_MAX 8U
+#define MT792X_TXRX_TXFREE_LOG_WORDS 16U
 
 /* How often a line of a repeated kind is logged, in milliseconds. */
 #define MT792X_TXRX_LOG_MS 1000U
@@ -95,11 +100,12 @@
 
 static void txrx_request_build(const struct mt792x_controller *controller, const uint8_t *frame, size_t length, size_t header_length, uint8_t tid, int fixed_rate, int protect, struct mt792x_txd_request *request);
 static enum mt792x_txq txrx_queue_of(uint8_t tid);
-static uint16_t txrx_rate_word(const struct mt792x_connection *connection);
+static uint16_t txrx_rate_word(const struct mt792x_controller *controller);
 static unsigned txrx_ring_service(struct mt792x_controller *controller, enum mt792x_rx_role role, unsigned limit);
 static int txrx_packet(struct mt792x_controller *controller, enum mt792x_rx_role role, const uint8_t *packet, size_t length);
 static void txrx_txfree(struct mt792x_controller *controller, const uint8_t *packet, size_t length);
 static void txrx_txfree_entry(struct mt792x_controller *controller, const struct mt792x_txfree_entry *entry);
+static void txrx_txfree_log(struct mt792x_controller *controller, const uint8_t *packet, size_t length);
 static int txrx_frame(struct mt792x_controller *controller, enum mt792x_rx_role role, const struct mt792x_rxd_info *info, const uint8_t *packet);
 static enum mt792x_report_kind txrx_frame_kind(const struct mt792x_controller *controller, const uint8_t *frame, size_t length);
 static void txrx_reclaim_all(struct mt792x_controller *controller);
@@ -705,6 +711,11 @@ txrx_txfree(
 	struct mt792x_txfree_entry entry;
 	int error;
 
+	/* The first connac3 notices are logged raw, to read how the header word and the MSDUs follow each other. */
+	if (controller->row->gen == MT792X_GEN_CONNAC3 &&
+	    controller->txrx_counts.txfree_raw_logged < MT792X_TXRX_TXFREE_LOG_MAX)
+		txrx_txfree_log(controller, packet, length);
+
 	/* Starts reading the notice. */
 	error = drv_mt792x_txfree_begin(controller->row->gen, packet, length,
 					&cursor);
@@ -725,6 +736,42 @@ txrx_txfree(
 	/* Counts a notice that ended before the entries it announced. */
 	if (cursor.remaining != 0U)
 		controller->txrx_counts.rx_errors++;
+}
+
+/*
+ * Logs the words of a TX-free notice as the chip wrote them (at most the
+ * first sixteen), for the first few notices.
+ */
+static void
+txrx_txfree_log(
+	struct mt792x_controller *controller,
+	const uint8_t *packet,
+	size_t length)
+{
+	uint32_t word[MT792X_TXRX_TXFREE_LOG_WORDS];
+	unsigned count;
+	unsigned index;
+
+	count = (unsigned)(length / 4U);
+	if (count > MT792X_TXRX_TXFREE_LOG_WORDS)
+		count = MT792X_TXRX_TXFREE_LOG_WORDS;
+
+	for (index = 0U; index < count; index++)
+		word[index] = (uint32_t)packet[index * 4U] |
+			      ((uint32_t)packet[index * 4U + 1U] << 8) |
+			      ((uint32_t)packet[index * 4U + 2U] << 16) |
+			      ((uint32_t)packet[index * 4U + 3U] << 24);
+	for (; index < MT792X_TXRX_TXFREE_LOG_WORDS; index++)
+		word[index] = 0U;
+
+	controller->txrx_counts.txfree_raw_logged++;
+	kern_logf("mt792x: %s tx-free notice %u bytes %u words %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+		  txrx_interface(controller), controller->txrx_counts.txfree_raw_logged,
+		  (unsigned)length, (unsigned)word[0], (unsigned)word[1], (unsigned)word[2],
+		  (unsigned)word[3], (unsigned)word[4], (unsigned)word[5], (unsigned)word[6],
+		  (unsigned)word[7], (unsigned)word[8], (unsigned)word[9], (unsigned)word[10],
+		  (unsigned)word[11], (unsigned)word[12], (unsigned)word[13], (unsigned)word[14],
+		  (unsigned)word[15]);
 }
 
 /* Frees one token a notice named and finishes what waited for it. */
@@ -833,11 +880,15 @@ txrx_frame(
 	counts = &controller->txrx_counts;
 
 	/* Drops a frame the WLAN layer cannot take. */
-	error = drv_mt792x_rxd_deliverable(info);
+	error = drv_mt792x_rxd_deliverable_bands(info, drv_mt792x_devices_rx_band_mask(controller->row));
 	if (error == 0) {
 		counts->rx_undeliverable++;
 		return 0;
 	}
+
+	/* Counts the frames of the second hardware band, to see that a row with two bands receives them. */
+	if (info->band_index == 1U)
+		counts->rx_band1_frames++;
 
 	/* Drops a frame when there is no queue to put it in. */
 	if (controller->reports == NULL) {
@@ -1051,6 +1102,7 @@ txrx_request_build(
 
 	kern_memset(request, 0, sizeof(*request));
 	request->wcid = controller->connection.ap_wcid;
+	request->band_index = controller->connection.band_index;
 	request->frame_length = (uint16_t)length;
 	request->header_length = (uint8_t)header_length;
 	request->frame_type = (uint8_t)((frame[0] >> MT792X_TXRX_FRAME_TYPE_SHIFT) & MT792X_TXRX_FRAME_TYPE_MASK);
@@ -1083,7 +1135,7 @@ txrx_request_build(
 	/* A fixed-rate frame names its rate. */
 	if (fixed_rate != 0) {
 		request->fixed_rate = 1U;
-		request->rate_code = txrx_rate_word(&controller->connection);
+		request->rate_code = txrx_rate_word(controller);
 	}
 }
 
@@ -1119,30 +1171,23 @@ txrx_queue_of(
 }
 
 /*
- * Gives the rate word of the lowest basic rate of the connection: the
+ * Gives the rate code of the lowest basic rate of the connection: the
  * lowest of the BSS's basic rates once associated, else the lowest rate every
  * station of the band must support (1 Mbit/s on 2.4 GHz, 6 Mbit/s on 5 GHz).
  *
- * The rate word is the chip's modulation (bits 9:6, CCK 0, OFDM 1) and rate
- * index (bits 5:0), with one stream.  The table is indexed by the bit of the
- * rate in the legacy rate order (1, 2, 5.5, 11, 6, 9, 12, 18, 24, 36, 48, 54).
- *
- * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt76_connac2_mac.h (MT_TX_RATE_IDX, MT_TX_RATE_MODE, MT_TX_RATE_NSS),
- * mt76.h (MT_PHY_TYPE_CCK, MT_PHY_TYPE_OFDM) and mac80211.c (mt76_rates).
- * Procedure referenced: mt76_connac_mac.c (mt76_connac2_mac_tx_rate_val).
+ * The code is the generation's (the chip's rate word on connac2, the fixed
+ * rate table's index on connac3) for the rate's bit in the legacy rate order
+ * (1, 2, 5.5, 11, 6, 9, 12, 18, 24, 36, 48, 54).
  */
 static uint16_t
 txrx_rate_word(
-	const struct mt792x_connection *connection)
+	const struct mt792x_controller *controller)
 {
-	static const uint16_t words[MT792X_TXRX_RATE_COUNT] = {
-		0x0000U, 0x0001U, 0x0002U, 0x0003U,
-		0x004bU, 0x004fU, 0x004aU, 0x004eU,
-		0x0049U, 0x004dU, 0x0048U, 0x004cU
-	};
+	const struct mt792x_connection *connection;
 	uint16_t rates;
 	unsigned index;
+
+	connection = &controller->connection;
 
 	/* The basic rates of the BSS, once they are known. */
 	rates = 0U;
@@ -1162,5 +1207,5 @@ txrx_rate_word(
 			break;
 	}
 
-	return words[index];
+	return drv_mt792x_txd_legacy_rate_code(controller->row->gen, index);
 }
