@@ -74,6 +74,15 @@ _Static_assert(KERN_MOUNT_PATH_MAX <= KERN_MOUNT_INFO_PATH_MAX,
  * for unmount (m_resident).
  */
 #define FILESYSTEM_RESIDENT	0x00000002U
+/*
+ * The filesystem keeps the data of its files in memory itself.  A copy of a
+ * file's pages in the page cache would not save any I/O, only use the memory
+ * twice, so such a file is not kept as an optional cache object.  A mapped
+ * file still has an object for as long as it is mapped.  This is a property
+ * of where the data lives, separate from where the inodes live
+ * (FILESYSTEM_RESIDENT).
+ */
+#define FILESYSTEM_MEMORY_DATA	0x00000004U
 
 struct file;
 struct inode;

@@ -115,7 +115,7 @@ vm_object_cache_prepare(
 	struct vm_object *object;
 	struct inode *inode;
 	int error;
-	int unnamed;
+	int cacheable;
 
 	/*
 	 * Excludes non-files and internal backing owners from optional caching.
@@ -131,9 +131,9 @@ vm_object_cache_prepare(
 	    (inode->i_flags & (INODE_LOOPFILE | INODE_SWAPFILE)) != 0)
 		return;
 
-	/* A removed file is not cached: the cache would keep its storage (BUG-075). */
-	unnamed = vm_object_inode_unnamed(inode);
-	if (unnamed)
+	/* A removed file, or one whose data the filesystem keeps in memory, is not cached. */
+	cacheable = vm_object_inode_cacheable(inode);
+	if (!cacheable)
 		return;
 
 	/*

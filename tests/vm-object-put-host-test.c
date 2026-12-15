@@ -127,7 +127,9 @@ void vm_object_page_index_remove(struct vm_object *object,
 void vm_object_page_dirty_unlink(struct vm_object_page *page) { (void)page; }
 
 /* The calls only the lookup and creation paths make. */
-struct inode *file_vm_inode(struct file *file) { (void)file; return NULL; }
+static struct inode *vm_inode_result;
+static unsigned open_calls;
+struct inode *file_vm_inode(struct file *file) { (void)file; return vm_inode_result; }
 int backing_mutation_begin_inode(struct inode *inode,
     struct backing_mutation_guard *guard)
 { (void)inode; (void)guard; return 0; }
@@ -136,7 +138,7 @@ void backing_mutation_end(struct backing_mutation_guard *guard)
 int file_access_writable(int flags) { (void)flags; return 0; }
 int file_open_resolved(const struct path *resolved, int flags,
     struct file **result)
-{ (void)resolved; (void)flags; (void)result; return 0; }
+{ (void)resolved; (void)flags; (void)result; open_calls++; return 0; }
 void file_ref(struct file *file) { (void)file; }
 void inode_ref(struct inode *inode) { (void)inode; }
 void inode_release(struct inode *inode) { (void)inode; }
@@ -152,6 +154,12 @@ void vm_object_initialize_eof_locked(struct vm_object *object,
 
 static struct inode inodes[8];
 static unsigned inode_next;
+
+/* A filesystem that keeps its files' data in memory, and one that does not. */
+static struct filesystem_type memory_type;
+static struct filesystem_type disk_type;
+static struct mount memory_mount;
+static struct mount disk_mount;
 
 static struct vm_object *
 make_object(unsigned flags, int pinned)
@@ -203,8 +211,16 @@ reset(void)
 	stub_dirty = 0;
 	wait_object = NULL;
 	inode_next = 0;
-	for (unsigned index = 0; index < 8; index++)
+	for (unsigned index = 0; index < 8; index++) {
 		inodes[index].i_flags = 0;
+		inodes[index].i_mount = NULL;
+	}
+	vm_inode_result = NULL;
+	open_calls = 0;
+	memory_type.fs_flags = FILESYSTEM_MEMORY_DATA;
+	disk_type.fs_flags = 0;
+	memory_mount.m_type = &memory_type;
+	disk_mount.m_type = &disk_type;
 	shared_objects = NULL;
 	object_count = 0;
 	cache_objects = 0;
@@ -354,6 +370,95 @@ test_idle_object_unchanged(void)
 	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
 }
 
+/* 5: an object of a file whose data the filesystem keeps in memory is not kept as an optional cache. */
+static void
+test_memory_data_not_cached(void)
+{
+	struct vm_object *object;
+
+	/* The last mapping goes: no cache hold, the object is torn down. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &memory_mount;
+	vm_object_put(object);
+	CHECK(wait_calls >= 1);
+	CHECK(cache_objects == 0);
+	CHECK(evict_calls == 0);
+	CHECK(freed_objects == 1);
+
+	/* A full cache is not asked to make room for it. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &memory_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	vm_object_put(object);
+	CHECK(evict_calls == 0);
+	CHECK(freed_objects == 1);
+
+	/* The same object that already holds the cache hold is released without the quiet path. */
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 1);
+	object->inode->i_mount = &memory_mount;
+	vm_object_put(object);
+	CHECK(object->mapping_count == 0);
+}
+
+/* 6: a file of a filesystem that keeps its data elsewhere is still kept. */
+static void
+test_disk_file_still_cached(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+	CHECK(cache_objects == 1);
+
+	/* The full cache is asked to make room for it. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	vm_object_put(object);
+	CHECK(evict_calls >= 1);
+}
+
+/* 7: the cacheable test, and the optional admission it refuses. */
+static void
+test_cacheable_and_admission(void)
+{
+	struct vm_object *object;
+	struct inode *inode;
+	int error;
+
+	reset();
+	inode = &inodes[0];
+	CHECK(vm_object_inode_cacheable(NULL) == 1);
+	CHECK(vm_object_inode_cacheable(inode) == 1);
+	inode->i_mount = &disk_mount;
+	CHECK(vm_object_inode_cacheable(inode) == 1);
+	inode->i_mount = &memory_mount;
+	CHECK(vm_object_inode_cacheable(inode) == 0);
+	inode->i_mount = &disk_mount;
+	inode->i_flags |= INODE_DEAD;
+	CHECK(vm_object_inode_cacheable(inode) == 0);
+
+	/* An optional cache object of such a file is refused before anything is opened. */
+	reset();
+	inode = &inodes[0];
+	inode->i_mount = &memory_mount;
+	vm_inode_result = inode;
+	object = NULL;
+	error = vm_object_get_shared_internal(FILE_TAG, &object, 1);
+	CHECK(error == EOPNOTSUPP);
+	CHECK(object == NULL);
+	CHECK(open_calls == 0);
+	CHECK(object_count == 0 && cache_objects == 0);
+}
+
 int
 main(void)
 {
@@ -363,6 +468,9 @@ main(void)
 	test_anonymous_waits();
 	test_cache_full_waits();
 	test_idle_object_unchanged();
+	test_memory_data_not_cached();
+	test_disk_file_still_cached();
+	test_cacheable_and_admission();
 	printf("vm-object-put-host-test: PASS\n");
 	return 0;
 }

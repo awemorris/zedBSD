@@ -32,6 +32,7 @@
 #include "kern/thread.h"
 #include "kern/vm-object.h"
 #include "kern/fat.h"
+#include "file-alloc-retry.h"
 #include <kern/kcrt.h>
 
 static int file_substitute_descriptor(struct inode *inode, int flags,
@@ -45,15 +46,16 @@ static int file_substitute_descriptor(struct inode *inode, int flags,
 #include <uapi/fcntl.h>
 
 /*
- * The open file descriptions of the whole system.  A kernel for a machine
- * of a few MiB keeps fewer: each is about 180 bytes of static memory, and
- * such a machine runs a handful of processes.
+ * The open file descriptions of the whole system; KERN_FILE_MAX says how
+ * many.
  */
-#if CONFIG_KERN_SMALL_MEMORY
-#define FILE_MAX 256U
-#else
-#define FILE_MAX 2048U
-#endif
+#define FILE_MAX KERN_FILE_MAX
+
+/*
+ * How many cached file handles one open gives back before it reports that
+ * the table is full: as many as the page cache can hold.
+ */
+#define FILE_ALLOC_EVICT_LIMIT (KERN_FILE_MAX / 8U)
 
 #define VFS_BSS __attribute__((section(".vfs_bss")))
 
@@ -92,6 +94,13 @@ static struct spinlock file_pool_lock = {
 	{ 0 }, LOCK_RANK_FILE, "file pool", 0, 0
 };
 
+/*
+ * The page cache's way to give back one of its idle file handles.
+ *
+ * It is weak because a kernel built without the VM object cache has none;
+ * every use passes it to file_alloc_retry(), which then does not retry.
+ */
+extern int vm_object_cache_evict_one(struct mount *) __attribute__((weak));
 extern void readahead_reset(struct readahead_state *) __attribute__((weak));
 extern void readahead_cancel(struct file *) __attribute__((weak));
 extern int readahead_demand_begin(void) __attribute__((weak));
@@ -302,9 +311,11 @@ file_openat_cred(
 	/*
 	 * Reserve the system-wide open-file object before pathname
 	 * operations which may create or truncate an inode.  ENFILE must
-	 * not leave a namespace or data side effect behind.
+	 * not leave a namespace or data side effect behind.  A full table
+	 * first gives back the page cache's idle handles.
 	 */
-	file = file_alloc();
+	file = file_alloc_retry(file_alloc, vm_object_cache_evict_one,
+	    FILE_ALLOC_EVICT_LIMIT);
 	if (file == NULL)
 		return ENFILE;
 

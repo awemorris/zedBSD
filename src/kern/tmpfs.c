@@ -266,7 +266,7 @@ static const struct file_ops tmpfs_regular_ops = {
 
 const struct filesystem_type tmpfs_type = {
 	.fs_name = "tmpfs",
-	.fs_flags = FILESYSTEM_NODEV | FILESYSTEM_RESIDENT,
+	.fs_flags = FILESYSTEM_NODEV | FILESYSTEM_RESIDENT | FILESYSTEM_MEMORY_DATA,
 	.mount = tmpfs_mount_impl,
 	.statvfs = tmpfs_statvfs,
 	.unmount = tmpfs_unmount,

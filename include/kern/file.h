@@ -28,6 +28,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * How many open file descriptions the whole system has.  A kernel for a
+ * machine of a few MiB keeps fewer: each is about 180 bytes of static
+ * memory, and such a machine runs a handful of processes.  The size of the
+ * page cache's share of them follows from it.
+ */
+#if CONFIG_KERN_SMALL_MEMORY
+#define KERN_FILE_MAX 256U
+#else
+#define KERN_FILE_MAX 2048U
+#endif
+
 #ifndef NAME_MAX
 #define NAME_MAX	255U
 #endif
