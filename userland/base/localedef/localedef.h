@@ -122,4 +122,33 @@ void ctype_source_free(struct ctype_source *ctype);
 enum ctype_status ctype_keyword(struct ctype_source *ctype, const struct charmap *map, int escape, const char *keyword, const char *value);
 enum ctype_status ctype_finish(struct ctype_source *ctype, unsigned char *tables[CTYPE_TABLE_COUNT], size_t sizes[CTYPE_TABLE_COUNT]);
 
+/*
+ * What the reader of the LC_COLLATE lines reports about one line.
+ *
+ * NOT_COLLATE means the keyword is none of its own, so the caller tries the
+ * other keywords.  LIMIT is an implementation limit passed (exit status 2).
+ */
+enum collate_status {
+	COLLATE_OK,
+	COLLATE_NOT_COLLATE,
+	COLLATE_ERROR,
+	COLLATE_LIMIT
+};
+
+/*
+ * The most levels of weights a locale may have.  It is the value of
+ * COLL_WEIGHTS_MAX of the C library the locales are read by.
+ */
+#define COLLATE_LEVEL_MAX	2U
+
+/* The binary tables of LC_COLLATE, in the order of the keys of the record: header, characters, elements. */
+#define COLLATE_TABLE_COUNT	3U
+
+struct collate_source;
+
+struct collate_source *collate_source_new(void);
+void collate_source_free(struct collate_source *collate);
+enum collate_status collate_keyword(struct collate_source *collate, const struct charmap *map, int escape, const char *keyword, const char *value);
+enum collate_status collate_finish(struct collate_source *collate, const struct charmap *map, unsigned char *tables[COLLATE_TABLE_COUNT], size_t sizes[COLLATE_TABLE_COUNT], int *warnings);
+
 #endif

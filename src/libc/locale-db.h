@@ -37,4 +37,13 @@ extern unsigned zed_locale_ctype_tables;
 unsigned zed_locale_record_ctype_state(const struct zed_locale_record *);
 void zed_locale_record_set_ctype_state(struct zed_locale_record *, unsigned);
 
+/*
+ * What the reader of the collation tables learned about a record: 0 before
+ * it looked, 1 when the tables are well formed, 2 when the record has none or
+ * they are not well formed.  The largest weight of well formed tables is kept
+ * with the verdict.
+ */
+unsigned zed_locale_record_collate_state(const struct zed_locale_record *, uint32_t *);
+void zed_locale_record_set_collate_state(struct zed_locale_record *, unsigned, uint32_t);
+
 #endif

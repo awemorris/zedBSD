@@ -47,6 +47,26 @@ static const char *const category_names[] = {
     "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES",
 };
 
+/*
+ * The most bytes one logical line of the source may have, the lines that the
+ * escape character joins counted together.
+ *
+ * A line is read into memory that grows with it, so a source whose lists run
+ * over many lines (a character class of a real locale) can be read; a line
+ * longer than this is refused instead of growing without bound.
+ */
+#define SOURCE_LINE_MAX (16U * 1024U * 1024U)
+
+/*
+ * The memory one logical line of the source is read into.
+ *
+ * It lives for one run of parse_source and grows as lines are appended to it.
+ */
+struct line_buffer {
+	char *data;
+	size_t capacity;
+};
+
 /* How many binary tables a record may hold. */
 #define BLOB_COUNT (KERN_LOCALE_BLOB_LIMIT - KERN_LOCALE_BLOB_FIRST)
 
@@ -66,6 +86,7 @@ struct locale_source {
 	size_t blob_sizes[BLOB_COUNT];
 	const struct charmap *charmap;
 	struct ctype_source *ctype;
+	struct collate_source *collate;
 	int order[6];
 	int order_count;
 	int escape_char;
@@ -86,7 +107,8 @@ static int blob_category(unsigned key);
 static int source_set_blob(struct locale_source *source, unsigned key, const unsigned char *data, size_t size);
 static void source_clear_blobs(struct locale_source *source, int category);
 static char *copy_name(const char *value, int escape);
-static int continue_line(char *line, size_t size, int escape, FILE *stream, unsigned long *line_number);
+static int line_read(struct line_buffer *line, FILE *stream, size_t start);
+static int continue_line(struct line_buffer *line, int escape, FILE *stream, unsigned long *line_number);
 static int copy_locale(struct locale_source *source, int category, const char *name);
 static int copy_builtin(struct locale_source *source, int category, const char *name);
 static int copy_record(struct locale_source *source, int category, const char *name);
@@ -98,6 +120,7 @@ static int split_values(char *text, char **values, size_t maximum, int escape);
 static int parse_grouping(struct locale_source *source, enum kern_locale_key key, char *text);
 static enum kern_locale_key key_find(const char *keyword, int category);
 static enum ctype_status ctype_store(struct locale_source *source);
+static enum collate_status collate_store(struct locale_source *source);
 static int encode_source(struct locale_source *source, unsigned char **result, size_t *result_size);
 static int write_atomic(const char *path, const unsigned char *data, size_t size);
 static void source_free(struct locale_source *source);
@@ -299,6 +322,11 @@ source_defaults(
 	source->ctype = ctype_source_new();
 	if (source->ctype == NULL)
 		return -1;
+
+	/* Prepares the reader of the LC_COLLATE category. */
+	source->collate = collate_source_new();
+	if (source->collate == NULL)
+		return -1;
 	for (key = 1; key < KERN_LOCALE_KEY_COUNT; key++) {
 		value = utf8 ? metadata[key].utf8_value : metadata[key].c_value;
 
@@ -327,31 +355,39 @@ parse_source(
 	char *value;
 	char *space;
 	int category;
-	char line[8192];
+	struct line_buffer line = {NULL, 0};
 	unsigned long line_number;
 	enum ctype_status ctype_status;
+	enum collate_status collate_status;
 	int current;
 	int failed;
+	int got;
 
 	line_number = 0;
 	current = -1;
 	failed = 0;
 
 	/* Process input until it is exhausted. */
-	while (fgets(line, sizeof(line), stream) != NULL) {
+	for (;;) {
+		got = line_read(&line, stream, 0);
+		if (got == 0)
+			break;
 		line_number++;
 
 		/* Refuses a line that does not fit, and joins the lines that the escape character continues. */
-		if (continue_line(line, sizeof(line), source->escape_char,
-				  stream, &line_number) != 0) {
+		if (got < 0 ||
+		    continue_line(&line, source->escape_char, stream,
+				  &line_number) != 0) {
 			fprintf(stderr, "localedef: %s:%lu: line is too long\n",
 				path, line_number);
+			free(line.data);
 
 			/* Reports operation failure. */
 			return -1;
 		}
-		strip_comment(line, source->comment_char, source->escape_char);
-		keyword = trim(line);
+		strip_comment(line.data, source->comment_char,
+			      source->escape_char);
+		keyword = trim(line.data);
 
 		/* Handles the keyword condition. */
 		if (*keyword == '\0')
@@ -409,6 +445,15 @@ parse_source(
 				if (ctype_status == CTYPE_LIMIT)
 					source->unsupported = 1;
 				if (ctype_status != CTYPE_OK)
+					goto invalid;
+			}
+
+			/* Puts the order of LC_COLLATE together and keeps its tables. */
+			if (current == LC_COLLATE) {
+				collate_status = collate_store(source);
+				if (collate_status == COLLATE_LIMIT)
+					source->unsupported = 1;
+				if (collate_status != COLLATE_OK)
 					goto invalid;
 			}
 			current = -1;
@@ -508,10 +553,21 @@ parse_source(
 			continue;
 		}
 
-		/* Handles the current condition. */
-		if (current == LC_COLLATE &&
-		    strcmp(keyword, "order_end") == 0 && *value == '\0')
-			continue;
+		/* Reads the order of LC_COLLATE; order_start also keeps its directives as the string key. */
+		if (current == LC_COLLATE) {
+			collate_status = collate_keyword(source->collate,
+							 source->charmap,
+							 source->escape_char,
+							 keyword, value);
+			if (collate_status == COLLATE_LIMIT)
+				source->unsupported = 1;
+			if (collate_status == COLLATE_LIMIT ||
+			    collate_status == COLLATE_ERROR)
+				goto invalid;
+			if (collate_status == COLLATE_OK &&
+			    strcmp(keyword, "order_start") != 0)
+				continue;
+		}
 
 		key = key_find(keyword, current);
 
@@ -546,49 +602,97 @@ parse_source(
 	/* Handles an operation failure. */
 	if (ferror(stream))
 		failed = 1;
+	free(line.data);
 
 	/* Returns the computed result. */
 	return failed ? -1 : 0;
 }
 
 /*
- * Finishes reading one line of the source.
+ * Reads one physical line of the source into the buffer, from a position on.
  *
- * The line has been read into the buffer.  A line without its newline that
- * is not the last of the file did not fit, which is an error.  A line that
- * ends in the escape character (an odd number of them, so that a doubled one
- * quotes itself) goes on in the next line: the escape character is dropped
- * and the next line is appended, the newline between them gone.  Returns 0,
- * or -1 when a line does not fit.
+ * The line is appended at the start position, after what the buffer already
+ * holds, and grows the buffer as needed up to the limit of a logical line.
+ * The newline, if the line has one, is kept.  Returns 1 for a line read
+ * (the last line of a file may have no newline), 0 at the end of the file
+ * with nothing read, and -1 when the line is too long or memory is short.
+ */
+static int
+line_read(
+	struct line_buffer *line,
+	FILE *stream,
+	size_t start)
+{
+	char *grown;
+	size_t capacity;
+	size_t length;
+
+	length = start;
+
+	/* Reads pieces until the line ends. */
+	for (;;) {
+		/* Makes room for at least one more character and the end. */
+		if (line->capacity - length < 2U) {
+			capacity = line->capacity != 0 ? line->capacity * 2U : 4096U;
+			if (capacity > SOURCE_LINE_MAX + 2U)
+				return -1;
+			grown = realloc(line->data, capacity);
+			if (grown == NULL)
+				return -1;
+			line->data = grown;
+			line->capacity = capacity;
+		}
+		line->data[length] = '\0';
+
+		/* Reads as much of the line as fits. */
+		if (fgets(line->data + length, (int)(line->capacity - length),
+			  stream) == NULL) {
+			line->data[length] = '\0';
+			return length > start ? 1 : 0;
+		}
+		length += strlen(line->data + length);
+
+		/* A newline ends the line, and so does the end of the file. */
+		if (length > start && line->data[length - 1U] == '\n')
+			return 1;
+		if (feof(stream))
+			return 1;
+	}
+}
+
+/*
+ * Finishes reading one logical line of the source.
+ *
+ * The first physical line has been read into the buffer.  A line that ends in
+ * the escape character (an odd number of them, so that a doubled one quotes
+ * itself) goes on in the next line: the escape character is dropped and the
+ * next line is appended, the newline between them gone.  Returns 0, or -1
+ * when the joined line is too long.
  */
 static int
 continue_line(
-	char *line,
-	size_t size,
+	struct line_buffer *line,
 	int escape,
 	FILE *stream,
 	unsigned long *line_number)
 {
 	size_t length;
 	size_t escapes;
+	int got;
 
 	/* Loops while the line ends in an escape character. */
 	for (;;) {
-		length = strlen(line);
-
-		/* Refuses a line that filled the buffer without reaching its end. */
-		if (length > 0 && line[length - 1U] != '\n' && !feof(stream))
-			return -1;
+		length = strlen(line->data);
 
 		/* Takes the newline off. */
-		if (length > 0 && line[length - 1U] == '\n')
+		if (length > 0 && line->data[length - 1U] == '\n')
 			length--;
-		line[length] = '\0';
+		line->data[length] = '\0';
 
 		/* Counts the escape characters at the end of the line. */
 		escapes = 0;
 		while (escapes < length &&
-		       (unsigned char)line[length - 1U - escapes] ==
+		       (unsigned char)line->data[length - 1U - escapes] ==
 			   (unsigned char)escape)
 			escapes++;
 		if (escapes % 2U == 0)
@@ -596,8 +700,11 @@ continue_line(
 
 		/* Drops the escape character and appends the next line. */
 		length--;
-		line[length] = '\0';
-		if (fgets(line + length, (int)(size - length), stream) == NULL)
+		line->data[length] = '\0';
+		got = line_read(line, stream, length);
+		if (got < 0)
+			return -1;
+		if (got == 0)
 			return 0;
 		(*line_number)++;
 	}
@@ -1412,6 +1519,47 @@ ctype_store(
 }
 
 /*
+ * Builds the tables of LC_COLLATE from the order the source gave and keeps them.
+ *
+ * A source with no order keeps the tables it had (those of a copy), if any.
+ * The warnings of the order (it is not total) count with the others.
+ */
+static enum collate_status
+collate_store(
+	struct locale_source *source)
+{
+	unsigned char *tables[COLLATE_TABLE_COUNT];
+	size_t sizes[COLLATE_TABLE_COUNT];
+	enum collate_status status;
+	unsigned index;
+	int warnings;
+
+	/* Compiles the order. */
+	warnings = 0;
+	status = collate_finish(source->collate, source->charmap, tables, sizes,
+				&warnings);
+	if (status != COLLATE_OK)
+		return status;
+	source->warnings += warnings;
+
+	/* Replaces the tables of the category with the new ones. */
+	if (tables[0] != NULL)
+		source_clear_blobs(source, LC_COLLATE);
+	for (index = 0; index < COLLATE_TABLE_COUNT; index++) {
+		if (tables[index] == NULL)
+			continue;
+		if (source_set_blob(source,
+				    KERN_LOCALE_BLOB_COLLATE_HEADER + index,
+				    tables[index], sizes[index]) != 0)
+			status = COLLATE_ERROR;
+		free(tables[index]);
+	}
+
+	/* Succeeded when every table was kept. */
+	return status;
+}
+
+/*
  * Builds the bytes of a version 2 record.
  *
  * The record has the header, the table of entries (a string for every key,
@@ -1602,4 +1750,5 @@ source_free(
 	for (key = 0; key < BLOB_COUNT; key++)
 		free(source->blobs[key]);
 	ctype_source_free(source->ctype);
+	collate_source_free(source->collate);
 }

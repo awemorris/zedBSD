@@ -97,7 +97,8 @@ LIBC_SOURCES := \
 	src/libc/regex/regexec.c \
 	src/libc/regex/regerror.c \
 	src/libc/regex/tre-mem.c \
-	src/libc/locale-ctype.c
+	src/libc/locale-ctype.c \
+	src/libc/locale-collate.c
 
 # The libraries whose functions the C library carries, each an empty archive
 # the platform's libc.mk makes beside libc.a.

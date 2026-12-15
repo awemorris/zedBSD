@@ -150,6 +150,29 @@ of a character and its upper or lower case partner, in ascending order of the
 character.
 A locale whose tables are present answers the class tests and the case
 mappings of the C library from them, and not from the rules of the C locale.
+.PP
+The three LC_COLLATE tables are runs of 32 bit numbers.
+The header (key 260) is the number of levels (1 or 2), a directive for each
+level (bit 0 is backward, bit 1 is position) and the weight that UNDEFINED has
+at each level (0 when the source has no UNDEFINED, which the library takes as
+one above the largest weight).
+The table of characters (key 261) is a count, then that many entries of a
+character and its weight at each level, in ascending order of the character; a
+weight of 0 is IGNORE.
+The table of collating elements (key 262) is a count, then that many entries of
+the byte offset (from the start of the table) of the element's characters, their
+length in bytes, and the weight at each level, in ascending order of the
+characters; the characters, as UTF-8 and at least two of them, follow the entries.
+A character that the table of characters does not have has the weight of
+UNDEFINED.
+Weights are at most 15728640.
+A locale whose tables are present orders strings by them in
+.BR strcoll ,
+.BR strxfrm ,
+.B wcscoll
+and
+.BR wcsxfrm ,
+and not by code point.
 .SS Keys
 A key is numbered from 1, in the order of this list.
 The category is the value of the macro, in the parentheses: LC_CTYPE (0),
