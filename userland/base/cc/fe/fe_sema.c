@@ -1016,6 +1016,10 @@ root_symbol(
 
 		return expr->symbol;
 
+	case FE_E_COMPOUND_LITERAL:
+		/* A compound literal designates the unnamed object it makes, which has the storage class it was written with (6.5.3.6p7). */
+		return expr->literal_object;
+
 	case FE_E_MEMBER:
 		/* A member lies inside the structure it is selected from. */
 		symbol = root_symbol(expr->left);

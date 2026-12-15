@@ -52,6 +52,7 @@ static const struct ir_symbol *find_symbol(const struct fe_test_unit *unit, cons
 static int image_is_zero(const struct ir_symbol *symbol);
 static double image_double(const struct ir_symbol *symbol);
 static uint32_t image_u32(const struct ir_symbol *symbol);
+static unsigned count_thread_local(const struct fe_test_unit *unit);
 
 /*
  * Makes the preprocessor and the front end of a unit follow standard.
@@ -423,6 +424,32 @@ image_u32(
 }
 
 /*
+ * Counts the object symbols of a translated unit that are thread-local.
+ */
+static unsigned
+count_thread_local(
+	const struct fe_test_unit *unit)
+{
+	const struct ir_symbol *symbol;
+	uint32_t index;
+	uint32_t total;
+	unsigned count;
+
+	count = 0;
+	total = ir_symbol_count(&unit->module);
+
+	/* Each symbol that is a thread-local object is counted. */
+	for (index = 0; index < total; index++) {
+		symbol = ir_symbol_at(&unit->module, index);
+		if (symbol->kind == IR_SYM_OBJECT && symbol->thread_local != 0)
+			count++;
+	}
+
+	/* Succeeded: the number of thread-local objects. */
+	return count;
+}
+
+/*
  * Checks a constexpr integer in integer constant expressions.
  *
  * Values referenced: [C23] 6.6p7 and 6.6p8 (a named constant of integer
@@ -505,6 +532,40 @@ test_constexpr_struct_member(void)
 
 	/* A member of a block-scope constant, read in a block. */
 	check_run("int main(void)\n{\n\tconstexpr struct p { int a; int b; } P = {3, 4};\n\tint arr[P.b];\n\treturn sizeof arr / sizeof arr[0] + P.a;\n}\n", 7);
+
+	/* A member the initializer leaves out is zero, of an integer, a floating and a complex type: 0 + 2, (int)0.0 + 3. */
+	check_type("constexpr struct { int a; int b; } P = {1};\nint arr[P.b + 2];\n", "arr", "array[2] of int");
+	check_type("constexpr struct { double d; int i; } F = {.i = 1};\nint arr[(int)F.d + 3];\n", "arr", "array[3] of int");
+	check_type("constexpr struct { int a; } E = {};\nint arr[E.a + 1];\n", "arr", "array[1] of int");
+	check_errors("constexpr struct { _Complex double z; int i; } C = {.i = 1};\nstatic _Complex double w = C.z;\n", FE_STD_C23, 0);
+
+	/* The floating members of every width are named constants: (int)2.5f is 2 and (int)3.5L is 3. */
+	check_type("constexpr struct { float f; long double l; } W = {2.5f, 3.5L};\nint arr[(int)W.f + (int)W.l];\n", "arr", "array[5] of int");
+
+	/* Bit-fields in one storage unit are told apart: 17 and 5; a negative signed field is sign-extended, so -2 + 4 is 2. */
+	check_type("constexpr struct { unsigned a : 3; unsigned b : 5; } B = {5, 17};\nint arr[B.b];\n", "arr", "array[17] of int");
+	check_type("constexpr struct { unsigned a : 3; unsigned b : 5; } B = {5, 17};\nint arr[B.a];\n", "arr", "array[5] of int");
+	check_type("constexpr struct { int a : 3; } N = {-2};\nint arr[N.a + 4];\n", "arr", "array[2] of int");
+
+	/* A copy of a part of a constant: a nested structure, a structure with bit-fields, and a structure with a string. */
+	check_type("constexpr struct o { int x; struct i { int y; } in; } O = {1, {7}};\nconstexpr struct i I2 = O.in;\nint arr[I2.y];\n", "arr", "array[7] of int");
+	check_type("constexpr struct bf { unsigned a : 3; unsigned b : 5; } B1 = {5, 17};\nconstexpr struct bf B2 = B1;\nint arr[B2.b];\n", "arr", "array[17] of int");
+	status = open_unit(&unit, "struct st { char c[4]; };\nconstexpr struct w { int p; struct st s; } W = {1, {\"ab\"}};\nconstexpr struct st S3 = W.s;\nconst struct st *g(void)\n{\n\treturn &S3;\n}\n", FE_STD_C23, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		if (status != 0)
+			print_diagnostics(&unit, "copy with a string\n");
+
+		CHECK_I64(status, 0);
+		symbol = find_symbol(&unit, "S3");
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_U64(symbol->size, 4);
+			CHECK_U64(image_u32(symbol), 0x6261);
+		}
+
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -578,6 +639,31 @@ test_constexpr_exactness(void)
 	/* A string literal initializes a char array when every byte keeps its value. */
 	check_errors("constexpr char s[] = \"abc\";\n", FE_STD_C23, 0);
 	check_errors("constexpr unsigned char s[] = \"abc\";\n", FE_STD_C23, 0);
+
+	/* A character with its high bit set is negative in a signed char (as here) and above the range of an unsigned char: "\x80" and "\xff" do not fit, "\x7f" does. */
+	check_errors("constexpr unsigned char s[] = \"\\x80\";\n", FE_STD_C23, 1);
+	check_errors("constexpr unsigned char s[] = \"\\xff\";\n", FE_STD_C23, 1);
+	check_errors("constexpr unsigned char s[] = \"\\x7f\";\n", FE_STD_C23, 0);
+	check_errors("constexpr signed char s[] = \"\\xff\";\n", FE_STD_C23, 0);
+	check_errors("constexpr char s[] = \"\\xff\";\n", FE_STD_C23, 0);
+
+	/* The same through a structure, an array of structures and an array of arrays: the element that holds the byte is the one judged. */
+	check_errors("constexpr struct { int p; unsigned char c[2]; } s = {1, \"\\xff\"};\n", FE_STD_C23, 1);
+	check_errors("constexpr struct { int p; unsigned char c[2]; } s = {1, \"a\"};\n", FE_STD_C23, 0);
+	check_errors("constexpr unsigned char s[2][3] = {\"ab\", \"\\xff\"};\n", FE_STD_C23, 1);
+
+	/* A pointer takes null only: 1 is no null pointer. */
+	check_errors("constexpr int *p = 1;\n", FE_STD_C23, 1);
+
+	/* A signed bit-field of three bits holds -4 to 3. */
+	check_errors("constexpr struct { int a : 3; } s = {-4};\n", FE_STD_C23, 0);
+	check_errors("constexpr struct { int a : 3; } s = {4};\n", FE_STD_C23, 1);
+	check_errors("constexpr struct { int a : 3; } s = {-5};\n", FE_STD_C23, 1);
+
+	/* Both parts of a complex object are judged: 0.5f is exact in a float, 0.1 is not. */
+	check_errors("constexpr float _Complex z = 0.5f;\n", FE_STD_C23, 0);
+	check_errors("constexpr float _Complex z = 0.1;\n", FE_STD_C23, 1);
+	check_errors("constexpr float _Complex z = 1.0 + 0.1i;\n", FE_STD_C23, 1);
 }
 
 /*
@@ -600,6 +686,11 @@ test_constexpr_type_errors(void)
 
 	/* An initializer is required. */
 	check_errors("constexpr int x;\n", FE_STD_C23, 1);
+
+	/* The reasons are the ones the standard gives. */
+	check_message("constexpr thread_local int x = 1;\n", FE_STD_C23, 0, 1, "thread_local");
+	check_message("typedef constexpr int T;\n", FE_STD_C23, 0, 1, "typedef");
+	check_message("constexpr volatile int v = 0;\n", FE_STD_C23, 0, 1, "volatile");
 
 	/* The refused storage classes and entities. */
 	check_errors("extern constexpr int y = 0;\n", FE_STD_C23, 1);
@@ -707,13 +798,24 @@ test_constexpr_union_member(void)
 	check_type("constexpr union { int i; float f; } U = { .i = 3 };\nint a[U.i];\n", "a", "array[3] of int");
 
 	/* The member f was not, so (int)U.f is no constant, and the length is an error, once. */
-	check_errors("constexpr union { int i; float f; } U = { .i = 3 };\nint b[(int)U.f];\n", FE_STD_C23, 1);
+	check_message("constexpr union { int i; float f; } U = { .i = 3 };\nint b[(int)U.f];\n", FE_STD_C23, 0, 1, "not the one its initializer sets");
 
 	/* With no designation the first member is the one: U.i is 0, 0 + 2 elements. */
 	check_type("constexpr union { int i; float f; } V = { 2 };\nint c[V.i];\n", "c", "array[2] of int");
 
 	/* The other member, when it is the one set, is a constant of its own type: (int)W.f is 4. */
 	check_type("constexpr union { int i; float f; } W = { .f = 4.0f };\nint d[(int)W.f];\n", "d", "array[4] of int");
+
+	/* With an empty initializer the first member is zero and the other is not set: 0 + 1 elements, and an error for the other. */
+	check_type("constexpr union { int i; float f; } E = {};\nint e[E.i + 1];\n", "e", "array[1] of int");
+	check_message("constexpr union { int i; float f; } E = {};\nint f[(int)E.f + 1];\n", FE_STD_C23, 0, 1, "not the one its initializer sets");
+
+	/* An aggregate member is the one set when it holds every store: s.b is 2. */
+	check_type("constexpr union { struct { int a; int b; } s; int c; } A = { .s = {1, 2} };\nint g[A.s.b];\n", "g", "array[2] of int");
+
+	/* A union inside a structure at an offset: the stores are found at that offset. */
+	check_type("constexpr struct { int p; union { int i; float f; } u; } N = {1, { .i = 6 }};\nint m[N.u.i];\n", "m", "array[6] of int");
+	check_message("constexpr struct { int p; union { int i; float f; } u; } N = {1, { .i = 6 }};\nint m[(int)N.u.f];\n", FE_STD_C23, 0, 1, "not the one its initializer sets");
 }
 
 /*
@@ -754,6 +856,9 @@ test_constexpr_null_pointer(void)
 static void
 test_compound_literal_storage(void)
 {
+	struct fe_test_unit unit;
+	int status;
+
 	/* A static compound literal in a function is one object: both calls give the same address, and the value is 5. */
 	check_run("int *f(void)\n{\n\treturn &(static int){5};\n}\nint main(void)\n{\n\treturn f() == f() && *f() == 5;\n}\n", 1);
 
@@ -773,6 +878,26 @@ test_compound_literal_storage(void)
 	check_errors("void f(void)\n{\n\t(void)(static register int){1};\n}\n", FE_STD_C23, 1);
 	check_errors("void f(void)\n{\n\t(void)(constexpr thread_local int){1};\n}\n", FE_STD_C23, 1);
 
+	/* A literal with thread_local is a thread-local object, and a static one is not. */
+	status = open_unit(&unit, "int *f(void)\n{\n\treturn &(static thread_local int){5};\n}\n", FE_STD_C23, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		if (status != 0)
+			print_diagnostics(&unit, "thread_local literal\n");
+
+		CHECK_I64(status, 0);
+		CHECK_U64(count_thread_local(&unit), 1);
+		fe_test_close(&unit);
+	}
+
+	status = open_unit(&unit, "int *f(void)\n{\n\treturn &(static int){5};\n}\n", FE_STD_C23, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		CHECK_U64(count_thread_local(&unit), 0);
+		fe_test_close(&unit);
+	}
+
 	/* A constexpr literal is const; assigning to it is an error. */
 	check_errors("void f(void)\n{\n\t(constexpr int){1} = 2;\n}\n", FE_STD_C23, 1);
 
@@ -782,6 +907,18 @@ test_compound_literal_storage(void)
 
 	/* The members of a constexpr literal of a structure type are named constants. */
 	check_type("int a[(constexpr struct { int n; }){4}.n];\n", "a", "array[4] of int");
+
+	/* A named floating literal constant under a cast: (int)2.5 is 2. */
+	check_type("int a[(int)(constexpr double){2.5}];\n", "a", "array[2] of int");
+
+	/* The type of a constexpr literal is judged like the type of a constexpr object, in its first member too. */
+	check_message("void f(void)\n{\n\t(void)(constexpr volatile int){1};\n}\n", FE_STD_C23, 0, 1, "volatile");
+	check_errors("void f(void)\n{\n\t(void)(constexpr struct { volatile int v; int w; }){0, 1};\n}\n", FE_STD_C23, 1);
+	check_errors("void f(void)\n{\n\t(void)(constexpr struct { int w; volatile int v; }){0, 1};\n}\n", FE_STD_C23, 1);
+
+	/* The address of a register literal is refused (6.5.4.2p1), and that of a static one is not. */
+	check_errors("void f(void)\n{\n\t(void)&(register int){1};\n}\n", FE_STD_C23, 1);
+	check_errors("void f(void)\n{\n\t(void)&(static int){1};\n}\n", FE_STD_C23, 0);
 
 	/* Before C23 the specifiers do not belong to a compound literal. */
 	CHECK(count_errors("void f(void)\n{\n\t(void)(static int){1};\n}\n", FE_STD_C17) != 0);

@@ -2215,6 +2215,7 @@ constexpr_value_fits(
 	int source_signed;
 	int is_integer;
 	int is_complex;
+	int is_source_complex;
 	int is_floating;
 	int fits;
 	int status;
@@ -2239,7 +2240,8 @@ constexpr_value_fits(
 	/* An integer object takes an integer constant expression whose value is in its range. */
 	is_integer = fe_type_is_integer(target_type);
 	if (is_integer != 0) {
-		if (fe_type_is_integer(source->type) == 0)
+		is_integer = fe_type_is_integer(source->type);
+		if (is_integer == 0)
 			return 0;
 
 		status = fe_const_eval(ctx, source, FE_CONST_INTEGRAL, &constant);
@@ -2266,10 +2268,11 @@ constexpr_value_fits(
 	/* Any other object is floating, and takes an integer or a real floating constant, or a complex one when it is complex. */
 	is_complex = fe_type_is_complex(target_type);
 	is_floating = fe_type_is_arithmetic(target_type);
-	if (is_floating == 0)
+	if (is_floating == 0 && is_complex == 0)
 		return 0;
 
-	if (is_complex == 0 && fe_type_is_complex(source->type) != 0)
+	is_source_complex = fe_type_is_complex(source->type);
+	if (is_complex == 0 && is_source_complex != 0)
 		return 0;
 
 	status = fe_const_eval(ctx, source, FE_CONST_ARITHMETIC, &constant);
@@ -2292,7 +2295,7 @@ constexpr_value_fits(
 	} else if (constant.kind == FE_CONST_FLOAT) {
 		real = constant.fp;
 		imag = constant.imag;
-		if (fe_type_is_complex(source->type) == 0)
+		if (is_source_complex == 0)
 			memset(&imag, 0, sizeof(imag));
 
 		status = fp_round_exact(&real, format);
@@ -2437,6 +2440,7 @@ check_constexpr_item(
 	enum fe_const_context context;
 	int is_integer;
 	int is_arithmetic;
+	int is_complex;
 	int is_pointer;
 	int fits;
 	int status;
@@ -2449,6 +2453,12 @@ check_constexpr_item(
 	/* What the constant has to be depends on the type of the object. */
 	is_integer = fe_type_is_integer(item->type);
 	is_arithmetic = fe_type_is_arithmetic(item->type);
+	is_complex = fe_type_is_complex(item->type);
+
+	/* A complex object takes an arithmetic constant expression too. */
+	if (is_complex != 0)
+		is_arithmetic = 1;
+
 	is_pointer = 0;
 	if (item->type->kind == FE_TY_POINTER || item->type->kind == FE_TY_NULLPTR)
 		is_pointer = 1;
