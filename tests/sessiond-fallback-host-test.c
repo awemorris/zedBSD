@@ -25,6 +25,8 @@
  *    said READY is not started again by another probe: the console takes
  *    over (the loop ends);
  *  - the probe opens the node, closes it and returns 0 or the open's errno.
+ *  - a crashed session that had reached READY starts again at once, one
+ *    that failed before READY after the one second pause (BUG-715).
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/sessiond tests/sessiond-fallback-host-test.c -o <out> && <out>
@@ -247,6 +249,10 @@ main(
 	check((fake_path_flags & O_ACCMODE) == O_RDWR, "the probe opens read and write");
 	check((fake_path_flags & O_CLOEXEC) != 0, "the probe opens close-on-exec");
 	check(fcntl(fake_last_descriptor, F_GETFD) < 0, "the probe closes the descriptor");
+
+	/* The pause before a crashed session starts again: none after one that ran, the second before READY. */
+	check(sessiond_restart_pause(1) == 0U, "a session that reached READY starts again at once");
+	check(sessiond_restart_pause(0) == 1U, "a session that failed before READY waits a second");
 
 	printf("sessiond-fallback-host-test: %u checks, %u failed\n", checks, failures);
 	return failures == 0U ? 0 : 1;

@@ -255,7 +255,8 @@ sessiond_session_run(
 
 	/* The login is on record while the session runs. */
 	session_record(USER_PROCESS, child, account->passwd.pw_name);
-	sessiond_log("SESSIOND SESSION start user=%s uid=%u pid=%ld runtime=%s", account->passwd.pw_name, (unsigned)account->passwd.pw_uid, (long)child, directory);
+	sessiond_log("SESSIOND SESSION start user=%s uid=%u pid=%ld runtime=%s at_ms=%lld", account->passwd.pw_name, (unsigned)account->passwd.pw_uid, (long)child, directory,
+	    sessiond_milliseconds());
 
 	/* networkd may join the user's saved Wi-Fi networks while the session is open. */
 	session_network_open(account, &network_stop, &network_done);
@@ -399,8 +400,8 @@ sessiond_session_run(
 	/* A crash, not a session ended for not taking the display in time, is started again (main.c). */
 	if (!hung)
 		daemon->session_crashed = sessiond_session_crashed(status, leaving, sessiond_stopping || sessiond_power_started);
-	sessiond_log("SESSIOND SESSION end user=%s pid=%ld status=%d crashed=%d locked=%d", account->passwd.pw_name, (long)child, status,
-	    daemon->session_crashed, daemon->session_locked);
+	sessiond_log("SESSIOND SESSION end user=%s pid=%ld status=%d crashed=%d locked=%d at_ms=%lld", account->passwd.pw_name, (long)child, status,
+	    daemon->session_crashed, daemon->session_locked, sessiond_milliseconds());
 	session_sweep(account, child);
 	session_record(DEAD_PROCESS, child, "");
 	session_runtime_clean(directory);
