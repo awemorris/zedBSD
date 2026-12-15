@@ -737,6 +737,25 @@ amd64_lapic_test_nmi(
 	/* Reports the delivery result. */
 	return error;
 }
+
+/*
+ * Tells whether the current CPU's tick is timed by the TSC-deadline mode.
+ *
+ * Test builds only.  The deadline mode puts every CPU's tick on the same
+ * multiple of the period of the shared counter, which the NMI test hook
+ * accounts for when it chooses when to send.
+ */
+int
+amd64_lapic_tick_is_deadline(
+	void)
+{
+	/* Reads the flag of this CPU. */
+	if (tick_deadline[hal_cpu_current()])
+		return 1;
+
+	/* The tick is periodic. */
+	return 0;
+}
 #endif
 
 /* Reads one volatile local APIC register. */

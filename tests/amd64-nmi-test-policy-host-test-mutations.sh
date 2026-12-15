@@ -120,5 +120,20 @@ mutate M34 's/return 1000U \/ tick_hz;/return 1U;/'
 # M35: a zero rate counts nothing.
 mutate M35 's/if \(tick_hz == 0U\)\n\t\treturn 1000U;/if (tick_hz == 0U)\n\t\treturn 0U;/'
 
+# M36: the offset is always 0.
+mutate M36 's/return AMD64_NMI_TEST_OFFSET_MIN_US \+ \(uint32_t\)spread;/return 0U;/'
+# M37: the offset is always the shortest one (the rounds do not vary).
+mutate M37 's/return AMD64_NMI_TEST_OFFSET_MIN_US \+ \(uint32_t\)spread;/return AMD64_NMI_TEST_OFFSET_MIN_US;/'
+# M38: the span is one too wide.
+mutate M38 's/% AMD64_NMI_TEST_OFFSET_SPAN_US;/% (AMD64_NMI_TEST_OFFSET_SPAN_US + 1U);/'
+# M39: the step is 0 (every round waits the same).
+mutate M39 's/\* AMD64_NMI_TEST_OFFSET_STEP_US\)/* 0U)/'
+# M40: the wait is not over at exactly the offset.
+mutate M40 's/if \(elapsed < needed\)/if (elapsed <= needed)/'
+# M41: the counter's rate is ignored.
+mutate M41 's/needed = whole \+ part;/needed = offset_us;/'
+# M42: a counter without a rate is waited for.
+mutate M42 's/if \(frequency == 0U\)\n\t\treturn 1;\n\n\t\/\* Takes the time passed/if (frequency == 0U)\n\t\treturn 0;\n\n\t\/* Takes the time passed/'
+
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

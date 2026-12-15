@@ -33,6 +33,27 @@
 #define AMD64_NMI_TEST_WAIT_MS        30000U
 
 /*
+ * The shortest wait, in microseconds, between a tick and the NMIs the tick sends.
+ *
+ * Every CPU's tick is timed from the same counter at the same period, so all
+ * CPUs take their ticks within microseconds of each other.  An NMI sent at
+ * the very start of a tick finds its receivers in their own ticks, in ring 0.
+ * Waiting this long moves the NMI out of that window.
+ */
+#define AMD64_NMI_TEST_OFFSET_MIN_US  150U
+
+/* How many microseconds wide the range of waits is: the waits are MIN to MIN + SPAN - 1. */
+#define AMD64_NMI_TEST_OFFSET_SPAN_US 600U
+
+/*
+ * How far the wait moves from one round to the next, in microseconds.
+ *
+ * It has no common factor with SPAN_US (211 is prime and does not divide 600),
+ * so SPAN_US rounds in a row all wait for different times.
+ */
+#define AMD64_NMI_TEST_OFFSET_STEP_US 211U
+
+/*
  * What one CPU counted: the NMIs it received in ring 0 and in ring 3, and
  * the rounds it sent.
  */
@@ -98,6 +119,29 @@ uint32_t amd64_nmi_test_tick_ms(uint32_t tick_hz);
  * round was already sent or frequency is 0.
  */
 int amd64_nmi_test_due(uint32_t seconds, uint32_t rounds, uint32_t fired, uint64_t elapsed, uint64_t frequency);
+
+/*
+ * Tells how many microseconds round number round (counted from 0) waits in the
+ * tick before it sends its NMIs.
+ *
+ * The result is AMD64_NMI_TEST_OFFSET_MIN_US plus (round times
+ * AMD64_NMI_TEST_OFFSET_STEP_US) modulo AMD64_NMI_TEST_OFFSET_SPAN_US, so it is
+ * at least MIN_US and below MIN_US + SPAN_US, and the waits of any SPAN_US
+ * rounds in a row are all different.  Any round value is accepted.
+ */
+uint32_t amd64_nmi_test_offset_us(uint32_t round);
+
+/*
+ * Reports whether the wait of offset_us microseconds has passed.
+ *
+ * start and now are two counter values and frequency the counter's rate in
+ * hertz.  The counter may have wrapped once between them, so the difference is
+ * taken modulo 2 to the 64.  Returns 1 when the difference has reached
+ * offset_us microseconds of the counter, and 1 as well when frequency is 0,
+ * since a counter without a rate cannot time the wait and the caller must not
+ * wait for it forever.  Returns 0 otherwise.
+ */
+int amd64_nmi_test_offset_reached(uint64_t start, uint64_t now, uint64_t frequency, uint32_t offset_us);
 
 /*
  * Reports whether cpu may send round number fired.

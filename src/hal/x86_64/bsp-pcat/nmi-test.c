@@ -21,6 +21,17 @@
  * every other CPU; even rounds are sent from CPU 0 and odd rounds from another
  * CPU, so that CPU 0 receives some too.  A machine with one CPU sends each round to itself.
  *
+ * When a round is sent matters.  On x86_64 the tick is by default timed by the
+ * local APIC's TSC-deadline mode, and every CPU's next deadline is the next
+ * multiple of the same period of the shared TSC, so all CPUs take their ticks
+ * within microseconds of each other.  A round sent at the start of a tick would
+ * find every receiver in its own tick, in ring 0, and no NMI would ever hit
+ * user mode.  The sender therefore claims the round, then waits in the tick
+ * (interrupts off, spinning on the counter) for an offset of 150 to 749
+ * microseconds that differs from round to round, and sends after it.  The
+ * receivers are by then back in whatever they were running, and the varying
+ * offset spreads the rounds over the stretch of the period between two ticks.
+ *
  * What the hook observes does not depend on how the NMI path prints.  The NMI
  * path calls amd64_nmi_test_received(), which only adds one to a per-CPU
  * count of the ring the NMI hit.  Everything the hook says is written to the
@@ -30,7 +41,8 @@
  *   - "armed" once the timecounter can be read, or "not armed" when it still
  *     cannot be read after AMD64_NMI_TEST_WAIT_MS.  The timecounter is chosen
  *     some time after the first tick, so the hook tries again at later ticks.
- *   - One line for each round sent.
+ *     The armed line also says whether the tick is TSC-deadline timed.
+ *   - One line for each round sent, with the microseconds the sender waited.
  *   - Two seconds after the last round, one line for each CPU with the NMIs it
  *     received against the NMIs it should have, then a "done" line with the
  *     totals and the result (PASS, SEND-ERROR, LOST, EXTRA or NO-RING3).
@@ -92,6 +104,7 @@ static struct amd64_nmi_test_tally hook_tally[AMD64_SMP_MAX_CPUS];
 static struct amd64_nmi_test_tally hook_snapshot[AMD64_SMP_MAX_CPUS];
 
 static int hook_setup(void);
+static uint32_t hook_delay(uint32_t offset_us);
 static void hook_wait(hal_cpu_id_t cpu);
 static void hook_summarize(uint32_t fired);
 static void hook_report(void);
@@ -110,6 +123,8 @@ amd64_nmi_test_tick(
 	uint32_t fired;
 	uint32_t cpu_count;
 	uint32_t destinations;
+	uint32_t offset_us;
+	uint32_t waited_us;
 	int claimed;
 	int due;
 	int sender;
@@ -185,6 +200,10 @@ amd64_nmi_test_tick(
 	if (!claimed)
 		return;
 
+	/* Waits out this round's offset, so that the NMIs leave the stretch in which the other CPUs are in their own ticks. */
+	offset_us = amd64_nmi_test_offset_us(fired);
+	waited_us = hook_delay(offset_us);
+
 	/* Sends the NMI burst: to every other CPU, or to this CPU when it is the only one. */
 	error = amd64_lapic_test_nmi(cpu_count <= 1U);
 
@@ -198,11 +217,12 @@ amd64_nmi_test_tick(
 	destinations = 1U;
 	if (cpu_count > 1U)
 		destinations = cpu_count - 1U;
-	kern_logf("amd64 nmi-test: round %u of %u sent from cpu %u to %u cpus (error %d)\n",
+	kern_logf("amd64 nmi-test: round %u of %u sent from cpu %u to %u cpus at +%u us (error %d)\n",
 		  fired + 1U,
 		  hook_rounds,
 		  (uint32_t)cpu,
 		  destinations,
+		  waited_us,
 		  error);
 }
 
@@ -250,6 +270,62 @@ hook_setup(void)
 }
 
 /*
+ * Spins on the counter for offset_us microseconds, and tells how many passed.
+ *
+ * Runs in the tick, with interrupts off.  When the counter cannot be read, or
+ * has no rate, it does not wait and returns 0.
+ */
+static uint32_t
+hook_delay(
+	uint32_t offset_us)
+{
+	uint64_t start;
+	uint64_t now;
+	uint64_t frequency;
+	uint64_t elapsed;
+	uint64_t seconds;
+	uint64_t rest;
+	uint64_t micro;
+	int reached;
+	int ok;
+
+	/* Takes the time the wait starts from; without it nothing is waited. */
+	start = 0;
+	frequency = 0;
+	ok = hal_rtc_read_counter(&start, &frequency);
+	if (!ok)
+		return 0U;
+	if (frequency == 0U)
+		return 0U;
+
+	/* Spins until the offset has passed. */
+	now = start;
+	for (;;) {
+		/* Stops once the offset has passed. */
+		reached = amd64_nmi_test_offset_reached(start, now, frequency, offset_us);
+		if (reached)
+			break;
+
+		/* Eases the spin for the sibling hardware thread. */
+		__asm__ volatile("pause");
+
+		/* Reads the counter again; a counter that cannot be read ends the wait. */
+		ok = hal_rtc_read_counter(&now, &frequency);
+		if (!ok)
+			break;
+	}
+
+	/* Turns the counter time passed into microseconds, the whole seconds and the rest apart so that nothing overflows. */
+	elapsed = now - start;
+	seconds = elapsed / frequency;
+	rest = elapsed % frequency;
+	micro = seconds * 1000000U + (rest * 1000000U) / frequency;
+
+	/* Succeeded: the time actually waited, which is at least the offset unless the counter failed. */
+	return (uint32_t)micro;
+}
+
+/*
  * Arms the hook at the first tick that can read the timecounter, or gives up after the wait.
  *
  * Runs at every tick while hook_state is 2.  Only CPU 0's ticks add to the
@@ -266,6 +342,7 @@ hook_wait(
 	uint32_t waited;
 	uint32_t added;
 	uint32_t expected;
+	uint32_t deadline;
 	int claimed;
 	int ok;
 
@@ -303,7 +380,13 @@ hook_wait(
 	if (step == AMD64_NMI_TEST_WAIT_ARM) {
 		hook_start = counter;
 		hook_armed = 1;
-		kern_logf("amd64 nmi-test: armed, first round after %u s, %u rounds\n", hook_seconds, hook_rounds);
+
+		/* Notes whether the ticks are TSC-deadline timed, which is what lines the CPUs' ticks up. */
+		deadline = (uint32_t)amd64_lapic_tick_is_deadline();
+		kern_logf("amd64 nmi-test: armed, first round after %u s, %u rounds, tick tsc-deadline %u\n",
+			  hook_seconds,
+			  hook_rounds,
+			  deadline);
 	} else {
 		/* Says why nothing will be sent, since the parameter was given. */
 		kern_logf("amd64 nmi-test: not armed, the timecounter is unavailable\n");

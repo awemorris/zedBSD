@@ -58,6 +58,12 @@ void amd64_lapic_panic_all(void) __attribute__((noreturn));
  * current CPU when to_self is nonzero.  Test builds only.
  */
 int amd64_lapic_test_nmi(int to_self);
+
+/*
+ * Tells whether the current CPU's tick is timed by the TSC-deadline mode (1)
+ * or not (0).  Test builds only.
+ */
+int amd64_lapic_tick_is_deadline(void);
 #endif
 
 #endif

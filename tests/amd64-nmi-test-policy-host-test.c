@@ -40,6 +40,8 @@ static void test_wait_step(void);
 static void test_tick_ms(void);
 static void test_wait_sequence(void);
 static void test_due(void);
+static void test_offset(void);
+static void test_offset_reached(void);
 static void test_sender(void);
 static void test_summary_due(void);
 static void test_ring(void);
@@ -67,6 +69,8 @@ main(
 	test_tick_ms();
 	test_wait_sequence();
 	test_due();
+	test_offset();
+	test_offset_reached();
 	test_sender();
 	test_summary_due();
 	test_ring();
@@ -398,6 +402,86 @@ test_due(void)
 	/* The largest input does not overflow: 86400 + 999 seconds at 10 GHz. */
 	expect(amd64_nmi_test_due(86400U, 1000U, 999U, 87399ULL * 10000000000ULL - 1U, 10000000000ULL) == 0, "largest not yet");
 	expect(amd64_nmi_test_due(86400U, 1000U, 999U, 87399ULL * 10000000000ULL, 10000000000ULL) == 1, "largest due");
+}
+
+/*
+ * Each round waits MIN + (round * STEP) % SPAN microseconds, and SPAN rounds in a row all wait differently.
+ */
+static void
+test_offset(void)
+{
+	static uint8_t seen[AMD64_NMI_TEST_OFFSET_SPAN_US];
+	uint32_t round;
+	uint32_t offset;
+	uint32_t distinct;
+	int in_range;
+
+	/* Round 0 waits the shortest time, and round 1 one step more, worked out by hand: 150 + 211. */
+	expect(amd64_nmi_test_offset_us(0U) == 150U, "round 0 waits 150 us");
+	expect(amd64_nmi_test_offset_us(1U) == 361U, "round 1 waits 361 us");
+
+	/* Round 3 passes the end of the span: 3 * 211 = 633, 633 - 600 = 33, 150 + 33. */
+	expect(amd64_nmi_test_offset_us(3U) == 183U, "round 3 wraps within the span");
+
+	/* Every wait of the first 1000 rounds is in [150, 750). */
+	in_range = 1;
+	for (round = 0; round < 1000U; round++) {
+		offset = amd64_nmi_test_offset_us(round);
+		if (offset < 150U || offset >= 750U)
+			in_range = 0;
+	}
+	expect(in_range, "rounds 0 to 999 wait 150 to 749 us");
+
+	/* The first 600 rounds hit 600 different waits. */
+	memset(seen, 0, sizeof(seen));
+	distinct = 0;
+	for (round = 0; round < 600U; round++) {
+		offset = amd64_nmi_test_offset_us(round);
+		if (offset >= 150U && offset < 750U && seen[offset - 150U] == 0U) {
+			seen[offset - 150U] = 1U;
+			distinct++;
+		}
+	}
+	expect(distinct == 600U, "rounds 0 to 599 wait 600 different times");
+
+	/* The largest round number does not overflow: 4294967295 * 211 mod 600 = 45, so 195. */
+	expect(amd64_nmi_test_offset_us(0xffffffffU) == 195U, "largest round does not overflow");
+}
+
+/*
+ * The wait has passed once the counter moved offset_us microseconds of its rate.
+ */
+static void
+test_offset_reached(void)
+{
+	/* A 1 GHz counter, 150 us: 150000 steps; one short is not enough. */
+	expect(amd64_nmi_test_offset_reached(1000U, 1000U + 149999U, 1000000000ULL, 150U) == 0, "149999 steps of 150000 not yet");
+	expect(amd64_nmi_test_offset_reached(1000U, 1000U + 150000U, 1000000000ULL, 150U) == 1, "150000 steps reached");
+	expect(amd64_nmi_test_offset_reached(1000U, 1000U + 900000U, 1000000000ULL, 150U) == 1, "well past is reached");
+	expect(amd64_nmi_test_offset_reached(1000U, 1000U, 1000000000ULL, 150U) == 0, "no time passed is not reached");
+
+	/* A counter without a rate cannot time the wait, so it is never waited for. */
+	expect(amd64_nmi_test_offset_reached(0U, 0U, 0U, 150U) == 1, "zero frequency is reached");
+
+	/* A 5 GHz counter and 749 us: 3745000 steps, with no overflow in the product. */
+	expect(amd64_nmi_test_offset_reached(0U, 3744999U, 5000000000ULL, 749U) == 0, "5 GHz 749 us not yet");
+	expect(amd64_nmi_test_offset_reached(0U, 3745000U, 5000000000ULL, 749U) == 1, "5 GHz 749 us reached");
+
+	/* A rate that is not a whole number of megahertz: 3579545 Hz, 150 us is 536.93 steps, which counts as 536 whole steps. */
+	expect(amd64_nmi_test_offset_reached(0U, 535U, 3579545ULL, 150U) == 0, "3579545 Hz 535 steps not yet");
+	expect(amd64_nmi_test_offset_reached(0U, 536U, 3579545ULL, 150U) == 1, "3579545 Hz 536 steps reached");
+
+	/* The same rate at 749 us: 2681.08 steps; the whole steps must reach the floor of it, 2681. */
+	expect(amd64_nmi_test_offset_reached(0U, 2680U, 3579545ULL, 749U) == 0, "3579545 Hz 749 us not yet");
+	expect(amd64_nmi_test_offset_reached(0U, 2681U, 3579545ULL, 749U) == 1, "3579545 Hz 749 us reached");
+
+	/* A rate near the top of what 64 bits could hold times the offset: still no overflow. */
+	expect(amd64_nmi_test_offset_reached(0U, 748999999999ULL, 1000000000000000ULL, 749U) == 0, "1e15 Hz 749 us not yet");
+	expect(amd64_nmi_test_offset_reached(0U, 749000000000ULL, 1000000000000000ULL, 749U) == 1, "1e15 Hz 749 us reached");
+
+	/* The counter wrapped once: from 2^64 - 10 to 149989 is 149999 steps, then 150000. */
+	expect(amd64_nmi_test_offset_reached(0xfffffffffffffff6ULL, 149989ULL, 1000000000ULL, 150U) == 0, "wrapped counter 149999 steps not yet");
+	expect(amd64_nmi_test_offset_reached(0xfffffffffffffff6ULL, 149990ULL, 1000000000ULL, 150U) == 1, "wrapped counter 150000 steps reached");
 }
 
 /*

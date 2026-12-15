@@ -166,6 +166,61 @@ amd64_nmi_test_due(
 }
 
 /*
+ * Tells how many microseconds round number round waits before it sends.
+ */
+uint32_t
+amd64_nmi_test_offset_us(
+	uint32_t round)
+{
+	uint64_t spread;
+
+	/* Moves each round by one step within the span; the product is taken in 64 bits. */
+	spread = ((uint64_t)round * AMD64_NMI_TEST_OFFSET_STEP_US) % AMD64_NMI_TEST_OFFSET_SPAN_US;
+
+	/* Succeeded: the wait is the shortest one plus the spread. */
+	return AMD64_NMI_TEST_OFFSET_MIN_US + (uint32_t)spread;
+}
+
+/*
+ * Reports whether the wait of offset_us microseconds has passed.
+ */
+int
+amd64_nmi_test_offset_reached(
+	uint64_t start,
+	uint64_t now,
+	uint64_t frequency,
+	uint32_t offset_us)
+{
+	uint64_t elapsed;
+	uint64_t whole;
+	uint64_t part;
+	uint64_t needed;
+
+	/* A counter without a rate cannot time the wait, and the caller must not wait for it. */
+	if (frequency == 0U)
+		return 1;
+
+	/* Takes the time passed; the subtraction is right even when the counter wrapped once. */
+	elapsed = now - start;
+
+	/*
+	 * Turns microseconds into counter steps without overflowing: the whole
+	 * millions of hertz first, then the remainder, whose product with the
+	 * offset is far below 2 to the 64.
+	 */
+	whole = (frequency / 1000000U) * offset_us;
+	part = ((frequency % 1000000U) * offset_us) / 1000000U;
+	needed = whole + part;
+
+	/* Not enough time has passed yet. */
+	if (elapsed < needed)
+		return 0;
+
+	/* Succeeded: the wait has passed. */
+	return 1;
+}
+
+/*
  * Reports whether cpu may send round number fired.
  */
 int
