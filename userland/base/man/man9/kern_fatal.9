@@ -36,6 +36,13 @@ Code in the kernel and in drivers states such a condition with
 the kernel's fault handler reports a fault of the kernel's own code that
 nothing can resolve.
 Neither returns.
+A stop that the HAL finds itself
+.RB ( HAL_FATAL ,
+.BR HAL_ASSERT ,
+a kernel stack that ran into its guard, a double fault, an NMI that reports a
+hardware error) reaches the same policy through
+.BR kernel_fatal_handler (9),
+which the HAL calls after it has printed its report and stopped the other CPUs.
 What the machine does afterwards is the
 .I panic policy:
 by default the kernel reports the stop on the console, waits a few seconds
@@ -128,12 +135,15 @@ the stop is then left to
 .BR hal_fatal (9),
 which prints
 .RI \(lq "fatal: " file : line ": " message \(rq
-and the registers where the architecture has them and stops this CPU.
+and the registers where the architecture has them, asks the other CPUs to stop
+and calls
+.BR kernel_fatal_handler (9)
+on this CPU, which is the owner of the panic already and halts it.
 For a fault,
 .B kern_panic_fault
 returns and the caller returns
 .B HAL_TRAP_RET_FAILED
-to the HAL, which prints the registers and stops.
+to the HAL, which prints the registers and stops in the same way.
 The other CPUs are stopped in either case, on every architecture, so that a
 damaged kernel does not go on writing.
 .SS Nested panics
@@ -146,12 +156,19 @@ other CPUs, waits and resets (or halts, when the policy halts);
 .IP \(bu 3
 a second entry during the stop or the wait resets at once;
 .IP \(bu 3
-a second entry during the reset, or after a halt, halts this CPU for good;
+a second entry during the reset, or after a halt, halts this CPU for good (the
+HAL's stop that follows a halt comes in this way and records nothing more);
 .IP \(bu 3
 more than four entries on one CPU halt it.
 .PP
+A stop of the HAL on the CPU that owns the panic, such as an NMI that reports a
+hardware error while the panic waits, is such a second entry as well.
+.PP
 A CPU that panics while another CPU owns the panic keeps its own line in the
 log's ring and parks without printing.
+When the policy resets, a CPU that the HAL stops in this way instead waits for
+the owner's reset and resets in its place if none comes
+.RB ( kernel_fatal_handler (9)).
 .SS Where it may be called
 .B KERN_FATAL
 and
@@ -389,19 +406,25 @@ panic: a test panic (fault) comes in 20 s, as panic.test= asks
 .BR kern_logf (9),
 .BR kern_platform_halt (9),
 .BR hal_fatal (9),
+.BR kernel_fatal_handler (9),
 .BR hal_cpu_park (9)
 .SH BUGS
-Only the stops that pass through
-.B kern_fatal
-and
-.B kern_panic_fault
-apply the policy.
-A stop that the HAL reports itself
-.RB ( HAL_FATAL ,
-.BR HAL_ASSERT ,
-a kernel stack that ran into its guard page, a double fault, an NMI that
-reports a hardware error) and the places where the kernel calls
-.B HAL_FATAL
-directly halt the machine as before, whatever
+With
+.BR panic.action=halt ,
+a
+.B KERN_FATAL
+leaves its
+.B fatal:
+line for its own site to the HAL.
+When another CPU's stop of the HAL has taken the HAL's report first, that line is
+not printed: the screen has the other CPU's report and the
+.B fatal: caller
+line, and the site's line is in the log's ring only.
+.PP
+A stop of the HAL on a console that is not quiet can keep the machine from
+resetting while another CPU holds the console's lock and is itself stuck; see
+.BR kernel_fatal_handler (9).
+A stop before the kernel is entered, before the policy is read, or on a CPU that
+the HAL cannot name halts the machine, whatever
 .B panic.action=
 says; an armed watchdog still resets it.

@@ -203,6 +203,9 @@ System calls and the return to user mode.
 .BR kernel_user_fault_handler (9)
 Faults and traps.
 .TP
+.BR kernel_fatal_handler (9)
+A fatal stop of the HAL, handed to the kernel's panic policy.
+.TP
 .BR kernel_yield_task (9)
 Yield, wait and notify for tasks.
 .TP
@@ -247,4 +250,5 @@ The kernel proper and the drivers use the kernel's own C library.
 .BR hal_pmem (9),
 .BR hal_space (9),
 .BR hal_task (9),
-.BR kernel_entry (9)
+.BR kernel_entry (9),
+.BR kernel_fatal_handler (9)

@@ -423,9 +423,10 @@ each processor, bound to it. Each thread stamps its turn a few times per
 timeout; the thread that finds every processor's stamp current reloads the
 counter. A processor that stops taking interrupts, a scheduler that stops,
 or a stop that halts its processor with interrupts off (a panic under
-`panic.action=halt`, or a stop that the HAL reports itself) therefore lets
-the counter run out. A panic that the kernel handles under its default policy
-resets the machine itself after a few seconds (see
+`panic.action=halt`, or a stop of the HAL that the kernel does not take, such
+as one before the kernel is entered) therefore lets the counter run out. A
+panic, including a stop of the HAL, that the kernel handles under its default
+policy resets the machine itself after a few seconds (see
 [HAL and BSP](hal-and-bsp.md#the-panic-reset)); the watchdog is then the
 second way to reset, and the first when `panic.wait=` is longer than the
 watchdog's timeout. The driver first checks that the counter counts (the

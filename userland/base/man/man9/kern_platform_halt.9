@@ -36,7 +36,9 @@ It does not return.
 .B kern_platform_panic_reset
 Resets the machine at once after a kernel panic; the panic path calls it, as
 described in
-.BR kern_fatal (9).
+.BR kern_fatal (9)
+and
+.BR kernel_fatal_handler (9).
 It differs from
 .B kern_platform_reboot
 in what it may do: it is called on the panicking CPU with interrupts disabled,
@@ -112,4 +114,5 @@ PC platform: the request had no effect.
 .SH SEE ALSO
 .BR kern_platform (9),
 .BR kern_fatal (9),
+.BR kernel_fatal_handler (9),
 .BR hal_halt (9)
