@@ -42,6 +42,9 @@
 #define SESSIOND_RESTART_CRASHES	3U
 #define SESSIOND_RESTART_WINDOW_MS	120000LL
 
+/* The wait, in seconds, before a session that failed before READY starts again; one that had run (it took the display) starts again at once. */
+#define SESSIOND_RESTART_PAUSE		1U
+
 /* The times of the seat's last crashes (the monotonic milliseconds), the oldest first. */
 struct sessiond_crashes {
 	long long at_ms[SESSIOND_RESTART_CRASHES];
@@ -103,6 +106,7 @@ int sessiond_console_due(unsigned failures, long long streak_ms);
 int sessiond_reason_no_gpu(const char *line);
 int sessiond_session_crashed(int status, int logged_out, int stopping);
 int sessiond_restart_due(struct sessiond_crashes *crashes, long long now_ms);
+unsigned sessiond_restart_pause(int was_ready);
 void sessiond_crashes_clear(struct sessiond_crashes *crashes);
 
 #endif

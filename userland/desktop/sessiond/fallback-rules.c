@@ -376,6 +376,18 @@ sessiond_restart_due(
 	return 1;
 }
 
+/*
+ * Returns the seconds to wait before a crashed session starts again: none
+ * when the session had reached READY (it ran, and what it left is released
+ * by now), SESSIOND_RESTART_PAUSE when it failed before READY.
+ */
+unsigned
+sessiond_restart_pause(
+	int was_ready)
+{
+	return was_ready ? 0U : SESSIOND_RESTART_PAUSE;
+}
+
 /* Forgets the seat's crashes: a new login's session starts with none. */
 void
 sessiond_crashes_clear(

@@ -109,9 +109,6 @@
 /* The file naming the account logged in by itself at boot (2026-09-29 user decision); without it, the greeter. */
 #define MAIN_AUTOLOGIN_PATH	"/etc/keiland/autologin"
 
-/* The pause, in seconds, before a session that crashed starts again (the GPU it left may need a moment). */
-#define MAIN_RESTART_PAUSE	1U
-
 /* The room of the automatic login's shadow entry. */
 #define MAIN_SHADOW_BUFFER	1024U
 
@@ -370,6 +367,7 @@ main_session(
 	int bounded;
 	int took;
 	int due;
+	unsigned pause;
 	int error;
 
 	/* A new login starts unlocked, with no crash behind it. */
@@ -395,9 +393,12 @@ main_session(
 		/* The same user's session again, locked when it was. */
 		daemon->session_start_locked = daemon->session_locked;
 		daemon->session_bounded = 1;
-		sessiond_log("SESSIOND SESSION restart user=%s locked=%d crashes=%u", account->passwd.pw_name, daemon->session_start_locked, crashes.count);
+		sessiond_log("SESSIOND SESSION restart user=%s locked=%d crashes=%u at_ms=%lld", account->passwd.pw_name, daemon->session_start_locked, crashes.count,
+		    sessiond_milliseconds());
 		syslog(LOG_NOTICE, "the session of %s crashed and starts again%s", account->passwd.pw_name, daemon->session_start_locked ? " locked" : "");
-		sleep(MAIN_RESTART_PAUSE);
+		pause = sessiond_restart_pause(daemon->session_ready);
+		if (pause != 0U)
+			sleep(pause);
 	}
 
 	/* The next login starts unlocked, with the caller's bound. */
