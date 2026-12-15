@@ -63,6 +63,9 @@ the caller walks the table by asking again with a larger identifier.
 Fails with
 .B ENOENT
 when there is no such process.
+.I has_controlling_terminal
+is 0 for a process with no controlling terminal and otherwise the device number
+(st_rdev) of that terminal, or 1 for a terminal that has no node of its own.
 For a process of another user, the command name reads as empty and
 .I has_controlling_terminal
 as 0 to a caller that is not root.

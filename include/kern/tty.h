@@ -15,6 +15,7 @@
 struct file;
 struct process;
 struct file_ops;
+struct tty;
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Kernel-internal; drivers do not see these. */
@@ -598,6 +599,14 @@ tty_pty_register(void);
 int
 tty_pty_exists(
 	unsigned index);
+
+/*
+ * The device number (st_rdev) of a terminal, as its node under /dev shows
+ * it, or zero when the terminal has no node of its own.
+ */
+uint32_t
+tty_device_number(
+	const struct tty *tty);
 
 unsigned
 tty_pty_snapshot(

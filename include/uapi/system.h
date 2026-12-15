@@ -89,6 +89,11 @@ struct process_info {
 	int32_t process_group;
 	int32_t session;
 	int32_t nice_value;
+	/*
+	 * Zero when the process has no controlling terminal; otherwise the
+	 * device number (st_rdev) of that terminal.  A program that tests it
+	 * for non-zero, as earlier ones did, still learns whether there is one.
+	 */
 	uint32_t has_controlling_terminal;
 	/* CPU times in 1/KERN_PROCESS_TIMES_HZ of a second (<uapi/process.h>). */
 	uint64_t cpu_ticks;
