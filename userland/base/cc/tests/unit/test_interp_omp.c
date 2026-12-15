@@ -708,14 +708,14 @@ test_requested(void)
 	 * team has nthreads-var threads (4 here).  A limit of 1 allows only
 	 * one thread.
 	 */
-	expect_log("request 2", 4, head, 2, 0, two, 2);
-	expect_log("request 8", 4, head, 8, 0, four, 4);
-	expect_log("request 0", 4, head, 0, 0, four, 4);
-	expect_log("request -1", 4, head, -1, 0, four, 4);
-	expect_log("request 3 with a limit of 1", 1, head, 3, 0, one, 1);
+	expect_log("ask 2", 4, head, 2, 0, two, 2);
+	expect_log("ask 8", 4, head, 8, 0, four, 4);
+	expect_log("ask 0", 4, head, 0, 0, four, 4);
+	expect_log("ask -1", 4, head, -1, 0, four, 4);
+	expect_log("ask 3 with a limit of 1", 1, head, 3, 0, one, 1);
 
 	/* A limit larger than an int still limits a request of 2 to 2 (and does not turn negative). */
-	expect_log("request 2 with a huge limit", 0xffffffffU, head, 2, 0, two, 2);
+	expect_log("ask 2 with a huge limit", 0xffffffffU, head, 2, 0, two, 2);
 }
 
 /*
