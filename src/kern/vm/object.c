@@ -14,8 +14,10 @@
  * with the releasing thread.  Unless the cache keeps a clean object, it stays
  * registered under the RELEASE_ON_IDLE mark.  When its last operation ends it
  * leaves the registry if it is clean, and the reaper thread then destroys it;
- * if it has something to write back, the reaper writes it back first.  Only an
- * anonymous object's last put waits for the operations in flight.
+ * if it has something to write back, the reaper writes it back first.
+ * No object's last put waits for another process's pin: an anonymous object
+ * has no registry entry or write-back, so its last mapping is released at
+ * once and the end of its last pin frees it.
  */
 
 #include "kern/vm-object.h"
@@ -163,6 +165,7 @@ static int object_wait_registry_sequence(struct vm_object *object, uint64_t sequ
 static void object_wait_registry_waiters(struct vm_object *object);
 static int object_reference_locked(struct vm_object *object, struct file *file, int cache_only);
 static int vm_object_put_release_early_locked(struct vm_object *object);
+static int vm_object_put_release_anonymous_locked(struct vm_object *object);
 static unsigned object_release_idle_locked(struct vm_object *object);
 static int object_sync_settle_locked(struct vm_object *object, int error, struct file **writer);
 static void object_destroy_now(struct vm_object *object);
@@ -498,6 +501,53 @@ vm_object_put_release_early_locked(
 }
 
 /*
+ * Releases the last mapping of an anonymous object without waiting.
+ *
+ * The caller holds the registry lock and no object lock.  It has seen one
+ * mapping and an operation in flight.  An operation left at the last mapping
+ * of an anonymous object is a pin with a reference of its own, and a pin that
+ * another process holds does not end with this thread's progress, so waiting
+ * for it could never be interrupted.  The mapping goes at once and DETACHING
+ * is set, which refuses new operations and pins.  No registry entry, mark,
+ * write-back or file is involved, because an anonymous object has none, and
+ * nothing is queued for the reaper: the end of the last pin drops the last
+ * reference, and that put frees the pages and the commitment, which takes
+ * spin locks only.  The reference of the mapping is the caller's to put, and
+ * it is never the last.  Returns 1 when the mapping was released and 0,
+ * changing nothing, when the caller must tear the object down or drop one
+ * mapping among others.
+ */
+static int
+vm_object_put_release_anonymous_locked(
+	struct vm_object *object)
+{
+	unsigned long irq;
+
+	/* Only an anonymous object that no teardown has taken. */
+	if ((object->flags & (VM_OBJECT_ANONYMOUS | VM_OBJECT_DETACHING)) !=
+	    VM_OBJECT_ANONYMOUS)
+		return 0;
+
+	/* Only the last mapping, with an operation that this thread cannot end. */
+	if (object->mapping_count != 1)
+		return 0;
+	if (object->active_operations == 0)
+		return 0;
+
+	/* No mapping can store into a page any more. */
+	irq = spin_lock_irqsave(&object->lock);
+	object->store_mapped = 0;
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Drops the mapping and refuses new operations while the pins last. */
+	object->mapping_count = 0;
+	object->flags |= VM_OBJECT_DETACHING;
+
+	/* Reports the released mapping. */
+	return 1;
+}
+
+/*
  * Drops a mapping reference, tearing the object down with the last.
  *
  * The final drop writes every dirty page back and then either unlinks
@@ -549,7 +599,8 @@ retry_mapping:
 	 * A file object in the registry lets its last mapping go without
 	 * waiting while any operation is in flight.  The quiet release drops
 	 * the mapping of a clean object that the cache keeps, and the early
-	 * release below drops the others.  Only an anonymous object waits.
+	 * release below drops the others.  No object waits for another
+	 * process's pin.
 	 */
 	quiet = VM_OBJECT_QUIET_TEARDOWN;
 	if (!anonymous && object->mapping_count == 1 &&
@@ -583,21 +634,28 @@ retry_mapping:
 	 * A registered file object that the cache did not take lets its last
 	 * mapping go as well, whether or not it has something to write back,
 	 * and waits for no operation: the operations in flight do not end with
-	 * this thread's progress.  Only an anonymous object still waits.  The
-	 * mark the file object keeps makes the end of its last operation take
-	 * it out of the registry, or hand it to the reaper to be written back.
+	 * this thread's progress.  The mark the file object keeps makes the end
+	 * of its last operation take it out of the registry, or hand it to the
+	 * reaper to be written back.  An anonymous object has nothing to write
+	 * back and no registry entry, so it keeps no mark: its mapping goes,
+	 * and the last reference, dropped by the end of the last pin, frees it.
 	 */
-	released = 0;
-	if (!anonymous)
+	if (anonymous)
+		released = vm_object_put_release_anonymous_locked(object);
+	else
 		released = vm_object_put_release_early_locked(object);
 	if (released) {
 		vm_object_registry_unlock(enabled);
 		if (refcount_put(&object->refs))
-			HAL_FATAL("mapped VM object lost registry reference");
+			HAL_FATAL("mapped VM object lost its last reference early");
 		return;
 	}
 
-	/* Waits for the operations in flight before releasing the last mapping. */
+	/*
+	 * Waits for the operations in flight before releasing the last mapping.
+	 * Neither early release takes an object that reaches this wait, so it
+	 * is only a last resort.
+	 */
 	if (object->mapping_count == 1 && object->active_operations != 0) {
 		sequence = waitq_sequence(&object->registry_waitq);
 		vm_object_registry_unlock(enabled);
