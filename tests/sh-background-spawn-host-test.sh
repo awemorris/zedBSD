@@ -1,0 +1,181 @@
+#!/bin/sh
+# Builds the zedBSD sh (userland/base/sh) for the host and checks that a simple
+# command started in the background (BUG-849) is started with posix_spawn, not
+# with a copy of the shell, and that everything else about it stays as it was:
+# $!, wait, the redirections, the assignments, the input, the signals, and the
+# commands that must still run in a forked subshell.
+#
+#   sh tests/sh-background-spawn-host-test.sh [SRC [WORKDIR]]
+#
+# SRC is the directory of the sh sources (default userland/base/sh), WORKDIR is
+# where the shim headers, objects and the shell binary go (default
+# build/tmp/sh-background-spawn).  Needs cc, libreadline, python3, strace.
+# The last line is `sh-background-spawn-host-test: PASS` or `FAIL`.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+SRC=${1:-$ROOT/userland/base/sh}
+WORK=${2:-$ROOT/build/tmp/sh-background-spawn}
+SH=$WORK/sh
+mkdir -p "$WORK/shim/uapi" "$WORK/obj" "$WORK/run" || exit 2
+
+# Stands in for the two zedBSD headers the host's libc does not have.
+printf '#define KERN_CONSOLE_CLEAR 0\n' > "$WORK/shim/uapi/console.h"
+printf '#include <stdio_ext.h>\n#define fpurge __fpurge\n' > "$WORK/shim/compat.h"
+
+# Builds every source of the shell into one binary.
+objects=
+for source in "$SRC"/*.c; do
+	object=$WORK/obj/$(basename "$source" .c).o
+	cc -g -std=gnu11 -D_GNU_SOURCE -include stdio.h -include stddef.h \
+		-include "$WORK/shim/compat.h" -I"$WORK/shim" -I"$ROOT" \
+		-c "$source" -o "$object" || { echo "build failed: $source"; exit 2; }
+	objects="$objects $object"
+done
+cc $objects -lreadline -o "$SH" || { echo "link failed"; exit 2; }
+
+failures=0
+cd "$WORK/run" || exit 2
+
+# check NAME EXPECTED ACTUAL: compares the two and counts a failure.
+check() {
+	if [ "$2" = "$3" ]; then
+		echo "PASS $1"
+	else
+		echo "FAIL $1: expected [$2] got [$3]"
+		failures=$((failures + 1))
+	fi
+}
+
+# run SECONDS SCRIPT: runs the script in the shell under test, with a time limit.
+run() {
+	timeout "$1" "$SH" -c "$2" 2>&1
+}
+
+# forks SCRIPT: how many times the shell under test copies itself for the
+# script (a clone without CLONE_VM), and how many programs it starts with
+# posix_spawn (a clone with CLONE_VM and CLONE_VFORK), as "forks spawns".
+forks() {
+	rm -f trace.log
+	timeout 30 strace -f -qq -o trace.log -e trace=clone,clone3,fork,vfork "$SH" -c "$1" >/dev/null 2>&1
+	copies=$(grep -E '^[0-9]+ +(clone|clone3|fork|vfork)' trace.log | grep -vc 'CLONE_VM')
+	spawns=$(grep -E '^[0-9]+ +(clone|clone3|vfork)' trace.log | grep -c 'CLONE_VM')
+	echo "$copies $spawns"
+}
+
+# B1: a simple external command in the background is spawned, not forked.
+check "B1 simple command is spawned" "0 1" "$(forks '/bin/sleep 0.2 & wait')"
+check "B1b with redirections and an assignment" "0 1" "$(forks 'X=1 /bin/sleep 0.2 >/dev/null 2>&1 </dev/null & wait')"
+
+# B2: what must still be a copy of the shell is one.
+check "B2 builtin is forked" "1 0" "$(forks 'echo hi >/dev/null & wait')"
+check "B2b function is forked" "1 0" "$(forks 'f() { :; }; f & wait')"
+check "B2c group is forked" "1 0" "$(forks '{ :; } & wait')"
+check "B2d command substitution word is forked" "1 0" "$(forks '/bin/sleep $(echo 0.2) & wait')"
+
+check "B2e here-document is forked" "1 0" "$(forks '/bin/cat >/dev/null <<EOT & wait
+hi
+EOT
+')"
+
+# B3: $!, wait and the status of a spawned command.
+out=$(run 20 '/bin/sh -c "exit 7" & p=$!; wait $p; echo rc=$?
+/bin/true & q=$!; [ "$p" != "$q" ] && echo distinct; wait; echo wait=$?
+/bin/sleep 5 & r=$!; kill $r; wait $r; echo killed=$?
+case $! in *[!0-9]*) echo bad;; *) echo numeric;; esac')
+check "B3 \$! and wait" "rc=7
+distinct
+wait=0
+Terminated
+killed=143
+numeric" "$out"
+
+# B4: redirections apply to the program, and the shell's own are not changed.
+rm -f out1 out2
+out=$(run 20 '/bin/echo one > out1 &
+/bin/echo two >> out1 2>/dev/null &
+wait
+/bin/echo three 2>&1 > out2 &
+wait
+echo shell-still-here
+/bin/cat out1 out2' | sort)
+check "B4 redirections" "one
+shell-still-here
+three
+two" "$out"
+
+# B5: a redirection that fails gives a job that ended with an error, once.
+out=$(run 20 '/bin/echo x > /nonexistent-dir/file & p=$!; wait $p; echo rc=$?; echo after')
+count=$(printf '%s\n' "$out" | grep -c nonexistent-dir)
+check "B5 failed redirection: one message" "1" "$count"
+check "B5b failed redirection: status and shell go on" "rc=2
+after" "$(printf '%s\n' "$out" | grep -v nonexistent-dir)"
+
+# B6: assignments are the program's environment, and are put back after.
+out=$(run 20 'X=old; export X; Y=1
+X=new Y=2 /usr/bin/env > env.out &
+wait
+grep -E "^(X|Y)=" env.out | sort
+echo "X=$X Y=${Y-unset}"
+unset Z; Z=1 /usr/bin/env > env2.out & wait; echo "Z=${Z-unset}"; grep -c "^Z=1" env2.out')
+check "B6 assignments" "X=new
+Y=2
+X=old Y=1
+Z=unset
+1" "$out"
+
+# B7: a read-only name in an assignment is the subshell's error: the shell goes on.
+out=$(run 20 'readonly R=1; R=2 /bin/true & p=$!; wait $p; echo rc=$?; echo "R=$R"')
+check "B7 read-only assignment" "$(run 20 'readonly R=1; { R=2 /bin/true; } & p=$!; wait $p; echo rc=$?; echo "R=$R"')" "$out"
+
+# B8: a command that is not found is 127, as before.
+out=$(run 20 'no-such-command-849 & p=$!; wait $p; echo rc=$?' | grep -c "rc=127")
+check "B8 not found" "1" "$out"
+
+# B9: without job control the program reads /dev/null, not the shell's input,
+# unless it redirects its input.
+printf 'from-file\n' > in.txt
+out=$(printf 'shell-input\n' | run 20 '/bin/cat > a1 & wait; /bin/cat < in.txt > a2 & wait; /bin/cat a1 a2; echo done')
+check "B9 standard input" "from-file
+done" "$out"
+
+# B10: without job control the program ignores SIGINT and SIGQUIT, and the
+# shell's own handling is back after the spawn.
+out=$(run 20 '/bin/sh -c "kill -INT \$\$; kill -QUIT \$\$; echo survived" & wait $!; echo rc=$?')
+check "B10 background ignores interrupts" "survived
+rc=0" "$out"
+out=$(run 20 '/bin/sleep 0.1 & kill -INT $$; echo alive')
+check "B10b the shell's own SIGINT is back" "" "$out"
+out=$(run 20 'trap "echo trapped" INT; /bin/sleep 0.1 & kill -INT $$; echo alive')
+check "B10c a trap of the shell is back" "trapped
+alive" "$out"
+out=$(run 20 'trap "echo trapped" INT; /bin/sh -c "kill -INT \$\$; echo survived" & wait $!')
+check "B10d the program does not run the trap" "survived" "$out"
+
+# B10e: the program has the two signals ignored and nothing blocked.
+out=$(run 20 '/bin/grep -E "^(SigBlk|SigIgn)" /proc/self/status & wait $!')
+check "B10e signal mask and ignored signals" "SigIgn:	0000000000000006
+SigBlk:	0000000000000000" "$(printf '%s\n' "$out" | sort -r)"
+
+# B11: a command that cannot be spawned (a script without #!) still runs.
+printf 'echo script-ran\n' > noshebang
+chmod +x noshebang
+out=$(run 20 './noshebang & wait $!; echo rc=$?')
+check "B11 script without #!" "script-ran
+rc=0" "$out"
+
+# B12: job control on a terminal (a pseudo terminal).
+out=$(timeout 60 python3 -I "$ROOT/tests/sh-background-spawn-host-test.py" "$SH" 2>&1)
+check "B12 job control on a terminal" "spawned-leads-group
+not-foreground
+jobs-lists-it
+fg-brings-it
+wait-status-4
+stopped-reported" "$out"
+
+if [ "$failures" -eq 0 ]; then
+	echo "sh-background-spawn-host-test: PASS"
+	exit 0
+fi
+echo "sh-background-spawn-host-test: FAIL ($failures)"
+exit 1

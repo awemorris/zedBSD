@@ -513,6 +513,7 @@ void sh_signals_for_history(void);
 /* Processes and jobs. */
 pid_t sh_fork(int, void *);
 pid_t sh_spawn(const char *, char **, void *, const posix_spawn_file_actions_t *);
+pid_t sh_spawn_background(const char *, char **, void *, const posix_spawn_file_actions_t *);
 int sh_spawn_actions_init(posix_spawn_file_actions_t *);
 void sh_fork_child(int, void *);
 int sh_wait_process(pid_t, int);

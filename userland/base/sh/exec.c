@@ -140,6 +140,8 @@ static int eval_pipeline(struct sh_node *node, int background, int flags);
 static void *pipeline_start(struct sh_node *node, int background, int flags, int output, int output_other);
 static pid_t pipeline_spawn(struct sh_node *node, int input, int output, int other, int output_other, void *job);
 static int word_is_pure(const struct sh_token *word);
+static pid_t background_spawn(struct sh_node *node, void *job);
+static int assignment_is_readonly(const char *assignment);
 static int words_are_pure(struct sh_node *node);
 static char *join_operands(struct word_list *arguments);
 static int unset_trial_eval(struct word_list *arguments, struct sh_node *subshell, int *status, int depth);
@@ -2141,10 +2143,16 @@ eval_background(
 		return status;
 	}
 
-	/* Anything else runs in one child. */
+	/* A program with its redirections and assignments starts without a copy of the shell. */
 	job = sh_job_new(1);
 	sh_job_set_text(job, body);
-	child = sh_fork(SH_FORK_BACKGROUND, job);
+	child = -1;
+	if (body->kind == SH_NODE_SIMPLE)
+		child = background_spawn(body, job);
+
+	/* Anything else runs in one child. */
+	if (child < 0)
+		child = sh_fork(SH_FORK_BACKGROUND, job);
 	if (child == 0) {
 		job_control = sh_job_control_active();
 		if (!job_control)
@@ -2158,6 +2166,187 @@ eval_background(
 
 	/* Succeeded: starting it is the status. */
 	return 0;
+}
+
+/*
+ * Starts a simple command in the background with posix_spawn, when it is a
+ * program and nothing more: its words, its assignments and the targets of its
+ * redirections expand the same in this shell as in a subshell, without
+ * changing anything and without failing, and no here-document is needed.  The
+ * redirections are applied in the shell around the spawn, as a foreground
+ * command's are, and the assignments are exported to the program alone.
+ * Returns the child, or -1 when the command must run in a forked subshell
+ * (nothing has run then, and nothing is left changed).
+ */
+static pid_t
+background_spawn(
+	struct sh_node *node,
+	void *job)
+{
+	posix_spawn_file_actions_t actions;
+	struct sh_redirection *redirection;
+	struct word_list arguments;
+	struct sh_command entry;
+	const posix_spawn_file_actions_t *given;
+	const char *search_path_value;
+	char **assignments;
+	size_t assignment_count;
+	size_t mark;
+	size_t index;
+	pid_t child;
+	int saved;
+	int stdin_given;
+	int status;
+	int pure;
+	int error;
+	int compare;
+	int flags;
+
+	/* Only a program with its words, and only where nothing needs the subshell. */
+	assignment_count = node->u.simple.assignment_count;
+	if (node->u.simple.word_count == 0)
+		return -1;
+	if (sh_option[SH_OPT_NOUNSET] ||
+	    sh_option[SH_OPT_XTRACE] ||
+	    sh_option[SH_OPT_NOEXEC])
+		return -1;
+
+	/* Every word and assignment expands without effects in this shell. */
+	for (index = 0; index < node->u.simple.word_count; index++) {
+		pure = word_is_pure(node->u.simple.words[index]);
+		if (!pure)
+			return -1;
+	}
+	for (index = 0; index < assignment_count; index++) {
+		pure = word_is_pure(node->u.simple.assignments[index]);
+		if (!pure)
+			return -1;
+	}
+
+	/* Every redirection is a file or a descriptor, with a target of the same kind. */
+	stdin_given = 0;
+	for (redirection = node->redirections;
+	     redirection != NULL;
+	     redirection = redirection->next) {
+		if (redirection->op == SH_REDIR_HEREDOC ||
+		    redirection->op == SH_REDIR_HERESTRING)
+			return -1;
+		pure = word_is_pure(redirection->word);
+		if (!pure)
+			return -1;
+		if (redirection->descriptor == 0)
+			stdin_given = 1;
+	}
+
+	/* Expands the words; a command of no words is left to the subshell. */
+	mark = sh_temp_mark();
+	sh_command_line = node->line;
+	memset(&arguments, 0, sizeof(arguments));
+	expand_words(node->u.simple.words,
+		     node->u.simple.word_count,
+		     &arguments,
+		     0);
+	if (arguments.count == 0) {
+		sh_temp_release(mark);
+		return -1;
+	}
+
+	/* Expands the assignments; a read-only name is the subshell's error to report. */
+	assignments = sh_temp_own(sh_malloc((assignment_count + 1U) *
+					    sizeof(*assignments)));
+	search_path_value = NULL;
+	for (index = 0; index < assignment_count; index++) {
+		assignments[index] =
+		    expand_assignment(node->u.simple.assignments[index]);
+		compare = strncmp(assignments[index], "PATH=", 5);
+		if (compare == 0)
+			search_path_value = assignments[index] + 5;
+		if (assignment_is_readonly(assignments[index])) {
+			sh_temp_release(mark);
+			return -1;
+		}
+	}
+	assignments[assignment_count] = NULL;
+
+	/* Finds what the name is; a subshell's lookup is not remembered. */
+	sh_find_command(arguments.words[0], SH_FIND_NO_REMEMBER,
+			search_path_value, &entry);
+	if (entry.kind != SH_COMMAND_EXTERNAL) {
+		sh_temp_release(mark);
+		return -1;
+	}
+
+	/* The program's own descriptors: no terminal input without job control. */
+	given = NULL;
+	flags = sh_job_control_active();
+	error = 0;
+	if (!flags && !stdin_given) {
+		error = posix_spawn_file_actions_init(&actions);
+		if (error != 0) {
+			sh_temp_release(mark);
+			return -1;
+		}
+		error = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null",
+							 O_RDONLY, 0);
+		if (error != 0) {
+			(void)posix_spawn_file_actions_destroy(&actions);
+			sh_temp_release(mark);
+			return -1;
+		}
+		given = &actions;
+	}
+
+	/* Applies the redirections, in the shell, around the spawn. */
+	status = sh_redirect(node->redirections, SH_REDIRECT_SAVE);
+	if (status != 0) {
+		/* The error is reported; a job that has ended with that status stands in for the command. */
+		sh_redirect_pop();
+		if (given != NULL)
+			(void)posix_spawn_file_actions_destroy(&actions);
+		sh_temp_release(mark);
+		child = sh_fork(SH_FORK_BACKGROUND, job);
+		if (child == 0)
+			sh_exit(status);
+		return child;
+	}
+
+	/* The assignments are the program's environment, and are put back after. */
+	saved = sh_var_local_depth();
+	if (assignment_count > 0) {
+		sh_var_local_push();
+		assign_temporarily(assignments, assignment_count);
+	}
+
+	/* Starts the program; one that could not be started is left to a fork. */
+	child = sh_spawn_background(entry.path, arguments.words, job, given);
+	sh_var_local_unwind(saved);
+	sh_redirect_pop();
+	if (given != NULL)
+		(void)posix_spawn_file_actions_destroy(&actions);
+	sh_temp_release(mark);
+
+	/* Succeeded: the child, or -1. */
+	return child;
+}
+
+/* Reports whether an assignment "name=value" names a read-only variable. */
+static int
+assignment_is_readonly(
+	const char *assignment)
+{
+	char *name;
+	char *equals;
+	int flags;
+
+	/* The name is what comes before the equals sign. */
+	equals = strchr(assignment, '=');
+	if (equals == NULL)
+		return 0;
+	name = sh_temp_own(sh_strndup(assignment, (size_t)(equals - assignment)));
+	flags = sh_var_flags(name);
+
+	/* Succeeded: whether it is read-only. */
+	return flags >= 0 && (flags & SH_VAR_READONLY) != 0;
 }
 
 /* Runs a subshell: the body in a child, redirected there. */
