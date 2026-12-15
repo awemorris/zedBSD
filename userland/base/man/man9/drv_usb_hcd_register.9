@@ -243,6 +243,23 @@ downstream ports, whether it has one transaction translator per port, and
 its think time (0 to 3, in units of 8 full\-speed bit times), so that the
 controller can reach the devices below it.
 The core calls it before any of them is enumerated.
+.TP
+.I device_bus_address
+Optional.
+Stores in
+.I *address
+(1 to 127) the address the device answers to on the bus, and returns 0, or
+returns an error when the controller cannot tell.
+A controller that picks the address itself when it addresses the device (the
+Address Device command of
+.BR xhci (4))
+provides it, because the number the core gave the device is then not the address
+on the bus.
+The core asks for it when it names the device in a request to a hub
+(Clear_TT_Buffer), from a thread that may wait.
+Without it the core takes
+.BR drv_usb_device_address (9)
+as the address on the bus.
 .SS Registration
 .B drv_usb_hcd_register
 checks the HCD, allocates the bus with its port table and root hub device, calls

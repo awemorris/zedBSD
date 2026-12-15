@@ -129,6 +129,25 @@ The hub is at the fifth tier or deeper.
 .BI "usb" b ": port " p " enumeration failed (" error ")"
 A device on a root port could not be enumerated, after retrying.
 .TP
+.BI "usb" b ": hub " h " TT " t " cleared for device " a " (wire " w ") endpoint " ee
+A full or low speed device below the high speed hub
+.I h
+had a transfer error that stopped an endpoint, and the hub was told to free
+translator
+.I t
+for it before the endpoint resumed.
+.I w
+is the address the device answers to on the bus.
+The first lines are logged, then one in 64.
+.TP
+.BI "usb" b ": hub " h " TT " t " not cleared for device " a " (wire " w ") endpoint " ee " (" error ")"
+The hub did not accept the request.
+The endpoint resumes anyway.
+.TP
+.BI "usb" b ": hub " h " TT not cleared for device " a ": " reason
+The request was not made, because the hub has no port table or the controller
+could not give the device's address on the bus.
+.TP
 .BI "usb" b ": device " a " " step " failed (" error "); quarantined"
 A recovery step failed and the device was put out of use.
 .SH BUGS

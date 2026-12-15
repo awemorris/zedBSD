@@ -37,7 +37,12 @@ for the root hub of a bus, and for a
 device.
 .TP
 .B drv_usb_device_address
-The address on the bus, 1 to 127; 0 for a root hub, a device that has not been
+The address the core numbered the device with, 1 to 127 (a controller that
+addresses devices itself may use another address on the wire; see
+.I device_bus_address
+in
+.BR drv_usb_hcd_register (9));
+0 for a root hub, a device that has not been
 addressed yet, and a
 .B NULL
 device.

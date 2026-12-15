@@ -12,6 +12,7 @@
  */
 
 #include <drivers/usb/usb.h>
+#include <drivers/usb/usb-tt.h>
 #include <uapi/errno.h>
 #include <uapi/system.h>
 #include <kern/atomic.h>
@@ -189,6 +190,7 @@ struct usb_hub_state {
 	const struct drv_usb_hub_ops *ops;
 	void *context;
 	unsigned port_count;
+	unsigned multi_tt;		/* one transaction translator per port */
 	struct usb_port_state *ports;	/* index 1..port_count */
 };
 
@@ -339,7 +341,9 @@ static void interface_report_probe(struct drv_usb_interface *interface, int erro
 static int urb_publish_terminal(struct drv_usb_urb *urb, enum drv_usb_urb_status status, size_t actual, unsigned halted);
 static void submit_commit_finish(struct drv_usb_urb *urb, struct usb_submit_commit *commit);
 static void binding_submitter_put(struct drv_usb_interface *owner);
-static void endpoint_publish_halted(struct drv_usb_device *device, struct drv_usb_endpoint *endpoint, unsigned halted);
+static void endpoint_publish_halted(struct drv_usb_device *device, struct drv_usb_endpoint *endpoint, unsigned latch);
+static unsigned endpoint_halt_latch(const struct drv_usb_device *device, const struct drv_usb_endpoint *endpoint);
+static void device_tt_clear(struct drv_usb_device *device, unsigned endpoint_address, unsigned control, unsigned latch);
 static int endpoint_uses_halt(const struct drv_usb_device *device, const struct drv_usb_endpoint *endpoint);
 static void urb_hcd_put(struct drv_usb_urb *urb);
 static void urb_admission_put(struct drv_usb_urb *urb);
@@ -4487,6 +4491,18 @@ drv_usb_endpoint_clear_halt(
 		goto out;
 	}
 
+	/*
+	 * A slow device's endpoint the host controller stopped on a transfer
+	 * error may have left its translator's buffer busy.  The hub frees it
+	 * before the device and the host controller resume the endpoint,
+	 * otherwise the next transfer could meet the old state.  Only bulk
+	 * transfers keep such a buffer; an interrupt endpoint has none.
+	 */
+	if (endpoint->type == DRV_USB_TRANSFER_BULK) {
+		device_tt_clear(device, endpoint->descriptor.address, 0U,
+				endpoint_halt_latch(device, endpoint));
+	}
+
 	/* Checks the operation status. */
 	error = endpoint_clear_halt_request(device, endpoint, &accepted);
 	if (error != 0) {
@@ -5497,6 +5513,11 @@ drv_usb_hub_attach_ports(
 	state->ops = ops;
 	state->context = context;
 	state->port_count = port_count;
+
+	/* Remembers whether each port has its own translator, for Clear_TT_Buffer. */
+	state->multi_tt = 0;
+	if (multi_tt != 0)
+		state->multi_tt = 1U;
 
 	/* Tells the controller before anything below the hub is addressed. */
 	if (bus->hcd->ops->hub_configure != NULL) {
@@ -7575,6 +7596,7 @@ urb_publish_terminal(
 {
 	struct usb_submit_commit *commit;
 	unsigned expected = 0;
+	unsigned latch;
 	bool irq_enabled;
 
 	/* Handles the urb availability. */
@@ -7627,10 +7649,14 @@ urb_publish_terminal(
 	 * HCDs keep their endpoint publication barrier until this function
 	 * returns, so a rearm cannot cross the hardware-halt/core-latch
 	 * handoff.  A STALL always halts; any other status halts only when
-	 * the controller said its endpoint stopped.
+	 * the controller said its endpoint stopped.  The latch records which
+	 * of the two it was, because only a stop on a transfer error can leave
+	 * a transaction translator's buffer busy.
 	 */
-	if (status == DRV_USB_URB_STALL || halted != 0U)
-		endpoint_publish_halted(urb->device, urb->endpoint, 1U);
+	latch = drv_usb_halt_latch_for(status == DRV_USB_URB_STALL ? 1U : 0U,
+				       halted);
+	if (latch != DRV_USB_HALT_NONE)
+		endpoint_publish_halted(urb->device, urb->endpoint, latch);
 	urb->actual_length = actual > urb->length ? urb->length : actual;
 
 	/* The terminal state publishes actual_length and all HCD input data. */
@@ -7677,16 +7703,34 @@ binding_submitter_put(
 	io_gate_exit(&owner->binding_submitters);
 }
 
-/* Records that an endpoint has fallen into a halt. */
+/*
+ * Records that an endpoint has fallen into a halt, or clears the record.
+ *
+ * The latch is a drv_usb_halt_latch value: DRV_USB_HALT_NONE clears it, and
+ * the others say why the endpoint halted.
+ */
 static void
 endpoint_publish_halted(
 	struct drv_usb_device *device,
 	struct drv_usb_endpoint *endpoint,
-	unsigned halted)
+	unsigned latch)
 {
 	/* Handles the endpoint uses halt condition. */
 	if (endpoint_uses_halt(device, endpoint))
-		atomic_store_release(&endpoint->halted, halted);
+		atomic_store_release(&endpoint->halted, latch);
+}
+
+/* Reports why an endpoint halted: a drv_usb_halt_latch value. */
+static unsigned
+endpoint_halt_latch(
+	const struct drv_usb_device *device,
+	const struct drv_usb_endpoint *endpoint)
+{
+	/* An endpoint that cannot halt never has a latch. */
+	if (!endpoint_uses_halt(device, endpoint))
+		return DRV_USB_HALT_NONE;
+
+	return atomic_load_acquire(&endpoint->halted);
 }
 
 /* Asks whether an endpoint's type can halt at all. */
@@ -8044,6 +8088,7 @@ usb_control_locked(
 						  index, (uint16_t)length};
 	struct drv_usb_urb *urb;
 	int error;
+	int io_error;
 
 	/* Handles the device availability. */
 	if (device == NULL || length > UINT16_MAX)
@@ -8082,7 +8127,18 @@ usb_control_locked(
 	/* Handles the actual availability. */
 	if (actual != NULL)
 		*actual = drv_usb_urb_actual_length(urb);
+	io_error = drv_usb_urb_status(urb) == DRV_USB_URB_IO_ERROR;
 	drv_usb_urb_free(urb);
+
+	/*
+	 * A transfer error on a slow device's control endpoint may have left
+	 * its translator's buffers busy, one for each direction.  A STALL or
+	 * a timeout leaves them free, and a device that is going away has no
+	 * transfer to protect.
+	 */
+	if (io_error && !device_is_disconnecting(device) &&
+	    !device_is_quarantined(device))
+		device_tt_clear(device, 0U, 1U, DRV_USB_HALT_ERROR);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -8848,6 +8904,147 @@ endpoint_binding_pin(
 	*pinned_owner = owner;
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Tells the hub whose translator carries a slow device's transfers to free
+ * the buffer of one endpoint.
+ *
+ * It does nothing unless drv_usb_tt_clear_wanted says a buffer may be busy:
+ * the device is full or low speed, sits below a high-speed hub, and its
+ * bulk or control endpoint (control selects a control one, which is cleared
+ * for both directions) was stopped on a transfer error (latch).  The
+ * request goes to the nearest high-speed hub on the path, naming the device
+ * by the address it answers to on the wire.  The caller resumes the
+ * endpoint whether or not the request succeeds, so a failure is only
+ * logged.  The caller is a process context that owns the device's control
+ * gate; the hub is a different device, so its control gate is taken for the
+ * request alone, with a time limit.  The device is always below the hub, and
+ * the hub is a high-speed device that no translator carries, so the gates
+ * are taken from the device up and never in a circle.
+ */
+static void
+device_tt_clear(
+	struct drv_usb_device *device,
+	unsigned endpoint_address,
+	unsigned control,
+	unsigned latch)
+{
+	static unsigned cleared_count, failed_count;
+	struct drv_usb_device *ancestor[USB_HUB_TIER_MAX];
+	unsigned high_speed[USB_HUB_TIER_MAX];
+	struct drv_usb_device *walk, *tt_hub, *tt_child;
+	struct usb_hub_state *state;
+	unsigned directions[2];
+	unsigned direction_count, direction;
+	unsigned depth, index, slow, behind_tt, wire_address;
+	uint16_t value, tt_index;
+	size_t actual;
+	int error;
+
+	/* Only a full or low speed device is carried by a translator. */
+	slow = 0;
+	if (device->speed == DRV_USB_SPEED_LOW ||
+	    device->speed == DRV_USB_SPEED_FULL)
+		slow = 1;
+
+	/* Lists the hubs above the device, nearest first, without the root hub. */
+	depth = 0;
+	for (walk = device->parent; walk != NULL && walk->parent != NULL;
+	     walk = walk->parent) {
+		/* A path deeper than a hub may sit is not one the core made. */
+		if (depth == USB_HUB_TIER_MAX)
+			return;
+		ancestor[depth] = walk;
+		high_speed[depth] = 0;
+		if (walk->speed == DRV_USB_SPEED_HIGH)
+			high_speed[depth] = 1;
+		depth++;
+	}
+
+	/* Finds the hub whose translator the device is behind. */
+	index = 0;
+	behind_tt = (unsigned)drv_usb_tt_locate(high_speed, depth, &index);
+
+	/* Leaves a device that has no buffer to free, or an endpoint whose stop left it free. */
+	if (!drv_usb_tt_clear_wanted(slow, behind_tt, 1U, latch))
+		return;
+
+	/* Names the hub, and the port its translator serves for this device. */
+	tt_hub = ancestor[index];
+	tt_child = device;
+	if (index != 0)
+		tt_child = ancestor[index - 1U];
+	state = tt_hub->hub;
+
+	/* A hub whose driver has not made its ports known cannot be asked. */
+	if (state == NULL) {
+		kern_logf("usb%u: hub %u TT not cleared for device %u: "
+			  "the hub is not set up\n",
+			  device->bus->number, tt_hub->address, device->address);
+		return;
+	}
+
+	/* Asks the controller for the address the device answers to on the wire. */
+	wire_address = device->address;
+	if (device->bus->hcd->ops->device_bus_address != NULL) {
+		error = device->bus->hcd->ops->device_bus_address(
+			device->bus->hcd, device, &wire_address);
+		if (error != 0) {
+			kern_logf("usb%u: hub %u TT not cleared for device %u: "
+				  "no bus address (%d)\n",
+				  device->bus->number, tt_hub->address,
+				  device->address, error);
+			return;
+		}
+	}
+
+	/* A control endpoint holds a buffer for each direction; the others, for theirs. */
+	directions[0] = endpoint_address;
+	directions[1] = 0;
+	direction_count = 1;
+	if (control != 0) {
+		directions[0] = 0x80U;
+		directions[1] = 0;
+		direction_count = 2;
+	}
+
+	/* Sends one Clear_TT_Buffer for each direction, stopping at a failure. */
+	tt_index = drv_usb_tt_clear_index(state->multi_tt, tt_child->port);
+	error = 0;
+	for (direction = 0; direction < direction_count && error == 0;
+	     direction++) {
+		value = drv_usb_tt_clear_value(wire_address,
+					       directions[direction], control);
+		actual = 0;
+		error = drv_usb_control(tt_hub, DRV_USB_HUB_REQUEST_TYPE_PORT,
+					DRV_USB_HUB_CLEAR_TT_BUFFER, value,
+					tt_index, NULL, 0,
+					USB_CONTROL_TIMEOUT_MS, &actual);
+	}
+
+	/* Reports a failure, a few times. */
+	if (error != 0) {
+		if (failed_count < 16U) {
+			kern_logf("usb%u: hub %u TT %u not cleared for device "
+				  "%u (wire %u) endpoint %02x (%d)\n",
+				  device->bus->number, tt_hub->address,
+				  (unsigned)tt_index, device->address,
+				  wire_address, endpoint_address, error);
+		}
+		failed_count++;
+		return;
+	}
+
+	/* Reports a success, the first few times and then now and again. */
+	if (cleared_count < 16U || cleared_count % 64U == 0) {
+		kern_logf("usb%u: hub %u TT %u cleared for device %u "
+			  "(wire %u) endpoint %02x\n",
+			  device->bus->number, tt_hub->address,
+			  (unsigned)tt_index, device->address, wire_address,
+			  endpoint_address);
+	}
+	cleared_count++;
 }
 
 /* Sends the device the request that clears an endpoint halt. */
