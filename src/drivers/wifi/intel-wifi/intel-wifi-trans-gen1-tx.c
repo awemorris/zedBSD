@@ -29,7 +29,7 @@
 #include "intel-wifi-gen1-desc.h"
 #include "intel-wifi-trans-gen1.h"
 #include "intel-wifi-tx-ring.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stddef.h>
 #include <stdint.h>

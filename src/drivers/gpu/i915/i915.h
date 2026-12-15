@@ -18,8 +18,8 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/pci/pci.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <stdint.h>
 
 #include "memory.h"

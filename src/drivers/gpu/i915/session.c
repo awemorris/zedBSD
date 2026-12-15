@@ -23,12 +23,12 @@
 #include "worker.h"
 #include "display/display.h"
 #include "vk/vk.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

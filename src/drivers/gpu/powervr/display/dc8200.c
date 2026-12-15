@@ -37,17 +37,17 @@
 #include "drivers/gpu/powervr/display/dc8200-hdmi.h"
 #include "drivers/gpu/powervr/display/dc8200-mode.h"
 #include "drivers/gpu/powervr/powervr.h"
-#include <kern/atomic.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/cpu.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/cpu.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 /*

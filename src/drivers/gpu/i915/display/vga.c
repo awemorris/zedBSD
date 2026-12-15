@@ -18,13 +18,13 @@
 
 #include "internal.h"
 #include "vga.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../trace.h"
 
 #include <drivers/pci/pci.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

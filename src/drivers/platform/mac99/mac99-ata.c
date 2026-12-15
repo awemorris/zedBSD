@@ -31,15 +31,16 @@
 
 #include <hal/hal.h>
 #include <drivers/generic/ata-pio.h>
-#include <kern/disk.h>
-#include <kern/kmem.h>
-#include <kern/kcrt.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/sysctl.h>
 
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/device-io.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/lock.h"
 
 /* The spacing of the task file registers, the control register, and the size mapped. */
 #define MACIO_ATA_STRIDE	0x10U

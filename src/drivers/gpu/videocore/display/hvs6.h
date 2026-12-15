@@ -22,8 +22,8 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
 

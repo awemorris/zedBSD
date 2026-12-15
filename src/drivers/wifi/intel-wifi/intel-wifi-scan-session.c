@@ -18,7 +18,7 @@
  */
 
 #include "intel-wifi-scan-session.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * The answer to a scan cancel.

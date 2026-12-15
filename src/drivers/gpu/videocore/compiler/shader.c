@@ -6,8 +6,8 @@
  */
 
 /* Native graphics lowering reuses the device-independent Zlib frontend without linking a Gen12 backend. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/compiler/shader-private.h"

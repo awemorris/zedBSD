@@ -24,7 +24,7 @@
  * removes it.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <uapi/input-inject.h>
 #include <uapi/input.h>
@@ -32,13 +32,14 @@
 #include <drivers/generic/input-inject.h>
 #include <drivers/generic/hid-touch.h>
 
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include "kern/cred.h"
-#include "kern/file.h"
-#include "kern/input-device.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/cred.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/input-device.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/input-capability.h"
 
 /* The device number of /dev/input-inject. */
 #define INJECT_DEVICE_NUMBER	0x000e0000U

@@ -13,7 +13,7 @@
 #include "intel-wifi-internal.h"
 #include "intel-wifi-trans-gen2.h"
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /*

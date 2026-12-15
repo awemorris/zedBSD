@@ -26,9 +26,9 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-scanout.h>
 #include <drivers/gpu/gpu-share.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/waitq.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-gpu.h"
 

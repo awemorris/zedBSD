@@ -28,16 +28,16 @@
 #include "session.h"
 #include "worker.h"
 #include "vk/vk.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/pci/pci-i915.h>
 #include <drivers/pci/pci.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

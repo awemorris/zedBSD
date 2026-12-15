@@ -6,10 +6,10 @@
  */
 
 /* Logical callbacks, whole pending graph ownership and checked native DMA retirement are separate boundaries. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/klog.h>
-#include <kern/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/device-io.h>
 #include <uapi/errno.h>
 
 #if CONFIG_DRIVER_RPI4_GPU || CONFIG_DRIVER_RPI5_GPU

@@ -18,7 +18,7 @@
 #include "drivers/gpu/nvrtx/compiler/sm75/encode.h"
 #include "drivers/gpu/nvrtx/compiler/sm75/schedule.h"
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 static int nvrtx_sm75_operands_alu(const struct nvrtx_sm75_word *word, uint32_t opcode, struct nvrtx_sm75_operands *operands);
 static int nvrtx_sm75_operands_other(const struct nvrtx_sm75_word *word, uint32_t opcode, struct nvrtx_sm75_operands *operands);

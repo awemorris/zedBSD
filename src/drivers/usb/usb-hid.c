@@ -16,18 +16,18 @@
 #include <drivers/generic/hid-report.h>
 #include <drivers/usb/usb-hid.h>
 #include <drivers/usb/usb.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/kmem.h>
-#include <kern/kcrt.h>
-#include <kern/platform.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/platform.h>
 
 #include <stdint.h>
 #include <uapi/errno.h>
-#include "kern/klog.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/sched-priority.h"
 
 #define USB_HID_CLASS			0x03U
 #define USB_HID_DESCRIPTOR		0x21U

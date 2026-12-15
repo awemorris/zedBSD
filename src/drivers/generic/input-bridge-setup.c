@@ -11,7 +11,7 @@
  */
 
 #include <drivers/generic/input-bridge.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/input-bridge.h>
 #include <uapi/input.h>
 

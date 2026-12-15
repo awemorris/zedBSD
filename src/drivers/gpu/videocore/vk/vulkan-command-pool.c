@@ -6,8 +6,8 @@
  */
 
 /* Pool reset preserves command identities, while destruction withdraws only registry ownership of each child. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-command.h"

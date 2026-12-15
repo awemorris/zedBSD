@@ -11,9 +11,10 @@
  */
 
 #include <drivers/acpi/acpi.h>
-#include <kern/input-device.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/input-device.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/input-capability.h>
 #include <uapi/errno.h>
 #include <uapi/input.h>
 

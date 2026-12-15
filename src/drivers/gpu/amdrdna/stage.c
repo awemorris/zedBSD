@@ -48,10 +48,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include <kern/boot.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/platform.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/platform.h>
 #include <uapi/amdrdna.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-private.h"

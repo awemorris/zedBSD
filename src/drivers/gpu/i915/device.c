@@ -32,19 +32,19 @@
 #include "display/run-log.h"
 #include "display/xd9-flip.h"
 #include "vk/vk.h"
-#include <kern/kcrt.h>
-#include <kern/sysctl.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/sysctl.h>
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci-i915.h>
 #include <drivers/pci/pci.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>

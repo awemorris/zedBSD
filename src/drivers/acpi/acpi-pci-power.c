@@ -18,7 +18,7 @@
  * which pci-power.c takes as nothing for the platform to do.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <drivers/acpi/acpi.h>
 #include <drivers/pci/pci.h>

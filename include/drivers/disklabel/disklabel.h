@@ -12,7 +12,7 @@
 #ifndef KERN_DRIVERS_DISKLABEL_H
 #define KERN_DRIVERS_DISKLABEL_H
 
-#include <kern/partition.h>
+#include <drivers/kapi/partition.h>
 
 #define X68K_PARTITION_BOOT_BYTES	4096U
 #define X68K_PARTITION_COUNT		8U

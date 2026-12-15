@@ -9,8 +9,8 @@
  * Exact single-subpass render targets keep attachment semantics and native storage ownership independent of command arenas.
  * The subpass may read input attachments (as images, at its own pixel) and be the source and destination of a dependency on itself.
  */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-target.h"

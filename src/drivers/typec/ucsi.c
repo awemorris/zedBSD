@@ -22,7 +22,7 @@
  * exchanges are written to the log in a form a host test replays.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/typec/typec.h>

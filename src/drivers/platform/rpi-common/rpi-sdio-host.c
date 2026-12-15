@@ -29,9 +29,11 @@
  */
 
 #include "drivers/platform/rpi-common/rpi-sdio-host.h"
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 /* The registers, by their offset in the block. */

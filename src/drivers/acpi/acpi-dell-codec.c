@@ -15,7 +15,8 @@
  */
 
 #include <drivers/acpi/dell.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/thermal.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>

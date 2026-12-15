@@ -6,8 +6,8 @@
  */
 
 /* Colour views, normalized samplers and copied SPIR-V modules are immutable inputs to later native draw preparation. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-input.h"

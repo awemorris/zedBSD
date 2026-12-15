@@ -63,14 +63,14 @@
 #include <drivers/pci/pci.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/thread.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/sched-priority.h>
 
 /* The operational registers. */
 #define OHCI_CONTROL			0x04U

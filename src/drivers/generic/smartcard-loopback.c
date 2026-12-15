@@ -27,8 +27,8 @@
 
 #include <drivers/generic/smartcard.h>
 
-#include "kern/klog.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/klog.h"
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The longest data an answer of a short APDU carries, and the longest the card makes. */

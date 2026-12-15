@@ -18,8 +18,8 @@
 #include <stdint.h>
 
 #include "drivers/gpu/powervr/display/dc8200-hdmi.h"
-#include <kern/clock.h>
-#include <kern/device-io.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
 #include <uapi/errno.h>
 
 /*

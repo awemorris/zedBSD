@@ -16,7 +16,7 @@
  */
 
 #include <drivers/ethernet/mii-phy.h>
-#include <kern/clock.h>
+#include <drivers/kapi/clock.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>

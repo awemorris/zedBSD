@@ -6,9 +6,9 @@
  */
 
 /* Internal texture quads preserve copy bits or perform blit sampling, without CPU destination pixel writes. */
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-native-image.h"

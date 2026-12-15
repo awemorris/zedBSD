@@ -11,8 +11,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 
 /*
  * The number of recent writes a run remembers for incremental copies: a

@@ -31,7 +31,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 uint32_t drv_i915_wire_read_u32(struct i915_wire_reader *reader);
 uint64_t drv_i915_wire_read_u64(struct i915_wire_reader *reader);

@@ -45,7 +45,7 @@
 #include "dp-ext-kern.h"
 #include "bootfb.h"
 #include "vbt-parse.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #ifdef I915_TEST_CAPTURE
 #include "capture.h"
@@ -66,11 +66,11 @@
 #include <drivers/gpu/display/modes.h>
 #include <drivers/gpu/gpu-scanout.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

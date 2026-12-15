@@ -12,13 +12,14 @@
 
 #include "drivers/platform/pc98/pc98-lgy98.h"
 #include "drivers/ethernet/dp8390.h"
-#include "kern/net/net-device.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/net/net-device.h"
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 
-#include "kern/irq.h"
-#include <kern/device-io.h>
+#include "drivers/kapi/irq.h"
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/net/packet-buf.h>
 
 #define LGY_IO_BASE 0x00d0U
 #define LGY_DATA_PORT 0x02d0U

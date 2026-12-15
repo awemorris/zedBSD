@@ -16,7 +16,7 @@
 #ifndef DRIVERS_PLATFORM_PCAT_CPU_X86_CPU_X86_H
 #define DRIVERS_PLATFORM_PCAT_CPU_X86_CPU_X86_H
 
-#include <kern/types.h>
+#include <drivers/kapi/types.h>
 
 /*
  * Describes the CPUs to the performance framework.

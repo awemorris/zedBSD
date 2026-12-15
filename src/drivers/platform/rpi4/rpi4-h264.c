@@ -10,7 +10,7 @@
  */
 
 #include "drivers/platform/rpi4/rpi4-h264.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The most RBSP bytes an SPS may have here (far more than any real one). */

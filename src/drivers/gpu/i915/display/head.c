@@ -41,7 +41,7 @@
 #include "present.h"
 #include "resident.h"
 #include "scanout.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../ggtt.h"
 #include "../i915.h"
@@ -50,9 +50,8 @@
 #include "../ppgtt.h"
 #include "../worker.h"
 
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

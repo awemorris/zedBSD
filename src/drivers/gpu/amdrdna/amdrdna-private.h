@@ -19,9 +19,9 @@
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/waitq.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-hw.h"
 #include "drivers/gpu/amdrdna/amdrdna-reset.h"

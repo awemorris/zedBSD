@@ -34,10 +34,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/dcache.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/powervr-private.h"

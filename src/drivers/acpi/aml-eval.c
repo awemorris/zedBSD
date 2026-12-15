@@ -15,7 +15,7 @@
  * every recursive step checks the stack budget (drv_acpi_stack_check()).
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

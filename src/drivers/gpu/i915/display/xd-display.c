@@ -18,10 +18,11 @@
 #include "../intel/display-regs-xd.h"
 #include "../intel/xd-vbt-layout.h"
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

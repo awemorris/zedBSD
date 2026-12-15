@@ -28,13 +28,13 @@
 #include "worker.h"
 #include "vk/vk.h"
 #include "vk/vk-transport.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

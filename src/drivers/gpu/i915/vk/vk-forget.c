@@ -18,7 +18,7 @@
 #include "vk-forget.h"
 #include "vk-object.h"
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 
 #include <stddef.h>
 #include <stdint.h>

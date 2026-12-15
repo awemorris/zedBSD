@@ -39,8 +39,8 @@
 #include "drivers/gpu/nvrtx/compiler/sm75/encode.h"
 #include "drivers/gpu/nvrtx/compiler/sm75/schedule.h"
 
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 
 #include <stddef.h>
 

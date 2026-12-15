@@ -9,34 +9,34 @@
  * GPU registration, character-device sessions, and owned resource handles.
  */
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-scanout.h>
 #include <uapi/gpu-allocation.h>
 #include <uapi/gpu-fence.h>
 #include <uapi/gpu-job.h>
 #include <drivers/gpu/gpu-fence.h>
-#include <kern/cdev.h>
-#include <kern/cred.h>
-#include <kern/tty.h>
-#include <kern/text-display.h>
-#include <kern/file.h>
-#include <kern/handle.h>
-#include <kern/process.h>
-#include <kern/thread.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/poll.h>
-#include <kern/uaccess.h>
-#include <kern/page.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/vm-device.h>
-#include <kern/clock.h>
-#include <kern/desktop-balancer.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/cred.h>
+#include <drivers/kapi/tty.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/handle.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/poll.h>
+#include <drivers/kapi/uaccess.h>
+#include <drivers/kapi/page.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/vm-device.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/desktop-balancer.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/sched-priority.h>
 
 #include <uapi/errno.h>
 #include <limits.h>

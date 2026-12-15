@@ -31,7 +31,7 @@
 #include "vk-sync.h"
 #include "vk-video.h"
 
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

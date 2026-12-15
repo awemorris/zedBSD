@@ -26,8 +26,8 @@
 #ifndef DRIVERS_GPU_I915_SYNC_H
 #define DRIVERS_GPU_I915_SYNC_H
 
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <stdint.h>
 
 struct i915_mmio;

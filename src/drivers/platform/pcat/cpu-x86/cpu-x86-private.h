@@ -18,8 +18,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <kern/cpuperf.h>
-#include <kern/types.h>
+#include <drivers/kapi/cpuperf.h>
+#include <drivers/kapi/types.h>
 
 #include "cpux86.h"
 #include "cpux86-cpuid.h"

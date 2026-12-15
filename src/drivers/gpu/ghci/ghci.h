@@ -53,9 +53,9 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/waitq.h>
 
 #include "ghci-regs.h"
 #include "ghci-words.h"

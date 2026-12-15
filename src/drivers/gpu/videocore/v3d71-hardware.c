@@ -22,12 +22,14 @@
  * 124-150, v3d_irq.c lines 24-34 and 249-307, v3d_drv.c lines 375-395.
  */
 
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/buffer.h"

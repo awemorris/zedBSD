@@ -42,11 +42,13 @@
 
 #include <drivers/pci/pci-nvrtx.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/sysctl.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/sysctl.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-gpu.h"

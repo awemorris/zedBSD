@@ -26,12 +26,12 @@
 
 #include <uapi/errno.h>
 
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include "mt792x-hw.h"
 #include "mt792x-remap.h"

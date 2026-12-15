@@ -19,7 +19,7 @@
 #include "trace.h"
 
 #include <drivers/pci/pci.h>
-#include <kern/irq.h>
+#include <drivers/kapi/irq.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

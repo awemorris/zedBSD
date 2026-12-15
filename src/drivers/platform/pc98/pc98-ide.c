@@ -25,14 +25,15 @@
  */
 
 #include "drivers/platform/pc98/pc98-ide.h"
-#include "kern/boot.h"
-#include "kern/clock.h"
-#include "kern/irq.h"
-#include "kern/lock.h"
-#include "kern/waitq.h"
+#include "drivers/kapi/boot.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/waitq.h"
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
-#include "kern/klog.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/disk.h"
 
 /*
  * The register block.

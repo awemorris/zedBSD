@@ -19,11 +19,11 @@
 
 #include <drivers/acpi/acpi.h>
 #include <drivers/mmc/sdhci.h>
-#include <kern/disk.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/errno.h>
-#include <kern/klog.h>
-#include <kern/kcrt.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/pmem.h>
 
 /* PNP0D40 as a string and as the EISA identifier _HID and _CID may give instead. */
 #define SDHCI_ACPI_ID_STRING		"PNP0D40"

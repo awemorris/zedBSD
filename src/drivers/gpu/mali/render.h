@@ -28,7 +28,7 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 #include "drivers/gpu/mali/mali-private.h"
 

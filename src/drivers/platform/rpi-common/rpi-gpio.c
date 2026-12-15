@@ -21,11 +21,11 @@
  */
 
 #include "drivers/platform/rpi-common/rpi-gpio.h"
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /* The function select registers: ten pins of three bits each per word. */

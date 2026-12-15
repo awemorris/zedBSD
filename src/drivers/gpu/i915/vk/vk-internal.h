@@ -18,7 +18,7 @@
 #ifndef DRIVERS_GPU_I915_VK_VK_INTERNAL_H
 #define DRIVERS_GPU_I915_VK_VK_INTERNAL_H
 
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/gpu-op.h>
 #include <stddef.h>
 #include <stdint.h>

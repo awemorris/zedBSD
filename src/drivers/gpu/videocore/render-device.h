@@ -12,6 +12,7 @@
 #include <drivers/gpu/gpu.h>
 #include "drivers/gpu/videocore/v3d-memory.h"
 #include "drivers/gpu/videocore/render-worker.h"
+#include "drivers/kapi/lock.h"
 
 struct bcm2711_render_device;
 struct bcm2711_vulkan_session;

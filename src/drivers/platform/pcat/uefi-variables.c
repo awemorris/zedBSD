@@ -20,15 +20,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <uapi/system.h>
 
-#include "kern/irq.h"
-#include "kern/klog.h"
-#include "kern/lock.h"
-#include "kern/platform.h"
-#include "kern/pmem.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/platform.h"
+#include "drivers/kapi/pmem.h"
 
 #include "uefi-variables.h"
 

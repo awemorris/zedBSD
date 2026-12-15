@@ -44,17 +44,18 @@
 
 #include <drivers/wifi/mt792x/pci-mt792x.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
-#include <kern/net/wlan.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/vfs.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/net/wlan.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/vfs.h>
+#include <drivers/kapi/net/wlan-link.h>
+#include <drivers/kapi/sched-priority.h>
 
 #include "mt792x-cmdbss.h"
 #include "mt792x-hw.h"

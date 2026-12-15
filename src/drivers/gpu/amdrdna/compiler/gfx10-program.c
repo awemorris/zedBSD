@@ -12,7 +12,7 @@
 
 #include "gfx10-program.h"
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stdint.h>
 

@@ -29,10 +29,10 @@
 
 #include <drivers/generic/serial-console.h>
 
-#include <kern/platform.h>
-#include <kern/klog.h>
-#include <kern/text-display.h>
-#include <kern/tty.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/tty.h>
 
 /* The grid a serial terminal is assumed to have. */
 #define SERIAL_CONSOLE_COLUMNS	80U

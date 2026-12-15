@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/net/wlan-link.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include "mt792x-caps.h"
 #include "mt792x-devices.h"

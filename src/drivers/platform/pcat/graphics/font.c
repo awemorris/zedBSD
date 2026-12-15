@@ -11,10 +11,10 @@
 
 #include "drivers/platform/pcat/graphics/font.h"
 #include "drivers/platform/pcat/graphics/vgafont.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include "kern/klog.h"
-#include "kern/platform.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/platform.h"
 
 /*
  * Where the i386 kernel's straight map of physical memory starts.

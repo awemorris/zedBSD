@@ -16,7 +16,7 @@
  * lock, which keeps AML and the query handler from mixing their bytes.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/acpi/acpi.h>

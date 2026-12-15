@@ -27,9 +27,9 @@
  */
 
 #include "drivers/platform/visionfive2/vf2-pinctrl.h"
-#include <kern/device-io.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /* How many pins' fields one selector register holds, and their spacing. */

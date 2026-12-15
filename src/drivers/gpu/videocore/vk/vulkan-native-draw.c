@@ -6,11 +6,11 @@
  */
 
 /* Complete FIFO draw preparation owns cached GPU inputs without launching a native command list. */
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

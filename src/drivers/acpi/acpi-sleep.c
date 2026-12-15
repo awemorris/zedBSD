@@ -29,7 +29,7 @@
  * one thread, which is what keeps one device's transitions in order.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <drivers/acpi/acpi.h>
 #include "aml-internal.h"

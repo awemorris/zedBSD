@@ -20,7 +20,7 @@
  */
 
 #include <drivers/ethernet/yt8531.h>
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
 /*

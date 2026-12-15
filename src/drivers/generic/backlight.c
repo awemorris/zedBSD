@@ -17,13 +17,13 @@
  * reference.
  */
 
-#include "kern/backlight.h"
-#include "kern/cdev.h"
-#include "kern/file.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/uaccess.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/backlight.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/uaccess.h"
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/backlight.h>
 #include <uapi/errno.h>

@@ -22,7 +22,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <kern/tty.h>
+#include <drivers/kapi/tty.h>
 
 /* Receives one byte the line delivered; called in interrupt context. */
 typedef void (*drv_cdns_uart_receive_t)(uint8_t byte, enum tty_line_error error);

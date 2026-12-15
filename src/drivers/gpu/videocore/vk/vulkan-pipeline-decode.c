@@ -6,7 +6,7 @@
  */
 
 /* Actual client selected-state framing is decoded independently into finite self-owned temporary graphics fields. */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-pipeline-record.h"

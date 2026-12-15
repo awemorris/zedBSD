@@ -24,6 +24,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <drivers/kapi/net/packet-buf.h>
 
 /*
  * The bits of the transmit configuration register that identify the

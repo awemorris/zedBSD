@@ -6,11 +6,11 @@
  */
 
 /* FIFO execution clears only the exact colour render area before supervised native bin/render launch; callback completion never retires uncertain DMA. */
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

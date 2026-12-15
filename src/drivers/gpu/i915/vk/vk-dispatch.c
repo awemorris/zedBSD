@@ -27,7 +27,7 @@
 #include "vk-transport.h"
 #include "vk-video.h"
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 
 #include <uapi/errno.h>
 #include <stdint.h>

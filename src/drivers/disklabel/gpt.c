@@ -10,12 +10,14 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 #include <stdint.h>
-#include "kern/klog.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/disk.h"
+#include "drivers/kapi/partition.h"
 
 #define GPT_HEADER_MIN_SIZE 92U
 #define GPT_ENTRY_MIN_SIZE 128U

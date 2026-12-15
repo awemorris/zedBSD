@@ -27,7 +27,8 @@
  */
 
 #include "intel-wifi-caps.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include <stdint.h>
 

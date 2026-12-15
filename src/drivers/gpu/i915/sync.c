@@ -22,11 +22,11 @@
 #include "sync.h"
 #include "mmio.h"
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <stdbool.h>

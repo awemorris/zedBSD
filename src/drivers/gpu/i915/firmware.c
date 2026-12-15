@@ -17,16 +17,16 @@
  */
 
 #include "firmware.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
 
-#include <kern/clock.h>
-#include <kern/firmware-file.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/vfs.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/firmware-file.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/vfs.h>
 
 /* The directory every firmware name is looked up in. */
 #define I915_FIRMWARE_DIRECTORY		"/lib/firmware/"

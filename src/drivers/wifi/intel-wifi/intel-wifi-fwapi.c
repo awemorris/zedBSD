@@ -24,7 +24,7 @@
 #include "intel-wifi-tx-ring.h"
 #include "intel-wifi-tx.h"
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /* How an image must list a command: at one version, or not at all. */
 enum iwifi_fwapi_presence {

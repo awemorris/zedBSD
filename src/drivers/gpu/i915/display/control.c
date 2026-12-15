@@ -32,9 +32,9 @@
 #include "../i915.h"
 #include "../worker.h"
 
-#include <kern/clock.h>
-#include <kern/lock.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 
 #include <uapi/errno.h>
 

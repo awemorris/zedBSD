@@ -21,15 +21,16 @@
 
 #include <drivers/generic/hidraw.h>
 
-#include "kern/cdev.h"
-#include "kern/file.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/poll.h"
-#include "kern/uaccess.h"
-#include "kern/waitq.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/poll.h"
+#include "drivers/kapi/uaccess.h"
+#include "drivers/kapi/waitq.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/system-event.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 #include <uapi/poll.h>

@@ -25,11 +25,11 @@
 #include "drivers/platform/s905x5m/s905x5m-soc.h"
 #include "drivers/mmc/meson-mmc.h"
 
-#include <kern/device-io.h>
-#include <kern/disk.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /*

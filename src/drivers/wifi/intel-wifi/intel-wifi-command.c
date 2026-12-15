@@ -12,7 +12,7 @@
  */
 
 #include "intel-wifi-command.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 static int iwifi_command_transaction_valid(const struct intel_wifi_command_transaction *transaction);
 static int iwifi_command_request_valid(const struct intel_wifi_command_request *request);

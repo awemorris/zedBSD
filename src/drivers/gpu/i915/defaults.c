@@ -19,7 +19,8 @@
 #include "submit.h"
 #include "sync.h"
 #include "workarounds.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

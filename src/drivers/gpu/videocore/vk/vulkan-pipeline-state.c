@@ -6,7 +6,7 @@
  */
 
 /* Finite Keiland graphics state is copied into immutable native fetch/raster metadata without retaining creation-record pointers. */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-pipeline.h"

@@ -21,15 +21,15 @@
 
 #include "internal.h"
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /* The backlight PWM registers and the DDI / transcoder registers the table names. */
 #include "../intel/display-regs-xd.h"
 
 #include "run-log.h"
 
-#include <kern/clock.h>
-#include <kern/klog.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

@@ -16,7 +16,7 @@
  * handles them.  The table is the one place to change that answer.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

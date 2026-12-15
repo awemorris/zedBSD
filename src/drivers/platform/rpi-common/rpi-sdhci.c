@@ -18,7 +18,8 @@
 #include <stddef.h>
 
 #include <drivers/mmc/sdhci.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/disk.h>
 
 /* The bytes of the controller's registers the glue maps: one page holds them all. */
 #define RPI_SDHCI_WINDOW 0x1000U

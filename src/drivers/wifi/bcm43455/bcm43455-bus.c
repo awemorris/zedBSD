@@ -23,11 +23,13 @@
 #include "drivers/wifi/bcm43455/bcm43455-bus.h"
 #include "drivers/wifi/bcm43455/bcm43455-bytes.h"
 #include "drivers/wifi/bcm43455/bcm43455-hw.h"
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 /* How much of a frame is read before its length is known: its SDPCM header. */

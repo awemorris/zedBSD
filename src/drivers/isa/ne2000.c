@@ -11,12 +11,12 @@
 
 #include "drivers/isa/pcat-ne2000.h"
 #include "drivers/ethernet/dp8390.h"
-#include "kern/net/net-device.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/net/net-device.h"
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <stdint.h>
-#include "kern/irq.h"
+#include "drivers/kapi/irq.h"
 
 #define NE2000_IO_BASE 0x0300U
 #define NE2000_DATA_OFFSET 0x0010U

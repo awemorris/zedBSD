@@ -39,8 +39,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include "drivers/wifi/bcm43455/bcm43455-bcdc.h"
 #include "drivers/wifi/bcm43455/bcm43455-chip.h"

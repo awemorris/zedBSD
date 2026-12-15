@@ -49,10 +49,11 @@
 #include "../worker.h"
 #include "../i915.h"
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/atomic.h>
 
 #include <libc/vulkan/vulkan_core.h>
 
@@ -65,7 +66,7 @@
 #ifdef I915_TEST_VIDEO_HANG_AT
 #include "../intel/commands.h"
 
-#include <kern/atomic.h>
+#include <drivers/kapi/atomic.h>
 
 /* How many runs the hang test hangs when the build gives no count. */
 #ifndef I915_TEST_VIDEO_HANG_COUNT

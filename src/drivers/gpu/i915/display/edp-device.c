@@ -25,15 +25,15 @@
 #include "display-power.h"
 #include "vbt-parse.h"
 #include "xd-edid.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../mmio.h"
 #include "../sync.h"
 #include "../workqueue.h"
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

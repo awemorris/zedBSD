@@ -44,6 +44,8 @@
 #include "../layout.h"
 #include "../compiler/gsi1-abi.h"
 #include "../compiler/gsi1-compile.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/waitq.h"
 
 /*
  * The record decoders (drivers/gpu/i915/vk/vk-codec.inc) size each array

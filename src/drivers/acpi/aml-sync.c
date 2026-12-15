@@ -15,7 +15,7 @@
  * waits here poll with drv_acpi_sleep(), which lets the lock go.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

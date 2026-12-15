@@ -6,7 +6,7 @@
  */
 
 /* Immutable Vulkan state lowers to a complete independently copied native BCL state sequence. */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-native-draw.h"

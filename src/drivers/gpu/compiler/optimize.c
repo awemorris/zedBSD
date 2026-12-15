@@ -31,8 +31,8 @@
  * operation, a loop or a redefined value is left unchanged for the backend
  * to lower or refuse as written.
  */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/compiler/optimize.h"

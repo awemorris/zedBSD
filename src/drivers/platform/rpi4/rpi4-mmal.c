@@ -36,12 +36,12 @@
 #include "drivers/platform/rpi4/rpi4-mmal-wire.h"
 #include "drivers/platform/rpi4/rpi4-vchiq.h"
 #include <drivers/generic/dma.h>
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 /*

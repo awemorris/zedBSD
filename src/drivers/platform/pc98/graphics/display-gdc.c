@@ -10,7 +10,7 @@
  */
 
 #include "drivers/platform/pc98/graphics/display-gdc.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 
 #define GDC_WIDTH 640U

@@ -26,21 +26,25 @@
  */
 
 #include "drivers/isa/ps2-8042.h"
-#include "kern/input-device.h"
-#include "kern/input-keymap.h"
-#include "kern/klog.h"
-#include "kern/lock.h"
+#include "drivers/kapi/input-device.h"
+#include "drivers/kapi/input-keymap.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/lock.h"
 
 #include <uapi/errno.h>
 #include <limits.h>
 #include <stdint.h>
-#include "kern/irq.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/input-capability.h"
+#include "drivers/kapi/sched-priority.h"
+#include "drivers/kapi/thread.h"
 
 #ifndef WS018_INPUT_HID_HOST_TEST
-#include "kern/clock.h"
-#include "kern/device-io.h"
-#include "kern/sched.h"
-#include "kern/thread.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/thread.h"
 #endif
 
 #define I8042_STATUS_OUTPUT 0x01U

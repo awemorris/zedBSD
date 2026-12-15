@@ -22,8 +22,8 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/kcrt.h>
-#include <kern/lock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 

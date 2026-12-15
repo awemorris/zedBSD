@@ -20,9 +20,9 @@
 #include <stdint.h>
 
 #include <drivers/pci/pci.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/platform.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/platform.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-private.h"

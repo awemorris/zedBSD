@@ -30,8 +30,8 @@
 #include "../firmware.h"
 #include "../workqueue.h"
 
-#include <kern/klog.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 

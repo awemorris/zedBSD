@@ -15,23 +15,23 @@
 #include <stdarg.h>
 #include <stdbool.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/typec/typec.h>
 
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include "kern/device-io.h"
-#include "kern/file.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/page.h"
-#include "kern/pmem.h"
-#include "kern/sched.h"
-#include "kern/thread.h"
-#include "kern/waitq.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/page.h"
+#include "drivers/kapi/pmem.h"
+#include "drivers/kapi/thread.h"
+#include "drivers/kapi/waitq.h"
+#include "drivers/kapi/sched-priority.h"
 
 #include "typec-os.h"
 

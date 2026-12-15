@@ -25,8 +25,10 @@
 #include "power.h"
 #include "device-info.h"
 
-#include <kern/clock.h>
-#include <kern/klog.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sysctl.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
 

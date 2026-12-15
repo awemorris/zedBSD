@@ -11,7 +11,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/waitq.h>
 
 /* Decoder commands own the request slots; producer markers own a separate pool. */
 #define BCM2711_RENDER_REQUESTS 16U

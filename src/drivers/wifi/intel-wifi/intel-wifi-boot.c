@@ -10,8 +10,8 @@
  */
 
 #include "intel-wifi-boot.h"
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 
 /*
  * The notifications of the first boot, in the order they arrive; 0 is none of

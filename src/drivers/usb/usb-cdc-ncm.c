@@ -14,7 +14,7 @@
 #include <drivers/usb/usb-cdc-ncm.h>
 #include <uapi/errno.h>
 #include <limits.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 struct ncm_range {
 	uint16_t offset;

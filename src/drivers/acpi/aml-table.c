@@ -11,7 +11,7 @@
  * (ACPI 6.5 section 6.5.1), and the Load, LoadTable and Unload operators.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

@@ -44,6 +44,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <drivers/kapi/input-capability.h>
 
 /*
  * One finger of one report, after the decoder has split it out.

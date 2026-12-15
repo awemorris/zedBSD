@@ -14,7 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 struct net_device;
 struct packet_buf;

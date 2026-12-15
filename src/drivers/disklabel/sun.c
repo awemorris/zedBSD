@@ -10,6 +10,8 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/partition.h>
 
 static int scan(const struct partition_scheme *s, struct disk *d, struct partition *e, unsigned capacity);
 static uint16_t be16(const uint8_t *p);

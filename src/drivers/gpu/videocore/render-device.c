@@ -6,11 +6,12 @@
  */
 
 /* The native V3D node owns independently shareable RAM and verified GPU mappings. */
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/sysctl.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/sysctl.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 #include <uapi/gpu-allocation.h>
 #include <uapi/sysctl.h>

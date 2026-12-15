@@ -16,9 +16,10 @@
 #include <drivers/generic/hid-digitizer.h>
 #include <drivers/generic/hid-touch.h>
 #include <drivers/generic/hid-report.h>
-#include <kern/input-device.h>
-#include <kern/kmem.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/input-device.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/input-capability.h>
 
 #include <stdint.h>
 #include <uapi/errno.h>

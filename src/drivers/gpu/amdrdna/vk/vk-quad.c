@@ -19,7 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "drivers/gpu/amdrdna/vk/amdrdna-vk-exec.h"
 

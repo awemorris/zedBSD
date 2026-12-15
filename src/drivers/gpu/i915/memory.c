@@ -18,12 +18,12 @@
 #include "memory.h"
 #include "ggtt.h"
 #include "ppgtt.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
 #include <drivers/generic/dma.h>
 
 #include <uapi/errno.h>

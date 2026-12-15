@@ -6,8 +6,8 @@
  */
 
 /* Ordered updates stage independently retained bindings before publishing any mutable descriptor state. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-descriptor.h"

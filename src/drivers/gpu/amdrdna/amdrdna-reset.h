@@ -26,7 +26,7 @@
 #include <stdint.h>
 
 #include <drivers/pci/pci.h>
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-hw.h"
 

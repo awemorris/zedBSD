@@ -6,8 +6,8 @@
  */
 
 /* CPU draw snapshots retain exact inputs and freeze ordinary recorded sets before any queue can own native DMA. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-prepared.h"

@@ -10,11 +10,11 @@
  */
 
 #include "intel-wifi-transport-backend.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stddef.h>
 #include <stdint.h>
-#include "kern/device-io.h"
+#include "drivers/kapi/device-io.h"
 
 /* Kept local so this C89-clean private boundary does not import HAL inlines. */
 extern void kern_io_read_barrier(void);

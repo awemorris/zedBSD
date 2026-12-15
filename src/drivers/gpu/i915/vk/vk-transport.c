@@ -18,13 +18,13 @@
 #include "vk-transport.h"
 #include "vk-codec.h"
 #include "vk-dispatch.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../memory.h"
 #include "../session.h"
 
-#include <kern/kmem.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

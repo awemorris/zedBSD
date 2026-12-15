@@ -25,8 +25,8 @@
 #include <drivers/usb/usb-uvc.h>
 #include <drivers/usb/usb-hub.h>
 #include <drivers/usb/usb-storage.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 static void register_drivers(void);
