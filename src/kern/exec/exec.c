@@ -1174,8 +1174,8 @@ load_executable(
 	 * The kernel loader needs read access to bytes, but user permission
 	 * is execute-only: an X-only image remains executable.
 	 */
-	error = file_openat(cwdi, image->interpreter, O_RDONLY, 0,
-			    &interpreter_file);
+	error = file_open_exec_image(cwdi, image->interpreter,
+				     &interpreter_file);
 	if (error == 0 && interpreter_file->f_inode == file->f_inode)
 		error = ELOOP;
 	if (error == 0)
@@ -1266,7 +1266,7 @@ exec_target_resolve(
 		file_ref(provided_file);
 		target->file = provided_file;
 	} else {
-		error = file_openat(cwdi, path, O_RDONLY, 0, &target->file);
+		error = file_open_exec_image(cwdi, path, &target->file);
 		if (error != 0) {
 			kern_free(paths);
 			return error;
@@ -1371,8 +1371,8 @@ exec_target_resolve(
 
 		/* Continues with the interpreter as the target. */
 		interpreter = NULL;
-		error = file_openat(cwdi, shebang.interpreter, O_RDONLY,
-				    0, &interpreter);
+		error = file_open_exec_image(cwdi, shebang.interpreter,
+					     &interpreter);
 		if (error != 0)
 			goto fail;
 		file_content_lease_end(&target->lease);

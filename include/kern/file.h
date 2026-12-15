@@ -302,6 +302,12 @@ file_openat_cred(
 	struct file **result);
 
 int
+file_open_exec_image(
+	struct cwdinfo *context,
+	const char *path,
+	struct file **result);
+
+int
 file_open_resolved(
 	const struct path *resolved,
 	int flags,

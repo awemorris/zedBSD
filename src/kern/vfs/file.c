@@ -261,6 +261,7 @@ static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
 static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created);
+static int file_openat_common(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct file **result, int exec_image);
 static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
 
 /*
@@ -348,6 +349,43 @@ file_openat_cred(
 	mode_t mode,
 	struct file **result)
 {
+	/* Reports the result of the shared open. */
+	return file_openat_common(context, cred, path, flags, mode, result, 0);
+}
+
+/*
+ * Opens the file an exec reads its image from.
+ *
+ * Only a regular file can be an image, so the node is checked right after
+ * the lookup and before the backend open.  A FIFO opened for reading
+ * would sleep for a writer, and a character device would run its open
+ * hook, inside the very exec that must refuse them with EACCES.  A
+ * descriptor alias is left to the file it names, which the caller checks.
+ */
+int
+file_open_exec_image(
+	struct cwdinfo *context,
+	const char *path,
+	struct file **result)
+{
+	/* Reports the result of the shared open. */
+	return file_openat_common(context, NULL, path, O_RDONLY, 0, result, 1);
+}
+
+/*
+ * The open shared by file_openat_cred and file_open_exec_image.  A nonzero
+ * exec_image refuses anything but a regular file before it is opened.
+ */
+static int
+file_openat_common(
+	struct cwdinfo *context,
+	const struct ucred *cred,
+	const char *path,
+	int flags,
+	mode_t mode,
+	struct file **result,
+	int exec_image)
+{
 	struct path found;
 	struct inode *inode;
 	struct file *file;
@@ -416,6 +454,20 @@ file_openat_cred(
 	if ((flags & O_NOFOLLOW) != 0 && inode->i_type == INODE_SYMLINK) {
 		path_release(&found);
 		error = ELOOP;
+		goto fail_file;
+	}
+
+	/*
+	 * An exec image is a regular file; anything else is refused before
+	 * the backend open can sleep or run a device hook.  The type of an
+	 * inode never changes, so nothing can slip in between this check and
+	 * the open.
+	 */
+	if (exec_image != 0 &&
+	    inode->i_descriptor_alias == 0U &&
+	    inode->i_type != INODE_REG) {
+		path_release(&found);
+		error = EACCES;
 		goto fail_file;
 	}
 
