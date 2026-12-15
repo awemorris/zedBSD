@@ -249,4 +249,12 @@ kern_thermal_emergency_active(void);
 int
 kern_thermal_shutdown_claim(void);
 
+/*
+ * Publishes /dev/thermal, and /dev/thermal-inject in a kernel built for
+ * tests, and takes the core's ioctl numbers.  Thread context, once, after
+ * kern_thermal_init().  Returns 0 or the errno of the registration.
+ */
+int
+kern_thermal_device_register(void);
+
 #endif

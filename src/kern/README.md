@@ -10,6 +10,11 @@ A header that only the files of one directory include (for example
 `tty/tty-csi.h`) sits in that directory.  A header that other directories or
 drivers include belongs in `include/kern/`.
 
+A private header (`*_private.h`) is included only by the files of the
+directory it sits in.  What a file outside the directory calls is declared
+in a public header of `include/kern/`, never in a private one, and a
+private header never lives in `include/kern/`.
+
 ## Directories
 
 | Directory | What it holds |
@@ -47,7 +52,8 @@ else.
 
 1. Put it in the directory whose layer it belongs to, using the table above.
    Name it with the directory's prefix when the directory has one.
-2. Put a private header next to the files that include it.
+2. Put a private header next to the files that include it, and declare what
+   other directories call in `include/kern/`.
 3. Add the file to `KERN_SOURCES` in `mk/kernel.mk`, in the group of its
    directory.  A file that builds only for a configuration option goes in the
    conditional block of that option, together with the files of the same
