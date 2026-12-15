@@ -180,6 +180,33 @@ A number of seconds of one to six digits;
 also takes
 .BR off .
 .TP
+.BI panic.action= "reboot|halt"
+What the kernel does after it stops itself on a fatal condition.
+.B reboot
+(the default) prints the report, waits and resets the machine.
+.B halt
+prints the report and leaves the machine stopped.
+A platform that has no reset for a panic halts whichever is given.
+See
+.BR kern_fatal (9).
+.TP
+.BI panic.wait= seconds
+How long the report stays on the screen before the machine resets, of one
+to six decimal digits; the default is 10.
+A value above 3600 is taken as 3600.
+.TP
+.BI panic.test= seconds
+.TP
+.BI panic.test= seconds ,fatal
+.TP
+.BI panic.test= seconds ,fault
+Makes the kernel stop itself on purpose after that many seconds (1 to
+86400), to show what a panic does.
+.B fatal
+(the default) is a fatal condition stated by the kernel,
+.B fault
+an unresolved fault of its own code.
+.TP
 .B mac0
 Read by the driver of the Zynq Ethernet controller.
 .TP
@@ -215,9 +242,22 @@ rootpart=PARTLABEL=zedBSD-root
 swap0=PARTLABEL=zedBSD-swap
 .EE
 .RE
+.PP
+The same, and a machine that stays stopped after a panic, so that its
+screen can be read:
+.PP
+.RS
+.EX
+kernel=vmunix
+rootpart=PARTLABEL=zedBSD-root
+swap0=PARTLABEL=zedBSD-swap
+panic.action=halt
+.EE
+.RE
 .SH SEE ALSO
 .BR boot (7),
-.BR hier (7)
+.BR hier (7),
+.BR kern_fatal (9)
 .SH BUGS
 The rules for the Macintosh 68k loader differ from those of the other
 loaders: it accepts comments and a missing

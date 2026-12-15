@@ -38,6 +38,7 @@ mac0=
 display= display.mode= i915.start= i915.debug= i915.gen9= xe.start= xe.debug=
 dc8200.zerocopy=
 cpuperf= cpuperf.hwp= watchdog= watchdog.stop=
+panic.action= panic.wait= panic.test=
 file.limit=
 logo=                  (the boot loader's; passed over unchecked)
 uefi-runtime=          (the boot loader's; passed over unchecked)
@@ -534,7 +535,132 @@ stalls of the transmit ring with it are not understood; it has not been run on
 a controller yet.  The driver reads the loader's line when it publishes the
 interface, and logs `intel-gbe: em0 TCP segmentation offload on`.
 
-## 13. Examples
+## 13. Panic
+
+What the kernel does after it stops itself on a fatal condition is set by three
+parameters. A stop is a call of `KERN_FATAL()` (a driver or the kernel finding a
+state it cannot continue from) or a fault of the kernel's own code that nothing
+resolves (a read through a null pointer, a trap instruction). The default is
+to report, wait a few seconds with the report on the screen, and reset the
+machine, so that an unattended machine comes back by itself. The old behaviour,
+a report and then a machine that stays stopped, is one parameter away.
+
+**`panic.action=reboot|halt`.** `reboot` (the default when absent) reports,
+waits and resets. `halt` reports and leaves the machine stopped, as an older
+kernel did; use it to read the screen of a machine nobody watches, or to
+attach a debugger. A platform that has no reset for a panic halts whatever
+this says (section 13.3).
+
+**`panic.wait=SECONDS`.** How long the report stays on the screen before the
+reset, in whole seconds. One to six decimal digits; the default is 10. 0 resets
+at once after the report. A number above 3600 is used as 3600 and the kernel
+logs it. The wait is a count of the machine's monotonic counter, with
+interrupts off, so it does not depend on the scheduler or any timer.
+
+**`panic.test=SECONDS[,fatal|,fault]`.** Panics on purpose, that many seconds
+after the kernel has started its threads, to show on a real machine what a
+panic does. `fatal` (the default) calls `KERN_FATAL()` from a kernel thread;
+`fault` makes a kernel thread read an address no memory is mapped at, which is
+a fault of the kernel's own code. `SECONDS` is 1 to 86400. It is meant for a
+tester, and is part of every kernel; only root can write the loader's
+configuration, so it opens nothing to others. Without the parameter nothing is
+started.
+
+The common parser checks the form of each value: `panic.action=` is exactly
+`reboot` or `halt`, `panic.wait=` is one to six decimal digits, and
+`panic.test=` is one to six decimal digits and optionally `,fatal` or `,fault`.
+A value of another form, or a name given twice, is a parse error as for every
+known name (section 1) and stops the boot. The ranges are not the parser's:
+the panic code checks them, and a number out of range does not stop the boot.
+`panic.wait=` above 3600 is lowered to 3600, and `panic.test=` of 0 or above
+86400 is ignored, each with a line in the kernel log. The panic code reads the
+three parameters from the loader's line by itself, early in the start, so that
+a panic soon after the start follows them too; a stop before that point halts.
+
+### 13.1 What the screen and the serial line show
+
+With the defaults a stop prints these lines on the console (the screen, and
+the serial line where the platform has one). The two `fatal:` lines are also
+kept in the kernel log's ring:
+
+```text
+fatal: caller ffffffff80123456
+fatal: src/kern/vm/object.c:350: mapped VM object lost registry reference
+panic: 7 of 7 other CPUs stopped
+panic: rebooting in 10 s (boot parameter panic.action=halt keeps the machine stopped): 10 9 8 7 6 5 4 3 2 1
+panic: rebooting now
+```
+
+The `fatal:` lines name the place that stopped, with the file, the line and the
+reason, and the address the call came from. A fault of the kernel's code gives
+only `fatal: supervisor fault vector=... pc=0x... address=0x... error=0x...`,
+with no caller line; the vector is the architecture's trap number.
+`panic: N of M other CPUs stopped` is how many of the other CPUs answered the
+request to stop within a second: a
+smaller N than M names a CPU that does not take interrupts, and the reset
+works anyway. A machine of one CPU prints no such line. The countdown puts one
+number for each second on the same line.
+
+A console that is quiet (`kmsg=quiet`) or shows the graphical login is turned
+back to the text console first, so the report is on the screen. With
+`panic.action=halt` the same `fatal:` lines appear, the architecture's
+register dump follows for a fault, and the machine stops.
+
+The kernel log also gets one line at the start that says what a panic will do:
+`panic: a panic reboots the machine after 10 s (panic.action=halt keeps it
+stopped)`, `panic: a panic halts the machine (panic.action=halt)` or `panic: a
+panic halts the machine: this platform has no reset for it`, and one more for
+each parameter that was out of range or not used as written.
+After a reset the kernel log of the new run starts empty; the screen is the
+only record of the stop unless the machine has a serial line to log.
+
+### 13.2 What a stop is, and what is not one
+
+The policy covers the stops that the kernel's own code reaches through
+`KERN_FATAL()` and the unresolved faults of its own code. The stops that the
+HAL reports itself (`HAL_FATAL()` and `HAL_ASSERT()` in the HAL and in the
+earliest part of the kernel, a kernel stack that has run into its guard page,
+a double fault, an NMI that reports a hardware error), the places where the
+kernel's own code calls `HAL_FATAL()` directly instead of `KERN_FATAL()`, and a
+fault in a user program do not take this path. The first three stop the machine
+as before,
+with the report of the HAL, whatever `panic.action=` says; a watchdog, where
+one is armed (`watchdog=`), still resets it. A fault in a user program ends
+that program with a signal and is not a panic.
+
+If a second panic happens while the first is being reported, the kernel does
+not loop: it prints nothing more, stops the other CPUs, waits and resets. A
+panic during the wait or the stop resets at once, and one during the reset
+halts. A second CPU that panics while one is already reporting records its own
+line in the kernel log and stops without printing.
+
+### 13.3 Where the machine can reset
+
+A panic resets by a way of its own that takes no lock and writes no log, because
+the CPU that was stopped may have been holding either. The amd64 and i386 PC
+platforms, the Raspberry Pi 5 and the VisionFive 2 have one. The others halt
+after a panic and log that at the start, whatever `panic.action=` is, until
+a reset is added to their platform unit
+([hal-and-bsp](../architecture/hal-and-bsp.md#the-panic-reset)). A platform with no
+readable counter, which a very early panic may also have, cannot keep the wait
+and halts too.
+
+### 13.4 Keeping the machine stopped
+
+A machine that must stay stopped for a test or a debugger is started with
+`panic.action=halt`: add the line `panic.action=halt` to `zedbsd.cfg` on a PC,
+or ` panic.action=halt` to the line in `cmdline.txt` on a Raspberry Pi 5. On a
+PC with the UEFI loader, a one-time `zedonce.cfg` carrying that line holds one
+boot only. A panic test is started the same way:
+
+```text
+panic.test=60            # fatal after 60 s, then the wait and the reset
+panic.test=30,fault      # a fault of the kernel's own code after 30 s
+panic.wait=3 panic.test=20
+panic.action=halt panic.test=20,fault   # the register dump, and the machine stays stopped
+```
+
+## 14. Examples
 
 ```text
 overlay-root=boot0:rootfs.img overlay-data=boot0:data.img swap0=boot0:swapfile

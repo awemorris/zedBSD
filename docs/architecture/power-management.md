@@ -422,8 +422,13 @@ resets that many seconds after the last reload, and starts one thread on
 each processor, bound to it. Each thread stamps its turn a few times per
 timeout; the thread that finds every processor's stamp current reloads the
 counter. A processor that stops taking interrupts, a scheduler that stops,
-or a panic (which halts its processor with interrupts off) therefore lets
-the counter run out. The driver first checks that the counter counts (the
+or a stop that halts its processor with interrupts off (a panic under
+`panic.action=halt`, or a stop that the HAL reports itself) therefore lets
+the counter run out. A panic that the kernel handles under its default policy
+resets the machine itself after a few seconds (see
+[HAL and BSP](hal-and-bsp.md#the-panic-reset)); the watchdog is then the
+second way to reset, and the first when `panic.wait=` is longer than the
+watchdog's timeout. The driver first checks that the counter counts (the
 hub's counter needs the ACPI timer, which the power management controller
 can stop, so the driver starts it) and refuses to arm otherwise. The
 counter is halted while the system sleeps to idle and armed again at wake.
