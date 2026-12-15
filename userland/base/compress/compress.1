@@ -2,29 +2,52 @@
 .SH NAME
 compress \- compress data
 .SH SYNOPSIS
-\fBcompress\fR [\fB\-cfv\fR] [\fB\-b\fR \fIbits\fR] [\fIfile\fR...]
+\fBcompress\fR [\fB\-fv\fR] [\fB\-b\fR \fIbits\fR] [\fB\-g\fR | \fB\-m\fR \fIalgo\fR] [\fIfile\fR...]
+.br
+\fBcompress\fR \fB\-c\fR [\fB\-v\fR] [\fB\-b\fR \fIbits\fR] [\fB\-g\fR | \fB\-m\fR \fIalgo\fR] [\fIfile\fR...]
+.br
+\fBcompress\fR \fB\-d\fR [\fB\-cfv\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Compress each \fIfile\fR into a file with the same name and the suffix \fB.Z\fR, and remove the original; or, with no file operand, compress standard input to standard output. The compression is the adaptive Lempel\-Ziv\-Welch method. \fBuncompress\fR is the same program under another name; see its page. \fBzcat\fR(1), which is \fBgzip\fR(1)'s, expands \fB.Z\fR data as well.
+Compress each \fIfile\fR into a file with the same name and the suffix \fB.Z\fR (the adaptive Lempel\-Ziv\-Welch method) or \fB.gz\fR (see \fB\-m\fR), and remove the original. The new file has the mode, owner (when the user may give it away) and access and modification times of the original. If a file operand is \fB\-\fR, or there is no file operand, standard input is compressed to standard output.
+.PP
+With \fB\-d\fR, and always for \fBuncompress\fR, each \fIfile\fR is expanded instead, into a file without its \fB.Z\fR or \fB.gz\fR suffix. Which method the data was compressed with is told by its first two bytes, not by its name. An operand without either suffix names the result, and the file read is that name with \fB.Z\fR, or else \fB.gz\fR, added. \fBuncompress\fR is the same program under another name; see its page. \fBzcat\fR(1), which is \fBgzip\fR(1)'s, expands \fB.Z\fR data as well.
+.PP
+A compressed file is not made when it would be no smaller than the original; the original is left alone and the exit status is 2 (see \fB\-f\fR). An existing result is overwritten only with \fB\-f\fR or, when standard input is a terminal, after the user answers the question asked on standard error with a word the locale takes as yes; otherwise the file is skipped with a message.
 .SH OPTIONS
 .TP
 \fB\-b\fR \fIbits\fR
-The most bits of a code, 9 to 16 (default 16).
+For \fBlzw\fR, the most bits of a code, 9 to 16 (default 16). For \fBdeflate\fR and \fBgzip\fR, the compression level, 1 to 9 (default 6).
 .TP
 \fB\-c\fR
-Write to standard output and keep the files.
+Write to standard output and keep the files. The name of a file is not looked at; with \fB\-d\fR its data tells how to expand it.
+.TP
+\fB\-d\fR
+Expand instead of compressing.
 .TP
 \fB\-f\fR
-Force compression, overwriting an existing output file.
+Keep the output even when it is not smaller than the input, and overwrite an existing output file without asking. If the original cannot be removed, the output is kept and a warning is written.
+.TP
+\fB\-g\fR
+The same as \fB\-m gzip\fR.
+.TP
+\fB\-m\fR \fIalgo\fR
+Compress with \fIalgo\fR: \fBlzw\fR (the default, \fB.Z\fR files), \fBdeflate\fR or \fBgzip\fR (both \fB.gz\fR files, made by \fBgzip\fR(1)). Of \fB\-g\fR and \fB\-m\fR the last one given is used.
 .TP
 \fB\-v\fR
-Write the saving made for each file.
+Write the name of each file that was replaced and the saving made.
 .SH EXIT STATUS
-0 on success, nonzero on an error; 2 if the usage was wrong.
+0 on success; 1 when a file could not be handled; 2 when the usage was wrong, or when some files were not compressed because they would not have become smaller and no other error happened; 3 when the method named with \fB\-m\fR is not known.
 .SH EXAMPLES
 Compress a file:
 .RS
 .EX
 compress notes.txt
+.EE
+.RE
+Compress a file as gzip data:
+.RS
+.EX
+compress \-g notes.txt
 .EE
 .RE
 .SH SEE ALSO
