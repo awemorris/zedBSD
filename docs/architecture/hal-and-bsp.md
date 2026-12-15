@@ -305,6 +305,9 @@ kern_platform_halt(void) __attribute__((noreturn));
 void
 kern_platform_reboot(void) __attribute__((noreturn));
 
+void
+kern_platform_panic_reset(void) __attribute__((weak, noreturn));
+
 int
 kern_platform_poweroff(void);
 
@@ -325,7 +328,70 @@ kern_boot_handoff(
 4. **Input Initialization**: Calls `kern_platform_input_init()` to bind PS/2,
    serial, or HID keyboard drivers to the kernel console.
 5. **System Reset / Power**: Handles ACPI sleep transitions, PMIC cutoffs, PSCI
-   calls, or watchdog resets for halt, reboot, and poweroff.
+   calls, or watchdog resets for halt, reboot, and poweroff. A platform may
+   also supply `kern_platform_panic_reset()`, the reset taken after a kernel
+   panic (see [The panic reset](#the-panic-reset)).
+
+#### The panic reset
+
+After a kernel panic the machine resets by default, so that an unattended
+machine comes back by itself ([boot parameters](../specs/kernel-boot-parameters.md#13-panic)
+describe what a person sees and how to turn it off). The decision and the wait
+belong to the generic kernel (`src/kern/panic.c`); the platform supplies only the
+last step, the hook `kern_platform_panic_reset()`.
+
+How the generic kernel gets there:
+
+1. The first CPU into the panic path (through `kern_fatal()`, or through the
+   kernel's fault handler for an unresolved supervisor fault) owns the panic.
+   It records the stop in the log ring and prints the report on the console. A
+   CPU that panics while another owns the panic records one line and parks.
+2. The owner asks every other CPU that is up to stop, with `hal_cpu_notify()`
+   one CPU at a time. The kernel's timer and notification interrupt handlers
+   check for the request right after their end-of-interrupt and call
+   `hal_cpu_park()`. The owner waits up to a second, by the monotonic counter
+   (`hal_rtc_read_counter()`), and prints how many stopped. This is done
+   also when the machine will only halt, so that a damaged kernel stops
+   writing to its disks on every architecture.
+3. The owner waits the number of seconds the policy gives, with interrupts
+   off, printing a countdown. It counts the counter and uses no timer, sleep or
+   lock.
+4. It calls `kern_platform_panic_reset()`.
+
+The contract of the hook, which is stricter than that of `kern_platform_reboot()`:
+
+- It is called with interrupts disabled, on the panicking CPU, while the other
+  CPUs are stopped or still running and any lock may be held by a CPU that
+  has stopped. It takes no lock, allocates nothing, never sleeps, writes no
+  log and prints nothing.
+- It tries the platform's ways to reset in turn and, if none takes effect,
+  halts the CPU with interrupts off. It never returns.
+- It is optional: a weak symbol. A platform that does not define it halts after
+  a panic whatever the policy says, and logs that at the start (`panic: a panic
+  halts the machine: this platform has no reset for it`). The HAL's interface
+  (`include/hal/hal.h`) does not change for it; the hook uses `hal_reset()` and
+  the other existing calls.
+
+| Platform | `kern_platform_panic_reset()` |
+| --- | --- |
+| amd64 and i386 PC (`pcat.c`) | The same steps as `kern_platform_reboot()` (the FADT's reset register, the chipset's reset control register, the keyboard controller, then a halt) without the log lines. |
+| Raspberry Pi 5 (`rpi5.c`) | `hal_reset()` (PSCI system reset), then halt. |
+| VisionFive 2 (`visionfive2.c`) | Arms the SoC's watchdog as a fallback, then `hal_reset()` (SBI system reset), then halt; the watchdog resets the SoC if the call returns. |
+| every other platform | Not defined: a panic halts. |
+
+To give a new platform the panic reset, define `kern_platform_panic_reset()` in
+its platform unit with the contract above; a platform that already has a safe
+`kern_platform_reboot()` usually needs the same code without its log lines and
+locks. An armed Intel TCO watchdog (`watchdog=`) is a second way to reset on a
+PC, and it also resets a machine that halts after a panic; a panic wait longer
+than its timeout therefore ends in the watchdog's reset, which does no harm.
+
+The panic path is entered only from kernel code that calls `KERN_FATAL()` and
+from the kernel's fault handler. Stops that the HAL reports itself (`HAL_FATAL()`
+and `HAL_ASSERT()`, a stack that ran into its guard, a double fault, the NMI
+that reports a chipset error) stop the machine as before, because the HAL
+prints its own report and halts without calling back into the kernel. The same
+is true of the kernel code that still calls `HAL_FATAL()` directly.
 
 ---
 

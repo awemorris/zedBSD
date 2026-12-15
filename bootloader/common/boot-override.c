@@ -8,17 +8,22 @@
 /*
  * The boot keys' rewrite of an assembled boot parameter record.
  *
- * A loader that sees Ctrl held at boot hands the kernel kmsg=console and
- * no logo= token; one that sees Shift held hands it login=console.  The
- * record the configuration produced is rewritten in place: the tokens the
- * keys replace are dropped by name, and the replacements are appended.
- * Dropping comes first because the kernel refuses a known name given twice.
+ * A loader that sees Ctrl held at boot hands the kernel kmsg=console, no
+ * logo= token and, when the record has no panic.action= of its own,
+ * panic.action=halt, so that the last message before a stop stays on the
+ * screen; one that sees Shift held hands it login=console.  The record the
+ * configuration produced is rewritten in place: the tokens the keys replace
+ * are dropped by name, and the replacements are appended.  Dropping comes
+ * first because the kernel refuses a known name given twice.
  */
 
 #include "boot-override.h"
 
 /* The token Ctrl appends: the kernel messages are shown on the console. */
 #define OVERRIDE_KMSG_TOKEN	"kmsg=console"
+
+/* The token Ctrl appends beside it: a panic leaves the report on the screen. */
+#define OVERRIDE_PANIC_TOKEN	"panic.action=halt"
 
 /* The token Shift appends: the login is on the console. */
 #define OVERRIDE_LOGIN_TOKEN	"login=console"
@@ -28,6 +33,7 @@ static size_t override_append(char *text, size_t length, const char *token);
 static size_t override_token_end(const char *text, size_t length, size_t start);
 static int override_name_dropped(const char *token, size_t length, unsigned keys);
 static int override_name_is(const char *token, size_t name_length, const char *name);
+static int override_name_present(const char *text, size_t length, const char *name);
 
 /*
  * Rewrites an assembled boot parameter record for the keys held at boot.
@@ -39,6 +45,9 @@ static int override_name_is(const char *token, size_t name_length, const char *n
  * the record holds no stale text, and applying the same keys twice gives the
  * same record.  A replacement token that does not fit is left out; the
  * kernel's default for an absent kmsg= or login= is the console anyway.
+ * A panic.action= the record already has is the configuration's choice and
+ * is kept, whatever its value; Ctrl adds panic.action=halt only to a record
+ * without one.
  */
 int
 zbl_boot_override_apply(
@@ -48,6 +57,7 @@ zbl_boot_override_apply(
 	size_t old_length;
 	size_t length;
 	size_t index;
+	int present;
 
 	/* Refuses a record whose length is beyond what the kernel takes. */
 	if (record->length > KERN_BOOT_PARAMETERS_TEXT_MAX)
@@ -64,6 +74,18 @@ zbl_boot_override_apply(
 	/* Drops the tokens the held keys replace. */
 	old_length = record->length;
 	length = override_compact(record->text, old_length, keys);
+
+	/*
+	 * Ctrl keeps a panic's report on the screen unless the record says
+	 * otherwise.  The token goes before kmsg= so that the tokens the keys
+	 * replace stay last, in the order they are appended, and a second
+	 * application gives the same record.
+	 */
+	if ((keys & ZBL_BOOT_OVERRIDE_KMSG) != 0U) {
+		present = override_name_present(record->text, length, "panic.action");
+		if (!present)
+			length = override_append(record->text, length, OVERRIDE_PANIC_TOKEN);
+	}
 
 	/* Ctrl shows the kernel messages on the console. */
 	if ((keys & ZBL_BOOT_OVERRIDE_KMSG) != 0U)
@@ -260,4 +282,40 @@ override_name_is(
 
 	/* Succeeded: the names are the same. */
 	return 1;
+}
+
+/* Reports whether a token of the text has the given name, compared whole. */
+static int
+override_name_present(
+	const char *text,
+	size_t length,
+	const char *name)
+{
+	size_t start;
+	size_t end;
+	size_t name_length;
+	int same;
+
+	/* Walks the space-separated tokens. */
+	start = 0;
+	while (start < length) {
+		/* Finds the token's end and the end of its name (the first '='). */
+		end = override_token_end(text, length, start);
+		name_length = 0;
+		while (start + name_length < end && text[start + name_length] != '=')
+			name_length++;
+
+		/* A token with '=' and the given name is present. */
+		if (start + name_length < end) {
+			same = override_name_is(&text[start], name_length, name);
+			if (same)
+				return 1;
+		}
+
+		/* The next token starts after the separator. */
+		start = end + 1U;
+	}
+
+	/* Reports that no token has the name. */
+	return 0;
 }

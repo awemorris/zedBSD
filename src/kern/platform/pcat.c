@@ -123,6 +123,7 @@
  */
 static struct partition boot_disk_entries[BOOT_DISK_PARTITIONS];
 
+static void reset_sequence(int report) __attribute__((noreturn));
 static void reboot_wait(uint64_t microseconds);
 static void reset_control_reset(void);
 static void keyboard_reset(void);
@@ -618,9 +619,11 @@ kern_platform_poweroff_emergency(
 }
 
 /*
- * Reboots the machine: through the FADT's reset register, then the
- * chipset's reset control register, then the keyboard controller, and
- * halts when none of them reset it.
+ * Tries the ways to reset the machine in turn: the FADT's reset register,
+ * then the chipset's reset control register, then the keyboard controller,
+ * and halts when none of them reset it.  The caller says whether each
+ * failed attempt is reported in the log: a reset after a panic must not
+ * take the log's lock.
  *
  * Machines differ in which of them works (the Latitude 5320 kept
  * running after the keyboard controller's pulse, which was the only way
@@ -628,9 +631,9 @@ kern_platform_poweroff_emergency(
  * firmware is written for use it; on the Latitude 5330 it is a request to
  * firmware (0x73 written to the SMI command port 0xb2).
  */
-void
-kern_platform_reboot(
-	void)
+static void
+reset_sequence(
+	int report)
 {
 #if CONFIG_DRIVER_ACPI
 	int error;
@@ -639,17 +642,44 @@ kern_platform_reboot(
 	error = drv_acpi_reset_machine();
 	if (error == 0) {
 		reboot_wait(REBOOT_WAIT_US);
-		kern_logf("platform: reboot: the ACPI reset register did not reset the machine\n");
+		if (report != 0)
+			kern_logf("platform: reboot: the ACPI reset register did not reset the machine\n");
 	}
 #endif
 
 	/* The chipset's reset control register. */
 	reset_control_reset();
-	kern_logf("platform: reboot: the reset control register did not reset the machine\n");
+	if (report != 0)
+		kern_logf("platform: reboot: the reset control register did not reset the machine\n");
 
 	/* The keyboard controller's reset line, then a halt in case that fails too. */
 	keyboard_reset();
 	kern_platform_halt();
+}
+
+/*
+ * Reboots the machine: through the FADT's reset register, then the
+ * chipset's reset control register, then the keyboard controller, and
+ * halts when none of them reset it.
+ */
+void
+kern_platform_reboot(
+	void)
+{
+	/* Reports each attempt that did not take effect. */
+	reset_sequence(1);
+}
+
+/*
+ * Resets the machine after a panic by the same ways as a reboot, without
+ * the log: it takes no lock and writes nothing.
+ */
+void
+kern_platform_panic_reset(
+	void)
+{
+	/* The log may be locked by a CPU that was stopped, so nothing is written. */
+	reset_sequence(0);
 }
 
 /* Spins for a time, by the monotonic counter, or by a bounded count of port reads when there is none. */

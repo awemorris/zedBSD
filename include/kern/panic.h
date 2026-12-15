@@ -127,10 +127,27 @@ kern_panic_init(
  * Starts the thread that panics on purpose when panic.test= asks for one.
  *
  * Called once on the boot thread once kernel threads can run.  Returns 0
- * also when no test is asked for, or the error of kthread_create().
+ * also when no test is asked for, or the error of kthread_create().  The
+ * thread is made by the kernel's entry, which can name the thread type; the
+ * policy and the thread's body are kept here.
  */
 int
 kern_panic_test_start(void);
+
+/*
+ * Reports whether panic.test= asked for a test panic: 1 or 0.
+ */
+int
+kern_panic_test_pending(void);
+
+/*
+ * The body of the thread that panics on purpose: sleeps until the time
+ * panic.test= gave, then panics as it asked.  argument is not used.
+ * Never returns.
+ */
+void
+kern_panic_test_main(
+	void *argument);
 
 /*
  * Stops the machine for an unresolved supervisor fault, or tells the

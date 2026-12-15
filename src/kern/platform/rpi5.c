@@ -361,6 +361,23 @@ kern_platform_reboot(
 }
 
 /*
+ * Resets the machine after a panic through the HAL, which takes no lock
+ * and writes no log, halting if that returns.
+ */
+void
+kern_platform_panic_reset(
+	void)
+{
+	/* Asks the firmware to reset the board. */
+	hal_reset();
+
+	/* Halts with interrupts disabled in case the reset request returns. */
+	(void)hal_irq_disable();
+	for (;;)
+		hal_halt();
+}
+
+/*
  * Finds RP1 and starts the USB controllers and the Ethernet port behind it.
  *
  * A board without RP1, or whose firmware reset the link to it, boots

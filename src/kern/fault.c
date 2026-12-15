@@ -12,8 +12,7 @@
  * kernel_user_fault_handler().  A page fault is first offered to the address
  * space; every other fault, or a page fault the address space rejects,
  * becomes a signal.  A fault of the kernel's own mode goes to
- * kernel_sys_fault_handler(), which keeps it in the log and leaves the stop
- * to the HAL.
+ * kernel_sys_fault_handler(), which gives it to the panic path.
  */
 
 #include "kern/user-probe.h"
@@ -22,9 +21,7 @@
 #include "kern/signal.h"
 #include "kern/thread.h"
 #include "kern/vmspace.h"
-#include "kern/klog.h"
-#include "kern/text-display.h"
-#include <kern/kcrt.h>
+#include "kern/panic.h"
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
@@ -196,12 +193,13 @@ out:
 /*
  * Handles a supervisor-mode fault.
  *
- * Nothing in the kernel can resume from one yet, so every fault is left to
- * the HAL, which prints its register diagnostics and stops.  The arguments
- * are the same as for a user fault so that a later fixup table can use them.
- * Before the HAL stops, the fault is kept in the kernel log's ring and the
- * console is taken back from a quiet boot or a graphics mode, so the stop
- * is readable and not mistaken for a freeze (BUG-158).
+ * Nothing in the kernel can resume from one yet, so the fault goes to the
+ * panic path.  It keeps the fault in the log's ring, shows the console so
+ * that the stop is readable and not mistaken for a freeze (BUG-158), and
+ * either resets the machine after the wait the policy gives or returns, in
+ * which case the HAL prints its register diagnostics and stops.  The
+ * arguments are the same as for a user fault so that a later fixup table
+ * can use them.
  */
 int
 kernel_sys_fault_handler(
@@ -212,25 +210,14 @@ kernel_sys_fault_handler(
 	uintptr_t vector,
 	uintptr_t error_code)
 {
-	char record[160];
-
 	(void)cause;
 	(void)mode;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
 
-	/* Keeps the fault in the ring, where a debugger or a later dmesg reads it. */
-	(void)kern_snprintf(record, sizeof(record),
-			    "fatal: supervisor fault vector=%lu pc=0x%lx address=0x%lx error=0x%lx\n",
-			    (unsigned long)vector,
-			    (unsigned long)pc,
-			    (unsigned long)address,
-			    (unsigned long)error_code);
-	kern_log_record_fatal(record);
-
-	/* The HAL's diagnostics that follow go to a console that is on the screen. */
-	kern_text_reveal_fatal();
+	/* The panic path records, shows the console, and resets or leaves the stop to the HAL. */
+	kern_panic_fault(vector, pc, address, error_code);
 
 	/* Failed: the HAL prints the registers and stops. */
 	return HAL_TRAP_RET_FAILED;
