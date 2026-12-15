@@ -21,6 +21,9 @@
  * that the cache can retire it once the last operation ends.  Objects with
  * something to write back (a dirty page, a failure, a writer handle),
  * anonymous objects, and a file object the cache cannot take, still wait.
+ * A clean file object that only a full cache holds back asks the cache to
+ * evict one entry (outside the registry lock) and then drops its mapping
+ * without waiting; if nothing can be evicted, it waits as before.
  *
  * Build and run from the top of the tree:
  *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
@@ -54,6 +57,9 @@ static struct vm_object *wait_object;
 static unsigned wait_calls;
 static unsigned sync_calls;
 static unsigned evict_calls;
+static unsigned evict_calls_at_wait;
+static int stub_evict_result;
+static int stub_evict_frees_room;
 static unsigned freed_objects;
 static unsigned closed_files;
 static int stub_dirty;
@@ -85,6 +91,7 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock, uint64_t observed,
 {
 	(void)queue; (void)lock; (void)observed; (void)deadline; (void)flags;
 	wait_calls++;
+	evict_calls_at_wait = evict_calls;
 	CHECK(wait_object != NULL && wait_object->active_operations != 0);
 	wait_object->active_operations--;
 	CHECK(!refcount_put(&wait_object->refs));
@@ -107,7 +114,13 @@ int vm_object_has_busy_pages(struct vm_object *object)
 void vm_object_cache_mark_used_locked(struct vm_object *object)
 { (void)object; }
 int vm_object_cache_evict_one(struct mount *mount)
-{ (void)mount; evict_calls++; return 0; }
+{
+	(void)mount;
+	evict_calls++;
+	if (stub_evict_result && stub_evict_frees_room)
+		cache_objects--;
+	return stub_evict_result;
+}
 int
 vm_object_sync_range_internal(struct vm_object *object, off_t offset,
     size_t size, int flags, int detaching, int resize_owner,
@@ -206,6 +219,9 @@ reset(void)
 	wait_calls = 0;
 	sync_calls = 0;
 	evict_calls = 0;
+	evict_calls_at_wait = 0;
+	stub_evict_result = 0;
+	stub_evict_frees_room = 0;
 	freed_objects = 0;
 	closed_files = 0;
 	stub_dirty = 0;
@@ -459,6 +475,111 @@ test_cacheable_and_admission(void)
 	CHECK(object_count == 0 && cache_objects == 0);
 }
 
+/*
+ * 8: a clean object the full cache would not keep asks the cache for room
+ * first, and then drops its last mapping without waiting.
+ */
+static void
+test_full_cache_makes_room(void)
+{
+	struct vm_object *object;
+
+	/* (a) The eviction succeeds: no wait, the object is kept. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	stub_evict_result = 1;
+	stub_evict_frees_room = 1;
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 1);
+	CHECK(object->mapping_count == 0);
+	CHECK(object->store_mapped == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+	CHECK((object->flags & VM_OBJECT_DETACHING) == 0);
+	CHECK(cache_objects == VM_OBJECT_CACHE_OBJECTS);
+	CHECK(object->active_operations == 1);
+	CHECK(refcount_load(&object->refs) == 2);
+	CHECK(freed_objects == 0 && sync_calls == 0);
+
+	/* (b) Nothing can be evicted: the wait and the teardown stay as they were. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(evict_calls_at_wait == 1);
+	CHECK(freed_objects == 1);
+
+	/* A success that frees no room is tried twice, then the put waits. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	stub_evict_result = 1;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(evict_calls_at_wait == VM_OBJECT_PUT_ROOM_ATTEMPTS);
+	CHECK(freed_objects == 1);
+}
+
+/* 9: (c) an object with writeback work, or one the cache never keeps, evicts nothing before it waits. */
+static void
+test_no_room_asked_when_not_keepable(void)
+{
+	struct vm_object *object;
+
+	/* A dirty page. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	stub_evict_result = 1;
+	stub_evict_frees_room = 1;
+	stub_dirty = 1;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(evict_calls_at_wait == 0);
+
+	/* A writer handle. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	stub_evict_result = 1;
+	stub_evict_frees_room = 1;
+	object->write_file = WRITE_TAG;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(evict_calls_at_wait == 0);
+
+	/* An unlinked file. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &disk_mount;
+	object->inode->i_flags |= INODE_DEAD;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	stub_evict_result = 1;
+	stub_evict_frees_room = 1;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(evict_calls_at_wait == 0);
+
+	/* A file whose data the filesystem keeps in memory. */
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &memory_mount;
+	cache_objects = VM_OBJECT_CACHE_OBJECTS;
+	stub_evict_result = 1;
+	stub_evict_frees_room = 1;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(evict_calls_at_wait == 0);
+}
+
 int
 main(void)
 {
@@ -471,6 +592,8 @@ main(void)
 	test_memory_data_not_cached();
 	test_disk_file_still_cached();
 	test_cacheable_and_admission();
+	test_full_cache_makes_room();
+	test_no_room_asked_when_not_keepable();
 	printf("vm-object-put-host-test: PASS\n");
 	return 0;
 }

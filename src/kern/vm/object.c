@@ -299,6 +299,14 @@ vm_object_ref(
 	vm_object_registry_unlock(enabled);
 }
 
+/* What vm_object_put_release_quiet_locked() decided. */
+#define VM_OBJECT_QUIET_TEARDOWN	0
+#define VM_OBJECT_QUIET_RELEASED	1
+#define VM_OBJECT_QUIET_NEEDS_ROOM	2
+
+/* How many times one put makes room in the cache before it waits. */
+#define VM_OBJECT_PUT_ROOM_ATTEMPTS	2
+
 /*
  * Releases the last mapping of a clean file object without teardown.
  *
@@ -306,9 +314,12 @@ vm_object_ref(
  * operation in flight.  When the object has nothing to write back (no
  * dirty page, no failure, no writer handle) and the cache keeps it, the
  * mapping goes at once and the object stays registered for the operations'
- * owners and for the next mapper.  Returns 0, changing nothing, when the
- * object needs the final teardown; the caller keeps the mapping's
- * reference, which it puts after the registry lock.
+ * owners and for the next mapper.  Returns VM_OBJECT_QUIET_TEARDOWN,
+ * changing nothing, when the object needs the final teardown; the caller
+ * keeps the mapping's reference, which it puts after the registry lock.
+ * Returns VM_OBJECT_QUIET_NEEDS_ROOM, also changing nothing, when the
+ * object is clean and the cache would keep it but is full: the caller may
+ * make room outside the lock and ask again.
  */
 static int
 vm_object_put_release_quiet_locked(
@@ -316,29 +327,42 @@ vm_object_put_release_quiet_locked(
 {
 	unsigned long irq;
 	int quiet;
+	int needs_room;
+	int cacheable;
 
 	/* Only a registered file object that no teardown has taken. */
 	if (object->file == NULL ||
 	    (object->flags & (VM_OBJECT_REGISTERED | VM_OBJECT_DETACHING)) !=
 	    VM_OBJECT_REGISTERED)
-		return 0;
+		return VM_OBJECT_QUIET_TEARDOWN;
 
 	/* Without a cache hold nothing would ever retire the object. */
-	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0 &&
-	    (cache_objects >= VM_OBJECT_CACHE_OBJECTS ||
-	    !vm_object_inode_cacheable(object->inode)))
-		return 0;
+	needs_room = 0;
+	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0) {
+		/* An object the cache never keeps is torn down. */
+		cacheable = vm_object_inode_cacheable(object->inode);
+		if (!cacheable)
+			return VM_OBJECT_QUIET_TEARDOWN;
+
+		/* A full cache keeps it only once an entry has gone. */
+		if (cache_objects >= VM_OBJECT_CACHE_OBJECTS)
+			needs_room = 1;
+	}
 
 	/* Anything to write back is the final teardown's work. */
 	irq = spin_lock_irqsave(&object->lock);
 	quiet = object->writeback_error == 0 &&
 	    object->write_file == NULL &&
 	    !vm_object_has_dirty_pages_locked(object);
-	if (quiet)
+	if (quiet && !needs_room)
 		object->store_mapped = 0;
 	spin_unlock_irqrestore(&object->lock, irq);
 	if (!quiet)
-		return 0;
+		return VM_OBJECT_QUIET_TEARDOWN;
+
+	/* A clean object waits for the cache to give up an entry. */
+	if (needs_room)
+		return VM_OBJECT_QUIET_NEEDS_ROOM;
 
 	/* Drops the mapping, and admits the object to the cache if needed. */
 	object->mapping_count = 0;
@@ -349,7 +373,7 @@ vm_object_put_release_quiet_locked(
 	vm_object_cache_mark_used_locked(object);
 
 	/* Reports the released mapping. */
-	return 1;
+	return VM_OBJECT_QUIET_RELEASED;
 }
 
 /*
@@ -374,10 +398,14 @@ vm_object_put(
 	int busy;
 	int destroyable;
 	int last;
+	int quiet;
+	int room_attempts;
+	int evicted;
 
 	/* Starts with nothing unlinked and no writer to close. */
 	removed = 0;
 	write_file = NULL;
+	room_attempts = 0;
 
 	/* Ignores a missing object. */
 	if (object == NULL)
@@ -401,13 +429,32 @@ retry_mapping:
 	 * thread's progress, so a wait would not end.  The cache keeps the
 	 * object for its later users.
 	 */
+	quiet = VM_OBJECT_QUIET_TEARDOWN;
 	if (!anonymous && object->mapping_count == 1 &&
-	    object->active_operations != 0 &&
-	    vm_object_put_release_quiet_locked(object)) {
+	    object->active_operations != 0)
+		quiet = vm_object_put_release_quiet_locked(object);
+	if (quiet == VM_OBJECT_QUIET_RELEASED) {
 		vm_object_registry_unlock(enabled);
 		if (refcount_put(&object->refs))
 			HAL_FATAL("mapped VM object lost registry reference");
 		return;
+	}
+
+	/*
+	 * Only a full cache stands between this clean object and that early
+	 * drop, and the pins do not end with this thread.  One entry makes
+	 * room, outside the registry lock as the eviction takes it, and the
+	 * drop is asked again; a few rounds cover a racing mapper that takes
+	 * the room first.
+	 */
+	if (quiet == VM_OBJECT_QUIET_NEEDS_ROOM &&
+	    room_attempts < VM_OBJECT_PUT_ROOM_ATTEMPTS) {
+		room_attempts++;
+		vm_object_registry_unlock(enabled);
+		evicted = vm_object_cache_evict_one(NULL);
+		if (evicted)
+			goto retry_mapping;
+		enabled = vm_object_registry_lock();
 	}
 
 	/* Waits for the operations in flight before releasing the last mapping. */
