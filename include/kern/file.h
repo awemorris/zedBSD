@@ -12,6 +12,7 @@
 #ifndef KERN_KERN_FILE_H
 #define KERN_KERN_FILE_H
 
+#include <kern/file-io-policy.h>
 #include <kern/readahead.h>
 #include "kern/inode.h"
 #include "kern/mount.h"
@@ -47,12 +48,6 @@
 #define SEEK_HOLE	4
 #endif
 
-#define FILE_IO_LOOP_BACKING	0x00000001U
-#define FILE_IO_VM_OBJECT	0x00000002U
-#define FILE_IO_INODE_IO_OWNED	0x00000004U
-#define FILE_IO_CONTENT_CHANGE	0x00000008U
-#define FILE_IO_DRAIN		0x00000010U
-#define FILE_IO_ORDERED		0x00000020U
 
 struct cwdinfo;
 struct ucred;
@@ -183,6 +178,7 @@ struct file_content_lease {
 	struct vm_object *read_object;
 	struct disk *read_disk;
 	unsigned shared_read;
+	unsigned exec_image;
 	struct file *file;
 	struct inode *io_inode;
 	struct inode *content_inode;
@@ -499,16 +495,6 @@ file_status_flags_get(
 {
 	return file != NULL ? (int)atomic_load_acquire(&file->f_flags) : 0;
 }
-
-/* Reports whether open file status flags allow reading through the file. */
-int
-file_access_readable(
-	int flags);
-
-/* Reports whether open file status flags allow writing through the file. */
-int
-file_access_writable(
-	int flags);
 
 void
 file_status_flags_update(

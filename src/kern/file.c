@@ -1100,6 +1100,25 @@ fail_file:
  * lease ends.  A file some holder may already write, and any other input,
  * takes the exclusive lease, whose loader copies the image.
  */
+/*
+ * Takes the exclusive lease of an exec image.
+ *
+ * Exec reads the image through the lease after it checked the execute
+ * permission, so a descriptor opened only to execute may be read this way:
+ * the lease marks its reads as an exec image read.  The mark is not set for
+ * a user read, which a descriptor opened only to execute still refuses.
+ */
+static int
+file_exec_snapshot_exclusive(struct file *file, struct file_content_lease *lease)
+{
+	int error;
+
+	error = file_content_lease_begin(file, lease);
+	if (error == 0)
+		lease->exec_image = 1;
+	return error;
+}
+
 int
 file_exec_snapshot_begin(struct file *file, struct file_content_lease *lease)
 {
@@ -1120,7 +1139,7 @@ file_exec_snapshot_begin(struct file *file, struct file_content_lease *lease)
 	    mountp == NULL || mountp->m_disk == NULL ||
 	    disk_cache_acquire == NULL || disk_cache_release == NULL ||
 	    !file_vm_content_available())
-		return file_content_lease_begin(file, lease);
+		return file_exec_snapshot_exclusive(file, lease);
 
 	/* Read-only media keep the content; any other file may be written. */
 	immutable = 0;
@@ -1132,10 +1151,10 @@ file_exec_snapshot_begin(struct file *file, struct file_content_lease *lease)
 	if (!immutable) {
 		if (vm_object_cache_pin == NULL || vm_object_cache_unpin == NULL ||
 		    vm_object_read_coherent == NULL)
-			return file_content_lease_begin(file, lease);
+			return file_exec_snapshot_exclusive(file, lease);
 		error = inode_exec_text_begin(inode);
 		if (error != 0)
-			return file_content_lease_begin(file, lease);
+			return file_exec_snapshot_exclusive(file, lease);
 	}
 
 	/* The lease remembers the exec text mark it gives back at its end. */
@@ -1156,7 +1175,14 @@ file_exec_snapshot_begin(struct file *file, struct file_content_lease *lease)
 	error = disk_cache_acquire(mountp->m_disk, &lease->read_disk);
 	if (error != 0)
 		goto fail;
-	if (vm_object_cache_prepare != NULL)
+	/*
+	 * A descriptor opened only to execute is not made the file the cache
+	 * object reads through: a later page-in through it would be refused
+	 * as a user read.  An object that exists already is pinned below; with
+	 * none, the exclusive lease path reads the image.
+	 */
+	if (vm_object_cache_prepare != NULL &&
+	    file_access_readable(file_status_flags_get(file)))
 		vm_object_cache_prepare(file);
 
 	/*
@@ -1190,6 +1216,7 @@ file_exec_snapshot_begin(struct file *file, struct file_content_lease *lease)
 		lease->io_inode = lease->content_inode = inode;
 		lease->size = inode->i_size;
 		lease->active = lease->shared_read = 1;
+		lease->exec_image = 1;
 	}
 
 	mutex_unlock(&inode->i_io_lock);
@@ -1404,8 +1431,10 @@ file_content_lease_pread(
 		if (error != 0)
 			return error == ENOENT ? -EIO : -error;
 	} else {
+		/* Exec checked the execute permission, so the image read may skip the read mode. */
 		count = file_pread_internal(lease->file, buffer, length, offset,
-		    FILE_IO_VM_OBJECT | (lease->shared_read ? 0 : FILE_IO_INODE_IO_OWNED));
+		    FILE_IO_VM_OBJECT | (lease->exec_image ? FILE_IO_EXEC_IMAGE : 0) |
+		    (lease->shared_read ? 0 : FILE_IO_INODE_IO_OWNED));
 	}
 
 	/* Refuses a backend that reported more than it was asked for. */
@@ -1496,7 +1525,7 @@ file_io_begin_cred(
 	    kind > FILE_IO_PWRITE ||
 	    (internal_flags & ~(FILE_IO_LOOP_BACKING | FILE_IO_VM_OBJECT |
 	    FILE_IO_INODE_IO_OWNED | FILE_IO_CONTENT_CHANGE | FILE_IO_DRAIN |
-	    FILE_IO_ORDERED)) != 0 ||
+	    FILE_IO_ORDERED | FILE_IO_EXEC_IMAGE)) != 0 ||
 	    ((internal_flags & FILE_IO_INODE_IO_OWNED) != 0 &&
 	    (internal_flags & FILE_IO_VM_OBJECT) == 0))
 		return EINVAL;
@@ -1508,13 +1537,9 @@ file_io_begin_cred(
 	if (positional && offset < 0)
 		return EINVAL;
 	flags = file_status_flags_get(file);
-	if (writing) {
-		if (!file_access_writable(flags))
-			return EBADF;
-	} else {
-		if (!file_access_readable(flags))
-			return EBADF;
-	}
+	error = file_io_access_check(flags, writing, internal_flags);
+	if (error != 0)
+		return error;
 
 	if (file->f_inode != NULL && file->f_inode->i_type == INODE_DIR)
 		return EISDIR;
