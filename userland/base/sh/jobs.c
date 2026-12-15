@@ -92,7 +92,6 @@ static void job_remove(struct job *job);
 static void job_free(struct job *job);
 static int job_state(const struct job *job);
 static int job_status(const struct job *job);
-static void job_update(pid_t pid, int status);
 static void process_record(struct process *process, int status);
 static int job_wait(struct job *job, int interruptible, int *signalled);
 static void job_continue(struct job *job);
@@ -435,6 +434,9 @@ sh_job_wait_foreground(
 	state = job_state(job);
 	status = job_status(job);
 
+	/* Collects the background jobs that ended while this one ran. */
+	sh_job_poll();
+
 	/* The terminal comes back to the shell. */
 	if (job_control)
 		set_terminal_group(shell_group);
@@ -488,12 +490,19 @@ sh_job_background(
 /*
  * Collects, without waiting, every process of the table that has ended or
  * stopped.
+ *
+ * Only the pids the table holds are asked after, so a child that belongs to
+ * no job (a command substitution, a here-document writer) is left for the
+ * code that forked it, and its status is not lost.
  */
 void
 sh_job_poll(
 	void)
 {
+	struct job *job;
 	pid_t pid;
+	int member;
+	int state;
 	int status;
 	int flags;
 
@@ -502,14 +511,22 @@ sh_job_poll(
 	if (job_control)
 		flags |= WUNTRACED;
 
-	/* Reaps whatever the system has to report. */
-	for (;;) {
-		pid = waitpid(-1, &status, flags);
-		if (pid < 0 && errno == EINTR)
-			continue;
-		if (pid <= 0)
-			break;
-		job_update(pid, status);
+	/* Asks after each process of the table that has not yet ended. */
+	for (job = job_table; job != NULL; job = job->next) {
+		for (member = 0; member < job->count; member++) {
+			state = job->processes[member].state;
+			if (state == PROCESS_DONE)
+				continue;
+
+			/* Reaps the process if the system has news of it. */
+			do
+				pid = waitpid(job->processes[member].pid,
+					      &status, flags);
+			while (pid < 0 && errno == EINTR);
+			if (pid <= 0)
+				continue;
+			process_record(&job->processes[member], status);
+		}
 	}
 }
 
@@ -554,6 +571,9 @@ sh_wait_process(
 	do
 		result = waitpid(pid, &status, flags);
 	while (result < 0 && errno == EINTR);
+
+	/* Collects the background jobs that ended while the process ran. */
+	sh_job_poll();
 	if (result < 0)
 		return 127;
 
@@ -929,6 +949,12 @@ sh_kill_builtin(
 		return 2;
 	}
 
+	/*
+	 * Collects the jobs that have ended, so that a loop of nothing but
+	 * kill -0 sees a finished job as gone rather than as a zombie.
+	 */
+	sh_job_poll();
+
 	/* Sends it to each pid or job. */
 	status = 0;
 	for (; index < argc; index++) {
@@ -1228,26 +1254,6 @@ job_status(
 	/* Succeeded: the last process's status. */
 	status = sh_status_of(job->processes[job->count - 1].status);
 	return status;
-}
-
-/* Records what the system reported of a process, wherever it belongs. */
-static void
-job_update(
-	pid_t pid,
-	int status)
-{
-	struct job *job;
-	int member;
-
-	/* Finds the process in the table. */
-	for (job = job_table; job != NULL; job = job->next) {
-		for (member = 0; member < job->count; member++) {
-			if (job->processes[member].pid != pid)
-				continue;
-			process_record(&job->processes[member], status);
-			return;
-		}
-	}
 }
 
 /* Records a wait status on a process: stopped, or done. */
