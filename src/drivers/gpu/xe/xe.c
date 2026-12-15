@@ -223,42 +223,48 @@ xe_shutdown(
 }
 
 /*
- * Suspends the device for S0 idle.  A device that was brought up (or is
- * being brought up) would lose its GPU and display state in D3hot, and the
- * driver does not keep that state yet, so the sleep is refused; a device
- * the hardware of which was not touched, or was given back to the firmware,
- * has nothing to lose.
+ * Suspends the device for S0 idle: the steps are pm.c's.  A device that was
+ * not brought up has nothing to lose and is left as it is.
  */
 static int
 xe_suspend(
 	struct drv_pci_device *pci)
 {
 	struct xe_device *device;
+	int error;
 
 	/* A function the driver holds no state for has nothing to lose. */
 	device = drv_pci_device_driver_data(pci);
 	if (device == NULL)
 		return 0;
 
-	/* Refuses while the hardware's state could not come back. */
-	if (device->state == XE_DEVICE_STARTING ||
-	    device->state == XE_DEVICE_HELD_AFTER ||
-	    device->state == XE_DEVICE_PUBLISHED) {
-		kern_logf("xe: the device cannot keep its state across a sleep; the sleep is refused\n");
-		return EBUSY;
-	}
+	/* Puts the device to sleep, or refuses with the device as it was. */
+	error = drv_xe_device_suspend(device);
+	if (error != 0)
+		return error;
 
-	/* Succeeded: the hardware was not touched or was given back. */
+	/* Succeeded: the hardware may lose its power. */
 	return 0;
 }
 
-/* Resumes the device after S0 idle; nothing was kept, so nothing comes back. */
+/* Resumes the device after S0 idle: the steps are pm.c's. */
 static int
 xe_resume(
 	struct drv_pci_device *pci)
 {
-	UNUSED_PARAMETER(pci);
+	struct xe_device *device;
+	int error;
 
-	/* Succeeded: nothing to restore. */
+	/* A function the driver holds no state for has nothing to restore. */
+	device = drv_pci_device_driver_data(pci);
+	if (device == NULL)
+		return 0;
+
+	/* Wakes the device; every step is tried and the first failure reported. */
+	error = drv_xe_device_resume(device);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the device works again. */
 	return 0;
 }
