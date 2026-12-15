@@ -84,6 +84,7 @@
 #include "native.h"
 #include "backlight.h"
 #include "bootfb.h"
+#include "cdclk.h"
 #include "cursor.h"
 #include "de-regs.h"
 #include "dmc.h"
@@ -287,6 +288,22 @@ struct xe_native {
 	uint32_t underrun_frame;
 
 	/*
+	 * What the watch that is pending follows: 0 after a plane update, else
+	 * the CD clock (kHz) a change went to, so the log names the cause.
+	 */
+	uint32_t underrun_cdclk_khz;
+
+	/*
+	 * The CD clock's state from the start (cdclk.h): what the firmware
+	 * left, whether changes are allowed, and what the registers hold.  It
+	 * changes only under the display gate, by the overlay's raise and
+	 * settle and the stop's settle.  The floor is decided once at the start:
+	 * the base when changes are allowed, else the clock read then.
+	 */
+	struct xe_cdclk cdclk;
+	uint32_t cdclk_floor_khz;
+
+	/*
 	 * How many plane updates were written without a window (no line
 	 * outside the window was seen in any try), and how many had their
 	 * writes cross a vertical blank.  Each is logged at its first.
@@ -382,6 +399,9 @@ static void xe_native_restore_refresh(struct xe_native *native);
 static void xe_native_refresh_fail(struct xe_native *native, const struct xe_native_refresh *target, const struct xe_native_refresh *running, int written, const char *why, uint32_t measured);
 static void xe_native_underrun_begin(struct xe_native *native);
 static void xe_native_underrun_check(struct xe_native *native, int force);
+static int xe_native_cdclk_lowerable(const struct xe_native *native);
+static int xe_native_cdclk_change(struct xe_native *native, uint32_t target_khz);
+static void xe_native_cdclk_settle(struct xe_native *native);
 static void xe_native_planes_back(struct xe_native *native);
 static void xe_native_update_write(struct xe_native *native, const struct xe_native_write *writes, unsigned count);
 static void xe_native_update_record(struct xe_native *native, const struct xe_native_plane_update *update);
@@ -509,6 +529,20 @@ drv_xe_native_init(
 		kern_free(native);
 		return EIO;
 	}
+
+	/*
+	 * The CD clock's state, read while the DC states are held off: the
+	 * display gate is named so a clock change and the AUX and GMBUS
+	 * transfers of the device never run together.  A state the table does
+	 * not describe leaves changes off, and the display goes on without them.
+	 */
+	drv_xe_de_gate_set(&native->de, &device->display_gate);
+	(void)drv_xe_cdclk_init(&native->de, device->display_version.version_x100, &native->cdclk);
+
+	/* The clock the external outputs' modes are limited by, decided once: the base when changes are allowed, else the clock read now. */
+	native->cdclk_floor_khz = native->cdclk.cdclk_khz;
+	if (native->cdclk.legal != 0U)
+		native->cdclk_floor_khz = native->cdclk.base_khz;
 
 	/* The refresh from the pipe's frame counter. */
 	error = xe_native_measure(native);
@@ -1181,26 +1215,88 @@ uint32_t
 drv_xe_native_cdclk_ceiling(
 	struct xe_device *device)
 {
-	/* XXX p026-3 */
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	uint32_t ceiling;
 
-	/* The clock is not known yet: nothing is checked. */
-	return 0U;
+	/* Without the native display nothing is known, and a plan checks nothing. */
+	native = device->native;
+	if (native == NULL)
+		return 0U;
+
+	/* The table's highest while rises are allowed, else the clock running. */
+	ceiling = drv_xe_cdclk_ceiling(&native->cdclk);
+
+	/* Succeeded: the highest clock a plan may count on. */
+	return ceiling;
 }
 
 /*
  * Raises the CD clock for a plan's need (native.h).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c
+ * (intel_set_cdclk_pre_plane_update(): the clock rises before the planes
+ * that need it are written).
  */
 int
 drv_xe_native_cdclk_raise(
 	struct xe_device *device,
 	uint32_t need_khz)
 {
-	/* XXX p026-3 */
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(need_khz);
+	struct xe_native *native;
+	uint32_t from_khz;
+	uint32_t wanted_khz;
+	uint32_t target_khz;
+	uint32_t ceiling;
+	int error;
 
-	/* Nothing is changed yet. */
+	/* Without the native display, or after its failure, nothing is raised. */
+	native = device->native;
+	if (native == NULL)
+		return ENOSPC;
+	if (native->failed != 0U)
+		return ENOSPC;
+
+	/* A clock that could not be read is not checked: the plan counted on nothing, so nothing is asked of it. */
+	ceiling = drv_xe_cdclk_ceiling(&native->cdclk);
+	if (ceiling == 0U)
+		return 0;
+
+	/* A clock that already carries the planes needs no change, whether or not changes are allowed. */
+	if (need_khz <= native->cdclk.cdclk_khz)
+		return 0;
+
+	/* The lowest row of the table that is at least the base and the need; none is that high. */
+	wanted_khz = need_khz;
+	if (native->cdclk.base_khz > wanted_khz)
+		wanted_khz = native->cdclk.base_khz;
+	target_khz = drv_xe_cdclk_lowest(wanted_khz);
+	if (target_khz == 0U)
+		return ENOSPC;
+
+	/* Changes that are not allowed, or rises stopped after a failure, cannot carry the need. */
+	if (native->cdclk.legal == 0U)
+		return ENOSPC;
+	if (native->cdclk.rise_off != 0U)
+		return ENOSPC;
+
+	/* Changes the clock and says what came of it. */
+	from_khz = native->cdclk.cdclk_khz;
+	error = xe_native_cdclk_change(native, target_khz);
+	if (error != 0) {
+		kern_logf("xe: display: XXX the CD clock was not raised to %u kHz (error %d); it runs at %u kHz\n",
+		    (unsigned)target_khz,
+		    error,
+		    (unsigned)native->cdclk.cdclk_khz);
+		return error;
+	}
+
+	kern_logf("xe: display: CD clock raised %u -> %u kHz (the planes need %u kHz)\n",
+	    (unsigned)from_khz,
+	    (unsigned)target_khz,
+	    (unsigned)need_khz);
+
+	/* Succeeded: the clock carries the planes. */
 	return 0;
 }
 
@@ -1211,11 +1307,19 @@ int
 drv_xe_native_cdclk_raised(
 	const struct xe_device *device)
 {
-	/* XXX p026-3 */
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	int lowerable;
 
-	/* The clock is never raised yet. */
-	return 0;
+	/* Without the native display the clock is never raised. */
+	native = device->native;
+	if (native == NULL)
+		return 0;
+
+	/* Above the base, allowed to go back, and the display not failed. */
+	lowerable = xe_native_cdclk_lowerable(native);
+
+	/* Succeeded: whether the clock can be lowered. */
+	return lowerable;
 }
 
 /*
@@ -1225,8 +1329,15 @@ void
 drv_xe_native_cdclk_settle(
 	struct xe_device *device)
 {
-	/* XXX p026-3 */
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+
+	/* Without the native display there is no clock to lower. */
+	native = device->native;
+	if (native == NULL)
+		return;
+
+	/* Lowers it when it is raised. */
+	xe_native_cdclk_settle(native);
 }
 
 /*
@@ -1236,11 +1347,15 @@ uint32_t
 drv_xe_native_cdclk_floor(
 	struct xe_device *device)
 {
-	/* XXX p026-3 */
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
 
-	/* No floor is decided yet. */
-	return 0U;
+	/* Without the native display no clock is known. */
+	native = device->native;
+	if (native == NULL)
+		return 0U;
+
+	/* Succeeded: the floor decided at the start. */
+	return native->cdclk_floor_khz;
 }
 
 /*
@@ -1438,6 +1553,7 @@ drv_xe_native_plane_update(
 	/* The watch ends at the next operation two frames later. */
 	native->underrun_pending = native->observing;
 	native->underrun_frame = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	native->underrun_cdclk_khz = 0U;
 
 	/* Succeeded: the update is armed for the next vertical blank. */
 	return 0;
@@ -1812,6 +1928,18 @@ drv_xe_native_fini(
 		xe_native_planes_back(native);
 		xe_native_restore(native);
 		error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+
+		/*
+		 * The firmware's framebuffer is latched, so no plane reads a
+		 * shrunk picture: the CD clock goes back to the base.  The
+		 * change opens the underrun watch, which ends before the mask
+		 * goes back for good, as at the head of the function.  A flip back
+		 * that did not latch leaves the clock where it is.
+		 */
+		if (error == 0) {
+			xe_native_cdclk_settle(native);
+			xe_native_underrun_check(native, 1);
+		}
 	}
 
 	/* What the plane may still read stays; the rest goes. */
@@ -4159,9 +4287,15 @@ xe_native_underrun_check(
 		at = native->firmware.pipe * XE_DE_PIPE_IDENTITY_STRIDE;
 		identity = drv_xe_de_read(&native->de, XE_DE_PIPE_IDENTITY + at);
 		if ((identity & XE_DE_PIPE_UNDERRUN) != 0U) {
-			kern_logf("xe: display: pipe %c reported a FIFO underrun after a plane update (planes 0x%x)\n",
-			    'A' + (int)native->firmware.pipe,
-			    native->planes_on);
+			if (native->underrun_cdclk_khz == 0U) {
+				kern_logf("xe: display: pipe %c reported a FIFO underrun after a plane update (planes 0x%x)\n",
+				    'A' + (int)native->firmware.pipe,
+				    native->planes_on);
+			} else {
+				kern_logf("xe: display: pipe %c reported a FIFO underrun after a CD clock change (%u kHz)\n",
+				    'A' + (int)native->firmware.pipe,
+				    (unsigned)native->underrun_cdclk_khz);
+			}
 		}
 
 		xe_native_underrun_end(native, NULL, 0U, 0U, 0U, 0U, 0U);
@@ -4169,6 +4303,107 @@ xe_native_underrun_check(
 
 	/* The watch is over. */
 	native->underrun_pending = 0U;
+}
+
+/*
+ * Tells whether the CD clock runs above the base and may go back to it:
+ * the display has not failed, the state is one the table describes, and
+ * the clock is above what the firmware left.  A state the table does not
+ * describe has no base, so it never counts as raised.
+ */
+static int
+xe_native_cdclk_lowerable(
+	const struct xe_native *native)
+{
+	/* After a failure the display is left alone. */
+	if (native->failed != 0U)
+		return 0;
+
+	/* Without a described state there is no base to go back to. */
+	if (native->cdclk.legal == 0U)
+		return 0;
+
+	/* At or below the base there is nothing to lower. */
+	if (native->cdclk.cdclk_khz <= native->cdclk.base_khz)
+		return 0;
+
+	/* Succeeded: the clock is raised. */
+	return 1;
+}
+
+/*
+ * Changes the CD clock to a row of the table under the display gate, so
+ * no AUX or GMBUS transfer runs while it moves, and watches the pipe for
+ * an underrun after it (also after a failure: the clock may have moved
+ * part way).  Returns cdclk.h's answer.
+ */
+static int
+xe_native_cdclk_change(
+	struct xe_native *native,
+	uint32_t target_khz)
+{
+	int error;
+
+	/* A watch after an earlier update ends before this change's watch begins. */
+	xe_native_underrun_check(native, 1);
+	xe_native_underrun_begin(native);
+
+	/* Holds the display gate for the change. */
+	if (native->de.gate != NULL)
+		mutex_lock(native->de.gate);
+
+	/* Moves the clock. */
+	error = drv_xe_cdclk_set(&native->de, &native->cdclk, target_khz);
+
+	/* Lets the display gate go. */
+	if (native->de.gate != NULL)
+		mutex_unlock(native->de.gate);
+
+	/* The change is watched for an underrun until the next operation two frames later. */
+	native->underrun_pending = native->observing;
+	native->underrun_frame = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	native->underrun_cdclk_khz = native->cdclk.cdclk_khz;
+
+	/* Reports what the change came to. */
+	return error;
+}
+
+/*
+ * Lowers the CD clock to the base when it is raised, says so, and says
+ * so too when the clock stays (the cost is power only).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c
+ * (intel_set_cdclk_post_plane_update(): the clock falls after the planes
+ * that needed it are off).
+ */
+static void
+xe_native_cdclk_settle(
+	struct xe_native *native)
+{
+	uint32_t from_khz;
+	int lowerable;
+	int error;
+
+	/* Nothing to do unless the clock is raised and may go back. */
+	lowerable = xe_native_cdclk_lowerable(native);
+	if (lowerable == 0)
+		return;
+
+	/* Changes the clock to the base and says what came of it. */
+	from_khz = native->cdclk.cdclk_khz;
+	error = xe_native_cdclk_change(native, native->cdclk.base_khz);
+	if (error != 0) {
+		kern_logf("xe: display: XXX the CD clock was not lowered to %u kHz (error %d); it runs at %u kHz\n",
+		    (unsigned)native->cdclk.base_khz,
+		    error,
+		    (unsigned)native->cdclk.cdclk_khz);
+		return;
+	}
+
+	kern_logf("xe: display: CD clock lowered %u -> %u kHz\n",
+	    (unsigned)from_khz,
+	    (unsigned)native->cdclk.base_khz);
 }
 
 /* Waits until the pipe's frame counter has moved by the frames given, for at most 100 ms. */
