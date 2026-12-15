@@ -73,6 +73,7 @@ static void text_update_cursor(void);
 static void text_suspend(void);
 static void text_resume(void);
 static void text_reveal_fatal(void);
+static void text_putc_fatal(int character);
 static int text_end(const struct kern_text_range *ranges, unsigned count);
 static int text_restart(const struct kern_boot_framebuffer *surface);
 
@@ -92,6 +93,7 @@ static const struct kern_text_ops fb_text_ops = {
 	.suspend = text_suspend,
 	.resume = text_resume,
 	.reveal_fatal = text_reveal_fatal,
+	.putc_fatal = text_putc_fatal,
 	.end = text_end,
 	.restart = text_restart
 };
@@ -117,6 +119,13 @@ static const struct drv_fb_text_board *text_board;
  * early console.
  */
 static int text_published;
+
+/*
+ * Whether a panic report has found text_lock held too long, so its
+ * characters are written without trying the lock again.  Written only
+ * by the stopping processor with interrupts disabled.
+ */
+static int text_fatal_lockless;
 
 /*
  * The grid as it should look: one word per cell, the attribute in the high
@@ -556,6 +565,58 @@ text_reveal_fatal(
 	/* Takes the screen back and draws the grid over a cleared screen. */
 	text_drawing = 1;
 	repaint_locked();
+
+	/* Gives the lock back when it was taken. */
+	if (locked)
+		spin_unlock(&text_lock);
+}
+
+/*
+ * Writes one character of a panic report to the serial line and the grid.
+ *
+ * Other processors may be stopped holding text_lock, so the lock is tried
+ * for a bounded time only, as text_reveal_fatal() does; when it cannot be
+ * taken the character is written without it, and so are all the later ones,
+ * so that no character waits again.  No observer is woken.  Interrupts are
+ * already disabled.
+ */
+static void
+text_putc_fatal(
+	int character)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	int locked;
+	int published;
+
+	/* Before the console takes the kernel's characters over, the hardware layer shows them. */
+	published = __atomic_load_n(&text_published, __ATOMIC_ACQUIRE);
+	if (!published) {
+		kern_console_early_putc(character);
+		return;
+	}
+
+	/* Takes text_lock unless this processor holds it already, another holds it too long, or that was found before. */
+	cpu = kern_cpu_current();
+	locked = 0;
+	for (spins = 0; spins < TEXT_FATAL_LOCK_SPINS && !text_fatal_lockless; spins++) {
+		/* This processor stopped inside a console write: writing without the lock is all that is left. */
+		held = atomic_load_acquire(&text_lock.held);
+		if (held != 0 && text_lock.owner_valid && text_lock.owner_cpu == cpu)
+			break;
+
+		/* Takes the lock when it is free. */
+		locked = spin_trylock(&text_lock);
+		if (locked)
+			break;
+	}
+
+	/* The lock stayed taken: this and every later character goes without it. */
+	if (!locked && spins >= TEXT_FATAL_LOCK_SPINS)
+		text_fatal_lockless = 1;
+
+	putc_locked(character);
 
 	/* Gives the lock back when it was taken. */
 	if (locked)
