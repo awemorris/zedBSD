@@ -117,7 +117,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `catanl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
 | `catclose` | nl_types.h | Base | supported | P | declared, defined in libc (`src/libc/catalog.c:322`) |
 | `catgets` | nl_types.h | Base | supported | P | declared, defined in libc (`src/libc/catalog.c:283`) |
-| `catopen` | nl_types.h | Base | supported | P | declared, defined in libc (`src/libc/catalog.c:225`) |
+| `catopen` | nl_types.h | Base | supported | H | declared, defined in libc (`src/libc/catalog.c`); a name with a `/` is a path, any other name is looked for in `NLSPATH` (not used by a process with set-ID privileges) and then in `/usr/share/nls/%L/%N.cat:/usr/share/nls/%N/%L`; an empty name fails with `ENOENT` |
 | `cbrt` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/cbrt-hypot.c:47`) |
 | `cbrtf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/cbrt-hypot.c:187`) |
 | `cbrtl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:926`) |
@@ -198,11 +198,11 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `dbm_nextkey` | ndbm.h | XSI | supported | R | src/libc/ndbm.c |
 | `dbm_open` | ndbm.h | XSI | supported | H | `src/libc/ndbm.c:141`: follows the rules of `open`: `O_RDONLY`, `O_WRONLY` and `O_RDWR` (a write-only database is read too), `O_CREAT` with the mode (the umask applies), `O_EXCL` (a file this call created is removed again when the other one exists), `O_TRUNC`, `O_CLOEXEC`; `O_SYNC` and `O_DSYNC` are not passed to `open`, because every store ends with `fsync`; other flags are ignored. The database is read whole into memory, and the file format is private (`ZDBM`), not compatible with other implementations. A lock between processes is not implemented (the standard says these functions do not protect against access by several users). Run in a host test against a fake file system; not run on a target |
 | `dbm_store` | ndbm.h | XSI | supported | H | `src/libc/ndbm.c:276`: writes the whole database to a temporary file, gives it the mode of the `.pag` file and renames it over `.pag`, so the mode is kept and the owner becomes the last writer; the cost of a store grows with the size of the database. No locking between processes: concurrent writers can lose each other's changes, which the standard allows |
-| `dcgettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:900`) |
-| `dcgettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:893`) |
-| `dcngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:938`) |
-| `dcngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:930`) |
-| `dgettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:906`) |
+| `dcgettext` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); as `gettext`, including `NLSPATH` |
+| `dcgettext_l` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); as `gettext`, including `NLSPATH` |
+| `dcngettext` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); as `gettext`, including `NLSPATH` |
+| `dcngettext_l` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); as `gettext`, including `NLSPATH` |
+| `dgettext` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); as `gettext`, including `NLSPATH` |
 | `dgettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:912`) |
 | `difftime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7124`) |
 | `dirfd` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5522`) |
@@ -213,8 +213,8 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `dlerror` | dlfcn.h | Base | supported | P | declared, defined in libc (`src/libc/dlfcn.c:261`) |
 | `dlopen` | dlfcn.h | Base | supported | P | declared, defined in libc (`src/libc/dlfcn.c:38`) |
 | `dlsym` | dlfcn.h | Base | supported | P | declared, defined in libc (`src/libc/dlfcn.c:113`) |
-| `dngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:946`) |
-| `dngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:953`) |
+| `dngettext` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); as `gettext`, including `NLSPATH` |
+| `dngettext_l` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); as `gettext`, including `NLSPATH` |
 | `dprintf` | stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
 | `drand48` | stdlib.h | XSI | supported | H | src/libc/random48.c: identical to a reference LCG over `srand48`, `seed48`, `lcong48` sequences (16 values) |
 | `duplocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:429`) |
@@ -369,7 +369,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `getservbyport` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:1800`) |
 | `getservent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:1710`) |
 | `getsubopt` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/stdlib-extra.c:716`) |
-| `gettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:918`) |
+| `gettext` | libintl.h | Base | supported | H | declared, defined in libc (`src/libc/locale.c`); looks in the templates of `NLSPATH` first (XSI; not used by a process with set-ID privileges; the first valid catalog decides, with a translation or the message itself), then in `LANGUAGE`, then in the directory of the domain; limits: the 16 catalogs the library keeps are never given up, so a program that reads more distinct files finds no later catalog, and a template without a directory (`%N` alone) is kept by its relative name, so a catalog is not read again after `chdir` |
 | `gettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:924`) |
 | `getutxent` | utmpx.h | XSI | supported | R | src/libc/utmpx.c |
 | `getutxid` | utmpx.h | XSI | supported | H | `src/libc/utmpx.c:156`: reads forward from the current position to the next record that matches the key: a key of type `BOOT_TIME`, `OLD_TIME` or `NEW_TIME` matches a record of the same type, and a key of type `INIT_PROCESS`, `LOGIN_PROCESS`, `USER_PROCESS` or `DEAD_PROCESS` matches a record of one of those four types with the same `ut_id`; any other key matches nothing |

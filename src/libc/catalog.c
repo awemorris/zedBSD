@@ -7,6 +7,7 @@
 
 #include "include/libc/nl_types.h"
 #include "include/libc/catalog-format.h"
+#include "src/libc/nlspath.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +17,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/*
+ * The path catopen searches when NLSPATH is absent, ignored or has no
+ * catalog.
+ *
+ * XSH catopen leaves this path to the implementation.  A host test replaces it
+ * with -DCATALOG_DEFAULT_PATH to point at a fixture directory.
+ */
+#ifndef CATALOG_DEFAULT_PATH
+#define CATALOG_DEFAULT_PATH "/usr/share/nls/%L/%N.cat:/usr/share/nls/%N/%L"
+#endif
 
 struct __nl_catalog {
 	unsigned char *data;
@@ -137,144 +149,97 @@ failed:
 	return (nl_catd)-1;
 }
 
+/*
+ * Opens the message catalog a pathname names, for the walk over the templates
+ * of NLSPATH.
+ *
+ * Accepts the pathname, so the walk stops, when it names a valid catalog; a
+ * file that cannot be read or is not a catalog is passed over.
+ */
 static int
-path_expand(char *result, size_t capacity, const char *pattern,
-	    const char *name, const char *locale)
+catalog_try_path(const char *path, void *context)
 {
-	char language[64];
-	char territory[64];
-	char codeset[64];
-	size_t used = 0;
-	const char *cursor;
-	const char *locale_end;
-	const char *underscore;
-	const char *dot;
-	size_t length;
+	nl_catd *found = context;
+	nl_catd catalog;
 
-	locale_end = strchr(locale, '@');
-	if (locale_end == NULL)
-		locale_end = locale + strlen(locale);
-	underscore = memchr(locale, '_', (size_t)(locale_end - locale));
-	dot = memchr(locale, '.', (size_t)(locale_end - locale));
-	if (underscore != NULL && dot != NULL && underscore > dot)
-		underscore = NULL;
-	length = (size_t)((underscore != NULL ? underscore
-			   : dot != NULL      ? dot
-					      : locale_end) -
-			  locale);
-	if (length >= sizeof(language))
+	/* Loads the catalog the pathname names. */
+	catalog = catalog_load(path);
+	if (catalog == (nl_catd)-1)
 		return 0;
-	memcpy(language, locale, length);
-	language[length] = '\0';
-	if (underscore != NULL) {
-		const char *end = dot != NULL ? dot : locale_end;
 
-		length = (size_t)(end - underscore - 1);
-		if (length >= sizeof(territory))
-			return 0;
-		memcpy(territory, underscore + 1, length);
-		territory[length] = '\0';
-	} else
-		territory[0] = '\0';
-	if (dot != NULL) {
-		length = (size_t)(locale_end - dot - 1);
-		if (length >= sizeof(codeset))
-			return 0;
-		memcpy(codeset, dot + 1, length);
-		codeset[length] = '\0';
-	} else
-		codeset[0] = '\0';
+	/* Hands the catalog to catopen, which stops the walk. */
+	*found = catalog;
 
-	for (cursor = pattern; *cursor != '\0'; cursor++) {
-		const char *text = NULL;
-		char literal[2] = {*cursor, '\0'};
-
-		if (*cursor == '%' && cursor[1] != '\0') {
-			cursor++;
-			if (*cursor == 'N')
-				text = name;
-			else if (*cursor == 'L')
-				text = locale;
-			else if (*cursor == 'l')
-				text = language;
-			else if (*cursor == 't')
-				text = territory;
-			else if (*cursor == 'c')
-				text = codeset;
-			else if (*cursor == '%')
-				text = "%";
-			else {
-				if (used + 2U >= capacity)
-					return 0;
-				result[used++] = '%';
-				literal[0] = *cursor;
-			}
-		}
-		if (text == NULL)
-			text = literal;
-		if (strlen(text) >= capacity - used)
-			return 0;
-		memcpy(result + used, text, strlen(text));
-		used += strlen(text);
-	}
-	result[used] = '\0';
+	/* Accepted: this template names a valid catalog. */
 	return 1;
 }
 
+/*
+ * Opens a message catalog.
+ *
+ * A name with a '/' is a pathname.  Any other name is looked for in the
+ * templates of NLSPATH, which a process run with privileges does not see, and
+ * then in the default path.
+ *
+ * POSIX.1-2024 XSH catopen, XBD 8.1, XBD 8.2 (NLSPATH).
+ */
 nl_catd
 catopen(const char *name, int flag)
 {
-	static const char default_path[] =
-	    "/usr/share/nls/%L/%N.cat:/usr/share/nls/%N/%L";
+	nl_catd catalog;
 	const char *locale;
-	const char *paths;
-	const char *begin;
-	char pattern[PATH_MAX + 1U];
-	char path[PATH_MAX + 1U];
+	const char *value;
+	const char *slash;
+	int found;
 
-	if (name == NULL || *name == '\0') {
+	/* Refuses a missing name. */
+	if (name == NULL) {
 		errno = EINVAL;
 		return (nl_catd)-1;
 	}
-	if (strchr(name, '/') != NULL)
-		return catalog_load(name);
-	locale = flag == NL_CAT_LOCALE ? setlocale(LC_MESSAGES, NULL)
-				       : getenv("LANG");
-	if (locale == NULL || *locale == '\0')
-		locale = "C";
-	paths = getenv("NLSPATH");
-	if (paths == NULL)
-		paths = default_path;
-	begin = paths;
-	for (;;) {
-		const char *end = strchr(begin, ':');
-		size_t length =
-		    end != NULL ? (size_t)(end - begin) : strlen(begin);
 
-		if (length == 0) {
-			if (strlen(name) <= PATH_MAX) {
-				nl_catd catalog;
-
-				(void)strcpy(path, name);
-				catalog = catalog_load(path);
-				if (catalog != (nl_catd)-1)
-					return catalog;
-			}
-		} else if (length <= PATH_MAX) {
-			memcpy(pattern, begin, length);
-			pattern[length] = '\0';
-			if (path_expand(path, sizeof(path), pattern, name,
-					locale)) {
-				nl_catd catalog = catalog_load(path);
-
-				if (catalog != (nl_catd)-1)
-					return catalog;
-			}
-		}
-		if (end == NULL)
-			break;
-		begin = end + 1;
+	/* An empty name names no catalog (XSH catopen, ERRORS). */
+	if (*name == '\0') {
+		errno = ENOENT;
+		return (nl_catd)-1;
 	}
+
+	/* A name with a '/' is the pathname of the catalog. */
+	slash = strchr(name, '/');
+	if (slash != NULL) {
+		catalog = catalog_load(name);
+
+		/* Reports the catalog of the pathname, or why there is none. */
+		return catalog;
+	}
+
+	/* Picks the locale of %L: the messages locale or the LANG variable. */
+	if (flag == NL_CAT_LOCALE)
+		locale = setlocale(LC_MESSAGES, NULL);
+	else
+		locale = getenv("LANG");
+
+	/* A missing locale is left undefined, so %L expands to nothing. */
+	if (locale != NULL && *locale == '\0')
+		locale = NULL;
+
+	/* Looks in the templates of NLSPATH, which an empty value counts for. */
+	catalog = (nl_catd)-1;
+	value = secure_getenv("NLSPATH");
+	if (value != NULL) {
+		found = __zed_nlspath_search(value, name, locale,
+					     catalog_try_path, &catalog);
+		if (found)
+			return catalog;
+	}
+
+	/* Falls back to the default path when NLSPATH named no catalog. */
+	found = __zed_nlspath_search(CATALOG_DEFAULT_PATH, name, locale,
+				     catalog_try_path, &catalog);
+	if (found)
+		return catalog;
+
+	/* Neither NLSPATH nor the default path has the catalog. */
 	errno = ENOENT;
 	return (nl_catd)-1;
 }

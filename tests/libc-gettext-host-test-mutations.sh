@@ -3,7 +3,7 @@
 #
 #   sh tests/libc-gettext-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/libc/locale.c; the test must
+# Each mutation changes one thing in a copy of src/libc/locale.c or src/libc/catalog.c; the test must
 # FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED`/`NOT APPLIED` and a last
 # line with the count; exits 1 if any mutation survived or did not apply.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -13,23 +13,42 @@ WORK=${1:-$ROOT/build/tmp/libc-gettext-mut}
 mkdir -p "$WORK" || exit 2
 survived=0
 
-# mutate ID PERL-EXPRESSION: applies the expression to a copy of locale.c and runs the test.
-mutate() {
+# mutate_file ID FILE PERL-EXPRESSION: applies the expression to a copy of FILE (locale.c or
+# catalog.c) and runs the test with the copy in its place.
+mutate_file() {
 	id=$1
-	expr=$2
+	file=$2
+	expr=$3
 	mkdir -p "$WORK/$id"
-	perl -0pe "$expr" "$ROOT/src/libc/locale.c" > "$WORK/$id/locale.c"
-	if cmp -s "$ROOT/src/libc/locale.c" "$WORK/$id/locale.c"; then
+	perl -0pe "$expr" "$ROOT/src/libc/$file" > "$WORK/$id/$file"
+	if cmp -s "$ROOT/src/libc/$file" "$WORK/$id/$file"; then
 		echo "$id: NOT APPLIED"
 		survived=$((survived + 1))
 		return
 	fi
-	if sh "$ROOT/tests/libc-gettext-host-test.sh" "$WORK/$id/locale.c" "$WORK/$id/work" >"$WORK/$id.log" 2>&1; then
+	if [ "$file" = locale.c ]; then
+		locale_c=$WORK/$id/locale.c
+		catalog_c=$ROOT/src/libc/catalog.c
+	else
+		locale_c=$ROOT/src/libc/locale.c
+		catalog_c=$WORK/$id/catalog.c
+	fi
+	if sh "$ROOT/tests/libc-gettext-host-test.sh" "$locale_c" "$WORK/$id/work" "$catalog_c" >"$WORK/$id.log" 2>&1; then
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
 	else
 		echo "$id: KILLED ($(grep -c '^FAIL' "$WORK/$id.log") checks failed)"
 	fi
+}
+
+# mutate ID PERL-EXPRESSION: a mutation of src/libc/locale.c.
+mutate() {
+	mutate_file "$1" locale.c "$2"
+}
+
+# mutate_catalog ID PERL-EXPRESSION: a mutation of src/libc/catalog.c.
+mutate_catalog() {
+	mutate_file "$1" catalog.c "$2"
 }
 
 # M1: a C or POSIX locale is searched for a catalog like any other.
@@ -66,6 +85,45 @@ mutate M16 's/if \(right == 0\)\n\t\t\treturn 0;/if (right == 0)\n\t\t\tright = 
 mutate M17 's/left = plural_node_add\(parser, \(unsigned\)operation, 0, left,\n\t\t\t\t       right, 0\);/left = plural_node_add(parser, (unsigned)operation, 0, right,\n\t\t\t\t       left, 0);/'
 # M18: the list of LANGUAGE is only used when the locale is not C.UTF-8 either (it is never used).
 mutate M18 's/if \(list != NULL && list\[0\] != \x27\\0\x27 &&/if (0 \&\& list != NULL \&\& list[0] != \x27\\0\x27 \&\&/'
+
+# M19: the templates of NLSPATH are not used by the gettext family.
+mutate M19 's/decided = message_lookup_nlspath\(domain, locale_name, identifier,\s+number, plural, &translated\);/decided = 0;/'
+# M20: NLSPATH is tried after LANGUAGE.
+mutate M20 's/decided = message_lookup_nlspath\(domain, locale_name, identifier,\s+number, plural, &translated\);/decided = 0;/; s/(\n)(\treturn message_lookup_name\(domain, category_name, locale_name,)/$1\tdecided = message_lookup_nlspath(domain, locale_name, identifier, number, plural, &translated);\n\tif (decided)\n\t\treturn translated;\n$2/'
+# M21: NLSPATH is tried before the C and POSIX locales are left out.
+mutate M21 's/if \(locale_name_is_c\(locale_name\)\)\n\t\treturn NULL;\n//; s/(\tif \(decided\)\n\t\treturn translated;\n)/$1\tif (locale_name_is_c(locale_name))\n\t\treturn NULL;\n/'
+# M22: the gettext family reads NLSPATH of a process with privileges.
+mutate M22 's/value = secure_getenv\("NLSPATH"\);/value = getenv("NLSPATH");/'
+# M23: catopen reads NLSPATH of a process with privileges.
+mutate_catalog M23 's/value = secure_getenv\("NLSPATH"\);/value = getenv("NLSPATH");/'
+# M24: %l is the whole locale name.
+mutate M24 's/text = parts\.language;\n\t\t\t\ttext_length = parts\.language_length;/text = parts.whole;\n\t\t\t\ttext_length = parts.whole_length;/'
+# M25: %c keeps the dot.
+mutate M25 's/parts->codeset = dot \+ 1;\n\t\tparts->codeset_length = \(size_t\)\(modifier - \(dot \+ 1\)\);/parts->codeset = dot;\n\t\tparts->codeset_length = (size_t)(modifier - dot);/'
+# M26: %% is nothing.
+mutate M26 's/(\/\* "%%" is one \x27%\x27\. \*\/\n\t\t\t\ttext_length = )1;/${1}0;/'
+# M27: an empty template is passed over.
+mutate M27 's/if \(length == 0\) \{\n\t\ttemplate = "%N";\n\t\tlength = 2;\n\t\}/if (length == 0)\n\t\treturn 0;/'
+# M28: a locale name with a slash is used.
+mutate M28 's/if \(slash != NULL\)\n\t\treturn;/if (0)\n\t\treturn;/'
+# M29: an empty NLSPATH of catopen is not a template, only the default path follows.
+mutate_catalog M29 's/if \(value != NULL\) \{/if (value != NULL \&\& value[0] != \x27\\0\x27) {/'
+# M30: catopen takes "C" for a locale that is not set.
+mutate_catalog M30 's/if \(locale != NULL && \*locale == \x27\\0\x27\)\n\t\tlocale = NULL;/if (locale == NULL || *locale == \x27\\0\x27)\n\t\tlocale = "C";/'
+# M31: a catalog of NLSPATH without the message does not decide the lookup.
+mutate M31 's/(lookup->plural\);\n\n\t\/\* Accepted: the first valid catalog decides the lookup\. \*\/\n\treturn )1;/${1}lookup->translated != NULL;/'
+# M32: a template that does not fit ends the walk.
+mutate M32 's/(\/\* Offers the pathname, unless the template did not fit\. \*\/\n)(\t\tif \(fits\) \{)/$1\t\tif (!fits)\n\t\t\treturn 0;\n$2/'
+# M33: catopen does not go on to the default path.
+mutate_catalog M33 's/found = __zed_nlspath_search\(CATALOG_DEFAULT_PATH, name, locale,\s+catalog_try_path, &catalog\);/found = 0;/'
+# M34: catopen looks in the default path before NLSPATH.
+mutate_catalog M34 's/(\tvalue = secure_getenv\("NLSPATH"\);)/\tfound = __zed_nlspath_search(CATALOG_DEFAULT_PATH, name, locale, catalog_try_path, &catalog);\n\tif (found)\n\t\treturn catalog;\n$1/'
+# M35: a locale name with no language is used.
+mutate M35 's/if \(locale\[0\] == \x27\\0\x27 \|\| locale\[0\] == \x27_\x27 \|\| locale\[0\] == \x27\.\x27 \|\|\n\t    locale\[0\] == \x27@\x27\)\n\t\treturn;/if (0)\n\t\treturn;/'
+# M36: a dot or an underscore is looked for behind the at sign too.
+mutate M36 's/memchr\(locale, \x27\.\x27, \(size_t\)\(modifier - locale\)\)/memchr(locale, \x27.\x27, whole_length)/; s/memchr\(locale, \x27_\x27, \(size_t\)\(modifier - locale\)\)/memchr(locale, \x27_\x27, whole_length)/'
+# M37: catopen of an empty name fails with EINVAL.
+mutate_catalog M37 's/(\*name == \x27\\0\x27\) \{\n\t\terrno = )ENOENT;/${1}EINVAL;/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"
