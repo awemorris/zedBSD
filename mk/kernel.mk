@@ -96,7 +96,7 @@ KERN_SOURCES := \
 	src/kern/exec/exec-stack.c \
 	src/kern/proc/sandbox.c \
 	src/kern/fault.c \
-	src/kern/user-probe.c \
+	src/kern/test/user-probe.c \
 	src/kern/syscall.c \
 	src/kern/uaccess.c \
 	src/kern/sha256.c \
@@ -104,7 +104,7 @@ KERN_SOURCES := \
 	src/kern/tmpfs/tmpfs-dir.c \
 	src/kern/tmpfs/tmpfs-pages.c \
 	src/kern/tmpfs/tmpfs-slab.c \
-	src/kern/test-checkpoint.c \
+	src/kern/test/test-checkpoint.c \
 	src/kern/vm/swap.c \
 	src/kern/vm/swap-control.c \
 	src/kern/vm/swap-header.c \
