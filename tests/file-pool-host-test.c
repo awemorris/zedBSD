@@ -55,6 +55,7 @@ static void test_relax(void);
 int printf(const char *, ...);
 void abort(void);
 void *calloc(unsigned long, unsigned long);
+void *aligned_alloc(unsigned long, unsigned long);
 void free(void *);
 
 #define CHECK(condition)						\
@@ -72,8 +73,19 @@ void free(void *);
 
 /* What the stubs saw, and what they are told to do. */
 static unsigned alloc_calls;
-static size_t alloc_largest;
 static unsigned release_calls;
+static unsigned calloc_calls;
+static size_t calloc_largest;
+static unsigned pmem_alloc_calls;
+static unsigned pmem_free_calls;
+static size_t pmem_alloc_size;
+static size_t pmem_alloc_align;
+static size_t pmem_free_size;
+static hal_physaddr_t pmem_free_paddr;
+static int pmem_alloc_fails;
+static int pmem_to_kernel_fails;
+static unsigned preempt_depth;
+static unsigned alloc_saw_preempt_on;
 static unsigned alloc_fail_after;
 static int alloc_fail_enabled;
 static int alloc_fail_call = -1;
@@ -122,7 +134,57 @@ kern_logf(const char *format, ...)
 }
 void *
 kern_calloc(unsigned long count, unsigned long size)
-{ return calloc(count, size); }
+{
+	calloc_calls++;
+	if (count * size > calloc_largest)
+		calloc_largest = count * size;
+	return calloc(count, size);
+}
+
+/*
+ * The page allocator.  Its pages start full of 0xA5 so that a chunk that is
+ * not cleared shows, and its address is the pointer itself.
+ */
+int
+hal_pmem_alloc(size_t size, size_t align, hal_physaddr_t *block)
+{
+	void *memory;
+
+	pmem_alloc_calls++;
+	pmem_alloc_size = size;
+	pmem_alloc_align = align;
+	if (pmem_alloc_fails)
+		return HAL_ERR_NOMEM;
+	memory = aligned_alloc(align, (size + align - 1U) / align * align);
+	if (memory == NULL)
+		return HAL_ERR_NOMEM;
+	kern_memset(memory, 0xA5, size);
+	*block = (hal_physaddr_t)memory;
+	return HAL_OK;
+}
+void *
+hal_pmem_to_kernel(hal_physaddr_t paddr)
+{ return pmem_to_kernel_fails ? NULL : (void *)paddr; }
+int
+hal_pmem_free(hal_physaddr_t *block, size_t size)
+{
+	pmem_free_calls++;
+	pmem_free_size = size;
+	pmem_free_paddr = *block;
+	free((void *)*block);
+	return HAL_OK;
+}
+
+/* Preemption: off while a chunk is being taken, and never left off. */
+void
+kern_preempt_disable(void)
+{ preempt_depth++; }
+void
+kern_preempt_enable(void)
+{
+	CHECK(preempt_depth > 0U);
+	preempt_depth--;
+}
 void
 kern_free(void *pointer)
 { free(pointer); }
@@ -199,15 +261,25 @@ struct thread *thread_current(void)
 int vfs_access(const struct inode *inode, const struct ucred *cred, int requested)
 { (void)inode; (void)cred; (void)requested; return 0; }
 
-/* The chunk allocator the pool is given: counts, can fail, and can be re-entered. */
+/* The table allocator the pool is given. */
 static void *
 test_alloc(size_t size)
 {
+	return calloc(1, size);
+}
+
+/* The chunk allocator the pool is given: counts, can fail, and can be re-entered. */
+static void *
+test_chunk_alloc(hal_physaddr_t *paddr)
+{
+	void *chunk;
 	unsigned call;
 
 	call = alloc_calls++;
-	if (size > alloc_largest)
-		alloc_largest = size;
+
+	/* A chunk is taken with preemption off, by a taker counted as growing. */
+	if (preempt_depth == 0U || file_pool.growing == 0U)
+		alloc_saw_preempt_on++;
 	if (alloc_fail_enabled && call >= alloc_fail_after)
 		return NULL;
 
@@ -224,7 +296,9 @@ test_alloc(size_t size)
 	}
 	if (alloc_fail_call >= 0 && (int)call == alloc_fail_call)
 		return NULL;
-	return calloc(1, size);
+	chunk = calloc(1, FILE_POOL_CHUNK * sizeof(struct file_pool_slot));
+	*paddr = (hal_physaddr_t)chunk;
+	return chunk;
 }
 
 static void
@@ -246,6 +320,14 @@ test_release(void *pointer)
 	free(pointer);
 }
 
+static void
+test_chunk_release(void *chunk, hal_physaddr_t paddr)
+{
+	CHECK((hal_physaddr_t)chunk == paddr);
+	release_calls++;
+	free(chunk);
+}
+
 /* Starts a fresh pool of limit places. */
 static void
 pool_fresh(size_t limit)
@@ -257,11 +339,13 @@ pool_fresh(size_t limit)
 
 	/* A test may leave places taken; the pool they came from goes away. */
 	file_pool.used = 0;
-	CHECK(file_pool_setup(limit, test_alloc, test_release) == 0);
+	CHECK(preempt_depth == 0U);
+	CHECK(file_pool_setup(limit, test_alloc, test_release, test_chunk_alloc,
+	    test_chunk_release) == 0);
 
 	/* The table of the chunks is taken by the setup; only chunks are counted. */
 	alloc_calls = 0;
-	alloc_largest = 0;
+	alloc_saw_preempt_on = 0;
 	release_calls = 0;
 }
 
@@ -418,8 +502,7 @@ test_chunk_bytes(void)
 	for (i = 0; i < 3U * 64U; i++)
 		taken[i] = file_pool_take(1);
 	CHECK(alloc_calls > 1U);
-	CHECK(alloc_largest <= KERN_PAGE_SIZE);
-	CHECK(alloc_largest == FILE_POOL_CHUNK * sizeof(struct file_pool_slot));
+	CHECK(alloc_saw_preempt_on == 0U);
 	for (i = 0; i < 3U * 64U; i++)
 		file_pool_put(taken[i]);
 }
@@ -570,6 +653,135 @@ test_failed_chunk_sees_free_list(void)
 	CHECK(file_pool.growing == 0U);
 	CHECK(file_pool.chunk_count == 1U);
 	CHECK(file_pool_used() == 2U);
+}
+
+/*
+ * A chunk is one page taken from the page allocator, cleared, and given back
+ * to it; it is not taken from the kernel heap, whose fixed part is small and
+ * would be used up by chunks that are never returned.
+ */
+static void
+test_chunk_pages(void)
+{
+	struct file *taken[3 * 64];
+	hal_physaddr_t paddr;
+	unsigned char *chunk;
+	unsigned chunks;
+	unsigned i;
+
+	/* One chunk by itself: a cleared page, and the page given back. */
+	pmem_alloc_calls = 0;
+	pmem_free_calls = 0;
+	calloc_calls = 0;
+	chunk = file_pool_chunk_alloc(&paddr);
+	CHECK(chunk != NULL);
+	CHECK(paddr == (hal_physaddr_t)chunk);
+	CHECK(pmem_alloc_calls == 1U);
+	CHECK(pmem_alloc_size == KERN_PAGE_SIZE);
+	CHECK(pmem_alloc_align == KERN_PAGE_SIZE);
+	for (i = 0; i < KERN_PAGE_SIZE; i++)
+		CHECK(chunk[i] == 0U);
+	CHECK(calloc_calls == 0U);
+	file_pool_chunk_release(chunk, paddr);
+	CHECK(pmem_free_calls == 1U);
+	CHECK(pmem_free_paddr == paddr);
+	CHECK(pmem_free_size == KERN_PAGE_SIZE);
+
+	/* No page: no chunk, and nothing to give back. */
+	pmem_free_calls = 0;
+	pmem_alloc_fails = 1;
+	CHECK(file_pool_chunk_alloc(&paddr) == NULL);
+	pmem_alloc_fails = 0;
+	CHECK(pmem_free_calls == 0U);
+
+	/* A page with no kernel address is given back at once. */
+	pmem_to_kernel_fails = 1;
+	CHECK(file_pool_chunk_alloc(&paddr) == NULL);
+	pmem_to_kernel_fails = 0;
+	CHECK(pmem_free_calls == 1U);
+	CHECK(pmem_free_size == KERN_PAGE_SIZE);
+
+	/* A pool made as the kernel makes it: only its table is from the heap. */
+	file_pool.used = 0;
+	CHECK(preempt_depth == 0U);
+	calloc_calls = 0;
+	CHECK(file_pool_setup(1024U, file_pool_table_alloc, test_release,
+	    file_pool_chunk_alloc, file_pool_chunk_release) == 0);
+	CHECK(calloc_calls == 1U);
+	CHECK(calloc_largest >= CHUNKS_FOR(1024U) * sizeof(struct file_pool_chunk));
+	pmem_alloc_calls = 0;
+	pmem_free_calls = 0;
+	calloc_calls = 0;
+	for (i = 0; i < 3U * 64U; i++) {
+		taken[i] = file_pool_take(1);
+		CHECK(taken[i] != NULL);
+	}
+	chunks = CHUNKS_FOR(3U * 64U);
+	CHECK(file_pool.chunk_count == chunks);
+	CHECK(pmem_alloc_calls == chunks);
+	CHECK(pmem_alloc_size == KERN_PAGE_SIZE);
+	CHECK(calloc_calls == 0U);
+	CHECK(preempt_depth == 0U);
+	for (i = 0; i < chunks; i++)
+		CHECK(file_pool.chunks[i].paddr ==
+		    (hal_physaddr_t)file_pool.chunks[i].slots);
+	for (i = 0; i < 3U * 64U; i++)
+		file_pool_put(taken[i]);
+
+	/* Giving the pool up gives every page back. */
+	file_pool_release_all(&file_pool);
+	CHECK(pmem_free_calls == chunks);
+	kern_memset(&file_pool, 0, sizeof(file_pool));
+}
+
+/* A taker is not preempted while its chunk is being taken, and is after. */
+static void
+test_preempt_while_growing(void)
+{
+	struct file *taken;
+
+	pool_fresh(2U * FILE_POOL_CHUNK);
+	taken = file_pool_take(1);
+	CHECK(taken != NULL);
+	CHECK(alloc_calls == 1U);
+	CHECK(alloc_saw_preempt_on == 0U);
+	CHECK(preempt_depth == 0U);
+
+	/* A failed chunk leaves preemption on too. */
+	alloc_fail_enabled = 1;
+	alloc_fail_after = 0;
+	while (file_pool_take(1) != NULL)
+		;
+	alloc_fail_enabled = 0;
+	CHECK(alloc_saw_preempt_on == 0U);
+	CHECK(preempt_depth == 0U);
+
+	/* A full pool leaves it on too. */
+	while (file_pool_take(1) != NULL)
+		;
+	CHECK(file_pool_take(1) == NULL);
+	CHECK(alloc_saw_preempt_on == 0U);
+	CHECK(preempt_depth == 0U);
+}
+
+/* A pool that is taking a chunk is not set up again under the taker. */
+static void
+test_setup_refuses_growing(void)
+{
+	struct file_pool_state before;
+
+	pool_fresh(256U);
+	file_pool.growing = 1U;
+	before = file_pool;
+	CHECK(file_pool_setup(512U, test_alloc, test_release, test_chunk_alloc,
+	    test_chunk_release) == EBUSY);
+	CHECK(file_pool.chunks == before.chunks);
+	CHECK(file_pool.limit == 256U);
+	CHECK(file_pool.growing == 1U);
+	file_pool.growing = 0U;
+	CHECK(file_pool_setup(512U, test_alloc, test_release, test_chunk_alloc,
+	    test_chunk_release) == 0);
+	CHECK(file_pool.limit == 512U);
 }
 
 static void
@@ -738,17 +950,25 @@ test_init(void)
 
 	/* A pool that holds a place is not set up again. */
 	file = file_alloc();
-	CHECK(file_pool_setup(256U, test_alloc, test_release) == EBUSY);
+	CHECK(file_pool_setup(256U, test_alloc, test_release, test_chunk_alloc,
+	    test_chunk_release) == EBUSY);
 	CHECK(file_pool.limit == 16384U);
 	CHECK(file_pool.chunk_max == CHUNKS_FOR(16384U));
 	file_free(file);
 
 	/* Bad arguments. */
-	CHECK(file_pool_setup(FILE_POOL_CHUNK - 1U, test_alloc, test_release) == EINVAL);
-	CHECK(file_pool_setup(256U, NULL, test_release) == EINVAL);
-	CHECK(file_pool_setup(256U, test_alloc, NULL) == EINVAL);
+	CHECK(file_pool_setup(FILE_POOL_CHUNK - 1U, test_alloc, test_release,
+	    test_chunk_alloc, test_chunk_release) == EINVAL);
+	CHECK(file_pool_setup(256U, NULL, test_release, test_chunk_alloc,
+	    test_chunk_release) == EINVAL);
+	CHECK(file_pool_setup(256U, test_alloc, NULL, test_chunk_alloc,
+	    test_chunk_release) == EINVAL);
+	CHECK(file_pool_setup(256U, test_alloc, test_release, NULL,
+	    test_chunk_release) == EINVAL);
+	CHECK(file_pool_setup(256U, test_alloc, test_release, test_chunk_alloc,
+	    NULL) == EINVAL);
 	CHECK(file_pool_setup(FILE_POOL_LIMIT_MAX + 64U, test_alloc,
-	    test_release) == EINVAL);
+	    test_release, test_chunk_alloc, test_chunk_release) == EINVAL);
 
 	/* A pool that is given up gives nothing. */
 	pool_teardown();
@@ -1071,6 +1291,9 @@ main(void)
 	test_growing_counts();
 	test_last_chunk_wait();
 	test_failed_chunk_sees_free_list();
+	test_chunk_pages();
+	test_preempt_while_growing();
+	test_setup_refuses_growing();
 	test_used_and_walk();
 	test_random_run();
 	test_file_alloc();
@@ -1080,6 +1303,7 @@ main(void)
 	test_create_pseudo();
 	test_open_resolved();
 	pool_teardown();
+	CHECK(preempt_depth == 0U);
 	printf("file-pool-host-test: PASS\n");
 	return 0;
 }

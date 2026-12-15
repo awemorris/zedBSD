@@ -104,7 +104,7 @@ mutate M21 's/if \(file_pool\.growing == 0U\) \{/if (1) {/'
 # M22: a taker whose chunk failed does not look at the free list.
 mutate M22 's/if \(file_pool\.free_list != NULL\)\n\t\t\t\tcontinue;//'
 # M23: a chunk is twice as large as a page.
-mutate M23 's/file_pool\.alloc\(FILE_POOL_CHUNK \* sizeof\(\*chunk\)\)/file_pool.alloc(2U * FILE_POOL_CHUNK * sizeof(*chunk))/'
+mutate M23 's/hal_pmem_alloc\(KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr\)/hal_pmem_alloc(2U * KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr)/'
 # M24: the chunks of a limit are counted rounded down.
 mutate M24 's/\(limit \+ FILE_POOL_CHUNK - 1U\) \/ FILE_POOL_CHUNK/limit \/ FILE_POOL_CHUNK/'
 
@@ -135,6 +135,23 @@ mutate M35 's/if \(number > computed\)\n\t\treturn computed;//'
 mutate M36 's/given \? " \(boot parameter\)" : ""/""/'
 # M37: file.limit= is not looked at.
 mutate M37 's/limit = file_pool_limit_given\(limit, text, &given\);/given = 0;/'
+
+# M38: a chunk comes from the kernel heap, not the page allocator.
+mutate M38 's/if \(hal_pmem_alloc\(KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr\) != HAL_OK\)\n\t\treturn NULL;/*paddr = 0;\n\treturn kern_calloc(1, KERN_PAGE_SIZE);/'
+# M39: the page of a chunk is not given back.
+mutate M39 's/\(void\)hal_pmem_free\(&paddr, KERN_PAGE_SIZE\);//'
+# M40: the page of a chunk is not cleared.
+mutate M40 's/kern_memset\(chunk, 0, KERN_PAGE_SIZE\);//'
+# M41: a page with no kernel address is not given back.
+mutate M41 's/\(void\)hal_pmem_free\(paddr, KERN_PAGE_SIZE\);//'
+# M42: a taker is not stopped from being preempted while it takes a chunk.
+mutate M42 's/kern_preempt_disable\(\);//'
+# M43: preemption is not let on again.
+mutate M43 's/if \(preempt_off\)\n\t\tkern_preempt_enable\(\);//'
+# M44: a pool that is taking a chunk may be set up again.
+mutate M44 's/ \|\| file_pool\.growing != 0U\)\) \{/)) {/'
+# M45: the address of a chunk's page is not kept.
+mutate M45 's/file_pool\.chunks\[file_pool\.chunk_count\]\.paddr = paddr;//'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
