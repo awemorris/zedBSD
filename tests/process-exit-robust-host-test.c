@@ -125,9 +125,6 @@ sched_exit_current(void)
 }
 
 /* What the stubs saw. */
-static unsigned woken_count;
-static struct thread *woken_thread;
-static unsigned child_wake_count;
 static struct thread *step_threads[8];
 static int step_values[8];
 static unsigned step_count;
@@ -145,16 +142,13 @@ hal_task_set_single_step(hal_task_t task, int enable)
 void
 sched_wakeup(struct thread *thread)
 {
-	/* The resume is made outside the tree lock. */
-	woken_thread = thread;
-	woken_count++;
+	(void)thread;
 }
 
 void
 waitq_wake_all(struct wait_queue *queue)
 {
 	(void)queue;
-	child_wake_count++;
 }
 
 uint64_t waitq_sequence(const struct wait_queue *queue)
@@ -190,21 +184,11 @@ void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
 
-#define STOP_SET ((sigset_t)1 << ((unsigned)SIGSTOP - 1U))
-
-/* The discard of the attach's SIGSTOP, with the resumes made before it. */
-static unsigned discard_count;
-static struct process *discard_process;
-static sigset_t discard_set;
-static unsigned discard_woken;
-
 void
 signal_discard_process(struct process *process, sigset_t set)
 {
-	discard_count++;
-	discard_process = process;
-	discard_set = set;
-	discard_woken = woken_count;
+	(void)process;
+	(void)set;
 }
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)

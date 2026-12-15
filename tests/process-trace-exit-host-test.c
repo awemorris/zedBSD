@@ -125,7 +125,6 @@ sched_exit_current(void)
 /* What the stubs saw. */
 static unsigned woken_count;
 static struct thread *woken_thread;
-static unsigned child_wake_count;
 static struct thread *step_threads[8];
 static int step_values[8];
 static unsigned step_count;
@@ -152,7 +151,6 @@ void
 waitq_wake_all(struct wait_queue *queue)
 {
 	(void)queue;
-	child_wake_count++;
 }
 
 uint64_t waitq_sequence(const struct wait_queue *queue)
@@ -333,7 +331,6 @@ world_init(void)
 	step_count = 0;
 	woken_count = 0;
 	woken_thread = NULL;
-	child_wake_count = 0;
 	discard_count = 0;
 	discard_process = NULL;
 	discard_set = 0;
