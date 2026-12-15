@@ -12,7 +12,7 @@
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 SRC=$ROOT/src/kern/proc/signal.c
-WORK=${1:-${TMPDIR:-/tmp}/signal-fatal-mut}
+WORK=${1:-${TMPDIR:-build/tmp}/signal-fatal-mut}
 CC=${CC:-clang}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
@@ -50,8 +50,11 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
 	if build_run "$id" "$WORK/$id.c"; then
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
+	elif grep -q '^FAIL ' "$WORK/$id.log"; then
+		echo "$id: KILLED ($(grep -m1 '^FAIL ' "$WORK/$id.log"))"
 	else
-		echo "$id: KILLED"
+		echo "$id: FAILED WITHOUT A CHECK"
+		survived=$((survived + 1))
 	fi
 }
 
@@ -69,6 +72,29 @@ mutate m2 '	if (signal_kill_pending_locked(thread) ||' \
 mutate m3 'process->state == PROCESS_EXITING)
 		fatal = SIGNAL_FATAL_KILL;' '0)
 		fatal = SIGNAL_FATAL_KILL;'
+
+# m4: a signal another thread's sigtimedwait() claims still counts.
+mutate m4 '(process->signal_pending & ~signal_wait_claims_locked(process))) &' \
+	'(process->signal_pending)) &'
+# m5: the signal mask does not hide a signal.
+mutate m5 '	    ~thread->signal_mask;
+	pending |=' '	    ~0UL;
+	pending |='
+# m6: an ignored signal counts.
+mutate m6 '		if (action->handler == (uintptr_t)SIG_IGN ||
+		    (action->handler == (uintptr_t)SIG_DFL &&
+		     signal_ignored_default(signo)))
+			continue;
+		return 1;' '		if (action->handler == (uintptr_t)SIG_IGN)
+			continue;
+		return 1;'
+# m7: a signal the default action ignores counts.
+mutate m7 '		    (action->handler == (uintptr_t)SIG_DFL &&
+		     signal_ignored_default(signo)))
+			continue;
+		return 1;' '		    0)
+			continue;
+		return 1;'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
