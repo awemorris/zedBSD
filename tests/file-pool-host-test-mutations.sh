@@ -3,22 +3,32 @@
 #
 #   sh tests/file-pool-host-test-mutations.sh [WORKDIR]
 #
+# Nothing is removed: without a WORKDIR a new directory is made under
+# build/tmp each run, and its path is printed.  A WORKDIR must be one that
+# holds no result of an earlier run.
+#
 # Each mutation changes one thing in a copy of src/kern/file.c; the test must
 # FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and exits 1 if any
 # mutation survived, did not apply, or did not build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-WORK=${1:-$ROOT/build/tmp/file-pool-mut}
+mkdir -p "$ROOT/build/tmp"
+WORK=${1:-$(mktemp -d "$ROOT/build/tmp/file-pool-mut.XXXXXX")}
 RES=$(clang -print-resource-dir)
 mkdir -p "$WORK"
+echo "work directory: $WORK"
 survived=0
 
 # mutate ID PERL-EXPRESSION: applies the expression to a copy of file.c and runs the test.
 mutate() {
 	id=$1
 	expr=$2
-	rm -rf "${WORK:?}/$id"
+	if ! mkdir "$WORK/$id"; then
+		echo "$id: WORK DIRECTORY NOT NEW"
+		survived=$((survived + 1))
+		return
+	fi
 	mkdir -p "$WORK/$id/src/kern" "$WORK/$id/tests"
 	cp "$ROOT/src/kern/file-alloc-retry.h" "$WORK/$id/src/kern/"
 	cp "$ROOT/src/kern/file.c" "$WORK/$id/src/kern/file.c"
@@ -39,7 +49,7 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	if timeout 60 "$WORK/$id/test" >"$WORK/$id/run.log" 2>&1; then
+	if timeout 20 "$WORK/$id/test" >"$WORK/$id/run.log" 2>&1; then
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
 	else
@@ -63,8 +73,8 @@ mutate M6 's/if \(limit > FILE_POOL_LIMIT_MAX\)\n\t\tlimit = FILE_POOL_LIMIT_MAX
 mutate M7 's/file_pool\.used\+\+;//'
 # M8: the count of chunks being taken is not raised.
 mutate M8 's/file_pool\.growing\+\+;//'
-# M9: the limit is not rounded down to whole chunks.
-mutate M9 's/limit -= limit % FILE_POOL_CHUNK;//'
+# M9: the limit is the places of the chunks, not the limit itself.
+mutate M9 's/file_pool\.used >= file_pool\.limit \|\|/file_pool.used >= file_pool.chunk_max * FILE_POOL_CHUNK ||/'
 # M10: a place taken is not marked used.
 mutate M10 's/slot->used = 1U;//'
 # M11: a place is given back whether or not it is taken.
@@ -72,10 +82,10 @@ mutate M11 's/if \(slot->used != 0U\) \{/if (1) {/'
 # M12: one place for every 32 KiB instead of 64 KiB.
 mutate M12 's/#define FILE_POOL_BYTES_PER_FILE 65536U/#define FILE_POOL_BYTES_PER_FILE 32768U/'
 # M13: a failed chunk is not reported.
-mutate M13 's/if \(chunk == NULL\) \{\n\t\t\tspin_unlock_irqrestore\(&file_pool_lock, irq\);\n\t\t\treturn NULL;\n\t\t\}//'
+mutate M13 's/if \(chunk == NULL\) \{/if (0) {/'
 
 # M14: an unprivileged taker may take the reserve.
-mutate M14 's/\(!privileged && file_pool\.used >= slots - file_pool\.reserve\)/(0)/'
+mutate M14 's/\(!privileged &&\n\t\t    file_pool\.used >= file_pool\.limit - file_pool\.reserve\)/(0)/'
 # M15: the reserve has no least size.
 mutate M15 's/if \(reserve < FILE_POOL_RESERVE_MIN\)\n\t\treserve = FILE_POOL_RESERVE_MIN;//'
 # M16: the superuser is the one that may not take the reserve.
@@ -88,6 +98,15 @@ mutate M18 's/if \(reserve > slots \/ 4U\)\n\t\treserve = slots \/ 4U;//'
 mutate M19 's/return file_alloc_as\(1\);/return file_alloc_as(0);/'
 # M20: a missing credential takes the thread's credential no more.
 mutate M20 's/if \(cred == NULL\)\n\t\tcred = cred_current\(\);//'
+
+# M21: a taker that finds the last chunk being taken reports a full pool.
+mutate M21 's/if \(file_pool\.growing == 0U\) \{/if (1) {/'
+# M22: a taker whose chunk failed does not look at the free list.
+mutate M22 's/if \(file_pool\.free_list != NULL\)\n\t\t\t\tcontinue;//'
+# M23: a chunk is twice as large as a page.
+mutate M23 's/file_pool\.alloc\(FILE_POOL_CHUNK \* sizeof\(\*chunk\)\)/file_pool.alloc(2U * FILE_POOL_CHUNK * sizeof(*chunk))/'
+# M24: the chunks of a limit are counted rounded down.
+mutate M24 's/\(limit \+ FILE_POOL_CHUNK - 1U\) \/ FILE_POOL_CHUNK/limit \/ FILE_POOL_CHUNK/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"

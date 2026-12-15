@@ -33,6 +33,16 @@
  * The last line is "file-pool-host-test: PASS".
  */
 
+/*
+ * A taker that finds the last chunk being taken looks again after a relax;
+ * the test makes that relax do what the other taker would have done.
+ */
+#include "kern/atomic.h"
+#include "hal/hal.h"
+#undef hal_atomic_relax
+#define hal_atomic_relax() test_relax()
+static void test_relax(void);
+
 #include "../src/kern/file.c"
 
 int printf(const char *, ...);
@@ -50,12 +60,20 @@ void free(void *);
 		}							\
 	} while (0)
 
+/* How many chunks a pool of n places is taken in. */
+#define CHUNKS_FOR(n) (((n) + FILE_POOL_CHUNK - 1U) / FILE_POOL_CHUNK)
+
 /* What the stubs saw, and what they are told to do. */
 static unsigned alloc_calls;
+static size_t alloc_largest;
 static unsigned release_calls;
 static unsigned alloc_fail_after;
 static int alloc_fail_enabled;
+static int alloc_fail_call = -1;
+static unsigned relax_calls;
+static int relax_ends_grower;
 static int nested_take;
+static int nested_other_grower;
 static struct file *nested_result;
 static unsigned long stub_physical_total;
 static unsigned log_calls;
@@ -100,13 +118,37 @@ test_alloc(size_t size)
 	unsigned call;
 
 	call = alloc_calls++;
+	if (size > alloc_largest)
+		alloc_largest = size;
 	if (alloc_fail_enabled && call >= alloc_fail_after)
 		return NULL;
+
+	/* Another taker comes in while this chunk is being taken. */
 	if (nested_take) {
 		nested_take = 0;
+		if (nested_other_grower) {
+			/* A third taker is taking a chunk too, and fails at it. */
+			nested_other_grower = 0;
+			file_pool.growing++;
+			relax_ends_grower = 1;
+		}
 		nested_result = file_pool_take(1);
 	}
+	if (alloc_fail_call >= 0 && (int)call == alloc_fail_call)
+		return NULL;
 	return calloc(1, size);
+}
+
+static void
+test_relax(void)
+{
+	relax_calls++;
+
+	/* The taker the others wait for gives up: its chunk is not coming. */
+	if (relax_ends_grower) {
+		relax_ends_grower = 0;
+		file_pool.growing--;
+	}
 }
 
 static void
@@ -121,6 +163,9 @@ static void
 pool_fresh(size_t limit)
 {
 	alloc_fail_enabled = 0;
+	alloc_fail_call = -1;
+	relax_ends_grower = 0;
+	nested_other_grower = 0;
 
 	/* A test may leave places taken; the pool they came from goes away. */
 	file_pool.used = 0;
@@ -128,7 +173,16 @@ pool_fresh(size_t limit)
 
 	/* The table of the chunks is taken by the setup; only chunks are counted. */
 	alloc_calls = 0;
+	alloc_largest = 0;
 	release_calls = 0;
+}
+
+/* Gives a pool up: every chunk and the table of them, and the pool is empty. */
+static void
+pool_teardown(void)
+{
+	file_pool_release_all(&file_pool);
+	kern_memset(&file_pool, 0, sizeof(file_pool));
 }
 
 static unsigned visited;
@@ -150,8 +204,8 @@ test_limit_table(void)
 	CHECK(file_pool_limit_for_memory(1ULL << 30) == 16384U);
 	CHECK(file_pool_limit_for_memory(4ULL << 30) == 65536U);
 
-	/* A real machine: 8259325952 bytes gives 126029, rounded down to chunks. */
-	CHECK(file_pool_limit_for_memory(8259325952ULL) == 126016U);
+	/* A real machine: 8259325952 bytes gives 126027 places. */
+	CHECK(file_pool_limit_for_memory(8259325952ULL) == 126027U);
 
 	/* The largest table is 1048576 places, from 64 GiB up. */
 	CHECK(file_pool_limit_for_memory(64ULL << 30) == 1048576U);
@@ -177,7 +231,8 @@ test_limit_and_reserve(void)
 	unsigned i;
 
 	pool_fresh(256U);
-	CHECK(file_pool.chunk_max == 4U);
+	CHECK(file_pool.chunk_max == CHUNKS_FOR(256U));
+	CHECK(file_pool.limit == 256U);
 	CHECK(file_pool.reserve == 32U);
 	CHECK(file_pool_used() == 0U);
 
@@ -197,7 +252,7 @@ test_limit_and_reserve(void)
 	CHECK(file_pool_take(1) == NULL);
 	CHECK(file_pool_take(0) == NULL);
 	CHECK(file_pool_used() == 256U);
-	CHECK(alloc_calls == 4U);
+	CHECK(alloc_calls == CHUNKS_FOR(256U));
 
 	/* All 256 places are different. */
 	for (i = 0; i < 256U; i++) {
@@ -222,7 +277,7 @@ test_limit_and_reserve(void)
 	taken[0] = file_pool_take(0);
 	CHECK(taken[0] != NULL);
 	CHECK(file_pool_take(0) == NULL);
-	CHECK(alloc_calls == 4U);
+	CHECK(alloc_calls == CHUNKS_FOR(256U));
 
 	/* Gives everything back. */
 	for (i = 0; i < 256U; i++) {
@@ -231,6 +286,54 @@ test_limit_and_reserve(void)
 		file_pool_put(taken[i]);
 	}
 	CHECK(file_pool_used() == 0U);
+}
+
+/* A pool whose limit is no whole number of chunks still holds exactly its limit. */
+static void
+test_exact_limit(void)
+{
+	struct file *taken[112];
+	unsigned i;
+
+	pool_fresh(100U);
+	CHECK(file_pool.limit == 100U);
+	CHECK(file_pool.chunk_max == CHUNKS_FOR(100U));
+	CHECK(file_pool.reserve == 25U);
+	for (i = 0; i < 75U; i++) {
+		taken[i] = file_pool_take(0);
+		CHECK(taken[i] != NULL);
+	}
+	CHECK(file_pool_take(0) == NULL);
+	for (i = 75U; i < 100U; i++) {
+		taken[i] = file_pool_take(1);
+		CHECK(taken[i] != NULL);
+	}
+	CHECK(file_pool_take(1) == NULL);
+	CHECK(file_pool_used() == 100U);
+	for (i = 0; i < 100U; i++)
+		file_pool_put(taken[i]);
+	CHECK(file_pool_used() == 0U);
+}
+
+/* A chunk is never more than one page of memory. */
+static void
+test_chunk_bytes(void)
+{
+	struct file *taken[3 * 64];
+	unsigned i;
+
+	CHECK(FILE_POOL_CHUNK >= 1U);
+	CHECK(FILE_POOL_CHUNK * sizeof(struct file_pool_slot) <= KERN_PAGE_SIZE);
+	CHECK((FILE_POOL_CHUNK + 1U) * sizeof(struct file_pool_slot) >
+	    KERN_PAGE_SIZE);
+	pool_fresh(1024U);
+	for (i = 0; i < 3U * 64U; i++)
+		taken[i] = file_pool_take(1);
+	CHECK(alloc_calls > 1U);
+	CHECK(alloc_largest <= KERN_PAGE_SIZE);
+	CHECK(alloc_largest == FILE_POOL_CHUNK * sizeof(struct file_pool_slot));
+	for (i = 0; i < 3U * 64U; i++)
+		file_pool_put(taken[i]);
 }
 
 static void
@@ -247,8 +350,8 @@ test_chunks_on_demand(void)
 		/* The chunks taken are those the places taken need. */
 		CHECK(alloc_calls == (i + FILE_POOL_CHUNK) / FILE_POOL_CHUNK);
 	}
-	CHECK(alloc_calls == 3U);
-	CHECK(file_pool.chunk_count == 3U);
+	CHECK(alloc_calls == CHUNKS_FOR(130U));
+	CHECK(file_pool.chunk_count == CHUNKS_FOR(130U));
 
 	/* Places given back are used again before another chunk is taken. */
 	for (i = 0; i < 130U; i++)
@@ -257,15 +360,15 @@ test_chunks_on_demand(void)
 		taken[i] = file_pool_take(1);
 		CHECK(taken[i] != NULL);
 	}
-	CHECK(alloc_calls == 3U);
+	CHECK(alloc_calls == CHUNKS_FOR(130U));
 
 	/* Giving the pool up releases every chunk and the table of them. */
 	for (i = 0; i < 130U; i++)
 		file_pool_put(taken[i]);
 	CHECK(file_pool_used() == 0U);
 	release_calls = 0;
-	file_pool_teardown();
-	CHECK(release_calls == 4U);
+	pool_teardown();
+	CHECK(release_calls == CHUNKS_FOR(130U) + 1U);
 	CHECK(file_pool.chunks == NULL);
 }
 
@@ -312,21 +415,73 @@ test_growing_counts(void)
 	struct file *taken;
 	unsigned i;
 
-	/* A taker that arrives while the only chunk is being taken gets NULL. */
-	pool_fresh(64U);
+	/* A taker that arrives while a chunk is being taken takes its own. */
+	pool_fresh(2U * FILE_POOL_CHUNK);
 	nested_take = 1;
-	nested_result = (struct file *)1;
+	nested_result = NULL;
 	taken = file_pool_take(1);
 	CHECK(taken != NULL);
-	CHECK(nested_result == NULL);
+	CHECK(nested_result != NULL);
+	CHECK(nested_result != taken);
 	CHECK(file_pool.growing == 0U);
-	CHECK(file_pool.chunk_count == 1U);
-	CHECK(alloc_calls == 1U);
+	CHECK(file_pool.chunk_count == 2U);
+	CHECK(alloc_calls == 2U);
+	CHECK(relax_calls == 0U);
 
-	/* The pool still holds all its 64 places. */
-	for (i = 1; i < 64U; i++)
+	/* The pool holds all its places, and no more. */
+	for (i = 2; i < 2U * FILE_POOL_CHUNK; i++)
 		CHECK(file_pool_take(1) != NULL);
 	CHECK(file_pool_take(1) == NULL);
+	CHECK(relax_calls == 0U);
+}
+
+/*
+ * A taker that finds no place free, and every chunk the pool may have being
+ * taken, waits for the one taking it instead of reporting a full pool.
+ */
+static void
+test_last_chunk_wait(void)
+{
+	struct file *taken;
+	unsigned i;
+
+	pool_fresh(2U * FILE_POOL_CHUNK);
+	nested_take = 1;
+	nested_other_grower = 1;
+	nested_result = NULL;
+	relax_calls = 0;
+	taken = file_pool_take(1);
+	CHECK(taken != NULL);
+	CHECK(nested_result != NULL);
+	CHECK(relax_calls == 1U);
+	CHECK(file_pool.growing == 0U);
+	CHECK(file_pool.chunk_count == 2U);
+	for (i = 2; i < 2U * FILE_POOL_CHUNK; i++)
+		CHECK(file_pool_take(1) != NULL);
+
+	/* A pool that is full with nothing being taken does not wait. */
+	relax_calls = 0;
+	CHECK(file_pool_take(1) == NULL);
+	CHECK(relax_calls == 0U);
+}
+
+/* A taker whose chunk cannot be had finds the places another one brought. */
+static void
+test_failed_chunk_sees_free_list(void)
+{
+	struct file *taken;
+
+	pool_fresh(2U * FILE_POOL_CHUNK);
+	nested_take = 1;
+	nested_result = NULL;
+	alloc_fail_call = 0;
+	taken = file_pool_take(1);
+	alloc_fail_call = -1;
+	CHECK(taken != NULL);
+	CHECK(nested_result != NULL);
+	CHECK(file_pool.growing == 0U);
+	CHECK(file_pool.chunk_count == 1U);
+	CHECK(file_pool_used() == 2U);
 }
 
 static void
@@ -471,12 +626,13 @@ test_init(void)
 	/* A machine of 1 GiB gets 16384 places, taken as it needs them. */
 	stub_physical_total = 1UL << 30;
 	pool_fresh(256U);
-	file_pool_teardown();
+	pool_teardown();
 	CHECK(file_pool.chunks == NULL);
 
 	log_calls = 0;
 	CHECK(file_pool_init() == 0);
-	CHECK(file_pool.chunk_max * FILE_POOL_CHUNK == 16384U);
+	CHECK(file_pool.limit == 16384U);
+	CHECK(file_pool.chunk_max == CHUNKS_FOR(16384U));
 	CHECK(file_pool.reserve == 512U);
 	CHECK(log_calls == 1U);
 
@@ -493,18 +649,19 @@ test_init(void)
 	/* A pool that holds a place is not set up again. */
 	file = file_alloc();
 	CHECK(file_pool_setup(256U, test_alloc, test_release) == EBUSY);
-	CHECK(file_pool.chunk_max * FILE_POOL_CHUNK == 16384U);
+	CHECK(file_pool.limit == 16384U);
+	CHECK(file_pool.chunk_max == CHUNKS_FOR(16384U));
 	file_free(file);
 
 	/* Bad arguments. */
-	CHECK(file_pool_setup(63U, test_alloc, test_release) == EINVAL);
+	CHECK(file_pool_setup(FILE_POOL_CHUNK - 1U, test_alloc, test_release) == EINVAL);
 	CHECK(file_pool_setup(256U, NULL, test_release) == EINVAL);
 	CHECK(file_pool_setup(256U, test_alloc, NULL) == EINVAL);
 	CHECK(file_pool_setup(FILE_POOL_LIMIT_MAX + 64U, test_alloc,
 	    test_release) == EINVAL);
 
 	/* A pool that is given up gives nothing. */
-	file_pool_teardown();
+	pool_teardown();
 	CHECK(file_pool.chunks == NULL);
 	CHECK(file_pool_take(1) == NULL);
 	CHECK(file_alloc() == NULL);
@@ -516,14 +673,18 @@ main(void)
 	test_limit_table();
 	test_reserve();
 	test_limit_and_reserve();
+	test_exact_limit();
+	test_chunk_bytes();
 	test_chunks_on_demand();
 	test_alloc_failure();
 	test_growing_counts();
+	test_last_chunk_wait();
+	test_failed_chunk_sees_free_list();
 	test_used_and_walk();
 	test_random_run();
 	test_file_alloc();
 	test_init();
-	file_pool_teardown();
+	pool_teardown();
 	printf("file-pool-host-test: PASS\n");
 	return 0;
 }
