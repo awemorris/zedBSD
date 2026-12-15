@@ -22,14 +22,25 @@
 #include "zomp_ws.h"
 
 /*
+ * A 64-bit counter is only used where the target's 64-bit atomic operations
+ * are lock-free; a target where the pointer width missed that is stopped
+ * here (the compiler's own macro: 2 means always lock-free).
+ */
+#if !ZOMP_WS_NARROW && defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#error "64-bit atomic operations are not always lock-free: the worksharing counters must be 32 bits wide"
+#endif
+
+/*
  * The forward declarations of the file's own helpers.
  */
 static void ws_lock(pthread_mutex_t *mutex);
 static void ws_unlock(pthread_mutex_t *mutex);
+static int ws_count_is_wide(uint64_t count);
 static void ws_fill(struct zomp_ws *ws, uint64_t seq, uint32_t refs, uint32_t kind, uint32_t schedule, uint64_t count, uint64_t chunk);
 static int next_static(struct zomp_thread *thr, uint64_t *begin, uint64_t *end);
 static int next_dynamic(struct zomp_ws *ws, uint64_t *begin, uint64_t *end);
 static int next_guided(struct zomp_ws *ws, uint32_t threads, uint64_t *begin, uint64_t *end);
+static int next_locked(struct zomp_team *team, struct zomp_ws *ws, uint32_t kind, uint64_t *begin, uint64_t *end);
 
 /*
  * Resolves a loop's schedule argument into the kind and the chunk it runs with.
@@ -381,11 +392,17 @@ __zomp_ws_next(
 	thr = zomp_self_get();
 	ws = thr->cur.ws_cur;
 
-	/* Hands out the next chunk by the loop's kind. */
-	if (thr->cur.ws_kind == ZOMP_SCHED_DYNAMIC && ws != NULL)
+	/* Hands out the next chunk by the loop's kind; a descriptor whose count does not fit a counter is counted under the team's lock. */
+	if (thr->cur.ws_kind == ZOMP_SCHED_DYNAMIC && ws != NULL) {
+		if (ws->wide != 0)
+			return next_locked(thr->cur.team, ws, ZOMP_SCHED_DYNAMIC, begin, end);
 		return next_dynamic(ws, begin, end);
-	if (thr->cur.ws_kind == ZOMP_SCHED_GUIDED && ws != NULL)
+	}
+	if (thr->cur.ws_kind == ZOMP_SCHED_GUIDED && ws != NULL) {
+		if (ws->wide != 0)
+			return next_locked(thr->cur.team, ws, ZOMP_SCHED_GUIDED, begin, end);
 		return next_guided(ws, thr->cur.team->size, begin, end);
+	}
 	if (thr->cur.ws_kind == ZOMP_SCHED_STATIC)
 		return next_static(thr, begin, end);
 
@@ -517,6 +534,26 @@ ws_unlock(
 }
 
 /*
+ * Reports whether a loop's count is too large for a descriptor's counters.
+ *
+ * Values referenced: [OMP52] 4.4.2 (the iteration count of a loop over a
+ * long long may exceed 2^32 - 1).
+ */
+static int
+ws_count_is_wide(
+	uint64_t count)
+{
+#if ZOMP_WS_NARROW
+	/* Reports that the count does not fit a 32-bit counter. */
+	return count > ZOMP_WS_WORD_MAX;
+#else
+	/* A 64-bit counter holds every count; no comparison is possible (the type's range), so none is made. */
+	UNUSED_PARAMETER(count);
+	return 0;
+#endif
+}
+
+/*
  * Writes the fields of a descriptor that a thread has just taken or made.
  */
 static void
@@ -538,9 +575,14 @@ ws_fill(
 	ws->chunk = chunk;
 	ws->link = NULL;
 
-	/* Starts the shared counters at the first iteration. */
+	/* Records whether the loop counts in the wide fields. */
+	ws->wide = (uint32_t)ws_count_is_wide(count);
+
+	/* Starts the shared counters at the first iteration; a reused descriptor is reset in full. */
 	atomic_store_explicit(&ws->next, 0, memory_order_relaxed);
 	atomic_store_explicit(&ws->ordered_next, 0, memory_order_relaxed);
+	ws->next_wide = 0;
+	ws->ordered_wide = 0;
 }
 
 /*
@@ -585,7 +627,7 @@ next_dynamic(
 	uint64_t *begin,
 	uint64_t *end)
 {
-	uint64_t old;
+	zomp_ws_word old;
 	uint64_t take;
 
 	/* Takes a chunk from the shared counter by compare-and-swap. */
@@ -602,9 +644,9 @@ next_dynamic(
 		zomp_jitter();
 
 		/* Claims the chunk; on failure old holds the counter's new value and the loop looks again. */
-		if (atomic_compare_exchange_weak_explicit(&ws->next, &old, old + take, memory_order_relaxed, memory_order_relaxed)) {
+		if (atomic_compare_exchange_weak_explicit(&ws->next, &old, (zomp_ws_word)(old + take), memory_order_relaxed, memory_order_relaxed)) {
 			*begin = old;
-			*end = old + take;
+			*end = (uint64_t)old + take;
 			return 1;
 		}
 	}
@@ -620,7 +662,7 @@ next_guided(
 	uint64_t *begin,
 	uint64_t *end)
 {
-	uint64_t old;
+	zomp_ws_word old;
 	uint64_t take;
 
 	/* Takes a chunk from the shared counter by compare-and-swap. */
@@ -635,10 +677,69 @@ next_guided(
 		zomp_jitter();
 
 		/* Claims the chunk; on failure old holds the counter's new value and the loop looks again. */
-		if (atomic_compare_exchange_weak_explicit(&ws->next, &old, old + take, memory_order_relaxed, memory_order_relaxed)) {
+		if (atomic_compare_exchange_weak_explicit(&ws->next, &old, (zomp_ws_word)(old + take), memory_order_relaxed, memory_order_relaxed)) {
 			*begin = old;
-			*end = old + take;
+			*end = (uint64_t)old + take;
 			return 1;
 		}
 	}
+}
+
+/*
+ * Hands out the next chunk of a dynamic or guided schedule whose count does
+ * not fit a counter: the plain 64-bit counter moves under the team's lock.
+ *
+ * A team of one has no lock (its mutex is not initialized) and one thread,
+ * so it counts without one.
+ *
+ * Procedure referenced: self-scheduling under a lock, the oldest form of
+ * [KW85] Kruskal and Weiss, IEEE TSE 11(10) 1985.
+ */
+static int
+next_locked(
+	struct zomp_team *team,
+	struct zomp_ws *ws,
+	uint32_t kind,
+	uint64_t *begin,
+	uint64_t *end)
+{
+	uint64_t old;
+	uint64_t take;
+
+	/* Takes the team's lock; a team of two or more always has its mutexes ready. */
+	if (team->size > 1) {
+		if (team->sync_ready == 0)
+			zomp_fatal("worksharing lock taken before the team's mutexes are ready");
+		zomp_jitter();
+		ws_lock(&team->ws_mutex);
+	}
+
+	/* Reports that nothing is left. */
+	old = ws->next_wide;
+	if (old >= ws->count) {
+		if (team->size > 1)
+			ws_unlock(&team->ws_mutex);
+		return 0;
+	}
+
+	/* Sizes the chunk by the kind. */
+	if (kind == ZOMP_SCHED_GUIDED) {
+		take = zomp_ws_guided_take(ws->count - old, team->size, ws->chunk);
+	} else {
+		take = ws->count - old;
+		if (take > ws->chunk)
+			take = ws->chunk;
+	}
+
+	/* Claims the chunk and releases the lock. */
+	ws->next_wide = old + take;
+	if (team->size > 1) {
+		ws_unlock(&team->ws_mutex);
+		zomp_jitter();
+	}
+
+	/* Reports the chunk. */
+	*begin = old;
+	*end = old + take;
+	return 1;
 }
