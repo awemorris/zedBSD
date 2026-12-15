@@ -12,6 +12,7 @@
  */
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -654,9 +655,19 @@ void
 zomp_spin_hint(
 	uint32_t iteration)
 {
-	UNUSED_PARAMETER(iteration);
+	uint32_t polls_made;
+	uint32_t rest;
 
-	ZOMP_STUB();
+	/* Counts this poll too: the first poll is number 1. */
+	polls_made = iteration + 1;
+
+	/* Yields only once in ZOMP_SPIN_YIELD_INTERVAL polls; the others return at once. */
+	rest = polls_made % ZOMP_SPIN_YIELD_INTERVAL;
+	if (rest != 0)
+		return;
+
+	/* Gives the processor to a thread that may be the one being waited for. */
+	sched_yield();
 }
 
 /*
