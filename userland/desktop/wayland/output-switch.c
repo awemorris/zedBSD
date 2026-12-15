@@ -339,9 +339,15 @@ kwl_output_hotplug_take(
 		compose->follow_pending = 1U;
 	}
 
-	/* The thread ended on a failure (a registration refused, the device lost): no hotplug is followed from now on. */
-	if ((notes & KWL_HOTPLUG_NOTE_UNAVAILABLE) != 0U)
+	/*
+	 * The thread ended on a failure (a registration refused, the device
+	 * lost): no hotplug is followed from now on.  The device lost is the
+	 * GPU's loss, which the compositor lets go of (gpu-lost.c).
+	 */
+	if ((notes & KWL_HOTPLUG_NOTE_UNAVAILABLE) != 0U) {
 		printf("KWL OUTPUT hotplug unavailable result=%d wakes=%u\n", (int)result, wakes);
+		(void)kwl_gpu_lost_check(server, "hotplug", result);
+	}
 
 	/* The output took an overlay off by itself: what it showed is composed again. */
 	if ((notes & KWL_HOTPLUG_NOTE_OVERLAY_LOST) != 0U)

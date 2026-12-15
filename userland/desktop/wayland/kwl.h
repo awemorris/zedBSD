@@ -1343,6 +1343,23 @@ struct kwl_apps_bar {
 #define KWL_CUT_PIECES 8U
 
 /*
+ * Where the compositor's use of the GPU stands.
+ *
+ * It is RUNNING while the device works.  A loss of the device
+ * (VK_ERROR_DEVICE_LOST) moves it to LOST_PENDING, where the next pass of
+ * the event loop lets go of every GPU object and open; RELEASED holds
+ * no GPU open, so that the kernel can reset the device, and PROBING
+ * means a thread asks whether the device is back.  Only the main thread
+ * writes it.
+ */
+enum kwl_gpu_state {
+	KWL_GPU_RUNNING,
+	KWL_GPU_LOST_PENDING,
+	KWL_GPU_RELEASED,
+	KWL_GPU_PROBING
+};
+
+/*
  * The most opaque insides a frame's background (the wallpaper and the
  * desktop's surface) is drawn around, and the most pieces it is drawn as
  * then (kwl_damage_rects_subtract, ws270-p007).
@@ -1530,6 +1547,16 @@ struct kwl_server {
 	uint64_t lock_input_ms;
 	unsigned size_given;
 	unsigned failed;
+	/*
+	 * The GPU's loss and return (gpu-lost.c): the state, when the loss was
+	 * found (ms), the site and result that found it, and how many times
+	 * the device has been lost in this run.
+	 */
+	unsigned gpu_state;
+	uint64_t gpu_lost_ms;
+	const char *gpu_lost_site;
+	int gpu_lost_result;
+	unsigned gpu_lost_count;
 	struct kwl_input_device inputs[KWL_INPUT_MAX];
 	uint64_t input_scan_time;
 	/*
@@ -2716,6 +2743,11 @@ void kwl_screenshot_close(struct kwl_server *server);
 void kwl_compose_quiesce(struct kwl_server *server);
 void kwl_compose_client_gone(struct kwl_server *server, struct kwl_client *client);
 void kwl_compose_close(struct kwl_server *server);
+
+/* The GPU's loss and return (gpu-lost.c). */
+void kwl_gpu_lost(struct kwl_server *server, const char *site, VkResult result);
+int kwl_gpu_lost_confirm(struct kwl_compose *compose);
+int kwl_gpu_lost_check(struct kwl_server *server, const char *site, VkResult result);
 VkResult kwl_import_adopt(struct kwl_object *buffer, VkImage image, VkDeviceMemory memory, uint32_t width, uint32_t height, VkFormat format);
 void kwl_import_destroy(struct kwl_object *buffer);
 void kwl_import_destroy_with(struct kwl_compose *compose, struct kwl_object *buffer);

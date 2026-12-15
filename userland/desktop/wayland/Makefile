@@ -71,6 +71,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/output-scale.c \
 	userland/desktop/wayland/turn.c \
 	userland/desktop/wayland/compose.c \
+	userland/desktop/wayland/gpu-lost.c \
 	userland/desktop/wayland/scene.c \
 	userland/desktop/wayland/import.c \
 	userland/desktop/wayland/shm.c \

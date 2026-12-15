@@ -125,6 +125,10 @@ kwl_schedule(
 	if (server->os_paused != 0)
 		return;
 
+	/* A lost GPU draws nothing; the event loop lets go of it and the pass after the return draws again (gpu-lost.c). */
+	if (server->gpu_state != KWL_GPU_RUNNING)
+		return;
+
 	/* The scheduler's parts are timed (KWL PERF main), its ticks first; whether a frame was asked for before them. */
 	part = kwl_cycles();
 	asked = server->dirty;
@@ -297,7 +301,7 @@ kwl_schedule(
 	if (!server->dirty && !server->damaged) {
 		part = kwl_cycles();
 		error = kwl_layers_tick(server);
-		if (error < 0) {
+		if (error < 0 && server->gpu_state == KWL_GPU_RUNNING) {
 			kwl_fatal("KWL FAILED site=layers_tick errno=%d", -error);
 			server->failed = 1;
 		}
@@ -311,7 +315,7 @@ kwl_schedule(
 	if (server->dirty || server->damaged) {
 		part = kwl_cycles();
 		error = kwl_compose_draw(server);
-		if (error != 0) {
+		if (error != 0 && server->gpu_state == KWL_GPU_RUNNING) {
 			kwl_fatal("KWL FAILED site=compose_draw errno=%d", error);
 			server->failed = 1;
 		}
