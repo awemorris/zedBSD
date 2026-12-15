@@ -48,8 +48,8 @@ timing), SPIR-V front end and command stream codec.
 | Memory | Stolen memory, the global GTT (keeping the range the firmware's display uses), page attribute tables, per-process page tables, objects and TLB invalidation through the GuC. |
 | Firmware | Microcontroller images read from the root file system: the GuC image is placed in the global GTT and copied into the microcontrollers' memory by DMA; the display DMC program is written by the driver through registers. |
 | Submission | Contexts registered with the GuC; jobs, fences, recovery and session failure through the GPU framework. |
-| Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1) and video encode. |
-| Video decode | A part of the executor ([Vulkan Video](../specs/vulkan-video.md)): H.264 decode on the MFX unit and H.265 decode on the HCP unit of the media GT's first video engine (VCS0), offered when the device has that engine. Section 2.1 says how it is divided. |
+| Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1). |
+| Video decode and encode | A part of the executor ([Vulkan Video](../specs/vulkan-video.md)): H.264 decode on the MFX unit, H.265 decode on the HCP unit and H.264 encode on the VDEnc and MFX units of the media GT's first video engine (VCS0), offered when the device has that engine. Section 2.1 says how decode is divided and section 2.2 how encode runs. |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
 | Display | Takes over the head the firmware lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. On display 20 the external ports the VBT names are further outputs (section 3.2): listed with hotplug, lit on pipe B only for a lease holder's frames, in the mode the frames pick. The panel's mode is not changed. On display 20 the panel also has one NV12 overlay plane for decoded video, shown under or over the desktop by the display engine (section 3.1). |
 
@@ -60,8 +60,8 @@ The decode part is a set of files in the executor's directory
 
 | File | Holds |
 | --- | --- |
-| `vk-video.c` | The part that touches the session and the hardware: the capability and format queries, the video session and parameters objects, the recording of the four video coding commands, and the submission on queue family 1 (checking the whole submission, resolving each decode into addresses, writing and running its batch). |
-| `vk-video-wire.c` | The readers of what libvulkan's video layer writes (profiles, picture resources, reference slots, parameters, the codec's chained records) and the parameters object that keeps the parameter sets. It touches no hardware and no session, and bounds every length by the bytes left in the stream. |
+| `vk-video.c` | The part that touches the session and the hardware: the capability and format queries, the video session and parameters objects, the recording of the video coding commands (begin, control, decode or encode, end), and the submission on queue family 1 (checking the whole submission, resolving each decode into addresses, writing and running its batch). |
+| `vk-video-wire.c` | The readers of what libvulkan's video layer writes (profiles, picture resources, reference slots, parameters, the codec's chained records, and for an encode the rate control, quality level and picture records) and the parameters object that keeps the parameter sets. It touches no hardware and no session, and bounds every length by the bytes left in the stream. |
 | `vk-video-h264.h`, `vk-video-h265.c` and `.h` | The parameter sets and the picture of a decode as the executor keeps them. For H.265 the file also holds the checks of what the decoder takes and the reading of the slice segment headers from the bitstream (the decoder runs in the long format, so the executor reads them itself). |
 | `vk-video-mfx.c`, `vk-video-hcp.c` | The command builders: given one resolved picture, each writes the MFX commands (H.264) or the HCP commands (H.265) into a batch. A builder reads nothing else and touches no object. |
 | `vk-genxml-video.h` | The opcodes, packet lengths and the fields of the video commands. |
@@ -98,9 +98,8 @@ Pictures are NV12 images in Tile4 (section 5). The limits (coded extent,
 slots, profiles) are those of [Vulkan Video](../specs/vulkan-video.md)
 section 1.3.
 
-Not done: encode (the VDEnc commands differ on Xe2 and the video family
-offers decode only), AV1 decode (the AVP unit), 10 bit, 4:2:2, 4:4:4 and
-interlaced content, and protected content (it needs the GSC).
+Not done: AV1 decode (the AVP unit), 10 bit, 4:2:2, 4:4:4 and interlaced
+content, and protected content (it needs the GSC).
 
 Not verified on hardware: that the batch runs on a real VCS0 and that the
 decoder reads Tile4 NV12 pictures as the commands describe them (the commands
@@ -108,6 +107,102 @@ follow Mesa's for Xe2; Intel's public documentation stops before Xe2);
 whether the memory-object attributes suit the video engine; the media GT's
 forcewake around a decode; the media GT's translation invalidation; and the
 HuC's authentication on a real part.
+
+### 2.2 Video encode
+
+H.264 encode uses the same video engine, queue family, submission checks,
+session objects and result handling as decode (section 2.1); what it adds is
+one module in the executor's directory and an encode path in the files of
+section 2.1. The files it uses:
+
+| File | Holds |
+| --- | --- |
+| `vk-video-vdenc.c` | The encoder module: the packers of the SPS, the PPS and the slice header (Annex-B), the check of the sets, the layout of a session's scratch binding and of the 4x down-scaled pictures, and the builder of one frame's commands (`drv_xe_video_vdenc_build()`). It holds no object and takes no lock, so the host tests run it without a device. |
+| `vk-video.c` | The encode objects and queries (capabilities, formats, quality levels, encoded parameters), the recording of the encode command, and the encode half of the submission: the checks that skip an encode, the resolving of its addresses, the run and the feedback. |
+| `vk-genxml-video.h` | The VDEnc, MFX-encode and MI commands' opcodes, lengths and fields, beside the decode's. |
+| `vk-query.c` | The encode feedback query pool and its results. |
+
+The path of one encode:
+
+1. The submission is checked as a whole and its slots simulated, as for
+   decode. An encode in a decode session, or the reverse, refuses the
+   submission.
+2. The encode is checked against what the encoder takes (the conditions are
+   listed in [Vulkan Video](../specs/vulkan-video.md) section 1.4). One that
+   fails is skipped with a log line.
+3. One that passes is resolved into addresses and values: the source and the
+   reconstruction, the reference with its 4x down-scaled picture, the
+   session's row stores, the regions of its scratch binding, the motion
+   vector buffer a reference picture writes, the destination range, the
+   feedback address and the memory-object attributes (the cached ones the
+   executor's other surfaces use).
+4. `drv_xe_video_vdenc_build()` writes the frame's commands into the
+   session's batch object (made at the session's first encode that passes, as
+   decode's is). A frame it refuses, or whose commands do not fit, is not run and is
+   treated as a skipped encode.
+5. The batch runs as one job on the session's video context, on the media
+   GT's VCS0, and the driver waits for it. A failed or unfinished job loses
+   the session as for decode.
+6. The driver reads the frame's byte count from the session's feedback
+   object (one page, made at the first encode that passes), drops the
+   destination range from the executor's cache so it reads what the engine
+   wrote, and ends the feedback query with that count.
+
+The frame's commands, in the order the builder writes them: the video
+pipeline's caches invalidated and the MFX power well kept awake; the VDEnc
+initialised; the MFX pipe set to AVC encode with the VDEnc, and the surfaces
+(reconstruction, source and the 4x down-scaled reconstruction); the MFX
+buffers (the reconstruction as the deblocked output, the source, the
+stream-out, the two row stores, the reference list) and the bitstream's base
+and upper bound; the VDEnc's mode, its source, reference and down-scaled
+reference surfaces, and its buffers (including the down-scaled
+reconstruction the next frame uses); the frame's MFX and VDEnc image states
+and flat quantizer matrices; for a P frame the reference index list; the MFX
+and VDEnc slice states; two PAK inserts holding the slice header; the VDEnc
+weights state and the walker over the whole picture; then a wait, the
+pipeline flush of the MFX and the VDEnc, a cache flush, and a store of the
+frame's byte count register at the feedback address. Constant QP uses no
+HuC and no second-level batch: the commands are written inline.
+
+Where Xe2 differs. The VDEnc's commands changed between Gen12.0 and Xe2,
+and the encoder writes the Xe2 forms. The lengths in dwords:
+
+| Command | Gen12.0 | Xe2 |
+| --- | --- | --- |
+| `VDENC_PIPE_BUF_ADDR_STATE` | 71 | 89 |
+| Image state | `VDENC_IMG_STATE`, 35, and `VDENC_CONST_QPT_STATE`, 61 | `VDENC_AVC_IMG_STATE`, 26, and `VDENC_CMD3`, 23; no constant QP table command |
+| Slice state | `MFX_AVC_SLICE_STATE` only | `MFX_AVC_SLICE_STATE` 11 (10 on Gen12) and a new `VDENC_AVC_SLICE_STATE`, 4 |
+| `VDENC_WALKER_STATE` | 27 | 3 |
+| `VDENC_WEIGHTSOFFSETS_STATE` | 3 | 7 |
+| `MFX_PIPE_BUF_ADDR_STATE` (encode) | 65 | 68 |
+
+The frame's byte count is read with `MI_STORE_REGISTER_MEM` using the
+register's offset relative to the engine's register block (the command's
+relative-MMIO bit), so the executor does not need the media GT's register
+base for a video engine. The encoder keeps the intra prediction row store in
+memory (the session's binding) and does not use the engine's on-chip row
+store cache, whose size and offset rules depend on the platform.
+
+The values come from two public sources read together, because Mesa 26.3.1's
+Vulkan driver does not turn H.264 encode on for Xe2 (the reason is not
+stated in its source): Intel's media driver (its Xe2 command layouts and the
+tables for an AVC VDEnc encode on Lunar Lake, whose capabilities mark AVC
+VDEnc as present) decides the commands whose length or position changed, and
+Mesa's command packers check the fields that did not. A command whose
+length or position the two sources disagree on follows the media driver.
+
+Not done: H.265 and AV1 encode, B pictures, more than one reference
+picture, more than one slice, rate control other than constant QP (it needs
+the HuC), interlaced content, 10 bit, 4:2:2 and 4:4:4.
+
+Not verified on hardware: that a real VCS0 on Lunar Lake takes the commands
+above and finishes the frame (nothing has been encoded on one), that the
+bitstream it writes decodes, that its byte count register reads the frame's
+size, that the cached memory-object attributes suit the encoder's buffers,
+and that the media GT's forcewake covers the VDEnc unit. The decode path's
+`MFX_PIPE_BUF_ADDR_STATE` is 65 dwords while the encode writes the 68 that
+Intel's media driver writes on Xe2; that the engine takes 65 for decode is
+not verified either.
 
 ---
 
@@ -525,8 +620,9 @@ lease holder's first frame.
 - The HuC is optional. A missing or unusable file, a WOPCM that an earlier
   owner locked with no room for it, a failed copy and a refused
   authentication are each logged and the GT starts without it; the device's
-  start is not stopped. The Vulkan video paths (fixed-function decode) do not
-  use it, so decode is the same with or without it. The GSC microcontroller
+  start is not stopped. The Vulkan video paths (fixed-function decode and
+  the constant QP encode) do not use it, so they are the same with or
+  without it. The GSC microcontroller
   is not loaded: only protected content and HDCP 2.x need it, and both also
   need the host's management-engine interface, which the system does not
   drive.
@@ -571,7 +667,7 @@ lease holder's first frame.
   space ID no other live open has (the GPU tags its translations with
   it). Its contexts on the render and copy engines are made at their
   first job; its video context, on the media GT's first video engine, is made
-  at the first video decode and registered with that GT's GuC like the
+  at the first video decode or encode and registered with that GT's GuC like the
   others. From then on, freeing memory drops the GPU's translations of it on
   the media GT too.
 - A session's memory (storage resources and blobs) is one physically

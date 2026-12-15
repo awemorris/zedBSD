@@ -1,8 +1,11 @@
 # Vulkan Video and media playback
 
-Status: specification. The decode and playback paths below are implemented;
-playback on a physical Intel video engine has not been verified, on either
-Intel driver.
+Status: specification. The decode, encode and playback paths below are
+implemented; playback on a physical Intel video engine has not been verified,
+on either Intel driver. The `xe` driver's H.264 encode (section 1.4) has been
+exercised only by tests on the host, which build its commands and compare
+them with the hardware's command layouts; it has not been run on a physical
+Xe2 video engine.
 
 zedBSD offers hardware video decode and encode to programs through the Khronos
 Vulkan Video extensions. There is no separate video API such as VA-API. The
@@ -21,10 +24,10 @@ and [`xe/vk/vk-video.c`](../../src/drivers/gpu/xe/vk/vk-video.c) (Intel),
 The reference implementation is the `i915` driver on Intel Gen12 and later
 integrated graphics (Alder Lake and newer). It drives the video engine VCS0
 (the MFX/HCP/VDEnc units). The `xe` driver ([Intel xe GPU
-driver](../architecture/intel-xe-gpu.md)) offers decode on the media GT's first
-video engine (also VCS0, in the second GT that holds the media engines) with
-the same limits, queue family and results; where it differs, the sections
-below say so. A decoded picture is read back from memory by the program; the
+driver](../architecture/intel-xe-gpu.md)) offers decode and H.264 encode on the
+media GT's first video engine (also VCS0, in the second GT that holds the
+media engines) with the same queue family and results; where it differs, the
+sections below say so. A decoded picture is read back from memory by the program; the
 pictures can also be sampled or copied (section 1.5).
 
 Other GPU drivers (`amdrdna`, `nvrtx`, `powervr`) contain their own video
@@ -38,15 +41,15 @@ Venus path of a virtual machine) and the graphics generation is 12 or higher
 release image. The boot word `i915.debug=video` is still accepted and changes
 nothing visible.
 
-The `xe` driver offers video decode when the device has a media GT with the
-first video engine (VCS0), which the driver starts on Lunar Lake; the media
-GT of Meteor Lake and Arrow Lake is not started by the driver yet, so those
-devices offer no video. It offers decode only: no encode (the VDEnc unit's
-commands differ on Xe2 and are not written) and no AV1 decode, so the encode
-extensions of section 1.2 do not appear and the node's capability set
-([GPU interface](gpu-interface.md), capability set 4) names H.264 and H.265
-decode and no encode. Decode does not need the HuC; a device whose HuC did
-not load decodes the same way.
+The `xe` driver offers video decode and H.264 encode when the device has a
+media GT with the first video engine (VCS0), which the driver starts on
+Lunar Lake; the media GT of Meteor Lake and Arrow Lake is not started by the
+driver yet, so those devices offer no video. It offers no AV1 decode and no
+H.265 encode. The node's capability set ([GPU interface](gpu-interface.md),
+capability set 4) names H.264 and H.265 decode and H.264 encode (bits 1, 4
+and 32), so the encode extensions of section 1.2 appear on it. Neither decode
+nor encode needs the HuC (the encode is constant QP, section 1.4); a device
+whose HuC did not load works the same way.
 
 A program detects video as on any Vulkan implementation: a queue family whose
 `queueFlags` contains `VK_QUEUE_VIDEO_DECODE_BIT_KHR`, and the device
@@ -69,10 +72,9 @@ exposes two queue families: family 0 is graphics, compute and transfer; family
 operations H.264 decode, H.265 decode and H.264 encode. Video commands submitted
 on family 0 lose the device (`VK_ERROR_DEVICE_LOST`).
 
-On `xe` the two encode extensions are absent. Family 1 has one queue with
-`VK_QUEUE_VIDEO_DECODE_BIT_KHR` alone and the operations H.264 decode and H.265
-decode, and no timestamps. The rest is as above: a video command submitted on
-family 0 loses the device, and the submission is refused before anything runs.
+`xe` offers the same two families. Family 1 has one queue with both bits, the
+three operations above and no timestamps. A video command submitted on family
+0 loses the device, and the submission is refused before anything runs.
 
 ### 1.3 What decodes
 
@@ -98,10 +100,120 @@ exists in the driver; its finer limits are not covered here.
 
 ### 1.4 Encode
 
-H.264 encode runs on the VDEnc unit in constant-QP mode (rate control
-`DEFAULT` or `DISABLED`), level 5.1, one quality level, 16 x 16 granularity, one
-slice per picture, one P reference in list 0, QP 0 to 51. The driver is newer
-and less exercised than decode. `i915` only: `xe` has no encode.
+On `i915`, H.264 encode runs on the VDEnc unit in constant-QP mode (rate
+control `DEFAULT` or `DISABLED`), level 5.1, one quality level, 16 x 16
+granularity, one slice per picture, one P reference in list 0, QP 0 to 51. The
+driver is newer and less exercised than decode.
+
+`xe` offers the same shape, with these properties.
+
+| Property | H.264 encode on `xe` |
+| --- | --- |
+| Profiles | Baseline (66), Main (77), High (100) |
+| Chroma, depth, layout | 4:2:0, 8 bits, progressive only |
+| Largest coded extent | 4096 x 4096 and 36864 macroblocks |
+| Granularity | 16 x 16 |
+| Level reported | 5.1 (a session that bounds its level above 5.1 is refused) |
+| Rate control | Constant QP only: the capabilities list `DISABLED` as the one mode |
+| QP | 0 to 51, taken from each slice's `constantQp` |
+| Picture types | I (IDR or not) and P; no B pictures |
+| References | One active reference picture, list 0 entry 0; a session asking for more than one active reference is refused |
+| Slices, layers | One slice per picture, one temporal layer, one quality level |
+| Std header | `vulkan_video_codec_h264_encode` 1.0.0 |
+
+The standard syntax flags the capabilities report
+(`VkVideoEncodeH264CapabilitiesKHR::stdSyntaxFlags`) leave out the three
+things the encoder does not write: separate colour planes, scaling matrices
+and weighted prediction. The general capabilities record is the decode's for
+the limits they share (4096 on a side, 17 DPB slots, bitstream offset
+alignment of 32 bytes); the one-reference rule is enforced when a session is
+created and when a picture is encoded, not by the numbers in that record. The
+quality level's properties name a 60 picture GOP, no B pictures, preferred
+constant QPs of 24, 26 and 28, and CABAC for Main and High but not for
+Baseline.
+
+How an `xe` encode works:
+
+- The VDEnc unit chooses modes and motion and the MFX unit's bitstream
+  packer (the PAK) writes the slice data. Constant QP needs no bit rate
+  control, so the HuC firmware is not used. A rate control record a program
+  chains is read and not used; another mode is not refused, the frame is
+  coded at the slice's `constantQp`.
+- The program gets the sequence and picture parameter sets from
+  `vkGetEncodedVideoSessionParametersKHR`, which packs them as Annex-B NAL
+  units (at most one SPS and one PPS per reply). They are not part of a
+  picture's bitstream: the program writes them ahead of the first picture.
+- What an encode writes into the destination buffer is one Annex-B slice NAL
+  unit: the start code, the NAL header, the slice header and the slice data.
+  The driver packs the slice header from the picture's and the slice's
+  fields and the PAK inserts it, adding emulation prevention. An IDR picture
+  gets NAL header 0x65, another reference picture 0x41 and a picture that is
+  no reference 0x01.
+- The source picture, the reconstruction (the picture of the setup slot,
+  which every encode writes) and the reference picture are NV12 images
+  created `OPTIMAL` with the `ENCODE_SRC` usage (the source) or the
+  `ENCODE_DPB` usage (the others), section 1.5. The coded extent is the
+  sequence parameter set's, in whole macroblocks, and the images must hold
+  it.
+- Entropy coding (CAVLC or CABAC), the 8x8 transform, the deblocking filter
+  and its offsets, the initial QP and the chroma QP offsets follow the
+  picture parameter set and the slice.
+
+An encode that does not meet the conditions below is skipped, as a decode
+is (section 1.6): nothing is written into the destination, a log line names
+the reason, and the submission succeeds.
+
+- The picture information has one slice entry with a header, and the
+  picture's sequence and picture parameter sets are in the scope's
+  parameters object and are sets the encoder takes: Baseline, Main or High;
+  a level of the standard's level table; 4:2:0 and 8 bits; progressive; picture
+  order count type 0 or 2; no scaling matrix; no weighted prediction and no
+  redundant pictures; no CABAC in Baseline; no 8x8 transform and no second
+  chroma offset outside High; quantizer offsets inside the standard's
+  ranges; and an extent inside the session's.
+- No reference list modification, no reference marking operation and no
+  prefix NAL unit.
+- Slice type I or P, first macroblock 0, `constantQp` 0 to 51, and no P slice
+  in an IDR picture.
+- For a P slice: exactly one reference in the command, list 0 naming it with
+  one active entry, and its slot bound to a picture in the scope. An I slice
+  ignores any reference.
+- A setup slot that holds a picture.
+- A destination buffer that is bound, has storage and holds the whole of
+  `dstBufferOffset` plus `dstBufferRange` (a range that is not empty), and
+  whose start is a GPU address that is a multiple of 4096 (section 1.7).
+- Source, reconstruction and reference are different images, each large
+  enough for the coded extent and created with the encode usage its role
+  needs.
+
+A skipped encode still moves the DPB slots as the command says, and ends its
+feedback query with 0 bytes and the status `ERROR`.
+
+A command that breaks the API's rules refuses the whole submission with
+`VK_ERROR_DEVICE_LOST` before anything runs, as for decode: an encode
+outside a coding scope, before the session was reset, in a decode session or
+as a second one within a query; a decode in an encode session; a query not
+ended in its scope.
+
+Feedback. A `VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR` query pool (the encode
+profile chained, reset outside the scope, and begun and ended around one
+encode) returns the values its flags ask for. The capabilities offer the
+bitstream buffer offset and the bytes written; the encoder-overrides value
+reads 0. The offset the query reports is 0, and the bytes are the frame's
+byte count; the data itself starts at `dstBufferOffset`. The count is the
+engine's frame byte counter, stored by the last command of the frame into a
+small object of the session and read by the driver once the frame has ended.
+A count of 0, or one larger than the range, is reported as 0 bytes with the
+status `ERROR`. `precedingExternallyEncodedBytes` is read and changes neither
+value; the specification's text on it was not checked.
+
+`xe` encode has not been run on a physical video engine. What has been
+checked, on the host only, is that the driver's checks, the packed headers
+and the frame's commands match the values the public sources give (Mesa's
+Vulkan driver, Intel's media driver and the H.264 specification), and that a
+submission runs through the executor with a stand-in for the engine. Whether
+the engine accepts the commands, finishes, writes a bitstream a decoder
+takes and reports its size as described above is not verified.
 
 ### 1.5 Pictures
 
@@ -110,7 +222,9 @@ one mip level, one layer, one sample, at most 4096 on a side. Two tilings:
 
 - `VK_IMAGE_TILING_OPTIMAL` (Intel Tile Y; Tile4 on `xe`): usage `DECODE_DST`,
   `DECODE_DPB`, `ENCODE_SRC`, `ENCODE_DPB`, `TRANSFER_SRC`, `TRANSFER_DST`,
-  `SAMPLED`. On `xe` the two encode usages are not accepted.
+  `SAMPLED`. On `xe` the two encode usages are accepted on a device that
+  offers video, and the format's features then carry the encode input and
+  DPB bits.
 - `VK_IMAGE_TILING_LINEAR`: usage `TRANSFER_SRC`, `TRANSFER_DST`, `STORAGE`,
   `SAMPLED`. Pitch is 64-byte aligned.
 
@@ -204,6 +318,13 @@ resets within ten seconds fail the device).
   `VK_ERROR_DEVICE_LOST` before anything runs, as on `i915`.
 - On `xe`, the picture's Tile4 order is not described by the Vulkan
   specification; a program reads a decoded picture with a copy (section 1.5).
+- On `xe`, the capabilities' bitstream buffer offset alignment (32 bytes)
+  does not cover an encode: the destination range of an encode must start at
+  a GPU address that is a multiple of 4096, which a buffer's memory binding
+  and `dstBufferOffset` must make so, or the encode is skipped (section 1.4).
+  The capabilities do not say so.
+- On `xe`, an encode feedback query reports the bitstream offset 0 whatever
+  `dstBufferOffset` is, and the encoder-overrides value is always 0.
 
 ## 2. The media library
 
