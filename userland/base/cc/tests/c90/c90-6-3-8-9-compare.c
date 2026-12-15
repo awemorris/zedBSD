@@ -116,7 +116,7 @@ check_relational(void)
 	C90_CHECK((negative < 1U) == (sizeof(long) > sizeof(int)));
 	C90_CHECK((negative < 1UL) == 0);
 	C90_CHECK((big > 0) == 1);
-	C90_CHECK((big > negative) == 1);
+	C90_CHECK((big > negative) == (sizeof(long) > sizeof(int)));
 
 	/* 6.3.8: floating and mixed operands compare by value. */
 	C90_CHECK((real < 3) == 1);
@@ -160,10 +160,10 @@ check_equality(void)
 	C90_CHECK((negative == -1) == 1);
 	C90_CHECK((byte == negative) == 0);
 
-	/* 6.3.9: a signed negative value is not equal to the unsigned value with the same bits when the widths differ. */
+	/* 6.3.9: a signed negative value is not equal to the unsigned value with the same bits when the widths differ; where long is as wide as int, the operands convert to unsigned long and are equal. */
 	C90_CHECK((-1 == 4294967295U) == 1);
-	C90_CHECK((-1 == 4294967295L) == 0);
-	C90_CHECK((-1L == 4294967295U) == 0);
+	C90_CHECK((-1 == 4294967295L) == (sizeof(long) == sizeof(int)));
+	C90_CHECK((-1L == 4294967295U) == (sizeof(long) == sizeof(int)));
 
 	/* 6.3.9: zero equals zero in every arithmetic type. */
 	C90_CHECK((0 == 0.0) == 1);
