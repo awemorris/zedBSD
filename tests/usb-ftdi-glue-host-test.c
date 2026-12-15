@@ -439,13 +439,34 @@ test_attach_2232h(void)
 	CHECK(fake_tty_registers() == 0U);
 	test_detach();
 
-	/* A device with no manufacturer string is judged by its product string. */
+	/* A device with no manufacturer string is judged by its product string, read in the device's first language. */
 	test_world(0x700U, 1U, 512U, TEST_PRODUCT_JTAG, 0U);
 	fake_device_descriptor()->product_string = 2U;
 	fake_string_set(2U, "SNAP Connect E10");
 	error = test_attach();
 	CHECK(error == ENODEV);
 	CHECK(fake_string_reads() == 1U);
+	CHECK(fake_string_last_language() == 0U);
+	test_detach();
+
+	/* A device with no product string is judged by its manufacturer string, in the first language too. */
+	test_world(0x700U, 1U, 512U, TEST_PRODUCT_JTAG, 0U);
+	fake_device_descriptor()->manufacturer_string = 1U;
+	fake_string_set(1U, "CALAO Systems");
+	error = test_attach();
+	CHECK(error == ENODEV);
+	CHECK(fake_string_reads() == 1U);
+	CHECK(fake_string_last_language() == 0U);
+	test_detach();
+
+	/* Another vendor's device with the same product number is no candidate: no string is read. */
+	test_world(0x700U, 1U, 512U, TEST_PRODUCT_JTAG, 0U);
+	fake_device_descriptor()->vendor = 0x067bU;
+	fake_device_descriptor()->manufacturer_string = 1U;
+	fake_string_set(1U, "CALAO Systems");
+	error = test_attach();
+	CHECK(error == 0);
+	CHECK(fake_string_reads() == 0U);
 	test_detach();
 
 	/* A string that cannot be read leaves the interface a serial port. */
@@ -565,6 +586,7 @@ test_attach_unserved(void)
 static void
 test_attach_failures(void)
 {
+	struct drv_usb_urb *urb;
 	unsigned attempt;
 	unsigned failed;
 	int error;
@@ -602,6 +624,19 @@ test_attach_failures(void)
 	error = test_attach();
 	CHECK(error == EINVAL);
 	CHECK(fake_tty_registers() == 0U);
+	test_detach();
+
+	/* A packet size that does not divide 512: a transfer holds a whole number of packets, two here, 384 bytes. */
+	test_world(0x600U, 1U, 192U, TEST_PRODUCT, 0U);
+	error = test_attach();
+	CHECK(error == 0);
+	test_open();
+	CHECK(fake_urb_pending_count(fake_bulk_in()) == 2U);
+	urb = fake_urb_pending(fake_bulk_in(), 0U);
+	CHECK(urb != NULL);
+	if (urb != NULL)
+		CHECK(fake_urb_length(urb) == 384U);
+	fake_tty_ops()->close(fake_tty_port());
 	test_detach();
 
 	/* A packet size with the high bits that do not count: the packet is the low 11 bits. */
@@ -684,6 +719,29 @@ test_open_sequence(void)
 	fake_control_answer(EIO, NULL, 0U, 0U);
 	error = test_open_with(9600U, TTY_LINE_FLOW_NONE, &actual);
 	CHECK(error == EIO);
+	test_detach();
+
+	/* A stop bit count and a parity the chip cannot code are not failures of the open: those items keep what they had. */
+	test_world(0x600U, 1U, 64U, TEST_PRODUCT, 0U);
+	error = test_attach();
+	CHECK(error == 0);
+	{
+		struct tty_line_settings settings;
+
+		memset(&settings, 0, sizeof(settings));
+		memset(&actual, 0, sizeof(actual));
+		settings.char_bits = 8U;
+		settings.stop_bits = 3U;
+		settings.parity = (enum tty_line_parity)5;
+		settings.baud = 9600U;
+		error = fake_tty_ops()->open(fake_tty_port(), &settings, &actual);
+	}
+	CHECK(error == 0);
+	CONTROL(3U, OUT_TYPE, REQ_DATA, 0x0008U, 0x0000U, 0U);
+	CHECK(actual.stop_bits == 1U);
+	CHECK(actual.parity == TTY_LINE_PARITY_NONE);
+	CHECK(actual.char_bits == 8U);
+	fake_tty_ops()->close(fake_tty_port());
 	test_detach();
 
 	/* A speed the chip cannot make is not a failure of the open: the line keeps what it had. */
@@ -1157,6 +1215,74 @@ test_drain(void)
 	test_detach();
 }
 
+/* The hook that ends the OUT transfer while a drain waits. */
+static void
+test_drain_hook(
+	void *argument)
+{
+	uint64_t *at;
+	struct drv_usb_urb *urb;
+
+	at = argument;
+	if (fake_clock() < *at)
+		return;
+	*at = (uint64_t)-1;
+	urb = fake_urb_pending(fake_bulk_out(), 0U);
+	if (urb != NULL) {
+		(void)fake_urb_complete(urb, DRV_USB_URB_COMPLETE, NULL, 4U);
+		(void)drv_usb_serial_service(test_port());
+	}
+}
+
+/* The drain after output: the chip is given the time that is left of the 2000 ms. */
+static void
+test_drain_output(void)
+{
+	static const uint8_t empty[2] = { 0x00U, 0x40U };
+	static const uint8_t out[4] = { 1U, 2U, 3U, 4U };
+	uint64_t at;
+	int error;
+
+	/* The transfer ends 4 ms in; the chip never empties: the whole wait is still 2000 ms, to the millisecond. */
+	test_world(0x600U, 1U, 64U, TEST_PRODUCT, 0U);
+	error = test_attach();
+	CHECK(error == 0);
+	test_open();
+	fake_tty_output_put(out, sizeof(out));
+	fake_tty_ops()->output_ready(fake_tty_port());
+	test_service();
+	CHECK(fake_urb_pending_count(fake_bulk_out()) == 1U);
+	test_clock_start = fake_clock();
+	at = test_clock_start + 4U;
+	fake_sleep_hook(test_drain_hook, &at);
+	error = fake_tty_ops()->drain(fake_tty_port());
+	fake_sleep_hook(NULL, NULL);
+	CHECK(error == ETIMEDOUT);
+	CHECK(fake_clock() - test_clock_start == DRV_USB_SERIAL_DRAIN_MS);
+	fake_tty_ops()->close(fake_tty_port());
+	test_detach();
+
+	/* A transfer that ends at once and a chip that empties on the second look. */
+	test_world(0x600U, 1U, 64U, TEST_PRODUCT, 0U);
+	error = test_attach();
+	CHECK(error == 0);
+	test_open();
+	fake_tty_output_put(out, sizeof(out));
+	fake_tty_ops()->output_ready(fake_tty_port());
+	test_service();
+	fake_control_answer(0, NULL, 0U, 2U);
+	fake_control_answer(0, empty, 2U, 2U);
+	test_clock_start = fake_clock();
+	at = test_clock_start + 3U;
+	fake_sleep_hook(test_drain_hook, &at);
+	error = fake_tty_ops()->drain(fake_tty_port());
+	fake_sleep_hook(NULL, NULL);
+	CHECK(error == 0);
+	CHECK(fake_clock() - test_clock_start == 8U);
+	fake_tty_ops()->close(fake_tty_port());
+	test_detach();
+}
+
 /* The close: the flow control is turned off, whatever it was. */
 static void
 test_close(void)
@@ -1253,6 +1379,7 @@ main(void)
 	test_modem_and_break();
 	test_input();
 	test_drain();
+	test_drain_output();
 	test_close();
 	test_detach_cases();
 
