@@ -78,6 +78,7 @@ static uint32_t xe_gfx_row_pitch(uint32_t width, uint32_t texel_bytes);
 static void xe_gfx_stencil_layout(struct xe_gfx_image *image, uint32_t slices);
 static uint32_t xe_gfx_channel(uint32_t swizzle, uint32_t identity);
 static int xe_gfx_depth_format(uint32_t format);
+static int xe_gfx_placed_format(uint32_t format);
 static int xe_gfx_is_depth(uint32_t format);
 static int xe_gfx_image_supported(const VkImageCreateInfo *info);
 static uint32_t xe_gfx_image_max_levels(uint32_t width, uint32_t height, uint32_t depth);
@@ -127,20 +128,25 @@ drv_xe_gfx_create_image(
 
 	/*
 	 * Decides whether the image has a layout the executor supports: an NV12
-	 * picture is the video decoder's.  A layout record (an import of a
-	 * shared tiled picture) names only the decoder's Tile4 of an optimal
-	 * NV12 picture, checked against its CbCr offset once it is laid out;
-	 * every colour image here is linear rows, which is what its export
-	 * describes.
+	 * picture is the video decoder's.  A layout record (an image placed in
+	 * the layout of a shared picture) names only Intel's Tile4 of an
+	 * optimal image: the decoder's NV12 picture, checked against its CbCr
+	 * offset once it is laid out, or a four-byte RGB image with no variant,
+	 * which must come out in Tile4 (drv_xe_gfx_image_tile4_colour()).  An
+	 * optimal colour image of one level and one layer that no shader stores
+	 * to is in Tile4 without a record; every other colour image is linear
+	 * rows, which is what its export describes.
 	 */
 	if (info.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
 		supported = xe_gfx_video_image_supported(session, &info);
 	else
 		supported = xe_gfx_image_supported(&info);
 	if (reader->layout_tiling != 0U) {
-		if (info.format != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
-		    info.tiling != VK_IMAGE_TILING_OPTIMAL ||
+		if (info.tiling != VK_IMAGE_TILING_OPTIMAL ||
 		    reader->layout_tiling != GPU_IMAGE_INTEL_TILE_4)
+			supported = 0;
+		if (info.format != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+		    (xe_gfx_placed_format(info.format) == 0 || reader->layout_parameter != 0U))
 			supported = 0;
 	}
 
@@ -181,10 +187,23 @@ drv_xe_gfx_create_image(
 
 		/* A layout record names the CbCr offset the picture has here, or the image is refused. */
 		if (reader->layout_tiling != 0U &&
+		    image->planar != 0U &&
 		    (reader->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) != (uint32_t)(image->chroma_offset >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT)) {
 			kern_logf("xe: vk: XXX vkCreateImage refused: a layout record's CbCr offset %u x 64 is not the picture's %llu\n",
 				  reader->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK,
 				  (unsigned long long)image->chroma_offset);
+			kern_free(image);
+			image = NULL;
+			error = ENOTSUP;
+		}
+
+		/* A layout record names Tile4 for an RGB image, which is refused when it is not laid out in Tile4. */
+		if (image != NULL && reader->layout_tiling != 0U && image->planar == 0U &&
+		    drv_xe_gfx_image_tile4_colour(image) == 0) {
+			kern_logf("xe: vk: XXX vkCreateImage refused: a layout record names Tile4 for a colour image that is not laid out in it (levels %u layers %u usage 0x%x)\n",
+				  image->levels,
+				  image->layers,
+				  image->usage);
 			kern_free(image);
 			image = NULL;
 			error = ENOTSUP;
@@ -458,10 +477,12 @@ drv_xe_gfx_subresource_layout(
  * Lays an image out from its format, width, height and levels: sets its
  * pitch and the bytes it occupies.
  *
- * A colour image is linear rows: one level of one slice is unpadded rows
- * of whole 32-bit words.  Several levels take the 2D mip layout the
- * hardware samples: level 0 at the top, level 1 below it at the left
- * edge, level 2 to the right of level 1 and every further level below the
+ * A colour image of one level and one layer that is optimal and not stored
+ * to is in Tile4 (drv_xe_gfx_tile4_colour_layout()): rows of whole 128-byte
+ * tiles, whole 32-row tile rows.  Any other colour image is linear rows:
+ * one level of one slice is unpadded rows of whole 32-bit words.  Several
+ * levels take the 2D mip layout the hardware samples: level 0 at the top,
+ * level 1 below it at the left edge, level 2 to the right of level 1 and every further level below the
  * one before, each level's extent rounded up to the level alignment (128
  * bytes across, 4 rows down); all levels share one pitch.
  *
@@ -501,6 +522,7 @@ drv_xe_gfx_image_layout(
 	uint32_t layout_width;
 	uint32_t layout_height;
 	uint32_t slices;
+	struct xe_tile4_layout tile4;
 	int depth;
 	int error;
 
@@ -562,6 +584,16 @@ drv_xe_gfx_image_layout(
 		image->bytes = (uint64_t)image->pitch * xe_gfx_tile4_rows(image->height) * slices;
 		if (slices > 1U)
 			image->slice_rows = xe_gfx_tile4_rows(image->height);
+		return 0;
+	}
+
+	/* A colour image of one level and one layer in Tile4: whole tiles, whole tile rows. */
+	if (drv_xe_gfx_image_tile4_colour(image) != 0) {
+		error = drv_xe_gfx_tile4_colour_layout(texel_bytes, image->width, image->height, 1U, 1U, &tile4);
+		if (error != 0)
+			return error;
+		image->pitch = tile4.pitch;
+		image->bytes = tile4.bytes;
 		return 0;
 	}
 
@@ -664,10 +696,10 @@ drv_xe_gfx_image_slices(
 
 /*
  * Describes one mip level of one slice (an array layer, or a depth of a 3D
- * image) as the linear surface it is: its first texel, its extent and the
- * image's pitch, in the image's format.  A multisampled image's one level
- * and layer is its Tile64 surface of its samples (its depth or stencil
- * samples interleaved).
+ * image) as the surface it is: its first texel, its extent and the
+ * image's pitch, in the image's format, in linear rows or in Tile4.  A
+ * multisampled image's one level and layer is its Tile64 surface of its
+ * samples (its depth or stencil samples interleaved).
  *
  * Returns EINVAL for a level or a slice the image does not have, or an
  * image that is not bound to storage.
@@ -711,6 +743,8 @@ drv_xe_gfx_image_slice(
 	if (image->samples > 1U) {
 		surface->tiled = XE_GFX_SURFACE_TILE64;
 		surface->samples = image->samples;
+	} else if (drv_xe_gfx_image_tile4_colour(image) != 0) {
+		surface->tiled = XE_GFX_SURFACE_TILE4;
 	}
 
 	/* Refuses an image that is not bound to storage. */
@@ -757,6 +791,10 @@ drv_xe_gfx_storage_view(
 	if (image->samples > 1U)
 		return EINVAL;
 	if (xe_gfx_is_depth(image->format) != 0)
+		return EINVAL;
+
+	/* Refuses an image in Tile4, which no shader reads as rows (a storage image is laid out in rows). */
+	if (drv_xe_gfx_image_tile4_colour(image) != 0)
 		return EINVAL;
 
 	/* The level's first texel, in the view's first layer (a 3D image's first slice). */
@@ -1014,6 +1052,28 @@ xe_gfx_depth_format(
 		return 1;
 	default:
 		/* Succeeded: a colour format. */
+		return 0;
+	}
+}
+
+/*
+ * Tells whether a VkFormat is one of the four-byte RGB formats the node
+ * shares in Tile4 (image-layout.h): red, green, blue, alpha or blue, green,
+ * red, alpha in memory, as unorm or sRGB.
+ */
+static int
+xe_gfx_placed_format(
+	uint32_t format)
+{
+	/* The four. */
+	switch (format) {
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_R8G8B8A8_SRGB:
+	case VK_FORMAT_B8G8R8A8_UNORM:
+	case VK_FORMAT_B8G8R8A8_SRGB:
+		return 1;
+	default:
+		/* Succeeded: another format. */
 		return 0;
 	}
 }

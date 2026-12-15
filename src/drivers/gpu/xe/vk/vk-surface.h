@@ -9,13 +9,15 @@
  * The surface and sampler states of the executor's images, buffers and
  * samplers on Xe2.
  *
- * A colour image of one sample is a linear surface (horizontal alignment
- * 128 bytes, vertical 4 rows); a depth or stencil plane of one sample is
- * in Tile4 with the alignments those planes take.  A multisampled image is
- * in Tile64, the only layout Xe2 multisamples: whole 64 KiB tiles, which
- * hold every sample of the texels they cover.  Every writer is pure: it
- * fills the words from the objects and the GPU address it is given, so
- * the host checks it against Mesa's packers and layouts.
+ * A colour image of one sample is in Tile4 when it is a 2D image of one
+ * level and one layer that no shader stores to (drv_xe_gfx_tile4_colour_layout()
+ * lays it out), else a linear surface (horizontal alignment 128 bytes,
+ * vertical 4 rows); a depth or stencil plane of one sample is in Tile4 with
+ * the alignments those planes take.  A multisampled image is in Tile64, the
+ * only layout Xe2 multisamples: whole 64 KiB tiles, which hold every sample
+ * of the texels they cover.  Every writer is pure: it fills the words from
+ * the objects and the GPU address it is given, so the host checks it
+ * against Mesa's packers and layouts.
  */
 
 #ifndef DRIVERS_GPU_XE_VK_VK_SURFACE_H
@@ -65,7 +67,30 @@ struct xe_tile64_layout {
 	uint64_t bytes;
 };
 
+/* The most mip levels a Tile4 colour layout holds: 16384 down to one texel. */
+#define XE_TILE4_COLOUR_MAX_LEVELS	15U
+
+/*
+ * The Tile4 layout of a 2D colour image of one sample: the bytes to a row
+ * (whole 128-byte tiles), the rows from one layer to the next (the QPitch),
+ * where each level's first texel lies in layer 0 (in texels across and
+ * rows down from the image's first texel), the bytes the image occupies
+ * (whole tile rows), and the alignment of a level the surface state names:
+ * `halign` in bytes across, `valign` in rows down.
+ */
+struct xe_tile4_layout {
+	uint32_t pitch;
+	uint32_t qpitch;
+	uint32_t level_x[XE_TILE4_COLOUR_MAX_LEVELS];
+	uint32_t level_y[XE_TILE4_COLOUR_MAX_LEVELS];
+	uint64_t bytes;
+	uint32_t halign;
+	uint32_t valign;
+};
+
 int drv_xe_gfx_tile64_layout(uint32_t texel_bytes, uint32_t samples, int interleaved, uint32_t width, uint32_t height, struct xe_tile64_layout *layout);
+int drv_xe_gfx_tile4_colour_layout(uint32_t texel_bytes, uint32_t width, uint32_t height, uint32_t levels, uint32_t layers, struct xe_tile4_layout *layout);
+int drv_xe_gfx_image_tile4_colour(const struct xe_gfx_image *image);
 int drv_xe_gfx_multisample_layout(struct xe_gfx_image *image, uint32_t texel_bytes);
 int drv_xe_gfx_surface_write(uint32_t *rss, const struct xe_gfx_surface *surface, uint32_t mocs, int sampled);
 int drv_xe_gfx_image_surface_write(uint32_t *rss, const struct xe_gfx_image *image, uint64_t va, const struct xe_image_range *range, uint32_t mocs);
