@@ -18,6 +18,7 @@
 #include "de-regs.h"
 #include "power-well.h"
 
+#include <kern/klog.h>
 #include <kern/sched.h>
 
 #include <uapi/errno.h>
@@ -26,6 +27,16 @@
 #ifndef UNUSED_PARAMETER
 #define UNUSED_PARAMETER(parameter) ((void)(parameter))
 #endif
+
+/*
+ * The south display clock gate, and its GMBUS unit's gate bit that the
+ * display core's power up sets and clears again.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/i915/i915_reg.h
+ * (SOUTH_DSPCLK_GATE_D, PCH_GMBUSUNIT_CLOCK_GATE_DISABLE).
+ */
+#define XE_DMC_SOUTH_CLOCK_GATE		0xc2020U
+#define XE_DMC_SOUTH_GMBUS_GATE		0x80000000U
 
 /*
  * Where the fields of a firmware file are, in bytes: the signature
@@ -832,15 +843,43 @@ xe_dmc_register_value(
 	return drv_xe_dmc_handler_off();
 }
 
-/* Loads the programs into the DMCs again for the display core's power up. */
+/*
+ * Loads the programs into the DMCs again for the display core's power up
+ * and toggles the south display clock gate's workaround bit.  When the
+ * load does not read back, no DC state is allowed any more: the sleep's
+ * put then enables none.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc.c (intel_dmc_load_program()) and
+ * intel_display_power.c (icl_display_core_init(): the display 20
+ * workaround of the south display clock gate).
+ */
 int
 drv_xe_dmc_reload(
 	struct xe_dmc *dmc,
 	struct xe_de *de)
 {
-	UNUSED_PARAMETER(dmc);
-	UNUSED_PARAMETER(de);
+	int has;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without a main program nothing is written. */
+	has = drv_xe_dmc_has(dmc, XE_DMC_MAIN);
+	if (!has)
+		return ENOENT;
+
+	/* The programs, the header registers, the flip queue's select and the debug masks, as at the start. */
+	drv_xe_dmc_load(dmc, de);
+
+	/* The south display clock gate's workaround bit is set and then cleared. */
+	(void)drv_xe_de_rmw(de, XE_DMC_SOUTH_CLOCK_GATE, 0U, XE_DMC_SOUTH_GMBUS_GATE);
+	(void)drv_xe_de_rmw(de, XE_DMC_SOUTH_CLOCK_GATE, XE_DMC_SOUTH_GMBUS_GATE, 0U);
+
+	/* A program that does not read back leaves the DC states not allowed. */
+	if (!dmc->loaded) {
+		drv_xe_de_dc_allow(de, 0U);
+		kern_logf("xe: display: the DMC program did not load again; no DC state is allowed\n");
+		return EIO;
+	}
+
+	/* Succeeded: the DMC runs its program again. */
+	return 0;
 }
