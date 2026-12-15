@@ -22,14 +22,27 @@
  * 3. Pointers: add and sub scaled by the element size.
  * 4. float and double: a compare-exchange loop on the integer of the same
  *    width.
- * 5. long double and complex: plain code between __zomp_atomic_enter and
- *    __zomp_atomic_exit, with seq_cst fences only for seq_cst.
+ * 5. om_atomic_lock_enter and om_atomic_lock_exit (the front end's path
+ *    for long double and complex): __zomp_atomic_enter and
+ *    __zomp_atomic_exit, with a seq_cst fence before the enter and after
+ *    the exit only for seq_cst.  om_atomic with a long double or complex
+ *    type is an internal error (checked by the description, not run).
  * 6. Capture of the old and of the new value: the result register holds the
  *    right value.
  * 7. value on the left (x = value - x): computed in that order.
  * 8. The memory order table: seq_cst everywhere; acq_rel gives acquire for
  *    read, release for write and acq_rel for update; release on read and
  *    acquire on write become relaxed; the failure order is relaxed.
+ * 9. op_type: signed char x = -128 with x /= -1 and op_type int: x becomes
+ *    -128 (128 converted back to signed char, the wrap of the target), and
+ *    no I8 division is emitted (an I8 sdiv of -128 by -1 traps on x86_64).
+ * 10. int x = 1 with x += 0.5 and op_type double: x stays 1 (1.5 truncated);
+ *     x = 3 with x -= 0.5: 2.
+ * 11. _Bool x = 0 with x += 2 and op_type int: x becomes 1; x = 1 with
+ *     x -= 1: 0.
+ * 12. Shifts: unsigned char x = 0x81 with x <<= 1 and op_type int: x
+ *     becomes 0x02 (0x102 converted back); int x = -8 with x >>= 1: -4
+ *     (the arithmetic shift the compiler documents for negative values).
  */
 
 #include <stdio.h>

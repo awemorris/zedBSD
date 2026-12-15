@@ -16,7 +16,10 @@
 # 3. in the interpreter as a sequential team of 4, unless the program
 #    defines OMPTEST_NO_SEQ.
 # A program with an OMPTEST_CONTROL part is also built with
-# -DOMPTEST_CONTROL and must fail at least once in its runs with 4 threads.
+# -DOMPTEST_CONTROL and run with 4 threads up to 100 times until it fails;
+# a control that never fails prints "NAME WARNING (control not seen)" and
+# does not fail the run.  The interpreter runs pass a smaller
+# -DOMPTEST_ITERATIONS.
 # A run passes when the program exits 0; exit status 77 (OMPTEST_TODO)
 # counts it as todo.  The programs under bench and hw are not run here.
 # Each program prints NAME PASS, FAIL or TODO; the last line is

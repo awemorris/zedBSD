@@ -193,6 +193,22 @@ enum fe_omp_default {
 	FE_OMP_DEF_FIRSTPRIVATE
 };
 
+/*
+ * The values below are the front end's own; the translation maps them:
+ *  - proc_bind: PRIMARY and MASTER to 2, CLOSE to 3, SPREAD to 4 (the
+ *    omp_proc_bind_t values, [OMP52] 18.3.1) shifted by
+ *    IR_OMP_F_PROC_BIND_SHIFT into the region's flags; no clause is 0.
+ *  - schedule: STATIC to OM_SCHED_STATIC (1), DYNAMIC to 2, GUIDED to 3,
+ *    AUTO to 4, RUNTIME to 5 (each kind plus 1); FE_OMP_SCHED_MONOTONIC
+ *    (0x1) to OM_SCHED_MONOTONIC (0x100), FE_OMP_SCHED_NONMONOTONIC (0x2)
+ *    to OM_SCHED_NONMONOTONIC (0x200).
+ *  - reduction: ADD, SUB, MUL to OM_OP_ADD, SUB, MUL; AND, OR, XOR to
+ *    OM_OP_AND, OR, XOR; LAND, LOR to OM_OP_LAND, LOR; MAX, MIN to
+ *    OM_OP_MAX, MIN.
+ *  - memory order: SEQ_CST, ACQ_REL, RELEASE, ACQUIRE, RELAXED to the
+ *    ir_memory_order of the same name.
+ */
+
 /* The argument of proc_bind ([OMP52] 10.1.4; master is the deprecated spelling of primary). */
 enum fe_omp_proc_bind {
 	FE_OMP_PB_PRIMARY,
@@ -321,6 +337,31 @@ struct fe_omp_loop {
 	struct fe_expr *lb;			/* the initial value, converted to V */
 	struct fe_expr *ub;			/* the test's other operand, converted to C */
 	struct fe_expr *step;			/* the increment's expression, NULL for ++ and -- */
+	struct fe_omp_loop *inner;		/* collapse (not supported yet): the next loop of the nest, NULL for the innermost */
+};
+
+/*
+ * The statement of an atomic construct as the checks read it (arena):
+ * the forms of [OMP52] 4.3.1.3, so the translation does not read the
+ * statement again.  For
+ *   x binop= expr, x = x binop expr: binop, value_on_left 0;
+ *   x = expr binop x: binop, value_on_left 1;
+ *   x++, ++x: binop FE_P_PLUS, expr NULL (one); x--, --x: FE_P_MINUS, NULL;
+ *   v = x (read): x, v; x = expr (write): x, expr;
+ *   capture: the update as above and v, with capture_new 1 when v gets x
+ *   after the update (v = ++x, v = x binop= expr, { x binop= expr; v = x; })
+ *   and 0 before (v = x++, { v = x; x binop= expr; }).
+ *
+ * Procedure referenced: [OMP52] 4.3.1.3 (atomic structured blocks).
+ */
+struct fe_omp_atomic {
+	enum fe_omp_atomic_op op;	/* UPDATE, READ, WRITE or CAPTURE */
+	int capture_new;		/* CAPTURE: 1 when v is x after the update */
+	int value_on_left;		/* UPDATE, CAPTURE: the form x = expr binop x */
+	enum fe_punct binop;		/* UPDATE, CAPTURE: FE_P_PLUS, MINUS, STAR, SLASH, AMP, CARET, PIPE, SHL or SHR */
+	struct fe_expr *x;		/* the lvalue x (typed) */
+	struct fe_expr *v;		/* READ, CAPTURE: the lvalue v; else NULL */
+	struct fe_expr *expr;		/* WRITE, UPDATE, CAPTURE: the expression (typed, not yet converted); NULL for ++ and -- */
 };
 
 /*
@@ -348,6 +389,8 @@ struct fe_omp {
 	struct fe_omp_binding *bindings;	/* one per symbol the leaf decides (arena) */
 	unsigned binding_count;
 	struct fe_omp_loop *loop;	/* FOR and PARALLEL_FOR (and its inner leaf after the split); NULL for the others and before the loop check */
+	struct fe_omp_atomic *atomic;	/* ATOMIC: the statement's form, filled by the atomic checks; NULL for the others */
+	unsigned collapse;		/* FOR and PARALLEL_FOR: the number of loops of the nest (1 without the collapse clause; more is not supported yet), 0 for the others */
 };
 
 /*

@@ -38,6 +38,7 @@ struct fe_function;
 struct fe_init;
 struct fe_irgen;
 struct fe_omp;
+struct fe_omp_gen;
 struct fe_record;
 struct fe_stmt;
 struct fe_type;
@@ -317,7 +318,7 @@ struct fe_lexer {
  * string literal run.
  */
 struct fe_lexer_saved {
-	struct fe_token ahead[4];
+	struct fe_token ahead[4];	/* the same size as struct fe_lexer's ahead (keep the two equal) */
 	unsigned ahead_start;
 	unsigned ahead_count;
 	struct pp_token pending;
@@ -1761,6 +1762,7 @@ struct fe_irgen {
 	struct zc_vec vla_saves;	/* ir_vreg: the stack position saved before each variable length array in scope, outermost first */
 	struct zc_vec break_vla_depths;	/* unsigned: vla_saves.count when each break scope (loop or switch) began, parallel to break_blocks */
 	struct zc_vec continue_vla_depths;	/* unsigned: vla_saves.count when each loop began, parallel to continue_blocks */
+	struct fe_omp_gen *omp;		/* the OpenMP translation's state (its regions and loops), private to fe_omp_irgen.c; NULL until it is first needed */
 };
 
 /*

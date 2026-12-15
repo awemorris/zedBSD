@@ -50,7 +50,8 @@ int x64run_load(const struct zc_obj *obj, const struct x64run_import *imports, s
  * The thread-local storage of an object loaded with x64run_load_tls.
  *
  * The caller owns an area of static thread-local storage in the host
- * program (the same offset from the thread pointer in every thread) and
+ * program (the same offset from the thread pointer in every thread: the
+ * static TLS of the host executable, not of a library loaded with dlopen) and
  * gives its place; the loader puts the object's TLS block at the start of
  * that area and reports the block's initial image, which the caller copies
  * into each thread's area (and zeroes the rest of the block) before the
@@ -74,7 +75,8 @@ struct x64run_tls {
  * tls->area_offset, area_size and area_align are read; init, init_size
  * and block_size are written on success.  It fails when the block does not
  * fit in the area, when a section of the block needs a stronger alignment
- * than area_align, and on any other TLS relocation (general dynamic,
+ * than area_align, when a bound value does not fit in a signed 32-bit
+ * field, and on any other TLS relocation (general dynamic,
  * initial exec), which a one-object program built for local exec does not
  * have.
  *

@@ -31,3 +31,31 @@ om_atomic(
 	ZC_STUB();
 	return 0;
 }
+
+/*
+ * Begins an atomic operation the front end emits as ordinary code.
+ */
+void
+om_atomic_lock_enter(
+	struct ir_builder *b,
+	enum ir_memory_order order)
+{
+	ZC_UNUSED_PARAMETER(b);
+	ZC_UNUSED_PARAMETER(order);
+
+	ZC_STUB();
+}
+
+/*
+ * Ends an atomic operation the front end emitted as ordinary code.
+ */
+void
+om_atomic_lock_exit(
+	struct ir_builder *b,
+	enum ir_memory_order order)
+{
+	ZC_UNUSED_PARAMETER(b);
+	ZC_UNUSED_PARAMETER(order);
+
+	ZC_STUB();
+}

@@ -59,13 +59,21 @@
 #define OM_SCHED_ORDERED	0x400U
 
 /*
+ * The flags argument of __zomp_ws_end and the serial bit of __zomp_fork's
+ * flags (the runtime's ABI version 1; the same values in its zomp.h).  The
+ * proc_bind bits of the fork flags are IR_OMP_F_PROC_BIND_* of ir.h.
+ */
+#define OM_WS_NOWAIT		0x1U
+#define OM_FORK_SERIAL		0x1U
+
+/*
  * What a region is told when it begins.  Every operand is computed by the
  * front end before om_region_begin (in the enclosing code, so the
  * registers are made outside the region's range).
  */
 struct om_region_options {
-	struct ir_operand num_threads;	/* I32 VREG or IMM, or NONE (ir_opd_none) without the clause */
-	struct ir_operand if_value;	/* I32 VREG or IMM, 0 for false, or NONE without the clause */
+	struct ir_operand num_threads;	/* I32 VREG or IMM, the clause's value converted to int by the front end, or NONE (ir_opd_none) without the clause */
+	struct ir_operand if_value;	/* I32 VREG or IMM, 0 or 1 (the front end computes expr != 0 in the expression's type, so a wide value is not cut down), or NONE without the clause */
 	unsigned flags;			/* IR_OMP_F_* (proc_bind; TASK: untied, mergeable) */
 	struct ir_operand priority;	/* TASK: I32, or NONE */
 	struct ir_operand final_value;	/* TASK: I32, or NONE */
@@ -91,7 +99,7 @@ enum om_op {
 #define OM_T_SIGNED	0x1U	/* a signed integer (division, shifts, comparisons and MIN, MAX are signed) */
 #define OM_T_BOOL	0x2U	/* a boolean: results are made 0 or 1 */
 #define OM_T_POINTER	0x4U	/* a pointer: ADD and SUB scale the integer operand by elem_size */
-#define OM_T_COMPLEX	0x8U	/* a complex number in memory (agg); only through the runtime's atomic lock */
+#define OM_T_COMPLEX	0x8U	/* a complex number in memory (agg); only in om_reduce_init and om_reduce_combine (ADD, SUB) */
 
 /*
  * A source-language type as the builders need it; a front end makes it
@@ -129,6 +137,11 @@ struct om_loop_options {
  *             index = index + 1; goto header
  *   chunk_end: if (e == count) last = 1; goto dispatch
  *   done:     if (count == 0) last = (thread number == 0)
+ * When count is 0, last is set in thread 0 so that the iteration variable
+ * of a lastprivate clause gets its value after sequential execution; the
+ * front end decides from count that the other lastprivate items (whose
+ * value is then unspecified) are not written back.
+ *
  * Procedure referenced: [OMP52] 11.5 (worksharing-loop), 5.4.5 (the last
  * iteration of lastprivate, and the encountering thread when there is no
  * iteration).
@@ -169,10 +182,27 @@ enum om_atomic_kind {
  * it by the kind of operation: a read takes the acquire half only, a write
  * the release half only, an update both (so acq_rel is acquire for a read
  * and release for a write, release on a read and acquire on a write become
- * relaxed).  The failure order of a compare-exchange loop is relaxed.  A
- * type the target cannot update inline (long double, complex) is updated
- * by plain code between __zomp_atomic_enter and __zomp_atomic_exit, with a
- * seq_cst fence before and after for seq_cst.
+ * relaxed).  The failure order of a compare-exchange loop is relaxed.
+ *
+ * type is an integer, _Bool, pointer, float or double type (one the
+ * target accesses inline); any other type is an internal error.  An
+ * atomic on another type (long double, complex) is made by the front end:
+ * om_atomic_lock_enter, then the operation as its own ordinary expression
+ * code, then om_atomic_lock_exit, so the arithmetic is the front end's.
+ *
+ * op_type (UPDATE and CAPTURE), which the front end computes:
+ *  - ADD, SUB, MUL, DIV, AND, OR, XOR: the type of the usual arithmetic
+ *    conversions of x and the expression; value is the expression
+ *    converted to it; x is converted to op_type, the operation done there,
+ *    and the result converted back to type (to _Bool as result != 0).  So
+ *    signed char x /= -1 divides in int, and int x += 0.5 adds in double
+ *    and truncates.
+ *  - SHL, SHR: the type of x after the integer promotions; value is the
+ *    shift count converted to op_type's IR type, used as it is (no range
+ *    check).
+ *  - A pointer x (ADD, SUB only): op_type is type; value is an integer of
+ *    the pointer's width, sign-extended by the front end, which om_atomic
+ *    scales by type.elem_size.
  *
  * Procedure referenced: [OMP52] 15.8.4 (printed page 311, lines 22 to 35:
  * the flushes implied by each memory order and kind of atomic operation).
@@ -182,9 +212,9 @@ struct om_atomic {
 	enum om_op op;			/* UPDATE and CAPTURE: ADD, SUB, MUL, DIV, AND, OR, XOR, SHL, SHR */
 	int value_on_left;		/* UPDATE and CAPTURE: the form x = value op x */
 	struct om_type type;		/* the type of x */
-	struct om_type op_type;		/* UPDATE and CAPTURE: the type the operation is computed in (the usual arithmetic conversions of x and value); x is converted to it and the result back to type */
+	struct om_type op_type;		/* UPDATE and CAPTURE: the type the operation is computed in (see above) */
 	struct ir_operand x;		/* the address of x (VREG or GLOBAL) */
-	struct ir_operand value;	/* WRITE: the value in type; UPDATE and CAPTURE: the operand in op_type (for a pointer x, the integer to scale) */
+	struct ir_operand value;	/* WRITE: the value in type; UPDATE and CAPTURE: the operand as described above */
 	enum ir_memory_order order;	/* the effective memory order: RELAXED, ACQUIRE, RELEASE, ACQ_REL or SEQ_CST */
 };
 
@@ -195,6 +225,7 @@ struct om_outline_field {
 	const char *slot_name;		/* the name of the enclosing function's slot whose address the field holds; NULL for a value */
 	ir_vreg vreg;			/* the enclosing function's register whose value the field holds; 0 for an address */
 	int by_address;			/* 1 for a slot's address, 0 for a register's value */
+	uint32_t slot;			/* the enclosing function's slot number for a slot's address (named or not), IR_NONE for a value */
 };
 
 /*
@@ -257,7 +288,7 @@ void om_flush(struct ir_builder *b);
 ir_vreg om_single_begin(struct ir_builder *b);
 
 /*
- * Emits __zomp_ws_end(nowait ? ZOMP_WS_NOWAIT : 0), the end of a
+ * Emits __zomp_ws_end(nowait ? OM_WS_NOWAIT : 0), the end of a
  * worksharing construct (with the implicit barrier unless nowait).
  *
  * Procedure referenced: [OMP52] 15.3.2 (implicit barriers), 15.6 (nowait).
@@ -311,7 +342,10 @@ void om_loop_latch(struct ir_builder *b, struct om_loop *l);
 void om_loop_end(struct ir_builder *b, struct om_loop *l);
 
 /*
- * Stores the identity value of op for type t at the address priv.
+ * Stores the identity value of op for type t at the address priv (for a
+ * complex t, the identity in the real part and 0 in the imaginary part,
+ * for every op C allows on it; for a boolean t, 0 or 1: 1 for AND, MUL and
+ * LAND, and for MIN, 0 for the others).
  *
  * Values referenced: [OMP52] 5.5.3 (Table 5.1: 0 for + - | ^ || and
  * .neqv., 1 for * and && and .eqv., all bits one for &; Table 5.2: the
@@ -332,7 +366,13 @@ void om_reduce_unlock(struct ir_builder *b);
 
 /*
  * Emits *orig = *orig op *priv for type t (a boolean result is made 0 or
- * 1; max and min compare in t's signedness).
+ * 1; max and min compare in t's signedness).  SUB combines with + (the
+ * combiner of the - identifier is omp_out += omp_in).  LAND and LOR
+ * compare each operand with 0 in t and store 1 or 0 converted to t.  For
+ * a complex t only ADD and SUB (the parts are added); the front end emits
+ * the combiner of *, && and || on complex numbers itself, as its own
+ * expression code between om_reduce_lock and om_reduce_unlock.  Any other
+ * pair is an internal error.
  *
  * Values referenced: [OMP52] 5.5.3 (Table 5.1 and Table 5.2, the
  * combiners).
@@ -346,8 +386,27 @@ void om_reduce_combine(struct ir_builder *b, enum om_op op, const struct om_type
 ir_vreg om_atomic(struct ir_builder *b, const struct om_atomic *a);
 
 /*
+ * Begins an atomic operation the front end emits as ordinary code (a type
+ * om_atomic does not take): a seq_cst fence when order is SEQ_CST, then
+ * __zomp_atomic_enter().  order is the effective memory order, as in
+ * struct om_atomic.
+ *
+ * Procedure referenced: [OMP52] 15.8.4 (the flushes implied by seq_cst).
+ */
+void om_atomic_lock_enter(struct ir_builder *b, enum ir_memory_order order);
+
+/*
+ * Ends it: __zomp_atomic_exit(), then a seq_cst fence when order is
+ * SEQ_CST.
+ */
+void om_atomic_lock_exit(struct ir_builder *b, enum ir_memory_order order);
+
+/*
  * Emits __zomp_ordered_enter(iteration), the start of an ordered region
- * (not supported yet).  iteration is the I64 logical iteration.
+ * (not supported yet).  iteration is the I64 logical iteration.  These
+ * entries need the iteration, so they serve an ordered region inside the
+ * loop's own function only; an orphaned ordered region (in a function the
+ * loop calls) cannot be made with them.
  *
  * Procedure referenced: [OMP52] 15.10.2 (block-associated ordered: the
  * regions run in the order of the iterations, at most once each).

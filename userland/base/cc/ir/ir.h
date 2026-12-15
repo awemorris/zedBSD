@@ -308,7 +308,11 @@ enum ir_omp_kind {
  * Flags of an OpenMP region.  The proc_bind bits use the same place and
  * values as the proc_bind bits of the runtime's fork flags (0 for no
  * clause, else the omp_proc_bind_t value: 2 primary, 3 close, 4 spread),
- * so outlining passes them on unchanged.
+ * so outlining passes flags & IR_OMP_F_PROC_BIND_MASK to __zomp_fork
+ * unchanged; the fork's serial bit is made from if_value, never from these
+ * flags, and the other bits (UNTIED, MERGEABLE) are for the region only.
+ * Bits 0 to 7 are never used by IR_OMP_F_* (the fork flags use them, as
+ * the serial bit 0x1).
  *
  * Values referenced: [OMP52] 10.1.4 (proc_bind) and 18.3.1 (the values of
  * omp_proc_bind_t).
@@ -345,8 +349,26 @@ struct ir_omp_copy {
  *  5. No IR_VASTART inside the range.
  *  6. Nested regions are inside their parent's range; siblings do not
  *     overlap; parent agrees with the nesting.
- *  7. The registers of num_threads and if_value are made outside.
- *  8. ir_opt_run never sees a function with a region (outlining first).
+ *  7. The registers of num_threads and if_value (and of a TASK's priority
+ *     and final_value) are made outside.
+ *  8. No function with a region reaches ir_opt_run, ir_lower_run, a back
+ *     end or the interpreter (outlining runs first); each of them checks
+ *     that omp_regions is empty, so a driver that forgot the outlining
+ *     pass stops instead of making serial code.
+ *  9. No IR_RET inside the range (a terminator that leaves the function);
+ *     IR_UNREACHABLE is allowed.
+ *  10. Every region is closed: block_end, slot_end and vreg_end are not
+ *     IR_NONE.  om_region_begin stores IR_NONE in them as the mark of an
+ *     open region and om_region_end fills them; om_region_begin finds the
+ *     parent as the innermost region still open.
+ *  11. The ranges are sound: block_begin < block_end <= the block count,
+ *     slot_begin <= slot_end <= the slot count, vreg_begin <= vreg_end <=
+ *     the register count.
+ *
+ * When outlining moves a region's description into the child function,
+ * the copies vector moves with it: the child's description owns it, and
+ * the parent's entry is removed without freeing it (ir_module_free frees
+ * each copies vector once, through the description that holds it).
  *
  * Procedure referenced: [OMP52] 10.1 (parallel: the structured block runs
  * as the implicit task of each thread of the new team).
@@ -355,17 +377,17 @@ struct ir_omp_region {
 	enum ir_omp_kind kind;
 	uint32_t parent;		/* the index of the enclosing region in omp_regions, IR_NONE at the outermost */
 	uint32_t block_begin;		/* the entry block of the region */
-	uint32_t block_end;		/* the end of the block range (not included), which is also the number of the exit block */
+	uint32_t block_end;		/* the end of the block range (not included), which is also the number of the exit block; IR_NONE while the region is open */
 	uint32_t slot_begin;		/* [slot_begin, slot_end): the slots made inside, private to each thread */
-	uint32_t slot_end;
+	uint32_t slot_end;		/* IR_NONE while the region is open */
 	ir_vreg vreg_begin;		/* [vreg_begin, vreg_end): the registers made inside */
-	ir_vreg vreg_end;
-	struct ir_operand num_threads;	/* an I32 VREG (made before the region) or IMM, or NONE without the clause */
-	struct ir_operand if_value;	/* an I32 VREG or IMM (0: run on one thread), or NONE without the clause */
+	ir_vreg vreg_end;		/* IR_NONE while the region is open */
+	struct ir_operand num_threads;	/* an I32 VREG (made before the region) or IMM, the clause's value converted to int by the front end, or NONE without the clause */
+	struct ir_operand if_value;	/* an I32 VREG or IMM, 0 or 1 (the front end computed expr != 0; 0: run on one thread), or NONE without the clause */
 	unsigned flags;			/* IR_OMP_F_* */
 	struct ir_operand priority;	/* TASK: NONE without the clause */
 	struct ir_operand final_value;	/* TASK: NONE without the clause */
-	struct zc_vec copies;		/* struct ir_omp_copy (TASK); made empty by om_region_begin, freed by ir_module_free */
+	struct zc_vec copies;		/* struct ir_omp_copy (TASK); made empty by om_region_begin, owned by the description that holds it (it moves with the description into the child), freed by ir_module_free */
 };
 
 /*
