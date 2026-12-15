@@ -3173,6 +3173,10 @@ tty_background(
 			return decision;
 		}
 
+		/* A thread that is to die or retire neither stops nor signals its group. */
+		if (signal_fatal_pending(thread_current()) != SIGNAL_FATAL_NONE)
+			return EINTR;
+
 		/*
 		 * The default action consumes the signal by stopping this
 		 * process.  Other members of the group receive an ordinary
@@ -3182,6 +3186,13 @@ tty_background(
 		(void)process_signal_pgrp_except(process->session, process->pgrp,
 		    signo, process);
 		process_stop_current(signo);
+
+		/*
+		 * The kill or the retirement that ended the stop wins over an
+		 * access the terminal may now permit.
+		 */
+		if (signal_fatal_pending(thread_current()) != SIGNAL_FATAL_NONE)
+			return EINTR;
 
 		/* SIGCONT does not necessarily foreground the group. */
 	}
