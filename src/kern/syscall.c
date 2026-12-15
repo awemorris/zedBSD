@@ -8065,7 +8065,13 @@ sys_sigtimedwait_call(
 	return signo;
 }
 
-/* Handles sigqueue(2). */
+/*
+ * Handles sigqueue(2).
+ *
+ * The arguments are the target process, the signal, the value word and the
+ * flags.  The value word is the first pointer-wide group of bytes of the
+ * sender's union sigval, as it lies in memory, not a number.
+ */
 static intptr_t
 sys_sigqueue_call(
 	const uintptr_t args[6])
@@ -8123,7 +8129,7 @@ sys_sigqueue_call(
 		info.uid = cred->ruid;
 	else
 		info.uid = 0;
-	info.value = (uint64_t)args[2];
+	info.value = signal_value_from_user_word((uapi_ptr_t)args[2]);
 	error = signal_send_process_info(target, signo, &info);
 	process_release(target);
 

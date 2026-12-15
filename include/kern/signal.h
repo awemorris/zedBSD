@@ -12,6 +12,7 @@
 #ifndef KERN_KERN_SIGNAL_H
 #define KERN_KERN_SIGNAL_H
 
+#include <kern/kcrt.h>
 #include <uapi/signal.h>
 #include <stdint.h>
 #include <uapi/types.h>
@@ -37,6 +38,29 @@ struct signal_info {
 	unsigned timer_slot;
 	uint32_t timer_generation;
 };
+
+/*
+ * Builds the value a signal carries from the word the sigqueue call passes.
+ *
+ * The word holds the first pointer-wide bytes of the sender's union sigval,
+ * where sival_int and sival_ptr live.  They are put at the start of the
+ * stored byte image, which is what signal_fill_user_info() copies back into
+ * si_value.  A numeric conversion would instead leave them in the bytes
+ * after the start on a big endian machine with 32-bit pointers.
+ */
+static __inline uint64_t
+signal_value_from_user_word(
+	uapi_ptr_t word)
+{
+	uint64_t image;
+
+	/* The bytes of the word, byte for byte, at the start of the image. */
+	image = 0;
+	kern_memcpy(&image, &word, sizeof(word));
+
+	/* Returns the image that si_value is copied from. */
+	return image;
+}
 
 struct signal_action {
 	uintptr_t handler, restorer;

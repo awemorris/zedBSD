@@ -10,6 +10,7 @@
  */
 
 #include "syscall.h"
+#include "sigval-word.h"
 #include <uapi/syscall.h>
 #include <errno.h>
 #include <signal.h>
@@ -549,9 +550,6 @@ sigqueue(
 	const union sigval value)
 {
 	int function_result;
-	uint64_t raw;
-
-	raw = 0;
 
 	/*
  * Like kill(pid, 0), signo zero performs existence and permission
@@ -562,10 +560,9 @@ sigqueue(
 		/* Reports operation failure. */
 		return -1;
 	}
-	memcpy(&raw, &value, sizeof(raw));
 
 	/* Computes the function result. */
-	function_result = (int)call(KERN_SYS_sigqueue, pid, signo, (uintptr_t)raw);
+	function_result = (int)call(KERN_SYS_sigqueue, pid, signo, __libc_sigval_word(value));
 
 	/* Returns the computed result. */
 	return function_result;

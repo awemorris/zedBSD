@@ -22,6 +22,7 @@
 
 #include "syscall.h"
 #include "sigev-thread.h"
+#include "sigval-word.h"
 
 #include <uapi/signal.h>
 #include <uapi/syscall.h>
@@ -428,15 +429,13 @@ static void
 aio_notify(
 	const struct sigevent *event)
 {
-	uint64_t raw;
 	int error;
 
 	/* SIGEV_SIGNAL queues the signal with the code SI_ASYNCIO. */
 	if (event->sigev_notify == SIGEV_SIGNAL) {
-		raw = 0;
-		memcpy(&raw, &event->sigev_value, sizeof(raw));
 		(void)__syscall6(KERN_SYS_sigqueue, (uintptr_t)getpid(),
-				 (uintptr_t)event->sigev_signo, (uintptr_t)raw,
+				 (uintptr_t)event->sigev_signo,
+				 __libc_sigval_word(event->sigev_value),
 				 KERN_SIGQUEUE_ASYNCIO, 0, 0);
 		return;
 	}
