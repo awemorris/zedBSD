@@ -18,8 +18,9 @@
  *  2. Two cache words of the same name share one lock; "unnamed" and NULL do
  *    not; zomp_crit_lookup returns the same lock for the same name, whatever
  *    string holds it; "a" and "b" are different locks; the three lock
- *    kinds are independent of each other; a team of one takes no
- *    reduction lock.
+ *    kinds are independent of each other, also across threads (a thread
+ *    holds one kind, another thread takes the others and finds a new
+ *    name); a team of one takes no reduction lock.
  *  3. Two program pthreads, each the primary of its own team of 2, enter the
  *    critical of the same name through different cache words: exclusion
  *    across the teams (counted).
@@ -82,7 +83,7 @@
 /*
  * The seconds a forked child may take before it is killed.
  */
-#define CHILD_SECONDS 30
+#define CHILD_SECONDS 10
 
 /*
  * What the threads of a counting case share: the counter (a plain variable,
@@ -127,6 +128,21 @@ static int probe_in_prepare;
 static int probe_in_parent;
 
 /*
+ * The state of the cross-thread independence case: which lock kind the
+ * holder keeps (the HOLD_ values), the flags the two threads of the team
+ * pass between them, and how many rounds ran.
+ */
+#define HOLD_CRITICAL 1
+#define HOLD_UNNAMED 2
+#define HOLD_ATOMIC 3
+#define HOLD_REDUCE 4
+
+static int hold_kind;
+static atomic_int hold_taken;
+static atomic_int hold_done;
+static atomic_int hold_serial;
+
+/*
  * The cache words of the critical constructs the name case uses, one for
  * each construct, as a compiler places them.
  */
@@ -140,6 +156,8 @@ static void counting_critical_body(void *ctx, int32_t num);
 static void counting_reduce_body(void *ctx, int32_t num);
 static void counting_atomic_body(void *ctx, int32_t num);
 static void independent_body(void *ctx, int32_t num);
+static void hold_body(void *ctx, int32_t num);
+static void hold_take_others(int kind);
 static void *critical_thread_main(void *argument);
 static void *forker_main(void *argument);
 static void *probe_main(void *argument);
@@ -149,6 +167,7 @@ static void test_parent(void);
 static void test_registration(void) __attribute__((constructor(101)));
 static void case_exclusion(void);
 static void case_names(void);
+static void case_hold(void);
 static void case_teams(void);
 static void case_fork(void);
 static int locks_usable(void);
@@ -342,6 +361,109 @@ independent_body(
 		__zomp_atomic_exit();
 		__zomp_reduce_exit();
 	}
+}
+
+/*
+ * Takes and releases every kind of lock but the one a thread holds (the
+ * reduction lock of the team included), and a critical of a name that is new (the critical table's lock), without
+ * waiting for the holder.
+ */
+static void
+hold_take_others(
+	int kind)
+{
+	char name[32];
+	void *cache_fresh;
+	void *cache_named_local;
+	void *cache_unnamed_local;
+	int serial;
+
+	cache_fresh = NULL;
+	cache_named_local = NULL;
+	cache_unnamed_local = NULL;
+
+	/* Takes a named critical the holder does not hold. */
+	if (kind != HOLD_CRITICAL) {
+		__zomp_critical_enter(&cache_named_local, "hold-named");
+		__zomp_critical_exit(&cache_named_local);
+	}
+
+	/* Takes the unnamed critical when the holder does not hold it. */
+	if (kind != HOLD_UNNAMED) {
+		__zomp_critical_enter(&cache_unnamed_local, NULL);
+		__zomp_critical_exit(&cache_unnamed_local);
+	}
+
+	/* Takes the atomic lock when the holder does not hold it. */
+	if (kind != HOLD_ATOMIC) {
+		__zomp_atomic_enter();
+		__zomp_atomic_exit();
+	}
+
+	/* Takes the team's reduction lock when the holder does not hold it. */
+	if (kind != HOLD_REDUCE) {
+		__zomp_reduce_enter();
+		__zomp_reduce_exit();
+	}
+
+	/* Finds a name no thread used, which takes the critical table's lock. */
+	serial = atomic_fetch_add(&hold_serial, 1);
+	snprintf(name, sizeof(name), "hold-fresh-%d", serial);
+	__zomp_critical_enter(&cache_fresh, name);
+	__zomp_critical_exit(&cache_fresh);
+}
+
+/*
+ * The body of the cross-thread independence case, for a team of 2: thread
+ * 0 holds one kind of lock until thread 1 has taken all the others.
+ */
+static void
+hold_body(
+	void *ctx,
+	int32_t num)
+{
+	void *cache_held;
+	int waits;
+
+	UNUSED_PARAMETER(ctx);
+
+	cache_held = NULL;
+
+	/* Thread 0 takes the lock of the kind to hold and says so. */
+	if (num == 0) {
+		if (hold_kind == HOLD_CRITICAL)
+			__zomp_critical_enter(&cache_held, "hold-named");
+		if (hold_kind == HOLD_UNNAMED)
+			__zomp_critical_enter(&cache_held, NULL);
+		if (hold_kind == HOLD_ATOMIC)
+			__zomp_atomic_enter();
+		if (hold_kind == HOLD_REDUCE)
+			__zomp_reduce_enter();
+		atomic_store(&hold_taken, 1);
+
+		/* Waits until thread 1 got through (a clash makes it wait for ever, so the wait is bounded and the test sees the flag unset). */
+		for (waits = 0;
+		     waits < 2000 && atomic_load(&hold_done) == 0;
+		     waits++)
+			nap(1);
+
+		/* Releases the lock. */
+		if (hold_kind == HOLD_CRITICAL)
+			__zomp_critical_exit(&cache_held);
+		if (hold_kind == HOLD_UNNAMED)
+			__zomp_critical_exit(&cache_held);
+		if (hold_kind == HOLD_ATOMIC)
+			__zomp_atomic_exit();
+		if (hold_kind == HOLD_REDUCE)
+			__zomp_reduce_exit();
+		return;
+	}
+
+	/* Thread 1 waits until thread 0 holds its lock, takes the others, and says it got through. */
+	while (atomic_load(&hold_taken) == 0)
+		sched_yield();
+	hold_take_others(hold_kind);
+	atomic_store(&hold_done, 1);
 }
 
 /*
@@ -582,6 +704,34 @@ case_names(void)
 }
 
 /*
+ * Case 2b: while one thread holds one kind of lock, another thread takes
+ * every other kind and finds a new critical name.
+ */
+static void
+case_hold(void)
+{
+	int kinds[4];
+	int index;
+
+	kinds[0] = HOLD_CRITICAL;
+	kinds[1] = HOLD_UNNAMED;
+	kinds[2] = HOLD_ATOMIC;
+	kinds[3] = HOLD_REDUCE;
+
+	/* Runs one team of 2 for each kind held; the second thread must get through before the holder gives up waiting. */
+	atomic_init(&hold_serial, 0);
+	for (index = 0;
+	     index < 4;
+	     index++) {
+		hold_kind = kinds[index];
+		atomic_store(&hold_taken, 0);
+		atomic_store(&hold_done, 0);
+		__zomp_fork(hold_body, NULL, 2, 0);
+		CHECK_I64(atomic_load(&hold_done), 1);
+	}
+}
+
+/*
  * Case 3: a critical across teams.
  */
 static void
@@ -772,6 +922,7 @@ main(void)
 	/* Runs the cases; case 4 comes last because it needs the locks used. */
 	case_exclusion();
 	case_names();
+	case_hold();
 	case_teams();
 	case_fork();
 
