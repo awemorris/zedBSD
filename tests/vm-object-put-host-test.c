@@ -25,7 +25,9 @@
  * failure, a writer handle) queues it for the reaper to write back, and a
  * cached object then loses its mark.  A clean file object that only a full
  * cache holds back asks the cache to evict one entry (outside the registry
- * lock) first.  Only anonymous objects still wait.
+ * lock) first.  No object waits: the last mapping of an anonymous object is
+ * released at once, with DETACHING and no registry mark, and the end of its
+ * last pin frees it together with its commitment.
  *
  * The end of a sync that overlaps the last put runs here as well, through
  * vm_object_sync_inode_end().  It records no failure on a marked object that
@@ -68,6 +70,7 @@ static unsigned evict_calls;
 static int stub_evict_result;
 static int stub_evict_frees_room;
 static unsigned freed_objects;
+static size_t commit_released;
 static unsigned closed_files;
 static int stub_dirty;
 
@@ -90,6 +93,30 @@ static unsigned discard_inode_calls;
 
 /* The handle a joining mapper passes; zero fields are all the join reads. */
 static struct file join_file;
+
+/*
+ * The point just after a put released the registry lock: the interrupt state
+ * is restored there, and so another CPU's work can run.  A test sets
+ * race_object to have the end of the last pin run at that point, as the
+ * unpin of another process does.  It runs only once the put has taken the
+ * mapping away, so earlier unlocks of the registry are not touched.
+ */
+static struct vm_object *race_object;
+static void race_end_pin(struct vm_object *object);
+
+bool hal_irq_disable(void) { return true; }
+void
+hal_irq_enable(void)
+{
+	struct vm_object *object = race_object;
+
+	if (object != NULL && object->mapping_count == 0 &&
+	    (object->flags & (VM_OBJECT_DETACHING |
+	    VM_OBJECT_RELEASE_ON_IDLE)) != 0) {
+		race_object = NULL;
+		race_end_pin(object);
+	}
+}
 
 void
 hal_fatal(const char *file, int line, const char *message)
@@ -135,7 +162,7 @@ void *kern_calloc(unsigned long count, unsigned long size)
 void kern_free(void *pointer) { freed_objects++; free(pointer); }
 int file_close(struct file *file) { (void)file; closed_files++; return 0; }
 int vm_commit_reserve(size_t size) { (void)size; return 0; }
-void vm_commit_release(size_t size) { (void)size; }
+void vm_commit_release(size_t size) { commit_released += size; }
 
 int vm_object_has_dirty_pages_locked(struct vm_object *object)
 { (void)object; return stub_dirty; }
@@ -224,6 +251,9 @@ int file_access_writable(int flags) { (void)flags; return 0; }
 int file_open_resolved(const struct path *resolved, int flags,
     struct file **result)
 { (void)resolved; (void)flags; (void)result; open_calls++; return 0; }
+int file_open_resolved_class(const struct path *resolved, int flags,
+    struct file **result, int privileged)
+{ (void)privileged; return file_open_resolved(resolved, flags, result); }
 void file_ref(struct file *file) { (void)file; }
 void inode_ref(struct inode *inode) { (void)inode; }
 void inode_release(struct inode *inode) { (void)inode; }
@@ -285,6 +315,30 @@ make_object(unsigned flags, int pinned)
 	return object;
 }
 
+/*
+ * An anonymous object: the mapping's reference, a mapping, and with pinned
+ * set one pin and its reference.  It has no inode, file or registry entry.
+ */
+static struct vm_object *
+make_anonymous(int pinned)
+{
+	struct vm_object *object;
+
+	object = calloc(1, sizeof(*object));
+	CHECK(object != NULL);
+	object->flags = VM_OBJECT_ANONYMOUS;
+	object->mapping_count = 1;
+	object->refs.value = 1;
+	object->store_mapped = 1;
+	object->commit_size = 4 * PAGE_SIZE;
+	if (pinned) {
+		object->active_operations = 1;
+		object->refs.value++;
+	}
+	wait_object = object;
+	return object;
+}
+
 static void count_retire_notify(void *argument);
 
 static void
@@ -296,6 +350,7 @@ reset(void)
 	stub_evict_result = 0;
 	stub_evict_frees_room = 0;
 	freed_objects = 0;
+	commit_released = 0;
 	closed_files = 0;
 	stub_dirty = 0;
 	stub_busy = 0;
@@ -339,6 +394,8 @@ end_pin(struct vm_object *object)
 	if (refcount_put(&object->refs))
 		vm_object_destroy(object);
 }
+
+static void race_end_pin(struct vm_object *object) { end_pin(object); }
 
 /* Adds a second pin to an object: one more operation and its reference. */
 static void
@@ -475,25 +532,207 @@ test_writeback_work_released_with_cache(void)
 	}
 }
 
-/* 3: an anonymous object waits as before, and is destroyed by its put. */
+/* N1: the last put of an anonymous object leaves its pin and does not wait. */
 static void
-test_anonymous_waits(void)
+test_anonymous_basic(void)
 {
 	struct vm_object *object;
 
 	reset();
-	object = make_object(VM_OBJECT_ANONYMOUS, 1);
+	object = make_anonymous(1);
 	vm_object_put(object);
-	CHECK(wait_calls >= 1);
-	CHECK(freed_objects == 1);
+	CHECK(wait_calls == 0);
+	CHECK(sync_calls == 0);
+	CHECK(freed_objects == 0);
+	CHECK(commit_released == 0);
+	CHECK(retire_notify_calls == 0);
+	CHECK(object->mapping_count == 0);
+	CHECK(object->store_mapped == 0);
+	CHECK((object->flags & VM_OBJECT_DETACHING) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK((object->flags & VM_OBJECT_DESTROY_DEFERRED) == 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
+	CHECK(object->active_operations == 1);
+	CHECK(refcount_load(&object->refs) == 1);
 
-	/* Even one that looks like a cached file object in every other way. */
+	/* The end of the pin frees the object and gives the commitment back. */
+	end_pin(object);
+	CHECK(freed_objects == 1);
+	CHECK(commit_released == 4 * PAGE_SIZE);
+	CHECK(closed_files == 0);
+	CHECK(retire_notify_calls == 0);
+	CHECK(vm_object_retire_pending() == 0);
+}
+
+/* N2: with two pins the object is freed by the end of the second one. */
+static void
+test_anonymous_two_pins(void)
+{
+	struct vm_object *object;
+
 	reset();
-	object = make_object(VM_OBJECT_ANONYMOUS | VM_OBJECT_REGISTERED |
-	    VM_OBJECT_CACHE_REFERENCE, 1);
-	object->file = FILE_TAG;
+	object = make_anonymous(1);
+	pin_more(object);
 	vm_object_put(object);
-	CHECK(wait_calls >= 1);
+	CHECK(wait_calls == 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	end_pin(object);
+	CHECK(freed_objects == 0);
+	CHECK(commit_released == 0);
+
+	end_pin(object);
+	CHECK(freed_objects == 1);
+	CHECK(commit_released == 4 * PAGE_SIZE);
+}
+
+/* N3: a put that is not the last mapping leaves the object alone. */
+static void
+test_anonymous_not_last_mapping(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_anonymous(1);
+	object->mapping_count = 2;
+	object->refs.value++;
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(object->mapping_count == 1);
+	CHECK((object->flags & VM_OBJECT_DETACHING) == 0);
+	CHECK(object->store_mapped == 1);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(object->mapping_count == 0);
+	CHECK((object->flags & VM_OBJECT_DETACHING) != 0);
+	CHECK(refcount_load(&object->refs) == 1);
+
+	end_pin(object);
+	CHECK(freed_objects == 1);
+}
+
+/* N4: an idle anonymous object is torn down by its put, as before. */
+static void
+test_anonymous_idle_teardown(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_anonymous(0);
+	stub_dirty = 1;
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(sync_calls == 1);
+	CHECK(freed_objects == 1);
+	CHECK(commit_released == 4 * PAGE_SIZE);
+}
+
+/* N5: an object whose last mapping went takes no new operation. */
+static void
+test_anonymous_refuses_operation(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_anonymous(1);
+	vm_object_put(object);
+	CHECK(vm_object_operation_begin(object) == EBUSY);
+	CHECK(object->active_operations == 1);
+	end_pin(object);
+	CHECK(freed_objects == 1);
+}
+
+/* N6: an anonymous object that looks like a cached file object takes no file path. */
+static void
+test_anonymous_file_shaped(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_anonymous(1);
+	object->flags |= VM_OBJECT_REGISTERED | VM_OBJECT_CACHE_REFERENCE;
+	object->file = FILE_TAG;
+	cache_objects = 1;
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 0);
+	CHECK((object->flags & VM_OBJECT_DETACHING) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK(cache_objects == 1);
+	CHECK(object->mapping_count == 0);
+
+	/* A made-up object: it is not ended, only dropped. */
+	free(object);
+}
+
+/* N7: the two halves of an operation end free the object the same way. */
+static void
+test_anonymous_end_locked_and_finish(void)
+{
+	struct vm_object *object;
+	unsigned ended;
+	bool enabled;
+
+	reset();
+	object = make_anonymous(1);
+	vm_object_put(object);
+
+	enabled = vm_object_registry_lock();
+	ended = vm_object_operation_end_locked(object);
+	vm_object_registry_unlock(enabled);
+	CHECK(ended == VM_OBJECT_END_IDLE);
+	CHECK(freed_objects == 0);
+
+	vm_object_operation_end_finish(object, ended);
+	CHECK(freed_objects == 0);
+	CHECK(refcount_load(&object->refs) == 1);
+	CHECK(retire_notify_calls == 0);
+
+	/* The pin's own reference is the last one. */
+	CHECK(refcount_put(&object->refs));
+	vm_object_destroy(object);
+	CHECK(freed_objects == 1);
+	CHECK(commit_released == 4 * PAGE_SIZE);
+	CHECK(retire_notify_calls == 0);
+}
+
+/*
+ * N8: the end of the last pin on another CPU, right after the put released
+ * the registry lock, must not make the mapping's reference the last one.
+ * The put drops it under the lock, while the pin's reference still stands.
+ */
+static void
+test_race_unpin_after_unlock_anonymous(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_anonymous(1);
+	race_object = object;
+	vm_object_put(object);
+	CHECK(race_object == NULL);
+	CHECK(freed_objects == 1);
+	CHECK(commit_released == 4 * PAGE_SIZE);
+}
+
+/* N8: the same for a marked file object that the cache cannot take. */
+static void
+test_race_unpin_after_unlock_file(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	race_object = object;
+	vm_object_put(object);
+	CHECK(race_object == NULL);
+	CHECK(wait_calls == 0);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
 }
 
 /*
@@ -1756,7 +1995,15 @@ main(void)
 	test_clean_file_does_not_wait();
 	test_clean_file_gets_cache_hold();
 	test_writeback_work_released_with_cache();
-	test_anonymous_waits();
+	test_anonymous_basic();
+	test_anonymous_two_pins();
+	test_anonymous_not_last_mapping();
+	test_anonymous_idle_teardown();
+	test_anonymous_refuses_operation();
+	test_anonymous_file_shaped();
+	test_anonymous_end_locked_and_finish();
+	test_race_unpin_after_unlock_anonymous();
+	test_race_unpin_after_unlock_file();
 	test_cache_refused_released_on_idle();
 	test_idle_object_unchanged();
 	test_memory_data_not_cached();

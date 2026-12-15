@@ -52,6 +52,12 @@ struct writeback_ticket;
 #define VM_OBJECT_PAGE_STORED	0x0080U
 
 #define VM_OBJECT_RETAINED_WRITEBACK	0x00000001U
+
+/*
+ * The object is in final teardown.  An anonymous object also carries it when
+ * its last mapping was released while pins were still held: it has no mapping
+ * then and takes no new operation, and the end of its last pin frees it.
+ */
 #define VM_OBJECT_DETACHING	0x00000002U
 #define VM_OBJECT_RESIZING	0x00000004U
 #define VM_OBJECT_CONTENT	0x00000008U
@@ -195,10 +201,12 @@ struct vm_object {
 	unsigned mapping_count;
 
 	/*
-	 * Operations in flight on the object.  Only the last put of an
-	 * anonymous object waits for them to end.  The last put of a registered
-	 * file object does not wait; the end of the last operation then removes
-	 * a marked object from the registry or hands it to the reaper.
+	 * Operations in flight on the object.  Only an object that neither
+	 * early release takes waits for them to end.  The last put of a
+	 * registered file object leaves them; the end
+	 * of the last operation then removes a marked object from the registry
+	 * or hands it to the reaper.  The last put of an anonymous object
+	 * leaves its pins as well, and the put of the last reference frees it.
 	 */
 	unsigned active_operations;
 
