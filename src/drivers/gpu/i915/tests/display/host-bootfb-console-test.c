@@ -70,6 +70,7 @@ static void i915_hc_test_table(void);
 static void i915_hc_test_surface(void);
 static void i915_hc_test_lease(void);
 static void i915_hc_test_plane(void);
+static void i915_hc_test_power(void);
 static void i915_hc_plane(struct i915_xd9_flip_plane *plane, uint32_t surface, uint32_t stride, uint32_t control, uint32_t size);
 static int i915_hc_surface_equals(const struct kern_boot_framebuffer *left, const struct kern_boot_framebuffer *right);
 
@@ -87,6 +88,7 @@ main(void)
 	i915_hc_test_surface();
 	i915_hc_test_lease();
 	i915_hc_test_plane();
+	i915_hc_test_power();
 
 	/* Reports the tally. */
 	status = i915_host_report("host_bootfb_console_test");
@@ -249,6 +251,54 @@ i915_hc_test_plane(void)
 
 	/* The same registers with every flag clear are the firmware's. */
 	i915_host_check(drv_i915_xd9_flip_plane_is_firmware(0, 1, 0, &live, &firmware) == 1, "C22: all flags clear and the registers equal: the firmware's");
+}
+
+/*
+ * C26-C32: GPU_DISPLAY_POWER.  The panel has no power control, so on, off
+ * and suspend are all refused with EOPNOTSUPP and nothing is written; an
+ * old generation is stale and another output is unknown.
+ */
+static void
+i915_hc_test_power(void)
+{
+	struct gpu_display_power request;
+	int error;
+
+	if (i915_hc_ops.display == NULL || i915_hc_ops.display->power == NULL)
+		return;
+
+	/* The panel: each state is refused. */
+	memset(&request, 0, sizeof(request));
+	request.display_id = 1U;
+	request.generation = 1U;
+	request.state = GPU_DISPLAY_POWER_ON;
+	error = i915_hc_ops.display->power(&i915_hc_device, &i915_hc_session[0], &request);
+	i915_host_check(error == EOPNOTSUPP, "C26: power on of the panel is not supported");
+	request.state = GPU_DISPLAY_POWER_OFF;
+	error = i915_hc_ops.display->power(&i915_hc_device, &i915_hc_session[0], &request);
+	i915_host_check(error == EOPNOTSUPP, "C27: power off of the panel is not supported");
+	request.state = GPU_DISPLAY_POWER_SUSPEND;
+	error = i915_hc_ops.display->power(&i915_hc_device, &i915_hc_session[0], &request);
+	i915_host_check(error == EOPNOTSUPP, "C28: suspend of the panel is not supported");
+
+	/* An old generation of the panel. */
+	request.state = GPU_DISPLAY_POWER_OFF;
+	request.generation = 2U;
+	error = i915_hc_ops.display->power(&i915_hc_device, &i915_hc_session[0], &request);
+	i915_host_check(error == ESTALE, "C29: an old generation is stale");
+
+	/* An output the node does not have. */
+	request.generation = 1U;
+	request.display_id = 7U;
+	error = i915_hc_ops.display->power(&i915_hc_device, &i915_hc_session[0], &request);
+	i915_host_check(error == ENOENT, "C30: another output is not found");
+
+	/* No request. */
+	error = i915_hc_ops.display->power(&i915_hc_device, &i915_hc_session[0], NULL);
+	i915_host_check(error == ENOENT, "C31: no request is not found");
+
+	/* No lease was needed and none was taken: the panel is not leased. */
+	i915_host_check(i915_hc_device.display->rd.owner == NULL, "C32: the refused power change leaves the panel unleased");
 }
 
 /* Fills a plane's registers. */
