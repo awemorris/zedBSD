@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <locale.h>
 #include <pwd.h>
 #include <readline/history.h>
 #include <readline/readline.h>
@@ -84,6 +85,9 @@ main(
 	int input_terminal;
 	int error_terminal;
 	int job_control;
+
+	/* The locale: the test builtin and set order strings by its collating sequence. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The shell's identity, the signals it was given, and its variables. */
 	sh_root_pid = (long)getpid();

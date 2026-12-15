@@ -612,15 +612,18 @@ test_binary(
 
 	/* The string comparisons. */
 	code = test_binary_op(op);
-	compare = strcmp(left, right);
 	switch (code) {
 	case TEST_OP_STRING_EQ:
+		compare = strcmp(left, right);
 		return compare == 0;
 	case TEST_OP_STRING_NE:
+		compare = strcmp(left, right);
 		return compare != 0;
 	case TEST_OP_STRING_LT:
+		compare = strcoll(left, right);
 		return compare < 0;
 	case TEST_OP_STRING_GT:
+		compare = strcoll(left, right);
 		return compare > 0;
 	case TEST_OP_NEWER:
 	case TEST_OP_OLDER:

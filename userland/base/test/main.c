@@ -15,6 +15,7 @@
 
 #include "userland/base/sh/shell.h"
 
+#include <locale.h>
 #include <stdio.h>
 
 /*
@@ -26,6 +27,9 @@ main(
 	char **argv)
 {
 	int status;
+
+	/* The locale, whose collating sequence orders the strings of < and >. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The builtin, then its output flushed. */
 	status = sh_builtin_test(argc, argv);
