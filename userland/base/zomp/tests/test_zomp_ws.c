@@ -20,15 +20,16 @@
  *  4. Every schedule (static, dynamic, guided, auto, runtime, with the
  *    monotonic, nonmonotonic and ordered modifiers, and kinds that are
  *    none of these) with counts 0, 1, 7, 64, 1000 and 10007, chunks 0, 1,
- *    3 and count + 5, teams 1 to 4: every iteration exactly once, and each
- *    thread's chunks in increasing order.
+ *    3 and count + 5, teams 1 to 4: every iteration exactly once, each
+ *    thread's chunks in increasing order, and chunks of the shape the
+ *    schedule gives (block, round robin, chunk-sized, guided share).
  *  5. Huge counts: the intervals the threads return are collected and
  *    sorted, and they cover [0, count) exactly.
  *  6. 20 nowait constructs in a row (dynamic, guided, single), repeated:
  *    every iteration once, every single once; descriptors go back to the
  *    free list and are reused (the list's length is counted); a thread
  *    that runs ahead of the others makes several descriptors alive at
- *    once.
+ *    once; an end without nowait waits for the whole team.
  *  7. 10^4 single constructs, with and without nowait: exactly one thread
  *    each.
  *  8. A mixed chain with static loops: the sequence numbers stay in step,
@@ -101,7 +102,7 @@
 /*
  * The constructs of the mixed chain.
  */
-#define MIXED 12
+#define MIXED 15
 
 /*
  * The repetitions of the nested case, and the iterations of its loops.
@@ -144,6 +145,15 @@ struct gather {
 static uint64_t cfg_count;
 static uint32_t cfg_schedule;
 static uint64_t cfg_chunk;
+
+/*
+ * What the matrix expects of the loop it runs: the kind it resolves to
+ * (ZOMP_SCHED_STATIC, ZOMP_SCHED_DYNAMIC or ZOMP_SCHED_GUIDED), the chunk it
+ * resolves to (0 none), and the team size.
+ */
+static uint32_t cfg_kind;
+static uint64_t cfg_resolved_chunk;
+static uint32_t cfg_teams;
 
 /*
  * The iterations' marks of the matrix: how many threads ran iteration i.
@@ -256,6 +266,65 @@ show_case(
 }
 
 /*
+ * Checks that a chunk has the shape the matrix's schedule gives: the
+ * thread's block for static without a chunk; chunk-sized pieces dealt round
+ * robin for static with a chunk; chunk-sized pieces for dynamic; pieces of
+ * at least the chunk and at most the larger of the chunk and an equal share
+ * for guided (the last piece of a loop may be shorter).
+ */
+static void
+check_shape(
+	uint64_t begin,
+	uint64_t end,
+	uint64_t count,
+	int32_t thread_num)
+{
+	uint64_t block_begin;
+	uint64_t block_end;
+	uint64_t chunk;
+	uint64_t share;
+
+	/* Without a chunk, static gives each thread its one block. */
+	chunk = cfg_resolved_chunk;
+	if (cfg_kind == ZOMP_SCHED_STATIC && chunk == 0) {
+		if (zomp_ws_static_block(count, cfg_teams, (uint32_t)thread_num, &block_begin, &block_end) == 0 || begin != block_begin || end != block_end)
+			body_fault();
+		return;
+	}
+
+	/* A chunk above the count is the whole count for dynamic and guided. */
+	if (cfg_kind != ZOMP_SCHED_STATIC && chunk > count)
+		chunk = count;
+	if (cfg_kind != ZOMP_SCHED_STATIC && chunk == 0)
+		chunk = 1;
+
+	/* Static with a chunk: pieces of that size at multiples of it, the thread's turn by turn. */
+	if (cfg_kind == ZOMP_SCHED_STATIC) {
+		if (begin % chunk != 0 || (begin / chunk) % cfg_teams != (uint64_t)thread_num)
+			body_fault();
+		if (end - begin != chunk && end != count)
+			body_fault();
+		return;
+	}
+
+	/* Dynamic: pieces of the chunk's size, the last one shorter. */
+	if (cfg_kind == ZOMP_SCHED_DYNAMIC) {
+		if (end - begin != chunk && !(end == count && end - begin < chunk))
+			body_fault();
+		return;
+	}
+
+	/* Guided: not below the chunk (unless last) and not above the larger of the chunk and an equal share of the count. */
+	share = count / cfg_teams;
+	if (count % cfg_teams != 0)
+		share++;
+	if (end - begin < chunk && end != count)
+		body_fault();
+	if (end - begin > chunk && end - begin > share)
+		body_fault();
+}
+
+/*
  * Runs the loop of the matrix on the calling thread of a team: records the
  * marks and checks the interval's range and the order of its chunks.
  */
@@ -263,7 +332,8 @@ static void
 run_loop_marks(
 	uint64_t count,
 	uint32_t schedule,
-	uint64_t chunk)
+	uint64_t chunk,
+	int32_t thread_num)
 {
 	uint64_t begin;
 	uint64_t end;
@@ -274,7 +344,7 @@ run_loop_marks(
 	/* Starts the loop. */
 	__zomp_ws_loop(count, schedule, chunk);
 
-	/* Takes chunks until the loop reports none; each chunk must be in range and above the previous one. */
+	/* Takes chunks until the loop reports none; each chunk must be in range, above the previous one and of the shape the schedule gives. */
 	previous_end = 0;
 	first = 1;
 	while (__zomp_ws_next(&begin, &end) != 0) {
@@ -282,6 +352,7 @@ run_loop_marks(
 			body_fault();
 		if (first == 0 && begin < previous_end)
 			body_fault();
+		check_shape(begin, end, count, thread_num);
 
 		/* Marks the iterations. */
 		for (index = begin; index < end && index < MARKS; index++)
@@ -310,7 +381,7 @@ body_matrix(
 	UNUSED_PARAMETER(ctx);
 
 	/* Runs the configured loop. */
-	run_loop_marks(cfg_count, cfg_schedule, cfg_chunk);
+	run_loop_marks(cfg_count, cfg_schedule, cfg_chunk, thread_num);
 
 	/* Lets thread 0 report the team's size. */
 	if (thread_num == 0)
@@ -326,6 +397,8 @@ run_matrix_case(
 	uint32_t schedule,
 	uint64_t count,
 	uint64_t chunk,
+	uint32_t kind,
+	uint64_t resolved_chunk,
 	int teams,
 	const char *name)
 {
@@ -341,6 +414,9 @@ run_matrix_case(
 	cfg_count = count;
 	cfg_schedule = schedule;
 	cfg_chunk = chunk;
+	cfg_kind = kind;
+	cfg_resolved_chunk = resolved_chunk;
+	cfg_teams = (uint32_t)teams;
 	__zomp_fork(body_matrix, NULL, teams, 0);
 
 	/* Counts the iterations that did not run exactly once. */
@@ -412,6 +488,8 @@ test_matrix(void)
 	uint64_t saved_chunk;
 	uint64_t count;
 	uint64_t chunk;
+	uint64_t expected_chunk;
+	uint32_t kind;
 	unsigned int schedule_index;
 	unsigned int count_index;
 	unsigned int chunk_index;
@@ -428,8 +506,15 @@ test_matrix(void)
 			count = counts[count_index];
 			for (chunk_index = 0; chunk_index < MATRIX_CHUNKS; chunk_index++) {
 				chunk = matrix_chunk(chunk_index, count);
+				/* Auto and the values that are no kind are static without a chunk. */
+				kind = schedules[schedule_index] & ZOMP_SCHED_KIND_MASK;
+				expected_chunk = chunk;
+				if (kind != ZOMP_SCHED_STATIC && kind != ZOMP_SCHED_DYNAMIC && kind != ZOMP_SCHED_GUIDED) {
+					kind = ZOMP_SCHED_STATIC;
+					expected_chunk = 0;
+				}
 				for (teams = 1; teams <= TEAMS; teams++)
-					run_matrix_case(schedules[schedule_index], count, chunk, teams, "explicit");
+					run_matrix_case(schedules[schedule_index], count, chunk, kind, expected_chunk, teams, "explicit");
 			}
 		}
 	}
@@ -442,8 +527,14 @@ test_matrix(void)
 				chunk = matrix_chunk(chunk_index, count);
 				self->cur.icv.run_sched = run_kinds[schedule_index];
 				self->cur.icv.run_chunk = chunk;
+				kind = run_kinds[schedule_index] & ZOMP_SCHED_KIND_MASK;
+				expected_chunk = chunk;
+				if (kind == ZOMP_SCHED_AUTO) {
+					kind = ZOMP_SCHED_STATIC;
+					expected_chunk = 0;
+				}
 				for (teams = 1; teams <= TEAMS; teams++)
-					run_matrix_case(ZOMP_SCHED_RUNTIME, count, 999, teams, "runtime");
+					run_matrix_case(ZOMP_SCHED_RUNTIME, count, 999, kind, expected_chunk, teams, "runtime");
 			}
 		}
 	}
@@ -1222,6 +1313,68 @@ test_ahead(void)
 }
 
 /*
+ * The arrivals of the end-barrier case: how many rounds each thread has
+ * written before its end.
+ */
+static _Atomic uint32_t end_arrivals[SLOTS];
+
+/*
+ * The body of the end-barrier case: each thread writes its round, ends a
+ * loop that has no nowait, and then every thread's round must be there.
+ */
+static void
+body_end_barrier(
+	void *ctx,
+	int32_t thread_num)
+{
+	uint64_t begin;
+	uint64_t end;
+	uint32_t round;
+	int32_t other;
+	int32_t size;
+
+	UNUSED_PARAMETER(ctx);
+
+	/* Runs 2000 rounds of a loop with its end. */
+	size = __zomp_team_size();
+	for (round = 1; round <= 2000; round++) {
+		__zomp_ws_loop(1, ZOMP_SCHED_DYNAMIC, 1);
+		while (__zomp_ws_next(&begin, &end) != 0)
+			;
+		atomic_store_explicit(&end_arrivals[thread_num], round, memory_order_relaxed);
+		__zomp_ws_end(0);
+
+		/* Past the end every thread has written this round: the end waited for all. */
+		for (other = 0; other < size; other++) {
+			if (atomic_load_explicit(&end_arrivals[other], memory_order_relaxed) < round)
+				body_fault();
+		}
+
+		/* A second wait keeps a fast thread from writing the next round before the others have looked. */
+		__zomp_barrier();
+	}
+}
+
+/*
+ * Case 6, end: a worksharing end without nowait waits for the whole team.
+ */
+static void
+test_end_barrier(void)
+{
+	int teams;
+	uint32_t slot;
+
+	/* Runs it on teams of 2 to 4. */
+	for (teams = 2; teams <= TEAMS; teams++) {
+		for (slot = 0; slot < SLOTS; slot++)
+			atomic_store_explicit(&end_arrivals[slot], 0, memory_order_relaxed);
+		atomic_store_explicit(&body_bad, 0, memory_order_relaxed);
+		__zomp_fork(body_end_barrier, NULL, teams, 0);
+		CHECK_U64(atomic_load_explicit(&body_bad, memory_order_relaxed), 0);
+	}
+}
+
+/*
  * The body of the single case.
  */
 static void
@@ -1297,10 +1450,10 @@ body_mixed(
 	UNUSED_PARAMETER(ctx);
 	UNUSED_PARAMETER(thread_num);
 
-	/* Runs 12 constructs: static, dynamic, static with a chunk, guided, repeated. */
+	/* Runs 15 constructs: static, dynamic, static with a chunk, guided, ordered static, repeated. */
 	self = zomp_self_get();
 	for (construct = 0; construct < MIXED; construct++) {
-		kind = construct % 4;
+		kind = construct % 5;
 		if (kind == 0) {
 			__zomp_ws_loop(9, ZOMP_SCHED_STATIC, 0);
 			expect_descriptor = 0;
@@ -1310,12 +1463,15 @@ body_mixed(
 		} else if (kind == 2) {
 			__zomp_ws_loop(9, ZOMP_SCHED_STATIC, 2);
 			expect_descriptor = 0;
-		} else {
+		} else if (kind == 3) {
 			__zomp_ws_loop(9, ZOMP_SCHED_GUIDED, 1);
+			expect_descriptor = 1;
+		} else {
+			__zomp_ws_loop(9, ZOMP_SCHED_STATIC | ZOMP_SCHED_ORDERED, 0);
 			expect_descriptor = 1;
 		}
 
-		/* Only the dynamic and guided loops make a descriptor. */
+		/* Only the dynamic, guided and ordered loops make a descriptor (a static loop with ordered shares one). */
 		if (expect_descriptor != 0 && self->cur.ws_cur == NULL)
 			body_fault();
 		if (expect_descriptor == 0 && self->cur.ws_cur != NULL)
@@ -1516,6 +1672,7 @@ main(void)
 	test_chain();
 	test_reuse();
 	test_ahead();
+	test_end_barrier();
 	test_singles();
 	test_mixed();
 	test_nested();
