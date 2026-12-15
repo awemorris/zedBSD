@@ -14,6 +14,7 @@
 #ifndef USERLAND_BASE_MORE_MORE_H
 #define USERLAND_BASE_MORE_MORE_H
 
+#include <regex.h>
 #include <stddef.h>
 #include <sys/types.h>
 #include <termios.h>
@@ -31,6 +32,29 @@
 
 /* What a key is when no key can be read: the input ended or a signal stops the command. */
 #define MORE_KEY_NONE (-1)
+
+/* What a key is when the text of a -p command has no more keys. */
+#define MORE_KEY_END (-2)
+
+/* What a command asks of the loop that runs commands. */
+#define MORE_CMD_DONE 0		/* the command is done; read the next one */
+#define MORE_CMD_QUIT 1		/* end the command */
+#define MORE_CMD_FILE 2		/* another file is now shown and its first screen has to be written */
+
+/* The most bytes a line typed after a command key (a pattern, a file name) may hold. */
+#define MORE_INPUT_MAX 1024U
+
+/* The most bytes the name of a file examined with :e may hold. */
+#define MORE_NAME_MAX 4096U
+
+/* How many marks there are: the lowercase letters. */
+#define MORE_MARK_COUNT 26U
+
+/* How many keys a command that was typed after the help ended may be made of. */
+#define MORE_REPLAY_MAX 16U
+
+/* How many times the -p commands of one start may switch to another file before they are stopped. */
+#define MORE_SWITCH_MAX 64U
 
 /*
  * What the options and the MORE variable asked for.
@@ -138,6 +162,30 @@ struct more_state {
 	size_t cache_line;		/* the line whose row count is remembered */
 	size_t cache_rows;
 	int cache_valid;
+	int previous_valid;		/* a large move has been made, so previous is where it came from */
+	int plus_done;			/* the file the +N option names has been started */
+	int quiet;			/* the -p commands run: nothing is drawn or said */
+	int failed;			/* a command run quietly did not succeed */
+	int message_shown;		/* a message is on the last row in place of the prompt */
+	int in_help;			/* the help is shown in place of the file */
+	int stdin_used;			/* the standard input has been taken as a file */
+	regex_t pattern;		/* the regular expression of the last search */
+	int pattern_valid;
+	int search_reverse;		/* the last search went backward */
+	int search_invert;		/* the last search looked for lines without the pattern */
+	size_t mark_line[MORE_MARK_COUNT];	/* the file line of each mark */
+	int mark_set[MORE_MARK_COUNT];
+	const char *current_operand;	/* what the file shown was opened by: a name or "-" */
+	char name_buffer[2][MORE_NAME_MAX];	/* names of files examined with :e, used in turn */
+	int name_slot;			/* the slot of name_buffer the file shown was named by */
+	char previous_name[MORE_NAME_MAX];	/* the file examined before the one shown */
+	int previous_name_set;
+	const char *queue;		/* the text of the -p command being run */
+	size_t queue_at;
+	int queue_active;
+	unsigned char replay[MORE_REPLAY_MAX];	/* keys to be taken again before any typed */
+	size_t replay_length;
+	size_t replay_at;
 };
 
 /* more-options.c */
@@ -171,5 +219,34 @@ void more_screen_clear_prompt(struct more_state *state);
 
 /* more-command.c */
 int more_run(struct more_state *state);
+int more_key_next(struct more_state *state);
+int more_command(struct more_state *state, int key, unsigned long count, int have_count);
+int more_is_continue_key(int key);
+void more_move(struct more_state *state, struct more_place place, int how);
+void more_ring(struct more_state *state);
+void more_report(struct more_state *state, const char *text);
+void more_inform(struct more_state *state, const char *text);
+void more_line_place(struct more_state *state, unsigned long line, struct more_place *place);
+size_t more_current_line(struct more_state *state);
+void more_current_place(struct more_state *state, size_t line, struct more_place *place);
+void more_note_file(struct more_state *state, const char *operand);
+
+/* more-search.c */
+int more_line_input(struct more_state *state, const char *lead, char *buffer, size_t size);
+void more_input_cancel(struct more_state *state);
+int more_search_command(struct more_state *state, int key, unsigned long count, int have_count);
+int more_search_repeat(struct more_state *state, int flip, unsigned long count, int have_count);
+int more_mark_set(struct more_state *state);
+int more_mark_return(struct more_state *state);
+void more_marks_clear(struct more_state *state);
+void more_search_free(struct more_state *state);
+
+/* more-examine.c */
+int more_examine_command(struct more_state *state);
+int more_examine_step(struct more_state *state, int forward, unsigned long count, int have_count);
+int more_tag_command(struct more_state *state);
+int more_edit_file(struct more_state *state);
+int more_position_report(struct more_state *state);
+int more_help(struct more_state *state);
 
 #endif
