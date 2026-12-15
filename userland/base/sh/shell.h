@@ -385,6 +385,7 @@ void sh_input_capture_unwind(int);
 int sh_input_interactive(void);
 void sh_input_discard_line(void);
 const char *sh_prompt_text(int);
+void sh_mail_check(void);
 extern int sh_input_alias_blank;
 
 /* What sh_input_getc returns at the end of an alias's text. */
