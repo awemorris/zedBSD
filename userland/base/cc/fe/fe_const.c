@@ -2017,7 +2017,7 @@ float_format(
 	return ZC_FP_BINARY32;
 }
 
-/* Returns the width of an integral or pointer type in bits. */
+/* Returns the width of an integral or pointer type in bits (N for a bit-precise type of N bits). */
 static unsigned
 type_width(
 	struct fe_ctx *ctx,
@@ -2025,6 +2025,15 @@ type_width(
 {
 	struct zc_loc loc;
 	uint64_t size;
+
+	/*
+	 * A bit-precise type wraps at its own width, not at that of its container.
+	 *
+	 * Values referenced: [C23] 6.2.5p5 (N is the width of _BitInt(N)),
+	 * 6.2.6.2 (an unsigned type of width N wraps modulo 2^N).
+	 */
+	if (type->kind == FE_TY_BITINT || type->kind == FE_TY_UBITINT)
+		return type->bit_width;
 
 	/* The size comes from the target; these types always have one, so nothing is reported. */
 	memset(&loc, 0, sizeof(loc));

@@ -97,6 +97,9 @@ static void agg_sort(struct zc_vec *leaves);
 static void print_type(const struct fe_type *type, struct zc_buf *out, const char *bool_name);
 static void layout_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *member, uint64_t *bit_cursor);
 static enum zc_ctype basic_ctype(enum fe_type_kind kind);
+static enum zc_ctype bitint_container_ctype(unsigned width);
+static unsigned type_precision(struct fe_ctx *ctx, const struct fe_type *type);
+static unsigned rank_standard_order(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
 static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
 static int types_match(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
@@ -398,6 +401,10 @@ fe_type_is_integer(
 	if (type->kind == FE_TY_ENUM)
 		return 1;
 
+	/* So are the bit-precise types. */
+	if (type->kind == FE_TY_BITINT || type->kind == FE_TY_UBITINT)
+		return 1;
+
 	/* Everything else is not integral. */
 	return 0;
 }
@@ -490,6 +497,7 @@ fe_type_is_signed(
 	case FE_TY_LONG:
 	case FE_TY_LLONG:
 	case FE_TY_ENUM:
+	case FE_TY_BITINT:
 	case FE_TY_FLOAT:
 	case FE_TY_DOUBLE:
 	case FE_TY_LDOUBLE:
@@ -628,6 +636,7 @@ fe_type_align(
 	const struct fe_type *type)
 {
 	uint64_t size;
+	enum zc_ctype ctype;
 	unsigned align;
 	int status;
 
@@ -652,6 +661,13 @@ fe_type_align(
 	case FE_TY_ENUM:
 		/* An enumeration aligns as the integer type it is compatible with. */
 		align = basic_align(ctx, enum_base_kind(type));
+		break;
+
+	case FE_TY_BITINT:
+	case FE_TY_UBITINT:
+		/* A bit-precise type aligns as the integer type that is its container. */
+		ctype = bitint_container_ctype(type->bit_width);
+		align = ctx->target->align[ctype];
 		break;
 
 	default:
@@ -947,13 +963,16 @@ fe_type_default_arg(
 }
 
 /*
- * Returns the common type of the operands of an arithmetic operator (C90 6.2.1.5).
+ * Returns the common type of the operands of an arithmetic operator.
  *
- * The floating types first, then the integral promotions and the rank rules
- * with long long (an extension) between long and unsigned long long.  Whether
- * a signed type holds every value of an unsigned type of lower rank is read
- * from the sizes of the target (long is 32 bits on an ILP32 target and 64 on
- * an LP64 one), so the same rules serve every target.
+ * Procedure referenced: [C23] 6.3.1.8 (the usual arithmetic conversions: the
+ * widest floating type; otherwise the integer promotions, then the same
+ * type, then the type of the greater rank when the signedness agrees, the
+ * unsigned type when its rank is not less, the signed type when it holds
+ * every value of the unsigned one, and otherwise the unsigned type that
+ * corresponds to the signed one).  The ranks are those of
+ * fe_type_rank_key and what a signed type holds is read from the precision
+ * of the two types, so the rules serve every target and the bit-precise types.
  */
 const struct fe_type *
 fe_type_usual_arith(
@@ -964,15 +983,17 @@ fe_type_usual_arith(
 	const struct fe_type *left_type;
 	const struct fe_type *right_type;
 	const struct fe_type *result;
-	enum fe_type_kind left_kind;
-	enum fe_type_kind right_kind;
 	const struct fe_type *signed_type;
 	const struct fe_type *unsigned_type;
-	enum fe_type_kind kind;
+	unsigned left_rank;
+	unsigned right_rank;
+	unsigned signed_bits;
+	unsigned unsigned_bits;
 	int left_integer;
 	int right_integer;
 	int left_signed;
 	int right_signed;
+	int same;
 
 	/* If either operand is a floating type, the widest floating type wins. */
 	if (left->kind == FE_TY_LDOUBLE || right->kind == FE_TY_LDOUBLE) {
@@ -998,45 +1019,53 @@ fe_type_usual_arith(
 
 	left_type = fe_type_promote(ctx, left);
 	right_type = fe_type_promote(ctx, right);
-	left_kind = left_type->kind;
-	right_kind = right_type->kind;
 
 	/* The same type needs no conversion. */
-	if (left_kind == right_kind)
+	same = fe_type_compatible(left_type, right_type);
+	if (same != 0)
 		return left_type;
+
+	left_rank = fe_type_rank_key(ctx, left_type);
+	right_rank = fe_type_rank_key(ctx, right_type);
 
 	/* Two types of the same signedness: the one of the higher rank. */
 	left_signed = fe_type_is_signed(ctx, left_type);
 	right_signed = fe_type_is_signed(ctx, right_type);
 	if (left_signed == right_signed) {
-		if (fe_type_rank(left_type) > fe_type_rank(right_type))
-			kind = left_kind;
-		else
-			kind = right_kind;
-	} else {
-		/* Splits the pair into its signed type and its unsigned type. */
-		if (left_signed != 0) {
-			signed_type = left_type;
-			unsigned_type = right_type;
-		} else {
-			signed_type = right_type;
-			unsigned_type = left_type;
-		}
+		if (left_rank > right_rank)
+			return left_type;
 
-		if (fe_type_rank(unsigned_type) >= fe_type_rank(signed_type)) {
-			/* The unsigned type has at least the rank of the signed one: it wins. */
-			kind = unsigned_type->kind;
-		} else if (basic_size(ctx, signed_type->kind) > basic_size(ctx, unsigned_type->kind)) {
-			/* The signed type holds every value of the unsigned one on this target: it wins. */
-			kind = signed_type->kind;
-		} else {
-			/* Otherwise the unsigned type that corresponds to the signed one. */
-			kind = unsigned_kind_of(signed_type->kind);
-		}
+		return right_type;
 	}
 
+	/* Splits the pair into its signed type and its unsigned type. */
+	if (left_signed != 0) {
+		signed_type = left_type;
+		unsigned_type = right_type;
+		if (right_rank >= left_rank)
+			return unsigned_type;
+	} else {
+		signed_type = right_type;
+		unsigned_type = left_type;
+		if (left_rank >= right_rank)
+			return unsigned_type;
+	}
+
+	/* The signed type holds every value of the unsigned one when it has more bits: it wins. */
+	signed_bits = type_precision(ctx, signed_type);
+	unsigned_bits = type_precision(ctx, unsigned_type);
+	if (signed_bits > unsigned_bits)
+		return signed_type;
+
+	/* Otherwise the unsigned type that corresponds to the signed one. */
+	if (signed_type->kind == FE_TY_BITINT) {
+		result = fe_type_bitint(ctx, signed_type->bit_width, 1);
+		return result;
+	}
+
+	result = fe_type_basic(ctx, unsigned_kind_of(signed_type->kind));
+
 	/* Succeeded: the shared type of that kind. */
-	result = fe_type_basic(ctx, kind);
 	return result;
 }
 
@@ -1115,6 +1144,15 @@ fe_type_ir(
 
 	default:
 		break;
+	}
+
+	/* A bit-precise type is the integer of its container. */
+	if (type->kind == FE_TY_BITINT || type->kind == FE_TY_UBITINT) {
+		size = ctx->target->size[bitint_container_ctype(type->bit_width)];
+		ir_type = int_ir_type(size);
+
+		/* Succeeded: the container's integer type. */
+		return ir_type;
 	}
 
 	/* The integral types, enumerations and pointers are integers of their size. */
@@ -1434,12 +1472,35 @@ fe_type_bitint(
 	unsigned width,
 	int is_unsigned)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(width);
-	ZC_UNUSED_PARAMETER(is_unsigned);
+	struct fe_type *type;
+	unsigned slot;
 
-	ZC_STUB();
-	return NULL;
+	/* The caller has checked the width against the constraint; one that is outside it here is a bug. */
+	if (width < 1 || width > FE_BITINT_MAXWIDTH)
+		zc_internal_error(__FILE__, __LINE__, "bit-precise width out of range");
+
+	if (is_unsigned == 0 && width < 2)
+		zc_internal_error(__FILE__, __LINE__, "signed bit-precise width below 2");
+
+	/* Takes the node made for this width and signedness before, so that two uses compare equal. */
+	slot = 0;
+	if (is_unsigned != 0)
+		slot = 1;
+
+	if (ctx->bitint_types[slot][width] != NULL)
+		return ctx->bitint_types[slot][width];
+
+	/* Makes the node once; it is unqualified and its own plain version. */
+	if (is_unsigned != 0)
+		type = type_new(ctx, FE_TY_UBITINT);
+	else
+		type = type_new(ctx, FE_TY_BITINT);
+
+	type->bit_width = width;
+	ctx->bitint_types[slot][width] = type;
+
+	/* Succeeded: the shared node. */
+	return type;
 }
 
 /*
@@ -1449,25 +1510,144 @@ int
 fe_type_is_bitint(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* The two kinds are the bit-precise types, qualified or not. */
+	if (type->kind == FE_TY_BITINT || type->kind == FE_TY_UBITINT)
+		return 1;
 
-	ZC_STUB();
+	/* Everything else, an enumeration included, is not. */
 	return 0;
 }
 
 /*
  * Returns a key that orders the integer conversion ranks of the target.
+ *
+ * Procedure referenced: [C23] 6.3.1.1p1 (a greater width gives a greater
+ * rank; a standard integer type is above a bit-precise type of the same
+ * width; bool is below every other standard type; unsigned types and
+ * enumerations take the rank of their signed or compatible type; char,
+ * signed char and unsigned char are equal).  The key is the width, then
+ * one bit for a standard type, then the order of the standard types that
+ * share a width (bool, char, short, int, long, long long).
  */
 unsigned
 fe_type_rank_key(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	enum fe_type_kind kind;
+	unsigned width;
+	unsigned key;
 
-	ZC_STUB();
+	/* An enumeration has the rank of the integer type it is compatible with. */
+	kind = type->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(type);
+
+	/* A bit-precise type has its width, and no standard bit. */
+	if (kind == FE_TY_BITINT || kind == FE_TY_UBITINT) {
+		key = type->bit_width << 4;
+		return key;
+	}
+
+	/* Only the integer kinds have a rank. */
+	if (kind < FE_TY_BOOL || kind > FE_TY_ULLONG)
+		zc_internal_error(__FILE__, __LINE__, "the rank of a type that is not an integer type");
+
+	/* bool has one value bit; the others have their size in bits. */
+	width = 1;
+	if (kind != FE_TY_BOOL)
+		width = basic_size(ctx, kind) * 8;
+
+	key = (width << 4) | 8 | rank_standard_order(kind);
+
+	/* Succeeded: the key. */
+	return key;
+}
+
+/* Returns the order of a standard integer kind among the standard kinds of one width: bool 0, char 1, short 2, int 3, long 4, long long 5. */
+static unsigned
+rank_standard_order(
+	enum fe_type_kind kind)
+{
+	/* The order is the one of C90 6.2.1.1 with long long above long. */
+	switch (kind) {
+	case FE_TY_CHAR:
+	case FE_TY_SCHAR:
+	case FE_TY_UCHAR:
+		return 1;
+
+	case FE_TY_SHORT:
+	case FE_TY_USHORT:
+		return 2;
+
+	case FE_TY_INT:
+	case FE_TY_UINT:
+		return 3;
+
+	case FE_TY_LONG:
+	case FE_TY_ULONG:
+		return 4;
+
+	case FE_TY_LLONG:
+	case FE_TY_ULLONG:
+		return 5;
+
+	default:
+		break;
+	}
+
+	/* Succeeded: bool is the lowest. */
 	return 0;
+}
+
+/*
+ * Returns the C type whose size and alignment a bit-precise type of width
+ * bits has: the smallest of char, short, int and long long that holds it.
+ *
+ * Values referenced: [X64] and [AAPCS64] (_BitInt(N) for N up to 64 has the
+ * size and alignment of the smallest integer type that holds N bits).
+ */
+static enum zc_ctype
+bitint_container_ctype(
+	unsigned width)
+{
+	/* Each container holds the widths up to its own. */
+	if (width <= 8)
+		return ZC_CT_CHAR;
+
+	if (width <= 16)
+		return ZC_CT_SHORT;
+
+	if (width <= 32)
+		return ZC_CT_INT;
+
+	/* Succeeded: long long, the container of the widest. */
+	return ZC_CT_LONG_LONG;
+}
+
+/* Returns the precision of an integer type in bits: the value bits and the sign bit. */
+static unsigned
+type_precision(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	enum fe_type_kind kind;
+
+	/* A bit-precise type has the width it was declared with. */
+	if (type->kind == FE_TY_BITINT || type->kind == FE_TY_UBITINT)
+		return type->bit_width;
+
+	/* An enumeration has the precision of the integer type it is compatible with. */
+	kind = type->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(type);
+
+	/* bool has one bit. */
+	if (kind == FE_TY_BOOL)
+		return 1;
+
+	/* Succeeded: the standard types fill their size. */
+	return basic_size(ctx, kind) * 8;
 }
 
 /* Returns a new zero-filled type node (arena) */
@@ -2359,6 +2539,14 @@ print_type(
 		zc_buf_puts(out, tag);
 		return;
 
+	case FE_TY_BITINT:
+		zc_buf_printf(out, "_BitInt(%u)", type->bit_width);
+		return;
+
+	case FE_TY_UBITINT:
+		zc_buf_printf(out, "unsigned _BitInt(%u)", type->bit_width);
+		return;
+
 	default:
 		break;
 	}
@@ -2522,6 +2710,12 @@ type_size_status(
 		*size = basic_size(ctx, enum_base_kind(type));
 		return SIZE_OK;
 
+	case FE_TY_BITINT:
+	case FE_TY_UBITINT:
+		/* A bit-precise type has the size of the integer type that is its container. */
+		*size = ctx->target->size[bitint_container_ctype(type->bit_width)];
+		return SIZE_OK;
+
 	default:
 		break;
 	}
@@ -2671,6 +2865,14 @@ types_match(
 		/* C23 also makes two complete types of the same tag compatible when their content agrees. */
 		match = tags_compatible(left->record, right->record, outer);
 		return match;
+
+	case FE_TY_BITINT:
+	case FE_TY_UBITINT:
+		/* Two bit-precise types are the same type only with the same width. */
+		if (left->bit_width == right->bit_width)
+			return 1;
+
+		return 0;
 
 	default:
 		break;
