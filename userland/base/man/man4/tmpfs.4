@@ -43,6 +43,14 @@ eighth of the physical memory of the machine, and the limit is never below 1024.
 A kernel for a 32-bit machine allows at most 16384.
 Once either limit is reached, creating a file or writing past the limit fails with
 .BR ENOSPC .
+The data pages of all tmpfs mounts together are also limited to the physical
+memory that stays above a reserve of a sixteenth of it, but at least 16 MiB,
+because they cannot be swapped out.
+Writing past that limit fails with
+.BR ENOSPC
+as well, and
+.BR df (1)
+reports the smaller of what the mount and that limit leave.
 The pages are also counted against the memory commit limit of the system.
 A write that the commit limit does not allow, or a node that cannot get kernel
 memory, fails with

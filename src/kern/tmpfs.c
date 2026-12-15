@@ -57,6 +57,15 @@
 #define TMPFS_MINIMUM_BYTES ((uint64_t)32U * 1024U * 1024U)
 
 /*
+ * The memory all tmpfs mounts together leave to the rest of the system:
+ * the larger of this floor and a sixteenth of physical memory.  The data
+ * pages of tmpfs cannot be swapped out, so they may take only what is left
+ * of physical memory above it.
+ */
+#define TMPFS_DATA_RESERVE_MINIMUM ((uint64_t)16U * 1024U * 1024U)
+#define TMPFS_DATA_RESERVE_DIVISOR 16U
+
+/*
  * How many data pages one step of a write allocates before it takes the
  * inode lock.  The frames are taken without the lock, because taking one
  * may reclaim memory; the step bounds what a write holds unused.
@@ -147,6 +156,23 @@ static size_t tmpfs_nodes_in_use;
 static size_t tmpfs_nodes_limit_value;
 
 /*
+ * The data pages all tmpfs mounts hold together.  They are bounded by
+ * tmpfs_data_limit(), what physical memory keeps once the reserve is left
+ * to the rest of the system, so that a full /tmp and a full /dev/shm
+ * together cannot take every frame.  tmpfs_nodes_lock protects it;
+ * charge_page() raises it and uncharge_page() lowers it.
+ */
+static size_t tmpfs_data_in_use;
+
+/*
+ * How many data pages all tmpfs mounts may hold together, once computed;
+ * zero until a call finds a limit above zero.  The commit statistics do
+ * not give it before the commit limit is set up, and a call that finds
+ * none computes it again.  tmpfs_nodes_lock protects it.
+ */
+static size_t tmpfs_data_limit_value;
+
+/*
  * The slab of the files' inodes with their nodes, and the slab of the
  * directory entries.  They are prepared once, by the first mount, and last
  * for the kernel's lifetime: their pages come and go with the demand.
@@ -162,8 +188,9 @@ static struct tmpfs_slab_cache tmpfs_entry_cache;
 static int tmpfs_slabs_ready;
 
 /*
- * Serializes changes of tmpfs_nodes_in_use for the kernel's lifetime.  It
- * is taken inside a mount's quota lock, so it ranks above it.
+ * Serializes changes of tmpfs_nodes_in_use and tmpfs_data_in_use for the
+ * kernel's lifetime.  It is taken inside a mount's quota lock, so it ranks
+ * above it.
  */
 static struct spinlock tmpfs_nodes_lock = {
 	{ 0 }, LOCK_RANK_SWAP, "tmpfs nodes", 0, 0
@@ -188,6 +215,10 @@ static size_t tmpfs_nodes_limit(void);
 static size_t tmpfs_nodes_shared_free(void);
 static int charge_shared_node(void);
 static void uncharge_shared_node(void);
+static size_t tmpfs_data_limit(void);
+static size_t tmpfs_data_shared_free(void);
+static int charge_shared_data(void);
+static void uncharge_shared_data(void);
 static int charge_node(struct tmpfs_state *state);
 static void uncharge_node(struct tmpfs_state *state);
 static int charge_page(struct tmpfs_state *state);
@@ -837,7 +868,140 @@ uncharge_node(
 	uncharge_shared_node();
 }
 
-/* Charges one page against the byte quota and the system commit limit. */
+/*
+ * Reports how many data pages all tmpfs mounts may hold together.
+ *
+ * It is the physical memory the commit limit was set up with, less the
+ * reserve that stays with the rest of the system.  The first call that
+ * finds a limit above zero computes it; later calls read it back.
+ */
+static size_t
+tmpfs_data_limit(void)
+{
+	struct kern_memstat memory;
+	struct vm_commit_stats commit;
+	unsigned long irq;
+	uint64_t reserve;
+	uint64_t physical;
+	uint64_t pages;
+	size_t limit;
+
+	/* Reads the limit once it has been computed. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	limit = tmpfs_data_limit_value;
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Succeeded: the limit an earlier call computed. */
+	if (limit != 0)
+		return limit;
+
+	/* Reads the machine's memory, outside the lock because the statistics take locks of their own. */
+	kern_memstat(&memory);
+	vm_commit_get_stats(&commit);
+
+	/* The reserve is a sixteenth of physical memory, at least the floor. */
+	reserve = (uint64_t)memory.physical_total / TMPFS_DATA_RESERVE_DIVISOR;
+	if (reserve < TMPFS_DATA_RESERVE_MINIMUM)
+		reserve = TMPFS_DATA_RESERVE_MINIMUM;
+
+	/* A machine whose memory does not exceed the reserve holds no data. */
+	physical = commit.physical_pages * KERN_PAGE_SIZE;
+	pages = 0;
+	if (physical > reserve)
+		pages = (physical - reserve) / KERN_PAGE_SIZE;
+
+	/* The count fits the width of the counter. */
+	if (pages > (uint64_t)SIZE_MAX)
+		pages = (uint64_t)SIZE_MAX;
+	limit = (size_t)pages;
+
+	/* Keeps the value for the later calls. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	tmpfs_data_limit_value = limit;
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Succeeded: the limit just computed. */
+	return limit;
+}
+
+/* Reports how many more data pages all tmpfs mounts together may take. */
+static size_t
+tmpfs_data_shared_free(void)
+{
+	unsigned long irq;
+	size_t limit;
+	size_t in_use;
+
+	/* The limit is read before the lock because its first computation takes other locks. */
+	limit = tmpfs_data_limit();
+
+	/* Samples how many pages the mounts hold now. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	in_use = tmpfs_data_in_use;
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Nothing is left when the mounts hold the whole limit. */
+	if (in_use >= limit)
+		return 0;
+
+	/* Succeeded: the pages still available to all mounts. */
+	return limit - in_use;
+}
+
+/* Takes one data page from the ceiling all tmpfs mounts share. */
+static int
+charge_shared_data(void)
+{
+	unsigned long irq;
+	size_t limit;
+	int error;
+
+	/* Refuses a page once the ceiling is reached. */
+	limit = tmpfs_data_limit();
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	/* Counts the page unless the ceiling is reached. */
+	error = 0;
+	if (tmpfs_data_in_use >= limit)
+		error = ENOSPC;
+	else
+		tmpfs_data_in_use++;
+
+	/* Lets other mounts count their pages again. */
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Reports a ceiling that was reached. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is counted under the ceiling. */
+	return 0;
+}
+
+/* Gives one data page back to the ceiling all tmpfs mounts share. */
+static void
+uncharge_shared_data(void)
+{
+	unsigned long irq;
+
+	/* Lowers the count under the lock. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	/* The count never goes below zero. */
+	if (tmpfs_data_in_use != 0)
+		tmpfs_data_in_use--;
+
+	/* Lets other mounts count their pages again. */
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+}
+
+/* Charges one page against the byte quota, the ceiling all mounts share and the system commit limit. */
 static int
 charge_page(
 	struct tmpfs_state *state)
@@ -855,33 +1019,44 @@ charge_page(
 
 	mutex_unlock(&state->quota_lock);
 
-	/* Then the commit limit, undoing the quota charge on failure. */
-	if (error == 0) {
-		error = vm_commit_reserve(KERN_PAGE_SIZE);
-		if (error != 0) {
-			mutex_lock(&state->quota_lock);
-			state->used_bytes -= KERN_PAGE_SIZE;
-			mutex_unlock(&state->quota_lock);
-
-			/* A write that finds no committable memory reports a lack of space. */
-			error = ENOSPC;
-		}
-	}
-
-	/* Reports why the charge failed. */
+	/* Reports a mount that is full. */
 	if (error != 0)
 		return error;
+
+	/* Then the ceiling all mounts share, undoing the quota charge on failure. */
+	error = charge_shared_data();
+	if (error != 0) {
+		mutex_lock(&state->quota_lock);
+		state->used_bytes -= KERN_PAGE_SIZE;
+		mutex_unlock(&state->quota_lock);
+
+		/* Reports a ceiling that was reached. */
+		return ENOSPC;
+	}
+
+	/* Then the commit limit, undoing both charges in the opposite order on failure. */
+	error = vm_commit_reserve(KERN_PAGE_SIZE);
+	if (error != 0) {
+		uncharge_shared_data();
+		mutex_lock(&state->quota_lock);
+		state->used_bytes -= KERN_PAGE_SIZE;
+		mutex_unlock(&state->quota_lock);
+
+		/* A write that finds no committable memory reports a lack of space. */
+		return ENOSPC;
+	}
 
 	/* Succeeded. */
 	return 0;
 }
 
-/* Returns one page to the commit limit and the byte quota. */
+/* Returns one page to the commit limit, the shared ceiling and the byte quota. */
 static void
 uncharge_page(
 	struct tmpfs_state *state)
 {
 	vm_commit_release(KERN_PAGE_SIZE);
+	uncharge_shared_data();
 	mutex_lock(&state->quota_lock);
 
 	if (state->used_bytes >= KERN_PAGE_SIZE)
@@ -2189,6 +2364,8 @@ tmpfs_statvfs(
 	struct tmpfs_state *state;
 	size_t shared_free;
 	size_t mount_free;
+	size_t data_free;
+	uint64_t blocks_free;
 
 	if (mountp != NULL)
 		state = mountp->m_data;
@@ -2202,6 +2379,9 @@ tmpfs_statvfs(
 	/* Samples how many nodes all mounts together may still take, which can be fewer than this mount's own quota leaves. */
 	shared_free = tmpfs_nodes_shared_free();
 
+	/* Samples how many data pages all mounts together may still take, which can be fewer than this mount's own quota leaves. */
+	data_free = tmpfs_data_shared_free();
+
 	/* Samples the quotas under their lock. */
 	mutex_lock(&state->quota_lock);
 
@@ -2209,9 +2389,11 @@ tmpfs_statvfs(
 	result->f_bsize = KERN_PAGE_SIZE;
 	result->f_frsize = KERN_PAGE_SIZE;
 	result->f_blocks = state->max_bytes / KERN_PAGE_SIZE;
-	result->f_bfree = result->f_blocks -
-	    state->used_bytes / KERN_PAGE_SIZE;
-	result->f_bavail = result->f_bfree;
+	blocks_free = result->f_blocks - state->used_bytes / KERN_PAGE_SIZE;
+	if (blocks_free > (uint64_t)data_free)
+		blocks_free = (uint64_t)data_free;
+	result->f_bfree = blocks_free;
+	result->f_bavail = blocks_free;
 	result->f_files = state->max_nodes;
 	mount_free = state->max_nodes - state->used_nodes;
 	if (mount_free > shared_free)
