@@ -80,6 +80,9 @@
 #define XE_DPCD_EXTENDED_PRESENT	0x80U
 #define XE_DPCD_EXTENDED		0x2200U
 #define XE_DPCD_RATE_SET		0x100U
+#define XE_DPCD_LANES_SET		0x101U
+#define XE_DPCD_RATE_SELECT		0x115U
+#define XE_DPCD_SOURCE_OUI		0x300U
 #define XE_DPCD_RATE_RBR		0x06U
 #define XE_DPCD_RATE_HBR		0x0aU
 #define XE_DPCD_RATE_HBR2		0x14U
@@ -103,6 +106,21 @@
 #define XE_DPCD_POWER			0x600U
 #define XE_DPCD_POWER_D0		0x01U
 #define XE_DPCD_POWER_D3		0x02U
+
+/*
+ * An eDP sink's table lists rates in units of 200 kHz of the lane's bit
+ * rate; the driver keeps a rate as the symbol rate in kHz, a tenth of the
+ * bit rate (8b/10b, 8 bits of 10), so a table value is 20 kHz a step.
+ * The source OUI is three bytes (00-AA-01).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_edp_set_sink_rates():
+ * the table's value times 200 over 10; intel_dp_init_source_oui(): the
+ * OUI 00-AA-01) and Linux v6.8.12 include/drm/display/drm_dp.h
+ * (DP_LANE_COUNT_SET, DP_LINK_RATE_SET, DP_SOURCE_OUI).
+ */
+#define XE_DP_EDP_RATE_UNIT		20U
+#define XE_DP_OUI_BYTES			3U
 
 /*
  * The 8b/10b link rates in kHz (the lane's symbol rate times ten): RBR,
@@ -188,6 +206,7 @@ static unsigned xe_dp_eq_delay(const struct xe_dp_sink *sink);
 static int xe_dp_fits(const struct xe_dp_sink *sink, const struct xe_dp_source *source, uint32_t rate_khz, unsigned lanes, uint32_t pixel_khz, unsigned bpp);
 static void xe_dp_ratio(uint32_t m, uint32_t n, uint32_t constant_n, uint32_t *ratio_m, uint32_t *ratio_n);
 static uint32_t xe_dp_rate_of_code(unsigned code);
+static int xe_dp_decode(const uint8_t *caps, struct xe_dp_sink *sink);
 
 /*
  * Reads the sink's capabilities and wakes it.
@@ -243,6 +262,31 @@ drv_xe_dp_sink_parse(
 	const uint8_t *caps,
 	struct xe_dp_sink *sink)
 {
+	int error;
+
+	error = xe_dp_decode(caps, sink);
+	if (error != 0)
+		return error;
+
+	/* A rate code that names no rate answered nothing real. */
+	if (sink->max_rate_khz == 0U)
+		return EIO;
+
+	/* Succeeded: the sink's capabilities. */
+	return 0;
+}
+
+/*
+ * Decodes what the capabilities say apart from the table of rates: the
+ * revision, the highest rate by its code (0 when the code names none),
+ * the lanes, the patterns, enhanced framing, a branch device, the read
+ * interval.  Returns 0, or EIO for a revision of 0 or no lane.
+ */
+static int
+xe_dp_decode(
+	const uint8_t *caps,
+	struct xe_dp_sink *sink)
+{
 	kern_memset(sink, 0, sizeof(*sink));
 	kern_memcpy(sink->caps, caps, XE_DP_CAPS_BYTES);
 
@@ -254,10 +298,8 @@ drv_xe_dp_sink_parse(
 	if (sink->max_lanes > XE_DP_LANES_MAX)
 		sink->max_lanes = XE_DP_LANES_MAX;
 
-	/* The highest rate: a code past HBR3 (the 128b/132b sinks report HBR3 here) is HBR3. */
+	/* The highest rate by its code: a code past HBR3 (the 128b/132b sinks report HBR3 here) is HBR3. */
 	sink->max_rate_khz = xe_dp_rate_of_code(caps[XE_DPCD_MAX_RATE]);
-	if (sink->max_rate_khz == 0U)
-		return EIO;
 
 	/* The patterns, the framing, a branch device and the interval. */
 	if ((caps[XE_DPCD_MAX_LANES] & XE_DPCD_TPS3) != 0U)
@@ -478,8 +520,12 @@ drv_xe_dp_train(
 	int maxed;
 	int error;
 
-	/* A link the DPCD can name. */
-	if (link->lanes == 0U || link->lanes > XE_DP_LANES_MAX || drv_xe_dp_rate_code(link->rate_khz) == 0U)
+	/* A link the DPCD can name: by a rate code, or by an index in the eDP sink's table. */
+	if (link->lanes == 0U || link->lanes > XE_DP_LANES_MAX)
+		return EINVAL;
+	if (link->rate_select > XE_DP_EDP_RATES)
+		return EINVAL;
+	if (link->rate_select == 0U && drv_xe_dp_rate_code(link->rate_khz) == 0U)
 		return EINVAL;
 
 	/* Every lane from the lowest setting, and the source on pattern 1. */
@@ -493,13 +539,24 @@ drv_xe_dp_train(
 		return error;
 
 	/* The link in the sink: its rate and lanes, no downspread, 8b/10b. */
-	bytes[0] = (uint8_t)drv_xe_dp_rate_code(link->rate_khz);
 	bytes[1] = (uint8_t)link->lanes;
 	if (sink->enhanced_framing)
 		bytes[1] |= XE_DPCD_LANES_ENHANCED;
-	error = ops->dpcd(context, 1, XE_DPCD_RATE_SET, bytes, 2U);
-	if (error != 0)
-		return error;
+	if (link->rate_select != 0U) {
+		/* The rate by its table index: the lanes first, then the index, and the rate code is not written. */
+		error = ops->dpcd(context, 1, XE_DPCD_LANES_SET, &bytes[1], 1U);
+		if (error != 0)
+			return error;
+		bytes[0] = (uint8_t)(link->rate_select - 1U);
+		error = ops->dpcd(context, 1, XE_DPCD_RATE_SELECT, bytes, 1U);
+		if (error != 0)
+			return error;
+	} else {
+		bytes[0] = (uint8_t)drv_xe_dp_rate_code(link->rate_khz);
+		error = ops->dpcd(context, 1, XE_DPCD_RATE_SET, bytes, 2U);
+		if (error != 0)
+			return error;
+	}
 	bytes[0] = 0U;
 	bytes[1] = XE_DPCD_CODING_8B10B;
 	error = ops->dpcd(context, 1, XE_DPCD_DOWNSPREAD_SET, bytes, 2U);
@@ -905,32 +962,89 @@ xe_dp_rate_of_code(
 	return 0U;
 }
 
-/* Decodes an eDP sink's capabilities with its rate table. */
+/*
+ * Decodes an eDP sink's capabilities with its rate table: the table's
+ * rates in units of 200 kHz of the lane's bit rate, 8b/10b leaving a
+ * tenth of it as the kHz this driver keeps (the DPCD's value times 20),
+ * the first 0 ending the table.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_edp_set_sink_rates()).
+ */
 int
 drv_xe_dp_sink_parse_edp(
 	const uint8_t *caps,
 	const uint8_t *rates,
 	struct xe_dp_sink *sink)
 {
-	UNUSED_PARAMETER(caps);
-	UNUSED_PARAMETER(rates);
-	UNUSED_PARAMETER(sink);
+	unsigned index;
+	uint32_t rate;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* No table: the plain capabilities. */
+	if (rates == NULL)
+		return drv_xe_dp_sink_parse(caps, sink);
+
+	/* What the capabilities say. */
+	error = xe_dp_decode(caps, sink);
+	if (error != 0)
+		return error;
+
+	/* The table: little-endian 16-bit rates up to the first 0. */
+	for (index = 0U; index < XE_DP_EDP_RATES; index++) {
+		rate = (uint32_t)rates[2U * index] | ((uint32_t)rates[2U * index + 1U] << 8);
+		if (rate == 0U)
+			break;
+		sink->edp_rates_khz[index] = rate * XE_DP_EDP_RATE_UNIT;
+	}
+	sink->edp_rate_count = index;
+
+	/* A rate code of 0: the highest of the table. */
+	if (sink->max_rate_khz == 0U) {
+		for (index = 0U; index < sink->edp_rate_count; index++) {
+			if (sink->edp_rates_khz[index] > sink->max_rate_khz)
+				sink->max_rate_khz = sink->edp_rates_khz[index];
+		}
+	}
+
+	/* Neither a code nor a table: nothing to run the link at. */
+	if (sink->max_rate_khz == 0U)
+		return EIO;
+
+	/* Succeeded: the sink's capabilities and rates. */
+	return 0;
 }
 
-/* Writes the source's OUI to an eDP sink unless it holds it. */
+/*
+ * Writes the source's OUI to an eDP sink unless it holds it: reads
+ * the three bytes and writes them when they differ.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_dp_init_source_oui()).
+ */
 int
 drv_xe_dp_source_oui(
 	const struct xe_dp_train_ops *ops,
 	void *context,
 	unsigned *written)
 {
-	UNUSED_PARAMETER(ops);
-	UNUSED_PARAMETER(context);
-	UNUSED_PARAMETER(written);
+	static const uint8_t oui[XE_DP_OUI_BYTES] = { 0x00U, 0xaaU, 0x01U };
+	uint8_t bytes[XE_DP_OUI_BYTES];
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	*written = 0U;
+
+	/* What the sink holds. */
+	error = ops->dpcd(context, 0, XE_DPCD_SOURCE_OUI, bytes, XE_DP_OUI_BYTES);
+	if (error != 0)
+		return error;
+
+	/* Already ours: nothing to write. */
+	if (kern_memcmp(bytes, oui, XE_DP_OUI_BYTES) == 0)
+		return 0;
+
+	/* Ours now (the write was reached even when it fails). */
+	*written = 1U;
+	kern_memcpy(bytes, oui, XE_DP_OUI_BYTES);
+	return ops->dpcd(context, 1, XE_DPCD_SOURCE_OUI, bytes, XE_DP_OUI_BYTES);
 }
