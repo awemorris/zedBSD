@@ -362,7 +362,7 @@ kern_sleep_overdue(
 	uint64_t deadline;
 
 	/* No part of a sleep runs. */
-	deadline = __atomic_load_n(&sleep_watch_deadline, __ATOMIC_ACQUIRE);
+	deadline = atomic_u64_load_acquire(&sleep_watch_deadline);
 	if (deadline == 0U)
 		return 0;
 
@@ -387,7 +387,7 @@ sleep_watch(
 	/* A part starts: it is to be done SLEEP_WATCH_MS from now (never at tick 0). */
 	if (running)
 		deadline = sched_ticks() + kern_ms_to_ticks(SLEEP_WATCH_MS) + 1U;
-	__atomic_store_n(&sleep_watch_deadline, deadline, __ATOMIC_RELEASE);
+	atomic_u64_store_release(&sleep_watch_deadline, deadline);
 }
 
 /* Makes the lock and the queue once (the first sleep, which is the only one under way). */
