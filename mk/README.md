@@ -305,10 +305,10 @@ How complete the set of stage files is on each platform:
   stage files (`vmunix.mk` uses the `vmunix.ld` of `$(PLATFORM)`, so this platform's linker script is the one used).
   Because the x86_64 `vmunix.mk` sets `KERN_CPPFLAGS` afresh, the `Makefile` adds `-DPCI_INTEL_MID_QUIRKS` (the SoC's PCI
   bus has functions at every slot and fixed BARs) after reading it; no other platform sets this define.
-- `mac68k`: has no `user.ld`. Its `libc.mk` and `sysroot.mk` hold only an empty target (the kernel uses the headers in
-  `include/libc` rather than a libc), and its `firmware.mk` is read. `vmunix.mk` reads `mk/kernel.mk`, so the kernel
-  links the common sources with the HAL. `programs.mk` and `rootfs.mk` are not there yet, so run `image-platform`
-  directly, not `make ... disk`. `defaults.mk` sets `PLATFORM_TOOLCHAIN := gcc`, and the `Makefile` reads
+- `mac68k`: has no `user.ld`. Its `libc.mk`, `sysroot.mk`, `programs.mk` and `rootfs.mk` hold only an empty target (the
+  kernel uses the headers in `include/libc` rather than a libc, and `image.mk` makes the minimal root itself), and its
+  `firmware.mk` is read. `vmunix.mk` reads `mk/kernel.mk`, so the kernel links the common sources with the HAL, and
+  `make PLATFORM=mac68k disk` works. `defaults.mk` sets `PLATFORM_TOOLCHAIN := gcc`, and the `Makefile` reads
   `mk/toolchain-gcc/gcc.mk` (`toolchain-platform` is `toolchain-gcc`, and `toolchain-cached-platform` is
   `toolchain-gcc-cached`).
 - `macppc64`: has no `zedbsd.cfg`. Its `Makefile` defines no `toolchain-cached-platform`.

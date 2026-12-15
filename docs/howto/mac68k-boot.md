@@ -29,8 +29,8 @@ The platform's compiler is GCC; `toolchain-cached` takes a prebuilt one for an
 x86_64 Linux host:
 
 ```sh
-make CONFIGMK=config/config.mac68k.mk toolchain-cached
-make -j4 CONFIGMK=config/config.mac68k.mk image-platform
+make PLATFORM=mac68k toolchain-cached
+make -j4 PLATFORM=mac68k disk
 ls -l build/mac68k/hdd-image.img
 ```
 
