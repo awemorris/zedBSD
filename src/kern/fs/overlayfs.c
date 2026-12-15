@@ -35,8 +35,10 @@
 #define OVERLAY_INODE_MAX 4096U
 /*
  * One identity per inode slot: an identity is held exactly as long
- * as the inode that uses it, so the table cannot be asked for more
- * than the driver can allocate.
+ * as the inode that uses it.  An identity is taken before the inode
+ * is allocated, so the table can fill before the slots do.  Then the
+ * unreferenced inodes of the mount are evicted, which frees their
+ * identities (overlay_evict_unused), and the table is asked again.
  */
 #define OVERLAY_IDENTITY_MAX OVERLAY_INODE_MAX
 #define OVERLAY_METADATA_MAX 128U
@@ -2312,6 +2314,40 @@ overlay_refresh(
 	mutex_unlock(&inode->i_lock);
 }
 
+#define OVERLAY_EVICT_TRIES 8U
+static unsigned overlay_evict_hand;
+
+/* Gives back one cached, unreferenced inode of this mount, with its identity. */
+static OVERLAY_HIGH int
+overlay_evict_unused(
+	struct overlay_mount_state *state)
+{
+	struct inode *inode;
+	unsigned scanned;
+	unsigned i;
+
+	for (scanned = 0; scanned < OVERLAY_INODE_MAX; scanned++) {
+		i = overlay_evict_hand;
+		overlay_evict_hand = (overlay_evict_hand + 1U) % OVERLAY_INODE_MAX;
+		if (!overlay_inodes[i].used)
+			continue;
+		inode = &overlay_inodes[i].inode;
+		if (inode->i_mount != state->owner)
+			continue;
+		if (inode->i_data == NULL)
+			continue;
+		if (refcount_load(&inode->i_refs) != 1)
+			continue;
+		if ((inode->i_flags & (INODE_DIRTY | INODE_ROOT | INODE_DEAD |
+		    INODE_SWAPFILE | INODE_LOOPFILE)) != 0)
+			continue;
+		inode_free(inode);
+		if (!overlay_inodes[i].used)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Finds or creates the overlay inode of a relative path with its layer paths.
  */
@@ -2332,12 +2368,23 @@ overlay_make_inode(
 	int error;
 	int identity_created;
 	int slot;
+	unsigned tries;
 
 	state = mountp->m_data;
 
 	/* A cached inode is refreshed and returned. */
 	error = overlay_identity_get(state, relative, &identity, &ino,
 	    &identity_created);
+	/* A full identity table gives back the identities of unused inodes. */
+	for (tries = 0; error == ENOSPC && tries < OVERLAY_EVICT_TRIES; tries++) {
+		if (!overlay_evict_unused(state))
+			break;
+		error = overlay_identity_get(state, relative, &identity, &ino,
+		    &identity_created);
+	}
+	/* Every inode of the mount is in use: the same answer as a full slot table. */
+	if (error == ENOSPC && state->next_ino != 0)
+		error = ENFILE;
 	if (error != 0)
 		return error;
 	/* Asks the inode cache whether this identity is already in core. */
