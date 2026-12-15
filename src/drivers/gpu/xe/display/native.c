@@ -582,6 +582,8 @@ drv_xe_native_init(
 		}
 	}
 	if (error != 0) {
+		/* Nobody is left to tell the DMC what the display needs, as after a stop: the DC states stay off. */
+		drv_xe_de_dc_off_get(&native->de, XE_DC_GONE);
 		drv_xe_de_dc_off_put(&native->de, XE_DC_START);
 		drv_xe_object_destroy(device, &native->buffers[0]);
 		drv_xe_object_destroy(device, &native->buffers[1]);
@@ -610,6 +612,7 @@ drv_xe_native_init(
 			if (error != 0) {
 				if (native->cursor_ready)
 					drv_xe_cursor_fini(&native->cursor);
+				drv_xe_de_dc_off_get(&native->de, XE_DC_GONE);
 				drv_xe_de_dc_off_put(&native->de, XE_DC_START);
 				drv_xe_object_destroy(device, &native->buffers[0]);
 				drv_xe_object_destroy(device, &native->buffers[1]);
