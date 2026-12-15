@@ -11,6 +11,7 @@
  * Implements the zedBSD init userland command.
  */
 
+#include "child-wake.h"
 #include "root-check.h"
 #include "userland/base/service/service-config.h"
 #include "userland/base/service/rcconf.h"
@@ -55,6 +56,14 @@
  */
 #define DESKTOP_WAIT_MS 30000U
 #define DESKTOP_POLL_MS 100
+
+/*
+ * The longest init's loop waits for a request on the control socket or for a
+ * child to end (BUG-715).  A request, an end of a child and the signals init
+ * takes wake it earlier; this is only the bound, as the second the loop slept
+ * before was.
+ */
+#define MAIN_LOOP_WAIT_MS 1000
 
 /* Requests held while a oneshot service runs, and how often init looks at the socket and the service then. */
 #define DEFERRED_MAX 8
@@ -279,6 +288,8 @@ static void handle_deferred_requests(void);
 static int wait_for_notification(struct service *service, int descriptor);
 static uint64_t monotonic_milliseconds(void);
 static int valid_failure_record(const char *record);
+static void note_service_ended(struct service *service, int success);
+static void collect_other_child(pid_t child, int status, void *context);
 static void reap_children(void);
 static void shutdown_system(enum init_action action);
 static int stop_service(struct service *service);
@@ -286,7 +297,6 @@ static int wait_for_exit(pid_t pid, unsigned milliseconds);
 static void stop_other_processes(void);
 static unsigned signal_other_processes(int signal_number);
 static unsigned wait_for_other_processes(unsigned milliseconds);
-static void pause_milliseconds(unsigned milliseconds);
 static int reload_policy(void);
 static void handle_request(int client);
 static void refuse_request(int client, int error);
@@ -324,7 +334,16 @@ main(
 	(void)signal(SIGINT, signal_handler);
 	(void)signal(SIGTERM, signal_handler);
 	(void)signal(SIGUSR2, signal_handler);
-	(void)signal(SIGCHLD, SIG_DFL);
+
+	/*
+	 * An end of a child wakes the loops (BUG-715): the processes handed down
+	 * to init are collected at once, not once a second.  Without it the loops
+	 * still run, by their timeouts.
+	 */
+	if (child_wake_open() != 0) {
+		fprintf(stderr, "init: SIGCHLD wake: %s\n", strerror(errno));
+		(void)signal(SIGCHLD, SIG_DFL);
+	}
 
 	/* Keeps the node the thermal emergency is answered through; the services do not inherit it. */
 	thermal_descriptor = open("/dev/thermal", O_RDONLY | O_CLOEXEC);
@@ -396,7 +415,7 @@ main(
 
 		/* Handles the listener condition. */
 		if (control_listener < 0) {
-			sleep(1);
+			(void)child_wake_wait(-1, MAIN_LOOP_WAIT_MS);
 			continue;
 		}
 
@@ -408,7 +427,8 @@ main(
 			continue;
 		}
 
-		sleep(1);
+		/* Waits for a request or for a child to end; the next round collects it. */
+		(void)child_wake_wait(control_listener, MAIN_LOOP_WAIT_MS);
 	}
 }
 
@@ -1117,12 +1137,11 @@ static void
 serve_one_request(
 	int milliseconds)
 {
-	struct pollfd listener;
 	int client;
 
-	/* Without a socket there is nothing to answer. */
+	/* Without a socket there is nothing to answer; the end of a child still ends the wait. */
 	if (control_listener < 0) {
-		pause_milliseconds((unsigned)milliseconds);
+		(void)child_wake_wait(-1, milliseconds);
 		return;
 	}
 
@@ -1134,11 +1153,8 @@ serve_one_request(
 		return;
 	}
 
-	/* Otherwise waits a little for one. */
-	listener.fd = control_listener;
-	listener.events = POLLIN;
-	listener.revents = 0;
-	(void)poll(&listener, 1, milliseconds);
+	/* Otherwise waits a little for one, or for a child to end. */
+	(void)child_wake_wait(control_listener, milliseconds);
 }
 
 /*
@@ -1810,6 +1826,46 @@ valid_failure_record(
 	return 1;
 }
 
+/* Writes down that a service's process ended: it runs no more, and how it ended. */
+static void
+note_service_ended(
+	struct service *service,
+	int success)
+{
+	service->pid = 0;
+	service->state = success ? SERVICE_STOPPED : SERVICE_FAILED;
+}
+
+/*
+ * Takes a child that ended while init waited for another to end (BUG-715).
+ *
+ * A process handed down to init has no record and is only collected.  A
+ * service's process is written down as ended, as reap_children does, but it
+ * is not started again here: the wait that found it is stopping something,
+ * and the service's restart is not this wait's to decide.
+ */
+static void
+collect_other_child(
+	pid_t child,
+	int status,
+	void *context)
+{
+	size_t index;
+	int success;
+
+	(void)context;
+
+	/* Looks for the service the child belongs to. */
+	for (index = 0; index < service_count; index++) {
+		if (services[index].pid != child)
+			continue;
+
+		success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		note_service_ended(&services[index], success);
+		return;
+	}
+}
+
 /* Supports the reap children operation. */
 static void
 reap_children(
@@ -1832,9 +1888,7 @@ reap_children(
 				continue;
 
 			success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-			service->pid = 0;
-			service->state =
-			    success ? SERVICE_STOPPED : SERVICE_FAILED;
+			note_service_ended(service, success);
 
 #if 0
 
@@ -2030,17 +2084,19 @@ wait_for_exit(
 	uint64_t started;
 	uint64_t now;
 	unsigned limit;
-	pid_t reaped;
-	int status;
+	int exited;
 
 	/* Polls the child until it is reaped or the time, which a thermal emergency shortens, is up. */
 	started = monotonic_milliseconds();
 	for (;;) {
-		/* A child that is reaped, or that is no longer ours, has exited. */
-		reaped = waitpid(pid, &status, WNOHANG);
-		if (reaped == pid)
-			return 1;
-		if (reaped < 0 && errno == ECHILD)
+		/*
+		 * A child that is reaped, or that is no longer ours, has exited.  The
+		 * others that ended are collected on the way: what the child left to
+		 * init, which a program that looks for what remains of it counts
+		 * until init has collected it (BUG-715).
+		 */
+		exited = child_wake_reap(pid, collect_other_child, NULL);
+		if (exited)
 			return 1;
 
 		/* Writes down a thermal emergency that came during the wait. */
@@ -2053,7 +2109,9 @@ wait_for_exit(
 		now = monotonic_milliseconds();
 		if (now - started >= limit)
 			return 0;
-		pause_milliseconds(STOP_POLL_MS);
+
+		/* The end of a child ends the pause. */
+		(void)child_wake_wait(-1, STOP_POLL_MS);
 	}
 }
 
@@ -2182,21 +2240,9 @@ wait_for_other_processes(
 		now = monotonic_milliseconds();
 		if (now - started >= limit)
 			return count;
-		pause_milliseconds(STOP_POLL_MS);
+		/* The end of a child ends the pause. */
+		(void)child_wake_wait(-1, STOP_POLL_MS);
 	}
-}
-
-/* Sleeps for the given number of milliseconds. */
-static void
-pause_milliseconds(
-	unsigned milliseconds)
-{
-	struct timespec interval;
-
-	/* Splits the pause into seconds and nanoseconds. */
-	interval.tv_sec = (time_t)(milliseconds / 1000U);
-	interval.tv_nsec = (long)(milliseconds % 1000U) * 1000000L;
-	(void)nanosleep(&interval, NULL);
 }
 
 /* Supports the reload policy operation. */
