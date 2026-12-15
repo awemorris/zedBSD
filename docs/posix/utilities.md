@@ -35,7 +35,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `command` | Base | builtin | supported | H | shell built-in; shell case(s) b31 as expected |
 | `compress` | XSI | dir | partial | O | userland/base/compress/main.c: the option string is `b:cfv`; `-d`, `-g` and `-m algo` of the Issue 8 synopsis are missing (`uncompress` and `zcat` exist as the same program under other names) |
 | `cp` | Base | dir | supported | P | installed |
-| `crontab` | UP | dir | partial | R | userland/base/crontab/main.c accepts a file operand, `-l` and `-r`; `-e` (edit) is not provided |
+| `crontab` | UP | dir | supported | R | userland/base/crontab/main.c accepts a file operand, `-e`, `-l` and `-r`; `-e` runs the editor named by `EDITOR` (`vi` when unset) |
 | `csplit` | Base | dir | supported | P | installed |
 | `ctags` | Base | none | missing | P | no program or built-in of this name |
 | `cut` | Base | dir | supported | P | installed |
@@ -167,7 +167,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `yacc` | CD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_C_DEV` is -1) |
 | `zcat` | XSI | dir | supported | O | userland/base/compress/main.c: no options, as in the synopsis |
 
-Summary of the 155 utilities: 1 missing, 9 n/a, 9 partial, 136 supported.
+Summary of the 155 utilities: 1 missing, 9 n/a, 8 partial, 137 supported.
 
 ### Collating sequence
 

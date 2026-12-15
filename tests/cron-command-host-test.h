@@ -91,6 +91,9 @@ extern char test_cron_deny[512];
 extern char test_at_allow[512];
 extern char test_at_deny[512];
 
+/* The directory crontab -e makes its file in when TMPDIR is no use, in place of /tmp. */
+extern char test_tmp_fallback[512];
+
 uid_t test_getuid(void);
 uid_t test_geteuid(void);
 gid_t test_getgid(void);

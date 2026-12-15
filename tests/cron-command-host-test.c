@@ -76,6 +76,7 @@ char test_cron_allow[512];
 char test_cron_deny[512];
 char test_at_allow[512];
 char test_at_deny[512];
+char test_tmp_fallback[512];
 
 /* The directory every case is made under, and the current case's. */
 static char test_base[512];
@@ -1101,6 +1102,8 @@ edit_case_begin(
 	make_file(path, test_vi_script, 0755);
 	snprintf(path, sizeof(path), "%s/ed.sh", test_case);
 	make_file(path, test_editor_script, 0755);
+	snprintf(test_tmp_fallback, sizeof(test_tmp_fallback), "%s/fallback", test_case);
+	(void)mkdir(test_tmp_fallback, 0700);
 	snprintf(test_child_calls, sizeof(test_child_calls), "%s/child-calls", test_case);
 
 	/* Tells the editor, and the command, what to do. */
@@ -1428,35 +1431,37 @@ test_crontab_edit_files(void)
 	snprintf(expected, sizeof(expected), "%s/crontab.", test_tmp);
 	expect(error == 0 && strstr(found, expected) == NULL, "crontab-edit-files", "the editor holds no temporary file");
 
-	/* Makes the copy in /tmp when TMPDIR is not an absolute path. */
+	/* Makes the copy in the fallback directory when TMPDIR is not an absolute path. */
 	edit_case_begin("crontab-edit-reltmp", "append");
 	(void)setenv("TMPDIR", "relative/directory", 1);
 	status_code = edit_run(output, sizeof(output));
+	snprintf(expected, sizeof(expected), "%s/crontab.", test_tmp_fallback);
 	made = -1;
 	removed = -1;
 	for (index = 0; index < test_call_count; index++) {
 		if (strcmp(test_calls[index].operation, "mkstemp") == 0)
 			made = index;
 	}
-	expect(status_code == 0 && made >= 0 && strncmp(test_calls[made].path, "/tmp/crontab.", 13) == 0, "crontab-edit-files", "a relative TMPDIR: the copy is in /tmp");
+	expect(status_code == 0 && made >= 0 && strncmp(test_calls[made].path, expected, strlen(expected)) == 0, "crontab-edit-files", "a relative TMPDIR: the copy is in the fallback directory");
 	if (made >= 0)
 		removed = call_raised("unlink", test_calls[made].path);
 	expect(removed == 0, "crontab-edit-files", "a relative TMPDIR: the copy is removed");
 
-	/* Makes the copy in /tmp when TMPDIR is too long. */
+	/* Makes the copy in the fallback directory when TMPDIR is too long. */
 	edit_case_begin("crontab-edit-longtmp", "append");
 	memset(long_directory, 'a', sizeof(long_directory) - 1);
 	long_directory[0] = '/';
 	long_directory[2000] = '\0';
 	(void)setenv("TMPDIR", long_directory, 1);
 	status_code = edit_run(output, sizeof(output));
+	snprintf(expected, sizeof(expected), "%s/crontab.", test_tmp_fallback);
 	made = -1;
 	removed = -1;
 	for (index = 0; index < test_call_count; index++) {
 		if (strcmp(test_calls[index].operation, "mkstemp") == 0)
 			made = index;
 	}
-	expect(status_code == 0 && made >= 0 && strncmp(test_calls[made].path, "/tmp/crontab.", 13) == 0, "crontab-edit-files", "a TMPDIR of 2000 bytes: the copy is in /tmp");
+	expect(status_code == 0 && made >= 0 && strncmp(test_calls[made].path, expected, strlen(expected)) == 0, "crontab-edit-files", "a TMPDIR of 2000 bytes: the copy is in the fallback directory");
 	if (made >= 0)
 		removed = call_raised("unlink", test_calls[made].path);
 	expect(removed == 0, "crontab-edit-files", "a TMPDIR of 2000 bytes: the copy is removed");

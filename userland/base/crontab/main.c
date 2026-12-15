@@ -45,6 +45,11 @@
 #define CRON_DENY "/etc/cron.deny"
 #endif
 
+/* The directory of the editor's file when TMPDIR is not an absolute path that fits. */
+#ifndef CRONTAB_TMP_FALLBACK
+#define CRONTAB_TMP_FALLBACK "/tmp"
+#endif
+
 /* The longest line a table may have, its end of line included. */
 #define CRONTAB_LINE_MAX 1024
 
@@ -509,16 +514,16 @@ table_edit(
 		return 1;
 	}
 
-	/* Chooses the directory of the copy: TMPDIR when it is an absolute path that fits, else /tmp. */
+	/* Chooses the directory of the copy: TMPDIR when it is an absolute path that fits, else the fallback directory. */
 	length = -1;
 	directory = getenv("TMPDIR");
 	if (directory != NULL && directory[0] == '/') {
 		length = snprintf(path, sizeof(path), "%s/crontab.XXXXXX", directory);
 	}
 
-	/* Falls back to /tmp when TMPDIR is not usable. */
+	/* Falls back to the fallback directory when TMPDIR is not usable. */
 	if (length < 0 || (size_t)length >= sizeof(path)) {
-		snprintf(path, sizeof(path), "/tmp/crontab.XXXXXX");
+		snprintf(path, sizeof(path), "%s/crontab.XXXXXX", CRONTAB_TMP_FALLBACK);
 	}
 
 	/* Makes the copy with the caller's rights, private to the caller. */

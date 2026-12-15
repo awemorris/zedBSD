@@ -46,7 +46,7 @@ The function counts are the rows of the tables [libc](libc.md), [syscalls](sysca
 | `_POSIX2_C_DEV` | C-language development utilities | CD | `(-1)` | - | not provided, reported | `c17`, `lex`, `yacc`, `xgettext` have no program. `c17` is required by XSI. |
 | `_POSIX2_FORT_RUN` | FORTRAN runtime utilities | FR | `(-1)` | - | not provided, reported | `asa` has no program. Consistent. |
 | `_POSIX2_SW_DEV` | Software development utilities | SD | `(-1)` | - | not provided, reported | `make` and `ar` exist; `strip` has no program. Consistent. |
-| `_POSIX2_UPE` | User portability utilities | UP | `(-1)` | - | mostly provided, not advertised | 9 of the 11 utilities are present (`bg fg jobs fc mailx man more talk vi`); `ex` has no command and `crontab -e` is absent. Required by XSI. Add those two (effort M) and advertise. |
+| `_POSIX2_UPE` | User portability utilities | UP | `(-1)` | - | mostly provided, not advertised | 10 of the 11 utilities are present (`bg crontab fg jobs fc mailx man more talk vi`); `ex` has no command. Required by XSI. Add it (effort M) and advertise. |
 | `_XOPEN_UUCP` | UUCP utilities | UU | `(-1)` | - | not provided, reported | `uucp`, `uustat`, `uux` have no program. Consistent. |
 
 The utility groups (CD, FR, SD, UP, UU) count programs, not functions; they are judged in [utilities](utilities.md).
@@ -76,5 +76,5 @@ Judged from the macros above. A group is listed when it is advertised, or when a
 
 The Base options that Issue 8 made mandatory (`_POSIX_ASYNCHRONOUS_IO`, `_POSIX_THREAD_SAFE_FUNCTIONS` and the others with the wrong value) are Base gaps, not claims to withdraw; see [headers](headers.md).
 
-Not advertised but provided: `_POSIX_MEMLOCK_RANGE` (`mlock`, `munlock`) and the UP utilities except `ex` and `crontab -e`.
+Not advertised but provided: `_POSIX_MEMLOCK_RANGE` (`mlock`, `munlock`) and the UP utilities except `ex`.
 
