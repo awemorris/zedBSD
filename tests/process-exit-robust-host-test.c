@@ -258,6 +258,8 @@ UNUSED_STUB(vmspace_fork);
 UNUSED_STUB(vmspace_reap_pending);
 UNUSED_STUB(vmspace_ref);
 UNUSED_STUB(vmspace_set_reaper_notify);
+UNUSED_STUB(vm_object_retire_pending);
+UNUSED_STUB(vm_object_set_retire_notify);
 UNUSED_STUB(spin_init);
 UNUSED_STUB(mutex_init);
 UNUSED_STUB(waitq_init);

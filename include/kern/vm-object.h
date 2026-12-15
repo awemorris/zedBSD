@@ -59,6 +59,28 @@ struct writeback_ticket;
 #define VM_OBJECT_CACHE_REFERENCE	0x00000020U
 #define VM_OBJECT_REGISTERED	0x00000040U
 
+/*
+ * The last mapping of a file object the cache did not take was released while
+ * operations were still in flight.  The object stays registered for those
+ * operations; when the last one ends and the object is clean, it leaves the
+ * registry.
+ */
+#define VM_OBJECT_RELEASE_ON_IDLE	0x00000080U
+
+/*
+ * The object left the registry at the end of its last operation.  Its
+ * destruction is done by the reaper thread, outside the lock context of
+ * whoever dropped the last reference.
+ */
+#define VM_OBJECT_DESTROY_DEFERRED	0x00000100U
+
+/*
+ * A RELEASE_ON_IDLE object had something to write back (dirty pages, a
+ * writeback failure or a writer handle) when its last operation ended.  The
+ * reaper thread owns a queue entry that writes it back.
+ */
+#define VM_OBJECT_SYNC_QUEUED	0x00000200U
+
 /* Caller-owned speculative fill; zero-initialize and never copy a live token.
  * Request whole pages; prepare clips the final page only at authoritative EOF. */
 /* The pages of one prefetch: 1 MiB, for a file the page cache reads straight into its pages. */
@@ -171,7 +193,11 @@ struct vm_object {
 	unsigned mapping_count;
 
 	/*
-	 * Metadata-using operations which final put must drain before detach.
+	 * Operations in flight on the object.  The last put of an anonymous
+	 * object waits for them to end.  The last put of a file object that
+	 * the cache keeps, or that a clean RELEASE_ON_IDLE mark can leave in
+	 * the registry, does not wait; the end of the last operation then
+	 * removes a marked object from the registry.
 	 */
 	unsigned active_operations;
 
@@ -251,6 +277,12 @@ struct vm_object {
 
 	/* The next object in the same inode hash bucket of the registry. */
 	struct vm_object *hash_next;
+
+	/*
+	 * The next object in the reaper's write-back queue or destruction
+	 * queue.  The registry lock protects it.
+	 */
+	struct vm_object *retire_next;
 };
 
 /*

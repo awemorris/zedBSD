@@ -1115,14 +1115,15 @@ vm_object_content_finish(
 	struct vm_object *object;
 	unsigned long inode_irq;
 	unsigned long object_irq;
-	int wake_registry;
+	unsigned ended;
 	bool enabled;
 	struct vm_object_page *page;
 	uint64_t write_start;
 	uint64_t write_end;
 	uint64_t range_end;
 
-	wake_registry = 0;
+	/* Starts with no operation ended. */
+	ended = 0;
 
 	/* Ignores an inactive transaction; a commit must be prepared and bounded. */
 	if (content == NULL || !content->active || content->inode == NULL)
@@ -1196,15 +1197,8 @@ vm_object_content_finish(
 		waitq_wake_all(&object->page_waitq);
 		spin_unlock_irqrestore(&object->lock, object_irq);
 
-		/* Drops the operation, pinning the object for a registry wakeup. */
-		if (object->active_operations == 0)
-			HAL_FATAL("VM object content operation counter underflow");
-
-		object->active_operations--;
-
-		wake_registry = object->active_operations == 0;
-		if (wake_registry)
-			refcount_get(&object->refs);
+		/* Drops the operation, leaving the finish to the end of the transaction. */
+		ended = vm_object_operation_end_locked(object);
 	}
 
 	/* Closes the transaction on the inode. */
@@ -1223,11 +1217,8 @@ vm_object_content_finish(
 	 * Releases the object outside every lock, waking whoever waited on
 	 * the registry for this transaction to end.
 	 */
-	if (wake_registry) {
-		vm_object_wake_registry_waiters(object);
-		if (refcount_put(&object->refs))
-			vm_object_destroy(object);
-	}
+	if (object != NULL)
+		vm_object_operation_end_finish(object, ended);
 
 	/* Empties the descriptor so a second finish does nothing. */
 	kern_memset(content, 0, sizeof(*content));
@@ -1246,14 +1237,14 @@ vm_object_resize_finish(
 	unsigned long inode_irq;
 	unsigned long object_irq;
 	uint64_t stable_generation;
-	int wake_registry;
+	unsigned ended;
 	bool enabled;
 	struct vm_object_page *page;
 	struct vm_object_page **link;
 
 	/* Starts with no page to free and nobody to wake. */
 	free_pages = NULL;
-	wake_registry = 0;
+	ended = 0;
 
 	/* Ignores an inactive transaction; a commit must be prepared. */
 	if (resize == NULL || !resize->active || resize->inode == NULL)
@@ -1336,14 +1327,9 @@ vm_object_resize_finish(
 
 		waitq_wake_all(&object->page_waitq);
 		spin_unlock_irqrestore(&object->lock, object_irq);
-		if (object->active_operations == 0)
-			HAL_FATAL("VM object resize operation counter underflow");
 
-		object->active_operations--;
-		wake_registry = object->active_operations == 0;
-
-		if (wake_registry)
-			refcount_get(&object->refs);
+		/* Drops the operation, leaving the finish to the end of the transaction. */
+		ended = vm_object_operation_end_locked(object);
 	}
 
 	/* Closes the transaction on the inode and frees the settled orphans. */
@@ -1361,11 +1347,8 @@ vm_object_resize_finish(
 	 * Releases the object outside every lock, waking whoever waited on
 	 * the registry for this resize to end.
 	 */
-	if (wake_registry) {
-		vm_object_wake_registry_waiters(object);
-		if (refcount_put(&object->refs))
-			vm_object_destroy(object);
-	}
+	if (object != NULL)
+		vm_object_operation_end_finish(object, ended);
 
 	/* Frees the orphans the resize left behind, outside every lock. */
 	while (free_pages != NULL) {
