@@ -12,9 +12,6 @@
 #include <stdint.h>
 
 void
-kern_log_init(void);
-
-void
 kern_log_write(
 	const char *bytes,
 	size_t length);
@@ -25,46 +22,9 @@ kern_logf(
 	...)
 __attribute__((format(printf, 1, 2)));
 
-size_t
-kern_log_snapshot(
-	char *buffer,
-	size_t capacity,
-	uint64_t *dropped);
-
-size_t
-kern_log_capacity(void);
-
-/*
- * The quiet log (the boot parameter kmsg=quiet): records go to
- * the ring (dmesg) and the platform debug port, not to the console.
- */
-void
-kern_log_set_quiet(
-	int quiet);
-
+/* Reports whether the log is quiet (the boot parameter kmsg=quiet). */
 int
 kern_log_quiet(void);
-
-/*
- * Keeps the text of a fatal stop in the ring only: no console is
- * written, and the ring's lock is taken only when this CPU does not already
- * hold it and another CPU gives it up within a bound.  Called with
- * interrupts disabled on the way to a stop.
- */
-void
-kern_log_record_fatal(
-	const char *text);
-
-/*
- * Appends one record to the ring only, without waiting for a CPU that
- * holds it: tried within a bound, and dropped (EBUSY) when the ring stays
- * taken or this CPU holds it already.  The consoles are not written.
- * For reports written where waiting could stop the reporting CPU too.
- */
-int
-kern_log_write_unblocked(
-	const char *bytes,
-	size_t length);
 
 /*
  * The routine that draws one character of the kernel's console, and the
@@ -93,6 +53,50 @@ kern_log_console_publish(
  */
 kern_log_console_fn
 kern_log_console_current(void);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The log's own calls, which only the kernel uses. */
+
+void
+kern_log_init(void);
+
+size_t
+kern_log_snapshot(
+	char *buffer,
+	size_t capacity,
+	uint64_t *dropped);
+
+size_t
+kern_log_capacity(void);
+
+/*
+ * The quiet log (the boot parameter kmsg=quiet): records go to
+ * the ring (dmesg) and the platform debug port, not to the console.
+ */
+void
+kern_log_set_quiet(
+	int quiet);
+
+/*
+ * Keeps the text of a fatal stop in the ring only: no console is
+ * written, and the ring's lock is taken only when this CPU does not already
+ * hold it and another CPU gives it up within a bound.  Called with
+ * interrupts disabled on the way to a stop.
+ */
+void
+kern_log_record_fatal(
+	const char *text);
+
+/*
+ * Appends one record to the ring only, without waiting for a CPU that
+ * holds it: tried within a bound, and dropped (EBUSY) when the ring stays
+ * taken or this CPU holds it already.  The consoles are not written.
+ * For reports written where waiting could stop the reporting CPU too.
+ */
+int
+kern_log_write_unblocked(
+	const char *bytes,
+	size_t length);
 
 /*
  * Draws one character on the kernel's console without recording it: with
@@ -123,5 +127,6 @@ kern_log_hal_putc(
 void
 kern_log_boot_step(
 	const char *step);
+#endif
 
 #endif

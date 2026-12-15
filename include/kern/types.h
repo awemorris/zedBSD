@@ -21,11 +21,13 @@
 typedef uint32_t kern_cpu_id_t;
 
 /*
- * The most CPUs the kernel can run on, and the number of 64-bit words of
- * a set with one bit per CPU.  A table with one entry per CPU is sized by
- * it; kern_cpu_count() tells how many entries are in use.
+ * The most CPUs the kernel can run on.  A table with one entry per CPU is
+ * sized by it; kern_cpu_count() tells how many entries are in use.
  */
 #define KERN_CPU_MAX		512U
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The number of 64-bit words of a set with one bit per CPU. */
 #define KERN_CPU_MASK_WORDS	((KERN_CPU_MAX + 63U) / 64U)
 
 /*
@@ -35,5 +37,6 @@ typedef uint32_t kern_cpu_id_t;
  */
 typedef void *kern_task_handle_t;
 typedef void *kern_space_handle_t;
+#endif
 
 #endif

@@ -22,10 +22,15 @@
 struct kern_system_subscriber;
 
 void kern_system_event_post(uint32_t class_bit, uint32_t action, int32_t value, const char *subject, const char *detail);
+int kern_system_event_subscribe(struct kern_system_subscriber *subscriber, uint32_t classes);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The reader side of the events, which only the kernel uses. */
+
 int kern_system_event_open(struct kern_system_subscriber **result);
 void kern_system_event_close(struct kern_system_subscriber *subscriber);
-int kern_system_event_subscribe(struct kern_system_subscriber *subscriber, uint32_t classes);
 ssize_t kern_system_event_read(struct kern_system_subscriber *subscriber, struct system_event *events, size_t capacity, int nonblock);
 int kern_system_event_readable(struct kern_system_subscriber *subscriber);
+#endif
 
 #endif
