@@ -546,6 +546,7 @@ enum amdrdna_dcn_register {
 	AMDRDNA_DCN_DP_MSA_4,
 	AMDRDNA_DCN_HOTPLUG_LINE,
 	AMDRDNA_DCN_HOTPLUG_PAD,
+	AMDRDNA_DCN_HDMI_CONTROL,
 	AMDRDNA_DCN_REGISTER_COUNT
 };
 
@@ -3170,5 +3171,42 @@ amdrdna_aux_reply_kind(
 unsigned
 amdrdna_dig_mode_kind(
 	uint32_t mode_word);
+
+/* What an HDMI stream needs at a pixel clock (in kHz). */
+struct amdrdna_hdmi_plan {
+	bool scramble;		/* the data scrambled and the clock line at a quarter (over 340 MHz) */
+	bool write_scdc;	/* the sink's SCDC is written */
+	uint8_t tmds_config;	/* the value written to the SCDC's TMDS_Config */
+};
+
+/*
+ * Works out what an HDMI stream at pixel_khz needs, for a sink with or
+ * without SCDC.  Returns false when the clock needs scrambling and the
+ * sink has no SCDC (the stream cannot be sent).
+ */
+bool
+amdrdna_hdmi_plan(
+	uint32_t pixel_khz,
+	bool scdc,
+	struct amdrdna_hdmi_plan *plan);
+
+/*
+ * The HDMI_CONTROL word with the scramble and clock-rate bits both set
+ * (scramble) or both cleared; the other bits kept.
+ */
+uint32_t
+amdrdna_hdmi_control_word(
+	uint32_t word,
+	bool scramble);
+
+/*
+ * The highest TMDS clock (in kHz) an HDMI output carries for the board's
+ * encoder and the sink's EDID.
+ */
+uint32_t
+amdrdna_hdmi_limit_khz(
+	bool board_6g,
+	bool scdc,
+	uint32_t max_tmds_khz);
 
 #endif
