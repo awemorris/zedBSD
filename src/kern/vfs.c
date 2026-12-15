@@ -353,6 +353,13 @@ kern_vfs_init(
 	failure_stage = "initialize root cwd";
 	legacy_autoroot = 0;
 
+	/* Sets the table of open files up before anything can open one. */
+	error = file_pool_init();
+	if (error != 0) {
+		error = vfs_fail("file table", error);
+		return error;
+	}
+
 	/* Rejects a missing handoff or parameter state. */
 	if (handoff == NULL) {
 		error = vfs_fail("handoff", EINVAL);
