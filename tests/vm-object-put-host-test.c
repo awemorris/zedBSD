@@ -77,6 +77,7 @@ static int mark_at_wait;
 static unsigned retire_notify_calls;
 static unsigned sync_inode_calls;
 static int sync_cleans;
+static int sync_inode_result;
 static struct vm_object *sync_object;
 static unsigned discard_inode_calls;
 
@@ -177,7 +178,7 @@ vm_object_sync_inode(struct inode *inode)
 			sync_object->write_file = NULL;
 		}
 	}
-	return 0;
+	return sync_inode_result;
 }
 int vm_object_cache_discard_inode(struct inode *inode)
 { (void)inode; discard_inode_calls++; return 0; }
@@ -279,6 +280,7 @@ reset(void)
 	mark_at_wait = -1;
 	sync_inode_calls = 0;
 	sync_cleans = 0;
+	sync_inode_result = 0;
 	sync_object = NULL;
 	discard_inode_calls = 0;
 	retire_notify_calls = 0;
@@ -1263,6 +1265,109 @@ test_retained_cached_spends_mark(void)
 	CHECK(refcount_load(&object->refs) == 1);
 }
 
+/* R15: a put that is not the last mapping changes nothing about the release state. */
+static void
+test_not_last_mapping_not_released(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	object->mapping_count = 2;
+	object->refs.value++;
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 0);
+	CHECK(object->mapping_count == 1);
+	CHECK(object->store_mapped == 1);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK(object->active_operations == 1);
+	CHECK(freed_objects == 0);
+	CHECK(refcount_load(&object->refs) == 3);
+}
+
+/* R13: a mapper joins an object that is queued for the reaper: it stays, mapped and unmarked. */
+static void
+test_join_while_queued(void)
+{
+	struct vm_object *object;
+	struct vm_object *result;
+
+	reset();
+	object = make_object(0, 1);
+	object->inode->i_mount = &memory_mount;
+	vm_object_put(object);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+
+	/* The last operation ends with a dirty page: the object is queued. */
+	stub_dirty = 1;
+	end_pin(object);
+	CHECK(freed_objects == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* A mapper joins it while it waits in the queue. */
+	vm_inode_result = object->inode;
+	result = NULL;
+	CHECK(vm_object_get_shared_internal(&join_file, &result, 0) == 0);
+	CHECK(result == object);
+	CHECK(object->mapping_count == 1);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK(refcount_load(&object->refs) == 3);
+
+	/* The reaper writes it back and leaves it to its new mapper. */
+	sync_cleans = 1;
+	sync_object = object;
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(sync_inode_calls == 1);
+	CHECK(discard_inode_calls == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(freed_objects == 0);
+	CHECK(object_count == 1);
+	CHECK(object->mapping_count == 1);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK(refcount_load(&object->refs) == 2);
+}
+
+/* R13b: the removed file's storage is freed only after a write-back that did not fail. */
+static void
+test_discard_after_clean_sync(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+	stub_dirty = 1;
+	end_pin(object);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+
+	/* The write-back fails: the object is queued again, and nothing is discarded. */
+	sync_inode_result = 5;
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(sync_inode_calls == 1);
+	CHECK(discard_inode_calls == 0);
+	CHECK(retire_notify_calls == 2);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK(freed_objects == 0);
+
+	/* It succeeds: the object is destroyed and the storage freed. */
+	sync_inode_result = 0;
+	sync_cleans = 1;
+	sync_object = object;
+	CHECK(vm_object_retire_pending() == 2);
+	CHECK(sync_inode_calls == 2);
+	CHECK(discard_inode_calls == 1);
+	CHECK(freed_objects == 1);
+}
+
 int
 main(void)
 {
@@ -1291,6 +1396,9 @@ main(void)
 	test_queued_then_clean();
 	test_retained_not_queued();
 	test_retained_cached_spends_mark();
+	test_not_last_mapping_not_released();
+	test_join_while_queued();
+	test_discard_after_clean_sync();
 	printf("vm-object-put-host-test: PASS\n");
 	return 0;
 }

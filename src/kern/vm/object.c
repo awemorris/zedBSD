@@ -1428,7 +1428,11 @@ vm_object_retire_pending(void)
 
 	vm_object_registry_unlock(enabled);
 
-	/* Destroys each retired object; the mark stays, since it is only read under the clock. */
+	/*
+	 * Destroys each retired object.  The mark is left alone: flags are not
+	 * written outside the registry lock, because the clock's sweep reads the
+	 * same word under it.
+	 */
 	while (object != NULL) {
 		next = object->retire_next;
 		object->retire_next = NULL;
@@ -1784,11 +1788,11 @@ object_release_idle_locked(
 	flags &= VM_OBJECT_REGISTERED | VM_OBJECT_DETACHING |
 	    VM_OBJECT_ANONYMOUS;
 	if (flags != VM_OBJECT_REGISTERED)
-		HAL_FATAL("released VM object lost its registry state");
+		HAL_FATAL("released VM object lost its registered state");
 	if (object->mapping_count != 0)
-		HAL_FATAL("released VM object lost its registry state");
+		HAL_FATAL("released VM object was mapped again");
 	if (object->active_operations != 0)
-		HAL_FATAL("released VM object lost its registry state");
+		HAL_FATAL("released VM object has an operation in flight");
 
 	/* An object that is already queued is looked at again when it leaves. */
 	if ((object->flags & VM_OBJECT_SYNC_QUEUED) != 0)
