@@ -107,6 +107,9 @@ vm_page_track(
 	/* Marks the backing as one the reclaim queue now holds. */
 	backing->flags |= VM_PAGE_TRACKED;
 
+	/* Counts the backing under its class now that it is tracked. */
+	vm_reclaim_class_update_locked(backing);
+
 	/* Notes whether the page is in memory, for the count kept below. */
 	resident = (backing->flags & VM_PAGE_RESIDENT) != 0;
 
@@ -185,8 +188,12 @@ vm_page_untrack(
 	tracked = (backing->flags & VM_PAGE_TRACKED) != 0;
 
 	/* A backing that no mapping refers to leaves the reclaim queue. */
-	if (last_mapping)
+	if (last_mapping) {
 		backing->flags &= ~VM_PAGE_TRACKED;
+
+		/* Takes the backing out of the counters it was counted in. */
+		vm_reclaim_class_update_locked(backing);
+	}
 
 	spin_unlock_irqrestore(&backing->state_lock, irq);
 
@@ -273,8 +280,12 @@ vm_page_replace_private(
 	old_last = old->mapping_count == 0;
 	old_resident = (old->flags & VM_PAGE_RESIDENT) != 0;
 	old_swapped = (old->flags & VM_PAGE_SWAPPED) != 0;
-	if (old_last)
+	if (old_last) {
 		old->flags &= ~VM_PAGE_TRACKED;
+
+		/* Takes the old backing out of the counters it was counted in. */
+		vm_reclaim_class_update_locked(old);
+	}
 
 	spin_unlock_irqrestore(&old->state_lock, old_irq);
 
@@ -289,6 +300,12 @@ vm_page_replace_private(
 	/* Gives the fresh backing this page as its one and only mapping. */
 	fresh->mapping_count = 1;
 	fresh->flags |= VM_PAGE_TRACKED;
+
+	/* Decides whether the fresh backing counts as file memory, then counts it. */
+	fresh->stat_file = 0;
+	if (page->region != NULL && page->region->backing == VM_BACKING_FILE)
+		fresh->stat_file = 1;
+	vm_reclaim_class_update_locked(fresh);
 	fresh_resident = (fresh->flags & VM_PAGE_RESIDENT) != 0;
 
 	spin_unlock_irqrestore(&fresh->state_lock, fresh_irq);

@@ -346,6 +346,12 @@ vmspace_private_page_attach_new(
 		HAL_FATAL("attaching initialized VM private backing twice");
 
 	backing->mapping_count = 1;
+
+	/* Records whether this backing holds file memory, for the statistics. */
+	backing->stat_file = 0;
+	if (page->region != NULL && page->region->backing == VM_BACKING_FILE)
+		backing->stat_file = 1;
+
 	page->private_page = backing;
 	page->private_next = backing->mappings;
 	backing->mappings = page;

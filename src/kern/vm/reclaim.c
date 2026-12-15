@@ -117,6 +117,10 @@ static int discard_file_backing_owned(struct vm_private_page *backing);
 static int private_page_targets_source(struct vm_private_page *backing, unsigned source_id);
 static void drain_mapping_pins_release(struct vm_private_page *backing);
 static int reclaim_backing_owned(struct vm_private_page *backing, int file_candidate);
+#ifdef VM_RECLAIM_STAT_VERIFY
+static void reclaim_stats_verify(void);
+static void reclaim_stats_verify_list(struct vm_private_page *head, struct vm_reclaim_stats *scanned, int *backing_mismatch);
+#endif
 
 /*
  * Initializes the reclaim queue and statistics.
@@ -330,75 +334,56 @@ vm_reclaim_note_fault(
 }
 
 /*
- * Copies the reclaim statistics, classifying the queued pages.
+ * Brings a backing's counted class up to date with its flags.
+ *
+ * The caller holds the backing's state lock and has just changed the flags
+ * that feed the class.  The page counters are moved here, atomically, so a
+ * reader never has to walk the queue to classify the pages.
+ *
+ * Nothing wires a page today, so the wired counter stays zero; the code
+ * that starts to wire pages must count them here too.
+ */
+void
+vm_reclaim_class_update_locked(
+	struct vm_private_page *backing)
+{
+	/* Moves the counters by the difference. */
+	vm_reclaim_class_update(&stats, backing);
+}
+
+/*
+ * Copies the reclaim statistics.
+ *
+ * The page classes are counters kept up to date as the pages change, so
+ * this takes no more than a copy, and a fault is never held up by it.
  */
 void
 vm_reclaim_get_stats(
 	struct vm_reclaim_stats *output)
 {
-	struct vm_private_page *backing;
-	struct vm_page *page;
-	unsigned long irq;
-	unsigned state_flags;
-	uint32_t flags;
-
 	/* Ignores a missing result. */
 	if (output == NULL)
 		return;
 
-	/* Takes the counters as the starting point under the reclaim lock. */
+	/* Takes the counters under the reclaim lock. */
 	vm_metadata_enter();
 	mutex_lock(&reclaim_lock);
 
 	kern_memcpy(output, &stats, sizeof(*output));
+
+	/* Reads the counters that change without this lock. */
 	output->faults = __atomic_load_n(&stats.faults, __ATOMIC_RELAXED);
+	output->anonymous_resident = __atomic_load_n(&stats.anonymous_resident, __ATOMIC_RELAXED);
+	output->file_resident = __atomic_load_n(&stats.file_resident, __ATOMIC_RELAXED);
+	output->wired = __atomic_load_n(&stats.wired, __ATOMIC_RELAXED);
+	output->busy = __atomic_load_n(&stats.busy, __ATOMIC_RELAXED);
+	output->dirty = __atomic_load_n(&stats.dirty, __ATOMIC_RELAXED);
+	output->clean = __atomic_load_n(&stats.clean, __ATOMIC_RELAXED);
 
-	/* Clears the fields this pass classifies for itself. */
-	output->anonymous_resident = 0;
-	output->file_resident = 0;
-	output->wired = 0;
-	output->busy = 0;
-	output->dirty = 0;
-	output->clean = 0;
-
-	/* Classifies every private backing on the reclaim queue. */
-	for (backing = page_queue; backing != NULL; backing = backing->queue_next) {
-		/* Samples the hardware and software state of this backing. */
-		flags = backing_pte_flags(backing);
-		irq = spin_lock_irqsave(&backing->state_lock);
-		state_flags = backing->flags;
-		spin_unlock_irqrestore(&backing->state_lock, irq);
-
-		/* Counts a backing whose page is under I/O. */
-		if (state_flags & VM_PAGE_BUSY)
-			output->busy++;
-
-		/* Counts a backing that any mapping wires down. */
-		for (page = backing->mappings; page != NULL;
-		     page = page->private_next) {
-			if (page->wire_count != 0) {
-				output->wired++;
-				break;
-			}
-		}
-
-		/* Leaves a backing without a resident page unclassified. */
-		if (!(state_flags & VM_PAGE_RESIDENT))
-			continue;
-
-		/* Attributes the resident page to anonymous or file memory. */
-		page = backing->mappings;
-		if (page != NULL && page->region->backing == VM_BACKING_ANON)
-			output->anonymous_resident++;
-		else
-			output->file_resident++;
-
-		/* Separates pages that need writing from pages that do not. */
-		if ((state_flags & VM_PAGE_DIRTY) || (flags & HAL_SPACE_PAGE_DIRTY))
-			output->dirty++;
-		else
-			output->clean++;
-	}
+#ifdef VM_RECLAIM_STAT_VERIFY
+	/* Cross-checks the counters against the pages themselves. */
+	reclaim_stats_verify();
+#endif
 
 	/* Adds the object store, whose pages are not on this queue. */
 	output->file_resident += vm_object_page_count();
@@ -1270,6 +1255,7 @@ swap_out_backing_owned(
 	backing->flags &= ~(VM_PAGE_RESIDENT | VM_PAGE_DIRTY);
 	backing->flags |= VM_PAGE_SWAPPED;
 
+	vm_reclaim_class_update_locked(backing);
 	vm_reclaim_private_page_advance_locked(backing);
 
 	spin_unlock_irqrestore(&backing->state_lock, irq);
@@ -1364,6 +1350,7 @@ discard_file_backing_owned(
 
 	kern_memset(&backing->pmem, 0, sizeof(backing->pmem));
 
+	vm_reclaim_class_update_locked(backing);
 	vm_reclaim_private_page_advance_locked(backing);
 
 	spin_unlock_irqrestore(&backing->state_lock, irq);
@@ -1505,3 +1492,138 @@ reclaim_backing_owned(
 	/* Succeeded: the page now lives on swap. */
 	return 0;
 }
+
+#ifdef VM_RECLAIM_STAT_VERIFY
+
+/*
+ * Whether a disagreement was already reported.
+ *
+ * One report is enough to show the counters are wrong, and a later one
+ * would only repeat it on every read of the statistics.
+ */
+static int stats_verify_reported;
+
+/*
+ * Counts the backings of one list from their flags and checks each one.
+ *
+ * Every backing is judged under its state lock, where the flags and the
+ * class kept for it change together, so a disagreement found here is
+ * never a race.
+ */
+static void
+reclaim_stats_verify_list(
+	struct vm_private_page *head,
+	struct vm_reclaim_stats *scanned,
+	int *backing_mismatch)
+{
+	struct vm_private_page *backing;
+	unsigned long irq;
+	unsigned derived;
+	unsigned kept;
+
+	/* Visits every backing of the list. */
+	for (backing = head; backing != NULL; backing = backing->queue_next) {
+		/* Takes the class derived from the flags and the class kept. */
+		irq = spin_lock_irqsave(&backing->state_lock);
+		derived = vm_reclaim_class_of(backing->flags, backing->stat_file);
+		kept = backing->stat_class;
+		spin_unlock_irqrestore(&backing->state_lock, irq);
+
+		/* Notes a backing whose kept class is stale. */
+		if (derived != kept)
+			*backing_mismatch = 1;
+
+		/* Counts the busy backings. */
+		if ((derived & VM_STAT_BUSY) != 0)
+			scanned->busy++;
+
+		/* Leaves a backing without a resident page out of the page counts. */
+		if ((derived & VM_STAT_RESIDENT) == 0)
+			continue;
+
+		/* Counts anonymous and file memory. */
+		if ((derived & VM_STAT_FILE) != 0)
+			scanned->file_resident++;
+		else
+			scanned->anonymous_resident++;
+
+		/* Counts dirty and clean pages. */
+		if ((derived & VM_STAT_DIRTY) != 0)
+			scanned->dirty++;
+		else
+			scanned->clean++;
+	}
+}
+
+/*
+ * Checks the page counters against the pages themselves.
+ *
+ * The caller holds the reclaim lock.  The totals are compared only when
+ * the counters did not move during the walk, because a page changes
+ * without the reclaim lock and a total taken over time would differ from
+ * the counters by changes made meanwhile.
+ */
+static void
+reclaim_stats_verify(
+	void)
+{
+	struct vm_reclaim_stats before;
+	struct vm_reclaim_stats after;
+	struct vm_reclaim_stats scanned;
+	int backing_mismatch;
+	int total_mismatch;
+
+	/* Reads the counters before the walk. */
+	before.anonymous_resident = __atomic_load_n(&stats.anonymous_resident, __ATOMIC_RELAXED);
+	before.file_resident = __atomic_load_n(&stats.file_resident, __ATOMIC_RELAXED);
+	before.busy = __atomic_load_n(&stats.busy, __ATOMIC_RELAXED);
+	before.dirty = __atomic_load_n(&stats.dirty, __ATOMIC_RELAXED);
+	before.clean = __atomic_load_n(&stats.clean, __ATOMIC_RELAXED);
+
+	/* Counts every tracked backing from its flags alone. */
+	kern_memset(&scanned, 0, sizeof(scanned));
+	backing_mismatch = 0;
+	reclaim_stats_verify_list(page_queue, &scanned, &backing_mismatch);
+	reclaim_stats_verify_list(swapped_queue, &scanned, &backing_mismatch);
+
+	/* Reads the counters after the walk. */
+	after.anonymous_resident = __atomic_load_n(&stats.anonymous_resident, __ATOMIC_RELAXED);
+	after.file_resident = __atomic_load_n(&stats.file_resident, __ATOMIC_RELAXED);
+	after.busy = __atomic_load_n(&stats.busy, __ATOMIC_RELAXED);
+	after.dirty = __atomic_load_n(&stats.dirty, __ATOMIC_RELAXED);
+	after.clean = __atomic_load_n(&stats.clean, __ATOMIC_RELAXED);
+
+	/* Compares the totals when nothing moved during the walk. */
+	total_mismatch = 0;
+	if (before.anonymous_resident == after.anonymous_resident &&
+	    before.file_resident == after.file_resident &&
+	    before.busy == after.busy &&
+	    before.dirty == after.dirty &&
+	    before.clean == after.clean) {
+		if (scanned.anonymous_resident != after.anonymous_resident ||
+		    scanned.file_resident != after.file_resident ||
+		    scanned.busy != after.busy ||
+		    scanned.dirty != after.dirty ||
+		    scanned.clean != after.clean)
+			total_mismatch = 1;
+	}
+
+	/* Says nothing when the counters agree, or once a report was made. */
+	if (!backing_mismatch && !total_mismatch)
+		return;
+	if (stats_verify_reported)
+		return;
+	stats_verify_reported = 1;
+
+	/* Reports the disagreement once, with both sets of numbers. */
+	kern_logf("vm: statistics counters disagree with the pages (backing %d, total %d): "
+	    "anonymous %u/%u file %u/%u dirty %u/%u clean %u/%u busy %u/%u (counted/walked)\n",
+	    backing_mismatch, total_mismatch,
+	    (unsigned)after.anonymous_resident, (unsigned)scanned.anonymous_resident,
+	    (unsigned)after.file_resident, (unsigned)scanned.file_resident,
+	    (unsigned)after.dirty, (unsigned)scanned.dirty,
+	    (unsigned)after.clean, (unsigned)scanned.clean,
+	    (unsigned)after.busy, (unsigned)scanned.busy);
+}
+
+#endif

@@ -41,6 +41,16 @@ struct system_device_info {
 	uint32_t reserved;
 };
 
+/*
+ * Memory statistics returned by the system statistics call.
+ *
+ * The vm_ counts are in pages.  vm_dirty and vm_clean split the resident
+ * private pages by whether dropping the page needs I/O: a clean page can
+ * be dropped without any, a dirty page cannot.  A resident anonymous page
+ * is always dirty, because reclaim writes it to swap instead of dropping
+ * it.  A resident file page is dirty once it has been written, and clean
+ * before.
+ */
 struct vm_statistics {
 	uint64_t physical_total, physical_reserved, physical_allocated,
 	    physical_free;

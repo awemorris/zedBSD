@@ -63,6 +63,8 @@ vm_private_page_init(
 	backing->swap_slot = SWAP_SLOT_NONE;
 	backing->queue_next = NULL;
 	backing->queue_prev = NULL;
+	backing->stat_class = 0;
+	backing->stat_file = 0;
 }
 
 /*
@@ -104,6 +106,10 @@ vm_private_page_put(
 	    backing->pin_count != 0 ||
 	    (backing->flags & (VM_PAGE_BUSY | VM_PAGE_TRACKED)) != 0)
 		HAL_FATAL("destroying active VM private backing");
+
+	/* Traps on a backing the statistics still count, which would leak a count. */
+	if (backing->stat_class != 0)
+		HAL_FATAL("destroying VM private backing still counted in the statistics");
 
 	memory = backing->pmem;
 	kern_memset(&backing->pmem, 0, sizeof(backing->pmem));
@@ -150,6 +156,7 @@ vm_private_page_io_acquire(
 		    backing->active_operations == 0 &&
 		    backing->pin_count == 0) {
 			backing->flags |= VM_PAGE_BUSY;
+			vm_reclaim_class_update_locked(backing);
 			vm_reclaim_private_page_advance_locked(backing);
 			spin_unlock_irqrestore(&backing->state_lock, irq);
 			return 0;
@@ -195,6 +202,7 @@ vm_private_page_io_try_acquire(
 	/* The returned I/O ownership includes an explicit lifetime hold. */
 	refcount_get(&backing->refs);
 	backing->flags |= VM_PAGE_BUSY;
+	vm_reclaim_class_update_locked(backing);
 	vm_reclaim_private_page_advance_locked(backing);
 
 	spin_unlock_irqrestore(&backing->state_lock, irq);
@@ -224,6 +232,7 @@ vm_private_page_io_release(
 
 	backing->flags &= ~VM_PAGE_BUSY;
 
+	vm_reclaim_class_update_locked(backing);
 	vm_reclaim_private_page_advance_locked(backing);
 
 	waitq_wake_all(&backing->state_waitq);
@@ -353,6 +362,7 @@ vm_private_page_mark_dirty(
 	irq = spin_lock_irqsave(&backing->state_lock);
 
 	backing->flags |= VM_PAGE_DIRTY;
+	vm_reclaim_class_update_locked(backing);
 	vm_reclaim_private_page_advance_locked(backing);
 
 	spin_unlock_irqrestore(&backing->state_lock, irq);
@@ -508,6 +518,7 @@ vm_private_page_in_owned(
 	 * dirty until a later reclaim writes it to an active source.
 	 */
 	backing->flags |= VM_PAGE_RESIDENT | VM_PAGE_DIRTY;
+	vm_reclaim_class_update_locked(backing);
 	vm_reclaim_private_page_advance_locked(backing);
 
 	/* Notes whether the reclaim lists hold the backing. */
