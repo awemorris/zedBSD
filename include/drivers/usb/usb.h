@@ -438,6 +438,19 @@ struct drv_usb_hcd_ops {
 	 * any of those devices is enumerated.
 	 */
 	int (*hub_configure)(struct drv_usb_hcd *, struct drv_usb_device *, unsigned ports, unsigned multi_tt, unsigned think_time);
+
+	/*
+	 * Optional: reports the address a device answers to on the wire.  A
+	 * controller that picks the address itself when it addresses the
+	 * device (an xHC's Address Device command) provides it; the address
+	 * the core numbered the device with is then not the one on the bus.
+	 * A request that names the device to a hub (Clear_TT_Buffer) needs
+	 * the wire address.  Without this op the core's address is the wire
+	 * address.  Returns 0 and stores the address (1..127) in *address,
+	 * or an error when the controller cannot tell.  Called from a
+	 * process context.
+	 */
+	int (*device_bus_address)(struct drv_usb_hcd *, struct drv_usb_device *, unsigned *address);
 };
 
 struct drv_usb_hcd {
