@@ -81,8 +81,9 @@ static int xe_share_describe(void *opaque, void *private_session, void *private_
 
 /*
  * The sharing operations of the node.  Its display copies every frame,
- * so it lends no scanout backing to another device; it shares no
- * allocation without an image (GPU_CAP_ALLOCATION_SHARE is not offered).
+ * so it lends no scanout backing to another device.  An export without an
+ * image shares the allocation as it is (GPU_CAP_ALLOCATION_SHARE is offered):
+ * the pages are held and no description is recorded.
  */
 static const struct drv_gpu_share_ops xe_share_ops = {
 	xe_share_export,

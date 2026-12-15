@@ -914,8 +914,9 @@ memory_import_fd(
 	int compatible;
 
 	/*
-	 * A node with image sharing only (the native i915) has no allocation
-	 * import; the fd can only be an image capability.
+	 * A node with image sharing only (GPU_CAP_SHARE without
+	 * GPU_CAP_ALLOCATION_SHARE) has no allocation import; the fd can only
+	 * be an image capability.
 	 */
 	if (!(device->object.context->capabilities & GPU_CAP_ALLOCATION_SHARE))
 		return memory_import_image_fd(device, info, allocator, fd, memory);

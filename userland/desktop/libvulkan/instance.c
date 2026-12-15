@@ -1474,9 +1474,10 @@ physical_load(
 
 	/*
 	 * Per-resource format queries determine the actual external memory
-	 * profiles.  A node with image sharing only (GPU_CAP_SHARE, the native
-	 * i915) imports the images other opens export (the Wayland WSI's
-	 * buffers) and exports nothing.
+	 * profiles.  A node with image sharing only (GPU_CAP_SHARE without
+	 * GPU_CAP_ALLOCATION_SHARE) imports the images other opens export (the
+	 * Wayland WSI's buffers) and exports nothing; the native i915 and xe
+	 * nodes also share allocations.
 	 */
 	if (physical->object.context->capabilities & (GPU_CAP_ALLOCATION_SHARE | GPU_CAP_SHARE))
 		physical->supported_extensions |= VULKAN_DEVICE_EXTERNAL_MEMORY | VULKAN_DEVICE_EXTERNAL_MEMORY_FD;
