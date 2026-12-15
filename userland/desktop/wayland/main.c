@@ -70,6 +70,7 @@ static void child_ended(int signal_number);
 static void signal_wake_loop(void);
 static int child_wake_install(void);
 static void compose_unavailable_reason(void);
+static int start_stopped(void);
 static void log_append(int descriptor);
 static int parse_options(struct kwl_server *server, int count, char **arguments);
 static int unsigned_option(const char *text, uint64_t maximum, uint64_t *number);
@@ -380,6 +381,8 @@ main(
 	 */
 	if (error == 0) {
 		error = kwl_compose_open(&server);
+		if (error == ENODEV)
+			error = kwl_gpu_start_wait(&server, start_stopped);
 		if (error != 0) {
 			printf("KWL COMPOSE unavailable errno=%d\n", error);
 			compose_unavailable_reason();
@@ -2570,6 +2573,17 @@ perf_value_order(
 	if (first > second)
 		return 1;
 	return 0;
+}
+
+/*
+ * Tells whether the compositor was asked to end (the start's wait for a
+ * GPU looks at it between its questions).
+ */
+static int
+start_stopped(
+	void)
+{
+	return stop_requested != 0;
 }
 
 /*

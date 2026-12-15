@@ -58,6 +58,24 @@ static unsigned imports_destroyed;
 static unsigned overlays_released;
 static unsigned shm_images_destroyed;
 
+/* The clock the stubs share, how far each look at it moves it, and the waits made. */
+static uint64_t stub_clock_now;
+static uint64_t stub_clock_step = 10U;
+static unsigned long stub_sleeps[64];
+static unsigned stub_sleep_count;
+
+/* The start's wait: whether the system names a reason, the opens' answers in order (the last repeats), whether a failed open leaves a compositor, and when the stop request comes. */
+static int stub_reason_known;
+static int stub_open_answers[16];
+static unsigned stub_open_answer_count;
+static int stub_open_leaves;
+static unsigned stub_stop_at;
+static unsigned stub_stop_after_opens;
+static unsigned stub_opens;
+static int stub_clock_fails;
+static unsigned stub_stopped_calls;
+static unsigned stub_closes;
+
 /* The case's server and compositor. */
 static struct kwl_server *server;
 static struct kwl_compose *compose;
@@ -82,6 +100,16 @@ static void case_probe_backoff(void);
 static void case_probe_restores(void);
 static void case_restore_fails(void);
 static void case_probe_limit(void);
+static void case_start_found_first(void);
+static void case_start_backoff(void);
+static void case_start_limit(void);
+static void case_start_not_waited(void);
+static void case_start_other_error(void);
+static void case_start_stopped(void);
+static void case_start_leftover(void);
+static void case_start_stop_at_limit(void);
+static void case_start_clock_fails(void);
+static void start_reset(void);
 static void released(uint64_t at);
 static void step(char letter);
 
@@ -120,11 +148,59 @@ uint64_t
 kwl_milliseconds(
 	void)
 {
-	static uint64_t now;
+	/* A clock that fails, as the real one does when clock_gettime fails. */
+	if (stub_clock_fails != 0)
+		return UINT64_MAX;
 
 	/* A clock that moves, so that the loss's time is not zero. */
-	now += 10U;
-	return now;
+	stub_clock_now += stub_clock_step;
+	return stub_clock_now;
+}
+
+/*
+ * A wait that only moves the clock and notes its length.
+ */
+int
+nanosleep(
+	const struct timespec *length,
+	struct timespec *remaining)
+{
+	unsigned long milliseconds;
+
+	(void)remaining;
+	milliseconds = (unsigned long)length->tv_sec * 1000UL + (unsigned long)length->tv_nsec / 1000000UL;
+	stub_clock_now += milliseconds;
+	if (stub_sleep_count < sizeof(stub_sleeps) / sizeof(stub_sleeps[0]))
+		stub_sleeps[stub_sleep_count] = milliseconds;
+	stub_sleep_count++;
+	return 0;
+}
+
+/*
+ * The reason for the lack of a GPU the system gives, when the case sets one.
+ */
+int
+kl_backend_gpu_unavailable_reason(
+	char *text,
+	size_t size)
+{
+	if (stub_reason_known == 0)
+		return -1;
+	(void)snprintf(text, size, "the GPU is held back");
+	return 0;
+}
+
+/*
+ * Whether the compositor was asked to end: from the call numbered stub_stop_at (1 is the first) on.
+ */
+static int
+stub_stopped(
+	void)
+{
+	stub_stopped_calls++;
+	if (stub_stop_after_opens != 0U && stub_opens >= stub_stop_after_opens)
+		return 1;
+	return stub_stop_at != 0U && stub_stopped_calls >= stub_stop_at;
 }
 
 /*
@@ -191,6 +267,7 @@ kwl_compose_close(
 {
 	/* The compositor goes with its instance. */
 	step('c');
+	stub_closes++;
 	free(server_given->compose);
 	server_given->compose = NULL;
 }
@@ -256,7 +333,6 @@ static unsigned stub_instances_made;
 static unsigned stub_instances_destroyed;
 static int stub_thread_run;
 static int stub_open_error;
-static unsigned stub_opens;
 static unsigned stub_shots_opened;
 static unsigned stub_netdisps_started;
 static unsigned stub_fatals;
@@ -327,8 +403,30 @@ int
 kwl_compose_open(
 	struct kwl_server *server_given)
 {
-	/* What an open that fails leaves behind: a compositor made in part, which the let-go must close. */
+	unsigned index;
+	int answer;
+
+	/* The start's wait gives a list of answers; more opens than any case needs is a loop that does not end. */
 	stub_opens++;
+	if (stub_opens > 100U) {
+		printf("FAIL open guard: more than 100 opens\n");
+		exit(2);
+	}
+	if (stub_open_answer_count != 0U) {
+		index = stub_opens - 1U;
+		if (index >= stub_open_answer_count)
+			index = stub_open_answer_count - 1U;
+		answer = stub_open_answers[index];
+		server_given->compose = NULL;
+		if (answer == 0 || stub_open_leaves != 0) {
+			server_given->compose = calloc(1U, sizeof(*server_given->compose));
+			if (server_given->compose == NULL)
+				exit(2);
+		}
+		return answer;
+	}
+
+	/* What an open that fails leaves behind: a compositor made in part, which the let-go must close. */
 	server_given->compose = calloc(1U, sizeof(*server_given->compose));
 	if (server_given->compose == NULL)
 		exit(2);
@@ -395,6 +493,15 @@ main(
 	case_probe_restores();
 	case_restore_fails();
 	case_probe_limit();
+	case_start_found_first();
+	case_start_backoff();
+	case_start_limit();
+	case_start_not_waited();
+	case_start_other_error();
+	case_start_stopped();
+	case_start_leftover();
+	case_start_stop_at_limit();
+	case_start_clock_fails();
 
 	/* The result. */
 	printf("wayland-gpu-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -951,4 +1058,228 @@ case_probe_limit(void)
 	stub_thread_run = 0;
 	kwl_gpu_tick(server, 1000U);
 	check(stub_timer_at == 1000U + 60000U, "limit: the loop wakes at the limit while asking");
+}
+
+/*
+ * A fresh server for the start's wait: sessiond's greeter, a clock that
+ * moves only by the waits, no reason known, no stop request.
+ */
+static void
+start_reset(void)
+{
+	test_reset();
+	server->greeter = 1U;
+	server->control_fd = -1;
+	stub_clock_now = 1000U;
+	stub_clock_step = 0U;
+	stub_sleep_count = 0U;
+	stub_reason_known = 0;
+	stub_open_answer_count = 0U;
+	stub_open_leaves = 0;
+	stub_stop_at = 0U;
+	stub_stopped_calls = 0U;
+	stub_stop_after_opens = 0U;
+	stub_clock_fails = 0;
+	stub_closes = 0U;
+	stub_opens = 0U;
+	server->compose = NULL;
+}
+
+/*
+ * A device that is there at the first question ends the wait with one wait.
+ */
+static void
+case_start_found_first(void)
+{
+	int error;
+
+	start_reset();
+	stub_open_answers[0] = 0;
+	stub_open_answer_count = 1U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == 0, "start: found at the first question");
+	check(stub_sleep_count == 1U && stub_sleeps[0] == 250UL, "start: one wait of 250 ms");
+	check(stub_opens == 1U, "start: one open");
+	check(server->compose != NULL, "start: the compositor is open");
+	start_reset();
+}
+
+/*
+ * A session's start (a control descriptor) waits with a doubling wait.
+ */
+static void
+case_start_backoff(void)
+{
+	int error;
+
+	start_reset();
+	server->greeter = 0U;
+	server->control_fd = 3;
+	stub_open_answers[0] = ENODEV;
+	stub_open_answers[1] = ENODEV;
+	stub_open_answers[2] = ENODEV;
+	stub_open_answers[3] = 0;
+	stub_open_answer_count = 4U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == 0, "backoff: found at the fourth question");
+	check(stub_sleep_count == 4U, "backoff: four waits");
+	check(stub_sleeps[0] == 250UL && stub_sleeps[1] == 500UL && stub_sleeps[2] == 1000UL && stub_sleeps[3] == 2000UL, "backoff: 250, 500, 1000, 2000 ms");
+	check(stub_opens == 4U, "backoff: four opens");
+	start_reset();
+}
+
+/*
+ * A device that never comes ends at the limit, with the waits adding up to it.
+ */
+static void
+case_start_limit(void)
+{
+	unsigned long total;
+	unsigned index;
+	int error;
+
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == ENODEV, "limit: ENODEV");
+	total = 0UL;
+	for (index = 0U; index < stub_sleep_count && index < 64U; index++)
+		total += stub_sleeps[index];
+	check(total == 15000UL, "limit: the waits add up to 15 s");
+	check(stub_opens == 10U, "limit: ten opens");
+	check(stub_sleeps[stub_sleep_count - 1U] == 1250UL, "limit: the last wait is cut short");
+	start_reset();
+}
+
+/*
+ * A headless compositor, one nobody started, and one with a known reason do not wait.
+ */
+static void
+case_start_not_waited(void)
+{
+	start_reset();
+	server->headless = 1U;
+	check(kwl_gpu_start_wait(server, stub_stopped) == ENODEV, "headless: ENODEV");
+	check(stub_opens == 0U && stub_sleep_count == 0U, "headless: no open, no wait");
+
+	start_reset();
+	server->greeter = 0U;
+	server->control_fd = -1;
+	check(kwl_gpu_start_wait(server, stub_stopped) == ENODEV, "by hand: ENODEV");
+	check(stub_opens == 0U && stub_sleep_count == 0U, "by hand: no open, no wait");
+
+	start_reset();
+	stub_reason_known = 1;
+	check(kwl_gpu_start_wait(server, stub_stopped) == ENODEV, "reason: ENODEV");
+	check(stub_opens == 0U && stub_sleep_count == 0U, "reason: no open, no wait");
+	start_reset();
+}
+
+/*
+ * A failure that is not the lack of a device ends the wait at once.
+ */
+static void
+case_start_other_error(void)
+{
+	int error;
+
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answers[1] = EIO;
+	stub_open_answer_count = 2U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == EIO, "other error: EIO is returned");
+	check(stub_opens == 2U, "other error: stops after two opens");
+	start_reset();
+}
+
+/*
+ * A request to end during the wait ends it.
+ */
+static void
+case_start_stopped(void)
+{
+	int error;
+
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	stub_stop_at = 2U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == EINTR, "stopped: EINTR");
+	check(stub_opens == 1U, "stopped: one open");
+	start_reset();
+}
+
+/*
+ * An open that leaves a compositor behind is closed before the next question.
+ */
+static void
+case_start_leftover(void)
+{
+	int error;
+
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answers[1] = 0;
+	stub_open_answer_count = 2U;
+	stub_open_leaves = 1;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == 0, "leftover: found");
+	check(stub_closes == 1U, "leftover: the leftover compositor was closed once");
+
+	/* The ordinary run leaves nothing to close. */
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answers[1] = 0;
+	stub_open_answer_count = 2U;
+	(void)kwl_gpu_start_wait(server, stub_stopped);
+	check(stub_closes == 0U, "leftover: nothing to close in the ordinary run");
+	start_reset();
+}
+
+/*
+ * A request to end that comes during the last open ends the start with
+ * EINTR, not with the lack of a device: the limit is reached at the top of
+ * the loop, and the request is looked at again there.
+ */
+static void
+case_start_stop_at_limit(void)
+{
+	int error;
+
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	stub_stop_after_opens = 10U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == EINTR, "stop at the limit: EINTR, not ENODEV");
+	check(stub_opens == 10U, "stop at the limit: the ten opens were made");
+
+	/* Without the request the same run gives up. */
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	check(kwl_gpu_start_wait(server, stub_stopped) == ENODEV, "stop at the limit: no request gives ENODEV");
+	start_reset();
+}
+
+/*
+ * A clock that fails (all looks give the same value) does not make the wait
+ * endless: the number of questions has its own limit (32).
+ */
+static void
+case_start_clock_fails(void)
+{
+	int error;
+
+	start_reset();
+	stub_clock_fails = 1;
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == ENODEV, "clock fails: ENODEV");
+	check(stub_opens == 32U, "clock fails: 32 opens, then the wait ends");
+	start_reset();
 }

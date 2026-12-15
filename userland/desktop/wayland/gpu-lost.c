@@ -23,6 +23,11 @@
  *   RUNNING -> LOST_PENDING -> RELEASED -> PROBING -> RUNNING
  *
  * Only the main thread finds a loss and moves the state.
+ *
+ * A compositor that sessiond started and that finds no physical device at
+ * its start (kwl_compose_open answers ENODEV) opens again with the same
+ * waits for a bounded time before it gives up (kwl_gpu_start_wait); this
+ * happens before RUNNING, so it does not touch the state.
  */
 
 #include "kwl.h"
@@ -34,9 +39,29 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 /* How long the compositor waits for the device to come back before it gives up, in milliseconds. */
 #define GPU_LOST_LIMIT_MS	60000U
+
+/*
+ * How long a compositor that sessiond started waits at its start for a GPU
+ * to be openable, in milliseconds.  A GPU that failed and is still held
+ * open by a process that has not gone yet is reset by the first open after
+ * the last holder left, so the start asks again until then.  The time runs
+ * from the wait's beginning, after the start's first open, and the last
+ * open, which may itself run the recovery reset (about 7 s on a Radeon),
+ * begins before the limit and ends after it.  The longest start is
+ * therefore the first open, plus this limit, plus the last open (about 29 s
+ * on such a hardware, with the startup before it): it ends inside the 60 s
+ * that sessiond waits for the greeter's and a session's READY, and may pass
+ * the 30 s wait for a greeter after a Log Out (GREETER_READY_MS) only when
+ * the GPU failed and nobody holds it.
+ */
+#define GPU_START_LIMIT_MS	15000U
+
+/* The most questions the start asks, so that a clock that fails (all looks equal) cannot make the wait endless. */
+#define GPU_START_TRIES_MAX	32U
 
 /* The wait before the second question, and the longest wait between questions (milliseconds); the wait doubles from the first to the longest. */
 #define GPU_PROBE_FIRST_MS	250U
@@ -519,6 +544,111 @@ gpu_backoff_next(
 
 	/* Succeeded: the next wait. */
 	return backoff;
+}
+
+/*
+ * Waits once for a number of milliseconds; an interrupted wait ends early,
+ * and the caller looks at the time again.
+ */
+static void
+gpu_start_pause(
+	unsigned milliseconds)
+{
+	struct timespec length;
+
+	/* The length as seconds and nanoseconds. */
+	length.tv_sec = (time_t)(milliseconds / 1000U);
+	length.tv_nsec = (long)(milliseconds % 1000U) * 1000000L;
+	(void)nanosleep(&length, NULL);
+}
+
+/*
+ * Asks again for a device at the compositor's start, after
+ * kwl_compose_open found none (ENODEV), for up to GPU_START_LIMIT_MS: the
+ * waits are the questions' (250 ms doubling to 2 s), and the open that
+ * follows each one is the question, run here because no client or loop
+ * exists yet.  Only a compositor that sessiond started waits (a greeter or
+ * one with a control descriptor), and not when the system names why there
+ * is no GPU (permission, a start that was held back) or when the compositor
+ * is headless.  stopped answers whether the compositor was asked to end.
+ * Succeeded: 0 with the compositor open.  ENODEV: no device within the
+ * limit (or none worth waiting for).  EINTR: stopped.  Any other value is
+ * the open's own failure, which is not waited for.
+ */
+int
+kwl_gpu_start_wait(
+	struct kwl_server *server,
+	int (*stopped)(void))
+{
+	char reason[256];
+	uint64_t started;
+	uint64_t waited;
+	unsigned backoff;
+	unsigned pause;
+	unsigned tries;
+	int error;
+
+	/* Only a start by sessiond waits, and only when no reason for the lack of a GPU is known. */
+	if (server->headless)
+		return ENODEV;
+	if (!server->greeter && server->control_fd < 0)
+		return ENODEV;
+	if (kl_backend_gpu_unavailable_reason(reason, sizeof(reason)) == 0)
+		return ENODEV;
+
+	/* The questions start at once with the first wait. */
+	started = kwl_milliseconds();
+	backoff = GPU_PROBE_FIRST_MS;
+	tries = 0U;
+	for (;;) {
+		/* The limit. */
+		waited = kwl_milliseconds() - started;
+		if (waited >= GPU_START_LIMIT_MS || tries >= GPU_START_TRIES_MAX)
+			break;
+
+		/* The wait before the next question, not past the limit. */
+		pause = backoff;
+		if ((uint64_t)pause > GPU_START_LIMIT_MS - waited)
+			pause = (unsigned)(GPU_START_LIMIT_MS - waited);
+		printf("KWL GPU start-wait devices=0 tries=%u waited_ms=%llu next_ms=%u\n", tries, (unsigned long long)waited, pause);
+		gpu_start_pause(pause);
+
+		/* A request to end ends the wait. */
+		if (stopped() != 0) {
+			printf("KWL GPU start-wait stopped tries=%u\n", tries);
+			return EINTR;
+		}
+
+		/* The question: the open itself, which runs the device's recovery when it is the first after the last holder left. */
+		backoff = gpu_backoff_next(backoff);
+		tries++;
+		error = kwl_compose_open(server);
+		if (error == 0) {
+			waited = kwl_milliseconds() - started;
+			printf("KWL GPU start-found tries=%u waited_ms=%llu\n", tries, (unsigned long long)waited);
+			return 0;
+		}
+
+		/* A failure other than the lack of a device is the start's failure. */
+		if (error != ENODEV)
+			return error;
+
+		/* Nothing is to be left behind between the questions. */
+		if (server->compose != NULL)
+			kwl_compose_close(server);
+	}
+
+	/* A request to end that came during the last open is the end's, not a lack of a GPU. */
+	if (stopped() != 0) {
+		printf("KWL GPU start-wait stopped tries=%u\n", tries);
+		return EINTR;
+	}
+
+	/* The limit came: the start fails, with the reason in the log and on the terminal. */
+	printf("KWL GPU start-gave-up tries=%u waited_ms=%llu\n", tries, (unsigned long long)waited);
+	printf("KWL COMPOSE reason=\"no GPU could be opened for %u s (a GPU that failed and is still in use, or whose reset failed, is one possible cause)\"\n", GPU_START_LIMIT_MS / 1000U);
+	fprintf(stderr, "wayland: the desktop cannot start: no GPU could be opened for %u s (a GPU that failed and is still in use, or whose reset failed, is one possible cause)\n", GPU_START_LIMIT_MS / 1000U);
+	return ENODEV;
 }
 
 /*

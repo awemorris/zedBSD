@@ -133,6 +133,7 @@ extern volatile sig_atomic_t sessiond_stopping;
 /* Readable once sessiond_stopping is set, or -1 (main.c). */
 int sessiond_stop_fd(void);
 
+const char *sessiond_greeter_last_reason(void);
 enum sessiond_greeter_end sessiond_greeter_run(struct sessiond *daemon, struct sessiond_account *account);
 void sessiond_greeter_finish(struct sessiond *daemon);
 void sessiond_greeter_release(struct sessiond *daemon);

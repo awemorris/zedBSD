@@ -282,7 +282,10 @@ main(
 				sessiond_log("SESSIOND CONSOLE reason=greeter-failed failures=%u streak_ms=%lld", failures, elapsed_ms);
 				syslog(LOG_ERR, "the greeter failed %u times; the console login takes over", failures);
 				sessiond_seat_restore();
-				main_console_back("the graphical login failed to start");
+				if (sessiond_reason_no_gpu(sessiond_greeter_last_reason()))
+					main_console_back("the graphical login failed to start: no GPU could be opened");
+				else
+					main_console_back("the graphical login failed to start");
 				return 0;
 			}
 
@@ -911,7 +914,7 @@ static void
 main_console_back(
 	const char *reason)
 {
-	char line[160];
+	char line[256];
 	ssize_t written;
 	int descriptor;
 	int error;

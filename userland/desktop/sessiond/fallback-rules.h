@@ -57,6 +57,7 @@ enum sessiond_display_step {
 int sessiond_greeter_failed(int ready, int status, long seconds);
 enum sessiond_display_step sessiond_display_next(int present, unsigned attaching, long long waited_ms, long long limit_ms);
 int sessiond_console_due(unsigned failures, long long streak_ms);
+int sessiond_reason_no_gpu(const char *line);
 int sessiond_session_crashed(int status, int logged_out, int stopping);
 int sessiond_restart_due(struct sessiond_crashes *crashes, long long now_ms);
 void sessiond_crashes_clear(struct sessiond_crashes *crashes);
