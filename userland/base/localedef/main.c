@@ -65,6 +65,7 @@ struct locale_source {
 	unsigned char *blobs[BLOB_COUNT];
 	size_t blob_sizes[BLOB_COUNT];
 	const struct charmap *charmap;
+	struct ctype_source *ctype;
 	int order[6];
 	int order_count;
 	int escape_char;
@@ -96,6 +97,7 @@ static int parse_group(struct locale_source *source, enum kern_locale_key first,
 static int split_values(char *text, char **values, size_t maximum, int escape);
 static int parse_grouping(struct locale_source *source, enum kern_locale_key key, char *text);
 static enum kern_locale_key key_find(const char *keyword, int category);
+static enum ctype_status ctype_store(struct locale_source *source);
 static int encode_source(struct locale_source *source, unsigned char **result, size_t *result_size);
 static int write_atomic(const char *path, const unsigned char *data, size_t size);
 static void source_free(struct locale_source *source);
@@ -292,6 +294,11 @@ source_defaults(
 
 	/* Process each remaining element. */
 	source->utf8 = utf8;
+
+	/* Prepares the reader of the LC_CTYPE category. */
+	source->ctype = ctype_source_new();
+	if (source->ctype == NULL)
+		return -1;
 	for (key = 1; key < KERN_LOCALE_KEY_COUNT; key++) {
 		value = utf8 ? metadata[key].utf8_value : metadata[key].c_value;
 
@@ -322,6 +329,7 @@ parse_source(
 	int category;
 	char line[8192];
 	unsigned long line_number;
+	enum ctype_status ctype_status;
 	int current;
 	int failed;
 
@@ -394,6 +402,15 @@ parse_source(
 			if (current < 0 ||
 			    strcmp(value, category_names[current]) != 0)
 				goto invalid;
+
+			/* Puts the classes of LC_CTYPE together and keeps their tables. */
+			if (current == LC_CTYPE) {
+				ctype_status = ctype_store(source);
+				if (ctype_status == CTYPE_LIMIT)
+					source->unsupported = 1;
+				if (ctype_status != CTYPE_OK)
+					goto invalid;
+			}
 			current = -1;
 			continue;
 		}
@@ -414,6 +431,21 @@ parse_source(
 			}
 			free(decoded_local);
 			continue;
+		}
+
+		/* Reads the classes and case mappings of LC_CTYPE; a keyword that is not theirs goes on. */
+		if (current == LC_CTYPE) {
+			ctype_status = ctype_keyword(source->ctype,
+						     source->charmap,
+						     source->escape_char,
+						     keyword, value);
+			if (ctype_status == CTYPE_LIMIT)
+				source->unsupported = 1;
+			if (ctype_status == CTYPE_LIMIT ||
+			    ctype_status == CTYPE_ERROR)
+				goto invalid;
+			if (ctype_status == CTYPE_OK)
+				continue;
 		}
 
 		/* Handles the current condition. */
@@ -1343,6 +1375,43 @@ key_find(
 }
 
 /*
+ * Builds the tables of LC_CTYPE from what the source said and keeps them.
+ *
+ * A source that named no class and no mapping keeps the tables it had (those
+ * of a copy), if any.
+ */
+static enum ctype_status
+ctype_store(
+	struct locale_source *source)
+{
+	unsigned char *tables[CTYPE_TABLE_COUNT];
+	size_t sizes[CTYPE_TABLE_COUNT];
+	enum ctype_status status;
+	unsigned index;
+
+	/* Compiles the classes and the mappings. */
+	status = ctype_finish(source->ctype, tables, sizes);
+	if (status != CTYPE_OK)
+		return status;
+
+	/* Replaces the tables of the category with the new ones. */
+	if (tables[0] != NULL)
+		source_clear_blobs(source, LC_CTYPE);
+	for (index = 0; index < CTYPE_TABLE_COUNT; index++) {
+		if (tables[index] == NULL)
+			continue;
+		if (source_set_blob(source,
+				    KERN_LOCALE_BLOB_CTYPE_CLASS_NAMES + index,
+				    tables[index], sizes[index]) != 0)
+			status = CTYPE_ERROR;
+		free(tables[index]);
+	}
+
+	/* Succeeded when every table was kept. */
+	return status;
+}
+
+/*
  * Builds the bytes of a version 2 record.
  *
  * The record has the header, the table of entries (a string for every key,
@@ -1532,4 +1601,5 @@ source_free(
 	/* Frees the binary tables. */
 	for (key = 0; key < BLOB_COUNT; key++)
 		free(source->blobs[key]);
+	ctype_source_free(source->ctype);
 }
