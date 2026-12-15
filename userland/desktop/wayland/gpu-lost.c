@@ -27,8 +27,14 @@
 
 #include "kwl.h"
 #include "compose.h"
+#include "netdisp.h"
+#include "desktop.h"
 
 #include <stdio.h>
+
+static void gpu_drop_client(struct kwl_server *server, struct kwl_client *client);
+static void gpu_drop_surface(struct kwl_server *server, struct kwl_object *surface);
+static void gpu_reconfigure(struct kwl_server *server);
 
 /*
  * Records that the GPU was lost and wakes the event loop to let go of it.
@@ -114,6 +120,10 @@ kwl_gpu_lost_check(
 {
 	int confirmed;
 
+	/* A headless compositor's device is not reopened: its loss ends the compositor as any failure does. */
+	if (server->headless)
+		return 0;
+
 	/* A loss being answered already explains every failure after it. */
 	if (server->gpu_state != KWL_GPU_RUNNING)
 		return 1;
@@ -133,4 +143,136 @@ kwl_gpu_lost_check(
 
 	/* Succeeded: the failure is not a loss. */
 	return 0;
+}
+
+/*
+ * Lets go of every GPU object and open the compositor holds, so that the
+ * kernel may reset the device, and keeps the clients connected.
+ *
+ * It runs from the top of an event-loop pass while the state is
+ * LOST_PENDING.  The frame in flight finishes first (its fence reports the
+ * loss at once), then each client's images go, then the compositor's own
+ * state with its Vulkan instance.  The clients' buffers stay as buffers
+ * without an image; a wl_shm surface is copied again when the GPU is back.
+ * The state is RELEASED when it returns, and every window is configured
+ * again so that its client draws and finds its own GPU lost.
+ */
+void
+kwl_gpu_release(
+	struct kwl_server *server)
+{
+	struct kwl_client *client;
+	uint64_t started;
+
+	/* The let-go is timed from here. */
+	started = kwl_milliseconds();
+
+	/* The frame in flight completes (it fails at once on a lost device) before the clients' images it samples go. */
+	kwl_compose_quiesce(server);
+
+	/* The captures give back what they hold of the device. */
+	kwl_shot_close(server);
+	kwl_screenshot_close(server);
+
+	/* Each client's images and copies of its wl_shm images go; the clients stay connected. */
+	for (client = server->clients; client != NULL; client = client->next)
+		gpu_drop_client(server, client);
+
+	/* The gone clients' buffers still waiting are let go before the device. */
+	kwl_retire_flush(server);
+
+	/* The network displays' discovery ends, and the swapchain and the device go with their instance: no open of the GPU is left. */
+	kwl_netdisp_stop(server);
+	kwl_compose_close(server);
+
+	/* Nothing is drawn until the device is back; the frame the loss left owed is not. */
+	server->dirty = 0;
+	server->damaged = 0;
+	server->gpu_state = KWL_GPU_RELEASED;
+
+	/* No output is open: the output the next opening makes is the first of a new device, and the desktop answers its callbacks meanwhile. */
+	server->windowed = 0;
+	printf("KWL GPU released ms=%llu\n", (unsigned long long)(kwl_milliseconds() - started));
+
+	/* The windows are asked to draw, so that their clients present and find their own GPU lost. */
+	gpu_reconfigure(server);
+}
+
+/*
+ * Lets go of the images of every buffer and surface of a client.
+ */
+static void
+gpu_drop_client(
+	struct kwl_server *server,
+	struct kwl_client *client)
+{
+	struct kwl_object *object;
+
+	/* Each object of the client. */
+	for (object = client->objects; object != NULL; object = object->next) {
+		/* A GPU buffer's image and its overlay hold go; the buffer stays, without an image. */
+		if (object->kind == KWL_BUFFER && object->import != NULL) {
+			kwl_overlay_buffer_release(server, object);
+			kwl_import_destroy(object);
+		}
+
+		/* A surface's copy of its wl_shm image goes. */
+		if (object->kind == KWL_SURFACE)
+			gpu_drop_surface(server, object);
+	}
+}
+
+/*
+ * Lets go of a surface's copy of its wl_shm image and marks the image to
+ * be copied again from its buffer when the GPU is back.
+ */
+static void
+gpu_drop_surface(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	/* The copy the frames sampled. */
+	kwl_shm_image_destroy(server, surface);
+
+	/* The committed buffer is the picture to copy again, when it is a wl_shm one. */
+	if (surface->current != NULL && surface->current->shm != NULL)
+		surface->shm_upload = 1;
+}
+
+/*
+ * Sends every configured window its configure again.
+ */
+static void
+gpu_reconfigure(
+	struct kwl_server *server)
+{
+	struct kwl_client *client;
+	struct kwl_object *surface;
+	struct kwl_object *top;
+	int error;
+
+	/* The desktop's surface has its own configure. */
+	kwl_desktop_reconfigure(server);
+
+	/* Each client that can hear. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		/* A failed client hears nothing. */
+		if (client->fatal)
+			continue;
+
+		/* Each of its configured windows. */
+		for (surface = client->objects; surface != NULL; surface = surface->next) {
+			/* Only a configured toplevel's surface. */
+			if (surface->kind != KWL_SURFACE || surface->dead || surface->role == NULL || !surface->configured)
+				continue;
+			top = surface->role->top;
+			if (top == NULL || top->kind != KWL_TOPLEVEL)
+				continue;
+
+			/* The configure with the size the window has; a client that cannot take it is failed at its next request. */
+			error = kwl_window_send_configure(surface);
+			if (error != 0)
+				printf("KWL GPU configure errno=%d\n", error);
+		}
+	}
 }

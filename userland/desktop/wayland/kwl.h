@@ -1557,6 +1557,9 @@ struct kwl_server {
 	const char *gpu_lost_site;
 	int gpu_lost_result;
 	unsigned gpu_lost_count;
+	/* The last time the frame callbacks were answered while the GPU was lost (ms), and the timer that brings the pass that answers the next. */
+	uint64_t gpu_pace_ms;
+	struct kwl_timer gpu_pace_timer;
 	struct kwl_input_device inputs[KWL_INPUT_MAX];
 	uint64_t input_scan_time;
 	/*
@@ -2748,6 +2751,7 @@ void kwl_compose_close(struct kwl_server *server);
 void kwl_gpu_lost(struct kwl_server *server, const char *site, VkResult result);
 int kwl_gpu_lost_confirm(struct kwl_compose *compose);
 int kwl_gpu_lost_check(struct kwl_server *server, const char *site, VkResult result);
+void kwl_gpu_release(struct kwl_server *server);
 VkResult kwl_import_adopt(struct kwl_object *buffer, VkImage image, VkDeviceMemory memory, uint32_t width, uint32_t height, VkFormat format);
 void kwl_import_destroy(struct kwl_object *buffer);
 void kwl_import_destroy_with(struct kwl_compose *compose, struct kwl_object *buffer);

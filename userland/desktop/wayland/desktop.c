@@ -649,6 +649,26 @@ kwl_desktop_at(
 	return surface;
 }
 
+/*
+ * Sends the desktop surface its place again, so that its client draws; a
+ * desktop without a surface is told nothing.
+ */
+void
+kwl_desktop_reconfigure(
+	struct kwl_server *server)
+{
+	int error;
+
+	/* Without the surface nobody is to hear. */
+	if (desk.surface == NULL || desk.surface->dead)
+		return;
+
+	/* The place it has now. */
+	error = desktop_configure(server);
+	if (error != 0)
+		printf("KWL DESKTOP configure-failed errno=%d\n", error);
+}
+
 /* Gives a surface the desktop's role (one surface, for the token given), and configures it. */
 static int
 desktop_get(
