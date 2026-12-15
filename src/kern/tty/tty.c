@@ -26,6 +26,7 @@
 #include "kern/cdev.h"
 #include "kern/kmem.h"
 #include "kern/input-keymap.h"
+#include "kern/klog.h"
 #include "kern/lock.h"
 #include "kern/poll.h"
 #include "kern/process.h"
@@ -313,6 +314,104 @@ struct tty_line {
 static struct tty_line console_line;
 
 /*
+ * Where a serial port's slot is in its life.  Only the registry's lock
+ * changes it, and it is read with acquire order elsewhere.
+ *
+ * FREE: no node, no open file; the slot may be taken.  RESERVED: a
+ * registration has taken the slot and is making its node.  LIVE: the node
+ * is there and the driver answers.  WITHDRAWN: the driver is gone (no
+ * operation of it runs or will be called) and the node is still there.
+ * RELEASED: the node is gone and files that were open are still open; the
+ * last close makes the slot FREE.
+ */
+enum tty_port_state {
+	TTY_PORT_FREE,
+	TTY_PORT_RESERVED,
+	TTY_PORT_LIVE,
+	TTY_PORT_WITHDRAWN,
+	TTY_PORT_RELEASED
+};
+
+/*
+ * A serial port made a terminal.
+ *
+ * Allocated when its slot is first used and never freed, since a process
+ * may keep the terminal as its controlling terminal; a later registration
+ * of the same number makes the same memory a terminal again.  The locks
+ * and queues are set up once and not set up again, as nobody sleeps on a
+ * free slot.
+ */
+struct tty_port {
+	/* The terminal. */
+	struct tty tty;
+
+	/* The line the terminal's settings go to; its lock and mutex are set up once. */
+	struct tty_line line;
+
+	/* Guards the fields below that change after the registration; never nests with tty.lock or line.lock. */
+	struct spinlock lock;
+
+	/* Writers wait here for room in the ring, drains for an empty ring. */
+	struct wait_queue output_waitq;
+
+	/* Opens wait here for the carrier. */
+	struct wait_queue open_waitq;
+
+	/* The output written and not yet taken by the driver. */
+	struct tty_port_ring ring;
+
+	/* The driver's operations; NULL once withdrawn. */
+	const struct tty_port_ops *ops;
+
+	/* The driver's pointer, handed back on every operation. */
+	void *port;
+
+	/* What the driver said the port is; its strings point into the arrays below. */
+	struct tty_port_description description;
+	char driver[16];
+	char detail[48];
+
+	/* The node's registration, held from the registration to the release. */
+	struct cdev *node;
+
+	/* The N of ttyU<N>. */
+	unsigned index;
+
+	/* Advanced at every registration; an open file carries the one it was opened under. */
+	unsigned generation;
+
+	/* Where the slot is in its life. */
+	enum tty_port_state state;
+
+	/* The open files of this registration (and of a withdrawn one until they close). */
+	unsigned opens;
+
+	/* Nonzero from the driver's open succeeding until its close. */
+	unsigned opened;
+
+	/* The driver's operations that never sleep and are running now. */
+	unsigned calls;
+
+	/* The TTY_MODEM_OUTPUTS bits last given to the driver. */
+	unsigned modem_out;
+
+	/* The TTY_MODEM_INPUTS bits last reported. */
+	unsigned modem_in;
+
+	/* Nonzero while input was refused and the driver is owed an input_room call; changed atomically. */
+	unsigned room_wanted;
+
+	/* Nonzero after the carrier fell with CLOCAL clear, until the last file closes. */
+	unsigned carrier_hungup;
+};
+
+/* What an open file of a port keeps: the port and the registration it was opened under. */
+struct tty_port_handle {
+	struct tty_port *tp;
+	unsigned generation;
+};
+
+/*
  * How many graphical owners (GPU display leases) hold the keyboard away from
  * the console; the keyboard reaches the console at zero.
  * Changed and read atomically.
@@ -355,6 +454,14 @@ static char vt_history[TTY_VT_COUNT][TTY_VT_HISTORY];
 static size_t vt_history_used[TTY_VT_COUNT];
 static struct spinlock pty_registry_lock;
 static struct pty_pair pty_pairs[PTY_MAX];
+
+/*
+ * The serial ports, by number.  A slot's memory is allocated on its first
+ * use and kept; a slot is taken or given back only under the registry's
+ * lock, which may be held while a port's lock is taken, never the reverse.
+ */
+static struct tty_port *tty_ports[TTY_PORT_MAX];
+static struct spinlock tty_port_registry_lock;
 
 static void tty_flush_input_locked(struct tty *tty);
 static void tty_default_termios(struct termios *termios);
@@ -434,6 +541,26 @@ static int tty_backend_drain(struct tty *tty, struct file *file);
 static int tty_backend_flush_output(struct tty *tty, struct file *file);
 static int tty_backend_send_control(struct tty *tty, struct file *file, uint8_t byte);
 static void pty_input_byte(struct pty_pair *pair, uint8_t byte);
+static struct tty_port * tty_backend_port(struct tty *tty);
+static ssize_t tty_output_port(struct tty *tty, struct tty_port *tp, struct file *file, const uint8_t *bytes, size_t size, int echo);
+static enum tty_port_state tty_port_state_get(const struct tty_port *tp);
+static void tty_port_state_set_locked(struct tty_port *tp, enum tty_port_state state);
+static struct tty_port * tty_port_allocate(void);
+static void tty_port_copy_text(char *target, size_t capacity, const char *source);
+static void tty_port_prepare(struct tty_port *tp, const struct tty_port_ops *ops, void *port, const struct tty_port_description *description);
+static int tty_port_reserve(struct tty_port **result);
+static void tty_port_quiet_locked(struct tty *tty);
+static void tty_port_reset_terminal(struct tty_port *tp);
+static void tty_port_opens_drop(struct tty_port *tp);
+static int tty_port_handle_live(const struct tty_port_handle *handle);
+static int tty_port_first_open(struct tty_port *tp);
+static void tty_port_last_close(struct tty_port *tp);
+static int tty_port_open(struct file *file);
+static int tty_port_close(struct file *file);
+static ssize_t tty_port_read(struct file *file, void *buffer, size_t size);
+static ssize_t tty_port_write(struct file *file, const void *buffer, size_t size);
+static int tty_port_ioctl(struct file *file, unsigned long request, uintptr_t argument);
+static int tty_port_poll(struct file *file, short events, short *revents);
 static int pty_master_open(struct file *file);
 static int pty_master_close(struct file *file);
 static ssize_t pty_master_read(struct file *file, void *buffer, size_t size);
@@ -459,6 +586,16 @@ static const struct cdev_ops pty_ptmx_ops = {
 	.open = pty_master_open,
 };
 
+/* The operations of every serial port's node. */
+static const struct cdev_ops tty_port_cdev_ops = {
+	.open = tty_port_open,
+	.close = tty_port_close,
+	.read = tty_port_read,
+	.write = tty_port_write,
+	.ioctl = tty_port_ioctl,
+	.poll = tty_port_poll,
+};
+
 const struct file_ops tty_pty_slave_file_ops = {
 	.open = pty_slave_open,
 	.read = pty_slave_read,
@@ -482,6 +619,7 @@ tty_console_init(
 	kern_memset(vt_history_used, 0, sizeof(vt_history_used));
 	active_vt = 0;
 	spin_init(&console_output_lock, LOCK_RANK_TTY, "console output");
+	spin_init(&tty_port_registry_lock, LOCK_RANK_TTY, "tty port registry");
 
 	/* Starts the console's line with no driver; the terminals keep CREAD and CLOCAL. */
 	kern_memset(&console_line, 0, sizeof(console_line));
@@ -931,10 +1069,10 @@ tty_instance_write(
  * Sends output to whichever end of a terminal carries it.
  *
  * A virtual console renders it; a pseudo terminal queues it for whoever
- * holds the other end.  Writing to the controlling terminal has to reach
- * the right one of those, and a console's renderer ignores a pseudo
- * terminal, so the choice cannot be left to it.  Either way the output
- * flags are applied first.
+ * holds the other end; a serial port holds it for its driver.  Writing to
+ * the controlling terminal has to reach the right one of those, and a
+ * console's renderer ignores the others, so the choice cannot be left to
+ * it.  Either way the output flags are applied first.
  */
 static ssize_t
 tty_backend_write(
@@ -971,14 +1109,20 @@ tty_output_send(
 	int echo)
 {
 	struct pty_pair *pair;
+	struct tty_port *tp;
 	ssize_t written;
 
-	/* A console takes the whole run and cannot refuse it; a pseudo terminal can. */
+	/* A console takes the whole run and cannot refuse it; a pseudo terminal and a serial port can. */
 	pair = tty_backend_pair(tty);
-	if (pair == NULL) {
-		written = tty_output_console(tty, file, bytes, size, echo);
-	} else {
+	tp = NULL;
+	if (pair == NULL)
+		tp = tty_backend_port(tty);
+	if (pair != NULL) {
 		written = tty_output_pty(tty, pair, file, bytes, size, echo);
+	} else if (tp != NULL) {
+		written = tty_output_port(tty, tp, file, bytes, size, echo);
+	} else {
+		written = tty_output_console(tty, file, bytes, size, echo);
 	}
 
 	/* Reports the bytes taken. */
@@ -1260,6 +1404,32 @@ tty_output_pty(
 
 	/* Reports the bytes written. */
 	return (ssize_t)done;
+}
+
+/*
+ * Sends bytes to a serial port's terminal.
+ *
+ * The output is not held for the port's driver yet: every byte is taken
+ * and dropped, so a write to a port does not wait and does not reach any
+ * other terminal.
+ */
+static ssize_t
+tty_output_port(
+	struct tty *tty,
+	struct tty_port *tp,
+	struct file *file,
+	const uint8_t *bytes,
+	size_t size,
+	int echo)
+{
+	(void)tty;
+	(void)tp;
+	(void)file;
+	(void)bytes;
+	(void)echo;
+
+	/* Reports every byte taken. */
+	return (ssize_t)size;
 }
 
 /*
@@ -1836,10 +2006,310 @@ tty_pty_register(
 	return 0;
 }
 
+/* Reads where a port's slot is in its life. */
+static enum tty_port_state
+tty_port_state_get(
+	const struct tty_port *tp)
+{
+	enum tty_port_state state;
+
+	/* Reads with acquire order, so what the registration wrote before it went live is seen. */
+	state = __atomic_load_n(&tp->state, __ATOMIC_ACQUIRE);
+
+	/* Reports where the slot is. */
+	return state;
+}
+
+/* Moves a port's slot to another state; the registry's lock is held. */
+static void
+tty_port_state_set_locked(
+	struct tty_port *tp,
+	enum tty_port_state state)
+{
+	/* Writes with release order, so the fields written before are seen by whoever sees the state. */
+	__atomic_store_n(&tp->state, state, __ATOMIC_RELEASE);
+}
+
+/* Allocates the memory of a slot and sets up what is set up once: its locks, queues and ring. */
+static struct tty_port *
+tty_port_allocate(void)
+{
+	struct tty_port *tp;
+	int error;
+
+	/* Allocates the slot's memory, zeroed, so that the slot starts free. */
+	tp = kern_calloc(1U, sizeof(*tp));
+	if (tp == NULL)
+		return NULL;
+
+	/* Sets up the terminal's lock and queues. */
+	spin_init(&tp->tty.lock, LOCK_RANK_TTY, "serial port tty");
+	waitq_init(&tp->tty.read_waitq, "serial port input");
+	waitq_init(&tp->tty.write_waitq, "serial port output flow");
+	tp->tty.association_generation = 1;
+
+	/* Sets up the line's lock and the mutex that lets one driver operation run at a time. */
+	spin_init(&tp->line.lock, LOCK_RANK_TTY, "serial port line");
+	error = mutex_init(&tp->line.mutex, LOCK_RANK_DEVICE, "serial port line");
+	if (error != 0) {
+		kern_free(tp);
+		return NULL;
+	}
+
+	/* Sets up the port's own lock, queues and ring. */
+	spin_init(&tp->lock, LOCK_RANK_TTY, "serial port");
+	waitq_init(&tp->output_waitq, "serial port output room");
+	waitq_init(&tp->open_waitq, "serial port carrier");
+	tty_port_ring_init(&tp->ring);
+	tp->state = TTY_PORT_FREE;
+
+	/* Succeeded: the memory of a free slot. */
+	return tp;
+}
+
+/* Copies a string into an array, cut to fit; a NULL source gives an empty string. */
+static void
+tty_port_copy_text(
+	char *target,
+	size_t capacity,
+	const char *source)
+{
+	size_t i;
+
+	i = 0;
+
+	/* Copies the characters that fit, leaving room for the end of the string. */
+	if (source != NULL) {
+		while (i + 1U < capacity && source[i] != '\0') {
+			target[i] = source[i];
+			i++;
+		}
+	}
+
+	/* Ends the string. */
+	target[i] = '\0';
+}
+
+/*
+ * Makes a terminal's state quiet: no input, no hangup, no stopped output.
+ *
+ * The terminal's lock is held.  The settings (termios, window size) and
+ * the controlling session are not touched.
+ */
+static void
+tty_port_quiet_locked(
+	struct tty *tty)
+{
+	/* Drops the queued input, the hangup, the stopped output and the column. */
+	tty_flush_input_locked(tty);
+	tty->hungup = 0;
+	tty->output_stopped = 0;
+	tty->output_stopped_by_ixon = 0;
+	tty->output_column = 0;
+	tty->input_stopped_sent = 0;
+}
+
+/*
+ * Gives a terminal the settings of a fresh port.
+ *
+ * The settings are the defaults of a pseudo terminal with HUPCL, and no
+ * session controls the terminal.  The association generation goes on from
+ * where it was and is never set back to zero: a process that kept the
+ * terminal from an earlier registration must find its reference stale, so
+ * the generation also moves on when a session still held the terminal.
+ */
+static void
+tty_port_reset_terminal(
+	struct tty_port *tp)
+{
+	struct tty *tty;
+	unsigned long irq;
+
+	tty = &tp->tty;
+
+	/* Starts the terminal from its defaults. */
+	irq = spin_lock_irqsave(&tty->lock);
+
+	tty_default_termios(&tty->termios);
+	tty->termios.c_cflag |= HUPCL;
+	kern_memset(&tty->winsize, 0, sizeof(tty->winsize));
+
+	/* A session that still held the terminal loses it: the generation moves on, skipping zero. */
+	if (tty->session != 0)
+		tty_advance_association_locked(tty);
+	tty->session = 0;
+	tty->foreground_pgrp = 0;
+	tty_port_quiet_locked(tty);
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+}
+
+/*
+ * Sets a reserved slot up for a new registration.
+ *
+ * Nobody else uses a slot that is reserved, so the fields are written
+ * under their own locks only to keep each field's rule.
+ */
+static void
+tty_port_prepare(
+	struct tty_port *tp,
+	const struct tty_port_ops *ops,
+	void *port,
+	const struct tty_port_description *description)
+{
+	unsigned long irq;
+
+	/* Starts the terminal from its defaults. */
+	tty_port_reset_terminal(tp);
+
+	/* Gives the line 9600 baud, 8 bits, no parity, 1 stop bit, no flow control, and no adapter yet. */
+	irq = spin_lock_irqsave(&tp->line.lock);
+
+	__atomic_store_n(&tp->line.ops, NULL, __ATOMIC_RELEASE);
+	tp->line.line = tp;
+	tp->line.actual.char_bits = 8;
+	tp->line.actual.stop_bits = 1;
+	tp->line.actual.parity = TTY_LINE_PARITY_NONE;
+	tp->line.actual.baud = 9600;
+	tp->line.actual.flow = TTY_LINE_FLOW_NONE;
+	tp->line.soft_cflag = CREAD | CLOCAL | HUPCL;
+	tp->line.hungup = 0;
+	tp->line.dropped_by_close = 0;
+	tp->line.opens = 0;
+	tp->line.restricted = 0;
+	tp->line.baud_min = description->baud_min;
+	tp->line.baud_max = description->baud_max;
+	tp->line.flow_capable = (description->capabilities & TTY_PORT_CAN_RTSCTS) != 0U;
+
+	spin_unlock_irqrestore(&tp->line.lock, irq);
+
+	/* Records the driver, what the port is, and an empty port with nothing open. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tty_port_ring_clear(&tp->ring);
+	tp->ops = ops;
+	tp->port = port;
+	tty_port_copy_text(tp->driver, sizeof(tp->driver), description->driver);
+	tty_port_copy_text(tp->detail, sizeof(tp->detail), description->detail);
+	tp->description.driver = tp->driver;
+	tp->description.detail = NULL;
+	if (description->detail != NULL)
+		tp->description.detail = tp->detail;
+	tp->description.baud_min = description->baud_min;
+	tp->description.baud_max = description->baud_max;
+	tp->description.capabilities = description->capabilities;
+	tp->node = NULL;
+	tp->opens = 0;
+	tp->opened = 0;
+	tp->calls = 0;
+	tp->modem_out = 0;
+	tp->modem_in = 0;
+	tp->carrier_hungup = 0;
+	__atomic_store_n(&tp->room_wanted, 0U, __ATOMIC_RELEASE);
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/*
+	 * Starts a new registration of the slot.  A file opened under an
+	 * earlier one carries the earlier generation and so finds its port
+	 * gone.
+	 */
+	__atomic_add_fetch(&tp->generation, 1U, __ATOMIC_RELEASE);
+}
+
+/*
+ * Reserves the lowest free slot.
+ *
+ * The slot is marked reserved under the registry's lock, so two
+ * registrations at once never take the same one.  A slot never used has no
+ * memory yet; it is made with no lock held (it may sleep) and the search
+ * starts again, as another slot may have come free meanwhile.
+ */
+static int
+tty_port_reserve(
+	struct tty_port **result)
+{
+	struct tty_port *tp;
+	struct tty_port *spare;
+	struct tty_port *candidate;
+	enum tty_port_state state;
+	unsigned long irq;
+	unsigned index;
+	unsigned slot;
+	unsigned found;
+
+	spare = NULL;
+
+	/* Looks for the lowest free slot until one is reserved or none is left. */
+	for (;;) {
+		irq = spin_lock_irqsave(&tty_port_registry_lock);
+
+		/* A slot is free when it has no memory yet or is in the state FREE. */
+		found = 0;
+		tp = NULL;
+		slot = 0;
+		for (index = 0; index < TTY_PORT_MAX; index++) {
+			candidate = tty_ports[index];
+			state = TTY_PORT_FREE;
+			if (candidate != NULL)
+				state = tty_port_state_get(candidate);
+			if (state == TTY_PORT_FREE) {
+				found = 1;
+				tp = candidate;
+				slot = index;
+				break;
+			}
+		}
+
+		/* Every number is taken. */
+		if (found == 0U) {
+			spin_unlock_irqrestore(&tty_port_registry_lock, irq);
+			if (spare != NULL)
+				kern_free(spare);
+			return ENOSPC;
+		}
+
+		/* A slot used before is reserved with its memory. */
+		if (tp != NULL) {
+			tp->index = slot;
+			tty_port_state_set_locked(tp, TTY_PORT_RESERVED);
+			spin_unlock_irqrestore(&tty_port_registry_lock, irq);
+			break;
+		}
+
+		/* A slot never used takes the memory made for it. */
+		if (spare != NULL) {
+			tp = spare;
+			spare = NULL;
+			tp->index = slot;
+			tty_port_state_set_locked(tp, TTY_PORT_RESERVED);
+			__atomic_store_n(&tty_ports[slot], tp, __ATOMIC_RELEASE);
+			spin_unlock_irqrestore(&tty_port_registry_lock, irq);
+			break;
+		}
+
+		spin_unlock_irqrestore(&tty_port_registry_lock, irq);
+
+		/* Makes the memory of the slot with no lock held. */
+		spare = tty_port_allocate();
+		if (spare == NULL)
+			return ENOMEM;
+	}
+
+	/* Memory made for a slot that was not needed after all is given back. */
+	if (spare != NULL)
+		kern_free(spare);
+
+	/* Succeeded: the slot is reserved. */
+	*result = tp;
+	return 0;
+}
+
 /*
  * Makes a serial port a terminal, /dev/ttyU<N>.
  *
- * Not implemented yet.
+ * The lowest free slot is reserved first; the setup and the node, which
+ * may sleep, come with no lock held, and an error gives the slot back.
  */
 int
 tty_port_register(
@@ -1848,28 +2318,73 @@ tty_port_register(
 	const struct tty_port_description *description,
 	struct tty_port **result)
 {
-	(void)ops;
-	(void)port;
-	(void)description;
-	(void)result;
+	struct tty_port *tp;
+	struct cdev *node;
+	unsigned long irq;
+	dev_t device_number;
+	char name[16];
+	int error;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* A registration needs the driver's operations, a place for the result and a name. */
+	if (ops == NULL || description == NULL || result == NULL)
+		return EINVAL;
+	if (description->driver == NULL)
+		return EINVAL;
+
+	/* The speeds the port takes are a range of at least one. */
+	if (description->baud_min == 0U || description->baud_min > description->baud_max)
+		return EINVAL;
+
+	/* Reserves the lowest free slot. */
+	error = tty_port_reserve(&tp);
+	if (error != 0)
+		return error;
+
+	/* Sets the reserved slot up. */
+	tty_port_prepare(tp, ops, port, description);
+
+	/* Publishes the node ttyU<N>. */
+	kern_snprintf(name, sizeof(name), "%s%u", TTY_PORT_NAME, tp->index);
+	device_number = (dev_t)(TTY_PORT_DEVICE_BASE + tp->index);
+	error = cdev_register_managed(name, device_number, &tty_port_cdev_ops, tp, NULL, &node);
+	if (error != 0) {
+		irq = spin_lock_irqsave(&tty_port_registry_lock);
+
+		tty_port_state_set_locked(tp, TTY_PORT_FREE);
+
+		spin_unlock_irqrestore(&tty_port_registry_lock, irq);
+
+		return error;
+	}
+
+	/* Makes the node the port's and the port live, so that opens find it. */
+	irq = spin_lock_irqsave(&tty_port_registry_lock);
+
+	tp->node = node;
+	tty_port_state_set_locked(tp, TTY_PORT_LIVE);
+
+	spin_unlock_irqrestore(&tty_port_registry_lock, irq);
+
+	/* Tells which node is which port. */
+	if (description->detail != NULL)
+		kern_logf("%s: %s %s\n", name, tp->driver, tp->detail);
+	else
+		kern_logf("%s: %s\n", name, tp->driver);
+
+	/* Succeeded: the port is a terminal. */
+	*result = tp;
+	return 0;
 }
 
 /*
  * Reports the number N of a port's /dev/ttyU<N>.
- *
- * Not implemented yet.
  */
 unsigned
 tty_port_number(
 	const struct tty_port *tp)
 {
-	(void)tp;
-
-	/* Not implemented yet. */
-	return 0;
+	/* Reports the number, which the registration set and nothing changes until the port is released. */
+	return tp->index;
 }
 
 /*
@@ -1915,45 +2430,606 @@ tty_port_input(
 /*
  * Tells a port's terminal the state of the modem lines the port reads.
  *
- * Not implemented yet.
+ * The lines are only remembered.
  */
 void
 tty_port_modem_status(
 	struct tty_port *tp,
 	unsigned lines)
 {
-	(void)tp;
-	(void)lines;
+	unsigned long irq;
 
-	/* Not implemented yet. */
+	/* Remembers the lines the hardware reports. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->modem_in = lines & TTY_MODEM_INPUTS;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
 }
 
 /*
  * Takes a port from its driver and hangs its terminal up.
  *
- * Not implemented yet.
+ * The terminal's session is not told yet.
  */
 void
 tty_port_withdraw(
 	struct tty_port *tp)
 {
-	(void)tp;
+	enum tty_port_state state;
+	unsigned long registry_irq;
+	unsigned long irq;
+	unsigned calls;
 
-	/* Not implemented yet. */
+	/* Withdraws a live port, and only once. */
+	registry_irq = spin_lock_irqsave(&tty_port_registry_lock);
+
+	state = tty_port_state_get(tp);
+	if (state != TTY_PORT_LIVE) {
+		spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
+		return;
+	}
+	tty_port_state_set_locked(tp, TTY_PORT_WITHDRAWN);
+
+	spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
+
+	/* Stops the driver's operations from being begun. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->ops = NULL;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Hangs the terminal up: reads end, writes fail, and the sleepers wake to see it. */
+	irq = spin_lock_irqsave(&tp->tty.lock);
+
+	tp->tty.hungup = 1;
+	tp->tty.output_stopped = 0;
+	tp->tty.output_stopped_by_ixon = 0;
+	waitq_wake_all(&tp->tty.read_waitq);
+	waitq_wake_all(&tp->tty.write_waitq);
+
+	spin_unlock_irqrestore(&tp->tty.lock, irq);
+
+	/* Wakes the writers, the drains, the opens waiting for the carrier and the pollers. */
+	waitq_wake_all(&tp->output_waitq);
+	waitq_wake_all(&tp->open_waitq);
+	poll_notify();
+
+	/* Waits out the driver operation that sleeps and is running now. */
+	mutex_lock(&tp->line.mutex);
+	mutex_unlock(&tp->line.mutex);
+
+	/* Waits out the operations that never sleep. */
+	for (;;) {
+		irq = spin_lock_irqsave(&tp->lock);
+
+		calls = tp->calls;
+
+		spin_unlock_irqrestore(&tp->lock, irq);
+
+		/* None is running: the driver is no longer called. */
+		if (calls == 0U)
+			break;
+
+		/* Lets the running operations go on. */
+		sched_yield();
+	}
 }
 
 /*
  * Removes the node of a withdrawn port.
  *
- * Not implemented yet.
+ * The slot is free at once when no file of the port is open, and when the
+ * last one closes otherwise.
  */
 void
 tty_port_release(
 	struct tty_port *tp)
 {
-	(void)tp;
+	struct cdev *node;
+	unsigned long registry_irq;
+	unsigned long irq;
+	char name[16];
 
-	/* Not implemented yet. */
+	/* A port released before has no node to remove. */
+	node = tp->node;
+	if (node == NULL)
+		return;
+
+	/* Names the node for the log before the number is free. */
+	kern_snprintf(name, sizeof(name), "%s%u", TTY_PORT_NAME, tp->index);
+
+	/* Removes the node first, so that the number may be registered again once the slot is free. */
+	(void)cdev_unregister(node);
+	cdev_release(node);
+
+	/* Gives the slot back now when no file is open, and at the last close otherwise. */
+	registry_irq = spin_lock_irqsave(&tty_port_registry_lock);
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->node = NULL;
+	if (tp->opens == 0U)
+		tty_port_state_set_locked(tp, TTY_PORT_FREE);
+	else
+		tty_port_state_set_locked(tp, TTY_PORT_RELEASED);
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+	spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
+
+	/* Tells which node went. */
+	kern_logf("%s: removed\n", name);
+}
+
+/*
+ * Counts one open file of a port fewer.
+ *
+ * The slot of a released port becomes free with its last file.
+ */
+static void
+tty_port_opens_drop(
+	struct tty_port *tp)
+{
+	enum tty_port_state state;
+	unsigned long registry_irq;
+	unsigned long irq;
+
+	/* Counts the file out, and frees the slot of a released port when it was the last. */
+	registry_irq = spin_lock_irqsave(&tty_port_registry_lock);
+	irq = spin_lock_irqsave(&tp->lock);
+
+	if (tp->opens != 0U)
+		tp->opens--;
+	state = tty_port_state_get(tp);
+	if (tp->opens == 0U && state == TTY_PORT_RELEASED)
+		tty_port_state_set_locked(tp, TTY_PORT_FREE);
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+	spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
+}
+
+/* Tells whether an open file still belongs to the live registration of its port. */
+static int
+tty_port_handle_live(
+	const struct tty_port_handle *handle)
+{
+	enum tty_port_state state;
+	unsigned generation;
+
+	/* A file that never bound a port is not live. */
+	if (handle == NULL)
+		return 0;
+
+	/* A file of an earlier registration of the slot is of a port that is gone. */
+	generation = __atomic_load_n(&handle->tp->generation, __ATOMIC_ACQUIRE);
+	if (generation != handle->generation)
+		return 0;
+
+	/* So is a file of a port that was withdrawn or released. */
+	state = tty_port_state_get(handle->tp);
+	if (state != TTY_PORT_LIVE)
+		return 0;
+
+	/* Succeeded: the port is live. */
+	return 1;
+}
+
+/*
+ * Readies the hardware for the first open file of a port.
+ *
+ * The port's mutex is held.  Nothing is done when the hardware is ready
+ * already.  The terminal's input and hangup of an earlier use are
+ * dropped, the driver opens with the settings the line has, and the modem
+ * lines go up unless a speed of B0 holds them down.
+ */
+static int
+tty_port_first_open(
+	struct tty_port *tp)
+{
+	const struct tty_port_ops *ops;
+	struct tty_line_settings settings;
+	struct tty_line_settings actual;
+	unsigned long irq;
+	unsigned soft_cflag;
+	unsigned hungup;
+	unsigned opened;
+	void *port;
+	int error;
+
+	/* Reads the driver and whether it is open; the mutex keeps the driver from being withdrawn meanwhile. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	ops = tp->ops;
+	port = tp->port;
+	opened = tp->opened;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* The hardware is ready: this open only shares it. */
+	if (opened != 0U)
+		return 0;
+
+	/* A port that was withdrawn has no hardware to ready. */
+	if (ops == NULL)
+		return ENXIO;
+
+	/* Starts a new use of the terminal with no input, no hangup and output going. */
+	irq = spin_lock_irqsave(&tp->tty.lock);
+
+	tty_port_quiet_locked(&tp->tty);
+
+	spin_unlock_irqrestore(&tp->tty.lock, irq);
+
+	/* Clears the carrier hangup and the debt of input room of an earlier use. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->carrier_hungup = 0;
+	__atomic_store_n(&tp->room_wanted, 0U, __ATOMIC_RELEASE);
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Opens the hardware with the settings the line has. */
+	tty_line_snapshot(&tp->line, &settings, &soft_cflag, &hungup);
+	kern_memset(&actual, 0, sizeof(actual));
+	error = ops->open(port, &settings, &actual);
+	if (error != 0)
+		return EIO;
+
+	/* A port without hardware flow control reports none, whatever the driver wrote. */
+	if (tp->line.flow_capable == 0U)
+		actual.flow = TTY_LINE_FLOW_NONE;
+
+	/* Remembers what the hardware took. */
+	irq = spin_lock_irqsave(&tp->line.lock);
+
+	tp->line.actual = actual;
+
+	spin_unlock_irqrestore(&tp->line.lock, irq);
+
+	/* Marks the hardware open, so that the last close closes it. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->opened = 1;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* A speed of B0 holds DTR and RTS down; any other speed raises them. */
+	if (hungup != 0U)
+		return 0;
+
+	/* Raises DTR and RTS. */
+	error = ops->modem(port, TTY_MODEM_OUTPUTS, 0);
+	if (error != 0)
+		return 0;
+
+	/* Remembers the lines given to the driver. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->modem_out = TTY_MODEM_OUTPUTS;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Succeeded: the hardware is ready. */
+	return 0;
+}
+
+/*
+ * Quiets the hardware when the file closing is the last one of a port.
+ *
+ * The port's mutex is held.  The driver is told to drain, DTR and RTS
+ * drop when HUPCL is set, and the driver closes.  A port that was
+ * withdrawn has no driver to tell.
+ */
+static void
+tty_port_last_close(
+	struct tty_port *tp)
+{
+	const struct tty_port_ops *ops;
+	unsigned long irq;
+	unsigned opened;
+	unsigned last;
+	unsigned cflag;
+	void *port;
+
+	/* Reads whether this is the last file, and the driver. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	last = tp->opens == 1U;
+	ops = tp->ops;
+	port = tp->port;
+	opened = tp->opened;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+
+	/* Another file is open, or the hardware was never readied: nothing to quiet. */
+	if (last == 0U || opened == 0U)
+		return;
+
+	/* A withdrawn port has no driver to tell; its hardware is gone. */
+	if (ops != NULL) {
+		/* Waits for what the driver took to leave the wire. */
+		(void)ops->drain(port);
+
+		/* Reads whether HUPCL asks for the modem lines to drop. */
+		irq = spin_lock_irqsave(&tp->tty.lock);
+
+		cflag = tp->tty.termios.c_cflag;
+
+		spin_unlock_irqrestore(&tp->tty.lock, irq);
+
+		/* Drops DTR and RTS when HUPCL is set. */
+		if ((cflag & HUPCL) != 0U)
+			(void)ops->modem(port, 0, TTY_MODEM_OUTPUTS);
+
+		/* Stops input and quiets the hardware. */
+		ops->close(port);
+	}
+
+	/* Marks the hardware closed and drops the output not sent. */
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->opened = 0;
+	tp->modem_out = 0;
+	tty_port_ring_clear(&tp->ring);
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+}
+
+/*
+ * Opens a serial port's node.
+ *
+ * The open counts the file under the registry's lock, so a port released
+ * and registered again between the checks and the count is not mistaken
+ * for the one that was opened; the first file readies the hardware; a
+ * session leader without O_NOCTTY takes the port as its terminal.
+ */
+static int
+tty_port_open(
+	struct file *file)
+{
+	struct tty_port_handle *handle;
+	struct tty_port *tp;
+	struct process *process;
+	enum tty_port_state state;
+	const void *device;
+	unsigned long registry_irq;
+	unsigned long irq;
+	int error;
+
+	/* Finds the port the node was opened on. */
+	tp = cdev_file_node_data(file);
+	if (tp == NULL)
+		return ENXIO;
+	device = file->f_inode->i_data;
+
+	/* Allocates what the file keeps. */
+	handle = kern_malloc(sizeof(*handle));
+	if (handle == NULL)
+		return ENFILE;
+
+	/* Takes a live port by its node, and counts the file with the registration it belongs to. */
+	registry_irq = spin_lock_irqsave(&tty_port_registry_lock);
+
+	state = tty_port_state_get(tp);
+	if (state != TTY_PORT_LIVE || tp->node != device) {
+		spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
+		kern_free(handle);
+		return ENXIO;
+	}
+
+	irq = spin_lock_irqsave(&tp->lock);
+
+	tp->opens++;
+	handle->tp = tp;
+	handle->generation = tp->generation;
+
+	spin_unlock_irqrestore(&tp->lock, irq);
+	spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
+
+	/*
+	 * Readies the hardware for the first file, one driver operation at a
+	 * time.  A file that fails is counted out before the mutex is given
+	 * up, so a close that follows sees how many files are open.
+	 */
+	mutex_lock(&tp->line.mutex);
+
+	error = tty_port_first_open(tp);
+	if (error != 0)
+		tty_port_opens_drop(tp);
+
+	mutex_unlock(&tp->line.mutex);
+
+	/* Reports why the hardware could not be readied. */
+	if (error != 0) {
+		kern_free(handle);
+		return error;
+	}
+
+	/* Binds the file to the port. */
+	cdev_file_set_private(file, handle);
+
+	/* A session leader without O_NOCTTY takes the port as its terminal. */
+	process = NULL;
+	if (curthread != NULL)
+		process = curthread->proc;
+	if (process != NULL &&
+	    (file_status_flags_get(file) & O_NOCTTY) == 0 &&
+	    process->session == process->pid)
+		(void)tty_assign_controlling(&tp->tty, process);
+
+	/* Wakes the pollers. */
+	poll_notify();
+
+	/* Succeeded: the file is open. */
+	return 0;
+}
+
+/*
+ * Closes an open file of a serial port.
+ *
+ * The last file quiets the hardware, under the port's mutex; the file is
+ * counted out under the same mutex and after that work, so two closes at
+ * once cannot both see another file open, and the slot is not given to a
+ * new registration while this close still works on the port.
+ */
+static int
+tty_port_close(
+	struct file *file)
+{
+	struct tty_port_handle *handle;
+	struct tty_port *tp;
+	unsigned generation;
+
+	handle = cdev_file_private(file);
+
+	/* Ignores a file that never bound a port. */
+	if (handle == NULL)
+		return 0;
+
+	/* A file of an earlier registration was never counted into this one. */
+	tp = handle->tp;
+	generation = __atomic_load_n(&tp->generation, __ATOMIC_ACQUIRE);
+	if (generation == handle->generation) {
+		/* Quiets the hardware when this is the last file, then counts the file out. */
+		mutex_lock(&tp->line.mutex);
+
+		tty_port_last_close(tp);
+		tty_port_opens_drop(tp);
+
+		mutex_unlock(&tp->line.mutex);
+	}
+
+	/* Gives up what the file kept. */
+	kern_free(handle);
+	cdev_file_set_private(file, NULL);
+
+	/* Wakes the pollers. */
+	poll_notify();
+
+	/* Succeeded: the file is closed. */
+	return 0;
+}
+
+/* Reads from a serial port's terminal; a port that is gone reads end of file. */
+static ssize_t
+tty_port_read(
+	struct file *file,
+	void *buffer,
+	size_t size)
+{
+	struct tty_port_handle *handle;
+	ssize_t result;
+	int live;
+
+	handle = cdev_file_private(file);
+
+	/* A file that never bound a port cannot be read. */
+	if (handle == NULL)
+		return -EIO;
+
+	/* A hung-up terminal reads end of file. */
+	live = tty_port_handle_live(handle);
+	if (live == 0)
+		return 0;
+
+	/* Reads the bytes, subject to job control. */
+	result = tty_instance_read(&handle->tp->tty, file, buffer, size);
+
+	/* Reports the bytes read, or why none were. */
+	return result;
+}
+
+/* Writes to a serial port's terminal; a port that is gone fails with EIO. */
+static ssize_t
+tty_port_write(
+	struct file *file,
+	const void *buffer,
+	size_t size)
+{
+	struct tty_port_handle *handle;
+	ssize_t result;
+	int live;
+
+	handle = cdev_file_private(file);
+
+	/* A file that never bound a port cannot be written. */
+	if (handle == NULL)
+		return -EIO;
+
+	/* A hung-up terminal takes no output. */
+	live = tty_port_handle_live(handle);
+	if (live == 0)
+		return -EIO;
+
+	/* Writes the bytes, subject to job control and flow control. */
+	result = tty_instance_write(&handle->tp->tty, file, buffer, size);
+
+	/* Reports the bytes taken, or why none were. */
+	return result;
+}
+
+/* Handles a terminal control request on a serial port; a port that is gone fails with EIO. */
+static int
+tty_port_ioctl(
+	struct file *file,
+	unsigned long request,
+	uintptr_t argument)
+{
+	struct tty_port_handle *handle;
+	int error;
+	int live;
+
+	handle = cdev_file_private(file);
+
+	/* A file that never bound a port takes no request. */
+	if (handle == NULL)
+		return EIO;
+
+	/* A hung-up terminal takes no control request. */
+	live = tty_port_handle_live(handle);
+	if (live == 0)
+		return EIO;
+
+	/* Carries the request out on the terminal. */
+	error = tty_ioctl_instance(&handle->tp->tty, file, request, argument);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Reports the readiness of a serial port; a port that is gone is hung up. */
+static int
+tty_port_poll(
+	struct file *file,
+	short events,
+	short *revents)
+{
+	struct tty_port_handle *handle;
+	int error;
+	int live;
+
+	handle = cdev_file_private(file);
+
+	/* A file that never bound a port, or no place for the answer, is refused. */
+	if (handle == NULL || revents == NULL)
+		return EINVAL;
+
+	/* A hung-up terminal reports the hangup and nothing else. */
+	live = tty_port_handle_live(handle);
+	if (live == 0) {
+		*revents = POLLHUP;
+		return 0;
+	}
+
+	/* Reports what the terminal can do. */
+	error = tty_instance_poll(&handle->tp->tty, file, events, revents);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 #ifdef KERN_TTY_TEST
@@ -4171,6 +5247,25 @@ tty_backend_pair(
 	return NULL;
 }
 
+/* Finds the serial port a terminal is, or NULL for a terminal that is not one. */
+static struct tty_port *
+tty_backend_port(
+	struct tty *tty)
+{
+	struct tty_port *tp;
+	unsigned index;
+
+	/* Looks for the slot whose terminal this is; a slot's memory is published once, with release order, and kept. */
+	for (index = 0; index < TTY_PORT_MAX; index++) {
+		tp = __atomic_load_n(&tty_ports[index], __ATOMIC_ACQUIRE);
+		if (tp != NULL && &tp->tty == tty)
+			return tp;
+	}
+
+	/* The terminal is not a serial port's. */
+	return NULL;
+}
+
 /* Tells a pseudo terminal master whether slave output is flow-stopped. */
 static void
 tty_backend_set_flow(
@@ -4591,9 +5686,16 @@ static struct tty_line *
 tty_line_of(
 	struct tty *tty)
 {
+	struct tty_port *tp;
+
 	/* A console's virtual terminal is shown on the console's line. */
 	if (tty_is_console(tty) != 0)
 		return &console_line;
+
+	/* A serial port's terminal is shown on the port's own line. */
+	tp = tty_backend_port(tty);
+	if (tp != NULL)
+		return &tp->line;
 
 	/* A pseudo terminal has no line. */
 	return NULL;

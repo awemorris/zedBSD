@@ -3,6 +3,7 @@ network:x:69:user
 sshd:x:22:
 video:x:44:user
 desktop:x:45:user
+dialer:x:68:user
 _greeter:x:78:
 _passkey:x:79:
 _bluetooth:x:80:
