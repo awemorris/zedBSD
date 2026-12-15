@@ -99,6 +99,8 @@
 #define VI_KEY_TAB 0x09
 #define VI_KEY_NEWLINE 0x0a
 #define VI_KEY_CONTROL_L 0x0c
+#define VI_KEY_CONTROL_N 0x0e
+#define VI_KEY_CONTROL_P 0x10
 #define VI_KEY_RETURN 0x0d
 #define VI_KEY_CONTROL_R 0x12
 #define VI_KEY_CONTROL_U 0x15
@@ -239,6 +241,28 @@ struct vi_register {
 	char *text;
 	size_t length;
 	int linewise;
+};
+
+/*
+ * The kinds of boundary that ( ) { } [[ and ]] move between: the start of
+ * a sentence, of a paragraph, and of a section.
+ */
+enum vi_boundary {
+	VI_BOUNDARY_SENTENCE,
+	VI_BOUNDARY_PARAGRAPH,
+	VI_BOUNDARY_SECTION
+};
+
+/*
+ * Where a movement that reads the structure of the text ends, and how an
+ * operator treats the text it crosses: whole lines when linewise,
+ * otherwise the characters up to the target, with the one at the target
+ * when inclusive.
+ */
+struct vi_text_motion {
+	struct vi_position target;
+	int linewise;
+	int inclusive;
 };
 
 /*
@@ -670,6 +694,10 @@ size_t vi_indent_columns(const char *text, size_t length, long tabstop);
 size_t vi_indent_text(char *out, size_t size, size_t columns, long tabstop);
 size_t vi_indent_decrease(size_t columns, long shiftwidth);
 void vi_open_enter(struct vi_editor *editor);
+
+/* motion-text.c */
+int vi_motion_boundary(struct vi_editor *editor, enum vi_boundary kind, int forward, unsigned long count, int for_operator, struct vi_text_motion *result);
+int vi_motion_match(struct vi_editor *editor, int for_operator, struct vi_text_motion *result);
 
 /* ex.c */
 void vi_ex_command(struct vi_editor *editor, const char *line);
