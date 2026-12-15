@@ -92,8 +92,9 @@ struct xe_de_range {
  * second) with the status word's in-flight bit and the PUnit's time to
  * answer, the PCH and PICA reset handshake word (bit 4 and bit 6), the
  * bandwidth buddy's words (control and page mask of two buddies, 16 bytes
- * apart), and the number of DMCs (the main one and the pipes' four)
- * whose event handlers the power down turns off.
+ * apart), and the DMCs whose event handlers the power down turns off: the
+ * main one and the pipe DMCs of pipes A to C, which are the ones the
+ * display 20 firmware package carries (pipe D has no DMC block to write).
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_dp_aux_regs.h
@@ -110,7 +111,8 @@ struct xe_de_range {
 #define XE_DE_AUX_STRIDE		0x200U
 #define XE_DE_AUX_CHANNELS		6U
 #define XE_DE_AUX_POWER_REQUEST		0x00080000U
-#define XE_DE_DMCS			5U
+#define XE_DE_DMC_PIPES			3U
+#define XE_DE_DMCS			(1U + XE_DE_DMC_PIPES)
 #define XE_DE_DBUF_SLICES		4U
 #define XE_DE_DBUF_REQUEST		0x80000000U
 #define XE_DE_DBUF_STATE		0x40000000U
@@ -1489,7 +1491,7 @@ drv_xe_de_core_down_a(
 		(void)drv_xe_de_well_off(de, lit[index]);
 	}
 
-	/* D3: every DMC's event handlers are turned off, as the load does before it writes a program. */
+	/* D3: the main DMC's and pipes A to C's event handlers are turned off, as the load does before it writes a program. */
 	off = (XE_DE_DMC_TRIGGER_RISING << XE_DE_DMC_TRIGGER_SHIFT) | (XE_DE_DMC_EVENT_NEVER << XE_DE_DMC_EVENT_SHIFT);
 	for (index = 0U; index < XE_DE_DMCS; index++) {
 		base = xe_de_dmc_base(index);
