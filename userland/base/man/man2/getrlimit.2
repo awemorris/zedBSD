@@ -40,7 +40,19 @@ The size of a core file.
 The processor time, in seconds.
 .TP
 .B RLIMIT_DATA
-The size of the data segment.
+The bytes of private memory the process has committed: the initialized data
+and the bss, the break, anonymous private mappings, writable private file
+mappings, and thread stacks.
+The stack of the initial thread is limited by
+.B RLIMIT_STACK
+and shared mappings are not counted.
+A mapping with no access does not count until
+.BR mprotect (2)
+gives it access.
+A request that would take the total past the limit fails with
+.BR ENOMEM ;
+the memory the process already holds is kept when the limit is lowered below
+it, and then no more can be added.
 .TP
 .B RLIMIT_FSIZE
 The size of a file that the process may write.

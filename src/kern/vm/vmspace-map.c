@@ -1138,6 +1138,9 @@ vmspace_map_region(
 	vmspace_insert_region(vm, region);
 	vm->mapped_virtual_bytes += size;
 
+	/* Counts the private memory the region commits against RLIMIT_DATA. */
+	vm->data_bytes += vm_region_data_charge(flags, commit_size);
+
 	if (result != NULL)
 		*result = region;
 
@@ -1206,6 +1209,7 @@ vmspace_map_anon_locked(
 	struct vm_region **result)
 {
 	size_t commit_size;
+	int allowed;
 	int error;
 
 	/* Inaccessible memory is not committed until it becomes accessible. */
@@ -1213,6 +1217,15 @@ vmspace_map_anon_locked(
 		commit_size = size;
 	else
 		commit_size = 0;
+
+	/* Refuses private memory that would take the process past RLIMIT_DATA. */
+	if (vm != NULL && vm != &kernel_vmspace) {
+		allowed = vm_data_limit_allows(vm->data_bytes,
+					       vm_region_data_charge(0, commit_size),
+					       vm->data_limit);
+		if (!allowed)
+			return ENOMEM;
+	}
 
 	/* Reports the failure. */
 	error = vmspace_map_region(vm, start, size, prot, VM_BACKING_ANON, NULL, 0, start, 0, 0, commit_size, result);
@@ -1242,6 +1255,7 @@ vmspace_map_file_locked(
 	struct vm_region *region;
 	size_t commit_size;
 	unsigned flags;
+	int allowed;
 	int error;
 
 	/* Only a writable private file mapping needs commit. */
@@ -1254,6 +1268,15 @@ vmspace_map_file_locked(
 	flags = 0;
 	if (object != NULL)
 		flags = VM_REGION_PRIVATE_OBJECT;
+
+	/* Refuses private memory that would take the process past RLIMIT_DATA. */
+	if (vm != NULL && vm != &kernel_vmspace) {
+		allowed = vm_data_limit_allows(vm->data_bytes,
+					       vm_region_data_charge(flags, commit_size),
+					       vm->data_limit);
+		if (!allowed)
+			return ENOMEM;
+	}
 
 	/* Maps the region. */
 	error = vmspace_map_region(vm, start, size, prot, VM_BACKING_FILE, file, file_offset, data_start, data_size, flags, commit_size, &region);
