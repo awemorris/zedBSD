@@ -198,6 +198,7 @@ static int ecm_hex(unsigned char character);
 static int ecm_get_mac(const struct ecm_binding *binding, uint8_t mac[6]);
 static int ecm_control(struct ecm_adapter *adapter, uint8_t request_type, uint8_t request, uint16_t value, void *buffer, size_t length, size_t *actual);
 static int ecm_program_packet_filter(struct ecm_adapter *adapter);
+static void ecm_clear_halts(struct ecm_adapter *adapter);
 static int ecm_urb_status_error(enum drv_usb_urb_status status);
 static int ecm_tx_status_is_error(enum drv_usb_urb_status status);
 static void ecm_completion(struct drv_usb_urb *urb, void *argument);
@@ -1095,6 +1096,41 @@ ecm_stop(
 	return 0;
 }
 
+/*
+ * Clears the halt of each endpoint the adapter uses.  A transfer that
+ * ended in a STALL, or in an error that stopped the endpoint in the host
+ * controller, leaves the endpoint refusing transfers until it is cleared,
+ * so the stop and open of the interface bring it back.  An endpoint that
+ * is not halted is left as it is.  Called with every transfer taken back.
+ */
+static void
+ecm_clear_halts(
+	struct ecm_adapter *adapter)
+{
+	int error;
+
+	/* The notification endpoint. */
+	error = drv_usb_endpoint_clear_halt(adapter->notification_endpoint);
+	if (error != 0) {
+		kern_logf("usb-cdc-ecm: notification endpoint halt not cleared (%d)\n",
+			  error);
+	}
+
+	/* The bulk IN endpoint. */
+	error = drv_usb_endpoint_clear_halt(adapter->bulk_in);
+	if (error != 0) {
+		kern_logf("usb-cdc-ecm: receive endpoint halt not cleared (%d)\n",
+			  error);
+	}
+
+	/* The bulk OUT endpoint. */
+	error = drv_usb_endpoint_clear_halt(adapter->bulk_out);
+	if (error != 0) {
+		kern_logf("usb-cdc-ecm: transmit endpoint halt not cleared (%d)\n",
+			  error);
+	}
+}
+
 /* Brings the interface up and starts its transfers. */
 static int
 ecm_open(
@@ -1123,6 +1159,9 @@ ecm_open(
 	adapter->stop_error = 0;
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Clears a halt a stop left on the endpoints, before any transfer goes on. */
+	ecm_clear_halts(adapter);
 
 	/* Checks the operation status. */
 	error = ecm_program_packet_filter(adapter);

@@ -8110,9 +8110,12 @@ rtl8822bu_poll_receive(
 		/*
 		 * A halted pipe is recovered locally.  Never reset the USB
 		 * device or controller: unrelated storage owns independent
-		 * endpoints and URBs.
+		 * endpoints and URBs.  A STALL halts the pipe, and so does a
+		 * bus error the host controller stopped it on; clearing a pipe
+		 * the core did not latch halted does nothing.
 		 */
-		if (status == DRV_USB_URB_STALL) {
+		if (status == DRV_USB_URB_STALL ||
+		    status == DRV_USB_URB_IO_ERROR) {
 			clear_error =
 				drv_usb_endpoint_clear_halt(adapter->bulk_in);
 		}

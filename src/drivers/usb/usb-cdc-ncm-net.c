@@ -289,6 +289,7 @@ static int ncm_program_profile(struct ncm_adapter *adapter);
 static int ncm_program_max_datagram(struct ncm_adapter *adapter);
 static int ncm_set_max_datagram(struct ncm_adapter *adapter, uint16_t size, uint16_t *read_back);
 static int ncm_program_packet_filter(struct ncm_adapter *adapter);
+static void ncm_clear_halts(struct ncm_adapter *adapter);
 static int ncm_urb_status_error(enum drv_usb_urb_status status);
 static int ncm_tx_status_is_error(enum drv_usb_urb_status status);
 static void ncm_completion(struct drv_usb_urb *urb, void *argument);
@@ -1395,6 +1396,41 @@ ncm_stop(
 	return 0;
 }
 
+/*
+ * Clears the halt of each endpoint the adapter uses.  A transfer that
+ * ended in a STALL, or in an error that stopped the endpoint in the host
+ * controller, leaves the endpoint refusing transfers until it is cleared,
+ * so the stop and open of the interface bring it back.  An endpoint that
+ * is not halted is left as it is.  Called with every transfer taken back.
+ */
+static void
+ncm_clear_halts(
+	struct ncm_adapter *adapter)
+{
+	int error;
+
+	/* The notification endpoint. */
+	error = drv_usb_endpoint_clear_halt(adapter->notification_endpoint);
+	if (error != 0) {
+		kern_logf("usb-cdc-ncm: notification endpoint halt not cleared (%d)\n",
+			  error);
+	}
+
+	/* The bulk IN endpoint. */
+	error = drv_usb_endpoint_clear_halt(adapter->bulk_in);
+	if (error != 0) {
+		kern_logf("usb-cdc-ncm: receive endpoint halt not cleared (%d)\n",
+			  error);
+	}
+
+	/* The bulk OUT endpoint. */
+	error = drv_usb_endpoint_clear_halt(adapter->bulk_out);
+	if (error != 0) {
+		kern_logf("usb-cdc-ncm: transmit endpoint halt not cleared (%d)\n",
+			  error);
+	}
+}
+
 /* Brings the interface up and starts its transfers. */
 static int
 ncm_open(
@@ -1431,6 +1467,9 @@ ncm_open(
 	 * close, so program it on every open and before publishing any
 	 * persistent URB.
 	 */
+
+	/* Clears a halt a stop left on the endpoints, before any transfer goes on. */
+	ncm_clear_halts(adapter);
 
 	/* Checks the operation status. */
 	error = ncm_program_packet_filter(adapter);

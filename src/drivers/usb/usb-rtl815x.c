@@ -158,7 +158,8 @@
 /*
  * The endpoints a recovery clears the halt of: only those whose transfer
  * was refused as halted (EPIPE, which the USB core reports after a
- * STALL).  Clearing an endpoint that is not halted would set the device's
+ * STALL or after a transfer error that stopped the endpoint in the host
+ * controller).  Clearing an endpoint that is not halted would set the device's
  * sequence back while the host controller's stays, and the transfers
  * after it fail.
  */
@@ -4710,7 +4711,14 @@ rtl_rearm(
 		}
 	}
 
-	/* Transfers that stopped for good are recovered by the worker, a halted endpoint cleared. */
+	/*
+	 * Transfers that stopped for good are recovered by the worker, a halted
+	 * endpoint cleared.  EPIPE is a halt the core latched: a STALL, or a
+	 * transfer error that stopped the endpoint in the host controller
+	 * (the controller first tries a Transaction Error again by itself).
+	 * Clearing it resets the device's data toggle and the controller's
+	 * together.
+	 */
 	if (quarantine) {
 		halts = 0;
 		if (error == EPIPE)
