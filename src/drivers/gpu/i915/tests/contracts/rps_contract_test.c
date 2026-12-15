@@ -85,6 +85,7 @@ static void rps_check_down(void);
 static void rps_check_boost(void);
 static void rps_check_timer(void);
 static void rps_tick(uint64_t advance_ms);
+static void rps_tick_armed(void);
 static void rps_check_stop(void);
 static void rps_check_interval(void);
 static void rps_run_work(void);
@@ -209,9 +210,9 @@ rps_check_caps_and_enable(void)
 	contract_check(mock_mmio_peek(&mock, RPS_IDLE_HYSTERSIS) == 0xaU, "RP_IDLE_HYSTERSIS is 10");
 	contract_check(mock_mmio_peek(&mock, RPS_RPNSWREQ) == 6U << 23, "RPNSWREQ asks for the minimum");
 	contract_check(mock_mmio_peek(&mock, RPS_UP_EI) == 19200U, "UP_EI is 16 ms in 16-clock units");
-	contract_check(mock_mmio_peek(&mock, RPS_UP_THRESHOLD) == 18240U, "UP_THRESHOLD is 95 % of it");
+	contract_check(mock_mmio_peek(&mock, RPS_UP_THRESHOLD) == 14400U, "UP_THRESHOLD is 75 % of it");
 	contract_check(mock_mmio_peek(&mock, RPS_DOWN_EI) == 38400U, "DOWN_EI is 32 ms");
-	contract_check(mock_mmio_peek(&mock, RPS_DOWN_THRESHOLD) == 32640U, "DOWN_THRESHOLD is 85 % of it");
+	contract_check(mock_mmio_peek(&mock, RPS_DOWN_THRESHOLD) == 15360U, "DOWN_THRESHOLD is 40 % of it");
 	contract_check(mock_mmio_peek(&mock, RPS_CONTROL) == RPS_CONTROL_VALUE, "RP_CONTROL enables RP with busy and idle averaging");
 	contract_check(rps.pm_events == (I915_RPS_UP_THRESHOLD | I915_RPS_DOWN_THRESHOLD), "the events are the up and down thresholds");
 }
@@ -409,21 +410,41 @@ rps_check_timer(void)
 		rps_tick(rps.interval_ms);
 	contract_check(rps.cur_freq == 72U && rps.last_adj == 0 && rps.interval_ms == 20U, "busy at the top the interval grows to 20 ms");
 
-	/* Half busy: between the thresholds, nothing changes. */
+	/* Half busy: between the thresholds, nothing changes, and a middle load resets the step. */
+	rps.last_adj = -4;
 	clock_ns += 10000000U;
 	drv_i915_rps_busy_end(&rps);
 	clock_ns += 10000000U;
 	rps.tick_work.work.function(rps.tick_work.work.context);
-	contract_check(rps.cur_freq == 71U && rps.last_adj == -1, "half busy is below the down threshold: down by one");
+	contract_check(rps.cur_freq == 72U && rps.last_adj == 0, "half busy is between the thresholds: no change");
+
+	/* A third busy (30 %) over a 20 ms window is below the down threshold: down by one. */
+	drv_i915_rps_busy_begin(&rps);
+	clock_ns += 6000000U;
+	drv_i915_rps_busy_end(&rps);
+	clock_ns += 14000000U;
+	rps.tick_work.work.function(rps.tick_work.work.context);
+	contract_check(rps.cur_freq == 71U && rps.last_adj == -1 && rps.interval_ms == 2U, "a low load over a long window goes down by one");
+
+	/* Idle in the short windows after it (1, 2 and 4 ms): no down, and the down step is kept. */
+	rps_tick_armed();
+	contract_check(rps.cur_freq == 71U && rps.last_adj == -1, "a short idle window is not a down event");
+	rps_tick_armed();
+	rps_tick_armed();
+	contract_check(rps.cur_freq == 71U && rps.last_adj == -1, "the short windows keep the down step");
+
+	/* The 8 ms window goes down, and by the doubled step. */
+	rps_tick_armed();
+	contract_check(rps.cur_freq == 69U && rps.last_adj == -2 && rps.interval_ms == 2U, "the 8 ms idle window goes down by twice the step");
 
 	/* Idle: down, doubling, to the minimum, then parked (the timer fires no more once parked). */
-	for (rounds = 0U; rounds < 10U; rounds++) {
+	for (rounds = 0U; rounds < 40U; rounds++) {
 		if (rps.ticking == 0)
 			break;
-		rps_tick(1U);
+		rps_tick_armed();
 	}
 
-	/* Where they ended. */
+	/* Where they ended: 69, 65, 57, 41, 9, then the minimum. */
 	contract_check(rps.cur_freq == 6U && mock_mmio_peek(&mock, RPS_RPNSWREQ) == 6U << 23, "idle evaluations reach the minimum");
 	contract_check(rps.ticking == 0 && rps.parks == 1U, "an idle GT at the minimum parks");
 
@@ -474,6 +495,18 @@ rps_tick(
 	/* The time passes, then the evaluation runs. */
 	clock_ns += advance_ms * 1000000U;
 	rps.tick_work.work.function(rps.tick_work.work.context);
+}
+
+/*
+ * Runs the armed evaluation after the delay it was armed with: the interval
+ * the last evaluation armed it with is half of what it left (it doubles
+ * after arming; not valid at the 20 ms limit).
+ */
+static void
+rps_tick_armed(void)
+{
+	/* The armed delay passes, then the evaluation runs. */
+	rps_tick(rps.interval_ms / 2U);
 }
 
 /* Runs the queued work's callback, as the work queue's thread would. */
