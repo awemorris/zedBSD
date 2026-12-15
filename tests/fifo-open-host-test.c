@@ -195,8 +195,6 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
 {
 	int result;
 
-	int result;
-
 	(void)deadline;
 	(void)flags;
 	if (queue->sequence != sequence)
