@@ -17,6 +17,7 @@
 #include <drivers/pci/pci-xhci-lifecycle.h>
 #include <drivers/pci/pci-xhci-normal.h>
 #include <drivers/pci/pci-xhci-queue.h>
+#include <drivers/pci/pci-xhci-retry.h>
 #include <drivers/usb/usb.h>
 #include <kern/kcrt.h>
 
@@ -198,7 +199,14 @@ struct xhci_endpoint {
 	struct drv_xhci_queue queue;
 	struct xhci_request *active;
 	unsigned dci;
-	unsigned enabled, recovering, stall_publishing;
+	unsigned enabled, recovering;
+
+	/*
+	 * A completion that halted the endpoint is being handed to the USB
+	 * core, which latches the halt before it publishes the end.  Until
+	 * then the endpoint takes no transfer.  Under active_lock.
+	 */
+	unsigned halt_publishing;
 
 	/*
 	 * An isochronous endpoint's bookkeeping (pci-xhci-isoch.h, NULL for
@@ -267,7 +275,13 @@ struct xhci_request {
 	 * logged as a transfer error.  Under active_lock.
 	 */
 	unsigned queued, aborted;
-	unsigned stall_publication;
+
+	/*
+	 * halt_publication: the request's completion halted its endpoint and
+	 * is published through drv_usb_hcd_complete_halted; the endpoint's
+	 * halt_publishing stays up until that returns.  Under active_lock.
+	 */
+	unsigned halt_publication;
 	unsigned reserved;
 	struct xhci_urb_reservation *reservation;
 	uint64_t reservation_generation;
@@ -494,6 +508,8 @@ static struct xhci_device *xhci_slot_device_locked(struct xhci_controller *c, un
 static struct xhci_request * xhci_event_request_locked(struct xhci_controller *c, const struct xhci_trb *event, unsigned *trb_offset, unsigned *position);
 static int xhci_request_publish_locked(struct xhci_controller *c, struct xhci_request *request, unsigned depth);
 static void xhci_queue_abort_locked(struct xhci_controller *c, struct xhci_endpoint *endpoint, enum drv_usb_urb_status terminal);
+static void xhci_request_finish_locked(struct xhci_controller *c, struct xhci_request *request, unsigned code, size_t residual, unsigned trb_offset);
+static int xhci_submit_refusal_error(enum drv_xhci_submit_refusal refusal);
 static void xhci_queue_mark_cancelling_locked(struct xhci_endpoint *endpoint, unsigned cancelling);
 static unsigned xhci_queue_depth(const struct xhci_endpoint *endpoint, struct drv_usb_urb *urb);
 static int xhci_request_unlink_locked(struct xhci_controller *c, struct xhci_request *request);
@@ -2951,20 +2967,15 @@ transfer_claim(
 	const struct xhci_trb *event)
 {
 	struct xhci_request *request;
-	struct xhci_device *device;
-	const struct drv_usb_control_request *control_request;
 	unsigned long irq;
 	unsigned code = (event->status >> 24) & 0xffU;
-	size_t residual = event->status & 0x00ffffffU, actual;
+	size_t residual = event->status & 0x00ffffffU;
 	unsigned trb_offset;
 	unsigned position;
-	unsigned state;
 	unsigned ignored;
-	int normal_short_valid = 1;
 	enum drv_xhci_normal_event event_kind;
 	int payload_decides;
 	int isochronous;
-	int halts;
 	int stopped;
 
 	/* An isochronous endpoint's event follows its own rules. */
@@ -3081,24 +3092,65 @@ transfer_claim(
 		trb_offset = request->payload_trb_offset;
 	}
 
+	/* Ends the request with what the event reported. */
+	xhci_request_finish_locked(c, request, code, residual, trb_offset);
+
+	spin_unlock_irqrestore(&c->active_lock, irq);
+
+	/* Claimed: the request is finished or waits for its next event. */
+	return 1;
+}
+
+/*
+ * Ends the head request of an endpoint with the completion code and the
+ * residual the controller reported for it, and puts it on the completion
+ * list.  A control transfer that has only seen its short data stage stays
+ * at the head instead.  Called under active_lock; the caller releases the
+ * lock and runs the completions.
+ *
+ * A bulk or interrupt transfer whose code halts the endpoint raises the
+ * endpoint's halt_publishing barrier.  Its end is then published through
+ * drv_usb_hcd_complete_halted, so the USB core latches the halt first and
+ * the class driver clears it with the device and the host controller reset
+ * as a pair.
+ */
+static void
+xhci_request_finish_locked(
+	struct xhci_controller *c,
+	struct xhci_request *request,
+	unsigned code,
+	size_t residual,
+	unsigned trb_offset)
+{
+	const struct drv_usb_control_request *control_request;
+	struct xhci_device *device;
+	enum drv_usb_transfer_type type;
+	size_t actual;
+	unsigned state;
+	int normal_short_valid;
+	int halts;
+	int unlinked;
+	unsigned busy;
+
+	/* Looks at what kind of transfer the request is and how much arrived. */
+	device = request->device;
 	control_request = drv_usb_urb_control_request(request->urb);
 	actual = residual < request->length ? request->length - residual : 0;
+	normal_short_valid = 1;
 
-	/* Checks the drv xhci control short data event result. */
+	/* Keeps a control transfer's short data stage and waits for its status. */
 	if (control_request != NULL &&
 	    drv_xhci_control_short_data_event(request->input, trb_offset,
 					      request->trb_count, code)) {
 		request->short_seen = 1U;
 		request->short_actual = actual;
-		spin_unlock_irqrestore(&c->active_lock, irq);
 
-		/* Reports operation failure. */
-		return 1;
+		/* The request stays at the head until its status stage ends. */
+		return;
 	}
 
-	/* Handles the control request availability. */
+	/* Measures what a short bulk or interrupt read really delivered. */
 	if (control_request == NULL && request->input && code == 13U) {
-		/* Handles the vector availability. */
 		if (request->vector != NULL) {
 			normal_short_valid = xhci_sg_short(request, trb_offset,
 							   residual, &actual);
@@ -3109,58 +3161,86 @@ transfer_claim(
 		}
 	}
 
-	/* Handles the request condition. */
+	/* Takes what the control transfer's data stage delivered before its status. */
 	if (request->short_seen)
 		actual = request->short_actual;
-	request->terminal_status =
-		(code == 1U || (control_request == NULL && code == 13U &&
-				request->input && normal_short_valid))
-			? DRV_USB_URB_COMPLETE
-		: code == 6U ? DRV_USB_URB_STALL
-			     : DRV_USB_URB_IO_ERROR;
+
+	/* Chooses the status the class driver sees. */
+	if (code == 1U) {
+		request->terminal_status = DRV_USB_URB_COMPLETE;
+	} else if (control_request == NULL && code == 13U &&
+		   request->input && normal_short_valid) {
+		request->terminal_status = DRV_USB_URB_COMPLETE;
+	} else if (code == 6U) {
+		request->terminal_status = DRV_USB_URB_STALL;
+	} else {
+		request->terminal_status = DRV_USB_URB_IO_ERROR;
+	}
+
+	/* Records what the controller reported for the completion path. */
 	request->completion_code = code;
 	request->completion_actual = actual;
 	request->completion_residual = residual;
 	request->completion_trb_offset = trb_offset;
 	request->completion_next = NULL;
 
-	/* Checks the drv usb endpoint type result. */
-	if (request->terminal_status == DRV_USB_URB_STALL &&
-	    control_request == NULL &&
-	    (drv_usb_endpoint_type(drv_usb_urb_endpoint(request->urb)) ==
-		     DRV_USB_TRANSFER_BULK ||
-	     drv_usb_endpoint_type(drv_usb_urb_endpoint(request->urb)) ==
-		     DRV_USB_TRANSFER_INTERRUPT)) {
-		/*
-		 * Keep HCD admission closed until drv_usb_hcd_complete() has
-		 * latched the STALL in the USB core.  Once the active request
-		 * is unlinked, this marker is the only HCD-side barrier against
-		 * a same-endpoint TD slipping into the completion-publication
-		 * window.  A submit may already hold a queued endpoint while it
-		 * builds a TD; it finds the endpoint halted and gives up.
-		 */
-		if (request->endpoint->stall_publishing ||
+	/*
+	 * Asks whether the error left the endpoint halted.  A halted endpoint
+	 * runs no TD until Reset Endpoint, so the context's own state and the
+	 * code both count; only a bulk or interrupt endpoint is recovered
+	 * through the core's halt latch.
+	 */
+	halts = 0;
+	if (control_request == NULL &&
+	    request->terminal_status != DRV_USB_URB_COMPLETE) {
+		state = xhci_endpoint_state(c, device, request->dci);
+		halts = drv_xhci_queue_completion_halts(
+			code,
+			(enum drv_xhci_endpoint_state)state);
+	}
+
+	/* Chooses whether the end is published as a halt. */
+	type = drv_usb_endpoint_type(drv_usb_urb_endpoint(request->urb));
+	if (halts &&
+	    type != DRV_USB_TRANSFER_BULK &&
+	    type != DRV_USB_TRANSFER_INTERRUPT) {
+		halts = 0;
+	}
+
+	/*
+	 * Keeps HCD admission closed until the end is published to the USB
+	 * core, which latches the halt first.  Once the active request is
+	 * unlinked, this marker is the only HCD-side barrier against a
+	 * same-endpoint TD slipping into the completion-publication window.
+	 * A submit may already hold a queued endpoint while it builds a TD; it
+	 * finds the endpoint halted and gives up.  The recovery hold keeps
+	 * the endpoint's reset out until the publication is done.
+	 */
+	if (halts) {
+		if (request->endpoint->halt_publishing ||
 		    request->endpoint->recovering == UINT_MAX ||
 		    c->endpoint_recoveries_busy == UINT_MAX)
 			__builtin_trap();
 		request->endpoint->recovering++;
-		request->endpoint->stall_publishing = 1U;
+		request->endpoint->halt_publishing = 1U;
 		c->endpoint_recoveries_busy++;
-		request->stall_publication = 1U;
+		request->halt_publication = 1U;
 	}
 
-	/* Checks the atomic raw fetch add relaxed result. */
-	if (atomic_raw_fetch_add_relaxed(&c->completion_busy, 1U) == UINT_MAX)
+	/* Counts the completion that is now in flight. */
+	busy = atomic_raw_fetch_add_relaxed(&c->completion_busy, 1U);
+	if (busy == UINT_MAX)
 		__builtin_trap();
 
-	/* Checks the xhci request unlink locked result. */
-	device = request->device;
-	if (device->completions_busy == UINT_MAX ||
-	    !xhci_request_unlink_locked(c, request))
+	/* Takes the request off its endpoint and counts it against the device. */
+	if (device->completions_busy == UINT_MAX)
+		__builtin_trap();
+	unlinked = xhci_request_unlink_locked(c, request);
+	if (!unlinked)
 		__builtin_trap();
 	device->completions_busy++;
 
-	/* Handles the completion tail availability. */
+	/* Queues the request behind the completions already waiting. */
 	if (c->completion_tail != NULL)
 		c->completion_tail->completion_next = request;
 	else
@@ -3168,25 +3248,40 @@ transfer_claim(
 	c->completion_tail = request;
 
 	/*
-	 * A head that ended in error may have halted its endpoint; a halted
-	 * endpoint runs no TD until Reset Endpoint, whose Set TR Dequeue then
-	 * skips the TDs behind it, so they are retired behind the head now
-	 * rather than left waiting for events that never come.
+	 * A halted endpoint runs no TD until Reset Endpoint, whose Set TR
+	 * Dequeue then skips the TDs behind it, so they are retired behind
+	 * the head now rather than left waiting for events that never come.
 	 */
-	if (request->terminal_status != DRV_USB_URB_COMPLETE &&
-	    request->endpoint->active != NULL) {
-		state = xhci_endpoint_state(c, device, request->dci);
-		halts = drv_xhci_queue_completion_halts(
-			code,
-			(enum drv_xhci_endpoint_state)state);
-		if (halts)
-			xhci_queue_abort_locked(c, request->endpoint, DRV_USB_URB_IO_ERROR);
+	if (halts && request->endpoint->active != NULL)
+		xhci_queue_abort_locked(c, request->endpoint, DRV_USB_URB_IO_ERROR);
+}
+
+/*
+ * Reports the error a submit to a bulk or interrupt endpoint is refused
+ * with: EPIPE for a halted endpoint (the class driver clears it), EBUSY
+ * while a retry waits, EIO for an endpoint that is not Running, and 0 when
+ * the submit may go on.
+ */
+static int
+xhci_submit_refusal_error(
+	enum drv_xhci_submit_refusal refusal)
+{
+	/* Choose by the reason the submit is refused. */
+	switch (refusal) {
+	case DRV_XHCI_SUBMIT_GO:
+		/* Succeeded: nothing refuses the submit. */
+		return 0;
+	case DRV_XHCI_SUBMIT_HALTED:
+		/* The class driver recovers a halted endpoint with clear_halt. */
+		return EPIPE;
+	case DRV_XHCI_SUBMIT_BUSY:
+		/* A retry owns the ring for the moment. */
+		return EBUSY;
+	case DRV_XHCI_SUBMIT_NOT_RUNNING:
+	default:
+		/* The endpoint is stopped for a reason the class driver cannot clear. */
+		return EIO;
 	}
-
-	spin_unlock_irqrestore(&c->active_lock, irq);
-
-	/* Reports operation failure. */
-	return 1;
 }
 
 /*
@@ -3307,8 +3402,8 @@ xhci_completion_finish(
 	const struct drv_usb_control_request *control_request =
 		drv_usb_urb_control_request(urb);
 	enum drv_usb_urb_status terminal_status = request->terminal_status;
-	struct xhci_endpoint *stall_endpoint =
-		request->stall_publication ? request->endpoint : NULL;
+	struct xhci_endpoint *halt_endpoint =
+		request->halt_publication ? request->endpoint : NULL;
 	size_t completion_actual = request->completion_actual;
 	unsigned long irq;
 
@@ -3363,7 +3458,14 @@ xhci_completion_finish(
 	 * stays HCD-owned until its own callback returns.
 	 */
 	xhci_request_release(c, request);
-	drv_usb_hcd_complete(&c->hcd, urb, terminal_status, completion_actual);
+	if (halt_endpoint != NULL) {
+		/* The endpoint halted: the core latches it before publishing the end. */
+		drv_usb_hcd_complete_halted(&c->hcd, urb, terminal_status,
+					    completion_actual);
+	} else {
+		drv_usb_hcd_complete(&c->hcd, urb, terminal_status,
+				     completion_actual);
+	}
 
 	irq = spin_lock_irqsave(&c->active_lock);
 
@@ -3372,12 +3474,12 @@ xhci_completion_finish(
 	 * unlink; xhci_device_quiesce cannot release the endpoint graph until
 	 * the marker is cleared and that checked owner is dropped below.
 	 */
-	if (stall_endpoint != NULL) {
+	if (halt_endpoint != NULL) {
 		/* Handles the stall endpoint condition. */
-		if (!stall_endpoint->stall_publishing)
+		if (!halt_endpoint->halt_publishing)
 			__builtin_trap();
-		stall_endpoint->stall_publishing = 0U;
-		xhci_recovery_leave_locked(c, stall_endpoint);
+		halt_endpoint->halt_publishing = 0U;
+		xhci_recovery_leave_locked(c, halt_endpoint);
 	}
 
 	/* Handles the device condition. */
@@ -4168,7 +4270,7 @@ xhci_endpoint_reset(
 		/* Handles the admission condition. */
 		admission = drv_xhci_endpoint_reset_admit(
 			endpoint->active != NULL, endpoint->recovering,
-			endpoint->stall_publishing);
+			endpoint->halt_publishing);
 		if (admission == DRV_XHCI_ENDPOINT_RESET_ACQUIRE) {
 			/* Classifies the current input character. */
 			if (c->endpoint_recoveries_busy == UINT_MAX)
@@ -4187,7 +4289,7 @@ xhci_endpoint_reset(
 
 		/*
 		 * drv_usb_urb_drain() may observe the core HCD reference drop
-		 * just before this completion thread releases its STALL
+		 * just before this completion thread releases its halt
 		 * publication owner. Join only that bounded handoff; every
 		 * other recovery remains EBUSY.
 		 */
@@ -4675,6 +4777,7 @@ xhci_urb_enqueue(
 	uint64_t dma;
 	unsigned dci, maximum_packet_size = 0, normal_count = 0;
 	unsigned depth, queued, state;
+	enum drv_xhci_submit_refusal refusal;
 	unsigned long irq;
 	int e, input, zero_packet = 0;
 	int bulk, zero_requested;
@@ -4900,20 +5003,32 @@ xhci_urb_enqueue(
 	 * core-latched.  Every nonzero endpoint must already be Running; only
 	 * the explicit endpoint_reset callback may issue its recovery commands.
 	 */
-	e = q != NULL ? xhci_endpoint_recover(c, d, ep, dci)
-	    : xhci_endpoint_state(c, d, dci) == DRV_XHCI_ENDPOINT_RUNNING ? 0
-									  : EIO;
+	if (q != NULL) {
+		e = xhci_endpoint_recover(c, d, ep, dci);
+	} else {
+		state = xhci_endpoint_state(c, d, dci);
+		refusal = drv_xhci_submit_refusal(
+			0U,
+			0U,
+			(enum drv_xhci_endpoint_state)state);
+		e = xhci_submit_refusal_error(refusal);
+	}
 	irq = spin_lock_irqsave(&c->active_lock);
 
 	/*
 	 * Behind other TDs the head may have halted the endpoint while this TD
 	 * was built: its event has been taken by now, and the endpoint's
-	 * context says Halted, so the state is read again under the lock.
+	 * context says Halted, so the state is read again under the lock.  An
+	 * endpoint whose halt is still being published to the core is refused
+	 * as halted, the same answer the core gives once it has latched it.
 	 */
 	if (e == 0 && q == NULL && ep->queue.count != 0) {
 		state = xhci_endpoint_state(c, d, dci);
-		if (ep->stall_publishing || state != DRV_XHCI_ENDPOINT_RUNNING)
-			e = EIO;
+		refusal = drv_xhci_submit_refusal(
+			ep->halt_publishing,
+			0U,
+			(enum drv_xhci_endpoint_state)state);
+		e = xhci_submit_refusal_error(refusal);
 	}
 
 	/* The endpoint state, the depth or a cancel may have changed while the TD was built. */
@@ -5181,9 +5296,18 @@ xhci_cancel_request(
 					   NULL, &completion);
 			break;
 		case DRV_XHCI_CANCEL_RESET_ENDPOINT:
+			/*
+			 * Set TR Dequeue below drops the cancelled TDs, and the
+			 * device was told nothing, so the host keeps its data
+			 * toggle and sequence (TSP) to stay equal to the
+			 * device's.  Only the endpoint's own clear_halt resets
+			 * both sides together.  EP0 has no halt latch and is
+			 * reset as before.
+			 */
 			error = command_ex(c, 0, 0,
-					   XHCI_TRB_TYPE(14) | (r->dci << 16) |
-						   XHCI_TRB_SLOT(d->slot),
+					   drv_xhci_reset_endpoint_control(
+						   d->slot, r->dci,
+						   r->dci != 1U ? 1U : 0U),
 					   NULL, &completion);
 			break;
 		case DRV_XHCI_CANCEL_SET_TR_DEQUEUE:

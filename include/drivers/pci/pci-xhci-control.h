@@ -79,20 +79,21 @@ drv_xhci_port_speed_id(uint32_t portsc)
 	return (portsc >> 10) & 15U;
 }
 
-/* A STALL completion temporarily owns endpoint recovery while it hands the
+/* A completion that halted its endpoint (a STALL, or an error that stopped
+ * the endpoint) temporarily owns endpoint recovery while it hands the
  * hardware result to the USB core.  The reset worker may wait for that one
  * owner because the core halt latch is already published before the HCD URB
  * reference is released.  It must reject an active TD or every other recovery
  * owner instead of accidentally joining an unrelated command transaction. */
 static inline enum drv_xhci_endpoint_reset_admission
 drv_xhci_endpoint_reset_admit(unsigned active, unsigned recovering,
-	unsigned stall_publishing)
+	unsigned halt_publishing)
 {
-	if (active || (stall_publishing && !recovering))
+	if (active || (halt_publishing && !recovering))
 		return DRV_XHCI_ENDPOINT_RESET_BUSY;
 	if (!recovering)
 		return DRV_XHCI_ENDPOINT_RESET_ACQUIRE;
-	return stall_publishing ? DRV_XHCI_ENDPOINT_RESET_WAIT_PUBLICATION :
+	return halt_publishing ? DRV_XHCI_ENDPOINT_RESET_WAIT_PUBLICATION :
 	    DRV_XHCI_ENDPOINT_RESET_BUSY;
 }
 
