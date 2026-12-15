@@ -101,6 +101,9 @@ static int greeter_timeout(const struct greeter *greeter, int stop);
 static void greeter_kill(struct greeter *greeter);
 static void greeter_reason(void);
 
+/* The line greeter_reason last found (empty when none), for the console's sentence. */
+static char greeter_reason_line[256];
+
 /*
  * Runs one greeter until a user logs in, it ends, or sessiond stops.
  *
@@ -862,6 +865,9 @@ greeter_reason(void)
 	ssize_t count;
 	int descriptor;
 
+	/* The last reason is this one's alone. */
+	greeter_reason_line[0] = '\0';
+
 	/* The end of the log. */
 	descriptor = open(GREETER_LOG_PATH, O_RDONLY | O_CLOEXEC);
 	if (descriptor < 0)
@@ -905,4 +911,15 @@ greeter_reason(void)
 	if (end != NULL)
 		*end = '\0';
 	sessiond_log("SESSIOND GREETER failed reason=\"%.200s\"", found);
+	(void)snprintf(greeter_reason_line, sizeof(greeter_reason_line), "%s", found);
+}
+
+/*
+ * The line the last failed greeter's reason came from (empty when it had
+ * none), for the sentence the console is told.
+ */
+const char *
+sessiond_greeter_last_reason(void)
+{
+	return greeter_reason_line;
 }

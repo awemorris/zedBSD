@@ -145,6 +145,17 @@ vmspace_copy_to(struct vmspace *vm, uintptr_t destination, const void *source,
 	return 0;
 }
 
+/*
+ * The hardware-point requests check each point against the user range.  No
+ * test here sets a point, so a range is taken as valid when it is not empty.
+ */
+int
+vmspace_user_range_valid(uintptr_t start, size_t size)
+{
+	(void)start;
+	return size != 0;
+}
+
 struct vm_region *
 vmspace_find_region(struct vmspace *vm, uintptr_t address, size_t size)
 {

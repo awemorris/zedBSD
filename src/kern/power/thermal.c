@@ -41,7 +41,7 @@
 #include <kern/poll.h>
 #include <kern/sched.h>
 #include <kern/thermal.h>
-#include <kern/thermal_private.h>
+#include "thermal_private.h"
 #include <kern/thread.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>

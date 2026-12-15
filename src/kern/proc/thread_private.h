@@ -6,10 +6,10 @@
  */
 
 /*
- * The thread interface of the kernel's core and the machine layer (HAL):
- * a thread made from a task the HAL forked, and a secondary CPU's first
- * thread.  Only the kernel's core includes this header; drivers use
- * <kern/thread.h>.
+ * The thread interface of the process layer and the machine layer (HAL):
+ * a thread made from a task the HAL forked.  Only the files of this
+ * directory include this header; the rest of the kernel and the drivers
+ * use <kern/thread.h>.
  */
 
 #ifndef KERN_KERN_THREAD_PRIVATE_H
@@ -33,9 +33,5 @@ thread_fork(
 	struct process *process,
 	hal_task_t task,
 	struct thread **result);
-
-void
-thread_init_secondary(
-	hal_cpu_id_t cpu);
 
 #endif

@@ -144,7 +144,11 @@ static void compose_log_kinds(struct kwl_server *server);
 
 /*
  * Creates the Vulkan device, the pipelines' fixed objects and the frame's
- * synchronization; the output is opened separately.
+ * synchronization; the output is opened separately.  When no physical
+ * device exists at all the answer is ENODEV and nothing is left behind (the
+ * instance is destroyed and server->compose is NULL), so that a caller may
+ * open again; any other failure leaves the compositor for
+ * kwl_compose_close.
  */
 int
 kwl_compose_open(
@@ -176,6 +180,15 @@ kwl_compose_open(
 	result = compose_device(compose);
 	if (result != VK_SUCCESS) {
 		printf("KWL VULKAN_ERROR operation=device result=%d\n", (int)result);
+
+		/* No physical device at all: nothing is kept, and the answer tells the caller to ask again. */
+		if (compose->physical_none != 0U) {
+			vkDestroyInstance(compose->instance, NULL);
+			pthread_mutex_destroy(&compose->queue_lock);
+			free(compose);
+			server->compose = NULL;
+			return ENODEV;
+		}
 		return EIO;
 	}
 
@@ -1608,6 +1621,7 @@ compose_physical_choose(
 
 	/* None of them can (or there is no GPU). */
 	printf("KWL GPU none devices=%u\n", (unsigned)count);
+	compose->physical_none = (count == 0U);
 	return VK_ERROR_INITIALIZATION_FAILED;
 }
 

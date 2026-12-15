@@ -2763,6 +2763,7 @@ void kwl_compose_close(struct kwl_server *server);
 void kwl_gpu_lost(struct kwl_server *server, const char *site, VkResult result);
 int kwl_gpu_lost_confirm(struct kwl_compose *compose);
 int kwl_gpu_lost_check(struct kwl_server *server, const char *site, VkResult result);
+int kwl_gpu_start_wait(struct kwl_server *server, int (*stopped)(void));
 void kwl_gpu_release(struct kwl_server *server);
 void kwl_gpu_tick(struct kwl_server *server, uint64_t now);
 VkResult kwl_import_adopt(struct kwl_object *buffer, VkImage image, VkDeviceMemory memory, uint32_t width, uint32_t height, VkFormat format);
