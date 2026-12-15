@@ -588,8 +588,8 @@ the serial line where the platform has one). The two `fatal:` lines are also
 kept in the kernel log's ring:
 
 ```text
-fatal: caller ffffffff80123456
 fatal: src/kern/vm/object.c:350: mapped VM object lost registry reference
+fatal: caller ffffffff80123456
 panic: 7 of 7 other CPUs stopped
 panic: rebooting in 10 s (boot parameter panic.action=halt keeps the machine stopped): 10 9 8 7 6 5 4 3 2 1
 panic: rebooting now
@@ -602,7 +602,8 @@ with no caller line; the vector is the architecture's trap number.
 `panic: N of M other CPUs stopped` is how many of the other CPUs answered the
 request to stop within a second: a
 smaller N than M names a CPU that does not take interrupts, and the reset
-works anyway. A machine of one CPU prints no such line. The countdown puts one
+works anyway. A machine of one CPU prints no such line, and a machine with no
+counter to time the wait prints `panic: asked M other CPUs to stop` instead. The countdown puts one
 number for each second on the same line.
 
 A console that is quiet (`kmsg=quiet`) or shows the graphical login is turned
@@ -614,7 +615,9 @@ The kernel log also gets one line at the start that says what a panic will do:
 `panic: a panic reboots the machine after 10 s (panic.action=halt keeps it
 stopped)`, `panic: a panic halts the machine (panic.action=halt)` or `panic: a
 panic halts the machine: this platform has no reset for it`, and one more for
-each parameter that was out of range or not used as written.
+each parameter that was out of range or not used as written. Where the clock
+counter cannot be read yet, the first line says `panic: a panic reboots the
+machine after 10 s once the clock counter runs, and halts it until then`.
 After a reset the kernel log of the new run starts empty; the screen is the
 only record of the stop unless the machine has a serial line to log.
 

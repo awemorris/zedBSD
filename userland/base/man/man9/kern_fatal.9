@@ -76,11 +76,12 @@ and turns the text console back on if it was quiet or showing a graphical
 login
 .RB ( kmsg=quiet ).
 .IP 2. 4
-When the machine will reset, it prints the report: a line
+When the machine will reset, it prints the report: the line recorded in
+step 1, then a line
 .B fatal: caller
 and the address that
 .B kern_fatal
-was called from (a fault has no such line), then the line recorded in step 1.
+was called from (a fault has no such line).
 .IP 3. 4
 It asks every other CPU that is up to stop, by a notification
 .RB ( hal_cpu_notify (9))
@@ -92,8 +93,13 @@ when it starts, parks itself
 The owner prints
 .B \(lqpanic: N of M other CPUs stopped\(rq
 (not on a machine with one CPU).
+N counts only the CPUs that were asked and have stopped.
 A CPU that does not take interrupts does not stop and shows up as a
 smaller N; the reset does not need it to.
+On a machine without a counter to time the wait, the owner does not wait and
+prints
+.B \(lqpanic: asked M other CPUs to stop\(rq
+instead.
 .IP 4. 4
 It waits
 .B panic.wait=
@@ -186,6 +192,9 @@ or
 .BR "panic: a panic halts the machine: this platform has no reset for it" ),
 one line for each parameter that was not used as written, and one for a test
 panic.
+When the clock counter cannot be read yet, the first line says
+.B "panic: a panic reboots the machine after 10 s once the clock counter runs, and halts it until then"
+instead of promising the reboot.
 Before this call a panic halts.
 .TP
 .B kern_panic_fault
@@ -355,8 +364,8 @@ The report of that stop on a machine with the defaults:
 .PP
 .RS
 .EX
-fatal: caller ffffffff80123456
 fatal: src/drivers/example.c:88: ring has no head
+fatal: caller ffffffff80123456
 panic: 3 of 3 other CPUs stopped
 panic: rebooting in 10 s (boot parameter panic.action=halt keeps the machine stopped): 10 9 8 7 6 5 4 3 2 1
 panic: rebooting now
