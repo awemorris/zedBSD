@@ -91,12 +91,14 @@ static const char *const kind_names[KIND_COUNT] = {
 static unsigned char data_byte(int kind, uint64_t position);
 static uint64_t data_hash(uint64_t value);
 static void data_fill(int kind, uint64_t position, unsigned char *buffer, size_t length);
+static void data_fill_no_match(unsigned char *buffer, size_t length);
 static void bytes_add(struct bytes *bytes, const unsigned char *data, size_t length);
 static void read_stream(int window_bits, const unsigned char *input, size_t input_length, int kind, uint64_t offset, uint64_t total, int expect_end, struct read_result *result);
 static void compress_run(int kind, uint64_t total, int level, int window_bits, size_t input_chunk, size_t output_chunk, int flush_every, int flush_mode, struct bytes *out);
 static void check_round_trip(int kind, uint64_t total, int level, int window_bits, size_t input_chunk, size_t output_chunk);
 static void test_round_trips(void);
 static void test_cuts(void);
+static void test_cut_independence(void);
 static void test_sizes(void);
 static void test_compress2(void);
 static void test_api(void);
@@ -190,6 +192,44 @@ data_fill(
 	/* The others a byte at a time. */
 	for (index = 0; index < length; index++)
 		buffer[index] = data_byte(kind, position + index);
+}
+
+/* Fills a buffer with bytes in which no three bytes in a row come twice, so that nothing in it can be a match. */
+static void
+data_fill_no_match(
+	unsigned char *buffer,
+	size_t length)
+{
+	unsigned char *seen;
+	uint64_t state;
+	size_t index;
+	unsigned trigram;
+	unsigned candidate;
+
+	/* A bit for each three bytes. */
+	seen = calloc(1U << 21, 1U);
+	if (seen == NULL) {
+		printf("out of memory\n");
+		exit(2);
+	}
+
+	/* Each byte is drawn until the three bytes it ends are new. */
+	state = 1U;
+	for (index = 0; index < length; index++) {
+		do {
+			state = data_hash(state);
+			candidate = (unsigned)(state & 0xffU);
+			trigram = candidate;
+			if (index >= 2U)
+				trigram = ((unsigned)buffer[index - 2U] << 16) | ((unsigned)buffer[index - 1U] << 8) | candidate;
+			else
+				trigram = 0x1000000U + index * 256U + candidate;
+		} while ((seen[(trigram & 0xffffffU) >> 3] & (1U << (trigram & 7U))) != 0U && index >= 2U);
+		buffer[index] = (unsigned char)candidate;
+		if (index >= 2U)
+			seen[(trigram & 0xffffffU) >> 3] |= (unsigned char)(1U << (trigram & 7U));
+	}
+	free(seen);
 }
 
 /* Appends to a growing buffer. */
@@ -471,6 +511,44 @@ test_cuts(void)
 	}
 }
 
+/* However the input and the room for output are cut, the same stream comes out (no flush is asked for). */
+static void
+test_cut_independence(void)
+{
+	static const size_t input_cuts[6] = {1U, 100U, 4096U, 40000U, 65536U, 1048576U};
+	static const size_t output_cuts[3] = {1U, 4096U, 1048576U};
+	static const int kinds[4] = {KIND_TEXT, KIND_MIXED, KIND_PERIOD_32769, KIND_RUNS};
+	static const int levels[2] = {1, 9};
+	struct bytes reference;
+	struct bytes out;
+	uint64_t total;
+	unsigned kind_index;
+	unsigned level_index;
+	unsigned input_index;
+	unsigned output_index;
+
+	/* Each cut against the stream of the whole input given at once. */
+	for (kind_index = 0; kind_index < 4U; kind_index++) {
+		for (level_index = 0; level_index < 2U; level_index++) {
+			total = 400000U;
+			compress_run(kinds[kind_index], total, levels[level_index], MAX_WBITS, 1048576U, 1048576U, 0, Z_NO_FLUSH, &reference);
+			for (input_index = 0; input_index < 6U; input_index++) {
+				for (output_index = 0; output_index < 3U; output_index++) {
+					/* A byte at a time on both sides is too many calls for the whole size. */
+					if (input_cuts[input_index] == 1U && output_cuts[output_index] == 1U)
+						continue;
+					compress_run(kinds[kind_index], total, levels[level_index], MAX_WBITS, input_cuts[input_index], output_cuts[output_index], 0, Z_NO_FLUSH, &out);
+					CHECK(out.length == reference.length && memcmp(out.data, reference.data, reference.length) == 0,
+					    "%s level %d: the cut %lu/%lu gave another stream (%lu bytes against %lu)", kind_names[kinds[kind_index]], levels[level_index],
+					    (unsigned long)input_cuts[input_index], (unsigned long)output_cuts[output_index], (unsigned long)out.length, (unsigned long)reference.length);
+					free(out.data);
+				}
+			}
+			free(reference.data);
+		}
+	}
+}
+
 /* The sizes around the places the blocks, the window and the pieces change. */
 static void
 test_sizes(void)
@@ -558,6 +636,23 @@ test_compress2(void)
 			}
 		}
 	}
+
+	/*
+	 * A stream that ends where a block fills has that block as its last one (no empty block after it): random
+	 * data with no three bytes repeated at level 1 is literals, a block of 16384 of them is stored, and level 0 stores
+	 * pieces of 65535.
+	 */
+	data = malloc(131070U);
+	packed = malloc(200000U);
+	data_fill_no_match(data, 131070U);
+	packed_length = 200000U;
+	error = compress2(packed, &packed_length, data, 3U * 16384U, 1);
+	CHECK(error == Z_OK && packed_length == 6U + 3U * 5U + 3U * 16384U, "three full blocks: %d, %lu bytes", error, packed_length);
+	packed_length = 200000U;
+	error = compress2(packed, &packed_length, data, 2U * 65535U, 0);
+	CHECK(error == Z_OK && packed_length == 6U + 2U * 5U + 2U * 65535U, "two full stored pieces: %d, %lu bytes", error, packed_length);
+	free(data);
+	free(packed);
 
 	/* The default level, and the bad ones. */
 	data = malloc(1000U);
@@ -1148,6 +1243,7 @@ main(
 	test_full_flush();
 	test_round_trips();
 	test_cuts();
+	test_cut_independence();
 	test_sizes();
 	test_compress2();
 	printf("%lu checks, %lu failures\n", test_checks, test_failures);
