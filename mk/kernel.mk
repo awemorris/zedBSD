@@ -45,7 +45,7 @@ KERN_SOURCES := \
 	src/kern/proc/thread.c \
 	src/kern/proc/robust.c \
 	src/kern/proc/robust-logic.c \
-	src/kern/sleep.c \
+	src/kern/power/sleep.c \
 	src/kern/block/buf.c \
 	src/kern/block/readahead.c \
 	src/kern/block/writeback.c \
@@ -76,7 +76,7 @@ KERN_SOURCES := \
 	src/kern/block/partition.c \
 	src/kern/klog.c \
 	src/kern/proc/ptrace.c \
-	src/kern/freeze.c \
+	src/kern/power/freeze.c \
 	src/kern/vfs/handle.c \
 	src/kern/vfs/record-lock.c \
 	src/kern/ipc/ipc-logic.c \
@@ -1549,10 +1549,10 @@ endif
 ifneq ($(filter y,$(CONFIG_KERN_THERMAL)),)
 KERN_CPPFLAGS += -DCONFIG_KERN_THERMAL=1
 KERN_SOURCES += \
-	src/kern/cpuperf.c \
-	src/kern/thermal.c \
-	src/kern/thermal-guard.c \
-	src/kern/thermal-device.c
+	src/kern/power/cpuperf.c \
+	src/kern/power/thermal.c \
+	src/kern/power/thermal-guard.c \
+	src/kern/power/thermal-device.c
 ifneq ($(filter y,$(CONFIG_DRIVER_ACPI)),)
 KERN_SOURCES += \
 	src/drivers/acpi/acpi-thermal.c
