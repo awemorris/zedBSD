@@ -7,13 +7,13 @@
 
 /*
  * The host check of the walk over a thread's robust mutex list
- * (src/kern/robust-logic.c).  The list lives in a fake memory of 64 KiB;
+ * (src/kern/proc/robust-logic.c).  The list lives in a fake memory of 64 KiB;
  * reads and writes can be made to fail at chosen addresses, and the wakes
  * are recorded.  Each expected value below follows from the rules of the
  * walk, not from a run of it.
  *
  * cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
- *    -Iinclude tests/robust-logic-host-test.c src/kern/robust-logic.c \
+ *    -Iinclude tests/robust-logic-host-test.c src/kern/proc/robust-logic.c \
  *    -o <out> && <out>
  */
 

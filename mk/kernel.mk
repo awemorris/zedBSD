@@ -20,7 +20,7 @@ KERN_SOURCES := \
 	src/kern/boot.c \
 	src/kern/vfs/fd-object.c \
 	src/kern/sysctl.c \
-	src/kern/resource.c \
+	src/kern/proc/resource.c \
 	src/kern/panic.c \
 	src/kern/entry.c \
 	src/kern/lock.c \
@@ -40,22 +40,22 @@ KERN_SOURCES := \
 	src/kern/dev/uncached.c \
 	src/kern/dev/irq.c \
 	src/kern/clock.c \
-	src/kern/timer.c \
+	src/kern/proc/timer.c \
 	src/kern/sched.c \
-	src/kern/thread.c \
-	src/kern/robust.c \
-	src/kern/robust-logic.c \
+	src/kern/proc/thread.c \
+	src/kern/proc/robust.c \
+	src/kern/proc/robust-logic.c \
 	src/kern/sleep.c \
 	src/kern/block/buf.c \
 	src/kern/block/readahead.c \
 	src/kern/block/writeback.c \
 	src/kern/vfs/poll.c \
-	src/kern/usync.c \
+	src/kern/proc/usync.c \
 	src/kern/block/disk.c \
 	src/kern/dev/device-io.c \
 	src/kern/block/io.c \
 	src/kern/vfs/inode.c \
-	src/kern/process.c \
+	src/kern/proc/process.c \
 	src/kern/block/block-identity.c \
 	src/kern/vfs/vfs.c \
 	src/kern/vfs/file.c \
@@ -75,7 +75,7 @@ KERN_SOURCES := \
 	src/kern/tty/text-display.c \
 	src/kern/block/partition.c \
 	src/kern/klog.c \
-	src/kern/ptrace.c \
+	src/kern/proc/ptrace.c \
 	src/kern/freeze.c \
 	src/kern/vfs/handle.c \
 	src/kern/vfs/record-lock.c \
@@ -87,14 +87,14 @@ KERN_SOURCES := \
 	src/kern/ipc/sysv-shm-logic.c \
 	src/kern/ipc/posix-mq.c \
 	src/kern/ipc/posix-mq-logic.c \
-	src/kern/cred.c \
-	src/kern/signal.c \
+	src/kern/proc/cred.c \
+	src/kern/proc/signal.c \
 	src/kern/vfs/cwdinfo.c \
 	src/kern/elf.c \
 	src/kern/exec.c \
 	src/kern/exec-args.c \
 	src/kern/exec-stack.c \
-	src/kern/sandbox.c \
+	src/kern/proc/sandbox.c \
 	src/kern/fault.c \
 	src/kern/user-probe.c \
 	src/kern/syscall.c \

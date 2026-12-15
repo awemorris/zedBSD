@@ -9,7 +9,7 @@
  * Runs the kernel's resource limits of a process on the host and checks the
  * stack limit (BUG-816).
  *
- * The kernel source src/kern/resource.c is included into this file, so the
+ * The kernel source src/kern/proc/resource.c is included into this file, so the
  * limit tables and resource_limit_set() run as they are built, over a process
  * this file lays out by hand.  Everything the file calls outside itself is
  * replaced here by a function that records the call or answers from a value
@@ -36,7 +36,7 @@
  * The last line is "resource-stack-host-test: PASS".
  */
 
-#include "../src/kern/resource.c"
+#include "../src/kern/proc/resource.c"
 
 int printf(const char *, ...);
 

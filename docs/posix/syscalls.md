@@ -170,7 +170,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `shmget` | sys/shm.h | XSI | supported | R | src/kern/ipc/sysv-shm.c: a new segment is 1 byte to 1 GiB (`EINVAL` outside); 128 segments exist at once (`ENOSPC`); an existing segment smaller than `size` gives `EINVAL`; the memory is backed by a file under `/dev/shm` that the kernel unlinks at once |
 | `shutdown` | sys/socket.h | Base | supported | P | declared, defined in libc (`src/libc/socket.c:603`); kernel call `shutdown` |
 | `sigaction` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:103`); kernel call `sigaction` |
-| `sigaltstack` | signal.h | XSI | supported | R | src/kern/signal.c, thread.c: per thread; used for handlers installed with `SA_ONSTACK`; copied to the child of `fork()`, cleared by `exec`, disabled in a new thread (the XSI rules) |
+| `sigaltstack` | signal.h | XSI | supported | R | src/kern/proc/signal.c, thread.c: per thread; used for handlers installed with `SA_ONSTACK`; copied to the child of `fork()`, cleared by `exec`, disabled in a new thread (the XSI rules) |
 | `sigpending` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:241`); kernel call `sigpending` |
 | `sigprocmask` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:199`); kernel call `sigprocmask` |
 | `sigsuspend` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:259`); kernel call `sigsuspend` |

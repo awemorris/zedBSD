@@ -9,7 +9,7 @@
  * Runs the kernel's exit of a process on the host and checks that every thread
  * of it hands its robust mutexes on (BUG-806).
  *
- * The kernel source src/kern/process.c is included into this file, so the
+ * The kernel source src/kern/proc/process.c is included into this file, so the
  * exit path runs as it is built, over processes this file lays out by hand.
  * Everything the exit path calls outside the file is replaced here by a
  * function that records the call.  The spin locks are replaced by ones that
@@ -40,7 +40,7 @@
  * The last line is "process-exit-robust-host-test: PASS".
  */
 
-#include "../src/kern/process.c"
+#include "../src/kern/proc/process.c"
 
 int printf(const char *, ...);
 void abort(void);

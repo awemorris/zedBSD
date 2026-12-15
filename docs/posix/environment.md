@@ -153,8 +153,8 @@ The terminal flags of `<termios.h>` are all defined (see [the header survey](hea
 
 | Item | Code | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- |
-| Ignored by default: `SIGCHLD`, `SIGCONT`, `SIGURG` (and `SIGWINCH`, an extension) | Base | supported | R | `signal_ignored_default` in src/kern/signal.c |
-| Stop by default: `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU` | Base | supported | R | src/kern/signal.c stop handling (the `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stop set) |
-| `SIGXCPU`, `SIGXFSZ`, `SIGVTALRM`, `SIGPROF` generated | Base | supported | R | references in src/kern/resource.c, syscall.c and sched.c; `RLIMIT_CPU` and `RLIMIT_FSIZE` default to infinity |
+| Ignored by default: `SIGCHLD`, `SIGCONT`, `SIGURG` (and `SIGWINCH`, an extension) | Base | supported | R | `signal_ignored_default` in src/kern/proc/signal.c |
+| Stop by default: `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU` | Base | supported | R | src/kern/proc/signal.c stop handling (the `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stop set) |
+| `SIGXCPU`, `SIGXFSZ`, `SIGVTALRM`, `SIGPROF` generated | Base | supported | R | references in src/kern/proc/resource.c, syscall.c and sched.c; `RLIMIT_CPU` and `RLIMIT_FSIZE` default to infinity |
 | Abnormal termination with a core file (`SIGQUIT`, `SIGILL`, `SIGABRT`, `SIGFPE`, `SIGSEGV`, `SIGBUS`, `SIGSYS`, `SIGTRAP`, `SIGXCPU`, `SIGXFSZ`) | Base | partial | R | the process terminates, but the kernel writes no core file; the standard allows this (implementation-defined actions), `WCOREDUMP` is defined in `<sys/wait.h>` |
 

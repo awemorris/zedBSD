@@ -49,17 +49,17 @@ Many functions that are Base carry a few XSI-marked sentences. They were collect
 | --- | --- | --- | --- |
 | `_XOPEN_SOURCE` 800 makes the XSI names visible | supported | P | the headers were preprocessed under `-D_XOPEN_SOURCE=800`; see [headers](headers.md) |
 | `%C` and `%S` conversions of `printf` and `scanf` families | supported | H | `src/libc/format.c` and `src/libc/scan.c` handle both (and, in `scanf`, the `m` flag and `%n$`); run in host tests against expected values |
-| Sticky directories: `unlink`, `unlinkat`, `rename`, `renameat`, `rmdir` fail with `EPERM` unless the caller owns the file or the directory; `S_ISVTX` in `chmod`, `mkdir`, `umask` | supported | R | `src/kern/cred.c` (the removal check); `userland/base/chmod/mode.c` accepts `t` |
-| `SIGXFSZ` when a write, `truncate`, `ftruncate`, `posix_fallocate` exceeds `RLIMIT_FSIZE`; `SIGXCPU` when `RLIMIT_CPU` is exceeded | supported | R | `src/kern/syscall.c` raises `SIGXFSZ`; `src/kern/resource.c` raises `SIGXCPU` once per second |
+| Sticky directories: `unlink`, `unlinkat`, `rename`, `renameat`, `rmdir` fail with `EPERM` unless the caller owns the file or the directory; `S_ISVTX` in `chmod`, `mkdir`, `umask` | supported | R | `src/kern/proc/cred.c` (the removal check); `userland/base/chmod/mode.c` accepts `t` |
+| `SIGXFSZ` when a write, `truncate`, `ftruncate`, `posix_fallocate` exceeds `RLIMIT_FSIZE`; `SIGXCPU` when `RLIMIT_CPU` is exceeded | supported | R | `src/kern/syscall.c` raises `SIGXFSZ`; `src/kern/proc/resource.c` raises `SIGXCPU` once per second |
 | `NLSPATH` in `catopen` and the `gettext` family | supported | R | `src/libc/catalog.c` reads `NLSPATH` |
 | `NLSPATH` for the messages of every utility | partial | R | only the `gettext` command uses message catalogs; the other utilities print English messages. Translated catalogs for the utilities are not planned (`catopen`, `catgets` and `gencat` are present) |
-| `exec`: alternate stack cleared, `ST_NOSUID` filesystems give no set-id privilege, mapped shared memory not inherited | supported | R | `src/kern/signal.c` clears the alternate stack; `src/kern/exec.c` honors `MNT_NOSUID` |
+| `exec`: alternate stack cleared, `ST_NOSUID` filesystems give no set-id privilege, mapped shared memory not inherited | supported | R | `src/kern/proc/signal.c` clears the alternate stack; `src/kern/exec.c` honors `MNT_NOSUID` |
 | `exec`: the nice value is kept | supported | P | the process record keeps `nice_value`; not run |
 | `fork` and `_Exit`: `semadj` values cleared and applied | supported | R | `src/kern/ipc/sysv-ipc.c`: the undo records belong to the process that made them, so a forked child starts with none, and a process's records are applied when it ends (kept across `exec`) |
 | `fork`: interval timers reset in the child | not examined | - | not read in this survey |
-| `_Exit`: attached shared memory detached; `SA_NOCLDWAIT` honored for the parent | supported | R | the mappings die with the address space; `src/kern/process.c` honors `SA_NOCLDWAIT` |
-| `waitpid`, `wait`, `waitid`: `WCONTINUED`, `WIFCONTINUED` | supported | R | `src/kern/process.c` handles `WCONTINUED` |
-| `sigaction`: `SA_ONSTACK`, `SA_NOCLDWAIT`, `si_errno` | supported | R | `src/kern/signal.c`, `src/kern/syscall.c` |
+| `_Exit`: attached shared memory detached; `SA_NOCLDWAIT` honored for the parent | supported | R | the mappings die with the address space; `src/kern/proc/process.c` honors `SA_NOCLDWAIT` |
+| `waitpid`, `wait`, `waitid`: `WCONTINUED`, `WIFCONTINUED` | supported | R | `src/kern/proc/process.c` handles `WCONTINUED` |
+| `sigaction`: `SA_ONSTACK`, `SA_NOCLDWAIT`, `si_errno` | supported | R | `src/kern/proc/signal.c`, `src/kern/syscall.c` |
 | `close` of the manager side of a pseudo-terminal sends `SIGHUP` to the controlling process | supported | R | `src/kern/tty/tty.c` sends `SIGHUP` to the process group; not run |
 | `open`: `O_SYNC` on regular files even without the Synchronized I/O option | supported | R | `src/kern/vfs/file.c` |
 | `mmap`: `MAP_FIXED` | supported | R | `src/kern/syscall.c` |
