@@ -804,6 +804,24 @@ kern_platform_reboot(
 }
 
 /*
+ * Resets the machine after a panic: arms the watchdog as the fallback,
+ * then asks the firmware.  It takes no lock and writes no log.
+ */
+void
+kern_platform_panic_reset(
+	void)
+{
+	/* Arms the fallback first: the firmware's call may never return. */
+	arm_reset_watchdog();
+
+	/* Halts with interrupts disabled in case the reset request returns; the watchdog then resets the SoC. */
+	hal_reset();
+	(void)hal_irq_disable();
+	for (;;)
+		hal_halt();
+}
+
+/*
  * Publishes the initial ramdisk the loader read as a disk.
  *
  * Returns 0, ENOENT when the loader read none, or another errno.
