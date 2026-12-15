@@ -6,7 +6,7 @@
  */
 
 /*
- * The wire readers of the executor's video decode (see vk-video-wire.h):
+ * The wire readers of the executor's video decode and encode (see vk-video-wire.h):
  * the chain of records a structure carries, the profile, picture resource
  * and reference slot structures, the H.264 and H.265 parameter set add
  * records, and the parameters object the sets move into.
@@ -59,12 +59,17 @@ static void xe_video_read_slice_offsets(struct i915_wire_reader *reader, struct 
 static void xe_video_skip_bytes(struct i915_wire_reader *reader, uint64_t bytes);
 static void xe_video_skip_words(struct i915_wire_reader *reader, uint32_t words);
 static void xe_video_skip_items(struct i915_wire_reader *reader, uint64_t count, uint64_t bytes_each);
-static void xe_video_skip_encode_add(struct i915_wire_reader *reader);
-static void xe_video_skip_encode_create(struct i915_wire_reader *reader, uint32_t depth);
-static void xe_video_skip_encode_rate_control(struct i915_wire_reader *reader, uint32_t depth);
-static void xe_video_skip_encode_picture(struct i915_wire_reader *reader, uint32_t depth);
-static void xe_video_skip_encode_slices(struct i915_wire_reader *reader, uint32_t depth);
-static void xe_video_skip_encode_lists(struct i915_wire_reader *reader);
+static void xe_video_read_encode_create(struct i915_wire_reader *reader, struct xe_video_chain *chain, uint32_t depth);
+static void xe_video_read_encode_session(struct i915_wire_reader *reader, struct xe_video_chain *chain);
+static void xe_video_read_encode_quality(struct i915_wire_reader *reader, struct xe_video_chain *chain);
+static void xe_video_read_encode_get(struct i915_wire_reader *reader, struct xe_video_chain *chain);
+static void xe_video_read_encode_rate_control(struct i915_wire_reader *reader, struct xe_video_chain *chain, uint32_t depth);
+static void xe_video_read_encode_slot(struct i915_wire_reader *reader, struct xe_video_chain *chain);
+static void xe_video_read_encode_picture(struct i915_wire_reader *reader, struct xe_video_chain *chain, uint32_t depth);
+static void xe_video_read_encode_slices(struct i915_wire_reader *reader, struct xe_video_encode_picture *picture, uint32_t depth);
+static void xe_video_read_encode_slice(struct i915_wire_reader *reader, struct xe_video_encode_slice *slice, uint32_t depth);
+static void xe_video_read_encode_lists(struct i915_wire_reader *reader, struct xe_video_encode_picture *picture);
+static uint32_t xe_video_read_encode_operations(struct i915_wire_reader *reader, uint64_t bytes_each);
 static int xe_video_count_fits(struct i915_wire_reader *reader, uint64_t count);
 static void xe_video_read_sps(struct i915_wire_reader *reader, struct xe_video_sps *sps);
 static void xe_video_read_pps(struct i915_wire_reader *reader, struct xe_video_pps *pps);
@@ -132,8 +137,9 @@ drv_xe_video_read_profile(
 }
 
 /*
- * Decides whether a profile is a decode profile the executor takes, or why
- * not, in the standard's order.
+ * Decides whether a profile is one the executor takes (an H.264 or H.265
+ * decode profile or an H.264 encode profile), or why not, in the
+ * standard's order.
  */
 int32_t
 drv_xe_video_profile_result(
@@ -143,8 +149,10 @@ drv_xe_video_profile_result(
 	uint32_t chroma_depth,
 	const struct xe_video_chain *chain)
 {
-	/* H.264 and H.265 decode are the operations; encode is not offered. */
-	if (operation != XE_VIDEO_OP_DECODE_H264 && operation != XE_VIDEO_OP_DECODE_H265)
+	/* H.264 and H.265 decode and H.264 encode are the operations. */
+	if (operation != XE_VIDEO_OP_DECODE_H264 &&
+	    operation != XE_VIDEO_OP_DECODE_H265 &&
+	    operation != XE_VIDEO_OP_ENCODE_H264)
 		return XE_VIDEO_ERROR_OPERATION;
 
 	/* 8-bit 4:2:0 is the one format. */
@@ -154,6 +162,17 @@ drv_xe_video_profile_result(
 	/* The H.265 record must be there and name Main. */
 	if (operation == XE_VIDEO_OP_DECODE_H265) {
 		if (!chain->has_h265_profile || chain->profile_idc != XE_VIDEO_H265_PROFILE_MAIN)
+			return XE_VIDEO_ERROR_CODEC;
+		return 0;
+	}
+
+	/* The H.264 encode record must be there and name Baseline, Main or High. */
+	if (operation == XE_VIDEO_OP_ENCODE_H264) {
+		if (!chain->has_h264_encode_profile)
+			return XE_VIDEO_ERROR_CODEC;
+		if (chain->profile_idc != XE_VIDEO_PROFILE_BASELINE &&
+		    chain->profile_idc != XE_VIDEO_PROFILE_MAIN &&
+		    chain->profile_idc != XE_VIDEO_PROFILE_HIGH)
 			return XE_VIDEO_ERROR_CODEC;
 		return 0;
 	}
@@ -615,7 +634,7 @@ drv_xe_video_parameters_take(
 	if (chain->add_error != 0)
 		return chain->add_error;
 
-	/* Moves the sets of the object's codec. */
+	/* Moves the sets of the object's codec; an H.264 encode object holds H.264 sets as a decode one does. */
 	if (parameters->codec == XE_VIDEO_CODEC_H265)
 		error = xe_video_h265_take(parameters, chain, replace);
 	else
@@ -840,12 +859,13 @@ xe_video_read_fields(
 		chain->usage_hints = drv_i915_wire_read_u32(reader);
 		break;
 	case XE_VIDEO_TYPE_PROFILE_LIST:
-		/* [count][array]{profile}: every profile must be one the decoder takes; the first refusal is kept. */
+		/* [count][array]{profile}: every profile must be one the executor takes; the first refusal is kept and the operations of the others are collected. */
 		chain->has_profile_list = 1;
 		(void)drv_i915_wire_read_u32(reader);
 		count = drv_i915_wire_read_u64(reader);
 		chain->profile_count = (uint32_t)count;
 		chain->profiles_supported = 1;
+		chain->profile_ops = 0U;
 		for (item = 0U;
 		     item < count && reader->error == 0;
 		     item++) {
@@ -860,6 +880,14 @@ xe_video_read_fields(
 			if (result != 0 && chain->profiles_supported) {
 				chain->profiles_supported = 0;
 				chain->profile_error = result;
+			}
+			if (result == 0) {
+				if (codec == XE_VIDEO_CODEC_H265)
+					chain->profile_ops |= XE_VIDEO_OP_DECODE_H265;
+				else if (codec == XE_VIDEO_CODEC_H264_ENCODE)
+					chain->profile_ops |= XE_VIDEO_OP_ENCODE_H264;
+				else
+					chain->profile_ops |= XE_VIDEO_OP_DECODE_H264;
 			}
 		}
 		break;
@@ -918,36 +946,40 @@ xe_video_read_fields(
 		xe_video_read_slice_offsets(reader, chain);
 		break;
 	case XE_VIDEO_TYPE_H264_ENCODE_PROFILE:
-		/* An encode profile's idc, which only tells the profile's operation is not offered. */
-		(void)drv_i915_wire_read_u32(reader);
+		/* The encode profile's idc. */
+		chain->has_h264_encode_profile = 1;
+		chain->profile_idc = drv_i915_wire_read_u32(reader);
 		break;
 	case XE_VIDEO_TYPE_ENCODE_USAGE:
 		/* The usage hints, content hints and tuning mode. */
-		xe_video_skip_words(reader, 3U);
+		chain->has_encode_usage = 1;
+		chain->encode_usage_hints = drv_i915_wire_read_u32(reader);
+		chain->encode_content_hints = drv_i915_wire_read_u32(reader);
+		chain->encode_tuning_mode = drv_i915_wire_read_u32(reader);
 		break;
 	case XE_VIDEO_TYPE_H264_ENCODE_SESSION_CREATE:
 		/* Whether a level bound is named, and the level. */
-		xe_video_skip_words(reader, 2U);
+		xe_video_read_encode_session(reader, chain);
 		break;
 	case XE_VIDEO_TYPE_H264_ENCODE_PARAMETERS_CREATE:
 		/* The capacity, then the add record the create carries, if any. */
-		xe_video_skip_encode_create(reader, depth);
+		xe_video_read_encode_create(reader, chain, depth);
 		break;
 	case XE_VIDEO_TYPE_H264_ENCODE_PARAMETERS_ADD:
-		/* The sets added. */
-		xe_video_skip_encode_add(reader);
+		/* The sets added, in the decode form. */
+		drv_xe_video_read_add(reader, chain);
 		break;
 	case XE_VIDEO_TYPE_H264_ENCODE_PARAMETERS_GET:
 		/* Which sets are written, and the ids of the ones asked for. */
-		xe_video_skip_words(reader, 4U);
+		xe_video_read_encode_get(reader, chain);
 		break;
 	case XE_VIDEO_TYPE_ENCODE_QUALITY_LEVEL:
 		/* The quality level. */
-		xe_video_skip_words(reader, 1U);
+		xe_video_read_encode_quality(reader, chain);
 		break;
 	case XE_VIDEO_TYPE_ENCODE_RATE_CONTROL:
 		/* The rate control mode, its layers and the buffer parameters. */
-		xe_video_skip_encode_rate_control(reader, depth);
+		xe_video_read_encode_rate_control(reader, chain, depth);
 		break;
 	case XE_VIDEO_TYPE_ENCODE_RATE_LAYER:
 		/* One layer's bit rates and frame rate. */
@@ -967,13 +999,11 @@ xe_video_read_fields(
 		break;
 	case XE_VIDEO_TYPE_H264_ENCODE_DPB_SLOT:
 		/* [present]{seven words}: the reference's encode information. */
-		present = drv_i915_wire_read_u64(reader);
-		if (present != 0U)
-			xe_video_skip_words(reader, 7U);
+		xe_video_read_encode_slot(reader, chain);
 		break;
 	case XE_VIDEO_TYPE_H264_ENCODE_PICTURE:
 		/* The slice entries, the picture and the prefix NAL flag. */
-		xe_video_skip_encode_picture(reader, depth);
+		xe_video_read_encode_picture(reader, chain, depth);
 		break;
 	default:
 		/* A structure the library does not write here. */
@@ -1129,41 +1159,20 @@ xe_video_skip_items(
 	xe_video_skip_bytes(reader, count * bytes_each);
 }
 
-/* Reads an H.264 encode add record's sets, which have the decode form, and drops them. */
+/* Reads an H.264 encode parameters create record: [max sequence sets][max picture sets][present]{add record}. */
 static void
-xe_video_skip_encode_add(
-	struct i915_wire_reader *reader)
-{
-	struct xe_video_chain *scratch;
-
-	/* A reader that has failed reads nothing more. */
-	if (reader->error != 0)
-		return;
-
-	/* The sets are read into a chain of their own, which is on the heap because it is large. */
-	scratch = kern_calloc(1U, sizeof(*scratch));
-	if (scratch == NULL) {
-		reader->error = 1;
-		return;
-	}
-
-	/* Reads the sets to their end and frees them. */
-	drv_xe_video_read_add(reader, scratch);
-	drv_xe_video_chain_free(scratch);
-	kern_free(scratch);
-}
-
-/* Reads an H.264 encode parameters create record and drops it. */
-static void
-xe_video_skip_encode_create(
+xe_video_read_encode_create(
 	struct i915_wire_reader *reader,
+	struct xe_video_chain *chain,
 	uint32_t depth)
 {
 	uint64_t present;
 	uint32_t type;
 
 	/* The capacity of the sequence and picture sets. */
-	xe_video_skip_words(reader, 2U);
+	chain->has_h264_encode_create = 1;
+	chain->max_sps = drv_i915_wire_read_u32(reader);
+	chain->max_pps = drv_i915_wire_read_u32(reader);
 
 	/* The add record the create carries, if any: its type, chain and fields. */
 	present = drv_i915_wire_read_u64(reader);
@@ -1173,22 +1182,71 @@ xe_video_skip_encode_create(
 	if (type != XE_VIDEO_TYPE_H264_ENCODE_PARAMETERS_ADD)
 		reader->error = 1;
 	xe_video_read_nested(reader, depth + 1U);
-	xe_video_skip_encode_add(reader);
+	drv_xe_video_read_add(reader, chain);
 }
 
-/* Reads an encode rate control record and drops it: [mode][flags][count][layers][two words]. */
+/* Reads an H.264 encode session create record: [use max level][max level]. */
 static void
-xe_video_skip_encode_rate_control(
+xe_video_read_encode_session(
 	struct i915_wire_reader *reader,
+	struct xe_video_chain *chain)
+{
+	/* Whether a level bound is named, and the level. */
+	chain->has_h264_encode_session = 1;
+	chain->encode_use_max_level = drv_i915_wire_read_u32(reader);
+	chain->encode_max_level = drv_i915_wire_read_u32(reader);
+}
+
+/* Reads an encode quality level record: [quality level]. */
+static void
+xe_video_read_encode_quality(
+	struct i915_wire_reader *reader,
+	struct xe_video_chain *chain)
+{
+	/* The selected level. */
+	chain->has_quality_level = 1;
+	chain->quality_level = drv_i915_wire_read_u32(reader);
+}
+
+/* Reads an H.264 encode parameters get record: [write sequence set][write picture set][sequence id][picture id]. */
+static void
+xe_video_read_encode_get(
+	struct i915_wire_reader *reader,
+	struct xe_video_chain *chain)
+{
+	/* Which sets are written, and the ids of the ones asked for. */
+	chain->has_h264_encode_get = 1;
+	chain->write_std_sps = drv_i915_wire_read_u32(reader);
+	chain->write_std_pps = drv_i915_wire_read_u32(reader);
+	chain->get_sps_id = drv_i915_wire_read_u32(reader);
+	chain->get_pps_id = drv_i915_wire_read_u32(reader);
+}
+
+/*
+ * Reads an encode rate control record: [flags][mode][layer count][count]
+ * [layers: type, chain, 24 bytes][buffer size][initial fullness].  The
+ * layers are read to their end and dropped; their number is kept.
+ */
+static void
+xe_video_read_encode_rate_control(
+	struct i915_wire_reader *reader,
+	struct xe_video_chain *chain,
 	uint32_t depth)
 {
 	uint64_t count;
 	uint64_t item;
 	uint32_t type;
 
-	/* The mode, the layer count the record repeats, and the layers' count. */
-	xe_video_skip_words(reader, 3U);
+	/* The flags, the mode, the layer count the record repeats, and the layers' count. */
+	chain->has_rate_control = 1;
+	chain->rate_control_flags = drv_i915_wire_read_u32(reader);
+	chain->rate_control_mode = drv_i915_wire_read_u32(reader);
+	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
+	chain->rate_layer_count = (uint32_t)count;
+
+	/* A count past the bytes left is malformed. */
+	xe_video_count_fits(reader, count);
 
 	/* Each layer: its type, its chain, then the rates. */
 	for (item = 0U;
@@ -1205,94 +1263,189 @@ xe_video_skip_encode_rate_control(
 	xe_video_skip_words(reader, 2U);
 }
 
-/* Reads an H.264 encode picture record and drops it. */
+/* Reads an H.264 encode DPB slot record: [present]{flags, type, FrameNum, PicOrderCnt, three words}. */
 static void
-xe_video_skip_encode_picture(
+xe_video_read_encode_slot(
 	struct i915_wire_reader *reader,
-	uint32_t depth)
+	struct xe_video_chain *chain)
 {
 	uint64_t present;
-	uint64_t lists;
+
+	/* A slot without reference information carries nothing more. */
+	present = drv_i915_wire_read_u64(reader);
+	if (present == 0U)
+		return;
+
+	/* The flags, the frame number and the order count; the picture type and the long term fields are dropped. */
+	chain->has_reference = 1;
+	chain->reference_flags = drv_i915_wire_read_u32(reader);
+	(void)drv_i915_wire_read_u32(reader);
+	chain->frame_num = drv_i915_wire_read_u32(reader);
+	chain->poc[0] = (int32_t)drv_i915_wire_read_u32(reader);
+	chain->poc[1] = 0;
+	xe_video_skip_words(reader, 3U);
+}
+
+/*
+ * Reads an H.264 encode picture record: [slice entries][present]{std
+ * picture: eight words, [present]{reference lists}}[prefix NAL unit flag].
+ */
+static void
+xe_video_read_encode_picture(
+	struct i915_wire_reader *reader,
+	struct xe_video_chain *chain,
+	uint32_t depth)
+{
+	struct xe_video_encode_picture *picture;
+	uint64_t present;
+
+	/* The record replaces an earlier one. */
+	picture = &chain->encode_picture;
+	kern_memset(picture, 0, sizeof(*picture));
+	chain->has_encode_picture = 1;
 
 	/* The slice entries. */
-	xe_video_skip_encode_slices(reader, depth);
+	xe_video_read_encode_slices(reader, picture, depth);
 
 	/* The picture's std information, if any: eight words, then the reference lists, if any. */
 	present = drv_i915_wire_read_u64(reader);
 	if (present != 0U) {
-		xe_video_skip_words(reader, 8U);
-		lists = drv_i915_wire_read_u64(reader);
-		if (lists != 0U)
-			xe_video_skip_encode_lists(reader);
+		picture->has_std = 1;
+		picture->flags = drv_i915_wire_read_u32(reader);
+		picture->sps_id = drv_i915_wire_read_u32(reader);
+		picture->pps_id = drv_i915_wire_read_u32(reader);
+		picture->idr_pic_id = drv_i915_wire_read_u32(reader);
+		picture->primary_pic_type = drv_i915_wire_read_u32(reader);
+		picture->frame_num = drv_i915_wire_read_u32(reader);
+		picture->poc = (int32_t)drv_i915_wire_read_u32(reader);
+		picture->temporal_id = drv_i915_wire_read_u32(reader);
+		present = drv_i915_wire_read_u64(reader);
+		if (present != 0U)
+			xe_video_read_encode_lists(reader, picture);
 	}
 
 	/* The flag that asks for a prefix NAL unit. */
-	xe_video_skip_words(reader, 1U);
+	picture->prefix_nalu = drv_i915_wire_read_u32(reader);
 }
 
-/* Reads the slice entries of an encode picture: [count][array]{type, chain, qp, header}. */
+/*
+ * Reads the slice entries of an encode picture: [count][array]{type, chain,
+ * qp, header}.  The first entry is kept; the others are read and dropped,
+ * and their number is in the count the picture keeps.
+ */
 static void
-xe_video_skip_encode_slices(
+xe_video_read_encode_slices(
 	struct i915_wire_reader *reader,
+	struct xe_video_encode_picture *picture,
 	uint32_t depth)
 {
+	struct xe_video_encode_slice dropped;
 	uint64_t count;
 	uint64_t item;
-	uint64_t present;
-	uint32_t type;
 
 	/* The entry count; each entry has at least its type and its link. */
 	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
+	picture->slice_count = (uint32_t)count;
 
 	/* A count past the bytes left is malformed. */
 	xe_video_count_fits(reader, count);
 
-	/* Each entry: its type, its chain, its constant quantizer and its std header. */
+	/* Keeps the entries that fit and drops the rest. */
 	for (item = 0U;
 	     item < count && reader->error == 0;
 	     item++) {
-		type = drv_i915_wire_read_u32(reader);
-		if (type != XE_VIDEO_TYPE_H264_ENCODE_NALU_SLICE)
-			reader->error = 1;
-		xe_video_read_nested(reader, depth + 1U);
-		xe_video_skip_words(reader, 1U);
-		present = drv_i915_wire_read_u64(reader);
-		if (present != 0U) {
-			/* The header's eight words, then its weight table, which the executor does not take. */
-			xe_video_skip_words(reader, 8U);
-			present = drv_i915_wire_read_u64(reader);
-			if (present != 0U)
-				reader->error = 1;
-		}
+		if (item < XE_VIDEO_ENCODE_MAX_SLICES)
+			xe_video_read_encode_slice(reader, &picture->slice, depth);
+		else
+			xe_video_read_encode_slice(reader, &dropped, depth);
 	}
 }
 
-/* Reads the reference lists of an encode picture: three words, the two 32-byte lists, then three operation arrays. */
+/*
+ * Reads one slice entry: [type][chain][constant qp][present]{std slice
+ * header: eight words, [present]{weight table}}.  A weight table is not
+ * taken: it fails the stream.
+ */
 static void
-xe_video_skip_encode_lists(
-	struct i915_wire_reader *reader)
+xe_video_read_encode_slice(
+	struct i915_wire_reader *reader,
+	struct xe_video_encode_slice *slice,
+	uint32_t depth)
+{
+	uint64_t present;
+	uint32_t type;
+
+	/* The entry's type and chain, whose records the executor does not use. */
+	kern_memset(slice, 0, sizeof(*slice));
+	type = drv_i915_wire_read_u32(reader);
+	if (type != XE_VIDEO_TYPE_H264_ENCODE_NALU_SLICE)
+		reader->error = 1;
+	xe_video_read_nested(reader, depth + 1U);
+
+	/* The constant quantizer and the std header, if any. */
+	slice->constant_qp = (int32_t)drv_i915_wire_read_u32(reader);
+	present = drv_i915_wire_read_u64(reader);
+	if (present == 0U)
+		return;
+	slice->has_header = 1;
+	slice->flags = drv_i915_wire_read_u32(reader);
+	slice->first_mb_in_slice = drv_i915_wire_read_u32(reader);
+	slice->slice_type = drv_i915_wire_read_u32(reader);
+	slice->slice_alpha_c0_offset_div2 = (int32_t)drv_i915_wire_read_u32(reader);
+	slice->slice_beta_offset_div2 = (int32_t)drv_i915_wire_read_u32(reader);
+	slice->slice_qp_delta = (int32_t)drv_i915_wire_read_u32(reader);
+	slice->cabac_init_idc = drv_i915_wire_read_u32(reader);
+	slice->disable_deblocking_filter_idc = drv_i915_wire_read_u32(reader);
+
+	/* The weight table, which the executor does not take. */
+	present = drv_i915_wire_read_u64(reader);
+	if (present != 0U)
+		reader->error = 1;
+}
+
+/*
+ * Reads the reference lists of an encode picture: [flags][active L0 - 1]
+ * [active L1 - 1][RefPicList0: 32 bytes][RefPicList1: 32 bytes] then three
+ * operation arrays.  RefPicList1 and the operations are read to their end
+ * and dropped; the number of each kind of operation is kept.
+ */
+static void
+xe_video_read_encode_lists(
+	struct i915_wire_reader *reader,
+	struct xe_video_encode_picture *picture)
+{
+	/* The flags, the two active counts and RefPicList0. */
+	picture->has_lists = 1;
+	picture->lists_flags = drv_i915_wire_read_u32(reader);
+	picture->num_ref_idx_l0_active_minus1 = drv_i915_wire_read_u32(reader);
+	picture->num_ref_idx_l1_active_minus1 = drv_i915_wire_read_u32(reader);
+	i915_vkc_read_bytes(reader, picture->list0, sizeof(picture->list0));
+
+	/* RefPicList1, which a P picture does not use. */
+	xe_video_skip_bytes(reader, XE_VIDEO_ENCODE_LIST_ENTRIES);
+
+	/* The list 0 and list 1 modification operations (three words each) and the marking operations (five words each). */
+	picture->list0_operations = xe_video_read_encode_operations(reader, 12U);
+	picture->list1_operations = xe_video_read_encode_operations(reader, 12U);
+	picture->marking_operations = xe_video_read_encode_operations(reader, 20U);
+}
+
+/* Reads one operation array of the reference lists, [count][count][array], drops the operations and returns how many there were. */
+static uint32_t
+xe_video_read_encode_operations(
+	struct i915_wire_reader *reader,
+	uint64_t bytes_each)
 {
 	uint64_t count;
 
-	/* The flags and the two active counts, and the two initial lists. */
-	xe_video_skip_words(reader, 3U);
-	xe_video_skip_bytes(reader, 64U);
-
-	/* The list 0 modification operations: three words each. */
-	xe_video_skip_words(reader, 1U);
+	/* The count, which the bytes left must be able to hold. */
+	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
-	xe_video_skip_items(reader, count, 12U);
+	xe_video_skip_items(reader, count, bytes_each);
 
-	/* The list 1 modification operations: three words each. */
-	xe_video_skip_words(reader, 1U);
-	count = drv_i915_wire_read_u64(reader);
-	xe_video_skip_items(reader, count, 12U);
-
-	/* The marking operations: five words each. */
-	xe_video_skip_words(reader, 1U);
-	count = drv_i915_wire_read_u64(reader);
-	xe_video_skip_items(reader, count, 20U);
+	/* Reports the number the record named. */
+	return (uint32_t)count;
 }
 
 /* Fails the stream when a count names more items than the stream has bytes, which every item takes at least one of. */

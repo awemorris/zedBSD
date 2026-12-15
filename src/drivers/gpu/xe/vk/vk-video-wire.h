@@ -6,12 +6,12 @@
  */
 
 /*
- * The wire readers of the executor's video decode: what libvulkan's video
- * encoders (userland/desktop/libvulkan/video.c) write for a profile, a
- * picture resource, a reference slot, a parameters create or update and
- * the chained records that carry the codec's own fields, read back into
- * the records the executor works with, and the parameters object that
- * holds the H.264 and H.265 sets those calls add.
+ * The wire readers of the executor's video decode and encode: what
+ * libvulkan's video encoders (userland/desktop/libvulkan/video.c) write for
+ * a profile, a picture resource, a reference slot, a parameters create or
+ * update and the chained records that carry the codec's own fields, read
+ * back into the records the executor works with, and the parameters object
+ * that holds the H.264 and H.265 sets those calls add.
  *
  * Nothing here touches hardware or the session: a reader marks the
  * stream failed (reader->error) on a malformed or truncated record and the
@@ -73,7 +73,7 @@ struct i915_wire_reader;
  */
 #define XE_VIDEO_H265_GRANULARITY	64U
 
-/* The codec of a profile, a session or a parameters object; encode is named only so a profile of it is told apart. */
+/* The codec of a profile, a session or a parameters object: H.264 decode, H.265 decode and H.264 encode. */
 #define XE_VIDEO_CODEC_H264		1U
 #define XE_VIDEO_CODEC_H265		2U
 #define XE_VIDEO_CODEC_H264_ENCODE	3U
@@ -115,8 +115,8 @@ struct i915_wire_reader;
 #define XE_VIDEO_TYPE_H265_DPB_SLOT		1000187005U
 
 /*
- * The H.264 encode structure types: the executor does not encode, but the
- * wire of a query or a create names them and the readers skip them.
+ * The H.264 encode structure types: the records of an encode profile,
+ * session, parameters object, query, rate control and picture.
  */
 #define XE_VIDEO_TYPE_H264_ENCODE_CAPABILITIES		1000038000U
 #define XE_VIDEO_TYPE_H264_ENCODE_PARAMETERS_CREATE	1000038001U
@@ -154,7 +154,39 @@ struct i915_wire_reader;
 #define XE_VIDEO_DPB_AND_OUTPUT_COINCIDE	0x1U
 #define XE_VIDEO_USAGE_DECODE_DST		0x400U
 #define XE_VIDEO_USAGE_DECODE_DPB		0x1000U
+#define XE_VIDEO_USAGE_ENCODE_DST		0x2000U
+#define XE_VIDEO_USAGE_ENCODE_SRC		0x4000U
+#define XE_VIDEO_USAGE_ENCODE_DPB		0x8000U
 #define XE_VIDEO_CONTROL_RESET			0x1U
+
+/*
+ * The encode limits: one slice a frame (the first entry of a picture
+ * record is kept, the count is kept to refuse the others), one L0
+ * reference, and the quality levels and rate control modes the device
+ * offers (one level; VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DEFAULT_KHR 0 and
+ * _DISABLED_BIT_KHR 1, both constant QP).
+ */
+#define XE_VIDEO_ENCODE_MAX_SLICES		1U
+#define XE_VIDEO_ENCODE_MAX_L0			1U
+#define XE_VIDEO_ENCODE_QUALITY_LEVELS		1U
+#define XE_VIDEO_ENCODE_RATE_DEFAULT		0U
+#define XE_VIDEO_ENCODE_RATE_DISABLED		1U
+
+/* The length of an H.264 reference list of the encode picture's lists (STD_VIDEO_H264_MAX_NUM_LIST_REF). */
+#define XE_VIDEO_ENCODE_LIST_ENTRIES		32U
+
+/*
+ * VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR and the feedback a pool of it
+ * may ask for (VkVideoEncodeFeedbackFlagBitsKHR): the bitstream's offset,
+ * the bytes written and whether the encoder overrode a parameter.  The
+ * structure that names them (VkQueryPoolVideoEncodeFeedbackCreateInfoKHR)
+ * is chained to a pool's create.
+ */
+#define XE_VIDEO_QUERY_ENCODE_FEEDBACK		1000299000U
+#define XE_VIDEO_TYPE_ENCODE_FEEDBACK_POOL	1000299005U
+#define XE_VIDEO_FEEDBACK_OFFSET		0x1U
+#define XE_VIDEO_FEEDBACK_BYTES			0x2U
+#define XE_VIDEO_FEEDBACK_OVERRIDES		0x4U
 
 /* VkQueryResultStatusKHR: a decode that ran, and one that was skipped. */
 #define XE_VIDEO_STATUS_COMPLETE		1
@@ -197,6 +229,57 @@ struct xe_video_slot_info {
 	int32_t poc[2];
 };
 
+/*
+ * The first slice entry of an H.264 encode picture record
+ * (VkVideoEncodeH264NaluSliceInfoKHR): its constant QP and, when the entry
+ * names one, its StdVideoEncodeH264SliceHeader.  The values are as the
+ * stream carried them; the encode checks them (vk-video-vdenc.h).
+ */
+struct xe_video_encode_slice {
+	int32_t constant_qp;
+	int has_header;
+	uint32_t flags;
+	uint32_t first_mb_in_slice;
+	uint32_t slice_type;
+	int32_t slice_alpha_c0_offset_div2;
+	int32_t slice_beta_offset_div2;
+	int32_t slice_qp_delta;
+	uint32_t cabac_init_idc;
+	uint32_t disable_deblocking_filter_idc;
+};
+
+/*
+ * An H.264 encode picture record (VkVideoEncodeH264PictureInfoKHR), as
+ * read: how many slice entries it named and the first one, its
+ * StdVideoEncodeH264PictureInfo when present (flags bit 0 IdrPicFlag, bit
+ * 1 is_reference, as libvulkan packs them), and, when the picture names
+ * them, its reference lists: the active counts, RefPicList0 (DPB slot
+ * indexes, 0xff for none) and the number of each kind of operation, whose
+ * operations the encoder does not take.
+ */
+struct xe_video_encode_picture {
+	uint32_t slice_count;
+	struct xe_video_encode_slice slice;
+	int has_std;
+	uint32_t flags;
+	uint32_t sps_id;
+	uint32_t pps_id;
+	uint32_t idr_pic_id;
+	uint32_t primary_pic_type;
+	uint32_t frame_num;
+	int32_t poc;
+	uint32_t temporal_id;
+	int has_lists;
+	uint32_t lists_flags;
+	uint32_t num_ref_idx_l0_active_minus1;
+	uint32_t num_ref_idx_l1_active_minus1;
+	uint8_t list0[XE_VIDEO_ENCODE_LIST_ENTRIES];
+	uint32_t list0_operations;
+	uint32_t list1_operations;
+	uint32_t marking_operations;
+	uint32_t prefix_nalu;
+};
+
 /* One H.265 sequence set of a parameters object or of an add record; the sets are a list. */
 struct xe_video_h265_sps_node {
 	struct xe_video_h265_sps_node *next;
@@ -215,8 +298,9 @@ struct xe_video_h265_pps_node {
  * It lives on the stack of one command's decoding.  The sets of an add
  * record are the parameters object's to take: a create or update links
  * them into the object (drv_xe_video_parameters_take()) or the caller
- * frees them (drv_xe_video_chain_free()).  An H.264 or H.265 encode
- * record in a chain is read to its end and its values dropped.
+ * frees them (drv_xe_video_chain_free()).  The H.264 encode records keep
+ * the fields the executor answers or checks; the others (rate control
+ * layers, GOP remaining frames) are read to their end and dropped.
  */
 struct xe_video_chain {
 	/* An H.264 profile record, or an H.265 one (profile_idc is that of the record read last). */
@@ -229,11 +313,15 @@ struct xe_video_chain {
 	int has_usage;
 	uint32_t usage_hints;
 
-	/* A profile list: how many profiles, and whether every one of them is a decode profile the executor takes. */
+	/*
+	 * A profile list: how many profiles, whether every one of them is a profile the executor takes, and the
+	 * codec operations (XE_VIDEO_OP_*) of the ones it takes.
+	 */
 	int has_profile_list;
 	uint32_t profile_count;
 	int profiles_supported;
 	int profile_error;
+	uint32_t profile_ops;
 
 	/* A create record's capacity of each kind of set (the video set count is the H.265 one's). */
 	int has_h264_create;
@@ -262,7 +350,12 @@ struct xe_video_chain {
 	uint32_t new_h265_pps_count;
 	int add_error;
 
-	/* A DPB slot record: the reference information (H.264's frame number and two order counts, H.265's one order count in poc[0]). */
+	/*
+	 * A DPB slot record: the reference information (H.264's frame
+	 * number and two order counts, H.265's one order count in poc[0]).
+	 * An H.264 encode DPB slot record fills them too: its flags, FrameNum
+	 * and PicOrderCnt in poc[0], with poc[1] 0.
+	 */
 	int has_reference;
 	uint32_t reference_flags;
 	uint32_t frame_num;
@@ -282,6 +375,49 @@ struct xe_video_chain {
 	/* An H.265 picture record (its slice segment offsets are slices[] and slice_count above). */
 	int has_h265_picture;
 	struct xe_video_h265_picture h265_picture;
+
+	/* An H.264 encode profile record (its idc is profile_idc above). */
+	int has_h264_encode_profile;
+
+	/* An encode usage record: the usage hints, the content hints and the tuning mode. */
+	int has_encode_usage;
+	uint32_t encode_usage_hints;
+	uint32_t encode_content_hints;
+	uint32_t encode_tuning_mode;
+
+	/* An H.264 encode session create record: whether it bounds the level, and the level. */
+	int has_h264_encode_session;
+	uint32_t encode_use_max_level;
+	uint32_t encode_max_level;
+
+	/*
+	 * An H.264 encode parameters create record: its capacity goes to
+	 * max_sps and max_pps above and the sets of its add record (and of
+	 * an H.264 encode add record) to the add fields above, as the decode
+	 * records' do.
+	 */
+	int has_h264_encode_create;
+
+	/* An H.264 encode parameters get record: which sets to write, and their ids. */
+	int has_h264_encode_get;
+	uint32_t write_std_sps;
+	uint32_t write_std_pps;
+	uint32_t get_sps_id;
+	uint32_t get_pps_id;
+
+	/* An encode quality level record. */
+	int has_quality_level;
+	uint32_t quality_level;
+
+	/* An encode rate control record: its flags, its mode and how many layers it named. */
+	int has_rate_control;
+	uint32_t rate_control_flags;
+	uint32_t rate_control_mode;
+	uint32_t rate_layer_count;
+
+	/* An H.264 encode picture record. */
+	int has_encode_picture;
+	struct xe_video_encode_picture encode_picture;
 };
 
 /*
@@ -327,17 +463,20 @@ void drv_xe_video_read_chain(struct i915_wire_reader *reader, struct xe_video_ch
 
 /*
  * Reads a profile structure: its type, its chain and its four fields.
- * Returns 0 for a decode profile the executor takes (H.264 Baseline, Main
- * or High, progressive, or H.265 Main, all 8-bit 4:2:0), or the Vulkan
- * result that says why it is not; the profile's idc goes to `profile_idc`
- * and its codec (XE_VIDEO_CODEC_*) to `codec`.
+ * Returns 0 for a profile the executor takes (H.264 decode Baseline, Main
+ * or High, progressive; H.265 decode Main; H.264 encode Baseline, Main or
+ * High; all 8-bit 4:2:0), or the Vulkan result that says why it is not;
+ * the profile's idc goes to `profile_idc` and its codec (XE_VIDEO_CODEC_*)
+ * to `codec`.
  */
 int32_t drv_xe_video_read_profile(struct i915_wire_reader *reader, uint32_t *profile_idc, uint32_t *codec);
 
 /*
- * Decides whether a profile is one of the decode profiles, or why not, in
- * the standard's order: operation, then format, then the codec's record
- * (and for H.264 its layout).  Returns 0 or the Vulkan result.
+ * Decides whether a profile is one the executor takes, or why not, in the
+ * standard's order: operation (H.264 or H.265 decode, H.264 encode), then
+ * format, then the codec's record (for H.264 decode also its layout; for
+ * H.264 encode the encode profile record, whose idc must be 66, 77 or
+ * 100).  Returns 0 or the Vulkan result.
  */
 int32_t drv_xe_video_profile_result(uint32_t operation, uint32_t chroma, uint32_t luma, uint32_t chroma_depth, const struct xe_video_chain *chain);
 
@@ -359,6 +498,7 @@ void drv_xe_video_record_slots(struct i915_wire_reader *reader, struct xe_video_
 /*
  * Reads an H.264 add record's fields into the chain: [count][array]{SPS}
  * [count][array]{PPS}.  Each set is a new allocation kept on the chain.
+ * An H.264 encode add record has the same form and is read with it.
  */
 void drv_xe_video_read_add(struct i915_wire_reader *reader, struct xe_video_chain *chain);
 
@@ -384,7 +524,8 @@ void drv_xe_video_chain_free(struct xe_video_chain *chain);
 
 /*
  * Moves the sets a chain read into a parameters object, by the object's
- * codec.  With `replace` (a create) a set replaces a set of its key, and
+ * codec (an H.264 encode object holds H.264 sets as a decode one does).
+ * With `replace` (a create) a set replaces a set of its key, and
  * of two sets of one key in the chain the later one is kept; without it
  * (an update) a key the object holds, or one the chain carries twice,
  * refuses the whole move with EINVAL.  What the object would hold after
