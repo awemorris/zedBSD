@@ -1202,6 +1202,17 @@ drv_xe_guc_start(
 	struct xe_gt *gt);
 
 /*
+ * Starts a GT's GuC again after a sleep (guc.c): the same as the start,
+ * but no job runs and the golden images recorded before are copied into
+ * the ADS, for a GT whose submission still sleeps cannot take work.
+ * Returns ENODEV, with nothing loaded, when a class has no golden image.
+ * The GT domain must be awake.
+ */
+int
+drv_xe_guc_restart(
+	struct xe_gt *gt);
+
+/*
  * Stops a running GuC by resetting it (guc.c).
  */
 void

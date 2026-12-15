@@ -647,8 +647,11 @@ xe_pm_gt_up(
 	if (error != 0) {
 		xe_pm_log_failure("memory attributes", error);
 	} else {
-		/* Starts the GuC, which brings the engines, the transport and the power management up. */
-		error = drv_xe_guc_start(gt);
+		/*
+		 * Starts the GuC again, which brings the engines, the transport and the power management up.
+		 * No job runs: the submission sleeps until the wake step, and a job's reserve would wait for it for ever.
+		 */
+		error = drv_xe_guc_restart(gt);
 		if (error != 0)
 			xe_pm_log_failure("GuC start", error);
 	}
