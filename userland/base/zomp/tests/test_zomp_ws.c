@@ -15,7 +15,9 @@
  *  2. Every schedule with counts 0, 1, small, prime and large, chunks 0, 1,
  *    3, above count, teams 1 to 4: every iteration exactly once (marks for
  *    small counts, the union of the intervals for large ones).
- *  3. 20 nowait loops in a row; single elects one thread each time.
+ *  3. 20 nowait constructs in a row, each dynamic, guided or a single (the
+ *    kinds that make a descriptor; static makes none), so descriptors
+ *    are made, freed and reused; single elects one thread each time.
  *  4. Worksharing inside a nested serialized region.
  */
 

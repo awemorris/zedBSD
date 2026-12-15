@@ -63,6 +63,13 @@ pthread_mutex_t *zomp_crit_lookup(const char *name);
  * the runtime's prepare handler requires: the critical table's mutex, then
  * the atomic lock.  Called only by the prepare handler of zomp_thr.c, after
  * it took the pool's list mutex.
+ *
+ * The two locks are the static mutexes crit_table_mutex (guards the table
+ * of critical names) and atomic_mutex (__zomp_atomic_enter) of
+ * zomp_sync.c, initialized with PTHREAD_MUTEX_INITIALIZER, so they are
+ * usable before any setup and the three fork functions work whether or
+ * not a critical construct has run.  The unnamed critical's mutex is not
+ * taken (a critical held across fork() is not supported in the child).
  */
 void zomp_sync_fork_prepare(void);
 

@@ -23,10 +23,6 @@
  * worker has counted itself off (the join).  Workers go back to the pool.
  * Team objects and worker descriptors are never freed while the process
  * lives, because a late worker may still touch them.
- *
- * Sources: [OMP52] 10.1 and 10.1.1 (team formation, Algorithm 2.1), 2.4
- * (ICV inheritance); the wake-up hand-off is the same Dekker-form protocol
- * as the barrier's (zomp_bar.h; [C11] 7.17.3).
  */
 
 #ifndef ZOMP_ZOMP_THR_H
@@ -132,6 +128,12 @@ struct zomp_tstate {
  *   ws_one: the only descriptor of a team of one.
  *   reduce_mutex: the reduction lock (__zomp_reduce_enter); unused by a team
  *     of one.
+ *   copy_src: the copyprivate data of the team's latest single
+ *     (__zomp_copyprivate): stored by the thread that ran the single
+ *     (release) before the team's barrier, read by every thread after it
+ *     (acquire).  The caller's second barrier ends every read before the
+ *     next store.  Needs no initial value (always stored before it is
+ *     read).
  *   sync_ready: the mutexes and condition variables (barrier's included)
  *     are initialized.
  */
@@ -152,6 +154,7 @@ struct zomp_team {
 	struct zomp_ws *ws_free;
 	struct zomp_ws ws_one;
 	pthread_mutex_t reduce_mutex;
+	void *_Atomic copy_src;
 	int sync_ready;
 };
 
@@ -170,7 +173,9 @@ struct zomp_team {
  *   own_cgroup: the contention group a thread that is not a worker starts.
  *   go: workers only; the work generation, raised by the primary that
  *     starts the worker (a 32-bit counter: a worker never has more than
- *     one generation it has not taken, so wrapping is harmless).
+ *     one generation it has not taken, so wrapping is harmless).  The
+ *     worker's wait and the primary's wake-up are a Dekker-form hand-off
+ *     with zomp_pool.sleepers, the same as the barrier's (zomp_bar.h).
  *   go_seen: workers only; the last generation the worker took (its own).
  *   start: workers only; the state the worker copies into cur when it
  *     takes a generation; written by the primary before raising go.
@@ -223,8 +228,19 @@ struct zomp_pool {
 /*
  * The calling thread's descriptor, or NULL before its first use of the
  * runtime.  Use zomp_self_get except in the fork() handlers.
+ *
+ * Written only by its own thread: by zomp_self_get when it makes the
+ * descriptor; by a worker, to its own descriptor, as the first step of the
+ * worker's thread function (before any other runtime code, so that the
+ * worker never makes a second descriptor); and set to NULL by the
+ * thread-specific-data destructor before it frees the descriptor (a later
+ * destructor that calls OpenMP gets a new descriptor, which the C
+ * library's next round of destructors frees).
+ * Hidden: only the runtime's own objects read it, so a position-independent
+ * build reaches it through the local-dynamic model (not initial-exec, which
+ * a library loaded by dlopen cannot use).
  */
-extern _Thread_local struct zomp_thread *zomp_self;
+extern _Thread_local struct zomp_thread *zomp_self __attribute__((__visibility__("hidden")));
 
 /*
  * The process's worker pool.  Fields are guarded as struct zomp_pool says.
@@ -232,14 +248,43 @@ extern _Thread_local struct zomp_thread *zomp_self;
 extern struct zomp_pool zomp_pool;
 
 /*
+ * The runtime's one-time setup (zomp_thr.c, static).
+ *
+ * Runs once per process under pthread_once, holding no runtime lock:
+ *   1. zomp_icv_init with the active levels the runtime builds (1 while
+ *      nested teams are serialized).
+ *   2. The pool's mutexes and condition variables.
+ *   3. pthread_key_create of the key whose destructor frees a program
+ *      thread's descriptor.  A failure stops the program (zomp_fatal).
+ *   4. pthread_atfork with the runtime's prepare, parent and child
+ *      handlers.  A failure (the C library's table of handlers is full)
+ *      stops the program (zomp_fatal).
+ *   5. dlopen("libzomp.so", RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE), once
+ *      (the C library takes RTLD_NOLOAD only with RTLD_NOW or RTLD_LAZY;
+ *      the object is found by its file name, already loaded): the shared
+ *      library is then never unloaded, so the fork() handlers, the key's
+ *      destructor and the pool's workers never point into unmapped code.
+ *      The handle is kept, never closed.  A failure (a program linked with
+ *      -static, a host build, the runtime linked into another object) is
+ *      ignored, and dlerror() is called once to clear its message.
+ * It is called from a constructor of the library (__attribute__
+ * ((constructor))), so that the setup is done when the library is loaded:
+ * at the program's start, before any thread of the program can use
+ * OpenMP or fork() while the setup is half done.  zomp_self_get calls it
+ * again through the same pthread_once, as a guard for a constructor of the
+ * program that uses OpenMP before the library's constructor has run (a
+ * statically linked program runs the constructors in link order).  A
+ * fork() by another thread while dlopen() runs the library's constructors
+ * is not supported (the dynamic loader runs every object's constructors
+ * outside its lock, so the child has a half-initialized object of any
+ * kind).
+ */
+
+/*
  * Reports the calling thread's descriptor, making it on first use.
  *
- * The first call in the process also runs the runtime's one-time setup
- * (pthread_once): zomp_icv_init with the active levels the runtime builds
- * (1 while nested teams are serialized), the pool's mutexes and condition
- * variables, the thread-specific-data key whose destructor frees a program
- * thread's descriptor, and pthread_atfork with the runtime's prepare,
- * parent and child handlers.
+ * Runs the one-time setup above through its pthread_once first (it
+ * returns at once when the constructor has run it).
  * A thread without a descriptor gets one from malloc (zomp_fatal when that
  * fails): cur.team = its initial team (size 1, parent NULL, parent_num 0,
  * barrier of size 1, sync_ready 0), num 0, cur.cg = its own_cgroup with
@@ -260,7 +305,11 @@ struct zomp_thread *zomp_self_get(void);
  *   1. if_false: 1.
  *   2. cur.icv.active_level >= cur.icv.max_active_levels: 1.
  *   3. wanted = requested, or cur.icv.nthreads[0] when requested is 0.
- *   4. dyn true: wanted = min(wanted, max(1, num_procs - pool.active)).
+ *   4. dyn true: wanted = min(wanted, max(1, num_procs - active)) with
+ *      active = load(pool.active, relaxed), computed in int64_t
+ *      ((int64_t)zomp_global.num_procs - (int64_t)active), because
+ *      active may exceed num_procs (teams of dyn false, or of other
+ *      program threads).
  *   5. In a compare-and-swap loop on cur.cg->busy, in int64_t: avail =
  *      thread_limit - busy + 1; n = min(wanted, avail), at least 1; when
  *      n > 1, add n - 1 to busy (relaxed).  When dyn is false and wanted
@@ -268,6 +317,8 @@ struct zomp_thread *zomp_self_get(void);
  *      implementation).
  * When n > 1, n - 1 is reserved in busy; the caller gives back what it does
  * not use and, after the join, the rest.
+ *
+ * Procedure referenced: [OMP52] 10.1.1 (Algorithm 2.1).
  */
 uint32_t zomp_team_size_reserve(struct zomp_thread *self, int32_t requested, int if_false);
 

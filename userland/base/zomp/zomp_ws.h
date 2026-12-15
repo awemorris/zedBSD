@@ -18,13 +18,9 @@
  * first thread to arrive makes it, the last to leave takes it off (a
  * reference count).  There is no fixed limit on the regions alive at once.
  * A static loop without ordered needs no shared state and makes no
- * descriptor (the sequence number is still counted).
- *
- * Sources: self-scheduling, where each thread takes its next chunk from a
- * shared counter ([KW85] Kruskal and Weiss, IEEE TSE 11(10) 1985; [TY86]
- * Tang and Yew, ICPP 1986); the guided chunk ceil(remaining / threads) of
- * the conforming example in [OMP52] 11.5.3 ([PK87] Polychronopoulos and
- * Kuck, IEEE TC C-36(12) 1987).
+ * descriptor (the sequence number is still counted).  The copyprivate
+ * data of a single passes through the team (struct zomp_team), not
+ * through the single's descriptor, which may be gone by then.
  */
 
 #ifndef ZOMP_ZOMP_WS_H
@@ -66,9 +62,11 @@ enum zomp_ws_kind {
  *     atomicity of the exchange matters).
  *   ordered_next: the iteration whose ordered region may run next
  *     (release by the one leaving, acquire by the one entering).
- *   copy_src: the copyprivate data published by the thread that ran the
- *     single (release), read by the others after a barrier (acquire).
  *   link: the next descriptor on the team's live or free list.
+ *
+ * Procedure referenced: self-scheduling, where each thread takes its next
+ * chunk from a shared counter (next): [KW85] Kruskal and Weiss, IEEE TSE
+ * 11(10) 1985; [TY86] Tang and Yew, ICPP 1986.
  */
 struct zomp_ws {
 	uint64_t seq;
@@ -79,7 +77,6 @@ struct zomp_ws {
 	uint64_t chunk;
 	_Atomic uint64_t next;
 	_Atomic uint64_t ordered_next;
-	void *_Atomic copy_src;
 	struct zomp_ws *link;
 };
 
@@ -127,6 +124,10 @@ int zomp_ws_static_chunk(uint64_t count, uint64_t chunk, uint32_t threads, uint3
  * Reports how many iterations a guided schedule hands out when remaining
  * iterations are left: min(max(ceil(remaining / threads), chunk),
  * remaining).  remaining: 1 or more; threads: 1 or more; chunk: 1 or more.
+ *
+ * Procedure referenced: the chunk ceil(remaining / threads) of the
+ * conforming example in [OMP52] 11.5.3; [PK87] Polychronopoulos and Kuck,
+ * IEEE TC C-36(12) 1987.
  */
 uint64_t zomp_ws_guided_take(uint64_t remaining, uint32_t threads, uint64_t chunk);
 
@@ -142,7 +143,7 @@ uint64_t zomp_ws_guided_take(uint64_t remaining, uint32_t threads, uint64_t chun
  * k and reports 1; otherwise, under the team's ws_mutex, finds the live
  * descriptor of k or takes one from the free list (malloc when empty,
  * zomp_fatal when that fails), initializes it (refs = team size, next and
- * ordered_next 0, copy_src NULL) and puts it on the live list.  Sets
+ * ordered_next 0) and puts it on the live list.  Sets
  * thr->cur.ws_cur.  The mutex makes the maker's writes visible to every
  * thread that finds the descriptor.
  */

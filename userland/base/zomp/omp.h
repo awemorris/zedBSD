@@ -41,8 +41,13 @@
  *     omp_default_mem_space with traits it can honour (see there).
  *   - fork(): a child process made outside of any parallel region may use
  *     OpenMP again.  A child made inside a parallel region, or while
- *     another thread holds a critical region the child then enters, does
- *     not (its behaviour is undefined).
+ *     another thread holds a critical region the child then enters, or
+ *     while another thread is loading libzomp with dlopen(), does not (its
+ *     behaviour is undefined).
+ *   - Loading: the runtime sets itself up when the library is loaded (at
+ *     the program's start, or in dlopen()); the environment variables are
+ *     read then.  Once loaded, libzomp stays in the process: dlclose()
+ *     does not unload it.
  *
  * The routines are reentrant and may be called by any thread, also by
  * threads that are not OpenMP threads (the program's own pthreads); each
@@ -68,21 +73,26 @@ typedef __UINTPTR_TYPE__ omp_uintptr_t;
  * A loop schedule kind, as omp_set_schedule() takes it and
  * omp_get_schedule() reports it.
  *
- * Values referenced: [OMP52] 18.2.11.  The specification places
- * omp_sched_monotonic among the enumerators; C before C23 restricts an
- * enumerator to the range of int (C99 6.7.2.2p2), so it is a constant of
- * the enumeration's type here.  A kind with the monotonic modifier is the
- * kind or-ed with omp_sched_monotonic.
+ * A kind with the monotonic modifier is the kind or-ed with
+ * omp_sched_monotonic.
+ *
+ * Values referenced: [OMP52] 18.2.11.  The specification writes
+ * omp_sched_monotonic as 0x80000000u.  An enumerator must fit in int
+ * before C23 (C99 6.7.2.2p2), so it is written here as the int of the same
+ * bits, -2147483647 - 1: the enumeration then has a negative value and is
+ * compatible with int under every compiler, and in C++ its range holds
+ * every kind or-ed with the modifier, also in constant expressions.  The
+ * bits are those of the specification (kind & omp_sched_monotonic,
+ * kind | omp_sched_monotonic and a comparison with 0x80000000u give the
+ * same results); only printing it as a signed number shows the difference.
  */
 typedef enum omp_sched_t {
 	omp_sched_static = 0x1,
 	omp_sched_dynamic = 0x2,
 	omp_sched_guided = 0x3,
-	omp_sched_auto = 0x4
+	omp_sched_auto = 0x4,
+	omp_sched_monotonic = (-2147483647 - 1)
 } omp_sched_t;
-
-/* The monotonic schedule modifier ([OMP52] 18.2.11). */
-#define omp_sched_monotonic ((omp_sched_t)0x80000000u)
 
 /*
  * A thread affinity policy, the value of bind-var.
@@ -166,7 +176,10 @@ typedef struct omp_depend_t {
 /*
  * The event of a detachable task.
  *
- * libzomp has no detachable task, so no event is ever made.
+ * libzomp has no detachable task, so no event is ever made.  The type is
+ * an enumeration of the size of int (part of the binary interface), so an
+ * event that refers to a task will be a number (an index of the runtime's
+ * own table), never a pointer.
  */
 typedef enum omp_event_handle_t {
 	__zomp_event_none = 0
@@ -186,8 +199,14 @@ typedef void *omp_interop_t;
 /*
  * A foreign runtime of an interoperability object.
  *
- * Values referenced: [OMP52] 18.1 (names from the OpenMP Additional
- * Definitions document).
+ * libzomp makes no interoperability object of any foreign runtime; every
+ * name of the document's table is declared, as the type must have them,
+ * and omp_ifr_last is one more than the highest value declared ([OMP52]
+ * 14).
+ *
+ * Values referenced: [OMP52] 18.1 and 14; Additional Definitions for the
+ * OpenMP API Specification Version 5.1, Version 2.0 (November 2020, the
+ * document openmp.org lists for 5.2), Tables 2.1 and 2.2.
  */
 typedef enum omp_interop_fr_t {
 	omp_ifr_cuda = 1,
@@ -195,7 +214,8 @@ typedef enum omp_interop_fr_t {
 	omp_ifr_opencl = 3,
 	omp_ifr_sycl = 4,
 	omp_ifr_hip = 5,
-	omp_ifr_level_zero = 6
+	omp_ifr_level_zero = 6,
+	omp_ifr_last = 7
 } omp_interop_fr_t;
 
 /*
@@ -378,9 +398,11 @@ enum {
  * omp_get_cancellation: 0 (cancellation is not supported; OMP_CANCELLATION
  * is read for its syntax only).
  * omp_set_nested, omp_get_nested (deprecated): omp_set_nested(true) sets
- * max-active-levels-var to omp_get_supported_active_levels(),
- * omp_set_nested(false) sets it to 1; omp_get_nested reports 1 when
- * max-active-levels-var is above 1 and the supported levels are above 1.
+ * max-active-levels-var to omp_get_supported_active_levels();
+ * omp_set_nested(false) sets it to 1 when it is above 1 and leaves it as it
+ * is otherwise (0 stays 0).  omp_get_nested reports 1 when the supported
+ * levels are above 1 and max-active-levels-var is above 1 and above
+ * active-levels-var, else 0 ([OMP52] 18.2.9, 18.2.10).
  * omp_set_schedule, omp_get_schedule: write and read run-sched-var.  kind
  * is a kind of omp_sched_t, optionally or-ed with omp_sched_monotonic; an
  * unknown kind leaves the ICV as it is.  chunk_size below 1 means the
@@ -431,7 +453,10 @@ int omp_get_active_level(void);
  * omp_get_place_num_procs reports 0 and omp_get_place_proc_ids and
  * omp_get_partition_place_nums write nothing.
  * omp_set_affinity_format and omp_get_affinity_format write and read
- * affinity-format-var (a copy of the string; NULL leaves it as it is).
+ * affinity-format-var (a copy of the string, of any length; NULL leaves it
+ * as it is).  The variable belongs to the device, so a value set by one
+ * thread is what every thread reads after; a copy that cannot be made (no
+ * memory) stops the program with one line on the standard error.
  * omp_get_affinity_format returns the length of the format without the
  * terminating NUL and, when size is not 0, writes as much of it as fits
  * into buffer with a NUL at the end (buffer may be NULL when size is 0).
@@ -459,9 +484,11 @@ __SIZE_TYPE__ omp_capture_affinity(char *buffer, __SIZE_TYPE__ size, const char 
  *
  * There is no teams construct: omp_get_num_teams reports 1,
  * omp_get_team_num 0.  omp_set_num_teams and omp_set_teams_thread_limit
- * keep a positive value in nteams-var and teams-thread-limit-var, which
- * omp_get_max_teams and omp_get_teams_thread_limit report (both 0 until
- * set, or the values of OMP_NUM_TEAMS and OMP_TEAMS_THREAD_LIMIT).
+ * keep a positive value in nteams-var and teams-thread-limit-var (a value
+ * below 1 leaves them as they are), which omp_get_max_teams and
+ * omp_get_teams_thread_limit report (both 0 until set, or the values of
+ * OMP_NUM_TEAMS and OMP_TEAMS_THREAD_LIMIT).  Both variables belong to the
+ * device: a value set by one thread is what every thread reads after.
  */
 int omp_get_num_teams(void);
 int omp_get_team_num(void);
@@ -495,8 +522,10 @@ int omp_pause_resource_all(omp_pause_resource_t kind);
 /*
  * Device information routines ([OMP52] 18.7).
  *
- * omp_get_num_procs: the processors online when the runtime started
- * (sysconf(_SC_NPROCESSORS_ONLN), at least 1).  The host is the only
+ * omp_get_num_procs: the processors online at the time of the call
+ * (sysconf(_SC_NPROCESSORS_ONLN) read by each call, at least 1; [OMP52]
+ * 18.7.1).  The number dyn-var bounds a team by is the one read when the
+ * runtime was set up.  The host is the only
  * device: omp_get_num_devices reports 0, omp_get_device_num,
  * omp_get_initial_device report 0, omp_is_initial_device reports 1.
  * omp_set_default_device and omp_get_default_device write and read
@@ -633,7 +662,8 @@ const char *omp_get_interop_rc_desc(const omp_interop_t interop, omp_interop_rc_
  * for any other memory space or trait value.  With ntraits 0 and
  * omp_default_mem_space it always succeeds.  The handle is 256 or more.
  * A trait value of omp_atv_default means the trait's default.  An
- * allocator that cannot be recorded (no memory) is omp_null_allocator.
+ * allocator that cannot be recorded (no memory, or 65536 allocators made
+ * already in the process's life) is omp_null_allocator.
  * omp_destroy_allocator: forgets an allocator omp_init_allocator made
  * (omp_null_allocator and the predefined allocators: nothing).
  * omp_set_default_allocator, omp_get_default_allocator: write and read
@@ -653,17 +683,33 @@ const char *omp_get_interop_rc_desc(const omp_interop_t interop, omp_interop_rc_
  * The runtime records the size and alignment of each allocation in a header
  * in front of the memory it returns, so that omp_realloc knows how much to
  * copy and omp_free how to release.
+ * Every routine may be called by any thread at any time (also while
+ * another thread calls fork()).
+ *
+ * C++: the allocator arguments of omp_alloc, omp_aligned_alloc, omp_free,
+ * omp_calloc, omp_aligned_calloc and omp_realloc default to
+ * omp_null_allocator, as the specification's C++ forms have them.  The
+ * class templates of the omp::allocator namespace ([OMP52] 18.1) are not
+ * provided.
+ *
+ * Values referenced: [OMP52] 18.13.6 to 18.13.9 (the C++ forms).
  */
+#ifdef __cplusplus
+#define __ZOMP_NULL_ALLOCATOR_DEFAULT = omp_null_allocator
+#else
+#define __ZOMP_NULL_ALLOCATOR_DEFAULT
+#endif
 omp_allocator_handle_t omp_init_allocator(omp_memspace_handle_t memspace, int ntraits, const omp_alloctrait_t traits[]);
 void omp_destroy_allocator(omp_allocator_handle_t allocator);
 void omp_set_default_allocator(omp_allocator_handle_t allocator);
 omp_allocator_handle_t omp_get_default_allocator(void);
-void *omp_alloc(__SIZE_TYPE__ size, omp_allocator_handle_t allocator);
-void *omp_aligned_alloc(__SIZE_TYPE__ alignment, __SIZE_TYPE__ size, omp_allocator_handle_t allocator);
-void omp_free(void *ptr, omp_allocator_handle_t allocator);
-void *omp_calloc(__SIZE_TYPE__ nmemb, __SIZE_TYPE__ size, omp_allocator_handle_t allocator);
-void *omp_aligned_calloc(__SIZE_TYPE__ alignment, __SIZE_TYPE__ nmemb, __SIZE_TYPE__ size, omp_allocator_handle_t allocator);
-void *omp_realloc(void *ptr, __SIZE_TYPE__ size, omp_allocator_handle_t allocator, omp_allocator_handle_t free_allocator);
+void *omp_alloc(__SIZE_TYPE__ size, omp_allocator_handle_t allocator __ZOMP_NULL_ALLOCATOR_DEFAULT);
+void *omp_aligned_alloc(__SIZE_TYPE__ alignment, __SIZE_TYPE__ size, omp_allocator_handle_t allocator __ZOMP_NULL_ALLOCATOR_DEFAULT);
+void omp_free(void *ptr, omp_allocator_handle_t allocator __ZOMP_NULL_ALLOCATOR_DEFAULT);
+void *omp_calloc(__SIZE_TYPE__ nmemb, __SIZE_TYPE__ size, omp_allocator_handle_t allocator __ZOMP_NULL_ALLOCATOR_DEFAULT);
+void *omp_aligned_calloc(__SIZE_TYPE__ alignment, __SIZE_TYPE__ nmemb, __SIZE_TYPE__ size, omp_allocator_handle_t allocator __ZOMP_NULL_ALLOCATOR_DEFAULT);
+void *omp_realloc(void *ptr, __SIZE_TYPE__ size, omp_allocator_handle_t allocator __ZOMP_NULL_ALLOCATOR_DEFAULT, omp_allocator_handle_t free_allocator __ZOMP_NULL_ALLOCATOR_DEFAULT);
+#undef __ZOMP_NULL_ALLOCATOR_DEFAULT
 
 /*
  * Tool control routine ([OMP52] 18.14).
@@ -675,8 +721,9 @@ int omp_control_tool(int command, int modifier, void *arg);
 /*
  * Environment display routine ([OMP52] 18.15).
  *
- * Writes the OpenMP version and the ICVs the environment variables set, in
- * the form of OMP_DISPLAY_ENV ([OMP52] 21.7), to the standard error;
+ * Writes the OpenMP version and the initial values of the ICVs the
+ * environment variables set (not values routines have set since), in the
+ * form of OMP_DISPLAY_ENV ([OMP52] 18.15, 21.7), to the standard error;
  * verbose (not 0) adds the implementation-specific values.
  */
 void omp_display_env(int verbose);

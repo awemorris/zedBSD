@@ -8,20 +8,21 @@
 /*
  * The barrier of a team.
  *
- * Algorithm: the centralized sense-reversing barrier ([MCS91]
- * Mellor-Crummey and Scott, ACM TOCS 9(1) 1991, the centralized barrier; [HS08]
- * Herlihy and Shavit, The Art of Multiprocessor Programming, 17.3).  Each
- * arriving thread flips its own sense and counts itself off; the last to
- * arrive resets the count and publishes the new sense, which releases the
- * others.  A waiting thread polls a limited number of times and then
+ * Each arriving thread flips its own sense and counts itself off; the last
+ * to arrive resets the count and publishes the new sense, which releases
+ * the others.  A waiting thread polls a limited number of times and then
  * blocks on a condition variable.  The blocking hand-off cannot lose a
  * wake-up: the waiter's "add to sleepers, then read sense" and the
  * releaser's "write sense, then read sleepers" are all sequentially
  * consistent, so one of the two sees the other's write ([C11] 7.17.3).
  *
- * Every word that takes part in that hand-off is a 32-bit atomic, which is
- * lock-free on every target the runtime is built for (64-bit atomics are
- * library calls on 32-bit targets).
+ * Every word that takes part in that hand-off is a 32-bit atomic, because
+ * 64-bit atomics are library calls on the 32-bit targets.  The 32-bit
+ * operations are meant to be inline instructions on every target but i386
+ * without 486 features (whose library calls keep the order, through a
+ * lock word taken and released with xchg); the compiler that builds the
+ * package decides, so the build of each 32-bit target checks the
+ * disassembly.
  */
 
 #ifndef ZOMP_ZOMP_BAR_H
@@ -100,6 +101,10 @@ uint32_t zomp_barrier_reset(struct zomp_barrier *bar, uint32_t size);
  *      load(sense, seq_cst) != s wait on cond; fetch_sub(sleepers, 1,
  *      relaxed); unlock.
  * Calls zomp_jitter between the steps in the jitter test build.
+ *
+ * Procedure referenced: the centralized sense-reversing barrier ([MCS91]
+ * Mellor-Crummey and Scott, ACM TOCS 9(1) 1991, the centralized barrier;
+ * [HS08] Herlihy and Shavit, The Art of Multiprocessor Programming, 17.3).
  */
 void zomp_barrier_wait(struct zomp_barrier *bar, uint32_t *local_sense, uint32_t spin_limit);
 

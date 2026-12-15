@@ -14,6 +14,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "zomp_icv.h"
 
@@ -24,6 +26,13 @@
  * all zero before.
  */
 struct zomp_global_icv zomp_global;
+
+/*
+ * The process's device ICVs that routines set.
+ *
+ * Set by zomp_icv_init, then read and written atomically; all zero before.
+ */
+struct zomp_device_icv zomp_device;
 
 /*
  * Fills global with the defaults and the environment's values.
@@ -111,14 +120,32 @@ zomp_fatal(
 	const char *format,
 	...)
 {
+	static const char prefix[] = "libzomp: ";
+	char line[512];
 	va_list arguments;
+	size_t length;
+	size_t room;
+	ssize_t written;
+	int formatted;
 
-	/* Writes the one line that says why the program stops. */
+	/*
+	 * Formats the line on the stack with no stdio lock; room keeps one byte
+	 * for the newline, and a longer message is cut.
+	 */
+	memcpy(line, prefix, sizeof(prefix) - 1);
+	length = sizeof(prefix) - 1;
+	room = sizeof(line) - length - 1;
 	va_start(arguments, format);
-	fputs("libzomp: ", stderr);
-	vfprintf(stderr, format, arguments);
-	fputc('\n', stderr);
+	formatted = vsnprintf(line + length, room, format, arguments);
 	va_end(arguments);
+	if (formatted > 0)
+		length += (size_t)formatted < room ? (size_t)formatted : room - 1;
+	line[length] = '\n';
+	length++;
+
+	/* Writes it in one call; nothing can be done when the write fails. */
+	written = write(2, line, length);
+	(void)written;
 
 	/* Stops the program: the runtime cannot go on correctly. */
 	abort();

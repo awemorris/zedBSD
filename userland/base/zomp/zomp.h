@@ -58,6 +58,7 @@
  * values are those of omp_sched_t for static, dynamic, guided and auto
  * ([OMP52] 18.2.11), and ZOMP_SCHED_RUNTIME takes the kind and the chunk
  * from run-sched-var.
+ *
  * Values referenced: [OMP52] 11.5.3 (schedule clause).
  */
 #define ZOMP_SCHED_STATIC 1u
@@ -115,7 +116,8 @@ extern "C" {
  * the end of the region).
  * The ICVs of each implicit task are copied from the calling task, with
  * the nesting levels raised and nthreads-var advanced ([OMP52] 2.4).
- * Spec reference: [OMP52] 10.1 (parallel construct), 10.1.1.
+ *
+ * Procedure referenced: [OMP52] 10.1 (parallel construct), 10.1.1.
  */
 void __zomp_fork(zomp_body_fn body, void *ctx, int32_t num_threads, uint32_t flags);
 
@@ -154,7 +156,8 @@ void __zomp_barrier(void);
  * other worksharing entries ([OMP52] 11), with the same arguments; then
  * calls __zomp_ws_next until it reports 0, then __zomp_ws_end.  A sections
  * construct is a dynamic loop of chunk 1 over its sections.
- * Spec reference: [OMP52] 11.5 (worksharing-loop), 11.5.3 (schedule).
+ *
+ * Procedure referenced: [OMP52] 11.5 (worksharing-loop), 11.5.3 (schedule).
  */
 void __zomp_ws_loop(uint64_t count, uint32_t schedule, uint64_t chunk);
 
@@ -166,7 +169,8 @@ void __zomp_ws_loop(uint64_t count, uint32_t schedule, uint64_t chunk);
  * begin, end: never NULL.  Every iteration 0 .. count-1 is handed out
  * exactly once over all threads; each thread receives its chunks in
  * increasing order (the monotonic modifier holds for every schedule).
- * Spec reference: [OMP52] 11.5.3.
+ *
+ * Procedure referenced: [OMP52] 11.5.3.
  */
 int __zomp_ws_next(uint64_t *begin, uint64_t *end);
 
@@ -174,7 +178,8 @@ int __zomp_ws_next(uint64_t *begin, uint64_t *end);
  * Starts a single construct on the current team and reports 1 to exactly
  * one of its threads (which then runs the structured block), 0 to the
  * others.  Every thread then calls __zomp_ws_end.
- * Spec reference: [OMP52] 11.1 (single construct).
+ *
+ * Procedure referenced: [OMP52] 11.1 (single construct).
  */
 int32_t __zomp_ws_single(void);
 
@@ -182,7 +187,8 @@ int32_t __zomp_ws_single(void);
  * Ends the current worksharing loop, sections or single construct of the
  * calling thread, and waits at the team's barrier unless flags has
  * ZOMP_WS_NOWAIT.
- * Spec reference: [OMP52] 11 (implicit barrier at the end), 15.6 (nowait).
+ *
+ * Procedure referenced: [OMP52] 11 (implicit barrier at the end), 15.6 (nowait).
  */
 void __zomp_ws_end(uint32_t flags);
 
@@ -194,7 +200,8 @@ void __zomp_ws_end(uint32_t flags);
  * iteration i + 1 in.  __zomp_ordered_skip(i) is called at the end of an
  * iteration that did not run the ordered region: it waits like enter and
  * lets the next iteration in.  i is the logical iteration number.
- * Spec reference: [OMP52] 15.10.2 (ordered construct, block form).
+ *
+ * Procedure referenced: [OMP52] 15.10.2 (ordered construct, block form).
  */
 void __zomp_ordered_enter(uint64_t i);
 void __zomp_ordered_exit(uint64_t i);
@@ -208,8 +215,13 @@ void __zomp_ordered_skip(uint64_t i);
  * block passes executed 1 and own, the address of its data; the others
  * pass executed 0.  Reports own of the thread that ran the block to every
  * thread.  After copying from it every thread calls __zomp_barrier, so the
- * data stays alive until all have copied.
- * Spec reference: [OMP52] 5.7.2 (copyprivate clause).
+ * data stays alive until all have copied.  The address passes through the
+ * current team, not through the single (which has ended): the barrier
+ * inside the call and the caller's barrier after the copy keep the next
+ * copyprivate of the team from overwriting it early.  A team of one works
+ * the same way.
+ *
+ * Procedure referenced: [OMP52] 5.7.2 (copyprivate clause).
  */
 void *__zomp_copyprivate(void *own, int32_t executed);
 
@@ -223,7 +235,9 @@ void *__zomp_copyprivate(void *own, int32_t executed);
  * exclude each other in the whole program (shared objects included); the
  * unnamed critical is one lock of its own (not the name "unnamed").
  * __zomp_critical_exit is called with the same cache by the thread that
- * entered.  Spec reference: [OMP52] 15.2 (critical construct).
+ * entered.
+ *
+ * Procedure referenced: [OMP52] 15.2 (critical construct).
  */
 void __zomp_critical_enter(void **cache, const char *name);
 void __zomp_critical_exit(void **cache);
@@ -231,7 +245,9 @@ void __zomp_critical_exit(void **cache);
 /*
  * Enters and leaves the reduction lock of the current team, under which
  * each thread combines its private reduction values into the original
- * variables.  Spec reference: [OMP52] 5.5.8.
+ * variables.
+ *
+ * Procedure referenced: [OMP52] 5.5.8.
  */
 void __zomp_reduce_enter(void);
 void __zomp_reduce_exit(void);
@@ -239,7 +255,9 @@ void __zomp_reduce_exit(void);
 /*
  * Enters and leaves the process-wide lock that makes an atomic construct
  * atomic when the target has no lock-free instruction for its type (long
- * double, complex types).  Spec reference: [OMP52] 15.8.4.
+ * double, complex types).
+ *
+ * Procedure referenced: [OMP52] 15.8.4.
  */
 void __zomp_atomic_enter(void);
 void __zomp_atomic_exit(void);

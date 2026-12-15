@@ -11,15 +11,18 @@
  * every module of the runtime shares.
  *
  * The ICVs whose scope is global ([OMP52] Table 2.1) are read from the
- * environment once per process and stay unchanged afterwards.  The ICVs of
- * a data environment belong to a task: the runtime keeps them in each
- * thread's current state (the implicit task of the thread in its team) and
- * copies them to the implicit tasks of a new team.
+ * environment once per process and stay unchanged afterwards; so do those
+ * of device scope that no routine sets.  The three of device scope that
+ * routines set (affinity-format-var, nteams-var, teams-thread-limit-var)
+ * live apart, in zomp_device, and are read and written atomically.  The
+ * ICVs of a data environment belong to a task: the runtime keeps them in
+ * each thread's current state (the implicit task of the thread in its team)
+ * and copies them to the implicit tasks of a new team.
  *
  * Conventions of the whole runtime:
  *   - The runtime is written in C11 (<stdatomic.h>, _Thread_local) against
  *     the public interfaces of the C library only (pthreads, sysconf,
- *     clock_gettime, malloc).
+ *     clock_gettime, malloc, dlopen).
  *   - A resource the specification does not let fail (memory for a
  *     worksharing descriptor, a lock, a critical name; a worker thread when
  *     dyn-var is false) stops the program through zomp_fatal: one line on
@@ -32,6 +35,22 @@
  *   - Every global name of the runtime begins with zomp_ or __zomp_ (the
  *     binary interface) or omp_ (the specification's routines); only the
  *     latter two leave the shared library (exports.map).
+ *   - The process-wide locks that guard the runtime's own state are only
+ *     those the fork() prepare handler takes (the pool's list mutex, the
+ *     critical table's mutex, the atomic lock), so a fork() never copies
+ *     such a lock held by a thread the child does not have.  The locks of
+ *     critical constructs and of the lock routines are the program's: one
+ *     held by another thread across fork() is not usable in the child.
+ *     State that any thread may change at any time is lock-free instead:
+ *     the device ICVs (zomp_device) and the table of the allocators
+ *     omp_init_allocator makes (zomp_api.c).  That table has
+ *     ZOMP_ALLOCATORS_MAX entries in ZOMP_ALLOCATORS_MAX / 256 chunks of
+ *     256; an entry is made with malloc and published with a release store
+ *     into its slot, a chunk with a compare-and-swap into the chunk array
+ *     (the loser frees its own chunk), and readers load with acquire; the
+ *     next handle comes from an atomic counter.  An entry is never freed or
+ *     reused (omp_destroy_allocator only marks it destroyed), so a fork()
+ *     at any moment leaves the child a consistent table.
  */
 
 #ifndef ZOMP_ZOMP_ICV_H
@@ -70,8 +89,17 @@
 /* A spinning thread yields the processor once in this many polls. */
 #define ZOMP_SPIN_YIELD_INTERVAL 64u
 
-/* The longest affinity-format-var kept, terminating NUL included. */
+/*
+ * The longest OMP_AFFINITY_FORMAT kept, terminating NUL included (a value
+ * set by omp_set_affinity_format has no limit).
+ */
 #define ZOMP_AFFINITY_FORMAT_MAX 256
+
+/*
+ * The most allocators omp_init_allocator makes in a process's life; after
+ * that it reports omp_null_allocator.  A multiple of 256.
+ */
+#define ZOMP_ALLOCATORS_MAX 65536
 
 /*
  * The wait policy of OMP_WAIT_POLICY ([OMP52] 21.2.3), wait-policy-var.
@@ -138,7 +166,10 @@ struct zomp_task_icv {
  * the environment variables describe.
  *
  * One instance (zomp_global) per process, written once by zomp_icv_init
- * under pthread_once and only read afterwards, so it needs no lock.
+ * under pthread_once and only read afterwards, so it needs no lock.  The
+ * fields affinity_format, nteams and teams_thread_limit keep the values
+ * the environment gave (the display shows them); the values in force are
+ * those of zomp_device.
  *   stacksize: stacksize-var in bytes for the worker threads; 0 means the
  *     C library's default thread stack.
  *   wait_policy: wait-policy-var, enum zomp_wait_policy.
@@ -147,13 +178,15 @@ struct zomp_task_icv {
  *   display_affinity: display-affinity-var, 0 or 1 (kept; the runtime has
  *     no affinity to display at a team's start).
  *   affinity_format: the initial affinity-format-var, NUL-terminated.
- *   num_procs: processors online at the start, 1 or more.
+ *   num_procs: processors online when the runtime was set up, 1 or more;
+ *     the number dyn-var bounds a team by (omp_get_num_procs reads the
+ *     number again at each call).
  *   levels_supported: the nested active parallel regions the runtime
  *     builds (the value zomp_icv_init was given), 1 to
  *     ZOMP_LEVELS_SUPPORTED_MAX.
  *   max_task_priority: max-task-priority-var, 0 or more.
- *   nteams: nteams-var (OMP_NUM_TEAMS), 0 when unset.
- *   teams_thread_limit: teams-thread-limit-var, 0 when unset.
+ *   nteams: the initial nteams-var (OMP_NUM_TEAMS), 0 when unset.
+ *   teams_thread_limit: the initial teams-thread-limit-var, 0 when unset.
  *   initial: the ICVs of the initial task of every contention group, from
  *     the environment; zomp_icv_initial_task copies it.
  */
@@ -173,6 +206,29 @@ struct zomp_global_icv {
 };
 
 /*
+ * The ICVs of device scope that routines set while the program runs
+ * ([OMP52] Table 2.1: affinity-format-var, nteams-var,
+ * teams-thread-limit-var; omp_set_affinity_format, omp_set_num_teams,
+ * omp_set_teams_thread_limit).
+ *
+ * One instance (zomp_device) per process, set from zomp_global by
+ * zomp_icv_init; every field is atomic, so any thread reads and writes it
+ * without a lock (and a fork() at any moment copies a consistent value).
+ *   nteams, teams_thread_limit: 0 or more (relaxed: no other memory
+ *     depends on them).
+ *   affinity_format: a NUL-terminated string that never changes and is
+ *     never freed: first zomp_global.affinity_format, then each
+ *     omp_set_affinity_format stores (release) a new copy from malloc
+ *     (zomp_fatal when that fails); readers load it (acquire).  The old
+ *     copy is kept, because a reader may still be reading it.
+ */
+struct zomp_device_icv {
+	_Atomic int32_t nteams;
+	_Atomic int32_t teams_thread_limit;
+	const char *_Atomic affinity_format;
+};
+
+/*
  * Looks up one environment variable for zomp_icv_load: returns its value
  * (a NUL-terminated string that stays valid during the call) or NULL when
  * it is not set.  arg is the pointer given to zomp_icv_load.
@@ -186,6 +242,14 @@ typedef const char *(*zomp_env_lookup)(const char *name, void *arg);
  * module reads it; read-only afterwards.  Zero before.
  */
 extern struct zomp_global_icv zomp_global;
+
+/*
+ * The process's device ICVs that routines set.
+ *
+ * Set by zomp_icv_init (before any routine can read it); afterwards read
+ * and written atomically by any thread.  Zero before.
+ */
+extern struct zomp_device_icv zomp_device;
 
 #ifndef ZOMP_NORETURN
 #define ZOMP_NORETURN __attribute__((__noreturn__))
@@ -224,8 +288,7 @@ extern struct zomp_global_icv zomp_global;
  * OMP_DYNAMIC (21.1.1), OMP_NUM_THREADS (21.1.2; a list of at most
  * ZOMP_NTHREADS_LIST_MAX positive numbers), OMP_THREAD_LIMIT (21.1.3),
  * OMP_MAX_ACTIVE_LEVELS (21.1.4; clamped to levels_supported), OMP_NESTED
- * (21.1.5; only when OMP_MAX_ACTIVE_LEVELS is unset: true gives
- * levels_supported, false gives 1), OMP_PLACES and OMP_PROC_BIND (21.1.6,
+ * (21.1.5; true gives levels_supported, false gives 1), OMP_PLACES and OMP_PROC_BIND (21.1.6,
  * 21.1.7; checked for syntax, bind kept from the first OMP_PROC_BIND
  * element), OMP_SCHEDULE (21.2.1), OMP_STACKSIZE (21.2.2; the default unit
  * is K), OMP_WAIT_POLICY (21.2.3), OMP_DISPLAY_AFFINITY (21.2.4),
@@ -238,9 +301,14 @@ extern struct zomp_global_icv zomp_global;
  * OMP_DISPLAY_ENV (21.7).  OMP_TOOL, OMP_TOOL_LIBRARIES,
  * OMP_TOOL_VERBOSE_INIT and OMP_DEBUG are not read (no tool, no debugger
  * interface).  Keywords are matched without regard to case; surrounding
- * blanks are allowed.  The max_active_levels default when
- * OMP_MAX_ACTIVE_LEVELS is unset and OMP_NUM_THREADS has two or more
- * elements is levels_supported ([OMP52] 21.1.2).
+ * blanks are allowed.
+ * max_active_levels is decided in this order, the first that applies:
+ * a well-formed OMP_MAX_ACTIVE_LEVELS; a well-formed OMP_NESTED (true
+ * levels_supported, false 1); OMP_NUM_THREADS of two or more elements
+ * (levels_supported, [OMP52] 21.1.2); the default 1.  So OMP_NESTED=false
+ * with OMP_MAX_ACTIVE_LEVELS above 1 (implementation-defined in [OMP52]
+ * 21.1.5) takes OMP_MAX_ACTIVE_LEVELS, and OMP_NESTED=false with a list
+ * gives 1.  A malformed variable counts as unset here.
  *
  * Errors: a malformed or out-of-range value leaves the default of that
  * variable alone and writes one line "libzomp: ignoring NAME=VALUE: why" to
@@ -251,14 +319,17 @@ extern struct zomp_global_icv zomp_global;
 int zomp_icv_load(struct zomp_global_icv *global, zomp_env_lookup lookup, void *arg, int32_t num_procs, int32_t levels_supported);
 
 /*
- * Fills zomp_global from the process environment, once.
+ * Fills zomp_global and zomp_device from the process environment, once.
  *
  * The first call (from any thread) runs zomp_icv_load with getenv and
- * sysconf(_SC_NPROCESSORS_ONLN) under pthread_once, then, when
- * OMP_DISPLAY_ENV asks for it, writes the display of zomp_icv_display to
- * the standard error.  Later calls return at once.  levels_supported: as for
- * zomp_icv_load; only the first call's value is used.  The caller holds no
- * runtime lock (zomp_thr.c calls it from its own one-time setup).
+ * sysconf(_SC_NPROCESSORS_ONLN) under pthread_once, sets zomp_device from
+ * zomp_global (nteams, teams_thread_limit, and affinity_format pointing at
+ * zomp_global.affinity_format), then, when OMP_DISPLAY_ENV asks for it,
+ * writes the display of zomp_icv_display (zomp_global and its initial
+ * task's ICVs) to the standard error.  Later calls return at once.  levels_supported:
+ * as for zomp_icv_load; only the first call's value is used.  The caller
+ * holds no runtime lock (zomp_thr.c calls it from its own one-time setup,
+ * which runs when the library is loaded).
  */
 void zomp_icv_init(int32_t levels_supported);
 
@@ -288,22 +359,31 @@ void zomp_icv_child(struct zomp_task_icv *child, const struct zomp_task_icv *par
  * The lines, in order: "OPENMP DISPLAY ENVIRONMENT BEGIN", "  _OPENMP =
  * '200505'", one line "  [host] NAME = 'value'" for each ICV an
  * environment variable sets (OMP_DYNAMIC, OMP_NUM_THREADS,
- * OMP_THREAD_LIMIT, OMP_MAX_ACTIVE_LEVELS, OMP_SCHEDULE, OMP_STACKSIZE,
- * OMP_WAIT_POLICY, OMP_PROC_BIND, OMP_PLACES, OMP_CANCELLATION,
- * OMP_DEFAULT_DEVICE, OMP_MAX_TASK_PRIORITY, OMP_DISPLAY_AFFINITY,
- * OMP_AFFINITY_FORMAT, OMP_ALLOCATOR, OMP_TARGET_OFFLOAD, OMP_NUM_TEAMS,
- * OMP_TEAMS_THREAD_LIMIT), taking the data-environment values from task;
- * with verbose, the implementation-defined values as "  [host] ZOMP_NAME =
+ * OMP_THREAD_LIMIT, OMP_MAX_ACTIVE_LEVELS, OMP_NESTED ('true' when
+ * max-active-levels-var is above 1, else 'false'), OMP_SCHEDULE,
+ * OMP_STACKSIZE, OMP_WAIT_POLICY, OMP_PROC_BIND, OMP_PLACES,
+ * OMP_CANCELLATION, OMP_DEFAULT_DEVICE, OMP_MAX_TASK_PRIORITY,
+ * OMP_DISPLAY_AFFINITY, OMP_AFFINITY_FORMAT, OMP_ALLOCATOR,
+ * OMP_TARGET_OFFLOAD, OMP_NUM_TEAMS, OMP_TEAMS_THREAD_LIMIT), taking the
+ * data-environment values from task and the others from global; with
+ * verbose, the implementation-defined values as "  [host] ZOMP_NAME =
  * 'value'" lines (levels supported, number of processors, spin limit);
  * "OPENMP DISPLAY ENVIRONMENT END".
+ * The display shows the initial values ([OMP52] 18.15, 21.7): the runtime
+ * passes zomp_global and zomp_global.initial, never the values routines
+ * have set since.
  * global, task, out: never NULL.
  */
 void zomp_icv_display(const struct zomp_global_icv *global, const struct zomp_task_icv *task, int verbose, FILE *out);
 
 /*
  * Writes "libzomp: " and the formatted message and a newline to the
- * standard error, and aborts the process.  Never returns.  It uses no
- * runtime lock, so it may be called with any held.
+ * standard error, and aborts the process.  Never returns.
+ *
+ * The line is formatted with vsnprintf into a buffer on the stack (a
+ * longer message is cut) and written with write(2) on descriptor 2, so it
+ * takes no lock at all (no runtime lock, no stdio lock) and may be called
+ * with any held, also in a fork() handler.
  */
 void zomp_fatal(const char *format, ...) ZOMP_NORETURN __attribute__((__format__(__printf__, 1, 2)));
 

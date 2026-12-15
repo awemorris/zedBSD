@@ -9,12 +9,17 @@
 # that compile alone, warning-free sources with gcc and clang, the export
 # list against the headers, and comments free of development records.
 #
-# usage: [BASE=<commit>] sh userland/base/zomp/tests/check-skeleton.sh
+# usage: [BASE=<commit>] [ZOMP_CC=<cc> [ZOMP_CC_FLAGS=<flags>]]
+#        sh userland/base/zomp/tests/check-skeleton.sh
 #
 # 1. With BASE, no header of userland/base/zomp differs from BASE (a header
 #    added since BASE is not frozen yet).
 # 2. Every header compiles alone with gcc and clang as C11; omp.h and
-#    zomp.h also as C89 with -pedantic, and omp.h as C++.
+#    zomp.h also as C89 with -pedantic.  tests/check_omp_h.c (omp.h as a
+#    program uses it) compiles with gcc and clang as C89, C99, C11, C17
+#    and C23, with g++ and clang++ as C++11 and C++17, and, with ZOMP_CC,
+#    with that compiler (the system's cc, given its flags such as
+#    --sysroot in ZOMP_CC_FLAGS) as C89 to C23.
 # 3. Every .c file (the runtime, the test hooks with ZOMP_TEST with and
 #    without ZOMP_TEST_JITTER, the tests) compiles with gcc and clang with
 #    no warning.
@@ -68,13 +73,33 @@ for header in omp.h zomp.h; do
 		fi
 	done
 done
-for compiler in g++ clang++; do
-	if ! printf '#include "omp.h"\n' | $compiler -std=c++11 -pedantic -Wall -Wextra -Werror -I "$zomp_dir" -fsyntax-only -x c++ - > "$outdir/header.log" 2>&1; then
-		echo "header does not compile alone as C++ with $compiler: omp.h"
-		cat "$outdir/header.log"
-		failures="$failures c++:omp.h"
-	fi
+for compiler in gcc clang; do
+	for standard in c89 c99 c11 c17 c2x; do
+		if ! $compiler -std=$standard -pedantic -Wall -Wextra -Werror -fsyntax-only tests/check_omp_h.c > "$outdir/header.log" 2>&1; then
+			echo "tests/check_omp_h.c does not compile as $standard with $compiler"
+			cat "$outdir/header.log"
+			failures="$failures $standard:omp.h"
+		fi
+	done
 done
+for compiler in g++ clang++; do
+	for standard in c++11 c++17; do
+		if ! $compiler -std=$standard -pedantic -Wall -Wextra -Werror -fsyntax-only -x c++ tests/check_omp_h.c > "$outdir/header.log" 2>&1; then
+			echo "tests/check_omp_h.c does not compile as $standard with $compiler"
+			cat "$outdir/header.log"
+			failures="$failures $standard:omp.h"
+		fi
+	done
+done
+if [ -n "${ZOMP_CC:-}" ]; then
+	for standard in c89 c99 c11 c17 c23; do
+		if ! $ZOMP_CC ${ZOMP_CC_FLAGS:-} -std=$standard -Wall -Werror -c tests/check_omp_h.c -o "$outdir/check_omp_h.o" > "$outdir/header.log" 2>&1; then
+			echo "tests/check_omp_h.c does not compile as $standard with $ZOMP_CC"
+			cat "$outdir/header.log"
+			failures="$failures zomp-cc-$standard:omp.h"
+		fi
+	done
+fi
 
 # 3. Every source, with both compilers, warnings as errors.
 for source in $sources; do
