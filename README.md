@@ -61,7 +61,7 @@ Retro and minor PC targets:
 | sun4u        | sparcv9  | sun4u      | Sun Microsystems        | Sun Blade 150               |
 | mac68k       | m68k     | mac68k     | Apple                   | Macintosh (68k)             |
 | jz4770       | mips     | jz4770     | Ingenic                 | JZ4770 SoC                  |
-| riscv32-virt | riscv32  | virt     | qemu                    | qemu                        |
+| riscv32-virt | riscv32  | virt       | qemu                    | qemu                        |
 
 Note that our retro and minor targets are for portability demonstration only. 
 
@@ -69,12 +69,13 @@ Note that our retro and minor targets are for portability demonstration only.
 
 Intel GPU driver is tested on:
 
-| Model          | GPU                    | GPU GEN         |
-|----------------|------------------------|-----------------|
-| Core i5 1235U  | Intel Iris Xe Graphics | Gen12 Xe-LP ADL |
-| Core i5 1135G7 | Intel Iris Xe Graphics | Gen12 Xe-LP TGL |
-| Core i5 8265U  | Intel UHD 620          | Gen9.5          |
-| Core i5 7200U  | Intel HD 620           | Gen9.5          |
+| Model              | GPU                    | GPU GEN              |
+|--------------------|------------------------|----------------------|
+| Core Ultra 5 228V  | Intel Iris Xe Graphics | Xe2-LPG (Lunar Lake) |
+| Core i5 1235U      | Intel Iris Xe Graphics | Gen12 Xe-LP ADL      |
+| Core i5 1135G7     | Intel Iris Xe Graphics | Gen12 Xe-LP TGL      |
+| Core i5 8265U      | Intel UHD 620          | Gen9.5               |
+| Core i5 7200U      | Intel HD 620           | Gen9.5               |
 
 NVIDIA GPU driver is tested on:
 
@@ -252,7 +253,8 @@ VK_ERROR_DEVICE_LOST back to the app.
 |----------------|-------------------|-------------------------|----------------------------|
 | Imagination    | PowerVR           | StarFive Vision Five 2  | Desktop-optimized (60 fps) |
 | Broadcom       | VideoCore VI/VII  | Raspberry Pi 4/5        | Desktop-optimized (60 fps) |
-| Intel          | GEN9 to GEN12     | 6th to 12th Intel Core  | Desktop-optimized (60 fps) |
+| Intel          | GEN9-12           | 6th to 12th Intel Core  | Desktop-optimized (60 fps) |
+| Intel          | Xe2               | 1st to 2nd Core Ultra   | Desktop-optimized (60 fps) |
 | NVIDIA         | Turing or later   | NVIDIA GeForce RTX 2070 | Desktop-optimized (60 fps) |
 | AMD            | RDNA or later     | AMD Radeon RX 5600 XT   | Desktop-optimized (60 fps) |
 
