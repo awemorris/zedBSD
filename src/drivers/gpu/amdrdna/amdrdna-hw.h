@@ -2837,15 +2837,24 @@ struct amdrdna_dp_train_ops {
 	uint64_t deadline_us;
 };
 
+/* Why a link training failed (the kinds a fallback tells apart). */
+#define AMDRDNA_DP_FAIL_NONE		0U	/* trained, or not a training failure */
+#define AMDRDNA_DP_FAIL_CR_LANE0	1U	/* clock recovery: lane 0 had no clock */
+#define AMDRDNA_DP_FAIL_CR_LANE1	2U	/* clock recovery: lane 0 had it, lane 1 not */
+#define AMDRDNA_DP_FAIL_CR_LANE23	3U	/* clock recovery: lanes 0 and 1 had it, lane 2 or 3 not */
+#define AMDRDNA_DP_FAIL_EQ		4U	/* equalization never finished */
+#define AMDRDNA_DP_FAIL_EQ_CR_PARTIAL	5U	/* equalization: a lane other than 0 lost its clock */
+#define AMDRDNA_DP_FAIL_EQ_CR_LOST	6U	/* equalization: lane 0 lost its clock */
+
 /*
- * How one training ended: whether the link is trained, which of the two
- * phases failed when it is not (clock recovery or equalization), the lane
- * setting the lanes were left with, the equalization pattern used, how many
- * rounds each phase ran, and the six status bytes read last.
+ * How one training ended: whether the link is trained, why it is not (the
+ * kind of failure), the lane setting the lanes were left with, the
+ * equalization pattern used, how many rounds each phase ran, and the six
+ * status bytes read last.
  */
 struct amdrdna_dp_train_result {
 	bool ok;
-	bool cr_failed;
+	uint8_t failure;	/* AMDRDNA_DP_FAIL_*; NONE when ok */
 	uint8_t lane_set;
 	uint8_t pattern;
 	uint16_t cr_loops;
@@ -2931,11 +2940,54 @@ amdrdna_dp_link_choose(
 	uint32_t pixel_khz,
 	struct amdrdna_dp_link_config *config);
 
+/* The clock recovery failure the lane status (DPCD 0x202, 0x203) shows over lanes; NONE when every used lane has its clock. */
+uint8_t
+amdrdna_dp_cr_failure(
+	const uint8_t status[2],
+	unsigned lanes);
+
+/*
+ * The kind of a lost clock during equalization: EQ_CR_PARTIAL when lane 0
+ * still has its clock, else EQ_CR_LOST.  Called only when
+ * amdrdna_dp_cr_done() said the used lanes lost their clock: it does not
+ * look at the lane count, so a status where every lane has its clock also
+ * gives EQ_CR_PARTIAL.
+ */
+uint8_t
+amdrdna_dp_eq_cr_failure(
+	const uint8_t status[2]);
+
+/* A short English name of a failure kind for the log ("clock recovery, lane 0" ...); "none" for NONE and unknown values. */
+const char *
+amdrdna_dp_failure_name(
+	uint8_t failure);
+
+/*
+ * Steps a link setting down after a training failed with failure.
+ * max_rate is in and out: the equalization kinds lower it to the new rate.
+ * Returns true with config changed, or false (config unchanged) when there
+ * is nothing lower to try.
+ */
 bool
 amdrdna_dp_link_fallback(
-	bool cr_failed,
-	uint8_t max_rate,
+	uint8_t failure,
+	uint8_t *max_rate,
 	uint8_t max_lanes,
+	struct amdrdna_dp_link_config *config);
+
+/*
+ * The next setting to train after a failure: amdrdna_dp_link_fallback()
+ * repeated with the same failure until a setting carries pixel_khz at 24
+ * bits a pixel.  Returns true with config (and max_rate) changed, or false
+ * when no lower setting carries it (config and max_rate are then those of
+ * the last step tried; the caller does not use them).
+ */
+bool
+amdrdna_dp_link_next(
+	uint8_t failure,
+	uint8_t *max_rate,
+	uint8_t max_lanes,
+	uint32_t pixel_khz,
 	struct amdrdna_dp_link_config *config);
 
 int
