@@ -94,6 +94,30 @@ static unsigned discard_inode_calls;
 /* The handle a joining mapper passes; zero fields are all the join reads. */
 static struct file join_file;
 
+/*
+ * The point just after a put released the registry lock: the interrupt state
+ * is restored there, and so another CPU's work can run.  A test sets
+ * race_object to have the end of the last pin run at that point, as the
+ * unpin of another process does.  It runs only once the put has taken the
+ * mapping away, so earlier unlocks of the registry are not touched.
+ */
+static struct vm_object *race_object;
+static void race_end_pin(struct vm_object *object);
+
+bool hal_irq_disable(void) { return true; }
+void
+hal_irq_enable(void)
+{
+	struct vm_object *object = race_object;
+
+	if (object != NULL && object->mapping_count == 0 &&
+	    (object->flags & (VM_OBJECT_DETACHING |
+	    VM_OBJECT_RELEASE_ON_IDLE)) != 0) {
+		race_object = NULL;
+		race_end_pin(object);
+	}
+}
+
 void
 hal_fatal(const char *file, int line, const char *message)
 {
@@ -370,6 +394,8 @@ end_pin(struct vm_object *object)
 	if (refcount_put(&object->refs))
 		vm_object_destroy(object);
 }
+
+static void race_end_pin(struct vm_object *object) { end_pin(object); }
 
 /* Adds a second pin to an object: one more operation and its reference. */
 static void
@@ -670,6 +696,43 @@ test_anonymous_end_locked_and_finish(void)
 	CHECK(freed_objects == 1);
 	CHECK(commit_released == 4 * PAGE_SIZE);
 	CHECK(retire_notify_calls == 0);
+}
+
+/*
+ * N8: the end of the last pin on another CPU, right after the put released
+ * the registry lock, must not make the mapping's reference the last one.
+ * The put drops it under the lock, while the pin's reference still stands.
+ */
+static void
+test_race_unpin_after_unlock_anonymous(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_anonymous(1);
+	race_object = object;
+	vm_object_put(object);
+	CHECK(race_object == NULL);
+	CHECK(freed_objects == 1);
+	CHECK(commit_released == 4 * PAGE_SIZE);
+}
+
+/* N8: the same for a marked file object that the cache cannot take. */
+static void
+test_race_unpin_after_unlock_file(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	race_object = object;
+	vm_object_put(object);
+	CHECK(race_object == NULL);
+	CHECK(wait_calls == 0);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
 }
 
 /*
@@ -1939,6 +2002,8 @@ main(void)
 	test_anonymous_refuses_operation();
 	test_anonymous_file_shaped();
 	test_anonymous_end_locked_and_finish();
+	test_race_unpin_after_unlock_anonymous();
+	test_race_unpin_after_unlock_file();
 	test_cache_refused_released_on_idle();
 	test_idle_object_unchanged();
 	test_memory_data_not_cached();

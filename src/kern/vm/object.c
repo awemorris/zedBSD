@@ -512,8 +512,8 @@ vm_object_put_release_early_locked(
  * write-back or file is involved, because an anonymous object has none, and
  * nothing is queued for the reaper: the end of the last pin drops the last
  * reference, and that put frees the pages and the commitment, which takes
- * spin locks only.  The reference of the mapping is the caller's to put, and
- * it is never the last.  Returns 1 when the mapping was released and 0,
+ * spin locks only.  The reference of the mapping is the caller's to put: it
+ * puts it under the registry lock, while the pins still hold theirs.  Returns 1 when the mapping was released and 0,
  * changing nothing, when the caller must tear the object down or drop one
  * mapping among others.
  */
@@ -645,8 +645,14 @@ retry_mapping:
 	else
 		released = vm_object_put_release_early_locked(object);
 	if (released) {
+		/*
+		 * Under the registry lock: the pins still hold their own
+		 * references, and after the lock the end of the last pin
+		 * could make this put the last one.
+		 */
+		last = refcount_put(&object->refs);
 		vm_object_registry_unlock(enabled);
-		if (refcount_put(&object->refs))
+		if (last)
 			HAL_FATAL("mapped VM object lost its last reference early");
 		return;
 	}

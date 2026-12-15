@@ -201,8 +201,9 @@ struct vm_object {
 	unsigned mapping_count;
 
 	/*
-	 * Operations in flight on the object.  No last put waits for them to
-	 * end.  The last put of a registered file object leaves them; the end
+	 * Operations in flight on the object.  Only an object that neither
+	 * early release takes waits for them to end.  The last put of a
+	 * registered file object leaves them; the end
 	 * of the last operation then removes a marked object from the registry
 	 * or hands it to the reaper.  The last put of an anonymous object
 	 * leaves its pins as well, and the put of the last reference frees it.
