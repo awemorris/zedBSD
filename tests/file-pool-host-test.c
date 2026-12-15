@@ -9,14 +9,15 @@
  * Runs the pool of open files on the host.
  *
  * The kernel source src/kern/file.c is included into this file, so the
- * pool functions (the limit for a machine's memory, the chunked table and
- * the free list) run as they are built.
+ * pool functions (the limit for a machine's memory, the chunked table, the
+ * free list, and the places kept for the superuser) run as they are built.
  * Only what they call outside the file is replaced here.  The rest of
  * file.c is in the object file too; it is not called, and the linker drops
  * it with --gc-sections, so nothing it needs is defined.
  *
- * It checks the limit table, that a pool of 256 places gives 256 places and
- * no more, that chunks are taken only as places are needed, that a failing chunk
+ * It checks the limit table, that a pool of 256 places gives 256 to a
+ * privileged taker and one place fewer than the reserve to anyone else,
+ * that chunks are taken only as places are needed, that a failing chunk
  * allocation reports NULL and leaves the pool able to try again, that the
  * count and the walk over taken places follow gives and takes, and, over a
  * long random run, that the count equals the places really held.
@@ -58,6 +59,8 @@ static int nested_take;
 static struct file *nested_result;
 static unsigned long stub_physical_total;
 static unsigned log_calls;
+static struct ucred stub_cred;
+static int stub_have_cred;
 
 unsigned long
 spin_lock_irqsave(struct spinlock *lock)
@@ -83,6 +86,12 @@ kern_calloc(unsigned long count, unsigned long size)
 void
 kern_free(void *pointer)
 { free(pointer); }
+const struct ucred *
+cred_current(void)
+{ return stub_have_cred ? &stub_cred : NULL; }
+int
+cred_is_superuser(const struct ucred *cred)
+{ return cred != NULL && cred->euid == 0; }
 
 /* The chunk allocator the pool is given: counts, can fail, and can be re-entered. */
 static void *
@@ -95,7 +104,7 @@ test_alloc(size_t size)
 		return NULL;
 	if (nested_take) {
 		nested_take = 0;
-		nested_result = file_pool_take();
+		nested_result = file_pool_take(1);
 	}
 	return calloc(1, size);
 }
@@ -151,21 +160,42 @@ test_limit_table(void)
 }
 
 static void
-test_limit(void)
+test_reserve(void)
+{
+	/* A thirty-second of the pool, at least 32, a quarter of a tiny pool at most. */
+	CHECK(file_pool_reserve_for(256U) == 32U);
+	CHECK(file_pool_reserve_for(2048U) == 64U);
+	CHECK(file_pool_reserve_for(64U) == 16U);
+	CHECK(file_pool_reserve_for(1048576U) == 32768U);
+	CHECK(file_pool_reserve_for(16384U) == 512U);
+}
+
+static void
+test_limit_and_reserve(void)
 {
 	struct file *taken[256];
 	unsigned i;
 
 	pool_fresh(256U);
 	CHECK(file_pool.chunk_max == 4U);
+	CHECK(file_pool.reserve == 32U);
 	CHECK(file_pool_used() == 0U);
 
-	/* All 256 places are taken, and no more. */
-	for (i = 0; i < 256U; i++) {
-		taken[i] = file_pool_take();
+	/* A user takes 224 places, and the reserve is left. */
+	for (i = 0; i < 224U; i++) {
+		taken[i] = file_pool_take(0);
 		CHECK(taken[i] != NULL);
 	}
-	CHECK(file_pool_take() == NULL);
+	CHECK(file_pool_take(0) == NULL);
+	CHECK(file_pool_used() == 224U);
+
+	/* The superuser takes the reserve, up to 256, and no more. */
+	for (i = 224U; i < 256U; i++) {
+		taken[i] = file_pool_take(1);
+		CHECK(taken[i] != NULL);
+	}
+	CHECK(file_pool_take(1) == NULL);
+	CHECK(file_pool_take(0) == NULL);
 	CHECK(file_pool_used() == 256U);
 	CHECK(alloc_calls == 4U);
 
@@ -177,17 +207,29 @@ test_limit(void)
 			CHECK(taken[i] != taken[j]);
 	}
 
-	/* One given back is one that can be taken. */
+	/* One given back is one that can be taken, by a privileged taker. */
 	file_pool_put(taken[10]);
 	CHECK(file_pool_used() == 255U);
-	taken[10] = file_pool_take();
+	CHECK(file_pool_take(0) == NULL);
+	taken[10] = file_pool_take(1);
 	CHECK(taken[10] != NULL);
-	CHECK(file_pool_take() == NULL);
+	CHECK(file_pool_take(1) == NULL);
+
+	/* Giving back to just under the reserve lets a user take again. */
+	for (i = 0; i < 33U; i++)
+		file_pool_put(taken[i]);
+	CHECK(file_pool_used() == 223U);
+	taken[0] = file_pool_take(0);
+	CHECK(taken[0] != NULL);
+	CHECK(file_pool_take(0) == NULL);
 	CHECK(alloc_calls == 4U);
 
 	/* Gives everything back. */
-	for (i = 0; i < 256U; i++)
+	for (i = 0; i < 256U; i++) {
+		if (i >= 1U && i < 33U)
+			continue;
 		file_pool_put(taken[i]);
+	}
 	CHECK(file_pool_used() == 0U);
 }
 
@@ -200,7 +242,7 @@ test_chunks_on_demand(void)
 	pool_fresh(256U);
 	CHECK(alloc_calls == 0U);
 	for (i = 0; i < 130U; i++) {
-		taken[i] = file_pool_take();
+		taken[i] = file_pool_take(1);
 		CHECK(taken[i] != NULL);
 		/* The chunks taken are those the places taken need. */
 		CHECK(alloc_calls == (i + FILE_POOL_CHUNK) / FILE_POOL_CHUNK);
@@ -212,7 +254,7 @@ test_chunks_on_demand(void)
 	for (i = 0; i < 130U; i++)
 		file_pool_put(taken[i]);
 	for (i = 0; i < 130U; i++) {
-		taken[i] = file_pool_take();
+		taken[i] = file_pool_take(1);
 		CHECK(taken[i] != NULL);
 	}
 	CHECK(alloc_calls == 3U);
@@ -238,14 +280,14 @@ test_alloc_failure(void)
 	pool_fresh(256U);
 	alloc_fail_enabled = 1;
 	alloc_fail_after = 0;
-	CHECK(file_pool_take() == NULL);
+	CHECK(file_pool_take(1) == NULL);
 	CHECK(file_pool.growing == 0U);
 	CHECK(file_pool.chunk_count == 0U);
 	CHECK(file_pool_used() == 0U);
 
 	/* The memory comes back: the next take works. */
 	alloc_fail_enabled = 0;
-	first = file_pool_take();
+	first = file_pool_take(1);
 	CHECK(first != NULL);
 	CHECK(file_pool.chunk_count == 1U);
 
@@ -253,14 +295,14 @@ test_alloc_failure(void)
 	alloc_fail_enabled = 1;
 	alloc_fail_after = 0;
 	for (i = 1; i < FILE_POOL_CHUNK; i++)
-		CHECK(file_pool_take() != NULL);
-	CHECK(file_pool_take() == NULL);
+		CHECK(file_pool_take(1) != NULL);
+	CHECK(file_pool_take(1) == NULL);
 	CHECK(file_pool.growing == 0U);
 	file_pool_put(first);
-	again = file_pool_take();
+	again = file_pool_take(1);
 	CHECK(again == first);
 	alloc_fail_enabled = 0;
-	CHECK(file_pool_take() != NULL);
+	CHECK(file_pool_take(1) != NULL);
 	CHECK(file_pool.chunk_count == 2U);
 }
 
@@ -274,7 +316,7 @@ test_growing_counts(void)
 	pool_fresh(64U);
 	nested_take = 1;
 	nested_result = (struct file *)1;
-	taken = file_pool_take();
+	taken = file_pool_take(1);
 	CHECK(taken != NULL);
 	CHECK(nested_result == NULL);
 	CHECK(file_pool.growing == 0U);
@@ -283,8 +325,8 @@ test_growing_counts(void)
 
 	/* The pool still holds all its 64 places. */
 	for (i = 1; i < 64U; i++)
-		CHECK(file_pool_take() != NULL);
-	CHECK(file_pool_take() == NULL);
+		CHECK(file_pool_take(1) != NULL);
+	CHECK(file_pool_take(1) == NULL);
 }
 
 static void
@@ -295,7 +337,7 @@ test_used_and_walk(void)
 
 	pool_fresh(256U);
 	for (i = 0; i < 10U; i++)
-		taken[i] = file_pool_take();
+		taken[i] = file_pool_take(1);
 	visited = 0;
 	file_pool_for_each_used(count_visit);
 	CHECK(visited == 10U);
@@ -346,7 +388,7 @@ test_random_run(void)
 			held[slot] = NULL;
 			count--;
 		} else {
-			held[slot] = file_pool_take();
+			held[slot] = file_pool_take(random_next(&state) % 2U);
 			if (held[slot] != NULL)
 				count++;
 		}
@@ -390,12 +432,31 @@ test_file_alloc(void)
 	CHECK(held[0]->f_offset == 0);
 	file_free(held[0]);
 
-	/* The allocations stop at 256. */
-	for (i = 0; i < 256U; i++) {
+	/* Who may take the reserve: the superuser and the kernel, not others. */
+	stub_have_cred = 1;
+	stub_cred.euid = 1000U;
+	CHECK(!file_alloc_privileged_for(NULL));
+	CHECK(!file_alloc_privileged_for(&stub_cred));
+	stub_cred.euid = 0U;
+	CHECK(file_alloc_privileged_for(NULL));
+	CHECK(file_alloc_privileged_for(&stub_cred));
+	stub_have_cred = 0;
+	CHECK(file_alloc_privileged_for(NULL));
+	stub_cred.euid = 1000U;
+	CHECK(!file_alloc_privileged_for(&stub_cred));
+	stub_cred.euid = 0U;
+
+	/* A user's allocations stop 32 short, the superuser's at 256. */
+	for (i = 0; i < 224U; i++) {
 		held[i] = file_alloc();
 		CHECK(held[i] != NULL);
 	}
 	CHECK(file_alloc() == NULL);
+	for (i = 224U; i < 256U; i++) {
+		held[i] = file_alloc_privileged();
+		CHECK(held[i] != NULL);
+	}
+	CHECK(file_alloc_privileged() == NULL);
 	CHECK(file_count() == 256U);
 	for (i = 0; i < 256U; i++)
 		file_free(held[i]);
@@ -416,6 +477,7 @@ test_init(void)
 	log_calls = 0;
 	CHECK(file_pool_init() == 0);
 	CHECK(file_pool.chunk_max * FILE_POOL_CHUNK == 16384U);
+	CHECK(file_pool.reserve == 512U);
 	CHECK(log_calls == 1U);
 
 	/* Runs once. */
@@ -444,7 +506,7 @@ test_init(void)
 	/* A pool that is given up gives nothing. */
 	file_pool_teardown();
 	CHECK(file_pool.chunks == NULL);
-	CHECK(file_pool_take() == NULL);
+	CHECK(file_pool_take(1) == NULL);
 	CHECK(file_alloc() == NULL);
 }
 
@@ -452,7 +514,8 @@ int
 main(void)
 {
 	test_limit_table();
-	test_limit();
+	test_reserve();
+	test_limit_and_reserve();
 	test_chunks_on_demand();
 	test_alloc_failure();
 	test_growing_counts();

@@ -57,6 +57,14 @@ static int file_substitute_descriptor(struct inode *inode, int flags,
 #define FILE_POOL_LIMIT_MAX 1048576U
 
 /*
+ * How many descriptions at the end of the pool only the superuser and the
+ * kernel itself may take: 1/32 of it, and at least 32 (but no more than a
+ * quarter of a pool that small).  A full pool can then still be cleared by a
+ * login of the superuser.
+ */
+#define FILE_POOL_RESERVE_MIN 32U
+
+/*
  * How many cached file handles one open gives back before it reports that
  * the table is full: as many as the page cache can hold.
  */
@@ -110,6 +118,7 @@ struct file_pool_state {
 	unsigned chunk_max;
 	unsigned growing;
 	unsigned used;
+	unsigned reserve;
 };
 
 static struct file_pool_state file_pool;
@@ -200,6 +209,8 @@ static int file_format_collect_extent(uint64_t file_block, uint64_t disk_block, 
 static int file_format_finalize(struct file *file, struct backing_claim *claim, uint64_t size);
 static int file_format_ioctl(struct file *file, uintptr_t argument);
 static struct file * file_alloc(void);
+static struct file * file_alloc_privileged(void);
+static int file_alloc_privileged_for(const struct ucred *cred);
 static void file_free(struct file *file);
 static int file_io_is_positional(enum file_io_kind kind);
 static int file_io_is_write(enum file_io_kind kind);
@@ -338,7 +349,8 @@ file_openat_cred(
 	 * not leave a namespace or data side effect behind.  A full table
 	 * first gives back the page cache's idle handles.
 	 */
-	file = file_alloc_retry(file_alloc, vm_object_cache_evict_one,
+	file = file_alloc_retry(file_alloc_privileged_for(cred) ?
+	    file_alloc_privileged : file_alloc, vm_object_cache_evict_one,
 	    FILE_ALLOC_EVICT_LIMIT);
 	if (file == NULL)
 		return ENFILE;
@@ -560,8 +572,8 @@ file_open_resolved(
 	    file_access_writable(flags))
 		return EISDIR;
 
-	/* Binds a new file to the path and runs the backend open. */
-	file = file_alloc();
+	/* Binds a new file to the path and runs the backend open; the kernel asks. */
+	file = file_alloc_privileged();
 	if (file == NULL)
 		return ENFILE;
 	if (file_access_writable(flags) &&
@@ -846,8 +858,11 @@ file_create_pseudo(
 	if (ops == NULL || result == NULL)
 		return EINVAL;
 
-	/* Takes one file from the pool. */
-	file = file_alloc();
+	/* Takes one file from the pool, as the calling thread may. */
+	if (file_alloc_privileged_for(NULL))
+		file = file_alloc_privileged();
+	else
+		file = file_alloc();
 	if (file == NULL)
 		return ENFILE;
 
@@ -3146,6 +3161,28 @@ file_pool_limit_for_memory(
 }
 
 /*
+ * Works out how many descriptions at the end of a pool are the superuser's.
+ */
+static unsigned
+file_pool_reserve_for(
+	unsigned slots)
+{
+	unsigned reserve;
+
+	/* A thirty-second of the pool, but at least 32 of it. */
+	reserve = slots / 32U;
+	if (reserve < FILE_POOL_RESERVE_MIN)
+		reserve = FILE_POOL_RESERVE_MIN;
+
+	/* A very small pool keeps most of it for everyone. */
+	if (reserve > slots / 4U)
+		reserve = slots / 4U;
+
+	/* Reports the count. */
+	return reserve;
+}
+
+/*
  * Gives back what a pool holds and leaves it empty.
  */
 static void
@@ -3203,6 +3240,7 @@ file_pool_setup(
 	file_pool.alloc = alloc;
 	file_pool.release = release;
 	file_pool.chunk_max = chunk_max;
+	file_pool.reserve = file_pool_reserve_for(chunk_max * FILE_POOL_CHUNK);
 
 	/* Succeeded. */
 	return 0;
@@ -3211,13 +3249,13 @@ file_pool_setup(
 /*
  * Takes a place of the pool and starts it with one reference.
  *
- * The pool grows by one chunk when it has no free place, taking the memory
- * without the lock.
+ * An unprivileged taker leaves the reserve alone.  The pool grows by one
+ * chunk when it has no free place, taking the memory without the lock.
  * Reports NULL when the pool is full or has no memory to grow.
  */
 static struct file *
 file_pool_take(
-	void)
+	int privileged)
 {
 	struct file_pool_slot *slot;
 	struct file_pool_slot *chunk;
@@ -3230,7 +3268,8 @@ file_pool_take(
 	for (;;) {
 		/* A pool that is not set up has nothing to give. */
 		slots = file_pool.chunk_max * FILE_POOL_CHUNK;
-		if (file_pool.used >= slots) {
+		if (file_pool.used >= slots ||
+		    (!privileged && file_pool.used >= slots - file_pool.reserve)) {
 			spin_unlock_irqrestore(&file_pool_lock, irq);
 			return NULL;
 		}
@@ -3420,15 +3459,20 @@ file_count(
 	return file_pool_used();
 }
 
-/* Takes a zeroed file from the pool with one reference. */
+/*
+ * Takes a zeroed file from the pool with one reference.
+ *
+ * The superuser and the kernel may take the pool's last places; anyone
+ * else may not.
+ */
 static struct file *
-file_alloc(
-	void)
+file_alloc_as(
+	int privileged)
 {
 	struct file *file;
 
 	/* Takes a place and starts it with one reference. */
-	file = file_pool_take();
+	file = file_pool_take(privileged);
 	if (file == NULL)
 		return NULL;
 	kern_memset(file, 0, sizeof(*file));
@@ -3437,6 +3481,39 @@ file_alloc(
 
 	/* Reports the new file. */
 	return file;
+}
+
+/* Takes a file as a user process does. */
+static struct file *
+file_alloc(
+	void)
+{
+	return file_alloc_as(0);
+}
+
+/* Takes a file as the superuser or the kernel does. */
+static struct file *
+file_alloc_privileged(
+	void)
+{
+	return file_alloc_as(1);
+}
+
+/*
+ * Tells whether a credential may take the pool's last places.
+ *
+ * Without one, the credential of the calling thread decides; without a
+ * calling process the kernel itself is asking.
+ */
+static int
+file_alloc_privileged_for(
+	const struct ucred *cred)
+{
+	if (cred == NULL)
+		cred = cred_current();
+	if (cred == NULL)
+		return 1;
+	return cred_is_superuser(cred);
 }
 
 /* Returns a file to the pool. */

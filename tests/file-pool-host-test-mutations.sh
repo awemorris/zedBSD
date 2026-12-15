@@ -74,6 +74,21 @@ mutate M12 's/#define FILE_POOL_BYTES_PER_FILE 65536U/#define FILE_POOL_BYTES_PE
 # M13: a failed chunk is not reported.
 mutate M13 's/if \(chunk == NULL\) \{\n\t\t\tspin_unlock_irqrestore\(&file_pool_lock, irq\);\n\t\t\treturn NULL;\n\t\t\}//'
 
+# M14: an unprivileged taker may take the reserve.
+mutate M14 's/\(!privileged && file_pool\.used >= slots - file_pool\.reserve\)/(0)/'
+# M15: the reserve has no least size.
+mutate M15 's/if \(reserve < FILE_POOL_RESERVE_MIN\)\n\t\treserve = FILE_POOL_RESERVE_MIN;//'
+# M16: the superuser is the one that may not take the reserve.
+mutate M16 's/return cred_is_superuser\(cred\);/return !cred_is_superuser(cred);/'
+# M17: the kernel (no calling process) may not take the reserve.
+mutate M17 's/if \(cred == NULL\)\n\t\treturn 1;/if (cred == NULL)\n\t\treturn 0;/'
+# M18: a small pool keeps a quarter of nothing for everyone.
+mutate M18 's/if \(reserve > slots \/ 4U\)\n\t\treserve = slots \/ 4U;//'
+# M19: the privileged allocation is not privileged.
+mutate M19 's/return file_alloc_as\(1\);/return file_alloc_as(0);/'
+# M20: a missing credential takes the thread's credential no more.
+mutate M20 's/if \(cred == NULL\)\n\t\tcred = cred_current\(\);//'
+
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
 	exit 1
