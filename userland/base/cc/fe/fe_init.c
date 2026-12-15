@@ -79,7 +79,18 @@ static void clear_range(struct fe_ctx *ctx, struct fe_init *init, uint64_t offse
 static void clear_bitfield(struct fe_init *init, uint64_t offset, const struct fe_member *bitfield);
 static void choose_union_member(struct fe_ctx *ctx, struct fe_init *init, struct zc_vec *choices, const struct fe_type *type, uint64_t offset, int depth, unsigned position, int designated);
 static void forget_choices(struct zc_vec *choices, uint64_t offset, uint64_t size, int depth);
-ZC_STUB_STATIC static int constexpr_value_exact(struct fe_ctx *ctx, const struct fe_expr *value_expr, const struct fe_type *target_type);
+static int constexpr_value_exact(struct fe_ctx *ctx, const struct fe_expr *value_expr, const struct fe_type *target_type);
+static int constexpr_value_fits(struct fe_ctx *ctx, const struct fe_expr *value_expr, const struct fe_type *target_type, unsigned bit_width);
+static const struct fe_expr *constexpr_source(const struct fe_expr *value_expr);
+static unsigned type_bits(struct fe_ctx *ctx, const struct fe_type *type);
+static int integer_fits(uint64_t bits, int source_signed, unsigned width, int target_signed);
+static int fp_from_int_exact(uint64_t bits, int is_signed, enum zc_fp_format format, struct zc_fp *result);
+static int fp_round_exact(struct zc_fp *value, enum zc_fp_format format);
+static int check_constexpr_item(struct fe_ctx *ctx, const struct fe_init_item *item, const struct zc_loc *loc);
+static int check_constexpr_string(struct fe_ctx *ctx, const struct fe_init *init, const struct fe_init_string *entry, const struct zc_loc *loc);
+static const struct fe_type *char_element_at(struct fe_ctx *ctx, const struct fe_type *type, uint64_t offset);
+static int named_aggregate_source(const struct fe_expr *expr, const struct fe_init **source, uint64_t *offset);
+static int copy_named_aggregate(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, const struct fe_expr *expr);
 
 /*
  * Parses an initializer for an object of type and flattens it into scalar stores (C90 6.5.7).
@@ -261,6 +272,15 @@ fe_init_static(
 
 /*
  * Checks the initializer of a constexpr object.
+ *
+ * Every store the initializer makes has to be a constant of the kind its
+ * type needs, and the value has to be the one the object holds: no integer
+ * out of range, no rounding of a floating value.  Every character of a string
+ * has to be represented in the element type.  Each store that fails is
+ * reported, and the others are still checked.  Returns 0, or -1 after a
+ * diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 and p6 (constexpr initializers).
  */
 int
 fe_init_check_constexpr(
@@ -268,14 +288,35 @@ fe_init_check_constexpr(
 	const struct fe_init *init,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(init);
-	ZC_UNUSED_PARAMETER(loc);
+	const struct fe_init_string *strings;
+	unsigned index;
+	int failed;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	failed = 0;
+
+	/* Checks the value of each store. */
+	for (index = 0; index < init->item_count; index++) {
+		status = check_constexpr_item(ctx, &init->items[index], loc);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Checks the characters of each string the initializer copies. */
+	strings = init->strings.items;
+	for (index = 0; index < init->strings.count; index++) {
+		status = check_constexpr_string(ctx, init, &strings[index], loc);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Reports whether every value passed. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the initializer is a constexpr initializer. */
+	return 0;
 }
-
 /*
  * Initializes one object or sub-object of type at offset.
  *
@@ -1238,6 +1279,7 @@ init_whole_object(
 	unsigned long errors_before;
 	int from_system;
 	int status;
+	int copied;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -1249,6 +1291,11 @@ init_whole_object(
 	expr = fe_sema_full_expr(ctx, expr);
 	if (ctx->diag->error_count != errors_before)
 		return -1;
+
+	/* A structure or union constant is copied store by store, so the new object is as constant as it is. */
+	copied = copy_named_aggregate(ctx, init, type, expr);
+	if (copied != 0)
+		return 0;
 
 	/* The expression has to be of the same structure or union type, which the assignment rules check. */
 	status = store_value(ctx, init, type, 0, NULL, is_static, expr, &loc, from_system);
@@ -2118,17 +2165,566 @@ forget_choices(
 	zc_vec_truncate(choices, kept);
 }
 
-/* Tells whether a constant keeps its value when converted to target_type: 1 or 0. */
-ZC_STUB_STATIC static int
+/*
+ * Tells whether a constant keeps its value when converted to target_type: 1 or 0.
+ *
+ * The value is the one of the expression before the conversion that the
+ * initialization added, and it is converted to the type and back: an integer
+ * has to be in the range of the type, a floating value has to be one the
+ * format holds without rounding, overflow, and a pointer has to be null.  An
+ * expression that is not a constant of the kind the type needs does not keep
+ * its value either.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 (the value of any constant expression
+ * shall be exactly representable in the target type; no change of value
+ * shall be applied), footnote 126.
+ */
+static int
 constexpr_value_exact(
 	struct fe_ctx *ctx,
 	const struct fe_expr *value_expr,
 	const struct fe_type *target_type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(value_expr);
-	ZC_UNUSED_PARAMETER(target_type);
+	int fits;
 
-	ZC_STUB();
+	/* A value that is not stored in a bit-field has the whole type to fit. */
+	fits = constexpr_value_fits(ctx, value_expr, target_type, 0);
+
+	/* Reports whether the value survives the conversion. */
+	return fits;
+}
+
+/*
+ * Tells whether a constant fits target_type, or the first bit_width bits of it when that is not 0 (a bit-field): 1 or 0.
+ */
+static int
+constexpr_value_fits(
+	struct fe_ctx *ctx,
+	const struct fe_expr *value_expr,
+	const struct fe_type *target_type,
+	unsigned bit_width)
+{
+	const struct fe_expr *source;
+	const struct fe_type *part;
+	struct fe_const constant;
+	struct zc_fp real;
+	struct zc_fp imag;
+	enum zc_fp_format format;
+	unsigned width;
+	int is_signed;
+	int source_signed;
+	int is_integer;
+	int is_complex;
+	int is_floating;
+	int fits;
+	int status;
+
+	/* A pointer, or nullptr_t, holds only the null pointer. */
+	if (target_type->kind == FE_TY_POINTER || target_type->kind == FE_TY_NULLPTR) {
+		status = fe_const_eval(ctx, value_expr, FE_CONST_INITIALIZER, &constant);
+		if (status != 1)
+			return 0;
+
+		if (constant.kind != FE_CONST_INT || constant.bits != 0)
+			return 0;
+
+		/* The null pointer is the one value. */
+		return 1;
+	}
+
+	source = constexpr_source(value_expr);
+	if (source->type == NULL)
+		return 0;
+
+	/* An integer object takes an integer constant expression whose value is in its range. */
+	is_integer = fe_type_is_integer(target_type);
+	if (is_integer != 0) {
+		if (fe_type_is_integer(source->type) == 0)
+			return 0;
+
+		status = fe_const_eval(ctx, source, FE_CONST_INTEGRAL, &constant);
+		if (status != 1 || constant.kind != FE_CONST_INT)
+			return 0;
+
+		/* The range is the width of the type, or of the bit-field, and its signedness. */
+		source_signed = fe_type_is_signed(ctx, source->type);
+		if (target_type->kind == FE_TY_BOOL) {
+			width = 1;
+			is_signed = 0;
+		} else if (bit_width != 0) {
+			width = bit_width;
+			is_signed = fe_type_bitfield_signed(ctx, target_type);
+		} else {
+			width = type_bits(ctx, target_type);
+			is_signed = fe_type_is_signed(ctx, target_type);
+		}
+
+		fits = integer_fits(constant.bits, source_signed, width, is_signed);
+		return fits;
+	}
+
+	/* Any other object is floating, and takes an integer or a real floating constant, or a complex one when it is complex. */
+	is_complex = fe_type_is_complex(target_type);
+	is_floating = fe_type_is_arithmetic(target_type);
+	if (is_floating == 0)
+		return 0;
+
+	if (is_complex == 0 && fe_type_is_complex(source->type) != 0)
+		return 0;
+
+	status = fe_const_eval(ctx, source, FE_CONST_ARITHMETIC, &constant);
+	if (status != 1)
+		return 0;
+
+	/* Both parts of a complex object, and the one part of a real one, are converted to the format of the type. */
+	part = target_type;
+	if (is_complex != 0)
+		part = fe_type_complex_part(ctx, target_type);
+
+	format = float_format_of(ctx, part);
+	if (constant.kind == FE_CONST_INT) {
+		source_signed = fe_type_is_signed(ctx, source->type);
+		status = fp_from_int_exact(constant.bits, source_signed, format, &real);
+		if (status == 0)
+			return 0;
+
+		memset(&imag, 0, sizeof(imag));
+	} else if (constant.kind == FE_CONST_FLOAT) {
+		real = constant.fp;
+		imag = constant.imag;
+		if (fe_type_is_complex(source->type) == 0)
+			memset(&imag, 0, sizeof(imag));
+
+		status = fp_round_exact(&real, format);
+		if (status == 0)
+			return 0;
+
+		if (is_complex != 0) {
+			status = fp_round_exact(&imag, format);
+			if (status == 0)
+				return 0;
+		}
+	} else {
+		return 0;
+	}
+
+	/* Succeeded: the value is the one the format holds. */
+	return 1;
+}
+
+/*
+ * Returns the expression whose value an initialization converted: the operand of the conversion it added, or the expression itself.
+ */
+static const struct fe_expr *
+constexpr_source(
+	const struct fe_expr *value_expr)
+{
+	/* The conversion the initialization inserted hides the type the value had. */
+	if (value_expr->kind == FE_E_CONVERT && value_expr->left != NULL && value_expr->left->type != NULL)
+		return value_expr->left;
+
+	/* No conversion was needed. */
+	return value_expr;
+}
+
+/* Returns the width in bits of an integer type. */
+static unsigned
+type_bits(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	struct zc_loc loc;
+	uint64_t size;
+
+	/* The size comes from the target; an integer type always has one. */
+	memset(&loc, 0, sizeof(loc));
+	size = fe_type_size(ctx, type, &loc);
+
+	/* Succeeded: eight bits to the byte. */
+	return (unsigned)(size * 8);
+}
+
+/*
+ * Tells whether an integer constant is in the range of a type of width bits: 1 or 0.
+ *
+ * bits is the constant sign-extended or zero-extended to 64 bits by the
+ * signedness of the type it had.
+ */
+static int
+integer_fits(
+	uint64_t bits,
+	int source_signed,
+	unsigned width,
+	int target_signed)
+{
+	uint64_t wrapped;
+	int is_negative;
+
+	/* A negative value has no place in an unsigned type. */
+	is_negative = 0;
+	if (source_signed != 0 && (int64_t)bits < 0)
+		is_negative = 1;
+
+	if (target_signed == 0 && is_negative != 0)
+		return 0;
+
+	/* A value of an unsigned 64 bit type above the signed range is not that value in a signed type. */
+	if (target_signed != 0 && is_negative == 0 && (int64_t)bits < 0)
+		return 0;
+
+	/* Truncates and extends again: the value is in range when nothing changed. */
+	wrapped = zc_int_wrap(bits, width, target_signed);
+	if (wrapped != bits)
+		return 0;
+
+	/* Succeeded: the value is in the range. */
+	return 1;
+}
+
+/* Tells whether an integer converts to the format with no rounding and no overflow: 1 or 0, with the value in result. */
+static int
+fp_from_int_exact(
+	uint64_t bits,
+	int is_signed,
+	enum zc_fp_format format,
+	struct zc_fp *result)
+{
+	unsigned status;
+
+	/* Converts the integer, which rounds when the significand is too short. */
+	status = zc_fp_from_int(bits, is_signed, format, result);
+	if ((status & (ZC_FP_INEXACT | ZC_FP_OVERFLOW)) != 0)
+		return 0;
+
+	/* Succeeded: the value is exact. */
+	return 1;
+}
+
+/* Tells whether a floating value rounds to the format with no change of its value: 1 or 0; the value is rounded in place. */
+static int
+fp_round_exact(
+	struct zc_fp *value,
+	enum zc_fp_format format)
+{
+	unsigned status;
+
+	/* Rounds the value, which changes it when the format is narrower or has a smaller range. */
+	status = zc_fp_round(value, format);
+	if ((status & (ZC_FP_INEXACT | ZC_FP_OVERFLOW)) != 0)
+		return 0;
+
+	/* Succeeded: the value is exact. */
+	return 1;
+}
+
+/*
+ * Checks one store of a constexpr initializer: 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.2p6 (a pointer is initialized by a null
+ * value, an integer by an integer constant expression, a floating or
+ * complex object by an arithmetic constant expression).
+ */
+static int
+check_constexpr_item(
+	struct fe_ctx *ctx,
+	const struct fe_init_item *item,
+	const struct zc_loc *loc)
+{
+	const struct fe_expr *source;
+	const struct zc_loc *at;
+	struct fe_const constant;
+	struct zc_buf text;
+	enum fe_const_context context;
+	int is_integer;
+	int is_arithmetic;
+	int is_pointer;
+	int fits;
+	int status;
+
+	/* The diagnostics point at the value, when it has a place. */
+	at = loc;
+	if (item->value != NULL)
+		at = &item->value->loc;
+
+	/* What the constant has to be depends on the type of the object. */
+	is_integer = fe_type_is_integer(item->type);
+	is_arithmetic = fe_type_is_arithmetic(item->type);
+	is_pointer = 0;
+	if (item->type->kind == FE_TY_POINTER || item->type->kind == FE_TY_NULLPTR)
+		is_pointer = 1;
+
+	if (is_integer != 0 && is_pointer == 0) {
+		context = FE_CONST_INTEGRAL;
+	} else if (is_arithmetic != 0) {
+		context = FE_CONST_ARITHMETIC;
+	} else if (is_pointer != 0) {
+		context = FE_CONST_INITIALIZER;
+	} else {
+		/* A structure, a union or an array is initialized by its scalars, so this is a value that is no constant. */
+		zc_error(ctx->diag, at, "constexpr initializer is not a constant expression");
+		return -1;
+	}
+
+	/* The value is folded as the kind of constant the type needs. */
+	source = item->value;
+	if (is_pointer == 0)
+		source = constexpr_source(item->value);
+
+	status = fe_const_eval(ctx, source, context, &constant);
+	if (status < 0)
+		return -1;
+
+	if (status == 0) {
+		zc_error(ctx->diag, at, "constexpr initializer is not a constant expression");
+		return -1;
+	}
+
+	/* A pointer has to be null, and the other kinds of value have to survive the conversion to the type. */
+	if (is_integer != 0 && is_pointer == 0 && item->bit_width != 0)
+		fits = constexpr_value_fits(ctx, item->value, item->type, item->bit_width);
+	else
+		fits = constexpr_value_exact(ctx, item->value, item->type);
+
+	if (fits == 0) {
+		zc_buf_init(&text);
+		fe_type_print(item->type, &text);
+		if (is_pointer != 0)
+			zc_error(ctx->diag, at, "constexpr initializer of type '%s' is not a null pointer", (const char *)text.data);
+		else
+			zc_error(ctx->diag, at, "constexpr initializer changes value when converted to '%s'", (const char *)text.data);
+
+		zc_buf_free(&text);
+		return -1;
+	}
+
+	/* Succeeded: the value is a constant the object holds exactly. */
 	return 0;
+}
+
+/*
+ * Checks the characters of one string that a constexpr initializer copies: 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 and NOTE 3 (the value of any character
+ * in a string literal of the initializer shall be exactly representable in
+ * the target type; "\xFF" is -1 where char is signed, so it does not fit an
+ * unsigned char).  A narrow string has the type char, or char8_t for u8;
+ * its elements are read as signed or unsigned by that type, and they fit
+ * an element of the other signedness only when none has its high bit set.
+ */
+static int
+check_constexpr_string(
+	struct fe_ctx *ctx,
+	const struct fe_init *init,
+	const struct fe_init_string *entry,
+	const struct zc_loc *loc)
+{
+	const struct fe_type *element;
+	const struct fe_string *literal;
+	uint64_t index;
+	int source_signed;
+	int target_signed;
+
+	/* A wide string is checked by the type of its elements when the initializer is read. */
+	literal = entry->string;
+	if (literal->element_size != 1)
+		return 0;
+
+	/* The element type of the character array that is initialized. */
+	element = char_element_at(ctx, init->type, entry->offset);
+	if (element == NULL)
+		return 0;
+
+	/* Elements of the same signedness always fit. */
+	source_signed = fe_type_is_signed(ctx, ctx->basic[FE_TY_CHAR]);
+	if (literal->char_kind == FE_CHAR_UTF8 && ctx->options->standard >= FE_STD_C23)
+		source_signed = 0;
+
+	target_signed = fe_type_is_signed(ctx, element);
+	if (source_signed == target_signed)
+		return 0;
+
+	/* An element with its high bit set is negative in the signed type and above its range in the other. */
+	for (index = 0; index < entry->length; index++) {
+		if (literal->bytes[index] >= 0x80U) {
+			zc_error(ctx->diag, loc, "a character of the string is not represented in the element type of the constexpr array");
+			return -1;
+		}
+	}
+
+	/* Succeeded: every character fits. */
+	return 0;
+}
+
+/*
+ * Finds the character type of the array that holds the byte at offset in an object of type: the element type, or NULL.
+ */
+static const struct fe_type *
+char_element_at(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	uint64_t offset)
+{
+	const struct fe_type *element;
+	const struct fe_type *found;
+	const struct fe_member *member;
+	struct zc_loc loc;
+	uint64_t size;
+	unsigned index;
+
+	memset(&loc, 0, sizeof(loc));
+
+	/* An array of characters is the one; any other array is entered at the element that holds the byte. */
+	if (type->kind == FE_TY_ARRAY) {
+		element = type->base;
+		if (element->kind == FE_TY_CHAR || element->kind == FE_TY_SCHAR || element->kind == FE_TY_UCHAR)
+			return element;
+
+		size = fe_type_size(ctx, element, &loc);
+		if (size == 0)
+			return NULL;
+
+		found = char_element_at(ctx, element, offset % size);
+		return found;
+	}
+
+	/* A structure or union is entered at the member that holds the byte. */
+	if ((type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) && type->record->complete != 0) {
+		for (index = 0; index < type->record->member_count; index++) {
+			member = &type->record->members[index];
+			if (member->is_bitfield != 0)
+				continue;
+
+			size = fe_type_size(ctx, member->type, &loc);
+			if (offset < member->offset || offset >= member->offset + size)
+				continue;
+
+			found = char_element_at(ctx, member->type, offset - member->offset);
+			if (found != NULL)
+				return found;
+		}
+	}
+
+	/* No array of characters is there. */
+	return NULL;
+}
+
+/*
+ * Finds the part of a named constant of a structure or union that an expression names: 1 with the initializer and the offset, or 0.
+ *
+ * Procedure referenced: [C23] 6.6p7 and p13 (a named constant or compound
+ * literal constant of structure or union type, and a member access to one).
+ */
+static int
+named_aggregate_source(
+	const struct fe_expr *expr,
+	const struct fe_init **source,
+	uint64_t *offset)
+{
+	const struct fe_symbol *object;
+	uint64_t base;
+	int status;
+
+	/* The name of a constexpr object, or a compound literal with constexpr. */
+	object = NULL;
+	if (expr->kind == FE_E_IDENT)
+		object = expr->symbol;
+	else if (expr->kind == FE_E_COMPOUND_LITERAL)
+		object = expr->literal_object;
+
+	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_COMPOUND_LITERAL) {
+		if (object == NULL || object->is_constexpr == 0 || object->constexpr_init == NULL)
+			return 0;
+
+		*source = object->constexpr_init;
+		*offset = 0;
+		return 1;
+	}
+
+	/* A member of a constant is a part of it. */
+	if (expr->kind != FE_E_MEMBER || expr->left == NULL)
+		return 0;
+
+	status = named_aggregate_source(expr->left, source, &base);
+	if (status == 0)
+		return 0;
+
+	*offset = base + expr->member_offset;
+
+	/* Succeeded: the part. */
+	return 1;
+}
+
+/*
+ * Initializes an object from a structure or union constant by copying the stores that make the constant: 1 when it did, 0 when expr is none.
+ *
+ * The value of such a constant is known, and so is every store of it; the
+ * object that is initialized from it takes the same stores, so that it can be
+ * a static image or a named constant itself.
+ *
+ * Procedure referenced: [C23] 6.7.2 EXAMPLE 1 (the member-wise
+ * initialization of B with the constant A is valid), 6.6p9 (a named
+ * constant is a constant expression in an initializer).
+ */
+static int
+copy_named_aggregate(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	const struct fe_type *type,
+	const struct fe_expr *expr)
+{
+	const struct fe_init *source;
+	const struct fe_init_item *item;
+	const struct fe_init_string *strings;
+	struct fe_init_string *entry;
+	struct zc_loc loc;
+	uint64_t base;
+	uint64_t size;
+	unsigned index;
+	int same;
+	int found;
+
+	/* Only a structure or union of the same type is copied this way. */
+	if (type->kind != FE_TY_STRUCT && type->kind != FE_TY_UNION)
+		return 0;
+
+	if (expr->type == NULL)
+		return 0;
+
+	same = fe_type_compatible_unqualified(expr->type, type);
+	if (same == 0)
+		return 0;
+
+	/* The expression has to be a named constant. */
+	found = named_aggregate_source(expr, &source, &base);
+	if (found == 0)
+		return 0;
+
+	memset(&loc, 0, sizeof(loc));
+	size = fe_type_size(ctx, type, &loc);
+
+	/* Takes the stores of the part, moved to the start of the new object. */
+	for (index = 0; index < source->item_count; index++) {
+		item = &source->items[index];
+		if (item->offset < base || item->offset >= base + size)
+			continue;
+
+		add_item(ctx, init, item->offset - base, item->type, item->value, NULL);
+		init->items[init->item_count - 1].bit_offset = item->bit_offset;
+		init->items[init->item_count - 1].bit_width = item->bit_width;
+		init->items[init->item_count - 1].bit_unit = item->bit_unit;
+	}
+
+	/* Takes the strings that fill character arrays of the part. */
+	strings = source->strings.items;
+	for (index = 0; index < source->strings.count; index++) {
+		if (strings[index].offset < base || strings[index].offset >= base + size)
+			continue;
+
+		entry = zc_vec_push(&init->strings);
+		*entry = strings[index];
+		entry->offset = strings[index].offset - base;
+	}
+
+	/* Succeeded: the object has the stores of the constant. */
+	return 1;
 }

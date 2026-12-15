@@ -83,7 +83,11 @@ static int eval_complex_binary(struct fe_ctx *ctx, const struct fe_expr *expr, e
 static void complex_fold(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *part, int left_complex, int right_complex, const struct zc_fp *a, const struct zc_fp *b, const struct zc_fp *c, const struct zc_fp *d, struct zc_fp *real, struct zc_fp *imag, const struct zc_loc *loc);
 static void negate_fp(struct zc_fp *fp);
 static int set_complex(struct fe_const *value, const struct fe_type *type, const struct zc_fp *real, const struct zc_fp *imag);
-ZC_STUB_STATIC static int eval_named_constant(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int eval_named_constant(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int locate_named_part(struct fe_ctx *ctx, const struct fe_expr *expr, const struct fe_init **init, uint64_t *offset);
+static const struct fe_init_item *find_part_item(const struct fe_init *init, uint64_t offset, const struct fe_member *bitfield);
+static int union_member_is_set(struct fe_ctx *ctx, const struct fe_init *init, uint64_t union_offset, const struct fe_type *union_type, const struct fe_member *member);
+static int is_named_constant_node(const struct fe_expr *expr);
 
 /*
  * Evaluates a typed expression as a constant of context (C90 6.4).
@@ -219,6 +223,36 @@ eval(
 	type = expr->type;
 	if (type == NULL)
 		return 0;
+
+	/*
+	 * A constexpr object, a compound literal constant, or a member of either
+	 * is a constant of its type and value, whatever the type is.  The kind of
+	 * value decides where the context takes it: a floating value is not an
+	 * operand of an integer constant expression, and a pointer is an
+	 * address constant only in an initializer.
+	 *
+	 * Procedure referenced: [C23] 6.6p6 to p10 (named constants and compound
+	 * literal constants as operands of constant expressions).
+	 */
+	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_MEMBER || expr->kind == FE_E_COMPOUND_LITERAL) {
+		status = eval_named_constant(ctx, expr, value);
+		if (status == 1) {
+			if (value->kind == FE_CONST_FLOAT && context == FE_CONST_INTEGRAL)
+				return 0;
+
+			if (value->kind != FE_CONST_FLOAT && value->kind != FE_CONST_INT)
+				return 0;
+
+			if ((type->kind == FE_TY_POINTER || type->kind == FE_TY_NULLPTR) && context != FE_CONST_INITIALIZER)
+				return 0;
+
+			/* Succeeded: the value of the named constant. */
+			return 1;
+		}
+
+		if (status < 0)
+			return status;
+	}
 
 	is_integer = fe_type_is_integer(type);
 	is_arithmetic = fe_type_is_arithmetic(type);
@@ -1018,6 +1052,8 @@ eval_cast(
 	int target_integer;
 	int source_integer;
 	int source_arithmetic;
+	int is_named;
+	enum fe_const_context operand_context;
 	int is_signed;
 	int status;
 
@@ -1070,19 +1106,31 @@ eval_cast(
 	if (source_arithmetic == 0)
 		return 0;
 
+	/*
+	 * A floating named constant or compound literal constant is as good as a
+	 * floating constant here.
+	 *
+	 * Procedure referenced: [C23] 6.6p8 (floating, named, or compound
+	 * literal constants of arithmetic type that are the immediate operands
+	 * of casts).
+	 */
+	is_named = is_named_constant_node(operand);
+	operand_context = context;
 	if (context == FE_CONST_INTEGRAL) {
 		if (expr->kind != FE_E_CAST)
 			return 0;
 
-		if (operand->kind != FE_E_FLOAT)
+		if (operand->kind != FE_E_FLOAT && is_named == 0)
 			return 0;
+
+		operand_context = FE_CONST_ARITHMETIC;
 	}
 
 	/* Takes the value of the floating constant, or folds the operand when the context allows an expression. */
 	if (operand->kind == FE_E_FLOAT) {
 		fp = operand->float_value;
 	} else {
-		status = eval(ctx, operand, context, &inner);
+		status = eval(ctx, operand, operand_context, &inner);
 		if (status != 1)
 			return status;
 
@@ -1377,6 +1425,16 @@ eval_address(
 
 		break;
 
+	case FE_E_IDENT:
+	case FE_E_MEMBER:
+	case FE_E_COMPOUND_LITERAL:
+		/* A named constant of pointer type is a null pointer, which is a null address constant. */
+		status = eval_named_constant(ctx, expr, value);
+		if (status == 1 && value->kind != FE_CONST_INT)
+			status = 0;
+
+		break;
+
 	case FE_E_CAST:
 	case FE_E_CONVERT:
 		status = eval_pointer_conversion(ctx, expr, value);
@@ -1588,6 +1646,15 @@ eval_nullptr(
 	/* The keyword is the null pointer. */
 	if (expr->kind == FE_E_NULLPTR) {
 		status = set_int(value, expr->type, 0);
+		return status;
+	}
+
+	/* A named constant of type nullptr_t is the null pointer. */
+	if (expr->kind == FE_E_IDENT || expr->kind == FE_E_MEMBER || expr->kind == FE_E_COMPOUND_LITERAL) {
+		status = eval_named_constant(ctx, expr, value);
+		if (status == 1 && value->kind != FE_CONST_INT)
+			status = 0;
+
 		return status;
 	}
 
@@ -2329,17 +2396,316 @@ eval_complex(
 	return status;
 }
 
-/* Evaluates a named constant (a constexpr object or a member of one): 1 with value, 0 when it is none, -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/*
+ * Evaluates a named constant (a constexpr object or a member of one): 1 with value, 0 when it is none, -1 after a diagnostic.
+ *
+ * The value is read from the initializer the object was checked with: the
+ * store at the offset of the part that is named, or zero where the
+ * initializer stores nothing.  A structure or union constant is not a value
+ * but the base of a member access, so it is none here.
+ *
+ * Procedure referenced: [C23] 6.6p7 (a constexpr object, and a member
+ * access to a structure or union constant, even recursively, is a named
+ * constant with the type and value of the declared object), 6.6p6 (the same
+ * for a compound literal with constexpr), 6.6p16 (a member of a union
+ * constant is accessed only when it is the one the initializer set).
+ */
+static int
 eval_named_constant(
 	struct fe_ctx *ctx,
 	const struct fe_expr *expr,
 	struct fe_const *value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	const struct fe_init *init;
+	const struct fe_init_item *item;
+	const struct fe_member *bitfield;
+	const struct fe_type *type;
+	struct zc_fp zero;
+	uint64_t offset;
+	uint64_t bits;
+	unsigned width;
+	int is_signed;
+	int is_complex;
+	int status;
 
-	ZC_STUB();
+	/* Finds the object and the offset the expression names, if it is a named constant at all. */
+	status = locate_named_part(ctx, expr, &init, &offset);
+	if (status != 1)
+		return status;
+
+	/* A structure, a union and an array are not values. */
+	type = expr->type->unqualified;
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION || type->kind == FE_TY_ARRAY)
+		return 0;
+
+	/* A bit-field is told apart from the other members that share its storage unit. */
+	bitfield = NULL;
+	if (expr->kind == FE_E_MEMBER && expr->is_bitfield != 0)
+		bitfield = expr->member;
+
+	/* A part the initializer does not store is zero. */
+	item = find_part_item(init, offset, bitfield);
+	if (item == NULL) {
+		memset(&zero, 0, sizeof(zero));
+		if (type->kind == FE_TY_FLOAT || type->kind == FE_TY_DOUBLE || type->kind == FE_TY_LDOUBLE) {
+			status = set_float(value, type, &zero);
+			return status;
+		}
+
+		is_complex = fe_type_is_complex(type);
+		if (is_complex != 0) {
+			status = set_complex(value, type, &zero, &zero);
+			return status;
+		}
+
+		status = set_int(value, type, 0);
+		return status;
+	}
+
+	/* The stored value is a constant that the checks of the declaration have folded already. */
+	status = fe_const_eval(ctx, item->value, FE_CONST_INITIALIZER, value);
+	if (status != 1)
+		return status;
+
+	/* A bit-field is the bits of its field, extended by the signedness of its type. */
+	if (bitfield != NULL && value->kind == FE_CONST_INT) {
+		width = bitfield->bit_width;
+		is_signed = fe_type_bitfield_signed(ctx, type);
+		bits = zc_int_wrap(value->bits, width, is_signed);
+		bits = zc_int_wrap(bits, type_width(ctx, type), is_signed);
+		value->bits = bits;
+	}
+
+	/* The constant has the type of the expression that named it. */
+	value->type = type;
+
+	/* Succeeded: the value of the named constant. */
+	return 1;
+}
+
+/*
+ * Finds the initializer and the offset of the part a named constant stands for: 1 when expr is one, 0 when it is none, -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.6p7 and p15 (the member-access . operator
+ * may be applied to a named constant of structure or union type, even
+ * recursively), p16 (the member of a union constant that is accessed is
+ * the one the initializer sets).
+ */
+static int
+locate_named_part(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	const struct fe_init **init,
+	uint64_t *offset)
+{
+	const struct fe_symbol *object;
+	const struct fe_type *left_type;
+	uint64_t base;
+	int is_set;
+	int status;
+
+	/* The name of a constexpr object stands for the whole object. */
+	if (expr->kind == FE_E_IDENT) {
+		object = expr->symbol;
+		if (object == NULL || object->is_constexpr == 0 || object->constexpr_init == NULL)
+			return 0;
+
+		*init = object->constexpr_init;
+		*offset = 0;
+		return 1;
+	}
+
+	/* A compound literal with constexpr is a compound literal constant. */
+	if (expr->kind == FE_E_COMPOUND_LITERAL) {
+		object = expr->literal_object;
+		if (object == NULL || object->is_constexpr == 0 || object->constexpr_init == NULL)
+			return 0;
+
+		*init = object->constexpr_init;
+		*offset = 0;
+		return 1;
+	}
+
+	/* Nothing but a member access can name a part of a constant. */
+	if (expr->kind != FE_E_MEMBER || expr->member == NULL || expr->left->type == NULL)
+		return 0;
+
+	/* The structure or union has to be a constant itself. */
+	status = locate_named_part(ctx, expr->left, init, &base);
+	if (status != 1)
+		return status;
+
+	/* Only the member that the initializer of a union set can be accessed. */
+	left_type = expr->left->type->unqualified;
+	if (left_type->kind == FE_TY_UNION) {
+		is_set = union_member_is_set(ctx, *init, base, left_type, expr->member);
+		if (is_set == 0) {
+			if (quiet_depth == 0)
+				zc_error(ctx->diag, &expr->loc, "member '%s' of a union constant is not the one its initializer sets", expr->member_name);
+
+			return -1;
+		}
+	}
+
+	/* The offset of a member is from the start of its record, through the anonymous members it sits in. */
+	*offset = base + expr->member_offset;
+
+	/* Succeeded: the part of the constant. */
+	return 1;
+}
+
+/*
+ * Finds the store of an initializer at offset, for the bit-field when one is given: the item, or NULL when the initializer stores nothing there.
+ */
+static const struct fe_init_item *
+find_part_item(
+	const struct fe_init *init,
+	uint64_t offset,
+	const struct fe_member *bitfield)
+{
+	const struct fe_init_item *item;
+	unsigned index;
+
+	/* Looks at every store; the stores are in offset order and no two overlap. */
+	for (index = 0; index < init->item_count; index++) {
+		item = &init->items[index];
+		if (item->offset != offset)
+			continue;
+
+		/* A bit-field is the store with its bits; any other member is a whole store. */
+		if (bitfield != NULL) {
+			if (item->bit_width == bitfield->bit_width && item->bit_offset == bitfield->bit_offset)
+				return item;
+
+			continue;
+		}
+
+		if (item->bit_width == 0)
+			return item;
+	}
+
+	/* Nothing is stored there. */
+	return NULL;
+}
+
+/*
+ * Tells whether the initializer of a union constant set the member: 1 or 0.
+ *
+ * The union is at union_offset in the object.  A union that was given no
+ * value has its first member set to zero; otherwise the member is the one
+ * whose type the first store of the union has, or, for a structure or union
+ * member, the one that holds every store.
+ *
+ * Procedure referenced: [C23] 6.6p16 (the accessed member shall be the same
+ * as the member that is initialized by the union constant's initializer),
+ * 6.7.11 (a union is initialized through its first named member by default).
+ */
+static int
+union_member_is_set(
+	struct fe_ctx *ctx,
+	const struct fe_init *init,
+	uint64_t union_offset,
+	const struct fe_type *union_type,
+	const struct fe_member *member)
+{
+	const struct fe_init_item *item;
+	const struct fe_member *bitfield;
+	struct zc_loc loc;
+	uint64_t union_size;
+	uint64_t member_size;
+	uint64_t member_offset;
+	unsigned index;
+	unsigned count;
+	int same;
+
+	memset(&loc, 0, sizeof(loc));
+	union_size = fe_type_size(ctx, union_type, &loc);
+	member_size = fe_type_size(ctx, member->type, &loc);
+	member_offset = union_offset + member->offset;
+
+	/* Counts the stores that fall in the union. */
+	count = 0;
+	for (index = 0; index < init->item_count; index++) {
+		item = &init->items[index];
+		if (item->offset >= union_offset && item->offset < union_offset + union_size)
+			count++;
+	}
+
+	/* A union with no store holds zero in its first member. */
+	if (count == 0) {
+		if (member == &union_type->record->members[0])
+			return 1;
+
+		return 0;
+	}
+
+	/* A scalar member is the one set when its type is the type of the store at its offset. */
+	if (member->type->kind != FE_TY_STRUCT && member->type->kind != FE_TY_UNION && member->type->kind != FE_TY_ARRAY) {
+		bitfield = NULL;
+		if (member->is_bitfield != 0)
+			bitfield = member;
+
+		item = find_part_item(init, member_offset, bitfield);
+		if (item == NULL)
+			return 0;
+
+		same = fe_type_compatible_unqualified(item->type, member->type);
+		return same;
+	}
+
+	/* An aggregate member is the one set when it holds every store the union has. */
+	for (index = 0; index < init->item_count; index++) {
+		item = &init->items[index];
+		if (item->offset < union_offset || item->offset >= union_offset + union_size)
+			continue;
+
+		if (item->offset < member_offset || item->offset >= member_offset + member_size)
+			return 0;
+	}
+
+	/* Every store is inside the member. */
+	return 1;
+}
+
+/*
+ * Tells whether expr names a constexpr object, is a compound literal constant, or is a member access to one: 1 or 0.
+ *
+ * Nothing is evaluated and nothing is reported.
+ *
+ * Procedure referenced: [C23] 6.6p6 and p7 (compound literal constants and
+ * named constants, with the member access . applied to either).
+ */
+static int
+is_named_constant_node(
+	const struct fe_expr *expr)
+{
+	const struct fe_symbol *object;
+	int is_named;
+
+	/* An identifier of a constexpr object. */
+	if (expr->kind == FE_E_IDENT) {
+		object = expr->symbol;
+		if (object != NULL && object->is_constexpr != 0 && object->constexpr_init != NULL)
+			return 1;
+
+		return 0;
+	}
+
+	/* A compound literal with constexpr. */
+	if (expr->kind == FE_E_COMPOUND_LITERAL) {
+		object = expr->literal_object;
+		if (object != NULL && object->is_constexpr != 0 && object->constexpr_init != NULL)
+			return 1;
+
+		return 0;
+	}
+
+	/* A member access is named when the structure or union it reads is. */
+	if (expr->kind == FE_E_MEMBER) {
+		is_named = is_named_constant_node(expr->left);
+		return is_named;
+	}
+
+	/* Nothing else is. */
 	return 0;
 }

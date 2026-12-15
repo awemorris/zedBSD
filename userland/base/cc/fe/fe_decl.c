@@ -80,6 +80,7 @@ struct fe_declspec {
 	const struct fe_type *named;	/* struct/union/enum specifier, typedef-name, or __builtin_va_list */
 	int has_type_word;		/* any type specifier seen (decides the typedef-name rule) */
 	int has_auto;			/* C23: auto was written; it stands with another storage class, and with no type specifier it asks for the type to be inferred (C23 6.7.2p2, 6.7.10) */
+	int is_constexpr;		/* C23: constexpr was written; it stands with auto, register or static, and makes every object declared a named constant (C23 6.7.2p2, p16) */
 	struct fe_expr *typeof_expr;	/* the operand expression of a typeof specifier whose type is variably modified; evaluated before the declaration (C23 6.7.3.6p4); NULL for none */
 	struct fe_attrs attrs;
 	struct zc_loc loc;
@@ -317,7 +318,8 @@ static int type_defines_record_after(const struct fe_type *type, const struct zc
 static struct fe_init *inferred_init(struct fe_ctx *ctx, const struct fe_type *type, struct fe_expr *value, int is_static, const struct zc_loc *loc);
 ZC_STUB_STATIC static int parse_bitint_specifier(struct fe_ctx *ctx, struct fe_declspec *spec);
 static int parse_enum_type_specifier(struct fe_ctx *ctx, struct fe_record *record);
-ZC_STUB_STATIC static const struct fe_type *check_constexpr_object(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc);
+static const struct fe_type *check_constexpr_object(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc);
+static const char *constexpr_type_problem(const struct fe_type *type);
 static int same_tag_content(struct fe_ctx *ctx, const struct fe_record *old_record, const struct fe_record *new_record);
 
 /*
@@ -1108,6 +1110,28 @@ parse_declspec(
 			fe_advance(&ctx->lexer);
 			break;
 
+		case FE_KW_CONSTEXPR:
+			/*
+			 * Procedure referenced: [C23] 6.7.2p2 (constexpr may appear with
+			 * auto, register or static, and is one storage-class specifier
+			 * that cannot be written twice).  Where a storage class is not
+			 * allowed, this one is not either.
+			 */
+			if (allow_storage == DECL_STORAGE_NONE) {
+				zc_error(ctx->diag, &loc, "a storage class is not allowed here");
+			} else if (allow_storage == DECL_STORAGE_REGISTER) {
+				zc_error(ctx->diag, &loc, "a parameter cannot be declared constexpr");
+				failed = 1;
+			} else if (spec->is_constexpr != 0) {
+				zc_error(ctx->diag, &loc, "duplicate 'constexpr' in declaration specifiers");
+				failed = 1;
+			} else {
+				spec->is_constexpr = 1;
+			}
+
+			fe_advance(&ctx->lexer);
+			break;
+
 		case FE_KW_THREAD_LOCAL:
 			/*
 			 * Procedure referenced: [C17] 6.7.1p2 (at most one
@@ -1187,6 +1211,23 @@ parse_declspec(
 			spec->storage_count = 1;
 		} else {
 			zc_error(ctx->diag, &spec->loc, "'auto' cannot be combined with another storage class when the type is not inferred");
+			failed = 1;
+		}
+	}
+
+	/*
+	 * constexpr stands only with auto, register and static.
+	 *
+	 * Procedure referenced: [C23] 6.7.2p2 (at most one storage-class
+	 * specifier, except that constexpr may appear with auto, register or
+	 * static; thread_local only with static or extern).
+	 */
+	if (spec->is_constexpr != 0) {
+		if (spec->storage == FE_SC_EXTERN || spec->storage == FE_SC_TYPEDEF) {
+			zc_error(ctx->diag, &spec->loc, "'constexpr' cannot be combined with 'extern' or 'typedef'");
+			failed = 1;
+		} else if (spec->is_thread_local != 0) {
+			zc_error(ctx->diag, &spec->loc, "'constexpr' cannot be combined with 'thread_local'");
 			failed = 1;
 		}
 	}
@@ -4036,6 +4077,17 @@ declare(
 	if (ctx->scope == ctx->file_scope)
 		at_file_scope = 1;
 
+	/*
+	 * An object declared constexpr at file scope has internal linkage and
+	 * static storage, as one declared static does.
+	 *
+	 * Procedure referenced: [C23] 6.2.2p3 (a file scope object with the
+	 * storage-class specifier static or constexpr has internal linkage),
+	 * 6.7.2p17 (such an object has static storage duration).
+	 */
+	if (spec->is_constexpr != 0 && at_file_scope != 0 && storage == FE_SC_NONE)
+		storage = FE_SC_STATIC;
+
 	/* What the name denotes follows from the storage class and the type. */
 	kind = FE_SYM_OBJECT;
 	is_function = 0;
@@ -4662,11 +4714,26 @@ parse_init_declarators(
 		if (type->kind == FE_TY_FUNCTION)
 			is_function = 1;
 
+		/* A constexpr object has a type that may be one, and is const. */
+		if (spec->is_constexpr != 0) {
+			type = check_constexpr_object(ctx, spec, type, &loc);
+			if (type == NULL) {
+				skip_declaration(ctx);
+				return -1;
+			}
+		}
+
 		has_initializer = token_is_punct(ctx, 0, FE_P_ASSIGN);
 
 		/* The initializer of an inferred object was consumed with its type. */
 		if (is_inferred != 0)
 			has_initializer = 1;
+
+		/* A constexpr object is a definition with an initializer (C23 6.7.2p5). */
+		if (spec->is_constexpr != 0 && has_initializer == 0) {
+			zc_error(ctx->diag, &loc, "constexpr object '%s' needs an initializer", declarator->name);
+			failed = 1;
+		}
 
 		/* Only an object can have an initializer. */
 		if (has_initializer != 0 &&
@@ -4721,8 +4788,27 @@ parse_init_declarators(
 					if (symbol->entity != NULL)
 						symbol->entity->type = init->type;
 
+					/*
+					 * The values of a constexpr object have to be constants that its type holds
+					 * exactly; then the object is a named constant, whose value is this initializer.
+					 */
+					if (spec->is_constexpr != 0) {
+						status = fe_init_check_constexpr(ctx, init, &loc);
+						if (status != 0) {
+							failed = 1;
+							init = NULL;
+						} else {
+							symbol->is_constexpr = 1;
+							symbol->constexpr_init = init;
+							if (symbol->entity != NULL) {
+								symbol->entity->is_constexpr = 1;
+								symbol->entity->constexpr_init = init;
+							}
+						}
+					}
+
 					/* An object of static storage gets its image now. */
-					if (is_static != 0 && ctx->options->no_codegen == 0) {
+					if (init != NULL && is_static != 0 && ctx->options->no_codegen == 0) {
 						entity = symbol;
 						if (symbol->entity != NULL)
 							entity = symbol->entity;
@@ -4838,6 +4924,12 @@ parse_function_definition(
 	    spec->storage != FE_SC_EXTERN &&
 	    spec->storage != FE_SC_STATIC) {
 		zc_error(ctx->diag, &loc, "invalid storage class for the definition of '%s'", declarator->name);
+		failed = 1;
+	}
+
+	/* constexpr is for objects (C23 6.7.2p5: the declaration of the object is a definition with an initializer). */
+	if (spec->is_constexpr != 0) {
+		zc_error(ctx->diag, &loc, "function '%s' cannot be declared constexpr", declarator->name);
 		failed = 1;
 	}
 
@@ -6305,6 +6397,7 @@ specifier_keyword(
 	case FE_KW_EXTERN:
 	case FE_KW_STATIC:
 	case FE_KW_AUTO:
+	case FE_KW_CONSTEXPR:
 	case FE_KW_REGISTER:
 	case FE_KW_INLINE:
 	case FE_KW_NORETURN:
@@ -6357,6 +6450,7 @@ declspec_is_empty(
 	if (spec->has_type_word != 0 ||
 	    spec->storage_count != 0 ||
 	    spec->has_auto != 0 ||
+	    spec->is_constexpr != 0 ||
 	    spec->quals != 0)
 		return 0;
 
@@ -7308,21 +7402,98 @@ parse_bitint_specifier(
 }
 
 
-/* Checks the type of a constexpr object and returns it const-qualified, or NULL after a diagnostic. */
-ZC_STUB_STATIC static const struct fe_type *
+/*
+ * Tells what keeps a type from being the type of a constexpr object: a message, or NULL when nothing does.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 (an object declared constexpr, or any
+ * of its members, even recursively, shall not have an atomic type, a
+ * variably modified type, or a type that is volatile or restrict qualified).
+ * The qualifiers of an array are those of its element, and a pointer's
+ * pointee is not a member, so only the arrays and the members are followed.
+ */
+static const char *
+constexpr_type_problem(
+	const struct fe_type *type)
+{
+	const struct fe_member *member;
+	const char *problem;
+	unsigned index;
+	int is_variable;
+
+	/* A variably modified type is checked as a whole, so a variable length array is found wherever it sits. */
+	is_variable = fe_type_is_variably_modified(type);
+	if (is_variable != 0)
+		return "a variably modified type";
+
+	/* The qualifiers the standard forbids are on the type itself. */
+	if ((type->quals & FE_QUAL_ATOMIC) != 0)
+		return "an atomic type";
+
+	if ((type->quals & FE_QUAL_VOLATILE) != 0)
+		return "a volatile qualified type";
+
+	if ((type->quals & FE_QUAL_RESTRICT) != 0)
+		return "a restrict qualified type";
+
+	/* The elements of an array are members of it. */
+	if (type->kind == FE_TY_ARRAY) {
+		problem = constexpr_type_problem(type->base);
+		return problem;
+	}
+
+	/* The members of a structure or union are members of it, recursively. */
+	if ((type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) && type->record->complete != 0) {
+		for (index = 0; index < type->record->member_count; index++) {
+			member = &type->record->members[index];
+			problem = constexpr_type_problem(member->type);
+			if (problem != NULL)
+				return problem;
+		}
+	}
+
+	/* Nothing forbids the type. */
+	return NULL;
+}
+
+/*
+ * Checks the type of a constexpr object and returns it const-qualified, or NULL after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 (the type of the object and of its
+ * members), p16 (a const qualification is added to the type of the object).
+ */
+static const struct fe_type *
 check_constexpr_object(
 	struct fe_ctx *ctx,
 	const struct fe_declspec *spec,
 	const struct fe_type *type,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(loc);
+	const struct fe_type *qualified;
+	const char *problem;
 
-	ZC_STUB();
-	return NULL;
+	/* Only an object is declared constexpr: not a function, not a typedef name. */
+	if (type->kind == FE_TY_FUNCTION) {
+		zc_error(ctx->diag, loc, "a function cannot be declared constexpr");
+		return NULL;
+	}
+
+	if (spec->storage == FE_SC_TYPEDEF) {
+		zc_error(ctx->diag, loc, "a typedef name cannot be declared constexpr");
+		return NULL;
+	}
+
+	/* The type may not be one the standard forbids for a constexpr object. */
+	problem = constexpr_type_problem(type);
+	if (problem != NULL) {
+		zc_error(ctx->diag, loc, "a constexpr object cannot have %s", problem);
+		return NULL;
+	}
+
+	/* The object is const, which the qualifier of an array puts on its elements. */
+	qualified = fe_type_qualified(ctx, type, FE_QUAL_CONST);
+
+	/* Succeeded: the type of the constexpr object. */
+	return qualified;
 }
 
 /*
