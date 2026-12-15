@@ -34,6 +34,8 @@
 
 #include <kern/lock.h>
 
+#include <uapi/errno.h>
+
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -522,6 +524,42 @@ test_calls(
 	check(unowned_unlocks == 0U, "calls: every unlock is the owner's");
 }
 
+/* The sleep's DC9 on one thread: held by the sleep alone, refused with another holder, and the holders' calls while it is entered. */
+static void
+test_dc9(
+	unsigned wake_supported)
+{
+	unsigned writes;
+
+	device_start(wake_supported);
+
+	/* Another holder besides the sleep: DC9 is refused and nothing is written. */
+	drv_xe_de_dc_off_get(&test_de, XE_DC_SLEEP);
+	drv_xe_de_dc_off_get(&test_de, XE_DC_PROBE);
+	writes = model_dc_writes;
+	check(drv_xe_de_enter_dc9(&test_de) == EBUSY, "dc9: refused with another holder");
+	check(model_dc_writes == writes && test_power.dc9 == 0U, "dc9: a refusal writes nothing");
+	drv_xe_de_dc_off_put(&test_de, XE_DC_PROBE);
+
+	/* The sleep alone: DC9 is written, the allowed states are not. */
+	check(drv_xe_de_enter_dc9(&test_de) == 0, "dc9: entered by the sleep alone");
+	check((model_dc & XE_DE_DC_MASK) == XE_DE_DC_DC9 && test_power.dc9 == 1U, "dc9: only DC9 is enabled");
+
+	/* A holder's get and put while DC9 is entered are misuse and write nothing. */
+	writes = model_dc_writes;
+	drv_xe_de_dc_off_get(&test_de, XE_DC_CDCLK);
+	drv_xe_de_dc_off_put(&test_de, XE_DC_SLEEP);
+	check(test_power.dc_misuse == 2U && test_power.dc_holders == (1U << XE_DC_SLEEP), "dc9: a get and a put are misuse");
+	check(model_dc_writes == writes, "dc9: misuse writes nothing");
+
+	/* Leaving DC9 keeps the sleep; its put enables the allowed states. */
+	check(drv_xe_de_leave_dc9(&test_de) == 0 && test_power.dc9 == 0U, "dc9: left");
+	check((model_dc & XE_DE_DC_MASK) == 0U && test_power.dc_holders == (1U << XE_DC_SLEEP), "dc9: left with the sleep held");
+	drv_xe_de_dc_off_put(&test_de, XE_DC_SLEEP);
+	check((model_dc & XE_DE_DC_MASK) == XE_DE_DC_UPTO_DC6, "dc9: the put enables the allowed states");
+	check(unowned_unlocks == 0U, "dc9: every unlock is the owner's");
+}
+
 int
 main(void)
 {
@@ -530,6 +568,8 @@ main(void)
 	test_decide();
 	test_calls(0U);
 	test_calls(1U);
+	test_dc9(0U);
+	test_dc9(1U);
 	test_race(0U);
 	test_race(1U);
 
