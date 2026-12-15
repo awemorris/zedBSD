@@ -28,6 +28,7 @@
 #include <kern/kcrt.h>
 #include "kern/clock.h"
 #include "kern/exec-stack.h"
+#include "reclaim-internal.h"
 #include "vmspace-internal.h"
 
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
@@ -733,6 +734,7 @@ retry:
 		irq = spin_lock_irqsave(&page->private_page->state_lock);
 
 		page->private_page->flags |= VM_PAGE_RESIDENT;
+		vm_reclaim_class_update_locked(page->private_page);
 
 		page->private_page->generation++;
 		if (page->private_page->generation == 0)
@@ -1003,6 +1005,7 @@ vmspace_prepare_cow_copy(
 	irq = spin_lock_irqsave(&fresh->state_lock);
 
 	fresh->flags = VM_PAGE_RESIDENT | VM_PAGE_DIRTY;
+	vm_reclaim_class_update_locked(fresh);
 	fresh->generation++;
 	if (fresh->generation == 0)
 		fresh->generation++;
@@ -1193,7 +1196,13 @@ vmspace_exec_cache_fault(
 			error = allocate_page_frame(fresh, page);
 		if (error == 0) {
 			irq = spin_lock_irqsave(&fresh->state_lock);
-			fresh->flags = VM_PAGE_RESIDENT;
+
+			/*
+			 * The copy of a snapshot page is written to by the fault
+			 * that makes it, so it starts dirty.
+			 */
+			fresh->flags = VM_PAGE_RESIDENT | VM_PAGE_DIRTY;
+			vm_reclaim_class_update_locked(fresh);
 			fresh->generation++;
 			if (fresh->generation == 0)
 				fresh->generation++;

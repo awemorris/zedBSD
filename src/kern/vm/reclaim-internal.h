@@ -24,8 +24,11 @@
 #define KERN_VM_RECLAIM_INTERNAL_H
 
 #include "kern/lock.h"
+#include "kern/vm-reclaim.h"
+#include "kern/vmspace.h"
 #include "kern/waitq.h"
 #include <stddef.h>
+#include <stdint.h>
 
 struct vm_private_page;
 
@@ -67,6 +70,159 @@ struct vm_private_page;
 #define VM_PAGE_TRACKED			0x0010U
 
 /*
+ * The statistics classes a private backing is counted under.
+ *
+ * A class is derived from the backing's flags and from whether its region
+ * is file backed, and the reclaim counters hold how many backings are in
+ * each class, so reading the statistics never walks the pages.
+ *
+ * Clean means the page can be dropped without any I/O.  Reclaim never
+ * drops an anonymous page, it always writes it to swap, so a resident
+ * anonymous page is always dirty.  A resident file page is dirty only when
+ * it was written, and clean otherwise.
+ */
+
+/* Counted as resident: tracked, and its page is in memory. */
+#define VM_STAT_RESIDENT		0x01U
+
+/* Counted as file memory; only a resident backing carries this. */
+#define VM_STAT_FILE			0x02U
+
+/* Counted as dirty; only a resident backing carries this. */
+#define VM_STAT_DIRTY			0x04U
+
+/* Counted as busy: tracked, and some I/O owner holds the page. */
+#define VM_STAT_BUSY			0x08U
+
+/*
+ * Derives the statistics class of a backing from its flags.
+ *
+ * The result depends on nothing else, so the class kept in the backing
+ * and the one a fresh derivation gives can always be compared.
+ */
+static __inline unsigned
+vm_reclaim_class_of(
+	unsigned flags,
+	unsigned stat_file)
+{
+	unsigned class;
+
+	/* Starts with a backing that is counted nowhere. */
+	class = 0;
+
+	/* Counts a tracked backing whose page is in memory. */
+	if ((flags & VM_PAGE_TRACKED) != 0 && (flags & VM_PAGE_RESIDENT) != 0) {
+		class |= VM_STAT_RESIDENT;
+
+		/* Splits file memory from anonymous memory. */
+		if (stat_file != 0)
+			class |= VM_STAT_FILE;
+
+		/* Anonymous memory is always written out, so it is always dirty. */
+		if (stat_file == 0)
+			class |= VM_STAT_DIRTY;
+
+		/* A file page is dirty once it has been written. */
+		if (stat_file != 0 && (flags & VM_PAGE_DIRTY) != 0)
+			class |= VM_STAT_DIRTY;
+	}
+
+	/* Counts a tracked backing whose page is under I/O. */
+	if ((flags & VM_PAGE_TRACKED) != 0 && (flags & VM_PAGE_BUSY) != 0)
+		class |= VM_STAT_BUSY;
+
+	/* Reports the class. */
+	return class;
+}
+
+/*
+ * Moves one counter when a backing enters or leaves the class it counts.
+ */
+static __inline void
+vm_reclaim_class_move(
+	uint32_t *counter,
+	int was_counted,
+	int is_counted)
+{
+	/* Adds a backing that entered the class. */
+	if (!was_counted && is_counted)
+		__atomic_fetch_add(counter, 1U, __ATOMIC_RELAXED);
+
+	/* Removes a backing that left the class. */
+	if (was_counted && !is_counted)
+		__atomic_fetch_sub(counter, 1U, __ATOMIC_RELAXED);
+}
+
+/*
+ * Applies the difference between two classes to the counters.
+ *
+ * The counters change atomically, so no lock other than the one that
+ * orders the backing's own flag changes is needed.  The wired counter is
+ * not touched: nothing wires a page yet, and the code that starts to must
+ * count it here.
+ */
+static __inline void
+vm_reclaim_class_apply(
+	struct vm_reclaim_stats *counters,
+	unsigned old_class,
+	unsigned new_class)
+{
+	int was_anonymous;
+	int is_anonymous;
+	int was_file;
+	int is_file;
+	int was_dirty;
+	int is_dirty;
+	int was_clean;
+	int is_clean;
+	int was_busy;
+	int is_busy;
+
+	/* Works out which counters the old class fed. */
+	was_anonymous = (old_class & VM_STAT_RESIDENT) != 0 && (old_class & VM_STAT_FILE) == 0;
+	was_file = (old_class & VM_STAT_RESIDENT) != 0 && (old_class & VM_STAT_FILE) != 0;
+	was_dirty = (old_class & VM_STAT_RESIDENT) != 0 && (old_class & VM_STAT_DIRTY) != 0;
+	was_clean = (old_class & VM_STAT_RESIDENT) != 0 && (old_class & VM_STAT_DIRTY) == 0;
+	was_busy = (old_class & VM_STAT_BUSY) != 0;
+
+	/* Works out which counters the new class feeds. */
+	is_anonymous = (new_class & VM_STAT_RESIDENT) != 0 && (new_class & VM_STAT_FILE) == 0;
+	is_file = (new_class & VM_STAT_RESIDENT) != 0 && (new_class & VM_STAT_FILE) != 0;
+	is_dirty = (new_class & VM_STAT_RESIDENT) != 0 && (new_class & VM_STAT_DIRTY) != 0;
+	is_clean = (new_class & VM_STAT_RESIDENT) != 0 && (new_class & VM_STAT_DIRTY) == 0;
+	is_busy = (new_class & VM_STAT_BUSY) != 0;
+
+	/* Moves each counter by the difference. */
+	vm_reclaim_class_move(&counters->anonymous_resident, was_anonymous, is_anonymous);
+	vm_reclaim_class_move(&counters->file_resident, was_file, is_file);
+	vm_reclaim_class_move(&counters->dirty, was_dirty, is_dirty);
+	vm_reclaim_class_move(&counters->clean, was_clean, is_clean);
+	vm_reclaim_class_move(&counters->busy, was_busy, is_busy);
+}
+
+/*
+ * Brings a backing's counted class up to date with its flags.
+ *
+ * The caller holds the backing's state lock and calls this right after
+ * every change to the flags that feed the class, so the counters and the
+ * flags never disagree for longer than one critical section.
+ */
+static __inline void
+vm_reclaim_class_update(
+	struct vm_reclaim_stats *counters,
+	struct vm_private_page *backing)
+{
+	unsigned new_class;
+
+	/* Derives the class the flags give now. */
+	new_class = vm_reclaim_class_of(backing->flags, backing->stat_file);
+
+	/* Moves the counters by what changed, and remembers the new class. */
+	vm_reclaim_class_apply(counters, backing->stat_class, new_class);
+	backing->stat_class = new_class;
+}
+
+/*
  * Guards the page-out worker's state and the two wait queues below
  * (defined in pageout.c).
  */
@@ -100,6 +256,7 @@ extern struct mutex reclaim_lock;
  * Defined in reclaim.c, part of the reclaim queue of private pages and the
  * reclaim of one page to swap or to its file.
  */
+void vm_reclaim_class_update_locked(struct vm_private_page *backing);
 void vm_reclaim_queue_insert(struct vm_private_page *backing);
 void vm_reclaim_queue_remove(struct vm_private_page *backing);
 void vm_reclaim_swapped_insert(struct vm_private_page *backing);

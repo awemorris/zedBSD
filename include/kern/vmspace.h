@@ -147,6 +147,20 @@ struct vm_private_page {
 	unsigned queue_kind;
 	struct vm_private_page *queue_next;
 	struct vm_private_page *queue_prev;
+
+	/*
+	 * The statistics class this backing is counted under now (a set of
+	 * VM_STAT_ bits, zero when it is counted nowhere).  Only the state
+	 * lock holder changes it, together with the flags it was made from.
+	 */
+	unsigned stat_class;
+
+	/*
+	 * Whether the region this backing was attached to is file backed,
+	 * decided once at attach time; it splits file pages from anonymous
+	 * ones in the statistics.
+	 */
+	unsigned stat_file;
 };
 
 #define VM_QUEUE_NONE		0U
