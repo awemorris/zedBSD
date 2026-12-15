@@ -17243,17 +17243,22 @@ ufs_symlink(
 	struct ufs_j3_op op;
 	struct inode *existing;
 	struct inode *inode;
+	uint8_t *ufs_block;
 	size_t length;
+	int long_target;
 	int error;
 
 	ms = state(directory->i_mount);
 	length = kern_strlen(target);
 
-	/* Refuses a target longer than this volume can store in an inode. */
-	if (length > ms->super.maxsymlinklen || length > 120U) {
+	/* Refuses a target that no single block of this volume could hold. */
+	if (length >= ms->super.bsize || length > PATH_MAX - 1U) {
 		/* Failed. */
 		return ENAMETOOLONG;
 	}
+
+	/* A target the inode cannot hold is written to a block of its own. */
+	long_target = length > ms->super.maxsymlinklen || length > 120U;
 
 	*result = NULL;
 
@@ -17285,8 +17290,41 @@ ufs_symlink(
 	if (error)
 		goto out;
 
-	inode->i_size = (off_t)length;
-	kern_memcpy(info(inode)->shortlink, target, length);
+	/* A short target is kept in the inode itself. */
+	if (!long_target) {
+		inode->i_size = (off_t)length;
+		kern_memcpy(info(inode)->shortlink, target, length);
+	} else {
+		/* Takes the block the target is written to, zero filled. */
+		ufs_block = scratch_alloc(ms, ms->super.bsize, 1);
+		if (ufs_block == NULL) {
+			error = discard_new_inode_after_error(inode, 0, ENOMEM);
+			goto out;
+		}
+
+		/* Allocates the block, charged to the owner of the link. */
+		error = allocate_block(directory->i_mount, inode->i_uid,
+				       inode->i_gid, &info(inode)->direct[0]);
+		if (error != 0) {
+			scratch_free(ms, ufs_block);
+			error = discard_new_inode_after_error(inode, 0, error);
+			goto out;
+		}
+
+		/* Counts the block and the size before anything can fail. */
+		info(inode)->blocks += ms->super.bsize / UFS_SECTOR_SIZE;
+		inode->i_size = (off_t)length;
+
+		/* Writes the target; the inode names the block only afterwards. */
+		kern_memcpy(ufs_block, target, length);
+		error = write_block(directory->i_mount, info(inode)->direct[0],
+				    ufs_block);
+		scratch_free(ms, ufs_block);
+		if (error != 0) {
+			error = discard_new_inode_after_error(inode, 0, error);
+			goto out;
+		}
+	}
 
 	/* Publishes the inode with the target written into it. */
 	error = persist_inode(inode);
