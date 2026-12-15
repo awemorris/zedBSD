@@ -33,6 +33,20 @@
 #define AUTOMATIC_ALIGN_LIMIT		16U
 
 /*
+ * The storage-class specifiers a compound literal was written with.
+ *
+ * One of these lives while the literal is read: it says whether the unnamed
+ * object has static storage, thread storage or is a constant, which the
+ * object is made from.
+ */
+struct fe_literal_storage {
+	int is_static;		/* static was written */
+	int is_constexpr;	/* constexpr was written */
+	int is_register;	/* register was written */
+	int is_thread_local;	/* thread_local was written */
+};
+
+/*
  * The spelling of one binary or compound-assignment operator, for the
  * S-expression dump.
  */
@@ -81,7 +95,11 @@ static void parse_va_start_rest(struct fe_ctx *ctx, struct fe_expr *node);
 static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
 static enum fe_punct compound_operator(enum fe_punct punct);
 static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
-static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
+static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc, const struct fe_literal_storage *storage);
+static int starts_literal_storage(struct fe_ctx *ctx, unsigned distance);
+static void parse_literal_storage(struct fe_ctx *ctx, struct fe_literal_storage *storage);
+static struct fe_expr *parse_storage_literal(struct fe_ctx *ctx, const struct zc_loc *loc);
+static const char *literal_type_problem(const struct fe_type *type);
 static void skip_to_closing_parenthesis(struct fe_ctx *ctx);
 static struct fe_expr *parse_generic(struct fe_ctx *ctx);
 static struct fe_expr *parse_alignof(struct fe_ctx *ctx);
@@ -448,12 +466,23 @@ parse_cast(
 	unsigned long errors_before;
 	int is_paren;
 	int starts_type;
+	int has_storage;
 	int is_brace;
 
 	/* Anything that does not start with '(' is not a cast. */
 	is_paren = token_is_punct(ctx, 0, FE_P_LPAREN);
 	if (is_paren == 0) {
 		node = parse_unary(ctx);
+		return node;
+	}
+
+	/* From C23 storage-class specifiers after the parenthesis begin a compound literal, which no cast is. */
+	has_storage = starts_literal_storage(ctx, 1);
+	if (has_storage != 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		fe_advance(&ctx->lexer);
+		node = parse_storage_literal(ctx, &loc);
 		return node;
 	}
 
@@ -476,7 +505,7 @@ parse_cast(
 	/* A brace after the type name is a compound literal, which only the later standards have. */
 	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 	if (is_brace != 0 && ctx->options->standard != FE_STD_C89) {
-		node = parse_compound_literal(ctx, type, &loc);
+		node = parse_compound_literal(ctx, type, &loc, NULL);
 		return node;
 	}
 
@@ -511,6 +540,7 @@ parse_unary(
 	unsigned long errors_before;
 	enum fe_expr_kind kind;
 	int starts_type;
+	int has_storage;
 	int is_paren;
 	int is_brace;
 
@@ -575,8 +605,24 @@ parse_unary(
 	/* "sizeof ( type-name )" is the size of a type; any other operand is a unary expression. */
 	is_paren = token_is_punct(ctx, 0, FE_P_LPAREN);
 	starts_type = 0;
-	if (is_paren != 0)
+	has_storage = 0;
+	if (is_paren != 0) {
 		starts_type = fe_is_type_name_start(ctx, 1);
+		has_storage = starts_literal_storage(ctx, 1);
+	}
+
+	/* From C23 a compound literal that begins with storage-class specifiers is the operand: a unary expression. */
+	if (has_storage != 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		paren_loc = token->loc;
+		fe_advance(&ctx->lexer);
+		operand = parse_storage_literal(ctx, &paren_loc);
+		node = fe_expr_new(ctx, FE_E_SIZEOF_EXPR, &loc);
+		node->left = operand;
+
+		/* Succeeded: the size of the compound literal. */
+		return node;
+	}
 
 	/* The size of a type is written with a parenthesized type name. */
 	if (starts_type != 0) {
@@ -591,7 +637,7 @@ parse_unary(
 		/* A brace after the type name makes the operand a compound literal (C99 6.5.3.4: the operand is a unary expression). */
 		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 		if (is_brace != 0 && ctx->options->standard != FE_STD_C89) {
-			operand = parse_compound_literal(ctx, type, &paren_loc);
+			operand = parse_compound_literal(ctx, type, &paren_loc, NULL);
 			node = fe_expr_new(ctx, FE_E_SIZEOF_EXPR, &loc);
 			node->left = operand;
 
@@ -1457,25 +1503,38 @@ dump_expr(
  * unknown length that the list completes (6.5.2.5p4).  The literal is an
  * unnamed object: it has static storage outside every function and
  * automatic storage inside one (p5), so its initializer is constant in the
- * first case only.  The postfix operators that follow the literal apply to
- * it, as to a primary expression.
+ * first case only.  The storage-class specifiers a C23 literal was written
+ * with decide otherwise: static and thread_local give it static or thread
+ * storage inside a function too, and constexpr makes it a constant, which
+ * is an object of static storage with an initializer of constants (p7).  The
+ * postfix operators that follow the literal apply to it, as to a primary
+ * expression.  storage is NULL when no specifier was written.
  *
  * Values referenced: [C99] 6.5.2.5p1 (a complete object type or an array of
  * unknown size, and not a variable length array), 6.5.2.5p3 (constant
- * initializers at file scope).
+ * initializers at file scope); [C23] 6.5.3.6p4 to p7 and p10 (a constexpr
+ * compound literal need not be distinct from another).
  */
 static struct fe_expr *
 parse_compound_literal(
 	struct fe_ctx *ctx,
 	const struct fe_type *type,
-	const struct zc_loc *loc)
+	const struct zc_loc *loc,
+	const struct fe_literal_storage *storage)
 {
 	struct fe_expr *node;
 	struct fe_symbol *object;
 	struct fe_init *init;
+	struct fe_literal_storage written;
+	const char *problem;
 	unsigned align;
 	int is_static;
 	int is_variable;
+	int status;
+
+	memset(&written, 0, sizeof(written));
+	if (storage != NULL)
+		written = *storage;
 
 	/* A type that has no object, and a variable length array, cannot be a compound literal; the list is read over. */
 	is_variable = fe_type_is_variably_modified(type);
@@ -1491,6 +1550,20 @@ parse_compound_literal(
 		return node;
 	}
 
+	/* A constant is an object of a type that constexpr allows, and it is const. */
+	if (written.is_constexpr != 0) {
+		problem = literal_type_problem(type);
+		if (problem != NULL) {
+			zc_error(ctx->diag, loc, "a constexpr compound literal cannot have %s", problem);
+			skip_braces(ctx);
+			node = error_expression(ctx, loc);
+			node = parse_postfix_tail(ctx, node);
+			return node;
+		}
+
+		type = fe_type_qualified(ctx, type, FE_QUAL_CONST);
+	}
+
 	/* The syntax-only mode has no typing, so the list is read over and kept as a node with no object. */
 	if (ctx->options->syntax_only != 0) {
 		skip_braces(ctx);
@@ -1500,9 +1573,22 @@ parse_compound_literal(
 		return node;
 	}
 
-	/* The initializer, with the constant rules of static storage outside every function. */
+	/*
+	 * The initializer, with the constant rules of static storage outside every
+	 * function, for a static or thread literal, and for a constant.
+	 *
+	 * Procedure referenced: [C23] 6.5.3.6p7 (the behavior is as if the object
+	 * were declared with these storage-class specifiers; a constexpr
+	 * initializer is evaluated at translation time), p10 (compound literals
+	 * with const-qualified types, including those specified with constexpr,
+	 * are not required to designate distinct objects, so one static object
+	 * serves a constant in a block).
+	 */
 	is_static = 0;
-	if (ctx->function == NULL)
+	if (ctx->function == NULL ||
+	    written.is_static != 0 ||
+	    written.is_thread_local != 0 ||
+	    written.is_constexpr != 0)
 		is_static = 1;
 
 	init = fe_init_parse(ctx, type, is_static, loc);
@@ -1510,6 +1596,16 @@ parse_compound_literal(
 		node = error_expression(ctx, loc);
 		node = parse_postfix_tail(ctx, node);
 		return node;
+	}
+
+	/* The values of a constant have to be the ones its type holds. */
+	if (written.is_constexpr != 0) {
+		status = fe_init_check_constexpr(ctx, init, loc);
+		if (status != 0) {
+			node = error_expression(ctx, loc);
+			node = parse_postfix_tail(ctx, node);
+			return node;
+		}
 	}
 
 	/* A literal of automatic storage lives in a stack slot, which cannot be aligned more than 16 (C17 6.7.5p4). */
@@ -1536,6 +1632,18 @@ parse_compound_literal(
 	if (is_static != 0) {
 		object->storage = FE_SC_STATIC;
 		object->linkage = FE_LINK_INTERNAL;
+	} else if (written.is_register != 0) {
+		object->storage = FE_SC_REGISTER;
+	}
+
+	/* A thread literal has an instance for each thread. */
+	if (written.is_thread_local != 0)
+		object->is_thread_local = 1;
+
+	/* A constant is a named value: its initializer is where a constant expression reads it. */
+	if (written.is_constexpr != 0) {
+		object->is_constexpr = 1;
+		object->constexpr_init = init;
 	}
 
 	/* The expression is the object, with its initializer. */
@@ -1549,6 +1657,229 @@ parse_compound_literal(
 
 	/* Succeeded: the compound literal. */
 	return node;
+}
+
+/*
+ * Tells whether the token at distance is a storage-class specifier that can follow the ( of a compound literal.
+ *
+ * From C23 a compound literal may begin with storage-class specifiers, and
+ * none of them can begin an expression, so the parenthesis then opens one.
+ *
+ * Values referenced: [C23] 6.5.3.6p1 (the syntax of a compound literal).
+ */
+static int
+starts_literal_storage(
+	struct fe_ctx *ctx,
+	unsigned distance)
+{
+	const struct fe_token *token;
+
+	/* Before C23 the parenthesis opens a cast or a parenthesized expression. */
+	if (ctx->options->standard < FE_STD_C23)
+		return 0;
+
+	token = fe_peek(&ctx->lexer, distance);
+	if (token->kind != FE_T_KEYWORD)
+		return 0;
+
+	/* Every storage-class specifier is read here; the ones a literal cannot have are refused after. */
+	switch (token->keyword) {
+	case FE_KW_STATIC:
+	case FE_KW_CONSTEXPR:
+	case FE_KW_REGISTER:
+	case FE_KW_THREAD_LOCAL:
+	case FE_KW_EXTERN:
+	case FE_KW_TYPEDEF:
+	case FE_KW_AUTO:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Anything else is the start of a type name or an expression. */
+	return 0;
+}
+
+/*
+ * Reads the storage-class specifiers of a compound literal into storage.
+ *
+ * The ones that are refused are reported and left out, so the literal goes
+ * on to be read as one without them.
+ *
+ * Procedure referenced: [C23] 6.5.3.6p4 (all the constraints of 6.7.2
+ * apply), p7 (a literal has constexpr, static, register or thread_local, or
+ * none; another specifier makes the behavior undefined and is refused),
+ * 6.7.2p2 (constexpr stands only with auto, register or static; thread_local
+ * with static or extern), p3 (thread_local in block scope needs static),
+ * footnote 97 (the same specifier twice violates the constraint).
+ */
+static void
+parse_literal_storage(
+	struct fe_ctx *ctx,
+	struct fe_literal_storage *storage)
+{
+	const struct fe_token *token;
+	struct zc_loc loc;
+	const char *spelling;
+	int *flag;
+	int wanted;
+
+	memset(storage, 0, sizeof(*storage));
+
+	/* Reads specifiers until the type name begins. */
+	for (;;) {
+		wanted = starts_literal_storage(ctx, 0);
+		if (wanted == 0)
+			break;
+
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		spelling = token->spelling;
+		flag = NULL;
+		switch (token->keyword) {
+		case FE_KW_STATIC:
+			flag = &storage->is_static;
+			break;
+
+		case FE_KW_CONSTEXPR:
+			flag = &storage->is_constexpr;
+			break;
+
+		case FE_KW_REGISTER:
+			flag = &storage->is_register;
+			break;
+
+		case FE_KW_THREAD_LOCAL:
+			flag = &storage->is_thread_local;
+			break;
+
+		default:
+			/* extern, typedef and auto make no object a literal can be. */
+			zc_error(ctx->diag, &loc, "'%s' cannot be a storage class of a compound literal", spelling);
+			break;
+		}
+
+		/* A specifier cannot be written twice. */
+		if (flag != NULL) {
+			if (*flag != 0)
+				zc_error(ctx->diag, &loc, "duplicate '%s' in a compound literal", spelling);
+
+			*flag = 1;
+		}
+
+		fe_advance(&ctx->lexer);
+	}
+
+	/* The combinations that 6.7.2p2 and p3 forbid. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	if (storage->is_static != 0 && storage->is_register != 0)
+		zc_error(ctx->diag, &loc, "multiple storage classes in a compound literal");
+
+	if (storage->is_constexpr != 0 && storage->is_thread_local != 0) {
+		zc_error(ctx->diag, &loc, "'constexpr' cannot be combined with 'thread_local' in a compound literal");
+		storage->is_thread_local = 0;
+	}
+
+	if (storage->is_thread_local != 0 && storage->is_static == 0 && ctx->function != NULL) {
+		zc_error(ctx->diag, &loc, "'thread_local' in a block needs 'static' in a compound literal");
+		storage->is_thread_local = 0;
+	}
+}
+
+/*
+ * Reads a compound literal that begins with storage-class specifiers, after its opening parenthesis.
+ *
+ * The specifiers are followed by a type name, the closing parenthesis and
+ * the braces, which no cast has, so the construct is a compound literal
+ * whatever follows the parenthesis.
+ *
+ * Values referenced: [C23] 6.5.3.6p1.
+ */
+static struct fe_expr *
+parse_storage_literal(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc)
+{
+	struct fe_literal_storage storage;
+	struct fe_expr *node;
+	const struct fe_type *type;
+	unsigned long errors_before;
+	int is_brace;
+
+	/* Reads the specifiers, the type name and the closing parenthesis. */
+	parse_literal_storage(ctx, &storage);
+	errors_before = ctx->diag->error_count;
+	type = fe_parse_type_name(ctx);
+	expect_closing(ctx, FE_P_RPAREN, "the type name of a compound literal", errors_before);
+
+	/* The braces are what make it a literal. */
+	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+	if (is_brace == 0) {
+		if (ctx->diag->error_count == errors_before)
+			zc_error(ctx->diag, loc, "a compound literal with storage-class specifiers needs a list in braces");
+
+		node = error_expression(ctx, loc);
+		return node;
+	}
+
+	node = parse_compound_literal(ctx, type, loc, &storage);
+
+	/* Succeeded: the compound literal. */
+	return node;
+}
+
+/*
+ * Tells what keeps a type from being the type of a constexpr compound literal: a message, or NULL when nothing does.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 (an object declared constexpr, or any
+ * of its members, even recursively, shall not have an atomic type, a
+ * variably modified type, or a type that is volatile or restrict qualified);
+ * the qualifiers of an array are those of its element.
+ */
+static const char *
+literal_type_problem(
+	const struct fe_type *type)
+{
+	const struct fe_member *member;
+	const char *problem;
+	unsigned index;
+	int is_variable;
+
+	/* A variably modified type is checked as a whole. */
+	is_variable = fe_type_is_variably_modified(type);
+	if (is_variable != 0)
+		return "a variably modified type";
+
+	/* The qualifiers the standard forbids are on the type itself. */
+	if ((type->quals & FE_QUAL_ATOMIC) != 0)
+		return "an atomic type";
+
+	if ((type->quals & FE_QUAL_VOLATILE) != 0)
+		return "a volatile qualified type";
+
+	if ((type->quals & FE_QUAL_RESTRICT) != 0)
+		return "a restrict qualified type";
+
+	/* The elements of an array are members of it. */
+	if (type->kind == FE_TY_ARRAY) {
+		problem = literal_type_problem(type->base);
+		return problem;
+	}
+
+	/* The members of a structure or union are members of it, recursively. */
+	if ((type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) && type->record->complete != 0) {
+		for (index = 0; index < type->record->member_count; index++) {
+			member = &type->record->members[index];
+			problem = literal_type_problem(member->type);
+			if (problem != NULL)
+				return problem;
+		}
+	}
+
+	/* Nothing forbids the type. */
+	return NULL;
 }
 
 /* Reads over a list in braces, with any lists nested in it, when the next token opens one. */
