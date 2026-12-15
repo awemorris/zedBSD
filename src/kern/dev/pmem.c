@@ -20,6 +20,7 @@
 
 #include "kern/clock.h"
 #include "kern/klog.h"
+#include "kern/lock.h"
 #include "kern/platform.h"
 #include "kern/pmem.h"
 
@@ -30,6 +31,37 @@
 #define DEVICE_CACHE_POLICY_MASK	0xffU
 
 static int boot_framebuffer_value(const char *prefix, const char *value_name, uint64_t *value);
+static int pmem_release(struct kern_pmem *run);
+
+#ifdef CONFIG_VM_COMMIT_VERIFY
+/*
+ * The runs kern_pmem_alloc*() handed out and kern_pmem_free() has not yet
+ * taken back, by (physical address, size).  A debug build keeps it so that
+ * kern_pmem_free() can stop on a run that came from another allocator.
+ *
+ * pmem_verify_lock protects the table.  A slot with size 0 is empty and one
+ * with PMEM_VERIFY_DELETED is a deleted run, which a probe passes over.  A
+ * table that fills up drops the runs it cannot record; from then on a run
+ * missing from it is not an error.
+ */
+#define PMEM_VERIFY_SLOTS	16384U
+#define PMEM_VERIFY_DELETED	((size_t)-1)
+
+struct pmem_verify_slot {
+	kern_physaddr_t paddr;
+	size_t size;
+};
+
+static struct spinlock pmem_verify_lock = {
+	{ 0 }, LOCK_RANK_RANDOM, "pmem verify", 0, 0
+};
+static struct pmem_verify_slot pmem_verify_table[PMEM_VERIFY_SLOTS];
+static unsigned pmem_verify_dropped;
+
+static unsigned pmem_verify_start(kern_physaddr_t paddr);
+static void pmem_verify_add(const struct kern_pmem *run);
+static int pmem_verify_remove(const struct kern_pmem *run);
+#endif
 
 /*
  * Reports an errno for one HAL status.
@@ -75,6 +107,9 @@ kern_pmem_alloc(
 	if (status != HAL_OK)
 		return pmem_error(status);
 	run->size = size;
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	pmem_verify_add(run);
+#endif
 	return 0;
 }
 
@@ -105,23 +140,70 @@ kern_pmem_alloc_limited(
 	if (status != HAL_OK)
 		return pmem_error(status);
 	run->size = size;
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	pmem_verify_add(run);
+#endif
 	return 0;
 }
 
 /*
  * Releases one physical RAM run.
+ *
+ * The run is one kern_pmem_alloc*() took.  A frame from another allocator
+ * goes back through kern_pmem_free_uncharged().
  */
 int
 kern_pmem_free(
 	struct kern_pmem *run)
 {
-	int status;
-
 	/* Ignores an empty run so a failed allocation is safe to release. */
 	if (run == NULL)
 		return EINVAL;
 	if (run->size == 0)
 		return 0;
+
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	/* A debug build stops on a run this allocator did not hand out. */
+	if (!pmem_verify_remove(run)) {
+		kern_logf("kern_pmem_free: run %lx size %lx is not a kern_pmem_alloc run, caller %p\n",
+			  (unsigned long)run->paddr, (unsigned long)run->size,
+			  __builtin_return_address(0));
+		HAL_FATAL("kern_pmem_free of a run kern_pmem_alloc did not take");
+	}
+#endif
+
+	/* Releases the run. */
+	return pmem_release(run);
+}
+
+/*
+ * Releases one physical RAM run another allocator took.
+ *
+ * The frame of the VM's private allocator goes back here.  The run is not
+ * one of kern_pmem_alloc*()'s, so nothing it accounts is given back.
+ */
+int
+kern_pmem_free_uncharged(
+	struct kern_pmem *run)
+{
+	/* Ignores an empty run so a failed allocation is safe to release. */
+	if (run == NULL)
+		return EINVAL;
+	if (run->size == 0)
+		return 0;
+
+	/* Releases the run. */
+	return pmem_release(run);
+}
+
+/*
+ * Gives one run back to the HAL and empties the caller's record.
+ */
+static int
+pmem_release(
+	struct kern_pmem *run)
+{
+	int status;
 
 	/* Releases the run and empties the caller's record. */
 	status = hal_pmem_free(&run->paddr, run->size);
@@ -440,3 +522,113 @@ boot_framebuffer_value(
 	*value = *object;
 	return 0;
 }
+
+#ifdef CONFIG_VM_COMMIT_VERIFY
+/*
+ * Starts the probe of one run at the slot its address names.
+ */
+static unsigned
+pmem_verify_start(
+	kern_physaddr_t paddr)
+{
+	/* Spreads the page number over the table. */
+	return (unsigned)(((uint64_t)paddr >> 12) * 0x9e3779b97f4a7c15ULL >> 40) &
+	    (PMEM_VERIFY_SLOTS - 1U);
+}
+
+/*
+ * Records a run kern_pmem_alloc*() handed out.
+ */
+static void
+pmem_verify_add(
+	const struct kern_pmem *run)
+{
+	struct pmem_verify_slot *entry;
+	unsigned long irq;
+	unsigned slot;
+	unsigned index;
+	unsigned reuse;
+	int found;
+
+	/* Looks for the run's own slot, and for the first free one on the way. */
+	irq = spin_lock_irqsave(&pmem_verify_lock);
+	slot = pmem_verify_start(run->paddr);
+	reuse = PMEM_VERIFY_SLOTS;
+	found = 0;
+	for (index = 0; index < PMEM_VERIFY_SLOTS; index++) {
+		entry = &pmem_verify_table[(slot + index) & (PMEM_VERIFY_SLOTS - 1U)];
+
+		/* An empty slot ends the probe; a deleted one may be taken. */
+		if (entry->size == 0) {
+			if (reuse == PMEM_VERIFY_SLOTS)
+				reuse = (slot + index) & (PMEM_VERIFY_SLOTS - 1U);
+			break;
+		}
+		if (entry->size == PMEM_VERIFY_DELETED) {
+			if (reuse == PMEM_VERIFY_SLOTS)
+				reuse = (slot + index) & (PMEM_VERIFY_SLOTS - 1U);
+			continue;
+		}
+
+		/* The same address again replaces the older record. */
+		if (entry->paddr == run->paddr) {
+			entry->size = run->size;
+			found = 1;
+			break;
+		}
+	}
+
+	/* Takes the free slot, or drops the run when the table is full. */
+	if (!found) {
+		if (reuse == PMEM_VERIFY_SLOTS) {
+			pmem_verify_dropped++;
+		} else {
+			pmem_verify_table[reuse].paddr = run->paddr;
+			pmem_verify_table[reuse].size = run->size;
+		}
+	}
+	spin_unlock_irqrestore(&pmem_verify_lock, irq);
+}
+
+/*
+ * Takes a run out of the table.
+ *
+ * Reports 1 when the run was recorded, or when the table dropped runs and
+ * so cannot say; 0 when the run was never handed out.
+ */
+static int
+pmem_verify_remove(
+	const struct kern_pmem *run)
+{
+	struct pmem_verify_slot *entry;
+	unsigned long irq;
+	unsigned slot;
+	unsigned index;
+	int result;
+
+	/* Probes for the run until an empty slot. */
+	irq = spin_lock_irqsave(&pmem_verify_lock);
+	slot = pmem_verify_start(run->paddr);
+	result = 0;
+	for (index = 0; index < PMEM_VERIFY_SLOTS; index++) {
+		entry = &pmem_verify_table[(slot + index) & (PMEM_VERIFY_SLOTS - 1U)];
+		if (entry->size == 0)
+			break;
+		if (entry->size == PMEM_VERIFY_DELETED)
+			continue;
+
+		/* The record matches only for the size the run was taken with. */
+		if (entry->paddr == run->paddr && entry->size == run->size) {
+			entry->size = PMEM_VERIFY_DELETED;
+			result = 1;
+			break;
+		}
+	}
+
+	/* A table that dropped runs may have lost this one. */
+	if (!result && pmem_verify_dropped != 0)
+		result = 1;
+	spin_unlock_irqrestore(&pmem_verify_lock, irq);
+	return result;
+}
+#endif
