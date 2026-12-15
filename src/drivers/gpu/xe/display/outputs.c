@@ -2968,8 +2968,11 @@ drv_xe_outputs_poll_once(
 	/* The second look, after the poll's period. */
 	sched_sleep(sched_ticks() + kern_ms_to_ticks(XE_OUTPUTS_POLL_MS));
 	error = xe_outputs_poll_step(outputs, &again);
-	if (error != 0)
+	if (error != 0) {
+		/* A hold that came between the looks: what the first look took in is still reported. */
+		*changed = (moved != 0);
 		return error;
+	}
 
 	/* Succeeded: whether either look took a change in. */
 	if (moved != 0 || again != 0)
