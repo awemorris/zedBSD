@@ -60,10 +60,12 @@ struct writeback_ticket;
 #define VM_OBJECT_REGISTERED	0x00000040U
 
 /*
- * The last mapping of a file object the cache did not take was released while
- * operations were still in flight.  The object stays registered for those
- * operations; when the last one ends and the object is clean, it leaves the
- * registry.
+ * The last mapping of a file object was released while operations were still
+ * in flight.  The object stays registered for those operations; when the last
+ * one ends and the object is clean, it leaves the registry, and if it has
+ * something to write back the reaper writes it back.  An object the cache
+ * keeps carries the mark only while it has something to write back or a
+ * page is busy.
  */
 #define VM_OBJECT_RELEASE_ON_IDLE	0x00000080U
 
@@ -193,11 +195,10 @@ struct vm_object {
 	unsigned mapping_count;
 
 	/*
-	 * Operations in flight on the object.  The last put of an anonymous
-	 * object waits for them to end.  The last put of a file object that
-	 * the cache keeps, or that a clean RELEASE_ON_IDLE mark can leave in
-	 * the registry, does not wait; the end of the last operation then
-	 * removes a marked object from the registry.
+	 * Operations in flight on the object.  Only the last put of an
+	 * anonymous object waits for them to end.  The last put of a registered
+	 * file object does not wait; the end of the last operation then removes
+	 * a marked object from the registry or hands it to the reaper.
 	 */
 	unsigned active_operations;
 
