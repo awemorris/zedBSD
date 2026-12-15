@@ -6,18 +6,36 @@
  */
 
 /*
- * deflate: the compression of libz-compat (ws175-p006, plan/ws175/
- * phase001/design.md D4 and section 5.2; libpdf compresses the images and
- * the content it writes with it).  A deflate stream (RFC 1951) in a zlib
- * wrapper (RFC 1950, its Adler-32 last) or raw: LZ77 over a 32 KB window
- * (hash chains of three bytes, a lazy match), each block written stored,
- * with the fixed Huffman codes or with dynamic ones, whichever is the
- * shortest.
+ * deflate: the compression of libz-compat (libpdf compresses the images and
+ * the content it writes with it, and gzip the files).  A deflate stream
+ * (RFC 1951) in a zlib wrapper (RFC 1950, its Adler-32 last) or raw: LZ77
+ * over a 32 KB window (hash chains of three bytes, a lazy match), each block
+ * written stored, with the fixed Huffman codes or with dynamic ones,
+ * whichever is the shortest.
  *
- * It is written to be read, not to be fast, like inflate.c: deflate keeps
- * every byte of input it is given, and at Z_FINISH compresses the whole
- * of it into an output buffer of its own, which it hands out as the caller
- * makes room.  Z_NO_FLUSH and the other flushes only take input.
+ * It is written to be read, not to be fast, like inflate.c, and it
+ * compresses as the input comes, in memory that does not depend on the size
+ * of the stream: everything it needs is allocated when the stream is set up
+ * (the window of the input, the hash chains, the symbols of a block and the
+ * output of a block waiting to be handed out; about 0.5 MiB), and deflate()
+ * itself allocates nothing.
+ *
+ * The stream is compressed block after block.  A block ends when it holds
+ * DEFLATE_BLOCK_SYMBOLS symbols, when it covers DEFLATE_BLOCK_BYTES bytes of
+ * input, or when the caller asks for a flush; every block but the last of a
+ * stream or one ended by a flush therefore covers at least 16384 bytes,
+ * which is what compressBound counts on.  A block is only made when the
+ * output of the one before it has been handed out, so the caller's room for
+ * output is the only thing that makes deflate() wait.  The input waits in
+ * the window, which slides over the stream in steps of the window's size;
+ * symbols are made only while 262 bytes of input are ahead of the position
+ * (the lazy match looks one byte on, and a match is 258 bytes long) unless a
+ * flush asks for everything taken so far to be written.
+ *
+ * Z_SYNC_FLUSH writes the block of the symbols so far and an empty stored
+ * block (the bytes 00 00 ff ff after the byte boundary); Z_FULL_FLUSH also
+ * forgets the window, so that the data after it can be read from there on
+ * its own.  Z_PARTIAL_FLUSH, Z_BLOCK and Z_TREES are taken as Z_SYNC_FLUSH.
  */
 
 #include <compat/zlib/zlib.h>
@@ -50,6 +68,47 @@
 #define DEFLATE_NONE		0xffffffffU
 
 /*
+ * The input a block covers at the most (a block is ended at the first symbol
+ * that reaches it, so it may be 257 bytes more).  A build may set it to
+ * another size of at least 32768; a block of 16384 symbols covers 4227072
+ * bytes at the most, and from 4227073 on only the symbols end a block.
+ */
+#ifndef DEFLATE_BLOCK_BYTES
+#define DEFLATE_BLOCK_BYTES	65535U
+#endif
+
+#if DEFLATE_BLOCK_BYTES < 32768U
+#error "DEFLATE_BLOCK_BYTES must be at least the size of the window"
+#endif
+
+/* The bytes of input that must lie ahead of a position before a symbol is made there. */
+#define DEFLATE_LOOKAHEAD	262U
+
+/*
+ * The size of the window of the input: the 32 KB the matches look back, the
+ * bytes of the block being made, and the lookahead, in whole windows (the
+ * window slides by whole windows, which keeps the hash chains' slots in
+ * place).
+ */
+#define DEFLATE_BUFFER		(((DEFLATE_WINDOW + DEFLATE_BLOCK_BYTES + 2U * DEFLATE_LOOKAHEAD + DEFLATE_WINDOW - 1U) / DEFLATE_WINDOW) * DEFLATE_WINDOW)
+
+/*
+ * The room for what one step puts out: a block stored (its bytes and, for
+ * each piece of 65535, five bytes and a padding byte), the empty stored block
+ * of a flush, the padding and the Adler-32.
+ */
+#define DEFLATE_PENDING		(DEFLATE_BLOCK_BYTES + DEFLATE_MATCH_MAX + 6U * (DEFLATE_BLOCK_BYTES / DEFLATE_STORED_MAX + 4U) + 64U)
+
+/* How far a stream is: its header not written, running, or its last block and trailer written. */
+#define DEFLATE_STATUS_INIT	0
+#define DEFLATE_STATUS_RUNNING	1
+#define DEFLATE_STATUS_FINISHED	2
+
+/* How deflate_work ends: everything possible done, or the caller's room for output is full. */
+#define DEFLATE_WORK_DONE	0
+#define DEFLATE_WORK_ROOM	1
+
+/*
  * One symbol of a block: a literal (distance 0, value the byte) or a match
  * (value its length, distance its distance).
  */
@@ -59,24 +118,11 @@ struct deflate_symbol {
 };
 
 /*
- * The state of one stream: the wrapper, the level, the input kept, the
- * output of the whole stream once it has been compressed, and how much of
- * it the caller has taken.
+ * The output being made: the bytes written so far (in a buffer of a fixed
+ * size, which a block never overflows), and the bits written, least
+ * significant first, that do not yet fill a byte.  failed is set if a byte
+ * did not fit.
  */
-struct deflate_state {
-	int wrapped;
-	int level;
-	unsigned char *input;
-	size_t input_length;
-	size_t input_capacity;
-	unsigned char *output;
-	size_t output_length;
-	size_t output_capacity;
-	size_t output_given;
-	int whole;
-};
-
-/* The bits written, least significant first, and whether memory ran out. */
 struct deflate_bits {
 	unsigned char *data;
 	size_t length;
@@ -84,6 +130,36 @@ struct deflate_bits {
 	uint32_t buffer;
 	unsigned count;
 	int failed;
+};
+
+/*
+ * The state of one stream.  window holds the input from the position the
+ * hash chains and block_start are counted from; fill bytes of it are in
+ * use, the symbols are made up to position, and block_start is where the
+ * block being made begins.  count symbols of the block are in symbols.  The
+ * output waits in bits.data, of which pending_given bytes have been handed
+ * out.  check is the Adler-32 of the input taken, flush_done the flush
+ * whose marker is the last thing written with no input taken since (0 if
+ * none), last_flush the flush of the call before.
+ */
+struct deflate_state {
+	int wrapped;
+	int level;
+	int status;
+	int last_flush;
+	int flush_done;
+	unsigned chain_max;
+	uLong check;
+	struct deflate_bits bits;
+	size_t pending_given;
+	unsigned char *window;
+	size_t fill;
+	size_t position;
+	size_t block_start;
+	size_t count;
+	uint32_t *head;
+	uint32_t *previous;
+	struct deflate_symbol *symbols;
 };
 
 /* A Huffman code: each symbol's length and its code (bits reversed, ready to write). */
@@ -115,8 +191,15 @@ static const unsigned char deflate_length_order[DEFLATE_LENGTH_CODES] = {
 };
 
 static int deflate_setup(z_streamp strm, int level, int windowBits);
-static int deflate_keep(struct deflate_state *state, const unsigned char *data, size_t length);
-static int deflate_whole(struct deflate_state *state);
+static void deflate_release(struct deflate_state *state);
+static void deflate_give(z_streamp strm, struct deflate_state *state);
+static void deflate_take(z_streamp strm, struct deflate_state *state);
+static int deflate_work(z_streamp strm, struct deflate_state *state, int flush);
+static int deflate_run(struct deflate_state *state, int drain, int last_ok, int *emitted);
+static int deflate_run_stored(struct deflate_state *state, int last_ok, int *emitted);
+static int deflate_emit(struct deflate_state *state, int last);
+static int deflate_flush(struct deflate_state *state, int flush);
+static int deflate_slide(struct deflate_state *state);
 static int deflate_block(struct deflate_bits *bits, const unsigned char *data, size_t start, size_t end, const struct deflate_symbol *symbols, size_t count, int last);
 static void deflate_stored(struct deflate_bits *bits, const unsigned char *data, size_t start, size_t end, int last);
 static size_t deflate_symbols_cost(const struct deflate_symbol *symbols, size_t count, const struct deflate_code *literals, const struct deflate_code *distances);
@@ -147,7 +230,8 @@ deflateInit_(
 /*
  * Sets a stream up for compression: windowBits 8 to 15 for a zlib wrapper,
  * -8 to -15 for raw deflate (the window is always 32 KB; a smaller one is
- * only a stream's promise to its reader, and 32 KB is always good).
+ * only a stream's promise to its reader, and 32 KB is always good).  All
+ * the memory the stream will use is allocated here.
  * Returns Z_OK, Z_STREAM_ERROR, Z_MEM_ERROR or Z_VERSION_ERROR.
  */
 int
@@ -180,11 +264,16 @@ deflateInit2_(
 }
 
 /*
- * Compresses: takes the input, and at Z_FINISH compresses the whole stream
- * and hands it out as the room for output allows.  Returns Z_STREAM_END
- * once all of it has been handed out, Z_OK while there is more to come or
- * more input is taken, Z_BUF_ERROR when nothing could be done, Z_MEM_ERROR,
- * or Z_STREAM_ERROR.
+ * Compresses: takes the input in next_in and puts the compressed stream in
+ * next_out, as far as avail_in and avail_out allow.  flush says what is
+ * written once the input is taken: Z_NO_FLUSH nothing more than what is
+ * ready, Z_SYNC_FLUSH and Z_FULL_FLUSH everything so far followed by a
+ * marker (see the top of the file), Z_FINISH the end of the stream.
+ * Returns Z_STREAM_END once the end of the stream has all been handed out,
+ * Z_OK when progress was made (more room for output is wanted when
+ * avail_out is 0), Z_BUF_ERROR when nothing could be done (no room for
+ * output, or no input and nothing new to flush), Z_STREAM_ERROR for a stream
+ * that was not set up, a flush that is not one or input after Z_FINISH.
  */
 int
 deflate(
@@ -192,61 +281,70 @@ deflate(
 	int flush)
 {
 	struct deflate_state *state;
-	size_t left;
-	size_t count;
+	int old_flush;
 	int error;
 
-	/* A stream that was set up. */
+	/* A stream that was set up, and what the caller asks of it. */
 	if (strm == NULL || strm->state == NULL)
 		return Z_STREAM_ERROR;
 	state = (struct deflate_state *)strm->state;
+	if (flush < Z_NO_FLUSH || flush > Z_TREES)
+		return Z_STREAM_ERROR;
+	if (strm->next_out == NULL)
+		return Z_STREAM_ERROR;
+	if (strm->avail_in != 0U && strm->next_in == NULL)
+		return Z_STREAM_ERROR;
+	if (state->status == DEFLATE_STATUS_FINISHED && flush != Z_FINISH)
+		return Z_STREAM_ERROR;
 
-	/* The input, kept whole. */
-	count = strm->avail_in;
-	if (count > 0U) {
-		if (state->whole)
-			return Z_STREAM_ERROR;
-		error = deflate_keep(state, strm->next_in, count);
-		if (error != Z_OK)
-			return error;
-		strm->next_in += count;
-		strm->avail_in = 0;
-		strm->total_in += count;
-	}
-
-	/* Until Z_FINISH only input is taken. */
-	if (flush != Z_FINISH) {
-		if (count > 0U)
-			return Z_OK;
+	/* Without room for output nothing can be done. */
+	if (strm->avail_out == 0U)
 		return Z_BUF_ERROR;
+
+	/* The flushes that are not told apart from Z_SYNC_FLUSH. */
+	if (flush == Z_PARTIAL_FLUSH || flush == Z_BLOCK || flush == Z_TREES)
+		flush = Z_SYNC_FLUSH;
+	old_flush = state->last_flush;
+	state->last_flush = flush;
+
+	/* The zlib header goes out first. */
+	if (state->status == DEFLATE_STATUS_INIT) {
+		if (state->wrapped) {
+			deflate_byte(&state->bits, 0x78U);
+			if (state->level <= 1)
+				deflate_byte(&state->bits, 0x01U);
+			else if (state->level < 6)
+				deflate_byte(&state->bits, 0x5eU);
+			else if (state->level == 6)
+				deflate_byte(&state->bits, 0x9cU);
+			else
+				deflate_byte(&state->bits, 0xdaU);
+		}
+		state->status = DEFLATE_STATUS_RUNNING;
 	}
 
-	/* The whole stream compressed once. */
-	if (!state->whole) {
-		error = deflate_whole(state);
-		if (error != Z_OK)
-			return error;
-		state->whole = 1;
+	/* A call that brings nothing new: no output waiting, no input, and no flush beyond the one before. */
+	if (state->bits.length == 0U && strm->avail_in == 0U) {
+		if (flush <= old_flush && flush != Z_FINISH)
+			return Z_BUF_ERROR;
 	}
 
-	/* As much of the output as there is room for. */
-	left = state->output_length - state->output_given;
-	count = left;
-	if (count > strm->avail_out)
-		count = strm->avail_out;
-	if (count > 0U) {
-		memcpy(strm->next_out, state->output + state->output_given, count);
-		strm->next_out += count;
-		strm->avail_out -= (uInt)count;
-		strm->total_out += count;
-		state->output_given += count;
-	}
+	/* Input after the end of the stream. */
+	if (state->status == DEFLATE_STATUS_FINISHED && strm->avail_in != 0U)
+		return Z_BUF_ERROR;
 
-	/* All of it given: the end. */
-	if (state->output_given == state->output_length)
+	/* The work. */
+	error = deflate_work(strm, state, flush);
+	if (error < 0)
+		return error;
+
+	/* The end of the stream handed out: the end. */
+	if (error == DEFLATE_WORK_DONE && state->status == DEFLATE_STATUS_FINISHED)
 		return Z_STREAM_END;
-	if (count == 0U)
-		return Z_BUF_ERROR;
+
+	/* No room left: the same flush is asked for again, and is not taken for a repeat. */
+	if (strm->avail_out == 0U)
+		state->last_flush = -1;
 	return Z_OK;
 }
 
@@ -264,9 +362,8 @@ deflateEnd(
 		return Z_STREAM_ERROR;
 	state = (struct deflate_state *)strm->state;
 
-	/* The kept input and output, then the state. */
-	free(state->input);
-	free(state->output);
+	/* The memory of the stream, then the state. */
+	deflate_release(state);
 	free(state);
 	strm->state = NULL;
 
@@ -284,8 +381,9 @@ compressBound(
 {
 	/*
 	 * Stored pieces: one at least for each block of symbols (a block covers
-	 * DEFLATE_BLOCK_SYMBOLS bytes or more) and one more for each 65535
-	 * bytes; each piece's five bytes and the byte its header may pad, the
+	 * DEFLATE_BLOCK_SYMBOLS bytes or more, and a block of more than 65535
+	 * bytes is two pieces, which one more for each 65535 bytes counts);
+	 * each piece's five bytes and the byte its header may pad, the
 	 * wrapper's six, and a little more.
 	 */
 	return sourceLen + (sourceLen / DEFLATE_BLOCK_SYMBOLS + sourceLen / DEFLATE_STORED_MAX + 2UL) * 6UL + 6UL + 16UL;
@@ -345,7 +443,7 @@ compress2(
 	return error;
 }
 
-/* Makes a stream's state for a level and a wrapper. */
+/* Makes a stream's state for a level and a wrapper, with all its memory. */
 static int
 deflate_setup(
 	z_streamp strm,
@@ -364,6 +462,33 @@ deflate_setup(
 		return Z_MEM_ERROR;
 	state->wrapped = windowBits > 0;
 	state->level = level;
+	state->status = DEFLATE_STATUS_INIT;
+	state->last_flush = -2;
+	state->check = adler32(0UL, Z_NULL, 0U);
+
+	/* How long the chains are searched: longer for a higher level. */
+	state->chain_max = 8U;
+	if (level >= 4)
+		state->chain_max = 64U;
+	if (level >= 7)
+		state->chain_max = 512U;
+
+	/* The window, the hash chains, the symbols of a block and the output waiting. */
+	state->window = malloc(DEFLATE_BUFFER);
+	state->head = malloc(DEFLATE_HASH_SIZE * sizeof(*state->head));
+	state->previous = malloc(DEFLATE_WINDOW * sizeof(*state->previous));
+	state->symbols = malloc(DEFLATE_BLOCK_SYMBOLS * sizeof(*state->symbols));
+	state->bits.data = malloc(DEFLATE_PENDING);
+	if (state->window == NULL || state->head == NULL || state->previous == NULL || state->symbols == NULL || state->bits.data == NULL) {
+		deflate_release(state);
+		free(state);
+		return Z_MEM_ERROR;
+	}
+	state->bits.capacity = DEFLATE_PENDING;
+
+	/* No position in any chain yet. */
+	memset(state->head, 0xff, DEFLATE_HASH_SIZE * sizeof(*state->head));
+	memset(state->previous, 0xff, DEFLATE_WINDOW * sizeof(*state->previous));
 
 	/* Succeeded: the stream is ready for input. */
 	strm->state = (struct internal_state *)state;
@@ -374,49 +499,189 @@ deflate_setup(
 	return Z_OK;
 }
 
-/* Keeps input until the stream is finished.  Returns Z_OK or Z_MEM_ERROR. */
-static int
-deflate_keep(
-	struct deflate_state *state,
-	const unsigned char *data,
-	size_t length)
+/* Frees the memory of a stream, not the state. */
+static void
+deflate_release(
+	struct deflate_state *state)
 {
-	unsigned char *grown;
-	size_t capacity;
+	/* Each piece (a piece that was not allocated is null). */
+	free(state->window);
+	free(state->head);
+	free(state->previous);
+	free(state->symbols);
+	free(state->bits.data);
+}
 
-	/* Room, doubled when short. */
-	if (state->input_length + length > state->input_capacity) {
-		capacity = state->input_capacity * 2U + length + 1024U;
-		grown = realloc(state->input, capacity);
-		if (grown == NULL)
-			return Z_MEM_ERROR;
-		state->input = grown;
-		state->input_capacity = capacity;
+/* Hands out as much of the output waiting as there is room for. */
+static void
+deflate_give(
+	z_streamp strm,
+	struct deflate_state *state)
+{
+	size_t left;
+	size_t count;
+
+	/* As much as there is room for. */
+	left = state->bits.length - state->pending_given;
+	count = left;
+	if (count > strm->avail_out)
+		count = strm->avail_out;
+	if (count > 0U) {
+		memcpy(strm->next_out, state->bits.data + state->pending_given, count);
+		strm->next_out += count;
+		strm->avail_out -= (uInt)count;
+		strm->total_out += count;
+		state->pending_given += count;
 	}
 
-	/* Succeeded: kept. */
-	memcpy(state->input + state->input_length, data, length);
-	state->input_length += length;
-	return Z_OK;
+	/* All of it given: the room for the next output is the whole of it. */
+	if (state->pending_given == state->bits.length) {
+		state->bits.length = 0;
+		state->pending_given = 0;
+	}
+}
+
+/* Takes as much of the input as the window has room for, and sums it. */
+static void
+deflate_take(
+	z_streamp strm,
+	struct deflate_state *state)
+{
+	size_t room;
+	size_t count;
+
+	/* As much as there is room for. */
+	room = DEFLATE_BUFFER - state->fill;
+	count = strm->avail_in;
+	if (count > room)
+		count = room;
+	if (count == 0U)
+		return;
+	memcpy(state->window + state->fill, strm->next_in, count);
+
+	/* The Adler-32 of the input goes in the trailer of a zlib stream. */
+	if (state->wrapped) {
+		state->check = adler32(state->check, state->window + state->fill, (uInt)count);
+		strm->adler = state->check;
+	}
+
+	/* Taken: new input means a flush is new again. */
+	state->fill += count;
+	strm->next_in += count;
+	strm->avail_in -= (uInt)count;
+	strm->total_in += count;
+	state->flush_done = 0;
 }
 
 /*
- * Compresses the whole input: the wrapper's header, the blocks (each of up
- * to DEFLATE_BLOCK_SYMBOLS symbols), the wrapper's Adler-32.  Returns Z_OK
- * or Z_MEM_ERROR.
+ * Takes input and makes blocks until the input and the room for output are
+ * used or the flush is written: the output waiting is handed out, the input
+ * taken into the window, symbols made, a block written when it is full (and
+ * handed out before the next symbols), the window slid when it is full, and
+ * at the end of the input the flush.  Returns DEFLATE_WORK_ROOM when the room
+ * for output is full with output waiting, DEFLATE_WORK_DONE when all that can
+ * be done is done, or Z_STREAM_ERROR.
  */
 static int
-deflate_whole(
-	struct deflate_state *state)
+deflate_work(
+	z_streamp strm,
+	struct deflate_state *state,
+	int flush)
 {
-	struct deflate_bits bits;
-	struct deflate_symbol *symbols;
+	size_t ahead;
+	int drain;
+	int ready;
+	int emitted;
+	int error;
+
+	/* Step after step. */
+	for (;;) {
+		/* The output waiting goes out first; a block is made only once it has. */
+		deflate_give(strm, state);
+		if (state->bits.length > 0U)
+			return DEFLATE_WORK_ROOM;
+
+		/* The stream is complete. */
+		if (state->status == DEFLATE_STATUS_FINISHED)
+			return DEFLATE_WORK_DONE;
+
+		/* The input waits in the window. */
+		deflate_take(strm, state);
+
+		/* Whether symbols are made: with enough input ahead, or for what is left at a flush. */
+		drain = 0;
+		if (flush != Z_NO_FLUSH && strm->avail_in == 0U)
+			drain = 1;
+		ready = 0;
+		ahead = state->fill - state->position;
+		if (state->level == 0 && ahead > 0U)
+			ready = 1;
+		else if (ahead >= DEFLATE_LOOKAHEAD)
+			ready = 1;
+		else if (drain && ahead > 0U)
+			ready = 1;
+
+		/* The symbols, until the input ahead is used or a block is written. */
+		if (ready) {
+			emitted = 0;
+			if (state->level == 0)
+				error = deflate_run_stored(state, drain && flush == Z_FINISH, &emitted);
+			else
+				error = deflate_run(state, drain, drain && flush == Z_FINISH, &emitted);
+			if (error != Z_OK)
+				return error;
+
+			/* A block was written: out it goes. */
+			if (emitted)
+				continue;
+		}
+
+		/* More input than the window holds: the window slides to make room. */
+		if (strm->avail_in != 0U) {
+			error = deflate_slide(state);
+			if (error != Z_OK)
+				return error;
+			continue;
+		}
+
+		/* All the input is taken and used; with no flush it waits for more. */
+		if (flush == Z_NO_FLUSH)
+			return DEFLATE_WORK_DONE;
+
+		/* A flush already written for this input is not written again. */
+		if (flush <= state->flush_done)
+			return DEFLATE_WORK_DONE;
+
+		/* The flush: the block so far and its marker, or the end of the stream. */
+		error = deflate_flush(state, flush);
+		if (error != Z_OK)
+			return error;
+		state->flush_done = flush;
+	}
+}
+
+/*
+ * Makes symbols from the position while the lookahead allows (or to the end
+ * of the window when drain is set) and writes a block when it is full: it
+ * holds DEFLATE_BLOCK_SYMBOLS symbols or covers DEFLATE_BLOCK_BYTES bytes.
+ * A block that reaches the end of the input when last_ok is set (the stream
+ * is being finished and nothing more is to come) is the last one.  emitted
+ * tells whether a block was written (the function returns when it has).
+ * Returns Z_OK or Z_STREAM_ERROR.
+ */
+static int
+deflate_run(
+	struct deflate_state *state,
+	int drain,
+	int last_ok,
+	int *emitted)
+{
 	uint32_t *head;
 	uint32_t *previous;
+	struct deflate_symbol *symbols;
 	const unsigned char *data;
 	size_t length;
 	size_t position;
-	size_t block_start;
 	size_t count;
 	size_t candidate;
 	size_t best_length;
@@ -428,57 +693,27 @@ deflate_whole(
 	unsigned chain;
 	unsigned chain_max;
 	unsigned hash;
-	uLong check;
+	int full;
 	int last;
 	int error;
 
-	/* The bits, the hash chains and a block's symbols. */
-	memset(&bits, 0, sizeof(bits));
-	data = state->input;
-	length = state->input_length;
-	head = malloc(DEFLATE_HASH_SIZE * sizeof(*head));
-	previous = malloc(DEFLATE_WINDOW * sizeof(*previous));
-	symbols = malloc(DEFLATE_BLOCK_SYMBOLS * sizeof(*symbols));
-	if (head == NULL || previous == NULL || symbols == NULL) {
-		free(head);
-		free(previous);
-		free(symbols);
-		return Z_MEM_ERROR;
-	}
+	/* The window, the chains and the symbols; where the symbols are made from. */
+	data = state->window;
+	head = state->head;
+	previous = state->previous;
+	symbols = state->symbols;
+	chain_max = state->chain_max;
+	length = state->fill;
+	position = state->position;
+	count = state->count;
+	*emitted = 0;
 
-	/* No position in any chain yet. */
-	memset(head, 0xff, DEFLATE_HASH_SIZE * sizeof(*head));
+	/* A symbol at each position, a match taking the positions it covers. */
+	while (position < length) {
+		/* Without enough input ahead the symbols wait, unless all of it is to be written. */
+		if (!drain && length - position < DEFLATE_LOOKAHEAD)
+			break;
 
-	/* The zlib header: deflate with a 32 KB window, the level's hint, its check. */
-	if (state->wrapped) {
-		deflate_byte(&bits, 0x78U);
-		if (state->level <= 1)
-			deflate_byte(&bits, 0x01U);
-		else if (state->level < 6)
-			deflate_byte(&bits, 0x5eU);
-		else if (state->level == 6)
-			deflate_byte(&bits, 0x9cU);
-		else
-			deflate_byte(&bits, 0xdaU);
-	}
-
-	/* How long the chains are searched: longer for a higher level. */
-	chain_max = 8U;
-	if (state->level >= 4)
-		chain_max = 64U;
-	if (state->level >= 7)
-		chain_max = 512U;
-
-	/* The blocks: symbols gathered until a block is full or the input ends. */
-	position = 0;
-	block_start = 0;
-	count = 0;
-	error = 0;
-
-	/* Level 0 stores the whole input (an empty one as one empty stored block). */
-	if (state->level == 0)
-		deflate_stored(&bits, data, 0, length, 1);
-	while (state->level != 0 && position < length) {
 		/* The longest match at this position (and, lazily, at the next one). */
 		best_length = 0;
 		best_distance = 0;
@@ -543,63 +778,214 @@ deflate_whole(
 			position += best_length;
 		}
 
-		/* The block when it is full or the input ended. */
-		if (count == DEFLATE_BLOCK_SYMBOLS || position >= length) {
-			last = position >= length;
-			error = deflate_block(&bits, data, block_start, position, symbols, count, last);
-			if (error != 0)
-				break;
-			block_start = position;
-			count = 0;
+		/* A block is full with its symbols, or with the input it covers. */
+		full = 0;
+		if (count == DEFLATE_BLOCK_SYMBOLS)
+			full = 1;
+		else if (position - state->block_start >= DEFLATE_BLOCK_BYTES)
+			full = 1;
+
+		/* The full block is written; at the end of a stream that is finished it is the last. */
+		if (full) {
+			state->position = position;
+			state->count = count;
+			last = 0;
+			if (last_ok && position == length)
+				last = 1;
+			error = deflate_emit(state, last);
+			*emitted = 1;
+			return error;
 		}
 	}
 
-	/* An empty input is one empty fixed block. */
-	if (length == 0 && state->level != 0 && error == 0)
-		error = deflate_block(&bits, data, 0, 0, symbols, 0, 1);
-	deflate_flush_bits(&bits);
-	free(head);
-	free(previous);
-	free(symbols);
+	/* The symbols made wait for the block to fill. */
+	state->position = position;
+	state->count = count;
+	return Z_OK;
+}
 
-	/* The wrapper's Adler-32 of the input, the highest byte first. */
-	if (state->wrapped) {
-		check = adler32(1UL, Z_NULL, 0);
-		position = 0;
-		while (position < length) {
-			/* In pieces an unsigned int holds. */
-			match = length - position;
-			if (match > 0x40000000U)
-				match = 0x40000000U;
-			check = adler32(check, data + position, (uInt)match);
-			position += match;
+/*
+ * The level 0 counterpart of deflate_run: no symbols, the input is cut into
+ * blocks of DEFLATE_STORED_MAX bytes, each written stored.  Returns Z_OK or
+ * Z_STREAM_ERROR.
+ */
+static int
+deflate_run_stored(
+	struct deflate_state *state,
+	int last_ok,
+	int *emitted)
+{
+	size_t room;
+	size_t available;
+	size_t taken;
+	int last;
+	int error;
+
+	/* The input is covered by blocks as it comes. */
+	*emitted = 0;
+	while (state->position < state->fill) {
+		/* As much as the block has room for. */
+		room = DEFLATE_STORED_MAX - (state->position - state->block_start);
+		available = state->fill - state->position;
+		taken = available;
+		if (taken > room)
+			taken = room;
+		state->position += taken;
+
+		/* A block that is full is written; at the end of a stream that is finished it is the last. */
+		if (state->position - state->block_start == DEFLATE_STORED_MAX) {
+			last = 0;
+			if (last_ok && state->position == state->fill)
+				last = 1;
+			error = deflate_emit(state, last);
+			*emitted = 1;
+			return error;
 		}
-
-		/* Its four bytes. */
-		deflate_byte(&bits, (unsigned char)(check >> 24));
-		deflate_byte(&bits, (unsigned char)(check >> 16));
-		deflate_byte(&bits, (unsigned char)(check >> 8));
-		deflate_byte(&bits, (unsigned char)check);
 	}
 
-	/* Memory ran out somewhere. */
-	if (bits.failed || error != 0) {
-		free(bits.data);
-		return Z_MEM_ERROR;
+	/* The bytes taken wait for the block to fill. */
+	return Z_OK;
+}
+
+/*
+ * Writes the block from block_start to the position (stored at level 0, else
+ * with the symbols made); the last one also ends the stream: the bits
+ * waiting are padded to a byte and a zlib stream gets its Adler-32.  Returns
+ * Z_OK, or Z_STREAM_ERROR when the output did not fit (it always does).
+ */
+static int
+deflate_emit(
+	struct deflate_state *state,
+	int last)
+{
+	/* The block. */
+	if (state->level == 0)
+		deflate_stored(&state->bits, state->window, state->block_start, state->position, last);
+	else
+		(void)deflate_block(&state->bits, state->window, state->block_start, state->position, state->symbols, state->count, last);
+	state->block_start = state->position;
+	state->count = 0;
+
+	/* The end of the stream: the last byte padded, the wrapper's Adler-32 of the input, the highest byte first. */
+	if (last) {
+		deflate_flush_bits(&state->bits);
+		if (state->wrapped) {
+			deflate_byte(&state->bits, (unsigned char)(state->check >> 24));
+			deflate_byte(&state->bits, (unsigned char)(state->check >> 16));
+			deflate_byte(&state->bits, (unsigned char)(state->check >> 8));
+			deflate_byte(&state->bits, (unsigned char)state->check);
+		}
+		state->status = DEFLATE_STATUS_FINISHED;
 	}
 
-	/* Succeeded: the whole stream. */
-	state->output = bits.data;
-	state->output_length = bits.length;
-	state->output_capacity = bits.capacity;
-	state->output_given = 0;
+	/* The output always fits; if it did not, the stream is unusable. */
+	if (state->bits.failed)
+		return Z_STREAM_ERROR;
+
+	/* Succeeded. */
+	return Z_OK;
+}
+
+/*
+ * Writes a flush once all the input taken has had its symbols made: the end
+ * of the stream for Z_FINISH; else the block of the symbols so far and an
+ * empty stored block as the marker (and, for Z_FULL_FLUSH, the chains
+ * forgotten, so that nothing after it matches the data before it).  Returns
+ * Z_OK or Z_STREAM_ERROR.
+ */
+static int
+deflate_flush(
+	struct deflate_state *state,
+	int flush)
+{
+	int error;
+
+	/* The end of the stream: its last block, empty if all the input is in the blocks before. */
+	if (flush == Z_FINISH)
+		return deflate_emit(state, 1);
+
+	/* The block so far. */
+	if (state->position > state->block_start) {
+		error = deflate_emit(state, 0);
+		if (error != Z_OK)
+			return error;
+	}
+
+	/* The marker: an empty stored block, which ends on a byte boundary. */
+	deflate_stored(&state->bits, state->window, state->position, state->position, 0);
+
+	/* A full flush forgets the window. */
+	if (flush == Z_FULL_FLUSH)
+		memset(state->head, 0xff, DEFLATE_HASH_SIZE * sizeof(*state->head));
+
+	/* The output always fits; if it did not, the stream is unusable. */
+	if (state->bits.failed)
+		return Z_STREAM_ERROR;
+
+	/* Succeeded. */
+	return Z_OK;
+}
+
+/*
+ * Slides the window to make room for input: what lies before the block being
+ * made and before the 32 KB the matches look back from is dropped, in whole
+ * windows (the chains' slots do not move), and every position is counted
+ * from the new start.  A chain position before the new start becomes none.
+ * Returns Z_OK, or Z_STREAM_ERROR when nothing could be dropped (the window
+ * is sized so that something always can).
+ */
+static int
+deflate_slide(
+	struct deflate_state *state)
+{
+	size_t kept;
+	size_t shift;
+	unsigned at;
+
+	/* The first byte still needed: the block's, or the start of the 32 KB behind the position. */
+	kept = state->block_start;
+	if (state->position < DEFLATE_WINDOW)
+		kept = 0;
+	else if (state->position - DEFLATE_WINDOW < kept)
+		kept = state->position - DEFLATE_WINDOW;
+
+	/* Whole windows of it can go. */
+	shift = kept / DEFLATE_WINDOW * DEFLATE_WINDOW;
+	if (shift == 0U)
+		return Z_STREAM_ERROR;
+
+	/* The bytes kept move to the start, and the positions follow. */
+	memmove(state->window, state->window + shift, state->fill - shift);
+	state->fill -= shift;
+	state->position -= shift;
+	state->block_start -= shift;
+
+	/* The chains: a position that was dropped is none. */
+	for (at = 0; at < DEFLATE_HASH_SIZE; at++) {
+		if (state->head[at] == DEFLATE_NONE)
+			continue;
+		if (state->head[at] >= shift)
+			state->head[at] -= (uint32_t)shift;
+		else
+			state->head[at] = DEFLATE_NONE;
+	}
+	for (at = 0; at < DEFLATE_WINDOW; at++) {
+		if (state->previous[at] == DEFLATE_NONE)
+			continue;
+		if (state->previous[at] >= shift)
+			state->previous[at] -= (uint32_t)shift;
+		else
+			state->previous[at] = DEFLATE_NONE;
+	}
+
+	/* Succeeded. */
 	return Z_OK;
 }
 
 /*
  * Writes one block of symbols the shortest way: stored (the bytes it
  * covers), with the fixed codes, or with dynamic codes (and their
- * description).  Returns 0.
+ * description).  The output must fit in what is left of bits' buffer.  Returns 0.
  */
 static int
 deflate_block(
@@ -1116,29 +1502,18 @@ deflate_flush_bits(
 	bits->count = 0;
 }
 
-/* Appends a byte to the output (memory gone is noted, and later bytes are dropped). */
+/* Appends a byte to the output (a byte that does not fit is noted, and later bytes are dropped). */
 static void
 deflate_byte(
 	struct deflate_bits *bits,
 	unsigned char byte)
 {
-	unsigned char *grown;
-	size_t capacity;
-
-	/* Room, doubled when short. */
+	/* The output buffer has a fixed size. */
 	if (bits->failed)
 		return;
 	if (bits->length == bits->capacity) {
-		capacity = bits->capacity * 2U + 4096U;
-		grown = realloc(bits->data, capacity);
-		if (grown == NULL) {
-			bits->failed = 1;
-			return;
-		}
-
-		/* The larger room. */
-		bits->data = grown;
-		bits->capacity = capacity;
+		bits->failed = 1;
+		return;
 	}
 
 	/* The byte. */

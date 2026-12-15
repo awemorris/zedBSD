@@ -13,12 +13,16 @@
  * (/usr/include/zlib.h); base programs include <compat/zlib/zlib.h>.
  *
  * It decompresses (inflate, uncompress), compresses (deflate, compress,
- * compress2; ws175-p006) and checksums (adler32, crc32).  inflate reads
+ * compress2) and checksums (adler32, crc32).  inflate reads
  * zlib streams (RFC 1950) and raw deflate (RFC 1951, windowBits
  * negative), and deflate writes them.  inflate decodes as the input comes
- * and as there is room for the output, in memory that does not depend on
- * the size of the stream; deflate keeps the input it is given until
- * Z_FINISH, then hands out the output as there is room for it.
+ * and as there is room for the output, and deflate compresses as the input
+ * comes, both in memory that does not depend on the size of the stream
+ * (deflate allocates its memory, about 0.5 MiB, when the stream is set up).
+ * deflate follows zlib's rules for avail_in, avail_out and the flush values
+ * (Z_SYNC_FLUSH and Z_FULL_FLUSH are written; Z_PARTIAL_FLUSH, Z_BLOCK and
+ * Z_TREES are taken as Z_SYNC_FLUSH), and returns Z_BUF_ERROR when it can do
+ * nothing for lack of output room or of anything new to do.
  */
 
 #ifndef KERN_COMPAT_ZLIB_H
@@ -111,7 +115,7 @@ int inflateEnd(z_streamp strm);
 int inflateReset(z_streamp strm);
 int uncompress(Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen);
 
-/* The compression (ws175-p006): a zlib wrapper or raw deflate; the input is taken whole and compressed at Z_FINISH. */
+/* The compression: a zlib wrapper or raw deflate, compressed as the input comes. */
 int deflateInit_(z_streamp strm, int level, const char *version, int stream_size);
 int deflateInit2_(z_streamp strm, int level, int method, int windowBits, int memLevel, int strategy, const char *version, int stream_size);
 int deflate(z_streamp strm, int flush);
