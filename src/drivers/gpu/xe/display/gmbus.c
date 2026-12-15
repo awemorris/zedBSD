@@ -195,11 +195,24 @@ xe_gmbus_transfer(
 	if (count == 0U || count > XE_GMBUS_MAX || pin == 0U)
 		return EINVAL;
 
-	/* The transfer, and once more after a refused first cycle. */
+	/* The transfer, under the display gate for its one run (the gate is let go before a retry). */
 	first = 0;
+	if (de->gate != NULL)
+		mutex_lock(de->gate);
 	error = xe_gmbus_once(de, pin, segment, address, indexed, offset, read, data, count, &first);
-	if (error == ENXIO && first)
+	if (de->gate != NULL)
+		mutex_unlock(de->gate);
+
+	/* Once more, with the gate taken again, when the first cycle was refused. */
+	if (error == ENXIO && first) {
+		if (de->gate != NULL)
+			mutex_lock(de->gate);
 		error = xe_gmbus_once(de, pin, segment, address, indexed, offset, read, data, count, &first);
+		if (de->gate != NULL)
+			mutex_unlock(de->gate);
+	}
+
+	/* Reports a transfer that failed twice, or once with another error. */
 	if (error != 0)
 		return error;
 

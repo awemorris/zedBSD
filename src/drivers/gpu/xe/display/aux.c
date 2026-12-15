@@ -118,6 +118,7 @@ static int xe_aux_i2c(struct xe_aux *aux, int write, int more, unsigned address,
 static int xe_aux_i2c_message(struct xe_aux *aux, int write, unsigned address, uint8_t *data, unsigned count);
 static void xe_aux_i2c_stop(struct xe_aux *aux, int write, unsigned address);
 static int xe_aux_once(struct xe_aux *aux, const uint8_t *message, unsigned length, uint8_t *reply, unsigned *reply_length);
+static int xe_aux_once_gated(struct xe_aux *aux, const uint8_t *message, unsigned length, uint8_t *reply, unsigned *reply_length);
 static void xe_aux_pause(void);
 
 /*
@@ -644,16 +645,47 @@ xe_aux_i2c_stop(
 }
 
 /*
+ * Sends one AUX message and collects its reply, holding the device's
+ * display gate (when the engine has one) for the one message, so no CD
+ * clock change runs while it does.  The gate is let go between the
+ * messages of a retry.  Returns what xe_aux_once_gated() returns.
+ */
+static int
+xe_aux_once(
+	struct xe_aux *aux,
+	const uint8_t *message,
+	unsigned length,
+	uint8_t *reply,
+	unsigned *reply_length)
+{
+	int error;
+
+	/* Holds the display gate for the message. */
+	if (aux->de->gate != NULL)
+		mutex_lock(aux->de->gate);
+
+	/* Sends the message and collects its reply. */
+	error = xe_aux_once_gated(aux, message, length, reply, reply_length);
+
+	/* Lets the display gate go. */
+	if (aux->de->gate != NULL)
+		mutex_unlock(aux->de->gate);
+
+	/* Reports what the message came to. */
+	return error;
+}
+
+/*
  * Sends one AUX message and collects its reply.  Returns 0 with the
  * reply, ETIMEDOUT when the channel stays busy or the sink does not
- * answer, or EIO for a damaged reply.
+ * answer, or EIO for a damaged reply.  The caller holds the display gate.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_dp_aux.c (intel_dp_aux_xfer(),
  * skl_get_aux_send_ctl(), intel_dp_aux_pack(), intel_dp_aux_unpack()).
  */
 static int
-xe_aux_once(
+xe_aux_once_gated(
 	struct xe_aux *aux,
 	const uint8_t *message,
 	unsigned length,

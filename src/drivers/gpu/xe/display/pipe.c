@@ -29,6 +29,7 @@
 
 #include "pipe.h"
 #include "cursor.h"
+#include "cdclk.h"
 #include "cx0.h"
 #include "de-regs.h"
 #include "power-well.h"
@@ -462,9 +463,14 @@ drv_xe_pipe_dbuf_end(
 /*
  * Raises the power demand.
  *
+ * Waits first for the PUnit to answer a power demand already in flight (the
+ * CD clock's change leaves none unanswered); when it does not, nothing is
+ * asked and ETIMEDOUT is returned with *saved the words as they are.
+ *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_pmdemand.c
- * (intel_pmdemand_program_params(), intel_pmdemand_poll()).
+ * (intel_pmdemand_check_prev_transaction(),
+ * intel_pmdemand_program_params(), intel_pmdemand_poll()).
  */
 int
 drv_xe_pipe_pmdemand_raise(
@@ -476,6 +482,16 @@ drv_xe_pipe_pmdemand_raise(
 	uint32_t word1;
 	uint32_t last;
 	int error;
+
+	/* Waits for the PUnit to answer a demand still in flight, before the words are read. */
+	error = drv_xe_cdclk_demand_idle(de);
+	if (error != 0) {
+		/* The words as they are, kept, so the restore writes the same ones back. */
+		saved[0] = drv_xe_de_read(de, XE_PMDEMAND_WORD0);
+		saved[1] = drv_xe_de_read(de, XE_PMDEMAND_WORD1) & ~XE_PMDEMAND_ENABLE;
+		kern_logf("xe: pipe: a power demand is still in flight; nothing is asked\n");
+		return ETIMEDOUT;
+	}
 
 	/* The words as they are, kept. */
 	saved[0] = drv_xe_de_read(de, XE_PMDEMAND_WORD0);
@@ -511,6 +527,13 @@ drv_xe_pipe_pmdemand_restore(
 {
 	uint32_t last;
 	int error;
+
+	/* Leaves the demand raised when the PUnit still has one in flight: writing now would race it. */
+	error = drv_xe_cdclk_demand_idle(de);
+	if (error != 0) {
+		kern_logf("xe: pipe: a power demand is still in flight; the power demand is left raised\n");
+		return;
+	}
 
 	/* The words as they were, asked again. */
 	drv_xe_de_write(de, XE_PMDEMAND_WORD0, saved[0]);
