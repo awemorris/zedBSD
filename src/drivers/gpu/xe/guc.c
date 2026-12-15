@@ -35,6 +35,13 @@
  * are unmasked, the GT runs its first job and records its golden contexts
  * (engine.c), which are copied into the ADS, and the submission is turned
  * on.
+ *
+ * A GT that sleeps (its submission's asleep flag is set from the sleep's
+ * quiesce until the wake) must not be handed any work, for a context's
+ * reserve waits for that flag with no deadline and nothing wakes it before
+ * the GT's start returns.  So the start of a sleep's end, drv_xe_guc_restart(),
+ * runs no job: the golden contexts are recorded already and are only copied
+ * into the ADS again.
  */
 
 #include "xe.h"
@@ -166,16 +173,36 @@ drv_xe_guc_image_fini(
 }
 
 /*
- * Starts a GT's GuC.
- *
- * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc.c
- * (xe_uc_init(), xe_uc_init_post_hwconfig(), xe_uc_load_hw()) and
- * drivers/gpu/drm/xe/xe_guc.c (xe_guc_min_load_for_hwconfig(),
- * xe_guc_upload()).
+ * Reports whether every engine class of a GT has its golden image recorded.
  */
-int
-drv_xe_guc_start(
-	struct xe_gt *gt)
+static int
+xe_guc_golden_recorded(
+	const struct xe_gt *gt)
+{
+	unsigned index;
+
+	/* Looks through the GT's engines for a class with no image. */
+	for (index = 0U; index < gt->submission.engine_count; index++) {
+		if (gt->submission.golden[gt->submission.engines[index].info->hw_class] == NULL)
+			return 0;
+	}
+
+	/* Every class has its image. */
+	return 1;
+}
+
+/*
+ * Brings a GT's GuC up: the load, the command transport, the golden
+ * contexts, the submission, the power management and the HuC.  `first` is 1
+ * for the first start of a GT (and a start after a reset), which runs the
+ * first job and records the golden contexts, and 0 for a restart, which
+ * runs no job and copies the images recorded before into the ADS: no work
+ * may be handed to a GT that sleeps (see the header).
+ */
+static int
+xe_guc_bring_up(
+	struct xe_gt *gt,
+	unsigned first)
 {
 	int error;
 
@@ -235,11 +262,17 @@ drv_xe_guc_start(
 	if (error != 0)
 		return error;
 
-	/* Lets the engines raise their user interrupts, then runs the first job and records the golden contexts. */
+	/* Lets the engines raise their user interrupts. */
 	drv_xe_irq_engines_enable(gt);
-	error = drv_xe_engines_record_golden(gt);
-	if (error != 0)
-		return error;
+
+	/* The first start runs the first job and records the golden contexts; a restart copies the recorded images into the ADS again and runs no job. */
+	if (first != 0U) {
+		error = drv_xe_engines_record_golden(gt);
+		if (error != 0)
+			return error;
+	} else {
+		drv_xe_guc_golden_install(gt);
+	}
 
 	/* Turns the submission on. */
 	error = drv_xe_submission_enable(gt);
@@ -254,6 +287,50 @@ drv_xe_guc_start(
 
 	/* Succeeded: the GuC runs, answers through its transport and schedules the GT's work. */
 	return 0;
+}
+
+/*
+ * Starts a GT's GuC for the first time, or after a reset: the first job
+ * runs and the golden contexts are recorded.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc.c
+ * (xe_uc_init(), xe_uc_init_post_hwconfig(), xe_uc_load_hw()) and
+ * drivers/gpu/drm/xe/xe_guc.c (xe_guc_min_load_for_hwconfig(),
+ * xe_guc_upload()).
+ */
+int
+drv_xe_guc_start(
+	struct xe_gt *gt)
+{
+	/* The first start runs the first job. */
+	return xe_guc_bring_up(gt, 1U);
+}
+
+/*
+ * Starts a GT's GuC again after a sleep: the same load, transport,
+ * submission, power management and HuC, but no job.  The GT's submission
+ * sleeps until the resume wakes it, and a context's reserve waits for
+ * that with no deadline, so a job run here would never end; the golden
+ * contexts recorded at the first start are copied into the ADS again, as
+ * Linux's resume does (it records them at init only).
+ *
+ * Returns ENODEV, before anything is loaded, when a class has no golden
+ * image: the caller hands the GT to the recovery, whose reset runs the
+ * first start.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc.c
+ * (xe_uc_load_hw()) and drivers/gpu/drm/xe/xe_gt.c (xe_gt_resume()).
+ */
+int
+drv_xe_guc_restart(
+	struct xe_gt *gt)
+{
+	/* A GT whose golden images were never recorded cannot be restarted without a job. */
+	if (xe_guc_golden_recorded(gt) == 0)
+		return ENODEV;
+
+	/* Restarts without a job. */
+	return xe_guc_bring_up(gt, 0U);
 }
 
 /*
