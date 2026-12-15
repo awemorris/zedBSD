@@ -19,7 +19,10 @@
  * behind it follow once it is taken.  Before that timeout, a flight whose
  * last segments may be lost is probed (RFC 8985's tail loss probe): two
  * round trips after the last send, the last segment goes again, so that
- * its acknowledgement shows a lost tail without waiting for the timeout.
+ * its acknowledgement shows a lost tail without waiting for the timeout;
+ * a probe the device or the pool refuses is tried again soon, as a refused
+ * resend of the timeout is, so that the tail does not wait for the timeout
+ * either.
  *
  * A segment the device or the packet pool refuses stays in the ring unsent,
  * with every segment queued after it, and the writer goes on: the network
@@ -27,6 +30,23 @@
  * transmit completion runs one) or when the pool may have packets again.  A
  * pure acknowledgement refused the same way is counted and sent again with
  * them.
+ *
+ * One rule covers every send that is not the output retry's own: a send the
+ * device or the pool refuses (a full queue, an empty pool) is never dropped
+ * silently, and is not left to the retransmission timeout either.  Either
+ * the output retry sends it again, or a timer set for it shortly does:
+ *
+ *   an entry's first sending      the entry stays unsent, with those behind it
+ *   the timeout's resend          sent again after a short delay, the backoff
+ *                                 taken back
+ *   a recovery's resend           marked for another try
+ *   a tail loss probe             a short timer sends the probe again
+ *   the rest of an entry cut      the entry owes its tail (owed_offset), which
+ *   into pieces by a smaller      the output retry sends before the unsent
+ *   segment size                  entries
+ *
+ * A segment refused because its neighbour is still being resolved, or for a
+ * lasting error, is lost as on the wire, and the timer deals with it.
  *
  * Whichever thread builds a segment of a connection (the writer, the
  * reader's window update, the network worker's acknowledgements, resends
@@ -217,6 +237,16 @@
  * net.ipv4.tcp_base_mss, which net.ipv4.tcp_mtu_probing = 1 falls back to).
  */
 #define TCP_BLACKHOLE_MSS 1024U
+
+/*
+ * How many times the timer must have resent the oldest segment, with the
+ * device taking the resend, before its next timeout falls back to
+ * TCP_BLACKHOLE_MSS: the second timeout in a row of that segment is the
+ * first that counts.  A resend the device or the pool refused, or one
+ * lost for an unresolved neighbour, is not a segment that left the host
+ * and went unanswered, and a timeout of another segment is another run.
+ */
+#define TCP_BLACKHOLE_RESENDS 1U
 
 /*
  * The jumbo packets one connection holds at most: as copies in its send
@@ -1215,7 +1245,8 @@ static int tcp_route_cached(struct tcp_endpoint *endpoint, struct net_device **d
 static void tcp_route_remember(struct tcp_endpoint *endpoint, struct net_device *device, uint32_t source, unsigned long generation);
 static int tcp_send_segment_at(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length);
 static int tcp_send_segment_news(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, unsigned output);
-static int tcp_send_segment_cut(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, unsigned output);
+static int tcp_send_segment_cut(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, unsigned output, size_t *taken);
+static void tcp_owe_tail_locked(struct tcp_endpoint *endpoint, uint32_t start, enum tcp_refusal refusal, uint64_t now);
 static void tcp_blackhole_check_locked(struct tcp_endpoint *endpoint, size_t length);
 static int tcp_path_mss_lower_locked(struct tcp_endpoint *endpoint, uint32_t mss);
 static void tcp_info_fill_locked(struct tcp_endpoint *endpoint, uint64_t now, struct tcp_info *info);
@@ -1408,6 +1439,7 @@ static uint32_t tcp_rack_reo_wnd_locked(const struct tcp_endpoint *endpoint);
 static int tcp_rack_timer_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_recovery_oldest_due_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_tlp_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static void tcp_tlp_retry_locked(struct tcp_endpoint *endpoint, enum tcp_refusal refusal, uint64_t now);
 static int tcp_tlp_take_locked(struct tcp_endpoint *endpoint, uint64_t now, uint8_t *payload, uint32_t *sequence, uint8_t *flags, size_t *length);
 static void tcp_tlp_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, uint32_t previous_unacknowledged, int sack_new, int dsack);
 static void tcp_tlp_reduce_locked(struct tcp_endpoint *endpoint);
@@ -1743,7 +1775,8 @@ tcp6_error(
 
 /*
  * Falls back to TCP_BLACKHOLE_MSS when the oldest segment, of length
- * bytes, timed out the second time in a row (net.tcp.pmtud_blackhole):
+ * bytes, timed out the second time in a row, the timer's resend before it
+ * having left the host (net.tcp.pmtud_blackhole):
  * a path that drops packets larger than its MTU and sends no ICMP message
  * to say so (a firewall that drops them, a tunnel) would otherwise lose
  * every full-sized segment until the connection gives up.  Only a segment
@@ -1761,8 +1794,10 @@ tcp_blackhole_check_locked(
 {
 	uint32_t mss;
 
-	/* Switched off, or not the second timeout in a row. */
-	if (tcp_pmtud_blackhole_enabled == 0 || endpoint->tcp.rto_backoff != 2U)
+	/* Switched off, or not the second timeout in a row of the same oldest segment. */
+	if (tcp_pmtud_blackhole_enabled == 0)
+		return;
+	if (endpoint->tcp.blackhole_resends < TCP_BLACKHOLE_RESENDS)
 		return;
 
 	/* A SYN carries no full-sized segment. */
@@ -1833,8 +1868,22 @@ tcp_path_mss_lower_locked(
 			break;
 	}
 
-	/* Unsends the entries from the first larger one, or has the timer probe with it. */
+	/*
+	 * An oldest entry the peer acknowledged a part of stays sent: what is
+	 * left of it goes from SND.UNA at once, cut, as the timer's resend,
+	 * and the entries after it are unsent again.  The sent end never
+	 * falls before SND.UNA.
+	 */
 	wake = 0;
+	if (index == 0 && index < sent && endpoint->tcp.send_flushing == 0 &&
+	    tcp_sequence_before(endpoint->tcp.send_queue[endpoint->tcp.send_first].sequence, endpoint->tcp.send_unacknowledged)) {
+		index = 1;
+		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
+		endpoint->tcp.retransmit_deadline = sched_ticks();
+		wake = 1;
+	}
+
+	/* Unsends the entries from the first larger one, or has the timer probe with it. */
 	if (index < sent && endpoint->tcp.send_flushing == 0) {
 		for (slot = index; slot < sent; slot++)
 			endpoint->tcp.send_queue[tcp_send_slot(endpoint, slot)].rewound = 1;
@@ -2126,6 +2175,7 @@ tcp_timer_run(
 	int frto;
 	uint32_t sent_end;
 	uint32_t reset_sequence;
+	size_t taken;
 
 	count = 0;
 	registered = 0;
@@ -2230,11 +2280,6 @@ tcp_timer_run(
 		reset_peer = tcp_maxunack_expired_locked(endpoint, now);
 
 		/*
-		 * A tail loss probe that is due goes before the timeout (RFC 8985
-		 * section 7.3): the last segment sent goes again.  One the device
-		 * or the pool refused did not go, and leaves the timeout to come.
-		 */
-		/*
 		 * RACK's reordering timer that is due finds the segments now
 		 * lost (RFC 8985 section 6.3), and a recovery resends them.
 		 */
@@ -2250,6 +2295,13 @@ tcp_timer_run(
 			irq = spin_lock_irqsave(&socket->lock);
 		}
 
+		/*
+		 * A tail loss probe that is due goes before the timeout (RFC 8985
+		 * section 7.3): the last segment sent goes again.  One the device
+		 * or the pool refused did not go: it is tried again soon, as a
+		 * refused resend of the timeout is, so that the loss it was to
+		 * find does not wait for the timeout.
+		 */
 		probe = 0;
 		if (!reset_peer)
 			probe = tcp_tlp_take_locked(endpoint, now, payload, &sequence, &flags, &length);
@@ -2257,7 +2309,12 @@ tcp_timer_run(
 			spin_unlock_irqrestore(&socket->lock, irq);
 
 			/* Sends the probe with the socket lock released. */
-			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0);
+			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0, &taken);
+
+			/* A probe is one segment; one a smaller size cut went in part, and its rest is lost as on the wire. */
+			if (error != 0 && taken != 0)
+				error = 0;
+			refusal = tcp_refusal_of(error);
 
 			irq = spin_lock_irqsave(&socket->lock);
 			if (error == 0) {
@@ -2265,8 +2322,13 @@ tcp_timer_run(
 				endpoint->tcp.counters.retransmit_bytes += length;
 				endpoint->tcp.counters.tlp_probes++;
 				endpoint->tcp.counters.tlp_bytes += length;
+				endpoint->tcp.tlp_refused = 0;
 			} else {
 				endpoint->tcp.tlp_out = 0;
+
+				/* A refusal that passes by waiting leaves the probe to be sent again. */
+				if (tcp_refusal_retries(refusal))
+					tcp_tlp_retry_locked(endpoint, refusal, now);
 			}
 
 			spin_unlock_irqrestore(&socket->lock, irq);
@@ -2462,6 +2524,12 @@ tcp_timer_run(
 		 * acknowledgements as before.
 		 */
 		if (!immediate && !persist) {
+			/* The count of resends is of one oldest segment: an acknowledgement that moved SND.UNA starts it over. */
+			if (endpoint->tcp.blackhole_sequence != endpoint->tcp.send_unacknowledged) {
+				endpoint->tcp.blackhole_sequence = endpoint->tcp.send_unacknowledged;
+				endpoint->tcp.blackhole_resends = 0;
+			}
+
 			/* A full-sized segment lost twice in a row may be one a path drops unseen. */
 			tcp_blackhole_check_locked(endpoint, length - skip);
 
@@ -2567,6 +2635,7 @@ tcp_timer_run(
 		 * it, for the loss detection.
 		 */
 		oldest->retransmitted = 1;
+		oldest->owed_offset = 0;
 		oldest->sent_us = tcp_now_us();
 		oldest->tx_order = ++endpoint->tcp.send_order;
 		tcp_rate_sent_locked(endpoint, oldest);
@@ -2603,7 +2672,7 @@ tcp_timer_run(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends the oldest segment, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip, TCP_OUTPUT_RETRIED);
+		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip, TCP_OUTPUT_RETRIED, &taken);
 		refusal = tcp_refusal_of(error);
 
 		/*
@@ -2616,6 +2685,25 @@ tcp_timer_run(
 		 * neighbour keeps the backoff, as one lost on the wire.
 		 */
 		irq = spin_lock_irqsave(&socket->lock);
+
+		/*
+		 * The first piece went and a later one was refused: the resend
+		 * happened, and the rest of the segment is owed to the output
+		 * retry rather than lost.  A later piece lost or failed is as
+		 * lost on the wire.
+		 */
+		if (error != 0 && taken != 0) {
+			if (tcp_refusal_retries(refusal))
+				tcp_owe_tail_locked(endpoint, sequence + skip + (uint32_t)taken, refusal, now);
+			error = 0;
+			refusal = TCP_REFUSAL_NONE;
+		}
+
+		/* A timer resend the device took counts for the black hole fallback, for the oldest it was of. */
+		if (!immediate && !persist && error == 0 &&
+		    endpoint->tcp.blackhole_sequence == sequence + skip &&
+		    endpoint->tcp.blackhole_resends < 255U)
+			endpoint->tcp.blackhole_resends++;
 
 		if (error == 0) {
 			endpoint->tcp.counters.retransmit_segments++;
@@ -4198,9 +4286,13 @@ tcp_send_segment_news(
  * Transmits an entry's payload as segments of the connection's size: one,
  * or several when the size was lowered after it was queued (a Packet Too
  * Big).  Only the last carries the entry's FIN and PSH, and only the first
- * its CWR.  It reports the first segment's error; a later one refused is
- * lost as on the wire, for the acknowledgements and the timer to recover.
- * output is tcp_output_segment's (TCP_OUTPUT_NEW_DATA for an entry's first
+ * its CWR.  It stops at the first piece that does not go and reports that
+ * piece's error, with in *taken how many bytes the device took before it:
+ * length when every piece went, 0 when the first did not.  A caller that
+ * finds an error with taken above 0 has the rest of the entry to send
+ * again (tcp_owe_tail_locked) when the refusal passes by waiting, and
+ * otherwise takes the rest as lost on the wire.  output is
+ * tcp_output_segment's (TCP_OUTPUT_NEW_DATA for an entry's first
  * sending).  The caller holds no socket lock.
  */
 static int
@@ -4210,7 +4302,8 @@ tcp_send_segment_cut(
 	uint8_t flags,
 	const void *data,
 	size_t length,
-	unsigned output)
+	unsigned output,
+	size_t *taken)
 {
 	const uint8_t *bytes;
 	unsigned long irq;
@@ -4230,10 +4323,13 @@ tcp_send_segment_cut(
 	/* One segment holds it. */
 	if (length <= mss) {
 		error = tcp_send_segment_news(endpoint, sequence, flags, data, length, output);
+		*taken = 0;
+		if (error == 0)
+			*taken = length;
 		return error;
 	}
 
-	/* Several: the first reports, the others go as they can. */
+	/* Several, in order, up to the first that does not go. */
 	bytes = data;
 	offset = 0;
 	error = 0;
@@ -4245,16 +4341,61 @@ tcp_send_segment_cut(
 			piece_flags = (uint8_t)(flags & ~(TCP_FIN | TCP_PSH));
 		}
 
-		/* Sends the piece; only the first one's failure is the call's. */
+		/* Sends the piece; a failure stops the call there, with the bytes before it taken. */
 		error = tcp_send_segment_news(endpoint, sequence + (uint32_t)offset, piece_flags, bytes + offset, piece, output);
-		if (error != 0 && offset == 0)
+		if (error != 0) {
+			*taken = offset;
 			return error;
+		}
 		offset += piece;
 		flags = (uint8_t)(flags & ~TCP_CWR);
 	}
 
-	/* Succeeded: the first went. */
+	/* Succeeded: every piece went. */
+	*taken = length;
 	return 0;
+}
+
+/*
+ * Notes that the tail of a sent entry's latest sending, from sequence
+ * start, was refused by the device or the pool, so that the output retry
+ * sends it (tcp_send_unsent) before the unsent entries: the entry holding
+ * start is marked with the tail's offset and the retry is set as for a
+ * refused segment.  Nothing is noted when no sent entry holds start (an
+ * acknowledgement or a reset took it first).  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_owe_tail_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t start,
+	enum tcp_refusal refusal,
+	uint64_t now)
+{
+	struct tcp_pending *entry;
+	unsigned position;
+	unsigned sent;
+	int inside;
+
+	/* The sent entry the tail starts inside. */
+	sent = tcp_sent_count_locked(endpoint);
+	for (position = 0; position < sent; position++) {
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+		if (entry->length == 0)
+			continue;
+		if (!tcp_sequence_before(entry->sequence, start))
+			continue;
+		inside = tcp_sequence_before(start, entry->sequence + entry->length);
+		if (!inside)
+			continue;
+
+		/* Owed from there, and the output retry set for it. */
+		entry->owed_offset = (uint16_t)(start - entry->sequence);
+		endpoint->tcp.send_owed = 1;
+		endpoint->tcp.counters.send_refused++;
+		tcp_output_refused_locked(endpoint, refusal, 1, now);
+		return;
+	}
 }
 
 /*
@@ -5825,9 +5966,11 @@ tcp_retransmit_reset(
 	endpoint->tcp.send_first = 0;
 	endpoint->tcp.send_count = 0;
 	endpoint->tcp.send_unsent = 0;
+	endpoint->tcp.send_owed = 0;
 	endpoint->tcp.send_jumbo = 0;
 	endpoint->tcp.send_bytes = 0;
 	endpoint->tcp.send_small_outstanding = 0;
+	endpoint->tcp.blackhole_resends = 0;
 	endpoint->tcp.retransmit_deadline = 0;
 	endpoint->tcp.retransmit_count = 0;
 	endpoint->tcp.retransmit_since = 0;
@@ -5836,6 +5979,7 @@ tcp_retransmit_reset(
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 	endpoint->tcp.tlp_out = 0;
+	endpoint->tcp.tlp_refused = 0;
 	endpoint->tcp.limited_transmit = 0;
 	endpoint->tcp.sacked_bytes = 0;
 	endpoint->tcp.prr_on = 0;
@@ -7443,7 +7587,8 @@ tcp_sack_clear_locked(
 }
 
 /*
- * Resends, within a fast recovery, the holes the SACK blocks show lost
+ * Resends, within a fast recovery or the recovery a timeout started, the
+ * holes the SACK blocks show lost
  * (RFC 6675 section 5, NextSeg's first rule): from the lowest, a segment
  * not held, not yet resent in this recovery, with more than
  * (DupThresh - 1) segments' bytes held above it (IsLost), while what is
@@ -7479,15 +7624,14 @@ tcp_sack_resend(
 	int lost;
 	int retries;
 	int error;
+	size_t taken;
 
 	/* One resend at a time, each chosen afresh. */
 	for (resends = 0; resends < TCP_SACK_RESENDS_MAX; resends++) {
 		irq = spin_lock_irqsave(&socket->lock);
 
-		/* Only within a fast recovery with SACK. */
-		if (endpoint->tcp.sack_on == 0 ||
-		    endpoint->tcp.recovery == 0 ||
-		    endpoint->tcp.recovery_by_timeout != 0) {
+		/* Only within a recovery with SACK. */
+		if (endpoint->tcp.sack_on == 0 || endpoint->tcp.recovery == 0) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 			return;
 		}
@@ -7546,6 +7690,7 @@ tcp_sack_resend(
 
 		/* Taken for the resend: marked, its copy held, the timing stopped (Karn), noted for the Eifel detection. */
 		chosen->resent = 1;
+		chosen->owed_offset = 0;
 		chosen->resend_order = endpoint->tcp.resend_serial++;
 		tcp_eifel_resend_locked(endpoint, chosen->sequence + chosen->advance);
 		copy = chosen->packet;
@@ -7562,12 +7707,20 @@ tcp_sack_resend(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends it, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, TCP_OUTPUT_RETRIED);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, TCP_OUTPUT_RETRIED, &taken);
 		refusal = tcp_refusal_of(error);
 		retries = tcp_refusal_retries(refusal);
 
 		/* Counts the resend that went, and marks one the device or the pool refused for another try. */
 		irq = spin_lock_irqsave(&socket->lock);
+
+		/* The first piece went and a later one was refused: the resend happened, and the rest is owed. */
+		if (error != 0 && taken != 0) {
+			if (retries)
+				tcp_owe_tail_locked(endpoint, sequence + (uint32_t)taken, refusal, sched_ticks());
+			error = 0;
+			retries = 0;
+		}
 
 		/* A resend that went is counted, by PRR and for the undo too. */
 		if (error == 0) {
@@ -10487,7 +10640,10 @@ tcp_sent_count_locked(
 /*
  * Gives the end of what was handed to the device (RFC 9293's SND.NXT),
  * under the socket lock: the first unsent entry's sequence number, or the
- * end of what was queued when every entry was sent.
+ * end of what was queued when every entry was sent.  It is never before
+ * SND.UNA: an entry the peer acknowledged a part of is not made unsent
+ * again (a go-back-N or a path MTU cut leaves it sent for the timer to
+ * resend from SND.UNA).
  */
 static uint32_t
 tcp_sent_end_locked(
@@ -10551,6 +10707,7 @@ tcp_mark_sent_locked(
 	/* It is no longer owed to the device: the end of what was sent moves past it, and takes no more bytes. */
 	endpoint->tcp.send_unsent--;
 	entry->fresh = 0;
+	entry->owed_offset = 0;
 	if (sent == 0 && endpoint->tcp.send_count == 1U && endpoint->tcp.send_unsent == 0)
 		endpoint->tcp.send_max = entry->sequence + entry->advance;
 	before = tcp_sequence_before(endpoint->tcp.send_max, entry->sequence + entry->advance);
@@ -10726,13 +10883,17 @@ tcp_output_refused_locked(
 
 /*
  * Clears the output retry once nothing waits for it, under the socket lock:
- * no unsent entry and no pending acknowledgement.
+ * no unsent entry, no refused tail and no pending acknowledgement.
  */
 static void
 tcp_output_retry_settle_locked(
 	struct tcp_endpoint *endpoint)
 {
 	int holds;
+
+	/* A refused tail still waits. */
+	if (endpoint->tcp.send_owed != 0)
+		return;
 
 	/* Unsent entries still wait, unless the one left waits for Nagle's algorithm, which an acknowledgement ends. */
 	if (endpoint->tcp.send_unsent > 1U)
@@ -10763,7 +10924,7 @@ tcp_output_retry_due_locked(
 	uint64_t now)
 {
 	/* Nothing waits. */
-	if (endpoint->tcp.send_unsent == 0 && endpoint->tcp.ack_pending == 0)
+	if (endpoint->tcp.send_unsent == 0 && endpoint->tcp.ack_pending == 0 && endpoint->tcp.send_owed == 0)
 		return 0;
 
 	/* A thread is sending the unsent entries; the retry stays for after it. */
@@ -10785,7 +10946,8 @@ tcp_output_retry_due_locked(
 
 /*
  * Sends again what the device or the pool refused, once its retry is due:
- * the pending acknowledgements, then the unsent entries in order.
+ * the pending acknowledgements, then the tails refused after the first
+ * piece of an entry, then the unsent entries in order.
  *
  * The network worker calls it for each socket on each pass, with its own
  * buffer for the payloads.  It does not wake the worker when the device
@@ -10821,7 +10983,7 @@ tcp_output_retry(
 	if (due) {
 		endpoint->tcp.output_retry_on_pass = 0;
 		endpoint->tcp.output_retry_deadline = 0;
-		if (endpoint->tcp.send_unsent != 0) {
+		if (endpoint->tcp.send_unsent != 0 || endpoint->tcp.send_owed != 0) {
 			endpoint->tcp.send_flushing = 1;
 			owner = 1;
 		}
@@ -10883,6 +11045,12 @@ tcp_send_unsent(
 	int went;
 	int blocked;
 	int error;
+	size_t taken;
+	struct tcp_pending *owed;
+	unsigned position;
+	uint32_t start;
+	uint32_t end;
+	int owed_refused;
 
 	/* The socket whose lock guards the ring and the retry, and nothing sent or held back by the window yet. */
 	socket = &endpoint->tcp.inet.socket;
@@ -10890,11 +11058,81 @@ tcp_send_unsent(
 	tso_refused = 0;
 	went = 0;
 	blocked = 0;
+	owed_refused = 0;
 
 	/* Sends each unsent entry in turn, the lock held between them. */
 	irq = spin_lock_irqsave(&socket->lock);
 
+	/*
+	 * The tails refused after the first piece of a sent entry go first,
+	 * in the order of the entries, before any unsent entry, so that the
+	 * peer is not left a hole its later segments cannot fill.  One
+	 * refused again ends the sending, with the retry set.
+	 */
+	while (endpoint->tcp.send_owed != 0) {
+		/* The first sent entry that owes a tail the peer still lacks. */
+		owed = NULL;
+		start = 0;
+		end = 0;
+		for (position = 0; position < tcp_sent_count_locked(endpoint); position++) {
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+			if (entry->owed_offset == 0)
+				continue;
+			start = entry->sequence + entry->owed_offset;
+			end = entry->sequence + entry->length;
+			entry->owed_offset = 0;
+
+			/* One the peer holds or has acknowledged is owed no more. */
+			if (entry->sacked != 0)
+				continue;
+			if (!tcp_sequence_before(endpoint->tcp.send_unacknowledged, end))
+				continue;
+
+			/* What is acknowledged is not sent again. */
+			if (tcp_sequence_before(start, endpoint->tcp.send_unacknowledged))
+				start = endpoint->tcp.send_unacknowledged;
+			owed = entry;
+			break;
+		}
+
+		/* No entry owes one any more. */
+		if (owed == NULL) {
+			endpoint->tcp.send_owed = 0;
+			break;
+		}
+
+		/* Its bytes copied out under the lock; FIN and PSH stay with the tail, CWR went with the first piece. */
+		kern_memcpy(payload, owed->packet->storage + owed->payload_offset + (start - owed->sequence), end - start);
+		flags = (uint8_t)(owed->flags & ~TCP_CWR);
+		owed->sent_us = tcp_now_us();
+		owed->tx_order = ++endpoint->tcp.send_order;
+
+		spin_unlock_irqrestore(&socket->lock, irq);
+
+		/* Hands it to the device, cut to the segment size. */
+		error = tcp_send_segment_cut(endpoint, start, flags, payload, end - start, TCP_OUTPUT_RETRIED, &taken);
+		refusal = tcp_refusal_of(error);
+		retries = tcp_refusal_retries(refusal);
+
+		irq = spin_lock_irqsave(&socket->lock);
+
+		/* Some bytes went, so this pass made progress. */
+		if (taken != 0)
+			progressed = 1;
+
+		/* A refusal again leaves the rest owed, and the unsent entries after it. */
+		if (error != 0 && retries) {
+			tcp_owe_tail_locked(endpoint, start + (uint32_t)taken, refusal, sched_ticks());
+			owed_refused = 1;
+			break;
+		}
+	}
+
 	for (;;) {
+		/* The tail refused again ends the sending, to keep the order. */
+		if (owed_refused)
+			break;
+
 		/* Stops when every entry has gone, or at the last one Nagle's algorithm holds. */
 		if (endpoint->tcp.send_unsent == 0)
 			break;
@@ -11039,7 +11277,7 @@ tcp_send_unsent(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Hands it to the device, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, output | TCP_OUTPUT_RETRIED);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, output | TCP_OUTPUT_RETRIED, &taken);
 		refusal = tcp_refusal_of(error);
 
 		/*
@@ -11048,6 +11286,23 @@ tcp_send_unsent(
 		 */
 		retries = tcp_refusal_retries(refusal);
 		irq = spin_lock_irqsave(&socket->lock);
+
+		/*
+		 * The first piece went and a later one was refused: the entry
+		 * stays sent and owes the rest to the retry, which goes before
+		 * the entries after it.  A later piece lost or failed is as lost
+		 * on the wire.
+		 */
+		if (error != 0 && taken != 0) {
+			if (retries) {
+				tcp_owe_tail_locked(endpoint, sequence + (uint32_t)taken, refusal, now);
+				went = 1;
+				progressed = 1;
+				break;
+			}
+			error = 0;
+			retries = 0;
+		}
 		if (retries) {
 			tcp_unmark_sent_locked(endpoint, packet);
 			slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
@@ -15813,6 +16068,7 @@ tcp_segment_input(
 	int offered_wscale;
 	int offered_sack;
 	int within_max;
+	int rewound_part;
 	int before;
 	int retired;
 	int wake;
@@ -16482,6 +16738,7 @@ tcp_segment_input(
 		 * not while a thread is sending them.
 		 */
 		within_max = tcp_sequence_at_or_before(acknowledgement, endpoint->tcp.send_max);
+		rewound_part = 0;
 		if (acknowledges_unsent && endpoint->tcp.send_flushing == 0 && within_max) {
 			while (endpoint->tcp.send_unsent != 0) {
 				slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
@@ -16491,6 +16748,12 @@ tcp_segment_input(
 				endpoint->tcp.send_queue[slot].rewound = 0;
 				endpoint->tcp.send_queue[slot].fresh = 0;
 				endpoint->tcp.send_unsent--;
+
+				/* An entry the acknowledgement stops in the middle of is sent in part only: its rest was never sent again. */
+				before = tcp_sequence_before(acknowledgement,
+				    endpoint->tcp.send_queue[slot].sequence + endpoint->tcp.send_queue[slot].advance);
+				if (before)
+					rewound_part = 1;
 			}
 
 			/* Where the acknowledgement lies now that those entries are sent. */
@@ -16530,6 +16793,19 @@ tcp_segment_input(
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retire_acknowledged(endpoint, acknowledgement, timestamped && endpoint->tcp.ts_on != 0,
 			    timestamp_echo, &retransmit);
+
+			/*
+			 * What is left of an entry the acknowledgement stopped in the
+			 * middle of goes now, from SND.UNA, as the timer's resend:
+			 * the entry counts as sent and nothing else would send the
+			 * rest before the timeout.
+			 */
+			if (rewound_part && tcp_sent_count_locked(endpoint) != 0 && endpoint->tcp.send_flushing == 0) {
+				if (endpoint->tcp.retransmit_immediate == 0)
+					endpoint->tcp.counters.immediate_resends++;
+				endpoint->tcp.retransmit_immediate = endpoint->tcp.recovery != 0 ? TCP_IMMEDIATE_LOSS : TCP_IMMEDIATE_PROBE;
+				endpoint->tcp.retransmit_deadline = sched_ticks();
+			}
 		} else {
 			endpoint->tcp.counters.acks_outside++;
 		}
@@ -16807,11 +17083,9 @@ tcp_segment_input(
 			endpoint->tcp.counters.immediate_resends++;
 		}
 
-		/* A fast recovery with SACK resends the holes the blocks show (RFC 6675 section 5). */
+		/* A recovery with SACK resends the holes the blocks show (RFC 6675 section 5). */
 		sack_resend = 0;
-		if (endpoint->tcp.sack_on != 0 &&
-		    endpoint->tcp.recovery != 0 &&
-		    endpoint->tcp.recovery_by_timeout == 0)
+		if (endpoint->tcp.sack_on != 0 && endpoint->tcp.recovery != 0)
 			sack_resend = 1;
 
 		/*
@@ -17752,9 +18026,10 @@ tcp_tlp_arm_locked(
 	if (endpoint->tcp.loss_timer == TCP_LOSS_TIMER_RACK)
 		return;
 
-	/* No probe unless it may go. */
+	/* No probe unless it may go; a probe timed afresh has not been refused. */
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
+	endpoint->tcp.tlp_refused = 0;
 	eligible = tcp_tlp_eligible_locked(endpoint);
 	if (!eligible)
 		return;
@@ -17778,6 +18053,49 @@ tcp_tlp_arm_locked(
 }
 
 /*
+ * Times a tail loss probe the device or the pool refused to be sent
+ * again soon, as the timeout's refused resend is: after the refusal's own
+ * delay, and after the longer one when the probe before it was refused
+ * too.  Nothing is armed when another timer already is, when the probe
+ * may no longer go, or when the timeout comes first.  The probe's
+ * sending marks stay as the first take made them: what it costs is one
+ * round-trip sample.  The caller holds the socket lock and has put
+ * tlp_out back to 0.
+ */
+static void
+tcp_tlp_retry_locked(
+	struct tcp_endpoint *endpoint,
+	enum tcp_refusal refusal,
+	uint64_t now)
+{
+	uint64_t delay;
+	int eligible;
+
+	/* A timer set while the lock was released (RACK's, or a probe timed afresh) is the one to wait for. */
+	if (endpoint->tcp.loss_timer != TCP_LOSS_TIMER_NONE)
+		return;
+
+	/* The probe may no longer go. */
+	eligible = tcp_tlp_eligible_locked(endpoint);
+	if (!eligible)
+		return;
+
+	/* Soon, and not as often once the probe before it was refused as well. */
+	delay = tcp_refusal_delay(refusal);
+	if (endpoint->tcp.tlp_refused != 0)
+		delay = tcp_refusal_delay(TCP_REFUSAL_WAIT);
+
+	/* A timeout that comes first makes the probe needless. */
+	if (now + delay >= endpoint->tcp.retransmit_deadline)
+		return;
+
+	/* The probe's deadline. */
+	endpoint->tcp.loss_deadline = now + delay;
+	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_TLP;
+	endpoint->tcp.tlp_refused = 1;
+}
+
+/*
  * Takes a due tail loss probe (RFC 8985 section 7.3): copies the last
  * segment sent into payload and reports its sequence number, flags and
  * length to send again, and notes the probe as outstanding.  Reports 0
@@ -17795,6 +18113,7 @@ tcp_tlp_take_locked(
 {
 	struct tcp_pending *last;
 	uint32_t skip;
+	uint32_t mss;
 	unsigned sent;
 	int eligible;
 	int before;
@@ -17832,6 +18151,11 @@ tcp_tlp_take_locked(
 		if (skip >= last->length)
 			skip = 0;
 	}
+
+	/* One segment, the last the connection's size holds, as the probe is one (Linux's tcp_send_loss_probe). */
+	mss = tcp_segment_size_locked(endpoint);
+	if (last->length - skip > mss)
+		skip = last->length - mss;
 
 	/* The segment to send again. */
 	if (last->length != 0)
@@ -18952,16 +19276,19 @@ tcp_rack_timer_locked(
 }
 
 /*
- * Schedules the oldest segment's resend at once when a fast recovery runs
- * and a loss detection has found it lost but it has not gone again in this
+ * Schedules the oldest segment's resend at once when a recovery runs and a
+ * loss detection has found it lost but it has not gone again in this
  * recovery.  RFC 6675 section 5 step (4.3) has the first segment of a
  * recovery sent whatever the window allows, and RFC 8985 section 6.2 step 5
  * has every segment found lost sent again; the SACK resends leave the oldest
  * to the timer's path (its backoff, its Karn and Eifel bookkeeping), so the
  * path has to be asked for it whichever detection marked the oldest and
- * whenever it did, at the recovery's start or later.  A resend the device
- * refused keeps its wait, which this does not shorten.  Reports whether a
- * resend is now due; the caller holds the socket lock.
+ * whenever it did, at the recovery's start or later.  This holds for the
+ * recovery a timeout started too: a timeout clears every loss mark, so an
+ * oldest segment found lost after it is one its go-back-N resend lost
+ * again, and waiting for the next timeout would double the wait.  A resend
+ * the device refused keeps its wait, which this does not shorten.  Reports
+ * whether a resend is now due; the caller holds the socket lock.
  *
  * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
  * (tcp_cwnd_reduction: the window is left to take one retransmission on
@@ -18974,8 +19301,8 @@ tcp_recovery_oldest_due_locked(
 {
 	const struct tcp_pending *oldest;
 
-	/* Only a fast recovery: a timeout's recovery resends in sequence from the oldest by itself. */
-	if (endpoint->tcp.recovery == 0 || endpoint->tcp.recovery_by_timeout != 0)
+	/* Only within a recovery. */
+	if (endpoint->tcp.recovery == 0)
 		return 0;
 
 	/* A data segment sent, and not yet delivered, held, or sent again in this recovery. */
@@ -19288,6 +19615,8 @@ tcp_frto_fall_back_locked(
 {
 	unsigned rewind;
 	unsigned sent;
+	unsigned first;
+	int partial;
 
 	/* F-RTO ends, and the Eifel detection with it. */
 	endpoint->tcp.frto_state = 0;
@@ -19306,11 +19635,27 @@ tcp_frto_fall_back_locked(
 	endpoint->tcp.dupack_guard = 0;
 	if (endpoint->tcp.send_flushing == 0) {
 		endpoint->tcp.recovery_by_timeout = 1;
-		for (rewind = 0; rewind < sent; rewind++)
+
+		/*
+		 * An oldest entry the peer acknowledged a part of stays sent,
+		 * for the sent end never to fall before SND.UNA: the timer
+		 * resends what is left of it from SND.UNA at once, as the
+		 * go-back-N does, and the entries after it are unsent again.
+		 */
+		first = 0;
+		partial = tcp_sequence_before(endpoint->tcp.send_queue[endpoint->tcp.send_first].sequence,
+		    endpoint->tcp.send_unacknowledged);
+		if (partial) {
+			first = 1;
+			endpoint->tcp.retransmit_deadline = sched_ticks();
+			endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
+			endpoint->tcp.counters.immediate_resends++;
+		}
+		for (rewind = first; rewind < sent; rewind++)
 			endpoint->tcp.send_queue[tcp_send_slot(endpoint, rewind)].rewound = 1;
 
-		/* All of the entries are sent again. */
-		endpoint->tcp.send_unsent = endpoint->tcp.send_count;
+		/* The entries from there are sent again. */
+		endpoint->tcp.send_unsent = endpoint->tcp.send_count - first;
 	} else {
 		endpoint->tcp.recovery_by_timeout = 2;
 	}

@@ -215,6 +215,14 @@ struct tcp_pending {
 	uint32_t rs_in_flight;
 	uint32_t rs_lost;
 	uint8_t rs_app_limited;
+	/*
+	 * The offset in the payload of the first byte of a tail that the
+	 * device or the pool refused on the entry's latest sending, which
+	 * went in pieces after the segment size was lowered below its length
+	 * (0: no tail is owed).  The output retry sends the bytes from there
+	 * (send_owed says some entry owes one).
+	 */
+	uint16_t owed_offset;
 };
 
 /*
@@ -621,6 +629,21 @@ struct tcp_socket {
 	 */
 	unsigned send_flushing;
 	/*
+	 * Set while some sent entry may owe the tail of its latest sending
+	 * (struct tcp_pending's owed_offset): the output retry has those bytes
+	 * to send before the unsent entries.
+	 */
+	unsigned send_owed;
+	/*
+	 * The black hole fallback's count: blackhole_sequence is the oldest
+	 * unacknowledged byte the count is for, and blackhole_resends how
+	 * many times the timer resent from there and the device took the
+	 * resend.  An acknowledgement that moves SND.UNA starts the count
+	 * over.
+	 */
+	uint32_t blackhole_sequence;
+	unsigned blackhole_resends;
+	/*
 	 * Held by whichever thread builds a segment of the connection and
 	 * hands it to the device (tcp_output_segment), so that segments reach
 	 * the device in the order their headers were written: the writer's
@@ -722,7 +745,9 @@ struct tcp_socket {
 	 * time, apart from the retransmission timeout).  tlp_out says a probe
 	 * went and its outcome is not known yet: tlp_high is the end of what
 	 * was sent when it went, and tlp_start and tlp_end the data it sent
-	 * again.
+	 * again.  tlp_refused says the last probe the device or the pool refused
+	 * is being tried again (its retry is timed in loss_deadline), so that a
+	 * second refusal waits longer; a probe timed afresh clears it.
 	 */
 	uint64_t loss_deadline;
 	unsigned loss_timer;
@@ -730,6 +755,7 @@ struct tcp_socket {
 	uint32_t tlp_start;
 	uint32_t tlp_end;
 	unsigned tlp_out;
+	unsigned tlp_refused;
 	/*
 	 * RACK (RFC 8985 section 6), with SACK.  rack_xmit_us and rack_end are
 	 * the send time and end of the most recently sent segment the peer has
@@ -844,7 +870,10 @@ struct tcp_socket {
 	 * that recover (the answers to the resends of a spurious timeout) until
 	 * an acknowledgement goes beyond it (review-1 M1).  Duplicates count
 	 * only while the oldest segment fits the window (review-1 G1): the
-	 * answers to a closed window are not losses.
+	 * answers to a closed window are not losses.  The loss marks a timeout
+	 * clears are set again only for the resends it made lost, so the loss
+	 * resends (the oldest by the timer, the others by tcp_sack_resend) run
+	 * in that recovery as in a fast one.
 	 */
 	unsigned duplicate_acks;
 	uint32_t recover;

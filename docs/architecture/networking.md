@@ -890,7 +890,10 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   reduction (PRR) and undoes it when the resends were needless (D-SACK,
   Eifel, F-RTO; 1.3.5).  A timeout is checked for being spurious (F-RTO) and
   otherwise rewinds every segment after the oldest (go-back-N) and restarts
-  in slow start.
+  in slow start.  The recovery a timeout starts clears every loss mark, so a
+  segment found lost after it is a go-back-N resend lost again: the oldest
+  is resent at once and the others by the SACK resends, as in a fast
+  recovery (1.3.4).
 - **Congestion control.**  Reno, CUBIC (RFC 9438, the default) and BBR
   (version 3, 1.3.9), chosen per socket (`TCP_CONGESTION`) or by default
   (`net.tcp.congestion`).  For Reno and CUBIC, slow start grows by at most
@@ -1015,9 +1018,16 @@ the reach of the path.  Each step builds and is checked on its own.
   resent in this recovery"; with RACK off an entry IsLost finds counts as
   lost too), all but the oldest: the oldest entry is resent by the timer's
   immediate resend (the fast retransmit, a partial acknowledgement, or the
-  oldest found lost in a fast recovery by whichever detection, at once and
+  oldest found lost in a recovery by whichever detection, at once and
   outside the window, as RFC 6675's step (4.3)), and the SACK resends pass
-  it by.  With RACK on a partial acknowledgement resends the new oldest only
+  it by.  This holds in the recovery a timeout started as well: a timeout
+  clears the marks, so a mark set after it is a loss of the go-back-N's
+  own resend (RFC 8985 section 6.2 step 5, RFC 6675 section 5.1), and the
+  entries sent again by the go-back-N are the ones in the sent part of the
+  ring (the unsent ones go in order by themselves).  An acknowledgement
+  that stops in the middle of an entry the go-back-N had made unsent
+  counts the entry as sent, and what is left of it goes at once from
+  `SND.UNA`, as the timer's resend, rather than waiting for the timeout.  With RACK on a partial acknowledgement resends the new oldest only
   when it is marked lost.  SetPipe counts a lost entry as out of the
   network.  Each send also takes the connection's next send number
   (`tx_order`), which breaks RACK's ties between equal send times: a resend
@@ -1073,6 +1083,13 @@ the reach of the path.  Each step builds and is checked on its own.
   marked by RACK rather than waiting for three duplicates.  Probe timeout:
   2 x SRTT, plus the delayed acknowledgement allowance for a single segment,
   at least 2 ms.
+  A probe the device or the pool refuses (a full queue, an empty pool) is
+  tried again soon, as a refused resend of the timeout is: after
+  `TCP_OUTPUT_RETRY_DEVICE_MS` (`TCP_SEND_RETRY_MS` for the pool, and for a
+  second refusal), in `loss_deadline`, unless the timeout comes first.
+  Without it the tail it was to find waits for the timeout.  A neighbour
+  still being resolved or a hard error does not retry; the probe is lost as
+  on the wire.
 
 #### 1.3.5 Recovery and undo
 
@@ -1287,17 +1304,41 @@ the reach of the path.  Each step builds and is checked on its own.
   (`tcp_path_mss_lower_locked()`): the segment size less the timestamps
   option, the entries already sent that are larger unsent again from the
   first of them and sent cut, not counted as a loss, and `pmtu_changes`
-  counted.  The 1460-byte cap towards a
+  counted.  An oldest entry the peer acknowledged a part of is not unsent
+  again: it stays sent, and the timer resends what is left of it from
+  `SND.UNA` at once, so the end of what was sent (`tcp_sent_end_locked()`)
+  is never before `SND.UNA`.  The 1460-byte cap towards a
   gateway stays as the starting point.  With the switch off, the messages
   are ignored.
 - **Black hole fallback (`net.tcp.pmtud_blackhole`, on by default;
   Linux's `tcp_mtu_probing` = 1).**  When the retransmission timeout of a
-  full-sized segment fires the second time in a row (`rto_backoff` 2) past
-  the handshake, the connection's segment size falls to 1024 bytes
-  (`TCP_BLACKHOLE_MSS`, less the timestamps option, Linux's `tcp_base_mss`)
-  and the resend and the segments after it are cut to it.  It stays for the
+  full-sized segment fires the second time in a row past the handshake, with
+  the timer's resend before it having been taken by the device, the
+  connection's segment size falls to 1024 bytes (`TCP_BLACKHOLE_MSS`, less
+  the timestamps option, Linux's `tcp_base_mss`) and the resend and the
+  segments after it are cut to it.  What counts is the same oldest segment
+  (`blackhole_sequence`, started over when `SND.UNA` moves) and the timer's
+  resends the device took (`blackhole_resends`, `TCP_BLACKHOLE_RESENDS`):
+  a resend refused by the device or the pool, or lost for a neighbour still
+  being resolved, never left the host, and another segment's timeout is
+  another run.  It stays for the
   connection (no upward probing; PLPMTUD, RFC 4821, is not done) and counts
   in `pmtu_changes`.
+- **A send the device or the pool refuses is sent again, not dropped.**  The
+  output retry sends an entry that was refused whole (it stays unsent, with
+  those behind it).  An entry sent in pieces because the segment size fell
+  below its length (a Packet Too Big, the black hole fallback) whose later
+  piece is refused is sent, and the refused tail is owed: the entry's
+  `owed_offset` marks where it starts, `send_owed` says some entry owes one,
+  and the output retry sends the tails before the unsent entries
+  (`tcp_send_unsent()`), then the entries, in order.  This holds for a first
+  sending, the timer's resend and a recovery's resend; a tail loss probe the
+  device refuses is timed again (see "TLP on RACK").  A piece refused
+  because its neighbour is being resolved, or for a lasting error, is lost as
+  on the wire and left to the timer.  After a timeout, F-RTO's fall back
+  likewise leaves an oldest entry the peer acknowledged a part of sent, and
+  has the timer resend it from `SND.UNA`.  A tail loss probe is one segment,
+  the last the connection's size holds (Linux's `tcp_send_loss_probe`).
 - **A floor under the peer's MSS.**  However small the MSS a peer's SYN
   offers, a connection sends segments of at least 48 bytes
   (`TCP_SEND_MSS_MIN`, Linux's `tcp_min_snd_mss`, which it added for
