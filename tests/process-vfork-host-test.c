@@ -27,10 +27,17 @@
  *       child, drops its reference, and exits killed; the child's later
  *       release touches nothing
  *   V5  the parent leaves while the child sits between the two sections of
- *       its release: the child is not left out, the parent waits for it
+ *       its release: the parent does not unhook, sleeps once unkillably with
+ *       the wait's lock held until released is set, and only then goes on
  *   V6  a sibling's kill that is not yet on this thread: the wait goes on
  *   V7  a retirement: EINTR, the child left, no exit
  *   V8  no lock is held where the parent leaves, drops the reference or exits
+ *   V9  the parent's drop of the last reference to the child (the free) runs
+ *       with no lock held and with interrupts on, on every way out
+ *
+ * Interrupts are modelled by one flag: a take of a lock clears it and the
+ * release restores what the take returned, so a release that restores the
+ * wrong state is seen where the case asks for interrupts on.
  *
  * The parent of the cases is a running process with this one thread only,
  * so a kill ends the process through the thread's own exit.
@@ -71,6 +78,7 @@ void abort(void);
 static struct spinlock *held_locks[LOCK_SLOTS];
 static int expect_free;
 static int locks_held(void);
+static int irq_enabled = 1;	/* the modelled state of interrupts */
 
 /* Whether one lock is held. */
 static int
@@ -99,8 +107,11 @@ spin_lock_irqsave(struct spinlock *lock)
 		CHECK(held_locks[index] != lock);
 	for (index = 0; index < LOCK_SLOTS; index++) {
 		if (held_locks[index] == NULL) {
+			unsigned long saved = irq_enabled;
+
 			held_locks[index] = lock;
-			return 0;
+			irq_enabled = 0;
+			return saved;
 		}
 	}
 	CHECK(0);
@@ -112,10 +123,10 @@ spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 {
 	unsigned index;
 
-	(void)irq;
 	for (index = 0; index < LOCK_SLOTS; index++) {
 		if (held_locks[index] == lock) {
 			held_locks[index] = NULL;
+			irq_enabled = (int)irq;
 			return;
 		}
 	}
@@ -199,6 +210,8 @@ static int sleep_answers[SLEEP_SLOTS];
 static unsigned sleep_count;
 static unsigned sleep_flags[SLEEP_SLOTS];
 static int sleep_lock_held[SLEEP_SLOTS];
+static int sleep_released_before[SLEEP_SLOTS];
+static int sleep_release_now;	/* sets released in the first sleep */
 static unsigned sleep_answer_count;
 static struct process_vfork_wait *sleep_wait;
 static int sleep_release_after;	/* sets released after this many sleeps */
@@ -215,6 +228,9 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
 	CHECK(sleep_count < sleep_answer_count);
 	sleep_flags[sleep_count] = flags;
 	sleep_lock_held[sleep_count] = lock_is_held(lock);
+	sleep_released_before[sleep_count] = sleep_wait->released;
+	if (sleep_release_now && sleep_count == 0)
+		sleep_wait->released = 1;
 	answer = sleep_answers[sleep_count];
 	sleep_count++;
 	if (sleep_release_after != 0 && sleep_count == (unsigned)sleep_release_after)
@@ -285,7 +301,21 @@ void thread_release(struct thread *thread) { (void)thread; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
 uint64_t sched_ticks(void) { return 0; }
 void sched_sleep(uint64_t deadline) { (void)deadline; CHECK(0); }
-void kern_free(void *pointer) { (void)pointer; }
+
+/* The frees of a process: what the stub saw when it was called. */
+static void *free_pointer;
+static unsigned free_count;
+static int free_locks_held;
+static int free_irq_enabled;
+
+void
+kern_free(void *pointer)
+{
+	free_pointer = pointer;
+	free_count++;
+	free_locks_held = locks_held();
+	free_irq_enabled = irq_enabled;
+}
 void hal_fatal(const char *file, int line, const char *message)
 {
 	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
@@ -386,6 +416,7 @@ fixture_adopt(
 static unsigned robust_count;
 static struct thread *robust_thread;
 static int robust_locks_held;
+static int robust_irq_enabled;
 static unsigned robust_at;
 static enum process_state robust_state;
 
@@ -395,6 +426,7 @@ robust_release_current(void)
 	robust_count++;
 	robust_thread = current_thread;
 	robust_locks_held = locks_held();
+	robust_irq_enabled = irq_enabled;
 	robust_at = ++sequence;
 	robust_state = current_thread->proc->state;
 }
@@ -415,11 +447,17 @@ world_init(void)
 	robust_count = 0;
 	robust_thread = NULL;
 	robust_locks_held = -1;
+	robust_irq_enabled = -1;
 	robust_at = 0;
 	robust_state = PROCESS_RUNNING;
 	sequence = 0;
 	sysv_at = 0;
 	exit_reached = 0;
+	irq_enabled = 1;
+	free_pointer = NULL;
+	free_count = 0;
+	free_locks_held = -1;
+	free_irq_enabled = -1;
 }
 
 /* The child that borrows the parent's address space, and its wait. */
@@ -441,6 +479,7 @@ vfork_world_init(void)
 	sleep_count = 0;
 	sleep_answer_count = 0;
 	sleep_release_after = 0;
+	sleep_release_now = 0;
 	sleep_wait = &wait;
 	fatal_count = 0;
 	fatal_answer_count = 0;
@@ -567,6 +606,8 @@ test_kill_child_holds(void)
 	CHECK(child_fx.process.exit_status == (SIGKILL & 0x7f));
 	CHECK(robust_count == 1);
 	CHECK(robust_locks_held == 0);
+	CHECK(robust_irq_enabled == 1);
+	CHECK(irq_enabled == 1);
 
 	/* The child's release now finds the wait gone and touches nothing. */
 	kern_memset(&wait, 0xa5, sizeof(wait));
@@ -579,14 +620,30 @@ test_kill_child_holds(void)
 }
 
 /* V5 */
+static unsigned between_calls;
+
 static void
 between_sections(struct process *process)
 {
+	static const int answers[] = { 0 };
+
 	/* The parent leaves now: the child has the wait but has not released. */
 	CHECK(process == &vchild_fx.process);
 	CHECK(process->vfork_wait == NULL);
-	CHECK(vfork_wait_unhook(&wait) == 0);
 	CHECK(wait.released == 0);
+	between_calls++;
+	set_sleeps(1, answers);
+	sleep_release_now = 1;
+	vfork_wait_detach(&wait);
+
+	/* One sleep, not killable, with the wait's lock, ended by the release. */
+	CHECK(sleep_count == 1);
+	CHECK(sleep_flags[0] == 0);
+	CHECK(sleep_lock_held[0] == 1);
+	CHECK(sleep_released_before[0] == 0);
+	CHECK(wait.released == 1);
+	CHECK(!locks_held());
+	CHECK(irq_enabled == 1);
 }
 
 static void
@@ -594,15 +651,22 @@ test_unhook_between_sections(void)
 {
 	vfork_world_init();
 	vfork_wait_bind(&wait, &vchild_fx.process);
+	between_calls = 0;
 	release_taken_hook = between_sections;
 	process_vfork_release(&vchild_fx.process);
 	release_taken_hook = NULL;
+	CHECK(between_calls == 1);
+
+	/* The child's second section then ran as the parent had waited. */
 	CHECK(wait.released == 1);
 	CHECK(wake_calls == 1);
+	CHECK(sleep_count == 1);
+	CHECK(!locks_held());
+	CHECK(irq_enabled == 1);
 
-	/* The detach then has nothing to wait for. */
+	/* A parent that comes after the release has nothing to wait for. */
 	vfork_wait_detach(&wait);
-	CHECK(sleep_count == 0);
+	CHECK(vfork_wait_unhook(&wait) == 0);
 	CHECK(!locks_held());
 }
 
@@ -654,6 +718,70 @@ test_retire(void)
 	current_thread = NULL;
 }
 
+/*
+ * V9: the child's other reference is gone, so the parent's drop is the last
+ * one and frees the child.  The free runs with no lock held and interrupts
+ * on, whichever way the parent leaves the wait.
+ */
+static void
+last_reference_world(void)
+{
+	vfork_world_init();
+	vchild_fx.process.state = PROCESS_DEAD;
+	vfork_wait_bind(&wait, &vchild_fx.process);
+	CHECK(refcount_load(&vchild_fx.process.refs) == 2);
+	(void)refcount_put(&vchild_fx.process.refs);
+}
+
+static void
+check_freed(void)
+{
+	CHECK(free_count == 1);
+	CHECK(free_pointer == &vchild_fx.process);
+	CHECK(free_locks_held == 0);
+	CHECK(free_irq_enabled == 1);
+}
+
+static void
+test_last_reference(void)
+{
+	static const int sleeps[] = { EINTR };
+	static const enum signal_fatal kill_fatals[] = { SIGNAL_FATAL_KILL };
+	static const enum signal_fatal retire_fatals[] = { SIGNAL_FATAL_RETIRE };
+	pid_t result;
+
+	/* The child released first. */
+	last_reference_world();
+	process_vfork_release(&vchild_fx.process);
+	CHECK(vfork_wait_child(&wait, &result) == 0);
+	check_freed();
+
+	/* The child released while the parent slept. */
+	last_reference_world();
+	set_sleeps(1, (const int[]){ 0 });
+	sleep_release_after = 1;
+	CHECK(vfork_wait_child(&wait, &result) == 0);
+	check_freed();
+
+	/* A kill. */
+	last_reference_world();
+	set_sleeps(1, sleeps);
+	set_fatals(1, kill_fatals);
+	run_to_exit();
+	CHECK(exit_reached == 1);
+	check_freed();
+	CHECK(robust_irq_enabled == 1);
+	current_thread = NULL;
+
+	/* A retirement. */
+	last_reference_world();
+	set_sleeps(1, sleeps);
+	set_fatals(1, retire_fatals);
+	CHECK(vfork_wait_child(&wait, &result) == EINTR);
+	check_freed();
+	current_thread = NULL;
+}
+
 int
 main(void)
 {
@@ -664,6 +792,7 @@ main(void)
 	test_unhook_between_sections();
 	test_kill_comes_late();
 	test_retire();
+	test_last_reference();
 	printf("process-vfork-host-test: PASS\n");
 	return 0;
 }

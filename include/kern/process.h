@@ -108,7 +108,9 @@ struct process {
 	 * The vfork parent's wait (on the parent's kernel stack) while the
 	 * child has not yet told the parent, or NULL.  Under lock, the first
 	 * of exec, the child's end, and a dying parent leaving the wait sets
-	 * it to NULL; only that one may touch the wait.
+	 * it to NULL.  Only the child that took it may write released or wake
+	 * the wait; a parent that left finds it NULL and waits for released
+	 * before its stack goes.
 	 */
 	struct process_vfork_wait *vfork_wait;
 

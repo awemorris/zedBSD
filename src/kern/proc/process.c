@@ -1299,7 +1299,8 @@ vfork_wait_bind(
  * The child's vfork_wait is the wait or NULL.  NULL means the child took the
  * wait in the first section of process_vfork_release() and is on its way to
  * set released in the second; the wait is then not taken out and the caller
- * must wait for released.  The test must not be written as "not NULL".
+ * must wait for released.  Finding NULL must not be counted as having taken
+ * the wait out: only the call that changes it from the wait to NULL did.
  */
 static int
 vfork_wait_unhook(
