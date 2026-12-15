@@ -63,6 +63,13 @@ static size_t task_stack_high_water;
 static struct hal_fpregs initial_fpregs;
 
 /*
+ * The internal state frame a new task starts with: the idle one, so that
+ * its zero registers are restored.  Made once by the processor's first
+ * task, before any other task is created.
+ */
+static uint32_t initial_fpstate[M68040_FP_FRAME_MAX / 4];
+
+/*
  * The context self-test's own stack, the two saved stack pointers and the
  * turn counter.  They are used once, by the processor before the kernel
  * starts.
@@ -114,7 +121,10 @@ hal_task_create_for_init_context(
 	task->run_cpu = (int)cpu->logical_id;
 	task->target_cpu = cpu->logical_id;
 	task->fpregs = initial_fpregs;
-	m68040_fp_restore(&task->fpregs);
+	if (((const uint8_t *)initial_fpstate)[0] == 0)
+		m68040_fp_make_idle_frame(initial_fpstate);
+	hal_memcpy(task->fpstate, initial_fpstate, sizeof(task->fpstate));
+	m68040_fp_restore(&task->fpregs, task->fpstate);
 
 	/* Lists the task and makes it this processor's running task. */
 	task_add(task);
@@ -176,6 +186,7 @@ hal_task_create(
 	task->run_cpu = -1;
 	task->target_cpu = 0;
 	task->fpregs = initial_fpregs;
+	hal_memcpy(task->fpstate, initial_fpstate, sizeof(task->fpstate));
 
 	/* Prepares the stack the first switch to the task pops. */
 	if (system) {
@@ -254,6 +265,7 @@ hal_task_fork_current(
 	struct m68040_trap_frame *copy;
 	struct m68040_task *parent;
 	struct m68040_task *child;
+	bool enabled;
 
 	/* Only a user task inside a system call has a frame to duplicate. */
 	parent = running_task();
@@ -278,8 +290,14 @@ hal_task_fork_current(
 	copy->d[0] = (uint32_t)child_result;
 
 	/* The child inherits the floating-point state as it is now. */
-	m68040_fp_save(&parent->fpregs);
+	enabled = m68040_irq_save();
+	m68040_fp_save(&parent->fpregs, parent->fpstate);
 	child->fpregs = parent->fpregs;
+	hal_memcpy(child->fpstate, parent->fpstate, sizeof(child->fpstate));
+
+	/* The save leaves the unit reset; the parent goes on with its state. */
+	m68040_fp_restore(&parent->fpregs, parent->fpstate);
+	m68040_irq_restore(enabled);
 
 	/*
 	 * Copies the contexts saved by the signal handlers the parent is
@@ -288,6 +306,7 @@ hal_task_fork_current(
 	 */
 	hal_memcpy(child->signal_frame, parent->signal_frame, sizeof(child->signal_frame));
 	hal_memcpy(child->signal_fpregs, parent->signal_fpregs, sizeof(child->signal_fpregs));
+	hal_memcpy(child->signal_fpstate, parent->signal_fpstate, sizeof(child->signal_fpstate));
 	hal_memcpy(child->signal_token, parent->signal_token, sizeof(child->signal_token));
 	child->signal_depth = parent->signal_depth;
 
@@ -359,7 +378,8 @@ hal_task_exec_current(
 	task->tls = 0;
 	task->signal_depth = 0;
 	task->fpregs = initial_fpregs;
-	m68040_fp_restore(&task->fpregs);
+	hal_memcpy(task->fpstate, initial_fpstate, sizeof(task->fpstate));
+	m68040_fp_restore(&task->fpregs, task->fpstate);
 	hal_space_switch(new_space);
 
 	m68040_irq_restore(enabled);
@@ -434,6 +454,7 @@ hal_task_signal_enter(
 	struct m68040_trap_frame *frame;
 	struct m68040_task *task;
 	unsigned depth;
+	bool enabled;
 
 	/* Requires a user frame and room for one more nested handler. */
 	frame = running_user_frame();
@@ -454,7 +475,9 @@ hal_task_signal_enter(
 	/* Keeps the interrupted context under the token. */
 	depth = task->signal_depth;
 	task->signal_frame[depth] = *frame;
-	m68040_fp_save(&task->signal_fpregs[depth]);
+	enabled = m68040_irq_save();
+	m68040_fp_save(&task->signal_fpregs[depth], task->signal_fpstate[depth]);
+	m68040_irq_restore(enabled);
 	task->signal_token[depth] = token;
 	task->signal_depth = depth + 1U;
 
@@ -484,6 +507,7 @@ hal_task_signal_return(
 	struct m68040_trap_frame *frame;
 	struct m68040_task *task;
 	unsigned depth;
+	bool enabled;
 
 	/* Requires a user frame, somewhere to report and a handler to leave. */
 	frame = running_user_frame();
@@ -505,7 +529,9 @@ hal_task_signal_return(
 	/* Restores the interrupted frame and floating-point state. */
 	*frame = task->signal_frame[depth];
 	*value = (intptr_t)frame->d[0];
-	m68040_fp_restore(&task->signal_fpregs[depth]);
+	enabled = m68040_irq_save();
+	m68040_fp_restore(&task->signal_fpregs[depth], task->signal_fpstate[depth]);
+	m68040_irq_restore(enabled);
 	task->signal_token[depth] = 0;
 	task->signal_depth = depth;
 
@@ -641,10 +667,10 @@ hal_task_context_switch(
 	__atomic_store_n(&to->run_cpu, (int)cpu->logical_id, __ATOMIC_RELEASE);
 
 	/* Keeps the departing task's floating-point state and installs the arriving one's. */
-	m68040_fp_save(&from->fpregs);
+	m68040_fp_save(&from->fpregs, from->fpstate);
 	cpu->running_task = to;
 	hal_space_switch(to->space);
-	m68040_fp_restore(&to->fpregs);
+	m68040_fp_restore(&to->fpregs, to->fpstate);
 
 	/* Switches the stack and the callee-saved registers. */
 	m68040_task_dispatch(&from->resume_sp, &to->resume_sp);
@@ -864,6 +890,52 @@ m68040_task_user_frame(
 
 	/* Succeeded: the frame, or NULL. */
 	return frame;
+}
+
+/*
+ * Reads the floating-point registers of a task, with interrupts off.
+ *
+ * The running task's are in the processor; saving them leaves the unit
+ * reset, so its state is restored at once.  A saved task whose state is the
+ * null one has no registers to give, and reads as a task that has not used
+ * the unit.
+ */
+void
+m68040_task_fpregs_read(
+	struct m68040_task *task,
+	struct hal_fpregs *registers)
+{
+	/* The running task's registers are saved to its record first. */
+	if (task == running_task()) {
+		m68040_fp_save(&task->fpregs, task->fpstate);
+		m68040_fp_restore(&task->fpregs, task->fpstate);
+	}
+
+	/* Copies the record, or the registers of an unused unit. */
+	*registers = task->fpregs;
+	if (((const uint8_t *)task->fpstate)[0] == 0)
+		*registers = initial_fpregs;
+}
+
+/*
+ * Writes the floating-point registers of a task, with interrupts off.
+ *
+ * The registers only take effect with a state frame that is not the null
+ * one, so a task in the null state is given the idle one.
+ */
+void
+m68040_task_fpregs_write(
+	struct m68040_task *task,
+	const struct hal_fpregs *registers)
+{
+	/* A null state would not restore the registers. */
+	task->fpregs = *registers;
+	if (((const uint8_t *)task->fpstate)[0] == 0)
+		hal_memcpy(task->fpstate, initial_fpstate, sizeof(task->fpstate));
+
+	/* The running task's registers are in the processor. */
+	if (task == running_task())
+		m68040_fp_restore(&task->fpregs, task->fpstate);
 }
 
 /*

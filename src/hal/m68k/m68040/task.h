@@ -13,6 +13,7 @@
 #define KERN_HAL_M68040_TASK_H
 
 #include <hal/hal.h>
+#include "defs.h"
 #include "int.h"
 
 /*
@@ -49,8 +50,13 @@ struct m68040_task {
 	uintptr_t sys_stack_top;
 	uintptr_t resume_sp;
 
-	/* The floating-point registers while the task does not run. */
+	/*
+	 * The floating-point registers while the task does not run, and the
+	 * unit's internal state frame they go with.  A null frame (first byte
+	 * zero) means the registers are not valid and the unit starts reset.
+	 */
 	struct hal_fpregs fpregs;
+	uint32_t fpstate[M68040_FP_FRAME_MAX / 4];
 
 	void *private_data;
 
@@ -72,6 +78,7 @@ struct m68040_task {
 	/* The contexts interrupted by signal handlers, innermost last. */
 	struct m68040_trap_frame signal_frame[HAL_SIGNAL_NEST_MAX];
 	struct hal_fpregs signal_fpregs[HAL_SIGNAL_NEST_MAX];
+	uint32_t signal_fpstate[HAL_SIGNAL_NEST_MAX][M68040_FP_FRAME_MAX / 4];
 	uint32_t signal_token[HAL_SIGNAL_NEST_MAX];
 	unsigned signal_depth;
 };
@@ -84,6 +91,8 @@ struct m68040_task *m68040_task_running(void);
 void m68040_task_finish_switch(void);
 void m68040_task_first_user_entry(void);
 struct m68040_trap_frame *m68040_task_user_frame(struct m68040_task *task);
+void m68040_task_fpregs_read(struct m68040_task *task, struct hal_fpregs *registers);
+void m68040_task_fpregs_write(struct m68040_task *task, const struct hal_fpregs *registers);
 void m68040_task_memory_stats(uint32_t *count, size_t *bytes);
 
 #endif

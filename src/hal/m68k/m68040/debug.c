@@ -98,7 +98,6 @@ hal_task_get_user_fpregs(
 	struct hal_fpregs *registers)
 {
 	struct m68040_task *target;
-	struct m68040_task *running;
 	bool enabled;
 
 	/* Requires a task and somewhere to put the registers. */
@@ -108,12 +107,7 @@ hal_task_get_user_fpregs(
 
 	/* A running caller's registers are in the processor; they are saved first. */
 	enabled = m68040_irq_save();
-
-	running = m68040_task_running();
-	if (running == target)
-		m68040_fp_save(&target->fpregs);
-	*registers = target->fpregs;
-
+	m68040_task_fpregs_read(target, registers);
 	m68040_irq_restore(enabled);
 
 	/* Succeeded: the registers are copied. */
@@ -129,7 +123,6 @@ hal_task_set_user_fpregs(
 	const struct hal_fpregs *registers)
 {
 	struct m68040_task *target;
-	struct m68040_task *running;
 	bool enabled;
 
 	/* Requires a task and registers to write. */
@@ -139,12 +132,7 @@ hal_task_set_user_fpregs(
 
 	/* The saved state, and the processor's too when the caller is the task. */
 	enabled = m68040_irq_save();
-
-	target->fpregs = *registers;
-	running = m68040_task_running();
-	if (running == target)
-		m68040_fp_restore(&target->fpregs);
-
+	m68040_task_fpregs_write(target, registers);
 	m68040_irq_restore(enabled);
 
 	/* Succeeded: the task runs with the registers. */

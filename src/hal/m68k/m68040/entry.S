@@ -234,32 +234,64 @@ m68040_write_as:
 	.size m68040_write_as,.-m68040_write_as
 
 	/*
-	 * Saves the floating-point unit's internal state and its registers to
-	 * the record at the argument (struct hal_fpregs), and restores them.
-	 * The internal state frame is not kept: the unit is idle between
-	 * instructions at a task switch.
+	 * Saves the floating-point unit's internal state frame to the buffer at
+	 * the second argument (M68040_FP_FRAME_MAX bytes) and, unless that frame
+	 * is the null one, its registers to the record at the first argument
+	 * (struct hal_fpregs).  FSAVE comes first: after a floating-point
+	 * exception it must be the first floating-point instruction, or the
+	 * exception is reported again.
 	 */
 	.globl m68040_fp_save
 	.type m68040_fp_save,@function
 m68040_fp_save:
 	move.l 4(%sp),%a0
+	move.l 8(%sp),%a1
+	fsave (%a1)
+	tst.b (%a1)
+	beq.s 1f
 	fmovem.x %fp0-%fp7,(%a0)
 	fmove.l %fpcr,96(%a0)
 	fmove.l %fpsr,100(%a0)
 	fmove.l %fpiar,104(%a0)
-	rts
+1:	rts
 	.size m68040_fp_save,.-m68040_fp_save
 
+	/*
+	 * Restores the registers from the record at the first argument, unless
+	 * the frame at the second argument is the null one, and then the frame.
+	 * The frame goes last: restoring a null frame resets the unit, and
+	 * restoring a busy one brings back an exception it had pending.
+	 */
 	.globl m68040_fp_restore
 	.type m68040_fp_restore,@function
 m68040_fp_restore:
 	move.l 4(%sp),%a0
+	move.l 8(%sp),%a1
+	tst.b (%a1)
+	beq.s 1f
 	fmovem.x (%a0),%fp0-%fp7
 	fmove.l 96(%a0),%fpcr
 	fmove.l 100(%a0),%fpsr
 	fmove.l 104(%a0),%fpiar
+1:	frestore (%a1)
 	rts
 	.size m68040_fp_restore,.-m68040_fp_restore
+
+	/*
+	 * Writes at the argument the idle state frame of a unit that has just
+	 * been given a control register value (an instruction that is not
+	 * conditional takes the unit from the null state to the idle one), and
+	 * leaves the unit in that state.
+	 */
+	.globl m68040_fp_make_idle_frame
+	.type m68040_fp_make_idle_frame,@function
+m68040_fp_make_idle_frame:
+	move.l 4(%sp),%a0
+	fmove.l #0,%fpcr
+	fsave (%a0)
+	frestore (%a0)
+	rts
+	.size m68040_fp_make_idle_frame,.-m68040_fp_make_idle_frame
 
 	/*
 	 * Saves the floating-point unit's internal state frame to the buffer
