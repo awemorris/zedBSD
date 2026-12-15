@@ -15,10 +15,17 @@
 #include <wchar.h>
 #include <wctype.h>
 
+/*
+ * The code of a byte that is not part of a character in the locale in use is
+ * this base plus the byte.  A character of the locale never has a code above
+ * 0x10ffff, so such a byte is no character and equals none.
+ */
+#define ZED_FNM_BYTE_BASE	0x110000UL
+
 /* Forward declarations. */
 static unsigned long fold(unsigned long character, int flags);
 static size_t read_character(const char *text, unsigned long *code);
-static int character_class(const char *name, size_t length, unsigned char character);
+static int character_class(const char *name, size_t length, unsigned long character, int flags);
 static const char *collating_name(const char *pattern, uint32_t *sequence, size_t *count);
 static size_t element_length(const char *string, const uint32_t *sequence, size_t count, int flags);
 static int list_character(const char **pattern_pointer, int flags, unsigned long *code);
@@ -32,6 +39,10 @@ fold(unsigned long character, int flags)
 
 	/* Without FNM_CASEFOLD a character is as it is. */
 	if (!(flags & FNM_CASEFOLD))
+		return character;
+
+	/* A byte that is no character has no case. */
+	if (character >= ZED_FNM_BYTE_BASE)
 		return character;
 
 	/* ASCII follows the narrow tables. */
@@ -50,7 +61,14 @@ fold(unsigned long character, int flags)
 /*
  * Reads the character at text (not at its end) and stores its code.  Returns
  * the bytes it takes: those of a multibyte character in the locale in use, or
- * one byte whose value is the code when the bytes are not a character.
+ * one byte when the bytes are not a character.
+ *
+ * What XCU 2.14 does with a string that holds bytes that are no character is
+ * unspecified.  Such a byte is taken as a unit of its own, so that ? and * can
+ * still select a name that holds one (a command that removes every name of a
+ * directory must reach it).  Its code is ZED_FNM_BYTE_BASE plus the byte,
+ * which no character has: it matches only the same byte in the pattern, a
+ * negated list, ? and *, and belongs to no class and no range.
  */
 static size_t
 read_character(const char *text, unsigned long *code)
@@ -63,9 +81,15 @@ read_character(const char *text, unsigned long *code)
 	memset(&state, 0, sizeof(state));
 	length = mbrtowc(&wide, text, MB_LEN_MAX, &state);
 
+	/* A null byte is the character 0. */
+	if (length == 0) {
+		*code = 0;
+		return 1;
+	}
+
 	/* Takes bytes that are not a character one by one. */
-	if (length == 0 || length == (size_t)-1 || length == (size_t)-2) {
-		*code = (unsigned char)*text;
+	if (length == (size_t)-1 || length == (size_t)-2) {
+		*code = ZED_FNM_BYTE_BASE + (unsigned long)(unsigned char)*text;
 		return 1;
 	}
 
@@ -74,26 +98,49 @@ read_character(const char *text, unsigned long *code)
 	return length;
 }
 
+/*
+ * Tells whether a character belongs to the class of the name (XBD 9.3.5 item 6
+ * and XCU 2.14.1): the class is what the LC_CTYPE of the locale in use makes of
+ * the name, which may be one of the names every locale has or one it defines.
+ * A name the locale does not know, or that is longer than a class name may be,
+ * is an empty class, and so is any class for a byte that is no character.
+ * With FNM_CASEFOLD the character in the other case counts too (XBD 4.1).
+ */
 static int
-character_class(const char *name, size_t length, unsigned char character)
+character_class(const char *name, size_t length, unsigned long character,
+		int flags)
 {
-#define CLASS(test_name, function)                                             \
-	if (length == sizeof(test_name) - 1U &&                                \
-	    memcmp(name, test_name, sizeof(test_name) - 1U) == 0)              \
-	return function(character) != 0
-	CLASS("alnum", isalnum);
-	CLASS("alpha", isalpha);
-	CLASS("blank", isblank);
-	CLASS("cntrl", iscntrl);
-	CLASS("digit", isdigit);
-	CLASS("graph", isgraph);
-	CLASS("lower", islower);
-	CLASS("print", isprint);
-	CLASS("punct", ispunct);
-	CLASS("space", isspace);
-	CLASS("upper", isupper);
-	CLASS("xdigit", isxdigit);
-#undef CLASS
+	char copy[CHARCLASS_NAME_MAX + 1];
+	wctype_t type;
+
+	/* A name that is too long is no class. */
+	if (length > CHARCLASS_NAME_MAX)
+		return 0;
+
+	/* Asks the locale for the class. */
+	memcpy(copy, name, length);
+	copy[length] = '\0';
+	type = wctype(copy);
+	if (type == 0)
+		return 0;
+
+	/* A byte that is no character is in no class. */
+	if (character >= ZED_FNM_BYTE_BASE)
+		return 0;
+
+	/* The character itself. */
+	if (iswctype((wint_t)character, type) != 0)
+		return 1;
+
+	/* Or, when case does not count, the same letter in the other case. */
+	if (flags & FNM_CASEFOLD) {
+		if (iswctype(towlower((wint_t)character), type) != 0)
+			return 1;
+		if (iswctype(towupper((wint_t)character), type) != 0)
+			return 1;
+	}
+
+	/* Not in the class. */
 	return 0;
 }
 
@@ -287,12 +334,8 @@ bracket(const char **pattern_pointer, const char *string, int flags,
 			end = strstr(pattern + 2, ":]");
 			if (end != NULL) {
 				name_length = (size_t)(end - pattern - 2);
-				in_class = 0;
-				if (subject_length == 1U) {
-					in_class = character_class(
-					    pattern + 2, name_length,
-					    (unsigned char)subject);
-				}
+				in_class = character_class(
+				    pattern + 2, name_length, subject, flags);
 
 				/* A character in the class is in the list. */
 				if (in_class)
@@ -365,6 +408,10 @@ bracket(const char **pattern_pointer, const char *string, int flags,
 			in_class = list_character(&pattern, flags, &high);
 			if (!in_class)
 				valid = 0;
+
+			/* A byte that is no character ends no range. */
+			if (low >= ZED_FNM_BYTE_BASE || high >= ZED_FNM_BYTE_BASE)
+				valid = 0;
 		}
 
 		/* Compares the character with the (case-folded) range. */
@@ -392,11 +439,18 @@ bracket(const char **pattern_pointer, const char *string, int flags,
 	return matched;
 }
 
+/*
+ * Matches the string against the pattern (XCU 2.14.1 and 2.14.2).  ? and *
+ * stand for characters, not bytes, and an ordinary character matches the
+ * character of the string with the same code, the whole of the bytes it takes.
+ */
 static int
 match(const char *pattern, const char *string, int flags, int component_start)
 {
 	for (;;) {
-		unsigned char expected;
+		unsigned long expected;
+		unsigned long actual;
+		size_t step;
 
 		switch (*pattern) {
 		case '\0':
@@ -411,7 +465,7 @@ match(const char *pattern, const char *string, int flags, int component_start)
 			pattern++;
 			component_start =
 			    (flags & FNM_PATHNAME) && *string == '/';
-			string++;
+			string += read_character(string, &actual);
 			break;
 		case '*':
 			if ((flags & FNM_PERIOD) && component_start &&
@@ -431,7 +485,7 @@ match(const char *pattern, const char *string, int flags, int component_start)
 				    ((flags & FNM_PATHNAME) && *string == '/'))
 					break;
 				component_start = 0;
-				string++;
+				string += read_character(string, &actual);
 			} while (1);
 			return 0;
 		case '[': {
@@ -448,7 +502,7 @@ match(const char *pattern, const char *string, int flags, int component_start)
 			if (result == 0)
 				return 0;
 			if (result < 0) {
-				expected = '[';
+				expected = (unsigned long)'[';
 				goto literal;
 			}
 			component_start = 0;
@@ -460,15 +514,16 @@ match(const char *pattern, const char *string, int flags, int component_start)
 				pattern++;
 			/* FALLTHROUGH */
 		default:
-			expected = (unsigned char)*pattern++;
+			pattern += read_character(pattern, &expected);
 		literal:
-			if (*string == '\0' ||
-			    fold(expected, flags) !=
-				fold((unsigned char)*string, flags))
+			if (*string == '\0')
+				return 0;
+			step = read_character(string, &actual);
+			if (fold(expected, flags) != fold(actual, flags))
 				return 0;
 			component_start =
 			    (flags & FNM_PATHNAME) && *string == '/';
-			string++;
+			string += step;
 			break;
 		}
 	}

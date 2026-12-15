@@ -27,6 +27,7 @@
 #include "userland/base/chmod/mode.h"
 #include <grp.h>
 #include <limits.h>
+#include <locale.h>
 #include <pwd.h>
 #include <regex.h>
 #include <stdio.h>
@@ -241,6 +242,9 @@ main(
 	int index;
 	int has_action;
 	int output_error;
+
+	/* The patterns follow the locale of the environment (XCU find, LC_CTYPE and LC_COLLATE). */
+	(void)setlocale(LC_ALL, "");
 
 	has_action = 0;
 	parser.max_depth = -1;

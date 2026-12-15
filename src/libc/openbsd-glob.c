@@ -202,14 +202,29 @@ glob_stat(
 	return 0;
 }
 
-/* Supports the name compare operation. */
+/*
+ * Orders two names for the sort of a directory: by the collating sequence of
+ * the locale in use (XSH glob, without GLOB_NOSORT), and names that collate
+ * equal by their bytes (XCU 2.14.3), so that the order is a fixed one.
+ */
 static int
 name_compare(
 	const void *first,
 	const void *second)
 {
-	/* Returns the computed result. */
-	return strcmp(*(char *const *)first, *(char *const *)second);
+	const char *left;
+	const char *right;
+	int order;
+
+	/* The collating sequence of the locale. */
+	left = *(char *const *)first;
+	right = *(char *const *)second;
+	order = strcoll(left, right);
+	if (order != 0)
+		return order;
+
+	/* Succeeded: names that collate equal are told apart by their bytes. */
+	return strcmp(left, right);
 }
 
 /*

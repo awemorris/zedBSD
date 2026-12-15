@@ -37,6 +37,7 @@
 #include <grp.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <locale.h>
 #include <pwd.h>
 #include <regex.h>
 #include <stddef.h>
@@ -530,6 +531,9 @@ main(
 	int rejected;
 	off_t append_position;
 	unsigned char given_options[256];
+
+	/* The patterns follow the locale of the environment (XCU pax, LC_CTYPE and LC_COLLATE). */
+	(void)setlocale(LC_ALL, "");
 
 	/* The engine writes the names of -v to standard error unless the command says otherwise. */
 	verbose_stream = stderr;

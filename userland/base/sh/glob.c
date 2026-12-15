@@ -795,23 +795,16 @@ name_characters(
 	size_t count,
 	size_t *ends)
 {
-	mbstate_t state;
 	size_t bytes;
-	size_t step;
 	size_t index;
 
 	/* Walks the characters, a byte that is not a character being one by itself. */
 	ends[0] = 0;
 	bytes = 0;
 	for (index = 0; index < count && name[bytes] != '\0'; index++) {
-		memset(&state, 0, sizeof(state));
-		step = mbrtowc(NULL, name + bytes, MB_LEN_MAX, &state);
-		if (step == 0 || step == (size_t)-1 || step == (size_t)-2) {
-			step = 1;
-		}
+		bytes += sh_character_length(name + bytes, MB_LEN_MAX);
 
 		/* Records where the character ends. */
-		bytes += step;
 		ends[index + 1U] = bytes;
 	}
 
@@ -819,7 +812,39 @@ name_characters(
 	return index;
 }
 
-/* Matches a whole name against a pattern. */
+/*
+ * Returns how many bytes the character at the start of the text takes in the
+ * locale of the shell (XCU 2.14.1: ? and a character of a pattern are
+ * characters, not bytes): the bytes of a multibyte character, or 1 for a byte
+ * that starts no character, or starts one that the limit cuts off.  The text
+ * is a null-terminated string or has at least limit bytes (limit is at least
+ * 1); a null byte is one.
+ */
+size_t
+sh_character_length(
+	const char *text,
+	size_t limit)
+{
+	mbstate_t state;
+	size_t step;
+
+	/* Decodes one character from the start of the text. */
+	memset(&state, 0, sizeof(state));
+	step = mbrtowc(NULL, text, limit, &state);
+
+	/* A byte that is no character, a cut-off one or a null byte is one by itself. */
+	if (step == 0 || step == (size_t)-1 || step == (size_t)-2)
+		return 1;
+
+	/* Succeeded: the bytes of the character. */
+	return step;
+}
+
+/*
+ * Matches a whole name against a pattern.  ? and an ordinary character take
+ * a character of the name; an ordinary character matches only a character
+ * of the same bytes.
+ */
 static int
 match_component(
 	const char *pattern,
@@ -829,6 +854,8 @@ match_component(
 {
 	size_t index;
 	size_t used;
+	size_t step;
+	size_t name_step;
 	int matched;
 
 	/* An empty pattern matches only an empty name. */
@@ -845,7 +872,8 @@ match_component(
 
 	/* ? matches any character. */
 	if (!quoted[0] && pattern[0] == '?') {
-		matched = match_component(pattern + 1, quoted + 1, length - 1U, name + 1);
+		step = sh_character_length(name, MB_LEN_MAX);
+		matched = match_component(pattern + 1, quoted + 1, length - 1U, name + step);
 		return matched;
 	}
 
@@ -861,12 +889,14 @@ match_component(
 		}
 	}
 
-	/* An ordinary character matches itself. */
-	if (pattern[0] != *name)
+	/* An ordinary character matches the character of the name with the same bytes. */
+	step = sh_character_length(pattern, length);
+	name_step = sh_character_length(name, MB_LEN_MAX);
+	if (step != name_step || memcmp(pattern, name, step) != 0)
 		return 0;
 
 	/* Succeeded: whether the rest matches. */
-	matched = match_component(pattern + 1, quoted + 1, length - 1U, name + 1);
+	matched = match_component(pattern + step, quoted + step, length - step, name + step);
 	return matched;
 }
 
@@ -891,7 +921,7 @@ match_star(
 		/* Or one character further on. */
 		if (*name == '\0')
 			break;
-		name++;
+		name += sh_character_length(name, MB_LEN_MAX);
 	}
 
 	/* No position matched. */
