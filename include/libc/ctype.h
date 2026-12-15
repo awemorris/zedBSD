@@ -38,7 +38,7 @@ int toascii(int character);
 int toupper_l(int, locale_t);
 int tolower_l(int, locale_t);
 
-/* The classifications in a locale: single bytes are classified the same in every locale this C library has. */
+/* The classifications in a locale: they follow the LC_CTYPE tables of the locale, or ASCII when it has none. */
 int isalnum_l(int, locale_t);
 int isalpha_l(int, locale_t);
 int isblank_l(int, locale_t);
