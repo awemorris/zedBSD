@@ -1367,6 +1367,42 @@ test_region_rules(void)
 	edit_text(text, base, "nthreads v1 if - flags", "nthreads v3 if 2 flags");
 	expect_count("two O7", text, "O7", 2, 2);
 
+	/* Rule 4: the register after the range is outside it, so assigning it inside is wrong. */
+	edit_text(more, base, "b3:\n  ret 0\n", "b3:\n  v4 = const.i32 1\n  ret 0\n");
+	edit_text(text, more, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  v4 = const.i32 2\n  br b3\n");
+	expect_rule("6e end", text, "O4", "register v4 made outside the region is assigned inside it");
+
+	/* Rule 3: the slot and the register after the ranges are outside them, so the exit block may use them. */
+	edit_text(more, base, "  slot s1 size 4 align 4 local\n", "  slot s1 size 4 align 4 local\n  slot s2 size 4 align 4 taken\n");
+	edit_text(text, more, "b3:\n  ret 0\n", "b3:\n  v4 = slotaddr s2\n  v5 = add.i64 v4, 1\n  ret 0\n");
+	expect_clean("7l", text);
+
+	/* Rule 11: the whole low byte of the flags is the runtime's, not only its low bits. */
+	edit_text(text, base, "if - flags 0", "if - flags 128");
+	expect_rule("6m flags high", text, "O11", "flags 0x80 use the low byte");
+
+	/* The reader makes the registers up to the end of the range less one, and no more. */
+	{
+		struct ir_module module;
+		struct zc_diag diag;
+		char *buffer;
+		size_t size;
+		FILE *stream;
+		const struct ir_symbol *symbol;
+
+		edit_text(text, base, "vregs [v2,v4)", "vregs [v2,v5)");
+		open_module(&module, &diag, &buffer, &size, &stream);
+		CHECK_I64(ir_parse(text, strlen(text), "omp.ir", &module), 0);
+		symbol = ir_symbol_at(&module, ir_symbol_get(&module, "main", IR_SYM_FUNCTION));
+		CHECK(symbol->func != NULL);
+		if (symbol->func != NULL) {
+			CHECK_U64(symbol->func->vreg_count, 4);
+			CHECK_U64(((const struct ir_omp_region *)zc_vec_at(&symbol->func->omp_regions, 0))->vreg_end, 5);
+		}
+
+		close_module(&module, &buffer, stream);
+	}
+
 	/* A function with va_start twice inside has one sentence. */
 	edit_text(text, base, "func $main global () -> i32 {", "func $main global (...) -> i32 {");
 	edit_text(more, text, "slot s1 size 4 align 4 local", "slot s1 size 4 align 4 taken");
@@ -1391,6 +1427,19 @@ test_region_nesting(void)
 	/* Rule 3: so is the slot of an aggregate parameter. */
 	join_lines(text, param_slot_lines, sizeof(param_slot_lines) / sizeof(param_slot_lines[0]));
 	expect_rule("6p", text, "O3", "slot s0 is used outside the region");
+
+	/* Rule 3: a second aggregate parameter's slot inside the range is the same sentence. */
+	edit_text(more, text, "func $f global (blk A0 s0) -> void {", "func $f global (blk A0 s0, blk A0 s1) -> void {");
+	edit_text(text, more, "  slot s0 size 8 align 8 taken\n", "  slot s0 size 8 align 8 taken\n  slot s1 size 8 align 8 taken\n");
+	edit_text(more, text, "slots [s0,s1)", "slots [s0,s2)");
+	expect_rule("6p two", more, "O3", "slot s0 is used outside the region");
+
+	/* Rule 3: a parameter register just after the range is outside it. */
+	join_lines(text, param_register_lines, sizeof(param_register_lines) / sizeof(param_register_lines[0]));
+	edit_text(more, text, "func $f global (i32 v1) -> i32 {", "func $f global (i32 v2) -> i32 {");
+	edit_text(text, more, "vregs [v1,v3)", "vregs [v1,v2)");
+	edit_text(more, text, "  v2 = const.i32 1\n", "  v1 = const.i32 1\n");
+	expect_clean("7m", more);
 
 	/* Rule 6: extents [b1,b3] and [b2,b4] cross. */
 	join_lines(text, overlap_lines, sizeof(overlap_lines) / sizeof(overlap_lines[0]));
@@ -1449,6 +1498,40 @@ test_region_nesting(void)
 	/* Rule 6: a region that begins at the same block as the one around it is not inside it; its parent then has no region around it. */
 	edit_text(text, deep, "r1 parent r0 blocks [b2,b5)", "r1 parent r0 blocks [b1,b5)");
 	expect_count("6v", text, "O6", 2, 2);
+
+	/* Rule 6: a region that ends at the exit block of the one around it is not inside it either. */
+	edit_text(text, deep, "r1 parent r0 blocks [b2,b5)", "r1 parent r0 blocks [b2,b6)");
+	expect_count("6v end", text, "O6", 2, 2);
+
+	/* Rule 6: the same with the first region numbered after the second, and an exit block that is the next entry. */
+	edit_text(text, deep, "r1 parent r0 blocks [b2,b5)", "r1 parent - blocks [b1,b6)");
+	edit_text(more, text, "r0 parent - blocks [b1,b6)", "r0 parent - blocks [b1,b5)");
+	edit_text(text, more, "r2 parent r1", "r2 parent r0");
+	expect_rule("6w", text, "O6", "region r1 overlaps region r0");
+	join_lines(text, adjacent_lines, sizeof(adjacent_lines) / sizeof(adjacent_lines[0]));
+	edit_text(more, text, "r0 parent - blocks [b1,b3)", "r0 parent - blocks [b3,b5)");
+	edit_text(text, more, "r1 parent - blocks [b3,b5)", "r1 parent - blocks [b1,b3)");
+	expect_rule("6q reversed", text, "O6", "region r1 overlaps region r0");
+
+	/* Rule 6: a region numbered before the one around it has to have its slots and registers inside it, and its parent is still the one around it. */
+	edit_text(more, sibling, "func $main global () -> i32 {", "func $main global () -> i32 {\n  slot s0 size 4 align 4 local\n  slot s1 size 4 align 4 local");
+	edit_text(text, more, "r0 parent - blocks [b1,b3) slots [s0,s0)", "r0 parent - blocks [b2,b5) slots [s0,s1)");
+	edit_text(more, text, "r1 parent - blocks [b4,b6) slots [s0,s0)", "r1 parent - blocks [b1,b6) slots [s1,s2)");
+	expect_count("6w slots", more, "O6", 2, 2);
+	edit_text(text, sibling, "r0 parent - blocks [b1,b3)", "r0 parent - blocks [b2,b5)");
+	edit_text(more, text, "r1 parent - blocks [b4,b6)", "r1 parent - blocks [b1,b6)");
+	expect_count("6w parent", more, "O6", 1, 1);
+
+	/* Rule 6: slot ranges that touch but share no slot are apart. */
+	edit_text(more, sibling, "func $main global () -> i32 {", "func $main global () -> i32 {\n  slot s0 size 4 align 4 local\n  slot s1 size 4 align 4 local");
+	edit_text(text, more, "blocks [b1,b3) slots [s0,s0)", "blocks [b1,b3) slots [s0,s1)");
+	edit_text(more, text, "blocks [b4,b6) slots [s0,s0)", "blocks [b4,b6) slots [s1,s2)");
+	expect_clean("7n", more);
+
+	/* Rule 6: a nested region whose registers are not among its parent's. */
+	edit_text(text, nest, "vregs [v2,v6)", "vregs [v2,v5)");
+	edit_text(more, text, "vregs [v3,v5)", "vregs [v3,v6)");
+	expect_count("6r vregs", more, "O6", 1, 3);
 
 	/* Rule 6: a region that is not sound does not make a sibling overlap, and a parent that is not sound is not compared. */
 	join_lines(text, overlap_lines, sizeof(overlap_lines) / sizeof(overlap_lines[0]));
@@ -1521,7 +1604,8 @@ enum tweak {
 	TWEAK_PARENT_SELF,
 	TWEAK_BLOCK_OPERAND,
 	TWEAK_REGISTER_OUT_OF_TABLE,
-	TWEAK_GLOBAL_OPERAND
+	TWEAK_GLOBAL_OPERAND,
+	TWEAK_VREG_END_PAST
 };
 
 /* Changes the region of a fresh API function as the tweak says, verifies, and checks the rule, the words and the error count. */
@@ -1589,6 +1673,9 @@ check_tweak(
 	case TWEAK_GLOBAL_OPERAND:
 		region->num_threads = ir_opd_global(func->symbol, 0);
 		break;
+	case TWEAK_VREG_END_PAST:
+		region->vreg_end = func->vreg_count + 2;
+		break;
 	}
 
 	before = check_failures;
@@ -1633,6 +1720,8 @@ test_region_tweaks(void)
 	/* Rule 7: a clause operand is none, an immediate or a register. */
 	check_tweak("block operand", TWEAK_BLOCK_OPERAND, "O7", "num_threads is not a register, an immediate or none");
 	check_tweak("global operand", TWEAK_GLOBAL_OPERAND, "O7", "num_threads is not a register, an immediate or none");
+	/* Rule 11: the register end is at most the number the next register gets. */
+	check_tweak("register end past", TWEAK_VREG_END_PAST, "O11", "the register range is not sound");
 	check_tweak("register out of the table", TWEAK_REGISTER_OUT_OF_TABLE, "O7", "if_value is not an i32 register");
 }
 
