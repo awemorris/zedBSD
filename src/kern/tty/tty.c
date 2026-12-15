@@ -301,7 +301,7 @@ static struct tty_line console_line;
 
 /*
  * How many graphical owners (GPU display leases) hold the keyboard away from
- * the console (ws035-p097); the keyboard reaches the console at zero.
+ * the console; the keyboard reaches the console at zero.
  * Changed and read atomically.
  */
 static unsigned console_input_holds;
@@ -1816,6 +1816,126 @@ tty_pty_register(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Makes a serial port a terminal, /dev/ttyU<N>.
+ *
+ * Not implemented yet.
+ */
+int
+tty_port_register(
+	const struct tty_port_ops *ops,
+	void *port,
+	const struct tty_port_description *description,
+	struct tty_port **result)
+{
+	(void)ops;
+	(void)port;
+	(void)description;
+	(void)result;
+
+	/* Not implemented yet. */
+	return ENOSYS;
+}
+
+/*
+ * Reports the number N of a port's /dev/ttyU<N>.
+ *
+ * Not implemented yet.
+ */
+unsigned
+tty_port_number(
+	const struct tty_port *tp)
+{
+	(void)tp;
+
+	/* Not implemented yet. */
+	return 0;
+}
+
+/*
+ * Gives a port's driver the output written to its terminal.
+ *
+ * Not implemented yet.
+ */
+size_t
+tty_port_output_take(
+	struct tty_port *tp,
+	uint8_t *buffer,
+	size_t capacity)
+{
+	(void)tp;
+	(void)buffer;
+	(void)capacity;
+
+	/* Not implemented yet. */
+	return 0;
+}
+
+/*
+ * Runs bytes a port received through its terminal's line discipline.
+ *
+ * Not implemented yet.
+ */
+size_t
+tty_port_input(
+	struct tty_port *tp,
+	const uint8_t *bytes,
+	size_t count,
+	enum tty_line_error error)
+{
+	(void)tp;
+	(void)bytes;
+	(void)count;
+	(void)error;
+
+	/* Not implemented yet. */
+	return 0;
+}
+
+/*
+ * Tells a port's terminal the state of the modem lines the port reads.
+ *
+ * Not implemented yet.
+ */
+void
+tty_port_modem_status(
+	struct tty_port *tp,
+	unsigned lines)
+{
+	(void)tp;
+	(void)lines;
+
+	/* Not implemented yet. */
+}
+
+/*
+ * Takes a port from its driver and hangs its terminal up.
+ *
+ * Not implemented yet.
+ */
+void
+tty_port_withdraw(
+	struct tty_port *tp)
+{
+	(void)tp;
+
+	/* Not implemented yet. */
+}
+
+/*
+ * Removes the node of a withdrawn port.
+ *
+ * Not implemented yet.
+ */
+void
+tty_port_release(
+	struct tty_port *tp)
+{
+	(void)tp;
+
+	/* Not implemented yet. */
 }
 
 #ifdef KERN_TTY_TEST
@@ -4886,7 +5006,7 @@ pty_master_open(
 
 	/*
 	 * The slave belongs to the real user of whoever opens the master
-	 * (grantpt, BUG-098, ws035-p120), so that a person's program -- a terminal of the
+	 * (grantpt), so that a person's program -- a terminal of the
 	 * desktop -- can open the terminal it asked for.  Its group stays 0:
 	 * with mode 0620 the group may write to the terminal, and the
 	 * caller's own group would let its other members do that (Linux
@@ -4950,8 +5070,7 @@ pty_master_open(
 	/*
 	 * No size until the master's owner gives one (TIOCSWINSZ), as on other
 	 * systems: a program reading 0 columns uses COLUMNS or its own default,
-	 * not the console's size or a size left by the pair's previous life
-	 * (BUG-242).
+	 * not the console's size or a size left by the pair's previous life.
 	 */
 	kern_memset(&pair->slave.winsize, 0, sizeof(pair->slave.winsize));
 	pair->slave.session = 0;

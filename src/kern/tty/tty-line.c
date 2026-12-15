@@ -165,3 +165,26 @@ tty_line_fill_termios(
 		value->c_ospeed = current->baud;
 	}
 }
+
+/*
+ * Works out what value asks of a line that takes speeds from baud_min to
+ * baud_max.
+ *
+ * Not implemented yet.
+ */
+void
+tty_line_request_make_bounded(
+	const struct termios *value,
+	const struct tty_line_settings *current,
+	uint32_t baud_min,
+	uint32_t baud_max,
+	struct tty_line_request *request)
+{
+	(void)value;
+	(void)current;
+	(void)baud_min;
+	(void)baud_max;
+	(void)request;
+
+	/* Not implemented yet. */
+}

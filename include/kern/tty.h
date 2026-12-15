@@ -67,12 +67,30 @@ enum tty_line_error {
 	TTY_LINE_ERROR_OVERRUN
 };
 
+/*
+ * How a serial line holds back the sender at the other end, and is held
+ * back by it, in hardware.  TTY_LINE_FLOW_RTSCTS: the line lowers RTS
+ * while it has no room and sends only while CTS is raised.  Software flow
+ * control (IXON, IXOFF) is the terminal's own and is not a line setting.
+ */
+enum tty_line_flow {
+	TTY_LINE_FLOW_NONE,
+	TTY_LINE_FLOW_RTSCTS
+};
+
 /* The shape and speed of a serial line. */
 struct tty_line_settings {
 	unsigned char_bits;
 	unsigned stop_bits;
 	enum tty_line_parity parity;
 	uint32_t baud;
+
+	/*
+	 * The hardware flow control.  A console's serial line has none: the
+	 * terminal layer reports TTY_LINE_FLOW_NONE for it whatever its
+	 * driver wrote here.
+	 */
+	enum tty_line_flow flow;
 };
 
 /* The items of struct tty_line_settings, as bits. */
@@ -80,6 +98,7 @@ struct tty_line_settings {
 #define TTY_LINE_ITEM_STOP_BITS	0x2U
 #define TTY_LINE_ITEM_PARITY	0x4U
 #define TTY_LINE_ITEM_BAUD	0x8U
+#define TTY_LINE_ITEM_FLOW	0x10U
 
 /*
  * What the driver of the console's serial line does for the terminal.
@@ -142,6 +161,310 @@ tty_console_line_open(void);
 /* Counts a close of the console or one of its terminals. */
 void
 tty_console_line_close(void);
+
+/*
+ * The modem lines of a serial port, as bits.  The values are those of the
+ * TIOCM_ bits that <termios.h> names, so that the two need no table.
+ * DTR and RTS are driven by the computer; CTS, DCD, RI and DSR are read.
+ *
+ * Values referenced: FreeBSD 15.0 sys/sys/ttycom.h and Linux 7.2
+ * include/uapi/asm-generic/termios.h (TIOCM_DTR, TIOCM_RTS, TIOCM_CTS,
+ * TIOCM_CAR, TIOCM_RNG, TIOCM_DSR), which agree.
+ */
+#define TTY_MODEM_DTR		0x002U
+#define TTY_MODEM_RTS		0x004U
+#define TTY_MODEM_CTS		0x020U
+#define TTY_MODEM_DCD		0x040U
+#define TTY_MODEM_RI		0x080U
+#define TTY_MODEM_DSR		0x100U
+#define TTY_MODEM_OUTPUTS	(TTY_MODEM_DTR | TTY_MODEM_RTS)
+#define TTY_MODEM_INPUTS	(TTY_MODEM_CTS | TTY_MODEM_DCD | TTY_MODEM_RI | TTY_MODEM_DSR)
+
+/*
+ * The most serial ports at once, /dev/ttyU0 to /dev/ttyU15.  The memory of
+ * a port, once made, is kept for the next port of the same number.
+ */
+#define TTY_PORT_MAX		16U
+
+/*
+ * The node of a serial port: its name's stem (the port's number follows
+ * it), the device number of /dev/ttyU0 (the minor number is the port's
+ * number), and the node's mode and group (dialer).
+ */
+#define TTY_PORT_NAME		"ttyU"
+#define TTY_PORT_DEVICE_BASE	0x001c0000U
+#define TTY_PORT_NODE_MODE	0660U
+#define TTY_PORT_NODE_GROUP	68U
+
+/*
+ * The bytes written to a port and not yet taken by its driver that the
+ * port holds; a writer waits for room beyond them.
+ */
+#define TTY_PORT_OUTPUT_MAX	4096U
+
+/* What a port's driver can do, beyond the line settings every port takes. */
+#define TTY_PORT_CAN_BREAK	0x1U	/* sends a break */
+#define TTY_PORT_CAN_RTSCTS	0x2U	/* takes TTY_LINE_FLOW_RTSCTS */
+
+/*
+ * A serial port made a terminal by tty_port_register().
+ *
+ * The terminal layer owns it: the driver holds the pointer from the
+ * registration until tty_port_release(), and the memory is never freed,
+ * since a process may keep the terminal as its controlling terminal.
+ */
+struct tty_port;
+
+/*
+ * A port as its driver describes it at registration.  Copied: the driver
+ * need not keep it, nor the strings it points to.
+ */
+struct tty_port_description {
+	/*
+	 * The driver's name, for the log, such as "usb-pl2303"; not NULL.
+	 * Cut at 15 characters.
+	 */
+	const char *driver;
+
+	/*
+	 * What the port is and where, for the log, such as "PL2303 HX at
+	 * usb1 port 2"; NULL for nothing.  Cut at 47 characters.
+	 */
+	const char *detail;
+
+	/* The lowest speed the port takes, in bits per second: 1 or more. */
+	uint32_t baud_min;
+
+	/* The highest speed the port takes: baud_min or more. */
+	uint32_t baud_max;
+
+	/* What the port can do: TTY_PORT_CAN_ bits. */
+	unsigned capabilities;
+};
+
+/*
+ * What a serial port's driver does for its terminal.
+ *
+ * port is the pointer the driver registered.  open, close, set, modem,
+ * set_break and drain are called from process context with no spinlock
+ * held, one at a time for a port (the terminal holds the port's mutex),
+ * and may sleep.  output_ready, send_control and input_room never sleep,
+ * may be called at any time from any thread with no spinlock of the
+ * terminal held, also from inside the driver's own call of
+ * tty_port_input() or tty_port_output_take(), and may run at the same
+ * time as one of the sleeping operations.  None of them is called once
+ * tty_port_withdraw() has returned.  Every operation is present (none is
+ * NULL).
+ */
+struct tty_port_ops {
+	/*
+	 * Readies the hardware on the first open: every item of settings is
+	 * applied, actual reports what the hardware took (as set does), and
+	 * input starts.  The modem lines are left down; the terminal raises
+	 * them afterwards.  Returns 0, or EIO when the hardware does not
+	 * answer (the open fails with that error and close is not called).
+	 */
+	int (*open)(void *port, const struct tty_line_settings *settings, struct tty_line_settings *actual);
+
+	/*
+	 * Stops input and quiets the hardware after the last close.  The
+	 * output was drained before.  Called once for each open that
+	 * succeeded.
+	 */
+	void (*close)(void *port);
+
+	/*
+	 * Changes the items named in items (TTY_LINE_ITEM_ bits, FLOW
+	 * included) to their values in wanted, once the transmitter has sent
+	 * what it holds, and reports in actual every item as the hardware now
+	 * has it.  An item the hardware cannot take is left as it was.
+	 * Returns the items it changed.
+	 */
+	unsigned (*set)(void *port, const struct tty_line_settings *wanted, unsigned items, struct tty_line_settings *actual);
+
+	/*
+	 * Raises the TTY_MODEM_OUTPUTS bits of set and drops those of clear;
+	 * a bit in both is dropped.  Other bits are ignored.  Returns 0, or
+	 * EIO when the hardware does not answer.
+	 */
+	int (*modem)(void *port, unsigned set, unsigned clear);
+
+	/*
+	 * Starts a break when on is nonzero and ends it otherwise.  Returns
+	 * 0, ENOTSUP for a port without TTY_PORT_CAN_BREAK, or EIO.
+	 */
+	int (*set_break)(void *port, int on);
+
+	/*
+	 * Waits a bounded time until what the driver took has left the wire.
+	 * Returns 0, or ETIMEDOUT when the time ran out first.
+	 */
+	int (*drain)(void *port);
+
+	/* Tells the driver that tty_port_output_take() has bytes for it. */
+	void (*output_ready)(void *port);
+
+	/*
+	 * Sends one flow-control byte (VSTOP, VSTART) ahead of the output not
+	 * yet sent.  A byte not yet sent is replaced by the next one.
+	 */
+	void (*send_control)(void *port, uint8_t byte);
+
+	/*
+	 * Tells the driver that the terminal has room again after
+	 * tty_port_input() took fewer bytes than it was offered.
+	 */
+	void (*input_room)(void *port);
+};
+
+/*
+ * Makes a serial port a terminal, /dev/ttyU<N> with N the lowest free
+ * number, and logs it.
+ *
+ * Input: ops, the driver's operations, kept until the withdrawal; port,
+ * the driver's pointer handed back to ops (may be NULL); description,
+ * copied; result, where the port goes.  None but port may be NULL.
+ * Output: 0 and *result on success; on an error nothing is registered and
+ * *result is not written.
+ * Precondition: process context, no spinlock held.
+ * Errors: EINVAL for a NULL argument, a NULL driver name, or a
+ * description with baud_min of 0 or above baud_max; ENOSPC when
+ * TTY_PORT_MAX ports are in use (a withdrawn port whose files are still
+ * open counts); ENOMEM; or the error of registering the node.
+ * Reference: POSIX.1-2024 XBD 11.1 (General Terminal Interface).
+ * Untrusted input: none; the description comes from the driver.
+ */
+int
+tty_port_register(
+	const struct tty_port_ops *ops,
+	void *port,
+	const struct tty_port_description *description,
+	struct tty_port **result);
+
+/*
+ * Reports N of /dev/ttyU<N>, 0 to TTY_PORT_MAX - 1.
+ *
+ * Input: tp, a registered port not yet released; not NULL.
+ * Output: the number; nothing is written.
+ * Precondition: none; any context.
+ * Errors: none.
+ * Untrusted input: none.
+ */
+unsigned
+tty_port_number(
+	const struct tty_port *tp);
+
+/*
+ * Gives the driver the output written to the terminal, the oldest bytes
+ * first, and wakes the writers waiting for room.
+ *
+ * Input: tp, a registered port; buffer, room for capacity bytes (may be
+ * NULL only when capacity is 0); capacity, any size.
+ * Output: the bytes copied into buffer, and their number, which is 0 when
+ * none is waiting, while output is stopped (IXON, TCOOFF), and after the
+ * withdrawal.  The bytes returned are no longer the terminal's.
+ * Precondition: process context, no spinlock of the driver held.
+ * Errors: none.
+ * Untrusted input: none.
+ */
+size_t
+tty_port_output_take(
+	struct tty_port *tp,
+	uint8_t *buffer,
+	size_t capacity);
+
+/*
+ * Runs received bytes through the terminal's line discipline, one at a
+ * time, and reports how many it took.
+ *
+ * A byte is taken only when the input queue surely has room for all it
+ * may become (TTY_PORT_INPUT_COST_MAX bytes, and in canonical mode one
+ * more for the line's end), so a byte taken is never dropped for want of
+ * room.  It stops at the first byte that does not fit while a reader will
+ * make room (a raw queue, a canonical queue holding a completed line),
+ * and then calls the driver's input_room once room has come, which may be
+ * before it returns.  A canonical queue that is full without a completed
+ * line takes the bytes and lets the line discipline drop them, as a
+ * console does, since no reader would ever make room.  While no file is
+ * open, and after the withdrawal, every byte is taken and dropped.
+ *
+ * Input: tp, a registered port; bytes, count received bytes (may be NULL
+ * only when count is 0); error, what the hardware reported for every one
+ * of them (TTY_LINE_ERROR_NONE for none).
+ * Output: the number of bytes taken, 0 to count; the rest are the
+ * driver's to offer again after input_room.
+ * Precondition: process context, no spinlock of the driver held.  It may
+ * echo, so it may call the driver's output_ready and send_control.
+ * Errors: none.
+ * Reference: POSIX.1-2024 XBD 11.1.5, 11.1.6 and 11.2.2 (input
+ * processing, canonical and non-canonical mode, IGNPAR and PARMRK).
+ * Untrusted input: the bytes are the remote end's; any value is a byte
+ * of data, and the count is bounded by count.
+ */
+size_t
+tty_port_input(
+	struct tty_port *tp,
+	const uint8_t *bytes,
+	size_t count,
+	enum tty_line_error error);
+
+/*
+ * Tells the terminal the state of the modem lines the port reads.
+ *
+ * A rise of DCD wakes the opens waiting for the carrier; a fall while
+ * CLOCAL is clear hangs the terminal up.
+ *
+ * Input: tp, a registered port; lines, the TTY_MODEM_INPUTS bits now
+ * raised (other bits are ignored).
+ * Output: none.
+ * Precondition: process context, no spinlock of the driver held.
+ * Errors: none.
+ * Reference: POSIX.1-2024 XBD 11.1.10 (Modem Disconnect), XBD 11.2.4
+ * (CLOCAL).
+ * Untrusted input: lines come from the hardware; any value is valid.
+ */
+void
+tty_port_modem_status(
+	struct tty_port *tp,
+	unsigned lines);
+
+/*
+ * Takes the port from its driver, for a device that is gone or going.
+ *
+ * It hangs the terminal up (SIGHUP and SIGCONT to the foreground group of
+ * its session, which loses the terminal), wakes every sleeper, and returns
+ * once no operation of the driver is running or will be called.  The node
+ * stays until tty_port_release(); its open files read 0 and fail writes
+ * and ioctls with EIO.
+ *
+ * Input: tp, a registered port not withdrawn before; not NULL.
+ * Output: none.
+ * Precondition: process context, no spinlock held, and not from inside an
+ * operation of the port's driver.  It may sleep for as long as a running
+ * sleeping operation takes.
+ * Errors: none.
+ * Reference: POSIX.1-2024 XBD 11.1.10 (Modem Disconnect).
+ * Untrusted input: none.
+ */
+void
+tty_port_withdraw(
+	struct tty_port *tp);
+
+/*
+ * Removes the node of a withdrawn port and logs it.
+ *
+ * tp is not used by the driver afterwards; the number becomes free once
+ * every file of the port is closed.
+ *
+ * Input: tp, a port withdrawn by tty_port_withdraw(); not NULL.
+ * Output: none.
+ * Precondition: process context, no spinlock held.
+ * Errors: none.
+ * Untrusted input: none.
+ */
+void
+tty_port_release(
+	struct tty_port *tp);
 
 unsigned
 tty_vt_count(void);
