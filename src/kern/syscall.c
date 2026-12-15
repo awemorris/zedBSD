@@ -6283,8 +6283,16 @@ sys_atomic_call(
 	 * including shared mappings seen at different virtual addresses by
 	 * two processes.  Pins make every backing page resident before the
 	 * transaction starts.
+	 *
+	 * The full barriers right after the lock and right before the unlock
+	 * make every libcall operation a full fence on both sides, which is
+	 * what a seq_cst operation needs.  The mutex alone is only acquire and
+	 * release; without the barrier an inline seq_cst store of the caller
+	 * can still sit in its store buffer while this operation reads the
+	 * object (store to load reordering, BUG-853).
 	 */
 	mutex_lock(&user_atomic_lock);
+	hal_mb();
 
 	/* Runs the requested operation with the objects pinned and the lock held. */
 	switch (operation) {
@@ -6311,6 +6319,7 @@ sys_atomic_call(
 		break;
 	}
 
+	hal_mb();
 	mutex_unlock(&user_atomic_lock);
 
 /* Releases the pins and reports the outcome, or the comparison result. */

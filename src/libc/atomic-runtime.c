@@ -97,6 +97,7 @@ zed_atomic_load(
 	void *result,
 	int order)
 {
+	/* The kernel operation is a full fence on both sides; order is not read. */
 	(void)order;
 #if defined(HAL_ARCH_I386)
 	/*
@@ -133,6 +134,7 @@ zed_atomic_store(
 	const void *desired,
 	int order)
 {
+	/* The kernel operation is a full fence on both sides; order is not read. */
 	(void)order;
 	(void)atomic_call(KERN_ATOMIC_STORE, object,
 			  (void *)(uintptr_t)desired, NULL, size);
@@ -153,6 +155,7 @@ zed_atomic_exchange(
 	void *result,
 	int order)
 {
+	/* The kernel operation is a full fence on both sides; order is not read. */
 	(void)order;
 	(void)atomic_call(KERN_ATOMIC_EXCHANGE, object,
 			  (void *)(uintptr_t)desired, result, size);
@@ -176,6 +179,7 @@ zed_atomic_compare_exchange(
 {
 	bool function_result;
 
+	/* The kernel operation is a full fence on both sides; orders are not read. */
 	(void)success_order;
 	(void)failure_order;
 
