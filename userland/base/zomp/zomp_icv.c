@@ -904,17 +904,28 @@ trim_span(
 {
 	const char *start;
 	const char *stop;
+	int blank;
 
 	start = *begin;
 	stop = *end;
 
 	/* Drops leading white space. */
-	while (start < stop && is_blank(*start))
+	while (start < stop) {
+		blank = is_blank(*start);
+		if (blank == 0)
+			break;
+
 		start++;
+	}
 
 	/* Drops trailing white space. */
-	while (stop > start && is_blank(stop[-1]))
+	while (stop > start) {
+		blank = is_blank(stop[-1]);
+		if (blank == 0)
+			break;
+
 		stop--;
+	}
 
 	/* Hands the narrowed range back. */
 	*begin = start;
@@ -999,6 +1010,7 @@ parse_int32(
 	int ok;
 
 	/* Reads the digits. */
+	number = 0;
 	ok = parse_unsigned(begin, end, &number);
 	if (ok == 0)
 		return 0;
@@ -1202,6 +1214,7 @@ parse_stacksize(
 	uint64_t multiplier;
 	uint64_t total;
 	char unit;
+	int blank;
 	int ok;
 
 	begin = text;
@@ -1212,6 +1225,7 @@ parse_stacksize(
 	cursor = begin;
 	while (cursor < end && *cursor >= '0' && *cursor <= '9')
 		cursor++;
+	number = 0;
 	ok = parse_unsigned(begin, cursor, &number);
 	if (ok == 0)
 		return 0;
@@ -1221,8 +1235,13 @@ parse_stacksize(
 		return 0;
 
 	/* Takes the unit after optional blanks; none means kilobytes. */
-	while (cursor < end && is_blank(*cursor))
+	while (cursor < end) {
+		blank = is_blank(*cursor);
+		if (blank == 0)
+			break;
+
 		cursor++;
+	}
 	multiplier = 1024;
 	if (cursor < end) {
 		unit = lower_ascii(*cursor);
@@ -1389,9 +1408,16 @@ static void
 cursor_skip_blanks(
 	struct cursor *cursor)
 {
+	int blank;
+
 	/* Skips the blanks that may stand between the tokens. */
-	while (cursor->position < cursor->end && is_blank(*cursor->position))
+	while (cursor->position < cursor->end) {
+		blank = is_blank(*cursor->position);
+		if (blank == 0)
+			break;
+
 		cursor->position++;
+	}
 }
 
 /*

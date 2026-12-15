@@ -700,6 +700,17 @@ test_good_values(void)
 	good_load(&global, "OMP_NUM_THREADS", "2147483647", 8);
 	CHECK_I64(global.initial.nthreads[0], 2147483647);
 
+	/* Every kind of white space of the C locale surrounds a number: blank, tab, newline, \v, \f, \r. */
+	good_load(&global, "OMP_NUM_THREADS", " \t\n\v\f\r5\r\f\v\n\t ", 8);
+	CHECK_U64(global.initial.nthreads_count, 1);
+	CHECK_I64(global.initial.nthreads[0], 5);
+	good_load(&global, "OMP_THREAD_LIMIT", "\v3", 8);
+	CHECK_I64(global.initial.thread_limit, 3);
+	good_load(&global, "OMP_THREAD_LIMIT", "4\f", 8);
+	CHECK_I64(global.initial.thread_limit, 4);
+	good_load(&global, "OMP_THREAD_LIMIT", "\r6", 8);
+	CHECK_I64(global.initial.thread_limit, 6);
+
 	/* OMP_SCHEDULE (21.2.1): [modifier:]kind[, chunk]. */
 	good_load(&global, "OMP_SCHEDULE", "dynamic,3", 8);
 	CHECK_U64(global.initial.run_sched, ZOMP_SCHED_DYNAMIC);
@@ -911,6 +922,10 @@ test_malformed_values(void)
 	expect_malformed("OMP_MAX_ACTIVE_LEVELS", "-1");
 	expect_malformed("OMP_MAX_ACTIVE_LEVELS", "x");
 	expect_malformed("OMP_DEFAULT_DEVICE", "-1");
+	expect_malformed("OMP_DEFAULT_DEVICE", "99999999999999999999999");
+	expect_malformed("OMP_DEFAULT_DEVICE", "18446744073709551616");
+	expect_malformed("OMP_MAX_ACTIVE_LEVELS", "18446744073709551616");
+	expect_malformed("OMP_MAX_TASK_PRIORITY", "2147483648");
 	expect_malformed("OMP_DEFAULT_DEVICE", "x");
 	expect_malformed("OMP_MAX_TASK_PRIORITY", "-1");
 	expect_malformed("OMP_NUM_TEAMS", "0");
