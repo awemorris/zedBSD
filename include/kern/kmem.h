@@ -27,6 +27,9 @@ void
 kern_free(
 	void *pointer);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The heap's report, which only the kernel reads. */
+
 struct kern_memory_stats {
 	size_t heap_fixed;
 	size_t heap_current;
@@ -39,5 +42,6 @@ struct kern_memory_stats {
 void
 kern_memory_get_stats(
 	struct kern_memory_stats *stats);
+#endif
 
 #endif

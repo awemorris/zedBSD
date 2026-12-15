@@ -12,21 +12,29 @@
 #ifndef KERN_KERN_THREAD_H
 #define KERN_KERN_THREAD_H
 
-#include <kern/sched.h>
-#include <kern/desktop-balancer-policy.h>
+#include <kern/atomic.h>
+#include <kern/sched-priority.h>
 #include <kern/types.h>
 #include <kern/waitq.h>
-#include <kern/wait-summary.h>
-#include <kern/atomic.h>
-#include <kern/signal.h>
 #include <uapi/signal.h>
 #include <uapi/types.h>
 #include <stdint.h>
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+#include <kern/sched.h>
+#include <kern/desktop-balancer-policy.h>
+#include <kern/wait-summary.h>
+#include <kern/signal.h>
+#endif
 
 struct poll_waiter;
 struct process;
 struct spinlock;
 struct ucred;
+struct thread;
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The thread object, which only the kernel reads; drivers hold a pointer. */
 
 #define THREAD_FLAG_IDLE	0x00000001U
 /* How deep signal handlers nest on one thread. */
@@ -239,18 +247,12 @@ struct thread {
 };
 
 extern struct thread thread0;
+#endif
 
 struct thread *
 thread_current(void);
 
 #define curthread	(thread_current())
-
-int
-thread_create(
-	struct process *process,
-	uintptr_t entry,
-	uintptr_t user_sp,
-	struct thread **result);
 
 int
 thread_abort_new(
@@ -263,21 +265,6 @@ kthread_create(
 	int priority,
 	struct thread **result);
 
-int
-thread_prepare_secondaries(
-	unsigned cpu_count);
-
-void
-thread_attach_secondaries(void);
-
-/*
- * Makes the current machine-layer task of a secondary CPU its idle thread.
- * Called once on that CPU as it comes up.
- */
-void
-thread_init_secondary(
-	kern_cpu_id_t cpu);
-
 void
 thread_start(
 	struct thread *thread);
@@ -289,14 +276,6 @@ thread_ref(
 void
 thread_release(
 	struct thread *thread);
-
-void
-thread_sched_retired(
-	struct thread *thread);
-
-void
-thread_exit(
-	int status) __attribute__((noreturn));
 
 int
 thread_wait(
@@ -508,6 +487,39 @@ kern_thread_bind_cpu(
 	struct thread *thread,
 	kern_cpu_id_t cpu);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The thread core's own calls, which only the kernel uses. */
+
+int
+thread_create(
+	struct process *process,
+	uintptr_t entry,
+	uintptr_t user_sp,
+	struct thread **result);
+
+int
+thread_prepare_secondaries(
+	unsigned cpu_count);
+
+void
+thread_attach_secondaries(void);
+
+/*
+ * Makes the current machine-layer task of a secondary CPU its idle thread.
+ * Called once on that CPU as it comes up.
+ */
+void
+thread_init_secondary(
+	kern_cpu_id_t cpu);
+
+void
+thread_sched_retired(
+	struct thread *thread);
+
+void
+thread_exit(
+	int status) __attribute__((noreturn));
+
 /*
  * Records where the current thread is about to sleep.
  *
@@ -546,5 +558,6 @@ thread_wait_end(
 	if (recorded != 0)
 		thread->wait_pc = 0U;
 }
+#endif
 
 #endif

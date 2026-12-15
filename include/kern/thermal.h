@@ -41,18 +41,6 @@ struct kern_thermal_sensor;
  * given it writes nothing.
  */
 
-/* The domain argument of a ceiling that stands for every domain. */
-#define KERN_THERMAL_DOMAIN_ALL			0xffffffffU
-
-/* A ceiling, in permille, that does not cut anything. */
-#define KERN_THERMAL_LIMIT_NONE			1000U
-
-/* The ioctl numbers each part of /dev/thermal owns. */
-#define KERN_THERMAL_IOCTL_CORE_FIRST		1U
-#define KERN_THERMAL_IOCTL_CORE_LAST		31U
-#define KERN_THERMAL_IOCTL_CPU_FIRST		32U
-#define KERN_THERMAL_IOCTL_CPU_LAST		63U
-
 /*
  * One strategy as the core hands it to a receiver.  The three axes are
  * 0..KERN_THERMAL_AXIS_MAX for MANUAL, where 100 is the most of the thing
@@ -137,16 +125,6 @@ struct kern_thermal_meter_ops {
 	int (*read)(void *context, uint64_t *count);
 };
 
-/* Handles one ioctl of /dev/thermal in a registered range. */
-typedef int (*kern_thermal_ioctl_t)(struct file *file, unsigned long request, uintptr_t argument);
-
-/*
- * Brings the thermal core up.  Registrations made before it are kept and
- * served once it runs.
- */
-void
-kern_thermal_init(void);
-
 /*
  * Registers a receiver of the strategy and of the thermal ceiling.
  *
@@ -159,16 +137,6 @@ kern_thermal_receiver_register(
 	const char *name,
 	const struct kern_thermal_receiver_ops *ops,
 	void *context);
-
-/*
- * Registers the handler of a range of /dev/thermal's ioctl numbers.
- * Thread context.  Returns 0, EINVAL, EBUSY for an overlap, or ENOSPC.
- */
-int
-kern_thermal_ioctl_range_register(
-	unsigned first,
-	unsigned last,
-	kern_thermal_ioctl_t handler);
 
 /* Registers a temperature sensor; the name is copied.  Thread context. */
 int
@@ -210,6 +178,41 @@ kern_thermal_meter_register(
 	uint32_t kind,
 	const struct kern_thermal_meter_ops *ops,
 	void *context);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The thermal core's own calls and numbers, which only the kernel uses. */
+
+/* The domain argument of a ceiling that stands for every domain. */
+#define KERN_THERMAL_DOMAIN_ALL			0xffffffffU
+
+/* A ceiling, in permille, that does not cut anything. */
+#define KERN_THERMAL_LIMIT_NONE			1000U
+
+/* The ioctl numbers each part of /dev/thermal owns. */
+#define KERN_THERMAL_IOCTL_CORE_FIRST		1U
+#define KERN_THERMAL_IOCTL_CORE_LAST		31U
+#define KERN_THERMAL_IOCTL_CPU_FIRST		32U
+#define KERN_THERMAL_IOCTL_CPU_LAST		63U
+
+/* Handles one ioctl of /dev/thermal in a registered range. */
+typedef int (*kern_thermal_ioctl_t)(struct file *file, unsigned long request, uintptr_t argument);
+
+/*
+ * Brings the thermal core up.  Registrations made before it are kept and
+ * served once it runs.
+ */
+void
+kern_thermal_init(void);
+
+/*
+ * Registers the handler of a range of /dev/thermal's ioctl numbers.
+ * Thread context.  Returns 0, EINVAL, EBUSY for an overlap, or ENOSPC.
+ */
+int
+kern_thermal_ioctl_range_register(
+	unsigned first,
+	unsigned last,
+	kern_thermal_ioctl_t handler);
 
 /*
  * Posts an event to the readers of /dev/thermal.  Thread context; takes
@@ -256,5 +259,6 @@ kern_thermal_shutdown_claim(void);
  */
 int
 kern_thermal_device_register(void);
+#endif
 
 #endif

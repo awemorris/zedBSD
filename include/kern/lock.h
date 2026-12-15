@@ -122,9 +122,6 @@ spin_unlock_irqrestore(
 	struct spinlock *lock,
 	unsigned long enabled);
 
-void
-lock_cpus_start(void);
-
 int
 mutex_init(
 	struct mutex *mutex,
@@ -173,5 +170,11 @@ rwlock_wunlock(
 int
 rwlock_wowned(
 	struct rwlock *lock);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The lock core's own call, which only the kernel uses. */
+void
+lock_cpus_start(void);
+#endif
 
 #endif

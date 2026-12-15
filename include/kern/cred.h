@@ -12,15 +12,32 @@
 #include <uapi/limits.h>
 #include <uapi/types.h>
 
+struct inode;
+
+struct process;
+
+/*
+ * Tells whether the calling process runs with superuser privilege.
+ *
+ * Output: 1 when the effective user of the calling thread's credential is
+ * root, 0 when it is not, and 0 when the calling thread has no credential.
+ *
+ * Precondition: any context that has a current thread; no lock is taken.  No
+ * reference is kept, so the answer is for this moment only.
+ *
+ * Errors: none.
+ */
+int
+kern_caller_is_superuser(void);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The credential and the access checks, which only the kernel uses. */
+
 #define KERN_NGROUPS_MAX	16U
 
 #if !KERN_UAPI_HOST_LIBC
 _Static_assert(KERN_NGROUPS_MAX == NGROUPS_MAX, "NGROUPS_MAX of <limits.h> is the kernel's");
 #endif
-
-struct inode;
-
-struct process;
 
 struct ucred {
 	refcount_t refs;
@@ -74,20 +91,6 @@ cred_may_trace(
 	const struct ucred *tracer,
 	const struct ucred *target,
 	unsigned target_set_id);
-
-/*
- * Tells whether the calling process runs with superuser privilege.
- *
- * Output: 1 when the effective user of the calling thread's credential is
- * root, 0 when it is not, and 0 when the calling thread has no credential.
- *
- * Precondition: any context that has a current thread; no lock is taken.  No
- * reference is kept, so the answer is for this moment only.
- *
- * Errors: none.
- */
-int
-kern_caller_is_superuser(void);
 
 const struct ucred *
 cred_current(void);
@@ -199,5 +202,6 @@ vfs_removexattr(
 	struct inode *inode,
 	const struct ucred *cred,
 	const char *name);
+#endif
 
 #endif
