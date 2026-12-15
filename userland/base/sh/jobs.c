@@ -273,7 +273,8 @@ sh_spawn(
  * job control it joins the job's process group, and without job control it
  * ignores the interrupt and quit signals of the terminal.  actions (or NULL)
  * gives it its descriptors.  Returns the child's pid, or -1 when the
- * program could not be started this way (the caller forks instead).
+ * program could not be started this way (the caller forks instead), with
+ * errno saying why (ENOMEM and E2BIG are not cured by forking).
  */
 pid_t
 sh_spawn_background(
@@ -284,6 +285,7 @@ sh_spawn_background(
 {
 	pid_t child;
 
+	errno = 0;
 	child = spawn_process(path, argv, memory, actions, 1);
 
 	/* Succeeded, or -1 for the caller to fork. */
@@ -320,15 +322,19 @@ spawn_process(
 
 	/* Only a job's process starts this way. */
 	job = memory;
-	if (job == NULL)
+	if (job == NULL) {
+		errno = EINVAL;
 		return -1;
+	}
 
 	/* With job control, a foreground command of no actions takes the terminal. */
 	own = 0;
 	if (!background && job_control && actions == NULL) {
 		error = sh_spawn_actions_init(&own_actions);
-		if (error != 0)
+		if (error != 0) {
+			errno = error;
 			return -1;
+		}
 		own = 1;
 		actions = &own_actions;
 	}
@@ -341,6 +347,7 @@ spawn_process(
 	if (error != 0) {
 		if (own)
 			(void)posix_spawn_file_actions_destroy(&own_actions);
+		errno = error;
 		return -1;
 	}
 
@@ -351,8 +358,12 @@ spawn_process(
 	 * A background command without job control is not interrupted from the
 	 * terminal.  The shell ignores the two signals for the length of the
 	 * spawn, which the program inherits across exec; the signals are
-	 * blocked meanwhile and the program gets the shell's own mask, so one
-	 * that arrives for the shell is handled when it is put back.
+	 * blocked meanwhile and the program gets the shell's own mask.  One
+	 * that arrives before the block is the shell's; one that arrives
+	 * while it is blocked waits and is dropped when the shell ignores it
+	 * (the ignore discards a pending signal, as POSIX says), and one that
+	 * arrives while it is ignored is dropped too.  The shell can lose an
+	 * interrupt from the terminal in that short time, and no more.
 	 */
 	quiet = background && !job_control;
 	armed = 0;
@@ -405,8 +416,10 @@ spawn_process(
 	(void)posix_spawnattr_destroy(&attributes);
 	if (own)
 		(void)posix_spawn_file_actions_destroy(&own_actions);
-	if (error != 0)
+	if (error != 0) {
+		errno = error;
 		return -1;
+	}
 
 	/* The job's first process leads its group, as with fork. */
 	if (job_control && job->group == 0)

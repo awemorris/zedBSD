@@ -142,6 +142,9 @@ static pid_t pipeline_spawn(struct sh_node *node, int input, int output, int oth
 static int word_is_pure(const struct sh_token *word);
 static pid_t background_spawn(struct sh_node *node, void *job);
 static int assignment_is_readonly(const char *assignment);
+static int assignment_is_hooked(const char *assignment);
+static int spawn_takes_redirection(const struct sh_redirection *redirection);
+static int file_is_program(const char *path);
 static int words_are_pure(struct sh_node *node);
 static char *join_operands(struct word_list *arguments);
 static int unset_trial_eval(struct word_list *arguments, struct sh_node *subshell, int *status, int depth);
@@ -2170,13 +2173,14 @@ eval_background(
 
 /*
  * Starts a simple command in the background with posix_spawn, when it is a
- * program and nothing more: its words, its assignments and the targets of its
- * redirections expand the same in this shell as in a subshell, without
- * changing anything and without failing, and no here-document is needed.  The
- * redirections are applied in the shell around the spawn, as a foreground
- * command's are, and the assignments are exported to the program alone.
- * Returns the child, or -1 when the command must run in a forked subshell
- * (nothing has run then, and nothing is left changed).
+ * program and nothing more: its words and its assignments expand the same in
+ * this shell as in a subshell, without changing anything and without failing,
+ * and its redirections only copy or close descriptors (one that opens a
+ * file may wait, as a FIFO's does, and the shell must not wait with it).
+ * The redirections are applied in the shell around the spawn, as a
+ * foreground command's are, and the assignments are exported to the program
+ * alone.  Returns the child, or -1 when the command must run in a forked
+ * subshell (nothing has run then, and nothing is left changed).
  */
 static pid_t
 background_spawn(
@@ -2223,15 +2227,12 @@ background_spawn(
 			return -1;
 	}
 
-	/* Every redirection is a file or a descriptor, with a target of the same kind. */
+	/* Every redirection copies or closes a descriptor; one that opens a file is the subshell's. */
 	stdin_given = 0;
 	for (redirection = node->redirections;
 	     redirection != NULL;
 	     redirection = redirection->next) {
-		if (redirection->op == SH_REDIR_HEREDOC ||
-		    redirection->op == SH_REDIR_HERESTRING)
-			return -1;
-		pure = word_is_pure(redirection->word);
+		pure = spawn_takes_redirection(redirection);
 		if (!pure)
 			return -1;
 		if (redirection->descriptor == 0)
@@ -2251,7 +2252,7 @@ background_spawn(
 		return -1;
 	}
 
-	/* Expands the assignments; a read-only name is the subshell's error to report. */
+	/* Expands the assignments; a read-only name is the subshell's error to report, and one the shell watches is not changed here. */
 	assignments = sh_temp_own(sh_malloc((assignment_count + 1U) *
 					    sizeof(*assignments)));
 	search_path_value = NULL;
@@ -2261,7 +2262,8 @@ background_spawn(
 		compare = strncmp(assignments[index], "PATH=", 5);
 		if (compare == 0)
 			search_path_value = assignments[index] + 5;
-		if (assignment_is_readonly(assignments[index])) {
+		if (assignment_is_readonly(assignments[index]) ||
+		    assignment_is_hooked(assignments[index])) {
 			sh_temp_release(mark);
 			return -1;
 		}
@@ -2272,6 +2274,13 @@ background_spawn(
 	sh_find_command(arguments.words[0], SH_FIND_NO_REMEMBER,
 			search_path_value, &entry);
 	if (entry.kind != SH_COMMAND_EXTERNAL) {
+		sh_temp_release(mark);
+		return -1;
+	}
+
+	/* A file the system will not run is a script for the subshell, before any redirection is applied. */
+	pure = file_is_program(entry.path);
+	if (!pure) {
 		sh_temp_release(mark);
 		return -1;
 	}
@@ -2319,14 +2328,125 @@ background_spawn(
 
 	/* Starts the program; one that could not be started is left to a fork. */
 	child = sh_spawn_background(entry.path, arguments.words, job, given);
+	error = errno;
 	sh_var_local_unwind(saved);
 	sh_redirect_pop();
 	if (given != NULL)
 		(void)posix_spawn_file_actions_destroy(&actions);
+
+	/*
+	 * A program the system has no memory for, or no room in its arguments
+	 * and environment for, is not started any better in a copy of the
+	 * shell, which needs more memory than the spawn: it is reported as it is.
+	 */
+	if (child < 0 && error == ENOMEM)
+		sh_error("%s: %s", arguments.words[0], strerror(error));
+	if (child < 0 && error == E2BIG) {
+		sh_warn("%s: %s", arguments.words[0], strerror(error));
+		sh_temp_release(mark);
+		child = sh_fork(SH_FORK_BACKGROUND, job);
+		if (child == 0)
+			sh_exit(126);
+		return child;
+	}
 	sh_temp_release(mark);
 
 	/* Succeeded: the child, or -1. */
 	return child;
+}
+
+/*
+ * Reports whether a redirection may be applied around a spawn: it copies
+ * or closes a descriptor, named by digits or by -, and not the standard
+ * input (a background command's input is /dev/null in the subshell before
+ * its redirections apply, and the spawn leaves the shell's own).  A
+ * redirection that opens a file may wait for it, and a here-document is
+ * written by the shell; those belong to the subshell.
+ */
+static int
+spawn_takes_redirection(
+	const struct sh_redirection *redirection)
+{
+	const struct sh_token *word;
+	size_t length;
+	size_t index;
+	long source;
+
+	/* Only a copy or a close of a descriptor. */
+	if (redirection->op != SH_REDIR_DUP_INPUT &&
+	    redirection->op != SH_REDIR_DUP_OUTPUT)
+		return 0;
+
+	/* The word as written: "-" closes, n copies, n- moves. */
+	word = redirection->word;
+	if (word->process != 0)
+		return 0;
+	length = word->raw_length;
+	if (length == 1 && word->raw[0] == '-')
+		return 1;
+	if (length > 1 && word->raw[length - 1] == '-')
+		length--;
+	if (length == 0 || length > 6)
+		return 0;
+	source = 0;
+	for (index = 0; index < length; index++) {
+		if (word->raw[index] < '0' || word->raw[index] > '9')
+			return 0;
+		source = source * 10 + (word->raw[index] - '0');
+	}
+
+	/* Succeeded: the standard input is the subshell's. */
+	return source != 0;
+}
+
+/*
+ * Reports whether a file is a program the system runs itself: an ELF
+ * file, or a script that names its interpreter.  Anything else is read as
+ * a script by the shell, which a spawn that failed and was retried in a
+ * subshell would open its redirections for a second time.
+ */
+static int
+file_is_program(
+	const char *path)
+{
+	unsigned char head[4];
+	ssize_t count;
+	int descriptor;
+
+	/* The first bytes. */
+	descriptor = open(path, O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0)
+		return 0;
+	count = read(descriptor, head, sizeof(head));
+	(void)close(descriptor);
+	if (count < 2)
+		return 0;
+
+	/* Succeeded: a script that names its interpreter, or an ELF file. */
+	if (head[0] == '#' && head[1] == '!')
+		return 1;
+	return count == 4 && head[0] == 0x7f && head[1] == 'E' &&
+	       head[2] == 'L' && head[3] == 'F';
+}
+
+/* Reports whether an assignment "name=value" names a variable the shell watches. */
+static int
+assignment_is_hooked(
+	const char *assignment)
+{
+	char *name;
+	char *equals;
+	int hooked;
+
+	/* The name is what comes before the equals sign. */
+	equals = strchr(assignment, '=');
+	if (equals == NULL)
+		return 0;
+	name = sh_temp_own(sh_strndup(assignment, (size_t)(equals - assignment)));
+	hooked = sh_var_hooked(name);
+
+	/* Succeeded: whether it is watched. */
+	return hooked;
 }
 
 /* Reports whether an assignment "name=value" names a read-only variable. */

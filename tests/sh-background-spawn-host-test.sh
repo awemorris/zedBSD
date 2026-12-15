@@ -9,7 +9,8 @@
 #
 # SRC is the directory of the sh sources (default userland/base/sh), WORKDIR is
 # where the shim headers, objects and the shell binary go (default
-# build/tmp/sh-background-spawn).  Needs cc, libreadline, python3, strace.
+# build/tmp/sh-background-spawn).  Needs cc, libreadline, python3 (PYTHON, or
+# /usr/bin/python3), strace.
 # The last line is `sh-background-spawn-host-test: PASS` or `FAIL`.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -65,7 +66,7 @@ forks() {
 
 # B1: a simple external command in the background is spawned, not forked.
 check "B1 simple command is spawned" "0 1" "$(forks '/bin/sleep 0.2 & wait')"
-check "B1b with redirections and an assignment" "0 1" "$(forks 'X=1 /bin/sleep 0.2 >/dev/null 2>&1 </dev/null & wait')"
+check "B1b with descriptor redirections and an assignment" "0 1" "$(forks 'X=1 /bin/sleep 0.2 2>&1 3>&- 4<&2 & wait')"
 
 # B2: what must still be a copy of the shell is one.
 check "B2 builtin is forked" "1 0" "$(forks 'echo hi >/dev/null & wait')"
@@ -77,6 +78,18 @@ check "B2e here-document is forked" "1 0" "$(forks '/bin/cat >/dev/null <<EOT & 
 hi
 EOT
 ')"
+
+# A script without #! (the system will not run it; the shell reads it).
+printf 'echo script-ran\n' > noshebang
+chmod +x noshebang
+
+# B2f: a redirection that opens a file may wait (a FIFO), so it is the subshell's.
+check "B2f redirection to a file is forked" "1 0" "$(forks '/bin/sleep 0.2 >/dev/null 2>&1 </dev/null & wait')"
+check "B2g input redirection is forked" "1 0" "$(forks '/bin/cat </dev/null & wait')"
+check "B2h descriptor 0 as a source is forked" "1 0" "$(forks '/bin/sleep 0.2 3<&0 & wait')"
+check "B2i a watched variable is forked" "1 0" "$(forks 'HISTSIZE=1 /bin/sleep 0.2 & wait')"
+check "B2j a watched PATH is forked" "1 0" "$(forks 'PATH=/bin:/usr/bin sleep 0.2 & wait')"
+check "B2k a script without #! is forked" "1 0" "$(forks './noshebang 2>&1 & wait')"
 
 # B3: $!, wait and the status of a spawned command.
 out=$(run 20 '/bin/sh -c "exit 7" & p=$!; wait $p; echo rc=$?
@@ -110,6 +123,10 @@ count=$(printf '%s\n' "$out" | grep -c nonexistent-dir)
 check "B5 failed redirection: one message" "1" "$count"
 check "B5b failed redirection: status and shell go on" "rc=2
 after" "$(printf '%s\n' "$out" | grep -v nonexistent-dir)"
+out=$(run 20 '/bin/echo x >&7 & p=$!; wait $p; echo rc=$?; echo after')
+check "B5c failed descriptor copy: one message" "1" "$(printf '%s\n' "$out" | grep -c 'Bad file descriptor')"
+check "B5d failed descriptor copy: status and shell go on" "rc=2
+after" "$(printf '%s\n' "$out" | grep -v 'Bad file descriptor')"
 
 # B6: assignments are the program's environment, and are put back after.
 out=$(run 20 'X=old; export X; Y=1
@@ -138,6 +155,8 @@ printf 'from-file\n' > in.txt
 out=$(printf 'shell-input\n' | run 20 '/bin/cat > a1 & wait; /bin/cat < in.txt > a2 & wait; /bin/cat a1 a2; echo done')
 check "B9 standard input" "from-file
 done" "$out"
+out=$(printf 'shell-input\n' | run 20 '/bin/cat 2>&1 & wait; echo done')
+check "B9b spawned program reads /dev/null" "done" "$out"
 
 # B10: without job control the program ignores SIGINT and SIGQUIT, and the
 # shell's own handling is back after the spawn.
@@ -158,14 +177,31 @@ check "B10e signal mask and ignored signals" "SigIgn:	0000000000000006
 SigBlk:	0000000000000000" "$(printf '%s\n' "$out" | sort -r)"
 
 # B11: a command that cannot be spawned (a script without #!) still runs.
-printf 'echo script-ran\n' > noshebang
-chmod +x noshebang
 out=$(run 20 './noshebang & wait $!; echo rc=$?')
 check "B11 script without #!" "script-ran
 rc=0" "$out"
 
+# B11b: a script without #! with noclobber: the redirection is opened once.
+rm -f clobout
+out=$(run 20 'set -C; ./noshebang > clobout & wait $!; echo "status=$?"; cat clobout')
+check "B11b noclobber and a script without #!" "status=0
+script-ran" "$out"
+
+# B11c: descriptor 0 as a source is the /dev/null of the background command.
+out=$(printf 'shell-input\n' | run 20 '/usr/bin/readlink /proc/self/fd/3 3<&0 & wait')
+check "B11c 3<&0 is /dev/null" "/dev/null" "$out"
+
+# B11d: a FIFO that waits for its other end does not stop the shell.
+rm -f p out
+mkfifo p
+out=$(run 10 'cat < p > out &
+echo hi > p
+wait
+cat out')
+check "B11d FIFO redirection does not stop the shell" "hi" "$out"
+
 # B12: job control on a terminal (a pseudo terminal).
-out=$(timeout 60 python3 -I "$ROOT/tests/sh-background-spawn-host-test.py" "$SH" 2>&1)
+out=$(timeout 60 "${PYTHON:-/usr/bin/python3}" -I "$ROOT/tests/sh-background-spawn-host-test.py" "$SH" 2>&1)
 check "B12 job control on a terminal" "spawned-leads-group
 not-foreground
 jobs-lists-it
