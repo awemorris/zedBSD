@@ -2010,8 +2010,10 @@ monitor_start_child(
 	pid_t *child,
 	int *socket_end)
 {
+	char from[MONITOR_FROM_MAX];
 	int pair[2];
 	int made;
+	int error;
 	pid_t forked;
 
 	/* Makes the pair; neither end reaches a program by accident. */
@@ -2025,7 +2027,9 @@ monitor_start_child(
 	forked = fork();
 	if (forked < 0) {
 		/* The connection is closed; the log says why (the commit limit, for one). */
-		syslog(LOG_AUTH | LOG_ERR, "monitor: cannot start a child: fork failed: %s", strerror(errno));
+		error = errno;
+		monitor_log_from(from, sizeof(from));
+		syslog(LOG_AUTH | LOG_ERR, "monitor: cannot start a child%s: fork failed: %s", from, strerror(error));
 		(void)close(pair[0]);
 		(void)close(pair[1]);
 		return EIO;

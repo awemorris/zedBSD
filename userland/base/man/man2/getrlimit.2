@@ -28,7 +28,15 @@ The resources are:
 The number of open file descriptors.
 .TP
 .B RLIMIT_STACK
-The size of the stack.
+The size of the stack of the initial thread.
+The kernel maps the stack when a program is started, at least 8 MiB and at
+most 64 MiB, and charges to the system's commit limit only the depth the soft limit allows, in the same range.
+A fault deeper than the soft limit is refused with
+.BR SIGSEGV .
+Raising the soft limit charges the extra depth at once, and fails with
+.B ENOMEM
+when the commit limit cannot hold it; the limit is then not changed.
+Lowering it returns nothing that was charged.
 .TP
 .B RLIMIT_AS
 The size of the address space.
@@ -76,7 +84,7 @@ A new process has these limits: for
 .B RLIMIT_NOFILE
 1024 soft and 1024 hard; for
 .B RLIMIT_STACK
-1 MiB for both; for
+8 MiB soft and no limit hard; for
 .B RLIMIT_AS
 the largest size of an address space; for
 .BR RLIMIT_CPU ,
@@ -111,7 +119,7 @@ clock.
 .PP
 The kernel's own ceiling for the hard limit is 1024 for
 .BR RLIMIT_NOFILE ,
-1 MiB for
+no limit for
 .BR RLIMIT_STACK ,
 the size of the address space for
 .BR RLIMIT_AS ,
@@ -139,6 +147,15 @@ For
 .BR setrlimit ,
 the soft limit is greater than the hard limit, or the hard limit is above the
 kernel's ceiling.
+.TP
+.B ENOMEM
+For
+.B setrlimit
+of
+.BR RLIMIT_STACK ,
+the extra stack depth of the new soft limit does not fit in the system's
+commit limit.
+The limits are not changed.
 .TP
 .B EPERM
 For

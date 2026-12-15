@@ -2105,11 +2105,16 @@ vmspace_set_stack_limit_locked(
 	if (vm == NULL || vm == &kernel_vmspace)
 		return 0;
 
-	/* Charges the extra depth when a stack is mapped already. */
-	stack = NULL;
-	if (vm->stack_top != 0)
+	/*
+	 * Charges the extra depth when a stack is mapped already.  The stack
+	 * cannot be unmapped or split (it is immutable), so a stack that
+	 * is recorded and not found is a broken address space: it is refused,
+	 * not left with a limit that no charge backs.
+	 */
+	if (vm->stack_top != 0) {
 		stack = vmspace_find_region_locked(vm, vm->stack_bottom, 1);
-	if (stack != NULL && (stack->flags & VM_REGION_STACK) != 0) {
+		if (stack == NULL || (stack->flags & VM_REGION_STACK) == 0)
+			return EINVAL;
 		error = exec_stack_commit_raise(limit, stack->size,
 						&stack->commit_size);
 		if (error != 0)
