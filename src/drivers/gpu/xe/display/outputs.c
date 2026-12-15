@@ -1055,7 +1055,7 @@ drv_xe_outputs_present(
 	/* A sleep holds the outputs: nothing is lit or shown, and the frame counts as presented (the next one after the wake lights the output). */
 	if (drv_xe_display_held(device, XE_HOLD_OUTPUTS)) {
 		output->sequence++;
-		output->present_tick = sched_ticks();
+		output->present_tick = clock_ticks();
 		request->sequence = output->sequence;
 
 		mutex_unlock(&outputs->lock);
@@ -1526,12 +1526,12 @@ xe_outputs_thread(
 			deadline = 0U;
 			if (outputs->runtime != 0U) {
 				if (outputs->runtime_due == 0U)
-					outputs->runtime_due = sched_ticks() + kern_ms_to_ticks(XE_OUTPUTS_RUNTIME_POLL_MS);
+					outputs->runtime_due = clock_ticks() + kern_ms_to_ticks(XE_OUTPUTS_RUNTIME_POLL_MS);
 				deadline = outputs->runtime_due;
 			}
 
 			/* The look is due: the thread gives the lock back, wakes the device for it and parks again (or goes on when the wake ended the park). */
-			if (deadline != 0U && sched_ticks() >= deadline) {
+			if (deadline != 0U && clock_ticks() >= deadline) {
 				outputs->runtime_due = 0U;
 
 				spin_unlock_irqrestore(&outputs->thread_lock, irq);
@@ -3058,7 +3058,7 @@ drv_xe_outputs_poll_once(
 		return error;
 
 	/* The second look, after the poll's period. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(XE_OUTPUTS_POLL_MS));
+	sched_sleep(clock_ticks() + kern_ms_to_ticks(XE_OUTPUTS_POLL_MS));
 	error = xe_outputs_poll_step(outputs, &again);
 	if (error != 0) {
 		/* A hold that came between the looks: what the first look took in is still reported. */

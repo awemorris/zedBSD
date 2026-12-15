@@ -791,7 +791,7 @@ drv_xe_ggtt_park(
 	if (memory->ggtt_mapped == 0U)
 		return 0;
 
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_GGTT_PARK_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_GGTT_PARK_WAIT_MS);
 
 	/* From here on no entry is written. */
 	mutex_lock(&memory->ggtt_lock);
@@ -801,7 +801,7 @@ drv_xe_ggtt_park(
 	/* Waits for the invalidations that are already making their GTs drop translations. */
 	error = 0;
 	while (memory->ggtt_invalidating != 0U) {
-		if (sched_ticks() >= deadline) {
+		if (clock_ticks() >= deadline) {
 			error = EBUSY;
 			break;
 		}

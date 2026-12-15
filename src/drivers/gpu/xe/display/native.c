@@ -569,7 +569,7 @@ struct xe_native {
 	 * ago).  oui_written is nonzero while the sink holds the source OUI
 	 * the panel's last power on wrote, at oui_tick (the start of the wait
 	 * before the light's TCON is written).  All are ticks of
-	 * sched_ticks().
+	 * clock_ticks().
 	 */
 	unsigned lit;
 	uint64_t pps_on_tick;
@@ -899,7 +899,7 @@ drv_xe_native_init(
 	native->planes_on = 1U << 1;
 	native->lit = 1U;
 	native->power_on = 1U;
-	native->pps_on_tick = sched_ticks();
+	native->pps_on_tick = clock_ticks();
 	spin_init(&native->count_lock, LOCK_RANK_DEVICE, "xe native frame count");
 	(void)mutex_init(&native->plane_lock, LOCK_RANK_DEVICE, "xe native plane");
 	(void)mutex_init(&native->cursor_lock, LOCK_RANK_DEVICE, "xe native cursor");
@@ -6256,7 +6256,7 @@ drv_xe_native_pps_light(
 
 		/* T9: the time the panel needs between the enable going and anything else. */
 		delay_ms = xe_native_pps_delay_ms(native->firmware.pps[index][3], XE_NATIVE_PPS_T9_MS);
-		xe_native_wait_since(sched_ticks(), delay_ms);
+		xe_native_wait_since(clock_ticks(), delay_ms);
 		return;
 	}
 
@@ -6857,7 +6857,7 @@ xe_native_present_held(
 	native->copied_frames++;
 
 	/* The wait answers with the time of this frame. */
-	native->held_tick = sched_ticks();
+	native->held_tick = clock_ticks();
 	native->held_tick_valid = 1U;
 
 	/* Succeeded: the frame is recorded. */
@@ -7106,7 +7106,7 @@ xe_native_wait_since(
 
 	/* Sleeps until the tick has come. */
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -7469,7 +7469,7 @@ xe_native_off_pps(
 		kern_logf("xe: display: the panel's power did not go off (status 0x%08x)\n", (unsigned)last);
 
 	/* The wait before the power may come on again counts from now. */
-	native->pps_off_tick = sched_ticks();
+	native->pps_off_tick = clock_ticks();
 
 	/* Reports whether the sequencer said off. */
 	if (error != 0)
@@ -7723,7 +7723,7 @@ xe_native_on_pps(
 	}
 
 	/* The wait before the light counts from now. */
-	native->pps_on_tick = sched_ticks();
+	native->pps_on_tick = clock_ticks();
 
 	/* Succeeded: the panel's power is on. */
 	return 0;
@@ -7907,7 +7907,7 @@ xe_native_link_delay(
 	ticks = kern_ms_to_ticks((microseconds + XE_NATIVE_US_PER_MS - 1U) / XE_NATIVE_US_PER_MS);
 	if (ticks == 0U)
 		ticks = 1U;
-	sched_sleep(sched_ticks() + ticks);
+	sched_sleep(clock_ticks() + ticks);
 }
 
 /*
@@ -7932,7 +7932,7 @@ xe_native_sink_wake(
 	uint8_t byte;
 	int error;
 
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_NATIVE_SINK_WAKE_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_NATIVE_SINK_WAKE_MS);
 	for (;;) {
 		/* Any answer but a time out ends the wait. */
 		error = xe_native_link_dpcd(link, 0, XE_NATIVE_DPCD_CAPS, &byte, 1U);
@@ -7940,7 +7940,7 @@ xe_native_sink_wake(
 			return;
 
 		/* The time ran out. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			kern_logf("xe: display: the sink did not answer the AUX channel in %u ms\n", XE_NATIVE_SINK_WAKE_MS);
 			return;
@@ -7979,7 +7979,7 @@ xe_native_on_sink(
 	error = drv_xe_dp_source_oui(&xe_native_link_ops, link, &written);
 	if (written != 0U) {
 		native->oui_written = 1U;
-		native->oui_tick = sched_ticks();
+		native->oui_tick = clock_ticks();
 	}
 	if (error != 0)
 		kern_logf("xe: display: the sink's source OUI could not be written (%d)\n", error);

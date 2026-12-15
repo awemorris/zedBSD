@@ -207,7 +207,7 @@ struct xe_outputs {
 	 * Nonzero (under the thread lock) while the park is the runtime
 	 * sleep's: the parked thread then looks at the ports once every
 	 * XE_OUTPUTS_RUNTIME_POLL_MS, waking the device for it, and runtime_due
-	 * is when (a tick of sched_ticks(); 0 before the park began its first
+	 * is when (a tick of clock_ticks(); 0 before the park began its first
 	 * wait).
 	 */
 	unsigned runtime;

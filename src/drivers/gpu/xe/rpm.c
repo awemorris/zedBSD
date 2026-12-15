@@ -395,7 +395,7 @@ xe_rpm_arm(
 	uint64_t now;
 
 	/* The deadline the thread tries the suspend at, if the users are still 0 then. */
-	now = sched_ticks();
+	now = clock_ticks();
 	rpm->deadline = now + kern_ms_to_ticks(delay_ms);
 	rpm->armed = 1U;
 
@@ -565,7 +565,7 @@ xe_rpm_thread(
 			deadline = rpm->deadline;
 
 		/* A deadline that is over starts the suspend; the lock is given back during it. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (deadline != 0U && now >= deadline) {
 			xe_rpm_suspend(rpm, &enabled);
 
