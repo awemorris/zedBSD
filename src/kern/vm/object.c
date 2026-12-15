@@ -9,12 +9,13 @@
  * The registry of shared objects and their lifetime: admission, lookup by
  * inode, references, generations and destruction.
  *
- * The last mapping of a file object that the cache does not take is released
- * even while operations are in flight, because a pin held by another process
- * does not end with the releasing thread.  The object stays registered under
- * the RELEASE_ON_IDLE mark.  When its last operation ends it leaves the
- * registry if it is clean, and the reaper thread then destroys it; if it has
- * something to write back, the reaper writes it back first.
+ * The last mapping of a registered file object is released even while
+ * operations are in flight, because a pin held by another process does not end
+ * with the releasing thread.  Unless the cache keeps a clean object, it stays
+ * registered under the RELEASE_ON_IDLE mark.  When its last operation ends it
+ * leaves the registry if it is clean, and the reaper thread then destroys it;
+ * if it has something to write back, the reaper writes it back first.  Only an
+ * anonymous object's last put waits for the operations in flight.
  */
 
 #include "kern/vm-object.h"
@@ -421,15 +422,23 @@ vm_object_put_release_quiet_locked(
 }
 
 /*
- * Releases the last mapping of a clean file object that the cache did not take.
+ * Releases the last mapping of a registered file object without waiting.
  *
  * The caller holds the registry lock.  It has seen one mapping and an
  * operation in flight.  The operation is a pin some other process holds, and
  * it does not end with this thread's progress, so waiting for it could never
- * be interrupted.  The mapping goes at once, and the object stays registered
- * under the RELEASE_ON_IDLE mark; the end of its last operation decides
- * whether it leaves the registry.  An object with a cache reference needs no
- * mark, because the cache keeps it registered.  Every condition is read again
+ * be interrupted.  The mapping goes at once, whether or not the object has
+ * something to write back, and the object stays registered under the
+ * RELEASE_ON_IDLE mark; the end of its last operation decides whether it
+ * leaves the registry or goes to the reaper to be written back.  An object
+ * with a cache reference and nothing to write back needs no mark, because the
+ * cache keeps it registered.  A writer handle stays open: the write-back that
+ * needs it comes later, from the reaper after the last operation ends, from
+ * the background passes, or from fsync, sync, unmount and reclaim.  A pin that
+ * is still held therefore means that the last unmap does not itself write the
+ * object back; the dirty pages of every mapping were already noted before
+ * the mapping went, and a store through a pin marks its page dirty on its
+ * own, so no mapped-store flag has to survive.  Every condition is read again
  * here, because the caller may have dropped the registry lock to make room
  * in the cache.  Returns 1 when the mapping was released and 0, changing
  * nothing, when the caller must wait or tear the object down.
@@ -459,28 +468,27 @@ vm_object_put_release_early_locked(
 	if (object->active_operations == 0)
 		return 0;
 
-	/* Anything to write back is left to the wait and the final teardown. */
+	/* Notes whether anything is left to write back; no mapping can store any more. */
 	irq = spin_lock_irqsave(&object->lock);
 
 	clean = object->writeback_error == 0 &&
 	    object->write_file == NULL &&
 	    !vm_object_has_dirty_pages_locked(object);
-	if (clean)
-		object->store_mapped = 0;
+	object->store_mapped = 0;
 
 	spin_unlock_irqrestore(&object->lock, irq);
-
-	if (!clean)
-		return 0;
 
 	/* Drops the mapping; the operations keep the object registered. */
 	object->mapping_count = 0;
 
-	/* Marks the object for the end of its last operation, unless the cache holds it. */
-	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0)
+	/* A cache reference keeps a clean object; anything else gets the mark. */
+	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0) {
 		vm_object_cache_mark_used_locked(object);
-	else
+		if (!clean)
+			object->flags |= VM_OBJECT_RELEASE_ON_IDLE;
+	} else {
 		object->flags |= VM_OBJECT_RELEASE_ON_IDLE;
+	}
 
 	/* Reports the released mapping. */
 	return 1;
@@ -536,9 +544,10 @@ retry_mapping:
 
 	/*
 	 * A clean file object that only long-lived pins still use lets its
-	 * last mapping go without waiting; the pins are not released by this
-	 * thread's progress, so a wait would not end.  The cache keeps the
-	 * object for its later users when it can.
+	 * last mapping go without waiting, and the cache keeps it for its
+	 * later users when it can.  The pins are not released by this
+	 * thread's progress, so a wait would not end.  An object with
+	 * something to write back goes the same way below.
 	 */
 	quiet = VM_OBJECT_QUIET_TEARDOWN;
 	if (!anonymous && object->mapping_count == 1 &&
@@ -569,10 +578,12 @@ retry_mapping:
 	}
 
 	/*
-	 * A clean file object that the cache did not take lets its last mapping
-	 * go as well and waits for no operation: the pins are not released by
-	 * this thread's progress.  The mark it keeps makes the end of its last
-	 * operation take it out of the registry.
+	 * A registered file object that the cache did not take lets its last
+	 * mapping go as well, whether or not it has something to write back,
+	 * and waits for no operation: the pins are not released by this
+	 * thread's progress.  Only an anonymous object still waits.  The mark
+	 * the file object keeps makes the end of its last operation take it out
+	 * of the registry, or hand it to the reaper to be written back.
 	 */
 	released = 0;
 	if (!anonymous)
@@ -1744,7 +1755,10 @@ object_reference_locked(
  * refused is not queued again, or a broken device would keep the reaper busy
  * with it; the background passes, fsync, sync, unmount and the next mapping
  * deal with it.  A clean object leaves the registry and is destroyed by the
- * reaper.  An object with something to write back is queued for the reaper.
+ * reaper, unless the cache holds it: the cache keeps a clean object, so the
+ * mark is dropped, but one that still has a writer handle is queued like an
+ * object with dirty pages, so that the write-back closes the handle.  An
+ * object with something to write back is queued for the reaper.
  * An object that is only busy is left alone, because a write-back of nothing
  * would record EBUSY as a failure that nothing could ever clear.  Returns
  * VM_OBJECT_END_UNLINKED when the object left the registry,
@@ -1759,15 +1773,16 @@ object_release_idle_locked(
 	int pending;
 	int destroyable;
 	int removed;
+	int writer;
 
 	/* An object without the mark has nothing to retire. */
 	if ((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0)
 		return 0;
 
-	/* A marked object is registered, unmapped, idle, and held by no cache. */
+	/* A marked object is registered and unmapped, and has no operation in flight. */
 	flags = object->flags;
-	flags &= VM_OBJECT_REGISTERED | VM_OBJECT_CACHE_REFERENCE |
-	    VM_OBJECT_DETACHING | VM_OBJECT_ANONYMOUS;
+	flags &= VM_OBJECT_REGISTERED | VM_OBJECT_DETACHING |
+	    VM_OBJECT_ANONYMOUS;
 	if (flags != VM_OBJECT_REGISTERED)
 		HAL_FATAL("released VM object lost its registry state");
 	if (object->mapping_count != 0)
@@ -1779,12 +1794,35 @@ object_release_idle_locked(
 	if ((object->flags & VM_OBJECT_SYNC_QUEUED) != 0)
 		return 0;
 
-	/* A write-back that already failed is not started again from here. */
-	if ((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0)
+	/*
+	 * A write-back that already failed is not started again from here.  A
+	 * cache that holds the object keeps it, so the mark is spent.
+	 */
+	if ((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0) {
+		if ((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0)
+			object->flags &= ~VM_OBJECT_RELEASE_ON_IDLE;
 		return 0;
+	}
 
-	/* A clean object leaves the registry; the reaper destroys it. */
+	/*
+	 * A clean object that the cache holds and that has no writer handle
+	 * stays in the registry for the cache; the mark is spent.  One with a
+	 * writer handle is queued below, and the write-back closes the handle.
+	 */
 	destroyable = vm_object_can_destroy(object);
+	if (destroyable && (object->flags & VM_OBJECT_CACHE_REFERENCE) != 0) {
+		irq = spin_lock_irqsave(&object->lock);
+		writer = object->write_file != NULL;
+		spin_unlock_irqrestore(&object->lock, irq);
+
+		if (!writer) {
+			object->flags &= ~VM_OBJECT_RELEASE_ON_IDLE;
+			return 0;
+		}
+		destroyable = 0;
+	}
+
+	/* A clean object that no cache holds leaves the registry; the reaper destroys it. */
 	if (destroyable) {
 		removed = vm_object_unlink_locked(object);
 		if (!removed)
