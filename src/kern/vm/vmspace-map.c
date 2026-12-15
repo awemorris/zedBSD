@@ -1526,8 +1526,7 @@ vmspace_map_stack_locked(
 	if (mapped_bytes > vm->address_limit)
 		mapped_bytes = vm->address_limit;
 
-	if ((uint64_t)size > vm->stack_limit ||
-	    (uint64_t)size + guard_size > vm->address_limit - mapped_bytes)
+	if ((uint64_t)size + guard_size > vm->address_limit - mapped_bytes)
 		return ENOMEM;
 
 	bottom = top - size;
@@ -1578,6 +1577,7 @@ vmspace_map_stack_locked(
 	vm->stack_guard_bottom = guard_bottom;
 	vm->stack_bottom = bottom;
 	vm->stack_top = top;
+	vm->stack_reach = top;
 
 	return 0;
 }

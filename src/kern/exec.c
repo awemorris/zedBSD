@@ -378,7 +378,6 @@ exec_commit_host_release_lease(
 int
 exec_build_initial_stack(
 	struct vmspace *vm,
-	size_t stack_size,
 	char *const argv[],
 	char *const envp[],
 	const struct exec_auxv_info *aux,
@@ -395,6 +394,10 @@ exec_build_initial_stack(
 	size_t total;
 	size_t table_size;
 	size_t length;
+	size_t stack_size;
+	uint64_t args_limit;
+	uint64_t mapped_bytes;
+	uint64_t stack_budget;
 	unsigned argc;
 	unsigned envc;
 	unsigned i;
@@ -464,13 +467,39 @@ exec_build_initial_stack(
 	argv_address = address;
 	env_address = address + argc;
 
-	/* Maps the stack. */
+	/*
+	 * Sizes the stack from the soft stack limit and from what is left of
+	 * the address space limit, then maps it.
+	 */
+	mapped_bytes = vm->mapped_virtual_bytes;
+	if (mapped_bytes > vm->address_limit)
+		mapped_bytes = vm->address_limit;
+	stack_budget = vm->address_limit - mapped_bytes;
+	error = exec_stack_reserve_size(vm->stack_limit, stack_budget,
+					&stack_size);
+	if (error != 0)
+		goto out;
+
 	vmspace_layout_init();
 	error = vmspace_map_stack(vm, vm_layout.stack_top, stack_size,
 				  EXEC_STACK_GUARD_SIZE);
 	if (error != 0)
 		goto out;
 	sp = vm->stack_top;
+
+	/*
+	 * Rejects strings and tables that do not fit in the stack, which is the
+	 * soft stack limit (held within the least and the most) or the mapping
+	 * if that is smaller.  The mapping can be larger than the soft limit,
+	 * but a page deeper than the limit is refused when it is first used.
+	 */
+	args_limit = exec_stack_soft_size(vm->stack_limit);
+	if (args_limit > stack_size)
+		args_limit = stack_size;
+	if (total + table_size > args_limit) {
+		error = E2BIG;
+		goto out;
+	}
 
 	/* Copies the executable path and the strings from the top down. */
 	length = kern_strlen(aux->exec_path) + 1U;
@@ -668,8 +697,7 @@ process_spawn_from(
 	stage = "build initial stack";
 	fill_auxv_info(&aux, &image, interpreter_base, prospective_cred, secure,
 		       path);
-	error = exec_build_initial_stack(process->vmspace, image.stack_size,
-					 target.argv, envp, &aux, &sp,
+	error = exec_build_initial_stack(process->vmspace, target.argv, envp, &aux, &sp,
 					 &process->auxv_address,
 					 &process->auxv_size);
 	if (error != 0)
@@ -874,7 +902,7 @@ exec_sandbox_start(
 	/* The stack: the arguments, no environment. */
 	build->stage = "build initial stack";
 	fill_auxv_info(&aux, &image, 0, build->prospective_cred, 0, plan->argv[0]);
-	error = exec_build_initial_stack(process->vmspace, image.stack_size, build->target.argv, no_environment, &aux, &sp,
+	error = exec_build_initial_stack(process->vmspace, build->target.argv, no_environment, &aux, &sp,
 	    &process->auxv_address, &process->auxv_size);
 	if (error != 0)
 		return error;
@@ -1592,8 +1620,7 @@ process_exec_file(
 	if (error == 0) {
 		fill_auxv_info(&aux, &image, interpreter_base, prospective_cred,
 			       secure, path);
-		error = exec_build_initial_stack(new_vm, image.stack_size,
-						 target.argv, envp, &aux, &sp,
+		error = exec_build_initial_stack(new_vm, target.argv, envp, &aux, &sp,
 						 &auxv_address, &auxv_size);
 	}
 

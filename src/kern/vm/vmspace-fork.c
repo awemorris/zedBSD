@@ -203,6 +203,7 @@ vmspace_fork_locked(
 	copy->stack_guard_bottom = source->stack_guard_bottom;
 	copy->stack_bottom = source->stack_bottom;
 	copy->stack_top = source->stack_top;
+	copy->stack_reach = source->stack_reach;
 	*result = copy;
 
 	/* Succeeded: the copy is complete. */

@@ -31,6 +31,7 @@
 #include "kern/process.h"
 #include "kern/thread.h"
 #include "kern/vmspace.h"
+#include "kern/exec-stack.h"
 #include <kern/kcrt.h>
 #include <kern/os-name.h>
 
@@ -659,7 +660,9 @@ kern_sysctl(
 		    process->vmspace->stack_top <= process->vmspace->stack_bottom)
 			return ENOENT;
 		rwlock_rlock(&process->vmspace->lock);
-		stack_info.stack_bottom = (uint64_t)process->vmspace->stack_bottom;
+		stack_info.stack_bottom = (uint64_t)exec_stack_report_bottom(
+		    process->vmspace->stack_bottom, process->vmspace->stack_top,
+		    process->vmspace->stack_reach, process->vmspace->stack_limit);
 		stack_info.stack_top = (uint64_t)process->vmspace->stack_top;
 		stack_info.guard_size =
 		    (uint64_t)(process->vmspace->stack_bottom - process->vmspace->stack_guard_bottom);

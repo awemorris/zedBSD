@@ -27,6 +27,7 @@
 #include <uapi/mman.h>
 #include <kern/kcrt.h>
 #include "kern/clock.h"
+#include "kern/exec-stack.h"
 #include "vmspace-internal.h"
 
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
@@ -186,6 +187,20 @@ retry:
 	/* Rejects an address no region covers with the access asked for. */
 	region = vmspace_find_region_locked(vm, address, 1);
 	if (region == NULL || (region->prot & required) == 0) {
+		rwlock_wunlock(&vm->lock);
+		vm_metadata_leave();
+		return EFAULT;
+	}
+
+	/*
+	 * Refuses a main stack page deeper than the soft stack limit allows
+	 * (the mapping is larger than the limit when the limit is small).  A
+	 * page already reached stays usable, so a page swapped in again or
+	 * copied on write is never refused.
+	 */
+	if ((region->flags & VM_REGION_STACK) != 0 &&
+	    !exec_stack_fault_allowed(vm->stack_top, &vm->stack_reach,
+				      vm->stack_limit, page_address)) {
 		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		return EFAULT;
