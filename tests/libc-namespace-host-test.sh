@@ -27,6 +27,8 @@
 #   --include DIR    the directory with libc/ and uapi/ of the headers
 #   --work DIR       where the programs and the compilers' outputs are kept
 #   --verbose        print every program that passed too
+#   --first-fail     stop at the first program that fails, without naming
+#                    the rows
 #
 # A table row is "CLASS KIND NAME" (# starts a comment).  CLASS is the
 # standard that defines the name: ISO90, ISO99, ISO11, ISO23, POSIX, XSI or
@@ -49,7 +51,7 @@
 
 set -u
 
-usage="usage: sh libc-namespace-host-test.sh [--iso-only 0|1] [--cc NAME]... [--inc I|isystem] [--mode NAME]... [--header NAME]... [--tables DIR] [--include DIR] [--work DIR] [--verbose]"
+usage="usage: sh libc-namespace-host-test.sh [--iso-only 0|1] [--cc NAME]... [--inc I|isystem] [--mode NAME]... [--header NAME]... [--tables DIR] [--include DIR] [--work DIR] [--verbose] [--first-fail]"
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$script_dir/.." && pwd)
@@ -63,6 +65,7 @@ tables=$root/tests/libc-namespace
 include=$root/include
 work=${TMPDIR:-$root/build/tmp}/libc-namespace
 verbose=0
+first_fail=0
 
 # Reads the options.
 while [ $# -gt 0 ]; do
@@ -109,6 +112,10 @@ while [ $# -gt 0 ]; do
 		;;
 	--verbose)
 		verbose=1
+		shift
+		;;
+	--first-fail)
+		first_fail=1
 		shift
 		;;
 	*)
@@ -420,6 +427,10 @@ run_class() {
 		state=visible
 	fi
 	echo "FAIL: $label: names should be $state"
+	if [ "$first_fail" -eq 1 ]; then
+		echo "libc-namespace: FAIL $failed of $total"
+		exit 1
+	fi
 	names=$(awk -v cls="$cls" '/^[ \t]*(#|@|$)/ { next } $1 == cls { print $3 }' "$table")
 	for name in $names; do
 		write_program "$table" "$cls" "$header" "$visible" "$work/row.$mode_ext" "$name"
