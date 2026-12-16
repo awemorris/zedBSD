@@ -23,6 +23,7 @@ void arm64_write_ttbr0(uintptr_t physical);
 void arm64_write_ttbr1(uintptr_t physical);
 void arm64_flush_tlb(void);
 void arm64_flush_tlb_local(void);
+void arm64_publish_tables(void);
 
 /*
  * Reports whether the calling CPU's IRQs are masked.

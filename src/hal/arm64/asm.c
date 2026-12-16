@@ -98,6 +98,19 @@ arm64_flush_tlb(
 }
 
 /*
+ * Makes the page-table entries the calling CPU has just written visible to
+ * every CPU's table walker, and orders them before the instructions after.
+ *
+ * For entries that were invalid, so no CPU holds a translation to replace.
+ */
+void
+arm64_publish_tables(
+	void)
+{
+	__asm__ volatile("dsb ishst\n\tisb" ::: "memory");
+}
+
+/*
  * Drops every EL1 translation cached by the calling CPU alone.
  *
  * A CPU selecting another address space needs only its own TLB emptied:

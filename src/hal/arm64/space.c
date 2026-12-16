@@ -100,14 +100,52 @@ static volatile unsigned kernel_table_lock;
 #define ARM64_ATTR_NORMAL_NC 3U
 
 /*
- * The first unused address of the uncached window.
+ * How much of the uncached window views are placed in, from its start.
  *
- * Views are handed out upward and their addresses are not reused: DMA
- * buffers are taken at attach and returned at detach, which never comes near
- * the window's 512 GiB.  Zero means the window is not yet in use.  Changed
- * only under kernel_table_lock.
+ * A build for a host test may set a smaller size.  It is a whole number of
+ * level-3 tables' spans.
  */
-static uint64_t uncached_next;
+#ifndef ARM64_UNCACHED_ARENA_SIZE
+#define ARM64_UNCACHED_ARENA_SIZE (64ULL << 30)
+#endif
+
+/* The span of one level-3 table, the unit the arena is tracked in, and its entries. */
+#define ARM64_UNCACHED_CHUNK_SIZE 0x200000ULL
+#define ARM64_UNCACHED_CHUNK_PAGES 512U
+
+/* How many chunks the arena has. */
+#define ARM64_UNCACHED_CHUNKS ((uint64_t)(ARM64_UNCACHED_ARENA_SIZE / ARM64_UNCACHED_CHUNK_SIZE))
+
+/* Ends a list of level-3 tables taken ahead of a map. */
+#define ARM64_UNCACHED_SPARE_NONE ((hal_physaddr_t)-1)
+
+_Static_assert(ARM64_UNCACHED_ARENA_SIZE != 0 && ARM64_UNCACHED_ARENA_SIZE <= ARM64_UNCACHED_SIZE,
+    "the uncached arena lies within the window");
+_Static_assert(ARM64_UNCACHED_ARENA_SIZE % ARM64_UNCACHED_CHUNK_SIZE == 0,
+    "the uncached arena is a whole number of level-3 spans");
+
+/*
+ * The longest run of free pages each chunk of the uncached arena holds,
+ * from 0 to a whole chunk.
+ *
+ * A page is free when its level-3 entry is not valid, so the entries are
+ * the only record of which pages are in use; this is kept equal to what
+ * they say, and a map looks here to skip a chunk that cannot hold its view.
+ * The record of a chunk at or above uncached_top is not kept: such a chunk
+ * is wholly free and has no table.  Changed only under kernel_table_lock.
+ */
+static uint16_t uncached_room[ARM64_UNCACHED_CHUNKS];
+
+/*
+ * How many chunks of the uncached arena have ever held a view: the index of
+ * the highest chunk used, plus one.
+ *
+ * No chunk at or above it has a level-3 table.  The tables below it stay
+ * for the kernel's life and are used again, so the tables never outnumber
+ * the most chunks the views needed at one time.  Zero means the window is
+ * not yet in use.  Changed only under kernel_table_lock.
+ */
+static uint64_t uncached_top;
 
 /* The system half's level-0 entry that holds the early console's window of the framebuffer. */
 #define ARM64_FB_WINDOW_L0_INDEX 2U
@@ -250,8 +288,20 @@ static void fb_window_fill(uint64_t physical, uint64_t size, uint64_t flags);
 static int fb_window_give(hal_physaddr_t physical, size_t size, uint32_t attr, void **address);
 static int fb_window_remove(void *address, size_t size, int *matched);
 static bool range_touches_ram(uint64_t physical, uint64_t size);
-static int uncached_leaf(uint64_t address, bool create, uint64_t **leaf);
+static int uncached_leaf(uint64_t address, uint64_t **leaf);
 static int uncached_table(uint64_t *table, unsigned index, bool create, uint64_t **next);
+static uint64_t *uncached_table_install(uint64_t *table, unsigned index, hal_physaddr_t memory);
+static uint64_t *uncached_table_lookup(uint64_t *table, unsigned index);
+static uint64_t *uncached_chunk_table(uint64_t chunk);
+static unsigned uncached_tables_missing(uint64_t first_chunk, uint64_t last_chunk);
+static int uncached_spare_fill(unsigned count, hal_physaddr_t *spare);
+static void uncached_spare_release(hal_physaddr_t *spare);
+static uint64_t *uncached_spare_link(uint64_t *table, unsigned index, hal_physaddr_t *spare);
+static void uncached_chunk_table_make(uint64_t chunk, hal_physaddr_t *spare);
+static unsigned uncached_chunk_run(const uint64_t *level3, uint64_t pages);
+static unsigned uncached_chunk_room(uint64_t chunk);
+static void uncached_rooms_refresh(uint64_t first_chunk, uint64_t last_chunk);
+static int uncached_place(uint64_t pages, uint64_t *first_chunk, unsigned *first_page);
 static bool range_is_ram(uint64_t physical, uint64_t size);
 static int device_block_table(unsigned l1_index, uint64_t **table);
 static void map_one_device_block(uint64_t *table, unsigned l2_index, uint64_t physical);
@@ -1331,6 +1381,10 @@ hal_space_map_device(
  * The view lives in its own level-0 entry of the system half, so making it
  * never touches a live translation.  The direct map's cached lines of the
  * range are written back and discarded first.
+ *
+ * The view takes the lowest free place of the window's arena, so the address
+ * of a view that was removed is used again.  Every table the view needs is
+ * taken before any is linked, so a map that fails leaves no table behind.
  */
 int
 hal_pmem_map_uncached(
@@ -1338,10 +1392,17 @@ hal_pmem_map_uncached(
 	size_t size,
 	void **vaddr)
 {
-	uint64_t *leaf;
+	uint64_t *level3;
 	uint64_t start;
-	uint64_t offset;
-	uint64_t undo;
+	uint64_t pages;
+	uint64_t done;
+	uint64_t chunk;
+	uint64_t first_chunk;
+	uint64_t last_chunk;
+	hal_physaddr_t spare;
+	unsigned first_page;
+	unsigned index;
+	unsigned missing;
 	bool ram;
 	bool enabled;
 	int error;
@@ -1359,49 +1420,66 @@ hal_pmem_map_uncached(
 	if (!ram)
 		return HAL_ERR_INVALID;
 
+	/* Reports a view larger than the whole arena. */
+	if ((uint64_t)size > ARM64_UNCACHED_ARENA_SIZE)
+		return HAL_ERR_NOMEM;
+
 	/* Writes back and drops the direct map's lines before they could shadow the view. */
 	hal_dcache_invalidate_range((uintptr_t)arm64_phys_to_direct((uintptr_t)paddr), size);
 
-	/* Takes addresses for the view from the window. */
+	/* Takes a place for the view from the arena. */
+	pages = (uint64_t)size / ARM64_PAGE_SIZE;
 	enabled = arm64_spin_lock(&kernel_table_lock);
-	if (uncached_next == 0)
-		uncached_next = ARM64_UNCACHED_BASE;
-	if ((uint64_t)size > ARM64_UNCACHED_BASE + ARM64_UNCACHED_SIZE - uncached_next) {
+	error = uncached_place(pages, &first_chunk, &first_page);
+	if (error != HAL_OK) {
 		arm64_spin_unlock(&kernel_table_lock, enabled);
 
-		/* Reports a window that is used up. */
-		return HAL_ERR_NOMEM;
+		/* Reports an arena that is used up. */
+		return error;
 	}
+
+	/* Counts the tables the place lacks and takes them all before linking any. */
+	last_chunk = first_chunk + ((uint64_t)first_page + pages - 1U) / ARM64_UNCACHED_CHUNK_PAGES;
+	missing = uncached_tables_missing(first_chunk, last_chunk);
+	spare = ARM64_UNCACHED_SPARE_NONE;
+	error = uncached_spare_fill(missing, &spare);
+	if (error != HAL_OK) {
+		arm64_spin_unlock(&kernel_table_lock, enabled);
+
+		/* Reports why the view could not be made; nothing was linked. */
+		return error;
+	}
+
+	/* Links the tables of every chunk the view touches, from the ones taken. */
+	for (chunk = first_chunk; chunk <= last_chunk; chunk++)
+		uncached_chunk_table_make(chunk, &spare);
+	uncached_spare_release(&spare);
 
 	/* Maps each page as Normal non-cacheable, never executable. */
-	start = uncached_next;
-	for (offset = 0; offset < (uint64_t)size; offset += ARM64_PAGE_SIZE) {
-		/* Finds or makes the page's entry; a failure unmaps what was mapped. */
-		error = uncached_leaf(start + offset, true, &leaf);
-		if (error != HAL_OK) {
-			for (undo = 0; undo < offset; undo += ARM64_PAGE_SIZE) {
-				(void)uncached_leaf(start + undo, false, &leaf);
-				*leaf = 0;
-			}
-
-			/* Drops the translations of the pages already mapped. */
-			arm64_flush_tlb();
-			arm64_spin_unlock(&kernel_table_lock, enabled);
-
-			/* Reports why the view could not be made. */
-			return error;
+	done = 0;
+	for (chunk = first_chunk; chunk <= last_chunk; chunk++) {
+		level3 = uncached_chunk_table(chunk);
+		index = (chunk == first_chunk) ? first_page : 0;
+		for (; index < ARM64_UNCACHED_CHUNK_PAGES && done < pages; index++) {
+			/* Points the page at the RAM. */
+			level3[index] = ((uint64_t)paddr + done * ARM64_PAGE_SIZE) | PAGE_FLAGS | PTE_ATTR(ARM64_ATTR_NORMAL_NC) | PTE_PXN | PTE_UXN;
+			done++;
 		}
-
-		/* Points the page at the RAM. */
-		*leaf = ((uint64_t)paddr + offset) | PAGE_FLAGS | PTE_ATTR(ARM64_ATTR_NORMAL_NC) | PTE_PXN | PTE_UXN;
 	}
 
-	/* Publishes the entries to the walker and takes the addresses. */
+	/* Publishes the entries to the walker. */
 	arm64_flush_tlb();
-	uncached_next = start + (uint64_t)size;
+
+	/* Takes the pages: the chunks the view reaches are in use now. */
+	while (uncached_top <= last_chunk) {
+		uncached_room[uncached_top] = ARM64_UNCACHED_CHUNK_PAGES;
+		uncached_top++;
+	}
+	uncached_rooms_refresh(first_chunk, last_chunk);
 	arm64_spin_unlock(&kernel_table_lock, enabled);
 
 	/* Succeeded: the RAM is reachable uncached at the view. */
+	start = ARM64_UNCACHED_BASE + first_chunk * ARM64_UNCACHED_CHUNK_SIZE + (uint64_t)first_page * ARM64_PAGE_SIZE;
 	*vaddr = (void *)(uintptr_t)start;
 	return HAL_OK;
 }
@@ -1411,6 +1489,8 @@ hal_pmem_map_uncached(
  *
  * The direct map's lines of the range are discarded afterwards, so a line a
  * speculative read brought in while the view existed is not read later.
+ * The pages are free for a later view only after every CPU has dropped its
+ * translations of them.
  */
 int
 hal_pmem_unmap_uncached(
@@ -1426,21 +1506,21 @@ hal_pmem_unmap_uncached(
 	bool enabled;
 	int error;
 
-	/* Requires a page-aligned range inside the used part of the window. */
+	/* Requires a page-aligned range inside the arena. */
 	start = (uint64_t)(uintptr_t)vaddr;
 	if (size == 0)
 		return HAL_ERR_INVALID;
 	if ((start & (ARM64_PAGE_SIZE - 1U)) != 0 || ((uint64_t)size & (ARM64_PAGE_SIZE - 1U)) != 0)
 		return HAL_ERR_INVALID;
-	if (start < ARM64_UNCACHED_BASE || uncached_next == 0)
+	if (start < ARM64_UNCACHED_BASE || start - ARM64_UNCACHED_BASE >= ARM64_UNCACHED_ARENA_SIZE)
 		return HAL_ERR_INVALID;
-	if (start >= uncached_next || (uint64_t)size > uncached_next - start)
+	if ((uint64_t)size > ARM64_UNCACHED_ARENA_SIZE - (start - ARM64_UNCACHED_BASE))
 		return HAL_ERR_INVALID;
 
 	/* Refuses a hole in the view before any page is unmapped. */
 	enabled = arm64_spin_lock(&kernel_table_lock);
 	for (offset = 0; offset < (uint64_t)size; offset += ARM64_PAGE_SIZE) {
-		error = uncached_leaf(start + offset, false, &leaf);
+		error = uncached_leaf(start + offset, &leaf);
 		if (error != HAL_OK || (*leaf & PTE_VALID) == 0) {
 			arm64_spin_unlock(&kernel_table_lock, enabled);
 
@@ -1460,7 +1540,7 @@ hal_pmem_unmap_uncached(
 	run_start = 0;
 	run_size = 0;
 	for (offset = 0; offset < (uint64_t)size; offset += ARM64_PAGE_SIZE) {
-		(void)uncached_leaf(start + offset, false, &leaf);
+		(void)uncached_leaf(start + offset, &leaf);
 		physical = *leaf & PTE_ADDR;
 		*leaf = 0;
 		if (run_size != 0 && physical == run_start + run_size) {
@@ -1474,6 +1554,10 @@ hal_pmem_unmap_uncached(
 	}
 	hal_dcache_invalidate_range((uintptr_t)arm64_phys_to_direct((uintptr_t)run_start), (size_t)run_size);
 	arm64_flush_tlb();
+
+	/* Frees the pages for a later view, now that no CPU holds a translation of them. */
+	uncached_rooms_refresh((start - ARM64_UNCACHED_BASE) / ARM64_UNCACHED_CHUNK_SIZE,
+	    (start - ARM64_UNCACHED_BASE + (uint64_t)size - 1U) / ARM64_UNCACHED_CHUNK_SIZE);
 
 	/* Lets interrupts in again. */
 	arm64_spin_unlock(&kernel_table_lock, enabled);
@@ -2097,33 +2181,23 @@ map_one_device_block(
 /*
  * Finds the level-3 entry of one page of the uncached window.
  *
- * With create, missing tables are allocated on the way down.
+ * Fails when the page's table does not exist.
+ *
+ * The kernel's include/kern/hal-window.h copies how the window's tables are
+ * made (the levels at bits 21, 30 and 39, and that a table once made stays
+ * and is used again).  Change the two together.
  */
 static int
 uncached_leaf(
 	uint64_t address,
-	bool create,
 	uint64_t **leaf)
 {
-	uint64_t *level1;
-	uint64_t *level2;
 	uint64_t *level3;
-	int error;
 
-	/* Walks from the window's level-0 entry down to the page's table. */
-	error = uncached_table(system_kernel_l0, ARM64_UNCACHED_L0_INDEX, create, &level1);
-	if (error != HAL_OK)
-		return error;
-
-	/* Descends to the gigabyte's table. */
-	error = uncached_table(level1, (unsigned)((address >> 30) & 511U), create, &level2);
-	if (error != HAL_OK)
-		return error;
-
-	/* Descends to the 2 MiB block's table. */
-	error = uncached_table(level2, (unsigned)((address >> 21) & 511U), create, &level3);
-	if (error != HAL_OK)
-		return error;
+	/* Finds the page's table, which only exists for a chunk that has held a view. */
+	level3 = uncached_chunk_table((address - ARM64_UNCACHED_BASE) / ARM64_UNCACHED_CHUNK_SIZE);
+	if (level3 == NULL)
+		return HAL_ERR_INVALID;
 
 	/* Succeeded: the page's entry in its level-3 table. */
 	*leaf = &level3[(address >> 12) & 511U];
@@ -2135,6 +2209,9 @@ uncached_leaf(
  *
  * A new table is cleared before it is linked, so no stale entry is ever
  * visible to the walker.
+ *
+ * The kernel's include/kern/hal-window.h copies how these tables are made;
+ * change the two together.
  */
 static int
 uncached_table(
@@ -2144,7 +2221,6 @@ uncached_table(
 	uint64_t **next)
 {
 	hal_physaddr_t memory;
-	uint64_t *fresh;
 	int error;
 
 	/* Uses the table the entry already points at. */
@@ -2157,21 +2233,392 @@ uncached_table(
 	if ((table[index] & PTE_VALID) != 0 || !create)
 		return HAL_ERR_INVALID;
 
-	/* Allocates and clears the table. */
+	/* Allocates the table. */
 	error = alloc_page(&memory);
 	if (error != HAL_OK)
 		return HAL_ERR_NOMEM;
+
+	/* Succeeded: the caller continues into the new table. */
+	*next = uncached_table_install(table, index, memory);
+	return HAL_OK;
+}
+
+/*
+ * Clears a page for use as a table and links it at one entry.
+ *
+ * The entry was invalid, so nothing stale can be cached.
+ */
+static uint64_t *
+uncached_table_install(
+	uint64_t *table,
+	unsigned index,
+	hal_physaddr_t memory)
+{
+	uint64_t *fresh;
 
 	/* Clears it so every entry starts invalid. */
 	fresh = arm64_phys_to_direct((uintptr_t)memory);
 	hal_memset(fresh, 0, ARM64_PAGE_SIZE);
 	(void)__atomic_fetch_add(&page_table_count, 1U, __ATOMIC_RELAXED);
 
-	/* Links it; the entry was invalid, so nothing stale can be cached. */
+	/* Links it. */
 	table[index] = (uint64_t)memory | PTE_VALID | PTE_TABLE;
 
-	/* Succeeded: the caller continues into the new table. */
-	*next = fresh;
+	/* Succeeded: the new table. */
+	return fresh;
+}
+
+/*
+ * Finds the table one entry of a window table points at, or NULL if there is none.
+ *
+ * A block in the window's tables is never made, so one stops the boot.
+ */
+static uint64_t *
+uncached_table_lookup(
+	uint64_t *table,
+	unsigned index)
+{
+	/* Reports an entry that points at nothing. */
+	if ((table[index] & PTE_VALID) == 0)
+		return NULL;
+
+	/* Stops at a block, which the window never holds. */
+	if ((table[index] & PTE_TABLE) == 0)
+		HAL_FATAL("arm64 uncached window holds a block");
+
+	/* Succeeded: the table the entry points at. */
+	return arm64_phys_to_direct((uintptr_t)(table[index] & PTE_ADDR));
+}
+
+/*
+ * Finds the level-3 table of one chunk of the arena, or NULL if the chunk never held a view.
+ *
+ * The kernel's include/kern/hal-window.h copies how the window's tables are
+ * laid out; change the two together.
+ */
+static uint64_t *
+uncached_chunk_table(
+	uint64_t chunk)
+{
+	uint64_t *level1;
+	uint64_t *level2;
+	uint64_t address;
+
+	/* Walks from the window's level-0 entry down to the chunk's table. */
+	address = ARM64_UNCACHED_BASE + chunk * ARM64_UNCACHED_CHUNK_SIZE;
+	level1 = uncached_table_lookup(system_kernel_l0, ARM64_UNCACHED_L0_INDEX);
+	if (level1 == NULL)
+		return NULL;
+
+	/* Descends to the gigabyte's table. */
+	level2 = uncached_table_lookup(level1, (unsigned)((address >> 30) & 511U));
+	if (level2 == NULL)
+		return NULL;
+
+	/* Succeeded: the chunk's level-3 table, if it has one. */
+	return uncached_table_lookup(level2, (unsigned)((address >> 21) & 511U));
+}
+
+/* Counts the tables the chunks of a range lack, from the window's level-1 table down. */
+static unsigned
+uncached_tables_missing(
+	uint64_t first_chunk,
+	uint64_t last_chunk)
+{
+	uint64_t *level1;
+	uint64_t *level2;
+	uint64_t *level3;
+	uint64_t chunk;
+	uint64_t address;
+	unsigned missing;
+	unsigned gigabyte;
+	bool new_gigabyte;
+
+	/* Counts the level-1 table, if the window has none yet. */
+	missing = 0;
+	level1 = uncached_table_lookup(system_kernel_l0, ARM64_UNCACHED_L0_INDEX);
+	if (level1 == NULL)
+		missing++;
+
+	/* Counts each gigabyte's level-2 table once, and each chunk's level-3 table. */
+	level2 = NULL;
+	gigabyte = 0;
+	new_gigabyte = true;
+	for (chunk = first_chunk; chunk <= last_chunk; chunk++) {
+		address = ARM64_UNCACHED_BASE + chunk * ARM64_UNCACHED_CHUNK_SIZE;
+		if (!new_gigabyte && gigabyte != (unsigned)((address >> 30) & 511U))
+			new_gigabyte = true;
+		if (new_gigabyte) {
+			gigabyte = (unsigned)((address >> 30) & 511U);
+			level2 = NULL;
+			if (level1 != NULL)
+				level2 = uncached_table_lookup(level1, gigabyte);
+			if (level2 == NULL)
+				missing++;
+			new_gigabyte = false;
+		}
+		level3 = NULL;
+		if (level2 != NULL)
+			level3 = uncached_table_lookup(level2, (unsigned)((address >> 21) & 511U));
+		if (level3 == NULL)
+			missing++;
+	}
+
+	/* Succeeded: how many tables the range needs made. */
+	return missing;
+}
+
+/*
+ * Takes pages for tables ahead of a map and lists them through their first words.
+ *
+ * Takes all of them or none: a shortage gives back what was taken.
+ */
+static int
+uncached_spare_fill(
+	unsigned count,
+	hal_physaddr_t *spare)
+{
+	hal_physaddr_t memory;
+	uint64_t *page;
+	unsigned taken;
+	int error;
+
+	/* Takes each page and puts it at the head of the list. */
+	for (taken = 0; taken < count; taken++) {
+		error = alloc_page(&memory);
+		if (error != HAL_OK) {
+			/* Gives back the pages taken before the shortage. */
+			uncached_spare_release(spare);
+			return HAL_ERR_NOMEM;
+		}
+		page = arm64_phys_to_direct((uintptr_t)memory);
+		page[0] = (uint64_t)*spare;
+		*spare = memory;
+	}
+
+	/* Succeeded: the list holds every page asked for. */
+	return HAL_OK;
+}
+
+/* Gives back the pages of a list of taken pages that no table used. */
+static void
+uncached_spare_release(
+	hal_physaddr_t *spare)
+{
+	hal_physaddr_t memory;
+	uint64_t *page;
+
+	/* Frees each page of the list. */
+	while (*spare != ARM64_UNCACHED_SPARE_NONE) {
+		memory = *spare;
+		page = arm64_phys_to_direct((uintptr_t)memory);
+		*spare = (hal_physaddr_t)page[0];
+		if (hal_pmem_free(&memory, ARM64_PAGE_SIZE) != HAL_OK)
+			HAL_FATAL("arm64 uncached window table page free failed");
+	}
+}
+
+/* Links the next page of a list of taken pages as the table of one entry, and returns it. */
+static uint64_t *
+uncached_spare_link(
+	uint64_t *table,
+	unsigned index,
+	hal_physaddr_t *spare)
+{
+	hal_physaddr_t memory;
+	uint64_t *page;
+
+	/* Stops if the count of missing tables was short. */
+	if (*spare == ARM64_UNCACHED_SPARE_NONE)
+		HAL_FATAL("arm64 uncached window ran out of table pages");
+
+	/* Takes the head of the list. */
+	memory = *spare;
+	page = arm64_phys_to_direct((uintptr_t)memory);
+	*spare = (hal_physaddr_t)page[0];
+
+	/* Succeeded: the page is cleared and linked as the table. */
+	return uncached_table_install(table, index, memory);
+}
+
+/* Makes the tables down to one chunk's level-3 table from a list of taken pages, where they are missing. */
+static void
+uncached_chunk_table_make(
+	uint64_t chunk,
+	hal_physaddr_t *spare)
+{
+	uint64_t *level1;
+	uint64_t *level2;
+	uint64_t address;
+	unsigned index;
+
+	/* Makes the window's level-1 table, if it is missing. */
+	address = ARM64_UNCACHED_BASE + chunk * ARM64_UNCACHED_CHUNK_SIZE;
+	level1 = uncached_table_lookup(system_kernel_l0, ARM64_UNCACHED_L0_INDEX);
+	if (level1 == NULL)
+		level1 = uncached_spare_link(system_kernel_l0, ARM64_UNCACHED_L0_INDEX, spare);
+
+	/* Makes the gigabyte's level-2 table, if it is missing. */
+	index = (unsigned)((address >> 30) & 511U);
+	level2 = uncached_table_lookup(level1, index);
+	if (level2 == NULL)
+		level2 = uncached_spare_link(level1, index, spare);
+
+	/* Makes the chunk's level-3 table, if it is missing. */
+	index = (unsigned)((address >> 21) & 511U);
+	if (uncached_table_lookup(level2, index) == NULL)
+		(void)uncached_spare_link(level2, index, spare);
+}
+
+/* Finds the lowest run of pages free entries in a level-3 table, or a whole table's entries if there is none. */
+static unsigned
+uncached_chunk_run(
+	const uint64_t *level3,
+	uint64_t pages)
+{
+	unsigned index;
+	unsigned first;
+	unsigned length;
+
+	/* Looks for the first run of invalid entries that is long enough. */
+	first = 0;
+	length = 0;
+	for (index = 0; index < ARM64_UNCACHED_CHUNK_PAGES; index++) {
+		if ((level3[index] & PTE_VALID) != 0) {
+			length = 0;
+			continue;
+		}
+		if (length == 0)
+			first = index;
+		length++;
+		if (length == pages)
+			return first;
+	}
+
+	/* Reports that no run is long enough. */
+	return ARM64_UNCACHED_CHUNK_PAGES;
+}
+
+/* Works out the longest run of free pages one chunk holds from its level-3 entries. */
+static unsigned
+uncached_chunk_room(
+	uint64_t chunk)
+{
+	const uint64_t *level3;
+	unsigned index;
+	unsigned length;
+	unsigned longest;
+
+	/* A chunk that never held a view is wholly free. */
+	level3 = uncached_chunk_table(chunk);
+	if (level3 == NULL)
+		return ARM64_UNCACHED_CHUNK_PAGES;
+
+	/* Measures every run of invalid entries. */
+	longest = 0;
+	length = 0;
+	for (index = 0; index < ARM64_UNCACHED_CHUNK_PAGES; index++) {
+		if ((level3[index] & PTE_VALID) != 0) {
+			length = 0;
+			continue;
+		}
+		length++;
+		if (length > longest)
+			longest = length;
+	}
+
+	/* Succeeded: the longest run. */
+	return longest;
+}
+
+/* Works out again the room of each chunk of a range, after the entries in them changed. */
+static void
+uncached_rooms_refresh(
+	uint64_t first_chunk,
+	uint64_t last_chunk)
+{
+	uint64_t chunk;
+
+	/* Replaces each chunk's record with what its entries say. */
+	for (chunk = first_chunk; chunk <= last_chunk; chunk++)
+		uncached_room[chunk] = (uint16_t)uncached_chunk_room(chunk);
+}
+
+/*
+ * Chooses the lowest place in the arena for a view of some pages.
+ *
+ * A view of one chunk or less stays inside one chunk, in the lowest chunk
+ * that has a run long enough.  A larger view starts at the start of a chunk
+ * and takes whole chunks, the lowest series of wholly free ones, which may
+ * run on past the chunks ever used.  Fails when no place is left.
+ */
+static int
+uncached_place(
+	uint64_t pages,
+	uint64_t *first_chunk,
+	unsigned *first_page)
+{
+	const uint64_t *level3;
+	uint64_t chunk;
+	uint64_t need;
+	uint64_t run_first;
+	uint64_t run_length;
+	unsigned index;
+
+	/* Looks in the chunks already used for room for a view of one chunk or less. */
+	if (pages <= ARM64_UNCACHED_CHUNK_PAGES) {
+		for (chunk = 0; chunk < uncached_top; chunk++) {
+			if (uncached_room[chunk] < pages)
+				continue;
+
+			/* Finds the run in the chunk's entries; a chunk with no table is free. */
+			level3 = uncached_chunk_table(chunk);
+			index = 0;
+			if (level3 != NULL)
+				index = uncached_chunk_run(level3, pages);
+			if (index == ARM64_UNCACHED_CHUNK_PAGES)
+				continue;
+			*first_chunk = chunk;
+			*first_page = index;
+			return HAL_OK;
+		}
+
+		/* Starts a chunk that was never used. */
+		if (uncached_top >= ARM64_UNCACHED_CHUNKS)
+			return HAL_ERR_NOMEM;
+		*first_chunk = uncached_top;
+		*first_page = 0;
+		return HAL_OK;
+	}
+
+	/* Looks for the lowest series of wholly free chunks for a larger view. */
+	need = (pages + ARM64_UNCACHED_CHUNK_PAGES - 1U) / ARM64_UNCACHED_CHUNK_PAGES;
+	if (need > ARM64_UNCACHED_CHUNKS)
+		return HAL_ERR_NOMEM;
+	run_first = 0;
+	run_length = 0;
+	for (chunk = 0; chunk < uncached_top; chunk++) {
+		if (uncached_room[chunk] != ARM64_UNCACHED_CHUNK_PAGES) {
+			run_length = 0;
+			continue;
+		}
+		if (run_length == 0)
+			run_first = chunk;
+		run_length++;
+		if (run_length == need) {
+			*first_chunk = run_first;
+			*first_page = 0;
+			return HAL_OK;
+		}
+	}
+
+	/* Continues a series that reaches the top into the chunks never used. */
+	if (run_length == 0)
+		run_first = uncached_top;
+	if (run_first + need > ARM64_UNCACHED_CHUNKS)
+		return HAL_ERR_NOMEM;
+	*first_chunk = run_first;
+	*first_page = 0;
 	return HAL_OK;
 }
 
@@ -2346,7 +2793,7 @@ stack_slot_fill(
 	first = stack_slot_first_page(slot);
 	for (index = 0; index < ARM64_STACK_PAGES; index++)
 		table[first + index] = (uint64_t)pages[index] | flags;
-	__asm__ volatile("dsb ishst\n\tisb" ::: "memory");
+	arm64_publish_tables();
 
 	/* Succeeded: the slot's stack is mapped. */
 	return HAL_OK;
