@@ -2023,6 +2023,9 @@ vmspace_protect_locked(
 	return 0;
 
 rollback:
+	/* Reports an allocation failure of the HAL as such, not as bad input. */
+	error = (hal_error == HAL_ERR_NOMEM) ? ENOMEM : EINVAL;
+
 	/* Restores every page changed before the failure. */
 	for (region = first; region != NULL && region->start < end;
 	     region = region->next) {
@@ -2047,21 +2050,17 @@ rollback:
 					physical = rollback->private_page->pmem.paddr;
 				}
 
-				/* Restores the original protection before releasing the rollback marker. */
-				hal_error = hal_space_map(vm->space,
+				/*
+				 * Restores the original protection before releasing the
+				 * rollback marker.  Only the path that removed the page
+				 * for a zero protection sets this marker, and that path
+				 * calls hal_space_unmap() alone, which does not fail for
+				 * a valid user range, so a rollback never gets here.  If
+				 * it did, the invariant is broken.
+				 */
+				if (hal_space_map(vm->space,
 				    (void *)rollback->address, physical, PAGE_SIZE,
-				    vm_page_effective_prot(rollback));
-				if (hal_error == HAL_ERR_NOMEM) {
-					/*
-					 * The HAL returned the page table this page
-					 * was mapped through when it was unmapped, and
-					 * memory for a new one is short.  The page stays
-					 * unmapped; its next fault maps it again.
-					 */
-					rollback->flags &= ~VM_MAPPING_PROTECT_REMOVED;
-					continue;
-				}
-				if (hal_error != HAL_OK)
+				    vm_page_effective_prot(rollback)) != HAL_OK)
 					HAL_FATAL("VM protection rollback map failed");
 				rollback->flags &= ~VM_MAPPING_PROTECT_REMOVED;
 				rollback->flags |= VM_MAPPING_MAPPED;
@@ -2078,7 +2077,7 @@ rollback:
 
 	if (new_commit != 0)
 		vm_commit_release(new_commit);
-	return EINVAL;
+	return error;
 }
 
 /* Sets the limit on mapped virtual bytes; the caller holds the VM locks. */
