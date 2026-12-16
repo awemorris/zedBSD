@@ -65,6 +65,14 @@ struct cs42l43 {
 	enum cs42l43_state state;
 	unsigned pll_refs;
 	unsigned jack_pll;
+
+	/*
+	 * The value of the pin control register while the first amplifier's
+	 * chip select is idle (guarded by spi_mutex).  A transfer asserts the
+	 * select by clearing the level bit of this value and writing it, so
+	 * it needs no read of the register.
+	 */
+	uint32_t spi_gpio;
 	/* fields: end */
 };
 

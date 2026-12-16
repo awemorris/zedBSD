@@ -584,6 +584,13 @@ ace_pci_attach(
 	ACE_WAITQ_BIND(&ctl->quiesce_wq, &ctl->irq_lock);
 	ACE_WAITQ_BIND(&ctl->ready_wq, &ctl->ctl_mutex);
 
+	/*
+	 * Binds the two speaker amplifiers to the codec's SPI master: the left
+	 * one is on chip select 0 and the right one on chip select 1.
+	 */
+	cs35l56_bind(&ctl->amp[0], &ctl->codec, 0, 0, &ctl->amp_mutex);
+	cs35l56_bind(&ctl->amp[1], &ctl->codec, 1, 1, &ctl->amp_mutex);
+
 	/* Gives the PCI core an owner before the first hardware acquisition. */
 	error = drv_pci_device_set_driver_data(device, ctl);
 	if (error != 0) {
