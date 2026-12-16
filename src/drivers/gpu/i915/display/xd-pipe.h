@@ -217,6 +217,7 @@ void drv_i915_xd9_pipe_configure(struct i915_xd_io *io, const struct i915_xd_pla
 void drv_i915_xd9_pipe_func(struct i915_xd_io *io, unsigned trans, unsigned ddi, int hdmi, unsigned lanes, const struct i915_display_mode *mode);
 int drv_i915_xd9_pipe_start(struct i915_xd_io *io, unsigned trans);
 void drv_i915_xd9_pipe_stop(struct i915_xd_io *io, unsigned trans);
+void drv_i915_xd9_plane_show(struct i915_xd_io *io, unsigned pipe, uint32_t surf, uint32_t stride_units, uint32_t width, uint32_t height, uint32_t control);
 void drv_i915_xd9_plane_on(struct i915_xd_io *io, unsigned pipe, uint32_t surf, uint32_t stride_units, uint32_t width, uint32_t height, int rgbx);
 void drv_i915_xd9_plane_off(struct i915_xd_io *io, unsigned pipe);
 int drv_i915_xd9_pipe_wait_vblank(struct i915_xd_io *io, unsigned pipe);
