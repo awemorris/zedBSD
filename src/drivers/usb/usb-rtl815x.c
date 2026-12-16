@@ -149,11 +149,11 @@
  * refusal that is not for want of resources, such as a halted endpoint)
  * is recovered by the worker: it stops every transfer, clears the halt of
  * each endpoint, and starts the device again, as a down and up would.  A
- * recovery that does not succeed is tried again every RTL_RECOVER_MS
- * while the interface is wanted open; the first try and every
- * RTL_RECOVER_TELL_EVERY-th are told.
+ * recovery that does not succeed is tried again every
+ * DRV_USB_RTL815X_RECOVER_MS (once a minute when the USB core refused to
+ * take the device away) while the interface is wanted open; the first try
+ * and every RTL_RECOVER_TELL_EVERY-th are told.
  */
-#define RTL_RECOVER_MS			5000U
 #define RTL_RECOVER_TELL_EVERY		10U
 
 /*
@@ -3009,6 +3009,7 @@ rtl_worker(
 	unsigned opened;
 	unsigned waiting;
 	unsigned recovering;
+	unsigned recover_tries;
 	int link_check;
 	int rearm;
 
@@ -3023,6 +3024,7 @@ rtl_worker(
 		stopping = adapter->worker_stopping;
 		opened = adapter->opened;
 		recovering = adapter->recover_wanted;
+		recover_tries = adapter->recover_tries;
 
 		spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -3044,7 +3046,7 @@ rtl_worker(
 			} else if (opened) {
 				rtl_sleep_ms(RTL_WATCH_MS);
 			} else if (recovering) {
-				rtl_sleep_ms(RTL_RECOVER_MS);
+				rtl_sleep_ms(drv_usb_rtl815x_recover_interval_ms(recover_tries));
 				work = RTL_WORK_RECOVER;
 			} else {
 				kern_thread_block();
@@ -3418,7 +3420,9 @@ rtl_recover(
 	unsigned long irq;
 	unsigned tries;
 	unsigned halts;
+	int relink_error;
 	int wanted;
+	int ended;
 	int error;
 
 	/* Counts this try while the interface is still wanted open, and takes the halts to clear. */
@@ -3450,9 +3454,26 @@ rtl_recover(
 	if (error != 0) {
 		verdict = drv_usb_rtl815x_recover_decide(error, tries);
 
+		/* The tries are used up: the core is asked to take the device away and enumerate it again. */
+		ended = verdict != DRV_USB_RTL815X_RECOVER_RETRY;
+		if (verdict == DRV_USB_RTL815X_RECOVER_RELINK) {
+			relink_error = drv_usb_device_relink(adapter->usb_device);
+			if (drv_usb_rtl815x_relink_decide(relink_error) ==
+			    DRV_USB_RTL815X_RELINK_ASKED) {
+				kern_logf("usb-rtl815x: %s did not start again in %u tries; asking for the device to be attached again\n",
+					  adapter->net_device->name, tries);
+			} else {
+				/* The core cannot: the device stays as it is and the tries go on, a minute apart. */
+				ended = 0;
+				if (tries == DRV_USB_RTL815X_RECOVER_MAX_TRIES)
+					kern_logf("usb-rtl815x: %s did not start again in %u tries; the device cannot be attached again (%d), trying once a minute\n",
+						  adapter->net_device->name, tries, relink_error);
+			}
+		}
+
 		irq = spin_lock_irqsave(&adapter->lock);
 		adapter->recover_halts |= halts;
-		if (verdict != DRV_USB_RTL815X_RECOVER_RETRY) {
+		if (ended) {
 			adapter->recover_wanted = 0;
 			adapter->recover_tries = 0;
 		}
@@ -3462,13 +3483,6 @@ rtl_recover(
 		if (verdict == DRV_USB_RTL815X_RECOVER_STOP_GONE) {
 			kern_logf("usb-rtl815x: %s the device is gone; it comes back when it is attached again\n",
 				  adapter->net_device->name);
-		}
-
-		/* The tries are used up: the core takes the device away and enumerates it again. */
-		if (verdict == DRV_USB_RTL815X_RECOVER_RELINK) {
-			kern_logf("usb-rtl815x: %s did not start again in %u tries; asking for the device to be attached again\n",
-				  adapter->net_device->name, tries);
-			(void)drv_usb_device_relink(adapter->usb_device);
 		}
 		return;
 	}

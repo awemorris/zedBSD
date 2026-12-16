@@ -505,6 +505,9 @@ drv_usb_init(
 
 	/* Prepares the list and the lock of the transfers' time limits. */
 	spin_init(&usb_timeout_lock, LOCK_RANK_POLL, "usb timeout");
+
+	/* Prepares the lock of the relink counts of the root ports. */
+	spin_init(&usb_relink_lock, LOCK_RANK_POLL, "usb relink");
 	waitq_init(&usb_timeout_waitq, "usb timeout");
 	usb_timeout_head = NULL;
 
@@ -956,6 +959,7 @@ drv_usb_hcd_root_hub_changed(
 	unsigned port;
 	unsigned attempt;
 	int retained;
+	int stale_relink;
 
 	retained = 0;
 
@@ -998,12 +1002,21 @@ drv_usb_hcd_root_hub_changed(
 		initial = !bus->ports[port].observed;
 		state_changed =
 			!initial && bus->ports[port].connected != connected;
+		present = find_port_device(bus, bus->root_hub, port);
 
-		/* A connection change nobody asked for is a new device: its relinks count again. */
+		/*
+		 * A connection change nobody asked for is a new device: its
+		 * relinks count again.  A change a relink asked for a device
+		 * that has been replaced since is only acknowledged; the new
+		 * device stays.
+		 */
 		irq = spin_lock_irqsave(&usb_relink_lock);
-		drv_usb_relink_observe(&bus->ports[port].relink, connected,
-				       connection_changed);
+		stale_relink = drv_usb_relink_observe(
+			&bus->ports[port].relink, connected, connection_changed,
+			present != NULL ? present->generation : 0U);
 		spin_unlock_irqrestore(&usb_relink_lock, irq);
+		if (stale_relink)
+			connection_changed = 0;
 
 		/* Handles the initial condition. */
 		if (initial || connection_changed || state_changed) {
@@ -1017,7 +1030,6 @@ drv_usb_hcd_root_hub_changed(
 		bus->ports[port].observed = 1U;
 		bus->ports[port].connected = connected;
 		bus->ports[port].enabled = enabled;
-		present = find_port_device(bus, bus->root_hub, port);
 
 		/*
 		 * A connection edge identifies a new physical generation even
@@ -1573,7 +1585,8 @@ drv_usb_device_relink(
 	port_state = &bus->ports[port];
 	irq = spin_lock_irqsave(&usb_relink_lock);
 	verdict = drv_usb_relink_request(&port_state->relink,
-					 kern_ticks_to_ms(clock_ticks()));
+					 kern_ticks_to_ms(clock_ticks()),
+					 device->generation);
 	spin_unlock_irqrestore(&usb_relink_lock, irq);
 
 	/* The port keeps failing: the device stays out of use. */
@@ -6107,7 +6120,9 @@ device_quarantine_selection(
 	const char *stage,
 	int error)
 {
-	int first = !device_is_quarantined(device);
+	/* Only the context that sets the mark first is the first. */
+	int first = __atomic_exchange_n(&device->quarantined, 1U,
+					__ATOMIC_ACQ_REL) == 0U;
 
 	/* Checks the device is quarantined result. */
 	if (first) {
@@ -6116,7 +6131,6 @@ device_quarantine_selection(
 			   device->bus->number, device->address, stage, error);
 	}
 
-	atomic_raw_store_release(&device->quarantined, 1U);
 	io_gate_close(&device->submit_gate);
 
 	/* A device put out of use is taken off its root port and found again. */
@@ -8356,7 +8370,9 @@ device_quarantine_recovery(
 	const char *stage,
 	int error)
 {
-	int first = !device_is_quarantined(device);
+	/* Only the context that sets the mark first is the first. */
+	int first = __atomic_exchange_n(&device->quarantined, 1U,
+					__ATOMIC_ACQ_REL) == 0U;
 
 	/* Checks the device is quarantined result. */
 	if (first) {
@@ -8364,7 +8380,6 @@ device_quarantine_recovery(
 			   device->bus->number, device->address, stage, error);
 	}
 
-	atomic_raw_store_release(&device->quarantined, 1U);
 	io_gate_close(&device->submit_gate);
 
 	/* A device put out of use is taken off its root port and found again. */

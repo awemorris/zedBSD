@@ -210,9 +210,13 @@ drv_usb_rtl815x_access_for(
  * How many times in a row the worker starts a device again after its
  * transfers stopped for good, before it asks the USB core to take the
  * device away and find it again.  The worker tries every five seconds, so
- * this is about half a minute.
+ * this is about half a minute.  When the core cannot do it (the device is
+ * behind a hub, or the core left the device out of use because it kept
+ * failing) the worker goes on trying, but only once a minute.
  */
 #define DRV_USB_RTL815X_RECOVER_MAX_TRIES	6U
+#define DRV_USB_RTL815X_RECOVER_MS		5000U
+#define DRV_USB_RTL815X_RECOVER_SLOW_MS		60000U
 
 /* What the worker does after a try to start the device again failed. */
 enum drv_usb_rtl815x_recover_verdict {
@@ -247,6 +251,44 @@ drv_usb_rtl815x_recover_decide(
 
 	/* Try again later. */
 	return DRV_USB_RTL815X_RECOVER_RETRY;
+}
+
+/* What follows the request to the USB core to take the device away. */
+enum drv_usb_rtl815x_relink_verdict {
+	/* The core took the request: it takes the device away and the recovery is over. */
+	DRV_USB_RTL815X_RELINK_ASKED = 0,
+
+	/* The core refused: the recovery goes on, slowly. */
+	DRV_USB_RTL815X_RELINK_REFUSED
+};
+
+/*
+ * Decides what follows the request for a relink: result is what the core
+ * returned.  Zero means the core will take the device away and attach it
+ * again; any other (the device is not on a root port, or the core left it
+ * out of use) leaves the device as it is, and the recovery is not ended.
+ */
+static inline enum drv_usb_rtl815x_relink_verdict
+drv_usb_rtl815x_relink_decide(
+	int result)
+{
+	if (result == 0)
+		return DRV_USB_RTL815X_RELINK_ASKED;
+	return DRV_USB_RTL815X_RELINK_REFUSED;
+}
+
+/*
+ * Tells how long the worker waits before the next try, when tries tries
+ * have been made: five seconds, and a minute once the tries are used up
+ * (the core was asked and refused).
+ */
+static inline unsigned
+drv_usb_rtl815x_recover_interval_ms(
+	unsigned tries)
+{
+	if (tries >= DRV_USB_RTL815X_RECOVER_MAX_TRIES)
+		return DRV_USB_RTL815X_RECOVER_SLOW_MS;
+	return DRV_USB_RTL815X_RECOVER_MS;
 }
 
 /* Registers the vendor-mode driver with the USB subsystem. */

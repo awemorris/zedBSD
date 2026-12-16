@@ -34,13 +34,15 @@
  * What the core remembers of one root port.  count is the relinks in the
  * window that began at window_start_ms; given_up is set once the limit was
  * passed; pending is set between a relink and the connection change it made
- * the controller report.
+ * the controller report, and device_generation is the generation of the
+ * device the relink was asked for.
  */
 struct drv_usb_relink_state {
 	unsigned count;
 	uint64_t window_start_ms;
 	unsigned given_up;
 	unsigned pending;
+	uint64_t device_generation;
 };
 
 /* What a request for a relink comes to. */
@@ -56,19 +58,31 @@ enum drv_usb_relink_verdict {
 };
 
 /*
- * Decides a request for a relink at the time now_ms.  A window that is a
- * full length old has ended, and the next request starts a new one.  The
- * request after the limit gives the port up, and the port stays given up
- * until drv_usb_relink_observe sees a real connection change.
+ * Decides a request for a relink of the device with the generation
+ * device_generation at the time now_ms.  A request that comes while an
+ * earlier one is still waiting for its connection change is the same event
+ * seen twice (two contexts that put one device out of use, or one that asks
+ * again before the core looked); it is made and does not count again.  A
+ * window that is a full length old has ended, and the next request starts a
+ * new one.  The request after the limit gives the port up, and the port
+ * stays given up until drv_usb_relink_observe sees a real connection
+ * change.
  */
 static inline enum drv_usb_relink_verdict
 drv_usb_relink_request(
 	struct drv_usb_relink_state *state,
-	uint64_t now_ms)
+	uint64_t now_ms,
+	uint64_t device_generation)
 {
 	/* A port that was given up takes no relink. */
 	if (state->given_up != 0U)
 		return DRV_USB_RELINK_REFUSED;
+
+	/* A relink that is already waiting for its change is not counted twice. */
+	if (state->pending != 0U) {
+		state->device_generation = device_generation;
+		return DRV_USB_RELINK_GO;
+	}
 
 	/* A window of full length has ended; a clock that went back reads as a huge age. */
 	if (state->count != 0U &&
@@ -88,20 +102,28 @@ drv_usb_relink_request(
 	/* The relink is made, and the change it causes is expected. */
 	state->count++;
 	state->pending = 1U;
+	state->device_generation = device_generation;
 	return DRV_USB_RELINK_GO;
 }
 
 /*
- * Takes one look of the core at a root port: whether a device is connected
- * and whether the connection changed.  The change a relink caused is the
- * relink's own and counts for nothing; any other change, and a port with
- * nothing connected, is a real plug and begins the count again.
+ * Takes one look of the core at a root port: whether a device is connected,
+ * whether the connection changed, and the generation of the device the core
+ * still holds on the port (zero when it holds none).  The change a relink
+ * caused is the relink's own and counts for nothing; any other change, and a
+ * port with nothing connected, is a real plug and begins the count again.
+ *
+ * Returns nonzero when the change belongs to a relink that was asked for a
+ * device that is not the one on the port any more: that device went away
+ * and a new one was enumerated since, so the core only acknowledges the
+ * change and leaves the new device alone.
  */
-static inline void
+static inline int
 drv_usb_relink_observe(
 	struct drv_usb_relink_state *state,
 	unsigned connected,
-	unsigned connection_changed)
+	unsigned connection_changed,
+	uint64_t present_generation)
 {
 	/* A port with no device has nothing to count. */
 	if (connected == 0U) {
@@ -109,23 +131,29 @@ drv_usb_relink_observe(
 		state->window_start_ms = 0U;
 		state->given_up = 0U;
 		state->pending = 0U;
-		return;
+		return 0;
 	}
 
 	/* Without a change there is nothing new. */
 	if (connection_changed == 0U)
-		return;
+		return 0;
 
 	/* The change a relink asked for is taken once. */
 	if (state->pending != 0U) {
 		state->pending = 0U;
-		return;
+
+		/* It was asked for a device that is gone: the one now on the port is not to be taken away. */
+		if (present_generation != 0U &&
+		    present_generation != state->device_generation)
+			return 1;
+		return 0;
 	}
 
 	/* Any other change is a new device: the count begins again. */
 	state->count = 0U;
 	state->window_start_ms = 0U;
 	state->given_up = 0U;
+	return 0;
 }
 
 #endif

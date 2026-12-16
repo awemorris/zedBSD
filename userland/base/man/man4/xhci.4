@@ -76,6 +76,19 @@ the next transfer for the endpoint is refused with
 and the class driver recovers with
 .BR drv_usb_endpoint_clear_halt (9).
 .PP
+A device on a root port that the USB core put out of use (a recovery it could
+not finish) is taken away and enumerated again: the controller reports the
+connection of the port as changed.
+A port whose device keeps failing is left out of use until a device is plugged
+in again.
+.PP
+A USB 3 port whose link is Inactive or in Compliance is given a warm reset,
+because only a warm reset trains such a link again, and its device is
+enumerated again when the link is back.
+After a suspend, a port that does not return to U0 (a USB 3 link has up to
+500 ms, a USB 2 port its Resume signal and 10 ms of recovery) is reported as
+changed in the same way.
+.PP
 A controller that cannot be released after a failure during attach is
 quarantined: it is kept but not used.
 .SH DIAGNOSTICS
@@ -94,7 +107,26 @@ The controller could not be set up and could not be released either; it is kept
 but not used.
 .TP
 .BI "xhci: port " p " reset timed out portsc=" xxxxxxxx
-A port did not finish its reset.
+A port did not finish its reset, or its reset ended without an enabled port.
+.TP
+.BI "xhci: port " p " hot reset complete portsc=" xxxxxxxx
+A port was reset with a hot reset and its device is ready.
+.TP
+.BI "xhci: port " p " warm reset complete portsc=" xxxxxxxx
+A port was reset with a warm reset and its device is ready.
+A USB 3 link that is Inactive or in Compliance takes a warm reset, which is the
+only reset that trains it again.
+.TP
+.BI "xhci: port " p " hot reset failed portsc=" xxxxxxxx "; trying a warm reset"
+The hot reset of a USB 3 port did not end with the port enabled and its link in
+U0.
+The driver gives the port one warm reset after it.
+.TP
+.BI "xhci: port " p " link did not train (portsc " xxxxxxxx "); giving it a warm reset"
+The link of a USB 3 port is Inactive, in Compliance or cold attached, which a
+hot reset cannot train, whether or not the port reports a connection.
+The driver gives the port one warm reset; the connection change that follows
+lets the USB core enumerate the port.
 .TP
 .BI "xhci: timeout USBSTS=" xxxxxxxx " CRCR=" xxxxxxxx : xxxxxxxx " ..."
 A command or transfer did not complete in time; the line shows the state of the
@@ -116,6 +148,26 @@ when it takes the device away.
 .TP
 .B "xhci: suspended, xhci: resumed"
 The controller went through a suspend and resume.
+.TP
+.BI "xhci: pci " ssss:bb:dd.f " port " p " resumed after " n " ms"
+A port took longer than usual to return to U0 after a suspend.
+A USB 3 link is reported when it took more than 20 ms, a USB 2 port when it
+took more than the 40 ms its Resume signal and its wait for U0 always take.
+.TP
+.BI "xhci: pci " ssss:bb:dd.f " port " p " did not resume (portsc " xxxxxxxx " after " n " ms); enumerated again"
+A port did not return to U0 after a suspend, or its device went away or was
+replaced.
+The USB core takes the device on the port away and enumerates the port again.
+.TP
+.B "xhci: a command is still on the command ring; the controller is reset when it resumes"
+A command was still on the command ring when the controller halted for a sleep,
+so the ring could not be emptied.
+The saved state is not used: the controller is reset when it resumes and its
+devices are enumerated again.
+.TP
+.BI "xhci: the command ring is not at the top of a 64 byte block (" n "); the controller is reset"
+The command ring was not where the restore needs it, so the controller is reset
+instead of restored and its devices are enumerated again.
 .TP
 .B "xhci: resumed after a reset"
 The saved state did not come back after a resume; the controller was reset and
