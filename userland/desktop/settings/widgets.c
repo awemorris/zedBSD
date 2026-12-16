@@ -303,9 +303,9 @@ se_slider_draw(
 	track.y = y;
 	track.width = width + 2 * WIDGETS_SLIDER_KNOB;
 	track.height = WIDGETS_SLIDER_HEIGHT;
-	flags = 0U;
+	flags = KL_SLIDER_HELD;
 	if (enabled == 0)
-		flags = KL_BUTTON_DISABLED;
+		flags |= KL_BUTTON_DISABLED;
 	shown = (double)fraction;
 	(void)kl_slider_flags(widgets_ui, &style, widgets_control_id(index), &track, 0.0, 1.0, 0.0, &shown, flags);
 

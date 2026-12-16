@@ -135,7 +135,8 @@ struct kwl_titlebar_state {
  * shown, the state being built between begin_update and commit, the
  * transaction's serial, and how many commits there were.  A control the
  * client asked the keyboard for (focus_control) waits in focus_id (0 when
- * none) until the presentation takes it.  The presentation keeps the first
+ * none) until the presentation takes it or drops it, and whether the window
+ * has had the keyboard (keyboard_seen).  The presentation keeps the first
  * tab its scrolled strip shows (tab_first) and the commit it last showed
  * (tab_seen), to bring the active tab into sight once after a change.
  */
@@ -147,6 +148,7 @@ struct kwl_titlebar_model {
 	uint64_t generation;
 	uint32_t focus_id;
 	uint32_t focus_mode;
+	unsigned keyboard_seen;
 	unsigned tab_first;
 	uint64_t tab_seen;
 };

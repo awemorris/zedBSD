@@ -389,6 +389,10 @@ audio_route_choose(
 		*in = CS42L43_IN_INTERNAL_MIC;
 		if (ctl->jack == CS42L43_PLUG_HEADSET)
 			*in = CS42L43_IN_HEADSET_MIC;
+		else if (ctl->pch_dmic != 0U) {
+			/* The built-in microphone is on the PCH: record silence. */
+			*in = CS42L43_IN_NONE;
+		}
 	}
 }
 

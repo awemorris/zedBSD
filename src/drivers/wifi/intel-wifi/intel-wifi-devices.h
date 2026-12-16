@@ -272,6 +272,9 @@ enum intel_wifi_nvm_method {
 	INTEL_WIFI_NVM_GET_INFO = 2
 };
 
+/* The lowest error-table address of the AX210 family and the generations before it. */
+#define INTEL_WIFI_ERROR_LOG_MIN_ADDRESS 0x00400000U
+
 /*
  * The device families of the table.
  *
@@ -700,5 +703,21 @@ uint32_t drv_intel_wifi_device_effective_revision(uint32_t hardware_revision, ui
  * Untrusted input: both values are only compared and masked.
  */
 uint16_t drv_intel_wifi_device_radio_width_limit(uint16_t rf_type, uint16_t subdevice);
+
+/*
+ * Reports whether the firmware error table of a family may be read at an
+ * address.
+ *
+ * Input: family is an enum intel_wifi_family value (any other value is read
+ * as the AX210 family's rule); address is the table's address with the
+ * cache-control tag bits already cleared, any value.
+ * Output: 1 when the address is a multiple of 4, is not 0 and, outside the
+ * Bz and Sc families, is at least INTEL_WIFI_ERROR_LOG_MIN_ADDRESS; else 0.
+ * Preconditions: none.  Pure: reads only its arguments.
+ * Errors: none (no error value).
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/dump.c.
+ * Untrusted input: the address is only compared and masked.
+ */
+int drv_intel_wifi_error_log_address_valid(uint8_t family, uint32_t address);
 
 #endif

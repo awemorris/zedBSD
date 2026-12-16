@@ -549,6 +549,7 @@ test_attach_full(void)
 	CHECK_EQ_INT(fake_log_count("ace: nhlt 2 endpoints\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: nhlt ep 0 link 2 dev 1 dir 1 vbus 0\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: nhlt ep 1 link 3 dev 4 dir 0 vbus 1\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: internal mic is a PCH DMIC; not supported without the DSP\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: link 1 left off (quirk 0x2)\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: link 2 left off (quirk 0x2)\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: link 3 left off (quirk 0x2)\n"), 1);
