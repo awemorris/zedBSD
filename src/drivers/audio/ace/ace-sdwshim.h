@@ -32,6 +32,9 @@
 struct ace_sdw_link {
 	/* fields: begin */
 	unsigned reserved;
+	uint32_t link_offset;	/* offset of the link's block in the multiple-link capability */
+	uint32_t ext_pointer;	/* offset of the SoundWire registers (extended-link pointer) */
+	unsigned sublink;	/* the sublink number, 0 to 6 */
 	/* fields: end */
 };
 
@@ -43,6 +46,9 @@ struct ace_sdw_link {
 struct ace_pdi_caps {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned input;		/* interfaces for input streams only */
+	unsigned output;	/* interfaces for output streams only */
+	unsigned bidirectional;	/* interfaces that serve either direction */
 	/* fields: end */
 };
 
