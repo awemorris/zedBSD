@@ -3646,7 +3646,7 @@ gen_function_entry(
 		/* The sizes in a parameter's type are taken when the function is entered, in parameter order (C99 6.9.1p10). */
 		is_variable = fe_type_is_variably_modified(object_type);
 		if (is_variable != 0) {
-			status = gen_vla_evaluate(gen, object_type, NULL);
+			status = gen_vla_evaluate(gen, object_type, object);
 			if (status != 0)
 				return -1;
 		}
@@ -4587,7 +4587,6 @@ gen_vla_declaration(
 	struct fe_value holder;
 	struct ir_operand size;
 	struct ir_operand address;
-	const struct fe_symbol *owner;
 	ir_vreg *saved_slot;
 	ir_vreg saved_stack;
 	ir_vreg storage;
@@ -4602,12 +4601,8 @@ gen_vla_declaration(
 	saved_slot = zc_vec_push(&gen->vla_saves);
 	*saved_slot = saved_stack;
 
-	/* A typedef owns the sizes its declarator wrote; any other identifier owns the ones no typedef does. */
-	owner = NULL;
-	if (symbol->kind == FE_SYM_TYPEDEF)
-		owner = symbol;
-
-	status = gen_vla_evaluate(gen, symbol->type, owner);
+	/* A typedef, an object and a parameter own the sizes their declarators wrote; the others are read. */
+	status = gen_vla_evaluate(gen, symbol->type, symbol);
 	if (status != 0)
 		return -1;
 
@@ -4798,9 +4793,10 @@ vla_element_align(
 /*
  * Evaluates the size expressions of the variable length arrays in a type that its declaration owns.
  *
- * owner is the typedef whose declaration is evaluated, or NULL for an
- * object, a parameter and a type name: the nodes marked as the owner's are
- * evaluated and every other node is left to the declaration that owns it.
+ * owner is the typedef, object or parameter whose declaration is evaluated,
+ * or NULL for a type name in an expression: the nodes marked as the owner's
+ * are evaluated and every other node is left to the declaration that owns
+ * it.
  */
 static int
 gen_vla_evaluate(
@@ -4817,7 +4813,7 @@ gen_vla_evaluate(
 	while (current != NULL) {
 		if (current->kind == FE_TY_ARRAY) {
 			/* An array node of this declaration evaluates itself and the array nodes below it. */
-			if (current->is_vla != 0 && current->vla_typedef == owner) {
+			if (current->is_vla != 0 && current->vla_owner == owner) {
 				status = vla_node_size(gen, current, owner, 1, &size);
 				if (status != 0)
 					return -1;
@@ -4901,7 +4897,7 @@ vla_node_size(
 	int status;
 
 	/* A node that is not the evaluator's own is read from the register its declaration filled. */
-	if (evaluate == 0 || node->vla_typedef != owner) {
+	if (evaluate == 0 || node->vla_owner != owner) {
 		status = vla_read_size(gen, node, size);
 		if (status != 0)
 			return -1;
@@ -4948,8 +4944,8 @@ vla_node_size(
 /*
  * Reads the size register of an array of variable length that a declaration or a type name filled.
  *
- * A copy of a typedef's node made when the typedef is qualified has no
- * register of its own; its size is that of the typedef's node, found by the
+ * A copy of an owner's node made when the type is qualified has no
+ * register of its own; its size is that of the owner's node, found by the
  * size expression the two share.
  */
 static int
@@ -4964,9 +4960,9 @@ vla_read_size(
 	/* The node's own register. */
 	number = node->vla_size_vreg;
 
-	/* A qualified copy of a typedef's array shares the expression with the original that was evaluated. */
-	if (number == 0 && node->vla_typedef != NULL) {
-		holder = vla_find_owned_node(node->vla_typedef->type, node);
+	/* A qualified copy of an owner's array shares the expression with the original that was evaluated. */
+	if (number == 0 && node->vla_owner != NULL) {
+		holder = vla_find_owned_node(node->vla_owner->type, node);
 		if (holder != NULL)
 			number = holder->vla_size_vreg;
 	}
@@ -4983,7 +4979,7 @@ vla_read_size(
 	return 0;
 }
 
-/* Finds in a typedef's type the node that has the same size expression as node and a register of its own, or NULL. */
+/* Finds in an owner's type the node that has the same size expression as node and a register of its own, or NULL. */
 static const struct fe_type *
 vla_find_owned_node(
 	const struct fe_type *type,

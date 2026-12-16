@@ -259,6 +259,7 @@ static int declarator_find_star(const struct fe_declarator *declarator, struct z
 static const struct fe_type *apply_parameter_forms(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *type);
 static int check_vm_identifier(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct zc_loc *loc, const char *name, const struct fe_type *type, int at_file_scope, enum fe_linkage linkage);
 static void claim_vla_nodes(const struct fe_type *type, const struct fe_symbol *symbol);
+static void seal_vla_nodes(const struct fe_type *type);
 static void enter_vla_scope(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
 static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
@@ -3384,6 +3385,10 @@ parse_parameter_list(
 				symbol->is_param = 1;
 				symbol->defined = 1;
 				symbol->attrs = param_attrs;
+
+				/* The sizes in the type of a parameter are those of its declaration. */
+				if (fe_type_is_variably_modified(type) != 0)
+					claim_vla_nodes(type, symbol);
 			}
 		}
 
@@ -4300,9 +4305,13 @@ declare(
 	if (symbol->attrs.noreturn != 0)
 		symbol->is_noreturn = 1;
 
-	/* The scope of a variably modified identifier begins at its declaration (C99 6.8.6.1p1). */
-	if (is_vm != 0)
+	/* The sizes of a variably modified object are those of this declaration, and its scope begins here (C99 6.8.6.1p1). */
+	if (is_vm != 0) {
+		if (kind == FE_SYM_OBJECT)
+			claim_vla_nodes(type, symbol);
+
 		enter_vla_scope(ctx);
+	}
 
 	/* An identifier with linkage is one entity for the whole translation unit. */
 	if (linkage != FE_LINK_NONE) {
@@ -4446,13 +4455,15 @@ check_vm_identifier(
 }
 
 /*
- * Marks the variable length array nodes of the type that no typedef owns yet as owned by symbol.
+ * Marks the variable length array nodes of the type that no declaration owns yet as owned by symbol.
  *
  * Procedure referenced: [C99] 6.7.7p3 (the size expressions of a typedef
  * are evaluated where the typedef is declared, and the typedef name only
- * stands for that type afterwards).  The nodes reached through pointers,
- * arrays and functions are those the declarator of this typedef made; a
- * node that belongs to another typedef already says so.
+ * stands for that type afterwards), 6.7.6.2p5 (the size of an object or
+ * parameter is evaluated where it is declared).  The nodes reached through
+ * pointers, arrays and functions are those the declarator of this
+ * declaration made; a node that belongs to another declaration already says
+ * so, and a node that an expression type borrowed is not claimed.
  */
 static void
 claim_vla_nodes(
@@ -4465,9 +4476,35 @@ claim_vla_nodes(
 	/* Follows the derivation down the types the declarator made. */
 	current = type;
 	while (current != NULL) {
-		if (current->kind == FE_TY_ARRAY && current->is_vla != 0 && current->vla_typedef == NULL) {
+		if (current->kind == FE_TY_ARRAY && current->is_vla != 0 && current->vla_owner == NULL && current->vla_borrowed == 0) {
 			node = (struct fe_type *)current;
-			node->vla_typedef = symbol;
+			node->vla_owner = symbol;
+		}
+
+		current = current->base;
+	}
+}
+
+/*
+ * Marks the variable length array nodes of the type that no declaration owns as borrowed, so that no declaration claims them.
+ *
+ * Procedure referenced: [C23] 6.7.3.6 (typeof of an expression has the type
+ * of the operand, whose size was evaluated where the operand's type was
+ * declared), 6.7.10 (auto takes the type of the initializer).
+ */
+static void
+seal_vla_nodes(
+	const struct fe_type *type)
+{
+	const struct fe_type *current;
+	struct fe_type *node;
+
+	/* Follows the derivation down the type of the expression. */
+	current = type;
+	while (current != NULL) {
+		if (current->kind == FE_TY_ARRAY && current->is_vla != 0 && current->vla_owner == NULL) {
+			node = (struct fe_type *)current;
+			node->vla_borrowed = 1;
 		}
 
 		current = current->base;
@@ -5148,6 +5185,10 @@ parse_old_style_declarations(
 				symbol->is_param = 1;
 				symbol->defined = 1;
 				symbols[found] = symbol;
+
+				/* The sizes in the type of a parameter are those of its declaration. */
+				if (fe_type_is_variably_modified(type) != 0)
+					claim_vla_nodes(type, symbol);
 			}
 
 			/* A parameter has no initializer. */
@@ -7188,8 +7229,10 @@ parse_typeof(
 	/* An operand of a variably modified type is evaluated, before the declaration that uses the type. */
 	if (is_expression != 0 && expr != NULL) {
 		is_variable = fe_type_is_variably_modified(type);
-		if (is_variable != 0)
+		if (is_variable != 0) {
 			spec->typeof_expr = expr;
+			seal_vla_nodes(type);
+		}
 	}
 
 	/* typeof_unqual takes away the qualifiers, and _Atomic. */
@@ -7219,6 +7262,7 @@ typeof_unqualified(
 	const struct fe_type *plain;
 	const struct fe_type *element;
 	const struct fe_type *rebuilt;
+	struct fe_type *node;
 
 	/* The plain node has no qualifier and is not atomic. */
 	plain = type->unqualified;
@@ -7231,10 +7275,16 @@ typeof_unqualified(
 		return plain;
 
 	/* An array of another element is a new array type, of the same length. */
-	if (plain->is_vla != 0)
+	if (plain->is_vla != 0) {
 		rebuilt = fe_type_vla(ctx, element, plain->vla_length);
-	else
+
+		/* The new node is the same size, so it keeps the declaration that evaluates it. */
+		node = (struct fe_type *)rebuilt;
+		node->vla_owner = plain->vla_owner;
+		node->vla_borrowed = plain->vla_borrowed;
+	} else {
 		rebuilt = fe_type_array(ctx, element, plain->array_length, plain->array_complete);
+	}
 
 	/* Succeeded: the array of the plain element. */
 	return rebuilt;
@@ -7370,6 +7420,10 @@ infer_auto_type(
 		zc_error(ctx->diag, &init_expr->loc, "type inference cannot take the type of a void expression");
 		return NULL;
 	}
+
+	/* The nodes of a variably modified type are the initializer's: their sizes are only read. */
+	if (fe_type_is_variably_modified(type) != 0)
+		seal_vla_nodes(type);
 
 	/* The qualifiers of the specifiers are added. */
 	if (spec->quals != 0)
