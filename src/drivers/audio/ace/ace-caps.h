@@ -44,6 +44,11 @@
 struct ace_caps {
 	/* fields: begin */
 	unsigned reserved;
+	uint32_t gts;		/* offset of the global time stamp capability */
+	uint32_t ml;		/* offset of the multiple-link capability */
+	uint32_t pp;		/* offset of the processing pipe capability */
+	uint32_t spb;		/* offset of the software position capability */
+	uint32_t drsm;		/* offset of the DMA resume capability */
 	/* fields: end */
 };
 
@@ -57,6 +62,14 @@ struct ace_caps {
 struct ace_ml_link {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned index;		/* the position of the link in the capability */
+	uint32_t offset;	/* offset of the link's register block */
+	uint32_t cap;		/* the link capability word as read */
+	uint32_t leptr;		/* the extended-link pointer word, 0 unless alt */
+	unsigned alt;		/* nonzero for an alternate (extended) link */
+	unsigned sublinks;	/* the number of sublinks, 1 unless alt */
+	unsigned id;		/* the extended-link identifier, 0 unless alt */
+	uint32_t ptr;		/* offset of the extended link, 0 unless alt */
 	/* fields: end */
 };
 
