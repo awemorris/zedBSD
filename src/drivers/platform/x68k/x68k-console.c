@@ -195,7 +195,7 @@ console_end(
 	foreign = 0;
 	published = kern_log_console_current();
 	if (published == NULL) {
-		kern_log_console_publish(console_discard);
+		kern_log_console_publish(console_discard, NULL);
 	} else if (published != console_discard) {
 		foreign = 1;
 	}

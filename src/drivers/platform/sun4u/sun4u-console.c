@@ -244,7 +244,7 @@ drv_sun4u_console_init(
 	screen_on = 1;
 
 	/* Takes the kernel's output over from the HAL. */
-	kern_log_console_publish(console_kernel_putc);
+	kern_log_console_publish(console_kernel_putc, NULL);
 }
 
 /*
@@ -559,7 +559,7 @@ console_end(
 	foreign = 0;
 	published = kern_log_console_current();
 	if (published == NULL) {
-		kern_log_console_publish(console_kernel_putc);
+		kern_log_console_publish(console_kernel_putc, NULL);
 	} else if (published != console_kernel_putc) {
 		foreign = 1;
 	}

@@ -89,7 +89,13 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   HAL's characters: every character goes into a line of its CPU (no lock is
   waited for, so it works from a fault or a non-maskable interrupt), and the
   complete line reaches the log buffer, whether the log is quiet or not. The
-  screen shows the character unless the log is quiet. The kernel's own records
+  screen shows the character unless the log is quiet, drawn by a second routine
+  of the console that the console publishes for the HAL's characters (a console
+  without one draws them with its first routine): it never waits for a lock this
+  CPU holds, waits for another CPU's for a bounded time only, and wakes no
+  observer, so the character is not drawn when this CPU was inside the console when
+  the fault or NMI came in (the ring, the serial line and the debug port have it).
+  The kernel's own records
   and text that is not the HAL's (a fatal stop's text, a terminal's output with
   no screen) draw through the same routine without being recorded again.
   On the PC/AT, what the early console printed before the handover is kept in a
@@ -135,7 +141,10 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   ring 3 or ring 0. It has its own path (`nmi.c`, with the decisions in
   `nmi-policy.c`) on a per-CPU stack, with further NMIs blocked until it returns by
   `iretq`, and that path does not enable interrupts, take a lock, sleep or switch
-  threads. A stop request from a panicking CPU parks the CPU that takes it, unless
+  threads, except that the text of a fatal NMI is printed through the HAL's console
+  (see "Early Console" in section 2.1): the characters reach the screen
+  by the console's try form, which is skipped when this CPU is inside the console,
+  while the log, the serial line and the debug port keep the text. A stop request from a panicking CPU parks the CPU that takes it, unless
   that CPU is the one that sent it (see
   [Fatal stops](#28-fatal-stops-and-kernel_fatal_handler)). A system-error or
   I/O-channel-check latch in system control port B is fatal, because memory or a bus

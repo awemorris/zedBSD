@@ -29,7 +29,12 @@
  *   - a record that must not wait brings the waiting lines in first;
  *   - a fatal stop's text goes after the HAL's waiting lines when the ring's
  *     lock is taken, and alone when it is not;
- *   - the routine that only draws never records.
+ *   - the routine that only draws never records;
+ *   - the HAL's characters go to the console's routine for them and the
+ *     kernel's records to the other, and without the first one the other
+ *     draws both;
+ *   - a CPU that is inside the console's lock when the HAL prints (an NMI
+ *     or a fault) does not trap, and its line reaches the ring.
  *
  * The kernel's string and print functions are the host's (the kcrt host
  * face), so the file is built with the host C library.
@@ -226,6 +231,34 @@ draw_reenter(int character)
 	}
 }
 
+/*
+ * The console as a board has it: a lock that the drawing takes, and a
+ * second routine for the HAL's characters that does not take it again when
+ * this CPU holds it.  The first one traps on a second take, as the real
+ * lock does.
+ */
+static struct spinlock console_lock;
+static char drawn_hal[4096];
+static size_t drawn_hal_length;
+
+static void
+draw_locked(int character)
+{
+	take(&console_lock);
+	draw_record(character);
+	release(&console_lock);
+}
+
+static void
+draw_hal_try(int character)
+{
+	if (console_lock.held.value != 0 && console_lock.owner_valid &&
+	    console_lock.owner_cpu == test_cpu)
+		return;
+	CHECK(drawn_hal_length < sizeof(drawn_hal));
+	drawn_hal[drawn_hal_length++] = (char)character;
+}
+
 /* Starts a case: an empty log, loud, with nothing published. */
 static void
 reset(void)
@@ -236,6 +269,7 @@ reset(void)
 	kern_log_init();
 	klog_quiet = 0;
 	klog_console_draw = NULL;
+	klog_console_draw_hal = NULL;
 	kernel_putc = NULL;
 	test_cpu = 0;
 	irq_enabled = 1;
@@ -245,6 +279,8 @@ reset(void)
 	early_length = 0;
 	progress_calls = 0;
 	reenter = 0;
+	memset(&console_lock, 0, sizeof(console_lock));
+	drawn_hal_length = 0;
 }
 
 /* Prints a string the way the HAL does, a character at a time. */
@@ -291,7 +327,7 @@ static void
 test_hal_line_loud(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 	CHECK(kernel_putc == kern_log_hal_putc);
 
 	hal_print("X\n");
@@ -308,7 +344,7 @@ static void
 test_kernel_record_loud(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	kern_logf("K\n");
 	read_ring();
@@ -323,7 +359,7 @@ static void
 test_hal_line_quiet(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 	kern_log_set_quiet(1);
 
 	hal_print("Q\n");
@@ -338,7 +374,7 @@ static void
 test_holder_prints(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	/* This CPU is inside a record: it holds the lock. */
 	take(&klog_lock);
@@ -357,7 +393,7 @@ static void
 test_reader_sees_waiting_line(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	/* Another CPU holds the lock for as long as the line is tried. */
 	test_cpu = 1;
@@ -386,7 +422,7 @@ test_console_putc(void)
 	CHECK(ring_is(""));
 
 	/* Afterwards the routine draws, and neither the ring nor the HAL's console sees it. */
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 	CHECK(kern_log_console_current() == draw_record);
 	kern_log_console_putc('d');
 	kern_log_console_putc('\n');
@@ -396,7 +432,7 @@ test_console_putc(void)
 	CHECK(same(early, early_length, "e"));
 
 	/* A missing routine is refused and changes nothing. */
-	kern_log_console_publish(NULL);
+	kern_log_console_publish(NULL, NULL);
 	CHECK(kern_log_console_current() == draw_record);
 }
 
@@ -405,7 +441,7 @@ static void
 test_two_cpus(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	test_cpu = 0;
 	kernel_putc('a');
@@ -429,7 +465,7 @@ static void
 test_reentry(void)
 {
 	reset();
-	kern_log_console_publish(draw_reenter);
+	kern_log_console_publish(draw_reenter, NULL);
 	reenter = 1;
 
 	hal_print("a\n");
@@ -453,7 +489,7 @@ static void
 test_interrupts(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	irq_enabled = 0;
 	kernel_putc('i');
@@ -470,7 +506,7 @@ static void
 test_unblocked_record(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	/* Another CPU keeps the ring while the line and the record are tried. */
 	test_cpu = 1;
@@ -523,7 +559,7 @@ static void
 test_fatal_record_drains(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	kern_logf("a\n");
 	CHECK(ring_is("a\n"));
@@ -542,7 +578,7 @@ static void
 test_fatal_record_holder(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	/* Another CPU holds the lock while the line is printed; then this CPU takes it. */
 	leave_waiting_line("hal\n");
@@ -561,7 +597,7 @@ static void
 test_fatal_record_busy(void)
 {
 	reset();
-	kern_log_console_publish(draw_record);
+	kern_log_console_publish(draw_record, NULL);
 
 	leave_waiting_line("hal\n");
 	CHECK(ready_slots() == 1);
@@ -576,6 +612,80 @@ test_fatal_record_busy(void)
 	test_cpu = 1;
 	release(&klog_lock);
 	test_cpu = 0;
+}
+
+/* T14: the HAL's characters go to the routine for them, the kernel's records to the other. */
+static void
+test_hal_routine(void)
+{
+	reset();
+	kern_log_console_publish(draw_record, draw_hal_try);
+	CHECK(klog_console_draw_hal == draw_hal_try);
+
+	hal_print("H\n");
+	CHECK(same(drawn_hal, drawn_hal_length, "H\n"));
+	CHECK(drawn_length == 0);
+
+	kern_logf("K\n");
+	CHECK(same(drawn, drawn_length, "K\n"));
+	CHECK(same(drawn_hal, drawn_hal_length, "H\n"));
+	kern_log_console_putc('c');
+	CHECK(same(drawn, drawn_length, "K\nc"));
+
+	/* Both reach the ring once. */
+	read_ring();
+	CHECK(same(ring_text, ring_length, "H\nK\n"));
+
+	/* A quiet log draws neither, and keeps the HAL's characters on the debug console. */
+	reset();
+	kern_log_console_publish(draw_record, draw_hal_try);
+	klog_quiet = 1;
+	hal_print("Q\n");
+	CHECK(drawn_length == 0 && drawn_hal_length == 0);
+	CHECK(same(debug, debug_length, "Q\n"));
+}
+
+/* T15: without a routine for the HAL's characters the first one draws them. */
+static void
+test_hal_routine_missing(void)
+{
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	hal_print("H\n");
+	CHECK(same(drawn, drawn_length, "H\n"));
+
+	/* A second publication replaces the routine for the HAL's characters. */
+	kern_log_console_publish(draw_record, draw_hal_try);
+	hal_print("I\n");
+	CHECK(same(drawn, drawn_length, "H\n"));
+	CHECK(same(drawn_hal, drawn_hal_length, "I\n"));
+	kern_log_console_publish(draw_record, NULL);
+	hal_print("J\n");
+	CHECK(same(drawn, drawn_length, "H\nJ\n"));
+}
+
+/* T16: the HAL prints on the CPU that is inside the console's lock (an NMI or a fault). */
+static void
+test_hal_in_console(void)
+{
+	reset();
+	kern_log_console_publish(draw_locked, draw_hal_try);
+
+	/* This CPU is drawing a record when the NMI comes in. */
+	take(&console_lock);
+	hal_print("amd64 NMI\n");
+	CHECK(drawn_hal_length == 0);
+	CHECK(drawn_length == 0);
+	release(&console_lock);
+
+	/* The line is in the ring, and the console is free again. */
+	read_ring();
+	CHECK(same(ring_text, ring_length, "amd64 NMI\n"));
+	CHECK(console_lock.held.value == 0);
+
+	/* Outside the console the characters are drawn. */
+	hal_print("ok\n");
+	CHECK(same(drawn_hal, drawn_hal_length, "ok\n"));
 }
 
 int
@@ -594,6 +704,9 @@ main(void)
 	test_fatal_record_drains();
 	test_fatal_record_holder();
 	test_fatal_record_busy();
+	test_hal_routine();
+	test_hal_routine_missing();
+	test_hal_in_console();
 	printf("klog-hal-putc-host-test: PASS\n");
 	return 0;
 }

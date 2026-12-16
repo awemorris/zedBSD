@@ -213,6 +213,17 @@ struct kern_text_ops {
 	 * without it shows nothing of the report on its screen.
 	 */
 	void (*putc_fatal)(int character);
+
+	/*
+	 * Draws one character the HAL printed, optional.  Called with
+	 * interrupts disabled from any context, also an NMI or a fault that
+	 * came in while this CPU was inside the backend: it never waits for a
+	 * lock this CPU holds, waits for another CPU's for a bounded time
+	 * only, and wakes no observer.  Returns 1 when drawn, 0 when skipped
+	 * (the log keeps it).  A backend without it is drawn through putc, as
+	 * before.
+	 */
+	int (*putc_try)(int character);
 };
 
 /*
@@ -262,6 +273,7 @@ void kern_text_reveal_fatal(void);
 void kern_text_putc_fatal(int character);
 #endif
 void kern_text_kernel_putc(int character);
+void kern_text_kernel_putc_try(int character);
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Kernel-internal; drivers do not see these. */
 void kern_text_progress(void);

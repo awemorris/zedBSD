@@ -112,12 +112,26 @@ kern_text_kernel_putc(
 }
 
 /*
+ * Stands for the text layer's character path for the HAL's characters.
+ */
+void
+kern_text_kernel_putc_try(
+	int character)
+{
+	/* The cases never write through it. */
+	(void)character;
+}
+
+/*
  * Stands for the log's publication: keeps the routine and sets the HAL's path.
  */
 void
 kern_log_console_publish(
-	kern_log_console_fn draw)
+	kern_log_console_fn draw,
+	kern_log_console_fn draw_hal)
 {
+	(void)draw_hal;
+
 	/* Ignores a missing routine, as the log does. */
 	if (draw == NULL)
 		return;
@@ -306,7 +320,7 @@ test_published_before(
 {
 	/* Publishes another console first, then gives the board's function. */
 	test_prepare();
-	kern_log_console_publish(other_kernel_putc);
+	kern_log_console_publish(other_kernel_putc, NULL);
 	drv_serial_console_set_output(first_output);
 	registered_ops->putc('c');
 

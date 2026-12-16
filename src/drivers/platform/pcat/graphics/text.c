@@ -60,6 +60,9 @@
 /* How many times a fatal stop tries text_lock before it draws without it. */
 #define TEXT_FATAL_LOCK_SPINS	50000000U
 
+/* How many times a character the HAL printed tries text_lock before it is left off the screen. */
+#define TEXT_TRY_LOCK_SPINS	100000U
+
 /* The legacy aperture, and text memory's offset and geometry inside it. */
 #define TEXT_VGA_APERTURE	0x000a0000U
 #define TEXT_VGA_APERTURE_SIZE	0x00020000U
@@ -133,6 +136,13 @@ static int text_ended;
  */
 static int text_fatal_lockless;
 
+/*
+ * Whether a character the HAL printed found text_lock kept by another CPU
+ * for too long: the characters after it are left off the screen, apart from
+ * the end of a line, which tries again.  Read and written atomically.
+ */
+static int text_try_skip;
+
 #ifdef KERN_TEST_TEXT_END_SECONDS
 /*
  * The console's own end, KERN_TEST_TEXT_END_SECONDS after the layer is up:
@@ -162,6 +172,7 @@ static void redraw_locked(void);
 static void scroll_locked(void);
 static void putc_locked(int character);
 static void text_putc_fatal(int character);
+static int text_putc_try(int character);
 static int vga_text_attach_locked(void);
 static void vga_cursor_locked(void);
 static void text_splash_ticker(void *argument);
@@ -547,6 +558,7 @@ static const struct kern_text_ops pcat_text_ops = {
 	.reveal = drv_pcat_text_reveal,
 	.reveal_fatal = drv_pcat_text_reveal_fatal,
 	.putc_fatal = text_putc_fatal,
+	.putc_try = text_putc_try,
 	.progress = drv_pcat_text_progress,
 	.end = drv_pcat_text_end,
 	.restart = drv_pcat_text_restart
@@ -1152,6 +1164,88 @@ text_putc_fatal(
 }
 
 /*
+ * Takes text_lock for a character the HAL printed, for a bounded time.
+ *
+ * Reports 1 with the lock taken, or 0 when it was not: this CPU holds it (an
+ * NMI or a fault came in inside a console write, and taking it again would
+ * trap), or another CPU held it for TEXT_TRY_LOCK_SPINS tries, which makes
+ * the characters that follow, up to the end of the line, skip it too (the end
+ * of a line tries again, and a take clears the mark).  The owner is checked
+ * before spin_trylock(), with an acquire load of owner_valid before
+ * owner_cpu as spin_trylock() does.  Interrupts are already disabled.
+ */
+static int
+text_try_lock(
+	int character)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+	int skip;
+
+	/* A lock found kept too long is not waited for again before the line ends. */
+	skip = __atomic_load_n(&text_try_skip, __ATOMIC_RELAXED);
+	if (skip && character != '\n')
+		return 0;
+
+	/* Tries for a bounded time. */
+	cpu = kern_cpu_current();
+	for (spins = 0; spins < TEXT_TRY_LOCK_SPINS; spins++) {
+		/* This CPU is inside a console write: the character is left off the screen. */
+		held = atomic_load_acquire(&text_lock.held);
+		if (held != 0) {
+			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
+			if (owner_valid && text_lock.owner_cpu == cpu)
+				return 0;
+		}
+
+		/* Takes the lock when it is free. */
+		if (spin_trylock(&text_lock)) {
+			__atomic_store_n(&text_try_skip, 0, __ATOMIC_RELAXED);
+			return 1;
+		}
+	}
+
+	/* Another CPU keeps the lock: the rest of the line is left off the screen. */
+	__atomic_store_n(&text_try_skip, 1, __ATOMIC_RELAXED);
+	return 0;
+}
+
+/*
+ * Writes one character the HAL printed at the cursor, when the lock allows.
+ *
+ * The HAL prints from an NMI or a fault too, which may have come in while
+ * this CPU was inside a console write: text_lock is then not taken again,
+ * and another CPU's hold is waited for a bounded time only.  A character
+ * that is not drawn still goes to the serial line, which needs no lock, and
+ * the log has it.  No observer is woken.  Interrupts are already disabled.
+ */
+static int
+text_putc_try(
+	int character)
+{
+	int locked;
+
+	/* Leaves the character off the screen when text_lock cannot be taken. */
+	locked = text_try_lock(character);
+	if (!locked) {
+		drv_pcat_serial_mirror(character);
+		return 0;
+	}
+
+	putc_locked(character);
+
+	/* A finished line is pushed out of the write-combining buffers. */
+	if (character == '\n')
+		kern_io_write_barrier();
+	spin_unlock(&text_lock);
+
+	/* Succeeded: the character is drawn. */
+	return 1;
+}
+
+/*
  * Ends the console's use of the display: it stops drawing on its
  * surface (and the splash with it), keeps its cells following the
  * characters (which the serial mirror still carries), takes the kernel's
@@ -1197,7 +1291,7 @@ drv_pcat_text_end(
 	foreign = 0;
 	published = kern_log_console_current();
 	if (published == NULL) {
-		kern_log_console_publish(kern_text_kernel_putc);
+		kern_log_console_publish(kern_text_kernel_putc, kern_text_kernel_putc_try);
 	} else if (published != kern_text_kernel_putc) {
 		foreign = 1;
 	}

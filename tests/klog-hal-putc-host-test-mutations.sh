@@ -72,7 +72,7 @@ mutate M12 's/(\(uint8_t\)depth, __ATOMIC_RELAXED\);\n)\tif \(enabled\)\n\t\thal
 # M13: every CPU puts its characters into the same line.
 mutate M13 's/&klog_hal_open\[cpu\]\[depth\]/&klog_hal_open[0][depth]/'
 # M14: a missing routine is published.
-mutate M14 's/\tif \(draw == NULL\)\n\t\treturn;\n\n\t\/\* The routine is visible/\t\/* The routine is visible/'
+mutate M14 's/\tif \(draw == NULL\)\n\t\treturn;\n\n\t\/\* The routines are visible/\t\/* The routine is visible/'
 # M15: a record that must not wait leaves the waiting lines behind it.
 mutate M15 's/(\/\* Appends the record to the ring, after the HAL.s lines that came before it\. \*\/\n)\tdrain_locked\(\);\n/$1/'
 # M16: a fatal stop's text does not bring the waiting lines in first.
@@ -81,6 +81,14 @@ mutate M16 's/\t\/\* Brings the HAL.s waiting lines in first, when the lock is h
 mutate M17 's/(\t\/\* Brings the HAL.s waiting lines in first[^\n]*\n\tif \(locked\)\n)\t\tdrain_locked\(\);\n\n(\t\/\* Appends the text to the ring\. \*\/\n\tappend_locked\(text, length\);\n)/$2\n$1\t\tdrain_locked();\n/'
 # M18: the waiting lines are brought in without the lock (a holder on this CPU, or another CPU's hold).
 mutate M18 's/(\t\/\* Brings the HAL.s waiting lines in first[^\n]*\n)\tif \(locked\)\n\t\tdrain_locked\(\);/$1\tdrain_locked();/'
+# M19: the HAL's characters are drawn with the routine of the kernel's records (the NMI recursion).
+mutate M19 's/\t\tif \(draw_hal != NULL\)\n\t\t\tdraw = draw_hal;\n//'
+# M20: a console without a routine for the HAL's characters draws nothing of them.
+mutate M20 's/\t\tif \(draw_hal != NULL\)\n\t\t\tdraw = draw_hal;/\t\tdraw = draw_hal;/'
+# M21: the routine for the HAL's characters is not kept.
+mutate M21 's/\t__atomic_store_n\(&klog_console_draw_hal, draw_hal, __ATOMIC_RELEASE\);\n//'
+# M22: the kernel's own records are drawn with the routine for the HAL's characters.
+mutate M22 's/(console_output = kern_log_console_current\(\);)/$1\n\tif (__atomic_load_n(&klog_console_draw_hal, __ATOMIC_ACQUIRE) != NULL)\n\t\tconsole_output = __atomic_load_n(&klog_console_draw_hal, __ATOMIC_ACQUIRE);/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

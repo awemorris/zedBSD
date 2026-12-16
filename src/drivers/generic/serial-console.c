@@ -121,7 +121,7 @@ drv_serial_console_set_output(
 	 */
 	published = kern_log_console_current();
 	if (published == NULL)
-		kern_log_console_publish(kern_text_kernel_putc);
+		kern_log_console_publish(kern_text_kernel_putc, kern_text_kernel_putc_try);
 }
 
 /*
