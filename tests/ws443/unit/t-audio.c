@@ -149,6 +149,8 @@ struct sim {
 	unsigned cbl;		/* the ring length at the last start */
 	unsigned stale_reads;	/* reads of the position while the DMA does not run */
 	unsigned bad_starts;
+	unsigned hs_silent;	/* the headset type detect never reports its end */
+	unsigned nak_after_cap_chen;	/* after the recording port's channel enable the codec stops answering */
 };
 static struct sim sim;
 
@@ -270,11 +272,22 @@ codec_react(void)
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, hp != 0U ? 0x800U : 0x400U);
 	}
 
+	/* The type detect reports its end as soon as its mode is selected. */
+	if (sim.hs_silent == 0U && (sdwmodel_peripheral_get_word(&manager, 0, 0x10040) & 0x18000U) == 0x18000U)
+		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318,
+					     sdwmodel_peripheral_get_word(&manager, 0, 0x1B318) | 0x200U);
+
 	/* After the first channel enable, the codec leaves the next command unanswered. */
 	if (sim.nak_after_chen != 0U &&
 	    (sdwmodel_peripheral_get_byte(&manager, 0, 0x520) != 0U ||
 	     sdwmodel_peripheral_get_byte(&manager, 0, 0x530) != 0U)) {
 		sim.nak_after_chen = 0;
+		manager.peripheral[0].nak_count = 1;
+	}
+	if (sim.nak_after_cap_chen != 0U &&
+	    (sdwmodel_peripheral_get_byte(&manager, 0, 0x120) != 0U ||
+	     sdwmodel_peripheral_get_byte(&manager, 0, 0x130) != 0U)) {
+		sim.nak_after_cap_chen = 0;
 		manager.peripheral[0].nak_count = 1;
 	}
 }
@@ -419,15 +432,15 @@ world_io(
 	} else if (offset >= 0x83U && offset < 0x83U + 0x20U * 30U &&
 		   ((offset - 0x83U) % 0x20U) == 0 && width == 1) {
 		value = old & ~value;
-	} else if (offset == STREAM_CTL && width == 1) {
+	} else if (offset >= 0x80U && offset < 0x80U + 0x20U * 6U && ((offset - 0x80U) % 0x20U) == 0 && width == 1) {
 		/* A stream reset stops the DMA, unless the test says the DMA is stuck. */
 		if ((value & CTL_SRST) != 0U && sim.srst_holds == 0U)
 			value &= ~CTL_RUN;
 		else if ((old & CTL_RUN) != 0U && (value & CTL_RUN) == 0U && sim.hold_run != 0U)
 			value |= CTL_RUN;
 		if ((old & CTL_SRST) != 0U && (value & CTL_SRST) == 0U)
-			mem_put(STREAM_DPIB, 4, 0);
-		if ((old & CTL_RUN) == 0U && (value & CTL_RUN) != 0U) {
+			mem_put(0x1084U + 0x20U * ((offset - 0x80U) / 0x20U), 4, 0);
+		if ((old & CTL_RUN) == 0U && (value & CTL_RUN) != 0U && offset == STREAM_CTL) {
 			mem_put(offset, width, value);
 			start_check();
 		}
@@ -555,6 +568,28 @@ wait_state(
 	return state_now() == state;
 }
 
+/* Waits until the worker has read what is plugged into the jack. */
+static int
+wait_jack(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	enum cs42l43_jack jack;
+	unsigned waited;
+
+	ctl = controller();
+	jack = CS42L43_PLUG_UNKNOWN;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->ctl_mutex);
+		jack = ctl->jack;
+		mutex_unlock(&ctl->ctl_mutex);
+		if (jack != CS42L43_PLUG_UNKNOWN)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
 /* Attaches the controller and waits for the device node to be published. */
 static void
 up(void)
@@ -563,6 +598,7 @@ up(void)
 	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
 	CHECK(wait_log("ace: setup done in", 5000));
 	CHECK(wait_state(ACE_STATE_READY, 5000));
+	CHECK(wait_jack(5000));
 }
 
 /* Detaches and checks what must hold at the end of every test. */
