@@ -300,6 +300,9 @@ void vmspace_borrow_end(struct vmspace *vmspace) { (void)vmspace; }
 int vmspace_is_borrowed(struct vmspace *vmspace) { (void)vmspace; return 0; }
 unsigned vmspace_reap_owned(void (*hook)(void *), void *argument)
 { (void)hook; (void)argument; return 0; }
+int vm_phys_take(size_t pages, enum vm_phys_floor floor)
+{ (void)pages; (void)floor; return 0; }
+void vm_phys_settle(size_t pages) { (void)pages; }
 void sched_notify_task(hal_task_t task) { (void)task; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)

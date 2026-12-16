@@ -138,6 +138,7 @@ mutate v8 '	for (;;) {
 		struct vmspace *list;
 		unsigned long irq;
 
+		(void)vmspace_reap_take_first;
 		irq = spin_lock_irqsave(&vmspace_reap_lock);
 		list = vmspace_reap_head;
 		vmspace_reap_head = NULL;
@@ -159,10 +160,10 @@ mutate v10 '		if (vmspace_reap_tail == vm)
 			vmspace_reap_tail = previous;' '		(void)0;'
 # v11: an owner'"'"'s take matches the argument only.
 mutate v11 '		if (vm->teardown_hook == hook &&
-		    vm->teardown_argument == argument)' '		if (vm->teardown_argument == argument)'
+		    vm->teardown_argument == argument)' '		if ((void)hook, vm->teardown_argument == argument)'
 # v12: an owner'"'"'s take matches the hook only.
 mutate v12 '		if (vm->teardown_hook == hook &&
-		    vm->teardown_argument == argument)' '		if (vm->teardown_hook == hook)'
+		    vm->teardown_argument == argument)' '		if ((void)argument, vm->teardown_hook == hook)'
 # v13: an owner'"'"'s take of the head leaves the head in the queue.
 mutate v13 '		else
 			vmspace_reap_head = vm->reap_next;
@@ -187,7 +188,8 @@ mutate v15 '		vm->reap_next = NULL;
 	if (vm == NULL)
 		return 0;'
 # v16: the hook does not get its argument.
-mutate v16 '	vm->teardown_argument = argument;' '	vm->teardown_argument = NULL;'
+mutate v16 '	vm->teardown_argument = argument;' '	vm->teardown_argument = NULL;
+	(void)argument;'
 # v17: the borrower count only rises.
 mutate v17 '(void)atomic_raw_fetch_add_relaxed(&vm->borrowers.value, (unsigned)-1);' '(void)0;'
 # v18: a borrowed space is reported as free.

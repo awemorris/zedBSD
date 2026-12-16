@@ -52,6 +52,8 @@
 
 int printf(const char *, ...);
 void abort(void);
+void _exit(int);
+void (*signal(int, void (*)(int)))(int);
 void *memset(void *, int, unsigned long);
 
 #define CHECK(condition)						\
@@ -401,6 +403,9 @@ test_reap_owned_unlinks(void)
 	CHECK(spaces[0].reap_next == &spaces[2]);
 	CHECK(vmspace_reap_tail == &spaces[2]);
 
+	/* The space it took no longer points into the queue. */
+	CHECK(spaces[1].reap_next == NULL);
+
 	/* The tail goes; a later enqueue appends after the new tail. */
 	CHECK(vmspace_reap_owned(hook, &hook_arguments[2]) == 1);
 	CHECK(vmspace_reap_tail == &spaces[0]);
@@ -472,9 +477,24 @@ test_kernel_space_untouched(void)
 	CHECK(queue_length() == 0);
 }
 
+/*
+ * A crash is a failed check too: a mutation that reads a freed record or runs
+ * a hook twice ends in a signal and not in a CHECK.
+ */
+static void
+crash_handler(int number)
+{
+	printf("FAIL %s: crashed with signal %d\n", __FILE__, number);
+	fflush(NULL);
+	_exit(1);
+}
+
 int
 main(void)
 {
+	(void)signal(4, crash_handler);		/* SIGILL */
+	(void)signal(7, crash_handler);		/* SIGBUS */
+	(void)signal(11, crash_handler);	/* SIGSEGV */
 	test_put_runs_hook_after_destroy();
 	test_put_not_last_no_hook();
 	test_put_without_hook();

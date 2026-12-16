@@ -40,6 +40,19 @@ Physical pages are not allocated up front. A stack page is allocated when it is 
 
 The commit limit (about the physical memory free at boot, less 256 KiB, plus the swap) is the promise that every committed page has a place in memory or in swap, so a fault inside committed memory waits for reclaim rather than failing. zedBSD assumes the swap is large enough for this; a shortage of commit is a swap-sizing matter, described in [Sizing swap](../howto/boot-and-storage.md#sizing-swap).
 
+#### Exit, wait, and the commit of an exited child
+When `wait` (or `waitpid`, `waitid`) reports an exited child, the commit of the child's address space is already back, so a parent that starts the next child at once is not refused for memory the last one still held. The address space of an exited process is destroyed by the process reaper, because destroying it may enter the file system; the process turns into a zombie when its last thread is retired, and the reaper may still be working on its space at that moment. The child carries a pending mark for that interval, set under the same lock that publishes the zombie, so a parent cannot see the zombie without the mark. The mark is cleared by a hook that the destruction of the space runs after every region's commit and the machine layer's space are given back, whichever context drops the last reference to the space (the reaper, the parent's `wait`, or a thread that releases it directly).
+
+A `wait` that finds the mark set does not sleep behind the reaper's queue. It takes its own child's space off the queue and destroys it in its own context, or, if the reaper already took it, sleeps on the child's own wait queue until the hook runs. The queue is drained one space at a time, so a wait never waits for the destruction of another process's space. The sleep can be ended by a fatal signal; the wait then reports the child as the status it already has, and the commit is given back when the reaper finishes. A wait that has been sleeping longer than ten seconds writes one line to the kernel log and goes on waiting.
+
+What the guarantee does not cover:
+- A child whose exit is collected without a `wait` (`SIGCHLD` set to `SIG_IGN`, or `SA_NOCLDWAIT`) is freed when it exits; there is no wait to order against, so the commit comes back when the reaper gets to it.
+- `waitid` with `WNOWAIT` reports the child without reaping it; the commit is only ordered against the report that reaps.
+- A page that another process still holds, such as an anonymous object shared through `fork` or System V shared memory, stays committed until its last user lets go; only the exited process's own share is returned.
+- The old address space that `exec` replaces is released by `exec` itself, before the process runs the new image; a wait is not involved.
+- A wait that a fatal signal ended while the destruction was running reports the child without the guarantee; the commit is returned shortly afterwards.
+- The parent of a `vfork` child lends its address space, and the lender's space is not given a hook while a borrower runs on it: the last reference then belongs to the borrower, and the lender's wait does not wait for it.
+
 #### The C library's heap and `RLIMIT_DATA`
 The heap of the C library ([heap.c](../../src/libc/heap.c)) has three sources of memory, and every byte it takes is committed when it is taken, so a request the system cannot back fails at `malloc` with `ENOMEM` and never later at a fault:
 - the memory at the break, for blocks below a threshold (a quarter of a mebibyte on 64-bit systems, an eighth on 32-bit ones), which a free end of is given back when it is large;
