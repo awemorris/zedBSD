@@ -65,6 +65,12 @@ struct amd64_percpu {
 	 * then another CPU must not resume it: its stack is still in use.
 	 */
 	struct amd64_task *switching_from;
+
+	/*
+	 * Set when a debug exception taken in ring 0 turned the debug points
+	 * off: the points go back on when control next returns to the user.
+	 */
+	unsigned debug_disarmed;
 };
 
 /* The SYSCALL entry reads these through GS at fixed offsets. */

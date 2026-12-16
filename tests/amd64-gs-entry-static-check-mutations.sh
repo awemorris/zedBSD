@@ -76,8 +76,8 @@ mutate M10 $T 's/ISR_PARANOID_NOERR 2\n/ISR_NOERR 2\n/'
 mutate M11 $T 's/ISR_PARANOID_NOERR 18\n/ISR_NOERR 18\n/'
 # M12: the double fault gate uses the ordinary entry.
 mutate M12 $T 's/ISR_PARANOID_ERR 8\n/ISR_ERR   8\n/'
-# M13: the debug gate uses the ordinary entry.
-mutate M13 $T 's/ISR_PARANOID_NOERR 1\n/ISR_NOERR 1\n/'
+# M13: the debug entry does not exchange the base for ring 3.
+mutate M13 $T 's/(\tjz \.Ldebug_kernel\n)\tswapgs\n/$1/'
 # M14: the paranoid entry never exchanges.
 mutate M14 $T 's/\tjs 1f\n\tswapgs\n/\tjs 1f\n/'
 # M15: the paranoid entry reads the sign the wrong way round.
@@ -129,6 +129,48 @@ mutate M36 src/hal/x86_64/task.c 's/(\tasm_write_msr\(AMD64_MSR_FS_BASE, 0\);\n)
 mutate M37 $T 's/(\tmovl \$AMD64_MSR_GS_BASE, %ecx\n\trdmsr\n)/$1\twrmsr\n/'
 # M38: the kernel uses RDGSBASE in a file the check read only by name before.
 mutate M38 src/hal/x86_64/cr4-policy.c 's/(\t\/\* Keeps the long-mode bits)/\t__asm__ volatile("rdgsbase %rax");\n$1/'
+
+# M39: the debug gate loses its stack.
+mutate M39 src/hal/x86_64/int.c 's/\tidt\[1\]\.ist = 4;\n//'
+# M40: the debug entry does not switch to the kernel stack.
+mutate M40 $T 's/\tleaq -56\(%rax\), %rsp\n//'
+# M41: the debug entry from ring 0 uses the ordinary entry.
+mutate M41 $T 's/(\.Ldebug_kernel:\n\tpushq \$0\n\tpushq \$INT_DEBUG\n\tjmp )amd64_paranoid_interrupt/$1amd64_common_interrupt/'
+# M42: the debug entry does not fence after the exchange.
+mutate M42 $T 's/(\tjz \.Ldebug_kernel\n\tswapgs\n)\tlfence\n/$1/'
+# M43: the debug entry from ring 3 joins before the code segment test and exchanges twice.
+mutate M43 $T 's/(\tmovq \(%rdx\), %rdx\n\t)jmp amd64_common_interrupt_kgs/$1jmp amd64_common_interrupt/'
+# M44: the debug entry enables interrupts.
+mutate M44 $T 's/(\tleaq -56\(%rax\), %rsp\n)/$1\tsti\n/'
+# M45: control does not turn the debug points back on on the way out.
+mutate M45 src/hal/x86_64/int.c 's/\t\tamd64_debug_user_return\(\);\n//'
+# M46: a ring 0 debug exception is not dropped before the status is read for a task.
+mutate M46 src/hal/x86_64/int.c 's/if \(vector == INT_DEBUG && \(frame->cs & 3U\) == 0U\) \{/if (0) {/'
+# M47: the TSS does not name the debug stack.
+mutate M47 src/hal/x86_64/descriptor.c 's/\tstate->tss\.ist4 = \(uintptr_t\)state->debug_stack \+\n\t    sizeof\(state->debug_stack\);\n//'
+# M48: the debug stack is 8 KiB.
+mutate M48 src/hal/x86_64/descriptor.c 's/debug_stack\[PAGE_SIZE \* 4\]/debug_stack[PAGE_SIZE * 2]/'
+# M49: the ring 0 debug path prints.
+mutate M49 src/hal/x86_64/task.c 's/(\tamd64_debug_kernel_decide\()/\thal_printf("debug\\n");\n$1/'
+# M50: another vector uses a paranoid stub.
+mutate M50 $T 's/ISR_NOERR 5\n/ISR_PARANOID_NOERR 5\n/'
+# M51: the debug entry copies the wrong word of the frame.
+mutate M51 $T 's/\tmovq 48\(%rsp\), %rdx\n/\tmovq 40(%rsp), %rdx\n/'
+# M52: the fault table names another entry for vector 1.
+mutate M52 $T 's/\.quad \.Lfault0, \.Lfault1,/.quad .Lfault0, .Lfault2,/'
+
+# M53: the ring 0 debug path does not check for a nested exception.
+mutate M53 src/hal/x86_64/task.c 's/\tamd64_debug_stack_bounds\(&base, &top\);\n\tif \(amd64_debug_stack_nested\(.*?HAL_FATAL\("nested amd64 debug exception"\);\n//s'
+# M54: the ring 0 debug path turns the points off when no point was hit.
+mutate M54 src/hal/x86_64/task.c 's/if \(action\.disarm != 0\)/if (action.disarm == 0)/'
+# M55: the ring 0 debug path does not record that the points were turned off.
+mutate M55 src/hal/x86_64/task.c 's/\t\tcpu->debug_disarmed = 1U;\n//'
+# M56: the ring 0 debug path does not stop a single step.
+mutate M56 src/hal/x86_64/task.c 's/\tframe->rflags &= action\.rflags_keep;\n//'
+# M57: the points are turned back on for a processor that did not turn them off.
+mutate M57 src/hal/x86_64/task.c 's/if \(cpu->debug_disarmed == 0U\)/if (cpu->debug_disarmed != 0U)/'
+# M58: loading the points of a task leaves the mark that they were turned off.
+mutate M58 src/hal/x86_64/task.c 's/\tamd64_percpu_current\(\)->debug_disarmed = 0U;\n//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

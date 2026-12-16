@@ -421,7 +421,8 @@ and touches nothing.
 `kernel_fatal_handler()` is entered on the CPU that owns the stop, with
 interrupts disabled, after the report is printed and the other CPUs are asked to
 stop. It can run on the stack of the stop: on x86_64 a double fault is taken on
-IST1, an NMI on IST2 and a machine check on IST3, three stacks of 16384 bytes per CPU kept in a static
+IST1, an NMI on IST2, a machine check on IST3 and a debug exception on IST4,
+four stacks of 16384 bytes per CPU kept in a static
 array of per-CPU state, with no guard page, so an overflow overwrites the CPU's
 TSS and GDT without a fault. The kernel therefore does as little as it can there:
 it prints, keeps the stop in the log ring, counts down on the counter and resets;
@@ -450,6 +451,9 @@ chain stays at 10760 bytes and the second grows from 7792 to 7808, so the total 
 10944 and the margin 5440 of 16384 (5136 and 11248 with the diagnostic branches left
 out). The IST3 stack follows the IST2 one in the per-CPU state, so an overflow of it
 would write over the top of the NMI stack.
+The IST4 stack follows the IST3 one, so an overflow of it would write over the top of
+the machine-check stack. A debug exception taken in the kernel is dropped on that
+stack without calling the kernel.
 The depth on the other ports has not been measured.
 
 #### Printing
