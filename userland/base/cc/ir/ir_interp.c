@@ -20,6 +20,11 @@
  * floating-point arithmetic, conversion and comparison), which are computed
  * with the software arithmetic of lib/zc_num.c.
  *
+ * A call of the OpenMP runtime's __zomp_fork runs the region body once for
+ * each thread of the team, one thread after another in one interpreter
+ * thread: every frame knows its thread number and team size, which the
+ * functions it calls inherit.
+ *
  * The interpreted address space is as wide as the module's pointers (64 or 32
  * bits) and never holds a host pointer.  From low to high: functions at
  * 0x10000, globals at 0x1000000, the stack at 0x40000000, the argv block at
