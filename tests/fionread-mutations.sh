@@ -188,7 +188,7 @@ mutate_static UNIX_SOCKET_C "$UNIXSOCKET" M23 'return endpoint->stream_bytes;' '
 mutate_static UNIX_SOCKET_C "$UNIXSOCKET" M24 '	.readable_bytes = unix_readable_bytes,
 ' ''
 # M25: a datagram socket reports the stream's count.
-mutate_static UNIX_SOCKET_C "$UNIXSOCKET" M25 '	if (socket->type == SOCK_STREAM) {
+mutate_static UNIX_SOCKET_C "$UNIXSOCKET" M25 '	if (socket->type != SOCK_DGRAM) {
 		endpoint = unix_endpoint(socket);
 		return endpoint->stream_bytes;
 	}' '	endpoint = unix_endpoint(socket);

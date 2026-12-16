@@ -2657,7 +2657,7 @@ unix_readable_bytes(
 	struct unix_socket *endpoint;
 
 	/* A stream's bytes are in its chunk queue. */
-	if (socket->type == SOCK_STREAM) {
+	if (socket->type != SOCK_DGRAM) {
 		endpoint = unix_endpoint(socket);
 		return endpoint->stream_bytes;
 	}

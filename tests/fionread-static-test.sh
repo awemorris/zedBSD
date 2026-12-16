@@ -103,8 +103,8 @@ check("queued > (size_t)INT32_MAX" in snread,
 # A unix stream socket keeps its bytes in its own chunk queue, and reports them.
 unix_c = open(os.environ["UNIX_SOCKET_C"]).read()
 ureadable = function_body(unix_c, "unix_readable_bytes")
-check("socket->type == SOCK_STREAM" in ureadable and
-      before(ureadable, "socket->type == SOCK_STREAM", "return endpoint->stream_bytes;") and
+check("socket->type != SOCK_DGRAM" in ureadable and
+      before(ureadable, "socket->type != SOCK_DGRAM", "return endpoint->stream_bytes;") and
       before(ureadable, "return endpoint->stream_bytes;", "return socket->receive_bytes;"),
       "unix_readable_bytes reports stream_bytes for a stream and the receive queue for a datagram")
 check(".readable_bytes = unix_readable_bytes," in unix_c,
