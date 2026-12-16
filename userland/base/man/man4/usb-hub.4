@@ -43,6 +43,36 @@ The hub descriptor could not be read, or was not that of a hub with ports.
 .BI "usb-hub: hub " a " ports not used (" error )
 The core refused to take the ports of the hub, for instance because it is too
 deep.
+.TP
+.BI "usb-hub: hub " a " port " p " power-on failed (" error )
+The request that turns the power of the port on failed.
+.TP
+.BI "usb-hub: hub " a " port " p " over-current; its power is off"
+The hub reports an over-current condition on the port and has switched its power
+off.
+The driver does not turn it on while the condition lasts.
+.TP
+.BI "usb-hub: hub " a " port " p " has no power; turning it on (try " n )
+The port had no power, without an over-current condition, and the driver sent the
+power request again.
+.TP
+.BI "usb-hub: hub " a " port " p " left without power after " n " tries"
+The port did not keep its power after the tries, and the driver stops trying
+until it has power.
+.TP
+.BI "usb-hub: hub " a " local power changed"
+The hub itself reported a change of its local power, which the driver
+acknowledged.
+.TP
+.BI "usb-hub: hub " a " over-current changed"
+The hub itself reported a change of its over-current condition, which the driver
+acknowledged.
+.PP
+The core logs
+.BI "usb" b ": hub " a " port " p " status unreadable (" error )
+once when the status of a port cannot be read, and
+.BI "usb" b ": port " p " over-current changed"
+when a root port reports an over-current change.
 .PP
 When the ports are taken, the core logs
 .BI "usb" b ": hub " a ", " n " ports" .
