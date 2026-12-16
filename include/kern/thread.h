@@ -234,6 +234,14 @@ struct thread {
 	 */
 	unsigned accounting_kernel_depth;
 
+	/*
+	 * The interrupt depth this thread took off its CPU when it switched
+	 * away from inside an interrupt: a handler
+	 * that slept.  Only the thread itself writes it, around its own
+	 * switch; it gives the depth to the CPU it runs on again.
+	 */
+	unsigned irq_depth_saved;
+
 	uint32_t fault_vector;
 	uintptr_t fault_eip;
 	uintptr_t fault_address;
