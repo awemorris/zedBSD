@@ -56,7 +56,7 @@ amd64_cr4_compose(
 	/*
 	 * Adds MCE only for a CPU that has it: with CR4.MCE clear an
 	 * uncorrectable machine check shuts the CPU down and the machine
-	 * resets without leaving anything behind (BUG-890).
+	 * resets without leaving anything behind.
 	 */
 	if (mce != 0)
 		cr4 |= AMD64_CR4_MCE;

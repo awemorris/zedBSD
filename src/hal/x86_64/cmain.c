@@ -25,7 +25,7 @@
 #include "bsp-pcat/lapic.h"
 #include "bsp-pcat/idle-suspend.h"
 
-/* The version, from VERSION (ws129-p003): the Makefile defines it on the command line. */
+/* The version, from VERSION: the Makefile defines it on the command line. */
 #ifndef ZEDBSD_VERSION
 #error ZEDBSD_VERSION is not defined
 #endif
@@ -84,7 +84,7 @@ prekern_amd64_cmain(
 
 	hal_puts("A64 IDT READY\n");
 
-	/* Records what the firmware left of the machine-check registers (BUG-890). */
+	/* Records what the firmware left of the machine-check registers. */
 	amd64_mce_report_boot();
 
 	/* Discovers the platform interrupt topology from ACPI. */
@@ -93,7 +93,7 @@ prekern_amd64_cmain(
 	if (error != HAL_OK)
 		HAL_FATAL("amd64 ACPI MADT discovery failed");
 
-	/* Keeps the firmware's low-power S0 idle state for suspend-to-idle (ws052-p006). */
+	/* Keeps the firmware's low-power S0 idle state for suspend-to-idle. */
 	prekern_amd64_idle_suspend_init(&acpi);
 
 	/* Enables the BSP local APIC before bringing up secondary CPUs. */

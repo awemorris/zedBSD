@@ -19,8 +19,8 @@
  *
  * CR4.MCE is what makes it an exception at all: with the bit clear, an
  * uncorrectable machine check shuts the CPU down and the machine resets with
- * nothing left behind (BUG-890).  The registers are never cleared here, so
- * the record survives a warm reset.
+ * nothing left behind.  The registers are never cleared here, so the
+ * record survives a warm reset.
  *
  * The decisions themselves are in ../x86/mce-policy.c.
  */
@@ -148,7 +148,7 @@ amd64_mce_handle(
 	uint32_t printed;
 	uint32_t edx;
 
-	/* Bounds the console waits of the report that follows (BUG-887). */
+	/* Bounds the console waits of the report that follows. */
 	pcat_cons_output_fatal();
 
 	/*

@@ -115,7 +115,7 @@ int_handler(
 
 	/*
 	 * A machine check has its own path whichever ring it hit: it reports the
-	 * machine, not the program, and it never returns (BUG-890).
+	 * machine, not the program, and it never returns.
 	 */
 	if (int_num == INT_MACHINE_CHECK) {
 		i386_mce_handle(fp);

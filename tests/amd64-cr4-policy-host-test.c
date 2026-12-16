@@ -9,7 +9,7 @@
  * Host tests for src/hal/x86_64/cr4-policy.c: the CR4 every amd64 CPU runs
  * with is built from the kernel's allow-list, so the boot CPU's leftover
  * firmware bits (OSXSAVE, FSGSBASE, SMEP, ...) never differ from an
- * application CPU that starts from CR4 = PAE only (BUG-772).
+ * application CPU that starts from CR4 = PAE only.
  *
  * Build and run:
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
@@ -238,8 +238,7 @@ test_osxsave_requested(void)
 
 /*
  * MCE appears exactly when the caller asks for it (the CPU has it), and
- * nothing else changes; the firmware's own MCE bit is never trusted
- * (BUG-890).
+ * nothing else changes; the firmware's own MCE bit is never trusted.
  */
 static void
 test_mce_requested(void)

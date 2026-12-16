@@ -129,7 +129,7 @@ test_nmi(void)
 }
 
 /*
- * Vector 18 is the machine check from either ring (BUG-890): never a fault
+ * Vector 18 is the machine check from either ring: never a fault
  * handed to a process.
  */
 static void

@@ -399,7 +399,7 @@ handle_fault(
 		if (!guard_hit && vector == INT_DOUBLE_FAULT)
 			guard_hit = amd64_stack_guard_contains((uintptr_t)frame->rsp);
 		if (guard_hit) {
-			/* Bounds the console waits of the report (BUG-887). */
+			/* Bounds the console waits of the report. */
 			pcat_cons_output_fatal();
 			hal_printf("amd64 kernel stack overflow v=%u rip=%08X:%08X rsp=%08X:%08X cr2=%08X:%08X\n",
 				   (uint32_t)vector,

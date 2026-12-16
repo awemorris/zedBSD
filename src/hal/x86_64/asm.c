@@ -472,7 +472,7 @@ amd64_cpu_init(
 
 	/*
 	 * Asks CPUID whether the machine-check exception exists, because CR4.MCE
-	 * on a CPU (or hypervisor) without it is a #GP (BUG-890).
+	 * on a CPU (or hypervisor) without it is a #GP.
 	 */
 	use_mce = amd64_mce_available();
 

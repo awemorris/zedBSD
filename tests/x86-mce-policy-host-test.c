@@ -7,7 +7,7 @@
 
 /*
  * Host tests for src/hal/x86/mce-policy.c: how the x86 HAL reads a machine
- * check (BUG-890).  CR4.MCE is set only for a CPU whose CPUID says it has the
+ * check.  CR4.MCE is set only for a CPU whose CPUID says it has the
  * exception; the bank count is bounded; each bank's registers are found at
  * 0x400 + 4 * bank + field; and only a bank whose status has VAL is printed,
  * with its address and miscellaneous registers read only when ADDRV and MISCV
