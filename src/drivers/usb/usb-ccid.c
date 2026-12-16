@@ -30,6 +30,10 @@
  * under the command mutex) and tells the class when a card comes or goes.
  * The detach stops the worker, withdraws the slots (the class waits for an
  * operation running), and then frees the reader.
+ *
+ * After a bulk transfer fails with a STALL or a transfer error, the
+ * endpoint's halt is cleared before the next command, so that one failed
+ * transfer does not fail every command after it.
  */
 
 #include <drivers/generic/smartcard.h>
@@ -62,6 +66,13 @@
 #define USB_CCID_SHORT_RESPONSE		258U
 #define USB_CCID_EXTENDED_RESPONSE	65538U
 
+/* How many times, and how far apart, clearing an endpoint's halt is tried while its interface is busy. */
+#define USB_CCID_UNHALT_TRIES		10U
+#define USB_CCID_UNHALT_STEP_MS		5U
+
+/* A failed transfer is logged the first time and then once in this many. */
+#define USB_CCID_TELL_EVERY		10U
+
 /* bPowerSelect: the reader chooses, or 1.8 V, 3 V and 5 V, tried in that order. */
 #define USB_CCID_POWER_AUTOMATIC	0U
 #define USB_CCID_POWER_1V8		3U
@@ -87,6 +98,7 @@ struct usb_ccid {
 	size_t buffer_size;
 	struct mutex command_lock;
 	uint8_t sequence;
+	unsigned transfer_errors;
 	uint8_t *out;
 	uint8_t *in;
 	struct thread *worker;
@@ -111,6 +123,7 @@ static int usb_ccid_slot_present(struct usb_ccid *reader, unsigned slot, int *pr
 static int usb_ccid_exchange(struct usb_ccid *reader, uint8_t type, unsigned slot, const uint8_t *data, size_t length, uint8_t parameter0, uint8_t parameter1, uint8_t parameter2, uint64_t deadline_ms, struct ccid_reply *reply);
 static void usb_ccid_abort(struct usb_ccid *reader, unsigned slot, uint8_t sequence);
 static unsigned usb_ccid_remaining(uint64_t deadline_ms);
+static void usb_ccid_unhalt(struct usb_ccid *reader, struct drv_usb_endpoint *endpoint, int error);
 static int usb_ccid_card_error(const struct ccid_reply *reply);
 
 /* The interfaces the driver takes: class 0x0B. */
@@ -711,10 +724,12 @@ usb_ccid_exchange(
 		return ETIMEDOUT;
 	actual = 0U;
 	error = drv_usb_bulk(reader->device, reader->bulk_out, reader->out, CCID_HEADER + length, remaining, &actual);
-	if (error == 0 && actual != CCID_HEADER + length)
-		error = EIO;
-	if (error != 0)
+	if (error != 0) {
+		usb_ccid_unhalt(reader, reader->bulk_out, error);
 		return error;
+	}
+	if (actual != CCID_HEADER + length)
+		return EIO;
 
 	/* Reads answers until this command's own, final one. */
 	for (;;) {
@@ -734,8 +749,10 @@ usb_ccid_exchange(
 		}
 
 		/* A reader that is gone, or a transfer that failed. */
-		if (error != 0)
+		if (error != 0) {
+			usb_ccid_unhalt(reader, reader->bulk_in, error);
 			return error;
+		}
 
 		/* A whole answer of this command; another command's (an aborted one's) is dropped. */
 		error = drv_ccid_parse_reply(reader->in, actual, reply);
@@ -785,8 +802,10 @@ usb_ccid_abort(
 	/* PC_to_RDR_Abort with the same bSeq. */
 	drv_ccid_header(reader->out, CCID_PC_TO_RDR_ABORT, 0U, (uint8_t)slot, sequence, 0U, 0U, 0U);
 	error = drv_usb_bulk(reader->device, reader->bulk_out, reader->out, CCID_HEADER, USB_CCID_ABORT_MS, &actual);
-	if (error != 0)
+	if (error != 0) {
+		usb_ccid_unhalt(reader, reader->bulk_out, error);
 		return;
+	}
 
 	/* Its answer, or the aborted command's; anything else is dropped. */
 	deadline = clock_milliseconds(NULL) + USB_CCID_ABORT_MS;
@@ -795,12 +814,52 @@ usb_ccid_abort(
 		if (remaining == 0U)
 			return;
 		error = drv_usb_bulk(reader->device, reader->bulk_in, reader->in, reader->buffer_size, remaining, &actual);
-		if (error != 0)
+		if (error != 0) {
+			usb_ccid_unhalt(reader, reader->bulk_in, error);
 			return;
+		}
 		error = drv_ccid_parse_reply(reader->in, actual, &reply);
 		if (error == 0 && reply.sequence == sequence && reply.type == CCID_RDR_TO_PC_SLOT_STATUS)
 			return;
 	}
+}
+
+/*
+ * Clears the halt of an endpoint whose bulk transfer failed with a STALL
+ * (EPIPE) or a transfer error (EIO), which can leave the endpoint halted.
+ * The command lock is held, so none of the reader's transfers is on the
+ * bus.  An endpoint the core has not latched halted is left as it is.  The
+ * command fails; the next one goes through.
+ */
+static void
+usb_ccid_unhalt(
+	struct usb_ccid *reader,
+	struct drv_usb_endpoint *endpoint,
+	int error)
+{
+	unsigned tries;
+	int result;
+
+	/* Only a STALL or a transfer error leaves an endpoint halted. */
+	if (error != EPIPE && error != EIO)
+		return;
+
+	/* Tells the first failure, and then one in a few. */
+	if (reader->transfer_errors != UINT_MAX)
+		reader->transfer_errors++;
+	if (reader->transfer_errors == 1U || reader->transfer_errors % USB_CCID_TELL_EVERY == 0U)
+		kern_logf("usb-ccid: %s: endpoint %02x transfer failed (%d)\n", reader->name,
+		    (unsigned)drv_usb_endpoint_address(endpoint), error);
+
+	/* Clears the halt, waiting for the interface's other transfers to drain. */
+	result = drv_usb_endpoint_clear_halt(endpoint);
+	for (tries = 1U; result == EBUSY && tries < USB_CCID_UNHALT_TRIES; tries++) {
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(USB_CCID_UNHALT_STEP_MS));
+		result = drv_usb_endpoint_clear_halt(endpoint);
+	}
+	if (result != 0)
+		kern_logf("usb-ccid: %s: endpoint %02x halt not cleared (%d)\n", reader->name,
+		    (unsigned)drv_usb_endpoint_address(endpoint), result);
 }
 
 /* Gives the milliseconds left before a deadline (0 when it has passed). */

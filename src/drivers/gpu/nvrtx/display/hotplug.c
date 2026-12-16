@@ -61,6 +61,7 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/text-display.h>
 #include <drivers/kapi/thread.h>
@@ -96,6 +97,7 @@ static int hotplug_there(struct nvrtx_node *node, int *changed);
 static int hotplug_retrain(struct nvrtx_node *node);
 static enum nvrtx_disp_hotplug_action hotplug_request(struct nvrtx_node *node, int *error, int *changed);
 static int hotplug_pick_mode(struct nvrtx_node *node, const struct nvrtx_disp_timing *before, int same);
+static void hotplug_console(struct nvrtx_node *node);
 static void hotplug_mirror(struct nvrtx_node *node, uint64_t *wake_us);
 static int hotplug_mirror_copy(struct nvrtx_node *node, uint32_t generation);
 static uint32_t hotplug_index(uint32_t display_id);
@@ -354,6 +356,7 @@ hotplug_thread(
 		/* The events, then the console's copy; each may ask to be woken at a time. */
 		wake_us = 0U;
 		hotplug_pass(node, &wake_us);
+		hotplug_console(node);
 		hotplug_mirror(node, &wake_us);
 
 		/* The time asked for, in scheduler ticks (0: only a wake). */
@@ -824,6 +827,51 @@ hotplug_pick_mode(
 
 	/* Succeeded: the mode is picked. */
 	return 0;
+}
+
+/*
+ * Puts the mode takeover set back, with the console in it, when the GPU core
+ * asked for the console and the display answered that it is coming
+ * (console_surface): takes the request, does it under the node's locks,
+ * and, once the head shows the console, tells the core, outside them.
+ */
+static void
+hotplug_console(
+	struct nvrtx_node *node)
+{
+	struct nvrtx_display_state *display;
+	int shown;
+	int stopping;
+	int wanted;
+
+	display = &node->gpu->display;
+
+	/* Only a request that came since the last pass. */
+	wanted = __atomic_exchange_n(&display->console_wanted, 0, __ATOMIC_ACQ_REL);
+	if (wanted == 0)
+		return;
+
+	/* Under the present lock, in the order the events' pass takes the locks, unless the stop came. */
+	mutex_lock(&node->present_lock);
+	mutex_lock(&node->lock);
+
+	shown = 0;
+	stopping = __atomic_load_n(&display->service_stop, __ATOMIC_ACQUIRE);
+	if (stopping == 0)
+		shown = nvrtx_present_console_return(node);
+
+	mutex_unlock(&node->lock);
+	mutex_unlock(&node->present_lock);
+
+	/* A lease, the stop or a failed flip leaves the question to the next time without a lease. */
+	if (shown == 0) {
+		kern_logf("nvrtx: display: the first mode and the console could not come back\n");
+		return;
+	}
+
+	/* The core asks again and finds the console shown. */
+	kern_logf("nvrtx: display: the first mode and the console are back\n");
+	drv_gpu_console_ready(node->device);
 }
 
 /*

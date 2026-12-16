@@ -283,6 +283,9 @@ amd64_ap_entry(
 	amd64_int_load();
 	amd64_syscall_init();
 
+	/* Turns machine checks on now that their gate and stack are loaded. */
+	amd64_cpu_enable_mce();
+
 	/* Validates and enables this secondary CPU's local APIC. */
 	error = amd64_lapic_init_secondary(cpu->apic_id, &startup_error);
 	if (error != HAL_OK) {
@@ -429,7 +432,7 @@ hal_cpu_park(
 {
 	/*
 	 * Gives up the console ownership first: this CPU never runs again, and
-	 * a CPU waiting for the console would wait for ever (BUG-887).
+	 * a CPU waiting for the console would wait for ever.
 	 */
 	pcat_cons_output_abandon();
 
@@ -570,6 +573,11 @@ start_one(
 		cpu->bootstrap_stack_size,
 		PAGE_SIZE,
 		&cpu->bootstrap_stack_paddr);
+	if (error != HAL_OK)
+		return HAL_ERR_NOMEM;
+
+	/* Makes the secondary CPU's exception stacks before it runs. */
+	error = amd64_descriptor_prepare(cpu->logical_id);
 	if (error != HAL_OK)
 		return HAL_ERR_NOMEM;
 

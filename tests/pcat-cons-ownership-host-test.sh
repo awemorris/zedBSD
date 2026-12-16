@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host test of the x86_64 early console's output ownership (BUG-887).
+# Host test of the x86_64 early console's output ownership.
 #
 #   sh tests/pcat-cons-ownership-host-test.sh [WORKDIR]
 #   sh tests/pcat-cons-ownership-host-test.sh --mutations [WORKDIR]
@@ -36,7 +36,7 @@ WORK=${1:-${TMPDIR:-$ROOT/build/tmp}/pcat-cons-ownership}
 CASE_TIMEOUT=${CASE_TIMEOUT:-20}
 mkdir -p "$WORK"
 CONS=${CONS_C:-$ROOT/src/hal/x86_64/bsp-pcat/cons.c}
-CASES="T1 T2 T3 T4 T5"
+CASES="T1 T2 T3 T4 T5 T6 T7 T8"
 
 # build_cons CONS_C OUT: compiles the test against that cons.c.
 build_cons() {
@@ -159,6 +159,17 @@ mutate M4 's/__atomic_load_n\(&console_output_fatal,\n\t\t\t    __ATOMIC_ACQUIRE
 mutate M5 's/if \(token\.unowned\) \{/if (0) {/'
 # M6: abandon clears the console whoever holds it.
 mutate M6 's/while \(\(uint32_t\)observed != 0 && \(uint32_t\)\(observed >> 32\) == cpu\) \{/while ((uint32_t)observed != 0) {/'
+
+# M7: the reveal does not look at the kernel's console (T7).
+mutate M7 's/if \(__atomic_load_n\(&kernel_putc, __ATOMIC_ACQUIRE\) != NULL \|\|\n\t    __atomic_load_n\(&console_suspended, __ATOMIC_ACQUIRE\) == 0\) \{/if (__atomic_load_n(&console_suspended, __ATOMIC_ACQUIRE) == 0) {/'
+# M8: a log that lost characters is drawn too (T8).
+mutate M8 's/\tif \(early_log\.lost != 0\)\n\t\treturn;\n//'
+# M9: the redraw is recorded in the log again (T6).
+mutate M9 's/while \(start < early_log\.used\)\n\t\tputc_locked\(\(unsigned char\)early_log\.text\[start\+\+\]\);/{ uint32_t e = early_log.used; while (start < e) { int c = early_log.text[start++]; pcat_early_log_put(&early_log, c); putc_locked(c); } }/'
+# M10: the splash is not stopped (T6, T8).
+mutate M10 's/\tdrv_pcat_splash_stop\(\);\n//'
+# M11: the console stays suspended after the reveal (T6, T8).
+mutate M11 's/__atomic_store_n\(&console_suspended, 0, __ATOMIC_RELEASE\);/(void)0;/'
 
 echo "mutations: $n run, $survived survived"
 [ "$survived" = 0 ]

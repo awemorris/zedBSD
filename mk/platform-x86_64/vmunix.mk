@@ -49,8 +49,10 @@ KERN_SOURCES += \
 	src/hal/x86/rtc.c \
 	src/hal/x86/boot-parameters.c \
 	src/hal/x86/io.c \
+	src/hal/x86/mce-policy.c \
 	src/hal/x86_64/asm.c \
 	src/hal/x86_64/cr4-policy.c \
+	src/hal/x86_64/debug-policy.c \
 	src/hal/x86_64/xstate-policy.c \
 	src/hal/x86_64/xstate.c \
 	src/hal/x86_64/lib.c \
@@ -64,7 +66,9 @@ KERN_SOURCES += \
 	src/hal/x86_64/cmain.c \
 	src/hal/x86_64/descriptor.c \
 	src/hal/x86_64/int-class.c \
+	src/hal/x86_64/user-return.c \
 	src/hal/x86_64/int.c \
+	src/hal/x86_64/mce.c \
 	src/hal/x86_64/irq.c \
 	src/hal/x86/nmi-policy.c \
 	src/hal/x86_64/nmi.c \

@@ -24,6 +24,7 @@
 #define KERN_VM_RECLAIM_INTERNAL_H
 
 #include "kern/lock.h"
+#include "kern/vm-phys.h"
 #include "kern/vm-reclaim.h"
 #include "kern/vmspace.h"
 #include "kern/waitq.h"
@@ -42,18 +43,6 @@ struct vm_private_page;
  * all of memory when everything was touched at once.
  */
 #define VM_RECLAIM_SCAN_MAX		4096U
-
-/*
- * The free-page watermarks, in pages, as a share of managed memory.
- *
- * Below the low mark the page-out worker is woken and reclaims until the
- * high mark.  The min mark is a reserve: a user frame is never taken from
- * it, so page tables, kernel records and the memory swap I/O needs can
- * still be allocated while user faults wait for the worker.  Each mark
- * has a floor for a small machine.
- */
-#define VM_FREE_MIN_SHARE		512U
-#define VM_FREE_MIN_FLOOR		256U
 
 /* How long one wait for free memory lasts, in milliseconds. */
 #define VM_FREE_WAIT_MS		10U
@@ -267,7 +256,6 @@ unsigned vm_reclaim_object_fault_reserve(void);
  * worker and the out-of-memory killer.
  */
 size_t vm_free_pages(void);
-size_t vm_free_min_pages(void);
 void vm_reclaim_pageout_kick(void);
 int vm_oom_kill(void);
 

@@ -49,6 +49,7 @@
 #include "percpu.h"
 #include "space.h"
 #include "watch.h"
+#include "watch-policy.h"
 #include "font.h"
 #include "framebuffer.h"
 
@@ -147,6 +148,12 @@ static int watch_taken_over;
  */
 static unsigned watch_fatal_cpu;
 static char watch_fatal_text[WATCH_COLUMNS + 1U];
+
+/*
+ * Whether the stop was handed to the kernel's fatal handler.  Once it
+ * was, the kernel owns the screen and the watch draws no more.
+ */
+static unsigned watch_handed;
 
 /*
  * What each CPU last found of itself while it spun with interrupts off:
@@ -266,6 +273,13 @@ arm64_watch_self_check(
 	uint64_t since_report;
 	int masked;
 	int entered;
+	int allowed;
+
+	/* The kernel owns the screen after the hand-over: nothing is drawn over it. */
+	allowed = arm64_watch_report_allowed(ARM64_WATCH_REPORT_SELF,
+	    __atomic_load_n(&watch_handed, __ATOMIC_ACQUIRE));
+	if (!allowed)
+		return;
 
 	/*
 	 * A caller with interrupts on takes its tick, and could be moved to
@@ -328,12 +342,19 @@ arm64_watch_fatal(
 	uint64_t frequency;
 	uint64_t now;
 	int entered;
+	int allowed;
 
 	/*
 	 * The CPU halts with interrupts off after this; turning them off now
 	 * keeps the caller on the CPU whose record describes the stop.
 	 */
 	arm64_irq_mask();
+
+	/* The fatal stop's own text is always drawn; the policy says so for every kind alike. */
+	allowed = arm64_watch_report_allowed(ARM64_WATCH_REPORT_FATAL,
+	    __atomic_load_n(&watch_handed, __ATOMIC_ACQUIRE));
+	if (!allowed)
+		return;
 
 	/* Nothing is drawn before the watch and the CPU's record exist. */
 	frequency = __atomic_load_n(&watch_frequency, __ATOMIC_ACQUIRE);
@@ -361,6 +382,20 @@ arm64_watch_fatal(
 	report_show(now);
 
 	report_leave(cpu);
+}
+
+/*
+ * Notes that the stop was handed to the kernel's fatal handler.
+ *
+ * Called just before kernel_fatal_handler(): the kernel draws from then
+ * on, so the self check and the look at the other CPUs stop drawing.
+ */
+void
+arm64_watch_hand_over(
+	void)
+{
+	/* Every CPU's later report sees the hand-over. */
+	__atomic_store_n(&watch_handed, 1U, __ATOMIC_RELEASE);
 }
 
 /*
@@ -483,6 +518,13 @@ check_others(
 	uint64_t since_report;
 	int silent;
 	int entered;
+	int allowed;
+
+	/* The kernel owns the screen after the hand-over: nothing is drawn over it. */
+	allowed = arm64_watch_report_allowed(ARM64_WATCH_REPORT_OTHERS,
+	    __atomic_load_n(&watch_handed, __ATOMIC_ACQUIRE));
+	if (!allowed)
+		return;
 
 	/* Finds the first CPU, other than this one, that is up but has not ticked. */
 	stopped = HAL_CPU_MAX;

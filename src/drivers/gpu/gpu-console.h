@@ -39,12 +39,13 @@
 #define GPU_CONSOLE_RESTART		0U
 #define GPU_CONSOLE_STAY_NO_BOOT	1U	/* no boot framebuffer was handed over */
 #define GPU_CONSOLE_STAY_NO_OP		2U	/* a display device has no console_surface */
-#define GPU_CONSOLE_STAY_BUSY		3U	/* a device answered EBUSY or another error, or is offline or failed */
+#define GPU_CONSOLE_STAY_BUSY		3U	/* a device answered EBUSY or another error, or is offline or being reset */
 #define GPU_CONSOLE_STAY_NOBODY		4U	/* every device answered ENODEV */
 #define GPU_CONSOLE_STAY_AMBIGUOUS	5U	/* more than one device answered 0 */
 #define GPU_CONSOLE_STAY_MISMATCH	6U	/* the surface answered is not the boot framebuffer */
 #define GPU_CONSOLE_STAY_TOO_MANY	7U	/* more display devices than the walk holds */
 #define GPU_CONSOLE_STAY_RESTART	8U	/* the console's restart failed */
+#define GPU_CONSOLE_STAY_WAIT		11U	/* a device answered EINPROGRESS: it is bringing the boot framebuffer back and will call drv_gpu_console_ready(); not logged */
 
 /* More reasons logged once, beside the STAY_* above (drv_gpu_console_log_once). */
 #define GPU_CONSOLE_LOG_UNDERFLOW	9U	/* more leases ended than were counted */
@@ -99,7 +100,7 @@ struct gpu_console_answer {
 	/* 0 when the device has no console_surface. */
 	unsigned has_op;
 
-	/* The answer: 0, ENODEV, EBUSY or another error (EBUSY for a device offline or failed). */
+	/* The answer: 0, ENODEV, EINPROGRESS, EBUSY or another error (EBUSY for a device offline or being reset). */
 	int error;
 
 	/* The screen the device scans out now, filled when error is 0. */
@@ -118,6 +119,7 @@ void drv_gpu_console_left(struct gpu_console_state *state, int error);
 uint64_t drv_gpu_console_due(const struct gpu_console_state *state, uint64_t now, uint64_t delay);
 int drv_gpu_console_poke(struct gpu_console_state *state);
 int drv_gpu_console_can_return(const struct gpu_console_state *state);
+int drv_gpu_console_askable(unsigned online, unsigned recovering);
 unsigned drv_gpu_console_verdict(const struct gpu_console_answer *answers, unsigned count,
 				 const struct kern_boot_framebuffer *boot, unsigned *chosen);
 void drv_gpu_console_returned(struct gpu_console_state *state, int error);

@@ -6,7 +6,7 @@
  */
 
 /*
- * Runs the identity table of the overlay filesystem (BUG-899) on the host.
+ * Runs the identity table of the overlay filesystem on the host.
  *
  * The kernel source src/kern/fs/overlayfs.c is included (the file named by
  * OVERLAY_SOURCE, src/kern/fs/overlayfs.c by default), so overlay_lookup and

@@ -15,6 +15,7 @@
  * kernel_sys_fault_handler(), which gives it to the panic path.
  */
 
+#include "kern/fpe-code.h"
 #include "kern/user-probe.h"
 #include "kern/process.h"
 #include "kern/sched.h"
@@ -25,6 +26,9 @@
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
+
+/* Forward declarations. */
+static int fault_fpe_code(uintptr_t vector, uintptr_t error_code);
 
 /*
  * Handles a user-mode fault.
@@ -135,7 +139,7 @@ kernel_user_fault_handler(
 	/* Selects the signal code. */
 	switch (signo) {
 	case SIGFPE:
-		info.code = FPE_INTDIV;
+		info.code = fault_fpe_code(vector, error_code);
 		break;
 	case SIGTRAP:
 		/*
@@ -199,7 +203,9 @@ out:
  * either resets the machine after the wait the policy gives or returns, in
  * which case the HAL prints its register diagnostics and stops.  The
  * arguments are the same as for a user fault so that a later fixup table
- * can use them.
+ * can use them.  A HAL may give up locks of its own before calling here (the
+ * i386 atomic guard), so a fixup that resumes has to agree on them with the
+ * HAL first.
  */
 int
 kernel_sys_fault_handler(
@@ -221,4 +227,39 @@ kernel_sys_fault_handler(
 
 	/* Failed: the HAL prints the registers and stops. */
 	return HAL_TRAP_RET_FAILED;
+}
+
+/*
+ * Chooses the si_code of a SIGFPE for the architecture the kernel is built for.
+ *
+ * The vector and error code are the ones the HAL passed with the trap; see
+ * <kern/fpe-code.h> for what the error code of an arithmetic trap carries.
+ */
+static int
+fault_fpe_code(
+	uintptr_t vector,
+	uintptr_t error_code)
+{
+#if defined(__x86_64__) || defined(__i386__)
+	return fpe_code_x86(vector, error_code);
+#elif defined(__m68k__)
+	(void)error_code;
+
+	return fpe_code_m68k(vector);
+#elif defined(__mips__)
+	return fpe_code_mips(vector, error_code);
+#elif defined(__arm__)
+	(void)vector;
+
+	return fpe_code_armv7(error_code);
+#elif defined(__sparc__)
+	(void)error_code;
+
+	return fpe_code_sparcv9(vector);
+#else
+	(void)vector;
+	(void)error_code;
+
+	return FPE_INTDIV;
+#endif
 }

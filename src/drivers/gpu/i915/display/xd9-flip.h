@@ -101,6 +101,9 @@ struct i915_xd9_flip_plane {
 /* Decides whether the plane shows the firmware's picture again from the registers read now and the firmware's. */
 int drv_i915_xd9_flip_plane_is_firmware(int kept, int mode_restored, int panel_off, const struct i915_xd9_flip_plane *live, const struct i915_xd9_flip_plane *firmware);
 
+/* Decides whether a lease's end lights the panel before the firmware's surface goes back: the flips run and the panel is dark. */
+int drv_i915_xd9_flip_lease_end_lights(int ready, int panel_off);
+
 /* Reports the display window pages two buffers of the given size need. */
 unsigned drv_i915_xd9_flip_window_pages(uint32_t buffer_bytes);
 
@@ -112,6 +115,9 @@ const char *drv_i915_xd9_flip_direct_check(const struct i915_xd9_flip_frame *fra
 
 /* Reports the plane's control for a surface of a byte order: the firmware's with the order bit. */
 uint32_t drv_i915_xd9_flip_plane_control(uint32_t firmware_control, int rgbx);
+
+/* Reports the plane's control for the panel lit again: the firmware's with the surface's byte order. */
+uint32_t drv_i915_xd9_flip_relight_control(uint32_t firmware_control, int rgbx);
 
 /* Encodes a cursor position (the image's top-left corner) as the cursor's position register holds it. */
 uint32_t drv_i915_xd9_cursor_position(int32_t x, int32_t y);
@@ -164,6 +170,9 @@ int drv_i915_xd9_panel_on(struct i915_device *device);
 
 /* Changes the built-in panel's active source dimensions (native or pipe-scaled). */
 int drv_i915_xd9_panel_set_mode(struct i915_device *device, uint32_t width, uint32_t height);
+
+/* Lights the panel at the end of a lease when it is dark; returns 0, or the error of the lighting (logged). */
+int drv_i915_xd9_flip_light_panel(struct i915_device *device);
 
 /* Gives the plane back the firmware's surface at the end of a lease. */
 int drv_i915_xd9_flip_release(struct i915_device *device);

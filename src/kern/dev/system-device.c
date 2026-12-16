@@ -79,6 +79,7 @@ static int system_get_device(uintptr_t argument);
 static int system_get_pci_device(uintptr_t argument);
 static int system_get_usb_device(uintptr_t argument);
 static int system_get_vmstat(uintptr_t argument);
+static int system_get_commit(uintptr_t argument);
 static void system_drop_caches(void);
 static int system_show_console(void);
 static int system_stop(unsigned long request);
@@ -760,6 +761,9 @@ system_ioctl(
 	case KERN_SYSTEM_GET_VMSTAT:
 		error = system_get_vmstat(argument);
 		break;
+	case KERN_SYSTEM_GET_COMMIT:
+		error = system_get_commit(argument);
+		break;
 	case KERN_SYSTEM_GET_RESOURCES:
 		error = system_get_resources(argument);
 		break;
@@ -1005,6 +1009,75 @@ system_get_usb_device(
 	return 0;
 }
 
+/* Reports the strict commit's books. */
+static int
+system_get_commit(
+	uintptr_t argument)
+{
+	struct vm_commit_statistics output;
+	struct vm_commit_stats cs;
+	int error;
+
+	/* Samples the books. */
+	kern_memset(&output, 0, sizeof(output));
+	vm_commit_get_stats(&cs);
+
+	/* Assembles the report in bytes. */
+	output.version = VM_COMMIT_STATISTICS_VERSION;
+	output.swappable_limit = cs.limit_pages * VM_COMMIT_PAGE_SIZE;
+	output.swappable_used =
+	    (cs.used_pages + cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
+	output.swappable_available =
+	    vm_commit_available_pages(cs.limit_pages, cs.root_reserve_t_pages,
+	    cs.used_pages, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
+	output.pinned_limit = cs.pinned_limit_pages * VM_COMMIT_PAGE_SIZE;
+	output.pinned_used = cs.pinned_used_pages * VM_COMMIT_PAGE_SIZE;
+	output.pinned_available =
+	    vm_commit_available_pages(cs.pinned_limit_pages,
+	    cs.root_reserve_p_pages, 0, cs.pinned_used_pages) *
+	    VM_COMMIT_PAGE_SIZE;
+	output.kernel_used =
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_KERNEL] * VM_COMMIT_PAGE_SIZE;
+	output.pin_used =
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_PIN] * VM_COMMIT_PAGE_SIZE;
+	output.pages_used =
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_PAGES] * VM_COMMIT_PAGE_SIZE;
+	output.metadata_used =
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_META] * VM_COMMIT_PAGE_SIZE;
+
+	/* The root table of an address space is counted with the page tables. */
+	output.page_tables_used =
+	    (cs.pinned_kind_pages[VM_COMMIT_PIN_PT] +
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_SPACE]) * VM_COMMIT_PAGE_SIZE;
+	output.threads_used =
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_THREAD] * VM_COMMIT_PAGE_SIZE;
+	output.exec_used =
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_EXEC] * VM_COMMIT_PAGE_SIZE;
+	output.hal_fixed_used =
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_HALFIX] * VM_COMMIT_PAGE_SIZE;
+	output.free_reserve = cs.reserve_pages * VM_COMMIT_PAGE_SIZE;
+	output.working_minimum = cs.working_min_pages * VM_COMMIT_PAGE_SIZE;
+	output.root_reserve_swappable =
+	    cs.root_reserve_t_pages * VM_COMMIT_PAGE_SIZE;
+	output.root_reserve_pinned =
+	    cs.root_reserve_p_pages * VM_COMMIT_PAGE_SIZE;
+	output.stalls = cs.stalls;
+	output.metadata_overruns = cs.meta_overrun;
+	output.forced_after_init = cs.forced_after_init;
+	output.user_refusals = cs.user_refused;
+	output.floor_frame = cs.floor_frame_pages * VM_COMMIT_PAGE_SIZE;
+
+	/* The I/O tokens and the kernel floor are not in the kernel yet, so their fields stay zero. */
+
+	/* Copies the report to the caller. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Reports the physical, heap, virtual memory, and swap statistics. */
 static int
 system_get_vmstat(
@@ -1067,7 +1140,8 @@ system_get_vmstat(
 	output.vm_commit_limit = cs.limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.vm_commit_used = cs.used_pages * VM_COMMIT_PAGE_SIZE;
 	output.vm_commit_available =
-	    (cs.limit_pages - cs.used_pages) * VM_COMMIT_PAGE_SIZE;
+	    vm_commit_available_pages(cs.limit_pages, cs.root_reserve_t_pages,
+	    cs.used_pages, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
 
 	/* Copies the report to the caller. */
 

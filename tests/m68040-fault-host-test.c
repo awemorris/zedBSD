@@ -94,6 +94,14 @@ expected_cause(
 	if (vector == 9)
 		return HAL_TRAP_CAUSE_BREAKPOINT;
 
+	/* Trap 0 is the system call and stays with the caller; traps 1 to 14 are not served, trap 15 is the breakpoint. */
+	if (vector == 32)
+		return HAL_TRAP_CAUSE_OTHER;
+	if (vector >= 33 && vector <= 46)
+		return HAL_TRAP_CAUSE_ILLEGAL_INSN;
+	if (vector == 47)
+		return HAL_TRAP_CAUSE_BREAKPOINT;
+
 	/* Everything else. */
 	return HAL_TRAP_CAUSE_OTHER;
 }
@@ -115,6 +123,9 @@ check_causes(
 	/* The ones the Bug was about, by name. */
 	check(m68040_fault_cause(5) == HAL_TRAP_CAUSE_ARITHMETIC, "zero divide is arithmetic");
 	check(m68040_fault_cause(55) == HAL_TRAP_CAUSE_ARITHMETIC, "unsupported data type is arithmetic");
+	check(m68040_fault_cause(33) == HAL_TRAP_CAUSE_ILLEGAL_INSN, "trap 1 is an illegal instruction");
+	check(m68040_fault_cause(46) == HAL_TRAP_CAUSE_ILLEGAL_INSN, "trap 14 is an illegal instruction");
+	check(m68040_fault_cause(47) == HAL_TRAP_CAUSE_BREAKPOINT, "trap 15 is a breakpoint");
 }
 
 /* Checks which exceptions leave a floating-point state to save. */

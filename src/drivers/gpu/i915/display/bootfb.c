@@ -1801,8 +1801,8 @@ i915_bootfb_console_surface(
 }
 
 /*
- * Ends the current lease: the staging area's mapping goes first, and the
- * plane shows the firmware's framebuffer again.  A lease that showed no
+ * Ends the current lease: the staging area's mapping goes first, a dark
+ * panel is lit, and the plane shows the firmware's framebuffer again.  A lease that showed no
  * frame lets the text console draw at once; after a frame the display core
  * returns it once no lease is left (the console_surface operation).  The
  * caller holds the lease mutex.
@@ -1819,8 +1819,9 @@ i915_bootfb_end_lease(
 	/* The lease's cursor goes. */
 	drv_i915_xd9_flip_cursor_reset();
 
-	/* The plane gets the firmware's surface back; one that does not come back ends the flips. */
+	/* The panel is lit when it is dark; the plane gets the firmware's surface back, and one that does not come back ends the flips. */
 	if (i915_bootfb_display.flip) {
+		(void)drv_i915_xd9_flip_light_panel(device);
 		error = drv_i915_xd9_flip_release(device);
 		if (error != 0)
 			i915_bootfb_display.flip = 0;

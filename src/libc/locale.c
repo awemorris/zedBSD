@@ -588,14 +588,43 @@ getlocalename_l(int category, locale_t locale)
 	return locale_category(locale, (unsigned)category)->name;
 }
 
+/*
+ * Points LOCALE at the record of each category of SOURCES and names it with
+ * the name that setlocale(LC_ALL, NULL) would give for those categories.
+ *
+ * A source may be LOCALE itself, so the names are read and the name is made
+ * in a buffer of its own before LOCALE is written.
+ */
+static void
+locale_compose(struct __locale *locale,
+	       struct __locale *const sources[LOCALE_CATEGORY_COUNT])
+{
+	struct zed_locale_record *records[LOCALE_CATEGORY_COUNT];
+	const char *names[LOCALE_CATEGORY_COUNT];
+	char composite[LOCALE_COMPOSITE_LENGTH];
+	const char *single;
+	unsigned category;
+
+	for (category = 0; category < LOCALE_CATEGORY_COUNT; category++) {
+		records[category] = sources[category]->categories[category];
+		names[category] = sources[category]->name;
+	}
+	single = locale_composite_format(composite, names);
+	if (single != NULL)
+		(void)snprintf(composite, sizeof(composite), "%s", single);
+	for (category = 0; category < LOCALE_CATEGORY_COUNT; category++)
+		locale->categories[category] = records[category];
+	(void)snprintf(locale->name, sizeof(locale->name), "%s", composite);
+}
+
 locale_t
 newlocale(int mask, const char *name, locale_t base)
 {
 	struct __locale *created;
 	struct __locale *sources[LOCALE_CATEGORY_COUNT];
-	struct __locale *wanted = NULL;
-	const char *names[LOCALE_CATEGORY_COUNT];
-	const char *single;
+	struct __locale *parsed[LOCALE_CATEGORY_COUNT];
+	struct __locale *wanted;
+	unsigned bits;
 	unsigned category;
 
 	locale_initialize();
@@ -604,27 +633,39 @@ newlocale(int mask, const char *name, locale_t base)
 		errno = EINVAL;
 		return NULL;
 	}
+	bits = (unsigned)mask;
 	if (name[0] == '\0') {
 		/* Only the categories in MASK are read from the environment. */
-		if (!locale_environment((unsigned)mask, sources))
+		if (!locale_environment(bits, sources))
 			return NULL;
+	} else if (locale_composite_parse(name, parsed)) {
+		/* A name that setlocale(LC_ALL, NULL) gave: one per category. */
+		for (category = 0; category < LOCALE_CATEGORY_COUNT; category++)
+			if ((bits & (1U << category)) != 0)
+				sources[category] = parsed[category];
 	} else {
 		wanted = locale_named(name);
 		if (wanted == NULL) {
 			errno = ENOENT;
 			return NULL;
 		}
+		for (category = 0; category < LOCALE_CATEGORY_COUNT; category++)
+			if ((bits & (1U << category)) != 0)
+				sources[category] = wanted;
 	}
-	if (mask == 0)
+	if (bits == 0)
 		return base != NULL ? base : &locale_c;
 	for (category = 0; category < LOCALE_CATEGORY_COUNT; category++)
-		if (((unsigned)mask & (1U << category)) != 0) {
-			if (wanted != NULL)
-				sources[category] = wanted;
-		} else
+		if ((bits & (1U << category)) == 0)
 			sources[category] = base != NULL
 					       ? locale_category(base, category)
 					       : &locale_c;
+
+	/* An object of the caller's is changed in place, so it is not lost. */
+	if (base != NULL && base->allocated) {
+		locale_compose(base, sources);
+		return base;
+	}
 	for (category = 1; category < LOCALE_CATEGORY_COUNT; category++)
 		if (sources[category] != sources[0])
 			break;
@@ -633,16 +674,7 @@ newlocale(int mask, const char *name, locale_t base)
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return NULL;
-	for (category = 0; category < LOCALE_CATEGORY_COUNT; category++) {
-		created->categories[category] =
-		    sources[category]->categories[category];
-		names[category] = sources[category]->name;
-	}
-	/* The categories differ, so this is always a composite. */
-	single = locale_composite_format(created->name, names);
-	if (single != NULL)
-		(void)snprintf(created->name, sizeof(created->name), "%s",
-			       single);
+	locale_compose(created, sources);
 	created->allocated = 1;
 	created->used = 1;
 	return created;
@@ -652,6 +684,9 @@ locale_t
 duplocale(locale_t locale)
 {
 	struct __locale *copy;
+	struct __locale *source;
+	const char *names[LOCALE_CATEGORY_COUNT];
+	const char *single;
 	unsigned category;
 
 	locale_initialize();
@@ -663,11 +698,22 @@ duplocale(locale_t locale)
 	if (copy == NULL)
 		return NULL;
 	if (locale == LC_GLOBAL_LOCALE) {
-		for (category = 0; category < LOCALE_CATEGORY_COUNT; category++)
-			copy->categories[category] =
-			    effective_locale_category((int)category)
-				->categories[category];
-		(void)strcpy(copy->name, "global");
+		/*
+		 * The copy is of the locale that setlocale sets, not of the
+		 * calling thread's, and its six categories are read at once.
+		 */
+		locale_lock();
+		for (category = 0; category < LOCALE_CATEGORY_COUNT; category++) {
+			source = global_category[category];
+			copy->categories[category] = source->categories[category];
+			names[category] = source->name;
+		}
+		locale_unlock();
+		/* The name is the one that setlocale(LC_ALL, NULL) gives. */
+		single = locale_composite_format(copy->name, names);
+		if (single != NULL)
+			(void)snprintf(copy->name, sizeof(copy->name), "%s",
+				       single);
 	} else
 		*copy = *locale;
 	copy->allocated = 1;

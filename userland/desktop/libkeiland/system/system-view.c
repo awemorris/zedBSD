@@ -1178,6 +1178,8 @@ system_view_error_of(
 		return EINVAL;
 	case KL_SYSTEM_RESULT_UNAVAILABLE:
 		return ENODEV;
+	case KL_SYSTEM_RESULT_NOT_SAVED:
+		return EROFS;
 	case KL_SYSTEM_RESULT_NO_KEY:
 		return ENOENT;
 	case KL_SYSTEM_RESULT_REFUSED:

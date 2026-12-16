@@ -1,0 +1,11 @@
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+# Names of include/libc/stddef.h (C90 7.1.6, C11 7.19).
+# nullptr_t and unreachable are C23 and need the C23 language, so they are not listed.
+
+ISO90 type size_t
+ISO90 type ptrdiff_t
+ISO90 type wchar_t
+ISO90 macro NULL
+ISO90 macro offsetof
+
+ISO11 type max_align_t

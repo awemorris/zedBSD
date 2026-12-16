@@ -350,6 +350,7 @@ static int i915_xd9_flip_latch(struct i915_xd9_flip *flip, uint32_t surf);
 static void i915_xd9_flip_arm(struct i915_xd9_flip *flip, uint32_t surf, uint32_t stride, int rgbx);
 static void i915_xd9_flip_log_order(struct i915_xd9_flip *flip);
 static int i915_xd9_flip_restore(struct i915_xd9_flip *flip);
+static int i915_xd9_flip_native_mode(struct i915_device *device, struct i915_xd9_flip *flip);
 static void i915_xd9_flip_irq_enable(struct i915_xd9_flip *flip);
 static void i915_xd9_flip_irq_disable(struct i915_xd9_flip *flip);
 static void i915_xd9_flip_time(struct i915_xd9_flip *flip, int direct, uint64_t gpu_ns, uint64_t wait_ns, uint32_t width, uint32_t height);
@@ -525,6 +526,20 @@ drv_i915_xd9_flip_plane_control(
 	if (rgbx)
 		control |= I915_XD9_PLANE_CTL_RGBX;
 	return control;
+}
+
+/*
+ * Reports the plane's control for the panel lit again: the firmware's
+ * control with the byte order of the surface, so that the plane stays what
+ * the firmware set it up as (the console's check compares it).
+ */
+uint32_t
+drv_i915_xd9_flip_relight_control(
+	uint32_t firmware_control,
+	int rgbx)
+{
+	/* Succeeded: the control a flip to the same order writes. */
+	return drv_i915_xd9_flip_plane_control(firmware_control, rgbx);
 }
 
 /*
@@ -1161,6 +1176,7 @@ drv_i915_xd9_panel_on(
 	uint32_t src_h;
 	uint32_t surf;
 	uint32_t stride_units;
+	uint32_t control;
 	int rgbx;
 	int error;
 
@@ -1245,7 +1261,11 @@ drv_i915_xd9_panel_on(
 		stride_units = flip->firmware_stride;
 	}
 	rgbx = (flip->control & I915_XD9_PLANE_CTL_RGBX) != 0U;
-	drv_i915_xd9_plane_on(&flip->io, flip->readout.pipe, surf, stride_units, src_w, src_h, rgbx);
+
+	/* The firmware's plane control is kept, not a fixed one: the console's check compares the live control with it. */
+	control = drv_i915_xd9_flip_relight_control(flip->firmware_control, rgbx);
+	drv_i915_xd9_plane_show(&flip->io, flip->readout.pipe, surf, stride_units, src_w, src_h, control);
+	flip->control = control;
 
 	drv_i915_xd_pps_backlight(&flip->io, 0U, 1);
 	if (flip->saved_pwm_ctl != 0U)
@@ -1360,6 +1380,62 @@ drv_i915_xd9_flip_resume(
 }
 
 /*
+ * Decides whether the end of a lease lights the panel: the flips run
+ * (ready) and the panel is dark (panel_off).  A dark panel shows no
+ * firmware surface, so the lease's end would leave the screen off.
+ */
+int
+drv_i915_xd9_flip_lease_end_lights(
+	int ready,
+	int panel_off)
+{
+	/* Without the flips the panel was never taken over. */
+	if (!ready)
+		return 0;
+
+	/* A panel that runs needs nothing. */
+	if (!panel_off)
+		return 0;
+
+	/* Succeeded in deciding: a dark panel is lit. */
+	return 1;
+}
+
+/*
+ * Lights the panel at the end of a lease when it is dark (a sleep that
+ * did not bring it back, a mode that did not light it), so the firmware's
+ * surface goes back to a screen that is on.  Returns 0 when nothing was
+ * needed or the panel is lit, or the error of the lighting, which is
+ * logged: the plane's check keeps answering that the firmware's picture is
+ * not shown while the panel stays dark.  The caller holds the lease mutex.
+ */
+int
+drv_i915_xd9_flip_light_panel(
+	struct i915_device *device)
+{
+	struct i915_xd9_flip *flip;
+	int error;
+
+	/* The flips of the one device. */
+	flip = &i915_xd9_flip_state;
+
+	/* A panel that runs, or flips that never ran, is left alone. */
+	if (!drv_i915_xd9_flip_lease_end_lights(flip->ready, flip->panel_is_off))
+		return 0;
+
+	/* The panel is lit at its active mode; the release puts the native mode back. */
+	error = drv_i915_xd9_panel_on(device);
+	if (error != 0) {
+		kern_logf("i915: xd9-flip: the panel could not be lit at the end of the lease (%d)\n", error);
+		return error;
+	}
+
+	/* Succeeded: the panel is lit again. */
+	kern_logf("i915: xd9-flip: the panel was dark at the end of the lease; lit again\n");
+	return 0;
+}
+
+/*
  * Gives the plane back the firmware's surface at the end of a lease.
  *
  * The buffers stay pinned for the next lease; their mapping in the
@@ -1381,11 +1457,7 @@ drv_i915_xd9_flip_release(
 		return 0;
 
 	/* Restores native scaler/plane size before flipping back the firmware's surface; a mode that stays is told to the console's check. */
-	flip->mode_restored = 1;
-	if (flip->active_width != flip->native_width || flip->active_height != flip->native_height) {
-		if (drv_i915_xd9_panel_set_mode(device, flip->native_width, flip->native_height) != 0)
-			flip->mode_restored = 0;
-	}
+	(void)i915_xd9_flip_native_mode(device, flip);
 	error = i915_xd9_flip_restore(flip);
 
 	/* The waits need the interrupt no longer, and the session's space no longer names the buffers. */
@@ -1548,6 +1620,9 @@ drv_i915_xd9_flip_stop(
 	armed = flip->armed;
 	faults = flip->faults;
 	live = drv_i915_xd9_plane_surf_live(&flip->io, flip->readout.pipe);
+
+	/* The native mode first, as a lease's end does: a mode that stays would keep the console from coming back. */
+	(void)i915_xd9_flip_native_mode(device, flip);
 
 	/* Writes the firmware's surface back and gives it the same time to latch; one that does not latch leaves the plane on a buffer. */
 	error = i915_xd9_flip_restore(flip);
@@ -2704,6 +2779,35 @@ i915_xd9_flip_log_order(
 	    flip->control,
 	    flip->firmware_control,
 	    ((flip->control & I915_XD9_PLANE_CTL_RGBX) != 0U) ? "R, G, B, X" : "B, G, R, X");
+}
+
+/*
+ * Puts the panel's native mode back when the active one differs from it.
+ *
+ * The mode that stays is told to the console's check (mode_restored is
+ * zero then).  Returns 0, or the error of the mode change.
+ */
+static int
+i915_xd9_flip_native_mode(
+	struct i915_device *device,
+	struct i915_xd9_flip *flip)
+{
+	int error;
+
+	/* The native mode is on, unless it is set below. */
+	flip->mode_restored = 1;
+	if (flip->active_width == flip->native_width && flip->active_height == flip->native_height)
+		return 0;
+
+	/* A mode that could not be set stays. */
+	error = drv_i915_xd9_panel_set_mode(device, flip->native_width, flip->native_height);
+	if (error != 0) {
+		flip->mode_restored = 0;
+		return error;
+	}
+
+	/* Succeeded: the native mode. */
+	return 0;
 }
 
 /*

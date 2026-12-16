@@ -76,6 +76,24 @@ struct cs35l56 {
 	unsigned cs;
 	struct mutex *amp_mutex;
 	enum cs35l56_state state;
+
+	/*
+	 * The addresses of the firmware status words of the silicon revision
+	 * found by identification: the boot state and the power state.
+	 * They are 0 until the amplifier was identified.
+	 */
+	uint32_t halo_state_reg;
+	uint32_t pm_state_reg;
+
+	/* How start decided the firmware is brought up; used by fw_apply. */
+	enum cs35l56_fw_kind fw_kind;
+
+	/* The interrupt masks start wrote, written again after a reset. */
+	uint32_t irq_mask_1;
+	uint32_t irq_mask_8;
+
+	/* The playback level in quarter decibels, never above 0. */
+	int volume;
 	/* fields: end */
 };
 
@@ -89,6 +107,13 @@ struct cs35l56 {
 struct cs35l56_identity {
 	/* fields: begin */
 	unsigned reserved;
+	uint32_t devid;		/* the device id, low 24 bits */
+	uint32_t revid;		/* the revision, low byte */
+	uint32_t otpid;		/* the one-time-programmable id */
+	unsigned secured;	/* nonzero when a bus of the amplifier is restricted */
+	uint32_t fw_ver;	/* the firmware version word: major, minor, patch */
+	unsigned fw_missing;	/* nonzero when no firmware is loaded */
+	unsigned b2_table;	/* nonzero when the later revision's status words are used */
 	/* fields: end */
 };
 
@@ -101,6 +126,18 @@ struct cs35l56_identity {
 struct cs35l56_fw_state {
 	/* fields: begin */
 	unsigned reserved;
+	/* Nonzero when start succeeded and the other fields are valid. */
+	unsigned valid;
+	/* Nonzero when no firmware was loaded after the reset: the patch path. */
+	unsigned fw_missing;
+	/* Nonzero when the amplifier is secured. */
+	unsigned secured;
+	/* The silicon revision byte, for example 0xB0. */
+	uint32_t revid;
+	/* The version word of the firmware that runs after the reset. */
+	uint32_t fw_ver;
+	/* The 12 one-time-programmable bytes the unique identifier is built from. */
+	uint8_t otp[12];
 	/* fields: end */
 };
 
@@ -236,6 +273,23 @@ cs35l56_play(
 int
 cs35l56_pause(
 	struct cs35l56 *amp);
+
+/*
+ * Sets the playback level of the amplifier.
+ *
+ * Input: amp is bound; quarter_db is the level in quarter decibels.
+ * Output: the level is remembered, limited to 0 dB and to -100 dB, and
+ * written when the amplifier is READY or PLAYING; play writes it again.
+ * Precondition: none.
+ * Errors: the errors of a SPI transfer.
+ * Spec: the amplifier's register map.
+ * Untrusted input: any value is limited.
+ * Locks: amp_mutex held by the caller; takes spi_mutex.
+ */
+int
+cs35l56_volume_set(
+	struct cs35l56 *amp,
+	int quarter_db);
 
 /*
  * Checks the amplifier for a protection event.

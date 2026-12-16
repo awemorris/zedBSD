@@ -19,6 +19,7 @@
 
 #include "ace-acpi.h"
 #include "ace-dsd.h"
+#include "ace-internal.h"
 
 /* The most devices one namespace walk keeps as candidates. */
 #define ACPI_CANDIDATES_MAX 8U
@@ -130,6 +131,7 @@ static int acpi_manager_find(uint32_t pci_adr, struct drv_acpi_node **manager, u
 static int acpi_manager_read(struct drv_acpi_node *manager, struct acpi_package *package, struct ace_acpi_config *config);
 static int acpi_link_read(struct drv_acpi_node *manager, const struct ace_dsd *manager_dsd, struct ace_acpi_link *link);
 static int acpi_link_clocks_read(const struct ace_dsd *dsd, struct ace_acpi_link *link);
+static void acpi_other_quirks_read(struct drv_acpi_node *manager, const struct ace_dsd *manager_dsd, struct ace_acpi_config *config);
 static int acpi_children_find(struct drv_acpi_node *scope, unsigned link_only, uint64_t wanted, struct drv_acpi_node **found);
 static int acpi_peripheral_read(struct drv_acpi_node *manager, struct drv_acpi_node **peripheral, struct ace_acpi_config *config);
 static int acpi_sidecars_read(struct drv_acpi_node *peripheral, struct ace_acpi_config *config);
@@ -582,12 +584,69 @@ acpi_manager_read(
 
 	/* Reads link 0's properties from the child package the manager names. */
 	error = acpi_link_read(manager, &package->dsd, &config->link0);
-	acpi_package_release(package);
-	if (error != 0)
+	if (error != 0) {
+		acpi_package_release(package);
 		return error;
+	}
+
+	/* Reads the quirk masks of the links the driver leaves off. */
+	acpi_other_quirks_read(manager, &package->dsd, config);
+	acpi_package_release(package);
 
 	/* Succeeded: the manager and link 0 are read. */
 	return 0;
+}
+
+/*
+ * Reads the quirk mask of links 1 to 3 for the log.
+ *
+ * A link the manager does not list, or whose package or property is missing,
+ * keeps the unknown value; none of them is an error.
+ */
+static void
+acpi_other_quirks_read(
+	struct drv_acpi_node *manager,
+	const struct ace_dsd *manager_dsd,
+	struct ace_acpi_config *config)
+{
+	static const char *const names[3] = {
+		"mipi-sdw-link-1-subproperties",
+		"mipi-sdw-link-2-subproperties",
+		"mipi-sdw-link-3-subproperties"
+	};
+	struct acpi_package package;
+	const char *child;
+	uint64_t value;
+	unsigned found;
+	unsigned index;
+	int error;
+
+	/* Reads each listed link's package for its quirk mask. */
+	for (index = 0;
+	     index < 3U;
+	     index++) {
+		config->other_quirk[index] = ACE_ACPI_QUIRK_UNKNOWN;
+
+		/* A link the manager does not list is left unknown. */
+		if ((config->manager_list & (1U << (index + 1U))) == 0U)
+			continue;
+
+		/* Finds the name of the link's package and loads it. */
+		error = ace_dsd_child_name(manager_dsd, names[index], &child);
+		if (error != 0)
+			continue;
+
+		error = acpi_package_load(manager, child, &package);
+		if (error != 0)
+			continue;
+
+		/* Reads the quirk mask. */
+		error = acpi_optional_integer(&package.dsd, "intel-quirk-mask", 0xFFFFFFFFU, &value, &found);
+		if (error == 0 && found != 0)
+			config->other_quirk[index] = (uint32_t)value;
+
+		acpi_package_release(&package);
+	}
 }
 
 /*

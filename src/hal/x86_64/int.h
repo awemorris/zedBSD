@@ -36,6 +36,14 @@ void
 int_handler(
 	struct amd64_interrupt_frame *frame);
 
+struct amd64_interrupt_frame *
+amd64_user_return_fault(
+	struct amd64_interrupt_frame *frame);
+
+/* The instructions of trap.S that return to ring 3, which a fault on one is reported by. */
+extern const char amd64_user_return_iretq[];
+extern const char amd64_user_return_sysretq[];
+
 void
 amd64_notify_entry(void);
 

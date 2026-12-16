@@ -44,6 +44,12 @@ asm_get_rflags(void);
 uintptr_t
 asm_get_cr2(void);
 
+uint32_t
+asm_get_x87_status_control(void);
+
+uint32_t
+asm_get_mxcsr(void);
+
 uintptr_t
 asm_get_cr3(void);
 
@@ -79,6 +85,9 @@ asm_write_msr(
 
 int
 amd64_cpu_init(void);
+
+void
+amd64_cpu_enable_mce(void);
 
 void
 amd64_cpu_report_cr4(void);

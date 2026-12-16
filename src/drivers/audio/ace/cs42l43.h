@@ -65,6 +65,25 @@ struct cs42l43 {
 	enum cs42l43_state state;
 	unsigned pll_refs;
 	unsigned jack_pll;
+	unsigned hp_on;		/* nonzero while the headphone amplifier is enabled */
+	unsigned muted;		/* nonzero while cs42l43_mute holds the outputs silent */
+	unsigned user_muted;	/* the mute the mixer's volume asked for */
+	uint32_t volume_left;	/* the headphone volume step of the left channel */
+	uint32_t volume_right;	/* the headphone volume step of the right channel */
+	enum cs42l43_out out;	/* the output the last route selected */
+	unsigned asp_on;	/* nonzero while the serial port toward the speaker amplifiers runs */
+	unsigned spk_on;	/* nonzero while the codec's amplifiers for the tweeters are enabled */
+	uint32_t speaker_left;	/* the speaker level of the left channel, in the volume step code */
+	uint32_t speaker_right;	/* the speaker level of the right channel, in the volume step code */
+	unsigned hs_bias;	/* nonzero while the headset microphone's bias may be on */
+
+	/*
+	 * The value of the pin control register while the first amplifier's
+	 * chip select is idle (guarded by spi_mutex).  A transfer asserts the
+	 * select by clearing the level bit of this value and writing it, so
+	 * it needs no read of the register.
+	 */
+	uint32_t spi_gpio;
 	/* fields: end */
 };
 
@@ -77,6 +96,14 @@ struct cs42l43 {
 struct cs42l43_identity {
 	/* fields: begin */
 	unsigned reserved;
+	uint32_t devid;		/* the device id register */
+	uint32_t revid;		/* the revision register */
+	uint32_t otp;		/* the one-time-programmable revision */
+	unsigned mcu_rev;	/* the processor firmware revision, 0xMmss */
+	unsigned bios_rev;	/* the BIOS revision, 0xMmss */
+	unsigned patched;	/* nonzero when either revision differs from the ROM's */
+	unsigned shadow;	/* nonzero when the shadow registers are required */
+	unsigned hw_lock;	/* nonzero when the processor is hardware locked */
 	/* fields: end */
 };
 
@@ -88,6 +115,9 @@ struct cs42l43_identity {
 struct cs42l43_events {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned tip_plug;	/* nonzero when the tip contact reported a plug */
+	unsigned tip_unplug;	/* nonzero when the tip contact reported an unplug */
+	unsigned detect_done;	/* nonzero when the headset type detect reported its end */
 	/* fields: end */
 };
 

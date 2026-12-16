@@ -37,6 +37,7 @@ static void i915_host_skl_refused(void);
 static void i915_host_skl_refusal(const struct i915_xd9_fw_registers *registers, const char *reason);
 static void i915_host_skl_clocks(void);
 static void i915_host_skl_window(void);
+static void i915_host_skl_relight(void);
 
 /*
  * Checks the Gen9 flip display's arithmetic.
@@ -54,6 +55,9 @@ main(void)
 	/* The clocks and the display window. */
 	i915_host_skl_clocks();
 	i915_host_skl_window();
+
+	/* The control of the panel lit again. */
+	i915_host_skl_relight();
 
 	/* The tally. */
 	status = i915_host_report("gen9_flip_host_test");
@@ -375,4 +379,32 @@ i915_host_skl_window(void)
 	/* A buffer of a page and a bit: two pages each, 804 pages in all, rounded up to 832. */
 	pages = drv_i915_xd9_flip_window_pages(4097U);
 	i915_host_check(pages == 832U, "window rounds pages and units up");
+}
+
+/* Checks the plane's control for the panel lit again: the firmware's, with the byte order of the surface. */
+static void
+i915_host_skl_relight(void)
+{
+	uint32_t firmware;
+	int rgbx;
+
+	/* The SV7's control stays as it is. */
+	i915_host_check(drv_i915_xd9_flip_relight_control(0x84000000U, 0) == 0x84000000U, "relight control: the firmware's");
+	i915_host_check(drv_i915_xd9_flip_relight_control(0x84000000U, 1) == 0x84100000U, "relight control: rgbx order set");
+	i915_host_check(drv_i915_xd9_flip_relight_control(0x84100000U, 0) == 0x84000000U, "relight control: bgrx order clear");
+
+	/* No bit of the firmware's is added or dropped but the order. */
+	i915_host_check(drv_i915_xd9_flip_relight_control(0x84000000U, 0) == 0x84000000U && (drv_i915_xd9_flip_relight_control(0x84000000U, 0) & (1U << 13)) == 0U, "relight control: no gamma bit added");
+	i915_host_check(drv_i915_xd9_flip_relight_control(0x84002000U, 0) == 0x84002000U, "relight control: a gamma bit of the firmware's kept");
+
+	/* The same as a flip's control, for each firmware control and order. */
+	for (firmware = 0U; firmware < 0x100U; firmware++) {
+		for (rgbx = 0; rgbx < 2; rgbx++) {
+			if (drv_i915_xd9_flip_relight_control(firmware << 24, rgbx) != drv_i915_xd9_flip_plane_control(firmware << 24, rgbx))
+				break;
+		}
+		if (rgbx < 2)
+			break;
+	}
+	i915_host_check(firmware == 0x100U, "relight control: the same as a flip's");
 }

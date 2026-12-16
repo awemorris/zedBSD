@@ -17,6 +17,7 @@
  */
 
 #include <drivers/usb/usb-hub.h>
+#include <drivers/usb/usb-hub-power.h>
 #include <drivers/usb/usb.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/kcrt.h>
@@ -45,6 +46,11 @@
 #define USB_HUB_PORT_POWER		8U
 #define USB_HUB_C_PORT_RESET		20U
 
+/* Hub features (USB 2.0 Table 11-17) and the hub's own change bits. */
+#define USB_HUB_C_HUB_LOCAL_POWER	0U
+#define USB_HUB_C_HUB_OVER_CURRENT	1U
+#define USB_HUB_CHANGE_BIT_HUB		0x01U
+
 struct usb_hub {
 	struct drv_usb_interface *interface;
 	struct drv_usb_device *device;
@@ -56,6 +62,9 @@ struct usb_hub {
 	unsigned think_time;
 	unsigned power_good_ms;
 	uint8_t change[32];
+
+	/* What the power supervision remembers of each port, indexed by port number. */
+	struct usb_hub_port_power power[256];
 };
 
 static int usb_hub_match(struct drv_usb_interface *interface, const struct drv_usb_id *id);
@@ -63,6 +72,9 @@ static int usb_hub_attach(struct drv_usb_interface *interface, const struct drv_
 static int usb_hub_detach(struct drv_usb_interface *interface, unsigned flags);
 static void usb_hub_worker(void *argument);
 static int usb_hub_setup(struct usb_hub *hub);
+static int usb_hub_port_power_on(struct usb_hub *hub, unsigned port);
+static unsigned usb_hub_check_power(struct usb_hub *hub);
+static void usb_hub_clear_hub_changes(struct usb_hub *hub);
 static int usb_hub_port_status(void *context, unsigned port, uint32_t *status);
 static int usb_hub_clear_feature(void *context, unsigned port, uint16_t feature);
 static int usb_hub_port_reset(void *context, unsigned port);
@@ -263,6 +275,16 @@ usb_hub_worker(
 				continue;
 		}
 		quiet = 0;
+
+		/* Acknowledges a change of the hub itself, which would repeat otherwise. */
+		if (error == 0 && actual != 0 &&
+		    (hub->change[0] & USB_HUB_CHANGE_BIT_HUB) != 0)
+			usb_hub_clear_hub_changes(hub);
+
+		/* Turns on again the ports whose power the hub cut, and lets them settle. */
+		if (usb_hub_check_power(hub) != 0)
+			usb_hub_sleep_ms(hub, hub->power_good_ms);
+
 		while (!hub->stopping && drv_usb_hub_changed(hub->device) == EBUSY)
 			usb_hub_sleep_ms(hub, USB_HUB_RETRY_MS);
 	}
@@ -302,13 +324,133 @@ usb_hub_setup(
 	if (hub->ports > 8U * sizeof(hub->change) - 1U)
 		hub->ports = 8U * sizeof(hub->change) - 1U;
 
-	for (port = 1; port <= hub->ports; port++)
-		(void)drv_usb_control(hub->device,
-		    DRV_USB_DIR_OUT | DRV_USB_REQUEST_CLASS | DRV_USB_RECIP_OTHER,
-		    USB_HUB_SET_FEATURE, USB_HUB_PORT_POWER, (uint16_t)port,
-		    NULL, 0, USB_HUB_REQUEST_TIMEOUT_MS, &actual);
+	/* Turns every port on; a port that refuses is reported and the rest go on. */
+	for (port = 1; port <= hub->ports; port++) {
+		error = usb_hub_port_power_on(hub, port);
+		if (error != 0)
+			kern_logf("usb-hub: hub %u port %u power-on failed (%d)\n",
+			    drv_usb_device_address(hub->device), port, error);
+	}
 	usb_hub_sleep_ms(hub, hub->power_good_ms);
 	return 0;
+}
+
+/* Sends the request that turns on the power of one port. */
+static int
+usb_hub_port_power_on(
+	struct usb_hub *hub,
+	unsigned port)
+{
+	size_t actual;
+
+	actual = 0;
+	return drv_usb_control(hub->device,
+	    DRV_USB_DIR_OUT | DRV_USB_REQUEST_CLASS | DRV_USB_RECIP_OTHER,
+	    USB_HUB_SET_FEATURE, USB_HUB_PORT_POWER, (uint16_t)port,
+	    NULL, 0, USB_HUB_REQUEST_TIMEOUT_MS, &actual);
+}
+
+/*
+ * Reads every port's power and turns on again the ports that lost it.
+ *
+ * A hub cuts a port's power when it sees an over-current condition, and the
+ * port reports nothing afterwards.  Returns how many ports were turned on.
+ */
+static unsigned
+usb_hub_check_power(
+	struct usb_hub *hub)
+{
+	enum usb_hub_power_step step;
+	uint32_t status;
+	unsigned port;
+	unsigned turned_on;
+	int error;
+
+	turned_on = 0;
+	for (port = 1; port <= hub->ports && !hub->stopping; port++) {
+		/* Reads the port; the core reports a port it cannot read. */
+		status = 0;
+		if (usb_hub_port_status(hub, port, &status) != 0)
+			continue;
+
+		/* Decides from the low half of the status, which is wPortStatus. */
+		step = usb_hub_power_step(&hub->power[port], status & 0xffffU);
+
+		/* Reports a port the hub cut off and leaves it alone. */
+		if (step == USB_HUB_POWER_OVER_CURRENT) {
+			kern_logf("usb-hub: hub %u port %u over-current; its power is off\n",
+			    drv_usb_device_address(hub->device), port);
+			continue;
+		}
+
+		/* Turns the port's power on again. */
+		if (step == USB_HUB_POWER_ON) {
+			kern_logf("usb-hub: hub %u port %u has no power; turning it on (try %u)\n",
+			    drv_usb_device_address(hub->device), port,
+			    (unsigned)hub->power[port].tries);
+			error = usb_hub_port_power_on(hub, port);
+			if (error != 0)
+				kern_logf("usb-hub: hub %u port %u power-on failed (%d)\n",
+				    drv_usb_device_address(hub->device), port, error);
+			turned_on++;
+			continue;
+		}
+
+		/* Reports a port that stays without power. */
+		if (step == USB_HUB_POWER_GIVE_UP)
+			kern_logf("usb-hub: hub %u port %u left without power after %u tries\n",
+			    drv_usb_device_address(hub->device), port,
+			    USB_HUB_POWER_TRIES);
+	}
+
+	return turned_on;
+}
+
+/*
+ * Reads the hub's own status and clears its change bits.
+ *
+ * The change of local power or of over-current of the whole hub stays
+ * reported until it is cleared, which would wake the worker on every poll.
+ */
+static void
+usb_hub_clear_hub_changes(
+	struct usb_hub *hub)
+{
+	uint8_t bytes[4];
+	uint32_t status;
+	size_t actual;
+	int error;
+
+	/* Reads the hub's status: wHubStatus low, wHubChange high. */
+	actual = 0;
+	error = drv_usb_control(hub->device,
+	    DRV_USB_DIR_IN | DRV_USB_REQUEST_CLASS | DRV_USB_RECIP_DEVICE,
+	    USB_HUB_GET_STATUS, 0, 0, bytes, sizeof(bytes),
+	    USB_HUB_REQUEST_TIMEOUT_MS, &actual);
+	if (error != 0 || actual != sizeof(bytes))
+		return;
+	status = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+	    ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+
+	/* Clears the change of the hub's local power supply. */
+	if ((status & (1U << (16U + USB_HUB_C_HUB_LOCAL_POWER))) != 0) {
+		kern_logf("usb-hub: hub %u local power changed\n",
+		    drv_usb_device_address(hub->device));
+		(void)drv_usb_control(hub->device,
+		    DRV_USB_DIR_OUT | DRV_USB_REQUEST_CLASS | DRV_USB_RECIP_DEVICE,
+		    USB_HUB_CLEAR_FEATURE, USB_HUB_C_HUB_LOCAL_POWER, 0, NULL, 0,
+		    USB_HUB_REQUEST_TIMEOUT_MS, &actual);
+	}
+
+	/* Clears the change of the hub's over-current condition. */
+	if ((status & (1U << (16U + USB_HUB_C_HUB_OVER_CURRENT))) != 0) {
+		kern_logf("usb-hub: hub %u over-current changed\n",
+		    drv_usb_device_address(hub->device));
+		(void)drv_usb_control(hub->device,
+		    DRV_USB_DIR_OUT | DRV_USB_REQUEST_CLASS | DRV_USB_RECIP_DEVICE,
+		    USB_HUB_CLEAR_FEATURE, USB_HUB_C_HUB_OVER_CURRENT, 0, NULL, 0,
+		    USB_HUB_REQUEST_TIMEOUT_MS, &actual);
+	}
 }
 
 /* Reads a port: wPortStatus in the low half, wPortChange in the high half. */

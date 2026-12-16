@@ -37,6 +37,8 @@
 #define INT_DEBUG              0x01
 #define INT_DOUBLE_FAULT       0x08
 #define INT_PAGEFAULT          0x0e
+#define INT_X87_FP             0x10
+#define INT_SIMD_FP            0x13
 #define INT_SYSCALL            0xc2
 /*
  * The frame marker of a system call entered by the SYSCALL instruction;
@@ -75,6 +77,7 @@
 #define AMD64_EFER_FFXSR       0x00004000U
 #define AMD64_MSR_FS_BASE      0xc0000100U
 #define AMD64_MSR_GS_BASE      0xc0000101U
+#define AMD64_MSR_KERNEL_GS_BASE 0xc0000102U
 
 #define AMD64_SMP_MAX_CPUS     64U
 #define AMD64_AP_TRAMPOLINE    0x00008000U

@@ -18,6 +18,7 @@
 #include <drivers/pci/pci-xhci-normal.h>
 #include <drivers/pci/pci-xhci-queue.h>
 #include <drivers/pci/pci-xhci-retry.h>
+#include <drivers/pci/pci-xhci-suspend.h>
 #include <drivers/usb/usb.h>
 #include <drivers/kapi/kcrt.h>
 
@@ -399,8 +400,9 @@ struct xhci_controller {
 	 * active_lock (and read by the interrupt), moves from
 	 * XHCI_SUSPEND_NONE to GATED at the start of xhci_suspend(): from then
 	 * on operations wait, a submission puts its TRBs on the ring without
-	 * ringing the doorbell, and a Stopped transfer event leaves its
-	 * request on the ring.  HALTED means the controller is halted with its
+	 * ringing the doorbell (except, while the suspend waits for the
+	 * controller to go idle, a transfer the suspend waits for), and a
+	 * Stopped transfer event leaves its request on the ring.  HALTED means the controller is halted with its
 	 * internal state saved and the interrupt ignores the controller.
 	 * The registers below are what the Restore State needs written back,
 	 * suspended_ports marks the root ports the suspend put in U3, and
@@ -469,10 +471,13 @@ struct xhci_controller {
 	/*
 	 * The worker also runs the bulk and interrupt endpoints' retries of a
 	 * Transaction Error (xhci_retry_work).  no_soft_retry: the controller
-	 * is one whose retry is not relied on.  suspend_retry_open: a suspend
-	 * waits for the endpoints to go idle and lets the retries run so the
-	 * TDs they run again can finish.  retries_told: how many retries were
-	 * logged.  Under active_lock.
+	 * is one whose retry is not relied on.  suspend_retry_open: set from
+	 * the moment the suspend closes the gates until the hold of
+	 * active_lock in which its wait decided idle or time up; in between the
+	 * retries run, so the TDs they run again can finish, and so do the
+	 * submissions of the transfers the suspend waits for (their doorbell
+	 * rings).  retries_told: how many retries were logged.  Under
+	 * active_lock.
 	 */
 	unsigned no_soft_retry, suspend_retry_open, retries_told;
 	struct thread *isoch_worker;
@@ -610,7 +615,7 @@ static int xhci_suspend(struct drv_pci_device *device);
 static int xhci_resume(struct drv_pci_device *device);
 static int xhci_suspend_gate(struct xhci_controller *c);
 static int xhci_suspend_wait_idle(struct xhci_controller *c);
-static bool xhci_transfer_busy_locked(struct xhci_controller *c);
+static bool xhci_transfer_busy_locked(struct xhci_controller *c, unsigned *slot, unsigned *dci);
 static int xhci_suspend_stop_endpoints(struct xhci_controller *c);
 static void xhci_suspend_ports(struct xhci_controller *c);
 static int xhci_suspend_halt(struct xhci_controller *c);
@@ -5093,6 +5098,8 @@ xhci_urb_enqueue(
 	int e, input, zero_packet = 0;
 	int bulk, zero_requested;
 	enum drv_usb_transfer_type transfer_type;
+	enum drv_usb_transfer_type endpoint_type;
+	unsigned waited_for;
 	unsigned urb_flags;
 
 	/* Handles the e condition. */
@@ -5213,6 +5220,13 @@ xhci_urb_enqueue(
 		io_stats_record(IO_XHCI_SHARED_STAGING, length);
 	dma = r->bounce.device_address;
 	input = r->input;
+
+	/* Whether a suspend waits for this transfer: its doorbell rings while the suspend waits. */
+	endpoint_type = drv_usb_endpoint_type(drv_usb_urb_endpoint(u));
+	waited_for = (unsigned)drv_xhci_suspend_waits_for(
+		endpoint_type == DRV_USB_TRANSFER_INTERRUPT ? 1U : 0U,
+		endpoint_type == DRV_USB_TRANSFER_BULK ? 1U : 0U,
+		input != 0 ? 1U : 0U);
 
 	/* Handles the q availability. */
 	if (q == NULL) {
@@ -5435,8 +5449,15 @@ xhci_urb_enqueue(
 	/* Hands over a first TRB held back. */
 	ring_release_held(r->ring);
 
-	/* Rings the endpoint, unless a suspend holds it: the resume rings every endpoint. */
-	if (c->suspend_state == XHCI_SUSPEND_NONE)
+	/*
+	 * Rings the endpoint, except while a suspend holds it: the suspend's
+	 * wait lets the transfers it waits for finish, and the resume rings
+	 * every endpoint.
+	 */
+	if (drv_xhci_submit_rings(
+		    c->suspend_state == XHCI_SUSPEND_GATED ? 1U : 0U,
+		    c->suspend_state == XHCI_SUSPEND_HALTED ? 1U : 0U,
+		    c->suspend_retry_open, waited_for))
 		xhci_ring_doorbell(c, d->slot, dci | (r->stream_id << 16));
 
 	/* Leaves the endpoint's recovery window. */
@@ -8166,8 +8187,10 @@ xhci_suspend(
 	irq = spin_lock_irqsave(&c->active_lock);
 	streaming = xhci_transfer_busy_isoch_locked(c);
 	spin_unlock_irqrestore(&c->active_lock, irq);
-	if (streaming)
+	if (streaming) {
+		kern_logf("xhci: the sleep is refused: an isochronous stream is running\n");
 		return EBUSY;
+	}
 
 	/* Closes the gates. */
 	error = xhci_suspend_gate(c);
@@ -8555,6 +8578,8 @@ xhci_suspend_gate(
 	struct xhci_controller *c)
 {
 	unsigned long irq;
+	const char *reason;
+	unsigned state;
 
 	/* Moves to GATED under the lock the gates read it under. */
 	irq = spin_lock_irqsave(&c->active_lock);
@@ -8563,12 +8588,33 @@ xhci_suspend_gate(
 	    c->dma_quiesced ||
 	    c->controller_stopping ||
 	    c->suspend_state != XHCI_SUSPEND_NONE) {
+		/* Takes the reason under the lock; the log is written outside it. */
+		state = c->suspend_state;
+		if (c->quarantined)
+			reason = "the controller is quarantined";
+		else if (c->dma_quiesced)
+			reason = "the controller's DMA is stopped";
+		else if (c->controller_stopping)
+			reason = "the controller is being stopped";
+		else
+			reason = NULL;
 		spin_unlock_irqrestore(&c->active_lock, irq);
+
+		if (reason != NULL)
+			kern_logf("xhci: the sleep is refused: %s\n", reason);
+		else
+			kern_logf("xhci: the sleep is refused: another suspend or resume is under way (state %u)\n", state);
 		return EBUSY;
 	}
 
-	/* GATED makes operations wait and submissions leave the doorbell alone. */
+	/*
+	 * GATED makes operations wait and submissions leave the doorbell
+	 * alone, except that, from here until the wait for idle decided, the
+	 * submissions of the transfers the wait is for ring it, so that they
+	 * can finish.
+	 */
 	c->suspend_state = XHCI_SUSPEND_GATED;
+	c->suspend_retry_open = 1U;
 
 	spin_unlock_irqrestore(&c->active_lock, irq);
 
@@ -8585,11 +8631,13 @@ static int
 xhci_suspend_wait_idle(
 	struct xhci_controller *c)
 {
+	struct drv_xhci_idle_counts counts;
+	enum drv_xhci_idle_busy busy;
 	uint64_t deadline;
 	uint64_t now;
 	unsigned long irq;
-	unsigned command_busy;
-	bool busy;
+	unsigned slot;
+	unsigned dci;
 
 	/* Looks again and again until nothing runs or the time is up. */
 	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_SUSPEND_IDLE_MS);
@@ -8597,40 +8645,49 @@ xhci_suspend_wait_idle(
 		/*
 		 * Looks at the counts and the active transfers.  The retries of
 		 * a Transaction Error are let in while this waits, so a TD that
-		 * was halted can run again and finish; the same hold that finds
-		 * nothing running shuts them out again, so no retry starts after
-		 * the suspend went on.
+		 * was halted can run again and finish, and so are the doorbells of
+		 * the transfers submitted meanwhile that this waits for; the same
+		 * hold that finds nothing running shuts them out again, so no
+		 * retry starts and no transfer is rung after the suspend went on.
 		 */
 		irq = spin_lock_irqsave(&c->active_lock);
 
 		c->suspend_retry_open = 1U;
-		busy = xhci_transfer_busy_locked(c);
-		if (c->operations_busy != 0 ||
-		    c->endpoint_recoveries_busy != 0 ||
-		    c->completion_dispatch_busy != 0 ||
-		    c->isoch_dispatch_busy != 0 ||
-		    c->isoch_working != 0)
-			busy = true;
+		slot = 0U;
+		dci = 0U;
+		kern_memset(&counts, 0, sizeof(counts));
+		counts.transfer = xhci_transfer_busy_locked(c, &slot, &dci) ? 1U : 0U;
+		counts.operations = c->operations_busy;
+		counts.recoveries = c->endpoint_recoveries_busy;
+		counts.completions = c->completion_dispatch_busy;
+		if (c->isoch_dispatch_busy != 0 || c->isoch_working != 0)
+			counts.isoch = 1U;
 
 		/* A command may still poll. */
-		command_busy = __atomic_load_n(&c->command_busy, __ATOMIC_ACQUIRE);
-		if (command_busy != 0)
-			busy = true;
+		counts.commands = __atomic_load_n(&c->command_busy, __ATOMIC_ACQUIRE);
+		busy = drv_xhci_idle_busy(&counts);
 
 		/* Closes the retries when this wait ends, in the hold that decided it. */
 		now = clock_ticks();
-		if (!busy || now >= deadline)
+		if (busy == DRV_XHCI_IDLE_BUSY_NONE || now >= deadline)
 			c->suspend_retry_open = 0U;
 
 		spin_unlock_irqrestore(&c->active_lock, irq);
 
 		/* Nothing runs any more. */
-		if (!busy)
+		if (busy == DRV_XHCI_IDLE_BUSY_NONE)
 			return 0;
 
-		/* Gives the suspend up when the time is up. */
-		if (now >= deadline)
+		/* Gives the suspend up when the time is up, and says what ran. */
+		if (now >= deadline) {
+			kern_logf("xhci: the sleep is refused: %s still runs after %u ms (slot %u endpoint %u; operations %u, commands %u, recoveries %u, completions %u, isochronous %u)\n",
+				  drv_xhci_idle_busy_name(busy),
+				  (unsigned)XHCI_SUSPEND_IDLE_MS, slot, dci,
+				  counts.operations, counts.commands,
+				  counts.recoveries, counts.completions,
+				  counts.isoch);
 			return EBUSY;
+		}
 
 		/* Makes the worker look at the retries that were held back. */
 		if (c->isoch_worker != NULL)
@@ -8644,7 +8701,9 @@ xhci_suspend_wait_idle(
 /* Tells whether any endpoint runs a transfer that sends or controls, under active_lock. */
 static bool
 xhci_transfer_busy_locked(
-	struct xhci_controller *c)
+	struct xhci_controller *c,
+	unsigned *slot,
+	unsigned *dci_busy)
 {
 	struct xhci_device *device;
 	struct xhci_request *request;
@@ -8673,12 +8732,15 @@ xhci_transfer_busy_locked(
 			 */
 			endpoint = drv_usb_urb_endpoint(request->urb);
 			type = drv_usb_endpoint_type(endpoint);
-			if (type == DRV_USB_TRANSFER_INTERRUPT)
-				continue;
-			if (type == DRV_USB_TRANSFER_BULK && request->input)
+			if (!drv_xhci_suspend_waits_for(
+				    type == DRV_USB_TRANSFER_INTERRUPT ? 1U : 0U,
+				    type == DRV_USB_TRANSFER_BULK ? 1U : 0U,
+				    request->input ? 1U : 0U))
 				continue;
 
 			/* A transfer that sends or controls runs. */
+			*slot = device->slot;
+			*dci_busy = dci;
 			return true;
 		}
 	}
@@ -8689,8 +8751,11 @@ xhci_transfer_busy_locked(
 	     device = device->next) {
 		for (dci = 1; dci < 32U; dci++) {
 			busy = xhci_isoch_busy_locked(&device->endpoints[dci]);
-			if (busy)
+			if (busy) {
+				*slot = device->slot;
+				*dci_busy = dci;
 				return true;
+			}
 		}
 	}
 
@@ -9188,6 +9253,7 @@ xhci_suspend_end(
 		xhci_resume_endpoints_locked(c);
 	kern_memset(c->resume_lost_ports, 0, sizeof(c->resume_lost_ports));
 	c->suspend_state = XHCI_SUSPEND_NONE;
+	c->suspend_retry_open = 0U;
 
 	spin_unlock_irqrestore(&c->active_lock, irq);
 

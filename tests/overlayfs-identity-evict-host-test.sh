@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds tests/overlayfs-identity-evict-host-test.c (BUG-899) with every host compiler found
+# Builds tests/overlayfs-identity-evict-host-test.c with every host compiler found
 # (gcc, clang), with AddressSanitizer and UndefinedBehaviorSanitizer, and runs it.
 #
 #   sh tests/overlayfs-identity-evict-host-test.sh

@@ -16,6 +16,7 @@
 #include "image.h"
 #include "descriptor.h"
 #include "irq.h"
+#include "mce.h"
 #include "clock.h"
 #include "percpu.h"
 #include "smp.h"
@@ -24,7 +25,7 @@
 #include "bsp-pcat/lapic.h"
 #include "bsp-pcat/idle-suspend.h"
 
-/* The version, from VERSION (ws129-p003): the Makefile defines it on the command line. */
+/* The version, from VERSION: the Makefile defines it on the command line. */
 #ifndef ZEDBSD_VERSION
 #error ZEDBSD_VERSION is not defined
 #endif
@@ -76,12 +77,22 @@ prekern_amd64_cmain(
 
 	hal_puts("A64 PAGING PASS\n");
 
+	/* Makes the boot CPU's exception stacks, each above an unmapped guard. */
+	if (amd64_descriptor_prepare(hal_cpu_current()) != HAL_OK)
+		HAL_FATAL("amd64 boot CPU exception stacks allocation failed");
+
 	/* Installs the BSP descriptor and interrupt tables. */
 	amd64_descriptor_init();
 	prekern_amd64_int_init();
 	amd64_syscall_init();
 
+	/* Turns machine checks on now that their gate and stack are loaded. */
+	amd64_cpu_enable_mce();
+
 	hal_puts("A64 IDT READY\n");
+
+	/* Records what the firmware left of the machine-check registers. */
+	amd64_mce_report_boot();
 
 	/* Discovers the platform interrupt topology from ACPI. */
 	rsdp_address = prekern_bsp_acpi_rsdp();
@@ -89,7 +100,7 @@ prekern_amd64_cmain(
 	if (error != HAL_OK)
 		HAL_FATAL("amd64 ACPI MADT discovery failed");
 
-	/* Keeps the firmware's low-power S0 idle state for suspend-to-idle (ws052-p006). */
+	/* Keeps the firmware's low-power S0 idle state for suspend-to-idle. */
 	prekern_amd64_idle_suspend_init(&acpi);
 
 	/* Enables the BSP local APIC before bringing up secondary CPUs. */

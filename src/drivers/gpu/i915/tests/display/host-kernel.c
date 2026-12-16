@@ -544,8 +544,10 @@ drv_i915_complete(
 
 /*
  * Stands in for drv_i915_completion_init(): the completion is not modelled on the host.
+ *
+ * Weak, as drv_i915_gt_clflush()'s stand-in is: a test that needs the waits defines its own.
  */
-void
+__attribute__((weak)) void
 drv_i915_completion_init(
 	struct i915_completion *completion,
 	const char *name)
@@ -1284,8 +1286,10 @@ drv_i915_read32(
 
 /*
  * Stands in for drv_i915_reinit_completion(): the completion is not modelled on the host.
+ *
+ * Weak, as drv_i915_gt_clflush()'s stand-in is: a test that needs the waits defines its own.
  */
-void
+__attribute__((weak)) void
 drv_i915_reinit_completion(
 	struct i915_completion *completion)
 {
@@ -1445,8 +1449,10 @@ drv_i915_timer_queue_destroy(
 
 /*
  * Stands in for drv_i915_wait_for_completion(): the completion is not modelled on the host.
+ *
+ * Weak, as drv_i915_gt_clflush()'s stand-in is: a test that needs the waits defines its own.
  */
-int
+__attribute__((weak)) int
 drv_i915_wait_for_completion(
 	struct i915_completion *completion,
 	uint64_t deadline)

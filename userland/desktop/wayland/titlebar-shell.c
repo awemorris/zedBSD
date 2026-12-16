@@ -53,6 +53,7 @@
 
 #include "menu.h"
 #include "titlebar.h"
+#include "titlebar-policy.h"
 #include "ime.h"
 
 #include <stdio.h>
@@ -382,7 +383,7 @@ static void shell_release(struct kwl_server *server);
 static size_t shell_field_at(struct kwl_server *server, int32_t text_x, int32_t x);
 static const struct shell_hit *shell_hit_at(int32_t x, int32_t y);
 static void shell_act(struct kwl_server *server, const struct shell_hit *hit);
-static void shell_focus(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_control *control, unsigned edit);
+static void shell_focus(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_control *control, unsigned edit, unsigned raise);
 static void shell_field_done(struct kwl_server *server, uint32_t how);
 static int shell_field_press(struct kwl_server *server, uint32_t key);
 static void shell_repeat_start(struct kwl_server *server, uint32_t key);
@@ -400,6 +401,7 @@ static void shell_suggest_apply(struct kwl_server *server, int index);
 static void shell_log_layout(struct kwl_object *surface, unsigned docked, const struct shell_item *items, unsigned count, int32_t y, int32_t size, int32_t overflow_x, uint32_t checksum);
 static uint32_t shell_mix(uint32_t checksum, uint32_t value);
 static void shell_colour(float *colour, const float *ink, float alpha);
+static void shell_ground(const struct kwl_server *server, float alpha, float *ground);
 
 /*
  * Starts a frame: the controls are hit-tested where this frame draws them.
@@ -487,17 +489,33 @@ kwl_titlebar_draw(
 	const float *ink,
 	float fade)
 {
+	enum kwl_titlebar_focus_verdict verdict;
 	struct kwl_titlebar_model *model;
 	struct kwl_object *titlebar;
 	unsigned mode;
+	int has_keyboard;
 
 	/* The window's mode. */
 	mode = shell_mode(surface, &model, &titlebar);
 
-	/* A focus the client asked for is taken now that the controls are drawn. */
-	if (model != NULL && model->focus_id != 0U) {
-		shell_focus(server, surface, kwl_titlebar_control(&model->shown, model->focus_id), model->focus_mode);
-		model->focus_id = 0;
+	/*
+	 * A focus the client asked for is taken now that the controls are drawn,
+	 * if its window has the keyboard; a window the user has left does not get
+	 * its field selected back, and a new window waits for the keyboard.
+	 */
+	if (model != NULL) {
+		has_keyboard = server->focus == surface;
+		if (model->focus_id != 0U) {
+			verdict = kwl_titlebar_focus_verdict(has_keyboard, model->keyboard_seen);
+			if (verdict == KWL_TITLEBAR_FOCUS_RUN)
+				shell_focus(server, surface, kwl_titlebar_control(&model->shown, model->focus_id), model->focus_mode, 0U);
+			if (verdict == KWL_TITLEBAR_FOCUS_DROP)
+				printf("KWL TITLEBAR focus dropped client=%llu surface=%u id=%u\n", (unsigned long long)surface->client->number, surface->id, model->focus_id);
+			if (verdict != KWL_TITLEBAR_FOCUS_KEEP)
+				model->focus_id = 0;
+		}
+		if (has_keyboard != 0)
+			model->keyboard_seen = 1U;
 	}
 
 	/* A field of a window that shows no controls any more stops being edited. */
@@ -1039,7 +1057,7 @@ kwl_titlebar_overflow_chosen(
 
 	/* A search takes the keyboard; a breadcrumb goes to its last part; any other acts. */
 	if (control->role == KWL_CONTROL_SEARCH) {
-		shell_focus(server, surface, control, 0U);
+		shell_focus(server, surface, control, 0U, 1U);
 		return;
 	}
 
@@ -1884,10 +1902,7 @@ shell_draw_controls(
 			unit_end = unit_start + items[index].width;
 			for (face = index + 1U; face < count && items[face].unit == items[index].unit; face++)
 				unit_end = items[face].x + items[face].width;
-			pill[0] = 1.0f;
-			pill[1] = 1.0f;
-			pill[2] = 1.0f;
-			pill[3] = 0.35f * fade;
+			shell_ground(server, 0.35f * fade, pill);
 			glass_draw_solid(server, command, (float)(unit_start - GROUP_PADDING), (float)(y - GROUP_PADDING), (float)(unit_end - unit_start + 2 * GROUP_PADDING), (float)(size + 2 * GROUP_PADDING), (float)(size / 2 + GROUP_PADDING), pill);
 		}
 
@@ -1975,20 +1990,14 @@ shell_draw_button(
 
 	/* A checked control sits on a white knob. */
 	if (checked != 0U) {
-		ground[0] = 1.0f;
-		ground[1] = 1.0f;
-		ground[2] = 1.0f;
-		ground[3] = 0.95f * fade;
+		shell_ground(server, 0.95f * fade, ground);
 		glass_draw_solid(server, command, (float)x + 1.0f, (float)y + 1.0f, (float)width - 2.0f, (float)size - 2.0f, (float)(size / 2 - 1), ground);
 	}
 
 	/* Under the pointer it is lit, and darker while pressed. */
 	hovered = shell_hovered(server, x, y, width, size);
 	if (enabled != 0U && hovered != 0 && checked == 0U) {
-		ground[0] = 1.0f;
-		ground[1] = 1.0f;
-		ground[2] = 1.0f;
-		ground[3] = 0.62f * fade;
+		shell_ground(server, 0.62f * fade, ground);
 		if (shell_titlebar.pressing != 0U && control != NULL && shell_titlebar.pressed.id == control->id)
 			ground[3] = 0.9f * fade;
 		glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)size, (float)(size / 2), ground);
@@ -2068,10 +2077,7 @@ shell_draw_search(
 	}
 
 	/* The ground, whiter while it has the keyboard. */
-	ground[0] = 1.0f;
-	ground[1] = 1.0f;
-	ground[2] = 1.0f;
-	ground[3] = 0.55f * fade;
+	shell_ground(server, 0.55f * fade, ground);
 	if (focused != 0U)
 		ground[3] = 0.95f * fade;
 	glass_draw_solid(server, command, (float)x, (float)top, (float)width, (float)height, (float)(height / 2), ground);
@@ -2140,10 +2146,7 @@ shell_draw_crumbs(
 	/* A breadcrumb being edited is a field in its place. */
 	baseline = y + size / 2 + 5;
 	if (shell_titlebar.field.surface == surface && shell_titlebar.field.id == control->id) {
-		ground[0] = 1.0f;
-		ground[1] = 1.0f;
-		ground[2] = 1.0f;
-		ground[3] = 0.95f * fade;
+		shell_ground(server, 0.95f * fade, ground);
 		glass_draw_solid(server, command, (float)x, (float)y + 2.0f, (float)width, (float)size - 4.0f, 8.0f, ground);
 		shell_draw_field_text(server, command, x + CRUMB_TEXT_INSET, baseline, width - 20, ink, fade);
 		if (recording != 0U)
@@ -2194,10 +2197,7 @@ shell_draw_crumbs(
 	for (part = first; part < control->segment_count; part++) {
 		hovered = shell_hovered(server, pen, y, widths[part], size);
 		if (hovered != 0 && control->enabled != 0U) {
-			ground[0] = 1.0f;
-			ground[1] = 1.0f;
-			ground[2] = 1.0f;
-			ground[3] = 0.62f * fade;
+			shell_ground(server, 0.62f * fade, ground);
 			glass_draw_solid(server, command, (float)pen, (float)y + 2.0f, (float)widths[part], (float)size - 4.0f, 8.0f, ground);
 		}
 
@@ -2261,10 +2261,7 @@ shell_draw_crumb_box(
 	/* The box, lighter under the pointer (when the control works). */
 	baseline = y + size / 2 + 5;
 	hovered = shell_hovered(server, x, y, width, size);
-	ground[0] = 1.0f;
-	ground[1] = 1.0f;
-	ground[2] = 1.0f;
-	ground[3] = 0.55f * fade;
+	shell_ground(server, 0.55f * fade, ground);
 	if (hovered != 0 && control->enabled != 0U)
 		ground[3] = 0.72f * fade;
 	glass_draw_solid(server, command, (float)x, (float)y + 2.0f, (float)width, (float)size - 4.0f, 8.0f, ground);
@@ -2934,10 +2931,7 @@ shell_draw_tab(
 	if (active != 0U) {
 		shell_colour(ground, ink, 0.16f * fade);
 		glass_draw_solid(server, command, (float)(tab->x - 1), (float)(y - 1), (float)(tab->width + 2), (float)(size + 2), (float)(size / 2 + 1), ground);
-		ground[0] = 1.0f;
-		ground[1] = 1.0f;
-		ground[2] = 1.0f;
-		ground[3] = 0.97f * fade;
+		shell_ground(server, 0.97f * fade, ground);
 		glass_draw_solid(server, command, (float)tab->x, (float)y, (float)tab->width, (float)size, (float)(size / 2), ground);
 	}
 
@@ -3105,7 +3099,6 @@ shell_draw_drop_part(
 	int32_t size,
 	float fade)
 {
-	static const float face[4] = { 1.0f, 1.0f, 1.0f, 0.95f };
 	struct kwl_titlebar_model *model;
 	struct kwl_object *titlebar;
 	float colour[4];
@@ -3127,8 +3120,7 @@ shell_draw_drop_part(
 	kwl_accent_done(server, kept);
 
 	/* The face within it: the ground's white (mapped in the dark appearance), tinted with the accent. */
-	memcpy(colour, face, sizeof(colour));
-	colour[3] *= fade;
+	shell_ground(server, 0.95f * fade, colour);
 	glass_draw_solid(server, command, (float)x + 1.0f, (float)y + 3.0f, (float)width - 2.0f, (float)size - 6.0f, 7.0f, colour);
 	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.16f * fade, colour);
 	kept = kwl_accent_as_is(server);
@@ -3382,7 +3374,7 @@ shell_act(
 	/* A field takes the keyboard (a search field shown as a button too). */
 	if (control->role == KWL_CONTROL_SEARCH) {
 		if (shell_titlebar.field.surface != hit->surface || shell_titlebar.field.id != hit->id)
-			shell_focus(server, hit->surface, control, 0U);
+			shell_focus(server, hit->surface, control, 0U, 1U);
 		return;
 	}
 
@@ -3390,7 +3382,7 @@ shell_act(
 	if (hit->kind == KIND_FIELD) {
 		if (control->role == KWL_CONTROL_BREADCRUMB &&
 		    (shell_titlebar.field.surface != hit->surface || shell_titlebar.field.id != hit->id))
-			shell_focus(server, hit->surface, control, 1U);
+			shell_focus(server, hit->surface, control, 1U, 1U);
 		return;
 	}
 
@@ -3400,14 +3392,16 @@ shell_act(
 
 /*
  * Gives the keyboard to a text control of a window: the field starts with
- * the control's text, all of it selected.
+ * the control's text, all of it selected.  The window is raised when the
+ * user asked (raise), not for a client's request.
  */
 static void
 shell_focus(
 	struct kwl_server *server,
 	struct kwl_object *surface,
 	const struct kwl_titlebar_control *control,
-	unsigned edit)
+	unsigned edit,
+	unsigned raise)
 {
 	struct shell_field *field;
 	size_t length;
@@ -3443,8 +3437,9 @@ shell_focus(
 	field->preedit[0] = '\0';
 	shell_suggest_clear(server);
 
-	/* The window has the keyboard; the log line the tests read. */
-	kwl_glass_raise(server, surface);
+	/* The window has the keyboard (a window that has it already is not brought to the front for a client's request); the log line the tests read. */
+	if (raise != 0U)
+		kwl_glass_raise(server, surface);
 	server->dirty = 1;
 	printf("KWL TITLEBAR focus client=%llu surface=%u id=%u edit=%u\n", (unsigned long long)surface->client->number, surface->id, control->id, edit);
 
@@ -4047,6 +4042,20 @@ shell_colour(
 	colour[1] = ink[1];
 	colour[2] = ink[2];
 	colour[3] = ink[3] * alpha;
+}
+
+/*
+ * Makes the colour of a control's ground at an opacity: white, which the
+ * dark appearance maps; black while the colours are kept (a window docked in
+ * the system bar, drawn as it is) in the dark appearance.
+ */
+static void
+shell_ground(
+	const struct kwl_server *server,
+	float alpha,
+	float *ground)
+{
+	kwl_titlebar_ground(server->dark, server->keep_colours, alpha, ground);
 }
 
 /* Takes the field's suggestions away. */

@@ -13,17 +13,23 @@
  *   owner     The first CPU in takes panic_owner and is the only CPU that
  *             reports.  Any other CPU that enters keeps one line in the
  *             log's ring and parks; one that enters again parks at once.
- *   stage     The owner moves panic_stage forward only: REPORT, then STOP
- *             (asking the other CPUs to stop), WAIT (the countdown), RESET,
- *             or HALTING when the policy or the platform keeps the machine
- *             stopped.  A second entry on the owner reads the stage through
- *             kern_panic_reentry_step(): during the report it prints no more
- *             and goes on, during the stop or the wait it resets at once,
- *             and otherwise (or past the depth limit) it halts.
+ *   stage     The owner moves panic_stage forward only: REPORT, then HANDED
+ *             (the HAL prints the report), STOP (asking the other CPUs to
+ *             stop), WAIT (the countdown), RESET, or HALTING when the policy
+ *             or the platform keeps the machine stopped.  A second entry on
+ *             the owner reads the stage through kern_panic_reentry_step():
+ *             during the report it prints no more and goes on, while the
+ *             HAL prints it the HAL's own entry takes the stop back, during
+ *             the stop or the wait it resets at once, and otherwise (or past
+ *             the depth limit) it halts.
  *   reboot    With panic.action=reboot, a platform reset and a counter to
  *             time the wait, the owner prints the report, stops the other
  *             CPUs (waiting up to a second for each to park), counts down
- *             panic.wait= seconds and calls the platform's reset.
+ *             panic.wait= seconds and calls the platform's reset.  Before
+ *             the kernel's console is published only the HAL can show its
+ *             early console, so the owner hands the report to the HAL
+ *             (stage HANDED) and kernel_fatal_handler() takes the stop back
+ *             to count down and reset.
  *   halt      Otherwise the owner asks the other CPUs to stop and leaves the
  *             stop, with its own report, to the HAL.
  *   hal       A stop the HAL reported is received by kernel_fatal_handler().
@@ -95,6 +101,15 @@ static volatile unsigned panic_takeover_cpu;
 /* How many seconds a CPU that took over leaves its report on the screen before it resets. */
 #define PANIC_TAKEOVER_SHOW_SECONDS 2U
 
+/* What panic_enter() returns for the HAL's entry of a stop that this CPU handed to the HAL. */
+#define PANIC_ENTRY_TAKEN_BACK 2
+
+/* How many of the ring's last lines a stop draws again on a screen that missed them. */
+#define PANIC_REPLAY_LINES 16U
+
+/* How many bytes of them at most. */
+#define PANIC_REPLAY_BYTES 2048U
+
 /* How many 32-bit words a mask of one bit for each possible CPU takes. */
 #define PANIC_CPU_WORDS ((HAL_CPU_MAX + 31U) / 32U)
 
@@ -108,8 +123,9 @@ static volatile unsigned panic_entered_bits[PANIC_CPU_WORDS];
 static volatile uintptr_t panic_test_fault_address = KERN_PANIC_TEST_FAULT_ADDRESS;
 
 static void panic_puts(const char *string);
+static void panic_putc(int character);
 static void panic_put_number(unsigned number);
-static int panic_enter(void);
+static int panic_enter(int hal_stop);
 static int panic_can_reboot(void);
 static int panic_counter_runs(void);
 static void panic_park_self(void) __attribute__((noreturn));
@@ -156,9 +172,11 @@ __stdio_console_write(
  * Once the kernel's own console is the one drawn on, this goes through
  * the character write that takes its lock for a bounded time and never
  * wakes a reader, so that a lock held by a stopped CPU cannot keep the
- * report from reaching the reset.  A console another platform published,
- * or the HAL's early console, is written as before.  Nothing is written
- * once a nested panic has asked for silence.
+ * report from reaching the reset.  A console another platform published
+ * is written as before, which is only for one that takes no lock a CPU
+ * could hold (the sun4u console, the x68k discard); the HAL's early
+ * console is written as before too.  Nothing is written once a nested
+ * panic has asked for silence.
  */
 static void
 panic_puts(
@@ -170,12 +188,28 @@ panic_puts(
 
 	/* Emits every byte in order; the fatal record keeps the text in the ring. */
 	while (*string != '\0') {
-		if (kern_log_console_current() == kern_text_kernel_putc)
-			kern_text_putc_fatal((unsigned char)*string);
-		else
-			kern_log_console_putc((unsigned char)*string);
+		panic_putc((unsigned char)*string);
 		string++;
 	}
+}
+
+/*
+ * Writes one character to the console on the panic path, as panic_puts()
+ * does for each of its bytes.
+ */
+static void
+panic_putc(
+	int character)
+{
+	/* A nested panic prints nothing more. */
+	if (panic_quiet != 0U)
+		return;
+
+	/* The kernel's console takes it through its fatal form; any other console as before. */
+	if (kern_log_console_current() == kern_text_kernel_putc)
+		kern_text_putc_fatal(character);
+	else
+		kern_log_console_putc(character);
 }
 
 /*
@@ -211,8 +245,10 @@ __libc_panic(
  * parks the CPU at once and touches nothing else.  Otherwise it takes the
  * panic path's entry: a second entry on the CPU that owns the panic goes on
  * as kern_panic_reentry_step() says (a stop that kern_fatal() or
- * kern_panic_fault() left to the HAL is such an entry, and halts).  The
- * first entry keeps "fatal: FILE:LINE: MESSAGE" in the ring when no console
+ * kern_panic_fault() handed to the HAL before a console was published is
+ * taken back as the owner's, with the others already stopped, and goes on
+ * to the countdown; a stop that either left to the HAL for a halt is such
+ * an entry, and halts).  The first entry keeps "fatal: FILE:LINE: MESSAGE" in the ring when no console
  * had been published (the HAL's text then reached only its early console),
  * shows the console, and, when the console was quiet, draws the report
  * again (that line).  It marks the stop request so that a CPU still to
@@ -252,7 +288,7 @@ kernel_fatal_handler(
 		hal_cpu_park();
 
 	/* Takes the entry first, so that a fault in the work below is a nested panic. */
-	owner = panic_enter();
+	owner = panic_enter(1);
 
 	/* Names a stop that came without a site or a message. */
 	site = file;
@@ -262,10 +298,14 @@ kernel_fatal_handler(
 	if (reason == NULL)
 		reason = "unknown";
 
-	/* The ring has the HAL's text once a console is published; before that only the early console has it. */
+	/*
+	 * The ring has the HAL's text once a console is published; before that
+	 * only the early console has it.  A stop that this CPU handed to the
+	 * HAL is in the ring already.
+	 */
 	(void)kern_snprintf(record, sizeof(record), "fatal: %s:%d: %s\n",
 			    site, line, reason);
-	if (kern_log_console_current() == NULL)
+	if (owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current() == NULL)
 		kern_log_record_fatal(record);
 
 	/* A CPU that is not the owner has left its line in the ring; it stops, or resets if the owner never does. */
@@ -278,9 +318,12 @@ kernel_fatal_handler(
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
-	/* A quiet boot's screen has none of the HAL's text, so the stop's line is drawn again. */
-	if (was_quiet && kern_log_console_current() != NULL)
-		panic_puts(record);
+	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
+	kern_text_fatal_draw_begin();
+
+	/* A screen that missed the HAL's text (a quiet boot, or a character skipped while this CPU drew) gets the ring's last lines again. */
+	if ((was_quiet || kern_text_try_dropped()) && kern_log_console_current() != NULL)
+		(void)kern_log_replay_fatal(panic_putc, PANIC_REPLAY_LINES, PANIC_REPLAY_BYTES);
 
 	/* A CPU still to start, or one that opens its interrupts later, parks on the request. */
 	atomic_raw_store_release(&panic_stop_request, 1U);
@@ -300,7 +343,10 @@ kernel_fatal_handler(
  * The first CPU to get here owns the panic.  It records the stop in the
  * ring, shows the console, and then either resets the machine after the
  * wait the policy gives, or asks the other CPUs to stop and leaves the
- * stop to the HAL.
+ * stop to the HAL.  Before a console is published a reset is handed to
+ * the HAL too, which prints the report where the early console shows it
+ * and gives the stop to kernel_fatal_handler(), which counts down and
+ * resets.
  */
 void
 kern_fatal(
@@ -314,12 +360,13 @@ kern_fatal(
 	const char *reason;
 	int owner;
 	int reboot;
+	int handed;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
 
 	/* Takes the entry first, so that a fault in the work below is a nested panic. */
-	owner = panic_enter();
+	owner = panic_enter(0);
 
 	/* Names a stop that came without a site or a message. */
 	site = file;
@@ -341,9 +388,19 @@ kern_fatal(
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
-	/* A reset prints the record first, as the HAL would, and the caller after it. */
+	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
+	kern_text_fatal_draw_begin();
+
+	/*
+	 * Before a console is published only the HAL can show its early
+	 * console, which a quiet boot keeps off the screen: a reset is then
+	 * handed to the HAL, which prints the record and gives the stop back.
+	 */
 	reboot = panic_can_reboot();
-	if (reboot)
+	handed = reboot && kern_log_console_current() == NULL;
+
+	/* A reset prints the record first, as the HAL would, and the caller after it. */
+	if (reboot && !handed)
 		panic_puts(record);
 
 	/* Names the caller, which the HAL's own trace no longer starts with. */
@@ -351,6 +408,13 @@ kern_fatal(
 			    (unsigned long)(uintptr_t)__builtin_return_address(0));
 	kern_log_record_fatal(caller);
 	panic_puts(caller);
+
+	/* The HAL prints the record and gives the stop to kernel_fatal_handler(), which resets. */
+	if (handed) {
+		panic_stage = KERN_PANIC_STAGE_HANDED;
+		hal_fatal(file, line, message);
+		panic_halt_here();
+	}
 
 	/* Resets after the wait when the policy and the platform allow it. */
 	if (reboot)
@@ -607,6 +671,9 @@ kern_panic_reentry_step(
 	case KERN_PANIC_STAGE_REPORT:
 		return KERN_PANIC_REENTRY_CONTINUE_QUIET;
 
+	case KERN_PANIC_STAGE_HANDED:
+		return KERN_PANIC_REENTRY_TAKE_BACK;
+
 	case KERN_PANIC_STAGE_STOP:
 	case KERN_PANIC_STAGE_WAIT:
 		return KERN_PANIC_REENTRY_RESET;
@@ -703,7 +770,7 @@ kern_panic_fault(
 	(void)hal_irq_disable();
 
 	/* Takes the entry first, so that a fault in the work below is a nested panic. */
-	owner = panic_enter();
+	owner = panic_enter(0);
 
 	/* Keeps the fault in the ring, where a debugger or a later dmesg reads it. */
 	(void)kern_snprintf(record, sizeof(record),
@@ -721,8 +788,20 @@ kern_panic_fault(
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
+	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
+	kern_text_fatal_draw_begin();
+
 	/* Resets after the wait when the policy and the platform allow it. */
 	if (panic_can_reboot()) {
+		/*
+		 * Before a console is published the HAL prints the registers
+		 * over its early console and gives the stop back to
+		 * kernel_fatal_handler(), which resets.
+		 */
+		if (kern_log_console_current() == NULL) {
+			panic_stage = KERN_PANIC_STAGE_HANDED;
+			return;
+		}
 		panic_puts(record);
 		panic_finish();
 	}
@@ -750,15 +829,30 @@ kern_panic_check_stop(void)
 }
 
 /*
+ * Reports whether a panic has an owner.
+ *
+ * Once it is 1 it stays 1.  Takes no lock, so any context may call it.
+ */
+int
+kern_panic_started(void)
+{
+	/* A named owner means the panic path is under way. */
+	return atomic_raw_load_acquire(&panic_owner) != 0U;
+}
+
+/*
  * Takes the panic path's entry on this CPU.
  *
  * Returns 1 for the first entry of the panic, which then reports it, and
  * 0 for a CPU that entered while another CPU owns the panic: the caller
- * keeps its line in the ring and stops.  A second entry on the owner never
- * returns; it goes on as kern_panic_reentry_step() says.
+ * keeps its line in the ring and stops.  hal_stop is 1 for the HAL's entry
+ * (kernel_fatal_handler()): it returns PANIC_ENTRY_TAKEN_BACK for a stop
+ * that this CPU handed to the HAL.  A second entry on the owner never
+ * returns otherwise; it goes on as kern_panic_reentry_step() says.
  */
 static int
-panic_enter(void)
+panic_enter(
+	int hal_stop)
 {
 	enum kern_panic_reentry step;
 	unsigned self;
@@ -785,6 +879,17 @@ panic_enter(void)
 	panic_depth++;
 	step = kern_panic_reentry_step((enum kern_panic_stage)panic_stage,
 				       panic_depth);
+
+	/* The stop handed to the HAL comes back through its entry: the HAL has stopped the others. */
+	if (step == KERN_PANIC_REENTRY_TAKE_BACK) {
+		if (hal_stop) {
+			panic_stage = KERN_PANIC_STAGE_STOP;
+			return PANIC_ENTRY_TAKEN_BACK;
+		}
+
+		/* Any other entry means the HAL's report went wrong. */
+		step = KERN_PANIC_REENTRY_CONTINUE_QUIET;
+	}
 
 	/* The report went wrong: nothing more is printed, and the panic goes on. */
 	if (step == KERN_PANIC_REENTRY_CONTINUE_QUIET) {

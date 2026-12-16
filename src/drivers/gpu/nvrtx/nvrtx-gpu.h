@@ -27,6 +27,7 @@
 
 #include "drivers/gpu/display/modes.h"
 #include "drivers/gpu/nvrtx/display/nvrtx-disp.h"
+#include "drivers/gpu/nvrtx/nvrtx-fault.h"
 #include "drivers/gpu/nvrtx/nvrtx-gsp.h"
 #include "drivers/gpu/nvrtx/nvrtx-mem.h"
 #include "drivers/gpu/nvrtx/nvrtx-private.h"
@@ -537,6 +538,9 @@ struct nvrtx_memory_state {
 	int bar1_claimed;
 	struct drv_pci_mapping bar1_mapping;
 	int bar1_mapped;
+	/* The MMU's fault record as it was before the GSP started (read when fault_before_read is set). */
+	struct nvrtx_fault_record fault_before;
+	int fault_before_read;
 };
 
 /*
@@ -762,6 +766,16 @@ struct nvrtx_display_state {
 	uint64_t lit_us;
 	struct nvrtx_disp_hotplug_state hotplug;
 	uint64_t topology;
+
+	/*
+	 * The GPU core's question for the console, when a lease left a mode the
+	 * console does not fit: console_wanted (atomic) asks the service to put
+	 * back the mode takeover set; console_tried (under the node's lock) says
+	 * the mode was asked for since the last lease ended, so it is asked for
+	 * once in each time without a lease.
+	 */
+	int console_wanted;
+	int console_tried;
 };
 
 /*
@@ -1022,6 +1036,7 @@ void nvrtx_channel_release(struct nvrtx_gpu *gpu);
 int nvrtx_memory_start(struct nvrtx_gpu *gpu);
 void nvrtx_memory_release(struct nvrtx_gpu *gpu);
 int nvrtx_console_check(struct nvrtx_gpu *gpu);
+void nvrtx_vram_fault_before(struct nvrtx_gpu *gpu);
 void nvrtx_console_restore(struct nvrtx_gpu *gpu);
 int nvrtx_bo_alloc(struct nvrtx_gpu *gpu, uint64_t size, uint64_t align, struct nvrtx_bo *bo);
 int nvrtx_bo_map(struct nvrtx_gpu *gpu, struct nvrtx_bo *bo);

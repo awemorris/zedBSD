@@ -347,7 +347,7 @@ check_programs(
 	area.y = 0;
 	area.width = CHECK_EDGE;
 	area.height = CHECK_EDGE;
-	error = powervr_render_pbe_words(&surface, &area, state, check->fragment_setup.pbe);
+	error = powervr_render_pbe_words(&surface, &area, state, check->fragment_setup.pbe[0]);
 	if (error != 0)
 		return error;
 

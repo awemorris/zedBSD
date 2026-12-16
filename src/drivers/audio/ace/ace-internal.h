@@ -40,6 +40,7 @@
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/lock.h>
 #include <drivers/kapi/waitq.h>
+#include <drivers/pci/pci.h>
 #include <uapi/audio.h>
 #include <uapi/errno.h>
 
@@ -231,7 +232,51 @@ struct ace_controller {
 	enum cs42l43_in route_in;
 	enum cs42l43_jack jack;
 	unsigned amp_ready;
+
+	/*
+	 * Nonzero when the firmware's endpoint table lists a digital-microphone
+	 * capture endpoint: the built-in microphone is then on the PCH, not on
+	 * the codec's PDM input, and the driver records nothing from it.  Set at
+	 * attach and not changed after.
+	 */
+	unsigned pch_dmic;
 	struct audio_volume volume[ACE_DIRECTIONS];
+
+	/*
+	 * Nonzero when a volume was set while the hardware could not take it, so
+	 * the worker writes it once the controller serves audio again.  Protected
+	 * by ctl_mutex.
+	 */
+	unsigned volume_dirty[ACE_DIRECTIONS];
+
+	/*
+	 * The amplifiers, one bit each (bit 0 the left, bit 1 the right).
+	 * amp_ready, above, says which of them can play: a bit is set when the
+	 * amplifier's firmware runs and is cleared while it is set up again,
+	 * when it fails and when the controller sleeps.  amp_held says which
+	 * of them a protection event paused; they play again at the next
+	 * start.  Both are protected by ctl_mutex.
+	 */
+	unsigned amp_held;
+
+	/*
+	 * Nonzero when the jack has to be read: set when something may have
+	 * changed it, cleared when the worker tries to read it, whether or not
+	 * the read works.  Protected by ctl_mutex.
+	 */
+	unsigned jack_pending;
+
+	/*
+	 * The clock tick at which the worker next looks for a protection event
+	 * of the amplifiers that play.  Only the worker uses it.
+	 */
+	uint64_t amp_check_next;
+
+	/*
+	 * The clock tick at which the worker next moves the stalled streams on
+	 * while the controller is broken.  Only the worker uses it.
+	 */
+	uint64_t broken_next;
 
 	/* The modules' own structures, each guarded by its own lock. */
 	struct sdw_cdns cdns;
@@ -243,6 +288,35 @@ struct ace_controller {
 
 	/* The counters of the log. */
 	struct ace_counters counters;
+
+	/*
+	 * What attach acquired from the PCI core, kept to give back: the saved
+	 * command bits, the claimed and mapped register window, the interrupt
+	 * and its registration.  Set at attach and changed only by attach and
+	 * detach.
+	 */
+	struct drv_pci_enable_state enable_state;
+	unsigned enable_saved;
+	unsigned bar_claimed;
+	struct drv_pci_mapping bar0;
+	unsigned bar0_mapped;
+	struct drv_pci_irq irq;
+	unsigned irq_count;
+	void *irq_cookie;
+	unsigned bus_master;
+
+	/* The links of the multiple-link capability, found at attach. */
+	struct ace_ml_link ml_links[ACE_ML_LINKS_MAX];
+	unsigned ml_count;
+
+	/*
+	 * The identity the firmware describes for the codec, the device
+	 * number the bus gave it and the frame the manager runs.  Set at
+	 * attach, except codec_dev which the worker sets at enumeration.
+	 */
+	struct sdw_adr codec_adr;
+	unsigned codec_dev;
+	struct sdw_bus_shape shape;
 };
 
 /*
@@ -290,5 +364,99 @@ extern void ace_test_waitq_bind(struct wait_queue *queue, void *lock) __attribut
 			return;						\
 		}							\
 	} while (0)
+
+/* The value of a quirk mask the firmware did not give. */
+#define ACE_ACPI_QUIRK_UNKNOWN 0xFFFFFFFFU
+
+/*
+ * The hardware steps the worker and the power entry points share.  They are
+ * defined with the PCI entry.
+ */
+
+/*
+ * Brings the controller and the link up from reset: the controller reset,
+ * the controller interrupt, the link-ownership clear, the link power and the
+ * manager start.
+ *
+ * Input: ctl is a controller whose registers are mapped; stage is not NULL.
+ * Output: on success CTRL_UP and LINK_ON are set and the manager runs.  On
+ * error *stage names the step that failed and the caller must call
+ * ace_pci_hw_down.
+ * Precondition: the worker is not running a job that uses the hardware; the
+ * caller holds no spinlock.
+ * Errors: those of the steps.
+ * Locks: takes irq_lock inside; the caller may hold ctl_mutex.
+ */
+int
+ace_pci_hw_up(
+	struct ace_controller *ctl,
+	const char **stage);
+
+/*
+ * Stops the manager, powers the link down, masks the controller interrupt and
+ * holds the controller in reset, doing only what the markers say is up.
+ *
+ * Input: ctl is a controller.
+ * Output: LINK_ON and CTRL_UP are clear.  A step that fails is skipped.
+ * Precondition: the worker is not running a job that uses the hardware.
+ * Errors: none.
+ * Locks: takes irq_lock and sdw_mutex inside; the caller may hold ctl_mutex.
+ */
+void
+ace_pci_hw_down(
+	struct ace_controller *ctl);
+
+/*
+ * Sets and clears markers under irq_lock.
+ *
+ * Input: ctl is a controller; set and clear are ACE_FLAG_* masks.
+ * Output: the markers are changed together.
+ * Errors: none.
+ * Locks: takes irq_lock; the caller must not hold it.
+ */
+void
+ace_pci_flags_update(
+	struct ace_controller *ctl,
+	unsigned set,
+	unsigned clear);
+
+/*
+ * Reads the markers under irq_lock.
+ *
+ * Input: ctl is a controller.
+ * Output: returns the markers.
+ * Errors: none.
+ * Locks: takes irq_lock; the caller must not hold it.
+ */
+unsigned
+ace_pci_flags(
+	struct ace_controller *ctl);
+
+/*
+ * Enables the link interrupt again after the worker served it.
+ *
+ * Input: ctl is a controller.
+ * Output: the enable bit of the link control register is set when the link
+ * is on and neither suspend nor detach has started; nothing otherwise.
+ * Errors: none.
+ * Locks: takes irq_lock inside the shared update; the caller must not hold
+ * it.
+ */
+void
+ace_pci_link_interrupt_restore(
+	struct ace_controller *ctl);
+
+/*
+ * Reads the link control register's interrupt status for the polling path.
+ *
+ * Input: ctl is a controller.
+ * Output: returns nonzero when the link raises an interrupt and the link is
+ * on, 0 otherwise.
+ * Errors: none.
+ * Locks: takes irq_lock to read the markers; the caller must not hold it.
+ */
+int
+ace_pci_link_interrupt_pending(
+	struct ace_controller *ctl);
 
 #endif

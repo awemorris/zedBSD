@@ -9,6 +9,17 @@
 
 /*
  * Exercises the zedBSD syscall smoke userland behavior.
+ *
+ * Build and run: link the program statically against the zedBSD sysroot
+ * (for example "clang --target=<triple> --sysroot=<sysroot> -static -Wall
+ * -Wextra -Werror -o syscall-smoke syscall-smoke.c"), copy it to any
+ * directory of the target, and run it from a shell, as the superuser or as
+ * an ordinary user, with standard output redirected to a file or pipe.  The
+ * program locates its own file through the process path sysctl, so it needs
+ * no fixed location; when started as init it falls back to /init.elf.  The
+ * terminal checks use a pseudo-terminal, so no controlling terminal is
+ * needed.  The final stage works in /tmp.  A passing run prints
+ * "BOOT_USER_SYSCALL_OK" and exits with status 37.
  */
 
 #include <fcntl.h>
@@ -22,6 +33,7 @@
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -57,6 +69,8 @@ static volatile int sigchld_code;
 static volatile int sigchld_status;
 static volatile pid_t sigchld_pid;
 
+static const char *self_image(void);
+static int check_pseudo_terminal(void);
 static int run_test(int argc, char **argv, char **envp);
 static void report_stage(unsigned int stage);
 static void report_checkpoint(const char *name);
@@ -98,6 +112,84 @@ main(
 	return result;
 }
 
+/* Returns the absolute path of this executable, or the init image path. */
+static const char *
+self_image(
+	void)
+{
+	static char buffer[PATH_MAX];
+	int name[4];
+	size_t length;
+
+	name[0] = CTL_KERN;
+	name[1] = KERN_PROC;
+	name[2] = KERN_PROC_PATHNAME;
+	name[3] = -1;
+	length = sizeof(buffer);
+
+	/* Falls back when the kernel cannot report an absolute path. */
+	if (sysctl(name, 4, buffer, &length, NULL, 0) != 0 || buffer[0] != '/')
+		return "/init.elf";
+
+	/* Returns the path of the running program. */
+	return buffer;
+}
+
+/* Checks that a pseudo-terminal slave is a terminal; returns 0 on success. */
+static int
+check_pseudo_terminal(
+	void)
+{
+	char *slave_name;
+	int master, slave;
+
+	master = posix_openpt(O_RDWR | O_NOCTTY);
+
+	/* Handles a failed posix_openpt operation. */
+	if (master < 0)
+		return -1;
+
+	/* Handles a failed pseudo-terminal setup operation. */
+	if (grantpt(master) != 0 || unlockpt(master) != 0) {
+		(void)close(master);
+
+		/* Reports operation failure. */
+		return -1;
+	}
+	slave_name = ptsname(master);
+
+	/* Handles a failed ptsname operation. */
+	if (slave_name == NULL) {
+		(void)close(master);
+
+		/* Reports operation failure. */
+		return -1;
+	}
+	slave = open(slave_name, O_RDWR | O_NOCTTY);
+
+	/* Handles a failed slave open operation. */
+	if (slave < 0) {
+		(void)close(master);
+
+		/* Reports operation failure. */
+		return -1;
+	}
+
+	/* Handles a slave that is not a terminal. */
+	if (isatty(slave) != 1) {
+		(void)close(slave);
+		(void)close(master);
+
+		/* Reports operation failure. */
+		return -1;
+	}
+	(void)close(slave);
+	(void)close(master);
+
+	/* Reports successful completion. */
+	return 0;
+}
+
 /* Supports the run test operation. */
 static int
 run_test(
@@ -130,6 +222,8 @@ run_test(
 	int image_local12;
 	char byte_local13;
 	int file_local, root_local14, directory_local;
+	char directory_name[32];
+	char link_target[8];
 	int system_fd;
 	struct iovec vector[2];
 	pid_t grandchild;
@@ -216,7 +310,7 @@ run_test(
 
 	/* Checks the child process state. */
 	if (child == 0) {
-		child_argv[0] = "/init.elf";
+		child_argv[0] = (char *)self_image();
 		child_argv[1] = "fork-child";
 		child_argv[2] = NULL;
 		(void)close(descriptors[0]);
@@ -248,8 +342,8 @@ run_test(
 		return 8;
 	report_checkpoint("pipe-fork-exec-done");
 
-	/* Only the console character device has terminal capability. */
-	if (!isatty(1))
+	/* A pseudo-terminal slave is a terminal. */
+	if (check_pseudo_terminal() != 0)
 		return 251;
 
 	system_fd = open("/dev/system", O_RDONLY);
@@ -291,7 +385,7 @@ run_test(
 	/* Invalid read and readv output must not advance or consume input. */
 
 	byte_local = 0;
-	image_local = open("/init.elf", O_RDONLY);
+	image_local = open(self_image(), O_RDONLY);
 
 	/* Handles the image local condition. */
 	if (image_local < 0)
@@ -723,7 +817,7 @@ run_test(
 
 	/* Normal file mappings fault with SIGBUS on a page wholly past EOF. */
 
-	image_local4 = open("/init.elf", O_RDONLY);
+	image_local4 = open(self_image(), O_RDONLY);
 
 	/* Handles a failed fstat operation. */
 	if (image_local4 < 0 || fstat(image_local4, &image_status_local) != 0)
@@ -759,7 +853,7 @@ run_test(
 
 	/* A synchronous VM fault reports BUS_ADRERR and the exact address. */
 
-	image_local9 = open("/init.elf", O_RDONLY);
+	image_local9 = open(self_image(), O_RDONLY);
 
 	/* Handles a failed fstat operation. */
 	if (image_local9 < 0 || fstat(image_local9, &image_status_local7) != 0)
@@ -807,12 +901,12 @@ run_test(
 	/* Handles the root local condition. */
 	if (root_local < 0)
 		return 18;
-	image_local12 = openat(root_local, "init.elf", O_RDONLY);
+	image_local12 = openat(root_local, self_image() + 1, O_RDONLY);
 
 	/* Handles a failed fstatat operation. */
-	if (image_local12 < 0 || fstatat(root_local, "init.elf", &status_local, 0) != 0 ||
+	if (image_local12 < 0 || fstatat(root_local, self_image() + 1, &status_local, 0) != 0 ||
 	    !S_ISREG(status_local.st_mode) || status_local.st_size <= 0 ||
-	    status_local.st_blksize != 512 || close(image_local12) != 0 ||
+	    status_local.st_blksize <= 0 || close(image_local12) != 0 ||
 	    close(root_local) != 0)
 
 		/* Returns the computed result. */
@@ -820,12 +914,14 @@ run_test(
 	report_stage(9);
 
 	byte_local13 = 0;
-	root_local14 = open("/", O_RDONLY | O_DIRECTORY);
+	(void)snprintf(directory_name, sizeof(directory_name), "r1-%ld",
+		       (long)getpid());
+	root_local14 = open("/tmp", O_RDONLY | O_DIRECTORY);
 
 	/* Handles a failed mkdirat operation. */
-	if (root_local14 < 0 || mkdirat(root_local14, "r1", 0777) != 0)
+	if (root_local14 < 0 || mkdirat(root_local14, directory_name, 0777) != 0)
 		return 20;
-	directory_local = openat(root_local14, "r1", O_RDONLY | O_DIRECTORY);
+	directory_local = openat(root_local14, directory_name, O_RDONLY | O_DIRECTORY);
 	file_local = openat(directory_local, "a", O_CREAT | O_RDWR | O_EXCL, 0666);
 
 	/* Handles a failed write operation. */
@@ -981,10 +1077,10 @@ run_test(
 	/* Handles a failed fchown operation. */
 	if (fchown(file_local, getuid(), getgid()) != 0)
 		return 237;
-	errno = 0;
 
-	/* Handles the reported system error. */
-	if (fchmod(file_local, 0644) != -1 || errno != EOPNOTSUPP)
+	/* Handles a failed fchmod operation. */
+	if (fchmod(file_local, 0644) != 0 || fstat(file_local, &attributes) != 0 ||
+	    (attributes.st_mode & 0777U) != 0644U)
 		return 238;
 #ifdef KERN_USER_ABI_LP64
 
@@ -994,10 +1090,9 @@ run_test(
 
 		/* Returns the computed result. */
 		return 229;
-	errno = 0;
 
-	/* Handles the reported system error. */
-	if (write(file_local, "x", 1) != -1 || errno != EFBIG ||
+	/* Handles a failed sparse write, shrink or rewind operation. */
+	if (write(file_local, "x", 1) != 1 || ftruncate(file_local, 1) != 0 ||
 	    lseek(file_local, 0, SEEK_SET) != 0)
 
 		/* Returns the computed result. */
@@ -1010,19 +1105,21 @@ run_test(
 
 		/* Returns the computed result. */
 		return 21;
-	errno = 0;
 
-	/* Handles the reported system error. */
-	if (linkat(directory_local, "b", directory_local, "hard", 0) != -1 ||
-	    errno != EOPNOTSUPP)
+	/* Handles a failed linkat operation. */
+	if (linkat(directory_local, "b", directory_local, "hard", 0) != 0 ||
+	    fstatat(directory_local, "hard", &attributes, 0) != 0 ||
+	    attributes.st_nlink != 2 ||
+	    unlinkat(directory_local, "hard", 0) != 0)
 
 		/* Returns the computed result. */
 		return 21;
-	errno = 0;
 
-	/* Handles the reported system error. */
-	if (symlinkat("b", directory_local, "soft") != -1 ||
-	    errno != EOPNOTSUPP)
+	/* Handles a failed symlinkat operation. */
+	if (symlinkat("b", directory_local, "soft") != 0 ||
+	    readlinkat(directory_local, "soft", link_target, sizeof(link_target)) != 1 ||
+	    link_target[0] != 'b' ||
+	    unlinkat(directory_local, "soft", 0) != 0)
 
 		/* Returns the computed result. */
 		return 21;
@@ -1053,7 +1150,7 @@ run_test(
 		return 224;
 
 	/* Handles a failed unlinkat operation. */
-	if (unlinkat(root_local14, "r1", AT_REMOVEDIR) != 0 || close(root_local14) != 0)
+	if (unlinkat(root_local14, directory_name, AT_REMOVEDIR) != 0 || close(root_local14) != 0)
 		return 225;
 	report_stage(10);
 

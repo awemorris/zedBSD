@@ -85,6 +85,7 @@ struct kern_panic_policy {
 enum kern_panic_stage {
 	KERN_PANIC_STAGE_NONE = 0,	/* not panicking */
 	KERN_PANIC_STAGE_REPORT,	/* recording and printing the report */
+	KERN_PANIC_STAGE_HANDED,	/* the HAL prints the report and gives the stop back */
 	KERN_PANIC_STAGE_STOP,		/* asking the other CPUs to stop */
 	KERN_PANIC_STAGE_WAIT,		/* waiting before the reset */
 	KERN_PANIC_STAGE_RESET,		/* inside the platform's reset */
@@ -95,12 +96,16 @@ enum kern_panic_stage {
 enum kern_panic_reentry {
 	KERN_PANIC_REENTRY_CONTINUE_QUIET,	/* print nothing more; stop the others, wait, reset */
 	KERN_PANIC_REENTRY_RESET,		/* reset at once */
-	KERN_PANIC_REENTRY_HALT			/* halt this CPU for good */
+	KERN_PANIC_REENTRY_HALT,		/* halt this CPU for good */
+	KERN_PANIC_REENTRY_TAKE_BACK		/* the HAL's stop goes on as the owner's; any other entry as CONTINUE_QUIET */
 };
 
 /*
  * Applies the panic policy: reports a fatal kernel condition, then either
  * waits and resets the machine or stops it, as panic.action= says.
+ * Before a console is published a reset is handed to the HAL, which prints
+ * the report where its early console shows it and gives the stop to
+ * kernel_fatal_handler(), which waits and resets.
  */
 __attribute__((noreturn))
 void kern_fatal(const char *file, int line, const char *message);
@@ -161,10 +166,13 @@ kern_panic_test_main(
  * address=0x%lx error=0x%lx", keeps it in the log's ring and shows the
  * console, so that a fault inside that work is a nested panic.
  * When the policy reboots and the platform can reset, it prints the line,
- * stops the other CPUs, waits and resets, and does not return.  With
- * panic.action=halt (or no reset, or no counter) it asks the other CPUs
- * to stop and returns, and the caller returns HAL_TRAP_RET_FAILED so that
- * the HAL prints its registers and halts.  A CPU that enters while another
+ * stops the other CPUs, waits and resets, and does not return; before a
+ * console is published it instead sets the stage to HANDED and returns, and
+ * the caller returns HAL_TRAP_RET_FAILED so that the HAL prints its
+ * registers and gives the stop to kernel_fatal_handler(), which resets.
+ * With panic.action=halt (or no reset, or no counter) it asks the other
+ * CPUs to stop and returns, and the caller returns HAL_TRAP_RET_FAILED so
+ * that the HAL prints its registers and halts.  A CPU that enters while another
  * CPU is panicking keeps one line in the ring and parks; a nested entry on
  * the panicking CPU goes on as kern_panic_reentry_step() says.  Neither
  * returns.
@@ -187,6 +195,16 @@ kern_panic_fault(
  */
 void
 kern_panic_check_stop(void);
+
+/*
+ * Reports whether a panic has an owner: 1 once a CPU has entered the panic
+ * path first, else 0.
+ *
+ * Once it is 1 it stays 1.  Takes no lock and allocates nothing, so any
+ * context (an interrupt, a CPU about to stop) may call it.
+ */
+int
+kern_panic_started(void);
 
 /*
  * Fills a policy with the defaults: REBOOT, KERN_PANIC_WAIT_DEFAULT_SECONDS,
@@ -282,9 +300,9 @@ kern_panic_seconds_left(
  *
  * stage: the stage the CPU had reached; depth: how many entries there
  * have been on this CPU, this one included (2 for the first nested one).
- * Returns CONTINUE_QUIET for REPORT, RESET for STOP and WAIT, and HALT for
- * RESET, HALTING, NONE or any unknown value, and HALT whenever depth is
- * above KERN_PANIC_REENTRY_MAX.
+ * Returns CONTINUE_QUIET for REPORT, TAKE_BACK for HANDED, RESET for STOP
+ * and WAIT, and HALT for RESET, HALTING, NONE or any unknown value, and
+ * HALT whenever depth is above KERN_PANIC_REENTRY_MAX.
  *
  * Pure: takes no lock and allocates nothing.
  */

@@ -139,6 +139,12 @@ struct drv_gpu_display_ops {
 	 * with its console mutex held, when no display lease is held in the
 	 * system and the text console is off the display; the device is kept
 	 * from being removed, and none of the core's other locks is held.
+	 * The core asks a device the GPU has failed on (drv_gpu_report_error())
+	 * as well, since its display often runs apart from the GPU: the driver
+	 * answers from the display's own state and does not wait for the GPU,
+	 * and EBUSY when the failure stopped the display too.  A device being
+	 * withdrawn or reset is not asked and counts as busy; the core asks
+	 * again when a reset succeeds.
 	 * Returns 0 with the screen the device scans out now in surface (the
 	 * processor address it decodes, the boot's pixel format and pitch, the
 	 * visible size; the core compares all of these with the boot screen,
@@ -148,17 +154,20 @@ struct drv_gpu_display_ops {
 	 * driver draws the console itself (kern_text_snapshot() onto its own
 	 * scanout while no lease is held) or never shows the boot framebuffer
 	 * again; EBUSY when it is the device's but is not shown again or the
-	 * memory was used for something else.
+	 * memory was used for something else; EINPROGRESS when the driver has
+	 * begun to show the boot framebuffer again (or is doing so), so the
+	 * answer is not yet 0: it calls drv_gpu_console_ready() when it is
+	 * done, and the core asks again then and does not log this answer.
 	 * A driver that reuses the memory (a ghci scan-out, say) answers EBUSY
 	 * or ENODEV, never 0, and a driver with no operation at all stops every
 	 * other device from bringing the console back, so each display driver
 	 * adds one.  A driver whose lease-free present (GPU_PRESENT without a
 	 * lease) moves the console off the display does not answer 0 unless
 	 * that present is counted as a lease (ENODEV and EBUSY are fine).
-	 * When a latch or a held picture makes the answer 0 later, the driver
-	 * tells the core with drv_gpu_console_ready().  drv_gpu_console_answer()
-	 * orders the usual four facts into the answer, and
-	 * drv_gpu_boot_framebuffer() fills surface.
+	 * When a latch, a held picture or a return under way makes the answer 0
+	 * later, the driver tells the core with drv_gpu_console_ready().
+	 * drv_gpu_console_answer() orders the usual four facts into the answer,
+	 * and drv_gpu_boot_framebuffer() fills surface.
 	 */
 	int (*console_surface)(void *, struct kern_boot_framebuffer *);
 };

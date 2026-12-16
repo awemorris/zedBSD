@@ -16,6 +16,7 @@
 #include "bsp.h"
 #include "defs.h"
 #include "asm.h"
+#include "debug-policy.h"
 #include "descriptor.h"
 #include "int.h"
 #include "irq.h"
@@ -104,6 +105,7 @@ static const uint8_t ymm_task_pattern[32] = {
 	0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10
 };
 
+static int amd64_user_address_valid(uint64_t value);
 static int xmm_equal(const uint8_t *left, const uint8_t *right);
 static void xmm_selftest_entry(void *argument);
 static void xmm_context_selftest(void);
@@ -218,6 +220,15 @@ hal_task_create(
 	/* Validates the entry point and system-versus-user stack convention. */
 	if (start == NULL ||
 	    ((space == HAL_SPACE_SYS) != (user_stack_pointer == NULL)))
+		return NULL;
+
+	/*
+	 * Requires a user entry point the processor can return to.  The stack
+	 * is not checked: the stack a fork copies is the program's own, and it
+	 * may hold any value.
+	 */
+	if (space != HAL_SPACE_SYS &&
+	    !amd64_user_address_valid((uint64_t)(uintptr_t)start))
 		return NULL;
 
 	/* Allocates the task record. */
@@ -393,6 +404,11 @@ hal_task_exec_validate(
 	if (entry == 0 || user_stack_pointer == 0)
 		return -1;
 
+	/* Requires an entry and a stack in the user half of the address space. */
+	if (!amd64_user_address_valid(entry) ||
+	    !amd64_user_address_valid(user_stack_pointer))
+		return -1;
+
 	/* Reports a valid user exec transition. */
 	return 0;
 }
@@ -538,6 +554,15 @@ hal_task_signal_enter(
 	    handler == 0 ||
 	    stack_pointer == 0 ||
 	    token == 0)
+		return -1;
+
+	/*
+	 * Refuses an entry or stack address the processor would not accept in
+	 * the return frame: the kernel's return to the handler would fault on
+	 * the user's GS base.
+	 */
+	if (!amd64_user_address_valid(handler) ||
+	    !amd64_user_address_valid(stack_pointer))
 		return -1;
 
 	/* Saves the interrupted integer and floating-point contexts. */
@@ -1523,11 +1548,13 @@ hal_task_set_user_gpregs(
 
 	/*
 	 * The instruction and stack pointers are the two the processor
-	 * itself reads on the way out, so a value it would refuse is
-	 * refused here instead of faulting in the kernel.
+	 * itself reads on the way out, and the thread pointer is written
+	 * into its base register when the task runs, so a value it would
+	 * refuse is refused here instead of faulting in the kernel.
 	 */
 	if (!amd64_user_address_valid(registers->rip) ||
-	    !amd64_user_address_valid(registers->rsp))
+	    !amd64_user_address_valid(registers->rsp) ||
+	    !amd64_user_address_valid(registers->fs_base))
 		return -1;
 
 	frame->rax = registers->rax;
@@ -1952,6 +1979,9 @@ amd64_debug_load(
 	/* Disables every point before the addresses move under them. */
 	__asm__ volatile("movq %0, %%dr7" : : "r"(0ULL));
 
+	/* The control register now holds what this task is to run with. */
+	amd64_percpu_current()->debug_disarmed = 0U;
+
 	/* Leaves the registers disabled for a task that uses none. */
 	if (task == NULL || task->debug_point_count == 0U)
 		return;
@@ -1982,6 +2012,11 @@ amd64_debug_hit(
 	uint64_t status;
 	unsigned index;
 
+	/*
+	 * BLD (bit 11) and RTM (bit 16) read as zero when they have happened,
+	 * so once the debug control register enables either of them the value
+	 * written back has to set them again.
+	 */
 	status = read_debug_status();
 	write_debug_status(status & ~AMD64_DR6_WRITABLE);
 
@@ -2018,6 +2053,88 @@ amd64_debug_hit(
 
 	/* Reports that no point matched; the stop was the step. */
 	return 0;
+}
+
+/*
+ * Takes a debug exception that came in ring 0 and drops it.
+ *
+ * The kernel never arms a point of its own and its text and stacks lie
+ * outside the range a point can name, so the exception is a point or a
+ * step the user armed that was held back until the kernel's entry.  It is
+ * cleared, and the points are turned off until control goes back to the
+ * user, so that it does not come again; it is never reported to the user.
+ * This runs on the debug stack, and so calls nothing that takes a lock,
+ * sleeps or leaves the stack.
+ */
+void
+amd64_debug_kernel(
+	struct amd64_interrupt_frame *frame)
+{
+	struct amd64_debug_kernel_action action;
+	struct amd64_percpu *cpu;
+	uintptr_t base;
+	uintptr_t top;
+
+	/*
+	 * A second exception on the debug stack has overwritten the frame of
+	 * the first, so nothing can be resumed.
+	 */
+	amd64_debug_stack_bounds(&base, &top);
+	if (amd64_debug_stack_nested(
+	    frame->rsp,
+	    frame->rip,
+	    (uint64_t)(uintptr_t)amd64_syscall_fast_entry,
+	    base,
+	    top) != 0)
+		HAL_FATAL("nested amd64 debug exception");
+
+	/*
+	 * Decides from the status, and clears it.  The status is written back
+	 * as it was read, minus the event bits.  BLD (bit 11) and RTM (bit 16)
+	 * read as zero when they have happened, so once the debug control
+	 * register enables either of them the value written back has to set
+	 * them again.
+	 */
+	amd64_debug_kernel_decide(read_debug_status(), &action);
+	write_debug_status(action.status);
+
+	/* Turns the points off until control goes back to the user. */
+	cpu = amd64_percpu_current();
+	if (action.disarm != 0) {
+		__asm__ volatile("movq %0, %%dr7" : : "r"(0ULL));
+		cpu->debug_disarmed = 1U;
+	}
+
+	/* Stops a single step. */
+	frame->rflags &= action.rflags_keep;
+}
+
+/*
+ * Turns the current task's debug points back on when control goes back to
+ * the user after a debug exception in ring 0 turned them off.
+ */
+void
+amd64_debug_user_return(
+	void)
+{
+	struct amd64_percpu *cpu;
+	struct amd64_task *task;
+	uint64_t control;
+
+	/* Does nothing unless this processor's points were turned off. */
+	cpu = amd64_percpu_current();
+	if (cpu->debug_disarmed == 0U)
+		return;
+	cpu->debug_disarmed = 0U;
+
+	/* Takes the control word of the task that is returning. */
+	task = current_task;
+	control = 0ULL;
+	if (task != NULL)
+		control = amd64_debug_user_control(task->debug_point_count, task->debug_control);
+
+	/* The addresses were never touched; only the enables went off. */
+	__asm__ volatile("movq %0, %%dr7" : : "r"(control));
 }
 
 /*

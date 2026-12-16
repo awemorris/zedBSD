@@ -14,8 +14,17 @@
 
 #include <hal/types.h>
 
+int
+amd64_descriptor_prepare(
+	hal_cpu_id_t cpu);
+
 void
 amd64_descriptor_init(void);
+
+void
+amd64_debug_stack_bounds(
+	uintptr_t *base,
+	uintptr_t *top);
 
 void
 amd64_set_tss_rsp0(

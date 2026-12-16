@@ -14,9 +14,12 @@
 #include "../fatal-guard.h"
 #include "apic-topology.h"
 #include "asm.h"
+#include "atomic-guard.h"
+#include "bsp.h"
 #include "int.h"
 #include "irq.h"
 #include "lapic.h"
+#include "mce.h"
 #include "percpu.h"
 #include "smp.h"
 #include "space.h"
@@ -230,6 +233,7 @@ i386_smp_ap_entry(
 	stack_top = (uintptr_t)cpus[cpu].stack + AP_STACK_SIZE;
 	i386_percpu_init(cpu, stack_top);
 	i386_int_load();
+	i386_mce_init_cpu();
 	i386_space_init_secondary();
 	i386_task_init_secondary(cpu, stack_top);
 
@@ -364,6 +368,12 @@ hal_cpu_park(
 	/* Disables interrupts before entering the permanent halt loop. */
 	(void)hal_irq_disable();
 
+	/* Gives up the atomic guard this CPU may hold, so that no other CPU waits for a CPU that stops. */
+	i386_atomic_guard_abandon();
+
+	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
+	i386_bsp_cons_abandon();
+
 	/* Halts this CPU permanently. */
 	for (;;)
 		asm_hlt();
@@ -442,6 +452,12 @@ hal_cpu_panic_all(
 
 	/* Disables interrupts before entering the permanent halt loop. */
 	(void)hal_irq_disable();
+
+	/* Gives up the atomic guard this CPU may hold, so that no other CPU waits for a CPU that stops. */
+	i386_atomic_guard_abandon();
+
+	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
+	i386_bsp_cons_abandon();
 
 	/* Halts this CPU permanently. */
 	for (;;)

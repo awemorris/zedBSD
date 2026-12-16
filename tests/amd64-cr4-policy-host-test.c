@@ -9,7 +9,7 @@
  * Host tests for src/hal/x86_64/cr4-policy.c: the CR4 every amd64 CPU runs
  * with is built from the kernel's allow-list, so the boot CPU's leftover
  * firmware bits (OSXSAVE, FSGSBASE, SMEP, ...) never differ from an
- * application CPU that starts from CR4 = PAE only (BUG-772).
+ * application CPU that starts from CR4 = PAE only.
  *
  * Build and run:
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
@@ -41,6 +41,8 @@ static void test_osxsave_dropped(void);
 static void test_required_and_keep(void);
 static void test_other_bits_dropped(void);
 static void test_osxsave_requested(void);
+static void test_mce_added(void);
+static void test_fsgsbase_never(void);
 
 /* How many checks failed. */
 static int failures;
@@ -58,6 +60,8 @@ main(
 	test_required_and_keep();
 	test_other_bits_dropped();
 	test_osxsave_requested();
+	test_mce_added();
+	test_fsgsbase_never();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -232,4 +236,133 @@ test_osxsave_requested(void)
 	/* Reports whether any random input broke either property. */
 	expect(bad_set == 0, "OSXSAVE set for every random input");
 	expect(bad_other == 0, "request adds OSXSAVE and nothing else");
+}
+
+/*
+ * MCE is added as a second step, only for a CPU that has the exception, and
+ * nothing else changes; the compose step never lets the firmware's MCE
+ * bit through.
+ */
+static void
+test_mce_added(void)
+{
+	uint64_t state;
+	uint64_t input;
+	uint64_t out;
+	int bad_set;
+	int bad_other;
+	int bad_keep;
+	int index;
+
+	/* Checks that the machine-check bit is bit 6. */
+	expect(AMD64_CR4_MCE == CR4_MCE, "AMD64_CR4_MCE is CR4 bit 6");
+
+	/* The compose step drops the firmware's MCE, so the second step is what sets it. */
+	out = amd64_cr4_compose(CR4_MCE | AMD64_CR4_PAE, 0);
+	expect((out & AMD64_CR4_MCE) == 0U, "compose does not carry the firmware MCE");
+
+	/* Adds the bit on request from zero and from all-ones input. */
+	out = amd64_cr4_with_mce(0, 1);
+	expect(out == AMD64_CR4_MCE, "MCE added to zero");
+	out = amd64_cr4_with_mce(~(uint64_t)0, 1);
+	expect(out == ~(uint64_t)0, "MCE added to all-ones changes nothing");
+
+	/* Leaves CR4 as it was for a CPU without the exception, even the bit it already has. */
+	out = amd64_cr4_with_mce(AMD64_CR4_PAE, 0);
+	expect(out == AMD64_CR4_PAE, "no MCE leaves CR4 as it was");
+	out = amd64_cr4_with_mce(CR4_MCE, 0);
+	expect(out == CR4_MCE, "no MCE does not clear the bit either");
+
+	/* Counts any nonzero request. */
+	out = amd64_cr4_with_mce(AMD64_CR4_PAE, 7);
+	expect(out == (AMD64_CR4_PAE | AMD64_CR4_MCE), "any nonzero request counts");
+
+	/* Every CPU ends the same: compose then MCE, whatever the firmware left. */
+	out = amd64_cr4_with_mce(amd64_cr4_compose(AMD64_CR4_PAE, 0), 1);
+	expect(out == amd64_cr4_with_mce(amd64_cr4_compose(0x668U | CR4_FSGSBASE, 0), 1),
+	    "boot CPU and application CPU end with the same CR4");
+
+	/* Checks 10000 pseudo-random CR4 values. */
+	state = 0x2545f4914f6cdd1dULL;
+	bad_set = 0;
+	bad_other = 0;
+	bad_keep = 0;
+	for (index = 0;
+	     index < 10000;
+	     index++) {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		input = state;
+
+		/* The request must show as the MCE bit and change nothing else. */
+		out = amd64_cr4_with_mce(input, 1);
+		if ((out & AMD64_CR4_MCE) == 0U)
+			bad_set++;
+		if ((out & ~AMD64_CR4_MCE) != (input & ~AMD64_CR4_MCE))
+			bad_other++;
+
+		/* No request must leave CR4 exactly as it was. */
+		if (amd64_cr4_with_mce(input, 0) != input)
+			bad_keep++;
+	}
+
+	/* Reports whether any random input broke a property. */
+	expect(bad_set == 0, "MCE set for every random input");
+	expect(bad_other == 0, "request adds MCE and nothing else");
+	expect(bad_keep == 0, "no request leaves CR4 alone for every random input");
+}
+
+/*
+ * CR4.FSGSBASE is never set: the entry paths take a negative GS base for the
+ * kernel's, which only holds while a user program cannot write its own GS
+ * base with WRGSBASE.
+ */
+static void
+test_fsgsbase_never(void)
+{
+	uint64_t state;
+	uint64_t input;
+	uint64_t out;
+	int bad_compose;
+	int bad_mce;
+	int index;
+
+	/* Checks that the bit under test is CR4 bit 16. */
+	expect(CR4_FSGSBASE == ((uint64_t)1U << 16), "FSGSBASE is CR4 bit 16");
+
+	/* Drops the firmware's bit, on its own and with every other bit. */
+	out = amd64_cr4_compose(CR4_FSGSBASE, 0);
+	expect((out & CR4_FSGSBASE) == 0U, "compose drops the firmware's FSGSBASE");
+	out = amd64_cr4_compose(~(uint64_t)0, 0);
+	expect((out & CR4_FSGSBASE) == 0U, "compose drops FSGSBASE from all-ones");
+	out = amd64_cr4_compose(~(uint64_t)0, 1);
+	expect((out & CR4_FSGSBASE) == 0U, "compose drops FSGSBASE with OSXSAVE requested");
+
+	/* Does not let the machine-check step add it either. */
+	out = amd64_cr4_with_mce(amd64_cr4_compose(~(uint64_t)0, 1), 1);
+	expect((out & CR4_FSGSBASE) == 0U, "the final CR4 has no FSGSBASE");
+
+	/* Checks 10000 pseudo-random inputs through both steps. */
+	state = 0x8f1bbcdc6a09e667ULL;
+	bad_compose = 0;
+	bad_mce = 0;
+	for (index = 0;
+	     index < 10000;
+	     index++) {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		input = state | CR4_FSGSBASE;
+		if ((amd64_cr4_compose(input, 0) & CR4_FSGSBASE) != 0U ||
+		    (amd64_cr4_compose(input, 1) & CR4_FSGSBASE) != 0U)
+			bad_compose++;
+		if ((amd64_cr4_with_mce(amd64_cr4_compose(input, 1), 1) &
+		    CR4_FSGSBASE) != 0U)
+			bad_mce++;
+	}
+
+	/* Reports whether any random input left the bit set. */
+	expect(bad_compose == 0, "compose clears FSGSBASE for every random input");
+	expect(bad_mce == 0, "the final CR4 clears FSGSBASE for every random input");
 }

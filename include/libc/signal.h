@@ -30,14 +30,6 @@ extern "C" {
 #define ILL_COPROC 7
 #define ILL_BADSTK 8
 
-#define FPE_INTOVF 2
-#define FPE_FLTDIV 3
-#define FPE_FLTOVF 4
-#define FPE_FLTUND 5
-#define FPE_FLTRES 6
-#define FPE_FLTINV 7
-#define FPE_FLTSUB 8
-
 #define BUS_OBJERR 3
 
 typedef void (*sighandler_t)(int);

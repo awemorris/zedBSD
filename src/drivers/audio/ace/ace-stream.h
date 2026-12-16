@@ -54,6 +54,17 @@ struct ace_stream {
 	uint32_t fragment_bytes;
 	uint32_t ring_bytes;
 	uint32_t first_fragment;
+
+	/*
+	 * What prepare set up: the fragment count, the format value and
+	 * whether the stream is ready to start.  prepared is 0 from get until
+	 * a prepare succeeds and again after a prepare fails.  They are
+	 * written before the position word is published and are not changed
+	 * while the position word is live.
+	 */
+	uint32_t fragments;
+	uint16_t format;
+	unsigned prepared;
 	/* fields: end */
 };
 
@@ -84,6 +95,14 @@ struct ace_stream_pool {
 struct ace_stream_events {
 	/* fields: begin */
 	unsigned reserved;
+
+	/*
+	 * Per direction (playback 0, recording 1): complete is 1 when the
+	 * stream finished a buffer, error is 1 when its FIFO or descriptor
+	 * error bit was set; both are 0 for a stream that did not interrupt.
+	 */
+	unsigned complete[2];
+	unsigned error[2];
 	/* fields: end */
 };
 

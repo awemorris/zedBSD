@@ -203,6 +203,7 @@ draw(
 	char ub[16], virt[16];
 	const char *u;
 	struct vm_statistics vm;
+	struct vm_commit_statistics commit;
 	struct process_info *p;
 	struct timespec now;
 	double elapsed;
@@ -211,6 +212,8 @@ draw(
 	size_t cursor;
 	unsigned running, sleeping, stopped, zombie;
 	char total[16], freeb[16], used[16], swap[16], swapfree[16];
+	char swap_used[16], swap_limit[16], pin_used[16], pin_limit[16];
+	int have_commit;
 
 	count = 0;
 	cursor = 0;
@@ -225,6 +228,10 @@ draw(
 
 		/* Returns the computed result. */
 		return;
+
+	/* Reads the strict commit's books; a kernel without them shows no line. */
+	have_commit = ioctl(fd, KERN_SYSTEM_GET_COMMIT, &commit) == 0 &&
+	    commit.version >= VM_COMMIT_STATISTICS_VERSION;
 
 	/* Process each remaining element. */
 	for (i = 0; i < count; i++) {
@@ -258,7 +265,16 @@ draw(
 	       count, running, sleeping, stopped, zombie);
 	cpu_line();
 	printf("MiB Mem : %8s total, %8s free, %8s used\n", total, freeb, used);
-	printf("MiB Swap: %8s total, %8s free\n\n", swap, swapfree);
+	printf("MiB Swap: %8s total, %8s free\n", swap, swapfree);
+	if (have_commit) {
+		human(commit.swappable_used, swap_used);
+		human(commit.swappable_limit, swap_limit);
+		human(commit.pinned_used, pin_used);
+		human(commit.pinned_limit, pin_limit);
+		printf("Commit  : %8s of %8s swappable, %8s of %8s pinned\n",
+		       swap_used, swap_limit, pin_used, pin_limit);
+	}
+	putchar('\n');
 	printf("VM I/O: %llu page-in, %llu page-out, %llu swapped\n\n",
 	       (unsigned long long)vm.vm_page_in,
 	       (unsigned long long)vm.vm_page_out,

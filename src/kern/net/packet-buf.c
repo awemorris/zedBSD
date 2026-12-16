@@ -20,6 +20,7 @@
 #include "kern/net/net-device.h"
 #include "kern/test-fault.h"
 #include "kern/kmem.h"
+#include "kern/vm-phys.h"
 #include <kern/kcrt.h>
 #include <hal/types.h>
 
@@ -923,18 +924,29 @@ packet_pool_block(
 {
 	hal_physaddr_t block;
 	void *address;
+	size_t pages;
 	int error;
 
-	/* Physical pages, mapped through the direct map, when the HAL is there. */
+	/*
+	 * Physical pages, mapped through the direct map, when the HAL is there.
+	 * The block stays for the life of the kernel: it is counted as pinned
+	 * kernel memory and never given back.
+	 */
 	*physical = 0;
 	if (hal_pmem_alloc != NULL && hal_pmem_to_kernel != NULL) {
-		error = hal_pmem_alloc(bytes, 4096U, &block);
-		if (error == 0) {
-			address = hal_pmem_to_kernel(block);
-			if (address != NULL) {
-				kern_memset(address, 0, bytes);
-				*physical = block;
-				return address;
+		pages = (bytes + 4095U) / 4096U;
+		if (vm_phys_kernel_take(pages) == 0) {
+			error = hal_pmem_alloc(bytes, 4096U, &block);
+			if (error != 0) {
+				vm_phys_kernel_cancel(pages);
+			} else {
+				vm_phys_kernel_settle(pages);
+				address = hal_pmem_to_kernel(block);
+				if (address != NULL) {
+					kern_memset(address, 0, bytes);
+					*physical = block;
+					return address;
+				}
 			}
 		}
 	}

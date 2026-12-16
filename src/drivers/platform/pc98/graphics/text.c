@@ -59,6 +59,9 @@
 	((volatile uint16_t *)(uintptr_t)(PC98_STRAIGHT_MAP_BASE + \
 	    TEXT_VRAM_PHYSICAL + 0x00002000U))
 
+/* How many times a fatal stop tries text_lock before it draws without it. */
+#define TEXT_FATAL_LOCK_SPINS	50000000U
+
 /*
  * How many times a character the HAL printed tries text_lock, held by
  * another CPU, before it is left off the screen: a tenth of what a fatal
@@ -115,6 +118,13 @@ static int text_cursor_visible = 1;
 static int text_ready;
 
 /*
+ * Whether a panic report has found text_lock held too long, so its
+ * characters are written without trying the lock again.  Written only
+ * by the stopping CPU with interrupts disabled.
+ */
+static int text_fatal_lockless;
+
+/*
  * Whether a character the HAL printed found text_lock kept by another CPU
  * for too long: the characters after it are left off the screen, apart from
  * the end of a line, which tries again.  Read and written atomically.
@@ -148,6 +158,9 @@ static void move_vram_words(volatile uint16_t *destination, volatile const uint1
 static void newline_locked(void);
 static void putc_locked(int character);
 static int text_try_lock(int character);
+static int text_putc_try(int character);
+static void fatal_lock_try(int *locked);
+static void text_putc_fatal(int character);
 static void put_byte_locked(int byte);
 static void put_code_locked(uint16_t code, unsigned width, uint8_t attribute);
 static uint32_t utf8_codepoint(const char **input, const char *end);
@@ -157,6 +170,8 @@ static uint16_t unicode_to_pc98(uint32_t codepoint, unsigned *width);
 static const struct kern_text_ops pc98_text_ops = {
 	.get_size = drv_pc98_text_get_size,
 	.putc = drv_pc98_text_putc,
+	.putc_try = text_putc_try,
+	.putc_fatal = text_putc_fatal,
 	.write = drv_pc98_text_write,
 	.clear = drv_pc98_text_clear,
 	.set_cursor = drv_pc98_text_set_cursor,
@@ -301,10 +316,11 @@ text_try_lock(
  * The HAL prints from an NMI or a fault too, which may have come in while
  * this CPU was inside a console write: text_lock is then not taken again,
  * and another CPU's hold is waited for a bounded time only.  A character
- * that is not drawn is in the log.  Interrupts are already disabled.
+ * that is not drawn is in the log.  No observer is woken.  Interrupts are
+ * already disabled.
  */
-void
-drv_pc98_text_putc_try(
+static int
+text_putc_try(
 	int character)
 {
 	int locked;
@@ -312,13 +328,85 @@ drv_pc98_text_putc_try(
 	/* Leaves the character out when text_lock cannot be taken. */
 	locked = text_try_lock(character);
 	if (locked != 1)
-		return;
+		return 0;
 
 	put_byte_locked(character & 0xff);
 	spin_unlock(&text_lock);
 
-	/* Succeeded: the character is drawn, or left to the log. */
-	return;
+	/* Succeeded: the character is drawn. */
+	return 1;
+}
+
+/*
+ * Takes text_lock for a fatal stop, for a bounded time only.
+ *
+ * *locked is 1 when the lock was taken (the caller gives it back) and 0
+ * when it was not: this CPU already holds it (it stopped inside a console
+ * write, the characters then go without it and the lockless flag stays
+ * clear), or another CPU held it for TEXT_FATAL_LOCK_SPINS tries, or that
+ * was found before.  The last case sets text_fatal_lockless, so no later
+ * call waits again.  spin_trylock() traps on recursion, so the owner is
+ * checked first, with an acquire load of owner_valid before owner_cpu as
+ * spin_trylock() does.  Interrupts are already disabled.
+ */
+static void
+fatal_lock_try(
+	int *locked)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+
+	/* A lock found stuck before is not tried again. */
+	*locked = 0;
+	if (text_fatal_lockless)
+		return;
+
+	/* Tries for a bounded time. */
+	cpu = kern_cpu_current();
+	for (spins = 0; spins < TEXT_FATAL_LOCK_SPINS; spins++) {
+		/* This CPU stopped inside a console write: going without the lock is all that is left. */
+		held = atomic_load_acquire(&text_lock.held);
+		if (held != 0) {
+			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
+			if (owner_valid && text_lock.owner_cpu == cpu)
+				return;
+		}
+
+		/* Takes the lock when it is free. */
+		if (spin_trylock(&text_lock)) {
+			*locked = 1;
+			return;
+		}
+	}
+
+	/* Another CPU keeps the lock: this and every later character goes without it. */
+	text_fatal_lockless = 1;
+}
+
+/*
+ * Writes one character of a panic report at the cursor.
+ *
+ * Other CPUs may be stopped holding text_lock, so the lock is tried for a
+ * bounded time only; when it cannot be taken the character is written
+ * without it, and so are all the later ones, so that no character waits
+ * again.  No observer is woken.  Interrupts are already disabled.
+ */
+static void
+text_putc_fatal(
+	int character)
+{
+	int locked;
+
+	/* Takes text_lock unless this CPU holds it already, another holds it too long, or that was found before. */
+	fatal_lock_try(&locked);
+
+	put_byte_locked(character & 0xff);
+
+	/* Gives the lock back when it was taken. */
+	if (locked)
+		spin_unlock(&text_lock);
 }
 
 /*
@@ -551,8 +639,8 @@ drv_pc98_text_end(
 	foreign = 0;
 	published = kern_log_console_current();
 	if (published == NULL) {
-		kern_log_console_publish(drv_pc98_text_putc, drv_pc98_text_putc_try);
-	} else if (published != drv_pc98_text_putc) {
+		kern_log_console_publish(kern_text_kernel_putc, kern_text_kernel_putc_try);
+	} else if (published != kern_text_kernel_putc) {
 		foreign = 1;
 	}
 

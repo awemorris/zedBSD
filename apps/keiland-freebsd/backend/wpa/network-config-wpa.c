@@ -18,6 +18,7 @@
 #include <string.h>
 
 static int network_ack(struct kwpa_socket *connection, const char *command);
+static int network_remove_profile(const char *ssid);
 static unsigned network_prefix6(const struct sockaddr *netmask);
 
 /*
@@ -264,6 +265,120 @@ kl_backend_network_save_key(
 
 	/* Succeeded: saved credentials exist without a new connection attempt. */
 	return 0;
+}
+
+/*
+ * Saves a key for a join that has not happened yet.
+ *
+ * The daemon keeps a saved profile disabled until the explicit join and never reveals a stored passphrase, so the earlier key
+ * cannot be recorded: undo is empty (it says the network was not saved before, whatever it was), and a rollback removes the profile.
+ * A key that was replaced stays replaced.
+ */
+int
+kl_backend_network_stage_key(
+	const char *ssid,
+	const char *key,
+	struct kl_backend_network_undo *undo)
+{
+	int error;
+
+	/* A place for the record. */
+	if (undo == NULL)
+		return EINVAL;
+
+	/* The profile is saved as it always was. */
+	error = kl_backend_network_save_key(ssid, key);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing of the earlier profile can be kept. */
+	memset(undo, 0, sizeof(*undo));
+	return 0;
+}
+
+/*
+ * Commits a staged key; the daemon's profile has no mode to change.
+ */
+int
+kl_backend_network_commit_key(
+	const char *ssid)
+{
+	/* A network to commit. */
+	if (ssid == NULL)
+		return EINVAL;
+
+	/* Succeeded: the profile is joined only when asked, so there is nothing to change. */
+	return 0;
+}
+
+/*
+ * Rolls back a staged key by removing the profile when undo says the network was not saved, which is all this OS can record (a
+ * network whose key was refused is removed the same way): the earlier key cannot be put back, as the daemon never reveals it.
+ */
+int
+kl_backend_network_rollback_key(
+	const char *ssid,
+	const struct kl_backend_network_undo *undo)
+{
+	int error;
+
+	/* A network and the record. */
+	if (ssid == NULL || undo == NULL)
+		return EINVAL;
+
+	/* The key that was staged, or refused, is removed with its profile. */
+	if (!undo->existed) {
+		error = network_remove_profile(ssid);
+		return error;
+	}
+
+	/* Succeeded as far as this OS can: a record of an earlier key would be put back, but none is ever made here. */
+	return 0;
+}
+
+/*
+ * Removes a saved network from the daemon's configuration; one that is not saved is not an error.
+ */
+static int
+network_remove_profile(
+	const char *ssid)
+{
+	struct kwpa_socket connection;
+	char reply[KWPA_REPLY_MAX];
+	char command[64];
+	unsigned id;
+	int error;
+
+	/* A network to remove. */
+	if (ssid == NULL || ssid[0] == '\0')
+		return EINVAL;
+
+	/* Finds the profile on this operation's own connection. */
+	error = kwpa_open(&connection, NULL);
+	if (error != 0)
+		return error;
+	error = kwpa_call(&connection, "LIST_NETWORKS", reply, sizeof(reply));
+	if (error != 0) {
+		kwpa_close(&connection);
+		return error;
+	}
+	error = kwpa_profile(reply, ssid, &id);
+	if (error == ENOENT) {
+		kwpa_close(&connection);
+		return 0;
+	}
+	if (error != 0) {
+		kwpa_close(&connection);
+		return error;
+	}
+
+	/* Removes it and keeps the removal. */
+	(void)snprintf(command, sizeof(command), "REMOVE_NETWORK %u", id);
+	error = network_ack(&connection, command);
+	if (error == 0)
+		error = network_ack(&connection, "SAVE_CONFIG");
+	kwpa_close(&connection);
+	return error;
 }
 
 /*

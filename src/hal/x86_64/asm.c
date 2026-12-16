@@ -13,6 +13,7 @@
 #include "cr4-policy.h"
 #include "defs.h"
 #include <hal/hal.h>
+#include "mce.h"
 #include "xstate.h"
 
 /*
@@ -194,6 +195,44 @@ asm_get_rflags(
 	__asm__ volatile("pushfq; popq %0" : "=r"(value));
 
 	/* Returns the complete architectural flags value. */
+	return value;
+}
+
+/*
+ * Reads the x87 control word and status word of the current CPU.
+ *
+ * The control word is returned in the upper 16 bits and the status word in the
+ * lower 16 bits.  The no-wait forms are used, so a pending unmasked exception
+ * does not raise itself again while it is being read.
+ */
+uint32_t
+asm_get_x87_status_control(
+	void)
+{
+	uint16_t control;
+	uint16_t status;
+
+	/* Samples the x87 control word and status word. */
+	__asm__ volatile("fnstcw %0" : "=m"(control));
+	__asm__ volatile("fnstsw %0" : "=m"(status));
+
+	/* Returns the control word above the status word. */
+	return ((uint32_t)control << 16) | (uint32_t)status;
+}
+
+/*
+ * Reads the MXCSR of the current CPU.
+ */
+uint32_t
+asm_get_mxcsr(
+	void)
+{
+	uint32_t value;
+
+	/* Samples the SIMD control and status register. */
+	__asm__ volatile("stmxcsr %0" : "=m"(value));
+
+	/* Returns the sampled register. */
 	return value;
 }
 
@@ -414,6 +453,27 @@ amd64_cpu_report_cr4(
 }
 
 /*
+ * Makes a machine check an exception on the current CPU, when the CPU has it.
+ *
+ * Called on every CPU right after its interrupt table (the machine-check
+ * gate and its stack) is loaded, never before.  Adds CR4.MCE to the CR4 that
+ * amd64_cpu_init() set, so the final CR4 is the same on every CPU.
+ */
+void
+amd64_cpu_enable_mce(
+	void)
+{
+	uint64_t cr4;
+
+	/* Reads the CR4 the CPU runs with. */
+	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
+
+	/* Adds the machine-check bit for a CPU whose CPUID reports the exception. */
+	cr4 = amd64_cr4_with_mce(cr4, amd64_mce_available());
+	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
+}
+
+/*
  * Enables the amd64 floating-point, SSE and extended-state execution
  * environment.
  *
@@ -471,7 +531,8 @@ amd64_cpu_init(
 	/*
 	 * Replaces CR4 with the kernel's allow-list so that every CPU runs
 	 * with the same value, whatever the firmware left on the boot CPU.
-	 * OSXSAVE is in the list only when the extended state is used.
+	 * OSXSAVE is in the list only when the extended state is used.  MCE is
+	 * not: amd64_cpu_enable_mce() adds it once the interrupt table is loaded.
 	 */
 	cr4 = amd64_cr4_compose(cr4_before, use_osxsave);
 	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
