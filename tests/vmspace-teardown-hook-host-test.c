@@ -163,6 +163,22 @@ void hal_fatal(const char *file, int line, const char *message)
 	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
 	abort();
 }
+
+/* An assertion of the kernel: a case that provokes one says so first. */
+static unsigned assert_expected;
+static unsigned assert_hits;
+
+void
+hal_assert(const char *file, int line, const char *expression)
+{
+	if (!assert_expected) {
+		printf("FAIL unexpected assertion at %s:%d: %s\n", file, line,
+		    expression);
+		fflush(NULL);
+		abort();
+	}
+	assert_hits++;
+}
 int vm_phys_take(size_t pages, enum vm_phys_floor floor)
 { (void)pages; (void)floor; return 0; }
 void vm_phys_settle(size_t pages) { (void)pages; }
@@ -241,6 +257,8 @@ world_init(void)
 	hook_seen_locks = 0;
 	hook_seen_metadata = 0;
 	steal_found = 0;
+	assert_expected = 0;
+	assert_hits = 0;
 	vmspace_reap_head = NULL;
 	vmspace_reap_tail = NULL;
 	vmspace_reap_notify = NULL;
@@ -464,6 +482,36 @@ test_borrow_count(void)
 	CHECK(!vmspace_is_borrowed(NULL));
 }
 
+/* An end of a borrow that was never begun is caught, and does not wrap. */
+static void
+test_borrow_end_without_begin(void)
+{
+	world_init();
+	assert_expected = 1;
+	vmspace_borrow_end(&spaces[0]);
+	CHECK(assert_hits == 1);
+	assert_expected = 0;
+}
+
+/* A space destroyed while a borrower is still counted is caught. */
+static void
+test_destroy_with_borrower(void)
+{
+	world_init();
+	vmspace_borrow_begin(&spaces[0]);
+	assert_expected = 1;
+	vmspace_put(&spaces[0]);
+	CHECK(assert_hits == 1);
+	assert_expected = 0;
+
+	/* One whose borrowers all ended is not. */
+	world_init();
+	vmspace_borrow_begin(&spaces[0]);
+	vmspace_borrow_end(&spaces[0]);
+	vmspace_put(&spaces[0]);
+	CHECK(assert_hits == 0);
+}
+
 /* The kernel's own space gets no hook and no end. */
 static void
 test_kernel_space_untouched(void)
@@ -503,6 +551,8 @@ main(void)
 	test_reap_owned_unlinks();
 	test_reap_owned_matches_hook_and_argument();
 	test_borrow_count();
+	test_borrow_end_without_begin();
+	test_destroy_with_borrower();
 	test_kernel_space_untouched();
 	printf("vmspace-teardown-hook-host-test: PASS\n");
 	return 0;

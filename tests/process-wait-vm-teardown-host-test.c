@@ -387,8 +387,16 @@ void hal_fatal(const char *file, int line, const char *message)
 	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
 	abort();
 }
+/* When the vfork child let its parent go, and the wait it let go. */
+static unsigned vfork_release_at;
+static struct process_vfork_wait vfork_wait_fx;
+
 void kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
-{ (void)id; (void)object; }
+{
+	(void)object;
+	if (id == KERN_TEST_VFORK_RELEASE_TAKEN)
+		vfork_release_at = tick();
+}
 
 /* Joining the last thread: the stand-in unlinks it, as the real join does. */
 static unsigned join_calls;
@@ -572,6 +580,8 @@ world_init(void)
 	borrow_end_count = 0;
 	borrow_end_at = 0;
 	borrow_end_vm = NULL;
+	vfork_release_at = 0;
+	kern_memset(&vfork_wait_fx, 0, sizeof(vfork_wait_fx));
 	log_count = 0;
 	sleep_count = 0;
 	sleep_runs_hook_at = 1;
@@ -642,6 +652,7 @@ test_retire_vfork_child_no_hook(void)
 
 	world_init();
 	child_fx.process.vfork_borrowing = 1;
+	child_fx.process.vfork_wait = &vfork_wait_fx;
 	refs_before = refs_of(&child_fx.process);
 	retire_child();
 	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
@@ -654,6 +665,11 @@ test_retire_vfork_child_no_hook(void)
 	CHECK(borrow_end_count == 1);
 	CHECK(borrow_end_vm == &fake_vmspace);
 	CHECK(borrow_end_at < put_deferred_at);
+
+	/* And before the lender is let go, so its own end sees no borrower. */
+	CHECK(vfork_release_at != 0);
+	CHECK(vfork_wait_fx.released == 1);
+	CHECK(borrow_end_at < vfork_release_at);
 }
 
 /* A space lent to a vfork child that is still running: no hook, no mark. */

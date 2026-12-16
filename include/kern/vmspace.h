@@ -277,8 +277,9 @@ struct vmspace {
 	/*
 	 * How many vfork children run on this space as borrowers: raised by
 	 * the vfork that lends it, lowered when the borrower execs or ends.
-	 * Only a thread of the owning process raises it, so an owner that has
-	 * no thread left sees it only fall.
+	 * Only a thread that already runs on the space raises it (the owner's,
+	 * or a borrower's that vforks in turn), and a borrower holds a count
+	 * of its own, so an owner that has no thread left sees it only fall.
 	 */
 	atomic_uint_t borrowers;
 

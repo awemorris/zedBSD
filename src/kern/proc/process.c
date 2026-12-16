@@ -2928,6 +2928,14 @@ process_thread_retired(
 			    process_vm_teardown_done, process);
 		}
 
+		/*
+		 * A vfork child that never execed stops being a borrower
+		 * before its lender is let go: the lender's own end, which
+		 * may follow at once, must not see a borrower that is gone.
+		 */
+		if (borrowing && dead_vmspace != NULL)
+			vmspace_borrow_end(dead_vmspace);
+
 		/* How the child ended, for the parent's SIGCHLD. */
 		if (notify) {
 			kern_memset(&info, 0, sizeof(info));
@@ -2976,17 +2984,9 @@ process_thread_retired(
 		tty_detach_process(process);
 	}
 
-	/*
-	 * vmspace destruction may enter VFS and is performed by the reaper.
-	 * A vfork child that never execed stops being a borrower before it
-	 * drops its reference, so its lender, if it ended meanwhile, is not
-	 * left thinking the space is still lent.
-	 */
-	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace) {
-		if (borrowing)
-			vmspace_borrow_end(dead_vmspace);
+	/* vmspace destruction may enter VFS and is performed by the reaper. */
+	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace)
 		vmspace_put_deferred(dead_vmspace);
-	}
 
 	if (parent != NULL)
 		process_release(parent);

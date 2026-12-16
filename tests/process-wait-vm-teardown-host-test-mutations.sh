@@ -131,22 +131,28 @@ mutate m11 'sequence, deadline,
 mutate m11b 'sequence, deadline,
 		    WAITQ_KILLABLE);' 'sequence, deadline,
 		    WAITQ_INTERRUPTIBLE);'
+# The place where the exit puts the space off to the reaper, as the source has it.
+PUT='	/* vmspace destruction may enter VFS and is performed by the reaper. */
+	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace)
+		vmspace_put_deferred(dead_vmspace);'
+# The borrower'"'"'s end of count, in the section under the locks.
+END='		if (borrowing && dead_vmspace != NULL)
+			vmspace_borrow_end(dead_vmspace);'
 # m12: the mark and the hook are set after the tree lock is let go (the old order).
-mutate m12 "$BLOCK" '		(void)0;' '		if (borrowing)
-			vmspace_borrow_end(dead_vmspace);' '		if (!process->vfork_borrowing && !vmspace_is_borrowed(dead_vmspace)) {
+mutate m12 "$BLOCK" '		borrowing = process->vfork_borrowing;' "$PUT" '	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace) {
+		if (!process->vfork_borrowing && !vmspace_is_borrowed(dead_vmspace)) {
 			atomic_store_release(&process->vm_teardown_pending, 1U);
 			process_ref(process);
 			vmspace_set_teardown_hook(dead_vmspace,
 			    process_vm_teardown_done, process);
 		}
-		if (borrowing)
-			vmspace_borrow_end(dead_vmspace);'
+		vmspace_put_deferred(dead_vmspace);
+	}'
 # m12b: only the mark is set after the lock is let go.
 mutate m12b '			atomic_store_release(&process->vm_teardown_pending, 1U);
-			process_ref(process);' '			process_ref(process);' '		if (borrowing)
-			vmspace_borrow_end(dead_vmspace);' '		atomic_store_release(&process->vm_teardown_pending, 1U);
-		if (borrowing)
-			vmspace_borrow_end(dead_vmspace);'
+			process_ref(process);' '			process_ref(process);' "$PUT" '	atomic_store_release(&process->vm_teardown_pending, 1U);
+	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace)
+		vmspace_put_deferred(dead_vmspace);'
 # m13: the commit does not ask for the queued space.
 mutate m13 '	(void)vmspace_reap_owned(process_vm_teardown_done, process);
 ' ''
@@ -165,15 +171,19 @@ mutate m16 '	irq = spin_lock_irqsave(&process->vm_teardown_lock);
 	while (' '	irq = 0;
 	while ('
 # m17: a borrower is still counted when it lets go.
-mutate m17 '			vmspace_borrow_end(dead_vmspace);
-		vmspace_put_deferred(dead_vmspace);' '			(void)0;
-		vmspace_put_deferred(dead_vmspace);'
-# m18: a borrower stops being counted after it let go.
-mutate m18 '			vmspace_borrow_end(dead_vmspace);
-		vmspace_put_deferred(dead_vmspace);' '			(void)0;
+mutate m17 "$END" '		(void)0;'
+# m18: a borrower stops being counted after it let go of the space.
+mutate m18 "$END" '		(void)0;' "$PUT" '	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace)
 		vmspace_put_deferred(dead_vmspace);
-		if (borrowing)
-			vmspace_borrow_end(dead_vmspace);'
+	if (borrowing && dead_vmspace != NULL)
+		vmspace_borrow_end(dead_vmspace);'
+# m18b: a borrower stops being counted after its lender is let go.
+mutate m18b "$END" '		(void)0;' '	if (final_cleanup)
+		process_vfork_release(process);' '	if (final_cleanup) {
+		process_vfork_release(process);
+		if (borrowing && dead_vmspace != NULL)
+			vmspace_borrow_end(dead_vmspace);
+	}'
 # m19: a kill of the waiter does not end the wait.
 mutate m19 '		if (error == EINTR)
 			break;' '		if (error == EINTR)

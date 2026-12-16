@@ -191,7 +191,7 @@ mutate v15 '		vm->reap_next = NULL;
 mutate v16 '	vm->teardown_argument = argument;' '	vm->teardown_argument = NULL;
 	(void)argument;'
 # v17: the borrower count only rises.
-mutate v17 '(void)atomic_raw_fetch_add_relaxed(&vm->borrowers.value, (unsigned)-1);' '(void)0;'
+mutate v17 '	before = atomic_fetch_add_relaxed(&vm->borrowers, (unsigned)-1);' '	before = 1U;'
 # v18: a borrowed space is reported as free.
 mutate v18 '	return atomic_load_acquire(&vm->borrowers) != 0U;' '	return 0;'
 # v19: the kernel'"'"'s own space gets a hook.
@@ -202,6 +202,10 @@ mutate v19 '	if (vm == NULL || vm == &kernel_vmspace)
 		return;
 
 	/* The caller'"'"'s own reference'
+# v20: an end of a borrow that was never begun is not caught.
+mutate v20 '	HAL_ASSERT(before != 0U);' '	(void)before;'
+# v21: a space with a borrower left is destroyed without notice.
+mutate v21 '	HAL_ASSERT(atomic_load_acquire(&vm->borrowers) == 0U);' '	(void)0;'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

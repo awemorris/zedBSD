@@ -320,9 +320,14 @@ void
 vmspace_borrow_end(
 	struct vmspace *vm)
 {
+	unsigned before;
+
 	if (vm == NULL || vm == &kernel_vmspace)
 		return;
-	(void)atomic_raw_fetch_add_relaxed(&vm->borrowers.value, (unsigned)-1);
+	before = atomic_fetch_add_relaxed(&vm->borrowers, (unsigned)-1);
+
+	/* An end without a begin would make every later count read as lent. */
+	HAL_ASSERT(before != 0U);
 }
 
 /*
@@ -507,6 +512,9 @@ vmspace_destroy(
 	struct vm_page *page;
 	void (*hook)(void *);
 	void *hook_argument;
+
+	/* A borrower ends its count before it drops its reference. */
+	HAL_ASSERT(atomic_load_acquire(&vm->borrowers) == 0U);
 
 	/* Takes the regions off one at a time, freeing each outside the lock. */
 	vm_metadata_enter();
