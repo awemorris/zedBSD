@@ -1300,6 +1300,36 @@ test_refs_forms(void)
 		fe_test_close(&scase.unit);
 	}
 
+	/* Expected from [OMP52] 5.4.2 (a shared variable is the original, so the construct has no copy to make): the construct's own shared clause is not a reference. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel shared(y)\n{ g(); }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 0, NULL, NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.2.1 (the scope of a declaration in a substatement): variables declared in the then, the else and the body of a loop are inside; the others are referred to in source order. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ if (a) { int t1 = 1; t1++; } else { int t2 = 2; t2++; } while (b) { int t3 = 3; t3++; } for (int j = 0; j < 2; x++) { int t4; t4 = j; } }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 3, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), local_symbol(scase.body, L_X));
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.4.4.3 (an enumeration constant is a constant, not an object): it is not a reference. */
+	if (open_with(&scase, REFS_PRELUDE, "enum { EK = 3 };\n#pragma omp parallel\n{ a = EK; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_A), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
 	/* Expected from [OMP52] 5.5.8 and 5.1.1: the variable of the reduction clause of a construct inside is referred to. */
 	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp for reduction(+:s)\nfor (i = 0; i < 8; i++) g();\n}") == 0) {
 		omp = nth_omp(scase.body, 0);
