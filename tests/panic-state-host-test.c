@@ -72,6 +72,9 @@ static unsigned park_calls;
 static unsigned reset_calls;
 static unsigned halt_calls;
 static unsigned fatal_calls;
+static const char *fatal_file;		/* the arguments of the last hal_fatal() */
+static int fatal_line;
+static const char *fatal_message;
 static unsigned reveal_calls;
 static int counter_available;
 static uint64_t clock_now;
@@ -178,6 +181,9 @@ hal_fatal(
 {
 	note_stage("hal_fatal");
 	fatal_calls++;
+	fatal_file = file;
+	fatal_line = line;
+	fatal_message = message;
 
 	/* The HAL of P9 finishes its stop in the kernel; a scenario asks for that. */
 	if (hal_fatal_calls_handler)
@@ -420,6 +426,9 @@ world_reset(void)
 	reset_calls = 0U;
 	halt_calls = 0U;
 	fatal_calls = 0U;
+	fatal_file = NULL;
+	fatal_line = 0;
+	fatal_message = NULL;
 	reveal_calls = 0U;
 	counter_available = 1;
 	clock_now = 0U;
@@ -648,6 +657,27 @@ test_fault_no_fault(void)
 	expect(run(call_test_main) == EXIT_RESET, "fatal test: panics");
 	expect(strstr(records[0], "test panic requested by panic.test=") != NULL,
 	       "fatal test: the record is the test's own");
+	expect(fatal_calls == 0U, "fatal test: the HAL is not called directly");
+
+	/* The hal kind calls hal_fatal() itself, with the test's own file, line and message. */
+	world_reset();
+	panic_policy.test_kind = KERN_PANIC_TEST_HAL;
+	expect(run(call_test_main) == EXIT_HAL_FATAL, "hal test: ends in hal_fatal");
+	expect(fatal_calls == 1U, "hal test: hal_fatal is called once");
+	expect(fatal_message != NULL &&
+	       strcmp(fatal_message, "test panic requested by panic.test=,hal") == 0,
+	       "hal test: the message is the test's own");
+	expect(fatal_file != NULL && strlen(fatal_file) >= 7U &&
+	       strcmp(fatal_file + strlen(fatal_file) - 7U, "panic.c") == 0,
+	       "hal test: the file is panic.c");
+	expect(fatal_line > 0, "hal test: the line is set");
+
+	/* None of kern_fatal()'s work happens: no record, no report, no stop, no reset. */
+	expect(record_count == 0U, "hal test: nothing is recorded by the kernel");
+	expect(out_length == 0U, "hal test: the kernel prints nothing");
+	expect(panic_stage == KERN_PANIC_STAGE_NONE, "hal test: the panic stage is untouched");
+	expect(park_calls == 0U && reset_calls == 0U && halt_calls == 0U,
+	       "hal test: no park, reset or halt of the kernel's");
 }
 
 /* The stop wait: how it counts and when it ends early. */

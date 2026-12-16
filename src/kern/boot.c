@@ -374,7 +374,7 @@ kern_boot_parameters_parse(
 		/*
 		 * panic.action= (reboot or halt), panic.wait= (a number of
 		 * seconds) and panic.test= (a number of seconds, then optionally
-		 * ,fatal or ,fault) have the form the panic policy reads them in.
+		 * ,fatal, ,fault or ,hal) have the form the panic policy reads them in.
 		 * The panic policy reads the loader's line by itself, before this
 		 * parse, and brings the values into their range.
 		 */

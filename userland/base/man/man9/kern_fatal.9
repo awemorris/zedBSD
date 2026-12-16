@@ -249,7 +249,11 @@ seconds, then calls
 or, for the
 .B fault
 kind, reads an address that no memory is mapped at, which is a supervisor
-fault.
+fault, or, for the
+.B hal
+kind, calls
+.BR hal_fatal (9)
+directly, the way kernel code that stops the machine does.
 It returns the error number of the thread's creation when that fails, and the
 kernel goes on booting.
 .TP
