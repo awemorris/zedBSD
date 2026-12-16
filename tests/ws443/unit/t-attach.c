@@ -444,8 +444,16 @@ test_attach_full(void)
 
 	world(1);
 	alloc = fake_alloc_count();
+
+	/* Every stream tag is claimed by every link before the attach. */
+	mem_put(LINK0 + 0x08U, 2, 0xFFFFU);
+	mem_put(LINK1 + 0x08U, 2, 0xFFFFU);
 	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
 	settle();
+
+	/* The attach takes tags 1 to 15 away from every link, leaving bit 0 alone. */
+	CHECK_EQ_U32(mem_get(LINK0 + 0x08U, 2), 0x0001);
+	CHECK_EQ_U32(mem_get(LINK1 + 0x08U, 2), 0x0001);
 
 	/* The attach's log lines, in the order of the steps. */
 	CHECK_EQ_INT(fake_log_count("ace: 0000:00:1f.3 8086:a828 class 040100 bar0 0x6000000000 size 0x40000 bar4 no\n"), 1);
@@ -1066,6 +1074,223 @@ test_resume_failure(void)
 	world_free();
 }
 
+
+/*
+ * The window must hold the SoundWire registers exactly: 0x30000 + 0x8000.
+ */
+static void
+test_window_boundary(void)
+{
+	world(1);
+	pci.bars[0].size = 0x38000U;
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	CHECK(wait_log("ace: setup done in", 5000));
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	world_free();
+
+	world(1);
+	pci.bars[0].size = 0x37FFFU;
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
+	CHECK_EQ_INT(fake_log_count("ace: attach stopped at sdw-window: 19\n"), 1);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	world_free();
+}
+
+/*
+ * Without the firmware's clock property the manager's clock falls back to the
+ * platform's 19.2 MHz.
+ */
+static void
+test_clock_fallback(void)
+{
+	struct drv_acpi_node *node;
+	char text[1200];
+
+	world(1);
+	node = NULL;
+	CHECK_EQ_INT(drv_acpi_lookup(NULL, "\\_SB_.PC00.HDAS.IDA_.SNDW", &node), 0);
+	strcpy(text, "Package [2] { Buffer [16] 14 D8 FF DA BA 6E 8C 4D 8A 91 BC 9B BF 4A A3 01, Package [8] { ");
+	strcat(text, "Package [2] { String \"intel-quirk-mask\", Integer 0x0 }, Package [2] { String ");
+	strcat(text, "\"intel-sdw-doais\", Integer 0x3 }, Package [2] { String \"intel-sdw-dods\", Integer 0x1 }, ");
+	strcat(text, "Package [2] { String \"mipi-sdw-clock-frequencies-supported\", Package [1] { Integer 0x927C00 } }, ");
+	strcat(text, "Package [2] { String \"mipi-sdw-default-frame-rate\", Integer 0xBB80 }, ");
+	strcat(text, "Package [2] { String \"mipi-sdw-default-frame-row-size\", Integer 0x32 }, ");
+	strcat(text, "Package [2] { String \"mipi-sdw-default-frame-col-size\", Integer 0x4 }, ");
+	strcat(text, "Package [2] { String \"mipi-sdw-dynamic-frame-shape\", Integer 0x1 } } }");
+	CHECK_EQ_INT(acpimodel_replace_value(node, "LNK0", acpimodel_parse_object(text)), 0);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	CHECK(wait_log("ace: attach done in", 5000) || fake_log_count("ace: attach stopped") != 0);
+	CHECK_EQ_INT(fake_log_count("sdw: link 0 up mclk 19200000 bus 19200000 row 50 col 8\n"), 1);
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	world_free();
+}
+
+/*
+ * A failed attach whose handler will not go keeps the controller, so a
+ * later detach can finish the job.
+ */
+static void
+test_attach_cleanup_retained(void)
+{
+	world(1);
+	A_SET(cpa_stuck, 1);
+	fake_pci_busy_disestablish(1);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	CHECK_EQ_INT(fake_log_count("ace: attach stopped at link-power: 110\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: attach cleanup retained: interrupt\n"), 1);
+	CHECK(pci.driver_data != NULL);
+	CHECK_EQ_U32(pci.irq_established, 1);
+	CHECK_EQ_INT(fake_threads_live(), 0);
+
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	CHECK(pci.driver_data == NULL);
+	world_free();
+}
+
+/*
+ * An interrupt whose status is zero or all ones is not the controller's even
+ * when the link register would say otherwise: the handler touches nothing.
+ */
+static void
+test_irq_not_ours(void)
+{
+	struct ace_controller *ctl;
+	unsigned long saved;
+	unsigned sdw;
+
+	world(1);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	settle();
+	ctl = controller();
+
+	A_SET(link_pending, 1);
+	A_SET(intsts_value, 0);
+	CHECK_EQ_INT(fake_pci_irq_fire(&pci), 0);
+	A_SET(intsts_value, 0xFFFFFFFFU);
+	CHECK_EQ_INT(fake_pci_irq_fire(&pci), 0);
+	A_SET(intsts_value, 0);
+	saved = spin_lock_irqsave(&ctl->irq_lock);
+	sdw = ctl->counters.sdw;
+	spin_unlock_irqrestore(&ctl->irq_lock, saved);
+	CHECK_EQ_INT(sdw, 0);
+	pthread_mutex_lock(&world_mutex);
+	CHECK_EQ_U32(mem_get(LCTL, 4) & LCTL_INTEN, LCTL_INTEN);
+	pthread_mutex_unlock(&world_mutex);
+	A_SET(link_pending, 0);
+
+	/* A powered-down link is not read at all: no manager register is touched. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	A_SET(intsts_value, ACE_INTSTS_GIS);
+	A_SET(link_pending, 1);
+	CHECK_EQ_INT(fake_pci_irq_fire(&pci), 0);
+	saved = spin_lock_irqsave(&ctl->irq_lock);
+	sdw = ctl->counters.sdw;
+	spin_unlock_irqrestore(&ctl->irq_lock, saved);
+	CHECK_EQ_INT(sdw, 0);
+	A_SET(intsts_value, 0);
+	A_SET(link_pending, 0);
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_log("ace: setup done in", 5000));
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_INT(A_GET(sdw_accesses_without_power), 0);
+	world_free();
+}
+
+static void *
+detach_thread(
+	void *argument)
+{
+	int *result;
+
+	result = argument;
+	*result = fake_pci_detach(&pci, 0);
+	return NULL;
+}
+
+/*
+ * A suspend that arrives while a detach is under way is refused.
+ */
+static void
+test_suspend_during_detach(void)
+{
+	pthread_t thread;
+	int result;
+	unsigned waited;
+
+	world(1);
+	A_SET(stall_armed, 1);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	for (waited = 0; waited < 5000 && A_GET(stalled) == 0; waited++)
+		usleep(1000);
+	CHECK_EQ_INT(A_GET(stalled), 1);
+
+	/* The detach waits for the stalled worker with its marker set. */
+	result = -1;
+	CHECK_EQ_INT(pthread_create(&thread, NULL, detach_thread, &result), 0);
+	for (waited = 0; waited < 5000 && (flags_now() & ACE_FLAG_DETACHING) == 0U; waited++)
+		usleep(1000);
+	CHECK((flags_now() & ACE_FLAG_DETACHING) != 0U);
+
+	CHECK_EQ_INT(fake_pci_suspend(&pci), EBUSY);
+	CHECK_EQ_INT(fake_log_count("ace: suspend busy at detach\n"), 1);
+
+	/* The worker is let go in time and the detach finishes. */
+	pthread_mutex_lock(&world_mutex);
+	A_SET(stall_released, 1);
+	pthread_cond_broadcast(&world_cond);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_INT(pthread_join(thread, NULL), 0);
+	CHECK_EQ_INT(result, 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	world_free();
+}
+
+/*
+ * Each resume gets all its restart attempts: after a restart that needed two
+ * tries the next failing resume still tries three times.
+ */
+static void
+test_restart_attempts_per_resume(void)
+{
+	world(1);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	settle();
+
+	/* A first resume that needs a second attempt. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	fake_log_clear();
+	A_SET(crst_stuck, 2);
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_log("ace: restart attempt 2: 0\n", 5000));
+	CHECK(wait_log("ace: setup done in", 5000));
+
+	/* The next resume fails until it gives up: attempts 1, 2 and 3 are all made. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	fake_log_clear();
+	A_SET(crst_stuck, 100);
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_state(ACE_STATE_BROKEN, 10000));
+	CHECK_EQ_INT(fake_log_count("ace: restart attempt 1: 110\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: restart attempt 2: 110\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: restart attempt 3: 110\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: restart failed at controller-reset: 110\n"), 1);
+
+	/* A broken controller can be suspended and resumed: the resume starts the set-up again. */
+	A_SET(crst_stuck, 0);
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_log("ace: setup done in", 5000));
+	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	world_free();
+}
+
 int
 main(void)
 {
@@ -1084,5 +1309,11 @@ main(void)
 	test_detach_handler_busy();
 	test_detach_from_worker();
 	test_resume_failure();
+	test_window_boundary();
+	test_clock_fallback();
+	test_attach_cleanup_retained();
+	test_irq_not_ours();
+	test_suspend_during_detach();
+	test_restart_attempts_per_resume();
 	return fake_kern_finish() != 0;
 }
