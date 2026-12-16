@@ -18,7 +18,7 @@
 
 #include <hal/hal.h>
 #include "../bsp.h"
-#include "../../x86_64/nmi-policy.h"
+#include "../../x86/nmi-policy.h"
 
 /*
  * Reports a system error for every NMI: the board has no status to read.
@@ -27,7 +27,7 @@ uint8_t
 i386_bsp_nmi_reason(void)
 {
 	/* Stands for the system error latch of the PC/AT. */
-	return (uint8_t)AMD64_NMI_REASON_SERR;
+	return (uint8_t)X86_NMI_REASON_SERR;
 }
 
 /*

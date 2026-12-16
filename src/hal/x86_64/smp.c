@@ -17,7 +17,7 @@
 #include "descriptor.h"
 #include "int.h"
 #include "percpu.h"
-#include "nmi-policy.h"
+#include "../x86/nmi-policy.h"
 #include "smp.h"
 #include "space.h"
 #include "task.h"
@@ -27,7 +27,7 @@
 #include "../fatal-guard.h"
 
 /* The two names of "a CPU that cannot be named" must agree. */
-_Static_assert(AMD64_NMI_CPU_UNKNOWN == HAL_FATAL_GUARD_CPU_UNKNOWN,
+_Static_assert(X86_NMI_CPU_UNKNOWN == HAL_FATAL_GUARD_CPU_UNKNOWN,
     "the NMI policy and the fatal guard name an unknown CPU alike");
 
 extern uint8_t amd64_ap_trampoline_start[];
@@ -454,7 +454,7 @@ hal_cpu_panic_all(
 {
 	/* Only broadcast once every secondary can receive the terminal NMI. */
 	if (amd64_smp_panic_available())
-		request_stop(AMD64_NMI_CPU_UNKNOWN);
+		request_stop(X86_NMI_CPU_UNKNOWN);
 
 	/* Gives up the console ownership, which this CPU will never release. */
 	pcat_cons_output_abandon();
@@ -515,7 +515,7 @@ amd64_smp_stop_requested(
 		return 0;
 
 	/* Stops every CPU but the one that asked. */
-	return amd64_nmi_stop_applies(requested, amd64_fatal_cpu_value());
+	return x86_nmi_stop_applies(requested, amd64_fatal_cpu_value());
 }
 
 /*

@@ -62,7 +62,7 @@ KERN_SOURCES += \
 	src/hal/i386/space.c \
 	src/hal/i386/int.c \
 	src/hal/i386/nmi.c \
-	src/hal/x86_64/nmi-policy.c \
+	src/hal/x86/nmi-policy.c \
 	src/hal/i386/cmain.c \
 	src/hal/i386/task.c \
 	src/hal/i386/debug.c \

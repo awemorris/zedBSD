@@ -11,7 +11,7 @@
  * The source is included into this file, so the path runs as it is built;
  * the board's NMI status, the CPU number, the interrupt state and the
  * printing are replaced here, and the shared policy in
- * src/hal/x86_64/nmi-policy.c is the real one.  It checks that:
+ * src/hal/x86/nmi-policy.c is the real one.  It checks that:
  *   - a system error or I/O channel check latch stops the machine and says
  *     where the NMI hit, in ring 0 and in ring 3 alike;
  *   - the latch is acknowledged before the decision;
@@ -37,7 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../src/hal/x86_64/nmi-policy.c"
+#include "../src/hal/x86/nmi-policy.c"
 #include "../src/hal/i386/nmi.c"
 
 #define CHECK(condition)						\
@@ -175,17 +175,17 @@ test_serr_fatal(void)
 	int stopped;
 
 	reset();
-	board_reason = AMD64_NMI_REASON_SERR;
+	board_reason = X86_NMI_REASON_SERR;
 	test_cpu = 1;
 	stopped = take_nmi(0x00123456U, 0x0008U);
 	CHECK(stopped == 1 && fatal_calls == 1);
 	CHECK(printed_has("i386 NMI cpu=1 reason=80 eip=00123456 cs=0008"));
 	CHECK(printed_has("FATAL: i386 NMI: chipset error"));
-	CHECK(clears == 1 && cleared_reason == AMD64_NMI_REASON_SERR);
+	CHECK(clears == 1 && cleared_reason == X86_NMI_REASON_SERR);
 
 	/* The ring it hit does not change the decision. */
 	reset();
-	board_reason = AMD64_NMI_REASON_SERR;
+	board_reason = X86_NMI_REASON_SERR;
 	stopped = take_nmi(0x08048000U, 0x001bU);
 	CHECK(stopped == 1 && printed_has("eip=08048000 cs=001B"));
 }
@@ -195,7 +195,7 @@ static void
 test_iochk_fatal(void)
 {
 	reset();
-	board_reason = (uint8_t)(AMD64_NMI_REASON_IOCHK | 0x03U);
+	board_reason = (uint8_t)(X86_NMI_REASON_IOCHK | 0x03U);
 	CHECK(take_nmi(0x1000U, 0x0008U) == 1);
 	CHECK(fatal_calls == 1 && cleared_reason == board_reason);
 	CHECK(printed_has("reason=43"));
@@ -211,7 +211,7 @@ test_other_noted(void)
 	CHECK(fatal_calls == 0 && printed_length == 0);
 	CHECK(irq_calls == 0 && irq_enabled == 1);
 	CHECK(reason_reads == 1 && clears == 1);
-	CHECK(nmi_slots[0].count == 1 && nmi_slots[0].state == AMD64_NMI_SLOT_FULL);
+	CHECK(nmi_slots[0].count == 1 && nmi_slots[0].state == X86_NMI_SLOT_FULL);
 
 	/* Another NMI before the report is counted and keeps the first record. */
 	CHECK(take_nmi(0x3000U, 0x001bU) == 0);
@@ -251,7 +251,7 @@ test_report_rate(void)
 	const char *at;
 
 	reset();
-	for (index = 0; index < AMD64_NMI_REPORT_EVERY + 1U; index++) {
+	for (index = 0; index < X86_NMI_REPORT_EVERY + 1U; index++) {
 		CHECK(take_nmi(0x4000U + index, 0x0008U) == 0);
 		i386_nmi_report();
 	}
@@ -259,7 +259,7 @@ test_report_rate(void)
 	lines = 0;
 	for (at = printed; (at = strstr(at, "i386: NMI")) != NULL; at++)
 		lines++;
-	CHECK(lines == AMD64_NMI_REPORT_FIRST + 1U);
+	CHECK(lines == X86_NMI_REPORT_FIRST + 1U);
 }
 
 /* T6: a CPU without a slot is not noted, and its report prints nothing. */

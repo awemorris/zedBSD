@@ -22,7 +22,7 @@ mutate() {
 	mkdir -p "$WORK/$id/src/hal/i386" "$WORK/$id/tests"
 	cp "$ROOT/src/hal/i386/"*.h "$ROOT/src/hal/i386/nmi.c" "$WORK/$id/src/hal/i386/"
 	cp "$ROOT/tests/i386-nmi-host-test.c" "$WORK/$id/tests/"
-	ln -sfn "$ROOT/src/hal/x86_64" "$WORK/$id/src/hal/x86_64"
+	ln -sfn "$ROOT/src/hal/x86" "$WORK/$id/src/hal/x86"
 	perl -0pi -e "$expr" "$WORK/$id/src/hal/i386/nmi.c"
 	if cmp -s "$ROOT/src/hal/i386/nmi.c" "$WORK/$id/src/hal/i386/nmi.c"; then
 		echo "$id: NOT APPLIED"
@@ -45,11 +45,11 @@ mutate() {
 }
 
 # M1: a chipset error is only noted.
-mutate M1 's/action == AMD64_NMI_ACTION_FATAL/0/'
+mutate M1 's/action == X86_NMI_ACTION_FATAL/0/'
 # M2: the latch is not acknowledged.
 mutate M2 's/\ti386_bsp_nmi_reason_clear\(reason\);\n//'
 # M3: the NMI is taken as a stop request.
-mutate M3 's/amd64_nmi_action\(0, reason\)/amd64_nmi_action(1, reason)/'
+mutate M3 's/x86_nmi_action\(0, reason\)/x86_nmi_action(1, reason)/'
 # M4: a CPU number out of range is noted.
 mutate M4 's/\tif \(cpu >= I386_NMI_CPU_MAX\)\n\t\treturn;\n//'
 # M5: the NMI path enables interrupts.
@@ -57,9 +57,9 @@ mutate M5 's/(\trecord\.cpu = \(uint32_t\)cpu;)/\thal_irq_enable();\n$1/'
 # M6: the report does not put the interrupt state back.
 mutate M6 's/\tif \(enabled\)\n\t\thal_irq_enable\(\);\n\}/}/'
 # M7: every report is printed.
-mutate M7 's/\t\twanted = amd64_nmi_report_wanted\(number\);/\t\twanted = 1;/'
+mutate M7 's/\t\twanted = x86_nmi_report_wanted\(number\);/\t\twanted = 1;/'
 # M8: the NMI path prints the note itself.
-mutate M8 's/(\tamd64_nmi_note\(&nmi_slots\[cpu\], &record\);)/$1\n\ti386_nmi_report();/'
+mutate M8 's/(\tx86_nmi_note\(&nmi_slots\[cpu\], &record\);)/$1\n\ti386_nmi_report();/'
 # M9: the ring is not reported.
 mutate M9 's/\(uint32_t\)\(record\.cs & 3U\)/0U/'
 # M10: the place is reported wrongly.
