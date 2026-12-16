@@ -2154,6 +2154,99 @@ test_speaker(void)
 	world_free();
 }
 
+/* The state the speaker route keeps: what survives a bind, a power-off and a change of route. */
+static void
+test_speaker_state(void)
+{
+	struct audio_volume volume;
+	unsigned skip;
+
+	volume.left = 100;
+	volume.right = 100;
+	volume.muted = 0;
+	volume.reserved = 0;
+
+	/* A bind sets the route, the port and the speaker levels whatever the structure held. */
+	world_ready();
+	memset(&codec, 0xFF, sizeof(codec));
+	cs42l43_bind(&codec, &bus, 1);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_U32(codec.speaker_left, 0x11B);
+	CHECK_EQ_U32(codec.speaker_right, 0x11B);
+	world_free();
+
+	/* A power-off of a codec that does not answer still forgets the port and the route. */
+	world_ready();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	codec.state = CS42L43_LOST;
+	cs42l43_power_off(&codec);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+	world_free();
+
+	/* From the speaker to both: the port keeps running and is not set up again. */
+	world_ready();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	set_word(0xA024, 0x55);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_BOTH, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xA024), 0x55);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.hp_on, 1);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_BOTH);
+	world_free();
+
+	/* The volume's own mute, set before the route, keeps the speaker silent. */
+	world_ready();
+	volume.muted = 1;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0);
+	world_free();
+
+	/* A level of one channel only, set before the route, silences that channel and not the other. */
+	world_ready();
+	volume.muted = 0;
+	volume.left = 0;
+	volume.right = 100;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+
+	/* A mute and an unmute give the channels back as they were. */
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+	world_free();
+
+	/* A mute with no speaker routed does not touch the transmit inputs. */
+	world_ready();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, NULL), 0);
+	set_word(0xC200, 0x66);
+	set_word(0xC210, 0x67);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x66);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x67);
+	world_free();
+
+	/* A write that fails while the port stops: the error is reported and the port counts as off. */
+	for (skip = 0; skip < 3; skip++) {
+		world_ready();
+		CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+		model.peripheral[0].fail_skip = skip;
+		model.peripheral[0].nak_count = 1;
+		CHECK(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL) != 0);
+		CHECK_EQ_INT(codec.asp_on, 0);
+		CHECK_EQ_INT(fake_locks_held(), 0);
+		world_free();
+	}
+}
+
 /* The reset indicator and the power-off. */
 static void
 test_relid_and_power_off(void)
@@ -2220,6 +2313,7 @@ main(void)
 	test_route();
 	test_volume();
 	test_speaker();
+	test_speaker_state();
 	test_relid_and_power_off();
 	return fake_kern_finish() != 0;
 }
