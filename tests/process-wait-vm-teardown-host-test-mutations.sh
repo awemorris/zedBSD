@@ -36,17 +36,22 @@ build_run() {
 	return 1
 }
 
-# mutate ID OLD NEW: replaces the first OLD (an exact string) with NEW in a
-# copy and runs the test.
+# mutate ID OLD NEW [OLD2 NEW2]: replaces the first OLD (an exact string) with
+# NEW in a copy, and likewise OLD2 with NEW2 when given, and runs the test.
 mutate() {
 	id=$1
 	n=$((n + 1))
-	if ! OLD=$2 NEW=$3 SRC=$SRC OUT=$WORK/$id.c "$PYTHON" -I -c '
+	if ! OLD=$2 NEW=$3 OLD2=${4-} NEW2=${5-} SRC=$SRC OUT=$WORK/$id.c "$PYTHON" -I -c '
 import os
 s = open(os.environ["SRC"]).read()
 if os.environ["OLD"] not in s:
     raise SystemExit(1)
-open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
+s = s.replace(os.environ["OLD"], os.environ["NEW"], 1)
+if os.environ["OLD2"] != "":
+    if os.environ["OLD2"] not in s:
+        raise SystemExit(1)
+    s = s.replace(os.environ["OLD2"], os.environ["NEW2"], 1)
+open(os.environ["OUT"], "w").write(s)
 '; then
 		echo "$id: DID NOT APPLY"
 		survived=$((survived + 1))
@@ -75,6 +80,16 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
 
 build_run base "$SRC" || { echo "unmutated source fails"; cat "$WORK/base.log"; exit 1; }
 
+# The block of the exit that hangs the hook on the space, as the source has it.
+BLOCK='		borrowing = process->vfork_borrowing;
+		if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace &&
+		    !borrowing && !vmspace_is_borrowed(dead_vmspace)) {
+			atomic_store_release(&process->vm_teardown_pending, 1U);
+			process_ref(process);
+			vmspace_set_teardown_hook(dead_vmspace,
+			    process_vm_teardown_done, process);
+		}'
+
 # m1: the exit hangs no hook on the address space.
 mutate m1 '			vmspace_set_teardown_hook(dead_vmspace,
 			    process_vm_teardown_done, process);' '			(void)0;'
@@ -84,19 +99,19 @@ mutate m2 '			process_ref(process);
 # m3: the teardown is not marked pending.
 mutate m3 'atomic_store_release(&process->vm_teardown_pending, 1U);' '(void)0;'
 # m4: a vfork child that borrows its parent'"'"'s space gets a hook too.
-mutate m4 'if (!process->vfork_borrowing) {' 'if (1) {'
+mutate m4 '!borrowing && !vmspace_is_borrowed' '!vmspace_is_borrowed'
 # m5: the wait of a commit does not wait for the teardown.
-mutate m5 '			process_wait_vm_teardown(child);' '			(void)0;'
+mutate m5 '			process_wait_vm_commit(child);' '			(void)0;'
 # m6: process_wait() does not wait for the teardown.
-mutate m6 '	process_wait_vm_teardown(process);
+mutate m6 '	process_wait_vm_commit(process);
 	process_free_mem(process);' '	process_free_mem(process);'
 # m7: the hook leaves the mark pending.
 mutate m7 '	atomic_store_release(&process->vm_teardown_pending, 0U);
 	waitq_wake_all' '	waitq_wake_all'
 # m8: the hook does not wake the waiters.
-mutate m8 '	waitq_wake_all(&process_vm_teardown_waitq);
+mutate m8 '	waitq_wake_all(&process->vm_teardown_waitq);
 
-	spin_unlock_irqrestore(&process_vm_teardown_lock, irq);' '	spin_unlock_irqrestore(&process_vm_teardown_lock, irq);'
+	spin_unlock_irqrestore(&process->vm_teardown_lock, irq);' '	spin_unlock_irqrestore(&process->vm_teardown_lock, irq);'
 # m9: the hook keeps its reference of the process.
 mutate m9 '	process_release(process);
 }
@@ -107,44 +122,80 @@ mutate m9 '	process_release(process);
 /*
  * Waits until the address space'
 # m10: the wait for the teardown does not look at the mark.
-mutate m10 '		if (atomic_load_acquire(&process->vm_teardown_pending) == 0U)
-			break;' '		if (process != NULL)
-			break;'
-# m11: the wait for the teardown sleeps interruptibly.
-mutate m11 '&process_vm_teardown_lock, sequence, 0, 0);' '&process_vm_teardown_lock, sequence, 0, WAITQ_INTERRUPTIBLE);'
-# m12: the space goes to the reaper before the hook is hung on it.
-mutate m12 '		if (!process->vfork_borrowing) {
+mutate m10 'while (atomic_load_acquire(&process->vm_teardown_pending) != 0U) {' 'while (process == NULL) {'
+# m11: the wait for the teardown cannot be ended by a kill.
+mutate m11 'sequence, deadline,
+		    WAITQ_KILLABLE);' 'sequence, deadline,
+		    0);'
+# m11b: the wait for the teardown sleeps interruptibly.
+mutate m11b 'sequence, deadline,
+		    WAITQ_KILLABLE);' 'sequence, deadline,
+		    WAITQ_INTERRUPTIBLE);'
+# m12: the mark and the hook are set after the tree lock is let go (the old order).
+mutate m12 "$BLOCK" '		(void)0;' '		if (borrowing)
+			vmspace_borrow_end(dead_vmspace);' '		if (!process->vfork_borrowing && !vmspace_is_borrowed(dead_vmspace)) {
 			atomic_store_release(&process->vm_teardown_pending, 1U);
 			process_ref(process);
 			vmspace_set_teardown_hook(dead_vmspace,
 			    process_vm_teardown_done, process);
 		}
-		vmspace_put_deferred(dead_vmspace);' '		vmspace_put_deferred(dead_vmspace);
-		if (!process->vfork_borrowing) {
-			atomic_store_release(&process->vm_teardown_pending, 1U);
-			process_ref(process);
-			vmspace_set_teardown_hook(dead_vmspace,
-			    process_vm_teardown_done, process);
-		}'
-# m13: the commit does not take the queued spaces in its own context.
-mutate m13 '			(void)vmspace_reap_pending();
-
-			/*
-			 * The reaper may have taken' '			/*
-			 * The reaper may have taken'
-# m14: process_wait() does not take the queued spaces in its own context.
-mutate m14 '	(void)vmspace_reap_pending();
-	process_wait_vm_teardown(process);' '	process_wait_vm_teardown(process);'
+		if (borrowing)
+			vmspace_borrow_end(dead_vmspace);'
+# m12b: only the mark is set after the lock is let go.
+mutate m12b '			atomic_store_release(&process->vm_teardown_pending, 1U);
+			process_ref(process);' '			process_ref(process);' '		if (borrowing)
+			vmspace_borrow_end(dead_vmspace);' '		atomic_store_release(&process->vm_teardown_pending, 1U);
+		if (borrowing)
+			vmspace_borrow_end(dead_vmspace);'
+# m13: the commit does not ask for the queued space.
+mutate m13 '	(void)vmspace_reap_owned(process_vm_teardown_done, process);
+' ''
+# m14: the commit asks for the queued space even when none is pending.
+mutate m14 '	if (atomic_load_acquire(&process->vm_teardown_pending) == 0U)
+		return;
+	(void)vmspace_reap_owned' '	(void)vmspace_reap_owned'
 # m15: the hook does not take the wait'"'"'s lock for the wakeup.
-mutate m15 '	irq = spin_lock_irqsave(&process_vm_teardown_lock);
+mutate m15 '	irq = spin_lock_irqsave(&process->vm_teardown_lock);
 
 	atomic_store_release(&process->vm_teardown_pending, 0U);' '	irq = 0;
 
 	atomic_store_release(&process->vm_teardown_pending, 0U);'
 # m16: the wait for the teardown sleeps without its lock held.
-mutate m16 '	irq = spin_lock_irqsave(&process_vm_teardown_lock);
-	for (;;) {' '	irq = 0;
-	for (;;) {'
+mutate m16 '	irq = spin_lock_irqsave(&process->vm_teardown_lock);
+	while (' '	irq = 0;
+	while ('
+# m17: a borrower is still counted when it lets go.
+mutate m17 '			vmspace_borrow_end(dead_vmspace);
+		vmspace_put_deferred(dead_vmspace);' '			(void)0;
+		vmspace_put_deferred(dead_vmspace);'
+# m18: a borrower stops being counted after it let go.
+mutate m18 '			vmspace_borrow_end(dead_vmspace);
+		vmspace_put_deferred(dead_vmspace);' '			(void)0;
+		vmspace_put_deferred(dead_vmspace);
+		if (borrowing)
+			vmspace_borrow_end(dead_vmspace);'
+# m19: a kill of the waiter does not end the wait.
+mutate m19 '		if (error == EINTR)
+			break;' '		if (error == EINTR)
+			continue;'
+# m20: a long wait says nothing.
+mutate m20 '			kern_logf("kern: wait' '			if (0) kern_logf("kern: wait'
+# m21: a long wait says so with the lock held.
+mutate m21 '			spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
+			kern_logf' '			kern_logf' '			irq = spin_lock_irqsave(&process->vm_teardown_lock);
+		}' '		}'
+# m22: a long wait is given up when its time is out.
+mutate m22 '		if (error == ETIMEDOUT) {
+			deadline = 0;' '		if (error == ETIMEDOUT) {
+			break;
+			deadline = 0;'
+# m23: a long wait goes on with the same deadline.
+mutate m23 '			deadline = 0;
+			spin_unlock' '			spin_unlock'
+# m24: the wait has no time limit for the first sleep.
+mutate m24 'deadline = sched_ticks() + kern_ms_to_ticks(PROCESS_VM_TEARDOWN_REPORT_MS);' 'deadline = 0;'
+# m25: the mark stays set when the space has a borrower.
+mutate m25 '&& !vmspace_is_borrowed(dead_vmspace)) {' ') {'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

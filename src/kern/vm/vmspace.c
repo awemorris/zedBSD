@@ -302,6 +302,42 @@ vmspace_set_teardown_hook(
 }
 
 /*
+ * Counts a vfork child that runs on this space.
+ */
+void
+vmspace_borrow_begin(
+	struct vmspace *vm)
+{
+	if (vm == NULL || vm == &kernel_vmspace)
+		return;
+	(void)atomic_fetch_add_relaxed(&vm->borrowers, 1U);
+}
+
+/*
+ * Ends the count of a vfork child that no longer runs on this space.
+ */
+void
+vmspace_borrow_end(
+	struct vmspace *vm)
+{
+	if (vm == NULL || vm == &kernel_vmspace)
+		return;
+	(void)atomic_raw_fetch_add_relaxed(&vm->borrowers.value, (unsigned)-1);
+}
+
+/*
+ * Reports whether a vfork child still runs on this space.
+ */
+int
+vmspace_is_borrowed(
+	struct vmspace *vm)
+{
+	if (vm == NULL || vm == &kernel_vmspace)
+		return 0;
+	return atomic_load_acquire(&vm->borrowers) != 0U;
+}
+
+/*
  * Installs the callback that wakes the reaper when a vmspace is queued.
  */
 void
@@ -333,38 +369,97 @@ vmspace_set_reaper_notify(
 }
 
 /*
+ * Takes the first queued address space off the queue, or NULL.
+ */
+static struct vmspace *
+vmspace_reap_take_first(
+	void)
+{
+	struct vmspace *vm;
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&vmspace_reap_lock);
+
+	vm = vmspace_reap_head;
+	if (vm != NULL) {
+		vmspace_reap_head = vm->reap_next;
+		if (vmspace_reap_head == NULL)
+			vmspace_reap_tail = NULL;
+		vm->reap_next = NULL;
+	}
+
+	spin_unlock_irqrestore(&vmspace_reap_lock, irq);
+
+	return vm;
+}
+
+/*
  * Destroys every vmspace queued for the reaper and counts them.
+ *
+ * It takes one space off the queue at a time, so a wait that wants its own
+ * child's space finds it queued until this reaches it, and does not wait for
+ * the destruction of the spaces taken before it.
  */
 unsigned
 vmspace_reap_pending(
 	void)
 {
-	struct vmspace *list;
+	struct vmspace *vm;
 	unsigned count;
-	unsigned long irq;
-	struct vmspace *next;
 
 	count = 0;
 
-	/* Takes the whole queue, then destroys each entry unlocked. */
-	irq = spin_lock_irqsave(&vmspace_reap_lock);
-
-	list = vmspace_reap_head;
-	vmspace_reap_head = NULL;
-	vmspace_reap_tail = NULL;
-
-	spin_unlock_irqrestore(&vmspace_reap_lock, irq);
-
-	/* Destroys every queued address space outside the queue lock. */
-	while (list != NULL) {
-		next = list->reap_next;
-		list->reap_next = NULL;
-		vmspace_destroy(list);
-		list = next;
+	/* Destroys each queued address space outside the queue lock. */
+	for (;;) {
+		vm = vmspace_reap_take_first();
+		if (vm == NULL)
+			break;
+		vmspace_destroy(vm);
 		count++;
 	}
 
 	return count;
+}
+
+/*
+ * Destroys the queued address space that carries the given hook and
+ * argument, in the caller's context.
+ */
+unsigned
+vmspace_reap_owned(
+	void (*hook)(void *),
+	void *argument)
+{
+	struct vmspace *previous;
+	struct vmspace *vm;
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&vmspace_reap_lock);
+
+	previous = NULL;
+	for (vm = vmspace_reap_head; vm != NULL; vm = vm->reap_next) {
+		if (vm->teardown_hook == hook &&
+		    vm->teardown_argument == argument)
+			break;
+		previous = vm;
+	}
+	if (vm != NULL) {
+		if (previous != NULL)
+			previous->reap_next = vm->reap_next;
+		else
+			vmspace_reap_head = vm->reap_next;
+		if (vmspace_reap_tail == vm)
+			vmspace_reap_tail = previous;
+		vm->reap_next = NULL;
+	}
+
+	spin_unlock_irqrestore(&vmspace_reap_lock, irq);
+
+	if (vm == NULL)
+		return 0;
+	vmspace_destroy(vm);
+
+	return 1;
 }
 
 /*

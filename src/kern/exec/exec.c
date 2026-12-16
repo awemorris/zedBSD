@@ -1525,6 +1525,7 @@ process_exec_file(
 {
 	struct vmspace *new_vm;
 	struct vmspace *old_vm;
+	int was_borrowing;
 	struct exec_target target;
 	struct ucred *access_cred;
 	struct ucred *prospective_cred;
@@ -1741,13 +1742,19 @@ process_exec_file(
 
 	old_vm = process->vmspace;
 	process->vmspace = new_vm;
+	was_borrowing = process->vfork_borrowing;
 	process->vfork_borrowing = 0;
 	process->auxv_address = auxv_address;
 	process->auxv_size = auxv_size;
 
 	spin_unlock_irqrestore(&process->lock, process_irq);
 
-	/* A vfork child no longer uses its parent's address space. */
+	/*
+	 * A vfork child no longer uses its parent's address space: it stops
+	 * being counted as a borrower before it drops its reference below.
+	 */
+	if (was_borrowing)
+		vmspace_borrow_end(old_vm);
 	process_vfork_release(process);
 
 	/* The new address space is the process's now, not this function's to free. */

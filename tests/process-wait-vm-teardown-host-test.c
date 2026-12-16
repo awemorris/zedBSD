@@ -20,18 +20,24 @@
  * It checks that:
  *   - the end of the last thread of an ordinary process marks the teardown
  *     as pending, holds a reference of the process for the hook, and hangs
- *     the hook on the address space before the space is handed to the
- *     reaper;
+ *     the hook on the address space before the process is a zombie that a
+ *     parent can see (the point where the waiters are woken and the SIGCHLD
+ *     is sent), and before the space is handed to the reaper;
  *   - a vfork child that never execed, which only borrows its parent's
- *     space, gets no hook and no pending mark;
+ *     space, and a process whose space is lent to a vfork child, get no
+ *     hook and no pending mark, and the borrower stops being counted before
+ *     it drops its reference;
  *   - the hook clears the mark, wakes the waiters once and drops its
  *     reference once, without a lock held on return;
  *   - the wait for the teardown returns at once when nothing is pending,
- *     sleeps while it is pending with its lock held, and goes on sleeping
- *     after a wakeup that left it pending;
+ *     sleeps while it is pending with its lock held and a kill ends the
+ *     sleep, says so once after ten seconds, and goes on sleeping after a
+ *     wakeup that left it pending;
  *   - process_wait_commit() and process_wait() return only after the hook
- *     ran, and after the queued address spaces were taken in their own
- *     context.
+ *     ran, after the child's own queued space was taken in their own
+ *     context; a kill of the waiter ends the wait with the child reaped;
+ *     a space destroyed by a synchronous put before the wait looks costs
+ *     the wait nothing.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -176,37 +182,99 @@ vmspace_put_deferred(struct vmspace *vm)
 	put_deferred_vm = vm;
 }
 
+/* The process whose space the cases tear down. */
+static struct process *expected_owner;
+
+/* The space's borrowers, as the vmspace stand-ins count them. */
+static int space_lent;		/* the space has a borrower: is_borrowed says so */
+static unsigned borrow_end_count;
+static unsigned borrow_end_at;
+static struct vmspace *borrow_end_vm;
+
+int
+vmspace_is_borrowed(struct vmspace *vm)
+{
+	(void)vm;
+	return space_lent;
+}
+
+void
+vmspace_borrow_end(struct vmspace *vm)
+{
+	borrow_end_count++;
+	borrow_end_at = tick();
+	borrow_end_vm = vm;
+}
+
+void vmspace_borrow_begin(struct vmspace *vm) { (void)vm; }
+
 /* The reaper's work a parent does in its own context, and what it does. */
 static unsigned reap_calls;
 static unsigned reap_at;
 static int reap_runs_hook;	/* the queue held the space, and it is destroyed here */
 
 unsigned
-vmspace_reap_pending(void)
+vmspace_reap_owned(void (*hook)(void *), void *argument)
 {
 	reap_calls++;
 	reap_at = tick();
+	CHECK(!locks_held());
+	CHECK(hook == process_vm_teardown_done);
+	CHECK(argument == expected_owner);
 	if (reap_runs_hook && hook_function != NULL) {
 		hook_calls++;
 		hook_at = tick();
-		CHECK(!locks_held());
 		hook_function(hook_argument);
 		return 1;
 	}
 	return 0;
 }
 
-/* The wait queue: wakes counted, and a sleep that runs the scripted reaper. */
+unsigned vmspace_reap_pending(void) { return 0; }
+
+/* The log: counted, and never written with a lock held. */
+static unsigned log_count;
+
+void
+kern_logf(const char *format, ...)
+{
+	(void)format;
+	CHECK(!locks_held());
+	log_count++;
+}
+
+/*
+ * The wait queues: wakes counted, and a sleep that runs the scripted reaper.
+ *
+ * The first wake of the parent's children is the exit's publication of the
+ * zombie to the waiters: what the child looked like at that moment is kept.
+ */
 static unsigned teardown_wakes;
 static unsigned other_wakes;
+static unsigned publish_wakes;
+static int publish_zombie;
+static unsigned publish_pending;
+static unsigned publish_hook_count;
+static unsigned publish_ref_count;
+static struct process *publish_child;
 
 void
 waitq_wake_all(struct wait_queue *queue)
 {
-	if (queue == &process_vm_teardown_waitq) {
-		CHECK(lock_is_held(&process_vm_teardown_lock));
+	if (queue == &expected_owner->vm_teardown_waitq) {
+		CHECK(lock_is_held(&expected_owner->vm_teardown_lock));
 		teardown_wakes++;
 		queue->sequence++;
+	} else if (publish_child != NULL &&
+	    queue == &publish_child->parent->child_waitq) {
+		if (publish_wakes == 0) {
+			publish_zombie = publish_child->state == PROCESS_ZOMBIE;
+			publish_pending = atomic_load_acquire(
+			    &publish_child->vm_teardown_pending);
+			publish_hook_count = hook_set_count;
+			publish_ref_count = refcount_load(&publish_child->refs);
+		}
+		publish_wakes++;
 	} else {
 		other_wakes++;
 	}
@@ -222,25 +290,39 @@ waitq_sequence(const struct wait_queue *queue)
 static unsigned sleep_count;
 static unsigned sleep_at[SLEEP_SLOTS];
 static unsigned sleep_flags[SLEEP_SLOTS];
+static uint64_t sleep_deadline[SLEEP_SLOTS];
 static int sleep_lock_held[SLEEP_SLOTS];
 static int sleep_queue_ok[SLEEP_SLOTS];
 static unsigned sleep_runs_hook_at = 1;	/* the sleep, counted from one, that destroys the space */
+static unsigned sleep_killed_at;	/* the sleep that a kill ends, or zero */
+static unsigned sleep_timeout_at;	/* the sleep that its deadline ends, or zero */
 
 int
 waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
     uint64_t observed, uint64_t deadline, unsigned flags)
 {
-	(void)deadline;
 	CHECK(sleep_count < SLEEP_SLOTS);
 	sleep_at[sleep_count] = tick();
 	sleep_flags[sleep_count] = flags;
+	sleep_deadline[sleep_count] = deadline;
 	sleep_lock_held[sleep_count] = lock_is_held(lock);
-	sleep_queue_ok[sleep_count] = queue == &process_vm_teardown_waitq;
+	sleep_queue_ok[sleep_count] = queue == &expected_owner->vm_teardown_waitq &&
+	    lock == &expected_owner->vm_teardown_lock;
 	sleep_count++;
 
 	/* A wakeup that came since the sequence was read ends the sleep. */
 	if (observed != queue->sequence)
 		return EAGAIN;
+
+	/* A kill of the sleeping thread ends the sleep with no wakeup. */
+	if (sleep_count == sleep_killed_at)
+		return EINTR;
+
+	/* The deadline passes with no wakeup. */
+	if (sleep_count == sleep_timeout_at) {
+		CHECK(deadline != 0);
+		return ETIMEDOUT;
+	}
 
 	/* The lock is let go while asleep, and the reaper finishes meanwhile. */
 	spin_unlock_irqrestore(lock, 0);
@@ -271,9 +353,26 @@ int signal_send_process(struct process *process, int signo)
 void
 signal_discard_process(struct process *process, sigset_t set)
 { (void)process; (void)set; }
-int signal_send_process_info(struct process *process, int signo,
+static unsigned sigchld_count;
+static int sigchld_zombie;
+static unsigned sigchld_pending;
+static unsigned sigchld_hook_count;
+
+int
+signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
-{ (void)process; (void)signo; (void)info; return 0; }
+{
+	(void)info;
+	if (signo == SIGCHLD && publish_child != NULL &&
+	    process == publish_child->parent) {
+		sigchld_count++;
+		sigchld_zombie = publish_child->state == PROCESS_ZOMBIE;
+		sigchld_pending = atomic_load_acquire(
+		    &publish_child->vm_teardown_pending);
+		sigchld_hook_count = hook_set_count;
+	}
+	return 0;
+}
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
 void thread_ref(struct thread *thread) { (void)thread; }
 void thread_release(struct thread *thread) { (void)thread; }
@@ -439,8 +538,10 @@ world_init(void)
 	fixture_adopt(&parent_fx.process, &child_fx.process);
 	child_fx.process.vmspace = &fake_vmspace;
 	child_fx.thread.state = THREAD_ZOMBIE;
-	process_vm_teardown_waitq.sequence = 1;
+	child_fx.process.vm_teardown_waitq.sequence = 1;
 	atomic_store_release(&child_fx.process.vm_teardown_pending, 0U);
+	expected_owner = &child_fx.process;
+	publish_child = &child_fx.process;
 
 	order_counter = 0;
 	hook_set_count = 0;
@@ -458,8 +559,24 @@ world_init(void)
 	reap_runs_hook = 0;
 	teardown_wakes = 0;
 	other_wakes = 0;
+	publish_wakes = 0;
+	publish_zombie = 0;
+	publish_pending = 0;
+	publish_hook_count = 0;
+	publish_ref_count = 0;
+	sigchld_count = 0;
+	sigchld_zombie = 0;
+	sigchld_pending = 0;
+	sigchld_hook_count = 0;
+	space_lent = 0;
+	borrow_end_count = 0;
+	borrow_end_at = 0;
+	borrow_end_vm = NULL;
+	log_count = 0;
 	sleep_count = 0;
 	sleep_runs_hook_at = 1;
+	sleep_killed_at = 0;
+	sleep_timeout_at = 0;
 	join_calls = 0;
 	free_count = 0;
 	current_thread = NULL;
@@ -493,6 +610,28 @@ test_retire_sets_hook(void)
 	CHECK(put_deferred_count == 1);
 	CHECK(put_deferred_vm == &fake_vmspace);
 	CHECK(hook_set_at < put_deferred_at);
+	CHECK(borrow_end_count == 0);
+}
+
+/*
+ * The parent finds the zombie, and is told of it, only once the mark, the
+ * reference and the hook are in place: a parent that wakes on the zombie and
+ * reaps it at once finds the teardown pending.
+ */
+static void
+test_pending_when_zombie_published(void)
+{
+	world_init();
+	retire_child();
+	CHECK(sigchld_count == 1);
+	CHECK(sigchld_zombie);
+	CHECK(sigchld_pending == 1U);
+	CHECK(sigchld_hook_count == 1);
+	CHECK(publish_wakes >= 1);
+	CHECK(publish_zombie);
+	CHECK(publish_pending == 1U);
+	CHECK(publish_hook_count == 1);
+	CHECK(publish_ref_count == 3U);
 }
 
 /* A vfork child that never execed borrows its parent's space: no hook. */
@@ -508,7 +647,31 @@ test_retire_vfork_child_no_hook(void)
 	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
 	CHECK(refs_of(&child_fx.process) == refs_before);
 	CHECK(hook_set_count == 0);
+	CHECK(publish_pending == 0U);
 	CHECK(put_deferred_count == 1);
+
+	/* The borrower is not counted any more by the time it lets go. */
+	CHECK(borrow_end_count == 1);
+	CHECK(borrow_end_vm == &fake_vmspace);
+	CHECK(borrow_end_at < put_deferred_at);
+}
+
+/* A space lent to a vfork child that is still running: no hook, no mark. */
+static void
+test_retire_lent_space_no_hook(void)
+{
+	unsigned refs_before;
+
+	world_init();
+	space_lent = 1;
+	refs_before = refs_of(&child_fx.process);
+	retire_child();
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
+	CHECK(refs_of(&child_fx.process) == refs_before);
+	CHECK(hook_set_count == 0);
+	CHECK(publish_pending == 0U);
+	CHECK(put_deferred_count == 1);
+	CHECK(borrow_end_count == 0);
 }
 
 /* The hook clears the mark, wakes once and drops its reference once. */
@@ -549,9 +712,20 @@ test_wait_sleeps_until_hook(void)
 	CHECK(sleep_count == 1);
 	CHECK(sleep_lock_held[0]);
 	CHECK(sleep_queue_ok[0]);
-	CHECK(sleep_flags[0] == 0);
 	CHECK(hook_calls == 1);
 	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
+	CHECK(log_count == 0);
+}
+
+/* The sleep ends on a kill and on nothing else a signal brings. */
+static void
+test_wait_sleep_is_killable(void)
+{
+	world_init();
+	retire_child();
+	process_wait_vm_teardown(&child_fx.process);
+	CHECK(sleep_count == 1);
+	CHECK(sleep_flags[0] == WAITQ_KILLABLE);
 }
 
 /* A wakeup that leaves it pending ends the sleep, and the wait sleeps again. */
@@ -561,7 +735,7 @@ test_wait_sleeps_again(void)
 	world_init();
 	retire_child();
 	sleep_runs_hook_at = 3;
-	process_vm_teardown_waitq.sequence = 1;
+	child_fx.process.vm_teardown_waitq.sequence = 1;
 	process_wait_vm_teardown(&child_fx.process);
 	CHECK(sleep_count == 3);
 	CHECK(hook_calls == 1);
@@ -569,7 +743,47 @@ test_wait_sleeps_again(void)
 	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
 }
 
-/* A wait that reaps a child waits for the space, after taking the queue. */
+/*
+ * A wait that a kill ends returns, with the mark still set and nothing
+ * logged: the sleep is not retried.
+ */
+static void
+test_wait_ended_by_kill(void)
+{
+	world_init();
+	retire_child();
+	sleep_killed_at = 1;
+	process_wait_vm_teardown(&child_fx.process);
+	CHECK(!locks_held());
+	CHECK(sleep_count == 1);
+	CHECK(hook_calls == 0);
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 1U);
+	CHECK(log_count == 0);
+}
+
+/*
+ * The wait says so once after ten seconds, with no lock held, and then sleeps
+ * with no deadline until the hook runs.
+ */
+static void
+test_wait_reports_long_wait(void)
+{
+	world_init();
+	retire_child();
+	sleep_timeout_at = 1;
+	sleep_runs_hook_at = 2;
+	process_wait_vm_teardown(&child_fx.process);
+	CHECK(!locks_held());
+	CHECK(sleep_count == 2);
+	CHECK(sleep_deadline[0] == 10000);
+	CHECK(sleep_deadline[1] == 0);
+	CHECK(sleep_lock_held[1]);
+	CHECK(log_count == 1);
+	CHECK(hook_calls == 1);
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
+}
+
+/* A wait that reaps a child waits for the space, after taking its own. */
 static void
 test_commit_waits_for_teardown(void)
 {
@@ -584,7 +798,7 @@ test_commit_waits_for_teardown(void)
 	CHECK(pid == 30);
 	CHECK(event.kind == PROCESS_WAIT_EXITED);
 
-	/* The reaper has not taken the space yet: the wait does. */
+	/* The reaper has not taken the space yet: the wait asks for it. */
 	CHECK(process_wait_commit(&event) == 0);
 	committed_at = tick();
 	CHECK(!locks_held());
@@ -600,7 +814,7 @@ test_commit_waits_for_teardown(void)
 	current_thread = NULL;
 }
 
-/* The queue was taken here and the space is destroyed here: no sleep. */
+/* The space is queued and destroyed here: no sleep. */
 static void
 test_commit_no_sleep_when_done_here(void)
 {
@@ -632,7 +846,72 @@ test_commit_vfork_child_no_wait(void)
 	CHECK(process_wait_select(&parent_fx.process, 30, 0, &event) == 30);
 	CHECK(process_wait_commit(&event) == 0);
 	CHECK(sleep_count == 0);
+	CHECK(reap_calls == 0);
 	CHECK(hook_calls == 0);
+	current_thread = NULL;
+}
+
+/* The same for a process whose space is lent to a running vfork child. */
+static void
+test_commit_lent_space_no_wait(void)
+{
+	struct process_wait_event event;
+
+	world_init();
+	space_lent = 1;
+	retire_child();
+	current_thread = &parent_fx.thread;
+	CHECK(process_wait_select(&parent_fx.process, 30, 0, &event) == 30);
+	CHECK(process_wait_commit(&event) == 0);
+	CHECK(sleep_count == 0);
+	CHECK(reap_calls == 0);
+	current_thread = NULL;
+}
+
+/*
+ * A wait that a kill ends still reports the child: the child is reaped and
+ * its status is not lost.
+ */
+static void
+test_commit_ended_by_kill_reaps(void)
+{
+	struct process_wait_event event;
+
+	world_init();
+	retire_child();
+	sleep_killed_at = 1;
+	current_thread = &parent_fx.thread;
+	CHECK(process_wait_select(&parent_fx.process, 30, 0, &event) == 30);
+	CHECK(process_wait_commit(&event) == 0);
+	CHECK(!locks_held());
+	CHECK(sleep_count == 1);
+	CHECK(hook_calls == 0);
+	CHECK(!has_child(&parent_fx.process, &child_fx.process));
+	CHECK(child_fx.process.state == PROCESS_DEAD);
+	current_thread = NULL;
+}
+
+/*
+ * The last reference was dropped by a synchronous put (exec, ptrace, ps) and
+ * the hook ran before the wait looked: the wait costs nothing.
+ */
+static void
+test_commit_space_destroyed_by_sync_put(void)
+{
+	struct process_wait_event event;
+
+	world_init();
+	retire_child();
+	CHECK(!locks_held());
+	hook_function(hook_argument);
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
+	current_thread = &parent_fx.thread;
+	CHECK(process_wait_select(&parent_fx.process, 30, 0, &event) == 30);
+	CHECK(process_wait_commit(&event) == 0);
+	CHECK(sleep_count == 0);
+	CHECK(reap_calls == 0);
+	CHECK(!has_child(&parent_fx.process, &child_fx.process));
+	CHECK(child_fx.process.state == PROCESS_DEAD);
 	current_thread = NULL;
 }
 
@@ -662,14 +941,22 @@ int
 main(void)
 {
 	test_retire_sets_hook();
+	test_pending_when_zombie_published();
 	test_retire_vfork_child_no_hook();
+	test_retire_lent_space_no_hook();
 	test_hook_effect();
 	test_wait_nothing_pending();
 	test_wait_sleeps_until_hook();
+	test_wait_sleep_is_killable();
 	test_wait_sleeps_again();
+	test_wait_ended_by_kill();
+	test_wait_reports_long_wait();
 	test_commit_waits_for_teardown();
 	test_commit_no_sleep_when_done_here();
 	test_commit_vfork_child_no_wait();
+	test_commit_lent_space_no_wait();
+	test_commit_ended_by_kill_reaps();
+	test_commit_space_destroyed_by_sync_put();
 	test_process_wait_waits_for_teardown();
 	printf("process-wait-vm-teardown-host-test: PASS\n");
 	return 0;

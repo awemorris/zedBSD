@@ -295,6 +295,11 @@ void vmspace_put_deferred(struct vmspace *vmspace) { (void)vmspace; }
 void vmspace_set_teardown_hook(struct vmspace *vmspace, void (*hook)(void *),
     void *argument)
 { (void)vmspace; (void)hook; (void)argument; }
+void vmspace_borrow_begin(struct vmspace *vmspace) { (void)vmspace; }
+void vmspace_borrow_end(struct vmspace *vmspace) { (void)vmspace; }
+int vmspace_is_borrowed(struct vmspace *vmspace) { (void)vmspace; return 0; }
+unsigned vmspace_reap_owned(void (*hook)(void *), void *argument)
+{ (void)hook; (void)argument; return 0; }
 void sched_notify_task(hal_task_t task) { (void)task; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
@@ -348,6 +353,7 @@ UNUSED_STUB(thread_wait);
 UNUSED_STUB(vmspace_fork);
 UNUSED_STUB(vmspace_reap_pending);
 UNUSED_STUB(vmspace_ref);
+UNUSED_STUB(kern_logf);
 UNUSED_STUB(vmspace_set_reaper_notify);
 UNUSED_STUB(vm_object_retire_pending);
 UNUSED_STUB(vm_object_set_retire_notify);

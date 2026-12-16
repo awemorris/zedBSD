@@ -68,8 +68,11 @@ enum lock_rank {
 	/* The random pool: taken from the timer tick, wakes the scheduler. */
 	LOCK_RANK_RANDOM = 147,
 	/*
-	 * Leaf: where wait sleeps for a child's address space to be destroyed;
-	 * the destroy wakes it from the reaper with no other lock held.
+	 * Leaf, one in each process: where wait sleeps for the child's address
+	 * space to be destroyed.  The end of the space takes it with no other
+	 * lock held, in whatever context destroys the space: the reaper, a
+	 * parent's wait, or any thread that drops the last reference with
+	 * vmspace_put().
 	 */
 	LOCK_RANK_PROCESS_VM_TEARDOWN = 148,
 	LOCK_RANK_SCHEDULER = 200,
