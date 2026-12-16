@@ -292,6 +292,9 @@ void cwdinfo_release(struct cwdinfo *cwd) { (void)cwd; }
 void cred_release(struct ucred *cred) { (void)cred; }
 void vmspace_put(struct vmspace *vmspace) { (void)vmspace; }
 void vmspace_put_deferred(struct vmspace *vmspace) { (void)vmspace; }
+void vmspace_set_teardown_hook(struct vmspace *vmspace, void (*hook)(void *),
+    void *argument)
+{ (void)vmspace; (void)hook; (void)argument; }
 void sched_notify_task(hal_task_t task) { (void)task; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)

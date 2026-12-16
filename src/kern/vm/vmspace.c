@@ -285,6 +285,23 @@ vmspace_put_deferred(
 }
 
 /*
+ * Registers the function that runs once the space has been destroyed.
+ */
+void
+vmspace_set_teardown_hook(
+	struct vmspace *vm,
+	void (*hook)(void *),
+	void *argument)
+{
+	if (vm == NULL || vm == &kernel_vmspace)
+		return;
+
+	/* The caller's own reference keeps the space from being destroyed meanwhile. */
+	vm->teardown_hook = hook;
+	vm->teardown_argument = argument;
+}
+
+/*
  * Installs the callback that wakes the reaper when a vmspace is queued.
  */
 void
@@ -393,6 +410,8 @@ vmspace_destroy(
 {
 	struct vm_region *region;
 	struct vm_page *page;
+	void (*hook)(void *);
+	void *hook_argument;
 
 	/* Takes the regions off one at a time, freeing each outside the lock. */
 	vm_metadata_enter();
@@ -448,6 +467,12 @@ vmspace_destroy(
 	/* Leaves the lock. */
 	vm_metadata_leave();
 
+	/* Takes the hook before the record goes, and tells its owner. */
+	hook = vm->teardown_hook;
+	hook_argument = vm->teardown_argument;
+
 	/* Frees the address space itself. */
 	kern_free(vm);
+	if (hook != NULL)
+		hook(hook_argument);
 }

@@ -67,6 +67,11 @@ enum lock_rank {
 	LOCK_RANK_IRQ_TABLE = 146,
 	/* The random pool: taken from the timer tick, wakes the scheduler. */
 	LOCK_RANK_RANDOM = 147,
+	/*
+	 * Leaf: where wait sleeps for a child's address space to be destroyed;
+	 * the destroy wakes it from the reaper with no other lock held.
+	 */
+	LOCK_RANK_PROCESS_VM_TEARDOWN = 148,
 	LOCK_RANK_SCHEDULER = 200,
 	LOCK_RANK_KLOG = 250
 };

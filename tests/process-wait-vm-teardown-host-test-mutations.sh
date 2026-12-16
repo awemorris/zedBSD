@@ -1,0 +1,150 @@
+#!/bin/sh
+# Mutation check of tests/process-wait-vm-teardown-host-test.c.
+#
+#   sh tests/process-wait-vm-teardown-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of src/kern/proc/process.c; the
+# test, built against the copy, must FAIL (its log holds a "FAIL" line; a
+# build that fails does not count as killed).  Prints `mN: KILLED (the check)`
+# or `mN: SURVIVED` and a last line with the count; exits 1 if any mutation
+# survived, did not apply, or did not build.  The unmutated source must PASS
+# first.  The tree's source is not changed.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+SRC=$ROOT/src/kern/proc/process.c
+WORK=${1:-$ROOT/build/tmp/process-wait-vm-teardown-mut}
+CC=${CC:-clang}
+PYTHON=${PYTHON:-/usr/bin/python3}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+survived=0
+n=0
+
+# build_run NAME SOURCE: builds the test against SOURCE and runs it.  Returns
+# 0 if it passes, 1 if it fails, 2 if it does not build.
+build_run() {
+	$CC -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
+		-isystem "$($CC -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
+		-DKERN_TEST_CHECKPOINTS -DKERN_PROCESS_TEST \
+		-DPROCESS_WAIT_VM_TEARDOWN_TEST_SOURCE="\"$2\"" \
+		-I"$ROOT/src/kern/proc" -I"$ROOT/include" \
+		-I"$ROOT/include/libc" -I"$ROOT/src" \
+		"$ROOT/tests/process-wait-vm-teardown-host-test.c" \
+		-o "$WORK/$1" >"$WORK/$1.log" 2>&1 || return 2
+	timeout 60 "$WORK/$1" >>"$WORK/$1.log" 2>&1 && return 0
+	return 1
+}
+
+# mutate ID OLD NEW: replaces the first OLD (an exact string) with NEW in a
+# copy and runs the test.
+mutate() {
+	id=$1
+	n=$((n + 1))
+	if ! OLD=$2 NEW=$3 SRC=$SRC OUT=$WORK/$id.c "$PYTHON" -I -c '
+import os
+s = open(os.environ["SRC"]).read()
+if os.environ["OLD"] not in s:
+    raise SystemExit(1)
+open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
+'; then
+		echo "$id: DID NOT APPLY"
+		survived=$((survived + 1))
+		return
+	fi
+	build_run "$id" "$WORK/$id.c"
+	case $? in
+	0)
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+		;;
+	1)
+		if grep -q '^FAIL ' "$WORK/$id.log"; then
+			echo "$id: KILLED ($(grep -m1 '^FAIL ' "$WORK/$id.log"))"
+		else
+			echo "$id: FAILED WITHOUT A CHECK"
+			survived=$((survived + 1))
+		fi
+		;;
+	*)
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+		;;
+	esac
+}
+
+build_run base "$SRC" || { echo "unmutated source fails"; cat "$WORK/base.log"; exit 1; }
+
+# m1: the exit hangs no hook on the address space.
+mutate m1 '			vmspace_set_teardown_hook(dead_vmspace,
+			    process_vm_teardown_done, process);' '			(void)0;'
+# m2: the hook is hung without a reference of the process for it.
+mutate m2 '			process_ref(process);
+			vmspace_set_teardown_hook' '			vmspace_set_teardown_hook'
+# m3: the teardown is not marked pending.
+mutate m3 'atomic_store_release(&process->vm_teardown_pending, 1U);' '(void)0;'
+# m4: a vfork child that borrows its parent'"'"'s space gets a hook too.
+mutate m4 'if (!process->vfork_borrowing) {' 'if (1) {'
+# m5: the wait of a commit does not wait for the teardown.
+mutate m5 '			process_wait_vm_teardown(child);' '			(void)0;'
+# m6: process_wait() does not wait for the teardown.
+mutate m6 '	process_wait_vm_teardown(process);
+	process_free_mem(process);' '	process_free_mem(process);'
+# m7: the hook leaves the mark pending.
+mutate m7 '	atomic_store_release(&process->vm_teardown_pending, 0U);
+	waitq_wake_all' '	waitq_wake_all'
+# m8: the hook does not wake the waiters.
+mutate m8 '	waitq_wake_all(&process_vm_teardown_waitq);
+
+	spin_unlock_irqrestore(&process_vm_teardown_lock, irq);' '	spin_unlock_irqrestore(&process_vm_teardown_lock, irq);'
+# m9: the hook keeps its reference of the process.
+mutate m9 '	process_release(process);
+}
+
+/*
+ * Waits until the address space' '}
+
+/*
+ * Waits until the address space'
+# m10: the wait for the teardown does not look at the mark.
+mutate m10 '		if (atomic_load_acquire(&process->vm_teardown_pending) == 0U)
+			break;' '		if (process != NULL)
+			break;'
+# m11: the wait for the teardown sleeps interruptibly.
+mutate m11 '&process_vm_teardown_lock, sequence, 0, 0);' '&process_vm_teardown_lock, sequence, 0, WAITQ_INTERRUPTIBLE);'
+# m12: the space goes to the reaper before the hook is hung on it.
+mutate m12 '		if (!process->vfork_borrowing) {
+			atomic_store_release(&process->vm_teardown_pending, 1U);
+			process_ref(process);
+			vmspace_set_teardown_hook(dead_vmspace,
+			    process_vm_teardown_done, process);
+		}
+		vmspace_put_deferred(dead_vmspace);' '		vmspace_put_deferred(dead_vmspace);
+		if (!process->vfork_borrowing) {
+			atomic_store_release(&process->vm_teardown_pending, 1U);
+			process_ref(process);
+			vmspace_set_teardown_hook(dead_vmspace,
+			    process_vm_teardown_done, process);
+		}'
+# m13: the commit does not take the queued spaces in its own context.
+mutate m13 '			(void)vmspace_reap_pending();
+
+			/*
+			 * The reaper may have taken' '			/*
+			 * The reaper may have taken'
+# m14: process_wait() does not take the queued spaces in its own context.
+mutate m14 '	(void)vmspace_reap_pending();
+	process_wait_vm_teardown(process);' '	process_wait_vm_teardown(process);'
+# m15: the hook does not take the wait'"'"'s lock for the wakeup.
+mutate m15 '	irq = spin_lock_irqsave(&process_vm_teardown_lock);
+
+	atomic_store_release(&process->vm_teardown_pending, 0U);' '	irq = 0;
+
+	atomic_store_release(&process->vm_teardown_pending, 0U);'
+# m16: the wait for the teardown sleeps without its lock held.
+mutate m16 '	irq = spin_lock_irqsave(&process_vm_teardown_lock);
+	for (;;) {' '	irq = 0;
+	for (;;) {'
+
+echo "survived: $survived of $n"
+[ "$survived" -eq 0 ]

@@ -123,6 +123,13 @@ struct process {
 	unsigned vfork_borrowing;
 
 	/*
+	 * Nonzero from the moment the last thread gives the address space to
+	 * the reaper until that space is destroyed and its commit is
+	 * returned.  Wait does not report the child before it is zero.
+	 */
+	atomic_uint_t vm_teardown_pending;
+
+	/*
 	 * Stop notification is committed only after all live threads
 	 * acknowledge the same generation at scheduler safe points.
 	 */

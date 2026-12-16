@@ -267,6 +267,14 @@ struct vmspace {
 	struct vmspace *reap_next;
 
 	/*
+	 * Called once, when the space has been destroyed and its commit and
+	 * pages are returned; set by vmspace_set_teardown_hook() before the
+	 * last reference can be released.  It must not sleep.
+	 */
+	void (*teardown_hook)(void *);
+	void *teardown_argument;
+
+	/*
 	 * Serializes region/page metadata; generation changes on every commit.
 	 */
 	struct rwlock lock;
@@ -666,6 +674,18 @@ vmspace_put(
 void
 vmspace_put_deferred(
 	struct vmspace *vm);
+
+/*
+ * Registers a function that vmspace_destroy() calls after it has given back
+ * every region's commit and the space itself, whoever drops the last
+ * reference.  The caller holds a reference of its own, so the space cannot
+ * be destroyed before the call returns.  The function must not sleep.
+ */
+void
+vmspace_set_teardown_hook(
+	struct vmspace *vm,
+	void (*hook)(void *),
+	void *argument);
 
 /*
  * Register the retained, non-sleeping wakeup used by the deferred reaper.

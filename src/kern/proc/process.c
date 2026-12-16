@@ -84,6 +84,17 @@ static struct spinlock process_tree_lock = {
 };
 #define PROCESS_EXT __attribute__((section(".hightext")))
 
+/*
+ * Where wait sleeps while a child's address space is still being destroyed.
+ * The lock guards the sleep only; the pending flag is the child's.
+ */
+static struct spinlock process_vm_teardown_lock = {
+	{ 0 }, LOCK_RANK_PROCESS_VM_TEARDOWN, "process vm teardown", 0, 0
+};
+static struct wait_queue process_vm_teardown_waitq = {
+	NULL, NULL, 1, "process vm teardown"
+};
+
 /* The armed real interval timers one tick collects before it walks by PID. */
 #define PROCESS_ITIMER_REAL_BATCH 16U
 
@@ -108,6 +119,8 @@ static void process_group_recheck_locked(pid_t session, pid_t pgrp, int notify);
 static void process_group_deliver_notifications(void);
 static PROCESS_EXT void child_waiters_wake(struct process *parent);
 static void process_vmspace_reaper_notify(void *argument);
+static void process_vm_teardown_done(void *argument);
+static PROCESS_EXT void process_wait_vm_teardown(struct process *process);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
 static void trace_reparent_locked(struct process *process, struct process *parent);
@@ -1860,6 +1873,10 @@ process_wait(
 	(void)thread_status;
 	if (status != NULL)
 		*status = process->exit_status;
+
+	/* The child's memory is given back before its wait reports it. */
+	(void)vmspace_reap_pending();
+	process_wait_vm_teardown(process);
 	process_free_mem(process);
 
 	/* Reports the reaped child. */
@@ -2071,6 +2088,13 @@ out:
 			 * child's memory already given back.
 			 */
 			(void)vmspace_reap_pending();
+
+			/*
+			 * The reaper may have taken the space first and still be
+			 * destroying it, or the space may not be queued yet: wait
+			 * until its commit and pages are back.
+			 */
+			process_wait_vm_teardown(child);
 		}
 	}
 
@@ -2723,6 +2747,54 @@ process_wait_select(
 }
 
 /*
+ * Runs when the address space of an exited process has been destroyed: its
+ * commit and pages are back.  Does not sleep.
+ */
+static void
+process_vm_teardown_done(
+	void *argument)
+{
+	struct process *process;
+	unsigned long irq;
+
+	process = argument;
+
+	/* The waiters see the flag clear, and the lock orders it against their sleep. */
+	irq = spin_lock_irqsave(&process_vm_teardown_lock);
+
+	atomic_store_release(&process->vm_teardown_pending, 0U);
+	waitq_wake_all(&process_vm_teardown_waitq);
+
+	spin_unlock_irqrestore(&process_vm_teardown_lock, irq);
+
+	/* Drops the reference taken for the hook; the process may go with it. */
+	process_release(process);
+}
+
+/*
+ * Waits until the address space of an exited child is destroyed.  The
+ * caller holds a reference to the child.  It is not interruptible: the
+ * destruction ends in bounded time.
+ */
+static PROCESS_EXT void
+process_wait_vm_teardown(
+	struct process *process)
+{
+	unsigned long irq;
+	uint64_t sequence;
+
+	irq = spin_lock_irqsave(&process_vm_teardown_lock);
+	for (;;) {
+		if (atomic_load_acquire(&process->vm_teardown_pending) == 0U)
+			break;
+		sequence = waitq_sequence(&process_vm_teardown_waitq);
+		(void)waitq_sleep(&process_vm_teardown_waitq,
+		    &process_vm_teardown_lock, sequence, 0, 0);
+	}
+	spin_unlock_irqrestore(&process_vm_teardown_lock, irq);
+}
+
+/*
  * Finishes a process whose last thread the scheduler retired.
  *
  * The exiting process becomes a zombie, drops its address space, and
@@ -2845,9 +2917,21 @@ process_thread_retired(
 		tty_detach_process(process);
 	}
 
-	/* vmspace destruction may enter VFS and is performed by the reaper. */
-	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace)
+	/*
+	 * vmspace destruction may enter VFS and is performed by the reaper.  A
+	 * wait does not report this process before that is done, whoever drops
+	 * the last reference to the space.  A vfork child that never execed
+	 * only borrowed its parent's space, which this put does not destroy.
+	 */
+	if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace) {
+		if (!process->vfork_borrowing) {
+			atomic_store_release(&process->vm_teardown_pending, 1U);
+			process_ref(process);
+			vmspace_set_teardown_hook(dead_vmspace,
+			    process_vm_teardown_done, process);
+		}
 		vmspace_put_deferred(dead_vmspace);
+	}
 
 	if (parent != NULL)
 		process_release(parent);
