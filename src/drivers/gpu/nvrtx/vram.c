@@ -31,10 +31,14 @@
  * The resource manager makes the whole window virtual, so vram-window maps the
  * window's first pages back onto the console before anything else takes the
  * window (the console's size, and its mapping kept at offset 0).  The console's
- * pages are in the tables before the root's entry is switched to them, so the
- * console's writes (the boot splash turns on every kernel line) never meet an
- * unmapped window.  The CPU's own mapping of the window starts after the
- * console, so the console's memory is never mapped twice.
+ * pages are in the tables before the root's entry is switched to them.  From
+ * the moment the resource manager makes the window virtual until the tables
+ * are written the console's writes (the boot splash's spinner turns on every
+ * kernel line) meet an unmapped window: they are dropped and the MMU keeps a
+ * record of the fault, which vram-window tells from a fault of any other
+ * access (the record names the BAR1 engine, the CPU as the client and an
+ * address inside the console).  The CPU's own mapping of the window starts
+ * after the console, so the console's memory is never mapped twice.
  *
  * Every write of page entries is read back through PRAMIN, and the self-test
  * that ends vram-window recovers in rounds: when the window does not reach its
@@ -44,8 +48,8 @@
  * the root that block names, should it differ from the static information's),
  * and waits longer between the later readings.  The hub keeps its MMU state
  * over a warm reboot (the GSP stays up until power-off, the function is never
- * reset), so a record of an earlier boot's fault is shown before the tables are
- * written, for telling a later failure's cause.
+ * reset), so the record is read before the GSP starts and shown if one waits;
+ * the judgement after the GSP boot leaves out a record equal to it.
  */
 
 #include <stdbool.h>
@@ -59,6 +63,7 @@
 #include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
+#include "drivers/gpu/nvrtx/nvrtx-fault.h"
 #include "drivers/gpu/nvrtx/nvrtx-gpu.h"
 
 /*
@@ -129,7 +134,7 @@
 /*
  * The MMU's record of the last fault no fault buffer took (Turing's "other"
  * fault), where a BAR's faulted access lands: the address, the instance word
- * whose low bits name the engine (4 is BAR1), and the information word (bits
+ * whose low bits name the engine (0x80 is BAR1), and the information word (bits
  * 4:0 the fault's type, 2 an invalid page entry; bits 14:8 the client, 0x07 the
  * CPU's read and 0x08 its posted write through a BAR; bits 19:16 the access, 0
  * a read and 1 a write; bit 31 the record's validity).  The status word's bits
@@ -191,7 +196,8 @@ static int vram_bar1_cpu(struct nvrtx_gpu *gpu);
 static int vram_bar1_test(struct nvrtx_gpu *gpu);
 static int vram_bar1_probe(struct nvrtx_gpu *gpu, const struct nvrtx_bo *bo, struct vram_probe *probe);
 static void vram_bar1_report(struct nvrtx_gpu *gpu, const struct nvrtx_bo *bo, const struct vram_probe *probe);
-static void vram_fault_show(struct nvrtx_gpu *gpu, const char *when);
+static void vram_fault_read(struct nvrtx_gpu *gpu, struct nvrtx_fault_record *record);
+static void vram_fault_show(struct nvrtx_gpu *gpu, const struct nvrtx_fault_record *record, const char *when);
 static int vram_bar1_recover(struct nvrtx_gpu *gpu, const struct nvrtx_bo *bo, struct vram_probe *probe, const char **how);
 static int vram_bar1_revive(struct nvrtx_gpu *gpu, const struct nvrtx_bo *bo, unsigned round, const char **how);
 static int vram_bar1_rebind(struct nvrtx_gpu *gpu, const struct nvrtx_bo *bo);
@@ -755,8 +761,8 @@ vram_bar1_tables(
 	const struct nvrtx_window *window;
 	uint64_t tables;
 	size_t length;
-	uint32_t status;
-	uint32_t info;
+	struct nvrtx_fault_record now;
+	unsigned kind;
 	int error;
 
 	memory = &gpu->memory_state;
@@ -796,17 +802,22 @@ vram_bar1_tables(
 	if (error != 0)
 		return error;
 
-	nvrtx_stage_mark("vram-window bar1: root %llx entry %llx, window %llu MiB, tables at %llx",
+	nvrtx_stage_mark("vram-window bar1: root %llx entry %llx",
 	    (unsigned long long)memory->bar1_root,
-	    (unsigned long long)memory->bar1_root_entry,
+	    (unsigned long long)memory->bar1_root_entry);
+	nvrtx_stage_mark("vram-window bar1: window %llu MiB, tables at %llx",
 	    (unsigned long long)(memory->bar1_window >> 20),
 	    (unsigned long long)tables);
 
-	/* Shows a fault record the MMU still holds (one of an earlier boot survives a warm reboot), to tell a later failure's cause from. */
-	status = nvrtx_rd32(gpu, VRAM_REG_FAULT_STATUS);
-	info = nvrtx_rd32(gpu, VRAM_REG_FAULT_INFO);
-	if ((status & VRAM_FAULT_STATUS_CLEAR) != 0U || info != 0U)
-		vram_fault_show(gpu, "bar1 before the tables");
+	/* Judges the fault record the MMU holds now: the console's writes the window dropped are told in one line, any other fault in full. */
+	vram_fault_read(gpu, &now);
+	kind = nvrtx_fault_kind(memory->fault_before_read != 0 ? &memory->fault_before : NULL,
+	    &now,
+	    gpu->console.kept != 0 ? gpu->console.size : 0U);
+	if (kind == NVRTX_FAULT_CONSOLE)
+		nvrtx_stage_mark("vram-window console: early writes dropped (bar1 +%llx)", (unsigned long long)now.address);
+	else if (kind == NVRTX_FAULT_OTHER)
+		vram_fault_show(gpu, &now, "gsp boot");
 
 	/* Writes the tables and switches the root's entry to them. */
 	error = vram_bar1_write_tables(gpu);
@@ -1108,6 +1119,7 @@ vram_bar1_report(
 	uint64_t entry;
 	uint64_t wanted;
 	uint32_t block;
+	struct nvrtx_fault_record record;
 	int error;
 
 	memory = &gpu->memory_state;
@@ -1127,48 +1139,83 @@ vram_bar1_report(
 	nvrtx_stage_mark("vram-window retry: bar1 reads %08x %08x, PRAMIN reads %08x", (unsigned)probe->first, (unsigned)probe->last, (unsigned)probe->back);
 	nvrtx_stage_mark("vram-window retry: root entry %llx, ours %llx (%d)", (unsigned long long)root, (unsigned long long)memory->bar1_root_ours, error);
 	nvrtx_stage_mark("vram-window retry: page entry %llx, wants %llx, mode %08x", (unsigned long long)entry, (unsigned long long)wanted, (unsigned)block);
-	vram_fault_show(gpu, "retry");
+	vram_fault_read(gpu, &record);
+	vram_fault_show(gpu, &record, "retry");
 }
 
 /*
- * Shows the MMU's record of the last unbuffered fault and the fault status,
- * decoded: which engine's access it was (4 is this window), the fault's
- * type (2 an invalid page entry), the client (the CPU's read 07 or posted
- * write 08) and the access (0 read, 1 write).  Nothing is acknowledged.
+ * Reads the MMU's record of the last unbuffered fault and the fault status.
+ * Nothing is acknowledged.
+ */
+static void
+vram_fault_read(
+	struct nvrtx_gpu *gpu,
+	struct nvrtx_fault_record *record)
+{
+	uint32_t low;
+	uint32_t high;
+
+	record->status = nvrtx_rd32(gpu, VRAM_REG_FAULT_STATUS);
+	low = nvrtx_rd32(gpu, VRAM_REG_FAULT_ADDR_LO);
+	high = nvrtx_rd32(gpu, VRAM_REG_FAULT_ADDR_HI);
+	record->instance = nvrtx_rd32(gpu, VRAM_REG_FAULT_INST_LO);
+	record->info = nvrtx_rd32(gpu, VRAM_REG_FAULT_INFO);
+	record->address = ((uint64_t)high << 32) | (uint64_t)(low & ~0xfffU);
+}
+
+/*
+ * Shows a record of the MMU's last unbuffered fault, decoded: which
+ * engine's access it was (0x80 is this window), the fault's type (2 an
+ * invalid page entry), the client (the CPU's read 07 or posted write 08)
+ * and the access (0 read, 1 write).  when names the moment the record was
+ * read, in at most 20 characters, so that no line is cut at the console's
+ * width.
  */
 static void
 vram_fault_show(
 	struct nvrtx_gpu *gpu,
+	const struct nvrtx_fault_record *record,
 	const char *when)
 {
-	uint32_t status;
-	uint32_t low;
-	uint32_t high;
-	uint32_t instance;
-	uint32_t info;
-
-	/* Reads the status and the record. */
-	status = nvrtx_rd32(gpu, VRAM_REG_FAULT_STATUS);
-	low = nvrtx_rd32(gpu, VRAM_REG_FAULT_ADDR_LO);
-	high = nvrtx_rd32(gpu, VRAM_REG_FAULT_ADDR_HI);
-	instance = nvrtx_rd32(gpu, VRAM_REG_FAULT_INST_LO);
-	info = nvrtx_rd32(gpu, VRAM_REG_FAULT_INFO);
+	(void)gpu;
 
 	/* Says what the MMU holds, raw and decoded, in lines short enough for the console and dmesg (80 columns). */
 	nvrtx_stage_mark("vram-window %s: fault status %08x, record %08x",
 	    when,
-	    (unsigned)status,
-	    (unsigned)info);
+	    (unsigned)record->status,
+	    (unsigned)record->info);
 	nvrtx_stage_mark("vram-window %s: fault at %08x%08x, engine %x",
 	    when,
-	    (unsigned)high,
-	    (unsigned)low,
-	    (unsigned)(instance & VRAM_FAULT_ENGINE_MASK));
+	    (unsigned)(record->address >> 32),
+	    (unsigned)(record->address & 0xffffffffU),
+	    (unsigned)(record->instance & VRAM_FAULT_ENGINE_MASK));
 	nvrtx_stage_mark("vram-window %s: fault type %u client %02x access %u",
 	    when,
-	    (unsigned)(info & VRAM_FAULT_TYPE_MASK),
-	    (unsigned)((info >> VRAM_FAULT_CLIENT_SHIFT) & VRAM_FAULT_CLIENT_MASK),
-	    (unsigned)((info >> VRAM_FAULT_ACCESS_SHIFT) & VRAM_FAULT_ACCESS_MASK));
+	    (unsigned)(record->info & VRAM_FAULT_TYPE_MASK),
+	    (unsigned)((record->info >> VRAM_FAULT_CLIENT_SHIFT) & VRAM_FAULT_CLIENT_MASK),
+	    (unsigned)((record->info >> VRAM_FAULT_ACCESS_SHIFT) & VRAM_FAULT_ACCESS_MASK));
+}
+
+/*
+ * Reads the MMU's fault record before the GSP starts and keeps it, so that
+ * the judgement after the boot leaves out a record an earlier boot left (the
+ * hub keeps its MMU state over a warm reboot).  A record that waits is shown.
+ */
+void
+nvrtx_vram_fault_before(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_memory_state *memory;
+
+	memory = &gpu->memory_state;
+
+	/* Keeps the record as it is now. */
+	vram_fault_read(gpu, &memory->fault_before);
+	memory->fault_before_read = 1;
+
+	/* Shows a record that waits. */
+	if (nvrtx_fault_waiting(&memory->fault_before) != 0)
+		vram_fault_show(gpu, &memory->fault_before, "before the GSP");
 }
 
 /*
