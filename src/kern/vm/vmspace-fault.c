@@ -905,7 +905,8 @@ release_region:
  *
  * Such a page cannot be shared copy-on-write, because whoever pinned it
  * may still write into it; but it can be copied outright, since a pin
- * keeps the page in memory and keeps reclaim away from it.
+ * keeps the page in memory and keeps reclaim away from it.  The pin may
+ * be only the brief one of a fault that is mapping the page.
  */
 int
 vmspace_private_page_pinned_resident(

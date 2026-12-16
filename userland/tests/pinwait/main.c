@@ -1297,6 +1297,10 @@ pw_judge_timed(
 	for (actor = 0; actor < PW_ACTORS; actor++) {
 		if (!run->timed[actor])
 			continue;
+		if (!run->sent[actor]) {
+			pw_fail(run, "%s was not sent its command", pw_names[run->case_id][actor]);
+			continue;
+		}
 		if (!run->arrived[actor]) {
 			pw_fail(run, "%s never returned", pw_names[run->case_id][actor]);
 			continue;
@@ -1324,10 +1328,6 @@ pw_judge_values(
 			continue;
 		if (run->case_id == PW_CASE_P1 && actor == PW_P1_PROBER)
 			continue;
-
-		/* The reader of case P1 reads into a page that is read-only by then; either outcome is lawful. */
-		if (run->case_id == PW_CASE_P1 && actor == PW_P1_READER)
-			continue;
 		if (run->report[actor].result != 0) {
 			pw_fail(run, "%s failed (result %d, value %d)", pw_names[run->case_id][actor], run->report[actor].result, run->report[actor].value);
 		}
@@ -1341,6 +1341,11 @@ pw_judge_values(
 	if ((run->case_id == PW_CASE_B || run->case_id == PW_CASE_B2) && run->arrived[PW_B_POLLER]) {
 		if (run->report[PW_B_POLLER].value != POLLIN)
 			pw_fail(run, "the poll reported events %d", run->report[PW_B_POLLER].value);
+	}
+	if (run->case_id == PW_CASE_P1 && run->arrived[PW_P1_READER]) {
+		/* The kernel stores into the pinned frame whatever the page's protection is now. */
+		if (run->report[PW_P1_READER].value != (int)PW_IO_BYTES)
+			pw_fail(run, "the reader got %d bytes", run->report[PW_P1_READER].value);
 	}
 	if (run->case_id == PW_CASE_P1 && run->arrived[PW_P1_PROBER]) {
 		if (run->report[PW_P1_PROBER].code != 'S')
@@ -1631,12 +1636,20 @@ pw_run_p2(
 		pw_fail(run, "the child's protection change did not return");
 		return;
 	}
+	if (run->report[PW_ACTOR_CHILD].result != 0) {
+		pw_fail(run, "the child's protection change failed (result %d)", run->report[PW_ACTOR_CHILD].result);
+		return;
+	}
 
 	/* The child reads the page. */
 	pw_send(run, PW_ACTOR_CHILD, PW_OP_LOAD_Q);
 	returned = pw_pump(run, pw_now_ms() + PW_LIMIT_MS, (int)PW_ACTOR_CHILD);
 	if (!returned) {
 		pw_fail(run, "the child's read of page Q did not return");
+		return;
+	}
+	if (run->report[PW_ACTOR_CHILD].result != 0) {
+		pw_fail(run, "the child's read of page Q failed (result %d)", run->report[PW_ACTOR_CHILD].result);
 		return;
 	}
 	if (run->report[PW_ACTOR_CHILD].value != (int)PW_FILL_Q) {

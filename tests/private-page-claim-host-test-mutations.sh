@@ -7,6 +7,7 @@
 # src/kern/vm/private-page-logic.h; the test must FAIL for it.  Prints
 # `Mn: KILLED` or `Mn: SURVIVED` and a last line with the count; exits 1 if
 # any mutation survived, did not apply exactly once or did not build.
+# Each mutation is built with -Werror, once for 64 bit and once with -m32.
 #
 # Swapping the order of the OWN and PIN decisions alone is an equivalent
 # mutation: OWN needs no pins and PIN needs pins, so no input satisfies
@@ -57,7 +58,7 @@ MUTATIONS = [
      "\t    pin_count != 0 &&",
      "PIN is taken while an operation runs"),
     ("M4", H, "\t    pin_count != 0 &&\n\t    resident != 0)",
-     "\t    pin_count != 0)",
+     "\t    pin_count != 0 &&\n\t    resident >= 0)",
      "PIN is taken for a page with no frame"),
     ("M5", H, "\t    pin_count == 0)\n\t\treturn VM_PRIVATE_CLAIM_OWN;",
      "\t    pin_count == 0 &&\n\t    resident != 0)\n\t\treturn VM_PRIVATE_CLAIM_OWN;",
@@ -83,13 +84,17 @@ MUTATIONS = [
      "every other state is answered OWN"),
 ]
 
-CFLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-fsanitize=address,undefined"]
+CFLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined"]
+
+# Every mutation is built and run twice: 64 bit and -m32.
+MODES = [("", []), ("-m32", ["-m32"])]
 TEST = "tests/private-page-claim-host-test.c"
 
 
-def run_one(mutation):
+def run_one(job):
+    mutation, mode, mode_flags = job
     ident, path, old, new, what = mutation
-    directory = os.path.join(work, ident)
+    directory = os.path.join(work, ident + mode)
     os.makedirs(os.path.join(directory, "src/kern/vm"), exist_ok=True)
     os.makedirs(os.path.join(directory, "tests"), exist_ok=True)
     with open(os.path.join(root, H)) as handle:
@@ -105,7 +110,7 @@ def run_one(mutation):
         handle.write(text.replace(old, new, 1))
     binary = os.path.join(directory, "test")
     build = subprocess.run(
-        ["cc"] + CFLAGS + [os.path.join(directory, TEST), "-o", binary],
+        ["cc"] + mode_flags + CFLAGS + [os.path.join(directory, TEST), "-o", binary],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if build.returncode != 0:
         return ident, "DID NOT BUILD", what + "\n" + build.stdout[:400], False
@@ -123,8 +128,9 @@ def run_one(mutation):
 good = 0
 bad = 0
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-    for ident, state, what, ok in pool.map(run_one, MUTATIONS):
-        print("%s: %s -- %s" % (ident, state, what))
+    jobs = [(m, mode, flags) for m in MUTATIONS for (mode, flags) in MODES]
+    for job, (ident, state, what, ok) in zip(jobs, pool.map(run_one, jobs)):
+        print("%s%s: %s -- %s" % (ident, job[1], state, what))
         if ok:
             good += 1
         else:

@@ -249,10 +249,11 @@ vm_page_replace_private(
 	/*
 	 * Traps unless the caller holds the old backing and at least one
 	 * mapping still refers to it.  Holding it is owning it for I/O, or,
-	 * for a copy-on-write break of a page another process has pinned,
-	 * holding a pin of its own: a pin keeps owners, reclaim and swap away
-	 * just as ownership does, and the reverse mapping list is changed
-	 * below under reclaim_lock either way.
+	 * for a copy-on-write break of a page that is pinned (by another
+	 * process or by a system call of this one), holding a pin of its own:
+	 * a pin keeps owners, reclaim and swap away just as ownership does,
+	 * and the reverse mapping list is changed below under reclaim_lock
+	 * either way.
 	 */
 	if (((old->flags & VM_PAGE_BUSY) == 0 && old->pin_count == 0) ||
 	    old->mapping_count == 0)
