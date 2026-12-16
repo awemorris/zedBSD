@@ -162,7 +162,7 @@ static void expect_text(struct fixture *f, const char *expected);
 static void expect_verified(struct fixture *f);
 static enum ir_type resolve(enum ir_type type, enum ir_type pointer);
 static void check_table_on(const struct zc_target *target, enum ir_type pointer);
-static int child_aborts(enum abort_case which);
+static int child_aborts(enum abort_case which, const char *message);
 static const struct ir_symbol *find_symbol(const struct fixture *f, const char *name);
 static void append_typed(char *out, size_t size, const char *type, const char *text);
 static void check_critical_on(const struct zc_target *target, unsigned pointer_size);
@@ -416,30 +416,36 @@ check_table_on(
 
 /*
  * Runs an internal error in a child process; returns 1 when the child ended
- * by SIGABRT.
+ * by SIGABRT and its message holds the part.
  */
 static int
 child_aborts(
-	enum abort_case which)
+	enum abort_case which,
+	const char *message)
 {
 	struct fixture f;
 	struct ir_operand args[3];
+	char text[512];
 	pid_t child;
 	pid_t waited;
+	ssize_t count;
+	size_t used;
 	int status;
-	int null_fd;
+	int pipe_fds[2];
 
-	/* The child's messages and core dump are not wanted. */
+	/* The child's message is read through a pipe; its core dump is not wanted. */
 	fflush(NULL);
+	if (pipe(pipe_fds) != 0)
+		return 0;
+
 	child = fork();
 	if (child < 0)
 		return 0;
 
 	if (child == 0) {
 		check_child_no_core();
-		null_fd = open("/dev/null", O_WRONLY);
-		if (null_fd >= 0)
-			dup2(null_fd, 2);
+		close(pipe_fds[0]);
+		dup2(pipe_fds[1], 2);
 
 		fixture_open(&f, &zc_target_x86_64, IR_VOID);
 		args[0] = ir_opd_imm(0);
@@ -478,13 +484,25 @@ child_aborts(
 		_exit(0);
 	}
 
-	/* Waits for the child. */
+	/* Reads what the child said, then waits for it. */
+	close(pipe_fds[1]);
+	used = 0;
+	while (used + 1 < sizeof(text)) {
+		count = read(pipe_fds[0], text + used, sizeof(text) - 1 - used);
+		if (count <= 0)
+			break;
+
+		used += (size_t)count;
+	}
+
+	text[used] = '\0';
+	close(pipe_fds[0]);
 	waited = waitpid(child, &status, 0);
 	if (waited != child)
 		return 0;
 
-	/* Only an abort counts. */
-	return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+	/* Only an abort with that message counts. */
+	return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT && strstr(text, message) != NULL;
 }
 
 /*
@@ -849,11 +867,11 @@ main(void)
 	 * Case 1d: a wrong number of arguments, an entry outside the table and
 	 * a missing argument array are internal errors.
 	 */
-	CHECK(child_aborts(ABORT_UNKNOWN_ENTRY_SYMBOL));
-	CHECK(child_aborts(ABORT_UNKNOWN_ENTRY_CALL));
-	CHECK(child_aborts(ABORT_TOO_MANY_ARGS));
-	CHECK(child_aborts(ABORT_TOO_FEW_ARGS));
-	CHECK(child_aborts(ABORT_NULL_ARGS));
+	CHECK(child_aborts(ABORT_UNKNOWN_ENTRY_SYMBOL, "unknown OpenMP runtime entry"));
+	CHECK(child_aborts(ABORT_UNKNOWN_ENTRY_CALL, "unknown OpenMP runtime entry"));
+	CHECK(child_aborts(ABORT_TOO_MANY_ARGS, "wrong number of arguments"));
+	CHECK(child_aborts(ABORT_TOO_FEW_ARGS, "wrong number of arguments"));
+	CHECK(child_aborts(ABORT_NULL_ARGS, "wrong number of arguments"));
 
 	/*
 	 * Case 2.  Expected from [OMP52] 15.8.5 (printed page 313): a flush
@@ -912,9 +930,9 @@ main(void)
 	 * name, or the unnamed one when only a named one exists) is an
 	 * internal error.
 	 */
-	CHECK(child_aborts(ABORT_EXIT_WITHOUT_ENTER));
-	CHECK(child_aborts(ABORT_EXIT_OTHER_NAME));
-	CHECK(child_aborts(ABORT_EXIT_UNNAMED_ONLY_NAMED));
+	CHECK(child_aborts(ABORT_EXIT_WITHOUT_ENTER, "critical exit without an enter for this name"));
+	CHECK(child_aborts(ABORT_EXIT_OTHER_NAME, "critical exit without an enter for this name"));
+	CHECK(child_aborts(ABORT_EXIT_UNNAMED_ONLY_NAMED, "critical exit without an enter for this name"));
 
 	/*
 	 * Case 5: after a return the builder has no block; each builder makes
