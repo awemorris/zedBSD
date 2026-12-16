@@ -359,6 +359,7 @@ c17_expands_to(
 	snprintf(path, sizeof(path), "%s/c17.c", run_directory);
 	ccd_options_init(&options, CCD_UTILITY_CC, "cc");
 	options.standard = PP_STD_C17;
+	options.strict_ansi = 1;
 	options.target = &zc_target_x86_64;
 	options.sysroot = "/s";
 	options.no_standard_includes = 1;
@@ -379,7 +380,7 @@ c17_expands_to(
 	return found;
 }
 
-/* Checks c99 strict ansi: C99 and C17 define __STRICT_ANSI__ as 1 (the libc header features.h reads it), C89 does not. */
+/* Checks c99 strict ansi: the ISO names (-std=, -ansi, the utilities) define __STRICT_ANSI__ as 1 (the libc header features.h reads it); cc without -std= does not. */
 static void
 test_c99_strict_ansi(void)
 {
@@ -398,10 +399,10 @@ test_c99_strict_ansi(void)
 	CHECK_I64(expands_to(host_bin, "cc", "-std=c99", "\n1 199901L\n"), 1);
 	CHECK_I64(expands_to(host_bin, "cc", "-std=iso9899:1999", "\n1 199901L\n"), 1);
 
-	/* C89 is left as it is: __STRICT_ANSI__ stays a plain name, and __STDC_VERSION__ is not defined by C90 (the 199409L of Amendment 1 is not claimed); cc alone is C17. */
-	CHECK_I64(expands_to(host_bin, "cc", "", "\n1 201710L\n"), 1);
-	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
-	CHECK_I64(expands_to(host_bin, "c89", "", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
+	/* C89 is strict too, with no __STDC_VERSION__ (the 199409L of Amendment 1 is not claimed); cc alone is C17 and not strict. */
+	CHECK_I64(expands_to(host_bin, "cc", "", "\n__STRICT_ANSI__ 201710L\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "\n1 __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "c89", "", "\n1 __STDC_VERSION__\n"), 1);
 
 	/* A command line -U or -D comes after the strict macro and wins over it. */
 	CHECK_I64(expands_to(host_bin, "c99", "-U__STRICT_ANSI__", "\n__STRICT_ANSI__ 199901L\n"), 1);
