@@ -22,6 +22,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ace-internal.h"
@@ -380,6 +381,218 @@ test_check_arguments(void)
 	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), EINVAL);
 }
 
+/*
+ * The limits are exact: the value at the limit is accepted and the next one
+ * is refused, and each refusal is for that one limit alone.
+ */
+static void
+test_check_limits(void)
+{
+	struct sdw_dp_layout both[2];
+	struct sdw_dp_layout *heap;
+	struct sdw_bus_shape other;
+
+	shape_init();
+
+	/*
+	 * Columns 1 to 7 of the 50 rows give 350 slots, so 8 channels of 32
+	 * bits (256 slots) and 9 channels of 16 bits (144 slots) both fit in
+	 * the block; only the limit of 8 channels and of 32 bits refuses.
+	 */
+	table_layouts(&both[0], &both[1], 5);
+	both[0].hstart = 1;
+	both[0].hstop = 7;
+	both[0].channels = 8;
+	both[0].bits = 16;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 1), 0);
+	both[0].channels = 9;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 1), EINVAL);
+	both[0].channels = 1;
+	both[0].bits = 32;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 1), 0);
+	both[0].bits = 33;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 1), EINVAL);
+	both[0].channels = 8;
+	both[0].bits = 32;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 1), 0);
+	both[0].channels = 1;
+	both[0].bits = 1;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 1), 0);
+
+	/* The data port numbers 1 and 14 are the ends of the range, on either side. */
+	table_layouts(&both[0], &both[1], 5);
+	both[0].manager_port = 14;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), 0);
+	both[0].manager_port = 15;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), EINVAL);
+	both[0].manager_port = 0;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), EINVAL);
+	both[0].manager_port = 1;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), 0);
+	table_layouts(&both[0], &both[1], 14);
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), 0);
+	table_layouts(&both[0], &both[1], 15);
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), EINVAL);
+	table_layouts(&both[0], &both[1], 0);
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), EINVAL);
+	table_layouts(&both[0], &both[1], 5);
+	both[1].peripheral_port = 0;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), EINVAL);
+	table_layouts(&both[0], &both[1], 5);
+	both[1].manager_port = 15;
+	CHECK_EQ_INT(sdw_alloc_check(&shape, both, 2), EINVAL);
+
+	/*
+	 * A set of more than 16 layouts is refused before any of it is read:
+	 * the array holds two and the count says 17, 16 and 1000.  (No 15
+	 * layouts can be told apart from 16 or 17 by an answer, since a
+	 * 15th layout has to repeat one of the 14 port numbers.)
+	 */
+	heap = malloc(2U * sizeof(*heap));
+	CHECK(heap != NULL);
+	if (heap != NULL) {
+		table_layouts(&heap[0], &heap[1], 5);
+		CHECK_EQ_INT(sdw_alloc_check(&shape, heap, 17), EINVAL);
+		CHECK_EQ_INT(sdw_alloc_check(&shape, heap, 1000), EINVAL);
+		CHECK_EQ_INT(sdw_alloc_check(&shape, heap, 0xFFFFFFFFU), EINVAL);
+		CHECK_EQ_INT(sdw_alloc_check(&shape, heap, 2), 0);
+		free(heap);
+	}
+
+	/* A frame of 0 rows or 0 columns holds nothing, even with no layout to check. */
+	other = shape;
+	other.rows = 0;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), EINVAL);
+	other = shape;
+	other.columns = 0;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), EINVAL);
+	other = shape;
+	other.rows = 0;
+	other.columns = 0;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), EINVAL);
+
+	/* A frame of 1 row and 1 column is a frame (and is all control). */
+	other = shape;
+	other.rows = 1;
+	other.columns = 1;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), 0);
+
+	/* The most rows and columns, 256 and 16, are allowed; one more of either is not. */
+	other = shape;
+	other.rows = 256;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), 0);
+	other.rows = 257;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), EINVAL);
+	other = shape;
+	other.columns = 16;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), 0);
+	other.columns = 17;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 0), EINVAL);
+
+	/*
+	 * The same with a layout that is right for the frame: 257 rows of 8
+	 * columns is an interval of 2056, and 50 rows of 17 columns is 850.
+	 */
+	table_layouts(&both[0], &both[1], 5);
+	other = shape;
+	other.rows = 256;
+	both[0].sample_interval = 2048;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 1), 0);
+	other.rows = 257;
+	both[0].sample_interval = 2056;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 1), EINVAL);
+	table_layouts(&both[0], &both[1], 5);
+	other = shape;
+	other.columns = 17;
+	both[0].sample_interval = 850;
+	both[0].hstart = 15;
+	both[0].hstop = 16;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 1), EINVAL);
+	other.columns = 16;
+	both[0].sample_interval = 800;
+	both[0].hstart = 14;
+	both[0].hstop = 15;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 1), 0);
+
+	/*
+	 * The largest frame, 256 rows of 16 columns, has 4096 slots.  One port
+	 * takes the whole of column 15 (256 slots, the last of them slot 4095
+	 * of the frame); another takes the start and then the end of columns 1
+	 * to 14 (3584 slots).  Nothing is read or written outside the frame.
+	 */
+	other = shape;
+	other.rows = 256;
+	other.columns = 16;
+	table_layouts(&both[0], &both[1], 5);
+	both[0].channels = 8;
+	both[0].bits = 32;
+	both[0].hstart = 15;
+	both[0].hstop = 15;
+	both[0].offset = 1;
+	both[0].sample_interval = 4096;
+	both[1].channels = 8;
+	both[1].bits = 32;
+	both[1].hstart = 1;
+	both[1].hstop = 14;
+	both[1].offset = 1;
+	both[1].sample_interval = 4096;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 2), 0);
+	both[1].offset = 3329;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 2), 0);
+	both[1].offset = 3330;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 2), EINVAL);
+	both[0].offset = 2;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 2), EINVAL);
+
+	/* Column 16 does not exist in a frame of 16 columns, and a block of it is refused. */
+	table_layouts(&both[0], &both[1], 5);
+	both[0].hstart = 16;
+	both[0].hstop = 16;
+	both[0].sample_interval = 800;
+	other = shape;
+	other.columns = 16;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 1), EINVAL);
+	both[0].hstart = 15;
+	both[0].hstop = 15;
+	CHECK_EQ_INT(sdw_alloc_check(&other, both, 1), 0);
+}
+
+/*
+ * The fixed layouts refuse a missing output on its own, and the layouts they
+ * give are the table whatever the outputs held before.
+ */
+static void
+test_fixed_outputs(void)
+{
+	struct sdw_dp_layout play;
+	struct sdw_dp_layout capture;
+	struct sdw_dp_layout want_play;
+	struct sdw_dp_layout want_capture;
+
+	shape_init();
+
+	/* A missing frame, playback output or recording output is refused, each alone. */
+	memset(&play, SENTINEL, sizeof(play));
+	memset(&capture, SENTINEL, sizeof(capture));
+	CHECK_EQ_INT(sdw_alloc_fixed(NULL, 6, &play, &capture), EINVAL);
+	CHECK_EQ_INT(sdw_alloc_fixed(&shape, 6, NULL, &capture), EINVAL);
+	CHECK_EQ_INT(sdw_alloc_fixed(&shape, 6, &play, NULL), EINVAL);
+	CHECK_EQ_U32(play.offset, 0xA5A5A5A5U);
+	CHECK_EQ_U32(capture.offset, 0xA5A5A5A5U);
+
+	/* Every field is written, over whatever was there. */
+	table_layouts(&want_play, &want_capture, 6);
+	CHECK_EQ_INT(sdw_alloc_fixed(&shape, 6, &play, &capture), 0);
+	check_layout_equal(&play, &want_play);
+	check_layout_equal(&capture, &want_capture);
+	CHECK_EQ_U32(play.hstart, 6);
+	CHECK_EQ_U32(play.hstop, 7);
+	CHECK_EQ_U32(play.offset, 1);
+	CHECK_EQ_U32(capture.offset, 33);
+	CHECK_EQ_U32(play.sample_interval, 400);
+	CHECK_EQ_U32(capture.sample_interval, 400);
+}
+
 typedef void (*test_function_t)(void);
 
 struct test_case {
@@ -392,7 +605,9 @@ static const struct test_case cases[] = {
 	{ "fixed-errors", test_fixed_errors },
 	{ "check-invariants", test_check_invariants },
 	{ "check-blocks", test_check_blocks },
-	{ "check-arguments", test_check_arguments }
+	{ "check-arguments", test_check_arguments },
+	{ "check-limits", test_check_limits },
+	{ "fixed-outputs", test_fixed_outputs }
 };
 
 int

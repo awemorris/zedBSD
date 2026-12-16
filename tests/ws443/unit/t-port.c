@@ -99,6 +99,9 @@ static uint32_t sleep_clear_address;
 static uint32_t now_clear_address;
 static unsigned now_clear_count;
 
+/* When the last two reads of the status register of the codec's port 5 were sent. */
+static uint64_t status_read_at[2];
+
 /* How many writes and reads reached the manager, and how many spins of 50 microseconds happened. */
 static unsigned write32_count;
 static unsigned read32_count;
@@ -179,6 +182,10 @@ wrap_write32(void *context, uint32_t offset, uint32_t value)
 
 	(void)context;
 	write32_count++;
+	if (offset >= FIFO_FIRST && offset < FIFO_END && value == 0x21050400U) {
+		status_read_at[0] = status_read_at[1];
+		status_read_at[1] = fake_clock_us();
+	}
 	if (offset < FIFO_FIRST || offset >= FIFO_END ||
 	    frame_hook == FRAME_NONE || !is_frame_write(value)) {
 		real->write32(real->context, offset, value);
@@ -278,6 +285,8 @@ world_init(void)
 	sleep_clear_address = 0;
 	now_clear_address = 0;
 	now_clear_count = 0;
+	status_read_at[0] = 0;
+	status_read_at[1] = 0;
 	write32_count = 0;
 	read32_count = 0;
 	spin50_count = 0;
@@ -1106,6 +1115,13 @@ test_prepare_failures(void)
 	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), ETIMEDOUT);
 	reads = sdwmodel_command_count(&model) - first;
 	CHECK(reads > 100U);
+
+	/*
+	 * The reads before the deadline are a sleep of 1 ms apart.  The last
+	 * one follows the check that found the deadline passed, with no sleep
+	 * in between, so it comes less than 1 ms after the one before.
+	 */
+	CHECK(status_read_at[1] - status_read_at[0] < 1000U);
 	world_free();
 	brought_up();
 	sdwmodel_peripheral_set_byte(&model, 0, 0x504U, 3);
@@ -1381,6 +1397,36 @@ test_epoch(void)
 	CHECK_EQ_U32(ports.state[1], 1);
 	check_active(0, 0);
 	CHECK_EQ_INT(model.mgr_bank, 1);
+	world_free();
+
+	/*
+	 * A prepare whose realignment is refused stops there: it reports the
+	 * refusal, writes nothing more, leaves the pair idle and the epoch
+	 * unseen, so the next prepare aligns again and succeeds.
+	 */
+	brought_up();
+	bus.epoch++;
+	first = sdwmodel_command_count(&model);
+	model.peripheral[0].fail_skip = 0;
+	model.peripheral[0].nak_count = 1;
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), EIO);
+	CHECK_EQ_INT(sdwmodel_command_count(&model), first + 1);
+	CHECK_EQ_U32(ports.state[0], 0);
+	CHECK(ports.epoch != bus.epoch);
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK_EQ_U32(ports.state[0], 1);
+	CHECK_EQ_INT(ports.epoch, bus.epoch);
+	world_free();
+
+	/* An enable whose realignment is refused reports the refusal, not an idle pair. */
+	both_enabled();
+	bus.epoch++;
+	first = sdwmodel_command_count(&model);
+	model.peripheral[0].fail_skip = 0;
+	model.peripheral[0].nak_count = 1;
+	CHECK_EQ_INT(sdw_port_enable(&ports, 0), EIO);
+	CHECK_EQ_INT(sdwmodel_command_count(&model), first + 1);
+	CHECK(ports.epoch != bus.epoch);
 	world_free();
 
 	/* The codec sits on the other bank than the manager: the prepare meets it on bank 0 first. */
