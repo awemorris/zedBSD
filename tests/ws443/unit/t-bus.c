@@ -1166,6 +1166,13 @@ test_write_seq(void)
 	CHECK_EQ_INT(sdw_bus_write_seq(NULL, 1, steps, 3), EINVAL);
 	CHECK_EQ_INT(sdwmodel_command_count(&model), first);
 
+	/* The last word of the address space is accepted. */
+	bad[0].address = 0x47FFFFFCU;
+	bad[0].value = 0x01020304U;
+	bad[0].delay_us = 0;
+	CHECK_EQ_INT(sdw_bus_write_seq(&bus, 1, bad, 1), 0);
+	CHECK_EQ_U32(sdwmodel_peripheral_get_word(&model, 0, 0x47FFFFFCU), 0x01020304U);
+
 	/* The longest delay is accepted. */
 	bad[0].address = 0x3000U;
 	bad[0].value = 0;
@@ -1275,6 +1282,7 @@ test_alert(void)
 {
 	struct sdw_bus_changes changes;
 	uint8_t int1;
+	unsigned first;
 	int still;
 
 	enumerated(0);
@@ -1298,7 +1306,11 @@ test_alert(void)
 
 	/* The acknowledged bit is gone; a bit that returns is reported. */
 	still = 99;
+	first = sdwmodel_command_count(&model);
 	CHECK_EQ_INT(sdw_bus_alert_ack(&bus, 1, 0x04, &still), 0);
+	CHECK_EQ_INT(sdwmodel_command_count(&model), first + 2);
+	CHECK_EQ_U32(sdwmodel_command_word(&model, first), 0x31004004U);
+	CHECK_EQ_U32(sdwmodel_command_word(&model, first + 1), 0x21004000U);
 	CHECK_EQ_INT(still, 0);
 	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x40), 0);
 	sdwmodel_peripheral_set_byte(&model, 0, 0x40, 0x04);
