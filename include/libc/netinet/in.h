@@ -8,6 +8,7 @@
 #ifndef LIBC_NETINET_IN_H
 #define LIBC_NETINET_IN_H
 
+#include <features.h>
 #include <uapi/netinet.h>
 
 /*
@@ -34,6 +35,19 @@
 	 ((to) - (from) < 8 || (__IN6_BYTE(a, (from) + 4) == 0 &&	\
 	  __IN6_BYTE(a, (from) + 5) == 0 && __IN6_BYTE(a, (from) + 6) == 0 && \
 	  __IN6_BYTE(a, (from) + 7) == 0)))
+
+#if __LIBC_BSD_VISIBLE
+/* Whether two addresses are the same, compared a word at a time. */
+#define IN6_ARE_ADDR_EQUAL(a, b)					\
+	(((const struct in6_addr *)(a))->s6_addr32[0] ==		\
+	 ((const struct in6_addr *)(b))->s6_addr32[0] &&		\
+	 ((const struct in6_addr *)(a))->s6_addr32[1] ==		\
+	 ((const struct in6_addr *)(b))->s6_addr32[1] &&		\
+	 ((const struct in6_addr *)(a))->s6_addr32[2] ==		\
+	 ((const struct in6_addr *)(b))->s6_addr32[2] &&		\
+	 ((const struct in6_addr *)(a))->s6_addr32[3] ==		\
+	 ((const struct in6_addr *)(b))->s6_addr32[3])
+#endif
 
 #define IN6_IS_ADDR_UNSPECIFIED(a)					\
 	(__IN6_ZERO(a, 0, 8) && __IN6_ZERO(a, 8, 16))

@@ -2,6 +2,7 @@
 #ifndef KERN_STDLIB_H
 #define KERN_STDLIB_H
 
+#include <features.h>
 #include <locale.h>
 
 #ifdef __cplusplus
@@ -159,6 +160,10 @@ void qsort_r(void *, size_t, size_t,
 	     int (*)(const void *, const void *, void *), void *);
 void *reallocarray(void *, size_t, size_t);
 int mkstemp(char *);
+/* Legacy: the name it returns can be taken before the caller opens it. */
+#if __LIBC_BSD_VISIBLE || (defined(_XOPEN_SOURCE) && (_XOPEN_SOURCE - 0) < 700)
+char *mktemp(char *);
+#endif
 int mkostemp(char *, int);
 int mkostemps(char *, int, int);
 void *reallocf(void *, size_t);

@@ -70,11 +70,6 @@ int strverscmp(const char *, const char *);
 int timingsafe_bcmp(const void *, const void *, size_t);
 int timingsafe_memcmp(const void *, const void *, size_t);
 
-#if __LIBC_BSD_VISIBLE
-/* Also declared in <strings.h>, as FreeBSD and glibc have it in both. */
-void explicit_bzero(void *, size_t);
-#endif
-
 
 /*
  * The locale-aware forms POSIX.1-2008 added.  Each takes the locale to work
@@ -90,6 +85,14 @@ char *strerror_l(int, locale_t);
 
 #ifdef __cplusplus
 }
+#endif
+
+/*
+ * ffs, index, bcmp, explicit_bzero and the rest of <strings.h> are also
+ * visible here, as FreeBSD and glibc have them in both headers.
+ */
+#if __LIBC_BSD_VISIBLE
+#include <strings.h>
 #endif
 
 #endif

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /*
@@ -110,4 +111,49 @@ tempnam(const char *directory, const char *prefix)
 	}
 	errno = EEXIST;
 	return NULL;
+}
+
+/*
+ * Fills the trailing XXXXXX of a template with a name that does not exist
+ * yet and returns the template.  On failure the template is made empty and
+ * errno is set.  The name is only checked, not reserved, so a caller that can
+ * use mkstemp should.
+ */
+char *
+mktemp(char *path)
+{
+	size_t length;
+	unsigned attempt;
+
+	if (path == NULL || (length = strlen(path)) < 6U ||
+	    memcmp(path + length - 6U, "XXXXXX", 6U) != 0) {
+		errno = EINVAL;
+		if (path != NULL)
+			path[0] = '\0';
+		return path;
+	}
+	for (attempt = 0; attempt < TMP_MAX; attempt++) {
+		static const char alphabet[] =
+		    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+		    "6789";
+		uint32_t random = arc4random() ^ attempt;
+		struct stat status;
+		unsigned index;
+
+		for (index = 0; index < 6U; index++) {
+			path[length - 6U + index] =
+			    alphabet[random % (sizeof(alphabet) - 1U)];
+			random =
+			    random / (sizeof(alphabet) - 1U) ^ arc4random();
+		}
+		if (lstat(path, &status) != 0) {
+			if (errno == ENOENT)
+				return path;
+			path[0] = '\0';
+			return path;
+		}
+	}
+	errno = EEXIST;
+	path[0] = '\0';
+	return path;
 }
