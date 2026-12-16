@@ -130,6 +130,7 @@ static int panic_token_value(const char *token, size_t token_length, const char 
 static int panic_text_equals(const char *text, size_t length, const char *literal);
 static int panic_digits_value(const char *text, size_t length, uint32_t *number);
 static int panic_test_split(const char *value, size_t length, uint32_t *seconds, enum kern_panic_test_kind *kind);
+static const char *panic_test_kind_name(enum kern_panic_test_kind kind);
 
 /*
  * Writes bytes from the kernel's stdio subset to the HAL console.
@@ -616,6 +617,21 @@ kern_panic_reentry_step(
 }
 
 /*
+ * Names a kind of test panic as panic.test= spells it.
+ */
+static const char *
+panic_test_kind_name(
+	enum kern_panic_test_kind kind)
+{
+	if (kind == KERN_PANIC_TEST_FAULT)
+		return "fault";
+	if (kind == KERN_PANIC_TEST_HAL)
+		return "hal";
+
+	return "fatal";
+}
+
+/*
  * Reads the panic policy from the loader's line.
  */
 void
@@ -650,13 +666,13 @@ kern_panic_init(
 			  (unsigned)KERN_PANIC_WAIT_MAX_SECONDS,
 			  (unsigned)KERN_PANIC_WAIT_MAX_SECONDS);
 	if ((bits & KERN_PANIC_POLICY_BAD_TEST) != 0U)
-		kern_logf("panic: panic.test= is not SECONDS[,fatal|,fault] within %u s, or is given twice; no test panic\n",
+		kern_logf("panic: panic.test= is not SECONDS[,fatal|,fault|,hal] within %u s, or is given twice; no test panic\n",
 			  (unsigned)KERN_PANIC_TEST_MAX_SECONDS);
 
 	/* Says when a test panic comes. */
 	if (panic_policy.test_kind != KERN_PANIC_TEST_NONE)
 		kern_logf("panic: a test panic (%s) comes in %u s, as panic.test= asks\n",
-			  panic_policy.test_kind == KERN_PANIC_TEST_FAULT ? "fault" : "fatal",
+			  panic_test_kind_name(panic_policy.test_kind),
 			  (unsigned)panic_policy.test_seconds);
 }
 
@@ -1164,6 +1180,14 @@ kern_panic_test_main(
 		KERN_FATAL("panic.test=fault: the load did not fault");
 	}
 
+	/* hal_fatal() is the stop the HAL reports; kernel code calls it directly in many places. */
+	if (panic_policy.test_kind == KERN_PANIC_TEST_HAL) {
+		hal_fatal(__FILE__, __LINE__, "test panic requested by panic.test=,hal");
+
+		/* Reaching here means the HAL returned, which a stop must not do. */
+		KERN_FATAL("panic.test=hal: hal_fatal() returned");
+	}
+
 	KERN_FATAL("test panic requested by panic.test=");
 }
 
@@ -1341,7 +1365,7 @@ panic_test_split(
 		return 1;
 	}
 
-	/* After a comma only fatal or fault is allowed. */
+	/* After a comma only fatal, fault or hal is allowed. */
 	if (panic_text_equals(value + digits + 1U, length - digits - 1U,
 			      "fatal")) {
 		*kind = KERN_PANIC_TEST_FATAL;
@@ -1350,6 +1374,11 @@ panic_test_split(
 	if (panic_text_equals(value + digits + 1U, length - digits - 1U,
 			      "fault")) {
 		*kind = KERN_PANIC_TEST_FAULT;
+		return 1;
+	}
+	if (panic_text_equals(value + digits + 1U, length - digits - 1U,
+			      "hal")) {
+		*kind = KERN_PANIC_TEST_HAL;
 		return 1;
 	}
 

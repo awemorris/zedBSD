@@ -114,6 +114,12 @@ mutate M28 's/policy->action = KERN_PANIC_ACTION_HALT;\n\t\t\} else \{/policy->a
 mutate M29 's/return panic_digits_value\(value, length, &number\);/return 1;/'
 # M30: the form of a test value is not checked.
 mutate M30 's/return panic_test_split\(value, length, &number, &kind\);/return 1;/'
+# M31: hal is taken for fatal after the comma.
+mutate M31 's/("hal"\)\) \{\n\t\t\*kind = )KERN_PANIC_TEST_HAL;/$1KERN_PANIC_TEST_FATAL;/'
+# M32: hal is looked for one byte short of its length.
+mutate M32 's/(length - digits - )1U,\n(\t\t\t      "hal"\))/${1}2U,\n$2/'
+# M33: ha is taken for hal.
+mutate M33 's/"hal"\)\) \{/"ha")) {/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
