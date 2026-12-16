@@ -523,6 +523,7 @@ peripheral_command(
 	int *answered)
 {
 	uint32_t logical;
+	uint8_t value;
 
 	*answered = 1;
 	if (peripheral->fail_skip != 0U) {
@@ -539,7 +540,10 @@ peripheral_command(
 	logical = logical_address(peripheral, wire);
 	if (op == 2U) {
 		peripheral->reads++;
-		return 1U | ((uint32_t)byte_get(peripheral, logical) << 8);
+		value = byte_get(peripheral, logical);
+		if (peripheral->hook != NULL)
+			peripheral->hook(peripheral->hook_context, 0, logical, &value);
+		return 1U | ((uint32_t)value << 8);
 	}
 
 	peripheral->writes++;
@@ -564,6 +568,8 @@ peripheral_command(
 			peripheral->bank ^= 1U;
 		byte_put(peripheral, logical, data);
 	}
+	if (peripheral->hook != NULL)
+		peripheral->hook(peripheral->hook_context, 1, logical, &data);
 	if (peripheral->reset_armed && logical == peripheral->reset_address) {
 		peripheral->reset_pending = 1;
 		peripheral->reset_gone_at_us = fake_clock_us() + peripheral->reset_gone_us;
@@ -998,6 +1004,11 @@ io_sleep_us(void *context, unsigned microseconds)
 	((struct sdwmodel *)context)->sleep_calls++;
 	if (fake_spinlocks_held() != 0)
 		fake_fail(__FILE__, __LINE__, "sleep_us with a spinlock held");
+	if (((struct sdwmodel *)context)->sleep_log_count < 256U)
+		((struct sdwmodel *)context)->sleep_log[((struct sdwmodel *)context)->sleep_log_count] = microseconds;
+	((struct sdwmodel *)context)->sleep_log_count++;
+	if (((struct sdwmodel *)context)->sleep_hook != NULL)
+		((struct sdwmodel *)context)->sleep_hook(((struct sdwmodel *)context)->sleep_hook_context);
 	fake_clock_advance_us(microseconds);
 }
 
@@ -1273,6 +1284,31 @@ sdwmodel_peripheral_arm_reset(
 	model->peripheral[slot].reset_address = address;
 	model->peripheral[slot].reset_gone_us = gone_us;
 	model->peripheral[slot].reset_back_us = back_us;
+}
+
+void
+sdwmodel_set_sleep_hook(
+	struct sdwmodel *model,
+	void (*hook)(void *context),
+	void *context)
+{
+	model->sleep_hook = hook;
+	model->sleep_hook_context = context;
+}
+
+void
+sdwmodel_peripheral_set_hook(
+	struct sdwmodel *model,
+	unsigned slot,
+	sdwmodel_hook_fn hook,
+	void *context)
+{
+	if (slot >= SDWMODEL_PERIPHERALS || model->peripheral[slot].regs == NULL) {
+		fake_fail(__FILE__, __LINE__, "no peripheral in slot %u", slot);
+		return;
+	}
+	model->peripheral[slot].hook = hook;
+	model->peripheral[slot].hook_context = context;
 }
 
 unsigned

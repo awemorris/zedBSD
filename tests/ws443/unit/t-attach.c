@@ -44,6 +44,7 @@
 #include "ace-internal.h"
 #include "ace-regs.h"
 #include "acpimodel.h"
+#include "ampmodel.h"
 #include "check.h"
 #include "fake-kern.h"
 #include "fake-pci.h"
@@ -98,6 +99,7 @@ static const uint8_t nhlt_table[89] = {
 /* The world: the function, the registers and the manager. */
 static struct drv_pci_device pci;
 static struct sdwmodel manager;
+static struct ampspi amp_spi;
 static uint8_t regs[BAR_SIZE];
 static pthread_mutex_t world_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t world_cond = PTHREAD_COND_INITIALIZER;
@@ -329,6 +331,31 @@ on_removal(
  * Builds the world: registers, manager, firmware properties, the function.
  * peripheral says whether the codec answers on the link.
  */
+/*
+ * Puts the two speaker amplifiers behind the codec's SPI master: the later
+ * revision of the supported part, with no firmware before a reset and
+ * firmware 3.4.4 after it.
+ */
+static void
+amps_install(void)
+{
+	struct ampspi_amp_config config;
+
+	memset(&config, 0, sizeof(config));
+	config.devid = 0x00035A56U;
+	config.revid = 0x000000B2U;
+	config.otpid = 0x00000005U;
+	config.protection_before = 0x00000001U;
+	config.fw_ver_after = 0x00030404U;
+	config.halo_before = 5;
+	config.halo_after = 3;
+	config.mbox_delay_us = 20000;
+	config.boot_delay_us = 60000;
+	ampspi_init(&amp_spi, &manager, 0);
+	ampspi_amp_setup(&amp_spi, 0, &config);
+	ampspi_amp_setup(&amp_spi, 1, &config);
+}
+
 static void
 world(
 	unsigned peripheral)
@@ -380,6 +407,7 @@ world(
 		sdwmodel_peripheral_set_word(&manager, 0, 0xB02C, 0x00000003U);
 		sdwmodel_peripheral_set_word(&manager, 0, 0x114000, 0x00000102U);
 		sdwmodel_peripheral_set_word(&manager, 0, 0x101000, 0x00000002U);
+		amps_install();
 	}
 	pthread_mutex_unlock(&world_mutex);
 
@@ -493,6 +521,15 @@ test_attach_full(void)
 	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu rom fw 0x2001 bios 0 lock yes\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: irq gis 0 cis 0 sdw 0\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: setup done in "), 1);
+
+	/* The two amplifiers were read before and after a reset, the firmware's list giving each its select. */
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 acpi type 0x3556 spi mask 0x100\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 acpi type 0x3556 spi mask 0x80000000\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 cs gpio devid 0x35a56 rev 0xb2 otp 0x5 secured no fw 0 missing 1\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 cs native devid 0x35a56 rev 0xb2 otp 0x5 secured no fw 0 missing 1\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 after reset fw 0x30404 missing 0 secured no state identified\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 after reset fw 0x30404 missing 0 secured no state identified\n"), 1);
+	CHECK_EQ_INT(fake_log_count("probe failed"), 0);
 
 	/* No interrupt arrived, so the worker watches the link itself. */
 	CHECK_EQ_INT(fake_log_count("ace: no link interrupt seen, polling the link\n"), 1);

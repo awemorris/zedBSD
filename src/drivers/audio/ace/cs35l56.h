@@ -76,6 +76,14 @@ struct cs35l56 {
 	unsigned cs;
 	struct mutex *amp_mutex;
 	enum cs35l56_state state;
+
+	/*
+	 * The addresses of the firmware status words of the silicon revision
+	 * found by identification: the boot state and the power state.
+	 * They are 0 until the amplifier was identified.
+	 */
+	uint32_t halo_state_reg;
+	uint32_t pm_state_reg;
 	/* fields: end */
 };
 
@@ -89,6 +97,13 @@ struct cs35l56 {
 struct cs35l56_identity {
 	/* fields: begin */
 	unsigned reserved;
+	uint32_t devid;		/* the device id, low 24 bits */
+	uint32_t revid;		/* the revision, low byte */
+	uint32_t otpid;		/* the one-time-programmable id */
+	unsigned secured;	/* nonzero when a bus of the amplifier is restricted */
+	uint32_t fw_ver;	/* the firmware version word: major, minor, patch */
+	unsigned fw_missing;	/* nonzero when no firmware is loaded */
+	unsigned b2_table;	/* nonzero when the later revision's status words are used */
 	/* fields: end */
 };
 
