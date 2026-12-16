@@ -23,6 +23,7 @@
 #include "kern/sched.h"
 #include "sched_private.h"
 #include "kern/atomic.h"
+#include "kern/irq.h"
 #include "kern/thread.h"
 #include "kern/process.h"
 #include "kern/resource-limit.h"
@@ -925,6 +926,85 @@ sched_interrupt(
 }
 
 /*
+ * What a switch that is put off asks the CPU to do later.
+ */
+enum sched_defer_kind {
+	SCHED_DEFER_YIELD,
+	SCHED_DEFER_PREEMPT,
+	SCHED_DEFER_MOVE
+};
+
+/*
+ * Puts off a thread switch that was asked for inside an interrupt.
+ *
+ * The caller holds cpu->lock with interrupts off and calls this before it
+ * takes anything off the run queue, so that a put-off switch changes
+ * nothing.  Returns 1 when the CPU is inside an interrupt (its interrupt
+ * depth is not 0): the switch is not made now, and the CPU keeps a mark for
+ * it, which the timer entry (sched_switch_act) or the next preemption point
+ * acts on, at most a tick later.  Returns 0 at depth 0.
+ *
+ * A move to another CPU (a spill or a handoff) leaves no mark: the next
+ * tick decides it again.
+ *
+ * Every entry that queues the running thread and picks another calls this
+ * first (sched_yield, sched_preempt, place_spill, hint_handoff); the
+ * depth check in sched_context_switch() catches the one that does not.
+ */
+static int
+sched_switch_deferred(
+	struct sched_cpu *cpu,
+	enum sched_defer_kind kind)
+{
+	/* Nothing is put off outside an interrupt. */
+	if (!kern_in_interrupt())
+		return 0;
+
+	/* A yield and a preemption stay due. */
+	if (kind == SCHED_DEFER_YIELD) {
+		cpu->yield_due = 1;
+		cpu->need_resched = 1;
+	} else if (kind == SCHED_DEFER_PREEMPT) {
+		cpu->preempt = 1;
+	}
+	return 1;
+}
+
+/*
+ * Switches from the running thread to the next one: the one place the
+ * kernel switches the CPU to another task (the HAL call).
+ *
+ * The CPU's interrupt depth must be 0 here; the caller has interrupts off.
+ * The depth is taken off the CPU for the switch, and given back when this
+ * thread runs again (kern_irq_depth_park(): a debug build stops on a depth
+ * other than 0; another build moves it to the thread, so the CPU is not left
+ * "inside an interrupt" for the threads that run on it next).  A thread that
+ * exits does not run again, so its depth is dropped.
+ */
+static void
+sched_context_switch(
+	struct thread *current,
+	struct thread *next)
+{
+	unsigned depth;
+
+	/* Takes the depth off the CPU. */
+	depth = kern_irq_depth_park();
+	if (current != NULL)
+		current->irq_depth_saved = depth;
+
+	/* Switches; the thread returns here when it runs again. */
+	hal_task_context_switch(next->task);
+
+	/* Resumed, perhaps on another CPU: the depth goes back to that CPU. */
+	if (current != NULL) {
+		depth = current->irq_depth_saved;
+		current->irq_depth_saved = 0;
+		kern_irq_depth_unpark(depth);
+	}
+}
+
+/*
  * Switches to the next runnable thread without requeueing the current one.
  */
 void
@@ -1064,6 +1144,14 @@ sched_yield(
 
 	(void)ignored;
 
+	/* Inside an interrupt the switch waits, before anything is requeued. */
+	if (sched_switch_deferred(cpu, SCHED_DEFER_YIELD)) {
+		spin_unlock(&cpu->lock);
+		if (enabled)
+			hal_irq_enable();
+		return;
+	}
+
 	/* An idle thread giving up the CPU takes the CPU off the idle mask. */
 	leave_idle(cpu, current, id);
 
@@ -1108,7 +1196,7 @@ sched_yield(
 
 	/* Switches, then retires the thread that exited before us. */
 	if (next != current)
-		hal_task_context_switch(next->task);
+		sched_context_switch(current, next);
 
 	/*
 	 * Resumed, perhaps on another CPU which stole this thread: the CPU
@@ -1151,6 +1239,14 @@ sched_preempt(
 	ignored = spin_lock_irqsave(&cpu->lock);
 
 	(void)ignored;
+
+	/* Inside an interrupt the switch waits, before anything is taken. */
+	if (sched_switch_deferred(cpu, SCHED_DEFER_PREEMPT)) {
+		spin_unlock(&cpu->lock);
+		if (enabled)
+			hal_irq_enable();
+		return;
+	}
 	cpu->preempt = 0;
 
 	/* The idle thread and a thread on its way to sleep yield as usual. */
@@ -1200,7 +1296,7 @@ sched_preempt(
 	spin_unlock(&cpu->lock);
 
 	/* Switches, then retires the thread that exited before us. */
-	hal_task_context_switch(next->task);
+	sched_context_switch(current, next);
 
 	/* Resumed, perhaps on another CPU: completes that CPU's retired thread. */
 	complete_retired(sched_cpu_state(hal_cpu_current()));
@@ -1268,7 +1364,7 @@ sched_exit_current(
 
 	/*
 	 * A newly started task does not return through the previous task's
-	 * hal_task_context_switch() call.  Retire that predecessor before
+	 * context switch call.  Retire that predecessor before
 	 * this task is allowed to become the next retirement candidate.
 	 */
 	complete_retired(cpu);
@@ -1302,7 +1398,7 @@ sched_exit_current(
 	spin_unlock(&cpu->lock);
 
 	/* Switches away; the successor retires us. */
-	hal_task_context_switch(next->task);
+	sched_context_switch(current, next);
 	complete_retired(cpu);
 	HAL_FATAL("retired thread resumed");
 	__builtin_unreachable();
@@ -1315,8 +1411,12 @@ sched_exit_current(
  * charged the ticks since the last one as CPU time and its interval timers
  * advanced, and an exhausted quantum yields.  CPU 0 also advances the
  * real-time interval timers and reports their nearest expiry.
+ *
+ * It does not switch threads: it reports what the tick decided, for the
+ * entry to act on with sched_switch_act() once the interrupt depth is back
+ * (design 6.7).
  */
-void
+enum sched_switch_action
 sched_clock_cpu(
 	hal_cpu_id_t id,
 	uint64_t now)
@@ -1343,9 +1443,9 @@ sched_clock_cpu(
 	int backlog;
 	int waiting;
 	int spill;
-	int moved;
 	int itimer_expired;
 	uint64_t real_deadline;
+	enum sched_switch_action action;
 
 	expired_process = NULL;
 	accounted_process = NULL;
@@ -1355,7 +1455,7 @@ sched_clock_cpu(
 
 	/* Only the CPU itself handles its tick, and only once online. */
 	if (id != hal_cpu_current() || !cpu_online(id))
-		return;
+		return SCHED_SWITCH_NONE;
 
 	/* Finishes a handoff that no successor finished, such as one a new task followed. */
 	complete_handoff(sched_cpu_state(id));
@@ -1441,6 +1541,16 @@ sched_clock_cpu(
 			if (thread->sched.quantum == 0)
 				preempt = 1;
 		}
+	}
+
+	/*
+	 * A yield that was put off inside an interrupt (or while preemption
+	 * was held, and nothing took it up) is due now.
+	 */
+	if (!preempt && cpu->yield_due != 0u && cpu->preempt_count == 0u &&
+	    thread != NULL && thread->state == THREAD_RUNNING) {
+		cpu->yield_due = 0;
+		preempt = 1;
 	}
 
 	/* Honour kern_preempt_disable(): defer the switch while preemption is off. */
@@ -1537,19 +1647,54 @@ sched_clock_cpu(
 		real_deadline = process_itimer_real_tick_all(now);
 		kern_clock_timer_due(real_deadline);
 	}
-	if (spill) {
+	action = SCHED_SWITCH_NONE;
+	if (spill)
+		action = SCHED_SWITCH_SPILL;
+	else if (preempt)
+		action = SCHED_SWITCH_YIELD;
+	else if (wanted)
+		action = SCHED_SWITCH_PREEMPT;
+#if CONFIG_KERN_DESKTOP_BALANCER
+	else if (handoff)
+		action = SCHED_SWITCH_HANDOFF;
+#endif
+	return action;
+}
+
+/*
+ * Acts on what a timer tick or a notification decided.
+ *
+ * The entry calls it after the interrupt depth is back.  Inside an outer
+ * interrupt (a handler that enabled interrupts) the depth is not 0 yet, and
+ * each switch below puts itself off by itself.
+ */
+void
+sched_switch_act(
+	enum sched_switch_action action)
+{
+	int moved;
+
+	switch (action) {
+	case SCHED_SWITCH_SPILL:
 		/* Hands the thread over, or ends its quantum here when the place was taken meanwhile. */
 		moved = place_spill();
 		if (!moved)
 			sched_yield();
-	} else if (preempt) {
+		break;
+	case SCHED_SWITCH_YIELD:
 		sched_yield();
-	} else if (wanted) {
+		break;
+	case SCHED_SWITCH_PREEMPT:
 		sched_preempt();
+		break;
+	case SCHED_SWITCH_HANDOFF:
 #if CONFIG_KERN_DESKTOP_BALANCER
-	} else if (handoff) {
 		hint_handoff();
 #endif
+		break;
+	case SCHED_SWITCH_NONE:
+	default:
+		break;
 	}
 }
 
@@ -2338,9 +2483,10 @@ sched_set_cpu(
 }
 
 /*
- * Handles a scheduler notification on the current CPU by yielding if needed.
+ * Handles a scheduler notification on the current CPU: reports whether a
+ * thread switch is needed, for the entry to act on with sched_switch_act().
  */
-void
+enum sched_switch_action
 sched_cpu_notify(
 	hal_cpu_id_t id)
 {
@@ -2353,7 +2499,7 @@ sched_cpu_notify(
 
 	/* Only the CPU itself handles its notification, and only once online. */
 	if (id != hal_cpu_current() || !cpu_online(id))
-		return;
+		return SCHED_SWITCH_NONE;
 
 	/*
 	 * A wakeup that asked to run first preempts; otherwise only the idle
@@ -2378,13 +2524,14 @@ sched_cpu_notify(
 	spin_unlock_irqrestore(&cpu->lock, irq);
 
 	if (runnable == 2)
-		sched_preempt();
-	else if (runnable == 1)
-		sched_yield();
+		return SCHED_SWITCH_PREEMPT;
+	if (runnable == 1)
+		return SCHED_SWITCH_YIELD;
 #if CONFIG_KERN_DESKTOP_BALANCER
-	else if (handoff)
-		hint_handoff();
+	if (handoff)
+		return SCHED_SWITCH_HANDOFF;
 #endif
+	return SCHED_SWITCH_NONE;
 }
 
 /*
@@ -3556,7 +3703,7 @@ switch_without_enqueue(
 
 	/* Switches, then retires the thread that exited before us. */
 	if (next != current)
-		hal_task_context_switch(next->task);
+		sched_context_switch(current, next);
 
 	/* Resumed, perhaps on another CPU: completes that CPU's retired thread. */
 	complete_retired(sched_cpu_state(hal_cpu_current()));
@@ -3937,6 +4084,14 @@ place_spill(
 
 	(void)ignored;
 
+	/* Inside an interrupt the move waits; the next tick decides it again. */
+	if (sched_switch_deferred(cpu, SCHED_DEFER_MOVE)) {
+		spin_unlock(&cpu->lock);
+		if (enabled)
+			hal_irq_enable();
+		return 0;
+	}
+
 	/* Work may have come here since the tick looked, and the better place may be gone. */
 	backlog = best_priority_locked(cpu);
 	target = HAL_CPU_MAX;
@@ -3977,7 +4132,7 @@ place_spill(
 	spin_unlock(&cpu->lock);
 
 	/* Switches away; the successor moves this thread to its new CPU. */
-	hal_task_context_switch(next->task);
+	sched_context_switch(current, next);
 
 	/* Resumed on the new CPU (or back here): completes what was left for this CPU's successor. */
 	complete_retired(sched_cpu_state(hal_cpu_current()));
@@ -5790,6 +5945,14 @@ hint_handoff(
 
 	(void)ignored;
 
+	/* Inside an interrupt the move waits; the next tick decides it again. */
+	if (sched_switch_deferred(cpu, SCHED_DEFER_MOVE)) {
+		spin_unlock(&cpu->lock);
+		if (enabled)
+			hal_irq_enable();
+		return;
+	}
+
 	/* The mark may have gone, or the seat been taken, since it was seen. */
 	due = hint_handoff_due_locked(cpu, current);
 	if (!due || current->sched.cpu != id) {
@@ -5858,7 +6021,7 @@ hint_handoff(
 	spin_unlock(&cpu->lock);
 
 	/* Switches away; the successor moves this thread to its new CPU. */
-	hal_task_context_switch(next->task);
+	sched_context_switch(current, next);
 
 	/* Resumed on the new CPU: completes what was left for this CPU's successor. */
 	complete_retired(sched_cpu_state(hal_cpu_current()));

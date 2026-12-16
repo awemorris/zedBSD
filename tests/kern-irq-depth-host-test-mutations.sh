@@ -1,0 +1,93 @@
+#!/bin/sh
+# Mutation check of tests/kern-irq-depth-host-test.c.
+#
+#   sh tests/kern-irq-depth-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of one of the kernel sources the
+# test covers; tests/kern-irq-depth-host-test.sh must FAIL for it (in at
+# least one of its builds or form checks).  Prints `Mn: KILLED` or
+# `Mn: SURVIVED`; exits 1 if any mutation survived, did not apply or did not
+# build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/kern-irq-depth-mut}
+FILES="src/kern/dev/irq.c src/kern/clock.c src/kern/sched/sched.c tests/kern-irq-depth-host-test.c"
+mkdir -p "$WORK"
+survived=0
+n=0
+
+# mutate ID FILE PERL-EXPRESSION: applies the expression to FILE in a copy of the tree and runs the test.
+mutate() {
+	id=$1
+	file=$2
+	expr=$3
+	n=$((n + 1))
+	tree=$WORK/$id/tree
+	mkdir -p "$tree"
+	for f in $FILES; do
+		mkdir -p "$tree/$(dirname "$f")"
+		cp "$ROOT/$f" "$tree/$f"
+	done
+	perl -0pi -e "$expr" "$tree/$file"
+	if cmp -s "$ROOT/$file" "$tree/$file"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	TREE=$tree CCS=${CCS:-clang} sh "$ROOT/tests/kern-irq-depth-host-test.sh" "$WORK/$id/run" >"$WORK/$id/log" 2>&1
+	if grep -q "BUILD FAILED\|NOT FOUND" "$WORK/$id/log"; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+	elif grep -q ": FAIL" "$WORK/$id/log"; then
+		echo "$id: KILLED ($(grep -c ': FAIL' "$WORK/$id/log") checks failed)"
+	else
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+	fi
+}
+
+# M1: the trampoline does not take the depth out.
+mutate M1 src/kern/dev/irq.c 's/(\t\thal_irq_send_eoi\(acknowledge\);\n\n\t\/\* Counts the handler out\. \*\/\n)\tkern_irq_exit\(\);/$1/'
+# M2: the timer entry counts the depth out after the switch, not before.
+mutate M2 src/kern/clock.c 's/\tkern_irq_exit\(\);\n\tsched_switch_act\(action\);\n\}\n\n\/\*\n \* Chooses/\tsched_switch_act(action);\n\tkern_irq_exit();\n}\n\n\/*\n * Chooses/'
+# M3: the notification entry counts the depth out after the switch.
+mutate M3 src/kern/clock.c 's/\tkern_irq_exit\(\);\n\tsched_switch_act\(action\);\n\}\n\n\/\*\n \* Proves/\tsched_switch_act(action);\n\tkern_irq_exit();\n}\n\n\/*\n * Proves/'
+# M4..M7: one of the four entries does not put a switch off.
+mutate M4 src/kern/sched/sched.c 's/\tif \(sched_switch_deferred\(cpu, SCHED_DEFER_YIELD\)\) \{/\tif (0) {/'
+mutate M5 src/kern/sched/sched.c 's/\tif \(sched_switch_deferred\(cpu, SCHED_DEFER_PREEMPT\)\) \{/\tif (0) {/'
+mutate M6 src/kern/sched/sched.c 's/(\/\* Inside an interrupt the move waits; the next tick decides it again\. \*\/\n)\tif \(sched_switch_deferred\(cpu, SCHED_DEFER_MOVE\)\) \{(\n\t\tspin_unlock\(&cpu->lock\);\n\t\tif \(enabled\)\n\t\t\thal_irq_enable\(\);\n\t\treturn 0;)/$1\tif (0) {$2/'
+mutate M7 src/kern/sched/sched.c 's/(\/\* Inside an interrupt the move waits; the next tick decides it again\. \*\/\n)\tif \(sched_switch_deferred\(cpu, SCHED_DEFER_MOVE\)\) \{(\n\t\tspin_unlock\(&cpu->lock\);\n\t\tif \(enabled\)\n\t\t\thal_irq_enable\(\);\n\t\treturn;)/$1\tif (0) {$2/'
+# M8: the self-repair does not take the depth off the CPU.
+mutate M8 src/kern/dev/irq.c 's/\tatomic_raw_store_relaxed\(&irq_depth\[cpu\], 0U\);\n//'
+# M9: the depth is not given back where the thread runs again.
+mutate M9 src/kern/dev/irq.c 's/\t\(void\)atomic_raw_fetch_add_relaxed\(\n\t    &irq_depth\[hal_cpu_current\(\)\], depth\);\n//'
+# M10: the switch does not keep the depth in the thread.
+mutate M10 src/kern/sched/sched.c 's/\t\tcurrent->irq_depth_saved = depth;\n//'
+# M11: the trampoline runs a removed registration's handler.
+mutate M11 src/kern/dev/irq.c 's/if \(atomic_raw_load_acquire\(&record->valid\) != 0U\)\n\t\trecord->handler/if (1)\n\t\trecord->handler/'
+# M12: a removed registration's record is freed.
+mutate M12 src/kern/dev/irq.c 's/(\tif \(status == HAL_OK\)\n\t\tatomic_raw_store_release\(&record->valid, 0U\);\n)(\treturn irq_error\(status\);\n\}\n\n\/\*\n \* Allocates one message-signalled interrupt for a device)/\tif (status == HAL_OK) {\n\t\tatomic_raw_store_release(&record->valid, 0U);\n\t\tkern_free(record);\n\t}\n$2/'
+# M13: a registration does not use the record of the removed one.
+mutate M13 src/kern/dev/irq.c 's/(\t\trecord = )irq_record_find_locked\(irq, handler, argument\);\n(\t\tif \(record == NULL && fresh != NULL\))/$1NULL;\n$2/'
+# M14: kern_irq_detach_msi_sync() does not free the record.
+mutate M14 src/kern/dev/irq.c 's/\tirq_record_count--;\n\tspin_unlock_irqrestore\(&irq_table_lock, flags\);\n\tkern_free\(record\);/\tspin_unlock_irqrestore(&irq_table_lock, flags);/'
+# M15: kern_irq_unregister_msi() does not end the registrations.
+mutate M15 src/kern/dev/irq.c 's/\t\tif \(record->irq == mapped_irq\)\n\t\t\tatomic_raw_store_release\(&record->valid, 0U\);\n//'
+# M16: kern_in_interrupt() reads CPU 0's depth.
+mutate M16 src/kern/dev/irq.c 's/depth = atomic_raw_load_relaxed\(&irq_depth\[hal_cpu_current\(\)\]\);/depth = atomic_raw_load_relaxed(&irq_depth[0]);/'
+# M17: a switch is never put off.
+mutate M17 src/kern/sched/sched.c 's/\tif \(!kern_in_interrupt\(\)\)\n\t\treturn 0;/\treturn 0;/'
+# M18: a put-off yield leaves no mark.
+mutate M18 src/kern/sched/sched.c 's/\t\tcpu->yield_due = 1;\n\t\tcpu->need_resched = 1;\n//'
+# M19: the timer entry does not count the depth in.
+mutate M19 src/kern/clock.c 's/\tkern_irq_enter\(\);\n\thal_irq_send_eoi\(acknowledge\);\n\n\t\/\* A CPU that a panic on another one asked to stop does not go on\. \*\/\n\tkern_panic_check_stop\(\);\n\n\t\/\* CPU 0 counts the interrupt/\thal_irq_send_eoi(acknowledge);\n\n\t\/* A CPU that a panic on another one asked to stop does not go on. *\/\n\tkern_panic_check_stop();\n\n\t\/* CPU 0 counts the interrupt/'
+# M20: a spill that found no place does not yield.
+mutate M20 src/kern/sched/sched.c 's/\t\tif \(!moved\)\n\t\t\tsched_yield\(\);\n\t\tbreak;/\t\t(void)moved;\n\t\tbreak;/'
+# M21: a debug build does not stop on a switch inside an interrupt.
+mutate M21 src/kern/dev/irq.c 's/#ifdef CONFIG_VM_COMMIT_VERIFY\n\tHAL_FATAL\("thread switch inside an interrupt"\);\n#endif\n//'
+# M22: the trampoline passes a record whose handler is not the driver's (the argument is lost).
+mutate M22 src/kern/dev/irq.c 's/record->handler\(irq, \(kern_irq_ack_t\)acknowledge,\n\t\t\t\trecord->argument\);/record->handler(irq, (kern_irq_ack_t)acknowledge,\n\t\t\t\trecord);/'
+
+echo "$n mutations, $survived not killed"
+[ "$survived" -eq 0 ]

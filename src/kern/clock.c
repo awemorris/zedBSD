@@ -30,6 +30,7 @@
 
 #include "kern/random.h"
 #include "kern/clock.h"
+#include "kern/irq.h"
 #include "kern/cpuperf.h"
 #include "kern/atomic.h"
 #include "kern/cred.h"
@@ -152,15 +153,22 @@ kern_clock_init(
  *
  * CPU 0 keeps the units and advances the process timers, noting how soon
  * they next fall due; every CPU feeds the time to its scheduler.
+ *
+ * The CPU's interrupt depth counts the tick (design 6.7).  The scheduler
+ * only decides what to do with the running thread inside the tick; the
+ * switch itself is made after the depth is back, so a thread never switches
+ * at a depth other than 0.
  */
 void
 kernel_timer_handler(
 	hal_cpu_id_t cpu,
 	hal_irq_ack_t acknowledge)
 {
+	enum sched_switch_action action;
 	uint64_t now;
 	uint64_t next;
 
+	kern_irq_enter();
 	hal_irq_send_eoi(acknowledge);
 
 	/* A CPU that a panic on another one asked to stop does not go on. */
@@ -184,10 +192,14 @@ kernel_timer_handler(
 		kern_clock_timer_due(next);
 	}
 
-	sched_clock_cpu(cpu, now);
+	action = sched_clock_cpu(cpu, now);
 
 	/* The tick's timing against the counter feeds the random pool. */
 	kern_random_tick(cpu);
+
+	/* Gives the depth back, and only then switches threads. */
+	kern_irq_exit();
+	sched_switch_act(action);
 }
 
 /*
@@ -352,12 +364,18 @@ kern_clock_timer_armed(
 
 /*
  * Handles the cross-CPU notification interrupt on one CPU.
+ *
+ * Like the tick, it counts in the CPU's interrupt depth and switches threads
+ * only after the depth is back.
  */
 void
 kernel_cpu_notify_handler(
 	hal_cpu_id_t cpu,
 	hal_irq_ack_t acknowledge)
 {
+	enum sched_switch_action action;
+
+	kern_irq_enter();
 	hal_irq_send_eoi(acknowledge);
 
 	/* A CPU that a panic on another one asked to stop does not go on. */
@@ -372,7 +390,11 @@ kernel_cpu_notify_handler(
 	kern_cpuperf_notify(cpu);
 #endif
 
-	sched_cpu_notify(cpu);
+	action = sched_cpu_notify(cpu);
+
+	/* Gives the depth back, and only then switches threads. */
+	kern_irq_exit();
+	sched_switch_act(action);
 }
 
 /*
