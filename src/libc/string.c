@@ -562,7 +562,16 @@ strstr(const char *haystack, const char *needle)
 char *
 strdup(const char *string)
 {
-	return heap_strdup_active(string);
+	char *result;
+
+	result = heap_strdup_active(string);
+
+	/* Reports memory exhaustion. */
+	if (result == NULL && string != NULL)
+		errno = ENOMEM;
+
+	/* Returns the computed result. */
+	return result;
 }
 
 /*

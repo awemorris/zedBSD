@@ -304,7 +304,6 @@ int sethostname(const char *, size_t);
 char *ttyname(int);
 int ttyname_r(int, char *, size_t);
 int isatty(int descriptor);
-int fileno(void *stream);
 ssize_t read(int, void *, size_t);
 ssize_t write(int, const void *, size_t);
 ssize_t pread(int, void *, size_t, off_t);

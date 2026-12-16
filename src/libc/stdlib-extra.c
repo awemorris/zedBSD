@@ -596,7 +596,7 @@ size_t wcstombs(char *d, const wchar_t *s, size_t n)
 void *reallocarray(void *p, size_t n, size_t s)
 { if (n && s > SIZE_MAX / n) { errno = ENOMEM; return NULL; } return realloc(p, n * s); }
 void *reallocf(void *p, size_t n)
-{ void *r = realloc(p, n); if (!r && p) free(p); return r; }
+{ void *r = realloc(p, n); if (!r && p && n != 0) free(p); return r; }
 void *recallocarray(void *p, size_t oldn, size_t n, size_t s)
 {
 	if ((oldn && s > SIZE_MAX / oldn) || (n && s > SIZE_MAX / n)) { errno = ENOMEM; return NULL; }

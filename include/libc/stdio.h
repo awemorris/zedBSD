@@ -138,11 +138,10 @@ void setbuffer(FILE *, char *, int);
 int setlinebuf(FILE *);
 
 /*
- * The descriptor a stream was opened on.  POSIX; the implementation takes
- * void * rather than FILE * so that this header need not be included where
- * the stream type is not.
+ * The descriptor a stream was opened on.  A stream that is not backed by a
+ * descriptor (funopen, fmemopen, open_memstream) fails with EBADF.
  */
-int fileno(void *);
+int fileno(FILE *);
 
 /* The locale-aware forms POSIX.1-2008 added. */
 int snprintf_l(char *, size_t, locale_t, const char *, ...);
