@@ -1533,11 +1533,13 @@ hal_task_set_user_gpregs(
 
 	/*
 	 * The instruction and stack pointers are the two the processor
-	 * itself reads on the way out, so a value it would refuse is
-	 * refused here instead of faulting in the kernel.
+	 * itself reads on the way out, and the thread pointer is written
+	 * into its base register when the task runs, so a value it would
+	 * refuse is refused here instead of faulting in the kernel.
 	 */
 	if (!amd64_user_address_valid(registers->rip) ||
-	    !amd64_user_address_valid(registers->rsp))
+	    !amd64_user_address_valid(registers->rsp) ||
+	    !amd64_user_address_valid(registers->fs_base))
 		return -1;
 
 	frame->rax = registers->rax;

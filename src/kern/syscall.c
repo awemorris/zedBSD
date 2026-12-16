@@ -53,6 +53,7 @@
 #include "kern/posix-mq.h"
 #include "kern/vm-object.h"
 #include "kern/vmspace.h"
+#include "kern/tls-range.h"
 #include "kern/vm-device.h"
 #include <kern/kcrt.h>
 
@@ -8173,6 +8174,10 @@ sys_thread_create_call(
 	    args[5] == 0)
 		return -EINVAL;
 
+	/* A thread pointer outside user space would stop the kernel when the thread first runs. */
+	if (!kern_tls_value_valid(args[3], vm_layout.user_limit))
+		return -EINVAL;
+
 	/* The new thread starts only once its id has been reported. */
 	kern_memset(&pin, 0, sizeof(pin));
 	error = uaccess_pin(args[5], sizeof(tid), HAL_SPACE_WRITE, &pin);
@@ -8430,6 +8435,9 @@ sys_thread_self_call(
 	if (args[0] == KERN_THREAD_SELF_GET_TLS && args[1] == 0)
 		return (intptr_t)hal_task_get_tls(curthread->task);
 	if (args[0] == KERN_THREAD_SELF_SET_TLS) {
+		/* A thread pointer outside user space would stop the kernel at once. */
+		if (!kern_tls_value_valid(args[1], vm_layout.user_limit))
+			return -EINVAL;
 		hal_task_set_tls(curthread->task, args[1]);
 		return 0;
 	}

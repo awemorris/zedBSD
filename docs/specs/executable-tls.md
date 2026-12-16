@@ -55,6 +55,9 @@ except arm64 and riscv64, where it is the ABI's TP and the TCB lies
 library do, through `kern_tls_control_from_pointer()` and
 `kern_tls_pointer_from_control()` in [uapi/tls.h](../../include/uapi/tls.h).
 A value of 0 means the thread has no TCB and converts to 0 both ways. The
+kernel refuses with `EINVAL` a value, given to `thread_create` or to
+`KERN_THREAD_SELF_SET_TLS`, whose TCB would not lie below the end of user space
+(`kern_tls_value_valid()` in [kern/tls-range.h](../../include/kern/tls-range.h)). The
 `runtime_tcb` the threads library keeps for a thread is this value; the
 library only passes it back to the loader and to `thread_create`.
 

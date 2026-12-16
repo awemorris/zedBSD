@@ -11,7 +11,7 @@
  * The kernel source src/kern/proc/ptrace.c is included into this file, so the
  * request runs as it is built.  The processor's debug point setter is a
  * model that records how often it is called and with which set, and the
- * address range of user processes is modelled as [0x10000, 0x800000000000).
+ * address range of user processes is modelled as [0x10000, 0x7ffffffff000).
  *
  * It checks that a set whose points all lie in the user range reaches the
  * processor unchanged, that a point in the kernel's range, a point that
@@ -50,7 +50,7 @@ void free(void *);
 
 /* The address range of user processes the model reports. */
 #define USER_MINIMUM 0x10000ULL
-#define USER_LIMIT 0x800000000000ULL
+#define USER_LIMIT 0x7ffffffff000ULL
 #define KERNEL_ADDRESS 0xffffffff80001000ULL
 
 static struct process tracee;

@@ -27,7 +27,21 @@
 #include "space.h"
 #include "image.h"
 
-#define AMD64_USER_LIMIT 0x0000800000000000ULL
+/*
+ * The first address above user space.
+ *
+ * The top page of the canonical lower half is left out on purpose.  When
+ * the last instruction of a user program ends at the very top of that
+ * half, a trap taken after it saves a return address that is not
+ * canonical, and IRETQ then faults in ring 0 on the user's behalf.  Some
+ * AMD processors also mis-speculate from code in the top page into the
+ * non-canonical range.  Linux leaves the same page out of its
+ * TASK_SIZE_MAX (see the comment above it in arch/x86/include/asm/page_64.h).
+ */
+#define AMD64_USER_LIMIT 0x00007ffffffff000ULL
+
+typedef char amd64_user_limit_hole_assert[
+	AMD64_USER_LIMIT <= 0x0000800000000000ULL - PAGE_SIZE ? 1 : -1];
 
 /*
  * The entry that points to a page table carries, in the bits the hardware
