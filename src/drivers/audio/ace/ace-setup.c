@@ -19,7 +19,7 @@
 #include <stdint.h>
 
 #include <drivers/kapi/klog.h>
-#include <kern/clock.h>
+#include <drivers/kapi/clock.h>
 #include <uapi/errno.h>
 
 #include "ace-internal.h"
@@ -61,6 +61,7 @@ static enum ace_setup_job setup_requeue(struct ace_controller *ctl, unsigned *bu
 static void setup_run_job(struct ace_controller *ctl, enum ace_setup_job job, unsigned bus_reset, const struct ace_cancel *cancel);
 static void setup_job(struct ace_controller *ctl, unsigned bus_reset, const struct ace_cancel *cancel);
 static void setup_fail(struct ace_controller *ctl, const char *stage, int error);
+static void setup_amps_probe(struct ace_controller *ctl);
 static int setup_bus_reset(struct ace_controller *ctl);
 static enum ace_setup_job setup_restart(struct ace_controller *ctl, const struct ace_cancel *cancel);
 static void setup_recover(struct ace_controller *ctl);
@@ -838,8 +839,17 @@ setup_job(
 		return;
 	}
 
-	/* The codec is identified, and with it the first stage is done. */
+	/* The codec is identified. */
 	(void)setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
+
+	/*
+	 * Reads what the two speaker amplifiers behind the codec say, before
+	 * and after a reset.  An amplifier that cannot be read costs the
+	 * speaker only, so the set-up goes on.
+	 */
+	setup_amps_probe(ctl);
+
+	/* With the amplifiers read, the first stage is done. */
 	(void)setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
 
 	/*
@@ -855,6 +865,68 @@ setup_job(
 
 	kern_logf("ace: setup done in %u ms\n",
 		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+}
+
+/*
+ * Identifies the speaker amplifiers and learns their firmware state after a
+ * reset.
+ *
+ * The amplifiers are the ones the firmware's sidecar list names, at most the
+ * two the controller has.  The SPI master of the codec is set up first.  A
+ * failure is logged and does not stop the set-up: the machine then has no
+ * speaker.  The chip select pin mask the firmware gives each amplifier is
+ * logged so that it can be compared with the pin that answered.
+ */
+static void
+setup_amps_probe(
+	struct ace_controller *ctl)
+{
+	struct cs35l56_identity identity;
+	unsigned count;
+	unsigned index;
+	int error;
+
+	/* A machine with no sidecar list has no amplifier to read. */
+	count = ctl->acpi.sidecar_count;
+	if (count == 0U) {
+		kern_logf("cs35l56: no amplifier is listed\n");
+
+		return;
+	}
+
+	/* The controller has two amplifiers. */
+	if (count > 2U)
+		count = 2U;
+
+	/* The codec's SPI master carries every frame to the amplifiers. */
+	error = cs42l43_spi_init(&ctl->codec);
+	if (error != 0) {
+		kern_logf("cs42l43: spi master setup failed: %d\n", error);
+
+		return;
+	}
+
+	/* Reads the amplifiers one after the other. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		kern_logf("cs35l56: amp %u acpi type %#x spi mask %#x\n", index,
+			  (unsigned)ctl->acpi.sidecar_type[index],
+			  (unsigned)ctl->acpi.sidecar_spi_mask[index]);
+
+		/* The amplifiers share the lock, so their work runs one at a time. */
+		mutex_lock(&ctl->amp_mutex);
+
+		error = cs35l56_identify(&ctl->amp[index], &identity);
+		if (error == 0)
+			error = cs35l56_probe_reset(&ctl->amp[index], &identity);
+
+		mutex_unlock(&ctl->amp_mutex);
+
+		/* Reports the amplifier that could not be read. */
+		if (error != 0)
+			kern_logf("cs35l56: amp %u probe failed: %d\n", index, error);
+	}
 }
 
 /*

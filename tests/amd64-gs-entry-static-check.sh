@@ -201,7 +201,7 @@ asmcheck() {
 
 			# A fault on a return to ring 3 is fatal, after the exchange back.
 			f = find(".Luser_return_fault:")
-			report(f > 0 && seq(f + 1, "swapgs ; lfence ; movq %rsp, %rdi ; andq $-16, %rsp ; call amd64_user_return_fault ; ud2"), "a fault on a return to ring 3 exchanges back and stops the kernel")
+			report(f > 0 && seq(f + 1, "swapgs ; lfence ; movq %rsp, %rdi ; andq $-16, %rsp ; call amd64_user_return_fault ; testq %rax, %rax ; jz .Luser_return_stop ; movq %rax, %rsp ; jmp .Lcommon_dispatch ; .Luser_return_stop: ; ud2"), "a fault on a return to ring 3 exchanges back, and either rejoins the common dispatch with the frame it is given or stops the kernel")
 			labels[1] = "amd64_user_return_iretq"; labels[2] = "amd64_user_return_sysretq"
 			labels[3] = "amd64_user_task_iretq"; labels[4] = "amd64_user_frame_iretq"; labels[5] = "amd64_paranoid_user_iretq"
 			for (k = 1; k <= 5; k++) {
@@ -210,7 +210,13 @@ asmcheck() {
 				report(g > 0 && L[g + 1] == "cmpq %rdx, %rax" && L[g + 2] == "je .Luser_return_fault", "the entry compares the faulting address with " lk)
 			}
 			g = find("testb $3, FRAME_CS(%rsp)")
-			report(g > 0 && L[g + 1] == "jnz 2f" && L[g + 2] == "movq FRAME_RIP(%rsp), %rax", "the comparison runs only for an entry from the kernel code segment")
+			report(g > 0 && L[g + 1] == "jnz .Lcommon_dispatch" && L[g + 2] == "movq FRAME_RIP(%rsp), %rax", "the comparison runs only for an entry from the kernel code segment")
+			# The dispatch the fault path rejoins is the one the ordinary entry runs, and is joined from one place only.
+			g = find(".Lcommon_dispatch:")
+			report(g > 0 && seq(g + 1, "movq %rsp, %rdi ; movq %rsp, %rbx ; andq $-16, %rsp ; call int_handler"), "the common dispatch saves the frame, aligns the stack and calls int_handler")
+			j = 0
+			for (i = 1; i <= n; i++) if (L[i] == "jmp .Lcommon_dispatch") j++
+			report(j == 1, "only the fault path of a return to ring 3 jumps to the common dispatch")
 		} else {
 			# The two labels before the user-return IRETQs of the dispatch file.
 			a = find("amd64_user_task_iretq:")

@@ -67,6 +67,15 @@ struct sdwmodel_byte {
 };
 
 /*
+ * A hook on the bytes of a peripheral's address space.  It is called with
+ * the logical address of every byte read (write 0, the byte the peripheral
+ * would answer in *value, which the hook may replace) and of every byte
+ * written (write 1, after the byte was stored).  It lets a test put a device
+ * behind the peripheral's registers.
+ */
+typedef void (*sdwmodel_hook_fn)(void *context, unsigned write, uint32_t address, uint8_t *value);
+
+/*
  * One peripheral.  present is 0 for one that is not attached.
  *
  * The first 0x8000 addresses are the byte registers in regs (the control
@@ -110,6 +119,8 @@ struct sdwmodel_peripheral {
 	int reset_pending;
 	uint64_t reset_gone_at_us;
 	uint64_t reset_back_at_us;
+	sdwmodel_hook_fn hook;
+	void *hook_context;
 };
 
 struct sdwmodel {
@@ -172,6 +183,14 @@ struct sdwmodel {
 
 	/* Bits ORed into the manager's peripheral status, to show a value a peripheral cannot. */
 	uint32_t status_or;
+
+	/* The length of every sleep the driver made (the first 256), and how many there were. */
+	unsigned sleep_log[256];
+	unsigned sleep_log_count;
+
+	/* Called before every sleep of the driver, with the time not yet advanced. */
+	void (*sleep_hook)(void *context);
+	void *sleep_hook_context;
 };
 
 /*
@@ -365,6 +384,26 @@ sdwmodel_peripheral_arm_reset(
 	uint32_t address,
 	unsigned gone_us,
 	unsigned back_us);
+
+/*
+ * Sets the function the model calls at the start of every sleep the driver
+ * makes through the io table, or removes it with NULL.
+ */
+void
+sdwmodel_set_sleep_hook(
+	struct sdwmodel *model,
+	void (*hook)(void *context),
+	void *context);
+
+/*
+ * Sets the hook of a peripheral's address space, or removes it with NULL.
+ */
+void
+sdwmodel_peripheral_set_hook(
+	struct sdwmodel *model,
+	unsigned slot,
+	sdwmodel_hook_fn hook,
+	void *context);
 
 /*
  * The number of writes a peripheral received to its two page registers.
