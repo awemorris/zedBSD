@@ -29,6 +29,7 @@
 static void test_typeof_basic(void);
 static void test_typeof_no_conversion(void);
 static void test_typeof_not_evaluated(void);
+static void test_typeof_vla_size_kept(void);
 static void test_typeof_errors(void);
 static void test_nullptr_basic(void);
 static void test_nullptr_errors(void);
@@ -542,6 +543,82 @@ test_typeof_not_evaluated(void)
 }
 
 /*
+ * Checks that typeof and auto of a variable length array type read the size
+ * the declaration took, and do not evaluate it again.
+ *
+ * Values referenced: [C23] 6.7.3.6p4 (the operand of typeof is evaluated
+ * when its type is variably modified, and a typeof of a type name when the
+ * type name is), 6.7.10 (auto takes the type of the initializer), [C17]
+ * 6.7.6.2p5 (the size expression of a variable length array is evaluated
+ * each time the declaration is reached, and the size of the type never
+ * changes afterwards), 6.7.7p3 (a typedef evaluates it once, where the
+ * typedef is).
+ */
+static void
+test_typeof_vla_size_kept(void)
+{
+	/* The size of a variable length array is fixed where it is declared: typeof of the object reads it, so w has 3 ints although n is 5 now (3 * 10 + 3). */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint vv[n];\n\tn = 5;\n\ttypeof(vv) w;\n\treturn (int)(sizeof vv / sizeof vv[0]) * 10 + (int)(sizeof w / sizeof w[0]);\n}\n", 33);
+
+	/* A qualified use of the type reads the same size. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint vv[n];\n\tn = 5;\n\tconst typeof(vv) w;\n\treturn (int)(sizeof vv / sizeof vv[0]) * 10 + (int)(sizeof w / sizeof w[0]);\n}\n", 33);
+
+	/* typeof_unqual of a constant element rebuilds the array and keeps the size. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tconst int vv[n];\n\tn = 5;\n\ttypeof_unqual(vv) w;\n\treturn (int)(sizeof vv / sizeof vv[0]) * 10 + (int)(sizeof w / sizeof w[0]);\n}\n", 33);
+
+	/* A typedef of typeof of an object does not take the size of the object. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint vv[n];\n\tn = 5;\n\ttypedef typeof(vv) T;\n\tT w;\n\treturn (int)(sizeof vv / sizeof vv[0]) * 10 + (int)(sizeof w / sizeof w[0]);\n}\n", 33);
+
+	/* sizeof of typeof of an object reads the size. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint vv[n];\n\tn = 5;\n\treturn (int)(sizeof vv / 4) * 10 + (int)(sizeof(typeof(vv)) / 4);\n}\n", 33);
+
+	/* A two-dimensional array: the type of m[0] and of m keep the sizes of the declaration (n = 3, k = 2; then 5 and 4). */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint k = 2;\n\tint m[n][k];\n\tn = 5;\n\tk = 4;\n\ttypeof(m[0]) r;\n\ttypeof(m) q;\n\treturn (sizeof m / 4 == 6) * 100 + (int)(sizeof q / 4) * 10 + (int)(sizeof r / 4);\n}\n", 162);
+
+	/* A pointer to a variable length array: typeof of the pointer and of its target. */
+	check_run("int main(void)\n{\n\tint n = 2;\n\tint a[n];\n\tint (*p)[n] = &a;\n\tn = 5;\n\ttypeof(p) q = p;\n\ttypeof(*p) r;\n\treturn (int)(sizeof *p / 4) * 100 + (int)(sizeof *q / 4) * 10 + (int)(sizeof r / 4);\n}\n", 222);
+
+	/* A cast to a pointer to typeof of an object reads the size. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint vv[n];\n\tn = 5;\n\ttypeof(vv) *p = (typeof(vv) *)&vv;\n\treturn (int)(sizeof vv / 4) * 10 + (int)(sizeof *p / 4);\n}\n", 33);
+
+	/* auto takes the type of the pointer the array decays to: the element is 2 ints of 4 bytes, 8. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint k = 2;\n\tint m[n][k];\n\tk = 4;\n\tauto p = m;\n\treturn (int)((char *)(p + 1) - (char *)p);\n}\n", 8);
+
+	/* A parameter: the size in the type of the parameter is taken when the function is entered. */
+	check_run("int f(int n, int (*p)[n])\n{\n\tn = 9;\n\ttypeof(*p) w;\n\treturn (int)(sizeof *p / 4) * 10 + (int)(sizeof w / 4);\n}\nint main(void)\n{\n\tint a[3];\n\treturn f(3, &a);\n}\n", 33);
+
+	/* A type name that two declarators share is evaluated once: n is 2 afterwards and both have 1 int (1 * 100 + 1 * 10 + 2). */
+	check_run("int main(void)\n{\n\tint n = 1;\n\ttypeof(int[n++]) a, b;\n\treturn (int)(sizeof a / 4) * 100 + (int)(sizeof b / 4) * 10 + n;\n}\n", 112);
+
+	/* A cast inside the operand of typeof is evaluated once, in the expression. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\ttypeof((int (*)[n++])0) q;\n\treturn n * 10 + (int)(sizeof *q / 4);\n}\n", 43);
+
+	/* auto of a cast does the same. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tauto p = (int (*)[n++])0;\n\treturn n * 10 + (int)(sizeof *p / 4);\n}\n", 43);
+
+	/* The initializer is evaluated before the type is read: the pointer is to 7 ints. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tauto p = (n = 7, (int (*)[n])0);\n\treturn (int)(sizeof *p / 4);\n}\n", 7);
+
+	/* A loop runs the declaration each time: the type of a is read again for b (1, 2, 3). */
+	check_run("int main(void)\n{\n\tint s = 0;\n\tint i;\n\tfor (i = 1; i <= 3; i++) {\n\t\tint a[i];\n\t\ttypeof(a) b;\n\t\ts = s * 10 + (int)(sizeof b / 4);\n\t}\n\treturn s;\n}\n", 123);
+
+	/* The type name of a declaration is evaluated each time the loop body runs. */
+	check_run("int main(void)\n{\n\tint s = 0;\n\tint i;\n\tfor (i = 1; i <= 3; i++) {\n\t\ttypeof(int[i]) a, b;\n\t\ts = s * 10 + (int)(sizeof b / 4);\n\t}\n\treturn s;\n}\n", 123);
+
+	/* A jump back to the label runs the declaration again. */
+	check_run("int main(void)\n{\n\tint s = 0;\n\tint n = 1;\nL:\n\t{\n\t\tint a[n];\n\t\tn++;\n\t\t{\n\t\t\ttypeof(a) b;\n\t\t\ts = s * 10 + (int)(sizeof b / 4);\n\t\t}\n\t}\n\tif (n <= 3)\n\t\tgoto L;\n\treturn s;\n}\n", 123);
+
+	/* The composite type of a conditional reads the sizes of the two arrays (1 and 2) and the pointer is to the first. */
+	check_run("int main(void)\n{\n\tint n = 1;\n\tint a[n];\n\tn = 2;\n\tint b[n];\n\tn = 7;\n\ttypeof(1 ? &a : &b) p;\n\treturn (int)(sizeof a / 4) * 100 + (int)(sizeof b / 4) * 10 + (int)(sizeof *p / 4);\n}\n", 121);
+
+	/* An array of the type of an object: the element is the object's array, the length is the new n (2 * 3 elements of 3 ints is 6 ints: 6 * 10 + 3). */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint vv[n];\n\tn = 2;\n\ttypeof(vv) w[n];\n\treturn (int)(sizeof w / 4) * 10 + (int)(sizeof w[0] / 4);\n}\n", 63);
+
+	/* typedefs in a loop: a typedef of a type name and a typedef of typeof of an object (1 + 1, then 2 + 2). */
+	check_run("int main(void)\n{\n\tint s = 0;\n\tint i;\n\tfor (i = 1; i <= 2; i++) {\n\t\ttypedef typeof(int[i]) T;\n\t\tT a;\n\t\tint b[i];\n\t\ttypedef typeof(b) U;\n\t\tU c;\n\t\ts = s * 10 + (int)(sizeof a / 4) + (int)(sizeof c / 4);\n\t}\n\treturn s;\n}\n", 24);
+}
+
+/*
  * Checks the errors of typeof.
  *
  * Values referenced: [C23] 6.7.3.6p3 (the operand is not an expression that
@@ -1003,6 +1080,7 @@ main(void)
 	test_typeof_basic();
 	test_typeof_no_conversion();
 	test_typeof_not_evaluated();
+	test_typeof_vla_size_kept();
 	test_typeof_errors();
 	test_nullptr_basic();
 	test_nullptr_errors();

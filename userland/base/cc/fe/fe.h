@@ -491,7 +491,8 @@ struct fe_type {
 	int is_vla;			/* ARRAY: C99 variable length array */
 	struct fe_expr *vla_length;	/* ARRAY with is_vla: the size expression ([*] in a prototype: NULL) */
 	uint32_t vla_size_vreg;		/* ARRAY with is_vla: IR register holding the whole array's byte size, plus 1; 0 until irgen evaluates the size at the declaration (irgen writes it through a cast: the node is the function's own) */
-	const struct fe_symbol *vla_typedef;	/* ARRAY with is_vla: the typedef whose declaration owns the node (its size is evaluated at that typedef, C99 6.7.7p3, and only read elsewhere), NULL for a node of an object declarator or a type name (evaluated where it is reached); set by declare */
+	const struct fe_symbol *vla_owner;	/* ARRAY with is_vla: the declaration (typedef, object or parameter) that evaluates the node; every other declaration, typeof and type name only reads the register it filled.  NULL for a type name inside an expression (a cast) and for a declaration specifier's type name no declarator has claimed yet: evaluated where it is reached; set by declare */
+	int vla_borrowed;		/* ARRAY with is_vla: a node with no owner that typeof (expression) or auto took as the type of an expression; a declaration does not claim it */
 	unsigned param_array_quals;	/* C99 [const 3] in a parameter: qualifiers of the adjusted pointer */
 	int param_array_static;		/* C99 [static 3] in a parameter */
 	const struct fe_func_info *func;	/* FUNCTION */
