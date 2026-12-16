@@ -91,6 +91,18 @@ static int hal_fatal_calls_handler;	/* hal_fatal() goes on into kernel_fatal_han
 static int stage_seen_wait;		/* a stand-in was called with the stage at WAIT */
 static unsigned reveal_stage[4];	/* the stage at each reveal */
 static size_t reveal_out_length[4];	/* how much output there was at each reveal */
+static int text_dropped;		/* kern_text_try_dropped() answers this */
+static unsigned fatal_begins;		/* how many begins there were at hal_fatal() */
+static unsigned begin_calls;		/* kern_text_fatal_draw_begin() */
+static unsigned begin_reveals;		/* how many reveals there were at the first begin */
+static size_t begin_out_length;		/* how much output there was at the first begin */
+static unsigned replay_calls;		/* kern_log_replay_fatal() */
+static unsigned replay_lines;		/* its arguments, the last call */
+static size_t replay_bytes;
+static unsigned replay_reveals;		/* how many reveals there were at the call */
+static unsigned replay_begins;		/* how many begins there were at the call */
+static kern_log_console_fn replay_put;
+#define REPLAY_TEXT "replayed\n"
 
 /* Hooks a scenario sets to cause a nested panic or a late park. */
 static void (*record_hook)(void);
@@ -181,6 +193,7 @@ hal_fatal(
 {
 	note_stage("hal_fatal");
 	fatal_calls++;
+	fatal_begins = begin_calls;
 	fatal_file = file;
 	fatal_line = line;
 	fatal_message = message;
@@ -261,6 +274,45 @@ kern_text_reveal_fatal(void)
 		reveal_hook = NULL;
 		hook();
 	}
+}
+
+int
+kern_text_try_dropped(void)
+{
+	return text_dropped;
+}
+
+void
+kern_text_fatal_draw_begin(void)
+{
+	note_stage("begin");
+	if (begin_calls == 0U) {
+		begin_reveals = reveal_calls;
+		begin_out_length = out_length;
+	}
+	begin_calls++;
+}
+
+size_t
+kern_log_replay_fatal(
+	kern_log_console_fn put,
+	unsigned lines,
+	size_t bytes)
+{
+	size_t index;
+
+	note_stage("replay");
+	replay_calls++;
+	replay_lines = lines;
+	replay_bytes = bytes;
+	replay_reveals = reveal_calls;
+	replay_begins = begin_calls;
+	replay_put = put;
+
+	/* Draws with the routine it was given, as the log does. */
+	for (index = 0U; index < sizeof(REPLAY_TEXT) - 1U; index++)
+		put((unsigned char)REPLAY_TEXT[index]);
+	return sizeof(REPLAY_TEXT) - 1U;
 }
 
 void
@@ -439,6 +491,17 @@ world_reset(void)
 	counter_hook = NULL;
 	counter_hook_at = 0U;
 	reveal_hook = NULL;
+	text_dropped = 0;
+	fatal_begins = 0U;
+	begin_calls = 0U;
+	begin_reveals = 0U;
+	begin_out_length = 0U;
+	replay_calls = 0U;
+	replay_lines = 0U;
+	replay_bytes = 0U;
+	replay_reveals = 0U;
+	replay_begins = 0U;
+	replay_put = NULL;
 	panic_takeover_cpu = 0U;
 	last_stage = 0U;
 	console_published = 0;
@@ -595,6 +658,9 @@ test_owner_reboot(void)
 	expect(out_find("panic: rebooting now\n") > out_find("1 \n"),
 	       "reboot: the last line closes the countdown");
 	expect(reveal_calls == 2U, "reboot: the console is revealed before the report and after the stop");
+	expect(begin_calls == 1U && begin_reveals == 1U && begin_out_length == 0U,
+	       "reboot: the fatal drawing begins once, after the first reveal and before any output");
+	expect(replay_calls == 0U, "reboot: nothing is drawn again");
 
 	/* The countdown took 10 s of the counter: 10000 counts, in 10 count steps. */
 	expect(clock_now >= 10000U, "reboot: the wait lasted 10 s of counter");
@@ -625,6 +691,9 @@ test_owner_halt(void)
 	expect(out_find("fatal: caller ") >= 0L, "halt: the caller is printed");
 	expect(out_find("rebooting") < 0L, "halt: no reboot line");
 	expect(notified[1] == 1U && notified[2] == 1U, "halt: the others are notified");
+	expect(begin_calls == 1U && begin_reveals == 1U && begin_out_length == 0U,
+	       "halt: the fatal drawing begins before the HAL's stop, after the reveal");
+	expect(fatal_calls == 1U && fatal_begins == 1U, "halt: the HAL's stop comes after the begin");
 }
 
 /* No counter: a reboot policy halts, and the stop is not waited for. */
@@ -862,6 +931,8 @@ test_fault(void)
 	       "fault: the record is the fault");
 	expect(out_find("fatal: supervisor fault") == 0L, "fault: printed first");
 	expect(out_find("panic: 2 of 2 other CPUs stopped\n") > 0L, "fault: the others stop");
+	expect(begin_calls == 1U && begin_reveals == 1U && begin_out_length == 0U,
+	       "fault: the fatal drawing begins once, after the reveal and before any output");
 
 	/* With a halt policy it returns, having asked the others to stop, and the caller leaves the rest to the HAL. */
 	world_reset();
@@ -870,6 +941,8 @@ test_fault(void)
 	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "fault halt: the stage is HALTING");
 	expect(panic_stop_request == 1U, "fault halt: the others were asked to stop");
 	expect(reset_calls == 0U, "fault halt: no reset");
+	expect(begin_calls == 1U && begin_reveals == 1U && begin_out_length == 0U,
+	       "fault halt: the fatal drawing begins before the others stop and the HAL prints");
 }
 
 /* The check the timer and notification handlers make. */
@@ -949,6 +1022,9 @@ test_handler(void)
 	expect(panic_stage == KERN_PANIC_STAGE_RESET, "handler reboot: the stage is RESET");
 	expect(clock_now >= 10000U, "handler reboot: the wait lasted 10 s of counter");
 	expect(out_find("other CPUs") < 0L, "handler reboot: no line about the other CPUs");
+	expect(begin_calls == 1U && begin_reveals == 1U && begin_out_length == 0U,
+	       "handler reboot: the fatal drawing begins after the first reveal");
+	expect(replay_calls == 0U, "handler reboot: a loud console with nothing dropped is not drawn again");
 
 	/* K3: a published console already has the HAL's text in the ring: no record. */
 	world_reset();
@@ -957,17 +1033,43 @@ test_handler(void)
 	expect(record_count == 0U, "handler published: no record");
 	expect(strcmp(out, HANDLER_COUNTDOWN) == 0, "handler published: loud draws nothing again");
 	expect(reveal_calls == 2U, "handler published: two showings");
+	expect(replay_calls == 0U, "handler published: nothing was dropped, nothing is drawn again");
+
+	/* K3b: loud, but the screen skipped a character of the HAL's: the ring's last lines are drawn again. */
+	world_reset();
+	console_published = 1;
+	text_dropped = 1;
+	expect(run(call_handler) == EXIT_RESET, "handler dropped: resets");
+	expect(replay_calls == 1U, "handler dropped: the ring is drawn again once");
+	expect(replay_lines == 16U && replay_bytes == 2048U, "handler dropped: sixteen lines, two kilobytes");
+	expect(replay_put != NULL && replay_reveals == 1U && replay_begins == 1U,
+	       "handler dropped: after the reveal and the begin of the fatal drawing");
+	expect(strcmp(out, REPLAY_TEXT HANDLER_COUNTDOWN) == 0,
+	       "handler dropped: the lines come out through the panic path, before the countdown");
+	expect(record_count == 0U, "handler dropped: the ring has the HAL's text already");
+
+	/* K3c: not loud and not dropped is not drawn again before a console exists. */
+	world_reset();
+	text_dropped = 1;
+	expect(run(call_handler) == EXIT_RESET, "handler dropped early: resets");
+	expect(replay_calls == 0U, "handler dropped early: no console, no drawing again");
 
 	/* K4: quiet with a published console draws the stop's line, after the first showing. */
 	world_reset();
 	console_published = 1;
 	log_quiet = 1;
 	expect(run(call_handler) == EXIT_RESET, "handler quiet: resets");
-	expect(strncmp(out, "fatal: f.c:1: m\n", 16) == 0, "handler quiet: the stop's line is drawn first");
-	expect(strcmp(out + 16, HANDLER_COUNTDOWN) == 0, "handler quiet: the countdown follows");
+	expect(replay_calls == 1U, "handler quiet: the ring is drawn again once");
+	expect(replay_lines == 16U && replay_bytes == 2048U, "handler quiet: sixteen lines, two kilobytes");
+	expect(replay_reveals == 1U && replay_begins == 1U,
+	       "handler quiet: after the first showing and the begin of the fatal drawing");
+	expect(strncmp(out, REPLAY_TEXT, sizeof(REPLAY_TEXT) - 1U) == 0,
+	       "handler quiet: the lines come out through the panic path first");
+	expect(strcmp(out + sizeof(REPLAY_TEXT) - 1U, HANDLER_COUNTDOWN) == 0, "handler quiet: the countdown follows");
+	expect(out_find("fatal: f.c:1: m") < 0L, "handler quiet: the kernel does not draw its own line, the ring has the HAL's");
 	expect(reveal_calls == 2U, "handler quiet: two showings");
 	expect(reveal_out_length[0] == 0U, "handler quiet: the first showing is before the drawing");
-	expect(reveal_out_length[1] == 16U, "handler quiet: the second showing is after it");
+	expect(reveal_out_length[1] == sizeof(REPLAY_TEXT) - 1U, "handler quiet: the second showing is after it");
 	expect(log_quiet == 0, "handler quiet: the log is no longer quiet");
 	expect(record_count == 0U, "handler quiet: the ring has the HAL's text already");
 
@@ -976,6 +1078,7 @@ test_handler(void)
 	log_quiet = 1;
 	expect(run(call_handler) == EXIT_RESET, "handler quiet early: resets");
 	expect(out_find("fatal:") < 0L, "handler quiet early: nothing is drawn");
+	expect(replay_calls == 0U, "handler quiet early: nothing is drawn again");
 	expect(record_count == 1U, "handler quiet early: the line is recorded");
 
 	/* K6: a stop without a site or a message is named. */

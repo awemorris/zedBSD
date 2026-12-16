@@ -90,5 +90,32 @@ mutate M21 's/\t__atomic_store_n\(&klog_console_draw_hal, draw_hal, __ATOMIC_REL
 # M22: the kernel's own records are drawn with the routine for the HAL's characters.
 mutate M22 's/(console_output = kern_log_console_current\(\);)/$1\n\tif (__atomic_load_n(&klog_console_draw_hal, __ATOMIC_ACQUIRE) != NULL)\n\t\tconsole_output = __atomic_load_n(&klog_console_draw_hal, __ATOMIC_ACQUIRE);/'
 
+# M23: a replay does not bring the waiting lines into the ring first.
+mutate M23 's/(\tlocked = take_fatal\(\);\n\tif \(locked\)\n)\t\tdrain_locked\(\);(\n\n\t\/\* Without the lock)/$1\t\t(void)0;$2/'
+# M24: a replay counts one line too many from the end of the ring.
+mutate M24 's/remaining = lines - \(unsigned\)\(ready - first\);/remaining = lines - (unsigned)(ready - first) + 1U;/'
+# M25: a replay does not cut at the bytes asked for.
+mutate M25 's/if \(\(klog_used - start\) \+ pool_bytes > bytes\)/if (0)/'
+# M26: a replay takes the lock again when this CPU holds it already (see M6 for the record).
+mutate M26 's/(take_fatal\(\n\tvoid\)\n\{.*?)\t\tif \(held != 0 && owner_valid && klog_lock\.owner_cpu == cpu\)\n\t\t\tbreak;\n/$1/s'
+# M27: a replay waits without a limit for a lock another CPU holds.
+mutate M27 's/(take_fatal\(\n\tvoid\)\n\{.*?)spins < KLOG_MIRROR_SPIN_MAX/$1spins < 0xffffffffU/s'
+# M28: a replay without the lock does not read the lines that wait.
+mutate M28 's/\tif \(!locked\)\n\t\tready = pool_ready_order\(order\);/\tif (!locked)\n\t\tready = 0;/'
+# M29: a replay without the lock moves the waiting lines into the ring.
+mutate M29 's/\tif \(!locked\)\n\t\tready = pool_ready_order\(order\);/\tif (!locked) {\n\t\tdrain_locked();\n\t\tready = pool_ready_order(order);\n\t}/'
+# M30: a replay draws the waiting lines before the ring's.
+mutate M30 's/(\tfor \(at = start; at < klog_used; at\+\+\) \{.*?\n\t\}\n)(\tfor \(index = first; index < ready; index\+\+\) \{\n\t\tslot = .*?\n\t\}\n)/$2$1/s'
+# M31: the waiting lines are in the order of the slots, not of their sequence.
+mutate M31 's/while \(other > 0U && slot_before\(/while (other > 0U \&\& 0 \&\& slot_before(/'
+# M32: the waiting lines are counted one too few.
+mutate M32 's/first = ready - \(size_t\)lines;/first = ready - (size_t)lines + 1U;/'
+# M33: the ring's last line is not taken off its newline first (one line too few).
+mutate M33 's/\t\tposition--;\n\twhile \(remaining/\twhile (remaining/'
+# M34: the ring's start is read without its wrap.
+mutate M34 's/\t\tput\(\(unsigned char\)klog_buffer\[\(klog_oldest \+ at\) % KLOG_CAPACITY\]\);/\t\tput((unsigned char)klog_buffer[at]);/'
+# M35: the lock is not given back after a replay.
+mutate M35 's/(\t\/\* Gives the lock back when it was taken\. \*\/\n\tif \(locked\)\n)\t\tspin_unlock\(&klog_lock\);(\n\n\t\/\* Reports how many bytes were drawn)/$1\t\t(void)0;$2/'
+
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

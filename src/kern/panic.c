@@ -95,6 +95,12 @@ static volatile unsigned panic_takeover_cpu;
 /* How many seconds a CPU that took over leaves its report on the screen before it resets. */
 #define PANIC_TAKEOVER_SHOW_SECONDS 2U
 
+/* How many of the ring's last lines a stop draws again on a screen that missed them. */
+#define PANIC_REPLAY_LINES 16U
+
+/* How many bytes of them at most. */
+#define PANIC_REPLAY_BYTES 2048U
+
 /* How many 32-bit words a mask of one bit for each possible CPU takes. */
 #define PANIC_CPU_WORDS ((HAL_CPU_MAX + 31U) / 32U)
 
@@ -108,6 +114,7 @@ static volatile unsigned panic_entered_bits[PANIC_CPU_WORDS];
 static volatile uintptr_t panic_test_fault_address = KERN_PANIC_TEST_FAULT_ADDRESS;
 
 static void panic_puts(const char *string);
+static void panic_putc(int character);
 static void panic_put_number(unsigned number);
 static int panic_enter(void);
 static int panic_can_reboot(void);
@@ -172,12 +179,28 @@ panic_puts(
 
 	/* Emits every byte in order; the fatal record keeps the text in the ring. */
 	while (*string != '\0') {
-		if (kern_log_console_current() == kern_text_kernel_putc)
-			kern_text_putc_fatal((unsigned char)*string);
-		else
-			kern_log_console_putc((unsigned char)*string);
+		panic_putc((unsigned char)*string);
 		string++;
 	}
+}
+
+/*
+ * Writes one character to the console on the panic path, as panic_puts()
+ * does for each of its bytes.
+ */
+static void
+panic_putc(
+	int character)
+{
+	/* A nested panic prints nothing more. */
+	if (panic_quiet != 0U)
+		return;
+
+	/* The kernel's console takes it through its fatal form; any other console as before. */
+	if (kern_log_console_current() == kern_text_kernel_putc)
+		kern_text_putc_fatal(character);
+	else
+		kern_log_console_putc(character);
 }
 
 /*
@@ -280,9 +303,12 @@ kernel_fatal_handler(
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
-	/* A quiet boot's screen has none of the HAL's text, so the stop's line is drawn again. */
-	if (was_quiet && kern_log_console_current() != NULL)
-		panic_puts(record);
+	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
+	kern_text_fatal_draw_begin();
+
+	/* A screen that missed the HAL's text (a quiet boot, or a character skipped while this CPU drew) gets the ring's last lines again. */
+	if ((was_quiet || kern_text_try_dropped()) && kern_log_console_current() != NULL)
+		(void)kern_log_replay_fatal(panic_putc, PANIC_REPLAY_LINES, PANIC_REPLAY_BYTES);
 
 	/* A CPU still to start, or one that opens its interrupts later, parks on the request. */
 	atomic_raw_store_release(&panic_stop_request, 1U);
@@ -342,6 +368,9 @@ kern_fatal(
 
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
+
+	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
+	kern_text_fatal_draw_begin();
 
 	/* A reset prints the record first, as the HAL would, and the caller after it. */
 	reboot = panic_can_reboot();
@@ -722,6 +751,9 @@ kern_panic_fault(
 
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
+
+	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
+	kern_text_fatal_draw_begin();
 
 	/* Resets after the wait when the policy and the platform allow it. */
 	if (panic_can_reboot()) {
