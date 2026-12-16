@@ -77,6 +77,22 @@
  */
 #define SDW_CDNS_BATCH_LOG_MAX		8U
 
+/*
+ * The limits of what the data port registers can hold.
+ *
+ * A data port or interface number is 14 at most, as it is in the SoundWire
+ * peripheral.  The channel mask has eight bits, the word length field holds a
+ * length of 32 bits at most, the sample interval is stored as the interval
+ * minus one in 16 bits, a column number has four bits and the offset has two
+ * bytes.
+ */
+#define SDW_CDNS_PORT_MAX		14U
+#define SDW_CDNS_CHANNELS_MAX		8U
+#define SDW_CDNS_WORD_LENGTH_MAX	32U
+#define SDW_CDNS_SAMPLE_INTERVAL_MAX	0x10000U
+#define SDW_CDNS_COLUMN_MAX		15U
+#define SDW_CDNS_OFFSET_MAX		0xFFFFU
+
 /* Forward declarations of the static functions. */
 static uint32_t cdns_base_read(struct sdw_cdns *cdns, uint32_t offset);
 static void cdns_base_write(struct sdw_cdns *cdns, uint32_t offset, uint32_t value);
@@ -499,8 +515,11 @@ sdw_cdns_service(
 /*
  * Configures a manager data interface.
  *
- * The register programming belongs to the data port part of the module and
- * has no implementation yet.
+ * Procedure referenced: Linux 7.1 drivers/soundwire/cadence_master.c
+ * (sdw_cdns_config_stream): the direction bit of the port control register is
+ * changed alone, and the interface configuration register is written whole
+ * with the soft reset bit, the channel mask and the port number.  The manager
+ * port number is the interface number.
  */
 int
 sdw_cdns_pdi_config(
@@ -509,9 +528,9 @@ sdw_cdns_pdi_config(
 	unsigned channels,
 	int capture)
 {
-	(void)pdi;
-	(void)channels;
-	(void)capture;
+	uint32_t direction;
+	uint32_t mask;
+	uint32_t value;
 
 	/* Refuses a missing manager. */
 	if (cdns == NULL)
@@ -520,15 +539,42 @@ sdw_cdns_pdi_config(
 	/* The caller must hold the bus lock. */
 	ACE_ASSERT_HELD(cdns->bus_lock);
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* Refuses an interface the manager does not have. */
+	if (pdi > SDW_CDNS_PORT_MAX)
+		return EINVAL;
+
+	/* Refuses a channel count the eight-bit channel mask cannot hold. */
+	if (channels < 1U || channels > SDW_CDNS_CHANNELS_MAX)
+		return EINVAL;
+
+	/* Sets the direction of the interface: recording is data into the host. */
+	direction = 0U;
+	if (capture != 0)
+		direction = SDW_CDNS_PORTCTRL_DIRN;
+	cdns_base_update(cdns, SDW_CDNS_B_PORTCTRL(pdi), SDW_CDNS_PORTCTRL_DIRN, direction);
+
+	/* Resets the interface and gives it its channels and its port. */
+	mask = (uint32_t)((1U << channels) - 1U);
+	value = SDW_CDNS_PDI_SOFT_RESET;
+	value |= mask << SDW_CDNS_PDI_CHANNEL_SHIFT;
+	value |= pdi;
+	cdns_base_write(cdns, SDW_CDNS_B_PDI_CONFIG(pdi), value);
+
+	/* Succeeded: the interface is configured. */
+	return 0;
 }
 
 /*
  * Writes the transport parameters of a manager data port into one bank.
  *
- * The register programming belongs to the data port part of the module and
- * has no implementation yet.
+ * Procedure referenced: Linux 7.1 drivers/soundwire/cadence_master.c
+ * (cdns_transport_params, cdns_port_params): the port's configuration word is
+ * changed field by field, with the word length, the isochronous flow mode,
+ * the normal data mode, one block group and one block per port; the sample
+ * interval is written as the interval minus one; the offset register holds
+ * the low byte of the offset and then the next byte; and the horizontal
+ * control register holds the first column in the high nibble and the last
+ * column in the low one.
  */
 int
 sdw_cdns_port_write(
@@ -537,9 +583,10 @@ sdw_cdns_port_write(
 	const struct sdw_dp_layout *layout,
 	unsigned bank)
 {
-	(void)port;
-	(void)layout;
-	(void)bank;
+	uint32_t clear;
+	uint32_t config;
+	uint32_t offsets;
+	uint32_t columns;
 
 	/* Refuses a missing manager. */
 	if (cdns == NULL)
@@ -548,15 +595,55 @@ sdw_cdns_port_write(
 	/* The caller must hold the bus lock. */
 	ACE_ASSERT_HELD(cdns->bus_lock);
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* Refuses a port or a bank the manager does not have, and a missing layout. */
+	if (port > SDW_CDNS_PORT_MAX)
+		return EINVAL;
+	if (bank > 1U)
+		return EINVAL;
+	if (layout == NULL)
+		return EINVAL;
+
+	/* Refuses a layout whose fields do not fit their registers. */
+	if (layout->bits < 1U || layout->bits > SDW_CDNS_WORD_LENGTH_MAX)
+		return EINVAL;
+	if (layout->sample_interval < 1U || layout->sample_interval > SDW_CDNS_SAMPLE_INTERVAL_MAX)
+		return EINVAL;
+	if (layout->hstart > SDW_CDNS_COLUMN_MAX || layout->hstop > SDW_CDNS_COLUMN_MAX)
+		return EINVAL;
+	if (layout->hstart > layout->hstop)
+		return EINVAL;
+	if (layout->offset > SDW_CDNS_OFFSET_MAX)
+		return EINVAL;
+
+	/*
+	 * Sets the word length, isochronous flow, normal data mode, one block
+	 * group and one block per port, and keeps every other bit of the word.
+	 */
+	clear = SDW_CDNS_DP_CONFIG_FLOW_MASK | SDW_CDNS_DP_CONFIG_DAT_MASK;
+	clear |= SDW_CDNS_DP_CONFIG_WL_MASK | SDW_CDNS_DP_CONFIG_BGC_MASK;
+	clear |= SDW_CDNS_DP_CONFIG_BPM;
+	config = (layout->bits - 1U) << SDW_CDNS_DP_CONFIG_WL_SHIFT;
+	cdns_base_update(cdns, SDW_CDNS_B_DP_CONFIG(port, bank), clear, config);
+
+	/* Sets how many bit slots lie between two samples. */
+	cdns_base_write(cdns, SDW_CDNS_B_DP_SAMPLE_CTRL(port, bank), layout->sample_interval - 1U);
+
+	/* Sets where in the block the port's first bit lies. */
+	offsets = layout->offset & SDW_CDNS_DP_OFFSET1_MASK;
+	offsets |= layout->offset & SDW_CDNS_DP_OFFSET2_MASK;
+	cdns_base_write(cdns, SDW_CDNS_B_DP_OFFSET_CTRL(port, bank), offsets);
+
+	/* Sets the first and the last column of the block. */
+	columns = layout->hstart << SDW_CDNS_DP_HCTRL_START_SHIFT;
+	columns |= layout->hstop;
+	cdns_base_write(cdns, SDW_CDNS_B_DP_HCTRL(port, bank), columns);
+
+	/* Succeeded: the bank holds the port's transport parameters. */
+	return 0;
 }
 
 /*
  * Writes the channel enable mask of a manager data port into one bank.
- *
- * The register programming belongs to the data port part of the module and
- * has no implementation yet.
  */
 void
 sdw_cdns_channel_enable(
@@ -565,28 +652,32 @@ sdw_cdns_channel_enable(
 	unsigned bank,
 	uint8_t channel_mask)
 {
-	(void)port;
-	(void)bank;
-	(void)channel_mask;
-
 	/* Refuses a missing manager. */
 	if (cdns == NULL)
 		return;
 
 	/* The caller must hold the bus lock. */
 	ACE_ASSERT_HELD_VOID(cdns->bus_lock);
+
+	/* Ignores a port or a bank the manager does not have. */
+	if (port > SDW_CDNS_PORT_MAX)
+		return;
+	if (bank > 1U)
+		return;
+
+	/* Writes the channels that carry data; zero turns the port off. */
+	cdns_base_write(cdns, SDW_CDNS_B_DP_CH_EN(port, bank), channel_mask);
 }
 
 /*
  * Reads which register bank is active.
- *
- * The register read belongs to the data port part of the module and has no
- * implementation yet.
  */
 unsigned
 sdw_cdns_active_bank(
 	struct sdw_cdns *cdns)
 {
+	uint32_t status;
+
 	/* Reports bank 0 for a missing manager. */
 	if (cdns == NULL)
 		return 0;
@@ -597,7 +688,14 @@ sdw_cdns_active_bank(
 		return 0;
 	}
 
-	/* Reports bank 0 until the data port part exists. */
+	/* Reads the manager's status, which carries the active bank. */
+	status = cdns_base_read(cdns, SDW_CDNS_B_STAT);
+
+	/* Reports bank 1 when the bank bit is set. */
+	if ((status & SDW_CDNS_STAT_ACTIVE_BANK) != 0U)
+		return 1;
+
+	/* Reports bank 0 when the bank bit is clear. */
 	return 0;
 }
 
