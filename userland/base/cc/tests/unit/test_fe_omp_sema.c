@@ -16,9 +16,8 @@
  * lexer again. Each rule has an accepted example and an erroneous one with
  * one error of its own.
  *
- * Cases 1 to 16 are written; the R cases (the references of each
- * construct) are not written yet.  Each has its expected values derived from
- * the specification or by hand (never from the compiler's output):
+ * Each case has its expected values derived from the specification or by
+ * hand (never from the compiler's output):
  * 1. A _Thread_local variable read inside parallel is accepted; private(t)
  *    and shared(t) are errors (threadprivate).
  * 2. Variables declared inside the construct (automatic and static) get no
@@ -115,25 +114,26 @@ struct sema_case {
 };
 
 /*
- * Builds "PRELUDE body POSTLUDE" as C17 with openmp on in both option
+ * Builds "prelude body POSTLUDE" as C17 with openmp on in both option
  * structures before the first token is read, and parses it.  Returns 0, or
  * -1 when the unit or the body is missing.
  */
 static int
-open_case(
+open_with(
 	struct sema_case *scase,
+	const char *prelude,
 	const char *body)
 {
 	size_t length;
 	int status;
 
 	/* The text must fit the buffer. */
-	length = strlen(PRELUDE) + strlen(body) + strlen(POSTLUDE) + 1;
+	length = strlen(prelude) + strlen(body) + strlen(POSTLUDE) + 1;
 	CHECK(length < sizeof(source_text));
 	if (length >= sizeof(source_text))
 		return -1;
 
-	strcpy(source_text, PRELUDE);
+	strcpy(source_text, prelude);
 	strcat(source_text, body);
 	strcat(source_text, POSTLUDE);
 
@@ -159,6 +159,17 @@ open_case(
 
 	/* Succeeded: the tree of f is ready. */
 	return 0;
+}
+
+/*
+ * Builds "PRELUDE body POSTLUDE" and parses it (see open_with).
+ */
+static int
+open_case(
+	struct sema_case *scase,
+	const char *body)
+{
+	return open_with(scase, PRELUDE, body);
 }
 
 /*
@@ -857,6 +868,390 @@ test_recovery(void)
 }
 
 /*
+ * The head of f for the reference cases: a file-scope variable gv and a
+ * static one sv, the parameter p, the locals a, b, n, ch, x, y, i and s (the
+ * items of the first declaration, in that order), and the static local ls.
+ */
+#define REFS_PRELUDE "int gv;\nstatic int sv;\nvoid g(void);\nvoid use(int);\nvoid f(int p)\n{\nint a, b, n, ch, x, y, i, s;\nstatic int ls;\n"
+
+/* The locals of REFS_PRELUDE by their place in its first declaration. */
+#define L_A	0
+#define L_B	1
+#define L_N	2
+#define L_CH	3
+#define L_X	4
+#define L_Y	5
+#define L_I	6
+#define L_S	7
+
+/*
+ * Returns the number-th FE_S_OMP among the items of the block that is the
+ * body of parent, or NULL.
+ */
+static struct fe_omp *
+child_omp(
+	const struct fe_omp *parent,
+	unsigned number)
+{
+	unsigned index;
+
+	if (parent->body == NULL || parent->body->kind != FE_S_COMPOUND)
+		return NULL;
+
+	for (index = 0; index < parent->body->item_count; index++) {
+		if (parent->body->items[index]->kind != FE_S_OMP)
+			continue;
+
+		if (number == 0)
+			return parent->body->items[index]->omp;
+
+		number--;
+	}
+
+	return NULL;
+}
+
+/*
+ * Returns the shadow of the given name among the symbols a construct
+ * declared, or NULL.
+ */
+static struct fe_symbol *
+own_named(
+	const struct fe_omp *omp,
+	const char *name)
+{
+	unsigned index;
+
+	for (index = 0; index < omp->own.count; index++) {
+		if (strcmp(omp->own.symbols[index]->name, name) == 0)
+			return omp->own.symbols[index];
+	}
+
+	return NULL;
+}
+
+/*
+ * Checks that the references are exactly the given symbols (at most three),
+ * in that order.
+ */
+static void
+check_refs(
+	const struct fe_omp *omp,
+	unsigned count,
+	const struct fe_symbol *s0,
+	const struct fe_symbol *s1,
+	const struct fe_symbol *s2)
+{
+	const struct fe_symbol *want[3];
+	unsigned index;
+
+	want[0] = s0;
+	want[1] = s1;
+	want[2] = s2;
+
+	CHECK_U64(omp->refs.count, count);
+	for (index = 0; index < count && index < 3 && index < omp->refs.count; index++)
+		CHECK(omp->refs.symbols[index] == want[index]);
+}
+
+/*
+ * The cases R1 to R5: the names in the block.
+ */
+static void
+test_refs_block(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	struct fe_symbol *p;
+
+	/* Expected from [OMP52] 5.1.1 (a construct refers to the variables its block names): a = b names a then b. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ a = b; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			check_refs(omp, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), NULL);
+			CHECK_U64(omp->split_outer == NULL, 1);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.3 (a private variable is a new one in the construct): a is the shadow, so only b is referred to. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel private(a)\n{ a = b; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_B), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.4 (firstprivate reads the original): a is referred to though the block names the copy. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel firstprivate(a)\n{ a++; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_A), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 (a variable declared in the construct is private to it): t is not referred to, a is. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ int t = a; t++; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_A), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 (static storage and linkage give a variable one place for every thread): gv, sv and ls are reached by name, so only a is referred to. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ a = gv + sv + ls; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_A), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1: a parameter is an automatic variable like any other. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ p = 1; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL && omp->body != NULL && omp->body->item_count == 1) {
+			p = ident_symbol(omp->body->items[0]->expr->left);
+			CHECK(p != NULL);
+			if (p != NULL) {
+				CHECK_STR(p->name, "p");
+				CHECK_U64(p->is_param, 1);
+				check_refs(omp, 1, p, NULL, NULL);
+			}
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The cases R6 to R9: the constructs inside.
+ */
+static void
+test_refs_nested(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	struct fe_omp *child;
+	struct fe_symbol *s1;
+	struct fe_symbol *x0;
+	struct fe_symbol *c0;
+
+	/* Expected from [OMP52] 11.5.3 (the chunk expression refers to the variables of the enclosing constructs) and 5.1.1: the parallel refers to ch from the clause, then n from the loop; the for refers to n, which its loop names (i is its own shadow). */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp for schedule(dynamic, ch)\nfor (i = 0; i < n; i++) g();\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			check_refs(omp, 2, local_symbol(scase.body, L_CH), local_symbol(scase.body, L_N), NULL);
+			child = child_omp(omp, 0);
+			CHECK(child != NULL);
+			if (child != NULL)
+				check_refs(child, 1, local_symbol(scase.body, L_N), NULL, NULL);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.5 and 5.1.1: the parallel refers to x (the lastprivate original, a clause of the for) then n; private(y) is not a reference; the for refers to its own lastprivate original x and to n. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp for lastprivate(x) private(y)\nfor (i = 0; i < n; i++) x = y;\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			check_refs(omp, 2, local_symbol(scase.body, L_X), local_symbol(scase.body, L_N), NULL);
+			child = child_omp(omp, 0);
+			CHECK(child != NULL);
+			if (child != NULL)
+				check_refs(child, 2, local_symbol(scase.body, L_X), local_symbol(scase.body, L_N), NULL);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.3, 5.5.8 and 5.1.1: inside, s is the copy of the outer shadow S1, and S1 is outside the inner region, so the inner refers to S1 and the outer, which declares S1, to nothing. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel private(s)\n{\n#pragma omp parallel reduction(+:s)\n{ s++; }\nuse(s);\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->own.count, 1);
+			s1 = omp->own.symbols[0];
+			check_refs(omp, 0, NULL, NULL, NULL);
+			child = child_omp(omp, 0);
+			CHECK(child != NULL);
+			if (child != NULL) {
+				CHECK(child->clauses[0].items[0].original == s1);
+				check_refs(child, 1, s1, NULL, NULL);
+			}
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1, 5.4.5, 11.5.3 and 17.2: x and ch are the deferred shadows X0 and C0 of default(private); the parallel leaf of the combined construct refers to X0 (the lastprivate goes to the for leaf, shared to the parallel) and C0 (the chunk), the for leaf to X0, and the outer parallel declares both. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel default(private)\n{\n#pragma omp parallel for lastprivate(x) schedule(dynamic, ch)\nfor (i = 0; i < 10; i++) x = i;\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			x0 = own_named(omp, "x");
+			c0 = own_named(omp, "ch");
+			CHECK(x0 != NULL);
+			CHECK(c0 != NULL);
+			check_refs(omp, 0, NULL, NULL, NULL);
+			child = child_omp(omp, 0);
+			CHECK(child != NULL);
+			if (child != NULL && x0 != NULL && c0 != NULL) {
+				CHECK(child->split_outer != NULL);
+				CHECK(child->split_inner != NULL);
+				check_refs(child, 0, NULL, NULL, NULL);
+				if (child->split_outer != NULL)
+					check_refs(child->split_outer, 2, x0, c0, NULL);
+
+				if (child->split_inner != NULL)
+					check_refs(child->split_inner, 1, x0, NULL, NULL);
+			}
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The cases R10 to R14, and the order and the forms of statement and
+ * expression.
+ */
+static void
+test_refs_forms(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	struct fe_omp *child;
+
+	/* Expected from [OMP52] 11.3 and 17.2: both leaves of parallel sections refer to a (the first statement) and b (the section's). */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel sections\n{ a = 1;\n#pragma omp section\nb = 2; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->refs.count, 0);
+			CHECK(omp->split_outer != NULL);
+			CHECK(omp->split_inner != NULL);
+			if (omp->split_outer != NULL)
+				check_refs(omp->split_outer, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), NULL);
+
+			if (omp->split_inner != NULL)
+				check_refs(omp->split_inner, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), NULL);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 15.8.5 and 5.1.1: the variable of the flush list of a construct inside is referred to. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp flush(a)\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_A), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 10.1.1 and 3.4: the clause expressions of the construct inside are referred to by the outer one, and not by itself. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp parallel if(a) num_threads(b)\n{ }\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			check_refs(omp, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), NULL);
+			child = child_omp(omp, 0);
+			CHECK(child != NULL);
+			if (child != NULL)
+				check_refs(child, 0, NULL, NULL, NULL);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 15.2: critical refers to the variables of its block; atomic is not a construct with a region of its own. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp critical\n{ a = 1; }\n#pragma omp atomic\na++;") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_A), NULL, NULL);
+
+		omp = nth_omp(scase.body, 1);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 0, NULL, NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.2, 5.4.3, 5.4.4 and 5.1.1: of the clauses of a construct inside, shared and firstprivate list their variables in the order written and private lists none. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp parallel private(x) shared(y) firstprivate(a)\n{ g(); }\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 2, local_symbol(scase.body, L_Y), local_symbol(scase.body, L_A), NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.4, 5.4.5 and 5.5.8: a construct refers to the originals of its own firstprivate, lastprivate and reduction in the order of its clauses (here with no parallel around it). */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp for lastprivate(x) firstprivate(y) reduction(+:s)\nfor (i = 0; i < 8; i++) g();") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 3, local_symbol(scase.body, L_X), local_symbol(scase.body, L_Y), local_symbol(scase.body, L_S));
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.8.5 (the declaration of a for statement, its test, its body) and 6.5.15 (the operands of the conditional operator): j is declared inside; the references come in the order of the source. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ for (int j = a; j < b; j++) s += j; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 3, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), local_symbol(scase.body, L_S));
+
+		fe_test_close(&scase.unit);
+	}
+
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ use(a ? b : x); }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 3, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), local_symbol(scase.body, L_X));
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.8.4.1, 6.8.5.2: the condition of a do statement is read after its body; an if statement reads the condition, the then and the else. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ do { x++; } while (y); if (a) b = 1; else s = 2; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->refs.count, 5);
+			if (omp->refs.count == 5) {
+				CHECK(omp->refs.symbols[0] == local_symbol(scase.body, L_X));
+				CHECK(omp->refs.symbols[1] == local_symbol(scase.body, L_Y));
+				CHECK(omp->refs.symbols[2] == local_symbol(scase.body, L_A));
+				CHECK(omp->refs.symbols[3] == local_symbol(scase.body, L_B));
+				CHECK(omp->refs.symbols[4] == local_symbol(scase.body, L_S));
+			}
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
  * Runs the cases and reports the result.
  */
 int
@@ -876,6 +1271,9 @@ main(void)
 	test_combined_bindings();
 	test_return_value();
 	test_recovery();
+	test_refs_block();
+	test_refs_nested();
+	test_refs_forms();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_omp_sema");
