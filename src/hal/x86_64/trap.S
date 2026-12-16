@@ -218,12 +218,12 @@ amd64_syscall_fast_entry:
 /*
  * The entry of the vectors that can arrive while the code segment and the
  * GS base disagree: the NMI, the double fault, the machine check, and the
- * debug exception taken in ring 0.  Right after SYSCALL, or between a return's SWAPGS and
- * its IRETQ, the code segment is the kernel's on the user's base.  The base
- * itself is read: the kernel's lies in the upper half of the address space
- * and a user's never does (CR4.FSGSBASE is never set).  %r12 remembers
- * whether the base was exchanged, and it is exchanged back on the way out,
- * which is always by IRETQ.  With %r12 set, the IRETQ at
+ * debug exception taken in ring 0.  Right after SYSCALL, or between a
+ * return's SWAPGS and its IRETQ, the code segment is the kernel's on the
+ * user's base.  The base itself is read: the kernel's lies in the upper half
+ * of the address space and a user's never does (CR4.FSGSBASE is never set).
+ * %r12 remembers whether the base was exchanged, and it is exchanged back on
+ * the way out, which is always by IRETQ.  With %r12 set, the IRETQ at
  * amd64_paranoid_user_iretq returns to ring 3 or to a kernel window that
  * runs on the user's base (after SYSCALL, or between the SWAPGS of a return
  * and its IRETQ); with %r12 clear it returns to the kernel on its own base.

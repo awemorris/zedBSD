@@ -69,11 +69,8 @@ struct amd64_percpu {
 	/*
 	 * Set when a debug exception taken in ring 0 turned the debug points
 	 * off: the points go back on when control next returns to the user.
-	 * debug_spurious counts the debug exceptions in ring 0 that no point
-	 * or step explained.
 	 */
 	unsigned debug_disarmed;
-	unsigned debug_spurious;
 };
 
 /* The SYSCALL entry reads these through GS at fixed offsets. */

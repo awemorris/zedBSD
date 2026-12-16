@@ -394,5 +394,59 @@ else
 	bad 'hal_task_signal_enter checks the handler and the stack before it rewrites the frame'
 fi
 
+# The glue of the ring 0 debug path, read without its comments: fn FILE NAME prints one function.
+cfunc() {
+	insns "$1" | awk -v name="$2" '
+		index($0, name "(") == 1 { f = 1 }
+		f { print }
+		f && /^}/ { exit }'
+}
+
+# A debug exception on the debug stack itself is refused before anything else is done.
+if cfunc "$X/task.c" amd64_debug_kernel | awk '
+	/amd64_debug_stack_nested\(/ { a = NR }
+	a > 0 && /!= 0\)/ && !b { b = NR }
+	b > 0 && /HAL_FATAL\(/ && !c { c = NR }
+	/amd64_debug_kernel_decide\(/ { d = NR }
+	END { exit !(a > 0 && b >= a && c > b && d > c) }'; then
+	ok 'the ring 0 debug path refuses a nested exception before it decides'
+else
+	bad 'the ring 0 debug path refuses a nested exception before it decides'
+fi
+
+# A hit of a point turns the points off and records it, and a step is stopped.
+if cfunc "$X/task.c" amd64_debug_kernel | awk '
+	/if \(action\.disarm != 0\)/ { a = NR }
+	a > 0 && /movq %0, %%dr7/ && !b { b = NR }
+	b > 0 && /cpu->debug_disarmed = 1U;/ && !c { c = NR }
+	c > 0 && /frame->rflags &= action\.rflags_keep;/ && !d { d = NR }
+	END { exit !(a > 0 && b > a && c > b && d > c) }'; then
+	ok 'the ring 0 debug path turns the points off on a hit and stops a step'
+else
+	bad 'the ring 0 debug path turns the points off on a hit and stops a step'
+fi
+
+# The points come back only for a processor that turned them off.
+if cfunc "$X/task.c" amd64_debug_user_return | awk '
+	/if \(cpu->debug_disarmed == 0U\)/ { a = NR }
+	a > 0 && NR == a + 1 && /return;/ { b = NR }
+	b > 0 && /cpu->debug_disarmed = 0U;/ && !c { c = NR }
+	c > 0 && /movq %0, %%dr7/ && !d { d = NR }
+	END { exit !(a > 0 && b > a && c > b && d > c) }'; then
+	ok 'amd64_debug_user_return leaves a processor whose points were not turned off alone'
+else
+	bad 'amd64_debug_user_return leaves a processor whose points were not turned off alone'
+fi
+
+# Loading the points of a task clears the mark that they were turned off, after it disables them.
+if cfunc "$X/task.c" amd64_debug_load | awk '
+	/movq %0, %%dr7/ && !a { a = NR }
+	a > 0 && /debug_disarmed = 0U;/ && !b { b = NR }
+	END { exit !(a > 0 && b > a) }'; then
+	ok 'amd64_debug_load clears the mark that the points were turned off'
+else
+	bad 'amd64_debug_load clears the mark that the points were turned off'
+fi
+
 if [ "$fail" = 0 ]; then echo PASS; else echo FAIL; fi
 exit "$fail"

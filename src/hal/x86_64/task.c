@@ -1983,6 +1983,11 @@ amd64_debug_hit(
 	uint64_t status;
 	unsigned index;
 
+	/*
+	 * BLD (bit 11) and RTM (bit 16) read as zero when they have happened,
+	 * so once the debug control register enables either of them the value
+	 * written back has to set them again.
+	 */
 	status = read_debug_status();
 	write_debug_status(status & ~AMD64_DR6_WRITABLE);
 
@@ -2054,7 +2059,13 @@ amd64_debug_kernel(
 	    top) != 0)
 		HAL_FATAL("nested amd64 debug exception");
 
-	/* Decides from the status, and clears it. */
+	/*
+	 * Decides from the status, and clears it.  The status is written back
+	 * as it was read, minus the event bits.  BLD (bit 11) and RTM (bit 16)
+	 * read as zero when they have happened, so once the debug control
+	 * register enables either of them the value written back has to set
+	 * them again.
+	 */
 	amd64_debug_kernel_decide(read_debug_status(), &action);
 	write_debug_status(action.status);
 
@@ -2067,10 +2078,6 @@ amd64_debug_kernel(
 
 	/* Stops a single step. */
 	frame->rflags &= action.rflags_keep;
-
-	/* Counts what no point or step explains. */
-	if (action.spurious != 0)
-		cpu->debug_spurious++;
 }
 
 /*

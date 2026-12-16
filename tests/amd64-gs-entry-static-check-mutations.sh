@@ -151,13 +151,26 @@ mutate M47 src/hal/x86_64/descriptor.c 's/\tstate->tss\.ist4 = \(uintptr_t\)stat
 # M48: the debug stack is 8 KiB.
 mutate M48 src/hal/x86_64/descriptor.c 's/debug_stack\[PAGE_SIZE \* 4\]/debug_stack[PAGE_SIZE * 2]/'
 # M49: the ring 0 debug path prints.
-mutate M49 src/hal/x86_64/task.c 's/(\t\/\* Decides from the status, and clears it\. \*\/\n)/$1\thal_printf("debug\\n");\n/'
+mutate M49 src/hal/x86_64/task.c 's/(\tamd64_debug_kernel_decide\()/\thal_printf("debug\\n");\n$1/'
 # M50: another vector uses a paranoid stub.
 mutate M50 $T 's/ISR_NOERR 5\n/ISR_PARANOID_NOERR 5\n/'
 # M51: the debug entry copies the wrong word of the frame.
 mutate M51 $T 's/\tmovq 48\(%rsp\), %rdx\n/\tmovq 40(%rsp), %rdx\n/'
 # M52: the fault table names another entry for vector 1.
 mutate M52 $T 's/\.quad \.Lfault0, \.Lfault1,/.quad .Lfault0, .Lfault2,/'
+
+# M53: the ring 0 debug path does not check for a nested exception.
+mutate M53 src/hal/x86_64/task.c 's/\tamd64_debug_stack_bounds\(&base, &top\);\n\tif \(amd64_debug_stack_nested\(.*?HAL_FATAL\("nested amd64 debug exception"\);\n//s'
+# M54: the ring 0 debug path turns the points off when no point was hit.
+mutate M54 src/hal/x86_64/task.c 's/if \(action\.disarm != 0\)/if (action.disarm == 0)/'
+# M55: the ring 0 debug path does not record that the points were turned off.
+mutate M55 src/hal/x86_64/task.c 's/\t\tcpu->debug_disarmed = 1U;\n//'
+# M56: the ring 0 debug path does not stop a single step.
+mutate M56 src/hal/x86_64/task.c 's/\tframe->rflags &= action\.rflags_keep;\n//'
+# M57: the points are turned back on for a processor that did not turn them off.
+mutate M57 src/hal/x86_64/task.c 's/if \(cpu->debug_disarmed == 0U\)/if (cpu->debug_disarmed != 0U)/'
+# M58: loading the points of a task leaves the mark that they were turned off.
+mutate M58 src/hal/x86_64/task.c 's/\tamd64_percpu_current\(\)->debug_disarmed = 0U;\n//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
