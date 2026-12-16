@@ -1086,6 +1086,9 @@ venus_job_reserve(
 	if (error != 0)
 		return error;
 
+	/* A stock host's stop fences exactly the timelines on which this session has had native work. */
+	atomic_raw_fetch_or_release(&session->job_timelines[timeline / 32U], 1U << (timeline % 32U));
+
 	/* Succeeded: common policy owns supervision while the backend retains exact marker storage. */
 	return 0;
 }
@@ -1181,12 +1184,26 @@ venus_stop_begin(
 	/* The flag only validates later stop polls; the core already refuses new admission. */
 	atomic_raw_store_release(&session->stopping, 1U);
 
-	/* The core skips contexts that never reached the GPU, so every remaining stop needs the host-wide proof. */
-	status = drv_venus_transport_quiesce(
-		&controller->transport,
-		session->context,
-		&session->stop_request,
-		&session->quiesced);
+	/* A host without the private quiescence packet (which it would take for an unknown command) is stopped by the standard fence of each timeline this session used. */
+	if (controller->transport.quiesce == 0U &&
+	    controller->transport.host_jobs != 0U) {
+		session->stop_timelines =
+		    (uint64_t)atomic_raw_load_acquire(&session->job_timelines[0]) |
+		    ((uint64_t)atomic_raw_load_acquire(&session->job_timelines[1]) << 32);
+		status = drv_venus_transport_ring_fence(
+			&controller->transport,
+			session->context,
+			&session->stop_timelines,
+			&session->stop_request,
+			&session->quiesced);
+	} else {
+		/* The core skips contexts that never reached the GPU, so every remaining stop needs the host-wide proof. */
+		status = drv_venus_transport_quiesce(
+			&controller->transport,
+			session->context,
+			&session->stop_request,
+			&session->quiesced);
+	}
 	if (status != 0 && status != EAGAIN)
 		return status;
 
@@ -1212,13 +1229,23 @@ venus_stop_poll(
 	if (stopping == 0U)
 		return EINVAL;
 
-	/* Native idle covers raw submissions; CPU0 receipt alone is never an acknowledgement. */
+	/* A returned fence or host-wide proof covers raw submissions; CPU0 receipt alone is never an acknowledgement. */
 	if (session->quiesced == 0U) {
-		error = drv_venus_transport_quiesce(
-			&controller->transport,
-			session->context,
-			&session->stop_request,
-			&session->quiesced);
+		if (controller->transport.quiesce == 0U &&
+		    controller->transport.host_jobs != 0U) {
+			error = drv_venus_transport_ring_fence(
+				&controller->transport,
+				session->context,
+				&session->stop_timelines,
+				&session->stop_request,
+				&session->quiesced);
+		} else {
+			error = drv_venus_transport_quiesce(
+				&controller->transport,
+				session->context,
+				&session->stop_request,
+				&session->quiesced);
+		}
 		if (error != 0)
 			return error;
 	}
