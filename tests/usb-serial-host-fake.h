@@ -352,7 +352,7 @@ void fake_tty_script_early_room(size_t room_after);
 void fake_tty_room_silent(size_t count);
 
 /*
- * Calls hook(argument) at the end of every sched_sleep(), after the clock has
+ * Calls hook(argument) at the end of every kern_thread_sleep_until(), after the clock has
  * moved, so a test can end a transfer while a driver waits; NULL removes it.
  */
 void fake_sleep_hook(void (*hook)(void *), void *argument);

@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/tty.h>
+#include <drivers/kapi/tty.h>
 
 /*
  * Registers the PL2303 driver with the USB core.

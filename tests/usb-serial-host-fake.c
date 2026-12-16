@@ -788,17 +788,17 @@ kern_thread_wait_exit(
 
 /* Time. */
 void
-sched_yield(void)
+kern_thread_yield(void)
 {
-	fake_check_unlocked("sched_yield");
+	fake_check_unlocked("kern_thread_yield");
 	fake.yields++;
 }
 
 void
-sched_sleep(
+kern_thread_sleep_until(
 	uint64_t timeout_tick)
 {
-	fake_check_unlocked("sched_sleep");
+	fake_check_unlocked("kern_thread_sleep_until");
 	if (timeout_tick > fake.clock)
 		fake.clock = timeout_tick;
 	if (fake.sleep_hook != NULL)
@@ -806,7 +806,7 @@ sched_sleep(
 }
 
 uint64_t
-sched_ticks(void)
+clock_ticks(void)
 {
 	return fake.clock;
 }
