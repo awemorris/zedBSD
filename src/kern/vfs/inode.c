@@ -2586,6 +2586,17 @@ inode_rename_locked(
 		/* A replaced directory is gone: its entries would keep it and its parent. */
 		if (replaced != NULL && replaced->i_type == INODE_DIR)
 			namecache_purge_inode(replaced);
+
+		/*
+		 * A replaced file that lost its last name drops its idle page
+		 * cache: the cache holds a read handle of its own and would keep
+		 * the storage until it is evicted.
+		 */
+		if (replaced != NULL && replaced->i_type == INODE_REG &&
+		    (replaced->i_flags & INODE_DEAD) != 0 &&
+		    vm_object_cache_discard_inode != NULL)
+			(void)vm_object_cache_discard_inode(replaced);
+
 		inode_touch(od, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 		if (!inode_same(nd, od))
 			inode_touch(nd, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
