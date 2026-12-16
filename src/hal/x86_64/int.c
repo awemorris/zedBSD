@@ -88,13 +88,15 @@ prekern_amd64_int_init(
 	set_gate(3, 3, amd64_fault_table[3]);
 
 	/*
-	 * Selects the dedicated double-fault stack, the NMI stack and the
-	 * machine-check stack: an NMI or a machine check may arrive right after
-	 * SYSCALL, before the kernel stack is loaded.
+	 * Selects the dedicated double-fault stack, the NMI stack, the
+	 * machine-check stack and the debug stack: an NMI, a machine check or a
+	 * debug exception may arrive right after SYSCALL, before the kernel
+	 * stack is loaded.
 	 */
 	idt[8].ist = 1;
 	idt[2].ist = 2;
 	idt[18].ist = 3;
+	idt[1].ist = 4;
 
 	/* Installs the IRQ entry points (GSI 0..IRQ_MAX). */
 	for (index = 0; index <= IRQ_MAX; index++)
@@ -277,6 +279,10 @@ int_handler(
 	    frame->ss != (SEG_USER_DATA | 3U) ||
 	    (uint64_t)((int64_t)(frame->rip << 16) >> 16) != frame->rip))
 		frame->vector = INT_SYSCALL;
+
+	/* Puts the user's debug points back on if a ring-0 hit turned them off. */
+	if ((frame->cs & 3U) == 3U)
+		amd64_debug_user_return();
 }
 
 /*
@@ -362,6 +368,19 @@ handle_fault(
 
 	/* Maps the architectural vector onto the generic trap causes. */
 	cause = trap_cause(vector);
+
+	/*
+	 * A debug exception taken in ring 0 comes from a point or a step the
+	 * user armed: the processor holds a trap back for one instruction after
+	 * a stack-segment load, and the kernel's entry is that instruction when
+	 * the user follows the load with SYSCALL or a software interrupt.  The
+	 * kernel has no use for it and tells the user nothing; it also takes no
+	 * part in what follows, which runs on the debug stack.
+	 */
+	if (vector == INT_DEBUG && (frame->cs & 3U) == 0U) {
+		amd64_debug_kernel(frame);
+		return;
+	}
 
 	/*
 	 * The debug exception is one vector for two events.  The status

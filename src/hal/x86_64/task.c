@@ -16,6 +16,7 @@
 #include "bsp.h"
 #include "defs.h"
 #include "asm.h"
+#include "debug-policy.h"
 #include "descriptor.h"
 #include "int.h"
 #include "irq.h"
@@ -1949,6 +1950,9 @@ amd64_debug_load(
 	/* Disables every point before the addresses move under them. */
 	__asm__ volatile("movq %0, %%dr7" : : "r"(0ULL));
 
+	/* The control register now holds what this task is to run with. */
+	amd64_percpu_current()->debug_disarmed = 0U;
+
 	/* Leaves the registers disabled for a task that uses none. */
 	if (task == NULL || task->debug_point_count == 0U)
 		return;
@@ -2015,6 +2019,86 @@ amd64_debug_hit(
 
 	/* Reports that no point matched; the stop was the step. */
 	return 0;
+}
+
+/*
+ * Takes a debug exception that came in ring 0 and drops it.
+ *
+ * The kernel never arms a point of its own and its text and stacks lie
+ * outside the range a point can name, so the exception is a point or a
+ * step the user armed that was held back until the kernel's entry.  It is
+ * cleared, and the points are turned off until control goes back to the
+ * user, so that it does not come again; it is never reported to the user.
+ * This runs on the debug stack, and so calls nothing that takes a lock,
+ * sleeps or leaves the stack.
+ */
+void
+amd64_debug_kernel(
+	struct amd64_interrupt_frame *frame)
+{
+	struct amd64_debug_kernel_action action;
+	struct amd64_percpu *cpu;
+	uintptr_t base;
+	uintptr_t top;
+
+	/*
+	 * A second exception on the debug stack has overwritten the frame of
+	 * the first, so nothing can be resumed.
+	 */
+	amd64_debug_stack_bounds(&base, &top);
+	if (amd64_debug_stack_nested(
+	    frame->rsp,
+	    frame->rip,
+	    (uint64_t)(uintptr_t)amd64_syscall_fast_entry,
+	    base,
+	    top) != 0)
+		HAL_FATAL("nested amd64 debug exception");
+
+	/* Decides from the status, and clears it. */
+	amd64_debug_kernel_decide(read_debug_status(), &action);
+	write_debug_status(action.status);
+
+	/* Turns the points off until control goes back to the user. */
+	cpu = amd64_percpu_current();
+	if (action.disarm != 0) {
+		__asm__ volatile("movq %0, %%dr7" : : "r"(0ULL));
+		cpu->debug_disarmed = 1U;
+	}
+
+	/* Stops a single step. */
+	frame->rflags &= action.rflags_keep;
+
+	/* Counts what no point or step explains. */
+	if (action.spurious != 0)
+		cpu->debug_spurious++;
+}
+
+/*
+ * Turns the current task's debug points back on when control goes back to
+ * the user after a debug exception in ring 0 turned them off.
+ */
+void
+amd64_debug_user_return(
+	void)
+{
+	struct amd64_percpu *cpu;
+	struct amd64_task *task;
+	uint64_t control;
+
+	/* Does nothing unless this processor's points were turned off. */
+	cpu = amd64_percpu_current();
+	if (cpu->debug_disarmed == 0U)
+		return;
+	cpu->debug_disarmed = 0U;
+
+	/* Takes the control word of the task that is returning. */
+	task = current_task;
+	control = 0ULL;
+	if (task != NULL)
+		control = amd64_debug_user_control(task->debug_point_count, task->debug_control);
+
+	/* The addresses were never touched; only the enables went off. */
+	__asm__ volatile("movq %0, %%dr7" : : "r"(control));
 }
 
 /*

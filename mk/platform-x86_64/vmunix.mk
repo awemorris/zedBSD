@@ -52,6 +52,7 @@ KERN_SOURCES += \
 	src/hal/x86/mce-policy.c \
 	src/hal/x86_64/asm.c \
 	src/hal/x86_64/cr4-policy.c \
+	src/hal/x86_64/debug-policy.c \
 	src/hal/x86_64/xstate-policy.c \
 	src/hal/x86_64/xstate.c \
 	src/hal/x86_64/lib.c \

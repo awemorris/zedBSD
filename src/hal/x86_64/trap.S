@@ -19,10 +19,13 @@
  *     the saved code segment is ring 3) runs SWAPGS first;
  *   - every return to ring 3 runs it last, with interrupts off, so that an
  *     interrupt never finds the kernel running on the user's base;
- *   - an NMI, double fault, machine check or debug exception can arrive in
- *     the windows where the code segment and the base disagree, so those
- *     gates enter through amd64_paranoid_interrupt, which reads the base
- *     itself and exchanges it only when it is the user's.
+ *   - an NMI, double fault or machine check can arrive in the windows where
+ *     the code segment and the base disagree, so those gates enter through
+ *     amd64_paranoid_interrupt, which reads the base itself and exchanges
+ *     it only when it is the user's;
+ *   - so can a debug exception, and it also arrives on the user's stack
+ *     pointer, so its gate has a stack of its own; its entry exchanges the
+ *     base itself for ring 3 and leaves the rest to the paranoid entry.
  *
  * Each IRETQ or SYSRETQ that returns to ring 3 has a label; a fault taken on
  * one of them finds the kernel's code segment on the user's base, and the
@@ -214,8 +217,8 @@ amd64_syscall_fast_entry:
 
 /*
  * The entry of the vectors that can arrive while the code segment and the
- * GS base disagree: the NMI, the double fault, the machine check and the
- * debug exception.  Right after SYSCALL, or between a return's SWAPGS and
+ * GS base disagree: the NMI, the double fault, the machine check, and the
+ * debug exception taken in ring 0.  Right after SYSCALL, or between a return's SWAPGS and
  * its IRETQ, the code segment is the kernel's on the user's base.  The base
  * itself is read: the kernel's lies in the upper half of the address space
  * and a user's never does (CR4.FSGSBASE is never set).  %r12 remembers
@@ -283,7 +286,61 @@ amd64_paranoid_user_iretq:
 .endm
 
 ISR_NOERR 0
-ISR_PARANOID_NOERR 1
+
+/*
+ * The entry of the debug exception, which runs on the debug stack (IST4).
+ *
+ * A trap held back for one instruction after a stack-segment load is taken
+ * at the first instruction of the entry that follows, in ring 0 with the
+ * user's stack pointer and, before SWAPGS, the user's GS base.  A debug
+ * exception therefore always gets a stack of its own, and the frame the
+ * CPU left on it is dealt with by where the exception came from.
+ *
+ *   - From ring 3 the GS base is the user's: it is exchanged, the five
+ *     words the CPU pushed are copied to the top of this CPU's kernel
+ *     stack (the stack an ordinary gate would have used, which holds
+ *     nothing while the user runs), the error code and the vector are put
+ *     under them, and the common path takes over from there, so that a
+ *     user's debug exception ends as it always did.  Nothing runs on the
+ *     debug stack but these moves, and no register but the two saved ones
+ *     is used.
+ *   - From ring 0 the GS base may be either, as for the other vectors that
+ *     use the paranoid entry, which reads it.  The handler runs on the
+ *     debug stack and the frame is left on it, and it returns by IRETQ.
+ *
+ * Interrupts stay off throughout, and nothing here may enable them.
+ */
+.Lfault1:
+	testb $3, 8(%rsp)
+	jz .Ldebug_kernel
+	swapgs
+	lfence
+	pushq %rax
+	pushq %rdx
+	movq %gs:AMD64_PERCPU_SYSCALL_RSP, %rax
+	andq $-16, %rax
+	movq 48(%rsp), %rdx
+	movq %rdx, -8(%rax)
+	movq 40(%rsp), %rdx
+	movq %rdx, -16(%rax)
+	movq 32(%rsp), %rdx
+	movq %rdx, -24(%rax)
+	movq 24(%rsp), %rdx
+	movq %rdx, -32(%rax)
+	movq 16(%rsp), %rdx
+	movq %rdx, -40(%rax)
+	movq $0, -48(%rax)
+	movq $INT_DEBUG, -56(%rax)
+	movq %rsp, %rdx
+	leaq -56(%rax), %rsp
+	movq 8(%rdx), %rax
+	movq (%rdx), %rdx
+	jmp amd64_common_interrupt_kgs
+.Ldebug_kernel:
+	pushq $0
+	pushq $INT_DEBUG
+	jmp amd64_paranoid_interrupt
+
 ISR_PARANOID_NOERR 2
 ISR_NOERR 3
 ISR_NOERR 4

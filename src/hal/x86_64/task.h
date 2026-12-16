@@ -75,6 +75,8 @@ void amd64_task_leave_user_frame(void);
 struct amd64_task *amd64_task_init_cpu(int run_selftest);
 void amd64_debug_load(struct amd64_task *task);
 int amd64_debug_hit(uintptr_t *address, int *mode);
+void amd64_debug_kernel(struct amd64_interrupt_frame *frame);
+void amd64_debug_user_return(void);
 void amd64_xmm_load(const void *value);
 void amd64_xmm_store(void *value);
 void amd64_ymm_load(const void *value);

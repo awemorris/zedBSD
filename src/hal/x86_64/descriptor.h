@@ -18,6 +18,11 @@ void
 amd64_descriptor_init(void);
 
 void
+amd64_debug_stack_bounds(
+	uintptr_t *base,
+	uintptr_t *top);
+
+void
 amd64_set_tss_rsp0(
 	uintptr_t stack_top);
 

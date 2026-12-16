@@ -166,10 +166,20 @@ asmcheck() {
 			report(j > 0 && j > first_gs, "the SYSCALL entry jumps to the join past the code segment test")
 			kgs = 0
 			for (i = 1; i <= n; i++) if (L[i] ~ /^jmp amd64_common_interrupt_kgs$/) kgs++
-			report(kgs == 1, "only the SYSCALL entry jumps past the code segment test")
+			report(kgs == 2, "only the SYSCALL entry and the debug entry jump past the code segment test")
 			kgs = 0
 			for (i = 1; i <= n; i++) if (L[i] ~ /amd64_common_interrupt_kgs/ && !islabel(L[i])) kgs++
-			report(kgs == 1, "nothing else refers to the join label")
+			report(kgs == 2, "nothing else refers to the join label")
+
+			# The debug entry runs on its own stack; from ring 3 it exchanges the base before its first GS-relative
+			# access, moves the frame to the kernel stack the ordinary gates use and joins past the code segment test.
+			d = find(".Lfault1:")
+			report(d > 0 && seq(d + 1, "testb $3, 8(%rsp) ; jz .Ldebug_kernel ; swapgs ; lfence ; pushq %rax ; pushq %rdx ; movq %gs:AMD64_PERCPU_SYSCALL_RSP, %rax ; andq $-16, %rax"), "the debug entry tests the code segment, exchanges the base for ring 3 only, fences, and then reads the kernel stack top")
+			report(d > 0 && seq(d + 9, "movq 48(%rsp), %rdx ; movq %rdx, -8(%rax) ; movq 40(%rsp), %rdx ; movq %rdx, -16(%rax) ; movq 32(%rsp), %rdx ; movq %rdx, -24(%rax) ; movq 24(%rsp), %rdx ; movq %rdx, -32(%rax) ; movq 16(%rsp), %rdx ; movq %rdx, -40(%rax) ; movq $0, -48(%rax) ; movq $INT_DEBUG, -56(%rax)"), "the debug entry copies the five words the CPU pushed to the kernel stack and puts the error code and the vector under them")
+			report(d > 0 && seq(d + 21, "movq %rsp, %rdx ; leaq -56(%rax), %rsp ; movq 8(%rdx), %rax ; movq (%rdx), %rdx ; jmp amd64_common_interrupt_kgs ; .Ldebug_kernel: ; pushq $0 ; pushq $INT_DEBUG ; jmp amd64_paranoid_interrupt"), "the debug entry switches to the kernel stack and joins past the code segment test, and from ring 0 enters through the paranoid entry")
+			sti = 0
+			for (i = 1; i <= n; i++) if (L[i] == "sti") sti++
+			report(sti == 0, "no entry enables interrupts")
 
 			# The paranoid entry reads the base, exchanges it only when it is the user one, and fences.
 			p = find("amd64_paranoid_interrupt:")
@@ -227,23 +237,59 @@ done
 for m in ISR_PARANOID_NOERR ISR_PARANOID_ERR; do
 	if body "$X/trap.S" $m | grep -qF 'jmp amd64_paranoid_interrupt'; then ok "$m enters through the paranoid entry"; else bad "$m enters through the paranoid entry"; fi
 done
-for v in 1 2 18; do
+for v in 2 18; do
 	if grep -qE "^ISR_PARANOID_NOERR $v\$" "$X/trap.S"; then ok "vector $v uses a paranoid stub"; else bad "vector $v uses a paranoid stub"; fi
 done
 if grep -qE '^ISR_PARANOID_ERR 8$' "$X/trap.S"; then ok 'vector 8 uses a paranoid stub'; else bad 'vector 8 uses a paranoid stub'; fi
 n=$(grep -cE '^ISR_PARANOID' "$X/trap.S")
-if [ "$n" = 4 ]; then ok 'exactly four vectors use paranoid stubs'; else bad 'exactly four vectors use paranoid stubs'; fi
+if [ "$n" = 3 ]; then ok 'exactly three vectors use paranoid stubs'; else bad 'exactly three vectors use paranoid stubs'; fi
+# The debug vector has an entry of its own, and the fault table names it.
+if grep -qE '^ISR_(PARANOID_)?(NOERR|ERR) 1$' "$X/trap.S"; then bad 'vector 1 has no macro stub'; else ok 'vector 1 has no macro stub'; fi
+has "$X/trap.S" '.quad .Lfault0, .Lfault1, .Lfault2, .Lfault3' 'the fault table names the debug entry as vector 1'
+if norm "$X/trap.S" | grep -qE '^\.Lfault1:$'; then ok 'the debug entry is defined in the entry file'; else bad 'the debug entry is defined in the entry file'; fi
 n=$(grep -cE '^ISR_(NOERR|ERR) ' "$X/trap.S")
 if [ "$n" = 28 ]; then ok 'the other 28 exception vectors use the ordinary stubs'; else bad 'the other 28 exception vectors use the ordinary stubs'; fi
 # The gates of every other vector, the table-driven ones, jump to the ordinary entry only.
 n=$(grep -cE 'jmp amd64_paranoid_interrupt' "$X/trap.S")
-if [ "$n" = 2 ]; then ok 'only the two paranoid macros jump to the paranoid entry'; else bad 'only the two paranoid macros jump to the paranoid entry'; fi
+if [ "$n" = 3 ]; then ok 'only the two paranoid macros and the debug entry jump to the paranoid entry'; else bad 'only the two paranoid macros and the debug entry jump to the paranoid entry'; fi
 if grep -qE 'jmp amd64_common_interrupt$' "$X/trap.S"; then ok 'the other stubs jump to the ordinary entry'; else bad 'the other stubs jump to the ordinary entry'; fi
 
 # The stacks: the double fault, NMI and machine check gates are on their own stacks.
 has "$X/int.c" 'idt[8].ist = 1;' 'the double fault gate has IST1'
 has "$X/int.c" 'idt[2].ist = 2;' 'the NMI gate has IST2'
 has "$X/int.c" 'idt[18].ist = 3;' 'the machine check gate has IST3'
+has "$X/int.c" 'idt[1].ist = 4;' 'the debug gate has IST4'
+has "$X/descriptor.c" 'uint8_t debug_stack[PAGE_SIZE * 4]' 'the debug stack is 16 KiB'
+has "$X/descriptor.c" 'state->tss.ist4 = (uintptr_t)state->debug_stack +' 'the TSS names the top of the debug stack as IST4'
+
+# A debug exception in ring 0 is dropped before the debug status is attributed to a task, and the
+# points come back on the way out to ring 3.
+if awk '
+	/^handle_fault\(/ { f = 1 }
+	f && /vector == INT_DEBUG && \(frame->cs & 3U\) == 0U/ { a = NR }
+	f && /amd64_debug_kernel\(frame\);/ { b = NR }
+	f && /amd64_debug_hit\(&point_address/ { c = NR; exit }
+	END { exit !(a > 0 && b > a && c > b) }' "$X/int.c"; then
+	ok 'handle_fault drops a ring 0 debug exception before it reads the status for a task'
+else
+	bad 'handle_fault drops a ring 0 debug exception before it reads the status for a task'
+fi
+if awk '
+	/^int_handler\(/ { f = 1 }
+	f && /frame->vector = INT_SYSCALL;/ { a = NR }
+	f && /\(frame->cs & 3U\) == 3U\)/ && a > 0 { b = NR }
+	f && /amd64_debug_user_return\(\);/ { c = NR; exit }
+	END { exit !(a > 0 && b > a && c > b) }' "$X/int.c"; then
+	ok 'int_handler turns the debug points back on at its end for a return to ring 3'
+else
+	bad 'int_handler turns the debug points back on at its end for a return to ring 3'
+fi
+# The ring 0 debug path runs on the debug stack: it calls no kernel callback and takes no lock.
+if awk '/^amd64_debug_kernel\(/ { f = 1 } f { print } f && /^}/ { exit }' "$X/task.c" | grep -qE '(^|[^a-z_])kernel_[a-z_]+\(|hal_printf|hal_spin|hal_lock|hal_mutex|hal_cpu_irq'; then
+	bad 'the ring 0 debug path calls no kernel callback and takes no lock'
+else
+	ok 'the ring 0 debug path calls no kernel callback and takes no lock'
+fi
 
 # The base the exchange brings in is zeroed on every CPU, after the kernel's base is set.
 has "$X/defs.h" '#define AMD64_MSR_KERNEL_GS_BASE 0xc0000102U' 'the KERNEL_GS_BASE MSR number'

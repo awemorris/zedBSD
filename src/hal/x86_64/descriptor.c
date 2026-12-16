@@ -37,6 +37,7 @@ struct descriptor_state {
 	uint8_t double_fault_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
 	uint8_t nmi_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
 	uint8_t mce_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
+	uint8_t debug_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
 };
 
 typedef char amd64_tss_size_must_be_104[
@@ -77,10 +78,11 @@ amd64_descriptor_init(
 	state->gdt[6] = base >> 32;
 
 	/*
-	 * Provides IST1 for double faults, IST2 for NMIs and IST3 for machine
-	 * checks, and disables the I/O bitmap.  An NMI or a machine check can
-	 * arrive between SYSCALL and its stack switch, while the stack pointer
-	 * is still the user's.
+	 * Provides IST1 for double faults, IST2 for NMIs, IST3 for machine
+	 * checks and IST4 for debug exceptions, and disables the I/O bitmap.
+	 * An NMI, a machine check or a debug exception can arrive between
+	 * SYSCALL and its stack switch, while the stack pointer is still the
+	 * user's.
 	 */
 	state->tss.ist1 = (uintptr_t)state->double_fault_stack +
 	    sizeof(state->double_fault_stack);
@@ -88,12 +90,32 @@ amd64_descriptor_init(
 	    sizeof(state->nmi_stack);
 	state->tss.ist3 = (uintptr_t)state->mce_stack +
 	    sizeof(state->mce_stack);
+	state->tss.ist4 = (uintptr_t)state->debug_stack +
+	    sizeof(state->debug_stack);
 	state->tss.iomap_base = sizeof(state->tss);
 
 	/* Loads the completed GDT and its TSS descriptor. */
 	gdtr.limit = sizeof(state->gdt) - 1U;
 	gdtr.base = (uintptr_t)state->gdt;
 	amd64_load_gdt(&gdtr);
+}
+
+/*
+ * Tells where the current CPU's debug-exception stack lies.
+ */
+void
+amd64_debug_stack_bounds(
+	uintptr_t *base,
+	uintptr_t *top)
+{
+	struct descriptor_state *state;
+
+	/* Selects the current CPU's private descriptor state. */
+	state = &states[hal_cpu_current()];
+
+	/* The stack grows down from the address the TSS names. */
+	*base = (uintptr_t)state->debug_stack;
+	*top = (uintptr_t)state->tss.ist4;
 }
 
 /*
