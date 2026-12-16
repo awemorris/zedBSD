@@ -15,8 +15,8 @@
  * the code under test is the driver's own text.  It checks that:
  *   - a free lock is taken at the first try and the mark of a stuck lock is
  *     cleared;
- *   - a lock this CPU holds is never passed to spin_trylock() (the real one
- *     traps on recursion) and sets no mark;
+ *   - a lock this CPU holds is reported as such, never passed to
+ *     spin_trylock() (the real one traps on recursion), and sets no mark;
  *   - a lock another CPU keeps is tried to the limit only, and sets the
  *     mark, but unlike the fatal form it is tried again at the end of a
  *     line, so a lock that was freed is taken from then on;
@@ -28,7 +28,22 @@
 #include <assert.h>
 #include <stdio.h>
 
-#define TEXT_TRY_LOCK_SPINS	1000U
+/*
+ * The limit is the driver's own (passed in by the script), and must stay
+ * long enough for a screen redraw or scroll that another CPU is in the
+ * middle of: a tenth of the fatal stop's limit of 50000000 at least.
+ */
+#ifndef TEXT_TRY_LOCK_SPINS
+#error "TEXT_TRY_LOCK_SPINS is passed in by tests/text-putc-try-host-test.sh"
+#endif
+#define TEXT_TRY_LOCK_SPINS_MIN	5000000U
+
+/* What the function reports when this CPU holds the lock. */
+#define TEXT_TRY_SELF		(-1)
+
+/* Counts the pauses of the wait. */
+static unsigned relax_calls;
+#define hal_atomic_relax()	(relax_calls++)
 
 typedef struct { volatile unsigned value; } atomic_uint_t;
 
@@ -42,6 +57,9 @@ static struct spinlock text_lock;
 static int text_try_skip;
 static unsigned current_cpu;
 static unsigned trylock_calls;
+
+_Static_assert(TEXT_TRY_LOCK_SPINS >= TEXT_TRY_LOCK_SPINS_MIN,
+	       "the limit is too short for a redraw of the screen");
 
 static unsigned
 kern_cpu_current(void)
@@ -87,6 +105,7 @@ reset(void)
 	text_try_skip = 0;
 	current_cpu = 1;
 	trylock_calls = 0;
+	relax_calls = 0;
 }
 
 int
@@ -106,9 +125,9 @@ main(void)
 	text_lock.owner_cpu = 1;
 	text_lock.owner_valid = 1;
 	taken = text_try_lock('a');
-	assert(taken == 0 && !text_try_skip && trylock_calls == 0);
+	assert(taken == TEXT_TRY_SELF && !text_try_skip && trylock_calls == 0);
 	taken = text_try_lock('\n');
-	assert(taken == 0 && !text_try_skip && trylock_calls == 0);
+	assert(taken == TEXT_TRY_SELF && !text_try_skip && trylock_calls == 0);
 
 	/* An owner_cpu that matches but is not valid is another CPU's: tried to the limit. */
 	reset();
@@ -117,6 +136,7 @@ main(void)
 	text_lock.owner_valid = 0;
 	taken = text_try_lock('a');
 	assert(taken == 0 && text_try_skip && trylock_calls == TEXT_TRY_LOCK_SPINS);
+	assert(relax_calls == TEXT_TRY_LOCK_SPINS);
 
 	/* Held by another CPU for good: the limit is reached once, the mark is set. */
 	reset();

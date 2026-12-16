@@ -60,8 +60,17 @@
 /* How many times a fatal stop tries text_lock before it draws without it. */
 #define TEXT_FATAL_LOCK_SPINS	50000000U
 
-/* How many times a character the HAL printed tries text_lock before it is left off the screen. */
-#define TEXT_TRY_LOCK_SPINS	100000U
+/*
+ * How many times a character the HAL printed tries text_lock, held by
+ * another CPU, before it is left off the screen: a tenth of what a fatal
+ * stop tries, which is tens of milliseconds, so that a redraw or a scroll
+ * of the screen that another CPU is in the middle of does not cost the HAL
+ * its text.
+ */
+#define TEXT_TRY_LOCK_SPINS	5000000U
+
+/* What text_try_lock() reports when this CPU holds text_lock itself. */
+#define TEXT_TRY_SELF		(-1)
 
 /* The legacy aperture, and text memory's offset and geometry inside it. */
 #define TEXT_VGA_APERTURE	0x000a0000U
@@ -172,6 +181,7 @@ static void redraw_locked(void);
 static void scroll_locked(void);
 static void putc_locked(int character);
 static void text_putc_fatal(int character);
+static int text_try_lock(int character);
 static int text_putc_try(int character);
 static int vga_text_attach_locked(void);
 static void vga_cursor_locked(void);
@@ -1166,12 +1176,14 @@ text_putc_fatal(
 /*
  * Takes text_lock for a character the HAL printed, for a bounded time.
  *
- * Reports 1 with the lock taken, or 0 when it was not: this CPU holds it (an
+ * Reports 1 with the lock taken, TEXT_TRY_SELF when this CPU holds it (an
  * NMI or a fault came in inside a console write, and taking it again would
- * trap), or another CPU held it for TEXT_TRY_LOCK_SPINS tries, which makes
- * the characters that follow, up to the end of the line, skip it too (the end
- * of a line tries again, and a take clears the mark).  The owner is checked
- * before spin_trylock(), with an acquire load of owner_valid before
+ * trap), or 0 when another CPU held it for TEXT_TRY_LOCK_SPINS tries.  The
+ * last case makes the characters that follow, up to the end of the line,
+ * skip the lock too, whichever CPU prints them: the mark is one for the
+ * whole driver, so one CPU's time-out costs the other CPUs' lines too
+ * (the end of a line tries again, and a take clears the mark).  The owner is
+ * checked before spin_trylock(), with an acquire load of owner_valid before
  * owner_cpu as spin_trylock() does.  Interrupts are already disabled.
  */
 static int
@@ -1197,7 +1209,7 @@ text_try_lock(
 		if (held != 0) {
 			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
 			if (owner_valid && text_lock.owner_cpu == cpu)
-				return 0;
+				return TEXT_TRY_SELF;
 		}
 
 		/* Takes the lock when it is free. */
@@ -1205,6 +1217,9 @@ text_try_lock(
 			__atomic_store_n(&text_try_skip, 0, __ATOMIC_RELAXED);
 			return 1;
 		}
+
+		/* Lets the holder's release be seen on the next try. */
+		hal_atomic_relax();
 	}
 
 	/* Another CPU keeps the lock: the rest of the line is left off the screen. */
@@ -1229,7 +1244,7 @@ text_putc_try(
 
 	/* Leaves the character off the screen when text_lock cannot be taken. */
 	locked = text_try_lock(character);
-	if (!locked) {
+	if (locked != 1) {
 		drv_pcat_serial_mirror(character);
 		return 0;
 	}

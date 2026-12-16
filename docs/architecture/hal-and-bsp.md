@@ -92,9 +92,11 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   screen shows the character unless the log is quiet, drawn by a second routine
   of the console that the console publishes for the HAL's characters (a console
   without one draws them with its first routine): it never waits for a lock this
-  CPU holds, waits for another CPU's for a bounded time only, and wakes no
-  observer, so the character is not drawn when this CPU was inside the console when
-  the fault or NMI came in (the ring, the serial line and the debug port have it).
+  CPU holds, waits for another CPU's for a bounded time only (tens of
+  milliseconds), and wakes no observer, so the character is not drawn when this CPU
+  was inside the console when the fault or NMI came in, or when another CPU kept the
+  console for the whole wait. The ring always has the character; on the PC/AT the
+  serial line has it too, and a loud log does not send it to the debug port.
   The kernel's own records
   and text that is not the HAL's (a fatal stop's text, a terminal's output with
   no screen) draw through the same routine without being recorded again.
@@ -144,7 +146,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   threads, except that the text of a fatal NMI is printed through the HAL's console
   (see "Early Console" in section 2.1): the characters reach the screen
   by the console's try form, which is skipped when this CPU is inside the console,
-  while the log, the serial line and the debug port keep the text. A stop request from a panicking CPU parks the CPU that takes it, unless
+  while the log's ring always keeps the text (and on the PC/AT the serial line). A stop request from a panicking CPU parks the CPU that takes it, unless
   that CPU is the one that sent it (see
   [Fatal stops](#28-fatal-stops-and-kernel_fatal_handler)). A system-error or
   I/O-channel-check latch in system control port B is fatal, because memory or a bus

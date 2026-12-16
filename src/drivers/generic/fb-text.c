@@ -63,8 +63,17 @@
 /* How many times a fatal stop tries text_lock before it draws without it. */
 #define TEXT_FATAL_LOCK_SPINS	50000000U
 
-/* How many times a character the HAL printed tries text_lock before it is left off the screen. */
-#define TEXT_TRY_LOCK_SPINS	100000U
+/*
+ * How many times a character the HAL printed tries text_lock, held by
+ * another CPU, before it is left off the screen: a tenth of what a fatal
+ * stop tries, which is tens of milliseconds, so that a redraw or a scroll
+ * of the screen that another CPU is in the middle of does not cost the HAL
+ * its text.
+ */
+#define TEXT_TRY_LOCK_SPINS	5000000U
+
+/* What text_try_lock() reports when this CPU holds text_lock itself. */
+#define TEXT_TRY_SELF		(-1)
 
 static void text_get_size(unsigned *columns, unsigned *rows);
 static void text_putc(int character);
@@ -78,6 +87,7 @@ static void text_suspend(void);
 static void text_resume(void);
 static void text_reveal_fatal(void);
 static void text_putc_fatal(int character);
+static int text_try_lock(int character);
 static int text_putc_try(int character);
 static int text_end(const struct kern_text_range *ranges, unsigned count);
 static int text_restart(const struct kern_boot_framebuffer *surface);
@@ -660,13 +670,15 @@ text_putc_fatal(
 /*
  * Takes text_lock for a character the HAL printed, for a bounded time.
  *
- * Reports 1 with the lock taken, or 0 when it was not: this processor holds
- * it (an NMI or a fault came in inside a console write, and taking it again
- * would trap), or another processor held it for TEXT_TRY_LOCK_SPINS tries,
- * which makes the characters that follow, up to the end of the line, skip it
- * too (the end of a line tries again, and a take clears the mark).  The owner
- * is checked before spin_trylock(), with an acquire load of owner_valid
- * before owner_cpu as spin_trylock() does.  Interrupts are already disabled.
+ * Reports 1 with the lock taken, TEXT_TRY_SELF when this processor holds it (an
+ * NMI or a fault came in inside a console write, and taking it again would
+ * trap), or 0 when another processor held it for TEXT_TRY_LOCK_SPINS tries.  The
+ * last case makes the characters that follow, up to the end of the line,
+ * skip the lock too, whichever processor prints them: the mark is one for the
+ * whole driver, so one processor's time-out costs the other processors' lines too
+ * (the end of a line tries again, and a take clears the mark).  The owner is
+ * checked before spin_trylock(), with an acquire load of owner_valid before
+ * owner_cpu as spin_trylock() does.  Interrupts are already disabled.
  */
 static int
 text_try_lock(
@@ -691,7 +703,7 @@ text_try_lock(
 		if (held != 0) {
 			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
 			if (owner_valid && text_lock.owner_cpu == cpu)
-				return 0;
+				return TEXT_TRY_SELF;
 		}
 
 		/* Takes the lock when it is free. */
@@ -699,6 +711,9 @@ text_try_lock(
 			__atomic_store_n(&text_try_skip, 0, __ATOMIC_RELAXED);
 			return 1;
 		}
+
+		/* Lets the holder's release be seen on the next try. */
+		hal_atomic_relax();
 	}
 
 	/* Another processor keeps the lock: the rest of the line is left off the screen. */
@@ -713,8 +728,9 @@ text_try_lock(
  * The HAL prints from an NMI or a fault too, which may have come in while
  * this processor was inside a console write: text_lock is then not taken
  * again, and another processor's hold is waited for a bounded time only.
- * A character that is not written here is in the log.  No observer is
- * woken.  Interrupts are already disabled.
+ * A character that is not written here is in the log, and goes to the
+ * serial line too when this processor was the one inside the console.  No
+ * observer is woken.  Interrupts are already disabled.
  */
 static int
 text_putc_try(
@@ -728,8 +744,19 @@ text_putc_try(
 	if (!published)
 		return 0;
 
-	/* Leaves the character out when text_lock cannot be taken. */
+	/*
+	 * This processor is inside a console write: the character goes to the
+	 * serial line without the lock, as a panic report's does, and is left
+	 * off the grid.
+	 */
 	locked = text_try_lock(character);
+	if (locked == TEXT_TRY_SELF) {
+		if (text_board != NULL && text_board->serial_write != NULL)
+			text_board->serial_write(character);
+		return 0;
+	}
+
+	/* Leaves the character out when another processor keeps text_lock. */
 	if (!locked)
 		return 0;
 
