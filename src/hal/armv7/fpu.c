@@ -314,13 +314,17 @@ armv7_fpu_take_trap(
 
 /*
  * Clears a floating-point exception the unit reports at an undefined
- * instruction of user code, and reports whether there was one.
+ * instruction of user code, and returns the FPEXC the unit held, or zero
+ * when there was no exception.
+ *
+ * The returned FPEXC carries the exception flags (IOF, DZF, OFF, UFF, IXF
+ * and IDF) that say which exception it was.
  *
  * The Cortex-A9's unit completes every operation in hardware and is not
  * expected to report one; a unit that does stops the instruction, which
  * the kernel signals as an arithmetic fault.
  */
-int
+uint32_t
 armv7_fpu_take_exception(
 	void)
 {
@@ -341,7 +345,7 @@ armv7_fpu_take_exception(
 
 	/* Succeeded: the state is cleared and the unit stays on. */
 	armv7_fpu_write_fpexc(ARMV7_FPEXC_EN);
-	return 1;
+	return fpexc;
 }
 
 /*

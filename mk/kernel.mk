@@ -98,6 +98,7 @@ KERN_SOURCES := \
 	src/kern/exec/exec-stack.c \
 	src/kern/proc/sandbox.c \
 	src/kern/fault.c \
+	src/kern/fpe-code.c \
 	src/kern/test/user-probe.c \
 	src/kern/syscall.c \
 	src/kern/uaccess.c \
