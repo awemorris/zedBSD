@@ -317,6 +317,13 @@ ace_pci_suspend(
 		ctl->resume_job = ACE_RESUME_REBUILD;
 	ctl->amp_ready = 0;
 
+	/*
+	 * Puts the streams aside while the link and the codec still answer: a
+	 * running stream stalls, a prepared one is undone.  A stream whose DMA
+	 * does not stop breaks the controller, which the check below sees.
+	 */
+	ace_audio_park(ctl, ACE_PARK_SUSPEND);
+
 	/* The codec is only reachable while the link is on. */
 	flags = ace_pci_flags(ctl);
 	if ((flags & ACE_FLAG_LINK_ON) != 0U)

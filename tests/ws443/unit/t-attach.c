@@ -488,15 +488,15 @@ settle(void)
 }
 
 /*
- * Waits for a resumed controller whose device node exists: the worker is
- * asked for the rebuild, which the driver does not have yet, so it says so
- * and the state stays REBUILDING.
+ * Waits for a resumed controller whose device node exists: the worker runs
+ * the rebuild, which finds the codec again, boots it and ends in the
+ * published state.
  */
 static void
 settle_rebuild(void)
 {
-	CHECK(wait_log("ace: job 2 is not available\n", 5000));
-	CHECK(wait_state(ACE_STATE_REBUILDING, 5000));
+	CHECK(wait_log("ace: rebuild done in", 5000));
+	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
 }
 
 static void
@@ -934,6 +934,9 @@ test_suspend_resume(void)
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	settle_rebuild();
 	CHECK_EQ_INT(fake_log_count("sdw: link 0 up mclk 19200000 bus 19200000 row 50 col 8\n"), 1);
+	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
+	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu patched fw 0x2105 bios 0 lock no\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: setup done in"), 0);
 	CHECK_EQ_INT(fake_log_count("ace: resume deferred"), 0);
 	CHECK_EQ_U32(flags_now() & (ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP |
 				    ACE_FLAG_SUSPENDING | ACE_FLAG_QUIESCENT), ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP);
@@ -1120,6 +1123,7 @@ test_resume_failure(void)
 	CHECK(wait_log("ace: restart attempt 2: 0\n", 5000));
 	settle_rebuild();
 	CHECK_EQ_INT(fake_log_count("ace: restart failed"), 0);
+	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
 	world_free();
@@ -1363,12 +1367,14 @@ test_restart_attempts_per_resume(void)
 	CHECK_EQ_INT(fake_log_count("ace: restart attempt 3: 110\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: restart failed at controller-reset: 110\n"), 1);
 
-	/* A broken controller can be suspended and resumed: the resume starts the set-up again. */
+	/* A broken controller can be suspended and resumed: the resume builds it again. */
 	A_SET(crst_stuck, 0);
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	settle_rebuild();
+	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
+	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu patched fw 0x2105 bios 0 lock no\n"), 1);
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);

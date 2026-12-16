@@ -438,7 +438,15 @@ unsigned
 fake_audio_interrupts(
 	int capture)
 {
-	return (unsigned)device.stream[capture != 0].interrupts;
+	unsigned long irq;
+	unsigned count;
+
+	/* The worker raises interrupts of its own while a controller is broken. */
+	irq = spin_lock_irqsave(&device.lock);
+	count = (unsigned)device.stream[capture != 0].interrupts;
+	spin_unlock_irqrestore(&device.lock, irq);
+
+	return count;
 }
 
 unsigned

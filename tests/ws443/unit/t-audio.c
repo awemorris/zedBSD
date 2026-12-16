@@ -141,6 +141,7 @@ struct sim {
 	unsigned srst_holds;	/* a stream reset does not stop the DMA either */
 	unsigned pll_silent;	/* the codec's clock never reports ready */
 	unsigned nak_after_chen;/* after a channel enable the codec stops answering */
+	unsigned crst_stuck;	/* how many times the controller's reset is not left */
 	unsigned last_hp;
 	unsigned run_rises;	/* how many times the DMA was started */
 	uint64_t entry0;	/* the first entry of the list at the last start */
@@ -393,6 +394,11 @@ world_io(
 
 	old = mem_get(offset, width);
 	if (offset == ACE_REG_GCTL && width == 4) {
+		/* A reset that is not left: the attempt to leave it is ignored. */
+		if (sim.crst_stuck != 0U && (value & ACE_GCTL_CRST) != 0U && (old & ACE_GCTL_CRST) == 0U) {
+			sim.crst_stuck--;
+			value &= ~ACE_GCTL_CRST;
+		}
 		if ((value & ACE_GCTL_CRST) == 0) {
 			mem_put(ACE_REG_INTCTL, 4, 0);
 			mem_put(ACE_REG_STATESTS, 2, 0);

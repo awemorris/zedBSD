@@ -234,6 +234,19 @@ struct ace_controller {
 	unsigned amp_ready;
 	struct audio_volume volume[ACE_DIRECTIONS];
 
+	/*
+	 * Nonzero when a volume was set while the hardware could not take it, so
+	 * the worker writes it once the controller serves audio again.  Protected
+	 * by ctl_mutex.
+	 */
+	unsigned volume_dirty[ACE_DIRECTIONS];
+
+	/*
+	 * The clock tick at which the worker next moves the stalled streams on
+	 * while the controller is broken.  Only the worker uses it.
+	 */
+	uint64_t broken_next;
+
 	/* The modules' own structures, each guarded by its own lock. */
 	struct sdw_cdns cdns;
 	struct sdw_bus bus;
