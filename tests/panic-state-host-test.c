@@ -889,6 +889,23 @@ test_check_stop(void)
 	expect(run(call_check_stop) == EXIT_RETURN, "check: the owner goes on");
 }
 
+/* Whether a panic has an owner. */
+static void
+test_started(void)
+{
+	world_reset();
+	world_cpus(3U, 1U, 0U);
+	expect(kern_panic_started() == 0, "started: 0 before any entry");
+
+	expect(panic_enter() == 1, "started: the first entry owns the panic");
+	expect(kern_panic_started() == 1, "started: 1 once an owner is named");
+
+	/* A second entry on the owner does not return, so the owner is set by hand. */
+	world_reset();
+	panic_owner = 2U;
+	expect(kern_panic_started() == 1, "started: 1 for any owner");
+}
+
 /* What the policy line in the log says about the counter. */
 static void
 test_init_message(void)
@@ -1210,6 +1227,7 @@ main(void)
 	test_reentry();
 	test_fault();
 	test_check_stop();
+	test_started();
 	test_init_message();
 	test_handler();
 	test_handler_non_owner();

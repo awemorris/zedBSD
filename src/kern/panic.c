@@ -752,6 +752,18 @@ kern_panic_check_stop(void)
 }
 
 /*
+ * Reports whether a panic has an owner.
+ *
+ * Once it is 1 it stays 1.  Takes no lock, so any context may call it.
+ */
+int
+kern_panic_started(void)
+{
+	/* A named owner means the panic path is under way. */
+	return atomic_raw_load_acquire(&panic_owner) != 0U;
+}
+
+/*
  * Takes the panic path's entry on this CPU.
  *
  * Returns 1 for the first entry of the panic, which then reports it, and

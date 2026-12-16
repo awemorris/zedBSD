@@ -189,6 +189,16 @@ void
 kern_panic_check_stop(void);
 
 /*
+ * Reports whether a panic has an owner: 1 once a CPU has entered the panic
+ * path first, else 0.
+ *
+ * Once it is 1 it stays 1.  Takes no lock and allocates nothing, so any
+ * context (an interrupt, a CPU about to stop) may call it.
+ */
+int
+kern_panic_started(void);
+
+/*
  * Fills a policy with the defaults: REBOOT, KERN_PANIC_WAIT_DEFAULT_SECONDS,
  * no test.
  *
