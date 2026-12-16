@@ -7,7 +7,7 @@
 
 /*
  * Host test of the first sleep on a machine whose firmware leaves the
- * power wells' requests in the driver's word (BUG-902): the display
+ * power wells' requests in the driver's word: the display
  * engine's start (the takeover of the lit wells, then power well 1 taken
  * as the driver's, as xe_native_core_start() does), the core's power down
  * (both halves) and DC9 over a model of the four requesters' registers.
