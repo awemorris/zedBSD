@@ -525,6 +525,43 @@ test_split_nowait_by_hand(
 }
 
 /*
+ * Parses a parallel for, gives a copy of its construct a canonical loop
+ * description by hand, splits the copy and checks that the inner leaf holds
+ * the same description (a pointer, not a copy of it).
+ */
+static void
+test_loop_pointer(void)
+{
+	struct split_case scase;
+	struct fe_omp *omp;
+	struct fe_omp copy;
+	struct fe_omp_loop description;
+	int status;
+	int result;
+
+	status = open_case(&scase, "#pragma omp parallel for" LOOP);
+	if (status != 0)
+		return;
+
+	omp = first_omp(scase.body);
+	CHECK(omp != NULL);
+	if (omp != NULL) {
+		copy = *omp;
+		memset(&description, 0, sizeof(description));
+		copy.loop = &description;
+		copy.split_outer = NULL;
+		copy.split_inner = NULL;
+		result = fe_omp_split(&scase.unit.ctx, &copy);
+		CHECK_I64(result, 0);
+		CHECK(copy.split_inner != NULL);
+		if (copy.split_inner != NULL)
+			CHECK(copy.split_inner->loop == &description);
+	}
+
+	fe_test_close(&scase.unit);
+}
+
+/*
  * The case 5: nowait on a combined construct.
  */
 static void
@@ -711,6 +748,22 @@ test_own(void)
 
 	fe_test_close(&scase.unit);
 
+	/* Expected from [OMP52] 5.4.1 (default(none) reports a variable once per construct): the report set goes with the parallel leaf, the one with the default clause. */
+	status = open_case(&scase, "#pragma omp parallel for default(none)\nfor (i = 0; i < 8; i++) y = 1;");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 1);
+		omp = first_omp(scase.body);
+		CHECK(omp != NULL);
+		if (omp != NULL && omp->split_outer != NULL && omp->split_inner != NULL) {
+			CHECK_U64(omp->none_reported.count, 1);
+			CHECK_U64(omp->split_outer->none_reported.count, 1);
+			CHECK_U64(omp->split_inner->none_reported.count, 0);
+			CHECK(omp->split_outer->none_reported.symbols[0] == omp->none_reported.symbols[0]);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
 	/* Expected from [OMP52] 5.4.3, 5.4.4 and 17.2: with parallel masked the parallel construct owns the shadows (private, and the copy default(firstprivate) makes), masked none. */
 	status = open_case(&scase, "#pragma omp parallel masked private(a) default(firstprivate)\ny = a;");
 	if (status == 0) {
@@ -835,6 +888,7 @@ main(void)
 	test_parallel_for();
 	test_parallel_sections();
 	test_parallel_masked();
+	test_loop_pointer();
 	test_nowait();
 	test_added_shared();
 	test_own();

@@ -760,6 +760,70 @@ test_combined_bindings(void)
 }
 
 /*
+ * The value fe_omp_sema returns: 0 for a construct without an error, -1
+ * with one.
+ */
+static void
+test_return_value(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	int status;
+	int result;
+
+	/* A construct that passed has 0. */
+	status = open_case(&scase, "#pragma omp parallel private(a)\n{ g(); }");
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* One with an error in a clause has -1, and one with a duplicate has -1 even when its items are fine. */
+	status = open_case(&scase, "#pragma omp parallel private(k)\n{ g(); }");
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, -1);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = open_case(&scase, "#pragma omp parallel private(x) shared(x)\n{ g(); }");
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, -1);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* A combined construct is -1 when one of its leaves has an error. */
+	status = open_case(&scase, "#pragma omp parallel for firstprivate(i)" LOOP);
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, -1);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
  * The case 16: after an error the next statements are read as usual.
  */
 static void
@@ -810,6 +874,7 @@ main(void)
 	test_bindings();
 	test_implicit_bindings();
 	test_combined_bindings();
+	test_return_value();
 	test_recovery();
 
 	/* Prints the summary line the test runner reads. */
