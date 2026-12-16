@@ -76,6 +76,12 @@
 #define UVC_UNHALT_TRIES		10U
 #define UVC_UNHALT_STEP_MS		5U
 
+/* How many bulk transfers in a row may end on the endpoint's halt before the stream fails. */
+#define UVC_BULK_ERRORS_MAX		8U
+
+/* Every this many recoveries after the first one is logged. */
+#define UVC_TELL_EVERY			10U
+
 /* How long a refused submission is tried again before the stream fails. */
 #define UVC_RESUBMIT_MS			1000U
 
@@ -366,6 +372,7 @@ uvc_stream_start(
 	/* The frame assembly starts afresh. */
 	uvc_assembler_start(&uvc->assembler, uvc->camera, uvc->format->cam_format, uvc->image_bytes, 0U);
 	uvc->next = 0U;
+	uvc->bulk_errors = 0U;
 	uvc->no_signal_reported = 0U;
 	uvc->last_completion_ns = uvc_stream_now_ns();
 	uvc->assembler.last_done_ns = uvc->last_completion_ns;
@@ -912,6 +919,7 @@ uvc_stream_take(
 		} else {
 			actual = drv_usb_urb_actual_length(urb);
 			uvc_assembler_bulk(&uvc->assembler, uvc->buffers[index], actual, uvc->urb_bytes, uvc->payload_bytes, now);
+			uvc->bulk_errors = 0U;
 		}
 
 		break;
@@ -923,13 +931,34 @@ uvc_stream_take(
 		uvc_stream_fail(uvc, ENODEV);
 		break;
 	default:
-		/* An isochronous transfer ended by the halt's recovery loses its packets; a bulk one fails the stream. */
+		/* An isochronous transfer ended by the halt's recovery loses its packets. */
 		if (uvc->transport == UVC_TRANSPORT_ISOCHRONOUS) {
 			uvc_assembler_packet_lost(&uvc->assembler, UVC_PACKET_ERROR);
-		} else {
-			kern_logf("usb-uvc: %s: bulk transfer ended with status %d\n", uvc->tag, (int)status);
-			uvc_stream_fail(uvc, EIO);
+			break;
 		}
+
+		/* A bulk transfer the endpoint's halt ended: cleared, and the stream goes on, up to a number in a row. */
+		if ((status == DRV_USB_URB_STALL || status == DRV_USB_URB_IO_ERROR) && uvc->bulk_errors < UVC_BULK_ERRORS_MAX) {
+			uvc->bulk_errors++;
+			uvc_assembler_bulk_lost(&uvc->assembler);
+
+			/* No transfer of the interface is on the bus: this one has retired and it is the only one. */
+			error = uvc_stream_unhalt(uvc, 1U);
+			if (error == 0) {
+				uvc->bulk_recoveries++;
+				if (uvc->bulk_recoveries == 1U || (unsigned)uvc->bulk_recoveries % UVC_TELL_EVERY == 0U)
+					kern_logf("usb-uvc: %s: bulk transfer ended with status %d; endpoint reset (%u in a row)\n", uvc->tag, (int)status, uvc->bulk_errors);
+			} else {
+				kern_logf("usb-uvc: %s: bulk endpoint halt not cleared (%d)\n", uvc->tag, error);
+				uvc_stream_fail(uvc, error == ENODEV ? ENODEV : EIO);
+			}
+
+			break;
+		}
+
+		/* Any other end of a bulk transfer, or too many in a row, fails the stream. */
+		kern_logf("usb-uvc: %s: bulk transfer ended with status %d\n", uvc->tag, (int)status);
+		uvc_stream_fail(uvc, EIO);
 
 		break;
 	}
