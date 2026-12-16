@@ -1656,6 +1656,100 @@ test_shadows(void)
 		fe_test_close(&scase.unit);
 	}
 
+	/* Expected from [OMP52] 5.5.8: a reduction variable is private to the construct, so the name inside is the copy. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel reduction(+: x)\n{ x = 1; }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			shadow = assigned_symbol(item_at(stmt->body, 0));
+			CHECK(shadow != NULL);
+			CHECK(shadow != local_symbol(scase.body, 1));
+			CHECK(omp->clauses[0].items[0].shadow == shadow);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/*
+	 * Expected from [OMP52] 4.4.1 (the init of a canonical loop is "var = lb"): a loop whose
+	 * init is not of that form makes no shadow (the loop check reports it); neither does a
+	 * loop that is the statement of a construct written before it, whose own directive
+	 * makes its shadow.
+	 */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor (i += 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\n#pragma omp critical\nfor (i = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 4.4.1: only a loop statement starting with "for ( variable =" gets a shadow; another statement or a name that is not a variable gets none (the loop check reports it). */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nwhile (i = 0) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor n i = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor (g = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.7.5 and [OMP52] 5.4.3: the copy keeps the alignment the variable was declared with. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "_Alignas(16) int al;\n#pragma omp parallel private(al)\n{ g(); }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			outer = stmt->omp->clauses[0].items[0].original;
+			shadow = stmt->omp->clauses[0].items[0].shadow;
+			CHECK(outer != NULL && shadow != NULL);
+			if (outer != NULL && shadow != NULL) {
+				CHECK_U64(outer->alignas, 16);
+				CHECK_U64(shadow->alignas, 16);
+			}
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
 	/*
 	 * Expected from the scope rules of [C17] 6.2.1 (the parameters and the outermost block of
 	 * a function share one scope, the file scope is 0): a local of f has depth 1, a file
@@ -1826,6 +1920,15 @@ test_deferred_shadows(void)
 	if (status == 0) {
 		CHECK_U64(fe_test_error_count(&scase.unit), 1);
 		CHECK(fe_test_diag_contains(&scase.unit, "default(firstprivate)") != 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 (restriction): a variable of static storage at file scope, internal or external, and an extern declaration in a block must be listed; each is reported once. */
+	status = shadow_open(&scase, "static int sv;\n" LOCAL_PRELUDE, "extern int e;\n#pragma omp parallel default(private)\n{ sv = 1; sv = 2; e = 1; e = 2; }", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 2);
+		CHECK(fe_test_diag_contains(&scase.unit, "'sv' must be listed in a data-sharing clause") != 0);
+		CHECK(fe_test_diag_contains(&scase.unit, "'e' must be listed in a data-sharing clause") != 0);
 		fe_test_close(&scase.unit);
 	}
 
