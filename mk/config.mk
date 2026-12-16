@@ -465,6 +465,21 @@ CONFIG_DRIVER_USB_UVC             ?= n
 #  - Depends: CONFIG_DRIVER_AUDIO
 CONFIG_DRIVER_USB_AUDIO           ?= n
 
+# [USB serial adapters: the common part]
+#  - Description: The terminals /dev/ttyU<N> of USB serial adapters.  Chosen by either adapter driver below.
+#  - Depends: CONFIG_DRIVER_USB
+CONFIG_DRIVER_USB_SERIAL          ?= n
+
+# [USB serial adapter: Prolific PL2303]
+#  - Depends: CONFIG_DRIVER_USB
+#  - Depends: CONFIG_DRIVER_USB_SERIAL
+CONFIG_DRIVER_USB_PL2303          ?= n
+
+# [USB serial adapter: FTDI]
+#  - Depends: CONFIG_DRIVER_USB
+#  - Depends: CONFIG_DRIVER_USB_SERIAL
+CONFIG_DRIVER_USB_FTDI            ?= n
+
 ################################################
 # Bluetooth
 ################################################

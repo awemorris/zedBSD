@@ -5,7 +5,9 @@ Status: specification; zedBSD-specific ABI
 This document covers three device nodes whose requests are `ioctl`s:
 `/dev/console` (text display controls), `/dev/graphics` (drawing on a simple
 framebuffer) and `/dev/system` (machine administration, observation and
-events). GPU nodes (`/dev/gpuN`) are a separate interface
+events). It ends with the terminals of serial ports (`/dev/ttyU<N>`), which
+have no requests of their own beyond the terminal interface. GPU nodes
+(`/dev/gpuN`) are a separate interface
 ([GPU device interface](gpu-interface.md)); input is
 [evdev](evdev.md).
 
@@ -161,3 +163,128 @@ after which the reader asks for current state again.
 Each record has an action (`ADD`, `REMOVE`, `CHANGE`, `PRESS`), a value, a
 sequence number, a monotonic time, a subject (`"lid"`, `"da0s1"`, `"event5"`,
 `"ue0"`) and space-separated `key=value` details.
+
+## Serial ports: `/dev/ttyU<N>`
+
+Status: specification; zedBSD-specific node names
+
+A serial port is a terminal whose other end is a UART on a USB serial adapter.
+It is served by the serial-port backend of
+[`tty.c`](../../src/kern/tty/tty.c), is made by the adapter's driver
+([common part](../../include/drivers/usb/usb-serial.h), chip drivers for
+[PL2303](../../include/drivers/usb/usb-pl2303.h) and
+[FTDI](../../include/drivers/usb/usb-ftdi.h)), and is used with the ordinary
+terminal interface (`<termios.h>`, [`<uapi/termios.h>`](../../include/uapi/termios.h)):
+`read`, `write`, `poll`, `tcgetattr`, `tcsetattr`, `tcdrain`, `tcflush`,
+`tcsendbreak`, the job-control rules and the controlling-terminal rules of the
+other terminals. This section lists only what is particular to a serial port.
+The adapters are described in `usb-serial(4)`, `usb-pl2303(4)` and
+`usb-ftdi(4)`.
+
+### The node
+
+- One node for each UART: a PL2303 has one, an FT232R or FT232H has one, an
+  FT2232 has two and an FT4232 has four (each is a separate interface of the
+  adapter). The node is `/dev/ttyU<N>`, where `N` is the lowest free number
+  from 0 to 15 at the time the UART is attached. At most 16 ports exist at
+  once.
+- The device number is major `0x001c`, minor `N`.
+- Mode `0660`, owner root, group `dialer` (gid 68). `chown` and `chmod` stay
+  with the device number in the usual way of [devfs](../../userland/base/man/man4/devfs.4).
+- The kernel log names each port when it appears and when it goes, for example
+  `ttyU0: usb-pl2303 PL2303 HX at usb1 port 2` and `ttyU0: removed`; this is
+  the only way to learn which adapter has which number.
+- When the adapter is unplugged the node disappears. If a file is still open on
+  it, the number stays taken until every such file is closed, and an adapter
+  plugged in meanwhile gets the next number.
+
+### Open and close
+
+- A port opens for reading, writing or both. A session leader that opens it
+  without `O_NOCTTY` takes it as its controlling terminal, as with the slave of
+  a [pseudo-terminal](../../userland/base/man/man4/pty.4).
+- The first open readies the adapter, applies the settings the terminal holds,
+  and raises DTR and RTS. If the speed is `B0`, the lines stay down.
+- With `CLOCAL` set (the initial state) an open never waits. With `CLOCAL`
+  clear and DCD down, an open that may block waits until DCD is raised
+  (interrupted by a signal with `EINTR`); an open with `O_NONBLOCK` does not
+  wait.
+- The last close sends what the port still holds (waiting at most two seconds
+  for the adapter driver to take the terminal's output, and then at most two
+  more for it to leave the adapter's transmitter), then lowers DTR and RTS if `HUPCL` is set, and quiets the adapter. Output that
+  could not be sent in that time is dropped, and input nobody read is dropped
+  when the port is next opened.
+- The settings are kept across opens, so a program can set a speed with `stty`
+  on its standard input and another program can then use the port. Unplugging
+  the adapter and plugging it in again restores the initial settings.
+- Initial settings: 9600 baud, 8 data bits, no parity, one stop bit, `CREAD`,
+  `CLOCAL` and `HUPCL`; the input, output and local flags are those of a
+  pseudo-terminal (`ICRNL`, `IXON`, `OPOST`, `ONLCR`, `ECHO`, `ICANON` and so
+  on).
+
+### Line settings
+
+| Item | PL2303 | FTDI |
+| --- | --- | --- |
+| Speed | the names `B75` to `B230400` of `<termios.h>` | `B200` to `B230400` |
+| Data bits | 5 to 8 | 7 and 8 |
+| Parity | none, even, odd | none, even, odd |
+| Stop bits | 1 or 2 (2 with 5 data bits is sent as 1.5) | 1 or 2 |
+| Flow control | `IXON` and `IXOFF` (done by the terminal, in software) | the same |
+
+- A speed is taken when the adapter can make a rate within 3% of it; the speed
+  reported afterwards is the one asked for. Speeds above 230400 and hardware
+  flow control (`CRTSCTS`) are not implemented: the headers do not name them,
+  and the adapters' hardware flow control stays off.
+- Different input and output speeds are not taken (the adapter has one rate).
+  `B0` lowers DTR and RTS, and any other speed raises them again.
+- An item the adapter cannot take is left as it was, and `tcgetattr` reports
+  the line as it really is, as for the serial line of the console. `tcsetattr`
+  still succeeds and applies the other items.
+- Anyone who has the node open may change the line. The restriction to the
+  superuser and the console's controlling terminal that applies to the
+  console's own serial line does not apply to a port.
+
+### Receiving and sending
+
+- Received bytes are held in the adapter driver until the terminal can take
+  them. A reader that is slow makes the driver stop asking the adapter for
+  more, so no byte is lost in the kernel; what the adapter cannot hold when
+  the sender does not stop for `XOFF` is lost in the adapter.
+- A byte received with an error follows the input flags of the terminal
+  (`IGNBRK`, `BRKINT`, `IGNPAR`, `PARMRK`, `INPCK`): a break, a parity error
+  or a framing error is dropped, turned into a null byte, marked, or (for a
+  break with `BRKINT`) turned into `SIGINT`. An overrun is reported as data.
+- A write puts bytes in a ring of 4096 bytes and returns when they have fit;
+  it waits for room, or fails with `EAGAIN` under `O_NONBLOCK`. `tcdrain`
+  waits until the adapter has sent what it was given.
+
+### Modem lines and break
+
+- DTR and RTS are driven by the kernel only: raised at the first open (unless
+  `B0`), lowered by `B0` and, with `HUPCL`, by the last close. The requests
+  that read and set them (`TIOCMGET`, `TIOCMSET`, `TIOCMBIS`, `TIOCMBIC`) are
+  not implemented.
+- CTS, DSR, DCD and RI are read from the adapter. Only DCD is used: when it
+  falls while `CLOCAL` is clear, the terminal is hung up (below). The lines
+  cannot yet be read by a program.
+- `tcsendbreak` sends a break of 250 ms for a duration of 0, and of 250 ms
+  times the duration for 1 to 10; a longer duration sends 2.5 s. A PL2303
+  clone that stalls the read of its line coding cannot send a break, and
+  `tcsendbreak` then does nothing. `TIOCSBRK` and `TIOCCBRK` are not
+  implemented.
+- A received break is delivered as described above.
+
+### Hangup and removal
+
+- When DCD falls with `CLOCAL` clear, and when the adapter is unplugged, the
+  terminal is hung up: the foreground process group of its controlling session
+  receives `SIGHUP` and `SIGCONT` and the session loses the terminal. From
+  then on a `read` returns 0 and a `write` fails with `EIO`; after an
+  unplug `ioctl` fails with `EIO` and `poll` reports `POLLHUP` too.
+- A hangup caused by DCD ends when every file of the port has been closed; the
+  next open starts afresh. A hangup caused by unplugging does not end: the
+  files remain open until the program closes them, and the node is gone.
+- An adapter that is unplugged while files are open does not disturb the
+  kernel; the kernel never frees the port's terminal structure, because a
+  process may still hold it as its controlling terminal.

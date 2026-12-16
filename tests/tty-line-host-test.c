@@ -45,7 +45,9 @@ static void test_shape(void);
 static void test_size(void);
 static void test_speed(void);
 static void test_soft(void);
+static void test_bounded(void);
 static void test_fill(void);
+static void test_bounded_make(const char *what, uint32_t baud_min, uint32_t baud_max, unsigned cflag, unsigned ispeed, unsigned ospeed, uint32_t current_baud, struct tty_line_request *request);
 
 /*
  * Runs every check and reports the outcome.
@@ -60,6 +62,7 @@ main(
 	test_size();
 	test_speed();
 	test_soft();
+	test_bounded();
 	test_fill();
 
 	/* Reports the failed checks. */
@@ -245,6 +248,173 @@ test_soft(void)
 
 	/* All three soft modes are kept together. */
 	test_make("all soft", CS8 | CREAD | HUPCL | CLOCAL, 115200, 115200, 0, CREAD | HUPCL | CLOCAL, 0, &request);
+}
+
+/*
+ * Asks what a terminal with the given control modes wants of an 8N1 line at
+ * current_baud that takes speeds from baud_min to baud_max.
+ */
+static void
+test_bounded_make(
+	const char *what,
+	uint32_t baud_min,
+	uint32_t baud_max,
+	unsigned cflag,
+	unsigned ispeed,
+	unsigned ospeed,
+	uint32_t current_baud,
+	struct tty_line_request *request)
+{
+	struct termios value;
+	struct tty_line_settings current;
+
+	/* Builds a terminal with the given modes. */
+	memset(&value, 0, sizeof(value));
+	value.c_cflag = cflag;
+	value.c_ispeed = ispeed;
+	value.c_ospeed = ospeed;
+
+	/* The line the terminal is shown on: 8N1, no flow control. */
+	memset(&current, 0, sizeof(current));
+	current.char_bits = 8;
+	current.stop_bits = 1;
+	current.parity = TTY_LINE_PARITY_NONE;
+	current.baud = current_baud;
+	current.flow = TTY_LINE_FLOW_NONE;
+
+	/* Asks, and names the case in the checks that follow. */
+	tty_line_request_make_bounded(&value, &current, baud_min, baud_max, request);
+	test_expect(request->hangup == (ospeed == 0 ? 1 : 0), what);
+}
+
+/* Checks the speed bounds of a line, and that the console's rules are the lowest-speed case. */
+static void
+test_bounded(void)
+{
+	struct tty_line_request request;
+	struct termios value;
+	struct tty_line_settings current;
+	unsigned names[] = { B50, B75, B110, B134, B150, B200, B300, B600, B1200, B1800, B2400, B4800, B9600, B19200, B38400, B57600, B115200, B230400 };
+	unsigned shapes[] = { CS5, CS6, CS7, CS8 };
+	unsigned extras[] = { 0, CSTOPB, PARENB, PARENB | PARODD, PARODD, CSTOPB | PARENB | PARODD };
+	unsigned n;
+	unsigned s;
+	unsigned e;
+	struct tty_line_request console;
+	struct tty_line_request wide;
+
+	/* A line from 1 to 6000000 takes the slow and the fast speeds. */
+	test_bounded_make("wide B50", 1, 6000000, CS8, 50, 50, 9600, &request);
+	test_expect(request.items == TTY_LINE_ITEM_BAUD, "wide B50 asks the speed");
+	test_expect(request.wanted.baud == 50, "wide B50 value");
+	test_bounded_make("wide B230400", 1, 6000000, CS8, 230400, 230400, 9600, &request);
+	test_expect(request.items == TTY_LINE_ITEM_BAUD, "wide B230400 asks the speed");
+	test_expect(request.wanted.baud == 230400, "wide B230400 value");
+
+	/* B0 hangs up and asks for no speed, whatever the bounds. */
+	test_bounded_make("wide B0", 1, 6000000, CS8, 0, 0, 9600, &request);
+	test_expect(request.items == 0, "wide B0 asks no speed");
+	test_expect(request.wanted.baud == 9600, "wide B0 keeps the speed");
+
+	/* Different speeds in and out are not taken, in a wide range too. */
+	test_bounded_make("wide split", 1, 6000000, CS8, 19200, 9600, 38400, &request);
+	test_expect(request.items == 0, "wide split asks no speed");
+	test_expect(request.wanted.baud == 38400, "wide split keeps the speed");
+
+	/* An input speed of 0 means the output speed. */
+	test_bounded_make("wide ispeed 0", 1, 6000000, CS8, 0, 300, 9600, &request);
+	test_expect(request.items == TTY_LINE_ITEM_BAUD, "wide ispeed 0 asks the speed");
+	test_expect(request.wanted.baud == 300, "wide ispeed 0 value");
+
+	/* A line from 184 takes 200 and not 150. */
+	test_bounded_make("low 150", 184, 3000000, CS8, 150, 150, 9600, &request);
+	test_expect(request.items == 0, "low 150 asks no speed");
+	test_expect(request.wanted.baud == 9600, "low 150 keeps the speed");
+	test_bounded_make("low 200", 184, 3000000, CS8, 200, 200, 9600, &request);
+	test_expect(request.items == TTY_LINE_ITEM_BAUD, "low 200 asks the speed");
+	test_expect(request.wanted.baud == 200, "low 200 value");
+
+	/* The lower bound itself is taken, the one below it is not. */
+	test_bounded_make("low 184", 184, 3000000, CS8, 184, 184, 9600, &request);
+	test_expect(request.wanted.baud == 184, "low bound is taken");
+	test_bounded_make("low 183", 184, 3000000, CS8, 183, 183, 9600, &request);
+	test_expect(request.wanted.baud == 9600, "below the low bound is not taken");
+
+	/* A line up to 115200 does not take 230400 and takes 115200. */
+	test_bounded_make("high 230400", 1, 115200, CS8, 230400, 230400, 9600, &request);
+	test_expect(request.items == 0, "high 230400 asks no speed");
+	test_expect(request.wanted.baud == 9600, "high 230400 keeps the speed");
+	test_bounded_make("high 115200", 1, 115200, CS8, 115200, 115200, 9600, &request);
+	test_expect(request.items == TTY_LINE_ITEM_BAUD, "high 115200 asks the speed");
+	test_expect(request.wanted.baud == 115200, "high 115200 value");
+
+	/* The line already at that speed asks for no change but names it. */
+	test_bounded_make("high same", 1, 115200, CS8, 115200, 115200, 115200, &request);
+	test_expect(request.items == 0, "high same asks no change");
+	test_expect(request.wanted.baud == 115200, "high same value");
+
+	/* One above the upper bound is not taken. */
+	test_bounded_make("high 115201", 1, 115200, CS8, 115201, 115201, 9600, &request);
+	test_expect(request.wanted.baud == 9600, "above the high bound is not taken");
+
+	/* Bounds the wrong way round take no speed. */
+	for (n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+		test_bounded_make("reversed", 1000, 10, CS8, names[n], names[n], 9600, &request);
+		test_expect(request.items == 0, "reversed asks no speed");
+		test_expect(request.wanted.baud == 9600, "reversed keeps the speed");
+	}
+	test_bounded_make("reversed 500", 1000, 10, CS8, 500, 500, 9600, &request);
+	test_expect(request.items == 0, "reversed 500 asks no speed");
+	test_bounded_make("reversed 10", 1000, 10, CS8, 10, 10, 9600, &request);
+	test_expect(request.items == 0, "reversed 10 asks no speed");
+	test_bounded_make("reversed 1000", 1000, 10, CS8, 1000, 1000, 9600, &request);
+	test_expect(request.items == 0, "reversed 1000 asks no speed");
+
+	/* The line's flow control stays in wanted and is never asked for. */
+	memset(&value, 0, sizeof(value));
+	value.c_cflag = CS8;
+	value.c_ispeed = 19200;
+	value.c_ospeed = 19200;
+	memset(&current, 0, sizeof(current));
+	current.char_bits = 8;
+	current.stop_bits = 1;
+	current.parity = TTY_LINE_PARITY_NONE;
+	current.baud = 9600;
+	current.flow = TTY_LINE_FLOW_RTSCTS;
+	tty_line_request_make_bounded(&value, &current, 1, 6000000, &request);
+	test_expect(request.wanted.flow == TTY_LINE_FLOW_RTSCTS, "flow stays in wanted");
+	test_expect((request.items & TTY_LINE_ITEM_FLOW) == 0, "flow is not asked for");
+	test_expect(request.items == TTY_LINE_ITEM_BAUD, "flow line still asks the speed");
+
+	/* The console's rules are the bounded rules from 9600 to the largest speed. */
+	for (n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+		for (s = 0; s < sizeof(shapes) / sizeof(shapes[0]); s++) {
+			for (e = 0; e < sizeof(extras) / sizeof(extras[0]); e++) {
+				memset(&value, 0, sizeof(value));
+				value.c_cflag = shapes[s] | extras[e] | CREAD | HUPCL;
+				value.c_ispeed = names[n];
+				value.c_ospeed = names[n];
+				memset(&current, 0, sizeof(current));
+				current.char_bits = 8;
+				current.stop_bits = 1;
+				current.parity = TTY_LINE_PARITY_NONE;
+				current.baud = 115200;
+				current.flow = TTY_LINE_FLOW_NONE;
+				memset(&console, 0xa5, sizeof(console));
+				memset(&wide, 0x5a, sizeof(wide));
+				tty_line_request_make(&value, &current, &console);
+				tty_line_request_make_bounded(&value, &current, 9600U, 0xffffffffU, &wide);
+				test_expect(console.items == wide.items, "console items match");
+				test_expect(console.soft_cflag == wide.soft_cflag, "console soft modes match");
+				test_expect(console.hangup == wide.hangup, "console hangup matches");
+				test_expect(console.wanted.char_bits == wide.wanted.char_bits, "console char_bits match");
+				test_expect(console.wanted.stop_bits == wide.wanted.stop_bits, "console stop_bits match");
+				test_expect(console.wanted.parity == wide.wanted.parity, "console parity matches");
+				test_expect(console.wanted.baud == wide.wanted.baud, "console baud matches");
+				test_expect(console.wanted.flow == wide.wanted.flow, "console flow matches");
+			}
+		}
+	}
 }
 
 /* Checks the writing of the line's settings into a terminal. */

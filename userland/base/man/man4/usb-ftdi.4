@@ -1,0 +1,184 @@
+.TH USB-FTDI 4
+.SH NAME
+usb-ftdi \- FTDI USB serial adapters
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_FTDI=y
+/dev/ttyU\fIN\fP
+.fi
+.PP
+Depends on
+.B CONFIG_DRIVER_USB
+and
+.BR CONFIG_DRIVER_USB_SERIAL ,
+which
+.BR usb-serial (4)
+describes and which makes the nodes.
+On x86_64 the option is on by default.
+.SH DESCRIPTION
+The
+.B usb-ftdi
+driver runs the adapters that are built on a chip of FTDI (Future Technology
+Devices International): the FT232, FT2232, FT4232 and FT-X series.
+It binds to an interface whose vendor and product numbers are in its table and
+that has a bulk IN and a bulk OUT endpoint.
+A chip with several UARTs has one interface for each, and each interface is a
+port of its own: the first UART of an FT2232 is
+.BI /dev/ttyU N
+and the second is the next free number.
+The driver hands each UART to
+.BR usb-serial (4),
+which makes the terminal and tells how a program uses it.
+The driver needs a host controller that can run several transfers at once; all
+the PC controllers can.
+.PP
+The chip is told from the device release number of its descriptor:
+.TP
+.B FT232A
+One UART, 3000000 baud.
+Release 0x0200.
+An FT232B that reports 0x0200 and has no serial number is told apart by
+whether it answers a read of the latency timer.
+.TP
+.B FT232B
+One UART, 3000000 baud.
+Release 0x0400.
+.TP
+.B FT2232C
+Two UARTs, 3000000 baud.
+Release 0x0500.
+.TP
+.B FT232R
+One UART, 3000000 baud.
+Release 0x0600.
+.TP
+.B FT2232H
+Two UARTs, 12000000 baud.
+Release 0x0700.
+.TP
+.B FT4232H
+Four UARTs, 12000000 baud.
+Release 0x0800.
+.TP
+.B FT232H
+One UART, 12000000 baud.
+Release 0x0900.
+.TP
+.B FT-X
+One UART, 3000000 baud.
+Release 0x1000.
+.TP
+.B FT2233HP, FT4233HP, FT2232HP, FT4232HP, FT233HP, FT232HP, FT4232HA
+Two, four, two, four, one, one and four UARTs, 12000000 baud.
+Releases 0x2800, 0x2900, 0x3000, 0x3100, 0x3200, 0x3300 and 0x3600.
+.PP
+A device with another release, among them the old SIO chip (below 0x0200), is
+not taken and the kernel logs a line.
+.PP
+The terminal takes the names of
+.I <termios.h>
+only, which end at 230400 baud, so the higher speeds of the chips cannot be
+asked for.
+The lowest speed the driver takes is 184 baud, so the speeds
+.BR B50 ,
+.BR B75 ,
+.BR B110 ,
+.B B134
+and
+.B B150
+are not taken and
+.B B200
+is the lowest.
+The speed is made from a divisor of the chip's clock with a fraction in eighths;
+it is taken when the chip makes a rate within 3% of the speed asked, and the
+speed that is reported is the one that was asked.
+.PP
+The line takes 7 or 8 data bits (5 and 6 are not taken), no, even or odd
+parity, and one or two stop bits.
+An item that the chip cannot take is left as it was and the open still
+succeeds; the terminal reports the line as the chip has it.
+.SS Modem lines, break and errors
+DTR and RTS are driven by one request that sets both.
+The chip does not use an interrupt endpoint: the first two bytes of each packet
+of a bulk IN transfer (the size of the endpoint's packet, usually 64 or 512
+bytes) carry the state of CTS, DSR, RI and DCD and the line errors, and the
+data follows.
+A transfer with no data still carries the two bytes.
+.PP
+A break error marks the last byte of the packet, and a parity or framing error
+marks every byte of it; an overrun marks the first byte, and the terminal
+treats that as data.
+The terminal then handles it by
+.BR IGNBRK ,
+.BR BRKINT ,
+.BR IGNPAR ,
+.B PARMRK
+and
+.BR INPCK .
+.PP
+A break is held by a bit of the request that sets the data format;
+.BR tcsendbreak (3)
+sets the bit and clears it after the time.
+.PP
+The latency timer of the chip (all but the FT232A have one) is set to 16 ms when
+the adapter is attached.
+It is the time after which the chip sends the bytes it has, even if a packet is
+not full.
+.PP
+The first open resets the UART and its buffers and gives it the line; the last
+close turns the chip's hardware flow control off.
+Before the last close returns, the driver asks the chip about its transmitter
+every few milliseconds until it is empty, within the time the terminal allows.
+.SH HARDWARE
+The driver takes the vendor 0x0403 with the products 0x6001, 0x6006, 0x0000,
+0xfbfa (FT232R), 0x6010, 0x6011, 0x6014, 0x6015, 0x6040, 0x6041, 0x6042,
+0x6043, 0x6044, 0x6045 and 0x6048: the products that FTDI gives to its own
+chips.
+The product 0x0000 is that of an FT232R whose product number was overwritten.
+Adapters of other makers that use FTDI's vendor number with their own product
+numbers, instruments, radios and controllers among them, are not in the table
+and are not taken; the table is in
+.BR src/drivers/usb/usb-serial-ids.c .
+.PP
+Interface 0 of a device with the numbers 0x0403:0x6010 whose manufacturer is
+"CALAO Systems", or whose product is "Arrow USB Blaster", "BeagleBone/XDS100V2"
+or "SNAP Connect E10", is the JTAG port of a board and is not a serial
+port; the driver leaves it alone.
+.SH FILES
+.TP
+.BI /dev/ttyU N
+The terminal of the adapter; see
+.BR usb-serial (4).
+.SH DIAGNOSTICS
+.TP
+.BI ttyU N ": usb-ftdi " chip " at usb" b " port " p
+An adapter with one UART was taken.
+.TP
+.BI ttyU N ": usb-ftdi " chip " channel " c " at usb" b " port " p
+A UART of a chip with several was taken; the channels are named A, B, C and D.
+.TP
+.BI "usb-ftdi: bcdDevice " r " is not a chip this driver serves"
+The release is not in the list above; the adapter is not used.
+.TP
+.B usb-ftdi: JTAG port, not a serial port
+The interface was left alone, as above.
+.TP
+.B usb: FTDI serial adapter driver registration failed
+The driver could not be registered with the USB core.
+.SH BUGS
+The modem lines come with the data packets, so while the terminal holds the
+reception back (its queue is full) no packet arrives and a change of DCD does
+not reach the terminal until a reader makes room.
+.PP
+Speeds above 230400 baud, hardware flow control and the requests that read the
+modem lines are not available; see
+.BR usb-serial (4).
+.PP
+Only the products that FTDI gives to its own chips are taken.
+The bit-bang and MPSSE modes of the chips (JTAG, SPI, I2C) are not available.
+.SH SEE ALSO
+.BR usb-serial (4),
+.BR usb-pl2303 (4),
+.BR usb (4),
+.BR tty (4),
+.BR tcsendbreak (3)
