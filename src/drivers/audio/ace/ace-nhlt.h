@@ -35,10 +35,6 @@ struct ace_nhlt_endpoint {
 	/* fields: end */
 };
 
-/* The link type of a digital-microphone endpoint and the direction of a capture one. */
-#define ACE_NHLT_LINK_PDM	2U
-#define ACE_NHLT_DIR_CAPTURE	1U
-
 /*
  * Lists the endpoints of an endpoint table.
  *
@@ -61,20 +57,5 @@ ace_nhlt_parse(
 	struct ace_nhlt_endpoint *eps,
 	unsigned max,
 	unsigned *count);
-
-/*
- * Tells whether a parsed endpoint list holds a digital-microphone capture
- * endpoint, one on the PDM link the PCH serves.
- *
- * Input: eps is an array of count entries, as ace_nhlt_parse stored them;
- * it may be NULL when count is 0.
- * Output: 1 when an entry has the PDM link type and the capture direction,
- * otherwise 0.
- * Locks: none required.
- */
-unsigned
-ace_nhlt_has_dmic(
-	const struct ace_nhlt_endpoint *eps,
-	unsigned count);
 
 #endif

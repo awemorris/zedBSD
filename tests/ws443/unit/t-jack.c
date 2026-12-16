@@ -810,6 +810,30 @@ test_pch_dmic(void)
 	nhlt_dmic = 0;
 }
 
+/* A PDM endpoint that plays is no microphone: the codec's input is used. */
+static void
+test_pch_dmic_render(void)
+{
+	enum cs42l43_out out;
+	enum cs42l43_in in;
+	enum cs42l43_jack jack;
+	struct ace_controller *ctl;
+
+	nhlt_dmic = 2;
+	up();
+	ctl = controller();
+	CHECK_EQ_U32(ctl->pch_dmic, 0);
+	CHECK_EQ_INT(fake_log_count("ace: nhlt ep 0 link 2 dev 1 dir 0 vbus 0\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: internal mic is a PCH DMIC; not supported without the DSP\n"), 0);
+	CHECK_EQ_INT(fake_audio_open(1), 0);
+	route_get(&out, &in, &jack);
+	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	fake_audio_close(1);
+	check_cap_idle();
+	down();
+	nhlt_dmic = 0;
+}
+
 /* The name of the entry point, which a test that includes this one replaces. */
 #ifndef JACK_MAIN
 #define JACK_MAIN main
@@ -830,5 +854,6 @@ JACK_MAIN(void)
 	test_jack_read_failure();
 	test_jack_after_resume();
 	test_pch_dmic();
+	test_pch_dmic_render();
 	return fake_kern_finish() != 0;
 }

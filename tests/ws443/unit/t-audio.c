@@ -122,15 +122,20 @@ static const uint8_t nhlt_table[89] = {
 };
 
 /*
- * Nonzero when the endpoint table the world serves holds a digital
- * microphone capture endpoint, as the X9's table does.  A test sets it
- * before up(); it is 0 otherwise, so the table names no such endpoint.
+ * What the endpoint table the world serves holds for a digital microphone:
+ * 0 none (the first endpoint is a serial port), 1 a capture endpoint on the
+ * PDM link, as the X9's table does, 2 a PDM endpoint that plays.  A test
+ * sets it before up().
  */
 static unsigned nhlt_dmic;
 
 /* The offset of the first endpoint's link type, and the link type of a serial port. */
 #define NHLT_EP0_LINK_TYPE	41U
 #define NHLT_LINK_SSP		3U
+
+/* The offset of the first endpoint's direction, and the direction of a render one. */
+#define NHLT_EP0_DIRECTION	54U
+#define NHLT_DIR_RENDER		0U
 
 /* The table the world serves, a copy of nhlt_table that world() adjusts. */
 static uint8_t nhlt_work[sizeof(nhlt_table)];
@@ -508,6 +513,8 @@ world(void)
 	memcpy(nhlt_work, nhlt_table, sizeof(nhlt_work));
 	if (nhlt_dmic == 0U)
 		nhlt_work[NHLT_EP0_LINK_TYPE] = NHLT_LINK_SSP;
+	else if (nhlt_dmic == 2U)
+		nhlt_work[NHLT_EP0_DIRECTION] = NHLT_DIR_RENDER;
 	acpimodel_add_table("NHLT", nhlt_work, sizeof(nhlt_work));
 
 	pthread_mutex_lock(&world_mutex);
