@@ -15,8 +15,8 @@ mkdir -p "$WORK"
 survived=0
 n=0
 
-FILES="src/hal/x86_64/trap.S src/hal/x86_64/dispatch.S src/hal/x86_64/int.c
-src/hal/x86_64/defs.h src/hal/x86_64/percpu.c src/hal/x86_64/task.c"
+# The check reads every source file of the x86_64 HAL, so a copy holds all of them.
+TREE=src/hal/x86_64
 
 # mutate ID FILE PERL-EXPRESSION: applies the expression to FILE in a copy of the tree and runs the check.
 mutate() {
@@ -24,10 +24,8 @@ mutate() {
 	file=$2
 	expr=$3
 	n=$((n + 1))
-	for f in $FILES; do
-		mkdir -p "$WORK/$id/$(dirname "$f")"
-		cp "$ROOT/$f" "$WORK/$id/$f"
-	done
+	mkdir -p "$WORK/$id/$TREE"
+	cp -R "$ROOT/$TREE/." "$WORK/$id/$TREE/"
 	perl -0pi -e "$expr" "$WORK/$id/$file"
 	if cmp -s "$ROOT/$file" "$WORK/$id/$file"; then
 		echo "$id: NOT APPLIED"
@@ -41,6 +39,16 @@ mutate() {
 		echo "$id: KILLED ($(grep -c '^FAIL: ' "$WORK/$id/run.log") checks failed)"
 	fi
 }
+
+# The unmutated copy must pass; otherwise a KILLED below says nothing.
+mkdir -p "$WORK/base/$TREE"
+cp -R "$ROOT/$TREE/." "$WORK/base/$TREE/"
+if ! sh "$ROOT/tests/amd64-gs-entry-static-check.sh" "$WORK/base" >"$WORK/base/run.log" 2>&1; then
+	echo "base: the check fails on the unmutated sources"
+	grep '^FAIL' "$WORK/base/run.log"
+	exit 1
+fi
+echo "base: PASS"
 
 T=src/hal/x86_64/trap.S
 D=src/hal/x86_64/dispatch.S
@@ -104,6 +112,23 @@ mutate M28 $T 's/\ttestb \$3, 8\(%rsp\)\n\tjnz 3f\n\tiretq\n3:\tswapgs\n/\tiretq
 mutate M29 $D 's/\tcli\n\tswapgs\n(\.global amd64_user_task_iretq)/\tswapgs\n$1/'
 # M30: a machine check gate is dropped from the paranoid macro (it enters the ordinary entry).
 mutate M30 $T 's/(\.macro ISR_PARANOID_NOERR n\n\.Lfault\\n:\n\tpushq \$0\n\tpushq \$\\n\n\tjmp )amd64_paranoid_interrupt/$1amd64_common_interrupt/'
+
+# M31: the paranoid entry does not fence.
+mutate M31 $T 's/(\tmovl \$1, %r12d\n1:)\tlfence\n/$1\n/'
+# M32: the paranoid exit does not turn interrupts off.
+mutate M32 $T 's/(\tcall int_handler\n\tmovq %rbx, %rsp\n)\tcli\n(\ttestl %r12d, %r12d\n)/$1$2/'
+# M33: the comparison with the return labels runs for the wrong code segment.
+mutate M33 $T 's/(testb \$3, FRAME_CS\(%rsp\)\n\t)jnz 2f/$1jz 2f/'
+# M34: a write of the GS base outside percpu.c.
+mutate M34 src/hal/x86_64/task.c 's/(\tasm_write_msr\(AMD64_MSR_FS_BASE, 0\);\n)/$1\tasm_write_msr(AMD64_MSR_GS_BASE, 0);\n/'
+# M35: a write of the base the exchange brings in outside percpu.c.
+mutate M35 src/hal/x86_64/task.c 's/(\tasm_write_msr\(AMD64_MSR_FS_BASE, 0\);\n)/$1\tasm_write_msr(0xc0000102U, 0);\n/'
+# M36: the kernel loads the GS selector.
+mutate M36 src/hal/x86_64/task.c 's/(\tasm_write_msr\(AMD64_MSR_FS_BASE, 0\);\n)/$1\t__asm__ volatile("movw %ax, %gs");\n/'
+# M37: the entry writes an MSR.
+mutate M37 $T 's/(\tmovl \$AMD64_MSR_GS_BASE, %ecx\n\trdmsr\n)/$1\twrmsr\n/'
+# M38: the kernel uses RDGSBASE in a file the check read only by name before.
+mutate M38 src/hal/x86_64/cr4-policy.c 's/(\t\/\* Keeps the long-mode bits)/\t__asm__ volatile("rdgsbase %rax");\n$1/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

@@ -85,11 +85,11 @@ mutate M16 's/if \(vector == AMD64_INT_VECTOR_MCE\)\n\t\treturn AMD64_INT_CLASS_
 # M17: the machine check runs the user-return work from ring 3.
 mutate M17 's/if \(class == AMD64_INT_CLASS_IRQ\)\n\t\treturn 1;/if (class == AMD64_INT_CLASS_IRQ || class == AMD64_INT_CLASS_MCE)\n\t\treturn 1;/'
 # M18: an entry from ring 0 swaps GS too.
-mutate M18 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) == SELECTOR_RING_USER;/return 1;/'
+mutate M18 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) != 0;/return 1;/'
 # M19: only bit 0 of the privilege level decides the swap.
-mutate M19 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) == SELECTOR_RING_USER;/return (cs \& 1U) == 1U;/'
+mutate M19 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) != 0;/return (cs \& 1U) == 1U;/'
 # M20: an entry from ring 3 does not swap GS.
-mutate M20 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) == SELECTOR_RING_USER;/return 0;/'
+mutate M20 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) != 0;/return 0;/'
 # M21: every GS base is the user's.
 mutate M21 's/return \(int64_t\)gs_base < 0;/return 0;/'
 # M22: a zero GS base is taken for the kernel's.

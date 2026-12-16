@@ -254,11 +254,86 @@ else
 fi
 has "$X/percpu.c" 'amd64_gs_base_is_kernel((uint64_t)(uintptr_t)cpu)' 'a per-CPU state outside the upper half is refused'
 
+# insns FILE: the code of one source file without its comments: the instructions and
+# labels of an assembly file (norm), or the text of a C file with its comments removed
+# (the instructions of its inline assembly are in its strings).
+insns() {
+	case "$1" in
+	*.S) norm "$1" ;;
+	*) awk '
+		{
+			line = $0
+			out = ""
+			while (1) {
+				if (incomment) {
+					i = index(line, "*/")
+					if (i == 0) { line = ""; break }
+					line = substr(line, i + 2)
+					incomment = 0
+					continue
+				}
+				i = index(line, "/*")
+				j = index(line, "//")
+				if (j > 0 && (i == 0 || j < i)) {
+					out = out substr(line, 1, j - 1)
+					line = ""
+					break
+				}
+				if (i == 0) break
+				out = out substr(line, 1, i - 1)
+				line = substr(line, i + 2)
+				incomment = 1
+			}
+			print out line
+		}' "$1" ;;
+	esac
+}
+
+# srcfiles: every source file of the x86_64 HAL, in a fixed order.
+srcfiles() {
+	find "$X" -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) | sort
+}
+
 # A user program must never be able to write its own GS base.
-if grep -rqiE 'wrgsbase|rdgsbase|wrfsbase|rdfsbase' "$X" --include=*.c --include=*.S --include=*.h; then
+fsgs=0
+for f in $(srcfiles); do
+	if insns "$f" | grep -qiE 'wrgsbase|rdgsbase|wrfsbase|rdfsbase'; then fsgs=1; fi
+done
+if [ "$fsgs" = 1 ]; then
 	bad 'no FSGSBASE instruction is used'
 else
 	ok 'no FSGSBASE instruction is used'
+fi
+
+# Only amd64_percpu_select writes the GS base and the base the exchange brings in; the entry
+# reads the first and nothing else names them.
+msr=0
+for f in $(srcfiles); do
+	case "$f" in
+	*/percpu.c | */defs.h | */trap.S) continue ;;
+	esac
+	if insns "$f" | grep -qE 'AMD64_MSR_(KERNEL_)?GS_BASE|0xc000010[12]'; then msr=1; fi
+done
+if [ "$msr" = 1 ]; then
+	bad 'the GS base MSRs are named only in percpu.c, defs.h and the entry'
+else
+	ok 'the GS base MSRs are named only in percpu.c, defs.h and the entry'
+fi
+if norm "$X/trap.S" | grep -qE '^wrmsr$'; then
+	bad 'the entry and return paths never write an MSR'
+else
+	ok 'the entry and return paths never write an MSR'
+fi
+
+# The kernel never loads GS with an instruction either (a segment load would replace the base).
+gsload=0
+for f in $(srcfiles); do
+	if insns "$f" | grep -qE 'mov[a-z]*[[:space:]][^:]*,[[:space:]]*%gs([^:]|$)|(^|[^a-z])lgs[[:space:]]'; then gsload=1; fi
+done
+if [ "$gsload" = 1 ]; then
+	bad 'no instruction of the kernel loads the GS selector'
+else
+	ok 'no instruction of the kernel loads the GS selector'
 fi
 
 # A signal handler and its stack are checked before the return frame is rewritten.

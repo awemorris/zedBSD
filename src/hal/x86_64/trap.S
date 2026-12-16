@@ -220,8 +220,11 @@ amd64_syscall_fast_entry:
  * itself is read: the kernel's lies in the upper half of the address space
  * and a user's never does (CR4.FSGSBASE is never set).  %r12 remembers
  * whether the base was exchanged, and it is exchanged back on the way out,
- * which is always by IRETQ.  The registers are saved first, which leaves
- * the ones RDMSR overwrites free.
+ * which is always by IRETQ.  With %r12 set, the IRETQ at
+ * amd64_paranoid_user_iretq returns to ring 3 or to a kernel window that
+ * runs on the user's base (after SYSCALL, or between the SWAPGS of a return
+ * and its IRETQ); with %r12 clear it returns to the kernel on its own base.
+ * The registers are saved first, which leaves the ones RDMSR overwrites free.
  */
 .global amd64_paranoid_interrupt
 amd64_paranoid_interrupt:

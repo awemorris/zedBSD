@@ -69,11 +69,12 @@ enum amd64_int_class amd64_int_classify(int vector, uint64_t cs);
 int amd64_int_returns_to_user(enum amd64_int_class class, uint64_t cs);
 
 /*
- * Reports whether an entry taken in the code segment cs came from ring 3.
+ * Reports whether an ordinary entry taken in the code segment cs runs SWAPGS.
  *
- * Such an entry runs with the user's GS base, so the ordinary entry stubs
- * run SWAPGS exactly then.  Only the privilege level of cs (its low two
- * bits) is read.  An NMI, a double fault, a machine check or a debug
+ * A copy of the test in the assembly of the entry (testb $3 on the saved
+ * code segment): an entry from ring 3 runs with the user's GS base, so the
+ * stubs run SWAPGS exactly when the privilege level of cs (its low two bits)
+ * is nonzero.  An NMI, a double fault, a machine check or a debug
  * exception may arrive between SWAPGS and the user return where cs says
  * nothing about GS, and they decide by amd64_gs_base_is_kernel instead.
  */

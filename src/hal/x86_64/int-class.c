@@ -103,15 +103,17 @@ amd64_int_returns_to_user(
 }
 
 /*
- * Reports whether an entry taken in cs came from ring 3, where the GS base
- * is the user's and SWAPGS must run before the kernel's per-CPU state is read.
+ * Reports whether an entry taken in cs exchanges the GS base: a copy of the
+ * test the ordinary entry in trap.S makes (testb $3 on the saved code
+ * segment).  Any nonzero privilege level exchanges; the CPU only produces 0
+ * and 3 for the code segment of an entry, so the other values never occur.
  */
 int
 amd64_entry_swaps_gs(
 	uint64_t cs)
 {
 	/* Only the privilege level of the code segment is read. */
-	return (cs & SELECTOR_PRIVILEGE_MASK) == SELECTOR_RING_USER;
+	return (cs & SELECTOR_PRIVILEGE_MASK) != 0;
 }
 
 /*

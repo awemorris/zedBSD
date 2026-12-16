@@ -299,7 +299,8 @@ test_returns_to_user(void)
 }
 
 /*
- * An ordinary entry exchanges the GS base exactly when it came from ring 3.
+ * An ordinary entry exchanges the GS base exactly when the privilege level of
+ * its code segment is nonzero (a copy of the assembly test).
  */
 static void
 test_entry_swaps_gs(void)
@@ -315,9 +316,9 @@ test_entry_swaps_gs(void)
 	expect(amd64_entry_swaps_gs(CS_KERNEL) == 0, "an entry from ring 0 does not swap GS");
 	expect(amd64_entry_swaps_gs(0x10U) == 0, "the kernel data selector does not swap GS");
 
-	/* Only the two low bits decide: RPL 1 and 2 are not ring 3. */
-	expect(amd64_entry_swaps_gs(0x09U) == 0, "RPL 1 does not swap GS");
-	expect(amd64_entry_swaps_gs(0x0aU) == 0, "RPL 2 does not swap GS");
+	/* Only the two low bits decide, as in the test of the entry: any nonzero RPL swaps. */
+	expect(amd64_entry_swaps_gs(0x09U) == 1, "RPL 1 swaps GS, as the entry's testb $3 does");
+	expect(amd64_entry_swaps_gs(0x0aU) == 1, "RPL 2 swaps GS, as the entry's testb $3 does");
 
 	/* The bits above the privilege level do not matter. */
 	cs = 0xffffffffffff0000ULL;
