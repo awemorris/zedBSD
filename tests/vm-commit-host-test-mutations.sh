@@ -7,7 +7,7 @@
 # phys.c or vm-commit-logic.c; the test must FAIL for it.  Prints
 # `Mn: KILLED` or `Mn: SURVIVED` and a last line with the count; exits 1 if
 # any mutation survived, did not apply exactly once or did not build.  Also
-# checks that the page-out worker asks for the books before it starts.
+# checks that the page-out worker does not insist on the books being started.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -32,10 +32,10 @@ SOURCES = (C, P, L, H)
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
-    ("M1", C, "vm_pinned_total(&commit_pinned), limit)) {",
-     "0, limit)) {",
+    ("M1", C, "vm_pinned_total(&commit_pinned), candidate.t_limit)) {",
+     "0, candidate.t_limit)) {",
      "the swap may shrink below the pinned memory"),
-    ("M2", C, "\tcommit_r0_pages += commit_pinned.kind[VM_PINNED_KERNEL];\n",
+    ("M2", C, "\tcommit_r0_pages += kernel_before < kernel_after ? kernel_before : kernel_after;\n",
      "",
      "the start does not add what the kernel counted for itself"),
     ("M3", C, 'HAL_FATAL("VM pinned accounting underflow");',
@@ -59,7 +59,7 @@ MUTATIONS = [
     ("M8", C, "\t\t\tcommit_stats.meta_overrun++;\n",
      "\t\t\t(void)0;\n",
      "a slab beyond the reservation is not noted"),
-    ("M9", C, "\tif (commit_initialized)\n\t\tcommit_stats.forced_after_init++;",
+    ("M9", C, "\tif (commit_started())\n\t\tcommit_stats.forced_after_init++;",
      "\tcommit_stats.forced_after_init++;",
      "what is counted before the start is noted as forced"),
     ("M10", C, "} else if (commit_stats.swap_pages != swap_pages) {",
@@ -92,7 +92,7 @@ MUTATIONS = [
     ("M19", C, "failed = vm_pinned_sub(&commit_pinned, (enum vm_pinned_kind)kind, pages);",
      "failed = 0;",
      "an unpin gives nothing back"),
-    ("M20", C, "\tif (!commit_initialized) {\n\t\tvm_pinned_add(&commit_pinned, (enum vm_pinned_kind)kind, pages);\n\t\tcommit_lock_leave(enabled);\n\t\treturn 0;\n\t}\n",
+    ("M20", C, "\tif (!commit_started()) {\n\t\tvm_pinned_add(&commit_pinned, (enum vm_pinned_kind)kind, pages);\n\t\tcommit_lock_leave(enabled);\n\t\treturn 0;\n\t}\n",
      "",
      "a pin before the start is checked against limits that do not exist"),
     ("M21", C, "pages > thread->vm_pin_spare)",
@@ -164,8 +164,25 @@ MUTATIONS = [
     ("M43", C, "\t\tcommit_stats.limit_pages = limit;\n\t\tcommit_swap_seeded = 1;",
      "\t\tcommit_swap_seeded = 1;",
      "a swap resize before the start does not show in the limit"),
+    ("M44", C, "kernel_before < kernel_after ? kernel_before : kernel_after;",
+     "kernel_after;",
+     "the start counts the kernel's pages as they were after the memory was read"),
+    ("M45", C, "kernel_before < kernel_after ? kernel_before : kernel_after;",
+     "kernel_before;",
+     "the start counts the kernel's pages as they were before the memory was read"),
+    ("M46", C, "kernel_before < kernel_after ? kernel_before : kernel_after;",
+     "kernel_before > kernel_after ? kernel_before : kernel_after;",
+     "the start counts the larger of the kernel's pages and so one page twice"),
+    ("M47", C, "vm_pinned_total(&commit_pinned), candidate.t_limit)) {",
+     "vm_pinned_total(&commit_pinned), limit)) {",
+     "the swap is judged by the plain sum, not by the limit the derivation gives"),
+    ("M48", C, "\tenabled = commit_lock_enter();\n\tallowed = stats.pinned_kind_pages",
+     "\tenabled = commit_lock_enter();\n\tnow = commit_now_ms();\n\tallowed = stats.pinned_kind_pages",
+     "the audit reads the clock inside the lock"),
+    ("M49", C, "(uint64_t)VM_OBJECT_PAGE_SLAB_CAPACITY(VM_COMMIT_PAGE_SIZE)",
+     "1U",
+     "the object pool is charged a slab per descriptor"),
 ]
-
 CFLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
           "-nostdinc", "-isystem", resource + "/include", "-DKERN_UAPI_NATIVE",
           "-fsanitize=address,undefined", "-ffunction-sections", "-fdata-sections",
@@ -223,16 +240,15 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         else:
             bad += 1
 
-# The page-out worker must ask for the books before it starts.
+# The page-out worker is made by the first kick, which can come before the
+# books start, so it must not insist on them.
 with open(os.path.join(root, "src/kern/vm/pageout.c")) as handle:
     pageout = handle.read()
-order = pageout.find("HAL_ASSERT(vm_commit_initialized());")
-start = pageout.find("error = kthread_create(pageout_worker")
-if order != -1 and start != -1 and order < start:
-    print("boot order: the worker asserts the books are started before it is created")
+if "vm_commit_initialized" not in pageout:
+    print("boot order: the worker does not insist on the books being started")
     good += 1
 else:
-    print("boot order: the assert is missing or after the worker's creation")
+    print("boot order: the worker asserts on the books, which a kick before the start would panic")
     bad += 1
 
 print("%d checks, %d killed, %d not killed" % (good + bad, good, bad))

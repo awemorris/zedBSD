@@ -24,6 +24,7 @@
 #include "kern/sched.h"
 #include "kern/swap.h"
 #include "kern/thread.h"
+#include "kern/vm-object.h"
 #include "vm-commit-logic.h"
 #include <hal/hal.h>
 #include <kern/kcrt.h>
@@ -77,7 +78,7 @@ static uint64_t commit_meta_slabs[VM_META_POOL_COUNT];
 static const uint64_t commit_meta_per_slab[VM_META_POOL_COUNT] = {
 	VM_META_PAGE_PER_SLAB,
 	VM_META_PRIVATE_PER_SLAB,
-	VM_COMMIT_META_OBJECT_PER_SLAB
+	(uint64_t)VM_OBJECT_PAGE_SLAB_CAPACITY(VM_COMMIT_PAGE_SIZE)
 };
 
 /* The leaf tables of the HAL's stack window the books have counted so far. */
@@ -107,7 +108,15 @@ static atomic_uint_t commit_lock;
  * Until it is, nothing can commit and a swap resize only seeds the
  * accounting rather than changing a live limit.
  */
-static int commit_initialized;
+static atomic_uint_t commit_initialized;
+
+/* Tells whether the limits are published; the store that publishes them is a release. */
+static inline int
+commit_started(
+	void)
+{
+	return atomic_load_acquire(&commit_initialized) != 0U;
+}
 
 /*
  * Whether a swap capacity has been seeded before initialization.
@@ -224,7 +233,7 @@ commit_pinned_force(
 	uint64_t pages)
 {
 	vm_pinned_add(&commit_pinned, (enum vm_pinned_kind)kind, pages);
-	if (commit_initialized)
+	if (commit_started())
 		commit_stats.forced_after_init++;
 }
 
@@ -266,10 +275,23 @@ vm_commit_init(
 	struct swap_backend *swap;
 	uint32_t swap_pages;
 	uint32_t swap_free;
+	uint64_t kernel_before;
+	uint64_t kernel_after;
 	bool enabled;
 
 	swap_pages = 0;
 	swap_free = 0;
+
+	/*
+	 * Reads what the kernel has counted for itself before the memory, and
+	 * again after it: an allocation counts itself before the memory leaves
+	 * the free pages and a release counts itself after the memory returns,
+	 * so the smaller of the two never counts a page both as free and as
+	 * the kernel's.
+	 */
+	enabled = commit_lock_enter();
+	kernel_before = commit_pinned.kind[VM_PINNED_KERNEL];
+	commit_lock_leave(enabled);
 
 	/* Reads the memory and the swap outside the lock, where they take locks of their own. */
 	hal_get_memstat(&memory);
@@ -279,7 +301,7 @@ vm_commit_init(
 
 	/* Rejects a second initialization. */
 	enabled = commit_lock_enter();
-	if (commit_initialized) {
+	if (commit_started()) {
 		commit_lock_leave(enabled);
 		return EBUSY;
 	}
@@ -303,7 +325,8 @@ vm_commit_init(
 	 */
 	commit_ram_pages = (uint64_t)memory.physical_total / VM_COMMIT_PAGE_SIZE;
 	commit_r0_pages = (uint64_t)memory.physical_free / VM_COMMIT_PAGE_SIZE;
-	commit_r0_pages += commit_pinned.kind[VM_PINNED_KERNEL];
+	kernel_after = commit_pinned.kind[VM_PINNED_KERNEL];
+	commit_r0_pages += kernel_before < kernel_after ? kernel_before : kernel_after;
 	commit_rres_pages = VM_COMMIT_SYSTEM_RESERVE_PAGES;
 	commit_page_table_base = memory.page_table_count;
 
@@ -314,7 +337,7 @@ vm_commit_init(
 		return ENOMEM;
 	}
 
-	commit_initialized = 1;
+	atomic_store_release(&commit_initialized, 1U);
 
 	commit_lock_leave(enabled);
 
@@ -329,7 +352,7 @@ int
 vm_commit_initialized(
 	void)
 {
-	return commit_initialized;
+	return commit_started();
 }
 
 /*
@@ -344,6 +367,7 @@ vm_commit_resize_swap(
 	uint64_t expected_pages,
 	uint64_t replacement_pages)
 {
+	struct vm_commit_limits candidate;
 	uint64_t limit;
 	bool enabled;
 
@@ -360,18 +384,25 @@ vm_commit_resize_swap(
 		return EOVERFLOW;
 	}
 
-	/* Rejects a limit below what the books hold. */
+	/*
+	 * Rejects a limit below what the books hold.  After the start the
+	 * limit is the one the derivation would give, which differs from the
+	 * plain sum on a machine whose memory is smaller than the reserve.
+	 */
 	limit = commit_stats.physical_pages + replacement_pages;
-	if (commit_initialized &&
-	    !vm_commit_total_fits(commit_stats.used_pages,
-	    vm_pinned_total(&commit_pinned), limit)) {
-		commit_lock_leave(enabled);
-		return ENOMEM;
+	if (commit_started()) {
+		candidate = vm_commit_limits_from_reserve(commit_r0_pages,
+		    commit_rres_pages, replacement_pages, commit_ram_pages);
+		if (!vm_commit_total_fits(commit_stats.used_pages,
+		    vm_pinned_total(&commit_pinned), candidate.t_limit)) {
+			commit_lock_leave(enabled);
+			return ENOMEM;
+		}
 	}
 
 	/* Publishes the new capacity, seeding the accounting when early. */
 	commit_stats.swap_pages = replacement_pages;
-	if (commit_initialized) {
+	if (commit_started()) {
 		commit_limits_derive();
 	} else {
 		commit_stats.limit_pages = limit;
@@ -407,7 +438,7 @@ vm_commit_reserve(
 
 	/* A reservation before initialization is a programming error. */
 	enabled = commit_lock_enter();
-	if (!commit_initialized) {
+	if (!commit_started()) {
 		commit_lock_leave(enabled);
 		HAL_FATAL("VM commit before initialization");
 	}
@@ -448,7 +479,7 @@ vm_commit_release(
 
 	/* A release before initialization is a programming error. */
 	enabled = commit_lock_enter();
-	if (!commit_initialized) {
+	if (!commit_started()) {
 		commit_lock_leave(enabled);
 		HAL_FATAL("VM commit release before initialization");
 	}
@@ -487,7 +518,7 @@ vm_commit_pin(
 
 	/* Before the limits exist everything is counted, without a check. */
 	enabled = commit_lock_enter();
-	if (!commit_initialized) {
+	if (!commit_started()) {
 		vm_pinned_add(&commit_pinned, (enum vm_pinned_kind)kind, pages);
 		commit_lock_leave(enabled);
 		return 0;
@@ -598,7 +629,7 @@ vm_commit_meta_reserve(
 	after = commit_meta_pool_charge(pool);
 
 	/* Counts the new slabs inside the limits, once the limits exist. */
-	if (after > before && commit_initialized &&
+	if (after > before && commit_started() &&
 	    !commit_pinned_fits(actor, after - before)) {
 		commit_meta_slots[pool] -= slots;
 		commit_lock_leave(enabled);
@@ -675,7 +706,7 @@ vm_commit_meta_slab_added(
 	 */
 	if (after > before) {
 		commit_pinned_force(VM_COMMIT_PIN_META, after - before);
-		if (commit_initialized)
+		if (commit_started())
 			commit_stats.meta_overrun++;
 	}
 	commit_lock_leave(enabled);
@@ -779,7 +810,7 @@ vm_commit_halfix_high_water(
 
 	/* Counts the tables above the mark inside the limits. */
 	pages = vm_pt_pages_for_tables(tables - commit_halfix_tables);
-	if (commit_initialized && !commit_pinned_fits(actor, pages)) {
+	if (commit_started() && !commit_pinned_fits(actor, pages)) {
 		commit_lock_leave(enabled);
 		return ENOMEM;
 	}
@@ -814,7 +845,7 @@ vm_commit_get_stats(
 		output->pinned_kind_pages[kind] = commit_pinned.kind[kind];
 	output->pinned_used_pages = vm_pinned_total(&commit_pinned);
 	output->pinned_limit_pages = commit_limits.p_limit;
-	output->reserve_pages = commit_initialized ? commit_rres_pages : 0;
+	output->reserve_pages = commit_started() ? commit_rres_pages : 0;
 	output->working_min_pages = commit_limits.wmin;
 	output->root_reserve_t_pages = commit_limits.root_t;
 	output->root_reserve_p_pages = commit_limits.root_p;
@@ -946,9 +977,10 @@ vm_commit_audit(
 	int tables_bad;
 	int log;
 
-	/* Reads the memory first, as it takes a lock of its own. */
+	/* Reads the memory and the clock first, as they take locks of their own. */
 	hal_get_memstat(&memory);
 	vm_commit_get_stats(&stats);
+	now = commit_now_ms();
 
 	/* Page tables beyond the reservation, the window and the base mean a table that nobody paid for. */
 	enabled = commit_lock_enter();
@@ -958,10 +990,9 @@ vm_commit_audit(
 	    memory.page_table_count - commit_page_table_base : 0;
 	meta_bad = stats.meta_overrun != 0;
 	forced_bad = stats.forced_after_init != 0;
-	tables_bad = commit_initialized && tables > allowed;
+	tables_bad = commit_started() && tables > allowed;
 
 	/* Decides whether this report is logged. */
-	now = commit_now_ms();
 	log = (meta_bad || forced_bad || tables_bad) &&
 	    (!commit_audit_logged ||
 	    now - commit_audit_log_ms >= VM_AUDIT_LOG_INTERVAL_MS);

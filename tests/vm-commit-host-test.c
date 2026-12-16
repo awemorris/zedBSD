@@ -83,6 +83,9 @@ static unsigned fatal_count;
 
 /* What the stubs say and count. */
 static struct hal_memstat stub_memory;
+
+/* Runs while the memory is read, to stand for another CPU that allocates or frees. */
+static void (*stub_memstat_hook)(void);
 static uint32_t stub_swap_total;
 static int stub_have_swap;
 static struct thread *stub_thread;
@@ -154,6 +157,10 @@ void
 hal_get_memstat(
 	struct hal_memstat *stat)
 {
+	/* The books read the memory outside their lock. */
+	CHECK(atomic_load_acquire(&commit_lock) == 0U);
+	if (stub_memstat_hook != NULL)
+		stub_memstat_hook();
 	*stat = stub_memory;
 }
 
@@ -191,6 +198,8 @@ cred_is_superuser(
 uint64_t
 sched_ticks(void)
 {
+	/* The clock is read outside the books' lock. */
+	CHECK(atomic_load_acquire(&commit_lock) == 0U);
 	return stub_ticks;
 }
 
@@ -240,7 +249,7 @@ reset(
 	commit_audit_log_ms = 0;
 	commit_audit_logged = 0;
 	atomic_store_release(&commit_lock, 0U);
-	commit_initialized = 0;
+	atomic_store_release(&commit_initialized, 0U);
 	commit_swap_seeded = 0;
 	atomic_store_release(&free_min_old_pages, 0U);
 	atomic_store_release(&floor_frame_pages, 0U);
@@ -248,6 +257,7 @@ reset(
 	kern_memset(&stub_memory, 0, sizeof(stub_memory));
 	stub_memory.physical_total = RAM_PAGES * PAGE_BYTES;
 	stub_memory.physical_free = free_pages * PAGE_BYTES;
+	stub_memstat_hook = NULL;
 	stub_have_swap = 0;
 	stub_swap_total = 0;
 	stub_ticks = 1000000;
@@ -331,6 +341,38 @@ test_before_start(void)
 	vm_commit_get_stats(&stats);
 	CHECK(stats.swap_pages == 100);
 	CHECK(stats.limit_pages == 100);
+	check_quiet();
+}
+
+/* Another CPU allocates while the memory is read: the kernel's pages count once. */
+static void
+hook_kernel_grows(void)
+{
+	vm_commit_pin_forced(VM_COMMIT_PIN_KERNEL, 5);
+}
+
+/* Another CPU frees while the memory is read. */
+static void
+hook_kernel_shrinks(void)
+{
+	vm_commit_unpin(VM_COMMIT_PIN_KERNEL, 5);
+}
+
+/* The start counts the smaller of what the kernel held before and after it read the memory. */
+static void
+test_start_race(void)
+{
+	reset(200000);
+	CHECK(vm_commit_pin(VM_COMMIT_PIN_KERNEL, 10) == 0);
+	stub_memstat_hook = hook_kernel_grows;
+	CHECK(vm_commit_init() == 0);
+	CHECK(commit_r0_pages == 200010);
+
+	reset(200000);
+	CHECK(vm_commit_pin(VM_COMMIT_PIN_KERNEL, 10) == 0);
+	stub_memstat_hook = hook_kernel_shrinks;
+	CHECK(vm_commit_init() == 0);
+	CHECK(commit_r0_pages == 200005);
 	check_quiet();
 }
 
@@ -627,10 +669,20 @@ test_meta(void)
 	vm_commit_get_stats(&stats);
 	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_META] == 4);
 
-	/* An object pool takes the safe side of a record to a slab. */
+	/*
+	 * The object pool is charged by the descriptors a slab really holds,
+	 * which the descriptor and slab structures give.
+	 */
+	CHECK(commit_meta_per_slab[VM_META_OBJECT_R] ==
+	    (4096U - VM_OBJECT_PAGE_SLAB_HEADER) / sizeof(struct vm_object_page));
+	CHECK(commit_meta_per_slab[VM_META_OBJECT_R] > 1);
 	CHECK(vm_commit_meta_reserve(VM_META_OBJECT_R, 3) == 0);
 	vm_commit_get_stats(&stats);
-	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_META] == 4 + 3 / VM_COMMIT_META_OBJECT_PER_SLAB);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_META] == 4 + 1);
+	CHECK(vm_commit_meta_reserve(VM_META_OBJECT_R, commit_meta_per_slab[VM_META_OBJECT_R]) == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_META] == 4 + 2);
+	vm_commit_meta_unreserve(VM_META_OBJECT_R, commit_meta_per_slab[VM_META_OBJECT_R]);
 	vm_commit_meta_unreserve(VM_META_OBJECT_R, 3);
 
 	/* Slabs the reservation covers add nothing. */
@@ -801,6 +853,30 @@ test_resize_swap(void)
 	CHECK(vm_commit_resize_swap(700, 5000) == EAGAIN);
 	vm_commit_get_stats(&stats);
 	CHECK(stats.limit_pages == 200000 - 64 + 5000);
+	check_quiet();
+}
+
+/* On a machine smaller than the reserve the swap is judged by the limit the derivation gives. */
+static void
+test_resize_swap_small(void)
+{
+	struct vm_commit_stats stats;
+
+	reset(30);
+	stub_have_swap = 1;
+	stub_swap_total = 1000;
+	CHECK(vm_commit_init() == 0);
+	actor_kernel();
+	vm_commit_get_stats(&stats);
+	CHECK(stats.limit_pages == 30 + 1000 - 64);
+	CHECK(vm_commit_reserve(960 * 4096) == 0);
+
+	/* The plain sum would allow 990 pages of swap, the limit it gives is 956. */
+	CHECK(vm_commit_resize_swap(1000, 990) == ENOMEM);
+	CHECK(vm_commit_resize_swap(1000, 993) == ENOMEM);
+	CHECK(vm_commit_resize_swap(1000, 994) == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.limit_pages == 960);
 	check_quiet();
 }
 
@@ -1004,6 +1080,7 @@ main(void)
 {
 	test_before_start();
 	test_start();
+	test_start_race();
 	test_swap_match();
 	test_limits_by_actor();
 	test_available();
@@ -1013,6 +1090,7 @@ main(void)
 	test_thread_pin();
 	test_halfix();
 	test_resize_swap();
+	test_resize_swap_small();
 	test_stall();
 	test_audit();
 	test_frame_floor();

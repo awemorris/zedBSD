@@ -47,12 +47,10 @@ enum vm_meta_pool {
 };
 
 /*
- * How many descriptors of VM_META_OBJECT_R one slab holds.  The count
- * depends on the architecture and is known only to the descriptor slab, so
- * the books take the safe side of one to a slab until that code gives the
- * real number.
+ * How many descriptors of VM_META_OBJECT_R one slab holds is
+ * VM_OBJECT_PAGE_SLAB_CAPACITY() of kern/vm-object.h, computed from the
+ * descriptor and slab structures, so it follows the architecture.
  */
-#define VM_COMMIT_META_OBJECT_PER_SLAB	1U
 
 /* The pages of pins a thread keeps in reserve for itself. */
 #define VM_COMMIT_PIN_THREAD_PAGES	8U

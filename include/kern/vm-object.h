@@ -126,7 +126,7 @@ struct vm_object_page {
 	/* Optional ordinary-write dirty ownership; separate from physical charge. */
 	struct writeback_budget *writeback_budget;
 	struct vm_object *owner;
-	struct vm_page_slab *metadata_slab;
+	struct vm_object_page_slab *metadata_slab;
 	off_t offset;
 	struct kern_pmem pmem;
 	unsigned flags;
@@ -172,6 +172,37 @@ struct vm_object_page {
 	struct vm_object_page *dirty_next;
 	unsigned dirty_linked;
 };
+
+/*
+ * One page of storage carved into page descriptors (object-page.c).
+ *
+ * Descriptors are handed out from a slab's free list rather than allocated
+ * one at a time, and a slab that still has a free descriptor stays on the
+ * global list so the next allocation finds it without a search.
+ */
+struct vm_object_page_slab {
+	struct kern_pmem memory;
+	struct vm_object_page_slab *next;
+	struct vm_object_page_slab *previous;
+	struct vm_object_page *free_pages;
+	unsigned used;
+};
+
+/*
+ * Where the descriptors start in a slab: the header size rounded up so the
+ * first descriptor is correctly aligned.
+ */
+#define VM_OBJECT_PAGE_SLAB_HEADER \
+	((sizeof(struct vm_object_page_slab) + __alignof__(struct vm_object_page) - 1U) & \
+	~(size_t)(__alignof__(struct vm_object_page) - 1U))
+
+/*
+ * How many descriptors a slab of the given page size holds: the walk that
+ * carves the slab stops before the last descriptor that would not fit whole.
+ * The commit books use it as the number of descriptors per metadata slab.
+ */
+#define VM_OBJECT_PAGE_SLAB_CAPACITY(page) \
+	(((page) - VM_OBJECT_PAGE_SLAB_HEADER) / sizeof(struct vm_object_page))
 
 struct vm_object {
 	uint64_t registry_generation;

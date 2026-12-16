@@ -18,7 +18,6 @@
 #include "kern/vm-reclaim.h"
 #include "kern/vm-lock.h"
 #include "kern/vmspace.h"
-#include "kern/vm-commit.h"
 #include "kern/io-pool.h"
 #include "kern/disk.h"
 #include "kern/cache-memory.h"
@@ -239,10 +238,9 @@ vm_reclaim_pageout_kick(
 		return;
 
 	/*
-	 * The worker works to the frame floor the commit books publish when
-	 * they start, so the books must be started before it is.
+	 * The worker may be made before the commit books start: the frame
+	 * floor they publish is zero until then, so it works as it always did.
 	 */
-	HAL_ASSERT(vm_commit_initialized());
 	error = kthread_create(pageout_worker, NULL, SCHED_PRIORITY_DEFAULT, &thread);
 	if (error != 0) {
 		irq = spin_lock_irqsave(&pageout_lock);
