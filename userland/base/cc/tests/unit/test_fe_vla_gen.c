@@ -34,12 +34,12 @@ struct run_case {
 	int status;
 };
 
-/*
- * The targets every program runs on: the three that matter.
- */
 /* A counter, a log of the sizes in the order they are evaluated, and a function that logs its argument and gives 3. */
 #define PARAM_PRELUDE "int c;\nint lg;\nint g(void)\n{\n\treturn ++c;\n}\nint r(int v)\n{\n\tlg = lg * 10 + v;\n\treturn 3;\n}\n"
 
+/*
+ * The targets every program runs on: the three that matter.
+ */
 static const char *const target_names[] = {"x86_64", "arm64", "riscv64"};
 
 static int open_standard(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
