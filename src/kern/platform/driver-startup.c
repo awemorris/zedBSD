@@ -65,6 +65,10 @@
 #include <drivers/pci/pci-ghci.h>
 #endif
 
+#if CONFIG_DRIVER_PCI_ACE
+#include <drivers/audio/pci-ace.h>
+#endif
+
 #if CONFIG_DRIVER_PCI_HDA
 #include <drivers/pci/pci-hda.h>
 #endif
@@ -237,6 +241,12 @@ kern_driver_startup_pci_devices(
 #if CONFIG_DRIVER_PCI_HDA
 	if (drv_pci_hda_driver_register() != 0)
 		kern_logf("pci: HD Audio driver registration failed\n");
+
+#endif
+
+#if CONFIG_DRIVER_PCI_ACE
+	if (drv_pci_ace_driver_register() != 0)
+		kern_logf("pci: ACE audio driver registration failed\n");
 
 #endif
 

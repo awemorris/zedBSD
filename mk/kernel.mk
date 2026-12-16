@@ -1344,6 +1344,36 @@ KERN_SOURCES += \
 KERN_MANPAGES += hda
 endif
 
+# [Intel ACE SoundWire audio driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_PCI_ACE)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_ACE=1
+KERN_SOURCES += \
+	src/drivers/audio/ace/ace-acpi.c \
+	src/drivers/audio/ace/ace-audio.c \
+	src/drivers/audio/ace/ace-caps.c \
+	src/drivers/audio/ace/ace-ctrl.c \
+	src/drivers/audio/ace/ace-dsd.c \
+	src/drivers/audio/ace/ace-fw.c \
+	src/drivers/audio/ace/ace-io.c \
+	src/drivers/audio/ace/ace-nhlt.c \
+	src/drivers/audio/ace/ace-pci.c \
+	src/drivers/audio/ace/ace-sdwshim.c \
+	src/drivers/audio/ace/ace-setup.c \
+	src/drivers/audio/ace/ace-stream.c \
+	src/drivers/audio/ace/cs35l56-cal.c \
+	src/drivers/audio/ace/cs35l56-wmfw.c \
+	src/drivers/audio/ace/cs35l56.c \
+	src/drivers/audio/ace/cs42l43-seq.c \
+	src/drivers/audio/ace/cs42l43-spi.c \
+	src/drivers/audio/ace/cs42l43.c \
+	src/drivers/audio/ace/sdw-alloc.c \
+	src/drivers/audio/ace/sdw-bus.c \
+	src/drivers/audio/ace/sdw-cdns.c \
+	src/drivers/audio/ace/sdw-cmd.c \
+	src/drivers/audio/ace/sdw-port.c
+KERN_MANPAGES += ace
+endif
+
 # [RPi4 PWM Audio driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_RPI4_AUDIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI4_AUDIO=1

@@ -356,6 +356,12 @@ CONFIG_DRIVER_AUDIO               ?= n
 #  - Depends: CONFIG_DRIVER_PCI
 CONFIG_DRIVER_PCI_HDA             ?= n
 
+# [Intel ACE SoundWire audio driver]
+#  - Depends: CONFIG_DRIVER_AUDIO
+#  - Depends: CONFIG_DRIVER_PCI
+#  - Depends: CONFIG_DRIVER_ACPI
+CONFIG_DRIVER_PCI_ACE             ?= n
+
 # [RPi4 PWM Audio driver]
 #  - Depends: CONFIG_DRIVER_AUDIO
 CONFIG_DRIVER_RPI4_AUDIO          ?= n
