@@ -444,47 +444,133 @@ test_warm_action(void)
 	const uint32_t cas = 0x01000000U;
 
 	/* A link that does not train gets one, whatever CCS says. */
-	check("T4c Inactive no CCS", drv_xhci_port_warm_action(PP | PLS(INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
-	check("T4c Inactive CCS", drv_xhci_port_warm_action(CCS | PP | PLS(INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
-	check("T4c Inactive enabled", drv_xhci_port_warm_action(enabled(SS, INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
-	check("T4c Compliance no CCS", drv_xhci_port_warm_action(PP | PLS(COMPLIANCE), 0), DRV_XHCI_WARM_ISSUE);
-	check("T4c Compliance CCS", drv_xhci_port_warm_action(CCS | PP | PLS(COMPLIANCE), 0), DRV_XHCI_WARM_ISSUE);
-	check("T4c cold attach", drv_xhci_port_warm_action(PP | cas | PLS(RXDETECT), 0), DRV_XHCI_WARM_ISSUE);
-	check("T4c cold attach Inactive", drv_xhci_port_warm_action(PP | cas | PLS(INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Inactive no CCS", drv_xhci_port_warm_action(PP | PLS(INACTIVE), 0, 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Inactive CCS no slot", drv_xhci_port_warm_action(CCS | PP | PLS(INACTIVE), 0, 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Inactive enabled no slot", drv_xhci_port_warm_action(enabled(SS, INACTIVE), 0, 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Compliance no CCS", drv_xhci_port_warm_action(PP | PLS(COMPLIANCE), 0, 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Compliance CCS", drv_xhci_port_warm_action(CCS | PP | PLS(COMPLIANCE), 0, 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c cold attach", drv_xhci_port_warm_action(PP | cas | PLS(RXDETECT), 0, 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c cold attach Inactive", drv_xhci_port_warm_action(PP | cas | PLS(INACTIVE), 0, 0), DRV_XHCI_WARM_ISSUE);
+
+	/* A port the controller holds a device slot on is the core's: it resets the port keeping the device. */
+	check("T4c Inactive CCS slot", drv_xhci_port_warm_action(CCS | PP | PLS(INACTIVE), 0, 1), DRV_XHCI_WARM_NONE);
+	check("T4c Inactive enabled slot", drv_xhci_port_warm_action(enabled(SS, INACTIVE), 0, 1), DRV_XHCI_WARM_NONE);
+	check("T4c Inactive no CCS slot", drv_xhci_port_warm_action(PP | PLS(INACTIVE), 0, 1), DRV_XHCI_WARM_NONE);
+	check("T4c Compliance CCS slot", drv_xhci_port_warm_action(CCS | PP | PLS(COMPLIANCE), 0, 1), DRV_XHCI_WARM_NONE);
+	check("T4c cold attach slot", drv_xhci_port_warm_action(PP | cas | PLS(RXDETECT), 0, 1), DRV_XHCI_WARM_NONE);
+	check("T4c slot marked back U0 clears", drv_xhci_port_warm_action(enabled(SS, U0), 1, 1), DRV_XHCI_WARM_CLEAR);
 
 	/* Once marked, the same trouble is not given another. */
-	check("T4c marked Inactive", drv_xhci_port_warm_action(PP | PLS(INACTIVE), 1), DRV_XHCI_WARM_NONE);
-	check("T4c marked Compliance", drv_xhci_port_warm_action(CCS | PP | PLS(COMPLIANCE), 1), DRV_XHCI_WARM_NONE);
-	check("T4c marked cold attach", drv_xhci_port_warm_action(PP | cas | PLS(RXDETECT), 1), DRV_XHCI_WARM_NONE);
+	check("T4c marked Inactive", drv_xhci_port_warm_action(PP | PLS(INACTIVE), 1, 0), DRV_XHCI_WARM_NONE);
+	check("T4c marked Compliance", drv_xhci_port_warm_action(CCS | PP | PLS(COMPLIANCE), 1, 0), DRV_XHCI_WARM_NONE);
+	check("T4c marked cold attach", drv_xhci_port_warm_action(PP | cas | PLS(RXDETECT), 1, 0), DRV_XHCI_WARM_NONE);
 
 	/* A port in a good state needs nothing, marked or not. */
-	check("T4c RxDetect", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 0), DRV_XHCI_WARM_NONE);
-	check("T4c Polling", drv_xhci_port_warm_action(CCS | PP | PLS(POLLING), 0), DRV_XHCI_WARM_NONE);
-	check("T4c U0", drv_xhci_port_warm_action(enabled(SS, U0), 0), DRV_XHCI_WARM_NONE);
-	check("T4c U3", drv_xhci_port_warm_action(enabled(SS, U3), 0), DRV_XHCI_WARM_NONE);
-	check("T4c Disabled", drv_xhci_port_warm_action(CCS | PP | PLS(DISABLED), 0), DRV_XHCI_WARM_NONE);
+	check("T4c RxDetect", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c Polling", drv_xhci_port_warm_action(CCS | PP | PLS(POLLING), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c U0", drv_xhci_port_warm_action(enabled(SS, U0), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c U3", drv_xhci_port_warm_action(enabled(SS, U3), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c Disabled", drv_xhci_port_warm_action(CCS | PP | PLS(DISABLED), 0, 0), DRV_XHCI_WARM_NONE);
 
 	/* A reset that runs is left to run, and a port without power is left alone. */
-	check("T4c resetting", drv_xhci_port_warm_action(PP | PR | PLS(INACTIVE), 0), DRV_XHCI_WARM_NONE);
-	check("T4c no power", drv_xhci_port_warm_action(PLS(INACTIVE), 0), DRV_XHCI_WARM_NONE);
-	check("T4c register gone", drv_xhci_port_warm_action(0xffffffffU, 0), DRV_XHCI_WARM_NONE);
-	check("T4c register gone marked", drv_xhci_port_warm_action(0xffffffffU, 1), DRV_XHCI_WARM_NONE);
+	check("T4c resetting", drv_xhci_port_warm_action(PP | PR | PLS(INACTIVE), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c no power", drv_xhci_port_warm_action(PLS(INACTIVE), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c register gone", drv_xhci_port_warm_action(0xffffffffU, 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c register gone marked", drv_xhci_port_warm_action(0xffffffffU, 1, 0), DRV_XHCI_WARM_NONE);
 
 	/* A USB 2 port has no warm reset: its speed says so. */
-	check("T4c USB 2 port", drv_xhci_port_warm_action(enabled(HS, INACTIVE), 0), DRV_XHCI_WARM_NONE);
-	check("T4c SS speed port", drv_xhci_port_warm_action(enabled(SS, INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c USB 2 port", drv_xhci_port_warm_action(enabled(HS, INACTIVE), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c SS speed port", drv_xhci_port_warm_action(enabled(SS, INACTIVE), 0, 0), DRV_XHCI_WARM_ISSUE);
 
 	/* A marked port that came back ends its mark. */
-	check("T4c back U0", drv_xhci_port_warm_action(enabled(SS, U0), 1), DRV_XHCI_WARM_CLEAR);
-	check("T4c back U1", drv_xhci_port_warm_action(enabled(SS, U1), 1), DRV_XHCI_WARM_CLEAR);
-	check("T4c back U2", drv_xhci_port_warm_action(enabled(SS, U2), 1), DRV_XHCI_WARM_CLEAR);
-	check("T4c not back no PED", drv_xhci_port_warm_action(CCS | PP | PLS(U0), 1), DRV_XHCI_WARM_NONE);
-	check("T4c not back RxDetect", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 1), DRV_XHCI_WARM_NONE);
-	check("T4c not back U3", drv_xhci_port_warm_action(enabled(SS, U3), 1), DRV_XHCI_WARM_NONE);
-	check("T4c not back resetting", drv_xhci_port_warm_action(enabled(SS, U0) | PR, 1), DRV_XHCI_WARM_NONE);
+	check("T4c back U0", drv_xhci_port_warm_action(enabled(SS, U0), 1, 0), DRV_XHCI_WARM_CLEAR);
+	check("T4c back U1", drv_xhci_port_warm_action(enabled(SS, U1), 1, 0), DRV_XHCI_WARM_CLEAR);
+	check("T4c back U2", drv_xhci_port_warm_action(enabled(SS, U2), 1, 0), DRV_XHCI_WARM_CLEAR);
+	check("T4c not back no PED", drv_xhci_port_warm_action(CCS | PP | PLS(U0), 1, 0), DRV_XHCI_WARM_NONE);
+	check("T4c empty RxDetect clears", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 1, 0), DRV_XHCI_WARM_CLEAR);
+	check("T4c empty RxDetect clears with slot", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 1, 1), DRV_XHCI_WARM_CLEAR);
+	check("T4c RxDetect with CCS stays", drv_xhci_port_warm_action(CCS | PP | PLS(RXDETECT), 1, 0), DRV_XHCI_WARM_NONE);
+	check("T4c RxDetect unmarked", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 0, 0), DRV_XHCI_WARM_NONE);
+	check("T4c Polling marked stays", drv_xhci_port_warm_action(PP | PLS(POLLING), 1, 0), DRV_XHCI_WARM_NONE);
+	check("T4c not back U3", drv_xhci_port_warm_action(enabled(SS, U3), 1, 0), DRV_XHCI_WARM_NONE);
+	check("T4c not back resetting", drv_xhci_port_warm_action(enabled(SS, U0) | PR, 1, 0), DRV_XHCI_WARM_NONE);
 
 	/* A warm reset that finished and left Inactive again is not given again: the mark is kept. */
-	check("T4c marked then Inactive again", drv_xhci_port_warm_action(CCS | PP | PLS(INACTIVE), 1), DRV_XHCI_WARM_NONE);
+	check("T4c marked then Inactive again", drv_xhci_port_warm_action(CCS | PP | PLS(INACTIVE), 1, 0), DRV_XHCI_WARM_NONE);
+}
+
+/* T4e: a port is given a few warm resets in a window, then left alone until it is plugged again. */
+static void
+test_warm_window(void)
+{
+	struct drv_xhci_warm_window window;
+	unsigned index;
+
+	check("T4e max", DRV_XHCI_WARM_MAX, 3);
+	check("T4e window", DRV_XHCI_WARM_WINDOW_MS, 60000);
+
+	/* Three go, the fourth gives the port up once, and the rest are refused quietly. */
+	memset(&window, 0, sizeof(window));
+	check("T4e first", drv_xhci_warm_window_request(&window, 1000), DRV_XHCI_WARM_GO);
+	check("T4e second", drv_xhci_warm_window_request(&window, 2000), DRV_XHCI_WARM_GO);
+	check("T4e third", drv_xhci_warm_window_request(&window, 3000), DRV_XHCI_WARM_GO);
+	check("T4e fourth", drv_xhci_warm_window_request(&window, 4000), DRV_XHCI_WARM_GIVE_UP);
+	check("T4e fifth", drv_xhci_warm_window_request(&window, 5000), DRV_XHCI_WARM_REFUSED);
+	check("T4e later", drv_xhci_warm_window_request(&window, 1000000), DRV_XHCI_WARM_REFUSED);
+
+	/* A real connection change begins again. */
+	drv_xhci_warm_window_reset(&window);
+	check("T4e after reset", drv_xhci_warm_window_request(&window, 5000), DRV_XHCI_WARM_GO);
+	check("T4e after reset second", drv_xhci_warm_window_request(&window, 5001), DRV_XHCI_WARM_GO);
+	check("T4e after reset third", drv_xhci_warm_window_request(&window, 5002), DRV_XHCI_WARM_GO);
+
+	/* A window a full length old has ended; one a tick short has not. */
+	memset(&window, 0, sizeof(window));
+	for (index = 0; index < 3; index++)
+		check("T4e fill", drv_xhci_warm_window_request(&window, 10000), DRV_XHCI_WARM_GO);
+	check("T4e one short", drv_xhci_warm_window_request(&window, 10000 + 59999), DRV_XHCI_WARM_GIVE_UP);
+	memset(&window, 0, sizeof(window));
+	for (index = 0; index < 3; index++)
+		check("T4e fill again", drv_xhci_warm_window_request(&window, 10000), DRV_XHCI_WARM_GO);
+	check("T4e full length", drv_xhci_warm_window_request(&window, 10000 + 60000), DRV_XHCI_WARM_GO);
+	check("T4e new window counts", drv_xhci_warm_window_request(&window, 10000 + 60001), DRV_XHCI_WARM_GO);
+	check("T4e new window third", drv_xhci_warm_window_request(&window, 10000 + 60002), DRV_XHCI_WARM_GO);
+	check("T4e new window limit", drv_xhci_warm_window_request(&window, 10000 + 60003), DRV_XHCI_WARM_GIVE_UP);
+
+	/* A clock that went back reads as a window that ended. */
+	memset(&window, 0, sizeof(window));
+	for (index = 0; index < 3; index++)
+		check("T4e fill back", drv_xhci_warm_window_request(&window, 90000), DRV_XHCI_WARM_GO);
+	check("T4e clock back", drv_xhci_warm_window_request(&window, 1000), DRV_XHCI_WARM_GO);
+
+	/* The window remembers nothing of a port that was not asked. */
+	memset(&window, 0, sizeof(window));
+	check("T4e fresh at zero", drv_xhci_warm_window_request(&window, 0), DRV_XHCI_WARM_GO);
+}
+
+/* T4f: what a port that ended a reset has lost, and what the change clearing leaves. */
+static void
+test_reset_lost(void)
+{
+	/* A connected port keeps its device; a port without a connection lost it, lenient or not. */
+	check("T4f connected", drv_xhci_port_reset_lost(CCS | PED | PP, 0), 0);
+	check("T4f connected lenient", drv_xhci_port_reset_lost(CCS | PED | PP, 1), 0);
+	check("T4f no CCS", drv_xhci_port_reset_lost(PP, 0), 1);
+	check("T4f no CCS lenient", drv_xhci_port_reset_lost(PP, 1), 1);
+	check("T4f no CCS with CSC lenient", drv_xhci_port_reset_lost(PP | CSC, 1), 1);
+
+	/* A connection change is the device's edge for a hot reset of a USB 2 port; a lenient reset leaves it to the core. */
+	check("T4f CSC", drv_xhci_port_reset_lost(CCS | PED | PP | CSC, 0), 1);
+	check("T4f CSC lenient", drv_xhci_port_reset_lost(CCS | PED | PP | CSC, 1), 0);
+
+	/* Clearing the changes keeps the power and leaves the connection change. */
+	check("T4f ack CSC left", drv_xhci_port_ack_value(CCS | PED | PP | CSC), PP);
+	check("T4f ack PRC", drv_xhci_port_ack_value(CCS | PED | PP | PRC), PP | PRC);
+	check("T4f ack WRC", drv_xhci_port_ack_value(CCS | PED | PP | WRC), PP | WRC);
+	check("T4f ack all but CSC", drv_xhci_port_ack_value(CCS | PED | PP | CSC | PEC | WRC | OCC | PRC | PLC | CEC),
+	    PP | PEC | WRC | OCC | PRC | PLC | CEC);
+	check("T4f ack keeps no state", drv_xhci_port_ack_value(CCS | PED | PP | PLS(U3) | SPEED(SS)), PP);
+	check("T4f ack no power", drv_xhci_port_ack_value(CCS | PED | PRC), PRC);
 }
 
 /* T4d: a late resume is told only when it took longer than its kind always takes. */
@@ -605,6 +691,8 @@ main(void)
 	test_reset();
 	test_warm_walk();
 	test_warm_action();
+	test_warm_window();
+	test_reset_lost();
 	test_resume_slow();
 	test_constants();
 	test_crcr();

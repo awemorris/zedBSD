@@ -50,6 +50,9 @@ enum drv_usb_relink_verdict {
 	/* The relink is made. */
 	DRV_USB_RELINK_GO = 0,
 
+	/* An earlier request is still waiting for its change: nothing more is asked of the controller. */
+	DRV_USB_RELINK_PENDING,
+
 	/* The limit was passed by this request: no relink, and the core tells it. */
 	DRV_USB_RELINK_GIVE_UP,
 
@@ -62,7 +65,9 @@ enum drv_usb_relink_verdict {
  * device_generation at the time now_ms.  A request that comes while an
  * earlier one is still waiting for its connection change is the same event
  * seen twice (two contexts that put one device out of use, or one that asks
- * again before the core looked); it is made and does not count again.  A
+ * again before the core looked); it does not count again and is not made
+ * again, since the change that is coming (or the scan under way) takes the
+ * device away anyway; the generation it names is kept.  A
  * window that is a full length old has ended, and the next request starts a
  * new one.  The request after the limit gives the port up, and the port
  * stays given up until drv_usb_relink_observe sees a real connection
@@ -81,7 +86,7 @@ drv_usb_relink_request(
 	/* A relink that is already waiting for its change is not counted twice. */
 	if (state->pending != 0U) {
 		state->device_generation = device_generation;
-		return DRV_USB_RELINK_GO;
+		return DRV_USB_RELINK_PENDING;
 	}
 
 	/* A window of full length has ended; a clock that went back reads as a huge age. */

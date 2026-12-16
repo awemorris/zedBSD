@@ -259,13 +259,17 @@ enum drv_usb_rtl815x_relink_verdict {
 	DRV_USB_RTL815X_RELINK_ASKED = 0,
 
 	/* The core refused: the recovery goes on, slowly. */
-	DRV_USB_RTL815X_RELINK_REFUSED
+	DRV_USB_RTL815X_RELINK_REFUSED,
+
+	/* The device is gone or going away: the recovery ends, like any other try on a gone device. */
+	DRV_USB_RTL815X_RELINK_GONE
 };
 
 /*
  * Decides what follows the request for a relink: result is what the core
  * returned.  Zero means the core will take the device away and attach it
- * again; any other (the device is not on a root port, or the core left it
+ * again; ENODEV means the device is going away already, which ends the
+ * recovery; any other (the device is not on a root port, or the core left it
  * out of use) leaves the device as it is, and the recovery is not ended.
  */
 static inline enum drv_usb_rtl815x_relink_verdict
@@ -274,6 +278,8 @@ drv_usb_rtl815x_relink_decide(
 {
 	if (result == 0)
 		return DRV_USB_RTL815X_RELINK_ASKED;
+	if (result == ENODEV)
+		return DRV_USB_RTL815X_RELINK_GONE;
 	return DRV_USB_RTL815X_RELINK_REFUSED;
 }
 

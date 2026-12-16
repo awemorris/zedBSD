@@ -700,7 +700,8 @@ drv_usb_device_reset(
  * detached and attached again to the new device.  It only asks and does not
  * wait.  It takes the locks of the host controller, so a caller must not
  * hold any lock of the controller; it takes spinlocks only, so any other
- * context may call it.  Zero means the request was made.  ENOTSUP: the
+ * context may call it.  Zero means the request was made, or an earlier one
+ * for the port is still on its way and takes the device too.  ENOTSUP: the
  * device is not on a root port, or the controller cannot do it.  ENODEV: the
  * device is already going away.  EBUSY: the port was relinked too often
  * lately and the device is left out of use until it is plugged in again.

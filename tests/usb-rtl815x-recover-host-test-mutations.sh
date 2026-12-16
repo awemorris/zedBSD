@@ -81,7 +81,7 @@ mutate M8 's/\t\treturn DRV_USB_RTL815X_RECOVER_RELINK;\n\n\t\/\* Try again/\t\t
 mutate M9 's/\treturn DRV_USB_RTL815X_RECOVER_RETRY;\n\}/\treturn DRV_USB_RTL815X_RECOVER_RELINK;\n}/'
 
 # M10: a refused request is taken as asked.
-mutate M10 's/\tif \(result == 0\)\n\t\treturn DRV_USB_RTL815X_RELINK_ASKED;\n\treturn DRV_USB_RTL815X_RELINK_REFUSED;/\treturn DRV_USB_RTL815X_RELINK_ASKED;/'
+mutate M10 's/\tif \(result == 0\)\n\t\treturn DRV_USB_RTL815X_RELINK_ASKED;\n\tif \(result == ENODEV\)\n\t\treturn DRV_USB_RTL815X_RELINK_GONE;\n\treturn DRV_USB_RTL815X_RELINK_REFUSED;/\treturn DRV_USB_RTL815X_RELINK_ASKED;/'
 # M11: an asked request is taken as refused.
 mutate M11 's/if \(result == 0\)/if (result != 0)/'
 # M12: only a not supported request is taken as refused.
@@ -94,6 +94,15 @@ mutate M14 's/RECOVER_SLOW_MS\t\t60000U/RECOVER_SLOW_MS\t\t5000U/'
 mutate M15 's/if \(tries >= DRV_USB_RTL815X_RECOVER_MAX_TRIES\)\n\t\treturn DRV_USB_RTL815X_RECOVER_SLOW_MS;/if (tries > DRV_USB_RTL815X_RECOVER_MAX_TRIES)\n\t\treturn DRV_USB_RTL815X_RECOVER_SLOW_MS;/'
 # M16: the fast interval is changed.
 mutate M16 's/RECOVER_MS\t\t5000U/RECOVER_MS\t\t1000U/'
+
+# M17: a device that is going away is taken as refused (the tries go on).
+mutate M17 's/\tif \(result == ENODEV\)\n\t\treturn DRV_USB_RTL815X_RELINK_GONE;\n//'
+# M18: a device that is going away is taken as asked.
+mutate M18 's/(if \(result == ENODEV\)\n\t\treturn )DRV_USB_RTL815X_RELINK_GONE;/$1DRV_USB_RTL815X_RELINK_ASKED;/'
+# M19: every refusal is taken as gone.
+mutate M19 's/\treturn DRV_USB_RTL815X_RELINK_REFUSED;\n\}/\treturn DRV_USB_RTL815X_RELINK_GONE;\n}/'
+# M20: any error is taken as gone before the others are looked at.
+mutate M20 's/if \(result == ENODEV\)/if (result != 0)/'
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

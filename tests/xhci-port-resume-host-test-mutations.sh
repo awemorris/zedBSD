@@ -121,7 +121,7 @@ mutate M36 's/\tif \(\(portsc & DRV_XHCI_PORTSC_PR\) == 0 &&\n\t    \(portsc & D
 # M37: a connection change after the reset is not given the warm reset.
 mutate M37 's/\tif \(\(portsc & DRV_XHCI_PORTSC_PR\) == 0 &&\n\t    \(portsc & DRV_XHCI_PORTSC_CCS\) == 0\)\n\t\treturn 0;/\tif ((portsc \& DRV_XHCI_PORTSC_CSC) != 0)\n\t\treturn 0;/'
 # M38: a warm reset that was given is given again.
-mutate M38 's/return marked \? DRV_XHCI_WARM_NONE : DRV_XHCI_WARM_ISSUE;/return DRV_XHCI_WARM_ISSUE;/'
+mutate M38 's/\t\tif \(marked \|\| has_slot\)/\t\tif (has_slot)/'
 # M39: a cold attach port is left alone.
 mutate M39 's/\t\t  \(portsc & DRV_XHCI_PORTSC_CAS\) != 0;/\t\t  0;/'
 # M40: a port that resets is given another reset.
@@ -146,6 +146,51 @@ mutate M48 's/\treturn elapsed_ms > DRV_XHCI_RESUME_SLOW_HIGH_MS;/\treturn elaps
 mutate M49 's/DRV_XHCI_TICK_MS\t1U/DRV_XHCI_TICK_MS\t0U/'
 # M50: a USB 3 resume is told late at once.
 mutate M50 's/DRV_XHCI_RESUME_SLOW_SUPER_MS\t20U/DRV_XHCI_RESUME_SLOW_SUPER_MS\t0U/'
+
+# M51: a port the controller holds a device on is given a warm reset.
+mutate M51 's/\t\tif \(marked \|\| has_slot\)/\t\tif (marked)/'
+# M52: only a port the controller holds a device on is given a warm reset.
+mutate M52 's/\t\tif \(marked \|\| has_slot\)/\t\tif (marked || !has_slot)/'
+# M53: a port that waits for a device keeps its mark.
+mutate M53 's/\tif \(marked && \(portsc & DRV_XHCI_PORTSC_CCS\) == 0 &&\n\t    link == DRV_XHCI_LINK_RXDETECT\)\n\t\treturn DRV_XHCI_WARM_CLEAR;\n//'
+# M54: a connected port in RxDetect ends its mark too.
+mutate M54 's/\tif \(marked && \(portsc & DRV_XHCI_PORTSC_CCS\) == 0 &&\n\t    link == DRV_XHCI_LINK_RXDETECT\)/\tif (marked \&\& link == DRV_XHCI_LINK_RXDETECT)/'
+# M55: the mark of a port with no connection is ended by any link.
+mutate M55 's/\tif \(marked && \(portsc & DRV_XHCI_PORTSC_CCS\) == 0 &&\n\t    link == DRV_XHCI_LINK_RXDETECT\)/\tif (marked \&\& (portsc \& DRV_XHCI_PORTSC_CCS) == 0)/'
+# M56: a port is given one warm reset too many in a window.
+mutate M56 's/DRV_XHCI_WARM_MAX 3U/DRV_XHCI_WARM_MAX 4U/'
+# M57: a port is given one warm reset too few in a window.
+mutate M57 's/DRV_XHCI_WARM_MAX 3U/DRV_XHCI_WARM_MAX 2U/'
+# M58: the window is shorter.
+mutate M58 's/DRV_XHCI_WARM_WINDOW_MS 60000U/DRV_XHCI_WARM_WINDOW_MS 30000U/'
+# M59: the window ends a tick late.
+mutate M59 's/now_ms - window->window_start_ms >= DRV_XHCI_WARM_WINDOW_MS/now_ms - window->window_start_ms > DRV_XHCI_WARM_WINDOW_MS/'
+# M60: a port that was given up is not remembered.
+mutate M60 's/\t\twindow->given_up = 1U;\n//'
+# M61: giving up is told on every request.
+mutate M61 's/\tif \(window->given_up != 0U\)\n\t\treturn DRV_XHCI_WARM_REFUSED;/\tif (window->given_up != 0U)\n\t\treturn DRV_XHCI_WARM_GIVE_UP;/'
+# M62: a real connection change does not forget the port that was given up.
+mutate M62 's/\twindow->count = 0U;\n\twindow->window_start_ms = 0U;\n\twindow->given_up = 0U;/\twindow->count = 0U;\n\twindow->window_start_ms = 0U;/'
+# M63: a real connection change does not forget the count.
+mutate M63 's/\twindow->count = 0U;\n\twindow->window_start_ms = 0U;\n\twindow->given_up = 0U;/\twindow->window_start_ms = 0U;\n\twindow->given_up = 0U;/'
+# M64: a window never starts, so it never ends.
+mutate M64 's/\tif \(window->count == 0U\)\n\t\twindow->window_start_ms = now_ms;\n//'
+# M65: a request that passes the limit is let through.
+mutate M65 's/\t\treturn DRV_XHCI_WARM_GIVE_UP;\n\t\}\n\twindow->count\+\+;/\t\twindow->count++;\n\t\treturn DRV_XHCI_WARM_GO;\n\t}\n\twindow->count++;/'
+# M66: the limit is not told as a give up.
+mutate M66 's/\t\treturn DRV_XHCI_WARM_GIVE_UP;\n\t\}\n\twindow->count\+\+;/\t\treturn DRV_XHCI_WARM_REFUSED;\n\t}\n\twindow->count++;/'
+# M67: a lenient reset reads the connection change as the device going.
+mutate M67 's/\tif \(!lenient && \(portsc & DRV_XHCI_PORTSC_CSC\) != 0\)\n\t\treturn 1;\n\treturn 0;/\tif ((portsc \& DRV_XHCI_PORTSC_CSC) != 0)\n\t\treturn 1;\n\treturn 0;/'
+# M68: a strict reset does not read the connection change as the device going.
+mutate M68 's/\tif \(!lenient && \(portsc & DRV_XHCI_PORTSC_CSC\) != 0\)\n\t\treturn 1;\n\treturn 0;/\treturn 0;/'
+# M69: a port with no connection has not lost its device.
+mutate M69 's/\tif \(\(portsc & DRV_XHCI_PORTSC_CCS\) == 0\)\n\t\treturn 1;\n\tif \(!lenient/\tif (!lenient/'
+# M70: clearing the changes takes the connection change too.
+mutate M70 's/DRV_XHCI_PORTSC_CHANGE & ~DRV_XHCI_PORTSC_CSC\)/DRV_XHCI_PORTSC_CHANGE)/'
+# M71: clearing the changes drops the power.
+mutate M71 's/\treturn \(portsc & DRV_XHCI_PORTSC_PP\) \|\n\t    \(portsc & DRV_XHCI_PORTSC_CHANGE/\treturn (portsc \& DRV_XHCI_PORTSC_CHANGE/'
+# M72: clearing the changes writes back the link state.
+mutate M72 's/DRV_XHCI_PORTSC_CHANGE & ~DRV_XHCI_PORTSC_CSC\);/DRV_XHCI_PORTSC_CHANGE \& ~DRV_XHCI_PORTSC_CSC) | (portsc \& DRV_XHCI_PORTSC_PLS_MASK);/'
 
 echo "mutations: $n, survived or not applied: $survived"
 [ "$survived" -eq 0 ]

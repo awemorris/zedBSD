@@ -97,17 +97,19 @@ test_first_eio(void)
 	check("zero tries", drv_usb_rtl815x_recover_decide(EIO, 0), RETRY);
 }
 
-/* T5: the result of the request to the core: only zero ends the recovery. */
+/* T5: the result of the request to the core: only zero ends the recovery as asked; ENODEV ends it as gone. */
 static void
 test_relink_result(void)
 {
-	const int refused[] = {ENOTSUP, EBUSY, ENODEV, EINVAL, EIO};
+	const int refused[] = {ENOTSUP, EBUSY, EINVAL, EIO};
 	unsigned index;
 
 	check("relink asked", drv_usb_rtl815x_relink_decide(0), DRV_USB_RTL815X_RELINK_ASKED);
+	check("relink gone", drv_usb_rtl815x_relink_decide(ENODEV), DRV_USB_RTL815X_RELINK_GONE);
 	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++)
 		check("relink refused", drv_usb_rtl815x_relink_decide(refused[index]), DRV_USB_RTL815X_RELINK_REFUSED);
 	check("relink negative", drv_usb_rtl815x_relink_decide(-1), DRV_USB_RTL815X_RELINK_REFUSED);
+	check("relink negative enodev", drv_usb_rtl815x_relink_decide(-ENODEV), DRV_USB_RTL815X_RELINK_REFUSED);
 }
 
 /* T6: five seconds apart while the tries last, a minute apart after. */
