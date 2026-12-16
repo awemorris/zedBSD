@@ -65,7 +65,7 @@ struct kl_style {
 /* KL_VERSION 115: the caller keeps *on for kl_switch: drawn as given, never flipped. */
 #define KL_SWITCH_HELD		32U
 
-/* KL_VERSION 118: the caller keeps *value for kl_slider_flags: drawn as given, never moved by the pointer or the keys. */
+/* KL_VERSION 117: the caller keeps *value for kl_slider_flags: drawn as given, never moved by the pointer or the keys. */
 #define KL_SLIDER_HELD		64U
 
 /* What a text field reports (bits). */
@@ -192,7 +192,7 @@ int kl_icon_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, 
 int kl_switch(struct kl_ui *ui, const struct kl_style *style, uint32_t id, int x, int y, int *on, unsigned flags);
 int kl_slider(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, double minimum, double maximum, double step, double *value);
 /* KL_VERSION 48: a slider with flags (KL_BUTTON_DISABLED: faded, no input).
- * KL_VERSION 118: KL_SLIDER_HELD draws *value as given and leaves it, whatever the pointer or the keys do; reports 0. */
+ * KL_VERSION 117: KL_SLIDER_HELD draws *value as given and leaves it, whatever the pointer or the keys do; reports 0. */
 int kl_slider_flags(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, double minimum, double maximum, double step, double *value, unsigned flags);
 void kl_field_set(struct kl_field *field, const char *text);
 void kl_field_set_limit(struct kl_field *field, size_t limit);

@@ -406,7 +406,7 @@ kl_slider(
 /*
  * Draws a slider as kl_slider does, with flags (KL_VERSION 48,
  * ws090-p023): KL_BUTTON_DISABLED draws it faded, takes no input and
- * leaves the value.  KL_SLIDER_HELD (KL_VERSION 118) draws *value as
+ * leaves the value.  KL_SLIDER_HELD (KL_VERSION 117) draws *value as
  * given and leaves it, whatever the pointer or the keys do, and reports 0.
  * Reports 1 when the value changed.
  */
