@@ -503,6 +503,13 @@ hal_task_signal_enter(
 	frame->eip = (uint32_t)handler;
 	frame->user_esp = (uint32_t)stack_pointer;
 
+	/*
+	 * Starts the handler with the direction flag clear as the ABI
+	 * requires.  The saved frame keeps the interrupted flags, so the
+	 * signal return restores the direction flag the code had.
+	 */
+	frame->eflags &= ~(uint32_t)EFLAGS_DF;
+
 	/* Reports a saved and redirected signal context. */
 	return 0;
 }
