@@ -39,6 +39,10 @@ struct sim {
 	uint64_t tick;
 	/* Every call of now_us moves the clock on by this much afterwards. */
 	uint64_t now_step;
+	/* When script_len is not 0 the clock reads these values in turn. */
+	uint64_t script[8];
+	unsigned script_len;
+	unsigned script_pos;
 	unsigned reads8;
 	unsigned reads16;
 	unsigned reads32;
@@ -109,10 +113,15 @@ sim_spin(
 	struct sim *sim = context;
 
 	CHECK(microseconds <= ACE_IO_SPIN_MAX_US);
+	CHECK(microseconds != 0);
 	if (sim->spins < SIM_WAITS_MAX)
 		sim->spin_arg[sim->spins] = microseconds;
 	sim->spins++;
+
+	/* A zero wait still moves the clock, so a bad caller cannot hang. */
 	sim->now += microseconds;
+	if (microseconds == 0)
+		sim->now += 1;
 }
 
 static void
@@ -138,6 +147,11 @@ sim_now(
 	struct sim *sim = context;
 	uint64_t now;
 
+	if (sim->script_len != 0) {
+		if (sim->script_pos < sim->script_len)
+			return sim->script[sim->script_pos++];
+		return sim->script[sim->script_len - 1U];
+	}
 	now = sim->now;
 	sim->now += sim->now_step;
 	return now;
@@ -318,6 +332,22 @@ test_poll_timeout(void)
 	error = ace_io_poll16(&io, 0x0E, 0xFFFF, 0xBEEF, 100, 500);
 	CHECK_EQ_INT(error, 0);
 	CHECK_EQ_U32(sim.reads16, 2);
+
+	/*
+	 * A clock that runs backwards counts as no time passing.  The clock
+	 * reads 1000 at the start, then 900 (backwards: no time), then 1100
+	 * (100 since the start, the deadline).  The reads are the first, the
+	 * second after the backwards reading, and the extra one: three reads.
+	 */
+	sim_init(&sim);
+	sim_io(&sim, &io);
+	sim.script[0] = 1000;
+	sim.script[1] = 900;
+	sim.script[2] = 1100;
+	sim.script_len = 3;
+	error = ace_io_poll32(&io, 0x08, 0x1, 0x1, 10, 100);
+	CHECK_EQ_INT(error, ETIMEDOUT);
+	CHECK_EQ_U32(sim.reads32, 3);
 
 	/* A register that never matches takes exactly the two reads. */
 	sim_init(&sim);
@@ -525,6 +555,15 @@ test_cancel(void)
 	error = ace_io_sleep_cancel(&io, NULL, 200);
 	CHECK_EQ_INT(error, 0);
 	CHECK_EQ_U32(sim.sleeps, 2);
+
+	/* A time one above the step is a slice of 100 and a slice of 1. */
+	sim_init(&sim);
+	sim_io(&sim, &io);
+	error = ace_io_sleep_cancel(&io, NULL, 101);
+	CHECK_EQ_INT(error, 0);
+	CHECK_EQ_U32(sim.sleeps, 2);
+	CHECK_EQ_U32(sim.sleep_arg[0], 100000);
+	CHECK_EQ_U32(sim.sleep_arg[1], 1000);
 
 	/* A time below the step is a single slice. */
 	sim_init(&sim);

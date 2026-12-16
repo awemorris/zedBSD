@@ -191,6 +191,12 @@ test_walk_partial(void)
 	CHECK_EQ_INT(error, 0);
 	CHECK_EQ_U32(caps.ml, 0x700);
 	CHECK_EQ_U32(caps.pp, ACE_CAP_ABSENT);
+	build_full_list(&image);
+	image_set(&image, 0x900, 0x10010A00U);
+	error = ace_caps_walk(image_read, &image, image.bar_size, &caps);
+	CHECK_EQ_INT(error, 0);
+	CHECK_EQ_U32(caps.gts, 0x520);
+	CHECK_EQ_U32(caps.spb, ACE_CAP_ABSENT);
 }
 
 static void
@@ -264,12 +270,20 @@ test_walk_corrupt(void)
 	error = ace_caps_walk(image_read, &image, image.bar_size, &caps);
 	CHECK_EQ_INT(error, EINVAL);
 	image_set(&image, 0x14, 0x00000010U);
+	image_set(&image, 0x10, 0x10010700U);
 	error = ace_caps_walk(image_read, &image, image.bar_size, &caps);
 	CHECK_EQ_INT(error, EINVAL);
 
 	/* A header outside the window is refused without a read. */
 	build_full_list(&image);
 	image_set(&image, 0xA00, 0x10050000U | 0x1000U);
+	image.bar_size = 0x1000;
+	error = ace_caps_walk(image_read, &image, image.bar_size, &caps);
+	CHECK_EQ_INT(error, EINVAL);
+
+	/* A header far outside the window is refused without a read. */
+	build_full_list(&image);
+	image_set(&image, 0xA00, 0x10050000U | 0x2000U);
 	image.bar_size = 0x1000;
 	error = ace_caps_walk(image_read, &image, image.bar_size, &caps);
 	CHECK_EQ_INT(error, EINVAL);
