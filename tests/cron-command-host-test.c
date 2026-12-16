@@ -1472,12 +1472,14 @@ static void
 test_at_submit(void)
 {
 	static const char job[] = "echo hello\n";
-	char input[700], path[700], name[256], prefix[64], text[4096], output[4096];
+	static char text[262144];
+	char input[700], path[700], name[256], prefix[64], output[4096], line[300];
 	char *submit[] = {"at", "-f", input, "now", "+", "5", "minutes", NULL};
 	char *list[] = {"at", "-l", NULL};
 	char *remove[] = {"at", "-r", name, NULL};
 	struct stat status;
 	char *dot;
+	size_t length;
 	int status_code;
 	int count;
 	int error;
@@ -1497,10 +1499,12 @@ test_at_submit(void)
 	expect(dot != NULL && strcmp(dot, prefix) == 0, "at-submit", "the job is named by the time, the caller's user ID, the process and the queue");
 	snprintf(path, sizeof(path), "%s/%s", test_at_spool, name);
 	error = read_file(path, text, sizeof(text));
-	expect(error == 0 && strncmp(text, "# ", 2) == 0 && strstr(text, job) != NULL, "at-submit", "the job holds the header and the commands");
+	expect(error == 0 && strncmp(text, "#!/bin/sh\n# ", 12) == 0 && strstr(text, "\n# at-mail: no\n") != NULL && strstr(text, "\n# at-user: ") != NULL && (length = strlen(text)) > strlen(job) && strcmp(text + length - strlen(job), job) == 0, "at-submit", "the job holds the header and the commands");
 	error = stat(path, &status);
 	expect(error == 0 && (status.st_mode & 07777) == 0600, "at-submit", "the job has mode 0600");
-	expect(strstr(output, name) != NULL, "at-submit", "at reports the job's name");
+	snprintf(line, sizeof(line), "job %s at ", name);
+	expect(strstr(test_error, line) != NULL, "at-submit", "at reports the job's name and time on the standard error");
+	expect(output[0] == '\0', "at-submit", "at writes nothing to the standard output when it queues a job");
 
 	/* Checks which rights each step had. */
 	expect(call_raised("fopen", input) == 0, "at-submit", "the input is opened with the caller's rights");
