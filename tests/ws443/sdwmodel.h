@@ -31,6 +31,7 @@
 #define SDWMODEL_RX_MAX		64U
 #define SDWMODEL_RANGES_MAX	16U
 #define SDWMODEL_PERIPHERALS	4U
+#define SDWMODEL_COMMANDS_MAX	1024U
 
 enum sdwmodel_space {
 	SDWMODEL_SPACE_BASE = 0,
@@ -57,7 +58,29 @@ struct sdwmodel_response {
 };
 
 /*
+ * One byte of a peripheral's paged address space (an address of 0x8000 or
+ * more).  The space is sparse: an address that was never written reads as 0.
+ */
+struct sdwmodel_byte {
+	uint32_t address;
+	uint8_t value;
+};
+
+/*
  * One peripheral.  present is 0 for one that is not attached.
+ *
+ * The first 0x8000 addresses are the byte registers in regs (the control
+ * port registers among them); the paged address space is the sparse table.
+ * interrupt_mask is the set of interrupt sources the driver is expected to
+ * have enabled once it initialised the peripheral, not a register: the
+ * register is regs[0x41], which starts at 0 unless a test sets it.
+ * int1_sticky is a set of bits of the interrupt status register that come
+ * back after they were cleared.  fail_skip commands are let through before
+ * nak_count and silent_count start to apply.  ignore_number makes the
+ * peripheral accept a device number and not move to it.  reset_* describe a write that makes the
+ * peripheral reset: it leaves the bus gone_us after the write and returns
+ * back_us after it, at the default device number with its pages and bank
+ * back at their reset values.
  */
 struct sdwmodel_peripheral {
 	int present;
@@ -70,6 +93,23 @@ struct sdwmodel_peripheral {
 	unsigned silent_count;
 	int alert;
 	uint8_t *regs;
+	uint8_t int1_sticky;
+	unsigned fail_skip;
+	int ignore_number;
+	uint8_t bank;
+	unsigned page_writes;
+	unsigned reads;
+	unsigned writes;
+	struct sdwmodel_byte *paged;
+	size_t paged_count;
+	size_t paged_capacity;
+	int reset_armed;
+	uint32_t reset_address;
+	unsigned reset_gone_us;
+	unsigned reset_back_us;
+	int reset_pending;
+	uint64_t reset_gone_at_us;
+	uint64_t reset_back_at_us;
 };
 
 struct sdwmodel {
@@ -119,7 +159,16 @@ struct sdwmodel {
 	unsigned fifostat_reads;
 	unsigned spin_calls;
 	unsigned sleep_calls;
-	uint32_t command_words[256];
+	uint32_t command_words[SDWMODEL_COMMANDS_MAX];
+
+	/*
+	 * The manager's active bank, and what the bank switch does: a
+	 * broadcast write of the frame control register of the idle bank
+	 * switches both sides, unless bank_no_switch is set.
+	 */
+	unsigned mgr_bank;
+	int bank_no_switch;
+	unsigned bank_switches;
 };
 
 /*
@@ -259,6 +308,68 @@ sdwmodel_attach(
 	struct sdwmodel *model,
 	unsigned slot,
 	const uint8_t device_id[6]);
+
+/*
+ * Reads and sets a byte of a peripheral's address space without a command:
+ * the logical address is the register address below 0x8000, or the paged
+ * address above.  A word is four bytes, least significant first.
+ */
+void
+sdwmodel_peripheral_set_byte(
+	struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address,
+	uint8_t value);
+
+uint8_t
+sdwmodel_peripheral_get_byte(
+	const struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address);
+
+void
+sdwmodel_peripheral_set_word(
+	struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address,
+	uint32_t value);
+
+uint32_t
+sdwmodel_peripheral_get_word(
+	const struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address);
+
+/*
+ * Puts a peripheral back to what a bus reset leaves: the default device
+ * number, page registers at 0, bank 0 and the control port registers at
+ * their reset values.  The paged address space is kept.
+ */
+void
+sdwmodel_peripheral_reset(
+	struct sdwmodel *model,
+	unsigned slot);
+
+/*
+ * Makes a write to the paged or unpaged address reset the peripheral: it is
+ * gone from the bus gone_us of virtual time later and is back, reset, back_us
+ * later.
+ */
+void
+sdwmodel_peripheral_arm_reset(
+	struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address,
+	unsigned gone_us,
+	unsigned back_us);
+
+/*
+ * The number of writes a peripheral received to its two page registers.
+ */
+unsigned
+sdwmodel_peripheral_page_writes(
+	const struct sdwmodel *model,
+	unsigned slot);
 
 size_t
 sdwmodel_trace_count(

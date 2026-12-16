@@ -72,6 +72,38 @@ struct sdw_bus {
 	struct sdw_cdns *cdns;
 	const struct drv_ace_io *io;
 	struct sdw_bus_hooks hooks;
+
+	/* The frame the manager was started with, kept for the clock registers. */
+	struct sdw_bus_shape shape;
+
+	/* Nonzero from a successful start to the next stop. */
+	int started;
+
+	/* Counts the events that make a mirror of the data ports stale. */
+	unsigned epoch;
+
+	/*
+	 * Changes seen while refreshing the table that no service pass has
+	 * reported yet, one bit per device number.
+	 */
+	unsigned pending_attached;
+	unsigned pending_detached;
+	unsigned pending_alert;
+
+	/*
+	 * What the bus knows of each device number below the broadcast number:
+	 * its state, how many times it was enumerated, the page registers it
+	 * is known to hold (page_known is zero when they are unknown), and
+	 * how many commands in a row timed out.
+	 */
+	struct {
+		enum sdw_dev_state state;
+		unsigned generation;
+		int page_known;
+		uint8_t page1;
+		uint8_t page2;
+		unsigned timeouts;
+	} dev[SDW_DEV_BROADCAST];
 	/* fields: end */
 };
 
@@ -84,6 +116,14 @@ struct sdw_bus {
 struct sdw_bus_changes {
 	/* fields: begin */
 	unsigned reserved;
+
+	/*
+	 * One bit per device number: attached at the default number or
+	 * numbered, gone, or asking for service.
+	 */
+	unsigned attached;
+	unsigned detached;
+	unsigned alert;
 	/* fields: end */
 };
 

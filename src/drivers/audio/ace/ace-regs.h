@@ -445,4 +445,43 @@ enum ace_regs_limit {
 #define SDW_CDNS_IP_FIFO(word)		(0x80U + 0x04U * (word))
 #define SDW_CDNS_FIFO_WORDS		8U
 
+/*
+ * The registers of a SoundWire peripheral that the bus layer itself uses,
+ * and the limits of the peripheral's address space.  Their names begin
+ * SDW_PR_.
+ *
+ * Values referenced: Linux 7.1 include/linux/soundwire/sdw_registers.h
+ * (SDW_SCP_INT1, SDW_SCP_INTMASK1, SDW_SCP_INT1_PARITY,
+ * SDW_SCP_INT1_BUS_CLASH, SDW_SCP_INT1_IMPL_DEF, SDW_SCP_DEVNUMBER,
+ * SDW_SCP_ADDRPAGE1, SDW_SCP_ADDRPAGE2, SDW_SCP_BUS_CLOCK_BASE,
+ * SDW_SCP_BASE_CLOCK_19200000_HZ, SDW_SCP_BASE_CLOCK_24000000_HZ,
+ * SDW_SCP_BASE_CLOCK_24576000_HZ, SDW_SCP_BASE_CLOCK_22579200_HZ,
+ * SDW_SCP_BASE_CLOCK_32000000_HZ, SDW_SCP_DEVID_0, SDW_SCP_BUSCLOCK_SCALE_B0,
+ * SDW_SCP_BUSCLOCK_SCALE_B1, SDW_REG_NO_PAGE, SDW_REG_MAX) and Linux 7.1
+ * drivers/soundwire/bus.c (sdw_slave_get_scale_index).
+ */
+#define SDW_PR_INT1			0x40U
+#define SDW_PR_INT1_PARITY		0x01U
+#define SDW_PR_INT1_BUS_CLASH		0x02U
+#define SDW_PR_INT1_IMPL_DEF		0x04U
+#define SDW_PR_INTMASK1			0x41U
+#define SDW_PR_DEVNUMBER		0x46U
+#define SDW_PR_ADDRPAGE1		0x48U
+#define SDW_PR_ADDRPAGE2		0x49U
+#define SDW_PR_CLOCK_BASE		0x4DU
+#define SDW_PR_CLOCK_BASE_19200K	0x01U
+#define SDW_PR_CLOCK_BASE_24000K	0x02U
+#define SDW_PR_CLOCK_BASE_24576K	0x03U
+#define SDW_PR_CLOCK_BASE_22579K	0x04U
+#define SDW_PR_CLOCK_BASE_32000K	0x05U
+#define SDW_PR_DEVID_0			0x50U
+#define SDW_PR_DEVID_BYTES		6U
+#define SDW_PR_FRAMECTRL_B0		0x60U
+#define SDW_PR_FRAMECTRL_B1		0x70U
+#define SDW_PR_CLOCK_SCALE_B0		0x62U
+#define SDW_PR_CLOCK_SCALE_B1		0x72U
+#define SDW_PR_SCALE_INDEX_MAX		6U
+#define SDW_PR_ADDRESS_UNPAGED_END	0x00008000U
+#define SDW_PR_ADDRESS_END		0x48000000U
+
 #endif

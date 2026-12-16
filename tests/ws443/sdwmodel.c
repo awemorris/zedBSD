@@ -31,6 +31,10 @@ sdwmodel_free(
 	for (slot = 0; slot < SDWMODEL_PERIPHERALS; slot++) {
 		free(model->peripheral[slot].regs);
 		model->peripheral[slot].regs = NULL;
+		free(model->peripheral[slot].paged);
+		model->peripheral[slot].paged = NULL;
+		model->peripheral[slot].paged_count = 0;
+		model->peripheral[slot].paged_capacity = 0;
 	}
 	free(model->trace);
 	model->trace = NULL;
@@ -103,6 +107,9 @@ allowed(
 	return 0;
 }
 
+static void peripherals_progress(struct sdwmodel *model);
+static void peripherals_bus_reset(struct sdwmodel *model);
+
 /*
  * The manager's registers as the model knows them.  The values are written
  * out here once, apart from the driver's constants on purpose, so that a
@@ -120,6 +127,8 @@ allowed(
 #define M_B_SSP1		0x28U
 #define M_B_CLK0		0x30U
 #define M_B_CLK1		0x38U
+#define M_B_STAT		0x40U
+#define M_B_STAT_ACTIVE_BANK	0x00100000U
 #define M_B_INTSTAT		0x44U
 #define M_B_INTMASK		0x48U
 #define M_B_INT_RX_WL		0x00000004U
@@ -138,6 +147,17 @@ allowed(
 #define M_IP_CONTROL_WAKE_BLOCK	0x00000001U
 #define M_IP_FIFO		0x80U
 #define M_IP_FIFO_END		0xA8U
+
+/* The peripheral's control port registers, written out apart from the driver. */
+#define P_INT1			0x40U
+#define P_DEVNUMBER		0x46U
+#define P_PAGE1			0x48U
+#define P_PAGE2			0x49U
+#define P_FRAMECTRL_B0		0x60U
+#define P_FRAMECTRL_B1		0x70U
+#define P_INTMASK1		0x41U
+#define P_WIRE_PAGED		0x8000U
+#define P_WIRE_MASK		0x7FFFU
 
 #define STEP_SOFT		1U
 #define STEP_CLOCK		2U
@@ -307,6 +327,7 @@ progress(
 	uint64_t now;
 	uint32_t control;
 
+	peripherals_progress(model);
 	now = fake_clock_us();
 	if (model->update_pending && !model->update_stuck &&
 	    now >= model->update_done_us) {
@@ -357,6 +378,201 @@ slave_status(
 }
 
 /*
+ * The logical address a wire address stands for on a peripheral, given the
+ * page registers it holds now.
+ */
+static uint32_t
+logical_address(
+	const struct sdwmodel_peripheral *peripheral,
+	unsigned wire)
+{
+	if ((wire & P_WIRE_PAGED) == 0U)
+		return wire;
+	return ((uint32_t)peripheral->page1 << 23) |
+	       ((uint32_t)peripheral->page2 << 15) | (wire & P_WIRE_MASK);
+}
+
+static uint8_t
+byte_get(
+	const struct sdwmodel_peripheral *peripheral,
+	uint32_t address)
+{
+	size_t index;
+
+	if (address < P_WIRE_PAGED)
+		return peripheral->regs[address];
+	for (index = 0; index < peripheral->paged_count; index++) {
+		if (peripheral->paged[index].address == address)
+			return peripheral->paged[index].value;
+	}
+	return 0;
+}
+
+static void
+byte_put(
+	struct sdwmodel_peripheral *peripheral,
+	uint32_t address,
+	uint8_t value)
+{
+	struct sdwmodel_byte *grown;
+	size_t index;
+	size_t capacity;
+
+	if (address < P_WIRE_PAGED) {
+		peripheral->regs[address] = value;
+		return;
+	}
+	for (index = 0; index < peripheral->paged_count; index++) {
+		if (peripheral->paged[index].address == address) {
+			peripheral->paged[index].value = value;
+			return;
+		}
+	}
+	if (peripheral->paged_count == peripheral->paged_capacity) {
+		capacity = peripheral->paged_capacity == 0 ? 64 :
+		    peripheral->paged_capacity * 2;
+		grown = realloc(peripheral->paged, capacity * sizeof(*grown));
+		if (grown == NULL) {
+			fake_fail(__FILE__, __LINE__, "paged space out of memory");
+			return;
+		}
+		peripheral->paged = grown;
+		peripheral->paged_capacity = capacity;
+	}
+	peripheral->paged[peripheral->paged_count].address = address;
+	peripheral->paged[peripheral->paged_count].value = value;
+	peripheral->paged_count++;
+}
+
+/*
+ * What a bus reset does to a peripheral: it is at the default device number
+ * with its page registers at 0, bank 0 and the control port registers at
+ * their reset values.  The paged address space is kept.
+ */
+static void
+peripheral_reset_state(
+	struct sdwmodel_peripheral *peripheral)
+{
+	peripheral->device_number = 0;
+	peripheral->page1 = 0;
+	peripheral->page2 = 0;
+	peripheral->bank = 0;
+	if (peripheral->regs == NULL)
+		return;
+	peripheral->regs[P_INT1] = 0;
+	peripheral->regs[P_INTMASK1] = 0;
+	peripheral->regs[P_DEVNUMBER] = 0;
+	peripheral->regs[P_PAGE1] = 0;
+	peripheral->regs[P_PAGE2] = 0;
+}
+
+/*
+ * Lets time pass for the peripherals that were told to reset.
+ */
+static void
+peripherals_progress(
+	struct sdwmodel *model)
+{
+	struct sdwmodel_peripheral *peripheral;
+	unsigned slot;
+	uint64_t now;
+
+	now = fake_clock_us();
+	for (slot = 0; slot < SDWMODEL_PERIPHERALS; slot++) {
+		peripheral = &model->peripheral[slot];
+		if (!peripheral->reset_pending)
+			continue;
+		if (now >= peripheral->reset_back_at_us) {
+			peripheral->reset_pending = 0;
+			peripheral->present = 1;
+			peripheral_reset_state(peripheral);
+		} else if (now >= peripheral->reset_gone_at_us) {
+			peripheral->present = 0;
+		}
+	}
+}
+
+/*
+ * A link reset puts every peripheral back to the default device number.
+ */
+static void
+peripherals_bus_reset(
+	struct sdwmodel *model)
+{
+	unsigned slot;
+
+	model->mgr_bank = 0;
+	for (slot = 0; slot < SDWMODEL_PERIPHERALS; slot++) {
+		if (model->peripheral[slot].present)
+			peripheral_reset_state(&model->peripheral[slot]);
+	}
+}
+
+/*
+ * Runs one command on one peripheral.  Returns the response word, with
+ * *answered 0 when the peripheral gives no response at all.
+ */
+static uint32_t
+peripheral_command(
+	struct sdwmodel *model,
+	struct sdwmodel_peripheral *peripheral,
+	unsigned op,
+	unsigned dev,
+	unsigned wire,
+	uint8_t data,
+	int *answered)
+{
+	uint32_t logical;
+
+	*answered = 1;
+	if (peripheral->fail_skip != 0U) {
+		peripheral->fail_skip--;
+	} else if (peripheral->nak_count != 0U) {
+		peripheral->nak_count--;
+		return 2U;
+	} else if (peripheral->silent_count != 0U) {
+		peripheral->silent_count--;
+		*answered = 0;
+		return 0;
+	}
+
+	logical = logical_address(peripheral, wire);
+	if (op == 2U) {
+		peripheral->reads++;
+		return 1U | ((uint32_t)byte_get(peripheral, logical) << 8);
+	}
+
+	peripheral->writes++;
+	if (logical == P_DEVNUMBER && dev == 0U) {
+		if (!peripheral->ignore_number)
+			peripheral->device_number = data;
+		byte_put(peripheral, logical, data);
+	} else if (logical == P_INT1) {
+		/* The status bits clear when written with one. */
+		peripheral->regs[P_INT1] = (uint8_t)((peripheral->regs[P_INT1] & ~data) |
+						     peripheral->int1_sticky);
+	} else if (logical == P_PAGE1 || logical == P_PAGE2) {
+		peripheral->page_writes++;
+		if (logical == P_PAGE1)
+			peripheral->page1 = data;
+		else
+			peripheral->page2 = data;
+		byte_put(peripheral, logical, data);
+	} else {
+		if (!model->bank_no_switch &&
+		    wire == (peripheral->bank ? P_FRAMECTRL_B0 : P_FRAMECTRL_B1))
+			peripheral->bank ^= 1U;
+		byte_put(peripheral, logical, data);
+	}
+	if (peripheral->reset_armed && logical == peripheral->reset_address) {
+		peripheral->reset_pending = 1;
+		peripheral->reset_gone_at_us = fake_clock_us() + peripheral->reset_gone_us;
+		peripheral->reset_back_at_us = fake_clock_us() + peripheral->reset_back_us;
+	}
+	return 1U;
+}
+
+/*
  * Runs one command word on the peripherals and queues the response.
  */
 static void
@@ -371,9 +587,11 @@ execute(
 	unsigned address;
 	uint8_t data;
 	uint32_t response;
+	uint32_t peripheral_response;
 	uint64_t ready;
 	uint64_t now;
 	int matched;
+	int answered;
 
 	if (!model->running)
 		fake_fail(__FILE__, __LINE__, "command word before the manager "
@@ -389,10 +607,17 @@ execute(
 	if (op != 2U && op != 3U)
 		fake_fail(__FILE__, __LINE__, "command word with operation %u", op);
 
-	if (model->command_count < 256U)
+	if (model->command_count < SDWMODEL_COMMANDS_MAX)
 		model->command_words[model->command_count] = word;
 	model->command_count++;
 	model->words_written++;
+
+	/* A broadcast write of the idle bank's frame control switches the manager. */
+	if (dev == 15U && op == 3U && !model->bank_no_switch &&
+	    address == (model->mgr_bank ? P_FRAMECTRL_B0 : P_FRAMECTRL_B1)) {
+		model->mgr_bank ^= 1U;
+		model->bank_switches++;
+	}
 
 	response = 0;
 	matched = 0;
@@ -407,23 +632,10 @@ execute(
 			continue;
 		}
 		matched = 1;
-		if (peripheral->nak_count != 0U) {
-			peripheral->nak_count--;
-			response = 2U;
-			continue;
-		}
-		if (peripheral->silent_count != 0U) {
-			peripheral->silent_count--;
-			continue;
-		}
-		if (op == 3U) {
-			if (address == 0x46U && dev == 0U)
-				peripheral->device_number = data;
-			peripheral->regs[address] = data;
-			response = 1U;
-		} else {
-			response = 1U | ((uint32_t)peripheral->regs[address] << 8);
-		}
+		peripheral_response = peripheral_command(model, peripheral, op, dev,
+							 address, data, &answered);
+		if (answered)
+			response = peripheral_response;
 	}
 	if (dev == 15U) {
 		/* A broadcast is acknowledged by no one unless the test says so. */
@@ -467,6 +679,11 @@ cadence_read(
 	if (space == SDWMODEL_SPACE_BASE) {
 		if (offset == M_B_SLAVE_STAT)
 			return slave_status(model);
+		if (offset == M_B_STAT) {
+			/* The active bank follows the bank switches of the manager. */
+			return (reg_get(model, space, offset) & ~M_B_STAT_ACTIVE_BANK) |
+			       (model->mgr_bank ? M_B_STAT_ACTIVE_BANK : 0U);
+		}
 		if (offset == M_B_FIFOSTAT) {
 			/*
 			 * With ready_on_read set, the status shows no response
@@ -522,6 +739,8 @@ write_base(
 		} else if (old & M_B_CONTROL_HW_RST) {
 			startup_step(model, STEP_COMMIT_HW, STEPS_UPTO(STEP_HW_RST));
 			model->running = 1;
+			/* The link comes up from a reset: the peripherals start over. */
+			peripherals_bus_reset(model);
 		} else {
 			startup_step(model, STEP_COMMIT, BIT(STEP_SOFT) | BIT(STEP_CLOCK) |
 				     BIT(STEP_CMD_RST) | BIT(STEP_ACCEPT) |
@@ -880,7 +1099,7 @@ sdwmodel_command_word(
 	const struct sdwmodel *model,
 	unsigned index)
 {
-	return index < 256U ? model->command_words[index] : 0;
+	return index < SDWMODEL_COMMANDS_MAX ? model->command_words[index] : 0;
 }
 
 uint32_t
@@ -936,6 +1155,7 @@ sdwmodel_attach(
 		return;
 	}
 	free(model->peripheral[slot].regs);
+	free(model->peripheral[slot].paged);
 	memset(&model->peripheral[slot], 0, sizeof(model->peripheral[slot]));
 	model->peripheral[slot].present = 1;
 	memcpy(model->peripheral[slot].device_id, device_id, 6);
@@ -962,4 +1182,103 @@ sdwmodel_trace_at(
 	size_t index)
 {
 	return index < model->trace_count ? &model->trace[index] : NULL;
+}
+
+void
+sdwmodel_peripheral_set_byte(
+	struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address,
+	uint8_t value)
+{
+	if (slot >= SDWMODEL_PERIPHERALS || model->peripheral[slot].regs == NULL) {
+		fake_fail(__FILE__, __LINE__, "no peripheral in slot %u", slot);
+		return;
+	}
+	byte_put(&model->peripheral[slot], address, value);
+	if (address == P_PAGE1)
+		model->peripheral[slot].page1 = value;
+	if (address == P_PAGE2)
+		model->peripheral[slot].page2 = value;
+}
+
+uint8_t
+sdwmodel_peripheral_get_byte(
+	const struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address)
+{
+	if (slot >= SDWMODEL_PERIPHERALS || model->peripheral[slot].regs == NULL) {
+		fake_fail(__FILE__, __LINE__, "no peripheral in slot %u", slot);
+		return 0;
+	}
+	return byte_get(&model->peripheral[slot], address);
+}
+
+void
+sdwmodel_peripheral_set_word(
+	struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address,
+	uint32_t value)
+{
+	unsigned index;
+
+	for (index = 0; index < 4U; index++)
+		sdwmodel_peripheral_set_byte(model, slot, address + index,
+					     (uint8_t)((value >> (8U * index)) & 0xFFU));
+}
+
+uint32_t
+sdwmodel_peripheral_get_word(
+	const struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address)
+{
+	uint32_t value;
+	unsigned index;
+
+	value = 0;
+	for (index = 0; index < 4U; index++)
+		value |= (uint32_t)sdwmodel_peripheral_get_byte(model, slot,
+								address + index) << (8U * index);
+	return value;
+}
+
+void
+sdwmodel_peripheral_reset(
+	struct sdwmodel *model,
+	unsigned slot)
+{
+	if (slot >= SDWMODEL_PERIPHERALS || model->peripheral[slot].regs == NULL) {
+		fake_fail(__FILE__, __LINE__, "no peripheral in slot %u", slot);
+		return;
+	}
+	peripheral_reset_state(&model->peripheral[slot]);
+}
+
+void
+sdwmodel_peripheral_arm_reset(
+	struct sdwmodel *model,
+	unsigned slot,
+	uint32_t address,
+	unsigned gone_us,
+	unsigned back_us)
+{
+	if (slot >= SDWMODEL_PERIPHERALS || model->peripheral[slot].regs == NULL) {
+		fake_fail(__FILE__, __LINE__, "no peripheral in slot %u", slot);
+		return;
+	}
+	model->peripheral[slot].reset_armed = 1;
+	model->peripheral[slot].reset_address = address;
+	model->peripheral[slot].reset_gone_us = gone_us;
+	model->peripheral[slot].reset_back_us = back_us;
+}
+
+unsigned
+sdwmodel_peripheral_page_writes(
+	const struct sdwmodel *model,
+	unsigned slot)
+{
+	return slot < SDWMODEL_PERIPHERALS ? model->peripheral[slot].page_writes : 0;
 }
