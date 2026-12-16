@@ -48,13 +48,33 @@ max_dst_height)`: what the compositor's overlay plane can show for the client
 
 [API-PROVENANCE.md](API-PROVENANCE.md) records pinned
 upstream interface facts, hashes, selected scope, limitations and notices.
-Selected core descriptions are wl_display/registry/callback/region/buffer v1,
-wl_compositor/surface/output v4 and wl_seat/pointer/keyboard/touch v5 (wl_touch
-since WS079 p013). Selected
-xdg-shell descriptions are v1; their seat arguments are typed `struct wl_seat *`
-as upstream declares them. wl_shm, wl_subcompositor, server-created
-new_id events, a public server library and general typed callback FFI are
-outside this library's current scope.
+Selected core descriptions (the `*_interface` tables in `protocol.c`,
+`subsurface-protocol.c`, `touch-protocol.c` and `data-device-protocol.c`) are
+wl_display, wl_registry, wl_callback, wl_region, wl_buffer, wl_shm and
+wl_shm_pool, wl_subcompositor and wl_subsurface at v1; wl_compositor, wl_surface
+and wl_output at v4; wl_seat, wl_pointer, wl_keyboard and wl_touch at v5; and
+wl_data_device_manager, wl_data_source, wl_data_device and wl_data_offer at v3.
+The xdg-shell descriptions are xdg_wm_base and the xdg_surface and xdg_toplevel
+pair at v4, xdg_positioner and xdg_popup at v3; their seat arguments are typed
+`struct wl_seat *` as upstream declares them. The extension protocols the library
+also describes (primary selection, tablet, text input, input method, virtual
+keyboard, activation, content type, fractional scale, viewporter, and the
+zedBSD-original ones) are listed in [API-PROVENANCE.md](API-PROVENANCE.md).
+
+An object the server creates in an event (a `new_id` event argument, such as the
+wl_data_offer of wl_data_device.data_offer) is supported when the event's
+description names its interface; an event that names none, or an identity
+outside the server's range or already in use, is a protocol error.
+
+The library does not supply wl_egl_window (that is `libwayland-egl`), a public
+server library (the compositor has its own implementation and installs no
+server header), or libffi. A listener of an interface without a typed dispatch
+table here (wl_touch, the wl_data_* interfaces and the extension protocols, for
+example) is called through a generic path that passes each argument as one
+machine word, with at most 20 arguments per event. Typed dispatch exists for
+wl_registry, wl_callback, wl_shm, wl_buffer, wl_surface, wl_output, wl_seat,
+wl_pointer, wl_keyboard, the xdg_wm_base, xdg_surface, xdg_toplevel and xdg_popup
+objects, kl_gpu_buffer_v1 and the menu and titlebar interfaces.
 
 Input (WS031 p013) uses the upstream client API names, signatures, listener
 layouts and enum values: `wl_seat_get_pointer`/`get_keyboard`/`release`/
