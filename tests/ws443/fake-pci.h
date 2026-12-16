@@ -26,6 +26,9 @@
 #ifndef ACE_TEST_FAKE_PCI_H
 #define ACE_TEST_FAKE_PCI_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <drivers/pci/pci.h>
 
 /*
@@ -88,5 +91,50 @@ fake_pci_user_checkpoint(void);
  */
 int
 fake_pci_frozen(void);
+
+/*
+ * The PCI configuration space of the one function the tests use.
+ *
+ * It is 4096 bytes of plain memory behind drv_pci_device_config_read8,
+ * read16, read32, write8, write16 and write32.  Every access is traced.  An
+ * access that is misaligned for its width or ends beyond the space is a test
+ * failure.  fake_pci_reset() clears the space and the trace.
+ */
+#define FAKE_PCI_CONFIG_SIZE 4096U
+
+struct fake_pci_config_access {
+	unsigned write;
+	unsigned width;
+	unsigned offset;
+	uint32_t value;
+};
+
+void
+fake_pci_config_reset(void);
+
+void
+fake_pci_config_set32(
+	unsigned offset,
+	uint32_t value);
+
+uint32_t
+fake_pci_config_get32(
+	unsigned offset);
+
+/*
+ * Makes the nth next configuration access fail with the error (1 is the next
+ * access).  An nth of 0 turns the injection off.
+ */
+void
+fake_pci_config_fail_nth(
+	unsigned nth,
+	int error);
+
+size_t
+fake_pci_config_count(void);
+
+const struct fake_pci_config_access *
+fake_pci_config_at(
+	size_t index);
 
 #endif
