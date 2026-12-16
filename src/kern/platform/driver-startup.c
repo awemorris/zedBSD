@@ -244,11 +244,6 @@ kern_driver_startup_pci_devices(
 
 #endif
 
-#if CONFIG_DRIVER_PCI_ACE
-	if (drv_pci_ace_driver_register() != 0)
-		kern_logf("pci: ACE audio driver registration failed\n");
-
-#endif
 
 #if CONFIG_DRIVER_PCI_INTEL_WIFI
 	if (drv_pci_intel_wifi_driver_register() != 0)

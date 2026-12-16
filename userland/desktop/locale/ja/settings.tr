@@ -334,11 +334,13 @@ msg	The network could not do that ({1}).	ネットワーク操作を実行でき
 # userland/desktop/settings/network.c:705
 msg	Connected to {1}.	{1} に接続しました。
 # userland/desktop/settings/network.c:711
-msg	The key of {1} could not be saved, or the network not joined.	{1} のキーを保存できないか、ネットワークに参加できませんでした。
+msg	The Wi-Fi device failed while joining {1}. The key was not checked, and no key was saved.	{1} への接続中に Wi-Fi 機器が失敗しました。キーは確認されず、保存もされていません。
+msg	The key of {1} could not be saved.	{1} のキーを保存できませんでした。
 # userland/desktop/settings/network.c:714
 msg	{1} has no saved key.	{1} には保存されたキーがありません。
 # userland/desktop/settings/network.c:718
 msg	{1} did not accept the key. Check the key and try again.	{1} がキーを受け付けませんでした。キーを確認してやり直してください。
+msg	{1} did not accept the key. The saved key was removed; enter the key again.	{1} がキーを受け付けませんでした。保存していたキーを削除しました。キーを入力し直してください。
 # userland/desktop/settings/network.c:722
 msg	{1} is not in reach.	{1} が通信範囲外です。
 # userland/desktop/settings/network.c:726

@@ -11,8 +11,11 @@
  *
  * Every expected value is written from the rules, not from the function: a
  * step of the set-up moves LINK_UP to ENUMERATING to CODEC_IDENTIFIED to
- * SETUP_DONE1; a failed set-up ends in SETUP_FAILED; a failed restart is
- * tried again until the third failure, which ends in BROKEN; an interrupted
+ * SETUP_DONE1 to FW_ROOT to CODEC_BOOTED to STREAMS to PUBLISHED to AMPS to
+ * READY, and a rebuild or a recovery of the amplifier step ends in AMPS and
+ * then READY; a failed
+ * set-up ends in SETUP_FAILED; a failed restart is tried again until the
+ * third failure, which ends in BROKEN; an interrupted
  * job is taken up again from the state it left unless a stop, a suspend or
  * another job's request is waiting; and a bus reset is asked for whenever
  * the state after the link came up is not LINK_UP itself.
@@ -60,6 +63,41 @@ decide(
 	CHECK_EQ_INT(action.requests, 0);
 }
 
+/*
+ * Runs one decision for the recovery job, which depends on the record of
+ * the recovery as well.
+ */
+static void
+decide_recover(
+	enum ace_ctl_state state,
+	enum ace_ctl_state recover_from,
+	unsigned recover_attempt,
+	unsigned bus_reset_done,
+	enum ace_setup_event_kind kind,
+	enum ace_ctl_state next,
+	enum ace_setup_job next_job,
+	unsigned bus_reset)
+{
+	struct ace_setup_state now;
+	struct ace_setup_event event;
+	struct ace_setup_action action;
+
+	memset(&now, 0, sizeof(now));
+	memset(&event, 0, sizeof(event));
+	memset(&action, 0xAA, sizeof(action));
+	now.state = state;
+	now.job = ACE_JOB_RECOVER;
+	now.recover_from = recover_from;
+	now.recover_attempt = recover_attempt;
+	now.bus_reset_done = bus_reset_done;
+	event.kind = kind;
+	CHECK_EQ_INT(ace_setup_next(&now, &event, &action), 0);
+	CHECK_EQ_INT(action.next, next);
+	CHECK_EQ_INT(action.job, next_job);
+	CHECK_EQ_INT(action.bus_reset, bus_reset);
+	CHECK_EQ_INT(action.requests, 0);
+}
+
 static void
 test_stage_done(void)
 {
@@ -69,7 +107,23 @@ test_stage_done(void)
 	decide(ACE_STATE_ENUMERATING, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
 	       ACE_STATE_CODEC_IDENTIFIED, ACE_JOB_SETUP, 0);
 	decide(ACE_STATE_CODEC_IDENTIFIED, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
-	       ACE_STATE_SETUP_DONE1, ACE_JOB_NONE, 0);
+	       ACE_STATE_SETUP_DONE1, ACE_JOB_SETUP, 0);
+
+	/* The second stage follows without resting: boot, streams, publish. */
+	decide(ACE_STATE_SETUP_DONE1, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_FW_ROOT, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_FW_ROOT, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_CODEC_BOOTED, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_CODEC_BOOTED, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_STREAMS, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_STREAMS, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_PUBLISHED, ACE_JOB_SETUP, 0);
+
+	/* The amplifiers follow the publish without a point to stop at, and end the set-up. */
+	decide(ACE_STATE_PUBLISHED, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_AMPS, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_AMPS, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_READY, ACE_JOB_NONE, 0);
 
 	/* A restart that worked starts the set-up from the link. */
 	decide(ACE_STATE_RESTARTING, 0, ACE_JOB_RESTART, 1, ACE_SETUP_STAGE_DONE, 0,
@@ -79,9 +133,31 @@ test_stage_done(void)
 	decide(ACE_STATE_RESTARTING, 0, ACE_JOB_RESTART, 1, ACE_SETUP_STAGE_DONE,
 	       ACE_REQ_REBUILD, ACE_STATE_REBUILDING, ACE_JOB_REBUILD, 0);
 
-	/* A step of a job that has no step in this stage changes nothing. */
-	decide(ACE_STATE_READY, 0, ACE_JOB_RECOVER, 0, ACE_SETUP_STAGE_DONE, 0,
+	/* A rebuild that worked goes on to the amplifiers, which end it. */
+	decide(ACE_STATE_REBUILDING, 0, ACE_JOB_REBUILD, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_AMPS, ACE_JOB_NONE, 0);
+	decide(ACE_STATE_AMPS, 0, ACE_JOB_REBUILD, 0, ACE_SETUP_STAGE_DONE, 0,
 	       ACE_STATE_READY, ACE_JOB_NONE, 0);
+
+	/* A rebuild's step in any other state changes nothing. */
+	decide(ACE_STATE_READY, 0, ACE_JOB_REBUILD, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_READY, ACE_JOB_NONE, 0);
+
+	/* A recovery that worked returns to the state it started from. */
+	decide_recover(ACE_STATE_RECOVERING, ACE_STATE_PUBLISHED, 0, 0, ACE_SETUP_STAGE_DONE,
+		       ACE_STATE_PUBLISHED, ACE_JOB_NONE, 0);
+	decide_recover(ACE_STATE_RECOVERING, ACE_STATE_READY, 2, 1, ACE_SETUP_STAGE_DONE,
+		       ACE_STATE_READY, ACE_JOB_NONE, 0);
+	decide_recover(ACE_STATE_RECOVERING, ACE_STATE_AMPS, 1, 0, ACE_SETUP_STAGE_DONE,
+		       ACE_STATE_AMPS, ACE_JOB_NONE, 0);
+
+	/* The amplifier step of a recovery ends in READY, as every other. */
+	decide_recover(ACE_STATE_AMPS, ACE_STATE_AMPS, 1, 0, ACE_SETUP_STAGE_DONE,
+		       ACE_STATE_READY, ACE_JOB_NONE, 0);
+
+	/* A recovery's step outside RECOVERING changes nothing. */
+	decide_recover(ACE_STATE_READY, ACE_STATE_PUBLISHED, 0, 0, ACE_SETUP_STAGE_DONE,
+		       ACE_STATE_READY, ACE_JOB_NONE, 0);
 }
 
 static void
@@ -104,6 +180,36 @@ test_stage_failed(void)
 	/* The third failure gives up. */
 	decide(ACE_STATE_RESTARTING, 0, ACE_JOB_RESTART, 3, ACE_SETUP_STAGE_FAILED, 0,
 	       ACE_STATE_BROKEN, ACE_JOB_NONE, 0);
+
+	/* A failed rebuild is recovered, the recovery starting with a reset of the bus. */
+	decide(ACE_STATE_REBUILDING, 0, ACE_JOB_REBUILD, 0, ACE_SETUP_STAGE_FAILED, 0,
+	       ACE_STATE_RECOVERING, ACE_JOB_RECOVER, 1);
+}
+
+static void
+test_recover_failed(void)
+{
+	unsigned attempt;
+
+	/* The first and second failure look for the peripheral again, without a reset. */
+	for (attempt = 1; attempt < 3; attempt++)
+		decide_recover(ACE_STATE_RECOVERING, ACE_STATE_PUBLISHED, attempt, 0, ACE_SETUP_STAGE_FAILED,
+			       ACE_STATE_RECOVERING, ACE_JOB_RECOVER, 0);
+
+	/* The third failure asks for the bus to be reset. */
+	decide_recover(ACE_STATE_RECOVERING, ACE_STATE_PUBLISHED, 3, 0, ACE_SETUP_STAGE_FAILED,
+		       ACE_STATE_RECOVERING, ACE_JOB_RECOVER, 1);
+	decide_recover(ACE_STATE_RECOVERING, ACE_STATE_READY, 3, 0, ACE_SETUP_STAGE_FAILED,
+		       ACE_STATE_RECOVERING, ACE_JOB_RECOVER, 1);
+
+	/* A failure after the bus was reset gives up, whatever the count says. */
+	for (attempt = 0; attempt <= 3; attempt++)
+		decide_recover(ACE_STATE_RECOVERING, ACE_STATE_PUBLISHED, attempt, 1, ACE_SETUP_STAGE_FAILED,
+			       ACE_STATE_BROKEN, ACE_JOB_NONE, 0);
+
+	/* A cancelled recovery stays where it was. */
+	decide_recover(ACE_STATE_RECOVERING, ACE_STATE_PUBLISHED, 1, 0, ACE_SETUP_CANCELLED,
+		       ACE_STATE_RECOVERING, ACE_JOB_NONE, 0);
 }
 
 static void
@@ -272,6 +378,7 @@ main(void)
 	fake_kern_reset();
 	test_stage_done();
 	test_stage_failed();
+	test_recover_failed();
 	test_cancelled();
 	test_woke_jobs();
 	test_woke_blocked();

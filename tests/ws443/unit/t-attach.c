@@ -44,6 +44,7 @@
 #include "ace-internal.h"
 #include "ace-regs.h"
 #include "acpimodel.h"
+#include "ampmodel.h"
 #include "check.h"
 #include "fake-kern.h"
 #include "fake-pci.h"
@@ -98,6 +99,7 @@ static const uint8_t nhlt_table[89] = {
 /* The world: the function, the registers and the manager. */
 static struct drv_pci_device pci;
 static struct sdwmodel manager;
+static struct ampspi amp_spi;
 static uint8_t regs[BAR_SIZE];
 static pthread_mutex_t world_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t world_cond = PTHREAD_COND_INITIALIZER;
@@ -329,6 +331,31 @@ on_removal(
  * Builds the world: registers, manager, firmware properties, the function.
  * peripheral says whether the codec answers on the link.
  */
+/*
+ * Puts the two speaker amplifiers behind the codec's SPI master: the later
+ * revision of the supported part, with no firmware before a reset and
+ * firmware 3.4.4 after it.
+ */
+static void
+amps_install(void)
+{
+	struct ampspi_amp_config config;
+
+	memset(&config, 0, sizeof(config));
+	config.devid = 0x00035A56U;
+	config.revid = 0x000000B2U;
+	config.otpid = 0x00000005U;
+	config.protection_before = 0x00000001U;
+	config.fw_ver_after = 0x00030404U;
+	config.halo_before = 5;
+	config.halo_after = 3;
+	config.mbox_delay_us = 20000;
+	config.boot_delay_us = 60000;
+	ampspi_init(&amp_spi, &manager, 0);
+	ampspi_amp_setup(&amp_spi, 0, &config);
+	ampspi_amp_setup(&amp_spi, 1, &config);
+}
+
 static void
 world(
 	unsigned peripheral)
@@ -378,8 +405,10 @@ world(
 		sdwmodel_peripheral_set_word(&manager, 0, 0x3000, 0x00042A43U);
 		sdwmodel_peripheral_set_word(&manager, 0, 0x3004, 0x00000007U);
 		sdwmodel_peripheral_set_word(&manager, 0, 0xB02C, 0x00000003U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x114000, 0x00000102U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x101000, 0x00000002U);
+		sdwmodel_peripheral_set_word(&manager, 0, 0x114000, 0x00000512U);
+		sdwmodel_peripheral_set_word(&manager, 0, 0x11401C, 0x00000004U);
+		sdwmodel_peripheral_set_word(&manager, 0, 0x101000, 0x00000000U);
+		amps_install();
 	}
 	pthread_mutex_unlock(&world_mutex);
 
@@ -450,12 +479,48 @@ flags_now(void)
 	return ace_pci_flags(controller());
 }
 
+/* Waits until the worker has read what is plugged into the jack. */
+static int
+wait_jack(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	enum cs42l43_jack jack;
+	unsigned waited;
+
+	ctl = controller();
+	jack = CS42L43_PLUG_UNKNOWN;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->ctl_mutex);
+		jack = ctl->jack;
+		mutex_unlock(&ctl->ctl_mutex);
+		if (jack != CS42L43_PLUG_UNKNOWN)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
 /* Waits for the first job to finish on a world with a peripheral. */
 static void
 settle(void)
 {
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
+	CHECK(wait_jack(5000));
+}
+
+/*
+ * Waits for a resumed controller whose device node exists: the worker runs
+ * the rebuild, which finds the codec again, boots it and ends in the
+ * published state.
+ */
+static void
+settle_rebuild(void)
+{
+	CHECK(wait_log("ace: rebuild done in", 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
+	CHECK(wait_jack(5000));
 }
 
 static void
@@ -484,15 +549,25 @@ test_attach_full(void)
 	CHECK_EQ_INT(fake_log_count("ace: nhlt 2 endpoints\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: nhlt ep 0 link 2 dev 1 dir 1 vbus 0\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: nhlt ep 1 link 3 dev 4 dir 0 vbus 1\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: internal mic is a PCH DMIC; not supported without the DSP\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: link 1 left off (quirk 0x2)\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: link 2 left off (quirk 0x2)\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: link 3 left off (quirk 0x2)\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: link 0 up mclk 19200000 bus 19200000 row 50 col 8\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: attach done in "), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
-	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu rom fw 0x2001 bios 0 lock yes\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu patched fw 0x2105 bios 0 lock no\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: irq gis 0 cis 0 sdw 0\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: setup done in "), 1);
+
+	/* The two amplifiers were read before and after a reset, the firmware's list giving each its select. */
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 acpi type 0x3556 spi mask 0x100\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 acpi type 0x3556 spi mask 0x80000000\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 cs gpio devid 0x35a56 rev 0xb2 otp 0x5 secured no fw 0 missing 1\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 cs native devid 0x35a56 rev 0xb2 otp 0x5 secured no fw 0 missing 1\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 after reset fw 0x30404 missing 0 secured no state identified\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 after reset fw 0x30404 missing 0 secured no state identified\n"), 1);
+	CHECK_EQ_INT(fake_log_count("probe failed"), 0);
 
 	/* No interrupt arrived, so the worker watches the link itself. */
 	CHECK_EQ_INT(fake_log_count("ace: no link interrupt seen, polling the link\n"), 1);
@@ -882,11 +957,11 @@ test_suspend_resume(void)
 	/* The state of the first job is forgotten and the log shows the set-up again. */
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
-	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	settle_rebuild();
 	CHECK_EQ_INT(fake_log_count("sdw: link 0 up mclk 19200000 bus 19200000 row 50 col 8\n"), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
-	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu rom fw 0x2001 bios 0 lock yes\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu patched fw 0x2105 bios 0 lock no\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: setup done in"), 0);
 	CHECK_EQ_INT(fake_log_count("ace: resume deferred"), 0);
 	CHECK_EQ_U32(flags_now() & (ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP |
 				    ACE_FLAG_SUSPENDING | ACE_FLAG_QUIESCENT), ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP);
@@ -899,7 +974,7 @@ test_suspend_resume(void)
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
-	CHECK(wait_log("ace: setup done in", 5000));
+	settle_rebuild();
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -938,7 +1013,7 @@ test_suspend_busy(void)
 	pthread_cond_broadcast(&world_cond);
 	pthread_mutex_unlock(&world_mutex);
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -1071,8 +1146,7 @@ test_resume_failure(void)
 	CHECK_EQ_INT(fake_log_count("ace: resume deferred at controller-reset: 110\n"), 1);
 	CHECK(wait_log("ace: restart attempt 1: 110\n", 5000));
 	CHECK(wait_log("ace: restart attempt 2: 0\n", 5000));
-	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	settle_rebuild();
 	CHECK_EQ_INT(fake_log_count("ace: restart failed"), 0);
 	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
@@ -1305,7 +1379,7 @@ test_restart_attempts_per_resume(void)
 	A_SET(crst_stuck, 2);
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_log("ace: restart attempt 2: 0\n", 5000));
-	CHECK(wait_log("ace: setup done in", 5000));
+	settle_rebuild();
 
 	/* The next resume fails until it gives up: attempts 1, 2 and 3 are all made. */
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
@@ -1318,13 +1392,14 @@ test_restart_attempts_per_resume(void)
 	CHECK_EQ_INT(fake_log_count("ace: restart attempt 3: 110\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: restart failed at controller-reset: 110\n"), 1);
 
-	/* A broken controller can be suspended and resumed: the resume starts the set-up again. */
+	/* A broken controller can be suspended and resumed: the resume builds it again. */
 	A_SET(crst_stuck, 0);
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
-	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	settle_rebuild();
+	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
+	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu patched fw 0x2105 bios 0 lock no\n"), 1);
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -1436,7 +1511,7 @@ test_suspend_cancels_job(void)
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
 	world_free();

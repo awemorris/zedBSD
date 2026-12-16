@@ -224,6 +224,9 @@
 #define INTEL_WIFI_ASSOC_LINK_SLOT 0U
 #define INTEL_WIFI_ASSOC_PEER_SLOT 0U
 
+/* The firmware slot of the one channel context the driver uses. */
+#define INTEL_WIFI_ASSOC_PHY_CONTEXT_SLOT 0U
+
 /* The results of the association session. */
 enum intel_wifi_assoc_result {
 	INTEL_WIFI_ASSOC_OK = 0,
@@ -663,6 +666,32 @@ drv_intel_wifi_assoc_mac_power_encode_layout(
 	uint8_t *output,
 	size_t output_capacity,
 	size_t *length);
+
+/*
+ * Encodes the MAC power command (1/0xa9) in the layout the image speaks.
+ *
+ * Input: api (must not be NULL) whose mac_power_layout is 1 or 3 (0 is read
+ * as 1); dtim_period, beacon_interval_ms, output and output_capacity as for
+ * drv_intel_wifi_assoc_mac_power_encode_layout(); length and version (neither
+ * may be NULL).
+ * Output: OK with the command in output[0 .. *length) and the command's
+ * version in *version (the layout): 40 bytes and 1 under layout 1, 20 bytes
+ * and 3 under layout 3.  On error output, *length and *version are not
+ * written.
+ * Errors: those of drv_intel_wifi_assoc_mac_power_encode_layout(), and
+ * INTEL_WIFI_ASSOC_INVALID for NULL arguments.
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/mvm/power.c and
+ * mld/power.c (the command version follows the firmware's version table).
+ */
+int
+drv_intel_wifi_assoc_mac_power_request_build(
+	const struct intel_wifi_fw_api *api,
+	uint8_t dtim_period,
+	uint32_t beacon_interval_ms,
+	uint8_t *output,
+	size_t output_capacity,
+	size_t *length,
+	uint8_t *version);
 
 int
 drv_intel_wifi_assoc_mac_power_response_validate(

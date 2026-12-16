@@ -12,7 +12,7 @@
  * compositor serves them and libkeiland speaks them; both include this
  * header and neither the other's code (WS131 D4 (c)).
  *
- * kl_system_manager_v1 (a global, version 38; its objects are made at its version)
+ * kl_system_manager_v1 (a global, version 39; its objects are made at its version)
  *   request 0 destroy
  *   request 1 get_settings(new_id kl_system_settings_v1)
  *   request 2 get_network(new_id kl_system_network_v1)    (WS131 p010)
@@ -88,7 +88,13 @@
  *   included; another is answered busy.  query_details is no request of
  *   the daemon's: every object that asked hears the next reading.  A join
  *   (and save_key's join) is answered no_key, refused or unreachable for
- *   its own failures.  set_scanning is no request and has no answer: the
+ *   its own failures.  save_key keeps the key only when the join worked: it
+ *   is saved for the join (the automatic search does not use it yet), made
+ *   automatic once the join worked, and put back as it was (the earlier key,
+ *   or no key) once the join failed; a store that could not be written is
+ *   answered not_saved.  On an OS whose store cannot give an earlier key back (the wpa_supplicant backends) the earlier key
+ *   is not restored (the profile is removed).  A join of a saved network that is refused for its key (refused) also removes the saved key.
+ *   set_scanning is no request and has no answer: the
  *   compositor keeps the radios scanning while any object asked for it
  *   (or the system bar's menu is open), and a new scan comes as the
  *   access points and a scan_done; the object's going ends its asking, and
