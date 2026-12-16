@@ -66,7 +66,7 @@ mutate_wrapper() {
 	case $which in
 	fb) src=src/drivers/generic/fb-text.c; type="static int"; fn=text_putc_try ;;
 	pcat) src=src/drivers/platform/pcat/graphics/text.c; type="static int"; fn=text_putc_try ;;
-	pc98) src=src/drivers/platform/pc98/graphics/text.c; type="void"; fn=drv_pc98_text_putc_try ;;
+	pc98) src=src/drivers/platform/pc98/graphics/text.c; type="static int"; fn=text_putc_try ;;
 	esac
 	dir="$WORK/$id/$which"
 	mkdir -p "$dir"

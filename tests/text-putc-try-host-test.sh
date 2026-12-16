@@ -51,7 +51,7 @@ driver() {
 
 driver src/drivers/generic/fb-text.c TEST_FB "static int" text_putc_try
 driver src/drivers/platform/pcat/graphics/text.c TEST_PCAT "static int" text_putc_try
-driver src/drivers/platform/pc98/graphics/text.c TEST_PC98 "void" drv_pc98_text_putc_try
+driver src/drivers/platform/pc98/graphics/text.c TEST_PC98 "static int" text_putc_try
 
 body="$work/text-display.inc"
 cut_function src/kern/tty/text-display.c "void" kern_text_kernel_putc_try "$body"
