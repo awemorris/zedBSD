@@ -33,6 +33,10 @@
  */
 struct ace_fw_image {
 	/* fields: begin */
+	/* The bytes of the file, from the kernel allocator; NULL when empty. */
+	uint8_t *data;
+	/* The number of bytes in data. */
+	size_t size;
 	unsigned reserved;
 	/* fields: end */
 };
@@ -46,6 +50,20 @@ struct ace_fw_image {
  */
 struct cs35l56_fw_key {
 	/* fields: begin */
+	/* The subsystem identifier: the vendor in bits 31:16, the device below. */
+	uint32_t ssid;
+	/* The chip revision byte, for example 0xb0. */
+	unsigned rev;
+	/* Nonzero when the chip is in secured mode. */
+	unsigned secured;
+	/* Nonzero when a firmware already runs (the reinit path). */
+	unsigned reinit;
+	/* The version of the running firmware, 24 bits; used by the reinit path. */
+	uint32_t fw_version;
+	/* The speaker identifier, or a negative value when there is none. */
+	int speaker_id;
+	/* 0 for the left amplifier, 1 for the right. */
+	unsigned side;
 	unsigned reserved;
 	/* fields: end */
 };
