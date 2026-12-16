@@ -1546,10 +1546,10 @@ sched_clock_cpu(
 	 * A yield that was put off inside an interrupt (or while preemption
 	 * was held, and nothing took it up) is due now.
 	 */
-	if (!preempt && cpu->yield_due != 0u && cpu->preempt_count == 0u &&
-	    thread != NULL && thread->state == THREAD_RUNNING) {
+	if (cpu->yield_due != 0u && cpu->preempt_count == 0u) {
 		cpu->yield_due = 0;
-		preempt = 1;
+		if (thread != NULL && thread->state == THREAD_RUNNING)
+			preempt = 1;
 	}
 
 	/* Honour kern_preempt_disable(): defer the switch while preemption is off. */
