@@ -25,7 +25,8 @@
 
 /*
  * Tells the kernel's cause for an exception vector other than the access
- * error's, which the dispatch decodes further.
+ * error's, which the dispatch decodes further.  Traps 1 to 14 are illegal
+ * instructions and trap 15 is a breakpoint; trap 0 is left to the caller.
  */
 enum hal_trap_cause m68040_fault_cause(unsigned vector);
 
