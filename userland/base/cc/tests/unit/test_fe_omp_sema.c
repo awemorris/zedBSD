@@ -16,8 +16,9 @@
  * lexer again. Each rule has an accepted example and an erroneous one with
  * one error of its own.
  *
- * Cases to write, each with its expected values derived from the
- * specification or by hand (never from the compiler's output):
+ * Cases 1 to 16 are written; the R cases (the references of each
+ * construct) are not written yet.  Each has its expected values derived from
+ * the specification or by hand (never from the compiler's output):
  * 1. A _Thread_local variable read inside parallel is accepted; private(t)
  *    and shared(t) are errors (threadprivate).
  * 2. Variables declared inside the construct (automatic and static) get no
@@ -87,6 +88,774 @@
 #include "fe/fe_omp.h"
 #include "tests/unit/fe_testlib.h"
 
+
+/*
+ * The head of f.  The locals i, a, b, c, d, e, x, y and s are ints (the
+ * items of the first declaration, in that order); k and ka are const; v is
+ * a variable length array; dbl, ui, bl, cx, ptr, st and ar are the types
+ * the reduction cases name.
+ */
+#define PRELUDE "_Thread_local int t;\nextern int arr[];\nvoid g(void);\nvoid f(int n)\n{\nint i, a, b, c, d, e, x, y, s;\nconst int k = 1;\nconst int ka[2] = {1, 2};\nint v[n];\ndouble dbl;\nunsigned ui;\n_Bool bl;\n_Complex double cx;\nint *ptr;\nstruct S { int m; } st;\nint ar[4];\n"
+
+/* The end of f. */
+#define POSTLUDE "\n}\n"
+
+/* The loop every case that needs one uses. */
+#define LOOP "\nfor (i = 0; i < 8; i++) g();"
+
+/* The source of the case under construction; a longer one is a failure of the test itself. */
+static char source_text[8192];
+
+/*
+ * One translation unit of a case, parsed, with the body of f.
+ */
+struct sema_case {
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+};
+
+/*
+ * Builds "PRELUDE body POSTLUDE" as C17 with openmp on in both option
+ * structures before the first token is read, and parses it.  Returns 0, or
+ * -1 when the unit or the body is missing.
+ */
+static int
+open_case(
+	struct sema_case *scase,
+	const char *body)
+{
+	size_t length;
+	int status;
+
+	/* The text must fit the buffer. */
+	length = strlen(PRELUDE) + strlen(body) + strlen(POSTLUDE) + 1;
+	CHECK(length < sizeof(source_text));
+	if (length >= sizeof(source_text))
+		return -1;
+
+	strcpy(source_text, PRELUDE);
+	strcat(source_text, body);
+	strcat(source_text, POSTLUDE);
+
+	status = fe_test_open(&scase->unit, "x86_64", source_text, FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return -1;
+
+	/* The preprocessor reads its options when it scans, so they are set before the first token. */
+	scase->unit.options.standard = FE_STD_C17;
+	scase->unit.pp_options.standard = PP_STD_C17;
+	scase->unit.pp_options.openmp = 1;
+	scase->unit.options.openmp = 1;
+	fe_lexer_init(&scase->unit.ctx.lexer, scase->unit.pp, &scase->unit.ctx.arena, scase->unit.target, &scase->unit.options, &scase->unit.diag);
+
+	fe_test_parse(&scase->unit);
+	scase->body = fe_test_function_body(&scase->unit, "f");
+	CHECK(scase->body != NULL);
+	if (scase->body == NULL) {
+		fe_test_close(&scase->unit);
+		return -1;
+	}
+
+	/* Succeeded: the tree of f is ready. */
+	return 0;
+}
+
+/*
+ * Parses a case and checks the number of errors and, when text is given,
+ * that the diagnostics contain it.
+ */
+static void
+expect(
+	const char *body,
+	unsigned errors,
+	const char *text)
+{
+	struct sema_case scase;
+	int status;
+
+	status = open_case(&scase, body);
+	if (status != 0)
+		return;
+
+	CHECK_U64(fe_test_error_count(&scase.unit), errors);
+	if (text != NULL)
+		CHECK(fe_test_diag_contains(&scase.unit, text) != 0);
+
+	fe_test_close(&scase.unit);
+}
+
+/*
+ * Returns the construct of the number-th FE_S_OMP among the items of the
+ * body of f, or NULL.
+ */
+static struct fe_omp *
+nth_omp(
+	const struct fe_stmt *body,
+	unsigned number)
+{
+	unsigned index;
+
+	/* Counts the construct items. */
+	for (index = 0; index < body->item_count; index++) {
+		if (body->items[index]->kind != FE_S_OMP)
+			continue;
+
+		if (number == 0)
+			return body->items[index]->omp;
+
+		number--;
+	}
+
+	return NULL;
+}
+
+/*
+ * Returns the symbol of the index-th declarator of the first declaration of
+ * the body of f (i, a, b, c, d, e, x, y, s), or NULL.
+ */
+static struct fe_symbol *
+local_symbol(
+	const struct fe_stmt *body,
+	unsigned index)
+{
+	const struct fe_stmt *decl;
+
+	/* The first item declares the locals. */
+	if (body->item_count == 0)
+		return NULL;
+
+	decl = body->items[0];
+	if (decl->kind != FE_S_DECL || index >= decl->decl_count)
+		return NULL;
+
+	return decl->decls[index].symbol;
+}
+
+/*
+ * Returns the symbol an identifier expression names, through the
+ * conversions sema inserts, or NULL.
+ */
+static struct fe_symbol *
+ident_symbol(
+	const struct fe_expr *expr)
+{
+	/* Looks through the implicit conversions. */
+	while (expr != NULL && expr->kind == FE_E_CONVERT)
+		expr = expr->left;
+
+	if (expr == NULL || expr->kind != FE_E_IDENT)
+		return NULL;
+
+	return expr->symbol;
+}
+
+/*
+ * Returns the symbol the init "name = value" of a for statement assigns, or
+ * NULL.
+ */
+static struct fe_symbol *
+for_init_symbol(
+	const struct fe_stmt *stmt)
+{
+	/* Only a for statement with an expression init. */
+	if (stmt == NULL || stmt->kind != FE_S_FOR || stmt->expr == NULL || stmt->expr->kind != FE_E_ASSIGN)
+		return NULL;
+
+	return ident_symbol(stmt->expr->left);
+}
+
+/*
+ * Checks one binding of a leaf: its attribute, the variable, whether it has
+ * a copy, whether it is implicit and the reduction operator.
+ */
+static void
+check_binding(
+	const struct fe_omp *leaf,
+	unsigned index,
+	enum fe_omp_ds ds,
+	const struct fe_symbol *original,
+	int has_shadow,
+	int implicit,
+	int red_op)
+{
+	/* The binding must exist. */
+	CHECK(index < leaf->binding_count);
+	if (index >= leaf->binding_count)
+		return;
+
+	CHECK_U64(leaf->bindings[index].ds, ds);
+	CHECK(leaf->bindings[index].original == original);
+	CHECK_U64(leaf->bindings[index].shadow != NULL, has_shadow);
+	CHECK_U64(leaf->bindings[index].implicit, implicit);
+	CHECK_I64(leaf->bindings[index].red_op, red_op);
+}
+
+/*
+ * The cases 1 and 2: threadprivate variables, and variables declared inside
+ * the construct.
+ */
+static void
+test_predetermined(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	int status;
+
+	/* Expected from [OMP52] 5.1.1 (a threadprivate variable is predetermined): reading one is fine. */
+	expect("#pragma omp parallel\n{ t = 1; }", 0, NULL);
+
+	/* Expected from [OMP52] 5.4.2 to 5.5.8 (a threadprivate variable cannot be in a data-sharing clause): one error each, naming the clause. */
+	expect("#pragma omp parallel private(t)\n{ g(); }", 1, "'t' is threadprivate and cannot appear in a 'private' clause");
+	expect("#pragma omp parallel shared(t)\n{ g(); }", 1, "'t' is threadprivate and cannot appear in a 'shared' clause");
+	expect("#pragma omp parallel firstprivate(t)\n{ g(); }", 1, "'t' is threadprivate and cannot appear in a 'firstprivate' clause");
+	expect("#pragma omp for lastprivate(t)" LOOP, 1, "'t' is threadprivate and cannot appear in a 'lastprivate' clause");
+	expect("#pragma omp parallel reduction(+:t)\n{ g(); }", 1, "'t' is threadprivate and cannot appear in a 'reduction' clause");
+
+	/* Expected from [OMP52] 5.1.1 (variables declared in the construct are private if automatic, shared if static): neither is named by a clause, so the construct decides nothing. */
+	status = open_case(&scase, "#pragma omp parallel\n{ int yy; static int ss; yy = ss; }");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 0);
+			CHECK_U64(omp->own.count, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The case 3: the iteration variable.
+ */
+static void
+test_loop_variable(void)
+{
+	/* Expected from [OMP52] 5.1.1 (the iteration variable is private; only private and lastprivate may name it): these are accepted. */
+	expect("#pragma omp for private(i)" LOOP, 0, NULL);
+	expect("#pragma omp for lastprivate(i)" LOOP, 0, NULL);
+	expect("#pragma omp parallel for private(i)" LOOP, 0, NULL);
+	expect("#pragma omp parallel for lastprivate(i)" LOOP, 0, NULL);
+
+	/* Expected from [OMP52] 17.2 (shared goes to the parallel construct, which has no iteration variable): accepted. */
+	expect("#pragma omp parallel for shared(i)" LOOP, 0, NULL);
+
+	/* Expected from [OMP52] 5.1.1: firstprivate and reduction of the iteration variable are errors. */
+	expect("#pragma omp for firstprivate(i)" LOOP, 1, "the loop iteration variable 'i' cannot appear in a 'firstprivate' clause");
+	expect("#pragma omp for reduction(+:i)" LOOP, 1, "the loop iteration variable 'i' cannot appear in a 'reduction' clause");
+	expect("#pragma omp parallel for firstprivate(i)" LOOP, 1, "the loop iteration variable 'i' cannot appear in a 'firstprivate' clause");
+
+	/* Expected from [OMP52] 5.1.1: another variable in the clause is fine. */
+	expect("#pragma omp for firstprivate(x)" LOOP, 0, NULL);
+}
+
+/*
+ * The cases 4, 5 and 6: const, incomplete and variably modified types.
+ */
+static void
+test_types(void)
+{
+	/* Expected from [OMP52] 5.3 (a const variable cannot be in a copy clause; firstprivate may name it, as the copy is initialized, not assigned): accepted. */
+	expect("#pragma omp parallel firstprivate(k)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel firstprivate(ka)\n{ g(); }", 0, NULL);
+
+	/* Expected from [OMP52] 5.3: private, lastprivate and reduction of a const variable, and of an array of const elements, are errors. */
+	expect("#pragma omp parallel private(k)\n{ g(); }", 1, "'k' has a const-qualified type and cannot appear in a 'private' clause");
+	expect("#pragma omp for lastprivate(k)" LOOP, 1, "'k' has a const-qualified type and cannot appear in a 'lastprivate' clause");
+	expect("#pragma omp parallel reduction(+:k)\n{ g(); }", 1, "'k' has a const-qualified type and cannot appear in a 'reduction' clause");
+	expect("#pragma omp parallel private(ka)\n{ g(); }", 1, "'ka' has a const-qualified type and cannot appear in a 'private' clause");
+
+	/* Expected from [OMP52] 5.3 (the type of a list item cannot be incomplete): an array of unknown length. */
+	expect("#pragma omp parallel private(arr)\n{ g(); }", 1, "'arr' has an incomplete type and cannot appear in a 'private' clause");
+	expect("#pragma omp parallel firstprivate(arr)\n{ g(); }", 1, "'arr' has an incomplete type and cannot appear in a 'firstprivate' clause");
+
+	/* Expected from the C99 variable length array being outside the supported set: the error says so. */
+	expect("#pragma omp parallel private(v)\n{ g(); }", 1, "OpenMP clause 'private' with a variably modified type is not supported");
+	expect("#pragma omp parallel firstprivate(v)\n{ g(); }", 1, "OpenMP clause 'firstprivate' with a variably modified type is not supported");
+}
+
+/*
+ * The case 7: the reduction identifiers and the types they take.
+ */
+static void
+test_reduction_types(void)
+{
+	/* Expected from [OMP52] 5.5.5 (Table 5.1 and the restrictions): + - * | & && || on arithmetic types, & | ^ on integer types, max and min on real types. */
+	expect("#pragma omp parallel reduction(+: dbl)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(-: dbl)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(*: ui)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(&: ui)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(|: ui)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(^: ui)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(max: dbl)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(min: ui)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(&&: bl)\n{ g(); }", 0, NULL);
+	expect("#pragma omp parallel reduction(||: dbl)\n{ g(); }", 0, NULL);
+
+	/* Expected from [C17] 6.2.5p11 (complex types are floating types, so arithmetic) and [OMP52] 5.5.5: + takes a complex type. */
+	expect("#pragma omp parallel reduction(+: cx)\n{ g(); }", 0, NULL);
+
+	/* Expected from [OMP52] 5.5.5: & on a floating type, max on a complex type, + on a pointer and on a struct are errors. */
+	expect("#pragma omp parallel reduction(&: dbl)\n{ g(); }", 1, "reduction identifier '&' cannot be used with the type of 'dbl'");
+	expect("#pragma omp parallel reduction(|: dbl)\n{ g(); }", 1, "reduction identifier '|' cannot be used with the type of 'dbl'");
+	expect("#pragma omp parallel reduction(^: dbl)\n{ g(); }", 1, "reduction identifier '^' cannot be used with the type of 'dbl'");
+	expect("#pragma omp parallel reduction(max: cx)\n{ g(); }", 1, "reduction identifier 'max' cannot be used with the type of 'cx'");
+	expect("#pragma omp parallel reduction(min: cx)\n{ g(); }", 1, "reduction identifier 'min' cannot be used with the type of 'cx'");
+	expect("#pragma omp parallel reduction(+: ptr)\n{ g(); }", 1, "reduction identifier '+' cannot be used with the type of 'ptr'");
+	expect("#pragma omp parallel reduction(*: ptr)\n{ g(); }", 1, "reduction identifier '*' cannot be used with the type of 'ptr'");
+	expect("#pragma omp parallel reduction(-: st)\n{ g(); }", 1, "reduction identifier '-' cannot be used with the type of 'st'");
+	expect("#pragma omp parallel reduction(&&: st)\n{ g(); }", 1, "reduction identifier '&&' cannot be used with the type of 'st'");
+	expect("#pragma omp parallel reduction(||: ptr)\n{ g(); }", 1, "reduction identifier '||' cannot be used with the type of 'ptr'");
+	expect("#pragma omp parallel reduction(+: st)\n{ g(); }", 1, "reduction identifier '+' cannot be used with the type of 'st'");
+
+	/* An array is not supported by the front end. */
+	expect("#pragma omp parallel reduction(+: ar)\n{ g(); }", 1, "OpenMP clause 'reduction' with an array is not supported");
+}
+
+/*
+ * The case 8: a variable in two data-sharing clauses.
+ */
+static void
+test_duplicates(void)
+{
+	/* Expected from [OMP52] 5.4 (a list item can be in firstprivate and lastprivate together): accepted. */
+	expect("#pragma omp for firstprivate(x) lastprivate(x)" LOOP, 0, NULL);
+	expect("#pragma omp for lastprivate(x) firstprivate(x)" LOOP, 0, NULL);
+
+	/* Expected from [OMP52] 5.4 (a list item can be in only one other pair of clauses of a directive): one error for each. */
+	expect("#pragma omp parallel private(x) shared(x)\n{ g(); }", 1, "'x' appears in more than one data-sharing clause");
+	expect("#pragma omp parallel private(x, x)\n{ g(); }", 1, "'x' appears in more than one data-sharing clause");
+	expect("#pragma omp parallel for shared(x) firstprivate(x)" LOOP, 1, "'x' appears in more than one data-sharing clause");
+	expect("#pragma omp for private(x) firstprivate(x) lastprivate(x)" LOOP, 1, "'x' appears in more than one data-sharing clause");
+	expect("#pragma omp for firstprivate(x) lastprivate(x) private(x)" LOOP, 1, "'x' appears in more than one data-sharing clause");
+	expect("#pragma omp parallel firstprivate(x) firstprivate(x)\n{ g(); }", 1, "'x' appears in more than one data-sharing clause");
+
+	/* Expected from [OMP52] 5.4: two different variables are two errors, one each. */
+	expect("#pragma omp parallel private(x, y) shared(x, y)\n{ g(); }", 2, "'y' appears in more than one data-sharing clause");
+
+	/* Expected from [OMP52] 5.4: a variable in clauses of two different directives is fine. */
+	expect("#pragma omp parallel private(x)\n{\n#pragma omp for firstprivate(y)" LOOP "\n}", 0, NULL);
+}
+
+/*
+ * The cases 9 and 10: worksharing firstprivate and lastprivate.
+ */
+static void
+test_worksharing_copies(void)
+{
+	/* Expected from [OMP52] 5.4.4 and 5.4.5 (a variable that is private in the parallel region cannot be in a worksharing firstprivate or lastprivate): accepted when it is shared there, or when there is no parallel region. */
+	expect("#pragma omp parallel shared(x)\n{\n#pragma omp for firstprivate(x)" LOOP "\n}", 0, NULL);
+	expect("#pragma omp parallel\n{\n#pragma omp for firstprivate(x)" LOOP "\n}", 0, NULL);
+	expect("#pragma omp for firstprivate(x)" LOOP, 0, NULL);
+	expect("#pragma omp parallel shared(x)\n{\n#pragma omp for lastprivate(x)" LOOP "\n}", 0, NULL);
+	expect("#pragma omp for lastprivate(x)" LOOP, 0, NULL);
+	expect("#pragma omp parallel\n{\n#pragma omp sections lastprivate(x)\n{\n#pragma omp section\nx = 1;\n}\n}", 0, NULL);
+
+	/* A static variable declared in the region is shared, and one with linkage too. */
+	expect("#pragma omp parallel\n{\nstatic int sv;\n#pragma omp single firstprivate(sv)\ng();\n}", 0, NULL);
+	expect("#pragma omp parallel\n{\nextern int ev;\n#pragma omp single firstprivate(ev)\ng();\n}", 0, NULL);
+
+	/* The nearest parallel region decides: x is private in the outer region but shared in the inner one. */
+	expect("#pragma omp parallel private(x)\n{\n#pragma omp parallel shared(x)\n{\n#pragma omp for firstprivate(x)" LOOP "\n}\n}", 0, NULL);
+
+	/* private on a worksharing construct has no such restriction. */
+	expect("#pragma omp parallel private(x)\n{\n#pragma omp for private(x)" LOOP "\n}", 0, NULL);
+
+	/* Expected from [OMP52] 5.4.4: a variable private in the region (by private, firstprivate, default(private) or a declaration inside it) is an error. */
+	expect("#pragma omp parallel private(x)\n{\n#pragma omp for firstprivate(x)" LOOP "\n}", 1, "'x' is private in the enclosing parallel region and cannot appear in a 'firstprivate' clause");
+	expect("#pragma omp parallel firstprivate(x)\n{\n#pragma omp for firstprivate(x)" LOOP "\n}", 1, "'x' is private in the enclosing parallel region and cannot appear in a 'firstprivate' clause");
+	expect("#pragma omp parallel default(private)\n{\n#pragma omp single firstprivate(x)\ng();\n}", 1, "'x' is private in the enclosing parallel region and cannot appear in a 'firstprivate' clause");
+	expect("#pragma omp parallel\n{\nint z;\n#pragma omp single firstprivate(z)\ng();\n}", 1, "'z' is private in the enclosing parallel region and cannot appear in a 'firstprivate' clause");
+	expect("#pragma omp parallel private(x)\n{\n#pragma omp sections firstprivate(x)\n{\n#pragma omp section\ng();\n}\n}", 1, "'x' is private in the enclosing parallel region and cannot appear in a 'firstprivate' clause");
+	expect("#pragma omp parallel shared(x)\n{\n#pragma omp parallel private(x)\n{\n#pragma omp for firstprivate(x)" LOOP "\n}\n}", 1, "'x' is private in the enclosing parallel region and cannot appear in a 'firstprivate' clause");
+
+	/* Expected from [OMP52] 5.4.5: the same for lastprivate. */
+	expect("#pragma omp parallel private(x)\n{\n#pragma omp for lastprivate(x)" LOOP "\n}", 1, "'x' is private in the enclosing parallel region and cannot appear in a 'lastprivate' clause");
+	expect("#pragma omp parallel\n{\nint z;\n#pragma omp sections lastprivate(z)\n{\n#pragma omp section\nz = 1;\n}\n}", 1, "'z' is private in the enclosing parallel region and cannot appear in a 'lastprivate' clause");
+}
+
+/*
+ * The case 11: worksharing reduction.
+ */
+static void
+test_worksharing_reduction(void)
+{
+	/* Expected from [OMP52] 5.5.8 (a reduction variable of a worksharing construct must be shared in the parallel region): accepted when shared, implicitly or not, or orphaned. */
+	expect("#pragma omp parallel\n{\n#pragma omp for reduction(+:s)\nfor (i = 0; i < 8; i++) s += i;\n}", 0, NULL);
+	expect("#pragma omp parallel shared(s)\n{\n#pragma omp for reduction(+:s)\nfor (i = 0; i < 8; i++) s += i;\n}", 0, NULL);
+	expect("#pragma omp for reduction(+:s)\nfor (i = 0; i < 8; i++) s += i;", 0, NULL);
+
+	/* Expected from [OMP52] 5.5.8: private in the region is an error. */
+	expect("#pragma omp parallel private(s)\n{\n#pragma omp for reduction(+:s)\nfor (i = 0; i < 8; i++) s += i;\n}", 1, "'s' must be shared in the enclosing parallel region");
+	expect("#pragma omp parallel\n{\nint z;\n#pragma omp for reduction(+:z)\nfor (i = 0; i < 8; i++) z += i;\n}", 1, "'z' must be shared in the enclosing parallel region");
+	expect("#pragma omp parallel\n{\nint z;\n#pragma omp sections reduction(+:z)\n{\n#pragma omp section\nz += 1;\n}\n}", 1, "'z' must be shared in the enclosing parallel region");
+
+	/* Expected from [OMP52] 17.2: on a combined construct the reduction is on the for leaf, whose parallel leaf shares the variable: accepted. */
+	expect("#pragma omp parallel for reduction(+:s)\nfor (i = 0; i < 8; i++) s += i;", 0, NULL);
+	expect("#pragma omp parallel for lastprivate(c)" LOOP, 0, NULL);
+	expect("#pragma omp parallel for firstprivate(x)" LOOP, 0, NULL);
+	expect("#pragma omp parallel sections lastprivate(c)\n{\n#pragma omp section\nc = 1;\n}", 0, NULL);
+}
+
+/*
+ * The case 13: the bindings of a parallel construct.
+ */
+static void
+test_bindings(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	struct fe_symbol *shadow;
+	int status;
+
+	/* Expected from [OMP52] 5.4.2 to 5.5.8: one binding per listed variable, in the clauses' order. */
+	status = open_case(&scase, "#pragma omp parallel private(a) firstprivate(b) shared(c) reduction(+:d)\n{ g(); }");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 4);
+			check_binding(omp, 0, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 1), 1, 0, 0);
+			check_binding(omp, 1, FE_OMP_DS_FIRSTPRIVATE, local_symbol(scase.body, 2), 1, 0, 0);
+			check_binding(omp, 2, FE_OMP_DS_SHARED, local_symbol(scase.body, 3), 0, 0, 0);
+			check_binding(omp, 3, FE_OMP_DS_REDUCTION, local_symbol(scase.body, 4), 1, 0, FE_OMP_RED_ADD);
+			if (omp->binding_count == 4) {
+				CHECK(omp->bindings[0].shadow == omp->clauses[0].items[0].shadow);
+				CHECK(omp->bindings[1].shadow == omp->clauses[1].items[0].shadow);
+				CHECK(omp->bindings[3].shadow == omp->clauses[3].items[0].shadow);
+			}
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.5.5 (Table 5.1): the other operators are kept as the identifier. */
+	status = open_case(&scase, "#pragma omp parallel reduction(max: x) reduction(&&: y) reduction(-: s)\n{ g(); }");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 3);
+			check_binding(omp, 0, FE_OMP_DS_REDUCTION, local_symbol(scase.body, 6), 1, 0, FE_OMP_RED_MAX);
+			check_binding(omp, 1, FE_OMP_DS_REDUCTION, local_symbol(scase.body, 7), 1, 0, FE_OMP_RED_LAND);
+			check_binding(omp, 2, FE_OMP_DS_REDUCTION, local_symbol(scase.body, 8), 1, 0, FE_OMP_RED_SUB);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.4 and 5.4.5: one copy serves firstprivate and lastprivate, in either order, and the loop variable is private on its own. */
+	status = open_case(&scase, "#pragma omp for firstprivate(x) lastprivate(x)" LOOP);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 2);
+			check_binding(omp, 0, FE_OMP_DS_FIRSTLASTPRIVATE, local_symbol(scase.body, 6), 1, 0, 0);
+			shadow = for_init_symbol(omp->body);
+			CHECK(shadow != NULL);
+			check_binding(omp, 1, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 0), 1, 1, 0);
+			if (omp->binding_count == 2) {
+				CHECK(omp->bindings[1].shadow == shadow);
+				CHECK(omp->bindings[0].shadow == omp->clauses[0].items[0].shadow);
+			}
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = open_case(&scase, "#pragma omp for lastprivate(x) firstprivate(x)" LOOP);
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 2);
+			check_binding(omp, 0, FE_OMP_DS_FIRSTLASTPRIVATE, local_symbol(scase.body, 6), 1, 0, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1: a loop variable named by private(i) has the clause's binding, not an implicit one. */
+	status = open_case(&scase, "#pragma omp for private(i)" LOOP);
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 1);
+			check_binding(omp, 0, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 0), 1, 0, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 11.1 and 5.4.3: single and sections decide their private variables the same way, and a masked construct decides none. */
+	status = open_case(&scase, "#pragma omp single private(a)\ng();\n#pragma omp sections private(b)\n{\n#pragma omp section\ng();\n}\n#pragma omp masked\ng();");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 1);
+			check_binding(omp, 0, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 1), 1, 0, 0);
+		}
+
+		omp = nth_omp(scase.body, 1);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 1);
+			check_binding(omp, 0, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 2), 1, 0, 0);
+		}
+
+		omp = nth_omp(scase.body, 2);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 0);
+			CHECK(omp->bindings == NULL);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The case 15: the bindings the default clause makes.
+ */
+static void
+test_implicit_bindings(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	int status;
+
+	/* Expected from [OMP52] 5.1.1 and 5.4.1 (default(firstprivate)): y gets a copy that starts from the original, named by no clause. */
+	status = open_case(&scase, "#pragma omp parallel default(firstprivate)\n{ y = 1; }");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 1);
+			check_binding(omp, 0, FE_OMP_DS_FIRSTPRIVATE, local_symbol(scase.body, 7), 1, 1, 0);
+			if (omp->binding_count == 1)
+				CHECK(omp->bindings[0].shadow == omp->own.symbols[0]);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 (default(private)): a private copy; a variable in a clause keeps the clause's binding, and the rest are in the order the construct declared them. */
+	status = open_case(&scase, "#pragma omp parallel default(private) shared(b)\n{ y = a; s = 1; b = 2; }");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 4);
+			check_binding(omp, 0, FE_OMP_DS_SHARED, local_symbol(scase.body, 2), 0, 0, 0);
+			check_binding(omp, 1, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 7), 1, 1, 0);
+			check_binding(omp, 2, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 1), 1, 1, 0);
+			check_binding(omp, 3, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 8), 1, 1, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The bindings of the leaves of a combined construct.
+ */
+static void
+test_combined_bindings(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	struct fe_symbol *shadow;
+	int status;
+
+	/*
+	 * Expected from [OMP52] 17.2: the parallel leaf shares what the for leaf copies; the for
+	 * leaf has the copies in the clauses' order and the loop variable; the combined
+	 * construct itself decides nothing.
+	 */
+	status = open_case(&scase, "#pragma omp parallel for firstprivate(b) reduction(+:d) lastprivate(c) private(a) shared(e)" LOOP);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL && omp->split_outer != NULL && omp->split_inner != NULL) {
+			CHECK_U64(omp->binding_count, 0);
+			CHECK(omp->bindings == NULL);
+			CHECK_U64(omp->split_outer->binding_count, 4);
+			check_binding(omp->split_outer, 0, FE_OMP_DS_SHARED, local_symbol(scase.body, 5), 0, 0, 0);
+			check_binding(omp->split_outer, 1, FE_OMP_DS_SHARED, local_symbol(scase.body, 2), 0, 0, 0);
+			check_binding(omp->split_outer, 2, FE_OMP_DS_SHARED, local_symbol(scase.body, 4), 0, 0, 0);
+			check_binding(omp->split_outer, 3, FE_OMP_DS_SHARED, local_symbol(scase.body, 3), 0, 0, 0);
+			CHECK_U64(omp->split_inner->binding_count, 5);
+			check_binding(omp->split_inner, 0, FE_OMP_DS_FIRSTPRIVATE, local_symbol(scase.body, 2), 1, 0, 0);
+			check_binding(omp->split_inner, 1, FE_OMP_DS_REDUCTION, local_symbol(scase.body, 4), 1, 0, FE_OMP_RED_ADD);
+			check_binding(omp->split_inner, 2, FE_OMP_DS_LASTPRIVATE, local_symbol(scase.body, 3), 1, 0, 0);
+			check_binding(omp->split_inner, 3, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 1), 1, 0, 0);
+			check_binding(omp->split_inner, 4, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 0), 1, 1, 0);
+			shadow = for_init_symbol(omp->split_inner->body);
+			if (omp->split_inner->binding_count == 5)
+				CHECK(omp->split_inner->bindings[4].shadow == shadow);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 17.2: with parallel masked the parallel leaf copies the variable and masked decides none. */
+	status = open_case(&scase, "#pragma omp parallel masked private(a) firstprivate(b)\n{ g(); }");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL && omp->split_outer != NULL && omp->split_inner != NULL) {
+			CHECK_U64(omp->split_outer->binding_count, 2);
+			check_binding(omp->split_outer, 0, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 1), 1, 0, 0);
+			check_binding(omp->split_outer, 1, FE_OMP_DS_FIRSTPRIVATE, local_symbol(scase.body, 2), 1, 0, 0);
+			CHECK_U64(omp->split_inner->binding_count, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 and 17.2: the default clause belongs to the parallel leaf, so its copy is a binding there and not on the for leaf. */
+	status = open_case(&scase, "#pragma omp parallel for default(firstprivate)\nfor (i = 0; i < 8; i++) y = 1;");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL && omp->split_outer != NULL && omp->split_inner != NULL) {
+			CHECK_U64(omp->split_outer->binding_count, 1);
+			check_binding(omp->split_outer, 0, FE_OMP_DS_FIRSTPRIVATE, local_symbol(scase.body, 7), 1, 1, 0);
+			CHECK_U64(omp->split_inner->binding_count, 1);
+			check_binding(omp->split_inner, 0, FE_OMP_DS_PRIVATE, local_symbol(scase.body, 0), 1, 1, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 17.2 and 5.1.1: parallel sections splits the same way and has no iteration variable. */
+	status = open_case(&scase, "#pragma omp parallel sections lastprivate(c)\n{\n#pragma omp section\nc = 1;\n}");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL && omp->split_outer != NULL && omp->split_inner != NULL) {
+			CHECK_U64(omp->split_outer->binding_count, 1);
+			check_binding(omp->split_outer, 0, FE_OMP_DS_SHARED, local_symbol(scase.body, 3), 0, 0, 0);
+			CHECK_U64(omp->split_inner->binding_count, 1);
+			check_binding(omp->split_inner, 0, FE_OMP_DS_LASTPRIVATE, local_symbol(scase.body, 3), 1, 0, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The value fe_omp_sema returns: 0 for a construct without an error, -1
+ * with one.
+ */
+static void
+test_return_value(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	int status;
+	int result;
+
+	/* A construct that passed has 0. */
+	status = open_case(&scase, "#pragma omp parallel private(a)\n{ g(); }");
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, 0);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* One with an error in a clause has -1, and one with a duplicate has -1 even when its items are fine. */
+	status = open_case(&scase, "#pragma omp parallel private(k)\n{ g(); }");
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, -1);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = open_case(&scase, "#pragma omp parallel private(x) shared(x)\n{ g(); }");
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, -1);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* A combined construct is -1 when one of its leaves has an error. */
+	status = open_case(&scase, "#pragma omp parallel for firstprivate(i)" LOOP);
+	if (status == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			result = fe_omp_sema(&scase.unit.ctx, omp);
+			CHECK_I64(result, -1);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The case 16: after an error the next statements are read as usual.
+ */
+static void
+test_recovery(void)
+{
+	struct sema_case scase;
+	struct fe_omp *omp;
+	int status;
+
+	/* The error of the first construct does not stop the second one from being checked and bound. */
+	status = open_case(&scase, "#pragma omp parallel private(t)\n{ g(); }\nx = 3;\n#pragma omp parallel private(a)\n{ g(); }\n#pragma omp parallel private(k)\n{ g(); }");
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 2);
+		CHECK(fe_test_diag_contains(&scase.unit, "'t' is threadprivate") != 0);
+		CHECK(fe_test_diag_contains(&scase.unit, "'k' has a const-qualified type") != 0);
+		omp = nth_omp(scase.body, 1);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->binding_count, 1);
+			CHECK_U64(omp->bindings[0].ds, FE_OMP_DS_PRIVATE);
+		}
+
+		/* The first construct made no binding for the item with the error. */
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			CHECK_U64(omp->binding_count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+}
+
 /*
  * Runs the cases and reports the result.
  */
@@ -95,8 +864,18 @@ main(void)
 {
 	int status;
 
-	/* Counts the cases that are not written yet. */
-	CHECK_TODO();
+	test_predetermined();
+	test_loop_variable();
+	test_types();
+	test_reduction_types();
+	test_duplicates();
+	test_worksharing_copies();
+	test_worksharing_reduction();
+	test_bindings();
+	test_implicit_bindings();
+	test_combined_bindings();
+	test_return_value();
+	test_recovery();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_omp_sema");
