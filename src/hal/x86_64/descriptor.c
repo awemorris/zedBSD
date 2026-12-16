@@ -36,6 +36,7 @@ struct descriptor_state {
 	struct amd64_tss tss __attribute__((aligned(16)));
 	uint8_t double_fault_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
 	uint8_t nmi_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
+	uint8_t mce_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
 };
 
 typedef char amd64_tss_size_must_be_104[
@@ -76,14 +77,17 @@ amd64_descriptor_init(
 	state->gdt[6] = base >> 32;
 
 	/*
-	 * Provides IST1 for double faults and IST2 for NMIs, and disables the
-	 * I/O bitmap.  An NMI can arrive between SYSCALL and its stack switch,
-	 * while the stack pointer is still the user's.
+	 * Provides IST1 for double faults, IST2 for NMIs and IST3 for machine
+	 * checks, and disables the I/O bitmap.  An NMI or a machine check can
+	 * arrive between SYSCALL and its stack switch, while the stack pointer
+	 * is still the user's.
 	 */
 	state->tss.ist1 = (uintptr_t)state->double_fault_stack +
 	    sizeof(state->double_fault_stack);
 	state->tss.ist2 = (uintptr_t)state->nmi_stack +
 	    sizeof(state->nmi_stack);
+	state->tss.ist3 = (uintptr_t)state->mce_stack +
+	    sizeof(state->mce_stack);
 	state->tss.iomap_base = sizeof(state->tss);
 
 	/* Loads the completed GDT and its TSS descriptor. */

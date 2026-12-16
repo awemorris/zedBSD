@@ -36,6 +36,10 @@ amd64_int_classify(
 	if (vector == AMD64_INT_VECTOR_NMI)
 		return AMD64_INT_CLASS_NMI;
 
+	/* The machine check is its own class in either ring. */
+	if (vector == AMD64_INT_VECTOR_MCE)
+		return AMD64_INT_CLASS_MCE;
+
 	/* The other architectural exceptions. */
 	if (vector >= 0 && vector < AMD64_INT_EXCEPTION_COUNT)
 		return AMD64_INT_CLASS_FAULT;
@@ -96,4 +100,33 @@ amd64_int_returns_to_user(
 
 	/* Exceptions, system calls and the NMI have their own user-return handling. */
 	return 0;
+}
+
+/*
+ * Reports whether an entry taken in cs exchanges the GS base: a copy of the
+ * test the ordinary entry in trap.S makes (testb $3 on the saved code
+ * segment).  Any nonzero privilege level exchanges; the CPU only produces 0
+ * and 3 for the code segment of an entry, so the other values never occur.
+ */
+int
+amd64_entry_swaps_gs(
+	uint64_t cs)
+{
+	/* Only the privilege level of the code segment is read. */
+	return (cs & SELECTOR_PRIVILEGE_MASK) != 0;
+}
+
+/*
+ * Reports whether a GS base is the kernel's per-CPU state.
+ */
+int
+amd64_gs_base_is_kernel(
+	uint64_t gs_base)
+{
+	/*
+	 * The kernel's per-CPU states are in its image, in the upper half of
+	 * the address space; the only base a user program can load is zero,
+	 * since no write of the base is allowed to it.
+	 */
+	return (int64_t)gs_base < 0;
 }

@@ -11,6 +11,7 @@
 
 #include <hal/hal.h>
 #include "asm.h"
+#include "int-class.h"
 #include "percpu.h"
 
 static struct amd64_percpu cpu_states[AMD64_SMP_MAX_CPUS];
@@ -87,7 +88,23 @@ amd64_percpu_select(
 
 	/* Establishes the self-check before publishing the state pointer. */
 	cpu->self = cpu;
+
+	/*
+	 * The entry paths tell a kernel GS base from a user one by its sign,
+	 * which holds only for a state in the kernel's half of the address
+	 * space; a state anywhere else would be taken for the user's.
+	 */
+	if (!amd64_gs_base_is_kernel((uint64_t)(uintptr_t)cpu))
+		HAL_FATAL("amd64 per-CPU state is not in kernel space");
+
+	/*
+	 * Selects the state as the kernel's GS base and clears the base that
+	 * SWAPGS exchanges it with: that one is the user's GS base while the
+	 * kernel runs, which is zero because a user program can only load a
+	 * descriptor of base zero.  It also drops whatever firmware left there.
+	 */
 	asm_write_msr(AMD64_MSR_GS_BASE, (uint64_t)(uintptr_t)cpu);
+	asm_write_msr(AMD64_MSR_KERNEL_GS_BASE, 0);
 }
 
 /*

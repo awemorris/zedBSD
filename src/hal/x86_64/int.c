@@ -14,6 +14,7 @@
 #include "int.h"
 #include "bsp.h"
 #include "int-class.h"
+#include "mce.h"
 #include "nmi.h"
 #include "task.h"
 #include "irq.h"
@@ -87,11 +88,13 @@ prekern_amd64_int_init(
 	set_gate(3, 3, amd64_fault_table[3]);
 
 	/*
-	 * Selects the dedicated double-fault stack, and the NMI stack: an NMI
-	 * may arrive right after SYSCALL, before the kernel stack is loaded.
+	 * Selects the dedicated double-fault stack, the NMI stack and the
+	 * machine-check stack: an NMI or a machine check may arrive right after
+	 * SYSCALL, before the kernel stack is loaded.
 	 */
 	idt[8].ist = 1;
 	idt[2].ist = 2;
+	idt[18].ist = 3;
 
 	/* Installs the IRQ entry points (GSI 0..IRQ_MAX). */
 	for (index = 0; index <= IRQ_MAX; index++)
@@ -181,6 +184,15 @@ int_handler(
 		amd64_nmi_handle(frame);
 		return;
 	}
+
+	/*
+	 * A machine check has its own path whichever ring it hit, for the same
+	 * reasons: it reports the machine, not the program.  It never returns.
+	 */
+	if (class == AMD64_INT_CLASS_MCE) {
+		amd64_mce_handle(frame);
+		return;
+	}
 	user_interrupt = amd64_int_returns_to_user(class, frame->cs);
 
 	/*
@@ -267,6 +279,24 @@ int_handler(
 		frame->vector = INT_SYSCALL;
 }
 
+/*
+ * Stops the kernel after a fault on an instruction that returns to ring 3.
+ */
+void
+amd64_user_return_fault(
+	struct amd64_interrupt_frame *frame)
+{
+	/* Reports the fault; the return was to a state the kernel cannot resume. */
+	pcat_cons_output_fatal();
+	hal_printf(
+		"amd64 fault on return to user v=%u rip=%08X:%08X err=%08X\n",
+		(uint32_t)frame->vector,
+		(uint32_t)(frame->rip >> 32),
+		(uint32_t)frame->rip,
+		(uint32_t)frame->error_code);
+	HAL_FATAL("amd64 fault on return to user");
+}
+
 /* Installs one interrupt-gate descriptor. */
 static void
 set_gate(
@@ -309,6 +339,10 @@ handle_fault(
 	vector = (int)frame->vector;
 	if (vector == AMD64_INT_VECTOR_NMI)
 		HAL_FATAL("amd64 NMI reached the fault path");
+
+	/* Refuses the machine check likewise: it has its own path and stack. */
+	if (vector == AMD64_INT_VECTOR_MCE)
+		HAL_FATAL("amd64 machine check reached the fault path");
 
 	/* Decodes the page-fault address. */
 	if (vector == INT_PAGEFAULT)
@@ -383,7 +417,7 @@ handle_fault(
 		if (!guard_hit && vector == INT_DOUBLE_FAULT)
 			guard_hit = amd64_stack_guard_contains((uintptr_t)frame->rsp);
 		if (guard_hit) {
-			/* Bounds the console waits of the report (BUG-887). */
+			/* Bounds the console waits of the report. */
 			pcat_cons_output_fatal();
 			hal_printf("amd64 kernel stack overflow v=%u rip=%08X:%08X rsp=%08X:%08X cr2=%08X:%08X\n",
 				   (uint32_t)vector,
