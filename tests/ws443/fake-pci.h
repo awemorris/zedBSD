@@ -154,6 +154,8 @@ fake_pci_config_at(
 struct drv_pci_device {
 	uint16_t vendor;
 	uint16_t product;
+	uint16_t subvendor;
+	uint16_t subproduct;
 	uint32_t class_code;
 	struct drv_pci_address address;
 	struct drv_pci_bar bars[FAKE_PCI_BARS];

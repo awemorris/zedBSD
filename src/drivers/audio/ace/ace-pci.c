@@ -267,6 +267,8 @@ ace_pci_suspend(
 {
 	struct ace_controller *ctl;
 	enum ace_ctl_state state;
+	unsigned count;
+	unsigned index;
 	unsigned flags;
 	int error;
 
@@ -315,19 +317,42 @@ ace_pci_suspend(
 	ctl->resume_job = ACE_RESUME_SETUP;
 	if (ctl->published != 0U)
 		ctl->resume_job = ACE_RESUME_REBUILD;
-	ctl->amp_ready = 0;
 
 	/*
 	 * Puts the streams aside while the link and the codec still answer: a
-	 * running stream stalls, a prepared one is undone.  A stream whose DMA
-	 * does not stop breaks the controller, which the check below sees.
+	 * running stream stalls, a prepared one is undone, and the amplifiers
+	 * that play are paused.  A stream whose DMA does not stop breaks the
+	 * controller, which the check below sees.
 	 */
 	ace_audio_park(ctl, ACE_PARK_SUSPEND);
 
-	/* The codec is only reachable while the link is on. */
+	/* No amplifier serves audio until the rebuild sets it up again. */
+	ctl->amp_ready = 0;
+	ctl->amp_held = 0;
+
+	/* The amplifiers and the codec are only reachable while the link is on. */
 	flags = ace_pci_flags(ctl);
-	if ((flags & ACE_FLAG_LINK_ON) != 0U)
+	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
+		/* The amplifiers settle before the codec's clock that feeds them goes. */
+		count = ctl->acpi.sidecar_count;
+		if (count > 2U)
+			count = 2U;
+
+		for (index = 0;
+		     index < count;
+		     index++) {
+			mutex_lock(&ctl->amp_mutex);
+
+			error = cs35l56_suspend(&ctl->amp[index]);
+
+			mutex_unlock(&ctl->amp_mutex);
+
+			if (error != 0)
+				kern_logf("ace: amp %u suspend failed: %d\n", index, error);
+		}
+
 		cs42l43_power_off(&ctl->codec);
+	}
 
 	/* Stops the manager, the link and the controller. */
 	ace_pci_hw_down(ctl);

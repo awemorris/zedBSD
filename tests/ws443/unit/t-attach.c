@@ -484,7 +484,7 @@ static void
 settle(void)
 {
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
 }
 
 /*
@@ -496,7 +496,7 @@ static void
 settle_rebuild(void)
 {
 	CHECK(wait_log("ace: rebuild done in", 5000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
 }
 
 static void
@@ -988,7 +988,7 @@ test_suspend_busy(void)
 	pthread_cond_broadcast(&world_cond);
 	pthread_mutex_unlock(&world_mutex);
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -1486,7 +1486,7 @@ test_suspend_cancels_job(void)
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
 	world_free();

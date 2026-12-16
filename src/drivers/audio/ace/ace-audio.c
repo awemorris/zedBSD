@@ -29,6 +29,7 @@
 
 #include "ace-internal.h"
 #include "ace-regs.h"
+#include "cs42l43-regs.h"
 
 /*
  * The data interface of the manager that carries the playback stream, the
@@ -41,6 +42,22 @@
 #define ACE_AUDIO_PDI_PLAYBACK 2U
 #define ACE_AUDIO_CHANNELS 2U
 #define ACE_AUDIO_READY_MS 15000U
+
+/*
+ * How the amplifiers are paused when the data stops: not at all, waiting for
+ * the locks the pause needs, or without waiting for any of them (the way a
+ * reboot and a detach stop them).
+ */
+#define ACE_AUDIO_AMPS_KEEP 0U
+#define ACE_AUDIO_AMPS_PAUSE 1U
+#define ACE_AUDIO_AMPS_QUICK 2U
+
+/*
+ * The bits of the volume step code of the codec: the code is a 9-bit two's
+ * complement number of half decibels.
+ */
+#define ACE_AUDIO_STEP_SIGN 0x100
+#define ACE_AUDIO_STEP_RANGE 0x200
 
 /*
  * The format of the one stream the hardware takes: 16-bit stereo at 48 kHz.
@@ -64,11 +81,17 @@ static int audio_usable(struct ace_controller *ctl);
 static int audio_prepare_hw(struct ace_controller *ctl, unsigned dir, const struct drv_dma_buffer *ring, uint32_t fragment_bytes, uint32_t fragments, uint16_t format, uint32_t first_fragment);
 static void audio_unprepare(struct ace_controller *ctl, unsigned dir, unsigned ports);
 static int audio_run(struct ace_controller *ctl, unsigned dir);
-static int audio_halt(struct ace_controller *ctl, unsigned dir, unsigned floor, unsigned ports);
+static int audio_halt(struct ace_controller *ctl, unsigned dir, unsigned floor, unsigned ports, unsigned amps);
 static void audio_stuck(struct ace_controller *ctl, unsigned dir);
 static void audio_forget(struct ace_controller *ctl, unsigned dir);
 static int audio_restart(struct ace_controller *ctl, unsigned dir);
 static void audio_report_errors(struct ace_controller *ctl, unsigned dir);
+static unsigned audio_amp_count(const struct ace_controller *ctl);
+static int audio_amp_level(const struct ace_controller *ctl, unsigned side);
+static int audio_route_speaker(enum cs42l43_out out);
+static void audio_amps_volume(struct ace_controller *ctl);
+static void audio_amps_play(struct ace_controller *ctl);
+static void audio_amps_pause(struct ace_controller *ctl, unsigned amps);
 
 /*
  * The operations the framework calls.
@@ -192,9 +215,19 @@ ace_audio_park(
 	enum ace_park_reason why)
 {
 	const char *name;
+	unsigned amps;
 	unsigned dir;
 
 	ACE_ASSERT_HELD_VOID(&ctl->ctl_mutex);
+
+	/*
+	 * The amplifiers are paused, waiting for their locks, except when the
+	 * controller is being shut down or given up: then nobody may be made to
+	 * wait for a transfer that another thread has in flight.
+	 */
+	amps = ACE_AUDIO_AMPS_PAUSE;
+	if (why == ACE_PARK_BROKEN)
+		amps = ACE_AUDIO_AMPS_QUICK;
 
 	/* Names the reason for the log. */
 	name = "suspend";
@@ -212,7 +245,7 @@ ace_audio_park(
 
 		/* A running stream stops and waits to be restarted. */
 		if (ctl->dir[dir].state == ACE_STREAM_RUNNING) {
-			(void)audio_halt(ctl, dir, 1U, 1U);
+			(void)audio_halt(ctl, dir, 1U, 1U, amps);
 			audio_unprepare(ctl, dir, 0U);
 			ctl->dir[dir].state = ACE_STREAM_STALLED;
 		} else if (ctl->dir[dir].state == ACE_STREAM_PREPARED) {
@@ -254,6 +287,9 @@ ace_audio_unpark(
 /*
  * Chooses the output and the input again from the jack, the amplifier
  * readiness and the requests, and applies the change.
+ *
+ * Until the jack is watched the output is the headphone and the speaker
+ * together when an amplifier is ready, and the headphone alone otherwise.
  */
 int
 ace_audio_route_update(
@@ -266,13 +302,17 @@ ace_audio_route_update(
 	int usable;
 	int error;
 
-	/* Only the headphone output exists in this stage of the driver. */
-	out = CS42L43_OUT_HEADPHONE;
+	/* The input is not in use in this stage of the driver. */
 	in = CS42L43_IN_NONE;
 	changed = 0;
 	error = 0;
 
 	mutex_lock(&ctl->ctl_mutex);
+
+	/* The speaker joins the route while an amplifier can play. */
+	out = CS42L43_OUT_HEADPHONE;
+	if (ctl->amp_ready != 0U)
+		out = CS42L43_OUT_BOTH;
 
 	/* The hardware can take a route only while the controller serves audio. */
 	usable = audio_usable(ctl);
@@ -280,6 +320,11 @@ ace_audio_route_update(
 	/* Writes the route when it differs from the one the codec holds. */
 	if (usable != 0 && (ctl->route_out != out || ctl->route_in != in)) {
 		changed = 1;
+
+		/* An amplifier stops before the data that feeds it goes away. */
+		if (audio_route_speaker(ctl->route_out) != 0 && audio_route_speaker(out) == 0)
+			audio_amps_pause(ctl, ACE_AUDIO_AMPS_PAUSE);
+
 		error = cs42l43_route_set(&ctl->codec, out, in, cancel);
 		if (error == 0) {
 			ctl->route_out = out;
@@ -287,6 +332,8 @@ ace_audio_route_update(
 
 			/* The codec comes up with the volume the mixer holds. */
 			error = cs42l43_volume_set(&ctl->codec, &ctl->volume[0]);
+			if (error == 0 && audio_route_speaker(out) != 0)
+				audio_amps_volume(ctl);
 		}
 	}
 
@@ -296,9 +343,16 @@ ace_audio_route_update(
 	 */
 	if (usable != 0 && error == 0 && ctl->volume_dirty[0] != 0U) {
 		error = cs42l43_volume_set(&ctl->codec, &ctl->volume[0]);
-		if (error == 0)
+		if (error == 0) {
 			ctl->volume_dirty[0] = 0;
+			if (audio_route_speaker(ctl->route_out) != 0)
+				audio_amps_volume(ctl);
+		}
 	}
+
+	/* An amplifier that became ready while the stream runs starts to play. */
+	if (usable != 0 && error == 0 && ctl->dir[0].state == ACE_STREAM_RUNNING && audio_route_speaker(ctl->route_out) != 0)
+		audio_amps_play(ctl);
 
 	mutex_unlock(&ctl->ctl_mutex);
 
@@ -435,10 +489,13 @@ audio_start(
 	/* Waits until the controller serves audio and the stream is prepared. */
 	error = ace_setup_wait_ready(ctl, 0, ACE_READY_START, ACE_AUDIO_READY_MS);
 	if (error == 0) {
+		/* A new start gives an amplifier that a protection event paused another try. */
+		ctl->amp_held = 0;
+
 		error = audio_run(ctl, 0);
 		if (error != 0) {
 			/* Puts back the start, then the prepare, before failing. */
-			(void)audio_halt(ctl, 0, 0U, 0U);
+			(void)audio_halt(ctl, 0, 0U, 0U, ACE_AUDIO_AMPS_PAUSE);
 		}
 	}
 
@@ -500,7 +557,7 @@ audio_stop(
 		dir->state = ACE_STREAM_IDLE;
 	} else if (dir->state == ACE_STREAM_RUNNING) {
 		/* Stops the data, then gives back what prepare took. */
-		(void)audio_halt(ctl, 0, 0U, 1U);
+		(void)audio_halt(ctl, 0, 0U, 1U, ACE_AUDIO_AMPS_PAUSE);
 		audio_unprepare(ctl, 0, 0U);
 		audio_report_errors(ctl, 0);
 		audio_forget(ctl, 0);
@@ -590,6 +647,10 @@ audio_set_volume(
 	if (error == 0) {
 		ctl->volume[0] = *volume;
 		ctl->volume_dirty[0] = usable == 0 ? 1U : 0U;
+
+		/* The amplifiers follow the level when the speaker is routed. */
+		if (usable != 0 && audio_route_speaker(ctl->route_out) != 0)
+			audio_amps_volume(ctl);
 	}
 
 	mutex_unlock(&ctl->ctl_mutex);
@@ -783,6 +844,14 @@ audio_run(
 	if (error != 0)
 		return error;
 
+	/*
+	 * The amplifiers play once the data reaches them.  One that cannot play
+	 * is left out of the route; the headphone goes on and the start does
+	 * not fail.
+	 */
+	if (audio_route_speaker(ctl->route_out) != 0)
+		audio_amps_play(ctl);
+
 	/* Succeeded: the data flows. */
 	return 0;
 }
@@ -793,16 +862,18 @@ audio_run(
  *
  * The caller holds ctl_mutex.  floor is nonzero to freeze the position at
  * the fragment the framework counted, 0 to freeze it at the start of the
- * ring.  ports is nonzero to release the data ports too.  Returns the
- * error of stopping the DMA; a DMA that cannot be stopped holds the whole
- * controller in reset and moves the controller to BROKEN.
+ * ring.  ports is nonzero to release the data ports too.  amps says how the
+ * amplifiers that play are paused before the data stops (ACE_AUDIO_AMPS_*).
+ * Returns the error of stopping the DMA; a DMA that cannot be stopped holds
+ * the whole controller in reset and moves the controller to BROKEN.
  */
 static int
 audio_halt(
 	struct ace_controller *ctl,
 	unsigned dir,
 	unsigned floor,
-	unsigned ports)
+	unsigned ports,
+	unsigned amps)
 {
 	struct ace_stream *hda;
 	unsigned long irq_flags;
@@ -815,8 +886,12 @@ audio_halt(
 	bit = (uint32_t)1U << hda->index;
 	flags = ace_pci_flags(ctl);
 
-	/* The codec and the data ports need the link. */
+	/* The codec, the amplifiers behind it and the data ports need the link. */
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
+		/* The amplifiers stop first, so they do not play what the mute cuts off. */
+		if (amps != ACE_AUDIO_AMPS_KEEP)
+			audio_amps_pause(ctl, amps);
+
 		error = cs42l43_mute(&ctl->codec, 1);
 		if (error != 0)
 			kern_logf("ace: mute failed: %d\n", error);
@@ -953,7 +1028,7 @@ audio_restart(
 
 	/* Puts back the start and the prepare, and stays stalled. */
 	if (error != 0) {
-		(void)audio_halt(ctl, dir, 1U, 0U);
+		(void)audio_halt(ctl, dir, 1U, 0U, ACE_AUDIO_AMPS_PAUSE);
 		audio_unprepare(ctl, dir, 1U);
 
 		return error;
@@ -990,4 +1065,204 @@ audio_report_errors(
 	/* Says nothing when the stream ran cleanly. */
 	if (errors != 0U)
 		kern_logf("ace: stream %u errors %u\n", ctl->dir[dir].hda->index, errors);
+}
+
+/*
+ * Tells how many amplifiers the machine has: the ones its firmware lists,
+ * at most the two the controller carries.
+ */
+static unsigned
+audio_amp_count(
+	const struct ace_controller *ctl)
+{
+	unsigned count;
+
+	count = ctl->acpi.sidecar_count;
+	if (count > 2U)
+		count = 2U;
+
+	/* The number of amplifiers. */
+	return count;
+}
+
+/*
+ * Tells whether an output reaches the speaker.
+ */
+static int
+audio_route_speaker(
+	enum cs42l43_out out)
+{
+	/* The speaker alone and the speaker with the headphone both reach it. */
+	if (out == CS42L43_OUT_SPEAKER || out == CS42L43_OUT_BOTH)
+		return 1;
+
+	/* The other outputs do not. */
+	return 0;
+}
+
+/*
+ * Works out the level of the amplifier on one side, in quarter decibels,
+ * from the mixer's volume.
+ *
+ * The codec turns a percentage into a 9-bit step of half decibels with the
+ * speaker's limit of 0 dB applied; the amplifier takes the same level in
+ * quarter decibels.
+ *
+ * The caller holds ctl_mutex.
+ */
+static int
+audio_amp_level(
+	const struct ace_controller *ctl,
+	unsigned side)
+{
+	uint32_t code;
+	unsigned percent;
+	int step;
+	int error;
+
+	/* The left amplifier follows the left channel, the right one the right. */
+	percent = ctl->volume[0].left;
+	if (side != 0U)
+		percent = ctl->volume[0].right;
+
+	error = cs42l43_volume_code(CS42L43_OUT_SPEAKER, percent, &code);
+	if (error != 0)
+		return 0;
+
+	/* The step is a 9-bit signed number. */
+	step = (int)(code & CS42L43_HPPATHVOL_STEP_MASK);
+	if (step >= ACE_AUDIO_STEP_SIGN)
+		step -= ACE_AUDIO_STEP_RANGE;
+
+	/* One step is half a decibel, which is two quarter decibels. */
+	return 2 * step;
+}
+
+/*
+ * Gives the amplifiers that are ready the level of the mixer.
+ *
+ * The caller holds ctl_mutex.  A failure is logged; the amplifier keeps
+ * the level it had.
+ */
+static void
+audio_amps_volume(
+	struct ace_controller *ctl)
+{
+	unsigned count;
+	unsigned index;
+	int error;
+
+	count = audio_amp_count(ctl);
+	for (index = 0; index < count; index++) {
+		/* An amplifier that is not ready is not touched. */
+		if ((ctl->amp_ready & (1U << index)) == 0U)
+			continue;
+
+		mutex_lock(&ctl->amp_mutex);
+
+		error = cs35l56_volume_set(&ctl->amp[index], audio_amp_level(ctl, index));
+
+		mutex_unlock(&ctl->amp_mutex);
+
+		if (error != 0)
+			kern_logf("ace: amp %u volume failed: %d\n", index, error);
+	}
+}
+
+/*
+ * Starts the amplifiers that are ready and have not been paused by a
+ * protection event since the start.
+ *
+ * The caller holds ctl_mutex.  An amplifier that cannot start is failed and
+ * leaves the route; the worker is asked to look again so the route follows.
+ */
+static void
+audio_amps_play(
+	struct ace_controller *ctl)
+{
+	struct cs35l56 *amp;
+	unsigned count;
+	unsigned index;
+	int error;
+
+	count = audio_amp_count(ctl);
+	for (index = 0; index < count; index++) {
+		/* An amplifier that is not ready, or that a protection event paused, stays quiet. */
+		if ((ctl->amp_ready & (1U << index)) == 0U)
+			continue;
+		if ((ctl->amp_held & (1U << index)) != 0U)
+			continue;
+
+		amp = &ctl->amp[index];
+
+		mutex_lock(&ctl->amp_mutex);
+
+		/* Only one that is ready to play and does not play yet starts. */
+		if (amp->state != CS35L56_READY) {
+			mutex_unlock(&ctl->amp_mutex);
+
+			continue;
+		}
+
+		error = cs35l56_volume_set(amp, audio_amp_level(ctl, index));
+		if (error == 0)
+			error = cs35l56_play(amp);
+
+		/* One that does not play is given up. */
+		if (error != 0) {
+			kern_logf("ace: amp %u play failed: %d\n", index, error);
+
+			amp->state = CS35L56_FAILED;
+			ctl->amp_ready &= ~(1U << index);
+		}
+
+		mutex_unlock(&ctl->amp_mutex);
+
+		if (error != 0)
+			ace_setup_request(ctl, 0);
+	}
+}
+
+/*
+ * Pauses the amplifiers that play.
+ *
+ * The caller holds ctl_mutex.  amps is ACE_AUDIO_AMPS_PAUSE to wait for the
+ * locks, ACE_AUDIO_AMPS_QUICK to do nothing for an amplifier whose locks are
+ * not free.  A failure is logged; the amplifier is paused as far as the
+ * hardware answers.
+ */
+static void
+audio_amps_pause(
+	struct ace_controller *ctl,
+	unsigned amps)
+{
+	unsigned count;
+	unsigned index;
+	int error;
+
+	count = audio_amp_count(ctl);
+	for (index = 0; index < count; index++) {
+		/* An amplifier that is not ready never played, and one being set up must not be waited for. */
+		if ((ctl->amp_ready & (1U << index)) == 0U)
+			continue;
+
+		/* A quick pause takes no lock it has to wait for. */
+		if (amps == ACE_AUDIO_AMPS_QUICK) {
+			if (mutex_trylock(&ctl->amp_mutex) == 0)
+				continue;
+
+			error = cs35l56_shutdown(&ctl->amp[index]);
+		} else {
+			mutex_lock(&ctl->amp_mutex);
+
+			error = 0;
+			if (ctl->amp[index].state == CS35L56_PLAYING)
+				error = cs35l56_pause(&ctl->amp[index]);
+		}
+
+		mutex_unlock(&ctl->amp_mutex);
+
+		if (error != 0)
+			kern_logf("ace: amp %u pause failed: %d\n", index, error);
+	}
 }

@@ -562,7 +562,7 @@ up(void)
 	world();
 	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
 }
 
 /* Detaches and checks what must hold at the end of every test. */
@@ -1685,7 +1685,7 @@ test_publish_withdraw(void)
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), EBUSY);
 	CHECK_EQ_INT(fake_log_count("ace: detach busy: unregister\n"), 1);
 	CHECK_EQ_U32(ace_pci_flags(ctl) & ACE_FLAG_DETACHING, 0);
-	CHECK_EQ_INT(state_now(), ACE_STATE_PUBLISHED);
+	CHECK_EQ_INT(state_now(), ACE_STATE_READY);
 	CHECK(ctl->irq_audio != NULL);
 	hw_fragment();
 	CHECK_EQ_U32(fake_audio_interrupts(0), 1);
@@ -1706,7 +1706,7 @@ test_stop_by_reset(void)
 	sim.hold_run = 0;
 	snap(&s);
 	CHECK_EQ_INT(s.state, ACE_STREAM_IDLE);
-	CHECK_EQ_INT(s.ctl_state, ACE_STATE_PUBLISHED);
+	CHECK_EQ_INT(s.ctl_state, ACE_STATE_READY);
 	CHECK_EQ_U32(reg8(STREAM_CTL) & CTL_RUN, 0);
 	CHECK_EQ_INT(fake_log_count("stuck"), 0);
 	check_idle_hw();
