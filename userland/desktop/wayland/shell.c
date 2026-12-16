@@ -446,7 +446,7 @@ static void draw_bar_group(struct kwl_server *server, struct kwl_list *command, 
 static void draw_desktops(struct kwl_server *server, struct kwl_list *command, const struct shell_bar *bar, const struct glass_bar_colours *colours);
 static void draw_status(struct kwl_server *server, struct kwl_list *command, const struct shell_bar *bar, const float *ink);
 static void draw_home_status(struct kwl_server *server, struct kwl_list *command, const struct shell_bar *bar, float opacity);
-static int home_bar_passes(struct kwl_server *server, uint32_t state);
+static int home_bar_passes(struct kwl_server *server);
 static unsigned bar_battery_plugged(const struct kwl_server *server);
 static void draw_battery(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, int percent, unsigned plugged, const float *ink);
 static void draw_dock_hint(struct kwl_server *server, struct kwl_list *command);
@@ -1113,9 +1113,9 @@ kwl_glass_button(
 	}
 
 	/*
-	 * The top-right corner's swipe to Notes (corner.c) takes a press that
-	 * starts in the corner, and that contact's release; before Home, so
-	 * that it works over Home too (its corner is not Home's).
+	 * The top corners' swipe (corner.c) takes a press that starts in a
+	 * corner, and that contact's release; before Home, which it leaves
+	 * alone while Home shows (the corner is then Home's).
 	 */
 	pressed = 0;
 	if (!remote)
@@ -1162,10 +1162,11 @@ kwl_glass_button(
 	} else if (cover == NULL) {
 		/*
 		 * App Home takes the launcher, the top-left corner, and every button
-		 * while it shows, except what goes to the status and the clock it
-		 * leaves in the bar (the 2026-10-07 UAT, home_bar_passes).
+		 * while it shows, except while a popup of the bar is open (which
+		 * has its buttons, home_bar_passes).  The bar's status and clock are
+		 * only shown over Home.
 		 */
-		passes = home_bar_passes(server, state);
+		passes = home_bar_passes(server);
 		if (!passes)
 			pressed = kwl_home_button(server, button, state);
 	} else {
@@ -5389,18 +5390,17 @@ draw_home_status(
 }
 
 /*
- * Tells whether a button over App Home goes past Home to the status and the
- * clock the bar keeps there (the 2026-10-07 UAT): a press on the status or
- * the clock, and every button while the volume's popup or the network's
- * menu is open, as outside Home.  A press Home started keeps its buttons.
+ * Tells whether a button over App Home goes past Home to a popup of the bar
+ * that is open: every button while the volume's popup, the status panel,
+ * the network's menu, Bluetooth's or the power menu is open, as outside
+ * Home.  The bar's status and clock are only shown over Home; a press on
+ * them is Home's.  A press Home started keeps its buttons.
  * Returns 1 when it goes past, 0 when it is Home's (or Home is not shown).
  */
 static int
 home_bar_passes(
-	struct kwl_server *server,
-	uint32_t state)
+	struct kwl_server *server)
 {
-	struct shell_bar bar;
 	float home;
 	int open;
 
@@ -5428,19 +5428,6 @@ home_bar_passes(
 		return 1;
 	open = kwl_power_menu_is_open();
 	if (open)
-		return 1;
-
-	/* Only a press in the bar's height goes to the status or the clock. */
-	if (state == 0 || server->pointer_y >= KWL_GLASS_BAR)
-		return 0;
-
-	/* The status pill's place. */
-	bar_layout(server, &bar);
-	if (server->pointer_x >= bar.status_x && server->pointer_x < bar.status_x + bar.status_width)
-		return 1;
-
-	/* The clock's place. */
-	if (server->pointer_x >= bar.clock_pill_x && server->pointer_x < bar.clock_pill_x + bar.clock_pill_width)
 		return 1;
 
 	/* Succeeded: the button is Home's. */
