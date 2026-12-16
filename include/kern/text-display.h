@@ -271,6 +271,24 @@ void kern_text_reveal_fatal(void);
  * path only.
  */
 void kern_text_putc_fatal(int character);
+
+/*
+ * Reports whether the HAL's characters were ever skipped on the screen:
+ * the backend's putc_try returned 0 for one (this CPU was inside the
+ * backend's lock).  Once set it stays set.  For the panic path, which
+ * draws the log's last lines again when the screen may have missed some.
+ */
+int kern_text_try_dropped(void);
+
+/*
+ * Makes the HAL's characters that follow (kern_text_kernel_putc_try()) go
+ * through the backend's putc_fatal, which waits for no lock a stopped CPU
+ * may hold, and draws without it when it stays taken.  Once set it stays
+ * set.  For the CPU that owns a stop, called after it showed the console
+ * with kern_text_reveal_fatal(); a path that reveals and goes on does not
+ * call it.
+ */
+void kern_text_fatal_draw_begin(void);
 #endif
 void kern_text_kernel_putc(int character);
 void kern_text_kernel_putc_try(int character);

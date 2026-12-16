@@ -3,7 +3,8 @@
 # against text_try_lock() and tests/text-putc-try-wrapper-host-test.c against
 # the function that draws one character the HAL printed, both cut out of the
 # driver; then tests/text-putc-try-display-host-test.c against
-# kern_text_kernel_putc_try() cut out of the text layer.  The limit of the
+# kern_text_kernel_putc_try() and the functions beside it (kern_text_try_dropped(),
+# kern_text_fatal_draw_begin(), kern_text_reveal_fatal()) cut out of the text layer.  The limit of the
 # lock's wait is the driver's own value.
 # Usage: tests/text-putc-try-host-test.sh [workdir]
 set -e
@@ -55,6 +56,10 @@ driver src/drivers/platform/pc98/graphics/text.c TEST_PC98 "static int" text_put
 
 body="$work/text-display.inc"
 cut_function src/kern/tty/text-display.c "void" kern_text_kernel_putc_try "$body"
+cut_function src/kern/tty/text-display.c "int" kern_text_try_dropped "$work/text-display-dropped.inc"
+cut_function src/kern/tty/text-display.c "void" kern_text_fatal_draw_begin "$work/text-display-begin.inc"
+cut_function src/kern/tty/text-display.c "void" kern_text_reveal_fatal "$work/text-display-reveal.inc"
+cat "$work/text-display-dropped.inc" "$work/text-display-begin.inc" "$work/text-display-reveal.inc" >> "$body"
 cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -fno-sanitize-recover=all -I"$root/include" -DTEXT_TRY_DISPLAY_BODY="\"$body\"" \
     "$root/tests/text-putc-try-display-host-test.c" -o "$work/text-display.bin"

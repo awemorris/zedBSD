@@ -688,6 +688,247 @@ test_hal_in_console(void)
 	CHECK(same(drawn_hal, drawn_hal_length, "ok\n"));
 }
 
+/* What a replay drew. */
+static char replayed[4096];
+static size_t replayed_length;
+
+static void
+replay_put(int character)
+{
+	CHECK(replayed_length < sizeof(replayed) - 1U);
+	replayed[replayed_length++] = (char)character;
+	replayed[replayed_length] = '\0';
+}
+
+/* Draws again with a fresh output; reports the number of bytes the call gave back. */
+static size_t
+replay(unsigned lines, size_t bytes)
+{
+	size_t result;
+
+	replayed_length = 0;
+	replayed[0] = '\0';
+	result = kern_log_replay_fatal(replay_put, lines, bytes);
+	CHECK(result == replayed_length);
+	return result;
+}
+
+/* Puts text into the ring as the lock's holders do. */
+static void
+ring_put(const char *text)
+{
+	append_locked(text, strlen(text));
+}
+
+/* Another CPU takes the ring's lock and keeps it. */
+static void
+other_holds_ring(void)
+{
+	test_cpu = 1;
+	take(&klog_lock);
+	test_cpu = 0;
+}
+
+static void
+other_gives_ring(void)
+{
+	test_cpu = 1;
+	release(&klog_lock);
+	test_cpu = 0;
+}
+
+/* Leaves a complete line in the pool while another CPU keeps the ring's lock (it is not released). */
+static void
+pool_line_kept(const char *line)
+{
+	other_holds_ring();
+	hal_print(line);
+}
+
+/* R1-R6: the lines counted from the end of the ring, and cut by the bytes. */
+static void
+test_replay_lines(void)
+{
+	char line[16];
+	unsigned number;
+	unsigned count;
+
+	/* R1: the last two lines, in order. */
+	reset();
+	ring_put("a\nb\nc\n");
+	CHECK(replay(2, 2048) == 4);
+	CHECK(same(replayed, replayed_length, "b\nc\n"));
+	CHECK(ring_is("a\nb\nc\n"));
+	CHECK(klog_lock.held.value == 0);
+
+	/* R2: no lines, no routine, no bytes, an empty ring. */
+	CHECK(replay(0, 2048) == 0);
+	CHECK(replayed_length == 0);
+	CHECK(kern_log_replay_fatal(NULL, 2, 2048) == 0);
+	CHECK(replay(2, 0) == 0);
+	CHECK(replayed_length == 0);
+	reset();
+	CHECK(replay(4, 2048) == 0);
+	CHECK(klog_lock.held.value == 0);
+
+	/* R3: more lines than there are. */
+	reset();
+	ring_put("a\nb\nc\n");
+	CHECK(replay(9, 2048) == 6);
+	CHECK(same(replayed, replayed_length, "a\nb\nc\n"));
+
+	/* R4: a last line without its newline counts as one. */
+	reset();
+	ring_put("a\nb");
+	CHECK(replay(1, 2048) == 1);
+	CHECK(same(replayed, replayed_length, "b"));
+	CHECK(replay(2, 2048) == 3);
+	CHECK(same(replayed, replayed_length, "a\nb"));
+
+	/* An empty line counts too. */
+	reset();
+	ring_put("a\n\nb\n");
+	CHECK(replay(2, 2048) == 3);
+	CHECK(same(replayed, replayed_length, "\nb\n"));
+
+	/* R5: the bytes cut the oldest of the lines, in the middle of one. */
+	reset();
+	ring_put("aaaa\nbb\n");
+	CHECK(replay(2, 5) == 5);
+	CHECK(same(replayed, replayed_length, "a\nbb\n"));
+
+	/* R6: the ring went round once; the last three lines are right and in order. */
+	reset();
+	count = (unsigned)((KLOG_CAPACITY + 100U) / 10U) + 1U;
+	for (number = 0; number < count; number++) {
+		snprintf(line, sizeof(line), "%09u\n", number);
+		ring_put(line);
+	}
+	CHECK(klog_oldest != 0U && klog_used == KLOG_CAPACITY);
+	CHECK(replay(3, 2048) == 30);
+	snprintf(line, sizeof(line), "%09u\n", count - 3U);
+	CHECK(memcmp(replayed, line, 10) == 0);
+	snprintf(line, sizeof(line), "%09u\n", count - 2U);
+	CHECK(memcmp(replayed + 10, line, 10) == 0);
+	snprintf(line, sizeof(line), "%09u\n", count - 1U);
+	CHECK(memcmp(replayed + 20, line, 10) == 0);
+}
+
+/* R7: the HAL's line that waits for the ring (a quiet boot) is the last one drawn. */
+static void
+test_replay_waiting_line(void)
+{
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	klog_quiet = 1;
+	ring_put("a\n");
+	leave_waiting_line("amd64 NMI cpu=0 reason=80\n");
+	CHECK(ready_slots() == 1);
+	CHECK(ring_is("a\n"));
+
+	CHECK(replay(2, 2048) == 28);
+	CHECK(same(replayed, replayed_length, "a\namd64 NMI cpu=0 reason=80\n"));
+
+	/* R10: with the lock the line moved to the ring, which has nothing else new. */
+	CHECK(ready_slots() == 0);
+	CHECK(ring_is("a\namd64 NMI cpu=0 reason=80\n"));
+	CHECK(klog_lock.held.value == 0);
+
+	/* Nothing is drawn on the screen or the early console by the replay itself. */
+	CHECK(drawn_length == 0);
+}
+
+/* R8: a CPU that holds the ring's lock draws without a trap, and keeps the lock and the lines. */
+static void
+test_replay_holder(void)
+{
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	ring_put("a\n");
+	leave_waiting_line("hal\n");
+	take(&klog_lock);
+
+	CHECK(replay(2, 2048) == 6);
+	CHECK(same(replayed, replayed_length, "a\nhal\n"));
+	CHECK(klog_lock.held.value != 0 && klog_lock.owner_cpu == 0U);
+	CHECK(ready_slots() == 1);
+	CHECK(ring_is("a\n"));
+	release(&klog_lock);
+}
+
+/* R9 and R11: another CPU keeps the lock; the ring is read after the bound, the waiting lines are drawn after it and stay. */
+static void
+test_replay_busy(void)
+{
+	/* R9: it ends, and draws the ring. */
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	ring_put("a\nb\n");
+	other_holds_ring();
+	CHECK(replay(2, 2048) == 4);
+	CHECK(same(replayed, replayed_length, "a\nb\n"));
+	CHECK(klog_lock.held.value != 0);
+	other_gives_ring();
+
+	/* R11: a waiting line is drawn after the ring's, and is left in its slot. */
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	ring_put("a\nb\n");
+	pool_line_kept("amd64 NMI cpu=1 reason=80\n");
+	CHECK(ready_slots() == 1);
+	CHECK(replay(2, 2048) == 28);
+	CHECK(same(replayed, replayed_length, "b\namd64 NMI cpu=1 reason=80\n"));
+	CHECK(ready_slots() == 1);
+	CHECK(ring_is("a\nb\n"));
+	CHECK(replay(1, 2048) == 26);
+	CHECK(same(replayed, replayed_length, "amd64 NMI cpu=1 reason=80\n"));
+	CHECK(ready_slots() == 1);
+	CHECK(ring_is("a\nb\n"));
+
+	/* The bytes reach into the waiting line when they are fewer than it. */
+	CHECK(replay(2, 6) == 6);
+	CHECK(same(replayed, replayed_length, "on=80\n"));
+	CHECK(ring_is("a\nb\n"));
+	other_gives_ring();
+
+	/* Two waiting lines come in the order they were completed. */
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	ring_put("a\n");
+	pool_line_kept("first\n");
+	hal_print("second\n");
+	CHECK(ready_slots() == 2);
+	CHECK(replay(3, 2048) == 15);
+	CHECK(same(replayed, replayed_length, "a\nfirst\nsecond\n"));
+	CHECK(replay(2, 2048) == 13);
+	CHECK(same(replayed, replayed_length, "first\nsecond\n"));
+	CHECK(ready_slots() == 2);
+	other_gives_ring();
+
+	/* The order is the sequence's, also after it wrapped, and not the slots'. */
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	other_holds_ring();
+	klog_hal_pool.slots[5].sequence = 0xfffffffeU;
+	klog_hal_pool.slots[5].used = 6;
+	memcpy(klog_hal_pool.slots[5].text, "first\n", 6);
+	klog_hal_pool.slots[5].state = KLOG_HAL_SLOT_READY;
+	klog_hal_pool.slots[7].sequence = 0xffffffffU;
+	klog_hal_pool.slots[7].used = 4;
+	memcpy(klog_hal_pool.slots[7].text, "mid\n", 4);
+	klog_hal_pool.slots[7].state = KLOG_HAL_SLOT_READY;
+	klog_hal_pool.slots[2].sequence = 1U;
+	klog_hal_pool.slots[2].used = 5;
+	memcpy(klog_hal_pool.slots[2].text, "last\n", 5);
+	klog_hal_pool.slots[2].state = KLOG_HAL_SLOT_READY;
+	CHECK(replay(3, 2048) == 15);
+	CHECK(same(replayed, replayed_length, "first\nmid\nlast\n"));
+	CHECK(replay(2, 2048) == 9);
+	CHECK(same(replayed, replayed_length, "mid\nlast\n"));
+	CHECK(ready_slots() == 3);
+	other_gives_ring();
+}
+
 int
 main(void)
 {
@@ -707,6 +948,10 @@ main(void)
 	test_hal_routine();
 	test_hal_routine_missing();
 	test_hal_in_console();
+	test_replay_lines();
+	test_replay_waiting_line();
+	test_replay_holder();
+	test_replay_busy();
 	printf("klog-hal-putc-host-test: PASS\n");
 	return 0;
 }
