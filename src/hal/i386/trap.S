@@ -37,6 +37,12 @@ general_int_handler:
 	movw	%ax, %ds
 	movw	%ax, %es
 
+	/*
+	 * Clear the direction flag: C runs with DF=0 as the ABI requires.
+	 * The interrupted code's DF is restored from the frame by IRET.
+	 */
+	cld
+
 	/* Call int_handler(). */
 	pushl	%esp
 	call	EXT_C(int_handler)
