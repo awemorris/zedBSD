@@ -164,6 +164,38 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   report reads `i386: NMI cpu=... count=...`. The PC/AT board reads port B as above;
   the PC-98 has no status to read, so there every NMI is fatal. The other
   architectures have no NMI that the kernel uses.
+- **Machine checks (x86_64 and i386)**: A machine check (vector 18) is, like the NMI,
+  a report about the machine and not an exception of the code it interrupted, so a
+  process never receives a signal for it and no fault callback of the kernel sees it.
+  It is enabled by CR4.MCE. With the bit clear an uncorrectable machine check shuts the
+  CPU down and the machine resets without leaving anything on the screen or in the log.
+  On x86_64 every CPU adds the bit (`amd64_cpu_enable_mce()`) when CPUID reports the
+  exception (CPUID.1:EDX bit 7), right after its interrupt table, which holds the
+  machine-check gate and its stack, is loaded; the first CR4 step, the allow-list,
+  never lets a firmware's own setting through, so every CPU ends with the same CR4.
+  On i386 the machine-check architecture (bit 14) is needed as well, so that a Pentium
+  or a K6, whose one bus-check pin boards often wire wrongly, runs as it always has.
+  On x86_64 the machine check has its own path (`mce.c`, with the decisions in
+  `src/hal/x86/mce-policy.c`) on a per-CPU stack, IST3, since it can arrive right
+  after `SYSCALL` while the stack pointer is still the user's; the i386 HAL runs the
+  same code on the kernel stack, as it has no such window. The path prints the
+  faulting `cs:rip`, `MCG_STATUS`, and every bank whose `MCi_STATUS` has VAL set (with
+  `MCi_ADDR` and `MCi_MISC` when the status says they hold something), and then stops
+  through the HAL's fatal path, so the stop is handed to `kernel_fatal_handler()` and
+  follows `panic.action` (by default a reboot after the countdown), on the screen and
+  in the log like any other fatal stop. When a machine check is broadcast to every CPU
+  on x86_64, a CPU that finds no error in its own banks waits a bounded time before
+  it stops, so that a CPU that holds the error can take the stop and print it first;
+  the console output of the CPUs is serialized. On i386 the lines of the CPUs of an
+  SMP machine can be mixed, since the console output is not serialized there. It
+  always stops, and never tries to continue. The bank registers are not cleared, so
+  the record survives a warm reset; a status left from before the reset is shown
+  beside a new one in a later report, and the boot log tells which banks hold one:
+  its one line (`A64 MCE ...` or `i386 MCE ...`) has the number of banks, which
+  banks the firmware enabled (`ctl_mask`) and which hold an error already
+  (`val_mask`); on x86_64 it also has the CR4 the CPU runs with. This is read only.
+  Writing `MCG_CTL` and `MCi_CTL`, and reporting corrected errors, are not done.
+  The other architectures have no machine check that the kernel uses.
 
 ### 2.4 Virtual Memory and Address Spaces (`hal_space_*`)
 
@@ -389,7 +421,7 @@ and touches nothing.
 `kernel_fatal_handler()` is entered on the CPU that owns the stop, with
 interrupts disabled, after the report is printed and the other CPUs are asked to
 stop. It can run on the stack of the stop: on x86_64 a double fault is taken on
-IST1 and an NMI on IST2, two stacks of 16384 bytes per CPU kept in a static
+IST1, an NMI on IST2 and a machine check on IST3, three stacks of 16384 bytes per CPU kept in a static
 array of per-CPU state, with no guard page, so an overflow overwrites the CPU's
 TSS and GDT without a fault. The kernel therefore does as little as it can there:
 it prints, keeps the stop in the log ring, counts down on the counter and resets;
@@ -408,7 +440,16 @@ the total is 10944 bytes, which leaves 5440 of 16384; left out, the total is 513
 and the margin 11248. The design keeps at least 4096 bytes spare. A change that
 makes the print path or the panic path deeper is measured again with the same
 steps, and if the margin falls below 4096 bytes the two stacks are enlarged to
-32 KiB (`src/hal/x86_64/descriptor.c`, two constants) before the change goes in.
+32 KiB (`src/hal/x86_64/descriptor.c`, three constants) before the change goes in.
+The machine-check path on IST3 was measured the same way, with the compiler's
+per-function stack usage on the same build: its handler's frame is 72 bytes where the
+NMI handler's is 56, the trap entry and `int_handler` (136) are the same, and it
+prints from the handler itself, so its deepest print chain does not pass through the
+frames of `hal_fatal` and `fatal_trace` that the NMI figure above counts. The first
+chain stays at 10760 bytes and the second grows from 7792 to 7808, so the total stays
+10944 and the margin 5440 of 16384 (5136 and 11248 with the diagnostic branches left
+out). The IST3 stack follows the IST2 one in the per-CPU state, so an overflow of it
+would write over the top of the NMI stack.
 The depth on the other ports has not been measured.
 
 #### Printing

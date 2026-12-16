@@ -37,6 +37,8 @@ void asm_hlt(void);
 void asm_lidt(void *idt_desc);
 void asm_load_cr3(uint32_t addr);
 void asm_flash_tlb(void);
+/* Tests whether the processor implements CPUID (a 386 and early 486s do not). */
+bool i386_cpuid_supported(void);
 void prekern_bsp_cons_init(void);
 void prekern_bsp_cons_irq_init(void);
 

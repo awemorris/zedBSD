@@ -16,6 +16,7 @@
 #include "asm.h"
 #include "int.h"
 #include "irq.h"
+#include "mce.h"
 #include "nmi.h"
 #include "pic.h"
 #include "space.h"
@@ -120,6 +121,15 @@ int_handler(
 	 */
 	if (int_num == INT_NMI) {
 		i386_nmi_handle(fp);
+		return;
+	}
+
+	/*
+	 * A machine check has its own path whichever ring it hit: it reports the
+	 * machine, not the program, and it never returns.
+	 */
+	if (int_num == INT_MACHINE_CHECK) {
+		i386_mce_handle(fp);
 		return;
 	}
 

@@ -104,6 +104,7 @@ static const uint8_t ymm_task_pattern[32] = {
 	0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10
 };
 
+static int amd64_user_address_valid(uint64_t value);
 static int xmm_equal(const uint8_t *left, const uint8_t *right);
 static void xmm_selftest_entry(void *argument);
 static void xmm_context_selftest(void);
@@ -538,6 +539,15 @@ hal_task_signal_enter(
 	    handler == 0 ||
 	    stack_pointer == 0 ||
 	    token == 0)
+		return -1;
+
+	/*
+	 * Refuses an entry or stack address the processor would not accept in
+	 * the return frame: the kernel's return to the handler would fault on
+	 * the user's GS base.
+	 */
+	if (!amd64_user_address_valid(handler) ||
+	    !amd64_user_address_valid(stack_pointer))
 		return -1;
 
 	/* Saves the interrupted integer and floating-point contexts. */

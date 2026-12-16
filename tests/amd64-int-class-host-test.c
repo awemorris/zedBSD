@@ -21,7 +21,8 @@
  * The expected values are the vector assignments of src/hal/x86_64/defs.h
  * (IRQ 0x40 to 0x7f, MSI 0xd0 to 0xdf, notify 0xf0, TLB 0xf1, error 0xfe,
  * spurious 0xff, system call 0xc2 and the 0xc3 marker) and the architectural
- * rule that vectors 0 to 31 are exceptions, written out by hand below.
+ * rule that vectors 0 to 31 are exceptions (the NMI, vector 2, and the machine check,
+ * vector 18, being classes of their own), written out by hand below.
  */
 
 #include <stdint.h>
@@ -37,6 +38,7 @@
 static void expect(int condition, const char *what);
 static void expect_class(int vector, uint64_t cs, enum amd64_int_class want, const char *what);
 static void test_nmi(void);
+static void test_mce(void);
 static void test_exceptions(void);
 static void test_irq_range(void);
 static void test_msi_range(void);
@@ -44,6 +46,8 @@ static void test_local_apic_vectors(void);
 static void test_syscall(void);
 static void test_undefined(void);
 static void test_returns_to_user(void);
+static void test_entry_swaps_gs(void);
+static void test_gs_base_is_kernel(void);
 
 /* How many checks failed. */
 static int failures;
@@ -57,6 +61,7 @@ main(
 {
 	/* Runs the checks. */
 	test_nmi();
+	test_mce();
 	test_exceptions();
 	test_irq_range();
 	test_msi_range();
@@ -64,6 +69,8 @@ main(
 	test_syscall();
 	test_undefined();
 	test_returns_to_user();
+	test_entry_swaps_gs();
+	test_gs_base_is_kernel();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -126,6 +133,30 @@ test_nmi(void)
 }
 
 /*
+ * Vector 18 is the machine check from either ring: never a fault
+ * handed to a process.
+ */
+static void
+test_mce(void)
+{
+	/* From ring 3 it is not an exception delivered to the process. */
+	expect_class(18, CS_USER, AMD64_INT_CLASS_MCE, "machine check from ring 3");
+
+	/* From ring 0 it is the same class. */
+	expect_class(18, CS_KERNEL, AMD64_INT_CLASS_MCE, "machine check from ring 0");
+
+	/* Its neighbours are still faults. */
+	expect_class(17, CS_USER, AMD64_INT_CLASS_FAULT, "alignment check is a fault");
+	expect_class(19, CS_USER, AMD64_INT_CLASS_FAULT, "SIMD exception is a fault");
+
+	/* It never runs the user-return work, even from ring 3. */
+	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_MCE, CS_USER) == 0,
+	    "machine check from ring 3 has no user-return work");
+	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_MCE, CS_KERNEL) == 0,
+	    "machine check from ring 0 has no user-return work");
+}
+
+/*
  * The other vectors below 32 are exceptions from either ring.
  */
 static void
@@ -135,9 +166,9 @@ test_exceptions(void)
 	enum amd64_int_class from_user;
 	enum amd64_int_class from_kernel;
 
-	/* Walks 0 to 31 except the NMI. */
+	/* Walks 0 to 31 except the NMI and the machine check. */
 	for (vector = 0; vector < 32; vector++) {
-		if (vector == 2)
+		if (vector == 2 || vector == 18)
 			continue;
 		from_user = amd64_int_classify(vector, CS_USER);
 		from_kernel = amd64_int_classify(vector, CS_KERNEL);
@@ -265,4 +296,52 @@ test_returns_to_user(void)
 	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_FAULT, CS_USER) == 0, "fault is not an asynchronous return");
 	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_SYSCALL, CS_USER) == 0, "syscall is not an asynchronous return");
 	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_UNDEFINED, CS_USER) == 0, "undefined is not an asynchronous return");
+}
+
+/*
+ * An ordinary entry exchanges the GS base exactly when the privilege level of
+ * its code segment is nonzero (a copy of the assembly test).
+ */
+static void
+test_entry_swaps_gs(void)
+{
+	uint64_t cs;
+
+	/* The user code segment (the descriptor and the RPL 3 forms) swaps. */
+	expect(amd64_entry_swaps_gs(CS_USER) == 1, "an entry from ring 3 swaps GS");
+	expect(amd64_entry_swaps_gs(0x1bU) == 1, "the user data selector's RPL swaps GS");
+	expect(amd64_entry_swaps_gs(0x03U) == 1, "any selector with RPL 3 swaps GS");
+
+	/* The kernel code segment does not. */
+	expect(amd64_entry_swaps_gs(CS_KERNEL) == 0, "an entry from ring 0 does not swap GS");
+	expect(amd64_entry_swaps_gs(0x10U) == 0, "the kernel data selector does not swap GS");
+
+	/* Only the two low bits decide, as in the test of the entry: any nonzero RPL swaps. */
+	expect(amd64_entry_swaps_gs(0x09U) == 1, "RPL 1 swaps GS, as the entry's testb $3 does");
+	expect(amd64_entry_swaps_gs(0x0aU) == 1, "RPL 2 swaps GS, as the entry's testb $3 does");
+
+	/* The bits above the privilege level do not matter. */
+	cs = 0xffffffffffff0000ULL;
+	expect(amd64_entry_swaps_gs(cs | 3U) == 1, "high bits do not stop a swap");
+	expect(amd64_entry_swaps_gs(cs) == 0, "high bits do not cause a swap");
+}
+
+/*
+ * A GS base is the kernel's exactly when its sign bit is set.
+ */
+static void
+test_gs_base_is_kernel(void)
+{
+	/* The per-CPU states are in the kernel image, in the upper half. */
+	expect(amd64_gs_base_is_kernel(AMD64_IMAGE_BASE) == 1, "the image base is a kernel GS base");
+	expect(amd64_gs_base_is_kernel(AMD64_IMAGE_BASE + 0x123456U) == 1, "an address in the image is a kernel GS base");
+	expect(amd64_gs_base_is_kernel(AMD64_DIRECT_BASE) == 1, "the direct map is the upper half too");
+	expect(amd64_gs_base_is_kernel(~(uint64_t)0) == 1, "the highest address is a kernel GS base");
+	expect(amd64_gs_base_is_kernel(0x8000000000000000ULL) == 1, "the lowest upper-half value is a kernel GS base");
+
+	/* What a user program can load is zero, or anything in the lower half. */
+	expect(amd64_gs_base_is_kernel(0) == 0, "zero is the user's GS base");
+	expect(amd64_gs_base_is_kernel(0x10U) == 0, "a small address is the user's");
+	expect(amd64_gs_base_is_kernel(0x00007fffffffffffULL) == 0, "the top of the user half is the user's");
+	expect(amd64_gs_base_is_kernel(0x7fffffffffffffffULL) == 0, "the highest positive value is the user's");
 }
