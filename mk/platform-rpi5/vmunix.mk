@@ -99,30 +99,18 @@ KERN_SOURCES += \
 	src/drivers/platform/rpi5/rp1-gpio.c \
 	src/drivers/platform/rpi5/rp1-irq.c \
 	src/drivers/platform/rpi5/rp1-usb.c \
-	src/drivers/platform/rpi5/rp1-ethernet.c \
 	src/drivers/platform/rpi5/rpi5-gio.c \
 	src/drivers/platform/rpi5/rpi5-pinctrl.c \
-	src/drivers/platform/rpi5/rpi5-wifi.c \
 	src/drivers/platform/rpi5/rpi5-serror.c \
 	src/drivers/platform/rpi5/rpi5-firmware.c \
 	src/drivers/platform/rpi5/rpi5-pcie.c \
 	src/drivers/platform/rpi5/rpi5-mip.c \
-	src/drivers/wifi/bcm43455/bcm43455.c \
-	src/drivers/wifi/bcm43455/bcm43455-bcdc.c \
-	src/drivers/wifi/bcm43455/bcm43455-bus.c \
-	src/drivers/wifi/bcm43455/bcm43455-chip.c \
-	src/drivers/wifi/bcm43455/bcm43455-event.c \
-	src/drivers/wifi/bcm43455/bcm43455-files.c \
-	src/drivers/wifi/bcm43455/bcm43455-nvram.c \
-	src/drivers/wifi/bcm43455/bcm43455-radio.c \
-	src/drivers/wifi/bcm43455/bcm43455-sdpcm.c \
-	src/drivers/wifi/bcm43455/bcm43455-station.c \
 	src/drivers/mmc/sdhci.c \
 	src/drivers/generic/fdt.c \
 	src/drivers/generic/dma.c \
 	src/drivers/pci/pci-brcmstb.c
 # The manual pages (man4/NAME.4) of the drivers above.
-KERN_MANPAGES += sdhci serial-console rp1 rpi5-ethernet rpi5-wifi
+KERN_MANPAGES += sdhci serial-console rp1
 # A driver this file takes in on its own may also be in a block of mk/kernel.mk,
 # so each page is named once.
 KERN_MANPAGES := $(sort $(KERN_MANPAGES))
