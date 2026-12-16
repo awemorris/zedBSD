@@ -448,7 +448,8 @@ least 20 by 2; a scaled one at least 16 by 16 shown at least 8 by 8 and shrunk
 less than three times each way (`EINVAL` otherwise). It shows under the primary
 (`GPU_DISPLAY_PLANE_BELOW`: the primary is then blended over it with its
 premultiplied alpha) or over it. Whether the running display carries it (its
-buffer, the CD clock, which the driver never raises, and the memory bandwidth)
+buffer, the CD clock, which only xe raises for the overlay and the other
+drivers never raise, and the memory bandwidth)
 is known only at the commit: `ENOSPC`, nothing changed (a 1080p picture shrunk
 to 854 by 480 on the 5330's panel, for one). The primary is never hidden and
 shows the whole output from a frame at least its size. A commit, like a present,
