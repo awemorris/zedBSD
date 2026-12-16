@@ -2470,8 +2470,9 @@ table_count_get(
  * entries, and the only entries to look at are the three on the path: the
  * ones in the top-level table, the level-3 table and the directory.  A
  * table disconnected lowers the count of the entry above it, so the walk
- * up stops at the first table still in use.  The caller has cleared the
- * entry below the lowest table of the path before the call.
+ * up stops at the first table still in use.  The caller calls it after it
+ * has emptied the lowest table of the path, or after the step that
+ * could not create that table failed.
  *
  * An entry is cleared before its table is put on the list, and the table
  * is released only by detached_release(), after a full shootdown.
