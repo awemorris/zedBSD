@@ -82,6 +82,7 @@ enum overlay_identity_state {
 
 struct overlay_identity {
 	ino_t ino;
+	unsigned users;
 	uint8_t state;
 	char path[OVERLAY_PATH_MAX];
 };
@@ -179,6 +180,25 @@ struct overlay_materialization_transaction {
 static struct overlay_inode_slot *overlay_inodes;
 static struct mutex overlay_inodes_lock;
 
+/*
+ * overlay_table_lock guards the tables lookups and reclaims share:
+ *
+ *   - the slots' used flags and info records;
+ *   - the identity tables of every mount and their next_ino;
+ *   - the eviction hand;
+ *   - the publication of an inode under its number.
+ *
+ * Every user of an identity (an inode made for it, or a lookup between taking
+ * the identity and publishing the inode) holds one count of its users field;
+ * the identity is free when the last count is given back.
+ *
+ * A caller never holds the lock across inode_alloc, inode_free,
+ * inode_release, path_release or the destruction of an inode: reclaim and
+ * slot release take it themselves.  inode_get, inode_set_number and an
+ * inode's i_lock may be taken inside it, in that order after the table.
+ */
+static struct mutex overlay_table_lock;
+
 #ifndef KERN_OVERLAY_CONTENT_HOST_TEST
 typedef char overlay_record_path_must_fit[
 	(OVERLAY_PATH_MAX - 1U <= OVERLAY_PATH_RECORD_MAX) ? 1 : -1];
@@ -222,9 +242,6 @@ static OVERLAY_HIGH struct overlay_inode_info * overlay_info(const struct inode 
 static OVERLAY_HIGH int overlay_slot_index(const struct inode *inode);
 static OVERLAY_HIGH int overlay_alloc_inode(struct mount *mountp, struct inode **result);
 static OVERLAY_HIGH void overlay_free_inode(struct inode *inode);
-static OVERLAY_HIGH int overlay_identity_in_use(
-	const struct overlay_mount_state *state, unsigned index,
-	const struct inode *leaving);
 static OVERLAY_HIGH const struct path * overlay_select_path_locked(const struct overlay_inode_info *info, enum overlay_path_selection selection);
 static OVERLAY_HIGH int overlay_path_snapshot(struct inode *inode,
     enum overlay_path_selection selection, struct path *result);
@@ -236,7 +253,11 @@ static OVERLAY_HIGH int overlay_component_text(const struct componentname *compo
 static OVERLAY_HIGH int overlay_join(const char *parent, const char *name,
     char result[OVERLAY_PATH_MAX]);
 static OVERLAY_HIGH int overlay_identity_get(struct overlay_mount_state *state,
-    const char *path, unsigned *index_out, ino_t *ino_out, int *created_out);
+    const char *path, unsigned *index_out, ino_t *ino_out);
+static OVERLAY_HIGH void overlay_identity_put(
+    struct overlay_mount_state *state, unsigned index);
+static OVERLAY_HIGH int overlay_numbers_left(
+    struct overlay_mount_state *state);
 static OVERLAY_HIGH int overlay_lookup_real(const struct path *directory,
     const struct componentname *component, struct path *result);
 static OVERLAY_HIGH void overlay_refresh_locked(struct inode *inode);
@@ -445,6 +466,10 @@ overlayfs_init(
 	/* Prepares the lock the first mount allocates the inode slots under. */
 	error = mutex_init(&overlay_inodes_lock, LOCK_RANK_VFS_TRANSACTION,
 	    "overlay inode slots");
+	if (error != 0)
+		return error;
+	error = mutex_init(&overlay_table_lock, LOCK_RANK_INODE,
+	    "overlay tables");
 	if (error != 0)
 		return error;
 
@@ -1935,15 +1960,18 @@ overlay_alloc_inode(
 
 	/* Takes the first free slot of the table. */
 	(void)mountp;
+	mutex_lock(&overlay_table_lock);
 	for (i = 0; i < OVERLAY_INODE_MAX; i++) {
 		if (!overlay_inodes[i].used) {
 			overlay_inodes[i].used = 1;
 			kern_memset(&overlay_inodes[i].info, 0,
 			       sizeof(overlay_inodes[i].info));
+			mutex_unlock(&overlay_table_lock);
 			*result = &overlay_inodes[i].inode;
 			return 0;
 		}
 	}
+	mutex_unlock(&overlay_table_lock);
 
 	/* Reports that the table is full. */
 	return ENFILE;
@@ -1957,9 +1985,12 @@ overlay_free_inode(
 	int index;
 
 	index = overlay_slot_index(inode);
-	if (index >= 0)
-		kern_memset(&overlay_inodes[index], 0,
-		    sizeof(overlay_inodes[index]));
+	if (index < 0)
+		return;
+	mutex_lock(&overlay_table_lock);
+	kern_memset(&overlay_inodes[index], 0,
+	    sizeof(overlay_inodes[index]));
+	mutex_unlock(&overlay_table_lock);
 }
 
 /*
@@ -2175,14 +2206,16 @@ overlay_join(
 	return 0;
 }
 
-/* Finds or allocates the stable inode number of a relative path. */
+/*
+ * Finds or allocates the stable inode number of a relative path, and takes
+ * one count of the identity for the caller.
+ */
 static OVERLAY_HIGH int
 overlay_identity_get(
 	struct overlay_mount_state *state,
 	const char *path,
 	unsigned *index_out,
-	ino_t *ino_out,
-	int *created_out)
+	ino_t *ino_out)
 {
 	unsigned i;
 	unsigned free_index;
@@ -2191,8 +2224,7 @@ overlay_identity_get(
 	free_index = OVERLAY_IDENTITY_MAX;
 
 	/* Reuses an active identity, remembering the first free slot. */
-	if (created_out != NULL)
-		*created_out = 0;
+	mutex_lock(&overlay_table_lock);
 	for (i = 0; i < OVERLAY_IDENTITY_MAX; i++) {
 		/* Compares only the slots that still name a live path. */
 		difference = 1;
@@ -2201,8 +2233,10 @@ overlay_identity_get(
 
 		/* An identity already made for this path is reused. */
 		if (difference == 0) {
+			state->identities[i].users++;
 			*index_out = i;
 			*ino_out = state->identities[i].ino;
+			mutex_unlock(&overlay_table_lock);
 			return 0;
 		}
 
@@ -2212,17 +2246,49 @@ overlay_identity_get(
 	}
 
 	/* Allocates a new identity with the next inode number. */
-	if (free_index == OVERLAY_IDENTITY_MAX || state->next_ino == 0)
+	if (free_index == OVERLAY_IDENTITY_MAX || state->next_ino == 0) {
+		mutex_unlock(&overlay_table_lock);
 		return ENOSPC;
+	}
 	state->identities[free_index].state = OVERLAY_ID_ACTIVE;
+	state->identities[free_index].users = 1;
 	state->identities[free_index].ino = state->next_ino;
 	state->next_ino++;
 	kern_strcpy(state->identities[free_index].path, path);
 	*index_out = free_index;
 	*ino_out = state->identities[free_index].ino;
-	if (created_out != NULL)
-		*created_out = 1;
+	mutex_unlock(&overlay_table_lock);
 	return 0;
+}
+
+/* Gives back one count of an identity; the last count frees it. */
+static OVERLAY_HIGH void
+overlay_identity_put(
+	struct overlay_mount_state *state,
+	unsigned index)
+{
+	if (state == NULL || index >= OVERLAY_IDENTITY_MAX)
+		return;
+	mutex_lock(&overlay_table_lock);
+	if (state->identities[index].users > 0U)
+		state->identities[index].users--;
+	if (state->identities[index].users == 0U)
+		kern_memset(&state->identities[index], 0,
+		    sizeof(state->identities[index]));
+	mutex_unlock(&overlay_table_lock);
+}
+
+/* Tells whether the mount can still give out inode numbers. */
+static OVERLAY_HIGH int
+overlay_numbers_left(
+	struct overlay_mount_state *state)
+{
+	int left;
+
+	mutex_lock(&overlay_table_lock);
+	left = state->next_ino != 0;
+	mutex_unlock(&overlay_table_lock);
+	return left;
 }
 
 /* Looks a component up in a real layer directory. */
@@ -2325,24 +2391,30 @@ overlay_evict_unused(
 	struct inode *inode;
 	unsigned scanned;
 	unsigned i;
+	int freed;
 
 	for (scanned = 0; scanned < OVERLAY_INODE_MAX; scanned++) {
+		/* Picks the next slot and judges it under the table lock. */
+		mutex_lock(&overlay_table_lock);
 		i = overlay_evict_hand;
 		overlay_evict_hand = (overlay_evict_hand + 1U) % OVERLAY_INODE_MAX;
-		if (!overlay_inodes[i].used)
-			continue;
 		inode = &overlay_inodes[i].inode;
-		if (inode->i_mount != state->owner)
+		if (!overlay_inodes[i].used || inode->i_mount != state->owner ||
+		    inode->i_data == NULL ||
+		    refcount_load(&inode->i_refs) != 1 ||
+		    (inode->i_flags & (INODE_DIRTY | INODE_ROOT | INODE_DEAD |
+		    INODE_SWAPFILE | INODE_LOOPFILE)) != 0) {
+			mutex_unlock(&overlay_table_lock);
 			continue;
-		if (inode->i_data == NULL)
-			continue;
-		if (refcount_load(&inode->i_refs) != 1)
-			continue;
-		if ((inode->i_flags & (INODE_DIRTY | INODE_ROOT | INODE_DEAD |
-		    INODE_SWAPFILE | INODE_LOOPFILE)) != 0)
-			continue;
+		}
+		mutex_unlock(&overlay_table_lock);
+
+		/* The eviction takes the lock itself, so it runs outside. */
 		inode_free(inode);
-		if (!overlay_inodes[i].used)
+		mutex_lock(&overlay_table_lock);
+		freed = !overlay_inodes[i].used;
+		mutex_unlock(&overlay_table_lock);
+		if (freed)
 			return 1;
 	}
 	return 0;
@@ -2364,32 +2436,30 @@ overlay_make_inode(
 	struct inode *inode;
 	unsigned identity;
 	ino_t ino;
-	int cached;
 	int error;
-	int identity_created;
 	int slot;
 	unsigned tries;
 
 	state = mountp->m_data;
 
-	/* A cached inode is refreshed and returned. */
-	error = overlay_identity_get(state, relative, &identity, &ino,
-	    &identity_created);
+	/* Takes a count of the identity of the path, making it if needed. */
+	error = overlay_identity_get(state, relative, &identity, &ino);
 	/* A full identity table gives back the identities of unused inodes. */
 	for (tries = 0; error == ENOSPC && tries < OVERLAY_EVICT_TRIES; tries++) {
 		if (!overlay_evict_unused(state))
 			break;
-		error = overlay_identity_get(state, relative, &identity, &ino,
-		    &identity_created);
+		error = overlay_identity_get(state, relative, &identity, &ino);
 	}
 	/* Every inode of the mount is in use: the same answer as a full slot table. */
-	if (error == ENOSPC && state->next_ino != 0)
+	if (error == ENOSPC && overlay_numbers_left(state))
 		error = ENFILE;
 	if (error != 0)
 		return error;
+
 	/* Asks the inode cache whether this identity is already in core. */
-	cached = inode_get(mountp, ino, result);
-	if (cached == 0) {
+	if (inode_get(mountp, ino, result) == 0) {
+		/* The cached inode holds its own count of the identity. */
+		overlay_identity_put(state, identity);
 		info = overlay_info(*result);
 		if (info == NULL) {
 			inode_release(*result);
@@ -2408,12 +2478,10 @@ overlay_make_inode(
 		return 0;
 	}
 
-	/* Allocates a new inode, releasing a fresh identity on failure. */
+	/* Allocates a new inode, giving the identity back on failure. */
 	error = inode_alloc(mountp, &inode);
 	if (error != 0) {
-		if (identity_created)
-			kern_memset(&state->identities[identity], 0,
-			    sizeof(state->identities[identity]));
+		overlay_identity_put(state, identity);
 		return error;
 	}
 
@@ -2421,9 +2489,7 @@ overlay_make_inode(
 	slot = overlay_slot_index(inode);
 	if (slot < 0) {
 		inode_release(inode);
-		if (identity_created)
-			kern_memset(&state->identities[identity], 0,
-			    sizeof(state->identities[identity]));
+		overlay_identity_put(state, identity);
 		return EIO;
 	}
 
@@ -2437,9 +2503,24 @@ overlay_make_inode(
 		path_set(&info->lower, lower->p_mount, lower->p_inode);
 	info->identity_index = identity;
 	kern_strcpy(info->path, relative);
-	inode_set_number(inode, ino);
 	inode->i_data = info;
 	overlay_refresh(inode);
+
+	/*
+	 * Publishes the inode under its number unless another lookup of the
+	 * same path did so first; the loser gives its inode and its count of
+	 * the identity back and returns the winner.
+	 */
+	mutex_lock(&overlay_table_lock);
+	if (inode_get(mountp, ino, result) == 0) {
+		mutex_unlock(&overlay_table_lock);
+		inode->i_flags |= INODE_DEAD;
+		inode_release(inode);
+		overlay_refresh(*result);
+		return 0;
+	}
+	inode_set_number(inode, ino);
+	mutex_unlock(&overlay_table_lock);
 	*result = inode;
 	return 0;
 }
@@ -4194,6 +4275,7 @@ overlay_repath_preflight(
 	/*
 	 * Every active identity below the old path must fit under the new one.
 	 */
+	mutex_lock(&overlay_table_lock);
 	for (i = 0; i < OVERLAY_IDENTITY_MAX; i++) {
 		/* Only a live identity inside the subtree is being moved. */
 		if (state->identities[i].state != OVERLAY_ID_ACTIVE)
@@ -4211,8 +4293,10 @@ overlay_repath_preflight(
 		 * The rewritten path has to fit in the buffer it is built in.
 		 */
 		suffix_length = kern_strlen(suffix);
-		if (new_length + suffix_length >= sizeof(candidate))
+		if (new_length + suffix_length >= sizeof(candidate)) {
+			mutex_unlock(&overlay_table_lock);
 			return ENAMETOOLONG;
+		}
 
 		/*
 		 * The rewritten path may only collide with the replaced object.
@@ -4240,15 +4324,20 @@ overlay_repath_preflight(
 			 * A collision is allowed only with the object this
 			 * rename replaces, which is about to go away.
 			 */
-			if (replaced == NULL)
+			if (replaced == NULL) {
+				mutex_unlock(&overlay_table_lock);
 				return EEXIST;
+			}
 
 			replaced_info = overlay_info(replaced);
-			if (replaced_info->identity_index != j)
+			if (replaced_info->identity_index != j) {
+				mutex_unlock(&overlay_table_lock);
 				return EEXIST;
+			}
 		}
 	}
 
+	mutex_unlock(&overlay_table_lock);
 	return 0;
 }
 
@@ -4270,6 +4359,7 @@ overlay_repath_commit(
 	old_length = kern_strlen(old_path);
 
 	/* Rewrites the identity table. */
+	mutex_lock(&overlay_table_lock);
 	for (i = 0; i < OVERLAY_IDENTITY_MAX; i++) {
 		/* Only a live identity inside the subtree is being moved. */
 		if (state->identities[i].state != OVERLAY_ID_ACTIVE)
@@ -4304,6 +4394,7 @@ overlay_repath_commit(
 
 		mutex_unlock(&inode->i_lock);
 	}
+	mutex_unlock(&overlay_table_lock);
 }
 
 /* Renames within the upper layer, copying a lower regular source up first. */
@@ -4472,8 +4563,11 @@ overlay_rename(
 	if (source->i_type == INODE_DIR)
 		overlay_repath_commit(state, source->i_mount, old_relative,
 			new_relative);
-	else
+	else {
+		mutex_lock(&overlay_table_lock);
 		kern_strcpy(state->identities[identity].path, new_relative);
+		mutex_unlock(&overlay_table_lock);
+	}
 	overlay_publish_upper(source, &new_upper_path, 1, new_relative);
 	if (target != NULL && target != source)
 		overlay_retire_inode(target);
@@ -4523,40 +4617,6 @@ out:
 	return 0;
 }
 
-/*
- * Tests whether an identity still belongs to some other live inode.
- *
- * The cache keeps one inode per path, so an identity normally has a
- * single owner; this confirms it before the slot is released, so a
- * reclaim can never take a number another inode is still reporting.
- */
-static OVERLAY_HIGH int
-overlay_identity_in_use(
-	const struct overlay_mount_state *state,
-	unsigned index,
-	const struct inode *leaving)
-{
-	unsigned i;
-
-	/* Looks for another live inode of this mount holding the slot. */
-	for (i = 0; i < OVERLAY_INODE_MAX; i++) {
-		if (!overlay_inodes[i].used)
-			continue;
-		if (&overlay_inodes[i].inode == leaving)
-			continue;
-		if (overlay_inodes[i].inode.i_mount == NULL ||
-		    overlay_inodes[i].inode.i_mount->m_data != state)
-			continue;
-
-		/* Reports the slot as still owned. */
-		if (overlay_inodes[i].info.identity_index == index)
-			return 1;
-	}
-
-	/* Reports the slot as free to release. */
-	return 0;
-}
-
 /* Retires an inode's identity and marks the inode dead. */
 static OVERLAY_HIGH void
 overlay_retire_inode(
@@ -4568,9 +4628,12 @@ overlay_retire_inode(
 	state = inode->i_mount->m_data;
 	info = overlay_info(inode);
 
-	if (info->identity_index < OVERLAY_IDENTITY_MAX)
+	if (info->identity_index < OVERLAY_IDENTITY_MAX) {
+		mutex_lock(&overlay_table_lock);
 		state->identities[info->identity_index].state =
 			OVERLAY_ID_RETIRED;
+		mutex_unlock(&overlay_table_lock);
+	}
 	inode->i_flags |= INODE_DEAD;
 }
 
@@ -4963,15 +5026,13 @@ overlay_reclaim(
 	path_release(&info->lower);
 
 	/*
-	 * The identity is freed once its inode is gone, whether the file was
-	 * deleted or the inode was simply reclaimed. The number only has to
-	 * stay put while the kernel still knows the inode; after that nothing
-	 * can observe it, and holding the slot would fill the table.
+	 * The inode's count of its identity is given back once the inode is
+	 * gone, whether the file was deleted or the inode was simply
+	 * reclaimed.  The number only has to stay put while the kernel still
+	 * knows the inode; after that nothing can observe it, and holding the
+	 * slot would fill the table.
 	 */
-	if (state != NULL && info->identity_index < OVERLAY_IDENTITY_MAX &&
-	    !overlay_identity_in_use(state, info->identity_index, inode))
-		kern_memset(&state->identities[info->identity_index], 0,
-		       sizeof(state->identities[info->identity_index]));
+	overlay_identity_put(state, info->identity_index);
 }
 
 /* Opens the visible layer's file behind an overlay regular file. */

@@ -1,0 +1,29 @@
+.TH GETPASS 3
+.SH NAME
+getpass \- read a password from the terminal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "char *getpass(const char *" prompt );
+.fi
+.SH DESCRIPTION
+.B getpass
+writes
+.I prompt
+and reads a line of input with echo turned off, as
+.BR readpassphrase (3)
+does with
+.BR RPP_ECHO_OFF .
+At most 128 characters are kept; the line terminator is not stored and the result is NUL-terminated.
+.SH RETURN VALUE
+A pointer to a static area that holds the answer, or a null pointer if nothing could be read.
+The next call overwrites the area, so a caller that needs the answer later must copy it.
+.SH NOTES
+This call was removed from POSIX.1-2001; it is shown to programs that ask for no POSIX version, or for X/Open before issue 6.
+New programs should use
+.BR readpassphrase (3).
+.SH SEE ALSO
+.BR readpassphrase (3)

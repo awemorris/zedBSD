@@ -28,6 +28,8 @@
 
 #include <kern/kcrt.h>
 
+#include "../bsp.h"
+#include "../cons-lock.h"
 #include "../defs.h"
 #include "../irq.h"
 
@@ -190,14 +192,14 @@ static const uint16_t jis_to_ucs[CONS_JIS_ROWS * CONS_JIS_CELLS] = {
  */
 static unsigned cursor_row;
 static unsigned cursor_column;
-static volatile unsigned output_lock;
+static struct i386_cons_lock output_lock;
 static int output_suspended;
 static uint32_t utf8_scalar;
 static unsigned utf8_remaining;
 static uint32_t utf8_minimum;
 
-static bool output_enter(void);
-static void output_leave(bool interrupts_enabled);
+static unsigned output_enter(void);
+static void output_leave(unsigned token);
 static int gdc_write(uint16_t port, uint8_t value);
 static void update_cursor_locked(void);
 static void clear_row_locked(unsigned row);
@@ -220,19 +222,24 @@ hal_putc(
 	int character)
 {
 	void (*kernel_output)(int c);
-	bool interrupts_enabled;
+	unsigned token;
 
-	/* Delegates to the kernel console after the handover. */
-	kernel_output = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	/*
+	 * Delegates to the kernel console after the handover.  A plain read:
+	 * the atomic builtins of the plain i386 call a runtime that an NMI on
+	 * this path must not enter.
+	 */
+	kernel_output = *(void (*const volatile *)(int))&kernel_putc;
+	__asm__ volatile("" ::: "memory");
 	if (kernel_output != NULL) {
 		kernel_output(character);
 		return;
 	}
 
 	/* Serializes character rendering with all console output. */
-	interrupts_enabled = output_enter();
+	token = output_enter();
 	put_byte_locked(character & 0xff);
-	output_leave(interrupts_enabled);
+	output_leave(token);
 }
 
 /*
@@ -245,8 +252,8 @@ uint32_t
 pc98_cons_output_begin(
 	void)
 {
-	/* Reports the saved interrupt state as the release token. */
-	return output_enter() ? 1U : 0U;
+	/* Reports the saved state as the release token. */
+	return output_enter();
 }
 
 /*
@@ -256,8 +263,8 @@ void
 pc98_cons_output_end(
 	uint32_t token)
 {
-	/* Restores the interrupt state the matching acquire saved. */
-	output_leave(token != 0);
+	/* Restores the state the matching acquire saved. */
+	output_leave(token);
 }
 
 /*
@@ -270,25 +277,25 @@ void
 pc98_cons_suspend_output(
 	void)
 {
-	bool interrupts_enabled;
+	unsigned token;
 
 	/* Publishes the suspension under the output lock. */
-	interrupts_enabled = output_enter();
+	token = output_enter();
 	output_suspended = 1;
-	output_leave(interrupts_enabled);
+	output_leave(token);
 }
 
 void
 pc98_cons_resume_output(
 	void)
 {
-	bool interrupts_enabled;
+	unsigned token;
 
 	/* Restores text output and repaints a known state. */
-	interrupts_enabled = output_enter();
+	token = output_enter();
 	output_suspended = 0;
 	clear_locked();
-	output_leave(interrupts_enabled);
+	output_leave(token);
 }
 
 /*
@@ -301,7 +308,10 @@ prekern_bsp_cons_init(
 	void)
 {
 	/* Starts from a known screen and cursor position. */
-	output_lock = 0;
+	output_lock.word = 0;
+	output_lock.owner = 0;
+	output_lock.fatal = 0;
+	output_lock.lockless = 0;
 	output_suspended = 0;
 	cursor_row = 0;
 	cursor_column = 0;
@@ -326,34 +336,68 @@ prekern_bsp_cons_irq_init(
 	hal_irq_mask(IRQ_KEYBOARD);
 }
 
-/* Acquires the output lock with interrupts disabled. */
-static bool
+/*
+ * Marks that a fatal report starts: from now on a wait for another CPU's
+ * output lock is bounded.  Safe in an NMI: it takes no lock.
+ */
+void
+i386_bsp_cons_fatal(
+	void)
+{
+	/* Marks the lock. */
+	i386_cons_lock_fatal(&output_lock);
+}
+
+/*
+ * Gives up the output lock the calling CPU may hold, for a CPU that is
+ * about to stop for good.  Safe in an NMI: it takes no lock.
+ */
+void
+i386_bsp_cons_abandon(
+	void)
+{
+	/* Frees the lock when this CPU holds it. */
+	i386_cons_lock_abandon(&output_lock, i386_cons_lock_self());
+}
+
+/*
+ * Acquires the output lock with interrupts disabled.
+ *
+ * The result is the token the release takes: the interrupt state to
+ * restore and whether the lock is held.  A report that comes in on top of
+ * this CPU's own print, or one that ran out of patience for a CPU that
+ * stopped holding the lock, goes on without the lock.
+ */
+static unsigned
 output_enter(
 	void)
 {
-	bool interrupts_enabled;
+	unsigned token;
 
 	/* Keeps rendering atomic against interrupt-context output. */
-	interrupts_enabled = hal_irq_disable();
+	token = 0;
+	if (hal_irq_disable())
+		token |= I386_CONS_TOKEN_INTERRUPTS;
 
-	/* Spins until this CPU owns the output lock. */
-	while (__atomic_exchange_n(&output_lock, 1U, __ATOMIC_ACQUIRE) != 0U)
-		__asm__ volatile("pause" : : : "memory");
+	/* Takes the lock, or goes on without it as the lock decides. */
+	if (!i386_cons_lock_take(&output_lock, i386_cons_lock_self()))
+		token |= I386_CONS_TOKEN_UNOWNED;
 
-	/* Reports the interrupt state the release has to restore. */
-	return interrupts_enabled;
+	/* Reports the state the release has to restore. */
+	return token;
 }
 
 /* Releases the output lock and restores the caller's interrupt state. */
 static void
 output_leave(
-	bool interrupts_enabled)
+	unsigned token)
 {
 	/* Publishes every pending cell write before releasing. */
-	__atomic_store_n(&output_lock, 0U, __ATOMIC_RELEASE);
+	i386_cons_lock_give(&output_lock,
+	    (token & I386_CONS_TOKEN_UNOWNED) == 0U);
 
 	/* Restores interrupts only when they were previously enabled. */
-	if (interrupts_enabled)
+	if ((token & I386_CONS_TOKEN_INTERRUPTS) != 0U)
 		hal_irq_enable();
 }
 

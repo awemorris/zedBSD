@@ -41,7 +41,7 @@ before() {
 
 # x86_64: the machine-check gate runs on its own stack.
 has "$X/int.c" 'idt[18].ist = 3;' 'x86_64: vector 18 uses IST3'
-has "$X/descriptor.c" 'state->tss.ist3 = (uintptr_t)state->mce_stack +' 'x86_64: the TSS names the machine-check stack'
+has "$X/descriptor.c" 'state->tss.ist3 = ist_bottoms[cpu][2] + AMD64_STACK_SIZE;' 'x86_64: the TSS names the machine-check stack'
 
 # x86_64: the machine check never writes a machine-check register.
 hasnot "$X/mce.c" 'wrmsr|asm_write_msr' 'x86_64: mce.c does not write an MSR'

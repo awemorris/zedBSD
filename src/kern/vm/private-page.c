@@ -19,6 +19,7 @@
 #include "kern/vm-lock.h"
 #include "kern/vmspace.h"
 #include "kern/vm-commit.h"
+#include "kern/vm-phys.h"
 #include "kern/io-pool.h"
 #include "kern/disk.h"
 #include "kern/cache-memory.h"
@@ -120,8 +121,9 @@ vm_private_page_put(
 	spin_unlock_irqrestore(&backing->state_lock, irq);
 
 	/* Frees them and the metadata. */
-	if (memory.size != 0)
-		(void)hal_pmem_free(&memory.paddr, memory.size);
+	if (memory.size != 0 &&
+	    hal_pmem_free(&memory.paddr, memory.size) == HAL_OK)
+		vm_phys_freed(memory.size / PAGE_SIZE);
 
 	if (slot != SWAP_SLOT_NONE && swap_system_backend() != NULL)
 		swap_free_slot(swap_system_backend(), slot);
@@ -489,7 +491,8 @@ vm_private_page_in_owned(
 		if (backing->pmem.size != 0) {
 			memory = backing->pmem;
 			kern_memset(&backing->pmem, 0, sizeof(backing->pmem));
-			(void)hal_pmem_free(&memory.paddr, memory.size);
+			if (hal_pmem_free(&memory.paddr, memory.size) == HAL_OK)
+				vm_phys_freed(memory.size / PAGE_SIZE);
 		}
 
 		return error;
@@ -554,12 +557,27 @@ int
 vm_private_page_alloc(
 	struct kern_pmem *memory)
 {
+	enum vm_phys_floor floor;
 	int error;
+
+	/*
+	 * Takes the page above the floor of the frames, or, for a caller
+	 * inside the metadata lock, which cannot wait for a frame to be
+	 * reclaimed, above the lower floor of the kernel.
+	 */
+	floor = VM_PHYS_FLOOR_FRAME;
+	if (vm_metadata_owned())
+		floor = VM_PHYS_FLOOR_KERNEL;
+	if (vm_phys_take(1U, floor) != 0)
+		return HAL_ERR_NOMEM;
 
 	/* Records the size so the matching free can split correctly. */
 	error = hal_pmem_alloc(PAGE_SIZE, PAGE_SIZE, &memory->paddr);
-	if (error != HAL_OK)
+	if (error != HAL_OK) {
+		vm_phys_cancel(1U);
 		return error;
+	}
+	vm_phys_settle(1U);
 	memory->size = PAGE_SIZE;
 	return HAL_OK;
 }

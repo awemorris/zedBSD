@@ -369,10 +369,28 @@ void
 sched_exit_current(void)
 __attribute__((noreturn));
 
-void
+/*
+ * What a timer tick or a notification decided the CPU should do with its
+ * running thread.  The entries (clock.c) take the decision inside the
+ * interrupt, count the interrupt depth out, and only then act on it with
+ * sched_switch_act(), so a thread is never switched at a depth other than 0.
+ */
+enum sched_switch_action {
+	SCHED_SWITCH_NONE = 0,
+	SCHED_SWITCH_SPILL,
+	SCHED_SWITCH_YIELD,
+	SCHED_SWITCH_PREEMPT,
+	SCHED_SWITCH_HANDOFF
+};
+
+enum sched_switch_action
 sched_clock_cpu(
 	kern_cpu_id_t cpu,
 	uint64_t now);
+
+void
+sched_switch_act(
+	enum sched_switch_action action);
 
 /*
  * Mark kernel execution entered from, and returning to, user mode.  These
@@ -395,7 +413,7 @@ sched_secondary_init(
 int
 sched_wait_others_online(void);
 
-void
+enum sched_switch_action
 sched_cpu_notify(
 	kern_cpu_id_t cpu);
 

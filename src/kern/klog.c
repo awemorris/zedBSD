@@ -118,6 +118,7 @@ static void append_locked(const char *bytes, size_t length);
 static void append_line(void *context, const char *bytes, size_t length);
 static void drain_locked(void);
 static int take_bounded(void);
+static int take_fatal(void);
 static void try_drain(void);
 static int mirror_enter(void);
 static void mirror_leave(int owned);
@@ -358,10 +359,6 @@ void
 kern_log_record_fatal(
 	const char *text)
 {
-	unsigned spins;
-	unsigned cpu;
-	unsigned held;
-	unsigned owner_valid;
 	size_t length;
 	int locked;
 
@@ -379,6 +376,40 @@ kern_log_record_fatal(
 		return;
 
 	/* Takes the ring's lock unless this CPU holds it already or another holds it too long. */
+	locked = take_fatal();
+
+	/* Brings the HAL's waiting lines in first, when the lock is held for the ring. */
+	if (locked)
+		drain_locked();
+
+	/* Appends the text to the ring. */
+	append_locked(text, length);
+
+	/* Gives the lock back when it was taken. */
+	if (locked)
+		spin_unlock(&klog_lock);
+
+	/* Succeeded: the text is in the ring. */
+	return;
+}
+
+/*
+ * Takes the ring's lock for a stop, within a bound.
+ *
+ * Reports 1 with the lock held, or 0 when this CPU holds it already
+ * (taking it again would trap) or another CPU keeps it past the bound.
+ */
+static int
+take_fatal(
+	void)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+	int locked;
+
+	/* Tries the lock for a bounded time. */
 	cpu = (unsigned)hal_cpu_current();
 	locked = 0;
 	for (spins = 0; spins < KLOG_MIRROR_SPIN_MAX; spins++) {
@@ -397,19 +428,149 @@ kern_log_record_fatal(
 		hal_compiler_barrier();
 	}
 
-	/* Brings the HAL's waiting lines in first, when the lock is held for the ring. */
+	/* Reports whether the lock is held. */
+	return locked;
+}
+
+/*
+ * Lists the complete lines of the HAL that wait in the pool, the oldest
+ * first, without moving them.  Reports how many there are.
+ */
+static size_t
+pool_ready_order(
+	uint32_t *order)
+{
+	uint32_t index;
+	uint32_t other;
+	uint32_t state;
+	size_t count;
+
+	/* Takes each ready slot into its place by sequence. */
+	count = 0;
+	for (index = 0; index < KLOG_HAL_SLOTS; index++) {
+		state = __atomic_load_n(&klog_hal_pool.slots[index].state, __ATOMIC_ACQUIRE);
+		if (state != KLOG_HAL_SLOT_READY)
+			continue;
+
+		/* Moves the later lines up for it. */
+		other = (uint32_t)count;
+		while (other > 0U && slot_before(klog_hal_pool.slots[index].sequence,
+						 klog_hal_pool.slots[order[other - 1U]].sequence)) {
+			order[other] = order[other - 1U];
+			other--;
+		}
+		order[other] = index;
+		count++;
+	}
+
+	/* Reports the number of ready slots. */
+	return count;
+}
+
+/*
+ * Draws the last lines of the ring again, for a console that was quiet.
+ */
+size_t
+kern_log_replay_fatal(
+	kern_log_console_fn put,
+	unsigned lines,
+	size_t bytes)
+{
+	uint32_t order[KLOG_HAL_SLOTS];
+	const struct klog_hal_slot *slot;
+	size_t ready;
+	size_t first;
+	size_t pool_bytes;
+	size_t length;
+	size_t start;
+	size_t position;
+	size_t skip;
+	size_t drawn;
+	size_t index;
+	size_t at;
+	unsigned remaining;
+	int locked;
+
+	/* Nothing to draw with, or nothing asked for. */
+	if (put == NULL || lines == 0U || bytes == 0U)
+		return 0;
+
+	/* Takes the ring the way a stop's record does, and brings the HAL's waiting lines in. */
+	locked = take_fatal();
 	if (locked)
 		drain_locked();
 
-	/* Appends the text to the ring. */
-	append_locked(text, length);
+	/* Without the lock the waiting lines stay where they are and are drawn after the ring. */
+	ready = 0;
+	if (!locked)
+		ready = pool_ready_order(order);
+
+	/* The waiting lines are the newest, so the lines asked for are counted from them first. */
+	first = 0;
+	if (ready > (size_t)lines)
+		first = ready - (size_t)lines;
+	remaining = lines - (unsigned)(ready - first);
+	pool_bytes = 0;
+	for (index = first; index < ready; index++) {
+		length = klog_hal_pool.slots[order[index]].used;
+		if (length > KLOG_HAL_LINE_BYTES)
+			length = KLOG_HAL_LINE_BYTES;
+		pool_bytes += length;
+	}
+
+	/* The ring's last lines that are still wanted: a last line without its newline counts as one. */
+	start = klog_used;
+	position = klog_used;
+	if (position > 0U && klog_buffer[(klog_oldest + position - 1U) % KLOG_CAPACITY] == '\n')
+		position--;
+	while (remaining > 0U && start > 0U) {
+		/* Finds where the line that ends at position begins. */
+		while (position > 0U && klog_buffer[(klog_oldest + position - 1U) % KLOG_CAPACITY] != '\n')
+			position--;
+		start = position;
+		remaining--;
+
+		/* The newline before it ends the line before. */
+		if (position > 0U)
+			position--;
+	}
+
+	/* The oldest bytes are cut when the lines are longer than the bytes asked for. */
+	skip = 0;
+	if ((klog_used - start) + pool_bytes > bytes)
+		skip = (klog_used - start) + pool_bytes - bytes;
+
+	/* Draws what is left of the ring's lines, then the waiting lines. */
+	drawn = 0;
+	for (at = start; at < klog_used; at++) {
+		if (skip > 0U) {
+			skip--;
+			continue;
+		}
+		put((unsigned char)klog_buffer[(klog_oldest + at) % KLOG_CAPACITY]);
+		drawn++;
+	}
+	for (index = first; index < ready; index++) {
+		slot = &klog_hal_pool.slots[order[index]];
+		length = slot->used;
+		if (length > KLOG_HAL_LINE_BYTES)
+			length = KLOG_HAL_LINE_BYTES;
+		for (at = 0; at < length; at++) {
+			if (skip > 0U) {
+				skip--;
+				continue;
+			}
+			put((unsigned char)slot->text[at]);
+			drawn++;
+		}
+	}
 
 	/* Gives the lock back when it was taken. */
 	if (locked)
 		spin_unlock(&klog_lock);
 
-	/* Succeeded: the text is in the ring. */
-	return;
+	/* Reports how many bytes were drawn. */
+	return drawn;
 }
 
 /*

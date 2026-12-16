@@ -34,7 +34,7 @@ WORK=$ROOT/build/tmp/ws443-unit
 JOBS=4
 LIMIT=300
 
-TOOLS="fake-kern.c regmodel.c sdwmodel.c acpimodel.c ampmodel.c fake-audio.c fake-pci.c"
+TOOLS="fake-kern.c regmodel.c sdwmodel.c acpimodel.c ampmodel.c fake-audio.c fake-pci.c fake-dma.c"
 
 if [ $# -eq 0 ]; then
 	echo "usage: run-unit.sh NAME...|all" >&2

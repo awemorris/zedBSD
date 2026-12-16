@@ -19,6 +19,8 @@
 #include "kern/vm-lock.h"
 #include "kern/vmspace.h"
 #include "kern/vm-commit.h"
+#include "kern/vm-phys.h"
+#include "kern/vm-phys-hal.h"
 #include "kern/io-pool.h"
 #include "kern/disk.h"
 #include "kern/cache-memory.h"
@@ -1112,9 +1114,9 @@ rollback:
 	/* Roll back outside all VM locks.  A failed remap remains lazy. */
 	for (page = backing->mappings; page != NULL; page = page->private_next) {
 		if ((page->flags & VM_MAPPING_RECLAIM_UNMAPPED) != 0) {
-			if (hal_space_map(page->vm->space, (void *)page->address,
+			if (vm_space_map(page->vm->space, (void *)page->address,
 			    backing->pmem.paddr, PAGE_SIZE,
-			    mapping_prot(page)) == HAL_OK)
+			    mapping_prot(page), VM_PHYS_MAP_PAGES) == HAL_OK)
 				page->flags &= ~(VM_MAPPING_RECLAIM_UNMAPPED |
 				    VM_MAPPING_RECLAIM_PROTECTED);
 			continue;
@@ -1154,9 +1156,9 @@ rollback_backing_ptes(
 	for (page = backing->mappings; page != NULL; page = page->private_next) {
 		/* A failed remap remains lazy until the next fault. */
 		if ((page->flags & VM_MAPPING_RECLAIM_UNMAPPED) != 0) {
-			if (hal_space_map(page->vm->space, (void *)page->address,
+			if (vm_space_map(page->vm->space, (void *)page->address,
 			    backing->pmem.paddr, PAGE_SIZE,
-			    mapping_prot(page)) == HAL_OK)
+			    mapping_prot(page), VM_PHYS_MAP_PAGES) == HAL_OK)
 				page->flags &= ~(VM_MAPPING_RECLAIM_UNMAPPED |
 				    VM_MAPPING_RECLAIM_PROTECTED);
 			continue;
@@ -1239,7 +1241,8 @@ swap_out_backing_owned(
 
 	/* PTE shootdown and swap I/O are complete before the state is published. */
 	memory = backing->pmem;
-	(void)hal_pmem_free(&memory.paddr, memory.size);
+	if (hal_pmem_free(&memory.paddr, memory.size) == HAL_OK)
+		vm_phys_freed(memory.size / PAGE_SIZE);
 
 	/* Publishes the backing as swapped out rather than resident. */
 	vm_metadata_enter();
@@ -1365,7 +1368,8 @@ discard_file_backing_owned(
 	vm_metadata_leave();
 
 	/* Frees the memory and releases the ownership this pass held. */
-	(void)hal_pmem_free(&memory.paddr, memory.size);
+	if (hal_pmem_free(&memory.paddr, memory.size) == HAL_OK)
+		vm_phys_freed(memory.size / PAGE_SIZE);
 	vm_private_page_io_release(backing);
 	vm_private_page_put(backing);
 

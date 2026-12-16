@@ -21,6 +21,11 @@
 
 #include "include/libc/locale-format.h"
 
+/* The bytes the shell takes literally in a word. */
+#define LITERAL_BYTES \
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" \
+	"%+,-./:=@_"
+
 struct key_metadata {
 	int category;
 	const char *keyword;
@@ -41,6 +46,9 @@ static const char *const category_names[] = {
 
 static int locale_list(void);
 static void print_environment(void);
+static const char *environment_value(const char *name);
+static void print_word(const char *value);
+static void print_implied(const char *value);
 static int category_index(const char *name);
 static int print_category(int category, int category_heading, int include_keyword);
 static void print_value(const struct key_metadata *key, int include_keyword);
@@ -275,30 +283,137 @@ failed:
 	return 1;
 }
 
-/* Supports the print environment operation. */
+/*
+ * Returns the value of an environment variable, or NULL when it is unset or
+ * null, which XBD 8.2 treats as unset.
+ */
+static const char *
+environment_value(
+	const char *name)
+{
+	const char *value;
+
+	/* Reads the variable. */
+	value = getenv(name);
+
+	/* A null value selects nothing, as an unset one does. */
+	if (value == NULL || value[0] == '\0')
+		return NULL;
+
+	/* The variable is set to something. */
+	return value;
+}
+
+/*
+ * Writes a value so that the shell reads it back as one word, without
+ * double-quotes: as it is when every byte is one the shell takes literally,
+ * otherwise in single-quotes, with each single-quote written as '\''.
+ */
+static void
+print_word(
+	const char *value)
+{
+	const char *cursor;
+	unsigned char byte;
+
+	/* Looks for a byte the shell would not take literally. */
+	for (cursor = value; *cursor != '\0'; cursor++) {
+		byte = (unsigned char)*cursor;
+
+		/* A byte outside the literal set needs the quotes. */
+		if (strchr(LITERAL_BYTES, byte) == NULL)
+			break;
+	}
+
+	/* A value of literal bytes alone, an empty one included, is written as it is. */
+	if (*cursor == '\0') {
+		fputs(value, stdout);
+		return;
+	}
+
+	/* Writes the value in single-quotes, which keep every byte but the quote itself. */
+	putchar('\'');
+	for (cursor = value; *cursor != '\0'; cursor++) {
+		/* A single-quote ends the quotes, is escaped, and starts them again. */
+		if (*cursor == '\'') {
+			fputs("'\\''", stdout);
+		} else {
+			putchar(*cursor);
+		}
+	}
+	putchar('\'');
+}
+
+/*
+ * Writes a value in double-quotes, with a backslash before each byte that
+ * keeps a special meaning there: $, `, " and \.
+ */
+static void
+print_implied(
+	const char *value)
+{
+	/* Opens the quotes. */
+	putchar('"');
+
+	/* Writes each byte, escaping the ones the shell would still expand. */
+	for (; *value != '\0'; value++) {
+		/* A byte special in double-quotes gets a backslash. */
+		if (strchr("$`\"\\", *value) != NULL)
+			putchar('\\');
+		putchar(*value);
+	}
+
+	/* Closes the quotes. */
+	putchar('"');
+}
+
+/*
+ * Writes the locale environment (XCU locale, STDOUT): LANG first, then each
+ * category's variable, then LC_ALL.  A category whose variable is set and is
+ * not overridden by LC_ALL is written with that value unquoted; any other
+ * with the name of the locale selected for it, in double-quotes.
+ */
 static void
 print_environment(
 	void)
 {
-	const char *environment;
+	const char *value;
 	const char *lang;
 	const char *all;
+	const char *selected;
 	int category;
 
-	lang = getenv("LANG");
-	all = getenv("LC_ALL");
+	/* Reads the two variables that rule the categories. */
+	lang = environment_value("LANG");
+	all = environment_value("LC_ALL");
 
-	printf("LANG=%s\n", lang != NULL ? lang : "");
+	/* Writes LANG, empty when it is unset or null. */
+	fputs("LANG=", stdout);
+	print_word(lang != NULL ? lang : "");
+	putchar('\n');
 
-	/* Process each element required by the operation. */
+	/* Writes each category. */
 	for (category = 0; category < 6; category++) {
-		environment = getenv(category_names[category]);
+		/* LC_ALL, when it is set, overrides the variable of the category. */
+		value = NULL;
+		if (all == NULL)
+			value = environment_value(category_names[category]);
+		printf("%s=", category_names[category]);
 
-		printf("%s=\"%s\"\n", category_names[category],
-		       environment != NULL ? environment
-					   : setlocale(category, NULL));
+		/* A variable that rules is written as it is, the others as the locale selected. */
+		if (value != NULL) {
+			print_word(value);
+		} else {
+			selected = setlocale(category, NULL);
+			print_implied(selected != NULL ? selected : "");
+		}
+		putchar('\n');
 	}
-	printf("LC_ALL=%s\n", all != NULL ? all : "");
+
+	/* Writes LC_ALL last, empty when it is unset or null. */
+	fputs("LC_ALL=", stdout);
+	print_word(all != NULL ? all : "");
+	putchar('\n');
 }
 
 /* Supports the category index operation. */

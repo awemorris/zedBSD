@@ -46,6 +46,7 @@ static unsigned long count_op(const struct ir_func *func, enum ir_op op);
 static const struct ir_func *find_function(const struct fe_test_unit *unit, const char *name);
 static unsigned long count_empty_slots(const struct fe_test_unit *unit);
 static void expect_refused(const char *source);
+static unsigned long count_results(const struct ir_func *func, ir_vreg vreg);
 
 /*
  * Opens source as C99 for a translation: 0, or -1.
@@ -188,6 +189,39 @@ count_op(
 		     index++) {
 			inst = ir_inst_at(block, index);
 			if (inst->op == op)
+				count++;
+		}
+	}
+
+	/* Succeeded: how many there are. */
+	return count;
+}
+
+/*
+ * Counts the instructions of a function that have vreg as their result.
+ */
+static unsigned long
+count_results(
+	const struct ir_func *func,
+	ir_vreg vreg)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+	unsigned long count;
+
+	/* Walks every instruction of every block. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->result == vreg)
 				count++;
 		}
 	}
@@ -505,9 +539,82 @@ test_vla_size_fixed_at_declaration(void)
 		{"int f(int n) { int a[n]; int (*p)[n]; n = 10; p = &a; return (int)((char *)(p + 1) - (char *)p); }\nint main(void) { return f(3); }\n", 12},
 		/* A loop declares it again on each pass, with the length of that pass: 4 + 8 + 12. */
 		{"int f(void) { int i, s = 0; for (i = 1; i <= 3; i++) { int a[i]; s += (int)sizeof a; } return s; }\nint main(void) { return f(); }\n", 24},
+		/* An old-style parameter: the type of *p has the size taken on entry (3 ints), though n is 9 now (3 * 10 + 3). */
+		{"int f(n, p) int n; int (*p)[n]; { n = 9; __typeof__(*p) w; return (int)(sizeof w / 4) * 10 + (int)(sizeof *p / 4); }\nint main(void) { int a[3]; return f(3, &a); }\n", 33},
+		/* A static pointer to a variable length array: the type of the pointer steps by the size where it was declared, 3 ints = 12 bytes. */
+		{"int f(int n) { static int (*p)[n]; int a[n]; p = &a; n = 9; { __typeof__(p) q = p; q++; return (int)((char *)q - (char *)&a); } }\nint main(void) { return f(3); }\n", 12},
 	};
 
 	run_cases(cases, (unsigned)(sizeof(cases) / sizeof(cases[0])));
+}
+
+/*
+ * Checks that typeof of a variable length array object reads the register of
+ * the object's size, and does not write it again.
+ *
+ * Values referenced: [C99] 6.7.5.2p5 (the size is evaluated where the
+ * declaration is reached), [C23] 6.7.3.6 (typeof of an expression has the
+ * type of the operand).
+ */
+static void
+test_vla_typeof_reads_size(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	const struct ir_inst *first;
+	const struct ir_inst *second;
+	uint32_t block_number;
+	uint32_t index;
+	int status;
+
+	/* The second array is made from the type of the first, after the length changed. */
+	status = open_standard(&unit, "x86_64", "int f(int n) { int vv[n]; n = 5; __typeof__(vv) w; return (int)sizeof w; }\n", 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	func = find_function(&unit, "f");
+	CHECK(func != NULL);
+	if (func == NULL) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	/* Finds the two allocations. */
+	first = NULL;
+	second = NULL;
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->op != IR_ALLOCA)
+				continue;
+
+			if (first == NULL)
+				first = inst;
+			else
+				second = inst;
+		}
+	}
+
+	CHECK_U64(count_op(func, IR_ALLOCA), 2);
+	CHECK(first != NULL && second != NULL);
+	if (first != NULL && second != NULL) {
+		/* Both take the one size register, and one instruction fills it. */
+		CHECK_I64(first->a[0].kind, IR_OPD_VREG);
+		CHECK_I64(second->a[0].kind, IR_OPD_VREG);
+		CHECK_U64(second->a[0].u.vreg, first->a[0].u.vreg);
+		CHECK_U64(count_results(func, first->a[0].u.vreg), 1);
+	}
+
+	fe_test_close(&unit);
 }
 
 /*
@@ -848,6 +955,7 @@ main(void)
 	test_vla_basic_run();
 	test_vla_sizeof_run();
 	test_vla_size_fixed_at_declaration();
+	test_vla_typeof_reads_size();
 	test_vla_two_dimensions_run();
 	test_vla_parameter_run();
 	test_vla_loop_restores_stack();

@@ -71,6 +71,7 @@ static void i915_hc_test_surface(void);
 static void i915_hc_test_lease(void);
 static void i915_hc_test_plane(void);
 static void i915_hc_test_power(void);
+static void i915_hc_test_panel(void);
 static void i915_hc_plane(struct i915_xd9_flip_plane *plane, uint32_t surface, uint32_t stride, uint32_t control, uint32_t size);
 static int i915_hc_surface_equals(const struct kern_boot_framebuffer *left, const struct kern_boot_framebuffer *right);
 
@@ -89,6 +90,7 @@ main(void)
 	i915_hc_test_lease();
 	i915_hc_test_plane();
 	i915_hc_test_power();
+	i915_hc_test_panel();
 
 	/* Reports the tally. */
 	status = i915_host_report("host_bootfb_console_test");
@@ -299,6 +301,33 @@ i915_hc_test_power(void)
 
 	/* No lease was needed and none was taken: the panel is not leased. */
 	i915_host_check(i915_hc_device.display->rd.owner == NULL, "C32: the refused power change leaves the panel unleased");
+}
+
+/*
+ * C33-C38: the end of a lease and a dark panel.  A panel that is dark when
+ * a lease ends is lit before the firmware's surface goes back; one that
+ * runs, or flips that never ran, are left alone.  The node's flips are given
+ * up, so the lighting itself is not reached here: the decision is, and the
+ * lighting of flips that did not run does nothing.
+ */
+static void
+i915_hc_test_panel(void)
+{
+	/* The flips run and the panel is dark: it is lit. */
+	i915_host_check(drv_i915_xd9_flip_lease_end_lights(1, 1) == 1, "C33: flips running and the panel dark: the lease's end lights it");
+
+	/* The panel runs. */
+	i915_host_check(drv_i915_xd9_flip_lease_end_lights(1, 0) == 0, "C34: the panel runs: nothing to light");
+
+	/* The flips never ran: the panel was never taken over, dark or not. */
+	i915_host_check(drv_i915_xd9_flip_lease_end_lights(0, 1) == 0, "C35: flips that never ran: the panel is not touched");
+	i915_host_check(drv_i915_xd9_flip_lease_end_lights(0, 0) == 0, "C36: no flips and a running panel: nothing to light");
+
+	/* Any nonzero flag counts as set. */
+	i915_host_check(drv_i915_xd9_flip_lease_end_lights(2, 3) == 1, "C37: nonzero flags are set flags");
+
+	/* The lighting of flips that did not run returns 0 and touches nothing (no device is needed). */
+	i915_host_check(drv_i915_xd9_flip_light_panel(NULL) == 0, "C38: flips that did not run: the lighting does nothing");
 }
 
 /* Fills a plane's registers. */

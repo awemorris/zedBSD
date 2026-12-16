@@ -49,7 +49,10 @@ struct rdp_server {
 	int gfx_ready;
 	int disp_open;
 	uint32_t next_frame_id;
-	uint32_t unacked_frames;
+	uint32_t last_sent_fid;
+	uint32_t last_acked_fid;
+	uint32_t suspend_fid;
+	int acks_suspended;
 };
 
 static int send_raw(struct rdp_server *s, const struct rdp_buf *buf);
@@ -62,6 +65,15 @@ static int handle_mcs_pdu(struct rdp_server *s, const uint8_t *data, size_t len)
 static int handle_io_pdu(struct rdp_server *s, const uint8_t *data, size_t len);
 static int handle_dynvc_pdu(struct rdp_server *s, const uint8_t *data, size_t len);
 static int handle_gfx_pdu(struct rdp_server *s, const uint8_t *data, size_t len);
+
+/* Returns nonzero when frame id a is newer than b (modulo 2^32). */
+static int
+fid_newer(
+	uint32_t a,
+	uint32_t b)
+{
+	return a != b && (uint32_t)(a - b) < 0x80000000U;
+}
 
 /*
  * Allocates and initializes a new RDP server state machine.
@@ -433,7 +445,7 @@ rdp_server_send_avc_frame(
 	rdp_buf_free(&gfx);
 	if (error != RDP_OK)
 		return error;
-	server->unacked_frames++;
+	server->last_sent_fid = fid;
 	if (out_frame_id != NULL)
 		*out_frame_id = fid;
 
@@ -497,7 +509,9 @@ rdp_server_unacked_frames(
 {
 	if (server == NULL)
 		return 0U;
-	return server->unacked_frames;
+	if (server->acks_suspended != 0)
+		return 0U;
+	return server->last_sent_fid - server->last_acked_fid;
 }
 
 /* Sends raw bytes through the caller's transport callback. */
@@ -1052,6 +1066,8 @@ handle_gfx_pdu(
 		if (error != RDP_OK)
 			return error;
 		s->gfx_ready = 1;
+		s->last_acked_fid = s->last_sent_fid;
+		s->acks_suspended = 0;
 		return RDP_OK;
 	}
 	if (cmd_id == RDPGFX_CMD_FRAME_ACKNOWLEDGE) {
@@ -1059,8 +1075,17 @@ handle_gfx_pdu(
 						 &total);
 		if (error != RDP_OK)
 			return error;
-		if (s->unacked_frames > 0U)
-			s->unacked_frames--;
+		if (qdepth == RDPGFX_SUSPEND_FRAME_ACK) {
+			s->acks_suspended = 1;
+			s->suspend_fid = fid;
+		} else if (s->acks_suspended == 0 ||
+			   fid_newer(fid, s->suspend_fid)) {
+			s->acks_suspended = 0;
+			if (fid_newer(fid, s->last_sent_fid))
+				s->last_acked_fid = s->last_sent_fid;
+			else if (fid_newer(fid, s->last_acked_fid))
+				s->last_acked_fid = fid;
+		}
 		if (s->cb.on_frame_ack != NULL)
 			s->cb.on_frame_ack(s->user, fid, qdepth, total);
 		return RDP_OK;

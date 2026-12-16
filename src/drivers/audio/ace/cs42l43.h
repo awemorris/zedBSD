@@ -65,6 +65,11 @@ struct cs42l43 {
 	enum cs42l43_state state;
 	unsigned pll_refs;
 	unsigned jack_pll;
+	unsigned hp_on;		/* nonzero while the headphone amplifier is enabled */
+	unsigned muted;		/* nonzero while cs42l43_mute holds the outputs silent */
+	unsigned user_muted;	/* the mute the mixer's volume asked for */
+	uint32_t volume_left;	/* the headphone volume step of the left channel */
+	uint32_t volume_right;	/* the headphone volume step of the right channel */
 
 	/*
 	 * The value of the pin control register while the first amplifier's

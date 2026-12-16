@@ -47,6 +47,29 @@ struct sdw_bus_shape {
 struct sdw_dp_layout {
 	/* fields: begin */
 	unsigned reserved;
+
+	/* The data port number on the manager side and on the peripheral side. */
+	unsigned manager_port;
+	unsigned peripheral_port;
+
+	/* Nonzero when the data flows from the peripheral to the host. */
+	int capture;
+
+	/* The number of channels and the bits of one sample of one channel. */
+	unsigned channels;
+	unsigned bits;
+
+	/*
+	 * The first and the last column the port's block covers, and the place
+	 * of the port's first bit inside the block, counted from 1 in the
+	 * order a row of the block is read.
+	 */
+	unsigned hstart;
+	unsigned hstop;
+	unsigned offset;
+
+	/* The number of bit slots between two samples, which is one frame. */
+	unsigned sample_interval;
 	/* fields: end */
 };
 

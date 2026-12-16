@@ -2309,6 +2309,164 @@ test_destroy_busy_is_fatal(void)
 	free(orphan);
 }
 
+/* D1: the last put of a cache-held file that lost its name does not leave it in the cache. */
+static void
+test_unnamed_cached_last_put_destroyed(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	make_unnamed(object);
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
+	CHECK(object_count == 0);
+	CHECK(cache_objects == 0);
+	CHECK(shared_objects == NULL);
+}
+
+/* D2: with an operation in flight the release is marked, and the end of the operation retires it. */
+static void
+test_unnamed_cached_early_release(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(object->mapping_count == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK(freed_objects == 0);
+
+	end_pin(object);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) == 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0);
+	CHECK((object->flags & VM_OBJECT_DESTROY_DEFERRED) != 0);
+	CHECK(object_count == 0);
+	CHECK(cache_objects == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(freed_objects == 0);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
+}
+
+/* D3: the end of a whole-object sync of an unmapped cache-held file that lost its name unlinks it. */
+static void
+test_unnamed_cached_sync_end(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	object->mapping_count = 0;
+	object->refs.value--;
+	make_unnamed(object);
+	begin_sync(object);
+	vm_object_sync_inode_end(object, 0);
+	CHECK(object_count == 0);
+	CHECK(cache_objects == 0);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
+}
+
+/* D4: a cache-held file that lost its name and has a writer handle is queued, then retired. */
+static void
+test_unnamed_cached_writer(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 1);
+	object->write_file = WRITE_TAG;
+	make_unnamed(object);
+	vm_object_put(object);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK(freed_objects == 0);
+
+	/* The end of the operation queues it, as before. */
+	end_pin(object);
+	CHECK(retire_notify_calls == 1);
+	CHECK(freed_objects == 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* The reaper's sync cleans it, and its end unlinks the object. */
+	sync_runs_end = 1;
+	sync_cleans = 1;
+	sync_object = object;
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(sync_inode_calls == 1);
+	CHECK(object_count == 0);
+	CHECK(cache_objects == 0);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 2);
+}
+
+/* D5: a cache-held file of a filesystem that keeps its data in memory is not left in the cache. */
+static void
+test_memory_data_cached_last_put_destroyed(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	object->inode->i_mount = &memory_mount;
+	CHECK((object->inode->i_flags & INODE_DEAD) == 0);
+	vm_object_put(object);
+	CHECK(freed_objects == 1);
+	CHECK(object_count == 0);
+	CHECK(cache_objects == 0);
+}
+
+/* D6: a cache-held file that is still named stays in the cache. */
+static void
+test_named_cached_stays(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	object->inode->i_mount = &disk_mount;
+	vm_object_put(object);
+	CHECK(freed_objects == 0);
+	CHECK(object_count == 1);
+	CHECK(cache_objects == 1);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+}
+
+/* S2: a rename that replaces a file drops the idle page cache of the file that lost its name. */
+static void
+test_rename_discards_replaced_cache(void)
+{
+	FILE *file;
+	char line[4096];
+	int in_function;
+	int found;
+
+	file = fopen("src/kern/vfs/inode.c", "r");
+	CHECK(file != NULL);
+	in_function = 0;
+	found = 0;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		if (strncmp(line, "inode_rename_locked(", 20) == 0)
+			in_function = 1;
+		else if (in_function && strncmp(line, "}", 1) == 0)
+			break;
+		if (in_function &&
+		    strstr(line, "vm_object_cache_discard_inode(replaced)") != NULL)
+			found = 1;
+	}
+	fclose(file);
+	CHECK(found);
+}
+
 int
 main(void)
 {
@@ -2362,6 +2520,13 @@ main(void)
 	test_idle_put_anonymous_no_walk();
 	test_idle_end_no_walk();
 	test_operation_walked();
+	test_unnamed_cached_last_put_destroyed();
+	test_unnamed_cached_early_release();
+	test_unnamed_cached_sync_end();
+	test_unnamed_cached_writer();
+	test_memory_data_cached_last_put_destroyed();
+	test_named_cached_stays();
+	test_rename_discards_replaced_cache();
 #ifdef KERN_TEST_CHECKPOINTS
 	test_idle_busy_is_fatal();
 #endif

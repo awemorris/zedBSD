@@ -65,6 +65,41 @@ struct vm_statistics {
 };
 
 /*
+ * The strict commit's ledgers, returned by KERN_SYSTEM_GET_COMMIT.
+ *
+ * Sizes are in bytes and the counts are events since boot.  The swappable
+ * ledger holds the anonymous memory that may go to swap together with the
+ * pinned memory; the pinned ledger holds what never leaves RAM.  An
+ * "available" field is what an unprivileged process may still reserve:
+ * root and the kernel may go on into the root reserve.  version is
+ * VM_COMMIT_STATISTICS_VERSION; a later kernel fills the spare fields and
+ * raises it, and a caller reads only the fields its version names.
+ * floor_frame and floor_kernel are the free memory a user frame and a
+ * kernel allocation must leave; lines_below_floor is the buffer cache
+ * that I/O took beneath them, and io_tokens_draining counts the I/O
+ * tokens that wait for their last allocation to come back.
+ */
+#define VM_COMMIT_STATISTICS_VERSION 1U
+
+struct vm_commit_statistics {
+	uint32_t version;
+	uint32_t reserved;
+	uint64_t swappable_limit, swappable_used, swappable_available;
+	uint64_t pinned_limit, pinned_used, pinned_available;
+	uint64_t kernel_used, pin_used, pages_used, metadata_used;
+	uint64_t page_tables_used, threads_used, exec_used, hal_fixed_used;
+	uint64_t io_reserve, io_reserve_used, free_reserve, working_minimum;
+	uint64_t root_reserve_swappable, root_reserve_pinned;
+	uint64_t stalls, metadata_overruns, forced_after_init;
+	uint64_t user_refusals, io_overruns, io_waits;
+	uint64_t floor_frame, floor_kernel, lines_below_floor, io_tokens_draining;
+	uint64_t spare[4];
+};
+
+_Static_assert(sizeof(struct vm_commit_statistics) == 280U,
+    "commit statistics ABI must be identical on ILP32 and LP64");
+
+/*
  * Debug/validation snapshot.  Counts are live kernel objects, not capacity.
  */
 struct system_resource_info {
@@ -553,6 +588,8 @@ _Static_assert(offsetof(struct system_firmware_variable, space) == 24U,
 	_IOW(KERN_SYSTEM_IOC_GROUP, 23, struct system_firmware_variable)
 #define KERN_SYSTEM_FIRMWARE_VARIABLE_NEXT                                  \
 	_IOWR(KERN_SYSTEM_IOC_GROUP, 24, struct system_firmware_variable)
+#define KERN_SYSTEM_GET_COMMIT                                              \
+	_IOR(KERN_SYSTEM_IOC_GROUP, 25, struct vm_commit_statistics)
 
 #ifdef __cplusplus
 }

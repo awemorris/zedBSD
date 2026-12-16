@@ -1182,22 +1182,22 @@ test_vla_typedef(void)
 	/* T is a variable length array that its own declaration owns. */
 	CHECK_I64(t->kind, FE_SYM_TYPEDEF);
 	CHECK_I64(t->type->is_vla, 1);
-	CHECK(t->type->vla_typedef == t);
+	CHECK(t->type->vla_owner == t);
 
 	/* x has the type of T itself, so it shares T's size. */
 	CHECK_I64(x->type->is_vla, 1);
 	CHECK(x->type == t->type);
-	CHECK(x->type->vla_typedef == t);
+	CHECK(x->type->vla_owner == t);
 	CHECK_I64(body->has_vla, 1);
 
-	/* y is two of T: its own node is variable (the element is) and no typedef owns it, the element is T's. */
+	/* y is two of T: its own node is variable (the element is) and y owns it, the element is T's. */
 	CHECK_I64(y->type->is_vla, 1);
-	CHECK(y->type->vla_typedef == NULL);
+	CHECK(y->type->vla_owner == y);
 	CHECK(y->type->base == t->type);
 
-	/* A typedef of a fixed array is not variably modified: an object of it is an ordinary array that no typedef owns. */
+	/* A typedef of a fixed array is not variably modified: an object of it is an ordinary array that nothing owns. */
 	CHECK_I64(fixed->type->is_vla, 0);
-	CHECK(fixed->type->vla_typedef == NULL);
+	CHECK(fixed->type->vla_owner == NULL);
 	fe_test_close(&unit);
 
 	/* A typedef of a two-dimensional array owns both of its arrays. */
@@ -1210,9 +1210,9 @@ test_vla_typedef(void)
 		t = find_local(body, "W");
 		CHECK(t != NULL);
 		if (t != NULL) {
-			CHECK(t->type->vla_typedef == t);
+			CHECK(t->type->vla_owner == t);
 			CHECK_I64(t->type->base->is_vla, 1);
-			CHECK(t->type->base->vla_typedef == t);
+			CHECK(t->type->base->vla_owner == t);
 		}
 
 		fe_test_close(&unit);
@@ -1244,8 +1244,8 @@ test_vla_typedef(void)
 		x = find_local(body, "V");
 		CHECK(t != NULL && x != NULL);
 		if (t != NULL && x != NULL) {
-			CHECK(t->type->vla_typedef == t);
-			CHECK(x->type->vla_typedef == x);
+			CHECK(t->type->vla_owner == t);
+			CHECK(x->type->vla_owner == x);
 			CHECK(x->type->base == t->type);
 		}
 
@@ -1264,7 +1264,7 @@ test_vla_typedef(void)
 		if (t != NULL) {
 			CHECK_I64(t->type->kind, FE_TY_POINTER);
 			CHECK_I64(t->type->base->is_vla, 1);
-			CHECK(t->type->base->vla_typedef == t);
+			CHECK(t->type->base->vla_owner == t);
 		}
 
 		CHECK_I64(body->has_vla, 1);
@@ -1283,6 +1283,57 @@ test_vla_typedef(void)
 
 	/* A typedef of a variable length array in C17, and used in a declaration of another typedef. */
 	CHECK_U64(count_errors("void f(int n) { typedef int T[n]; typedef T V[3]; V v; }\n", FE_STD_C17), 0);
+}
+
+/*
+ * Checks which declaration owns the size of a variable length array node.
+ *
+ * Values referenced: [C99] 6.7.5.2p5 (the size of an object or a parameter
+ * is evaluated at its declaration), 6.7.7p3 (the size of a typedef at the
+ * typedef), [C23] 6.7.3.6 (typeof of an expression has the type of the
+ * operand).
+ */
+static void
+test_vla_owner(void)
+{
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+	const struct fe_symbol *a;
+	const struct fe_symbol *b;
+	const struct fe_symbol *p;
+	const struct fe_symbol *t;
+	int status;
+
+	status = open_standard(&unit, "void f(int n) { int a[n]; __typeof__(a) b; int (*p)[n]; typedef __typeof__(a) T; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	body = fe_test_function_body(&unit, "f");
+	a = find_local(body, "a");
+	b = find_local(body, "b");
+	p = find_local(body, "p");
+	t = find_local(body, "T");
+	CHECK(a != NULL && b != NULL && p != NULL && t != NULL);
+	if (a == NULL || b == NULL || p == NULL || t == NULL) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	/* An object owns the node of its declarator. */
+	CHECK(a->type->vla_owner == a);
+
+	/* typeof of the object has the same node, which only reads the size. */
+	CHECK(b->type == a->type);
+
+	/* A pointer to a variable length array owns the array it points to. */
+	CHECK(p->type->base->vla_owner == p);
+
+	/* A typedef of the type of the object does not take the node from the object. */
+	CHECK(t->type->vla_owner == a);
+	fe_test_close(&unit);
 }
 
 /*
@@ -1556,6 +1607,7 @@ main(void)
 	test_vla_compatibility();
 	test_vla_compatibility_outer();
 	test_vla_typedef();
+	test_vla_owner();
 	test_vla_goto_into_scope();
 	test_vla_switch_into_scope();
 	test_vla_depths_recorded();

@@ -52,6 +52,7 @@ static void i915_host_check_hdmi_output(void);
 static void i915_host_check_watermarks(void);
 static void i915_host_check_hotplug(void);
 static void i915_host_check_edp_scaler(void);
+static void i915_host_check_plane_show(void);
 
 /*
  * Checks the Gen9 mode set's register sequences on the model.
@@ -82,6 +83,7 @@ main(
 	i915_host_check_watermarks();
 	i915_host_check_hotplug();
 	i915_host_check_edp_scaler();
+	i915_host_check_plane_show();
 
 	/* The last scene goes to the record. */
 	i915_gen9_fake_golden_close();
@@ -521,6 +523,40 @@ i915_host_check_edp_scaler(void)
 		drv_i915_xd9_pipe_msa(i915_gen9_fake_xd(), 0U, &msa);
 		i915_host_check(i915_gen9_fake_get(0x60410U) == 0x00000021U, "transcoder A MSA word at 0x60410");
 	}
+}
+
+
+/* Checks that the plane shown with a control writes it as given, the surface last, and that the XRGB plane is what it was. */
+static void
+i915_host_check_plane_show(void)
+{
+	unsigned last;
+
+	/* A control the caller gives, none of the XRGB plane's: it lands in PLANE_CTL as it is. */
+	i915_gen9_fake_reset();
+	drv_i915_xd9_plane_show(i915_gen9_fake_xd(), 0U, 0x01000000U, 120U, 1920U, 1200U, 0x84100000U);
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_CTL_1_A) == 0x84100000U, "plane show: PLANE_CTL is the control given");
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_STRIDE_1_A) == 120U, "plane show: stride");
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_SIZE_1_A) == ((1199U << 16) | 1919U), "plane show: size");
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_SURF_1_A) == 0x01000000U, "plane show: surface");
+
+	/* The surface's write is the last of the plane's writes, after the control's. */
+	last = i915_gen9_fake.log_count;
+	i915_host_check(last > 0U && i915_gen9_fake.log_offset[last - 1U] == I915_SKL_PLANE_SURF_1_A, "plane show: the surface is written last");
+	i915_host_check(i915_gen9_fake_written_at(I915_SKL_PLANE_CTL_1_A, 0U, 0U) < (int)(last - 1U), "plane show: the control is written before the surface");
+
+	/* Another control, as the second pipe's plane. */
+	drv_i915_xd9_plane_show(i915_gen9_fake_xd(), 1U, 0x02000000U, 60U, 1280U, 800U, 0x00001234U);
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_CTL_1_A + 0x1000U) == 0x00001234U, "plane show: pipe B's control as given");
+
+	/* The XRGB plane as before: enable, plane gamma off, XRGB8888, in either order. */
+	i915_gen9_fake_reset();
+	drv_i915_xd9_plane_on(i915_gen9_fake_xd(), 0U, 0x01000000U, 120U, 1920U, 1200U, 0);
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_CTL_1_A) == 0x84002000U, "plane on: BGRX control");
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_SURF_1_A) == 0x01000000U && i915_gen9_fake_get(I915_SKL_PLANE_STRIDE_1_A) == 120U, "plane on: surface and stride");
+	i915_gen9_fake_reset();
+	drv_i915_xd9_plane_on(i915_gen9_fake_xd(), 0U, 0x01000000U, 120U, 1920U, 1200U, 1);
+	i915_host_check(i915_gen9_fake_get(I915_SKL_PLANE_CTL_1_A) == 0x84102000U, "plane on: RGBX control");
 }
 
 

@@ -43,4 +43,19 @@ uint8_t i386_bsp_nmi_reason(void);
  */
 void i386_bsp_nmi_reason_clear(uint8_t reason);
 
+/*
+ * Marks that a fatal report starts: from then on the early console waits
+ * for another CPU's output lock only for a bounded time.  Never undone.
+ * Runs in the NMI path: it takes no lock and waits for nothing.
+ */
+void i386_bsp_cons_fatal(void);
+
+/*
+ * Gives up the early console's output lock when the calling CPU holds it.
+ * A CPU that is about to stop for good calls it, so that a CPU that still
+ * prints does not wait for a lock nobody will give.  Runs in the NMI path:
+ * it takes no lock and waits for nothing.
+ */
+void i386_bsp_cons_abandon(void);
+
 #endif

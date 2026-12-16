@@ -11,7 +11,7 @@
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 WORK=${1:-$ROOT/build/tmp/kern-pmem-charge-mut}
-FILES="src/kern/dev/pmem.c src/kern/tmpfs/tmpfs-pages.c src/kern/tmpfs/tmpfs-pages.h src/kern/tmpfs/tmpfs.c tests/kern-pmem-charge-host-test.c"
+FILES="src/kern/dev/pmem.c src/kern/tmpfs/tmpfs-pages.c src/kern/tmpfs/tmpfs-pages.h src/kern/tmpfs/tmpfs.c include/kern/hal-window.h tests/kern-pmem-charge-host-test.c"
 mkdir -p "$WORK"
 survived=0
 n=0
@@ -55,9 +55,9 @@ mutate M3 src/kern/tmpfs/tmpfs.c 's/kern_pmem_free_uncharged\(&frames\[index\]\)
 # M4: the unused frames lose their charge.
 mutate M4 src/kern/tmpfs/tmpfs.c 's/(kern_pmem_free_uncharged\(&frames\[index\]\);\n.*?\n.*?\n)\t\tuncharge_page\(state\);/$1\t\t(void)state;/s'
 # M5: kern_pmem_free_uncharged() does not release the run.
-mutate M5 src/kern/dev/pmem.c 's/(kern_pmem_free_uncharged\(.*?)\t\/\* Releases the run. \*\/\n\treturn pmem_release\(run\);/$1\treturn 0;/s'
+mutate M5 src/kern/dev/pmem.c 's/(kern_pmem_free_uncharged\(.*?)\t\/\* Releases the run; its pages are not in the books. \*\/\n\treturn pmem_release\(run, 0\);/$1\treturn 0;/s'
 # M6: kern_pmem_free_uncharged() takes the run for a kern_pmem one.
-mutate M6 src/kern/dev/pmem.c 's/(kern_pmem_free_uncharged\(.*?)\t\/\* Releases the run. \*\/\n\treturn pmem_release\(run\);/$1#ifdef CONFIG_VM_COMMIT_VERIFY\n\tif (!pmem_verify_remove(run))\n\t\treturn EINVAL;\n#endif\n\treturn pmem_release(run);/s'
+mutate M6 src/kern/dev/pmem.c 's/(kern_pmem_free_uncharged\(.*?)\t\/\* Releases the run; its pages are not in the books. \*\/\n\treturn pmem_release\(run, 0\);/$1#ifdef CONFIG_VM_COMMIT_VERIFY\n\tif (!pmem_verify_remove(run))\n\t\treturn EINVAL;\n#endif\n\treturn pmem_release(run, 0);/s'
 # M7: the debug table ignores the size of the run.
 mutate M7 src/kern/dev/pmem.c 's/ && entry->size == run->size\)/)/'
 # M8: kern_pmem_free() never takes a run out of the debug table.
@@ -68,6 +68,40 @@ mutate M9 src/kern/dev/pmem.c 's/if \(!result && pmem_verify_dropped != 0\)\n\t\
 mutate M10 src/kern/dev/pmem.c 's/(\trun->size = size;\n)#ifdef CONFIG_VM_COMMIT_VERIFY\n\tpmem_verify_add\(run\);\n#endif\n(\treturn 0;\n\}\n\n\/\*\n \* Allocates one physical RAM run a device)/$1$2/'
 # M11: the tmpfs tree never frees a data page of a subtree.
 mutate M11 src/kern/tmpfs/tmpfs-pages.c 's/free_data_page\(table\[slot\]\);\n\t\t\tfreed\+\+;/freed++;/'
+
+# M12: kern_pmem_alloc() does not count its pages.
+mutate M12 src/kern/dev/pmem.c 's/(kern_pmem_alloc\(.*?)\tif \(vm_phys_kernel_take\(pages\) != 0\)\n\t\treturn ENOMEM;/$1/s'
+# M13: kern_pmem_alloc() does not cancel its claim when the HAL fails.
+mutate M13 src/kern/dev/pmem.c 's/(kern_pmem_alloc\(.*?\{\n)\t\tvm_phys_kernel_cancel\(pages\);\n/$1/s'
+# M14: kern_pmem_alloc() never settles its claim.
+mutate M14 src/kern/dev/pmem.c 's/(kern_pmem_alloc\(.*?)\tvm_phys_kernel_settle\(pages\);\n/$1/s'
+# M15: kern_pmem_alloc_limited() does not count its pages.
+mutate M15 src/kern/dev/pmem.c 's/(kern_pmem_alloc_limited\(.*?)\tif \(vm_phys_kernel_take\(pages\) != 0\)\n\t\treturn ENOMEM;/$1/s'
+# M16: kern_pmem_alloc_limited() does not cancel its claim when the HAL fails.
+mutate M16 src/kern/dev/pmem.c 's/(kern_pmem_alloc_limited\(.*?\{\n)\t\tvm_phys_kernel_cancel\(pages\);\n/$1/s'
+# M17: a run given back stays in the books.
+mutate M17 src/kern/dev/pmem.c 's/\t\tvm_phys_kernel_freed\(pages\);\n/\t\t(void)pages;\n/'
+# M18: a VM frame given back is not noted freed.
+mutate M18 src/kern/dev/pmem.c 's/\telse\n\t\tvm_phys_freed\(pages\);/\telse\n\t\t(void)pages;/'
+# M19: a VM frame given back leaves the books of the kernel's memory.
+mutate M19 src/kern/dev/pmem.c 's/\telse\n\t\tvm_phys_freed\(pages\);/\telse\n\t\tvm_phys_kernel_freed(pages);/'
+# M20: the pages of a run are not rounded up.
+mutate M20 src/kern/dev/pmem.c 's/\tif \(\(size % KERN_PAGE_SIZE\) != 0\)\n\t\tpages\+\+;//'
+
+# M21: the device view's length leaves out the partial page at the start.
+mutate M21 src/kern/dev/pmem.c 's/\(\(uint64_t\)size \+ offset \+ \(KERN_PAGE_SIZE - 1U\)\)/((uint64_t)size + (KERN_PAGE_SIZE - 1U))/'
+# M22: the ledger is told no address when the device view was made.
+mutate M22 src/kern/dev/pmem.c 's/kern_hal_window_end\(&ticket, status, \(uint64_t\)\(uintptr_t\)\*mapped\);/kern_hal_window_end(&ticket, status, 0ULL);/'
+# M23: the ledger is told that every unmap worked.
+mutate M23 src/kern/dev/pmem.c 's/kern_hal_window_unmapped\(KERN_HAL_WINDOW_DEVICE, \(uint64_t\)\(uintptr_t\)mapped, status\);/kern_hal_window_unmapped(KERN_HAL_WINDOW_DEVICE, (uint64_t)(uintptr_t)mapped, HAL_OK);/'
+# M24: the ledger is not told where the firmware view is to be.
+mutate M24 src/kern/dev/pmem.c 's/\(uint64_t\)\(uintptr_t\)mapped, \(uint64_t\)size, &ticket\);/0ULL, (uint64_t)size, &ticket);/'
+# M25: on arm64 the ledger is told the physical address, not the alias the view will have.
+mutate M25 include/kern/hal-window.h 's/\(KERN_HAL_WINDOW_ARM64_DIRECT_BASE \+ \(physical\)\)/(physical)/'
+# M26: a range too long to count is told as empty.
+mutate M26 src/kern/dev/pmem.c 's/\t\tlength = UINT64_MAX;/\t\tlength = 0;/'
+# M27: a device view goes on to the HAL when the ledger refused it.
+mutate M27 src/kern/dev/pmem.c 's/\tif \(error != 0\)\n\t\treturn error;\n\n(\t\/\* Maps the range; the platform)/\t(void)error;\n\n$1/'
 
 echo "$n mutations, $survived survived or failed"
 [ "$survived" = 0 ]
