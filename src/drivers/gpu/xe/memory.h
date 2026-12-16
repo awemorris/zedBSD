@@ -215,6 +215,43 @@ drv_xe_pt_page_entry(
 	uint64_t *entry);
 
 /*
+ * The tiles in a row of the display page table that maps a Tile4 frame
+ * (the display reads a tiled frame through the table with a row of the
+ * tiles' count rounded up to a power of two, at least 8): the frame's
+ * width in tiles of 32 pixels of 4 bytes rounded up like that.  The plane
+ * is given the frame's own stride in tiles, which the display rounds the
+ * same way, so 0 is returned for a frame whose stride would round
+ * differently, which the table cannot serve.
+ */
+uint32_t
+drv_xe_dpt_tile4_pitch(
+	uint32_t width,
+	uint32_t stride);
+
+/* The bytes of the display page table of a Tile4 frame of the given width and height, whole pages (0 for a stride it cannot serve). */
+uint64_t
+drv_xe_dpt_tile4_bytes(
+	uint32_t width,
+	uint32_t stride,
+	uint32_t height);
+
+/*
+ * Fills the display page table of a Tile4 frame whose first page is at a
+ * bus address: each row of the table has pitch entries, the first of
+ * them the frame's tiles of that row of tiles (GGTT-format entries) and the
+ * rest unused, left zero.  Returns 0, or EINVAL for a stride the table
+ * cannot serve or the encoding's.
+ */
+int
+drv_xe_dpt_tile4_fill(
+	uint64_t *table,
+	uint64_t bus_address,
+	uint32_t width,
+	uint32_t stride,
+	uint32_t height,
+	unsigned pat_index);
+
+/*
  * Encodes a page-table entry that points at a table one level down.
  * Returns 0, or EINVAL (a table entry names only indices 0 to 3).
  */

@@ -3606,6 +3606,10 @@ drv_xe_native_tile4_fits(
 	if ((offset % XE_TILE4_BYTES) != 0U)
 		return 0;
 
+	/* The table's rows must be the length the plane, given the stride, reads them at. */
+	if (drv_xe_dpt_tile4_pitch(width, stride) == 0U)
+		return 0;
+
 	/* Every row of tiles of the frame must lie in the object. */
 	span = (uint64_t)stride * xe_image_align(height, XE_TILE4_ROWS);
 	if (offset > object_bytes || span > object_bytes - offset)
@@ -6249,8 +6253,9 @@ xe_native_reason(
  * Binds a frame of an owner's pages for a plane, with the uncached
  * attribute the display reads through: the rows of a linear frame the
  * plane reads (plane_height of them) straight into the GGTT; for a Tile4
- * frame a display page table of its rows of tiles, written back and bound
- * on its alignment.  Records the address the plane is given in the slot.
+ * frame a display page table of its rows of tiles, each row a power of two
+ * of entries long as the display reads it, written back and bound on its
+ * alignment.  Records the address the plane is given in the slot.
  * Returns 0, or the allocation's, the encoding's or the binding's error
  * with nothing kept.
  */
@@ -6283,14 +6288,16 @@ xe_direct_bind(
 		return 0;
 	}
 
-	/* A Tile4 frame: a table of its rows of tiles. */
-	bytes = (uint64_t)layout->stride * xe_image_align(layout->height, XE_TILE4_ROWS);
-	error = drv_xe_object_create(device, drv_xe_native_dpt_bytes(bytes), &slot->dpt);
+	/* A Tile4 frame: a table of its rows of tiles, each row a power of two of tiles long. */
+	bytes = drv_xe_dpt_tile4_bytes(layout->width, layout->stride, layout->height);
+	if (bytes == 0U)
+		return EINVAL;
+	error = drv_xe_object_create(device, bytes, &slot->dpt);
 	if (error != 0)
 		return error;
 
 	/* The entries of the frame's pages, written back for the display, which does not snoop. */
-	error = drv_xe_native_dpt_fill(slot->dpt.buffer.address, bus_address, bytes, pat_index);
+	error = drv_xe_dpt_tile4_fill(slot->dpt.buffer.address, bus_address, layout->width, layout->stride, layout->height, pat_index);
 	if (error != 0) {
 		drv_xe_object_destroy(device, &slot->dpt);
 		return error;

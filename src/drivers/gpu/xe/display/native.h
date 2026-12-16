@@ -1556,13 +1556,13 @@ drv_xe_native_tile4_fits(
 	uint32_t width,
 	uint32_t height);
 
-/* Reports the bytes of the display page table that maps the pages of an image of the given bytes, whole pages. */
+/* Reports the bytes of the display page table that maps the pages of an image of the given bytes in order, whole pages (a Tile4 frame's table is drv_xe_dpt_tile4_bytes()). */
 uint64_t
 drv_xe_native_dpt_bytes(
 	uint64_t image_bytes);
 
 /*
- * Fills a display page table: one GGTT-format entry per page of the
+ * Fills a display page table in page order: one GGTT-format entry per page of the
  * image's bytes, from the bus address of its first page, with a page
  * attribute index.  Returns 0, or the encoding's EINVAL.
  */
