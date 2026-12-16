@@ -23,10 +23,14 @@
  *
  * Each header is read once.  The first header is found through the register
  * that holds the offset of the list, and every header names the offset of the
- * next, with 0 ending the list.  An offset must move forward from the one
- * before it, so a loop or a backward link ends the walk with an error; when a
- * capability appears twice the first occurrence is kept.  The capabilities
- * the driver does not use are skipped.
+ * next, with 0 ending the list.  Real controllers chain the headers in no
+ * particular address order, so a link may point backwards; a loop is caught
+ * by the limit on the number of headers.  When a capability appears twice
+ * the first occurrence is kept.  The capabilities the driver does not use are
+ * skipped.
+ *
+ * Procedure referenced: Linux 7.1 sound/hda/core/controller.c,
+ * snd_hdac_bus_parse_capabilities (no address order, a count limit).
  */
 int
 ace_caps_walk(
@@ -37,7 +41,6 @@ ace_caps_walk(
 {
 	uint32_t header;
 	uint32_t offset;
-	uint32_t previous;
 	uint32_t id;
 	unsigned count;
 
@@ -62,7 +65,6 @@ ace_caps_walk(
 	 */
 	header = read32(context, ACE_REG_LLCH);
 	offset = header & ACE_CAP_NEXT_MASK;
-	previous = ACE_REG_LLCH;
 	count = 0;
 
 	/* Follows the chain of capability headers until it ends. */
@@ -72,8 +74,8 @@ ace_caps_walk(
 		if (count > ACE_CAPS_MAX)
 			return EINVAL;
 
-		/* Refuses a link that does not move forward. */
-		if (offset <= previous)
+		/* Refuses a link into the registers before the list. */
+		if (offset <= ACE_REG_LLCH)
 			return EINVAL;
 
 		/* Refuses a header that is not aligned. */
@@ -122,7 +124,6 @@ ace_caps_walk(
 		}
 
 		/* Moves to the header that this one names. */
-		previous = offset;
 		offset = header & ACE_CAP_NEXT_MASK;
 	}
 
