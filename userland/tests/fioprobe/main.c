@@ -11,7 +11,7 @@
  * asynchronous notification (FIOASYNC, O_ASYNC) and says whether the owner
  * receives SIGIO when the file becomes readable.
  *
- *   fioprobe [nread|async]
+ *   fioprobe [nread|async|echoke]
  *
  * With no argument it runs every group.  Each case prints one line,
  * "FIOPROBE name PASS" or "FIOPROBE name FAIL detail", and the last line is
@@ -21,7 +21,9 @@
  * FIONREAD is not in POSIX.  BSD and Linux give it as the number of bytes
  * that a read could take now, in an int.  FIOASYNC and O_ASYNC are not in
  * POSIX either; BSD sends SIGIO to the owner that F_SETOWN named when the
- * file becomes ready.
+ * file becomes ready.  ECHOKE is not POSIX; with it a terminal in line mode
+ * wipes the line from the screen, a character at a time, when the kill
+ * character is typed.
  */
 
 #include <errno.h>
@@ -68,6 +70,9 @@ static void case_pty_slave_canonical(void);
 static void case_pty_master(void);
 static void run_nread(void);
 static void run_async(void);
+static void run_echoke(void);
+static void case_echoke(const char *name, unsigned lflag, const char *expected);
+static int read_master(int master, char *buffer, size_t wanted);
 static int wait_sigio(int milliseconds);
 static int arm_async(int descriptor);
 static void report_async(const char *name, int writer, int reader);
@@ -100,6 +105,8 @@ main(
 		run_nread();
 	if (group == NULL || strcmp(group, "async") == 0)
 		run_async();
+	if (group == NULL || strcmp(group, "echoke") == 0)
+		run_echoke();
 
 	/* Sums the cases up. */
 	if (failures != 0) {
@@ -825,4 +832,92 @@ case_async_inherited(void)
 	report("async-inherited", 1, "");
 	close(fds[0]);
 	close(fds[1]);
+}
+
+/* Reads from the master until it has wanted bytes or a second passes with none; returns how many. */
+static int
+read_master(
+	int master,
+	char *buffer,
+	size_t wanted)
+{
+	struct pollfd entry;
+	size_t have;
+	ssize_t count;
+
+	have = 0;
+	entry.fd = master;
+	entry.events = POLLIN;
+
+	/* Takes what the terminal echoed. */
+	while (have < wanted) {
+		if (poll(&entry, 1, 1000) <= 0)
+			break;
+		count = read(master, buffer + have, wanted - have);
+		if (count <= 0)
+			break;
+		have += (size_t)count;
+	}
+	return (int)have;
+}
+
+/*
+ * Types "abc" and the kill character at a line-mode terminal whose local
+ * flags are given, and compares what the terminal echoed with what is
+ * expected.
+ */
+static void
+case_echoke(
+	const char *name,
+	unsigned lflag,
+	const char *expected)
+{
+	struct termios settings;
+	char buffer[64];
+	char detail[96];
+	size_t length;
+	int master;
+	int slave;
+	int got;
+
+	if (openpty(&master, &slave, NULL, NULL, NULL) != 0) {
+		report(name, 0, "openpty failed");
+		return;
+	}
+	if (tcgetattr(slave, &settings) != 0) {
+		report(name, 0, "tcgetattr failed");
+		return;
+	}
+	settings.c_lflag = lflag;
+	settings.c_cc[VKILL] = 0x15;
+	if (tcsetattr(slave, TCSANOW, &settings) != 0) {
+		report(name, 0, "tcsetattr failed");
+		return;
+	}
+
+	/* The line, then the kill character. */
+	write(master, "abc", 3);
+	write(master, "\025", 1);
+	length = strlen(expected);
+	got = read_master(master, buffer, length);
+	buffer[sizeof(buffer) - 1] = '\0';
+	if (got != (int)length || memcmp(buffer, expected, length) != 0) {
+		snprintf(detail, sizeof(detail), "echoed %d bytes, expected %d", got, (int)length);
+		report(name, 0, detail);
+	} else {
+		report(name, 1, "");
+	}
+	close(master);
+	close(slave);
+}
+
+/* Runs the ECHOKE cases. */
+static void
+run_echoke(void)
+{
+	/* With ECHOKE the line is wiped one character at a time. */
+	case_echoke("echoke-on", ICANON | ECHO | ECHOKE, "abc\b \b\b \b\b \b");
+
+	/* Without it, ECHOK ends the line with a new line, as before. */
+	case_echoke("echoke-off-echok", ICANON | ECHO | ECHOK, "abc\n");
 }

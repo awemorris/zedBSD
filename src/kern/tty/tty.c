@@ -103,6 +103,14 @@
 #define TTY_ECHO_MAX (256U * 6U + 4U)
 
 /*
+ * The longest line the kill character can rub out under ECHOKE.  Rubbing
+ * out a byte echoes up to six characters (two columns of caret notation,
+ * three characters each), so this is what the echo's room, less its
+ * reserve, takes.  A longer line is killed as ECHOK would, with a new line.
+ */
+#define TTY_ECHO_KILL_RUBOUT_MAX ((TTY_ECHO_MAX - 4U) / 6U)
+
+/*
  * The longest the last close of a serial port waits for the output it holds
  * to be taken by its driver, in milliseconds.  A driver that never takes it
  * (output stopped by a flow-control character that never goes on) must not
@@ -4926,6 +4934,21 @@ tty_canonical_byte_locked(
 
 		break;
 	case TTY_EDIT_KILL:
+		/*
+		 * ECHOKE wipes the line from the screen a byte at a time, as the
+		 * erase character does, as long as the echo has room for it.  A
+		 * line too long for that is killed as ECHOK says.
+		 */
+		if ((lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE) &&
+		    edit_length <= TTY_ECHO_KILL_RUBOUT_MAX) {
+			while (tty->input_used != tty->line_used) {
+				erased = tty_edit_remove_last_locked(tty);
+				tty_echo_erase(tty, result, erased);
+			}
+
+			break;
+		}
+
 		/* Takes back the whole line: the queue ends with the completed lines. */
 		tty->input_head = tty_input_index(tty, tty->line_used);
 		tty->input_used = tty->line_used;
