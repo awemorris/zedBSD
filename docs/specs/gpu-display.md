@@ -630,6 +630,11 @@ See [the device interface](gpu-interface.md) for the general rules.
   back the mode it took the head over in, with the console, answers "in progress",
   and asks the kernel again when the console is back (once in each time without a
   lease).
+  The i915 display of a Gen9 node (the boot framebuffer display, whose plane is flipped
+  while a lease runs) lights its built-in panel at the end of a lease if the panel is
+  dark (a sleep or a mode change that did not bring it back), before the plane goes back
+  to the firmware's surface; a panel that cannot be lit is logged and the device keeps
+  answering busy.
   The text console's own restart is
   needed too: the PC console and the framebuffer text console of arm64, riscv64
   and mac99 map the boot framebuffer again for it. The boot's splash

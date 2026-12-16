@@ -1360,6 +1360,62 @@ drv_i915_xd9_flip_resume(
 }
 
 /*
+ * Decides whether the end of a lease lights the panel: the flips run
+ * (ready) and the panel is dark (panel_off).  A dark panel shows no
+ * firmware surface, so the lease's end would leave the screen off.
+ */
+int
+drv_i915_xd9_flip_lease_end_lights(
+	int ready,
+	int panel_off)
+{
+	/* Without the flips the panel was never taken over. */
+	if (!ready)
+		return 0;
+
+	/* A panel that runs needs nothing. */
+	if (!panel_off)
+		return 0;
+
+	/* Succeeded in deciding: a dark panel is lit. */
+	return 1;
+}
+
+/*
+ * Lights the panel at the end of a lease when it is dark (a sleep that
+ * did not bring it back, a mode that did not light it), so the firmware's
+ * surface goes back to a screen that is on.  Returns 0 when nothing was
+ * needed or the panel is lit, or the error of the lighting, which is
+ * logged: the plane's check keeps answering that the firmware's picture is
+ * not shown while the panel stays dark.  The caller holds the lease mutex.
+ */
+int
+drv_i915_xd9_flip_light_panel(
+	struct i915_device *device)
+{
+	struct i915_xd9_flip *flip;
+	int error;
+
+	/* The flips of the one device. */
+	flip = &i915_xd9_flip_state;
+
+	/* A panel that runs, or flips that never ran, is left alone. */
+	if (!drv_i915_xd9_flip_lease_end_lights(flip->ready, flip->panel_is_off))
+		return 0;
+
+	/* The panel is lit at its active mode; the release puts the native mode back. */
+	error = drv_i915_xd9_panel_on(device);
+	if (error != 0) {
+		kern_logf("i915: xd9-flip: the panel could not be lit at the end of the lease (%d)\n", error);
+		return error;
+	}
+
+	/* Succeeded: the panel is lit again. */
+	kern_logf("i915: xd9-flip: the panel was dark at the end of the lease; lit again\n");
+	return 0;
+}
+
+/*
  * Gives the plane back the firmware's surface at the end of a lease.
  *
  * The buffers stay pinned for the next lease; their mapping in the
