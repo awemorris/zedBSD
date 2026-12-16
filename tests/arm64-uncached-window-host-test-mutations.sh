@@ -1,5 +1,6 @@
 #!/bin/sh
-# Mutation check of tests/arm64-uncached-window-host-test.c.
+# Mutation check of tests/arm64-uncached-window-host-test.c, built twice:
+# with the small arena, and with an arena of more than a gigabyte.
 #
 #   sh tests/arm64-uncached-window-host-test-mutations.sh [WORKDIR]
 #
@@ -27,16 +28,38 @@ prepare() {
 	cp "$ROOT/$TEST" "$WORK/$id/tests/"
 }
 
-# build ID: compiles the test of the copy; returns nonzero if it does not build.
+# build ID: compiles both builds of the test of the copy; returns nonzero if one does not build.
 build() {
 	id=$1
-	cc -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-type-limits \
+	: >"$WORK/$id/build.log"
+	build_one "$id" test "" || return 1
+	build_one "$id" test-big '-DARM64_UNCACHED_ARENA_SIZE=(1088ULL<<21)' || return 1
+}
+
+# build_one ID NAME DEFINE: compiles the test of the copy into WORK/ID/NAME.
+build_one() {
+	id=$1
+	name=$2
+	define=$3
+	cc $define -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-type-limits \
 	    -Wno-unused-but-set-variable -Wno-unused-function -Wno-unused-variable \
 	    -I"$ROOT" -I"$ROOT/include" \
 	    -I"$WORK/$id/src/hal/arm64" -I"$WORK/$id/src/hal/arm64/bsp-rpi5" \
 	    -I"$WORK/$id/src/hal/arm64/bsp-rpi-common" \
 	    -fsanitize=address,undefined -fno-sanitize-recover=all \
-	    "$WORK/$id/$TEST" -o "$WORK/$id/test" >"$WORK/$id/build.log" 2>&1
+	    "$WORK/$id/$TEST" -o "$WORK/$id/$name" >>"$WORK/$id/build.log" 2>&1
+}
+
+# run ID: runs both builds in parallel; returns nonzero if either failed.
+run() {
+	id=$1
+	timeout 300 "$WORK/$id/test" >"$WORK/$id/run.log" 2>&1 &
+	small=$!
+	timeout 300 "$WORK/$id/test-big" >"$WORK/$id/run-big.log" 2>&1
+	big=$?
+	wait $small
+	small=$?
+	[ "$small" -eq 0 ] && [ "$big" -eq 0 ]
 }
 
 # Runs the unchanged source first: it must pass.
@@ -45,8 +68,8 @@ if ! build U0; then
 	echo "U0: DID NOT BUILD (see $WORK/U0/build.log)"
 	exit 1
 fi
-if ! timeout 300 "$WORK/U0/test" >"$WORK/U0/run.log" 2>&1; then
-	echo "U0: the unchanged source FAILED (see $WORK/U0/run.log)"
+if ! run U0; then
+	echo "U0: the unchanged source FAILED (see $WORK/U0/run.log and run-big.log)"
 	exit 1
 fi
 echo "U0: PASS (unchanged source)"
@@ -67,11 +90,11 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	if timeout 300 "$WORK/$id/test" >"$WORK/$id/run.log" 2>&1; then
+	if run "$id"; then
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
 	else
-		echo "$id: KILLED ($(grep -m1 -E '^(FAIL|HAL_FATAL|FAILED)|ERROR|runtime error' "$WORK/$id/run.log" | sed 's|[^ ]*/tests/||' | cut -c1-110))"
+		echo "$id: KILLED ($(cat "$WORK/$id/run.log" "$WORK/$id/run-big.log" | grep -m1 -E '^(FAIL|HAL_FATAL|FAILED)|ERROR|runtime error' | sed 's|[^ ]*/tests/||' | cut -c1-110))"
 	fi
 }
 
@@ -92,7 +115,7 @@ mutate U6 's/\twhile \(uncached_top <= last_chunk\) \{\n[^\n]*\n[^\n]*\n\t\}\n//
 # U7: a map links each chunk's tables as it takes them, so a shortage comes after some are linked.
 mutate U7 's/error = uncached_spare_fill\(missing, &spare\);/error = uncached_spare_fill(0, \&spare);/; s/(\tfor \(chunk = first_chunk; chunk <= last_chunk; chunk\+\+\))\n(\t\tuncached_chunk_table_make\(chunk, &spare\);)/$1 {\n\t\terror = uncached_spare_fill(uncached_tables_missing(chunk, chunk), \&spare);\n\t\tif (error != HAL_OK) {\n\t\t\tarm64_spin_unlock(&kernel_table_lock, enabled);\n\t\t\treturn error;\n\t\t}\n$2\n\t}/'
 # U8: a shortage while taking the tables does not give back the pages already taken.
-mutate U8 's/\t\t\tuncached_spare_release\(spare\);\n(\t\t\treturn HAL_ERR_NOMEM;)/$1/'
+mutate U8 's/\t\t\tuncached_spare_release\(spare\);\n\n\t\t\t\/\* Reports why the page could not be taken. \*\/\n(\t\t\treturn error;)/$1/'
 # U9: a view larger than a chunk does not start at a chunk's start.
 mutate U9 's/(if \(run_first \+ need > ARM64_UNCACHED_CHUNKS\)\n\t\treturn HAL_ERR_NOMEM;\n\t\*first_chunk = run_first;\n\t\*first_page = )0;/${1}1;/'
 # U10: an unmap does not refuse a range with a free page in it.
@@ -101,6 +124,13 @@ mutate U10 's/if \(error != HAL_OK \|\| \(\*leaf & PTE_VALID\) == 0\) \{/if (err
 mutate U11 's/\(start - ARM64_UNCACHED_BASE \+ \(uint64_t\)size - 1U\) \/ ARM64_UNCACHED_CHUNK_SIZE\);/(start - ARM64_UNCACHED_BASE) \/ ARM64_UNCACHED_CHUNK_SIZE);/'
 # U12: a large view takes any series of chunks that have some room, not wholly free ones.
 mutate U12 's/if \(uncached_room\[chunk\] != ARM64_UNCACHED_CHUNK_PAGES\) \{\n\t\t\trun_length = 0;/if (uncached_room[chunk] == 0) {\n\t\t\trun_length = 0;/'
+# X1: a map does not flush after it has written the entries of its view.
+mutate X1 's/(\t\/\* Publishes the entries to the walker. \*\/\n)\tarm64_flush_tlb\(\);\n/$1/'
+# X2: the count of missing tables never sees a new gigabyte (needs the big arena).
+mutate X2 's/if \(!new_gigabyte && gigabyte != /if (0 \&\& gigabyte != /'
+# U13: an unmap takes an address outside the arena, and the entry lookup does not refuse it
+# either (each check alone is covered by the other, so both go).
+mutate U13 's/\tif \(start < ARM64_UNCACHED_BASE \|\| start - ARM64_UNCACHED_BASE >= ARM64_UNCACHED_ARENA_SIZE\)\n\t\treturn HAL_ERR_INVALID;\n\tif \(\(uint64_t\)size > ARM64_UNCACHED_ARENA_SIZE - \(start - ARM64_UNCACHED_BASE\)\)\n/\tif (start < ARM64_UNCACHED_BASE)\n/; s/\tif \(address < ARM64_UNCACHED_BASE \|\| chunk >= ARM64_UNCACHED_CHUNKS\)\n\t\treturn HAL_ERR_INVALID;\n//'
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) survived or did not apply"
 	exit 1

@@ -2181,7 +2181,7 @@ map_one_device_block(
 /*
  * Finds the level-3 entry of one page of the uncached window.
  *
- * Fails when the page's table does not exist.
+ * Fails when the page is outside the arena or its table does not exist.
  *
  * The kernel's include/kern/hal-window.h copies how the window's tables are
  * made (the levels at bits 21, 30 and 39, and that a table once made stays
@@ -2193,9 +2193,13 @@ uncached_leaf(
 	uint64_t **leaf)
 {
 	uint64_t *level3;
+	uint64_t chunk;
 
 	/* Finds the page's table, which only exists for a chunk that has held a view. */
-	level3 = uncached_chunk_table((address - ARM64_UNCACHED_BASE) / ARM64_UNCACHED_CHUNK_SIZE);
+	chunk = (address - ARM64_UNCACHED_BASE) / ARM64_UNCACHED_CHUNK_SIZE;
+	if (address < ARM64_UNCACHED_BASE || chunk >= ARM64_UNCACHED_CHUNKS)
+		return HAL_ERR_INVALID;
+	level3 = uncached_chunk_table(chunk);
 	if (level3 == NULL)
 		return HAL_ERR_INVALID;
 
@@ -2389,7 +2393,9 @@ uncached_spare_fill(
 		if (error != HAL_OK) {
 			/* Gives back the pages taken before the shortage. */
 			uncached_spare_release(spare);
-			return HAL_ERR_NOMEM;
+
+			/* Reports why the page could not be taken. */
+			return error;
 		}
 		page = arm64_phys_to_direct((uintptr_t)memory);
 		page[0] = (uint64_t)*spare;
@@ -2577,7 +2583,7 @@ uncached_place(
 			if (level3 != NULL)
 				index = uncached_chunk_run(level3, pages);
 			if (index == ARM64_UNCACHED_CHUNK_PAGES)
-				continue;
+				HAL_FATAL("arm64 uncached window room disagrees with its entries");
 			*first_chunk = chunk;
 			*first_page = index;
 			return HAL_OK;

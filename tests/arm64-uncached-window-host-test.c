@@ -39,13 +39,20 @@
  *   - the second CPU of the model holds no translation of a page when a map
  *     hands the page out again, and the records are not raised before the
  *     TLB flush that makes a freed page safe to reuse;
- *   - bad requests (unaligned, outside the arena, holes, a second unmap)
- *     return INVALID and change nothing.
+ *   - a map that succeeds has flushed after writing every entry of its view,
+ *     so the walker sees them before the address is returned;
+ *   - bad requests (unaligned, outside the arena, a live page's address a
+ *     window higher, holes, a second unmap) return INVALID and change nothing.
  *
  * Directed cases map and unmap one page a million times, and a small view
  * and a large one in turn, and show that the tables and the top stay put.
  *
- * Build and run (the mutation script passes the same flags):
+ * A second build with an arena of more than a gigabyte (see the define of
+ * ARM64_UNCACHED_ARENA_SIZE below) runs the cases that cross the end of a
+ * gigabyte, with allocation failures at each table, and a short random run.
+ *
+ * Build and run (the mutation script passes the same flags, and adds
+ * -DARM64_UNCACHED_ARENA_SIZE='(1088ULL<<21)' for the second build):
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-type-limits -I. -Iinclude \
  *     -Isrc/hal/arm64 -Isrc/hal/arm64/bsp-rpi5 -Isrc/hal/arm64/bsp-rpi-common \
  *     -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -69,12 +76,21 @@
 #undef ARM64_DIRECT_BASE
 #define ARM64_DIRECT_BASE 0
 
-/* A small arena: 32 chunks of one level-3 table, 64 MiB. */
+/*
+ * A small arena: 32 chunks of one level-3 table, 64 MiB.  A build with
+ * -DARM64_UNCACHED_ARENA_SIZE=(1088ULL<<21) makes an arena of more than a
+ * gigabyte, whose chunks 511 to 513 lie on both sides of a gigabyte's end.
+ */
+#ifndef ARM64_UNCACHED_ARENA_SIZE
 #define ARM64_UNCACHED_ARENA_SIZE (32ULL << 21)
+#endif
 
 #include "../src/hal/arm64/space.c"
 
 #define ARENA_PAGES (ARM64_UNCACHED_CHUNKS * ARM64_UNCACHED_CHUNK_PAGES)
+
+/* An arena that reaches into a second gigabyte of the window. */
+#define ARENA_BIG (ARM64_UNCACHED_ARENA_SIZE > (1ULL << 30))
 #define FILL_BYTE 0xa5
 
 /* ---- Host model of everything outside space.c ---- */
@@ -128,7 +144,7 @@ hal_memset(void *dest, int value, size_t size)
 
 /* Table pages live in an arena at a fixed host address. */
 #define TABLE_BASE ((uintptr_t)0x200000000000ULL)
-#define TABLE_PAGES 512U
+#define TABLE_PAGES 2048U
 static unsigned char table_used[TABLE_PAGES];
 
 int
@@ -205,12 +221,25 @@ static uint16_t room_before[ARM64_UNCACHED_CHUNKS];
 static uint64_t top_before;
 static int in_call;
 
+/* In a map: how many entries were valid at the last flush, and how many flushes there were. */
+static int map_call;
+static unsigned long map_flush_count;
+static unsigned long map_flush_valid;
+
+static unsigned long model_valid_leaves(void);
+
 void
 arm64_flush_tlb(void)
 {
 	unsigned chunk;
 
 	flush_count++;
+
+	/* Notes how many entries the walker could see at this flush, for the publish check of a map. */
+	if (map_call) {
+		map_flush_count++;
+		map_flush_valid = model_valid_leaves();
+	}
 
 	/* The records must not say a page is free until the flush has dropped the translations. */
 	if (in_call) {
@@ -440,6 +469,28 @@ model_entry(uint64_t physical)
 	return physical | PAGE_FLAGS | PTE_ATTR(ARM64_ATTR_NORMAL_NC) | PTE_PXN | PTE_UXN;
 }
 
+/* The number of valid level-3 entries reachable from the window's level-0 entry. */
+static unsigned long
+model_valid_leaves(void)
+{
+	const uint64_t *level3;
+	uint64_t chunk;
+	unsigned index;
+	unsigned long count;
+
+	count = 0;
+	for (chunk = 0; chunk < ARM64_UNCACHED_CHUNKS; chunk++) {
+		level3 = model_table(chunk);
+		if (level3 == NULL)
+			continue;
+		for (index = 0; index < ARM64_UNCACHED_CHUNK_PAGES; index++) {
+			if ((level3[index] & PTE_VALID) != 0)
+				count++;
+		}
+	}
+	return count;
+}
+
 /* Counts the tables reachable from the window's level-0 entry. */
 static unsigned
 model_tables(unsigned *level3_count)
@@ -572,11 +623,9 @@ take_snapshot(struct snapshot *snap)
 static int
 snapshot_same(const struct snapshot *snap)
 {
-	struct snapshot now;
-	static struct snapshot scratch;
+	static struct snapshot now;
 
-	take_snapshot(&scratch);
-	now = scratch;
+	take_snapshot(&now);
 	return now.top == snap->top && memcmp(now.room, snap->room, sizeof(now.room)) == 0 &&
 	    memcmp(now.entries, snap->entries, sizeof(now.entries)) == 0 &&
 	    now.tables == snap->tables && now.live == snap->live && now.counter == snap->counter;
@@ -655,20 +704,19 @@ model_unmap(uint64_t first, uint64_t pages)
 static int
 do_map(uint64_t pages, int fail_at)
 {
-	struct snapshot snap;
 	void *address;
 	uint64_t first;
 	uint64_t expected;
 	uint64_t physical;
 	uint64_t index;
+	unsigned long valid_before;
 	int error;
 	bool arena_full;
 
 	static struct snapshot before;
 
 	take_snapshot(&before);
-	snap = before;
-	(void)snap;
+	valid_before = model_valid_leaves();
 	expected = model_place(pages);
 	physical = next_physical;
 	pmem_failed = 0;
@@ -677,8 +725,12 @@ do_map(uint64_t pages, int fail_at)
 	memcpy(room_before, uncached_room, sizeof(room_before));
 	top_before = uncached_top;
 	in_call = 1;
+	map_call = 1;
+	map_flush_count = 0;
+	map_flush_valid = 0;
 	address = NULL;
 	error = hal_pmem_map_uncached(physical, pages * ARM64_PAGE_SIZE, &address);
+	map_call = 0;
 	in_call = 0;
 	pmem_fail_at = -1;
 	arena_full = (expected == ARENA_PAGES);
@@ -691,6 +743,12 @@ do_map(uint64_t pages, int fail_at)
 			FAIL("a map returned %p, outside the arena", address);
 			return error;
 		}
+
+		/* The entries are published to the walker once the whole view is written, before the call returns. */
+		if (map_flush_count == 0)
+			FAIL("a map returned without a flush that publishes its entries");
+		else if (map_flush_valid != valid_before + pages)
+			FAIL("the last flush of a map saw %lu valid entries, wanted %lu", map_flush_valid, valid_before + pages);
 		if (first != expected)
 			FAIL("a map of %llu pages returned page %llu, the lowest place is %llu", (unsigned long long)pages,
 			    (unsigned long long)first, (unsigned long long)expected);
@@ -837,7 +895,17 @@ do_bad_request(void)
 
 	take_snapshot(&before);
 	first = rng_below(ARENA_PAGES);
-	switch (rng_below(8)) {
+	switch (rng_below(9)) {
+	case 8:
+		/* A live page's address a whole window higher, where the table walk would wrap onto it. */
+		if (view_count != 0) {
+			first = views[rng_below(view_count)].first;
+			error = hal_pmem_unmap_uncached(
+			    (void *)(uintptr_t)(ARM64_UNCACHED_BASE + first * ARM64_PAGE_SIZE + ARM64_UNCACHED_SIZE), ARM64_PAGE_SIZE);
+			break;
+		}
+		error = hal_pmem_unmap_uncached((void *)(uintptr_t)(ARM64_UNCACHED_BASE + ARM64_UNCACHED_SIZE), ARM64_PAGE_SIZE);
+		break;
 	case 0:
 		/* Unaligned address. */
 		error = hal_pmem_unmap_uncached((void *)(uintptr_t)(ARM64_UNCACHED_BASE + first * ARM64_PAGE_SIZE + 8),
@@ -1020,6 +1088,95 @@ directed_table_failures(void)
 	}
 }
 
+/*
+ * Addresses a window or more above a live view's are not the view's: the
+ * unmap must refuse them and leave the view's entries alone.
+ */
+static void
+directed_outside_arena(void)
+{
+	static struct snapshot before;
+	void *address;
+	uint64_t high;
+
+	drain();
+	address = NULL;
+	if (do_map(3, -1) != HAL_OK)
+		FAIL("the view could not be made");
+	address = (void *)(uintptr_t)(ARM64_UNCACHED_BASE + views[0].first * ARM64_PAGE_SIZE);
+	take_snapshot(&before);
+	for (high = ARM64_UNCACHED_ARENA_SIZE; high <= ARM64_UNCACHED_SIZE * 2; high += ARM64_UNCACHED_SIZE / 2) {
+		if (hal_pmem_unmap_uncached((void *)((uintptr_t)address + high), ARM64_PAGE_SIZE) != HAL_ERR_INVALID)
+			FAIL("an unmap %#llx above a live view was not refused", (unsigned long long)high);
+	}
+	if (!snapshot_same(&before))
+		FAIL("an unmap outside the arena changed something");
+	check_all();
+	drain();
+}
+
+/*
+ * Views across the end of a gigabyte of the window (chunk 512 starts the
+ * second gigabyte): the map must count the level-2 table of the new
+ * gigabyte, take every table before linking any, and leave none behind when
+ * an allocation fails, whichever one.
+ */
+static void
+directed_gigabyte_cross(void)
+{
+	unsigned fail_at;
+	uint64_t chunks_below;
+
+	if (!ARENA_BIG)
+		return;
+	chunks_below = 511;
+	drain();
+
+	/* Chunks 0 to 510 in use; a view of chunks 511 to 513 needs a new level-2 table and three level-3 tables. */
+	if (do_map(chunks_below * ARM64_UNCACHED_CHUNK_PAGES, -1) != HAL_OK)
+		FAIL("the first gigabyte's chunks could not be mapped");
+	for (fail_at = 0; fail_at < 4; fail_at++) {
+		if (do_map(3 * ARM64_UNCACHED_CHUNK_PAGES, (int)fail_at) != HAL_ERR_NOMEM)
+			FAIL("the map across the gigabyte did not fail when allocation %u failed", fail_at);
+		if (!pmem_failed)
+			FAIL("allocation %u of the map across the gigabyte was never asked for", fail_at);
+	}
+	if (do_map(3 * ARM64_UNCACHED_CHUNK_PAGES, -1) != HAL_OK)
+		FAIL("the map across the gigabyte failed");
+	if (uncached_top != 514)
+		FAIL("the top is %llu after a view of chunks 511 to 513", (unsigned long long)uncached_top);
+
+	/* The same range again after its view is gone: the tables stay and are used, with none to make. */
+	unmap_view_part(view_count - 1, 0);
+	if (do_map(2 * ARM64_UNCACHED_CHUNK_PAGES, -1) != HAL_OK)
+		FAIL("a view of chunks 511 and 512 could not be made again");
+
+	/* A view of 513 pages takes chunks 513 and 514, and needs the level-3 table of chunk 514 only. */
+	if (do_map(ARM64_UNCACHED_CHUNK_PAGES + 1, 0) != HAL_ERR_NOMEM)
+		FAIL("a view that needs one table was made though its allocation failed");
+	drain();
+
+	/* A page in the first chunk of the third gigabyte (chunk 1024) needs a level-2 and a level-3 table. */
+	if (do_map(1024 * ARM64_UNCACHED_CHUNK_PAGES, -1) != HAL_OK)
+		FAIL("chunks 0 to 1023 could not be mapped");
+	for (fail_at = 0; fail_at < 2; fail_at++) {
+		if (do_map(1, (int)fail_at) != HAL_ERR_NOMEM)
+			FAIL("a page in the third gigabyte was mapped though allocation %u failed", fail_at);
+	}
+	if (do_map(1, -1) != HAL_OK)
+		FAIL("a page in the third gigabyte could not be mapped");
+	drain();
+
+	/* The whole arena as one view, then the same in two views that meet at a gigabyte's end. */
+	if (do_map(ARENA_PAGES, -1) != HAL_OK)
+		FAIL("the whole arena could not be mapped");
+	drain();
+	if (do_map(512 * ARM64_UNCACHED_CHUNK_PAGES, -1) != HAL_OK ||
+	    do_map(ARENA_PAGES - 512 * ARM64_UNCACHED_CHUNK_PAGES, -1) != HAL_OK)
+		FAIL("the two halves of the arena could not be mapped");
+	drain();
+}
+
 /* One page mapped and unmapped a million times: the tables and the address stay. */
 static void
 directed_one_page(unsigned long rounds)
@@ -1139,15 +1296,27 @@ main(int argc, char **argv)
 	/* The directed cases run first, while the window has no table, so they see the tables made. */
 	check_all();
 	directed_table_failures();
-	directed_one_page(1000000);
-	directed_small_and_large(10000, 768, 0);
-	directed_small_and_large(10000, 768, 1);
-	directed_small_and_large(10000, 1100, 0);
-	random_run(operations);
-	drain();
-	directed_exhaustion();
-	random_run(operations);
-	drain();
+	if (ARENA_BIG) {
+		/*
+		 * Every operation checks the whole arena, so a big arena takes
+		 * the cases that need its size and a short random run.
+		 */
+		directed_gigabyte_cross();
+		directed_outside_arena();
+		random_run(operations / 8);
+		drain();
+	} else {
+		directed_outside_arena();
+		directed_one_page(1000000);
+		directed_small_and_large(10000, 768, 0);
+		directed_small_and_large(10000, 768, 1);
+		directed_small_and_large(10000, 1100, 0);
+		random_run(operations);
+		drain();
+		directed_exhaustion();
+		random_run(operations);
+		drain();
+	}
 	check_all();
 
 	printf("map ok %lu nomem %lu invalid %lu; unmap ok %lu invalid %lu; flushes %lu; tables max %lu; top %llu\n",
