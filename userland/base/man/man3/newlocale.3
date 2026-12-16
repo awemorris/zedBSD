@@ -55,13 +55,41 @@ with
 .BR LC_ALL_MASK ,
 or when the six categories come out as the same locale, it is the locale found
 for that name, a static object that need not be freed.
-In the other cases a new object is allocated.
+In the other cases the object is made as follows.
+If
+.I base
+is an object that
+.B newlocale
+or
+.B duplocale
+allocated, it is changed in place and returned.
+If
+.I base
+is
+.B NULL
+or one of the static locales, which are shared and not changed, a new object is
+allocated.
 Its name, which
 .BR getlocalename_l (3)
 returns for
 .BR LC_ALL ,
 is the composite of the six names of its categories, as for
 .BR setlocale (3).
+.PP
+.I name
+may also be a composite name, one that
+.BR setlocale (3)
+with
+.B LC_ALL
+and
+.BR getlocalename_l (3)
+with
+.B LC_ALL
+return (the six names of the categories separated by slashes).
+Only the categories in
+.I mask
+are taken from it, each from its own part of the name; all six parts must be
+names that can be resolved.
 .PP
 If
 .I name
@@ -92,7 +120,14 @@ All of them are resolved before the object is made; if one cannot be resolved,
 fails with
 .BR ENOENT .
 .I base
-is neither freed nor changed; the caller frees it separately.
+is then unchanged and still valid.
+After a successful call only the returned object is used: it is
+.I base
+itself if
+.I base
+was changed in place, otherwise a new object or a static one, and
+.I base
+is not freed separately.
 .PP
 .B duplocale
 returns a new object that is a copy of
