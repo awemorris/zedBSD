@@ -57,6 +57,9 @@
 #define ACE_SETUP_AMP_CHECK_MS	1000U
 #define ACE_SETUP_SPEAKER_ID_MAX 0x7FFFFFFFU
 
+/* How many times in a row the codec's interrupt status is read and acknowledged. */
+#define ACE_SETUP_ALERT_ROUNDS	8U
+
 /* The volume a stream starts with, in percent. */
 #define ACE_SETUP_VOLUME_DEFAULT 100U
 
@@ -115,6 +118,9 @@ static int setup_publish(struct ace_controller *ctl);
 static int setup_bus_reset(struct ace_controller *ctl);
 static enum ace_setup_job setup_restart(struct ace_controller *ctl, const struct ace_cancel *cancel);
 static unsigned setup_events(struct ace_controller *ctl);
+static void setup_alert(struct ace_controller *ctl);
+static void setup_jack_forget(struct ace_controller *ctl);
+static void setup_jack_read(struct ace_controller *ctl);
 static void setup_report_interrupts(struct ace_controller *ctl, unsigned *sdw);
 static void next_stage_done(const struct ace_setup_state *state, const struct ace_setup_event *event, struct ace_setup_action *action);
 static void next_stage_failed(const struct ace_setup_state *state, struct ace_setup_action *action);
@@ -246,6 +252,9 @@ ace_setup_run(
 
 	/* Serves the link interrupt, from its request or from the poll. */
 	served |= setup_events(ctl);
+
+	/* Reads what is plugged into the jack when something may have changed it. */
+	setup_jack_read(ctl);
 
 	/* Brings the route in line with what the controller can serve now. */
 	(void)ace_audio_route_update(ctl, &cancel);
@@ -805,6 +814,12 @@ setup_run_job(
 		ctl->setup.job = job;
 		mutex_unlock(&ctl->ctl_mutex);
 
+		/*
+		 * A plug may come or go while the job runs, and the codec may be
+		 * reset by it: the jack is read again once the job is over.
+		 */
+		setup_jack_forget(ctl);
+
 		if (job == ACE_JOB_SETUP) {
 			setup_job(ctl, bus_reset, cancel);
 			job = ACE_JOB_NONE;
@@ -1035,8 +1050,9 @@ setup_boot(
 }
 
 /*
- * Takes the DMA stream of playback unless an earlier run of the set-up
- * already took it, and tells the interrupt handler which stream it is.
+ * Takes the DMA streams of playback and recording unless an earlier run of
+ * the set-up already took them, and tells the interrupt handler which
+ * streams they are.
  */
 static int
 setup_streams(
@@ -1063,10 +1079,23 @@ setup_streams(
 		ctl->volume[0].muted = 0;
 	}
 
-	/* The handler finds the stream's bit of the interrupt status by this index. */
+	/* The recording stream is taken the same way. */
+	if (ctl->dir[1].hda == NULL) {
+		error = ace_stream_get(&ctl->pool, 1, &stream);
+		if (error != 0) {
+			mutex_unlock(&ctl->ctl_mutex);
+
+			return error;
+		}
+
+		ctl->dir[1].hda = stream;
+	}
+
+	/* The handler finds each stream's bit of the interrupt status by its index. */
 	irq_flags = spin_lock_irqsave(&ctl->irq_lock);
 
 	ctl->irq_index[0] = ctl->dir[0].hda->index;
+	ctl->irq_index[1] = ctl->dir[1].hda->index;
 
 	spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
 
@@ -2343,8 +2372,141 @@ setup_events(
 		ace_setup_request(ctl, ACE_REQ_RECOVER);
 	}
 
+	/* The codec asks for service: its interrupts are read. */
+	if (ctl->codec_dev != 0U && (changes.alert & (1U << ctl->codec_dev)) != 0U)
+		setup_alert(ctl);
+
 	/* Succeeded: the interrupt was served. */
 	return 1;
+}
+
+/*
+ * Serves the codec's request for service: reads what the peripheral reports,
+ * has the codec read and clear its own causes, and acknowledges the report,
+ * again while something is still asked.
+ *
+ * A plug or an unplug at the jack makes the jack be read again.  The end of
+ * the type detect is not such a cause: the detect that reads the jack ends
+ * with that report itself, and acting on it would read the jack again for
+ * ever.
+ */
+static void
+setup_alert(
+	struct ace_controller *ctl)
+{
+	struct cs42l43_events events;
+	unsigned round;
+	unsigned plug;
+	uint8_t status;
+	int still;
+	int error;
+
+	plug = 0;
+
+	for (round = 0; round < ACE_SETUP_ALERT_ROUNDS; round++) {
+		/* Reads what the peripheral reports; a peripheral that stopped asking has nothing. */
+		error = sdw_bus_alert_read(&ctl->bus, ctl->codec_dev, &status);
+		if (error != 0) {
+			if (error != ENOENT)
+				kern_logf("ace: alert read failed: %d\n", error);
+
+			break;
+		}
+
+		if (status == 0U)
+			break;
+
+		/* The codec reads and clears its own causes when it has one. */
+		if ((status & SDW_PR_INT1_IMPL_DEF) != 0U) {
+			memset(&events, 0, sizeof(events));
+
+			error = cs42l43_alert_service(&ctl->codec, &events);
+			if (error != 0)
+				kern_logf("ace: codec interrupt service failed: %d\n", error);
+			else if (events.tip_plug != 0U || events.tip_unplug != 0U)
+				plug = 1;
+		}
+
+		/* The report is acknowledged whatever the service made of it, or it would be raised again. */
+		error = sdw_bus_alert_ack(&ctl->bus, ctl->codec_dev, status, &still);
+		if (error != 0) {
+			kern_logf("ace: alert acknowledge failed: %d\n", error);
+
+			break;
+		}
+
+		if (still == 0)
+			break;
+	}
+
+	/* A plug or an unplug makes the jack be read again. */
+	if (plug != 0U)
+		setup_jack_forget(ctl);
+}
+
+/*
+ * Forgets what is known of the jack, so the worker reads it again.
+ */
+static void
+setup_jack_forget(
+	struct ace_controller *ctl)
+{
+	mutex_lock(&ctl->ctl_mutex);
+
+	ctl->jack = CS42L43_PLUG_UNKNOWN;
+	ctl->jack_pending = 1;
+
+	mutex_unlock(&ctl->ctl_mutex);
+}
+
+/*
+ * Reads what is plugged into the jack when something may have changed it,
+ * if the hardware can answer, and records it for the route.
+ *
+ * The read is tried once for each change.  One that fails leaves the jack
+ * unknown, which the route takes for a plug of no kind, until the next
+ * change.
+ */
+static void
+setup_jack_read(
+	struct ace_controller *ctl)
+{
+	enum cs42l43_jack jack;
+	unsigned flags;
+	unsigned go;
+	int verdict;
+	int error;
+
+	/* Looks at whether there is something to read and whether it can be. */
+	flags = ace_pci_flags(ctl);
+	go = 0;
+
+	mutex_lock(&ctl->ctl_mutex);
+
+	verdict = ace_setup_ready_rule(ctl->state, flags);
+	if (ctl->jack_pending != 0U && verdict == (int)ACE_READY_NOW && (flags & ACE_FLAG_LINK_ON) != 0U) {
+		/* The try is used up whether or not the read works. */
+		ctl->jack_pending = 0;
+		go = 1;
+	}
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	if (go == 0U)
+		return;
+
+	error = cs42l43_jack_state(&ctl->codec, &jack);
+	if (error != 0) {
+		kern_logf("ace: jack read failed: %d\n", error);
+
+		return;
+	}
+
+	mutex_lock(&ctl->ctl_mutex);
+
+	ctl->jack = jack;
+
+	mutex_unlock(&ctl->ctl_mutex);
 }
 
 /*

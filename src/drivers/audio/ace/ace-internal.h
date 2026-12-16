@@ -252,6 +252,13 @@ struct ace_controller {
 	unsigned amp_held;
 
 	/*
+	 * Nonzero when the jack has to be read: set when something may have
+	 * changed it, cleared when the worker tries to read it, whether or not
+	 * the read works.  Protected by ctl_mutex.
+	 */
+	unsigned jack_pending;
+
+	/*
 	 * The clock tick at which the worker next looks for a protection event
 	 * of the amplifiers that play.  Only the worker uses it.
 	 */

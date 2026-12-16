@@ -8,7 +8,8 @@
 /*
  * The audio framework side of the Intel ACE audio driver.
  *
- * The driver publishes one device node with one playback stream.  The
+ * The driver publishes one device node with one playback and one recording
+ * stream.  The
  * framework calls prepare before every start, with no driver lock between
  * the two, and never calls stop for a start that failed, so each operation
  * that fails puts back by itself everything it took.  Every operation runs
@@ -32,14 +33,15 @@
 #include "cs42l43-regs.h"
 
 /*
- * The data interface of the manager that carries the playback stream, the
- * channels it carries, and how long a prepare or a start waits for the
- * controller to be ready, in milliseconds.
+ * The data interfaces of the manager that carry the playback and the
+ * recording stream, the channels they carry, and how long a prepare or a
+ * start waits for the controller to be ready, in milliseconds.
  *
  * Value(s) referenced: the manager's data interface 2 is the output
- * interface that the stream tag is mapped to.
+ * interface and 3 the input interface that the stream tag is mapped to.
  */
 #define ACE_AUDIO_PDI_PLAYBACK 2U
+#define ACE_AUDIO_PDI_CAPTURE 3U
 #define ACE_AUDIO_CHANNELS 2U
 #define ACE_AUDIO_READY_MS 15000U
 
@@ -65,7 +67,7 @@
 #define ACE_AUDIO_RATE 48000U
 #define ACE_AUDIO_BITS 16U
 
-/* The formats the device offers for playback. */
+/* The formats the device offers for playback and for recording. */
 static const struct audio_format ace_audio_formats[1] = {
 	{ KERN_AUDIO_FORMAT_S16_LE, ACE_AUDIO_CHANNELS, ACE_AUDIO_RATE, 0U }
 };
@@ -86,9 +88,12 @@ static void audio_stuck(struct ace_controller *ctl, unsigned dir);
 static void audio_forget(struct ace_controller *ctl, unsigned dir);
 static int audio_restart(struct ace_controller *ctl, unsigned dir);
 static void audio_report_errors(struct ace_controller *ctl, unsigned dir);
+static unsigned audio_pdi(unsigned dir);
 static unsigned audio_amp_count(const struct ace_controller *ctl);
 static int audio_amp_level(const struct ace_controller *ctl, unsigned side);
 static int audio_route_speaker(enum cs42l43_out out);
+static void audio_route_choose(const struct ace_controller *ctl, unsigned capture_on, enum cs42l43_out *out, enum cs42l43_in *in);
+static int audio_route_sync(struct ace_controller *ctl, unsigned capture_on, const struct ace_cancel *cancel, unsigned *changed);
 static void audio_amps_volume(struct ace_controller *ctl);
 static void audio_amps_play(struct ace_controller *ctl);
 static void audio_amps_pause(struct ace_controller *ctl, unsigned amps);
@@ -96,11 +101,11 @@ static void audio_amps_pause(struct ace_controller *ctl, unsigned amps);
 /*
  * The operations the framework calls.
  *
- * Only playback exists, so capture is 0 and the capture formats are empty.
+ * Playback and recording take the same one format.
  */
 static const struct drv_audio_ops ace_audio_ops = {
 	1U,
-	0U,
+	1U,
 	ace_audio_formats,
 	1U,
 	NULL,
@@ -288,54 +293,36 @@ ace_audio_unpark(
  * Chooses the output and the input again from the jack, the amplifier
  * readiness and the requests, and applies the change.
  *
- * Until the jack is watched the output is the headphone and the speaker
- * together when an amplifier is ready, and the headphone alone otherwise.
+ * A headphone or a headset in the jack takes the output alone; with
+ * nothing in the jack the speaker plays when an amplifier is ready.  While
+ * the jack is not known, the speaker and the headphone play together.  The
+ * input is the headset's microphone for a headset and the built-in one
+ * otherwise, and only while the recording stream runs.
  */
 int
 ace_audio_route_update(
 	struct ace_controller *ctl,
 	const struct ace_cancel *cancel)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
 	unsigned changed;
+	unsigned capture_on;
 	int usable;
 	int error;
 
-	/* The input is not in use in this stage of the driver. */
-	in = CS42L43_IN_NONE;
 	changed = 0;
 	error = 0;
 
 	mutex_lock(&ctl->ctl_mutex);
 
-	/* The speaker joins the route while an amplifier can play. */
-	out = CS42L43_OUT_HEADPHONE;
-	if (ctl->amp_ready != 0U)
-		out = CS42L43_OUT_BOTH;
-
 	/* The hardware can take a route only while the controller serves audio. */
 	usable = audio_usable(ctl);
 
+	/* The microphone is on only while the recording stream runs. */
+	capture_on = ctl->dir[1].state == ACE_STREAM_RUNNING ? 1U : 0U;
+
 	/* Writes the route when it differs from the one the codec holds. */
-	if (usable != 0 && (ctl->route_out != out || ctl->route_in != in)) {
-		changed = 1;
-
-		/* An amplifier stops before the data that feeds it goes away. */
-		if (audio_route_speaker(ctl->route_out) != 0 && audio_route_speaker(out) == 0)
-			audio_amps_pause(ctl, ACE_AUDIO_AMPS_PAUSE);
-
-		error = cs42l43_route_set(&ctl->codec, out, in, cancel);
-		if (error == 0) {
-			ctl->route_out = out;
-			ctl->route_in = in;
-
-			/* The codec comes up with the volume the mixer holds. */
-			error = cs42l43_volume_set(&ctl->codec, &ctl->volume[0]);
-			if (error == 0 && audio_route_speaker(out) != 0)
-				audio_amps_volume(ctl);
-		}
-	}
+	if (usable != 0)
+		error = audio_route_sync(ctl, capture_on, cancel, &changed);
 
 	/*
 	 * A volume that was set while the hardware could not take it is
@@ -369,6 +356,89 @@ ace_audio_route_update(
 }
 
 /*
+ * Works out the output and the input the route should have.
+ *
+ * The caller holds ctl_mutex.  capture_on is nonzero while the microphone
+ * is wanted.
+ */
+static void
+audio_route_choose(
+	const struct ace_controller *ctl,
+	unsigned capture_on,
+	enum cs42l43_out *out,
+	enum cs42l43_in *in)
+{
+	/* The headphone is the output with nothing better to choose. */
+	*out = CS42L43_OUT_HEADPHONE;
+
+	/* A plug in the jack takes the output alone. */
+	if (ctl->jack == CS42L43_PLUG_HEADPHONE || ctl->jack == CS42L43_PLUG_HEADSET) {
+		*out = CS42L43_OUT_HEADPHONE;
+	} else if (ctl->jack == CS42L43_PLUG_NONE) {
+		/* An empty jack leaves the speaker, when an amplifier can play. */
+		if (ctl->amp_ready != 0U)
+			*out = CS42L43_OUT_SPEAKER;
+	} else if (ctl->amp_ready != 0U) {
+		/* A jack not read yet plays on both. */
+		*out = CS42L43_OUT_BOTH;
+	}
+
+	/* Nothing is recorded unless the recording stream runs. */
+	*in = CS42L43_IN_NONE;
+	if (capture_on != 0U) {
+		*in = CS42L43_IN_INTERNAL_MIC;
+		if (ctl->jack == CS42L43_PLUG_HEADSET)
+			*in = CS42L43_IN_HEADSET_MIC;
+	}
+}
+
+/*
+ * Writes the route the codec should have when it differs from the one it
+ * holds, and brings the volume and the amplifiers along.
+ *
+ * The caller holds ctl_mutex and has seen to it that the hardware can take
+ * the write.  *changed is set to 1 when the route was written.
+ */
+static int
+audio_route_sync(
+	struct ace_controller *ctl,
+	unsigned capture_on,
+	const struct ace_cancel *cancel,
+	unsigned *changed)
+{
+	enum cs42l43_out out;
+	enum cs42l43_in in;
+	int error;
+
+	audio_route_choose(ctl, capture_on, &out, &in);
+
+	/* The codec already holds the route. */
+	if (ctl->route_out == out && ctl->route_in == in)
+		return 0;
+
+	*changed = 1;
+
+	/* An amplifier stops before the data that feeds it goes away. */
+	if (audio_route_speaker(ctl->route_out) != 0 && audio_route_speaker(out) == 0)
+		audio_amps_pause(ctl, ACE_AUDIO_AMPS_PAUSE);
+
+	error = cs42l43_route_set(&ctl->codec, out, in, cancel);
+	if (error != 0)
+		return error;
+
+	ctl->route_out = out;
+	ctl->route_in = in;
+
+	/* The codec comes up with the volume the mixer holds. */
+	error = cs42l43_volume_set(&ctl->codec, &ctl->volume[0]);
+	if (error == 0 && audio_route_speaker(out) != 0)
+		audio_amps_volume(ctl);
+
+	/* Succeeded, or reports why the volume could not be written. */
+	return error;
+}
+
+/*
  * Prepares the stream for the framework.
  */
 static int
@@ -383,14 +453,12 @@ audio_prepare(
 	struct ace_controller *ctl;
 	struct ace_dir *dir;
 	unsigned long irq_flags;
+	unsigned side;
 	uint16_t code;
 	int error;
 
 	ctl = private_data;
-
-	/* Only the playback stream exists. */
-	if (capture != 0)
-		return EINVAL;
+	side = capture != 0 ? 1U : 0U;
 
 	/* Only the one format the hardware takes is accepted. */
 	if (format == NULL || buffer == NULL)
@@ -404,18 +472,18 @@ audio_prepare(
 
 	mutex_lock(&ctl->ctl_mutex);
 
-	dir = &ctl->dir[0];
+	dir = &ctl->dir[side];
 
 	/* Waits until the controller serves audio and the stream may be prepared. */
-	error = ace_setup_wait_ready(ctl, 0, ACE_READY_PREPARE, ACE_AUDIO_READY_MS);
+	error = ace_setup_wait_ready(ctl, capture, ACE_READY_PREPARE, ACE_AUDIO_READY_MS);
 	if (error != 0) {
 		/*
 		 * A stream left prepared by an earlier call would never be
 		 * stopped, so it goes back to idle.
 		 */
 		if (error != EBUSY && dir->state == ACE_STREAM_PREPARED) {
-			audio_unprepare(ctl, 0, 1U);
-			audio_forget(ctl, 0);
+			audio_unprepare(ctl, side, 1U);
+			audio_forget(ctl, side);
 			dir->state = ACE_STREAM_IDLE;
 		}
 
@@ -434,16 +502,16 @@ audio_prepare(
 	/* The interrupt handler counts fragments from the start of the ring. */
 	irq_flags = spin_lock_irqsave(&ctl->irq_lock);
 
-	ctl->irq_frag_done[0] = 0;
-	ctl->irq_fragments[0] = fragment_count;
+	ctl->irq_frag_done[side] = 0;
+	ctl->irq_fragments[side] = fragment_count;
 
 	spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
 
 	/* Programs the hardware; a failure puts back what was done. */
-	error = audio_prepare_hw(ctl, 0, buffer, fragment_bytes, fragment_count, code, 0);
+	error = audio_prepare_hw(ctl, side, buffer, fragment_bytes, fragment_count, code, 0);
 	if (error != 0) {
-		audio_unprepare(ctl, 0, 1U);
-		audio_forget(ctl, 0);
+		audio_unprepare(ctl, side, 1U);
+		audio_forget(ctl, side);
 		dir->state = ACE_STREAM_IDLE;
 
 		mutex_unlock(&ctl->ctl_mutex);
@@ -474,28 +542,27 @@ audio_start(
 {
 	struct ace_controller *ctl;
 	struct ace_dir *dir;
+	unsigned side;
 	int error;
 
 	ctl = private_data;
-
-	/* Only the playback stream exists. */
-	if (capture != 0)
-		return EINVAL;
+	side = capture != 0 ? 1U : 0U;
 
 	mutex_lock(&ctl->ctl_mutex);
 
-	dir = &ctl->dir[0];
+	dir = &ctl->dir[side];
 
 	/* Waits until the controller serves audio and the stream is prepared. */
-	error = ace_setup_wait_ready(ctl, 0, ACE_READY_START, ACE_AUDIO_READY_MS);
+	error = ace_setup_wait_ready(ctl, capture, ACE_READY_START, ACE_AUDIO_READY_MS);
 	if (error == 0) {
 		/* A new start gives an amplifier that a protection event paused another try. */
-		ctl->amp_held = 0;
+		if (side == 0U)
+			ctl->amp_held = 0;
 
-		error = audio_run(ctl, 0);
+		error = audio_run(ctl, side);
 		if (error != 0) {
 			/* Puts back the start, then the prepare, before failing. */
-			(void)audio_halt(ctl, 0, 0U, 0U, ACE_AUDIO_AMPS_PAUSE);
+			(void)audio_halt(ctl, side, 0U, 0U, ACE_AUDIO_AMPS_PAUSE);
 		}
 	}
 
@@ -505,8 +572,8 @@ audio_start(
 	 * running or stalled is not touched.
 	 */
 	if (error != 0 && dir->state == ACE_STREAM_PREPARED) {
-		audio_unprepare(ctl, 0, 1U);
-		audio_forget(ctl, 0);
+		audio_unprepare(ctl, side, 1U);
+		audio_forget(ctl, side);
 		dir->state = ACE_STREAM_IDLE;
 	}
 
@@ -536,16 +603,14 @@ audio_stop(
 {
 	struct ace_controller *ctl;
 	struct ace_dir *dir;
+	unsigned side;
 
 	ctl = private_data;
-
-	/* Only the playback stream exists. */
-	if (capture != 0)
-		return;
+	side = capture != 0 ? 1U : 0U;
 
 	mutex_lock(&ctl->ctl_mutex);
 
-	dir = &ctl->dir[0];
+	dir = &ctl->dir[side];
 
 	/*
 	 * A stalled stream has nothing running: its hardware was stopped and
@@ -553,14 +618,14 @@ audio_stop(
 	 */
 	if (dir->state == ACE_STREAM_STALLED) {
 		ace_stream_freeze(dir->hda, 0);
-		audio_forget(ctl, 0);
+		audio_forget(ctl, side);
 		dir->state = ACE_STREAM_IDLE;
 	} else if (dir->state == ACE_STREAM_RUNNING) {
 		/* Stops the data, then gives back what prepare took. */
-		(void)audio_halt(ctl, 0, 0U, 1U, ACE_AUDIO_AMPS_PAUSE);
-		audio_unprepare(ctl, 0, 0U);
-		audio_report_errors(ctl, 0);
-		audio_forget(ctl, 0);
+		(void)audio_halt(ctl, side, 0U, 1U, ACE_AUDIO_AMPS_PAUSE);
+		audio_unprepare(ctl, side, 0U);
+		audio_report_errors(ctl, side);
+		audio_forget(ctl, side);
 		dir->state = ACE_STREAM_IDLE;
 	}
 
@@ -582,12 +647,8 @@ audio_position(
 
 	ctl = private_data;
 
-	/* Only the playback stream exists. */
-	if (capture != 0)
-		return 0;
-
 	/* Reads the position word, which needs no lock. */
-	return ace_stream_position(ctl->dir[0].hda);
+	return ace_stream_position(ctl->dir[capture != 0 ? 1 : 0].hda);
 }
 
 /*
@@ -706,21 +767,25 @@ audio_prepare_hw(
 	uint32_t first_fragment)
 {
 	struct ace_stream *hda;
+	unsigned pdi;
 	int capture;
 	int error;
 
 	hda = ctl->dir[dir].hda;
 	capture = (int)dir;
+	pdi = audio_pdi(dir);
 
 	/* Clears the stream map first, so the stream is not mapped while it changes. */
-	error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, ACE_AUDIO_PDI_PLAYBACK, 0, ACE_AUDIO_CHANNELS, capture);
+	error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, pdi, 0, ACE_AUDIO_CHANNELS, capture);
 	if (error != 0)
 		return error;
 
-	/* Gives the link the ownership of the stream tag. */
-	error = ace_ctrl_losidv_set(&ctl->io, ctl->sdw_link.link_offset, hda->tag, 1);
-	if (error != 0)
-		return error;
+	/* Gives the link the ownership of the playback stream's tag; recording needs none. */
+	if (dir == 0U) {
+		error = ace_ctrl_losidv_set(&ctl->io, ctl->sdw_link.link_offset, hda->tag, 1);
+		if (error != 0)
+			return error;
+	}
 
 	/* Programs the stream: its format, descriptor list and ring. */
 	error = ace_stream_prepare(hda, ring, fragment_bytes, fragments, format, first_fragment);
@@ -728,7 +793,7 @@ audio_prepare_hw(
 		return error;
 
 	/* Maps the stream tag to the manager's data interface. */
-	error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, ACE_AUDIO_PDI_PLAYBACK, hda->tag, ACE_AUDIO_CHANNELS, capture);
+	error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, pdi, hda->tag, ACE_AUDIO_CHANNELS, capture);
 	if (error != 0)
 		return error;
 
@@ -737,7 +802,7 @@ audio_prepare_hw(
 	if (error != 0)
 		return error;
 
-	error = sdw_bus_pdi_config(&ctl->bus, ACE_AUDIO_PDI_PLAYBACK, ACE_AUDIO_CHANNELS, capture);
+	error = sdw_bus_pdi_config(&ctl->bus, pdi, ACE_AUDIO_CHANNELS, capture);
 	if (error != 0)
 		return error;
 
@@ -784,13 +849,15 @@ audio_unprepare(
 				kern_logf("ace: port deprepare failed: %d\n", error);
 		}
 
-		error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, ACE_AUDIO_PDI_PLAYBACK, 0, ACE_AUDIO_CHANNELS, capture);
+		error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, audio_pdi(dir), 0, ACE_AUDIO_CHANNELS, capture);
 		if (error != 0)
 			kern_logf("ace: stream map clear failed: %d\n", error);
 
-		error = ace_ctrl_losidv_set(&ctl->io, ctl->sdw_link.link_offset, hda->tag, 0);
-		if (error != 0)
-			kern_logf("ace: link ownership clear failed: %d\n", error);
+		if (dir == 0U) {
+			error = ace_ctrl_losidv_set(&ctl->io, ctl->sdw_link.link_offset, hda->tag, 0);
+			if (error != 0)
+				kern_logf("ace: link ownership clear failed: %d\n", error);
+		}
 	}
 
 	/* The clock reference is returned whatever the hardware says. */
@@ -802,7 +869,7 @@ audio_unprepare(
 
 /*
  * Starts the data: the stream's interrupt, the DMA, the data ports and the
- * codec's output.
+ * codec's output (playback) or microphone (recording).
  *
  * The caller holds ctl_mutex.  A failure leaves some steps done; the caller
  * calls audio_halt.
@@ -814,11 +881,13 @@ audio_run(
 {
 	struct ace_stream *hda;
 	unsigned long irq_flags;
+	unsigned changed;
 	uint32_t bit;
 	int error;
 
 	hda = ctl->dir[dir].hda;
 	bit = (uint32_t)1U << hda->index;
+	changed = 0;
 
 	/* Lets the stream raise its interrupt, then tells the handler it runs. */
 	ctl->io.update_shared32(ctl->io.context, ACE_REG_INTCTL, bit, bit);
@@ -838,6 +907,16 @@ audio_run(
 	error = sdw_port_enable(&ctl->ports, (int)dir);
 	if (error != 0)
 		return error;
+
+	/* Recording ends here: last the codec's microphone is routed to the port. */
+	if (dir != 0U) {
+		error = audio_route_sync(ctl, 1U, NULL, &changed);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the data flows. */
+		return 0;
+	}
 
 	/* Last the codec's output is let through. */
 	error = cs42l43_mute(&ctl->codec, 0);
@@ -877,6 +956,7 @@ audio_halt(
 {
 	struct ace_stream *hda;
 	unsigned long irq_flags;
+	unsigned changed;
 	unsigned flags;
 	unsigned base;
 	uint32_t bit;
@@ -885,16 +965,22 @@ audio_halt(
 	hda = ctl->dir[dir].hda;
 	bit = (uint32_t)1U << hda->index;
 	flags = ace_pci_flags(ctl);
+	changed = 0;
 
 	/* The codec, the amplifiers behind it and the data ports need the link. */
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
-		/* The amplifiers stop first, so they do not play what the mute cuts off. */
-		if (amps != ACE_AUDIO_AMPS_KEEP)
-			audio_amps_pause(ctl, amps);
+		/*
+		 * The amplifiers stop first, so they do not play what the mute
+		 * cuts off.  Only playback has them and a mute to cut off.
+		 */
+		if (dir == 0U) {
+			if (amps != ACE_AUDIO_AMPS_KEEP)
+				audio_amps_pause(ctl, amps);
 
-		error = cs42l43_mute(&ctl->codec, 1);
-		if (error != 0)
-			kern_logf("ace: mute failed: %d\n", error);
+			error = cs42l43_mute(&ctl->codec, 1);
+			if (error != 0)
+				kern_logf("ace: mute failed: %d\n", error);
+		}
 
 		error = sdw_port_disable(&ctl->ports, (int)dir);
 		if (error != 0)
@@ -904,6 +990,13 @@ audio_halt(
 			error = sdw_port_deprepare(&ctl->ports, (int)dir);
 			if (error != 0)
 				kern_logf("ace: port deprepare failed: %d\n", error);
+		}
+
+		/* The microphone is switched off once its data has stopped. */
+		if (dir != 0U) {
+			error = audio_route_sync(ctl, 0U, NULL, &changed);
+			if (error != 0)
+				kern_logf("ace: microphone off failed: %d\n", error);
 		}
 	}
 
@@ -1065,6 +1158,21 @@ audio_report_errors(
 	/* Says nothing when the stream ran cleanly. */
 	if (errors != 0U)
 		kern_logf("ace: stream %u errors %u\n", ctl->dir[dir].hda->index, errors);
+}
+
+/*
+ * Tells which data interface of the manager a direction's stream uses.
+ */
+static unsigned
+audio_pdi(
+	unsigned dir)
+{
+	/* Recording uses the interface after playback's. */
+	if (dir != 0U)
+		return ACE_AUDIO_PDI_CAPTURE;
+
+	/* Playback. */
+	return ACE_AUDIO_PDI_PLAYBACK;
 }
 
 /*

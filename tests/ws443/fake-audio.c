@@ -291,12 +291,14 @@ fake_audio_start(
 		irq = spin_lock_irqsave(&device.lock);
 		stream->running = 0;
 		spin_unlock_irqrestore(&device.lock, irq);
+		irq = spin_lock_irqsave(&device.lock);
 		if (freed_count != FREED_MAX) {
 			freed[freed_count].start = stream->buffer.device_address;
 			freed[freed_count].end = stream->buffer.device_address +
 			    FAKE_AUDIO_RING_BYTES;
 			freed_count++;
 		}
+		spin_unlock_irqrestore(&device.lock, irq);
 		free(stream->ring);
 		stream->ring = NULL;
 		stream->open = 0;
@@ -376,12 +378,14 @@ fake_audio_close(
 		stream->interrupts = 0;
 		spin_unlock_irqrestore(&device.lock, irq);
 	}
+	irq = spin_lock_irqsave(&device.lock);
 	if (freed_count != FREED_MAX) {
 		freed[freed_count].start = stream->buffer.device_address;
 		freed[freed_count].end = stream->buffer.device_address +
 		    FAKE_AUDIO_RING_BYTES;
 		freed_count++;
 	}
+	spin_unlock_irqrestore(&device.lock, irq);
 	free(stream->ring);
 	stream->ring = NULL;
 	stream->open = 0;

@@ -132,6 +132,29 @@ settle_rebuild(void)
 {
 	CHECK(wait_log("ace: rebuild done in", 10000));
 	CHECK(wait_state(ACE_STATE_READY, 10000));
+	CHECK(wait_jack(10000));
+}
+
+/* Waits until the worker has written a volume that was set while it could not be. */
+static int
+wait_clean(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	unsigned dirty;
+	unsigned waited;
+
+	ctl = controller();
+	dirty = 1;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->ctl_mutex);
+		dirty = ctl->volume_dirty[0];
+		mutex_unlock(&ctl->ctl_mutex);
+		if (dirty == 0U)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
 }
 
 /* Waits until the stream is running again. */
@@ -513,6 +536,7 @@ test_broken_and_rebuilt(void)
 	CHECK(sim.entry0 == fake_audio_ring_bus(0) + (count % FRAGMENTS) * FRAGMENT);
 
 	/* The volume reached the codec: 50 percent is step 0x1E2, and the mark is gone. */
+	CHECK(wait_clean(5000));
 	CHECK_EQ_U32(ctl->codec.volume_left, 0x1E2);
 	CHECK_EQ_U32(ctl->volume_dirty[0], 0);
 

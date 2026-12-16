@@ -479,12 +479,35 @@ flags_now(void)
 	return ace_pci_flags(controller());
 }
 
+/* Waits until the worker has read what is plugged into the jack. */
+static int
+wait_jack(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	enum cs42l43_jack jack;
+	unsigned waited;
+
+	ctl = controller();
+	jack = CS42L43_PLUG_UNKNOWN;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->ctl_mutex);
+		jack = ctl->jack;
+		mutex_unlock(&ctl->ctl_mutex);
+		if (jack != CS42L43_PLUG_UNKNOWN)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
 /* Waits for the first job to finish on a world with a peripheral. */
 static void
 settle(void)
 {
 	CHECK(wait_log("ace: setup done in", 5000));
 	CHECK(wait_state(ACE_STATE_READY, 5000));
+	CHECK(wait_jack(5000));
 }
 
 /*
@@ -497,6 +520,7 @@ settle_rebuild(void)
 {
 	CHECK(wait_log("ace: rebuild done in", 5000));
 	CHECK(wait_state(ACE_STATE_READY, 5000));
+	CHECK(wait_jack(5000));
 }
 
 static void
