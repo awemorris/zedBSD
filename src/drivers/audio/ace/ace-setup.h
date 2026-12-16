@@ -176,6 +176,7 @@ struct ace_setup_action {
 	enum ace_ctl_state next;
 	enum ace_setup_job job;
 	unsigned requests;
+	unsigned bus_reset;	/* nonzero: reset the bus before the job's first step */
 	/* fields: end */
 };
 
