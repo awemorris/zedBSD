@@ -50,6 +50,9 @@ static void print_string(const char *text, struct zc_buf *out);
 static void print_atomic(const struct ir_module *module, const struct ir_inst *inst, struct zc_buf *out);
 static void print_function(const struct ir_module *module, const struct ir_symbol *symbol, struct zc_vec *aggs, struct zc_buf *out);
 static void print_agg_line(const struct ir_agg *agg, unsigned number, struct zc_buf *out);
+static void print_omp_region(const struct ir_module *module, const struct ir_omp_region *region, unsigned number, struct zc_buf *out);
+static void print_omp_range(struct zc_buf *out, const char *word, char letter, uint32_t begin, uint32_t end);
+static void print_omp_operand(const struct ir_module *module, const struct ir_operand *operand, struct zc_buf *out);
 static void print_bracketed(const struct ir_module *module, const struct ir_operand *operand, struct zc_buf *out);
 static void print_switch(const struct ir_module *module, const struct ir_inst *inst, struct zc_buf *out);
 static void collect_func_aggs(const struct ir_func *func, struct zc_vec *aggs);
@@ -971,6 +974,12 @@ print_function(
 		zc_buf_putc(out, '\n');
 	}
 
+	/* The OpenMP regions, in the order they were made, after the slots and before the blocks. */
+	for (index = 0;
+	     index < func->omp_regions.count;
+	     index++)
+		print_omp_region(module, zc_vec_at(&func->omp_regions, index), index, out);
+
 	/* The blocks, each with its label and instructions. */
 	for (index = 0;
 	     index < func->blocks.count;
@@ -985,6 +994,94 @@ print_function(
 	}
 
 	zc_buf_puts(out, "}\n");
+}
+
+/*
+ * Prints the line of one OpenMP region: its number, parent, ranges, the two
+ * clause operands and the flags.
+ *
+ * Only a parallel region has a text form; the others stop the program.
+ */
+static void
+print_omp_region(
+	const struct ir_module *module,
+	const struct ir_omp_region *region,
+	unsigned number,
+	struct zc_buf *out)
+{
+	/* Only a parallel region can be written; a task region has no spelling yet. */
+	if (region->kind != IR_OMP_PARALLEL)
+		zc_internal_error(__FILE__, __LINE__, "task regions have no text form yet");
+
+	/* The number and the parent, "-" at the outermost. */
+	zc_buf_puts(out, "  omp parallel r");
+	put_decimal(out, number);
+	zc_buf_puts(out, " parent ");
+	if (region->parent == IR_NONE) {
+		zc_buf_putc(out, '-');
+	} else {
+		zc_buf_putc(out, 'r');
+		put_decimal(out, region->parent);
+	}
+
+	/* The three ranges, each as [begin,end). */
+	print_omp_range(out, "blocks", 'b', region->block_begin, region->block_end);
+	print_omp_range(out, "slots", 's', region->slot_begin, region->slot_end);
+	print_omp_range(out, "vregs", 'v', region->vreg_begin, region->vreg_end);
+
+	/* The clause operands, then the flags. */
+	zc_buf_puts(out, " nthreads ");
+	print_omp_operand(module, &region->num_threads, out);
+	zc_buf_puts(out, " if ");
+	print_omp_operand(module, &region->if_value, out);
+	zc_buf_puts(out, " flags ");
+	put_decimal(out, region->flags);
+	zc_buf_putc(out, '\n');
+}
+
+/* Prints " word [Lbegin,Lend)"; an end that is not set yet is "-". */
+static void
+print_omp_range(
+	struct zc_buf *out,
+	const char *word,
+	char letter,
+	uint32_t begin,
+	uint32_t end)
+{
+	/* The word and the begin number. */
+	zc_buf_putc(out, ' ');
+	zc_buf_puts(out, word);
+	zc_buf_puts(out, " [");
+	zc_buf_putc(out, letter);
+	put_decimal(out, begin);
+	zc_buf_putc(out, ',');
+
+	/* The end number, or "-" while the region is open. */
+	if (end == IR_NONE) {
+		zc_buf_putc(out, '-');
+	} else {
+		zc_buf_putc(out, letter);
+		put_decimal(out, end);
+	}
+
+	zc_buf_putc(out, ')');
+}
+
+/* Prints a clause operand of a region as an I32 value, or "-" when there is none. */
+static void
+print_omp_operand(
+	const struct ir_module *module,
+	const struct ir_operand *operand,
+	struct zc_buf *out)
+{
+	/* No clause is "-". */
+	if (operand->kind == IR_OPD_NONE) {
+		zc_buf_putc(out, '-');
+		return;
+	}
+
+	/* Any other operand is written like an instruction operand of type i32. */
+	print_operand(module, operand, IR_I32, out);
 }
 
 /* Prints the definition line of one aggregate layout. */

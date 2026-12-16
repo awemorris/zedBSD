@@ -174,6 +174,7 @@ static const enum ir_cond lower_compare_conditions[LOWER_COMPARE_COUNT] = {
 
 static const struct lower_rule *find_rule(const struct ir_module *module, enum ir_op op, enum ir_type type, enum ir_type from_type);
 static int lower_function(struct ir_module *module, struct ir_func *func);
+static int module_has_omp_regions(const struct ir_module *module);
 static int lower_block(struct ir_module *module, struct ir_func *func, uint32_t block_number);
 static int lower_instruction(struct ir_module *module, struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst);
 static int emit_helper_call(struct ir_module *module, struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, const struct lower_rule *rule);
@@ -201,6 +202,10 @@ ir_lower_run(
 	int status;
 	int failed;
 
+	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
+	if (module_has_omp_regions(module))
+		zc_internal_error(__FILE__, __LINE__, "a function with an OpenMP region reached ir_lower_run before outlining");
+
 	/* Walks every symbol and lowers the body of each defined function. */
 	failed = 0;
 	for (symbol_number = 0;
@@ -220,6 +225,29 @@ ir_lower_run(
 		return -1;
 
 	/* Succeeded: no operation of the module needs an instruction the target lacks. */
+	return 0;
+}
+
+/* Tells whether a defined function of the module still holds an OpenMP region. */
+static int
+module_has_omp_regions(
+	const struct ir_module *module)
+{
+	const struct ir_symbol *symbol;
+	uint32_t symbol_count;
+	uint32_t symbol_number;
+
+	/* Looks at the body of each defined function. */
+	symbol_count = ir_symbol_count(module);
+	for (symbol_number = 0;
+	     symbol_number < symbol_count;
+	     symbol_number++) {
+		symbol = ir_symbol_at(module, symbol_number);
+		if (symbol->func != NULL && symbol->func->omp_regions.count != 0)
+			return 1;
+	}
+
+	/* No function has a region. */
 	return 0;
 }
 

@@ -109,6 +109,7 @@ struct copy_state {
 };
 
 static void optimize_function(struct ir_func *func, const struct ir_module *module);
+static int module_has_omp_regions(const struct ir_module *module);
 static unsigned type_width(enum ir_type type);
 static enum zc_fp_format type_format(enum ir_type type);
 static unsigned terminator_target_count(const struct ir_inst *inst);
@@ -169,6 +170,10 @@ ir_opt_run(
 	uint32_t symbol_count;
 	uint32_t symbol_number;
 
+	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
+	if (module_has_omp_regions(module))
+		zc_internal_error(__FILE__, __LINE__, "a function with an OpenMP region reached ir_opt_run before outlining");
+
 	/* Level 0 keeps the program as the front end made it. */
 	if (level < 1)
 		return;
@@ -184,6 +189,29 @@ ir_opt_run(
 
 		optimize_function(symbol->func, module);
 	}
+}
+
+/* Tells whether a defined function of the module still holds an OpenMP region. */
+static int
+module_has_omp_regions(
+	const struct ir_module *module)
+{
+	const struct ir_symbol *symbol;
+	uint32_t symbol_count;
+	uint32_t symbol_number;
+
+	/* Looks at the body of each defined function. */
+	symbol_count = ir_symbol_count(module);
+	for (symbol_number = 0;
+	     symbol_number < symbol_count;
+	     symbol_number++) {
+		symbol = ir_symbol_at(module, symbol_number);
+		if (symbol->func != NULL && symbol->func->omp_regions.count != 0)
+			return 1;
+	}
+
+	/* No function has a region. */
+	return 0;
 }
 
 /*

@@ -31,6 +31,7 @@
 
 static int compile_function(const struct ir_module *module, const struct cg_target_ops *ops, uint32_t symbol, int optimize, struct zc_buf *out, struct zc_diag *diag);
 static void mark_referenced(const struct ir_module *module, unsigned char *referenced);
+static int module_has_omp_regions(const struct ir_module *module);
 static void mark_from_func(const struct ir_module *module, const struct ir_func *func, unsigned char *referenced, struct zc_vec *worklist);
 static void mark_from_data(const struct ir_module *module, const struct ir_data *data, unsigned char *referenced, struct zc_vec *worklist);
 static void mark_symbol(const struct ir_module *module, uint32_t symbol, unsigned char *referenced, struct zc_vec *worklist);
@@ -145,6 +146,10 @@ cg_compile_with(
 	int status;
 	int function_status;
 	int discardable;
+
+	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
+	if (module_has_omp_regions(module))
+		zc_internal_error(__FILE__, __LINE__, "a function with an OpenMP region reached the code generator before outlining");
 
 	/* Finds out which discardable definitions something written refers to. */
 	symbol_count = ir_symbol_count(module);
@@ -277,6 +282,29 @@ compile_function(
 		return -1;
 
 	/* Succeeded: the function's text is in out. */
+	return 0;
+}
+
+/* Tells whether a defined function of the module still holds an OpenMP region. */
+static int
+module_has_omp_regions(
+	const struct ir_module *module)
+{
+	const struct ir_symbol *symbol;
+	uint32_t symbol_count;
+	uint32_t symbol_number;
+
+	/* Looks at the body of each defined function. */
+	symbol_count = ir_symbol_count(module);
+	for (symbol_number = 0;
+	     symbol_number < symbol_count;
+	     symbol_number++) {
+		symbol = ir_symbol_at(module, symbol_number);
+		if (symbol->func != NULL && symbol->func->omp_regions.count != 0)
+			return 1;
+	}
+
+	/* No function has a region. */
 	return 0;
 }
 

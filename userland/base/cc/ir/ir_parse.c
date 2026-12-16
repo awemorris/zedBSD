@@ -114,6 +114,9 @@ static int parse_object_body_line(struct parse_state *state, struct ir_symbol *s
 static int parse_declare(struct parse_state *state);
 static int parse_func_head(struct parse_state *state);
 static int parse_slot(struct parse_state *state);
+static int parse_omp_region(struct parse_state *state);
+static int parse_omp_range(struct parse_state *state, const char *word, char letter, uint32_t *begin, uint32_t *end);
+static int parse_omp_operand(struct parse_state *state, struct ir_operand *operand);
 static int parse_label(struct parse_state *state);
 static int parse_inst(struct parse_state *state);
 static int parse_opcode(struct parse_state *state, enum ir_op *op, enum ir_cond *cond, enum ir_type *type, enum ir_type *from);
@@ -320,6 +323,14 @@ parse_line(
 
 		if (at_word(state, "slot")) {
 			status = parse_slot(state);
+			if (status != 0)
+				return status;
+
+			return expect_end(state);
+		}
+
+		if (at_word(state, "omp")) {
+			status = parse_omp_region(state);
 			if (status != 0)
 				return status;
 
@@ -1059,6 +1070,225 @@ parse_slot(
 
 	/* Succeeded: the slot is made. */
 	return 0;
+}
+
+/*
+ * Reads the line of an OpenMP region: "omp parallel r0 parent - blocks
+ * [b3,b10) slots [s4,s8) vregs [v20,v56) nthreads v3 if - flags 0".
+ *
+ * The ranges are only numbers; they name no block, slot or register, so the
+ * reader makes none of them (verification checks that the ranges are
+ * sound).
+ */
+static int
+parse_omp_region(
+	struct parse_state *state)
+{
+	struct ir_omp_region region;
+	struct ir_omp_region *stored;
+	unsigned long number;
+	unsigned long parent;
+	uint64_t flags;
+	int status;
+
+	memset(&region, 0, sizeof(region));
+
+	/* The keyword; the line comes before the first block label. */
+	status = expect_word(state, "omp");
+	if (status != 0)
+		return status;
+
+	if (state->label_count != 0) {
+		parse_error(state, "omp region line after a block label");
+		return -1;
+	}
+
+	/* The kind: only parallel has a text form. */
+	if (!at_word(state, "parallel")) {
+		parse_error(state, "expected parallel");
+		return -1;
+	}
+
+	expect_word(state, "parallel");
+	region.kind = IR_OMP_PARALLEL;
+
+	/* The region's number, which follows the earlier ones. */
+	skip_blanks(state);
+	if (peek(state) != 'r') {
+		parse_error(state, "expected a region name such as r0");
+		return -1;
+	}
+
+	state->position++;
+	status = parse_decimal_number(state, &number);
+	if (status != 0)
+		return status;
+
+	if (number != (unsigned long)state->func->omp_regions.count) {
+		parse_error(state, "region number out of order");
+		return -1;
+	}
+
+	/* The parent: "-" or an earlier region. */
+	status = expect_word(state, "parent");
+	if (status != 0)
+		return status;
+
+	skip_blanks(state);
+	region.parent = IR_NONE;
+	if (peek(state) == 'r') {
+		state->position++;
+		status = parse_decimal_number(state, &parent);
+		if (status != 0)
+			return status;
+
+		if (parent >= number) {
+			parse_error(state, "parent region must come before");
+			return -1;
+		}
+
+		region.parent = (uint32_t)parent;
+	} else if (peek(state) == '-') {
+		state->position++;
+	} else {
+		parse_error(state, "expected a parent region name or -");
+		return -1;
+	}
+
+	/* The three ranges. */
+	status = parse_omp_range(state, "blocks", 'b', &region.block_begin, &region.block_end);
+	if (status != 0)
+		return status;
+
+	status = parse_omp_range(state, "slots", 's', &region.slot_begin, &region.slot_end);
+	if (status != 0)
+		return status;
+
+	status = parse_omp_range(state, "vregs", 'v', &region.vreg_begin, &region.vreg_end);
+	if (status != 0)
+		return status;
+
+	/* The clause operands and the flags. */
+	status = expect_word(state, "nthreads");
+	if (status != 0)
+		return status;
+
+	status = parse_omp_operand(state, &region.num_threads);
+	if (status != 0)
+		return status;
+
+	status = expect_word(state, "if");
+	if (status != 0)
+		return status;
+
+	status = parse_omp_operand(state, &region.if_value);
+	if (status != 0)
+		return status;
+
+	status = expect_word(state, "flags");
+	if (status != 0)
+		return status;
+
+	status = parse_uint(state, &flags);
+	if (status != 0)
+		return status;
+
+	if (flags > 0xFFFFFFFFUL) {
+		parse_error(state, "flags out of range");
+		return -1;
+	}
+
+	region.flags = (unsigned)flags;
+
+	/* Keeps the description; the clauses a parallel region lacks stay none. */
+	zc_vec_init(&region.copies, sizeof(struct ir_omp_copy));
+	stored = zc_vec_push(&state->func->omp_regions);
+	*stored = region;
+
+	/* Succeeded: the region is kept. */
+	return 0;
+}
+
+/* Reads " word [Lbegin,Lend)" as numbers; the end may be "-" for a region not closed. */
+static int
+parse_omp_range(
+	struct parse_state *state,
+	const char *word,
+	char letter,
+	uint32_t *begin,
+	uint32_t *end)
+{
+	unsigned long number;
+	int status;
+
+	/* The word, the bracket and the begin number. */
+	status = expect_word(state, word);
+	if (status != 0)
+		return status;
+
+	status = expect_char(state, '[');
+	if (status != 0)
+		return status;
+
+	status = expect_char(state, letter);
+	if (status != 0)
+		return status;
+
+	status = parse_decimal_number(state, &number);
+	if (status != 0)
+		return status;
+
+	*begin = (uint32_t)number;
+
+	/* The end number, or "-". */
+	status = expect_char(state, ',');
+	if (status != 0)
+		return status;
+
+	if (accept_char(state, '-')) {
+		*end = IR_NONE;
+	} else {
+		status = expect_char(state, letter);
+		if (status != 0)
+			return status;
+
+		status = parse_decimal_number(state, &number);
+		if (status != 0)
+			return status;
+
+		*end = (uint32_t)number;
+	}
+
+	/* The closing parenthesis. */
+	status = expect_char(state, ')');
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the range is read. */
+	return 0;
+}
+
+/* Reads a clause operand of a region: "-" for none, else an i32 operand. */
+static int
+parse_omp_operand(
+	struct parse_state *state,
+	struct ir_operand *operand)
+{
+	int status;
+
+	/* A "-" that no digit follows is no operand. */
+	skip_blanks(state);
+	if (peek(state) == '-' && !is_digit(peek_at(state, 1))) {
+		state->position++;
+		memset(operand, 0, sizeof(*operand));
+		return 0;
+	}
+
+	/* Anything else is read like an instruction operand of type i32. */
+	status = parse_operand(state, IR_I32, operand);
+
+	/* Passes the outcome on. */
+	return status;
 }
 
 /* Reads a block label and starts the block. */
@@ -2485,6 +2715,7 @@ finish_func(
 {
 	unsigned char *entry;
 	size_t position;
+	const struct ir_omp_region *region;
 
 	/* A branch to a block whose label never came leaves a block without a definition. */
 	if (state->func == NULL) {
@@ -2505,6 +2736,26 @@ finish_func(
 		if (*entry == PARSE_SLOT_PENDING) {
 			error_format(state, "slot s%lu has no line", (unsigned long)position);
 			return -1;
+		}
+	}
+
+	/* A region's register range may end above the registers any instruction names; the registers in between are made. */
+	for (position = 0;
+	     position < state->func->omp_regions.count;
+	     position++) {
+		region = zc_vec_at(&state->func->omp_regions, position);
+		if (region->vreg_end == IR_NONE || (unsigned long)region->vreg_end <= (unsigned long)state->func->vreg_count + 1UL)
+			continue;
+
+		if ((unsigned long)region->vreg_end - 1UL - (unsigned long)state->func->vreg_count > PARSE_MAX_GAP) {
+			parse_error(state, "register number is too large");
+			return -1;
+		}
+
+		while ((unsigned long)state->func->vreg_count + 1UL < (unsigned long)region->vreg_end) {
+			ir_vreg_new(state->func, IR_I32);
+			entry = zc_vec_push(&state->vreg_state);
+			*entry = PARSE_VREG_UNTYPED;
 		}
 	}
 
