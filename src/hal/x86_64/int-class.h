@@ -68,4 +68,23 @@ enum amd64_int_class amd64_int_classify(int vector, uint64_t cs);
  */
 int amd64_int_returns_to_user(enum amd64_int_class class, uint64_t cs);
 
+/*
+ * Reports whether an entry taken in the code segment cs came from ring 3.
+ *
+ * Such an entry runs with the user's GS base, so the ordinary entry stubs
+ * run SWAPGS exactly then.  Only the privilege level of cs (its low two
+ * bits) is read.  An NMI, a double fault, a machine check or a debug
+ * exception may arrive between SWAPGS and the user return where cs says
+ * nothing about GS, and they decide by amd64_gs_base_is_kernel instead.
+ */
+int amd64_entry_swaps_gs(uint64_t cs);
+
+/*
+ * Reports whether a GS base value is the kernel's per-CPU state rather than
+ * the user's.  The kernel's states lie in the upper half of the address
+ * space (the sign bit set); the user's GS base is always zero.  Relies on
+ * CR4.FSGSBASE staying clear so that a user program cannot make a base.
+ */
+int amd64_gs_base_is_kernel(uint64_t gs_base);
+
 #endif

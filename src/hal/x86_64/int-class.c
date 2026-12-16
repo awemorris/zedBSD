@@ -101,3 +101,30 @@ amd64_int_returns_to_user(
 	/* Exceptions, system calls and the NMI have their own user-return handling. */
 	return 0;
 }
+
+/*
+ * Reports whether an entry taken in cs came from ring 3, where the GS base
+ * is the user's and SWAPGS must run before the kernel's per-CPU state is read.
+ */
+int
+amd64_entry_swaps_gs(
+	uint64_t cs)
+{
+	/* Only the privilege level of the code segment is read. */
+	return (cs & SELECTOR_PRIVILEGE_MASK) == SELECTOR_RING_USER;
+}
+
+/*
+ * Reports whether a GS base is the kernel's per-CPU state.
+ */
+int
+amd64_gs_base_is_kernel(
+	uint64_t gs_base)
+{
+	/*
+	 * The kernel's per-CPU states are in its image, in the upper half of
+	 * the address space; the only base a user program can load is zero,
+	 * since no write of the base is allowed to it.
+	 */
+	return (int64_t)gs_base < 0;
+}
