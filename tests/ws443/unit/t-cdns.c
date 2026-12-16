@@ -826,6 +826,41 @@ test_xfer_timing(void)
 	CHECK_EQ_U32(cdns.timeouts, 0U);
 	world_free();
 
+	/*
+	 * The reads of the status: 200 busy-wait reads (0 to 398 us in steps
+	 * of 2), then one every 100 us from 400 to 10000 us (97 reads), and
+	 * the status read before the words were written makes 298; the read
+	 * after the deadline is the 299th.  A response that is shown from the
+	 * 299th read on is taken, one from the 300th on is too late.
+	 */
+	world_init();
+	started();
+	attach_codec(0, 1);
+	build_read(&words[0], 1, 0x50);
+	model.ready_on_read = 299;
+	model.fifostat_reads = 0;
+	mutex_lock(&bus_lock);
+	error = sdw_cdns_xfer(&cdns, words, 1, responses);
+	mutex_unlock(&bus_lock);
+	CHECK_EQ_INT(error, 0);
+	CHECK_EQ_U32(responses[0], 0x3001U);
+	CHECK_EQ_U64(elapsed_us(), 10000U);
+	CHECK_EQ_U32(model.fifostat_reads, 299U);
+	world_free();
+
+	world_init();
+	started();
+	attach_codec(0, 1);
+	build_read(&words[0], 1, 0x50);
+	model.ready_on_read = 300;
+	model.fifostat_reads = 0;
+	mutex_lock(&bus_lock);
+	error = sdw_cdns_xfer(&cdns, words, 1, responses);
+	mutex_unlock(&bus_lock);
+	CHECK_EQ_INT(error, ETIMEDOUT);
+	CHECK_EQ_U32(model.fifostat_reads, 299U);
+	world_free();
+
 	/* A response ready at 10050 us is too late: timeout at 10 ms. */
 	world_init();
 	started();

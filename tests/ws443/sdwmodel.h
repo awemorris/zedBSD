@@ -115,6 +115,8 @@ struct sdwmodel {
 	unsigned flushes;
 	unsigned broadcast_ack;
 	unsigned command_count;
+	unsigned ready_on_read;
+	unsigned fifostat_reads;
 	unsigned spin_calls;
 	unsigned sleep_calls;
 	uint32_t command_words[256];

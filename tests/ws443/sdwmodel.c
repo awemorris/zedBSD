@@ -467,8 +467,18 @@ cadence_read(
 	if (space == SDWMODEL_SPACE_BASE) {
 		if (offset == M_B_SLAVE_STAT)
 			return slave_status(model);
-		if (offset == M_B_FIFOSTAT)
+		if (offset == M_B_FIFOSTAT) {
+			/*
+			 * With ready_on_read set, the status shows no response
+			 * until that many reads of it were made, whatever the
+			 * time: a response that arrives with the last read.
+			 */
+			model->fifostat_reads++;
+			if (model->ready_on_read != 0U &&
+			    model->fifostat_reads < model->ready_on_read)
+				return 0;
 			return sdwmodel_rx_ready(model) & 0x3FU;
+		}
 		return reg_get(model, space, offset);
 	}
 	if (offset >= M_IP_FIFO)
