@@ -1888,10 +1888,17 @@ vmspace_protect_locked(
 			return error;
 	}
 
-	/* Applies the new protection to every resident page, batching contiguous runs. */
+	/*
+	 * Applies the new protection to every resident page.
+	 *
+	 * A small region that was accessible has its mapped pages changed in
+	 * contiguous runs.  A region that was not accessible has had every
+	 * page unmapped, so it takes the page by page loop below, which maps
+	 * each page again from its backing.
+	 */
 	for (region = first; region != NULL && region->start < end;
 	     region = region->next) {
-		if (prot != 0 && region->device == NULL &&
+		if (prot != 0 && region->prot != 0 && region->device == NULL &&
 		    region->size <= 64U * PAGE_SIZE && region->pages != NULL) {
 			uintptr_t addr;
 			uintptr_t reg_end = region->start + region->size;
