@@ -245,6 +245,7 @@ static intptr_t sys_statvfs_call(const uintptr_t args[6], int by_fd);
 static intptr_t sys_quotactl_call(const uintptr_t args[6]);
 static intptr_t sys_snapshotctl_call(const uintptr_t args[6]);
 static intptr_t sys_nanosleep_call(const uintptr_t args[6]);
+static int file_cannot_seek(struct file *file);
 static SYSCALL_EXT intptr_t sys_positional_call(const uintptr_t args[6], int writing);
 static SYSCALL_EXT intptr_t sys_vector_call(const uintptr_t args[6], int writing);
 static intptr_t sys_fsync_call(const uintptr_t args[6]);
@@ -1535,7 +1536,6 @@ sys_bind_call(
 	struct process *process;
 	struct ucred *credential;
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	struct sockaddr_storage address;
 	intptr_t result;
@@ -1545,9 +1545,9 @@ sys_bind_call(
 	credential = NULL;
 
 	/* Resolves the descriptor to a socket. */
-	socket_error = descriptor_socket(process, (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(process, (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 
 	/* Refuses an operation this socket does not implement. */
 	socket = reference.socket;
@@ -1590,7 +1590,6 @@ sys_connect_call(
 	struct ucred *credential;
 	struct kern_peercred connector;
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	struct sockaddr_storage address;
 	intptr_t result;
@@ -1601,9 +1600,9 @@ sys_connect_call(
 	credential = NULL;
 
 	/* Resolves the descriptor to a socket. */
-	socket_error = descriptor_socket(process, (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(process, (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 
 	/* Refuses an operation this socket does not implement. */
 	socket = reference.socket;
@@ -1653,7 +1652,6 @@ sys_listen_call(
 {
 	struct process *process;
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	struct ucred *credential;
 	struct kern_peercred listener;
@@ -1663,9 +1661,9 @@ sys_listen_call(
 	process = current_process();
 	credential = NULL;
 
-	socket_error = descriptor_socket(process, (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(process, (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 
 	/* A listening AF_UNIX socket records the listener's identity. */
 	socket = reference.socket;
@@ -1706,7 +1704,6 @@ sys_accept_call(
 {
 	struct process *process;
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	struct sockaddr_storage address;
 	struct sockaddr_output_pin output;
@@ -1743,9 +1740,9 @@ sys_accept_call(
 	    ~(SOCK_NONBLOCK | SOCK_CLOEXEC | SOCK_CLOFORK)) != 0 ||
 	    args[4] != 0 || args[5] != 0)
 		return -EINVAL;
-	socket_error = descriptor_socket(process, (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(process, (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 	socket = reference.socket;
 	if ((args[1] == 0) != (args[2] == 0)) {
 		result = socket_result(&reference, -EINVAL);
@@ -1846,7 +1843,6 @@ sys_sendto_call(
 {
 	struct process *process;
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	struct sockaddr_storage address;
 	const struct sockaddr *destination;
@@ -1862,9 +1858,9 @@ sys_sendto_call(
 	destination = NULL;
 
 	/* Validates the flags, the destination pair, and the datagram size. */
-	socket_error = descriptor_socket(current_process(), (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(current_process(), (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 	socket = reference.socket;
 	if (socket->ops == NULL || socket->ops->sendto == NULL) {
 		result = socket_result(&reference, -EOPNOTSUPP);
@@ -1949,7 +1945,6 @@ sys_recvfrom_call(
 	const uintptr_t args[6])
 {
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	struct sockaddr_storage address;
 	struct sockaddr_output_pin output;
@@ -1969,9 +1964,9 @@ sys_recvfrom_call(
 	empty = 0;
 
 	/* Validates the flags and the address output pair. */
-	socket_error = descriptor_socket(current_process(), (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(current_process(), (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 	socket = reference.socket;
 	if (socket->ops == NULL || socket->ops->recvfrom == NULL) {
 		result = socket_result(&reference, -EOPNOTSUPP);
@@ -2077,7 +2072,6 @@ sys_sendmsg_call(
 	struct process *process;
 	struct sendmsg_args request;
 	struct socket_file_ref reference;
-	int socket_error;
 	struct sockaddr_storage address;
 	struct sockaddr *destination;
 	struct fd_object objects[KERN_MSG_FD_MAX];
@@ -2116,9 +2110,9 @@ sys_sendmsg_call(
 		return -EINVAL;
 	if ((request.flags & ~SOCKET_SEND_FLAGS) != 0)
 		return -EOPNOTSUPP;
-	socket_error = descriptor_socket(process, (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(process, (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 	if (reference.socket->type != SOCK_STREAM &&
 	    request.data_length > socket_datagram_max(reference.socket)) {
 		result = socket_result(&reference, -EMSGSIZE);
@@ -2228,7 +2222,6 @@ sys_recvmsg_call(
 	struct process *process;
 	struct recvmsg_args request;
 	struct socket_file_ref reference;
-	int socket_error;
 	struct sockaddr_storage address;
 	struct unix_recv_transaction transaction;
 	struct filedesc_reservation reservation;
@@ -2303,9 +2296,9 @@ sys_recvmsg_call(
 	if ((request.flags & ~(SOCKET_RECV_FLAGS | MSG_CMSG_CLOEXEC |
 	    MSG_CMSG_CLOFORK)) != 0)
 		return -EOPNOTSUPP;
-	socket_error = descriptor_socket(process, (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(process, (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 
 	/* Bounds the buffer; an empty stream receive completes at once. */
 	buffer_capacity = (size_t)request.data_capacity;
@@ -2591,15 +2584,14 @@ sys_shutdown_call(
 	const uintptr_t args[6])
 {
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	intptr_t result;
 	int error;
 
 	/* Resolves the descriptor to a socket. */
-	socket_error = descriptor_socket(current_process(), (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(current_process(), (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 	socket = reference.socket;
 	if (socket->ops == NULL || socket->ops->shutdown == NULL) {
 		result = socket_result(&reference, -EOPNOTSUPP);
@@ -2623,7 +2615,6 @@ sys_socket_name_call(
 	int peer)
 {
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	struct sockaddr_storage address;
 	socklen_t length;
@@ -2633,9 +2624,9 @@ sys_socket_name_call(
 	length = sizeof(address);
 
 	/* Resolves the descriptor to a socket. */
-	socket_error = descriptor_socket(current_process(), (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(current_process(), (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 
 	/* Rejects a request that names no output pair. */
 	socket = reference.socket;
@@ -2682,16 +2673,15 @@ sys_setsockopt_call(
 	const uintptr_t args[6])
 {
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	uint8_t value[SYSCALL_SOCKET_OPTION_MAX];
 	intptr_t result;
 	int error;
 
 	/* Resolves the descriptor to a socket. */
-	socket_error = descriptor_socket(current_process(), (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(current_process(), (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 
 	/* Rejects a value the option storage cannot hold. */
 	socket = reference.socket;
@@ -2726,7 +2716,6 @@ sys_getsockopt_call(
 	const uintptr_t args[6])
 {
 	struct socket_file_ref reference;
-	int socket_error;
 	struct socket *socket;
 	uint8_t value[SYSCALL_SOCKET_OPTION_MAX];
 	socklen_t length;
@@ -2734,9 +2723,9 @@ sys_getsockopt_call(
 	int error;
 
 	/* Resolves the descriptor to a socket. */
-	socket_error = descriptor_socket(current_process(), (int)args[0], &reference);
-	if (socket_error != 0)
-		return -socket_error;
+	error = descriptor_socket(current_process(), (int)args[0], &reference);
+	if (error != 0)
+		return -error;
 
 	/* Rejects a request that names no value or no length. */
 	socket = reference.socket;
@@ -3972,20 +3961,30 @@ sys_mmap_call(
 		/* Device mappings share a retained backend view, never a file cache. */
 		if (file->f_inode != NULL &&
 		    file->f_inode->i_type == INODE_CHAR) {
+			/* A device that offers no view of itself cannot be mapped, whatever the request. */
+			if (file->f_ops == NULL ||
+			    file->f_ops->mmap == NULL ||
+			    (file->f_ops == &cdev_file_ops &&
+			     !cdev_file_can_map(file))) {
+				(void)file_close(file);
+				return -ENODEV;
+			}
+
 			/* Mapping authority cannot exceed the shared read/write rights of this original open. */
 			access_mode = file_status_flags_get(file) & O_ACCMODE;
-			if (!shared ||
-			    (args[2] & PROT_EXEC) != 0 ||
+			if ((args[2] & PROT_EXEC) != 0 ||
 			    !file_access_readable(access_mode) ||
-			    ((args[2] & PROT_WRITE) != 0 &&
+			    (shared &&
+			     (args[2] & PROT_WRITE) != 0 &&
 			     !file_access_writable(access_mode))) {
 				(void)file_close(file);
 				return -EACCES;
 			}
-			/* An ordinary character device may omit mapping support entirely. */
-			if (file->f_ops == NULL || file->f_ops->mmap == NULL) {
+
+			/* A device view is shared with the device, so a private copy of it is not supported. */
+			if (!shared) {
 				(void)file_close(file);
-				return -ENODEV;
+				return -ENOTSUP;
 			}
 
 			/* Retains a temporary mapping reference before VM insertion. */
@@ -5046,6 +5045,33 @@ sys_nanosleep_call(
 	}
 }
 
+/* Tells whether a file is of a kind that has no position to seek in. */
+static int
+file_cannot_seek(
+	struct file *file)
+{
+	/* A file with no inode is a pipe, a socket, a queue or the like. */
+	if (file->f_inode == NULL)
+		return 1;
+
+	/* A FIFO and a socket have a stream, not a position. */
+	if (file->f_inode->i_type == INODE_FIFO ||
+	    file->f_inode->i_type == INODE_SOCKET)
+		return 1;
+
+	/* A device seeks only when it says it does. */
+	if (file->f_inode->i_type == INODE_CHAR) {
+		if (file->f_ops == NULL || file->f_ops->seek == NULL)
+			return 1;
+		if (file->f_ops == &cdev_file_ops &&
+		    !cdev_file_can_seek(file))
+			return 1;
+	}
+
+	/* Anything else, a directory included, can be seeked in. */
+	return 0;
+}
+
 /* Handles pread(2) and pwrite(2) through a bounce buffer. */
 static SYSCALL_EXT intptr_t
 sys_positional_call(
@@ -5086,10 +5112,15 @@ sys_positional_call(
 	if (file == NULL)
 		return -EBADF;
 
-	/* A file that cannot seek, such as a pipe or a socket, has no position to read or write at. */
-	if (file->f_ops == NULL ||
-	    (!writing && file->f_ops->pread == NULL) ||
-	    (writing && file->f_ops->pwrite == NULL)) {
+	/*
+	 * A file that cannot seek, such as a pipe or a socket, has no position
+	 * to read or write at.  A file that can seek but has no positional
+	 * operation is left to the transfer to refuse as it always has.
+	 */
+	if ((file->f_ops == NULL ||
+	     (!writing && file->f_ops->pread == NULL) ||
+	     (writing && file->f_ops->pwrite == NULL)) &&
+	    file_cannot_seek(file)) {
 		(void)file_close(file);
 		return -ESPIPE;
 	}

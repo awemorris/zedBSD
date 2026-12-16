@@ -160,6 +160,16 @@ cdev_count(void);
 int
 cdev_file_read_never_waits(
 	struct file *file);
+
+/* Reports whether a file is a device that keeps a position to seek in. */
+int
+cdev_file_can_seek(
+	struct file *file);
+
+/* Reports whether a file is a device that can be mapped into memory. */
+int
+cdev_file_can_map(
+	struct file *file);
 #endif
 
 /*

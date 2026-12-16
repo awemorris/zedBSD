@@ -625,6 +625,42 @@ cdev_file_read_never_waits(
 }
 
 /*
+ * Reports whether a file is a device that keeps a position to seek in.
+ */
+int
+cdev_file_can_seek(
+	struct file *file)
+{
+	const struct cdev *device;
+
+	/* Only a file opened through a device has device operations. */
+	if (file == NULL || file->f_ops != &cdev_file_ops)
+		return 0;
+	device = file_cdev(file);
+
+	/* Reports the device's declaration. */
+	return device != NULL && device->ops->seek != NULL;
+}
+
+/*
+ * Reports whether a file is a device that can be mapped into memory.
+ */
+int
+cdev_file_can_map(
+	struct file *file)
+{
+	const struct cdev *device;
+
+	/* Only a file opened through a device has device operations. */
+	if (file == NULL || file->f_ops != &cdev_file_ops)
+		return 0;
+	device = file_cdev(file);
+
+	/* Reports the device's declaration. */
+	return device != NULL && device->ops->mmap != NULL;
+}
+
+/*
  * Reads the driver data of one open of a device.
  */
 void *
@@ -1029,8 +1065,10 @@ cdev_mmap_file(
 	/* Resolves the immutable cdev generation retained by this open file. */
 	*result = NULL;
 	device = file_cdev(file);
+
+	/* A device that is gone, or that offers no view of itself, cannot be mapped. */
 	if (device == NULL || device->ops->mmap == NULL)
-		return EOPNOTSUPP;
+		return ENODEV;
 
 	/* The backend retains its resource before exposing any physical view. */
 	error = device->ops->mmap(file, offset, bytes, prot, result);
