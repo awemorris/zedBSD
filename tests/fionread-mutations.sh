@@ -21,6 +21,7 @@ n=0
 PIPE=$ROOT/src/kern/vfs/pipe.c
 FILE=$ROOT/src/kern/vfs/file.c
 SOCKET=$ROOT/src/kern/net/socket-file.c
+UNIXSOCKET=$ROOT/src/kern/net/unix-socket.c
 TTY=$ROOT/src/kern/tty/tty.c
 
 # apply SRC OUT OLD NEW [OLD2 NEW2]: writes a copy of SRC with the first OLD
@@ -158,6 +159,41 @@ mutate_static SOCKET_FILE_C "$SOCKET" M10 'if (request == FIONREAD) {
 mutate_static SOCKET_FILE_C "$SOCKET" M11 'queued = socket->receive_bytes;' 'queued = socket->receive_packets;'
 # M12: the count is not cut to an int.
 mutate_static SOCKET_FILE_C "$SOCKET" M12 'if (queued > (size_t)INT32_MAX)' 'if (queued > (size_t)-1)'
+
+# socket-file.c: the protocol's own count
+# M20: the protocol's own count is not asked.
+mutate_static SOCKET_FILE_C "$SOCKET" M20 'if (socket->ops != NULL && socket->ops->readable_bytes != NULL)' 'if (0)'
+# M21: the count is asked after the socket's lock is released.
+mutate_static SOCKET_FILE_C "$SOCKET" M21 '	if (socket->ops != NULL && socket->ops->readable_bytes != NULL)
+		queued = socket->ops->readable_bytes(socket);
+	else
+		queued = socket->receive_bytes;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+' '	queued = socket->receive_bytes;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+	if (socket->ops != NULL && socket->ops->readable_bytes != NULL)
+		queued = socket->ops->readable_bytes(socket);
+'
+# M22: a socket that is not attached copies nothing out.
+mutate_static SOCKET_FILE_C "$SOCKET" M22 '		if (request == FIONREAD) {
+			count = 0;' '		if (request == 0) {
+			count = 0;'
+
+# unix-socket.c: the stream's own count
+# M23: a stream reports the receive queue, which it never fills.
+mutate_static UNIX_SOCKET_C "$UNIXSOCKET" M23 'return endpoint->stream_bytes;' 'return socket->receive_bytes;'
+# M24: the unix socket carries no count of its own.
+mutate_static UNIX_SOCKET_C "$UNIXSOCKET" M24 '	.readable_bytes = unix_readable_bytes,
+' ''
+# M25: a datagram socket reports the stream's count.
+mutate_static UNIX_SOCKET_C "$UNIXSOCKET" M25 '	if (socket->type == SOCK_STREAM) {
+		endpoint = unix_endpoint(socket);
+		return endpoint->stream_bytes;
+	}' '	endpoint = unix_endpoint(socket);
+	if (endpoint != NULL)
+		return endpoint->stream_bytes;'
 
 # tty.c
 # M13: the terminal reports the queue where it should report the lines, and the reverse.

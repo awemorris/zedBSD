@@ -67,6 +67,14 @@ static struct process *pid_hash[PROCESS_PID_HASH_SIZE];
 static struct process *pid_sorted_head;
 static struct process *pid_sorted_tail;
 static pid_t next_pid = 1;
+
+/*
+ * The generation given to the next process that is assigned a PID.
+ *
+ * It is guarded by process_tree_lock and only grows, so no two processes of
+ * one boot share a value.  Zero is left to mean no process.
+ */
+static uint64_t next_generation = 1;
 static struct thread *reaper_thread;
 
 /*
@@ -1090,22 +1098,29 @@ process_signal_pgrp(
 }
 
 /*
- * Sends a signal to every process of a group, in whatever session it is.
+ * Sends a signal to every process of a group the sender's credential may
+ * signal, in whatever session the group is.
  *
  * It is for a caller that was handed the group's number and checked it
- * itself, as F_SETOWN does for the owner of asynchronous notification.
+ * itself, as F_SETOWN does for the owner of asynchronous notification, and
+ * that has no process of its own to send as: the permission is the one the
+ * credential would have for kill(2), asked of each member.  A member the
+ * credential may not signal is skipped.
  */
 int
 process_signal_pgrp_id(
 	pid_t pgrp,
-	int signo)
+	int signo,
+	const struct ucred *sender_cred)
 {
 	struct process *member;
 	pid_t cursor;
 	int found;
+	int sent;
 
 	cursor = -1;
 	found = 0;
+	sent = 0;
 
 	/* Rejects a bad group id or an invalid signal. */
 	if (pgrp <= 0 || signo <= 0 || signo >= NSIG)
@@ -1116,8 +1131,13 @@ process_signal_pgrp_id(
 	while (member != NULL) {
 		cursor = member->pid;
 		if (member->state != PROCESS_DEAD && member->pgrp == pgrp) {
-			(void)signal_send_process(member, signo);
 			found = 1;
+
+			/* A member the credential may not signal is left alone. */
+			if (signal_cred_may_send(sender_cred, member)) {
+				(void)signal_send_process(member, signo);
+				sent = 1;
+			}
 		}
 
 		process_release(member);
@@ -1128,7 +1148,11 @@ process_signal_pgrp_id(
 	if (!found)
 		return ESRCH;
 
-	/* Succeeded: every member was signaled. */
+	/* Reports a group none of whose members may be signaled. */
+	if (!sent)
+		return EPERM;
+
+	/* Succeeded: every permitted member was signaled. */
 	return 0;
 }
 
@@ -1276,6 +1300,8 @@ process_create(
 	}
 
 	process->pid = assigned;
+	process->generation = next_generation;
+	next_generation++;
 	pid_hash_insert_locked(process);
 	if (assigned == INT32_MAX)
 		next_pid = 1;

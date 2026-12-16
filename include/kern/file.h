@@ -288,6 +288,17 @@ struct file {
 	 * producer yet.
 	 */
 	volatile int f_signal_owner;
+
+	/*
+	 * Which process the positive owner is (its generation), and the
+	 * credential of the caller that named the owner.  The signal that
+	 * follows readiness is sent only to a process of that generation that
+	 * the credential may signal.  They change with the owner, under the
+	 * lock of the registry in file-async.c, and the last close drops the
+	 * credential.
+	 */
+	uint64_t f_signal_generation;
+	struct ucred *f_signal_cred;
 	refcount_t f_refs;
 	struct mutex f_lock;
 	unsigned f_mount_cursor;

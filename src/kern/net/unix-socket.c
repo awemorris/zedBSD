@@ -132,6 +132,7 @@ static int unix_getsockname(struct socket *socket, struct sockaddr *address, soc
 static int unix_getpeername(struct socket *socket, struct sockaddr *address, socklen_t *length);
 static int unix_getsockopt(struct socket *socket, int level, int option, void *value, socklen_t *length);
 static int unix_poll(struct socket *socket, short events, short *revents);
+static size_t unix_readable_bytes(struct socket *socket);
 static void unix_buffer_changed(struct socket *socket, int option);
 static void unix_endpoint_close(struct socket *socket);
 static void unix_close(struct socket *socket);
@@ -148,6 +149,7 @@ static const struct socket_ops unix_ops = {
 	.getpeername = unix_getpeername,
 	.getsockopt = unix_getsockopt,
 	.poll = unix_poll,
+	.readable_bytes = unix_readable_bytes,
 	.buffer_changed = unix_buffer_changed,
 	.endpoint_close = unix_endpoint_close,
 	.close = unix_close,
@@ -2639,6 +2641,29 @@ unix_poll_follow_peer(
 	/* Follows the datagram peer, when there is one. */
 	if (peer != NULL)
 		poll_wait_object(peer);
+}
+
+/*
+ * Reports how many bytes wait to be read on a socket.
+ *
+ * A stream keeps them in its own chunk queue, counted in stream_bytes; a
+ * datagram socket keeps them in the socket's receive queue.  Both counts are
+ * guarded by the socket's lock, which the caller holds.
+ */
+static size_t
+unix_readable_bytes(
+	struct socket *socket)
+{
+	struct unix_socket *endpoint;
+
+	/* A stream's bytes are in its chunk queue. */
+	if (socket->type == SOCK_STREAM) {
+		endpoint = unix_endpoint(socket);
+		return endpoint->stream_bytes;
+	}
+
+	/* A datagram socket's bytes are in the receive queue. */
+	return socket->receive_bytes;
 }
 
 /* Wakes the peer's senders after the send buffer size changed. */

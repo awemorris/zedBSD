@@ -60,8 +60,12 @@ if echo_max is not None:
 
 begin = tty_c.index("\ntty_canonical_byte_locked(\n")
 body = tty_c[begin:tty_c.index("\n}\n", begin)]
-kill = body[body.index("case TTY_EDIT_KILL:"):]
-kill = kill[:kill.index("case TTY_EDIT_WORD_ERASE:")]
+kill_case = body[body.index("case TTY_EDIT_KILL:"):]
+kill_case = kill_case[:kill_case.index("case TTY_EDIT_WORD_ERASE:")]
+check("tty_kill_line_locked(tty, result);" in kill_case,
+      "the kill character takes the line back through tty_kill_line_locked")
+begin = tty_c.index("\ntty_kill_line_locked(\n")
+kill = tty_c[begin:tty_c.index("\n}\n", begin)]
 
 check("(lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE)" in kill,
       "the kill rubs the line out only with ECHO and ECHOKE both set")
@@ -75,7 +79,7 @@ check(before(kill, "tty_echo_erase(tty, result, erased);", "tty->input_head = tt
       "the rubout comes before the ECHOK behaviour, which stays for the other cases")
 check(before(kill, "ECHOKE", "ECHOK) != 0"),
       "ECHOKE is decided before ECHOK")
-check("if ((lflag & ECHOK) != 0)\n\t\t\ttty_echo_append(result, '\\n');" in kill,
+check("if ((lflag & ECHOK) != 0)\n\t\ttty_echo_append(result, '\\n');" in kill,
       "ECHOK still ends the line with a new line when the rubout is not done")
 check("tty->input_used = tty->line_used;" in kill,
       "the line is still taken back whole when the rubout is not done")

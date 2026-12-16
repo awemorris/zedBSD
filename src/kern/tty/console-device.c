@@ -106,7 +106,6 @@ static ssize_t vt_write(struct file *file, const void *buffer, size_t size);
 static int vt_poll(struct file *file, short events, short *revents);
 static const void *vt_async_key(struct file *file);
 static const void *console_async_key(struct file *file);
-static const void *controlling_async_key(struct file *file);
 static int vt_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int vt_open_file(struct file *file);
 static int vt_close_file(struct file *file);
@@ -1033,17 +1032,6 @@ console_async_key(
 	return tty_vt_async_key(vt);
 }
 
-/* Names the controlling terminal of the process that asks. */
-static const void *
-controlling_async_key(
-	struct file *file)
-{
-	(void)file;
-
-	/* Reports the terminal that the input paths name, or none. */
-	return tty_controlling_async_key();
-}
-
 static const struct cdev_ops vt_ops = {
 	.open = vt_open_file,
 	.close = vt_close_file,
@@ -1060,6 +1048,11 @@ static const struct cdev_ops vt_ops = {
  * Every operation resolves the caller's terminal afresh, because a process
  * may gain or give one up while the descriptor is open, and two processes
  * sharing this descriptor do not share a terminal.
+ *
+ * It has no key for asynchronous notification: the entry of an owner would
+ * keep naming the terminal the caller had when it asked, and go on telling
+ * the process of the terminal's later users' input.  A program that wants
+ * SIGIO opens the terminal itself, as BSD requires of it.
  */
 static const struct cdev_ops controlling_tty_ops = {
 	.open = tty_controlling_open,
@@ -1067,7 +1060,6 @@ static const struct cdev_ops controlling_tty_ops = {
 	.write = tty_controlling_write,
 	.ioctl = tty_controlling_ioctl,
 	.poll = tty_controlling_poll,
-	.async_key = controlling_async_key,
 };
 
 static const struct cdev_ops console_ops = {

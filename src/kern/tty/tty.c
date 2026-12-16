@@ -523,6 +523,7 @@ static void tty_echo_erase(const struct tty *tty, struct tty_input_result *resul
 static void tty_echo_queue_full(const struct tty *tty, struct tty_input_result *result);
 static enum tty_edit_action tty_canonical_action(const struct tty *tty, uint8_t byte);
 static void tty_erase_word_locked(struct tty *tty, struct tty_input_result *result);
+static void tty_kill_line_locked(struct tty *tty, struct tty_input_result *result);
 static void tty_canonical_byte_locked(struct tty *tty, uint8_t byte, int quoted, struct tty_input_result *result);
 static void tty_input_byte_locked(struct tty *tty, uint8_t byte, struct tty_input_result *result);
 static void tty_switch_mode_locked(struct tty *tty, unsigned old_lflag);
@@ -1985,22 +1986,6 @@ tty_vt_async_key(
 
 	/* Reports the terminal. */
 	return &console_ttys[vt];
-}
-
-/*
- * Names the controlling terminal of the calling process, as it is now.
- */
-const void *
-tty_controlling_async_key(
-	void)
-{
-	const void *key;
-
-	/* A process without a controlling terminal has none to follow. */
-	key = tty_controlling();
-
-	/* Reports the terminal, or none. */
-	return key;
 }
 
 /*
@@ -4887,6 +4872,44 @@ tty_erase_word_locked(
 }
 
 /*
+ * Takes back the whole line being edited, as the kill character does.
+ *
+ * ECHOKE wipes the line from the screen a byte at a time, as the erase
+ * character does, as long as the echo has room for it.  A line too long for
+ * that is killed as ECHOK says.
+ */
+static void
+tty_kill_line_locked(
+	struct tty *tty,
+	struct tty_input_result *result)
+{
+	unsigned lflag;
+	unsigned edit_length;
+	uint8_t erased;
+
+	/* The line being edited is what follows the completed lines. */
+	lflag = tty->termios.c_lflag;
+	edit_length = tty->input_used - tty->line_used;
+
+	/* Rubs the line out of the screen, a byte at a time, when ECHOKE asks and the echo can hold it. */
+	if ((lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE) &&
+	    edit_length <= TTY_ECHO_KILL_RUBOUT_MAX) {
+		while (tty->input_used != tty->line_used) {
+			erased = tty_edit_remove_last_locked(tty);
+			tty_echo_erase(tty, result, erased);
+		}
+
+		return;
+	}
+
+	/* Takes back the whole line: the queue ends with the completed lines. */
+	tty->input_head = tty_input_index(tty, tty->line_used);
+	tty->input_used = tty->line_used;
+	if ((lflag & ECHOK) != 0)
+		tty_echo_append(result, '\n');
+}
+
+/*
  * Edits the line being typed with one byte in canonical mode.
  *
  * The line is the end of the input queue, after the completed lines.  Text
@@ -4934,27 +4957,8 @@ tty_canonical_byte_locked(
 
 		break;
 	case TTY_EDIT_KILL:
-		/*
-		 * ECHOKE wipes the line from the screen a byte at a time, as the
-		 * erase character does, as long as the echo has room for it.  A
-		 * line too long for that is killed as ECHOK says.
-		 */
-		if ((lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE) &&
-		    edit_length <= TTY_ECHO_KILL_RUBOUT_MAX) {
-			while (tty->input_used != tty->line_used) {
-				erased = tty_edit_remove_last_locked(tty);
-				tty_echo_erase(tty, result, erased);
-			}
-
-			break;
-		}
-
-		/* Takes back the whole line: the queue ends with the completed lines. */
-		tty->input_head = tty_input_index(tty, tty->line_used);
-		tty->input_used = tty->line_used;
-		if ((lflag & ECHOK) != 0)
-			tty_echo_append(result, '\n');
-
+		/* Takes back the whole line, wiping it from the screen if ECHOKE asks. */
+		tty_kill_line_locked(tty, result);
 		break;
 	case TTY_EDIT_WORD_ERASE:
 		/* Takes back the last word typed. */
@@ -7565,6 +7569,9 @@ tty_hangup(
 
 	spin_unlock_irqrestore(&tty->lock, irq);
 
+	/* Tells the owners that asked to be told, since a hung-up terminal reads as ended. */
+	file_async_notify(tty);
+
 	/* Tells the session's processes, with no lock held. */
 	if (session > 0)
 		process_controlling_tty_detach_session(session, tty,
@@ -7958,6 +7965,9 @@ pty_slave_close(
 	kern_free(handle);
 	file->f_data = NULL;
 	poll_notify();
+
+	/* Tells the master's owner that asked to be told, since the master reads the slave's close as a hangup. */
+	file_async_notify(pair);
 	return 0;
 }
 

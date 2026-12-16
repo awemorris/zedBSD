@@ -24,6 +24,7 @@
 
 #include "kern/file-async.h"
 #include "kern/atomic.h"
+#include "kern/cred.h"
 #include "kern/file.h"
 #include "kern/kmem.h"
 #include "kern/lock.h"
@@ -80,14 +81,16 @@ static atomic_uint_t file_async_count;
 static struct wait_queue file_async_waitq;
 
 /*
- * Whether the worker thread has been created, under the registry lock.  It is
- * created on the first use of O_ASYNC, once threads exist.
+ * Whether the worker thread runs.
+ *
+ * It is set once, by file_async_start(), after the worker is created and
+ * never cleared.  Until then a file cannot be turned on, because no thread
+ * would send what its entry records.
  */
-static int file_async_started;
+static atomic_uint_t file_async_running;
 
 static void file_async_worker(void *argument);
-static int file_async_ensure_worker(void);
-static int file_async_send(int owner);
+static int file_async_send(int owner, uint64_t generation, const struct ucred *cred);
 
 /*
  * Initializes the registry of files that follow readiness.
@@ -100,8 +103,39 @@ file_async_init(
 	spin_init(&file_async_lock, LOCK_RANK_FILE_ASYNC, "file async notify");
 	waitq_init(&file_async_waitq, "file async notify");
 	file_async_entries = NULL;
-	file_async_started = 0;
+	atomic_store_release(&file_async_running, 0U);
 	atomic_store_release(&file_async_count, 0U);
+}
+
+/*
+ * Starts the worker thread that sends the signals.
+ *
+ * It is called once, when threads can be created.  A failure leaves the
+ * registry unable to turn a file on (file_async_set() answers EAGAIN) and
+ * the caller may try again.  Calling it when the worker runs does nothing.
+ */
+int
+file_async_start(
+	void)
+{
+	struct thread *thread;
+	int error;
+
+	/* The worker is already there. */
+	if (atomic_load_acquire(&file_async_running) != 0U)
+		return 0;
+
+	/* Creates the worker. */
+	error = kthread_create(file_async_worker, NULL, SCHED_PRIORITY_DEFAULT, &thread);
+	if (error != 0)
+		return error;
+
+	/* Says the worker exists, then lets it run. */
+	atomic_store_release(&file_async_running, 1U);
+	thread_start(thread);
+
+	/* Succeeded: the worker runs. */
+	return 0;
 }
 
 /*
@@ -123,13 +157,30 @@ file_async_set(
 	const void *key;
 	unsigned long irq;
 	int flags;
-	int error;
 
 	/* A file that does not name an object to follow cannot notify. */
 	if (file == NULL)
 		return EBADF;
 	if (file->f_ops == NULL || file->f_ops->async_key == NULL)
 		return ENOTTY;
+
+	/*
+	 * Names the object whose changes tell the file's readiness, before the
+	 * file's lock is taken: the file type's answer may take locks of its
+	 * own.  A file type that can be followed in general may have no object
+	 * for this file (a device that is not a terminal, a socket not yet
+	 * attached), and answers as a file that cannot be followed at all.
+	 */
+	key = NULL;
+	if (enable != 0) {
+		key = file->f_ops->async_key(file);
+		if (key == NULL)
+			return ENOTTY;
+
+		/* Without the worker nothing would send what the entry records. */
+		if (atomic_load_acquire(&file_async_running) == 0U)
+			return EAGAIN;
+	}
 
 	/* Serializes the changes of one file, so the flag and the entry agree. */
 	mutex_lock(&file->f_lock);
@@ -175,18 +226,6 @@ file_async_set(
 		return 0;
 	}
 
-	/*
-	 * Names the object whose changes tell the file's readiness.  A file
-	 * type that can be followed in general may have no object for this
-	 * file (a device that is not a terminal, a socket not yet attached),
-	 * and answers as a file that cannot be followed at all.
-	 */
-	key = file->f_ops->async_key(file);
-	if (key == NULL) {
-		mutex_unlock(&file->f_lock);
-		return ENOTTY;
-	}
-
 	/* Makes the entry before taking the lock, which allows no allocation. */
 	entry = kern_malloc(sizeof(*entry));
 	if (entry == NULL) {
@@ -196,14 +235,6 @@ file_async_set(
 	entry->key = key;
 	entry->file = file;
 	entry->pending = 0;
-
-	/* Starts the worker that sends the signals, on the first use. */
-	error = file_async_ensure_worker();
-	if (error != 0) {
-		kern_free(entry);
-		mutex_unlock(&file->f_lock);
-		return error;
-	}
 
 	/*
 	 * Publishes the entry, which counts one follower more, and then the
@@ -225,7 +256,61 @@ file_async_set(
 }
 
 /*
- * Removes every entry of a file that is going away.
+ * Names the recipient of a file's signals, and the credential they are sent
+ * under.
+ *
+ * A positive owner is a process, which generation says apart from a later
+ * process that is given the same number; a negative owner is a process group;
+ * zero names nobody.  The credential of the calling thread is kept with the
+ * owner (it is dropped when the owner is zero), because the signal has no
+ * sender of its own and is sent only to a process that credential may signal.
+ * The owner, the generation and the credential change together.
+ */
+int
+file_async_set_owner(
+	struct file *file,
+	int owner,
+	uint64_t generation)
+{
+	struct ucred *cred;
+	struct ucred *previous;
+	unsigned long irq;
+
+	/* A file is needed. */
+	if (file == NULL)
+		return EBADF;
+
+	/* Takes the caller's credential before the lock, which allows no allocation. */
+	cred = NULL;
+	if (owner != 0) {
+		cred = cred_current_ref();
+		if (cred == NULL)
+			return EPERM;
+	} else {
+		generation = 0;
+	}
+
+	/* Replaces the three together, so the worker never sees a mixture. */
+	irq = spin_lock_irqsave(&file_async_lock);
+
+	previous = file->f_signal_cred;
+	file->f_signal_cred = cred;
+	file->f_signal_generation = generation;
+	atomic_int_store_release(&file->f_signal_owner, owner);
+
+	spin_unlock_irqrestore(&file_async_lock, irq);
+
+	/* Drops the credential that was kept before. */
+	if (previous != NULL)
+		cred_release(previous);
+
+	/* Succeeded: the new owner is told from now on. */
+	return 0;
+}
+
+/*
+ * Removes every entry of a file that is going away, and drops the credential
+ * its owner's signals were sent under.
  *
  * It may be called more than once, and for a file that has none.
  */
@@ -236,6 +321,7 @@ file_async_forget(
 	struct file_async_entry *entry;
 	struct file_async_entry *removed;
 	struct file_async_entry **link;
+	struct ucred *cred;
 	unsigned long irq;
 	unsigned count;
 
@@ -260,9 +346,15 @@ file_async_forget(
 	if (count != 0)
 		atomic_fetch_add_relaxed(&file_async_count, (unsigned)0 - count);
 
+	/* The credential goes with the file, whether or not it had entries. */
+	cred = file->f_signal_cred;
+	file->f_signal_cred = NULL;
+
 	spin_unlock_irqrestore(&file_async_lock, irq);
 
-	/* Frees them outside the lock. */
+	/* Drops the credential and frees the entries outside the lock. */
+	if (cred != NULL)
+		cred_release(cred);
 	while (removed != NULL) {
 		entry = removed;
 		removed = entry->next;
@@ -306,54 +398,19 @@ file_async_notify(
 }
 
 /*
- * Starts the worker thread the first time it is needed.
- */
-static int
-file_async_ensure_worker(
-	void)
-{
-	struct thread *thread;
-	unsigned long irq;
-	int start;
-	int error;
-
-	/* Notes whether this call is the one that starts it. */
-	irq = spin_lock_irqsave(&file_async_lock);
-
-	start = file_async_started == 0;
-	if (start)
-		file_async_started = 1;
-
-	spin_unlock_irqrestore(&file_async_lock, irq);
-
-	/* The worker is already there. */
-	if (!start)
-		return 0;
-
-	/* Creates the worker; a failure lets the next use try again. */
-	error = kthread_create(file_async_worker, NULL, SCHED_PRIORITY_DEFAULT, &thread);
-	if (error != 0) {
-		irq = spin_lock_irqsave(&file_async_lock);
-		file_async_started = 0;
-		spin_unlock_irqrestore(&file_async_lock, irq);
-		return error;
-	}
-
-	/* Lets the worker run. */
-	thread_start(thread);
-
-	/* Succeeded: the worker runs. */
-	return 0;
-}
-
-/*
  * Sends SIGIO to the owner an entry's file names: a process when positive,
  * every process of a group when negative.  F_SETOWN checked that the owner
  * is in the session of the caller that named it.
+ *
+ * The signal is sent only to what the credential saved with the owner may
+ * signal.  A positive owner must also still be the process that was named:
+ * its number may have been given to another process since.
  */
 static int
 file_async_send(
-	int owner)
+	int owner,
+	uint64_t generation,
+	const struct ucred *cred)
 {
 	struct process *process;
 
@@ -362,6 +419,19 @@ file_async_send(
 		process = process_find_ref((pid_t)owner);
 		if (process == NULL)
 			return ESRCH;
+
+		/* A process that took over the number is not the one named. */
+		if (process->generation != generation) {
+			process_release(process);
+			return ESRCH;
+		}
+
+		/* The credential that named the owner must be allowed to signal it. */
+		if (!signal_cred_may_send(cred, process)) {
+			process_release(process);
+			return EPERM;
+		}
+
 		(void)signal_send_process(process, SIGIO);
 		process_release(process);
 		return 0;
@@ -369,7 +439,7 @@ file_async_send(
 
 	/* A negative owner is a process group, whatever its session. */
 	if (owner < 0)
-		return process_signal_pgrp_id((pid_t)-owner, SIGIO);
+		return process_signal_pgrp_id((pid_t)-owner, SIGIO, cred);
 
 	/* No owner is named: nobody is told. */
 	return 0;
@@ -383,9 +453,13 @@ file_async_worker(
 	void *argument)
 {
 	struct file_async_entry *entry;
+	struct ucred *creds[FILE_ASYNC_BATCH];
+	uint64_t generations[FILE_ASYNC_BATCH];
+	int owners[FILE_ASYNC_BATCH];
 	unsigned long irq;
 	uint64_t sequence;
-	int owners[FILE_ASYNC_BATCH];
+	uint64_t generation;
+	struct ucred *cred;
 	int owner;
 	int count;
 	int index;
@@ -408,19 +482,33 @@ file_async_worker(
 				continue;
 			entry->pending = 0;
 			owner = atomic_int_load_acquire(&entry->file->f_signal_owner);
-			if (owner == 0)
+			cred = entry->file->f_signal_cred;
+			generation = entry->file->f_signal_generation;
+
+			/* No owner, or one without the credential it was named under, is told nothing. */
+			if (owner == 0 || cred == NULL)
 				continue;
 
-			/* One signal is enough for an owner that several files name. */
+			/* One signal is enough for an owner that several files name the same way. */
 			known = 0;
 			for (index = 0; index < count; index++) {
-				if (owners[index] == owner)
-					known = 1;
+				if (owners[index] != owner)
+					continue;
+				if (generations[index] != generation)
+					continue;
+				if (creds[index] != cred)
+					continue;
+				known = 1;
 			}
-			if (known == 0) {
-				owners[count] = owner;
-				count++;
-			}
+			if (known != 0)
+				continue;
+
+			/* Keeps the credential alive until the signal is sent. */
+			cred_ref(cred);
+			owners[count] = owner;
+			generations[count] = generation;
+			creds[count] = cred;
+			count++;
 		}
 
 		/* Nothing is left to send: sleeps until a change is recorded. */
@@ -432,7 +520,9 @@ file_async_worker(
 		spin_unlock_irqrestore(&file_async_lock, irq);
 
 		/* Sends outside the lock, which a signal's own locks rank above. */
-		for (index = 0; index < count; index++)
-			(void)file_async_send(owners[index]);
+		for (index = 0; index < count; index++) {
+			(void)file_async_send(owners[index], generations[index], creds[index]);
+			cred_release(creds[index]);
+		}
 	}
 }

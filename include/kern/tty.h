@@ -543,10 +543,6 @@ const void *
 tty_vt_async_key(
 	unsigned vt);
 
-const void *
-tty_controlling_async_key(
-	void);
-
 void
 tty_attach_console(
 	struct process *process);

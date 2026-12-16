@@ -9015,6 +9015,7 @@ sys_fcntl_call(
 	unsigned flags;
 	unsigned dup_flags;
 	unsigned descriptor_flags;
+	uint64_t generation;
 	int owner;
 	int result;
 	int error;
@@ -9140,6 +9141,7 @@ sys_fcntl_call(
 		owner = (int)args[2];
 		if (owner == INT_MIN)
 			return -EINVAL;
+		generation = 0;
 		if (owner > 0) {
 			target = process_find_ref((pid_t)owner);
 			if (target == NULL)
@@ -9148,6 +9150,9 @@ sys_fcntl_call(
 				error = EPERM;
 			else
 				error = 0;
+
+			/* Keeps which process it is, since its number can be given to another later. */
+			generation = target->generation;
 			process_release(target);
 			if (error != 0)
 				return -error;
@@ -9161,9 +9166,11 @@ sys_fcntl_call(
 		if (error != 0)
 			return -error;
 
-		/* Publish the validated recipient while the file identity is stable. */
-		atomic_int_store_release(&file->f_signal_owner, owner);
+		/* Publish the validated recipient, and the credential it is signaled under, while the file identity is stable. */
+		error = file_async_set_owner(file, owner, generation);
 		(void)file_close(file);
+		if (error != 0)
+			return -error;
 		return 0;
 	case F_GETLK:
 	case F_SETLK:

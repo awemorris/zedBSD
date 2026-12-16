@@ -73,7 +73,9 @@ mutate M2 'if (entry->key != key)' 'if (0 && entry->key != key)'
 mutate M3 '			entry->pending = 0;
 			owner =' '			owner ='
 # M4: an owner that several files name is told once for each.
-mutate M4 'if (owners[index] == owner)' 'if (0)'
+mutate M4 'if (known != 0)
+				continue;' 'if (known != 0 && 0)
+				continue;'
 # M5: turning on what is on adds a second entry.
 mutate M5 'if (enable != 0 && (flags & O_ASYNC) != 0) {' 'if (0) {'
 # M6: forgetting a file removes nothing.
@@ -84,23 +86,18 @@ mutate M20 'if (entry->file != file) {' 'if (0 && entry->file != file) {'
 mutate M7 '		if (found != NULL)
 			atomic_fetch_add_relaxed(&file_async_count, (unsigned)-1);
 ' ''
-# M8: a file with no owner is told as if it had one.
-mutate M8 '			if (owner == 0)
-				continue;
-' '' 'if (owner > 0) {' 'if (owner >= 0) {'
+# M8: an owner with no credential is told as if it had one.
+mutate M8 'if (owner == 0 || cred == NULL)' 'if (owner == 0)'
 # M9: a group is told by the sign of its number.
-mutate M9 'process_signal_pgrp_id((pid_t)-owner, SIGIO)' 'process_signal_pgrp_id((pid_t)owner, SIGIO)'
+mutate M9 'process_signal_pgrp_id((pid_t)-owner, SIGIO, cred)' 'process_signal_pgrp_id((pid_t)owner, SIGIO, cred)'
 # M10: the worker takes more owners than its array holds.
 mutate M10 'count < FILE_ASYNC_BATCH;' 'count < FILE_ASYNC_BATCH + 8;'
-# M11: a worker that failed to start is taken for started.
-mutate M11 '		irq = spin_lock_irqsave(&file_async_lock);
-		file_async_started = 0;
-		spin_unlock_irqrestore(&file_async_lock, irq);
-		return error;' '		return error;'
-# M12: a worker that failed to start does not fail the call.
-mutate M12 '	error = file_async_ensure_worker();
-	if (error != 0) {' '	error = file_async_ensure_worker();
-	if (0) {'
+# M11: the worker is not recorded as running once it is created.
+mutate M11 '	atomic_store_release(&file_async_running, 1U);
+' ''
+# M12: a file is turned on with no worker to send for it.
+mutate M12 '		if (atomic_load_acquire(&file_async_running) == 0U)
+			return EAGAIN;' ''
 # M13: a change takes the lock even with no follower.
 mutate M13 '	if (atomic_load_acquire(&file_async_count) == 0U)
 		return;
@@ -108,7 +105,8 @@ mutate M13 '	if (atomic_load_acquire(&file_async_count) == 0U)
 # M14: turning on does not set the flag.
 mutate M14 'file_status_flags_update(file, O_ASYNC, O_ASYNC);' '(void)flags;'
 # M15: an object that cannot be named is accepted.
-mutate M15 'if (key == NULL) {' 'if (0) {'
+mutate M15 '		if (key == NULL)
+			return ENOTTY;' ''
 # M16: a change does not wake the worker.
 mutate M16 '	if (marked != 0)
 		waitq_wake_all(&file_async_waitq);' '	(void)marked;'
@@ -116,8 +114,55 @@ mutate M16 '	if (marked != 0)
 mutate M17 'atomic_fetch_add_relaxed(&file_async_count, 1U);' '(void)irq;'
 # M18: turning off does not clear the flag.
 mutate M18 'file_status_flags_update(file, O_ASYNC, 0);' '(void)flags;'
-# M19: the worker is started on every use, not the first.
-mutate M19 'start = file_async_started == 0;' 'start = 1;'
+# M19: the worker is created again when it runs.
+mutate M19 '	if (atomic_load_acquire(&file_async_running) != 0U)
+		return 0;
+' ''
+# M21: the file's object is named with the file's lock held.
+mutate M21 '	flags = file_status_flags_get(file);
+' '	flags = file_status_flags_get(file);
+	if (enable != 0)
+		key = file->f_ops->async_key(file);
+'
+# M22: a caller with no credential names an owner.
+mutate M22 '		if (cred == NULL)
+			return EPERM;' ''
+# M23: the credential kept before is not given back when the owner changes.
+mutate M23 '	if (previous != NULL)
+		cred_release(previous);' '	(void)previous;'
+# M24: the last close does not give back the credential.
+mutate M24 '	if (cred != NULL)
+		cred_release(cred);
+	while (removed != NULL) {' '	(void)cred;
+	while (removed != NULL) {'
+# M25: the worker does not hold the credential it collected.
+mutate M25 '			cred_ref(cred);
+' ''
+# M26: the worker does not give back the credential it held.
+mutate M26 '			cred_release(creds[index]);
+' ''
+# M27: a process that took over the number is told.
+mutate M27 'if (process->generation != generation) {' 'if (process->generation != generation && 0) {'
+# M28: a process the credential may not signal is told.
+mutate M28 'if (!signal_cred_may_send(cred, process)) {' 'if (0) {'
+# M29: the members of a group are asked of no credential.
+mutate M29 'process_signal_pgrp_id((pid_t)-owner, SIGIO, cred)' 'process_signal_pgrp_id((pid_t)-owner, SIGIO, NULL)'
+# M30: owners of other generations are one owner.
+mutate M30 '				if (generations[index] != generation)
+					continue;
+' ''
+# M31: owners of other credentials are one owner.
+mutate M31 '				if (creds[index] != cred)
+					continue;
+' ''
+# M32: owners of other numbers are one owner.
+mutate M32 '				if (owners[index] != owner)
+					continue;
+' ''
+# M33: naming no owner keeps the generation of the last.
+mutate M33 '	} else {
+		generation = 0;
+	}' '	}'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

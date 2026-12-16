@@ -61,23 +61,24 @@ mutate TTY_C "$TTY" E3 'edit_length <= TTY_ECHO_KILL_RUBOUT_MAX' '1'
 # E4: the bound is larger than the echo can hold.
 mutate TTY_C "$TTY" E4 '((TTY_ECHO_MAX - 4U) / 6U)' '((TTY_ECHO_MAX - 4U) / 5U)'
 # E5: the rubout takes the line back without echoing it.
-mutate TTY_C "$TTY" E5 '				erased = tty_edit_remove_last_locked(tty);
-				tty_echo_erase(tty, result, erased);' '				erased = tty_edit_remove_last_locked(tty);
-				(void)erased;'
+mutate TTY_C "$TTY" E5 '			erased = tty_edit_remove_last_locked(tty);
+			tty_echo_erase(tty, result, erased);' '			erased = tty_edit_remove_last_locked(tty);
+			(void)erased;'
 # E6: ECHOK no longer ends the line with a new line.
-mutate TTY_C "$TTY" E6 '		if ((lflag & ECHOK) != 0)
-			tty_echo_append(result, '"'"'\n'"'"');
-
-		break;
-	case TTY_EDIT_WORD_ERASE:' '		break;
-	case TTY_EDIT_WORD_ERASE:'
+mutate TTY_C "$TTY" E6 '	if ((lflag & ECHOK) != 0)
+		tty_echo_append(result, '"'"'\n'"'"');
+}' '}'
 # E7: the rubout leaves a byte of the line behind.
-mutate TTY_C "$TTY" E7 '			while (tty->input_used != tty->line_used) {
-				erased' '			while (tty->input_used > tty->line_used + 1U) {
-				erased'
+mutate TTY_C "$TTY" E7 '		while (tty->input_used != tty->line_used) {
+			erased' '		while (tty->input_used > tty->line_used + 1U) {
+			erased'
 # E8: the line is no longer taken back whole when the rubout is not done.
-mutate TTY_C "$TTY" E8 '		tty->input_used = tty->line_used;
-		if ((lflag & ECHOK) != 0)' '		if ((lflag & ECHOK) != 0)'
+mutate TTY_C "$TTY" E8 '	tty->input_used = tty->line_used;
+	if ((lflag & ECHOK) != 0)' '	if ((lflag & ECHOK) != 0)'
+# E9: the kill character does not go through the function that wipes.
+mutate TTY_C "$TTY" E9 '		tty_kill_line_locked(tty, result);
+		break;' '		tty->input_used = tty->line_used;
+		break;'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

@@ -71,6 +71,14 @@ struct process {
 	struct mutex resource_lock;
 	struct wait_queue child_waitq;
 	pid_t pid;
+
+	/*
+	 * Which process this one is, once its number has been given to another.
+	 * It is taken from a counter that only grows when the number is
+	 * assigned, so a holder of a number and this value can tell a later
+	 * process of the same number from the one it named.  Zero means none.
+	 */
+	uint64_t generation;
 	pid_t pgrp;
 	pid_t session;
 	mode_t umask;
@@ -383,7 +391,8 @@ process_signal_pgrp_except(
 int
 process_signal_pgrp_id(
 	pid_t pgrp,
-	int signo);
+	int signo,
+	const struct ucred *sender_cred);
 
 int process_pgrp_in_session(
 	pid_t session,

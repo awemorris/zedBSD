@@ -49,6 +49,9 @@
 #define SIGIO_WAIT_MS 1000
 #define SIGIO_QUIET_MS 200
 
+/* How long no SIGIO must come before the ones that were on their way are taken to be all, in milliseconds. */
+#define SIGIO_DRAIN_MS 100
+
 /*
  * How many cases have failed.  The status of the program is decided from it
  * at the end.
@@ -75,11 +78,17 @@ static void case_echoke(const char *name, unsigned lflag, const char *expected);
 static int read_master(int master, char *buffer, size_t wanted);
 static int wait_sigio(int milliseconds);
 static int arm_async(int descriptor);
+static int arm_async_owner(int descriptor, int owner);
+static void drain_sigio(void);
+static int tcp_loopback_listener(int *listener, struct sockaddr_in *address);
 static void report_async(const char *name, int writer, int reader);
 static void case_async_pipe(void);
 static void case_async_unix_stream(void);
 static void case_async_unix_datagram(void);
 static void case_async_udp(void);
+static void case_async_tcp_listen(void);
+static void case_async_tcp_connect(void);
+static void case_async_pgrp(void);
 static void case_async_pty_slave(void);
 static void case_async_pty_master(void);
 static void case_async_setfl(void);
@@ -508,19 +517,44 @@ wait_sigio(
 	return 0;
 }
 
+/* Names an owner of a descriptor (a process, or a negative group) and turns notification on; returns 0 or -1. */
+static int
+arm_async_owner(
+	int descriptor,
+	int owner)
+{
+	int on;
+
+	on = 1;
+	if (fcntl(descriptor, F_SETOWN, owner) != 0)
+		return -1;
+	if (ioctl(descriptor, FIOASYNC, &on) != 0)
+		return -1;
+	return 0;
+}
+
 /* Makes this process the owner of a descriptor and turns notification on; returns 0 or -1. */
 static int
 arm_async(
 	int descriptor)
 {
-	int on;
+	return arm_async_owner(descriptor, (int)getpid());
+}
 
-	on = 1;
-	if (fcntl(descriptor, F_SETOWN, getpid()) != 0)
-		return -1;
-	if (ioctl(descriptor, FIOASYNC, &on) != 0)
-		return -1;
-	return 0;
+/*
+ * Takes every SIGIO that is pending or still on its way, until none has come
+ * for a short while, so that what comes later was caused by what the case did
+ * later.
+ */
+static void
+drain_sigio(void)
+{
+	int steps;
+
+	for (steps = 0; steps < 50; steps++) {
+		if (!wait_sigio(SIGIO_DRAIN_MS))
+			return;
+	}
 }
 
 /*
@@ -554,6 +588,13 @@ report_async(
 		report(name, 0, "no SIGIO after a write");
 		return;
 	}
+
+	/*
+	 * A signal that was sent for the write can still be on its way: take
+	 * what comes before turning notification off, so that a signal seen
+	 * afterwards is one that notification off should have kept back.
+	 */
+	drain_sigio();
 
 	/* With notification off, the next write must not tell. */
 	off = 0;
@@ -589,6 +630,9 @@ run_async(void)
 	case_async_unix_stream();
 	case_async_unix_datagram();
 	case_async_udp();
+	case_async_tcp_listen();
+	case_async_tcp_connect();
+	case_async_pgrp();
 	case_async_pty_slave();
 	case_async_pty_master();
 	case_async_setfl();
@@ -670,6 +714,164 @@ case_async_udp(void)
 	report_async("async-udp", sender, receiver);
 	close(receiver);
 	close(sender);
+}
+
+/* Makes a TCP socket that listens on the loopback address; returns 0 or -1. */
+static int
+tcp_loopback_listener(
+	int *listener,
+	struct sockaddr_in *address)
+{
+	socklen_t length;
+	int descriptor;
+
+	descriptor = socket(AF_INET, SOCK_STREAM, 0);
+	if (descriptor < 0)
+		return -1;
+	memset(address, 0, sizeof(*address));
+	address->sin_family = AF_INET;
+	address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	length = sizeof(*address);
+	if (bind(descriptor, (struct sockaddr *)address, sizeof(*address)) != 0 ||
+	    listen(descriptor, 4) != 0 ||
+	    getsockname(descriptor, (struct sockaddr *)address, &length) != 0) {
+		close(descriptor);
+		return -1;
+	}
+	*listener = descriptor;
+	return 0;
+}
+
+/* A listening TCP socket tells its owner when a connection arrives to be accepted. */
+static void
+case_async_tcp_listen(void)
+{
+	struct sockaddr_in address;
+	char detail[96];
+	int listener;
+	int client;
+
+	if (tcp_loopback_listener(&listener, &address) != 0) {
+		report("async-tcp-listen", 0, "listen failed");
+		return;
+	}
+	if (arm_async(listener) != 0) {
+		snprintf(detail, sizeof(detail), "arm failed errno %d", errno);
+		report("async-tcp-listen", 0, detail);
+		close(listener);
+		return;
+	}
+	drain_sigio();
+
+	/* A client connects: the listener becomes readable. */
+	client = socket(AF_INET, SOCK_STREAM, 0);
+	if (client < 0 ||
+	    connect(client, (struct sockaddr *)&address, sizeof(address)) != 0) {
+		report("async-tcp-listen", 0, "connect failed");
+		close(listener);
+		return;
+	}
+	if (!wait_sigio(SIGIO_WAIT_MS)) {
+		report("async-tcp-listen", 0, "no SIGIO after a connection arrived");
+		close(client);
+		close(listener);
+		return;
+	}
+	report("async-tcp-listen", 1, "");
+	close(client);
+	close(listener);
+}
+
+/* A TCP socket that connects tells its owner when the connection is made. */
+static void
+case_async_tcp_connect(void)
+{
+	struct sockaddr_in address;
+	char detail[96];
+	int listener;
+	int client;
+	int flags;
+
+	if (tcp_loopback_listener(&listener, &address) != 0) {
+		report("async-tcp-connect", 0, "listen failed");
+		return;
+	}
+	client = socket(AF_INET, SOCK_STREAM, 0);
+	if (client < 0) {
+		report("async-tcp-connect", 0, "socket failed");
+		close(listener);
+		return;
+	}
+
+	/* Notification is on before the connect, which is not waited for. */
+	flags = fcntl(client, F_GETFL);
+	fcntl(client, F_SETFL, flags | O_NONBLOCK);
+	if (arm_async(client) != 0) {
+		snprintf(detail, sizeof(detail), "arm failed errno %d", errno);
+		report("async-tcp-connect", 0, detail);
+		close(client);
+		close(listener);
+		return;
+	}
+	drain_sigio();
+	if (connect(client, (struct sockaddr *)&address, sizeof(address)) != 0 &&
+	    errno != EINPROGRESS) {
+		snprintf(detail, sizeof(detail), "connect failed errno %d", errno);
+		report("async-tcp-connect", 0, detail);
+		close(client);
+		close(listener);
+		return;
+	}
+	if (!wait_sigio(SIGIO_WAIT_MS)) {
+		report("async-tcp-connect", 0, "no SIGIO after the connection was made");
+		close(client);
+		close(listener);
+		return;
+	}
+	report("async-tcp-connect", 1, "");
+	close(client);
+	close(listener);
+}
+
+/*
+ * A process group as the owner (a negative number) is told too.  The probe
+ * makes itself the leader of a group of its own first, so that the signal
+ * does not reach the shell that started it.
+ */
+static void
+case_async_pgrp(void)
+{
+	char detail[96];
+	int fds[2];
+
+	/* A session leader is a group leader already, and setpgid then refuses. */
+	setpgid(0, 0);
+	if (getpgrp() != getpid()) {
+		report("async-pgrp", 0, "this process leads no group");
+		return;
+	}
+	if (pipe(fds) != 0) {
+		report("async-pgrp", 0, "pipe failed");
+		return;
+	}
+	if (arm_async_owner(fds[0], -(int)getpgrp()) != 0) {
+		snprintf(detail, sizeof(detail), "arm failed errno %d", errno);
+		report("async-pgrp", 0, detail);
+		close(fds[0]);
+		close(fds[1]);
+		return;
+	}
+	drain_sigio();
+	write(fds[1], "x", 1);
+	if (!wait_sigio(SIGIO_WAIT_MS)) {
+		report("async-pgrp", 0, "no SIGIO after a write to a group's file");
+		close(fds[0]);
+		close(fds[1]);
+		return;
+	}
+	report("async-pgrp", 1, "");
+	close(fds[0]);
+	close(fds[1]);
 }
 
 /* A pty slave tells its owner when the master writes to it. */

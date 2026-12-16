@@ -7,6 +7,8 @@
 #ifndef KERN_KERN_FILE_ASYNC_H
 #define KERN_KERN_FILE_ASYNC_H
 
+#include <stdint.h>
+
 struct file;
 
 #ifndef KERN_HEADER_DRIVER_ONLY
@@ -15,9 +17,18 @@ void
 file_async_init(void);
 
 int
+file_async_start(void);
+
+int
 file_async_set(
 	struct file *file,
 	int enable);
+
+int
+file_async_set_owner(
+	struct file *file,
+	int owner,
+	uint64_t generation);
 
 void
 file_async_forget(

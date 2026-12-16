@@ -89,8 +89,11 @@ mutate TTY_C "$TTY" T6 'return handle->pair;' 'return &handle->pair->slave;'
 mutate TTY_C "$TTY" T7 'return &handle->tp->tty;' 'return handle->tp;'
 # T8: a console follows nothing.
 mutate TTY_C "$TTY" T8 'return &console_ttys[vt];' 'return NULL;'
-# T9: /dev/tty follows nothing.
-mutate TTY_C "$TTY" T9 '	key = tty_controlling();' '	key = NULL;'
+# T9: /dev/tty follows the terminal its first caller had.
+mutate CONSOLE_DEVICE_C "$CONSOLE" T9 '	.poll = tty_controlling_poll,
+};' '	.poll = tty_controlling_poll,
+	.async_key = vt_async_key,
+};'
 # T10: the pty master has no key.
 mutate TTY_C "$TTY" T10 '	.async_key = pty_master_async_key,
 ' ''
@@ -118,6 +121,32 @@ mutate TTY_C "$TTY" T15 '	spin_unlock_irqrestore(&tty->lock, irq);
 
 	/*
 	 * Tells the end that carries'
+# T16: a hangup does not name the terminal.
+mutate TTY_C "$TTY" T16 '	/* Tells the owners that asked to be told, since a hung-up terminal reads as ended. */
+	file_async_notify(tty);
+
+' ''
+# T17: the terminal is named while its lock is still held.
+mutate TTY_C "$TTY" T17 '	waitq_wake_all(&tty->write_waitq);
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+
+	/* Tells the owners that asked to be told, since a hung-up terminal reads as ended. */
+	file_async_notify(tty);
+' '	waitq_wake_all(&tty->write_waitq);
+	file_async_notify(tty);
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+'
+# T18: the close of the last slave does not name the pair.
+mutate TTY_C "$TTY" T18 '	file_async_notify(pair);
+	return 0;
+}
+
+/* Reads from a slave' '	return 0;
+}
+
+/* Reads from a slave'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

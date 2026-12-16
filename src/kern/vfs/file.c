@@ -3222,8 +3222,8 @@ file_close(
 	/* The last reference owns the description exclusively, including its stream state. */
 	file_readahead_reset_owned(file);
 
-	/* A file that asked to be told of readiness is no longer followed. */
-	if ((file_status_flags_get(file) & O_ASYNC) != 0)
+	/* A file that asked to be told of readiness is no longer followed, and its owner's credential goes. */
+	if ((file_status_flags_get(file) & O_ASYNC) != 0 || file->f_signal_cred != NULL)
 		file_async_forget(file);
 
 	/* Releases the record locks, the backend state, and the path. */

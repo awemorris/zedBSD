@@ -107,7 +107,7 @@
 /*
  * With ECHO, the kill character erases the whole line from the screen, one
  * character at a time as the erase character does, in place of ECHOK's new
- * line.  It is not POSIX; BSD and Linux give it this value.
+ * line.  It is not POSIX; the value is zedBSD's own.
  */
 #define ECHOKE	0x00000400U
 

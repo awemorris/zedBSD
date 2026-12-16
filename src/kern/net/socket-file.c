@@ -352,12 +352,21 @@ socket_file_ioctl(
 	uintptr_t argument)
 {
 	struct socket *socket;
+	int count;
 	int error;
 
 	/* A reserved wrapper may be discarded before an endpoint is attached. */
 	socket = socket_from_file(file);
-	if (socket == NULL)
+	if (socket == NULL) {
+		/* A socket that is not attached has nothing queued to read. */
+		if (request == FIONREAD) {
+			count = 0;
+			error = copyout(&count, argument, sizeof(count));
+			if (error != 0)
+				return error;
+		}
 		return 0;
+	}
 
 	/*
 	 * The byte count is answered here, before the protocol sees the
@@ -409,7 +418,11 @@ socket_file_nread(
 	/* Samples the queued bytes. */
 	irq = spin_lock_irqsave(&socket->lock);
 
-	queued = socket->receive_bytes;
+	/* A protocol that queues its data itself counts it; the others use the receive queue. */
+	if (socket->ops != NULL && socket->ops->readable_bytes != NULL)
+		queued = socket->ops->readable_bytes(socket);
+	else
+		queued = socket->receive_bytes;
 
 	spin_unlock_irqrestore(&socket->lock, irq);
 
