@@ -41,7 +41,8 @@ static void add_own(struct refs_walk *walk, const struct fe_omp *omp);
 static void add_candidate(struct refs_walk *walk, struct fe_symbol *symbol);
 static void walk_clause_items(struct refs_walk *walk, const struct fe_omp_clause *clause);
 static void walk_stmt(struct refs_walk *walk, const struct fe_stmt *stmt, unsigned depth);
-static void walk_decl_inits(struct refs_walk *walk, const struct fe_stmt *decl, unsigned depth);
+static void walk_decl(struct refs_walk *walk, const struct fe_stmt *decl, unsigned depth);
+static void walk_type(struct refs_walk *walk, const struct fe_type *type, const struct fe_symbol *owner, unsigned depth);
 static void walk_nested(struct refs_walk *walk, const struct fe_stmt *stmt, unsigned depth);
 static void walk_expr(struct refs_walk *walk, const struct fe_expr *expr, unsigned depth);
 
@@ -252,10 +253,10 @@ walk_stmt(
 
 	/* The declarations, then the expressions in the order the statement reads them. */
 	if (stmt->kind == FE_S_DECL)
-		walk_decl_inits(walk, stmt, depth);
+		walk_decl(walk, stmt, depth);
 
 	if (stmt->init_decl != NULL)
-		walk_decl_inits(walk, stmt->init_decl, depth);
+		walk_decl(walk, stmt->init_decl, depth);
 
 	walk_expr(walk, stmt->expr, depth + 1);
 	walk_expr(walk, stmt->cond, depth + 1);
@@ -269,10 +270,18 @@ walk_stmt(
 }
 
 /*
- * Walks the initializers of the declarators of a declaration statement.
+ * Walks a declaration statement, declarator by declarator: the operand of a
+ * typeof of a variably modified type, then the length expressions of the
+ * declared type, then the initializer.  Each is evaluated when the
+ * declaration is reached.
+ *
+ * Procedure referenced: [C17] 6.7.6.2p5 (the size expression of a variable
+ * length array is evaluated each time the declaration is reached), [C23]
+ * 6.7.3.6p4 (the operand of typeof is evaluated when its type is variably
+ * modified).
  */
 static void
-walk_decl_inits(
+walk_decl(
 	struct refs_walk *walk,
 	const struct fe_stmt *decl,
 	unsigned depth)
@@ -282,12 +291,54 @@ walk_decl_inits(
 	unsigned item_index;
 
 	for (decl_index = 0; decl_index < decl->decl_count; decl_index++) {
+		/* The typeof operand is only kept for a variably modified type; it is read before the declaration. */
+		if (decl->decls[decl_index].symbol != NULL && fe_type_is_variably_modified(decl->decls[decl_index].symbol->type) != 0)
+			walk_expr(walk, decl->decls[decl_index].typeof_expr, depth + 1);
+
+		/* The lengths of a variable length array, and of the arrays it is made of or points to; a typeof of an expression shares the type of that expression, whose lengths were evaluated where it was declared. */
+		if (decl->decls[decl_index].symbol != NULL && decl->decls[decl_index].typeof_expr == NULL)
+			walk_type(walk, decl->decls[decl_index].symbol->type, decl->decls[decl_index].symbol, depth + 1);
+
 		init = decl->decls[decl_index].init;
 		if (init == NULL)
 			continue;
 
 		for (item_index = 0; item_index < init->item_count; item_index++)
 			walk_expr(walk, init->items[item_index].value, depth + 1);
+	}
+}
+
+/*
+ * Walks the length expressions of the variable length arrays a type is made
+ * of: through arrays and pointers.  A length that belongs to a typedef is
+ * read there, so it is walked only for the declaration of that typedef
+ * (owner).
+ *
+ * Procedure referenced: [C17] 6.7.6.2p5, 6.7.8p3 (the size expression of a
+ * variable length array type is evaluated where the type is written; a
+ * typedef evaluates it once, at the typedef).
+ */
+static void
+walk_type(
+	struct refs_walk *walk,
+	const struct fe_type *type,
+	const struct fe_symbol *owner,
+	unsigned depth)
+{
+	/* The chain of derived types is short; the walk stops at the limit. */
+	while (type != NULL && depth < REFS_TREE_DEPTH_MAX) {
+		if (type->kind == FE_TY_ARRAY) {
+			if (type->is_vla != 0 && type->vla_length != NULL && (type->vla_typedef == NULL || type->vla_typedef == owner))
+				walk_expr(walk, type->vla_length, depth + 1);
+
+			type = type->base;
+		} else if (type->kind == FE_TY_POINTER) {
+			type = type->base;
+		} else {
+			return;
+		}
+
+		depth++;
 	}
 }
 
@@ -338,7 +389,9 @@ walk_nested(
 
 /*
  * Walks an expression, left operand first, and adds the symbol of each
- * identifier.
+ * identifier.  The typing folded a sizeof whose operand is not evaluated
+ * to a constant and replaced a _Generic selection by its chosen
+ * association, so what is left is what the program evaluates.
  */
 static void
 walk_expr(
@@ -360,4 +413,13 @@ walk_expr(
 	walk_expr(walk, expr->third, depth + 1);
 	for (index = 0; index < expr->arg_count; index++)
 		walk_expr(walk, expr->args[index], depth + 1);
+
+	/* A type written in the expression (cast, sizeof of a type, va_arg) evaluates its array lengths. */
+	walk_type(walk, expr->type_operand, NULL, depth + 1);
+
+	/* The initializer of a compound literal is evaluated each time the literal is reached. */
+	if (expr->kind == FE_E_COMPOUND_LITERAL && expr->init != NULL) {
+		for (index = 0; index < expr->init->item_count; index++)
+			walk_expr(walk, expr->init->items[index].value, depth + 1);
+	}
 }

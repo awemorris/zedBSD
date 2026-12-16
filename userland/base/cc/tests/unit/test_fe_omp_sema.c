@@ -955,6 +955,31 @@ check_refs(
 }
 
 /*
+ * Returns the symbol of the given name declared by a declaration statement
+ * among the items of the body of f (after the first), or NULL.
+ */
+static struct fe_symbol *
+named_symbol(
+	const struct fe_stmt *body,
+	const char *name)
+{
+	unsigned item;
+	unsigned decl;
+
+	for (item = 0; item < body->item_count; item++) {
+		if (body->items[item]->kind != FE_S_DECL)
+			continue;
+
+		for (decl = 0; decl < body->items[item]->decl_count; decl++) {
+			if (body->items[item]->decls[decl].symbol != NULL && strcmp(body->items[item]->decls[decl].symbol->name, name) == 0)
+				return body->items[item]->decls[decl].symbol;
+		}
+	}
+
+	return NULL;
+}
+
+/*
  * The cases R1 to R5: the names in the block.
  */
 static void
@@ -1326,6 +1351,103 @@ test_refs_forms(void)
 		CHECK(omp != NULL);
 		if (omp != NULL)
 			check_refs(omp, 1, local_symbol(scase.body, L_A), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.5.2.5p7 (the initializer of a compound literal is evaluated each time it is reached): a and b in its initializer are referred to after s. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ s = ((int[2]){ a, b })[0]; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 3, local_symbol(scase.body, L_S), local_symbol(scase.body, L_A), local_symbol(scase.body, L_B));
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.7.6.2p5 (a size expression of a variable length array is evaluated when the declaration is reached): n is referred to before the body's a; t is inside. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ int t[n]; t[0] = a; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 2, local_symbol(scase.body, L_N), local_symbol(scase.body, L_A), NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.7.6.2p5: an array of arrays and a pointer to an array evaluate each of their lengths, in order. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ int m[n][ch]; int (*pp)[x]; m[0][0] = 1; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 3, local_symbol(scase.body, L_N), local_symbol(scase.body, L_CH), local_symbol(scase.body, L_X));
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.7.8p3 (a typedef evaluates its size expression at the typedef): the typedef declared inside refers to n; an object of a typedef declared outside refers to nothing. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ typedef int T[n]; T tt; tt[0] = 1; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_N), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	if (open_with(&scase, REFS_PRELUDE, "typedef int T[n];\n#pragma omp parallel\n{ T tt; tt[0] = 1; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 0, NULL, NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C23] 6.7.3.6p4 (the operand of typeof is evaluated when its type is variably modified): vv is referred to, once; w is inside, and its type is vv's, whose length was evaluated at vv. */
+	if (open_with(&scase, REFS_PRELUDE, "int vv[n];\n#pragma omp parallel\n{ __typeof__(vv) w; w[0] = 1; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, named_symbol(scase.body, "vv"), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.5.1.1p3 (the controlling expression of _Generic is not evaluated, and the result is the chosen association): b is int, so the result is x; b and y are not referred to. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ a = _Generic(b, int: x, default: y); }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_X), NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.5.3.4p2 (the operand of sizeof is evaluated only when its type is a variable length array): sizeof(b) and sizeof(int) refer to nothing; sizeof(int[n]) refers to n; sizeof of a variable length array refers to the array. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ s = sizeof(b) + sizeof(int); }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_S), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ s = sizeof(int[n]); }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 2, local_symbol(scase.body, L_S), local_symbol(scase.body, L_N), NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
+	if (open_with(&scase, REFS_PRELUDE, "int vv[n];\n#pragma omp parallel\n{ s = sizeof(vv); }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 2, local_symbol(scase.body, L_S), named_symbol(scase.body, "vv"), NULL);
 
 		fe_test_close(&scase.unit);
 	}
