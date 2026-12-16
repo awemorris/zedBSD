@@ -751,6 +751,20 @@ drv_pci_device_driver_data(
 	return d->driver_data;
 }
 
+/*
+ * The DMA owner of the function.  The fake allocator never looks at it, so a
+ * static object stands in for it; every function has the same one.
+ */
+static char fake_dma_owner;
+
+struct drv_dma_device *
+drv_pci_device_dma(
+	struct drv_pci_device *d)
+{
+	(void)d;
+	return (struct drv_dma_device *)&fake_dma_owner;
+}
+
 void
 drv_pci_device_address(
 	const struct drv_pci_device *d,

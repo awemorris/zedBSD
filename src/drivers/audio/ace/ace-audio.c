@@ -262,7 +262,6 @@ ace_audio_route_update(
 {
 	enum cs42l43_out out;
 	enum cs42l43_in in;
-	unsigned flags;
 	unsigned changed;
 	int usable;
 	int error;
@@ -276,7 +275,6 @@ ace_audio_route_update(
 	mutex_lock(&ctl->ctl_mutex);
 
 	/* The hardware can take a route only while the controller serves audio. */
-	flags = ace_pci_flags(ctl);
 	usable = audio_usable(ctl);
 
 	/* Writes the route when it differs from the one the codec holds. */
