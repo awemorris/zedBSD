@@ -209,15 +209,21 @@ static int device_from_acpi(struct i2c_hid_device *device);
 static int resource_visitor(const struct drv_acpi_resource *resource, void *argument);
 static int descriptor_register(struct i2c_hid_device *device);
 static void worker(void *argument);
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
 static void watch_line(struct i2c_hid_device *device);
 static void wait_interrupt(struct i2c_hid_device *device);
 static void line_interrupt(void *argument);
+#endif
 static int irq_take(struct i2c_hid_device *device);
 static void wait_irq(struct i2c_hid_device *device);
 static void irq_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument);
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
 static void read_while_asserted(struct i2c_hid_device *device);
+#endif
 static void sample(struct i2c_hid_device *device);
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
 static bool line_asserted(const struct i2c_hid_device *device);
+#endif
 static int device_start(struct i2c_hid_device *device);
 static int read_hid_descriptor(struct i2c_hid_device *device);
 static int send_command(struct i2c_hid_device *device, uint8_t opcode, uint8_t argument);
@@ -606,8 +612,10 @@ worker(
 
 	/* The line, when it is a pad this kernel can read. */
 	error = ENOENT;
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
 	if (device->line_path[0] != '\0')
 		error = drv_intel_gpio_pad_find(device->line_path, device->line_pin, &device->line);
+#endif
 
 	/* Without a pad, the Interrupt of its _CRS when it has one (until it is given up), then sampling. */
 	if (error != 0) {
@@ -630,6 +638,7 @@ worker(
 		return;
 	}
 
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
 	/* The pad's interrupt, when it can interrupt; until the interrupt is given up, if ever. */
 	error = drv_intel_gpio_pad_irq_enable(device->line, line_interrupt, device);
 	if (error == 0) {
@@ -646,8 +655,10 @@ worker(
 
 	/* The line's watch never ends. */
 	watch_line(device);
+#endif
 }
 
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
 /*
  * Reads the device each time its pad fires, and when the line is found
  * asserted without a firing; returns when the controller's interrupt was
@@ -714,6 +725,7 @@ line_interrupt(
 
 	spin_unlock(&device->irq_lock);
 }
+#endif
 
 /*
  * Takes the device's Interrupt (an APIC line): its handler, its trigger
@@ -863,6 +875,7 @@ irq_interrupt(
 	kern_irq_send_eoi(acknowledge);
 }
 
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
 /* Reads reports while the device's line is asserted, a few at a time between looks at the line. */
 static void
 read_while_asserted(
@@ -948,6 +961,7 @@ line_asserted(
 	/* Succeeded: the line is not asserted. */
 	return false;
 }
+#endif
 
 /*
  * Reads the device without its line: often while fingers move, less often

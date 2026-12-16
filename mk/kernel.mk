@@ -378,7 +378,8 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI5_ETHERNET=1
 KERN_SOURCES += \
 	src/drivers/ethernet/cadence-gem.c \
 	src/drivers/ethernet/mii-phy.c \
-	src/drivers/ethernet/bcm54213pe.c
+	src/drivers/ethernet/bcm54213pe.c \
+	src/drivers/platform/rpi5/rp1-ethernet.c
 KERN_MANPAGES += rpi5-ethernet
 endif
 

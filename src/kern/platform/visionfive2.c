@@ -73,7 +73,9 @@
 #include <drivers/generic/fb-text.h>
 #include <drivers/generic/serial-console.h>
 #include <drivers/platform/visionfive2/vf2-crg.h>
+#if CONFIG_DRIVER_VF2_ETHERNET
 #include <drivers/platform/visionfive2/vf2-ethernet.h>
+#endif
 #if CONFIG_DRIVER_VF2_GPU_VPU
 #include <drivers/platform/visionfive2/vf2-gpu.h>
 #include <drivers/platform/visionfive2/vf2-pmu.h>
@@ -521,7 +523,9 @@ static int wait_pmic_bus(uint32_t offset, uint32_t mask, uint32_t wanted);
 static void describe_clocks(void);
 static void describe_card_detect(const struct drv_fdt *fdt);
 static void attach_sd_card(void);
+#if CONFIG_DRIVER_VF2_ETHERNET
 static void attach_ethernet(void);
+#endif
 static void describe_sd_partitions(void);
 static void reveal_fatal(void);
 static void probe_console_uart(const struct drv_fdt *fdt);
@@ -587,8 +591,10 @@ kern_platform_init(
 	/* Publishes the SD card beside it. */
 	attach_sd_card();
 
+#if CONFIG_DRIVER_VF2_ETHERNET
 	/* Publishes the Ethernet ports. */
 	attach_ethernet();
+#endif
 
 	/* Without the ramdisk the SD card is the boot device, if there is one. */
 	if (error != 0 && sd_card == NULL)
@@ -1221,6 +1227,7 @@ attach_sd_card(
 	kern_logf("visionfive2: SD card is %s\n", sd_card->d_name);
 }
 
+#if CONFIG_DRIVER_VF2_ETHERNET
 /*
  * Brings up the two Ethernet ports and publishes them as en0 and en1.
  *
@@ -1254,6 +1261,7 @@ attach_ethernet(
 		kern_logf("visionfive2: Ethernet is en%u\n", port);
 	}
 }
+#endif
 
 /*
  * Writes the SD card's partitions to the boot log: each one's number,
