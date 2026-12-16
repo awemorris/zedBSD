@@ -9,6 +9,11 @@
  * Generic /dev/graphics front end over a registered backend
  */
 
+/* The boot framebuffer, the PC/AT VGA and the PC-98 drivers each register /dev/graphics; only one can be built. */
+#if CONFIG_DRIVER_GRAPHICS_PCAT || CONFIG_DRIVER_GRAPHICS_PC98
+#error "CONFIG_DRIVER_GRAPHICS_BOOTLFB cannot be combined with CONFIG_DRIVER_GRAPHICS_PCAT or CONFIG_DRIVER_GRAPHICS_PC98"
+#endif
+
 #include "drivers/kapi/graphics-backend.h"
 #include "drivers/kapi/graphics-device.h"
 #include "drivers/kapi/text-display.h"
