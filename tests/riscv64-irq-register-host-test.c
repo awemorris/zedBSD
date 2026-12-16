@@ -16,7 +16,9 @@
  * with HAL_ERR_INVALID and touches neither the handler nor the source's
  * priority and enable bit; one that names the installed pair stops the
  * source (priority 0, enable 0) and empties the slot, after which the
- * source can be registered again.
+ * source can be registered again.  An unregistration whose slot is taken
+ * over while the hardware is being stopped fails with HAL_ERR_INVALID and
+ * leaves the new registration in place.
  *
  * The file under test is included whole.  The headers that hold hart
  * assembly are replaced, by defining their include guards first, with the
@@ -61,6 +63,9 @@ struct riscv64_percpu {
 static uint32_t plic_priority[PLIC_SOURCES + 1U];
 static int plic_enable_state[PLIC_SOURCES + 1U];
 static unsigned plic_writes;
+
+/* Called once, then cleared, from inside the next priority write. */
+static void (*plic_priority_hook)(void);
 
 /* The source the next claim returns, then zero. */
 static uint32_t plic_claim_next;
@@ -110,8 +115,16 @@ riscv64_plic_sources(void)
 static void
 riscv64_plic_set_priority(uint32_t source, uint32_t priority)
 {
+	void (*hook)(void);
+
 	plic_priority[source] = priority;
 	plic_writes++;
+
+	/* Lets a test act between the two stretches of the lock. */
+	hook = plic_priority_hook;
+	plic_priority_hook = NULL;
+	if (hook != NULL)
+		hook();
 }
 
 static void
@@ -177,6 +190,17 @@ handler_b(int irq, hal_irq_ack_t acknowledge, void *argument)
 	(void)argument;
 	handler_b_calls++;
 	hal_irq_send_eoi(acknowledge);
+}
+
+/* Another driver's pair, as it is when it takes the slot over. */
+static int takeover_argument;
+
+/* Puts handler b into source 10's slot, as a registration that slipped in would. */
+static void
+take_over_slot_10(void)
+{
+	slots[10].handler = handler_b;
+	slots[10].argument = &takeover_argument;
 }
 
 /* Reports a failed check with its name and the two values. */
@@ -260,6 +284,13 @@ main(void)
 	/* The emptied source can take a new handler. */
 	check("register again", hal_irq_register(5, handler_b, &argument_b), HAL_OK);
 	check("new handler runs", raise_source(5), 2);
+
+	/* A slot taken over while the source is being stopped is not emptied. */
+	check("register source 10", hal_irq_register(10, handler_a, &argument_a), HAL_OK);
+	plic_priority_hook = take_over_slot_10;
+	check("unregister after takeover", hal_irq_unregister(10, handler_a, &argument_a), HAL_ERR_INVALID);
+	check("takeover handler kept", slots[10].handler == handler_b, 1);
+	check("takeover argument kept", slots[10].argument == &takeover_argument, 1);
 
 	printf("%s\n", failures == 0 ? "PASS" : "FAIL");
 	return failures == 0 ? 0 : 1;

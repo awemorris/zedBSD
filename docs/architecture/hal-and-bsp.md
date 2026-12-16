@@ -126,8 +126,8 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   delivery on the calling core.
 - **Vector Registration**:
   - `hal_irq_register(irq, handler, ctx)`: Registers a line-based interrupt. A line
-    holds one handler; registering a second one returns `HAL_ERR_BUSY` until the
-    first is unregistered.
+    holds one handler; on every port but i386, registering a second one returns
+    `HAL_ERR_BUSY` until the first is unregistered. i386 replaces the handler.
   - `hal_irq_mask(irq)` / `hal_irq_unmask(irq)`: Masks/unmasks line interrupts at
     the controller.
   - `hal_irq_set_trigger(irq, trigger, polarity)`: Configures level/edge and

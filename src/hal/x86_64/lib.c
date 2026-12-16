@@ -782,9 +782,9 @@ hal_dcache_clean_invalidate_range(
 /*
  * Makes code written through the data side visible to instruction fetch.
  *
- * This processor keeps its instruction fetch coherent with stores, and the
- * return to user mode serializes the instruction stream, so a range the
- * kernel wrote is what the processor fetches next.
+ * This processor keeps its instruction fetch coherent with its own stores,
+ * so a range the kernel wrote on this CPU is what the CPU fetches next.
+ * Nothing is done here to make that true on another CPU.
  */
 void
 hal_sync_instruction_stream(
@@ -838,12 +838,20 @@ hal_reset(
 {
 	unsigned spin;
 	uint8_t status;
+	uint8_t control;
+
+	/* No interrupt may run between the steps of a reset. */
+	hal_irq_disable();
+
+	/* The register's other bits are kept; the reset's own bits start clear. */
+	control = asm_inb(HAL_RESET_CONTROL_PORT);
+	control &= (uint8_t)~(HAL_RESET_CONTROL_SYS_RST | HAL_RESET_CONTROL_RST_CPU | HAL_RESET_CONTROL_FULL_RST);
 
 	/* Chooses a system reset with the power cycled, then starts it by the CPU reset bit's rising edge. */
-	asm_outb(HAL_RESET_CONTROL_PORT, HAL_RESET_CONTROL_SYS_RST | HAL_RESET_CONTROL_FULL_RST);
+	asm_outb(HAL_RESET_CONTROL_PORT, (uint8_t)(control | HAL_RESET_CONTROL_SYS_RST | HAL_RESET_CONTROL_FULL_RST));
 	for (spin = 0U; spin < HAL_RESET_EDGE_READS; spin++)
 		(void)asm_inb(0x80U);
-	asm_outb(HAL_RESET_CONTROL_PORT, HAL_RESET_CONTROL_SYS_RST | HAL_RESET_CONTROL_RST_CPU | HAL_RESET_CONTROL_FULL_RST);
+	asm_outb(HAL_RESET_CONTROL_PORT, (uint8_t)(control | HAL_RESET_CONTROL_SYS_RST | HAL_RESET_CONTROL_RST_CPU | HAL_RESET_CONTROL_FULL_RST));
 
 	/* Gives a reset that works time to take effect, by reads of an unused port. */
 	for (spin = 0U; spin < HAL_RESET_WAIT_READS; spin++)

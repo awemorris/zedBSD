@@ -61,8 +61,9 @@ synchronization barriers.
 On riscv64 the range is ignored: the calling hart executes
 .B fence.i
 and every other hart that is up is asked through the firmware to do the same.
-The x86_64 port does nothing: the return to user mode serializes the
-instruction stream.
+The x86_64 port does nothing: the processor keeps its instruction fetch
+coherent with its own stores, and the port does not make a range visible to
+another CPU.
 .PP
 On arm64 and riscv64 the HAL itself calls
 .B hal_sync_instruction_stream

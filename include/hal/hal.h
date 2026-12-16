@@ -600,8 +600,10 @@ hal_rtc_get_tick_hz(void);
 
 /*
  * Set the scheduling tick resolution of the local CPU.  A port that can
- * change the rate re-arms the tick at once, so that the next tick is
- * one new period away rather than whatever the old period left over.
+ * change the rate re-arms the tick at once, so that the next tick comes
+ * no later than one new period from now (at the next multiple of the new
+ * period on ports that keep a common grid), rather than whatever the old
+ * period left over.
  * A port that cannot change the rate keeps its current one.  The tick
  * is not guaranteed to be delivered at exactly that rate, only at
  * around it.  The returned value is the actual tick rate that the HAL

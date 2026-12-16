@@ -136,6 +136,13 @@ hal_irq_register(
 	/* Installs the pair under the lock the dispatch reads it under. */
 	enabled = riscv32_spin_lock(&slots_lock);
 
+	if (slots[irq].handler != NULL) {
+		riscv32_spin_unlock(&slots_lock, enabled);
+
+		/* Failed: the source already has a handler, which must be removed first. */
+		return HAL_ERR_BUSY;
+	}
+
 	slots[irq].handler = handler;
 	slots[irq].argument = argument;
 

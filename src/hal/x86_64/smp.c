@@ -387,19 +387,22 @@ hal_cpu_notify_mask(
 	if (targets == NULL)
 		return HAL_ERR_INVALID;
 
+	/* Refuses a mask that names a CPU absent from the discovered topology. */
+	for (logical_cpu = present_count; logical_cpu < HAL_CPU_MAX; logical_cpu++) {
+		/* A bit past the present CPUs makes the whole mask invalid. */
+		if (hal_cpu_mask_test(targets, logical_cpu))
+			return HAL_ERR_INVALID;
+	}
+
 	/* Validates every requested CPU before sending any interrupt. */
 	named_count = 0;
-	for (logical_cpu = 0; logical_cpu < HAL_CPU_MAX; logical_cpu++) {
+	for (logical_cpu = 0; logical_cpu < present_count; logical_cpu++) {
 		/* Skips CPUs absent from the requested mask. */
 		if (!hal_cpu_mask_test(targets, logical_cpu))
 			continue;
 
 		/* Counts the CPU the mask names. */
 		named_count++;
-
-		/* Rejects targets absent from the discovered topology. */
-		if (logical_cpu >= present_count)
-			return HAL_ERR_INVALID;
 
 		/* Resolves the requested logical CPU's readiness record. */
 		target = amd64_percpu_get(logical_cpu);

@@ -266,16 +266,29 @@ hal_irq_register(int irq_num, hal_irq_handler_t func, void *arg)
 int
 hal_irq_unregister(int irq_num, hal_irq_handler_t func, void *arg)
 {
+	bool enabled;
+
 	/* Requires a plausible registration to remove. */
 	if (func == NULL || irq_num < 0 || irq_num >= IRQ_MAX)
 		return HAL_ERR_INVALID;
 
+	/* Checks and empties the slot in one stretch of the lock. */
+	enabled = arm64_spin_lock(&slots_lock);
+
 	/* Rejects a removal the caller does not own. */
-	if (slots[irq_num].handler != func || slots[irq_num].argument != arg)
+	if (slots[irq_num].handler != func || slots[irq_num].argument != arg) {
+		arm64_spin_unlock(&slots_lock, enabled);
 		return HAL_ERR_INVALID;
+	}
 
 	/* Removes the confirmed callback. */
-	return hal_irq_set_handler(irq_num, NULL, NULL);
+	slots[irq_num].handler = NULL;
+	slots[irq_num].argument = NULL;
+
+	arm64_spin_unlock(&slots_lock, enabled);
+
+	/* Succeeded: the line has no handler. */
+	return HAL_OK;
 }
 
 /*

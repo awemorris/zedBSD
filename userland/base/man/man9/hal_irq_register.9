@@ -106,6 +106,8 @@ For
 .BR hal_irq_register :
 the line already has a handler (on x86_64 also: its removal has not finished).
 Remove the handler first; a second registration does not replace the first.
+The i386 port does not return this for a second registration: it replaces
+the handler.
 For
 .BR hal_irq_unregister :
 the caller is the line's own handler, or a task owns the line (x86_64 only).
