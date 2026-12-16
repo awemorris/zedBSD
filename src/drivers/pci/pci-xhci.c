@@ -408,6 +408,7 @@ struct xhci_controller {
 	 */
 	volatile unsigned suspend_state;
 	unsigned suspend_worker;
+	unsigned suspend_reinit;
 	uint32_t saved_dnctrl, saved_config, saved_imod, saved_erstsz;
 	uint64_t saved_dcbaap, saved_erstba;
 	uint8_t suspended_ports[32];
@@ -433,6 +434,15 @@ struct xhci_controller {
 	 * worker's thread.
 	 */
 	uint8_t forced_port_change[32];
+
+	/*
+	 * The USB 3 root ports the port worker gave a warm reset because
+	 * their link would not train (Inactive, Compliance or cold attach),
+	 * so that the same trouble does not get one again and again.  Cleared
+	 * when the port comes back and by the hub's
+	 * ClearPortFeature(C_PORT_CONNECTION).  Under active_lock.
+	 */
+	uint8_t warm_marked_ports[32];
 
 	/*
 	 * Isochronous endpoints: finished
@@ -568,6 +578,7 @@ static int xhci_endpoint_disable(struct drv_usb_hcd *h, struct drv_usb_endpoint 
 static void xhci_completion_finish(struct xhci_controller *c, struct xhci_request *request);
 static int xhci_irq(void *argument);
 static void xhci_port_worker(void *argument);
+static void xhci_port_warm_recover(struct xhci_controller *c);
 static int xhci_port_changes_left(struct xhci_controller *c);
 static void xhci_port_wait(struct xhci_controller *c, uint64_t deadline);
 static void xhci_port_wake(struct xhci_controller *c, int stop);
@@ -607,7 +618,6 @@ static int xhci_reinit_forget_devices(struct xhci_controller *c);
 static int xhci_reinit_reset(struct xhci_controller *c);
 static int xhci_reinit_start(struct xhci_controller *c);
 static int xhci_port_forced(const struct xhci_controller *c, unsigned port);
-static uint32_t xhci_port_neutral(uint32_t status);
 static void xhci_port_link_set(struct xhci_controller *c, unsigned port, unsigned link);
 static int xhci_port_link_wait(struct xhci_controller *c, unsigned port, unsigned link, unsigned milliseconds);
 static void xhci_resume_port_apply(struct xhci_controller *c, unsigned port, enum drv_xhci_port_resume_step step, uint8_t *lost, unsigned *recovery);
@@ -3975,6 +3985,7 @@ xhci_port_worker(
 		ready = __atomic_load_n(&c->root_ready, __ATOMIC_ACQUIRE);
 		if (ready != 0U) {
 			retained = drv_usb_hcd_root_hub_changed(&c->hcd);
+			xhci_port_warm_recover(c);
 			left = xhci_port_changes_left(c);
 		}
 
@@ -3998,6 +4009,67 @@ xhci_port_worker(
 
 		/* Sleeps until the next change, the stop or the deadline. */
 		xhci_port_wait(c, deadline);
+	}
+}
+
+/*
+ * Gives a USB 3 root port a warm reset of its own when its link is Inactive,
+ * in Compliance or cold attached, whatever its connection status says.  Such
+ * a link may read as not connected, and then the USB core takes the device
+ * away and never resets the port; only a warm reset trains it again, and the
+ * connection change that follows lets the core enumerate the port.  A port
+ * gets one for one trouble: the mark is cleared when the port comes back or
+ * reports a real connection change.  The worker calls this after the scan,
+ * so that the core's own reset of a connected port is not interrupted.
+ */
+static void
+xhci_port_warm_recover(
+	struct xhci_controller *c)
+{
+	uint8_t issued[32];
+	enum drv_xhci_warm_action action;
+	unsigned long irq;
+	unsigned marked;
+	unsigned port;
+	uint32_t portsc;
+	uint32_t status[256];
+
+	kern_memset(issued, 0, sizeof(issued));
+	irq = spin_lock_irqsave(&c->active_lock);
+
+	/* The registers are read only while the controller runs. */
+	if (c->suspend_state != XHCI_SUSPEND_NONE ||
+	    c->controller_stopping || c->dma_quiesced) {
+		spin_unlock_irqrestore(&c->active_lock, irq);
+		return;
+	}
+
+	/* Looks at every root port. */
+	for (port = 0; port < c->ports && port < 256U; port++) {
+		portsc = rd32(c->operational, XHCI_PORTSC(port));
+		marked = (c->warm_marked_ports[port / 8U] >> (port % 8U)) & 1U;
+		action = drv_xhci_port_warm_action(portsc, marked);
+
+		/* A port that came back ends its mark. */
+		if (action == DRV_XHCI_WARM_CLEAR)
+			c->warm_marked_ports[port / 8U] &= (uint8_t)~(1U << (port % 8U));
+
+		/* A port whose link will not train gets its warm reset, once. */
+		if (action == DRV_XHCI_WARM_ISSUE) {
+			wr32(c->operational, XHCI_PORTSC(port),
+			     drv_xhci_port_warm_reset_value(portsc));
+			c->warm_marked_ports[port / 8U] |= (uint8_t)(1U << (port % 8U));
+			issued[port / 8U] |= (uint8_t)(1U << (port % 8U));
+			status[port] = portsc;
+		}
+	}
+	spin_unlock_irqrestore(&c->active_lock, irq);
+
+	/* Tells what was done, outside the lock. */
+	for (port = 0; port < c->ports && port < 256U; port++) {
+		if ((issued[port / 8U] & (1U << (port % 8U))) != 0)
+			kern_logf("xhci: port %u link did not train (portsc %08x); giving it a warm reset\n",
+				   port + 1U, status[port]);
 	}
 }
 
@@ -6159,6 +6231,9 @@ xhci_root_control(
 		if (r->value == 16 && p < 256U) {
 			irq = spin_lock_irqsave(&c->active_lock);
 			c->forced_port_change[p / 8U] &= (uint8_t)~(1U << (p % 8U));
+
+			/* A real connection change ends the warm reset given for the trouble before it. */
+			c->warm_marked_ports[p / 8U] &= (uint8_t)~(1U << (p % 8U));
 			spin_unlock_irqrestore(&c->active_lock, irq);
 		}
 
@@ -6208,16 +6283,42 @@ xhci_root_control(
 }
 
 /*
+ * Clears the change bits of a root port that a PORTSC read showed, except
+ * the connection change unless the caller means to take that too (a link
+ * that retrained by itself raises it, and the reset that did it takes it).
+ */
+static void
+xhci_port_changes_ack(
+	struct xhci_controller *c,
+	unsigned index,
+	uint32_t portsc,
+	int with_connection)
+{
+	uint32_t mask;
+
+	/* The change bits a write of one clears. */
+	mask = XHCI_PORT_CHANGE;
+	if (!with_connection)
+		mask &= ~XHCI_PORT_CSC;
+	wr32(c->operational, XHCI_PORTSC(index),
+	     (portsc & XHCI_PORT_PP) | (portsc & mask));
+}
+
+/*
  * Starts one reset of a root port, hot or warm, waits for it to end, and
- * then for the recovery time.  It reports ETIMEDOUT when the port did not
- * end up enabled, ENODEV when the device went away or changed, and EIO when
- * the register is not there.  The last PORTSC read is left in portsc.
+ * then for the recovery time.  A lenient reset (a warm one, or the hot reset
+ * of a SuperSpeed port) does not take the connection change its link
+ * retraining raises for a change of the device.  It reports ETIMEDOUT when
+ * the port did not end up enabled in U0, ENODEV when the device went away or
+ * changed, and EIO when the register is not there.  The last PORTSC read is
+ * left in portsc.
  */
 static int
 xhci_root_port_reset_attempt(
 	struct xhci_controller *c,
 	unsigned port,
 	int warm,
+	int lenient,
 	uint32_t *portsc)
 {
 	enum drv_xhci_port_reset_decision decision;
@@ -6239,12 +6340,9 @@ xhci_root_port_reset_attempt(
 		*portsc = rd32(c->operational, XHCI_PORTSC(index));
 
 		/* Handles the decision condition. */
-		decision = drv_xhci_port_reset_status(*portsc);
+		decision = drv_xhci_port_reset_status(*portsc, lenient);
 		if (decision == DRV_XHCI_PORT_RESET_SUCCESS) {
-			wr32(c->operational, XHCI_PORTSC(index),
-			     (*portsc & XHCI_PORT_PP) |
-				     (*portsc &
-				      (XHCI_PORT_CHANGE & ~XHCI_PORT_CSC)));
+			xhci_port_changes_ack(c, index, *portsc, lenient);
 
 			/* Handles the portsc condition. */
 			*portsc = rd32(c->operational, XHCI_PORTSC(index));
@@ -6252,10 +6350,17 @@ xhci_root_port_reset_attempt(
 				return EIO;
 
 			/* Handles the portsc condition. */
-			if ((*portsc & XHCI_PORT_CSC) != 0 ||
+			if ((!lenient && (*portsc & XHCI_PORT_CSC) != 0) ||
 			    (*portsc & XHCI_PORT_CCS) == 0) {
 				/* Failed. */
 				return ENODEV;
+			}
+
+			/* A lenient reset is judged by its end state once the changes are taken. */
+			if (lenient && ((*portsc & XHCI_PORT_PED) == 0 ||
+			    (*portsc & XHCI_PORT_PLS_MASK) != 0)) {
+				/* Failed. */
+				return ETIMEDOUT;
 			}
 
 			/*
@@ -6302,6 +6407,10 @@ xhci_root_port_reset_attempt(
 		if (decision == DRV_XHCI_PORT_RESET_INVALID)
 			return EIO;
 
+		/* The reset ended and the port is not enabled in U0: no reason to wait the rest of the time. */
+		if (decision == DRV_XHCI_PORT_RESET_FAILED)
+			return ETIMEDOUT;
+
 		/* Checks the sched ticks result. */
 		if (clock_ticks() >= deadline)
 			break;
@@ -6318,7 +6427,11 @@ xhci_root_port_reset_attempt(
  * A USB 3 link that is Inactive or in Compliance is given a warm reset,
  * which is the only reset that trains it again.  A USB 3 port whose hot
  * reset does not end in an enabled port in U0 is given one warm reset
- * after it.
+ * after it; while a reset runs the connection bits are not trusted, since
+ * a SuperSpeed link drops and raises them as it trains.
+ *
+ * Procedure referenced: Linux 7.2 drivers/usb/core/hub.c (hub_port_reset):
+ * a SuperSpeed port whose hot reset failed is given one warm reset.
  */
 static int
 xhci_root_port_reset(
@@ -6352,11 +6465,8 @@ xhci_root_port_reset(
 		return ENODEV;
 
 	/* Handles the portsc condition. */
-	if ((portsc & XHCI_PORT_CHANGE) != 0) {
-		wr32(c->operational, XHCI_PORTSC(index),
-		     (portsc & XHCI_PORT_PP) |
-			     (portsc & (XHCI_PORT_CHANGE & ~XHCI_PORT_CSC)));
-	}
+	if ((portsc & XHCI_PORT_CHANGE) != 0)
+		xhci_port_changes_ack(c, index, portsc, 0);
 
 	/* Handles the portsc condition. */
 	portsc = rd32(c->operational, XHCI_PORTSC(index));
@@ -6373,12 +6483,15 @@ xhci_root_port_reset(
 	warm_done = warm;
 
 	/* Resets the port. */
-	error = xhci_root_port_reset_attempt(c, port, warm, &portsc);
+	error = xhci_root_port_reset_attempt(c, port, warm, warm || super, &portsc);
 
 	/* A SuperSpeed hot reset that did not end well is followed by one warm reset. */
 	if (error == ETIMEDOUT && drv_xhci_port_reset_try_warm(super, warm_done, portsc)) {
 		kern_logf("xhci: port %u hot reset failed portsc=%08x; trying a warm reset\n", port, portsc);
-		error = xhci_root_port_reset_attempt(c, port, 1, &portsc);
+
+		/* The changes the hot reset left must not read as the warm reset's end. */
+		xhci_port_changes_ack(c, index, portsc, 0);
+		error = xhci_root_port_reset_attempt(c, port, 1, 1, &portsc);
 	}
 
 	/* A reset that timed out is reported. */
@@ -8647,8 +8760,22 @@ xhci_suspend_halt(
 	if ((status & XHCI_STS_SRE) != 0)
 		return EIO;
 
-	/* Empties the command ring, which the halted controller no longer reads; the restore starts it at the top. */
-	drv_xhci_command_ring_clear(c->command.dma.address, XHCI_RING_BYTES, &c->command.enqueue, &c->command.cycle);
+	/*
+	 * Empties the command ring, which the halted controller no longer
+	 * reads; the restore starts it at the top.  A command still in
+	 * flight owns the ring, and nothing is written under it: the
+	 * controller is reset when it resumes instead.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/usb/host/xhci.c
+	 * (xhci_clear_command_ring): the command ring is emptied after a halt,
+	 * and the enqueue place and the cycle state of the driver start over.
+	 */
+	if (__atomic_load_n(&c->command_busy, __ATOMIC_ACQUIRE) != 0U) {
+		kern_logf("xhci: a command is still on the command ring; the controller is reset when it resumes\n");
+		c->suspend_reinit = 1U;
+	} else {
+		drv_xhci_command_ring_clear(c->command.dma.address, XHCI_RING_BYTES, &c->command.enqueue, &c->command.cycle);
+	}
 
 	/* HALTED makes the interrupt leave the controller alone from now on. */
 	irq = spin_lock_irqsave(&c->active_lock);
@@ -8674,6 +8801,16 @@ xhci_resume_restore(
 	uint64_t dequeue;
 	uint32_t status;
 	int error;
+
+	/* A command ring that is not at the top of a 64 byte block cannot be written to CRCR: the state is not the one the sleep began with. */
+	if (c->suspend_reinit != 0U) {
+		c->suspend_reinit = 0U;
+		return ESTALE;
+	}
+	if ((c->command.enqueue & 3U) != 0U) {
+		kern_logf("xhci: the command ring is not at the top of a 64 byte block (%u); the controller is reset\n", c->command.enqueue);
+		return ESTALE;
+	}
 
 	/* Refuses a controller that did not leave D3hot ready. */
 	error = wait_bits(c->operational, XHCI_USBSTS, XHCI_STS_CNR, 0);
@@ -8835,7 +8972,7 @@ xhci_resume_ports(
 
 	/* A USB 2 device needs its recovery time before the first transaction. */
 	if (recovery != 0)
-		xhci_sleep_ms(DRV_XHCI_RESUME_RECOVERY_MS);
+		xhci_sleep_ms(DRV_XHCI_RESUME_RECOVERY_MS + DRV_XHCI_TICK_MS);
 
 	/* Reports the lost ports as changed connections, and no port is marked any more. */
 	irq = spin_lock_irqsave(&c->active_lock);
@@ -8906,7 +9043,7 @@ xhci_resume_port_log(
 	}
 
 	/* A port that came back late is worth a line; one that came back at once is not. */
-	if (elapsed_ms > XHCI_LINK_WAIT_MS)
+	if (drv_xhci_port_resume_slow(c->port_resume[port].super, elapsed_ms))
 		kern_logf("xhci: pci %04x:%02x:%02x.%u port %u resumed after %u ms\n",
 			   address.segment, address.bus, address.device,
 			   address.function, port + 1U, (unsigned)elapsed_ms);
@@ -9004,19 +9141,6 @@ xhci_suspend_end(
 	}
 }
 
-/*
- * Reports the value that writes a PORTSC back without changing it: the
- * read-only and the preserved bits kept, the bits that clear or act when
- * written as one cleared.
- */
-static uint32_t
-xhci_port_neutral(
-	uint32_t status)
-{
-	/* Keeps the link state, PP, PIC and the wake enables; the rest is read-only or acts when written as one. */
-	return status & XHCI_PORT_PRESERVE;
-}
-
 /* Writes a port's link state with the strobe. */
 static void
 xhci_port_link_set(
@@ -9027,9 +9151,7 @@ xhci_port_link_set(
 	uint32_t status;
 
 	/* Writes the new link state into a neutral value. */
-	status = xhci_port_neutral(rd32(c->operational, XHCI_PORTSC(port)));
-	status &= ~XHCI_PORT_PLS_MASK;
-	status |= (link << XHCI_PORT_PLS_SHIFT) | XHCI_PORT_LWS;
+	status = drv_xhci_port_link_value(rd32(c->operational, XHCI_PORTSC(port)), link);
 	wr32(c->operational, XHCI_PORTSC(port), status);
 }
 

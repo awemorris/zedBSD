@@ -11,8 +11,10 @@
  *
  * A device that is quarantined or gone (ENODEV) ends the tries at once; any
  * other failure is tried again, five seconds apart, until the sixth try,
- * which asks the USB core to attach the device again.  The expected values
- * are written from those rules, not taken from the output of the function.
+ * which asks the USB core to attach the device again.  When the core cannot
+ * (ENOTSUP behind a hub, EBUSY once it left the device out of use) the tries
+ * go on, a minute apart.  The expected values are written from those rules,
+ * not taken from the output of the function.
  *
  * Build and run from the top of the tree:
  *   cc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -95,6 +97,35 @@ test_first_eio(void)
 	check("zero tries", drv_usb_rtl815x_recover_decide(EIO, 0), RETRY);
 }
 
+/* T5: the result of the request to the core: only zero ends the recovery. */
+static void
+test_relink_result(void)
+{
+	const int refused[] = {ENOTSUP, EBUSY, ENODEV, EINVAL, EIO};
+	unsigned index;
+
+	check("relink asked", drv_usb_rtl815x_relink_decide(0), DRV_USB_RTL815X_RELINK_ASKED);
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++)
+		check("relink refused", drv_usb_rtl815x_relink_decide(refused[index]), DRV_USB_RTL815X_RELINK_REFUSED);
+	check("relink negative", drv_usb_rtl815x_relink_decide(-1), DRV_USB_RTL815X_RELINK_REFUSED);
+}
+
+/* T6: five seconds apart while the tries last, a minute apart after. */
+static void
+test_interval(void)
+{
+	unsigned tries;
+
+	check("interval fast value", DRV_USB_RTL815X_RECOVER_MS, 5000);
+	check("interval slow value", DRV_USB_RTL815X_RECOVER_SLOW_MS, 60000);
+	check("interval zero", drv_usb_rtl815x_recover_interval_ms(0), 5000);
+	for (tries = 1; tries < DRV_USB_RTL815X_RECOVER_MAX_TRIES; tries++)
+		check("interval fast", drv_usb_rtl815x_recover_interval_ms(tries), 5000);
+	check("interval at the limit", drv_usb_rtl815x_recover_interval_ms(DRV_USB_RTL815X_RECOVER_MAX_TRIES), 60000);
+	check("interval after", drv_usb_rtl815x_recover_interval_ms(DRV_USB_RTL815X_RECOVER_MAX_TRIES + 1), 60000);
+	check("interval max", drv_usb_rtl815x_recover_interval_ms(UINT_MAX), 60000);
+}
+
 int
 main(void)
 {
@@ -102,6 +133,8 @@ main(void)
 	test_gone();
 	test_retry_and_relink();
 	test_first_eio();
+	test_relink_result();
+	test_interval();
 
 	printf("usb-rtl815x-recover-host-test: %u checks, %u failures\n", checks, failures);
 	if (failures != 0) {

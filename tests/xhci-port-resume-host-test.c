@@ -161,12 +161,12 @@ test_begin(void)
 
 	check("T2 HS U3", begin(&state, 0, enabled(HS, U3), 100), WRITE_RESUME);
 	check("T2 HS U3 phase", state.phase, DRV_XHCI_RESUME_PHASE_SIGNAL);
-	check("T2 HS U3 deadline", state.deadline_ms, 120);
+	check("T2 HS U3 deadline", state.deadline_ms, 121);
 	check("T2 HS U3 super", state.super, 0);
 
 	check("T2 HS Resume", begin(&state, 0, enabled(HS, RESUME), 100), NONE);
 	check("T2 HS Resume phase", state.phase, DRV_XHCI_RESUME_PHASE_SIGNAL);
-	check("T2 HS Resume deadline", state.deadline_ms, 120);
+	check("T2 HS Resume deadline", state.deadline_ms, 121);
 
 	check("T2 SS Resume", begin(&state, 1, enabled(SS, RESUME), 100), NONE);
 	check("T2 SS Resume phase", state.phase, DRV_XHCI_RESUME_PHASE_EXIT);
@@ -236,20 +236,25 @@ test_follow(void)
 	/* A decided port stays decided. */
 	check("T3b after the end", follow(&state, 1501, enabled(SS, U0)), NONE);
 
-	/* (c) A USB 2 port: Resume for 20 ms, then U0, then 20 ms for the link. */
+	/*
+	 * (c) A USB 2 port: Resume for 20 ms, then U0, then 20 ms for the link.
+	 * The clock is cut down to whole milliseconds, so the signal is given
+	 * one more to last the 20 ms at least.
+	 */
 	check("T3c begin", begin(&state, 0, enabled(HS, U3), 1000), WRITE_RESUME);
 	check("T3c at 19 ms", follow(&state, 1019, enabled(HS, RESUME)), NONE);
-	check("T3c at 20 ms", follow(&state, 1020, enabled(HS, RESUME)), WRITE_U0);
+	check("T3c at 20 ms", follow(&state, 1020, enabled(HS, RESUME)), NONE);
+	check("T3c at 21 ms", follow(&state, 1021, enabled(HS, RESUME)), WRITE_U0);
 	check("T3c phase", state.phase, DRV_XHCI_RESUME_PHASE_EXIT);
-	check("T3c deadline", state.deadline_ms, 1040);
-	check("T3c at 21 ms", follow(&state, 1021, enabled(HS, RESUME)), NONE);
-	check("T3c at 22 ms", follow(&state, 1022, enabled(HS, U0)), DONE);
+	check("T3c deadline", state.deadline_ms, 1041);
+	check("T3c at 22 ms", follow(&state, 1022, enabled(HS, RESUME)), NONE);
+	check("T3c at 23 ms", follow(&state, 1023, enabled(HS, U0)), DONE);
 
 	/* A USB 2 port whose U0 does not come: lost 20 ms after the write. */
 	begin(&state, 0, enabled(HS, U3), 1000);
-	follow(&state, 1020, enabled(HS, RESUME));
-	check("T3c late at 1039", follow(&state, 1039, enabled(HS, RESUME)), NONE);
-	check("T3c late at 1040", follow(&state, 1040, enabled(HS, RESUME)), LOST);
+	follow(&state, 1021, enabled(HS, RESUME));
+	check("T3c late at 1040", follow(&state, 1040, enabled(HS, RESUME)), NONE);
+	check("T3c late at 1041", follow(&state, 1041, enabled(HS, RESUME)), LOST);
 
 	/* (d) The device goes away while waiting. */
 	begin(&state, 1, enabled(SS, U3), 1000);
@@ -287,7 +292,7 @@ test_follow(void)
 	begin(&state, 1, enabled(SS, U3), 1000);
 	check("T3 SS U2", follow(&state, 1050, enabled(SS, U2)), DONE);
 	begin(&state, 0, enabled(HS, U3), 1000);
-	follow(&state, 1020, enabled(HS, RESUME));
+	follow(&state, 1021, enabled(HS, RESUME));
 	check("T3 HS U2", follow(&state, 1030, enabled(HS, U2)), NONE);
 
 	/* A port that was started by the device (Recovery) and comes to U0 is back. */
@@ -320,29 +325,180 @@ test_reset(void)
 	check("T4 SS hot failed in U3", drv_xhci_port_reset_try_warm(1, 0, enabled(SS, U3)), 1);
 	check("T4 warm already done", drv_xhci_port_reset_try_warm(1, 1, CCS | PP | PLS(INACTIVE)), 0);
 	check("T4 USB 2 has no warm reset", drv_xhci_port_reset_try_warm(0, 0, enabled(HS, U0)), 0);
-	check("T4 device gone", drv_xhci_port_reset_try_warm(1, 0, PP | PLS(RXDETECT)), 0);
-	check("T4 connection changed", drv_xhci_port_reset_try_warm(1, 0, CCS | PP | CSC), 0);
 	check("T4 register gone", drv_xhci_port_reset_try_warm(1, 0, 0xffffffffU), 0);
+
+	/* The device is gone only when the reset is over and left no connection. */
+	check("T4 device gone", drv_xhci_port_reset_try_warm(1, 0, PP | PLS(RXDETECT)), 0);
+	check("T4 device gone with CSC", drv_xhci_port_reset_try_warm(1, 0, PP | CSC | PLS(RXDETECT)), 0);
+
+	/* A link that wobbled during the reset is still given the warm reset. */
+	check("T4 connection changed", drv_xhci_port_reset_try_warm(1, 0, CCS | PP | CSC), 1);
+	check("T4 wobble still resetting", drv_xhci_port_reset_try_warm(1, 0, PP | PR | PLS(RXDETECT)), 1);
+	check("T4 wobble still resetting CSC", drv_xhci_port_reset_try_warm(1, 0, PP | PR | CSC | PLS(POLLING)), 1);
 
 	/* The warm reset value keeps the power and starts WPR only. */
 	check("T4 warm value", drv_xhci_port_warm_reset_value(0xffffffffU), PP | WPR);
 	check("T4 warm value no power", drv_xhci_port_warm_reset_value(0), PP | WPR);
 
-	/* The completion of a hot reset, which must not change. */
-	check("T4 hot done", drv_xhci_port_reset_status(CCS | PED | PRC | PP), DRV_XHCI_PORT_RESET_SUCCESS);
-	check("T4 hot running", drv_xhci_port_reset_status(CCS | PR | PP), DRV_XHCI_PORT_RESET_WAIT);
-	check("T4 hot done with PR", drv_xhci_port_reset_status(CCS | PED | PR | PRC), DRV_XHCI_PORT_RESET_WAIT);
-	check("T4 hot not enabled", drv_xhci_port_reset_status(CCS | PRC), DRV_XHCI_PORT_RESET_WAIT);
-	check("T4 hot no change", drv_xhci_port_reset_status(CCS | PED), DRV_XHCI_PORT_RESET_WAIT);
-	check("T4 hot not in U0", drv_xhci_port_reset_status(CCS | PED | PRC | PLS(U3)), DRV_XHCI_PORT_RESET_WAIT);
-	check("T4 hot gone", drv_xhci_port_reset_status(PRC | PED), DRV_XHCI_PORT_RESET_DISCONNECTED);
-	check("T4 hot CSC", drv_xhci_port_reset_status(CCS | PED | PRC | CSC), DRV_XHCI_PORT_RESET_DISCONNECTED);
-	check("T4 hot invalid", drv_xhci_port_reset_status(0xffffffffU), DRV_XHCI_PORT_RESET_INVALID);
+	/* The completion of a hot reset of a USB 2 port, whose connection change is a new device. */
+	check("T4 hot done", drv_xhci_port_reset_status(CCS | PED | PRC | PP, 0), DRV_XHCI_PORT_RESET_SUCCESS);
+	check("T4 hot running", drv_xhci_port_reset_status(CCS | PR | PP, 0), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 hot done with PR", drv_xhci_port_reset_status(CCS | PED | PR | PRC, 0), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 hot no change", drv_xhci_port_reset_status(CCS | PED, 0), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 hot gone", drv_xhci_port_reset_status(PRC | PED, 0), DRV_XHCI_PORT_RESET_DISCONNECTED);
+	check("T4 hot CSC", drv_xhci_port_reset_status(CCS | PED | PRC | CSC, 0), DRV_XHCI_PORT_RESET_DISCONNECTED);
+	check("T4 hot invalid", drv_xhci_port_reset_status(0xffffffffU, 0), DRV_XHCI_PORT_RESET_INVALID);
+
+	/* A reset that ended without an enabled port in U0 has failed at once. */
+	check("T4 hot not enabled", drv_xhci_port_reset_status(CCS | PRC, 0), DRV_XHCI_PORT_RESET_FAILED);
+	check("T4 hot not in U0", drv_xhci_port_reset_status(CCS | PED | PRC | PLS(U3), 0), DRV_XHCI_PORT_RESET_FAILED);
+	check("T4 hot Inactive", drv_xhci_port_reset_status(CCS | PED | PRC | PLS(INACTIVE), 0), DRV_XHCI_PORT_RESET_FAILED);
+
+	/* While PR is set nothing about the connection is judged. */
+	check("T4 hot running no CCS", drv_xhci_port_reset_status(PR | PP, 0), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 hot running CSC", drv_xhci_port_reset_status(CCS | PR | CSC, 0), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 hot running no CCS CSC", drv_xhci_port_reset_status(PR | CSC | PLS(RXDETECT), 0), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 warm running no CCS", drv_xhci_port_reset_status(PR | WRC | CSC, 1), DRV_XHCI_PORT_RESET_WAIT);
 
 	/* The completion of a warm reset: WRC with or without PRC. */
-	check("T4 warm done WRC", drv_xhci_port_reset_status(CCS | PED | WRC | PP), DRV_XHCI_PORT_RESET_SUCCESS);
-	check("T4 warm done WRC PRC", drv_xhci_port_reset_status(CCS | PED | WRC | PRC | PP), DRV_XHCI_PORT_RESET_SUCCESS);
-	check("T4 warm not enabled", drv_xhci_port_reset_status(CCS | WRC | PP), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 warm done WRC", drv_xhci_port_reset_status(CCS | PED | WRC | PP, 1), DRV_XHCI_PORT_RESET_SUCCESS);
+	check("T4 warm done WRC PRC", drv_xhci_port_reset_status(CCS | PED | WRC | PRC | PP, 1), DRV_XHCI_PORT_RESET_SUCCESS);
+	check("T4 warm not enabled", drv_xhci_port_reset_status(CCS | WRC | PP, 1), DRV_XHCI_PORT_RESET_FAILED);
+	check("T4 warm not in U0", drv_xhci_port_reset_status(CCS | PED | WRC | PP | PLS(INACTIVE), 1), DRV_XHCI_PORT_RESET_FAILED);
+	check("T4 warm not reported", drv_xhci_port_reset_status(CCS | PED | PP, 1), DRV_XHCI_PORT_RESET_WAIT);
+
+	/* A warm reset retrains the link, which raises the connection change: it is not a new device. */
+	check("T4 warm done CSC", drv_xhci_port_reset_status(CCS | PED | WRC | CSC | PP, 1), DRV_XHCI_PORT_RESET_SUCCESS);
+	check("T4 warm CSC not reported", drv_xhci_port_reset_status(CCS | PED | CSC | PP, 1), DRV_XHCI_PORT_RESET_WAIT);
+	check("T4 warm over no CCS", drv_xhci_port_reset_status(WRC | CSC | PP, 1), DRV_XHCI_PORT_RESET_DISCONNECTED);
+	check("T4 warm over no CCS no CSC", drv_xhci_port_reset_status(WRC | PP, 1), DRV_XHCI_PORT_RESET_DISCONNECTED);
+
+	/* The hot reset of a SuperSpeed port is as lenient. */
+	check("T4 lenient hot done CSC", drv_xhci_port_reset_status(CCS | PED | PRC | CSC | PP, 1), DRV_XHCI_PORT_RESET_SUCCESS);
+}
+
+/* A walk of a warm reset through the PORTSC values it takes, as the driver reads them one after another. */
+static unsigned
+walk_reset(
+	const uint32_t *values,
+	unsigned count,
+	unsigned lenient)
+{
+	unsigned index;
+	enum drv_xhci_port_reset_decision decision;
+
+	decision = DRV_XHCI_PORT_RESET_WAIT;
+	for (index = 0; index < count; index++) {
+		decision = drv_xhci_port_reset_status(values[index], lenient);
+		if (decision != DRV_XHCI_PORT_RESET_WAIT)
+			return (unsigned)decision;
+	}
+	return (unsigned)decision;
+}
+
+/* T4b: the warm reset of a link that drops its connection while it trains. */
+static void
+test_warm_walk(void)
+{
+	/* The link drops CCS and raises CSC while PR is set, then comes back. */
+	static const uint32_t training[] = {
+		CCS | PP,
+		CCS | PP | PR,
+		PP | PR | CSC | PLS(RXDETECT),
+		PP | PR | CSC | PLS(POLLING),
+		CCS | PP | PR | CSC | PLS(POLLING),
+		CCS | PED | PP | CSC | WRC | PRC
+	};
+
+	/* The same walk of a hot reset (a USB 2 port) was ended by the first drop of CCS. */
+	check("T4b warm trains", walk_reset(training, 6, 1), DRV_XHCI_PORT_RESET_SUCCESS);
+	check("T4b stops before the end", walk_reset(training, 5, 1), DRV_XHCI_PORT_RESET_WAIT);
+
+	/* A device that is really gone ends the reset with no connection after PR clears. */
+	{
+		static const uint32_t gone[] = {
+			CCS | PP | PR,
+			PP | PR | CSC | PLS(RXDETECT),
+			PP | CSC | WRC | PLS(RXDETECT)
+		};
+
+		check("T4b warm gone", walk_reset(gone, 3, 1), DRV_XHCI_PORT_RESET_DISCONNECTED);
+	}
+
+	/* A reset that ends in Inactive fails at once, not after the rest of the wait. */
+	{
+		static const uint32_t failed[] = {
+			CCS | PP | PR,
+			CCS | PP | WRC | PRC | PLS(INACTIVE)
+		};
+
+		check("T4b warm failed", walk_reset(failed, 2, 1), DRV_XHCI_PORT_RESET_FAILED);
+		check("T4b hot failed", walk_reset(failed, 2, 0), DRV_XHCI_PORT_RESET_FAILED);
+	}
+}
+
+/* T4c: which USB 3 ports the port worker gives a warm reset of their own. */
+static void
+test_warm_action(void)
+{
+	const uint32_t cas = 0x01000000U;
+
+	/* A link that does not train gets one, whatever CCS says. */
+	check("T4c Inactive no CCS", drv_xhci_port_warm_action(PP | PLS(INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Inactive CCS", drv_xhci_port_warm_action(CCS | PP | PLS(INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Inactive enabled", drv_xhci_port_warm_action(enabled(SS, INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Compliance no CCS", drv_xhci_port_warm_action(PP | PLS(COMPLIANCE), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c Compliance CCS", drv_xhci_port_warm_action(CCS | PP | PLS(COMPLIANCE), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c cold attach", drv_xhci_port_warm_action(PP | cas | PLS(RXDETECT), 0), DRV_XHCI_WARM_ISSUE);
+	check("T4c cold attach Inactive", drv_xhci_port_warm_action(PP | cas | PLS(INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
+
+	/* Once marked, the same trouble is not given another. */
+	check("T4c marked Inactive", drv_xhci_port_warm_action(PP | PLS(INACTIVE), 1), DRV_XHCI_WARM_NONE);
+	check("T4c marked Compliance", drv_xhci_port_warm_action(CCS | PP | PLS(COMPLIANCE), 1), DRV_XHCI_WARM_NONE);
+	check("T4c marked cold attach", drv_xhci_port_warm_action(PP | cas | PLS(RXDETECT), 1), DRV_XHCI_WARM_NONE);
+
+	/* A port in a good state needs nothing, marked or not. */
+	check("T4c RxDetect", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 0), DRV_XHCI_WARM_NONE);
+	check("T4c Polling", drv_xhci_port_warm_action(CCS | PP | PLS(POLLING), 0), DRV_XHCI_WARM_NONE);
+	check("T4c U0", drv_xhci_port_warm_action(enabled(SS, U0), 0), DRV_XHCI_WARM_NONE);
+	check("T4c U3", drv_xhci_port_warm_action(enabled(SS, U3), 0), DRV_XHCI_WARM_NONE);
+	check("T4c Disabled", drv_xhci_port_warm_action(CCS | PP | PLS(DISABLED), 0), DRV_XHCI_WARM_NONE);
+
+	/* A reset that runs is left to run, and a port without power is left alone. */
+	check("T4c resetting", drv_xhci_port_warm_action(PP | PR | PLS(INACTIVE), 0), DRV_XHCI_WARM_NONE);
+	check("T4c no power", drv_xhci_port_warm_action(PLS(INACTIVE), 0), DRV_XHCI_WARM_NONE);
+	check("T4c register gone", drv_xhci_port_warm_action(0xffffffffU, 0), DRV_XHCI_WARM_NONE);
+	check("T4c register gone marked", drv_xhci_port_warm_action(0xffffffffU, 1), DRV_XHCI_WARM_NONE);
+
+	/* A USB 2 port has no warm reset: its speed says so. */
+	check("T4c USB 2 port", drv_xhci_port_warm_action(enabled(HS, INACTIVE), 0), DRV_XHCI_WARM_NONE);
+	check("T4c SS speed port", drv_xhci_port_warm_action(enabled(SS, INACTIVE), 0), DRV_XHCI_WARM_ISSUE);
+
+	/* A marked port that came back ends its mark. */
+	check("T4c back U0", drv_xhci_port_warm_action(enabled(SS, U0), 1), DRV_XHCI_WARM_CLEAR);
+	check("T4c back U1", drv_xhci_port_warm_action(enabled(SS, U1), 1), DRV_XHCI_WARM_CLEAR);
+	check("T4c back U2", drv_xhci_port_warm_action(enabled(SS, U2), 1), DRV_XHCI_WARM_CLEAR);
+	check("T4c not back no PED", drv_xhci_port_warm_action(CCS | PP | PLS(U0), 1), DRV_XHCI_WARM_NONE);
+	check("T4c not back RxDetect", drv_xhci_port_warm_action(PP | PLS(RXDETECT), 1), DRV_XHCI_WARM_NONE);
+	check("T4c not back U3", drv_xhci_port_warm_action(enabled(SS, U3), 1), DRV_XHCI_WARM_NONE);
+	check("T4c not back resetting", drv_xhci_port_warm_action(enabled(SS, U0) | PR, 1), DRV_XHCI_WARM_NONE);
+
+	/* A warm reset that finished and left Inactive again is not given again: the mark is kept. */
+	check("T4c marked then Inactive again", drv_xhci_port_warm_action(CCS | PP | PLS(INACTIVE), 1), DRV_XHCI_WARM_NONE);
+}
+
+/* T4d: a late resume is told only when it took longer than its kind always takes. */
+static void
+test_resume_slow(void)
+{
+	check("T4d SS 20", drv_xhci_port_resume_slow(1, 20), 0);
+	check("T4d SS 21", drv_xhci_port_resume_slow(1, 21), 1);
+	check("T4d SS 0", drv_xhci_port_resume_slow(1, 0), 0);
+	check("T4d HS 21", drv_xhci_port_resume_slow(0, 21), 0);
+	check("T4d HS 22", drv_xhci_port_resume_slow(0, 22), 0);
+	check("T4d HS 40", drv_xhci_port_resume_slow(0, 40), 0);
+	check("T4d HS 41", drv_xhci_port_resume_slow(0, 41), 1);
+	check("T4d HS 500", drv_xhci_port_resume_slow(0, 500), 1);
 }
 
 /* T5: the numbers. */
@@ -354,6 +510,10 @@ test_constants(void)
 	check("T5 resume signal", DRV_XHCI_RESUME_SIGNAL_MS, 20);
 	check("T5 resume exit", DRV_XHCI_RESUME_EXIT_MS, 20);
 	check("T5 resume recovery", DRV_XHCI_RESUME_RECOVERY_MS, 10);
+	check("T5 clock tick", DRV_XHCI_TICK_MS, 1);
+	check("T5 slow resume of a USB 3 port", DRV_XHCI_RESUME_SLOW_SUPER_MS, 20);
+	check("T5 slow resume of a USB 2 port", DRV_XHCI_RESUME_SLOW_HIGH_MS, 40);
+	check("T5 CAS", DRV_XHCI_PORTSC_CAS, 0x01000000U);
 	check("T5 PRESERVE", DRV_XHCI_PORTSC_PRESERVE, 0x0e00c3e0U);
 	check("T5 LWS", DRV_XHCI_PORTSC_LWS, LWS);
 	check("T5 WPR", DRV_XHCI_PORTSC_WPR, WPR);
@@ -443,6 +603,9 @@ main(void)
 	test_begin();
 	test_follow();
 	test_reset();
+	test_warm_walk();
+	test_warm_action();
+	test_resume_slow();
 	test_constants();
 	test_crcr();
 	test_ring_clear();

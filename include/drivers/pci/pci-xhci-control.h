@@ -41,6 +41,7 @@
 #define DRV_XHCI_PORTSC_CSC	0x00020000U
 #define DRV_XHCI_PORTSC_WRC	0x00080000U
 #define DRV_XHCI_PORTSC_PRC	0x00200000U
+#define DRV_XHCI_PORTSC_CAS	0x01000000U
 #define DRV_XHCI_PORTSC_WPR	0x80000000U
 
 /*
@@ -57,18 +58,38 @@
 
 /*
  * How long a link may take, in milliseconds.  A port enters U3 within 100
- * ms (the controller waits for the link partner to accept it); a USB 3
- * link has up to 500 ms to come back to U0 from U3 (the link partner may
- * resend its wake signal after a delay when the first one is lost); a USB 2
+ * ms (the controller waits for the link partner to accept it); a USB 2
  * port signals Resume for 20 ms (USB 2.0 section 7.1.7.7) and then has 20
  * ms to reach U0; and a USB 2 device needs 10 ms of recovery after its
  * resume before the first transaction (TRSMRCY, USB 2.0 section 7.1.7.7).
+ * A USB 3 link has longer to come back to U0 from U3, since the link
+ * partner may resend its wake signal after a delay when the first one is
+ * lost:
+ *
+ * Value referenced: Linux 7.2 drivers/usb/host/xhci-hub.c (the wait for the
+ * U3 exit when a link state of U0 is set): 500 milliseconds.
  */
 #define DRV_XHCI_U3_ENTRY_MS	100U
 #define DRV_XHCI_U3_EXIT_MS	500U
 #define DRV_XHCI_RESUME_SIGNAL_MS	20U
 #define DRV_XHCI_RESUME_EXIT_MS	20U
 #define DRV_XHCI_RESUME_RECOVERY_MS	10U
+
+/*
+ * The clock counts whole milliseconds, so a time read at the start of an
+ * interval is cut down and an interval measured from it can come out one
+ * short.  A wait that must last at least a given time adds one.
+ */
+#define DRV_XHCI_TICK_MS	1U
+
+/*
+ * A resume that took longer than this is worth a line in the log: a USB 3
+ * link normally is back at once; a USB 2 port spends its Resume signal and
+ * its wait for U0 (both of 20 ms) before it is back.
+ */
+#define DRV_XHCI_RESUME_SLOW_SUPER_MS	20U
+#define DRV_XHCI_RESUME_SLOW_HIGH_MS	\
+	(DRV_XHCI_RESUME_SIGNAL_MS + DRV_XHCI_RESUME_EXIT_MS)
 
 /* The words of a command ring: its size in bytes and how big one TRB is. */
 #define DRV_XHCI_TRB_BYTES	16U
@@ -83,7 +104,8 @@ enum drv_xhci_port_reset_decision {
 	DRV_XHCI_PORT_RESET_WAIT,
 	DRV_XHCI_PORT_RESET_SUCCESS,
 	DRV_XHCI_PORT_RESET_DISCONNECTED,
-	DRV_XHCI_PORT_RESET_INVALID
+	DRV_XHCI_PORT_RESET_INVALID,
+	DRV_XHCI_PORT_RESET_FAILED
 };
 
 enum drv_xhci_endpoint_reset_admission {
@@ -452,24 +474,49 @@ drv_xhci_ep0_context(uint16_t packet_size, uint64_t dequeue,
 	return 1;
 }
 
+/*
+ * Reads a PORTSC taken while a reset runs and says how the reset stands.
+ *
+ * Nothing is judged while the port is still resetting (PR is one, a warm
+ * reset sets it too): a SuperSpeed link goes through RxDetect and Polling
+ * and may drop its connection status and raise a connection change on the
+ * way.  Once PR is clear, a port that is not connected has lost its device.
+ * A connection change that is still set then means the device may be a
+ * different one, unless the reset is lenient (a warm reset, or a hot reset
+ * of a SuperSpeed port), whose link retraining raises that change by
+ * itself.  The reset is done when the reset-complete bit is set; it
+ * succeeded when the port is enabled and the link is U0, and failed when it
+ * ended in anything else, which the caller answers with a warm reset.
+ */
 static inline enum drv_xhci_port_reset_decision
-drv_xhci_port_reset_status(uint32_t portsc)
+drv_xhci_port_reset_status(uint32_t portsc, unsigned lenient)
 {
 	if (portsc == UINT32_MAX)
 		return DRV_XHCI_PORT_RESET_INVALID;
-	/* A latched connection-status edge may represent a fast detach/reinsert
-	 * even when CCS is set again.  Never accept reset completion for the old
-	 * device generation across that edge. */
-	if ((portsc & DRV_XHCI_PORTSC_CSC) != 0)
-		return DRV_XHCI_PORT_RESET_DISCONNECTED;
+
+	/* The reset is still running: the connection bits are not read yet. */
+	if ((portsc & DRV_XHCI_PORTSC_PR) != 0)
+		return DRV_XHCI_PORT_RESET_WAIT;
+
+	/* A port with no connection has lost its device. */
 	if ((portsc & DRV_XHCI_PORTSC_CCS) == 0)
 		return DRV_XHCI_PORT_RESET_DISCONNECTED;
-	if ((portsc & DRV_XHCI_PORTSC_PR) != 0 ||
-	    (portsc & DRV_XHCI_PORTSC_PED) == 0 ||
-	    ((portsc & DRV_XHCI_PORTSC_PRC) == 0 &&
-	     (portsc & DRV_XHCI_PORTSC_WRC) == 0) ||
-	    (portsc & DRV_XHCI_PORTSC_PLS_MASK) != 0)
+
+	/* A latched connection-status edge may represent a fast detach/reinsert
+	 * even when CCS is set again.  Never accept reset completion for the old
+	 * device generation across that edge, unless the link retrained itself. */
+	if (!lenient && (portsc & DRV_XHCI_PORTSC_CSC) != 0)
+		return DRV_XHCI_PORT_RESET_DISCONNECTED;
+
+	/* The reset has not been reported complete. */
+	if ((portsc & DRV_XHCI_PORTSC_PRC) == 0 &&
+	    (portsc & DRV_XHCI_PORTSC_WRC) == 0)
 		return DRV_XHCI_PORT_RESET_WAIT;
+
+	/* Complete: the port must be enabled in U0, or the reset failed. */
+	if ((portsc & DRV_XHCI_PORTSC_PED) == 0 ||
+	    (portsc & DRV_XHCI_PORTSC_PLS_MASK) != 0)
+		return DRV_XHCI_PORT_RESET_FAILED;
 	return DRV_XHCI_PORT_RESET_SUCCESS;
 }
 
@@ -614,14 +661,16 @@ drv_xhci_port_resume_begin(struct drv_xhci_port_resume *state, unsigned super,
 	/* A USB 2 port in U3 signals Resume. */
 	if (!super && link == DRV_XHCI_LINK_U3) {
 		state->phase = DRV_XHCI_RESUME_PHASE_SIGNAL;
-		state->deadline_ms = now_ms + DRV_XHCI_RESUME_SIGNAL_MS;
+		state->deadline_ms = now_ms + DRV_XHCI_RESUME_SIGNAL_MS +
+		    DRV_XHCI_TICK_MS;
 		return DRV_XHCI_RESUME_STEP_WRITE_RESUME;
 	}
 
 	/* A USB 2 device that is already signalling Resume is only waited for. */
 	if (!super && link == DRV_XHCI_LINK_RESUME) {
 		state->phase = DRV_XHCI_RESUME_PHASE_SIGNAL;
-		state->deadline_ms = now_ms + DRV_XHCI_RESUME_SIGNAL_MS;
+		state->deadline_ms = now_ms + DRV_XHCI_RESUME_SIGNAL_MS +
+		    DRV_XHCI_TICK_MS;
 		return DRV_XHCI_RESUME_STEP_NONE;
 	}
 
@@ -725,8 +774,10 @@ drv_xhci_port_reset_kind(uint32_t portsc)
 /*
  * Tells whether a hot reset that did not finish well is followed by one
  * warm reset.  Only a SuperSpeed port has a warm reset, and only once for
- * one reset request; the device must still be there and unchanged, since a
- * port that lost its device has nothing to train.
+ * one reset request.  A link that wobbled during the reset (the connection
+ * status dropped or a connection change is set) is still worth the warm
+ * reset; a port that lost its device has nothing to train, and that is told
+ * by the connection status once the reset is over (PR is clear).
  */
 static inline int
 drv_xhci_port_reset_try_warm(unsigned super, unsigned warm_done,
@@ -738,11 +789,83 @@ drv_xhci_port_reset_try_warm(unsigned super, unsigned warm_done,
 		return 0;
 	if (portsc == UINT32_MAX)
 		return 0;
-	if ((portsc & DRV_XHCI_PORTSC_CCS) == 0)
-		return 0;
-	if ((portsc & DRV_XHCI_PORTSC_CSC) != 0)
+
+	/* A reset that is over and left no connection: the device is gone. */
+	if ((portsc & DRV_XHCI_PORTSC_PR) == 0 &&
+	    (portsc & DRV_XHCI_PORTSC_CCS) == 0)
 		return 0;
 	return 1;
+}
+
+/* What the port worker does for a USB 3 port that may need a warm reset. */
+enum drv_xhci_warm_action {
+	DRV_XHCI_WARM_NONE,
+	DRV_XHCI_WARM_ISSUE,
+	DRV_XHCI_WARM_CLEAR
+};
+
+/*
+ * Decides whether a USB 3 root port gets a warm reset of its own, whatever
+ * its connection status says.  A link that is Inactive or in Compliance (or
+ * that the controller marks as cold attached) does not answer a hot reset,
+ * and it may read as not connected, so that the USB core takes the device
+ * away and never resets the port.  Only a warm reset trains it again, and
+ * the connection change that follows lets the core enumerate the port.
+ *
+ * marked says a warm reset was already given for this trouble: it is not
+ * given again until the mark is cleared.  The mark is cleared (CLEAR) when
+ * the port came back (enabled, in a usable link, not resetting); the caller
+ * also clears it when the port reports a real connection change.  A port
+ * that is not USB 3 (its speed id says a slower one) is left alone.
+ */
+static inline enum drv_xhci_warm_action
+drv_xhci_port_warm_action(uint32_t portsc, unsigned marked)
+{
+	unsigned link;
+	unsigned speed;
+	int trouble;
+
+	if (portsc == UINT32_MAX)
+		return DRV_XHCI_WARM_NONE;
+
+	/* A port that is not SuperSpeed has no warm reset (a port with no device has no speed, which is not that). */
+	speed = (portsc & DRV_XHCI_PORTSC_SPEED_MASK) >> DRV_XHCI_PORTSC_SPEED_SHIFT;
+	if (speed != 0U && speed < DRV_XHCI_PORTSC_SPEED_SUPER)
+		return DRV_XHCI_WARM_NONE;
+
+	/* The link states a hot reset does not train, and the cold attach mark. */
+	link = (portsc & DRV_XHCI_PORTSC_PLS_MASK) >> DRV_XHCI_PORTSC_PLS_SHIFT;
+	trouble = link == DRV_XHCI_LINK_INACTIVE ||
+		  link == DRV_XHCI_LINK_COMPLIANCE ||
+		  (portsc & DRV_XHCI_PORTSC_CAS) != 0;
+
+	/* A reset that runs is left to run, and a port without power is not touched. */
+	if ((portsc & DRV_XHCI_PORTSC_PR) != 0 ||
+	    (portsc & DRV_XHCI_PORTSC_PP) == 0)
+		return DRV_XHCI_WARM_NONE;
+
+	/* The trouble gets one warm reset. */
+	if (trouble)
+		return marked ? DRV_XHCI_WARM_NONE : DRV_XHCI_WARM_ISSUE;
+
+	/* A port that came back ends the mark. */
+	if (marked && (portsc & DRV_XHCI_PORTSC_PED) != 0 &&
+	    drv_xhci_link_usable(1U, link))
+		return DRV_XHCI_WARM_CLEAR;
+	return DRV_XHCI_WARM_NONE;
+}
+
+/*
+ * Tells whether a port's return from U3 took long enough to be worth a
+ * line in the log.  A USB 2 port spends its Resume signal and its wait for
+ * U0 in every return, so only more than both together is late.
+ */
+static inline int
+drv_xhci_port_resume_slow(unsigned super, uint64_t elapsed_ms)
+{
+	if (super)
+		return elapsed_ms > DRV_XHCI_RESUME_SLOW_SUPER_MS;
+	return elapsed_ms > DRV_XHCI_RESUME_SLOW_HIGH_MS;
 }
 
 /*

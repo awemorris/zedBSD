@@ -82,23 +82,38 @@ mutate M9 's/\tif \(state->count == 0U\)\n\t\tstate->window_start_ms = now_ms;\n
 # M10: a request does not expect its own change.
 mutate M10 's/\tstate->count\+\+;\n\tstate->pending = 1U;/\tstate->count++;/'
 # M11: the change a relink caused is not taken (it counts as a real one).
-mutate M11 's/\tif \(state->pending != 0U\) \{\n\t\tstate->pending = 0U;\n\t\treturn;\n\t\}\n//'
+mutate M11 's/\tif \(state->pending != 0U\) \{\n\t\tstate->pending = 0U;\n\n\t\t\/\* It was asked.*?\n\t\treturn 0;\n\t\}\n//s'
 # M12: the relink'"'"'s own change is taken but stays pending.
-mutate M12 's/\t\tstate->pending = 0U;\n\t\treturn;\n\t\}\n\n\t\/\* Any other/\t\treturn;\n\t}\n\n\t\/* Any other/'
+mutate M12 's/\tif \(state->pending != 0U\) \{\n\t\tstate->pending = 0U;\n\n\t\t\/\* It was asked/\tif (state->pending != 0U) {\n\n\t\t\/* It was asked/'
 # M13: a real change does not begin the count again.
 mutate M13 's/\t\/\* Any other change is a new device: the count begins again. \*\/\n\tstate->count = 0U;\n//'
 # M14: a real change does not take the give up away.
-mutate M14 's/\tstate->window_start_ms = 0U;\n\tstate->given_up = 0U;\n\}/\tstate->window_start_ms = 0U;\n}/'
+mutate M14 's/\tstate->window_start_ms = 0U;\n\tstate->given_up = 0U;\n\treturn 0;\n\}/\tstate->window_start_ms = 0U;\n\treturn 0;\n}/'
 # M15: a port with nothing connected does not begin the count again.
 mutate M15 's/\tif \(connected == 0U\) \{\n\t\tstate->count = 0U;/\tif (connected == 0U) {/'
 # M16: a port with nothing connected does not take the give up away.
-mutate M16 's/\t\tstate->given_up = 0U;\n\t\tstate->pending = 0U;\n\t\treturn;/\t\tstate->pending = 0U;\n\t\treturn;/'
+mutate M16 's/\t\tstate->given_up = 0U;\n\t\tstate->pending = 0U;\n\t\treturn 0;/\t\tstate->pending = 0U;\n\t\treturn 0;/'
 # M17: a port with nothing connected keeps a pending relink.
-mutate M17 's/\t\tstate->given_up = 0U;\n\t\tstate->pending = 0U;\n\t\treturn;/\t\tstate->given_up = 0U;\n\t\treturn;/'
+mutate M17 's/\t\tstate->given_up = 0U;\n\t\tstate->pending = 0U;\n\t\treturn 0;/\t\tstate->given_up = 0U;\n\t\treturn 0;/'
 # M18: a look with no change counts as a change.
-mutate M18 's/\tif \(connection_changed == 0U\)\n\t\treturn;\n//'
+mutate M18 's/\tif \(connection_changed == 0U\)\n\t\treturn 0;\n//'
 # M19: a port that was given up is not refused (it is given up again each time).
 mutate M19 's/\tif \(state->given_up != 0U\)\n\t\treturn DRV_USB_RELINK_REFUSED;\n//'
+
+# M20: a request that comes while another waits is counted again.
+mutate M20 's/\t\/\* A relink that is already waiting for its change is not counted twice. \*\/\n\tif \(state->pending != 0U\) \{\n\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_GO;\n\t\}\n//'
+# M21: a request that comes while another waits does not take the new generation.
+mutate M21 's/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_GO;/\t\treturn DRV_USB_RELINK_GO;/'
+# M22: a request that is made does not remember the generation.
+mutate M22 's/\tstate->pending = 1U;\n\tstate->device_generation = device_generation;/\tstate->pending = 1U;/'
+# M23: a change for a replaced device is not told (it takes the new device away).
+mutate M23 's/\t\t\treturn 1;\n\t\treturn 0;\n\t\}/\t\t\treturn 0;\n\t\treturn 0;\n\t}/'
+# M24: a change is stale even when the core holds no device.
+mutate M24 's/present_generation != 0U &&\n\t\t    //'
+# M25: a change that is stale leaves the relink pending.
+mutate M25 's/\tif \(state->pending != 0U\) \{\n\t\tstate->pending = 0U;\n\n/\tif (state->pending != 0U) {\n\n/'
+# M26: the generation is compared the wrong way (a change for the same device is stale).
+mutate M26 's/present_generation != state->device_generation/present_generation == state->device_generation/'
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

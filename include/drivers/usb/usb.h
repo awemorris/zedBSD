@@ -698,9 +698,11 @@ drv_usb_device_reset(
  * Takes a device on a root port away and enumerates the port again, as if
  * it were unplugged and plugged in: the class drivers bound to it are
  * detached and attached again to the new device.  It only asks and does not
- * wait; any context may call it.  Zero means the request was made.  ENOTSUP:
- * the device is not on a root port, or the controller cannot do it.  ENODEV:
- * the device is already going away.  EBUSY: the port was relinked too often
+ * wait.  It takes the locks of the host controller, so a caller must not
+ * hold any lock of the controller; it takes spinlocks only, so any other
+ * context may call it.  Zero means the request was made.  ENOTSUP: the
+ * device is not on a root port, or the controller cannot do it.  ENODEV: the
+ * device is already going away.  EBUSY: the port was relinked too often
  * lately and the device is left out of use until it is plugged in again.
  */
 int
