@@ -386,14 +386,14 @@ vm_object_put_release_quiet_locked(
 	    VM_OBJECT_REGISTERED)
 		return VM_OBJECT_QUIET_TEARDOWN;
 
+	/* An object the cache never keeps is torn down, held by it or not. */
+	cacheable = vm_object_inode_cacheable(object->inode);
+	if (!cacheable)
+		return VM_OBJECT_QUIET_TEARDOWN;
+
 	/* Without a cache hold nothing would ever retire the object. */
 	needs_room = 0;
 	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0) {
-		/* An object the cache never keeps is torn down. */
-		cacheable = vm_object_inode_cacheable(object->inode);
-		if (!cacheable)
-			return VM_OBJECT_QUIET_TEARDOWN;
-
 		/* A full cache keeps it only once an entry has gone. */
 		if (cache_objects >= VM_OBJECT_CACHE_OBJECTS)
 			needs_room = 1;
@@ -488,8 +488,12 @@ vm_object_put_release_early_locked(
 	/* Drops the mapping; the operations keep the object registered. */
 	object->mapping_count = 0;
 
-	/* A cache reference keeps a clean object; anything else gets the mark. */
-	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0) {
+	/*
+	 * A cache reference keeps a clean object that the cache may hold;
+	 * anything else gets the mark.
+	 */
+	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0 &&
+	    vm_object_inode_cacheable(object->inode)) {
 		vm_object_cache_mark_used_locked(object);
 		if (!clean)
 			object->flags |= VM_OBJECT_RELEASE_ON_IDLE;
@@ -1707,6 +1711,10 @@ vm_object_cache_retainable(
 	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0)
 		return 0;
 
+	/* A file that lost its name, or that the cache never keeps, is not retained. */
+	if (!vm_object_inode_cacheable(object->inode))
+		return 0;
+
 	retainable = vm_object_can_destroy(object);
 
 	return retainable;
@@ -2022,9 +2030,11 @@ object_release_idle_locked(
 	}
 
 	/*
-	 * A clean object that the cache holds and that has no writer handle
-	 * stays in the registry for the cache; the mark is spent.  One with a
-	 * writer handle is queued below, and the write-back closes the handle.
+	 * A clean object that the cache holds and may keep, and that has no
+	 * writer handle, stays in the registry for the cache; the mark is
+	 * spent.  One with a writer handle is queued below, and the write-back
+	 * closes the handle.  A clean one the cache must not keep is retired
+	 * below.
 	 */
 	destroyable = vm_object_can_destroy(object);
 	if (destroyable && (object->flags & VM_OBJECT_CACHE_REFERENCE) != 0) {
@@ -2032,11 +2042,12 @@ object_release_idle_locked(
 		writer = object->write_file != NULL;
 		spin_unlock_irqrestore(&object->lock, irq);
 
-		if (!writer) {
+		if (writer) {
+			destroyable = 0;
+		} else if (vm_object_inode_cacheable(object->inode)) {
 			object->flags &= ~VM_OBJECT_RELEASE_ON_IDLE;
 			return 0;
 		}
-		destroyable = 0;
 	}
 
 	/* A clean object that no cache holds leaves the registry; the reaper destroys it. */
