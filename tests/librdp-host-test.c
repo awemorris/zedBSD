@@ -74,6 +74,7 @@ static void pump_loopback(struct rdp_client *c, struct loopback_peer *cp, struct
 static void test_wire_codecs(void);
 static void test_loopback_session(int byte_by_byte);
 static void test_auth_rejection(void);
+static void test_frame_ack_flow(void);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -91,6 +92,9 @@ main(
 
 	/* Tests server authentication rejection path. */
 	test_auth_rejection();
+
+	/* Tests frame acknowledgement counting including suspend and resume. */
+	test_frame_ack_flow();
 	printf("librdp-host-test: all tests passed\n");
 
 	/* Succeeded: all tests passed. */
@@ -347,6 +351,7 @@ test_wire_codecs(
 	struct rdp_sec_info sec_in;
 	struct rdp_client_config cfg;
 	uint32_t gfx_ver;
+	uint32_t gfx_flags;
 	uint32_t disp_w;
 	uint32_t disp_h;
 	rdp_buf_init(&buf);
@@ -384,7 +389,7 @@ test_wire_codecs(
 	rdp_buf_clear(&buf);
 	assert(rdp_gfx_encode_caps_advertise(&buf) == RDP_OK);
 	assert(rdp_gfx_decode_caps_advertise(buf.data + 8U, buf.len - 8U,
-					     &gfx_ver) == RDP_OK);
+					     &gfx_ver, &gfx_flags) == RDP_OK);
 	assert(gfx_ver == RDPGFX_CAPVERSION_106);
 
 	/* Tests RDPEDISP monitor layout roundtrip. */
@@ -608,4 +613,175 @@ test_auth_rejection(
 	rdp_server_destroy(s);
 	rdp_buf_free(&cp.tx);
 	rdp_buf_free(&sp.tx);
+}
+
+/* Holds one loopback client/server pair for the frame ack tests. */
+struct ack_ctx {
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	uint8_t luma[64];
+	struct rdp_avc_rect rect;
+	struct rdp_avc_quant quant;
+	struct rdp_avc_stream avc;
+};
+
+/* Connects a loopback pair until the server's graphics channel is ready. */
+static void
+ack_open(
+	struct ack_ctx *x)
+{
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client_config ccfg;
+	struct rdp_server_config scfg;
+
+	memset(x, 0, sizeof(*x));
+	rdp_buf_init(&x->cp.tx);
+	rdp_buf_init(&x->sp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_tls_required = peer_on_tls;
+	ccb.on_connected = peer_on_connected;
+	ccb.on_avc_frame = peer_on_avc_frame;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_tls_required = peer_on_tls;
+	scb.on_connected = peer_on_connected;
+	scb.on_frame_ack = peer_on_frame_ack;
+	scb.on_auth_request = peer_on_auth;
+	memset(&scfg, 0, sizeof(scfg));
+	scfg.width = 1280U;
+	scfg.height = 720U;
+	x->s = rdp_server_create(&scb, &x->sp, &scfg);
+	assert(x->s != NULL);
+	x->sp.srv_handle = x->s;
+	x->c = rdp_client_create(&ccb, &x->cp);
+	assert(x->c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.domain = "ZED";
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	ccfg.client_name = "ackflow";
+	assert(rdp_client_connect(x->c, &ccfg) == RDP_OK);
+	pump_loopback(x->c, &x->cp, x->s, &x->sp, 0);
+	assert(rdp_server_tls_established(x->s) == RDP_OK);
+	assert(rdp_client_tls_established(x->c) == RDP_OK);
+	pump_loopback(x->c, &x->cp, x->s, &x->sp, 0);
+	assert(rdp_server_is_gfx_ready(x->s) == 1);
+	memset(x->luma, 0x11, sizeof(x->luma));
+	x->rect.right = 1280U;
+	x->rect.bottom = 720U;
+	x->quant.qp = 24U;
+	x->quant.quality = 90U;
+	x->avc.luma.rect_count = 1U;
+	x->avc.luma.rects = &x->rect;
+	x->avc.luma.quants = &x->quant;
+	x->avc.luma.data = x->luma;
+	x->avc.luma.data_len = sizeof(x->luma);
+}
+
+/* Sends one AVC420 frame to the client and returns its frame id. */
+static uint32_t
+ack_send(
+	struct ack_ctx *x)
+{
+	uint32_t fid = 0U;
+
+	assert(rdp_server_send_avc_frame(x->s, RDP_GFX_CODEC_AVC420, &x->avc,
+					 0U, &fid) == RDP_OK);
+	pump_loopback(x->c, &x->cp, x->s, &x->sp, 0);
+	return fid;
+}
+
+/* Sends a frame acknowledgement from the client to the server. */
+static void
+ack_reply(
+	struct ack_ctx *x,
+	uint32_t fid,
+	uint32_t queue_depth)
+{
+	assert(rdp_client_send_frame_ack(x->c, fid, queue_depth) == RDP_OK);
+	pump_loopback(x->c, &x->cp, x->s, &x->sp, 0);
+}
+
+/* Releases a loopback pair made by ack_open. */
+static void
+ack_close(
+	struct ack_ctx *x)
+{
+	rdp_client_destroy(x->c);
+	rdp_server_destroy(x->s);
+	rdp_buf_free(&x->cp.tx);
+	rdp_buf_free(&x->sp.tx);
+}
+
+/*
+ * Tests the server's unacknowledged frame count with suspend, resume,
+ * cumulative, duplicate, out-of-order and unknown frame acknowledgements.
+ */
+static void
+test_frame_ack_flow(void)
+{
+	struct ack_ctx x;
+	uint32_t f[8];
+	int k;
+
+	/* Tests a client that suspends acks after its first frame. */
+	ack_open(&x);
+	f[0] = ack_send(&x);
+	ack_reply(&x, f[0], 0xFFFFFFFFU);
+	for (k = 0; k < 100; k++) {
+		assert(rdp_server_unacked_frames(x.s) < 6U);
+		(void)ack_send(&x);
+	}
+	assert(x.cp.frame_count == 101U);
+	assert(rdp_server_unacked_frames(x.s) == 0U);
+
+	/* Tests that a newer normal ack resumes counting. */
+	f[1] = ack_send(&x);
+	f[7] = ack_send(&x);
+	ack_reply(&x, f[1], 0U);
+	assert(rdp_server_unacked_frames(x.s) == 1U);
+	ack_reply(&x, f[7], 0U);
+	assert(rdp_server_unacked_frames(x.s) == 0U);
+	f[2] = ack_send(&x);
+	f[3] = ack_send(&x);
+	f[4] = ack_send(&x);
+	assert(rdp_server_unacked_frames(x.s) == 3U);
+	ack_reply(&x, f[4], 0U);
+	assert(rdp_server_unacked_frames(x.s) == 0U);
+
+	/* Tests that a stale normal ack does not end a suspension. */
+	f[5] = ack_send(&x);
+	f[6] = ack_send(&x);
+	ack_reply(&x, f[6], 0xFFFFFFFFU);
+	ack_reply(&x, f[5], 0U);
+	for (k = 0; k < 10; k++)
+		(void)ack_send(&x);
+	assert(rdp_server_unacked_frames(x.s) == 0U);
+	ack_close(&x);
+
+	/* Tests cumulative, skipped, duplicate and out-of-order acks. */
+	ack_open(&x);
+	for (k = 0; k < 6; k++)
+		f[k] = ack_send(&x);
+	assert(rdp_server_unacked_frames(x.s) == 6U);
+	ack_reply(&x, f[5], 0U);
+	assert(rdp_server_unacked_frames(x.s) == 0U);
+	ack_reply(&x, f[2], 0U);
+	ack_reply(&x, f[5], 0U);
+	assert(rdp_server_unacked_frames(x.s) == 0U);
+	f[6] = ack_send(&x);
+	assert(rdp_server_unacked_frames(x.s) == 1U);
+
+	/* Tests that an ack for an unsent frame id does not underflow. */
+	ack_reply(&x, f[6] + 1000U, 0U);
+	assert(rdp_server_unacked_frames(x.s) == 0U);
+	(void)ack_send(&x);
+	assert(rdp_server_unacked_frames(x.s) == 1U);
+	ack_close(&x);
 }
