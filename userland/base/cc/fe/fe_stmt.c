@@ -31,6 +31,7 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
+#include "fe/fe_omp.h"
 
 /*
  * The deepest nesting of statements the dump writes before it abbreviates the
@@ -74,6 +75,8 @@ static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info
 static void skip_statement(struct fe_ctx *ctx);
 static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
 static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
+static void parse_block_items(struct fe_ctx *ctx, struct fe_stmt *block, int open_scope, int stop_at_section);
+static int at_section_pragma(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt, const struct fe_attr_seq *leading);
 static void resolve_fallthrough(struct fe_ctx *ctx);
 static void end_fallthrough_scope(struct fe_ctx *ctx);
@@ -111,14 +114,35 @@ fe_parse_statement(
 	const struct fe_token *token;
 	struct zc_loc loc;
 	enum fe_keyword keyword;
+	enum fe_omp_place place;
 	int is_colon;
 	int is_label;
+	int is_pending;
 	int at_attr;
 	int status;
 
 	/* A statement is only read inside the body of a function. */
 	if (ctx->function == NULL)
 		zc_internal_error(__FILE__, __LINE__, "a statement outside a function");
+
+	/*
+	 * Takes the place the caller put this statement at and resets it, every
+	 * time, so that the statements read inside this one start from the
+	 * default place.
+	 */
+	place = (enum fe_omp_place)ctx->omp_statement_place;
+	ctx->omp_statement_place = FE_OMP_AS_SUBSTATEMENT;
+
+	/* Reads the OpenMP directives written before the statement; one that fails leaves the next pragma or the statement itself. */
+	for (;;) {
+		is_pending = fe_omp_pending(ctx);
+		if (is_pending == 0)
+			break;
+
+		stmt = fe_omp_parse_pragma(ctx, place);
+		if (stmt != NULL)
+			return stmt;
+	}
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -246,6 +270,71 @@ fe_parse_compound(
 	int open_scope)
 {
 	struct fe_stmt *block;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int status;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	block = fe_stmt_new(ctx, FE_S_COMPOUND, &loc);
+
+	/* A compound statement begins with a brace. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LBRACE, "the start of a block");
+	if (status == 0) {
+		skip_statement(ctx);
+		return block;
+	}
+
+	/* Reads the items up to the closing brace. */
+	parse_block_items(ctx, block, open_scope, 0);
+
+	/* The closing brace is taken when it is there. */
+	fe_accept_punct(&ctx->lexer, FE_P_RBRACE);
+
+	/* Succeeded: the compound statement. */
+	return block;
+}
+
+/*
+ * Reads block items in a scope of their own up to '}', EOF or an
+ * unclaimed "omp section" pragma, as an FE_S_COMPOUND.
+ *
+ * Procedure referenced: [OMP52] 11.3 (each section of a sections construct
+ * is a structured block sequence).
+ */
+struct fe_stmt *
+fe_parse_block_sequence(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc)
+{
+	struct fe_stmt *block;
+
+	/* The sequence is a compound statement of its own, placed where the caller says. */
+	block = fe_stmt_new(ctx, FE_S_COMPOUND, loc);
+
+	/* Reads the items; a section directive ends the sequence. */
+	parse_block_items(ctx, block, 1, 1);
+
+	/* Succeeded: the sequence, with the closing brace or the directive still unread. */
+	return block;
+}
+
+/*
+ * Reads the items of block, after its opening brace, up to its closing brace
+ * (not consumed), the end of the input or, when stop_at_section is 1, a
+ * "section" directive.
+ *
+ * Declares the objects of the block in a scope of its own when open_scope is
+ * 1, keeps them in declaration order for the code generator and ends the
+ * scopes of the variable length arrays the block declared.
+ */
+static void
+parse_block_items(
+	struct fe_ctx *ctx,
+	struct fe_stmt *block,
+	int open_scope,
+	int stop_at_section)
+{
 	struct fe_stmt *item;
 	struct fe_stmt *decl_stmt;
 	struct fe_stmt **items_copy;
@@ -260,24 +349,15 @@ fe_parse_compound(
 	unsigned long start_line;
 	unsigned long start_column;
 	unsigned long errors_before;
+	unsigned long claimed_before;
 	unsigned before;
 	unsigned added;
 	unsigned count;
 	unsigned index;
 	int seen_statement;
 	int starts_declaration;
-	int status;
-
-	token = fe_peek(&ctx->lexer, 0);
-	loc = token->loc;
-	block = fe_stmt_new(ctx, FE_S_COMPOUND, &loc);
-
-	/* A compound statement begins with a brace. */
-	status = fe_expect_punct(&ctx->lexer, FE_P_LBRACE, "the start of a block");
-	if (status == 0) {
-		skip_statement(ctx);
-		return block;
-	}
+	int is_pending;
+	int is_section;
 
 	/* A nested block is its own scope; a function body shares the scope of its parameters. */
 	if (open_scope != 0)
@@ -302,61 +382,84 @@ fe_parse_compound(
 			break;
 		}
 
-		/* The closing brace ends the block. */
-		if (token->kind == FE_T_PUNCT && token->punct == FE_P_RBRACE)
-			break;
+		/* The closing brace ends the block, unless an OpenMP directive written before it is still to be read as an item. */
+		if (token->kind == FE_T_PUNCT && token->punct == FE_P_RBRACE) {
+			is_pending = fe_omp_pending(ctx);
+			if (is_pending == 0)
+				break;
+		}
+
+		/* A section directive ends the sequence of one section. */
+		if (stop_at_section != 0) {
+			is_section = at_section_pragma(ctx);
+			if (is_section != 0)
+				break;
+		}
 
 		loc = token->loc;
 		start_line = token->loc.line;
 		start_column = token->loc.column;
 		errors_before = ctx->diag->error_count;
+		claimed_before = ctx->lexer.pragmas_claimed;
 
 		/* The later standards allow a declaration anywhere, which their own routine reads. */
 		if (ctx->options->standard != FE_STD_C89) {
 			parse_block_item_c99(ctx, &items, &locals);
 			seen_statement = 1;
 		} else {
-			starts_declaration = fe_is_declaration_start(ctx);
-
-			/* A declaration is read by the declaration parser; its objects are the locals of the block. */
-			if (starts_declaration != 0) {
-				if (seen_statement != 0)
-					zc_error(ctx->diag, &loc, "a declaration after a statement is not allowed in C90");
-
-				before = (unsigned)locals.count;
-				fe_parse_block_declaration(ctx, &locals);
-				added = (unsigned)locals.count - before;
-
-				/* The objects the declaration made become one declaration item. */
-				if (added != 0) {
-					decl_stmt = fe_stmt_new(ctx, FE_S_DECL, &loc);
-					decl_stmt->decls = zc_arena_alloc(&ctx->arena, (size_t)added * sizeof(struct fe_local_decl), 8);
-					for (index = 0; index < added; index++) {
-						local = zc_vec_at(&locals, before + index);
-						decl_stmt->decls[index] = *local;
-					}
-
-					decl_stmt->decl_count = added;
-					*(struct fe_stmt **)zc_vec_push(&items) = decl_stmt;
+			/* An OpenMP directive is an item of its own; a construct is a statement, a declarative directive or an error leaves the declarations open (C90 6.6.2). */
+			is_pending = fe_omp_pending(ctx);
+			if (is_pending != 0) {
+				item = fe_omp_parse_pragma(ctx, FE_OMP_AT_BLOCK_ITEM);
+				if (item != NULL) {
+					*(struct fe_stmt **)zc_vec_push(&items) = item;
+					seen_statement = 1;
 				}
 			} else {
-				item = fe_parse_statement(ctx);
-				*(struct fe_stmt **)zc_vec_push(&items) = item;
-				seen_statement = 1;
+				starts_declaration = fe_is_declaration_start(ctx);
+
+				/* A declaration is read by the declaration parser; its objects are the locals of the block. */
+				if (starts_declaration != 0) {
+					if (seen_statement != 0)
+						zc_error(ctx->diag, &loc, "a declaration after a statement is not allowed in C90");
+
+					before = (unsigned)locals.count;
+					fe_parse_block_declaration(ctx, &locals);
+					added = (unsigned)locals.count - before;
+
+					/* The objects the declaration made become one declaration item. */
+					if (added != 0) {
+						decl_stmt = fe_stmt_new(ctx, FE_S_DECL, &loc);
+						decl_stmt->decls = zc_arena_alloc(&ctx->arena, (size_t)added * sizeof(struct fe_local_decl), 8);
+						for (index = 0; index < added; index++) {
+							local = zc_vec_at(&locals, before + index);
+							decl_stmt->decls[index] = *local;
+						}
+
+						decl_stmt->decl_count = added;
+						*(struct fe_stmt **)zc_vec_push(&items) = decl_stmt;
+					}
+				} else {
+					item = fe_parse_statement(ctx);
+					*(struct fe_stmt **)zc_vec_push(&items) = item;
+					seen_statement = 1;
+				}
 			}
 		}
 
-		/* An item that failed without consuming anything would repeat forever, so one token is dropped. */
+		/*
+		 * An item that failed without consuming anything would repeat forever, so
+		 * one token is dropped.  An item that processed an OpenMP directive made
+		 * progress by that.
+		 */
 		token = fe_peek(&ctx->lexer, 0);
 		if (ctx->diag->error_count != errors_before &&
 		    token->kind != FE_T_EOF &&
 		    token->loc.line == start_line &&
-		    token->loc.column == start_column)
+		    token->loc.column == start_column &&
+		    ctx->lexer.pragmas_claimed == claimed_before)
 			fe_advance(&ctx->lexer);
 	}
-
-	/* The closing brace is taken when it is there. */
-	fe_accept_punct(&ctx->lexer, FE_P_RBRACE);
 
 	/* The items move into the arena, where the tree keeps them. */
 	count = (unsigned)items.count;
@@ -398,9 +501,50 @@ fe_parse_compound(
 	/* The block's scope ends with the block. */
 	if (open_scope != 0)
 		fe_scope_pop(ctx);
+}
 
-	/* Succeeded: the compound statement. */
-	return block;
+/*
+ * Tells whether the first unclaimed OpenMP pragma of the current token is
+ * the section directive: 1 or 0.
+ */
+static int
+at_section_pragma(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	const struct fe_pragma *pragma;
+	int is_equal;
+
+	/* Without openmp no pragma is an OpenMP directive. */
+	if (ctx->options->openmp == 0)
+		return 0;
+
+	/* Looks for the first OpenMP pragma that no entry has processed. */
+	token = fe_peek(&ctx->lexer, 0);
+	for (pragma = token->pragmas; pragma != NULL; pragma = pragma->next) {
+		if (pragma->kind != FE_PRAGMA_OMP)
+			continue;
+
+		if (pragma->claimed != 0)
+			continue;
+
+		/* The directive name is the first token of the line. */
+		if (pragma->token_count == 0)
+			return 0;
+
+		if (pragma->tokens[0].kind != PP_TOKEN_IDENTIFIER)
+			return 0;
+
+		is_equal = strcmp(pragma->tokens[0].spelling, "section");
+		if (is_equal != 0)
+			return 0;
+
+		/* Succeeded: the next directive is a section. */
+		return 1;
+	}
+
+	/* No unclaimed OpenMP pragma. */
+	return 0;
 }
 
 /*
@@ -1020,9 +1164,18 @@ parse_label_body(
 	int is_close;
 	int is_label;
 	int is_attribute;
+	int is_pending;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
+
+	/* An OpenMP directive after the label is the label's statement in every standard; the C23 shortcut below would leave it to the block. */
+	is_pending = fe_omp_pending(ctx);
+	if (is_pending != 0) {
+		ctx->omp_statement_place = FE_OMP_AFTER_LABEL;
+		body = fe_parse_statement(ctx);
+		return body;
+	}
 
 	/* In a C23 block the label labels a null statement when a declaration, an attribute specifier sequence, a label or the end of the block follows. */
 	if (is_block_item != 0 && ctx->options->standard >= FE_STD_C23) {
@@ -1215,7 +1368,7 @@ skip_statement(
 			/* A brace that opens at the outermost level starts a nested block to be skipped whole. */
 			if (token->punct == FE_P_LBRACE) {
 				depth++;
-				fe_advance(&ctx->lexer);
+				fe_skip_token(&ctx->lexer);
 				continue;
 			}
 
@@ -1225,7 +1378,7 @@ skip_statement(
 					return;
 
 				depth--;
-				fe_advance(&ctx->lexer);
+				fe_skip_token(&ctx->lexer);
 				if (depth == 0)
 					return;
 
@@ -1234,12 +1387,12 @@ skip_statement(
 
 			/* A semicolon outside a nested block ends the statement. */
 			if (token->punct == FE_P_SEMICOLON && depth == 0) {
-				fe_advance(&ctx->lexer);
+				fe_skip_token(&ctx->lexer);
 				return;
 			}
 		}
 
-		fe_advance(&ctx->lexer);
+		fe_skip_token(&ctx->lexer);
 	}
 }
 
@@ -1374,6 +1527,9 @@ dump_stmt(
 		dump_stmt(stmt->body, depth + 1, out);
 		zc_buf_putc(out, ')');
 		break;
+	case FE_S_OMP:
+		fe_omp_dump(stmt->omp, out);
+		break;
 	default:
 		zc_buf_puts(out, "(unknown)");
 		break;
@@ -1412,12 +1568,28 @@ parse_block_item_c99(
 	int starts_declaration;
 	int is_label;
 	int is_semicolon;
+	int is_pending;
 	int at_attr;
 	int status;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 	errors_before = ctx->diag->error_count;
+
+	/* An OpenMP directive written before the item is an item of its own; a declarative directive or an error makes none. */
+	is_pending = fe_omp_pending(ctx);
+	if (is_pending != 0) {
+		item = fe_omp_parse_pragma(ctx, FE_OMP_AT_BLOCK_ITEM);
+		if (item != NULL)
+			*(struct fe_stmt **)zc_vec_push(items) = item;
+
+		/* Reports whether the directive had an error, which the block recovers from. */
+		if (ctx->diag->error_count != errors_before)
+			return -1;
+
+		/* Succeeded: the directive is read. */
+		return 0;
+	}
 
 	/*
 	 * A block item may start with an attribute specifier sequence, which belongs to
@@ -1880,7 +2052,7 @@ skip_for_header(
 
 			/* The parenthesis at the outermost level closes the header. */
 			if (token->punct == FE_P_RPAREN) {
-				fe_advance(&ctx->lexer);
+				fe_skip_token(&ctx->lexer);
 				if (depth == 0)
 					return;
 
@@ -1889,7 +2061,7 @@ skip_for_header(
 			}
 		}
 
-		fe_advance(&ctx->lexer);
+		fe_skip_token(&ctx->lexer);
 	}
 }
 
@@ -2199,20 +2371,4 @@ dump_optional(
 	}
 
 	fe_expr_dump(expr, out);
-}
-
-/*
- * Reads block items in a scope of their own up to '}', EOF or an
- * unclaimed "omp section" pragma, as an FE_S_COMPOUND.
- */
-struct fe_stmt *
-fe_parse_block_sequence(
-	struct fe_ctx *ctx,
-	const struct zc_loc *loc)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(loc);
-
-	ZC_STUB();
-	return NULL;
 }
