@@ -1249,6 +1249,66 @@ test_refs_forms(void)
 
 		fe_test_close(&scase.unit);
 	}
+
+	/* Expected from [C17] 6.8.5.1 and 6.8.4.2: a while statement reads its condition then its body; a switch statement reads its controlling expression then its body. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ while (a) b++; switch (x) { default: s = 1; } }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->refs.count, 4);
+			if (omp->refs.count == 4) {
+				CHECK(omp->refs.symbols[0] == local_symbol(scase.body, L_A));
+				CHECK(omp->refs.symbols[1] == local_symbol(scase.body, L_B));
+				CHECK(omp->refs.symbols[2] == local_symbol(scase.body, L_X));
+				CHECK(omp->refs.symbols[3] == local_symbol(scase.body, L_S));
+			}
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 10.5 and 17.2: both leaves of parallel masked refer to the variables of the block. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel masked\n{ a = b; }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			CHECK_U64(omp->refs.count, 0);
+			CHECK(omp->split_outer != NULL);
+			CHECK(omp->split_inner != NULL);
+			if (omp->split_outer != NULL)
+				check_refs(omp->split_outer, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), NULL);
+
+			if (omp->split_inner != NULL)
+				check_refs(omp->split_inner, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_B), NULL);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 11.1, 5.4.4 and 5.1.1: single refers to the original of its firstprivate first, then to the names of its block; the parallel around it refers to the same variables in the same order. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp single firstprivate(a)\n{ x = b; }\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL) {
+			check_refs(omp, 3, local_symbol(scase.body, L_A), local_symbol(scase.body, L_X), local_symbol(scase.body, L_B));
+			child = child_omp(omp, 0);
+			CHECK(child != NULL);
+			if (child != NULL)
+				check_refs(child, 3, local_symbol(scase.body, L_A), local_symbol(scase.body, L_X), local_symbol(scase.body, L_B));
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.5.8 and 5.1.1: the variable of the reduction clause of a construct inside is referred to. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{\n#pragma omp for reduction(+:s)\nfor (i = 0; i < 8; i++) g();\n}") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 1, local_symbol(scase.body, L_S), NULL, NULL);
+
+		fe_test_close(&scase.unit);
+	}
 }
 
 /*
