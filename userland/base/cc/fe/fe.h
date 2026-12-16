@@ -1177,6 +1177,7 @@ struct fe_function {
 	struct fe_symbol *symbol;
 	const struct fe_type *type;
 	struct fe_symbol **params;	/* the parameter objects, in order */
+	struct fe_expr **param_typeof_exprs;	/* same index as params: the operand of the typeof in a parameter's specifiers, evaluated on entry before that parameter's own sizes; NULL where there is none (the array itself is NULL for none at all) */
 	unsigned param_count;
 	struct zc_hash labels;		/* name -> struct fe_symbol * (FE_SYM_LABEL) */
 	struct fe_stmt *body;

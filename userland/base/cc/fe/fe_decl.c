@@ -113,6 +113,7 @@ struct fe_derive {
 	struct zc_loc star_loc;		/* FUNCTION with has_star_parameter: the first such [ */
 	struct fe_func_info *func;	/* FUNCTION */
 	struct fe_symbol **param_symbols;	/* FUNCTION in a definition: the parameter objects */
+	struct fe_expr **param_typeof_exprs;	/* FUNCTION in a definition: the typeof operand of each parameter's specifiers (NULL for none), same index as param_symbols */
 	const char **identifiers;	/* FUNCTION with an identifier list (old style) */
 	struct zc_loc *identifier_locs;
 	unsigned identifier_count;
@@ -250,7 +251,7 @@ static int parse_old_style_declarations(struct fe_ctx *ctx, struct fe_derive *de
 static int parse_static_assert(struct fe_ctx *ctx);
 static void skip_declaration(struct fe_ctx *ctx);
 static int parse_alignas(struct fe_ctx *ctx, struct fe_declspec *spec);
-static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx);
+static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx, struct fe_declspec *spec);
 static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
 static void skip_array_bracket(struct fe_ctx *ctx);
 static int in_parameter_list(struct fe_ctx *ctx);
@@ -259,7 +260,6 @@ static int declarator_find_star(const struct fe_declarator *declarator, struct z
 static const struct fe_type *apply_parameter_forms(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *type);
 static int check_vm_identifier(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct zc_loc *loc, const char *name, const struct fe_type *type, int at_file_scope, enum fe_linkage linkage);
 static void claim_vla_nodes(const struct fe_type *type, const struct fe_symbol *symbol);
-static void claim_parameter_vla_nodes(const struct fe_type *type, const struct fe_symbol *symbol);
 static void seal_vla_nodes(const struct fe_type *type);
 static void enter_vla_scope(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
@@ -1140,7 +1140,7 @@ parse_declspec(
 			/* _Atomic(type) names a type; the bare word is a qualifier. */
 			is_paren = token_is_punct(ctx, 1, FE_P_LPAREN);
 			if (is_paren != 0) {
-				type = parse_atomic_specifier(ctx);
+				type = parse_atomic_specifier(ctx, spec);
 				spec->named = type;
 				spec->has_type_word = 1;
 			} else {
@@ -3229,12 +3229,14 @@ parse_parameter_list(
 {
 	struct zc_vec params;
 	struct zc_vec symbols;
+	struct zc_vec typeofs;
 	struct fe_func_info *info;
 	struct fe_declspec spec;
 	struct fe_declarator *declarator;
 	struct fe_param entry;
 	struct fe_param *param_slot;
 	struct fe_symbol **symbol_slot;
+	struct fe_expr **typeof_slot;
 	struct fe_symbol *symbol;
 	struct fe_attrs param_attrs;
 	struct fe_attr_seq leading;
@@ -3301,6 +3303,7 @@ parse_parameter_list(
 	info->prototyped = 1;
 	zc_vec_init(&params, sizeof(struct fe_param));
 	zc_vec_init(&symbols, sizeof(struct fe_symbol *));
+	zc_vec_init(&typeofs, sizeof(struct fe_expr *));
 	failed = 0;
 	for (;;) {
 		/* A trailing ellipsis makes the function variadic. */
@@ -3409,7 +3412,7 @@ parse_parameter_list(
 
 				/* The sizes in the type of a parameter are those of its declaration. */
 				if (fe_type_is_variably_modified(type) != 0)
-					claim_parameter_vla_nodes(type, symbol);
+					claim_vla_nodes(type, symbol);
 			}
 		}
 
@@ -3425,6 +3428,10 @@ parse_parameter_list(
 		*param_slot = entry;
 		symbol_slot = zc_vec_push(&symbols);
 		*symbol_slot = symbol;
+
+		/* The operand of a typeof in the specifiers is kept with the parameter, to be evaluated on entry. */
+		typeof_slot = zc_vec_push(&typeofs);
+		*typeof_slot = spec.typeof_expr;
 
 		/* A comma goes on to the next parameter, the closing parenthesis ends the list. */
 		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
@@ -3450,10 +3457,13 @@ parse_parameter_list(
 		memcpy((void *)info->params, params.items, (size_t)count * sizeof(struct fe_param));
 		derive->param_symbols = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_symbol *), 8);
 		memcpy(derive->param_symbols, symbols.items, (size_t)count * sizeof(struct fe_symbol *));
+		derive->param_typeof_exprs = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_expr *), 8);
+		memcpy(derive->param_typeof_exprs, typeofs.items, (size_t)count * sizeof(struct fe_expr *));
 	}
 
 	zc_vec_free(&params);
 	zc_vec_free(&symbols);
+	zc_vec_free(&typeofs);
 
 	/* Reports whether the list was damaged. */
 	if (failed != 0)
@@ -4507,32 +4517,6 @@ claim_vla_nodes(
 }
 
 /*
- * Marks the variable length array nodes of the type of a parameter that no declaration owns as owned by it, borrowed ones too.
- *
- * The operand of a typeof in a parameter's specifiers is not evaluated
- * apart, so the parameter evaluates the sizes of the nodes it took.
- */
-static void
-claim_parameter_vla_nodes(
-	const struct fe_type *type,
-	const struct fe_symbol *symbol)
-{
-	const struct fe_type *current;
-	struct fe_type *node;
-
-	/* Follows the derivation down the parameter's type. */
-	current = type;
-	while (current != NULL) {
-		if (current->kind == FE_TY_ARRAY && current->is_vla != 0 && current->vla_owner == NULL) {
-			node = (struct fe_type *)current;
-			node->vla_owner = symbol;
-		}
-
-		current = current->base;
-	}
-}
-
-/*
  * Marks the variable length array nodes of the type that no declaration owns as borrowed, so that no declaration claims them.
  *
  * Procedure referenced: [C23] 6.7.3.6 (typeof of an expression has the type
@@ -5142,6 +5126,7 @@ parse_old_style_declarations(
 	struct fe_declspec spec;
 	struct fe_declarator *declarator;
 	struct fe_symbol **symbols;
+	struct fe_expr **typeofs;
 	struct fe_symbol *symbol;
 	struct fe_func_info *info;
 	struct fe_param *params;
@@ -5163,6 +5148,7 @@ parse_old_style_declarations(
 
 	count = derive->identifier_count;
 	symbols = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_symbol *), 8);
+	typeofs = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_expr *), 8);
 	failed = 0;
 
 	/* The declarations are read in a scope of their own, like the parameters of a prototype. */
@@ -5233,9 +5219,15 @@ parse_old_style_declarations(
 				symbol->defined = 1;
 				symbols[found] = symbol;
 
+				/* The first parameter a declaration names keeps the operand of the typeof in its specifiers, which is evaluated on entry once. */
+				if (spec.typeof_expr != NULL) {
+					typeofs[found] = spec.typeof_expr;
+					spec.typeof_expr = NULL;
+				}
+
 				/* The sizes in the type of a parameter are those of its declaration. */
 				if (fe_type_is_variably_modified(type) != 0)
-					claim_parameter_vla_nodes(type, symbol);
+					claim_vla_nodes(type, symbol);
 			}
 
 			/* A parameter has no initializer. */
@@ -5307,6 +5299,7 @@ parse_old_style_declarations(
 	info->params = params;
 	derive->func = info;
 	derive->param_symbols = symbols;
+	derive->param_typeof_exprs = typeofs;
 
 	/* Reports whether the declarations were damaged. */
 	if (failed != 0)
@@ -5567,8 +5560,10 @@ parse_alignas(
  */
 static const struct fe_type *
 parse_atomic_specifier(
-	struct fe_ctx *ctx)
+	struct fe_ctx *ctx,
+	struct fe_declspec *spec)
 {
+	struct fe_expr *typeof_expr;
 	const struct fe_type *type;
 	const struct fe_type *result;
 	struct zc_loc loc;
@@ -5592,7 +5587,7 @@ parse_atomic_specifier(
 		return ctx->basic[FE_TY_INT];
 	}
 
-	type = fe_parse_type_name(ctx);
+	type = parse_type_name(ctx, &typeof_expr);
 	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the atomic type specifier");
 	if (status == 0) {
 		skip_to_close_paren(ctx);
@@ -5616,6 +5611,10 @@ parse_atomic_specifier(
 	}
 
 	result = fe_type_atomic(ctx, type);
+
+	/* The operand of a typeof in the type name is evaluated with the declaration the specifier belongs to. */
+	if (typeof_expr != NULL)
+		spec->typeof_expr = typeof_expr;
 
 	/* Succeeded: the atomic type. */
 	return result;
@@ -6342,6 +6341,7 @@ function_new(
 	function->symbol = symbol;
 	function->type = type;
 	function->params = derive->param_symbols;
+	function->param_typeof_exprs = derive->param_typeof_exprs;
 	function->param_count = derive->func->param_count;
 
 	/* The tables the body parser fills as it meets labels and switch statements. */

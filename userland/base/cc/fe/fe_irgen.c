@@ -121,7 +121,8 @@ static int gen_vla_declaration(struct fe_irgen *gen, struct fe_symbol *symbol, i
 static void gen_zero_bytes(struct fe_irgen *gen, struct ir_operand base, struct ir_operand size);
 static int gen_vla_sizeof(struct fe_irgen *gen, const struct fe_type *type, struct fe_value *value);
 static void gen_vla_scope_exit(struct fe_irgen *gen, ir_vreg saved_stack);
-static int gen_vla_evaluate(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner);
+static int gen_vla_evaluate(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner, int with_borrowed);
+static int gen_parameter_typeof(struct fe_irgen *gen, unsigned index);
 static int vla_type_size(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner, int evaluate, struct ir_operand *size);
 static int vla_node_size(struct fe_irgen *gen, const struct fe_type *node, const struct fe_symbol *owner, int evaluate, struct ir_operand *size);
 static int vla_read_size(struct fe_irgen *gen, const struct fe_type *node, struct ir_operand *size);
@@ -2275,7 +2276,7 @@ gen_convert(
 	if (expr->kind == FE_E_CAST) {
 		is_variable = fe_type_is_variably_modified(expr->type);
 		if (is_variable != 0) {
-			status = gen_vla_evaluate(gen, expr->type, NULL);
+			status = gen_vla_evaluate(gen, expr->type, NULL, 1);
 			if (status != 0)
 				return -1;
 		}
@@ -3553,6 +3554,34 @@ gen_expression_statement(
 	return 0;
 }
 
+/*
+ * Evaluates the operand of the typeof in the specifiers of a parameter, when it has one, and keeps nothing of its value.
+ *
+ * Procedure referenced: [C23] 6.9.2p11 (the typeof operators used in the
+ * declarations of the parameters are evaluated on entry), 6.7.3.6p4 (the
+ * operand is evaluated when its type is variably modified).
+ */
+static int
+gen_parameter_typeof(
+	struct fe_irgen *gen,
+	unsigned index)
+{
+	const struct fe_function *function;
+	struct fe_value discarded;
+	int status;
+
+	function = gen->function;
+	if (function->param_typeof_exprs == NULL || function->param_typeof_exprs[index] == NULL)
+		return 0;
+
+	status = fe_irgen_expr(gen, function->param_typeof_exprs[index], &discarded);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the operand is evaluated. */
+	return 0;
+}
+
 /* Copies the parameters into slots at the entry of a function. */
 static int
 gen_function_entry(
@@ -3619,9 +3648,13 @@ gen_function_entry(
 		 * each variably modified parameter are evaluated on entry).
 		 */
 		if (object == NULL) {
+			status = gen_parameter_typeof(gen, index);
+			if (status != 0)
+				return -1;
+
 			is_variable = fe_type_is_variably_modified(parameter_type);
 			if (is_variable != 0) {
-				status = gen_vla_evaluate(gen, parameter_type, NULL);
+				status = gen_vla_evaluate(gen, parameter_type, NULL, 0);
 				if (status != 0)
 					return -1;
 			}
@@ -3643,10 +3676,21 @@ gen_function_entry(
 		set_address(&target, address, object_ir, 0, align, is_volatile);
 		emit_store(gen, &target, target.type, converted);
 
+		/*
+		 * The operand of a typeof in the specifiers is evaluated before the
+		 * sizes of the declarator, whether or not the adjusted type is
+		 * variably modified.
+		 *
+		 * Procedure referenced: [C23] 6.9.2p11, 6.7.3.6p4.
+		 */
+		status = gen_parameter_typeof(gen, index);
+		if (status != 0)
+			return -1;
+
 		/* The sizes in a parameter's type are taken when the function is entered, in parameter order (C99 6.9.1p10). */
 		is_variable = fe_type_is_variably_modified(object_type);
 		if (is_variable != 0) {
-			status = gen_vla_evaluate(gen, object_type, object);
+			status = gen_vla_evaluate(gen, object_type, object, 0);
 			if (status != 0)
 				return -1;
 		}
@@ -4602,7 +4646,7 @@ gen_vla_declaration(
 	*saved_slot = saved_stack;
 
 	/* A typedef, an object and a parameter own the sizes their declarators wrote; the others are read. */
-	status = gen_vla_evaluate(gen, symbol->type, symbol);
+	status = gen_vla_evaluate(gen, symbol->type, symbol, 0);
 	if (status != 0)
 		return -1;
 
@@ -4796,13 +4840,17 @@ vla_element_align(
  * owner is the typedef, object or parameter whose declaration is evaluated,
  * or NULL for a type name in an expression: the nodes marked as the owner's
  * are evaluated and every other node is left to the declaration that owns
- * it.
+ * it.  A node that an expression's type borrowed has no owner; it is
+ * evaluated here only when with_borrowed is set, since the operand that made
+ * the type evaluated it already, except in a type name inside an expression,
+ * whose operand nobody else evaluates.
  */
 static int
 gen_vla_evaluate(
 	struct fe_irgen *gen,
 	const struct fe_type *type,
-	const struct fe_symbol *owner)
+	const struct fe_symbol *owner,
+	int with_borrowed)
 {
 	const struct fe_type *current;
 	struct ir_operand size;
@@ -4813,7 +4861,7 @@ gen_vla_evaluate(
 	while (current != NULL) {
 		if (current->kind == FE_TY_ARRAY) {
 			/* An array node of this declaration evaluates itself and the array nodes below it. */
-			if (current->is_vla != 0 && current->vla_owner == owner) {
+			if (current->is_vla != 0 && current->vla_owner == owner && (with_borrowed != 0 || current->vla_borrowed == 0)) {
 				status = vla_node_size(gen, current, owner, 1, &size);
 				if (status != 0)
 					return -1;
@@ -5096,7 +5144,7 @@ gen_sizeof_vla(
 		type = expr->left->type;
 	} else {
 		type = expr->type_operand;
-		status = gen_vla_evaluate(gen, type, NULL);
+		status = gen_vla_evaluate(gen, type, NULL, 1);
 		if (status != 0)
 			return -1;
 	}
