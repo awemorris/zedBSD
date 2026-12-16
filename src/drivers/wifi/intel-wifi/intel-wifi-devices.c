@@ -2119,6 +2119,39 @@ drv_intel_wifi_device_radio_width_limit(
 }
 
 /*
+ * Reports whether an error-table address of a family is one the driver reads:
+ * 1 when it is, 0 when not.
+ *
+ * The AX210 family and the generations before it keep the table at or above
+ * 0x400000; the Bz and Sc families place it at a lower address (an LMAC table
+ * at 0x2f74a0 is valid there), so for them any aligned nonzero address is
+ * read.  An address that is not a multiple of 4 is never read.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/dump.c (the error table is read from
+ * the address the ALIVE gave, without a lower bound; a multiple of 4 and
+ * nonzero are the only requirements).
+ */
+int
+drv_intel_wifi_error_log_address_valid(
+	uint8_t family,
+	uint32_t address)
+{
+	/* Refuses an address that is zero or not a multiple of 4. */
+	if (address == 0U || (address & 3U) != 0U)
+		return 0;
+
+	/* Reads any other address of the Bz and Sc families. */
+	if (family == INTEL_WIFI_FAMILY_BZ || family == INTEL_WIFI_FAMILY_SC)
+		return 1;
+
+	/* Succeeded when the table lies at or above 0x400000. */
+	if (address >= INTEL_WIFI_ERROR_LOG_MIN_ADDRESS)
+		return 1;
+	return 0;
+}
+
+/*
  * Reports whether a row takes a subsystem device number: 1 when it does, 0
  * when not.
  *

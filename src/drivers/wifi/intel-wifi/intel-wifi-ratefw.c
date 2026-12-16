@@ -423,6 +423,39 @@ drv_intel_wifi_ratefw_config_from_link(
 }
 
 /*
+ * Names the layout of the image to a built configuration: the layout the
+ * image lists, and under layout 6 the PHY context of the station's link.
+ */
+int
+drv_intel_wifi_ratefw_config_layout_set(
+	const struct intel_wifi_fw_api *api,
+	uint8_t phy_id,
+	struct intel_wifi_ratefw_config *config)
+{
+	uint8_t layout;
+
+	/* Refuses missing arguments. */
+	if (api == NULL || config == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Names the layout; 0 is layout 4. */
+	layout = api->ratefw_config_layout;
+	if (layout == 0U)
+		layout = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
+	if (layout != INTEL_WIFI_RATEFW_CONFIG_LAYOUT &&
+	    layout != INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT) {
+		return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	}
+
+	/* Succeeded: only layout 6 carries the PHY context. */
+	config->layout = layout;
+	config->phy_id = 0U;
+	if (layout == INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT)
+		config->phy_id = phy_id;
+	return INTEL_WIFI_RATEFW_OK;
+}
+
+/*
  * Encodes a configuration into a command payload.
  *
  * The layout is the configuration's layout (0 is read as layout 4): layout 4
