@@ -66,7 +66,7 @@ KERN_SOURCES += \
 	src/hal/x86_64/int-class.c \
 	src/hal/x86_64/int.c \
 	src/hal/x86_64/irq.c \
-	src/hal/x86_64/nmi-policy.c \
+	src/hal/x86/nmi-policy.c \
 	src/hal/x86_64/nmi.c \
 	src/hal/x86_64/msi-source.c \
 	src/hal/x86_64/task.c \

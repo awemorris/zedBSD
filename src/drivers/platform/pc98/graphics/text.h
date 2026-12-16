@@ -26,6 +26,7 @@ void drv_pc98_text_init(void);
 int drv_pc98_text_ready(void);
 void drv_pc98_text_get_size(unsigned *columns, unsigned *rows);
 void drv_pc98_text_putc(int character);
+void drv_pc98_text_putc_try(int character);
 void drv_pc98_text_write(unsigned row, unsigned column, uint8_t attribute,
 			 const char *utf8);
 void drv_pc98_text_clear(void);

@@ -35,7 +35,7 @@
 #include "bsp.h"
 #include "defs.h"
 #include "nmi.h"
-#include "nmi-policy.h"
+#include "../x86/nmi-policy.h"
 #include "smp.h"
 
 /*
@@ -45,7 +45,7 @@
  * that CPU's reporting path, so nothing is shared between CPUs.  It lives
  * as long as the kernel; zero means empty.
  */
-static struct amd64_nmi_slot nmi_slots[AMD64_SMP_MAX_CPUS];
+static struct x86_nmi_slot nmi_slots[AMD64_SMP_MAX_CPUS];
 
 /*
  * How many records each CPU's reporting path has taken, which decides how
@@ -60,8 +60,8 @@ void
 amd64_nmi_handle(
 	struct amd64_interrupt_frame *frame)
 {
-	struct amd64_nmi_record record;
-	enum amd64_nmi_action action;
+	struct x86_nmi_record record;
+	enum x86_nmi_action action;
 	hal_cpu_id_t cpu;
 	uint8_t reason;
 	int stop;
@@ -80,17 +80,17 @@ amd64_nmi_handle(
 	}
 
 	/* Decides what this NMI means; the ring it hit is not part of that. */
-	action = amd64_nmi_action(stop, reason);
+	action = x86_nmi_action(stop, reason);
 
 	/* Halts this CPU for a panic stop. */
-	if (action == AMD64_NMI_ACTION_PARK)
+	if (action == X86_NMI_ACTION_PARK)
 		hal_cpu_park();
 
 	/* Identifies the CPU for the report and the note. */
 	cpu = hal_cpu_current();
 
 	/* Stops the machine for a chipset error, saying where it hit. */
-	if (action == AMD64_NMI_ACTION_FATAL) {
+	if (action == X86_NMI_ACTION_FATAL) {
 		/* Bounds the console waits of the report (BUG-887). */
 		pcat_cons_output_fatal();
 		hal_printf("amd64 NMI cpu=%u reason=%02X rip=%08X:%08X cs=%04X\n",
@@ -115,7 +115,7 @@ amd64_nmi_handle(
 	record.reason = (uint32_t)reason;
 	record.rip = frame->rip;
 	record.cs = frame->cs;
-	amd64_nmi_note(&nmi_slots[cpu], &record);
+	x86_nmi_note(&nmi_slots[cpu], &record);
 }
 
 /*
@@ -124,7 +124,7 @@ amd64_nmi_handle(
 void
 amd64_nmi_report(void)
 {
-	struct amd64_nmi_record record;
+	struct x86_nmi_record record;
 	hal_cpu_id_t cpu;
 	uint32_t count;
 	uint32_t number;
@@ -139,12 +139,12 @@ amd64_nmi_report(void)
 	/* Looks for a note; most interrupts find none and leave at once. */
 	taken = 0;
 	if (cpu < AMD64_SMP_MAX_CPUS)
-		taken = amd64_nmi_take(&nmi_slots[cpu], &record, &count);
+		taken = x86_nmi_take(&nmi_slots[cpu], &record, &count);
 	if (taken) {
 		/* Counts the report and asks whether this one is printed. */
 		nmi_reports[cpu]++;
 		number = nmi_reports[cpu];
-		wanted = amd64_nmi_report_wanted(number);
+		wanted = x86_nmi_report_wanted(number);
 
 		/* Prints the first reports and then one in a while; count is every NMI so far. */
 		if (wanted) {

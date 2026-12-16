@@ -89,7 +89,15 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   HAL's characters: every character goes into a line of its CPU (no lock is
   waited for, so it works from a fault or a non-maskable interrupt), and the
   complete line reaches the log buffer, whether the log is quiet or not. The
-  screen shows the character unless the log is quiet. The kernel's own records
+  screen shows the character unless the log is quiet, drawn by a second routine
+  of the console that the console publishes for the HAL's characters (a console
+  without one draws them with its first routine): it never waits for a lock this
+  CPU holds, waits for another CPU's for a bounded time only (tens of
+  milliseconds), and wakes no observer, so the character is not drawn when this CPU
+  was inside the console when the fault or NMI came in, or when another CPU kept the
+  console for the whole wait. The ring always has the character; on the PC/AT the
+  serial line has it too, and a loud log does not send it to the debug port.
+  The kernel's own records
   and text that is not the HAL's (a fatal stop's text, a terminal's output with
   no screen) draw through the same routine without being recorded again.
   On the PC/AT, what the early console printed before the handover is kept in a
@@ -129,13 +137,16 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
 - **System Traps**: Hardware exceptions (page faults, division by zero, invalid
   opcodes) and system calls enter through assembly entrypoints (`trap.S`) and
   dispatch to `kernel_syscall()`, `kernel_user_fault()`, or `kernel_system_fault()`.
-- **Non-maskable interrupts (x86_64)**: An NMI is a report about the machine, not
+- **Non-maskable interrupts (x86_64 and i386)**: An NMI is a report about the machine, not
   an exception of the code it interrupted, so it never reaches the kernel's fault
   callbacks and a process never receives a signal for it, whether it interrupted
   ring 3 or ring 0. It has its own path (`nmi.c`, with the decisions in
   `nmi-policy.c`) on a per-CPU stack, with further NMIs blocked until it returns by
   `iretq`, and that path does not enable interrupts, take a lock, sleep or switch
-  threads. A stop request from a panicking CPU parks the CPU that takes it, unless
+  threads, except that the text of a fatal NMI is printed through the HAL's console
+  (see "Early Console" in section 2.1): the characters reach the screen
+  by the console's try form, which is skipped when this CPU is inside the console,
+  while the log's ring always keeps the text (and on the PC/AT the serial line). A stop request from a panicking CPU parks the CPU that takes it, unless
   that CPU is the one that sent it (see
   [Fatal stops](#28-fatal-stops-and-kernel_fatal_handler)). A system-error or
   I/O-channel-check latch in system control port B is fatal, because memory or a bus
@@ -147,8 +158,12 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   `amd64.nmi-test=SECONDS,ROUNDS` sends such NMIs to itself on a schedule, to check
   this path on real hardware. The NMI path only counts the NMIs it receives, with
   atomic additions; the test hook writes its lines to the kernel log directly from the
-  scheduler tick (an exception to the layering, present in test builds only). The other architectures have no NMI that the kernel
-  uses.
+  scheduler tick (an exception to the layering, present in test builds only).
+  The i386 HAL has the same path (`i386/nmi.c`, with the same `nmi-policy.c`), minus
+  the stop request, which i386 sends as an ordinary vector, and the test hook; its
+  report reads `i386: NMI cpu=... count=...`. The PC/AT board reads port B as above;
+  the PC-98 has no status to read, so there every NMI is fatal. The other
+  architectures have no NMI that the kernel uses.
 
 ### 2.4 Virtual Memory and Address Spaces (`hal_space_*`)
 

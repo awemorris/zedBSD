@@ -36,16 +36,25 @@ kern_log_quiet(void);
  * kernel can write to the console without recording a second time.  It is
  * called from interrupt context and from a fatal stop, so it must not sleep
  * and must take only interrupt-safe locks.
+ *
+ * The characters the HAL prints may also come from an NMI, or from a fault
+ * that came in while this CPU was inside the console, so they are drawn by a
+ * second routine of the console that never waits for a lock this CPU holds
+ * (a console without one is drawn by its first routine, as before).
  */
 typedef void (*kern_log_console_fn)(int character);
 
 /*
  * Publishes the routine that draws the kernel's console, and makes the HAL
  * print through the log from now on.  Ignores a missing routine.
+ *
+ * draw_hal draws the characters the HAL prints (see above), or is NULL when
+ * the console draws them with draw.
  */
 void
 kern_log_console_publish(
-	kern_log_console_fn draw);
+	kern_log_console_fn draw,
+	kern_log_console_fn draw_hal);
 
 /*
  * Reports the published routine, or NULL while the HAL's early console is
@@ -112,8 +121,10 @@ kern_log_console_putc(
  * Takes one character that the HAL prints (the published kernel_putc).
  *
  * The character is put into a line of its CPU, which reaches the ring when
- * it is complete; it is drawn too, unless the log is quiet.  It takes no
- * lock and waits for none, so it can run in any context the HAL prints in.
+ * it is complete; it is drawn too, unless the log is quiet.  The log takes
+ * no lock and waits for none, and the drawing is the console's routine for
+ * the HAL's characters, which does not wait for a lock this CPU holds, so
+ * it can run in any context the HAL prints in, also an NMI.
  */
 void
 kern_log_hal_putc(

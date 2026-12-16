@@ -169,6 +169,40 @@ kern_text_kernel_putc(
 }
 
 /*
+ * Draws one character the HAL printed on the console.
+ *
+ * This is the routine the log draws the HAL's characters with
+ * (kern_log_console_publish()).  The HAL prints from an NMI or from a fault
+ * that came in while this CPU was inside the console, so a backend that has
+ * putc_try draws through it: no lock this CPU holds is taken again, and no
+ * observer is woken (the next record of the kernel brings the screen up to
+ * date).  A backend without it is drawn through putc.
+ */
+void
+kern_text_kernel_putc_try(
+	int character)
+{
+	const struct kern_text_ops *table;
+	int drawn;
+
+	/* Discards output until a display is published. */
+	table = ops();
+	if (table == NULL)
+		return;
+
+	/* A backend without the try form draws as the log's own records do. */
+	if (table->putc_try == NULL) {
+		kern_text_putc(character);
+		return;
+	}
+
+	/* Publishes the drawn character to snapshot consumers without waking them. */
+	drawn = table->putc_try(character);
+	if (drawn)
+		__atomic_add_fetch(&text_generation, 1U, __ATOMIC_RELEASE);
+}
+
+/*
  * Shows a console kept off the screen, and makes the log loud again.
  */
 void

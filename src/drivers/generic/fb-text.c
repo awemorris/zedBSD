@@ -63,6 +63,18 @@
 /* How many times a fatal stop tries text_lock before it draws without it. */
 #define TEXT_FATAL_LOCK_SPINS	50000000U
 
+/*
+ * How many times a character the HAL printed tries text_lock, held by
+ * another CPU, before it is left off the screen: a tenth of what a fatal
+ * stop tries, which is tens of milliseconds, so that a redraw or a scroll
+ * of the screen that another CPU is in the middle of does not cost the HAL
+ * its text.
+ */
+#define TEXT_TRY_LOCK_SPINS	5000000U
+
+/* What text_try_lock() reports when this CPU holds text_lock itself. */
+#define TEXT_TRY_SELF		(-1)
+
 static void text_get_size(unsigned *columns, unsigned *rows);
 static void text_putc(int character);
 static void text_write(unsigned row, unsigned column, uint8_t attribute, const char *utf8);
@@ -75,6 +87,8 @@ static void text_suspend(void);
 static void text_resume(void);
 static void text_reveal_fatal(void);
 static void text_putc_fatal(int character);
+static int text_try_lock(int character);
+static int text_putc_try(int character);
 static int text_end(const struct kern_text_range *ranges, unsigned count);
 static int text_restart(const struct kern_boot_framebuffer *surface);
 
@@ -95,6 +109,7 @@ static const struct kern_text_ops fb_text_ops = {
 	.resume = text_resume,
 	.reveal_fatal = text_reveal_fatal,
 	.putc_fatal = text_putc_fatal,
+	.putc_try = text_putc_try,
 	.end = text_end,
 	.restart = text_restart
 };
@@ -127,6 +142,14 @@ static int text_published;
  * by the stopping processor with interrupts disabled.
  */
 static int text_fatal_lockless;
+
+/*
+ * Whether a character the HAL printed found text_lock kept by another
+ * processor for too long: the characters after it are left off the screen,
+ * apart from the end of a line, which tries again.  Read and written
+ * atomically.
+ */
+static int text_try_skip;
 
 /*
  * The grid as it should look: one word per cell, the attribute in the high
@@ -284,7 +307,7 @@ drv_fb_text_init(
 	published = kern_log_console_current();
 	if (published == NULL) {
 		__atomic_store_n(&text_published, 1, __ATOMIC_RELEASE);
-		kern_log_console_publish(kern_text_kernel_putc);
+		kern_log_console_publish(kern_text_kernel_putc, kern_text_kernel_putc_try);
 	}
 }
 
@@ -645,6 +668,106 @@ text_putc_fatal(
 }
 
 /*
+ * Takes text_lock for a character the HAL printed, for a bounded time.
+ *
+ * Reports 1 with the lock taken, TEXT_TRY_SELF when this processor holds it (an
+ * NMI or a fault came in inside a console write, and taking it again would
+ * trap), or 0 when another processor held it for TEXT_TRY_LOCK_SPINS tries.  The
+ * last case makes the characters that follow, up to the end of the line,
+ * skip the lock too, whichever processor prints them: the mark is one for the
+ * whole driver, so one processor's time-out costs the other processors' lines too
+ * (the end of a line tries again, and a take clears the mark).  The owner is
+ * checked before spin_trylock(), with an acquire load of owner_valid before
+ * owner_cpu as spin_trylock() does.  Interrupts are already disabled.
+ */
+static int
+text_try_lock(
+	int character)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+	int skip;
+
+	/* A lock found kept too long is not waited for again before the line ends. */
+	skip = __atomic_load_n(&text_try_skip, __ATOMIC_RELAXED);
+	if (skip && character != '\n')
+		return 0;
+
+	/* Tries for a bounded time. */
+	cpu = kern_cpu_current();
+	for (spins = 0; spins < TEXT_TRY_LOCK_SPINS; spins++) {
+		/* This processor is inside a console write: the character is left off the screen. */
+		held = atomic_load_acquire(&text_lock.held);
+		if (held != 0) {
+			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
+			if (owner_valid && text_lock.owner_cpu == cpu)
+				return TEXT_TRY_SELF;
+		}
+
+		/* Takes the lock when it is free. */
+		if (spin_trylock(&text_lock)) {
+			__atomic_store_n(&text_try_skip, 0, __ATOMIC_RELAXED);
+			return 1;
+		}
+
+		/* Lets the holder's release be seen on the next try. */
+		atomic_spin_hint();
+	}
+
+	/* Another processor keeps the lock: the rest of the line is left off the screen. */
+	__atomic_store_n(&text_try_skip, 1, __ATOMIC_RELAXED);
+	return 0;
+}
+
+/*
+ * Writes one character the HAL printed to the serial line and the grid, when
+ * the lock allows.
+ *
+ * The HAL prints from an NMI or a fault too, which may have come in while
+ * this processor was inside a console write: text_lock is then not taken
+ * again, and another processor's hold is waited for a bounded time only.
+ * A character that is not written here is in the log, and goes to the
+ * serial line too when this processor was the one inside the console.  No
+ * observer is woken.  Interrupts are already disabled.
+ */
+static int
+text_putc_try(
+	int character)
+{
+	int locked;
+	int published;
+
+	/* Before the console takes the kernel's characters over, the hardware layer shows them. */
+	published = __atomic_load_n(&text_published, __ATOMIC_ACQUIRE);
+	if (!published)
+		return 0;
+
+	/*
+	 * This processor is inside a console write: the character goes to the
+	 * serial line without the lock, as a panic report's does, and is left
+	 * off the grid.
+	 */
+	locked = text_try_lock(character);
+	if (locked == TEXT_TRY_SELF) {
+		if (text_board != NULL && text_board->serial_write != NULL)
+			text_board->serial_write(character);
+		return 0;
+	}
+
+	/* Leaves the character out when another processor keeps text_lock. */
+	if (!locked)
+		return 0;
+
+	putc_locked(character);
+	spin_unlock(&text_lock);
+
+	/* Succeeded: the character is written. */
+	return 1;
+}
+
+/*
  * Ends the console's use of the screen: the grid is not drawn until a
  * restart (it still follows the characters, which still reach the serial
  * line), the kernel's characters are taken over from the hardware layer's
@@ -686,7 +809,7 @@ text_end(
 	published = kern_log_console_current();
 	if (published == NULL) {
 		__atomic_store_n(&text_published, 1, __ATOMIC_RELEASE);
-		kern_log_console_publish(kern_text_kernel_putc);
+		kern_log_console_publish(kern_text_kernel_putc, kern_text_kernel_putc_try);
 	} else if (published != kern_text_kernel_putc) {
 		foreign = 1;
 	}

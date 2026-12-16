@@ -21,6 +21,8 @@
  * the screen and give it back without losing what was on it.
  */
 
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/cpu.h>
 #include <drivers/kapi/device-io.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/lock.h>
@@ -56,6 +58,18 @@
 #define TEXT_ATTRIBUTE_VRAM_WORDS \
 	((volatile uint16_t *)(uintptr_t)(PC98_STRAIGHT_MAP_BASE + \
 	    TEXT_VRAM_PHYSICAL + 0x00002000U))
+
+/*
+ * How many times a character the HAL printed tries text_lock, held by
+ * another CPU, before it is left off the screen: a tenth of what a fatal
+ * stop tries, which is tens of milliseconds, so that a redraw or a scroll
+ * of the screen that another CPU is in the middle of does not cost the HAL
+ * its text.
+ */
+#define TEXT_TRY_LOCK_SPINS	5000000U
+
+/* What text_try_lock() reports when this CPU holds text_lock itself. */
+#define TEXT_TRY_SELF		(-1)
 
 #define TEXT_COLUMNS		80U
 #define TEXT_ROWS		25U
@@ -101,6 +115,13 @@ static int text_cursor_visible = 1;
 static int text_ready;
 
 /*
+ * Whether a character the HAL printed found text_lock kept by another CPU
+ * for too long: the characters after it are left off the screen, apart from
+ * the end of a line, which tries again.  Read and written atomically.
+ */
+static int text_try_skip;
+
+/*
  * The UTF-8 sequence that single-byte writes have begun, held under
  * text_lock: the scalar so far, the continuation bytes still expected,
  * and the smallest scalar the sequence's length may encode.
@@ -126,6 +147,7 @@ static void scroll_locked(void);
 static void move_vram_words(volatile uint16_t *destination, volatile const uint16_t *source, unsigned count);
 static void newline_locked(void);
 static void putc_locked(int character);
+static int text_try_lock(int character);
 static void put_byte_locked(int byte);
 static void put_code_locked(uint16_t code, unsigned width, uint8_t attribute);
 static uint32_t utf8_codepoint(const char **input, const char *end);
@@ -217,6 +239,86 @@ drv_pc98_text_putc(
 	irq = spin_lock_irqsave(&text_lock);
 	put_byte_locked(character & 0xff);
 	spin_unlock_irqrestore(&text_lock, irq);
+}
+
+/*
+ * Takes text_lock for a character the HAL printed, for a bounded time.
+ *
+ * Reports 1 with the lock taken, TEXT_TRY_SELF when this CPU holds it (an
+ * NMI or a fault came in inside a console write, and taking it again would
+ * trap), or 0 when another CPU held it for TEXT_TRY_LOCK_SPINS tries.  The
+ * last case makes the characters that follow, up to the end of the line,
+ * skip the lock too, whichever CPU prints them: the mark is one for the
+ * whole driver, so one CPU's time-out costs the other CPUs' lines too
+ * (the end of a line tries again, and a take clears the mark).  The owner is
+ * checked before spin_trylock(), with an acquire load of owner_valid before
+ * owner_cpu as spin_trylock() does.  Interrupts are already disabled.
+ */
+static int
+text_try_lock(
+	int character)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+	int skip;
+
+	/* A lock found kept too long is not waited for again before the line ends. */
+	skip = __atomic_load_n(&text_try_skip, __ATOMIC_RELAXED);
+	if (skip && character != '\n')
+		return 0;
+
+	/* Tries for a bounded time. */
+	cpu = kern_cpu_current();
+	for (spins = 0; spins < TEXT_TRY_LOCK_SPINS; spins++) {
+		/* This CPU is inside a console write: the character is left off the screen. */
+		held = atomic_load_acquire(&text_lock.held);
+		if (held != 0) {
+			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
+			if (owner_valid && text_lock.owner_cpu == cpu)
+				return TEXT_TRY_SELF;
+		}
+
+		/* Takes the lock when it is free. */
+		if (spin_trylock(&text_lock)) {
+			__atomic_store_n(&text_try_skip, 0, __ATOMIC_RELAXED);
+			return 1;
+		}
+
+		/* Lets the holder's release be seen on the next try. */
+		atomic_spin_hint();
+	}
+
+	/* Another CPU keeps the lock: the rest of the line is left off the screen. */
+	__atomic_store_n(&text_try_skip, 1, __ATOMIC_RELAXED);
+	return 0;
+}
+
+/*
+ * Writes one character the HAL printed at the cursor, when the lock allows.
+ *
+ * The HAL prints from an NMI or a fault too, which may have come in while
+ * this CPU was inside a console write: text_lock is then not taken again,
+ * and another CPU's hold is waited for a bounded time only.  A character
+ * that is not drawn is in the log.  Interrupts are already disabled.
+ */
+void
+drv_pc98_text_putc_try(
+	int character)
+{
+	int locked;
+
+	/* Leaves the character out when text_lock cannot be taken. */
+	locked = text_try_lock(character);
+	if (locked != 1)
+		return;
+
+	put_byte_locked(character & 0xff);
+	spin_unlock(&text_lock);
+
+	/* Succeeded: the character is drawn, or left to the log. */
+	return;
 }
 
 /*
@@ -449,7 +551,7 @@ drv_pc98_text_end(
 	foreign = 0;
 	published = kern_log_console_current();
 	if (published == NULL) {
-		kern_log_console_publish(drv_pc98_text_putc);
+		kern_log_console_publish(drv_pc98_text_putc, drv_pc98_text_putc_try);
 	} else if (published != drv_pc98_text_putc) {
 		foreign = 1;
 	}

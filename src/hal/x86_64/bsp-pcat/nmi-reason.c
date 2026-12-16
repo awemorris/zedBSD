@@ -14,7 +14,7 @@
 #include <hal/hal.h>
 #include "../asm.h"
 #include "../bsp.h"
-#include "../nmi-policy.h"
+#include "../../x86/nmi-policy.h"
 
 /* System control port B, which holds the SERR# and IOCHK# NMI latches. */
 #define PORT_B 0x61U
@@ -41,12 +41,12 @@ void
 amd64_bsp_nmi_reason_clear(
 	uint8_t reason)
 {
-	uint8_t values[AMD64_NMI_CLEAR_MAX];
+	uint8_t values[X86_NMI_CLEAR_MAX];
 	unsigned count;
 	unsigned index;
 
 	/* Asks the policy for the writes that clear the latches. */
-	amd64_nmi_reason_clear(reason, values, &count);
+	x86_nmi_reason_clear(reason, values, &count);
 
 	/* Writes them in order: each latch's clear bit up, then down again. */
 	for (index = 0; index < count; index++)

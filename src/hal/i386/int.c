@@ -16,6 +16,7 @@
 #include "asm.h"
 #include "int.h"
 #include "irq.h"
+#include "nmi.h"
 #include "pic.h"
 #include "space.h"
 #include "task.h"
@@ -112,6 +113,16 @@ int_handler(
 	int_num = fp->int_num;
 	user_interrupt = 0;
 
+	/*
+	 * An NMI has its own path whichever ring it hit.  It is not an
+	 * exception of the interrupted program: no signal, no user frame, no
+	 * user-return work, and the frame goes back by IRET as it came.
+	 */
+	if (int_num == INT_NMI) {
+		i386_nmi_handle(fp);
+		return;
+	}
+
 	/* Recognizes asynchronous interrupts which can return to user mode. */
 	if ((fp->cs & 3U) == 3U) {
 		user_interrupt = is_asynchronous_interrupt(int_num);
@@ -173,6 +184,16 @@ int_handler(
 		handle_fault(fp);
 		is_handled = 1;
 	}
+
+	/*
+	 * Prints an NMI this CPU noted since its last report.  The NMI path
+	 * only notes, because it cannot print; an ordinary interrupt, which
+	 * runs with interrupts off here, reports it.
+	 */
+	if (int_num == INT_CPU_NOTIFY ||
+	    int_num == INT_CPU_TLB ||
+	    (int_num >= INT_IRQ_BASE && int_num <= INT_IRQ_BASE + IRQ_MAX))
+		i386_nmi_report();
 
 	/* Rejects every vector outside the installed dispatch classes. */
 	if (!is_handled) {
@@ -292,8 +313,13 @@ handle_fault(
 	int cause;
 	int mode;
 
-	/* Captures the processor fault number. */
+	/*
+	 * Refuses the NMI, which has its own path and must never be given to
+	 * a process or to the kernel's fault callbacks.
+	 */
 	int_num = fp->int_num;
+	if (int_num == INT_NMI)
+		HAL_FATAL("i386 NMI reached the fault path");
 
 	/* Captures CR2 and the access mode only for a page fault. */
 	fault_address = 0;

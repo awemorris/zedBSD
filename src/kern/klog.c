@@ -99,6 +99,13 @@ static volatile int klog_quiet;
 static kern_log_console_fn klog_console_draw;
 
 /*
+ * The routine that draws the characters the HAL prints, or NULL when the
+ * console draws them with klog_console_draw.  It may run in an NMI, so it
+ * never waits for a lock this CPU holds.  Read without the lock.
+ */
+static kern_log_console_fn klog_console_draw_hal;
+
+/*
  * The lines the HAL printed that wait for the ring, the line each CPU is
  * putting together (one for its own text, one for a fault or an interrupt
  * that comes in the middle of it), and how deep each CPU is in this.
@@ -458,14 +465,16 @@ kern_log_write_unblocked(
  */
 void
 kern_log_console_publish(
-	kern_log_console_fn draw)
+	kern_log_console_fn draw,
+	kern_log_console_fn draw_hal)
 {
 	/* Ignores a missing routine. */
 	if (draw == NULL)
 		return;
 
-	/* The routine is visible before the HAL starts to call into the log. */
+	/* The routines are visible before the HAL starts to call into the log. */
 	__atomic_store_n(&klog_console_draw, draw, __ATOMIC_RELEASE);
+	__atomic_store_n(&klog_console_draw_hal, draw_hal, __ATOMIC_RELEASE);
 	__atomic_store_n(&kernel_putc, kern_log_hal_putc, __ATOMIC_RELEASE);
 }
 
@@ -508,13 +517,16 @@ kern_log_console_putc(
  * The line of this CPU takes the character; a complete line is moved to the
  * ring when its lock is free.  Nothing here waits for another CPU, and a
  * fault or an interrupt that comes in while this runs puts its characters
- * into a line of its own.
+ * into a line of its own.  The console draws it with its routine for the
+ * HAL's characters when it has one: that routine does not wait for a lock
+ * this CPU holds, which an NMI or a fault may have interrupted.
  */
 void
 kern_log_hal_putc(
 	int character)
 {
 	kern_log_console_fn draw;
+	kern_log_console_fn draw_hal;
 	char text[2];
 	unsigned cpu;
 	unsigned depth;
@@ -551,6 +563,9 @@ kern_log_hal_putc(
 		kern_platform_debug_write(text);
 	} else {
 		draw = kern_log_console_current();
+		draw_hal = __atomic_load_n(&klog_console_draw_hal, __ATOMIC_ACQUIRE);
+		if (draw_hal != NULL)
+			draw = draw_hal;
 		if (draw != NULL)
 			draw(character);
 	}
