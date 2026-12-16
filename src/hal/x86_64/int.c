@@ -270,7 +270,9 @@ int_handler(
 	/*
 	 * Returns by SYSRET only to a user code segment and a canonical
 	 * address: SYSRET to a non-canonical one faults in ring zero with the
-	 * user's stack.  Anything else returns by IRETQ.
+	 * user's stack.  User space ends below the top page of the canonical
+	 * half, so a return address is canonical unless the saved frame was
+	 * changed.  Anything else returns by IRETQ.
 	 */
 	if (frame->vector == INT_SYSCALL_FAST &&
 	    (frame->cs != (SEG_USER_CODE | 3U) ||
