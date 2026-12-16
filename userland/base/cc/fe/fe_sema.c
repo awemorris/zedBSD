@@ -40,6 +40,7 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
+#include "fe/fe_omp.h"
 
 /*
  * The type that each kind of integer constant has (C90 6.1.3.2), indexed by
@@ -1689,6 +1690,9 @@ sema_ident(
 
 		symbol = declare_implicit(ctx, expr);
 	}
+
+	/* Inside an OpenMP construct the name means what the constructs around it make of it. */
+	symbol = fe_omp_bind_implicit(ctx, symbol, &expr->loc);
 
 	/*
 	 * The name an underspecified declaration declares is not in scope in its

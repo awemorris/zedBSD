@@ -243,6 +243,12 @@ static void read_sections_body(struct fe_ctx *ctx, struct fe_omp *omp);
 static struct fe_stmt *make_section(struct fe_ctx *ctx, struct fe_omp *sections, const struct zc_loc *loc);
 static void dump_clause(const struct fe_omp_clause *clause, struct zc_buf *out);
 static void dump_names(const struct fe_omp_clause *clause, struct zc_buf *out);
+static struct fe_symbol *declare_shadow(struct fe_ctx *ctx, struct fe_omp *omp, struct fe_symbol *original, const struct zc_loc *loc);
+static void declare_loop_shadow(struct fe_ctx *ctx, struct fe_omp *omp);
+static int clause_privatizes(enum fe_omp_clause_kind kind);
+static int clause_lists_symbol(const struct fe_omp *omp, const struct fe_symbol *symbol);
+static int default_argument(const struct fe_omp *omp);
+static struct fe_omp *outermost_unbound(struct fe_omp *innermost, const struct fe_omp *done, unsigned decl_depth);
 
 /*
  * Tells whether the current token carries an unclaimed OpenMP pragma.
@@ -1737,6 +1743,7 @@ read_variable_list(
 	struct fe_omp_item item;
 	struct fe_omp_item *items;
 	struct fe_symbol *symbol;
+	struct fe_scope *decl_scope;
 	const struct fe_token *token;
 	struct zc_vec list;
 	unsigned count;
@@ -1760,7 +1767,7 @@ read_variable_list(
 			break;
 		}
 
-		symbol = fe_scope_lookup(ctx, token->spelling);
+		symbol = fe_scope_lookup_scope(ctx, token->spelling, &decl_scope);
 		if (symbol == NULL) {
 			zc_error(ctx->diag, &token->loc, "undeclared identifier '%s'", token->spelling);
 			failed = 1;
@@ -1778,6 +1785,22 @@ read_variable_list(
 		item.name = token->spelling;
 		item.loc = token->loc;
 		item.original = symbol;
+		item.original_depth = decl_scope->depth;
+
+		/*
+		 * Every list but private refers to the variable of the constructs
+		 * around this one, so it is bound through them like a use of the
+		 * name; the new construct is not open yet and does not count.
+		 */
+		if (clause->kind != FE_OMP_C_PRIVATE) {
+			item.original = fe_omp_bind_implicit(ctx, symbol, &token->loc);
+			if (item.original != symbol) {
+				fe_scope_lookup_scope(ctx, item.original->name, &decl_scope);
+				if (decl_scope != NULL)
+					item.original_depth = decl_scope->depth;
+			}
+		}
+
 		*(struct fe_omp_item *)zc_vec_push(&list) = item;
 		fe_advance(&ctx->lexer);
 
@@ -2455,6 +2478,9 @@ read_associated_statement(
 	omp->scope_depth = ctx->scope->depth;
 	ctx->omp_innermost = omp;
 
+	/* The variables of the clauses and the loop variable are the construct's own inside its statement. */
+	fe_omp_declare_shadows(ctx, omp);
+
 	/* sections reads its sections; every other construct reads one statement. */
 	if (omp->kind == FE_OMP_SECTIONS || omp->kind == FE_OMP_PARALLEL_SECTIONS) {
 		read_sections_body(ctx, omp);
@@ -2776,21 +2802,268 @@ dump_names(
 }
 
 /*
+ * Tells whether a clause of this kind gives its variables a symbol of
+ * their own in the construct: 1 or 0.
+ */
+static int
+clause_privatizes(
+	enum fe_omp_clause_kind kind)
+{
+	/* private, firstprivate, lastprivate and reduction make a copy for the construct. */
+	if (kind == FE_OMP_C_PRIVATE || kind == FE_OMP_C_FIRSTPRIVATE ||
+	    kind == FE_OMP_C_LASTPRIVATE || kind == FE_OMP_C_REDUCTION)
+		return 1;
+
+	/* The other clauses do not. */
+	return 0;
+}
+
+/*
+ * Declares in the scope of omp a new automatic variable that stands for
+ * original inside the construct and returns it.  ctx->scope is the scope
+ * of omp.
+ *
+ * Procedure referenced: [OMP52] 5.4.3 (private: a new list item of the
+ * same type is created for each task), 5.4.4 (firstprivate), 5.4.5
+ * (lastprivate) and 5.5.8 (reduction): the copy has the type of the
+ * original and is a variable of the construct's own.
+ */
+static struct fe_symbol *
+declare_shadow(
+	struct fe_ctx *ctx,
+	struct fe_omp *omp,
+	struct fe_symbol *original,
+	const struct zc_loc *loc)
+{
+	struct fe_symbol *shadow;
+
+	/* The shadow is declared as a local variable of the type of the original: the qualifiers stay, the storage is automatic. */
+	shadow = fe_scope_declare(ctx, original->name, FE_SYM_OBJECT, loc);
+	shadow->type = original->type;
+	shadow->alignas = original->alignas;
+	shadow->storage = FE_SC_NONE;
+	shadow->linkage = FE_LINK_NONE;
+	shadow->defined = 1;
+	shadow->is_thread_local = 0;
+
+	/* The construct keeps the symbols it declared. */
+	fe_omp_symbols_add(ctx, &omp->own, shadow);
+
+	/* Succeeded: the shadow. */
+	return shadow;
+}
+
+/*
+ * Declares the shadow of the iteration variable of a loop construct whose
+ * statement starts with "for ( IDENT =", unless a clause made one, and
+ * reports a threadprivate iteration variable.
+ *
+ * Procedure referenced: [OMP52] 5.1.1 (the iteration variable of a loop
+ * associated with a loop construct is predetermined private), 4.4.1 (the
+ * iteration variable may not be threadprivate; printed pages 85 to 90).
+ */
+static void
+declare_loop_shadow(
+	struct fe_ctx *ctx,
+	struct fe_omp *omp)
+{
+	const struct fe_token *token;
+	struct fe_symbol *current;
+	struct fe_symbol *symbol;
+	const char *name;
+	struct zc_loc loc;
+	int is_open;
+	int is_assign;
+
+	/* Only the form "for ( IDENT =" declares a shadow: anything else is a declaration in the init or not a canonical loop. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind != FE_T_KEYWORD || token->keyword != FE_KW_FOR)
+		return;
+
+	/* A directive that stands before the loop makes the loop its own construct's. */
+	if (first_unclaimed_omp(token) != NULL)
+		return;
+
+	is_open = token_is_punct_at(ctx, 1, FE_P_LPAREN);
+	if (is_open == 0)
+		return;
+
+	token = fe_peek(&ctx->lexer, 2);
+	if (token->kind != FE_T_IDENT)
+		return;
+
+	name = token->spelling;
+	loc = token->loc;
+	is_assign = token_is_punct_at(ctx, 3, FE_P_ASSIGN);
+	if (is_assign == 0)
+		return;
+
+	/* A clause already gave the variable a shadow of the construct. */
+	current = fe_scope_lookup_current(ctx, name);
+	if (current != NULL && fe_omp_symbols_has(&omp->own, current) != 0)
+		return;
+
+	/* What the name means outside the construct must be a variable; sema and the loop check report the rest. */
+	symbol = fe_scope_lookup(ctx, name);
+	if (symbol == NULL || symbol->kind != FE_SYM_OBJECT)
+		return;
+
+	/* A threadprivate variable is predetermined threadprivate, so it cannot be the iteration variable. */
+	if (symbol->is_thread_local != 0) {
+		zc_error(ctx->diag, &loc, "the loop iteration variable '%s' cannot be threadprivate", name);
+		return;
+	}
+
+	/* The iteration variable is private to the construct. */
+	declare_shadow(ctx, omp, symbol, &loc);
+}
+
+/*
  * Declares the shadows of the clause variables and of the loop variable.
+ *
+ * Procedure referenced: [OMP52] 5.1.1 (predetermined: a threadprivate
+ * variable and the iteration variable of an associated loop), 5.4.3 to
+ * 5.4.5 and 5.5.8 (the clauses that make a variable private to the
+ * construct).
  */
 void
 fe_omp_declare_shadows(
 	struct fe_ctx *ctx,
 	struct fe_omp *omp)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(omp);
+	struct fe_omp_clause *clause;
+	struct fe_omp_item *item;
+	struct fe_symbol *current;
+	unsigned clause_index;
+	unsigned item_index;
+	int privatizes;
 
-	ZC_STUB();
+	/* A section has no scope of its own and nothing to declare. */
+	if (omp->scope == NULL)
+		return;
+
+	/* The clauses in source order: each variable gets one shadow, however many clauses name it. */
+	for (clause_index = 0; clause_index < omp->clause_count; clause_index++) {
+		clause = &omp->clauses[clause_index];
+		privatizes = clause_privatizes(clause->kind);
+		if (privatizes == 0)
+			continue;
+
+		for (item_index = 0; item_index < clause->item_count; item_index++) {
+			item = &clause->items[item_index];
+			if (item->original == NULL || item->original->kind != FE_SYM_OBJECT)
+				continue;
+
+			/* A threadprivate variable is predetermined and has no copy (the clause is an error that a later pass reports). */
+			if (item->original->is_thread_local != 0)
+				continue;
+
+			/* firstprivate and lastprivate of one variable share the shadow. */
+			current = fe_scope_lookup_current(ctx, item->name);
+			if (current != NULL && fe_omp_symbols_has(&omp->own, current) != 0) {
+				item->shadow = current;
+				continue;
+			}
+
+			item->shadow = declare_shadow(ctx, omp, item->original, &item->loc);
+		}
+	}
+
+	/* The iteration variable of a loop construct. */
+	if (omp->kind == FE_OMP_FOR || omp->kind == FE_OMP_PARALLEL_FOR)
+		declare_loop_shadow(ctx, omp);
+}
+
+/*
+ * Tells whether a data-sharing clause of omp lists symbol, as the
+ * variable or as the shadow the clause made: 1 or 0.
+ */
+static int
+clause_lists_symbol(
+	const struct fe_omp *omp,
+	const struct fe_symbol *symbol)
+{
+	const struct fe_omp_clause *clause;
+	const struct fe_omp_item *item;
+	unsigned clause_index;
+	unsigned item_index;
+
+	/* private, firstprivate, lastprivate, reduction and shared name variables. */
+	for (clause_index = 0; clause_index < omp->clause_count; clause_index++) {
+		clause = &omp->clauses[clause_index];
+		if (clause_privatizes(clause->kind) == 0 && clause->kind != FE_OMP_C_SHARED)
+			continue;
+
+		for (item_index = 0; item_index < clause->item_count; item_index++) {
+			item = &clause->items[item_index];
+			if (item->original == symbol || item->shadow == symbol)
+				return 1;
+		}
+	}
+
+	/* No clause lists it. */
+	return 0;
+}
+
+/*
+ * Returns the argument of the default clause of omp, or
+ * FE_OMP_DEF_NONE_GIVEN.
+ */
+static int
+default_argument(
+	const struct fe_omp *omp)
+{
+	unsigned index;
+
+	/* The first default clause decides (a second one is an error already). */
+	for (index = 0; index < omp->clause_count; index++) {
+		if (omp->clauses[index].kind == FE_OMP_C_DEFAULT)
+			return omp->clauses[index].value;
+	}
+
+	/* No default clause. */
+	return FE_OMP_DEF_NONE_GIVEN;
+}
+
+/*
+ * Returns the outermost construct that is open inside the scope of depth
+ * decl_depth and inside done (NULL: inside no construct), or NULL when
+ * there is none.  A construct without a scope (a section) does not count.
+ */
+static struct fe_omp *
+outermost_unbound(
+	struct fe_omp *innermost,
+	const struct fe_omp *done,
+	unsigned decl_depth)
+{
+	struct fe_omp *construct;
+	struct fe_omp *found;
+
+	/* Walks outward from the innermost construct, remembering the last one that counts. */
+	found = NULL;
+	for (construct = innermost; construct != NULL && construct != done; construct = construct->parent) {
+		if (construct->scope == NULL)
+			continue;
+
+		/* The scopes get shallower outward: from the one that declared the variable on, the constructs are outside its scope. */
+		if (construct->scope_depth <= decl_depth)
+			break;
+
+		found = construct;
+	}
+
+	/* Succeeded: the outermost one, or none. */
+	return found;
 }
 
 /*
  * Binds a looked-up name through the open constructs.
+ *
+ * Procedure referenced: [OMP52] 5.1.1 (a variable referenced in a
+ * construct that is neither predetermined nor listed has the attribute
+ * default gives, or is shared), 5.4.1 (default(none) needs every
+ * reference to be listed; default(private) and default(firstprivate) may
+ * not apply to a variable with static storage at file scope).
  */
 struct fe_symbol *
 fe_omp_bind_implicit(
@@ -2798,12 +3071,91 @@ fe_omp_bind_implicit(
 	struct fe_symbol *symbol,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_omp *construct;
+	struct fe_omp *done;
+	struct fe_scope *decl_scope;
+	struct fe_scope *saved;
+	struct fe_symbol *found;
+	struct fe_symbol *current;
+	struct fe_symbol *shadow;
+	unsigned decl_depth;
+	int argument;
+	int is_static_outside;
 
-	ZC_STUB();
-	return NULL;
+	/* Without openmp, outside every construct or for a name that is not a variable there is nothing to bind. */
+	if (ctx->options->openmp == 0 || ctx->omp_innermost == NULL)
+		return symbol;
+
+	if (symbol == NULL || symbol->kind != FE_SYM_OBJECT)
+		return symbol;
+
+	/* The caller passes the symbol it just looked up. */
+	found = fe_scope_lookup_scope(ctx, symbol->name, &decl_scope);
+	if (found != symbol || decl_scope == NULL)
+		zc_internal_error(__FILE__, __LINE__, "the symbol to bind is not the one in scope");
+
+	decl_depth = decl_scope->depth;
+
+	/* From the outermost construct inside the scope of the variable to the innermost, the binding is passed on or replaced. */
+	current = symbol;
+	done = NULL;
+	for (;;) {
+		construct = outermost_unbound(ctx->omp_innermost, done, decl_depth);
+		if (construct == NULL)
+			break;
+
+		done = construct;
+
+		/* A threadprivate variable is the same variable in every thread. */
+		if (current->is_thread_local != 0)
+			continue;
+
+		/* A variable listed in a data-sharing clause of the construct is bound by the clause, not by default. */
+		if (clause_lists_symbol(construct, current) != 0)
+			continue;
+
+		argument = default_argument(construct);
+		if (argument == FE_OMP_DEF_PRIVATE || argument == FE_OMP_DEF_FIRSTPRIVATE) {
+			/* A variable of static storage at file scope has to be listed. */
+			is_static_outside = 0;
+			if (decl_depth == 0 || current->linkage != FE_LINK_NONE)
+				is_static_outside = 1;
+
+			if (is_static_outside != 0) {
+				if (fe_omp_symbols_has(&construct->none_reported, current) == 0) {
+					zc_error(ctx->diag, loc, "'%s' must be listed in a data-sharing clause on a construct with default(%s)",
+						 current->name, argument == FE_OMP_DEF_PRIVATE ? "private" : "firstprivate");
+					fe_omp_symbols_add(ctx, &construct->none_reported, current);
+				}
+
+				continue;
+			}
+
+			/* The copy is declared in the construct's scope, though the scope of the use is deeper. */
+			saved = ctx->scope;
+			ctx->scope = construct->scope;
+			shadow = declare_shadow(ctx, construct, current, loc);
+			ctx->scope = saved;
+			if (argument == FE_OMP_DEF_FIRSTPRIVATE)
+				fe_omp_symbols_add(ctx, &construct->implicit_firstprivate, shadow);
+
+			current = shadow;
+			continue;
+		}
+
+		/* default(none): every reference must be listed, and a symbol is reported once. */
+		if (argument == FE_OMP_DEF_NONE) {
+			if (fe_omp_symbols_has(&construct->none_reported, current) == 0) {
+				zc_error(ctx->diag, loc, "'%s' must have a data-sharing attribute on a construct with default(none)", current->name);
+				fe_omp_symbols_add(ctx, &construct->none_reported, current);
+			}
+		}
+
+		/* default(shared) and no default clause leave the binding as it is. */
+	}
+
+	/* Succeeded: the innermost binding. */
+	return current;
 }
 
 /*
