@@ -28,6 +28,10 @@
 struct ace_nhlt_endpoint {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned link_type;
+	unsigned device_type;
+	unsigned direction;
+	unsigned virtual_bus;
 	/* fields: end */
 };
 
