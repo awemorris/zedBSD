@@ -49,6 +49,7 @@
 #include "kern/vmspace.h"
 #include "kern/mount.h"
 #include "kern/poll.h"
+#include "kern/tty.h"
 #include <uapi/system.h>
 #include <uapi/process.h>
 #include <kern/clock.h>
@@ -1197,8 +1198,15 @@ system_get_process(
 	output.process_group = process->pgrp;
 	output.session = process->session;
 	output.nice_value = process->nice_value;
-	output.has_controlling_terminal =
-	    process->controlling_tty != NULL;
+	if (process->controlling_tty != NULL) {
+		output.has_controlling_terminal =
+		    tty_device_number(process->controlling_tty);
+
+		/* A terminal with no device number still counts as one. */
+		if (output.has_controlling_terminal == 0U)
+			output.has_controlling_terminal = 1U;
+	}
+
 	/* CPU time leaves in the fixed unit of the ABI, not in kernel ticks. */
 	output.cpu_ticks = kern_ticks_to_rate(process->cpu_ticks,
 	    KERN_PROCESS_TIMES_HZ);

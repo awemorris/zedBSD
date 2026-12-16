@@ -2,11 +2,11 @@
 .SH NAME
 ps \- report process status
 .SH SYNOPSIS
-\fBps\fR [\fB\-aAdefl\fR] [\fB\-g\fR \fIgrouplist\fR] [\fB\-G\fR \fIgrouplist\fR] [\fB\-n\fR \fInamelist\fR] [\fB\-o\fR \fIformat\fR]... [\fB\-p\fR \fIproclist\fR] [\fB\-u\fR \fIuserlist\fR] [\fB\-U\fR \fIuserlist\fR]
+\fBps\fR [\fB\-aAdeflw\fR] [\fB\-g\fR \fIgrouplist\fR] [\fB\-G\fR \fIgrouplist\fR] [\fB\-n\fR \fInamelist\fR] [\fB\-o\fR \fIformat\fR]... [\fB\-p\fR \fIproclist\fR] [\fB\-t\fR \fItermlist\fR] [\fB\-u\fR \fIuserlist\fR] [\fB\-U\fR \fIuserlist\fR]
 .SH DESCRIPTION
 Take a snapshot of the processes from the kernel (\fB/dev/system\fR) and write one line for each one the options select, in the columns of the format. Without selection options, the processes of the calling user in the caller's session are written. Each column is as wide as its heading and its widest value; numbers are right aligned, text left aligned, and the last column is not padded.
 .PP
-What the kernel does not give is written as \fB\-\fR: the share of the CPU (\fBpcpu\fR) and the elapsed time (\fBetime\fR), since no start time is kept. The real user and group are the effective ones. The terminal is \fBtty\fR for a process that has a controlling terminal and \fB?\fR otherwise.
+What the kernel does not give is written as \fB\-\fR: the share of the CPU (\fBpcpu\fR) and the elapsed time (\fBetime\fR), since no start time is kept. The real user and group are the effective ones. The terminal column (\fBtty\fR) is the name of the terminal's device node under \fB/dev\fR (\fBttyv0\fR, \fBpts/3\fR), and \fB?\fR for a process that has no controlling terminal, one whose terminal has no node, or one whose terminal the kernel does not tell to this user (a process of another user's terminal is not shown to a caller that is not the super-user). A line is cut at the larger of 2048 bytes (\fB{LINE_MAX}\fR) and the number of columns the \fBCOLUMNS\fR environment variable gives, never in the middle of a UTF-8 character; see \fB\-w\fR.
 .SH OPTIONS
 .TP
 \fB\-A\fR, \fB\-e\fR
@@ -23,6 +23,9 @@ Select the processes with these process IDs.
 .TP
 \fB\-g\fR \fIgrouplist\fR
 Select processes in these process groups.
+.TP
+\fB\-t\fR \fItermlist\fR
+Select the processes whose controlling terminal is one of these. Each name, separated by commas or blanks, is the path of a terminal's node under \fB/dev\fR (\fBpts/3\fR, \fBttyv0\fR, also written \fB/dev/pts/3\fR) or the name of a node of \fB/dev\fR with \fBtty\fR left off (\fBv0\fR for \fBttyv0\fR). \fBconsole\fR is the first virtual terminal, \fBttyv0\fR. A name that is not a terminal is reported and the exit status is 1, but the processes on the other terminals are still written.
 .TP
 \fB\-u\fR \fIuserlist\fR
 Select processes of these effective users (names or IDs).
@@ -44,14 +47,20 @@ A list of columns to write, which replaces the default format. The names are \fB
 .IP
 The state is one letter: \fBR\fR running, \fBS\fR sleeping (every thread of the process waits in the kernel), \fBT\fR stopped, \fBX\fR exiting and \fBZ\fR zombie. \fBwchan\fR is the kernel address the first sleeping thread of the process entered its sleep from, in hexadecimal, for the super-user to look up in the kernel image; for any other user, and for a process none of whose threads sleeps, it is \fB\-\fR.
 .TP
+\fB\-w\fR
+Write wide lines. The line limit is raised to at least 132 columns; given twice, lines are not cut.
+.TP
 \fB\-n\fR \fInamelist\fR
 Accepted; the system's own name list is always used.
 .SH FILES
 .TP
 /dev/system
 The source of the process information.
+.TP
+/dev/pts, /dev
+The nodes whose names the terminal column shows and \fB\-t\fR takes.
 .SH EXIT STATUS
-0 on success, nonzero on an error or an invalid option.
+0 on success; 1 on an error, an invalid option, or a \fB\-t\fR name that is not a terminal.
 .SH EXAMPLES
 Every process in full format:
 .RS

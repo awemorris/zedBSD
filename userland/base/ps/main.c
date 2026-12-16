@@ -20,19 +20,26 @@
  *
  * What the kernel does not give is written as "-": the share of the CPU
  * (pcpu) and the elapsed time (etime), for no start time is kept.  The
- * real user and group (ruser, rgroup, -U, -G) are the effective ones.  The
- * terminal is "tty" for a process with a controlling terminal and "?"
- * otherwise, so -t is not taken.
+ * real user and group (ruser, rgroup, -U, -G) are the effective ones.
+ *
+ * The kernel gives the device number of a process's controlling terminal
+ * (zero when there is none), so -t names the terminals to select by their
+ * nodes under /dev and the terminal column shows the name of the node.  A
+ * line is cut at a limit (-w widens it) so that a long command line does
+ * not run on without end.
  */
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <uapi/process.h>
 #include <uapi/system.h>
@@ -43,6 +50,17 @@
 /* The most columns of a format, and the most values of one selection list. */
 #define PS_MAX_COLUMNS		32
 #define PS_MAX_SELECTIONS	64
+
+/* The longest line when nothing else is said (also the least of the limit's two sources). */
+#ifndef LINE_MAX
+#define LINE_MAX		2048
+#endif
+
+/* The longest name a terminal's node has under /dev, with its directory ("pts/3"). */
+#define PS_TTY_NAME_MAX		64
+
+/* The width -w gives a line at least, as a terminal's columns. */
+#define PS_WIDE_COLUMNS		132
 
 /* The longest header kept (a header runs to the end of its -o argument). */
 #define PS_HEADER_MAX		256
@@ -124,6 +142,44 @@ struct ps_list {
 };
 
 /*
+ * The device numbers of the terminals -t names, and whether the option was
+ * given at all; failed is set when a name stood for no terminal.
+ */
+struct ps_terms {
+	uint32_t devices[PS_MAX_SELECTIONS];
+	size_t count;
+	int given;
+	int failed;
+};
+
+/*
+ * One terminal of the table of names: the name of its node under /dev
+ * ("ttyv0", "pts/3") and its device number.
+ */
+struct ps_tty_name {
+	char name[PS_TTY_NAME_MAX];
+	uint32_t device;
+};
+
+/* The names of the terminals, read from /dev once when the first is wanted. */
+struct ps_tty_names {
+	struct ps_tty_name *items;
+	size_t count;
+	size_t capacity;
+	int loaded;
+};
+
+/*
+ * One line of output being made: the bytes so far, so that it can be cut
+ * at the limit before it is written.
+ */
+struct ps_line {
+	char *data;
+	size_t length;
+	size_t capacity;
+};
+
+/*
  * What the options ask for: the processes to select (each selection
  * option adds the processes it names; none at all selects the caller's
  * own on its terminal) and the columns.
@@ -139,6 +195,8 @@ struct ps_request {
 	struct ps_list effective_users;
 	struct ps_list real_users;
 	struct ps_list real_groups;
+	struct ps_terms terms;
+	int wide;
 	struct ps_column columns[PS_MAX_COLUMNS];
 	size_t column_count;
 };
@@ -201,6 +259,19 @@ static int ps_parse_options(int argc, char **argv, struct ps_request *request);
 static int ps_parse_format(const char *argument, struct ps_request *request);
 static int ps_add_column(struct ps_request *request, const char *name, size_t name_length, const char *header);
 static int ps_parse_list(const char *argument, struct ps_list *list, int names);
+static int ps_parse_terms(const char *argument, struct ps_terms *terms);
+static int ps_term_resolve(const char *name, uint32_t *device);
+static int ps_term_stat(const char *path, uint32_t *device);
+static void ps_tty_names_load(void);
+static void ps_tty_names_scan(const char *directory, const char *prefix);
+static int ps_tty_names_add(const char *name, uint32_t device);
+static void ps_tty_name(uint32_t device, char *buffer, size_t size);
+static int ps_terms_has(const struct ps_terms *terms, uint32_t device);
+static size_t ps_line_limit(const char *columns, int wide);
+static int ps_line_make(struct ps_line *line, const struct ps_request *request, const struct ps_process *process, char *buffer, size_t size);
+static int ps_line_append(struct ps_line *line, const char *text, size_t length);
+static int ps_line_pad(struct ps_line *line, size_t count);
+static void ps_line_put(FILE *out, const char *text, size_t length, size_t limit);
 static int ps_list_value(const char *item, int names, long *value);
 static int ps_list_has(const struct ps_list *list, long value);
 static int ps_snapshot(struct ps_snapshot *snapshot);
@@ -209,7 +280,7 @@ static void ps_snapshot_arguments(int descriptor, struct ps_process *process);
 static int ps_selected(const struct ps_request *request, const struct ps_process *process, long caller_session);
 static void ps_value(const struct ps_column *column, const struct ps_process *process, char *buffer, size_t size);
 static void ps_time(unsigned long long seconds, char *buffer, size_t size);
-static void ps_print_cell(const struct ps_column *column, const char *text, int last);
+static int ps_print_cell(struct ps_line *line, const struct ps_column *column, const char *text, int last);
 static void ps_usage(void);
 
 /*
@@ -223,14 +294,15 @@ main(
 	static struct ps_request request;
 	struct ps_process *process;
 	struct ps_snapshot snapshot;
+	struct ps_line line;
 	char buffer[KERN_SYSTEM_PROCESS_ARGUMENTS_MAX];
+	size_t limit;
 	size_t index;
 	size_t column;
 	size_t length;
 	long caller_session;
 	int selected;
 	int headers;
-	int last;
 	int error;
 
 	/* Reads the options and the format. */
@@ -249,6 +321,10 @@ main(
 
 	/* The caller's session stands for its terminal when no selection is given. */
 	caller_session = (long)getsid(0);
+
+	/* The longest a line may be. */
+	limit = ps_line_limit(getenv("COLUMNS"), request.wide);
+	memset(&line, 0, sizeof(line));
 
 	/* Starts each column as wide as its header; the headers are written unless every one is empty. */
 	headers = 0;
@@ -273,38 +349,37 @@ main(
 	}
 
 	/* Writes the headers. */
+	error = 0;
 	if (headers) {
-		for (column = 0; column < request.column_count; column++) {
-			last = column + 1 == request.column_count;
-			if (column != 0)
-				putchar(' ');
-			ps_print_cell(&request.columns[column], request.columns[column].header, last);
-		}
-
-		/* Ends the header line. */
-		putchar('\n');
+		error = ps_line_make(&line, &request, NULL, buffer, sizeof(buffer));
+		if (error == 0)
+			ps_line_put(stdout, line.data, line.length, limit);
 	}
 
 	/* Writes one line for each selected process. */
-	for (index = 0; index < snapshot.count; index++) {
+	for (index = 0; index < snapshot.count && error == 0; index++) {
 		process = &snapshot.items[index];
 		selected = ps_selected(&request, process, caller_session);
-		if (!selected)
+		if (!selected) {
 			continue;
-		for (column = 0; column < request.column_count; column++) {
-			last = column + 1 == request.column_count;
-			if (column != 0)
-				putchar(' ');
-			ps_value(&request.columns[column], process, buffer, sizeof(buffer));
-			ps_print_cell(&request.columns[column], buffer, last);
 		}
 
-		/* Ends the process's line. */
-		putchar('\n');
+		/* Makes its line and writes it. */
+		error = ps_line_make(&line, &request, process, buffer, sizeof(buffer));
+		if (error == 0) {
+			ps_line_put(stdout, line.data, line.length, limit);
+		}
 	}
 
-	/* Gives back the snapshot. */
+	/* Gives back the snapshot and the line. */
 	ps_snapshot_free(&snapshot);
+	free(line.data);
+
+	/* Reports a line that could not be made. */
+	if (error != 0) {
+		fprintf(stderr, "ps: out of memory\n");
+		return 1;
+	}
 
 	/* Reports a failed write of the output. */
 	error = ferror(stdout);
@@ -312,6 +387,10 @@ main(
 		fprintf(stderr, "ps: write error\n");
 		return 1;
 	}
+
+	/* A terminal name that stood for no terminal is an error, though the rest is written. */
+	if (request.terms.failed)
+		return 1;
 
 	/* Succeeded: every selected process is written. */
 	return 0;
@@ -334,7 +413,7 @@ ps_parse_options(
 
 	/* Reads each option; the first one that cannot be taken stops the command. */
 	for (;;) {
-		option = getopt(argc, argv, "aAdefg:G:ln:o:p:u:U:");
+		option = getopt(argc, argv, "aAdefg:G:ln:o:p:t:u:U:w");
 		if (option == -1)
 			break;
 
@@ -368,6 +447,12 @@ ps_parse_options(
 			break;
 		case 'g':
 			error = ps_parse_list(optarg, &request->groups, PS_NAMES_NONE);
+			break;
+		case 't':
+			error = ps_parse_terms(optarg, &request->terms);
+			break;
+		case 'w':
+			request->wide++;
 			break;
 		case 'u':
 			error = ps_parse_list(optarg, &request->effective_users, PS_NAMES_USER);
@@ -604,6 +689,552 @@ ps_parse_list(
 }
 
 /*
+ * Reads the -t argument: terminal names separated by commas or blanks, each
+ * made a device number.  A name that stands for no terminal is told of and
+ * marks the run as failed, and the rest are still taken.  Returns 0, or -1
+ * for an empty list or one with too many names.
+ */
+static int
+ps_parse_terms(
+	const char *argument,
+	struct ps_terms *terms)
+{
+	char item[PS_TTY_NAME_MAX];
+	const char *cursor;
+	const char *start;
+	size_t length;
+	uint32_t device;
+	int taken;
+	int error;
+
+	/* Takes each name in turn. */
+	taken = 0;
+	cursor = argument;
+	while (*cursor != '\0') {
+		/* Skips the separators before it. */
+		if (*cursor == ',' || *cursor == ' ' || *cursor == '\t') {
+			cursor++;
+			continue;
+		}
+
+		/* Measures the name up to a separator. */
+		start = cursor;
+		while (*cursor != '\0' && *cursor != ',' && *cursor != ' ' && *cursor != '\t')
+			cursor++;
+		length = (size_t)(cursor - start);
+		taken++;
+
+		/* A name too long to be a terminal's is no terminal. */
+		if (length >= sizeof(item)) {
+			fprintf(stderr, "ps: %.*s: unknown terminal\n", (int)length, start);
+			terms->failed = 1;
+			continue;
+		}
+
+		/* Makes it a device number. */
+		memcpy(item, start, length);
+		item[length] = '\0';
+		error = ps_term_resolve(item, &device);
+		if (error != 0) {
+			fprintf(stderr, "ps: %s: unknown terminal\n", item);
+			terms->failed = 1;
+			continue;
+		}
+
+		/* Keeps it, but for one past the most a list holds. */
+		if (terms->count == PS_MAX_SELECTIONS) {
+			fprintf(stderr, "ps: list item too long, or too many items\n");
+			return -1;
+		}
+
+		/* Adds it to the list. */
+		terms->devices[terms->count] = device;
+		terms->count++;
+	}
+
+	/* Refuses a list with no name. */
+	if (taken == 0) {
+		fprintf(stderr, "ps: empty list\n");
+		return -1;
+	}
+
+	/* Succeeded: the option selects the processes on the listed terminals. */
+	terms->given = 1;
+	return 0;
+}
+
+/*
+ * Makes a terminal name a device number.  The name is the node's path
+ * under /dev ("pts/3", also "/dev/pts/3"), or the name of a node of /dev
+ * without its "tty" ("v0" for ttyv0, "04" for tty04).  "console" stands for
+ * the first virtual terminal: the console is that terminal under a second
+ * name (both are the same terminal in the kernel), and the kernel reports a
+ * process's terminal by the virtual terminal's number.  Returns 0 with the
+ * number, or -1 when the name is no character device.
+ */
+static int
+ps_term_resolve(
+	const char *name,
+	uint32_t *device)
+{
+	char path[PS_TTY_NAME_MAX + 16];
+	int console;
+	int under_dev;
+	int directory;
+	int length;
+	int error;
+
+	/* The console is the first virtual terminal. */
+	console = strcmp(name, "console") == 0 || strcmp(name, "/dev/console") == 0;
+	if (console) {
+		return ps_term_stat("/dev/ttyv0", device);
+	}
+
+	/* A path already under /dev stands as given. */
+	under_dev = strncmp(name, "/dev/", 5) == 0;
+	if (under_dev) {
+		return ps_term_stat(name, device);
+	}
+
+	/* A name with a directory is a node's path under /dev. */
+	directory = strchr(name, '/') != NULL;
+	if (directory) {
+		length = snprintf(path, sizeof(path), "/dev/%s", name);
+		if (length < 0 || (size_t)length >= sizeof(path)) {
+			return -1;
+		}
+
+		/* Reads that node. */
+		return ps_term_stat(path, device);
+	}
+
+	/* A name of /dev. */
+	length = snprintf(path, sizeof(path), "/dev/%s", name);
+	if (length >= 0 && (size_t)length < sizeof(path)) {
+		error = ps_term_stat(path, device);
+		if (error == 0) {
+			return 0;
+		}
+	}
+
+	/* Or one with "tty" left off. */
+	length = snprintf(path, sizeof(path), "/dev/tty%s", name);
+	if (length < 0 || (size_t)length >= sizeof(path)) {
+		return -1;
+	}
+
+	/* Reads that node. */
+	return ps_term_stat(path, device);
+}
+
+/* Reads a character device's number from its node.  Returns 0, or -1 when the path is no character device. */
+static int
+ps_term_stat(
+	const char *path,
+	uint32_t *device)
+{
+	struct stat status;
+	int character;
+	int error;
+
+	/* The node must exist. */
+	error = stat(path, &status);
+	if (error != 0) {
+		return -1;
+	}
+
+	/* And be a character device. */
+	character = S_ISCHR(status.st_mode);
+	if (!character) {
+		return -1;
+	}
+
+	/* Takes its number. */
+	*device = (uint32_t)status.st_rdev;
+	return 0;
+}
+
+/* The table of the terminals' names. */
+static struct ps_tty_names ps_tty_table;
+
+/*
+ * Reads the names of the character devices of /dev/pts and /dev into the
+ * table, once.  "console" and "tty" are left out: the first is the first
+ * virtual terminal under another name and the second stands for whichever
+ * terminal the caller has.  A directory that cannot be read adds nothing.
+ */
+static void
+ps_tty_names_load(void)
+{
+	/* Reads them once. */
+	if (ps_tty_table.loaded) {
+		return;
+	}
+
+	/* Marks them read, whether or not the reading finds any. */
+	ps_tty_table.loaded = 1;
+
+	/* The pseudo terminals, then the rest of /dev. */
+	ps_tty_names_scan("/dev/pts", "pts/");
+	ps_tty_names_scan("/dev", "");
+}
+
+/* Adds the character devices of a directory to the table, each named as the prefix and its name. */
+static void
+ps_tty_names_scan(
+	const char *directory,
+	const char *prefix)
+{
+	char path[PS_TTY_NAME_MAX + 16];
+	char name[PS_TTY_NAME_MAX];
+	struct dirent *entry;
+	DIR *handle;
+	uint32_t device;
+	int skip;
+	int length;
+	int error;
+
+	/* Opens the directory. */
+	handle = opendir(directory);
+	if (handle == NULL) {
+		return;
+	}
+
+	/* Takes each entry that is a character device. */
+	for (entry = readdir(handle); entry != NULL; entry = readdir(handle)) {
+		/* Leaves out the two directory entries, and in /dev the names that are not a terminal's own. */
+		skip = strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0;
+		if (prefix[0] == '\0') {
+			skip = skip || strcmp(entry->d_name, "console") == 0 || strcmp(entry->d_name, "tty") == 0;
+		}
+
+		/* Skips them. */
+		if (skip) {
+			continue;
+		}
+
+		/* Makes the node's path. */
+		length = snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		if (length < 0 || (size_t)length >= sizeof(path)) {
+			continue;
+		}
+
+		/* Takes its number, if it is a character device. */
+		error = ps_term_stat(path, &device);
+		if (error != 0) {
+			continue;
+		}
+
+		/* Keeps the name with its directory. */
+		length = snprintf(name, sizeof(name), "%s%s", prefix, entry->d_name);
+		if (length < 0 || (size_t)length >= sizeof(name)) {
+			continue;
+		}
+
+		/* Adds it; with no memory the table stays as it is. */
+		error = ps_tty_names_add(name, device);
+		if (error != 0) {
+			break;
+		}
+	}
+
+	/* Closes the directory. */
+	(void)closedir(handle);
+}
+
+/* Adds one name to the table.  Returns 0, or -1 when there is no memory. */
+static int
+ps_tty_names_add(
+	const char *name,
+	uint32_t device)
+{
+	struct ps_tty_name *items;
+	size_t capacity;
+
+	/* Grows the table when it is full. */
+	if (ps_tty_table.count == ps_tty_table.capacity) {
+		capacity = 32;
+		if (ps_tty_table.capacity != 0) {
+			capacity = ps_tty_table.capacity * 2;
+		}
+
+		/* Gets the larger space. */
+		items = realloc(ps_tty_table.items, capacity * sizeof(*items));
+		if (items == NULL) {
+			return -1;
+		}
+
+		/* Takes the larger space. */
+		ps_tty_table.items = items;
+		ps_tty_table.capacity = capacity;
+	}
+
+	/* Keeps the name. */
+	snprintf(ps_tty_table.items[ps_tty_table.count].name, PS_TTY_NAME_MAX, "%s", name);
+	ps_tty_table.items[ps_tty_table.count].device = device;
+	ps_tty_table.count++;
+	return 0;
+}
+
+/*
+ * Writes the name of a process's terminal.  The kernel gives zero for no
+ * terminal (and for one a process of another user has), which is "?"; one
+ * for a terminal that has no device node of its own, which is "tty"; else
+ * the device number, which is the name of the node that has it, or "?" when
+ * none has.
+ */
+static void
+ps_tty_name(
+	uint32_t device,
+	char *buffer,
+	size_t size)
+{
+	size_t index;
+
+	/* No terminal, or one hidden. */
+	if (device == 0U) {
+		(void)snprintf(buffer, size, "?");
+		return;
+	}
+
+	/* A terminal the kernel has no number for. */
+	if (device == 1U) {
+		(void)snprintf(buffer, size, "tty");
+		return;
+	}
+
+	/* The node that has the number. */
+	ps_tty_names_load();
+	for (index = 0; index < ps_tty_table.count; index++) {
+		if (ps_tty_table.items[index].device == device) {
+			(void)snprintf(buffer, size, "%s", ps_tty_table.items[index].name);
+			return;
+		}
+	}
+
+	/* No node has it. */
+	(void)snprintf(buffer, size, "?");
+}
+
+/* Reports whether -t named a terminal of this device number. */
+static int
+ps_terms_has(
+	const struct ps_terms *terms,
+	uint32_t device)
+{
+	size_t index;
+
+	/* Looks at each device number of the list. */
+	for (index = 0; index < terms->count; index++) {
+		if (terms->devices[index] == device) {
+			return 1;
+		}
+	}
+
+	/* Succeeded: the number is not listed. */
+	return 0;
+}
+
+/*
+ * Works out the longest a line may be, in bytes, or zero for no limit.
+ * COLUMNS, when it is a positive decimal number, is the terminal's width;
+ * -w makes it at least PS_WIDE_COLUMNS, and given twice lifts the limit.
+ * Otherwise a line is cut at the larger of {LINE_MAX} and the width.
+ */
+static size_t
+ps_line_limit(
+	const char *columns,
+	int wide)
+{
+	unsigned long width;
+	unsigned long digit;
+	const char *cursor;
+
+	/* A positive decimal number, nothing else, small enough to keep. */
+	width = 0;
+	if (columns != NULL && columns[0] != '\0') {
+		for (cursor = columns; *cursor != '\0'; cursor++) {
+			if (*cursor < '0' || *cursor > '9') {
+				width = 0;
+				break;
+			}
+
+			/* Adds the digit, unless the number would not fit. */
+			digit = (unsigned long)(*cursor - '0');
+			if (width > (ULONG_MAX - digit) / 10UL) {
+				width = 0;
+				break;
+			}
+
+			/* Takes it as the next place. */
+			width = width * 10UL + digit;
+		}
+	}
+
+	/* -w widens the terminal to at least PS_WIDE_COLUMNS; twice, there is no limit. */
+	if (wide > 0 && width < PS_WIDE_COLUMNS) {
+		width = PS_WIDE_COLUMNS;
+	}
+
+	/* With -w twice there is no limit. */
+	if (wide > 1) {
+		return 0;
+	}
+
+	/* The larger of {LINE_MAX} and the width. */
+	if (width > LINE_MAX) {
+		return (size_t)width;
+	}
+
+	/* Succeeded: the width is not larger. */
+	return LINE_MAX;
+}
+
+/*
+ * Makes the line of a process (the header line when process is NULL):
+ * each column's cell, a blank between them.  buffer, of size bytes, is the
+ * room a value is made in.  Returns 0, or -1 when there is no memory.
+ */
+static int
+ps_line_make(
+	struct ps_line *line,
+	const struct ps_request *request,
+	const struct ps_process *process,
+	char *buffer,
+	size_t size)
+{
+	const struct ps_column *column;
+	const char *text;
+	size_t index;
+	int last;
+	int error;
+
+	/* Starts the line afresh. */
+	line->length = 0;
+	for (index = 0; index < request->column_count; index++) {
+		column = &request->columns[index];
+		last = index + 1 == request->column_count;
+
+		/* A blank before every column but the first. */
+		if (index != 0) {
+			error = ps_line_append(line, " ", 1);
+			if (error != 0) {
+				return -1;
+			}
+		}
+
+		/* The column's header, or its value for the process. */
+		text = column->header;
+		if (process != NULL) {
+			ps_value(column, process, buffer, size);
+			text = buffer;
+		}
+
+		/* The cell, padded to its column. */
+		error = ps_print_cell(line, column, text, last);
+		if (error != 0) {
+			return -1;
+		}
+	}
+
+	/* Succeeded: the line is made. */
+	return 0;
+}
+
+/* Adds bytes to the end of a line.  Returns 0, or -1 when there is no memory. */
+static int
+ps_line_append(
+	struct ps_line *line,
+	const char *text,
+	size_t length)
+{
+	char *data;
+	size_t capacity;
+
+	/* Refuses a length the line could not hold. */
+	if (length > (size_t)-1 - line->length) {
+		return -1;
+	}
+
+	/* Grows the line to hold the bytes. */
+	if (line->length + length > line->capacity) {
+		capacity = 256;
+		if (line->capacity != 0) {
+			capacity = line->capacity;
+		}
+
+		/* Doubles until it holds them. */
+		while (capacity < line->length + length) {
+			if (capacity > (size_t)-1 / 2) {
+				return -1;
+			}
+
+			/* Takes the next size. */
+			capacity *= 2;
+		}
+
+		/* Gets the larger space. */
+		data = realloc(line->data, capacity);
+		if (data == NULL) {
+			return -1;
+		}
+
+		/* Takes it. */
+		line->data = data;
+		line->capacity = capacity;
+	}
+
+	/* Keeps them. */
+	memcpy(line->data + line->length, text, length);
+	line->length += length;
+	return 0;
+}
+
+/* Adds spaces to the end of a line.  Returns 0, or -1 when there is no memory. */
+static int
+ps_line_pad(
+	struct ps_line *line,
+	size_t count)
+{
+	int error;
+
+	/* One at a time: the padding is as long as a column. */
+	error = 0;
+	while (count != 0 && error == 0) {
+		error = ps_line_append(line, " ", 1);
+		count--;
+	}
+
+	/* Reports whether it all fitted. */
+	return error;
+}
+
+/*
+ * Writes a line and its newline, cut to at most limit bytes (no limit for
+ * zero).  The cut never lands inside a UTF-8 character: a cut before a
+ * continuation byte (10xxxxxx) goes back to the character's first byte.
+ */
+static void
+ps_line_put(
+	FILE *out,
+	const char *text,
+	size_t length,
+	size_t limit)
+{
+	/* Cuts the line at the limit. */
+	if (limit != 0 && length > limit) {
+		length = limit;
+		while (length > 0 && ((unsigned char)text[length] & 0xC0U) == 0x80U) {
+			length--;
+		}
+	}
+
+	/* Writes what is left, and the newline. */
+	(void)fwrite(text, 1, length, out);
+	(void)fputc('\n', out);
+}
+
+/*
  * Reads one list item: a decimal number, or for a user or group list the
  * name of a user or group.  Returns 0 with its value, or -1.
  */
@@ -763,8 +1394,8 @@ ps_snapshot_arguments(
  * Reports whether a process is to be written.  The selection options add
  * up: a process is written when any of them selects it.  With none, the
  * caller's own processes on its terminal are written: those of its
- * effective user in its session (the kernel does not say which terminal a
- * process has, and a terminal's processes share its session).
+ * effective user in its session (a terminal's processes share its
+ * session).
  */
 static int
 ps_selected(
@@ -810,10 +1441,18 @@ ps_selected(
 	if (listed)
 		return 1;
 
+	/* The processes on the terminals -t names. */
+	if (request->terms.given && info->has_controlling_terminal != 0U) {
+		listed = ps_terms_has(&request->terms, info->has_controlling_terminal);
+		if (listed)
+			return 1;
+	}
+
 	/* With a selection given, nothing else is written. */
 	if (request->terminals ||
 	    request->non_leaders ||
 	    request->pids.given ||
+	    request->terms.given ||
 	    request->groups.given ||
 	    request->effective_users.given ||
 	    request->real_users.given ||
@@ -904,13 +1543,8 @@ ps_value(
 		ps_time(info->cpu_ticks / KERN_PROCESS_TIMES_HZ, buffer, size);
 		break;
 	case PS_FIELD_TTY:
-		/* The kernel says only whether the process has a terminal. */
-		if (info->has_controlling_terminal) {
-			(void)snprintf(buffer, size, "tty");
-		} else {
-			(void)snprintf(buffer, size, "?");
-		}
-
+		/* The name of the terminal's node, or "?" for none or one not known. */
+		ps_tty_name(info->has_controlling_terminal, buffer, size);
 		break;
 	case PS_FIELD_STATE:
 		(void)snprintf(buffer, size, "%c",
@@ -966,25 +1600,43 @@ ps_time(
  * Writes one cell in its column's width: a number to the right, text to
  * the left; the last column's text is not padded.
  */
-static void
+static int
 ps_print_cell(
+	struct ps_line *line,
 	const struct ps_column *column,
 	const char *text,
 	int last)
 {
-	int width;
+	size_t length;
+	size_t padding;
+	int error;
 
-	/* The column's width as printf takes it. */
-	width = (int)column->width;
-
-	/* Aligns a number to the right, pads text to the left but in the last column. */
-	if (column->numeric) {
-		printf("%*s", width, text);
-	} else if (last) {
-		printf("%s", text);
-	} else {
-		printf("%-*s", width, text);
+	/* What is left of the column's width after the text. */
+	length = strlen(text);
+	padding = 0;
+	if (column->width > length) {
+		padding = column->width - length;
 	}
+
+	/* Aligns a number to the right. */
+	if (column->numeric) {
+		error = ps_line_pad(line, padding);
+		if (error != 0) {
+			return error;
+		}
+
+		/* Then the number. */
+		return ps_line_append(line, text, length);
+	}
+
+	/* Pads text to the left but in the last column. */
+	error = ps_line_append(line, text, length);
+	if (error != 0 || last) {
+		return error;
+	}
+
+	/* Then the padding. */
+	return ps_line_pad(line, padding);
 }
 
 /* Writes the usage. */
@@ -993,6 +1645,6 @@ ps_usage(
 	void)
 {
 	/* The options ps takes. */
-	fprintf(stderr, "usage: ps [-aAdefl] [-g grouplist] [-G grouplist] [-n namelist] [-o format]... "
-			"[-p proclist] [-u userlist] [-U userlist]\n");
+	fprintf(stderr, "usage: ps [-aAdeflw] [-g grouplist] [-G grouplist] [-n namelist] [-o format]... "
+			"[-p proclist] [-t termlist] [-u userlist] [-U userlist]\n");
 }
