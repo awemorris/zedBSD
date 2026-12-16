@@ -71,10 +71,23 @@ struct scenario {
 	unsigned resets;
 	int interrupt_armed;
 	int reset_latched;
+	uint64_t latch_us;		/* when the reset write reached the codec */
+	uint64_t first_look_us;		/* when the manager's peripheral status was first read after it */
+	unsigned spins_5us_locked;	/* the same, made with the bus lock held */
+	unsigned spins_5us;		/* how many busy waits of 5 microseconds were made */
+	unsigned hp_delay_us;		/* how long the amplifier takes to report */
+	uint64_t hp_due_us;
+	unsigned max_timeouts;		/* the most commands in a row the bus saw time out */
+	int silent_reset;		/* only the first byte of the reset write is answered */
+	unsigned bad_state;		/* how often the codec was not BOOTING_RESET while resetting */
+	int cancel_on_patch_start;	/* a stop is requested once the patch's start address is written */
 	unsigned last_hp;
 };
 
 static struct scenario scenario;
+
+/* The time from which the stop port asks to stop, 0 for never. */
+static uint64_t cancel_at_us;
 
 /* One decoded register access. */
 struct event {
@@ -121,11 +134,21 @@ react(void)
 {
 	uint32_t word;
 
+	/* The bus's count of timeouts in a row is watched. */
+	if (bus.dev[1].timeouts > scenario.max_timeouts)
+		scenario.max_timeouts = bus.dev[1].timeouts;
+
+	/* While the codec is away resetting, its state says so. */
+	if (model.peripheral[0].reset_pending && codec.state != CS42L43_BOOTING_RESET)
+		scenario.bad_state++;
+
 	/* A reset write: the codec starts again at the next boot stage. */
 	if (!model.peripheral[0].reset_pending)
 		scenario.reset_latched = 0;
 	if (model.peripheral[0].reset_pending && !scenario.reset_latched) {
 		scenario.reset_latched = 1;
+		scenario.latch_us = fake_clock_us();
+		scenario.first_look_us = 0;
 		set_word(0x3020, 0);
 		if (scenario.resets < scenario.status_count) {
 			set_word(0x11401C, scenario.status_after[scenario.resets]);
@@ -167,6 +190,22 @@ react(void)
 			set_word(0x11401C, 3);
 	}
 
+	/* The last identity byte was read: the reset write's answers are lost from now until just after it. */
+	if (scenario.silent_reset == 1 && sdwmodel_command_count(&model) != 0 &&
+	    sdwmodel_command_count(&model) <= 1024 &&
+	    sdwmodel_command_word(&model, sdwmodel_command_count(&model) - 1) == 0x21005500U) {
+		scenario.silent_reset = 2;
+		model.drop_responses = 1;
+	}
+	if (scenario.silent_reset == 2 && scenario.reset_latched && fake_clock_us() > scenario.latch_us + 1000) {
+		scenario.silent_reset = 3;
+		model.drop_responses = 0;
+	}
+
+	/* The patch's start address was written: a stop is requested from now on. */
+	if (scenario.cancel_on_patch_start && peripheral_word(0x114004) != 0)
+		cancel_at_us = 1;
+
 	/* The PLL enable: the PLL reports ready. */
 	if ((peripheral_word(0x14000) & 1) != 0 && !scenario.pll_silent)
 		set_word(0x1B30C, 1);
@@ -175,8 +214,12 @@ react(void)
 	word = peripheral_word(0x1011C) & 1;
 	if (word != scenario.last_hp) {
 		scenario.last_hp = (unsigned)word;
+		scenario.hp_due_us = fake_clock_us() + scenario.hp_delay_us;
+	}
+	if (scenario.hp_due_us != 0 && fake_clock_us() >= scenario.hp_due_us) {
+		scenario.hp_due_us = 0;
 		if (!scenario.hp_silent)
-			set_word(0x1B318, word != 0 ? 0x800 : 0x400);
+			set_word(0x1B318, scenario.last_hp != 0 ? 0x800 : 0x400);
 	}
 }
 
@@ -187,6 +230,8 @@ wrap_read32(void *context, uint32_t offset)
 
 	(void)context;
 	value = real_io->read32(real_io->context, offset);
+	if (offset == WINDOW + 0x50U && scenario.reset_latched && scenario.first_look_us == 0)
+		scenario.first_look_us = fake_clock_us();
 	react();
 	return value;
 }
@@ -203,6 +248,11 @@ static void
 wrap_spin_us(void *context, unsigned microseconds)
 {
 	(void)context;
+	if (microseconds == 5) {
+		scenario.spins_5us++;
+		if (fake_lock_held_by_me(&bus.lock))
+			scenario.spins_5us_locked++;
+	}
 	real_io->spin_us(real_io->context, microseconds);
 	react();
 }
@@ -223,7 +273,6 @@ wrap_now_us(void *context)
 }
 
 /* A stop port that asks to stop from a time on. */
-static uint64_t cancel_at_us;
 
 static int
 cancel_requested(void *context)
@@ -890,12 +939,16 @@ test_boot_reset(void)
 	CHECK_EQ_INT(codec.dev_num, 1);
 	CHECK_EQ_INT(sdw_bus_generation(&bus, 1), 2);
 	CHECK_EQ_INT(scenario.resets, 1);
+	CHECK_EQ_INT(scenario.bad_state, 0);
 	CHECK_EQ_INT(codec.pll_refs, 0);
 	CHECK_EQ_INT(fake_log_count("cs42l43: reset with clock references 1 jack 0\n"), 1);
 	CHECK_EQ_INT(fake_log_count("cs42l43: soft reset gen 1 -> 2 in "), 1);
 	CHECK_EQ_INT(trouble_calls, 0);
 	CHECK_EQ_INT(fake_locks_held(), 0);
 	CHECK(elapsed >= 100000 && elapsed < 200000);
+	CHECK(scenario.first_look_us != 0);
+	CHECK(scenario.first_look_us - scenario.latch_us >= 20000);
+	CHECK(scenario.first_look_us - scenario.latch_us < 26000);
 	world_free();
 
 	/* The reset write that gets no answer at all does not stop the boot. */
@@ -903,9 +956,13 @@ test_boot_reset(void)
 	scenario.status_after[0] = 4;
 	scenario.status_count = 1;
 	sdwmodel_peripheral_arm_reset(&model, 0, 0x3020, 0, 100000);
+	scenario.silent_reset = 1;
 	CHECK_EQ_INT(cs42l43_boot(&codec, NULL, NULL), 0);
+	CHECK_EQ_INT(scenario.resets, 1);
+	CHECK_EQ_INT(scenario.silent_reset, 3);
 	CHECK_EQ_INT(codec.state, CS42L43_READY);
 	CHECK_EQ_INT(trouble_calls, 0);
+	CHECK_EQ_INT(scenario.max_timeouts, 0);
 	world_free();
 
 	/* A BIOS at the limit is enough for the hand-over, whatever the firmware. */
@@ -947,7 +1004,7 @@ test_boot_reset(void)
 	CHECK_EQ_INT(cs42l43_boot(&codec, NULL, NULL), ETIMEDOUT);
 	elapsed = fake_clock_us() - started;
 	CHECK_EQ_INT(codec.state, CS42L43_FAILED);
-	CHECK(elapsed >= 20000 && elapsed < 40000);
+	CHECK(elapsed >= 20000 && elapsed < 26000);
 	CHECK_EQ_INT(scenario.resets, 0);
 	world_free();
 }
@@ -1120,7 +1177,14 @@ test_boot_patch(void)
 	/* A release that does not move the processor on: ETIMEDOUT after 20 ms. */
 	world(&shadow2);
 	scenario.release_silent = 1;
-	CHECK_EQ_INT(cs42l43_boot(&codec, NULL, NULL), ETIMEDOUT);
+	{
+		uint64_t started = fake_clock_us();
+		uint64_t elapsed;
+
+		CHECK_EQ_INT(cs42l43_boot(&codec, NULL, NULL), ETIMEDOUT);
+		elapsed = fake_clock_us() - started;
+		CHECK(elapsed >= 20000 && elapsed < 26000);
+	}
 	CHECK_EQ_INT(codec.state, CS42L43_FAILED);
 	world_free();
 
@@ -1151,7 +1215,7 @@ test_boot_patch(void)
 	world_free();
 
 	/* A bad header writes nothing at all: every rule of the check in turn. */
-	for (round = 0; round < 7; round++) {
+	for (round = 0; round < 8; round++) {
 		image.data = file;
 		image.size = sizeof(file);
 		make_patch(file, sizeof(file), 3, 0x00030000U);
@@ -1169,6 +1233,8 @@ test_boot_patch(void)
 			image.data = NULL;
 		if (round == 6)
 			image.size = 0;
+		if (round == 7)
+			make_patch(file, sizeof(file), 3, 0x47EFFFD4U);
 		world(&rom2);
 		first = sdwmodel_command_count(&model);
 		CHECK_EQ_INT(cs42l43_boot(&codec, &image, NULL), EINVAL);
@@ -1243,6 +1309,16 @@ test_boot_cancel(void)
 	CHECK_EQ_INT(codec.state, CS42L43_NONE);
 	world_free();
 
+	/* A request made while the patch is being written stops it before the first word. */
+	world(&rom2);
+	scenario.cancel_on_patch_start = 1;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_boot(&codec, &image, &cancel_port), ECANCELED);
+	CHECK_EQ_INT(count_writes(first), 1);
+	CHECK_EQ_U32(peripheral_word(0x114004), 0x00030000U);
+	CHECK_EQ_INT(codec.state, CS42L43_NONE);
+	world_free();
+
 	/* A request already made at the start writes nothing. */
 	world(&rom2);
 	cancel_at_us = fake_clock_us();
@@ -1290,6 +1366,8 @@ test_pll(void)
 	ev(&want, 'W', 0x7004, 1);
 	check_events("pll get", first, &want);
 	CHECK_EQ_INT(codec.pll_refs, 1);
+	CHECK_EQ_INT(scenario.spins_5us, 1);
+	CHECK_EQ_INT(scenario.spins_5us_locked, 1);
 
 	/* The oscillator divider and the clock source go out as eight consecutive commands. */
 	total = sdwmodel_command_count(&model);
@@ -1331,6 +1409,8 @@ test_pll(void)
 	ev(&want, 'R', 0x7034, 0);
 	ev(&want, 'W', 0x7034, 0xF5);
 	check_events("pll put", first, &want);
+	CHECK_EQ_INT(scenario.spins_5us, 2);
+	CHECK_EQ_INT(scenario.spins_5us_locked, 2);
 	total = sdwmodel_command_count(&model);
 	at = total;
 	for (index = first; index + 7 < total; index++) {
@@ -1403,6 +1483,22 @@ test_pll(void)
 	CHECK_EQ_INT(cs42l43_pll_get(&codec, NULL), EIO);
 	CHECK_EQ_INT(count_writes(first), 0);
 	CHECK_EQ_INT(codec.pll_refs, 0);
+	world_free();
+
+	/* A clock that a divider of more than 3 would be needed for: EIO, though the divided clock fits a row. */
+	world_ready();
+	bus.shape.clock_hz = 153600000U;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_pll_get(&codec, NULL), EIO);
+	CHECK_EQ_INT(count_writes(first), 0);
+	world_free();
+
+	/* A clock below the lowest row's: EIO. */
+	world_ready();
+	bus.shape.clock_hz = 2000000U;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_pll_get(&codec, NULL), EIO);
+	CHECK_EQ_INT(count_writes(first), 0);
 	world_free();
 
 	/* Another SoundWire clock with a row: 6 MHz needs divider 1 and the 3 MHz row. */
@@ -1495,6 +1591,21 @@ test_route(void)
 	CHECK_EQ_INT(peripheral_word(0x1011C), 0);
 	CHECK_EQ_INT(codec.state, CS42L43_READY);
 	CHECK_EQ_INT(fake_locks_held(), 0);
+	world_free();
+
+	/* An amplifier that takes 35 ms to report is looked at every 10 ms. */
+	world_ready();
+	scenario.hp_delay_us = 35000;
+	started = fake_clock_us();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, NULL), 0);
+	elapsed = fake_clock_us() - started;
+	CHECK(elapsed >= 35000 && elapsed < 50000);
+	CHECK_EQ_INT(codec.hp_on, 1);
+	started = fake_clock_us();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL), 0);
+	elapsed = fake_clock_us() - started;
+	CHECK(elapsed >= 35000 && elapsed < 50000);
+	CHECK_EQ_INT(codec.hp_on, 0);
 	world_free();
 
 	/* A stop request during the start: ECANCELED within 100 ms, switched off again. */

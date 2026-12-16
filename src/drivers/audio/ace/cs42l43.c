@@ -1172,6 +1172,7 @@ cs42l43_patch_load(
 	uint32_t word;
 	size_t words;
 	size_t index;
+	int stopped;
 	int error;
 
 	/* The header is checked before anything is written. */
@@ -1189,8 +1190,11 @@ cs42l43_patch_load(
 	words = patch->size / 4U;
 	for (index = 0; index < words; index++) {
 		/* A stop request is looked for every so many words. */
-		if ((index % CS42L43_PATCH_CANCEL_WORDS) == 0U && ace_cancel_requested(cancel) != 0)
-			return ECANCELED;
+		if ((index % CS42L43_PATCH_CANCEL_WORDS) == 0U) {
+			stopped = ace_cancel_requested(cancel);
+			if (stopped != 0)
+				return ECANCELED;
+		}
 
 		word = (uint32_t)data[index * 4U] |
 		       ((uint32_t)data[index * 4U + 1U] << 8) |
@@ -1501,6 +1505,7 @@ cs42l43_boot_run(
 	struct cs42l43_boot_step step;
 	uint32_t relid;
 	unsigned attempt;
+	int stopped;
 	int error;
 
 	/* A reset indicator of 0 shows that the chip was reset since the last patch. */
@@ -1513,7 +1518,8 @@ cs42l43_boot_run(
 
 	for (attempt = 0; attempt < CS42L43_MCU_UPDATE_RETRIES; attempt++) {
 		/* A stop request ends the boot between two rounds. */
-		if (ace_cancel_requested(cancel) != 0)
+		stopped = ace_cancel_requested(cancel);
+		if (stopped != 0)
 			return ECANCELED;
 
 		/* Looks at the processor and decides. */
