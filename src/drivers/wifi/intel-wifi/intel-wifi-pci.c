@@ -424,7 +424,6 @@ struct iwifi_pci_traffic_counts {
 #define IWIFI_CSR_SRAM_READ_ADDRESS 0x40cU
 #define IWIFI_CSR_SRAM_READ_DATA 0x41cU
 #define IWIFI_SRAM_POINTER_TAG_BITS 0xc0000000U
-#define IWIFI_ERROR_LOG_MIN_ADDRESS 0x00400000U
 #define IWIFI_LMAC_ERROR_WORD_COUNT 30U
 #define IWIFI_UMAC_ERROR_WORD_COUNT 15U
 
@@ -5806,8 +5805,8 @@ iwifi_pci_sram_read_locked(
 	if (controller == NULL ||
 	    words == NULL ||
 	    count == 0U ||
-	    address < IWIFI_ERROR_LOG_MIN_ADDRESS ||
-	    (address & 3U) != 0U ||
+	    !drv_intel_wifi_error_log_address_valid(controller->model->family,
+						    address) ||
 	    count - 1U > (UINT32_MAX - address) / sizeof(uint32_t) ||
 	    controller->mmio.wake_hold_depth == 0U ||
 	    controller->mmio.ops == NULL ||
@@ -5942,6 +5941,18 @@ iwifi_pci_firmware_error_dump(
 		kern_logf("intel-wifi: UMAC firmware error unavailable "
 			   "ptr=%08x result=%d\n",
 			   umac_address, umac_result);
+	}
+
+	/* Notes a table that holds the fill pattern, not a written table. */
+	if (lmac_result == 0 && (lmac[0U] & 0xfffffff0U) == 0xa5a5a5a0U) {
+		kern_logf("intel-wifi: LMAC firmware error table holds the "
+			  "fill pattern (%08x); it was not written\n",
+			  lmac[0U]);
+	}
+	if (umac_result == 0 && (umac[0U] & 0xfffffff0U) == 0xa5a5a5a0U) {
+		kern_logf("intel-wifi: UMAC firmware error table holds the "
+			  "fill pattern (%08x); it was not written\n",
+			  umac[0U]);
 	}
 }
 
@@ -6865,10 +6876,11 @@ iwifi_pci_ratefw_configure(
 		"?", "legacy", "ht", "vht", "he"
 	};
 	const struct wlan_link_capabilities *link;
+	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_ratefw_config config;
 	struct intel_wifi_command_request request;
 	struct intel_wifi_cmdq_entry entry;
-	uint8_t payload[INTEL_WIFI_RATEFW_CONFIG_SIZE];
+	uint8_t payload[INTEL_WIFI_RATEFW_CONFIG_V6_SIZE];
 	const char *mode_name;
 	size_t length;
 	uint16_t rates;
@@ -6919,6 +6931,13 @@ iwifi_pci_ratefw_configure(
 		result = drv_intel_wifi_ratefw_config_legacy(
 			INTEL_WIFI_ASSOC_PEER_SLOT, rates, chains, &config);
 	}
+
+	/* Names the image's layout, and the channel context under layout 6. */
+	api = iwifi_pci_running_api(controller);
+	if (result == INTEL_WIFI_RATEFW_OK) {
+		result = drv_intel_wifi_ratefw_config_layout_set(
+			api, INTEL_WIFI_ASSOC_PHY_CONTEXT_SLOT, &config);
+	}
 	if (result == INTEL_WIFI_RATEFW_OK) {
 		result = drv_intel_wifi_ratefw_config_encode(
 			&config, payload, sizeof(payload), &length);
@@ -6934,7 +6953,7 @@ iwifi_pci_ratefw_configure(
 	kern_memset(&request, 0, sizeof(request));
 	request.command.group = INTEL_WIFI_RATEFW_GROUP;
 	request.command.opcode = INTEL_WIFI_RATEFW_CONFIG_OPCODE;
-	request.command.version = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
+	request.command.version = config.layout;
 	request.payload = payload;
 	request.payload_length = length;
 	request.response_version = 0U;
@@ -9364,17 +9383,23 @@ iwifi_pci_mcast_filter_configure(
 	return 0;
 }
 
-/* Programs the frozen API89 PM-off client table after multicast admission. */
+/*
+ * Programs the PM-off client table after multicast admission, in the layout
+ * (and with the command version) the running image speaks.
+ */
 static int
 iwifi_pci_mac_power_configure(
 	struct iwifi_pci_controller *controller,
 	uint64_t deadline_ticks)
 {
 	struct intel_wifi_command_request request;
-	uint8_t payload[INTEL_WIFI_ASSOC_POWER_SAVE_SIZE];
+	const struct intel_wifi_fw_api *api;
+	uint8_t payload[INTEL_WIFI_ASSOC_POWER_SAVE_MAX];
 	uint8_t response[INTEL_WIFI_ASSOC_POWER_SAVE_RESPONSE_SIZE];
 	uint32_t beacon_interval_ms;
 	size_t response_length;
+	size_t length;
+	uint8_t version;
 	int validate_result;
 	int result;
 
@@ -9397,10 +9422,18 @@ iwifi_pci_mac_power_configure(
 	kern_memset(payload, 0, sizeof(payload));
 	kern_memset(response, 0, sizeof(response));
 
-	/* Encodes the table. */
-	result = drv_intel_wifi_assoc_mac_power_encode(
-		controller->selected_metadata.dtim_period, beacon_interval_ms,
-		payload, sizeof(payload));
+	/* Refuses a controller whose operational image is not running. */
+	api = iwifi_pci_running_api(controller);
+	if (api == NULL)
+		return EINVAL;
+
+	/* Encodes the table in the image's layout. */
+	length = 0U;
+	version = 0U;
+	result = drv_intel_wifi_assoc_mac_power_request_build(
+		api, controller->selected_metadata.dtim_period,
+		beacon_interval_ms, payload, sizeof(payload), &length,
+		&version);
 	if (result != INTEL_WIFI_ASSOC_OK) {
 		iwifi_pci_scrub(payload, sizeof(payload));
 		result = iwifi_pci_assoc_result_errno(result);
@@ -9411,9 +9444,9 @@ iwifi_pci_mac_power_configure(
 	kern_memset(&request, 0, sizeof(request));
 	request.command.group = INTEL_WIFI_ASSOC_FAMILY_CLASSIC;
 	request.command.opcode = INTEL_WIFI_ASSOC_POWER_SAVE_OPCODE;
-	request.command.version = INTEL_WIFI_ASSOC_POWER_SAVE_VERSION;
+	request.command.version = version;
 	request.payload = payload;
-	request.payload_length = sizeof(payload);
+	request.payload_length = length;
 	request.response_version = 0U;
 	request.minimum_response_length = 0U;
 	request.maximum_response_length = sizeof(response);

@@ -118,7 +118,7 @@ mutate M31 $T 's/(\tmovl \$1, %r12d\n1:)\tlfence\n/$1\n/'
 # M32: the paranoid exit does not turn interrupts off.
 mutate M32 $T 's/(\tcall int_handler\n\tmovq %rbx, %rsp\n)\tcli\n(\ttestl %r12d, %r12d\n)/$1$2/'
 # M33: the comparison with the return labels runs for the wrong code segment.
-mutate M33 $T 's/(testb \$3, FRAME_CS\(%rsp\)\n\t)jnz 2f/$1jz 2f/'
+mutate M33 $T 's/(testb \$3, FRAME_CS\(%rsp\)\n\t)jnz \.Lcommon_dispatch/$1jz .Lcommon_dispatch/'
 # M34: a write of the GS base outside percpu.c.
 mutate M34 src/hal/x86_64/task.c 's/(\tasm_write_msr\(AMD64_MSR_FS_BASE, 0\);\n)/$1\tasm_write_msr(AMD64_MSR_GS_BASE, 0);\n/'
 # M35: a write of the base the exchange brings in outside percpu.c.
@@ -147,9 +147,9 @@ mutate M45 src/hal/x86_64/int.c 's/\t\tamd64_debug_user_return\(\);\n//'
 # M46: a ring 0 debug exception is not dropped before the status is read for a task.
 mutate M46 src/hal/x86_64/int.c 's/if \(vector == INT_DEBUG && \(frame->cs & 3U\) == 0U\) \{/if (0) {/'
 # M47: the TSS does not name the debug stack.
-mutate M47 src/hal/x86_64/descriptor.c 's/\tstate->tss\.ist4 = \(uintptr_t\)state->debug_stack \+\n\t    sizeof\(state->debug_stack\);\n//'
-# M48: the debug stack is 8 KiB.
-mutate M48 src/hal/x86_64/descriptor.c 's/debug_stack\[PAGE_SIZE \* 4\]/debug_stack[PAGE_SIZE * 2]/'
+mutate M47 src/hal/x86_64/descriptor.c 's/\tstate->tss\.ist4 = ist_bottoms\[cpu\]\[3\] \+ AMD64_STACK_SIZE;\n//'
+# M48: there are only three IST stacks.
+mutate M48 src/hal/x86_64/descriptor.c 's/AMD64_IST_COUNT 4U/AMD64_IST_COUNT 3U/'
 # M49: the ring 0 debug path prints.
 mutate M49 src/hal/x86_64/task.c 's/(\tamd64_debug_kernel_decide\()/\thal_printf("debug\\n");\n$1/'
 # M50: another vector uses a paranoid stub.
@@ -171,6 +171,13 @@ mutate M56 src/hal/x86_64/task.c 's/\tframe->rflags &= action\.rflags_keep;\n//'
 mutate M57 src/hal/x86_64/task.c 's/if \(cpu->debug_disarmed == 0U\)/if (cpu->debug_disarmed != 0U)/'
 # M58: loading the points of a task leaves the mark that they were turned off.
 mutate M58 src/hal/x86_64/task.c 's/\tamd64_percpu_current\(\)->debug_disarmed = 0U;\n//'
+
+# M59: the fault path does not switch to the frame it is given.
+mutate M59 $T 's/\tmovq %rax, %rsp\n//'
+# M60: the fault path rejoins past the dispatch, at the join of the other entries.
+mutate M60 $T 's/\tjmp \.Lcommon_dispatch\n/\tjmp amd64_common_interrupt_kgs\n/'
+# M61: the fault path rejoins the dispatch even when it was given no frame.
+mutate M61 $T 's/\ttestq %rax, %rax\n\tjz \.Luser_return_stop\n//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

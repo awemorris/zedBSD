@@ -111,7 +111,7 @@ frozen.
 | --- | --- | --- |
 | Display and GPU (i915) | Scanout stops, the display power wells go to their lowest state, the GPU goes to RC6, and the device goes to D3hot. | The display returns to the outputs that were in use before sleep, including Keiland's choices, not to the firmware's boot output. Keiland is told. |
 | NVMe | Writes are flushed and the controller is shut down to its deepest power state. | Reinitialized. |
-| xHCI (USB) | The controller is stopped, its state saved and PME enabled, so USB devices can wake the machine. | State restored, or the controller is attached again. |
+| xHCI (USB) | The connected ports go to U3 (a USB 3 link has 100 ms), the controller is stopped, its command ring emptied, its state saved and PME enabled, so USB devices can wake the machine. | State restored; each suspended port is brought back to U0 (a USB 3 link has up to 500 ms, a USB 2 port signals Resume for 20 ms and its device then has 10 ms to recover). A device whose port does not come back is taken away and enumerated again. A controller whose state did not come back is reset and all its devices are enumerated again. |
 | Wi-Fi, audio | Stopped before sleep (networkd disconnects and turns the radio off; audiod closes streams). | Started again. |
 | Embedded controller | Keeps running: it is a wake source. | — |
 

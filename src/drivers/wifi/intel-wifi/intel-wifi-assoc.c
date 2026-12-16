@@ -313,6 +313,46 @@ drv_intel_wifi_assoc_mac_power_encode_layout(
 }
 
 /*
+ * Encodes the power-save command in the layout the image speaks and names
+ * the command version to send it with.
+ */
+int
+drv_intel_wifi_assoc_mac_power_request_build(
+	const struct intel_wifi_fw_api *api,
+	uint8_t dtim_period,
+	uint32_t beacon_interval_ms,
+	uint8_t *output,
+	size_t output_capacity,
+	size_t *length,
+	uint8_t *version)
+{
+	size_t encoded;
+	uint8_t layout;
+	int result;
+
+	/* Refuses missing arguments. */
+	if (api == NULL || output == NULL || length == NULL || version == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Names the layout; 0 is layout 1. */
+	layout = api->mac_power_layout;
+	if (layout == 0U)
+		layout = INTEL_WIFI_ASSOC_POWER_SAVE_VERSION;
+
+	/* Encodes it; the encoder refuses a layout it does not know. */
+	result = drv_intel_wifi_assoc_mac_power_encode_layout(
+		layout, dtim_period, beacon_interval_ms, output,
+		output_capacity, &encoded);
+	if (result != INTEL_WIFI_ASSOC_OK)
+		return result;
+
+	/* Succeeded: the command is sent with the layout as its version. */
+	*length = encoded;
+	*version = layout;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
  * Checks the power-save command's answer.
  */
 int

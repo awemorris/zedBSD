@@ -19,6 +19,7 @@
 #include "tmpfs-slab.h"
 #include "kern/page.h"
 #include "kern/pmem.h"
+#include "kern/vm-phys.h"
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
@@ -210,6 +211,7 @@ tmpfs_slab_free(
 		freed = hal_pmem_free(&release.paddr, release.size);
 		if (freed != HAL_OK)
 			HAL_FATAL("tmpfs slab page retirement failed");
+		vm_phys_kernel_freed(1U);
 	}
 }
 
@@ -283,10 +285,17 @@ tmpfs_slab_grow(
 	int inserted;
 	int allocated;
 
+	/* Counts the page as pinned kernel memory and claims it above the floor of the kernel. */
+	if (vm_phys_kernel_take(1U) != 0)
+		return ENOMEM;
+
 	/* Takes a physical page, unlocked because the allocator may reclaim. */
 	allocated = hal_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, &memory.paddr);
-	if (allocated != HAL_OK)
+	if (allocated != HAL_OK) {
+		vm_phys_kernel_cancel(1U);
 		return ENOMEM;
+	}
+	vm_phys_kernel_settle(1U);
 	memory.size = KERN_PAGE_SIZE;
 
 	/*

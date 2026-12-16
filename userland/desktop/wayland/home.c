@@ -1638,7 +1638,7 @@ kwl_home_toggle(
 
 /*
  * Closes App Home when it shows or is opening, the way its launcher does
- * (for the top-right corner's swipe, which brings Notes over Home).
+ * (for the corner's swipe that was under way when Home opened).
  */
 void
 kwl_home_dismiss(

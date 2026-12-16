@@ -81,6 +81,17 @@ The descriptor of the camera is damaged.
 No alternate setting of the streaming interface can carry the payload that the
 format and interval need; the request fails with
 .BR ENOSPC .
+.TP
+.B usb-uvc: %s: bulk transfer ended with status %d; endpoint reset (%u in a row)
+A bulk transfer ended on the endpoint's halt (a STALL or a transfer error the
+host controller stopped the endpoint on), and the driver cleared the halt and
+went on with the stream.
+It is shown the first time and then every tenth time.
+The stream fails when eight transfers in a row end this way.
+.TP
+.B usb-uvc: %s: bulk endpoint halt not cleared (%d)
+The driver could not clear the endpoint's halt, at the start of a stream or
+after a transfer ended on it; the start or the stream fails.
 .PP
 In these lines
 .B %s

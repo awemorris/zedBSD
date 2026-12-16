@@ -19,10 +19,13 @@
 #include <hal/hal.h>
 
 #include "kern/clock.h"
+#include "kern/hal-window.h"
 #include "kern/klog.h"
 #include "kern/lock.h"
+#include "kern/page.h"
 #include "kern/platform.h"
 #include "kern/pmem.h"
+#include "kern/vm-phys.h"
 
 /* The longest name of one boot framebuffer value, terminator included. */
 #define BOOT_FRAMEBUFFER_NAME_MAX	64U
@@ -31,7 +34,8 @@
 #define DEVICE_CACHE_POLICY_MASK	0xffU
 
 static int boot_framebuffer_value(const char *prefix, const char *value_name, uint64_t *value);
-static int pmem_release(struct kern_pmem *run);
+static int pmem_release(struct kern_pmem *run, int counted);
+static size_t pmem_run_pages(size_t size);
 
 #ifdef CONFIG_VM_COMMIT_VERIFY
 /*
@@ -96,16 +100,25 @@ kern_pmem_alloc(
 	size_t alignment,
 	struct kern_pmem *run)
 {
+	size_t pages;
 	int status;
 
 	/* Requires a destination for the run. */
 	if (run == NULL)
 		return EINVAL;
 
+	/* Counts the pages as pinned kernel memory and claims them above the floor of the kernel. */
+	pages = pmem_run_pages(size);
+	if (vm_phys_kernel_take(pages) != 0)
+		return ENOMEM;
+
 	/* Records the requested size so the release can repeat it. */
 	status = hal_pmem_alloc(size, alignment, &run->paddr);
-	if (status != HAL_OK)
+	if (status != HAL_OK) {
+		vm_phys_kernel_cancel(pages);
 		return pmem_error(status);
+	}
+	vm_phys_kernel_settle(pages);
 	run->size = size;
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	pmem_verify_add(run);
@@ -127,18 +140,27 @@ kern_pmem_alloc_limited(
 	size_t boundary,
 	struct kern_pmem *run)
 {
+	size_t pages;
 	int status;
 
 	/* Requires a destination for the run. */
 	if (run == NULL)
 		return EINVAL;
 
+	/* Counts the pages as pinned kernel memory and claims them above the floor of the kernel. */
+	pages = pmem_run_pages(size);
+	if (vm_phys_kernel_take(pages) != 0)
+		return ENOMEM;
+
 	/* Searches only the range the device can reach. */
 	status = hal_pmem_alloc_limited(size, alignment,
 					(hal_physaddr_t)max_address, boundary,
 					&run->paddr);
-	if (status != HAL_OK)
+	if (status != HAL_OK) {
+		vm_phys_kernel_cancel(pages);
 		return pmem_error(status);
+	}
+	vm_phys_kernel_settle(pages);
 	run->size = size;
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	pmem_verify_add(run);
@@ -172,8 +194,8 @@ kern_pmem_free(
 	}
 #endif
 
-	/* Releases the run. */
-	return pmem_release(run);
+	/* Releases the run, and takes its pages out of the books. */
+	return pmem_release(run, 1);
 }
 
 /*
@@ -192,25 +214,57 @@ kern_pmem_free_uncharged(
 	if (run->size == 0)
 		return 0;
 
-	/* Releases the run. */
-	return pmem_release(run);
+	/* Releases the run; its pages are not in the books. */
+	return pmem_release(run, 0);
 }
 
 /*
  * Gives one run back to the HAL and empties the caller's record.
+ *
+ * counted says whether the run's pages are in the books as pinned kernel
+ * memory, which they leave when the run goes back.
  */
 static int
 pmem_release(
-	struct kern_pmem *run)
+	struct kern_pmem *run,
+	int counted)
 {
+	size_t pages;
 	int status;
+
+	/* Counts the pages before the record is emptied. */
+	pages = pmem_run_pages(run->size);
 
 	/* Releases the run and empties the caller's record. */
 	status = hal_pmem_free(&run->paddr, run->size);
 	if (status != HAL_OK)
 		return pmem_error(status);
 	run->size = 0;
+
+	/* Takes the pages out of the books, and notes them freed. */
+	if (counted)
+		vm_phys_kernel_freed(pages);
+	else
+		vm_phys_freed(pages);
 	return 0;
+}
+
+/*
+ * Gives the pages a run of a size takes.
+ */
+static size_t
+pmem_run_pages(
+	size_t size)
+{
+	size_t pages;
+
+	/* Rounds the size up to whole pages. */
+	pages = size / KERN_PAGE_SIZE;
+	if ((size % KERN_PAGE_SIZE) != 0)
+		pages++;
+
+	/* Reports the pages. */
+	return pages;
 }
 
 /*
@@ -234,8 +288,12 @@ kern_device_map(
 	unsigned attributes,
 	void **mapped)
 {
+	struct kern_hal_window_ticket ticket;
+	uint64_t length;
+	uint64_t offset;
 	uint32_t flags;
 	int status;
+	int error;
 
 	/* Refuses attribute bits the kernel does not define. */
 	if ((attributes & ~(DEVICE_CACHE_POLICY_MASK | KERN_DEVICE_READONLY)) != 0)
@@ -261,9 +319,35 @@ kern_device_map(
 		return EINVAL;
 	}
 
+	/*
+	 * Works out the length of the view the HAL maps: the pages the range
+	 * touches, the partial page at each end included.  A range too long to
+	 * count is told as the longest one, which the HAL refuses.
+	 */
+	offset = address & (KERN_PAGE_SIZE - 1U);
+	if ((uint64_t)size > UINT64_MAX - offset - (KERN_PAGE_SIZE - 1U))
+		length = UINT64_MAX;
+	else
+		length = ((uint64_t)size + offset + (KERN_PAGE_SIZE - 1U)) &
+		    ~(uint64_t)(KERN_PAGE_SIZE - 1U);
+
+	/* Counts the tables the view may need and claims the memory for them. */
+	error = kern_hal_window_begin(KERN_HAL_WINDOW_DEVICE,
+	    KERN_HAL_WINDOW_DEVICE_ADDRESS(address), length, &ticket);
+	if (error != 0)
+		return error;
+
 	/* Maps the range; the platform refuses a policy it cannot provide. */
 	status = hal_space_map_device((hal_physaddr_t)address, size, flags,
 				      mapped);
+
+	/* Ends the claim, with the address the view was given when it was. */
+	if (status == HAL_OK)
+		kern_hal_window_end(&ticket, status, (uint64_t)(uintptr_t)*mapped);
+	else
+		kern_hal_window_end(&ticket, status, 0ULL);
+
+	/* Reports why the view could not be made. */
 	if (status != HAL_OK)
 		return pmem_error(status);
 
@@ -279,8 +363,16 @@ kern_device_unmap(
 	void *mapped,
 	size_t size)
 {
+	int status;
+
 	/* Releases the kernel window the mapping occupied. */
-	return pmem_error(hal_space_unmap_device(mapped, size));
+	status = hal_space_unmap_device(mapped, size);
+
+	/* Gives back the record the books kept of the view; its tables stay. */
+	kern_hal_window_unmapped(KERN_HAL_WINDOW_DEVICE, (uint64_t)(uintptr_t)mapped, status);
+
+	/* Reports what the HAL reported. */
+	return pmem_error(status);
 }
 
 /*
@@ -294,8 +386,10 @@ kern_firmware_map(
 	unsigned protection,
 	unsigned attributes)
 {
+	struct kern_hal_window_ticket ticket;
 	uint32_t flags;
 	int status;
+	int error;
 
 	/* Translates the access rights the firmware's range needs. */
 	flags = 0;
@@ -314,8 +408,19 @@ kern_firmware_map(
 	if (attributes == KERN_FIRMWARE_UNCACHED)
 		flags |= HAL_SPACE_NOCACHE;
 
+	/* Counts the tables the range may need and claims the memory for them. */
+	error = kern_hal_window_begin(KERN_HAL_WINDOW_FIRMWARE,
+	    (uint64_t)(uintptr_t)mapped, (uint64_t)size, &ticket);
+	if (error != 0)
+		return error;
+
 	/* Maps the range into the system space at the named address. */
 	status = hal_space_map(HAL_SPACE_SYS, mapped, (hal_physaddr_t)address, size, flags);
+
+	/* Ends the claim; the view is at the address it was asked for. */
+	kern_hal_window_end(&ticket, status, (uint64_t)(uintptr_t)mapped);
+
+	/* Reports why the range could not be mapped. */
 	if (status != HAL_OK)
 		return pmem_error(status);
 

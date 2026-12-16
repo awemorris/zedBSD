@@ -72,6 +72,14 @@ mutate M12 's/\tif \(vector == M68040_VECTOR_ZERO_DIVIDE\)\n\t\treturn true;\n//
 mutate M13 's/\tif \(vector == M68040_VECTOR_CHK\)\n\t\treturn true;\n\tif \(vector == M68040_VECTOR_TRAPCC\)\n\t\treturn true;\n//'
 # M14: the format is not looked at.
 mutate M14 's/\tif \(format != M68040_FRAME_FORMAT_INSN\)\n\t\treturn false;\n//'
+# M15: traps 1 to 14 are not illegal instructions.
+mutate M15 's/\tif \(vector >= M68040_VECTOR_TRAP_1 && vector <= M68040_VECTOR_TRAP_14\)\n\t\treturn HAL_TRAP_CAUSE_ILLEGAL_INSN;\n//'
+# M16: trap 15 is not a breakpoint.
+mutate M16 's/\tif \(vector == M68040_VECTOR_TRAP_15\)\n\t\treturn HAL_TRAP_CAUSE_BREAKPOINT;\n//'
+# M17: the last of traps 1 to 14 is left out.
+mutate M17 's/(vector >= M68040_VECTOR_TRAP_1 && vector <= )M68040_VECTOR_TRAP_14/${1}M68040_VECTOR_TRAP_14 - 1/'
+# M18: trap 0 is taken with traps 1 to 14.
+mutate M18 's/(vector >= )M68040_VECTOR_TRAP_1( && vector <= M68040_VECTOR_TRAP_14)/${1}M68040_VECTOR_TRAP_0${2}/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

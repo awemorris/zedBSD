@@ -297,6 +297,9 @@ msg	Wi-Fi is off; turn it on to join	Wi-Fi est désactivé ; activez-le pour rej
 msg	This account may not control Wi-Fi	Ce compte n'est pas autorisé à contrôler le Wi-Fi
 # userland/desktop/wayland/network.c:2258
 msg	{1} did not accept the key	{1} n'a pas accepté la clé
+msg	{1} did not accept the key. The saved key was removed.	{1} n'a pas accepté la clé. La clé enregistrée a été supprimée
+msg	Could not save the key of {1}	Impossible d'enregistrer la clé de {1}
+msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	Le périphérique Wi-Fi a échoué en rejoignant {1} ; la clé n'a été ni vérifiée ni enregistrée
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	Aucune notification
 # userland/desktop/wayland/notify-log.c:232

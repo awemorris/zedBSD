@@ -1253,10 +1253,36 @@ drv_i915_xd9_pipe_stop(
 }
 
 /*
+ * Shows a surface on a display 9 pipe's first plane with a control the
+ * caller gives: the stride, the position, the size and the offset, then
+ * the control, and the surface last, whose write arms them for the next
+ * vertical blank.
+ */
+void
+drv_i915_xd9_plane_show(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	uint32_t surf,
+	uint32_t stride_units,
+	uint32_t width,
+	uint32_t height,
+	uint32_t control)
+{
+	/* The layout. */
+	drv_i915_xd_io_write(io, I915_XD9_PLANE_STRIDE(pipe), stride_units);
+	drv_i915_xd_io_write(io, I915_XD9_PLANE_POS(pipe), 0U);
+	drv_i915_xd_io_write(io, I915_XD9_PLANE_SIZE(pipe), ((height - 1U) << I915_XD9_PLANE_SIZE_HEIGHT_SHIFT) | (width - 1U));
+	drv_i915_xd_io_write(io, I915_XD9_PLANE_OFFSET(pipe), 0U);
+
+	/* Succeeded: the control, then the surface that arms them. */
+	drv_i915_xd_io_write(io, I915_XD9_PLANE_CTL(pipe), control);
+	drv_i915_xd_io_write(io, I915_XD9_PLANE_SURF(pipe), surf);
+	drv_i915_xd_io_posting_read(io, I915_XD9_PLANE_SURF(pipe));
+}
+
+/*
  * Shows a linear XRGB8888 surface on a display 9 pipe's first plane
- * (either byte order, the plane gamma off): the stride, the position, the
- * size and the offset, then the control, and the surface last, whose
- * write arms them for the next vertical blank.
+ * (either byte order, the plane gamma off).
  */
 void
 drv_i915_xd9_plane_on(
@@ -1275,16 +1301,8 @@ drv_i915_xd9_plane_on(
 	if (rgbx)
 		control |= I915_XD9_PLANE_CTL_RGBX;
 
-	/* The layout. */
-	drv_i915_xd_io_write(io, I915_XD9_PLANE_STRIDE(pipe), stride_units);
-	drv_i915_xd_io_write(io, I915_XD9_PLANE_POS(pipe), 0U);
-	drv_i915_xd_io_write(io, I915_XD9_PLANE_SIZE(pipe), ((height - 1U) << I915_XD9_PLANE_SIZE_HEIGHT_SHIFT) | (width - 1U));
-	drv_i915_xd_io_write(io, I915_XD9_PLANE_OFFSET(pipe), 0U);
-
-	/* Succeeded: the control, then the surface that arms them. */
-	drv_i915_xd_io_write(io, I915_XD9_PLANE_CTL(pipe), control);
-	drv_i915_xd_io_write(io, I915_XD9_PLANE_SURF(pipe), surf);
-	drv_i915_xd_io_posting_read(io, I915_XD9_PLANE_SURF(pipe));
+	/* Succeeded: shown. */
+	drv_i915_xd9_plane_show(io, pipe, surf, stride_units, width, height, control);
 }
 
 /*

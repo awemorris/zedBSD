@@ -14,6 +14,10 @@
 
 #include <hal/types.h>
 
+int
+amd64_descriptor_prepare(
+	hal_cpu_id_t cpu);
+
 void
 amd64_descriptor_init(void);
 

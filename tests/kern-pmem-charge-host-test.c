@@ -31,7 +31,11 @@
  *    whatever the shape of the tree and the way it is truncated, so that no
  *    run is left in the table and the pool is empty;
  *  - return_frames() of tmpfs returns VM frames through
- *    kern_pmem_free_uncharged() and gives back one charge for each.
+ *    kern_pmem_free_uncharged() and gives back one charge for each;
+ *  - a run is counted in the kernel books when it is taken and leaves them
+ *    when kern_pmem_free() gives it back; a refusal of the kernel floor is
+ *    ENOMEM without a HAL call, a HAL failure cancels the count, and a VM
+ *    frame is only noted freed.
  *
  * Build and run through tests/kern-pmem-charge-host-test.sh.  The last line
  * is "kern-pmem-charge-host-test: PASS".
@@ -70,6 +74,7 @@ static const char *fatal_message;
 static long hal_live;
 static unsigned long hal_frees;
 static int hal_fake;
+static int hal_refuse;
 static uintptr_t hal_fake_next;
 
 void
@@ -100,6 +105,8 @@ hal_pmem_alloc(size_t size, size_t alignment, hal_physaddr_t *address)
 	void *memory;
 	size_t rounded;
 
+	if (hal_refuse)
+		return HAL_ERR_NOMEM;
 	hal_live++;
 	if (hal_fake) {
 		hal_fake_next += KERN_PAGE_SIZE;
@@ -143,25 +150,84 @@ hal_pmem_to_kernel(hal_physaddr_t address)
 	return (void *)(uintptr_t)address;
 }
 
+/* What the HAL's device and firmware mapping stubs answer, and what they were asked. */
+static int stub_map_status = HAL_ERR_UNSUPPORTED;
+static void *stub_map_result;
+static unsigned long stub_map_calls;
+
 int
 hal_space_map_device(hal_physaddr_t address, size_t size, uint32_t flags, void **mapped)
 {
-	(void)address; (void)size; (void)flags; (void)mapped;
-	return HAL_ERR_UNSUPPORTED;
+	(void)address; (void)size; (void)flags;
+	stub_map_calls++;
+	if (stub_map_status == HAL_OK)
+		*mapped = stub_map_result;
+	return stub_map_status;
 }
 
 int
 hal_space_unmap_device(void *mapped, size_t size)
 {
 	(void)mapped; (void)size;
-	return HAL_ERR_UNSUPPORTED;
+	return stub_map_status;
 }
 
 int
 hal_space_map(hal_space_t space, void *virt, hal_physaddr_t address, size_t size, uint32_t flags)
 {
 	(void)space; (void)virt; (void)address; (void)size; (void)flags;
-	return HAL_ERR_UNSUPPORTED;
+	stub_map_calls++;
+	return stub_map_status;
+}
+
+/* What the window ledger was asked, and what it answers to a begin. */
+static int stub_begin_error;
+static unsigned long window_begin_calls;
+static unsigned long window_end_calls;
+static unsigned long window_unmapped_calls;
+static int window_begin_window;
+static uint64_t window_begin_address;
+static uint64_t window_begin_length;
+static int window_end_status;
+static uint64_t window_end_address;
+static int window_unmapped_window;
+static uint64_t window_unmapped_address;
+static int window_unmapped_status;
+
+int
+kern_hal_window_begin(int window, uint64_t address, uint64_t length, struct kern_hal_window_ticket *ticket)
+{
+	window_begin_calls++;
+	window_begin_window = window;
+	window_begin_address = address;
+	window_begin_length = length;
+	(void)ticket;
+	return stub_begin_error;
+}
+
+void
+kern_hal_window_end(struct kern_hal_window_ticket *ticket, int hal_status, uint64_t address)
+{
+	(void)ticket;
+	window_end_calls++;
+	window_end_status = hal_status;
+	window_end_address = address;
+}
+
+void
+kern_hal_window_unmapped(int window, uint64_t address, int hal_status)
+{
+	window_unmapped_calls++;
+	window_unmapped_window = window;
+	window_unmapped_address = address;
+	window_unmapped_status = hal_status;
+}
+
+void
+kern_hal_window_tables(uint64_t *total, uint64_t *inflight)
+{
+	*total = 0;
+	*inflight = 0;
 }
 
 size_t
@@ -192,6 +258,56 @@ unsigned long spin_lock_irqsave(struct spinlock *lock)
 { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 { (void)lock; (void)irq; }
+
+
+/*
+ * The books: what the kernel helpers of vm-phys count.  pinned is the pages
+ * counted as kernel memory, inflight the pages claimed and not yet settled;
+ * freed_plain counts the pages noted freed that were never in the books.
+ */
+static long books_pinned;
+static long books_inflight;
+static long books_freed_plain;
+static unsigned long books_takes;
+static unsigned long books_cancels;
+static int books_refuse;
+
+int
+vm_phys_kernel_take(size_t pages)
+{
+	if (books_refuse)
+		return ENOMEM;
+	books_takes++;
+	books_pinned += (long)pages;
+	books_inflight += (long)pages;
+	return 0;
+}
+
+void
+vm_phys_kernel_settle(size_t pages)
+{
+	books_inflight -= (long)pages;
+}
+
+void
+vm_phys_kernel_cancel(size_t pages)
+{
+	books_cancels++;
+	books_inflight -= (long)pages;
+	books_pinned -= (long)pages;
+}
+
+void
+vm_phys_kernel_freed(size_t pages)
+{
+	books_pinned -= (long)pages;
+}
+
+void
+vm_phys_freed(size_t pages)
+{
+	books_freed_plain += (long)pages;
+}
 
 /* The part of tmpfs.c's state return_frames() touches, and its uncharge. */
 struct tmpfs_state {
@@ -462,10 +578,148 @@ test_return_frames(void)
 	CHECK(hal_live == live);
 }
 
+/* The books follow the runs: counted at the take, settled, and left at the free. */
+static void
+test_books(void)
+{
+	struct kern_pmem run;
+	struct kern_pmem frame;
+	long live;
+	unsigned long takes;
+	unsigned long cancels;
+
+	live = hal_live;
+	takes = books_takes;
+	cancels = books_cancels;
+	books_freed_plain = 0;
+
+	/* A run is counted and settled by whole pages, rounded up. */
+	CHECK(books_pinned == 0 && books_inflight == 0);
+	CHECK(kern_pmem_alloc(2 * KERN_PAGE_SIZE + 1U, KERN_PAGE_SIZE, &run) == 0);
+	CHECK(books_pinned == 3);
+	CHECK(books_inflight == 0);
+	CHECK(books_takes == takes + 1);
+
+	/* Giving it back takes its pages out of the books and notes nothing plain. */
+	CHECK(kern_pmem_free(&run) == 0);
+	CHECK(books_pinned == 0);
+	CHECK(books_freed_plain == 0);
+
+	/* A limited run is counted the same way. */
+	CHECK(kern_pmem_alloc_limited(KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, &run) == 0);
+	CHECK(books_pinned == 1 && books_inflight == 0);
+	CHECK(kern_pmem_free(&run) == 0);
+	CHECK(books_pinned == 0);
+
+	/* A refusal of the floor is ENOMEM, and the HAL is not asked. */
+	books_refuse = 1;
+	run.size = 0;
+	CHECK(kern_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, &run) == ENOMEM);
+	CHECK(kern_pmem_alloc_limited(KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, &run) == ENOMEM);
+	CHECK(run.size == 0);
+	CHECK(hal_live == live);
+	books_refuse = 0;
+
+	/* A HAL failure cancels the claim and leaves nothing counted. */
+	hal_refuse = 1;
+	CHECK(kern_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, &run) != 0);
+	CHECK(kern_pmem_alloc_limited(KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, &run) != 0);
+	hal_refuse = 0;
+	CHECK(books_cancels == cancels + 2);
+	CHECK(books_pinned == 0 && books_inflight == 0);
+
+	/* A VM frame is not in the books: only the plain free is noted. */
+	vm_frame(&frame);
+	CHECK(kern_pmem_free_uncharged(&frame) == 0);
+	CHECK(books_pinned == 0);
+	CHECK(books_freed_plain == 1);
+	books_freed_plain = 0;
+	CHECK(hal_live == live);
+}
+
+/* The device and firmware mappings go through the window ledger as the kernel's callers must. */
+static void
+test_window_calls(void)
+{
+	static char view[4];
+	void *mapped;
+	unsigned long maps;
+
+	/* A device map: the length is the pages touched, the partial pages at both ends included (0x234 + 0x2000 reaches 0x3000). */
+	stub_map_status = HAL_OK;
+	stub_map_result = view;
+	stub_begin_error = 0;
+	CHECK(kern_device_map(0x1234, 0x2000, KERN_DEVICE_UNCACHED, &mapped) == 0);
+	CHECK(window_begin_calls == 1);
+	CHECK(window_begin_window == KERN_HAL_WINDOW_DEVICE);
+	CHECK(window_begin_length == 0x3000);
+#if KERN_HAL_WINDOW_ARCH == KERN_HAL_WINDOW_ARCH_ARM64
+	/* On arm64 the view is at the direct-map alias, which the ledger is told as the address. */
+	CHECK(window_begin_address == 0xffff000000000000ULL + 0x1234ULL);
+#else
+	CHECK(window_begin_address == 0);
+#endif
+	CHECK(window_end_calls == 1);
+	CHECK(window_end_status == HAL_OK);
+	CHECK(window_end_address == (uint64_t)(uintptr_t)view);
+
+	/* A range an exact number of pages long, at a page: no more. */
+	CHECK(kern_device_map(0x4000, 0x1000, KERN_DEVICE_UNCACHED, &mapped) == 0);
+	CHECK(window_begin_length == 0x1000);
+
+	/* A range too long to count is told as the longest. */
+	CHECK(kern_device_map(0x4000, (size_t)-1, KERN_DEVICE_UNCACHED, &mapped) == 0);
+	CHECK(window_begin_length == UINT64_MAX);
+
+	/* A refused map ends the call with the status and no address. */
+	stub_map_status = HAL_ERR_NOMEM;
+	CHECK(kern_device_map(0x4000, 0x1000, KERN_DEVICE_UNCACHED, &mapped) == ENOMEM);
+	CHECK(window_end_status == HAL_ERR_NOMEM);
+	CHECK(window_end_address == 0);
+
+	/* A call the ledger refuses never reaches the HAL. */
+	stub_begin_error = ENOMEM;
+	maps = stub_map_calls;
+	CHECK(kern_device_map(0x4000, 0x1000, KERN_DEVICE_UNCACHED, &mapped) == ENOMEM);
+	CHECK(stub_map_calls == maps);
+	stub_begin_error = 0;
+
+	/* A refused attribute is refused before the ledger is asked. */
+	window_begin_calls = 0;
+	CHECK(kern_device_map(0x4000, 0x1000, 0x40000000U, &mapped) == EINVAL);
+	CHECK(window_begin_calls == 0);
+
+	/* Unmapping tells the ledger the window, the view and the HAL's answer. */
+	stub_map_status = HAL_OK;
+	CHECK(kern_device_unmap(view, 0x1000) == 0);
+	CHECK(window_unmapped_calls == 1);
+	CHECK(window_unmapped_window == KERN_HAL_WINDOW_DEVICE);
+	CHECK(window_unmapped_address == (uint64_t)(uintptr_t)view);
+	CHECK(window_unmapped_status == HAL_OK);
+	stub_map_status = HAL_ERR_STATE;
+	CHECK(kern_device_unmap(view, 0x1000) != 0);
+	CHECK(window_unmapped_status == HAL_ERR_STATE);
+
+	/* A firmware map: the ledger is told the address the view is to have and the length asked, and the status at the end. */
+	stub_map_status = HAL_OK;
+	CHECK(kern_firmware_map(0x1000, view, 0x3000, KERN_PROT_READ, KERN_FIRMWARE_CACHED) == 0);
+	CHECK(window_begin_window == KERN_HAL_WINDOW_FIRMWARE);
+	CHECK(window_begin_address == (uint64_t)(uintptr_t)view);
+	CHECK(window_begin_length == 0x3000);
+	CHECK(window_end_status == HAL_OK);
+	CHECK(window_end_address == (uint64_t)(uintptr_t)view);
+	stub_map_status = HAL_ERR_INVALID;
+	CHECK(kern_firmware_map(0x1000, view, 0x3000, KERN_PROT_READ, KERN_FIRMWARE_CACHED) != 0);
+	CHECK(window_end_status == HAL_ERR_INVALID);
+	stub_map_status = HAL_ERR_UNSUPPORTED;
+}
+
 int
 main(void)
 {
+	test_window_calls();
 	test_uncharged();
+	test_books();
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	test_verify();
 	test_overflow();

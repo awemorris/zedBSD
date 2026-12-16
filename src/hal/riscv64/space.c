@@ -519,18 +519,28 @@ riscv64_tlb_flush_everywhere(
  * time, and a leaf for each page of the range; its other pages stay
  * unreachable.  A megapage that is already one leaf (a whole-megapage
  * mapping made earlier) is left as it is.  Leaves are never removed.
+ *
+ * The tables, one for each 2 MiB of the alias of RAM, are made on demand and
+ * never given back.  include/kern/hal-window.h mirrors this layout, so that
+ * the kernel counts the tables of a call; change the two together.  A call
+ * that fails links no table: the missing tables are counted and taken
+ * first, and linked only when all were taken.
  */
 int
 riscv64_space_map_alias(
 	uint64_t physical,
 	uint64_t size)
 {
-	hal_physaddr_t spare_physical;
+	hal_physaddr_t chain;
+	hal_physaddr_t chain_next;
+	hal_physaddr_t table_physical;
 	uint64_t *spare;
 	uint64_t *table;
 	uint64_t block;
 	uint64_t end;
 	uint64_t entry;
+	unsigned missing;
+	unsigned taken;
 	unsigned root;
 	unsigned index;
 	bool enabled;
@@ -542,44 +552,61 @@ riscv64_space_map_alias(
 	if (size > RISCV64_DEVICE_LIMIT - physical)
 		return HAL_ERR_INVALID;
 
-	/* Gives every megapage the range touches the leaves of its pages. */
+	/* Counts the megapages of the range that have no table yet; entries are never cleared. */
 	end = physical + size;
+	enabled = riscv64_spin_lock(&kernel_table_lock);
+	missing = 0;
+	for (block = physical & ~((uint64_t)RISCV64_MEGAPAGE_SIZE - 1U); block < end; block += RISCV64_MEGAPAGE_SIZE) {
+		root = (unsigned)(block >> RISCV64_GIGAPAGE_SHIFT);
+		index = (unsigned)((block % RISCV64_GIGAPAGE_SIZE) / RISCV64_MEGAPAGE_SIZE);
+		if (device_tables[root][index] == 0)
+			missing++;
+	}
+
+	/* Takes every table first, chained through their first words, so that a failed call links none. */
+	chain = 0;
+	for (taken = 0; taken < missing; taken++) {
+		error = alloc_table(&spare, &table_physical);
+		if (error != HAL_OK) {
+			/* Gives back the tables taken before the shortage; each table was counted when taken. */
+			while (chain != 0) {
+				spare = riscv64_phys_to_direct((uint64_t)chain);
+				chain_next = (hal_physaddr_t)spare[0];
+				free_table(chain);
+				chain = chain_next;
+			}
+			riscv64_spin_unlock(&kernel_table_lock, enabled);
+			return HAL_ERR_NOMEM;
+		}
+		spare[0] = (uint64_t)chain;
+		chain = table_physical;
+	}
+
+	/* Links a table where the megapage has none, then writes the range's leaves. */
 	for (block = physical & ~((uint64_t)RISCV64_MEGAPAGE_SIZE - 1U); block < end; block += RISCV64_MEGAPAGE_SIZE) {
 		root = (unsigned)(block >> RISCV64_GIGAPAGE_SHIFT);
 		index = (unsigned)((block % RISCV64_GIGAPAGE_SIZE) / RISCV64_MEGAPAGE_SIZE);
 
-		/* Makes a table outside the lock when the megapage has none yet; entries are never cleared. */
-		spare = NULL;
-		spare_physical = 0;
-		entry = __atomic_load_n(&device_tables[root][index], __ATOMIC_RELAXED);
-		if (entry == 0) {
-			error = alloc_table(&spare, &spare_physical);
-			if (error != HAL_OK)
-				return HAL_ERR_NOMEM;
-		}
-
-		/* Links the table if the megapage still has none, then writes the range's leaves. */
-		enabled = riscv64_spin_lock(&kernel_table_lock);
-
 		entry = device_tables[root][index];
-		if (entry == 0 && spare != NULL) {
+		if (entry == 0) {
+			/* The count above was exact, so the chain holds a table for this megapage. */
+			if (chain == 0)
+				HAL_FATAL("riscv64 device alias ran out of table pages");
+			spare = riscv64_phys_to_direct((uint64_t)chain);
+			table_physical = chain;
+			chain = (hal_physaddr_t)spare[0];
+			spare[0] = 0;
 			hal_wmb();
-			device_tables[root][index] = pointer_entry(spare_physical);
+			device_tables[root][index] = pointer_entry(table_physical);
 			entry = device_tables[root][index];
-			spare = NULL;
 		}
 
 		if ((entry & RISCV64_PTE_V) != 0 && (entry & PERMISSIONS) == 0) {
 			table = riscv64_phys_to_direct((entry & PTE_PPN_MASK) >> RISCV64_PTE_PPN_SHIFT << RISCV64_PAGE_SHIFT);
 			(void)riscv64_window_fill_pages(table, block, physical, size, KERNEL_LEAF | RISCV64_PTE_R | RISCV64_PTE_W);
 		}
-
-		riscv64_spin_unlock(&kernel_table_lock, enabled);
-
-		/* Returns a table another caller's link made unnecessary. */
-		if (spare != NULL)
-			free_table(spare_physical);
 	}
+	riscv64_spin_unlock(&kernel_table_lock, enabled);
 
 	/* Publishes the leaves, then drops stale entries everywhere. */
 	hal_wmb();

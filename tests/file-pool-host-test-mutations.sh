@@ -137,7 +137,7 @@ mutate M36 's/given \? " \(boot parameter\)" : ""/""/'
 mutate M37 's/limit = file_pool_limit_given\(limit, text, &given\);/given = 0;/'
 
 # M38: a chunk comes from the kernel heap, not the page allocator.
-mutate M38 's/if \(hal_pmem_alloc\(KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr\) != HAL_OK\)\n\t\treturn NULL;/*paddr = 0;\n\treturn kern_calloc(1, KERN_PAGE_SIZE);/'
+mutate M38 's/if \(hal_pmem_alloc\(KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr\) != HAL_OK\) \{\n\t\tvm_phys_kernel_cancel\(1U\);\n\t\treturn NULL;\n\t\}/*paddr = 0;\n\treturn kern_calloc(1, KERN_PAGE_SIZE);/'
 # M39: the page of a chunk is not given back.
 mutate M39 's/\(void\)hal_pmem_free\(&paddr, KERN_PAGE_SIZE\);//'
 # M40: the page of a chunk is not cleared.
@@ -152,6 +152,16 @@ mutate M43 's/if \(preempt_off\)\n\t\tkern_preempt_enable\(\);//'
 mutate M44 's/ \|\| file_pool\.growing != 0U\)\) \{/)) {/'
 # M45: the address of a chunk's page is not kept.
 mutate M45 's/file_pool\.chunks\[file_pool\.chunk_count\]\.paddr = paddr;//'
+# M46: a chunk's page is not counted or claimed.
+mutate M46 's/\tif \(vm_phys_kernel_take\(1U\) != 0\)\n\t\treturn NULL;\n//'
+# M47: a failed page does not cancel its claim.
+mutate M47 's/\t\tvm_phys_kernel_cancel\(1U\);\n//'
+# M48: a chunk page with no kernel address stays in the books.
+mutate M48 's/(\(void\)hal_pmem_free\(paddr, KERN_PAGE_SIZE\);\n)\t\tvm_phys_kernel_freed\(1U\);\n/$1/'
+# M49: a released chunk page stays in the books.
+mutate M49 's/(file_pool_chunk_release\(.*?)vm_phys_kernel_freed\(1U\);/$1(void)0;/s'
+# M50: a claimed page is never settled.
+mutate M50 's/\tvm_phys_kernel_settle\(1U\);\n//'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"

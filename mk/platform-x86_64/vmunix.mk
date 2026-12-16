@@ -66,6 +66,7 @@ KERN_SOURCES += \
 	src/hal/x86_64/cmain.c \
 	src/hal/x86_64/descriptor.c \
 	src/hal/x86_64/int-class.c \
+	src/hal/x86_64/user-return.c \
 	src/hal/x86_64/int.c \
 	src/hal/x86_64/mce.c \
 	src/hal/x86_64/irq.c \

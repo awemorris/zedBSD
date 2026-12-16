@@ -39,3 +39,10 @@ CONFIG_KERN_DESKTOP_BALANCER_TEST ?= n
 
 # [Kernel Test: x86_64 NMI] (boot parameter amd64.nmi-test=SECONDS,ROUNDS sends plain NMIs to the other CPUs, to check that an NMI neither kills a process nor stops the machine)
 CONFIG_AMD64_NMI_TEST             ?= n
+
+# [Kernel Test: Strict Commit Checks] (the debug checks of the commit books, the HAL window books and the physical claims; makes the kernel stop on a mistake in them)
+CONFIG_VM_COMMIT_VERIFY           ?= n
+
+# [Kernel Test: HAL Window Test] (boot parameter vmwindowtest maps and unmaps PCI BAR views over and over, vmwindowfail also fails some of the HAL's table takes; x86_64 with PCI only)
+#  - Depends: CONFIG_VM_COMMIT_VERIFY, CONFIG_DRIVER_PCI
+CONFIG_VM_WINDOW_TEST             ?= n

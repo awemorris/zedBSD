@@ -239,6 +239,149 @@ kl_backend_network_save_key(
 }
 
 /*
+ * Saves a key as a profile the automatic search does not join, and keeps what it replaced.
+ *
+ * The join that follows decides: commit_key keeps the key and makes it automatic, rollback_key puts the store back.
+ *
+ * Returns 0 or an errno value.
+ */
+int
+kl_backend_network_stage_key(
+	const char *ssid,
+	const char *key,
+	struct kl_backend_network_undo *undo)
+{
+	char diagnostic[WIFI_CONF_DIAGNOSTIC_MAX];
+	struct wifi_store_undo previous;
+	size_t ssid_length;
+	size_t key_length;
+	int stage_status;
+	int error;
+
+	/* An SSID of one to 32 bytes, a key of 8 to 63 characters, and a place for what is replaced. */
+	if (ssid == NULL || key == NULL || undo == NULL)
+		return EINVAL;
+	ssid_length = strlen(ssid);
+	if (ssid_length == 0 || ssid_length > KL_BACKEND_NETWORK_SSID_MAX - 1U)
+		return EINVAL;
+	key_length = strlen(key);
+	if (key_length < KL_BACKEND_NETWORK_KEY_MIN || key_length > KL_BACKEND_NETWORK_KEY_MAX)
+		return EINVAL;
+
+	/* The store of the user this process runs as. */
+	diagnostic[0] = '\0';
+	memset(&previous, 0, sizeof(previous));
+	stage_status = wifi_store_stage_for_effective_user(ssid, key, &previous, diagnostic, sizeof(diagnostic));
+	error = errno;
+
+	/* The diagnostic may quote the store's lines; it is not kept. */
+	wifi_conf_explicit_clear(diagnostic, sizeof(diagnostic));
+
+	/* A store that refused reports why. */
+	if (stage_status != 0) {
+		wifi_store_undo_clear(&previous);
+		if (error == 0)
+			error = EIO;
+		return error;
+	}
+
+	/* What was replaced goes to the caller, who wipes it. */
+	memset(undo, 0, sizeof(*undo));
+	undo->existed = 0U;
+	if (previous.existed)
+		undo->existed = 1U;
+	undo->automatic = 0U;
+	if (previous.automatic)
+		undo->automatic = 1U;
+	(void)snprintf(undo->key, sizeof(undo->key), "%s", previous.passphrase);
+	wifi_store_undo_clear(&previous);
+
+	/* Succeeded: the key is saved for the join. */
+	return 0;
+}
+
+/*
+ * Makes a staged key automatic once the join worked.
+ *
+ * Returns 0 or an errno value.
+ */
+int
+kl_backend_network_commit_key(
+	const char *ssid)
+{
+	char diagnostic[WIFI_CONF_DIAGNOSTIC_MAX];
+	size_t ssid_length;
+	int status;
+	int error;
+
+	/* A network to commit. */
+	if (ssid == NULL)
+		return EINVAL;
+	ssid_length = strlen(ssid);
+	if (ssid_length == 0U || ssid_length > KL_BACKEND_NETWORK_SSID_MAX - 1U)
+		return EINVAL;
+
+	/* The store of the user this process runs as. */
+	diagnostic[0] = '\0';
+	status = wifi_store_commit_for_effective_user(ssid, diagnostic, sizeof(diagnostic));
+	error = errno;
+	wifi_conf_explicit_clear(diagnostic, sizeof(diagnostic));
+	if (status != 0) {
+		if (error == 0)
+			error = EIO;
+		return error;
+	}
+
+	/* Succeeded: the key is joined by itself from now on. */
+	return 0;
+}
+
+/*
+ * Puts the store back as a staged key found it, once the join failed.
+ *
+ * Returns 0 or an errno value.
+ */
+int
+kl_backend_network_rollback_key(
+	const char *ssid,
+	const struct kl_backend_network_undo *undo)
+{
+	char diagnostic[WIFI_CONF_DIAGNOSTIC_MAX];
+	struct wifi_store_undo previous;
+	size_t ssid_length;
+	int status;
+	int error;
+
+	/* A network, and the record of what was replaced. */
+	if (ssid == NULL || undo == NULL)
+		return EINVAL;
+	ssid_length = strlen(ssid);
+	if (ssid_length == 0U || ssid_length > KL_BACKEND_NETWORK_SSID_MAX - 1U)
+		return EINVAL;
+
+	/* The record in the store's own form (wiped after use). */
+	memset(&previous, 0, sizeof(previous));
+	previous.existed = undo->existed != 0U;
+	previous.automatic = undo->automatic != 0U;
+	(void)snprintf(previous.passphrase, sizeof(previous.passphrase), "%s", undo->key);
+
+	/* The store of the user this process runs as. */
+	diagnostic[0] = '\0';
+	status = wifi_store_rollback_for_effective_user(ssid, &previous, diagnostic, sizeof(diagnostic));
+	error = errno;
+	wifi_store_undo_clear(&previous);
+	wifi_conf_explicit_clear(diagnostic, sizeof(diagnostic));
+	if (status != 0) {
+		if (error == 0)
+			error = EIO;
+		return error;
+	}
+
+	/* Succeeded: the store is as it was before the key was tried. */
+	return 0;
+}
+
+/*
  * Copies up to capacity SSIDs the user has saved keys for (as text) and returns how many there are; the keys themselves never leave the store.
  */
 size_t

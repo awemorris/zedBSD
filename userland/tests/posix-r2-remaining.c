@@ -9,12 +9,22 @@
 
 /*
  * Exercises the zedBSD posix r2 remaining userland behavior.
+ *
+ * Build and run: link the program statically against the zedBSD sysroot
+ * (for example "clang --target=<triple> --sysroot=<sysroot> -static -Wall
+ * -Wextra -Werror -o posix-r2-remaining posix-r2-remaining.c"), copy it to
+ * any directory of the target, and run it from a shell as the superuser
+ * without a terminal.  The exec-setid steps run only when geteuid() is 0.
+ * The program locates its own file through the process path sysctl, so it
+ * needs no copy under /bin.  A passing run prints "R2R:01-12:PASS" and exits
+ * with status 0.
  */
 
 #include <errno.h>
 #include <aio.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <sched.h>
 #include <pthread.h>
@@ -28,6 +38,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/times.h>
 #include <sys/un.h>
 #include <sys/uio.h>
@@ -36,12 +47,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#define SELF_FALLBACK_PATH "/bin/posix-r2-remaining"
+/* Longest shebang line the kernel accepts, kept in step with the exec code. */
+#define SHEBANG_LINE_LIMIT 256U
+
 struct atomic_record {
 	uint32_t counter;
 	uint16_t left;
 	uint16_t right;
 };
 
+static const char *self_path(void);
 static int test_tmpfs(void);
 static int failure(const char *name);
 static void marker(const char *text);
@@ -119,6 +135,29 @@ main(
 	return 0;
 }
 
+/* Returns the absolute path of this executable, or a fixed fallback. */
+static const char *
+self_path(
+	void)
+{
+	static char buffer[PATH_MAX];
+	int name[4];
+	size_t length;
+
+	name[0] = CTL_KERN;
+	name[1] = KERN_PROC;
+	name[2] = KERN_PROC_PATHNAME;
+	name[3] = -1;
+	length = sizeof(buffer);
+
+	/* Falls back when the kernel cannot report an absolute path. */
+	if (sysctl(name, 4, buffer, &length, NULL, 0) != 0 || buffer[0] != '/')
+		return SELF_FALLBACK_PATH;
+
+	/* Returns the path of the running program. */
+	return buffer;
+}
+
 /* Supports the test tmpfs operation. */
 static int
 test_tmpfs(
@@ -169,7 +208,7 @@ failure(
 
 	value = (unsigned)errno;
 	count = 0;
-	(void)write(2, "POSIX_R2R_FAIL: ", 17);
+	(void)write(2, "POSIX_R2R_FAIL: ", sizeof("POSIX_R2R_FAIL: ") - 1U);
 	(void)write(2, name, strlen(name));
 	(void)write(2, " errno=", 7);
 	do {
@@ -963,13 +1002,24 @@ test_new_required_apis(
 		return function_result;
 	}
 
-	descriptor = open("/bin/posix-r2-remaining", O_RDONLY);
-	child = fork();
+	descriptor = open(self_path(), O_RDONLY);
 
 	/* Checks the file descriptor. */
-	if (descriptor < 0 || child < 0) {
+	if (descriptor < 0) {
 		/* Obtains the failure result. */
-		function_result = failure("fexecve-setup");
+		function_result = failure("fexecve-open");
+
+		/* Returns the computed result. */
+		return function_result;
+	}
+	child = fork();
+
+	/* Checks the child process state. */
+	if (child < 0) {
+		(void)close(descriptor);
+
+		/* Obtains the failure result. */
+		function_result = failure("fexecve-fork");
 
 		/* Returns the computed result. */
 		return function_result;
@@ -1014,9 +1064,11 @@ test_exec_scripts(
 	    "/tmp/r2r-depth-1", "/tmp/r2r-depth-2",	 "/tmp/r2r-depth-3",
 	    "/tmp/r2r-depth-4"};
 	char shebang[96];
+	char setid_shebang[PATH_MAX + 64];
 	char *arguments[] = {(char *)"caller-zero", (char *)"tail", NULL};
 	char *setid_arguments[3];
 	unsigned i;
+	size_t length;
 	int descriptor;
 
 	/* Process each remaining element. */
@@ -1103,7 +1155,7 @@ test_exec_scripts(
 		setid_arguments[2] = NULL;
 
 		/* Handles a failed copy test executable operation. */
-		if (copy_test_executable("/bin/posix-r2-remaining",
+		if (copy_test_executable(self_path(),
 					 "/tmp/r2r-setid-image") != 0 ||
 		    chown("/tmp/r2r-setid-image", 123, 200) != 0 ||
 		    chmod("/tmp/r2r-setid-image", 06755) != 0 ||
@@ -1116,10 +1168,22 @@ test_exec_scripts(
 			return function_result;
 		}
 
+		/* Builds the interpreter line that points at this executable. */
+		length = (size_t)snprintf(setid_shebang, sizeof(setid_shebang),
+					  "#!%s --setid-script-child extra\n",
+					  self_path());
+
+		/* Rejects an interpreter line the kernel would truncate. */
+		if (length >= SHEBANG_LINE_LIMIT) {
+			/* Obtains the failure result. */
+			function_result = failure("exec-setid-script-path");
+
+			/* Returns the computed result. */
+			return function_result;
+		}
+
 		/* Handles a failed write test file operation. */
-		if (write_test_file("/tmp/r2r-setid-script",
-				    "#!/bin/posix-r2-remaining "
-				    "--setid-script-child extra\n",
+		if (write_test_file("/tmp/r2r-setid-script", setid_shebang,
 				    0700) != 0 ||
 		    chown("/tmp/r2r-setid-script", 123, 200) != 0 ||
 		    chmod("/tmp/r2r-setid-script", 06755) != 0 ||

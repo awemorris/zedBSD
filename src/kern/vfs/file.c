@@ -28,6 +28,7 @@
 #include "kern/disk.h"
 #include "kern/page.h"
 #include "kern/pmem.h"
+#include "kern/vm-phys.h"
 #include "kern/sched.h"
 #include "kern/namei.h"
 #include "kern/cred.h"
@@ -3662,14 +3663,22 @@ file_pool_chunk_alloc(
 {
 	void *chunk;
 
-	/* Takes a page. */
-	if (hal_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr) != HAL_OK)
+	/* Counts the page as pinned kernel memory and claims it above the floor of the kernel. */
+	if (vm_phys_kernel_take(1U) != 0)
 		return NULL;
+
+	/* Takes a page. */
+	if (hal_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, paddr) != HAL_OK) {
+		vm_phys_kernel_cancel(1U);
+		return NULL;
+	}
+	vm_phys_kernel_settle(1U);
 
 	/* Addresses it in the kernel; a page that cannot be is given back. */
 	chunk = hal_pmem_to_kernel(*paddr);
 	if (chunk == NULL) {
 		(void)hal_pmem_free(paddr, KERN_PAGE_SIZE);
+		vm_phys_kernel_freed(1U);
 		return NULL;
 	}
 
@@ -3688,6 +3697,7 @@ file_pool_chunk_release(
 {
 	(void)chunk;
 	(void)hal_pmem_free(&paddr, KERN_PAGE_SIZE);
+	vm_phys_kernel_freed(1U);
 }
 
 /*

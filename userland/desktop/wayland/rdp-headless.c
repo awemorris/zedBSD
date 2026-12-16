@@ -11,13 +11,17 @@
  */
 
 #include "rdp-headless.h"
+#include "rdp-headless-out.h"
 #include "kwl.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 
 #include <errno.h>
 #include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
@@ -50,7 +54,24 @@ struct kwl_rdp {
 	/* When the last frame went out, in kwl_milliseconds' clock cut to 32 bits (read with wrapping differences; a 32 bit platform has no lock-free 64 bit atomic). */
 	uint32_t last_send_ms;
 	uint64_t last_hash;
+	/* Set once the channel to rdpd is lost; read and written atomically from both threads. */
 	int closed;
+	/* Why and where the channel was lost, kept for the log (written under out_lock before closed is set). */
+	int close_errno;
+	const char *close_site;
+	/* The frame being sent to rdpd, which the render thread fills and either thread sends; out_lock guards it and the counters. */
+	struct kwl_rdp_out out;
+	pthread_mutex_t out_lock;
+	/* Frames sent and dropped, and the KiB sent, for the log (under out_lock). */
+	uint32_t stat_sent;
+	uint32_t stat_dropped;
+	uint32_t stat_kib;
+	/* When the counters were last logged (the main thread only), and what they were then. */
+	uint32_t stat_ms;
+	uint32_t stat_shown_sent;
+	uint32_t stat_shown_dropped;
+	/* Whether the loss of the channel has been logged (the main thread only). */
+	int closed_logged;
 	uint8_t ctrl_buf[KWL_RDP_CTRL_HDR_SIZE];
 	size_t ctrl_used;
 };
@@ -60,7 +81,9 @@ static void rdp_destroy_targets(struct kwl_rdp *rdp);
 static int rdp_create_targets(struct kwl_rdp *rdp, uint32_t width, uint32_t height);
 static void bgra_to_i420(const uint8_t *bgra, uint32_t width, uint32_t height, uint8_t *y_out, uint8_t *u_out, uint8_t *v_out);
 static uint64_t rdp_frame_hash(const uint8_t *y, size_t y_len, const uint8_t *u, const uint8_t *v, size_t uv_len);
-static int write_all_fd(int fd, const uint8_t *buf, size_t len);
+static void rdp_mark_closed(struct kwl_rdp *rdp, const char *site, int error);
+static int rdp_flush_locked(struct kwl_rdp *rdp, const char *site);
+static int rdp_report_closed(struct kwl_server *server, struct kwl_rdp *rdp);
 
 static uint32_t
 find_mem_type(
@@ -230,6 +253,9 @@ rdp_create_targets(
 	res = (VkResult)media_encoder_create(&cfg, &rdp->encoder);
 	if ((int)res != 0)
 		return EIO;
+
+	/* Which encoder was opened, to tell the software one from a hardware one. */
+	printf("KWL RDP encoder backend=%s\n", media_encoder_backend(rdp->encoder));
 	rdp->force_key = 1U;
 	return 0;
 }
@@ -296,6 +322,14 @@ kwl_rdp_open(
 
 	/* Allocates the offscreen image, staging buffer, and H.264 encoder. */
 	err = rdp_create_targets(rdp, width, height);
+
+	/* The frame buffer toward rdpd and the lock that guards it. */
+	if (err == 0) {
+		kwl_rdp_out_init(&rdp->out);
+		err = pthread_mutex_init(&rdp->out_lock, NULL);
+		if (err != 0)
+			kwl_rdp_out_free(&rdp->out);
+	}
 	if (err != 0) {
 		rdp_destroy_targets(rdp);
 		vkDestroyFence(rdp->device, rdp->copy_fence, NULL);
@@ -326,7 +360,7 @@ kwl_rdp_resize(
 		return EINVAL;
 	kwl_rdp_clamp_size(&width, &height);
 	if (width == rdp->width && height == rdp->height) {
-		rdp->force_key = 1U;
+		__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
 		return 0;
 	}
 
@@ -431,46 +465,56 @@ rdp_frame_hash(
 	return h;
 }
 
-static int
-write_all_fd(
-	int fd,
-	const uint8_t *buf,
-	size_t len)
+/* Records that the channel to rdpd is lost; the caller holds out_lock, and the first cause is the one kept. */
+static void
+rdp_mark_closed(
+	struct kwl_rdp *rdp,
+	const char *site,
+	int error)
 {
-	size_t off;
-	ssize_t n;
-	struct pollfd pfd;
-	int prc;
+	if (__atomic_load_n(&rdp->closed, __ATOMIC_ACQUIRE) != 0)
+		return;
+	rdp->close_errno = error;
+	rdp->close_site = site;
+	__atomic_store_n(&rdp->closed, 1, __ATOMIC_RELEASE);
+}
+
+/*
+ * Sends what remains of the frame in flight without waiting; the caller holds out_lock.
+ * Returns 0 when nothing remains, EAGAIN when the socket is full, or the error
+ * that lost the channel (which is then marked closed).
+ */
+static int
+rdp_flush_locked(
+	struct kwl_rdp *rdp,
+	const char *site)
+{
 	int err;
-	off = 0U;
-	while (off < len) {
-		n = write(fd, buf + off, len - off);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			if (errno == EAGAIN || errno == EWOULDBLOCK) {
-				pfd.fd = fd;
-				pfd.events = POLLOUT;
-				pfd.revents = 0;
-				prc = poll(&pfd, 1, 1000);
-				if (prc <= 0)
-					return EIO;
-				continue;
-			}
+	err = kwl_rdp_out_flush(&rdp->out, rdp->fd);
+	if (err != 0 && err != EAGAIN)
+		rdp_mark_closed(rdp, site, err);
+	return err;
+}
 
-			/* Propagates non-retryable write errors. */
-			err = errno;
-			if (err == 0)
-				err = EIO;
-			return err;
-		}
-
-		/* Advances past the written bytes. */
-		off += (size_t)n;
+/*
+ * Ends the session when the channel to rdpd was lost (here or on the render
+ * thread): says so once, shuts the socket down so rdpd sees the end and stops,
+ * and fails the compositor.  Returns 1 when the channel is lost.
+ */
+static int
+rdp_report_closed(
+	struct kwl_server *server,
+	struct kwl_rdp *rdp)
+{
+	if (__atomic_load_n(&rdp->closed, __ATOMIC_ACQUIRE) == 0)
+		return 0;
+	if (!rdp->closed_logged) {
+		rdp->closed_logged = 1;
+		printf("KWL RDP closed site=%s errno=%d\n", rdp->close_site != NULL ? rdp->close_site : "?", rdp->close_errno);
+		(void)shutdown(rdp->fd, SHUT_RDWR);
 	}
-
-	/* Succeeded. */
-	return 0;
+	server->failed = 1;
+	return 1;
 }
 
 /* Reads back the rendered offscreen image, encodes H.264 Annex-B AU, and sends it on rdp_fd. */
@@ -488,22 +532,50 @@ kwl_rdp_encode_and_send(
 	VkSubmitInfo submit;
 	struct media_encoder_picture pic;
 	struct media_encoded pkt;
-	uint8_t hdr[KWL_RDP_FRAME_HDR_SIZE];
 	uint32_t send_flags;
 	uint32_t out_flags;
 	int err;
 	VkResult vres;
-	if (rdp == NULL || rdp->closed || rdp->fd < 0)
+	if (rdp == NULL || __atomic_load_n(&rdp->closed, __ATOMIC_ACQUIRE) != 0 || rdp->fd < 0)
 		return 0;
 	if (width != rdp->width || height != rdp->height)
 		return 0;
+
+	/* A frame still in flight is sent on first; while it remains, this one is not made. */
+	pthread_mutex_lock(&rdp->out_lock);
+	if (kwl_rdp_out_busy(&rdp->out)) {
+		err = rdp_flush_locked(rdp, "encode");
+		if (err != 0 && err != EAGAIN) {
+			pthread_mutex_unlock(&rdp->out_lock);
+			if (rdp->wake_fd >= 0)
+				kwl_thread_wake(rdp->wake_fd);
+			return err;
+		}
+		if (err == EAGAIN) {
+			rdp->stat_dropped++;
+			pthread_mutex_unlock(&rdp->out_lock);
+			__atomic_store_n(&rdp->pending_frame, 1U, __ATOMIC_RELEASE);
+			if (rdp->wake_fd >= 0)
+				kwl_thread_wake(rdp->wake_fd);
+			return 0;
+		}
+	}
+	pthread_mutex_unlock(&rdp->out_lock);
+
+	/*
+	 * A frame is not made while the socket cannot take it.  It is not
+	 * encoded, so the encoder's reference is still the last frame sent and
+	 * no key frame is needed afterward.
+	 */
 	{
 		struct pollfd pfd;
 		pfd.fd = rdp->fd;
 		pfd.events = POLLOUT;
 		pfd.revents = 0;
 		if (poll(&pfd, 1, 0) == 0) {
-			rdp->force_key = 1U;
+			pthread_mutex_lock(&rdp->out_lock);
+			rdp->stat_dropped++;
+			pthread_mutex_unlock(&rdp->out_lock);
 			__atomic_store_n(&rdp->pending_frame, 1U, __ATOMIC_RELEASE);
 			if (rdp->wake_fd >= 0)
 				kwl_thread_wake(rdp->wake_fd);
@@ -582,9 +654,8 @@ kwl_rdp_encode_and_send(
 	pic.stride[1] = width / 2U;
 	pic.stride[2] = width / 2U;
 	send_flags = 0U;
-	if (rdp->force_key != 0U)
+	if (__atomic_exchange_n(&rdp->force_key, 0U, __ATOMIC_ACQ_REL) != 0U)
 		send_flags = MEDIA_ENCODE_FORCE_KEY;
-	rdp->force_key = 0U;
 	if (__atomic_exchange_n(&rdp->refine_key, 0U, __ATOMIC_ACQ_REL) != 0U) {
 		send_flags |= MEDIA_ENCODE_FORCE_KEY | MEDIA_ENCODE_HIGH_QUALITY;
 		__atomic_store_n(&rdp->need_refine, 0U, __ATOMIC_RELEASE);
@@ -616,12 +687,34 @@ kwl_rdp_encode_and_send(
 	out_flags = 0U;
 	if ((pkt.flags & MEDIA_ENCODED_KEY) != 0U)
 		out_flags = KWL_RDP_FRAME_KEY;
-	kwl_rdp_pack_frame_hdr(hdr, out_flags, pts_us, (uint32_t)pkt.size);
-	err = write_all_fd(rdp->fd, hdr, sizeof(hdr));
-	if (err == 0)
-		err = write_all_fd(rdp->fd, (const uint8_t *)pkt.data, pkt.size);
-	if (err != 0)
-		rdp->closed = 1;
+
+	/* Hands the frame to the send buffer, then sends what the socket takes now. */
+	pthread_mutex_lock(&rdp->out_lock);
+	err = kwl_rdp_out_put(&rdp->out, out_flags, pts_us, (const uint8_t *)pkt.data, pkt.size);
+	if (err != 0) {
+
+		/* The encoder's reference includes a frame that is not sent, so the next one starts over. */
+		pthread_mutex_unlock(&rdp->out_lock);
+		__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
+		return err;
+	}
+	rdp->stat_sent++;
+	rdp->stat_kib += (uint32_t)((pkt.size + 1023U) / 1024U);
+	err = rdp_flush_locked(rdp, "encode");
+	pthread_mutex_unlock(&rdp->out_lock);
+
+	/* The rest of the frame goes when the socket takes more; the main thread is woken to do it. */
+	if (err == EAGAIN) {
+		__atomic_store_n(&rdp->pending_frame, 1U, __ATOMIC_RELEASE);
+		err = 0;
+		if (rdp->wake_fd >= 0)
+			kwl_thread_wake(rdp->wake_fd);
+		return 0;
+	}
+
+	/* The channel is lost; the main thread is woken to close the session. */
+	if (err != 0 && rdp->wake_fd >= 0)
+		kwl_thread_wake(rdp->wake_fd);
 	return err;
 }
 
@@ -635,8 +728,18 @@ kwl_rdp_poll(
 	uint32_t type;
 	uint32_t arg1;
 	uint32_t arg2;
+	uint32_t now_ms;
+	uint32_t sent;
+	uint32_t dropped;
+	uint32_t kib;
+	int busy;
+	int err;
 	rdp = server->rdp;
-	if (rdp == NULL || rdp->fd < 0 || rdp->closed)
+	if (rdp == NULL || rdp->fd < 0)
+		return;
+
+	/* The channel was lost on the render thread. */
+	if (rdp_report_closed(server, rdp))
 		return;
 	for (;;) {
 		n = read(rdp->fd, rdp->ctrl_buf + rdp->ctrl_used,
@@ -646,15 +749,18 @@ kwl_rdp_poll(
 				continue;
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				break;
-			rdp->closed = 1;
-			server->failed = 1;
+			err = errno;
+			pthread_mutex_lock(&rdp->out_lock);
+			rdp_mark_closed(rdp, "read", err);
+			pthread_mutex_unlock(&rdp->out_lock);
 			break;
 		}
 
 		/* Stops compositor if the rdpd IPC peer closed the socket. */
 		if (n == 0) {
-			rdp->closed = 1;
-			server->failed = 1;
+			pthread_mutex_lock(&rdp->out_lock);
+			rdp_mark_closed(rdp, "eof", 0);
+			pthread_mutex_unlock(&rdp->out_lock);
 			break;
 		}
 
@@ -666,17 +772,45 @@ kwl_rdp_poll(
 			if (type == KWL_RDP_MSG_RESIZE)
 				kwl_compose_headless_resize(server, arg1, arg2);
 			else if (type == KWL_RDP_MSG_FORCE_KEY)
-				rdp->force_key = 1U;
+				__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
 		}
 	}
+
+	/* A frame left half sent is finished here, and only then is the next one drawn. */
 	if (__atomic_load_n(&rdp->pending_frame, __ATOMIC_ACQUIRE) != 0U) {
 		struct pollfd pfd;
+		pthread_mutex_lock(&rdp->out_lock);
+		busy = kwl_rdp_out_busy(&rdp->out);
+		if (busy) {
+			(void)rdp_flush_locked(rdp, "poll");
+			busy = kwl_rdp_out_busy(&rdp->out);
+		}
+		pthread_mutex_unlock(&rdp->out_lock);
 		pfd.fd = rdp->fd;
 		pfd.events = POLLOUT;
 		pfd.revents = 0;
-		if (poll(&pfd, 1, 0) > 0) {
+		if (!busy && poll(&pfd, 1, 0) > 0) {
 			__atomic_store_n(&rdp->pending_frame, 0U, __ATOMIC_RELEASE);
 			server->dirty = 1U;
+		}
+	}
+
+	if (rdp_report_closed(server, rdp))
+		return;
+
+	/* The counters, every 5 seconds and only when they moved. */
+	now_ms = (uint32_t)kwl_milliseconds();
+	if (now_ms - rdp->stat_ms >= 5000U) {
+		rdp->stat_ms = now_ms;
+		pthread_mutex_lock(&rdp->out_lock);
+		sent = rdp->stat_sent;
+		dropped = rdp->stat_dropped;
+		kib = rdp->stat_kib;
+		pthread_mutex_unlock(&rdp->out_lock);
+		if (sent != rdp->stat_shown_sent || dropped != rdp->stat_shown_dropped) {
+			rdp->stat_shown_sent = sent;
+			rdp->stat_shown_dropped = dropped;
+			printf("KWL RDP stat sent=%u dropped=%u kib=%u\n", sent, dropped, kib);
 		}
 	}
 	if (__atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE) != 0U) {
@@ -701,7 +835,7 @@ kwl_rdp_idle_timeout(
 	if (server == NULL || !server->headless || server->rdp == NULL)
 		return -1;
 	rdp = server->rdp;
-	if (rdp->closed)
+	if (__atomic_load_n(&rdp->closed, __ATOMIC_ACQUIRE) != 0)
 		return -1;
 	if (__atomic_load_n(&rdp->pending_frame, __ATOMIC_ACQUIRE) != 0U)
 		return 10;
@@ -726,6 +860,8 @@ kwl_rdp_close(
 	if (rdp == NULL)
 		return;
 	rdp_destroy_targets(rdp);
+	kwl_rdp_out_free(&rdp->out);
+	pthread_mutex_destroy(&rdp->out_lock);
 	if (rdp->copy_fence != VK_NULL_HANDLE)
 		vkDestroyFence(rdp->device, rdp->copy_fence, NULL);
 	if (rdp->cmd_pool != VK_NULL_HANDLE)

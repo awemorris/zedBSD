@@ -1,0 +1,86 @@
+#!/bin/sh
+# Mutation check of tests/kern-malloc-charge-host-test.c.
+#
+#   sh tests/kern-malloc-charge-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of src/kern/entry.c; the test
+# must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED`; exits 1 if any
+# mutation survived, did not apply exactly once or did not build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/kern-malloc-charge-mut}
+mkdir -p "$WORK"
+exec /usr/bin/python3 - "$ROOT" "$WORK" <<'PYEOF'
+import os
+import shutil
+import subprocess
+import sys
+
+root = sys.argv[1]
+work = sys.argv[2]
+E = "src/kern/entry.c"
+SOURCES = (E, "src/kern/heap.c")
+
+MUTATIONS = [
+    ("K1", E, "if (kind == KERNEL_LARGE_CHARGED && vm_phys_kernel_take(pages) != 0)\n\t\treturn NULL;",
+     "if (kind == KERNEL_LARGE_CHARGED && pages == 0)\n\t\treturn NULL;",
+     "a large allocation is not counted or claimed"),
+    ("K2", E, "\t\tif (kind == KERNEL_LARGE_CHARGED)\n\t\t\tvm_phys_kernel_cancel(pages);\n",
+     "",
+     "a HAL failure leaves the claim"),
+    ("K3", E, "\tif (kind == KERNEL_LARGE_CHARGED)\n\t\tvm_phys_kernel_settle(pages);\n",
+     "",
+     "the claim is never settled"),
+    ("K4", E, "\tif (kind == KERNEL_LARGE_CHARGED)\n\t\tlarge->charged = (uint32_t)pages;",
+     "\tif (kind == KERNEL_LARGE_CHARGED)\n\t\tlarge->charged = 1;",
+     "the header records a wrong page count"),
+    ("K5", E, "\tif (kind == KERNEL_LARGE_CHARGED)\n\t\tvm_phys_kernel_freed(charged);\n\telse\n",
+     "\tif (kind == KERNEL_LARGE_CHARGED)\n\t\t(void)charged;\n\telse\n",
+     "a charged allocation stays counted when freed"),
+    ("K6", E, "\telse\n\t\tvm_phys_freed(memory.size / KERN_PAGE_SIZE",
+     "\telse if (0)\n\t\tvm_phys_freed(memory.size / KERN_PAGE_SIZE",
+     "an uncounted allocation is not noted freed"),
+    ("K8", E, "return kernel_allocate(size, KERNEL_LARGE_UNCHARGED);",
+     "return kernel_allocate(size, KERNEL_LARGE_CHARGED);",
+     "the uncharged form counts"),
+    ("K9", E, "\tlarge->kind = (uint8_t)kind;\n",
+     "\tlarge->kind = (uint8_t)KERNEL_LARGE_UNCHARGED;\n",
+     "the header kind is always uncounted"),
+]
+
+bad = 0
+for ident, path, old, new, what in MUTATIONS:
+    tree = os.path.join(work, ident)
+    shutil.rmtree(tree, ignore_errors=True)
+    os.makedirs(os.path.join(tree, "src/kern"))
+    os.makedirs(os.path.join(tree, "tests"))
+    for name in SOURCES:
+        shutil.copy(os.path.join(root, name), os.path.join(tree, name))
+    shutil.copy(os.path.join(root, "tests/kern-malloc-charge-host-test.c"),
+                os.path.join(tree, "tests/kern-malloc-charge-host-test.c"))
+    target = os.path.join(tree, path)
+    text = open(target).read()
+    count = text.count(old)
+    if count != 1:
+        print("%s: NOT APPLIED (found %d times) -- %s" % (ident, count, what))
+        bad += 1
+        continue
+    open(target, "w").write(text.replace(old, new, 1))
+    env = dict(os.environ, TREE=tree)
+    run = subprocess.run(
+        ["sh", os.path.join(root, "tests/kern-malloc-charge-host-test.sh"),
+         os.path.join(tree, "work")],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        timeout=600)
+    if run.returncode == 0:
+        print("%s: SURVIVED -- %s" % (ident, what))
+        bad += 1
+    elif "BUILD FAILED" in run.stdout:
+        print("%s: DID NOT BUILD -- %s" % (ident, what))
+        bad += 1
+    else:
+        print("%s: KILLED -- %s" % (ident, what))
+print("%d mutations, %d bad" % (len(MUTATIONS), bad))
+sys.exit(1 if bad else 0)
+PYEOF

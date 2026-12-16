@@ -44,6 +44,7 @@ void process_timer_cleanup(struct process *);
 #include "kern/sysv-ipc.h"
 #include "kern/robust.h"
 #include "kern/test-checkpoint.h"
+#include "kern/vm-phys-hal.h"
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
@@ -1637,7 +1638,7 @@ fork_process(
 	kern_memcpy(child->exec_path, parent->exec_path, sizeof(child->exec_path));
 
 	/* Forks the task and thread, then publishes and starts the child. */
-	task = hal_task_fork_current(child->vmspace->space, 0);
+	task = vm_task_fork_current(child->vmspace->space, 0);
 	if (task == NULL) {
 		error = EAGAIN;
 		goto fail;

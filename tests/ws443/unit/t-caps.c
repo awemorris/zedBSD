@@ -264,6 +264,16 @@ test_walk_corrupt(void)
 	error = ace_caps_walk(image_read, &image, image.bar_size, &caps);
 	CHECK_EQ_INT(error, EINVAL);
 
+	/* A link that points backwards to a new header is followed. */
+	build_full_list(&image);
+	image_set(&image, 0x800, 0x10030000U | 0x600U);
+	image_set(&image, 0x600, 0x10040000U | 0xA00U);
+	error = ace_caps_walk(image_read, &image, image.bar_size, &caps);
+	CHECK_EQ_INT(error, 0);
+	CHECK_EQ_U32(caps.pp, 0x800);
+	CHECK_EQ_U32(caps.spb, 0x600);
+	CHECK_EQ_U32(caps.drsm, 0xA00);
+
 	/* The list register itself is not a header. */
 	build_full_list(&image);
 	image_set(&image, 0x14, 0x00000014U);

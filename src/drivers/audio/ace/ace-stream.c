@@ -96,7 +96,10 @@
  * chosen to be far above what the hardware needs.
  *
  * Value(s) referenced: High Definition Audio Specification 1.0a, Stream
- * Descriptor Control (the stream reset bit).
+ * Descriptor Control (the stream reset bit); Linux 7.1
+ * sound/hda/core/stream.c (snd_hdac_stream_reset: a poll step of 3
+ * microseconds, a limit of 300 microseconds and a hold of 3 microseconds
+ * for each of the two reset handshakes).
  */
 #define STREAM_RUN_POLL_US 10U
 #define STREAM_RUN_TIMEOUT_US 1000U
@@ -558,7 +561,9 @@ ace_stream_freeze(
  * The word is frozen before the run bit is cleared, so a position read that
  * races the stop sees either the live word, with a hardware position that is
  * still inside the ring, or the frozen value; it never sees a live word once
- * the DMA is off.  The status bits are left for the caller to clear.
+ * the DMA is off.  The status bits are left for the caller to clear.  A run
+ * bit that does not clear is cleared by resetting the stream; if even that
+ * fails the function returns ETIMEDOUT with the stream left in reset.
  */
 int
 ace_stream_stop(
@@ -580,8 +585,31 @@ ace_stream_stop(
 	error = ace_stream_ctl_clear(stream,
 				     (uint8_t)ACE_SD_CTL_RUN,
 				     STREAM_RUN_TIMEOUT_US);
-	if (error != 0)
-		return error;
+
+	/*
+	 * A run bit that stays set is cleared by resetting the stream, which
+	 * stops its DMA, and waited for once more.  The reset is released
+	 * afterwards when the run bit went down; otherwise the stream stays
+	 * in reset and the caller holds the whole controller in reset.
+	 */
+	if (error != 0) {
+		ace_stream_ctl_set(stream, (uint8_t)ACE_SD_CTL_SRST);
+		error = ace_io_poll8(stream->io,
+				     ace_stream_reg(stream, ACE_SD_CTL),
+				     ACE_SD_CTL_RUN,
+				     0,
+				     STREAM_RUN_POLL_US,
+				     STREAM_RUN_TIMEOUT_US);
+		if (error != 0)
+			return error;
+
+		/* The run bit went down, so the reset is released again. */
+		error = ace_stream_ctl_clear(stream,
+					     (uint8_t)ACE_SD_CTL_SRST,
+					     STREAM_RESET_TIMEOUT_US);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the DMA is off and the position is frozen. */
 	return 0;

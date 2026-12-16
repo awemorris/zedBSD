@@ -45,6 +45,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/storage-scan.c \
 	userland/desktop/settings/storage-trash.c \
 	userland/desktop/settings/network.c \
+	userland/desktop/settings/network-words.c \
 	userland/desktop/settings/search.c \
 	userland/desktop/settings/look.c \
 	userland/desktop/settings/palette.c \

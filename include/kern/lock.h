@@ -65,6 +65,8 @@ enum lock_rank {
 	/* The files that follow readiness: taken after a poll wake-up, takes no other lock. */
 	LOCK_RANK_FILE_ASYNC = 141,
 	LOCK_RANK_USYNC = 145,
+	/* Leaf: the interrupt trampoline records, taken at registration only. */
+	LOCK_RANK_IRQ_TABLE = 146,
 	/* The random pool: taken from the timer tick, wakes the scheduler. */
 	LOCK_RANK_RANDOM = 147,
 	LOCK_RANK_SCHEDULER = 200,

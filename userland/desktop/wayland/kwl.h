@@ -2197,6 +2197,8 @@ struct kwl_server {
 	 * touch pad or a tablet that moves the pointer clears it.
 	 */
 	unsigned pointer_unmoved;
+	/* Why the cursor was last logged as drawn or not (compose.c; 0 before the first), so a line is written only when the reason changes. */
+	unsigned cursor_reason_logged;
 	/*
 	 * The surface whose client was told the pointer entered it (seat.c): it
 	 * hears the pointer's events.  It is the focused window, or the
@@ -2921,7 +2923,7 @@ void kwl_backend_keys_changed(void *data);
 int kwl_system_key_touch(struct kwl_server *server);
 void kwl_system_enrolled_answer(struct kwl_server *server, int error);
 void kwl_system_network_changed(struct kwl_server *server, unsigned changed);
-int kwl_system_network_done(struct kwl_server *server, unsigned request, int error);
+int kwl_system_network_done(struct kwl_server *server, unsigned request, int error, const char *bar_ssid);
 void kwl_system_network_free(struct kwl_server *server);
 void kwl_system_session_free(struct kwl_server *server);
 int kwl_system_bar_save_key(struct kwl_server *server, const char *ssid, const char *key);
@@ -3195,6 +3197,9 @@ void kwl_network_close(void);
 void kwl_network_state(struct kl_backend_network_state *state);
 size_t kwl_network_scan(struct kl_backend_network_ap *aps, size_t capacity);
 void kwl_network_key_failed(struct kwl_server *server, const char *ssid, int error);
+
+/* The error value of kwl_network_key_failed for a store that could not be written; it is no errno value (those are positive). */
+#define KWL_NETWORK_STORE_FAILED	(-1000)
 void kwl_network_saved(struct kwl_server *server, char (*ssids)[KL_BACKEND_NETWORK_SSID_MAX], size_t count);
 void kwl_network_details(struct kwl_server *server, const struct kl_backend_network_link *links, size_t link_count, const char (*dns)[KL_BACKEND_NETWORK_ADDRESS_MAX], size_t dns_count);
 void kwl_network_scan_hold(unsigned on);

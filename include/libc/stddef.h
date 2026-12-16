@@ -8,12 +8,27 @@
 #ifndef LIBC_STDDEF_H
 #define LIBC_STDDEF_H
 
+#include <features.h>
+
 typedef __SIZE_TYPE__ size_t;
 typedef __PTRDIFF_TYPE__ ptrdiff_t;
 #ifndef __cplusplus
 typedef __WCHAR_TYPE__ wchar_t;
 #endif
+
+/*
+ * max_align_t is C11, and its long long is C99, so a strict C90 program may
+ * use the name itself.
+ */
+#if __LIBC_C11_VISIBLE
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wlong-long"
+#ifdef __clang__
+#pragma GCC diagnostic ignored "-Wc++11-long-long"
+#endif
 typedef union { long long integer; long double floating; void *pointer; } max_align_t;
+#pragma GCC diagnostic pop
+#endif
 
 #ifndef NULL
 #define NULL ((void *)0)

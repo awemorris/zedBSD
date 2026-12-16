@@ -17,6 +17,9 @@
 #include "hal/hal.h"
 #include <drivers/pci/pci-i915.h>
 #include <drivers/pci/pci-xe.h>
+#ifdef CONFIG_VM_WINDOW_TEST
+#include <drivers/pci/pci-vm-window-test.h>
+#endif
 #include "kern/kernel.h"
 #include "kern/vfs.h"
 #include "kern/init.h"
@@ -239,6 +242,11 @@ boot_start(
 		    error);
 		return;
 	}
+
+#ifdef CONFIG_VM_WINDOW_TEST
+	/* A test build may map and unmap a PCI BAR over and over from here on. */
+	drv_pci_vm_window_test_start();
+#endif
 
 	/* Selects the init program, defaulting on platforms without a loader. */
 	init_path = kern_boot_parameters_init_path(boot_parameters);
