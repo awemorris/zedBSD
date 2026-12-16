@@ -44,11 +44,11 @@
 #include <drivers/audio/audio.h>
 #include <drivers/audio/pci-ace.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kmem.h>
-#include <kern/sched-priority.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "ace-internal.h"

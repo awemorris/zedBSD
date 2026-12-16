@@ -19,7 +19,7 @@
 #include <stdint.h>
 
 #include <drivers/kapi/klog.h>
-#include <kern/clock.h>
+#include <drivers/kapi/clock.h>
 #include <uapi/errno.h>
 
 #include "ace-internal.h"
