@@ -247,8 +247,6 @@ directive_name(
 {
 	/* Each kind has the spelling the program uses. */
 	switch (omp->kind) {
-	case FE_OMP_PARALLEL:
-		return "parallel";
 	case FE_OMP_FOR:
 		return "for";
 	case FE_OMP_SECTIONS:
@@ -257,8 +255,6 @@ directive_name(
 		return "section";
 	case FE_OMP_SINGLE:
 		return "single";
-	case FE_OMP_MASTER:
-		return "master";
 	case FE_OMP_MASKED:
 		if (omp->master_spelling != 0)
 			return "master";
@@ -291,8 +287,7 @@ directive_name(
 
 /*
  * Returns the kind a construct counts as when it is the region around
- * another one: a combined construct is its inner leaf, a section is the
- * sections construct it belongs to.
+ * another one: a combined construct is its inner leaf.
  */
 static enum fe_omp_kind
 leaf_kind(
@@ -306,13 +301,6 @@ leaf_kind(
 		return FE_OMP_SECTIONS;
 	case FE_OMP_PARALLEL_MASKED:
 		return FE_OMP_MASKED;
-	case FE_OMP_MASTER:
-		return FE_OMP_MASKED;
-	case FE_OMP_SECTION:
-		if (omp->parent != NULL)
-			return leaf_kind(omp->parent);
-
-		return FE_OMP_SECTIONS;
 	default:
 		break;
 	}
@@ -438,7 +426,7 @@ closest_region(
 	const struct fe_omp *region;
 
 	region = omp->parent;
-	if (region != NULL && region->kind == FE_OMP_SECTION && region->parent != NULL)
+	if (region != NULL && region->kind == FE_OMP_SECTION)
 		region = region->parent;
 
 	/* The enclosing region, if any. */
@@ -506,7 +494,7 @@ check_nesting(
 
 	around = leaf_kind(region);
 	is_masked = 0;
-	if (omp->kind == FE_OMP_MASKED || omp->kind == FE_OMP_MASTER)
+	if (omp->kind == FE_OMP_MASKED)
 		is_masked = 1;
 
 	/* A worksharing construct or a barrier in a worksharing, critical, masked or atomic region. */
@@ -761,14 +749,9 @@ walk_expr(
 	for (index = 0; index < expr->arg_count; index++)
 		walk_expr(walk, expr->args[index]);
 
-	/* A compound literal's values and the arms of a generic selection. */
+	/* A compound literal's values (sema replaces a generic selection by the arm it chose). */
 	if (expr->kind == FE_E_COMPOUND_LITERAL)
 		walk_init(walk, expr->init);
-
-	if (expr->kind == FE_E_GENERIC) {
-		for (index = 0; index < expr->assoc_count; index++)
-			walk_expr(walk, expr->assocs[index].expr);
-	}
 }
 
 /*
@@ -898,16 +881,9 @@ expr_mentions(
 			return 1;
 	}
 
-	/* A compound literal's values and the arms of a generic selection. */
+	/* A compound literal's values. */
 	if (expr->kind == FE_E_COMPOUND_LITERAL && init_mentions(expr->init, symbol) != 0)
 		return 1;
-
-	if (expr->kind == FE_E_GENERIC) {
-		for (index = 0; index < expr->assoc_count; index++) {
-			if (expr_mentions(expr->assocs[index].expr, symbol) != 0)
-				return 1;
-		}
-	}
 
 	/* Not named. */
 	return 0;

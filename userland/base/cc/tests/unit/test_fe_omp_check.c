@@ -73,6 +73,14 @@
  *     order(concurrent): 1 each.
  * 46. parallel and parallel for inside for order(concurrent): 0.
  * 47. single inside parallel inside for order(concurrent): 1.
+ *
+ * More cases, from the same rules: every pair of an inner construct (for,
+ * sections, single, barrier, masked, critical) and a region around it
+ * (for, sections, single, critical, masked); the combined parallel
+ * constructs as regions; the critical names along the chain; a return,
+ * break, continue or va_start in each kind of statement and expression;
+ * a goto out of an else branch, a loop and a switch; every operand shape
+ * of the atomic checks and the words of the form error.
  */
 
 #include <stdio.h>
@@ -94,13 +102,16 @@
  * (double), p (pointer), sv and st (structure) and sb (a bit-field and a
  * member)), and a function of the runtime's family.
  */
-#define PRELUDE "int omp_get_thread_num(void);\nvoid g(void);\nint n, i, j, x, y, e, v;\ndouble dx, dv;\nint *p;\nint *q;\nstruct S { int m; } st, sv;\nstruct B { int bf : 3; int w; } sb;\nlong double ld;\nvoid f(void)\n{\n"
+#define PRELUDE "int omp_get_thread_num(void);\nvoid g(void);\nint n, i, j, x, y, e, v;\ndouble dx, dv;\nint *p;\nint *q;\nint pa[8];\nstruct S { int m; } st, sv;\nstruct B { int bf : 3; int w; } sb;\nlong double ld;\nstruct T { int a, b; } tt, tu;\nstruct B *pb;\nint h(int);\nvoid ompute(void);\nvoid f(void)\n{\n"
 
 /* The end of f. */
 #define POSTLUDE "\n}\n"
 
 /* The source of the case under construction; a longer one is a failure of the test itself. */
 static char source_text[4096];
+
+static struct fe_omp *parse_atomic(struct fe_test_unit *unit, const char *body);
+static void expect_atomic_record(const char *body, enum fe_omp_atomic_op op, int capture_new, int value_on_left, enum fe_punct binop, const char *x, const char *v, const char *expr);
 
 /*
  * Opens source with the standards given and openmp as given in both option
@@ -558,6 +569,364 @@ test_atomic_memory_order(void)
 		    FE_STD_C17, PP_STD_C17, 1, 0, NULL);
 }
 
+
+/*
+ * One region around a construct: the text before and after the inner
+ * construct.
+ */
+struct region_text {
+	const char *name;
+	const char *before;
+	const char *after;
+};
+
+/*
+ * One inner construct: its text, and the errors it gets inside each of the
+ * regions of the table (for, sections, single, critical, masked).
+ */
+struct inner_text {
+	const char *name;
+	const char *text;
+	unsigned errors[5];
+};
+
+/*
+ * Every pair of an inner construct and a region around it.
+ */
+static void
+test_nesting_table(void)
+{
+	static const struct region_text regions[5] = {
+		{ "for", "#pragma omp for\nfor (i = 0; i < n; i++) {\n", "\n}" },
+		{ "sections", "#pragma omp sections\n{\n", "\n}" },
+		{ "single", "#pragma omp single\n{\n", "\n}" },
+		{ "critical", "#pragma omp critical(c)\n{\n", "\n}" },
+		{ "masked", "#pragma omp masked\n{\n", "\n}" }
+	};
+	static const struct inner_text inners[6] = {
+		{ "for", "#pragma omp for\nfor (j = 0; j < n; j++) g();", { 1, 1, 1, 1, 1 } },
+		{ "sections", "#pragma omp sections\n{ g(); }", { 1, 1, 1, 1, 1 } },
+		{ "single", "#pragma omp single\ng();", { 1, 1, 1, 1, 1 } },
+		{ "barrier", "#pragma omp barrier\n", { 1, 1, 1, 1, 1 } },
+		{ "masked", "#pragma omp masked\ng();", { 1, 1, 1, 0, 0 } },
+		{ "critical", "#pragma omp critical(d)\ng();", { 0, 0, 0, 0, 0 } }
+	};
+	char body[1024];
+	char text[128];
+	unsigned region;
+	unsigned inner;
+
+	/*
+	 * Expected from [OMP52] 17.1: a worksharing region or a barrier cannot be closely nested in a
+	 * worksharing, critical or masked region; a masked region cannot be closely nested in a
+	 * worksharing region; a critical region may be nested anywhere (the names differ here).
+	 */
+	for (region = 0; region < 5; region++) {
+		for (inner = 0; inner < 6; inner++) {
+			strcpy(body, "#pragma omp parallel\n{\n");
+			strcat(body, regions[region].before);
+			strcat(body, inners[inner].text);
+			strcat(body, regions[region].after);
+			strcat(body, "\n}");
+			strcpy(text, "a '");
+			strcat(text, inners[inner].name);
+			strcat(text, "' region cannot be closely nested inside a '");
+			strcat(text, regions[region].name);
+			strcat(text, "' region");
+			expect(body, inners[inner].errors[region], inners[inner].errors[region] != 0 ? text : NULL);
+		}
+	}
+}
+
+/*
+ * More regions and critical names.
+ */
+static void
+test_nesting_more(void)
+{
+	/* Expected from [OMP52] 17.1 and 17.3: the combined constructs count as their inner leaf for what is closely nested in them. */
+	expect("#pragma omp parallel sections\n{\n#pragma omp barrier\n}", 1, "a 'barrier' region cannot be closely nested inside a 'parallel sections' region");
+	expect("#pragma omp parallel masked\n{\n#pragma omp for\nfor (i = 0; i < n; i++) g();\n}", 1, "a 'for' region cannot be closely nested inside a 'parallel masked' region");
+	expect("#pragma omp parallel master\n{\n#pragma omp single\ng();\n}", 1, "a 'single' region cannot be closely nested inside a 'parallel master' region");
+	expect("#pragma omp parallel for\nfor (i = 0; i < n; i++) {\n#pragma omp masked\ng();\n}", 1, "a 'masked' region cannot be closely nested inside a 'parallel for' region");
+
+	/* Expected from [OMP52] 17.1: the spelling master is masked. */
+	expect("#pragma omp parallel\n{\n#pragma omp for\nfor (i = 0; i < n; i++) {\n#pragma omp master\ng();\n}\n}", 1, "a 'master' region cannot be closely nested inside a 'for' region");
+
+	/* Expected from [OMP52] 17.1: nothing but the atomic statement may be in an atomic region. */
+	expect("#pragma omp atomic\n#pragma omp masked\ng();", 2, "a 'masked' region cannot be closely nested inside a 'atomic' region");
+	expect("#pragma omp atomic\n#pragma omp barrier\n", 2, "a 'barrier' region cannot be closely nested inside a 'atomic' region");
+
+	/* Expected from [OMP52] 17.1: a critical region of one name in one of another name, none in a named one and a named one in an unnamed one are fine. */
+	expect("#pragma omp critical\n{\n#pragma omp critical(a)\ng();\n}", 0, NULL);
+	expect("#pragma omp critical(a)\n{\n#pragma omp critical\ng();\n}", 0, NULL);
+
+	/* Expected from [OMP52] 17.1: the names are compared along the whole chain, through a parallel region and through another critical region. */
+	expect("#pragma omp critical(a)\n{\n#pragma omp parallel\n{\n#pragma omp critical(a)\ng();\n}\n}", 1, "with the same name");
+	expect("#pragma omp critical(a)\n{\n#pragma omp critical(b)\n{\n#pragma omp critical(a)\ng();\n}\n}", 1, "with the same name");
+}
+
+/*
+ * The statements and expressions a return, a branch and va_start are
+ * found in.
+ */
+static void
+test_walk_positions(void)
+{
+	static const char *const returns[] = {
+		"if (n) g(); else return;",
+		"if (n) return;",
+		"while (n) return;",
+		"do return; while (n);",
+		"for (j = 0; j < n; j++) return;",
+		"switch (n) { case 1: return; }",
+		"switch (n) { default: return; }",
+		"L: return;",
+		"{ { return; } }",
+		NULL
+	};
+	static const char *const va_bodies[] = {
+		"if ((va_start(ap, n), 1)) g();",
+		"while ((va_start(ap, n), 0)) g();",
+		"do g(); while ((va_start(ap, n), 0));",
+		"for (x = (va_start(ap, n), 0); x < 1; x++) g();",
+		"for (x = 0; (va_start(ap, n), x < 1); x++) g();",
+		"for (x = 0; x < 1; x = (va_start(ap, n), 1)) g();",
+		"switch ((va_start(ap, n), 1)) { case 1: g(); }",
+		"{ int t = (va_start(ap, n), 0); (void)t; }",
+		"{ int t[1] = { (va_start(ap, n), 0) }; (void)t; }",
+		"g2((va_start(ap, n), 1));",
+		"x = y ? (va_start(ap, n), 1) : 2;",
+		"x = y ? 2 : (va_start(ap, n), 1);",
+		"x = 1 + (va_start(ap, n), 1);",
+		"x = ((int[]){ (va_start(ap, n), 0) })[0];",
+		"x = _Generic(y, int: (va_start(ap, n), 1), default: 2);",
+		NULL
+	};
+	char body[512];
+	size_t index;
+
+	/* Expected from [OMP52] 4.3: a return is an error in every kind of statement of the block. */
+	for (index = 0; returns[index] != NULL; index++) {
+		strcpy(body, "#pragma omp parallel\n{\n");
+		strcat(body, returns[index]);
+		strcat(body, "\n}");
+		expect(body, 1, "a return statement cannot leave an OpenMP structured block");
+	}
+
+	/* Expected: va_start is found in every kind of statement and expression of a parallel region. */
+	for (index = 0; va_bodies[index] != NULL; index++) {
+		strcpy(source_text, "#include <stdarg.h>\nint x, y, j;\nvoid g(void);\nvoid g2(int);\nvoid f(int n, ...)\n{\nva_list ap;\n#pragma omp parallel\n{\n");
+		strcat(source_text, va_bodies[index]);
+		strcat(source_text, "\n}\n}\n");
+		expect_unit(source_text, FE_STD_C17, PP_STD_C17, 1, 1, "va_start cannot be used inside a parallel region");
+	}
+
+	/* Expected from [OMP52] 4.3: a goto out of an else branch, a loop body and a switch is a goto out of the block. */
+	expect("#pragma omp parallel\n{\nif (n) g(); else goto L;\n}\nL: ;", 1, "a goto statement cannot jump into or out of an OpenMP structured block");
+	expect("#pragma omp parallel\n{\nwhile (n) goto L;\n}\nL: ;", 1, "a goto statement cannot jump into or out of an OpenMP structured block");
+	expect("#pragma omp parallel\n{\nswitch (n) { case 1: goto L; }\n}\nL: ;", 1, "a goto statement cannot jump into or out of an OpenMP structured block");
+	expect("#pragma omp parallel\n{\nfor (j = 0; j < n; j++) goto L;\n}\nL: ;", 1, "a goto statement cannot jump into or out of an OpenMP structured block");
+
+	/* Expected from [OMP52] 4.3: a label inside a nested construct is a label of that construct's block; a goto from the outer block into it is an error. */
+	expect("#pragma omp parallel\n{\ngoto L;\n#pragma omp single\n{\nL: g();\n}\n}", 1, "a goto statement cannot jump into or out of an OpenMP structured block");
+
+	/* Expected from [OMP52] 10.3: a call is found in every part of an expression, and a name that only starts with omp is not a routine of the runtime. */
+	expect("#pragma omp for order(concurrent)\nfor (i = 0; i < n; i++) {\nif (omp_get_thread_num()) g();\n}", 1, "OpenMP runtime routines cannot be called");
+	expect("#pragma omp for order(concurrent)\nfor (i = 0; i < n; i++) {\nx = 1 + h(omp_get_thread_num());\n}", 1, "OpenMP runtime routines cannot be called");
+	expect("#pragma omp for order(concurrent)\nfor (i = 0; i < n; i++) {\nompute();\n}", 0, NULL);
+}
+
+/*
+ * More operand shapes and the words of the form errors of atomic.
+ */
+static void
+test_atomic_more(void)
+{
+	/* Expected from [OMP52] 4.3.1.3: expr cannot access x, in any part of it. */
+	expect("#pragma omp atomic\nx += x + 1;", 1, "the expression of an atomic construct must not access x");
+	expect("#pragma omp atomic\nx += 1 + x;", 1, "the expression of an atomic construct must not access x");
+	expect("#pragma omp atomic\nx += y ? 1 : x;", 1, "the expression of an atomic construct must not access x");
+	expect("#pragma omp atomic\nx += h(x);", 1, "the expression of an atomic construct must not access x");
+	expect("#pragma omp atomic\nx += ((int[]){ x })[0];", 1, "the expression of an atomic construct must not access x");
+	expect("#pragma omp atomic\nx += _Generic(y, int: x, default: 2);", 1, "the expression of an atomic construct must not access x");
+
+	/* Expected from [OMP52] 4.3.1.3: v is not x either. */
+	expect("#pragma omp atomic capture\nx = x++;", 1, "the expression of an atomic construct must not access x");
+
+	/* Expected from [OMP52] 4.3.1.3: x as a member of a pointed-to structure, a bit-field through a pointer, and a structure member of another name than the one on the right. */
+	expect("#pragma omp atomic\npb->bf++;", 1, "OpenMP atomic on a bit-field or a bit-precise integer is not supported");
+	expect("#pragma omp atomic\npb->w++;", 0, NULL);
+	expect("#pragma omp atomic\ntt.a = tt.a + e;", 0, NULL);
+	expect("#pragma omp atomic\ntt.a = tt.b + e;", 1, "the statement of an atomic update construct must have the form");
+
+	/* Expected from [OMP52] 4.3.1.3: x as an indirection: the same on both sides is an update, another pointer is not. */
+	expect("#pragma omp atomic\n*p = *p + e;", 0, NULL);
+	expect("#pragma omp atomic\n*p = *q + e;", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic\n*(&x) = *(&x) + e;", 0, NULL);
+	expect("#pragma omp atomic\n*(&x) = *(&y) + e;", 1, "the statement of an atomic update construct must have the form");
+
+	/* Expected from [OMP52] 4.3.1.3: x with a side effect in the index is no update form (it would be evaluated twice). */
+	expect("#pragma omp atomic\np[i++] = p[i++] + e;", 1, "the statement of an atomic update construct must have the form");
+
+	/* Expected from [OMP52] 4.3.1.3: the form error of each operation names it and the first form of its row. */
+	expect("#pragma omp atomic read\nx++;", 1, "the statement of an atomic read construct must have the form v = x;");
+	expect("#pragma omp atomic write\nx++;", 1, "the statement of an atomic write construct must have the form x = expr;");
+	expect("#pragma omp atomic\nx %= e;", 1, "the statement of an atomic update construct must have the form x++;");
+	expect("#pragma omp atomic capture\nx++;", 1, "the statement of an atomic capture construct must have the form v = x++;");
+	expect("#pragma omp atomic capture\nv = x;", 1, "the statement of an atomic capture construct must have the form v = x++;");
+	expect("#pragma omp atomic\n{ x++; }", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic capture\n{ v = x; }", 1, "the statement of an atomic capture construct must have the form");
+	expect("#pragma omp atomic capture\n{ v = x; x++; y++; }", 1, "the statement of an atomic capture construct must have the form");
+	expect("#pragma omp atomic capture\n{ v = x; g(); }", 1, "the statement of an atomic capture construct must have the form");
+
+	/* Expected from the conditional update forms being outside what this front end reads: in every operation and in a capture. */
+	expect("#pragma omp atomic read\nif (x) v = x;", 1, "OpenMP atomic compare forms are not supported");
+	expect("#pragma omp atomic capture\nif (x < e) x = e;", 1, "OpenMP atomic compare forms are not supported");
+	expect("#pragma omp atomic capture\nv = x = x < e ? e : x;", 1, "OpenMP atomic compare forms are not supported");
+	expect("#pragma omp atomic capture\n{ v = x; if (x < e) x = e; }", 1, "OpenMP atomic compare forms are not supported");
+
+	/* Expected: x as an array element and a member in a capture. */
+	expect("#pragma omp atomic capture\nv = p[1]++;", 0, NULL);
+	expect("#pragma omp atomic capture\n{ v = st.m; st.m += 1; }", 0, NULL);
+}
+
+/*
+ * Cases that pin down the loop constructs with order, the combined
+ * constructs as parallel regions, and the shapes of the branches.
+ */
+static void
+test_more_regions(void)
+{
+	static const char *const combined[] = {
+		"#pragma omp parallel sections\n{ { va_start(ap, n); } }",
+		"#pragma omp parallel masked\n{ va_start(ap, n); }",
+		"#pragma omp parallel master\n{ va_start(ap, n); }",
+		"#pragma omp parallel for\nfor (j = 0; j < 4; j++) { va_start(ap, n); }",
+		"#pragma omp parallel\n{\n#pragma omp critical\n{\n#pragma omp masked\n{ va_start(ap, n); }\n}\n}",
+		NULL
+	};
+	size_t index;
+
+	/* Expected from [OMP52] 10.3: parallel for with order(concurrent) is itself such a region; flush is not a construct it may encounter. */
+	expect("#pragma omp parallel for order(concurrent)\nfor (i = 0; i < n; i++) x = omp_get_thread_num();", 1,
+	       "OpenMP runtime routines cannot be called in a region with order(concurrent)");
+	expect("#pragma omp for order(concurrent)\nfor (i = 0; i < n; i++) {\n#pragma omp flush\n}", 1,
+	       "a 'flush' construct cannot be encountered inside a region with order(concurrent)");
+
+	/* Expected from [OMP52] 10.3 and 17.3: the combined constructs that start with parallel may be encountered. */
+	expect("#pragma omp for order(concurrent)\nfor (i = 0; i < n; i++) {\n#pragma omp parallel sections\n{ g(); }\n}", 0, NULL);
+	expect("#pragma omp for order(concurrent)\nfor (i = 0; i < n; i++) {\n#pragma omp parallel masked\ng();\n}", 0, NULL);
+
+	/* Expected: the structured block of every construct that starts with parallel, and a construct some levels inside one, is in a parallel region. */
+	for (index = 0; combined[index] != NULL; index++) {
+		strcpy(source_text, "#include <stdarg.h>\nint j;\nvoid f(int n, ...)\n{\nva_list ap;\n");
+		strcat(source_text, combined[index]);
+		strcat(source_text, "\n}\n");
+		expect_unit(source_text, FE_STD_C17, PP_STD_C17, 1, 1, "va_start cannot be used inside a parallel region");
+	}
+
+	/* Expected from [OMP52] 4.3: a continue in a switch of the block with no loop in it leaves the block; a case label in a loop of the block with no switch in it is a label of the outer switch. */
+	expect("for (;;) {\n#pragma omp parallel\n{ switch (n) { case 1: continue; } }\n}", 1,
+	       "a continue statement cannot leave an OpenMP structured block");
+	expect("switch (n) {\ncase 0:\n;\n#pragma omp parallel\n{ while (n) { case 1: g(); } }\n}", 1,
+	       "a case or default label of an enclosing switch cannot be inside an OpenMP structured block");
+
+	/* Expected from [OMP52] 4.3: the value of a return and the declaration of a for statement are in the block; the return itself is one more error. */
+	expect_unit("#include <stdarg.h>\nint f(int n, ...)\n{\nva_list ap;\n#pragma omp parallel\n{ return (va_start(ap, n), 1); }\n}\n",
+		    FE_STD_C17, PP_STD_C17, 1, 2, "va_start cannot be used inside a parallel region");
+	expect_unit("#include <stdarg.h>\nvoid g(void);\nvoid f(int n, ...)\n{\nva_list ap;\n#pragma omp parallel\n{ for (int t = (va_start(ap, n), 0); t < 1; t++) g(); }\n}\n",
+		    FE_STD_C99, PP_STD_C99, 1, 1, "va_start cannot be used inside a parallel region");
+
+	/* Expected from [C23] 6.7.3.6: the operand of a typeof of a variably modified type is evaluated in the block. */
+	expect_unit("#include <stdarg.h>\nvoid f(int n, ...)\n{\nva_list ap;\nint vla[n];\n#pragma omp parallel\n{ typeof(*(va_start(ap, n), &vla)) b; (void)b; }\n}\n",
+		    FE_STD_C23, PP_STD_C23, 1, 1, "va_start cannot be used inside a parallel region");
+}
+
+/*
+ * Cases that pin down the checks of atomic: how a statement is read, which
+ * operators are binary operators of the forms, and what makes two x the same.
+ */
+static void
+test_atomic_shapes(void)
+{
+	/* Expected from [OMP52] 4.3.1.3: binop is one of + * - / & ^ | << >>; % and the comparisons are not. */
+	expect("#pragma omp atomic\nx = x % e;", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic\nx = x < e;", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic\nx = e % x;", 1, "the statement of an atomic update construct must have the form");
+
+	/* Expected from [OMP52] 4.3.1.3: a capture block is the read and the update of one x, in either order. */
+	expect("#pragma omp atomic capture\n{ y++; v = x; }", 1, "the statement of an atomic capture construct must have the form");
+	expect("#pragma omp atomic capture\n{ if (x < e) x = e; v = x; }", 1, "OpenMP atomic compare forms are not supported");
+	expect("#pragma omp atomic capture\n{ v = x; while (n) g(); }", 1, "the statement of an atomic capture construct must have the form");
+	expect("#pragma omp atomic capture\n{ while (n) g(); v = x; }", 1, "the statement of an atomic capture construct must have the form");
+
+	/* Expected: only an expression statement has the form of the operations; the condition of a loop is not the statement. */
+	expect("#pragma omp atomic read\nwhile (v = x) ;", 1, "the statement of an atomic read construct must have the form");
+	expect("#pragma omp atomic write\nwhile (x = 1) ;", 1, "the statement of an atomic write construct must have the form");
+
+	/* Expected: the same x on both sides is decided by the operators, the operands, the members and the indirections. */
+	expect("#pragma omp atomic\np[i + 1] = p[i + 1] * e;", 0, NULL);
+	expect("#pragma omp atomic\np[i + 1] = p[i - 1] * e;", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic\np[i + 1] = p[j + 1] * e;", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic\np[i] = p[i] * e;", 0, NULL);
+	expect("#pragma omp atomic\np[0] = p[i] * e;", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic\npa[i] = pa[i] * e;", 0, NULL);
+	expect("#pragma omp atomic\npa[2] = pa[2] + e;", 0, NULL);
+	expect("#pragma omp atomic\ntt.a = tu.a + e;", 1, "the statement of an atomic update construct must have the form");
+	expect("#pragma omp atomic\npb->w = pb->w + e;", 0, NULL);
+	expect("#pragma omp atomic\npb->w = pb->bf + e;", 1, "the statement of an atomic update construct must have the form");
+}
+
+/*
+ * The atomic record of the forms --x and v = --x, and the statements that
+ * were not read.
+ */
+static void
+test_atomic_edge(void)
+{
+	struct fe_test_unit unit;
+	struct fe_omp *omp;
+	struct fe_omp_clause clauses[2];
+	unsigned long errors;
+	int status;
+
+	/* Expected from [OMP52] 4.3.1.3: v = --x captures the new value and subtracts one. */
+	expect_atomic_record("#pragma omp atomic capture\nv = --x;", FE_OMP_AT_CAPTURE, 1, 0, FE_P_MINUS, "x", "v", "");
+	expect_atomic_record("#pragma omp atomic capture\nv = x--;", FE_OMP_AT_CAPTURE, 0, 0, FE_P_MINUS, "x", "v", "");
+	expect_atomic_record("#pragma omp atomic capture\n{ x++; v = x; }", FE_OMP_AT_CAPTURE, 1, 0, FE_P_PLUS, "x", "v", "");
+
+	/* Expected: a construct without a statement is the error of the reader only, and nothing here reads it. */
+	expect("#pragma omp atomic\n", 1, "expected a statement after the OpenMP directive");
+	expect("#pragma omp parallel\n", 1, "expected a statement after the OpenMP directive");
+
+	/* Expected from [OMP52] 15.8.4: the release of a clause that requires implies is not one of the restricted pairs, the one the program wrote is. */
+	omp = parse_atomic(&unit, "#pragma omp atomic read\nv = x;");
+	CHECK(omp != NULL);
+	if (omp == NULL)
+		return;
+
+	memset(clauses, 0, sizeof(clauses));
+	clauses[0].kind = FE_OMP_C_ATOMIC_OP;
+	clauses[0].value = FE_OMP_AT_READ;
+	clauses[1].kind = FE_OMP_C_MEM_ORDER;
+	clauses[1].value = FE_OMP_MO_RELEASE;
+	clauses[1].modifiers = 1;
+	omp->clauses = clauses;
+	omp->clause_count = 2;
+	errors = fe_test_error_count(&unit);
+	status = fe_omp_check(&unit.ctx, omp);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), errors);
+
+	clauses[1].modifiers = 0;
+	status = fe_omp_check(&unit.ctx, omp);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), errors + 1);
+
+	fe_test_close(&unit);
+}
+
 /*
  * The cases 33: the same inputs without openmp.
  */
@@ -768,6 +1137,13 @@ main(void)
 	test_without_openmp();
 	test_sections();
 	test_atomic_record();
+	test_nesting_table();
+	test_nesting_more();
+	test_walk_positions();
+	test_atomic_more();
+	test_more_regions();
+	test_atomic_shapes();
+	test_atomic_edge();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_omp_check");
