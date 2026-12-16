@@ -37,6 +37,10 @@ int_handler(
 	struct amd64_interrupt_frame *frame);
 
 void
+amd64_user_return_fault(
+	struct amd64_interrupt_frame *frame);
+
+void
 amd64_notify_entry(void);
 
 void

@@ -51,6 +51,15 @@ amd64_user_task_entry:
 	subq $8, %rsp
 	call amd64_task_finish_switch
 	addq $8, %rsp
+
+	/*
+	 * Returns to ring 3 on the user's GS base: interrupts off, so none
+	 * finds kernel code on it, then the exchange and the return.
+	 */
+	cli
+	swapgs
+.global amd64_user_task_iretq
+amd64_user_task_iretq:
 	iretq
 .size amd64_user_task_entry, .-amd64_user_task_entry
 
@@ -75,6 +84,12 @@ amd64_user_frame_entry:
 	popq %rbx
 	popq %rax
 	addq $16, %rsp
+
+	/* Returns to ring 3 on the user's GS base, as the task entry above does. */
+	cli
+	swapgs
+.global amd64_user_frame_iretq
+amd64_user_frame_iretq:
 	iretq
 .size amd64_user_frame_entry, .-amd64_user_frame_entry
 

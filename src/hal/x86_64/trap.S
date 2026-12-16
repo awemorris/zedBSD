@@ -7,10 +7,37 @@
 
 #include "defs.h"
 
+/*
+ * GS base and the entry paths.
+ *
+ * The kernel reads its per-CPU state through GS, so it must run with the
+ * kernel's GS base.  A user program may load GS itself, which replaces the
+ * base, so the base the kernel keeps in IA32_GS_BASE is exchanged with the
+ * user's, kept in IA32_KERNEL_GS_BASE, by SWAPGS:
+ *
+ *   - an entry from ring 3 (the SYSCALL stub, and the ordinary gates when
+ *     the saved code segment is ring 3) runs SWAPGS first;
+ *   - every return to ring 3 runs it last, with interrupts off, so that an
+ *     interrupt never finds the kernel running on the user's base;
+ *   - an NMI, double fault, machine check or debug exception can arrive in
+ *     the windows where the code segment and the base disagree, so those
+ *     gates enter through amd64_paranoid_interrupt, which reads the base
+ *     itself and exchanges it only when it is the user's.
+ *
+ * Each IRETQ or SYSRETQ that returns to ring 3 has a label; a fault taken on
+ * one of them finds the kernel's code segment on the user's base, and the
+ * common entry exchanges it back and stops (see .Luser_return_fault).
+ */
+
+/* The frame offsets from the stack pointer after the registers are saved. */
+#define FRAME_VECTOR	120
+#define FRAME_RIP	136
+#define FRAME_CS	144
+
 .code64
 .text
 
-.macro SAVE_AND_CALL
+.macro PUSH_REGS
 	pushq %rax
 	pushq %rbx
 	pushq %rcx
@@ -26,16 +53,9 @@
 	pushq %r13
 	pushq %r14
 	pushq %r15
-	cld
-	movq %rsp, %rdi
-	movq %rsp, %rbx
-	andq $-16, %rsp
-	call int_handler
-	movq %rbx, %rsp
+.endm
 
-	/* A system call entered by SYSCALL returns by SYSRET while marked so. */
-	cmpq $INT_SYSCALL_FAST, 120(%rsp)
-	je amd64_sysret
+.macro POP_REGS
 	popq %r15
 	popq %r14
 	popq %r13
@@ -51,13 +71,92 @@
 	popq %rcx
 	popq %rbx
 	popq %rax
-	addq $16, %rsp
-	iretq
 .endm
 
+/*
+ * The ordinary entry from a gate: the vector and the error code are
+ * pushed, so the saved code segment is at 24(%rsp).  An entry from ring 3
+ * exchanges the GS base; the lfence stops the processor from running the
+ * following loads on the wrong base while it still guesses the branch.
+ */
 .global amd64_common_interrupt
 amd64_common_interrupt:
-	SAVE_AND_CALL
+	testb $3, 24(%rsp)
+	jz 1f
+	swapgs
+1:	lfence
+
+/*
+ * The join of every entry that already runs on the kernel's GS base: the
+ * SYSCALL stub jumps here after its own SWAPGS, past the code segment test.
+ */
+.global amd64_common_interrupt_kgs
+amd64_common_interrupt_kgs:
+	PUSH_REGS
+	cld
+
+	/*
+	 * A fault taken on an instruction that returns to ring 3 found the
+	 * kernel's code segment on the user's GS base: the return exchanged the
+	 * base just before it.  Anything that interrupted ring 3 is fine.
+	 */
+	testb $3, FRAME_CS(%rsp)
+	jnz 2f
+	movq FRAME_RIP(%rsp), %rax
+	leaq amd64_user_return_iretq(%rip), %rdx
+	cmpq %rdx, %rax
+	je .Luser_return_fault
+	leaq amd64_user_return_sysretq(%rip), %rdx
+	cmpq %rdx, %rax
+	je .Luser_return_fault
+	leaq amd64_user_task_iretq(%rip), %rdx
+	cmpq %rdx, %rax
+	je .Luser_return_fault
+	leaq amd64_user_frame_iretq(%rip), %rdx
+	cmpq %rdx, %rax
+	je .Luser_return_fault
+	leaq amd64_paranoid_user_iretq(%rip), %rdx
+	cmpq %rdx, %rax
+	je .Luser_return_fault
+2:	movq %rsp, %rdi
+	movq %rsp, %rbx
+	andq $-16, %rsp
+	call int_handler
+	movq %rbx, %rsp
+
+	/*
+	 * Interrupts go off before the base is exchanged on the way out: an
+	 * interrupt between the two would run kernel code on the user's base.
+	 */
+	cli
+
+	/* A system call entered by SYSCALL returns by SYSRET while marked so. */
+	cmpq $INT_SYSCALL_FAST, FRAME_VECTOR(%rsp)
+	je amd64_sysret
+	POP_REGS
+	addq $16, %rsp
+
+	/* Returns to the kernel as it came, or to ring 3 on its own GS base. */
+	testb $3, 8(%rsp)
+	jnz 3f
+	iretq
+3:	swapgs
+.global amd64_user_return_iretq
+amd64_user_return_iretq:
+	iretq
+
+/*
+ * The kernel took a fault at one of its returns to ring 3, so the user's GS
+ * base is in place; the base is exchanged back for the report and the kernel
+ * stops: no handler may run on, or return to, that state.
+ */
+.Luser_return_fault:
+	swapgs
+	lfence
+	movq %rsp, %rdi
+	andq $-16, %rsp
+	call amd64_user_return_fault
+	ud2
 
 /*
  * Returns from a system call by SYSRET: rcx and r11 take the return
@@ -84,17 +183,24 @@ amd64_sysret:
 	movq 32(%rsp), %r11
 	cli
 	movq 40(%rsp), %rsp
+	swapgs
+.global amd64_user_return_sysretq
+amd64_user_return_sysretq:
 	sysretq
 
 /*
  * Enters a system call made by SYSCALL: rcx holds the return address, r11
- * the flags, and the stack is still the user's.  Switches to this CPU's
- * kernel stack and builds the frame an interrupt gate would have, marked
- * INT_SYSCALL_FAST, then joins the common path.  Interrupts stay off (the
- * FMASK clears IF) until the frame is on the kernel stack.
+ * the flags, and the stack is still the user's, and so is the GS base,
+ * which SWAPGS replaces before the first GS-relative access.  Switches to
+ * this CPU's kernel stack and builds the frame an interrupt gate would
+ * have, marked INT_SYSCALL_FAST, then joins the common path past its code
+ * segment test (the frame's code segment is ring 3, and a second SWAPGS
+ * would undo the first).  Interrupts stay off (the FMASK clears IF) until
+ * the frame is on the kernel stack.
  */
 .global amd64_syscall_fast_entry
 amd64_syscall_fast_entry:
+	swapgs
 	movq %rsp, %gs:AMD64_PERCPU_SYSCALL_SCRATCH
 	movq %gs:AMD64_PERCPU_SYSCALL_RSP, %rsp
 	pushq $(SEG_USER_DATA | 3)
@@ -104,7 +210,48 @@ amd64_syscall_fast_entry:
 	pushq %rcx
 	pushq $0
 	pushq $INT_SYSCALL_FAST
-	jmp amd64_common_interrupt
+	jmp amd64_common_interrupt_kgs
+
+/*
+ * The entry of the vectors that can arrive while the code segment and the
+ * GS base disagree: the NMI, the double fault, the machine check and the
+ * debug exception.  Right after SYSCALL, or between a return's SWAPGS and
+ * its IRETQ, the code segment is the kernel's on the user's base.  The base
+ * itself is read: the kernel's lies in the upper half of the address space
+ * and a user's never does (CR4.FSGSBASE is never set).  %r12 remembers
+ * whether the base was exchanged, and it is exchanged back on the way out,
+ * which is always by IRETQ.  The registers are saved first, which leaves
+ * the ones RDMSR overwrites free.
+ */
+.global amd64_paranoid_interrupt
+amd64_paranoid_interrupt:
+	PUSH_REGS
+	cld
+	movl $AMD64_MSR_GS_BASE, %ecx
+	rdmsr
+	xorl %r12d, %r12d
+	testl %edx, %edx
+	js 1f
+	swapgs
+	movl $1, %r12d
+1:	lfence
+	movq %rsp, %rdi
+	movq %rsp, %rbx
+	andq $-16, %rsp
+	call int_handler
+	movq %rbx, %rsp
+	cli
+	testl %r12d, %r12d
+	jnz 2f
+	POP_REGS
+	addq $16, %rsp
+	iretq
+2:	POP_REGS
+	addq $16, %rsp
+	swapgs
+.global amd64_paranoid_user_iretq
+amd64_paranoid_user_iretq:
+	iretq
 
 .macro ISR_NOERR n
 .Lfault\n:
@@ -119,15 +266,28 @@ amd64_syscall_fast_entry:
 	jmp amd64_common_interrupt
 .endm
 
+.macro ISR_PARANOID_NOERR n
+.Lfault\n:
+	pushq $0
+	pushq $\n
+	jmp amd64_paranoid_interrupt
+.endm
+
+.macro ISR_PARANOID_ERR n
+.Lfault\n:
+	pushq $\n
+	jmp amd64_paranoid_interrupt
+.endm
+
 ISR_NOERR 0
-ISR_NOERR 1
-ISR_NOERR 2
+ISR_PARANOID_NOERR 1
+ISR_PARANOID_NOERR 2
 ISR_NOERR 3
 ISR_NOERR 4
 ISR_NOERR 5
 ISR_NOERR 6
 ISR_NOERR 7
-ISR_ERR   8
+ISR_PARANOID_ERR 8
 ISR_NOERR 9
 ISR_ERR   10
 ISR_ERR   11
@@ -137,7 +297,7 @@ ISR_ERR   14
 ISR_NOERR 15
 ISR_NOERR 16
 ISR_ERR   17
-ISR_NOERR 18
+ISR_PARANOID_NOERR 18
 ISR_NOERR 19
 ISR_NOERR 20
 ISR_ERR   21

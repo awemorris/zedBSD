@@ -279,6 +279,24 @@ int_handler(
 		frame->vector = INT_SYSCALL;
 }
 
+/*
+ * Stops the kernel after a fault on an instruction that returns to ring 3.
+ */
+void
+amd64_user_return_fault(
+	struct amd64_interrupt_frame *frame)
+{
+	/* Reports the fault; the return was to a state the kernel cannot resume. */
+	pcat_cons_output_fatal();
+	hal_printf(
+		"amd64 fault on return to user v=%u rip=%08X:%08X err=%08X\n",
+		(uint32_t)frame->vector,
+		(uint32_t)(frame->rip >> 32),
+		(uint32_t)frame->rip,
+		(uint32_t)frame->error_code);
+	HAL_FATAL("amd64 fault on return to user");
+}
+
 /* Installs one interrupt-gate descriptor. */
 static void
 set_gate(
