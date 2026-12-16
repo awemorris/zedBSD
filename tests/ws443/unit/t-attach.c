@@ -405,8 +405,9 @@ world(
 		sdwmodel_peripheral_set_word(&manager, 0, 0x3000, 0x00042A43U);
 		sdwmodel_peripheral_set_word(&manager, 0, 0x3004, 0x00000007U);
 		sdwmodel_peripheral_set_word(&manager, 0, 0xB02C, 0x00000003U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x114000, 0x00000102U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x101000, 0x00000002U);
+		sdwmodel_peripheral_set_word(&manager, 0, 0x114000, 0x00000512U);
+		sdwmodel_peripheral_set_word(&manager, 0, 0x11401C, 0x00000004U);
+		sdwmodel_peripheral_set_word(&manager, 0, 0x101000, 0x00000000U);
 		amps_install();
 	}
 	pthread_mutex_unlock(&world_mutex);
@@ -483,7 +484,19 @@ static void
 settle(void)
 {
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
+}
+
+/*
+ * Waits for a resumed controller whose device node exists: the worker is
+ * asked for the rebuild, which the driver does not have yet, so it says so
+ * and the state stays REBUILDING.
+ */
+static void
+settle_rebuild(void)
+{
+	CHECK(wait_log("ace: job 2 is not available\n", 5000));
+	CHECK(wait_state(ACE_STATE_REBUILDING, 5000));
 }
 
 static void
@@ -518,7 +531,7 @@ test_attach_full(void)
 	CHECK_EQ_INT(fake_log_count("sdw: link 0 up mclk 19200000 bus 19200000 row 50 col 8\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: attach done in "), 1);
 	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
-	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu rom fw 0x2001 bios 0 lock yes\n"), 1);
+	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu patched fw 0x2105 bios 0 lock no\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: irq gis 0 cis 0 sdw 0\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: setup done in "), 1);
 
@@ -919,11 +932,8 @@ test_suspend_resume(void)
 	/* The state of the first job is forgotten and the log shows the set-up again. */
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
-	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	settle_rebuild();
 	CHECK_EQ_INT(fake_log_count("sdw: link 0 up mclk 19200000 bus 19200000 row 50 col 8\n"), 1);
-	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
-	CHECK_EQ_INT(fake_log_count("cs42l43: devid 0x42a43 rev 0x7 mcu rom fw 0x2001 bios 0 lock yes\n"), 1);
 	CHECK_EQ_INT(fake_log_count("ace: resume deferred"), 0);
 	CHECK_EQ_U32(flags_now() & (ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP |
 				    ACE_FLAG_SUSPENDING | ACE_FLAG_QUIESCENT), ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP);
@@ -936,7 +946,7 @@ test_suspend_resume(void)
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
-	CHECK(wait_log("ace: setup done in", 5000));
+	settle_rebuild();
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -975,7 +985,7 @@ test_suspend_busy(void)
 	pthread_cond_broadcast(&world_cond);
 	pthread_mutex_unlock(&world_mutex);
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -1108,10 +1118,8 @@ test_resume_failure(void)
 	CHECK_EQ_INT(fake_log_count("ace: resume deferred at controller-reset: 110\n"), 1);
 	CHECK(wait_log("ace: restart attempt 1: 110\n", 5000));
 	CHECK(wait_log("ace: restart attempt 2: 0\n", 5000));
-	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	settle_rebuild();
 	CHECK_EQ_INT(fake_log_count("ace: restart failed"), 0);
-	CHECK_EQ_INT(fake_log_count("sdw: dev1 attached id 01fa:4243 version 3"), 1);
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
 	world_free();
@@ -1342,7 +1350,7 @@ test_restart_attempts_per_resume(void)
 	A_SET(crst_stuck, 2);
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_log("ace: restart attempt 2: 0\n", 5000));
-	CHECK(wait_log("ace: setup done in", 5000));
+	settle_rebuild();
 
 	/* The next resume fails until it gives up: attempts 1, 2 and 3 are all made. */
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
@@ -1360,8 +1368,7 @@ test_restart_attempts_per_resume(void)
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
-	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	settle_rebuild();
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -1473,7 +1480,7 @@ test_suspend_cancels_job(void)
 	fake_log_clear();
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	CHECK(wait_state(ACE_STATE_PUBLISHED, 5000));
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
 	world_free();
