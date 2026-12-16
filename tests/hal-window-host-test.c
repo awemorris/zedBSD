@@ -989,15 +989,29 @@ test_arm64_device(void)
 	CHECK(HALFIX() == 3);
 	CHECK(ledger_total() == 3);
 
+	/*
+	 * A view that starts inside a page and ends at the end of a gigabyte: the
+	 * kernel counts it from the page it starts in, and the HAL answers with
+	 * the address inside that page.  Only the gigabyte it ends in is marked.
+	 */
+	CHECK(call(KERN_HAL_WINDOW_DEVICE, A_DIRECT + 8 * GIB - 0x1000, 0x1000, HAL_OK, A_DIRECT + 8 * GIB - 0x800, 1, 0) == 0);
+	CHECK(HALFIX() == 4);
+	CHECK(ledger_total() == 4);
+
+	/* The next gigabyte was not marked by it: its table is counted when it is made. */
+	CHECK(call(KERN_HAL_WINDOW_DEVICE, A_DIRECT + 8 * GIB, 0x1000, HAL_OK, A_DIRECT + 8 * GIB, 1, 0) == 0);
+	CHECK(HALFIX() == 5);
+	CHECK(ledger_total() == 5);
+
 	/* The framebuffer window the HAL gives to the console is not the direct-map alias: nothing is marked. */
 	CHECK(call(KERN_HAL_WINDOW_DEVICE, A_DIRECT + 5 * GIB, 0x200000, HAL_OK, A_DIRECT + 0x7000000000ULL, 0, 0) == 0);
-	CHECK(HALFIX() == 3);
-	CHECK(ledger_total() == 3);
+	CHECK(HALFIX() == 5);
+	CHECK(ledger_total() == 5);
 
 	/* A later map of that gigabyte counts its table: it was never marked. */
 	CHECK(kern_hal_window_begin(KERN_HAL_WINDOW_DEVICE, A_DIRECT + 5 * GIB, 0x200000, &(struct kern_hal_window_ticket){ 0 }) == 0);
 	CHECK(ledger_inflight() == 1);
-	CHECK(HALFIX() == 4);
+	CHECK(HALFIX() == 6);
 }
 
 /* The uncached window of arm64: three levels, bounded by the length and by the keys not yet made. */

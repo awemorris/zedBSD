@@ -399,8 +399,8 @@ kern_hal_window_end(
 	book->inflight -= ticket->tables;
 	if (hal_status == HAL_OK) {
 		if (shape->known) {
-			/* A view of a window whose address is known is counted where it was asked for, if the HAL put it there. */
-			if (address == ticket->address)
+			/* A view of a window whose address is known is counted where it was asked for, if the HAL put it there (from the page the view begins in). */
+			if (address - (address % WINDOW_PAGE_SIZE) == ticket->address - (ticket->address % WINDOW_PAGE_SIZE))
 				made = window_mark_range(shape, book, ticket->address, ticket->length);
 		} else if (address >= shape->base && address - shape->base < shape->span) {
 			/* A view of the other windows is counted where the HAL put it, from the page it begins in. */
