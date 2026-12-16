@@ -605,14 +605,14 @@ See [the device interface](gpu-interface.md) for the general rules.
   device would answer), is busy or not showing the boot screen, the console stays
   off the display, and the kernel logs the reason once per boot. A device that is
   bringing the boot framebuffer back answers "in progress" instead of busy: the
-  kernel waits, logs nothing, and asks again when the device says it is done. A device whose
-  GPU has failed is asked like any other, since its display often runs apart from
-  the GPU, so a failed GPU does not keep the console off the screen; a device being
-  reset or withdrawn is not asked and counts as busy, and the kernel asks again once
-  a reset has succeeded. A device that
-  draws the console itself, or never shows the boot framebuffer again, answers
-  that the boot framebuffer is not its own (venus; ghci too when the boot
-  framebuffer is outside its BARs, and it answers busy when it is inside them).
+  kernel waits, logs nothing, and asks again when the device says it is done. A
+  device whose GPU has failed is asked like any other, since its display often
+  runs apart from the GPU, so a failed GPU does not keep the console off the
+  screen; a device being reset or withdrawn is not asked and counts as busy, and
+  the kernel asks again once a reset has succeeded. A device that draws the console
+  itself, or never shows the boot framebuffer again, answers that the boot
+  framebuffer is not its own (venus; ghci too when the boot framebuffer is outside
+  its BARs, and it answers busy when it is inside them).
   The i915 display on Gen12 (the resident display) holds the last picture after a
   lease ends and, when the firmware's framebuffer can be scanned out again (it lies
   in the device's aperture and is the boot framebuffer, in the byte order and with
@@ -631,11 +631,12 @@ See [the device interface](gpu-interface.md) for the general rules.
   back the mode it took the head over in, with the console, answers "in progress",
   and asks the kernel again when the console is back (once in each time without a
   lease).
-  The i915 display of a Gen9 node (the boot framebuffer display, whose plane is flipped
-  while a lease runs) lights its built-in panel at the end of a lease if the panel is
-  dark (a sleep or a mode change that did not bring it back), before the plane goes back
-  to the firmware's surface; a panel that cannot be lit is logged and the device keeps
-  answering busy.
+  The i915 display of a Gen9 node (the boot framebuffer display, whose plane is
+  flipped while a lease runs) lights its built-in panel at the end of a lease if
+  the panel is dark, before the plane goes back to the firmware's surface. The
+  panel is dark only when a sleep or a mode change did not bring it back on; this
+  node has no request that turns the panel off. A panel that cannot be lit is
+  logged and the device keeps answering busy.
   The text console's own restart is
   needed too: the PC console and the framebuffer text console of arm64, riscv64
   and mac99 map the boot framebuffer again for it. The boot's splash
