@@ -6,8 +6,8 @@
  */
 
 /*
- * Host test for the page-table bound of src/hal/x86_64/space.c (BUG-819,
- * hal.h hal_space_unmap()): the non-root page-table pages of a user space
+ * Host test for the page-table bound of src/hal/x86_64/space.c (see
+ * hal_space_unmap() in hal.h): the non-root page-table pages of a user space
  * never outlive the mappings beneath them.  When hal_space_unmap() returns,
  * and when hal_space_map() returns whether it succeeded or failed, every
  * table of the space maps at least one present page, and the number of
