@@ -162,6 +162,10 @@ test_accepted(void)
 	expect(error == 0, "B1 test=60,fatal parses");
 	expect_value(&parameters, KERN_BOOT_PARAMETER_PANIC_TEST, "60,fatal", "B1 test fatal value");
 
+	error = parse_line(&parameters, "panic.test=60,hal");
+	expect(error == 0, "B1 test=60,hal parses");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_PANIC_TEST, "60,hal", "B1 test hal value");
+
 	error = parse_line(&parameters, "rootpart=PARTLABEL=x panic.action=halt kmsg=quiet");
 	expect(error == 0, "B1 among other parameters parses");
 	expect_value(&parameters, KERN_BOOT_PARAMETER_PANIC_ACTION, "halt", "B1 action among others");
@@ -184,6 +188,8 @@ test_malformed(void)
 	expect_error("panic.test=,fault", EINVAL);
 	expect_error("panic.test=60,oops", EINVAL);
 	expect_error("panic.test=60,fault,x", EINVAL);
+	expect_error("panic.test=60,HAL", EINVAL);
+	expect_error("panic.test=60,halt", EINVAL);
 	expect_error("panic.test=x", EINVAL);
 	expect_error("panic.test=", EINVAL);
 	expect_error("kmsg=quiet panic.action=x", EINVAL);

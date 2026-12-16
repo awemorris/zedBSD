@@ -37,7 +37,8 @@ enum kern_panic_action {
 enum kern_panic_test_kind {
 	KERN_PANIC_TEST_NONE = 0,	/* no test panic */
 	KERN_PANIC_TEST_FATAL,		/* KERN_FATAL() from a kernel thread */
-	KERN_PANIC_TEST_FAULT		/* a load from an unmapped address in a kernel thread */
+	KERN_PANIC_TEST_FAULT,		/* a load from an unmapped address in a kernel thread */
+	KERN_PANIC_TEST_HAL		/* hal_fatal() called directly from a kernel thread */
 };
 
 /* The parameters whose value kern_panic_value_check() knows. */
@@ -227,7 +228,7 @@ kern_panic_policy_read(
  * Reports whether a value has the form its parameter takes, for the
  * common boot parameter parser: panic.action= reboot or halt; panic.wait= one to
  * six decimal digits; panic.test= one to six decimal digits, optionally
- * followed by ",fatal" or ",fault".  The range is not checked here.
+ * followed by ",fatal", ",fault" or ",hal".  The range is not checked here.
  *
  * value: length bytes, not necessarily terminated; NULL only with length 0.
  * Returns 1 when the form is right, 0 otherwise (also for an unknown

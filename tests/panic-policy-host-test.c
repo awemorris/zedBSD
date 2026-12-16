@@ -332,6 +332,14 @@ test_test(void)
 		      KERN_PANIC_ACTION_REBOOT, 10U, KERN_PANIC_TEST_FATAL, 60U);
 	expect_policy("T5 60,fault", "panic.test=60,fault", 0U,
 		      KERN_PANIC_ACTION_REBOOT, 10U, KERN_PANIC_TEST_FAULT, 60U);
+	expect_policy("T5 60,hal", "panic.test=60,hal", 0U,
+		      KERN_PANIC_ACTION_REBOOT, 10U, KERN_PANIC_TEST_HAL, 60U);
+	expect_policy("T5 60,HAL", "panic.test=60,HAL", KERN_PANIC_POLICY_BAD_TEST,
+		      KERN_PANIC_ACTION_REBOOT, 10U, KERN_PANIC_TEST_NONE, 0U);
+	expect_policy("T5 60,ha", "panic.test=60,ha", KERN_PANIC_POLICY_BAD_TEST,
+		      KERN_PANIC_ACTION_REBOOT, 10U, KERN_PANIC_TEST_NONE, 0U);
+	expect_policy("T5 60,halt", "panic.test=60,halt", KERN_PANIC_POLICY_BAD_TEST,
+		      KERN_PANIC_ACTION_REBOOT, 10U, KERN_PANIC_TEST_NONE, 0U);
 	expect_policy("T5 0", "panic.test=0", KERN_PANIC_POLICY_BAD_TEST,
 		      KERN_PANIC_ACTION_REBOOT, 10U, KERN_PANIC_TEST_NONE, 0U);
 	expect_policy("T5 86400", "panic.test=86400", 0U,
@@ -394,6 +402,8 @@ test_value_check(void)
 	expect(value_ok(KERN_PANIC_PARAMETER_TEST, "1") == 1, "T7 test 1");
 	expect(value_ok(KERN_PANIC_PARAMETER_TEST, "60,fatal") == 1, "T7 test fatal");
 	expect(value_ok(KERN_PANIC_PARAMETER_TEST, "60,fault") == 1, "T7 test fault");
+	expect(value_ok(KERN_PANIC_PARAMETER_TEST, "60,hal") == 1, "T7 test hal");
+	expect(value_ok(KERN_PANIC_PARAMETER_TEST, "60,hal,") == 0, "T7 test hal comma");
 	expect(value_ok(KERN_PANIC_PARAMETER_TEST, "60,") == 0, "T7 test comma");
 	expect(value_ok(KERN_PANIC_PARAMETER_TEST, ",fault") == 0, "T7 test no digits");
 	expect(value_ok(KERN_PANIC_PARAMETER_TEST, "60,FAULT") == 0, "T7 test upper");
@@ -513,7 +523,7 @@ test_random(void)
 {
 	static const char *const pieces[] = {
 		"panic.action=", "panic.wait=", "panic.test=", "halt",
-		"reboot", "123", "0", ",fault", ",fatal", " ", "\t", "\r",
+		"reboot", "123", "0", ",fault", ",fatal", ",hal", " ", "\t", "\r",
 		"\n", "x", "=", ",", "99999", "9999999", "panic"
 	};
 	struct kern_panic_policy policy;
@@ -568,7 +578,8 @@ test_random(void)
 			bad = 1;
 		if (policy.test_kind != KERN_PANIC_TEST_NONE &&
 		    policy.test_kind != KERN_PANIC_TEST_FATAL &&
-		    policy.test_kind != KERN_PANIC_TEST_FAULT)
+		    policy.test_kind != KERN_PANIC_TEST_FAULT &&
+		    policy.test_kind != KERN_PANIC_TEST_HAL)
 			bad = 1;
 		if (bad) {
 			printf("T11 broke on iteration %u\n", iteration);
