@@ -349,9 +349,9 @@ test_c17_defaults(void)
 	/* An assembler source says so, a C source does not. */
 	CHECK_I64(expands_to(host_bin, "c17", "-x assembler-with-cpp", "__ASSEMBLER__\n", "\n1\n"), 1);
 
-	/* cc with -std=c89 is C90: neither macro is defined; without it cc is C17. */
-	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
-	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 201710L\n"), 1);
+	/* cc with -std=c89 is C90 in the strict mode (no version macro); without -std= cc is C17 and not strict, as the cc of other compilers. */
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ 201710L\n"), 1);
 }
 
 /* Checks c17 standard restriction: -std= names C17 only (its four names), and a usage error ends the command with status 2; -ansi is C90 and is refused likewise. */
@@ -1042,6 +1042,128 @@ test_c17_include_marker(void)
 	CHECK_I64(run_file_has("out.txt", "\n# 3 \"m.c\" 2\n"), 1);
 }
 
+/* Checks the strict mode: __STRICT_ANSI__ is defined by the ISO names only; cc alone and the GNU dialects of cc leave it a plain name, and the last of -std= and -ansi decides. */
+static void
+test_strict_ansi_modes(void)
+{
+	static const char *const source = "__STRICT_ANSI__ __STDC_VERSION__\n";
+	static const char *const libc_source = "#include <limits.h>\n#include <stdint.h>\nLLONG_MAX BOOL_WIDTH INT8_WIDTH\n";
+	static const char *const gnu89_names[] = { "-std=gnu89", "-std=gnu90" };
+	static const char *const gnu11_names[] = { "-std=gnu11", "-std=gnu1x" };
+	static const char *const gnu17_names[] = { "-std=gnu17", "-std=gnu18" };
+	static const char *const gnu23_names[] = { "-std=gnu23", "-std=gnu2x" };
+	static const char *const iso89_names[] = { "-std=c89", "-std=c90", "-std=iso9899:1990", "-ansi" };
+	const char *host_bin;
+	char *libc_directory;
+	char *include_directory;
+	char *directory;
+	char arguments[PATH_MAX_TEST];
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = host_binaries("test_strict_ansi_modes");
+	if (host_bin == NULL)
+		return;
+
+	/* cc alone is C17 and not strict; the GNU dialects have the language of the ISO name and are not strict. */
+	CHECK_I64(expands_to(host_bin, "cc", "", source, "\n__STRICT_ANSI__ 201710L\n"), 1);
+	for (index = 0; index < ZC_COUNTOF(gnu89_names); index++)
+		CHECK_I64(expands_to(host_bin, "cc", gnu89_names[index], source, "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "-std=gnu99", source, "\n__STRICT_ANSI__ 199901L\n"), 1);
+	for (index = 0; index < ZC_COUNTOF(gnu11_names); index++)
+		CHECK_I64(expands_to(host_bin, "cc", gnu11_names[index], source, "\n__STRICT_ANSI__ 201112L\n"), 1);
+	for (index = 0; index < ZC_COUNTOF(gnu17_names); index++)
+		CHECK_I64(expands_to(host_bin, "cc", gnu17_names[index], source, "\n__STRICT_ANSI__ 201710L\n"), 1);
+	for (index = 0; index < ZC_COUNTOF(gnu23_names); index++)
+		CHECK_I64(expands_to(host_bin, "cc", gnu23_names[index], source, "\n__STRICT_ANSI__ 202311L\n"), 1);
+
+	/* C90 is strict however it is asked for. */
+	for (index = 0; index < ZC_COUNTOF(iso89_names); index++)
+		CHECK_I64(expands_to(host_bin, "cc", iso89_names[index], source, "\n1 __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "c89", "", source, "\n1 __STDC_VERSION__\n"), 1);
+
+	/* The last of -std= and -ansi decides. */
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c17 -std=gnu17", source, "\n__STRICT_ANSI__ 201710L\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "-std=gnu17 -std=c17", source, "\n1 201710L\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "-std=gnu17 -ansi", source, "\n1 __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "-ansi -std=gnu99", source, "\n__STRICT_ANSI__ 199901L\n"), 1);
+
+	/* A -D and a -U of the command line come after the mode. */
+	CHECK_I64(expands_to(host_bin, "cc", "-D__STRICT_ANSI__", source, "\n1 201710L\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c89 -U__STRICT_ANSI__", source, "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
+
+	/* The utilities are ISO C and do not know the GNU dialects. */
+	write_file_in_run("r.c", "int r;\n");
+	status = run_tool(host_bin, "c89", "--target x86_64 --sysroot /s -c -std=gnu89 r.c");
+	CHECK_I64(status, 2);
+
+	/* The names the C library of the tree shows: LLONG_MAX and the widths of C23 depend on the mode. */
+	libc_directory = NULL;
+	include_directory = NULL;
+	directory = zc_path_dirname(__FILE__);
+	libc_directory = zc_path_join(directory, "../../../../../include/libc");
+	include_directory = zc_path_join(directory, "../../../../../include");
+	free(directory);
+	snprintf(arguments, sizeof(arguments), "-isystem '%s' -isystem '%s'", libc_directory, include_directory);
+	CHECK(strlen(arguments) + 64 < sizeof(arguments));
+	{
+		static const struct {
+			const char *tool;
+			const char *mode;
+			const char *expected;
+		} cases[] = {
+			{ "cc", "", "\n9223372036854775807LL 1 8\n" },
+			{ "cc", "-std=gnu17", "\n9223372036854775807LL 1 8\n" },
+			{ "cc", "-std=gnu89", "\n9223372036854775807LL 1 8\n" },
+			{ "cc", "-std=c17", "\n9223372036854775807LL BOOL_WIDTH INT8_WIDTH\n" },
+			{ "c17", "", "\n9223372036854775807LL BOOL_WIDTH INT8_WIDTH\n" },
+			{ "cc", "-std=c89", "\nLLONG_MAX BOOL_WIDTH INT8_WIDTH\n" },
+			{ "c89", "", "\nLLONG_MAX BOOL_WIDTH INT8_WIDTH\n" },
+			{ "cc", "-std=c89 -D_POSIX_C_SOURCE=200809L", "\n9223372036854775807LL BOOL_WIDTH INT8_WIDTH\n" }
+		};
+		char full[PATH_MAX_TEST];
+
+		for (index = 0; index < ZC_COUNTOF(cases); index++) {
+			snprintf(full, sizeof(full), "%s %s", arguments, cases[index].mode);
+			CHECK_I64(expands_to(host_bin, cases[index].tool, full, libc_source, cases[index].expected), 1);
+		}
+	}
+	free(libc_directory);
+	free(include_directory);
+}
+
+/* Checks that ccrun, the interpreter, defines __STRICT_ANSI__ as the driver does: with any -std= and not without. */
+static void
+test_ccrun_strict_ansi(void)
+{
+	const char *host_bin;
+	char path[PATH_MAX_TEST];
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = host_binaries("test_ccrun_strict_ansi");
+	if (host_bin == NULL)
+		return;
+	snprintf(path, sizeof(path), "%s/ccrun", host_bin);
+	if (access(path, X_OK) != 0) {
+		printf("SKIP test_ccrun_strict_ansi: no ccrun (run-host.sh all builds it)\n");
+		return;
+	}
+
+	/* The program's status tells which mode it was compiled in. */
+	write_file_in_run("k.c", "int main(void)\n{\n#ifdef __STRICT_ANSI__\n\treturn 7;\n#else\n\treturn 3;\n#endif\n}\n");
+	status = run_tool(host_bin, "ccrun", "-std=c89 k.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("out.txt", "ccrun: exit 7"), 1);
+	status = run_tool(host_bin, "ccrun", "-std=c17 k.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("out.txt", "ccrun: exit 7"), 1);
+	status = run_tool(host_bin, "ccrun", "k.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("out.txt", "ccrun: exit 3"), 1);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1055,6 +1177,8 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_c17_defaults();
+	test_strict_ansi_modes();
+	test_ccrun_strict_ansi();
 	test_c17_standard_restriction();
 	test_c17_options();
 	test_c17_library_names();

@@ -111,6 +111,7 @@ struct ccd_options {
 	struct zc_vec runpath_dirs;	/* const char *, -R */
 	struct zc_vec defines;		/* struct pp_define, -D and -U */
 	enum pp_standard standard;	/* -std= */
+	int strict_ansi;		/* 1 for ISO C as named: -std= with an ISO name, -ansi, and every utility but cc; the driver then predefines __STRICT_ANSI__.  0 for cc without -std= and for -std=gnuNN */
 	int pedantic;			/* -pedantic */
 	int pedantic_errors;		/* -pedantic-errors */
 	int warn_all;			/* -Wall */

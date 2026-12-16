@@ -222,7 +222,9 @@ for name in s0h s1 s2 s3 s1z send diff; do
 	fi
 done
 
-flags=-std=c89
+# The language and namespace of the host build (build-host-tools.sh): strict
+# C89 with the POSIX names the sources use (vsnprintf, getpid).
+flags="-std=c89 -D_POSIX_C_SOURCE=200809L"
 if [ "$mode" = static ]; then
 	flags="$flags -static"
 fi

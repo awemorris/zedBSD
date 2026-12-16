@@ -426,9 +426,9 @@ test_c23_defaults(void)
 	/* An assembler source says so, a C source does not. */
 	CHECK_I64(expands_to(host_bin, "c23", "-x assembler-with-cpp", "__ASSEMBLER__\n", "\n1\n"), 1);
 
-	/* cc with -std=c89 is C90: neither macro is defined; without it cc is C17. */
-	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
-	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 201710L\n"), 1);
+	/* cc with -std=c89 is C90 in the strict mode (no version macro); without -std= cc is C17 and not strict, as the cc of other compilers. */
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ 201710L\n"), 1);
 }
 
 /* Checks c23 standard restriction: -std= names C23 only (its three names), and a usage error ends the command with status 2; -ansi is C90 and is refused likewise. */
@@ -1098,9 +1098,9 @@ test_cc_std_c23(void)
 	CHECK_I64(expands_to(host_bin, "cc", "-std=c11", "__STDC_VERSION__\n", "\n201112L\n"), 1);
 	CHECK_I64(expands_to(host_bin, "cc", "-std=c99", "__STDC_VERSION__\n", "\n199901L\n"), 1);
 
-	/* cc with -std=c89 is C90: neither macro is defined; without it cc is C17. */
-	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
-	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 201710L\n"), 1);
+	/* cc with -std=c89 is C90 in the strict mode (no version macro); without -std= cc is C17 and not strict, as the cc of other compilers. */
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ 201710L\n"), 1);
 
 	/* cc takes C23 source with -std=c23, and refuses it without. */
 	write_file_in_run("p.c", "bool flag(void)\n{\n\tstatic_assert(1);\n\treturn true;\n}\n");

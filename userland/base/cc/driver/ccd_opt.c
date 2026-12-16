@@ -302,7 +302,7 @@ static int accepted_and_ignored(const char *word);
 static void add_operand(struct ccd_options *options, enum ccd_operand_kind kind, const char *text, enum ccd_language language);
 
 /*
- * Initializes options for utility with the defaults: link, dynamic, -O1, C17 for cc (C89 for c89), no sysroot given; c89 is pedantic by default.
+ * Initializes options for utility with the defaults: link, dynamic, -O1, C17 for cc (C89 for c89), no sysroot given; c89 is pedantic by default; strict (__STRICT_ANSI__) for every utility but cc.
  */
 void
 ccd_options_init(
@@ -337,6 +337,11 @@ ccd_options_init(
 		options->standard = PP_STD_C17;
 	if (utility == CCD_UTILITY_C23)
 		options->standard = PP_STD_C23;
+
+	/* Every utility but cc is ISO C as its name says; cc without -std= is not strict, as the cc of other compilers. */
+	options->strict_ansi = 1;
+	if (utility == CCD_UTILITY_CC)
+		options->strict_ansi = 0;
 
 	/* c89 warns about every extension of its own code by default. */
 	if (utility == CCD_UTILITY_C89)
@@ -588,22 +593,32 @@ parse_standard(
 	static const struct {
 		const char *name;
 		enum pp_standard standard;
+		int strict;
 	} names[] = {
-		{ "c89", PP_STD_C89 },
-		{ "c90", PP_STD_C89 },
-		{ "iso9899:1990", PP_STD_C89 },
-		{ "c99", PP_STD_C99 },
-		{ "iso9899:1999", PP_STD_C99 },
-		{ "c11", PP_STD_C11 },
-		{ "c1x", PP_STD_C11 },
-		{ "iso9899:2011", PP_STD_C11 },
-		{ "c17", PP_STD_C17 },
-		{ "c18", PP_STD_C17 },
-		{ "iso9899:2017", PP_STD_C17 },
-		{ "iso9899:2018", PP_STD_C17 },
-		{ "c23", PP_STD_C23 },
-		{ "c2x", PP_STD_C23 },
-		{ "iso9899:2024", PP_STD_C23 }
+		{ "c89", PP_STD_C89, 1 },
+		{ "c90", PP_STD_C89, 1 },
+		{ "iso9899:1990", PP_STD_C89, 1 },
+		{ "c99", PP_STD_C99, 1 },
+		{ "iso9899:1999", PP_STD_C99, 1 },
+		{ "c11", PP_STD_C11, 1 },
+		{ "c1x", PP_STD_C11, 1 },
+		{ "iso9899:2011", PP_STD_C11, 1 },
+		{ "c17", PP_STD_C17, 1 },
+		{ "c18", PP_STD_C17, 1 },
+		{ "iso9899:2017", PP_STD_C17, 1 },
+		{ "iso9899:2018", PP_STD_C17, 1 },
+		{ "c23", PP_STD_C23, 1 },
+		{ "c2x", PP_STD_C23, 1 },
+		{ "iso9899:2024", PP_STD_C23, 1 },
+		{ "gnu89", PP_STD_C89, 0 },
+		{ "gnu90", PP_STD_C89, 0 },
+		{ "gnu99", PP_STD_C99, 0 },
+		{ "gnu11", PP_STD_C11, 0 },
+		{ "gnu1x", PP_STD_C11, 0 },
+		{ "gnu17", PP_STD_C17, 0 },
+		{ "gnu18", PP_STD_C17, 0 },
+		{ "gnu23", PP_STD_C23, 0 },
+		{ "gnu2x", PP_STD_C23, 0 }
 	};
 	size_t index;
 	int comparison;
@@ -613,6 +628,10 @@ parse_standard(
 		comparison = strcmp(value, names[index].name);
 		if (comparison != 0)
 			continue;
+
+		/* The GNU dialects are names of cc only: the other utilities are ISO C and do not know them. */
+		if (names[index].strict == 0 && options->utility != CCD_UTILITY_CC)
+			break;
 
 		/* The POSIX utilities accept the one standard they are named for and nothing else. */
 		if (options->utility == CCD_UTILITY_C89 && names[index].standard != PP_STD_C89) {
@@ -636,10 +655,11 @@ parse_standard(
 			return -1;
 		}
 		options->standard = names[index].standard;
+		options->strict_ansi = names[index].strict;
 		return 0;
 	}
 
-	/* The dialects of other compilers (gnu89, gnu11, ...) are not made. */
+	/* A name of no standard, or a GNU dialect given to a utility other than cc. */
 	zc_error(diag, NULL, "unknown language standard `%s'", value);
 	return -1;
 }
@@ -974,6 +994,7 @@ apply_flag(
 		}
 
 		options->standard = PP_STD_C89;
+		options->strict_ansi = 1;
 		break;
 	case FLAG_PEDANTIC:
 		options->pedantic = 1;
