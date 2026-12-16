@@ -91,7 +91,10 @@ POSIX.1-2008.
 The machine name comes from the library and not from the kernel; the 64-bit
 ARM architecture is reported as
 .BR aarch64 .
-The release and the version come from a file, not from the kernel.
+The release and the version come from the kernel through
+.BR sysctl (2);
+only when the kernel does not provide one of them is it read from
+.IR /etc/os-release .
 .SH SEE ALSO
 .BR gethostname (2),
 .BR sysctl (2)

@@ -95,12 +95,23 @@ root:x:0:0:System Administrator:/root:/bin/sh
 user:x:1000:1000:User:/home/user:/bin/sh
 .EE
 .RE
+.SH NOTES
+The C library and the Wi-Fi credential store of the network manager read the
+file with different rules, on purpose.
+The library skips a line it cannot use, so that one bad line does not stop
+every other account from logging in.
+The credential store decides which directory holds a user's saved networks
+and must be sure that the user id belongs to exactly one account, so it
+fails closed: it rejects the whole file when any line has a carriage return or
+a NUL byte, does not have seven fields, has an empty name or a number that is
+not decimal digits, or does not fit in 1024 bytes with its newline, when the file is larger than
+65536 bytes or does not end in a newline, and when two lines carry the same
+user id.
+It also requires the name, group id and home directory of the line to agree
+with what the library returned.
+Keep the file free of such lines on a system that runs the network manager.
 .SH SEE ALSO
 .BR group (5),
 .BR shadow (5),
 .BR getpwnam (3),
 .BR login (1)
-.SH BUGS
-The network manager reads the file with a reader of its own, which rejects
-the whole file when one line is malformed, where the C library skips the
-line.
