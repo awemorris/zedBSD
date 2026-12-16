@@ -171,7 +171,7 @@ test_waitq_rules(void)
 	/* mutex_wait needs the mutex. */
 	fake_expect_begin();
 	error = mutex_wait(&first, &cond_queue, waitq_sequence(&cond_queue),
-			   0, 0);
+			   clock_ticks() + 2U, 0);
 	CHECK_EQ_U32(fake_expect_end(), 1);
 	CHECK_EQ_INT(error, EINVAL);
 
@@ -241,7 +241,6 @@ test_threads(void)
 	CHECK(fake_expect_end() >= 2);
 	thread_release(thread);
 	CHECK_EQ_INT(thread_wait(thread, NULL), 0);
-	fake_kern_reset();
 	CHECK_EQ_U32(fake_threads_live(), 0);
 }
 
@@ -402,6 +401,49 @@ test_regmodel(void)
 }
 
 static void
+test_regmodel_start_position(void)
+{
+	static struct regmodel model;
+	static uint64_t entries[2];
+	struct regmodel_stream stream;
+	const struct drv_ace_io *io;
+	uint64_t bdl;
+
+	regmodel_init(&model, NULL);
+	io = regmodel_io(&model);
+	memset(&stream, 0, sizeof(stream));
+	stream.ctl_offset = CTL;
+	stream.run_mask = 2;
+	stream.cbl_offset = CBL;
+	stream.lvi_offset = LVI;
+	stream.bdlpl_offset = BDLPL;
+	stream.bdlpu_offset = BDLPU;
+	stream.dpib_offset = DPIB;
+	regmodel_add_stream(&model, &stream);
+	regmodel_set_bdl_reader(&model, fake_audio_bdl_reader, NULL);
+	regmodel_set_dma_check(&model, fake_audio_dma_live, NULL);
+	bdl = (uint64_t)(uintptr_t)entries;
+	io->write32(io->context, CBL, 32768U);
+	io->write16(io->context, LVI, 7);
+	io->write32(io->context, BDLPL, (uint32_t)bdl);
+	io->write32(io->context, BDLPU, (uint32_t)(bdl >> 32));
+
+	/* A start from the fragment the framework expects passes. */
+	entries[0] = 0x100000U + 3U * 4096U;
+	regmodel_expect_start(&model, 0, 0x100000U, 4096U, 3);
+	io->write8(io->context, CTL, 2);
+	CHECK_EQ_U32(fake_failures(), 0);
+	io->write8(io->context, CTL, 0);
+
+	/* A start from another fragment is a failure. */
+	entries[0] = 0x100000U;
+	fake_expect_begin();
+	io->write8(io->context, CTL, 2);
+	CHECK_EQ_U32(fake_expect_end(), 1);
+	regmodel_free(&model);
+}
+
+static void
 test_models(void)
 {
 	static struct sdwmodel sdw;
@@ -546,6 +588,56 @@ test_audio_fake(void)
 	fake_audio_reset();
 }
 
+static void
+test_dma_into_freed_ring(void)
+{
+	static struct regmodel model;
+	static uint64_t entries[2];
+	struct regmodel_stream stream;
+	const struct drv_ace_io *io;
+	struct drv_audio_device *handle;
+	uint32_t offset;
+	uint64_t bdl;
+
+	offset = 0;
+	fake_audio_reset();
+	CHECK_EQ_INT(drv_audio_register(&backend_ops, &offset, NULL, &handle),
+		     0);
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	regmodel_init(&model, NULL);
+	io = regmodel_io(&model);
+	memset(&stream, 0, sizeof(stream));
+	stream.ctl_offset = CTL;
+	stream.run_mask = 2;
+	stream.cbl_offset = CBL;
+	stream.lvi_offset = LVI;
+	stream.bdlpl_offset = BDLPL;
+	stream.bdlpu_offset = BDLPU;
+	stream.dpib_offset = DPIB;
+	regmodel_add_stream(&model, &stream);
+	regmodel_set_bdl_reader(&model, fake_audio_bdl_reader, NULL);
+	regmodel_set_dma_check(&model, fake_audio_dma_live, NULL);
+	bdl = (uint64_t)(uintptr_t)entries;
+	entries[0] = fake_audio_ring_bus(0);
+	io->write32(io->context, CBL, 32768U);
+	io->write32(io->context, BDLPL, (uint32_t)bdl);
+	io->write32(io->context, BDLPU, (uint32_t)(bdl >> 32));
+	regmodel_poke(&model, CTL, 1, 2);
+
+	/* While the ring is allocated the DMA is fine. */
+	regmodel_dma_advance(&model, 0, 16);
+	CHECK_EQ_U32(fake_failures(), 0);
+
+	/* After the close freed the ring the same DMA is a failure. */
+	fake_audio_close(0);
+	fake_expect_begin();
+	regmodel_dma_advance(&model, 0, 16);
+	CHECK_EQ_U32(fake_expect_end(), 1);
+	CHECK_EQ_INT(drv_audio_unregister(handle), 0);
+	regmodel_free(&model);
+	fake_audio_reset();
+}
+
 static int pci_resumes;
 static int pci_resume_error;
 
@@ -660,8 +752,10 @@ static const struct test_case cases[] = {
 	{ "allocation", test_allocation },
 	{ "firmware-and-root", test_firmware_and_root },
 	{ "regmodel", test_regmodel },
+	{ "regmodel-start", test_regmodel_start_position },
 	{ "models", test_models },
 	{ "audio-fake", test_audio_fake },
+	{ "dma-freed-ring", test_dma_into_freed_ring },
 	{ "pci-fake", test_pci_fake }
 };
 
