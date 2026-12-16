@@ -23,6 +23,7 @@
 #include "kern/clock.h"
 #include "kern/cred.h"
 #include "kern/file.h"
+#include "kern/file-async.h"
 #include "kern/cdev.h"
 #include "kern/kmem.h"
 #include "kern/input-keymap.h"
@@ -600,6 +601,7 @@ static ssize_t tty_port_read(struct file *file, void *buffer, size_t size);
 static ssize_t tty_port_write(struct file *file, const void *buffer, size_t size);
 static int tty_port_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int tty_port_poll(struct file *file, short events, short *revents);
+static const void *tty_port_async_key(struct file *file);
 static void tty_hangup(struct tty *tty);
 static void tty_port_hangup(struct tty_port *tp);
 static int tty_port_open_wait(struct tty_port *tp, const struct tty_port_handle *handle, int nonblocking);
@@ -616,18 +618,21 @@ static ssize_t pty_master_read(struct file *file, void *buffer, size_t size);
 static ssize_t pty_master_write(struct file *file, const void *buffer, size_t size);
 static int pty_master_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int pty_master_poll(struct file *file, short events, short *revents);
+static const void *pty_master_async_key(struct file *file);
 static int pty_slave_open(struct file *file);
 static int pty_slave_close(struct file *file);
 static ssize_t pty_slave_read(struct file *file, void *buffer, size_t size);
 static ssize_t pty_slave_write(struct file *file, const void *buffer, size_t size);
 static int pty_slave_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int pty_slave_poll(struct file *file, short events, short *revents);
+static const void *pty_slave_async_key(struct file *file);
 
 static const struct file_ops pty_master_file_ops = {
 	.read = pty_master_read,
 	.write = pty_master_write,
 	.ioctl = pty_master_ioctl,
 	.poll = pty_master_poll,
+	.async_key = pty_master_async_key,
 	.close = pty_master_close,
 };
 
@@ -643,6 +648,7 @@ static const struct cdev_ops tty_port_cdev_ops = {
 	.write = tty_port_write,
 	.ioctl = tty_port_ioctl,
 	.poll = tty_port_poll,
+	.async_key = tty_port_async_key,
 };
 
 /* The line operations of every serial port's terminal: they pass on to the port's driver. */
@@ -661,6 +667,7 @@ const struct file_ops tty_pty_slave_file_ops = {
 	.write = pty_slave_write,
 	.ioctl = pty_slave_ioctl,
 	.poll = pty_slave_poll,
+	.async_key = pty_slave_async_key,
 	.close = pty_slave_close,
 };
 
@@ -872,8 +879,10 @@ tty_console_input_event(
 		}
 
 		spin_unlock_irqrestore(&tty->lock, irq);
-		if (accepted)
+		if (accepted) {
 			poll_notify();
+			file_async_notify(tty);
+		}
 		return;
 	}
 
@@ -1029,8 +1038,10 @@ tty_input_feed(
 	if (result.flow_changed)
 		tty_backend_set_flow(tty, result.output_stopped);
 
-	if (result.notify)
+	if (result.notify) {
 		poll_notify();
+		file_async_notify(tty);
+	}
 
 	/* Shows the echo under the output flags unless output is stopped. */
 	if (!result.output_stopped)
@@ -1950,6 +1961,38 @@ tty_console_poll(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Names the console terminal an O_ASYNC owner follows: the terminal the input
+ * paths name when they queue a byte.
+ */
+const void *
+tty_vt_async_key(
+	unsigned vt)
+{
+	/* A console that does not exist cannot be followed. */
+	if (vt >= TTY_VT_COUNT)
+		return NULL;
+
+	/* Reports the terminal. */
+	return &console_ttys[vt];
+}
+
+/*
+ * Names the controlling terminal of the calling process, as it is now.
+ */
+const void *
+tty_controlling_async_key(
+	void)
+{
+	const void *key;
+
+	/* A process without a controlling terminal has none to follow. */
+	key = tty_controlling();
+
+	/* Reports the terminal, or none. */
+	return key;
 }
 
 /*
@@ -4009,6 +4052,22 @@ tty_port_poll(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Names the terminal of a serial port's file, which its input path names. */
+static const void *
+tty_port_async_key(
+	struct file *file)
+{
+	struct tty_port_handle *handle;
+
+	/* A file that never bound a port has none. */
+	handle = cdev_file_private(file);
+	if (handle == NULL)
+		return NULL;
+
+	/* Reports the port's terminal. */
+	return &handle->tp->tty;
 }
 
 #ifdef KERN_TTY_TEST
@@ -6210,6 +6269,7 @@ pty_output_bytes(
 		if (done != 0) {
 			waitq_wake_all(&pair->output_waitq);
 			poll_notify();
+			file_async_notify(pair);
 		}
 
 		if (done == length)
@@ -7309,8 +7369,10 @@ pty_input_byte(
 
 	if (result.flow_changed)
 		tty_backend_set_flow(tty, result.output_stopped);
-	if (result.notify)
+	if (result.notify) {
 		poll_notify();
+		file_async_notify(tty);
+	}
 
 	/* Echoes back to the master under the output flags. */
 	(void)tty_output_send(tty, NULL, result.echo, result.echo_length, 1);
@@ -7717,6 +7779,22 @@ pty_master_ioctl(
 	}
 }
 
+/* Names the pair of a master, whose output queue the slave fills. */
+static const void *
+pty_master_async_key(
+	struct file *file)
+{
+	struct pty_handle *handle;
+
+	/* An unbound file has none. */
+	handle = file->f_data;
+	if (handle == NULL)
+		return NULL;
+
+	/* Reports the pair. */
+	return handle->pair;
+}
+
 /* Reports the readiness of the master side. */
 static int
 pty_master_poll(
@@ -7966,6 +8044,22 @@ pty_slave_ioctl(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Names the terminal of a slave, which the master's writes feed. */
+static const void *
+pty_slave_async_key(
+	struct file *file)
+{
+	struct pty_handle *handle;
+
+	/* An unbound file has none. */
+	handle = file->f_data;
+	if (handle == NULL)
+		return NULL;
+
+	/* Reports the slave's terminal. */
+	return &handle->pair->slave;
 }
 
 /* Reports the readiness of a slave. */

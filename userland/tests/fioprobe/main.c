@@ -75,6 +75,8 @@ static void case_async_pipe(void);
 static void case_async_unix_stream(void);
 static void case_async_unix_datagram(void);
 static void case_async_udp(void);
+static void case_async_pty_slave(void);
+static void case_async_pty_master(void);
 static void case_async_setfl(void);
 static void case_async_refused(void);
 static void case_async_open_flag(void);
@@ -580,6 +582,8 @@ run_async(void)
 	case_async_unix_stream();
 	case_async_unix_datagram();
 	case_async_udp();
+	case_async_pty_slave();
+	case_async_pty_master();
 	case_async_setfl();
 	case_async_refused();
 	case_async_open_flag();
@@ -659,6 +663,38 @@ case_async_udp(void)
 	report_async("async-udp", sender, receiver);
 	close(receiver);
 	close(sender);
+}
+
+/* A pty slave tells its owner when the master writes to it. */
+static void
+case_async_pty_slave(void)
+{
+	int master;
+	int slave;
+
+	if (open_raw_pty(&master, &slave, 0) != 0) {
+		report("async-pty-slave", 0, "openpty failed");
+		return;
+	}
+	report_async("async-pty-slave", master, slave);
+	close(master);
+	close(slave);
+}
+
+/* A pty master tells its owner when the slave writes. */
+static void
+case_async_pty_master(void)
+{
+	int master;
+	int slave;
+
+	if (open_raw_pty(&master, &slave, 0) != 0) {
+		report("async-pty-master", 0, "openpty failed");
+		return;
+	}
+	report_async("async-pty-master", slave, master);
+	close(master);
+	close(slave);
 }
 
 /* F_SETFL with O_ASYNC turns notification on as FIOASYNC does. */
