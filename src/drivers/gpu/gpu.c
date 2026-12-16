@@ -2911,6 +2911,12 @@ gpu_console_return_locked(
 		return;
 	}
 
+	/* A driver is bringing the boot framebuffer back: nothing is told, and its ready call asks again. */
+	if (verdict == GPU_CONSOLE_STAY_WAIT) {
+		gpu_console.pending = 0U;
+		return;
+	}
+
 	/* The console stays off the display, with the reason told once and no return waiting. */
 	gpu_console.pending = 0U;
 	if (drv_gpu_console_log_once(&gpu_console, verdict) != 0)

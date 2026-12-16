@@ -231,10 +231,12 @@ drv_gpu_console_can_return(
  *
  * The answers are in device order.  The first device with no
  * console_surface, or with an answer that is neither 0 nor ENODEV, ends the
- * decision as a refusal and its index goes to chosen.  Otherwise exactly
+ * decision and its index goes to chosen: as a refusal, or as the wait when
+ * the answer is EINPROGRESS (the device is bringing the screen back and
+ * tells the core when it is done).  Otherwise exactly
  * one device must have answered 0, with the screen the boot handed over,
- * and its index goes to chosen.  Returns GPU_CONSOLE_RESTART or the reason
- * the console stays off.
+ * and its index goes to chosen.  Returns GPU_CONSOLE_RESTART, the wait
+ * (GPU_CONSOLE_STAY_WAIT), or the reason the console stays off.
  */
 unsigned
 drv_gpu_console_verdict(
@@ -265,6 +267,13 @@ drv_gpu_console_verdict(
 			if (chosen != NULL)
 				*chosen = index;
 			return GPU_CONSOLE_STAY_NO_OP;
+		}
+
+		/* A device that is bringing the screen back now and will say when it is done. */
+		if (answers[index].error == EINPROGRESS) {
+			if (chosen != NULL)
+				*chosen = index;
+			return GPU_CONSOLE_STAY_WAIT;
 		}
 
 		/* A device that has the screen but is not showing it as it was, or failed. */

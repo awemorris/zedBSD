@@ -45,6 +45,7 @@
 #define GPU_CONSOLE_STAY_MISMATCH	6U	/* the surface answered is not the boot framebuffer */
 #define GPU_CONSOLE_STAY_TOO_MANY	7U	/* more display devices than the walk holds */
 #define GPU_CONSOLE_STAY_RESTART	8U	/* the console's restart failed */
+#define GPU_CONSOLE_STAY_WAIT		11U	/* a device answered EINPROGRESS: it is bringing the boot framebuffer back and will call drv_gpu_console_ready(); not logged */
 
 /* More reasons logged once, beside the STAY_* above (drv_gpu_console_log_once). */
 #define GPU_CONSOLE_LOG_UNDERFLOW	9U	/* more leases ended than were counted */
@@ -99,7 +100,7 @@ struct gpu_console_answer {
 	/* 0 when the device has no console_surface. */
 	unsigned has_op;
 
-	/* The answer: 0, ENODEV, EBUSY or another error (EBUSY for a device offline or failed). */
+	/* The answer: 0, ENODEV, EINPROGRESS, EBUSY or another error (EBUSY for a device offline or failed). */
 	int error;
 
 	/* The screen the device scans out now, filled when error is 0. */
