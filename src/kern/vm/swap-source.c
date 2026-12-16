@@ -360,7 +360,8 @@ int
 kern_swap_source_prepare_raw(
 	struct disk *disk,
 	unsigned parameter_index,
-	struct kern_swap_source *source)
+	struct kern_swap_source *source,
+	enum kern_swap_raw_reject *reason)
 {
 	struct raw_swap_data *data;
 	struct swap_header_info header_info;
@@ -372,6 +373,10 @@ kern_swap_source_prepare_raw(
 
 	data = NULL;
 	header_page = NULL;
+
+	/* Reports "other" unless the failure is told apart below. */
+	if (reason != NULL)
+		*reason = KERN_SWAP_RAW_OTHER;
 
 	/* Rejects anything but a writable partition whose blocks tile a page. */
 	if (disk == NULL ||
@@ -439,6 +444,13 @@ kern_swap_source_prepare_raw(
 	if (swap_header_parse(header_page, bytes, &header_info) != 0 ||
 	    header_info.slot_count == 0 ||
 	    header_info.slot_count > UINT32_MAX) {
+		/* Tells a page without a swap magic from a damaged header. */
+		if (reason != NULL) {
+			if (kern_memcmp(header_page, "ZEDSWAP", 7U) == 0)
+				*reason = KERN_SWAP_RAW_BAD_HEADER;
+			else
+				*reason = KERN_SWAP_RAW_NO_HEADER;
+		}
 		kern_free(header_page);
 		backing_claim_release(data->claim);
 		kern_free(data);
@@ -462,6 +474,8 @@ kern_swap_source_prepare_raw(
 	source->parameter_index = parameter_index;
 
 	/* Reports the prepared source. */
+	if (reason != NULL)
+		*reason = KERN_SWAP_RAW_OK;
 	return 0;
 }
 
@@ -613,46 +627,71 @@ out:
 }
 
 /*
- * Checks that no raw source overlaps the native root partition.
+ * Checks that one raw source does not overlap the native root partition.
+ */
+int
+kern_swap_source_validate_native_root(
+	const struct kern_swap_source *source,
+	struct disk *root_disk)
+{
+	struct swap_disk_range root_range;
+	struct swap_disk_range swap_range;
+	int error;
+
+	/* Rejects a missing source or root disk. */
+	if (source == NULL || root_disk == NULL)
+		return EINVAL;
+
+	/* A file source is allowed on the root's filesystem. */
+	if (source->identity_inode != NULL)
+		return 0;
+	if (source->identity_disk == NULL)
+		return EINVAL;
+
+	/* Resolves both leaf ranges. */
+	error = swap_disk_range_resolve(root_disk, &root_range);
+	if (error != 0)
+		return error;
+	error = swap_disk_range_resolve(source->identity_disk, &swap_range);
+	if (error != 0)
+		return error;
+
+	/* Refuses a raw source that shares a block with the root. */
+	if ((swap_range.leaf == root_range.leaf ||
+	     swap_range.leaf->d_dev == root_range.leaf->d_dev) &&
+	    swap_range.first <= root_range.last &&
+	    root_range.first <= swap_range.last)
+		return EEXIST;
+
+	/* Reports no overlap. */
+	return 0;
+}
+
+/*
+ * Checks that no raw source of the set overlaps the native root partition.
  */
 int
 kern_swap_source_set_validate_native_root(
 	const struct kern_swap_source_set *set,
 	struct disk *root_disk)
 {
-	struct swap_disk_range root_range;
 	unsigned index;
 	int error;
 	const struct kern_swap_source *source;
-	struct swap_disk_range swap_range;
 
 	/* Rejects a missing set or root disk. */
 	if (set == NULL || root_disk == NULL)
 		return EINVAL;
 
-	/* Resolves the root's leaf range. */
-	error = swap_disk_range_resolve(root_disk, &root_range);
-	if (error != 0)
-		return error;
-
-	/* Compares every raw source's leaf range against it. */
+	/* Checks every source in the set. */
 	for (index = 0; index < KERN_SWAP_SOURCE_COUNT; index++) {
 		source = &set->range[index].source;
 		if (source->ops == NULL)
 			continue;
-		if (source->identity_inode != NULL)
-			continue;
-		if (source->identity_disk == NULL)
-			return EINVAL;
-		error = swap_disk_range_resolve(source->identity_disk,
-		    &swap_range);
+		error = kern_swap_source_validate_native_root(source,
+		    root_disk);
 		if (error != 0)
 			return error;
-		if ((swap_range.leaf == root_range.leaf ||
-		     swap_range.leaf->d_dev == root_range.leaf->d_dev) &&
-		    swap_range.first <= root_range.last &&
-		    root_range.first <= swap_range.last)
-			return EEXIST;
 	}
 
 	/* Reports no overlap. */

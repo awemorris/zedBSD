@@ -70,11 +70,24 @@ kern_swap_source_prepare_file(
 	unsigned parameter_index,
 	struct kern_swap_source *source);
 
+/*
+ * Why a raw partition was refused: kept apart from the errno so that the
+ * boot log can say what is wrong without a new error number.
+ */
+enum kern_swap_raw_reject {
+	KERN_SWAP_RAW_OK,		/* Not refused. */
+	KERN_SWAP_RAW_NO_HEADER,	/* The first page is not a zedBSD swap header. */
+	KERN_SWAP_RAW_BAD_HEADER,	/* The magic is there but the header is not valid. */
+	KERN_SWAP_RAW_OTHER		/* Not a writable partition, or another failure. */
+};
+
+/* reason may be NULL; the return value is the same errno either way. */
 int
 kern_swap_source_prepare_raw(
 	struct disk *disk,
 	unsigned parameter_index,
-	struct kern_swap_source *source);
+	struct kern_swap_source *source,
+	enum kern_swap_raw_reject *reason);
 
 void
 kern_swap_source_destroy(
@@ -100,6 +113,12 @@ kern_swap_source_set_add(
  * filesystem: their inode/extents, rather than the whole partition, are the
  * write target.
  */
+/* The same check for one prepared source: 0, or EEXIST when it overlaps. */
+int
+kern_swap_source_validate_native_root(
+	const struct kern_swap_source *source,
+	struct disk *root_disk);
+
 int
 kern_swap_source_set_validate_native_root(
 	const struct kern_swap_source_set *set,

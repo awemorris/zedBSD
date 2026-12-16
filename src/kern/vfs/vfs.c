@@ -324,7 +324,9 @@ kern_vfs_init(
 	enum kern_boot_root_mode root_mode;
 	const char *failure_stage;
 	const char *boot_text;
-	unsigned failed_swap;
+	unsigned skipped_swap;
+	unsigned skipped_count;
+	unsigned configured_count;
 	unsigned i;
 	int error;
 	int legacy_autoroot;
@@ -625,16 +627,16 @@ kern_vfs_init(
 	}
 
 	/*
-	 * Prepare every selected source as one transaction before root
+	 * Prepare every selected source before root
 	 * selection.  File-backed sources retain their private boot slot; root
 	 * selection may then release every unrelated slot without invalidating
 	 * swap extents.
 	 */
+	skipped_swap = 0;
 	error = kern_swap_boot_prepare(parameters, &boot_sources, &swap_sources,
-	    &failed_swap);
+	    root_partition, &skipped_swap);
 	if (error != 0) {
-		VFS_LOG("vfs: swap%u prepare failed (error %d)\n", failed_swap,
-		    error);
+		VFS_LOG("vfs: swap prepare failed (error %d)\n", error);
 		cleanup_error = kern_boot_source_context_destroy(&boot_sources);
 		if (cleanup_error != 0)
 			VFS_LOG("vfs: swap rollback failed (error %d)\n",
@@ -643,7 +645,10 @@ kern_vfs_init(
 		return error;
 	}
 
-	/* A raw swap source must not alias the native root. */
+	/*
+	 * A raw swap source that aliases the native root was left out above, so
+	 * this is only a check of that.
+	 */
 	if (root_mode == KERN_BOOT_ROOT_NATIVE) {
 		error = kern_swap_source_set_validate_native_root(&swap_sources,
 		    root_partition);
@@ -728,22 +733,36 @@ kern_vfs_init(
 	}
 
 	/* Logs the active swap sources. */
-	if (swap_sources.count != 0) {
-		for (source_index = 0;
-		     source_index < KERN_SWAP_SOURCE_COUNT; source_index++) {
-			source = &swap_sources.range[source_index].source;
-			if (source->ops == NULL)
-				continue;
-			VFS_LOG("swap: swap%u source=%s slots=%u\n",
-			    source->parameter_index,
-			    kern_boot_parameters_swap(parameters,
-				source->parameter_index), source->slot_count);
-		}
-
-		if (swap_get_stats(&swap_sources.backend, &total, &free_slots) == 0)
-			VFS_LOG("swap: active sources=%u total=%u free=%u\n",
-			    swap_sources.count, total, free_slots);
+	for (source_index = 0;
+	     source_index < KERN_SWAP_SOURCE_COUNT; source_index++) {
+		source = &swap_sources.range[source_index].source;
+		if (source->ops == NULL)
+			continue;
+		VFS_LOG("swap: swap%u source=%s slots=%u\n",
+		    source->parameter_index,
+		    kern_boot_parameters_swap(parameters,
+			source->parameter_index), source->slot_count);
 	}
+
+	/* Summarizes the sources, also when none is used. */
+	configured_count = 0;
+	skipped_count = 0;
+	for (source_index = 0; source_index < KERN_SWAP_SOURCE_COUNT;
+	     source_index++) {
+		if (kern_boot_parameters_swap(parameters, source_index) != NULL)
+			configured_count++;
+		if ((skipped_swap & (1U << source_index)) != 0)
+			skipped_count++;
+	}
+
+	if (swap_sources.count != 0 &&
+	    swap_get_stats(&swap_sources.backend, &total, &free_slots) == 0)
+		VFS_LOG("swap: active sources=%u (%u configured, %u not used) total=%u free=%u\n",
+		    swap_sources.count, configured_count, skipped_count,
+		    total, free_slots);
+	else
+		VFS_LOG("swap: active sources=%u (%u configured, %u not used)\n",
+		    swap_sources.count, configured_count, skipped_count);
 
 #if defined(VFS_LEGACY_NULL_AUTOROOT)
 root_ready:
