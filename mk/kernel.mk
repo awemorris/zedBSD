@@ -739,6 +739,8 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/resource.c \
 	src/drivers/gpu/xe/command.c \
 	src/drivers/gpu/xe/job.c \
+	src/drivers/gpu/xe/pm.c \
+	src/drivers/gpu/xe/rpm.c \
 	src/drivers/gpu/xe/display/bootfb.c \
 	src/drivers/gpu/xe/display/dmc.c \
 	src/drivers/gpu/xe/display/power-well.c \

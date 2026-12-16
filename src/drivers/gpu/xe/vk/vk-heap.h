@@ -72,12 +72,13 @@
 #define XE_GFX_DYN_CPS			0x0c40U
 #define XE_GFX_DYN_SCRATCH		0x0c80U
 
-/* The push data of the vertex and the pixel kernel, and the vertices of a rectangle. */
+/* The push data of the vertex, the pixel and the geometry kernel, and the vertices of a rectangle. */
 #define XE_GFX_PUSH_BUFFER		0x2000U
 #define XE_GFX_PS_PUSH_BUFFER		0x2400U
 #define XE_GFX_PUSH_DATA_BYTES		0x0400U
 #define XE_GFX_RECT_VERTICES		0x2800U
 #define XE_GFX_RECT_VERTEX_BYTES	48U
+#define XE_GFX_GS_PUSH_BUFFER		0x2c00U
 
 /*
  * A dispatch's indirect data: the push data, then each thread's local IDs
@@ -88,7 +89,8 @@
 
 /*
  * One instruction window of the kernel object: the kernels of one draw
- * (vertex, then pixel) or one dispatch, each at a 64-byte aligned offset.
+ * (vertex, then pixel, then geometry when it has one) or one dispatch, each
+ * at a 64-byte aligned offset.
  */
 #define XE_GFX_INSTRUCTION_BYTES	0x20000U
 #define XE_GFX_KERNEL_ALIGN		64U
@@ -101,41 +103,50 @@
 
 /*
  * Where a window's kernels start: the vertex kernel at the window's
- * start, the pixel kernel at the first aligned offset after it.
+ * start, the pixel kernel at the first aligned offset after it and the
+ * geometry kernel (when there is one) at the first aligned offset after
+ * that.
  */
 struct xe_gfx_kernel_layout {
 	uint32_t vs_offset;
 	uint32_t ps_offset;
+	uint32_t gs_offset;
 };
 
 /*
- * Lays a vertex and a pixel kernel out in one window.  Returns nonzero
- * when both fit.
+ * Lays a vertex, a pixel and a geometry kernel (gs_bytes zero for none)
+ * out in one window.  Returns nonzero when all fit.
  */
 static inline int
 xe_gfx_kernel_layout(
 	uint32_t vs_bytes,
 	uint32_t ps_bytes,
+	uint32_t gs_bytes,
 	struct xe_gfx_kernel_layout *layout)
 {
 	uint32_t end;
 
-	/* No kernel larger than the window fits; this also keeps the sum below from wrapping. */
+	/* No kernel larger than the window fits; this also keeps the sums below from wrapping. */
 	if (vs_bytes > XE_GFX_INSTRUCTION_BYTES)
 		return 0;
 	if (ps_bytes > XE_GFX_INSTRUCTION_BYTES)
 		return 0;
+	if (gs_bytes > XE_GFX_INSTRUCTION_BYTES)
+		return 0;
 
-	/* The vertex kernel starts the window, the pixel kernel follows it aligned. */
+	/* The vertex kernel starts the window, the pixel kernel follows it aligned, the geometry kernel that. */
 	layout->vs_offset = 0U;
 	layout->ps_offset = (vs_bytes + XE_GFX_KERNEL_ALIGN - 1U) & ~(XE_GFX_KERNEL_ALIGN - 1U);
 	end = layout->ps_offset + ps_bytes;
+	layout->gs_offset = (end + XE_GFX_KERNEL_ALIGN - 1U) & ~(XE_GFX_KERNEL_ALIGN - 1U);
+	if (gs_bytes != 0U)
+		end = layout->gs_offset + gs_bytes;
 
-	/* Both fit when the pixel kernel ends inside the window. */
+	/* All fit when the last kernel ends inside the window. */
 	if (end > XE_GFX_INSTRUCTION_BYTES)
 		return 0;
 
-	/* Succeeded: both kernels have their offsets. */
+	/* Succeeded: the kernels have their offsets. */
 	return 1;
 }
 

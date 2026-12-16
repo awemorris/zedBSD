@@ -29,6 +29,8 @@ static int xe_job_commit(void *opaque, void *private_session, void *reservation,
 static int xe_job_cancel(void *opaque, void *private_session, void *reservation, struct drv_gpu_completion *completion, unsigned fault);
 static int xe_job_capacity(void *opaque, void *private_session, uint32_t timeline, unsigned *available);
 static struct xe_reservation *xe_reservation_find_locked(struct xe_session *session, void *token, struct drv_gpu_completion *completion);
+static int xe_job_reserve_slot(struct xe_session *session, struct xe_context **context, unsigned *slot);
+static int xe_job_submit_reserved(struct xe_device *device, struct xe_context *context, unsigned slot, struct drv_gpu_completion *completion);
 
 /* The supervised-job operations of the node. */
 static const struct drv_gpu_job_ops xe_job_ops = {
@@ -120,12 +122,15 @@ xe_job_reserve(
 	if (device->recovery.failed != 0U || session->stopping != 0U)
 		return ENODEV;
 
-	error = drv_xe_session_context(session, XE_SESSION_RENDER, &context);
+	/* The context is made at the session's first job, which reaches the GuC and the GGTT: the device is awake until the reservation is made. */
+	error = drv_xe_rpm_get(&device->rpm);
 	if (error != 0)
 		return error;
 
-	/* A slot of the context. */
-	error = drv_xe_context_reserve(context, &slot);
+	error = xe_job_reserve_slot(session, &context, &slot);
+
+	drv_xe_rpm_put(&device->rpm);
+
 	if (error != 0)
 		return error;
 
@@ -172,7 +177,6 @@ xe_job_commit(
 	struct xe_session *session;
 	struct xe_reservation *reservation;
 	struct xe_context *context;
-	uint32_t seqno;
 	unsigned slot;
 	unsigned long enabled;
 	int error;
@@ -210,7 +214,7 @@ xe_job_commit(
 		return error;
 
 	/* The job: its completion follows every earlier job of the context. */
-	error = drv_xe_context_submit(context, slot, NULL, 0U, 0U, completion, &seqno);
+	error = xe_job_submit_reserved(device, context, slot, completion);
 
 	/* Submitted, the slot is the context's and the record is free; refused, the reservation stands. */
 	enabled = spin_lock_irqsave(&session->reservation_lock);
@@ -348,4 +352,50 @@ xe_reservation_find_locked(
 	}
 
 	return NULL;
+}
+
+/* Reports the session's render context, made at its first job, with a free slot reserved in it. */
+static int
+xe_job_reserve_slot(
+	struct xe_session *session,
+	struct xe_context **context,
+	unsigned *slot)
+{
+	int error;
+
+	error = drv_xe_session_context(session, XE_SESSION_RENDER, context);
+	if (error != 0)
+		return error;
+
+	/* A slot of the context. */
+	error = drv_xe_context_reserve(*context, slot);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slot is the caller's until it submits or gives it back. */
+	return 0;
+}
+
+/* Submits a reserved slot's job with the device awake until the submission is through. */
+static int
+xe_job_submit_reserved(
+	struct xe_device *device,
+	struct xe_context *context,
+	unsigned slot,
+	struct drv_gpu_completion *completion)
+{
+	uint32_t seqno;
+	int error;
+
+	/* The job reaches the GuC, so the device is awake until it is submitted (the job holds its own user from there). */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0)
+		return error;
+
+	error = drv_xe_context_submit(context, slot, NULL, 0U, 0U, completion, &seqno);
+
+	drv_xe_rpm_put(&device->rpm);
+
+	/* The submission's result. */
+	return error;
 }

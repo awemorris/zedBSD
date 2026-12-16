@@ -49,6 +49,11 @@
 
 #include <uapi/errno.h>
 
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
 /*
  * The registers: the control (bits 25 the memory bus clock from the PLL,
  * 21:19 the pipe the CD2X clock follows, 23:22 the divider), the squash
@@ -109,6 +114,7 @@
 /* The waits: the PUnit's answer to a power demand (10 ms) and the PLL's acknowledge of a crawl (1 ms), in microseconds. */
 #define XE_CD_PMDEMAND_US		10000U
 #define XE_CD_CRAWL_US			1000U
+#define XE_CD_PLL_LOCK_US		1000U
 
 /* The number of display buffer slices. */
 #define XE_CD_DBUF_SLICES		4U
@@ -160,6 +166,9 @@ static void xe_cdclk_ratio_program(struct xe_de *de, uint32_t vco_khz, uint32_t 
 static int xe_cdclk_crawl(struct xe_de *de, unsigned ratio);
 static int xe_cdclk_stage_run(struct xe_de *de, struct xe_cdclk *cdclk, const struct xe_cdclk_stage *stage);
 static void xe_cdclk_reread(struct xe_de *de, struct xe_cdclk *cdclk);
+static int xe_cdclk_pll_start(struct xe_de *de, unsigned ratio);
+static int xe_cdclk_demand_words(struct xe_de *de, uint32_t word0, uint32_t word1);
+static int xe_cdclk_on_firmware(struct xe_de *de, struct xe_cdclk *cdclk);
 
 /*
  * Reads the registers and decides whether changes are allowed.
@@ -191,6 +200,22 @@ drv_xe_cdclk_init(
 	/* What they describe. */
 	error = drv_xe_cdclk_check(version_x100, straps, pll, control, squash, cdclk);
 
+	/*
+	 * The power demand, the memory bus control and the display buffer
+	 * slices as the firmware left them, kept before any return so that
+	 * putting the firmware's state back has them also when changes are off.
+	 */
+	word0 = drv_xe_de_read(de, XE_CD_PMDEMAND_WORD0);
+	word1 = drv_xe_de_read(de, XE_CD_PMDEMAND_WORD1);
+	mbus = drv_xe_de_read(de, XE_CD_MBUS_CONTROL);
+	for (index = 0U; index < XE_CD_DBUF_SLICES; index++)
+		dbuf[index] = drv_xe_de_read(de, slices[index]);
+	cdclk->demand[0] = word0;
+	cdclk->demand[1] = word1;
+	cdclk->mbus = mbus;
+	for (index = 0U; index < XE_CD_DBUF_SLICES; index++)
+		cdclk->dbuf[index] = dbuf[index];
+
 	/* A state the table does not describe: changes off, the raw values logged. */
 	if (error != 0) {
 		kern_logf("xe: cdclk: CD clock %u kHz is not a state the driver changes (version %u, straps 0x%08x, PLL 0x%08x, squash 0x%08x, control 0x%08x): changes off\n",
@@ -212,15 +237,10 @@ drv_xe_cdclk_init(
 	}
 
 	/* The power demand the firmware left: the floor the driver never lowers it under. */
-	word0 = drv_xe_de_read(de, XE_CD_PMDEMAND_WORD0);
-	word1 = drv_xe_de_read(de, XE_CD_PMDEMAND_WORD1);
 	cdclk->base_voltage = (word0 & XE_CD_PMDEMAND_VOLTAGE_MASK) >> XE_CD_PMDEMAND_VOLTAGE_SHIFT;
 	cdclk->base_mhz = (word1 & XE_CD_PMDEMAND_CDCLK_MASK) >> XE_CD_PMDEMAND_CDCLK_SHIFT;
 
 	/* The memory bus clock ratio the firmware left must be the one this clock calls for. */
-	mbus = drv_xe_de_read(de, XE_CD_MBUS_CONTROL);
-	for (index = 0U; index < XE_CD_DBUF_SLICES; index++)
-		dbuf[index] = drv_xe_de_read(de, slices[index]);
 	error = drv_xe_cdclk_check_ratio(mbus, dbuf, cdclk->vco_khz, cdclk->cdclk_khz);
 	if (error != 0) {
 		cdclk->legal = 0U;
@@ -992,14 +1012,20 @@ xe_cdclk_stage_run(
 }
 
 /*
- * Reads the registers again after a step failed: the clock they hold, and
- * changes off when they are no state of the table.  The base is kept.
+ * Reads the registers again (after a step failed, or after the CD clock was
+ * started): the clock they hold, and changes off when they are no state of
+ * the table.  What the start decided is kept: the base, the rises stopped,
+ * and the raw values of the power demand, the memory bus and the display
+ * buffer slices.
  */
 static void
 xe_cdclk_reread(
 	struct xe_de *de,
 	struct xe_cdclk *cdclk)
 {
+	uint32_t demand[2];
+	uint32_t mbus;
+	uint32_t dbuf[XE_CD_DBUF_SLICES];
 	uint32_t base_khz;
 	uint32_t base_mhz;
 	unsigned base_voltage;
@@ -1008,6 +1034,7 @@ xe_cdclk_reread(
 	uint32_t pll;
 	uint32_t control;
 	uint32_t squash;
+	unsigned index;
 	int error;
 
 	/* The registers as they are. */
@@ -1016,27 +1043,38 @@ xe_cdclk_reread(
 	control = drv_xe_de_read(de, XE_CD_CONTROL);
 	squash = drv_xe_de_read(de, XE_CD_SQUASH);
 
-	/* What they describe; what the start decided (the firmware's clock and demand, the rises stopped) is kept. */
+	/* What they describe; what the start decided (the firmware's clock, demand and raw values, the rises stopped) is kept. */
 	base_khz = cdclk->base_khz;
 	base_mhz = cdclk->base_mhz;
 	base_voltage = cdclk->base_voltage;
 	rise_off = cdclk->rise_off;
+	demand[0] = cdclk->demand[0];
+	demand[1] = cdclk->demand[1];
+	mbus = cdclk->mbus;
+	for (index = 0U; index < XE_CD_DBUF_SLICES; index++)
+		dbuf[index] = cdclk->dbuf[index];
 	error = drv_xe_cdclk_check(XE_CD_VERSION_X100, straps, pll, control, squash, cdclk);
 	cdclk->base_khz = base_khz;
 	cdclk->base_mhz = base_mhz;
 	cdclk->base_voltage = base_voltage;
 	cdclk->rise_off = rise_off;
+	cdclk->demand[0] = demand[0];
+	cdclk->demand[1] = demand[1];
+	cdclk->mbus = mbus;
+	for (index = 0U; index < XE_CD_DBUF_SLICES; index++)
+		cdclk->dbuf[index] = dbuf[index];
 
 	/* A state the table does not describe: changes off. */
 	if (error != 0)
-		kern_logf("xe: cdclk: after the failed change the registers hold no state of the table (clock %u kHz): changes off\n", (unsigned)cdclk->cdclk_khz);
+		kern_logf("xe: cdclk: the registers read again hold no state of the table (clock %u kHz): changes off\n", (unsigned)cdclk->cdclk_khz);
 }
 
 /*
  * Reads the registers after a failed step and brings what follows the
  * clock to the clock they hold: when they are a state of the table, the
- * memory bus clock ratio and the audio clock's time stamp for it, and no
- * rise again this boot; when they are not, changes off and nothing written.
+ * memory bus clock ratio and the audio clock's time stamp for it; when
+ * they are not, changes off and nothing written.  No rise again this boot
+ * in both.
  */
 static void
 xe_cdclk_recover(
@@ -1046,14 +1084,16 @@ xe_cdclk_recover(
 	/* The clock the registers hold. */
 	xe_cdclk_reread(de, cdclk);
 
+	/* No rise again, also when the registers are no state of the table. */
+	cdclk->rise_off = 1U;
+
 	/* No state of the table: nothing to bring along. */
 	if (cdclk->legal == 0U)
 		return;
 
-	/* The ratio and the stamp for that clock; no rise again. */
+	/* The ratio and the stamp for that clock. */
 	xe_cdclk_ratio_program(de, cdclk->vco_khz, cdclk->cdclk_khz);
 	xe_cdclk_audio_post(de, cdclk->cdclk_khz);
-	cdclk->rise_off = 1U;
 }
 
 /*
@@ -1112,4 +1152,281 @@ xe_cdclk_stage_valid(
 	if (stage->vco_khz != row->ratio * XE_CD_REFERENCE_KHZ)
 		return 0;
 	return 1;
+}
+
+/*
+ * ==== The display core's sleep (cdclk.h) ====
+ */
+
+/*
+ * Stops the CD clock for the display core's power down.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c (bxt_cdclk_uninit_hw(),
+ * _bxt_set_cdclk(), icl_cdclk_pll_disable(), pll_enable_wa_needed(),
+ * bxt_cdclk_ctl()) and intel_pmdemand.c (intel_pmdemand_atomic_check()).
+ * Linux turns the clock off with the control word of the 38.4 MHz
+ * reference and no PLL; with the divider 1, the memory bus clock from the
+ * PLL and no pipe that word is the one every step of a change writes.
+ */
+int
+drv_xe_cdclk_off(
+	struct xe_de *de,
+	struct xe_cdclk *cdclk)
+{
+	uint32_t before0;
+	uint32_t before1;
+	uint32_t pll;
+	uint32_t last;
+	int stuck;
+	int error;
+
+	/* The squash off first while the PLL runs. */
+	pll = drv_xe_de_read(de, XE_CD_PLL);
+	if ((pll & XE_CD_PLL_ON) != 0U)
+		drv_xe_de_write(de, XE_CD_SQUASH, 0U);
+
+	/* The PLL off, and its lock's clear waited for; a time out is a line and the rest is done. */
+	(void)drv_xe_de_rmw(de, XE_CD_PLL, XE_CD_PLL_ON, 0U);
+	stuck = 0;
+	error = drv_xe_de_wait(de, XE_CD_PLL, XE_CD_PLL_LOCKED, 0U, XE_CD_PLL_LOCK_US, &last);
+	if (error != 0) {
+		kern_logf("xe: cdclk: the PLL's lock did not clear (0x%08x)\n", (unsigned)last);
+		stuck = 1;
+	}
+
+	/* The control word of the bypass. */
+	drv_xe_de_write(de, XE_CD_CONTROL, drv_xe_cdclk_control_word());
+
+	/* The power demand for the clock that is stopped: voltage 0 and 154 MHz; not while the PLL may still run. */
+	if (cdclk->legal != 0U) {
+		before0 = drv_xe_de_read(de, XE_CD_PMDEMAND_WORD0);
+		before1 = drv_xe_de_read(de, XE_CD_PMDEMAND_WORD1);
+		if (stuck != 0) {
+			kern_logf("xe: cdclk: the power demand stays 0x%08x 0x%08x (the PLL's lock did not clear)\n", (unsigned)before0, (unsigned)before1);
+		} else {
+			error = xe_cdclk_demand(de, drv_xe_cdclk_voltage(153600U), drv_xe_cdclk_demand_mhz(153600U), 1);
+			kern_logf("xe: cdclk: the power demand 0x%08x 0x%08x lowered to 0x%08x 0x%08x for the stopped CD clock%s\n",
+			    (unsigned)before0,
+			    (unsigned)before1,
+			    (unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD0),
+			    (unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD1),
+			    error != 0 ? " (not answered: left)" : "");
+		}
+	}
+
+	/* The clock is stopped; what the start decided is kept. */
+	cdclk->cdclk_khz = 0U;
+	if (stuck != 0)
+		return ETIMEDOUT;
+	return 0;
+}
+
+/*
+ * Starts the CD clock for the display core's power up.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c (bxt_cdclk_init_hw(),
+ * _bxt_set_cdclk(), icl_cdclk_pll_enable()).
+ */
+int
+drv_xe_cdclk_on(
+	struct xe_de *de,
+	struct xe_cdclk *cdclk)
+{
+	const struct xe_cdclk_row *row;
+	int error;
+
+	/* The clock was not stopped: it runs, and the PLL is not written. */
+	if (cdclk->cdclk_khz != 0U)
+		return 0;
+
+	/* A state the table does not describe: the firmware's state is put back. */
+	if (cdclk->legal == 0U)
+		return xe_cdclk_on_firmware(de, cdclk);
+
+	/* The structure at the table's lowest row first (a change from nothing is refused). */
+	row = drv_xe_cdclk_row(0U);
+	cdclk->cdclk_khz = row->khz;
+	cdclk->ratio = row->ratio;
+	cdclk->waveform = row->waveform;
+	cdclk->vco_khz = row->ratio * XE_CD_REFERENCE_KHZ;
+
+	/* The PLL at that row's ratio; a PLL that does not lock stops the start. */
+	error = xe_cdclk_pll_start(de, row->ratio);
+	if (error != 0) {
+		cdclk->legal = 0U;
+		return ETIMEDOUT;
+	}
+
+	/* The squash, the control and the memory bus clock ratio of the row (the bus is not joined yet). */
+	drv_xe_de_write(de, XE_CD_SQUASH, drv_xe_cdclk_squash_word(row->waveform));
+	drv_xe_de_write(de, XE_CD_CONTROL, drv_xe_cdclk_control_word());
+	xe_cdclk_ratio_program(de, cdclk->vco_khz, cdclk->cdclk_khz);
+
+	/* The registers read again: the start must be the row; the base, the raw values and the stopped rises are kept. */
+	xe_cdclk_reread(de, cdclk);
+	if (cdclk->legal == 0U)
+		return ETIMEDOUT;
+
+	/* The power demand back to what the firmware left (the higher of that and what it holds). */
+	error = xe_cdclk_demand(de, cdclk->base_voltage, cdclk->base_mhz, 0);
+	if (error != 0) {
+		cdclk->rise_off = 1U;
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the lowest row runs; the rise to the base is the caller's. */
+	return 0;
+}
+
+/*
+ * Writes the memory bus clock ratio again for the present clock.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c
+ * (intel_dbuf_mdclk_cdclk_ratio_update(), intel_dbuf_mbus_pre_ddb_update()).
+ */
+void
+drv_xe_cdclk_ratio_update(
+	struct xe_de *de,
+	const struct xe_cdclk *cdclk)
+{
+	/*
+	 * A state the table does not describe keeps the firmware's ratio (the
+	 * raw values the start of the clock wrote back), and no clock has no ratio.
+	 */
+	if (cdclk->legal == 0U || cdclk->cdclk_khz == 0U || drv_xe_cdclk_ratio(cdclk->vco_khz, cdclk->cdclk_khz) == 0U)
+		return;
+
+	/* The throttle and the trackers for the present clock; the join is read now. */
+	xe_cdclk_ratio_program(de, cdclk->vco_khz, cdclk->cdclk_khz);
+}
+
+/* Reports the index of a clock's row in the table, or the table's count when there is none. */
+unsigned
+drv_xe_cdclk_row_of(
+	uint32_t khz)
+{
+	unsigned index;
+
+	/* The row of that clock. */
+	for (index = 0U; index < sizeof(xe_cdclk_table) / sizeof(xe_cdclk_table[0]); index++) {
+		if (xe_cdclk_table[index].khz == khz)
+			return index;
+	}
+
+	/* No such row. */
+	return (unsigned)(sizeof(xe_cdclk_table) / sizeof(xe_cdclk_table[0]));
+}
+
+/*
+ * Writes the PLL's ratio, then the ratio with the PLL on, and waits for the
+ * lock (1 ms).  Returns 0, or ETIMEDOUT (a line).
+ */
+static int
+xe_cdclk_pll_start(
+	struct xe_de *de,
+	unsigned ratio)
+{
+	uint32_t last;
+	int error;
+
+	/* The ratio, then the ratio with the enable. */
+	drv_xe_de_write(de, XE_CD_PLL, (uint32_t)ratio & XE_CD_PLL_RATIO_MASK);
+	drv_xe_de_write(de, XE_CD_PLL, drv_xe_cdclk_pll_word(ratio));
+
+	/* The lock. */
+	error = drv_xe_de_wait(de, XE_CD_PLL, XE_CD_PLL_LOCKED, XE_CD_PLL_LOCKED, XE_CD_PLL_LOCK_US, &last);
+	if (error != 0) {
+		kern_logf("xe: cdclk: the PLL did not lock at ratio %u (0x%08x)\n", ratio, (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the PLL runs. */
+	return 0;
+}
+
+/*
+ * Writes the power demand's two words as the firmware left them: the first
+ * (the voltage) first, the request in the second, the answer waited for
+ * (the previous request's answer waited for before).  Returns 0, or
+ * ETIMEDOUT.
+ */
+static int
+xe_cdclk_demand_words(
+	struct xe_de *de,
+	uint32_t word0,
+	uint32_t word1)
+{
+	uint32_t last;
+	int error;
+
+	/* The previous request answered first; nothing is written when it was not. */
+	error = drv_xe_cdclk_demand_idle(de);
+	if (error != 0)
+		return ETIMEDOUT;
+
+	/* The words, and the PUnit's answer. */
+	drv_xe_de_write(de, XE_CD_PMDEMAND_WORD0, word0);
+	drv_xe_de_write(de, XE_CD_PMDEMAND_WORD1, word1 | XE_CD_PMDEMAND_ENABLE);
+	error = drv_xe_de_wait(de, XE_CD_PMDEMAND_WORD1, XE_CD_PMDEMAND_ENABLE, 0U, XE_CD_PMDEMAND_US, &last);
+	if (error != 0) {
+		kern_logf("xe: cdclk: the PUnit did not answer the power demand (0x%08x 0x%08x)\n", (unsigned)word0, (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the PUnit grants it. */
+	return 0;
+}
+
+/*
+ * Starts the CD clock in a state the table does not describe by writing the
+ * firmware's state back from the raw values: the power demand first, the
+ * squash off, the PLL (when the firmware had it on), the squash and the
+ * control, the memory bus throttle and the display buffer slices' trackers.
+ * legal stays 0.  A power demand that is not answered is a line and the rest
+ * is done, with ETIMEDOUT and no rise again; a PLL that does not lock stops
+ * the start with ETIMEDOUT.
+ */
+static int
+xe_cdclk_on_firmware(
+	struct xe_de *de,
+	struct xe_cdclk *cdclk)
+{
+	static const uint32_t slices[XE_CD_DBUF_SLICES] = { 0x45008U, 0x44fe8U, 0x44300U, 0x44304U };
+	unsigned index;
+	int result;
+	int error;
+
+	/* The clock the raw registers describe (also the clock the structure reported before the clock stopped). */
+	cdclk->cdclk_khz = drv_xe_pipe_cdclk_from(cdclk->straps, cdclk->pll, cdclk->control, cdclk->squash);
+
+	/* The power demand, the voltage first. */
+	result = 0;
+	error = xe_cdclk_demand_words(de, cdclk->demand[0], cdclk->demand[1] & ~XE_CD_PMDEMAND_ENABLE);
+	if (error != 0) {
+		cdclk->rise_off = 1U;
+		result = ETIMEDOUT;
+	}
+
+	/* The squash off and the PLL on again at the firmware's ratio. */
+	drv_xe_de_write(de, XE_CD_SQUASH, 0U);
+	if ((cdclk->pll & XE_CD_PLL_ON) != 0U) {
+		error = xe_cdclk_pll_start(de, (unsigned)(cdclk->pll & XE_CD_PLL_RATIO_MASK));
+		if (error != 0)
+			return ETIMEDOUT;
+	}
+
+	/* The firmware's squash and control. */
+	drv_xe_de_write(de, XE_CD_SQUASH, cdclk->squash);
+	drv_xe_de_write(de, XE_CD_CONTROL, cdclk->control);
+
+	/* The firmware's memory bus throttle and trackers. */
+	(void)drv_xe_de_rmw(de, XE_CD_MBUS_CONTROL, XE_CD_MBUS_THROTTLE_MASK, cdclk->mbus & XE_CD_MBUS_THROTTLE_MASK);
+	for (index = 0U; index < XE_CD_DBUF_SLICES; index++)
+		(void)drv_xe_de_rmw(de, slices[index], XE_CD_DBUF_TRACKER_MASK, cdclk->dbuf[index] & XE_CD_DBUF_TRACKER_MASK);
+
+	/* Succeeded (or the power demand was not answered). */
+	return result;
 }

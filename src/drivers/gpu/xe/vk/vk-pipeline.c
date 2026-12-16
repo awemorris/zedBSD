@@ -634,16 +634,18 @@ xe_gfx_decode_stages(
 		shader = drv_xe_vk_object_lookup(session, XE_VK_OBJ_SHADER_MODULE, module_id);
 
 		/*
-		 * Only the vertex and the fragment stages are run; any other (a
-		 * geometry or tessellation stage, which the device does not
+		 * Only the vertex, the geometry and the fragment stages are run;
+		 * any other (a tessellation stage, which the device does not
 		 * offer) refuses the pipeline rather than drawing without it.
 		 */
 		if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
 			pipeline->vertex = shader;
+		} else if (stage.stage == VK_SHADER_STAGE_GEOMETRY_BIT) {
+			pipeline->geometry = shader;
 		} else if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
 			pipeline->fragment = shader;
 		} else {
-			kern_logf("xe: vk: pipeline refused: stage 0x%x is not run (geometry and tessellation are not offered)\n", (unsigned)stage.stage);
+			kern_logf("xe: vk: pipeline refused: stage 0x%x is not run (tessellation is not offered)\n", (unsigned)stage.stage);
 			pipeline->refused = ENOTSUP;
 		}
 	}

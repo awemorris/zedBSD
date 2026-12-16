@@ -204,10 +204,24 @@ xe_close(
 	struct xe_session *session;
 	struct xe_node *node;
 	unsigned index;
+	int error;
 
 	device = opaque;
 	node = device->node;
 	session = private_session;
+
+	/*
+	 * The close reaches the GuC, the GGTT and the GPU's translations, and
+	 * ends the display lease, so the device is awake until it is through.
+	 * A device that cannot wake is closed all the same: the memory goes
+	 * back whatever the hardware answers.
+	 */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0) {
+		kern_logf("xe: session %u is closed on a device that could not be woken: %d\n",
+		    session->identifier,
+		    error);
+	}
 
 	/* A display lease the session still holds ends; the plane shows the firmware's framebuffer again. */
 	drv_xe_bootfb_session_close(device, session);
@@ -241,6 +255,10 @@ xe_close(
 	mutex_lock(&node->lock);
 	xe_session_unlink_locked(node, session);
 	mutex_unlock(&node->lock);
+
+	/* The hardware is not reached again; a user taken is given back. */
+	if (error == 0)
+		drv_xe_rpm_put(&device->rpm);
 
 	kern_free(session);
 }

@@ -41,10 +41,12 @@
 #ifndef DRIVERS_GPU_XE_DISPLAY_NATIVE_H
 #define DRIVERS_GPU_XE_DISPLAY_NATIVE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "../xe.h"
 #include "cursor.h"
+#include "cx0.h"
 #include "planes.h"
 
 struct gpu_display_cursor_image;
@@ -217,6 +219,34 @@ struct xe_direct {
  * totals, flip line and push control (as their registers hold them) are
  * what the panel's refreshes are decided from and what the end of a lease
  * puts back.
+ *
+ * The fields from dbox on are what the panel's cold light writes back
+ * after its power was off (its power well, panel power and PLL lose
+ * them); each is the register's word as read, unless said otherwise.
+ * Read with the probe's registers (no DC state held off): dbox (pipe A's
+ * memory bus box control), clock_select (transcoder A's clock select),
+ * dp_tp (its DisplayPort transport control), ddi2 (its second DDI
+ * function word), msa (its main stream attribute word), m_n (data M and
+ * N, link M and N), hblank, mult, chicken_trans, transconf, pipe_misc,
+ * pipe_misc2, pipe_chicken, bottom (the pipe's bottom colour), gamma_mode,
+ * csc_mode, linetime (the pipe's line time watermark), vrr_vsync,
+ * emp_sdp (the adaptive sync SDP's transmission line) and plane_color
+ * (the first plane's colour control).  Read once the display engine's
+ * start holds the DC states off: pps (the two panel power sequencers'
+ * status, control, on delays and off delays) and pps_index (the one
+ * whose control has the panel's power on, else the one whose control
+ * forces the VDD, else 0; the cold power off and light replace it with
+ * the backlight's controller when that names another), pipedmc (the pipe DMC control's pipe A bits),
+ * c10 and c10_read (the C10 PHY's PLL of port A, and nonzero when it
+ * could be read), port_clock (port A's clock control, its spread
+ * spectrum bit included), port_buf (port A's three PHY buffer controls,
+ * the lane reversal and width in the first), ddi_buf and ddi_valfreq
+ * (DDI A's buffer control and clock valid frequency), alpm (transcoder
+ * A's ALPM control), and the sink's DPCD over the panel's AUX:
+ * dpcd_caps (0x000 to 0x00F), dpcd_rates (0x010 to 0x01F), dpcd_lanes
+ * (0x101), dpcd_spread (0x107), dpcd_coding (0x108), dpcd_rate_select
+ * (0x115), dpcd_alpm (0x116), and dpcd_read nonzero when they were read
+ * (0 with every DPCD field 0 when the AUX did not answer).
  */
 struct xe_native_firmware {
 	unsigned pipe;
@@ -249,6 +279,59 @@ struct xe_native_firmware {
 	uint32_t scaler_size[XE_NATIVE_SCALERS];
 	uint32_t scaler_vphase[XE_NATIVE_SCALERS];
 	uint32_t scaler_hphase[XE_NATIVE_SCALERS];
+	uint32_t dbox;
+	uint32_t clock_select;
+	uint32_t dp_tp;
+	uint32_t ddi2;
+	uint32_t msa;
+	uint32_t m_n[4];
+	uint32_t hblank;
+	uint32_t mult;
+	uint32_t chicken_trans;
+	uint32_t transconf;
+	uint32_t pipe_misc;
+	uint32_t pipe_misc2;
+	uint32_t pipe_chicken;
+	uint32_t bottom;
+	uint32_t gamma_mode;
+	uint32_t csc_mode;
+	uint32_t linetime;
+	uint32_t vrr_vsync;
+	uint32_t emp_sdp;
+	uint32_t plane_color;
+	uint32_t pps[2][4];
+	unsigned pps_index;
+	uint32_t pipedmc;
+	struct xe_c10_pll c10;
+	unsigned c10_read;
+	uint32_t port_clock;
+	uint32_t port_buf[3];
+	uint32_t ddi_buf;
+	uint32_t ddi_valfreq;
+	uint32_t alpm;
+	uint8_t dpcd_caps[16];
+	uint8_t dpcd_rates[16];
+	uint8_t dpcd_lanes;
+	uint8_t dpcd_spread;
+	uint8_t dpcd_coding;
+	uint8_t dpcd_rate_select;
+	uint8_t dpcd_alpm;
+	unsigned dpcd_read;
+};
+
+/*
+ * Pipe A's display buffer and watermarks as the native display's start
+ * left them (read at the end of drv_xe_native_init(), after the cursor's
+ * part was planned), which the panel's cold light writes back when the
+ * memory bus is joined: the first plane's nine watermark words (levels 0
+ * to 5, then the transition, SAGV and SAGV transition words) and its
+ * buffer range, the cursor's nine words and its range.
+ */
+struct xe_native_rest {
+	uint32_t plane_wm[XE_NATIVE_WM_WORDS];
+	uint32_t plane_buf;
+	uint32_t cursor_wm[XE_NATIVE_WM_WORDS];
+	uint32_t cursor_buf;
 };
 
 /*
@@ -357,6 +440,55 @@ drv_xe_native_init(
 int
 drv_xe_native_ready(
 	const struct xe_device *device);
+
+/*
+ * Reports whether the panel's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it: true while the native display flips the
+ * presentations (drv_xe_native_ready()) and the watermark words a lease
+ * gives the first plane are those for either layout (drv_xe_planes_wm()
+ * with XE_PLANES_EITHER: field by field the larger of linear rows' and
+ * Tile4's, at the extent the lease shows frames at), and they fit the
+ * first plane's part of the display buffer as the firmware left it, less
+ * the cursor's part: level 0 is held, and the SAGV level is held while
+ * the pipe has a SAGV block time.  Otherwise false.
+ *
+ * The answer is the one the latest computation of the words made, of five
+ * kinds: the takeover's (drv_xe_native_init()), each lease start's, the
+ * replay of a lease after a power off (the panel's switch again, or the
+ * firmware's own source's words written again), the display buffer's split
+ * for a second pipe (drv_xe_native_split_words()), and the writes that give
+ * the plane its part again (the end of a lease putting the overlay's planes
+ * back, the cold light's ranges: these two work the answer out alone, as
+ * the firmware's framebuffer in linear rows follows them); each counts the
+ * plane's part as it is then.  A lease gets the words only on the panel's switch
+ * (the pipe's source and the plane's size are the panel's) or on the
+ * firmware's own source (the same extent as the panel's, no scaler); the
+ * firmware's source under a pipe scaler or a plane scaler keeps the
+ * firmware's words, and the answer is false.  Words for either layout that
+ * do not fit leave the first plane on words for linear rows alone (the
+ * switch's own, or the firmware's), log one line, and make the answer
+ * false until a computation fits.  While it is false a Tile4 frame is
+ * copied by the CPU instead of scanned out where it lies.  The answer is
+ * about the words a lease gives the plane: between leases the plane shows
+ * the firmware's framebuffer on the words the last lease gave it (the
+ * firmware's own before the first), which suit linear rows too, and the
+ * answer still says what the next lease gives it.  The overlay's plans (overlay.h) give
+ * the desktop's plane words for either layout of their own and do not
+ * change the answer.
+ *
+ * Touches no register, takes no lock and does not sleep; any context.
+ * It is a plain read of what those computations write under the display's
+ * lease mutex (as drv_xe_native_ready() reads the
+ * failure), so an answer may be one computation old.  While the device
+ * sleeps (a system sleep, the runtime sleep in D3hot, its runtime PM
+ * state SUSPENDED, or the panel's power off) the kept answer is read:
+ * nothing is woken and no runtime PM reference is taken for it.  The
+ * caller keeps the device, as for drv_xe_native_ready().  Without the
+ * native display, or after its flips failed, false.
+ */
+bool
+drv_xe_native_tile4_scanout(
+	struct xe_device *device);
 
 /*
  * Reports the display engine the native display took over (the external
@@ -493,6 +625,39 @@ drv_xe_native_plane_hold(
 void
 drv_xe_native_plane_release(
 	struct xe_device *device);
+
+/*
+ * Readies the panel's first plane for the display buffer's split for a
+ * second pipe (drv_xe_pipe_dbuf_begin()), which halves its part when the
+ * memory bus is joined.  For the part the split plans (from the plane's
+ * and the cursor's ranges as the registers hold them now), the words for
+ * either layout are worked out again, as drv_xe_native_tile4_scanout()
+ * tells, on the panel's switch and on the firmware's own source.  They
+ * are given to the split when they fit the part and the plane shows
+ * frames at the extent they are made for (the panel's switch is on, or
+ * the firmware's own source); then the answer stays true.  Otherwise the
+ * split turns the plane's words off where the part cannot hold them for
+ * linear rows, and a Tile4 frame the plane scans out where it lies is
+ * first copied by the CPU into the buffer the plane does not show,
+ * flipped to, and waited for (while the words still hold both layouts),
+ * so no Tile4 frame is read on words for linear rows; the answer is false
+ * when the words for either layout do not fit (one line in the log), and
+ * the presentations copy Tile4 frames from then on.
+ *
+ * Returns nonzero with the words (XE_NATIVE_WM_WORDS of them, in the order
+ * of drv_xe_pipe_dbuf_begin()'s), or 0 when the split is to fit the words
+ * the plane has: no native display, flips or the display core failed, the
+ * panel held or dark, the firmware's pipe is not pipe A, the bus is not
+ * joined (the part does not move), or the planes do not fit the half (the
+ * split refuses).  The caller holds the bootfb display's lease mutex
+ * (no presentation, lease change or plane update runs meanwhile) and the
+ * outputs' mutex, not the plane lock, which it takes after this for the
+ * split.  May sleep (the copy's latch).
+ */
+int
+drv_xe_native_split_words(
+	struct xe_device *device,
+	uint32_t *words);
 
 /*
  * Starts a lease: both buffers are cleared, and when the switch is
@@ -832,6 +997,328 @@ drv_xe_native_plane_update(
 	const struct xe_native_plane_update *update);
 
 /*
+ * ==== The sleep and the panel's power ====
+ *
+ * The panel's display is held -- its entries touch no register -- while
+ * it sleeps (a system sleep) and while its power is off (the display
+ * power request OFF or SUSPEND, or a cold light that failed).  Each
+ * family of entries has a hold bit and its own lock, under which the bit
+ * is set and cleared (so an entry that runs when the bit is set has
+ * finished): the panel (presentations, waits, refresh changes, leases,
+ * claims, commits, the console's surface; the lease mutex), the cursor
+ * (the cursor lock), the refresh count (the count lock), the light (the
+ * backlight's mutex) and the external outputs (the outputs' mutex).  A
+ * sleep's bits are in the device's display_quiesced; a power off's are
+ * the native display's own (its "dark" set).  The sleep's bits are set
+ * before the state is turned off and cleared after it was put back.
+ */
+
+/* The families of the display's entries a sleep or a power off holds (bits of display_quiesced and of the panel's dark set). */
+#define XE_HOLD_PANEL			0x01U
+#define XE_HOLD_CURSOR			0x02U
+#define XE_HOLD_COUNT			0x04U
+#define XE_HOLD_LIGHT			0x08U
+#define XE_HOLD_OUTPUTS			0x10U
+
+/*
+ * Reports nonzero while a family's entries are held: its bit is set in
+ * the device's display_quiesced (a sleep) or in the native display's dark
+ * set (a power off).  bit is one XE_HOLD_*; another value is 0.  The
+ * caller holds the family's lock for an answer that stays true.  The
+ * panel's power entries and the end of a lease look at the sleep's bit
+ * alone (display_quiesced), not at this.  Without the native display only
+ * display_quiesced is looked at.
+ */
+int
+drv_xe_display_held(
+	const struct xe_device *device,
+	unsigned bit);
+
+/*
+ * Reports nonzero while the panel is lit (its pipe, port and panel power
+ * on, as the firmware left them or as a cold light made them), 0 once a
+ * cold power off or a failed cold light left it dark.  Without the native
+ * display 1 (the firmware's panel is lit).  Takes no lock: the lease
+ * mutex's holder writes it, and readers that act on it hold that mutex or
+ * the outputs' mutex (taken under it by the cold power off and on).
+ */
+int
+drv_xe_native_lit(
+	struct xe_device *device);
+
+/*
+ * Turns the panel off as a cold power off: the underrun watch ended, the
+ * light off (drv_xe_backlight_dark()), the variable refresh timing
+ * generator stopped while the transcoder runs, the planes, the
+ * transcoder, the pipe and the scalers off, the sink to D3, the DDI
+ * buffer, the clock select, the PLL, the panel power sequencer off (its
+ * time kept for T12), the pipe DMC's bits and pipe A's power well and
+ * AUX A's power off.  The whole under the XE_DC_PANEL holder.
+ *
+ * Preconditions: the caller holds the lease mutex and the outputs' mutex
+ * (drv_xe_outputs_lock()); the overlay yielded.
+ *
+ * Output: lit 0 on success, and also after a step timed out (every later
+ * step is still tried).  When lit is 0 already nothing is written.
+ *
+ * Returns 0, or the first ETIMEDOUT.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c (the eDP disable),
+ * intel_pps.c (intel_pps_off_unlocked()), intel_vrr.c (intel_vrr_disable())
+ * and intel_display.c (intel_pre_plane_update()).
+ */
+int
+drv_xe_native_light_off_cold(
+	struct xe_device *device);
+
+/*
+ * Turns the panel on from cold with the registers the takeover read
+ * (struct xe_native_firmware, struct xe_native_rest): the power well and
+ * AUX A, the memory bus box control for the bus's join now, the pipe DMC,
+ * the panel power sequencer after T12, the C10 PLL (the recorded bytes
+ * and spread when c10_read, else the table's and none, a line), the clock
+ * select, the DDI function without its enable, the source OUI and the
+ * sink's D0, the link training (the recorded rate select, lanes and
+ * enhanced framing), the transcoder's timings and words, the pipe and its
+ * scalers and colour, the display buffer and watermarks (the recorded
+ * ones while the bus is joined, else the split's), the DDI function's
+ * enable, the variable refresh timing generator's words (its control
+ * without the enable), the transcoder, the first plane on the firmware's
+ * framebuffer, and the native display's own state.  The light is not
+ * turned on.  The power demand, the memory bus control and the trackers
+ * are not written.  The whole under the XE_DC_PANEL holder.
+ *
+ * Preconditions: as drv_xe_native_light_off_cold(); the display core is
+ * up.
+ *
+ * Output: lit 1 on success.  On a failure the panel power sequencer and
+ * the well are turned off again and lit stays 0.
+ *
+ * Returns 0, EIO (the link did not train), or ETIMEDOUT (the panel power
+ * sequencer, the PLL or the transcoder did not come).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c (hsw_crtc_enable(),
+ * mtl_ddi_pre_enable_dp()), intel_pps.c (intel_pps_on_unlocked()),
+ * intel_dp_link_training.c and intel_display.c
+ * (intel_enable_transcoder()).
+ */
+int
+drv_xe_native_light_cold(
+	struct xe_device *device);
+
+/*
+ * Sets (on nonzero) or clears the panel's BLC enable in the chosen panel
+ * power sequencer's control (a read-modify-write): on waits first until
+ * T8 has passed since the panel power came on, and sets the bit only when
+ * the takeover found it set; off clears it, keeps the time and waits T9.
+ * Nothing is done when the panel is not lit.  The only writer of the
+ * power sequencer's control besides the cold power off and on.
+ *
+ * Preconditions: the caller holds the backlight's mutex (the light's
+ * dark and light call it); takes no lock.
+ */
+void
+drv_xe_native_pps_light(
+	struct xe_device *device,
+	int on);
+
+/*
+ * Waits until 30 ms have passed since the cold light wrote the source OUI
+ * (nothing when it did not write it), before the light's TCON is written.
+ * Takes no lock.
+ *
+ * Value referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/intel_dp.c
+ * (intel_dp_wait_source_oui(): 30 ms).
+ */
+void
+drv_xe_native_oui_wait(
+	struct xe_device *device);
+
+/*
+ * Sets (on nonzero) or clears the light's bit (XE_HOLD_LIGHT) in the
+ * native display's dark set (the power off's holds), atomically.  The
+ * backlight calls it for the light's cold power off and on and for a wake
+ * that finds the panel not lit.
+ *
+ * Preconditions: the caller holds the backlight's mutex (the family's
+ * lock, under which the bit is set and cleared); takes no lock.  Without
+ * the native display nothing is done.
+ */
+void
+drv_xe_native_dark_light(
+	struct xe_device *device,
+	int on);
+
+/*
+ * Rests the panel for a system sleep: the overlay yields
+ * (drv_xe_overlay_yield()), the cursor's and the count's sleep holds are
+ * set (each under its lock), the panel's state is recorded when it is lit
+ * (its lease's panel mode, refresh and frame; a panel already dark keeps
+ * the record its power off began), and a lit panel whose power is wanted
+ * on is turned off cold (drv_xe_native_light_off_cold(), the outputs
+ * held).  A failed native display skips the overlay; a native display
+ * whose core failed does nothing.
+ *
+ * Preconditions: the caller holds the lease mutex and set the panel's
+ * sleep hold (drv_xe_bootfb_sleep()).  Without the native display nothing
+ * is done.
+ */
+void
+drv_xe_native_sleep(
+	struct xe_device *device);
+
+/*
+ * Wakes the panel after a system sleep.  First the core's state:
+ * when the display core came up (its core_cold mark), the power demand's
+ * pipe fields and the memory bus's join, hash and pipe select are put
+ * back as the takeover read them and the trackers written again, under
+ * the outputs' mutex and the display gate, whatever the wanted power
+ * (after a core failure they are skipped).  Then one of: the panel's power
+ * is wanted on, so it is lit cold and the recorded state played back (the
+ * cursor restored, the count read again, the lease's panel mode, refresh
+ * and frame, each family's holds cleared under its lock) and the overlay
+ * told; or it is wanted off (or the core failed), so the cursor's and
+ * count's holds move to the dark set and the panel's dark bit is set and
+ * the overlay told; or the cold light failed, so the panel is dark as for
+ * a power off (lit 0, the wanted power kept).
+ *
+ * Preconditions: the caller holds the lease mutex; the panel's sleep hold
+ * is cleared by the caller after this returns.  Without the native
+ * display 0.
+ *
+ * Returns the first error: ETIMEDOUT of the power demand's answer, then
+ * the cold light's EIO or ETIMEDOUT; else 0.
+ */
+int
+drv_xe_native_wake(
+	struct xe_device *device);
+
+/*
+ * Changes the panel's power for the display power request (the panel
+ * alone; external outputs are not touched).  state is the request's
+ * state (GPU_DISPLAY_POWER_ON, _OFF or _SUSPEND).  While the panel sleeps
+ * (its sleep hold) the wanted power is recorded and 0 returned.  OFF and
+ * SUSPEND: a lit panel's state is recorded, its families held dark, the
+ * overlay yields and it is turned off cold; the wanted power becomes off.
+ * ON: the wanted power becomes on; a dark panel is lit cold, then the
+ * recorded state is played back, the light turned on and the overlay
+ * told; a lit panel with nothing held changes nothing.
+ *
+ * Preconditions: the caller holds the lease mutex.
+ *
+ * Returns 0, EIO for ON after the display core failed (OFF is 0 then),
+ * EINVAL for another state, or the cold light's EIO or ETIMEDOUT (the
+ * panel stays dark and the next ON tries again).  Without the native
+ * display ENODEV.
+ */
+int
+drv_xe_native_power(
+	struct xe_device *device,
+	unsigned state);
+
+/*
+ * Reports whether the panel's power is wanted on: the power the last
+ * display power request (or a wake) left, which holds the device awake
+ * (the display's user of the runtime power management) while it is on.
+ * It is 1 at the start, and without the native display, where the
+ * firmware's panel is never turned off.  Takes no lock; the caller holds
+ * the lease mutex, under which the wanted power changes.
+ */
+int
+drv_xe_native_power_wanted(
+	struct xe_device *device);
+
+/*
+ * Reports whether the device may enter a system sleep for its display:
+ * 0, or EBUSY (a line) without the native display, after the display
+ * core failed, or once rises of the CD clock are stopped (its rise_off,
+ * whether changes are allowed or not).  Takes no lock.
+ */
+int
+drv_xe_native_sleep_allowed(
+	struct xe_device *device);
+
+/*
+ * Powers the display core down for a system sleep, under the display
+ * gate: rises of the CD clock found stopped (rise_off) first refuse with
+ * EBUSY and a line, writing nothing; else the core's power down is marked
+ * begun (a mark of the native display that drv_xe_native_core_up() looks
+ * at), the power demand lowered for a display with no pipe lit, the
+ * core's first half down (drv_xe_de_core_down_a()), the CD clock stopped
+ * (drv_xe_cdclk_off()), the second half down and DC9 entered.  The first
+ * failure stops it.
+ *
+ * Preconditions: the panel and every external output are off and the
+ * XE_DC_SLEEP holder holds the DC states off.  Without the native display
+ * 0.
+ *
+ * Returns 0, EBUSY (rises stopped, or DC9 refused), or ETIMEDOUT (the CD
+ * clock's PLL, or DC9's read back).
+ */
+int
+drv_xe_native_core_down(
+	struct xe_device *device);
+
+/*
+ * Powers the display core up after a system sleep or after a
+ * drv_xe_native_core_down() that failed, under the display gate.  When
+ * the core's power down was not marked begun (it refused before writing,
+ * or it never ran) nothing is written and 0 is returned.  Else: DC9 left,
+ * the core's first half up, the CD clock started at the table's lowest
+ * row, the second half up, the DMC loaded again, the CD clock raised to
+ * its base when changes are allowed, the core_cold mark set for the wake,
+ * and the begun mark cleared.  Every step is tried.  A failure of the
+ * first half, the second half, the CD clock's start or its raise is the
+ * core's failure: XE_DC_GONE is taken (no DC state from then on), and,
+ * after the gate is let go, the native display is marked failed and its
+ * core failed under the cursor lock, and a line is logged; the panel is
+ * not lit again until the next boot.  A DMC that does not load only
+ * keeps the DC states off.
+ *
+ * Preconditions: the XE_DC_SLEEP holder holds the DC states off.
+ * Without the native display 0.
+ *
+ * Returns 0, or the first error.
+ */
+int
+drv_xe_native_core_up(
+	struct xe_device *device);
+
+/*
+ * Lowers the power demand's pipe, PHY, DDI clock and PLL fields to those
+ * of a display with no pipe lit, for the runtime sleep: under the
+ * XE_DC_PANEL holder and the display gate, the previous request's answer
+ * waited for, the two words read and logged, and the lowered words
+ * written when they differ and their answer waited for (10 ms); a request
+ * not answered is a line.  Without the native display, or after the core
+ * failed, nothing is done.
+ *
+ * Preconditions: the caller holds the outputs' mutex; the panel and every
+ * external output are off.
+ */
+void
+drv_xe_native_demand_lower(
+	struct xe_device *device);
+
+/*
+ * Puts the power demand's pipe, PHY, DDI clock, PLL, scaler and QGV
+ * fields back as the takeover read them (the voltage, MHz and display
+ * buffer slices kept), under the XE_DC_PANEL holder and the display gate,
+ * the previous request's answer waited for first.  Without the native
+ * display, or after the core failed, nothing is done and 0 returned.
+ *
+ * Preconditions: the caller holds the outputs' mutex.
+ *
+ * Returns 0, or ETIMEDOUT (the request could not be written or was not
+ * answered; the holder is let go all the same).
+ */
+int
+drv_xe_native_demand_restore(
+	struct xe_device *device);
+
+/*
  * ==== The arithmetic (host-tested) ====
  */
 
@@ -1069,13 +1556,13 @@ drv_xe_native_tile4_fits(
 	uint32_t width,
 	uint32_t height);
 
-/* Reports the bytes of the display page table that maps the pages of an image of the given bytes, whole pages. */
+/* Reports the bytes of the display page table that maps the pages of an image of the given bytes in order, whole pages (a Tile4 frame's table is drv_xe_dpt_tile4_bytes()). */
 uint64_t
 drv_xe_native_dpt_bytes(
 	uint64_t image_bytes);
 
 /*
- * Fills a display page table: one GGTT-format entry per page of the
+ * Fills a display page table in page order: one GGTT-format entry per page of the
  * image's bytes, from the bus address of its first page, with a page
  * attribute index.  Returns 0, or the encoding's EINVAL.
  */

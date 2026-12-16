@@ -67,11 +67,17 @@ struct xe_c20_pll {
 	uint16_t mpll[11];
 };
 
-/* A PHY's PLL settings for one link: C10 or C20. */
+/*
+ * A PHY's PLL settings for one link: C10 or C20, and whether the port's
+ * clock is spread (ssc nonzero: the enable sets the port clock control's
+ * spread spectrum bit of the PLL the link uses; drv_xe_cx0_pll_find()
+ * leaves it 0, the panel's cold light sets what the takeover read).
+ */
 struct xe_cx0_pll {
 	unsigned c10;
 	unsigned signal;
 	uint32_t clock_khz;
+	unsigned ssc;
 	struct xe_c10_pll c10_pll;
 	struct xe_c20_pll c20_pll;
 };
@@ -178,6 +184,27 @@ drv_xe_cx0_levels(
 	unsigned lanes);
 
 /*
+ * Reads a C10 PHY's PLL as it runs (the takeover keeps it for the panel's
+ * cold light): the message bus access of lane 0 asked for in its
+ * VDR_CONTROL (a read-modify-write), then the twenty PLL bytes, the
+ * transmitter and the common byte read from lane 0 whatever the lane
+ * reversal.  Writes nothing else.  pll->clock_khz is left 0.
+ *
+ * Input: phy made by drv_xe_cx0_init() for a C10 port; pll not NULL.
+ *
+ * Returns 0, or the message bus's error (pll is then partly written and
+ * must not be used).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * (intel_c10pll_readout_hw_state()).
+ */
+int
+drv_xe_cx0_c10_readout(
+	struct xe_cx0 *phy,
+	struct xe_c10_pll *pll);
+
+/*
  * ==== The arithmetic (host-tested) ====
  */
 
@@ -204,6 +231,23 @@ drv_xe_c20_hdmi_pll(
 uint32_t
 drv_xe_cx0_base(
 	unsigned ddi);
+
+/* The registers of a port's block drv_xe_cx0_register() reports: the three buffer controls and the clock control. */
+#define XE_CX0_REGISTER_BUF_CTL1	0U
+#define XE_CX0_REGISTER_BUF_CTL2	1U
+#define XE_CX0_REGISTER_BUF_CTL3	2U
+#define XE_CX0_REGISTER_CLOCK		3U
+
+/*
+ * Reports the offset of one of a port's registers in the PICA on display 20
+ * (XE_CX0_REGISTER_*; 0 for a DDI the display lacks or a register it has
+ * not).  The takeover reads the firmware's words from these, not from the
+ * addresses of display 14, which display 20 does not use.
+ */
+uint32_t
+drv_xe_cx0_register(
+	unsigned ddi,
+	unsigned which);
 
 /*
  * Reports the entry of a swing and emphasis table for a DisplayPort

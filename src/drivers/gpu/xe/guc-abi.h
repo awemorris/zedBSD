@@ -1075,6 +1075,17 @@ drv_xe_guc_status_done(
 #define XE_POWER_START_LONGEST_MS	1000U
 
 /*
+ * The host-to-GuC action that drops what the GuC keeps of the driver
+ * before a sleep.  It is sent over the register path as one word with no
+ * data; after the GuC answers, the driver treats the GuC as reset and
+ * loads it again on the wake.
+ *
+ * Value referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h (XE_GUC_ACTION_CLIENT_SOFT_RESET).
+ */
+#define XE_H2G_DROP_CLIENT_STATE	0x5507U
+
+/*
  * Builds the first word of a power management request: the event and the
  * count of its arguments.
  */
