@@ -33,6 +33,8 @@ struct amd64_table_page {
 	hal_physaddr_t paddr;
 	uint64_t *parent;
 	unsigned parent_index;
+	uintptr_t base;
+	unsigned shift;
 	struct amd64_table_page *next;
 };
 

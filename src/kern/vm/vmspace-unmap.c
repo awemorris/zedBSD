@@ -2048,9 +2048,20 @@ rollback:
 				}
 
 				/* Restores the original protection before releasing the rollback marker. */
-				if (hal_space_map(vm->space,
+				hal_error = hal_space_map(vm->space,
 				    (void *)rollback->address, physical, PAGE_SIZE,
-				    vm_page_effective_prot(rollback)) != HAL_OK)
+				    vm_page_effective_prot(rollback));
+				if (hal_error == HAL_ERR_NOMEM) {
+					/*
+					 * The HAL returned the page table this page
+					 * was mapped through when it was unmapped, and
+					 * memory for a new one is short.  The page stays
+					 * unmapped; its next fault maps it again.
+					 */
+					rollback->flags &= ~VM_MAPPING_PROTECT_REMOVED;
+					continue;
+				}
+				if (hal_error != HAL_OK)
 					HAL_FATAL("VM protection rollback map failed");
 				rollback->flags &= ~VM_MAPPING_PROTECT_REMOVED;
 				rollback->flags |= VM_MAPPING_MAPPED;

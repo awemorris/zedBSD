@@ -151,11 +151,8 @@ struct amd64_device_mapping {
 /* The largest shootdown range invalidated page by page rather than whole. */
 #define AMD64_INVLPG_MAX_PAGES 32U
 
-/* The smallest unmap that frees the page tables it empties: one leaf table's span. */
-#define AMD64_DETACH_MIN_BYTES (512U * PAGE_SIZE)
-
 /* The offset bits inside one leaf table's span, for rounding up to the next span. */
-#define AMD64_LEAF_SPAN_MASK ((uintptr_t)AMD64_DETACH_MIN_BYTES - 1U)
+#define AMD64_LEAF_SPAN_MASK ((uintptr_t)(512U * PAGE_SIZE) - 1U)
 
 /* CR4.PGE: global pages are enabled, and the G bit keeps an entry across CR3 loads. */
 #define AMD64_CR4_PGE ((uint64_t)1U << 7)
@@ -335,15 +332,16 @@ static void space_op_leave(struct amd64_space *space);
 static bool space_lock_enter(struct amd64_space *space);
 static void space_lock_leave(struct amd64_space *space, bool enabled);
 static int valid_user_range(uintptr_t address, size_t size);
-static struct amd64_table_page *allocate_table(struct amd64_space *space, uint64_t *parent, unsigned parent_index);
+static struct amd64_table_page *allocate_table(struct amd64_space *space, uint64_t *parent, unsigned parent_index, uintptr_t base, unsigned shift);
 static void table_count_adjust(uint64_t *owner, int delta);
 static uint64_t *walk_leaf(struct amd64_space *space, uintptr_t address, int create, uint64_t **owner);
 static int table_is_empty(const struct amd64_table_page *page);
-static uint64_t *table_owner_of(struct amd64_space *space, uint64_t *table);
 static void flush_request_range(hal_space_t handle, void *vaddr, size_t size, unsigned global);
 static void flush_tlb_global(void);
 static uint64_t *table_at(uint64_t entry);
-static struct amd64_table_page *detach_empty_tables(struct amd64_space *space);
+static struct amd64_table_page *detach_range_tables(struct amd64_space *space, uintptr_t address, size_t size);
+static unsigned table_count_get(const uint64_t *owner);
+static uint64_t *entry_at_span(struct amd64_space *space, uintptr_t address, unsigned shift);
 static void free_detached_tables(struct amd64_table_page *page);
 static uint64_t leaf_flags(uint32_t attr);
 static void shootdown(hal_space_t handle, void *vaddr, size_t size);
@@ -1500,8 +1498,8 @@ hal_space_map(
 				}
 			}
 
-			/* Disconnects page tables made empty by rollback. */
-			detached = detach_empty_tables(space);
+			/* Disconnects the page tables this request made empty. */
+			detached = detach_range_tables(space, address, size);
 
 			/* Flushes the broadest range required by the rollback. */
 			if (detached != NULL) {
@@ -1722,6 +1720,7 @@ hal_space_unmap(
 	uintptr_t offset;
 	bool enabled;
 	int entered;
+	int emptied;
 
 	/* Resolves the unmap destination and its virtual base. */
 	space = handle;
@@ -1748,6 +1747,7 @@ hal_space_unmap(
 	enabled = space_lock_enter(space);
 
 	/* Clears every reachable leaf in the requested range. */
+	emptied = 0;
 	for (offset = 0; offset < size; offset += PAGE_SIZE) {
 		leaf = walk_leaf(space, address + offset, 0, &owner);
 
@@ -1766,23 +1766,25 @@ hal_space_unmap(
 		if ((*leaf & AMD64_PTE_PRESENT) != 0) {
 			*leaf = 0;
 			table_count_adjust(owner, -1);
+			if (table_count_get(owner) == 0)
+				emptied = 1;
 		}
 	}
 
 	/*
-	 * Disconnects empty tables before acknowledgement while retaining their
-	 * storage until every stale translation and page walk has ended.
+	 * Disconnects the tables this unmap emptied before acknowledgement
+	 * while retaining their storage until every stale translation and
+	 * page walk has ended.
 	 *
-	 * Only an unmap as large as one leaf table's span does so.  A smaller
-	 * one is a page leaving for swap, a copy-on-write replacement or a
-	 * short munmap: the same addresses are usually mapped again soon, and
-	 * a table freed here would have to be allocated again by the fault
-	 * that maps them, when memory is shortest.  An empty table left behind
-	 * is freed by the next large unmap or when the space is destroyed.
+	 * The kernel reserves page-table memory from the bound that a table
+	 * never outlives the mappings beneath it (hal.h, hal_space_unmap()),
+	 * so an emptied table is released here, however small the unmap.  The
+	 * tables are found only when this call emptied one; an unmap that
+	 * leaves every table with a mapping costs no scan.
 	 */
 	detached = NULL;
-	if (size >= AMD64_DETACH_MIN_BYTES)
-		detached = detach_empty_tables(space);
+	if (emptied)
+		detached = detach_range_tables(space, address, size);
 
 	/* Flushes the full space when parent entries were disconnected. */
 	if (detached != NULL) {
@@ -2297,7 +2299,9 @@ static struct amd64_table_page *
 allocate_table(
 	struct amd64_space *space,
 	uint64_t *parent,
-	unsigned parent_index)
+	unsigned parent_index,
+	uintptr_t base,
+	unsigned shift)
 {
 	struct amd64_table_page *page;
 	int status;
@@ -2318,6 +2322,8 @@ allocate_table(
 	hal_memset(amd64_phys_to_direct(page->paddr), 0, PAGE_SIZE);
 	page->parent = parent;
 	page->parent_index = parent_index;
+	page->base = base;
+	page->shift = shift;
 	page->next = space->tables;
 	space->tables = page;
 	(void)__atomic_fetch_add(&page_table_count, 1U, __ATOMIC_RELAXED);
@@ -2379,7 +2385,9 @@ walk_leaf(
 				return NULL;
 
 			/* Allocates the subordinate table required by this level. */
-			page = allocate_table(space, table, index);
+			page = allocate_table(space, table, index,
+			    address & ~(((uintptr_t)1 << shifts[level]) - 1U),
+			    shifts[level]);
 
 			/* Reports allocation failure to the mapping caller. */
 			if (page == NULL)
@@ -2431,33 +2439,6 @@ table_is_empty(
 	return 0;
 }
 
-/* Finds the entry that owns a table, or NULL for the top-level table. */
-static uint64_t *
-table_owner_of(
-	struct amd64_space *space,
-	uint64_t *table)
-{
-	struct amd64_table_page *page;
-	uint64_t physical;
-
-	/* The top-level table is owned by the space, not by an entry. */
-	if (table == space->pml4)
-		return NULL;
-
-	/* Every table is reached through the direct map, so its offset there is its address. */
-	physical = (uint64_t)((uintptr_t)table - (uintptr_t)AMD64_DIRECT_BASE);
-
-	/* Finds the record of the table among the space's tables. */
-	for (page = space->tables; page != NULL; page = page->next) {
-		if ((uint64_t)page->paddr == physical)
-			return &page->parent[page->parent_index];
-	}
-
-	/* An unrecorded table is a broken ownership link. */
-	HAL_FATAL("amd64 page table without an ownership record");
-	return NULL;
-}
-
 /*
  * Converts a present non-leaf entry to the table it names.
  *
@@ -2487,25 +2468,80 @@ table_at(
 	return (uint64_t *)((uintptr_t)AMD64_DIRECT_BASE + (uintptr_t)physical);
 }
 
-/* Detaches every empty table without releasing its storage. */
+/* Reads the present-entry count kept in the entry that owns a table. */
+static unsigned
+table_count_get(
+	const uint64_t *owner)
+{
+	/* The top-level table has no owning entry and no count. */
+	if (owner == NULL)
+		return 0;
+
+	/* Reports the count held in the entry's software bits. */
+	return (unsigned)((*owner & AMD64_PTE_COUNT_MASK) >> AMD64_PTE_COUNT_SHIFT);
+}
+
+/*
+ * Finds the entry that points to the table covering address at the span
+ * of 1 << shift bytes (39: a level-3 table, 30: a directory, 21: a leaf
+ * table), or NULL when a table above it is absent.
+ */
+static uint64_t *
+entry_at_span(
+	struct amd64_space *space,
+	uintptr_t address,
+	unsigned shift)
+{
+	uint64_t *table;
+	uint64_t *entry;
+	unsigned level;
+
+	/* Descends from the top-level table to the entry of the wanted span. */
+	table = space->pml4;
+	for (level = 39;; level -= 9) {
+		entry = &table[(address >> level) & 511U];
+		if (level == shift)
+			return entry;
+
+		/* Reports a missing or large-page path above the wanted entry. */
+		if (!(*entry & AMD64_PTE_PRESENT) || (*entry & AMD64_PTE_LARGE))
+			return NULL;
+		table = table_at(*entry);
+	}
+}
+
+/*
+ * Detaches the tables that hold no present entry and overlap a range,
+ * without releasing their storage.
+ *
+ * The count of present entries is kept in the entry that owns each table,
+ * so a table the range emptied is told from one still in use without
+ * walking its entries.  Tables outside the range are not looked at: a
+ * table is emptied only by a change inside its span.  A table detached
+ * lowers its parent's count, so the parent is looked at again when it
+ * became empty.
+ */
 static struct amd64_table_page *
-detach_empty_tables(
-	struct amd64_space *space)
+detach_range_tables(
+	struct amd64_space *space,
+	uintptr_t address,
+	size_t size)
 {
 	struct amd64_table_page *detached;
 	struct amd64_table_page **link;
 	struct amd64_table_page *page;
-	uint64_t expected;
+	uint64_t *upper;
 	uint64_t parent_entry;
-	int empty;
+	uintptr_t end;
 	int reclaimed;
 
 	/* Starts with an empty detached-table result list. */
 	detached = NULL;
+	end = address + size;
 
 	/*
-	 * Repeats until removing a child no longer makes another table empty.
-	 * Storage remains valid until the caller completes a full shootdown.
+	 * Repeats while a detached table made its parent empty.  Storage
+	 * remains valid until the caller completes a full shootdown.
 	 */
 	do {
 		link = &space->tables;
@@ -2514,31 +2550,39 @@ detach_empty_tables(
 		/* Examines every table still linked to this address space. */
 		while (*link != NULL) {
 			page = *link;
-			expected = (uintptr_t)page->paddr;
 
-			/* Keeps nonempty tables linked in the hardware tree. */
-			empty = table_is_empty(page);
-			if (!empty) {
+			/* Keeps tables outside the range and nonempty tables linked. */
+			if (page->base >= end ||
+			    page->base + ((uintptr_t)1 << page->shift) <= address ||
+			    !table_is_empty(page)) {
 				link = &page->next;
 				continue;
 			}
 
-			/* Reads the software-owned table's parent link. */
-			parent_entry = page->parent[page->parent_index];
-
 			/* Detects a broken software-to-hardware ownership link. */
+			parent_entry = page->parent[page->parent_index];
 			if (!(parent_entry & AMD64_PTE_PRESENT) ||
-			    (parent_entry & AMD64_PTE_ADDR_MASK) != expected) {
+			    (parent_entry & AMD64_PTE_ADDR_MASK) != (uint64_t)page->paddr) {
 				HAL_FATAL("detaching an unlinked amd64 page table");
 			}
 
-			/* Disconnects and transfers the empty table to the result list. */
+			/* Disconnects the empty table from its parent. */
 			page->parent[page->parent_index] = 0;
-			table_count_adjust(table_owner_of(space, page->parent), -1);
+
+			/* Uncounts the table in the entry that owns its parent. */
+			if (page->shift < 39) {
+				upper = entry_at_span(space, page->base, page->shift + 9U);
+				if (upper == NULL)
+					HAL_FATAL("amd64 page table without an owning entry");
+				table_count_adjust(upper, -1);
+				if (table_count_get(upper) == 0)
+					reclaimed = 1;
+			}
+
+			/* Transfers the table to the result list. */
 			*link = page->next;
 			page->next = detached;
 			detached = page;
-			reclaimed = 1;
 		}
 	} while (reclaimed);
 
