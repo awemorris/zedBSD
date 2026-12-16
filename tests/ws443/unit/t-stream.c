@@ -563,6 +563,7 @@ static void
 test_pool(void)
 {
 	struct ace_stream_pool pool;
+	struct drv_ace_io broken;
 	struct ace_stream *play;
 	struct ace_stream *capture;
 	struct ace_stream *again;
@@ -583,6 +584,32 @@ test_pool(void)
 	CHECK_EQ_INT(error, EINVAL);
 	error = ace_stream_pool_init(&pool, &fx.io, GCAP_FIXTURE, NULL);
 	CHECK_EQ_INT(error, EINVAL);
+
+	/* A table that lacks any operation is refused. */
+	for (index = 0; index < 9U; index++) {
+		broken = fx.io;
+		if (index == 0)
+			broken.read8 = NULL;
+		if (index == 1)
+			broken.write8 = NULL;
+		if (index == 2)
+			broken.read16 = NULL;
+		if (index == 3)
+			broken.write16 = NULL;
+		if (index == 4)
+			broken.read32 = NULL;
+		if (index == 5)
+			broken.write32 = NULL;
+		if (index == 6)
+			broken.spin_us = NULL;
+		if (index == 7)
+			broken.sleep_us = NULL;
+		if (index == 8)
+			broken.now_us = NULL;
+		error = ace_stream_pool_init(&pool, &broken, GCAP_FIXTURE,
+					     (struct drv_dma_device *)&dma_device_byte);
+		CHECK_EQ_INT(error, EINVAL);
+	}
 
 	/* A controller with no input stream or no output stream is refused. */
 	error = ace_stream_pool_init(&pool, &fx.io, 0x5000U,
@@ -634,6 +661,11 @@ test_pool(void)
 	CHECK_EQ_U32(capture->index, 0);
 	CHECK_EQ_U32(capture->tag, 1);
 	CHECK_EQ_INT(capture->capture, 1);
+
+	/* A pool that was never initialised is refused. */
+	memset(&pool, 0, sizeof(pool));
+	error = ace_stream_get(&pool, 0, &again);
+	CHECK_EQ_INT(error, EINVAL);
 
 	/* A missing result or pool is refused. */
 	error = ace_stream_get(&fx.pool, 0, NULL);
@@ -700,8 +732,14 @@ test_prepare_trace(void)
 	base = BASE(PLAY_INDEX);
 	CHECK_EQ_U32(base, 0x140);
 
-	/* The stream-number byte has other bits that must survive. */
-	regmodel_poke(&fx.model, base + 2U, 1, 0x0aU);
+	/*
+	 * The stream-number byte has a stale number and other bits that must
+	 * survive, and the control byte has the interrupt enables of an earlier
+	 * prepare that must be cleared.
+	 */
+	regmodel_poke(&fx.model, base + 2U, 1, 0x7aU);
+	regmodel_poke(&fx.model, base, 1, 0x1cU);
+	fx.stream[0].visible = 0x1cU;
 	bus = stream->bdl.device_address;
 	regmodel_trace_clear(&fx.model);
 
@@ -710,7 +748,7 @@ test_prepare_trace(void)
 
 	/* The register sequence is exactly this. */
 	CHECK_EQ_U32(regmodel_trace_count(&fx.model), 21);
-	expect_trace(0, 0, 1, 0x140, 0x00);
+	expect_trace(0, 0, 1, 0x140, 0x1c);
 	expect_trace(1, 1, 1, 0x140, 0x00);
 	expect_trace(2, 0, 1, 0x140, 0x00);
 	expect_trace(3, 1, 1, 0x143, 0x1c);
@@ -722,7 +760,7 @@ test_prepare_trace(void)
 	expect_trace(9, 0, 1, 0x140, 0x00);
 	expect_trace(10, 1, 4, 0x158, 0);
 	expect_trace(11, 1, 4, 0x15c, 0);
-	expect_trace(12, 0, 1, 0x142, 0x0a);
+	expect_trace(12, 0, 1, 0x142, 0x7a);
 	expect_trace(13, 1, 1, 0x142, 0x1a);
 	expect_trace(14, 1, 4, 0x148, 32768);
 	expect_trace(15, 1, 2, 0x152, 0x0011);
@@ -902,6 +940,7 @@ static void
 test_prepare_bad(void)
 {
 	struct ace_stream *stream;
+	struct ace_stream blank;
 	struct drv_dma_buffer ring;
 	const uint8_t *bdl;
 	int error;
@@ -957,6 +996,39 @@ test_prepare_bad(void)
 	/* A missing or untaken stream. */
 	error = ace_stream_prepare(NULL, &fx.ring, FRAGMENT, 8, 0x11, 0);
 	CHECK_EQ_INT(error, EINVAL);
+	CHECK_EQ_U32(regmodel_trace_count(&fx.model), 0);
+
+	/* A stream that has no hardware port, or no list memory. */
+	memset(&blank, 0, sizeof(blank));
+	blank.bdl.address = &blank;
+	blank.bdl.size = 4096;
+	error = ace_stream_prepare(&blank, &fx.ring, FRAGMENT, 8, 0x11, 0);
+	CHECK_EQ_INT(error, EINVAL);
+	blank.bdl.address = NULL;
+	blank.prepared = 1;
+	error = ace_stream_start(&blank);
+	CHECK_EQ_INT(error, EINVAL);
+	blank.prepared = 0;
+	error = ace_stream_start(&blank);
+	CHECK_EQ_INT(error, EINVAL);
+	error = ace_stream_stop(&blank, 0);
+	CHECK_EQ_INT(error, EINVAL);
+	CHECK_EQ_U32(ace_stream_lpib(&blank), 0);
+	blank.io = &fx.io;
+	blank.index = PLAY_INDEX;
+	blank.bdl.size = 4096;
+	error = ace_stream_prepare(&blank, &fx.ring, FRAGMENT, 8, 0x11, 0);
+	CHECK_EQ_INT(error, EINVAL);
+	blank.bdl.address = &blank;
+	blank.bdl.size = 127;
+	error = ace_stream_prepare(&blank, &fx.ring, FRAGMENT, 8, 0x11, 0);
+	CHECK_EQ_INT(error, EINVAL);
+	error = ace_stream_start(&blank);
+	CHECK_EQ_INT(error, EINVAL);
+
+	/* A live word on a stream with no ring reads 0, not a division. */
+	atomic_store_release(&blank.position, ACE_STREAM_POSITION_LIVE | 2U);
+	CHECK_EQ_U32(ace_stream_position(&blank), 0);
 	CHECK_EQ_U32(regmodel_trace_count(&fx.model), 0);
 
 	/* The smallest ring: 2 fragments of 128 bytes. */
@@ -1042,13 +1114,19 @@ test_deadline(
 		CHECK_EQ_INT(ace_stream_start(stream), 0);
 		item->fall_mask = CTL_RUN;
 	} else if (what == DEADLINE_PREPARE_STOP) {
-		/* The run bit is on in the hardware and the word is frozen. */
-		regmodel_poke(&fx.model, item->base, 1, 0x02U);
-		item->visible = 0x02U;
+		/*
+		 * The stream was prepared, then the run bit came on in the
+		 * hardware while the word is frozen.
+		 */
+		CHECK_EQ_INT(prepare_usual(stream, 3), 0);
+		regmodel_poke(&fx.model, item->base, 1, 0x1eU);
+		item->visible = 0x1eU;
 		item->fall_mask = CTL_RUN;
 	} else if (what == DEADLINE_RESET_ENTER) {
+		CHECK_EQ_INT(prepare_usual(stream, 3), 0);
 		item->rise_mask = CTL_SRST;
 	} else {
+		CHECK_EQ_INT(prepare_usual(stream, 3), 0);
 		item->fall_mask = CTL_SRST;
 	}
 	item->delay_us = limit + (late != 0 ? 1U : 0U);
@@ -1186,20 +1264,20 @@ test_ack(void)
 	/* With both streams taken, both are acknowledged in their direction. */
 	capture = take_capture();
 	CHECK(capture != NULL);
-	regmodel_poke(&fx.model, play_sts, 1, 0x14U);
-	regmodel_poke(&fx.model, capture_sts, 1, 0x04U);
+	regmodel_poke(&fx.model, play_sts, 1, 0x04U);
+	regmodel_poke(&fx.model, capture_sts, 1, 0x0cU);
 	regmodel_trace_clear(&fx.model);
 	handled = ace_stream_ack(&fx.pool, 0xffffffffU, &events);
 	CHECK_EQ_U32(handled, 2);
 	CHECK_EQ_U32(events.complete[0], 1);
-	CHECK_EQ_U32(events.error[0], 1);
+	CHECK_EQ_U32(events.error[0], 0);
 	CHECK_EQ_U32(events.complete[1], 1);
-	CHECK_EQ_U32(events.error[1], 0);
+	CHECK_EQ_U32(events.error[1], 1);
 	CHECK_EQ_U32(regmodel_trace_count(&fx.model), 4);
-	expect_trace(0, 0, 1, play_sts, 0x14);
-	expect_trace(1, 1, 1, play_sts, 0x14);
-	expect_trace(2, 0, 1, capture_sts, 0x04);
-	expect_trace(3, 1, 1, capture_sts, 0x04);
+	expect_trace(0, 0, 1, play_sts, 0x04);
+	expect_trace(1, 1, 1, play_sts, 0x04);
+	expect_trace(2, 0, 1, capture_sts, 0x0c);
+	expect_trace(3, 1, 1, capture_sts, 0x0c);
 
 	/* Missing arguments handle nothing. */
 	CHECK_EQ_U32(ace_stream_ack(NULL, 0xffffffffU, &events), 0);
@@ -1230,7 +1308,15 @@ test_lpib_reuse(void)
 	CHECK_EQ_INT(prepare_usual(stream, 4), 0);
 	CHECK_EQ_U32(ace_stream_position(stream), 4U * FRAGMENT);
 	ace_stream_put(&fx.pool, stream);
+	CHECK(fx.pool.stream[0].io == NULL);
+	CHECK_EQ_U32(fx.pool.stream[0].prepared, 0);
 	stream = take_playback();
+	CHECK_EQ_U32(ace_stream_position(stream), 0);
+
+	/* A stream with no ring freezes and stops at 0 whatever the fragment. */
+	ace_stream_freeze(stream, 5);
+	CHECK_EQ_U32(ace_stream_position(stream), 0);
+	CHECK_EQ_INT(ace_stream_stop(stream, 3), 0);
 	CHECK_EQ_U32(ace_stream_position(stream), 0);
 	regmodel_trace_clear(&fx.model);
 	error = ace_stream_start(stream);

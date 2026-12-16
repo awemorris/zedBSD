@@ -105,12 +105,6 @@
 #define STREAM_RESET_HOLD_US 3U
 
 /*
- * The number of streams the interrupt status register has a bit for: one
- * bit for each of the first 30 streams.
- */
-#define STREAM_INDEX_LIMIT 30U
-
-/*
  * The most channels the format value can carry: the field holds the count
  * less one in four bits.
  *
@@ -284,7 +278,10 @@ ace_stream_get(
 		return EBUSY;
 	taken = &pool->stream[direction];
 
-	/* Allocates the descriptor list memory. */
+	/*
+	 * Allocates the descriptor list memory.  The clear leaves the stream
+	 * unprepared with its position frozen at 0, an empty ring.
+	 */
 	kern_memset(taken, 0, sizeof(*taken));
 	error = drv_dma_alloc_coherent(pool->dma,
 				       STREAM_BDL_BYTES,
@@ -308,9 +305,6 @@ ace_stream_get(
 		taken->index = 0;
 	}
 	taken->tag = 1;
-
-	/* Starts the position frozen at the start of an empty ring. */
-	atomic_store_release(&taken->position, 0);
 
 	/* Publishes the stream. */
 	pool->taken[direction] = 1;
@@ -666,7 +660,8 @@ ace_stream_lpib(
 /*
  * Acknowledges the stream status bits of one interrupt.
  *
- * Only the interrupt bits of the streams the pool has taken are looked at.
+ * Only the interrupt bits of the streams the pool has taken are looked at;
+ * their numbers are below 30 because each count is a four-bit field.
  * Each such stream's status is read and the event bits it showed are written
  * back as an 8-bit write, which clears them without touching the control
  * register next to it.
@@ -700,8 +695,6 @@ ace_stream_ack(
 		if (pool->taken[direction] == 0)
 			continue;
 		stream = &pool->stream[direction];
-		if (stream->index >= STREAM_INDEX_LIMIT)
-			continue;
 		if ((intsts & (1U << stream->index)) == 0)
 			continue;
 
