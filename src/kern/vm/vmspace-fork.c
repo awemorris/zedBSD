@@ -601,24 +601,26 @@ fork_batch_map(
 			continue;
 		}
 
-		/* Makes the parent's PTEs of the run read-only and flushes them. */
+		/*
+		 * Claims what the child's tables of the run may take, before
+		 * anything of the run is changed, so that a refusal leaves the
+		 * parent as it was.  The run's own range is what bounds them, not
+		 * the batch's: the batch does not come in address order.
+		 */
 		run_end = fork_run_end(batch, index, count, &run_start, &run_size);
+		run_pages = vm_phys_fork_run_pages(run_start, run_start + run_size);
+		if (vm_phys_take(run_pages, VM_PHYS_FLOOR_KERNEL) != 0) {
+			map_error = ENOMEM;
+			break;
+		}
+
+		/* Makes the parent's PTEs of the run read-only and flushes them. */
 		status = hal_space_prot(source->space,
 					(void *)run_start,
 					run_size,
 					entry->cow_prot);
 		if (status != HAL_OK) {
-			map_error = ENOMEM;
-			break;
-		}
-
-		/*
-		 * Claims what the child's tables of the run may take, before the
-		 * run is mapped.  The run's own range is what bounds them, not
-		 * the batch's: the batch does not come in address order.
-		 */
-		run_pages = vm_phys_fork_run_pages(run_start, run_start + run_size);
-		if (vm_phys_take(run_pages, VM_PHYS_FLOOR_KERNEL) != 0) {
+			vm_phys_cancel(run_pages);
 			map_error = ENOMEM;
 			break;
 		}

@@ -61,6 +61,9 @@ static void (*stub_memstat_hook)(void);
 static unsigned stub_memstat_reads;
 static struct thread *stub_thread;
 static unsigned stub_irq_depth;
+static bool stub_in_interrupt;
+static void **stub_fatal_jump;
+static unsigned stub_fatal_seen;
 static uint64_t stub_pinned;
 static int stub_pin_refuses;
 static unsigned stub_pin_calls;
@@ -80,6 +83,11 @@ hal_fatal(
 	int line,
 	const char *message)
 {
+	/* A stop a test expects comes back to the test. */
+	if (stub_fatal_jump != NULL) {
+		stub_fatal_seen++;
+		__builtin_longjmp(stub_fatal_jump, 1);
+	}
 	printf("FAIL hal_fatal %s:%d: %s\n", file, line, message);
 	fflush(NULL);
 	abort();
@@ -123,6 +131,12 @@ hal_get_memstat(
 	kern_memset(stat, 0, sizeof(*stat));
 	stat->physical_total = RAM_PAGES * PAGE_BYTES;
 	stat->physical_free = reading * PAGE_BYTES;
+}
+
+bool
+kern_in_interrupt(void)
+{
+	return stub_in_interrupt;
 }
 
 struct thread *
@@ -229,6 +243,9 @@ reset(
 	stub_memstat_hook = NULL;
 	stub_memstat_reads = 0;
 	stub_irq_depth = 0;
+	stub_in_interrupt = false;
+	stub_fatal_jump = NULL;
+	stub_fatal_seen = 0;
 	stub_pinned = 0;
 	stub_pin_refuses = 0;
 	stub_pin_calls = 0;
@@ -428,6 +445,19 @@ test_shortage_note(void)
 	CHECK(test_thread.vm_last_shortage.pages == 4);
 	CHECK(test_thread.vm_last_shortage.freed_mark == 15);
 
+	/*
+	 * A refusal inside an interrupt is a refusal, and does not write into
+	 * the thread the interrupt came on.
+	 */
+	stub_in_interrupt = true;
+	CHECK(vm_phys_take(77, VM_PHYS_FLOOR_FRAME) == ENOMEM);
+	CHECK(test_thread.vm_last_shortage.floor == VM_PHYS_FLOOR_KERNEL);
+	CHECK(test_thread.vm_last_shortage.pages == 4);
+	CHECK(test_thread.vm_last_shortage.freed_mark == 15);
+	stub_in_interrupt = false;
+	CHECK(vm_phys_take(77, VM_PHYS_FLOOR_FRAME) == ENOMEM);
+	CHECK(test_thread.vm_last_shortage.pages == 77);
+
 	/* Without a thread (early in the boot) a refusal is still a refusal. */
 	stub_thread = NULL;
 	CHECK(vm_phys_take(4, VM_PHYS_FLOOR_KERNEL) == ENOMEM);
@@ -545,6 +575,56 @@ test_hal_wrappers(void)
 	CHECK(phys_book.inflight == 0);
 }
 
+#ifdef CONFIG_VM_COMMIT_VERIFY
+/* Runs one call that must stop the kernel; reports whether it did. */
+#define EXPECT_FATAL(call)						\
+	({								\
+		void *jump[5];						\
+		unsigned seen_before = stub_fatal_seen;			\
+		stub_fatal_jump = jump;					\
+		if (__builtin_setjmp(jump) == 0) {			\
+			call;						\
+		}							\
+		stub_fatal_jump = NULL;					\
+		stub_irq_depth = 0;					\
+		atomic_store_release(&phys_lock, 0U);			\
+		stub_fatal_seen != seen_before;				\
+	})
+
+/* A debug build stops a settle or a cancel of more than is in flight. */
+static void
+test_inflight_assert(void)
+{
+	reset(100000);
+
+	/* Nothing is in flight: any settle or cancel is beyond it. */
+	CHECK(EXPECT_FATAL(vm_phys_settle(1)));
+	CHECK(EXPECT_FATAL(vm_phys_cancel(1)));
+	CHECK(EXPECT_FATAL(vm_phys_kernel_settle(1)));
+
+	/* A claim ended twice is stopped the second time. */
+	reset(100000);
+	CHECK(vm_phys_take(8, VM_PHYS_FLOOR_KERNEL) == 0);
+	vm_phys_settle(8);
+	CHECK(EXPECT_FATAL(vm_phys_settle(8)));
+	reset(100000);
+	CHECK(vm_phys_take(8, VM_PHYS_FLOOR_KERNEL) == 0);
+	vm_phys_cancel(8);
+	CHECK(EXPECT_FATAL(vm_phys_cancel(8)));
+
+	/* A claim larger than the one made is stopped; an exact one and a partial one are not. */
+	reset(100000);
+	CHECK(vm_phys_take(8, VM_PHYS_FLOOR_KERNEL) == 0);
+	CHECK(EXPECT_FATAL(vm_phys_settle(9)));
+	reset(100000);
+	CHECK(vm_phys_take(8, VM_PHYS_FLOOR_KERNEL) == 0);
+	vm_phys_settle(5);
+	vm_phys_cancel(3);
+	CHECK(phys_book.inflight == 0);
+	CHECK(stub_fatal_seen == 0);
+}
+#endif
+
 int
 main(void)
 {
@@ -559,6 +639,9 @@ main(void)
 	test_kernel_helpers();
 	test_map_pages();
 	test_hal_wrappers();
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	test_inflight_assert();
+#endif
 
 	printf("vm-phys-take-host-test: PASS\n");
 	return 0;

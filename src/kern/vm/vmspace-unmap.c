@@ -2059,15 +2059,14 @@ rollback:
 				 * a valid user range, so a rollback never gets here.  If
 				 * it did, the invariant is broken.
 				 *
-				 * The tables the map may take are claimed first.  When
-				 * the floor refuses them the page is left unmapped,
-				 * and the next fault on it maps it again.
+				 * The tables the map may take are claimed first, so
+				 * that the floor holds for them.  A refusal is the same
+				 * broken invariant as a failed map: the page is left
+				 * unmapped, and nothing would map it as it was.
 				 */
 				if (vm_phys_take(VM_PHYS_MAP_PAGES,
-				    VM_PHYS_FLOOR_KERNEL) != 0) {
-					rollback->flags &= ~VM_MAPPING_PROTECT_REMOVED;
-					continue;
-				}
+				    VM_PHYS_FLOOR_KERNEL) != 0)
+					HAL_FATAL("VM protection rollback claim refused");
 				hal_error = hal_space_map(vm->space,
 				    (void *)rollback->address, physical, PAGE_SIZE,
 				    vm_page_effective_prot(rollback));

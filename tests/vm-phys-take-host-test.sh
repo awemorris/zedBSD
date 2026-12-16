@@ -5,7 +5,8 @@
 #
 # The test includes src/kern/vm/phys.c and vm-commit-logic.c as they are, and
 # include/kern/vm-phys-hal.h is read from the tree.  Built for 64 and 32 bits
-# with every compiler named in CCS (default "clang"), with the sanitizers.
+# with every compiler named in CCS (default "clang"), with the sanitizers, and
+# with and without CONFIG_VM_COMMIT_VERIFY (the debug build).
 #
 # TREE (default: the top of this tree) names the tree the sources, the header
 # and the test are read from; the mutation script points it at a mutated copy.
@@ -25,12 +26,15 @@ echo "work directory: $WORK"
 status=0
 for cc in $CCS; do
 	command -v "$cc" >/dev/null 2>&1 || { echo "$cc: not found, skipped"; continue; }
+	for variant in plain verify; do
 	for bits in -m64 -m32; do
 		inc=$(clang -print-resource-dir)/include
-		tag="$cc$bits"
+		tag="$cc$bits-$variant"
+		def=
+		[ "$variant" = verify ] && def=-DCONFIG_VM_COMMIT_VERIFY=1
 		# shellcheck disable=SC2086
 		if ! "$cc" $bits -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
-		    -isystem "$inc" -DKERN_UAPI_NATIVE -fsanitize=address,undefined \
+		    -isystem "$inc" -DKERN_UAPI_NATIVE $def -fsanitize=address,undefined \
 		    -fno-sanitize-recover=all -ffunction-sections -fdata-sections \
 		    -I"$TREE/include" -I"$ROOT/include" -I"$ROOT/include/libc" -I"$ROOT/src" \
 		    "$TREE/tests/vm-phys-take-host-test.c" -Wl,--gc-sections -o "$WORK/test-$tag" \
@@ -46,5 +50,30 @@ for cc in $CCS; do
 			status=1
 		fi
 	done
+	done
+done
+
+# The pages of a task by machine, read from the header with each machine's
+# own predefined macros: x86_64 23 and 1, arm64 12 and 7, riscv64 12 and 5,
+# any other machine 23 and 1 (24 in all).
+inc=$(clang -print-resource-dir)/include
+for entry in x86_64-unknown-linux-gnu:23:1 aarch64-unknown-linux-gnu:12:7 \
+    riscv64-unknown-linux-gnu:12:5 i686-unknown-linux-gnu:23:1 \
+    riscv32-unknown-linux-gnu:23:1; do
+	target=${entry%%:*}
+	rest=${entry#*:}
+	want_pages=${rest%%:*}
+	want_window=${rest#*:}
+	defs=$(clang --target="$target" -E -dM -ffreestanding -nostdinc -isystem "$inc" \
+	    -DKERN_UAPI_NATIVE -I"$TREE/include" -I"$ROOT/include" -I"$ROOT/include/libc" \
+	    -I"$ROOT/src" "$TREE/include/kern/vm-phys-hal.h" 2>/dev/null)
+	got_pages=$(printf '%s\n' "$defs" | sed -n 's/^#define KERN_THREAD_HAL_PAGES \([0-9]*\)U$/\1/p')
+	got_window=$(printf '%s\n' "$defs" | sed -n 's/^#define KERN_THREAD_HAL_WINDOW_PAGES \([0-9]*\)U$/\1/p')
+	if [ "$got_pages" = "$want_pages" ] && [ "$got_window" = "$want_window" ]; then
+		echo "$target: task pages $got_pages + $got_window PASS"
+	else
+		echo "$target: task pages $got_pages + $got_window, want $want_pages + $want_window FAIL"
+		status=1
+	fi
 done
 exit $status

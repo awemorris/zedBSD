@@ -39,12 +39,29 @@
 #endif
 #define VM_PHYS_MAP_PAGES	(2U * VM_PHYS_PT_LEVELS)
 #define VM_SPACE_HAL_PAGES	2U
+
+/*
+ * The pages of a task by machine: what the HAL takes for the record, the
+ * kernel stack and the state of the processor (KERN_THREAD_HAL_PAGES), and
+ * what the tables of the stack window and the sink of the first stack may
+ * add (KERN_THREAD_HAL_WINDOW_PAGES).  x86_64 takes the areas of the
+ * floating-point state and the signal frames too, a table of the window and
+ * no sink.  arm64 may take three tables of the window and a sink of four
+ * pages; riscv64 one table and a sink of four.  Any other machine is built
+ * but not guaranteed, and takes a default of 24 in all.
+ */
 #if defined(__x86_64__)
 #define KERN_THREAD_HAL_PAGES		23U
 #define KERN_THREAD_HAL_WINDOW_PAGES	1U
-#else
+#elif defined(__aarch64__)
+#define KERN_THREAD_HAL_PAGES		12U
+#define KERN_THREAD_HAL_WINDOW_PAGES	7U
+#elif defined(__riscv) && defined(__LP64__)
 #define KERN_THREAD_HAL_PAGES		12U
 #define KERN_THREAD_HAL_WINDOW_PAGES	5U
+#else
+#define KERN_THREAD_HAL_PAGES		23U
+#define KERN_THREAD_HAL_WINDOW_PAGES	1U
 #endif
 
 /*

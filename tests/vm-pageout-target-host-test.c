@@ -159,6 +159,12 @@ hal_irq_enable(void)
 {
 }
 
+bool
+kern_in_interrupt(void)
+{
+	return false;
+}
+
 struct thread *
 thread_current(void)
 {

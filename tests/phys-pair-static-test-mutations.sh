@@ -7,7 +7,10 @@
 # and vm_phys_kernel_take() under src/kern, makes a copy of the tree's
 # src/kern with that one call replaced by a no-op and runs the check on it;
 # the check must FAIL.  Prints one line per call and the count; exits 1 if
-# any survived.  Not mutated here: the books' own functions (phys.c), the takes
+# any survived.  The three further checks of the test (the direct calls of
+# the HAL, the fork's claim of a run, the floor of a caller inside the
+# metadata lock, the rollback's stop) are mutated one by one after the calls.
+# Not mutated here: the books' own functions (phys.c), the takes
 # that are not before a HAL allocation (the fork's and the mprotect's), and
 # the two notes of one function that cover each other within a window (entry.c,
 # pmem.c); the host tests of those (vm-phys-take, kern-malloc-charge,
@@ -74,6 +77,66 @@ for path, number in targets:
         bad += 1
     else:
         print("%s: KILLED" % label)
-print("%d mutations, %d survived" % (len(targets), bad))
+
+# The mutations of the further checks: (label, file, text found exactly once,
+# replacement).
+EXTRA = [
+    ("direct hal_space_create", "src/kern/vm/vmspace.c",
+     "vm->space = vm_space_create();", "vm->space = hal_space_create();"),
+    ("direct hal_task_create", "src/kern/proc/thread.c",
+     "thread->task = vm_task_create(process->vmspace->space,",
+     "thread->task = hal_task_create(process->vmspace->space,"),
+    ("direct hal_task_fork_current", "src/kern/proc/process.c",
+     "task = vm_task_fork_current(child->vmspace->space, 0);",
+     "task = hal_task_fork_current(child->vmspace->space, 0);"),
+    ("direct hal_space_map in a fault", "src/kern/vm/vmspace-fault.c",
+     "mapped = vm_space_map(vm->space,", "mapped = hal_space_map(vm->space,"),
+    ("a second direct hal_space_map in the fork", "src/kern/vm/vmspace-fork.c",
+     "\t\tstatus = vm_space_map(copy->space,", "\t\tstatus = hal_space_map(copy->space,"),
+    ("fork: the claim of the run is not made", "src/kern/vm/vmspace-fork.c",
+     "vm_phys_take(run_pages, VM_PHYS_FLOOR_KERNEL)", "vm_phys_take(0U, VM_PHYS_FLOOR_KERNEL)"),
+    ("fork: the claim of the run moves after the parent's change",
+     "src/kern/vm/vmspace-fork.c",
+     ("\t\tif (vm_phys_take(run_pages, VM_PHYS_FLOOR_KERNEL) != 0) {\n"
+      "\t\t\tmap_error = ENOMEM;\n\t\t\tbreak;\n\t\t}\n\n"
+      "\t\t/* Makes the parent's PTEs of the run read-only and flushes them. */\n",
+      "\t\t/* Makes the parent's PTEs of the run read-only and flushes them. */\n",
+      "\t\t/* Maps the child's pages of the run now that",
+      "\t\tif (vm_phys_take(run_pages, VM_PHYS_FLOOR_KERNEL) != 0)\n\t\t\tbreak;\n"
+      "\t\t/* Maps the child's pages of the run now that"),
+     None),
+    ("private page: the floor of the kernel is dropped", "src/kern/vm/private-page.c",
+     "\t\tfloor = VM_PHYS_FLOOR_KERNEL;", "\t\tfloor = VM_PHYS_FLOOR_FRAME;"),
+    ("private page: the metadata test is dropped", "src/kern/vm/private-page.c",
+     "\tif (vm_metadata_owned())\n\t\tfloor = VM_PHYS_FLOOR_KERNEL;", ""),
+    ("rollback: a refused claim is forgiven", "src/kern/vm/vmspace-unmap.c",
+     "\t\t\t\t    VM_PHYS_FLOOR_KERNEL) != 0)\n\t\t\t\t\tHAL_FATAL(\"VM protection rollback claim refused\");",
+     "\t\t\t\t    VM_PHYS_FLOOR_KERNEL) != 0)\n\t\t\t\t\tcontinue;"),
+]
+for label, rel, old, new in EXTRA:
+    path = os.path.join(tree, rel)
+    original = open(path, errors="replace").read()
+    pairs = [(old, new)] if new is not None else list(zip(old[0::2], old[1::2]))
+    mutated = original
+    applied = True
+    for was, becomes in pairs:
+        if mutated.count(was) != 1:
+            print("%s: NOT APPLIED (found %d times)" % (label, mutated.count(was)))
+            applied = False
+            break
+        mutated = mutated.replace(was, becomes, 1)
+    if not applied:
+        bad += 1
+        continue
+    open(path, "w").write(mutated)
+    run = subprocess.run(["sh", os.path.join(root, "tests/phys-pair-static-test.sh"), tree],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    open(path, "w").write(original)
+    if run.returncode == 0:
+        print("%s: SURVIVED" % label)
+        bad += 1
+    else:
+        print("%s: KILLED" % label)
+print("%d mutations, %d survived" % (len(targets) + len(EXTRA), bad))
 sys.exit(1 if bad else 0)
 PYEOF

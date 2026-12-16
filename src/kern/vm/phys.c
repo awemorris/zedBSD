@@ -18,6 +18,7 @@
 
 #include "kern/vm-phys.h"
 #include "kern/atomic.h"
+#include "kern/irq.h"
 #include "kern/thread.h"
 #include "kern/vm-commit.h"
 #include "vm-commit-logic.h"
@@ -191,11 +192,21 @@ vm_phys_settle(
 	size_t pages)
 {
 	bool enabled;
+	bool owed;
 
 	/* The pages move from claimed to taken. */
 	enabled = phys_lock_enter();
+	owed = phys_book.inflight >= pages;
 	vm_phys_book_settle(&phys_book, pages);
 	phys_lock_leave(enabled);
+
+	/* A claim ended that was never made, or ended twice, is a mistake in the caller. */
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	if (!owed)
+		HAL_FATAL("physical claim settled beyond what is in flight");
+#else
+	(void)owed;
+#endif
 }
 
 /*
@@ -206,11 +217,21 @@ vm_phys_cancel(
 	size_t pages)
 {
 	bool enabled;
+	bool owed;
 
 	/* The pages go back; nothing was taken. */
 	enabled = phys_lock_enter();
+	owed = phys_book.inflight >= pages;
 	vm_phys_book_cancel(&phys_book, pages);
 	phys_lock_leave(enabled);
+
+	/* A claim ended that was never made, or ended twice, is a mistake in the caller. */
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	if (!owed)
+		HAL_FATAL("physical claim cancelled beyond what is in flight");
+#else
+	(void)owed;
+#endif
 }
 
 /*
@@ -398,6 +419,13 @@ phys_note_shortage(
 	uint64_t freed_mark)
 {
 	struct thread *thread;
+
+	/*
+	 * An interrupt runs on the thread it interrupted, which did not ask
+	 * for this claim: the note is not its own to write.
+	 */
+	if (kern_in_interrupt())
+		return;
 
 	/* Early in the boot there is no thread to note it in. */
 	thread = thread_current();
