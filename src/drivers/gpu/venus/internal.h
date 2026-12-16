@@ -116,6 +116,8 @@ struct venus_transport {
 	unsigned strict_queue;
 	unsigned quiesce;
 	unsigned host_scanout;
+	/* An unmodified host: submitted work completes by the host fence's retire, with no success proof and no quiescence. */
+	unsigned host_jobs;
 	uint32_t features;
 	uint16_t available;
 	uint16_t used;

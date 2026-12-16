@@ -215,8 +215,7 @@ vulkan_wsi_shared_image_create_layout(
 	memset(&external, 0, sizeof(external));
 	external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
 	external.handle_types = VULKAN_EXTERNAL_MEMORY_BLOBFD;
-	if (device->object.context->xml_version == VK_MAKE_VERSION(1, 4, 343) &&
-	    device->object.context->copy_display == VK_FALSE)
+	if (device->object.context->host_scanout != VK_FALSE)
 		external.handle_types = VULKAN_EXTERNAL_MEMORY_OPAQUE;
 
 	/* Another layout than linear rows: the renderer places the optimal image so. */
@@ -257,8 +256,7 @@ vulkan_wsi_shared_image_create_layout(
 	vkGetImageMemoryRequirements((VkDevice)device, *image, &requirements);
 
 	/* A paired Windows host maps native scanout memory for its display. */
-	if (device->object.context->xml_version == VK_MAKE_VERSION(1, 4, 343) &&
-	    device->object.context->copy_display == VK_FALSE) {
+	if (device->object.context->host_scanout != VK_FALSE) {
 		for (type = 0U; type < device->physical->memory.memoryTypeCount; type++) {
 			VkMemoryPropertyFlags flags =
 			    device->physical->memory.memoryTypes[type].propertyFlags;
@@ -294,8 +292,7 @@ selected:
 	/* The shared allocation remains GPU-only even when its chosen heap also permits host access. */
 	memset(&allocate, 0, sizeof(allocate));
 	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-	if (device->object.context->xml_version == VK_MAKE_VERSION(1, 4, 343) &&
-	    device->object.context->copy_display == VK_FALSE) {
+	if (device->object.context->host_scanout != VK_FALSE) {
 		memset(&export, 0, sizeof(export));
 		export.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
 		export.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
@@ -493,8 +490,7 @@ vulkan_wsi_shared_image_import_format(
 	memset(&external, 0, sizeof(external));
 	external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
 	external.handle_types = VULKAN_EXTERNAL_MEMORY_BLOBFD;
-	if (device->object.context->xml_version == VK_MAKE_VERSION(1, 4, 343) &&
-	    device->object.context->copy_display == VK_FALSE)
+	if (device->object.context->host_scanout != VK_FALSE)
 		external.handle_types = VULKAN_EXTERNAL_MEMORY_OPAQUE;
 
 	/* Another layout than linear rows: the renderer places the optimal image as the description says. */
@@ -570,8 +566,7 @@ vulkan_wsi_shared_image_import_format(
 	/* The renderer imports the attached resource without allocating a replacement pixel store. */
 	memset(&allocate, 0, sizeof(allocate));
 	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-	if (device->object.context->xml_version == VK_MAKE_VERSION(1, 4, 343) &&
-	    device->object.context->copy_display == VK_FALSE) {
+	if (device->object.context->host_scanout != VK_FALSE) {
 		memset(&export, 0, sizeof(export));
 		export.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
 		export.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;

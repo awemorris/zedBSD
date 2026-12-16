@@ -1181,6 +1181,13 @@ venus_stop_begin(
 	/* The flag only validates later stop polls; the core already refuses new admission. */
 	atomic_raw_store_release(&session->stopping, 1U);
 
+	/* An unmodified host has no quiescence packet; its private command would be an unknown one, so the stop waits on the descriptor chains alone. */
+	if (controller->transport.quiesce == 0U &&
+	    controller->transport.host_jobs != 0U) {
+		session->quiesced = 1U;
+		return 0;
+	}
+
 	/* The core skips contexts that never reached the GPU, so every remaining stop needs the host-wide proof. */
 	status = drv_venus_transport_quiesce(
 		&controller->transport,
@@ -1213,6 +1220,10 @@ venus_stop_poll(
 		return EINVAL;
 
 	/* Native idle covers raw submissions; CPU0 receipt alone is never an acknowledgement. */
+	if (session->quiesced == 0U &&
+	    controller->transport.quiesce == 0U &&
+	    controller->transport.host_jobs != 0U)
+		session->quiesced = 1U;
 	if (session->quiesced == 0U) {
 		error = drv_venus_transport_quiesce(
 			&controller->transport,

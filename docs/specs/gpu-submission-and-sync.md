@@ -419,10 +419,12 @@ fault operations); `GPU_CAP_JOB_CAPACITY` offers `GPU_JOB_CAPACITY`. The core
 adds `GPU_CAP_JOB_RETIRE` to every job-capable node and `GPU_CAP_JOB_SUBMIT`
 when the driver can run a job's stream at once on the calling thread.
 
-A node can report `GPU_CAP_JOB` and still refuse `GPU_JOB_RESERVE` and
-`GPU_JOB_CAPACITY` with `ENOTSUP`: the venus driver does this when the VM host
-does not promise strict queue completion (`VENDOR_STRICT_QUEUE` in the capability
-set). A program that needs jobs reads that flag first.
+The venus driver's jobs work on every host. With the paired host's strict queue completion
+(`VENDOR_STRICT_QUEUE` in the capability set) a completion proves the work
+succeeded. With an unmodified host (the stock Venus profile of
+`gpu-interface.md`) a completion is the host's retire of the fence and proves
+nothing about success, and the host has no quiescence packet, so the venus
+driver never sends one.
 
 ### 7.1 Life cycle
 

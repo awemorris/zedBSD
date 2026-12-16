@@ -357,10 +357,10 @@ Rules:
 4. A set bit does not promise every guarded request succeeds: a driver may lack
    the operation (a display without a cursor plane fails the cursor requests
    with `EOPNOTSUPP`; read the output's flags). A Venus node (a virtual
-   machine's GPU) reports `JOB` and `JOB_CAPACITY` always, but the job
-   reservation works only when the host's capset reports strict queue
-   completion; otherwise `GPU_JOB_RESERVE` and `GPU_JOB_CAPACITY` fail with
-   `ENOTSUP`.
+   machine's GPU) reports `JOB` and `JOB_CAPACITY` always. Its job
+   reservation works when the host's capset reports strict queue completion
+   (the paired profile) and also on every other host (the stock Venus profile
+   below), where a job completes when the host retires its fence.
 5. libvulkan uses a node for native Vulkan only if it has `CAPSET`, `BLOB`,
    `TRANSFER`, `COMMAND`, `MAPPING`, `JOB` and `JOB_CAPACITY`, and uses
    `NOTIFICATION` for queued submission.
@@ -382,7 +382,7 @@ and read by libvulkan. All words are little-endian 32-bit.
 | Offset | Field | Meaning |
 | ---: | --- | --- |
 | 0 | `wire_version` | Command stream wire format; libvulkan accepts only 1. |
-| 4 | `xml_version` | Vulkan registry version the stream was generated from, `VK_MAKE_VERSION` encoding; libvulkan accepts 1.3.269 (0x0040310d) and 1.4.343 (0x00404157). Native drivers write 1.3.269. |
+| 4 | `xml_version` | Vulkan registry version the stream was generated from, `VK_MAKE_VERSION` encoding; libvulkan accepts 1.3.269 (0x0040310d) or any later one, with no upper bound. Native drivers write 1.3.269. |
 | 8..151 | renderer data | A VM host's renderer data (Venus copies it); zero on native drivers. |
 | 152 | `timelines` | Nonzero if the renderer completes work on timelines; libvulkan rejects 0. |
 | 160 | `vendor_magic` | `0x5a424453` (stored bytes `S D B Z`), present when `bytes` is 168 or 176. |
@@ -391,7 +391,9 @@ and read by libvulkan. All words are little-endian 32-bit.
 | 172 | `native_flags` | Bits below; unknown bits are ignored. |
 
 libvulkan accepts a node only when `bytes` is at least 156, `wire_version` is
-1, `xml_version` is one of the two accepted values and `timelines` is not 0.
+1, `xml_version` is at least 1.3.269 and `timelines` is not 0. An older value
+(1.3.252, upstream 1.0.x) is refused: the library's commands are within the
+1.3.269 set only.
 
 Vendor flags: `OPAQUE` (1) allocations share by an opaque descriptor;
 `STRICT_QUEUE` (2) a native fence completes only when the work succeeded;
@@ -403,6 +405,19 @@ strict queue; 7 and 15 give quiescence; a native Vulkan device needs 7 or 15,
 `bytes` 168 or 176 and the node's `JOB` and `JOB_CAPACITY` bits. Any other value
 (or any other `bytes`) leaves the `BLOB_FD` default and no native device. Every
 native driver reports vendor flags 7.
+
+Stock Venus profile: a record whose `bytes` is 156 or 160, or whose
+`vendor_magic` is absent or not `0x5a424453`, describes an unmodified
+virglrenderer Venus renderer. libvulkan then uses the node for native Vulkan
+under these terms: the `xml_version` is at least 1.3.269; there is no vendor
+word, so the `BLOB_FD` external memory type stays; a job completes when the
+host retires its fence, which is not a proof that the work succeeded;
+there is no quiescence, so stopping a session waits only for the session's
+queued descriptors and does not ask the host to prove its work idle; the
+display is the ordinary copied one (`copy_display`), never the renderer's
+images. The paired profile (vendor flags 7 or 15) keeps its own terms, and
+its `xml_version` 1.4.343 with flags 15 is the only combination that shares
+renderer images with the display.
 
 Native flags: `VIDEO_DECODE_H264` (1), `SYNC_COMMAND` (2, `GPU_COMMAND` runs at
 once on the calling thread, so libvulkan sends commands with it first when the

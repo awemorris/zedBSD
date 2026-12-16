@@ -182,16 +182,37 @@ vulkan_context_open(
 	context->xml_version = vulkan_load_word(capset.data + 4);
 	timelines = vulkan_load_word(capset.data + 152);
 
-	/* The Windows fork accepts the 1.3.269 command subset, but needs copied scanout. */
+	/*
+	 * The wire format must match exactly.  The protocol XML version only
+	 * has to reach the command set this library encodes, as a renderer
+	 * answers any command set no newer than its own; no upper bound.
+	 */
 	if (context->wire_version != 1 ||
-	    (context->xml_version != VULKAN_PROTOCOL_XML_VERSION &&
-	     context->xml_version != VULKAN_WINQ_XML_VERSION) ||
+	    context->xml_version < VULKAN_PROTOCOL_XML_VERSION ||
 	    timelines == 0) {
 		cleanup = vulkan_context_close(context);
 		(void)cleanup;
 		return VK_ERROR_INCOMPATIBLE_DRIVER;
 	}
 	context->copy_display = context->xml_version == VULKAN_WINQ_XML_VERSION;
+
+	/*
+	 * A record without the vendor suffix is an unmodified Venus renderer.
+	 * It completes accepted work by retiring the host fence, which proves
+	 * nothing about success, and it has no quiescence; its display path is
+	 * the ordinary copied one.
+	 */
+	vendor_magic = 0;
+	vendor_flags = 0;
+	if (capset.bytes == VULKAN_VENDOR_CAPSET_BYTES ||
+	    capset.bytes == VULKAN_NATIVE_CAPSET_BYTES) {
+		vendor_magic = vulkan_load_word(capset.data + 160);
+		vendor_flags = vulkan_load_word(capset.data + 164);
+	}
+	if (vendor_magic != VULKAN_VENDOR_CAPSET_MAGIC) {
+		context->stock_venus = VK_TRUE;
+		context->copy_display = VK_TRUE;
+	}
 
 	/*
 	 * An exact vendor suffix identifies the paired renderer's raw OPAQUE support.
@@ -201,8 +222,6 @@ vulkan_context_open(
 	 */
 	if (capset.bytes == VULKAN_VENDOR_CAPSET_BYTES ||
 	    capset.bytes == VULKAN_NATIVE_CAPSET_BYTES) {
-		vendor_magic = vulkan_load_word(capset.data + 160);
-		vendor_flags = vulkan_load_word(capset.data + 164);
 		if (vendor_magic == VULKAN_VENDOR_CAPSET_MAGIC) {
 			/* Only known exact paired contracts may select native OPAQUE allocation sharing. */
 			if (vendor_flags == VULKAN_VENDOR_CAPSET_OPAQUE ||
@@ -225,8 +244,10 @@ vulkan_context_open(
 				context->native_quiescence = VK_TRUE;
 
 			if (context->xml_version == VULKAN_WINQ_XML_VERSION &&
-			    vendor_flags == (VULKAN_VENDOR_CAPSET_OPAQUE | VULKAN_VENDOR_CAPSET_STRICT_QUEUE | VULKAN_VENDOR_CAPSET_QUIESCE | VULKAN_VENDOR_CAPSET_HOST_SCANOUT))
+			    vendor_flags == (VULKAN_VENDOR_CAPSET_OPAQUE | VULKAN_VENDOR_CAPSET_STRICT_QUEUE | VULKAN_VENDOR_CAPSET_QUIESCE | VULKAN_VENDOR_CAPSET_HOST_SCANOUT)) {
 				context->copy_display = VK_FALSE;
+				context->host_scanout = VK_TRUE;
+			}
 		}
 	}
 
@@ -279,6 +300,27 @@ vulkan_context_open(
 
 	/* Succeeded: the caller owns one compatible session with no fixed reply allocation. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Tells whether a session's accepted work is completed by the kernel's job
+ * transport: the paired renderer's strict queue with quiescence, or an
+ * unmodified Venus renderer's fence retire.
+ */
+VkBool32
+vulkan_context_jobs_usable(
+	const struct vulkan_context *context)
+{
+	VkBool32 profile;
+
+	profile = (context->strict_queue != VK_FALSE &&
+		   context->native_quiescence != VK_FALSE) ||
+		  context->stock_venus != VK_FALSE;
+	if (profile == VK_FALSE)
+		return VK_FALSE;
+	if ((context->capabilities & (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)) != (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY))
+		return VK_FALSE;
+	return VK_TRUE;
 }
 
 /*

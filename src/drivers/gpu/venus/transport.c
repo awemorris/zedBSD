@@ -235,8 +235,8 @@ drv_venus_transport_job_reserve(
 	    timeline >= 64U)
 		return EINVAL;
 
-	/* Stock and earlier paired hosts do not promise successful native-fence completion. */
-	if (transport->strict_queue == 0U)
+	/* An unknown profile promises neither successful completion nor the retire of a host fence. */
+	if (transport->strict_queue == 0U && transport->host_jobs == 0U)
 		return ENOTSUP;
 
 	/* Keep independent capacity for the decoder command that can unblock pending GPU work. */
@@ -465,7 +465,7 @@ drv_venus_transport_capacity(
 
 	/* Refused snapshots carry no usable capacity. */
 	*available = 0U;
-	if (transport->strict_queue == 0U)
+	if (transport->strict_queue == 0U && transport->host_jobs == 0U)
 		return ENOTSUP;
 
 	/* The same reserved control fraction constrains actual admission and observation. */
@@ -1922,6 +1922,9 @@ venus_strict_queue_find(
 	transport->strict_queue = 0U;
 	transport->quiesce = 0U;
 	transport->host_scanout = 0U;
+
+	/* Only the exact paired profile proves success; every other host completes jobs by the retire of its fence. */
+	transport->host_jobs = 1U;
 	if (transport->capset_size != VENUS_VENDOR_CAPSET_BYTES &&
 	    transport->capset_size != VENUS_NATIVE_CAPSET_BYTES)
 		return 0;
@@ -1953,6 +1956,7 @@ venus_strict_queue_find(
 	     flags == VENUS_VENDOR_QUIESCE_FLAGS ||
 	     flags == VENUS_VENDOR_HOST_SCANOUT_FLAGS)) {
 		transport->strict_queue = 1U;
+		transport->host_jobs = 0U;
 		if (flags == VENUS_VENDOR_QUIESCE_FLAGS ||
 		    flags == VENUS_VENDOR_HOST_SCANOUT_FLAGS)
 			transport->quiesce = 1U;

@@ -853,10 +853,7 @@ vulkan_instance_recover(
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 	error = vulkan_context_open(fresh, lost->device_path);
-	if (error == VK_SUCCESS &&
-	    (fresh->strict_queue == VK_FALSE ||
-	     fresh->native_quiescence == VK_FALSE ||
-	     (fresh->capabilities & (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)) != (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)))
+	if (error == VK_SUCCESS && vulkan_context_jobs_usable(fresh) == VK_FALSE)
 		error = VK_ERROR_DEVICE_LOST;
 
 	/* The renderer instance and the physical devices again, under the namespace's identities. */
@@ -937,9 +934,7 @@ instance_add_context(
 	}
 
 	/* Excludes an older recognized profile before any native instance or transport storage exists. */
-	if (context->strict_queue == VK_FALSE ||
-	    context->native_quiescence == VK_FALSE ||
-	    (context->capabilities & (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)) != (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)) {
+	if (vulkan_context_jobs_usable(context) == VK_FALSE) {
 		cleanup = vulkan_context_close(context);
 		vulkan_free(&instance->object.allocator, context);
 		if (cleanup != VK_SUCCESS)
