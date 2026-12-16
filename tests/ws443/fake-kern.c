@@ -31,9 +31,9 @@
 
 #include "fake-kern.h"
 
-#define LOCKS_MAX	256U
+#define LOCKS_MAX	2048U
 #define HELD_MAX	16U
-#define BINDS_MAX	64U
+#define BINDS_MAX	256U
 #define FILES_MAX	32U
 #define LOG_MAX		65536U
 
@@ -272,11 +272,13 @@ fake_log_count(
 	const char *at;
 
 	count = 0;
+	pthread_mutex_lock(&state_mutex);
 	at = log_buffer;
 	while ((at = strstr(at, text)) != NULL) {
 		count++;
 		at += strlen(text);
 	}
+	pthread_mutex_unlock(&state_mutex);
 	return count;
 }
 

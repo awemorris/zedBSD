@@ -912,8 +912,15 @@ ace_pci_link_start(
 	/* Powers the link, synchronises it and enables its interrupt. */
 	*stage = "link-power";
 	error = ace_sdwshim_start(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
-	if (error != 0)
+	if (error != 0) {
+		/*
+		 * The start powered the link down again itself, so there is
+		 * nothing for the stop path to undo on the link.
+		 */
+		ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
+
 		return error;
+	}
 
 	/* Starts the manager with the frame of the link. */
 	*stage = "bus-start";
@@ -1592,6 +1599,7 @@ ace_pci_release(
 	struct ace_controller *ctl,
 	const char **reason)
 {
+	unsigned flags;
 	int error;
 
 	/* The worker must be gone before anything it uses is returned. */
@@ -1602,13 +1610,17 @@ ace_pci_release(
 		return error;
 	}
 
-	/* Powers the codec, the link and the controller down. */
+	/*
+	 * Stops the codec's clock and masks the controller's interrupt, so no
+	 * source can raise the handler while it is removed.
+	 */
 	mutex_lock(&ctl->ctl_mutex);
 
-	if ((ace_pci_flags(ctl) & ACE_FLAG_LINK_ON) != 0U)
+	flags = ace_pci_flags(ctl);
+	if ((flags & ACE_FLAG_LINK_ON) != 0U)
 		cs42l43_power_off(&ctl->codec);
-
-	ace_pci_hw_down(ctl);
+	if ((flags & ACE_FLAG_CTRL_UP) != 0U)
+		(void)ace_ctrl_irq_enable(&ctl->io, 0);
 
 	mutex_unlock(&ctl->ctl_mutex);
 
@@ -1628,6 +1640,13 @@ ace_pci_release(
 		drv_pci_device_free_irqs(ctl->pci, &ctl->irq, ctl->irq_count);
 		ctl->irq_count = 0;
 	}
+
+	/* Powers the link down and holds the controller in reset. */
+	mutex_lock(&ctl->ctl_mutex);
+
+	ace_pci_hw_down(ctl);
+
+	mutex_unlock(&ctl->ctl_mutex);
 
 	/* Returns the bus mastering, the window and the enable bits. */
 	if (ctl->bus_master != 0U) {
@@ -1685,12 +1704,18 @@ ace_pci_read8(
 	uint32_t offset)
 {
 	volatile uint8_t *address;
+	uint8_t value;
 
+	/* A bad offset reads as all ones. */
 	address = ace_pci_address(context, offset, 1);
 	if (address == NULL)
 		return 0xFFU;
 
-	return kern_mmio_read8(address);
+	/* Reads the register. */
+	value = kern_mmio_read8(address);
+
+	/* Succeeded: reports what the register holds. */
+	return value;
 }
 
 /* Writes an 8-bit register; a bad offset is dropped. */
@@ -1716,12 +1741,18 @@ ace_pci_read16(
 	uint32_t offset)
 {
 	volatile uint8_t *address;
+	uint16_t value;
 
+	/* A bad offset reads as all ones. */
 	address = ace_pci_address(context, offset, 2);
 	if (address == NULL)
 		return 0xFFFFU;
 
-	return kern_mmio_read16(address);
+	/* Reads the register. */
+	value = kern_mmio_read16(address);
+
+	/* Succeeded: reports what the register holds. */
+	return value;
 }
 
 /* Writes a 16-bit register; a bad offset is dropped. */
@@ -1747,12 +1778,18 @@ ace_pci_read32(
 	uint32_t offset)
 {
 	volatile uint8_t *address;
+	uint32_t value;
 
+	/* A bad offset reads as all ones. */
 	address = ace_pci_address(context, offset, 4);
 	if (address == NULL)
 		return 0xFFFFFFFFU;
 
-	return kern_mmio_read32(address);
+	/* Reads the register. */
+	value = kern_mmio_read32(address);
+
+	/* Succeeded: reports what the register holds. */
+	return value;
 }
 
 /* Writes a 32-bit register; a bad offset is dropped. */
@@ -1808,6 +1845,7 @@ ace_pci_spin_us(
 	uint64_t now;
 	uint64_t frequency;
 	uint64_t ticks;
+	int available;
 
 	(void)context;
 
@@ -1816,7 +1854,8 @@ ace_pci_spin_us(
 		microseconds = ACE_IO_SPIN_MAX_US;
 
 	/* Without a counter the best is a short sleep. */
-	if (!kern_rtc_read_counter(&start, &frequency) || frequency == 0U) {
+	available = kern_rtc_read_counter(&start, &frequency);
+	if (!available || frequency == 0U) {
 		kern_usleep_range(microseconds, microseconds);
 
 		return;
@@ -1826,7 +1865,8 @@ ace_pci_spin_us(
 
 	/* Reads the counter until the wanted number of ticks has passed. */
 	do {
-		if (!kern_rtc_read_counter(&now, &frequency))
+		available = kern_rtc_read_counter(&now, &frequency);
+		if (!available)
 			return;
 	} while (now - start < ticks);
 }
@@ -1849,13 +1889,24 @@ ace_pci_now_us(
 {
 	uint64_t counter;
 	uint64_t frequency;
+	uint64_t ticks;
+	uint64_t now;
+	int available;
 
 	(void)context;
 
 	/* Falls back to the tick clock when the counter is unavailable. */
-	if (!kern_rtc_read_counter(&counter, &frequency) || frequency == 0U)
-		return (uint64_t)kern_ticks_to_ms(clock_ticks()) * 1000U;
+	available = kern_rtc_read_counter(&counter, &frequency);
+	if (!available || frequency == 0U) {
+		ticks = clock_ticks();
+		now = (uint64_t)kern_ticks_to_ms(ticks) * 1000U;
+
+		return now;
+	}
 
 	/* Splits the division so the product does not overflow. */
-	return (counter / frequency) * 1000000U + ((counter % frequency) * 1000000U) / frequency;
+	now = (counter / frequency) * 1000000U + ((counter % frequency) * 1000000U) / frequency;
+
+	/* Succeeded: reports the time. */
+	return now;
 }

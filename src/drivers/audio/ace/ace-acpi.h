@@ -47,9 +47,6 @@
  */
 #define ACE_ACPI_CLOCKS_MAX 4U
 
-/* The value of a quirk mask the firmware did not give. */
-#define ACE_ACPI_QUIRK_UNKNOWN 0xFFFFFFFFU
-
 /*
  * The properties of one SoundWire link that the hardware modules need.
  *

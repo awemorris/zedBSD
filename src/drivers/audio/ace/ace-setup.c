@@ -227,6 +227,7 @@ ace_setup_quiesce(
 {
 	uint64_t deadline;
 	uint64_t observed;
+	uint64_t now;
 	unsigned long irq_flags;
 	int error;
 
@@ -260,7 +261,8 @@ ace_setup_quiesce(
 		}
 
 		/* The worker did not answer in time. */
-		if (clock_ticks() >= deadline) {
+		now = clock_ticks();
+		if (now >= deadline) {
 			error = EBUSY;
 			break;
 		}
@@ -829,6 +831,7 @@ setup_restart(
 	const char *stage;
 	unsigned attempt;
 	unsigned hint;
+	enum ace_setup_job follow;
 	int cancelled;
 	int error;
 
@@ -867,8 +870,11 @@ setup_restart(
 		kern_logf("ace: restart attempt %u: %d\n", attempt + 1U, error);
 
 		/* The hardware is up: the job the resume asked for follows. */
-		if (error == 0)
-			return setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, hint, &action);
+		if (error == 0) {
+			follow = setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, hint, &action);
+
+			return follow;
+		}
 
 		/*
 		 * Stops the hardware again and counts the failure; the third

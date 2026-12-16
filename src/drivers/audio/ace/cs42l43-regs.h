@@ -26,6 +26,8 @@
 #ifndef CS42L43_REGS_H
 #define CS42L43_REGS_H
 
+#include <stdint.h>
+
 /* The identification registers. */
 #define CS42L43_REG_DEVID		0x00003000U
 #define CS42L43_REG_REVID		0x00003004U

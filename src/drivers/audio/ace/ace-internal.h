@@ -321,6 +321,9 @@ extern void ace_test_waitq_bind(struct wait_queue *queue, void *lock) __attribut
 		}							\
 	} while (0)
 
+/* The value of a quirk mask the firmware did not give. */
+#define ACE_ACPI_QUIRK_UNKNOWN 0xFFFFFFFFU
+
 /*
  * The hardware steps the worker and the power entry points share.  They are
  * defined with the PCI entry.

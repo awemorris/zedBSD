@@ -137,4 +137,114 @@ const struct fake_pci_config_access *
 fake_pci_config_at(
 	size_t index);
 
+/*
+ * A fake PCI function with the calls the driver's attach and detach use.
+ *
+ * The test fills the identity and the BARs, and the fake keeps what the
+ * driver acquired so a test can tell whether everything was given back.  The
+ * mapped BAR0 is a block of memory whose accesses go to the handler the test
+ * installs with fake_mmio_set (kern_mmio_read8 and the others dispatch to
+ * it).  The fallible calls (save_enable_state, enable_memory, bar,
+ * claim_bar, map_bar, set_bus_master, set_dma_bits, allocate_irqs and
+ * establish_irq) are counted together; fake_pci_fail_nth makes the nth
+ * counted call fail.
+ */
+#define FAKE_PCI_BARS 6U
+
+struct drv_pci_device {
+	uint16_t vendor;
+	uint16_t product;
+	uint32_t class_code;
+	struct drv_pci_address address;
+	struct drv_pci_bar bars[FAKE_PCI_BARS];
+	void *driver_data;
+
+	/* What the driver holds now. */
+	unsigned enable_saved;
+	unsigned memory_enabled;
+	unsigned claimed[FAKE_PCI_BARS];
+	unsigned mapped;
+	unsigned bus_master;
+	unsigned dma_bits;
+	unsigned irq_allocated;
+	unsigned irq_established;
+	drv_pci_irq_handler_t irq_handler;
+	void *irq_argument;
+	void *map_base;
+};
+
+/*
+ * Makes the function an Intel audio controller of Lunar Lake with a memory
+ * BAR0 of the given size (BAR4 absent).
+ */
+void
+fake_pci_device_init(
+	struct drv_pci_device *device,
+	uint64_t bar0_size);
+
+/*
+ * Counts what the driver still holds: the saved enable state, the memory
+ * enable, claimed BARs, mappings, bus mastering, allocated and established
+ * interrupts.  0 means everything was given back.
+ */
+unsigned
+fake_pci_device_held(
+	const struct drv_pci_device *device);
+
+/*
+ * Makes the nth next counted call fail with the error (1 is the next one);
+ * an nth of 0 turns it off.  fake_pci_calls reports how many counted calls
+ * have been made since the last fake_pci_reset.
+ */
+void
+fake_pci_fail_nth(
+	unsigned nth,
+	int error);
+
+unsigned
+fake_pci_calls(void);
+
+/*
+ * Makes the next count calls of drv_pci_device_disestablish_irq_checked
+ * return EBUSY without removing the handler.
+ */
+void
+fake_pci_busy_disestablish(
+	unsigned count);
+
+/*
+ * Installs a function called at the start of every
+ * drv_pci_device_disestablish_irq_checked, so a test can look at the state of
+ * the hardware and the threads at that moment.  NULL removes it.
+ */
+void
+fake_pci_set_disestablish_hook(
+	void (*hook)(void *context),
+	void *context);
+
+/*
+ * Calls the established interrupt handler once, as the interrupt would.
+ * Returns the handler's value, or 0 when none is established.
+ */
+int
+fake_pci_irq_fire(
+	struct drv_pci_device *device);
+
+/*
+ * The register access of the mapped BAR0.  The handler gets the width, the
+ * offset from the start of the mapping and, for a write, the value; for a
+ * read it returns the value.
+ */
+typedef uint32_t (*fake_mmio_handler_t)(
+	void *context,
+	int write,
+	unsigned width,
+	uint32_t offset,
+	uint32_t value);
+
+void
+fake_mmio_set(
+	fake_mmio_handler_t handler,
+	void *context);
+
 #endif

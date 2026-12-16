@@ -22,6 +22,7 @@
 
 #include "ace-acpi.h"
 #include "ace-dsd.h"
+#include "ace-internal.h"
 
 #include "acpimodel.h"
 #include "check.h"
@@ -459,6 +460,11 @@ test_read_machine(void)
 	CHECK_EQ_U32(config.manager_list, 0xF);
 	CHECK_EQ_U32(config.master_count, 4);
 
+	/* The quirk masks of links 1 to 3 are the firmware's 2, read for the log only. */
+	CHECK_EQ_U32(config.other_quirk[0], 2);
+	CHECK_EQ_U32(config.other_quirk[1], 2);
+	CHECK_EQ_U32(config.other_quirk[2], 2);
+
 	/* Link 0: the properties the firmware gives, and no others. */
 	CHECK_EQ_U32(config.link0.present,
 		     ACE_ACPI_LINK_HAS_IP_CLOCK | ACE_ACPI_LINK_HAS_QUIRKS |
@@ -631,6 +637,11 @@ test_vanished(void)
 	CHECK_EQ_INT(read_machine(&config), 0);
 	CHECK_EQ_U32(config.manager_list, 0x3);
 	CHECK_EQ_U32(config.master_count, 2);
+
+	/* Links without a description of their own have no known quirk mask. */
+	CHECK_EQ_U32(config.other_quirk[0], ACE_ACPI_QUIRK_UNKNOWN);
+	CHECK_EQ_U32(config.other_quirk[1], ACE_ACPI_QUIRK_UNKNOWN);
+	CHECK_EQ_U32(config.other_quirk[2], ACE_ACPI_QUIRK_UNKNOWN);
 	CHECK_EQ_U32(config.link0.ip_clock_hz, 0x2000);
 	CHECK_EQ_U32(acpimodel_walks(), 2 + 1);
 	CHECK_EQ_U64(config.peripheral_adr, 0);

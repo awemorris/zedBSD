@@ -19,6 +19,7 @@
 
 #include "ace-acpi.h"
 #include "ace-dsd.h"
+#include "ace-internal.h"
 
 /* The most devices one namespace walk keeps as candidates. */
 #define ACPI_CANDIDATES_MAX 8U
