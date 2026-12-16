@@ -15,6 +15,7 @@
 
 #include "cs42l43-regs.h"
 #include "cs42l43-regs-in.h"
+#include "cs42l43-regs-spk.h"
 #include "cs42l43-seq.h"
 
 /* The number of the percentages above 0 the volume table covers. */
@@ -85,12 +86,13 @@ static const struct sdw_seq_step cs42l43_both_table[] = {
 /*
  * The serial port toward the speaker amplifiers, set up while it is off and
  * then turned on: the frame clock first, then the bit clock, then the two
- * transmit channels.
+ * transmit channels and the two receive channels (the part of the sound for
+ * the tweeters comes back on those).
  *
  * Value(s) referenced: Linux 7.1 sound/soc/codecs/cs42l43.c
  * (cs42l43_asp_set_fmt and cs42l43_asp_hw_params for a provider in I2S
  * format with 4 slots of 16 bits at 48 kHz, and the power sequence of the
- * FSYNC, BCLK and ASPTX widgets) and Linux 7.1 sound/soc/sdw_utils/
+ * FSYNC, BCLK, ASPTX and ASPRX widgets) and Linux 7.1 sound/soc/sdw_utils/
  * soc_sdw_bridge_cs35l56.c (the format and the slots).
  */
 static const struct sdw_seq_step cs42l43_asp_table[] = {
@@ -103,9 +105,12 @@ static const struct sdw_seq_step cs42l43_asp_table[] = {
 	{ CS42L43_REG_ASP_FSYNC_CTRL4, CS42L43_ASP_FRAME_BCLKS << CS42L43_ASP_BCLKS_SHIFT, 0 },
 	{ CS42L43_REG_ASP_TX_CH1_CTRL, CS42L43_ASP_TX_CH1_VALUE, 0 },
 	{ CS42L43_REG_ASP_TX_CH2_CTRL, CS42L43_ASP_TX_CH2_VALUE, 0 },
+	{ CS42L43_REG_ASP_RX_CH1_CTRL, CS42L43_ASP_RX_CH1_VALUE, 0 },
+	{ CS42L43_REG_ASP_RX_CH2_CTRL, CS42L43_ASP_RX_CH2_VALUE, 0 },
 	{ CS42L43_REG_ASP_CTRL, CS42L43_ASP_CTRL_I2S | CS42L43_ASP_FSYNC_EN, 0 },
 	{ CS42L43_REG_ASP_CTRL, CS42L43_ASP_CTRL_I2S | CS42L43_ASP_FSYNC_EN | CS42L43_ASP_BCLK_EN, 0 },
-	{ CS42L43_REG_ASP_TX_EN, CS42L43_ASP_TX_BOTH, 0 }
+	{ CS42L43_REG_ASP_TX_EN, CS42L43_ASP_TX_BOTH, 0 },
+	{ CS42L43_REG_ASP_RX_EN, CS42L43_ASP_RX_BOTH, 0 }
 };
 
 /*

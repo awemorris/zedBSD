@@ -85,6 +85,9 @@
 #define A_B2_HALO	0x02803D20U
 #define A_B2_PM		0x02804678U
 
+/* The source of the tweeter part of the sound, the first transmit output of the signal processor. */
+#define SRC_DSP1TX1	0x00000032U
+
 #define CMD_RESET	0x02000007U
 #define CMD_PING	0x0A000000U
 #define CMD_PREVENT	0x02000003U
@@ -497,7 +500,8 @@ static const struct want asp_part[] = {
 	WR(A_ASP_EN1, 0), WR(A_ASP_CTL1, 0x21), WR(A_ASP_CTL2, 0x10100244U),
 	WR(A_ASP_CTL3, 0x3), WR(A_ASP_FR1, 0x3F3F0100U), WR(A_ASP_FR5, 0x003F0100U),
 	WR(A_ASP_DAT1, 0x18), WR(A_ASP_DAT5, 0x10),
-	WR(A_ASP_TX1, 0), WR(A_ASP_TX2, 0), WR(A_ASP_TX3, 0), WR(A_ASP_TX4, 0)
+	WR(A_ASP_TX1, 0), WR(A_ASP_TX2, 0), WR(A_ASP_TX3, 0), WR(A_ASP_TX4, 0),
+	WR(A_ASP_TX1, SRC_DSP1TX1)
 };
 
 /* The whole of a start. */
@@ -1057,7 +1061,10 @@ test_start_patch(void)
 	CHECK_EQ_U32(reg_of(0, A_ASP_FR5), 0x003F0100U);
 	CHECK_EQ_U32(reg_of(0, A_ASP_DAT1), 0x18);
 	CHECK_EQ_U32(reg_of(0, A_ASP_DAT5), 0x10);
-	CHECK_EQ_U32(reg_of(0, A_ASP_TX1), 0);
+	CHECK_EQ_U32(reg_of(0, A_ASP_TX1), SRC_DSP1TX1);
+	CHECK_EQ_U32(reg_of(0, A_ASP_TX2), 0);
+	CHECK_EQ_U32(reg_of(0, A_ASP_TX3), 0);
+	CHECK_EQ_U32(reg_of(0, A_ASP_TX4), 0);
 	CHECK_EQ_U32(reg_of(0, A_ASP_EN1), 0);
 
 	/* The reset was one write after the other with no other frame between them. */
@@ -1124,6 +1131,14 @@ test_start_two_amps(void)
 	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 after reset fw 0x10203 missing 1 secured yes state starting\n"), 1);
 	for (index = first; index < spi.access_count; index++)
 		CHECK_EQ_INT(spi.accesses[index].amp, 1);
+
+	/* The left amplifier sends the tweeter part on the first channel, the right one on the second. */
+	CHECK_EQ_U32(reg_of(0, A_ASP_TX1), SRC_DSP1TX1);
+	CHECK_EQ_U32(reg_of(0, A_ASP_TX2), 0);
+	CHECK_EQ_U32(reg_of(1, A_ASP_TX1), 0);
+	CHECK_EQ_U32(reg_of(1, A_ASP_TX2), SRC_DSP1TX1);
+	CHECK_EQ_U32(reg_of(1, A_ASP_TX3), 0);
+	CHECK_EQ_U32(reg_of(1, A_ASP_TX4), 0);
 	world_free();
 }
 
@@ -1723,7 +1738,7 @@ test_play_pause(void)
 {
 	static const struct want trace_3[] = { WR(A_VOLUME, 0xFE00U) };
 	static const struct want trace_4[] = {
-		WR(A_VOLUME, 0xFE00U), WR(A_ASP_EN1, 0x30000U), WR(A_MBOX_1, CMD_PLAY),
+		WR(A_VOLUME, 0xFE00U), WR(A_ASP_EN1, 0x30001U), WR(A_MBOX_1, CMD_PLAY),
 		POLL(A_PS)
 	};
 	static const struct want trace_5[] = {
@@ -1770,7 +1785,7 @@ test_play_pause(void)
 	TRACE_END(pos);
 	CHECK_EQ_INT(amp[0].state, CS35L56_PLAYING);
 	CHECK_EQ_U32(spi.chip[0].plays, 1);
-	CHECK_EQ_U32(reg_of(0, A_ASP_EN1), 0x30000U);
+	CHECK_EQ_U32(reg_of(0, A_ASP_EN1), 0x30001U);
 	CHECK_EQ_U32(reg_of(0, A_PS), 0);
 	/* The wait took the time the firmware needed, not a fixed time: 2 ms and a poll step. */
 	CHECK(spi.accesses[spi.access_count - 1U].time_us - spi.accesses[first + 2U].time_us >= 2000U);
@@ -1799,6 +1814,31 @@ test_play_pause(void)
 	CHECK_EQ_INT(do_play(0), 0);
 	CHECK_EQ_U32(spi.accesses[first].address, A_VOLUME);
 	CHECK_EQ_U32(spi.accesses[first].value, 0xFB00U);
+	world_free();
+}
+
+/* The left amplifier enables the first transmit channel, the right one the second. */
+static void
+test_play_channels(void)
+{
+	struct ampspi_amp_config first_config;
+	struct ampspi_amp_config second_config;
+
+	first_config = config_reinit(1);
+	second_config = config_reinit(1);
+	world(&first_config, &second_config);
+	make_ready(0);
+	make_ready(1);
+	CHECK_EQ_INT(do_play(0), 0);
+	CHECK_EQ_INT(do_play(1), 0);
+	CHECK_EQ_U32(reg_of(0, A_ASP_EN1), 0x30001U);
+	CHECK_EQ_U32(reg_of(1, A_ASP_EN1), 0x30002U);
+	CHECK_EQ_U32(reg_of(0, A_ASP_TX1), SRC_DSP1TX1);
+	CHECK_EQ_U32(reg_of(1, A_ASP_TX2), SRC_DSP1TX1);
+	CHECK_EQ_INT(do_pause(0), 0);
+	CHECK_EQ_INT(do_pause(1), 0);
+	CHECK_EQ_U32(reg_of(0, A_ASP_EN1), 0);
+	CHECK_EQ_U32(reg_of(1, A_ASP_EN1), 0);
 	world_free();
 }
 
@@ -2138,6 +2178,7 @@ static const struct {
 	{ "apply-cancel-between-transfers", test_apply_cancel_between_transfers },
 	{ "apply-cancel-in-poll", test_apply_cancel_in_poll },
 	{ "play-pause", test_play_pause },
+	{ "play-channels", test_play_channels },
 	{ "volume-before-ready", test_volume_before_ready },
 	{ "play-refused", test_play_refused },
 	{ "play-timeout", test_play_timeout },

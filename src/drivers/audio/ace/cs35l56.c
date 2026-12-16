@@ -37,6 +37,7 @@
 
 #include "ace-internal.h"
 #include "cs35l56-regs.h"
+#include "cs35l56-regs-tx.h"
 #include "cs35l56-wmfw.h"
 #include "cs35l56.h"
 
@@ -152,6 +153,8 @@ static int amp_soft_reset(struct cs35l56 *amp, const struct ace_cancel *cancel);
 static int amp_after_reset(struct cs35l56 *amp, const struct ace_cancel *cancel);
 static int amp_write_irq_masks(struct cs35l56 *amp);
 static int amp_write_table(struct cs35l56 *amp, const struct amp_register_value *table, unsigned count);
+static int amp_asp_setup(struct cs35l56 *amp);
+static uint32_t amp_asp_tx_enable(const struct cs35l56 *amp);
 static int amp_read_protection(struct cs35l56 *amp, unsigned *fw_missing, uint32_t *fw_ver);
 static int amp_download_write(struct amp_download *download, uint32_t address, const uint8_t *data, size_t length);
 static int amp_visit_region(void *arg, uint32_t address, const uint8_t *data, size_t length);
@@ -389,7 +392,7 @@ cs35l56_start(
 		  identity.secured != 0U ? "yes" : "no", amp_state_name(amp->state));
 
 	/* Sets the serial port up for this wiring. */
-	error = amp_write_table(amp, amp_asp_table, sizeof(amp_asp_table) / sizeof(amp_asp_table[0]));
+	error = amp_asp_setup(amp);
 	if (error != 0)
 		return amp_fail(amp, error);
 
@@ -557,8 +560,7 @@ cs35l56_fw_apply(
 		if (error != 0)
 			goto out;
 
-		error = amp_write_table(amp, amp_asp_table,
-					sizeof(amp_asp_table) / sizeof(amp_asp_table[0]));
+		error = amp_asp_setup(amp);
 		if (error != 0)
 			goto out;
 
@@ -608,9 +610,9 @@ out:
 /*
  * Starts playback.
  *
- * The level is written first, then the serial port's receive channels are
- * enabled and the firmware is told to play.  The firmware has started when
- * its power state is 0.
+ * The level is written first, then the serial port's receive channels and the
+ * transmit channel of this amplifier are enabled and the firmware is told to
+ * play.  The firmware has started when its power state is 0.
  */
 int
 cs35l56_play(
@@ -640,8 +642,8 @@ cs35l56_play(
 	if (error != 0)
 		return error;
 
-	/* Enables the two receive channels and tells the firmware to play, without waiting for the answer. */
-	error = amp_write(amp, CS35L56_REG_ASP1_ENABLES1, CS35L56_ASP1_RX_ENABLES);
+	/* Enables the two receive channels and the transmit channel and tells the firmware to play, without waiting for the answer. */
+	error = amp_write(amp, CS35L56_REG_ASP1_ENABLES1, CS35L56_ASP1_RX_ENABLES | amp_asp_tx_enable(amp));
 	if (error != 0)
 		return error;
 
@@ -1461,6 +1463,50 @@ amp_write_table(
 
 	/* Succeeded: every register was written. */
 	return 0;
+}
+
+/*
+ * Sets the serial port up for this wiring: the table of its registers, then
+ * the source of the transmit channel this amplifier uses, the first channel
+ * for the left amplifier and the second for the right one.  The channel the
+ * amplifier does not use keeps no source.
+ */
+static int
+amp_asp_setup(
+	struct cs35l56 *amp)
+{
+	uint32_t address;
+	int error;
+
+	error = amp_write_table(amp, amp_asp_table, sizeof(amp_asp_table) / sizeof(amp_asp_table[0]));
+	if (error != 0)
+		return error;
+
+	/* The left amplifier is the one whose firmware file names the left side. */
+	address = CS35L56_REG_ASP1TX1_INPUT;
+	if (amp->index != 0U)
+		address = CS35L56_REG_ASP1TX2_INPUT;
+
+	error = amp_write(amp, address, CS35L56_INPUT_SRC_DSP1TX1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the serial port is set up. */
+	return 0;
+}
+
+/*
+ * Tells which transmit channel of the serial port this amplifier enables.
+ */
+static uint32_t
+amp_asp_tx_enable(
+	const struct cs35l56 *amp)
+{
+	/* The left amplifier sends on the first channel, the right one on the second. */
+	if (amp->index != 0U)
+		return CS35L56_ASP1_TX2_ENABLE;
+
+	return CS35L56_ASP1_TX1_ENABLE;
 }
 
 /*
