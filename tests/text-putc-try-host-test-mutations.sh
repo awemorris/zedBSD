@@ -178,7 +178,7 @@ mutate_lock M7 's/skip = __atomic_load_n\(&text_try_skip, __ATOMIC_RELAXED\);/sk
 # M8: a lock this CPU holds is reported as another CPU's.
 mutate_lock M8 's/return TEXT_TRY_SELF;/return 0;/'
 # M9: the wait does not pause.
-mutate_lock M9 's/\t\thal_atomic_relax\(\);\n//'
+mutate_lock M9 's/\t\tatomic_spin_hint\(\);\n//'
 # M10, M11: the limit is a hundred thousand tries, or one.
 mutate_limit M10 100000
 mutate_limit M11 1

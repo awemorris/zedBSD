@@ -43,7 +43,7 @@
 
 /* Counts the pauses of the wait. */
 static unsigned relax_calls;
-#define hal_atomic_relax()	(relax_calls++)
+#define atomic_spin_hint()	(relax_calls++)
 
 typedef struct { volatile unsigned value; } atomic_uint_t;
 

@@ -1219,7 +1219,7 @@ text_try_lock(
 		}
 
 		/* Lets the holder's release be seen on the next try. */
-		hal_atomic_relax();
+		atomic_spin_hint();
 	}
 
 	/* Another CPU keeps the lock: the rest of the line is left off the screen. */
