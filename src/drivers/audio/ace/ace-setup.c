@@ -38,6 +38,17 @@
  */
 #define ACE_SETUP_POLL_MS	10U
 
+/*
+ * How long the set-up waits for the root file system when the codec needs its
+ * patch file, the largest patch file it reads, and where the file is.
+ */
+#define ACE_SETUP_ROOT_MS	30000U
+#define ACE_SETUP_PATCH_MAX	0x100000U
+#define ACE_SETUP_PATCH_PATH	"/lib/firmware/cs42l43.bin"
+
+/* The volume a stream starts with, in percent. */
+#define ACE_SETUP_VOLUME_DEFAULT 100U
+
 /* How many failed restarts end in BROKEN. */
 #define ACE_SETUP_RESTART_MAX	3U
 
@@ -62,6 +73,9 @@ static void setup_run_job(struct ace_controller *ctl, enum ace_setup_job job, un
 static void setup_job(struct ace_controller *ctl, unsigned bus_reset, const struct ace_cancel *cancel);
 static void setup_fail(struct ace_controller *ctl, const char *stage, int error);
 static void setup_amps_probe(struct ace_controller *ctl);
+static int setup_boot(struct ace_controller *ctl, const struct ace_cancel *cancel);
+static int setup_streams(struct ace_controller *ctl);
+static int setup_publish(struct ace_controller *ctl);
 static int setup_bus_reset(struct ace_controller *ctl);
 static enum ace_setup_job setup_restart(struct ace_controller *ctl, const struct ace_cancel *cancel);
 static void setup_recover(struct ace_controller *ctl);
@@ -195,6 +209,9 @@ ace_setup_run(
 
 	/* Serves the link interrupt, from its request or from the poll. */
 	served |= setup_events(ctl);
+
+	/* Brings the route in line with what the controller can serve now. */
+	(void)ace_audio_route_update(ctl, &cancel);
 
 	/* Gives the link interrupt back after serving it. */
 	if (served != 0U)
@@ -333,8 +350,6 @@ ace_setup_set_state(
 
 /*
  * Waits until prepare or start may proceed.
- *
- * The function has no implementation yet and does nothing.
  */
 int
 ace_setup_wait_ready(
@@ -343,13 +358,96 @@ ace_setup_wait_ready(
 	enum ace_ready_op op,
 	unsigned timeout_ms)
 {
-	(void)ctl;
-	(void)capture;
-	(void)op;
-	(void)timeout_ms;
+	enum ace_stream_state stream_state;
+	enum ace_ctl_state seen_state;
+	unsigned seen_markers;
+	unsigned markers;
+	unsigned direction;
+	unsigned waited;
+	uint64_t observed;
+	uint64_t started;
+	uint64_t deadline;
+	uint64_t now;
+	int verdict;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	ACE_ASSERT_HELD(&ctl->ctl_mutex);
+
+	/* The first evaluation starts the deadline; the wait has not begun. */
+	started = clock_ticks();
+	deadline = started + kern_ms_to_ticks(timeout_ms);
+	seen_state = ctl->state;
+	seen_markers = ace_pci_flags(ctl) & (ACE_FLAG_SUSPENDING | ACE_FLAG_DETACHING);
+	waited = 0;
+
+	/*
+	 * Evaluates the rule until it lets the caller go or fails.  The wake
+	 * sequence is read before the state and the markers are looked at,
+	 * so a change made after the look is not lost when the wait begins.
+	 */
+	for (;;) {
+		observed = waitq_sequence(&ctl->ready_wq);
+
+		markers = ace_pci_flags(ctl);
+		verdict = ace_setup_ready_rule(ctl->state, markers);
+
+		/* The rule says go ahead. */
+		if (verdict == (int)ACE_READY_NOW)
+			break;
+
+		/* The rule says the operation cannot be done. */
+		if (verdict == (int)ACE_READY_FAIL)
+			return EIO;
+
+		/*
+		 * A change of the state or of the markers gives the wait a
+		 * new full deadline, and so does every look while a suspend
+		 * is under way, so the time spent suspended is not counted.
+		 */
+		now = clock_ticks();
+		if (ctl->state != seen_state || (markers & (ACE_FLAG_SUSPENDING | ACE_FLAG_DETACHING)) != seen_markers ||
+		    (markers & ACE_FLAG_SUSPENDING) != 0U) {
+			seen_state = ctl->state;
+			seen_markers = markers & (ACE_FLAG_SUSPENDING | ACE_FLAG_DETACHING);
+			deadline = now + kern_ms_to_ticks(timeout_ms);
+		}
+
+		/* The state did not change for the whole time allowed. */
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* Sleeps with ctl_mutex released until the state may have changed. */
+		waited = 1;
+		(void)mutex_wait(&ctl->ctl_mutex, &ctl->ready_wq, observed, deadline, 0);
+	}
+
+	/* A caller that had to wait tells how long it took, for the log. */
+	if (waited != 0U)
+		kern_logf("ace: wait ready %u ms\n",
+			  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+
+	/* Checks the stream of the direction against what the operation needs. */
+	direction = capture != 0 ? 1U : 0U;
+	stream_state = ctl->dir[direction].state;
+	error = 0;
+
+	if (op == ACE_READY_PREPARE) {
+		/* Prepare is for a stream that is idle or already prepared. */
+		if (stream_state == ACE_STREAM_RUNNING || stream_state == ACE_STREAM_STALLED)
+			error = EBUSY;
+	} else if (stream_state == ACE_STREAM_IDLE) {
+		/* A reset voided the preparation, so the start cannot go on. */
+		error = EIO;
+	} else if (stream_state != ACE_STREAM_PREPARED) {
+		/* A running or stalled stream cannot be started again. */
+		error = EBUSY;
+	}
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the controller is ready and the stream is in a fit state. */
+	return 0;
 }
 
 /*
@@ -436,19 +534,40 @@ ace_setup_next(
 
 /*
  * Applies the ready rule to a state and the markers.
- *
- * The function has no implementation yet and does nothing.
  */
 int
 ace_setup_ready_rule(
 	enum ace_ctl_state state,
 	unsigned flags)
 {
-	(void)state;
-	(void)flags;
+	/* Detach has started: nothing new is allowed. */
+	if ((flags & ACE_FLAG_DETACHING) != 0U)
+		return (int)ACE_READY_FAIL;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* A suspend is under way: the state will change, so wait for it. */
+	if ((flags & ACE_FLAG_SUSPENDING) != 0U)
+		return (int)ACE_READY_WAIT;
+
+	/* Otherwise the state decides. */
+	switch (state) {
+	case ACE_STATE_PUBLISHED:
+	case ACE_STATE_AMPS:
+	case ACE_STATE_READY:
+		return (int)ACE_READY_NOW;
+
+	case ACE_STATE_SUSPENDED:
+	case ACE_STATE_RESTARTING:
+	case ACE_STATE_REBUILDING:
+	case ACE_STATE_RECOVERING:
+		return (int)ACE_READY_WAIT;
+
+	default:
+		/* The other states, and any unknown value, cannot serve audio. */
+		break;
+	}
+
+	/* Fails: the controller will not become ready by waiting. */
+	return (int)ACE_READY_FAIL;
 }
 
 /*
@@ -673,8 +792,9 @@ setup_bus_reset(
 }
 
 /*
- * Runs the first stage of the set-up job: lets the link settle, waits for the
- * peripheral and identifies it.
+ * Runs the set-up job: lets the link settle, waits for the peripheral,
+ * identifies it, reads the amplifiers, boots the codec, takes the playback
+ * stream and publishes the device node.
  */
 static void
 setup_job(
@@ -751,6 +871,45 @@ setup_job(
 	(void)setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
 
 	/*
+	 * The codec boots, and waits for the root file system only when it needs
+	 * its patch file.  This step follows the first stage without a point to
+	 * stop at in between.
+	 */
+	(void)setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
+
+	stage = "boot";
+	error = setup_boot(ctl, cancel);
+	if (error != 0) {
+		setup_fail(ctl, stage, error);
+
+		return;
+	}
+
+	/* The codec is booted: a stop is looked for before the streams are taken. */
+	(void)setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
+
+	if (ace_cancel_requested(cancel) != 0) {
+		setup_fail(ctl, "streams", ECANCELED);
+
+		return;
+	}
+
+	(void)setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
+
+	/* Takes the DMA stream of playback, then publishes the device node. */
+	stage = "streams";
+	error = setup_streams(ctl);
+	if (error != 0) {
+		setup_fail(ctl, stage, error);
+
+		return;
+	}
+
+	error = setup_publish(ctl);
+	if (error != 0)
+		return;
+
+	/*
 	 * Reports how many interrupts arrived.  A link interrupt that never
 	 * reached the controller's status is replaced by a poll of the link
 	 * control register.
@@ -763,6 +922,124 @@ setup_job(
 
 	kern_logf("ace: setup done in %u ms\n",
 		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+}
+
+/*
+ * Boots the codec.
+ *
+ * The codec boots from the firmware in its ROM when it can.  When it needs
+ * its patch file, this waits for the root file system, reads the file and
+ * boots again with it.
+ */
+static int
+setup_boot(
+	struct ace_controller *ctl,
+	const struct ace_cancel *cancel)
+{
+	struct ace_fw_image image;
+	int error;
+
+	/* Tries without the patch first; most codecs do not need it. */
+	error = cs42l43_boot(&ctl->codec, NULL, cancel);
+	if (error != ENOENT)
+		return error;
+
+	/* The patch is on the root file system, which may not be mounted yet. */
+	error = ace_fw_wait_root(cancel, ACE_SETUP_ROOT_MS);
+	if (error != 0)
+		return error;
+
+	error = ace_fw_load(ACE_SETUP_PATCH_PATH, ACE_SETUP_PATCH_MAX, &image);
+	if (error != 0)
+		return error;
+
+	error = cs42l43_boot(&ctl->codec, &image, cancel);
+	ace_fw_free(&image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the codec runs with its patch. */
+	return 0;
+}
+
+/*
+ * Takes the DMA stream of playback unless an earlier run of the set-up
+ * already took it, and tells the interrupt handler which stream it is.
+ */
+static int
+setup_streams(
+	struct ace_controller *ctl)
+{
+	struct ace_stream *stream;
+	unsigned long irq_flags;
+	int error;
+
+	mutex_lock(&ctl->ctl_mutex);
+
+	/* A stream taken before stays, so a repeated set-up does not take another. */
+	if (ctl->dir[0].hda == NULL) {
+		error = ace_stream_get(&ctl->pool, 0, &stream);
+		if (error != 0) {
+			mutex_unlock(&ctl->ctl_mutex);
+
+			return error;
+		}
+
+		ctl->dir[0].hda = stream;
+		ctl->volume[0].left = ACE_SETUP_VOLUME_DEFAULT;
+		ctl->volume[0].right = ACE_SETUP_VOLUME_DEFAULT;
+		ctl->volume[0].muted = 0;
+	}
+
+	/* The handler finds the stream's bit of the interrupt status by this index. */
+	irq_flags = spin_lock_irqsave(&ctl->irq_lock);
+
+	ctl->irq_index[0] = ctl->dir[0].hda->index;
+
+	spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	/* Succeeded: the stream is taken. */
+	return 0;
+}
+
+/*
+ * Publishes the device node and moves the controller to PUBLISHED.
+ *
+ * A detach that started makes the publish end the set-up without stopping
+ * the hardware, which the detach does.  Returns the error that ended the
+ * set-up, 0 on success.
+ */
+static int
+setup_publish(
+	struct ace_controller *ctl)
+{
+	struct ace_setup_action action;
+	int error;
+
+	/* The state change and the publish happen under one hold of the mutex. */
+	mutex_lock(&ctl->ctl_mutex);
+
+	error = ace_audio_publish(ctl);
+	if (error != 0) {
+		kern_logf("ace: setup stopped at publish: %d\n", error);
+
+		(void)setup_step_locked(ctl, ACE_SETUP_STAGE_FAILED, error, 0, &action);
+		if (error != ECANCELED)
+			ace_pci_hw_down(ctl);
+
+		mutex_unlock(&ctl->ctl_mutex);
+
+		return error;
+	}
+
+	(void)setup_step_locked(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	/* Succeeded: the device node exists. */
+	return 0;
 }
 
 /*
@@ -1060,9 +1337,9 @@ setup_events(
 /*
  * Decides what a finished step leads to.
  *
- * The set-up job walks LINK_UP, ENUMERATING, CODEC_IDENTIFIED and
- * SETUP_DONE1; a restart that succeeded continues as the job the resume
- * asked for, which event->requests names.
+ * The set-up job walks LINK_UP, ENUMERATING, CODEC_IDENTIFIED, SETUP_DONE1,
+ * FW_ROOT, CODEC_BOOTED, STREAMS and PUBLISHED; a restart that succeeded
+ * continues as the job the resume asked for, which event->requests names.
  */
 static void
 next_stage_done(
@@ -1101,6 +1378,26 @@ next_stage_done(
 
 	case ACE_STATE_CODEC_IDENTIFIED:
 		action->next = ACE_STATE_SETUP_DONE1;
+		action->job = ACE_JOB_SETUP;
+		break;
+
+	case ACE_STATE_SETUP_DONE1:
+		action->next = ACE_STATE_FW_ROOT;
+		action->job = ACE_JOB_SETUP;
+		break;
+
+	case ACE_STATE_FW_ROOT:
+		action->next = ACE_STATE_CODEC_BOOTED;
+		action->job = ACE_JOB_SETUP;
+		break;
+
+	case ACE_STATE_CODEC_BOOTED:
+		action->next = ACE_STATE_STREAMS;
+		action->job = ACE_JOB_SETUP;
+		break;
+
+	case ACE_STATE_STREAMS:
+		action->next = ACE_STATE_PUBLISHED;
 		action->job = ACE_JOB_NONE;
 		break;
 

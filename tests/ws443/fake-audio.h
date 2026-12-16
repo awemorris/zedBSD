@@ -63,6 +63,33 @@ fake_audio_open(
 	int capture);
 
 /*
+ * The two halves of an open: prepare with a fresh ring, then start.  A start
+ * that fails frees the ring without calling stop.
+ */
+int
+fake_audio_prepare(
+	int capture);
+
+int
+fake_audio_start(
+	int capture);
+
+int
+fake_audio_reprepare(
+	int capture);
+
+/*
+ * The volume of the device through the backend's operations.
+ */
+int
+fake_audio_volume_set(
+	const struct audio_volume *volume);
+
+int
+fake_audio_volume_get(
+	struct audio_volume *volume);
+
+/*
  * Closes a stream the way the framework does: stop if it runs, then free the
  * ring.
  */

@@ -11,8 +11,9 @@
  *
  * Every expected value is written from the rules, not from the function: a
  * step of the set-up moves LINK_UP to ENUMERATING to CODEC_IDENTIFIED to
- * SETUP_DONE1; a failed set-up ends in SETUP_FAILED; a failed restart is
- * tried again until the third failure, which ends in BROKEN; an interrupted
+ * SETUP_DONE1 to FW_ROOT to CODEC_BOOTED to STREAMS to PUBLISHED; a failed
+ * set-up ends in SETUP_FAILED; a failed restart is tried again until the
+ * third failure, which ends in BROKEN; an interrupted
  * job is taken up again from the state it left unless a stop, a suspend or
  * another job's request is waiting; and a bus reset is asked for whenever
  * the state after the link came up is not LINK_UP itself.
@@ -69,7 +70,17 @@ test_stage_done(void)
 	decide(ACE_STATE_ENUMERATING, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
 	       ACE_STATE_CODEC_IDENTIFIED, ACE_JOB_SETUP, 0);
 	decide(ACE_STATE_CODEC_IDENTIFIED, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
-	       ACE_STATE_SETUP_DONE1, ACE_JOB_NONE, 0);
+	       ACE_STATE_SETUP_DONE1, ACE_JOB_SETUP, 0);
+
+	/* The second stage follows without resting: boot, streams, publish. */
+	decide(ACE_STATE_SETUP_DONE1, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_FW_ROOT, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_FW_ROOT, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_CODEC_BOOTED, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_CODEC_BOOTED, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_STREAMS, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_STREAMS, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_PUBLISHED, ACE_JOB_NONE, 0);
 
 	/* A restart that worked starts the set-up from the link. */
 	decide(ACE_STATE_RESTARTING, 0, ACE_JOB_RESTART, 1, ACE_SETUP_STAGE_DONE, 0,
