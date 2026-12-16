@@ -143,6 +143,8 @@ struct sim {
 	unsigned nak_after_chen;/* after a channel enable the codec stops answering */
 	unsigned crst_stuck;	/* how many times the controller's reset is not left */
 	unsigned last_hp;
+	unsigned last_spk;
+	unsigned spk_silent;	/* the tweeter amplifiers never report their start or stop */
 	unsigned run_rises;	/* how many times the DMA was started */
 	uint64_t entry0;	/* the first entry of the list at the last start */
 	unsigned lvi;		/* the last valid index at the last start */
@@ -257,6 +259,7 @@ codec_react(void)
 {
 	uint32_t word;
 	unsigned hp;
+	unsigned spk;
 
 	/* The clock enable is answered by the ready bit, and its disable clears it. */
 	word = sdwmodel_peripheral_get_word(&manager, 0, 0x14000);
@@ -270,6 +273,14 @@ codec_react(void)
 	if (hp != sim.last_hp) {
 		sim.last_hp = hp;
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, hp != 0U ? 0x800U : 0x400U);
+	}
+
+	/* The tweeter amplifiers' enable and disable are answered by their start and stop bits. */
+	spk = sdwmodel_peripheral_get_word(&manager, 0, 0x10124) & 3U;
+	if (spk != sim.last_spk) {
+		sim.last_spk = spk;
+		if (sim.spk_silent == 0U)
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, spk != 0U ? 0xC0U : 0x300U);
 	}
 
 	/* The type detect reports its end as soon as its mode is selected. */

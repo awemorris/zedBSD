@@ -86,6 +86,7 @@ struct scenario {
 	int control_silent;		/* the hand-over is never reported applied */
 	int pll_silent;			/* the PLL never reports ready */
 	int hp_silent;			/* the amplifier never reports its start or stop */
+	int spk_silent;			/* the tweeter amplifiers never report their start or stop */
 	int hsdet_silent;		/* the headset detect never reports its end */
 	int unplug_on_detect;		/* the plug is pulled once the detect starts */
 	unsigned resets;
@@ -102,6 +103,7 @@ struct scenario {
 	unsigned bad_state;		/* how often the codec was not BOOTING_RESET while resetting */
 	int cancel_on_patch_start;	/* a stop is requested once the patch's start address is written */
 	unsigned last_hp;
+	unsigned last_spk;
 };
 
 static struct scenario scenario;
@@ -212,7 +214,7 @@ react(void)
 
 	/* The last identity byte was read: the reset write's answers are lost from now until just after it. */
 	if (scenario.silent_reset == 1 && sdwmodel_command_count(&model) != 0 &&
-	    sdwmodel_command_count(&model) <= 1024 &&
+	    sdwmodel_command_count(&model) <= SDWMODEL_COMMANDS_MAX &&
 	    sdwmodel_command_word(&model, sdwmodel_command_count(&model) - 1) == 0x21005500U) {
 		scenario.silent_reset = 2;
 		model.drop_responses = 1;
@@ -245,6 +247,13 @@ react(void)
 	if (word != scenario.last_hp) {
 		scenario.last_hp = (unsigned)word;
 		scenario.hp_due_us = fake_clock_us() + scenario.hp_delay_us;
+	}
+	/* The tweeter amplifiers' enable and disable: their start and stop are reported. */
+	word = peripheral_word(0x10124) & 3;
+	if (word != scenario.last_spk) {
+		scenario.last_spk = (unsigned)word;
+		if (!scenario.spk_silent)
+			set_word(0x1B330, word != 0 ? 0xC0 : 0x300);
 	}
 	if (scenario.hp_due_us != 0 && fake_clock_us() >= scenario.hp_due_us) {
 		scenario.hp_due_us = 0;
@@ -535,7 +544,7 @@ decode(
 
 	list->count = 0;
 	total = sdwmodel_command_count(&model);
-	if (total > 1024) {
+	if (total > SDWMODEL_COMMANDS_MAX) {
 		fake_fail(__FILE__, __LINE__, "%u commands do not fit the model's record", total);
 		return;
 	}
@@ -720,11 +729,12 @@ test_tables(void)
 		{ 0x7010, 2 }, { 0x1700C, 0x011B011BU }, { 0x7068, 1 },
 		{ 0x17004, 5 }, { 0x110B0, 0x80790079U }, { 0x300C, 0x0F }
 	};
-	static const uint32_t asp_want[12][2] = {
+	static const uint32_t asp_want[15][2] = {
 		{ 0xA000, 0x00 }, { 0xA018, 0x32 }, { 0x705C, 0x02 },
 		{ 0xA00C, 0x03 }, { 0x7058, 0x00010008U }, { 0xA004, 0x40 },
 		{ 0xA010, 0x80 }, { 0xA068, 0x000F0000U }, { 0xA06C, 0x000F0001U },
-		{ 0xA000, 0x01 }, { 0xA000, 0x03 }, { 0xA024, 0x03 }
+		{ 0xA028, 0x000F0000U }, { 0xA02C, 0x000F0001U },
+		{ 0xA000, 0x01 }, { 0xA000, 0x03 }, { 0xA024, 0x03 }, { 0xA020, 0x03 }
 	};
 	struct sdw_seq_step steps[16];
 	struct cs42l43_boot_state state;
@@ -825,16 +835,16 @@ test_tables(void)
 	/* The serial port's table: the set-up while it is off, then the frame clock, the bit clock and the channels. */
 	count = 99;
 	CHECK_EQ_INT(cs42l43_seq_asp(steps, 16, &count), 0);
-	CHECK_EQ_INT(count, 12);
-	for (index = 0; index < 12; index++) {
+	CHECK_EQ_INT(count, 15);
+	for (index = 0; index < 15; index++) {
 		CHECK_EQ_U32(steps[index].address, asp_want[index][0]);
 		CHECK_EQ_U32(steps[index].value, asp_want[index][1]);
 		CHECK_EQ_INT(steps[index].delay_us, 0);
 	}
 	count = 99;
-	CHECK_EQ_INT(cs42l43_seq_asp(steps, 11, &count), ENOMEM);
+	CHECK_EQ_INT(cs42l43_seq_asp(steps, 14, &count), ENOMEM);
 	CHECK_EQ_INT(count, 99);
-	CHECK_EQ_INT(cs42l43_seq_asp(steps, 12, &count), 0);
+	CHECK_EQ_INT(cs42l43_seq_asp(steps, 15, &count), 0);
 	CHECK_EQ_INT(cs42l43_seq_asp(NULL, 16, &count), EINVAL);
 	CHECK_EQ_INT(cs42l43_seq_asp(steps, 16, NULL), EINVAL);
 
@@ -1939,9 +1949,12 @@ ev_asp_start(
 	ev(list, 'W', 0xA010, 0x80);
 	ev(list, 'W', 0xA068, 0x000F0000U);
 	ev(list, 'W', 0xA06C, 0x000F0001U);
+	ev(list, 'W', 0xA028, 0x000F0000U);
+	ev(list, 'W', 0xA02C, 0x000F0001U);
 	ev(list, 'W', 0xA000, 0x01);
 	ev(list, 'W', 0xA000, 0x03);
 	ev(list, 'W', 0xA024, 0x03);
+	ev(list, 'W', 0xA020, 0x03);
 }
 
 /* Appends the stop of the serial port: the channels, the bit clock, the frame clock. */
@@ -1949,9 +1962,40 @@ static void
 ev_asp_stop(
 	struct evlist *list)
 {
+	ev(list, 'W', 0xA020, 0x00);
 	ev(list, 'W', 0xA024, 0x00);
 	ev(list, 'W', 0xA000, 0x01);
 	ev(list, 'W', 0xA000, 0x00);
+}
+
+/* Appends the start of the tweeter amplifiers and the look at their report. */
+static void
+ev_spk_start(
+	struct evlist *list)
+{
+	ev(list, 'W', 0xC620, 0x00800020U);
+	ev(list, 'W', 0xC630, 0x00800021U);
+	ev(list, 'W', 0x900C, 0x080);
+	ev(list, 'W', 0x9008, 0x080);
+	ev(list, 'W', 0x9008, 0x280);
+	ev(list, 'W', 0x9008, 0x080);
+	ev(list, 'W', 0x10124, 0x03);
+	ev(list, 'R', 0x1B330, 0);
+}
+
+/* Appends the stop of the tweeter amplifiers and the look at their report. */
+static void
+ev_spk_stop(
+	struct evlist *list)
+{
+	ev(list, 'W', 0x900C, 0x180);
+	ev(list, 'W', 0x9008, 0x180);
+	ev(list, 'W', 0x9008, 0x380);
+	ev(list, 'W', 0x9008, 0x180);
+	ev(list, 'W', 0x10124, 0x00);
+	ev(list, 'R', 0x1B330, 0);
+	ev(list, 'W', 0xC620, 0x00800000U);
+	ev(list, 'W', 0xC630, 0x00800000U);
 }
 
 /* Appends the stop of the headphone amplifier and its report. */
@@ -1973,6 +2017,8 @@ test_speaker(void)
 	unsigned first;
 	unsigned total;
 	unsigned skip;
+	unsigned port_failed;
+	unsigned spk_failed;
 
 	volume.left = 100;
 	volume.right = 100;
@@ -1997,9 +2043,14 @@ test_speaker(void)
 	ev(&want, 'W', 0xC200, 0);
 	ev(&want, 'W', 0xC210, 0);
 	ev_asp_start(&want);
+	ev_spk_start(&want);
 	check_events("route speaker", first, &want);
 	total = sdwmodel_command_count(&model) - first;
 	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.spk_on, 1);
+	CHECK_EQ_U32(peripheral_word(0xC620), 0x00800020U);
+	CHECK_EQ_U32(peripheral_word(0xC630), 0x00800021U);
+	CHECK_EQ_U32(peripheral_word(0x10124), 3);
 	CHECK_EQ_INT(codec.hp_on, 0);
 	CHECK_EQ_INT(codec.out, CS42L43_OUT_SPEAKER);
 	CHECK_EQ_INT(fake_locks_held(), 0);
@@ -2092,10 +2143,11 @@ test_speaker(void)
 	CHECK_EQ_U32(peripheral_word(0xC210), 0);
 	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
 
-	/* To the headphone: the serial port stops first, then the mixers, the volume and the amplifier. */
+	/* To the headphone: the tweeter amplifiers and the serial port stop first, then the mixers, the volume and the amplifier. */
 	first = sdwmodel_command_count(&model);
 	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, NULL), 0);
 	want.count = 0;
+	ev_spk_stop(&want);
 	ev_asp_stop(&want);
 	ev(&want, 'W', 0x10114, 1);
 	ev(&want, 'W', 0xC640, 0x00800028U);
@@ -2107,8 +2159,12 @@ test_speaker(void)
 	ev(&want, 'R', 0x1B318, 0);
 	check_events("speaker to headphone", first, &want);
 	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.spk_on, 0);
 	CHECK_EQ_INT(codec.hp_on, 1);
 	CHECK_EQ_INT(codec.out, CS42L43_OUT_HEADPHONE);
+	CHECK_EQ_U32(peripheral_word(0x10124), 0);
+	CHECK_EQ_U32(peripheral_word(0xC620), 0x00800000U);
+	CHECK_EQ_U32(peripheral_word(0xC630), 0x00800000U);
 
 	/* A volume now goes to the headphone's register, not to the speaker's inputs. */
 	set_word(0xC200, 0x55);
@@ -2131,9 +2187,11 @@ test_speaker(void)
 	ev(&want, 'W', 0xC200, 0x28);
 	ev(&want, 'W', 0xC210, 0x29);
 	ev_asp_start(&want);
+	ev_spk_start(&want);
 	ev(&want, 'W', 0x1700C, 0x000001E2U);
 	check_events("headphone to both", first, &want);
 	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.spk_on, 1);
 	CHECK_EQ_INT(codec.hp_on, 1);
 
 	/* A volume with both routed goes to both. */
@@ -2172,12 +2230,14 @@ test_speaker(void)
 	ev(&want, 'W', 0xC210, 0x29);
 	check_events("both to speaker", first, &want);
 	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.spk_on, 1);
 	CHECK_EQ_INT(codec.hp_on, 0);
 
-	/* No output: the port stops, then the mixers are silenced. */
+	/* No output: the tweeter amplifiers and the port stop, then the mixers are silenced. */
 	first = sdwmodel_command_count(&model);
 	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL), 0);
 	want.count = 0;
+	ev_spk_stop(&want);
 	ev_asp_stop(&want);
 	ev(&want, 'W', 0xC640, 0x00800000U);
 	ev(&want, 'W', 0xC650, 0x00800000U);
@@ -2185,13 +2245,15 @@ test_speaker(void)
 	ev_capture_off(&want);
 	check_events("speaker to none", first, &want);
 	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.spk_on, 0);
 	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
 
 	/* A route to the speaker after that sets the port up again. */
 	first = sdwmodel_command_count(&model);
 	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
-	CHECK_EQ_INT(count_writes(first), 5 + 3 + 2 + 12);
+	CHECK_EQ_INT(count_writes(first), 5 + 3 + 2 + 15 + 7);
 	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.spk_on, 1);
 	CHECK_EQ_INT(fake_locks_held(), 0);
 
 	/* The power-off stops the port before the clock. */
@@ -2199,6 +2261,7 @@ test_speaker(void)
 	first = sdwmodel_command_count(&model);
 	cs42l43_power_off(&codec);
 	want.count = 0;
+	ev_spk_stop(&want);
 	ev_asp_stop(&want);
 	ev(&want, 'W', 0x7004, 0);
 	ev(&want, 'W', 0x7068, 1);
@@ -2208,21 +2271,38 @@ test_speaker(void)
 	ev(&want, 'W', 0x7034, 0x5);
 	check_events("power off with the port", first, &want);
 	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.spk_on, 0);
 	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
 	world_free();
 
-	/* A write that fails while the port starts: the error is reported, the port is turned off. */
-	for (skip = total - 28; skip < total; skip++) {
+	/*
+	 * A write or a read that fails while the port or the tweeter amplifiers
+	 * start: the error is reported.  A failure while the port starts turns
+	 * the port off; one after it leaves the port running and the
+	 * amplifiers off.
+	 */
+	port_failed = 0;
+	spk_failed = 0;
+	for (skip = total - 36 - 31; skip < total; skip++) {
 		world_ready();
 		model.peripheral[0].fail_skip = skip;
 		model.peripheral[0].nak_count = 1;
 		CHECK(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL) != 0);
-		CHECK_EQ_INT(codec.asp_on, 0);
-		CHECK_EQ_U32(peripheral_word(0xA024), 0);
-		CHECK_EQ_U32(peripheral_word(0xA000), 0);
+		CHECK_EQ_INT(codec.spk_on, 0);
+		CHECK_EQ_U32(peripheral_word(0x10124), 0);
+		if (codec.asp_on == 0) {
+			port_failed++;
+			CHECK_EQ_U32(peripheral_word(0xA024), 0);
+			CHECK_EQ_U32(peripheral_word(0xA000), 0);
+			CHECK_EQ_U32(peripheral_word(0xA020), 0);
+		} else {
+			spk_failed++;
+		}
 		CHECK_EQ_INT(fake_locks_held(), 0);
 		world_free();
 	}
+	CHECK(port_failed >= 8);
+	CHECK(spk_failed >= 20);
 
 	/* A codec that is not ready cannot be routed to the speaker. */
 	world_ready();
@@ -2241,7 +2321,37 @@ test_speaker(void)
 	set_word(0x11401C, 4);
 	CHECK_EQ_INT(cs42l43_boot(&codec, NULL, NULL), 0);
 	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.spk_on, 0);
 	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+	world_free();
+
+	/* An amplifier that never reports its start: the route times out, they are turned off again, the port runs. */
+	world_ready();
+	scenario.spk_silent = 1;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), ETIMEDOUT);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.spk_on, 0);
+	CHECK_EQ_U32(peripheral_word(0x10124), 0);
+	CHECK(fake_clock_us() >= 100000U);
+	CHECK_EQ_INT(fake_locks_held(), 0);
+
+	/* Another try after they report works, without setting the port up again. */
+	scenario.spk_silent = 0;
+	set_word(0xA024, 0x55);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xA024), 0x55);
+	CHECK_EQ_INT(codec.spk_on, 1);
+
+	/* An amplifier that never reports its stop: the stop times out, they count as off, the mixers still listen to nothing. */
+	scenario.spk_silent = 1;
+	set_word(0x1B330, 0);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL), ETIMEDOUT);
+	CHECK_EQ_INT(codec.spk_on, 0);
+	CHECK_EQ_U32(peripheral_word(0x10124), 0);
+	CHECK_EQ_U32(peripheral_word(0xC620), 0x00800000U);
+	CHECK_EQ_U32(peripheral_word(0xC630), 0x00800000U);
+	CHECK_EQ_INT(fake_locks_held(), 0);
 	world_free();
 }
 
@@ -2250,7 +2360,10 @@ static void
 test_speaker_state(void)
 {
 	struct audio_volume volume;
+	unsigned port_failed;
+	unsigned spk_failed;
 	unsigned skip;
+	int error;
 
 	volume.left = 100;
 	volume.right = 100;
@@ -2263,6 +2376,7 @@ test_speaker_state(void)
 	cs42l43_bind(&codec, &bus, 1);
 	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
 	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.spk_on, 0);
 	CHECK_EQ_U32(codec.speaker_left, 0x11B);
 	CHECK_EQ_U32(codec.speaker_right, 0x11B);
 	world_free();
@@ -2274,6 +2388,7 @@ test_speaker_state(void)
 	codec.state = CS42L43_LOST;
 	cs42l43_power_off(&codec);
 	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.spk_on, 0);
 	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
 	world_free();
 
@@ -2325,17 +2440,36 @@ test_speaker_state(void)
 	CHECK_EQ_U32(peripheral_word(0xC210), 0x67);
 	world_free();
 
-	/* A write that fails while the port stops: the error is reported and the port counts as off. */
-	for (skip = 0; skip < 3; skip++) {
+	/*
+	 * A command that fails while the tweeter amplifiers or the port stop:
+	 * the error is reported, both count as off, and the next route to
+	 * nothing goes through.  Failures before the port's stop leave the port
+	 * running until then.
+	 */
+	port_failed = 0;
+	spk_failed = 0;
+	for (skip = 0; skip < 70; skip++) {
 		world_ready();
 		CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
 		model.peripheral[0].fail_skip = skip;
 		model.peripheral[0].nak_count = 1;
-		CHECK(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL) != 0);
+		error = cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL);
+		model.peripheral[0].nak_count = 0;
+		if (error != 0) {
+			CHECK_EQ_INT(codec.spk_on, 0);
+			if (codec.asp_on == 0)
+				port_failed++;
+			else
+				spk_failed++;
+			CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL), 0);
+		}
 		CHECK_EQ_INT(codec.asp_on, 0);
+		CHECK_EQ_INT(codec.spk_on, 0);
 		CHECK_EQ_INT(fake_locks_held(), 0);
 		world_free();
 	}
+	CHECK(spk_failed >= 20);
+	CHECK(port_failed >= 3);
 }
 
 /* The reset indicator and the power-off. */
