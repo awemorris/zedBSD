@@ -63,7 +63,7 @@
 #include "omp/om.h"
 
 /* A 64-bit constant from its halves (C89 has no 64-bit literal). */
-#define U64(high, low) (((uint64_t)(high) << 32) | (uint64_t)(low))
+#define BITS64(high, low) (((uint64_t)(high) << 32) | (uint64_t)(low))
 
 /* The flags of the types in the tables below, short. */
 #define S OM_T_SIGNED
@@ -156,6 +156,10 @@ enum error_case {
 	ERR_F64_OP_F32,
 	ERR_I32_AND_F64,
 	ERR_BOOL_FLOAT,
+	ERR_X_COMPLEX_FLAG,
+	ERR_OP_COMPLEX_FLAG,
+	ERR_OP_AGG,
+	ERR_F32_OP_I64,
 	ERR_COUNT
 };
 
@@ -180,7 +184,7 @@ static const struct row rows[] = {
 	/* Expected from [C17] 6.5.11: 0xf0f0f0f0 ^ 0x0ff00ff0 = 0xff00ff00. */
 	{ "1d-xor", 0, ROW_UPDATE, IR_I32, 0, 0, 0xf0f0f0f0, 0xff00ff00, OM_OP_XOR, 0, IR_I32, 0, 0, 0x0ff00ff0, EXTRA_NONE },
 	/* Expected from [C17] 6.2.5: -1 + 2 = 1 in 64 bits. */
-	{ "1e", 0, ROW_UPDATE, IR_I64, S, 0, U64(0xffffffff, 0xffffffff), 0x1, OM_OP_ADD, 0, IR_I64, S, 0, 2, EXTRA_NONE },
+	{ "1e", 0, ROW_UPDATE, IR_I64, S, 0, BITS64(0xffffffff, 0xffffffff), 0x1, OM_OP_ADD, 0, IR_I64, S, 0, 2, EXTRA_NONE },
 	/* Expected from [C17] 6.5.5: 6 * 7 = 42. */
 	{ "1f", 0, ROW_UPDATE, IR_I32, S, 0, 6, 42, OM_OP_MUL, 0, IR_I32, S, 0, 7, EXTRA_NONE },
 	/* Expected from [C17] 6.5.5: -7 / 2 truncates toward 0 to -3 (0xfffffffd). */
@@ -193,7 +197,7 @@ static const struct row rows[] = {
 	{ "1l", 0, ROW_UPDATE, IR_I8, 0, 0, 0xfe, 0x7f, OM_OP_DIV, 0, IR_I32, S, 0, 2, EXTRA_NONE },
 	/* Expected from [OMP52] 4.3.1.3 (v = x): the object is not changed. */
 	{ "1i-32", 0, ROW_READ, IR_I32, 0, 0, 0x12345678, 0x12345678, OM_OP_ADD, 0, IR_I32, 0, 0, 0, EXTRA_NONE },
-	{ "1i-64", 0, ROW_READ, IR_I64, 0, 0, U64(0x01234567, 0x89abcdef), U64(0x01234567, 0x89abcdef), OM_OP_ADD, 0, IR_I64, 0, 0, 0, EXTRA_NONE },
+	{ "1i-64", 0, ROW_READ, IR_I64, 0, 0, BITS64(0x01234567, 0x89abcdef), BITS64(0x01234567, 0x89abcdef), OM_OP_ADD, 0, IR_I64, 0, 0, 0, EXTRA_NONE },
 	/* Expected from [OMP52] 4.3.1.3 (x = expr): x takes the value. */
 	{ "1j", 0, ROW_WRITE, IR_I16, 0, 0, 0x1234, 0xbeef, OM_OP_ADD, 0, IR_I16, 0, 0, 0xbeef, EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.2: _Bool x = 0; x += 2 is 2, converted to _Bool 1. */
@@ -205,7 +209,7 @@ static const struct row rows[] = {
 	/* Expected from [C17] 6.5.10: 1 & 2 = 0 is _Bool 0. */
 	{ "2d", 0, ROW_UPDATE, IR_I8, B, 0, 1, 0, OM_OP_AND, 0, IR_I32, S, 0, 2, EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.2: _Bool x = 0; x += 0.5 is 0.5, which is not 0, so 1. */
-	{ "2e", 0, ROW_UPDATE, IR_I8, B, 0, 0, 1, OM_OP_ADD, 0, IR_F64, 0, 1, U64(0x3fe00000, 0x00000000), EXTRA_NONE },
+	{ "2e", 0, ROW_UPDATE, IR_I8, B, 0, 0, 1, OM_OP_ADD, 0, IR_F64, 0, 1, BITS64(0x3fe00000, 0x00000000), EXTRA_NONE },
 	/* Expected from [C17] 6.5.6: 0x1000 + 3 * 4 = 0x100c. */
 	{ "3a", 0, ROW_UPDATE, IR_I64, P, 4, 0x1000, 0x100c, OM_OP_ADD, 0, IR_I64, P, 0, 3, EXTRA_NONE },
 	/* Expected from [C17] 6.5.6: 0x1000 - 2 * 4 = 0x0ff8. */
@@ -215,15 +219,15 @@ static const struct row rows[] = {
 	/* Expected from [C17] 6.5.6 and 6.3.1.3: a 32-bit pointer plus the sign-extended int -1 scaled by 8 is 0x1000 - 8 = 0x0ff8. */
 	{ "3d", 1, ROW_UPDATE, IR_I32, P, 8, 0x1000, 0x0ff8, OM_OP_ADD, 0, IR_I32, P, 0, 0xffffffff, EXTRA_NONE },
 	/* Expected from IEEE 754: 1.5 + 2.25 = 3.75 (0x400e000000000000). */
-	{ "4a", 0, ROW_UPDATE, IR_F64, 0, 0, U64(0x3ff80000, 0x00000000), U64(0x400e0000, 0x00000000), OM_OP_ADD, 0, IR_F64, 0, 1, U64(0x40020000, 0x00000000), EXTRA_NONE },
+	{ "4a", 0, ROW_UPDATE, IR_F64, 0, 0, BITS64(0x3ff80000, 0x00000000), BITS64(0x400e0000, 0x00000000), OM_OP_ADD, 0, IR_F64, 0, 1, BITS64(0x40020000, 0x00000000), EXTRA_NONE },
 	/* Expected from IEEE 754: 1.5f * 2.0f = 3.0f (0x40400000). */
 	{ "4b", 0, ROW_UPDATE, IR_F32, 0, 0, 0x3fc00000, 0x40400000, OM_OP_MUL, 0, IR_F32, 0, 1, 0x40000000, EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.5 and IEEE 754: float x += double 0.25 is 1.75 narrowed to float 0x3fe00000. */
-	{ "4c", 0, ROW_UPDATE, IR_F32, 0, 0, 0x3fc00000, 0x3fe00000, OM_OP_ADD, 0, IR_F64, 0, 1, U64(0x3fd00000, 0x00000000), EXTRA_NONE },
+	{ "4c", 0, ROW_UPDATE, IR_F32, 0, 0, 0x3fc00000, 0x3fe00000, OM_OP_ADD, 0, IR_F64, 0, 1, BITS64(0x3fd00000, 0x00000000), EXTRA_NONE },
 	/* Expected from IEEE 754: 1.0 / 4.0 = 0.25 (0x3fd0000000000000). */
-	{ "4d", 0, ROW_UPDATE, IR_F64, 0, 0, U64(0x3ff00000, 0x00000000), U64(0x3fd00000, 0x00000000), OM_OP_DIV, 0, IR_F64, 0, 1, U64(0x40100000, 0x00000000), EXTRA_NONE },
+	{ "4d", 0, ROW_UPDATE, IR_F64, 0, 0, BITS64(0x3ff00000, 0x00000000), BITS64(0x3fd00000, 0x00000000), OM_OP_DIV, 0, IR_F64, 0, 1, BITS64(0x40100000, 0x00000000), EXTRA_NONE },
 	/* Expected from [OMP52] 4.3.1.3 (v = x): a double and a float read keep their bits. */
-	{ "4e-64", 0, ROW_READ, IR_F64, 0, 0, U64(0x40040000, 0x00000000), U64(0x40040000, 0x00000000), OM_OP_ADD, 0, IR_F64, 0, 0, 0, EXTRA_NONE },
+	{ "4e-64", 0, ROW_READ, IR_F64, 0, 0, BITS64(0x40040000, 0x00000000), BITS64(0x40040000, 0x00000000), OM_OP_ADD, 0, IR_F64, 0, 0, 0, EXTRA_NONE },
 	{ "4e-32", 0, ROW_READ, IR_F32, 0, 0, 0x40200000, 0x40200000, OM_OP_ADD, 0, IR_F32, 0, 0, 0, EXTRA_NONE },
 	/* Expected from [OMP52] 4.3.1.3 (x = expr): float x = 2.5f stores 0x40200000. */
 	{ "4f", 0, ROW_WRITE, IR_F32, 0, 0, 0, 0x40200000, OM_OP_ADD, 0, IR_F32, 0, 1, 0x40200000, EXTRA_NONE },
@@ -234,23 +238,23 @@ static const struct row rows[] = {
 	/* Expected from [OMP52] 4.3.1.3 and [C17] 6.5.7: 1 << 5 = 32. */
 	{ "7c", 0, ROW_UPDATE, IR_I32, S, 0, 5, 32, OM_OP_SHL, 1, IR_I32, S, 0, 1, EXTRA_NONE },
 	/* Expected from [OMP52] 4.3.1.3 and IEEE 754: 10.0 - 2.5 = 7.5 (0x401e000000000000). */
-	{ "7d", 0, ROW_UPDATE, IR_F64, 0, 0, U64(0x40040000, 0x00000000), U64(0x401e0000, 0x00000000), OM_OP_SUB, 1, IR_F64, 0, 1, U64(0x40240000, 0x00000000), EXTRA_NONE },
+	{ "7d", 0, ROW_UPDATE, IR_F64, 0, 0, BITS64(0x40040000, 0x00000000), BITS64(0x401e0000, 0x00000000), OM_OP_SUB, 1, IR_F64, 0, 1, BITS64(0x40240000, 0x00000000), EXTRA_NONE },
 	/* Expected from [C17] 6.5.7 and 6.3.1.3: long x = 4; x = 1 << x computes int 1 << 4 = 16, stored as long 0x10. */
 	{ "7e", 0, ROW_UPDATE, IR_I64, S, 0, 4, 0x10, OM_OP_SHL, 1, IR_I32, S, 0, 1, EXTRA_NONE },
 	/* Expected from [C17] 6.5.7 and 6.3.1.3: x = 0x80000000u >> 0 is unsigned int 0x80000000, stored as long 0x0000000080000000. */
-	{ "7f", 0, ROW_UPDATE, IR_I64, S, 0, 0, U64(0x00000000, 0x80000000), OM_OP_SHR, 1, IR_I32, 0, 0, U64(0x00000000, 0x80000000), EXTRA_NONE },
+	{ "7f", 0, ROW_UPDATE, IR_I64, S, 0, 0, BITS64(0x00000000, 0x80000000), OM_OP_SHR, 1, IR_I32, 0, 0, BITS64(0x00000000, 0x80000000), EXTRA_NONE },
 	/* Expected from [C17] 6.5.7 and 6.3.1.3: x = -32 >> 4 is int -2 (the arithmetic shift the compiler documents), stored as long -2. */
-	{ "7g", 0, ROW_UPDATE, IR_I64, S, 0, 4, U64(0xffffffff, 0xfffffffe), OM_OP_SHR, 1, IR_I32, S, 0, U64(0x00000000, 0xffffffe0), EXTRA_NONE },
+	{ "7g", 0, ROW_UPDATE, IR_I64, S, 0, 4, BITS64(0xffffffff, 0xfffffffe), OM_OP_SHR, 1, IR_I32, S, 0, BITS64(0x00000000, 0xffffffe0), EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.1 and 6.5.5: signed char -128 / -1 is int 128, converted back to signed char as 0x80; no I8 division is emitted. */
-	{ "9", 0, ROW_UPDATE, IR_I8, S, 0, 0x80, 0x80, OM_OP_DIV, 0, IR_I32, S, 0, U64(0x00000000, 0xffffffff), EXTRA_NO_NARROW_DIVISION },
+	{ "9", 0, ROW_UPDATE, IR_I8, S, 0, 0x80, 0x80, OM_OP_DIV, 0, IR_I32, S, 0, BITS64(0x00000000, 0xffffffff), EXTRA_NO_NARROW_DIVISION },
 	/* Expected from [C17] 6.3.1.4 and 6.5.6: int x = 1; x += 0.5 is 1.5, truncated to 1. */
-	{ "10a", 0, ROW_UPDATE, IR_I32, S, 0, 1, 1, OM_OP_ADD, 0, IR_F64, 0, 1, U64(0x3fe00000, 0x00000000), EXTRA_NONE },
+	{ "10a", 0, ROW_UPDATE, IR_I32, S, 0, 1, 1, OM_OP_ADD, 0, IR_F64, 0, 1, BITS64(0x3fe00000, 0x00000000), EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.4: 3 - 0.5 = 2.5, truncated to 2. */
-	{ "10b", 0, ROW_UPDATE, IR_I32, S, 0, 3, 2, OM_OP_SUB, 0, IR_F64, 0, 1, U64(0x3fe00000, 0x00000000), EXTRA_NONE },
+	{ "10b", 0, ROW_UPDATE, IR_I32, S, 0, 3, 2, OM_OP_SUB, 0, IR_F64, 0, 1, BITS64(0x3fe00000, 0x00000000), EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.4: -3 + 0.5 = -2.5, truncated toward 0 to -2 (0xfffffffe). */
-	{ "10c", 0, ROW_UPDATE, IR_I32, S, 0, 0xfffffffd, 0xfffffffe, OM_OP_ADD, 0, IR_F64, 0, 1, U64(0x3fe00000, 0x00000000), EXTRA_NONE },
+	{ "10c", 0, ROW_UPDATE, IR_I32, S, 0, 0xfffffffd, 0xfffffffe, OM_OP_ADD, 0, IR_F64, 0, 1, BITS64(0x3fe00000, 0x00000000), EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.4: unsigned 3221225472 + 0.5 = 3221225472.5, truncated to 0xc0000000. */
-	{ "10d", 0, ROW_UPDATE, IR_I32, 0, 0, 0xc0000000, 0xc0000000, OM_OP_ADD, 0, IR_F64, 0, 1, U64(0x3fe00000, 0x00000000), EXTRA_NONE },
+	{ "10d", 0, ROW_UPDATE, IR_I32, 0, 0, 0xc0000000, 0xc0000000, OM_OP_ADD, 0, IR_F64, 0, 1, BITS64(0x3fe00000, 0x00000000), EXTRA_NONE },
 	/* Expected from [C17] 6.3.1.1, 6.5.7: unsigned char 0x81 is promoted to int 129, 129 << 1 = 258 = 0x102, converted back to 0x02. */
 	{ "12a", 0, ROW_UPDATE, IR_I8, 0, 0, 0x81, 0x02, OM_OP_SHL, 0, IR_I32, S, 0, 1, EXTRA_NONE },
 	/* Expected from [C17] 6.5.7: -8 >> 1 is -4 (the arithmetic shift the compiler documents). */
@@ -881,7 +885,7 @@ check_text(void)
 	 * one that moves the new value between the types.
 	 */
 	fixture_open(&f, &zc_target_x86_64, "f", IR_VOID, 0, 8);
-	value = ir_emit_const(&f.builder, IR_F64, U64(0x40020000, 0x00000000), 0);
+	value = ir_emit_const(&f.builder, IR_F64, BITS64(0x40020000, 0x00000000), 0);
 	memset(&a, 0, sizeof(a));
 	a.kind = OM_ATOMIC_UPDATE;
 	a.op = OM_OP_ADD;
@@ -1116,6 +1120,21 @@ fill_error(
 		a->type.flags = B;
 		a->op_type.ir = IR_F32;
 		break;
+	case ERR_X_COMPLEX_FLAG:
+		a->type.flags = OM_T_COMPLEX;
+		break;
+	case ERR_OP_COMPLEX_FLAG:
+		a->op_type.flags = S | OM_T_COMPLEX;
+		break;
+	case ERR_OP_AGG:
+		a->op_type.agg = &dummy_agg;
+		break;
+	case ERR_F32_OP_I64:
+		a->type.ir = IR_F32;
+		a->type.flags = 0;
+		a->op_type.ir = IR_I64;
+		a->op_type.flags = S;
+		break;
 	case ERR_COUNT:
 		break;
 	}
@@ -1198,6 +1217,7 @@ check_errors(void)
 	CHECK(child_aborts(ERR_POINTER_WIDTH, MSG_TYPE));
 	CHECK(child_aborts(ERR_POINTER_ELEM_ZERO, MSG_TYPE));
 	CHECK(child_aborts(ERR_BOOL_FLOAT, MSG_TYPE));
+	CHECK(child_aborts(ERR_X_COMPLEX_FLAG, MSG_TYPE));
 
 	/* Expected from [OMP52] 4.3.1.3 and [C17] 6.5: an operation that has no meaning on its types is an internal error. */
 	CHECK(child_aborts(ERR_POINTER_MUL, MSG_OP));
@@ -1213,6 +1233,9 @@ check_errors(void)
 	CHECK(child_aborts(ERR_POINTER_OP_TYPE, MSG_OP));
 	CHECK(child_aborts(ERR_F64_OP_F32, MSG_OP));
 	CHECK(child_aborts(ERR_I32_AND_F64, MSG_OP));
+	CHECK(child_aborts(ERR_OP_COMPLEX_FLAG, MSG_OP));
+	CHECK(child_aborts(ERR_OP_AGG, MSG_OP));
+	CHECK(child_aborts(ERR_F32_OP_I64, MSG_OP));
 
 	/* Expected from [OMP52] 15.8.4: consume is not an order of an atomic construct. */
 	CHECK(child_aborts(ERR_CONSUME, MSG_KIND));
