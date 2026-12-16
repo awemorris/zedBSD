@@ -1589,6 +1589,10 @@ drv_usb_device_relink(
 					 device->generation);
 	spin_unlock_irqrestore(&usb_relink_lock, irq);
 
+	/* An earlier request is on its way: the scan that takes it takes this device too. */
+	if (verdict == DRV_USB_RELINK_PENDING)
+		return 0;
+
 	/* The port keeps failing: the device stays out of use. */
 	if (verdict != DRV_USB_RELINK_GO) {
 		if (verdict == DRV_USB_RELINK_GIVE_UP) {

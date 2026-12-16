@@ -3421,6 +3421,7 @@ rtl_recover(
 	unsigned tries;
 	unsigned halts;
 	int relink_error;
+	enum drv_usb_rtl815x_relink_verdict relink_verdict;
 	int wanted;
 	int ended;
 	int error;
@@ -3458,10 +3459,13 @@ rtl_recover(
 		ended = verdict != DRV_USB_RTL815X_RECOVER_RETRY;
 		if (verdict == DRV_USB_RTL815X_RECOVER_RELINK) {
 			relink_error = drv_usb_device_relink(adapter->usb_device);
-			if (drv_usb_rtl815x_relink_decide(relink_error) ==
-			    DRV_USB_RTL815X_RELINK_ASKED) {
+			relink_verdict = drv_usb_rtl815x_relink_decide(relink_error);
+			if (relink_verdict == DRV_USB_RTL815X_RELINK_ASKED) {
 				kern_logf("usb-rtl815x: %s did not start again in %u tries; asking for the device to be attached again\n",
 					  adapter->net_device->name, tries);
+			} else if (relink_verdict == DRV_USB_RTL815X_RELINK_GONE) {
+				/* The device is going away: the recovery ends as for any gone device. */
+				verdict = DRV_USB_RTL815X_RECOVER_STOP_GONE;
 			} else {
 				/* The core cannot: the device stays as it is and the tries go on, a minute apart. */
 				ended = 0;

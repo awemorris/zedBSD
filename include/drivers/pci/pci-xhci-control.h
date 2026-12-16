@@ -39,6 +39,7 @@
 #define DRV_XHCI_PORTSC_PLS_SHIFT	5U
 #define DRV_XHCI_PORTSC_LWS	0x00010000U
 #define DRV_XHCI_PORTSC_CSC	0x00020000U
+#define DRV_XHCI_PORTSC_CHANGE	0x00fe0000U
 #define DRV_XHCI_PORTSC_WRC	0x00080000U
 #define DRV_XHCI_PORTSC_PRC	0x00200000U
 #define DRV_XHCI_PORTSC_CAS	0x01000000U
@@ -484,9 +485,15 @@ drv_xhci_ep0_context(uint16_t packet_size, uint64_t dequeue,
  * A connection change that is still set then means the device may be a
  * different one, unless the reset is lenient (a warm reset, or a hot reset
  * of a SuperSpeed port), whose link retraining raises that change by
- * itself.  The reset is done when the reset-complete bit is set; it
- * succeeded when the port is enabled and the link is U0, and failed when it
- * ended in anything else, which the caller answers with a warm reset.
+ * itself.  Lenient only decides how a port that is still resetting and one
+ * that lost its connection are read; the change itself is left set for the
+ * USB core to judge.  The reset is done when the reset-complete bit is set;
+ * it succeeded when the port is enabled and the link is U0, and failed when
+ * it ended in anything else, which the caller answers with a warm reset.
+ *
+ * Procedure referenced: Linux 7.2 drivers/usb/core/hub.c
+ * (hub_port_wait_reset): the connection change a SuperSpeed port raises
+ * while its link retrains is not taken for the device going away.
  */
 static inline enum drv_xhci_port_reset_decision
 drv_xhci_port_reset_status(uint32_t portsc, unsigned lenient)
@@ -518,6 +525,34 @@ drv_xhci_port_reset_status(uint32_t portsc, unsigned lenient)
 	    (portsc & DRV_XHCI_PORTSC_PLS_MASK) != 0)
 		return DRV_XHCI_PORT_RESET_FAILED;
 	return DRV_XHCI_PORT_RESET_SUCCESS;
+}
+
+/*
+ * Tells whether a port that has ended a reset has lost its device.  A port
+ * with no connection has.  A connection change that is set means the device
+ * may be a different one, unless the reset is lenient: then the change is
+ * left set and the USB core reads it.
+ */
+static inline int
+drv_xhci_port_reset_lost(uint32_t portsc, unsigned lenient)
+{
+	if ((portsc & DRV_XHCI_PORTSC_CCS) == 0)
+		return 1;
+	if (!lenient && (portsc & DRV_XHCI_PORTSC_CSC) != 0)
+		return 1;
+	return 0;
+}
+
+/*
+ * Builds the value that clears the change bits a PORTSC read showed, and
+ * only those: the power is kept and the connection change is left for the
+ * USB core.
+ */
+static inline uint32_t
+drv_xhci_port_ack_value(uint32_t portsc)
+{
+	return (portsc & DRV_XHCI_PORTSC_PP) |
+	    (portsc & DRV_XHCI_PORTSC_CHANGE & ~DRV_XHCI_PORTSC_CSC);
 }
 
 /*
@@ -805,21 +840,33 @@ enum drv_xhci_warm_action {
 };
 
 /*
- * Decides whether a USB 3 root port gets a warm reset of its own, whatever
- * its connection status says.  A link that is Inactive or in Compliance (or
- * that the controller marks as cold attached) does not answer a hot reset,
- * and it may read as not connected, so that the USB core takes the device
- * away and never resets the port.  Only a warm reset trains it again, and
- * the connection change that follows lets the core enumerate the port.
+ * Decides whether a USB 3 root port gets a warm reset of its own.  A link
+ * that is Inactive or in Compliance (or that the controller marks as cold
+ * attached) does not answer a hot reset, and it may read as not connected,
+ * so that the USB core takes the device away and never resets the port.
+ * Only a warm reset trains it again, and the connection change that follows
+ * lets the core enumerate the port.
+ *
+ * has_slot says the controller holds a device slot on this root port: the
+ * USB core owns that device and resets the port itself, keeping the address
+ * and the configuration, so a warm reset that goes round it is never given.
+ * The connection status does not tell this, since a port that lost its
+ * device may read as connected.
  *
  * marked says a warm reset was already given for this trouble: it is not
  * given again until the mark is cleared.  The mark is cleared (CLEAR) when
- * the port came back (enabled, in a usable link, not resetting); the caller
+ * the port came back (enabled, in a usable link, not resetting) or when it
+ * is plainly empty (not connected and waiting for a device); the caller
  * also clears it when the port reports a real connection change.  A port
  * that is not USB 3 (its speed id says a slower one) is left alone.
+ *
+ * Procedure referenced: Linux 7.2 drivers/usb/core/hub.c
+ * (hub_port_warm_reset_required, port_event): a SuperSpeed port whose link
+ * is Inactive or in Compliance, or that is cold attached, is given a warm
+ * reset; a port that holds a device is reset through the core's own reset.
  */
 static inline enum drv_xhci_warm_action
-drv_xhci_port_warm_action(uint32_t portsc, unsigned marked)
+drv_xhci_port_warm_action(uint32_t portsc, unsigned marked, unsigned has_slot)
 {
 	unsigned link;
 	unsigned speed;
@@ -844,15 +891,95 @@ drv_xhci_port_warm_action(uint32_t portsc, unsigned marked)
 	    (portsc & DRV_XHCI_PORTSC_PP) == 0)
 		return DRV_XHCI_WARM_NONE;
 
-	/* The trouble gets one warm reset. */
-	if (trouble)
-		return marked ? DRV_XHCI_WARM_NONE : DRV_XHCI_WARM_ISSUE;
+	/* The trouble gets one warm reset, and none while the core holds a device on the port. */
+	if (trouble) {
+		if (marked || has_slot)
+			return DRV_XHCI_WARM_NONE;
+		return DRV_XHCI_WARM_ISSUE;
+	}
 
 	/* A port that came back ends the mark. */
 	if (marked && (portsc & DRV_XHCI_PORTSC_PED) != 0 &&
 	    drv_xhci_link_usable(1U, link))
 		return DRV_XHCI_WARM_CLEAR;
+
+	/* A port with no device that waits for one ends the mark too: the next trouble is a new one. */
+	if (marked && (portsc & DRV_XHCI_PORTSC_CCS) == 0 &&
+	    link == DRV_XHCI_LINK_RXDETECT)
+		return DRV_XHCI_WARM_CLEAR;
 	return DRV_XHCI_WARM_NONE;
+}
+
+/*
+ * How often one root port is given a warm reset: a few in a window of
+ * time.  A link that fails to train again and again, each reset raising a
+ * connection change that makes the core enumerate the port and the link
+ * fall back, must not be reset for good; after the limit the port is left
+ * alone until a real connection change.
+ */
+#define DRV_XHCI_WARM_MAX 3U
+#define DRV_XHCI_WARM_WINDOW_MS 60000U
+
+/* What the controller remembers of the warm resets of one root port. */
+struct drv_xhci_warm_window {
+	unsigned count;
+	uint64_t window_start_ms;
+	unsigned given_up;
+};
+
+/* What a request for a warm reset comes to. */
+enum drv_xhci_warm_verdict {
+	/* The warm reset is given. */
+	DRV_XHCI_WARM_GO = 0,
+
+	/* The limit was passed by this request: no reset, and the caller tells it once. */
+	DRV_XHCI_WARM_GIVE_UP,
+
+	/* The port was given up before: no reset, and nothing more to tell. */
+	DRV_XHCI_WARM_REFUSED
+};
+
+/*
+ * Decides a request for a warm reset of one port at the time now_ms.  A
+ * window that is a full length old has ended, and the next request starts
+ * a new one.  The request after the limit gives the port up, and the port
+ * stays given up until drv_xhci_warm_window_reset.
+ */
+static inline enum drv_xhci_warm_verdict
+drv_xhci_warm_window_request(
+	struct drv_xhci_warm_window *window,
+	uint64_t now_ms)
+{
+	/* A port that was given up takes no warm reset. */
+	if (window->given_up != 0U)
+		return DRV_XHCI_WARM_REFUSED;
+
+	/* A window of full length has ended; a clock that went back reads as a huge age. */
+	if (window->count != 0U &&
+	    now_ms - window->window_start_ms >= DRV_XHCI_WARM_WINDOW_MS)
+		window->count = 0U;
+
+	/* The first request of a window starts it. */
+	if (window->count == 0U)
+		window->window_start_ms = now_ms;
+
+	/* One more than the limit gives the port up. */
+	if (window->count >= DRV_XHCI_WARM_MAX) {
+		window->given_up = 1U;
+		return DRV_XHCI_WARM_GIVE_UP;
+	}
+	window->count++;
+	return DRV_XHCI_WARM_GO;
+}
+
+/* Forgets the warm resets of a port: a real connection change begins the count again. */
+static inline void
+drv_xhci_warm_window_reset(
+	struct drv_xhci_warm_window *window)
+{
+	window->count = 0U;
+	window->window_start_ms = 0U;
+	window->given_up = 0U;
 }
 
 /*

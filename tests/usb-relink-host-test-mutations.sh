@@ -101,9 +101,9 @@ mutate M18 's/\tif \(connection_changed == 0U\)\n\t\treturn 0;\n//'
 mutate M19 's/\tif \(state->given_up != 0U\)\n\t\treturn DRV_USB_RELINK_REFUSED;\n//'
 
 # M20: a request that comes while another waits is counted again.
-mutate M20 's/\t\/\* A relink that is already waiting for its change is not counted twice. \*\/\n\tif \(state->pending != 0U\) \{\n\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_GO;\n\t\}\n//'
+mutate M20 's/\t\/\* A relink that is already waiting for its change is not counted twice. \*\/\n\tif \(state->pending != 0U\) \{\n\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_PENDING;\n\t\}\n//'
 # M21: a request that comes while another waits does not take the new generation.
-mutate M21 's/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_GO;/\t\treturn DRV_USB_RELINK_GO;/'
+mutate M21 's/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_PENDING;/\t\treturn DRV_USB_RELINK_PENDING;/'
 # M22: a request that is made does not remember the generation.
 mutate M22 's/\tstate->pending = 1U;\n\tstate->device_generation = device_generation;/\tstate->pending = 1U;/'
 # M23: a change for a replaced device is not told (it takes the new device away).
@@ -114,6 +114,15 @@ mutate M24 's/present_generation != 0U &&\n\t\t    //'
 mutate M25 's/\tif \(state->pending != 0U\) \{\n\t\tstate->pending = 0U;\n\n/\tif (state->pending != 0U) {\n\n/'
 # M26: the generation is compared the wrong way (a change for the same device is stale).
 mutate M26 's/present_generation != state->device_generation/present_generation == state->device_generation/'
+
+# M27: a request that comes while another waits is made again.
+mutate M27 's/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_PENDING;/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_GO;/'
+# M28: a request that comes while another waits is refused.
+mutate M28 's/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_PENDING;/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_REFUSED;/'
+# M29: a request that comes while another waits is counted again.
+mutate M29 's/\t\tstate->device_generation = device_generation;\n\t\treturn DRV_USB_RELINK_PENDING;/\t\tstate->device_generation = device_generation;\n\t\tstate->count++;\n\t\treturn DRV_USB_RELINK_PENDING;/'
+# M30: a port that was given up is told pending while a relink waits.
+mutate M30 's/\tif \(state->given_up != 0U\)\n\t\treturn DRV_USB_RELINK_REFUSED;/\tif (state->given_up != 0U \&\& state->pending == 0U)\n\t\treturn DRV_USB_RELINK_REFUSED;/'
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

@@ -30,6 +30,7 @@
 #include <string.h>
 
 #define GO DRV_USB_RELINK_GO
+#define PENDING DRV_USB_RELINK_PENDING
 #define GIVE_UP DRV_USB_RELINK_GIVE_UP
 #define REFUSED DRV_USB_RELINK_REFUSED
 
@@ -231,17 +232,18 @@ test_sticky(void)
 	check("sticky late", ask(&state, 900000), REFUSED);
 }
 
-/* T8: a request that is made while another still waits for its change is the same event and is not counted again. */
+/* T8: a request that is made while another still waits for its change is the same event: it is not counted, and not made again. */
 static void
 test_double_request(void)
 {
 	struct drv_usb_relink_state state;
+	unsigned index;
 
 	memset(&state, 0, sizeof(state));
 	check("double 1", drv_usb_relink_request(&state, 1000, 7), GO);
-	check("double 2", drv_usb_relink_request(&state, 1001, 7), GO);
-	check("double 3", drv_usb_relink_request(&state, 1002, 7), GO);
-	check("double 4", drv_usb_relink_request(&state, 1003, 7), GO);
+	check("double 2", drv_usb_relink_request(&state, 1001, 7), PENDING);
+	check("double 3", drv_usb_relink_request(&state, 1002, 7), PENDING);
+	check("double 4", drv_usb_relink_request(&state, 1003, 7), PENDING);
 	check("double count", state.count, 1);
 	check("double pending", state.pending, 1);
 
@@ -259,6 +261,20 @@ test_double_request(void)
 	state.given_up = 1;
 	state.pending = 1;
 	check("double given up", drv_usb_relink_request(&state, 1000, 7), REFUSED);
+
+	/* A port that was given up before a request is not asked about the pending one: refused, not pending. */
+	memset(&state, 0, sizeof(state));
+	check("double first", drv_usb_relink_request(&state, 1000, 7), GO);
+	state.given_up = 1;
+	check("double given up later", drv_usb_relink_request(&state, 1001, 7), REFUSED);
+
+	/* Many requests while one waits never reach the limit. */
+	memset(&state, 0, sizeof(state));
+	check("double many first", drv_usb_relink_request(&state, 1000, 7), GO);
+	for (index = 0; index < 20; index++)
+		check("double many", drv_usb_relink_request(&state, 1001 + index, 7), PENDING);
+	check("double many count", state.count, 1);
+	check("double many given up", state.given_up, 0);
 
 	/* The generation follows the latest request. */
 	memset(&state, 0, sizeof(state));
