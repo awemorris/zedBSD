@@ -168,6 +168,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/rdp-headless-proto.c \
 	userland/desktop/wayland/rdp-headless-out.c \
 	userland/desktop/wayland/netdisp.c \
+	userland/desktop/wayland/netdisp-send.c \
 	apps/mikuterm-common/netdisp-proto.c \
 	userland/tests/vkdemo/display.c \
 	userland/desktop/artwork/mark.c \
