@@ -41,13 +41,14 @@
  * the owner's pages, and every later export of them must give the same
  * one: an alias and its owner hold one image, which a display presenting
  * either lays out as recorded.  Besides linear rows the node names Intel's
- * Tile4 for the RGB images it shares and its display scans out
- * (image-layout.h); the executor draws and samples linear rows only.
+ * Tile4 for the RGB images it draws to, samples, shares and its displays
+ * scan out (image-layout.h).
  */
 
 #include "session.h"
 #include "display/bootfb.h"
 #include "display/native.h"
+#include "display/outputs.h"
 #include "display/overlay.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
@@ -896,11 +897,11 @@ xe_image_layout(
 }
 
 /*
- * Answers the layouts of an image: Tile4 first for sharing and the
- * display's scanout while the plane is flipped natively (the copies take
- * Tile4 too, but slowly), then linear rows; linear rows alone for drawing
- * and sampling RGB; NV12 in Tile4 then linear rows, sampled and shared, and
- * shown by the panel while it offers its overlay plane.
+ * Answers the layouts of an image: Tile4 first for drawing, sampling,
+ * sharing and the display's scanout while both displays' watermarks hold
+ * for Tile4 (a frame the display cannot scan out is copied to linear rows,
+ * slowly), then linear rows; NV12 in Tile4 then linear rows, sampled and
+ * shared, and shown by the panel while it offers its overlay plane.
  */
 static int
 xe_image_layouts(
@@ -909,15 +910,15 @@ xe_image_layouts(
 	struct gpu_image_layouts *request)
 {
 	struct xe_device *device;
-	int native;
+	int tile4;
 	int overlay;
 
 	UNUSED_PARAMETER(private_session);
 
 	device = opaque;
 
-	/* Whether the display scans Tile4 frames out where they lie. */
-	native = drv_xe_native_ready(device);
+	/* Whether both displays (the panel and an external output) scan Tile4 frames out where they lie: the watermarks hold for either layout. */
+	tile4 = drv_xe_native_tile4_scanout(device) && drv_xe_outputs_tile4_scanout(device);
 
 	/* Whether the panel offers its overlay plane, asked only for NV12 because it takes the overlay's lock. */
 	overlay = 0;
@@ -925,7 +926,7 @@ xe_image_layouts(
 		overlay = drv_xe_overlay_available(device);
 
 	/* Succeeded: the node's layouts, fastest first. */
-	xe_image_layouts_answer(device->node->ops.capabilities, native, overlay, request);
+	xe_image_layouts_answer(device->node->ops.capabilities, tile4, overlay, request);
 	return 0;
 }
 
