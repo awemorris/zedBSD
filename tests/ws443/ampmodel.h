@@ -11,8 +11,8 @@
  * An amp keeps a table of 32-bit registers by address.  A soft reset
  * returns every register to its default, so a value written before the reset
  * is seen gone.  A transfer that arrives while the reset is in progress is a
- * test failure.  Time is the fake kernel's virtual clock.  The SPI master and the two amplifiers behind it
- * are further down.
+ * test failure.  Time is the fake kernel's virtual clock.  The SPI master and
+ * the two amplifiers behind it are further down.
  */
 
 #ifndef ACE_TEST_AMPMODEL_H
