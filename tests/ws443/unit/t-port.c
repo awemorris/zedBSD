@@ -92,6 +92,18 @@ static unsigned sleep_count;
 static unsigned sleep_clear_at;
 static uint32_t sleep_clear_address;
 
+/*
+ * Clears a status byte of the codec at the first reading of the clock after
+ * the model has been given the stated number of command words.
+ */
+static uint32_t now_clear_address;
+static unsigned now_clear_count;
+
+/* How many writes and reads reached the manager, and how many spins of 50 microseconds happened. */
+static unsigned write32_count;
+static unsigned read32_count;
+static unsigned spin50_count;
+
 static uint8_t
 wrap_read8(void *context, uint32_t offset)
 {
@@ -134,6 +146,7 @@ wrap_read32(void *context, uint32_t offset)
 	const struct drv_ace_io *real = sdwmodel_io(&model);
 
 	(void)context;
+	read32_count++;
 	return real->read32(real->context, offset);
 }
 
@@ -165,6 +178,7 @@ wrap_write32(void *context, uint32_t offset, uint32_t value)
 	enum frame_hook hook;
 
 	(void)context;
+	write32_count++;
 	if (offset < FIFO_FIRST || offset >= FIFO_END ||
 	    frame_hook == FRAME_NONE || !is_frame_write(value)) {
 		real->write32(real->context, offset, value);
@@ -216,6 +230,8 @@ wrap_spin_us(void *context, unsigned microseconds)
 	const struct drv_ace_io *real = sdwmodel_io(&model);
 
 	(void)context;
+	if (microseconds == 50U)
+		spin50_count++;
 	real->spin_us(real->context, microseconds);
 }
 
@@ -238,8 +254,15 @@ wrap_now_us(void *context)
 {
 	const struct drv_ace_io *real = sdwmodel_io(&model);
 
+	uint64_t now;
+
 	(void)context;
-	return real->now_us(real->context);
+	now = real->now_us(real->context);
+	if (now_clear_address != 0U && sdwmodel_command_count(&model) >= now_clear_count) {
+		sdwmodel_peripheral_set_byte(&model, 0, now_clear_address, 0);
+		now_clear_address = 0U;
+	}
+	return now;
 }
 
 static void
@@ -253,6 +276,11 @@ world_init(void)
 	sleep_count = 0;
 	sleep_clear_at = 0;
 	sleep_clear_address = 0;
+	now_clear_address = 0;
+	now_clear_count = 0;
+	write32_count = 0;
+	read32_count = 0;
+	spin50_count = 0;
 
 	memset(&cdns, 0, sizeof(cdns));
 	memset(&bus, 0, sizeof(bus));
@@ -324,8 +352,8 @@ brought_up(void)
 	CHECK_EQ_INT(dev_num, 1);
 	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &play, &capture), 0);
 	CHECK_EQ_INT(sdw_port_realign(&ports), 0);
-	sdwmodel_peripheral_set_byte(&model, 0, 0x502U, 0xF5);
-	sdwmodel_peripheral_set_byte(&model, 0, 0x102U, 0xF5);
+	sdwmodel_peripheral_set_byte(&model, 0, 0x502U, 0xFD);
+	sdwmodel_peripheral_set_byte(&model, 0, 0x102U, 0xFD);
 	CHECK_EQ_INT(ports.curr, 0);
 	CHECK_EQ_INT(model.mgr_bank, 0);
 	CHECK_EQ_INT(model.peripheral[0].bank, 0);
@@ -608,6 +636,71 @@ test_init_arguments(void)
 	bad_play.manager_port = 15;
 	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
 
+	/* The direction flags are checked: a playback pair does not record, and the other way round. */
+	bad_play = play;
+	bad_play.capture = 1;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_capture = capture;
+	bad_capture.capture = 0;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &play, &bad_capture), EINVAL);
+
+	/* Each field is refused just outside its range and accepted at the edge. */
+	bad_play = play;
+	bad_play.manager_port = 0;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.manager_port = 14;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), 0);
+	bad_play = play;
+	bad_play.peripheral_port = 0;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.peripheral_port = 15;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.peripheral_port = 14;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), 0);
+	bad_play = play;
+	bad_play.channels = 9;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.channels = 8;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), 0);
+	bad_play = play;
+	bad_play.bits = 0;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.bits = 32;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), 0);
+	bad_play = play;
+	bad_play.hstart = 8;
+	bad_play.hstop = 7;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.hstop = 16;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.hstop = 15;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), 0);
+	bad_play = play;
+	bad_play.offset = 0;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.offset = 0x10000U;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.offset = 0xFFFFU;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), 0);
+	bad_play = play;
+	bad_play.sample_interval = 0;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.sample_interval = 0x10001U;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), EINVAL);
+	bad_play = play;
+	bad_play.sample_interval = 0x10000U;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &bad_play, &capture), 0);
+
 	/* A good pair is accepted, and everything is idle on bank 0. */
 	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &play, &capture), 0);
 	CHECK(ports.bus == &bus);
@@ -864,6 +957,7 @@ static void
 test_wrong_states(void)
 {
 	unsigned first;
+	unsigned writes;
 
 	brought_up();
 
@@ -907,11 +1001,30 @@ test_wrong_states(void)
 	CHECK_EQ_INT(sdw_port_enable(&ports, 0), 0);
 	sdw_bus_stop(&bus);
 	first = sdwmodel_command_count(&model);
+	writes = write32_count;
 	CHECK_EQ_INT(sdw_port_prepare(&ports, 1), EINVAL);
 	CHECK_EQ_INT(sdw_port_enable(&ports, 1), EINVAL);
 	CHECK_EQ_INT(sdwmodel_command_count(&model), first);
 	CHECK_EQ_INT(ports.state[1], 0);
 	CHECK_EQ_INT(ports.state[0], 2);
+	CHECK_EQ_U32(write32_count, writes);
+
+	/* A disable lowers the mirror and writes nothing, not even the manager's registers. */
+	CHECK_EQ_INT(sdw_port_disable(&ports, 0), EINVAL);
+	CHECK_EQ_INT(ports.state[0], 1);
+	CHECK_EQ_U32(write32_count, writes);
+	CHECK_EQ_INT(sdw_port_deprepare(&ports, 0), EINVAL);
+	CHECK_EQ_INT(ports.state[0], 0);
+	CHECK_EQ_U32(write32_count, writes);
+	world_free();
+
+	/* Any nonzero direction is the recording pair. */
+	brought_up();
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 2), 0);
+	CHECK_EQ_U32(ports.state[0], 0);
+	CHECK_EQ_U32(ports.state[1], 1);
+	CHECK_EQ_INT(sdw_port_deprepare(&ports, -1), 0);
+	CHECK_EQ_U32(ports.state[1], 0);
 	world_free();
 }
 
@@ -922,6 +1035,8 @@ static void
 test_prepare_failures(void)
 {
 	unsigned first;
+	unsigned word;
+	unsigned reads;
 	uint64_t start;
 
 	/* A refusal in the middle of the bank writes: nothing is switched. */
@@ -951,6 +1066,55 @@ test_prepare_failures(void)
 	CHECK_EQ_U32(ports.state[0], 0);
 	CHECK_EQ_INT(model.mgr_bank, 1);
 	check_active(0, 0);
+	world_free();
+
+	/*
+	 * A refusal of any one write or read before the bank switch leaves the
+	 * pair idle and the banks where they were: the fifteen words of the
+	 * prepare are, up to the switch, the three of the fixed registers, the
+	 * seven of the playback pair and the one of the recording pair's
+	 * channel enable, and the clock scale.
+	 */
+	for (word = 0; word < 12U; word++) {
+		brought_up();
+		model.peripheral[0].fail_skip = word;
+		model.peripheral[0].nak_count = 1;
+		CHECK_EQ_INT(sdw_port_prepare(&ports, 0), EIO);
+		CHECK_EQ_U32(ports.state[0], 0);
+		CHECK_EQ_INT(model.mgr_bank, 0);
+		CHECK_EQ_INT(ports.curr, 0);
+		world_free();
+	}
+
+	/* A status bit of a channel the pair does not use is no reason to wait. */
+	brought_up();
+	sdwmodel_peripheral_set_byte(&model, 0, 0x504U, 0x04);
+	start = fake_clock_us();
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK(fake_clock_us() - start < 10000U);
+	CHECK_EQ_U32(ports.state[0], 1);
+	world_free();
+
+	/*
+	 * A channel that becomes ready after the last status read before the
+	 * 100 ms are up is seen by one more read: the status is read on every
+	 * step, and the last read is the one after the deadline.
+	 */
+	brought_up();
+	sdwmodel_peripheral_set_byte(&model, 0, 0x504U, 3);
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), ETIMEDOUT);
+	reads = sdwmodel_command_count(&model) - first;
+	CHECK(reads > 100U);
+	world_free();
+	brought_up();
+	sdwmodel_peripheral_set_byte(&model, 0, 0x504U, 3);
+	first = sdwmodel_command_count(&model);
+	now_clear_address = 0x504U;
+	now_clear_count = first + reads - 1U;
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK_EQ_U32(ports.state[0], 1);
+	CHECK_EQ_INT(now_clear_address, 0);
 	world_free();
 
 	/* A channel that never becomes ready: the wait ends at 100 ms. */
@@ -1113,6 +1277,16 @@ test_disable_failures(void)
 	check_active(0, 0);
 	check_bank(0, 0, 0);
 	check_bank(1, 0, 0);
+	world_free();
+
+	/* A refusal of the switch, then no answer to the direct clearing: the refusal is reported. */
+	both_enabled();
+	frame_hook = FRAME_NAK;
+	model.peripheral[0].fail_skip = 16;
+	model.peripheral[0].silent_count = 1;
+	CHECK_EQ_INT(sdw_port_disable(&ports, 0), EIO);
+	CHECK_EQ_U32(ports.state[0], 1);
+	CHECK_EQ_INT(model.mgr_bank, 0);
 	world_free();
 
 	/* No answer to the clearing of the old bank: only logged, and cleared later. */
@@ -1299,20 +1473,163 @@ test_absent_peripheral(void)
 static void
 test_bank_log(void)
 {
+	unsigned first;
+	unsigned reads;
+
 	brought_up();
+	reads = read32_count;
 	model.bank_no_switch = 1;
 	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
 	CHECK_EQ_U32(ports.state[0], 1);
 	CHECK_EQ_INT(ports.curr, 1);
 	CHECK_EQ_INT(model.mgr_bank, 0);
 	CHECK_EQ_INT(fake_log_count("sdw: bank 0 -> 1 stat 0\n"), 1);
+
+	/* The manager was read 21 times, 50 microseconds apart: 20 spins. */
+	CHECK_EQ_U32(spin50_count, 20U);
+	reads = read32_count - reads;
 	model.bank_no_switch = 0;
 	world_free();
 
-	/* The manager that does show the bank leaves no line. */
+	/* The manager that does show the bank leaves no line, costs no wait and 20 reads less. */
 	brought_up();
+	spin50_count = 0;
+	first = read32_count;
 	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
 	CHECK_EQ_INT(fake_log_count("sdw: bank"), 0);
+	CHECK_EQ_U32(spin50_count, 0U);
+	CHECK_EQ_U32(reads - (read32_count - first), 20U);
+	world_free();
+}
+
+/*
+ * A realign forgets what the mirror held, and the first operation of a mirror
+ * that was never aligned aligns it.
+ */
+static void
+test_first_alignment(void)
+{
+	unsigned dev_num;
+
+	/* A realign called by hand lowers a prepared pair to idle. */
+	brought_up();
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK_EQ_U32(ports.state[0], 1);
+	CHECK_EQ_INT(sdw_port_realign(&ports), 0);
+	CHECK_EQ_U32(ports.state[0], 0);
+	CHECK_EQ_U32(ports.state[1], 0);
+	check_active(0, 0);
+	CHECK_EQ_INT(model.mgr_bank, 0);
+	world_free();
+
+	/* The codec is on the other bank, and nobody called the realign: the prepare does. */
+	world_init();
+	CHECK_EQ_INT(sdw_bus_start(&bus, &shape), 0);
+	dev_num = 0;
+	CHECK_EQ_INT(sdw_bus_enumerate(&bus, &expected, 2000, NULL, &dev_num), 0);
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &play, &capture), 0);
+	model.mgr_bank = 1;
+	model.peripheral[0].bank = 0;
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK_EQ_INT(model.peripheral[0].bank, model.mgr_bank);
+	CHECK_EQ_INT(ports.curr, model.mgr_bank);
+	CHECK_EQ_INT(ports.epoch, bus.epoch);
+	CHECK_EQ_U32(ports.state[0], 1);
+	world_free();
+
+	/* The same with no codec yet: the manager alone is put right, and one switch follows. */
+	world_init();
+	CHECK_EQ_INT(sdw_bus_start(&bus, &shape), 0);
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &play, &capture), 0);
+	model.mgr_bank = 1;
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK_EQ_INT(model.bank_switches, 2);
+	CHECK_EQ_INT(model.mgr_bank, 1);
+	CHECK_EQ_INT(ports.curr, 1);
+	CHECK_EQ_INT(ports.epoch, bus.epoch);
+	world_free();
+}
+
+/*
+ * A layout whose numbers do not fit in one byte reaches both sides in two.
+ */
+static void
+test_wide_layout(void)
+{
+	struct sdw_dp_layout wide;
+	unsigned dev_num;
+
+	world_init();
+	CHECK_EQ_INT(sdw_bus_start(&bus, &shape), 0);
+	dev_num = 0;
+	CHECK_EQ_INT(sdw_bus_enumerate(&bus, &expected, 2000, NULL, &dev_num), 0);
+	wide = play;
+	wide.offset = 0x0123U;
+	wide.sample_interval = 0x1234U;
+	wide.bits = 24;
+	wide.hstart = 5;
+	wide.hstop = 12;
+	CHECK_EQ_INT(sdw_port_init(&ports, &bus, &wide, &capture), 0);
+	CHECK_EQ_INT(sdw_port_realign(&ports), 0);
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+
+	/* The codec's bank 1 registers of port 5: the interval is 0x1233, the offset 0x0123. */
+	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x503U), 23U);
+	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x532U), 0x33U);
+	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x533U), 0x12U);
+	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x534U), 0x23U);
+	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x535U), 0x01U);
+	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x536U), 0x5CU);
+
+	/* The manager's port 2 in bank 1: configuration, interval, offset, columns. */
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x218U), 0x00001700U);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x220U), 0x1233U);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x224U), 0x0123U);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x228U), 0x5CU);
+	world_free();
+}
+
+/*
+ * A frame the bank switch value cannot name is refused before the switch.
+ */
+static void
+test_frame_shape(void)
+{
+	unsigned first;
+	unsigned index;
+	unsigned rows[3];
+	unsigned columns[3];
+
+	/* Rows other than 50, and columns that are odd, none or more than 16, have no value. */
+	rows[0] = 64;
+	columns[0] = 8;
+	rows[1] = 50;
+	columns[1] = 7;
+	rows[2] = 50;
+	columns[2] = 18;
+	for (index = 0; index < 3; index++) {
+		brought_up();
+		bus.shape.rows = rows[index];
+		bus.shape.columns = columns[index];
+		CHECK_EQ_INT(sdw_port_prepare(&ports, 0), EINVAL);
+		CHECK_EQ_U32(ports.state[0], 0);
+		CHECK_EQ_INT(model.mgr_bank, 0);
+		CHECK_EQ_INT(ports.curr, 0);
+		world_free();
+	}
+
+	/* The smallest and the largest column count carry their own index. */
+	brought_up();
+	bus.shape.columns = 2;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK_EQ_U32(sdwmodel_command_word(&model, first + 12U), 0xBF007008U);
+	world_free();
+	brought_up();
+	bus.shape.columns = 16;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(sdw_port_prepare(&ports, 0), 0);
+	CHECK_EQ_U32(sdwmodel_command_word(&model, first + 12U), 0xBF00700FU);
 	world_free();
 }
 
@@ -1362,6 +1679,9 @@ static const struct test_case cases[] = {
 	{ "epoch", test_epoch },
 	{ "absent-peripheral", test_absent_peripheral },
 	{ "bank-log", test_bank_log },
+	{ "first-alignment", test_first_alignment },
+	{ "wide-layout", test_wide_layout },
+	{ "frame-shape", test_frame_shape },
 	{ "locking", test_locking }
 };
 
