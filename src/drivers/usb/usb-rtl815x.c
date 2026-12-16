@@ -3397,12 +3397,15 @@ rtl_request_recover(
  * recovery that fails stays wanted, and the worker tries again after
  * DRV_USB_NET_RECOVERY_MS, as it does when another request came in during
  * an attempt that worked; one no longer needed (the interface was closed)
- * ends.
+ * ends, as does one that finds the device gone, and one that is not done
+ * in DRV_USB_RTL815X_RECOVER_MAX_TRIES tries asks the USB core to attach
+ * the device again.
  */
 static void
 rtl_recover(
 	struct rtl_adapter *adapter)
 {
+	enum drv_usb_rtl815x_recover_verdict verdict;
 	unsigned long irq;
 	unsigned tries;
 	unsigned open_wanted;
@@ -3437,13 +3440,37 @@ rtl_recover(
 	/* Starts the device again with the halts cleared. */
 	error = rtl_restart(adapter);
 
+	/* A failure decides whether trying again can help. */
+	verdict = DRV_USB_RTL815X_RECOVER_RETRY;
+	if (error != 0)
+		verdict = drv_usb_rtl815x_recover_decide(error, tries);
+
+	/* The tries are used up: the core takes the device away and enumerates it again. */
+	if (verdict == DRV_USB_RTL815X_RECOVER_RELINK) {
+		kern_logf("usb-rtl815x: %s did not start again in %u tries; asking for the device to be attached again\n",
+			  adapter->net_device->name, tries);
+		(void)drv_usb_device_relink(adapter->usb_device);
+	}
+
+	/* The device is gone or out of use; the core finds it again when it is attached again. */
+	if (verdict == DRV_USB_RTL815X_RECOVER_STOP_GONE) {
+		kern_logf("usb-rtl815x: %s the device is gone; it comes back when it is attached again\n",
+			  adapter->net_device->name);
+	}
+
 	/* Records the result: a failure, or a request made meanwhile, is tried again later. */
 	now = clock_ticks();
 
 	irq = spin_lock_irqsave(&adapter->lock);
 
-	done = drv_usb_net_recovery_settle(&adapter->recovery, error, now,
-					   kern_ms_to_ticks(DRV_USB_NET_RECOVERY_MS));
+	/* A recovery that trying again cannot help ends; any other settles with its result. */
+	done = 0;
+	if (verdict != DRV_USB_RTL815X_RECOVER_RETRY) {
+		drv_usb_net_recovery_reset(&adapter->recovery);
+	} else {
+		done = drv_usb_net_recovery_settle(&adapter->recovery, error, now,
+						   kern_ms_to_ticks(DRV_USB_NET_RECOVERY_MS));
+	}
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 

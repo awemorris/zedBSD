@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <uapi/errno.h>
+
 /*
  * The descriptor sizes and alignments of the two generations of the
  * format.  A receive block is a run of [descriptor][frame and its FCS],
@@ -203,6 +205,49 @@ drv_usb_rtl815x_access_for(
 	uint16_t reg,
 	unsigned width,
 	struct drv_usb_rtl815x_access *access);
+
+/*
+ * How many times in a row the worker starts a device again after its
+ * transfers stopped for good, before it asks the USB core to take the
+ * device away and find it again.  The worker tries every five seconds, so
+ * this is about half a minute.
+ */
+#define DRV_USB_RTL815X_RECOVER_MAX_TRIES	6U
+
+/* What the worker does after a try to start the device again failed. */
+enum drv_usb_rtl815x_recover_verdict {
+	/* The failure may pass: try again later. */
+	DRV_USB_RTL815X_RECOVER_RETRY = 0,
+
+	/* The device was taken away or put out of use: trying again cannot help. */
+	DRV_USB_RTL815X_RECOVER_STOP_GONE,
+
+	/* The tries are used up: the USB core is asked to enumerate the device again. */
+	DRV_USB_RTL815X_RECOVER_RELINK
+};
+
+/*
+ * Decides what follows a failed try: error is what the restart returned,
+ * tries counts the tries made, this one included.  ENODEV means the device
+ * is quarantined or gone, and no other try changes that; otherwise the
+ * limit decides.
+ */
+static inline enum drv_usb_rtl815x_recover_verdict
+drv_usb_rtl815x_recover_decide(
+	int error,
+	unsigned tries)
+{
+	/* A device that is gone or out of use. */
+	if (error == ENODEV)
+		return DRV_USB_RTL815X_RECOVER_STOP_GONE;
+
+	/* Tries used up. */
+	if (tries >= DRV_USB_RTL815X_RECOVER_MAX_TRIES)
+		return DRV_USB_RTL815X_RECOVER_RELINK;
+
+	/* Try again later. */
+	return DRV_USB_RTL815X_RECOVER_RETRY;
+}
 
 /* Registers the vendor-mode driver with the USB subsystem. */
 int

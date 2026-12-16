@@ -1,0 +1,233 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs the relink limit of a USB root port on the host.
+ *
+ * A port allows three relinks in a window of sixty seconds.  The fourth
+ * request in the window gives the port up (told once); after that every
+ * request is refused until the port shows a real connection change, or
+ * nothing connected.  The connection change a relink itself causes does not
+ * count as real.  A window that is a full sixty seconds old has ended.  The
+ * expected values are written from those rules, not taken from the output of
+ * the functions.
+ *
+ * Build and run from the top of the tree:
+ *   cc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+ *      -Iinclude tests/usb-relink-host-test.c -o build/tmp/usb-relink-host-test
+ *   build/tmp/usb-relink-host-test
+ *
+ * The last line is "usb-relink-host-test: PASS".
+ */
+
+#include <drivers/usb/usb-relink.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#define GO DRV_USB_RELINK_GO
+#define GIVE_UP DRV_USB_RELINK_GIVE_UP
+#define REFUSED DRV_USB_RELINK_REFUSED
+
+static unsigned checks;
+static unsigned failures;
+
+/* Records one check. */
+static void
+check(
+	const char *name,
+	unsigned long got,
+	unsigned long want)
+{
+	checks++;
+	if (got == want)
+		return;
+
+	failures++;
+	printf("FAIL %s: got %lu want %lu\n", name, got, want);
+}
+
+/* T1: three requests in a window are made, the fourth gives the port up, the rest are refused. */
+static void
+test_limit(void)
+{
+	struct drv_usb_relink_state state;
+
+	memset(&state, 0, sizeof(state));
+	check("limit 1", drv_usb_relink_request(&state, 1000), GO);
+	check("limit 2", drv_usb_relink_request(&state, 2000), GO);
+	check("limit 3", drv_usb_relink_request(&state, 3000), GO);
+	check("limit 4", drv_usb_relink_request(&state, 4000), GIVE_UP);
+	check("limit 5", drv_usb_relink_request(&state, 5000), REFUSED);
+	check("limit 6", drv_usb_relink_request(&state, 6000), REFUSED);
+	check("limit given up", state.given_up, 1);
+}
+
+/* T2: the window is sixty seconds from its first request; the request at exactly the end starts a new one. */
+static void
+test_window(void)
+{
+	struct drv_usb_relink_state state;
+
+	memset(&state, 0, sizeof(state));
+	check("window 1", drv_usb_relink_request(&state, 10000), GO);
+	check("window 2", drv_usb_relink_request(&state, 20000), GO);
+	check("window 3", drv_usb_relink_request(&state, 30000), GO);
+
+	/* One millisecond before the end of the window is still inside it. */
+	check("window inside", drv_usb_relink_request(&state, 69999), GIVE_UP);
+
+	memset(&state, 0, sizeof(state));
+	check("window b1", drv_usb_relink_request(&state, 10000), GO);
+	check("window b2", drv_usb_relink_request(&state, 20000), GO);
+	check("window b3", drv_usb_relink_request(&state, 30000), GO);
+
+	/* At sixty seconds from the first request the window has ended. */
+	check("window edge", drv_usb_relink_request(&state, 70000), GO);
+	check("window edge start", (unsigned long)state.window_start_ms, 70000);
+	check("window edge count", state.count, 1);
+
+	/* The new window has its own three. */
+	check("window n2", drv_usb_relink_request(&state, 71000), GO);
+	check("window n3", drv_usb_relink_request(&state, 72000), GO);
+	check("window n4", drv_usb_relink_request(&state, 73000), GIVE_UP);
+}
+
+/* T3: a clock that went back starts a new window instead of counting a negative age. */
+static void
+test_clock_back(void)
+{
+	struct drv_usb_relink_state state;
+
+	memset(&state, 0, sizeof(state));
+	check("back 1", drv_usb_relink_request(&state, 500000), GO);
+	check("back 2", drv_usb_relink_request(&state, 500001), GO);
+	check("back 3", drv_usb_relink_request(&state, 500002), GO);
+	check("back 4", drv_usb_relink_request(&state, 100), GO);
+	check("back count", state.count, 1);
+}
+
+/* T4: the change a relink caused is taken once and does not begin the count again. */
+static void
+test_own_change(void)
+{
+	struct drv_usb_relink_state state;
+
+	memset(&state, 0, sizeof(state));
+	check("own 1", drv_usb_relink_request(&state, 1000), GO);
+	check("own pending", state.pending, 1);
+
+	/* Looks without a change: nothing happens, the relink is still expected. */
+	drv_usb_relink_observe(&state, 1, 0);
+	check("own idle pending", state.pending, 1);
+	check("own idle count", state.count, 1);
+
+	/* The relink's own change is taken, the count stays. */
+	drv_usb_relink_observe(&state, 1, 1);
+	check("own taken pending", state.pending, 0);
+	check("own taken count", state.count, 1);
+	check("own taken start", (unsigned long)state.window_start_ms, 1000);
+
+	check("own 2", drv_usb_relink_request(&state, 2000), GO);
+	drv_usb_relink_observe(&state, 1, 1);
+	check("own 3", drv_usb_relink_request(&state, 3000), GO);
+	drv_usb_relink_observe(&state, 1, 1);
+
+	/* Three relinks through their own changes still end in the give up. */
+	check("own 4", drv_usb_relink_request(&state, 4000), GIVE_UP);
+}
+
+/* T5: a real change begins the count again and takes the give up away. */
+static void
+test_real_change(void)
+{
+	struct drv_usb_relink_state state;
+
+	memset(&state, 0, sizeof(state));
+	(void)drv_usb_relink_request(&state, 1000);
+	(void)drv_usb_relink_request(&state, 2000);
+	(void)drv_usb_relink_request(&state, 3000);
+	check("real giveup", drv_usb_relink_request(&state, 4000), GIVE_UP);
+
+	/* The relinked changes were the relink's; the last pending one is not left over. */
+	drv_usb_relink_observe(&state, 1, 1);
+	check("real after own pending", state.pending, 0);
+	check("real still given up", drv_usb_relink_request(&state, 5000), REFUSED);
+
+	/* A change with no relink pending is a new device. */
+	drv_usb_relink_observe(&state, 1, 1);
+	check("real count", state.count, 0);
+	check("real given_up", state.given_up, 0);
+	check("real 1", drv_usb_relink_request(&state, 6000), GO);
+	check("real 2", drv_usb_relink_request(&state, 7000), GO);
+	check("real 3", drv_usb_relink_request(&state, 8000), GO);
+	check("real 4", drv_usb_relink_request(&state, 9000), GIVE_UP);
+}
+
+/* T6: a port with nothing connected begins the count again, and forgets a pending relink. */
+static void
+test_unplug(void)
+{
+	struct drv_usb_relink_state state;
+
+	memset(&state, 0, sizeof(state));
+	(void)drv_usb_relink_request(&state, 1000);
+	(void)drv_usb_relink_request(&state, 2000);
+	(void)drv_usb_relink_request(&state, 3000);
+	check("unplug giveup", drv_usb_relink_request(&state, 4000), GIVE_UP);
+
+	drv_usb_relink_observe(&state, 0, 0);
+	check("unplug count", state.count, 0);
+	check("unplug given_up", state.given_up, 0);
+	check("unplug pending", state.pending, 0);
+	check("unplug again", drv_usb_relink_request(&state, 5000), GO);
+
+	/* An unplug while a relink was pending: the next change is a real one. */
+	drv_usb_relink_observe(&state, 0, 1);
+	check("unplug pending cleared", state.pending, 0);
+	drv_usb_relink_observe(&state, 1, 1);
+	check("unplug real count", state.count, 0);
+}
+
+/* T7: a port that was given up stays so without any look at a connected port. */
+static void
+test_sticky(void)
+{
+	struct drv_usb_relink_state state;
+	unsigned index;
+
+	memset(&state, 0, sizeof(state));
+	(void)drv_usb_relink_request(&state, 1000);
+	(void)drv_usb_relink_request(&state, 2000);
+	(void)drv_usb_relink_request(&state, 3000);
+	check("sticky giveup", drv_usb_relink_request(&state, 4000), GIVE_UP);
+	for (index = 0; index < 5; index++)
+		drv_usb_relink_observe(&state, 1, 0);
+
+	/* Well after the window the port is still out of use. */
+	check("sticky late", drv_usb_relink_request(&state, 900000), REFUSED);
+}
+
+int
+main(void)
+{
+	test_limit();
+	test_window();
+	test_clock_back();
+	test_own_change();
+	test_real_change();
+	test_unplug();
+	test_sticky();
+
+	printf("usb-relink-host-test: %u checks, %u failures\n", checks, failures);
+	if (failures != 0) {
+		printf("usb-relink-host-test: FAIL\n");
+		return 1;
+	}
+	printf("usb-relink-host-test: PASS\n");
+	return 0;
+}
