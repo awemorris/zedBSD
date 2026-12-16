@@ -331,9 +331,13 @@ kern_device_map(
 		length = ((uint64_t)size + offset + (KERN_PAGE_SIZE - 1U)) &
 		    ~(uint64_t)(KERN_PAGE_SIZE - 1U);
 
-	/* Counts the tables the view may need and claims the memory for them. */
+	/*
+	 * Counts the tables the view may need and claims the memory for them.
+	 * The view is counted from the page the range starts in: the length
+	 * above reaches from that page, not from the address.
+	 */
 	error = kern_hal_window_begin(KERN_HAL_WINDOW_DEVICE,
-	    KERN_HAL_WINDOW_DEVICE_ADDRESS(address), length, &ticket);
+	    KERN_HAL_WINDOW_DEVICE_ADDRESS(address - offset), length, &ticket);
 	if (error != 0)
 		return error;
 

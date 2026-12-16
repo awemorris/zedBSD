@@ -264,7 +264,9 @@ enum kern_hal_window {
  * The length of a view of the device window that the HAL's failure test
  * (a build with the commit checks) makes fail on every third table it takes,
  * and the length the window test of the kernel maps in its failure phase.
- * The HAL keeps the same value in its own header; change the two together.
+ * The HAL keeps the same value in its own header (HAL_WINDOW_FAULT_SIZE of
+ * src/hal/window-fault.h), and the window test of the kernel keeps it too
+ * (src/drivers/pci/pci-vm-window-test.c); change the three together.
  */
 #define KERN_HAL_WINDOW_FAULT_SIZE	(0x200000ULL + 0x2000ULL)
 
