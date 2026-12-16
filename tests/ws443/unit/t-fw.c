@@ -124,17 +124,27 @@ test_wait_root_arrives(void)
 	CHECK_EQ_INT(ace_fw_wait_root(&cancel, 30000), 0);
 	CHECK_EQ_U64(fake_clock_us(), 5000000);
 	CHECK_EQ_U32(hook.calls, 50);
+}
 
-	/* A very long time does not overflow the deadline. */
-	fake_kern_reset();
+/* A very long time does not overflow the deadline. */
+static void
+test_wait_root_long_time(void)
+{
+	struct stop_hook hook;
+	struct ace_cancel cancel;
+
 	memset(&hook, 0, sizeof(hook));
+	cancel.requested = hook_requested;
+	cancel.context = &hook;
+
+	/* A root after 250 ms is found with the largest time possible. */
 	fake_root_config(1, 250);
 	CHECK_EQ_INT(ace_fw_wait_root(&cancel, UINT_MAX), 0);
 	CHECK_EQ_U64(fake_clock_us(), 250000);
 	CHECK_EQ_U32(hook.calls, 3);
 }
 
-/* A root that does not come ends the wait at the deadline. */
+/* A root that never comes ends the wait at the deadline of 30 s. */
 static void
 test_wait_root_timeout(void)
 {
@@ -145,28 +155,44 @@ test_wait_root_timeout(void)
 	cancel.requested = hook_requested;
 	cancel.context = &hook;
 
-	/* The root of the default 30 s is never there: 300 slices. */
+	/* The default 30 s is 300 slices. */
 	fake_root_config(2, 0);
 	CHECK_EQ_INT(ace_fw_wait_root(&cancel, 30000), ETIMEDOUT);
 	CHECK_EQ_U64(fake_clock_us(), 30000000);
 	CHECK_EQ_U32(hook.calls, 300);
+}
 
-	/* A root that comes after the deadline is a timeout. */
-	fake_kern_reset();
+/* A root that comes after the deadline is a timeout. */
+static void
+test_wait_root_late(void)
+{
+	struct stop_hook hook;
+	struct ace_cancel cancel;
+
 	memset(&hook, 0, sizeof(hook));
+	cancel.requested = hook_requested;
+	cancel.context = &hook;
+
+	/* 1000 ms is 10 slices, and the root comes at 5000 ms. */
 	fake_root_config(1, 5000);
 	CHECK_EQ_INT(ace_fw_wait_root(&cancel, 1000), ETIMEDOUT);
 	CHECK_EQ_U64(fake_clock_us(), 1000000);
 	CHECK_EQ_U32(hook.calls, 10);
+}
 
-	/* A time that is not a whole number of slices ends on the deadline. */
-	fake_kern_reset();
+/* A time that is not a whole number of slices ends on the deadline. */
+static void
+test_wait_root_partial_slice(void)
+{
 	fake_root_config(2, 0);
 	CHECK_EQ_INT(ace_fw_wait_root(NULL, 250), ETIMEDOUT);
 	CHECK_EQ_U64(fake_clock_us(), 250000);
+}
 
-	/* No time at all looks once and gives up, wherever the clock is. */
-	fake_kern_reset();
+/* No time at all looks once and gives up, wherever the clock is. */
+static void
+test_wait_root_no_time(void)
+{
 	fake_root_config(2, 0);
 	fake_clock_advance_us(250000);
 	CHECK_EQ_INT(ace_fw_wait_root(NULL, 0), ETIMEDOUT);
@@ -179,7 +205,6 @@ test_wait_root_cancel(void)
 {
 	struct stop_hook hook;
 	struct ace_cancel cancel;
-	struct ace_cancel no_hook;
 
 	memset(&hook, 0, sizeof(hook));
 	cancel.requested = hook_requested;
@@ -191,18 +216,32 @@ test_wait_root_cancel(void)
 	CHECK_EQ_INT(ace_fw_wait_root(&cancel, 30000), ECANCELED);
 	CHECK_EQ_U64(fake_clock_us(), 200000);
 	CHECK_EQ_U32(hook.calls, 3);
+}
 
-	/* A stop that was there on entry ends the wait before any sleep. */
-	fake_kern_reset();
+/* A stop that was there on entry ends the wait before any sleep. */
+static void
+test_wait_root_cancel_at_entry(void)
+{
+	struct stop_hook hook;
+	struct ace_cancel cancel;
+
 	memset(&hook, 0, sizeof(hook));
+	cancel.requested = hook_requested;
+	cancel.context = &hook;
+
 	hook.stop_at = 1;
 	fake_root_config(0, 0);
 	CHECK_EQ_INT(ace_fw_wait_root(&cancel, 30000), ECANCELED);
 	CHECK_EQ_U64(fake_clock_us(), 0);
 	CHECK_EQ_U32(hook.calls, 1);
+}
 
-	/* A port with no hook never stops the wait. */
-	fake_kern_reset();
+/* A port with no hook never stops the wait. */
+static void
+test_wait_root_no_hook(void)
+{
+	struct ace_cancel no_hook;
+
 	no_hook.requested = NULL;
 	no_hook.context = NULL;
 	fake_root_config(1, 300);
@@ -428,7 +467,7 @@ test_names_patch(void)
 	CHECK(strcmp(names[0], DIR "cs35l56-b0-dsp1-misc-17aa233b-spkid0-ampl.wmfw") == 0);
 }
 
-/* The reinit path names the tuning of the running firmware only. */
+/* The reinit path names the files of the running firmware's version. */
 static void
 test_names_reinit(void)
 {
@@ -442,29 +481,35 @@ test_names_reinit(void)
 	key.fw_version = 0x030404;
 	count = 99;
 	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 6, &count), 0);
-	CHECK_EQ_U32(count, 2);
-	CHECK(strcmp(names[0], DIR "cs35l56-b0-030404-dsp1-misc-17aa233b-spkid0-ampl.bin") == 0);
-	CHECK(strcmp(names[1], DIR "cs35l56-b0-030404-dsp1-misc-17aa233b-spkid0.bin") == 0);
+	CHECK_EQ_U32(count, 4);
+	CHECK(strcmp(names[0], DIR "cs35l56-b0-030404-dsp1-misc-17aa233b-spkid0-ampl.wmfw") == 0);
+	CHECK(strcmp(names[1], DIR "cs35l56-b0-030404-dsp1-misc-17aa233b-spkid0.wmfw") == 0);
+	CHECK(strcmp(names[2], DIR "cs35l56-b0-030404-dsp1-misc-17aa233b-spkid0-ampl.bin") == 0);
+	CHECK(strcmp(names[3], DIR "cs35l56-b0-030404-dsp1-misc-17aa233b-spkid0.bin") == 0);
 
 	/* A secured chip puts -s before the version. */
 	key.secured = 1;
 	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 6, &count), 0);
-	CHECK_EQ_U32(count, 2);
-	CHECK(strcmp(names[0], DIR "cs35l56-b0-s-030404-dsp1-misc-17aa233b-spkid0-ampl.bin") == 0);
-	CHECK(strcmp(names[1], DIR "cs35l56-b0-s-030404-dsp1-misc-17aa233b-spkid0.bin") == 0);
+	CHECK_EQ_U32(count, 4);
+	CHECK(strcmp(names[0], DIR "cs35l56-b0-s-030404-dsp1-misc-17aa233b-spkid0-ampl.wmfw") == 0);
+	CHECK(strcmp(names[1], DIR "cs35l56-b0-s-030404-dsp1-misc-17aa233b-spkid0.wmfw") == 0);
+	CHECK(strcmp(names[2], DIR "cs35l56-b0-s-030404-dsp1-misc-17aa233b-spkid0-ampl.bin") == 0);
+	CHECK(strcmp(names[3], DIR "cs35l56-b0-s-030404-dsp1-misc-17aa233b-spkid0.bin") == 0);
 
 	/* The right amplifier, speaker identifier 1, a version with zeros. */
 	key.side = 1;
 	key.speaker_id = 1;
 	key.fw_version = 0x000102;
 	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 6, &count), 0);
-	CHECK(strcmp(names[0], DIR "cs35l56-b0-s-000102-dsp1-misc-17aa233b-spkid1-ampr.bin") == 0);
-	CHECK(strcmp(names[1], DIR "cs35l56-b0-s-000102-dsp1-misc-17aa233b-spkid1.bin") == 0);
+	CHECK(strcmp(names[0], DIR "cs35l56-b0-s-000102-dsp1-misc-17aa233b-spkid1-ampr.wmfw") == 0);
+	CHECK(strcmp(names[1], DIR "cs35l56-b0-s-000102-dsp1-misc-17aa233b-spkid1.wmfw") == 0);
+	CHECK(strcmp(names[2], DIR "cs35l56-b0-s-000102-dsp1-misc-17aa233b-spkid1-ampr.bin") == 0);
+	CHECK(strcmp(names[3], DIR "cs35l56-b0-s-000102-dsp1-misc-17aa233b-spkid1.bin") == 0);
 
 	/* The largest version still fits in six digits. */
 	key.fw_version = 0xFFFFFFU;
 	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 6, &count), 0);
-	CHECK(strcmp(names[1], DIR "cs35l56-b0-s-ffffff-dsp1-misc-17aa233b-spkid1.bin") == 0);
+	CHECK(strcmp(names[3], DIR "cs35l56-b0-s-ffffff-dsp1-misc-17aa233b-spkid1.bin") == 0);
 }
 
 /* A key or a list that cannot work is refused, and the count says nothing. */
@@ -511,10 +556,10 @@ test_names_errors(void)
 	CHECK_EQ_U32(count, 4);
 	key.reinit = 1;
 	key.fw_version = 0x030404;
-	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 1, &count), ENOMEM);
+	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 3, &count), ENOMEM);
 	CHECK_EQ_U32(count, 0);
-	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 2, &count), 0);
-	CHECK_EQ_U32(count, 2);
+	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 4, &count), 0);
+	CHECK_EQ_U32(count, 4);
 
 	/* The longest name that can be built stays under the limit. */
 	x9_key(&key);
@@ -526,12 +571,13 @@ test_names_errors(void)
 	key.speaker_id = INT_MAX;
 	key.side = 1;
 	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 6, &count), 0);
-	CHECK_EQ_U32(count, 2);
+	CHECK_EQ_U32(count, 4);
 	for (index = 0; index < count; index++) {
 		length = strlen(names[index]);
 		CHECK(length > 0 && length < ACE_FW_NAME_MAX);
 	}
-	CHECK(strcmp(names[0], DIR "cs35l56-ff-s-ffffff-dsp1-misc-ffffffff-spkid2147483647-ampr.bin") == 0);
+	CHECK(strcmp(names[2], DIR "cs35l56-ff-s-ffffff-dsp1-misc-ffffffff-spkid2147483647-ampr.bin") == 0);
+	CHECK(strcmp(names[1], DIR "cs35l56-ff-s-ffffff-dsp1-misc-ffffffff-spkid2147483647.wmfw") == 0);
 }
 
 /* The names found by the load: the amplifier's own file wins by order. */
@@ -569,8 +615,14 @@ static const struct {
 } cases[] = {
 	{ "wait-root-present", test_wait_root_present },
 	{ "wait-root-arrives", test_wait_root_arrives },
+	{ "wait-root-long-time", test_wait_root_long_time },
 	{ "wait-root-timeout", test_wait_root_timeout },
+	{ "wait-root-late", test_wait_root_late },
+	{ "wait-root-partial-slice", test_wait_root_partial_slice },
+	{ "wait-root-no-time", test_wait_root_no_time },
 	{ "wait-root-cancel", test_wait_root_cancel },
+	{ "wait-root-cancel-at-entry", test_wait_root_cancel_at_entry },
+	{ "wait-root-no-hook", test_wait_root_no_hook },
 	{ "load-basic", test_load_basic },
 	{ "load-too-big", test_load_too_big },
 	{ "load-missing-and-bad", test_load_missing_and_bad },

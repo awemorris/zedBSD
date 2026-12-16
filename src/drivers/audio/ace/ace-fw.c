@@ -39,16 +39,10 @@
 #define ACE_FW_CS35L56_DIRECTORY "/lib/firmware/cirrus/"
 
 /*
- * The number of names the patch path returns: the program image and the
- * tuning, each with and without the side qualifier.
+ * The number of names a call returns: the program image and the tuning, each
+ * with and without the side qualifier.
  */
 #define ACE_FW_CS35L56_NAMES 4U
-
-/*
- * The number of names the reinit path returns: the tuning with and without
- * the side qualifier.
- */
-#define ACE_FW_CS35L56_NAMES_REINIT 2U
 
 /*
  * The largest chip revision byte, the largest firmware version and the
@@ -287,12 +281,13 @@ ace_fw_free(
  * Builds the list of file names an amplifier tries, in the order it tries
  * them.
  *
- * The patch path returns four names in this order: the program image with
- * the side qualifier, the program image without it, the tuning with the
- * side qualifier and the tuning without it.  The reinit path returns the
- * last two only.  A caller that found the program image under the name with
- * the side qualifier accepts only the tuning with it.  Every name is a
- * complete path.
+ * Both paths return four names in this order: the program image with the
+ * side qualifier, the program image without it, the tuning with the side
+ * qualifier and the tuning without it.  The paths differ in the version
+ * part of the names.  A running firmware normally has no program image
+ * file, so the caller may find none and use the tuning alone.  A caller
+ * that found the program image under the name with the side qualifier
+ * accepts only the tuning with it.  Every name is a complete path.
  *
  * Procedure referenced: Linux 7.1 sound/soc/codecs/wm_adsp.c
  * (wm_adsp_request_firmware_files, the order of the name with and without
@@ -305,8 +300,6 @@ ace_fw_cs35l56_names(
 	unsigned max,
 	unsigned *count)
 {
-	unsigned wanted;
-	unsigned first;
 	int error;
 
 	/* Refuses a call without the places to put the answer. */
@@ -329,48 +322,35 @@ ace_fw_cs35l56_names(
 		return EINVAL;
 	}
 
-	/*
-	 * The patch path looks for the program image and the tuning, the
-	 * reinit path for the tuning alone.
-	 */
-	wanted = ACE_FW_CS35L56_NAMES;
-	first = 0;
-	if (key->reinit != 0) {
-		wanted = ACE_FW_CS35L56_NAMES_REINIT;
-		first = 2;
-	}
-
 	/* Refuses a list that cannot hold every name. */
-	if (max < wanted) {
+	if (max < ACE_FW_CS35L56_NAMES) {
 		return ENOMEM;
 	}
 
-	/* Builds the program image names, which only the patch path has. */
-	if (first == 0) {
-		error = ace_fw_name_build(key, 1U, "wmfw", names[0]);
-		if (error != 0) {
-			return error;
-		}
-
-		error = ace_fw_name_build(key, 0U, "wmfw", names[1]);
-		if (error != 0) {
-			return error;
-		}
-	}
-
-	/* Builds the tuning names, with the qualifier first. */
-	error = ace_fw_name_build(key, 1U, "bin", names[2 - first]);
+	/* Builds the program image names, with the qualifier first. */
+	error = ace_fw_name_build(key, 1U, "wmfw", names[0]);
 	if (error != 0) {
 		return error;
 	}
 
-	error = ace_fw_name_build(key, 0U, "bin", names[3 - first]);
+	error = ace_fw_name_build(key, 0U, "wmfw", names[1]);
+	if (error != 0) {
+		return error;
+	}
+
+	/* Builds the tuning names, with the qualifier first. */
+	error = ace_fw_name_build(key, 1U, "bin", names[2]);
+	if (error != 0) {
+		return error;
+	}
+
+	error = ace_fw_name_build(key, 0U, "bin", names[3]);
 	if (error != 0) {
 		return error;
 	}
 
 	/* Publishes the number of names written. */
-	*count = wanted;
+	*count = ACE_FW_CS35L56_NAMES;
 
 	/* Succeeded: the names are in the order they are tried. */
 	return 0;
