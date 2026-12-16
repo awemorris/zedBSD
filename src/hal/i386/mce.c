@@ -31,6 +31,7 @@
 
 #include <hal/hal.h>
 #include "asm.h"
+#include "bsp.h"
 #include "i386.h"
 #include "mce.h"
 #include "../x86/mce-policy.h"
@@ -188,7 +189,8 @@ i386_mce_handle(
 	uint32_t printed;
 	uint32_t edx;
 
-	/* Names where the machine check hit. */
+	/* Bounds the console waits of the report, and names where the machine check hit. */
+	i386_bsp_cons_fatal();
 	hal_printf("\ni386 machine check: cs=%04X eip=%08X eflags=%08X\n",
 	    (uint32_t)fp->cs,
 	    fp->eip,

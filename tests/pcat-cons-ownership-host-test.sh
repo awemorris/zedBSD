@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host test of the x86_64 early console's output ownership (BUG-887).
+# Host test of the x86_64 early console's output ownership.
 #
 #   sh tests/pcat-cons-ownership-host-test.sh [WORKDIR]
 #   sh tests/pcat-cons-ownership-host-test.sh --mutations [WORKDIR]

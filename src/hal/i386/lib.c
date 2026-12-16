@@ -17,6 +17,7 @@
 
 #include "../fatal-guard.h"
 #include "asm.h"
+#include "bsp.h"
 #include "i386.h"
 #include "smp.h"
 
@@ -420,6 +421,9 @@ fatal_halt(
 	/* Disables interrupts before entering the permanent halt loop. */
 	asm_cli();
 
+	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
+	i386_bsp_cons_abandon();
+
 	/* Halts permanently. */
 	for (;;)
 		asm_hlt();
@@ -471,6 +475,8 @@ fatal_stop(
 
 	/* Reports the fatal source location. */
 	if (entry == HAL_FATAL_ENTRY_FIRST) {
+		/* Bounds the console waits of the report. */
+		i386_bsp_cons_fatal();
 		hal_printf("\n%s: %s:%d: %s\n", kind, file, line, message);
 
 		/* Halts as it did when the kernel has not taken a stop yet. */

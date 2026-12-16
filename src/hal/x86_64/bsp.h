@@ -104,7 +104,7 @@ pcat_cpu_identity(void);
  * Marks that a fatal report is starting: from now on a wait for another
  * CPU's output ownership is bounded, and once the bound runs out the output
  * goes on without the ownership.  Never undone.  Called before the report is
- * printed (BUG-887); the x86_64 machine-check path may call it too.
+ * printed; the x86_64 machine-check path may call it too.
  */
 void
 pcat_cons_output_fatal(void);

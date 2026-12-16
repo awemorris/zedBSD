@@ -6,7 +6,7 @@
  */
 
 /*
- * Host test of the x86_64 early console's output ownership (BUG-887).
+ * Host test of the x86_64 early console's output ownership.
  *
  * It links the real src/hal/x86_64/bsp-pcat/cons.c, built with
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
