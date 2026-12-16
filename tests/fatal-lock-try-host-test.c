@@ -7,8 +7,9 @@
 
 /*
  * Host test for fatal_lock_try(), the bounded text_lock take of a panic
- * report in src/drivers/generic/fb-text.c and
- * src/drivers/platform/pcat/graphics/text.c.  The function is cut out of
+ * report in src/drivers/generic/fb-text.c,
+ * src/drivers/platform/pcat/graphics/text.c and
+ * src/drivers/platform/pc98/graphics/text.c.  The function is cut out of
  * the driver source by tests/fatal-lock-try-host-test.sh (the file named by
  * FATAL_LOCK_TRY_BODY) and compiled here against a small stand-in lock, so
  * the code under test is the driver's own text.  It checks the three ways

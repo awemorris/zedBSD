@@ -9,7 +9,7 @@
  * Host test for the function that draws one character the HAL printed, in
  * each driver that has one: text_putc_try() of
  * src/drivers/platform/pcat/graphics/text.c and src/drivers/generic/fb-text.c,
- * and drv_pc98_text_putc_try() of src/drivers/platform/pc98/graphics/text.c.
+ * and src/drivers/platform/pc98/graphics/text.c.
  * The function is cut out of the driver source by
  * tests/text-putc-try-host-test.sh (the file named by TEXT_PUTC_TRY_BODY) and
  * compiled here against stand-ins for the lock and for what it calls, with
@@ -118,21 +118,7 @@ put_byte_locked(int character)
 
 #include TEXT_PUTC_TRY_BODY
 
-#ifdef TEST_PC98
-/* The PC-98's function returns nothing: it drew when it wrote under the lock. */
-static int
-call_pc98(int character)
-{
-	unsigned before;
-
-	before = putc_calls;
-	drv_pc98_text_putc_try(character);
-	return putc_calls != before;
-}
-#define CALL(c)		call_pc98(c)
-#else
 #define CALL(c)		text_putc_try(c)
-#endif
 
 static void
 reset(void)

@@ -5,7 +5,8 @@ set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=${1:-${TMPDIR:-/tmp}/fatal-lock-try-host-test}
 mkdir -p "$work"
-for src in src/drivers/generic/fb-text.c src/drivers/platform/pcat/graphics/text.c; do
+for src in src/drivers/generic/fb-text.c src/drivers/platform/pcat/graphics/text.c \
+    src/drivers/platform/pc98/graphics/text.c; do
 	name=$(echo "$src" | tr '/.' '__')
 	body="$work/$name.inc"
 	# The function's text, from its "static void" line to the closing brace.

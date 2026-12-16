@@ -156,9 +156,11 @@ __stdio_console_write(
  * Once the kernel's own console is the one drawn on, this goes through
  * the character write that takes its lock for a bounded time and never
  * wakes a reader, so that a lock held by a stopped CPU cannot keep the
- * report from reaching the reset.  A console another platform published,
- * or the HAL's early console, is written as before.  Nothing is written
- * once a nested panic has asked for silence.
+ * report from reaching the reset.  A console another platform published
+ * is written as before, which is only for one that takes no lock a CPU
+ * could hold (the sun4u console, the x68k discard); the HAL's early
+ * console is written as before too.  Nothing is written once a nested
+ * panic has asked for silence.
  */
 static void
 panic_puts(
