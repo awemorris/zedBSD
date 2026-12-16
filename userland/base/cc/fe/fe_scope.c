@@ -35,6 +35,7 @@ static struct fe_scope *scope_new(struct fe_ctx *ctx, enum fe_scope_kind kind);
 static void scope_release(struct fe_scope *scope);
 static struct fe_symbol *symbol_new(struct fe_ctx *ctx, const char *name, enum fe_symbol_kind kind, const struct zc_loc *loc);
 static struct fe_symbol *lookup_ordinary_from(const struct fe_scope *scope, const char *name);
+static struct fe_symbol *lookup_ordinary_scope_from(struct fe_scope *scope, const char *name, struct fe_scope **found);
 static struct fe_symbol *lookup_tag_from(const struct fe_scope *scope, const char *tag);
 
 /*
@@ -398,6 +399,33 @@ lookup_tag_from(
 	return NULL;
 }
 
+/* Finds an ordinary identifier from scope outward and gives the scope that declares it through *found. */
+static struct fe_symbol *
+lookup_ordinary_scope_from(
+	struct fe_scope *scope,
+	const char *name,
+	struct fe_scope **found)
+{
+	struct fe_symbol *symbol;
+	size_t length;
+
+	/* Looks at each scope's table from the inside out. */
+	length = strlen(name);
+	while (scope != NULL) {
+		symbol = zc_hash_get(&scope->ordinary, name, length);
+		if (symbol != NULL) {
+			*found = scope;
+			return symbol;
+		}
+
+		scope = scope->parent;
+	}
+
+	/* Nothing of that name is visible. */
+	*found = NULL;
+	return NULL;
+}
+
 /*
  * Looks name up in the ordinary name space, innermost scope first, and
  * gives the scope that declared it through *scope: the symbol or NULL.
@@ -408,10 +436,11 @@ fe_scope_lookup_scope(
 	const char *name,
 	struct fe_scope **scope)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(scope);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
-	return NULL;
+	/* Looks from the innermost scope outward, keeping the scope of the find. */
+	symbol = lookup_ordinary_scope_from(ctx->scope, name, scope);
+
+	/* Succeeded: the nearest declaration and its scope, or NULL and NULL. */
+	return symbol;
 }

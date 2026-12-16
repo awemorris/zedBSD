@@ -1255,6 +1255,887 @@ test_symbol_sets(void)
 }
 
 /*
+ * The head of f the shadow cases use: i, x and y are the locals (items of
+ * the first declaration, in that order), n is a parameter.
+ */
+#define LOCAL_PRELUDE "void g(void);\nvoid f(int n)\n{\nint i, x, y;\n"
+
+/*
+ * One translation unit of a shadow case, parsed, with the body of f.
+ */
+struct shadow_case {
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+};
+
+/*
+ * Builds "prefix body }" in source_text, opens and parses it as C17 with
+ * openmp on or off and takes the body of f.  Returns 0, or -1 when the
+ * unit or the body is missing (the unit is closed then).
+ */
+static int
+shadow_open(
+	struct shadow_case *scase,
+	const char *prefix,
+	const char *body,
+	int openmp)
+{
+	size_t length;
+	int status;
+
+	/* The text must fit the buffer. */
+	length = strlen(prefix) + strlen(body) + strlen(POSTLUDE) + 1;
+	CHECK(length < sizeof(source_text));
+	if (length >= sizeof(source_text))
+		return -1;
+
+	strcpy(source_text, prefix);
+	strcat(source_text, body);
+	strcat(source_text, POSTLUDE);
+
+	status = open_case(&scase->unit, source_text, FE_TEST_NO_CODEGEN, FE_STD_C17, openmp);
+	if (status != 0)
+		return -1;
+
+	fe_test_parse(&scase->unit);
+	scase->body = fe_test_function_body(&scase->unit, "f");
+	CHECK(scase->body != NULL);
+	if (scase->body == NULL) {
+		fe_test_close(&scase->unit);
+		return -1;
+	}
+
+	/* Succeeded: the tree of f is ready. */
+	return 0;
+}
+
+/*
+ * Returns the item index of the compound statement stmt, or NULL.
+ */
+static const struct fe_stmt *
+item_at(
+	const struct fe_stmt *stmt,
+	unsigned index)
+{
+	/* Only a compound has items. */
+	if (stmt == NULL || stmt->kind != FE_S_COMPOUND || index >= stmt->item_count)
+		return NULL;
+
+	/* Succeeded: the item. */
+	return stmt->items[index];
+}
+
+/*
+ * Returns the symbol of the index-th declarator of the first declaration
+ * of the body of f (i, x, y), or NULL.
+ */
+static struct fe_symbol *
+local_symbol(
+	const struct fe_stmt *body,
+	unsigned index)
+{
+	const struct fe_stmt *decl;
+
+	/* The first item declares the locals. */
+	decl = item_at(body, 0);
+	if (decl == NULL || decl->kind != FE_S_DECL || index >= decl->decl_count)
+		return NULL;
+
+	/* Succeeded: the symbol. */
+	return decl->decls[index].symbol;
+}
+
+/*
+ * Returns the number-th construct statement among the items of the body of
+ * f, or NULL.
+ */
+static const struct fe_stmt *
+nth_omp(
+	const struct fe_stmt *body,
+	unsigned number)
+{
+	unsigned index;
+
+	/* Counts the FE_S_OMP items. */
+	for (index = 0; index < body->item_count; index++) {
+		if (body->items[index]->kind != FE_S_OMP)
+			continue;
+
+		if (number == 0)
+			return body->items[index];
+
+		number--;
+	}
+
+	/* There are not so many. */
+	return NULL;
+}
+
+/*
+ * Returns the symbol of an identifier expression, through the
+ * conversions sema inserts, or NULL.
+ */
+static struct fe_symbol *
+ident_symbol(
+	const struct fe_expr *expr)
+{
+	/* Looks through the implicit conversions. */
+	while (expr != NULL && expr->kind == FE_E_CONVERT)
+		expr = expr->left;
+
+	if (expr == NULL || expr->kind != FE_E_IDENT)
+		return NULL;
+
+	/* Succeeded: what the name was bound to. */
+	return expr->symbol;
+}
+
+/*
+ * Returns the symbol assigned by the statement "name = value;", or NULL.
+ */
+static struct fe_symbol *
+assigned_symbol(
+	const struct fe_stmt *stmt)
+{
+	/* Only an assignment expression statement. */
+	if (stmt == NULL || stmt->kind != FE_S_EXPR || stmt->expr == NULL || stmt->expr->kind != FE_E_ASSIGN)
+		return NULL;
+
+	/* Succeeded: the left side. */
+	return ident_symbol(stmt->expr->left);
+}
+
+/*
+ * Returns the symbol read on the right of the statement "name = name;", or
+ * NULL.
+ */
+static struct fe_symbol *
+read_symbol(
+	const struct fe_stmt *stmt)
+{
+	/* Only an assignment expression statement. */
+	if (stmt == NULL || stmt->kind != FE_S_EXPR || stmt->expr == NULL || stmt->expr->kind != FE_E_ASSIGN)
+		return NULL;
+
+	/* Succeeded: the right side. */
+	return ident_symbol(stmt->expr->right);
+}
+
+/*
+ * Returns the symbol of the init "name = value" of a for statement, or NULL.
+ */
+static struct fe_symbol *
+for_init_symbol(
+	const struct fe_stmt *stmt)
+{
+	/* Only a for statement with an expression init. */
+	if (stmt == NULL || stmt->kind != FE_S_FOR || stmt->expr == NULL || stmt->expr->kind != FE_E_ASSIGN)
+		return NULL;
+
+	/* Succeeded: the variable assigned. */
+	return ident_symbol(stmt->expr->left);
+}
+
+/*
+ * The cases S1 to S7 and S19, S21 and S22: the shadows of clauses and of
+ * the loop variable.
+ */
+static void
+test_shadows(void)
+{
+	struct shadow_case scase;
+	const struct fe_stmt *stmt;
+	const struct fe_omp *omp;
+	struct fe_symbol *outer;
+	struct fe_symbol *shadow;
+	int status;
+
+	/*
+	 * Expected from [OMP52] 5.1.1 (the iteration variable of the associated loop is private):
+	 * the init of the for uses a shadow that is the construct's own, and "i = 5" after the
+	 * loop names the variable outside.
+	 */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel for\nfor (i = 0; i < n; i++) g();\ni = 5;", 1);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 0);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(outer != NULL);
+		CHECK(stmt != NULL);
+		if (outer != NULL && stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			shadow = for_init_symbol(stmt->body);
+			CHECK(shadow != NULL);
+			CHECK(shadow != outer);
+			if (shadow != NULL) {
+				CHECK(shadow->shadowed == outer);
+				CHECK(omp->own.count == 1 && omp->own.symbols[0] == shadow);
+				CHECK_U64(shadow->kind, FE_SYM_OBJECT);
+				CHECK_U64(shadow->linkage, FE_LINK_NONE);
+				CHECK_U64(shadow->defined, 1);
+				CHECK_U64(shadow->is_thread_local, 0);
+				CHECK(shadow->type == outer->type);
+			}
+
+			CHECK(assigned_symbol(item_at(scase.body, scase.body->item_count - 1)) == outer);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1: a for inside parallel owns the shadow of its loop variable; the parallel has none. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel\n{\n#pragma omp for\nfor (i = 0; i < n; i++) g();\n}\ni = 5;", 1);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 0);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			CHECK_U64(stmt->omp->own.count, 0);
+			stmt = item_at(stmt->body, 0);
+			CHECK(stmt != NULL);
+			if (stmt != NULL && stmt->kind == FE_S_OMP) {
+				CHECK_U64(stmt->omp->own.count, 1);
+				shadow = for_init_symbol(stmt->body);
+				CHECK(shadow != NULL);
+				CHECK(shadow != outer);
+				if (shadow != NULL) {
+					CHECK(shadow->shadowed == outer);
+					CHECK(stmt->omp->own.symbols[0] == shadow);
+				}
+			}
+		}
+
+		CHECK(assigned_symbol(item_at(scase.body, scase.body->item_count - 1)) == outer);
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.3: inside the construct the name is the private copy, after it the variable outside. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel private(x)\n{ x = 1; }\nx = 2;", 1);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 1);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL && outer != NULL);
+		if (stmt != NULL && outer != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			CHECK_U64(omp->clause_count, 1);
+			shadow = assigned_symbol(item_at(stmt->body, 0));
+			CHECK(shadow != NULL);
+			CHECK(shadow != outer);
+			if (shadow != NULL) {
+				CHECK(shadow->shadowed == outer);
+				CHECK(omp->own.symbols[0] == shadow);
+				CHECK(omp->clauses[0].items[0].shadow == shadow);
+				CHECK(omp->clauses[0].items[0].original == outer);
+			}
+
+			CHECK(assigned_symbol(item_at(scase.body, scase.body->item_count - 1)) == outer);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/*
+	 * Expected from [OMP52] 5.4.4 and 5.4.5 (a variable may be in both firstprivate and
+	 * lastprivate): one copy serves both items, and the C99 loop variable declared in the
+	 * init is the loop's own (private by 5.1.1), so own holds only x.
+	 */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel for firstprivate(x) lastprivate(x)\nfor (int j = 0; j < n; j++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			CHECK_U64(omp->clause_count, 2);
+			CHECK(omp->clauses[0].items[0].shadow != NULL);
+			CHECK(omp->clauses[0].items[0].shadow == omp->clauses[1].items[0].shadow);
+			CHECK(omp->own.symbols[0] == omp->clauses[0].items[0].shadow);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 (the loop variable declared in the init of the loop is private to the loop): no shadow. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor (int j = 0; j < n; j++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.3 and 5.1.1: a loop variable named in private shares the clause's copy. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for private(i)\nfor (i = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			shadow = for_init_symbol(stmt->body);
+			CHECK(shadow != NULL);
+			CHECK(shadow != local_symbol(scase.body, 0));
+			CHECK(omp->own.symbols[0] == shadow);
+			CHECK(omp->clauses[0].items[0].shadow == shadow);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 4.4.1 (printed pages 85 to 90: the iteration variable may not be threadprivate): one error, no copy. */
+	status = shadow_open(&scase, "static _Thread_local int t;\n" LOCAL_PRELUDE, "#pragma omp for\nfor (t = 0; t < n; t++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		CHECK(fe_test_diag_contains(&scase.unit, "the loop iteration variable 't' cannot be threadprivate") != 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 (a threadprivate variable is predetermined): private(t) makes no copy. */
+	status = shadow_open(&scase, "static _Thread_local int t;\n" LOCAL_PRELUDE, "#pragma omp parallel private(t)\n{ t = 1; }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			CHECK_U64(stmt->omp->own.count, 0);
+			CHECK(stmt->omp->clauses[0].items[0].shadow == NULL);
+		}
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.4: firstprivate may name a const variable, and the copy has the type of the variable, qualifiers included. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "const int c = 1;\n#pragma omp parallel firstprivate(c)\n{ g(); }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			outer = omp->clauses[0].items[0].original;
+			shadow = omp->clauses[0].items[0].shadow;
+			CHECK(outer != NULL && shadow != NULL);
+			if (outer != NULL && shadow != NULL) {
+				CHECK(shadow != outer);
+				CHECK(shadow->type == outer->type);
+				CHECK(shadow->shadowed == outer);
+			}
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 and 5.4.5 (an iteration variable may be lastprivate): the loop uses the lastprivate item's copy and it is the only one. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel for lastprivate(i)\nfor (i = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			shadow = for_init_symbol(stmt->body);
+			CHECK(shadow != NULL);
+			CHECK(omp->clauses[0].items[0].shadow == shadow);
+			CHECK(omp->own.symbols[0] == shadow);
+			CHECK(shadow->shadowed == local_symbol(scase.body, 0));
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.5.8: a reduction variable is private to the construct, so the name inside is the copy. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel reduction(+: x)\n{ x = 1; }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			shadow = assigned_symbol(item_at(stmt->body, 0));
+			CHECK(shadow != NULL);
+			CHECK(shadow != local_symbol(scase.body, 1));
+			CHECK(omp->clauses[0].items[0].shadow == shadow);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/*
+	 * Expected from [OMP52] 4.4.1 (the init of a canonical loop is "var = lb"): a loop whose
+	 * init is not of that form makes no shadow (the loop check reports it); neither does a
+	 * loop that is the statement of a construct written before it, whose own directive
+	 * makes its shadow.
+	 */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor (i += 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\n#pragma omp critical\nfor (i = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 4.4.1: only a loop statement starting with "for ( variable =" gets a shadow; another statement or a name that is not a variable gets none (the loop check reports it). */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nwhile (i = 0) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor n i = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor (g = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.7.5 and [OMP52] 5.4.3: the copy keeps the alignment the variable was declared with. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "_Alignas(16) int al;\n#pragma omp parallel private(al)\n{ g(); }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			outer = stmt->omp->clauses[0].items[0].original;
+			shadow = stmt->omp->clauses[0].items[0].shadow;
+			CHECK(outer != NULL && shadow != NULL);
+			if (outer != NULL && shadow != NULL) {
+				CHECK_U64(outer->alignas, 16);
+				CHECK_U64(shadow->alignas, 16);
+			}
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/*
+	 * Expected from the scope rules of [C17] 6.2.1 (the parameters and the outermost block of
+	 * a function share one scope, the file scope is 0): a local of f has depth 1, a file
+	 * variable 0, and a variable the enclosing construct made private is declared in that
+	 * construct's scope.
+	 */
+	status = shadow_open(&scase, "int gv;\n" LOCAL_PRELUDE,
+			     "#pragma omp parallel private(x)\n{ g(); }\n#pragma omp parallel private(gv)\n{ g(); }\n#pragma omp parallel default(firstprivate)\n{\n#pragma omp parallel firstprivate(x)\n{ g(); }\n}", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->clauses[0].items[0].original_depth, 1);
+
+		stmt = nth_omp(scase.body, 1);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->clauses[0].items[0].original_depth, 0);
+
+		stmt = nth_omp(scase.body, 2);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			stmt = item_at(stmt->body, 0);
+			CHECK(stmt != NULL && stmt->kind == FE_S_OMP);
+			if (stmt != NULL && stmt->kind == FE_S_OMP) {
+				CHECK_U64(stmt->omp->clauses[0].items[0].original_depth, omp->scope_depth);
+				CHECK(omp->own.count == 1 && stmt->omp->clauses[0].items[0].original == omp->own.symbols[0]);
+			}
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The cases S8 to S17, S18 and S20: the shadows made when a name is
+ * looked up inside a construct.
+ */
+static void
+test_deferred_shadows(void)
+{
+	struct shadow_case scase;
+	const struct fe_stmt *stmt;
+	const struct fe_stmt *inner;
+	const struct fe_stmt *section;
+	const struct fe_omp *omp;
+	struct fe_symbol *outer;
+	struct fe_symbol *shadow;
+	int status;
+
+	/*
+	 * Expected from [OMP52] 5.1.1 and 5.4.1 (default(private) gives every referenced variable
+	 * a private copy): both uses name one copy, the construct owns it, it is not initialized
+	 * from the original, and the use after the construct is the variable outside.
+	 */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(private)\n{ x = 1; x = 2; }\nx = 3;", 1);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 1);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL && outer != NULL);
+		if (stmt != NULL && outer != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			CHECK_U64(omp->implicit_firstprivate.count, 0);
+			shadow = assigned_symbol(item_at(stmt->body, 0));
+			CHECK(shadow != NULL);
+			CHECK(shadow != outer);
+			CHECK(assigned_symbol(item_at(stmt->body, 1)) == shadow);
+			if (shadow != NULL) {
+				CHECK(shadow->shadowed == outer);
+				CHECK(omp->own.symbols[0] == shadow);
+				CHECK_U64(shadow->linkage, FE_LINK_NONE);
+				CHECK_U64(shadow->defined, 1);
+			}
+
+			CHECK(assigned_symbol(item_at(scase.body, scase.body->item_count - 1)) == outer);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/*
+	 * Expected from [OMP52] 5.1.1 and [C17] 6.2.1: the copy belongs to the construct's scope,
+	 * not to the inner block where the name is first used, so a use in the inner block and a
+	 * use after it name one copy; a variable declared inside the construct is predetermined
+	 * private (5.1.1) and gets no copy.
+	 */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(private)\n{ { x = 1; } x = 2; { int z; z = 1; } }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			CHECK_U64(stmt->omp->own.count, 1);
+			shadow = assigned_symbol(item_at(item_at(stmt->body, 0), 0));
+			CHECK(shadow != NULL);
+			CHECK(shadow != local_symbol(scase.body, 1));
+			CHECK(assigned_symbol(item_at(stmt->body, 1)) == shadow);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 (default(firstprivate)): the copy is also an implicit firstprivate of the construct. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(firstprivate)\n{ x = 1; }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->own.count, 1);
+			CHECK_U64(omp->implicit_firstprivate.count, 1);
+			shadow = assigned_symbol(item_at(stmt->body, 0));
+			CHECK(shadow != NULL);
+			CHECK(shadow != local_symbol(scase.body, 1));
+			CHECK(omp->own.symbols[0] == shadow);
+			CHECK(omp->implicit_firstprivate.symbols[0] == shadow);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 (default(none): every referenced variable needs an attribute): one error however many uses. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(none)\n{ x = 1; x = 2; }", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 1);
+		CHECK(fe_test_diag_contains(&scase.unit, "'x' must have a data-sharing attribute on a construct with default(none)") != 0);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 and 5.4.2: a variable listed in shared satisfies default(none) and stays the variable outside. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(none) shared(x)\n{ x = 1; }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			CHECK(assigned_symbol(item_at(stmt->body, 0)) == local_symbol(scase.body, 1));
+			CHECK_U64(stmt->omp->own.count, 0);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 (restriction: a variable with static storage at file scope must be listed under default(private) and default(firstprivate)). */
+	status = shadow_open(&scase, "int gv;\n" LOCAL_PRELUDE, "#pragma omp parallel default(private)\n{ gv = 1; gv = 2; }", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 1);
+		CHECK(fe_test_diag_contains(&scase.unit, "'gv' must be listed in a data-sharing clause on a construct with default(private)") != 0);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, "int gv;\n" LOCAL_PRELUDE, "#pragma omp parallel default(firstprivate)\n{ gv = 1; }", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 1);
+		CHECK(fe_test_diag_contains(&scase.unit, "default(firstprivate)") != 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.4.1 (restriction): a variable of static storage at file scope, internal or external, and an extern declaration in a block must be listed; each is reported once. */
+	status = shadow_open(&scase, "static int sv;\n" LOCAL_PRELUDE, "extern int e;\n#pragma omp parallel default(private)\n{ sv = 1; sv = 2; e = 1; e = 2; }", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 2);
+		CHECK(fe_test_diag_contains(&scase.unit, "'sv' must be listed in a data-sharing clause") != 0);
+		CHECK(fe_test_diag_contains(&scase.unit, "'e' must be listed in a data-sharing clause") != 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 (a threadprivate variable is predetermined): default(private) makes no copy and reports nothing. */
+	status = shadow_open(&scase, "static _Thread_local int t;\n" LOCAL_PRELUDE, "#pragma omp parallel default(private)\n{ t = 1; }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK_U64(stmt->omp->own.count, 0);
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 (the outer construct decides first): an inner default(shared) passes the outer copy on, and only the outer construct owns it. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(firstprivate)\n{\n#pragma omp parallel default(shared)\n{ x = 1; }\n}", 1);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 1);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL && outer != NULL);
+		if (stmt != NULL && outer != NULL) {
+			inner = item_at(stmt->body, 0);
+			CHECK(inner != NULL && inner->kind == FE_S_OMP);
+			if (inner != NULL && inner->kind == FE_S_OMP) {
+				CHECK_U64(stmt->omp->own.count, 1);
+				CHECK_U64(stmt->omp->implicit_firstprivate.count, 1);
+				CHECK_U64(inner->omp->own.count, 0);
+				shadow = assigned_symbol(item_at(inner->body, 0));
+				CHECK(shadow != NULL);
+				CHECK(shadow != outer);
+				CHECK(shadow == stmt->omp->own.symbols[0]);
+			}
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/*
+	 * Expected from [OMP52] 5.4.3 (private is not a reference to the variable): the inner
+	 * private(x) copies the variable outside both constructs, the outer default(private) makes
+	 * no copy for it, and the inner copy hides the variable outside.
+	 */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(private)\n{\n#pragma omp parallel private(x)\n{ x = 1; }\n}", 1);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 1);
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL && outer != NULL);
+		if (stmt != NULL && outer != NULL) {
+			inner = item_at(stmt->body, 0);
+			CHECK(inner != NULL && inner->kind == FE_S_OMP);
+			if (inner != NULL && inner->kind == FE_S_OMP) {
+				CHECK_U64(stmt->omp->own.count, 0);
+				CHECK_U64(inner->omp->own.count, 1);
+				shadow = assigned_symbol(item_at(inner->body, 0));
+				CHECK(shadow != NULL);
+				CHECK(shadow == inner->omp->own.symbols[0]);
+				if (shadow != NULL)
+					CHECK(shadow->shadowed == outer);
+
+				CHECK(inner->omp->clauses[0].items[0].original == outer);
+			}
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 10.1.2 and 5.1.1: the expression of num_threads is evaluated outside the construct, so n there is the variable outside while n inside is the copy. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(private) num_threads(n)\n{ y = n; }", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			omp = stmt->omp;
+			CHECK_U64(omp->clause_count, 2);
+			outer = NULL;
+			if (omp->clause_count == 2 && omp->clauses[1].expr != NULL)
+				outer = ident_symbol(omp->clauses[1].expr);
+
+			CHECK(outer != NULL);
+			shadow = read_symbol(item_at(stmt->body, 0));
+			CHECK(shadow != NULL);
+			if (outer != NULL && shadow != NULL) {
+				CHECK_STR(outer->name, "n");
+				CHECK(shadow != outer);
+				CHECK(shadow->shadowed == outer);
+				CHECK_U64(fe_omp_symbols_has(&omp->own, outer), 0);
+				CHECK_U64(fe_omp_symbols_has(&omp->own, shadow), 1);
+			}
+
+			CHECK_U64(omp->own.count, 2);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 and 5.4.1: a firstprivate list refers to the variable, so an outer default(none) is an error for it; private does not refer to it. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(none)\n{\n#pragma omp parallel firstprivate(x)\n{ g(); }\n}", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 1);
+		CHECK(fe_test_diag_contains(&scase.unit, "'x' must have a data-sharing attribute on a construct with default(none)") != 0);
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(none)\n{\n#pragma omp parallel private(x)\n{ x = 1; }\n}", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 5.1.1 (__func__ is predetermined shared, and the declaration inside the construct is private): no error under default(none). */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(none)\n{ const char *p = __func__; }", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [C17] 6.5.1 (an undeclared identifier is a constraint violation) and [OMP52] 4.4.1: the loop with an undeclared variable has the usual error only, once. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp for\nfor (nosuch = 0; i < n; i++) g();", 1);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 1);
+		CHECK(fe_test_diag_contains(&scase.unit, "undeclared identifier 'nosuch'") != 0);
+		fe_test_close(&scase.unit);
+	}
+
+	/* Expected from [OMP52] 11.3 and 5.4.1: a section is not a construct with its own scope, so uses in two sections name the parallel's one copy. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(private)\n{\n#pragma omp sections\n{ x = 1;\n#pragma omp section\nx = 2; }\n}", 1);
+	if (status == 0) {
+		stmt = nth_omp(scase.body, 0);
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			CHECK_U64(stmt->omp->own.count, 1);
+			inner = item_at(stmt->body, 0);
+			CHECK(inner != NULL && inner->kind == FE_S_OMP);
+			if (inner != NULL && inner->kind == FE_S_OMP) {
+				CHECK_U64(inner->omp->own.count, 0);
+				section = item_at(inner->body, 0);
+				CHECK(section != NULL && section->kind == FE_S_OMP);
+				shadow = NULL;
+				if (section != NULL && section->kind == FE_S_OMP)
+					shadow = assigned_symbol(item_at(section->body, 0));
+
+				CHECK(shadow != NULL);
+				CHECK(shadow == stmt->omp->own.symbols[0]);
+				section = item_at(inner->body, 1);
+				CHECK(section != NULL && section->kind == FE_S_OMP);
+				if (section != NULL && section->kind == FE_S_OMP)
+					CHECK(assigned_symbol(item_at(section->body, 0)) == shadow);
+			}
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
+ * The case S23: without openmp the pragmas are ignored and no name is
+ * bound to a copy.
+ */
+static void
+test_shadows_without_openmp(void)
+{
+	struct shadow_case scase;
+	const struct fe_stmt *stmt;
+	struct fe_symbol *outer;
+	int status;
+
+	/* Expected from [C17] 6.10.6 (an unrecognized pragma is ignored): the loop and the uses name the variables outside. */
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel for\nfor (i = 0; i < n; i++) g();\ni = 5;", 0);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 0);
+		CHECK(outer != NULL);
+		stmt = item_at(scase.body, 1);
+		CHECK(stmt != NULL);
+		if (stmt != NULL)
+			CHECK(for_init_symbol(stmt) == outer);
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(private)\n{ x = 1; x = 2; }", 0);
+	if (status == 0) {
+		outer = local_symbol(scase.body, 1);
+		stmt = item_at(scase.body, 1);
+		CHECK(outer != NULL && stmt != NULL);
+		if (stmt != NULL && outer != NULL) {
+			CHECK(assigned_symbol(item_at(stmt, 0)) == outer);
+			CHECK(assigned_symbol(item_at(stmt, 1)) == outer);
+		}
+
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+
+	status = shadow_open(&scase, LOCAL_PRELUDE, "#pragma omp parallel default(none)\n{ x = 1; x = 2; }", 0);
+	if (status == 0) {
+		CHECK_U64(fe_test_error_count(&scase.unit), 0);
+		fe_test_close(&scase.unit);
+	}
+}
+
+/*
  * Runs the cases and reports the result.
  */
 int
@@ -1284,6 +2165,9 @@ main(void)
 	test_skipped_pragmas();
 	test_gaps();
 	test_symbol_sets();
+	test_shadows();
+	test_deferred_shadows();
+	test_shadows_without_openmp();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_omp_parse");
