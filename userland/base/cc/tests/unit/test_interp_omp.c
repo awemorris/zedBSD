@@ -870,7 +870,9 @@ test_limit_and_definition(void)
 /*
  * $loop(count) runs a worksharing loop of count iterations the way a
  * compiled loop does and returns the iterations it was given plus 32 for
- * each range it was given.  It is a list of two pieces for join.
+ * each range it was given, plus 100 for a range that is not a small number.
+ * The range's places start as all ones, so a range written in fewer than 8
+ * bytes shows.  It is a list of two pieces for join.
  */
 #define WS_LOOP_FUNC \
 	"func $loop local (i64 v1) -> i32 {\n" \
@@ -878,6 +880,8 @@ test_limit_and_definition(void)
 	"b0:\n" \
 	"  v3 = slotaddr s0\n" \
 	"  v4 = const.i32 0\n" \
+	"  store.i64 [v3+0], 0xffffffffffffffff align 8\n" \
+	"  store.i64 [v3+8], 0xffffffffffffffff align 8\n" \
 	"  call.void $__zomp_ws_loop(i64 v1, i32 1, i64 0)\n" \
 	"  br b1\n" \
 	"b1:\n" \
@@ -890,6 +894,9 @@ test_limit_and_definition(void)
 	"  v9 = sub.i64 v8, v7\n" \
 	"  v10 = trunc.i32.i64 v9\n" \
 	"  v4 = add.i32 v4, v10\n" \
+	"  v11 = icmp.ugt.i64 v9, 0xffff\n" \
+	"  v12 = mul.i32 v11, 100\n" \
+	"  v4 = add.i32 v4, v12\n" \
 	"  v4 = add.i32 v4, 32\n" \
 	"  br b1\n" \
 	"b3:\n" \
@@ -1107,6 +1114,34 @@ test_worksharing(void)
 		"}\n",
 		(const char *)NULL);
 	expect_end("next to a small object", 4, 100000, text, IR_INTERP_TRAP, "store out of bounds");
+	join(text, sizeof(text), head,
+		BODY_OPEN,
+		"  call.void $__zomp_ws_loop(i64 5, i32 1, i64 0)\n",
+		"  v3 = globaladdr $log\n",
+		"  v4 = call.i32 $__zomp_ws_next(i64 v3, i64 16)\n",
+		BODY_CLOSE,
+		"func $main global () -> i32 {\n",
+		"b0:\n",
+		FORK_BODY("0"),
+		"  ret 0\n",
+		"}\n",
+		(const char *)NULL);
+	expect_end("next to a bad end", 4, 100000, text, IR_INTERP_TRAP, "store out of bounds");
+
+	join(text, sizeof(text), head,
+		BODY_OPEN,
+		"  call.void $__zomp_ws_loop(i64 5, i32 1, i64 0)\n",
+		"  v3 = globaladdr $k\n",
+		"  v4 = globaladdr $log\n",
+		"  v5 = call.i32 $__zomp_ws_next(i64 v3, i64 v4)\n",
+		BODY_CLOSE,
+		"func $main global () -> i32 {\n",
+		"b0:\n",
+		FORK_BODY("0"),
+		"  ret 0\n",
+		"}\n",
+		(const char *)NULL);
+	expect_end("next to a small begin", 4, 100000, text, IR_INTERP_TRAP, "store out of bounds");
 
 	/* An empty loop writes nothing, so bad addresses are not touched, and the call returns 0. */
 	join(text, sizeof(text), head,
@@ -1159,8 +1194,8 @@ test_single_and_nothing(void)
 
 	/*
 	 * Expected from [OMP52] 15.3 (printed page 301), 15.2 (printed page 299),
-	 * 15.8.4 (printed page 311) and 15.10 (printed page 328): where the threads run one after another the
-	 * entries have nothing to wait for or protect, so a thread records 7,
+	 * 15.8.4 (printed page 311) and 15.10 (printed page 328): where the
+	 * threads run one after another the entries have nothing to wait for or protect, so a thread records 7,
 	 * calls every entry and records 8, and nothing else happens.
 	 */
 	join(text, sizeof(text), head,
@@ -1312,8 +1347,8 @@ test_levels(void)
 	expect_output("levels nested", 4, 0, text, nested, 32);
 
 	/*
-	 * Expected from [OMP52] 18.2.2 (printed page 349) and 18.2.20 (printed page 362): a team of 1 is not
-	 * active, so in it omp_in_parallel is 0 and the active level 0, with
+	 * Expected from [OMP52] 18.2.2 (printed page 349) and 18.2.20
+	 * (printed page 362): a team of 1 is not active, so in it omp_in_parallel is 0 and the active level 0, with
 	 * the level 1; the thread is 0, the ancestor at level 1 is 0 and the
 	 * team at level 1 has 1 thread.  Recorded: in_parallel, level, active
 	 * level, thread, team_size(1), ancestor(1), num_threads.
@@ -1397,7 +1432,7 @@ static void
 test_settings(void)
 {
 	static const unsigned char threads[] = { 14, 12, 12, 12, 0, 1 };
-	static const unsigned char dynamic[] = { 10, 11, 10 };
+	static const unsigned char dynamic[] = { 10, 11, 10, 11 };
 	static const unsigned char schedule[] = {
 		11, 10, 10,
 		12, 10, 13,
@@ -1406,7 +1441,9 @@ test_settings(void)
 		13, 10, 10,
 		14, 10, 10,
 		14, 10, 10,
-		12, 11, 15
+		14, 10, 10,
+		12, 11, 15,
+		12, 10, 11
 	};
 	static const unsigned char levels[] = { 11, 11, 11, 10, 0 };
 	static const unsigned char misc[] = { 11, 14, 14, 10 };
@@ -1453,11 +1490,13 @@ test_settings(void)
 		Q0("omp_get_dynamic"),
 		"  call.void $omp_set_dynamic(i32 0)\n",
 		Q0("omp_get_dynamic"),
+		"  call.void $omp_set_dynamic(i32 -1)\n",
+		Q0("omp_get_dynamic"),
 		"  v90 = call.i32 $dump()\n",
 		"  ret v90\n",
 		"}\n",
 		(const char *)NULL);
-	expect_output("dynamic", 4, 0, text, dynamic, 3);
+	expect_output("dynamic", 4, 0, text, dynamic, 4);
 
 	/*
 	 * Expected from [OMP52] 18.2.11 and 18.2.12 (printed pages 355, 356)
@@ -1496,17 +1535,22 @@ test_settings(void)
 		SCHED_SHOW,
 		"  call.void $omp_set_schedule(i32 0, i32 2)\n",
 		SCHED_SHOW,
+		"  call.void $omp_set_schedule(i32 5, i32 2)\n",
+		SCHED_SHOW,
 		"  call.void $omp_set_schedule(i32 0x80000002, i32 5)\n",
+		SCHED_SHOW,
+		"  call.void $omp_set_schedule(i32 2, i32 1)\n",
 		SCHED_SHOW,
 		"  v90 = call.i32 $dump()\n",
 		"  ret v90\n",
 		"}\n",
 		(const char *)NULL);
 #undef SCHED_SHOW
-	expect_output("schedule", 4, 0, text, schedule, 24);
+	expect_output("schedule", 4, 0, text, schedule, 30);
 
 	/*
-	 * Expected from [OMP52] 18.2.15 and 18.2.16 (printed pages 358, 359) with omp.h: the levels
+	 * Expected from [OMP52] 18.2.15 and 18.2.16 (printed pages 358, 359)
+	 * with omp.h: the levels
 	 * that can be active are 1 here, so max-active-levels starts at 1,
 	 * a larger value is cut to 1 and a negative one leaves it alone; 0
 	 * is kept and then a region has a team of 1 thread (thread 0 only).
@@ -1531,14 +1575,16 @@ test_settings(void)
 	expect_output("max active levels", 4, 0, text, levels, 5);
 
 	/*
-	 * Expected from [OMP52] 18.2.13, 18.2.14, 18.7.1 and 18.3.1 (printed pages 357, 358, 381, 363) with omp.h: the
-	 * supported active levels are 1, the thread limit is the largest team
-	 * (4), the number of processors is that number too here, and no
-	 * affinity (omp_proc_bind_false, 0).  Plus 10.
+	 * Expected from [OMP52] 18.2.13, 18.2.14, 18.7.1 and 18.3.1 (printed
+	 * pages 357, 358, 381, 363) with omp.h: the supported active levels are 1, the thread limit is the largest team
+	 * (4, whatever omp_set_num_threads does), the number of processors is
+	 * that number too here, and no affinity (omp_proc_bind_false, 0).
+	 * Plus 10.
 	 */
 	join(text, sizeof(text), head,
 		"func $main global () -> i32 {\n",
 		"b0:\n",
+		"  call.void $omp_set_num_threads(i32 2)\n",
 		Q0("omp_get_supported_active_levels"),
 		Q0("omp_get_thread_limit"),
 		Q0("omp_get_num_procs"),
@@ -1735,6 +1781,43 @@ test_locks(void)
 	expect_output("test of a free lock by another thread", 4, 0, text, other_takes, 1);
 
 	/*
+	 * Expected from [OMP52] 18.9.4 to 18.9.6 (printed pages 409 to 412): a
+	 * thread that is not the first can own a nestable lock: thread 1 sets
+	 * it, tests it (the count is then 2) and unsets it twice.  Thread 1
+	 * records the test's result plus 10: 12.
+	 */
+	join(text, sizeof(text), head,
+		"func $body local (i64 v1, i32 v2) -> void {\n",
+		"b0:\n",
+		"  v3 = icmp.eq.i32 v2, 1\n",
+		"  cbr v3, b1, b2\n",
+		"b1:\n",
+		"  v4 = globaladdr $nest\n",
+		"  call.void $omp_set_nest_lock(i64 v4)\n",
+		"  v5 = call.i32 $omp_test_nest_lock(i64 v4)\n",
+		"  call.void $rec10(i32 v5)\n",
+		"  call.void $omp_unset_nest_lock(i64 v4)\n",
+		"  call.void $omp_unset_nest_lock(i64 v4)\n",
+		"  ret\n",
+		"b2:\n",
+		"  ret\n",
+		"}\n",
+		"func $main global () -> i32 {\n",
+		"b0:\n",
+		"  v1 = globaladdr $nest\n",
+		"  call.void $omp_init_nest_lock(i64 v1)\n",
+		FORK_BODY("2"),
+		"  v90 = call.i32 $dump()\n",
+		"  ret v90\n",
+		"}\n",
+		(const char *)NULL);
+	{
+		static const unsigned char owned[] = { 12 };
+
+		expect_output("nest lock owned by thread 1", 4, 0, text, owned, 1);
+	}
+
+	/*
 	 * A thread that sets a lock another thread holds would wait for ever,
 	 * since that thread does not run again; and a thread that unsets a
 	 * lock it does not hold has not set it.
@@ -1848,6 +1931,14 @@ test_types_and_mark(void)
 		"}\n",
 		(const char *)NULL);
 	expect_end("team_size as i64", 4, 0, text, IR_INTERP_TRAP, "built-in __zomp_team_size called with the wrong types");
+	join(text, sizeof(text), head,
+		"func $main global () -> i32 {\n",
+		"b0:\n",
+		"  v1 = call.i32 $omp_get_team_size()\n",
+		"  ret v1\n",
+		"}\n",
+		(const char *)NULL);
+	expect_end("team_size without its argument", 4, 0, text, IR_INTERP_TRAP, "built-in omp_get_team_size called with the wrong types");
 	join(text, sizeof(text), head,
 		"func $main global () -> i32 {\n",
 		"b0:\n",
