@@ -303,7 +303,8 @@ unsigned kl_system_capabilities(const struct kl_system *system);
  * Takes one answered request: 1 with its number and its error (0, EPERM,
  * ENOTSUP, EBUSY, EINVAL, ENODEV, EIO; a join's and a save_key's own
  * ENOENT: no key saved, EACCES: the network refused the key, ENETUNREACH:
- * the network is out of reach), 0 when none is answered.
+ * the network is out of reach, EROFS: the store of the keys could not be
+ * written), 0 when none is answered.
  */
 int kl_system_take_result(struct kl_system *system, uint32_t *request, int *error);
 
@@ -327,9 +328,18 @@ int kl_system_network_request(struct kl_system *system, unsigned what, const cha
 
 /*
  * Asks for a Wi-Fi network's key to be saved in the user's store and the
- * network joined, answered once it is joined or it failed.  Returns 0 when
- * asked, ENOTSUP, or EINVAL (an SSID or key outside its bounds).  The key
- * is not kept.
+ * network joined, answered once it is joined or it failed.  The key stays
+ * in the store only when the join worked; a failed join puts the store back
+ * as it was, except on an OS whose store cannot give an earlier key back
+ * (the wpa_supplicant backends of Linux and FreeBSD): there the earlier key
+ * is lost (the failed key is removed, whatever the network held before).
+ * Returns 0 when asked, ENOTSUP, or EINVAL (an SSID or key outside
+ * its bounds).  The key is not kept by the library.
+ *
+ * A join of a saved network that the network refuses for its key (EACCES) also
+ * removes the saved key, and the answer is EACCES: the key is asked for again.
+ * Any other failure (a failure of the Wi-Fi device, a network out of reach)
+ * leaves the saved key as it is.
  */
 int kl_system_network_save_key(struct kl_system *system, const char *ssid, const char *key, uint32_t *request);
 
