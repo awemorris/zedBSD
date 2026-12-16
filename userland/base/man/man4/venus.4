@@ -43,7 +43,11 @@ monitor.
 A host that adds a zedBSD-specific tail to its capability set, recognized by a
 magic number, tells the driver that it completes work in strict order, and the
 driver uses this to retire failed work safely.
-With a stock host the tail is absent and the driver does not assume it.
+With a stock host the tail is absent and the driver does not assume it: job
+reservations and Vulkan still work, a job completes when the host retires its
+fence, which is no proof that the work succeeded, and a session that is closed
+or stopped waits for one empty standard fence on each timeline it used, as the
+host has no quiescence packet.
 .PP
 The time that the driver waits for the host's answer to a control command is
 set by the kernel configuration value

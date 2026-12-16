@@ -401,10 +401,11 @@ Vendor flags: `OPAQUE` (1) allocations share by an opaque descriptor;
 session can be stopped without failing the others; `HOST_SCANOUT` (8) the
 display may use renderer images directly. libvulkan reads exact values: 1, 3,
 7 or 15 select the opaque-descriptor external memory type; 3, 7 and 15 give a
-strict queue; 7 and 15 give quiescence; a native Vulkan device needs 7 or 15,
-`bytes` 168 or 176 and the node's `JOB` and `JOB_CAPACITY` bits. Any other value
-(or any other `bytes`) leaves the `BLOB_FD` default and no native device. Every
-native driver reports vendor flags 7.
+strict queue; 7 and 15 give quiescence. When the vendor word is present, a native Vulkan
+device needs 7 or 15, `bytes` 168 or 176 and the node's `JOB` and `JOB_CAPACITY`
+bits, and any other value leaves the `BLOB_FD` default and no native device.
+When the vendor word is absent (any `bytes`) the stock Venus profile below
+decides. Every native driver reports vendor flags 7.
 
 Stock Venus profile: a record whose `bytes` is 156 or 160, or whose
 `vendor_magic` is absent or not `0x5a424453`, describes an unmodified
@@ -412,12 +413,19 @@ virglrenderer Venus renderer. libvulkan then uses the node for native Vulkan
 under these terms: the `xml_version` is at least 1.3.269; there is no vendor
 word, so the `BLOB_FD` external memory type stays; a job completes when the
 host retires its fence, which is not a proof that the work succeeded;
-there is no quiescence, so stopping a session waits only for the session's
-queued descriptors and does not ask the host to prove its work idle; the
-display is the ordinary copied one (`copy_display`), never the renderer's
-images. The paired profile (vendor flags 7 or 15) keeps its own terms, and
-its `xml_version` 1.4.343 with flags 15 is the only combination that shares
-renderer images with the display.
+there is no quiescence, so the driver never sends the private stop packet
+and stopping a session waits for the session's queued descriptors and for an
+empty standard fence (the same fence-and-ring-index request a job marker uses)
+on each timeline the session reserved a job on, which the host retires after
+the work that came before it on that timeline; the display is the ordinary
+copied one (`copy_display`), never the renderer's images. A paired record
+(vendor flags 7 or 15) keeps its own terms. Of the paired records, flags 15
+(`HOST_SCANOUT`) is the only one whose display uses the renderer's own scanout
+memory (host scanout); the others are shown by a copy, except a record whose
+`xml_version` is 1.3.269 (the Linux pair), which shares the scanout memory
+with the display as it always has. A stock record with a nonzero `use_guest_vram`
+word (offset 156 of a 160-byte record) is refused: its blobs would not be host
+memory.
 
 Native flags: `VIDEO_DECODE_H264` (1), `SYNC_COMMAND` (2, `GPU_COMMAND` runs at
 once on the calling thread, so libvulkan sends commands with it first when the

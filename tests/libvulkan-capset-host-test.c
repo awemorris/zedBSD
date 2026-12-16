@@ -223,6 +223,20 @@ main(
 	struct vulkan_context context;
 	VkResult result;
 
+	/*
+	 * Values referenced: virglrenderer 1.1.0, 1.1.1, 1.2.0 and 1.3.0
+	 * src/venus/venus-protocol/vn_protocol_renderer_info.h
+	 * (vn_info_vk_xml_version: 1.3.269, 1.4.307, 1.4.307, 1.4.334)
+	 *
+	 * Values referenced: virglrenderer 1.1.0 and 1.3.0 src/venus_hw.h
+	 * (struct virgl_renderer_capset_venus: 160 bytes, supports_multiple_timelines
+	 * at 152, use_guest_vram at 156)
+	 *
+	 * Values referenced: virglrenderer 1.0.0 src/venus_hw.h
+	 * (struct virgl_renderer_capset_venus: 156 bytes) and
+	 * src/venus/venus-protocol/vn_protocol_renderer_info.h
+	 * (vn_info_vk_xml_version: 1.3.252)
+	 */
 	/* Stock records: the 160-byte layout of every renderer from 1.1.0 on, at each version it wrote. */
 	check_stock("160 bytes, 1.3.269", 160U, VK_MAKE_VERSION(1, 3, 269));
 	check_stock("160 bytes, 1.4.307", 160U, VK_MAKE_VERSION(1, 4, 307));
@@ -257,6 +271,29 @@ main(
 	check("flags 15 does not copy", context.copy_display == VK_FALSE);
 	check("flags 15 host scanout", context.host_scanout == VK_TRUE);
 	check("flags 15 may submit jobs", vulkan_context_jobs_usable(&context) == VK_TRUE);
+	vulkan_context_close(&context);
+
+	/* A paired record on a protocol the library does not know as the Linux pair is shown by a copy. */
+	build_vendor(168U, VK_MAKE_VERSION(1, 4, 307), 7U);
+	result = open_context(&context);
+	check("168 bytes, flags 7, 1.4.307", result == VK_SUCCESS);
+	check("flags 7 at 1.4.307 is strict", context.strict_queue == VK_TRUE);
+	check("flags 7 at 1.4.307 copies the display", context.copy_display == VK_TRUE);
+	check("flags 7 at 1.4.307 has no host scanout", context.host_scanout == VK_FALSE);
+	vulkan_context_close(&context);
+
+	/* The host-scanout flag alone selects the renderer's own scanout memory, as the kernel reads it. */
+	build_vendor(168U, VK_MAKE_VERSION(1, 4, 307), 15U);
+	result = open_context(&context);
+	check("168 bytes, flags 15, 1.4.307", result == VK_SUCCESS);
+	check("flags 15 at 1.4.307 is strict", context.strict_queue == VK_TRUE);
+	check("flags 15 at 1.4.307 does not copy", context.copy_display == VK_FALSE);
+	check("flags 15 at 1.4.307 host scanout", context.host_scanout == VK_TRUE);
+	vulkan_context_close(&context);
+	build_vendor(168U, VK_MAKE_VERSION(1, 3, 269), 15U);
+	result = open_context(&context);
+	check("168 bytes, flags 15, 1.3.269", result == VK_SUCCESS);
+	check("flags 15 at 1.3.269 host scanout", context.host_scanout == VK_TRUE && context.copy_display == VK_FALSE);
 	vulkan_context_close(&context);
 
 	/* The paired renderer on the 1.3.269 protocol: strict, no copy. */
@@ -301,6 +338,17 @@ main(
 	check("no magic is stock", context.stock_venus == VK_TRUE);
 	check("no magic copies the display", context.copy_display == VK_TRUE);
 	check("no magic has no host scanout", context.host_scanout == VK_FALSE);
+	vulkan_context_close(&context);
+
+	/* A stock host that asks the guest to allocate from its own heap is refused; a record too short to carry the word is not. */
+	build(160U, 1U, VK_MAKE_VERSION(1, 3, 269), 1U);
+	put(156U, 1U);
+	result = open_context(&context);
+	check("stock with use_guest_vram is refused", result == VK_ERROR_INCOMPATIBLE_DRIVER);
+	build(156U, 1U, VK_MAKE_VERSION(1, 3, 269), 1U);
+	put(156U, 1U);
+	result = open_context(&context);
+	check("a 156-byte record has no use_guest_vram", result == VK_SUCCESS);
 	vulkan_context_close(&context);
 
 	/* Jobs need the node's job bits whatever the profile. */

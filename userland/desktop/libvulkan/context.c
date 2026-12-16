@@ -28,7 +28,6 @@
 #define VULKAN_TRANSACTION_FRAMING_BYTES 256U
 #define VULKAN_TRANSPORT_TIMEOUT_NS UINT64_C(10000000000)
 #define VULKAN_PROTOCOL_XML_VERSION VK_MAKE_VERSION(1, 3, 269)
-#define VULKAN_WINQ_XML_VERSION VK_MAKE_VERSION(1, 4, 343)
 #define VULKAN_VENDOR_CAPSET_BYTES 168U
 #define VULKAN_VENDOR_CAPSET_MAGIC 0x5a424453U
 #define VULKAN_VENDOR_CAPSET_OPAQUE 1U
@@ -194,7 +193,6 @@ vulkan_context_open(
 		(void)cleanup;
 		return VK_ERROR_INCOMPATIBLE_DRIVER;
 	}
-	context->copy_display = context->xml_version == VULKAN_WINQ_XML_VERSION;
 
 	/*
 	 * A record without the vendor suffix is an unmodified Venus renderer.
@@ -212,6 +210,21 @@ vulkan_context_open(
 	if (vendor_magic != VULKAN_VENDOR_CAPSET_MAGIC) {
 		context->stock_venus = VK_TRUE;
 		context->copy_display = VK_TRUE;
+
+		/* A host that asks the guest to allocate from its own heap gives no host memory to map. */
+		if (capset.bytes >= 160 && vulkan_load_word(capset.data + 156) != 0) {
+			cleanup = vulkan_context_close(context);
+			(void)cleanup;
+			return VK_ERROR_INCOMPATIBLE_DRIVER;
+		}
+	} else {
+		/*
+		 * A paired renderer other than the host-scanout one is shown by a
+		 * copy, except the known Linux pair whose scanout memory the
+		 * session shares; a protocol version is not a promise about the
+		 * host's platform.
+		 */
+		context->copy_display = context->xml_version != VULKAN_PROTOCOL_XML_VERSION;
 	}
 
 	/*
@@ -243,8 +256,8 @@ vulkan_context_open(
 			    vendor_flags == (VULKAN_VENDOR_CAPSET_OPAQUE | VULKAN_VENDOR_CAPSET_STRICT_QUEUE | VULKAN_VENDOR_CAPSET_QUIESCE | VULKAN_VENDOR_CAPSET_HOST_SCANOUT))
 				context->native_quiescence = VK_TRUE;
 
-			if (context->xml_version == VULKAN_WINQ_XML_VERSION &&
-			    vendor_flags == (VULKAN_VENDOR_CAPSET_OPAQUE | VULKAN_VENDOR_CAPSET_STRICT_QUEUE | VULKAN_VENDOR_CAPSET_QUIESCE | VULKAN_VENDOR_CAPSET_HOST_SCANOUT)) {
+			/* The host-scanout flag alone selects the renderer's own scanout memory, as the kernel reads it. */
+			if (vendor_flags == (VULKAN_VENDOR_CAPSET_OPAQUE | VULKAN_VENDOR_CAPSET_STRICT_QUEUE | VULKAN_VENDOR_CAPSET_QUIESCE | VULKAN_VENDOR_CAPSET_HOST_SCANOUT)) {
 				context->copy_display = VK_FALSE;
 				context->host_scanout = VK_TRUE;
 			}

@@ -116,7 +116,7 @@ struct venus_transport {
 	unsigned strict_queue;
 	unsigned quiesce;
 	unsigned host_scanout;
-	/* An unmodified host: submitted work completes by the host fence's retire, with no success proof and no quiescence. */
+	/* Any host that is not strict (an unmodified one, or a vendor record with another profile): submitted work completes by the host fence's retire, with no success proof and no quiescence. */
 	unsigned host_jobs;
 	uint32_t features;
 	uint16_t available;
@@ -146,6 +146,10 @@ struct venus_session {
 	volatile unsigned stopping;
 	struct venus_request *stop_request;
 	unsigned quiesced;
+
+	/* The timelines this session reserved a job on, one bit each (word timeline / 32), and those a stock host's stop has yet to fence. */
+	volatile unsigned job_timelines[2];
+	uint64_t stop_timelines;
 
 	/* Set by isolation; destroy and close then retain host state for checked reset without traffic. */
 	unsigned quarantined;
@@ -244,6 +248,7 @@ int drv_venus_transport_job_cancel(struct venus_transport *transport, void *rese
 int drv_venus_transport_capacity(struct venus_transport *transport, uint32_t timeline, unsigned *available);
 int drv_venus_transport_idle(struct venus_transport *transport, uint32_t context);
 int drv_venus_transport_quiesce(struct venus_transport *transport, uint32_t context, struct venus_request **request, unsigned *quiesced);
+int drv_venus_transport_ring_fence(struct venus_transport *transport, uint32_t context, uint64_t *remaining, struct venus_request **pending, unsigned *done);
 void drv_venus_transport_fail(struct venus_transport *transport, int error);
 int drv_venus_transport_isolate(struct venus_transport *transport, uint32_t context, int error);
 void drv_venus_display_forget_locked(struct venus_controller *controller, struct venus_session *session);

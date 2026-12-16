@@ -204,7 +204,8 @@ drv_venus_transport_set_gpu(
 }
 
 /*
- * Reserves a strict native-fence marker before the producer submits GPU work.
+ * Reserves a native-fence marker before the producer submits GPU work: a strict
+ * host completes it only on success, any other host by the retire of its fence.
  */
 int
 drv_venus_transport_job_reserve(
@@ -521,13 +522,13 @@ drv_venus_transport_idle(
 		return ENODEV;
 	}
 
-	/* The host-wide quiescence proof precedes this snapshot of posted descriptors and callbacks. */
+	/* The host-wide proof (quiescence, or on a stock host the standard fences of the stop) precedes this snapshot of posted descriptors and callbacks. */
 	for (index = 0U; index < transport->slot_count; index++) {
 		request = &transport->requests[index];
 		if (request->context != context)
 			continue;
 
-		/* An unpublished reservation holds no native work after quiescence; the core withdraws it through cancel. */
+		/* Native work that an unpublished reservation could cover is ended by that proof; the core withdraws the reservation through cancel. */
 		if (request->state == VENUS_SLOT_RESERVED)
 			continue;
 
@@ -673,6 +674,155 @@ drv_venus_transport_quiesce(
 	venus_request_publish_locked(transport, request, index, 48U);
 
 	spin_unlock_irqrestore(&transport->queue_lock, irq);
+
+	/* Pending: common stop policy bounds this independently from ordinary control traffic. */
+	return EAGAIN;
+}
+
+/*
+ * Posts, one timeline at a time, an empty standard fence for a stock host's stop.
+ */
+int
+drv_venus_transport_ring_fence(
+	struct venus_transport *transport,
+	uint32_t context,
+	uint64_t *remaining,
+	struct venus_request **pending,
+	unsigned *done)
+{
+	struct venus_request *request;
+	uint8_t *packet;
+	unsigned timeline;
+	unsigned index;
+	unsigned failed;
+	unsigned freed;
+	unsigned long irq;
+	int error;
+
+	/* Only a host that is not strict and has no private stop packet is stopped by standard fences. */
+	if (transport->host_jobs == 0U || transport->quiesce != 0U)
+		return ENOTSUP;
+
+	/* Only retained per-session storage may own this asynchronous control operation. */
+	if (context == 0U ||
+	    remaining == NULL ||
+	    pending == NULL ||
+	    done == NULL)
+		return EINVAL;
+
+	/* A finished stop never posts another fence. */
+	if (*done != 0U)
+		return 0;
+
+	/* A stopped session owns these fields and cannot reserve a job on another timeline. */
+	irq = spin_lock_irqsave(&transport->queue_lock);
+
+	failed = atomic_raw_load_acquire(&transport->failed);
+	if (failed != 0U ||
+	    transport->enabled == 0U ||
+	    transport->stopping != 0U) {
+		spin_unlock_irqrestore(&transport->queue_lock, irq);
+		return ENODEV;
+	}
+
+	/* Timeline zero is the CPU timeline and carries no job. */
+	*remaining &= ~UINT64_C(1);
+
+	/* The fence in flight is the only owner of the stop; its return retires the work before it. */
+	freed = 0U;
+	request = *pending;
+	if (request != NULL) {
+		/* Until the host retires the fence, nothing has been proven about its timeline. */
+		if (request->state != VENUS_SLOT_COMPLETE) {
+			spin_unlock_irqrestore(&transport->queue_lock, irq);
+			return EAGAIN;
+		}
+
+		/* A refused or misattributed fence proves nothing about the work before it. */
+		error = 0;
+		if (request->error != 0 || request->context != context)
+			error = EIO;
+
+		/* The host has returned the descriptor either way, so the slot is capacity again. */
+		request->state = VENUS_SLOT_FREE;
+		*pending = NULL;
+		freed = 1U;
+		waitq_wake_all(&transport->queue_waitq);
+
+		if (error != 0) {
+			spin_unlock_irqrestore(&transport->queue_lock, irq);
+			venus_capacity_changed(transport);
+			return error;
+		}
+	}
+
+	/* Every timeline the session used has been retired: the stop has its proof. */
+	if (*remaining == 0U) {
+		*done = 1U;
+		spin_unlock_irqrestore(&transport->queue_lock, irq);
+		if (freed != 0U)
+			venus_capacity_changed(transport);
+		return 0;
+	}
+
+	/* One fence at a time keeps the stop within one slot of the shared request storage. */
+	request = NULL;
+	for (index = 0U; index < transport->slot_count; index++) {
+		if (transport->requests[index].state == VENUS_SLOT_FREE) {
+			request = &transport->requests[index];
+			break;
+		}
+	}
+
+	/* Full request storage is retryable and cannot overwrite an unrelated session's owner. */
+	if (request == NULL) {
+		spin_unlock_irqrestore(&transport->queue_lock, irq);
+		if (freed != 0U)
+			venus_capacity_changed(transport);
+		return EAGAIN;
+	}
+
+	/* Exhausted identities never wrap into a previously acknowledged request. */
+	if (transport->next_fence == 0U) {
+		spin_unlock_irqrestore(&transport->queue_lock, irq);
+		if (freed != 0U)
+			venus_capacity_changed(transport);
+		return EOVERFLOW;
+	}
+
+	/* The lowest timeline left is fenced first. */
+	for (timeline = 1U; timeline < 64U; timeline++) {
+		if ((*remaining & (UINT64_C(1) << timeline)) != 0U)
+			break;
+	}
+	*remaining &= ~(UINT64_C(1) << timeline);
+
+	/* The same standard empty marker a job uses; only the host's ring queue can retire it. */
+	packet = request->request.address;
+	kern_memset(packet, 0, 32U);
+	drv_venus_header(packet, 0x0207U, context);
+	drv_venus_store32(packet + 4U, 3U);
+	request->fence = transport->next_fence++;
+	drv_venus_store64(packet + 8U, request->fence);
+	packet[20U] = (uint8_t)timeline;
+	kern_memset(request->response.address, 0, VENUS_RESPONSE_BYTES);
+	request->context = context;
+	request->flags = 3U;
+	request->completion = NULL;
+	request->notifying = 0U;
+	request->bytes = 0U;
+	request->error = 0;
+	request->started_ms = 0U;
+	request->supervised = 1U;
+	request->state = VENUS_SLOT_POSTED;
+	*pending = request;
+	venus_request_publish_locked(transport, request, index, 32U);
+
+	spin_unlock_irqrestore(&transport->queue_lock, irq);
+
+	/* A returned previous fence is capacity again even though the next one now holds a slot. */
+	if (freed != 0U)
+		venus_capacity_changed(transport);
 
 	/* Pending: common stop policy bounds this independently from ordinary control traffic. */
 	return EAGAIN;

@@ -421,10 +421,15 @@ when the driver can run a job's stream at once on the calling thread.
 
 The venus driver's jobs work on every host. With the paired host's strict queue completion
 (`VENDOR_STRICT_QUEUE` in the capability set) a completion proves the work
-succeeded. With an unmodified host (the stock Venus profile of
-`gpu-interface.md`) a completion is the host's retire of the fence and proves
-nothing about success, and the host has no quiescence packet, so the venus
-driver never sends one.
+succeeded. With any other host (the stock Venus profile of `gpu-interface.md`,
+which includes a record whose vendor flags do not give strict completion) a
+completion is the host's retire of the fence and proves nothing about success,
+and the host has no quiescence packet, so the venus driver never sends one.
+Instead, stopping a session posts one empty standard fence on each timeline the
+session reserved a job on, one after another, and waits for each: the host
+retires it after the work that came before it on that timeline, so work that was
+submitted but never committed (a producer that died, or a commit that failed) is
+waited for too. A timeline the session never reserved a job on gets no fence.
 
 ### 7.1 Life cycle
 

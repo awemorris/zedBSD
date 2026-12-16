@@ -307,7 +307,7 @@ device_validate(
 	uint32_t earlier;
 	int match;
 
-	/* Refuses native device creation when accepted work cannot have authoritative kernel completion. */
+	/* Refuses native device creation when the node and host give accepted work no kernel completion at all. */
 	if (vulkan_context_jobs_usable(physical->object.context) == VK_FALSE)
 		return VK_ERROR_INITIALIZATION_FAILED;
 
