@@ -683,7 +683,18 @@ static const struct rejected rejected_lines[] = {
 	{"#pragma omp barrier )", "extra tokens after the OpenMP directive"},
 	{"#pragma omp parallel num_threads(2) )" CALL, "extra tokens after the OpenMP directive"},
 	{"#pragma omp", "expected an OpenMP directive name"},
-	{"#pragma omp 7" CALL, "expected an OpenMP directive name"}
+	{"#pragma omp 7" CALL, "expected an OpenMP directive name"},
+	{"#pragma omp for order(concurrent) order(concurrent)" LOOP, "clause 'order' appears more than once"},
+	{"#pragma omp for nowait nowait" LOOP, "clause 'nowait' appears more than once"},
+	{"#pragma omp parallel default(shared) default(none)" CALL, "clause 'default' appears more than once"},
+	{"#pragma omp parallel proc_bind(close) proc_bind(spread)" CALL, "clause 'proc_bind' appears more than once"},
+	{"#pragma omp critical(lk) hint(1) hint(2)" CALL, "clause 'hint' appears more than once"},
+	{"#pragma omp parallel num_threads(-1L)" CALL, "the argument of 'num_threads' must be positive"},
+	{"#pragma omp parallel num_threads(1 / 0)" CALL, NULL},
+	{"#pragma omp parallel reduction(foo, +: s)" CALL, "unknown argument 'foo' for clause 'reduction'"},
+	{"#pragma omp parallel private(a[0])" CALL, "expected ')'"},
+	{"#pragma omp for schedule(monotonic, monotonic, monotonic: static)" LOOP, "expected ':'"},
+	{"#pragma omp atomic capture read\nv = x;", "'capture' cannot be combined with 'read'"}
 };
 
 /*
@@ -1032,6 +1043,166 @@ test_syntax_only(void)
 }
 
 /*
+ * A directive or pragma on a token that error recovery drops is dropped
+ * with it, without a second diagnostic.
+ */
+static void
+test_skipped_pragmas(void)
+{
+	/* Expected from [C17] 6.8 (the statement is skipped after its error): the pragma on a token of the skipped rest is dropped silently, whichever token it is. */
+	check_unit(make_source("x = )\n#pragma omp barrier\ny;"), FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, 1, NULL, "OpenMP directive cannot appear here");
+	check_unit(make_source("x = )\n#pragma omp barrier\n;"), FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, 1, NULL, "OpenMP directive cannot appear here");
+	check_unit(make_source("x = )\n#pragma omp barrier\n{ g(); }"), FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, 1, NULL, "OpenMP directive cannot appear here");
+	check_unit(make_source("x = ) {\n#pragma omp barrier\n}"), FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, 1, NULL, "OpenMP directive cannot appear here");
+
+	/* Expected from [C90] 6.6.5.3 (a declaration is not allowed in the header of a for): the header is skipped and a pragma inside it is dropped silently. */
+	check_unit(make_source("for (int\n#pragma omp barrier\nk = 0; k < n; k++) g();"), FE_STD_C89, FE_TEST_NO_CODEGEN, 1,
+		   NULL, 1, NULL, "OpenMP directive cannot appear here");
+	check_unit(make_source("for (int k = 0; k < n; k++\n#pragma omp barrier\n) g();"), FE_STD_C89, FE_TEST_NO_CODEGEN, 1,
+		   NULL, 1, NULL, "OpenMP directive cannot appear here");
+
+	/* Expected from [C17] 6.9 (an external declaration is skipped after its error): the same at file scope. */
+	check_unit("int = 3\n#pragma omp barrier\n3;\nint w;\n", FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, -1, NULL, "OpenMP directive cannot appear here");
+	check_unit("int = 3\n#pragma omp barrier\n;\nint w;\n", FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, -1, NULL, "OpenMP directive cannot appear here");
+	check_unit("int = {\n#pragma omp barrier\n};\nint w;\n", FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, -1, NULL, "OpenMP directive cannot appear here");
+}
+
+/*
+ * Cases found by deliberately breaking the front end: the place read once,
+ * the scope of a section, an empty file with a directive, an end of input
+ * after a directive, loop pragmas beside OpenMP ones, and the links of the
+ * tree.
+ */
+static void
+test_gaps(void)
+{
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+	const struct fe_stmt *sections;
+	const struct fe_stmt *block;
+	const struct fe_stmt *section;
+	const struct fe_stmt *inner;
+	unsigned index;
+	int status;
+
+	/* Expected from [OMP52] 3.1: the place of a directive is read once, so the directive that is the substatement of an if inside a construct has the place of a substatement. */
+	check_body("#pragma omp parallel\nif (n)\n#pragma omp critical\nx = 1;",
+		   "(block (omp parallel item (if n (omp critical substmt - (expr (= x 1))))))", 0, NULL, NULL);
+
+	/* Expected from [OMP52] 11.3 and [C17] 6.2.1: each section is a sequence of its own, so the same name can be declared in two of them. */
+	check_body("#pragma omp sections\n{\n#pragma omp section\nint k = 1; x = k;\n#pragma omp section\nint k = 2; y = k;\n}", NULL, 0, NULL, NULL);
+
+	/* Expected from [OMP52] 3.1: a directive line with no name inside sections is the one error of the name. */
+	check_body("#pragma omp sections\n{\n#pragma omp\ng();\n}", NULL, 1, "expected an OpenMP directive name", NULL);
+
+	/* Expected from [OMP52] 8.2: a file with only a requires directive has no declaration. */
+	check_unit("#pragma omp requires atomic_default_mem_order(seq_cst)\n", FE_STD_C89, FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, 1,
+		   NULL, -1, "an empty translation unit", NULL);
+
+	/* Expected from [OMP52] 4.3: an input that ends right after the directive of a substatement has no statement for it. */
+	check_unit("void f(void) { if (1)\n#pragma omp parallel\n", FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, -1, "expected a statement after the OpenMP directive", NULL);
+
+	/* Expected from [OMP52] 4.3: constants in the clauses are read in the type they have. */
+	check_body("#pragma omp parallel num_threads(2147483648u)" CALL, NULL, 0, NULL, NULL);
+	check_body("#pragma omp parallel num_threads(1L)" CALL, NULL, 0, NULL, NULL);
+	check_body("#pragma omp masked filter(0)" CALL, "(block (omp masked item (filter 0) " CALL_DUMP "))", 0, NULL, NULL);
+
+	/* Expected from [OMP52] 15.2: the hint is the value of an int constant; one outside the range of an int is not zero. */
+	check_body("#pragma omp critical(lk) hint(-1)" CALL, "(block (omp critical item lk (hint -1) " CALL_DUMP "))", 0, NULL, NULL);
+	check_body("#pragma omp critical(lk) hint(2147483647)" CALL, "(block (omp critical item lk (hint 2147483647) " CALL_DUMP "))", 0, NULL, NULL);
+	check_body("#pragma omp critical(lk) hint(4294967296)" CALL, "(block (omp critical item lk (hint 1) " CALL_DUMP "))", 0, NULL, NULL);
+
+	/* Expected from [OMP52] 10.1.2: an argument whose folding fails is one error and the clause is not kept. */
+	check_body("#pragma omp parallel num_threads(1 / 0)" CALL, "(block (omp parallel item " CALL_DUMP "))", 1, NULL, NULL);
+
+	/* Expected from [OMP52] 15.2: a hint that is not a constant is an error and is not kept. */
+	check_body("#pragma omp critical(lk) hint(n)" CALL, "(block (omp critical item lk " CALL_DUMP "))", 1, NULL, NULL);
+
+	/* Expected from [OMP52] 15.8.4: capture goes with update in either order. */
+	check_body("#pragma omp atomic capture update\nv = x++;", "(block (omp atomic item (atomic capture) (expr (= v (post++ x)))))", 0, NULL, NULL);
+
+	/* Expected from [OMP52] 3.4: the condition of if is a scalar, as in an if statement. */
+	check_unit("struct S { int a; } st;\nvoid f(void)\n{\n#pragma omp parallel if(st)\n{ }\n}\n", FE_STD_C17, FE_TEST_NO_CODEGEN, 1,
+		   NULL, 1, "the controlling expression is not a scalar", NULL);
+
+	/* Expected from [OMP52] 3.1: a loop pragma is not an OpenMP directive: at a statement and at the end of the input it is ignored with a warning. */
+	status = open_case(&unit, make_source("#pragma ivdep\nx = 1;"), FE_TEST_NO_CODEGEN, FE_STD_C17, 1);
+	if (status == 0) {
+		unit.pp_options.loop_pragmas = 1;
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK(fe_test_diag_contains(&unit, "unknown OpenMP directive") == 0);
+		fe_test_close(&unit);
+	}
+
+	status = open_case(&unit, "void f(void) { }\n#pragma ivdep\n", FE_TEST_NO_CODEGEN, FE_STD_C17, 1);
+	if (status == 0) {
+		unit.pp_options.loop_pragmas = 1;
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK(fe_test_diag_contains(&unit, "pragma ignored here") != 0);
+		fe_test_close(&unit);
+	}
+
+	/* The tree's links: a section has the scope depth and the statement of its own, and a construct inside a section has the section as its parent. */
+	status = open_case(&unit, make_source("#pragma omp sections\n{\n#pragma omp section\n{\n#pragma omp critical\ng();\n}\n#pragma omp section\ng();\n}"),
+			   FE_TEST_NO_CODEGEN, FE_STD_C17, 1);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		body = fe_test_function_body(&unit, "f");
+		CHECK(body != NULL);
+		if (body != NULL && body->item_count == 1) {
+			sections = body->items[0];
+			block = sections->body;
+			CHECK(block != NULL);
+			if (block != NULL) {
+				CHECK_U64(block->item_count, 2);
+				for (index = 0; index < block->item_count; index++) {
+					section = block->items[index];
+					CHECK(section->omp->stmt == section);
+					CHECK_U64(section->omp->scope_depth, sections->omp->scope_depth);
+				}
+
+				section = block->items[0];
+				if (section->body != NULL && section->body->item_count == 1 && section->body->items[0]->item_count == 1) {
+					inner = section->body->items[0]->items[0];
+					CHECK_U64(inner->kind, FE_S_OMP);
+					CHECK(inner->omp->parent == section->omp);
+				}
+			}
+		}
+
+		fe_test_close(&unit);
+	}
+
+	/* The list item keeps the symbol the name meant. */
+	status = open_case(&unit, make_source("#pragma omp parallel private(x)\n{ g(); }"), FE_TEST_NO_CODEGEN, FE_STD_C17, 1);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		body = fe_test_function_body(&unit, "f");
+		CHECK(body != NULL);
+		if (body != NULL && body->item_count == 1) {
+			CHECK_U64(body->items[0]->omp->clause_count, 1);
+			CHECK_U64(body->items[0]->omp->clauses[0].item_count, 1);
+			CHECK(body->items[0]->omp->clauses[0].items[0].original != NULL);
+			if (body->items[0]->omp->clauses[0].items[0].original != NULL)
+				CHECK_STR(body->items[0]->omp->clauses[0].items[0].original->name, "x");
+		}
+
+		fe_test_close(&unit);
+	}
+}
+
+/*
  * The symbol sets.
  */
 static void
@@ -1110,6 +1281,8 @@ main(void)
 	test_stmt_body();
 	test_goto_into_construct();
 	test_syntax_only();
+	test_skipped_pragmas();
+	test_gaps();
 	test_symbol_sets();
 
 	/* Prints the summary line the test runner reads. */

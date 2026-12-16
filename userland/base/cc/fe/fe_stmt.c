@@ -1169,7 +1169,7 @@ parse_label_body(
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 
-	/* An OpenMP directive after the label is read as the label's statement, in every standard (it is not a declaration that the label shortcut would leave to the block). */
+	/* An OpenMP directive after the label is the label's statement in every standard; the C23 shortcut below would leave it to the block. */
 	is_pending = fe_omp_pending(ctx);
 	if (is_pending != 0) {
 		ctx->omp_statement_place = FE_OMP_AFTER_LABEL;
