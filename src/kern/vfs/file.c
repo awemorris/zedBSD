@@ -50,6 +50,7 @@ static int firmware_file_finish(struct kern_firmware_file *file);
 #include <stdint.h>
 #include <uapi/unistd.h>
 #include <uapi/fcntl.h>
+#include <uapi/ioctl.h>
 
 /*
  * The open file descriptions of the whole system live in a pool that
@@ -249,6 +250,7 @@ static int file_format_reserve_locked(struct file *file, uint64_t size);
 static int file_format_collect_extent(uint64_t file_block, uint64_t disk_block, uint32_t count, void *argument);
 static int file_format_finalize(struct file *file, struct backing_claim *claim, uint64_t size);
 static int file_format_ioctl(struct file *file, uintptr_t argument);
+static int file_nread_ioctl(struct file *file, uintptr_t argument);
 static struct file * file_alloc(void);
 static struct file * file_alloc_privileged(void);
 static int file_alloc_privileged_for(const struct ucred *cred);
@@ -1021,6 +1023,17 @@ file_ioctl(
 	/* Handles the regular-file lease before filesystem-specific ioctls. */
 	if (request == KERN_FILE_FORMAT_RESERVE)
 		return file_format_ioctl(file, argument);
+
+	/* Counts the unread bytes of a regular file, which has no queue to ask. */
+	if (request == FIONREAD && file->f_inode != NULL &&
+	    file->f_inode->i_type == INODE_REG) {
+		error = file_nread_ioctl(file, argument);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the count was copied out. */
+		return 0;
+	}
 	if (file->f_ops == NULL || file->f_ops->ioctl == NULL)
 		return ENOTTY;
 
@@ -4280,6 +4293,47 @@ file_format_ioctl(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Copies out how many bytes a read of a regular file could take: the size
+ * less the offset, nothing when the offset is at or past the end, and
+ * INT32_MAX at most because the count is an int.
+ */
+static int
+file_nread_ioctl(
+	struct file *file,
+	uintptr_t argument)
+{
+	off_t offset;
+	off_t remaining;
+	off_t size;
+	int count;
+	int error;
+
+	/* Reads the offset and the size together, as a seek does, so a seek cannot split them. */
+	mutex_lock(&file->f_lock);
+
+	offset = file->f_offset;
+	size = file->f_inode->i_size;
+
+	mutex_unlock(&file->f_lock);
+
+	/* Works out what is left after the offset. */
+	remaining = 0;
+	if (size > offset)
+		remaining = size - offset;
+	if (remaining > INT32_MAX)
+		remaining = INT32_MAX;
+	count = (int)remaining;
+
+	/* Hands the count to the caller. */
+	error = copyout(&count, argument, sizeof(count));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the count was copied out. */
 	return 0;
 }
 

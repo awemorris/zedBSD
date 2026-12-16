@@ -5873,6 +5873,8 @@ tty_ioctl_instance(
 	int duration;
 	int line_present;
 	int closed;
+	int readable_count;
+	unsigned readable_bytes;
 	struct tty_line_request line_request;
 
 	/* Names the calling process, if the request came from one. */
@@ -5905,6 +5907,22 @@ tty_ioctl_instance(
 	}
 
 	switch (request) {
+	case FIONREAD:
+		/*
+		 * Counts what a read could take now, as poll decides
+		 * readability: the completed lines in canonical mode, the
+		 * whole queue otherwise.  A line ended by the end-of-file
+		 * character counts that character, which a read drops.
+		 */
+		irq = spin_lock_irqsave(&tty->lock);
+		if ((tty->termios.c_lflag & ICANON) != 0)
+			readable_bytes = tty->line_used;
+		else
+			readable_bytes = tty->input_used;
+		spin_unlock_irqrestore(&tty->lock, irq);
+		readable_count = (int)readable_bytes;
+		error = copyout(&readable_count, argument, sizeof(readable_count));
+		return error;
 	case TCGETS:
 		/* Copies the settings out. */
 		irq = spin_lock_irqsave(&tty->lock);
@@ -7651,9 +7669,12 @@ pty_master_ioctl(
 	int error;
 	uint32_t number;
 	int32_t locked;
+	unsigned readable_bytes;
+	int readable_count;
 
 	handle = file->f_data;
 	error = 0;
+	readable_bytes = 0;
 
 	/* Rejects an unbound file. */
 	if (handle == NULL)
@@ -7664,6 +7685,19 @@ pty_master_ioctl(
 		/* Reports the slave's number. */
 		number = pair->index;
 		error = copyout(&number, argument, sizeof(number));
+		return error;
+	case FIONREAD:
+		/* Counts the slave's output that a read of the master could take. */
+		irq = spin_lock_irqsave(&pair->lock);
+		if (!pty_handle_valid_locked(handle))
+			error = EIO;
+		else
+			readable_bytes = pair->output_used;
+		spin_unlock_irqrestore(&pair->lock, irq);
+		if (error != 0)
+			return error;
+		readable_count = (int)readable_bytes;
+		error = copyout(&readable_count, argument, sizeof(readable_count));
 		return error;
 	case TIOCSPTLCK:
 		/* Locks or unlocks the slave against opening. */
