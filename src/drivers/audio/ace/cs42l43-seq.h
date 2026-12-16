@@ -69,6 +69,10 @@ enum cs42l43_jack {
 struct cs42l43_boot_state {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned status;	/* the boot status register */
+	unsigned mcu_rev;	/* the processor firmware revision, 0xMmss */
+	unsigned bios_rev;	/* the BIOS revision, 0xMmss */
+	unsigned hw_lock;	/* nonzero when the processor is hardware locked */
 	/* fields: end */
 };
 
@@ -81,6 +85,8 @@ struct cs42l43_boot_state {
 struct cs42l43_boot_step {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned action;	/* one of the CS42L43_BOOT_ACTION values */
+	unsigned shadow;	/* nonzero when the shadow registers are required */
 	/* fields: end */
 };
 

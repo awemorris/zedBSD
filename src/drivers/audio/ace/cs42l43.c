@@ -15,13 +15,66 @@
 #include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
+#include "ace-regs.h"
 #include "cs42l43-regs.h"
 #include "cs42l43.h"
+
+/* The most register writes one table holds. */
+#define CS42L43_SEQ_MAX			16U
+
+/* The widest divider the PLL reference field holds. */
+#define CS42L43_PLL_MAX_DIV		3U
+
+/* How many patch words are written between two looks for a stop request. */
+#define CS42L43_PATCH_CANCEL_WORDS	64U
+
+/*
+ * One setting of the PLL: the reference it needs after the divider, the
+ * multiplier, the mode and the calibration ratio.
+ */
+struct cs42l43_pll_row {
+	unsigned frequency;
+	uint32_t fdiv_frac;
+	uint32_t mode;
+	uint32_t cal_ratio;
+};
+
+/*
+ * The PLL settings for the references of 2.4, 3 and 3.072 MHz.
+ *
+ * Value(s) referenced: Linux 7.1 sound/soc/codecs/cs42l43.c
+ * (cs42l43_pll_configs).
+ */
+static const struct cs42l43_pll_row cs42l43_pll_rows[] = {
+	{ 2400000U, 0x50000000U, 0x1U, 0xA4U },
+	{ 3000000U, 0x40000000U, 0x1U, 0x83U },
+	{ 3072000U, 0x40000000U, 0x3U, 0x80U }
+};
 
 /* Forward declarations of the static functions. */
 static unsigned cs42l43_firmware_rev(uint32_t word);
 static unsigned cs42l43_bios_rev(uint32_t word);
 static int cs42l43_identify(struct cs42l43 *codec, struct cs42l43_identity *identity);
+static int cs42l43_update(struct cs42l43 *codec, uint32_t address, uint32_t mask, uint32_t value);
+static int cs42l43_poll(struct cs42l43 *codec, uint32_t address, uint32_t mask, uint32_t value, unsigned step_ms, unsigned timeout_ms, const struct ace_cancel *cancel);
+static void cs42l43_forget_references(struct cs42l43 *codec);
+static int cs42l43_clock_error(int error);
+static unsigned cs42l43_highest_bit(unsigned value);
+static int cs42l43_pll_choose(const struct cs42l43 *codec, unsigned *divider, const struct cs42l43_pll_row **row);
+static int cs42l43_pll_start(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_pll_stop(struct cs42l43 *codec);
+static int cs42l43_hp_volume_write(struct cs42l43 *codec, uint32_t left, uint32_t right, unsigned silent);
+static int cs42l43_hp_start(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_hp_stop(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_patch_check(const struct ace_fw_image *patch, uint32_t *load_address);
+static int cs42l43_patch_load(struct cs42l43 *codec, const struct ace_fw_image *patch, const struct ace_cancel *cancel);
+static int cs42l43_soft_reset(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_observe(struct cs42l43 *codec, struct cs42l43_boot_state *state);
+static int cs42l43_boot_release(struct cs42l43 *codec, unsigned shadow, const struct ace_cancel *cancel);
+static int cs42l43_boot_disable(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_boot_request(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_register_patch(struct cs42l43 *codec);
+static int cs42l43_boot_run(struct cs42l43 *codec, const struct ace_fw_image *patch, const struct ace_cancel *cancel);
 
 /*
  * Binds the codec to a bus and a device number.
@@ -49,6 +102,11 @@ cs42l43_bind(
 	codec->state = CS42L43_NONE;
 	codec->pll_refs = 0;
 	codec->jack_pll = 0;
+	codec->hp_on = 0;
+	codec->muted = 0;
+	codec->user_muted = 0;
+	codec->volume_left = CS42L43_HPPATHVOL_MUTE & CS42L43_HPPATHVOL_STEP_MASK;
+	codec->volume_right = CS42L43_HPPATHVOL_MUTE & CS42L43_HPPATHVOL_STEP_MASK;
 }
 
 /*
@@ -78,6 +136,433 @@ cs42l43_probe(
 
 	/* Succeeded: the identity is known. */
 	return 0;
+}
+
+/*
+ * Boots the codec: decides from the processor state, loads the patch when it
+ * is needed, resets the codec, applies the register patch and starts the
+ * clock domain.
+ */
+int
+cs42l43_boot(
+	struct cs42l43 *codec,
+	const struct ace_fw_image *patch,
+	const struct ace_cancel *cancel)
+{
+	int error;
+
+	/* Refuses a missing argument or a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL)
+		return EINVAL;
+
+	/* The whole boot runs under the codec's lock. */
+	mutex_lock(&codec->codec_mutex);
+
+	/* Only a codec whose identity was read can be booted. */
+	if (codec->state != CS42L43_IDENTIFIED) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return EINVAL;
+	}
+
+	/* The boot decides from the processor and resets the codec when it must. */
+	codec->state = CS42L43_BOOTING;
+	error = cs42l43_boot_run(codec, patch, cancel);
+
+	/* A boot that reached its end leaves the codec usable. */
+	if (error == 0) {
+		codec->state = CS42L43_READY;
+		mutex_unlock(&codec->codec_mutex);
+
+		return 0;
+	}
+
+	/* A stop request leaves the codec to be enumerated again. */
+	if (error == ECANCELED) {
+		codec->state = CS42L43_NONE;
+		mutex_unlock(&codec->codec_mutex);
+
+		return error;
+	}
+
+	/* A missing patch, a locked or too old processor can be tried again. */
+	if (error == ENOENT || error == EPERM || error == ENOTSUP || error == EINVAL) {
+		codec->state = CS42L43_IDENTIFIED;
+		mutex_unlock(&codec->codec_mutex);
+
+		return error;
+	}
+
+	/* Every other failure leaves the codec unusable. */
+	codec->state = CS42L43_FAILED;
+	kern_logf("cs42l43: boot failed: %d\n", error);
+	mutex_unlock(&codec->codec_mutex);
+
+	return error;
+}
+
+/*
+ * Takes a reference on the codec's clock, starting it when it was off.
+ */
+int
+cs42l43_pll_get(
+	struct cs42l43 *codec,
+	const struct ace_cancel *cancel)
+{
+	int error;
+
+	/* Refuses a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL)
+		return EINVAL;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A codec that is not usable has no clock to start. */
+	if (codec->state != CS42L43_READY) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return EIO;
+	}
+
+	/* The first holder starts the clock. */
+	if (codec->pll_refs == 0U) {
+		error = cs42l43_pll_start(codec, cancel);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return cs42l43_clock_error(error);
+		}
+	}
+
+	/* The count rises only once the clock is running. */
+	codec->pll_refs++;
+	mutex_unlock(&codec->codec_mutex);
+
+	/* Succeeded: the clock runs. */
+	return 0;
+}
+
+/*
+ * Drops a reference on the codec's clock, stopping it at the last one.
+ */
+void
+cs42l43_pll_put(
+	struct cs42l43 *codec)
+{
+	int error;
+
+	/* Ignores a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL)
+		return;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A put without a get changes nothing, so the count never goes below 0. */
+	if (codec->pll_refs == 0U) {
+		kern_logf("cs42l43: clock put without a reference\n");
+		mutex_unlock(&codec->codec_mutex);
+
+		return;
+	}
+
+	/* The count falls whatever the registers say. */
+	codec->pll_refs--;
+
+	/* The last holder stops the clock, as far as the codec answers. */
+	if (codec->pll_refs == 0U) {
+		error = cs42l43_pll_stop(codec);
+		if (error != 0)
+			kern_logf("cs42l43: clock stop failed: %d\n", error);
+	}
+
+	mutex_unlock(&codec->codec_mutex);
+}
+
+/*
+ * Selects the output and the input of the codec.
+ */
+int
+cs42l43_route_set(
+	struct cs42l43 *codec,
+	enum cs42l43_out out,
+	enum cs42l43_in in,
+	const struct ace_cancel *cancel)
+{
+	struct sdw_seq_step steps[CS42L43_SEQ_MAX];
+	unsigned count;
+	int error;
+
+	/* Refuses a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL)
+		return EINVAL;
+
+	/* The table for the route is built first, so a bad value writes nothing. */
+	count = 0;
+	error = cs42l43_seq_route(out, in, steps, CS42L43_SEQ_MAX, &count);
+	if (error != 0)
+		return error;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A codec that is not usable cannot be routed. */
+	if (codec->state != CS42L43_READY) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return EIO;
+	}
+
+	/* The amplifier stops before the mixers that feed it are silenced. */
+	if (out != CS42L43_OUT_HEADPHONE && codec->hp_on != 0U) {
+		error = cs42l43_hp_stop(codec, cancel);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
+	}
+
+	/* The mixers are written back to back. */
+	error = sdw_bus_write_seq(codec->bus, codec->dev_num, steps, count);
+	if (error != 0) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return error;
+	}
+
+	/* The headphone gets its volume first, and the amplifier starts last. */
+	if (out == CS42L43_OUT_HEADPHONE) {
+		error = cs42l43_hp_volume_write(codec, codec->volume_left, codec->volume_right,
+						codec->muted != 0U || codec->user_muted != 0U);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
+
+		if (codec->hp_on == 0U) {
+			error = cs42l43_hp_start(codec, cancel);
+			if (error != 0) {
+				mutex_unlock(&codec->codec_mutex);
+
+				return error;
+			}
+		}
+	}
+
+	mutex_unlock(&codec->codec_mutex);
+
+	/* Succeeded: the route is selected. */
+	return 0;
+}
+
+/*
+ * Mutes or unmutes the outputs.
+ */
+int
+cs42l43_mute(
+	struct cs42l43 *codec,
+	int mute)
+{
+	unsigned silent;
+	int error;
+
+	/* Refuses a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL)
+		return EINVAL;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A codec that is not usable has nothing to mute. */
+	if (codec->state != CS42L43_READY) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return EIO;
+	}
+
+	/* The outputs follow either mute: the system's or the user's. */
+	silent = 0;
+	if (mute != 0 || codec->user_muted != 0U)
+		silent = 1;
+
+	error = cs42l43_hp_volume_write(codec, codec->volume_left, codec->volume_right, silent);
+	if (error != 0) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return error;
+	}
+
+	/* The mute is remembered once the registers hold it. */
+	codec->muted = 0;
+	if (mute != 0)
+		codec->muted = 1;
+
+	mutex_unlock(&codec->codec_mutex);
+
+	/* Succeeded: the outputs follow the mute. */
+	return 0;
+}
+
+/*
+ * Sets the volume of the current output.
+ */
+int
+cs42l43_volume_set(
+	struct cs42l43 *codec,
+	const struct audio_volume *volume)
+{
+	uint32_t left;
+	uint32_t right;
+	unsigned silent;
+	int error;
+
+	/* Refuses a codec that is not bound or a missing volume. */
+	if (codec == NULL || codec->bus == NULL || volume == NULL)
+		return EINVAL;
+
+	/* The levels are converted first, so a value out of range writes nothing. */
+	if (volume->muted > 1U)
+		return EINVAL;
+
+	error = cs42l43_volume_code(CS42L43_OUT_HEADPHONE, volume->left, &left);
+	if (error != 0)
+		return error;
+
+	error = cs42l43_volume_code(CS42L43_OUT_HEADPHONE, volume->right, &right);
+	if (error != 0)
+		return error;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A codec that is not usable has no volume to set. */
+	if (codec->state != CS42L43_READY) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return EIO;
+	}
+
+	/* The outputs follow either mute: the system's or the user's. */
+	silent = 0;
+	if (codec->muted != 0U || volume->muted != 0U)
+		silent = 1;
+
+	error = cs42l43_hp_volume_write(codec, left, right, silent);
+	if (error != 0) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return error;
+	}
+
+	/* The levels are remembered once the registers hold them. */
+	codec->volume_left = left;
+	codec->volume_right = right;
+	codec->user_muted = volume->muted;
+
+	mutex_unlock(&codec->codec_mutex);
+
+	/* Succeeded: the volume is set. */
+	return 0;
+}
+
+/*
+ * Serves the interrupt of the codec.
+ *
+ * The function has no implementation yet and does nothing.
+ */
+int
+cs42l43_alert_service(
+	struct cs42l43 *codec,
+	struct cs42l43_events *events)
+{
+	(void)codec;
+	(void)events;
+
+	/* Reports that the operation is not available. */
+	return ENOSYS;
+}
+
+/*
+ * Reads what is plugged into the jack.
+ *
+ * The function has no implementation yet and does nothing.
+ */
+int
+cs42l43_jack_state(
+	struct cs42l43 *codec,
+	enum cs42l43_jack *jack)
+{
+	(void)codec;
+	(void)jack;
+
+	/* Reports that the operation is not available. */
+	return ENOSYS;
+}
+
+/*
+ * Reads the codec's reset-indicator register.
+ */
+int
+cs42l43_relid(
+	struct cs42l43 *codec,
+	uint32_t *relid)
+{
+	uint32_t word;
+	int error;
+
+	/* Refuses a missing argument or a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL || relid == NULL)
+		return EINVAL;
+
+	mutex_lock(&codec->codec_mutex);
+
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_RELID, &word);
+
+	mutex_unlock(&codec->codec_mutex);
+
+	/* Reports why the register could not be read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the register's value is returned. */
+	*relid = word;
+
+	return 0;
+}
+
+/*
+ * Powers the codec down: stops the clock and the jack bias.
+ */
+void
+cs42l43_power_off(
+	struct cs42l43 *codec)
+{
+	int error;
+
+	if (codec == NULL || codec->bus == NULL)
+		return;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A codec that answers has its amplifier and clock stopped, as far as it can. */
+	if (codec->state == CS42L43_READY) {
+		if (codec->hp_on != 0U) {
+			error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_BLOCK_EN8, 0);
+			if (error != 0)
+				kern_logf("cs42l43: amplifier stop failed: %d\n", error);
+		}
+
+		if (codec->pll_refs != 0U || codec->jack_pll != 0U) {
+			error = cs42l43_pll_stop(codec);
+			if (error != 0)
+				kern_logf("cs42l43: clock stop failed: %d\n", error);
+		}
+	}
+
+	/* Nothing holds the clock any more. */
+	codec->hp_on = 0;
+	codec->pll_refs = 0;
+	codec->jack_pll = 0;
+	codec->state = CS42L43_NONE;
+	mutex_unlock(&codec->codec_mutex);
 }
 
 /*
@@ -228,176 +713,854 @@ cs42l43_identify(
 }
 
 /*
- * Boots the codec: decides from the processor state, loads the patch when it
- * is needed, resets the codec, applies the register patch and starts the
- * clock domain.
- *
- * The function has no implementation yet and does nothing.
+ * Reads a register, replaces the bits of a mask with the given value and
+ * writes it back.  The caller holds codec_mutex.
  */
-int
-cs42l43_boot(
+static int
+cs42l43_update(
+	struct cs42l43 *codec,
+	uint32_t address,
+	uint32_t mask,
+	uint32_t value)
+{
+	uint32_t word;
+	int error;
+
+	/* Reads the register as it is. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, address, &word);
+	if (error != 0)
+		return error;
+
+	/* Replaces only the bits of the mask. */
+	word = (word & ~mask) | (value & mask);
+
+	/* Writes the new value back. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, address, word);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bits are set. */
+	return 0;
+}
+
+/*
+ * Polls a register until its masked value matches, looking for a stop
+ * request between the reads.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_poll(
+	struct cs42l43 *codec,
+	uint32_t address,
+	uint32_t mask,
+	uint32_t value,
+	unsigned step_ms,
+	unsigned timeout_ms,
+	const struct ace_cancel *cancel)
+{
+	const struct drv_ace_io *io;
+	uint64_t deadline;
+	uint64_t now;
+	uint32_t word;
+	int error;
+
+	/* The deadline counts from the first read. */
+	io = codec->bus->io;
+	now = io->now_us(io->context);
+	deadline = now + (uint64_t)timeout_ms * 1000U;
+
+	for (;;) {
+		/* Reads the register. */
+		error = sdw_bus_read32(codec->bus, codec->dev_num, address, &word);
+		if (error != 0)
+			return error;
+
+		/* Stops waiting once the bits match. */
+		if ((word & mask) == value)
+			return 0;
+
+		/* A read after the deadline was the last chance. */
+		now = io->now_us(io->context);
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* Waits one step, ending early on a stop request. */
+		error = ace_io_sleep_cancel(io, cancel, step_ms);
+		if (error != 0)
+			return error;
+	}
+}
+
+/*
+ * Forgets the clock references because the codec chip was reset and its
+ * clock stopped.  The caller holds codec_mutex.
+ */
+static void
+cs42l43_forget_references(
+	struct cs42l43 *codec)
+{
+	/* A reference that was still held is worth a line. */
+	if (codec->pll_refs != 0U || codec->jack_pll != 0U)
+		kern_logf("cs42l43: reset with clock references %u jack %u\n",
+			  codec->pll_refs, codec->jack_pll);
+
+	/* The reset stopped the clock and the amplifier. */
+	codec->pll_refs = 0;
+	codec->jack_pll = 0;
+	codec->hp_on = 0;
+}
+
+/*
+ * Reduces an error of a clock start to the ones the caller documents.
+ */
+static int
+cs42l43_clock_error(
+	int error)
+{
+	/* A timeout and a stop request are reported as they are. */
+	if (error == ETIMEDOUT || error == ECANCELED)
+		return error;
+
+	/* Every other failure is an I/O error for the caller. */
+	return EIO;
+}
+
+/*
+ * Returns the position of the highest set bit, counting from 1, or 0 for 0.
+ */
+static unsigned
+cs42l43_highest_bit(
+	unsigned value)
+{
+	unsigned position;
+
+	/* Counts how many shifts empty the value. */
+	position = 0;
+	while (value != 0U) {
+		position++;
+		value >>= 1;
+	}
+
+	/* Succeeded: the position. */
+	return position;
+}
+
+/*
+ * Chooses the divider and the row of the PLL table for the SoundWire clock.
+ */
+static int
+cs42l43_pll_choose(
+	const struct cs42l43 *codec,
+	unsigned *divider,
+	const struct cs42l43_pll_row **row)
+{
+	unsigned frequency;
+	unsigned shift;
+	unsigned index;
+	unsigned last;
+
+	/* The clock the codec sees is half the manager's double-rate clock. */
+	frequency = codec->bus->shape.clock_hz / 2U;
+
+	/* The divider brings the clock below the last row's frequency. */
+	last = (unsigned)(sizeof(cs42l43_pll_rows) / sizeof(cs42l43_pll_rows[0])) - 1U;
+	shift = cs42l43_highest_bit(frequency);
+	if (shift < cs42l43_highest_bit(cs42l43_pll_rows[last].frequency))
+		return EINVAL;
+
+	shift -= cs42l43_highest_bit(cs42l43_pll_rows[last].frequency);
+
+	/* The divider field is two bits wide. */
+	if (shift > CS42L43_PLL_MAX_DIV)
+		return EINVAL;
+
+	frequency >>= shift;
+
+	/* The divided clock must be the reference of one of the rows. */
+	for (index = 0; index <= last; index++) {
+		if (cs42l43_pll_rows[index].frequency == frequency) {
+			*divider = shift;
+			*row = &cs42l43_pll_rows[index];
+
+			/* Succeeded: the row is chosen. */
+			return 0;
+		}
+	}
+
+	/* No row fits this clock. */
+	kern_logf("cs42l43: no clock setting for %u Hz\n", codec->bus->shape.clock_hz / 2U);
+
+	return EINVAL;
+}
+
+/*
+ * Starts the clock from the SoundWire clock, stopping it again when a step
+ * fails.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_pll_start(
+	struct cs42l43 *codec,
+	const struct ace_cancel *cancel)
+{
+	static const struct sdw_seq_step switch_seq[] = {
+		{ CS42L43_REG_OSC_DIV_SEL, 0x00000000U, 0 },
+		{ CS42L43_REG_MCLK_SRC_SEL, CS42L43_MCLK_SRC_PLL, CS42L43_PLL_SWITCH_DELAY_US }
+	};
+	const struct cs42l43_pll_row *row;
+	uint32_t word;
+	unsigned divider;
+	int error;
+	int stop_error;
+
+	/* Chooses the setting first, so an unsupported clock writes nothing. */
+	divider = 0;
+	row = NULL;
+	error = cs42l43_pll_choose(codec, &divider, &row);
+	if (error != 0)
+		return error;
+
+	/* The reference is the SoundWire clock after the divider. */
+	error = cs42l43_update(codec, CS42L43_REG_PLL_CONTROL,
+			       CS42L43_PLL_REFCLK_DIV_MASK | CS42L43_PLL_REFCLK_SRC_MASK,
+			       (divider << CS42L43_PLL_REFCLK_DIV_SHIFT) | CS42L43_PLL_SOURCE_SOUNDWIRE);
+
+	/* The multiplier, the mode and the calibration follow the row. */
+	if (error == 0)
+		error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_PLL_FDIV_FRAC, row->fdiv_frac);
+
+	if (error == 0)
+		error = cs42l43_update(codec, CS42L43_REG_PLL_CTRL, CS42L43_PLL_MODE_MASK,
+				       row->mode << CS42L43_PLL_MODE_SHIFT);
+
+	if (error == 0)
+		error = cs42l43_update(codec, CS42L43_REG_PLL_CAL_RATIO, CS42L43_PLL_CAL_RATIO_MASK, row->cal_ratio);
+
+	/* The reference clock is enabled before the PLL. */
+	if (error == 0)
+		error = cs42l43_update(codec, CS42L43_REG_PLL_CONTROL, CS42L43_PLL_REFCLK_EN, CS42L43_PLL_REFCLK_EN);
+
+	/* A lock reported by an earlier start is cleared by reading it. */
+	if (error == 0)
+		error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_PLL_INT, &word);
+
+	/* The PLL is enabled and its lock waited for. */
+	if (error == 0)
+		error = cs42l43_update(codec, CS42L43_REG_PLL_CTRL, CS42L43_PLL_EN, CS42L43_PLL_EN);
+
+	if (error == 0)
+		error = cs42l43_poll(codec, CS42L43_REG_PLL_INT_SHADOW, CS42L43_PLL_READY, CS42L43_PLL_READY,
+				     CS42L43_PLL_POLL_MS, CS42L43_PLL_TIMEOUT_MS, cancel);
+
+	/* The oscillator divider and the clock source change in one uninterrupted run. */
+	if (error == 0)
+		error = sdw_bus_write_seq(codec->bus, codec->dev_num, switch_seq,
+					  (unsigned)(sizeof(switch_seq) / sizeof(switch_seq[0])));
+
+	/* A start that failed leaves nothing half started. */
+	if (error != 0) {
+		stop_error = cs42l43_pll_stop(codec);
+		if (stop_error != 0)
+			kern_logf("cs42l43: clock stop after a failed start: %d\n", stop_error);
+
+		return error;
+	}
+
+	/* Succeeded: the clock runs from the PLL. */
+	return 0;
+}
+
+/*
+ * Stops the clock: the source goes back to the oscillator in one
+ * uninterrupted run, then the PLL and its reference are disabled.  Every step
+ * is tried and the first failure is reported.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_pll_stop(
+	struct cs42l43 *codec)
+{
+	static const struct sdw_seq_step switch_seq[] = {
+		{ CS42L43_REG_MCLK_SRC_SEL, 0x00000000U, CS42L43_PLL_SWITCH_DELAY_US },
+		{ CS42L43_REG_OSC_DIV_SEL, CS42L43_OSC_DIV2_EN, 0 }
+	};
+	int first;
+	int error;
+
+	/* The source goes back to the oscillator first. */
+	first = sdw_bus_write_seq(codec->bus, codec->dev_num, switch_seq,
+				  (unsigned)(sizeof(switch_seq) / sizeof(switch_seq[0])));
+
+	/* The PLL is disabled whether or not that worked. */
+	error = cs42l43_update(codec, CS42L43_REG_PLL_CTRL, CS42L43_PLL_EN, 0);
+	if (first == 0)
+		first = error;
+
+	/* So is its reference clock. */
+	error = cs42l43_update(codec, CS42L43_REG_PLL_CONTROL, CS42L43_PLL_REFCLK_EN, 0);
+	if (first == 0)
+		first = error;
+
+	/* Reports the first step that failed, or success. */
+	return first;
+}
+
+/*
+ * Writes the headphone volume: the two channels' steps, or the lowest step
+ * on both when silent.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_hp_volume_write(
+	struct cs42l43 *codec,
+	uint32_t left,
+	uint32_t right,
+	unsigned silent)
+{
+	uint32_t word;
+	int error;
+
+	/* The two steps share one register, the right channel in the upper half. */
+	word = (left & CS42L43_HPPATHVOL_STEP_MASK) |
+	       ((right & CS42L43_HPPATHVOL_STEP_MASK) << CS42L43_HPPATHVOL_RIGHT_SHIFT);
+
+	/* A silent output sits at the lowest step. */
+	if (silent != 0U)
+		word = CS42L43_HPPATHVOL_MUTE;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_HPPATHVOL, word);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the volume is written. */
+	return 0;
+}
+
+/*
+ * Enables the headphone amplifier and waits for it to report that it
+ * started.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_hp_start(
+	struct cs42l43 *codec,
+	const struct ace_cancel *cancel)
+{
+	uint32_t word;
+	int error;
+	int stop_error;
+
+	/* Reading the status clears a start-up report left from before. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_MSM_INT, &word);
+	if (error != 0)
+		return error;
+
+	/* Turns the amplifier on. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_BLOCK_EN8, 0x00000001U);
+	if (error != 0)
+		return error;
+
+	/* Waits for the start-up to be reported. */
+	error = cs42l43_poll(codec, CS42L43_REG_MSM_INT_SHADOW, CS42L43_HP_STARTUP_DONE,
+			     CS42L43_HP_STARTUP_DONE, CS42L43_HP_POLL_MS, CS42L43_HP_TIMEOUT_MS, cancel);
+
+	/* A start that did not finish turns the amplifier off again. */
+	if (error != 0) {
+		stop_error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_BLOCK_EN8, 0);
+		if (stop_error != 0)
+			kern_logf("cs42l43: amplifier stop after a failed start: %d\n", stop_error);
+
+		return error;
+	}
+
+	/* Succeeded: the amplifier runs. */
+	codec->hp_on = 1;
+
+	return 0;
+}
+
+/*
+ * Disables the headphone amplifier and waits for it to report that it
+ * stopped.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_hp_stop(
+	struct cs42l43 *codec,
+	const struct ace_cancel *cancel)
+{
+	uint32_t word;
+	int error;
+
+	/* Reading the status clears a shut-down report left from before. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_MSM_INT, &word);
+	if (error != 0)
+		return error;
+
+	/* Turns the amplifier off. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_BLOCK_EN8, 0);
+	if (error != 0)
+		return error;
+
+	/* The amplifier is off from now, whatever the report says. */
+	codec->hp_on = 0;
+
+	/* Waits for the shut-down to be reported. */
+	error = cs42l43_poll(codec, CS42L43_REG_MSM_INT_SHADOW, CS42L43_HP_SHUTDOWN_DONE,
+			     CS42L43_HP_SHUTDOWN_DONE, CS42L43_HP_POLL_MS, CS42L43_HP_TIMEOUT_MS, cancel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the amplifier stopped. */
+	return 0;
+}
+
+/*
+ * Checks the patch file's header and finds where it is to be written.
+ * Nothing is written to the codec.
+ */
+static int
+cs42l43_patch_check(
+	const struct ace_fw_image *patch,
+	uint32_t *load_address)
+{
+	const uint8_t *data;
+	uint32_t format;
+	uint32_t address;
+	uint64_t end;
+
+	/* A file that is empty or shorter than its header cannot be used. */
+	if (patch->data == NULL || patch->size < CS42L43_PATCH_HEADER_SIZE)
+		return EINVAL;
+
+	/* Only the one file format is understood. */
+	data = patch->data;
+	format = (uint32_t)data[0] | ((uint32_t)data[1] << 8);
+	if (format != CS42L43_PATCH_FORMAT)
+		return EINVAL;
+
+	/* The load address is the last word of the header. */
+	address = (uint32_t)data[CS42L43_PATCH_LOAD_ADDR_OFFSET] |
+		  ((uint32_t)data[CS42L43_PATCH_LOAD_ADDR_OFFSET + 1U] << 8) |
+		  ((uint32_t)data[CS42L43_PATCH_LOAD_ADDR_OFFSET + 2U] << 16) |
+		  ((uint32_t)data[CS42L43_PATCH_LOAD_ADDR_OFFSET + 3U] << 24);
+
+	/* Words are written to word addresses. */
+	if ((address & 3U) != 0U)
+		return EINVAL;
+
+	/* The whole file must fit below the end of the address space. */
+	if (patch->size > CS42L43_ADDRESS_LIMIT)
+		return EINVAL;
+
+	end = (uint64_t)address + CS42L43_PATCH_WRITE_OFFSET + (uint64_t)(patch->size / 4U) * 4U;
+	if (end > CS42L43_ADDRESS_LIMIT)
+		return EINVAL;
+
+	/* Succeeded: the header is sound. */
+	*load_address = address;
+
+	return 0;
+}
+
+/*
+ * Loads the patch file into the processor and waits for it to be applied.
+ * The caller holds codec_mutex.
+ */
+static int
+cs42l43_patch_load(
 	struct cs42l43 *codec,
 	const struct ace_fw_image *patch,
 	const struct ace_cancel *cancel)
 {
-	(void)codec;
-	(void)patch;
-	(void)cancel;
+	const uint8_t *data;
+	uint32_t load_address;
+	uint32_t word;
+	size_t words;
+	size_t index;
+	int stopped;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* The header is checked before anything is written. */
+	error = cs42l43_patch_check(patch, &load_address);
+	if (error != 0)
+		return error;
+
+	/* The processor learns where the patch starts. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_PATCH_START_ADDR, load_address);
+	if (error != 0)
+		return error;
+
+	/* The file goes in as little-endian words, a trailing partial word left out. */
+	data = patch->data;
+	words = patch->size / 4U;
+	for (index = 0; index < words; index++) {
+		/* A stop request is looked for every so many words. */
+		if ((index % CS42L43_PATCH_CANCEL_WORDS) == 0U) {
+			stopped = ace_cancel_requested(cancel);
+			if (stopped != 0)
+				return ECANCELED;
+		}
+
+		word = (uint32_t)data[index * 4U] |
+		       ((uint32_t)data[index * 4U + 1U] << 8) |
+		       ((uint32_t)data[index * 4U + 2U] << 16) |
+		       ((uint32_t)data[index * 4U + 3U] << 24);
+		error = sdw_bus_write32(codec->bus, codec->dev_num,
+					load_address + CS42L43_PATCH_WRITE_OFFSET + (uint32_t)(index * 4U), word);
+		if (error != 0)
+			return error;
+	}
+
+	/* The processor is told to apply the patch: the request is raised and lowered. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_MCU_SW_INTERRUPT, CS42L43_MCU_INTERRUPT_PATCH);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_MCU_SW_INTERRUPT, 0);
+	if (error != 0)
+		return error;
+
+	/* Waits for the processor to report the patch applied. */
+	error = cs42l43_poll(codec, CS42L43_REG_SOFT_INT_SHADOW, CS42L43_SOFT_INT_PATCH_APPLIED,
+			     CS42L43_SOFT_INT_PATCH_APPLIED, CS42L43_MCU_POLL_MS,
+			     CS42L43_MCU_UPDATE_TIMEOUT_MS, cancel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the patch is applied. */
+	return 0;
 }
 
 /*
- * Takes a reference on the codec's clock, starting it when it was off.
- *
- * The function has no implementation yet and does nothing.
+ * Resets the codec and waits for it to leave the bus and to come back.  The
+ * caller holds codec_mutex.
  */
-int
-cs42l43_pll_get(
+static int
+cs42l43_soft_reset(
 	struct cs42l43 *codec,
 	const struct ace_cancel *cancel)
 {
-	(void)codec;
-	(void)cancel;
+	const struct drv_ace_io *io;
+	struct sdw_adr expected;
+	struct sdw_devid id;
+	uint8_t id_bytes[6];
+	uint64_t started;
+	uint64_t finished;
+	unsigned before;
+	unsigned after;
+	unsigned dev_num;
+	unsigned index;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* Reads who the codec is, so that the same one is waited for. */
+	for (index = 0; index < 6U; index++) {
+		error = sdw_bus_read8(codec->bus, codec->dev_num, SDW_PR_DEVID_0 + index, &id_bytes[index]);
+		if (error != 0)
+			return error;
+	}
+
+	error = sdw_devid_decode(id_bytes, &id);
+	if (error != 0)
+		return error;
+
+	memset(&expected, 0, sizeof(expected));
+	expected.version = id.version;
+	expected.unique = id.unique;
+	expected.manufacturer = id.manufacturer;
+	expected.part = id.part;
+	expected.class_code = id.class_code;
+
+	/* The codec is about to disappear, which is expected from here on. */
+	io = codec->bus->io;
+	codec->state = CS42L43_BOOTING_RESET;
+	before = sdw_bus_generation(codec->bus, codec->dev_num);
+	started = io->now_us(io->context);
+
+	/* The reset write is sent without looking at the answer: there is none. */
+	sdw_bus_write32_unchecked(codec->bus, codec->dev_num, CS42L43_REG_SFT_RESET, CS42L43_SFT_RESET_VALUE);
+
+	/* Gives the codec time to start resetting. */
+	error = ace_io_sleep_cancel(io, cancel, CS42L43_RESET_DELAY_MS);
+	if (error != 0)
+		return error;
+
+	/* Waits for the codec to leave the bus. */
+	error = sdw_bus_wait_status(codec->bus, codec->dev_num, SDW_DEV_ABSENT, CS42L43_DETACH_TIMEOUT_MS, cancel);
+	if (error != 0)
+		return error;
+
+	/* Waits for it to attach again and gives it its number. */
+	dev_num = 0;
+	error = sdw_bus_enumerate(codec->bus, &expected, CS42L43_ATTACH_TIMEOUT_MS, cancel, &dev_num);
+	if (error != 0)
+		return error;
+
+	codec->dev_num = dev_num;
+	after = sdw_bus_generation(codec->bus, dev_num);
+
+	/* Reads are not allowed until the oscillator divider is set. */
+	error = sdw_bus_write32(codec->bus, dev_num, CS42L43_REG_OSC_DIV_SEL, CS42L43_OSC_DIV2_EN);
+	if (error != 0)
+		return error;
+
+	/* The reset stopped the clock, so no reference is valid any more. */
+	cs42l43_forget_references(codec);
+	codec->state = CS42L43_BOOTING;
+
+	finished = io->now_us(io->context);
+	kern_logf("cs42l43: soft reset gen %u -> %u in %u ms\n", before, after,
+		  (unsigned)((finished - started) / 1000U));
+
+	/* Succeeded: the codec is back. */
+	return 0;
 }
 
 /*
- * Drops a reference on the codec's clock, stopping it at the last one.
- *
- * The function has no implementation yet and does nothing.
+ * Reads what the boot decision needs to know about the processor.  The
+ * caller holds codec_mutex.
  */
-void
-cs42l43_pll_put(
-	struct cs42l43 *codec)
-{
-	(void)codec;
-}
-
-/*
- * Selects the output and the input of the codec.
- *
- * The function has no implementation yet and does nothing.
- */
-int
-cs42l43_route_set(
+static int
+cs42l43_observe(
 	struct cs42l43 *codec,
-	enum cs42l43_out out,
-	enum cs42l43_in in,
+	struct cs42l43_boot_state *state)
+{
+	uint32_t word;
+	int error;
+
+	/* Reading the software interrupt status clears the bits left from before. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_SOFT_INT, &word);
+	if (error != 0)
+		return error;
+
+	/* The boot stage. */
+	memset(state, 0, sizeof(*state));
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_BOOT_STATUS, &word);
+	if (error != 0)
+		return error;
+
+	state->status = word;
+
+	/* The processor's firmware and BIOS revisions. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_MCU_SW_REV, &word);
+	if (error != 0)
+		return error;
+
+	state->mcu_rev = cs42l43_firmware_rev(word);
+	state->bios_rev = cs42l43_bios_rev(word);
+
+	/* The hardware lock. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_BOOT_CONTROL, &word);
+	if (error != 0)
+		return error;
+
+	state->hw_lock = 0;
+	if ((word & CS42L43_BOOT_CONTROL_HW_LOCK) != 0U)
+		state->hw_lock = 1;
+
+	/* Succeeded: the processor's state is known. */
+	return 0;
+}
+
+/*
+ * Releases a patched processor from its second boot stage and waits for the
+ * third.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_boot_release(
+	struct cs42l43 *codec,
+	unsigned shadow,
 	const struct ace_cancel *cancel)
 {
-	(void)codec;
-	(void)out;
-	(void)in;
-	(void)cancel;
+	uint32_t address;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* A processor that needs the shadow registers has its request there. */
+	address = CS42L43_REG_NEED_CONFIGS;
+	if (shadow != 0U)
+		address = CS42L43_REG_SHADOW_NEED_CONFIGS;
+
+	/* No configuration is needed, so the processor goes on. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, address, 0);
+	if (error != 0)
+		return error;
+
+	/* Waits for the third stage. */
+	error = cs42l43_poll(codec, CS42L43_REG_BOOT_STATUS, 0xFFFFFFFFU, CS42L43_BOOT_STAGE3,
+			     CS42L43_MCU_POLL_MS, CS42L43_MCU_CMD_TIMEOUT_MS, cancel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the processor is in its third stage. */
+	return 0;
 }
 
 /*
- * Mutes or unmutes the outputs.
- *
- * The function has no implementation yet and does nothing.
+ * Hands the processor over to the host and resets the codec to clear the
+ * registers the processor left.  The caller holds codec_mutex.
  */
-int
-cs42l43_mute(
+static int
+cs42l43_boot_disable(
 	struct cs42l43 *codec,
-	int mute)
+	const struct ace_cancel *cancel)
 {
-	(void)codec;
-	(void)mute;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* The processor is told to leave the registers to the host. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_MM_MCU_CFG, CS42L43_MM_MCU_CFG_DISABLE);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_MM_CTRL_SELECTION, CS42L43_MM_CTRL_MCU_SEL);
+	if (error != 0)
+		return error;
+
+	/* The request is raised and lowered. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_MCU_SW_INTERRUPT, CS42L43_MCU_INTERRUPT_CONTROL);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_MCU_SW_INTERRUPT, 0);
+	if (error != 0)
+		return error;
+
+	/* Waits for the processor to report the request applied. */
+	error = cs42l43_poll(codec, CS42L43_REG_SOFT_INT_SHADOW, CS42L43_SOFT_INT_CONTROL_APPLIED,
+			     CS42L43_SOFT_INT_CONTROL_APPLIED, CS42L43_MCU_POLL_MS,
+			     CS42L43_MCU_CMD_TIMEOUT_MS, cancel);
+	if (error != 0)
+		return error;
+
+	/* The reset clears whatever the processor left behind. */
+	error = cs42l43_soft_reset(codec, cancel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the host has the codec. */
+	return 0;
 }
 
 /*
- * Sets the volume of the current output.
- *
- * The function has no implementation yet and does nothing.
+ * Sends an unpatched processor back to its second boot stage, where a patch
+ * can be loaded, by resetting the codec.  The caller holds codec_mutex.
  */
-int
-cs42l43_volume_set(
+static int
+cs42l43_boot_request(
 	struct cs42l43 *codec,
-	const struct audio_volume *volume)
+	const struct ace_cancel *cancel)
 {
-	(void)codec;
-	(void)volume;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* The processor finds a configuration missing and waits in its second stage. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_FW_NEED_CONFIGS, CS42L43_FW_PATCH_NEED_CFG);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_FW_HAVE_CONFIGS, 0);
+	if (error != 0)
+		return error;
+
+	/* The reset starts the processor again. */
+	error = cs42l43_soft_reset(codec, cancel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the processor is starting again. */
+	return 0;
 }
 
 /*
- * Serves the interrupt of the codec.
- *
- * The function has no implementation yet and does nothing.
+ * Writes the register patch that follows a reset.  The caller holds
+ * codec_mutex.
  */
-int
-cs42l43_alert_service(
-	struct cs42l43 *codec,
-	struct cs42l43_events *events)
-{
-	(void)codec;
-	(void)events;
-
-	/* Reports that the operation is not available. */
-	return ENOSYS;
-}
-
-/*
- * Reads what is plugged into the jack.
- *
- * The function has no implementation yet and does nothing.
- */
-int
-cs42l43_jack_state(
-	struct cs42l43 *codec,
-	enum cs42l43_jack *jack)
-{
-	(void)codec;
-	(void)jack;
-
-	/* Reports that the operation is not available. */
-	return ENOSYS;
-}
-
-/*
- * Reads the codec's reset-indicator register.
- *
- * The function has no implementation yet and does nothing.
- */
-int
-cs42l43_relid(
-	struct cs42l43 *codec,
-	uint32_t *relid)
-{
-	(void)codec;
-	(void)relid;
-
-	/* Reports that the operation is not available. */
-	return ENOSYS;
-}
-
-/*
- * Powers the codec down: stops the clock and the jack bias.
- *
- * Nothing starts the clock yet, so this only forgets the references.
- */
-void
-cs42l43_power_off(
+static int
+cs42l43_register_patch(
 	struct cs42l43 *codec)
 {
-	if (codec == NULL || codec->bus == NULL)
-		return;
+	struct sdw_seq_step steps[CS42L43_SEQ_MAX];
+	unsigned count;
+	int error;
 
-	mutex_lock(&codec->codec_mutex);
-	codec->pll_refs = 0;
-	codec->jack_pll = 0;
-	codec->state = CS42L43_NONE;
-	mutex_unlock(&codec->codec_mutex);
+	/* The table is built first. */
+	count = 0;
+	error = cs42l43_seq_patch(steps, CS42L43_SEQ_MAX, &count);
+	if (error != 0)
+		return error;
+
+	/* The registers are written back to back. */
+	error = sdw_bus_write_seq(codec->bus, codec->dev_num, steps, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the patch is in. */
+	return 0;
+}
+
+/*
+ * Runs the boot procedure: up to a few rounds of looking at the processor
+ * and doing what it needs, then the register patch.  The caller holds
+ * codec_mutex.
+ */
+static int
+cs42l43_boot_run(
+	struct cs42l43 *codec,
+	const struct ace_fw_image *patch,
+	const struct ace_cancel *cancel)
+{
+	struct cs42l43_boot_state state;
+	struct cs42l43_boot_step step;
+	uint32_t relid;
+	unsigned attempt;
+	int stopped;
+	int error;
+
+	/* A reset indicator of 0 shows that the chip was reset since the last patch. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_RELID, &relid);
+	if (error != 0)
+		return error;
+
+	if (relid == 0U)
+		cs42l43_forget_references(codec);
+
+	for (attempt = 0; attempt < CS42L43_MCU_UPDATE_RETRIES; attempt++) {
+		/* A stop request ends the boot between two rounds. */
+		stopped = ace_cancel_requested(cancel);
+		if (stopped != 0)
+			return ECANCELED;
+
+		/* Looks at the processor and decides. */
+		error = cs42l43_observe(codec, &state);
+		if (error != 0)
+			return error;
+
+		error = cs42l43_boot_decide(&state, &step);
+		if (error != 0)
+			return error;
+
+		/* A finished processor takes the register patch and the boot is over. */
+		if (step.action == CS42L43_BOOT_ACTION_DONE) {
+			error = cs42l43_register_patch(codec);
+			if (error != 0)
+				return error;
+
+			/* Succeeded: the codec is booted. */
+			return 0;
+		}
+
+		/* The patch file is loaded when the processor asks for it. */
+		if (step.action == CS42L43_BOOT_ACTION_LOAD_PATCH) {
+			if (patch == NULL)
+				return ENOENT;
+
+			error = cs42l43_patch_load(codec, patch, cancel);
+		} else if (step.action == CS42L43_BOOT_ACTION_RELEASE) {
+			error = cs42l43_boot_release(codec, step.shadow, cancel);
+		} else if (step.action == CS42L43_BOOT_ACTION_DISABLE) {
+			error = cs42l43_boot_disable(codec, cancel);
+		} else {
+			error = cs42l43_boot_request(codec, cancel);
+		}
+
+		if (error != 0)
+			return error;
+	}
+
+	/* The processor did not reach its last stage in the rounds allowed. */
+	kern_logf("cs42l43: boot did not finish in %u rounds\n", CS42L43_MCU_UPDATE_RETRIES);
+
+	return ETIMEDOUT;
 }
