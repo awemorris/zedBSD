@@ -19,6 +19,7 @@
 #include "kern/atomic.h"
 #include "kern/clock.h"
 #include "kern/cred.h"
+#include "kern/hal-window.h"
 #include "kern/irq.h"
 #include "kern/klog.h"
 #include "kern/process.h"
@@ -88,6 +89,25 @@ static uint64_t commit_halfix_tables;
 /* The page tables the HAL held when the books started, which the audit subtracts. */
 static uint64_t commit_page_table_base;
 
+/*
+ * The tables of the HAL's windows the window books counted when the books
+ * started.  The audit subtracts them from the books' count of today, as it
+ * does the tables above, and they are written only by an attempt to start
+ * that succeeds.
+ */
+static uint64_t commit_window_tables_base;
+
+/*
+ * The generation of the attempts to start the books.
+ *
+ * An attempt makes it odd before it reads the window books and the memory,
+ * and even again when it ends, however it ends.  A call of a window function
+ * that began before the books started reads it, to learn whether an attempt
+ * was reading while the call was in progress; see vm_commit_init_generation().
+ * Attempts are made one after another, by one thread.
+ */
+static uint64_t commit_init_generation;
+
 /* When the log of a stall and of the audit were last written, and whether they were. */
 static uint64_t commit_stall_log_ms;
 static int commit_stall_logged;
@@ -110,6 +130,8 @@ static atomic_uint_t commit_lock;
  * accounting rather than changing a live limit.
  */
 static atomic_uint_t commit_initialized;
+
+static int commit_init_attempt(uint64_t window_total);
 
 /* Tells whether the limits are published; the store that publishes them is a release. */
 static inline int
@@ -258,6 +280,63 @@ int
 vm_commit_init(
 	void)
 {
+	uint64_t window_total;
+	uint64_t window_inflight;
+	uint64_t previous;
+	int error;
+
+	/*
+	 * Opens the generation, which an odd number marks, before anything is
+	 * read: a call of a window function that sees it odd, or sees it
+	 * change, was in progress while this attempt read.
+	 */
+	previous = atomic_u64_fetch_add_release(&commit_init_generation, 1U);
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	if ((previous & 1U) != 0U)
+		HAL_FATAL("VM commit attempts to start overlap");
+#else
+	(void)previous;
+#endif
+
+	/* Orders the opening of the generation before the reads that follow it. */
+	hal_mb();
+
+	/*
+	 * Reads the tables of the window books before the memory, so that a
+	 * table that is in both is counted in the base twice rather than in
+	 * neither.
+	 */
+	kern_hal_window_tables(&window_total, &window_inflight);
+
+	/* Reads the memory and starts the books if it can. */
+	error = commit_init_attempt(window_total);
+
+	/* Closes the generation, whatever the attempt reported. */
+	(void)atomic_u64_fetch_add_release(&commit_init_generation, 1U);
+
+	/* Reports what the attempt reported. */
+	return error;
+}
+
+/*
+ * Reads the generation of the attempts to start the books.
+ */
+uint64_t
+vm_commit_init_generation(
+	void)
+{
+	/* Succeeded: the generation, read as an acquire so that a published start is seen with it. */
+	return atomic_u64_load_acquire(&commit_init_generation);
+}
+
+/*
+ * Makes one attempt to start the books, given the tables the window books
+ * counted before the attempt began to read.
+ */
+static int
+commit_init_attempt(
+	uint64_t window_total)
+{
 	struct hal_memstat memory;
 	struct swap_backend *swap;
 	struct vm_floor_input floor_input;
@@ -339,6 +418,9 @@ vm_commit_init(
 		commit_lock_leave(enabled);
 		return ENOMEM;
 	}
+
+	/* Keeps the window tables of the attempt that succeeds, and of no other. */
+	commit_window_tables_base = window_total;
 
 	/* Publishes the floors the claims of physical memory are judged by, with the limits. */
 	vm_phys_floor_frame_set((size_t)floors.lf);
@@ -585,6 +667,64 @@ vm_commit_pin_forced(
 	/* Counts the pages whatever the limits say. */
 	enabled = commit_lock_enter();
 	commit_pinned_force(kind, pages);
+	commit_lock_leave(enabled);
+}
+
+/*
+ * Counts pinned memory without refusing, and says whether the limit was passed.
+ */
+int
+vm_commit_pin_unchecked(
+	enum vm_commit_pin_kind kind,
+	size_t pages)
+{
+	enum vm_commit_check answer;
+	unsigned refused;
+	bool enabled;
+	int over;
+
+	/* A kind that does not exist is a programming error. */
+	if ((unsigned)kind >= (unsigned)VM_COMMIT_PIN_KIND_COUNT)
+		HAL_FATAL("invalid VM pin kind");
+
+	/* Nothing to count. */
+	if (pages == 0)
+		return 0;
+
+	/*
+	 * Counts the pages whatever the limits say.  Before the limits exist
+	 * nothing is over; afterwards the question is asked as the kernel
+	 * itself, whoever the thread works for, since a thread that holds an
+	 * I/O token does the kernel's work.
+	 */
+	over = 0;
+	enabled = commit_lock_enter();
+	if (commit_started()) {
+		answer = vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &commit_limits,
+		    commit_stats.used_pages, vm_pinned_total(&commit_pinned), 0,
+		    pages, &refused);
+		if (answer != VM_COMMIT_CHECK_OK)
+			over = 1;
+	}
+	vm_pinned_add(&commit_pinned, (enum vm_pinned_kind)kind, pages);
+	commit_lock_leave(enabled);
+
+	/* Reports whether the pages went past the limit of the kernel. */
+	return over;
+}
+
+/*
+ * Notes that pinned memory was left counted above the limit.
+ */
+void
+vm_commit_forced_note(
+	void)
+{
+	bool enabled;
+
+	/* Counts the excess so that the audit reports it. */
+	enabled = commit_lock_enter();
+	commit_stats.forced_after_init++;
 	commit_lock_leave(enabled);
 }
 
@@ -984,6 +1124,9 @@ vm_commit_audit(
 	uint64_t now;
 	uint64_t tables;
 	uint64_t allowed;
+	uint64_t window_total;
+	uint64_t window_inflight;
+	uint64_t window_allowed;
 	bool enabled;
 	int meta_bad;
 	int forced_bad;
@@ -995,10 +1138,20 @@ vm_commit_audit(
 	vm_commit_get_stats(&stats);
 	now = commit_now_ms();
 
+	/*
+	 * Reads the window books after the memory: a table the HAL made is in
+	 * a call's share until the call ends and in the total after, so read
+	 * in this order the memory never holds a table the books lack.
+	 */
+	kern_hal_window_tables(&window_total, &window_inflight);
+
 	/* Page tables beyond the reservation, the window and the base mean a table that nobody paid for. */
 	enabled = commit_lock_enter();
+	window_allowed = window_inflight;
+	if (window_total > commit_window_tables_base)
+		window_allowed += window_total - commit_window_tables_base;
 	allowed = stats.pinned_kind_pages[VM_COMMIT_PIN_PT] /
-	    VM_PT_PAGES_PER_TABLE + commit_halfix_tables;
+	    VM_PT_PAGES_PER_TABLE + commit_halfix_tables + window_allowed;
 	tables = memory.page_table_count > commit_page_table_base ?
 	    memory.page_table_count - commit_page_table_base : 0;
 	meta_bad = stats.meta_overrun != 0;

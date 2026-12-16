@@ -1113,6 +1113,9 @@ show_vm_commit(
 	       (unsigned long long)vm.swap_total * KERN_SYSTEM_SWAP_PAGE_SIZE,
 	       (unsigned long long)vm.swap_free * KERN_SYSTEM_SWAP_PAGE_SIZE);
 
+	/* Prints the pages the kernel holds as page tables, which the checks of the strict commit compare. */
+	printf("vm.kern.page_tables: %llu\n", (unsigned long long)vm.kern_page_tables);
+
 	/* Prints the books of the strict commit, which the line above sums up. */
 	if (status == 0 && commit.version >= VM_COMMIT_STATISTICS_VERSION) {
 		printf("vm.commit.swappable: limit=%llu used=%llu available=%llu "

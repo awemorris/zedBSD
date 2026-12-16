@@ -26,6 +26,7 @@
 #include "smp.h"
 #include "space.h"
 #include "image.h"
+#include "../window-fault.h"
 
 #define AMD64_USER_LIMIT 0x0000800000000000ULL
 
@@ -348,6 +349,9 @@ static void space_lock_leave(struct amd64_space *space, bool enabled);
 static int valid_user_range(uintptr_t address, size_t size);
 static int allocate_table(hal_physaddr_t *paddr);
 static void table_release(hal_physaddr_t paddr);
+static int window_table_take(unsigned count, uint64_t length, hal_physaddr_t *head);
+static void window_table_return(hal_physaddr_t *head);
+static hal_physaddr_t window_table_pop(hal_physaddr_t *head);
 static void table_count_adjust(uint64_t *owner, int delta);
 static uint64_t *walk_leaf(struct amd64_space *space, uintptr_t address, int create, uint64_t **owner);
 static void flush_request_range(hal_space_t handle, void *vaddr, size_t size, unsigned global);
@@ -2335,6 +2339,105 @@ table_release(
 	table_count_drop();
 }
 
+/*
+ * Takes pages for the page tables of a window, all of them or none.
+ *
+ * The pages are chained through their first eight bytes, which hold the
+ * physical address of the next page, and are not yet counted as tables:
+ * window_table_pop() counts each page when it is linked.  When any page
+ * cannot be taken, every page taken so far goes back and nothing is left
+ * behind, so a window call that fails builds no table.
+ *
+ * Input: count, the pages to take; length, the call's length in bytes
+ * rounded up to pages, which the failure injection of a check build tests
+ * (zero for a window with no injection).
+ * Output: *head is the first page of the chain, or 0 when count is 0.
+ * Errors: HAL_ERR_NOMEM, and then *head is 0.
+ */
+static int
+window_table_take(
+	unsigned count,
+	uint64_t length,
+	hal_physaddr_t *head)
+{
+	hal_physaddr_t physical;
+	hal_physaddr_t first;
+	uint64_t *page;
+	unsigned index;
+	int refused;
+	int error;
+
+	/* Takes the pages one by one, newest first in the chain. */
+	first = 0;
+	for (index = 0; index < count; index++) {
+		refused = hal_window_fault_take(length);
+		error = HAL_ERR_NOMEM;
+		if (!refused)
+			error = alloc_page(&physical);
+		if (error != HAL_OK) {
+			window_table_return(&first);
+			*head = 0;
+			return HAL_ERR_NOMEM;
+		}
+
+		/* Chains the page. */
+		page = (uint64_t *)hal_pmem_to_kernel(physical);
+		page[0] = first;
+		first = physical;
+	}
+
+	/* Succeeded: every page was taken. */
+	*head = first;
+	return HAL_OK;
+}
+
+/* Gives every page of a chain back, and empties the chain. */
+static void
+window_table_return(
+	hal_physaddr_t *head)
+{
+	hal_physaddr_t physical;
+	hal_physaddr_t next;
+	uint64_t *page;
+
+	/* Reads each link before the page goes. */
+	physical = *head;
+	while (physical != 0) {
+		page = (uint64_t *)hal_pmem_to_kernel(physical);
+		next = page[0];
+		(void)hal_pmem_free(&physical, PAGE_SIZE);
+		physical = next;
+	}
+	*head = 0;
+}
+
+/*
+ * Pops one page of a chain as a zeroed table and counts it.
+ *
+ * The caller links the table at once, under the lock that owns the window.
+ */
+static hal_physaddr_t
+window_table_pop(
+	hal_physaddr_t *head)
+{
+	hal_physaddr_t physical;
+	uint64_t *page;
+
+	/* A chain that ran out means the count of missing tables was wrong. */
+	physical = *head;
+	if (physical == 0)
+		HAL_FATAL("amd64 window table chain ran out");
+
+	/* Clears the page, which also clears the link, and counts the table. */
+	page = (uint64_t *)hal_pmem_to_kernel(physical);
+	*head = page[0];
+	hal_memset(page, 0, PAGE_SIZE);
+	(void)__atomic_fetch_add(&page_table_count, 1U, __ATOMIC_RELAXED);
+
+	/* Succeeded: one table, zeroed and counted. */
+	return physical;
+}
+
 /* Adds to the present-entry count kept in the entry that owns a table. */
 static void
 table_count_adjust(
@@ -3245,6 +3348,12 @@ user_page_allowed(
  * are given as asked; HAL_SPACE_NOCACHE makes the pages uncached.  The
  * entries go from not present to present, which no processor caches, so no
  * TLB shootdown is needed.
+ *
+ * The window's leaf tables, one for each 2 MiB, are made on demand and never
+ * given back.  include/kern/hal-window.h mirrors this layout, so that the
+ * kernel counts the tables of a call; change the two together.  A call that
+ * fails links no table: the missing tables are counted and taken first, and
+ * linked only when all were taken.
  */
 static int
 firmware_window_map(
@@ -3254,12 +3363,14 @@ firmware_window_map(
 	uint32_t attr)
 {
 	hal_physaddr_t table_physical;
+	hal_physaddr_t chain;
 	uint64_t ram_entry;
 	uint64_t flags;
 	uint64_t *table;
 	uintptr_t window_offset;
 	size_t offset;
 	unsigned directory;
+	unsigned missing;
 	bool enabled;
 	int ram_present;
 	int error;
@@ -3320,23 +3431,28 @@ firmware_window_map(
 		}
 	}
 
-	/* Creates the leaf tables the extent needs; they stay for the kernel's life. */
-	for (offset = 0; offset < size; offset += PAGE_SIZE) {
-		directory = (unsigned)((window_offset + offset) / (512U * PAGE_SIZE));
+	/* Counts the leaf tables the extent lacks, which the kernel's ledger mirrors. */
+	missing = 0;
+	for (directory = (unsigned)(window_offset / (512U * PAGE_SIZE));
+	    directory <= (unsigned)((window_offset + size - 1U) / (512U * PAGE_SIZE)); directory++) {
+		if ((system_firmware_pd[directory] & AMD64_PTE_PRESENT) == 0)
+			missing++;
+	}
+
+	/* Takes every page first, so that a failed call links no table. */
+	chain = 0;
+	error = window_table_take(missing, 0, &chain);
+	if (error != HAL_OK) {
+		registry_lock_leave(enabled);
+		return error;
+	}
+
+	/* Links the tables; they stay for the kernel's life. */
+	for (directory = (unsigned)(window_offset / (512U * PAGE_SIZE));
+	    directory <= (unsigned)((window_offset + size - 1U) / (512U * PAGE_SIZE)); directory++) {
 		if ((system_firmware_pd[directory] & AMD64_PTE_PRESENT) != 0)
 			continue;
-
-		/* Reserves ordinary RAM for one kernel leaf table. */
-		error = alloc_page(&table_physical);
-		if (error != HAL_OK) {
-			registry_lock_leave(enabled);
-			return error;
-		}
-
-		/* Clears and links the table; the page counter counts it as a table. */
-		table = (uint64_t *)hal_pmem_to_kernel(table_physical);
-		hal_memset(table, 0, PAGE_SIZE);
-		(void)__atomic_fetch_add(&page_table_count, 1U, __ATOMIC_RELAXED);
+		table_physical = window_table_pop(&chain);
 		system_firmware_pd[directory] = table_physical |
 		    AMD64_PTE_PRESENT | AMD64_PTE_WRITE;
 	}
@@ -3394,7 +3510,15 @@ device_fixed_range(
 	return 1;
 }
 
-/* Reserves and populates an owned view in the shared device window. */
+/*
+ * Reserves and populates an owned view in the shared device window.
+ *
+ * Besides the leaf tables that device_window_populate() makes, a view that
+ * is not shared with an earlier one holds one record of kernel memory until
+ * it is retired.  include/kern/hal-window.h mirrors both, so that the
+ * kernel counts what a call takes; change the two together.  A call that
+ * fails links no table.
+ */
 static int
 device_window_map(
 	hal_physaddr_t physical,
@@ -3532,7 +3656,15 @@ device_window_map(
 	return HAL_OK;
 }
 
-/* Installs leaf PTEs while the registry lock retains every mapping slot. */
+/*
+ * Installs leaf PTEs while the registry lock retains every mapping slot.
+ *
+ * The device window's leaf tables, one for each 2 MiB, are made on demand
+ * and never given back.  include/kern/hal-window.h mirrors this layout, so
+ * that the kernel counts the tables of a call; change the two together.  A
+ * call that fails links no table: the missing tables are counted and taken
+ * first, and linked only when all were taken.
+ */
 static int
 device_window_populate(
 	struct amd64_device_mapping *mapping)
@@ -3540,10 +3672,14 @@ device_window_populate(
 	uint64_t *table;
 	hal_physaddr_t physical;
 	hal_physaddr_t table_physical;
+	hal_physaddr_t chain;
 	uint64_t flags;
 	unsigned index;
 	unsigned slot;
 	unsigned directory;
+	unsigned first_directory;
+	unsigned last_directory;
+	unsigned missing;
 	int error;
 
 	/* Device pages remain supervisor-only and non-global for full TLB retirement. */
@@ -3558,29 +3694,35 @@ device_window_populate(
 
 	physical = mapping->physical & ~(hal_physaddr_t)(PAGE_SIZE - 1U);
 
-	/* Creates persistent leaf tables only for the occupied directory slots. */
+	/* Counts the leaf tables the occupied directory slots lack. */
+	first_directory = mapping->first_page / 512U;
+	last_directory = (mapping->first_page + mapping->page_count - 1U) / 512U;
+	missing = 0;
+	for (directory = first_directory; directory <= last_directory; directory++) {
+		if (device_leaf_tables[directory] == 0)
+			missing++;
+	}
+
+	/* Takes every page first, so that a failed call links no table. */
+	chain = 0;
+	error = window_table_take(missing, (uint64_t)mapping->page_count * PAGE_SIZE, &chain);
+	if (error != HAL_OK)
+		return error;
+
+	/* Links the persistent leaf tables of the occupied directory slots. */
+	for (directory = first_directory; directory <= last_directory; directory++) {
+		if (device_leaf_tables[directory] != 0)
+			continue;
+		table_physical = window_table_pop(&chain);
+		device_leaf_tables[directory] = table_physical;
+		system_device_pd[directory / 512U][directory % 512U] =
+		    table_physical | AMD64_PTE_PRESENT | AMD64_PTE_WRITE;
+	}
+
+	/* Publishes exactly one owned physical page per slot without enabling execution. */
 	for (index = 0; index < mapping->page_count; index++) {
 		slot = mapping->first_page + index;
-		directory = slot / 512U;
-		table_physical = device_leaf_tables[directory];
-		if (table_physical == 0) {
-			/* Reserves ordinary RAM for one kernel leaf table. */
-			error = alloc_page(&table_physical);
-			if (error != HAL_OK)
-				return error;
-
-			table = (uint64_t *)hal_pmem_to_kernel(table_physical);
-			hal_memset(table, 0, PAGE_SIZE);
-			device_leaf_tables[directory] = table_physical;
-			(void)__atomic_fetch_add(&page_table_count, 1U, __ATOMIC_RELAXED);
-			system_device_pd[directory / 512U][directory % 512U] =
-			    table_physical | AMD64_PTE_PRESENT | AMD64_PTE_WRITE;
-		} else {
-			/* Reuses the leaf table retained from earlier views in this slot. */
-			table = (uint64_t *)hal_pmem_to_kernel(table_physical);
-		}
-
-		/* Publishes exactly one owned physical page without enabling execution. */
+		table = (uint64_t *)hal_pmem_to_kernel(device_leaf_tables[slot / 512U]);
 		table[slot % 512U] = (physical + (hal_physaddr_t)index * PAGE_SIZE) | flags;
 	}
 

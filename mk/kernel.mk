@@ -34,6 +34,7 @@ KERN_SOURCES := \
 	src/kern/random.c \
 	src/kern/dev/system-event.c \
 	src/kern/shutdown.c \
+	src/kern/dev/hal-window.c \
 	src/kern/dev/pmem.c \
 	src/kern/block/cache.c \
 	src/kern/dev/dcache.c \

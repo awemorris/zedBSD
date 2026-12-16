@@ -179,6 +179,36 @@ vm_commit_pin_forced(
 	size_t pages);
 
 /*
+ * Counts pinned memory without refusing it and without noting it as forced.
+ * Returns 1 when the count passed the limit of the kernel itself (the
+ * reserve for the superuser is the kernel's own), whoever the calling
+ * thread works for, and 0 otherwise; before vm_commit_init() it returns 0.
+ * The window books of a thread that holds an I/O token use it: the thread
+ * must go on, and the excess it leaves is told by vm_commit_forced_note().
+ */
+int
+vm_commit_pin_unchecked(
+	enum vm_commit_pin_kind kind,
+	size_t pages);
+
+/*
+ * Notes that memory was left counted above the limit, which the audit
+ * reports as pinned memory counted by force after the start.
+ */
+void
+vm_commit_forced_note(void);
+
+/*
+ * Reads the generation of the attempts to start the books.  An attempt makes
+ * it odd while it reads the window books and the memory and even when it
+ * ends; a call of a window function that began before the books started
+ * compares what it reads at its beginning and at its end.  Attempts are made
+ * one after another, by one thread.
+ */
+uint64_t
+vm_commit_init_generation(void);
+
+/*
  * Reserves record slots of a metadata pool, which counts the slabs they
  * fill as META.  Returns 0, or ENOMEM with nothing reserved.
  */

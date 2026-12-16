@@ -2104,7 +2104,7 @@ test_phys(void)
 	vm_phys_book_write_end(&book);
 	check_u64("inflight stays", vm_phys_book_estimate(&book), 990);
 
-	/* A reading taken later replaces an older one; an older one does not replace a newer; at the same count the smaller free count stays. */
+	/* A reading taken later replaces an older one; an older one does not replace a newer; at the same count the later one stays. */
 	vm_phys_book_init(&book, 1000);
 	vm_phys_book_write_set(&book, 20, 500);
 	check_u64("newer snapshot", book.snapshot, 500);
@@ -2113,9 +2113,12 @@ test_phys(void)
 	check_u64("older dropped snapshot", book.snapshot, 500);
 	check_u64("older dropped base", book.base, 20);
 	vm_phys_book_write_set(&book, 20, 600);
-	check_u64("same count larger dropped", book.snapshot, 500);
+	check_u64("same count larger replaces", book.snapshot, 600);
 	vm_phys_book_write_set(&book, 20, 400);
-	check_u64("same count smaller kept", book.snapshot, 400);
+	check_u64("same count smaller replaces", book.snapshot, 400);
+	vm_phys_book_write_set(&book, 20, 800);
+	check_u64("same count later reading is kept", book.snapshot, 800);
+	check_u64("same count keeps the base", book.base, 20);
 	vm_phys_book_write_set(&book, 21, 900);
 	check_u64("later larger kept", book.snapshot, 900);
 	check_u64("later larger base", book.base, 21);

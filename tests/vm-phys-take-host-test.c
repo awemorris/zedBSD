@@ -371,10 +371,48 @@ test_stale_low_reading(void)
 	CHECK(vm_phys_take(1, VM_PHYS_FLOOR_FRAME) == 0);
 	vm_phys_settle(1);
 
+	/* The larger reading, taken at the same count as the low one, is the one the book holds. */
+	CHECK(phys_book.snapshot == 5000);
+
 	/* The book keeps a reading that is newer by the count of taken pages. */
 	stub_free_pages = 4999;
 	CHECK(vm_phys_take(1, VM_PHYS_FLOOR_FRAME) == 0);
 	vm_phys_cancel(1);
+}
+
+/*
+ * Another CPU stored a newer pair, with a low reading, while the HAL was
+ * read.  The frame floor reads the HAL first, so the pair is stored at the
+ * second reading, the one that judges the claim.
+ */
+static unsigned low_pair_reads;
+
+static void
+hook_other_cpu_stores_low_pair(void)
+{
+	low_pair_reads++;
+	if (low_pair_reads != 2U)
+		return;
+	phys_book.snapshot = 100;
+	phys_book.base = 7;
+	phys_book.taken = 7;
+}
+
+/* A fresh reading is judged by itself, whatever pair the book keeps after another CPU's newer one. */
+static void
+test_newer_low_pair(void)
+{
+	reset(5000);
+
+	/* The book had no reading, so the claim asks the HAL; meanwhile the book gets a newer pair that is low (100 pages at count 7). */
+	low_pair_reads = 0;
+	stub_memstat_hook = hook_other_cpu_stores_low_pair;
+	CHECK(vm_phys_take(1, VM_PHYS_FLOOR_FRAME) == 0);
+	vm_phys_settle(1);
+
+	/* The fresh reading was older by count than the book's pair and was dropped from the book; the claim was judged by the fresh reading (5000, less the 7 taken since). */
+	CHECK(phys_book.snapshot == 100);
+	CHECK(phys_book.base == 7);
 }
 
 /* The estimate is believed while it is well clear of the floor: the HAL is not asked each time. */
@@ -415,10 +453,14 @@ test_pair_sequence(void)
 	CHECK((phys_book.sequence & 1U) == 0);
 	CHECK(phys_book.sequence == before + 2U);
 
-	/* A refusal that read the HAL wrote the pair as well. */
+	/*
+	 * A refusal that read the HAL wrote the pair as well.  The book holds
+	 * the first reading (100000 pages), so a claim of that many pages is
+	 * not settled by the book and asks the HAL, which has 10 free.
+	 */
 	stub_free_pages = 10;
 	before = phys_book.sequence;
-	CHECK(vm_phys_take(1, VM_PHYS_FLOOR_FRAME) == ENOMEM);
+	CHECK(vm_phys_take(100000, VM_PHYS_FLOOR_FRAME) == ENOMEM);
 	CHECK(phys_book.sequence == before + 2U);
 }
 
@@ -439,7 +481,9 @@ test_shortage_note(void)
 	vm_phys_freed(3);
 	CHECK(vm_phys_take(9, VM_PHYS_FLOOR_KERNEL) == 0);
 	vm_phys_cancel(9);
+	/* The free memory fell without a claim: the book holds a reading that is too high, so it is cleared and the claim asks the HAL. */
 	stub_free_pages = 800;
+	kern_memset(&phys_book, 0, sizeof(phys_book));
 	CHECK(vm_phys_take(4, VM_PHYS_FLOOR_KERNEL) == ENOMEM);
 	CHECK(test_thread.vm_last_shortage.floor == VM_PHYS_FLOOR_KERNEL);
 	CHECK(test_thread.vm_last_shortage.pages == 4);
@@ -633,6 +677,7 @@ main(void)
 	test_concurrent_claims();
 	test_reading_race();
 	test_stale_low_reading();
+	test_newer_low_pair();
 	test_estimate_is_used();
 	test_pair_sequence();
 	test_shortage_note();

@@ -1729,7 +1729,10 @@ vm_phys_book_write_begin(
  *
  * Another thread may have stored a newer reading while this one was made.
  * A reading whose count of taken pages is older is dropped.  Of two
- * readings taken at the same count the smaller free count stays.
+ * readings taken at the same count the later one stays: a release does not
+ * move the count of taken pages, so the later reading is the one that has
+ * seen the pages freed meanwhile, and both are under-estimates of the free
+ * memory in the same way.
  */
 void
 vm_phys_book_write_set(
@@ -1737,8 +1740,8 @@ vm_phys_book_write_set(
 	uint64_t taken_at_read,
 	uint64_t exact_free)
 {
-	/* Keeps the newer pair. */
-	if (taken_at_read > book->base || (taken_at_read == book->base && exact_free < book->snapshot)) {
+	/* Keeps the newer pair; a reading at the same count replaces the one there. */
+	if (taken_at_read >= book->base) {
 		book->snapshot = exact_free;
 		book->base = taken_at_read;
 	}

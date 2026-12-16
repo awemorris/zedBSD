@@ -48,7 +48,8 @@
  * floating-point state and the signal frames too, a table of the window and
  * no sink.  arm64 may take three tables of the window and a sink of four
  * pages; riscv64 one table and a sink of four.  Any other machine is built
- * but not guaranteed, and takes a default of 24 in all.
+ * but not guaranteed, and takes a default of 23 and the largest window claim
+ * of any machine (7).
  */
 #if defined(__x86_64__)
 #define KERN_THREAD_HAL_PAGES		23U
@@ -61,7 +62,7 @@
 #define KERN_THREAD_HAL_WINDOW_PAGES	5U
 #else
 #define KERN_THREAD_HAL_PAGES		23U
-#define KERN_THREAD_HAL_WINDOW_PAGES	1U
+#define KERN_THREAD_HAL_WINDOW_PAGES	7U
 #endif
 
 /*

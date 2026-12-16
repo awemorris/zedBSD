@@ -19,6 +19,7 @@
 #include <hal/hal.h>
 
 #include "kern/clock.h"
+#include "kern/hal-window.h"
 #include "kern/klog.h"
 #include "kern/lock.h"
 #include "kern/page.h"
@@ -287,8 +288,12 @@ kern_device_map(
 	unsigned attributes,
 	void **mapped)
 {
+	struct kern_hal_window_ticket ticket;
+	uint64_t length;
+	uint64_t offset;
 	uint32_t flags;
 	int status;
+	int error;
 
 	/* Refuses attribute bits the kernel does not define. */
 	if ((attributes & ~(DEVICE_CACHE_POLICY_MASK | KERN_DEVICE_READONLY)) != 0)
@@ -314,9 +319,35 @@ kern_device_map(
 		return EINVAL;
 	}
 
+	/*
+	 * Works out the length of the view the HAL maps: the pages the range
+	 * touches, the partial page at each end included.  A range too long to
+	 * count is told as the longest one, which the HAL refuses.
+	 */
+	offset = address & (KERN_PAGE_SIZE - 1U);
+	if ((uint64_t)size > UINT64_MAX - offset - (KERN_PAGE_SIZE - 1U))
+		length = UINT64_MAX;
+	else
+		length = ((uint64_t)size + offset + (KERN_PAGE_SIZE - 1U)) &
+		    ~(uint64_t)(KERN_PAGE_SIZE - 1U);
+
+	/* Counts the tables the view may need and claims the memory for them. */
+	error = kern_hal_window_begin(KERN_HAL_WINDOW_DEVICE,
+	    KERN_HAL_WINDOW_DEVICE_ADDRESS(address), length, &ticket);
+	if (error != 0)
+		return error;
+
 	/* Maps the range; the platform refuses a policy it cannot provide. */
 	status = hal_space_map_device((hal_physaddr_t)address, size, flags,
 				      mapped);
+
+	/* Ends the claim, with the address the view was given when it was. */
+	if (status == HAL_OK)
+		kern_hal_window_end(&ticket, status, (uint64_t)(uintptr_t)*mapped);
+	else
+		kern_hal_window_end(&ticket, status, 0ULL);
+
+	/* Reports why the view could not be made. */
 	if (status != HAL_OK)
 		return pmem_error(status);
 
@@ -332,8 +363,16 @@ kern_device_unmap(
 	void *mapped,
 	size_t size)
 {
+	int status;
+
 	/* Releases the kernel window the mapping occupied. */
-	return pmem_error(hal_space_unmap_device(mapped, size));
+	status = hal_space_unmap_device(mapped, size);
+
+	/* Gives back the record the books kept of the view; its tables stay. */
+	kern_hal_window_unmapped(KERN_HAL_WINDOW_DEVICE, (uint64_t)(uintptr_t)mapped, status);
+
+	/* Reports what the HAL reported. */
+	return pmem_error(status);
 }
 
 /*
@@ -347,8 +386,10 @@ kern_firmware_map(
 	unsigned protection,
 	unsigned attributes)
 {
+	struct kern_hal_window_ticket ticket;
 	uint32_t flags;
 	int status;
+	int error;
 
 	/* Translates the access rights the firmware's range needs. */
 	flags = 0;
@@ -367,8 +408,19 @@ kern_firmware_map(
 	if (attributes == KERN_FIRMWARE_UNCACHED)
 		flags |= HAL_SPACE_NOCACHE;
 
+	/* Counts the tables the range may need and claims the memory for them. */
+	error = kern_hal_window_begin(KERN_HAL_WINDOW_FIRMWARE,
+	    (uint64_t)(uintptr_t)mapped, (uint64_t)size, &ticket);
+	if (error != 0)
+		return error;
+
 	/* Maps the range into the system space at the named address. */
 	status = hal_space_map(HAL_SPACE_SYS, mapped, (hal_physaddr_t)address, size, flags);
+
+	/* Ends the claim; the view is at the address it was asked for. */
+	kern_hal_window_end(&ticket, status, (uint64_t)(uintptr_t)mapped);
+
+	/* Reports why the range could not be mapped. */
 	if (status != HAL_OK)
 		return pmem_error(status);
 

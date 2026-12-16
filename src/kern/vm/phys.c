@@ -159,9 +159,9 @@ vm_phys_take(
 	/*
 	 * Keeps the reading for the next claim and judges this one by the
 	 * reading itself.  The book keeps the newer of two readings, and one
-	 * taken at the same count as the book's is kept only when it is
-	 * smaller; judging by the book alone would hold a low reading after
-	 * memory is freed and nothing has been taken to move the count.
+	 * taken at the same count as the book's replaces it; judging by the
+	 * book alone would hold a low reading after memory is freed and
+	 * nothing has been taken to move the count.
 	 */
 	enabled = phys_lock_enter();
 	vm_phys_book_write_begin(&phys_book);

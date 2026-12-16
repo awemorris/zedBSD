@@ -150,25 +150,84 @@ hal_pmem_to_kernel(hal_physaddr_t address)
 	return (void *)(uintptr_t)address;
 }
 
+/* What the HAL's device and firmware mapping stubs answer, and what they were asked. */
+static int stub_map_status = HAL_ERR_UNSUPPORTED;
+static void *stub_map_result;
+static unsigned long stub_map_calls;
+
 int
 hal_space_map_device(hal_physaddr_t address, size_t size, uint32_t flags, void **mapped)
 {
-	(void)address; (void)size; (void)flags; (void)mapped;
-	return HAL_ERR_UNSUPPORTED;
+	(void)address; (void)size; (void)flags;
+	stub_map_calls++;
+	if (stub_map_status == HAL_OK)
+		*mapped = stub_map_result;
+	return stub_map_status;
 }
 
 int
 hal_space_unmap_device(void *mapped, size_t size)
 {
 	(void)mapped; (void)size;
-	return HAL_ERR_UNSUPPORTED;
+	return stub_map_status;
 }
 
 int
 hal_space_map(hal_space_t space, void *virt, hal_physaddr_t address, size_t size, uint32_t flags)
 {
 	(void)space; (void)virt; (void)address; (void)size; (void)flags;
-	return HAL_ERR_UNSUPPORTED;
+	stub_map_calls++;
+	return stub_map_status;
+}
+
+/* What the window ledger was asked, and what it answers to a begin. */
+static int stub_begin_error;
+static unsigned long window_begin_calls;
+static unsigned long window_end_calls;
+static unsigned long window_unmapped_calls;
+static int window_begin_window;
+static uint64_t window_begin_address;
+static uint64_t window_begin_length;
+static int window_end_status;
+static uint64_t window_end_address;
+static int window_unmapped_window;
+static uint64_t window_unmapped_address;
+static int window_unmapped_status;
+
+int
+kern_hal_window_begin(int window, uint64_t address, uint64_t length, struct kern_hal_window_ticket *ticket)
+{
+	window_begin_calls++;
+	window_begin_window = window;
+	window_begin_address = address;
+	window_begin_length = length;
+	(void)ticket;
+	return stub_begin_error;
+}
+
+void
+kern_hal_window_end(struct kern_hal_window_ticket *ticket, int hal_status, uint64_t address)
+{
+	(void)ticket;
+	window_end_calls++;
+	window_end_status = hal_status;
+	window_end_address = address;
+}
+
+void
+kern_hal_window_unmapped(int window, uint64_t address, int hal_status)
+{
+	window_unmapped_calls++;
+	window_unmapped_window = window;
+	window_unmapped_address = address;
+	window_unmapped_status = hal_status;
+}
+
+void
+kern_hal_window_tables(uint64_t *total, uint64_t *inflight)
+{
+	*total = 0;
+	*inflight = 0;
 }
 
 size_t
@@ -578,9 +637,87 @@ test_books(void)
 	CHECK(hal_live == live);
 }
 
+/* The device and firmware mappings go through the window ledger as the kernel's callers must. */
+static void
+test_window_calls(void)
+{
+	static char view[4];
+	void *mapped;
+	unsigned long maps;
+
+	/* A device map: the length is the pages touched, the partial pages at both ends included (0x234 + 0x2000 reaches 0x3000). */
+	stub_map_status = HAL_OK;
+	stub_map_result = view;
+	stub_begin_error = 0;
+	CHECK(kern_device_map(0x1234, 0x2000, KERN_DEVICE_UNCACHED, &mapped) == 0);
+	CHECK(window_begin_calls == 1);
+	CHECK(window_begin_window == KERN_HAL_WINDOW_DEVICE);
+	CHECK(window_begin_length == 0x3000);
+#if KERN_HAL_WINDOW_ARCH == KERN_HAL_WINDOW_ARCH_ARM64
+	/* On arm64 the view is at the direct-map alias, which the ledger is told as the address. */
+	CHECK(window_begin_address == 0xffff000000000000ULL + 0x1234ULL);
+#else
+	CHECK(window_begin_address == 0);
+#endif
+	CHECK(window_end_calls == 1);
+	CHECK(window_end_status == HAL_OK);
+	CHECK(window_end_address == (uint64_t)(uintptr_t)view);
+
+	/* A range an exact number of pages long, at a page: no more. */
+	CHECK(kern_device_map(0x4000, 0x1000, KERN_DEVICE_UNCACHED, &mapped) == 0);
+	CHECK(window_begin_length == 0x1000);
+
+	/* A range too long to count is told as the longest. */
+	CHECK(kern_device_map(0x4000, (size_t)-1, KERN_DEVICE_UNCACHED, &mapped) == 0);
+	CHECK(window_begin_length == UINT64_MAX);
+
+	/* A refused map ends the call with the status and no address. */
+	stub_map_status = HAL_ERR_NOMEM;
+	CHECK(kern_device_map(0x4000, 0x1000, KERN_DEVICE_UNCACHED, &mapped) == ENOMEM);
+	CHECK(window_end_status == HAL_ERR_NOMEM);
+	CHECK(window_end_address == 0);
+
+	/* A call the ledger refuses never reaches the HAL. */
+	stub_begin_error = ENOMEM;
+	maps = stub_map_calls;
+	CHECK(kern_device_map(0x4000, 0x1000, KERN_DEVICE_UNCACHED, &mapped) == ENOMEM);
+	CHECK(stub_map_calls == maps);
+	stub_begin_error = 0;
+
+	/* A refused attribute is refused before the ledger is asked. */
+	window_begin_calls = 0;
+	CHECK(kern_device_map(0x4000, 0x1000, 0x40000000U, &mapped) == EINVAL);
+	CHECK(window_begin_calls == 0);
+
+	/* Unmapping tells the ledger the window, the view and the HAL's answer. */
+	stub_map_status = HAL_OK;
+	CHECK(kern_device_unmap(view, 0x1000) == 0);
+	CHECK(window_unmapped_calls == 1);
+	CHECK(window_unmapped_window == KERN_HAL_WINDOW_DEVICE);
+	CHECK(window_unmapped_address == (uint64_t)(uintptr_t)view);
+	CHECK(window_unmapped_status == HAL_OK);
+	stub_map_status = HAL_ERR_STATE;
+	CHECK(kern_device_unmap(view, 0x1000) != 0);
+	CHECK(window_unmapped_status == HAL_ERR_STATE);
+
+	/* A firmware map: the ledger is told the address the view is to have and the length asked, and the status at the end. */
+	stub_map_status = HAL_OK;
+	CHECK(kern_firmware_map(0x1000, view, 0x3000, KERN_PROT_READ, KERN_FIRMWARE_CACHED) == 0);
+	CHECK(window_begin_window == KERN_HAL_WINDOW_FIRMWARE);
+	CHECK(window_begin_address == (uint64_t)(uintptr_t)view);
+	CHECK(window_begin_length == 0x3000);
+	CHECK(window_end_status == HAL_OK);
+	CHECK(window_end_address == (uint64_t)(uintptr_t)view);
+	stub_map_status = HAL_ERR_INVALID;
+	CHECK(kern_firmware_map(0x1000, view, 0x3000, KERN_PROT_READ, KERN_FIRMWARE_CACHED) != 0);
+	CHECK(window_end_status == HAL_ERR_INVALID);
+	stub_map_status = HAL_ERR_UNSUPPORTED;
+}
+
 int
 main(void)
 {
+	test_window_calls();
 	test_uncharged();
 	test_books();
 #ifdef CONFIG_VM_COMMIT_VERIFY

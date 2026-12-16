@@ -11,7 +11,7 @@
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 WORK=${1:-$ROOT/build/tmp/kern-pmem-charge-mut}
-FILES="src/kern/dev/pmem.c src/kern/tmpfs/tmpfs-pages.c src/kern/tmpfs/tmpfs-pages.h src/kern/tmpfs/tmpfs.c tests/kern-pmem-charge-host-test.c"
+FILES="src/kern/dev/pmem.c src/kern/tmpfs/tmpfs-pages.c src/kern/tmpfs/tmpfs-pages.h src/kern/tmpfs/tmpfs.c include/kern/hal-window.h tests/kern-pmem-charge-host-test.c"
 mkdir -p "$WORK"
 survived=0
 n=0
@@ -87,6 +87,21 @@ mutate M18 src/kern/dev/pmem.c 's/\telse\n\t\tvm_phys_freed\(pages\);/\telse\n\t
 mutate M19 src/kern/dev/pmem.c 's/\telse\n\t\tvm_phys_freed\(pages\);/\telse\n\t\tvm_phys_kernel_freed(pages);/'
 # M20: the pages of a run are not rounded up.
 mutate M20 src/kern/dev/pmem.c 's/\tif \(\(size % KERN_PAGE_SIZE\) != 0\)\n\t\tpages\+\+;//'
+
+# M21: the device view's length leaves out the partial page at the start.
+mutate M21 src/kern/dev/pmem.c 's/\(\(uint64_t\)size \+ offset \+ \(KERN_PAGE_SIZE - 1U\)\)/((uint64_t)size + (KERN_PAGE_SIZE - 1U))/'
+# M22: the ledger is told no address when the device view was made.
+mutate M22 src/kern/dev/pmem.c 's/kern_hal_window_end\(&ticket, status, \(uint64_t\)\(uintptr_t\)\*mapped\);/kern_hal_window_end(&ticket, status, 0ULL);/'
+# M23: the ledger is told that every unmap worked.
+mutate M23 src/kern/dev/pmem.c 's/kern_hal_window_unmapped\(KERN_HAL_WINDOW_DEVICE, \(uint64_t\)\(uintptr_t\)mapped, status\);/kern_hal_window_unmapped(KERN_HAL_WINDOW_DEVICE, (uint64_t)(uintptr_t)mapped, HAL_OK);/'
+# M24: the ledger is not told where the firmware view is to be.
+mutate M24 src/kern/dev/pmem.c 's/\(uint64_t\)\(uintptr_t\)mapped, \(uint64_t\)size, &ticket\);/0ULL, (uint64_t)size, &ticket);/'
+# M25: on arm64 the ledger is told the physical address, not the alias the view will have.
+mutate M25 include/kern/hal-window.h 's/\(KERN_HAL_WINDOW_ARM64_DIRECT_BASE \+ \(physical\)\)/(physical)/'
+# M26: a range too long to count is told as empty.
+mutate M26 src/kern/dev/pmem.c 's/\t\tlength = UINT64_MAX;/\t\tlength = 0;/'
+# M27: a device view goes on to the HAL when the ledger refused it.
+mutate M27 src/kern/dev/pmem.c 's/\tif \(error != 0\)\n\t\treturn error;\n\n(\t\/\* Maps the range; the platform)/\t(void)error;\n\n$1/'
 
 echo "$n mutations, $survived survived or failed"
 [ "$survived" = 0 ]

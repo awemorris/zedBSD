@@ -13,8 +13,10 @@
 # Not mutated here: the books' own functions (phys.c), the takes
 # that are not before a HAL allocation (the fork's and the mprotect's), and
 # the two notes of one function that cover each other within a window (entry.c,
-# pmem.c); the host tests of those (vm-phys-take, kern-malloc-charge,
-# kern-pmem-charge) kill them.
+# pmem.c), and the take of the window books (dev/hal-window.c), which is
+# before a call of the HAL's window and not before an allocation; the host
+# tests of those (vm-phys-take, kern-malloc-charge, kern-pmem-charge,
+# hal-window) kill them.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -35,7 +37,8 @@ shutil.rmtree(tree, ignore_errors=True)
 shutil.copytree(os.path.join(root, "src/kern"), os.path.join(tree, "src/kern"))
 
 SKIP = ("src/kern/vm/phys.c", "src/kern/vm/vmspace-fork.c",
-        "src/kern/vm/vmspace-unmap.c", "src/kern/entry.c", "src/kern/dev/pmem.c")
+        "src/kern/vm/vmspace-unmap.c", "src/kern/entry.c", "src/kern/dev/pmem.c",
+        "src/kern/dev/hal-window.c")
 targets = []
 for directory, _, names in sorted(os.walk(os.path.join(tree, "src/kern"))):
     for name in sorted(names):

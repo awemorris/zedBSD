@@ -55,11 +55,11 @@ done
 
 # The pages of a task by machine, read from the header with each machine's
 # own predefined macros: x86_64 23 and 1, arm64 12 and 7, riscv64 12 and 5,
-# any other machine 23 and 1 (24 in all).
+# any other machine 23 and 7.
 inc=$(clang -print-resource-dir)/include
 for entry in x86_64-unknown-linux-gnu:23:1 aarch64-unknown-linux-gnu:12:7 \
-    riscv64-unknown-linux-gnu:12:5 i686-unknown-linux-gnu:23:1 \
-    riscv32-unknown-linux-gnu:23:1; do
+    riscv64-unknown-linux-gnu:12:5 i686-unknown-linux-gnu:23:7 \
+    riscv32-unknown-linux-gnu:23:7; do
 	target=${entry%%:*}
 	rest=${entry#*:}
 	want_pages=${rest%%:*}

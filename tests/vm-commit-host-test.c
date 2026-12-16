@@ -111,6 +111,15 @@ static unsigned log_stall_lines;
 static unsigned log_audit_lines;
 static struct swap_backend *stub_backend = (struct swap_backend *)0x1000;
 
+/* The window books the stub reports, and what the stubs of the barrier and the window books were asked. */
+static uint64_t stub_window_total;
+static uint64_t stub_window_inflight;
+static unsigned stub_window_reads;
+static unsigned stub_barriers;
+
+/* Runs while the window books are read, to stand for a window call that races with the start. */
+static void (*stub_window_hook)(void);
+
 /* The pieces the thread's rows look at. */
 static struct thread test_thread;
 static struct ucred test_cred;
@@ -205,6 +214,28 @@ hal_cpu_count(void)
 	return STUB_CPUS;
 }
 
+void
+hal_mb(void)
+{
+	/* The books' lock is never held across a barrier of the start. */
+	CHECK(atomic_load_acquire(&commit_lock) == 0U);
+	stub_barriers++;
+}
+
+void
+kern_hal_window_tables(
+	uint64_t *total,
+	uint64_t *inflight)
+{
+	/* The window books are read outside the books' lock. */
+	CHECK(atomic_load_acquire(&commit_lock) == 0U);
+	stub_window_reads++;
+	if (stub_window_hook != NULL)
+		stub_window_hook();
+	*total = stub_window_total;
+	*inflight = stub_window_inflight;
+}
+
 struct swap_backend *
 swap_system_backend(void)
 {
@@ -286,6 +317,8 @@ reset(
 	kern_memset(commit_meta_slabs, 0, sizeof(commit_meta_slabs));
 	commit_halfix_tables = 0;
 	commit_page_table_base = 0;
+	commit_window_tables_base = 0;
+	commit_init_generation = 0;
 	commit_stall_log_ms = 0;
 	commit_stall_logged = 0;
 	commit_audit_log_ms = 0;
@@ -304,6 +337,11 @@ reset(
 	stub_memory.physical_total = RAM_PAGES * PAGE_BYTES;
 	stub_memory.physical_free = free_pages * PAGE_BYTES;
 	stub_memstat_hook = NULL;
+	stub_window_total = 0;
+	stub_window_inflight = 0;
+	stub_window_reads = 0;
+	stub_barriers = 0;
+	stub_window_hook = NULL;
 	stub_have_swap = 0;
 	stub_swap_total = 0;
 	stub_ticks = 1000000;
@@ -1053,6 +1091,197 @@ test_audit(void)
 	check_quiet();
 }
 
+/* Records how many times the window books were read when the memory is read. */
+static unsigned window_reads_at_memory;
+static void
+hook_window_read_before_memory(void)
+{
+	window_reads_at_memory = stub_window_reads;
+}
+
+/* Records the generation as the window books are read. */
+static unsigned generation_seen;
+static void
+hook_generation_odd(void)
+{
+	if ((vm_commit_init_generation() & 1U) != 0U)
+		generation_seen = 1;
+}
+
+/* The window tables join the books at the start and the audit allows what comes after. */
+static void
+test_window_books(void)
+{
+	/* An attempt that succeeds keeps the tables the window books held when it read them. */
+	reset(200000);
+	stub_memory.page_table_count = 100;
+	stub_window_total = 7;
+	CHECK(vm_commit_init() == 0);
+	CHECK(commit_window_tables_base == 7);
+	actor_kernel();
+
+	/* Seven tables of the base are in the memory's count of 100 and need no allowance. */
+	vm_commit_audit();
+	CHECK(log_audit_lines == 0);
+
+	/* Three tables made after the start are allowed, and a fourth is not. */
+	stub_window_total = 7 + 3;
+	stub_memory.page_table_count = 100 + 3;
+	vm_commit_audit();
+	CHECK(log_audit_lines == 0);
+	stub_memory.page_table_count = 100 + 4;
+	vm_commit_audit();
+	CHECK(log_audit_lines == 1);
+
+	/* Tables that calls in flight hold are allowed too, and separately from the high-water mark. */
+	reset(200000);
+	stub_memory.page_table_count = 100;
+	stub_window_total = 5;
+	CHECK(vm_commit_init() == 0);
+	actor_kernel();
+	stub_window_total = 5;
+	stub_window_inflight = 2;
+	stub_memory.page_table_count = 100 + 2;
+	vm_commit_audit();
+	CHECK(log_audit_lines == 0);
+	stub_memory.page_table_count = 100 + 3;
+	vm_commit_audit();
+	CHECK(log_audit_lines == 1);
+	CHECK(commit_halfix_tables == 0);
+
+	/* A total that is below the base (a read before the start) allows nothing. */
+	reset(200000);
+	stub_memory.page_table_count = 100;
+	stub_window_total = 9;
+	CHECK(vm_commit_init() == 0);
+	actor_kernel();
+	stub_window_total = 4;
+	stub_memory.page_table_count = 100 + 1;
+	vm_commit_audit();
+	CHECK(log_audit_lines == 1);
+
+	/* The audit reads the window books after the memory, outside the lock. */
+	reset(200000);
+	CHECK(vm_commit_init() == 0);
+	stub_window_reads = 0;
+	vm_commit_audit();
+	CHECK(stub_window_reads == 1);
+	check_quiet();
+}
+
+/* The generation of the start is odd while an attempt reads and even after every return. */
+static void
+test_init_generation(void)
+{
+	/* The window books are read after the generation opens, and the memory after the barrier. */
+	reset(200000);
+	CHECK(vm_commit_init_generation() == 0);
+	CHECK(vm_commit_init() == 0);
+	CHECK(vm_commit_init_generation() == 2);
+	CHECK(stub_window_reads == 1);
+	CHECK(stub_barriers == 1);
+
+	/* The window books are read before the memory, so that a table in both is counted twice rather than in neither. */
+	reset(200000);
+	stub_memstat_hook = hook_window_read_before_memory;
+	window_reads_at_memory = 99;
+	CHECK(vm_commit_init() == 0);
+	CHECK(window_reads_at_memory == 1);
+
+	/* The generation is odd while the window books are read. */
+	reset(200000);
+	stub_window_hook = hook_generation_odd;
+	generation_seen = 0;
+	CHECK(vm_commit_init() == 0);
+	CHECK(generation_seen == 1);
+
+	/* A second start that is refused closes the generation too. */
+	CHECK(vm_commit_init() == EBUSY);
+	CHECK(vm_commit_init_generation() == 4);
+	CHECK((vm_commit_init_generation() & 1U) == 0U);
+
+	/* A start that fails for lack of memory closes it, and keeps no window tables. */
+	reset(0);
+	stub_window_total = 11;
+	CHECK(vm_commit_init() == ENOMEM);
+	CHECK((vm_commit_init_generation() & 1U) == 0U);
+	CHECK(vm_commit_init_generation() == 2);
+	CHECK(commit_window_tables_base == 0);
+	CHECK(!vm_commit_initialized());
+
+	/* A start that sees a swap that does not match closes it and keeps none either. */
+	reset(200000);
+	commit_swap_seeded = 1;
+	commit_stats.swap_pages = 5;
+	stub_have_swap = 1;
+	stub_swap_total = 9;
+	stub_window_total = 13;
+	CHECK(vm_commit_init() == EAGAIN);
+	CHECK((vm_commit_init_generation() & 1U) == 0U);
+	CHECK(commit_window_tables_base == 0);
+
+	/* A retry after a failure keeps the tables of the attempt that succeeds, not the first. */
+	reset(0);
+	stub_window_total = 3;
+	CHECK(vm_commit_init() == ENOMEM);
+	stub_memory.physical_free = 200000ULL * PAGE_BYTES;
+	stub_window_total = 8;
+	CHECK(vm_commit_init() == 0);
+	CHECK(commit_window_tables_base == 8);
+	CHECK(vm_commit_init_generation() == 4);
+
+	/* An attempt that begins while the generation is odd stops the kernel in a verify build. */
+	reset(200000);
+	commit_init_generation = 1;
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	EXPECT_FATAL((void)vm_commit_init(), "overlap");
+#else
+	CHECK(vm_commit_init() == 0);
+#endif
+	check_quiet();
+}
+
+/* The pin that counts whatever the limits say tells whether it went over, and the excess is noted. */
+static void
+test_pin_unchecked(void)
+{
+	struct vm_commit_stats stats;
+
+	/* Before the books start nothing is over and nothing is forced. */
+	reset(200000);
+	CHECK(vm_commit_pin_unchecked(VM_COMMIT_PIN_HALFIX, 5) == 0);
+	CHECK(commit_pinned.kind[VM_PINNED_HALFIX] == 5);
+
+	/* After the start a pin within the limit is not over, and one past it is, and both are counted. */
+	CHECK(vm_commit_init() == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(vm_commit_pin_unchecked(VM_COMMIT_PIN_HALFIX, 7) == 0);
+	CHECK(commit_pinned.kind[VM_PINNED_HALFIX] == 12);
+
+	/* The kernel's own limit is asked, not an ordinary user's: one page below it is not over. */
+	CHECK(vm_commit_pin_unchecked(VM_COMMIT_PIN_HALFIX, (size_t)stats.pinned_limit_pages - 13U) == 0);
+	CHECK(commit_pinned.kind[VM_PINNED_HALFIX] == stats.pinned_limit_pages - 1U);
+
+	/* Two pages more go past it, and are counted all the same. */
+	CHECK(vm_commit_pin_unchecked(VM_COMMIT_PIN_HALFIX, 2) == 1);
+	CHECK(commit_pinned.kind[VM_PINNED_HALFIX] == stats.pinned_limit_pages + 1U);
+
+	/* The pin alone refuses nothing and notes nothing: the caller notes what it keeps. */
+	vm_commit_get_stats(&stats);
+	CHECK(stats.forced_after_init == 0);
+	CHECK(stats.user_refused == 0);
+	vm_commit_forced_note();
+	vm_commit_get_stats(&stats);
+	CHECK(stats.forced_after_init == 1);
+
+	/* An empty pin counts nothing and is not over. */
+	CHECK(vm_commit_pin_unchecked(VM_COMMIT_PIN_HALFIX, 0) == 0);
+
+	/* A kind that does not exist stops the kernel. */
+	EXPECT_FATAL((void)vm_commit_pin_unchecked((enum vm_commit_pin_kind)VM_COMMIT_PIN_KIND_COUNT, 1), "pin kind");
+	check_quiet();
+}
+
 /* The frame floor follows what the books publish and is never cached. */
 static void
 test_frame_floor(void)
@@ -1179,6 +1408,9 @@ main(void)
 	test_resize_swap_small();
 	test_stall();
 	test_audit();
+	test_window_books();
+	test_init_generation();
+	test_pin_unchecked();
 	test_frame_floor();
 	test_random_run();
 
