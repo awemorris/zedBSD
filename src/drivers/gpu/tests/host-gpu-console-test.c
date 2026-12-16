@@ -543,6 +543,30 @@ test_scenes(void)
 	check("a return is due", (long)drv_gpu_console_due(&state, 100U + 2000U, 2000U), 0);
 }
 
+/* Which devices the walk asks. */
+static void
+test_askable(void)
+{
+	struct gpu_console_answer answers[1];
+	unsigned chosen;
+
+	/* A device that is there and not being reset is asked, the GPU's failure being no reason not to. */
+	check("askable", drv_gpu_console_askable(1U, 0U), 1);
+	check("withdrawn is not askable", drv_gpu_console_askable(0U, 0U), 0);
+	check("being reset is not askable", drv_gpu_console_askable(1U, 1U), 0);
+	check("withdrawn and being reset is not askable", drv_gpu_console_askable(0U, 1U), 0);
+
+	/* A failed device's display answers for itself: the console comes back on it. */
+	answer(&answers[0], 0U, 1U, 0);
+	check("a failed device that shows the boot screen brings the console back",
+	      drv_gpu_console_verdict(answers, 1U, &boot_screen, &chosen), GPU_CONSOLE_RESTART);
+
+	/* A device not asked is answered busy, which keeps the console off. */
+	answer(&answers[0], 0U, 1U, EBUSY);
+	check("a device not asked keeps the console off",
+	      drv_gpu_console_verdict(answers, 1U, &boot_screen, &chosen), GPU_CONSOLE_STAY_BUSY);
+}
+
 int
 main(void)
 {
@@ -551,6 +575,7 @@ main(void)
 	test_flip();
 	test_due();
 	test_verdict();
+	test_askable();
 	test_answer();
 	test_within();
 	test_returned_log();

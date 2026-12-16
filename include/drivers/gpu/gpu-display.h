@@ -139,6 +139,12 @@ struct drv_gpu_display_ops {
 	 * with its console mutex held, when no display lease is held in the
 	 * system and the text console is off the display; the device is kept
 	 * from being removed, and none of the core's other locks is held.
+	 * The core asks a device the GPU has failed on (drv_gpu_report_error())
+	 * as well, since its display often runs apart from the GPU: the driver
+	 * answers from the display's own state and does not wait for the GPU,
+	 * and EBUSY when the failure stopped the display too.  A device being
+	 * withdrawn or reset is not asked and counts as busy; the core asks
+	 * again when a reset succeeds.
 	 * Returns 0 with the screen the device scans out now in surface (the
 	 * processor address it decodes, the boot's pixel format and pitch, the
 	 * visible size; the core compares all of these with the boot screen,
