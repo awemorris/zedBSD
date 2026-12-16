@@ -74,6 +74,13 @@
 #define EPROTOTYPE 79
 #define ESOCKTNOSUPPORT 80
 #define ETIME 81
+
+/*
+ * The host at the far end is down.  The name is not in POSIX; BSD and Linux
+ * both carry it, and some programs list it among the connection failures
+ * they report.  This system does not return it today.
+ */
+#define EHOSTDOWN 82
 #define EADDRINUSE 36
 #define EADDRNOTAVAIL 37
 #define EISCONN 38
