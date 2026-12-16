@@ -837,6 +837,163 @@ static const char *const k2_input[] = {
 	NULL
 };
 
+/* C3: an outer slot and outer registers used again and again, and an own slot whose address escapes. */
+static const char *const c3_input[] = {
+	"object $out size 16 align 4 local zero\n",
+	"object $cell size 8 align 8 local zero\n",
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 4 align 4 local \"x\"\n",
+	"  slot s1 size 8 align 8 taken \"t\"\n",
+	"  omp parallel r0 parent - blocks [b1,b3) slots [s1,s2) vregs [v4,v11) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  v1 = const.i32 3\n",
+	"  v2 = const.i32 4\n",
+	"  v3 = slotaddr s0\n",
+	"  store.i32 [v3+0], 0 align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v4 = slotaddr s0\n",
+	"  v5 = add.i32 v1, v2\n",
+	"  store.i32 [v4+0], v5 align 4\n",
+	"  v6 = slotaddr s1\n",
+	"  store.i64 [$cell+0], v6 align 8\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v7 = slotaddr s0\n",
+	"  v8 = load.i32 [v7+0] align 4\n",
+	"  v9 = add.i32 v8, v1\n",
+	"  v10 = globaladdr $out\n",
+	"  store.i32 [v10+0], v9 align 4\n",
+	"  br b3\n",
+	"b3:\n",
+	"  v11 = load.i32 [$out+0] align 4\n",
+	"  ret v11\n",
+	"}\n",
+	NULL
+};
+
+static const char *const c3_child_lines[] = {
+	"func $main.region0 local (i64 v1, i32 v2) -> void {\n",
+	"  slot s0 size 8 align 8 taken \"t\"\n",
+	"b0:\n",
+	"  v10 = load.i64 [v1+0] align 8\n",
+	"  v11 = load.i32 [v1+8] align 4\n",
+	"  v12 = load.i32 [v1+12] align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v3 = copy.i64 v10\n",
+	"  v4 = add.i32 v11, v12\n",
+	"  store.i32 [v3+0], v4 align 4\n",
+	"  v5 = slotaddr s0\n",
+	"  store.i64 [$cell+0], v5 align 8\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v6 = copy.i64 v10\n",
+	"  v7 = load.i32 [v6+0] align 4\n",
+	"  v8 = add.i32 v7, v11\n",
+	"  v9 = globaladdr $out\n",
+	"  store.i32 [v9+0], v8 align 4\n",
+	"  br b3\n",
+	"b3:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+/* S1: a switch in the region, whose blocks move by one. */
+static const char *const s1_input[] = {
+	"object $out size 16 align 4 local zero\n",
+	"declare func $__zomp_thread_num\n",
+	"func $main global () -> i32 {\n",
+	"  omp parallel r0 parent - blocks [b2,b6) slots [s0,s0) vregs [v1,v7) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v1 = call.i32 $__zomp_thread_num()\n",
+	"  v2 = and.i32 v1, 1\n",
+	"  v3 = sext.i64.i32 v1\n",
+	"  v4 = shl.i64 v3, 2\n",
+	"  v5 = globaladdr $out\n",
+	"  v6 = add.i64 v5, v4\n",
+	"  switch.i32 v2 [0: b3, 1: b4] default b5\n",
+	"b3:\n",
+	"  store.i32 [v6+0], 10 align 4\n",
+	"  br b5\n",
+	"b4:\n",
+	"  store.i32 [v6+0], 20 align 4\n",
+	"  br b5\n",
+	"b5:\n",
+	"  br b6\n",
+	"b6:\n",
+	"  v7 = load.i32 [$out+0] align 4\n",
+	"  v8 = load.i32 [$out+4] align 4\n",
+	"  v9 = load.i32 [$out+8] align 4\n",
+	"  v10 = load.i32 [$out+12] align 4\n",
+	"  v11 = add.i32 v7, v8\n",
+	"  v12 = add.i32 v11, v9\n",
+	"  v13 = add.i32 v12, v10\n",
+	"  ret v13\n",
+	"}\n",
+	NULL
+};
+
+static const char *const s1_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v14 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v14, i64 0, i32 0, i32 0)\n",
+	"  br b6\n",
+	"b3:\n",
+	"  unreachable\n",
+	"b4:\n",
+	"  unreachable\n",
+	"b5:\n",
+	"  unreachable\n",
+	"b6:\n",
+	"  v7 = load.i32 [$out+0] align 4\n",
+	"  v8 = load.i32 [$out+4] align 4\n",
+	"  v9 = load.i32 [$out+8] align 4\n",
+	"  v10 = load.i32 [$out+12] align 4\n",
+	"  v11 = add.i32 v7, v8\n",
+	"  v12 = add.i32 v11, v9\n",
+	"  v13 = add.i32 v12, v10\n",
+	"  ret v13\n",
+	"}\n",
+	NULL
+};
+
+static const char *const s1_child_lines[] = {
+	"func $main.region0 local (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v3 = copy.i32 v2\n",
+	"  v4 = and.i32 v3, 1\n",
+	"  v5 = sext.i64.i32 v3\n",
+	"  v6 = shl.i64 v5, 2\n",
+	"  v7 = globaladdr $out\n",
+	"  v8 = add.i64 v7, v6\n",
+	"  switch.i32 v4 [0: b2, 1: b3] default b4\n",
+	"b2:\n",
+	"  store.i32 [v8+0], 10 align 4\n",
+	"  br b4\n",
+	"b3:\n",
+	"  store.i32 [v8+0], 20 align 4\n",
+	"  br b4\n",
+	"b4:\n",
+	"  br b5\n",
+	"b5:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
 /* Static functions. */
 static void join_lines(char *out, size_t size, const char *const *lines);
 static void strip_regions(char *out, size_t size, const char *in);
@@ -1374,6 +1531,9 @@ main(void)
 	static const struct expected_run g1_one = { 0, "AB" };
 	static const struct expected_run g1_team4 = { 0, "AAAABBBB" };
 	static const struct expected_run seven = { 7, "" };
+	static const struct expected_run c3_run = { 10, "" };
+	static const struct expected_run s1_one = { 10, "" };
+	static const struct expected_run s1_team4 = { 60, "" };
 	struct fixture f;
 	struct fixture g;
 	struct om_outline_report report;
@@ -1431,6 +1591,7 @@ main(void)
 	CHECK_I64(region->if_value.kind, IR_OPD_NONE);
 	CHECK_U64(region->flags, 0x300);
 	CHECK_U64(region->copies.count, 0);
+	CHECK_U64(region->copies.item_size, sizeof(struct ir_omp_copy));
 	CHECK(b.block != NULL);
 	CHECK_U64(b.block->index, 1);
 	inst = ir_block_terminator(ir_block_at(func, 0));
@@ -1536,6 +1697,40 @@ main(void)
 	}
 
 	ir_emit_ret(&b, ir_opd_imm(0));
+	expect_verified(&f);
+	fixture_close(&f);
+
+	/*
+	 * Case A2b.  Expected by hand: a region begun while another is open
+	 * is inside the innermost open one: the third (index 2) is inside the
+	 * second, a fourth begun after the third ended is inside the second
+	 * again, and one begun after the second ended is inside the first.
+	 */
+	fixture_open_empty(&f, &zc_target_x86_64);
+	func = ir_func_new(&f.module, ir_symbol_get(&f.module, "f", IR_SYM_FUNCTION), IR_I32, NULL, 0);
+	ir_builder_init(&b, &f.module, func);
+	ir_builder_set_block(&b, ir_block_new(func));
+	memset(&o, 0, sizeof(o));
+	om_region_begin(&b, IR_OMP_PARALLEL, &o);
+	om_region_begin(&b, IR_OMP_PARALLEL, &o);
+	om_region_begin(&b, IR_OMP_PARALLEL, &o);
+	om_region_end(&b, 2);
+	om_region_begin(&b, IR_OMP_PARALLEL, &o);
+	om_region_end(&b, 3);
+	om_region_end(&b, 1);
+	om_region_begin(&b, IR_OMP_PARALLEL, &o);
+	om_region_end(&b, 4);
+	om_region_end(&b, 0);
+	ir_emit_ret(&b, ir_opd_imm(0));
+	CHECK_U64(func->omp_regions.count, 5);
+	region = zc_vec_at(&func->omp_regions, 1);
+	CHECK_U64(region->parent, 0);
+	region = zc_vec_at(&func->omp_regions, 2);
+	CHECK_U64(region->parent, 1);
+	region = zc_vec_at(&func->omp_regions, 3);
+	CHECK_U64(region->parent, 1);
+	region = zc_vec_at(&func->omp_regions, 4);
+	CHECK_U64(region->parent, 0);
 	expect_verified(&f);
 	fixture_close(&f);
 
@@ -1946,6 +2141,51 @@ main(void)
 	}
 
 	fixture_close(&f);
+
+	/*
+	 * Case C3.  Expected by hand: the outer slot s0 and the registers v1
+	 * and v2 are each one field though used again, in the order of first
+	 * use (s0 at offset 0, v1 at 8, v2 at 12; 16 bytes aligned to 8); the
+	 * own slot whose address is stored keeps its address_taken.  The region
+	 * stores 3 + 4 = 7 in x, reads it and adds 3: every thread writes 10.
+	 */
+	join_lines(text, sizeof(text), c3_input);
+	if (fixture_open(&f, &zc_target_x86_64, text)) {
+		om_outline_report_init(&report);
+		if (fixture_outline(&f, &report)) {
+			expect_func(&f, "main.region0", c3_child_lines);
+			CHECK_U64(report.regions.count, 1);
+			if (report.regions.count == 1) {
+				entry = zc_vec_at(&report.regions, 0);
+				CHECK_U64(entry->fields.count, 3);
+			}
+
+			expect_field(&report, 0, 0, "x", 0, 1, 0);
+			expect_field(&report, 0, 1, NULL, 1, 0, IR_NONE);
+			expect_field(&report, 0, 2, NULL, 2, 0, IR_NONE);
+		}
+
+		om_outline_report_free(&report);
+	}
+
+	fixture_close(&f);
+	run_three(c3_input, &c3_run, &c3_run, &c3_run);
+
+	/*
+	 * Case S1.  Expected by hand: the switch's cases and default move
+	 * with the blocks (the region starts at block 2, so the numbers drop
+	 * by one and the exit is block 5 of the child); an even thread writes
+	 * 10 and an odd thread 20, so one thread gives 10 and four threads
+	 * give 10 + 20 + 10 + 20 = 60.
+	 */
+	join_lines(text, sizeof(text), s1_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		expect_func(&f, "main", s1_parent_lines);
+		expect_func(&f, "main.region0", s1_child_lines);
+	}
+
+	fixture_close(&f);
+	run_three(s1_input, &s1_one, &s1_one, &s1_team4);
 
 	/* Counts the cases that are not written yet. */
 	CHECK_TODO();
