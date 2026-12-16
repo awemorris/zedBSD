@@ -169,6 +169,9 @@ struct sdwmodel {
 	unsigned mgr_bank;
 	int bank_no_switch;
 	unsigned bank_switches;
+
+	/* Bits ORed into the manager's peripheral status, to show a value a peripheral cannot. */
+	uint32_t status_or;
 };
 
 /*

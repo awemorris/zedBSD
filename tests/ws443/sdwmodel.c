@@ -374,7 +374,7 @@ slave_status(
 			continue;
 		value |= (uint32_t)(model->peripheral[slot].alert ? 2U : 1U) << (2U * number);
 	}
-	return value;
+	return value | model->status_or;
 }
 
 /*

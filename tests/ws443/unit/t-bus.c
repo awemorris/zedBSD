@@ -1237,6 +1237,25 @@ test_service_changes(void)
 	CHECK_EQ_INT(sdw_bus_service(&bus, &changes), 0);
 	CHECK_EQ_U32(changes.detached, 0);
 
+	/*
+	 * The reserved value of the status field says nothing: the numbered
+	 * peripheral stays as it was, and an unseen one is not taken as there.
+	 */
+	model.peripheral[0].present = 1;
+	CHECK_EQ_INT(sdw_bus_service(&bus, &changes), 0);
+	CHECK_EQ_INT(bus.dev[1].state, SDW_DEV_NUMBERED);
+	bus.dev[1].state = SDW_DEV_INITIALIZED;
+	model.status_or = 2U << 2;
+	CHECK_EQ_INT(sdw_bus_service(&bus, &changes), 0);
+	CHECK_EQ_INT(bus.dev[1].state, SDW_DEV_INITIALIZED);
+	CHECK_EQ_U32(changes.alert, 0);
+	CHECK_EQ_U32(changes.attached, 0);
+	model.status_or = 3U << 6;
+	CHECK_EQ_INT(sdw_bus_service(&bus, &changes), 0);
+	CHECK_EQ_INT(bus.dev[3].state, SDW_DEV_ABSENT);
+	CHECK_EQ_U32(changes.attached, 0);
+	model.status_or = 0;
+
 	/* The causes the manager raised are cleared by the pass. */
 	sdwmodel_raise(&model, 0x00001000U);
 	sdwmodel_raise_slave(&model, 0, 0x00000001U);
