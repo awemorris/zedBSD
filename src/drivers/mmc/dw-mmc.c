@@ -36,6 +36,7 @@
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/lock.h>
+#include <drivers/kapi/slow-report.h>
 #include <drivers/kapi/cpu.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
@@ -337,6 +338,15 @@ enum dw_mmc_bus_step {
 #define DW_MMC_READY_WAIT_US		1000000ULL
 #define DW_MMC_READY_RETRY_US		10000ULL
 
+/*
+ * How long a request to the disk takes before it is reported, and how
+ * seldom such reports are written, in milliseconds.  A card that is slow
+ * for a while makes every request slow; a report of each would fill the
+ * log, and the counters carried in each report say how many there were.
+ */
+#define DW_MMC_SLOW_REQUEST_MS		1000ULL
+#define DW_MMC_SLOW_REPORT_MS		10000ULL
+
 /* The capacity above which a version 2 card is an SDXC card. */
 #define DW_MMC_SDHC_MAX_BLOCKS		(32ULL * 1024ULL * 1024ULL * 2ULL)
 
@@ -445,6 +455,33 @@ struct dw_mmc_unit {
 	/* Failed tries and runs that moved only a block at a time, since the attach, for the log. */
 	uint64_t errors;
 	uint64_t split_runs;
+
+	/*
+	 * What the requests took, since the attach, for the slow request
+	 * report.  The disk is polled by the thread that asks, so the time
+	 * of a request is that thread's time.  Under the lock once the disk
+	 * is published.
+	 *
+	 * The requests served and the ones that took DW_MMC_SLOW_REQUEST_MS
+	 * or longer, the longest request, the commands that moved a run
+	 * (every try counted), and how often and how long the card was asked
+	 * for its status until it was ready, in total and the longest wait.
+	 */
+	uint64_t requests;
+	uint64_t slow_requests;
+	uint64_t request_max_ms;
+	uint64_t run_tries;
+	uint64_t card_waits;
+	uint64_t card_wait_total_us;
+	uint64_t card_wait_max_us;
+
+	/* The state of the request being served: its card wait and where the try counters stood. */
+	uint64_t request_wait_us;
+	uint64_t request_tries_before;
+	uint64_t request_errors_before;
+
+	/* When the last slow request was reported. */
+	struct slow_report_gate slow_gate;
 };
 
 /*
@@ -487,6 +524,8 @@ static int configure_bus(struct dw_mmc_unit *unit);
 static int read_scr(struct dw_mmc_unit *unit, uint32_t *specification, uint32_t *bus_widths);
 static int switch_high_speed(struct dw_mmc_unit *unit, int *switched);
 static int wait_card_ready(struct dw_mmc_unit *unit);
+static void note_card_wait(struct dw_mmc_unit *unit, uint64_t begin);
+static void report_slow_request(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint64_t begin);
 static int transfer_run(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_recovering(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_tries(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
@@ -2058,6 +2097,9 @@ wait_card_ready(
 {
 	struct dw_mmc_command command;
 	uint64_t deadline;
+	uint64_t begin;
+	uint64_t frequency;
+	bool counted;
 	int passed;
 	int error;
 
@@ -2066,13 +2108,16 @@ wait_card_ready(
 	if (error != 0)
 		return error;
 
+	/* Notes when the wait began, for the time the card kept the thread. */
+	counted = kern_rtc_read_counter(&begin, &frequency);
+
 	/* Repeats the status query until the card is ready for data. */
 	for (;;) {
 		/* Asks the card for its status. */
 		prepare_command(&command, SD_SEND_STATUS, unit->card.rca << 16, DW_MMC_RESPONSE_SHORT);
 		error = send_command(unit, &command);
 		if (error != 0)
-			return error;
+			break;
 
 		/* A card ready for data has finished the last command's work. */
 		if ((command.response[0] & SD_CARD_READY_FOR_DATA) != 0)
@@ -2080,12 +2125,52 @@ wait_card_ready(
 
 		/* A card that stays busy is given up on. */
 		passed = deadline_passed(deadline);
-		if (passed)
-			return ETIMEDOUT;
+		if (passed) {
+			error = ETIMEDOUT;
+			break;
+		}
 	}
+
+	/* Adds the wait, however it ended, to what the card has kept the thread. */
+	if (counted)
+		note_card_wait(unit, begin);
+
+	/* Reports why the card is not ready. */
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the card is ready for the next command. */
 	return 0;
+}
+
+/*
+ * Adds a wait for the card's status, begun at the counter reading given,
+ * to the unit's totals and to the request in progress.
+ */
+static void
+note_card_wait(
+	struct dw_mmc_unit *unit,
+	uint64_t begin)
+{
+	uint64_t frequency;
+	uint64_t now;
+	uint64_t waited;
+	bool counted;
+
+	/* A counter that cannot be read leaves the totals as they are. */
+	counted = kern_rtc_read_counter(&now, &frequency);
+	if (!counted)
+		return;
+
+	/* The wait in microseconds, added to the request's and the unit's. */
+	waited = slow_report_elapsed(begin, now, frequency, SLOW_REPORT_PER_SECOND_US);
+	unit->card_waits++;
+	unit->card_wait_total_us += waited;
+	unit->request_wait_us += waited;
+
+	/* Keeps the longest wait. */
+	if (waited > unit->card_wait_max_us)
+		unit->card_wait_max_us = waited;
 }
 
 /*
@@ -2104,6 +2189,9 @@ transfer_run(
 	uint64_t address;
 	uint32_t index;
 	int error;
+
+	/* Counts the command that moves the run, whatever its try. */
+	unit->run_tries++;
 
 	/* A high-capacity card is addressed by block, an older card by byte. */
 	address = block;
@@ -2690,7 +2778,10 @@ disk_submit(
 	uint8_t *data;
 	uint32_t done;
 	uint32_t run;
+	uint64_t begin;
+	uint64_t frequency;
 	size_t transferred;
+	bool counted;
 	int write;
 	int error;
 
@@ -2708,8 +2799,16 @@ disk_submit(
 		/* Discards and the rest are not served. */
 		error = EOPNOTSUPP;
 	} else {
+		/* Notes when the request came, for how long the thread spent on it. */
+		counted = kern_rtc_read_counter(&begin, &frequency);
+
 		/* Moves every block of the request, stopping at the first failure. */
 		mutex_lock(&unit->lock);
+
+		/* Starts the request's own counts from what the unit has counted so far. */
+		unit->request_wait_us = 0;
+		unit->request_tries_before = unit->run_tries;
+		unit->request_errors_before = unit->errors;
 
 		/* A card marked failed is not tried again. */
 		if (unit->failed)
@@ -2737,6 +2836,10 @@ disk_submit(
 							data + (size_t)done * DW_MMC_BLOCK_BYTES);
 		}
 
+		/* Counts the request, and reports it when it kept the thread long. */
+		if (counted)
+			report_slow_request(unit, write, bio->b_mapped_block, bio->b_block_count, begin);
+
 		mutex_unlock(&unit->lock);
 	}
 
@@ -2748,6 +2851,75 @@ disk_submit(
 
 	/* Succeeded: the request was completed, with its own error if any. */
 	return 0;
+}
+
+/*
+ * Counts a request that has been served and writes a line when it took
+ * DW_MMC_SLOW_REQUEST_MS or longer, at most once in DW_MMC_SLOW_REPORT_MS.
+ * The caller holds the unit's lock; begin is the counter reading when the
+ * request came.
+ *
+ * The line says how long the request took, how much of that the card kept
+ * the thread asking for its status, and how many commands and failed tries
+ * it needed, with the totals since the attach, so that a card that is slow
+ * can be told from a driver that retries.
+ */
+static void
+report_slow_request(
+	struct dw_mmc_unit *unit,
+	int write,
+	uint64_t block,
+	uint32_t count,
+	uint64_t begin)
+{
+	uint64_t frequency;
+	uint64_t now;
+	uint64_t elapsed;
+	uint64_t now_ms;
+	bool counted;
+	int slow;
+	int admitted;
+
+	/* A counter that cannot be read leaves the request uncounted. */
+	counted = kern_rtc_read_counter(&now, &frequency);
+	if (!counted)
+		return;
+
+	/* Counts the request and keeps the longest. */
+	elapsed = slow_report_elapsed(begin, now, frequency, SLOW_REPORT_PER_SECOND_MS);
+	unit->requests++;
+	if (elapsed > unit->request_max_ms)
+		unit->request_max_ms = elapsed;
+
+	/* A request that was quick needs no line. */
+	slow = slow_report_reached(elapsed, DW_MMC_SLOW_REQUEST_MS);
+	if (!slow)
+		return;
+	unit->slow_requests++;
+
+	/* A line was written lately: the counts carry the rest. */
+	now_ms = slow_report_elapsed(0, now, frequency, SLOW_REPORT_PER_SECOND_MS);
+	admitted = slow_report_gate_admit(&unit->slow_gate, now_ms, DW_MMC_SLOW_REPORT_MS);
+	if (!admitted)
+		return;
+
+	/* Says what the request was, where its time went, and how the unit has fared. */
+	kern_logf("dw-mmc: a slow request: %s of %u blocks at %llu took %llu ms (card busy %llu ms, "
+		  "commands %llu, failed tries %llu); since the attach %llu requests, %llu slow, longest %llu ms, "
+		  "card waits %llu, %llu ms in all, longest %llu ms\n",
+		  write ? "write" : "read",
+		  count,
+		  (unsigned long long)block,
+		  (unsigned long long)elapsed,
+		  (unsigned long long)(unit->request_wait_us / 1000ULL),
+		  (unsigned long long)(unit->run_tries - unit->request_tries_before),
+		  (unsigned long long)(unit->errors - unit->request_errors_before),
+		  (unsigned long long)unit->requests,
+		  (unsigned long long)unit->slow_requests,
+		  (unsigned long long)unit->request_max_ms,
+		  (unsigned long long)unit->card_waits,
+		  (unsigned long long)(unit->card_wait_total_us / 1000ULL),
+		  (unsigned long long)(unit->card_wait_max_us / 1000ULL));
 }
 
 /* Answers a control request to the card's disk; the card has none. */

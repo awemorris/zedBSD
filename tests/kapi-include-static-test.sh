@@ -41,7 +41,7 @@ graphics-backend.h graphics-device.h handle.h input-capability.h
 input-device.h input-keymap.h input-queue.h io-stats.h irq.h kcrt.h klog.h
 kmem.h lock.h net/net-device.h net/packet-buf.h net/wlan-link.h net/wlan.h
 page.h panic.h partition.h platform.h pmem.h poll.h random.h sched-priority.h
-sha256.h sleep.h sysctl.h system-event.h text-display.h thermal.h thread.h
+sha256.h sleep.h slow-report.h sysctl.h system-event.h text-display.h thermal.h thread.h
 tty.h types.h uaccess.h vfs.h vm-device.h waitq.h
 "
 

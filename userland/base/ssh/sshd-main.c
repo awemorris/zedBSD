@@ -630,6 +630,8 @@ main_accept(
 	/* The MaxStartups pipe of the new monitor. */
 	status = pipe(started);
 	if (status != 0) {
+		/* The connection is dropped; the log says why, as for a failed fork. */
+		syslog(LOG_NOTICE, "cannot start a monitor for %.63s: pipe failed: %s", peer, strerror(errno));
 		(void)close(client);
 		return;
 	}
