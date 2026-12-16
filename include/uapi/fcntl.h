@@ -88,6 +88,12 @@ struct flock_record {
 #define O_NOFOLLOW  0x40000
 #define O_CLOFORK   0x80000
 /*
+ * Sends SIGIO to the owner named by F_SETOWN when the file becomes ready.
+ * It is not POSIX; BSD gives it this value.  It is set with fcntl(F_SETFL) or
+ * FIOASYNC, not at open, which ignores it.
+ */
+#define O_ASYNC     0x0040
+/*
  * A block device opened with O_DIRECT moves data between the caller's buffer
  * and the device without the buffer cache.  Offsets and lengths are whole
  * logical blocks; any other file refuses the flag.

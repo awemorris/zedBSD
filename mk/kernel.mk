@@ -51,6 +51,7 @@ KERN_SOURCES := \
 	src/kern/block/readahead.c \
 	src/kern/block/writeback.c \
 	src/kern/vfs/poll.c \
+	src/kern/vfs/file-async.c \
 	src/kern/proc/usync.c \
 	src/kern/block/disk.c \
 	src/kern/dev/device-io.c \

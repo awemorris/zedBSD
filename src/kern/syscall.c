@@ -40,6 +40,7 @@
 #include "kern/resource-limit.h"
 #include "kern/pipe.h"
 #include "kern/poll.h"
+#include "kern/file-async.h"
 #include "kern/page.h"
 #include "kern/sched.h"
 #include "kern/signal.h"
@@ -580,6 +581,7 @@ syscall_init(
 	void)
 {
 	poll_init();
+	file_async_init();
 	usync_init();
 	sysv_ipc_init();
 	(void)mutex_init(&user_atomic_lock, LOCK_RANK_USER_ATOMIC,
@@ -2905,7 +2907,7 @@ sys_open_call(
 	/* Opens the file with the caller's credentials and mask applied. */
 	if (error == 0)
 		error = file_openat_cred(context, credential, path,
-		    flags & ~(O_CLOEXEC | O_CLOFORK),
+		    flags & ~(O_CLOEXEC | O_CLOFORK | O_ASYNC),
 		    (mode & 07777U) & ~process->umask,
 		    &file);
 
@@ -4320,6 +4322,7 @@ sys_ioctl_call(
 {
 	struct process *process;
 	struct file *file;
+	int asynchronous;
 	int nonblocking;
 	int error;
 
@@ -4343,6 +4346,17 @@ sys_ioctl_call(
 		if (error == 0)
 			file_status_flags_update(file, O_NONBLOCK,
 			    nonblocking != 0 ? O_NONBLOCK : 0);
+		(void)file_close(file);
+		if (error != 0)
+			return -error;
+		return 0;
+	}
+
+	/* Asynchronous notification belongs to the file description, and needs a file that can be followed. */
+	if (args[1] == FIOASYNC) {
+		error = copyin(args[2], &asynchronous, sizeof(asynchronous));
+		if (error == 0)
+			error = file_async_set(file, asynchronous != 0);
 		(void)file_close(file);
 		if (error != 0)
 			return -error;
@@ -9001,6 +9015,7 @@ sys_fcntl_call(
 	unsigned flags;
 	unsigned dup_flags;
 	unsigned descriptor_flags;
+	uint64_t generation;
 	int owner;
 	int result;
 	int error;
@@ -9091,6 +9106,19 @@ sys_fcntl_call(
 			(void)file_close(file);
 			return -EINVAL;
 		}
+
+		/*
+		 * O_ASYNC turns asynchronous notification on or off.  A file
+		 * that cannot be followed keeps the flag clear, which
+		 * F_GETFL shows, and F_SETFL does not fail for it.
+		 */
+		if (((int)args[2] & O_ASYNC) != (file_status_flags_get(file) & O_ASYNC)) {
+			error = file_async_set(file, ((int)args[2] & O_ASYNC) != 0);
+			if (error != 0 && error != ENOTTY) {
+				(void)file_close(file);
+				return -error;
+			}
+		}
 		file_status_flags_update(file, O_APPEND | O_NONBLOCK | O_DIRECT,
 		    (int)args[2]);
 		(void)file_close(file);
@@ -9113,6 +9141,7 @@ sys_fcntl_call(
 		owner = (int)args[2];
 		if (owner == INT_MIN)
 			return -EINVAL;
+		generation = 0;
 		if (owner > 0) {
 			target = process_find_ref((pid_t)owner);
 			if (target == NULL)
@@ -9121,6 +9150,9 @@ sys_fcntl_call(
 				error = EPERM;
 			else
 				error = 0;
+
+			/* Keeps which process it is, since its number can be given to another later. */
+			generation = target->generation;
 			process_release(target);
 			if (error != 0)
 				return -error;
@@ -9134,9 +9166,11 @@ sys_fcntl_call(
 		if (error != 0)
 			return -error;
 
-		/* Publish the validated recipient while the file identity is stable. */
-		atomic_int_store_release(&file->f_signal_owner, owner);
+		/* Publish the validated recipient, and the credential it is signaled under, while the file identity is stable. */
+		error = file_async_set_owner(file, owner, generation);
 		(void)file_close(file);
+		if (error != 0)
+			return -error;
 		return 0;
 	case F_GETLK:
 	case F_SETLK:

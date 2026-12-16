@@ -60,6 +60,7 @@ static ssize_t cdev_read_file(struct file *file, void *buffer, size_t size);
 static ssize_t cdev_write_file(struct file *file, const void *buffer, size_t size);
 static int cdev_ioctl_file(struct file *file, unsigned long request, uintptr_t argument);
 static int cdev_poll_file(struct file *file, short events, short *revents);
+static const void *cdev_async_key_file(struct file *file);
 static off_t cdev_seek_file(struct file *file, off_t offset, int whence);
 static int cdev_mmap_file(struct file *file, off_t offset, size_t bytes, uint32_t prot, struct vm_device_mapping **result);
 static int cdev_name_valid(const char *name);
@@ -71,6 +72,7 @@ const struct file_ops cdev_file_ops = {
 	.write = cdev_write_file,
 	.ioctl = cdev_ioctl_file,
 	.poll = cdev_poll_file,
+	.async_key = cdev_async_key_file,
 	.seek = cdev_seek_file,
 	.mmap = cdev_mmap_file,
 };
@@ -893,6 +895,28 @@ cdev_write_file(
 
 	/* Reports the device's result. */
 	return result;
+}
+
+/* Asks a device which object its readiness follows, none if it cannot be followed. */
+static const void *
+cdev_async_key_file(
+	struct file *file)
+{
+	const struct cdev *device;
+	const void *key;
+
+	/* A device that is gone, or one that names no object, cannot be followed. */
+	device = file_cdev(file);
+	if (device == NULL)
+		return NULL;
+	if (device->ops->async_key == NULL)
+		return NULL;
+
+	/* Asks the device. */
+	key = device->ops->async_key(file);
+
+	/* Reports the device's object. */
+	return key;
 }
 
 /* Forwards an ioctl to a device's ioctl operation. */

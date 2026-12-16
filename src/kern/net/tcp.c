@@ -3689,6 +3689,9 @@ tcp_listener_established(
 	waitq_wake_all(&listener->tcp.inet.socket.accept_waitq);
 	poll_notify();
 
+	/* Tells the owner of a listener that asked to be told of a connection to accept. */
+	socket_poll_notify(&listener->tcp.inet.socket);
+
 	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 }
 
@@ -10166,6 +10169,9 @@ tcp_connect_cancel_locked(
 	waitq_wake_all(&socket->connect_waitq);
 	waitq_wake_all(&socket->send_waitq);
 	poll_notify();
+
+	/* Tells the owner of a socket that asked to be told that the connect failed. */
+	socket_poll_notify(socket);
 }
 
 /*
@@ -16562,6 +16568,9 @@ tcp_segment_input(
 			waitq_wake_all(&endpoint->tcp.inet.socket.connect_waitq);
 			waitq_wake_all(&endpoint->tcp.inet.socket.send_waitq);
 			poll_notify();
+
+			/* Tells the owner of a socket that asked to be told that the connect succeeded. */
+			socket_poll_notify(&endpoint->tcp.inet.socket);
 			established = 1;
 		}
 

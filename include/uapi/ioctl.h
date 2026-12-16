@@ -41,6 +41,25 @@
  * kind of file.
  */
 #define FIONBIO		_IOW('f', 126, int)
+
+/*
+ * Gets the number of bytes that a read of the file could take now.  The
+ * argument points to an int that receives the count, which is cut to
+ * INT_MAX.  It is not POSIX; BSD and Linux both have it with this meaning,
+ * and the value is the one FreeBSD uses.  A regular file gives its size
+ * less the offset; a pipe, a socket or a terminal gives the bytes queued; a
+ * file that has no queue answers ENOTTY.
+ */
+#define FIONREAD	_IOR('f', 127, int)
+
+/*
+ * Sets or clears asynchronous notification on an open file description, like
+ * fcntl(F_SETFL) with O_ASYNC.  The argument points to an int: nonzero sets
+ * it.  The owner that F_SETOWN named receives SIGIO when the file becomes
+ * readable or writable.  A file that cannot be followed answers ENOTTY.  It
+ * is not POSIX; BSD gives it this value.
+ */
+#define FIOASYNC	_IOW('f', 125, int)
 #else
 
 /*

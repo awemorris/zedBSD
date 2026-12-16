@@ -21,6 +21,8 @@ struct process;
 
 struct thread;
 
+struct ucred;
+
 struct signal_info {
 	int code;
 	int error;
@@ -140,6 +142,18 @@ signal_kill(
 	struct process *sender,
 	pid_t selector,
 	int signo);
+
+/*
+ * Tells whether the holder of a credential may send a signal to a process.
+ *
+ * The test is the one kill(2) makes for a process of that credential, without
+ * the exception for SIGCONT within a session.  A missing credential and the
+ * kernel's own process permit nothing.
+ */
+int
+signal_cred_may_send(
+	const struct ucred *sender_cred,
+	struct process *target);
 
 int
 signal_pending_unblocked(

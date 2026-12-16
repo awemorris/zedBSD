@@ -133,6 +133,12 @@ struct socket_ops {
 	int (*getsockopt)(struct socket *, int, int, void *, socklen_t *);
 	int (*ioctl)(struct socket *, unsigned long, uintptr_t);
 	int (*poll)(struct socket *, short, short *);
+	/*
+	 * How many bytes are queued for reading, for FIONREAD; called with the
+	 * socket's lock held.  NULL where the protocol queues what it receives
+	 * in the socket's own receive queue, whose byte count is then used.
+	 */
+	size_t (*readable_bytes)(struct socket *);
 	void (*buffer_changed)(struct socket *, int);
 	void (*endpoint_close)(struct socket *);
 	void (*close)(struct socket *);

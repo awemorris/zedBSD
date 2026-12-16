@@ -62,6 +62,8 @@ enum lock_rank {
 	 */
 	LOCK_RANK_CONSOLE_TEXT = 137,
 	LOCK_RANK_POLL = 140,
+	/* The files that follow readiness: taken after a poll wake-up, takes no other lock. */
+	LOCK_RANK_FILE_ASYNC = 141,
 	LOCK_RANK_USYNC = 145,
 	/* Leaf: the interrupt trampoline records, taken at registration only. */
 	LOCK_RANK_IRQ_TABLE = 146,

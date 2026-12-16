@@ -86,6 +86,7 @@ static sigset_t signal_wait_claims_locked(const struct process *);
 static void signal_take_process_locked(struct process *process, int signo, struct signal_info *info);
 static void signal_discard_locked(struct process *process, sigset_t set, struct signal_timer_completion *completions, unsigned *completion_count);
 static int signal_permitted(const struct process *sender, const struct process *target, int signo);
+static int signal_cred_matches(const struct ucred *sender_cred, const struct ucred *target_cred);
 static int signal_kill_all_selects(const struct process *sender, const struct process *target);
 static int signal_handler_left(const struct thread *thread, const struct thread_signal_level *level, uintptr_t user_stack_pointer);
 static int signal_on_altstack(const struct thread *thread, uintptr_t stack_pointer);
@@ -774,6 +775,37 @@ signal_kill(
 	if (!permitted)
 		return EPERM;
 	return 0;
+}
+
+/*
+ * Tells whether the holder of a credential may send a signal to a process.
+ *
+ * A signal that has no sender process of its own, such as the one that
+ * follows a file's readiness, is sent on the credential saved when the
+ * recipient was named.  The superuser may signal any process; anyone else
+ * may signal a process whose real or saved user is the credential's real or
+ * effective user.  The kernel's own process is never a target.  A missing
+ * credential permits nothing.
+ */
+int
+signal_cred_may_send(
+	const struct ucred *sender_cred,
+	struct process *target)
+{
+	struct ucred *target_cred;
+	int permitted;
+
+	/* The kernel process is never a target, and a sender needs a credential. */
+	if (sender_cred == NULL || target == NULL || target == &process0)
+		return 0;
+
+	/* Compares the sender with the credential the target holds now. */
+	target_cred = cred_process_ref(target);
+	permitted = signal_cred_matches(sender_cred, target_cred);
+	cred_release(target_cred);
+
+	/* Reports the permission. */
+	return permitted;
 }
 
 /*
@@ -1929,6 +1961,38 @@ signal_discard_locked(
 	}
 }
 
+/*
+ * Tests whether one credential may send a signal to the holder of another:
+ * the sender is the superuser, or its real or effective user is the
+ * target's real or saved user.
+ */
+static int
+signal_cred_matches(
+	const struct ucred *sender_cred,
+	const struct ucred *target_cred)
+{
+	/* Both sides need a credential. */
+	if (sender_cred == NULL || target_cred == NULL)
+		return 0;
+
+	/* The superuser may send to anyone. */
+	if (cred_is_superuser(sender_cred))
+		return 1;
+
+	/* A matching user may send. */
+	if (sender_cred->ruid == target_cred->ruid)
+		return 1;
+	if (sender_cred->euid == target_cred->ruid)
+		return 1;
+	if (sender_cred->ruid == target_cred->suid)
+		return 1;
+	if (sender_cred->euid == target_cred->suid)
+		return 1;
+
+	/* Nothing matched. */
+	return 0;
+}
+
 /* Tests whether a process may send a signal to another. */
 static int
 signal_permitted(
@@ -1948,15 +2012,12 @@ signal_permitted(
 	sender_cred = cred_process_ref((struct process *)sender);
 	target_cred = cred_process_ref((struct process *)target);
 	permitted = 0;
-	if (sender_cred != NULL &&
-	    target_cred != NULL &&
-	    (cred_is_superuser(sender_cred) ||
-	     sender_cred->ruid == target_cred->ruid ||
-	     sender_cred->euid == target_cred->ruid ||
-	     sender_cred->ruid == target_cred->suid ||
-	     sender_cred->euid == target_cred->suid ||
-	     (signo == SIGCONT && sender->session == target->session)))
-		permitted = 1;
+	if (sender_cred != NULL && target_cred != NULL) {
+		if (signal_cred_matches(sender_cred, target_cred))
+			permitted = 1;
+		else if (signo == SIGCONT && sender->session == target->session)
+			permitted = 1;
+	}
 	cred_release(target_cred);
 	cred_release(sender_cred);
 

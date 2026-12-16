@@ -154,6 +154,7 @@ static const struct error_description error_descriptions[] = {
 	{ EPROTOTYPE, "Protocol wrong type for socket" },
 	{ ESOCKTNOSUPPORT, "Socket type not supported" },
 	{ ETIME, "Timer expired" },
+	{ EHOSTDOWN, "Host is down" },
 };
 
 /*

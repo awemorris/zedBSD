@@ -257,6 +257,15 @@ struct file_ops {
 	 */
 	void (*descriptor_closed)(struct file *, struct process *);
 
+	/*
+	 * The object whose readiness changes an O_ASYNC owner is told of: the
+	 * key the file's poll names to poll_wait_object and the readiness
+	 * changes name to poll_notify_object.  A file that cannot be followed
+	 * has none.  It may prepare the object to report changes, which a
+	 * socket does only once something watches it.
+	 */
+	const void *(*async_key)(struct file *);
+
 	/* Exec closes the file's descriptors even without FD_CLOEXEC. */
 	unsigned close_on_exec;
 };
@@ -272,11 +281,24 @@ struct file {
 	off_t f_offset;
 	atomic_uint_t f_flags;
 	/*
-	 * F_SETOWN state for asynchronous-I/O signal delivery.  The fcntl
-	 * interface validates and preserves the owner now; device and socket
-	 * O_ASYNC/SIGIO/SIGURG producers are a separate implementation step.
+	 * F_SETOWN state for asynchronous-I/O signal delivery: the process
+	 * (positive) or process group (negative) that receives SIGIO when the
+	 * file becomes ready while O_ASYNC is set.  The fcntl interface
+	 * validates and preserves it.  SIGURG for out-of-band data has no
+	 * producer yet.
 	 */
 	volatile int f_signal_owner;
+
+	/*
+	 * Which process the positive owner is (its generation), and the
+	 * credential of the caller that named the owner.  The signal that
+	 * follows readiness is sent only to a process of that generation that
+	 * the credential may signal.  They change with the owner, under the
+	 * lock of the registry in file-async.c, and the last close drops the
+	 * credential.
+	 */
+	uint64_t f_signal_generation;
+	struct ucred *f_signal_cred;
 	refcount_t f_refs;
 	struct mutex f_lock;
 	unsigned f_mount_cursor;
