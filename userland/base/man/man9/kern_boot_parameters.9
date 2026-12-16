@@ -167,9 +167,10 @@ which lowers a larger number to 3600; the parser does not refuse it.
 .TP
 .B panic.test
 One to six decimal digits, and then optionally
-.B ,fatal
+.BR ,fatal ,
+.B ,fault
 or
-.BR ,fault .
+.BR ,hal .
 A delay of 0, or above 86400, is accepted here and ignored by the panic code.
 .PP
 The checks of the three

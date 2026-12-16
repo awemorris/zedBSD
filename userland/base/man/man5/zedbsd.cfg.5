@@ -202,12 +202,18 @@ A value above 3600 is taken as 3600.
 .BI panic.test= seconds ,fatal
 .TP
 .BI panic.test= seconds ,fault
+.TP
+.BI panic.test= seconds ,hal
 Makes the kernel stop itself on purpose after that many seconds (1 to
 86400), to show what a panic does.
 .B fatal
 (the default) is a fatal condition stated by the kernel,
 .B fault
-an unresolved fault of its own code.
+an unresolved fault of its own code, and
+.B hal
+a stop that the hardware abstraction layer reports, started by calling
+.BR hal_fatal (9)
+directly.
 .TP
 .B mac0
 Read by the driver of the Zynq Ethernet controller.

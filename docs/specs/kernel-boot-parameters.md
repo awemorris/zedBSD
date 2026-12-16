@@ -583,18 +583,21 @@ at once after the report. A number above 3600 is used as 3600 and the kernel
 logs it. The wait is a count of the machine's monotonic counter, with
 interrupts off, so it does not depend on the scheduler or any timer.
 
-**`panic.test=SECONDS[,fatal|,fault]`.** Panics on purpose, that many seconds
+**`panic.test=SECONDS[,fatal|,fault|,hal]`.** Panics on purpose, that many seconds
 after the kernel has started its threads, to show on a real machine what a
 panic does. `fatal` (the default) calls `KERN_FATAL()` from a kernel thread;
 `fault` makes a kernel thread read an address no memory is mapped at, which is
-a fault of the kernel's own code. `SECONDS` is 1 to 86400. It is meant for a
+a fault of the kernel's own code; `hal` makes a kernel thread call
+`hal_fatal()` directly, which starts the stop that the HAL reports (its own
+report, the other CPUs stopped, then the panic policy) without going through
+`KERN_FATAL()`. `SECONDS` is 1 to 86400. It is meant for a
 tester, and is part of every kernel; only root can write the loader's
 configuration, so it opens nothing to others. Without the parameter nothing is
 started.
 
 The common parser checks the form of each value: `panic.action=` is exactly
 `reboot` or `halt`, `panic.wait=` is one to six decimal digits, and
-`panic.test=` is one to six decimal digits and optionally `,fatal` or `,fault`.
+`panic.test=` is one to six decimal digits and optionally `,fatal`, `,fault` or `,hal`.
 A value of another form, or a name given twice, is a parse error as for every
 known name (section 1) and stops the boot. The ranges are not the parser's:
 the panic code checks them, and a number out of range does not stop the boot.
@@ -796,6 +799,7 @@ panic.action=halt panic.test=20,fault
 
 `panic.test=60` starts a fatal fault after 60 s, then the wait and the reset;
 `panic.test=30,fault` a fault of the kernel's own code after 30 s;
+`panic.test=30,hal` a stop reported by the HAL after 30 s;
 `panic.wait=3 panic.test=20` a shorter wait; the last line adds the register
 dump with the machine left stopped. In a file each of these parameters is its
 own line.
