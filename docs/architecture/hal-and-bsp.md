@@ -413,8 +413,15 @@ and the margin 11248. The design keeps at least 4096 bytes spare. A change that
 makes the print path or the panic path deeper is measured again with the same
 steps, and if the margin falls below 4096 bytes the two stacks are enlarged to
 32 KiB (`src/hal/x86_64/descriptor.c`, three constants) before the change goes in.
-The machine-check path runs the same chain as the NMI path from a handler that is
-about as deep.
+The machine-check path on IST3 was measured the same way, with the compiler's
+per-function stack usage on the same build: its handler's frame is 72 bytes where the
+NMI handler's is 56, the trap entry and `int_handler` (136) are the same, and it
+prints from the handler itself, so its deepest print chain does not pass through the
+frames of `hal_fatal` and `fatal_trace` that the NMI figure above counts. The first
+chain stays at 10760 bytes and the second grows from 7792 to 7808, so the total stays
+10944 and the margin 5440 of 16384 (5136 and 11248 with the diagnostic branches left
+out). The IST3 stack follows the IST2 one in the per-CPU state, so an overflow of it
+would write over the top of the NMI stack.
 The depth on the other ports has not been measured.
 
 #### Printing

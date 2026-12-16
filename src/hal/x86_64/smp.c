@@ -432,7 +432,7 @@ hal_cpu_park(
 {
 	/*
 	 * Gives up the console ownership first: this CPU never runs again, and
-	 * a CPU waiting for the console would wait for ever (BUG-887).
+	 * a CPU waiting for the console would wait for ever.
 	 */
 	pcat_cons_output_abandon();
 
