@@ -18,7 +18,6 @@
 #include "kern/vm-reclaim.h"
 #include "kern/vm-lock.h"
 #include "kern/vmspace.h"
-#include "kern/vm-commit.h"
 #include "kern/io-pool.h"
 #include "kern/disk.h"
 #include "kern/cache-memory.h"
@@ -214,30 +213,6 @@ vm_free_pages(
 }
 
 /*
- * Reports the reserve of free pages a user frame may not take.
- */
-size_t
-vm_free_min_pages(
-	void)
-{
-	static size_t cached;
-	struct hal_memstat stats;
-	size_t minimum;
-
-	/* Managed memory does not change, so the reserve is computed once. */
-	if (cached != 0)
-		return cached;
-
-	/* Takes a share of managed memory, with a floor for a small machine. */
-	hal_get_memstat(&stats);
-	minimum = stats.physical_total / PAGE_SIZE / VM_FREE_MIN_SHARE;
-	if (minimum < VM_FREE_MIN_FLOOR)
-		minimum = VM_FREE_MIN_FLOOR;
-	cached = minimum;
-	return minimum;
-}
-
-/*
  * Wakes the page-out worker, starting it on first use.
  */
 void
@@ -261,6 +236,11 @@ vm_reclaim_pageout_kick(
 	/* Starts the worker once; a failure leaves faults to reclaim directly. */
 	if (!start)
 		return;
+
+	/*
+	 * The worker may be made before the commit books start: the frame
+	 * floor they publish is zero until then, so it works as it always did.
+	 */
 	error = kthread_create(pageout_worker, NULL, SCHED_PRIORITY_DEFAULT, &thread);
 	if (error != 0) {
 		irq = spin_lock_irqsave(&pageout_lock);
