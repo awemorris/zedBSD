@@ -76,6 +76,16 @@ static enum mode syncpu_mode;
 static unsigned syncpu_delay_us;
 static int cpa_sticks;
 
+/* The time of the power request, the first read after it, the timing write. */
+static int power_asked;
+static uint64_t power_asked_at;
+static uint64_t first_read_delay;
+static int first_read_seen;
+static uint64_t timing_written_at;
+static unsigned spin_min;
+static unsigned spin_max;
+static unsigned spin_count;
+
 /* A change a register makes some time after the write that caused it. */
 struct pending {
 	int armed;
@@ -132,6 +142,11 @@ on_lctl(
 
 	(void)m;
 	(void)context;
+	if ((value & 0x007F0000U) != 0 && !first_read_seen) {
+		power_asked = 1;
+		power_asked_at = fake_clock_us();
+		first_read_delay = 0;
+	}
 	if (cpa_mode == MODE_NEVER)
 		return;
 	if (cpa_sticks && (value & 0x007F0000U) == 0)
@@ -164,11 +179,42 @@ on_lsync(
 	pending_set(&pend_sync, syncpu_delay_us, offset, SYNCPU, 0);
 }
 
+static void
+on_timing(
+	struct regmodel *m,
+	uint32_t offset,
+	uint32_t value,
+	void *context)
+{
+	(void)m;
+	(void)offset;
+	(void)value;
+	(void)context;
+	timing_written_at = fake_clock_us();
+}
+
+static void
+w_spin(
+	void *context,
+	unsigned microseconds)
+{
+	if (spin_count == 0 || microseconds < spin_min)
+		spin_min = microseconds;
+	if (spin_count == 0 || microseconds > spin_max)
+		spin_max = microseconds;
+	spin_count++;
+	regmodel_io(&model)->spin_us(context, microseconds);
+}
+
 static uint32_t
 w_read32(
 	void *context,
 	uint32_t offset)
 {
+	if (offset == LCTL && power_asked && !first_read_seen) {
+		first_read_seen = 1;
+		first_read_delay = fake_clock_us() - power_asked_at;
+	}
 	pending_apply(&pend_cpa);
 	pending_apply(&pend_sync);
 	return regmodel_io(&model)->read32(context, offset);
@@ -230,6 +276,14 @@ setup(
 	cpa_delay_us = 0;
 	syncpu_delay_us = 0;
 	cpa_sticks = 0;
+	power_asked = 0;
+	power_asked_at = 0;
+	first_read_delay = 0;
+	first_read_seen = 0;
+	timing_written_at = 0;
+	spin_min = 0;
+	spin_max = 0;
+	spin_count = 0;
 	spin_init(&irq_lock, 200, "irq");
 	regmodel_init(&model, &irq_lock);
 	shim = POINTER + sublink * SUBLINK1;
@@ -247,7 +301,7 @@ setup(
 	add_rule(shim + SHIM_MAP2, 2, 0, NULL);
 	add_rule(shim + SHIM_MAP3, 2, 0, NULL);
 	add_rule(shim + VS_CLOCK, 4, 0, NULL);
-	add_rule(shim + VS_ACT, 2, 0, NULL);
+	add_rule(shim + VS_ACT, 2, 0, on_timing);
 
 	/* The SoundWire registers are reachable only while the link is on. */
 	memset(&window, 0, sizeof(window));
@@ -264,6 +318,7 @@ setup(
 	/* The table the driver gets: the model's, with the lock around updates. */
 	wrapped = *regmodel_io(&model);
 	wrapped.read32 = w_read32;
+	wrapped.spin_us = w_spin;
 	wrapped.update_shared32 = w_update;
 }
 
@@ -409,6 +464,29 @@ test_actmctl_value(void)
 	CHECK_EQ_U32(ace_sdwshim_actmctl_value(&acpi), 0xB001);
 
 	/*
+	 * A value of 2 in a one-bit field is cut to 0, so with the other
+	 * fields 0 only the queue bit is left.
+	 */
+	memset(&acpi, 0, sizeof(acpi));
+	acpi.present = 0x3FFFU;
+	acpi.clde = 2;
+	acpi.doaise2 = 2;
+	acpi.clss = 2;
+	acpi.doaise = 2;
+	acpi.dodse = 2;
+	acpi.dods = 2;
+	CHECK_EQ_U32(ace_sdwshim_actmctl_value(&acpi), 0x0001);
+
+	/*
+	 * A value of 0x3F in the five-bit field is cut to 0x1F: 0x1F << 7 is
+	 * 0x0F80, and the queue bit makes 0x0F81.
+	 */
+	memset(&acpi, 0, sizeof(acpi));
+	acpi.present = 0x3FFFU;
+	acpi.clds = 0x3F;
+	CHECK_EQ_U32(ace_sdwshim_actmctl_value(&acpi), 0x0F81);
+
+	/*
 	 * One field provided at a time over the defaults (0x003B): clds = 5
 	 * adds 5 << 7 = 0x280; doaise = 0 removes 0x20; dods = 0 removes 0x02;
 	 * doais = 1 turns bits 4:3 from 3 to 1, removing 0x10; clss = 1 adds
@@ -484,6 +562,17 @@ test_start_map_stop(void)
 		     0xC7FFFFFF);
 	CHECK_EQ_U32(regmodel_peek(&model, LSYNC, 4), 0xAB00257F);
 	CHECK_EQ_U32(regmodel_peek(&model, POINTER + VS_ACT, 2), 0x003B);
+
+	/* The ready bit is first looked at 10 to 15 microseconds after the
+	 * request, the timing register is followed by 10 to 15 microseconds
+	 * of waiting, and every busy wait is 10 to 15 microseconds. */
+	CHECK(first_read_delay >= 10);
+	CHECK(first_read_delay <= 15);
+	CHECK(fake_clock_us() - timing_written_at >= 10);
+	CHECK(fake_clock_us() - timing_written_at <= 15);
+	CHECK(spin_count > 0);
+	CHECK(spin_min >= 10);
+	CHECK(spin_max <= 15);
 
 	/* The synchronisation register was written once, with the update bit. */
 	CHECK_EQ_U32(count_writes(LSYNC), 1);
@@ -589,6 +678,28 @@ test_second_sublink(void)
 	finish();
 }
 
+/* The last sublink the power bits can hold uses bits 22 and 29. */
+static void
+test_last_sublink(void)
+{
+	struct ace_sdw_link link;
+	struct ace_acpi_link acpi;
+
+	setup(6, 0, 0, 0);
+	link_set(&link, 6);
+	acpi_x9(&acpi);
+	CHECK_EQ_INT(ace_sdwshim_start(&wrapped, &link, &acpi), 0);
+
+	/* Power request 1 << 22 = 0x400000, ready 1 << 29, interrupt 0x20. */
+	CHECK_EQ_U32(regmodel_peek(&model, LCTL, 4), 0x20400020);
+	CHECK_EQ_U32(regmodel_peek(&model, POINTER + 6U * SUBLINK1 + VS_ACT, 2),
+		     0x003B);
+	CHECK_EQ_INT(ace_sdwshim_stop(&wrapped, &link, &acpi), 0);
+	CHECK_EQ_U32(regmodel_peek(&model, LCTL, 4), 0);
+	CHECK_EQ_U32(fake_failures(), 0);
+	finish();
+}
+
 /* A pointer other than the supported one is refused before any access. */
 static void
 test_pointer(void)
@@ -610,6 +721,14 @@ test_pointer(void)
 	link.ext_pointer = 0;
 	CHECK_EQ_INT(ace_sdwshim_start(&wrapped, &link, &acpi), ENODEV);
 	CHECK_EQ_U32(regmodel_trace_count(&model), 0);
+
+	/* A stop does not depend on the pointer: it only needs the power bits. */
+	link.ext_pointer = POINTER;
+	CHECK_EQ_INT(ace_sdwshim_start(&wrapped, &link, &acpi), 0);
+	link.ext_pointer = 0;
+	CHECK_EQ_INT(ace_sdwshim_stop(&wrapped, &link, &acpi), 0);
+	CHECK_EQ_U32(regmodel_peek(&model, LCTL, 4), 0);
+	regmodel_trace_clear(&model);
 
 	/* The other calls refuse such a link without touching a register. */
 	CHECK_EQ_INT(ace_sdwshim_pdi_map(&wrapped, &link, 2, 1, 2, 0), EINVAL);
@@ -723,6 +842,9 @@ test_arguments(void)
 	/* A table that lacks the shared update is refused. */
 	bare = wrapped;
 	bare.update_shared32 = NULL;
+	CHECK_EQ_INT(ace_sdwshim_start(&bare, &link, &acpi), EINVAL);
+	bare = wrapped;
+	bare.now_us = NULL;
 	CHECK_EQ_INT(ace_sdwshim_start(&bare, &link, &acpi), EINVAL);
 	bare = wrapped;
 	bare.write16 = NULL;
@@ -864,6 +986,7 @@ main(void)
 		test_actmctl_value,
 		test_start_map_stop,
 		test_second_sublink,
+		test_last_sublink,
 		test_pointer,
 		test_pdi_caps,
 		test_arguments,
