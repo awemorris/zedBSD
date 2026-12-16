@@ -151,6 +151,30 @@ ace_nhlt_parse(
 }
 
 /*
+ * Tells whether a parsed endpoint list holds a digital-microphone capture
+ * endpoint.
+ */
+unsigned
+ace_nhlt_has_dmic(
+	const struct ace_nhlt_endpoint *eps,
+	unsigned count)
+{
+	unsigned index;
+
+	/* One entry of the PDM link that captures is enough. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		if (eps[index].link_type == ACE_NHLT_LINK_PDM &&
+		    eps[index].direction == ACE_NHLT_DIR_CAPTURE)
+			return 1U;
+	}
+
+	/* No such endpoint. */
+	return 0U;
+}
+
+/*
  * Reads a 32-bit little-endian value from the table.
  */
 static uint32_t

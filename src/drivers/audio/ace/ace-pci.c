@@ -131,7 +131,7 @@ static int ace_pci_streams_init(struct ace_controller *ctl);
 static void ace_pci_streams_put(struct ace_controller *ctl);
 static void ace_pci_log_identity(struct ace_controller *ctl);
 static void ace_pci_log_caps(const struct ace_caps *caps);
-static void ace_pci_log_nhlt(void);
+static void ace_pci_log_nhlt(struct ace_controller *ctl);
 static void ace_pci_hex_text(char *text, uint32_t value);
 static int ace_pci_release(struct ace_controller *ctl, const char **reason);
 static void ace_pci_step(struct ace_controller *ctl, enum ace_ctl_state state);
@@ -1499,7 +1499,7 @@ ace_pci_discover(
 	ctl->sdw_link.sublink = 0;
 
 	/* Lists the endpoint table in the log. */
-	ace_pci_log_nhlt();
+	ace_pci_log_nhlt(ctl);
 
 	/* Reads the properties the firmware gives the controller's function. */
 	*stage = "acpi";
@@ -1684,10 +1684,12 @@ ace_pci_log_caps(
 }
 
 /*
- * Lists the endpoints of the firmware's endpoint table in the log.
+ * Lists the endpoints of the firmware's endpoint table in the log, and notes
+ * in the controller whether the table has a digital microphone.
  */
 static void
-ace_pci_log_nhlt(void)
+ace_pci_log_nhlt(
+	struct ace_controller *ctl)
 {
 	struct ace_nhlt_endpoint endpoints[ACE_NHLT_LOG_MAX];
 	const uint8_t *table;
@@ -1696,6 +1698,9 @@ ace_pci_log_nhlt(void)
 	unsigned shown;
 	unsigned index;
 	int error;
+
+	/* The built-in microphone is the codec's until the table says otherwise. */
+	ctl->pch_dmic = 0U;
 
 	/* A machine without the table has nothing to list. */
 	error = drv_acpi_table_lookup("NHLT", &table, &length);
@@ -1725,6 +1730,12 @@ ace_pci_log_nhlt(void)
 		kern_logf("ace: nhlt ep %u link %u dev %u dir %u vbus %u\n",
 			  index, endpoints[index].link_type, endpoints[index].device_type,
 			  endpoints[index].direction, endpoints[index].virtual_bus);
+
+	/* A digital microphone on the PCH is out of the driver's reach. */
+	if (ace_nhlt_has_dmic(endpoints, shown) != 0U) {
+		ctl->pch_dmic = 1U;
+		kern_logf("ace: internal mic is a PCH DMIC; not supported without the DSP\n");
+	}
 }
 
 /*

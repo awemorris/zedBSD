@@ -329,6 +329,8 @@ test_capture_lifecycle(void)
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0x13);
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3), 0x30);
 	CHECK_EQ_INT(fake_log_count("cs42l43: internal mic on pdm 2\n"), 1);
+	CHECK_EQ_U32(ctl->pch_dmic, 0);
+	CHECK_EQ_INT(fake_log_count("ace: internal mic is a PCH DMIC; not supported without the DSP\n"), 0);
 
 	/* The framework counts the fragments and the position agrees. */
 	for (index = 0; index < 3U; index++)
@@ -752,6 +754,62 @@ test_jack_after_resume(void)
 	down();
 }
 
+/*
+ * With a digital microphone on the PCH, a recording with no headset mic
+ * takes no input from the codec, and a headset mic is routed as before.
+ */
+static void
+test_pch_dmic(void)
+{
+	enum cs42l43_out out;
+	enum cs42l43_in in;
+	enum cs42l43_jack jack;
+	struct ace_controller *ctl;
+
+	nhlt_dmic = 1;
+	up();
+	ctl = controller();
+	CHECK_EQ_U32(ctl->pch_dmic, 1);
+	CHECK_EQ_INT(fake_log_count("ace: internal mic is a PCH DMIC; not supported without the DSP\n"), 1);
+
+	/* The recording runs and the codec's PDM input stays off. */
+	CHECK_EQ_INT(fake_audio_open(1), 0);
+	route_get(&out, &in, &jack);
+	CHECK_EQ_INT(jack, CS42L43_PLUG_NONE);
+	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(fake_log_count("cs42l43: internal mic on pdm 2\n"), 0);
+	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3) & 0x30U, 0);
+
+	/* A headphone has no microphone: still no input. */
+	jack_event(1, TYPE_HEADPHONE, MSM_PLUG);
+	CHECK(wait_jack_is(CS42L43_PLUG_HEADPHONE, 20000));
+	CHECK(wait_route_out(CS42L43_OUT_HEADPHONE, 20000));
+	route_get(&out, &in, &jack);
+	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+
+	/* Unplugged, then a headset: its own microphone is routed. */
+	jack_event(0, 0, MSM_UNPLUG);
+	CHECK(wait_jack_is(CS42L43_PLUG_NONE, 20000));
+	jack_event(1, TYPE_HEADSET, MSM_PLUG);
+	CHECK(wait_jack_is(CS42L43_PLUG_HEADSET, 20000));
+	CHECK(wait_route_in(CS42L43_IN_HEADSET_MIC, 20000));
+	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x10);
+	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0x10);
+	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3), 1);
+
+	/* Taken out, the input goes off again, not back to the PDM input. */
+	jack_event(0, 0, MSM_UNPLUG);
+	CHECK(wait_jack_is(CS42L43_PLUG_NONE, 20000));
+	CHECK(wait_route_in(CS42L43_IN_NONE, 20000));
+	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3) & 0x30U, 0);
+	CHECK_EQ_INT(fake_log_count("cs42l43: internal mic on pdm 2\n"), 0);
+
+	fake_audio_close(1);
+	check_cap_idle();
+	down();
+	nhlt_dmic = 0;
+}
+
 /* The name of the entry point, which a test that includes this one replaces. */
 #ifndef JACK_MAIN
 #define JACK_MAIN main
@@ -771,5 +829,6 @@ JACK_MAIN(void)
 	test_jack_detect_done();
 	test_jack_read_failure();
 	test_jack_after_resume();
+	test_pch_dmic();
 	return fake_kern_finish() != 0;
 }

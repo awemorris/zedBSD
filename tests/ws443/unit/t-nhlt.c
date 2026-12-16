@@ -217,12 +217,44 @@ test_errors(void)
 	CHECK_EQ_INT(ace_nhlt_parse(work, 89, eps, 4, NULL), EINVAL);
 }
 
+/* The digital-microphone test picks the PDM link's capture endpoint and nothing else. */
+static void
+test_has_dmic(void)
+{
+	struct ace_nhlt_endpoint eps[3];
+	unsigned count;
+
+	/* The table's microphone is a PDM capture endpoint; its serial port is not. */
+	start();
+	CHECK_EQ_INT(ace_nhlt_parse(work, 89, eps, 3, &count), 0);
+	CHECK_EQ_U32(ace_nhlt_has_dmic(eps, count), 1);
+	CHECK_EQ_U32(ace_nhlt_has_dmic(eps + 1, 1), 0);
+
+	/* The same endpoint playing, or on another link, is no microphone. */
+	eps[0].direction = 0;
+	CHECK_EQ_U32(ace_nhlt_has_dmic(eps, count), 0);
+	eps[0].direction = 1;
+	eps[0].link_type = 3;
+	CHECK_EQ_U32(ace_nhlt_has_dmic(eps, count), 0);
+
+	/* The microphone found after other endpoints counts. */
+	eps[2] = eps[1];
+	eps[1] = eps[0];
+	eps[1].link_type = 2;
+	CHECK_EQ_U32(ace_nhlt_has_dmic(eps, 3), 1);
+	CHECK_EQ_U32(ace_nhlt_has_dmic(eps, 1), 0);
+
+	/* No endpoints. */
+	CHECK_EQ_U32(ace_nhlt_has_dmic(NULL, 0), 0);
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
 } cases[] = {
 	{ "table", test_table },
-	{ "errors", test_errors }
+	{ "errors", test_errors },
+	{ "has_dmic", test_has_dmic }
 };
 
 int
