@@ -2401,7 +2401,7 @@ block_reserve(
 	return 0;
 }
 
-/* Answers the identity query here and forwards other ioctls to the disk. */
+/* Answers the block ioctls published to user programs and refuses the rest. */
 static DEVFS_HIGH int
 block_ioctl(
 	struct file *file,
@@ -2468,13 +2468,12 @@ block_ioctl(
 		return error;
 	}
 
-	/* Forwards everything else to the disk. */
-	error = disk_ioctl(file->f_data, request, (void *)argument);
-	if (error != 0)
-		return error;
-
-	/* Succeeded. */
-	return 0;
+	/*
+	 * Refuses every other request.  The disk drivers' controls take kernel
+	 * pointers and are for in-kernel callers only, so a caller's argument
+	 * is never handed to them.
+	 */
+	return ENOTTY;
 }
 
 /* Builds the root and fixed directories of a new devfs mount. */
