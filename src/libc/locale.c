@@ -652,6 +652,9 @@ locale_t
 duplocale(locale_t locale)
 {
 	struct __locale *copy;
+	struct __locale *source;
+	const char *names[LOCALE_CATEGORY_COUNT];
+	const char *single;
 	unsigned category;
 
 	locale_initialize();
@@ -663,11 +666,16 @@ duplocale(locale_t locale)
 	if (copy == NULL)
 		return NULL;
 	if (locale == LC_GLOBAL_LOCALE) {
-		for (category = 0; category < LOCALE_CATEGORY_COUNT; category++)
-			copy->categories[category] =
-			    effective_locale_category((int)category)
-				->categories[category];
-		(void)strcpy(copy->name, "global");
+		for (category = 0; category < LOCALE_CATEGORY_COUNT; category++) {
+			source = effective_locale_category((int)category);
+			copy->categories[category] = source->categories[category];
+			names[category] = source->name;
+		}
+		/* The name is the one that setlocale(LC_ALL, NULL) gives. */
+		single = locale_composite_format(copy->name, names);
+		if (single != NULL)
+			(void)snprintf(copy->name, sizeof(copy->name), "%s",
+				       single);
 	} else
 		*copy = *locale;
 	copy->allocated = 1;
