@@ -3405,12 +3405,16 @@ rtl_request_recover(
  * Recovers, from the worker, an interface whose transfers stopped for
  * good: starts the device again with its endpoints' halts cleared.  A
  * recovery that fails stays wanted, and the worker tries again after
- * RTL_RECOVER_MS; one no longer needed (the interface was closed) ends.
+ * RTL_RECOVER_MS; one no longer needed (the interface was closed) ends, as
+ * does one that finds the device gone, and one that is not done in
+ * DRV_USB_RTL815X_RECOVER_MAX_TRIES tries asks the USB core to attach the
+ * device again.
  */
 static void
 rtl_recover(
 	struct rtl_adapter *adapter)
 {
+	enum drv_usb_rtl815x_recover_verdict verdict;
 	unsigned long irq;
 	unsigned tries;
 	unsigned halts;
@@ -3444,9 +3448,28 @@ rtl_recover(
 	/* Starts the device again with the halts cleared; a failure is tried again later, halts and all. */
 	error = rtl_restart(adapter, halts);
 	if (error != 0) {
+		verdict = drv_usb_rtl815x_recover_decide(error, tries);
+
 		irq = spin_lock_irqsave(&adapter->lock);
 		adapter->recover_halts |= halts;
+		if (verdict != DRV_USB_RTL815X_RECOVER_RETRY) {
+			adapter->recover_wanted = 0;
+			adapter->recover_tries = 0;
+		}
 		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* The device is gone or out of use; the core finds it again when it is attached again. */
+		if (verdict == DRV_USB_RTL815X_RECOVER_STOP_GONE) {
+			kern_logf("usb-rtl815x: %s the device is gone; it comes back when it is attached again\n",
+				  adapter->net_device->name);
+		}
+
+		/* The tries are used up: the core takes the device away and enumerates it again. */
+		if (verdict == DRV_USB_RTL815X_RECOVER_RELINK) {
+			kern_logf("usb-rtl815x: %s did not start again in %u tries; asking for the device to be attached again\n",
+				  adapter->net_device->name, tries);
+			(void)drv_usb_device_relink(adapter->usb_device);
+		}
 		return;
 	}
 
