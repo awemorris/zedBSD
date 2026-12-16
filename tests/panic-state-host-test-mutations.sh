@@ -147,6 +147,8 @@ mutate M45 's/\thal_fatal\(__FILE__, __LINE__, "test panic requested by panic.te
 mutate M46 's/"test panic requested by panic.test=,hal"\);/"test panic requested by panic.test="\);/'
 # M47: every kind of test calls the HAL directly.
 mutate M47 's/if \(panic_policy.test_kind == KERN_PANIC_TEST_HAL\) \{/if (panic_policy.test_kind != KERN_PANIC_TEST_FAULT) {/'
+# M48: kern_panic_started() always says no.
+mutate M48 's/return atomic_raw_load_acquire\(&panic_owner\) != 0U;/return 0;/'
 
 # M49: the handler draws again only for a quiet boot, not for a skipped character.
 mutate M49 's/\(was_quiet \|\| kern_text_try_dropped\(\)\)/was_quiet/'
