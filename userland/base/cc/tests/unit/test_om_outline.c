@@ -1510,6 +1510,119 @@ static const char *const n8_input[] = {
 	NULL
 };
 
+/* N7b: the region inside has an if value and a proc_bind; the outer region uses a register of its own too. */
+static const char *const n7b_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  omp parallel r0 parent - blocks [b1,b5) slots [s0,s0) vregs [v4,v5) nthreads - if - flags 0\n",
+	"  omp parallel r1 parent r0 blocks [b2,b4) slots [s0,s0) vregs [v5,v5) nthreads v1 if v2 flags 768\n",
+	"b0:\n",
+	"  v1 = const.i32 2\n",
+	"  v2 = const.i32 1\n",
+	"  v3 = const.i32 9\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v4 = add.i32 v3, 1\n",
+	"  call.void $rec(i32 v4)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  br b3\n",
+	"b3:\n",
+	"  call.void $rec(i32 7)\n",
+	"  br b4\n",
+	"b4:\n",
+	"  br b5\n",
+	"b5:\n",
+	"  v6 = call.i32 $dump()\n",
+	"  ret v6\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n7b_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 12 align 4 taken\n",
+	"b0:\n",
+	"  v1 = const.i32 2\n",
+	"  v2 = const.i32 1\n",
+	"  v3 = const.i32 9\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v7 = slotaddr s0\n",
+	"  store.i32 [v7+0], v3 align 4\n",
+	"  store.i32 [v7+4], v1 align 4\n",
+	"  store.i32 [v7+8], v2 align 4\n",
+	"  v8 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v8, i64 v7, i32 0, i32 0)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v6 = call.i32 $dump()\n",
+	"  ret v6\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n7b_region0_lines[] = {
+	"func $main.region0 local (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  v4 = load.i32 [v1+0] align 4\n",
+	"  v5 = load.i32 [v1+4] align 4\n",
+	"  v6 = load.i32 [v1+8] align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v3 = add.i32 v4, 1\n",
+	"  call.void $rec(i32 v3)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v7 = icmp.eq.i32 v6, 0\n",
+	"  v8 = or.i32 v7, 768\n",
+	"  v9 = globaladdr $main.region0.region1\n",
+	"  call.void $__zomp_fork(i64 v9, i64 0, i32 v5, i32 v8)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  br b4\n",
+	"b4:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+/* N11: a region of one block whose own slot is its only change to the function. */
+static const char *const n11_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 4 align 4 local \"x\"\n",
+	"  omp parallel r0 parent - blocks [b1,b2) slots [s0,s1) vregs [v1,v3) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v1 = slotaddr s0\n",
+	"  store.i32 [v1+0], 5 align 4\n",
+	"  v2 = load.i32 [v1+0] align 4\n",
+	"  call.void $rec(i32 v2)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = call.i32 $dump()\n",
+	"  ret v3\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n11_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v4 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v4, i64 0, i32 0, i32 0)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = call.i32 $dump()\n",
+	"  ret v3\n",
+	"}\n",
+	NULL
+};
+
 /* The logs of the N cases: before outlining (and outlined in a team of 1), and outlined in a team of 4. */
 static const unsigned char n1_one_bytes[] = { 1, 100, 205, 30 };
 static const unsigned char n1_team4_bytes[] = { 4, 100, 205, 30, 20, 100, 205, 30, 36, 100, 205, 30, 52, 100, 205, 30 };
@@ -1527,6 +1640,10 @@ static const unsigned char n6_one_bytes[] = { 1, 100 };
 static const unsigned char n6_team4_bytes[] = { 1, 2, 3, 4, 100, 101, 102, 103 };
 static const unsigned char n7_one_bytes[] = { 1 };
 static const unsigned char n7_team4_bytes[] = { 1, 1, 1, 1 };
+static const unsigned char n7b_one_bytes[] = { 10, 7 };
+static const unsigned char n7b_team4_bytes[] = { 10, 7, 10, 7, 10, 7, 10, 7 };
+static const unsigned char n11_one_bytes[] = { 5 };
+static const unsigned char n11_team4_bytes[] = { 5, 5, 5, 5 };
 static const unsigned char n8_one_bytes[] = { 0, 100, 50 };
 static const unsigned char n8_team4_bytes[] = { 0, 100, 50, 1, 100, 51, 2, 100, 52, 3, 100, 53 };
 
@@ -2265,7 +2382,7 @@ main(void)
 	static const struct expected_run s1_team4 = { 60, "" };
 	struct expected_log n1_log_one, n1_log_four, n2_log_one, n2_log_four, n3_log_one, n3_log_four;
 	struct expected_log n5_log_one, n5_log_four, n6_log_one, n6_log_four, n7_log_one, n7_log_four;
-	struct expected_log n8_log_one, n8_log_four;
+	struct expected_log n8_log_one, n8_log_four, n7b_log_one, n7b_log_four, n11_log_one, n11_log_four;
 	struct fixture f;
 	struct fixture g;
 	struct om_outline_report report;
@@ -3173,6 +3290,46 @@ main(void)
 	n7_log_four.bytes = n7_team4_bytes;
 	n7_log_four.length = sizeof(n7_team4_bytes);
 	run_three_log(n7_input, &n7_log_one, &n7_log_one, &n7_log_four);
+
+	/*
+	 * Case N7b.  Expected by hand: the outer region's own code uses the
+	 * register v3 (9), and the region inside asks for 2 threads (v1) with
+	 * an if value (v2, 1) and proc_bind close (3, 768).  The outer region's
+	 * fields are in the order of use: the instructions first (v3), then the
+	 * clauses of the region inside in the order number of threads, if value
+	 * (v1, v2), each 4 bytes (12 bytes in all).  The fork of the inner child
+	 * gets the loaded number of threads and the flags: the comparison of the
+	 * if value with 0 ored with 768.  The outer thread records 9 + 1, the
+	 * region inside (a team of 1) records 7.
+	 */
+	join_lines(text, sizeof(text), n7b_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		expect_func(&f, "main", n7b_parent_lines);
+		expect_func(&f, "main.region0", n7b_region0_lines);
+	}
+
+	fixture_close(&f);
+	n7b_log_one.bytes = n7b_one_bytes;
+	n7b_log_one.length = sizeof(n7b_one_bytes);
+	n7b_log_four.bytes = n7b_team4_bytes;
+	n7b_log_four.length = sizeof(n7b_team4_bytes);
+	run_three_log(n7b_input, &n7b_log_one, &n7b_log_one, &n7b_log_four);
+
+	/*
+	 * Case N11.  Expected by hand: the region's own slot moves to the child
+	 * though no block dies and nothing is in the context, so the function
+	 * has no slot left and the same three blocks.  Every thread records 5.
+	 */
+	join_lines(text, sizeof(text), n11_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL))
+		expect_func(&f, "main", n11_parent_lines);
+
+	fixture_close(&f);
+	n11_log_one.bytes = n11_one_bytes;
+	n11_log_one.length = sizeof(n11_one_bytes);
+	n11_log_four.bytes = n11_team4_bytes;
+	n11_log_four.length = sizeof(n11_team4_bytes);
+	run_three_log(n11_input, &n11_log_one, &n11_log_one, &n11_log_four);
 
 	/*
 	 * Case N8.  Expected by hand: a thread number is the argument only in
