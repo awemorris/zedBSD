@@ -968,6 +968,7 @@ static int iwifi_pci_direct_command( struct iwifi_pci_controller *controller, co
 static int iwifi_pci_command_timeout(struct iwifi_pci_controller *controller, uint64_t deadline_ticks, uint64_t now_us, uint64_t *timeout_us, uint64_t *deadline_us);
 static int iwifi_pci_sram_read_locked(struct iwifi_pci_controller *controller, uint32_t address, uint32_t *words, size_t count);
 static void iwifi_pci_firmware_error_dump(struct iwifi_pci_controller *controller);
+static int iwifi_pci_umac_error_pnvm_missing(uint32_t id);
 static int iwifi_pci_assoc_result_errno(int result);
 static int iwifi_pci_tx_ring_result_errno(int result);
 static int iwifi_pci_key_result_errno(int result);
@@ -5943,6 +5944,12 @@ iwifi_pci_firmware_error_dump(
 			   umac_address, umac_result);
 	}
 
+	/* Notes a firmware that reports its platform data missing. */
+	if (umac_result == 0 && iwifi_pci_umac_error_pnvm_missing(umac[1U])) {
+		kern_logf("intel-wifi: firmware reports PNVM data missing "
+			  "(UMAC id=%08x)\n", umac[1U]);
+	}
+
 	/* Notes a table that holds the fill pattern, not a written table. */
 	if (lmac_result == 0 && (lmac[0U] & 0xfffffff0U) == 0xa5a5a5a0U) {
 		kern_logf("intel-wifi: LMAC firmware error table holds the "
@@ -5954,6 +5961,18 @@ iwifi_pci_firmware_error_dump(
 			  "fill pattern (%08x); it was not written\n",
 			  umac[0U]);
 	}
+}
+
+/*
+ * Reports whether a UMAC error id is the firmware's report that its platform
+ * data (PNVM) is missing; the top four bits of the id are flags.
+ */
+static int
+iwifi_pci_umac_error_pnvm_missing(
+	uint32_t id)
+{
+	/* The id the firmware raises when it needs platform data it lacks. */
+	return (id & ~0xf0000000U) == 0x0010070dU;
 }
 
 /*
