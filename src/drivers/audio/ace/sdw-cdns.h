@@ -47,6 +47,13 @@ struct sdw_cdns {
 	const struct drv_ace_io *io;
 	uint32_t base;
 	struct mutex *bus_lock;
+	unsigned fifo_level;
+	unsigned batches;
+	unsigned stale_responses;
+	unsigned timeouts;
+	unsigned parity_errors;
+	unsigned ctrl_clashes;
+	unsigned data_clashes;
 	/* fields: end */
 };
 
@@ -59,6 +66,12 @@ struct sdw_cdns {
 struct sdw_cdns_events {
 	/* fields: begin */
 	unsigned reserved;
+	uint32_t intstat;
+	uint32_t slave_status;
+	unsigned slave_event;
+	unsigned parity;
+	unsigned ctrl_clash;
+	unsigned data_clash;
 	/* fields: end */
 };
 
