@@ -14,6 +14,7 @@
 #include "int.h"
 #include "bsp.h"
 #include "int-class.h"
+#include "user-return.h"
 #include "mce.h"
 #include "nmi.h"
 #include "task.h"
@@ -288,12 +289,27 @@ int_handler(
 }
 
 /*
- * Stops the kernel after a fault on an instruction that returns to ring 3.
+ * Deals with a fault taken on an instruction that returns to ring 3.
+ *
+ * A return to ring 3 that the processor refused for a return address outside
+ * the canonical form is the program's own fault: the frame is rebuilt as if
+ * the fault had been taken in ring 3 and goes back to the process through
+ * the dispatcher, whose frame is returned.  Any other fault is a state the
+ * kernel cannot resume; the report shows the frame the return was about to
+ * pop, and the kernel stops.
  */
-void
+struct amd64_interrupt_frame *
 amd64_user_return_fault(
 	struct amd64_interrupt_frame *frame)
 {
+	const uint64_t *words;
+	int convertible;
+
+	/* Turns a refused return address into a fault of the process, silently. */
+	convertible = amd64_user_return_convertible(frame, (uintptr_t)amd64_user_return_iretq);
+	if (convertible)
+		return amd64_user_return_rebuild(frame);
+
 	/* Reports the fault; the return was to a state the kernel cannot resume. */
 	pcat_cons_output_fatal();
 	hal_printf(
@@ -302,7 +318,46 @@ amd64_user_return_fault(
 		(uint32_t)(frame->rip >> 32),
 		(uint32_t)frame->rip,
 		(uint32_t)frame->error_code);
+
+	/*
+	 * Reports what the return was about to load.  A SYSRET has no frame:
+	 * the processor pushes the fault on the user's stack, so its registers
+	 * are shown and the stack is not read.  The other returns have the
+	 * five words of an IRETQ at the saved stack pointer.
+	 */
+	if (frame->rip == (uintptr_t)amd64_user_return_sysretq) {
+		hal_printf(
+			"amd64 sysret rcx=%08X:%08X r11=%08X rsp=%08X:%08X\n",
+			(uint32_t)(frame->rcx >> 32),
+			(uint32_t)frame->rcx,
+			(uint32_t)frame->r11,
+			(uint32_t)(frame->rsp >> 32),
+			(uint32_t)frame->rsp);
+	} else {
+		words = amd64_user_return_iret_words(frame);
+		if (words != NULL) {
+			hal_printf(
+				"amd64 return frame rip=%08X:%08X cs=%04X rflags=%08X rsp=%08X:%08X ss=%04X\n",
+				(uint32_t)(words[AMD64_IRET_WORD_RIP] >> 32),
+				(uint32_t)words[AMD64_IRET_WORD_RIP],
+				(uint32_t)words[AMD64_IRET_WORD_CS],
+				(uint32_t)words[AMD64_IRET_WORD_RFLAGS],
+				(uint32_t)(words[AMD64_IRET_WORD_RSP] >> 32),
+				(uint32_t)words[AMD64_IRET_WORD_RSP],
+				(uint32_t)words[AMD64_IRET_WORD_SS]);
+		} else {
+			hal_printf(
+				"amd64 return frame not in place rsp=%08X:%08X\n",
+				(uint32_t)(frame->rsp >> 32),
+				(uint32_t)frame->rsp);
+		}
+	}
+
+	/* Stops the kernel. */
 	HAL_FATAL("amd64 fault on return to user");
+
+	/* The stop does not return; the type needs a value. */
+	return NULL;
 }
 
 /* Installs one interrupt-gate descriptor. */

@@ -29,7 +29,9 @@
  *
  * Each IRETQ or SYSRETQ that returns to ring 3 has a label; a fault taken on
  * one of them finds the kernel's code segment on the user's base, and the
- * common entry exchanges it back and stops (see .Luser_return_fault).
+ * common entry exchanges it back.  Only a refusal of the common exit's IRETQ
+ * for a return address outside the canonical form becomes a fault of the
+ * process; every other one stops the kernel (see .Luser_return_fault).
  */
 
 /* The frame offsets from the stack pointer after the registers are saved. */
@@ -104,7 +106,7 @@ amd64_common_interrupt_kgs:
 	 * base just before it.  Anything that interrupted ring 3 is fine.
 	 */
 	testb $3, FRAME_CS(%rsp)
-	jnz 2f
+	jnz .Lcommon_dispatch
 	movq FRAME_RIP(%rsp), %rax
 	leaq amd64_user_return_iretq(%rip), %rdx
 	cmpq %rdx, %rax
@@ -121,7 +123,8 @@ amd64_common_interrupt_kgs:
 	leaq amd64_paranoid_user_iretq(%rip), %rdx
 	cmpq %rdx, %rax
 	je .Luser_return_fault
-2:	movq %rsp, %rdi
+.Lcommon_dispatch:
+	movq %rsp, %rdi
 	movq %rsp, %rbx
 	andq $-16, %rsp
 	call int_handler
@@ -150,8 +153,12 @@ amd64_user_return_iretq:
 
 /*
  * The kernel took a fault at one of its returns to ring 3, so the user's GS
- * base is in place; the base is exchanged back for the report and the kernel
- * stops: no handler may run on, or return to, that state.
+ * base is in place; the base is exchanged back for the report.  A refusal of
+ * the common exit's IRETQ for a non-canonical return address is the
+ * program's own fault: the C side rebuilds the frame as if the fault had been
+ * taken in ring 3 and returns it, and the common dispatch takes it from
+ * there, so that the process gets its signal.  Any other fault stops the
+ * kernel: no handler may run on, or return to, that state.
  */
 .Luser_return_fault:
 	swapgs
@@ -159,6 +166,11 @@ amd64_user_return_iretq:
 	movq %rsp, %rdi
 	andq $-16, %rsp
 	call amd64_user_return_fault
+	testq %rax, %rax
+	jz .Luser_return_stop
+	movq %rax, %rsp
+	jmp .Lcommon_dispatch
+.Luser_return_stop:
 	ud2
 
 /*
