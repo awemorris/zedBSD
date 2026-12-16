@@ -260,7 +260,8 @@ chip_progress(
 	if (!chip->boot_pending)
 		return;
 	if (now >= chip->mbox_at_us)
-		ampmodel_set(&spi->amp[index], AMP_MBOX_2, 1U);
+		ampmodel_set(&spi->amp[index], AMP_MBOX_2,
+			     chip->config.mbox_answer != 0U ? chip->config.mbox_answer : 1U);
 	if (now >= chip->halo_at_us) {
 		ampmodel_set(&spi->amp[index], chip->halo_reg, chip->config.halo_after);
 		if (now >= chip->mbox_at_us)
@@ -369,6 +370,7 @@ chip_access(
 		spi->accesses[item].address = address;
 		spi->accesses[item].value = *value;
 		spi->accesses[item].time_us = fake_clock_us();
+		spi->accesses[item].begin_us = spi->frame_begin_us;
 	}
 	return error;
 }
@@ -477,6 +479,7 @@ selection_update(
 	if (spi->selected >= 0)
 		frame_finish(spi);
 	spi->selected = now_sel;
+	spi->frame_begin_us = fake_clock_us();
 	spi->phase = PHASE_NONE;
 	spi->frame_len = 0;
 	spi->frame_rx_len = 0;
@@ -731,6 +734,7 @@ master_write(
 			transfer_start(spi);
 		break;
 	case R_TRAN8:
+		spi->done_us = fake_clock_us();
 		tran8_write(spi, value);
 		break;
 	default:
@@ -748,8 +752,11 @@ master_read(
 
 	if (reg == R_STATUS1) {
 		now = fake_clock_us();
+		if (spi->status_count < 512U)
+			spi->status_times[spi->status_count] = now;
+		spi->status_count++;
 		status = 0;
-		if (spi->phase == PHASE_TX && spi->tx_ack && now >= spi->tx_ack_at_us)
+		if (spi->tx_ack && now >= spi->tx_ack_at_us && spi->phase != PHASE_NONE)
 			status |= STATUS_TX_REQUEST;
 		if (spi->phase == PHASE_RX && spi->rx_ready && !spi->stuck && now >= spi->rx_ready_at_us)
 			status |= STATUS_RX_REQUEST;
@@ -782,6 +789,9 @@ spi_hook(
 	reg = reg_index(base);
 	if (reg < 0)
 		return;
+	if (lane == 0U && spi->lock != NULL && !mutex_owned(spi->lock))
+		fake_fail(__FILE__, __LINE__, "register 0x%x of the SPI master used without its lock",
+			  (unsigned)base);
 	if (write) {
 		spi->word_cache &= ~((uint32_t)0xFFU << (8U * lane));
 		spi->word_cache |= (uint32_t)*value << (8U * lane);

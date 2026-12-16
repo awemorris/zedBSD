@@ -160,6 +160,7 @@ world(
 	(void)mutex_init(&amp_mutex, LOCK_RANK_DEVICE, "amp_mutex");
 
 	ampspi_init(&spi, &model, 0);
+	spi.lock = &codec.spi_mutex;
 	ampspi_amp_setup(&spi, 0, first);
 	if (second != NULL)
 		ampspi_amp_setup(&spi, 1, second);
@@ -871,6 +872,225 @@ test_errors(void)
 	world_free();
 }
 
+static void
+test_pauses(void)
+{
+	struct ampspi_amp_config config;
+	struct cs35l56_identity identity;
+	struct cs35l56_identity after;
+	unsigned index;
+	unsigned count;
+
+	/* The identification sleeps twice and only twice: a millisecond between the wake reads, then 2.2 ms. */
+	config = config_default();
+	world(&config, NULL);
+	CHECK_EQ_INT(identify(0, &identity), 0);
+	CHECK_EQ_INT(model.sleep_log_count, 2);
+	CHECK_EQ_INT(model.sleep_log[0], 1000);
+	CHECK_EQ_INT(model.sleep_log[1], 2200);
+
+	/* The reset sleeps 4.7 ms after each of its two writes, and then a millisecond per poll. */
+	CHECK_EQ_INT(probe_reset(0, &after), 0);
+	count = model.sleep_log_count;
+	CHECK(count >= 2U + 2U + 10U);
+	CHECK_EQ_INT(model.sleep_log[2], 4700);
+	CHECK_EQ_INT(model.sleep_log[3], 4700);
+	for (index = 4; index < count && index < 256U; index++)
+		CHECK_EQ_INT(model.sleep_log[index], 1000);
+	world_free();
+}
+
+static void
+test_answers(void)
+{
+	struct ampspi_amp_config config;
+	struct cs35l56_identity identity;
+	struct cs35l56_identity after;
+
+	/* All ones is a bus that reads as nothing, not an answer. */
+	config = config_default();
+	config.mbox_answer = 0xFFFFFFFFU;
+	world(&config, NULL);
+	CHECK_EQ_INT(identify(0, &identity), 0);
+	CHECK_EQ_INT(probe_reset(0, &after), ETIMEDOUT);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 reset did not complete: "), 1);
+	world_free();
+
+	/* Any other nonzero word is. */
+	config.mbox_answer = 0xFFFFFFFEU;
+	world(&config, NULL);
+	CHECK_EQ_INT(identify(0, &identity), 0);
+	CHECK_EQ_INT(probe_reset(0, &after), 0);
+	world_free();
+
+	config.mbox_answer = 0x80000000U;
+	world(&config, NULL);
+	CHECK_EQ_INT(identify(0, &identity), 0);
+	CHECK_EQ_INT(probe_reset(0, &after), 0);
+	world_free();
+
+	config.mbox_answer = 0x00000002U;
+	world(&config, NULL);
+	CHECK_EQ_INT(identify(0, &identity), 0);
+	CHECK_EQ_INT(probe_reset(0, &after), 0);
+	world_free();
+}
+
+static void
+test_bad_binds(void)
+{
+	struct ampspi_amp_config config;
+	struct cs35l56_identity identity;
+	struct cs35l56_identity after;
+	struct cs35l56 odd;
+
+	config = config_default();
+	world(&config, NULL);
+	CHECK_EQ_U32(amp[0].pm_state_reg, 0);
+	CHECK_EQ_U32(amp[0].halo_state_reg, 0);
+
+	/* An amplifier with a codec and no lock, or a lock and no codec, is not usable. */
+	odd = amp[0];
+	odd.amp_mutex = NULL;
+	CHECK_EQ_INT(cs35l56_identify(&odd, &identity), EINVAL);
+	CHECK_EQ_INT(cs35l56_probe_reset(&odd, &after), EINVAL);
+	odd = amp[0];
+	odd.codec = NULL;
+	CHECK_EQ_INT(cs35l56_identify(&odd, &identity), EINVAL);
+	CHECK_EQ_INT(cs35l56_probe_reset(&odd, &after), EINVAL);
+	odd = amp[0];
+	odd.halo_state_reg = 0x1234U;
+	odd.codec = NULL;
+	CHECK_EQ_INT(cs35l56_probe_reset(&odd, &after), EINVAL);
+	odd = amp[0];
+	odd.halo_state_reg = 0x1234U;
+	odd.amp_mutex = NULL;
+	CHECK_EQ_INT(cs35l56_probe_reset(&odd, &after), EINVAL);
+	CHECK_EQ_INT(spi.access_count, 0);
+	world_free();
+}
+
+/*
+ * Makes one command to the codec fail, in turn each command of an
+ * operation, and checks that an operation that reports success did all its
+ * reads and writes.  The two wake reads are the exception: their answers are
+ * not looked at.
+ */
+static void
+sweep(
+	int kind)
+{
+	struct ampspi_amp_config config;
+	struct cs35l56_identity identity;
+	struct cs35l56_identity after;
+	unsigned skip;
+	unsigned step;
+	unsigned limit;
+	unsigned failed;
+	unsigned writes;
+	unsigned index;
+	unsigned first;
+	int error;
+
+	config = config_default();
+	config.mbox_delay_us = 3000;
+	config.boot_delay_us = 6000;
+	step = kind == 0 ? 3U : 7U;
+	limit = kind == 0 ? 3000U : 12000U;
+	failed = 0;
+	for (skip = 0; skip < limit; skip += step) {
+		world(&config, NULL);
+		if (kind == 1)
+			CHECK_EQ_INT(identify(0, &identity), 0);
+		first = spi.access_count;
+		model.peripheral[0].fail_skip = skip;
+		model.peripheral[0].nak_count = 1;
+		fake_expect_begin();
+		if (kind == 0)
+			error = identify(0, &identity);
+		else
+			error = probe_reset(0, &after);
+		(void)fake_expect_end();
+		if (model.peripheral[0].nak_count != 0U) {
+			world_free();
+			break;
+		}
+		if (error != 0) {
+			failed++;
+			if (error != EIO)
+				fake_fail(__FILE__, __LINE__, "kind %d: a failure at %u was reported as %d", kind,
+					  skip, error);
+		} else if (kind == 0) {
+			if (spi.access_count - first < 7U ||
+			    spi.accesses[spi.access_count - 1U].address != A_FW_VER)
+				fake_fail(__FILE__, __LINE__, "identify: success after a failure at %u", skip);
+		} else {
+			writes = 0;
+			for (index = first; index < spi.access_count; index++) {
+				if (spi.accesses[index].write)
+					writes++;
+			}
+			if (writes != 2U || spi.access_count - first < 10U ||
+			    spi.accesses[spi.access_count - 1U].address != A_FW_VER)
+				fake_fail(__FILE__, __LINE__, "reset: success after a failure at %u", skip);
+		}
+		world_free();
+	}
+	CHECK(failed >= 10U);
+}
+
+static void
+test_failures(void)
+{
+	sweep(0);
+	sweep(1);
+}
+
+static void
+test_last_look(void)
+{
+	struct ampspi_amp_config config;
+	struct cs35l56_identity identity;
+	uint64_t started;
+	uint64_t first;
+	unsigned index;
+	unsigned back;
+
+	/* The poll of the boot state starts where the frame of its first read does. */
+	config = config_default();
+	world(&config, NULL);
+	model.per_word_us = 100;
+	ampmodel_set(&spi.amp[0], A_B2_HALO, 0);
+	started = fake_clock_us();
+	CHECK_EQ_INT(identify(0, &identity), ETIMEDOUT);
+	first = 0;
+	for (index = 0; index < spi.access_count; index++) {
+		if (spi.accesses[index].address == A_B2_HALO) {
+			first = spi.accesses[index].begin_us - started;
+			break;
+		}
+	}
+	CHECK(first > 0U);
+	world_free();
+
+	/*
+	 * A firmware that boots at any time up to the 250 ms that are waited
+	 * is seen, whichever look at its state the boot falls between: the look
+	 * made after the time ran out sees a boot that came in time.
+	 */
+	for (back = 0; back <= 16000U; back += 500U) {
+		config = config_default();
+		world(&config, NULL);
+		model.per_word_us = 100;
+		ampmodel_set(&spi.amp[0], A_B2_HALO, 0);
+		started = fake_clock_us();
+		spi.chip[0].first_boot_pending = 1;
+		spi.chip[0].first_boot_at_us = started + first + 250000U - back;
+		CHECK_EQ_INT(identify(0, &identity), 0);
+		world_free();
+	}
+}
+
 int
 main(void)
 {
@@ -884,5 +1104,10 @@ main(void)
 	test_reset();
 	test_reset_failures();
 	test_errors();
+	test_pauses();
+	test_answers();
+	test_bad_binds();
+	test_failures();
+	test_last_look();
 	return fake_kern_finish() != 0;
 }

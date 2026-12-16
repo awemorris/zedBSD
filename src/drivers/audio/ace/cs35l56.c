@@ -591,9 +591,8 @@ amp_select_table(
 	}
 
 	/* Anything else is handled as the later revision. */
-	if (revision != CS35L56_REVID_B2) {
+	if (revision != CS35L56_REVID_B2)
 		kern_logf("cs35l56: amp %u rev %#x treated as b2\n", amp->index, (unsigned)revision);
-	}
 
 	amp->halo_state_reg = CS35L56_B2_REG_HALO_STATE;
 	amp->pm_state_reg = CS35L56_B2_REG_PM_CUR_STATE;

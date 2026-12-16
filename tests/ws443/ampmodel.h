@@ -114,6 +114,7 @@ ampmodel_set(
 #define AMPSPI_ACCESSES_MAX	1024U
 
 struct sdwmodel;
+struct mutex;
 
 /* One frame: the bytes sent and how many were received. */
 struct ampspi_frame {
@@ -139,6 +140,7 @@ struct ampspi_access {
 	uint32_t address;
 	uint32_t value;
 	uint64_t time_us;
+	uint64_t begin_us;
 };
 
 /* What a test says about one amplifier. */
@@ -156,6 +158,7 @@ struct ampspi_amp_config {
 	unsigned mbox_delay_us;
 	unsigned boot_delay_us;
 	unsigned halo_delay_us;
+	uint32_t mbox_answer;
 	int asleep;
 };
 
@@ -214,6 +217,15 @@ struct ampspi {
 	uint8_t rx_data[AMPSPI_FRAME_BYTES];
 	uint8_t rx_block[16];
 	uint32_t word_cache;
+
+	/* The lock every register access of the master must be made under, or NULL. */
+	struct mutex *lock;
+
+	/* The times of the status reads (the first 512), and of the last end-of-block write. */
+	uint64_t status_times[512];
+	unsigned status_count;
+	uint64_t done_us;
+	uint64_t frame_begin_us;
 
 	/* What the amplifier work must not run into. */
 	uint64_t quiet_until_us;

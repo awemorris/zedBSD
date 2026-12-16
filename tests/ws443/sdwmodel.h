@@ -184,6 +184,10 @@ struct sdwmodel {
 	/* Bits ORed into the manager's peripheral status, to show a value a peripheral cannot. */
 	uint32_t status_or;
 
+	/* The length of every sleep the driver made (the first 256), and how many there were. */
+	unsigned sleep_log[256];
+	unsigned sleep_log_count;
+
 	/* Called before every sleep of the driver, with the time not yet advanced. */
 	void (*sleep_hook)(void *context);
 	void *sleep_hook_context;

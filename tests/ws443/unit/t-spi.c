@@ -34,6 +34,7 @@
  */
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ampmodel.h"
@@ -128,6 +129,7 @@ world(void)
 	cs42l43_bind(&codec, &bus, dev_num);
 	ampspi_init(&spi, &model, 0);
 	spi.raw = 1;
+	spi.lock = &codec.spi_mutex;
 }
 
 static void
@@ -593,6 +595,209 @@ test_waits(void)
 	world_free();
 }
 
+static void
+test_lengths(void)
+{
+	uint8_t tx[48];
+	uint8_t rx[64];
+	uint8_t *exact;
+	unsigned length;
+	unsigned index;
+	unsigned cs;
+
+	world();
+	CHECK_EQ_INT(cs42l43_spi_init(&codec), 0);
+
+	/* Every length from 1 to 40 is carried whole, to either select, and nothing past it is touched. */
+	for (length = 1; length <= 40U; length++) {
+		cs = length & 1U;
+		for (index = 0; index < sizeof(tx); index++)
+			tx[index] = (uint8_t)(0x40U + length + index);
+		CHECK_EQ_INT(transfer(cs, tx, length, NULL, 0), 0);
+		CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].cs, cs);
+		CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].tx_len, length);
+		CHECK(memcmp(spi.frames[spi.frame_count - 1U].tx, tx, length) == 0);
+
+		memset(rx, 0xEE, sizeof(rx));
+		spi.raw_seed = (uint8_t)(0x90U + length);
+		CHECK_EQ_INT(transfer(cs, NULL, 0, rx, length), 0);
+		for (index = 0; index < length; index++) {
+			if (rx[index] != (uint8_t)(0x90U + length + index)) {
+				fake_fail(__FILE__, __LINE__, "length %u: rx byte %u is 0x%x", length,
+					  index, rx[index]);
+				break;
+			}
+		}
+		for (index = length; index < sizeof(rx); index++) {
+			if (rx[index] != 0xEEU) {
+				fake_fail(__FILE__, __LINE__, "length %u: rx byte %u was written", length,
+					  index);
+				break;
+			}
+		}
+
+		/* A frame that sends and receives. */
+		memset(rx, 0xEE, sizeof(rx));
+		CHECK_EQ_INT(transfer(cs, tx, 6, rx, length), 0);
+		for (index = 0; index < length; index++) {
+			if (rx[index] != (uint8_t)(0x90U + length + index)) {
+				fake_fail(__FILE__, __LINE__, "length %u after 6: rx byte %u is 0x%x",
+					  length, index, rx[index]);
+				break;
+			}
+		}
+		for (index = length; index < sizeof(rx); index++) {
+			if (rx[index] != 0xEEU) {
+				fake_fail(__FILE__, __LINE__, "length %u after 6: rx byte %u was written",
+					  length, index);
+				break;
+			}
+		}
+		CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].tx_len, 6);
+		CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].rx_len, length);
+
+		/* Buffers of exactly the length: a read or write past them is caught by the sanitizer. */
+		exact = malloc(length);
+		CHECK(exact != NULL);
+		if (exact != NULL) {
+			for (index = 0; index < length; index++)
+				exact[index] = (uint8_t)(0x11U * index + length);
+			CHECK_EQ_INT(transfer(cs, exact, length, NULL, 0), 0);
+			CHECK(memcmp(spi.frames[spi.frame_count - 1U].tx, exact, length) == 0);
+			CHECK_EQ_INT(transfer(cs, NULL, 0, exact, length), 0);
+			for (index = 0; index < length; index++)
+				CHECK_EQ_INT(exact[index], (uint8_t)(0x90U + length + index));
+			CHECK_EQ_INT(transfer(cs, tx, 6, exact, length), 0);
+			free(exact);
+		}
+	}
+	world_free();
+}
+
+/*
+ * Makes one command to the codec fail, in turn each command of an operation,
+ * and checks that the operation reports the failure.
+ */
+static void
+sweep(
+	int kind)
+{
+	static const uint8_t tx[40] = {
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+		21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40
+	};
+	uint8_t rx[40];
+	unsigned skip;
+	unsigned failed;
+	int error;
+
+	failed = 0;
+	for (skip = 0; skip < 4000U; skip += 3U) {
+		world();
+		if (kind != 0)
+			CHECK_EQ_INT(cs42l43_spi_init(&codec), 0);
+		model.peripheral[0].fail_skip = skip;
+		model.peripheral[0].nak_count = 1;
+		fake_expect_begin();
+		switch (kind) {
+		case 0:
+			error = cs42l43_spi_init(&codec);
+			break;
+		case 1:
+			error = transfer(0, tx, 4, NULL, 0);
+			break;
+		case 2:
+			error = transfer(1, tx, 6, rx, 20);
+			break;
+		default:
+			error = transfer(0, tx, 40, NULL, 0);
+			break;
+		}
+		(void)fake_expect_end();
+		if (model.peripheral[0].nak_count != 0U) {
+			world_free();
+			break;
+		}
+		if (error != EIO)
+			fake_fail(__FILE__, __LINE__, "kind %d: a command failed at %u and the result was %d", kind,
+				  skip, error);
+		failed++;
+		world_free();
+	}
+	CHECK(failed >= 10U);
+}
+
+static void
+test_failures(void)
+{
+	sweep(0);
+	sweep(1);
+	sweep(2);
+	sweep(3);
+}
+
+static void
+test_sleeps(void)
+{
+	static const uint8_t tx[4] = { 1, 2, 3, 4 };
+	uint8_t rx[4];
+	unsigned before;
+	unsigned index;
+
+	world();
+	CHECK_EQ_INT(cs42l43_spi_init(&codec), 0);
+
+	/* A master that answers at once or in 100 us is waited for without sleeping. */
+	before = model.sleep_log_count;
+	CHECK_EQ_INT(transfer(0, tx, 4, NULL, 0), 0);
+	spi.block_delay_us = 100;
+	CHECK_EQ_INT(transfer(1, tx, 4, NULL, 0), 0);
+	CHECK_EQ_INT(model.sleep_log_count - before, 0);
+
+	/* One that needs 3 ms is waited for with sleeps of a millisecond. */
+	spi.block_delay_us = 3000;
+	CHECK_EQ_INT(transfer(0, tx, 4, NULL, 0), 0);
+	CHECK(model.sleep_log_count - before >= 2U);
+	for (index = before; index < model.sleep_log_count && index < 256U; index++)
+		CHECK_EQ_INT(model.sleep_log[index], 1000);
+
+	/* The read after a write waits for its own block, not for the write's. */
+	spi.block_delay_us = 2500;
+	spi.raw_seed = 0x21;
+	CHECK_EQ_INT(transfer(0, tx, 4, rx, 4), 0);
+	CHECK_EQ_INT(rx[0], 0x21);
+	CHECK_EQ_INT(rx[3], 0x24);
+	world_free();
+}
+
+static void
+test_last_look(void)
+{
+	static const uint8_t tx[4] = { 1, 2, 3, 4 };
+	unsigned back;
+	unsigned word_us;
+
+	/*
+	 * A master that answers at any time up to the 5 ms the driver waits is
+	 * waited for, whichever look at the status the answer falls between:
+	 * the look made after the time ran out sees an answer that came in
+	 * time.  The time counts from the end of the end-of-block write, which takes four
+	 * accesses.
+	 */
+	for (word_us = 50; word_us <= 450U; word_us += 50U) {
+		for (back = 100; back <= 2500U; back += 100U) {
+			world();
+			CHECK_EQ_INT(cs42l43_spi_init(&codec), 0);
+
+			/* Each access takes long enough for a look at the status to straddle the end of the time. */
+			model.per_word_us = word_us;
+			spi.block_delay_us = 5000U + 4U * word_us - back;
+			CHECK_EQ_INT(transfer(0, tx, 4, NULL, 0), 0);
+			world_free();
+		}
+	}
+}
+
 int
 main(void)
 {
@@ -606,5 +811,9 @@ main(void)
 	test_without_lock();
 	test_locks();
 	test_waits();
+	test_lengths();
+	test_failures();
+	test_sleeps();
+	test_last_look();
 	return fake_kern_finish() != 0;
 }

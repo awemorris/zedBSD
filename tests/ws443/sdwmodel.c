@@ -1004,6 +1004,9 @@ io_sleep_us(void *context, unsigned microseconds)
 	((struct sdwmodel *)context)->sleep_calls++;
 	if (fake_spinlocks_held() != 0)
 		fake_fail(__FILE__, __LINE__, "sleep_us with a spinlock held");
+	if (((struct sdwmodel *)context)->sleep_log_count < 256U)
+		((struct sdwmodel *)context)->sleep_log[((struct sdwmodel *)context)->sleep_log_count] = microseconds;
+	((struct sdwmodel *)context)->sleep_log_count++;
 	if (((struct sdwmodel *)context)->sleep_hook != NULL)
 		((struct sdwmodel *)context)->sleep_hook(((struct sdwmodel *)context)->sleep_hook_context);
 	fake_clock_advance_us(microseconds);
