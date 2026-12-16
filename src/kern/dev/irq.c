@@ -16,7 +16,7 @@
  *
  * A driver's handler does not go to the HAL as it is: the HAL gets the
  * kernel's trampoline, which counts the CPU's interrupt depth around the
- * handler (BUG-819 S2b, design 6.7).  The same depth is counted by the
+ * handler.  The same depth is counted by the
  * timer and notification entries of the clock.
  */
 
@@ -64,7 +64,7 @@ irq_error(
  */
 static volatile unsigned irq_depth[HAL_CPU_MAX];
 
-/* How often a switch was made at a depth other than 0 (design 6.7). */
+/* How often a switch was made at a depth other than 0. */
 static volatile unsigned irq_depth_switch_count;
 static volatile unsigned irq_depth_switch_logged;
 

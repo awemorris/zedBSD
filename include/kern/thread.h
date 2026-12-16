@@ -235,7 +235,7 @@ struct thread {
 
 	/*
 	 * The interrupt depth this thread took off its CPU when it switched
-	 * away from inside an interrupt (BUG-819 S2b, design 6.7): a handler
+	 * away from inside an interrupt: a handler
 	 * that slept.  Only the thread itself writes it, around its own
 	 * switch; it gives the depth to the CPU it runs on again.
 	 */

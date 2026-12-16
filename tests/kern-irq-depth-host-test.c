@@ -6,8 +6,8 @@
  */
 
 /*
- * Runs the interrupt depth of the kernel on the host (BUG-819 S2b, design
- * 6.7).
+ * Runs the interrupt depth of the kernel on the host (a thread is
+ * switched only at depth 0).
  *
  * The kernel source src/kern/dev/irq.c is included into this file, so the
  * trampoline, the records and the depth run as they are built, over a stub of

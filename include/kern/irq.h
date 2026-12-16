@@ -127,8 +127,8 @@ void kern_irq_enable(void);
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /*
- * How deep this CPU is inside an interrupt (BUG-819 S2b).  The kernel reads
- * it; drivers do not.
+ * How deep this CPU is inside an interrupt.  The kernel reads it;
+ * drivers do not.
  *
  * The depth is one number for each CPU, not for each thread.  It counts the
  * driver handlers the registration functions above run (through a trampoline

@@ -154,7 +154,7 @@ kern_clock_init(
  * CPU 0 keeps the units and advances the process timers, noting how soon
  * they next fall due; every CPU feeds the time to its scheduler.
  *
- * The CPU's interrupt depth counts the tick (design 6.7).  The scheduler
+ * The CPU's interrupt depth counts the tick.  The scheduler
  * only decides what to do with the running thread inside the tick; the
  * switch itself is made after the depth is back, so a thread never switches
  * at a depth other than 0.

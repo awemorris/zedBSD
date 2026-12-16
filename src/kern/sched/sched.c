@@ -1413,8 +1413,7 @@ sched_exit_current(
  * real-time interval timers and reports their nearest expiry.
  *
  * It does not switch threads: it reports what the tick decided, for the
- * entry to act on with sched_switch_act() once the interrupt depth is back
- * (design 6.7).
+ * entry to act on with sched_switch_act() once the interrupt depth is back.
  */
 enum sched_switch_action
 sched_clock_cpu(

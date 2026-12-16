@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs tests/kern-irq-depth-host-test.c (BUG-819 S2b).
+# Builds and runs tests/kern-irq-depth-host-test.c.
 #
 #   sh tests/kern-irq-depth-host-test.sh [WORKDIR]
 #
@@ -12,8 +12,7 @@
 # build), and with every compiler named in CCS (default "clang gcc"; the
 # sanitizers are used where the compiler has them).
 #
-# Then it checks the form of src/kern/sched/sched.c (the acceptance of
-# design 6.7): hal_task_context_switch is called in one place; sched_yield,
+# Then it checks the form of src/kern/sched/sched.c (the rules of the switch): hal_task_context_switch is called in one place; sched_yield,
 # sched_preempt, place_spill and hint_handoff each call sched_switch_deferred
 # before they take a thread off a queue.
 #

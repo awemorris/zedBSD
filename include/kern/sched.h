@@ -373,8 +373,7 @@ __attribute__((noreturn));
  * What a timer tick or a notification decided the CPU should do with its
  * running thread.  The entries (clock.c) take the decision inside the
  * interrupt, count the interrupt depth out, and only then act on it with
- * sched_switch_act(), so a thread is never switched at a depth other than 0
- * (BUG-819 S2b, design 6.7).
+ * sched_switch_act(), so a thread is never switched at a depth other than 0.
  */
 enum sched_switch_action {
 	SCHED_SWITCH_NONE = 0,
