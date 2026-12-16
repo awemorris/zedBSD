@@ -33,6 +33,7 @@
 #include "kern/thread.h"
 #include "kern/vm-lock.h"
 #include "kern/vm-reclaim.h"
+#include "kern/vm-phys.h"
 #include <uapi/errno.h>
 #include <kern/kcrt.h>
 #include <hal/hal.h>
@@ -2864,8 +2865,16 @@ alloc_pmem(
 	if (error != 0)
 		return ENOMEM;
 	memory->size = reserved;
+
+	/* Claims the pages above the floor of the frames, which a line is as much as a user's frame. */
+	if (vm_phys_take(reserved / KERN_PAGE_SIZE, VM_PHYS_FLOOR_FRAME) != 0) {
+		cancel_reservation(reserved, metadata);
+		stat_add(&stat_physical_failures, 1);
+		return ENOMEM;
+	}
 	error = hal_pmem_alloc(reserved, KERN_PAGE_SIZE, &memory->paddr);
 	if (error != HAL_OK) {
+		vm_phys_cancel(reserved / KERN_PAGE_SIZE);
 		cancel_reservation(reserved, metadata);
 		if (error == HAL_ERR_NOMEM) {
 			stat_add(&stat_physical_failures, 1);
@@ -2875,6 +2884,8 @@ alloc_pmem(
 		/* Any other failure is the memory's, not the demand's. */
 		return EIO;
 	}
+
+	vm_phys_settle(reserved / KERN_PAGE_SIZE);
 
 	/*
 	 * HAL reports the actual page-rounded allocation.  Keep the hard cap
@@ -2886,6 +2897,7 @@ alloc_pmem(
 		if (error != 0) {
 			if (hal_pmem_free(&memory->paddr, memory->size) != HAL_OK)
 				HAL_FATAL("buffer allocation rollback failed");
+			vm_phys_freed(memory->size / KERN_PAGE_SIZE);
 			cancel_reservation(reserved, metadata);
 			return ENOMEM;
 		}
@@ -2922,6 +2934,7 @@ slab_grow(
 	if (capacity == 0 || capacity > BUF_SLAB_SLOTS_MAX) {
 		if (hal_pmem_free(&memory.paddr, memory.size) != HAL_OK)
 			HAL_FATAL("buffer slab rollback failed");
+		vm_phys_freed(memory.size / KERN_PAGE_SIZE);
 		cancel_reservation(charged, 1);
 		return EOVERFLOW;
 	}
@@ -3031,6 +3044,7 @@ free_metadata(
 		released_bytes = release.size;
 		if (hal_pmem_free(&release.paddr, release.size) != HAL_OK)
 			HAL_FATAL("buffer metadata retirement failed");
+		vm_phys_freed(release.size / KERN_PAGE_SIZE);
 		if (cache_memory_release != NULL)
 			cache_memory_release(CACHE_MEMORY_BUF_META, released_bytes);
 	}
@@ -3054,6 +3068,7 @@ free_buffer(
 	if (size != 0) {
 		if (hal_pmem_free(&memory.paddr, memory.size) != HAL_OK)
 			HAL_FATAL("buffer data retirement failed");
+		vm_phys_freed(size / KERN_PAGE_SIZE);
 		if (cache_memory_release != NULL)
 			cache_memory_release(CACHE_MEMORY_BUF_DATA, size);
 		irq = spin_lock_irqsave(&cache_lock);

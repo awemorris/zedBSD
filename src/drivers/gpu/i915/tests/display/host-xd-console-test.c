@@ -774,13 +774,29 @@ i915_xd_pt_test_console_op(void)
 	i915_host_check(error == EBUSY && display->window.console_asked == 0 && i915_xd_pt_wake_calls == 0U, "N7: a lease answers EBUSY and asks nothing");
 	display->rd.owner = NULL;
 
-	/* The hold ends with the question: EBUSY now, the worker woken once, the core told when the plane flips. */
+	/* The hold ends with the question: EINPROGRESS now (the return is under way), the worker woken once, the core told when the plane flips. */
 	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
-	i915_host_check(error == EBUSY && display->window.console_asked == 1 && i915_xd_pt_wake_calls == 1U && i915_xd_pt_ready_calls == 0U,
-			"N8: the question during a hold ends the hold: EBUSY, the flag set, the worker woken");
+	i915_host_check(error == EINPROGRESS && display->window.console_asked == 1 && i915_xd_pt_wake_calls == 1U && i915_xd_pt_ready_calls == 0U,
+			"N8: the question during a hold ends the hold: EINPROGRESS, the flag set, the worker woken");
 	wakes = i915_xd_pt_wake_calls;
 	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
-	i915_host_check(error == EBUSY && wakes == i915_xd_pt_wake_calls, "N9: asked again before the flip, the worker is not woken again");
+	i915_host_check(error == EINPROGRESS && wakes == i915_xd_pt_wake_calls, "N9: asked again before the flip, EINPROGRESS again and the worker is not woken again");
+
+	/* While the flip is to come: a lease, a failed display and a cut hold are EBUSY, never "in progress". */
+	display->rd.owner = &i915_xd_pt_no_object;
+	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
+	i915_host_check(error == EBUSY && wakes == i915_xd_pt_wake_calls, "N9a: a lease while the flip is to come answers EBUSY");
+	display->rd.owner = NULL;
+	display->window.display_failed = 1;
+	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
+	i915_host_check(error == EBUSY && wakes == i915_xd_pt_wake_calls, "N9b: a failed display while the flip is to come answers EBUSY");
+	display->window.display_failed = 0;
+	display->window.hold_cut = 1;
+	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
+	i915_host_check(error == EBUSY && wakes == i915_xd_pt_wake_calls, "N9c: a cut hold is not coming back: EBUSY");
+	display->window.hold_cut = 0;
+	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
+	i915_host_check(error == EINPROGRESS && wakes == i915_xd_pt_wake_calls, "N9d: the cut cleared, the flip is to come again: EINPROGRESS");
 	i915_host_check(i915_xd_pt_console_over() == I915_PRESENT_HOLD_CONSOLE, "N10: the worker sees the hold end in the console picture");
 
 	/* The flip: the plane to the firmware's pages, the core told to ask again. */
@@ -798,6 +814,10 @@ i915_xd_pt_test_console_op(void)
 	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
 	i915_host_check(error == 0 && surface.physical_base == I915_XD_PT_FB_BASE && surface.width == 1920U && surface.pitch == I915_XD_PT_PITCH_PIXELS,
 			"N14: shown, the question is answered yes with the boot framebuffer");
+	display->window.console_asked = 1;
+	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
+	i915_host_check(error == 0, "N14a: shown, a question flag left set does not make the answer \"in progress\"");
+	display->window.console_asked = 0;
 
 	/* A lease, a failed display, a plane that is not on the pages: no. */
 	display->rd.owner = &i915_xd_pt_no_object;
@@ -828,6 +848,8 @@ i915_xd_pt_test_console_op(void)
 			i915_xd_fake_get(I915_XD_PT_PLANE_SURF_A) == I915_XD_PT_SURF_A,
 			"N20: a handoff framebuffer that changed ends the hold as a cut: nothing flipped, the core not told");
 	i915_host_check(i915_xd_pt_console_over() == I915_PRESENT_HOLD_LEAVE, "N21: the cut leaves the window");
+	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
+	i915_host_check(error == EBUSY, "N21a: after the flip was refused (cut) the question is EBUSY, not in progress");
 
 	/* A flip that does not latch: the model's live surface does not follow the surface. */
 	i915_xd_pt_console_setup();

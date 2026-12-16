@@ -100,7 +100,7 @@ static uint64_t console_output_state;
 
 /*
  * A stopped or stopping CPU can never release the ownership it holds, and a
- * CPU that still runs may never release it either (BUG-887).  Two sticky
+ * CPU that still runs may never release it either.  Two sticky
  * marks let a fatal report go on regardless.  console_output_fatal is set
  * when a fatal report starts (pcat_cons_output_fatal); from then on a wait
  * for another CPU's ownership is bounded.  console_output_lockless is set
@@ -977,7 +977,7 @@ console_output_lock(
 			/*
 			 * A fatal report does not wait for ever for an owner
 			 * that may have stopped; it goes on without the
-			 * ownership and says so in the token (BUG-887).
+			 * ownership and says so in the token.
 			 */
 			if (__atomic_load_n(&console_output_fatal,
 			    __ATOMIC_ACQUIRE) != 0 &&

@@ -40,15 +40,17 @@ for cc in $CCS; do
 	fi
 	extra=
 	[ "$cc" = gcc ] && extra=-Wno-maybe-uninitialized
-	for verify in 0 1; do
+	for verify in 0 1 2; do
 		def=
 		[ "$verify" = 1 ] && def=-DCONFIG_VM_COMMIT_VERIFY=1
+		# The third pass reads the windows of arm64, where a view is at the direct-map alias.
+		[ "$verify" = 2 ] && def=-DKERN_HAL_WINDOW_ARCH=2
 		for san in "" "-fsanitize=address,undefined -fno-sanitize-recover=all"; do
 			tag="$cc-v$verify-$([ -n "$san" ] && echo san || echo plain)"
 			# shellcheck disable=SC2086
 			if ! "$cc" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
 			    -isystem "$inc" -DKERN_UAPI_NATIVE $extra $def $san \
-			    -I"$WORK" -I"$ROOT/include" -I"$ROOT/include/libc" -I"$ROOT/src" \
+			    -I"$WORK" -I"$TREE/include" -I"$ROOT/include" -I"$ROOT/include/libc" -I"$ROOT/src" \
 			    "$TREE/tests/kern-pmem-charge-host-test.c" -o "$WORK/test-$tag" \
 			    >"$WORK/build-$tag.log" 2>&1; then
 				if [ -n "$san" ] && grep -q "sanitize" "$WORK/build-$tag.log" 2>/dev/null &&

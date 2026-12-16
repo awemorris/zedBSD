@@ -32,6 +32,19 @@ static const struct kern_text_ops *text_ops;
 static uint32_t text_generation;
 
 /*
+ * 1 once a character of the HAL was skipped on the screen because its CPU
+ * was inside the backend; never cleared.  Stored with a release, read with
+ * an acquire.
+ */
+static int text_try_dropped;
+
+/*
+ * 1 once a stop draws the HAL's characters through the backend's fatal form;
+ * never cleared.  Stored with a release, read with an acquire.
+ */
+static int text_fatal_draw;
+
+/*
  * Serializes the console's leave, end and restart against each other.
  *
  * The board's end and restart change the display mappings and the drawing
@@ -190,6 +203,12 @@ kern_text_kernel_putc_try(
 	if (table == NULL)
 		return;
 
+	/* A stop that drew the console through the fatal form draws the HAL's characters the same way. */
+	if (__atomic_load_n(&text_fatal_draw, __ATOMIC_ACQUIRE) != 0 && table->putc_fatal != NULL) {
+		table->putc_fatal(character);
+		return;
+	}
+
 	/* A backend without the try form draws as the log's own records do. */
 	if (table->putc_try == NULL) {
 		kern_text_putc(character);
@@ -200,6 +219,32 @@ kern_text_kernel_putc_try(
 	drawn = table->putc_try(character);
 	if (drawn)
 		__atomic_add_fetch(&text_generation, 1U, __ATOMIC_RELEASE);
+
+	/* A skipped character is remembered, so that a stop draws the log's last lines again. */
+	if (!drawn)
+		__atomic_store_n(&text_try_dropped, 1, __ATOMIC_RELEASE);
+}
+
+/*
+ * Reports whether a character of the HAL was ever skipped on the screen.
+ */
+int
+kern_text_try_dropped(
+	void)
+{
+	/* Set by the first skipped character and never cleared. */
+	return __atomic_load_n(&text_try_dropped, __ATOMIC_ACQUIRE) != 0;
+}
+
+/*
+ * Makes the HAL's characters go through the backend's fatal form from now on.
+ */
+void
+kern_text_fatal_draw_begin(
+	void)
+{
+	/* Set by the CPU that owns a stop and never cleared. */
+	__atomic_store_n(&text_fatal_draw, 1, __ATOMIC_RELEASE);
 }
 
 /*

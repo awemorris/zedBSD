@@ -62,7 +62,7 @@ mutate M3 's/panic_stopped_count\(&asked, self\) < others\)/1)/'
 # M4: the wait for the others is skipped.
 mutate M4 's/counted = kern_rtc_read_counter\(&start, &frequency\) && frequency != 0U;/counted = 0;/'
 # M5: the caller is printed before the record.
-mutate M5 's/\treboot = panic_can_reboot\(\);\n\tif \(reboot\)\n\t\tpanic_puts\(record\);\n/\treboot = panic_can_reboot();\n/; s/(\tpanic_puts\(caller\);\n)/$1\tif (reboot)\n\t\tpanic_puts(record);\n/'
+mutate M5 's/\tif \(reboot && !handed\)\n\t\tpanic_puts\(record\);\n//; s/(\tpanic_puts\(caller\);\n)/$1\tif (reboot && !handed)\n\t\tpanic_puts(record);\n/'
 # M6: the nested halt stops only this CPU, through the printing path.
 mutate M6 's/\t\thal_cpu_panic_all\(\);\n\t\}\n\n\t\/\* The stop or the wait/\t\tpanic_halt_here();\n\t}\n\n\t\/* The stop or the wait/'
 # M7: a nested entry at the stop stage goes on instead of resetting.
@@ -84,13 +84,13 @@ mutate M14 's/if \(atomic_raw_load_acquire\(&panic_owner\) == \(unsigned\)hal_cp
 # M15: kernel_fatal_handler() does not check for an unset policy.
 mutate M15 's/\tif \(panic_policy\.action == KERN_PANIC_ACTION_UNSET\)\n\t\thal_cpu_park\(\);\n//'
 # M16: the handler always keeps the stop's line in the ring.
-mutate M16 's/if \(kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/kern_log_record_fatal(record);/'
+mutate M16 's/if \(owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/kern_log_record_fatal(record);/'
 # M17: the handler never keeps the stop's line in the ring.
-mutate M17 's/if \(kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/(void)record;/'
+mutate M17 's/if \(owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/(void)record;/'
 # M18: the handler does not show the console the first time.
-mutate M18 's/\tkern_text_reveal_fatal\(\);\n\n\t\/\* A quiet boot/\n\t\/* A quiet boot/'
-# M19: the handler draws the line even when the boot was loud.
-mutate M19 's/if \(was_quiet && kern_log_console_current\(\) != NULL\)/if (kern_log_console_current() != NULL)/'
+mutate M18 's/\tkern_text_reveal_fatal\(\);\n(\n\t\/\* From here the HAL.s characters[^\n]*\n\tkern_text_fatal_draw_begin\(\);\n\n\t\/\* A screen that missed)/$1/'
+# M19: the handler draws the ring again even when the boot was loud and nothing was skipped.
+mutate M19 's/\(was_quiet \|\| kern_text_try_dropped\(\)\) && kern_log_console_current\(\) != NULL/kern_log_console_current() != NULL/'
 # M20: the handler reads whether the boot was quiet after showing the console.
 mutate M20 's/\twas_quiet = kern_log_quiet\(\);\n\n(.*?)\tkern_text_reveal_fatal\(\);\n/$1\tkern_text_reveal_fatal();\n\twas_quiet = kern_log_quiet();\n/s'
 # M21: the handler does not mark the stop request.
@@ -109,8 +109,8 @@ mutate M26 's/(kernel_fatal_handler\(.*?)site = "\?";/$1site = "";/s'
 mutate M27 's/(kernel_fatal_handler\(.*?)reason = "unknown";/$1reason = "";/s'
 # M28: the handler's reboot does not wait.
 mutate M28 's/(for a CPU that opened its interrupts after the first showing\. \*\/\n.*?)\tpanic_wait\(\);\n/$1/s'
-# M29: the handler draws the line before a console was published.
-mutate M29 's/if \(was_quiet && kern_log_console_current\(\) != NULL\)/if (was_quiet)/'
+# M29: the handler draws the ring again before a console was published.
+mutate M29 's/\(was_quiet \|\| kern_text_try_dropped\(\)\) && kern_log_console_current\(\) != NULL/(was_quiet || kern_text_try_dropped())/'
 # M30: a CPU that took over does not wait the slack.
 mutate M30 's/#define PANIC_TAKEOVER_SLACK_SECONDS 5U/#define PANIC_TAKEOVER_SLACK_SECONDS 0U/'
 # M31: a CPU that took over resets without waiting.
@@ -147,6 +147,52 @@ mutate M45 's/\thal_fatal\(__FILE__, __LINE__, "test panic requested by panic.te
 mutate M46 's/"test panic requested by panic.test=,hal"\);/"test panic requested by panic.test="\);/'
 # M47: every kind of test calls the HAL directly.
 mutate M47 's/if \(panic_policy.test_kind == KERN_PANIC_TEST_HAL\) \{/if (panic_policy.test_kind != KERN_PANIC_TEST_FAULT) {/'
+# M48: kern_panic_started() always says no.
+mutate M48 's/return atomic_raw_load_acquire\(&panic_owner\) != 0U;/return 0;/'
+
+# M49: the handler draws again only for a quiet boot, not for a skipped character.
+mutate M49 's/\(was_quiet \|\| kern_text_try_dropped\(\)\)/was_quiet/'
+# M50: the handler draws again only for a skipped character, not for a quiet boot.
+mutate M50 's/\(was_quiet \|\| kern_text_try_dropped\(\)\)/kern_text_try_dropped()/'
+# M52: the handler asks for fifteen lines.
+mutate M52 's/kern_log_replay_fatal\(panic_putc, PANIC_REPLAY_LINES/kern_log_replay_fatal(panic_putc, PANIC_REPLAY_LINES - 1U/'
+# M53: the handler asks for fewer bytes.
+mutate M53 's/PANIC_REPLAY_BYTES\);/PANIC_REPLAY_BYTES - 1U);/'
+# M54: the handler draws the ring again with a routine that is not the panic path's.
+mutate M54 's/kern_log_replay_fatal\(panic_putc,/kern_log_replay_fatal(NULL,/'
+# M55: the handler begins the fatal drawing after the ring is drawn again.
+mutate M55 's/(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\* A screen that missed[^\n]*\n[^\n]*\n[^\n]*\n)/$2$1/'
+# M56: the handler does not begin the fatal drawing.
+mutate M56 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* A screen that missed)/$1/'
+# M57: kern_fatal does not begin the fatal drawing.
+mutate M57 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\*\n\t \* Before a console is published only the HAL)/$1/'
+# M58: kern_panic_fault does not begin the fatal drawing.
+mutate M58 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* Resets after the wait when the policy and the platform allow it\. \*\/\n\tif \(panic_can_reboot\(\)\) \{\n\t\t\/\*\n\t\t \* Before a console is published the HAL prints)/$1/'
+# M59: the handler begins the fatal drawing before the console is shown.
+mutate M59 's/(\tkern_text_reveal_fatal\(\);\n)(\n[^\n]*\n)(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\* A screen that missed)/$3$2$1$4/'
+# M60: kern_fatal begins the fatal drawing before the console is shown.
+mutate M60 's/(\tkern_text_reveal_fatal\(\);\n)(\n[^\n]*\n)(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\*\n\t \* Before a console is published only the HAL)/$3$2$1$4/'
+# M61: kern_fatal begins the fatal drawing after the HAL's stop is left to (the halt policy).
+mutate M61 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\*\n\t \* Before a console is published only the HAL)/$1/; s/(\tpanic_stop_others\(\);\n)(\thal_fatal\(file, line, message\);)/$1\tkern_text_fatal_draw_begin();\n$2/'
+
+# M62: kern_fatal never hands a reset to the HAL before a console is published.
+mutate M62 's/handed = reboot && kern_log_console_current\(\) == NULL;/handed = 0;/'
+# M63: kern_fatal hands a reset to the HAL although a console is published.
+mutate M63 's/handed = reboot && kern_log_console_current\(\) == NULL;/handed = reboot;/'
+# M64: kern_fatal prints the record although the HAL prints it.
+mutate M64 's/if \(reboot && !handed\)/if (reboot)/'
+# M65: the HAL's entry of a handed stop is taken as a report gone wrong.
+mutate M65 's/\t\tif \(hal_stop\) \{/\t\tif (0) {/'
+# M66: the take-back leaves the stage at HANDED.
+mutate M66 's/\t\t\tpanic_stage = KERN_PANIC_STAGE_STOP;\n\t\t\treturn PANIC_ENTRY_TAKEN_BACK;/\t\t\treturn PANIC_ENTRY_TAKEN_BACK;/'
+# M67: any entry at the HANDED stage is taken back, not only the HAL's.
+mutate M67 's/\t\tstep = KERN_PANIC_REENTRY_CONTINUE_QUIET;\n\t\}/\t\tpanic_stage = KERN_PANIC_STAGE_STOP;\n\t\treturn PANIC_ENTRY_TAKEN_BACK;\n\t}/'
+# M68: kern_panic_fault resets by itself before a console is published.
+mutate M68 's/\t\tif \(kern_log_console_current\(\) == NULL\) \{\n\t\t\tpanic_stage = KERN_PANIC_STAGE_HANDED;\n\t\t\treturn;\n\t\t\}\n//'
+# M69: the handler records a stop that was handed back.
+mutate M69 's/owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current/kern_log_console_current/'
+# M70: the HANDED stage has no step of its own.
+mutate M70 's/\tcase KERN_PANIC_STAGE_HANDED:\n\t\treturn KERN_PANIC_REENTRY_TAKE_BACK;\n//'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"

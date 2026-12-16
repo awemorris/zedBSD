@@ -12,6 +12,7 @@
 extern "C" {
 #endif
 
+#include <features.h>
 #include <sys/types.h>
 #include <sys/time.h>
 #include <time.h>
@@ -24,6 +25,13 @@ extern "C" {
  * /dev/shm), so no buffer is one: each test is false, as the standard
  * allows, and still evaluates its argument's type.
  */
+#if __LIBC_BSD_VISIBLE
+/* The older names of the owner's permission bits. */
+#define S_IREAD S_IRUSR
+#define S_IWRITE S_IWUSR
+#define S_IEXEC S_IXUSR
+#endif
+
 #define S_TYPEISMQ(buf) ((void)(buf), 0)
 #define S_TYPEISSEM(buf) ((void)(buf), 0)
 #define S_TYPEISSHM(buf) ((void)(buf), 0)

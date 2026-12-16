@@ -2208,9 +2208,12 @@ drv_i915_present_hold_console(
  * when the plane's live surface is the firmware's pages after a hold ended
  * in the console picture.  While the output holds the last picture with no
  * lease, the question is the sign that the hold may end now: the answer is
- * EBUSY, the worker is woken to flip the plane, and the flip tells the core
- * to ask again (drv_gpu_console_ready()).  A hold that cannot end that way,
- * a lease, or a display that failed answers EBUSY without asking for
+ * EINPROGRESS (the return is under way), the worker is woken to flip the
+ * plane, and the flip tells the core to ask again
+ * (drv_gpu_console_ready()).  The same answer is given while the flip is
+ * still to come, to a question asked again, with no second wake; a hold the
+ * flip refused (cut) answers EBUSY.  A hold that cannot end that way, a
+ * lease, or a display that failed answers EBUSY without asking for
  * anything.
  */
 int
@@ -2228,7 +2231,10 @@ drv_i915_present_console_surface(
 	int holding;
 	int possible;
 	int shown;
+	int asked;
+	int cut;
 	int ask;
+	int waiting;
 	int error;
 
 	device = private_data;
@@ -2262,6 +2268,8 @@ drv_i915_present_console_surface(
 	holding = display->window.holding;
 	possible = display->window.console_possible;
 	shown = display->window.console_shown;
+	asked = display->window.console_asked;
+	cut = display->window.hold_cut;
 	if (display->window.display_failed)
 		scan.failed = 1U;
 
@@ -2277,16 +2285,25 @@ drv_i915_present_console_surface(
 
 	/* The output holds the last picture with no lease: the question ends the hold, and the worker flips the plane. */
 	ask = 0;
+	waiting = 0;
 	if (holding && !shown && possible && !scan.leased && !scan.failed) {
 		irq = spin_lock_irqsave(&device->irq_lock);
 
 		if (display->window.holding && !display->window.hold_ended && !display->window.hold_cut && !display->window.console_shown && !display->window.console_asked) {
 			display->window.console_asked = 1;
 			ask = 1;
+		} else if (display->window.console_asked && !display->window.hold_cut && !display->window.console_shown) {
+			/* Asked by another question meanwhile: the flip is still to come. */
+			asked = 1;
+			cut = 0;
 		}
 
 		spin_unlock_irqrestore(&device->irq_lock, irq);
 	}
+
+	/* The return is under way: this question ends the hold, or an earlier one did and the flip is still to come (a cut hold is not coming back). */
+	if (!scan.leased && !scan.failed && !shown && (ask || (asked && !cut)))
+		waiting = 1;
 
 	mutex_unlock(&rd->mutex);
 
@@ -2295,6 +2312,10 @@ drv_i915_present_console_surface(
 		kern_logf("i915: resident display: the display core asks whether the text console may draw again: the hold of the last picture ends now\n");
 		drv_i915_worker_wake(device);
 	}
+
+	/* Under way: the display core waits for the ready call. */
+	if (waiting)
+		return EINPROGRESS;
 
 	/* Succeeded: the answer of the four facts. */
 	return drv_i915_present_console_answer(&scan, surface);

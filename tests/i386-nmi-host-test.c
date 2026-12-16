@@ -15,6 +15,8 @@
  *   - a system error or I/O channel check latch stops the machine and says
  *     where the NMI hit, in ring 0 and in ring 3 alike;
  *   - the latch is acknowledged before the decision;
+ *   - a stopping NMI gives up the atomic guard and then bounds the console
+ *     waits, both before its first print, and a noted one does neither;
  *   - any other NMI is noted and the interrupted code resumes, with no
  *     print and no change of the interrupt state in the NMI path;
  *   - the report prints the note once, with the count and the ring, and
@@ -68,6 +70,14 @@ static size_t printed_length;
 static unsigned fatal_calls;
 static jmp_buf fatal_jump;
 
+/* The order of the calls that must come before the first print of a stop. */
+static unsigned sequence;
+static unsigned abandon_calls;
+static unsigned abandon_at;
+static unsigned cons_fatal_calls;
+static unsigned cons_fatal_at;
+static unsigned first_print_at;
+
 uint8_t
 i386_bsp_nmi_reason(void)
 {
@@ -80,6 +90,20 @@ i386_bsp_nmi_reason_clear(uint8_t reason)
 {
 	clears++;
 	cleared_reason = reason;
+}
+
+void
+i386_bsp_cons_fatal(void)
+{
+	cons_fatal_calls++;
+	cons_fatal_at = ++sequence;
+}
+
+void
+i386_atomic_guard_abandon(void)
+{
+	abandon_calls++;
+	abandon_at = ++sequence;
 }
 
 hal_cpu_id_t
@@ -113,6 +137,8 @@ hal_printf(const char *format, ...)
 	va_list ap;
 	int length;
 
+	if (first_print_at == 0)
+		first_print_at = ++sequence;
 	va_start(ap, format);
 	length = vsnprintf(printed + printed_length, sizeof(printed) - printed_length, format, ap);
 	va_end(ap);
@@ -148,6 +174,12 @@ reset(void)
 	printed[0] = '\0';
 	printed_length = 0;
 	fatal_calls = 0;
+	sequence = 0;
+	abandon_calls = 0;
+	abandon_at = 0;
+	cons_fatal_calls = 0;
+	cons_fatal_at = 0;
+	first_print_at = 0;
 }
 
 /* Takes one NMI the way the dispatcher hands it over; returns 1 when it stopped the machine. */
@@ -187,6 +219,10 @@ test_serr_fatal(void)
 	CHECK(printed_has("FATAL: i386 NMI: chipset error"));
 	CHECK(clears == 1 && cleared_reason == X86_NMI_REASON_SERR);
 
+	/* The guard is given up, then the console waits are bounded, before the report prints. */
+	CHECK(abandon_calls == 1 && cons_fatal_calls == 1);
+	CHECK(abandon_at < cons_fatal_at && cons_fatal_at < first_print_at);
+
 	/* The ring it hit does not change the decision. */
 	reset();
 	board_reason = X86_NMI_REASON_SERR;
@@ -203,6 +239,8 @@ test_iochk_fatal(void)
 	CHECK(take_nmi(0x1000U, 0x0008U) == 1);
 	CHECK(fatal_calls == 1 && cleared_reason == board_reason);
 	CHECK(printed_has("reason=43"));
+	CHECK(abandon_calls == 1 && cons_fatal_calls == 1);
+	CHECK(abandon_at < cons_fatal_at && cons_fatal_at < first_print_at);
 }
 
 /* T3: any other NMI is noted, nothing is printed, and the interrupt state is left alone. */
@@ -213,6 +251,7 @@ test_other_noted(void)
 	board_reason = 0;
 	CHECK(take_nmi(0x2000U, 0x0008U) == 0);
 	CHECK(fatal_calls == 0 && printed_length == 0);
+	CHECK(abandon_calls == 0 && cons_fatal_calls == 0);
 	CHECK(irq_calls == 0 && irq_enabled == 1);
 	CHECK(reason_reads == 1 && clears == 1);
 	CHECK(nmi_slots[0].count == 1 && nmi_slots[0].state == X86_NMI_SLOT_FULL);

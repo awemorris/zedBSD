@@ -54,6 +54,14 @@ Notifications of other kinds, and notifications for another interface, are
 ignored.
 This part is shared with the CDC ECM driver.
 .PP
+When the transfers of an adapter stop, for example because an endpoint halts,
+the driver does not wait for the interface to be taken down and up.
+While the interface is up, it stops the adapter, clears the halt of each
+endpoint and starts the adapter again, and it tries again every 5 seconds
+if that fails.
+Frames sent while the transfers are stopped are dropped.
+The CDC ECM driver recovers the same way.
+.PP
 If an adapter offers both an ECM and an NCM configuration, the NCM driver is
 preferred.
 Realtek RTL8156 and RTL8157 adapters are taken by the driver described in
@@ -69,6 +77,23 @@ The adapter was attached.
 The line gives the hardware address, the sizes of the blocks and datagrams
 that the adapter accepts, the largest MTU and the numbers of receive and send
 transfers.
+.TP
+.B usb-cdc-ncm: ueN %s failed (%d); starting the device again
+A transfer of the adapter, named by
+.IR %s ,
+was refused or ended with the error
+.IR %d ,
+and the driver will stop the adapter and start it again.
+.TP
+.B usb-cdc-ncm: ueN recovering the transfers (try %u)
+The driver is making an attempt to start the adapter again.
+The first attempt and every tenth one after it are written.
+.TP
+.B usb-cdc-ncm: ueN restart failed (%d)
+The adapter did not start again; the driver tries again after 5 seconds.
+.TP
+.B usb-cdc-ncm: ueN recovered
+The adapter was started again and its transfers run.
 .SH SEE ALSO
 .BR usb-ecm (4),
 .BR rtl815x (4),

@@ -1,0 +1,23 @@
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+# Names of include/libc/limits.h (C90 5.2.4.2.1, C99 5.2.4.2.1).
+
+ISO90 macro CHAR_BIT
+ISO90 macro SCHAR_MIN
+ISO90 macro SCHAR_MAX
+ISO90 macro UCHAR_MAX
+ISO90 macro CHAR_MIN
+ISO90 macro CHAR_MAX
+ISO90 macro SHRT_MIN
+ISO90 macro SHRT_MAX
+ISO90 macro USHRT_MAX
+ISO90 macro INT_MIN
+ISO90 macro INT_MAX
+ISO90 macro UINT_MAX
+ISO90 macro LONG_MIN
+ISO90 macro LONG_MAX
+ISO90 macro ULONG_MAX
+ISO90 macro MB_LEN_MAX
+
+ISO99 macro LLONG_MIN
+ISO99 macro LLONG_MAX
+ISO99 macro ULLONG_MAX

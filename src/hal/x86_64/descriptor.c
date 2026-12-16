@@ -15,6 +15,7 @@
 #include "asm.h"
 #include "int.h"
 #include "percpu.h"
+#include "space.h"
 
 struct amd64_tss {
 	uint32_t reserved0;
@@ -34,16 +35,55 @@ struct table_descriptor {
 struct descriptor_state {
 	uint64_t gdt[7] __attribute__((aligned(16)));
 	struct amd64_tss tss __attribute__((aligned(16)));
-	uint8_t double_fault_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
-	uint8_t nmi_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
-	uint8_t mce_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
-	uint8_t debug_stack[PAGE_SIZE * 4] __attribute__((aligned(16)));
 };
 
 typedef char amd64_tss_size_must_be_104[
 	sizeof(struct amd64_tss) == 104 ? 1 : -1];
 
 static struct descriptor_state states[AMD64_SMP_MAX_CPUS];
+
+/* IST1 double fault, IST2 NMI, IST3 machine check, IST4 debug. */
+#define AMD64_IST_COUNT 4U
+
+_Static_assert(AMD64_STACK_GUARD_SIZE >= 8192U,
+    "an IST guard is deeper than the largest frame -Wframe-larger-than allows");
+
+/*
+ * The bottoms of each CPU's IST stacks in the kernel stack window, each
+ * above an unmapped guard; 0 until amd64_descriptor_prepare().  Index 0 is
+ * IST1.
+ */
+static uintptr_t ist_bottoms[AMD64_SMP_MAX_CPUS][AMD64_IST_COUNT];
+
+/*
+ * Makes the exception stacks of a CPU in the kernel stack window.  The
+ * stacks live as long as the kernel and are never unmapped.  Calling it
+ * again keeps the stacks already made, so a retry after a failure loses
+ * nothing.
+ */
+int
+amd64_descriptor_prepare(
+	hal_cpu_id_t cpu)
+{
+	void *bottom;
+	unsigned index;
+	int error;
+
+	/* Refuses a CPU the table has no room for. */
+	if (cpu >= AMD64_SMP_MAX_CPUS)
+		return HAL_ERR_INVALID;
+
+	/* Makes each stack that is still missing. */
+	for (index = 0; index < AMD64_IST_COUNT; index++) {
+		if (ist_bottoms[cpu][index] != 0)
+			continue;
+		error = amd64_stack_map(&bottom);
+		if (error != HAL_OK)
+			return error;
+		ist_bottoms[cpu][index] = (uintptr_t)bottom;
+	}
+	return HAL_OK;
+}
 
 /*
  * Initializes descriptor state for the current CPU.
@@ -56,9 +96,18 @@ amd64_descriptor_init(
 	struct descriptor_state *state;
 	uintptr_t base;
 	uint64_t low;
+	hal_cpu_id_t cpu;
+	unsigned index;
+
+	/* Refuses to load tables that name stacks that do not exist. */
+	cpu = hal_cpu_current();
+	for (index = 0; index < AMD64_IST_COUNT; index++) {
+		if (cpu >= AMD64_SMP_MAX_CPUS || ist_bottoms[cpu][index] == 0)
+			HAL_FATAL("amd64 exception stacks not prepared");
+	}
 
 	/* Selects and clears the current CPU's private descriptor state. */
-	state = &states[hal_cpu_current()];
+	state = &states[cpu];
 	base = (uintptr_t)&state->tss;
 	hal_memset(state, 0, sizeof(*state));
 
@@ -82,16 +131,13 @@ amd64_descriptor_init(
 	 * checks and IST4 for debug exceptions, and disables the I/O bitmap.
 	 * An NMI, a machine check or a debug exception can arrive between
 	 * SYSCALL and its stack switch, while the stack pointer is still the
-	 * user's.
+	 * user's.  Each stack has an unmapped guard below it, so one that
+	 * overflows faults instead of writing over the tables above.
 	 */
-	state->tss.ist1 = (uintptr_t)state->double_fault_stack +
-	    sizeof(state->double_fault_stack);
-	state->tss.ist2 = (uintptr_t)state->nmi_stack +
-	    sizeof(state->nmi_stack);
-	state->tss.ist3 = (uintptr_t)state->mce_stack +
-	    sizeof(state->mce_stack);
-	state->tss.ist4 = (uintptr_t)state->debug_stack +
-	    sizeof(state->debug_stack);
+	state->tss.ist1 = ist_bottoms[cpu][0] + AMD64_STACK_SIZE;
+	state->tss.ist2 = ist_bottoms[cpu][1] + AMD64_STACK_SIZE;
+	state->tss.ist3 = ist_bottoms[cpu][2] + AMD64_STACK_SIZE;
+	state->tss.ist4 = ist_bottoms[cpu][3] + AMD64_STACK_SIZE;
 	state->tss.iomap_base = sizeof(state->tss);
 
 	/* Loads the completed GDT and its TSS descriptor. */
@@ -109,12 +155,14 @@ amd64_debug_stack_bounds(
 	uintptr_t *top)
 {
 	struct descriptor_state *state;
+	hal_cpu_id_t cpu;
 
 	/* Selects the current CPU's private descriptor state. */
-	state = &states[hal_cpu_current()];
+	cpu = hal_cpu_current();
+	state = &states[cpu];
 
 	/* The stack grows down from the address the TSS names. */
-	*base = (uintptr_t)state->debug_stack;
+	*base = ist_bottoms[cpu][3];
 	*top = (uintptr_t)state->tss.ist4;
 }
 

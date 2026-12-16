@@ -571,6 +571,30 @@ vm_commit_limit_check(
 }
 
 /*
+ * Gives what an ordinary user may still take of a limit.
+ *
+ * The limit less the part kept for the superuser and less what is already
+ * held (the anonymous reservation and the pinned memory).  The superuser
+ * goes on into the reserve, so the books may be past this, and the answer
+ * then stops at zero.
+ */
+uint64_t
+vm_commit_available_pages(
+	uint64_t limit,
+	uint64_t root_reserve,
+	uint64_t anon,
+	uint64_t pinned)
+{
+	uint64_t taken;
+
+	/* Adds what is held and what is kept for the superuser. */
+	taken = vm_logic_add(vm_logic_add(anon, pinned), root_reserve);
+
+	/* Succeeded: what is left, and not below zero. */
+	return vm_logic_sub(limit, taken);
+}
+
+/*
  * Tells whether the books fit a new T limit.
  *
  * A swap device may be taken away only when what has been handed out still
@@ -1705,7 +1729,10 @@ vm_phys_book_write_begin(
  *
  * Another thread may have stored a newer reading while this one was made.
  * A reading whose count of taken pages is older is dropped.  Of two
- * readings taken at the same count the smaller free count stays.
+ * readings taken at the same count the later one stays: a release does not
+ * move the count of taken pages, so the later reading is the one that has
+ * seen the pages freed meanwhile, and both are under-estimates of the free
+ * memory in the same way.
  */
 void
 vm_phys_book_write_set(
@@ -1713,8 +1740,8 @@ vm_phys_book_write_set(
 	uint64_t taken_at_read,
 	uint64_t exact_free)
 {
-	/* Keeps the newer pair. */
-	if (taken_at_read > book->base || (taken_at_read == book->base && exact_free < book->snapshot)) {
+	/* Keeps the newer pair; a reading at the same count replaces the one there. */
+	if (taken_at_read >= book->base) {
 		book->snapshot = exact_free;
 		book->base = taken_at_read;
 	}

@@ -28,6 +28,18 @@ kern_free(
 	void *pointer);
 
 #ifndef KERN_HEADER_DRIVER_ONLY
+/*
+ * Allocates kernel memory for the work of an I/O token, out of the token's
+ * memory when there is one, and as kern_malloc() otherwise.  Memory it gives
+ * is freed with kern_free().
+ */
+struct vm_io_token;
+
+void *
+kern_malloc_io(
+	struct vm_io_token *token,
+	size_t size);
+
 /* The heap's report, which only the kernel reads. */
 
 struct kern_memory_stats {

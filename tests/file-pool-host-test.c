@@ -83,6 +83,10 @@ static size_t pmem_alloc_align;
 static size_t pmem_free_size;
 static hal_physaddr_t pmem_free_paddr;
 static int pmem_alloc_fails;
+/* The books of the kernel's memory: the pages counted, and the claim refused or not. */
+static long books_pinned;
+static long books_inflight;
+static int books_refuse;
 static int pmem_to_kernel_fails;
 static unsigned preempt_depth;
 static unsigned alloc_saw_preempt_on;
@@ -174,6 +178,28 @@ hal_pmem_free(hal_physaddr_t *block, size_t size)
 	free((void *)*block);
 	return HAL_OK;
 }
+
+int
+vm_phys_kernel_take(size_t pages)
+{
+	if (books_refuse)
+		return ENOMEM;
+	books_pinned += (long)pages;
+	books_inflight += (long)pages;
+	return 0;
+}
+void
+vm_phys_kernel_settle(size_t pages)
+{ books_inflight -= (long)pages; }
+void
+vm_phys_kernel_cancel(size_t pages)
+{
+	books_inflight -= (long)pages;
+	books_pinned -= (long)pages;
+}
+void
+vm_phys_kernel_freed(size_t pages)
+{ books_pinned -= (long)pages; }
 
 /* Preemption: off while a chunk is being taken, and never left off. */
 void
@@ -686,20 +712,39 @@ test_chunk_pages(void)
 	CHECK(pmem_free_calls == 1U);
 	CHECK(pmem_free_paddr == paddr);
 	CHECK(pmem_free_size == KERN_PAGE_SIZE);
+	CHECK(books_pinned == 0 && books_inflight == 0);
 
-	/* No page: no chunk, and nothing to give back. */
+	/* The page is in the books while the chunk is held. */
+	chunk = file_pool_chunk_alloc(&paddr);
+	CHECK(chunk != NULL);
+	CHECK(books_pinned == 1 && books_inflight == 0);
+	file_pool_chunk_release(chunk, paddr);
+	CHECK(books_pinned == 0);
+	pmem_free_calls = 0;
+
+	/* A refusal of the floor takes no page from the HAL. */
+	pmem_alloc_calls = 0;
+	books_refuse = 1;
+	CHECK(file_pool_chunk_alloc(&paddr) == NULL);
+	books_refuse = 0;
+	CHECK(pmem_alloc_calls == 0U);
+	CHECK(books_pinned == 0 && books_inflight == 0);
+
+	/* No page: no chunk, nothing to give back, and nothing counted. */
 	pmem_free_calls = 0;
 	pmem_alloc_fails = 1;
 	CHECK(file_pool_chunk_alloc(&paddr) == NULL);
 	pmem_alloc_fails = 0;
 	CHECK(pmem_free_calls == 0U);
+	CHECK(books_pinned == 0 && books_inflight == 0);
 
-	/* A page with no kernel address is given back at once. */
+	/* A page with no kernel address is given back at once, and leaves the books. */
 	pmem_to_kernel_fails = 1;
 	CHECK(file_pool_chunk_alloc(&paddr) == NULL);
 	pmem_to_kernel_fails = 0;
 	CHECK(pmem_free_calls == 1U);
 	CHECK(pmem_free_size == KERN_PAGE_SIZE);
+	CHECK(books_pinned == 0 && books_inflight == 0);
 
 	/* A pool made as the kernel makes it: only its table is from the heap. */
 	file_pool.used = 0;
@@ -722,6 +767,7 @@ test_chunk_pages(void)
 	CHECK(pmem_alloc_size == KERN_PAGE_SIZE);
 	CHECK(calloc_calls == 0U);
 	CHECK(preempt_depth == 0U);
+	CHECK(books_pinned == (long)chunks);
 	for (i = 0; i < chunks; i++)
 		CHECK(file_pool.chunks[i].paddr ==
 		    (hal_physaddr_t)file_pool.chunks[i].slots);
@@ -731,6 +777,7 @@ test_chunk_pages(void)
 	/* Giving the pool up gives every page back. */
 	file_pool_release_all(&file_pool);
 	CHECK(pmem_free_calls == chunks);
+	CHECK(books_pinned == 0 && books_inflight == 0);
 	kern_memset(&file_pool, 0, sizeof(file_pool));
 }
 

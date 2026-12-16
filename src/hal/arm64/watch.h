@@ -27,6 +27,7 @@ void arm64_watch_init(void);
 void arm64_watch_beat(struct arm64_percpu *cpu, uint64_t now);
 void arm64_watch_self_check(void) __attribute__((noinline, cold));
 void arm64_watch_fatal(const char *file, int line, const char *message) __attribute__((noinline, cold));
+void arm64_watch_hand_over(void);
 void arm64_watch_fault(uint64_t esr, uint64_t elr, uint64_t far) __attribute__((noinline, cold));
 void arm64_watch_note_char(int character);
 

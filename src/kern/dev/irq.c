@@ -13,12 +13,22 @@
  * Each call forwards to the HAL. The acknowledgement token is passed
  * through unchanged; kern_irq_ack_t and hal_irq_ack_t have the same
  * representation, so a driver can hold one without naming a HAL type.
+ *
+ * A driver's handler does not go to the HAL as it is: the HAL gets the
+ * kernel's trampoline, which counts the CPU's interrupt depth around the
+ * handler.  The same depth is counted by the
+ * timer and notification entries of the clock.
  */
 
+#include <stddef.h>
 #include <uapi/errno.h>
 #include <hal/hal.h>
 
+#include "kern/atomic.h"
 #include "kern/irq.h"
+#include "kern/klog.h"
+#include "kern/kmem.h"
+#include "kern/lock.h"
 
 /*
  * Reports an errno for one HAL status.
@@ -47,6 +57,450 @@ irq_error(
 }
 
 /*
+ * The interrupt depth of each CPU: how many handlers (and timer and
+ * notification entries) the CPU is inside.  Only the CPU itself changes its
+ * number, in interrupt context, where nesting is last in, first out; the
+ * other readers are the CPU's own code and the statistics.
+ */
+static volatile unsigned irq_depth[HAL_CPU_MAX];
+
+/* How often a switch was made at a depth other than 0. */
+static volatile unsigned irq_depth_switch_count;
+static volatile unsigned irq_depth_switch_logged;
+static volatile unsigned irq_depth_switch_pending;
+static volatile unsigned irq_depth_switch_depth;
+
+/*
+ * One registration of a driver handler, as the trampoline runs it.
+ *
+ * The record is what the HAL is given as the handler's argument.  It is
+ * never freed once it was handed to hal_irq_register() or
+ * hal_irq_attach_msi() and then removed with hal_irq_unregister(): that call
+ * does not promise that a handler already running on another CPU has
+ * ended, and the trampoline reads the record while it runs.  An ended
+ * registration only clears valid, and a later registration of the same
+ * (irq, handler, argument) uses the record again.  Only the removal of a
+ * message-signalled handler through kern_irq_detach_msi_sync(), which
+ * waits for the handler's end, frees its record.
+ *
+ * handler and argument never change after the record is made, so a
+ * trampoline that runs while the record is reused reads the same values.
+ */
+struct irq_record {
+	struct irq_record *next;
+	int irq;
+	kern_irq_handler_t handler;
+	void *argument;
+	volatile unsigned valid;
+
+	/*
+	 * Set while kern_irq_unregister_msi() is taking the registrations of
+	 * a vector away, so that a registration that gets the vector's number
+	 * again meanwhile is not taken with them.
+	 */
+	volatile unsigned retiring;
+};
+
+/* The records, by interrupt number. */
+#define IRQ_BUCKETS		64U
+
+/* The number of records after which one line is written to the log. */
+#define IRQ_RECORDS_NOTICE	4096U
+
+static struct spinlock irq_table_lock = {
+	{ 0 }, LOCK_RANK_IRQ_TABLE, "irq table", 0, 0
+};
+static struct irq_record *irq_buckets[IRQ_BUCKETS];
+static unsigned irq_record_count;
+static unsigned irq_record_noticed;
+
+/*
+ * Names the bucket of an interrupt number.
+ */
+static unsigned
+irq_bucket(
+	int irq)
+{
+	/* A negative number (a record not yet placed) has a bucket too. */
+	return (unsigned)irq % IRQ_BUCKETS;
+}
+
+/*
+ * Links a record into the bucket of its interrupt number, which the caller
+ * holds the table lock for.
+ */
+static void
+irq_record_link_locked(
+	struct irq_record *record)
+{
+	unsigned bucket;
+
+	/* Puts it at the head of its bucket. */
+	bucket = irq_bucket(record->irq);
+	record->next = irq_buckets[bucket];
+	irq_buckets[bucket] = record;
+}
+
+/*
+ * Unlinks a record from its bucket, which the caller holds the table lock
+ * for.
+ */
+static void
+irq_record_unlink_locked(
+	struct irq_record *record)
+{
+	struct irq_record **link;
+
+	/* Walks the bucket to the pointer that names the record. */
+	link = &irq_buckets[irq_bucket(record->irq)];
+	while (*link != NULL && *link != record)
+		link = &(*link)->next;
+	if (*link == record)
+		*link = record->next;
+	record->next = NULL;
+}
+
+/*
+ * Finds the record of one registration, which the caller holds the table
+ * lock for.
+ */
+static struct irq_record *
+irq_record_find_locked(
+	int irq,
+	kern_irq_handler_t handler,
+	void *argument)
+{
+	struct irq_record *record;
+
+	/* The registration is named by the interrupt, the handler and its argument. */
+	record = irq_buckets[irq_bucket(irq)];
+	while (record != NULL) {
+		if (record->irq == irq && record->handler == handler &&
+		    record->argument == argument)
+			return record;
+		record = record->next;
+	}
+	return NULL;
+}
+
+/*
+ * Takes a record of a removed registration out of the table, wherever its
+ * interrupt number was, for a registration that does not know its number
+ * yet.  The caller holds the table lock.
+ */
+static struct irq_record *
+irq_record_take_idle_locked(
+	kern_irq_handler_t handler,
+	void *argument)
+{
+	struct irq_record *record;
+	unsigned bucket;
+
+	/* An invalid record with the same handler and argument will do. */
+	for (bucket = 0; bucket < IRQ_BUCKETS; bucket++) {
+		record = irq_buckets[bucket];
+		while (record != NULL) {
+			if (record->handler == handler &&
+			    record->argument == argument &&
+			    atomic_raw_load_acquire(&record->valid) == 0U) {
+				irq_record_unlink_locked(record);
+				return record;
+			}
+			record = record->next;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * Makes a new record, not yet in the table.  Returns NULL when memory is
+ * short.
+ */
+static struct irq_record *
+irq_record_make(
+	int irq,
+	kern_irq_handler_t handler,
+	void *argument)
+{
+	struct irq_record *record;
+	unsigned long flags;
+
+	/* Takes the memory before the lock, so no allocator runs inside it. */
+	record = kern_malloc(sizeof(*record));
+	if (record == NULL)
+		return NULL;
+	record->next = NULL;
+	record->irq = irq;
+	record->handler = handler;
+	record->argument = argument;
+	record->valid = 0;
+	record->retiring = 0;
+
+	/* Counts it, and writes one line when the count gets large. */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	irq_record_count++;
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	if (irq_record_count > IRQ_RECORDS_NOTICE &&
+	    atomic_raw_fetch_add_relaxed(&irq_record_noticed, 1U) == 0U)
+		kern_logf("irq: %u trampoline records\n", irq_record_count);
+	return record;
+}
+
+/*
+ * Reports the record for a registration, using the one a removed
+ * registration of the same (irq, handler, argument) left, and marks it
+ * valid.  *was_valid tells whether it already was, which only a driver
+ * that registers the same thing twice causes, and *created whether the
+ * record is a new one.  Returns NULL when memory is short.
+ */
+static struct irq_record *
+irq_record_acquire(
+	int irq,
+	kern_irq_handler_t handler,
+	void *argument,
+	unsigned *was_valid,
+	int *created)
+{
+	struct irq_record *record;
+	struct irq_record *fresh;
+	unsigned long flags;
+
+	/* Looks for the registration's record, and makes one when there is none. */
+	fresh = NULL;
+	*created = 0;
+	for (;;) {
+		flags = spin_lock_irqsave(&irq_table_lock);
+		record = irq_record_find_locked(irq, handler, argument);
+		if (record == NULL && fresh != NULL) {
+			record = fresh;
+			fresh = NULL;
+			irq_record_link_locked(record);
+			*created = 1;
+		}
+		if (record != NULL) {
+			*was_valid = atomic_raw_load_acquire(&record->valid);
+			atomic_raw_store_release(&record->valid, 1U);
+			spin_unlock_irqrestore(&irq_table_lock, flags);
+			if (fresh != NULL) {
+				/* Another thread made it meanwhile. */
+				kern_free(fresh);
+				flags = spin_lock_irqsave(&irq_table_lock);
+				irq_record_count--;
+				spin_unlock_irqrestore(&irq_table_lock, flags);
+			}
+			return record;
+		}
+		spin_unlock_irqrestore(&irq_table_lock, flags);
+		fresh = irq_record_make(irq, handler, argument);
+		if (fresh == NULL)
+			return NULL;
+	}
+}
+
+/*
+ * Gives back a record the HAL never held, which the caller made (the
+ * table's lock is not held).  The record is in the table when linked is
+ * not 0.
+ */
+static void
+irq_record_discard(
+	struct irq_record *record,
+	int linked)
+{
+	unsigned long flags;
+
+	/* Takes it out of the table and the count, then frees it. */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	if (linked)
+		irq_record_unlink_locked(record);
+	irq_record_count--;
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	kern_free(record);
+}
+
+/*
+ * Ends a registration the HAL refused.  A record the HAL never held is
+ * given back; an older one stays for a later registration, ended unless it
+ * was valid already.
+ */
+static void
+irq_record_refused(
+	struct irq_record *record,
+	unsigned was_valid,
+	int created)
+{
+	/* The HAL never held a record this call made. */
+	if (created) {
+		irq_record_discard(record, 1);
+		return;
+	}
+
+	/* A record somebody else registered is theirs still. */
+	if (was_valid == 0U)
+		atomic_raw_store_release(&record->valid, 0U);
+}
+
+/*
+ * Runs a driver's handler, counting the depth around it.
+ *
+ * The HAL calls this for every interrupt a driver registered.  A record whose
+ * registration ended is not run, but the interrupt is still ended at the
+ * controller: the handler would have done that.
+ */
+static void
+irq_trampoline(
+	int irq,
+	hal_irq_ack_t acknowledge,
+	void *argument)
+{
+	struct irq_record *record;
+
+	/* Counts the handler in. */
+	record = argument;
+	kern_irq_enter();
+
+	/* A removed registration is not run, only ended. */
+	if (atomic_raw_load_acquire(&record->valid) != 0U)
+		record->handler(irq, (kern_irq_ack_t)acknowledge,
+				record->argument);
+	else
+		hal_irq_send_eoi(acknowledge);
+
+	/* Counts the handler out. */
+	kern_irq_exit();
+}
+
+/*
+ * Counts one more handler on this CPU.
+ */
+void
+kern_irq_enter(void)
+{
+	/* Only this CPU writes its number. */
+	(void)atomic_raw_fetch_add_relaxed(&irq_depth[hal_cpu_current()], 1U);
+}
+
+/*
+ * Counts one handler out on this CPU.
+ */
+void
+kern_irq_exit(void)
+{
+	hal_cpu_id_t cpu;
+
+	/* An exit without an enter is a mistake: a debug build stops. */
+	cpu = hal_cpu_current();
+	if (atomic_raw_load_relaxed(&irq_depth[cpu]) == 0U) {
+#ifdef CONFIG_VM_COMMIT_VERIFY
+		HAL_FATAL("interrupt depth below zero");
+#endif
+		return;
+	}
+	if (atomic_raw_fetch_add_relaxed(&irq_depth[cpu], (unsigned)-1) == 1U &&
+	    atomic_raw_load_relaxed(&irq_depth_switch_pending) != 0U &&
+	    atomic_raw_fetch_add_relaxed(&irq_depth_switch_pending,
+					 (unsigned)-1) == 1U)
+		kern_logf("irq: thread switch at interrupt depth %u\n",
+			  irq_depth_switch_depth);
+}
+
+/*
+ * Reports whether the CPU the caller runs on is inside an interrupt.
+ */
+bool
+kern_in_interrupt(void)
+{
+	unsigned depth;
+	bool enabled;
+
+	/*
+	 * Holds the CPU still: a thread at depth 0 that moved to another CPU
+	 * in the middle of the read would read that CPU's depth.
+	 */
+	enabled = hal_irq_disable();
+	depth = atomic_raw_load_relaxed(&irq_depth[hal_cpu_current()]);
+	if (enabled)
+		hal_irq_enable();
+
+	/* Inside an interrupt when the depth is not 0. */
+	return depth != 0U;
+}
+
+/*
+ * Takes the depth off the CPU for a thread switch.
+ */
+unsigned
+kern_irq_depth_park(void)
+{
+	hal_cpu_id_t cpu;
+	unsigned depth;
+
+	/* The depth of this CPU, with interrupts off. */
+	cpu = hal_cpu_current();
+	depth = atomic_raw_load_relaxed(&irq_depth[cpu]);
+	if (depth == 0U)
+		return 0U;
+
+	/* A thread switch inside an interrupt: a handler slept or yielded. */
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	HAL_FATAL("thread switch inside an interrupt");
+#endif
+
+	/*
+	 * The depth goes with the thread that leaves, so the CPU does not stay
+	 * "inside an interrupt" for every thread that runs on it next.
+	 */
+	atomic_raw_store_relaxed(&irq_depth[cpu], 0U);
+	(void)atomic_raw_fetch_add_relaxed(&irq_depth_switch_count, 1U);
+	return depth;
+}
+
+/*
+ * Gives a thread's depth back to the CPU it runs on again.
+ */
+void
+kern_irq_depth_unpark(
+	unsigned depth)
+{
+	/* Nothing to give back at depth 0. */
+	if (depth == 0U)
+		return;
+
+	/* The handler that was left goes on and counts itself out. */
+	(void)atomic_raw_fetch_add_relaxed(
+	    &irq_depth[hal_cpu_current()], depth);
+
+	/*
+	 * Asks for one line in the log, for the first time only.  It is
+	 * written when the handler that was left counts itself out, not here:
+	 * the thread has not yet finished the switch, and the log may take
+	 * locks.
+	 */
+	if (atomic_raw_fetch_add_relaxed(&irq_depth_switch_logged, 1U) == 0U) {
+		irq_depth_switch_depth = depth;
+		atomic_raw_store_release(&irq_depth_switch_pending, 1U);
+	}
+}
+
+/*
+ * Reports how often a switch was made at a depth other than 0.
+ */
+unsigned
+kern_irq_depth_switches(void)
+{
+	return atomic_raw_load_relaxed(&irq_depth_switch_count);
+}
+
+/*
+ * Reports how many trampoline records there are.
+ */
+unsigned
+kern_irq_trampoline_records(void)
+{
+	return irq_record_count;
+}
+
+/*
  * Installs a handler for one numbered interrupt.
  */
 int
@@ -55,9 +509,24 @@ kern_irq_register(
 	kern_irq_handler_t handler,
 	void *argument)
 {
-	/* The token types match, so the handler passes through unchanged. */
-	return irq_error(hal_irq_register(irq, (hal_irq_handler_t)handler,
-					  argument));
+	struct irq_record *record;
+	unsigned was_valid;
+	int created;
+	int status;
+
+	/* A line without a handler is a mistake the HAL used to refuse. */
+	if (handler == NULL)
+		return EINVAL;
+
+	/* The HAL runs the trampoline, with the record as its argument. */
+	record = irq_record_acquire(irq, handler, argument, &was_valid,
+				    &created);
+	if (record == NULL)
+		return ENOMEM;
+	status = hal_irq_register(irq, irq_trampoline, record);
+	if (status != HAL_OK)
+		irq_record_refused(record, was_valid, created);
+	return irq_error(status);
 }
 
 /*
@@ -69,9 +538,30 @@ kern_irq_unregister(
 	kern_irq_handler_t handler,
 	void *argument)
 {
+	struct irq_record *record;
+	unsigned long flags;
+	unsigned was_valid;
+	int status;
+
 	/* Removal must name the registration it owns. */
-	return irq_error(hal_irq_unregister(irq, (hal_irq_handler_t)handler,
-					    argument));
+	flags = spin_lock_irqsave(&irq_table_lock);
+	record = irq_record_find_locked(irq, handler, argument);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	if (record == NULL)
+		return EINVAL;
+
+	/*
+	 * The registration ends before the HAL is asked, so a registration of
+	 * the same names that the HAL accepts right after is not ended by this
+	 * call; if the HAL refuses, the registration stands.  The record
+	 * stays: a handler on another CPU may still read it.
+	 */
+	was_valid = atomic_raw_load_acquire(&record->valid);
+	atomic_raw_store_release(&record->valid, 0U);
+	status = hal_irq_unregister(irq, irq_trampoline, record);
+	if (status != HAL_OK)
+		atomic_raw_store_release(&record->valid, was_valid);
+	return irq_error(status);
 }
 
 /*
@@ -86,16 +576,59 @@ kern_irq_register_msi(
 	uint64_t *mapped_address,
 	uint32_t *mapped_event)
 {
+	struct irq_record *record;
+	unsigned long flags;
 	hal_physaddr_t address;
+	int number;
+	int created;
 	int status;
+
+	/* A vector without a handler or without a place for its number is useless. */
+	if (handler == NULL || mapped_irq == NULL)
+		return EINVAL;
+
+	/*
+	 * The vector's number is not known until the HAL has chosen it, so
+	 * the record is out of the table meanwhile: a removed registration's
+	 * record with the same handler and argument, or a new one.
+	 */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	record = irq_record_take_idle_locked(handler, argument);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	created = 0;
+	if (record == NULL) {
+		record = irq_record_make(-1, handler, argument);
+		created = 1;
+	}
+	if (record == NULL)
+		return ENOMEM;
+	atomic_raw_store_release(&record->valid, 1U);
 
 	/* Allocates the vector and its architecture mapping. */
 	address = 0;
-	status = hal_irq_register_msi(source, (hal_irq_handler_t)handler,
-				      argument, mapped_irq, &address,
-				      mapped_event);
+	number = -1;
+	status = hal_irq_register_msi(source, irq_trampoline, record, &number,
+				      &address, mapped_event);
+	if (status != HAL_OK) {
+		/* A record the HAL never held is given back. */
+		if (created) {
+			irq_record_discard(record, 0);
+			return irq_error(status);
+		}
+
+		/* An older one goes back to the table for a later registration. */
+		atomic_raw_store_release(&record->valid, 0U);
+		number = -1;
+	}
+
+	/* Places the record under the vector's number. */
+	record->irq = number;
+	flags = spin_lock_irqsave(&irq_table_lock);
+	irq_record_link_locked(record);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
 	if (status != HAL_OK)
 		return irq_error(status);
+	*mapped_irq = number;
 
 	/* Publishes the message address the device must write. */
 	if (mapped_address != NULL)
@@ -110,8 +643,44 @@ int
 kern_irq_unregister_msi(
 	int mapped_irq)
 {
+	struct irq_record *record;
+	unsigned long flags;
+	int status;
+
+	/*
+	 * The registrations the vector has now are the ones that end.  Once
+	 * the HAL has released the vector it may give the number to another
+	 * registration at once, whose record must not end with them, so they
+	 * are marked before the HAL is asked.
+	 */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	for (record = irq_buckets[irq_bucket(mapped_irq)]; record != NULL;
+	     record = record->next)
+		if (record->irq == mapped_irq &&
+		    atomic_raw_load_acquire(&record->valid) != 0U &&
+		    atomic_raw_load_acquire(&record->retiring) == 0U)
+			atomic_raw_store_release(&record->retiring, 1U);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+
 	/* Releases the vector and its mapping. */
-	return irq_error(hal_irq_unregister_msi(mapped_irq));
+	status = hal_irq_unregister_msi(mapped_irq);
+
+	/*
+	 * The marked registrations end, or stand again when the HAL refused.
+	 * The records stay (see struct irq_record): a handler on another CPU
+	 * may still read one.
+	 */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	for (record = irq_buckets[irq_bucket(mapped_irq)]; record != NULL;
+	     record = record->next) {
+		if (atomic_raw_load_acquire(&record->retiring) == 0U)
+			continue;
+		if (record->irq == mapped_irq && status == HAL_OK)
+			atomic_raw_store_release(&record->valid, 0U);
+		atomic_raw_store_release(&record->retiring, 0U);
+	}
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	return irq_error(status);
 }
 
 /*
@@ -150,13 +719,25 @@ kern_irq_attach_msi(
 	kern_irq_handler_t handler,
 	void *argument)
 {
+	struct irq_record *record;
+	unsigned was_valid;
+	int created;
 	int status;
 
-	/* The token types match, so the handler passes through unchanged. */
-	status = hal_irq_attach_msi(mapped_irq, (hal_irq_handler_t)handler,
-				    argument);
-	if (status != HAL_OK)
+	/* A vector without a handler is a mistake the HAL used to refuse. */
+	if (handler == NULL)
+		return EINVAL;
+
+	/* The HAL runs the trampoline, with the record as its argument. */
+	record = irq_record_acquire(mapped_irq, handler, argument, &was_valid,
+				    &created);
+	if (record == NULL)
+		return ENOMEM;
+	status = hal_irq_attach_msi(mapped_irq, irq_trampoline, record);
+	if (status != HAL_OK) {
+		irq_record_refused(record, was_valid, created);
 		return irq_error(status);
+	}
 
 	/* Succeeded: the next message runs the handler. */
 	return 0;
@@ -171,13 +752,37 @@ kern_irq_detach_msi_sync(
 	kern_irq_handler_t handler,
 	void *argument)
 {
+	struct irq_record *record;
+	unsigned long flags;
 	int status;
 
-	/* Removal must name the handler and argument that were attached. */
-	status = hal_irq_detach_msi_sync(mapped_irq,
-					 (hal_irq_handler_t)handler, argument);
-	if (status != HAL_OK)
+	/*
+	 * Removal must name the handler and argument that were attached.  The
+	 * record leaves the table first, so an attach of the same names that
+	 * comes while the HAL waits makes a record of its own and does not
+	 * find the one that is about to be freed.
+	 */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	record = irq_record_find_locked(mapped_irq, handler, argument);
+	if (record != NULL)
+		irq_record_unlink_locked(record);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	if (record == NULL)
+		return EINVAL;
+	status = hal_irq_detach_msi_sync(mapped_irq, irq_trampoline, record);
+	if (status != HAL_OK) {
+		/* Still attached: the record goes back. */
+		flags = spin_lock_irqsave(&irq_table_lock);
+		irq_record_link_locked(record);
+		spin_unlock_irqrestore(&irq_table_lock, flags);
 		return irq_error(status);
+	}
+
+	/*
+	 * The HAL has waited for every run of the handler to end, so the
+	 * record may be freed here; the other removals leave theirs.
+	 */
+	irq_record_discard(record, 0);
 
 	/* Succeeded: the caller may free the handler's argument. */
 	return 0;

@@ -487,6 +487,22 @@ EXT_C(asm_fnsave):
 	fnsave	(%eax)
 	ret
 
+/*
+ * uint32_t asm_get_x87_status_control(void)
+ *
+ * The control word in the upper 16 bits and the status word in the lower 16
+ * bits.  The no-wait forms are used, so a pending unmasked exception does not
+ * raise itself again while it is being read.
+ */
+	.global EXT_C(asm_get_x87_status_control)
+EXT_C(asm_get_x87_status_control):
+	subl	$4, %esp
+	fnstcw	2(%esp)
+	fnstsw	(%esp)
+	movl	(%esp), %eax
+	addl	$4, %esp
+	ret
+
 /* void asm_frstor(void *save_area) */
 	.global EXT_C(asm_frstor)
 EXT_C(asm_frstor):

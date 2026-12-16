@@ -259,8 +259,8 @@ has "$X/int.c" 'idt[8].ist = 1;' 'the double fault gate has IST1'
 has "$X/int.c" 'idt[2].ist = 2;' 'the NMI gate has IST2'
 has "$X/int.c" 'idt[18].ist = 3;' 'the machine check gate has IST3'
 has "$X/int.c" 'idt[1].ist = 4;' 'the debug gate has IST4'
-has "$X/descriptor.c" 'uint8_t debug_stack[PAGE_SIZE * 4]' 'the debug stack is 16 KiB'
-has "$X/descriptor.c" 'state->tss.ist4 = (uintptr_t)state->debug_stack +' 'the TSS names the top of the debug stack as IST4'
+has "$X/descriptor.c" '#define AMD64_IST_COUNT 4U' 'there are four IST stacks'
+has "$X/descriptor.c" 'state->tss.ist4 = ist_bottoms[cpu][3] + AMD64_STACK_SIZE;' 'the TSS names the top of the debug stack as IST4'
 
 # A debug exception in ring 0 is dropped before the debug status is attributed to a task, and the
 # points come back on the way out to ring 3.

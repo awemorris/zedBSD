@@ -15,6 +15,7 @@
 #include <kern/atomic.h>
 #include <kern/sched-priority.h>
 #include <kern/types.h>
+#include <kern/vm-phys.h>
 #include <kern/waitq.h>
 #include <uapi/signal.h>
 #include <uapi/types.h>
@@ -32,6 +33,7 @@ struct process;
 struct spinlock;
 struct ucred;
 struct thread;
+struct vm_io_token;
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* The thread object, which only the kernel reads; drivers hold a pointer. */
@@ -233,9 +235,37 @@ struct thread {
 	 */
 	unsigned accounting_kernel_depth;
 
+	/*
+	 * The interrupt depth this thread took off its CPU when it switched
+	 * away from inside an interrupt: a handler
+	 * that slept.  Only the thread itself writes it, around its own
+	 * switch; it gives the depth to the CPU it runs on again.
+	 */
+	unsigned irq_depth_saved;
+
 	uint32_t fault_vector;
 	uintptr_t fault_eip;
 	uintptr_t fault_address;
+
+	/*
+	 * What the memory books keep for the thread.
+	 *
+	 * vm_io_commit_depth counts the journal commits the thread is inside
+	 * of; vm_fault_depth counts the page faults the thread is handling;
+	 * vm_io_token_stack and vm_io_token_depth hold the I/O tokens it
+	 * holds (at most two, the outer one first);
+	 * vm_inflight_frames counts the frames it has taken and not yet handed
+	 * over; vm_pin_spare is what is left of its pin reserve; and
+	 * vm_last_shortage is the last claim of physical memory that was
+	 * refused to the thread.  They are zero until used.
+	 */
+	unsigned vm_io_commit_depth;
+	unsigned vm_fault_depth;
+	struct vm_io_token *vm_io_token_stack[2];
+	unsigned vm_io_token_depth;
+	unsigned vm_inflight_frames;
+	unsigned vm_pin_spare;
+	struct vm_phys_shortage vm_last_shortage;
 
 #if CONFIG_KERN_DESKTOP_BALANCER
 	/*

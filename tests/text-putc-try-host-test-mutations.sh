@@ -130,7 +130,7 @@ mutate_lock() {
 	done
 }
 
-# mutate_display ID PERL-EXPRESSION: on kern_text_kernel_putc_try.
+# mutate_display ID PERL-EXPRESSION: on kern_text_kernel_putc_try and the functions beside it.
 mutate_display() {
 	id=$1
 	expr=$2
@@ -138,6 +138,10 @@ mutate_display() {
 	dir="$WORK/$id/display"
 	mkdir -p "$dir"
 	cut_function src/kern/tty/text-display.c "void" kern_text_kernel_putc_try "$dir/body.inc"
+	cut_function src/kern/tty/text-display.c "int" kern_text_try_dropped "$dir/dropped.inc"
+	cut_function src/kern/tty/text-display.c "void" kern_text_fatal_draw_begin "$dir/begin.inc"
+	cut_function src/kern/tty/text-display.c "void" kern_text_reveal_fatal "$dir/reveal.inc"
+	cat "$dir/dropped.inc" "$dir/begin.inc" "$dir/reveal.inc" >> "$dir/body.inc"
 	cp "$dir/body.inc" "$dir/orig.inc"
 	perl -0pi -e "$expr" "$dir/body.inc"
 	if cmp -s "$dir/orig.inc" "$dir/body.inc"; then
@@ -218,6 +222,23 @@ mutate_display D4 's/\tif \(drawn\)\n//'
 mutate_display D5 's/(__atomic_add_fetch\(&text_generation, 1U, __ATOMIC_RELEASE\);)/$1\n\t\ttext_changed();/'
 # D6: a missing backend is called through.
 mutate_display D6 's/\tif \(table == NULL\)\n\t\treturn;\n//'
+
+# X1: a skipped character is not remembered.
+mutate_display X1 's/\tif \(!drawn\)\n\t\t__atomic_store_n\(&text_try_dropped, 1, __ATOMIC_RELEASE\);\n//'
+# X2: a drawn character is remembered as skipped too.
+mutate_display X2 's/\tif \(!drawn\)\n(\t\t__atomic_store_n\(&text_try_dropped, 1, __ATOMIC_RELEASE\);\n)/$1/'
+# X3: the mark is never reported.
+mutate_display X3 's/return __atomic_load_n\(&text_try_dropped, __ATOMIC_ACQUIRE\) != 0;/return 0;/'
+# X4: the begin does not set its mark.
+mutate_display X4 's/\t__atomic_store_n\(&text_fatal_draw, 1, __ATOMIC_RELEASE\);\n//'
+# X5: the characters do not go through the fatal form after the begin.
+mutate_display X5 's/if \(__atomic_load_n\(&text_fatal_draw, __ATOMIC_ACQUIRE\) != 0 && table->putc_fatal != NULL\)/if (0)/'
+# X6: the fatal form is used without looking whether the backend has it.
+mutate_display X6 's/ && table->putc_fatal != NULL\) \{/) {/'
+# X7: showing the console for a stop begins the fatal drawing too (the way main.c shows it).
+mutate_display X7 's/(\ttable = ops\(\);\n\tif \(table == NULL\)\n\t\treturn;\n\n\t\/\* The fatal form when)/\t__atomic_store_n(&text_fatal_draw, 1, __ATOMIC_RELEASE);\n$1/'
+# X8: the fatal form advances the generation as a drawn character does.
+mutate_display X8 's/(\t\ttable->putc_fatal\(character\);\n)/$1\t\t__atomic_add_fetch(&text_generation, 1U, __ATOMIC_RELEASE);\n/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

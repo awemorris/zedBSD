@@ -283,6 +283,16 @@ int getdtablesize(void);
  */
 int getpeereid(int, uid_t *, gid_t *);
 
+#if __LIBC_BSD_VISIBLE || (defined(_XOPEN_SOURCE) && (_XOPEN_SOURCE - 0) < 600)
+/*
+ * Asks at the terminal for a password with the echo turned off.  The answer
+ * is kept in a static area that the next call overwrites, so a caller that
+ * needs it later must copy it.  A program that can choose should use
+ * readpassphrase instead.
+ */
+char *getpass(const char *);
+#endif
+
 /*
  * Compiles a file mode written as text, such as "u+rw,go-w" or "755", once
  * so that it can be applied to many files, and applies it to one mode.  A

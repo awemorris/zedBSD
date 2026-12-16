@@ -105,6 +105,13 @@ void uvc_assembler_packet_lost(struct uvc_assembler *assembler, enum uvc_packet_
  */
 void uvc_assembler_bulk(struct uvc_assembler *assembler, const uint8_t *data, size_t length, size_t requested, uint32_t payload_bytes, uint64_t now_ns);
 
+/*
+ * Takes a bulk transfer that ended on an error and gave no bytes: the
+ * frame being filled has a hole and the next transfer starts a payload
+ * with its header.
+ */
+void uvc_assembler_bulk_lost(struct uvc_assembler *assembler);
+
 /* Gives back the slot being filled, unfinished, and forgets the frame. */
 void uvc_assembler_abandon(struct uvc_assembler *assembler);
 

@@ -33,6 +33,7 @@
 #include <uapi/mman.h>
 #include <kern/kcrt.h>
 #include "kern/clock.h"
+#include "kern/vm-phys-hal.h"
 #include "vmspace-internal.h"
 
 /*
@@ -177,7 +178,7 @@ vmspace_create(
 		return NULL;
 
 	/* Asks the HAL for the hardware address space. */
-	vm->space = hal_space_create();
+	vm->space = vm_space_create();
 	if (vm->space == NULL) {
 		kern_free(vm);
 		return NULL;

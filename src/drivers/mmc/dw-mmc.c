@@ -10,9 +10,10 @@
  *
  * The driver moves data through the controller's FIFO by programmed I/O
  * and polls the controller's raw interrupt status; it takes no interrupt
- * and uses no DMA.  The FIFO of a run is served with preemption off: a
- * FIFO left full stops the card clock in the middle of a block, and the
- * reads that met it failed their data CRC.  It brings one SD memory card up from the idle state
+ * and uses no DMA.  A command that moves data runs with preemption off from
+ * its start to the end of its data: a FIFO left full stops the card clock in
+ * the middle of a block, and the reads that met it failed their data CRC.
+ * It brings one SD memory card up from the idle state
  * (identification at 400 kHz, the bus widened to four lines, high speed
  * when the card and the slot allow it) and publishes it as one disk.  A
  * request is moved with one single-block or multiple-block command per run
@@ -1185,12 +1186,24 @@ send_command(
 	value = command_value(command);
 	write_register(unit, DW_MMC_RAW_STATUS, DW_MMC_STATUS_ALL);
 	write_register(unit, DW_MMC_ARGUMENT, command->argument);
+
+	/*
+	 * A command that moves data keeps preemption off from the moment it
+	 * starts: the card sends its first data soon after the response, and a
+	 * thread switch before the FIFO is served leaves the FIFO full for as
+	 * long as another thread runs.
+	 */
+	if (command->length != 0)
+		kern_preempt_disable();
 	write_register(unit, DW_MMC_COMMAND, value);
 
 	/* Waits for the response, or for the card to fail to give one. */
 	error = wait_command_done(unit);
-	if (error != 0)
+	if (error != 0) {
+		if (command->length != 0)
+			kern_preempt_enable();
 		return error;
+	}
 
 	/* Reads the response: four words for a long one, word 0 holding bits 31:0. */
 	if (command->response_kind == DW_MMC_RESPONSE_LONG) {
@@ -1203,6 +1216,7 @@ send_command(
 	/* Moves the data, and waits for the controller's own stop. */
 	if (command->length != 0) {
 		error = move_data(unit, command);
+		kern_preempt_enable();
 		if (error != 0)
 			return error;
 	}
@@ -1295,7 +1309,8 @@ wait_command_done(
 }
 
 /*
- * Moves a command's data through the FIFO with preemption off.
+ * Moves a command's data through the FIFO.  The caller has preemption off,
+ * from before the command was started until this returns.
  *
  * A thread switch in the middle of a run leaves the FIFO full (or, for a
  * write, empty) for as long as another thread runs, and the controller
@@ -1313,10 +1328,8 @@ move_data(
 {
 	int error;
 
-	/* Serves the FIFO until the run has moved, without giving the CPU away. */
-	kern_preempt_disable();
+	/* Serves the FIFO until the run has moved. */
 	error = serve_fifo(unit, command);
-	kern_preempt_enable();
 
 	/* Reports why the data did not move. */
 	if (error != 0)

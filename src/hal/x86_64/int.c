@@ -334,6 +334,7 @@ handle_fault(
 {
 	uintptr_t guard_address;
 	uintptr_t address;
+	uintptr_t error_code;
 	int guard_hit;
 	int vector;
 	int mode;
@@ -403,6 +404,19 @@ handle_fault(
 		}
 	}
 
+	/*
+	 * Chooses what the kernel is told as the error code.  The processor
+	 * pushes none for an x87 or a SIMD floating-point error, so those two
+	 * carry the state that says which exception it was: the x87 control and
+	 * status words, or MXCSR.  Nothing between the entry and here has
+	 * touched the floating-point unit, so the state is still the user's.
+	 */
+	error_code = frame->error_code;
+	if (vector == INT_X87_FP)
+		error_code = asm_get_x87_status_control();
+	else if (vector == INT_SIMD_FP)
+		error_code = asm_get_mxcsr();
+
 	/* Gives a userspace fault to the kernel's user-fault entry. */
 	if ((frame->cs & 3U) == 3U) {
 		amd64_task_enter_user_frame(frame);
@@ -412,7 +426,7 @@ handle_fault(
 			frame->rip,
 			address,
 			(uintptr_t)vector,
-			frame->error_code) == HAL_TRAP_RET_SUCCESS;
+			error_code) == HAL_TRAP_RET_SUCCESS;
 
 		/* Completes a handled user fault at the user-return safe point. */
 		if (handled) {

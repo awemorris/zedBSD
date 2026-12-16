@@ -31,6 +31,7 @@
 #include <drivers/generic/fb-text.h>
 #include <drivers/serial/pl011.h>
 #include <drivers/serial/uart-line.h>
+#include "../../serial/uart-output-lock.h"
 #include <drivers/kapi/boot.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/device-io.h>
@@ -74,11 +75,15 @@
 
 /*
  * How long a write waits for room in the transmitter before dropping the
- * byte, and how many times it tries for the line before it writes without
- * it (a holder that stopped on a fatal error never lets go).
+ * byte.
  */
 #define RPI_UART_SPIN_LIMIT	100000U
-#define RPI_UART_LOCK_SPIN_LIMIT	1000000U
+
+/*
+ * Whether a wait for the line ran out after a panic began; after that the
+ * line is not waited for again.
+ */
+static unsigned rpi_fatal_lockless;
 
 /* Whether the serial line is the console (the board's serial-console option). */
 #ifdef ARM64_SERIAL_CONSOLE
@@ -287,8 +292,6 @@ serial_write(
 	int character)
 {
 	bool interrupts_enabled;
-	unsigned previous;
-	unsigned spins;
 	bool owned;
 
 	/* Nothing to write without the serial console's port. */
@@ -302,17 +305,10 @@ serial_write(
 	 * Takes the line from the other processors.  A holder that never lets
 	 * go (one stopped on a fatal error, or this processor interrupted by
 	 * a fatal stop inside the write) is waited for a bounded time only,
-	 * and the byte then goes out without the line.
+	 * and the byte then goes out without the line.  Once that wait has run
+	 * out after a panic began, later bytes do not wait again.
 	 */
-	owned = false;
-	for (spins = 0; spins < RPI_UART_LOCK_SPIN_LIMIT; spins++) {
-		/* Stops once this processor holds the line. */
-		previous = __atomic_exchange_n(&rpi_uart.output_lock, 1U, __ATOMIC_ACQUIRE);
-		if (previous == 0U) {
-			owned = true;
-			break;
-		}
-	}
+	owned = uart_output_lock_take(&rpi_uart.output_lock, &rpi_fatal_lockless);
 
 	/* A terminal needs the carriage return to start the next line at its left. */
 	if (character == '\n')
@@ -322,8 +318,7 @@ serial_write(
 	serial_write_byte(character);
 
 	/* Lets the other processors write. */
-	if (owned)
-		__atomic_store_n(&rpi_uart.output_lock, 0U, __ATOMIC_RELEASE);
+	uart_output_lock_give(&rpi_uart.output_lock, owned);
 
 	/* Restores interrupts only when they were on. */
 	if (interrupts_enabled)
@@ -398,8 +393,6 @@ console_input_worker(
 	uint8_t bytes[RPI_CONSOLE_DRAIN];
 	enum tty_line_error errors[RPI_CONSOLE_DRAIN];
 	bool interrupts_enabled;
-	unsigned previous;
-	unsigned spins;
 	unsigned drained;
 	unsigned count;
 	uint32_t status;
@@ -416,15 +409,7 @@ console_input_worker(
 	for (;;) {
 		/* Keeps the processors' writes and line changes out while the registers are read. */
 		interrupts_enabled = kern_irq_disable();
-		owned = false;
-		for (spins = 0; spins < RPI_UART_LOCK_SPIN_LIMIT; spins++) {
-			/* Stops once this processor holds the line. */
-			previous = __atomic_exchange_n(&rpi_uart.output_lock, 1U, __ATOMIC_ACQUIRE);
-			if (previous == 0U) {
-				owned = true;
-				break;
-			}
-		}
+		owned = uart_output_lock_take(&rpi_uart.output_lock, &rpi_fatal_lockless);
 
 		/* Takes at most one batch of received bytes. */
 		count = 0;
@@ -442,8 +427,7 @@ console_input_worker(
 		}
 
 		/* Lets the other processors at the line. */
-		if (owned)
-			__atomic_store_n(&rpi_uart.output_lock, 0U, __ATOMIC_RELEASE);
+		uart_output_lock_give(&rpi_uart.output_lock, owned);
 
 		/* Restores interrupts only when they were on. */
 		if (interrupts_enabled)
