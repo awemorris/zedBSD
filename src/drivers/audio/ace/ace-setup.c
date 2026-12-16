@@ -332,8 +332,6 @@ ace_setup_set_state(
 
 /*
  * Waits until prepare or start may proceed.
- *
- * The function has no implementation yet and does nothing.
  */
 int
 ace_setup_wait_ready(
@@ -342,13 +340,96 @@ ace_setup_wait_ready(
 	enum ace_ready_op op,
 	unsigned timeout_ms)
 {
-	(void)ctl;
-	(void)capture;
-	(void)op;
-	(void)timeout_ms;
+	enum ace_stream_state stream_state;
+	enum ace_ctl_state seen_state;
+	unsigned seen_markers;
+	unsigned markers;
+	unsigned direction;
+	unsigned waited;
+	uint64_t observed;
+	uint64_t started;
+	uint64_t deadline;
+	uint64_t now;
+	int verdict;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	ACE_ASSERT_HELD(&ctl->ctl_mutex);
+
+	/* The first evaluation starts the deadline; the wait has not begun. */
+	started = clock_ticks();
+	deadline = started + kern_ms_to_ticks(timeout_ms);
+	seen_state = ctl->state;
+	seen_markers = ace_pci_flags(ctl) & (ACE_FLAG_SUSPENDING | ACE_FLAG_DETACHING);
+	waited = 0;
+
+	/*
+	 * Evaluates the rule until it lets the caller go or fails.  The wake
+	 * sequence is read before the state and the markers are looked at,
+	 * so a change made after the look is not lost when the wait begins.
+	 */
+	for (;;) {
+		observed = waitq_sequence(&ctl->ready_wq);
+
+		markers = ace_pci_flags(ctl);
+		verdict = ace_setup_ready_rule(ctl->state, markers);
+
+		/* The rule says go ahead. */
+		if (verdict == (int)ACE_READY_NOW)
+			break;
+
+		/* The rule says the operation cannot be done. */
+		if (verdict == (int)ACE_READY_FAIL)
+			return EIO;
+
+		/*
+		 * A change of the state or of the markers gives the wait a
+		 * new full deadline, and so does every look while a suspend
+		 * is under way, so the time spent suspended is not counted.
+		 */
+		now = clock_ticks();
+		if (ctl->state != seen_state || (markers & (ACE_FLAG_SUSPENDING | ACE_FLAG_DETACHING)) != seen_markers ||
+		    (markers & ACE_FLAG_SUSPENDING) != 0U) {
+			seen_state = ctl->state;
+			seen_markers = markers & (ACE_FLAG_SUSPENDING | ACE_FLAG_DETACHING);
+			deadline = now + kern_ms_to_ticks(timeout_ms);
+		}
+
+		/* The state did not change for the whole time allowed. */
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* Sleeps with ctl_mutex released until the state may have changed. */
+		waited = 1;
+		(void)mutex_wait(&ctl->ctl_mutex, &ctl->ready_wq, observed, deadline, 0);
+	}
+
+	/* A caller that had to wait tells how long it took, for the log. */
+	if (waited != 0U)
+		kern_logf("ace: wait ready %u ms\n",
+			  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+
+	/* Checks the stream of the direction against what the operation needs. */
+	direction = capture != 0 ? 1U : 0U;
+	stream_state = ctl->dir[direction].state;
+	error = 0;
+
+	if (op == ACE_READY_PREPARE) {
+		/* Prepare is for a stream that is idle or already prepared. */
+		if (stream_state == ACE_STREAM_RUNNING || stream_state == ACE_STREAM_STALLED)
+			error = EBUSY;
+	} else if (stream_state == ACE_STREAM_IDLE) {
+		/* A reset voided the preparation, so the start cannot go on. */
+		error = EIO;
+	} else if (stream_state != ACE_STREAM_PREPARED) {
+		/* A running or stalled stream cannot be started again. */
+		error = EBUSY;
+	}
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the controller is ready and the stream is in a fit state. */
+	return 0;
 }
 
 /*
@@ -435,19 +516,40 @@ ace_setup_next(
 
 /*
  * Applies the ready rule to a state and the markers.
- *
- * The function has no implementation yet and does nothing.
  */
 int
 ace_setup_ready_rule(
 	enum ace_ctl_state state,
 	unsigned flags)
 {
-	(void)state;
-	(void)flags;
+	/* Detach has started: nothing new is allowed. */
+	if ((flags & ACE_FLAG_DETACHING) != 0U)
+		return (int)ACE_READY_FAIL;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* A suspend is under way: the state will change, so wait for it. */
+	if ((flags & ACE_FLAG_SUSPENDING) != 0U)
+		return (int)ACE_READY_WAIT;
+
+	/* Otherwise the state decides. */
+	switch (state) {
+	case ACE_STATE_PUBLISHED:
+	case ACE_STATE_AMPS:
+	case ACE_STATE_READY:
+		return (int)ACE_READY_NOW;
+
+	case ACE_STATE_SUSPENDED:
+	case ACE_STATE_RESTARTING:
+	case ACE_STATE_REBUILDING:
+	case ACE_STATE_RECOVERING:
+		return (int)ACE_READY_WAIT;
+
+	default:
+		/* The other states, and any unknown value, cannot serve audio. */
+		break;
+	}
+
+	/* Fails: the controller will not become ready by waiting. */
+	return (int)ACE_READY_FAIL;
 }
 
 /*
