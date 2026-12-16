@@ -206,6 +206,11 @@ locale_list(
 	DIR *directory;
 	struct dirent *entry;
 
+	/*
+	 * A locale shows as an entry of the directory in either of the shapes
+	 * the library finds: a directory named for the locale (holding
+	 * locale.zloc), or a file named for it.  Each entry is listed by name.
+	 */
 	path = getenv("LOCPATH");
 	names = NULL;
 	count = 0;

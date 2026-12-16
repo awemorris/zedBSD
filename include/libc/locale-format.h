@@ -6,9 +6,30 @@
  */
 
 /*
- * XXX:
- *  - Describe what this is for.
- *  - If it is not used, just remove.
+ * The file format of a compiled locale (locale.zloc), shared by the libc
+ * that reads it, localedef that writes it and locale that lists it.
+ *
+ * All numbers are 32-bit and big-endian.  A file is:
+ *
+ *   header (28 bytes):
+ *     0   magic "ZLOCALE1" (8 bytes)
+ *     8   version (KERN_LOCALE_VERSION_MIN to KERN_LOCALE_VERSION)
+ *     12  size of the header (KERN_LOCALE_HEADER_SIZE)
+ *     16  number of entries
+ *     20  offset of the entry table
+ *     24  offset of the value area
+ *   entry table: 16 bytes for each entry, sorted by key, without repeats:
+ *     0   key (enum kern_locale_key, or enum kern_locale_blob for the
+ *         binary tables of a version 2 file)
+ *     4   category (LC_CTYPE, LC_NUMERIC, ...) the key belongs to
+ *     8   offset of the value, from the start of the file
+ *     12  length of the value in bytes
+ *   value area: a string key's value is a NUL-terminated string (the
+ *   length does not count the NUL); a binary table's value is a run of
+ *   32-bit words with no terminator.
+ *
+ * The string keys are listed in KERN_LOCALE_KEYS with the value the C
+ * locale and the C.UTF-8 locale have for each.
  */
 
 #ifndef LIBC_KERN_LOCALE_FORMAT_H

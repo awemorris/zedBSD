@@ -6,18 +6,17 @@
  */
 
 /*
- * libmedia (ws121-p002, ws177-p031): the playing of media files the
- * desktop's programs share -- the browser's <video> and <audio>, Video
- * Player and Music.  It holds the container reader (mediafile.h), the
- * decoders (media-decoder.h: a table of back ends, today the add-in that
- * opens FFmpeg's libavcodec with dlopen, without its headers), and an
- * engine that plays one file: a thread reads and decodes ahead (the
- * file's bytes come from a path or from the caller's source, read on that
- * thread) and keeps a few pictures; the caller takes the picture whose
- * time has come and scales it into its own pixels.  No sound is played
- * (WS191: the library may not reach Keiland's sound streams; its users
- * get a sound output of their own later): a file plays by the monotonic
- * clock, and one without pictures (a song) plays silent.
+ * libmedia: the playing of media files the desktop's programs share --
+ * the browser's <video> and <audio>, Video Player and Music.  It holds the
+ * container reader (mediafile.h), the decoders (media-decoder.h: a table
+ * of back ends, which are Vulkan Video for H.264 and H.265, the software
+ * H.264 decoder, and AAC-LC), and an engine that plays one file: a thread
+ * reads and decodes ahead (the file's bytes come from a path or from the
+ * caller's source, read on that thread) and keeps a few pictures; the
+ * caller takes the picture whose time has come and scales it into its own
+ * pixels.  The engine plays no sound (the library is linked into programs
+ * that may not reach Keiland's sound streams): a file plays by the
+ * monotonic clock, and one without pictures (a song) plays silent.
  *
  * The engine calls the caller's wake function (media_engine_open) when its
  * state changed or a picture came, from the engine's thread (or from the
@@ -49,7 +48,7 @@
 #define MEDIA_FAILED		4U	/* could not be opened or played (status.error, status.problem) */
 
 /* What an engine is asked to play (media_engine_open). */
-#define MEDIA_SOUND		1U	/* its sound is wanted (none is played for now, WS191) */
+#define MEDIA_SOUND		1U	/* its sound is wanted (none is played by the engine) */
 
 /*
  * An engine's state as the caller reads it: the state (MEDIA_*), why it

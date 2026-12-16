@@ -284,6 +284,27 @@ path_copy(char *path, size_t capacity, const char *directory, const char *name)
 }
 
 static int
+path_copy_record(char *path, size_t capacity, const char *directory,
+		 const char *name)
+{
+	int length = snprintf(path, capacity, "%s/%s/locale.zloc", directory,
+			      name);
+
+	return length >= 0 && (size_t)length < capacity;
+}
+
+/* Tells whether path names a readable regular file (not a directory). */
+static int
+path_is_readable_file(const char *path)
+{
+	struct stat status;
+
+	if (stat(path, &status) != 0 || !S_ISREG(status.st_mode))
+		return 0;
+	return access(path, R_OK) == 0;
+}
+
+static int
 locale_path(char path[PATH_MAX + 1U], const char *name)
 {
 	const char *locations;
@@ -311,9 +332,24 @@ locale_path(char path[PATH_MAX + 1U], const char *name)
 					memcpy(directory, begin, length);
 					directory[length] = '\0';
 				}
+
+				/*
+				 * The same layout as the default: the
+				 * directory holds one directory for each
+				 * locale, and that holds locale.zloc.
+				 */
+				if (path_copy_record(path, PATH_MAX + 1U,
+						     directory, name) &&
+				    path_is_readable_file(path))
+					return 1;
+
+				/*
+				 * The older layout: the directory holds the
+				 * compiled file itself, named for the locale.
+				 */
 				if (path_copy(path, PATH_MAX + 1U, directory,
 					      name) &&
-				    access(path, R_OK) == 0)
+				    path_is_readable_file(path))
 					return 1;
 			}
 			if (end == NULL)

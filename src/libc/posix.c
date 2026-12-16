@@ -4688,9 +4688,13 @@ getentropy(
  * Implements the getrandom operation.
  *
  * The bytes come from the draw getentropy makes, taken in the largest pieces
- * one draw may be.  The caller is told how many bytes it received, which is
- * always all of them: the source answers immediately, so nothing here waits
- * and nothing is left over for a second call to finish.
+ * one draw may be.  The kernel's generator makes a draw wait until it has
+ * received its first seed, so a call made very early in the boot may sleep
+ * until then; once it is seeded, nothing waits.  The caller is told how many
+ * bytes it received, which is always all of them: a draw either fills its
+ * piece or fails, so nothing is left over for a second call to finish.
+ * GRND_NONBLOCK is accepted and changes nothing: a call made before the seed
+ * still waits.
  */
 ssize_t
 getrandom(

@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "include/libc/locale-format.h"
@@ -112,6 +113,7 @@ static int continue_line(struct line_buffer *line, int escape, FILE *stream, uns
 static int copy_locale(struct locale_source *source, int category, const char *name);
 static int copy_builtin(struct locale_source *source, int category, const char *name);
 static int copy_record(struct locale_source *source, int category, const char *name);
+static int is_readable_file(const char *path);
 static int locale_path(char path[PATH_MAX + 1U], const char *name);
 static int read_file(const char *path, unsigned char **data, size_t *size);
 static int source_set(struct locale_source *source, enum kern_locale_key key, const char *value, int duplicate_error);
@@ -1001,9 +1003,26 @@ copy_locale(
 }
 
 /*
+ * Tells whether a path names a readable regular file (a directory is not).
+ */
+static int
+is_readable_file(
+	const char *path)
+{
+	struct stat status;
+
+	/* A directory, a missing path or a special file is not a locale file. */
+	if (stat(path, &status) != 0 || !S_ISREG(status.st_mode))
+		return 0;
+
+	return access(path, R_OK) == 0;
+}
+
+/*
  * Finds the file of a locale by its name, as the C library does: a name with
- * a slash is a path, else the first readable file of the directories in
- * LOCPATH, else the file of the standard directory.  Returns 1 and sets the
+ * a slash is a path, else the first directory of LOCPATH that holds the
+ * locale (as DIRECTORY/NAME/locale.zloc, or as a file DIRECTORY/NAME of its
+ * own), else the file of the standard directory.  Returns 1 and sets the
  * path, or 0 when it is too long.
  */
 static int
@@ -1031,13 +1050,27 @@ locale_path(
 	while (begin != NULL) {
 		end = strchr(begin, ':');
 		length = end != NULL ? (size_t)(end - begin) : strlen(begin);
+
+		/* The directory of the locale, holding locale.zloc. */
+		if (length == 0)
+			printed = snprintf(path, PATH_MAX + 1U,
+					   "./%s/locale.zloc", name);
+		else
+			printed = snprintf(path, PATH_MAX + 1U,
+					   "%.*s/%s/locale.zloc", (int)length,
+					   begin, name);
+		if (printed >= 0 && (size_t)printed <= PATH_MAX &&
+		    is_readable_file(path))
+			return 1;
+
+		/* The older form: the file named for the locale itself. */
 		if (length == 0)
 			printed = snprintf(path, PATH_MAX + 1U, "./%s", name);
 		else
 			printed = snprintf(path, PATH_MAX + 1U, "%.*s/%s",
 					   (int)length, begin, name);
 		if (printed >= 0 && (size_t)printed <= PATH_MAX &&
-		    access(path, R_OK) == 0)
+		    is_readable_file(path))
 			return 1;
 		if (end == NULL)
 			break;

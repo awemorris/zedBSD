@@ -3007,9 +3007,12 @@ nl_langinfo_l(nl_item item, locale_t locale)
 /*
  * The remaining locale-aware forms.
  *
- * As above, only the C locale is supported, so each delegates to its
- * locale-free counterpart after checking the locale argument.  The variadic
- * ones take the argument list and hand it to the v- form.
+ * These are the BSD forms that POSIX does not have.  Each ignores its locale
+ * argument and delegates to its locale-free counterpart, so the multibyte
+ * and wide-character conversions follow the LC_CTYPE in effect for the
+ * calling thread and not the named locale's.  The number and printf forms
+ * do not depend on a locale at all.  The variadic ones take the argument
+ * list and hand it to the v- form.
  */
 
 struct lconv *
