@@ -21,7 +21,7 @@
  * taken and removed before it goes back.
  *
  * Local memory.  A discrete GPU (UMA clear, local memory in the MEM
- * window and a page-table walker) has memory of its own at
+ * window, with or without a page-table walker) has memory of its own at
  * [MEM_VRAM_BASE, MEM_VRAM_BASE + MEM_VRAM_SIZE) of its physical
  * addresses.  The driver hands out runs of it by their offsets from
  * MEM_VRAM_BASE with a first-fit
@@ -473,25 +473,23 @@ ghci_memory_local_start(
 		device->boot_reserved = 1;
 
 	/*
-	 * Local memory is handed out only with a walker: a flat GPU, with no
-	 * translation and no protection, names memory by bus addresses, so
-	 * one that also has local memory runs everything in host memory.
+	 * Discrete: local memory behind MEM_VRAM_BASE.  With a walker the GPU
+	 * reaches it through its mappings; a flat GPU, with no translation and
+	 * no protection, names it by its address, MEM_VRAM_BASE plus the
+	 * offset, as it names host memory by bus addresses.
 	 */
 	discrete = ghci_caps_has(&device->caps, GHCI_HAS_DISCRETE);
 	walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER);
-	if (discrete && !walker)
-		kern_logf("ghci: %s: local memory present without a page-table walker; local memory not used\n",
-		    device->name);
 
 	/* Local memory is handed out in pages, from a MEM_VRAM_BASE on a page. */
 	aligned = (device->caps.local_base & (GHCI_PAGE_BYTES - 1U)) == 0U;
-	if (discrete && walker && !aligned)
+	if (discrete && !aligned)
 		kern_logf("ghci: %s: local memory at %llx not on a page; local memory not used\n",
 		    device->name,
 		    (unsigned long long)device->caps.local_base);
 
 	/* The allocator's table, on a discrete device. */
-	if (discrete && walker && aligned) {
+	if (discrete && aligned) {
 		device->local_extents = kern_calloc(LOCAL_RUNS, sizeof(*device->local_extents));
 		if (device->local_extents == NULL)
 			kern_logf("ghci: %s: no room for the local allocator; local memory not used\n", device->name);
@@ -505,10 +503,11 @@ ghci_memory_local_start(
 			error = local_reserve(device);
 		if (error == 0) {
 			device->local_ready = 1;
-			kern_logf("ghci: %s: discrete, %llu MiB of local memory at %llx\n",
+			kern_logf("ghci: %s: discrete, %llu MiB of local memory at %llx%s\n",
 			    device->name,
 			    (unsigned long long)(device->caps.local_bytes >> 20),
-			    (unsigned long long)device->caps.local_base);
+			    (unsigned long long)device->caps.local_base,
+			    walker ? "" : ", addressed physically");
 		} else {
 			kern_logf("ghci: %s: boot framebuffer not kept out (%d); local memory not used\n", device->name, error);
 			kern_free(device->local_extents);
