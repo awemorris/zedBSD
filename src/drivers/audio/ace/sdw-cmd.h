@@ -51,6 +51,11 @@ enum sdw_cmd_op {
 struct sdw_devid {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned version;
+	unsigned unique;
+	unsigned manufacturer;
+	unsigned part;
+	unsigned class_code;
 	/* fields: end */
 };
 
@@ -63,6 +68,12 @@ struct sdw_devid {
 struct sdw_adr {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned link;
+	unsigned version;
+	unsigned unique;
+	unsigned manufacturer;
+	unsigned part;
+	unsigned class_code;
 	/* fields: end */
 };
 

@@ -29,6 +29,11 @@
 struct sdw_bus_shape {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned rows;
+	unsigned columns;
+	unsigned frame_rate_hz;
+	unsigned mclk_hz;
+	unsigned clock_hz;
 	/* fields: end */
 };
 

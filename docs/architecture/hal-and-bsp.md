@@ -179,6 +179,19 @@ The HAL manages page tables and hardware address translations:
     with attributes (`HAL_PAGE_ATTR_READ`, `HAL_PAGE_ATTR_WRITE`,
     `HAL_PAGE_ATTR_EXEC`, `HAL_PAGE_ATTR_USER`).
   - `hal_space_unmap(space, va, size)`: Unmaps a virtual range.
+  - **Page-table bound (port requirement).** The page-table pages of a user
+    space never outlive the mappings beneath them. When `hal_space_unmap()`
+    returns, and when `hal_space_map()` returns (successfully or not), every
+    page-table page of the space other than its root maps at least one
+    present page through its subtree. A table the call empties is released
+    before the call returns, once no CPU can still walk it; the per-table
+    records a port keeps (for example a `kernel_alloc()` record per table)
+    go with it. The kernel's strict commit reserves page-table memory per
+    address space from the union of the regions that may be mapped
+    (`src/kern/vm/vm-commit-logic.c`, BUG-819), so a port that keeps empty
+    tables for later reuse lets page tables grow past the reservation. A
+    port may still cache tables of the kernel's own windows (kernel stacks,
+    device mappings); those are charged separately by the kernel.
   - `hal_space_map_device(pa, size, attr)`: Creates an unmanaged kernel MMIO mapping.
   - `hal_space_protect(space, va, size, attr)`: Updates page protections.
   - `hal_space_flush_tlb()` and `hal_space_flush_tlb_range()`: Invalidates TLB entries.

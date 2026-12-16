@@ -811,6 +811,15 @@ hal_space_map(
 
 /*
  * Unmap an address and complete any required TLB synchronization.
+ *
+ * Page-table pages of a user space are bounded by what it maps: when
+ * hal_space_unmap() returns, and when hal_space_map() returns, whether it
+ * succeeded or failed, every non-root page-table page of the space maps at
+ * least one present page through its subtree.  A table emptied by the call
+ * is released before the call returns (after its stale translations are
+ * gone).  The kernel reserves page-table memory from this bound; a port
+ * that keeps empty tables, or the records that describe them, breaks the
+ * kernel's memory commitment.
  */
 int
 hal_space_unmap(

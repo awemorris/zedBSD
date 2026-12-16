@@ -31,6 +31,9 @@ struct drv_acpi_object;
 struct ace_dsd {
 	/* fields: begin */
 	unsigned reserved;
+	const struct drv_acpi_object *properties;
+	const struct drv_acpi_object *children;
+	unsigned ignored;
 	/* fields: end */
 };
 

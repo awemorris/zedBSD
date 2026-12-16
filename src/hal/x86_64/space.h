@@ -29,13 +29,6 @@
 #define AMD64_STACK_GUARD_SIZE 0x8000U
 #define AMD64_STACK_SIZE       (AMD64_STACK_SLOT_SIZE - AMD64_STACK_GUARD_SIZE)
 
-struct amd64_table_page {
-	hal_physaddr_t paddr;
-	uint64_t *parent;
-	unsigned parent_index;
-	struct amd64_table_page *next;
-};
-
 struct amd64_space {
 	uint32_t magic;
 	int space_id;
@@ -45,7 +38,6 @@ struct amd64_space {
 	struct amd64_space *registry_next;
 	hal_physaddr_t pml4_paddr;
 	uint64_t *pml4;
-	struct amd64_table_page *tables;
 };
 
 void prekern_amd64_space_init(void);
