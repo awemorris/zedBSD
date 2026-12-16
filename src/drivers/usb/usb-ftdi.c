@@ -26,11 +26,11 @@
 #include <drivers/usb/usb-serial-ids.h>
 #include <drivers/usb/usb.h>
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/tty.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/tty.h>
 #include <uapi/errno.h>
 
 /* How well the driver fits an interface it can serve; the core takes the highest. */

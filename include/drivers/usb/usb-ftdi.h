@@ -26,7 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/tty.h>
+#include <drivers/kapi/tty.h>
 
 /*
  * Registers the FTDI driver with the USB core.

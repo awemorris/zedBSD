@@ -40,7 +40,7 @@
 #include <stdint.h>
 
 #include <drivers/usb/usb.h>
-#include <kern/tty.h>
+#include <drivers/kapi/tty.h>
 
 /*
  * One UART of a USB serial adapter.
