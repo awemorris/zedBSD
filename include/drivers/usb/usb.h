@@ -418,6 +418,16 @@ struct drv_usb_hcd_ops {
 	int (*root_port_reset)(struct drv_usb_hcd *, unsigned);
 
 	/*
+	 * Optional: makes a root port report that its connection changed, so
+	 * that the core takes the device on it away and enumerates the port
+	 * again (a logical disconnect and connect).  The port is 1..the root
+	 * port count.  It only records the change and wakes the thread that
+	 * serves the root hub; it does not sleep, so it may be called from any
+	 * context.
+	 */
+	int (*root_port_relink)(struct drv_usb_hcd *, unsigned);
+
+	/*
 	 * Paired optional callbacks: reserve while idle, release only after retirement.
 	 * The core owns the returned opaque reservation until the last URB reference.
 	 */
@@ -682,6 +692,22 @@ drv_usb_device_dma(
 
 int
 drv_usb_device_reset(
+	struct drv_usb_device *d);
+
+/*
+ * Takes a device on a root port away and enumerates the port again, as if
+ * it were unplugged and plugged in: the class drivers bound to it are
+ * detached and attached again to the new device.  It only asks and does not
+ * wait.  It takes the locks of the host controller, so a caller must not
+ * hold any lock of the controller; it takes spinlocks only, so any other
+ * context may call it.  Zero means the request was made, or an earlier one
+ * for the port is still on its way and takes the device too.  ENOTSUP: the
+ * device is not on a root port, or the controller cannot do it.  ENODEV: the
+ * device is already going away.  EBUSY: the port was relinked too often
+ * lately and the device is left out of use until it is plugged in again.
+ */
+int
+drv_usb_device_relink(
 	struct drv_usb_device *d);
 
 /* Select by bConfigurationValue, zero returns the device to Address state. */

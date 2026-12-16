@@ -303,7 +303,7 @@ static unsigned uncached_chunk_room(uint64_t chunk);
 static void uncached_rooms_refresh(uint64_t first_chunk, uint64_t last_chunk);
 static int uncached_place(uint64_t pages, uint64_t *first_chunk, unsigned *first_page);
 static bool range_is_ram(uint64_t physical, uint64_t size);
-static int device_block_table(unsigned l1_index, uint64_t **table);
+static int device_tables_missing(uint64_t first, uint64_t end, unsigned *missing);
 static void map_one_device_block(uint64_t *table, unsigned l2_index, uint64_t physical);
 static bool space_active_anywhere(hal_space_t handle);
 static uint64_t kernel_image_page_flags(uint64_t physical);
@@ -1299,6 +1299,12 @@ hal_arm64_space_memory_stats(
  * block it touches; the boot mapping covers only the peripherals the HAL
  * itself uses, and on a Pi with 4 GiB or more the peripheral hole below
  * 4 GiB starts out mapped as cacheable memory.
+ *
+ * The level-2 tables of the direct map, one for each gigabyte that holds no
+ * RAM, are made on demand and never given back.  include/kern/hal-window.h
+ * mirrors this layout, so that the kernel counts the tables of a call;
+ * change the two together.  A call that fails links no table: the missing
+ * tables are counted and taken first, and linked only when all were taken.
  */
 int
 hal_space_map_device(
@@ -1307,10 +1313,13 @@ hal_space_map_device(
 	uint32_t attr,
 	void **vaddr)
 {
+	hal_physaddr_t spare;
 	uint64_t *table;
+	uint64_t entry;
 	uint64_t first;
 	uint64_t end;
 	uint64_t block;
+	unsigned missing;
 	bool ram;
 	bool touches_ram;
 	bool enabled;
@@ -1348,19 +1357,36 @@ hal_space_map_device(
 	if (touches_ram)
 		return HAL_ERR_INVALID;
 
-	/* Maps every 2 MiB block the range touches, with interrupts held off. */
+	/* Counts the tables the range lacks and takes them all before linking any, with interrupts held off. */
 	first = (uint64_t)paddr & ~(ARM64_DEVICE_BLOCK_SIZE - 1U);
 	end = (uint64_t)paddr + (uint64_t)size;
 	enabled = arm64_spin_lock(&kernel_table_lock);
-	for (block = first; block < end; block += ARM64_DEVICE_BLOCK_SIZE) {
-		/* Finds or creates the level-2 table that holds the block. */
-		error = device_block_table((unsigned)(block / ARM64_DIRECT_L1_SPAN), &table);
-		if (error != HAL_OK) {
-			arm64_spin_unlock(&kernel_table_lock, enabled);
+	error = device_tables_missing(first, end, &missing);
+	if (error != HAL_OK) {
+		arm64_spin_unlock(&kernel_table_lock, enabled);
+		return error;
+	}
+	spare = ARM64_UNCACHED_SPARE_NONE;
+	error = uncached_spare_fill(missing, &spare);
+	if (error != HAL_OK) {
+		arm64_spin_unlock(&kernel_table_lock, enabled);
 
-			/* Reports why the block's table could not be made. */
-			return error;
-		}
+		/* Reports why the tables could not be made; nothing was linked. */
+		return error;
+	}
+
+	/* Links the tables of the gigabytes that lacked one, from the pages taken. */
+	for (block = first / ARM64_DIRECT_L1_SPAN; block <= (end - 1U) / ARM64_DIRECT_L1_SPAN; block++) {
+		if ((system_kernel_l1[block] & PTE_VALID) == 0)
+			(void)uncached_spare_link(system_kernel_l1, (unsigned)block, &spare);
+	}
+	uncached_spare_release(&spare);
+
+	/* Maps every 2 MiB block the range touches. */
+	for (block = first; block < end; block += ARM64_DEVICE_BLOCK_SIZE) {
+		/* Finds the level-2 table that holds the block. */
+		entry = system_kernel_l1[block / ARM64_DIRECT_L1_SPAN];
+		table = arm64_phys_to_direct((uintptr_t)(entry & PTE_ADDR));
 
 		/* Points the block at the device. */
 		map_one_device_block(table, (unsigned)((block % ARM64_DIRECT_L1_SPAN) / ARM64_DEVICE_BLOCK_SIZE), block);
@@ -2100,51 +2126,46 @@ range_is_ram(
 }
 
 /*
- * Finds the level-2 table of the direct map for one level-1 entry.
+ * Counts the level-2 tables of the direct map a device range lacks.
  *
- * An empty entry lies beyond RAM and gets a fresh table.  An entry that
- * maps a whole gigabyte of RAM as one block cannot hold a device.
+ * A level-1 entry that is empty lies beyond RAM and needs a fresh table.  An
+ * entry that maps a whole gigabyte of RAM as one block cannot hold a device,
+ * and the range is refused.  include/kern/hal-window.h mirrors this layout
+ * (one table for each gigabyte of the direct map), so that the kernel counts
+ * the tables of a call; change the two together.
+ *
+ * Input: first and end, the range rounded to its 2 MiB blocks.
+ * Output: *missing is the number of gigabytes whose table must be made.
+ * Precondition: kernel_table_lock is held.
+ * Errors: HAL_ERR_INVALID for a gigabyte of RAM held as one block.
  */
 static int
-device_block_table(
-	unsigned l1_index,
-	uint64_t **table)
+device_tables_missing(
+	uint64_t first,
+	uint64_t end,
+	unsigned *missing)
 {
-	hal_physaddr_t memory;
 	uint64_t entry;
-	uint64_t *fresh;
-	int error;
+	uint64_t index;
+	uint64_t last;
 
-	/* Uses the table the entry already points at. */
-	entry = system_kernel_l1[l1_index];
-	if ((entry & (PTE_VALID | PTE_TABLE)) == (PTE_VALID | PTE_TABLE)) {
-		*table = arm64_phys_to_direct((uintptr_t)(entry & PTE_ADDR));
-		return HAL_OK;
+	/* Looks at every gigabyte the range touches. */
+	*missing = 0;
+	last = (end - 1U) / ARM64_DIRECT_L1_SPAN;
+	for (index = first / ARM64_DIRECT_L1_SPAN; index <= last; index++) {
+		entry = system_kernel_l1[index];
+		if ((entry & (PTE_VALID | PTE_TABLE)) == (PTE_VALID | PTE_TABLE))
+			continue;
+
+		/* Refuses to split a gigabyte block of RAM. */
+		if ((entry & PTE_VALID) != 0)
+			return HAL_ERR_INVALID;
+
+		/* An empty entry needs one table. */
+		(*missing)++;
 	}
 
-	/* Refuses to split a gigabyte block of RAM. */
-	if ((entry & PTE_VALID) != 0)
-		return HAL_ERR_INVALID;
-
-	/* Allocates an empty table for the unmapped gigabyte. */
-	error = alloc_page(&memory);
-	if (error != HAL_OK)
-		return error;
-
-	/* Clears the table so every block of the gigabyte starts unmapped. */
-	fresh = arm64_phys_to_direct((uintptr_t)memory);
-	hal_memset(fresh, 0, ARM64_PAGE_SIZE);
-	(void)__atomic_fetch_add(&page_table_count, 1U, __ATOMIC_RELAXED);
-
-	/*
-	 * Links the table.  The entry was invalid, so no stale translation of it
-	 * can exist and no break-before-make is needed; the store is ordered
-	 * before the walker's next use by the barrier in arm64_flush_tlb().
-	 */
-	system_kernel_l1[l1_index] = (uint64_t)memory | PTE_VALID | PTE_TABLE;
-
-	/* Succeeded: the caller fills blocks of the new table. */
-	*table = fresh;
+	/* Succeeded: the count of tables to make. */
 	return HAL_OK;
 }
 

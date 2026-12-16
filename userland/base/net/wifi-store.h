@@ -45,6 +45,39 @@ int wifi_store_edit_for_effective_user(const struct wifi_store_edit *, char *,
 				       size_t);
 int wifi_store_load_for_user(uid_t, struct wifi_conf_model *, char *, size_t);
 
+/*
+ * What a staged key replaced, kept so that a join that fails can put the
+ * store back as it was: whether the SSID was saved before, and if so its
+ * mode and key.  The key is secret; wifi_store_undo_clear wipes it.
+ */
+struct wifi_store_undo {
+	int existed;
+	int automatic;
+	char passphrase[WIFI_CONF_PASSPHRASE_MAX + 1U];
+};
+
+/* Wipes a record of what a staged key replaced. */
+void wifi_store_undo_clear(struct wifi_store_undo *);
+
+/*
+ * A key is saved in three steps so that a join that fails leaves nothing
+ * behind.  Stage saves the key as a manual profile (the automatic search
+ * never joins it) and records in undo what it replaced; commit, after the
+ * join worked, makes the profile automatic; rollback, after it failed, puts
+ * back the earlier key and mode, or removes the profile when there was
+ * none.  Forget removes a saved profile (a profile that is not there is not
+ * an error).  All act on the store of the invoking process's effective UID.
+ */
+int wifi_store_stage_for_effective_user(const char *, const char *,
+					struct wifi_store_undo *, char *,
+					size_t);
+int wifi_store_commit_for_effective_user(const char *, char *, size_t);
+int wifi_store_rollback_for_effective_user(const char *,
+					   const struct wifi_store_undo *,
+					   char *, size_t);
+int wifi_store_forget_for_effective_user(const char *, char *, size_t);
+int wifi_store_forget_for_user(uid_t, const char *, char *, size_t);
+
 enum wifi_store_test_stage {
 	WIFI_STORE_TEST_NONE,
 	WIFI_STORE_TEST_LOCK_OPEN,
@@ -75,6 +108,14 @@ int wifi_store_update_at(int, const char *, uid_t, gid_t,
 			 const struct wifi_store_edit *, char *, size_t);
 int wifi_store_load_at(int, const char *, uid_t, gid_t,
 		       struct wifi_conf_model *, char *, size_t);
+int wifi_store_stage_at(int, const char *, uid_t, gid_t, const char *,
+			const char *, struct wifi_store_undo *, char *, size_t);
+int wifi_store_commit_at(int, const char *, uid_t, gid_t, const char *, char *,
+			 size_t);
+int wifi_store_rollback_at(int, const char *, uid_t, gid_t, const char *,
+			   const struct wifi_store_undo *, char *, size_t);
+int wifi_store_forget_at(int, const char *, uid_t, gid_t, const char *, char *,
+			 size_t);
 
 void wifi_store_test_fail_once(enum wifi_store_test_stage, int);
 void wifi_store_test_set_load_after_read_hook(

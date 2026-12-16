@@ -58,6 +58,7 @@
 #include <drivers/kapi/sched-priority.h>
 #include <drivers/kapi/system-event.h>
 #include <drivers/usb/usb-deadline.h>
+#include <drivers/usb/usb-relink.h>
 
 #define USB_REQ_GET_DESCRIPTOR 6U
 #define USB_REQ_CLEAR_FEATURE 1U
@@ -213,6 +214,10 @@ struct drv_usb_bus {
 		unsigned connected;
 		unsigned enabled;
 		uint64_t connection_generation;
+		struct drv_usb_relink_state relink;
+
+		/* Non-zero once an unreadable status of the port was logged. */
+		unsigned status_failed;
 	} *ports;
 	unsigned number;
 	unsigned stopping;
@@ -325,6 +330,13 @@ static atomic_uint_t usb_topology_gate;
 static struct spinlock usb_sync_lock;
 static struct wait_queue usb_sync_waitq;
 static unsigned usb_sync_waiters;
+
+/*
+ * Guards the relink state of every root port (struct usb_port_state).  It is
+ * taken with interrupts off, held for a few loads and stores, and never
+ * together with another lock or across a call into a host controller.
+ */
+static struct spinlock usb_relink_lock;
 
 /*
  * The time limits of transfers with a callback: the entries ordered by
@@ -496,6 +508,9 @@ drv_usb_init(
 
 	/* Prepares the list and the lock of the transfers' time limits. */
 	spin_init(&usb_timeout_lock, LOCK_RANK_POLL, "usb timeout");
+
+	/* Prepares the lock of the relink counts of the root ports. */
+	spin_init(&usb_relink_lock, LOCK_RANK_POLL, "usb relink");
 	waitq_init(&usb_timeout_waitq, "usb timeout");
 	usb_timeout_head = NULL;
 
@@ -941,11 +956,13 @@ drv_usb_hcd_root_hub_changed(
 	unsigned connected, enabled, connection_changed, enable_changed;
 	unsigned initial, state_changed, port_disabled;
 	unsigned replace_generation;
+	unsigned long irq;
 	int error;
 	struct drv_usb_bus *bus;
 	unsigned port;
 	unsigned attempt;
 	int retained;
+	int stale_relink;
 
 	retained = 0;
 
@@ -981,6 +998,11 @@ drv_usb_hcd_root_hub_changed(
 			continue;
 		}
 
+		/* Reports a root port whose over-current condition changed. */
+		if ((status & (1U << 19)) != 0)
+			kern_logf("usb%u: port %u over-current changed\n",
+				   bus->number, port);
+
 		connected = (status & 1U) != 0;
 		enabled = (status & 2U) != 0;
 		connection_changed = (status & (1U << 16)) != 0;
@@ -988,6 +1010,21 @@ drv_usb_hcd_root_hub_changed(
 		initial = !bus->ports[port].observed;
 		state_changed =
 			!initial && bus->ports[port].connected != connected;
+		present = find_port_device(bus, bus->root_hub, port);
+
+		/*
+		 * A connection change nobody asked for is a new device: its
+		 * relinks count again.  A change a relink asked for a device
+		 * that has been replaced since is only acknowledged; the new
+		 * device stays.
+		 */
+		irq = spin_lock_irqsave(&usb_relink_lock);
+		stale_relink = drv_usb_relink_observe(
+			&bus->ports[port].relink, connected, connection_changed,
+			present != NULL ? present->generation : 0U);
+		spin_unlock_irqrestore(&usb_relink_lock, irq);
+		if (stale_relink)
+			connection_changed = 0;
 
 		/* Handles the initial condition. */
 		if (initial || connection_changed || state_changed) {
@@ -1001,7 +1038,6 @@ drv_usb_hcd_root_hub_changed(
 		bus->ports[port].observed = 1U;
 		bus->ports[port].connected = connected;
 		bus->ports[port].enabled = enabled;
-		present = find_port_device(bus, bus->root_hub, port);
 
 		/*
 		 * A connection edge identifies a new physical generation even
@@ -1513,6 +1549,78 @@ drv_usb_device_set_hcd_data(
 	__atomic_store_n(&d->hcd_private[n], value, __ATOMIC_RELEASE);
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Takes a device on a root port away and enumerates the port again.  The
+ * controller reports a connection change on the port, which the root hub
+ * scan takes as an unplug and a plug: the device and the class drivers on it
+ * go, and a new device comes in its place.  A port that was relinked more
+ * often than DRV_USB_RELINK_MAX in a window is given up instead (told once),
+ * so a device that fails again at once does not loop for good.
+ */
+int
+drv_usb_device_relink(
+	struct drv_usb_device *device)
+{
+	struct drv_usb_bus *bus;
+	struct usb_port_state *port_state;
+	enum drv_usb_relink_verdict verdict;
+	unsigned long irq;
+	unsigned port;
+	int error;
+
+	/* Handles the device availability. */
+	if (device == NULL)
+		return EINVAL;
+
+	/* Only a device straight on a root port, of a controller that can report it. */
+	bus = device->bus;
+	if (bus == NULL || bus->hcd == NULL ||
+	    bus->hcd->ops->root_port_relink == NULL ||
+	    device->parent != bus->root_hub || device->port == 0 ||
+	    device->port > bus->hcd->root_port_count)
+		return ENOTSUP;
+
+	/* A device that is going away needs no relink. */
+	if (device_is_disconnecting(device) ||
+	    atomic_raw_load_acquire(&bus->stopping) != 0)
+		return ENODEV;
+
+	/* Decides on the port's relink count. */
+	port = device->port;
+	port_state = &bus->ports[port];
+	irq = spin_lock_irqsave(&usb_relink_lock);
+	verdict = drv_usb_relink_request(&port_state->relink,
+					 kern_ticks_to_ms(clock_ticks()),
+					 device->generation);
+	spin_unlock_irqrestore(&usb_relink_lock, irq);
+
+	/* An earlier request is on its way: the scan that takes it takes this device too. */
+	if (verdict == DRV_USB_RELINK_PENDING)
+		return 0;
+
+	/* The port keeps failing: the device stays out of use. */
+	if (verdict != DRV_USB_RELINK_GO) {
+		if (verdict == DRV_USB_RELINK_GIVE_UP) {
+			kern_logf("usb%u: port %u: the device keeps failing; "
+				   "out of use until it is plugged in again\n",
+				   bus->number, port);
+		}
+		return EBUSY;
+	}
+
+	/* Asks the controller to report the connection as changed. */
+	error = bus->hcd->ops->root_port_relink(bus->hcd, port);
+	if (error != 0) {
+		irq = spin_lock_irqsave(&usb_relink_lock);
+		port_state->relink.pending = 0U;
+		spin_unlock_irqrestore(&usb_relink_lock, irq);
+		return error;
+	}
+
+	/* Succeeded: the root hub scan takes the device away. */
 	return 0;
 }
 
@@ -5756,8 +5864,18 @@ hub_scan_locked(
 	for (port = 1; port <= state->port_count; port++) {
 		port_state = &state->ports[port];
 		status = 0;
-		if (state->ops->port_status(state->context, port, &status) != 0)
+
+		/* Reads the port, reporting once a port whose status cannot be read. */
+		error = state->ops->port_status(state->context, port, &status);
+		if (error != 0) {
+			if (!port_state->status_failed) {
+				port_state->status_failed = 1U;
+				kern_logf("usb%u: hub %u port %u status unreadable (%d)\n",
+				    bus->number, hub->address, port, error);
+			}
 			continue;
+		}
+		port_state->status_failed = 0;
 
 		/* Acknowledges each change so that the hub reports the next. */
 		for (index = 0; index < sizeof(change_features) / sizeof(change_features[0]);
@@ -6024,15 +6142,22 @@ device_quarantine_selection(
 	const char *stage,
 	int error)
 {
+	/* Only the context that sets the mark first is the first. */
+	int first = __atomic_exchange_n(&device->quarantined, 1U,
+					__ATOMIC_ACQ_REL) == 0U;
+
 	/* Checks the device is quarantined result. */
-	if (!device_is_quarantined(device)) {
+	if (first) {
 		kern_logf("usb%u: device %u %s rollback failed (%d); "
 			   "quarantined\n",
 			   device->bus->number, device->address, stage, error);
 	}
 
-	atomic_raw_store_release(&device->quarantined, 1U);
 	io_gate_close(&device->submit_gate);
+
+	/* A device put out of use is taken off its root port and found again. */
+	if (first)
+		(void)drv_usb_device_relink(device);
 }
 
 /* Reports the alternate setting an interface presents. */
@@ -8267,14 +8392,21 @@ device_quarantine_recovery(
 	const char *stage,
 	int error)
 {
+	/* Only the context that sets the mark first is the first. */
+	int first = __atomic_exchange_n(&device->quarantined, 1U,
+					__ATOMIC_ACQ_REL) == 0U;
+
 	/* Checks the device is quarantined result. */
-	if (!device_is_quarantined(device)) {
+	if (first) {
 		kern_logf("usb%u: device %u %s failed (%d); quarantined\n",
 			   device->bus->number, device->address, stage, error);
 	}
 
-	atomic_raw_store_release(&device->quarantined, 1U);
 	io_gate_close(&device->submit_gate);
+
+	/* A device put out of use is taken off its root port and found again. */
+	if (first)
+		(void)drv_usb_device_relink(device);
 }
 
 /* Runs one control transfer with the device's control lock held. */

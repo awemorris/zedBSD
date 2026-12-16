@@ -677,6 +677,14 @@ HAL has taken the HAL's report first, that line is not printed: the screen has
 the other CPU's report and the `fatal: caller` line of the `KERN_FATAL()`, and
 the line of the `KERN_FATAL()` is in the kernel log's ring (`dmesg`) only.
 
+A stop early in the boot, before the kernel publishes its console, is handed
+to the HAL even when the policy resets, because only the HAL can show its early
+console on a quiet boot. The screen shows `fatal: caller ...`, then the HAL's
+lines, then the countdown; `panic: N of M other CPUs stopped` is not printed,
+because the HAL stopped the other CPUs. On an x86_64 PC/AT machine with
+`kmsg=quiet`, the HAL turns the logo off and draws again the last lines of its
+early console, so the report is on the screen before the countdown and the reset.
+
 When one CPU owns the panic and another CPU stops through the HAL, the second
 cannot print the first's report. On x86_64 the HAL's NMI stops the owner, which
 then never resets; so the second CPU waits `panic.wait=` plus five

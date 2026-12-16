@@ -33,6 +33,21 @@
 struct sdw_ports {
 	/* fields: begin */
 	struct sdw_bus *bus;
+
+	/* The fixed layout of each pair; index 0 is playback, index 1 recording. */
+	struct sdw_dp_layout layout[2];
+
+	/*
+	 * The target state of each pair: idle, prepared or enabled.  It is what
+	 * the driver wants, and a failed register write never takes it back.
+	 */
+	unsigned state[2];
+
+	/* The register bank that is active on both sides of the link, 0 or 1. */
+	unsigned curr;
+
+	/* The bus epoch the state and the bank above were worked out for. */
+	unsigned epoch;
 	/* fields: end */
 };
 

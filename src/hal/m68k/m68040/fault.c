@@ -59,6 +59,14 @@ m68040_fault_cause(
 	if (vector == M68040_VECTOR_TRACE)
 		return HAL_TRAP_CAUSE_BREAKPOINT;
 
+	/* A trap that is not the system call is not an instruction the kernel serves. */
+	if (vector >= M68040_VECTOR_TRAP_1 && vector <= M68040_VECTOR_TRAP_14)
+		return HAL_TRAP_CAUSE_ILLEGAL_INSN;
+
+	/* The last trap is the one a debugger of this processor family plants as a breakpoint. */
+	if (vector == M68040_VECTOR_TRAP_15)
+		return HAL_TRAP_CAUSE_BREAKPOINT;
+
 	/* Anything else has no cause the kernel tells apart. */
 	return HAL_TRAP_CAUSE_OTHER;
 }

@@ -28,9 +28,10 @@
  * greys while the contact is off the diagonal.  When the contact ends it
  * shrinks back into the corner, or, on a commit, grows and fades.
  *
- * The corner works over a fullscreen window and over App Home too; on Home
- * a commit closes Home as Notes comes (the 2026-09-28 decision at the end of
- * design-input-notes.md).
+ * The corner works over a fullscreen window.  It does not work while App
+ * Home shows or is opening or closing: a contact in either corner is then
+ * Home's.  Home that opens during a contact (from the keyboard) still closes
+ * when that contact's gesture commits.
  *
  * A commit finds the window whose app_id is "notes": it comes to the top of
  * the desktop shown and the compositor makes it fullscreen.  Without one,
@@ -234,6 +235,15 @@ kwl_corner_contact_begin(
 
 	/* The login and lock screens have no corner gesture. */
 	if (server->greeter || server->locked)
+		return 0;
+
+	/*
+	 * App Home, shown or on its way (opening or closing), has no corner
+	 * gesture: a contact in either corner is Home's own (the launcher's
+	 * click closes it).  A tap that opened Home and the touch that follows
+	 * it at once would otherwise be taken for a swipe and bring the target.
+	 */
+	if (kwl_home_progress(server) > 0.0f || server->home_to > 0.0f)
 		return 0;
 
 	/* A contact already followed keeps the gesture; this one goes on. */
@@ -849,7 +859,7 @@ corner_act(
 
 	target = &corner_targets[side];
 
-	/* App Home, when it shows, closes as the target comes: the swipe works on Home too. */
+	/* App Home, when it opened during the contact, closes as the target comes. */
 	kwl_home_dismiss(server, target->name);
 
 	/* Target's window, when it has one. */

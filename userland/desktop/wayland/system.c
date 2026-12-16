@@ -94,6 +94,14 @@
 #define SYSTEM_NETWORK_JOINING	5U	/* the network of the saved key is joined */
 #define SYSTEM_NETWORK_RETRY	6U	/* a step the system bar's request held up, sent again when it is done */
 
+/* What the key's work on the file I/O thread does (the op of struct system_network_wait and of struct system_key_job). */
+#define SYSTEM_KEY_STAGE	0U	/* the key is saved as a profile the automatic search does not join, and what it replaced is kept */
+#define SYSTEM_KEY_COMMIT	1U	/* the join worked: the profile becomes automatic */
+#define SYSTEM_KEY_ROLLBACK	2U	/* the join failed: the store is put back as it was */
+
+/* The error value that stands for a store that could not be written (the compositor's own, no errno value; answered as not_saved). */
+#define SYSTEM_STORE_FAILED	KWL_NETWORK_STORE_FAILED
+
 /*
  * The account's job on the file I/O thread (ws160-p002): what it does (a
  * password change, or an administrator's change, ws089-p026), the
@@ -120,13 +128,17 @@ struct system_account_job {
 static unsigned system_account_busy;
 
 /*
- * A key saved on the file I/O thread: the network and its key (wiped once
- * saved), and how it went.
+ * A key's work on the file I/O thread: what it does, the network, the key
+ * a stage saves, what a stage replaced (a stage's answer, a rollback's
+ * input), and how it went.  The key and the earlier key are wiped when the
+ * job is done.
  */
 struct system_key_job {
 	struct kwl_lane_job lane;
+	unsigned op;
 	char ssid[KL_BACKEND_NETWORK_SSID_MAX];
 	char key[KL_BACKEND_NETWORK_KEY_MAX + 1U];
+	struct kl_backend_network_undo undo;
 	int error;
 };
 
@@ -160,16 +172,30 @@ struct system_power_job {
  * client by its number, its object (0 once the object went) and the
  * request's number -- the network, and while queued its key (wiped when
  * the file I/O thread is given it).
+ *
+ * A key is kept only when the join with it worked: op is the work the file
+ * I/O thread is given next (queued) or is doing (saving), undo what the
+ * first save replaced (kept to put back; wiped with the key), after whether
+ * the daemon is told the saved networks changed for the second time (once
+ * the join is settled; no join follows), staged whether the first save was
+ * made (so that a failure before the join's answer puts the store back as
+ * well), and final what the work ends with (an errno value or
+ * SYSTEM_STORE_FAILED, 0 when it worked).
  */
 struct system_network_wait {
 	unsigned stage;
 	unsigned request;
 	unsigned bar;
+	unsigned op;
+	unsigned after;
+	unsigned staged;
+	int final;
 	uint64_t client;
 	uint32_t object;
 	uint32_t number;
 	char ssid[KL_BACKEND_NETWORK_SSID_MAX];
 	char key[KL_BACKEND_NETWORK_KEY_MAX + 1U];
+	struct kl_backend_network_undo undo;
 };
 
 /* The most mounts and ejects waiting for volumed's answer at once; one more is answered busy. */
@@ -318,8 +344,13 @@ static void system_account_done(void *context, struct kwl_lane_job *job);
 static void system_account_drop(struct kwl_lane_job *job);
 static void system_key_run(struct kwl_lane_job *job);
 static void system_key_done(void *context, struct kwl_lane_job *job);
+static void system_key_taken(struct kwl_server *server, struct system_key_job *job);
+static int system_key_error_of(int error);
 static void system_key_drop(struct kwl_lane_job *job);
-static int system_key_save(struct kwl_server *server, struct system_network_wait *wait);
+static int system_key_submit(struct kwl_server *server, struct system_network_wait *wait);
+static void system_network_settle(struct kwl_server *server, int error, unsigned answered);
+static void system_network_refused(struct kwl_server *server, const char *ssid);
+static void system_network_step_failed(struct kwl_server *server, int error);
 static uint32_t system_network_send(struct kwl_object *object, uint32_t number, uint32_t what, const char *ssid);
 static int system_network_save_key(struct kwl_server *server, uint64_t client, uint32_t object, uint32_t number, unsigned bar, const char *ssid, const char *key);
 static uint32_t system_network_details(struct kwl_object *object, uint32_t number);
@@ -673,24 +704,47 @@ kwl_system_network_changed(
  * a client's result, or the next step of a saved key.  Returns 1 when it
  * was the extension's (network.c then only sends what waits in its slot),
  * 0 when it was the system bar's -- its own requests, and the join of a
- * key the bar saved, which network.c follows as its own join.
+ * key the bar saved, which network.c follows as its own join.  A join
+ * of a network that was saved, which the network refused for its key
+ * (EACCES), removes the saved key, for the extension's own join and for the
+ * system bar's (bar_ssid names the network the bar joined, when it did).
  */
 int
 kwl_system_network_done(
 	struct kwl_server *server,
 	unsigned request,
-	int error)
+	int error,
+	const char *bar_ssid)
 {
 	struct system_network_wait *wait;
+	unsigned bar;
 
 	/* Only a stage that sent the daemon a request waits for an answer. */
 	wait = &system_state.wait;
 	if (wait->stage != SYSTEM_NETWORK_REQUEST &&
 	    wait->stage != SYSTEM_NETWORK_PROFILES &&
-	    wait->stage != SYSTEM_NETWORK_JOINING)
+	    wait->stage != SYSTEM_NETWORK_JOINING) {
+		/* The system bar's own join of a saved network was refused for its key: the saved key goes. */
+		if (wait->stage == SYSTEM_NETWORK_IDLE && request == KL_BACKEND_NETWORK_REQUEST_JOIN && error == EACCES && bar_ssid != NULL && bar_ssid[0] != '\0')
+			system_network_refused(server, bar_ssid);
 		return 0;
+	}
 	if (request != wait->request)
 		return 0;
+
+	/* The extension's own join of a saved network was refused for its key: the saved key goes (nothing was staged, so the record says no key was saved before), and the refusal is its result. */
+	if (wait->stage == SYSTEM_NETWORK_REQUEST && request == KL_BACKEND_NETWORK_REQUEST_JOIN && error == EACCES) {
+		system_network_settle(server, error, 1U);
+		return 1;
+	}
+
+	/* The daemon was told once more, after the join was settled or a key forgotten: the work ends with what it came to. */
+	if (wait->stage == SYSTEM_NETWORK_PROFILES && wait->after) {
+		if (error != 0)
+			printf("KWL SYSTEM network profiles told again ssid=%s error=%d\n", wait->ssid, error);
+		system_network_finish(server, wait->final);
+		return 1;
+	}
 
 	/* The daemon has the saved networks: the network is joined next. */
 	if (wait->stage == SYSTEM_NETWORK_PROFILES && error == 0) {
@@ -698,10 +752,23 @@ kwl_system_network_done(
 		return 1;
 	}
 
-	/* The join of a key the system bar saved is the bar's to follow (its failure text, its key field). */
-	if (wait->stage == SYSTEM_NETWORK_JOINING && wait->bar) {
-		memset(&system_state.wait, 0, sizeof(system_state.wait));
-		return 0;
+	/* The daemon could not be told of a staged key: the store is put back, and the bar hears the failure. */
+	if (wait->stage == SYSTEM_NETWORK_PROFILES && wait->staged) {
+		system_network_settle(server, error, 0U);
+		return 1;
+	}
+
+	/*
+	 * The join of a key is answered: the key is kept if it worked and put
+	 * back if not.  The join of a key the system bar saved is the bar's to
+	 * follow (its failure text, its key field).
+	 */
+	if (wait->stage == SYSTEM_NETWORK_JOINING) {
+		bar = wait->bar;
+		system_network_settle(server, error, 1U);
+		if (bar)
+			return 0;
+		return 1;
 	}
 
 	/* The request a client asked for, or the last step of its key, answered. */
@@ -823,6 +890,7 @@ kwl_system_close(
 
 	/* Nothing waits any more, and no key stays in memory. */
 	system_wipe(system_state.wait.key, sizeof(system_state.wait.key));
+	system_wipe(system_state.wait.undo.key, sizeof(system_state.wait.undo.key));
 	memset(&system_state.wait, 0, sizeof(system_state.wait));
 	system_state.details_count = 0U;
 	system_state.details_bar = 0U;
@@ -3074,6 +3142,7 @@ system_network_save_key(
 	memset(wait, 0, sizeof(*wait));
 	wait->stage = SYSTEM_NETWORK_QUEUED;
 	wait->request = KL_BACKEND_NETWORK_REQUEST_NONE;
+	wait->op = SYSTEM_KEY_STAGE;
 	wait->bar = bar;
 	wait->client = client;
 	wait->object = object;
@@ -3083,8 +3152,67 @@ system_network_save_key(
 	printf("KWL SYSTEM network client=%llu bar=%u save-key ssid=%s\n", (unsigned long long)client, bar, ssid);
 	system_network_job_next(server);
 
-	/* Succeeded: the result comes once the network is joined. */
+	/* Succeeded: the result comes once the network is joined and the key kept or put back. */
 	return 0;
+}
+
+/*
+ * Settles a staged key once the join was answered, or once a step before
+ * its answer failed (error): the file I/O thread makes the profile
+ * automatic when it worked, or puts the store back when it did not; the
+ * daemon is told the saved networks changed after that, and the work ends
+ * with the error.  The system bar follows its own join's answer
+ * (answered, network.c), so of that only a store that could not be written
+ * is its to hear; a step's failure it hears as it comes.
+ */
+static void
+system_network_settle(
+	struct kwl_server *server,
+	int error,
+	unsigned answered)
+{
+	struct system_network_wait *wait;
+
+	/* What the work ends with: the error itself, unless the bar follows the join's answer. */
+	wait = &system_state.wait;
+	wait->final = error;
+	if (wait->bar && answered)
+		wait->final = 0;
+
+	/* The work for the file I/O thread, which starts when the network's thread is done with the details. */
+	wait->op = SYSTEM_KEY_ROLLBACK;
+	if (error == 0)
+		wait->op = SYSTEM_KEY_COMMIT;
+	wait->after = 1U;
+	wait->request = KL_BACKEND_NETWORK_REQUEST_NONE;
+	wait->stage = SYSTEM_NETWORK_QUEUED;
+	printf("KWL SYSTEM network key settle ssid=%s error=%d op=%u\n", wait->ssid, error, wait->op);
+	system_network_job_next(server);
+}
+
+/*
+ * Removes the saved key of a network the system bar joined and the network
+ * refused for it: on the file I/O thread, then the daemon is told the saved
+ * networks changed.  The bar says the refusal itself (network.c).
+ */
+static void
+system_network_refused(
+	struct kwl_server *server,
+	const char *ssid)
+{
+	struct system_network_wait *wait;
+
+	/* The work: a rollback with the record of a network that was not saved is a removal. */
+	wait = &system_state.wait;
+	memset(wait, 0, sizeof(*wait));
+	wait->stage = SYSTEM_NETWORK_QUEUED;
+	wait->request = KL_BACKEND_NETWORK_REQUEST_NONE;
+	wait->op = SYSTEM_KEY_ROLLBACK;
+	wait->after = 1U;
+	wait->bar = 1U;
+	(void)snprintf(wait->ssid, sizeof(wait->ssid), "%s", ssid);
+	printf("KWL SYSTEM network key refused ssid=%s\n", wait->ssid);
+	system_network_job_next(server);
 }
 
 /* Asks the network's thread for the details for an object; it hears them before its result. */
@@ -3130,7 +3258,7 @@ system_network_step(
 	wait = &system_state.wait;
 	watch = kwl_network_watch();
 	if (watch == NULL) {
-		system_network_finish(server, ENODEV);
+		system_network_step_failed(server, ENODEV);
 		return;
 	}
 
@@ -3150,7 +3278,7 @@ system_network_step(
 	/* A step that could not be sent ends the work. */
 	printf("KWL SYSTEM network step request=%u ssid=%s error=%d\n", request, wait->ssid, error);
 	if (error != 0) {
-		system_network_finish(server, error);
+		system_network_step_failed(server, error);
 		return;
 	}
 
@@ -3159,6 +3287,31 @@ system_network_step(
 	wait->stage = SYSTEM_NETWORK_JOINING;
 	if (request == KL_BACKEND_NETWORK_REQUEST_PROFILES)
 		wait->stage = SYSTEM_NETWORK_PROFILES;
+}
+
+/*
+ * Ends the work when a step could not be sent: with the step's error, or,
+ * once the join is settled (the store is already changed), with what the
+ * work had come to.  A key that was staged is put back first.
+ */
+static void
+system_network_step_failed(
+	struct kwl_server *server,
+	int error)
+{
+	struct system_network_wait *wait;
+
+	/* A join that was settled keeps its own result. */
+	wait = &system_state.wait;
+	if (wait->after)
+		error = wait->final;
+
+	/* A key that was staged is not left in the store: it is put back, and the work ends after that. */
+	if (!wait->after && wait->staged) {
+		system_network_settle(server, error, 0U);
+		return;
+	}
+	system_network_finish(server, error);
 }
 
 /* Tells a new network object the state, the scan and a done. */
@@ -3368,6 +3521,7 @@ system_network_finish(
 
 	/* Nothing waits any more, and no key stays. */
 	system_wipe(wait->key, sizeof(wait->key));
+	system_wipe(wait->undo.key, sizeof(wait->undo.key));
 	memset(wait, 0, sizeof(*wait));
 }
 
@@ -3390,13 +3544,17 @@ system_network_job_next(
 	if (wait->stage == SYSTEM_NETWORK_SAVING)
 		return;
 
-	/* A key waiting is saved (the copy here is wiped once the job has its own); a job that cannot be given ends the work. */
+	/* A key's work waiting is given to the file I/O thread (the copy of the key here is wiped once the job has its own); a job that cannot be given ends the work. */
 	if (wait->stage == SYSTEM_NETWORK_QUEUED) {
 		wait->stage = SYSTEM_NETWORK_SAVING;
-		error = system_key_save(server, wait);
+		error = system_key_submit(server, wait);
 		system_wipe(wait->key, sizeof(wait->key));
-		if (error != 0)
-			system_network_finish(server, error);
+		if (error != 0) {
+			/* A key that was not made automatic is not a success. */
+			if (wait->op == SYSTEM_KEY_COMMIT && wait->final == 0)
+				wait->final = SYSTEM_STORE_FAILED;
+			system_network_step_failed(server, error);
+		}
 		return;
 	}
 
@@ -3641,39 +3799,58 @@ system_power_read(
 }
 
 /*
- * Gives the file I/O thread a key to save (the network's wait holds it),
- * or saves it here without the thread.  Returns 0 (the result comes with
+ * Gives the file I/O thread a key's work (the network's wait holds the
+ * operation, and the key or the record of what a stage replaced), or does
+ * it here without the thread.  Without memory for the job a rollback is
+ * done here at once (a key the network refused must not stay in the store);
+ * the others end the work.  Returns 0 (the result comes with
  * system_key_done), or ENOMEM.
  */
 static int
-system_key_save(
+system_key_submit(
 	struct kwl_server *server,
 	struct system_network_wait *wait)
 {
 	struct system_key_job *job;
+	struct system_key_job here;
 	int error;
 
 	/* The job's record. */
 	job = calloc(1U, sizeof(*job));
-	if (job == NULL)
+	if (job == NULL) {
+		/* A rollback is not given up: it is done on this thread with a record on the stack. */
+		if (wait->op == SYSTEM_KEY_ROLLBACK) {
+			memset(&here, 0, sizeof(here));
+			here.op = wait->op;
+			(void)snprintf(here.ssid, sizeof(here.ssid), "%s", wait->ssid);
+			here.undo = wait->undo;
+			system_key_run(&here.lane);
+			system_key_taken(server, &here);
+			return 0;
+		}
 		return ENOMEM;
+	}
 
-	/* The network and its key, the job's own copy. */
+	/* The operation, the network, and what it needs: the job's own copy. */
+	job->op = wait->op;
 	(void)snprintf(job->ssid, sizeof(job->ssid), "%s", wait->ssid);
-	(void)snprintf(job->key, sizeof(job->key), "%s", wait->key);
+	if (wait->op == SYSTEM_KEY_STAGE)
+		(void)snprintf(job->key, sizeof(job->key), "%s", wait->key);
+	if (wait->op == SYSTEM_KEY_ROLLBACK)
+		job->undo = wait->undo;
 
-	/* The file I/O thread saves it; without it, it is saved here. */
+	/* The file I/O thread does it; without it, it is done here. */
 	error = kwl_io_file_submit(server, &job->lane, &system_key_ops, 0U);
 	if (error != 0) {
 		system_key_run(&job->lane);
 		system_key_done(server, &job->lane);
 	}
 
-	/* Succeeded: the key is saved, or being saved. */
+	/* Succeeded: the work is done, or being done. */
 	return 0;
 }
 
-/* Saves a key on the file I/O thread, and wipes it. */
+/* Does a key's work on the file I/O thread, and wipes what was secret. */
 static void
 system_key_run(
 	struct kwl_lane_job *lane_job)
@@ -3681,16 +3858,34 @@ system_key_run(
 	struct system_key_job *job;
 	int error;
 
-	/* The key, saved through libkeiland-backend; it is not needed after. */
+	/* The operation, through libkeiland-backend; the key is not needed after. */
 	job = (struct system_key_job *)lane_job;
-	error = kl_backend_network_save_key(job->ssid, job->key);
+	error = EINVAL;
+	switch (job->op) {
+	case SYSTEM_KEY_STAGE:
+		error = kl_backend_network_stage_key(job->ssid, job->key, &job->undo);
+		break;
+	case SYSTEM_KEY_COMMIT:
+		error = kl_backend_network_commit_key(job->ssid);
+		break;
+	case SYSTEM_KEY_ROLLBACK:
+		error = kl_backend_network_rollback_key(job->ssid, &job->undo);
+		break;
+	default:
+		break;
+	}
 	job->error = error;
 	system_wipe(job->key, sizeof(job->key));
+
+	/* What a rollback was given is not needed after; what a stage replaced is kept until the job is taken. */
+	if (job->op == SYSTEM_KEY_ROLLBACK)
+		system_wipe(job->undo.key, sizeof(job->undo.key));
 }
 
 /*
- * Takes a key saved, on the event loop's thread: the daemon is told the
- * saved networks changed (its answer sends the join), or the work ends.
+ * Takes a key's work done, on the event loop's thread: a stage goes on to
+ * tell the daemon the saved networks changed (its answer sends the join),
+ * and the others end the work after telling it once more.
  */
 static void
 system_key_done(
@@ -3699,42 +3894,97 @@ system_key_done(
 {
 	struct system_key_job *job;
 	struct kwl_server *server;
-	int error;
 
-	/* The result, and the record (no key stays). */
+	/* The work, then the record. */
 	server = context;
 	job = (struct system_key_job *)lane_job;
-	error = job->error;
+	system_key_taken(server, job);
 	free(job);
+}
+
+/*
+ * Takes a key's work done (the record is the caller's, which frees it): a
+ * stage goes on to tell the daemon the saved networks changed, and the
+ * others end the work after telling it once more.
+ */
+static void
+system_key_taken(
+	struct kwl_server *server,
+	struct system_key_job *job)
+{
+	struct system_network_wait *wait;
+	unsigned op;
+	int error;
+
+	/* The result, and what a stage replaced (kept in the wait); no key stays in the record. */
+	wait = &system_state.wait;
+	error = job->error;
+	op = job->op;
+	if (op == SYSTEM_KEY_STAGE && error == 0 && wait->stage == SYSTEM_NETWORK_SAVING) {
+		wait->undo = job->undo;
+		wait->staged = 1U;
+	}
+	system_wipe(job->key, sizeof(job->key));
+	system_wipe(job->undo.key, sizeof(job->undo.key));
 
 	/* The work was let go meanwhile (the compositor's end). */
-	if (system_state.wait.stage != SYSTEM_NETWORK_SAVING)
+	if (wait->stage != SYSTEM_NETWORK_SAVING)
 		return;
 
-	/* A key that could not be saved ends the work. */
-	printf("KWL SYSTEM network key saved ssid=%s error=%d by=io-file\n", system_state.wait.ssid, error);
-	if (error != 0) {
-		system_network_finish(server, error);
+	/* A key that could not be saved ends the work; the store failed, whatever its own error was. */
+	printf("KWL SYSTEM network key op=%u ssid=%s error=%d by=io-file\n", op, wait->ssid, error);
+	if (op == SYSTEM_KEY_STAGE) {
+		/* The line the tests read since before the key moved to a thread. */
+		printf("KWL SYSTEM network key saved ssid=%s error=%d by=io-file\n", wait->ssid, error);
+		if (error != 0) {
+			system_network_finish(server, system_key_error_of(error));
+			return;
+		}
+
+		/* The line the system bar's tests read since before the key moved to a thread (network.c). */
+		printf("KWL NETWORK key saved ssid=%s\n", wait->ssid);
+
+		/* The daemon is told the saved networks changed; its answer sends the join. */
+		system_network_step(server, KL_BACKEND_NETWORK_REQUEST_PROFILES);
 		return;
 	}
 
-	/* The line the system bar's tests read since before the key moved to a thread (network.c, WS131 p011). */
-	printf("KWL NETWORK key saved ssid=%s\n", system_state.wait.ssid);
+	/* A join that worked but whose key could not be made automatic is told as not saved; a rollback that failed leaves the join's own result. */
+	if (op == SYSTEM_KEY_COMMIT && error != 0 && wait->final == 0)
+		wait->final = SYSTEM_STORE_FAILED;
 
-	/* The daemon is told the saved networks changed; its answer sends the join. */
+	/* The daemon is told the saved networks changed once more; its answer ends the work. */
 	system_network_step(server, KL_BACKEND_NETWORK_REQUEST_PROFILES);
 }
 
-/* Frees a key that was not saved (the thread stopped before it); no key stays. */
+/*
+ * Gives the error a key's work ends with for what the store said: a key
+ * the store refused for its form (EINVAL) is that, and any other failure
+ * is a store that could not be written.
+ */
+static int
+system_key_error_of(
+	int error)
+{
+	/* The key's own form is refused as it is. */
+	if (error == EINVAL)
+		return EINVAL;
+
+	/* Anything else is the store's. */
+	return SYSTEM_STORE_FAILED;
+}
+
+/* Frees a key's work that was not done (the thread stopped before it); no key stays. */
 static void
 system_key_drop(
 	struct kwl_lane_job *lane_job)
 {
 	struct system_key_job *job;
 
-	/* The key, then the record. */
+	/* The key and the earlier key, then the record. */
 	job = (struct system_key_job *)lane_job;
 	system_wipe(job->key, sizeof(job->key));
+	system_wipe(job->undo.key, sizeof(job->undo.key));
 	free(job);
 }
 
@@ -4079,14 +4329,18 @@ system_network_result_of(
 {
 	uint32_t applied;
 
-	/* The join's own failures: no key saved, the key refused, the network out of reach. */
+	/* The join's own failures: no key saved, the key refused, the network out of reach; and a store that could not be written. */
 	switch (error) {
+	case SYSTEM_STORE_FAILED:
+		return KL_SYSTEM_RESULT_NOT_SAVED;
 	case ENOENT:
 		return KL_SYSTEM_RESULT_NO_KEY;
 	case EACCES:
 		return KL_SYSTEM_RESULT_REFUSED;
 	case ENETUNREACH:
 		return KL_SYSTEM_RESULT_UNREACHABLE;
+	case ETIMEDOUT:
+		return KL_SYSTEM_RESULT_TIMEOUT;
 	default:
 		break;
 	}

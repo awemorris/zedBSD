@@ -34,6 +34,7 @@ KERN_SOURCES := \
 	src/kern/random.c \
 	src/kern/dev/system-event.c \
 	src/kern/shutdown.c \
+	src/kern/dev/hal-window.c \
 	src/kern/dev/pmem.c \
 	src/kern/block/cache.c \
 	src/kern/dev/dcache.c \
@@ -97,6 +98,7 @@ KERN_SOURCES := \
 	src/kern/exec/exec-stack.c \
 	src/kern/proc/sandbox.c \
 	src/kern/fault.c \
+	src/kern/fpe-code.c \
 	src/kern/test/user-probe.c \
 	src/kern/syscall.c \
 	src/kern/uaccess.c \
@@ -129,6 +131,8 @@ KERN_SOURCES := \
 	src/kern/vm/object-io.c \
 	src/kern/vm/object-page.c \
 	src/kern/vm/commit.c \
+	src/kern/vm/vm-commit-logic.c \
+	src/kern/vm/phys.c \
 	src/kern/vm/metadata-lock.c \
 	src/kern/vm/private-page.c \
 	src/kern/vm/page-track.c \

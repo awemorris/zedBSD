@@ -513,6 +513,9 @@ test_reentry(void)
 	expect(kern_panic_reentry_step(KERN_PANIC_STAGE_STOP, 4U) == KERN_PANIC_REENTRY_RESET, "T10 stop 4");
 	expect(kern_panic_reentry_step(KERN_PANIC_STAGE_STOP, 5U) == KERN_PANIC_REENTRY_HALT, "T10 stop 5");
 	expect(kern_panic_reentry_step(KERN_PANIC_STAGE_WAIT, 1000U) == KERN_PANIC_REENTRY_HALT, "T10 wait 1000");
+	expect(kern_panic_reentry_step(KERN_PANIC_STAGE_HANDED, 2U) == KERN_PANIC_REENTRY_TAKE_BACK, "T10 handed 2");
+	expect(kern_panic_reentry_step(KERN_PANIC_STAGE_HANDED, 4U) == KERN_PANIC_REENTRY_TAKE_BACK, "T10 handed 4");
+	expect(kern_panic_reentry_step(KERN_PANIC_STAGE_HANDED, 5U) == KERN_PANIC_REENTRY_HALT, "T10 handed 5");
 }
 
 /*

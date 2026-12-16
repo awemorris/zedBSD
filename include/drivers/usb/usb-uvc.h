@@ -121,6 +121,13 @@ struct usb_uvc {
 	uint64_t resubmit_failures;
 	uint64_t halt_timeouts;
 	uint64_t no_signal;
+
+	/*
+	 * The worker's: bulk transfers in a row that ended on the endpoint's
+	 * halt, and the times the worker cleared it and went on.
+	 */
+	unsigned bulk_errors;
+	uint64_t bulk_recoveries;
 };
 
 /*

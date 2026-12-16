@@ -40,6 +40,10 @@
 #include <drivers/typec/ucsi-acpi.h>
 #endif
 
+#if CONFIG_DRIVER_PCI_ACE
+#include <drivers/audio/pci-ace.h>
+#endif
+
 #if CONFIG_DRIVER_USB_HID
 #include <drivers/usb/usb-hid.h>
 #endif
@@ -323,6 +327,17 @@ kern_platform_init(
 	kern_log_boot_step("the deferred PCI functions are attached");
 	drv_pci_dump();
 #endif /* CONFIG_DRIVER_ACPI */
+
+	/*
+	 * Registers the ACE audio driver only now: its attach reads the
+	 * SoundWire properties and the NHLT from the namespace, which the
+	 * ACPI driver has just built.  The registration probes the functions
+	 * that no driver has bound yet.
+	 */
+#if CONFIG_DRIVER_PCI_ACE
+	if (drv_pci_ace_driver_register() != 0)
+		kern_logf("pci: ACE audio driver registration failed\n");
+#endif
 
 	/*
 	 * Starts the USB-C connectors' UCSI driver on the

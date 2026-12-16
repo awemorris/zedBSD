@@ -30,6 +30,11 @@
  * counted as no signal and is not a fault; transfers that stop finishing
  * altogether are, as is a disconnected device.
  *
+ * A bulk stream's start clears the endpoint's halt (a STALL or a transfer
+ * error the host controller stopped the endpoint on) that the stream
+ * before left, so a stream stopped on a halt starts again.  An
+ * isochronous endpoint has no halt.
+ *
  * The halt sets stopping, waits out a submission under way, cancels and
  * drains the transfers, joins the worker and selects alternate 0.  It is
  * harmless when nothing runs.  A transfer that does not drain keeps its
@@ -67,6 +72,16 @@
 #define UVC_ALTERNATE_TRIES		10U
 #define UVC_ALTERNATE_STEP_MS		5U
 
+/* How many times a busy clear of the bulk endpoint's halt is tried, and the wait between. */
+#define UVC_UNHALT_TRIES		10U
+#define UVC_UNHALT_STEP_MS		5U
+
+/* How many bulk transfers in a row may end on the endpoint's halt before the stream fails. */
+#define UVC_BULK_ERRORS_MAX		8U
+
+/* Every this many recoveries after the first one is logged. */
+#define UVC_TELL_EVERY			10U
+
 /* How long a refused submission is tried again before the stream fails. */
 #define UVC_RESUBMIT_MS			1000U
 
@@ -88,6 +103,7 @@
 static int uvc_stream_probe(struct usb_uvc *uvc, uint8_t *record, size_t length, uint8_t format_index, uint8_t frame_index, uint32_t interval_100ns);
 static int uvc_stream_control(struct usb_uvc *uvc, uint8_t request, uint8_t selector, uint8_t *record, size_t length);
 static int uvc_stream_select(struct usb_uvc *uvc, unsigned setting);
+static int uvc_stream_unhalt(struct usb_uvc *uvc, unsigned watch_stop);
 static int uvc_stream_prepare(struct usb_uvc *uvc);
 static void uvc_stream_free(struct usb_uvc *uvc);
 static int uvc_stream_join(struct usb_uvc *uvc);
@@ -280,6 +296,15 @@ uvc_stream_start(
 			return EBUSY;
 	}
 
+	/* The endpoint's halt, left by the stream before, is cleared while no transfer is on the bus. */
+	if (uvc->transport == UVC_TRANSPORT_BULK) {
+		error = uvc_stream_unhalt(uvc, 0U);
+		if (error != 0) {
+			kern_logf("usb-uvc: %s: bulk endpoint halt not cleared (%d)\n", uvc->tag, error);
+			return EIO;
+		}
+	}
+
 	/* The device is put back into the owner's mode. */
 	error = uvc_stream_control(uvc, UVC_SET_CUR, UVC_VS_COMMIT_CONTROL, uvc->commit_record, uvc->commit_length);
 	if (error != 0) {
@@ -347,6 +372,7 @@ uvc_stream_start(
 	/* The frame assembly starts afresh. */
 	uvc_assembler_start(&uvc->assembler, uvc->camera, uvc->format->cam_format, uvc->image_bytes, 0U);
 	uvc->next = 0U;
+	uvc->bulk_errors = 0U;
 	uvc->no_signal_reported = 0U;
 	uvc->last_completion_ns = uvc_stream_now_ns();
 	uvc->assembler.last_done_ns = uvc->last_completion_ns;
@@ -592,6 +618,46 @@ uvc_stream_select(
 	/* Succeeded: the alternate is the interface's. */
 	uvc->alternate_setting = setting;
 	return 0;
+}
+
+/*
+ * Clears the bulk endpoint's halt (a STALL, or a transfer error the host
+ * controller stopped the endpoint on), tried again while the default
+ * control pipe or the interface's transfers are busy.  Only called while
+ * none of the interface's transfers is on the bus; an endpoint that is
+ * not halted is left as it is by the core.  watch_stop is set by the
+ * worker: a stop in the meantime ends the wait with success, as the
+ * worker leaves next.
+ */
+static int
+uvc_stream_unhalt(
+	struct usb_uvc *uvc,
+	unsigned watch_stop)
+{
+	unsigned long irq;
+	unsigned stopping;
+	unsigned tries;
+	int error;
+
+	/* The clear, while the core says busy tried again. */
+	error = EBUSY;
+	for (tries = 0U; tries < UVC_UNHALT_TRIES; tries++) {
+		/* The worker leaves at a stop; the halt is the stop's to settle. */
+		if (watch_stop != 0U) {
+			irq = spin_lock_irqsave(&uvc->lock);
+			stopping = uvc->stopping;
+			spin_unlock_irqrestore(&uvc->lock, irq);
+			if (stopping != 0U)
+				return 0;
+		}
+
+		error = drv_usb_endpoint_clear_halt(uvc->bulk_endpoint);
+		if (error != EBUSY)
+			break;
+		uvc_stream_sleep_ms(UVC_UNHALT_STEP_MS);
+	}
+
+	return error;
 }
 
 /*
@@ -853,6 +919,7 @@ uvc_stream_take(
 		} else {
 			actual = drv_usb_urb_actual_length(urb);
 			uvc_assembler_bulk(&uvc->assembler, uvc->buffers[index], actual, uvc->urb_bytes, uvc->payload_bytes, now);
+			uvc->bulk_errors = 0U;
 		}
 
 		break;
@@ -864,13 +931,34 @@ uvc_stream_take(
 		uvc_stream_fail(uvc, ENODEV);
 		break;
 	default:
-		/* An isochronous transfer ended by the halt's recovery loses its packets; a bulk one fails the stream. */
+		/* An isochronous transfer ended by the halt's recovery loses its packets. */
 		if (uvc->transport == UVC_TRANSPORT_ISOCHRONOUS) {
 			uvc_assembler_packet_lost(&uvc->assembler, UVC_PACKET_ERROR);
-		} else {
-			kern_logf("usb-uvc: %s: bulk transfer ended with status %d\n", uvc->tag, (int)status);
-			uvc_stream_fail(uvc, EIO);
+			break;
 		}
+
+		/* A bulk transfer the endpoint's halt ended: cleared, and the stream goes on, up to a number in a row. */
+		if ((status == DRV_USB_URB_STALL || status == DRV_USB_URB_IO_ERROR) && uvc->bulk_errors < UVC_BULK_ERRORS_MAX) {
+			uvc->bulk_errors++;
+			uvc_assembler_bulk_lost(&uvc->assembler);
+
+			/* No transfer of the interface is on the bus: this one has retired and it is the only one. */
+			error = uvc_stream_unhalt(uvc, 1U);
+			if (error == 0) {
+				uvc->bulk_recoveries++;
+				if (uvc->bulk_recoveries == 1U || (unsigned)uvc->bulk_recoveries % UVC_TELL_EVERY == 0U)
+					kern_logf("usb-uvc: %s: bulk transfer ended with status %d; endpoint reset (%u in a row)\n", uvc->tag, (int)status, uvc->bulk_errors);
+			} else {
+				kern_logf("usb-uvc: %s: bulk endpoint halt not cleared (%d)\n", uvc->tag, error);
+				uvc_stream_fail(uvc, error == ENODEV ? ENODEV : EIO);
+			}
+
+			break;
+		}
+
+		/* Any other end of a bulk transfer, or too many in a row, fails the stream. */
+		kern_logf("usb-uvc: %s: bulk transfer ended with status %d\n", uvc->tag, (int)status);
+		uvc_stream_fail(uvc, EIO);
 
 		break;
 	}
