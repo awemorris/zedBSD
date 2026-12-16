@@ -74,6 +74,7 @@ struct cs42l43 {
 	unsigned asp_on;	/* nonzero while the serial port toward the speaker amplifiers runs */
 	uint32_t speaker_left;	/* the speaker level of the left channel, in the volume step code */
 	uint32_t speaker_right;	/* the speaker level of the right channel, in the volume step code */
+	unsigned hs_bias;	/* nonzero while the headset microphone's bias may be on */
 
 	/*
 	 * The value of the pin control register while the first amplifier's
@@ -113,6 +114,9 @@ struct cs42l43_identity {
 struct cs42l43_events {
 	/* fields: begin */
 	unsigned reserved;
+	unsigned tip_plug;	/* nonzero when the tip contact reported a plug */
+	unsigned tip_unplug;	/* nonzero when the tip contact reported an unplug */
+	unsigned detect_done;	/* nonzero when the headset type detect reported its end */
 	/* fields: end */
 };
 
