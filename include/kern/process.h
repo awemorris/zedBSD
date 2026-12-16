@@ -123,6 +123,20 @@ struct process {
 	unsigned vfork_borrowing;
 
 	/*
+	 * Nonzero from the moment the process becomes a zombie that owns the
+	 * end of its address space until that space is destroyed and its
+	 * commit is returned.  It is set under the tree lock and the lock
+	 * above, in the same step that makes the process a zombie, so a
+	 * parent that sees the zombie sees it.  Wait does not report the
+	 * child before it is zero, except that a wait ended by a kill goes
+	 * on without it.  vm_teardown_lock guards the clearing and the
+	 * sleep; its waiters sleep on vm_teardown_waitq.
+	 */
+	atomic_uint_t vm_teardown_pending;
+	struct spinlock vm_teardown_lock;
+	struct wait_queue vm_teardown_waitq;
+
+	/*
 	 * Stop notification is committed only after all live threads
 	 * acknowledge the same generation at scheduler safe points.
 	 */

@@ -45,6 +45,7 @@ void process_timer_cleanup(struct process *);
 #include "kern/robust.h"
 #include "kern/test-checkpoint.h"
 #include "kern/vm-phys-hal.h"
+#include "kern/klog.h"
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
@@ -84,6 +85,9 @@ static struct spinlock process_tree_lock = {
 };
 #define PROCESS_EXT __attribute__((section(".hightext")))
 
+/* How long wait sleeps for a child's address space before it says so. */
+#define PROCESS_VM_TEARDOWN_REPORT_MS 10000U
+
 /* The armed real interval timers one tick collects before it walks by PID. */
 #define PROCESS_ITIMER_REAL_BATCH 16U
 
@@ -108,6 +112,9 @@ static void process_group_recheck_locked(pid_t session, pid_t pgrp, int notify);
 static void process_group_deliver_notifications(void);
 static PROCESS_EXT void child_waiters_wake(struct process *parent);
 static void process_vmspace_reaper_notify(void *argument);
+static void process_vm_teardown_done(void *argument);
+static PROCESS_EXT void process_wait_vm_teardown(struct process *process);
+static PROCESS_EXT void process_wait_vm_commit(struct process *process);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
 static void trace_reparent_locked(struct process *process, struct process *parent);
@@ -1166,6 +1173,9 @@ process_create(
 	(void)mutex_init(&process->resource_lock, LOCK_RANK_PROCESS_RESOURCE,
 	    "process resource limits");
 	waitq_init(&process->child_waitq, "process children");
+	spin_init(&process->vm_teardown_lock, LOCK_RANK_PROCESS_VM_TEARDOWN,
+	    "process vm teardown");
+	waitq_init(&process->vm_teardown_waitq, "process vm teardown");
 	resource_limits_default(&process->limits);
 	process->fd = filedesc_create(process);
 	if (process->fd == NULL) {
@@ -1572,6 +1582,7 @@ fork_process(
 	 */
 	if (vfork_wait != NULL) {
 		vmspace_ref(parent->vmspace);
+		vmspace_borrow_begin(parent->vmspace);
 		child->vmspace = parent->vmspace;
 		child->vfork_borrowing = 1;
 	} else {
@@ -1635,6 +1646,12 @@ fail:
 	if (task != NULL)
 		hal_task_destroy(task);
 	filedesc_destroy(files);
+
+	/* A child that never ran gives back what it borrowed. */
+	if (child->vfork_borrowing) {
+		child->vfork_borrowing = 0;
+		vmspace_borrow_end(child->vmspace);
+	}
 	process_free_mem(child);
 
 	/* Reports the failure. */
@@ -1860,6 +1877,9 @@ process_wait(
 	(void)thread_status;
 	if (status != NULL)
 		*status = process->exit_status;
+
+	/* The child's memory is given back before its wait reports it. */
+	process_wait_vm_commit(process);
 	process_free_mem(process);
 
 	/* Reports the reaped child. */
@@ -2065,12 +2085,16 @@ out:
 
 			/*
 			 * The child's address space went to the reaper when
-			 * its last thread ended.  Freeing what is still queued
-			 * here, in the parent's own context, means a parent that
+			 * its last thread ended.  The pending mark was set in
+			 * the step that made the child a zombie, so it is seen
+			 * here.  When the space is still queued it is destroyed
+			 * here, in the parent's own context, and a parent that
 			 * reaps a child and starts the next one finds the
-			 * child's memory already given back.
+			 * child's memory already given back; when the reaper has
+			 * it already, or it is not queued yet, this waits until
+			 * its commit and pages are back.
 			 */
-			(void)vmspace_reap_pending();
+			process_wait_vm_commit(child);
 		}
 	}
 
@@ -2723,6 +2747,94 @@ process_wait_select(
 }
 
 /*
+ * Runs when the address space of an exited process has been destroyed: its
+ * commit and pages are back.  It runs in the context that destroyed the
+ * space, with no lock held (see struct vmspace); the process's own lock does
+ * not guard anything it takes.
+ */
+static void
+process_vm_teardown_done(
+	void *argument)
+{
+	struct process *process;
+	unsigned long irq;
+
+	process = argument;
+
+	/* The waiters see the flag clear, and the lock orders it against their sleep. */
+	irq = spin_lock_irqsave(&process->vm_teardown_lock);
+
+	atomic_store_release(&process->vm_teardown_pending, 0U);
+	waitq_wake_all(&process->vm_teardown_waitq);
+
+	spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
+
+	/* Drops the reference taken for the hook; the process may go with it. */
+	process_release(process);
+}
+
+/*
+ * Waits until the address space of an exited child is destroyed.  The
+ * caller holds a reference to the child.
+ *
+ * The sleep ends when the calling thread is killed or retired.  The child is
+ * reaped by then and its status is not to be lost, so the wait gives up the
+ * guarantee and returns: the child's memory is given back all the same, a
+ * little later.  A wait that has gone on for a long time says so once.
+ */
+static PROCESS_EXT void
+process_wait_vm_teardown(
+	struct process *process)
+{
+	unsigned long irq;
+	uint64_t deadline;
+	uint64_t sequence;
+	int error;
+
+	deadline = sched_ticks() + kern_ms_to_ticks(PROCESS_VM_TEARDOWN_REPORT_MS);
+
+	irq = spin_lock_irqsave(&process->vm_teardown_lock);
+	while (atomic_load_acquire(&process->vm_teardown_pending) != 0U) {
+		sequence = waitq_sequence(&process->vm_teardown_waitq);
+		error = waitq_sleep(&process->vm_teardown_waitq,
+		    &process->vm_teardown_lock, sequence, deadline,
+		    WAITQ_KILLABLE);
+
+		/* Killed: the wait reports the child without the guarantee. */
+		if (error == EINTR)
+			break;
+
+		/* Long: says so once, and goes on waiting. */
+		if (error == ETIMEDOUT) {
+			deadline = 0;
+			spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
+			kern_logf("kern: wait: the address space of pid %ld is not yet destroyed after %u s; still waiting\n",
+			    (long)process->pid,
+			    PROCESS_VM_TEARDOWN_REPORT_MS / 1000U);
+			irq = spin_lock_irqsave(&process->vm_teardown_lock);
+		}
+	}
+	spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
+}
+
+/*
+ * Brings a reaped child's address space to its end before wait reports it.
+ *
+ * The space is taken off the reaper's queue and destroyed here when it is
+ * queued; otherwise the reaper, or whoever holds the last reference, has it
+ * and this waits for that.
+ */
+static PROCESS_EXT void
+process_wait_vm_commit(
+	struct process *process)
+{
+	if (atomic_load_acquire(&process->vm_teardown_pending) == 0U)
+		return;
+	(void)vmspace_reap_owned(process_vm_teardown_done, process);
+	process_wait_vm_teardown(process);
+}
+
+/*
  * Finishes a process whose last thread the scheduler retired.
  *
  * The exiting process becomes a zombie, drops its address space, and
@@ -2742,10 +2854,12 @@ process_thread_retired(
 	uid_t real_uid;
 	int notify;
 	int autoreap;
+	int borrowing;
 	int final_cleanup;
 	int last;
 
 	/* Starts assuming this is the last thread and nothing to notify. */
+	borrowing = 0;
 	parent = NULL;
 	dead_vmspace = NULL;
 	real_uid = 0;
@@ -2796,6 +2910,31 @@ process_thread_retired(
 		 */
 		dead_vmspace = process->vmspace;
 		process->vmspace = NULL;
+
+		/*
+		 * The parent sees the zombie only under the tree lock, so the
+		 * mark and the hook are in place before it can.  A vfork child
+		 * that never execed only borrowed its parent's space, and a
+		 * space that has borrowers is destroyed by the last of them, at
+		 * a time no one here controls: neither has a hook, and the
+		 * wait for them has nothing to wait for.
+		 */
+		borrowing = process->vfork_borrowing;
+		if (dead_vmspace != NULL && dead_vmspace != &kernel_vmspace &&
+		    !borrowing && !vmspace_is_borrowed(dead_vmspace)) {
+			atomic_store_release(&process->vm_teardown_pending, 1U);
+			process_ref(process);
+			vmspace_set_teardown_hook(dead_vmspace,
+			    process_vm_teardown_done, process);
+		}
+
+		/*
+		 * A vfork child that never execed stops being a borrower
+		 * before its lender is let go: the lender's own end, which
+		 * may follow at once, must not see a borrower that is gone.
+		 */
+		if (borrowing && dead_vmspace != NULL)
+			vmspace_borrow_end(dead_vmspace);
 
 		/* How the child ended, for the parent's SIGCHLD. */
 		if (notify) {
