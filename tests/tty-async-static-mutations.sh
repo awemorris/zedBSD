@@ -140,13 +140,31 @@ mutate TTY_C "$TTY" T17 '	waitq_wake_all(&tty->write_waitq);
 '
 # T18: the close of the last slave does not name the pair.
 mutate TTY_C "$TTY" T18 '	file_async_notify(pair);
-	return 0;
-}
 
-/* Reads from a slave' '	return 0;
-}
+	if (deactivate) {' '	if (deactivate) {'
+# T19: the close of the last slave names the pair after the pair is made inactive.
+mutate TTY_C "$TTY" T19 '	file_async_notify(pair);
 
-/* Reads from a slave'
+	if (deactivate) {
+		irq = spin_lock_irqsave(&pty_registry_lock);
+		pair->active = 0;
+		spin_unlock_irqrestore(&pty_registry_lock, irq);
+	}
+
+	kern_free(handle);
+	file->f_data = NULL;
+	poll_notify();
+	return 0;' '	if (deactivate) {
+		irq = spin_lock_irqsave(&pty_registry_lock);
+		pair->active = 0;
+		spin_unlock_irqrestore(&pty_registry_lock, irq);
+	}
+
+	kern_free(handle);
+	file->f_data = NULL;
+	poll_notify();
+	file_async_notify(pair);
+	return 0;'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

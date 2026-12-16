@@ -111,8 +111,9 @@ file_async_init(
  * Starts the worker thread that sends the signals.
  *
  * It is called once, when threads can be created.  A failure leaves the
- * registry unable to turn a file on (file_async_set() answers EAGAIN) and
- * the caller may try again.  Calling it when the worker runs does nothing.
+ * registry unable to turn a file on (file_async_set() answers EAGAIN) for as
+ * long as the system runs, because the startup code does not call it again.
+ * Calling it when the worker runs does nothing.
  */
 int
 file_async_start(

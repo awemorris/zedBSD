@@ -7956,6 +7956,14 @@ pty_slave_close(
 
 	spin_unlock_irqrestore(&pair->lock, irq);
 
+	/*
+	 * Tells the master's owner that asked to be told, since the master reads
+	 * the slave's close as a hangup.  It is done before the pair is made
+	 * inactive, so that a master that reuses the pair is not told of this
+	 * close, and with no lock held, as the notification takes its own.
+	 */
+	file_async_notify(pair);
+
 	if (deactivate) {
 		irq = spin_lock_irqsave(&pty_registry_lock);
 		pair->active = 0;
@@ -7965,9 +7973,6 @@ pty_slave_close(
 	kern_free(handle);
 	file->f_data = NULL;
 	poll_notify();
-
-	/* Tells the master's owner that asked to be told, since the master reads the slave's close as a hangup. */
-	file_async_notify(pair);
 	return 0;
 }
 

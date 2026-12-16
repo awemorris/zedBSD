@@ -834,44 +834,71 @@ case_async_tcp_connect(void)
 }
 
 /*
- * A process group as the owner (a negative number) is told too.  The probe
- * makes itself the leader of a group of its own first, so that the signal
- * does not reach the shell that started it.
+ * A process group as the owner (a negative number) is told too.  A child
+ * makes itself the leader of a group of its own and takes the signal, so that
+ * the signal does not reach the shell that started the probe and the probe's
+ * own group stays as it was.
  */
 static void
 case_async_pgrp(void)
 {
 	char detail[96];
-	int fds[2];
+	int status;
+	pid_t child;
 
-	/* A session leader is a group leader already, and setpgid then refuses. */
-	setpgid(0, 0);
-	if (getpgrp() != getpid()) {
-		report("async-pgrp", 0, "this process leads no group");
+	/* The child's mask holds SIGIO blocked, as the probe's does. */
+	child = fork();
+	if (child < 0) {
+		report("async-pgrp", 0, "fork failed");
 		return;
 	}
-	if (pipe(fds) != 0) {
+	if (child == 0) {
+		int fds[2];
+
+		/* A forked process is no session leader, so setpgid works. */
+		setpgid(0, 0);
+		if (getpgrp() != getpid())
+			_exit(2);
+		if (pipe(fds) != 0)
+			_exit(3);
+		if (arm_async_owner(fds[0], -(int)getpgrp()) != 0)
+			_exit(4);
+		drain_sigio();
+		write(fds[1], "x", 1);
+		if (!wait_sigio(SIGIO_WAIT_MS))
+			_exit(5);
+		_exit(0);
+	}
+
+	/* Waits for the child and reads what it found. */
+	status = 0;
+	waitpid(child, &status, 0);
+	if (!WIFEXITED(status)) {
+		report("async-pgrp", 0, "child did not exit");
+		return;
+	}
+	if (WEXITSTATUS(status) == 2) {
+		report("async-pgrp", 0, "the child leads no group");
+		return;
+	}
+	if (WEXITSTATUS(status) == 3) {
 		report("async-pgrp", 0, "pipe failed");
 		return;
 	}
-	if (arm_async_owner(fds[0], -(int)getpgrp()) != 0) {
-		snprintf(detail, sizeof(detail), "arm failed errno %d", errno);
-		report("async-pgrp", 0, detail);
-		close(fds[0]);
-		close(fds[1]);
+	if (WEXITSTATUS(status) == 4) {
+		report("async-pgrp", 0, "arm failed");
 		return;
 	}
-	drain_sigio();
-	write(fds[1], "x", 1);
-	if (!wait_sigio(SIGIO_WAIT_MS)) {
+	if (WEXITSTATUS(status) == 5) {
 		report("async-pgrp", 0, "no SIGIO after a write to a group's file");
-		close(fds[0]);
-		close(fds[1]);
+		return;
+	}
+	if (WEXITSTATUS(status) != 0) {
+		snprintf(detail, sizeof(detail), "child exit %d", WEXITSTATUS(status));
+		report("async-pgrp", 0, detail);
 		return;
 	}
 	report("async-pgrp", 1, "");
-	close(fds[0]);
-	close(fds[1]);
 }
 
 /* A pty slave tells its owner when the master writes to it. */

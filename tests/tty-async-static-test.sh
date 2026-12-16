@@ -79,8 +79,9 @@ check(before(hangup, "spin_unlock_irqrestore(&tty->lock, irq);", "file_async_not
       before(hangup, "file_async_notify(tty);", "process_controlling_tty_detach_session("),
       "tty_hangup names the terminal after its lock is given up")
 slave_close = function_body(tty_c, "pty_slave_close")
-check(before(slave_close, "spin_unlock_irqrestore(&pair->lock, irq);", "file_async_notify(pair);"),
-      "pty_slave_close names the pair for the master, after the pair's lock is given up")
+check(before(slave_close, "spin_unlock_irqrestore(&pair->lock, irq);", "file_async_notify(pair);") and
+      before(slave_close, "file_async_notify(pair);", "pair->active = 0;"),
+      "pty_slave_close names the pair for the master, after the pair's lock is given up and before the pair is made inactive")
 
 # The objects the files follow.
 check("return &handle->pair->slave;" in function_body(tty_c, "pty_slave_async_key"),
