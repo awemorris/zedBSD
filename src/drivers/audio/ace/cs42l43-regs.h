@@ -7,7 +7,8 @@
 
 /*
  * The registers of the CS42L43 codec: the ones that identify it, run its
- * processor's boot, start its clock, route its headphone output and drive its SPI master.
+ * processor's boot, start its clock, route its headphone output, drive its SPI
+ * master and drive the serial port toward the speaker amplifiers.
  *
  * Every address is a 32-bit SoundWire register address; a value is carried
  * as a 32-bit little-endian word.  The file holds constants only.
@@ -29,7 +30,11 @@
  * CS42L43_MIC_DETECT_CONTROL_ANDROID, CS42L43_SPI_CLK_CONFIG1,
  * CS42L43_SPI_CONFIG1 to CONFIG4, CS42L43_TRAN_CONFIG1 to CONFIG8,
  * CS42L43_TRAN_STATUS1, CS42L43_TX_DATA, CS42L43_RX_DATA, CS42L43_BLOCK_EN2,
- * CS42L43_GPIO_CTRL1, CS42L43_GPIO_FN_SEL and the field masks of those),
+ * CS42L43_GPIO_CTRL1, CS42L43_GPIO_FN_SEL, CS42L43_ASP_CLK_CONFIG1,
+ * CS42L43_ASP_CLK_CONFIG2, CS42L43_ASP_CTRL, CS42L43_ASP_FSYNC_CTRL1,
+ * CS42L43_ASP_FSYNC_CTRL3, CS42L43_ASP_FSYNC_CTRL4, CS42L43_ASP_DATA_CTRL,
+ * CS42L43_ASP_TX_EN, CS42L43_ASP_TX_CH1_CTRL, CS42L43_ASP_TX_CH2_CTRL,
+ * CS42L43_ASPTX1_INPUT, CS42L43_ASPTX2_INPUT and the field masks of those),
  * Linux 7.1 drivers/mfd/cs42l43.c (CS42L43_MCU_ROM_REV,
  * CS42L43_MCU_ROM_BIOS_REV, CS42L43_MCU_SHADOW_REGS_REQUIRED_REV,
  * CS42L43_BIOS_SHADOW_REGS_REQUIRED_REV, CS42L43_MCU_SUPPORTED_REV,
@@ -38,9 +43,14 @@
  * the register patch cs42l43_reva_patch, the packing of the two revisions in
  * cs42l43_mcu_update_step and the patch header layout), Linux 7.1
  * sound/soc/codecs/cs42l43.c (cs42l43_pll_configs, CS42L43_PLL_TIMEOUT_MS
- * and the mixer source numbers of cs42l43_mixer_values) and Linux 7.1
- * drivers/spi/spi-cs42l43.c (the root clock, the divider table and the FIFO
- * size).
+ * and the mixer source numbers of cs42l43_mixer_values, cs42l43_asp_hw_params,
+ * cs42l43_asp_set_fmt and the power sequence of the FSYNC, BCLK and ASPTX
+ * widgets), Linux 7.1 sound/soc/codecs/cs42l43.h (CS42L43_INTERNAL_SYSCLK),
+ * Linux 7.1 drivers/mfd/cs42l43.c (the reset values of CS42L43_ASP_CTRL and
+ * CS42L43_ASP_DATA_CTRL), Linux 7.1 sound/soc/sdw_utils/
+ * soc_sdw_bridge_cs35l56.c (the format of the serial port toward the
+ * amplifiers) and Linux 7.1 drivers/spi/spi-cs42l43.c (the root clock, the
+ * divider table and the FIFO size).
  */
 
 #ifndef CS42L43_REGS_H
@@ -206,11 +216,16 @@
 #define CS42L43_MIXER_VOL_0DB		0x00800000U
 #define CS42L43_MIXER_SRC_DP5RX1	0x00000028U
 #define CS42L43_MIXER_SRC_DP5RX2	0x00000029U
+#define CS42L43_MIXER_SRC_DP6RX1	0x0000002AU
+#define CS42L43_MIXER_SRC_DP6RX2	0x0000002BU
 #define CS42L43_REG_HPPATHVOL		0x0001700CU
 #define CS42L43_HPPATHVOL_MUTE		0x011B011BU
 #define CS42L43_HPPATHVOL_RIGHT_SHIFT	16U
 #define CS42L43_HPPATHVOL_STEP_MASK	0x000001FFU
 #define CS42L43_HPPATHVOL_STEPS_BELOW	229U
+
+/* The register code of the lowest volume step, which stands for silence. */
+#define CS42L43_VOLUME_LOWEST_CODE	0x0000011BU
 
 /* The status of the headphone amplifier's start and stop. */
 #define CS42L43_REG_MSM_INT		0x0001B018U
@@ -219,6 +234,56 @@
 #define CS42L43_HP_SHUTDOWN_DONE	0x00000400U
 #define CS42L43_HP_POLL_MS		10U
 #define CS42L43_HP_TIMEOUT_MS		2000U
+
+/*
+ * The serial port toward the speaker amplifiers: the codec provides the bit
+ * clock and the frame clock, in I2S format, four 16-bit slots of a frame at
+ * 48 kHz, so the bit clock is 3.072 MHz.
+ *
+ * The bit clock is the internal 24.576 MHz clock times N over M, with N = 1
+ * and M = 8 in the clock configuration register's fields (bits 25:16 and
+ * 9:0).  The frame clock register holds the frame length in bit clocks, 64,
+ * and the register that counts bit clocks per frame holds it shifted left by
+ * one.  Both frame clock polarities are inverted.  The data control register
+ * keeps its reset bits 5:4 and sets the start delay to 2 (the I2S delay).
+ * Each of the two transmit channels is 16 bits wide (the field holds the
+ * width less one in bits 20:16) at slot position 0, the right one on the
+ * second phase.
+ */
+#define CS42L43_REG_ASP_CLK_CONFIG1	0x00007058U
+#define CS42L43_ASP_CLK_CONFIG1_VALUE	0x00010008U
+#define CS42L43_REG_ASP_CLK_CONFIG2	0x0000705CU
+#define CS42L43_ASP_PROVIDER		0x00000002U
+#define CS42L43_REG_ASP_CTRL		0x0000A000U
+#define CS42L43_ASP_CTRL_I2S		0x00000000U
+#define CS42L43_ASP_FSYNC_EN		0x00000001U
+#define CS42L43_ASP_BCLK_EN		0x00000002U
+#define CS42L43_REG_ASP_FSYNC_CTRL1	0x0000A004U
+#define CS42L43_ASP_FRAME_BCLKS		64U
+#define CS42L43_REG_ASP_FSYNC_CTRL3	0x0000A00CU
+#define CS42L43_ASP_FSYNC_INVERT	0x00000003U
+#define CS42L43_REG_ASP_FSYNC_CTRL4	0x0000A010U
+#define CS42L43_ASP_BCLKS_SHIFT		1U
+#define CS42L43_REG_ASP_DATA_CTRL	0x0000A018U
+#define CS42L43_ASP_DATA_CTRL_VALUE	0x00000032U
+#define CS42L43_REG_ASP_TX_EN		0x0000A024U
+#define CS42L43_ASP_TX_BOTH		0x00000003U
+#define CS42L43_REG_ASP_TX_CH1_CTRL	0x0000A068U
+#define CS42L43_ASP_TX_CH1_VALUE	0x000F0000U
+#define CS42L43_REG_ASP_TX_CH2_CTRL	0x0000A06CU
+#define CS42L43_ASP_TX_CH2_VALUE	0x000F0001U
+
+/*
+ * The transmit inputs of the serial port and the sources the speaker takes
+ * from the playback port.  The speaker takes the same playback port as the
+ * headphone (port 5); to take port 6 instead, the two source values below
+ * are the only constants to change.
+ */
+#define CS42L43_REG_ASPTX1_INPUT	0x0000C200U
+#define CS42L43_REG_ASPTX2_INPUT	0x0000C210U
+#define CS42L43_SPEAKER_SRC_LEFT	CS42L43_MIXER_SRC_DP5RX1
+#define CS42L43_SPEAKER_SRC_RIGHT	CS42L43_MIXER_SRC_DP5RX2
+#define CS42L43_ASPTX_SRC_NONE		0x00000000U
 
 /*
  * What the boot procedure does next: nothing more (done), load the patch,

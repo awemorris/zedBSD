@@ -66,6 +66,9 @@ static int cs42l43_pll_stop(struct cs42l43 *codec);
 static int cs42l43_hp_volume_write(struct cs42l43 *codec, uint32_t left, uint32_t right, unsigned silent);
 static int cs42l43_hp_start(struct cs42l43 *codec, const struct ace_cancel *cancel);
 static int cs42l43_hp_stop(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_asp_start(struct cs42l43 *codec);
+static int cs42l43_asp_stop(struct cs42l43 *codec);
+static int cs42l43_asp_sources_write(struct cs42l43 *codec, unsigned silent, uint32_t left, uint32_t right);
 static int cs42l43_patch_check(const struct ace_fw_image *patch, uint32_t *load_address);
 static int cs42l43_patch_load(struct cs42l43 *codec, const struct ace_fw_image *patch, const struct ace_cancel *cancel);
 static int cs42l43_soft_reset(struct cs42l43 *codec, const struct ace_cancel *cancel);
@@ -107,6 +110,10 @@ cs42l43_bind(
 	codec->user_muted = 0;
 	codec->volume_left = CS42L43_HPPATHVOL_MUTE & CS42L43_HPPATHVOL_STEP_MASK;
 	codec->volume_right = CS42L43_HPPATHVOL_MUTE & CS42L43_HPPATHVOL_STEP_MASK;
+	codec->out = CS42L43_OUT_NONE;
+	codec->asp_on = 0;
+	codec->speaker_left = CS42L43_VOLUME_LOWEST_CODE;
+	codec->speaker_right = CS42L43_VOLUME_LOWEST_CODE;
 }
 
 /*
@@ -312,8 +319,18 @@ cs42l43_route_set(
 	}
 
 	/* The amplifier stops before the mixers that feed it are silenced. */
-	if (out != CS42L43_OUT_HEADPHONE && codec->hp_on != 0U) {
+	if ((out == CS42L43_OUT_NONE || out == CS42L43_OUT_SPEAKER) && codec->hp_on != 0U) {
 		error = cs42l43_hp_stop(codec, cancel);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
+	}
+
+	/* The serial port stops before the transmit inputs that feed it are changed. */
+	if ((out == CS42L43_OUT_NONE || out == CS42L43_OUT_HEADPHONE) && codec->asp_on != 0U) {
+		error = cs42l43_asp_stop(codec);
 		if (error != 0) {
 			mutex_unlock(&codec->codec_mutex);
 
@@ -329,8 +346,31 @@ cs42l43_route_set(
 		return error;
 	}
 
+	/* The registers hold the selection from here. */
+	codec->out = out;
+
+	/* The speaker gets its levels first, and the serial port starts after them. */
+	if (out == CS42L43_OUT_SPEAKER || out == CS42L43_OUT_BOTH) {
+		error = cs42l43_asp_sources_write(codec, codec->muted != 0U || codec->user_muted != 0U,
+						  codec->speaker_left, codec->speaker_right);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
+
+		if (codec->asp_on == 0U) {
+			error = cs42l43_asp_start(codec);
+			if (error != 0) {
+				mutex_unlock(&codec->codec_mutex);
+
+				return error;
+			}
+		}
+	}
+
 	/* The headphone gets its volume first, and the amplifier starts last. */
-	if (out == CS42L43_OUT_HEADPHONE) {
+	if (out == CS42L43_OUT_HEADPHONE || out == CS42L43_OUT_BOTH) {
 		error = cs42l43_hp_volume_write(codec, codec->volume_left, codec->volume_right,
 						codec->muted != 0U || codec->user_muted != 0U);
 		if (error != 0) {
@@ -384,11 +424,24 @@ cs42l43_mute(
 	if (mute != 0 || codec->user_muted != 0U)
 		silent = 1;
 
-	error = cs42l43_hp_volume_write(codec, codec->volume_left, codec->volume_right, silent);
-	if (error != 0) {
-		mutex_unlock(&codec->codec_mutex);
+	/* The headphone's volume register takes the mute, unless only the speaker is routed. */
+	if (codec->out != CS42L43_OUT_SPEAKER) {
+		error = cs42l43_hp_volume_write(codec, codec->volume_left, codec->volume_right, silent);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
 
-		return error;
+			return error;
+		}
+	}
+
+	/* The speaker is muted by taking nothing into the serial port. */
+	if (codec->out == CS42L43_OUT_SPEAKER || codec->out == CS42L43_OUT_BOTH) {
+		error = cs42l43_asp_sources_write(codec, silent, codec->speaker_left, codec->speaker_right);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
 	}
 
 	/* The mute is remembered once the registers hold it. */
@@ -412,6 +465,8 @@ cs42l43_volume_set(
 {
 	uint32_t left;
 	uint32_t right;
+	uint32_t speaker_left;
+	uint32_t speaker_right;
 	unsigned silent;
 	int error;
 
@@ -431,6 +486,14 @@ cs42l43_volume_set(
 	if (error != 0)
 		return error;
 
+	error = cs42l43_volume_code(CS42L43_OUT_SPEAKER, volume->left, &speaker_left);
+	if (error != 0)
+		return error;
+
+	error = cs42l43_volume_code(CS42L43_OUT_SPEAKER, volume->right, &speaker_right);
+	if (error != 0)
+		return error;
+
 	mutex_lock(&codec->codec_mutex);
 
 	/* A codec that is not usable has no volume to set. */
@@ -445,16 +508,35 @@ cs42l43_volume_set(
 	if (codec->muted != 0U || volume->muted != 0U)
 		silent = 1;
 
-	error = cs42l43_hp_volume_write(codec, left, right, silent);
-	if (error != 0) {
-		mutex_unlock(&codec->codec_mutex);
+	/* The headphone's level is a register of the codec, unless only the speaker is routed. */
+	if (codec->out != CS42L43_OUT_SPEAKER) {
+		error = cs42l43_hp_volume_write(codec, left, right, silent);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
 
-		return error;
+			return error;
+		}
+	}
+
+	/*
+	 * The speaker's level is not a register of the codec: it is only
+	 * remembered for the amplifiers.  A channel at the lowest step is
+	 * silenced in the serial port.
+	 */
+	if (codec->out == CS42L43_OUT_SPEAKER || codec->out == CS42L43_OUT_BOTH) {
+		error = cs42l43_asp_sources_write(codec, silent, speaker_left, speaker_right);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
 	}
 
 	/* The levels are remembered once the registers hold them. */
 	codec->volume_left = left;
 	codec->volume_right = right;
+	codec->speaker_left = speaker_left;
+	codec->speaker_right = speaker_right;
 	codec->user_muted = volume->muted;
 
 	mutex_unlock(&codec->codec_mutex);
@@ -550,6 +632,12 @@ cs42l43_power_off(
 				kern_logf("cs42l43: amplifier stop failed: %d\n", error);
 		}
 
+		if (codec->asp_on != 0U) {
+			error = cs42l43_asp_stop(codec);
+			if (error != 0)
+				kern_logf("cs42l43: serial port stop failed: %d\n", error);
+		}
+
 		if (codec->pll_refs != 0U || codec->jack_pll != 0U) {
 			error = cs42l43_pll_stop(codec);
 			if (error != 0)
@@ -559,6 +647,8 @@ cs42l43_power_off(
 
 	/* Nothing holds the clock any more. */
 	codec->hp_on = 0;
+	codec->asp_on = 0;
+	codec->out = CS42L43_OUT_NONE;
 	codec->pll_refs = 0;
 	codec->jack_pll = 0;
 	codec->state = CS42L43_NONE;
@@ -807,6 +897,8 @@ cs42l43_forget_references(
 	codec->pll_refs = 0;
 	codec->jack_pll = 0;
 	codec->hp_on = 0;
+	codec->asp_on = 0;
+	codec->out = CS42L43_OUT_NONE;
 }
 
 /*
@@ -1106,6 +1198,111 @@ cs42l43_hp_stop(
 		return error;
 
 	/* Succeeded: the amplifier stopped. */
+	return 0;
+}
+
+/*
+ * Sets up the serial port toward the speaker amplifiers and turns it on:
+ * the frame clock, then the bit clock, then the transmit channels.  The
+ * clock must run.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_asp_start(
+	struct cs42l43 *codec)
+{
+	struct sdw_seq_step steps[CS42L43_SEQ_MAX];
+	unsigned count;
+	int error;
+	int stop_error;
+
+	/* The table holds the set-up and then the three enabling writes. */
+	count = 0;
+	error = cs42l43_seq_asp(steps, CS42L43_SEQ_MAX, &count);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write_seq(codec->bus, codec->dev_num, steps, count);
+
+	/* A start that did not finish turns the port off again. */
+	if (error != 0) {
+		stop_error = cs42l43_asp_stop(codec);
+		if (stop_error != 0)
+			kern_logf("cs42l43: serial port stop after a failed start: %d\n", stop_error);
+
+		return error;
+	}
+
+	/* Succeeded: the serial port runs. */
+	codec->asp_on = 1;
+
+	return 0;
+}
+
+/*
+ * Turns the serial port toward the speaker amplifiers off: the transmit
+ * channels, then the bit clock, then the frame clock.  The port counts as
+ * off afterwards whatever the writes report, and the first error is
+ * returned.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_asp_stop(
+	struct cs42l43 *codec)
+{
+	int first;
+	int error;
+
+	first = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASP_TX_EN, 0);
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASP_CTRL,
+				CS42L43_ASP_CTRL_I2S | CS42L43_ASP_FSYNC_EN);
+	if (first == 0)
+		first = error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASP_CTRL, CS42L43_ASP_CTRL_I2S);
+	if (first == 0)
+		first = error;
+
+	/* The port is off from now, whatever the writes report. */
+	codec->asp_on = 0;
+
+	/* Reports the first write that failed, or success. */
+	return first;
+}
+
+/*
+ * Writes what each transmit input of the serial port takes: the playback
+ * port's channel, or nothing when silent or when the channel's level is the
+ * lowest step.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_asp_sources_write(
+	struct cs42l43 *codec,
+	unsigned silent,
+	uint32_t left,
+	uint32_t right)
+{
+	uint32_t source;
+	int error;
+
+	/* The left channel. */
+	source = CS42L43_SPEAKER_SRC_LEFT;
+	if (silent != 0U || left == CS42L43_VOLUME_LOWEST_CODE)
+		source = CS42L43_ASPTX_SRC_NONE;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASPTX1_INPUT, source);
+	if (error != 0)
+		return error;
+
+	/* The right channel. */
+	source = CS42L43_SPEAKER_SRC_RIGHT;
+	if (silent != 0U || right == CS42L43_VOLUME_LOWEST_CODE)
+		source = CS42L43_ASPTX_SRC_NONE;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASPTX2_INPUT, source);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the transmit inputs follow the levels. */
 	return 0;
 }
 

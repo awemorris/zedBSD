@@ -57,6 +57,57 @@ static const struct sdw_seq_step cs42l43_headphone_table[] = {
 };
 
 /*
+ * The speaker route: the mixer core on, the headphone mixers listening to
+ * nothing, and the two transmit inputs of the serial port taking the playback
+ * port's two channels.
+ *
+ * Procedure referenced: Linux 7.1 sound/soc/codecs/cs42l43.c (the transmit
+ * input controls of the serial port and cs42l43_mixer_values).
+ */
+static const struct sdw_seq_step cs42l43_speaker_table[] = {
+	{ CS42L43_REG_BLOCK_EN6, 0x00000001U, 0 },
+	{ CS42L43_REG_AMP3MIX_INPUT1, CS42L43_MIXER_VOL_0DB, 0 },
+	{ CS42L43_REG_AMP4MIX_INPUT1, CS42L43_MIXER_VOL_0DB, 0 },
+	{ CS42L43_REG_ASPTX1_INPUT, CS42L43_SPEAKER_SRC_LEFT, 0 },
+	{ CS42L43_REG_ASPTX2_INPUT, CS42L43_SPEAKER_SRC_RIGHT, 0 }
+};
+
+/* Both outputs: the headphone mixers take the playback port as well. */
+static const struct sdw_seq_step cs42l43_both_table[] = {
+	{ CS42L43_REG_BLOCK_EN6, 0x00000001U, 0 },
+	{ CS42L43_REG_AMP3MIX_INPUT1, CS42L43_MIXER_VOL_0DB | CS42L43_MIXER_SRC_DP5RX1, 0 },
+	{ CS42L43_REG_AMP4MIX_INPUT1, CS42L43_MIXER_VOL_0DB | CS42L43_MIXER_SRC_DP5RX2, 0 },
+	{ CS42L43_REG_ASPTX1_INPUT, CS42L43_SPEAKER_SRC_LEFT, 0 },
+	{ CS42L43_REG_ASPTX2_INPUT, CS42L43_SPEAKER_SRC_RIGHT, 0 }
+};
+
+/*
+ * The serial port toward the speaker amplifiers, set up while it is off and
+ * then turned on: the frame clock first, then the bit clock, then the two
+ * transmit channels.
+ *
+ * Value(s) referenced: Linux 7.1 sound/soc/codecs/cs42l43.c
+ * (cs42l43_asp_set_fmt and cs42l43_asp_hw_params for a provider in I2S
+ * format with 4 slots of 16 bits at 48 kHz, and the power sequence of the
+ * FSYNC, BCLK and ASPTX widgets) and Linux 7.1 sound/soc/sdw_utils/
+ * soc_sdw_bridge_cs35l56.c (the format and the slots).
+ */
+static const struct sdw_seq_step cs42l43_asp_table[] = {
+	{ CS42L43_REG_ASP_CTRL, CS42L43_ASP_CTRL_I2S, 0 },
+	{ CS42L43_REG_ASP_DATA_CTRL, CS42L43_ASP_DATA_CTRL_VALUE, 0 },
+	{ CS42L43_REG_ASP_CLK_CONFIG2, CS42L43_ASP_PROVIDER, 0 },
+	{ CS42L43_REG_ASP_FSYNC_CTRL3, CS42L43_ASP_FSYNC_INVERT, 0 },
+	{ CS42L43_REG_ASP_CLK_CONFIG1, CS42L43_ASP_CLK_CONFIG1_VALUE, 0 },
+	{ CS42L43_REG_ASP_FSYNC_CTRL1, CS42L43_ASP_FRAME_BCLKS, 0 },
+	{ CS42L43_REG_ASP_FSYNC_CTRL4, CS42L43_ASP_FRAME_BCLKS << CS42L43_ASP_BCLKS_SHIFT, 0 },
+	{ CS42L43_REG_ASP_TX_CH1_CTRL, CS42L43_ASP_TX_CH1_VALUE, 0 },
+	{ CS42L43_REG_ASP_TX_CH2_CTRL, CS42L43_ASP_TX_CH2_VALUE, 0 },
+	{ CS42L43_REG_ASP_CTRL, CS42L43_ASP_CTRL_I2S | CS42L43_ASP_FSYNC_EN, 0 },
+	{ CS42L43_REG_ASP_CTRL, CS42L43_ASP_CTRL_I2S | CS42L43_ASP_FSYNC_EN | CS42L43_ASP_BCLK_EN, 0 },
+	{ CS42L43_REG_ASP_TX_EN, CS42L43_ASP_TX_BOTH, 0 }
+};
+
+/*
  * No output: both amplifier mixers listen to nothing and the mixer core is
  * off.
  */
@@ -139,9 +190,31 @@ cs42l43_seq_route(
 	    in != CS42L43_IN_HEADSET_MIC)
 		return EINVAL;
 
-	/* The speaker and the inputs belong to a later stage. */
-	if (out == CS42L43_OUT_SPEAKER || out == CS42L43_OUT_BOTH || in != CS42L43_IN_NONE)
+	/* The inputs belong to a later stage. */
+	if (in != CS42L43_IN_NONE)
 		return ENOSYS;
+
+	/* The speaker route puts the playback port on the serial port's transmit inputs. */
+	if (out == CS42L43_OUT_SPEAKER) {
+		error = cs42l43_seq_copy(steps, max, count, cs42l43_speaker_table,
+					 (unsigned)(sizeof(cs42l43_speaker_table) / sizeof(cs42l43_speaker_table[0])));
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the speaker route is in the array. */
+		return 0;
+	}
+
+	/* Both outputs take the playback port on the amplifier mixers and on the serial port. */
+	if (out == CS42L43_OUT_BOTH) {
+		error = cs42l43_seq_copy(steps, max, count, cs42l43_both_table,
+					 (unsigned)(sizeof(cs42l43_both_table) / sizeof(cs42l43_both_table[0])));
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the route to both outputs is in the array. */
+		return 0;
+	}
 
 	/* The headphone route puts the playback port on the amplifier mixers. */
 	if (out == CS42L43_OUT_HEADPHONE) {
@@ -167,8 +240,6 @@ cs42l43_seq_route(
 /*
  * Builds the table of register writes that sets up the serial port toward
  * the speaker amplifiers.
- *
- * The function has no implementation yet and does nothing.
  */
 int
 cs42l43_seq_asp(
@@ -176,12 +247,20 @@ cs42l43_seq_asp(
 	unsigned max,
 	unsigned *count)
 {
-	(void)steps;
-	(void)max;
-	(void)count;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* Refuses a missing argument. */
+	if (steps == NULL || count == NULL)
+		return EINVAL;
+
+	/* The table is a fixed list of the vendor's values. */
+	error = cs42l43_seq_copy(steps, max, count, cs42l43_asp_table,
+				 (unsigned)(sizeof(cs42l43_asp_table) / sizeof(cs42l43_asp_table[0])));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the serial port's set-up is in the array. */
+	return 0;
 }
 
 /*
@@ -303,12 +382,12 @@ cs42l43_volume_code(
 	if (out != CS42L43_OUT_HEADPHONE && out != CS42L43_OUT_SPEAKER)
 		return EINVAL;
 
-	/* The speaker's volume belongs to a later stage. */
-	if (out == CS42L43_OUT_SPEAKER)
-		return ENOSYS;
-
 	/* The code is the step as a 9-bit two's complement around 0 dB. */
 	step = (int)cs42l43_volume_steps[percent];
+
+	/* The speaker never goes above 0 dB. */
+	if (out == CS42L43_OUT_SPEAKER && step > 0)
+		step = 0;
 	*code = (uint32_t)((int)CS42L43_VOLUME_ZERO_DB + step) & CS42L43_HPPATHVOL_STEP_MASK;
 
 	/* Succeeded: the code is set. */

@@ -62,8 +62,14 @@
 #define ACE_QUIESCE_MS		2000U
 #define ACE_WORKER_STOP_MS	2000U
 
+/* How long shutdown waits for the worker to end. */
+#define ACE_SHUTDOWN_WORKER_MS	500U
+
 /* The number of NHLT endpoints the log lists. */
 #define ACE_NHLT_LOG_MAX	16U
+
+/* The data port of the codec that carries playback. */
+#define ACE_PCI_PLAYBACK_PORT	5U
 
 /* The stream index of a direction that has no stream yet. */
 #define ACE_STREAM_NONE		0xFFFFFFFFU
@@ -93,6 +99,7 @@ static const struct drv_pci_id ace_ids[] = {
 static int ace_pci_match(struct drv_pci_device *device, const struct drv_pci_id *id);
 static int ace_pci_attach(struct drv_pci_device *device, const struct drv_pci_id *id);
 static int ace_pci_detach(struct drv_pci_device *device, unsigned flags);
+static void ace_pci_shutdown(struct drv_pci_device *device);
 static int ace_pci_suspend(struct drv_pci_device *device);
 static int ace_pci_resume(struct drv_pci_device *device);
 static int ace_pci_interrupt(void *argument);
@@ -110,7 +117,7 @@ static void ace_pci_spin_us(void *context, unsigned microseconds);
 static void ace_pci_sleep_us(void *context, unsigned microseconds);
 static uint64_t ace_pci_now_us(void *context);
 static int ace_pci_worker_start(struct ace_controller *ctl);
-static int ace_pci_worker_stop(struct ace_controller *ctl);
+static int ace_pci_worker_stop(struct ace_controller *ctl, unsigned timeout_ms);
 static void ace_pci_state(struct ace_controller *ctl, enum ace_ctl_state state);
 static const char *ace_pci_state_name(enum ace_ctl_state state);
 static int ace_pci_controller_start(struct ace_controller *ctl, const char **stage);
@@ -120,6 +127,8 @@ static int ace_pci_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_map(struct ace_controller *ctl, const char **stage);
 static int ace_pci_discover(struct ace_controller *ctl, const char **stage);
 static int ace_pci_irq_start(struct ace_controller *ctl, const char **stage);
+static int ace_pci_streams_init(struct ace_controller *ctl);
+static void ace_pci_streams_put(struct ace_controller *ctl);
 static void ace_pci_log_identity(struct ace_controller *ctl);
 static void ace_pci_log_caps(const struct ace_caps *caps);
 static void ace_pci_log_nhlt(void);
@@ -141,7 +150,7 @@ static struct drv_pci_driver ace_driver = {
 	ace_pci_match,
 	ace_pci_attach,
 	ace_pci_detach,
-	NULL,
+	ace_pci_shutdown,
 	ace_pci_suspend,
 	ace_pci_resume,
 	{ 0, 0, 0, 0 }
@@ -192,6 +201,25 @@ ace_pci_detach(
 	mutex_lock(&ctl->ctl_mutex);
 
 	ace_pci_flags_update(ctl, ACE_FLAG_DETACHING, 0);
+	waitq_wake_all(&ctl->ready_wq);
+
+	/*
+	 * Removes the device node once.  A node that is still open stays, and
+	 * then nothing is stopped: the marker is dropped and the waiters are
+	 * woken, so the controller goes on as it was.
+	 */
+	error = ace_audio_withdraw(ctl);
+	if (error != 0) {
+		ace_pci_flags_update(ctl, 0, ACE_FLAG_DETACHING);
+		waitq_wake_all(&ctl->ready_wq);
+
+		mutex_unlock(&ctl->ctl_mutex);
+
+		kern_logf("ace: detach busy: unregister\n");
+
+		return error;
+	}
+
 	ace_pci_state(ctl, ACE_STATE_STOPPING);
 
 	mutex_unlock(&ctl->ctl_mutex);
@@ -361,6 +389,74 @@ ace_pci_resume(
 }
 
 /*
+ * Quiets the controller before a reset or a power off.
+ *
+ * It is called with the system going down and finishes within a second:
+ * the worker is asked to stop and waited for a short time; when it ended and
+ * the controller's mutex is free the codec is muted and the streams are
+ * stopped; then, whatever happened, the interrupts are masked, the manager is
+ * stopped when its lock is free and the link is powered down.  A step whose
+ * lock cannot be taken at once is skipped, because the reset that follows
+ * stops the hardware anyway.
+ */
+static void
+ace_pci_shutdown(
+	struct drv_pci_device *device)
+{
+	struct ace_controller *ctl;
+	unsigned flags;
+	int error;
+
+	/* A controller that is not bound has nothing to quiet. */
+	ctl = drv_pci_device_driver_data(device);
+	if (ctl == NULL)
+		return;
+
+	/*
+	 * The worker may hold the codec's and the manager's locks, so the steps
+	 * that wait for them are done only after it has ended.
+	 */
+	error = ace_pci_worker_stop(ctl, ACE_SHUTDOWN_WORKER_MS);
+	if (error == 0 && mutex_trylock(&ctl->ctl_mutex) != 0) {
+		flags = ace_pci_flags(ctl);
+
+		/* The codec is muted first so the stop makes no click. */
+		if ((flags & ACE_FLAG_LINK_ON) != 0U)
+			(void)cs42l43_mute(&ctl->codec, 1);
+
+		/* The streams stop: the data ports, the DMA and the clock. */
+		ace_audio_park(ctl, ACE_PARK_BROKEN);
+
+		mutex_unlock(&ctl->ctl_mutex);
+	}
+
+	/* Masks the interrupts and powers the link down, whatever came before. */
+	flags = ace_pci_flags(ctl);
+	ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
+
+	if ((flags & ACE_FLAG_CTRL_UP) != 0U)
+		(void)ace_ctrl_irq_enable(&ctl->io, 0);
+
+	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
+		ctl->io.update_shared32(ctl->io.context,
+					ctl->sdw_link.link_offset + ACE_LINK_REG_LCTL,
+					ACE_LCTL_INTEN,
+					0);
+
+		/* The manager's interrupts are masked only when its lock is free. */
+		if (mutex_trylock(&ctl->bus.lock) != 0) {
+			sdw_cdns_stop(&ctl->cdns);
+
+			mutex_unlock(&ctl->bus.lock);
+		}
+
+		error = ace_sdwshim_stop(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
+		if (error != 0)
+			kern_logf("ace: link power down failed: %d\n", error);
+	}
+}
+
+/*
  * Handles the controller's interrupt.
  *
  * The handler runs in interrupt context and takes only irq_lock.  It
@@ -417,13 +513,22 @@ ace_pci_interrupt(
 		ctl->io.write8(ctl->io.context, ACE_STREAM_REG(index, ACE_SD_STS), (uint8_t)(stream_status & ACE_SD_STS_EVENTS));
 		handled = 1;
 
-		/* A completed fragment of a running stream goes on to the framework. */
-		if ((stream_status & ACE_SD_STS_BCIS) != 0U && ctl->irq_running[direction] != 0U) {
+		/* A FIFO or descriptor error of a running stream is counted for the log. */
+		if ((stream_status & (ACE_SD_STS_FIFOE | ACE_SD_STS_DESE)) != 0U &&
+		    ctl->irq_running[direction] != 0U)
+			ctl->counters.stream_errors[direction]++;
+
+		/*
+		 * A completed fragment of a running stream goes on to the
+		 * framework, and is counted as the framework counts it: only
+		 * the interrupts the framework is given.
+		 */
+		if ((stream_status & ACE_SD_STS_BCIS) != 0U && ctl->irq_running[direction] != 0U &&
+		    ctl->irq_audio != NULL) {
 			ctl->irq_frag_done[direction]++;
 			if (ctl->irq_frag_done[direction] >= ctl->irq_fragments[direction])
 				ctl->irq_frag_done[direction] = 0;
-			if (ctl->irq_audio != NULL)
-				drv_audio_interrupt(ctl->irq_audio, (int)direction);
+			drv_audio_interrupt(ctl->irq_audio, (int)direction);
 		}
 	}
 
@@ -1024,7 +1129,7 @@ ace_pci_worker_start(
 }
 
 /*
- * Stops the worker thread and waits for it.
+ * Stops the worker thread and waits for it, at most timeout_ms.
  *
  * Returns EBUSY when the caller is the worker itself, when a stop is already
  * in progress, or when the worker does not end in time; the worker is then
@@ -1032,7 +1137,8 @@ ace_pci_worker_start(
  */
 static int
 ace_pci_worker_stop(
-	struct ace_controller *ctl)
+	struct ace_controller *ctl,
+	unsigned timeout_ms)
 {
 	struct thread *worker;
 	uint64_t deadline;
@@ -1068,7 +1174,7 @@ ace_pci_worker_stop(
 	spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
 
 	/* Waits until the worker has ended, or the time is up. */
-	deadline = clock_ticks() + kern_ms_to_ticks(ACE_WORKER_STOP_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
 	error = kern_thread_wait_exit_until(worker, deadline);
 	if (error != 0) {
 		irq_flags = spin_lock_irqsave(&ctl->irq_lock);
@@ -1167,6 +1273,12 @@ ace_pci_start(
 
 	*stage = "bus-init";
 	error = sdw_bus_init(&ctl->bus, &ctl->cdns, &ctl->io, cdns_base, &hooks);
+	if (error != 0)
+		return error;
+
+	/* Makes the stream pool and the fixed data port layout. */
+	*stage = "streams";
+	error = ace_pci_streams_init(ctl);
 	if (error != 0)
 		return error;
 
@@ -1386,6 +1498,70 @@ ace_pci_discover(
 
 	/* Succeeded: the controller's layout is known. */
 	return 0;
+}
+
+/*
+ * Makes the pool of DMA streams from the controller's capabilities and the
+ * mirror of the data ports from the fixed layout of the link.
+ *
+ * The playback port of the codec is the first of the two the layout offers.
+ */
+static int
+ace_pci_streams_init(
+	struct ace_controller *ctl)
+{
+	struct sdw_dp_layout play;
+	struct sdw_dp_layout capture;
+	uint16_t gcap;
+	int error;
+
+	/* The number of streams of each direction is in the global capabilities. */
+	gcap = ctl->io.read16(ctl->io.context, ACE_REG_GCAP);
+	error = ace_stream_pool_init(&ctl->pool, &ctl->io, gcap, drv_pci_device_dma(ctl->pci));
+	if (error != 0)
+		return error;
+
+	/* The ports carry the fixed layout of the frame the manager runs. */
+	error = sdw_alloc_fixed(&ctl->shape, ACE_PCI_PLAYBACK_PORT, &play, &capture);
+	if (error != 0)
+		return error;
+
+	error = sdw_port_init(&ctl->ports, &ctl->bus, &play, &capture);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the streams and the ports are ready to be used. */
+	return 0;
+}
+
+/*
+ * Gives back the DMA streams the set-up took and tells the interrupt handler
+ * they are gone.
+ */
+static void
+ace_pci_streams_put(
+	struct ace_controller *ctl)
+{
+	unsigned direction;
+	unsigned long irq_flags;
+
+	for (direction = 0;
+	     direction < ACE_DIRECTIONS;
+	     direction++) {
+		irq_flags = spin_lock_irqsave(&ctl->irq_lock);
+
+		ctl->irq_index[direction] = ACE_STREAM_NONE;
+		ctl->irq_running[direction] = 0;
+
+		spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
+
+		/* A direction that took no stream has nothing to return. */
+		if (ctl->dir[direction].hda == NULL)
+			continue;
+
+		ace_stream_put(&ctl->pool, ctl->dir[direction].hda);
+		ctl->dir[direction].hda = NULL;
+	}
 }
 
 /*
@@ -1610,7 +1786,7 @@ ace_pci_release(
 	int error;
 
 	/* The worker must be gone before anything it uses is returned. */
-	error = ace_pci_worker_stop(ctl);
+	error = ace_pci_worker_stop(ctl, ACE_WORKER_STOP_MS);
 	if (error != 0) {
 		*reason = "worker";
 
@@ -1618,10 +1794,13 @@ ace_pci_release(
 	}
 
 	/*
-	 * Stops the codec's clock and masks the controller's interrupt, so no
-	 * source can raise the handler while it is removed.
+	 * Stops what the streams still run, stops the codec's clock and masks the
+	 * controller's interrupt, so no source can raise the handler while it
+	 * is removed.
 	 */
 	mutex_lock(&ctl->ctl_mutex);
+
+	ace_audio_park(ctl, ACE_PARK_BROKEN);
 
 	flags = ace_pci_flags(ctl);
 	if ((flags & ACE_FLAG_LINK_ON) != 0U)
@@ -1654,6 +1833,9 @@ ace_pci_release(
 	ace_pci_hw_down(ctl);
 
 	mutex_unlock(&ctl->ctl_mutex);
+
+	/* The controller is in reset, so its DMA streams can be returned. */
+	ace_pci_streams_put(ctl);
 
 	/* Returns the bus mastering, the window and the enable bits. */
 	if (ctl->bus_master != 0U) {

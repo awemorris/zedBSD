@@ -6,9 +6,9 @@
  */
 
 /*
- * The test of the codec's boot, clock, headphone route, volume and mute and
- * of the register tables and decisions behind them, against the SoundWire
- * manager model with one peripheral that plays the codec.
+ * The test of the codec's boot, clock, headphone and speaker routes, volume
+ * and mute and of the register tables and decisions behind them, against the
+ * SoundWire manager model with one peripheral that plays the codec.
  *
  * The expected register writes are worked out by hand from the codec's
  * register map and the vendor's procedures, apart from the driver's
@@ -26,6 +26,24 @@
  *     (-114.5 dB) 0x11B; 25 % is -30 dB (step -60, 0x1C4), 50 % is -15 dB
  *     (step -30, 0x1E2), 75 % is -6.02 dB (step -12, 0x1F4), 10 % is -50 dB
  *     (step -100, 0x19C);
+ *   - the speaker takes the playback port's two channels (sources 0x28 and
+ *     0x29) on the serial port's two transmit inputs (0xC200 and 0xC210,
+ *     the source number alone in the register); the serial port is
+ *     configured as the provider in I2S with 4 slots of 16 bits at 48 kHz:
+ *     the frame is 4 * 16 = 64 bit clocks so the bit clock is 48000 * 64 =
+ *     3.072 MHz, which is 1/8 of the internal 24.576 MHz clock (the
+ *     greatest common divisor of the two is 3.072 MHz, so N = 1 and M = 8:
+ *     0x00010008); the frame length 64 is 0x40 in the frame register and 64
+ *     shifted left by one, 0x80, in the register that counts bit clocks; the
+ *     data control register of 0x3A at reset with its low nibble replaced by
+ *     the I2S delay 2 is 0x32; each channel is 16 bits wide, which the
+ *     field holds as 15 in bits 20:16, at slot position 0, the second one
+ *     on the second phase (bit 0): 0x000F0000 and 0x000F0001; the frame
+ *     clock is enabled (bit 0) before the bit clock (bit 1), and the two
+ *     transmit channels last (0x3);
+ *   - the speaker's level is not a register of the codec: it is a level
+ *     the amplifiers will use, never above 0 dB, and a channel at 0 % takes
+ *     nothing into the serial port;
  *   - the codec model's reactions are applied by the test after each access
  *     to the manager: a reset write moves the boot stage on, an interrupt
  *     request is answered in the shadow status, the PLL enable and the
@@ -647,6 +665,12 @@ test_tables(void)
 		{ 0x7010, 2 }, { 0x1700C, 0x011B011BU }, { 0x7068, 1 },
 		{ 0x17004, 5 }, { 0x110B0, 0x80790079U }, { 0x300C, 0x0F }
 	};
+	static const uint32_t asp_want[12][2] = {
+		{ 0xA000, 0x00 }, { 0xA018, 0x32 }, { 0x705C, 0x02 },
+		{ 0xA00C, 0x03 }, { 0x7058, 0x00010008U }, { 0xA004, 0x40 },
+		{ 0xA010, 0x80 }, { 0xA068, 0x000F0000U }, { 0xA06C, 0x000F0001U },
+		{ 0xA000, 0x01 }, { 0xA000, 0x03 }, { 0xA024, 0x03 }
+	};
 	struct sdw_seq_step steps[16];
 	struct cs42l43_boot_state state;
 	struct cs42l43_boot_step step;
@@ -692,10 +716,61 @@ test_tables(void)
 	CHECK_EQ_U32(steps[2].address, 0x10114);
 	CHECK_EQ_U32(steps[2].value, 0);
 
-	/* The array that is too small, the later stages and bad values. */
+	/* The speaker route: the core on, the headphone mixers silent, the two transmit inputs on the playback port. */
+	count = 99;
+	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, steps, 16, &count), 0);
+	CHECK_EQ_INT(count, 5);
+	CHECK_EQ_U32(steps[0].address, 0x10114);
+	CHECK_EQ_U32(steps[0].value, 1);
+	CHECK_EQ_U32(steps[1].address, 0xC640);
+	CHECK_EQ_U32(steps[1].value, 0x00800000U);
+	CHECK_EQ_U32(steps[2].address, 0xC650);
+	CHECK_EQ_U32(steps[2].value, 0x00800000U);
+	CHECK_EQ_U32(steps[3].address, 0xC200);
+	CHECK_EQ_U32(steps[3].value, 0x28);
+	CHECK_EQ_U32(steps[4].address, 0xC210);
+	CHECK_EQ_U32(steps[4].value, 0x29);
+	for (index = 0; index < 5; index++)
+		CHECK_EQ_INT(steps[index].delay_us, 0);
+
+	/* Both outputs: the headphone mixers take the playback port too. */
+	count = 99;
+	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_BOTH, CS42L43_IN_NONE, steps, 16, &count), 0);
+	CHECK_EQ_INT(count, 5);
+	CHECK_EQ_U32(steps[0].address, 0x10114);
+	CHECK_EQ_U32(steps[0].value, 1);
+	CHECK_EQ_U32(steps[1].address, 0xC640);
+	CHECK_EQ_U32(steps[1].value, 0x00800028U);
+	CHECK_EQ_U32(steps[2].address, 0xC650);
+	CHECK_EQ_U32(steps[2].value, 0x00800029U);
+	CHECK_EQ_U32(steps[3].address, 0xC200);
+	CHECK_EQ_U32(steps[3].value, 0x28);
+	CHECK_EQ_U32(steps[4].address, 0xC210);
+	CHECK_EQ_U32(steps[4].value, 0x29);
+	for (index = 0; index < 5; index++)
+		CHECK_EQ_INT(steps[index].delay_us, 0);
+
+	/* The serial port's table: the set-up while it is off, then the frame clock, the bit clock and the channels. */
+	count = 99;
+	CHECK_EQ_INT(cs42l43_seq_asp(steps, 16, &count), 0);
+	CHECK_EQ_INT(count, 12);
+	for (index = 0; index < 12; index++) {
+		CHECK_EQ_U32(steps[index].address, asp_want[index][0]);
+		CHECK_EQ_U32(steps[index].value, asp_want[index][1]);
+		CHECK_EQ_INT(steps[index].delay_us, 0);
+	}
+	count = 99;
+	CHECK_EQ_INT(cs42l43_seq_asp(steps, 11, &count), ENOMEM);
+	CHECK_EQ_INT(count, 99);
+	CHECK_EQ_INT(cs42l43_seq_asp(steps, 12, &count), 0);
+	CHECK_EQ_INT(cs42l43_seq_asp(NULL, 16, &count), EINVAL);
+	CHECK_EQ_INT(cs42l43_seq_asp(steps, 16, NULL), EINVAL);
+
+	/* The array that is too small, the inputs and bad values. */
 	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, steps, 2, &count), ENOMEM);
-	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, steps, 16, &count), ENOSYS);
-	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_BOTH, CS42L43_IN_NONE, steps, 16, &count), ENOSYS);
+	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, steps, 4, &count), ENOMEM);
+	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_BOTH, CS42L43_IN_NONE, steps, 4, &count), ENOMEM);
+	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_SPEAKER, CS42L43_IN_HEADSET_MIC, steps, 16, &count), ENOSYS);
 	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_HEADPHONE, CS42L43_IN_INTERNAL_MIC, steps, 16, &count), ENOSYS);
 	CHECK_EQ_INT(cs42l43_seq_route((enum cs42l43_out)9, CS42L43_IN_NONE, steps, 16, &count), EINVAL);
 	CHECK_EQ_INT(cs42l43_seq_route(CS42L43_OUT_NONE, (enum cs42l43_in)9, steps, 16, &count), EINVAL);
@@ -738,13 +813,38 @@ test_tables(void)
 		CHECK((above - 0x11B) >= (below - 0x11B) || above == 0);
 	}
 
+	/*
+	 * The speaker follows the same curve and never goes above 0 dB: its code
+	 * is 0 or has bit 8 set (a negative step), and 0 % is the lowest step.
+	 */
+	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, 100, &code), 0);
+	CHECK_EQ_U32(code, 0x000);
+	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, 0, &code), 0);
+	CHECK_EQ_U32(code, 0x11B);
+	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, 50, &code), 0);
+	CHECK_EQ_U32(code, 0x1E2);
+	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, 25, &code), 0);
+	CHECK_EQ_U32(code, 0x1C4);
+	for (index = 0; index <= 100; index++) {
+		uint32_t speaker;
+		uint32_t headphone;
+
+		CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, index, &speaker), 0);
+		CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_HEADPHONE, index, &headphone), 0);
+		CHECK_EQ_U32(speaker, headphone);
+		CHECK(speaker == 0 || (speaker & 0x100) != 0);
+	}
+	code = 0xDEAD;
+	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, 101, &code), EINVAL);
+	CHECK_EQ_U32(code, 0xDEAD);
+	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, 50, NULL), EINVAL);
+
 	/* A percentage above 100, another output and NULL are refused. */
 	code = 0xDEAD;
 	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_HEADPHONE, 101, &code), EINVAL);
 	CHECK_EQ_U32(code, 0xDEAD);
 	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_NONE, 50, &code), EINVAL);
 	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_BOTH, 50, &code), EINVAL);
-	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_SPEAKER, 50, &code), ENOSYS);
 	CHECK_EQ_INT(cs42l43_volume_code(CS42L43_OUT_HEADPHONE, 50, NULL), EINVAL);
 
 	/* The boot decision: every status of a patched, supported processor. */
@@ -1568,10 +1668,9 @@ test_route(void)
 	check_events("route none", first, &want);
 	CHECK_EQ_INT(codec.hp_on, 0);
 
-	/* The later stages and bad values write nothing. */
+	/* The inputs and bad values write nothing. */
 	first = sdwmodel_command_count(&model);
-	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), ENOSYS);
-	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_BOTH, CS42L43_IN_NONE, NULL), ENOSYS);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_INTERNAL_MIC, NULL), ENOSYS);
 	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_HEADPHONE, CS42L43_IN_HEADSET_MIC, NULL), ENOSYS);
 	CHECK_EQ_INT(cs42l43_route_set(&codec, (enum cs42l43_out)7, CS42L43_IN_NONE, NULL), EINVAL);
 	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_NONE, (enum cs42l43_in)7, NULL), EINVAL);
@@ -1741,6 +1840,413 @@ test_volume(void)
 	world_free();
 }
 
+/* Appends the set-up and start of the serial port toward the speaker amplifiers. */
+static void
+ev_asp_start(
+	struct evlist *list)
+{
+	ev(list, 'W', 0xA000, 0x00);
+	ev(list, 'W', 0xA018, 0x32);
+	ev(list, 'W', 0x705C, 0x02);
+	ev(list, 'W', 0xA00C, 0x03);
+	ev(list, 'W', 0x7058, 0x00010008U);
+	ev(list, 'W', 0xA004, 0x40);
+	ev(list, 'W', 0xA010, 0x80);
+	ev(list, 'W', 0xA068, 0x000F0000U);
+	ev(list, 'W', 0xA06C, 0x000F0001U);
+	ev(list, 'W', 0xA000, 0x01);
+	ev(list, 'W', 0xA000, 0x03);
+	ev(list, 'W', 0xA024, 0x03);
+}
+
+/* Appends the stop of the serial port: the channels, the bit clock, the frame clock. */
+static void
+ev_asp_stop(
+	struct evlist *list)
+{
+	ev(list, 'W', 0xA024, 0x00);
+	ev(list, 'W', 0xA000, 0x01);
+	ev(list, 'W', 0xA000, 0x00);
+}
+
+/* Appends the stop of the headphone amplifier and its report. */
+static void
+ev_hp_stop(
+	struct evlist *list)
+{
+	ev(list, 'R', 0x1B018, 0);
+	ev(list, 'W', 0x1011C, 0);
+	ev(list, 'R', 0x1B318, 0);
+}
+
+/* The speaker route: the serial port, the transmit inputs, the level and the mute. */
+static void
+test_speaker(void)
+{
+	static struct evlist want;
+	struct audio_volume volume;
+	unsigned first;
+	unsigned total;
+	unsigned skip;
+
+	volume.left = 100;
+	volume.right = 100;
+	volume.muted = 0;
+	volume.reserved = 0;
+
+	/*
+	 * From a fresh codec: the mixers and transmit inputs, the transmit
+	 * inputs again at nothing because no level was set yet, then the serial
+	 * port.  The headphone is not touched.
+	 */
+	world_ready();
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	want.count = 0;
+	ev(&want, 'W', 0x10114, 1);
+	ev(&want, 'W', 0xC640, 0x00800000U);
+	ev(&want, 'W', 0xC650, 0x00800000U);
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	ev(&want, 'W', 0xC200, 0);
+	ev(&want, 'W', 0xC210, 0);
+	ev_asp_start(&want);
+	check_events("route speaker", first, &want);
+	total = sdwmodel_command_count(&model) - first;
+	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.hp_on, 0);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_SPEAKER);
+	CHECK_EQ_INT(fake_locks_held(), 0);
+
+	/* The same route again rewrites the inputs but does not set the port up again. */
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	want.count = 0;
+	ev(&want, 'W', 0x10114, 1);
+	ev(&want, 'W', 0xC640, 0x00800000U);
+	ev(&want, 'W', 0xC650, 0x00800000U);
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	ev(&want, 'W', 0xC200, 0);
+	ev(&want, 'W', 0xC210, 0);
+	check_events("route speaker again", first, &want);
+
+	/*
+	 * The level: 50 % on the left and 100 % on the right takes both channels;
+	 * the headphone's register is not written; the level is remembered as a
+	 * code.
+	 */
+	set_word(0x1700C, 0xDEADBEEFU);
+	volume.left = 50;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	want.count = 0;
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	check_events("speaker volume", first, &want);
+	CHECK_EQ_U32(peripheral_word(0x1700C), 0xDEADBEEFU);
+	CHECK_EQ_U32(codec.speaker_left, 0x1E2);
+	CHECK_EQ_U32(codec.speaker_right, 0x000);
+
+	/* 0 % takes nothing into the channel, and only that channel. */
+	volume.left = 0;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+	volume.left = 100;
+	volume.right = 0;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x28);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0);
+	volume.right = 100;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x28);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+
+	/* Mute takes nothing into both channels, unmute brings them back; the headphone's register stays. */
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	want.count = 0;
+	ev(&want, 'W', 0xC200, 0);
+	ev(&want, 'W', 0xC210, 0);
+	check_events("speaker mute", first, &want);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x28);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+	CHECK_EQ_U32(peripheral_word(0x1700C), 0xDEADBEEFU);
+
+	/* A level set while muted is remembered and not heard; the volume's own mute is a second mute. */
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	volume.left = 25;
+	volume.right = 100;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0);
+	CHECK_EQ_U32(codec.speaker_left, 0x1C4);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x28);
+	volume.muted = 1;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	volume.muted = 0;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x28);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+
+	/* A muted codec that is routed to the speaker starts with the inputs at nothing. */
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	set_word(0xC200, 0x77);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+
+	/* To the headphone: the serial port stops first, then the mixers, the volume and the amplifier. */
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, NULL), 0);
+	want.count = 0;
+	ev_asp_stop(&want);
+	ev(&want, 'W', 0x10114, 1);
+	ev(&want, 'W', 0xC640, 0x00800028U);
+	ev(&want, 'W', 0xC650, 0x00800029U);
+	ev(&want, 'W', 0x1700C, 0x000001C4U);
+	ev(&want, 'R', 0x1B018, 0);
+	ev(&want, 'W', 0x1011C, 1);
+	ev(&want, 'R', 0x1B318, 0);
+	check_events("speaker to headphone", first, &want);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.hp_on, 1);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_HEADPHONE);
+
+	/* A volume now goes to the headphone's register, not to the speaker's inputs. */
+	set_word(0xC200, 0x55);
+	volume.left = 50;
+	volume.right = 100;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_U32(peripheral_word(0x1700C), 0x000001E2U);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x55);
+
+	/* To both: the mixers take both, the inputs follow the level, the port starts, the amplifier keeps running. */
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_BOTH, CS42L43_IN_NONE, NULL), 0);
+	want.count = 0;
+	ev(&want, 'W', 0x10114, 1);
+	ev(&want, 'W', 0xC640, 0x00800028U);
+	ev(&want, 'W', 0xC650, 0x00800029U);
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	ev_asp_start(&want);
+	ev(&want, 'W', 0x1700C, 0x000001E2U);
+	check_events("headphone to both", first, &want);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.hp_on, 1);
+
+	/* A volume with both routed goes to both. */
+	volume.left = 25;
+	volume.right = 75;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	want.count = 0;
+	ev(&want, 'W', 0x1700C, 0x01F401C4U);
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	check_events("volume with both", first, &want);
+	CHECK_EQ_U32(codec.speaker_left, 0x1C4);
+	CHECK_EQ_U32(codec.speaker_right, 0x1F4);
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	want.count = 0;
+	ev(&want, 'W', 0x1700C, 0x011B011BU);
+	ev(&want, 'W', 0xC200, 0);
+	ev(&want, 'W', 0xC210, 0);
+	check_events("mute with both", first, &want);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+
+	/* From both to the speaker: the amplifier stops, the port keeps running. */
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	want.count = 0;
+	ev_hp_stop(&want);
+	ev(&want, 'W', 0x10114, 1);
+	ev(&want, 'W', 0xC640, 0x00800000U);
+	ev(&want, 'W', 0xC650, 0x00800000U);
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	ev(&want, 'W', 0xC200, 0x28);
+	ev(&want, 'W', 0xC210, 0x29);
+	check_events("both to speaker", first, &want);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.hp_on, 0);
+
+	/* No output: the port stops, then the mixers are silenced. */
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL), 0);
+	want.count = 0;
+	ev_asp_stop(&want);
+	ev(&want, 'W', 0xC640, 0x00800000U);
+	ev(&want, 'W', 0xC650, 0x00800000U);
+	ev(&want, 'W', 0x10114, 0);
+	check_events("speaker to none", first, &want);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+
+	/* A route to the speaker after that sets the port up again. */
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_INT(count_writes(first), 5 + 2 + 12);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(fake_locks_held(), 0);
+
+	/* The power-off stops the port before the clock. */
+	CHECK_EQ_INT(cs42l43_pll_get(&codec, NULL), 0);
+	first = sdwmodel_command_count(&model);
+	cs42l43_power_off(&codec);
+	want.count = 0;
+	ev_asp_stop(&want);
+	ev(&want, 'W', 0x7004, 0);
+	ev(&want, 'W', 0x7068, 1);
+	ev(&want, 'R', 0x14000, 0);
+	ev(&want, 'W', 0x14000, 0x2);
+	ev(&want, 'R', 0x7034, 0);
+	ev(&want, 'W', 0x7034, 0x5);
+	check_events("power off with the port", first, &want);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+	world_free();
+
+	/* A write that fails while the port starts: the error is reported, the port is turned off. */
+	for (skip = total - 28; skip < total; skip++) {
+		world_ready();
+		model.peripheral[0].fail_skip = skip;
+		model.peripheral[0].nak_count = 1;
+		CHECK(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL) != 0);
+		CHECK_EQ_INT(codec.asp_on, 0);
+		CHECK_EQ_U32(peripheral_word(0xA024), 0);
+		CHECK_EQ_U32(peripheral_word(0xA000), 0);
+		CHECK_EQ_INT(fake_locks_held(), 0);
+		world_free();
+	}
+
+	/* A codec that is not ready cannot be routed to the speaker. */
+	world_ready();
+	codec.state = CS42L43_LOST;
+	first = sdwmodel_command_count(&model);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), EIO);
+	CHECK_EQ_INT(sdwmodel_command_count(&model) - first, 0);
+	world_free();
+
+	/* A reset of the chip forgets the port and the route. */
+	world_ready();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	codec.state = CS42L43_IDENTIFIED;
+	set_word(0x300C, 0);
+	set_word(0x11401C, 4);
+	CHECK_EQ_INT(cs42l43_boot(&codec, NULL, NULL), 0);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+	world_free();
+}
+
+/* The state the speaker route keeps: what survives a bind, a power-off and a change of route. */
+static void
+test_speaker_state(void)
+{
+	struct audio_volume volume;
+	unsigned skip;
+
+	volume.left = 100;
+	volume.right = 100;
+	volume.muted = 0;
+	volume.reserved = 0;
+
+	/* A bind sets the route, the port and the speaker levels whatever the structure held. */
+	world_ready();
+	memset(&codec, 0xFF, sizeof(codec));
+	cs42l43_bind(&codec, &bus, 1);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_U32(codec.speaker_left, 0x11B);
+	CHECK_EQ_U32(codec.speaker_right, 0x11B);
+	world_free();
+
+	/* A power-off of a codec that does not answer still forgets the port and the route. */
+	world_ready();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	codec.state = CS42L43_LOST;
+	cs42l43_power_off(&codec);
+	CHECK_EQ_INT(codec.asp_on, 0);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_NONE);
+	world_free();
+
+	/* From the speaker to both: the port keeps running and is not set up again. */
+	world_ready();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	set_word(0xA024, 0x55);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_BOTH, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xA024), 0x55);
+	CHECK_EQ_INT(codec.asp_on, 1);
+	CHECK_EQ_INT(codec.hp_on, 1);
+	CHECK_EQ_INT(codec.out, CS42L43_OUT_BOTH);
+	world_free();
+
+	/* The volume's own mute, set before the route, keeps the speaker silent. */
+	world_ready();
+	volume.muted = 1;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0);
+	world_free();
+
+	/* A level of one channel only, set before the route, silences that channel and not the other. */
+	world_ready();
+	volume.muted = 0;
+	volume.left = 0;
+	volume.right = 100;
+	CHECK_EQ_INT(cs42l43_volume_set(&codec, &volume), 0);
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+
+	/* A mute and an unmute give the channels back as they were. */
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x29);
+	world_free();
+
+	/* A mute with no speaker routed does not touch the transmit inputs. */
+	world_ready();
+	CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, NULL), 0);
+	set_word(0xC200, 0x66);
+	set_word(0xC210, 0x67);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 1), 0);
+	CHECK_EQ_INT(cs42l43_mute(&codec, 0), 0);
+	CHECK_EQ_U32(peripheral_word(0xC200), 0x66);
+	CHECK_EQ_U32(peripheral_word(0xC210), 0x67);
+	world_free();
+
+	/* A write that fails while the port stops: the error is reported and the port counts as off. */
+	for (skip = 0; skip < 3; skip++) {
+		world_ready();
+		CHECK_EQ_INT(cs42l43_route_set(&codec, CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, NULL), 0);
+		model.peripheral[0].fail_skip = skip;
+		model.peripheral[0].nak_count = 1;
+		CHECK(cs42l43_route_set(&codec, CS42L43_OUT_NONE, CS42L43_IN_NONE, NULL) != 0);
+		CHECK_EQ_INT(codec.asp_on, 0);
+		CHECK_EQ_INT(fake_locks_held(), 0);
+		world_free();
+	}
+}
+
 /* The reset indicator and the power-off. */
 static void
 test_relid_and_power_off(void)
@@ -1806,6 +2312,8 @@ main(void)
 	test_pll();
 	test_route();
 	test_volume();
+	test_speaker();
+	test_speaker_state();
 	test_relid_and_power_off();
 	return fake_kern_finish() != 0;
 }

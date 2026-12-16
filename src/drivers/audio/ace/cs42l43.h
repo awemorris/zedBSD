@@ -70,6 +70,10 @@ struct cs42l43 {
 	unsigned user_muted;	/* the mute the mixer's volume asked for */
 	uint32_t volume_left;	/* the headphone volume step of the left channel */
 	uint32_t volume_right;	/* the headphone volume step of the right channel */
+	enum cs42l43_out out;	/* the output the last route selected */
+	unsigned asp_on;	/* nonzero while the serial port toward the speaker amplifiers runs */
+	uint32_t speaker_left;	/* the speaker level of the left channel, in the volume step code */
+	uint32_t speaker_right;	/* the speaker level of the right channel, in the volume step code */
 
 	/*
 	 * The value of the pin control register while the first amplifier's
