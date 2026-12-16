@@ -242,6 +242,22 @@ struct ace_controller {
 	unsigned volume_dirty[ACE_DIRECTIONS];
 
 	/*
+	 * The amplifiers, one bit each (bit 0 the left, bit 1 the right).
+	 * amp_ready, above, says which of them can play: a bit is set when the
+	 * amplifier's firmware runs and is cleared while it is set up again,
+	 * when it fails and when the controller sleeps.  amp_held says which
+	 * of them a protection event paused; they play again at the next
+	 * start.  Both are protected by ctl_mutex.
+	 */
+	unsigned amp_held;
+
+	/*
+	 * The clock tick at which the worker next looks for a protection event
+	 * of the amplifiers that play.  Only the worker uses it.
+	 */
+	uint64_t amp_check_next;
+
+	/*
 	 * The clock tick at which the worker next moves the stalled streams on
 	 * while the controller is broken.  Only the worker uses it.
 	 */

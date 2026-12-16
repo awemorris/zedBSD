@@ -131,7 +131,7 @@ static void
 settle_rebuild(void)
 {
 	CHECK(wait_log("ace: rebuild done in", 10000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 10000));
+	CHECK(wait_state(ACE_STATE_READY, 10000));
 }
 
 /* Waits until the stream is running again. */
@@ -550,7 +550,7 @@ test_lost_recovers(void)
 	CHECK(wait_log("ace: recover done in", 10000));
 	CHECK(wait_running(5000));
 
-	CHECK_EQ_INT(state_now(), ACE_STATE_PUBLISHED);
+	CHECK_EQ_INT(state_now(), ACE_STATE_READY);
 	CHECK_EQ_INT(fake_log_count("ace: recover lost attempt 2"), 0);
 	CHECK_EQ_INT(fake_log_count("ace: recover bus reset"), 0);
 	CHECK_EQ_U32(sim.run_rises, runs + 1U);
@@ -649,7 +649,7 @@ test_rebuild_failure_recovers(void)
 	CHECK(wait_log_error("ace: rebuild failed at enumerate", ETIMEDOUT, 10000));
 	CHECK(wait_log("ace: recover bus reset attempt 1: 0\n", 10000));
 	CHECK(wait_log("ace: recover done in", 10000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 10000));
+	CHECK(wait_state(ACE_STATE_READY, 10000));
 	CHECK_EQ_INT(fake_log_count("ace: rebuild done"), 0);
 	CHECK_EQ_INT(fake_log_count("ace: recover lost"), 0);
 	CHECK(wait_running(5000));
@@ -691,7 +691,7 @@ test_requeue(void)
 	 */
 	CHECK(wait_log_error("ace: rebuild failed at enumerate", ETIMEDOUT, 10000));
 	CHECK(wait_log("ace: recover bus reset attempt 1: 0\n", 10000));
-	CHECK(wait_state(ACE_STATE_PUBLISHED, 10000));
+	CHECK(wait_state(ACE_STATE_READY, 10000));
 	CHECK(wait_running(5000));
 
 	/* The state says a recovery was under way. */

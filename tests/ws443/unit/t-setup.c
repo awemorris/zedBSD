@@ -11,7 +11,9 @@
  *
  * Every expected value is written from the rules, not from the function: a
  * step of the set-up moves LINK_UP to ENUMERATING to CODEC_IDENTIFIED to
- * SETUP_DONE1 to FW_ROOT to CODEC_BOOTED to STREAMS to PUBLISHED; a failed
+ * SETUP_DONE1 to FW_ROOT to CODEC_BOOTED to STREAMS to PUBLISHED to AMPS to
+ * READY, and a rebuild or a recovery of the amplifier step ends in AMPS and
+ * then READY; a failed
  * set-up ends in SETUP_FAILED; a failed restart is tried again until the
  * third failure, which ends in BROKEN; an interrupted
  * job is taken up again from the state it left unless a stop, a suspend or
@@ -115,7 +117,13 @@ test_stage_done(void)
 	decide(ACE_STATE_CODEC_BOOTED, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
 	       ACE_STATE_STREAMS, ACE_JOB_SETUP, 0);
 	decide(ACE_STATE_STREAMS, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
-	       ACE_STATE_PUBLISHED, ACE_JOB_NONE, 0);
+	       ACE_STATE_PUBLISHED, ACE_JOB_SETUP, 0);
+
+	/* The amplifiers follow the publish without a point to stop at, and end the set-up. */
+	decide(ACE_STATE_PUBLISHED, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_AMPS, ACE_JOB_SETUP, 0);
+	decide(ACE_STATE_AMPS, 0, ACE_JOB_SETUP, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_READY, ACE_JOB_NONE, 0);
 
 	/* A restart that worked starts the set-up from the link. */
 	decide(ACE_STATE_RESTARTING, 0, ACE_JOB_RESTART, 1, ACE_SETUP_STAGE_DONE, 0,
@@ -125,9 +133,11 @@ test_stage_done(void)
 	decide(ACE_STATE_RESTARTING, 0, ACE_JOB_RESTART, 1, ACE_SETUP_STAGE_DONE,
 	       ACE_REQ_REBUILD, ACE_STATE_REBUILDING, ACE_JOB_REBUILD, 0);
 
-	/* A rebuild that worked ends where the set-up ends. */
+	/* A rebuild that worked goes on to the amplifiers, which end it. */
 	decide(ACE_STATE_REBUILDING, 0, ACE_JOB_REBUILD, 0, ACE_SETUP_STAGE_DONE, 0,
-	       ACE_STATE_PUBLISHED, ACE_JOB_NONE, 0);
+	       ACE_STATE_AMPS, ACE_JOB_NONE, 0);
+	decide(ACE_STATE_AMPS, 0, ACE_JOB_REBUILD, 0, ACE_SETUP_STAGE_DONE, 0,
+	       ACE_STATE_READY, ACE_JOB_NONE, 0);
 
 	/* A rebuild's step in any other state changes nothing. */
 	decide(ACE_STATE_READY, 0, ACE_JOB_REBUILD, 0, ACE_SETUP_STAGE_DONE, 0,
@@ -140,6 +150,10 @@ test_stage_done(void)
 		       ACE_STATE_READY, ACE_JOB_NONE, 0);
 	decide_recover(ACE_STATE_RECOVERING, ACE_STATE_AMPS, 1, 0, ACE_SETUP_STAGE_DONE,
 		       ACE_STATE_AMPS, ACE_JOB_NONE, 0);
+
+	/* The amplifier step of a recovery ends in READY, as every other. */
+	decide_recover(ACE_STATE_AMPS, ACE_STATE_AMPS, 1, 0, ACE_SETUP_STAGE_DONE,
+		       ACE_STATE_READY, ACE_JOB_NONE, 0);
 
 	/* A recovery's step outside RECOVERING changes nothing. */
 	decide_recover(ACE_STATE_READY, ACE_STATE_PUBLISHED, 0, 0, ACE_SETUP_STAGE_DONE,
