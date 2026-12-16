@@ -321,6 +321,7 @@ handle_fault(
 	struct interrupt_frame *fp)
 {
 	uint32_t fault_address;
+	uint32_t error_code;
 	int handled;
 	int int_num;
 	int cause;
@@ -350,6 +351,18 @@ handle_fault(
 	/* Maps the architectural vector onto the generic trap causes. */
 	cause = trap_cause(int_num);
 
+	/*
+	 * Chooses what the kernel is told as the error code.  The processor
+	 * pushes none for an x87 error, so it carries the control and status
+	 * words that say which exception it was.  The SIMD error is not handled
+	 * here: the CPU is never set up to raise it.  Nothing between the entry
+	 * and here has touched the floating-point unit, so the state is still
+	 * the user's.
+	 */
+	error_code = fp->error_code;
+	if (int_num == INT_X87_FP)
+		error_code = asm_get_x87_status_control();
+
 	/* Delegates user faults while retaining kernel faults for diagnostics. */
 	if ((fp->cs & 3U) != 0U) {
 		/* Offers the active user frame before observing fault state. */
@@ -362,7 +375,7 @@ handle_fault(
 			fp->eip,
 			fault_address,
 			(uintptr_t)int_num,
-			fp->error_code);
+			error_code);
 
 		/* Completes a successfully handled user fault. */
 		if (handled == HAL_TRAP_RET_SUCCESS) {

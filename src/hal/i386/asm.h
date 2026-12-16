@@ -32,6 +32,7 @@ uint32_t asm_get_eip(void);
 uint32_t asm_get_esp(void);
 uint32_t asm_get_cr3(void);
 uint32_t asm_get_cr2(void);
+uint32_t asm_get_x87_status_control(void);
 uint32_t asm_set_cr3(uint32_t addr);
 void asm_hlt(void);
 void asm_lidt(void *idt_desc);

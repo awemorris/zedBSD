@@ -78,6 +78,7 @@
 #define INT_NMI			(0x02)
 #define INT_GPE			(0x0d)
 #define INT_PAGEFAULT		(0x0e)
+#define INT_X87_FP		(0x10)
 #define INT_MACHINE_CHECK	(0x12)
 #define INT_SYSCALL		(0xc2)
 #define INT_CPU_NOTIFY		(0xd0)
