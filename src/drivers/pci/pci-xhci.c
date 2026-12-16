@@ -82,6 +82,7 @@
 #define XHCI_TRB_DIR_IN 0x00010000U
 #define XHCI_TRB_SLOT(n) ((uint32_t)(n) << 24)
 #define XHCI_RING_TRBS 256U
+#define XHCI_RING_BYTES 4096U
 #define XHCI_TRANSFER_RESERVE_SIZE DRV_USB_URB_RECLAIM_SAFE_MAX_SIZE
 #define XHCI_TIMEOUT 10000000U
 /* Maximum command completion wait, independent of polling speed. */
@@ -412,6 +413,18 @@ struct xhci_controller {
 	uint8_t suspended_ports[32];
 
 	/*
+	 * The speed class of each suspended root port (one for SuperSpeed),
+	 * the progress of each port's return from U3, and the root ports that
+	 * did not come back.  The device on a port that did not come back is
+	 * not rung and is taken away through forced_port_change.  They belong
+	 * to the suspend and resume, which run one at a time; the lost ports
+	 * are also read under active_lock by the doorbell ring.
+	 */
+	uint8_t suspended_super[32];
+	uint8_t resume_lost_ports[32];
+	struct drv_xhci_port_resume port_resume[256];
+
+	/*
 	 * The root ports whose connection a reset after the sleep reports as
 	 * changed, so that the USB core takes the devices it
 	 * knew away and enumerates the ports again.  Cleared by the hub's
@@ -596,7 +609,9 @@ static int xhci_reinit_start(struct xhci_controller *c);
 static int xhci_port_forced(const struct xhci_controller *c, unsigned port);
 static uint32_t xhci_port_neutral(uint32_t status);
 static void xhci_port_link_set(struct xhci_controller *c, unsigned port, unsigned link);
-static int xhci_port_link_wait(struct xhci_controller *c, unsigned port, unsigned link);
+static int xhci_port_link_wait(struct xhci_controller *c, unsigned port, unsigned link, unsigned milliseconds);
+static void xhci_resume_port_apply(struct xhci_controller *c, unsigned port, enum drv_xhci_port_resume_step step, uint8_t *lost, unsigned *recovery);
+static void xhci_resume_port_log(struct xhci_controller *c, unsigned port, uint64_t elapsed_ms, uint32_t portsc, int lost);
 static void xhci_sleep_ms(unsigned milliseconds);
 static int xhci_dwc3_init_host(struct xhci_controller *c);
 static int xhci_device_quiesce(struct drv_usb_hcd *h, struct drv_usb_device *u);
@@ -6192,18 +6207,131 @@ xhci_root_control(
 	return ENOTSUP;
 }
 
-/* Resets one root port and waits for the device on it. */
+/*
+ * Starts one reset of a root port, hot or warm, waits for it to end, and
+ * then for the recovery time.  It reports ETIMEDOUT when the port did not
+ * end up enabled, ENODEV when the device went away or changed, and EIO when
+ * the register is not there.  The last PORTSC read is left in portsc.
+ */
+static int
+xhci_root_port_reset_attempt(
+	struct xhci_controller *c,
+	unsigned port,
+	int warm,
+	uint32_t *portsc)
+{
+	enum drv_xhci_port_reset_decision decision;
+	uint64_t recovery;
+	uint64_t deadline;
+	unsigned index;
+
+	/* Starts the reset: a hot reset is PR, a warm reset is WPR, and PP stays on. */
+	index = port - 1U;
+	if (warm)
+		wr32(c->operational, XHCI_PORTSC(index),
+		     drv_xhci_port_warm_reset_value(*portsc));
+	else
+		wr32(c->operational, XHCI_PORTSC(index),
+		     (*portsc & XHCI_PORT_PP) | XHCI_PORT_PP | XHCI_PORT_PR);
+	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_WAIT_MS);
+	/* Continue until the operation reaches a terminal state. */
+	for (;;) {
+		*portsc = rd32(c->operational, XHCI_PORTSC(index));
+
+		/* Handles the decision condition. */
+		decision = drv_xhci_port_reset_status(*portsc);
+		if (decision == DRV_XHCI_PORT_RESET_SUCCESS) {
+			wr32(c->operational, XHCI_PORTSC(index),
+			     (*portsc & XHCI_PORT_PP) |
+				     (*portsc &
+				      (XHCI_PORT_CHANGE & ~XHCI_PORT_CSC)));
+
+			/* Handles the portsc condition. */
+			*portsc = rd32(c->operational, XHCI_PORTSC(index));
+			if (*portsc == UINT32_MAX)
+				return EIO;
+
+			/* Handles the portsc condition. */
+			if ((*portsc & XHCI_PORT_CSC) != 0 ||
+			    (*portsc & XHCI_PORT_CCS) == 0) {
+				/* Failed. */
+				return ENODEV;
+			}
+
+			/*
+			 * One tick more than the interval guarantees at
+			 * least one full recovery interval even when reset
+			 * completes on a tick boundary.
+			 */
+			recovery = clock_ticks() +
+				   kern_ms_to_ticks(XHCI_PORT_RECOVERY_MS) + 1U;
+
+			/* Continue while the operation condition remains true. */
+			while (clock_ticks() < recovery)
+				kern_thread_yield();
+
+			/*
+			 * The mandatory recovery delay is part of reset.
+			 * Preserve a detach/reinsert edge which arrives during
+			 * that interval too.
+			 */
+
+			/* Handles the portsc condition. */
+			*portsc = rd32(c->operational, XHCI_PORTSC(index));
+			if (*portsc == UINT32_MAX)
+				return EIO;
+
+			/* Handles the portsc condition. */
+			if ((*portsc & XHCI_PORT_CSC) != 0 ||
+			    (*portsc & XHCI_PORT_CCS) == 0) {
+				/* Failed. */
+				return ENODEV;
+			}
+			kern_logf("xhci: port %u %s reset complete portsc=%08x\n",
+				   port, warm ? "warm" : "hot", *portsc);
+
+			/* Succeeded. */
+			return 0;
+		}
+
+		/* Handles the decision condition. */
+		if (decision == DRV_XHCI_PORT_RESET_DISCONNECTED)
+			return ENODEV;
+
+		/* Handles the decision condition. */
+		if (decision == DRV_XHCI_PORT_RESET_INVALID)
+			return EIO;
+
+		/* Checks the sched ticks result. */
+		if (clock_ticks() >= deadline)
+			break;
+		kern_thread_yield();
+	}
+
+	/* Failed. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Resets one root port and waits for the device on it.
+ *
+ * A USB 3 link that is Inactive or in Compliance is given a warm reset,
+ * which is the only reset that trains it again.  A USB 3 port whose hot
+ * reset does not end in an enabled port in U0 is given one warm reset
+ * after it.
+ */
 static int
 xhci_root_port_reset(
 	struct drv_usb_hcd *h,
 	unsigned port)
 {
-	uint64_t recovery;
 	struct xhci_controller *c = hcd_controller(h);
-	enum drv_xhci_port_reset_decision decision;
-	uint64_t deadline;
 	uint32_t portsc;
 	unsigned index;
+	unsigned super;
+	int warm;
+	int warm_done;
+	int error;
 
 	/* Handles the port condition. */
 	if (port == 0 || port > c->ports)
@@ -6238,87 +6366,27 @@ xhci_root_port_reset(
 	/* Handles the portsc condition. */
 	if ((portsc & XHCI_PORT_CSC) != 0 || (portsc & XHCI_PORT_CCS) == 0)
 		return ENODEV;
-	wr32(c->operational, XHCI_PORTSC(index),
-	     (portsc & XHCI_PORT_PP) | XHCI_PORT_PP | XHCI_PORT_PR);
-	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_WAIT_MS);
-	/* Continue until the operation reaches a terminal state. */
-	for (;;) {
-		portsc = rd32(c->operational, XHCI_PORTSC(index));
 
-		/* Handles the decision condition. */
-		decision = drv_xhci_port_reset_status(portsc);
-		if (decision == DRV_XHCI_PORT_RESET_SUCCESS) {
-			wr32(c->operational, XHCI_PORTSC(index),
-			     (portsc & XHCI_PORT_PP) |
-				     (portsc &
-				      (XHCI_PORT_CHANGE & ~XHCI_PORT_CSC)));
+	/* Chooses the reset the link's state asks for, and remembers whether the port is SuperSpeed (its speed reads as zero once the reset has begun). */
+	super = drv_xhci_port_speed_id(portsc) >= DRV_XHCI_PORTSC_SPEED_SUPER;
+	warm = drv_xhci_port_reset_kind(portsc) == DRV_XHCI_PORT_RESET_WARM;
+	warm_done = warm;
 
-			/* Handles the portsc condition. */
-			portsc = rd32(c->operational, XHCI_PORTSC(index));
-			if (portsc == UINT32_MAX)
-				return EIO;
+	/* Resets the port. */
+	error = xhci_root_port_reset_attempt(c, port, warm, &portsc);
 
-			/* Handles the portsc condition. */
-			if ((portsc & XHCI_PORT_CSC) != 0 ||
-			    (portsc & XHCI_PORT_CCS) == 0) {
-				/* Failed. */
-				return ENODEV;
-			}
-
-			/*
-			 * One tick more than the interval guarantees at
-			 * least one full recovery interval even when reset
-			 * completes on a tick boundary.
-			 */
-			recovery = clock_ticks() +
-				   kern_ms_to_ticks(XHCI_PORT_RECOVERY_MS) + 1U;
-
-			/* Continue while the operation condition remains true. */
-			while (clock_ticks() < recovery)
-				kern_thread_yield();
-
-			/*
-			 * The mandatory recovery delay is part of reset.
-			 * Preserve a detach/reinsert edge which arrives during
-			 * that interval too.
-			 */
-
-			/* Handles the portsc condition. */
-			portsc = rd32(c->operational, XHCI_PORTSC(index));
-			if (portsc == UINT32_MAX)
-				return EIO;
-
-			/* Handles the portsc condition. */
-			if ((portsc & XHCI_PORT_CSC) != 0 ||
-			    (portsc & XHCI_PORT_CCS) == 0) {
-				/* Failed. */
-				return ENODEV;
-			}
-			kern_logf("xhci: port %u reset complete portsc=%08x\n",
-				   port, portsc);
-
-			/* Succeeded. */
-			return 0;
-		}
-
-		/* Handles the decision condition. */
-		if (decision == DRV_XHCI_PORT_RESET_DISCONNECTED)
-			return ENODEV;
-
-		/* Handles the decision condition. */
-		if (decision == DRV_XHCI_PORT_RESET_INVALID)
-			return EIO;
-
-		/* Checks the sched ticks result. */
-		if (clock_ticks() >= deadline)
-			break;
-		kern_thread_yield();
+	/* A SuperSpeed hot reset that did not end well is followed by one warm reset. */
+	if (error == ETIMEDOUT && drv_xhci_port_reset_try_warm(super, warm_done, portsc)) {
+		kern_logf("xhci: port %u hot reset failed portsc=%08x; trying a warm reset\n", port, portsc);
+		error = xhci_root_port_reset_attempt(c, port, 1, &portsc);
 	}
 
-	kern_logf("xhci: port %u reset timed out portsc=%08x\n", port, portsc);
+	/* A reset that timed out is reported. */
+	if (error == ETIMEDOUT)
+		kern_logf("xhci: port %u reset timed out portsc=%08x\n", port, portsc);
 
-	/* Failed. */
-	return ETIMEDOUT;
+	/* Reports the result. */
+	return error;
 }
 
 /* Gives the scratchpad pages back to the allocator. */
@@ -8225,9 +8293,7 @@ xhci_reinit_start(
 		((uint64_t *)c->dcbaa.address)[0] = c->scratchpad_array.device_address;
 
 	/* Empties the command ring. */
-	kern_memset(c->command.dma.address, 0, 4096U);
-	c->command.enqueue = 0;
-	c->command.cycle = 1;
+	drv_xhci_command_ring_clear(c->command.dma.address, XHCI_RING_BYTES, &c->command.enqueue, &c->command.cycle);
 	c->command_failed = 0;
 	c->command_event_ready = 0;
 	c->default_slot = 0;
@@ -8505,6 +8571,7 @@ xhci_suspend_ports(
 
 	/* Looks at each root port. */
 	kern_memset(c->suspended_ports, 0, sizeof(c->suspended_ports));
+	kern_memset(c->suspended_super, 0, sizeof(c->suspended_super));
 	for (port = 0; port < c->ports && port < 256U; port++) {
 		/* Only a connected, enabled port in U0 is suspended. */
 		status = rd32(c->operational, XHCI_PORTSC(port));
@@ -8514,15 +8581,17 @@ xhci_suspend_ports(
 		    link != XHCI_LINK_U0)
 			continue;
 
-		/* Writes U3 and waits for it; a port that does not reach it is left as it is. */
-		xhci_port_link_set(c, port, XHCI_LINK_U3);
-		error = xhci_port_link_wait(c, port, XHCI_LINK_U3);
-		if (error != 0) {
-			kern_logf("xhci: port %u did not suspend (%d)\n", port + 1U, error);
-			continue;
-		}
+		/* Keeps the speed class, which the resume needs and the link will not show while it sleeps. */
+		if (drv_xhci_port_speed_id(status) >= DRV_XHCI_PORTSC_SPEED_SUPER)
+			c->suspended_super[port / 8U] |= (uint8_t)(1U << (port % 8U));
 
-		/* Marks the port, which the resume wakes. */
+		/* Writes U3 and waits for it. */
+		xhci_port_link_set(c, port, XHCI_LINK_U3);
+		error = xhci_port_link_wait(c, port, XHCI_LINK_U3, DRV_XHCI_U3_ENTRY_MS);
+		if (error != 0)
+			kern_logf("xhci: port %u did not suspend (%d)\n", port + 1U, error);
+
+		/* Marks the port, which the resume wakes; a port that is still in U0 is found so and left alone. */
 		c->suspended_ports[port / 8U] |= (uint8_t)(1U << (port % 8U));
 	}
 }
@@ -8578,6 +8647,9 @@ xhci_suspend_halt(
 	if ((status & XHCI_STS_SRE) != 0)
 		return EIO;
 
+	/* Empties the command ring, which the halted controller no longer reads; the restore starts it at the top. */
+	drv_xhci_command_ring_clear(c->command.dma.address, XHCI_RING_BYTES, &c->command.enqueue, &c->command.cycle);
+
 	/* HALTED makes the interrupt leave the controller alone from now on. */
 	irq = spin_lock_irqsave(&c->active_lock);
 
@@ -8621,7 +8693,7 @@ xhci_resume_restore(
 	wr32(c->runtime, XHCI_IMOD, c->saved_imod);
 
 	/* Points the command ring at the driver's place in it. */
-	wr64(c->operational, XHCI_CRCR, (c->command.dma.device_address + (uint64_t)c->command.enqueue * sizeof(struct xhci_trb)) | c->command.cycle);
+	wr64(c->operational, XHCI_CRCR, drv_xhci_crcr_value(c->command.dma.device_address, c->command.enqueue, c->command.cycle));
 
 	/* Restores the internal state and waits for the restore to end. */
 	wr32(c->operational, XHCI_USBCMD, XHCI_CMD_CRS);
@@ -8672,41 +8744,172 @@ xhci_resume_run(
 }
 
 /*
- * Wakes the root ports the suspend put in U3: a USB 3 port goes straight
- * to U0, a USB 2 port signals Resume for 20 milliseconds first.
+ * Wakes the root ports the suspend put in U3.
+ *
+ * Each port is brought back by its own state: a USB 3 port is told U0 and
+ * has 500 milliseconds for its link to train again; a USB 2 port signals
+ * Resume for 20 milliseconds, is told U0, and its device has 10
+ * milliseconds to recover.  Every port is written first and then they are
+ * waited for together, so that the ports do not add up.  A port whose link
+ * did not come back, or whose device went away or was replaced, is lost:
+ * it is reported as a changed connection, so that the USB core takes its
+ * device away and enumerates the port again, and its device is not rung.
  */
 static void
 xhci_resume_ports(
 	struct xhci_controller *c)
 {
+	uint8_t lost[32];
+	enum drv_xhci_port_resume_step step;
+	unsigned long irq;
+	uint64_t now_ms;
 	uint32_t status;
+	unsigned guard;
+	unsigned pending;
 	unsigned port;
-	unsigned speed;
-	int error;
+	unsigned recovery;
+	unsigned super;
 
-	/* Wakes each marked port. */
+	/* Nothing is lost yet, and no USB 2 port has come back. */
+	kern_memset(lost, 0, sizeof(lost));
+	recovery = 0;
+	pending = 0;
+
+	/* Starts each marked port and writes what its state asks. */
+	now_ms = kern_ticks_to_ms(clock_ticks());
 	for (port = 0; port < c->ports && port < 256U; port++) {
 		/* Skips a port the suspend did not put in U3. */
 		if ((c->suspended_ports[port / 8U] & (1U << (port % 8U))) == 0)
 			continue;
 
-		/* Signals Resume on a USB 2 port first. */
+		/* Starts the port from the state it is in. */
 		status = rd32(c->operational, XHCI_PORTSC(port));
-		speed = (status & XHCI_PORT_SPEED_MASK) >> XHCI_PORT_SPEED_SHIFT;
-		if (speed < XHCI_SPEED_SUPER) {
-			xhci_port_link_set(c, port, XHCI_LINK_RESUME);
-			xhci_sleep_ms(XHCI_RESUME_SIGNAL_MS);
-		}
-
-		/* Returns the port to U0; a port that does not get there is left to the hub code, which sees its change. */
-		xhci_port_link_set(c, port, XHCI_LINK_U0);
-		error = xhci_port_link_wait(c, port, XHCI_LINK_U0);
-		if (error != 0)
-			kern_logf("xhci: port %u did not resume (%d)\n", port + 1U, error);
+		super = (c->suspended_super[port / 8U] >> (port % 8U)) & 1U;
+		step = drv_xhci_port_resume_begin(&c->port_resume[port], super, status, now_ms);
+		xhci_resume_port_apply(c, port, step, lost, &recovery);
+		if (step == DRV_XHCI_RESUME_STEP_LOST || step == DRV_XHCI_RESUME_STEP_DONE)
+			xhci_resume_port_log(c, port, 0U, status, step == DRV_XHCI_RESUME_STEP_LOST);
+		if (c->port_resume[port].phase != DRV_XHCI_RESUME_PHASE_END)
+			pending++;
 	}
 
-	/* No port is marked any more. */
+	/* Waits for the ports together, a millisecond at a time; the guard ends the wait when the clock stands still. */
+	guard = 0;
+	while (pending != 0 && guard < 4U * DRV_XHCI_U3_EXIT_MS) {
+		xhci_sleep_ms(1U);
+		guard++;
+		now_ms = kern_ticks_to_ms(clock_ticks());
+
+		/* Looks at each port that is still on its way. */
+		pending = 0;
+		for (port = 0; port < c->ports && port < 256U; port++) {
+			/* Skips a port that is decided. */
+			if (c->port_resume[port].phase != DRV_XHCI_RESUME_PHASE_SIGNAL &&
+			    c->port_resume[port].phase != DRV_XHCI_RESUME_PHASE_EXIT)
+				continue;
+
+			/* Follows the port. */
+			status = rd32(c->operational, XHCI_PORTSC(port));
+			step = drv_xhci_port_resume_poll(&c->port_resume[port], status, now_ms);
+			xhci_resume_port_apply(c, port, step, lost, &recovery);
+			if (step == DRV_XHCI_RESUME_STEP_LOST || step == DRV_XHCI_RESUME_STEP_DONE)
+				xhci_resume_port_log(c, port, now_ms - c->port_resume[port].started_ms, status, step == DRV_XHCI_RESUME_STEP_LOST);
+			if (c->port_resume[port].phase != DRV_XHCI_RESUME_PHASE_END)
+				pending++;
+		}
+	}
+
+	/* A port still waiting when the guard ended the wait is lost. */
+	for (port = 0; port < c->ports && port < 256U && pending != 0; port++) {
+		/* Skips a port that is decided. */
+		if (c->port_resume[port].phase != DRV_XHCI_RESUME_PHASE_SIGNAL &&
+		    c->port_resume[port].phase != DRV_XHCI_RESUME_PHASE_EXIT)
+			continue;
+
+		/* Gives it up. */
+		status = rd32(c->operational, XHCI_PORTSC(port));
+		c->port_resume[port].phase = DRV_XHCI_RESUME_PHASE_END;
+		xhci_resume_port_apply(c, port, DRV_XHCI_RESUME_STEP_LOST, lost, &recovery);
+		xhci_resume_port_log(c, port, now_ms - c->port_resume[port].started_ms, status, 1);
+	}
+
+	/* A USB 2 device needs its recovery time before the first transaction. */
+	if (recovery != 0)
+		xhci_sleep_ms(DRV_XHCI_RESUME_RECOVERY_MS);
+
+	/* Reports the lost ports as changed connections, and no port is marked any more. */
+	irq = spin_lock_irqsave(&c->active_lock);
+
+	for (port = 0; port < 32U; port++) {
+		c->resume_lost_ports[port] |= lost[port];
+		c->forced_port_change[port] |= lost[port];
+	}
 	kern_memset(c->suspended_ports, 0, sizeof(c->suspended_ports));
+	kern_memset(c->suspended_super, 0, sizeof(c->suspended_super));
+
+	spin_unlock_irqrestore(&c->active_lock, irq);
+}
+
+/*
+ * Carries out the step a port's return decided: writes the link state it
+ * asks for, notes a USB 2 port that came back (which needs its recovery
+ * time), and marks a lost port.
+ */
+static void
+xhci_resume_port_apply(
+	struct xhci_controller *c,
+	unsigned port,
+	enum drv_xhci_port_resume_step step,
+	uint8_t *lost,
+	unsigned *recovery)
+{
+	/* Writes the Resume signal or U0. */
+	if (step == DRV_XHCI_RESUME_STEP_WRITE_RESUME)
+		xhci_port_link_set(c, port, XHCI_LINK_RESUME);
+	else if (step == DRV_XHCI_RESUME_STEP_WRITE_U0)
+		xhci_port_link_set(c, port, XHCI_LINK_U0);
+
+	/* A port that came back; a USB 2 one needs its recovery time. */
+	if (step == DRV_XHCI_RESUME_STEP_DONE && c->port_resume[port].super == 0U)
+		*recovery = 1U;
+
+	/* A lost port is marked, which reports it as changed. */
+	if (step == DRV_XHCI_RESUME_STEP_LOST)
+		lost[port / 8U] |= (uint8_t)(1U << (port % 8U));
+}
+
+/*
+ * Reports a port's return: one that took longer than the old fixed wait
+ * says how long, and one that did not come back says its state, so that
+ * the log tells a late link from a lost one.
+ */
+static void
+xhci_resume_port_log(
+	struct xhci_controller *c,
+	unsigned port,
+	uint64_t elapsed_ms,
+	uint32_t portsc,
+	int lost)
+{
+	struct drv_pci_address address;
+
+	/* Names the controller the way its attach does. */
+	drv_pci_device_address(c->pci, &address);
+
+	/* A lost port. */
+	if (lost) {
+		kern_logf("xhci: pci %04x:%02x:%02x.%u port %u did not resume (portsc %08x after %u ms); enumerated again\n",
+			   address.segment, address.bus, address.device,
+			   address.function, port + 1U, portsc,
+			   (unsigned)elapsed_ms);
+		return;
+	}
+
+	/* A port that came back late is worth a line; one that came back at once is not. */
+	if (elapsed_ms > XHCI_LINK_WAIT_MS)
+		kern_logf("xhci: pci %04x:%02x:%02x.%u port %u resumed after %u ms\n",
+			   address.segment, address.bus, address.device,
+			   address.function, port + 1U, (unsigned)elapsed_ms);
 }
 
 /*
@@ -8729,6 +8932,12 @@ xhci_resume_endpoints_locked(
 	     device = device->next) {
 		/* Skips a device being taken away. */
 		if (device->slot == 0 || device->slot_disabled || device->quiescing)
+			continue;
+
+		/* Skips a device on a port that did not come back: the USB core takes it away, which ends its requests. */
+		if (device->root_port != 0U && device->root_port <= 256U &&
+		    (c->resume_lost_ports[(device->root_port - 1U) / 8U] &
+		     (1U << ((device->root_port - 1U) % 8U))) != 0)
 			continue;
 
 		/* Rings each enabled endpoint, each of its streams when it has them. */
@@ -8774,6 +8983,7 @@ xhci_suspend_end(
 
 	if (ring)
 		xhci_resume_endpoints_locked(c);
+	kern_memset(c->resume_lost_ports, 0, sizeof(c->resume_lost_ports));
 	c->suspend_state = XHCI_SUSPEND_NONE;
 
 	spin_unlock_irqrestore(&c->active_lock, irq);
@@ -8823,19 +9033,20 @@ xhci_port_link_set(
 	wr32(c->operational, XHCI_PORTSC(port), status);
 }
 
-/* Waits for a port's link to reach a state; ETIMEDOUT after XHCI_LINK_WAIT_MS. */
+/* Waits for a port's link to reach a state; ETIMEDOUT after the given milliseconds. */
 static int
 xhci_port_link_wait(
 	struct xhci_controller *c,
 	unsigned port,
-	unsigned link)
+	unsigned link,
+	unsigned milliseconds)
 {
 	uint64_t deadline;
 	uint64_t now;
 	uint32_t status;
 
 	/* Looks at the link until it is there or the time is up. */
-	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_LINK_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	for (;;) {
 		/* The link is there. */
 		status = rd32(c->operational, XHCI_PORTSC(port));
