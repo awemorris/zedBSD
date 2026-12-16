@@ -380,6 +380,11 @@ process_signal_pgrp_except(
 	int signo,
 	struct process *excluded);
 
+int
+process_signal_pgrp_id(
+	pid_t pgrp,
+	int signo);
+
 int process_pgrp_in_session(
 	pid_t session,
 	pid_t pgrp);

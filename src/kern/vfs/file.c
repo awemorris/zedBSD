@@ -17,6 +17,7 @@
  */
 
 #include "kern/file.h"
+#include "kern/file-async.h"
 #include "kern/file-backing.h"
 #include "kern/firmware-file.h"
 #include "kern/mount.h"
@@ -3219,6 +3220,10 @@ file_close(
 
 	/* The last reference owns the description exclusively, including its stream state. */
 	file_readahead_reset_owned(file);
+
+	/* A file that asked to be told of readiness is no longer followed. */
+	if ((file_status_flags_get(file) & O_ASYNC) != 0)
+		file_async_forget(file);
 
 	/* Releases the record locks, the backend state, and the path. */
 	record_lock_release_file(file);

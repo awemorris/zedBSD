@@ -257,6 +257,15 @@ struct file_ops {
 	 */
 	void (*descriptor_closed)(struct file *, struct process *);
 
+	/*
+	 * The object whose readiness changes an O_ASYNC owner is told of: the
+	 * key the file's poll names to poll_wait_object and the readiness
+	 * changes name to poll_notify_object.  A file that cannot be followed
+	 * has none.  It may prepare the object to report changes, which a
+	 * socket does only once something watches it.
+	 */
+	const void *(*async_key)(struct file *);
+
 	/* Exec closes the file's descriptors even without FD_CLOEXEC. */
 	unsigned close_on_exec;
 };
@@ -272,9 +281,11 @@ struct file {
 	off_t f_offset;
 	atomic_uint_t f_flags;
 	/*
-	 * F_SETOWN state for asynchronous-I/O signal delivery.  The fcntl
-	 * interface validates and preserves the owner now; device and socket
-	 * O_ASYNC/SIGIO/SIGURG producers are a separate implementation step.
+	 * F_SETOWN state for asynchronous-I/O signal delivery: the process
+	 * (positive) or process group (negative) that receives SIGIO when the
+	 * file becomes ready while O_ASYNC is set.  The fcntl interface
+	 * validates and preserves it.  SIGURG for out-of-band data has no
+	 * producer yet.
 	 */
 	volatile int f_signal_owner;
 	refcount_t f_refs;

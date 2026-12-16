@@ -1089,6 +1089,49 @@ process_signal_pgrp(
 }
 
 /*
+ * Sends a signal to every process of a group, in whatever session it is.
+ *
+ * It is for a caller that was handed the group's number and checked it
+ * itself, as F_SETOWN does for the owner of asynchronous notification.
+ */
+int
+process_signal_pgrp_id(
+	pid_t pgrp,
+	int signo)
+{
+	struct process *member;
+	pid_t cursor;
+	int found;
+
+	cursor = -1;
+	found = 0;
+
+	/* Rejects a bad group id or an invalid signal. */
+	if (pgrp <= 0 || signo <= 0 || signo >= NSIG)
+		return EINVAL;
+
+	/* Walks the registry by PID, holding each member while signaling. */
+	member = process_find_next_ref(cursor);
+	while (member != NULL) {
+		cursor = member->pid;
+		if (member->state != PROCESS_DEAD && member->pgrp == pgrp) {
+			(void)signal_send_process(member, signo);
+			found = 1;
+		}
+
+		process_release(member);
+		member = process_find_next_ref(cursor);
+	}
+
+	/* Reports an empty group as ESRCH. */
+	if (!found)
+		return ESRCH;
+
+	/* Succeeded: every member was signaled. */
+	return 0;
+}
+
+/*
  * Sends a signal to every process of a group except one.
  */
 int

@@ -55,6 +55,7 @@ static ssize_t pipe_write_file(struct file *file, const void *buffer, size_t len
 static int pipe_close_file(struct file *file);
 static int pipe_poll_file(struct file *file, short events, short *revents);
 static int pipe_ioctl_file(struct file *file, unsigned long request, uintptr_t argument);
+static const void *pipe_async_key(struct file *file);
 static void fifo_special_destroy(void *pointer);
 static int fifo_open_file(struct file *file);
 
@@ -63,6 +64,7 @@ static const struct file_ops pipe_file_ops = {
 	.write = pipe_write_file,
 	.poll = pipe_poll_file,
 	.ioctl = pipe_ioctl_file,
+	.async_key = pipe_async_key,
 	.close = pipe_close_file,
 };
 
@@ -72,6 +74,7 @@ const struct file_ops fifo_file_ops = {
 	.write = pipe_write_file,
 	.poll = pipe_poll_file,
 	.ioctl = pipe_ioctl_file,
+	.async_key = pipe_async_key,
 	.close = pipe_close_file,
 };
 
@@ -464,6 +467,18 @@ pipe_poll_file(
 
 	/* Reports the readiness. */
 	return 0;
+}
+
+/*
+ * Names the object an owner is told of the readiness of: the pipe, which is
+ * what the pipe's poll and its wake-ups name.
+ */
+static const void *
+pipe_async_key(
+	struct file *file)
+{
+	/* Reports the pipe the end belongs to. */
+	return file->f_data;
 }
 
 /*

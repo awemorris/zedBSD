@@ -51,6 +51,15 @@
  * file that has no queue answers ENOTTY.
  */
 #define FIONREAD	_IOR('f', 127, int)
+
+/*
+ * Sets or clears asynchronous notification on an open file description, like
+ * fcntl(F_SETFL) with O_ASYNC.  The argument points to an int: nonzero sets
+ * it.  The owner that F_SETOWN named receives SIGIO when the file becomes
+ * readable or writable.  A file that cannot be followed answers ENOTTY.  It
+ * is not POSIX; BSD gives it this value.
+ */
+#define FIOASYNC	_IOW('f', 125, int)
 #else
 
 /*

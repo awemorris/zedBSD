@@ -91,6 +91,7 @@ struct file_ops {
 	ssize_t (*write)(struct file *file, const void *buffer, size_t length);
 	int (*ioctl)(struct file *file, unsigned long request, uintptr_t argument);
 	int (*poll)(struct file *file, short events, short *revents);
+	const void *(*async_key)(struct file *file);
 	int (*close)(struct file *file);
 };
 

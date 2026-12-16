@@ -7,9 +7,11 @@
 
 /*
  * The file ioctl probe: asks FIONREAD of each kind of file that can answer
- * and says whether the count matches what was written.
+ * and says whether the count matches what was written, and turns on
+ * asynchronous notification (FIOASYNC, O_ASYNC) and says whether the owner
+ * receives SIGIO when the file becomes readable.
  *
- *   fioprobe [nread]
+ *   fioprobe [nread|async]
  *
  * With no argument it runs every group.  Each case prints one line,
  * "FIOPROBE name PASS" or "FIOPROBE name FAIL detail", and the last line is
@@ -17,7 +19,9 @@
  * passed and 1 otherwise.
  *
  * FIONREAD is not in POSIX.  BSD and Linux give it as the number of bytes
- * that a read could take now, in an int.
+ * that a read could take now, in an int.  FIOASYNC and O_ASYNC are not in
+ * POSIX either; BSD sends SIGIO to the owner that F_SETOWN named when the
+ * file becomes ready.
  */
 
 #include <errno.h>
@@ -25,17 +29,23 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pty.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
 /* How long a case waits for a count to settle, in 10 ms steps. */
 #define SETTLE_STEPS 200
+
+/* How long a case waits for SIGIO that must come, and for SIGIO that must not, in milliseconds. */
+#define SIGIO_WAIT_MS 1000
+#define SIGIO_QUIET_MS 200
 
 /*
  * How many cases have failed.  The status of the program is decided from it
@@ -57,6 +67,18 @@ static void case_pty_slave_raw(void);
 static void case_pty_slave_canonical(void);
 static void case_pty_master(void);
 static void run_nread(void);
+static void run_async(void);
+static int wait_sigio(int milliseconds);
+static int arm_async(int descriptor);
+static void report_async(const char *name, int writer, int reader);
+static void case_async_pipe(void);
+static void case_async_unix_stream(void);
+static void case_async_unix_datagram(void);
+static void case_async_udp(void);
+static void case_async_setfl(void);
+static void case_async_refused(void);
+static void case_async_open_flag(void);
+static void case_async_inherited(void);
 
 /* Runs the groups the command line names, or all of them. */
 int
@@ -74,6 +96,8 @@ main(
 	/* Runs the groups. */
 	if (group == NULL || strcmp(group, "nread") == 0)
 		run_nread();
+	if (group == NULL || strcmp(group, "async") == 0)
+		run_async();
 
 	/* Sums the cases up. */
 	if (failures != 0) {
@@ -453,4 +477,316 @@ case_pty_master(void)
 	report_count("nread-pty-master", master, 2);
 	close(master);
 	close(slave);
+}
+
+/* Waits for SIGIO, which the program keeps blocked; returns 1 if it came. */
+static int
+wait_sigio(
+	int milliseconds)
+{
+	struct timespec timeout;
+	siginfo_t info;
+	sigset_t set;
+	int number;
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGIO);
+	timeout.tv_sec = milliseconds / 1000;
+	timeout.tv_nsec = (long)(milliseconds % 1000) * 1000 * 1000;
+	number = sigtimedwait(&set, &info, &timeout);
+	if (number == SIGIO)
+		return 1;
+	return 0;
+}
+
+/* Makes this process the owner of a descriptor and turns notification on; returns 0 or -1. */
+static int
+arm_async(
+	int descriptor)
+{
+	int on;
+
+	on = 1;
+	if (fcntl(descriptor, F_SETOWN, getpid()) != 0)
+		return -1;
+	if (ioctl(descriptor, FIOASYNC, &on) != 0)
+		return -1;
+	return 0;
+}
+
+/*
+ * Runs the common case of one descriptor that is read and one that is written:
+ * notification is on and the flag shows, a write tells the owner, and after
+ * notification is turned off a write does not.
+ */
+static void
+report_async(
+	const char *name,
+	int writer,
+	int reader)
+{
+	char detail[96];
+	int off;
+
+	if (arm_async(reader) != 0) {
+		snprintf(detail, sizeof(detail), "arm failed errno %d", errno);
+		report(name, 0, detail);
+		return;
+	}
+	if ((fcntl(reader, F_GETFL) & O_ASYNC) == 0) {
+		report(name, 0, "F_GETFL has no O_ASYNC");
+		return;
+	}
+
+	/* A write makes the reader readable: SIGIO must come. */
+	wait_sigio(0);
+	write(writer, "x", 1);
+	if (!wait_sigio(SIGIO_WAIT_MS)) {
+		report(name, 0, "no SIGIO after a write");
+		return;
+	}
+
+	/* With notification off, the next write must not tell. */
+	off = 0;
+	if (ioctl(reader, FIOASYNC, &off) != 0) {
+		report(name, 0, "FIOASYNC 0 failed");
+		return;
+	}
+	if ((fcntl(reader, F_GETFL) & O_ASYNC) != 0) {
+		report(name, 0, "O_ASYNC still shown after FIOASYNC 0");
+		return;
+	}
+	wait_sigio(0);
+	write(writer, "y", 1);
+	if (wait_sigio(SIGIO_QUIET_MS)) {
+		report(name, 0, "SIGIO after FIOASYNC 0");
+		return;
+	}
+	report(name, 1, "");
+}
+
+/* Runs the asynchronous notification cases. */
+static void
+run_async(void)
+{
+	sigset_t set;
+
+	/* SIGIO ends the program unless it is blocked; the cases take it with sigtimedwait. */
+	sigemptyset(&set);
+	sigaddset(&set, SIGIO);
+	sigprocmask(SIG_BLOCK, &set, NULL);
+
+	case_async_pipe();
+	case_async_unix_stream();
+	case_async_unix_datagram();
+	case_async_udp();
+	case_async_setfl();
+	case_async_refused();
+	case_async_open_flag();
+	case_async_inherited();
+}
+
+/* A pipe's read end tells its owner when the write end writes. */
+static void
+case_async_pipe(void)
+{
+	int fds[2];
+
+	if (pipe(fds) != 0) {
+		report("async-pipe", 0, "pipe failed");
+		return;
+	}
+	report_async("async-pipe", fds[1], fds[0]);
+	close(fds[0]);
+	close(fds[1]);
+}
+
+/* A local stream socket tells its owner when its peer writes. */
+static void
+case_async_unix_stream(void)
+{
+	int fds[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+		report("async-unix-stream", 0, "socketpair failed");
+		return;
+	}
+	report_async("async-unix-stream", fds[0], fds[1]);
+	close(fds[0]);
+	close(fds[1]);
+}
+
+/* A local datagram socket tells its owner when its peer sends. */
+static void
+case_async_unix_datagram(void)
+{
+	int fds[2];
+
+	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, fds) != 0) {
+		report("async-unix-dgram", 0, "socketpair failed");
+		return;
+	}
+	report_async("async-unix-dgram", fds[0], fds[1]);
+	close(fds[0]);
+	close(fds[1]);
+}
+
+/* A UDP socket tells its owner when a datagram arrives over loopback. */
+static void
+case_async_udp(void)
+{
+	struct sockaddr_in address;
+	socklen_t length;
+	int receiver;
+	int sender;
+
+	receiver = socket(AF_INET, SOCK_DGRAM, 0);
+	sender = socket(AF_INET, SOCK_DGRAM, 0);
+	if (receiver < 0 || sender < 0) {
+		report("async-udp", 0, "socket failed");
+		return;
+	}
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	length = sizeof(address);
+	if (bind(receiver, (struct sockaddr *)&address, sizeof(address)) != 0 ||
+	    getsockname(receiver, (struct sockaddr *)&address, &length) != 0 ||
+	    connect(sender, (struct sockaddr *)&address, sizeof(address)) != 0) {
+		report("async-udp", 0, "bind failed");
+		return;
+	}
+	report_async("async-udp", sender, receiver);
+	close(receiver);
+	close(sender);
+}
+
+/* F_SETFL with O_ASYNC turns notification on as FIOASYNC does. */
+static void
+case_async_setfl(void)
+{
+	int flags;
+	int fds[2];
+
+	if (pipe(fds) != 0) {
+		report("async-setfl", 0, "pipe failed");
+		return;
+	}
+	if (fcntl(fds[0], F_SETOWN, getpid()) != 0) {
+		report("async-setfl", 0, "F_SETOWN failed");
+		return;
+	}
+	flags = fcntl(fds[0], F_GETFL);
+	if (fcntl(fds[0], F_SETFL, flags | O_ASYNC) != 0) {
+		report("async-setfl", 0, "F_SETFL failed");
+		return;
+	}
+	if ((fcntl(fds[0], F_GETFL) & O_ASYNC) == 0) {
+		report("async-setfl", 0, "F_GETFL has no O_ASYNC");
+		return;
+	}
+	wait_sigio(0);
+	write(fds[1], "x", 1);
+	if (!wait_sigio(SIGIO_WAIT_MS)) {
+		report("async-setfl", 0, "no SIGIO after a write");
+		return;
+	}
+	report("async-setfl", 1, "");
+	close(fds[0]);
+	close(fds[1]);
+}
+
+/* A regular file cannot be followed: FIOASYNC says ENOTTY and the flag stays clear. */
+static void
+case_async_refused(void)
+{
+	char path[] = "/tmp/fioprobe.XXXXXX";
+	char detail[64];
+	int descriptor;
+	int on;
+
+	descriptor = mkstemp(path);
+	if (descriptor < 0) {
+		report("async-file-refused", 0, "mkstemp failed");
+		return;
+	}
+	unlink(path);
+	on = 1;
+	if (ioctl(descriptor, FIOASYNC, &on) == 0 || errno != ENOTTY) {
+		snprintf(detail, sizeof(detail), "expected ENOTTY got errno %d", errno);
+		report("async-file-refused", 0, detail);
+		close(descriptor);
+		return;
+	}
+	if ((fcntl(descriptor, F_GETFL) & O_ASYNC) != 0) {
+		report("async-file-refused", 0, "O_ASYNC shown for a regular file");
+		close(descriptor);
+		return;
+	}
+	report("async-file-refused", 1, "");
+	close(descriptor);
+}
+
+/* open ignores O_ASYNC: the flag is not shown afterwards. */
+static void
+case_async_open_flag(void)
+{
+	int descriptor;
+
+	descriptor = open("/dev/null", O_RDONLY | O_ASYNC);
+	if (descriptor < 0) {
+		report("async-open-flag", 0, "open with O_ASYNC failed");
+		return;
+	}
+	if ((fcntl(descriptor, F_GETFL) & O_ASYNC) != 0) {
+		report("async-open-flag", 0, "O_ASYNC shown after open");
+		close(descriptor);
+		return;
+	}
+	report("async-open-flag", 1, "");
+	close(descriptor);
+}
+
+/* A child that inherits the descriptor sees O_ASYNC, and its write tells the parent. */
+static void
+case_async_inherited(void)
+{
+	int fds[2];
+	int status;
+	pid_t child;
+
+	if (pipe(fds) != 0) {
+		report("async-inherited", 0, "pipe failed");
+		return;
+	}
+	if (arm_async(fds[0]) != 0) {
+		report("async-inherited", 0, "arm failed");
+		return;
+	}
+	wait_sigio(0);
+	child = fork();
+	if (child < 0) {
+		report("async-inherited", 0, "fork failed");
+		return;
+	}
+	if (child == 0) {
+		/* The child's copy shares the description, flag included. */
+		if ((fcntl(fds[0], F_GETFL) & O_ASYNC) == 0)
+			_exit(2);
+		write(fds[1], "z", 1);
+		_exit(0);
+	}
+	status = 0;
+	waitpid(child, &status, 0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		report("async-inherited", 0, "child did not see O_ASYNC");
+		return;
+	}
+	if (!wait_sigio(SIGIO_WAIT_MS)) {
+		report("async-inherited", 0, "no SIGIO after the child wrote");
+		return;
+	}
+	report("async-inherited", 1, "");
+	close(fds[0]);
+	close(fds[1]);
 }

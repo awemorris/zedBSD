@@ -31,12 +31,14 @@ static int socket_file_ioctl(struct file *file, unsigned long request, uintptr_t
 static int socket_file_close(struct file *file);
 static int socket_file_poll(struct file *file, short events, short *revents);
 static int socket_file_nread(struct socket *socket, uintptr_t argument);
+static const void *socket_file_async_key(struct file *file);
 
 static const struct file_ops socket_file_ops = {
 	.read = socket_file_read,
 	.write = socket_file_write,
 	.ioctl = socket_file_ioctl,
 	.poll = socket_file_poll,
+	.async_key = socket_file_async_key,
 	.close = socket_file_close,
 };
 
@@ -423,6 +425,30 @@ socket_file_nread(
 
 	/* Succeeded: the count was copied out. */
 	return 0;
+}
+
+/*
+ * Names the object an owner is told of the readiness of: the socket.
+ *
+ * A socket reports its changes to the pollers only once something has
+ * watched it, so asking for the key marks it watched, as a poll would.
+ */
+static const void *
+socket_file_async_key(
+	struct file *file)
+{
+	struct socket *socket;
+
+	/* A file without a socket cannot be followed. */
+	socket = socket_from_file(file);
+	if (socket == NULL)
+		return NULL;
+
+	/* Marks the socket watched so that its changes are told. */
+	socket_poll_watch(socket);
+
+	/* Reports the socket, which the poll and the wake-ups name. */
+	return socket;
 }
 
 /* Closes the socket when its file is closed. */
