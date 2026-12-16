@@ -737,6 +737,9 @@ test_typeof_parameter_operand(void)
 	/* An atomic type specifier passes the operand of its type name on (1 * 100 + 4 * 10 + 3). */
 	check_run(PARAM_PRELUDE "int f(int n, _Atomic(typeof((g(), (int (*)[n++])0))) p) { return c * 100 + n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 143);
 
+	/* A type name that is a typeof of a cast reads the size its cast filled: 3 ints. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\treturn (int)(sizeof(typeof(*(int (*)[n])0)) / 4);\n}\n", 3);
+
 	/* A typeof inside the type name of a typeof is evaluated once. */
 	check_run(PARAM_PRELUDE "int f(int n, typeof(typeof((g(), (int (*)[n++])0)) *) p) { return c * 100 + n * 10 + (int)(sizeof **p / 4); }\nint main(void) { int a[3]; int (*ap)[3] = &a; return f(3, &ap); }\n", 143);
 
