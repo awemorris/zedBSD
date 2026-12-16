@@ -624,6 +624,11 @@ See [the device interface](gpu-interface.md) for the general rules.
   leaves the framebuffer again. The i915 capture build says yes while no lease is
   held and the boot framebuffer lies in its aperture, as it never touches the
   firmware's display.
+  The i915 display of a Gen9 node (the boot framebuffer display, whose plane is flipped
+  while a lease runs) lights its built-in panel at the end of a lease if the panel is
+  dark (a sleep or a mode change that did not bring it back), before the plane goes back
+  to the firmware's surface; a panel that cannot be lit is logged and the device keeps
+  answering busy.
   The text console's own restart is
   needed too: the PC console and the framebuffer text console of arm64, riscv64
   and mac99 map the boot framebuffer again for it. The boot's splash
