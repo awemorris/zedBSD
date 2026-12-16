@@ -12,6 +12,7 @@
 #ifndef KERN_DRIVERS_PCI_XHCI_CONTROL_H
 #define KERN_DRIVERS_PCI_XHCI_CONTROL_H
 
+#include <drivers/pci/pci-xhci-retry.h>
 #include <drivers/usb/usb.h>
 
 #include <stdint.h>
@@ -33,9 +34,44 @@
 #define DRV_XHCI_PORTSC_CCS	0x00000001U
 #define DRV_XHCI_PORTSC_PED	0x00000002U
 #define DRV_XHCI_PORTSC_PR	0x00000010U
+#define DRV_XHCI_PORTSC_PP	0x00000200U
 #define DRV_XHCI_PORTSC_PLS_MASK	0x000001e0U
+#define DRV_XHCI_PORTSC_PLS_SHIFT	5U
+#define DRV_XHCI_PORTSC_LWS	0x00010000U
 #define DRV_XHCI_PORTSC_CSC	0x00020000U
+#define DRV_XHCI_PORTSC_WRC	0x00080000U
 #define DRV_XHCI_PORTSC_PRC	0x00200000U
+#define DRV_XHCI_PORTSC_WPR	0x80000000U
+
+/*
+ * The PORTSC bits a write may keep: the link state, the port power, the
+ * indicator control and the three wake enables.  Every other bit is
+ * read-only or acts when it is written as one (xHCI 1.2 section 5.4.8).
+ */
+#define DRV_XHCI_PORTSC_PRESERVE	0x0e00c3e0U
+
+/* The port speed id in PORTSC bits 13:10; 4 and above is SuperSpeed. */
+#define DRV_XHCI_PORTSC_SPEED_SHIFT	10U
+#define DRV_XHCI_PORTSC_SPEED_MASK	0x00003c00U
+#define DRV_XHCI_PORTSC_SPEED_SUPER	4U
+
+/*
+ * How long a link may take, in milliseconds.  A port enters U3 within 100
+ * ms (the controller waits for the link partner to accept it); a USB 3
+ * link has up to 500 ms to come back to U0 from U3 (the link partner may
+ * resend its wake signal after a delay when the first one is lost); a USB 2
+ * port signals Resume for 20 ms (USB 2.0 section 7.1.7.7) and then has 20
+ * ms to reach U0; and a USB 2 device needs 10 ms of recovery after its
+ * resume before the first transaction (TRSMRCY, USB 2.0 section 7.1.7.7).
+ */
+#define DRV_XHCI_U3_ENTRY_MS	100U
+#define DRV_XHCI_U3_EXIT_MS	500U
+#define DRV_XHCI_RESUME_SIGNAL_MS	20U
+#define DRV_XHCI_RESUME_EXIT_MS	20U
+#define DRV_XHCI_RESUME_RECOVERY_MS	10U
+
+/* The words of a command ring: its size in bytes and how big one TRB is. */
+#define DRV_XHCI_TRB_BYTES	16U
 
 enum drv_xhci_control_data {
 	DRV_XHCI_CONTROL_NO_DATA,
@@ -430,10 +466,338 @@ drv_xhci_port_reset_status(uint32_t portsc)
 		return DRV_XHCI_PORT_RESET_DISCONNECTED;
 	if ((portsc & DRV_XHCI_PORTSC_PR) != 0 ||
 	    (portsc & DRV_XHCI_PORTSC_PED) == 0 ||
-	    (portsc & DRV_XHCI_PORTSC_PRC) == 0 ||
+	    ((portsc & DRV_XHCI_PORTSC_PRC) == 0 &&
+	     (portsc & DRV_XHCI_PORTSC_WRC) == 0) ||
 	    (portsc & DRV_XHCI_PORTSC_PLS_MASK) != 0)
 		return DRV_XHCI_PORT_RESET_WAIT;
 	return DRV_XHCI_PORT_RESET_SUCCESS;
+}
+
+/*
+ * Builds the value that writes a PORTSC with a new link state and the link
+ * state write strobe.  The enable bit and every change bit are written as
+ * zero: a one there would disable the port or clear a change nobody has
+ * seen yet.  The port power, the indicator and the wake enables are kept.
+ */
+static inline uint32_t
+drv_xhci_port_link_value(uint32_t portsc, unsigned link)
+{
+	uint32_t value;
+
+	/* Keeps only what a write may keep, and clears the old link state. */
+	value = portsc & DRV_XHCI_PORTSC_PRESERVE;
+	value &= ~DRV_XHCI_PORTSC_PLS_MASK;
+
+	/* Writes the new link state with the strobe that makes it take effect. */
+	value |= ((uint32_t)link << DRV_XHCI_PORTSC_PLS_SHIFT) &
+	    DRV_XHCI_PORTSC_PLS_MASK;
+	value |= DRV_XHCI_PORTSC_LWS;
+	return value;
+}
+
+/*
+ * The place of a root port in its return from U3: nothing is running, the
+ * Resume signal of a USB 2 port is on, the link waits to become U0, or the
+ * port is decided (it came back, or it is lost).
+ */
+enum drv_xhci_port_resume_phase {
+	DRV_XHCI_RESUME_PHASE_IDLE,
+	DRV_XHCI_RESUME_PHASE_SIGNAL,
+	DRV_XHCI_RESUME_PHASE_EXIT,
+	DRV_XHCI_RESUME_PHASE_END
+};
+
+/* What the resume does next for one port. */
+enum drv_xhci_port_resume_step {
+	DRV_XHCI_RESUME_STEP_NONE,
+	DRV_XHCI_RESUME_STEP_WRITE_RESUME,
+	DRV_XHCI_RESUME_STEP_WRITE_U0,
+	DRV_XHCI_RESUME_STEP_DONE,
+	DRV_XHCI_RESUME_STEP_LOST
+};
+
+/*
+ * One root port's progress in its return from U3.  The caller keeps one
+ * for each port it woke; the decisions below read the port's register and
+ * the time and say what to write next.
+ */
+struct drv_xhci_port_resume {
+	uint8_t super;
+	uint8_t phase;
+	uint64_t deadline_ms;
+	uint64_t started_ms;
+};
+
+/*
+ * Tells whether a link state is one a port may be used in: U0 always, and
+ * U1 and U2 for a SuperSpeed port (they are low-power states the link
+ * leaves by itself when it has traffic).  A USB 2 port in U2 is not one.
+ */
+static inline int
+drv_xhci_link_usable(unsigned super, unsigned link)
+{
+	if (link == DRV_XHCI_LINK_U0)
+		return 1;
+	if (super && link == DRV_XHCI_LINK_U1)
+		return 1;
+	if (super && link == DRV_XHCI_LINK_U2)
+		return 1;
+	return 0;
+}
+
+/*
+ * Tells whether a PORTSC says the device on the port is not the one the
+ * sleep began with: the register is not there, the device is gone, or the
+ * connection changed (a device that came and went and came again).
+ */
+static inline int
+drv_xhci_port_resume_changed(uint32_t portsc)
+{
+	if (portsc == UINT32_MAX)
+		return 1;
+	if ((portsc & DRV_XHCI_PORTSC_CCS) == 0)
+		return 1;
+	if ((portsc & DRV_XHCI_PORTSC_CSC) != 0)
+		return 1;
+	return 0;
+}
+
+/*
+ * Starts a port's return from U3 and says what to write.
+ *
+ * A port the controller still shows as U0 is done.  A USB 3 port in U3 is
+ * told U0 and has 500 ms; one the device already began to wake is only
+ * waited for.  A USB 2 port in U3 gets the Resume signal, which lasts 20
+ * ms.  Any other state means the link was lost during the sleep.
+ */
+static inline enum drv_xhci_port_resume_step
+drv_xhci_port_resume_begin(struct drv_xhci_port_resume *state, unsigned super,
+	uint32_t portsc, uint64_t now_ms)
+{
+	unsigned link;
+
+	/* Starts the clock and remembers the speed class. */
+	state->super = super ? 1U : 0U;
+	state->started_ms = now_ms;
+	state->deadline_ms = now_ms;
+	state->phase = DRV_XHCI_RESUME_PHASE_IDLE;
+
+	/* A device that is not the one the sleep began with is lost. */
+	if (drv_xhci_port_resume_changed(portsc)) {
+		state->phase = DRV_XHCI_RESUME_PHASE_END;
+		return DRV_XHCI_RESUME_STEP_LOST;
+	}
+
+	/* A port that never left U0 needs nothing. */
+	link = (portsc & DRV_XHCI_PORTSC_PLS_MASK) >> DRV_XHCI_PORTSC_PLS_SHIFT;
+	if ((portsc & DRV_XHCI_PORTSC_PED) != 0 &&
+	    drv_xhci_link_usable(super, link)) {
+		state->phase = DRV_XHCI_RESUME_PHASE_END;
+		return DRV_XHCI_RESUME_STEP_DONE;
+	}
+
+	/* A USB 3 port in U3 is told U0 and waits for the link. */
+	if (super && link == DRV_XHCI_LINK_U3) {
+		state->phase = DRV_XHCI_RESUME_PHASE_EXIT;
+		state->deadline_ms = now_ms + DRV_XHCI_U3_EXIT_MS;
+		return DRV_XHCI_RESUME_STEP_WRITE_U0;
+	}
+
+	/* A USB 3 device that began to wake the link itself is only waited for. */
+	if (super && (link == DRV_XHCI_LINK_RESUME ||
+	    link == DRV_XHCI_LINK_RECOVERY)) {
+		state->phase = DRV_XHCI_RESUME_PHASE_EXIT;
+		state->deadline_ms = now_ms + DRV_XHCI_U3_EXIT_MS;
+		return DRV_XHCI_RESUME_STEP_NONE;
+	}
+
+	/* A USB 2 port in U3 signals Resume. */
+	if (!super && link == DRV_XHCI_LINK_U3) {
+		state->phase = DRV_XHCI_RESUME_PHASE_SIGNAL;
+		state->deadline_ms = now_ms + DRV_XHCI_RESUME_SIGNAL_MS;
+		return DRV_XHCI_RESUME_STEP_WRITE_RESUME;
+	}
+
+	/* A USB 2 device that is already signalling Resume is only waited for. */
+	if (!super && link == DRV_XHCI_LINK_RESUME) {
+		state->phase = DRV_XHCI_RESUME_PHASE_SIGNAL;
+		state->deadline_ms = now_ms + DRV_XHCI_RESUME_SIGNAL_MS;
+		return DRV_XHCI_RESUME_STEP_NONE;
+	}
+
+	/* The link is in no state the return can start from. */
+	state->phase = DRV_XHCI_RESUME_PHASE_END;
+	return DRV_XHCI_RESUME_STEP_LOST;
+}
+
+/*
+ * Follows a port's return from U3 and says what to write or what was
+ * decided.  A USB 2 port is told U0 when its Resume signal has lasted 20
+ * ms.  A port in U0 and enabled is back.  A link that falls to a state it
+ * does not come back from by itself, a device that goes away, and a
+ * deadline that passes, lose the port.
+ */
+static inline enum drv_xhci_port_resume_step
+drv_xhci_port_resume_poll(struct drv_xhci_port_resume *state, uint32_t portsc,
+	uint64_t now_ms)
+{
+	unsigned link;
+
+	/* A port that is already decided stays decided. */
+	if (state->phase == DRV_XHCI_RESUME_PHASE_IDLE ||
+	    state->phase == DRV_XHCI_RESUME_PHASE_END)
+		return DRV_XHCI_RESUME_STEP_NONE;
+
+	/* A device that is not the one the sleep began with is lost. */
+	if (drv_xhci_port_resume_changed(portsc)) {
+		state->phase = DRV_XHCI_RESUME_PHASE_END;
+		return DRV_XHCI_RESUME_STEP_LOST;
+	}
+
+	/* The Resume signal of a USB 2 port ends after its time, and U0 follows. */
+	if (state->phase == DRV_XHCI_RESUME_PHASE_SIGNAL) {
+		if (now_ms >= state->deadline_ms) {
+			state->phase = DRV_XHCI_RESUME_PHASE_EXIT;
+			state->deadline_ms = now_ms + DRV_XHCI_RESUME_EXIT_MS;
+			return DRV_XHCI_RESUME_STEP_WRITE_U0;
+		}
+		return DRV_XHCI_RESUME_STEP_NONE;
+	}
+
+	/* The link is usable: the port is back when it is enabled, lost when it is not. */
+	link = (portsc & DRV_XHCI_PORTSC_PLS_MASK) >> DRV_XHCI_PORTSC_PLS_SHIFT;
+	if (drv_xhci_link_usable(state->super, link)) {
+		state->phase = DRV_XHCI_RESUME_PHASE_END;
+		if ((portsc & DRV_XHCI_PORTSC_PED) != 0)
+			return DRV_XHCI_RESUME_STEP_DONE;
+		return DRV_XHCI_RESUME_STEP_LOST;
+	}
+
+	/* A link that fell to a state it does not leave by itself is lost. */
+	switch (link) {
+	case DRV_XHCI_LINK_DISABLED:
+	case DRV_XHCI_LINK_RXDETECT:
+	case DRV_XHCI_LINK_INACTIVE:
+	case DRV_XHCI_LINK_POLLING:
+	case DRV_XHCI_LINK_HOT_RESET:
+	case DRV_XHCI_LINK_COMPLIANCE:
+	case DRV_XHCI_LINK_TEST:
+		state->phase = DRV_XHCI_RESUME_PHASE_END;
+		return DRV_XHCI_RESUME_STEP_LOST;
+	default:
+		break;
+	}
+
+	/* A link that does not come back in time is lost. */
+	if (now_ms >= state->deadline_ms) {
+		state->phase = DRV_XHCI_RESUME_PHASE_END;
+		return DRV_XHCI_RESUME_STEP_LOST;
+	}
+
+	/* Still on the way. */
+	return DRV_XHCI_RESUME_STEP_NONE;
+}
+
+/* Which reset a port is given: the hot reset every port has, or the USB 3 warm reset. */
+enum drv_xhci_port_reset_kind {
+	DRV_XHCI_PORT_RESET_HOT,
+	DRV_XHCI_PORT_RESET_WARM
+};
+
+/*
+ * Chooses the reset for a port.  A USB 3 link that is Inactive or in
+ * Compliance does not answer a hot reset; only a warm reset trains it
+ * again.
+ */
+static inline enum drv_xhci_port_reset_kind
+drv_xhci_port_reset_kind(uint32_t portsc)
+{
+	unsigned link;
+
+	link = (portsc & DRV_XHCI_PORTSC_PLS_MASK) >> DRV_XHCI_PORTSC_PLS_SHIFT;
+	if (link == DRV_XHCI_LINK_INACTIVE)
+		return DRV_XHCI_PORT_RESET_WARM;
+	if (link == DRV_XHCI_LINK_COMPLIANCE)
+		return DRV_XHCI_PORT_RESET_WARM;
+	return DRV_XHCI_PORT_RESET_HOT;
+}
+
+/*
+ * Tells whether a hot reset that did not finish well is followed by one
+ * warm reset.  Only a SuperSpeed port has a warm reset, and only once for
+ * one reset request; the device must still be there and unchanged, since a
+ * port that lost its device has nothing to train.
+ */
+static inline int
+drv_xhci_port_reset_try_warm(unsigned super, unsigned warm_done,
+	uint32_t portsc)
+{
+	if (!super)
+		return 0;
+	if (warm_done)
+		return 0;
+	if (portsc == UINT32_MAX)
+		return 0;
+	if ((portsc & DRV_XHCI_PORTSC_CCS) == 0)
+		return 0;
+	if ((portsc & DRV_XHCI_PORTSC_CSC) != 0)
+		return 0;
+	return 1;
+}
+
+/*
+ * Builds the value that starts a warm reset: the port power is kept and
+ * the warm reset bit is the only action.
+ */
+static inline uint32_t
+drv_xhci_port_warm_reset_value(uint32_t portsc)
+{
+	return (portsc & DRV_XHCI_PORTSC_PP) | DRV_XHCI_PORTSC_PP |
+	    DRV_XHCI_PORTSC_WPR;
+}
+
+/*
+ * Builds the value to write into CRCR for the command ring at base with
+ * the next command at index.  The pointer is bits 63:6 of the register, so
+ * it must lie on 64 bytes; the next command is at a multiple of four TRBs
+ * (the ring starts at its top after a halt), and a value in between is
+ * rounded down to the 64 bytes under it, which is where the controller
+ * would read from anyway.  The low bit is the cycle state.
+ */
+static inline uint64_t
+drv_xhci_crcr_value(uint64_t base, unsigned index, unsigned cycle)
+{
+	uint64_t pointer;
+
+	/* Puts the pointer on 64 bytes. */
+	pointer = base + (uint64_t)index * DRV_XHCI_TRB_BYTES;
+	pointer &= ~(uint64_t)0x3fU;
+
+	/* The cycle state is the only other bit. */
+	return pointer | (uint64_t)(cycle & 1U);
+}
+
+/*
+ * Empties a command ring that the controller halted on: every TRB is
+ * zero, the next command goes to the top, and the cycle state is one.  A
+ * command the halt left behind with a valid cycle bit would otherwise run
+ * again after the restore.
+ */
+static inline void
+drv_xhci_command_ring_clear(void *memory, unsigned bytes, unsigned *enqueue,
+	unsigned *cycle)
+{
+	unsigned char *bytes_pointer;
+	unsigned offset;
+
+	/* Zeroes the whole ring. */
+	bytes_pointer = (unsigned char *)memory;
+	for (offset = 0; offset < bytes; offset++)
+		bytes_pointer[offset] = 0;
+
+	/* The next command goes to the top with the cycle state of a new ring. */
+	*enqueue = 0;
+	*cycle = 1;
 }
 
 /*
