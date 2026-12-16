@@ -1670,6 +1670,34 @@ nvrtx_disp_hotplug_name(
 }
 
 /*
+ * Decides what the display does when the GPU core asks for the console: a
+ * head that is the firmware's with its console kept, that no lease holds,
+ * that is not broken, that does not show the console now (a lease left a
+ * mode the console does not fit, or a frame) and whose first mode was not
+ * tried since the last lease ended is put back in the mode takeover set,
+ * with the console in it; anything else is answered as the head stands.
+ */
+enum nvrtx_disp_console_step
+nvrtx_disp_console_decide(
+	const struct nvrtx_disp_console_facts *facts)
+{
+	/* A lease or a broken display is left alone. */
+	if (facts->leased != 0 || facts->broken != 0)
+		return NVRTX_DISP_CONSOLE_ANSWER;
+
+	/* Only the firmware's head with its console has a first mode to go back to. */
+	if (facts->firmware == 0)
+		return NVRTX_DISP_CONSOLE_ANSWER;
+
+	/* The console is on the head already, or the first mode was tried. */
+	if (facts->shows_console != 0 || facts->tried != 0)
+		return NVRTX_DISP_CONSOLE_ANSWER;
+
+	/* Succeeded: the first mode comes back, once. */
+	return NVRTX_DISP_CONSOLE_FIRST_MODE;
+}
+
+/*
  * Places the console's copy on a surface: a snapshot that fits is shown
  * whole (the head enlarges it); a larger one is cut to the surface, its
  * left columns and its bottom rows, where the newest lines are.

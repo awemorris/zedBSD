@@ -762,6 +762,16 @@ struct nvrtx_display_state {
 	uint64_t lit_us;
 	struct nvrtx_disp_hotplug_state hotplug;
 	uint64_t topology;
+
+	/*
+	 * The GPU core's question for the console, when a lease left a mode the
+	 * console does not fit: console_wanted (atomic) asks the service to put
+	 * back the mode takeover set; console_tried (under the node's lock) says
+	 * the mode was asked for since the last lease ended, so it is asked for
+	 * once in each time without a lease.
+	 */
+	int console_wanted;
+	int console_tried;
 };
 
 /*
