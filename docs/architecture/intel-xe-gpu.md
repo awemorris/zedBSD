@@ -368,10 +368,24 @@ nonzero, finds `/dev/gpu0`.
     next to it is not allowed, so a commit that shows a picture is refused
     while it runs (a commit that hides one is not; the start logs once
     whether it ran, and a refusal logs once). Not checked: the memory's
-    bandwidth (the QGV points). The CD clock is read at every commit: a
-    plane whose pixel rate is beyond twice it is refused, so a picture
-    shrunk by much more than the clock's headroom is composed by the
-    program. The Lunar Lake laptop this was run on left the compressor off.
+    bandwidth (the QGV points). The CD clock is checked at every commit: a
+    plane needs a clock of half its pixel rate (two pixels a clock, rounded
+    up to the next row of the clock table). The driver can set the clock to
+    any row of the table, 153600 to 652800 kHz (the 38.4 MHz reference's
+    PLL ratio and a squash pattern, a step in two parts through a middle
+    row when both change; the PUnit is told with the power demand
+    registers, the memory bus clock ratio and the audio clock's time stamp
+    are written with it). A commit that needs more than the present clock
+    raises it, before the planes change, to the row the old and the new
+    planes both need at least; the clock goes back to the value the
+    firmware left when the plane is hidden, taken off or the display
+    stops, and is never lowered while a picture is shown. A picture
+    shrunk so far that it needs more than 652800 kHz is refused with
+    `ENOSPC` and composed by the program. When the clock the firmware left
+    is not a row of the table, or the PUnit has a power demand open at the
+    start, the driver does not change the clock (the start logs `changes
+    off`) and checks the planes against the present one. The Lunar Lake
+    laptop this was run on left the compressor off.
   - **An external output.** Lighting an external output (section 3.2) splits
     the display buffer and keeps pipe A's first plane alone in its half, so
     the planes the picture reads must be off first: the lighting marks the
@@ -405,12 +419,23 @@ nonzero, finds `/dev/gpu0`.
     (a failure hides the cursor); the cursor lock is also taken after the
     lease mutex, never before it. Nothing under the overlay's lock takes the
     lease mutex or the outputs' mutex.
+    The display gate, a mutex that no other lock is taken under, serializes the
+    AUX channel, the GMBUS and a CD clock change for an external output's mode; it is taken under the
+    overlay's lock and under the outputs' and the backlight's mutexes.
   - **Checked.** A kernel with the plane built in, on a Lunar Lake laptop,
     started with the plane ready, kept the desktop at 60 frames a second
     with no underrun, and played a hardware-decoded video in the browser
-    with no dropped frame; the decoder's pictures were not yet shown on the
-    plane in that run, so the plane's pictures, the arrangements and the
-    external output's hand-over are not yet checked on the hardware.
+    with no dropped frame. The start logged the CD clock as 360000 kHz with
+    changes on, up to 652800 kHz. A 720p picture shrunk to 1024 by 576 raised
+    the clock to 556800 kHz (the planes needed 554400) and a 1080p picture
+    shrunk to 1440 by 810 raised it to 652800 kHz (630333 needed); hiding
+    the picture lowered it to 360000 kHz each time; a 1080p picture shrunk
+    to 1024 by 576 needed more than the highest row and was refused. No
+    underrun, power demand failure or failed crawl was logged in
+    these runs. Not yet checked on the hardware: an external
+    monitor plugged and unplugged with the clock raised, a picture resized
+    by the window or entering and leaving full screen, and the
+    brightness keys while a picture is shrunk.
 - **Presentation outside the open's admission (display 20 and the copies).**
   The panel's present, wait, cursor, commit and overlay requests run without
   the open's admission (the display is `DRV_GPU_DISPLAY_UNGATED`). The panel's
@@ -493,8 +518,9 @@ lease holder's first frame.
   DisplayPort that is the lanes and rate both ends take (8b/10b up to HBR3,
   SST). For TMDS it is up to 165 MHz for DVI and up to 600 MHz for HDMI,
   scrambled above 340 MHz for a sink with SCDC. The pixel clock is limited
-  to twice the present CD clock, which is never raised, and the plane to
-  5120 by 4320. On a C10 PHY, only the clocks in its PLL tables are listed.
+  to twice the CD clock the firmware left (an external output's mode never
+  raises the clock; only the overlay does, for a while, and never below the
+  firmware's value), and the plane to 5120 by 4320. On a C10 PHY, only the clocks in its PLL tables are listed.
   `GPU_DISPLAY_EDID` returns the EDID the probe read for the output's
   generation.
 - **Leases.** An external output has a lease of its own, apart from the
@@ -555,7 +581,7 @@ lease holder's first frame.
   and the device's stop turn the output dark. pipe A keeps its half of the
   display buffer, and the bus is not joined again.
 - **Not supported.** DisplayPort UHBR (128b/132b), MST, DSC and FEC; HDMI
-  FRL; audio; HDCP; the Thunderbolt DisplayPort tunnel; a CD clock change;
+  FRL; audio; HDCP; the Thunderbolt DisplayPort tunnel; a CD clock change for an external output's mode;
   a second external output lit at the same time; external outputs across
   S0ix.
 
