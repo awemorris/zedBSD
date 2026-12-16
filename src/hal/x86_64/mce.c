@@ -33,6 +33,16 @@
 
 static uint32_t cpuid_edx(void);
 static void print_u64(const char *name, uint64_t value);
+static void wait_for_error_cpu(void);
+
+/*
+ * How long a CPU with no error in its own banks waits before it stops the
+ * machine: at most this many TSC ticks (some 0.3 to 1 second at 1 to 4 GHz)
+ * and at most this many tries, whichever ends first, so a TSC that does not
+ * tick (a hypervisor's) cannot make the wait endless.
+ */
+#define MCE_WAIT_TSC_TICKS  0x40000000ULL
+#define MCE_WAIT_TRIES      0x4000000U
 
 /*
  * Reads CPUID.1:EDX, which needs no per-CPU state and so is safe in a
@@ -58,6 +68,40 @@ cpuid_edx(
 
 	/* Reports the feature bits. */
 	return edx;
+}
+
+/*
+ * Waits a bounded time so that a CPU that holds the error can take the stop.
+ *
+ * A machine check broadcast to every CPU makes each of them report.  The
+ * first CPU into HAL_FATAL owns the stop and parks the others, so a CPU
+ * whose own banks are empty would otherwise be able to stop the machine
+ * before the CPU that holds the error has printed it.  The CPU that holds the
+ * error never waits; it takes the stop, and its NMI ends this wait of the
+ * others.  When no CPU holds an error (a machine check that left nothing in
+ * the banks), the wait just ends.
+ */
+static void
+wait_for_error_cpu(void)
+{
+	uint64_t start;
+	uint64_t now;
+	uint32_t low;
+	uint32_t high;
+	uint32_t tries;
+
+	/* Reads the TSC, which needs no per-CPU state. */
+	__asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+	start = ((uint64_t)high << 32) | low;
+
+	/* Spins until the time or the number of tries is up. */
+	for (tries = 0; tries < MCE_WAIT_TRIES; tries++) {
+		__asm__ volatile("pause" : : : "memory");
+		__asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+		now = ((uint64_t)high << 32) | low;
+		if (now - start >= MCE_WAIT_TSC_TICKS)
+			break;
+	}
 }
 
 /*
@@ -228,6 +272,10 @@ amd64_mce_handle(
 			hal_printf("amd64 MCE: no bank of this CPU holds an error\n");
 	}
 	pcat_cons_output_end(output_token);
+
+	/* Lets a CPU that holds an error stop the machine before one that does not. */
+	if (printed == 0)
+		wait_for_error_cpu();
 
 	/* Stops: the kernel's policy decides whether the machine then resets. */
 	HAL_FATAL("amd64 machine check");
