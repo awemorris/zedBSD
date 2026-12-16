@@ -75,6 +75,8 @@ mutate M12 's/\t\/\* A status without VAL holds no error. \*\/\n\tif \(\(status 
 mutate M13 's/\(edx & X86_MCE_CPUID_MCA\)/(edx \& X86_MCE_CPUID_MCE)/'
 # M14: the MCE bit is taken for the MCA one.
 mutate M14 's/\(edx & X86_MCE_CPUID_MCE\)/(edx \& X86_MCE_CPUID_MCA)/'
+# M15: CR4.MCE is set for a CPU with MCE but without MCA.
+mutate M15 's/\tif \(!x86_mce_cpuid_has_mca\(edx\)\)\n\t\treturn cr4;\n//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

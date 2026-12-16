@@ -146,6 +146,10 @@ x86_mce_cr4(
 	if (!x86_mce_cpuid_has_mce(edx))
 		return cr4;
 
+	/* Leaves a CPU without the architecture alone: its one pin is often miswired. */
+	if (!x86_mce_cpuid_has_mca(edx))
+		return cr4;
+
 	/* Makes a machine check an exception. */
 	return cr4 | X86_CR4_MCE;
 }

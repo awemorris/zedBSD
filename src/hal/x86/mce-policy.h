@@ -115,8 +115,14 @@ int x86_mce_status_has_misc(uint64_t status);
 int x86_mce_status_uncorrected(uint64_t status);
 
 /*
- * Returns cr4 with CR4.MCE set when the CPU implements it (edx is CPUID.1:EDX)
- * and cr4 unchanged otherwise.
+ * Returns cr4 with CR4.MCE set when the CPU implements both the machine-check
+ * exception and the machine-check architecture (edx is CPUID.1:EDX), and cr4
+ * unchanged otherwise.
+ *
+ * A CPU with the exception but without the architecture (a Pentium, a K6)
+ * reports a bus-check pin that boards often wire wrongly, so a machine check
+ * enabled there can stop a machine that has always run.  It is left as it
+ * is.  This is the i386 rule; the amd64 HAL builds CR4 in amd64_cr4_compose().
  */
 uint64_t x86_mce_cr4(uint64_t cr4, uint32_t edx);
 

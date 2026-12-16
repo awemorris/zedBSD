@@ -15,9 +15,13 @@
  * HAL_FATAL, which hands the stop to the kernel (the screen and log, then the
  * panic.action policy, by default a reboot).
  *
- * CR4.MCE is what makes it an exception at all (BUG-890): with the bit clear,
+ * CR4.MCE is what makes it an exception at all: with the bit clear,
  * an uncorrectable machine check shuts the CPU down and the machine resets
- * with nothing left behind.  The registers are never cleared here.
+ * with nothing left behind.  The HAL sets the bit only on a CPU that has the
+ * machine-check architecture too (CPUID.1:EDX bit 14): a Pentium or a K6 has
+ * the exception alone, on a pin that boards often wire wrongly, and is left
+ * with the bit clear as it was.  So the Pentium branch of the handler below
+ * is not reached today.  The bank registers are never cleared here.
  *
  * i386 has no system-call entry that runs on the user's stack, so the
  * machine check needs no stack of its own.
@@ -93,7 +97,8 @@ print_u64(
 }
 
 /*
- * Sets CR4.MCE on the current CPU when it has the exception.
+ * Sets CR4.MCE on the current CPU when it has the exception and the
+ * architecture.
  */
 void
 i386_mce_init_cpu(void)
@@ -101,9 +106,9 @@ i386_mce_init_cpu(void)
 	uint32_t cr4;
 	uint32_t edx;
 
-	/* Leaves a CPU without the exception alone. */
+	/* Leaves a CPU without the exception or without the architecture alone. */
 	edx = cpuid_edx();
-	if (!x86_mce_cpuid_has_mce(edx))
+	if (!x86_mce_cpuid_has_mce(edx) || !x86_mce_cpuid_has_mca(edx))
 		return;
 
 	/* Reads CR4, adds the machine-check bit and writes it back. */
@@ -222,7 +227,12 @@ i386_mce_handle(
 		if (printed == 0)
 			hal_printf("i386 MCE: no bank of this CPU holds an error\n");
 	} else if (x86_mce_cpuid_has_mce(edx)) {
-		/* The Pentium's two registers hold the address and the type of the cycle. */
+		/*
+		 * The Pentium's two registers hold the address and the type of the
+		 * cycle.  Not reached while the HAL leaves CR4.MCE clear on a
+		 * Pentium (see the head of this file); reading the type may clear
+		 * its check bit.
+		 */
 		hal_printf("i386 MCE: P5");
 		print_u64("addr", read_msr(X86_MSR_P5_MC_ADDR));
 		print_u64("type", read_msr(X86_MSR_P5_MC_TYPE));

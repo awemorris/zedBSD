@@ -16,9 +16,11 @@
 
 /*
  * Makes a machine check an exception on the current CPU (sets CR4.MCE) when
- * the CPU has it.  A 386, an early 486 or a CPU whose CPUID lacks the
- * feature is left alone: CR4 does not exist on the first two, and setting
- * the bit without the feature is a #GP.  Without CR4.MCE a machine check
+ * the CPU has both the exception and the architecture (CPUID.1:EDX bits 7
+ * and 14).  A 386, an early 486 or a CPU whose CPUID lacks the feature is
+ * left alone: CR4 does not exist on the first two, and setting the bit
+ * without the feature is a #GP.  A Pentium or a K6, which has the exception
+ * alone, is left alone too: its one bus-check pin is often wired wrongly.  Without CR4.MCE a machine check
  * shuts the CPU down and resets the machine with nothing left behind
  * (BUG-890).  Called with the interrupt table loaded.
  */

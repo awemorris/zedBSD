@@ -193,13 +193,21 @@ test_cr4(void)
 	/* The bit is bit 6. */
 	expect(X86_CR4_MCE == 0x40U, "CR4.MCE is bit 6");
 
-	/* A CPU with MCE gets the bit and loses nothing. */
-	expect(x86_mce_cr4(0, 0x80U) == 0x40U, "MCE set from zero");
-	expect(x86_mce_cr4(0x20U, 0x80U) == 0x60U, "other bits kept");
-	expect(x86_mce_cr4(0x40U, 0x80U) == 0x40U, "already set stays set");
+	/* A CPU with MCE and MCA gets the bit and loses nothing. */
+	expect(x86_mce_cr4(0, 0x4080U) == 0x40U, "MCE set from zero");
+	expect(x86_mce_cr4(0x20U, 0x4080U) == 0x60U, "other bits kept");
+	expect(x86_mce_cr4(0x40U, 0x4080U) == 0x40U, "already set stays set");
 
 	/* A CPU without MCE is left alone (the bit would be a #GP). */
 	expect(x86_mce_cr4(0, 0) == 0, "no MCE, no bit");
 	expect(x86_mce_cr4(0x20U, ~(0x80U)) == 0x20U, "no MCE leaves CR4 as it was");
 	expect(x86_mce_cr4(0x40U, 0) == 0x40U, "no MCE does not clear the bit either");
+
+	/* A CPU with MCE but without MCA (a Pentium, a K6) is left alone too. */
+	expect(x86_mce_cr4(0, 0x80U) == 0, "MCE without MCA leaves CR4 as it was");
+	expect(x86_mce_cr4(0x20U, 0x80U) == 0x20U, "MCE without MCA keeps the other bits only");
+	expect(x86_mce_cr4(0, ~(0x4000U)) == 0, "all features but MCA leave CR4 as it was");
+
+	/* MCA without MCE cannot set the bit either (it would be a #GP). */
+	expect(x86_mce_cr4(0, 0x4000U) == 0, "MCA without MCE leaves CR4 as it was");
 }

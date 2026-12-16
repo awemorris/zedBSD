@@ -153,7 +153,9 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   a report about the machine and not an exception of the code it interrupted, so a
   process never receives a signal for it and no fault callback of the kernel sees it.
   It is enabled by CR4.MCE, which the HAL sets on every CPU when CPUID reports the
-  feature (CPUID.1:EDX bit 7; the amd64 allow-list of CR4 bits includes it only on
+  feature (CPUID.1:EDX bit 7; on i386 the machine-check architecture, bit 14, is needed
+  too, so that a Pentium or a K6, whose one bus-check pin boards often wire wrongly, runs
+  as it always has; the amd64 allow-list of CR4 bits includes it only on
   that condition, and a firmware's own setting is not trusted). With the bit clear
   an uncorrectable machine check shuts the CPU down and the machine resets without
   leaving anything on the screen or in the log. On x86_64 the machine check has
@@ -162,8 +164,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   pointer is still the user's; the i386 HAL runs the same code on the kernel stack,
   as it has no such window. The path prints the faulting `cs:rip`, `MCG_STATUS`, and
   every bank whose `MCi_STATUS` has VAL set (with `MCi_ADDR` and `MCi_MISC` when the
-  status says they hold something; a Pentium without the architecture prints its two
-  registers), and then stops through the HAL's fatal path, so the stop is handed to
+  status says they hold something), and then stops through the HAL's fatal path, so the stop is handed to
   `kernel_fatal_handler()` and follows `panic.action` (by default a reboot after the
   countdown), on the screen and in the log like any other fatal stop. It always
   stops, and never tries to continue: the registers are not cleared, so the record
