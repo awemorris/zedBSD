@@ -34,6 +34,9 @@ struct run_case {
 	int status;
 };
 
+/* A counter, a log of the sizes in the order they are evaluated, and a function that logs its argument and gives 3. */
+#define PARAM_PRELUDE "int c;\nint lg;\nint g(void)\n{\n\treturn ++c;\n}\nint r(int v)\n{\n\tlg = lg * 10 + v;\n\treturn 3;\n}\n"
+
 /*
  * The targets every program runs on: the three that matter.
  */
@@ -685,6 +688,89 @@ test_vla_parameter_run(void)
 }
 
 /*
+ * Checks that the size of the array a parameter was declared as is evaluated on entry, though the adjustment to a pointer took it away.
+ *
+ * Values referenced: [C99] 6.9.1p10 (the size expressions of a variably
+ * modified parameter are evaluated on entry), 6.7.5.3p7 (an array
+ * parameter is adjusted to a pointer), [C11] 6.7.6p3 (the type is variably
+ * modified by the declarator as written).  Within one declarator the order
+ * is not said; the outer size comes first here, as for a local array.  The
+ * sizes of a prototype that is not a definition are not evaluated.
+ */
+static void
+test_vla_parameter_dropped_length(void)
+{
+	static const struct run_case cases[] = {
+		/* The size of the declared array is evaluated once: n is 4 afterwards. */
+		{"int f(int n, int a[n++]) { return n; }\nint main(void) { return f(3, 0); }\n", 4},
+		/* The outer size is evaluated before the size of the adjusted type (1, 2). */
+		{PARAM_PRELUDE "int f(int a[r(1)][r(2)]) { return lg; }\nint main(void) { return f(0); }\n", 12},
+		/* The qualifier and static inside the brackets do not change that. */
+		{"int f(int n, int a[static n++]) { return n; }\nint main(void) { int b[8]; return f(3, b); }\n", 4},
+		{"int f(int n, int a[const n++]) { return n; }\nint main(void) { return f(3, 0); }\n", 4},
+		/* Parameters go in order (1, 2). */
+		{PARAM_PRELUDE "int f(int a[r(1)], int b[r(2)]) { return lg; }\nint main(void) { return f(0, 0); }\n", 12},
+		/* A call in the size is made once (1). */
+		{PARAM_PRELUDE "int f(int a[g()]) { return c; }\nint main(void) { return f(0); }\n", 1},
+		/* Each call to the function evaluates the size again (2). */
+		{PARAM_PRELUDE "int f(int a[g()]) { return c; }\nint main(void) { f(0); return f(0); }\n", 2},
+		/* The outer size of one parameter, the adjusted size of it, then the next parameter's (1, 2, 3). */
+		{PARAM_PRELUDE "int f(int n, int a[r(1)][r(2)], int (*b)[r(3)]) { return lg; }\nint main(void) { return f(3, 0, 0); }\n", 123},
+		/* The size of the declared array may use the parameters before it, and the parameters after it use the evaluated value (4 * 10 + 4). */
+		{"int f(int n, int a[n++], int (*b)[n]) { return n * 10 + (int)(sizeof *b / 4); }\nint main(void) { return f(3, 0, 0); }\n", 44},
+		/* The sizes of a prototype that is not a definition are not evaluated: n stays 3. */
+		{"int main(void) { int n = 3; void h(int [n++]); return n; }\n", 3},
+		/* The parameters of the type of a pointer to a function are not those of this function (0). */
+		{PARAM_PRELUDE "int f(int n, int (*h)(int a[r(1)])) { return lg; }\nint main(void) { return f(3, 0); }\n", 0},
+		/* A parameter with a pointer type has no size to evaluate (3). */
+		{"int f(int n, int *a) { return n; }\nint main(void) { return f(3, 0); }\n", 3},
+		/* An old-style definition evaluates the sizes of the declared arrays in the order of the declarations (1, 2). */
+		{PARAM_PRELUDE "int f(n, p, q) int n; int q[r(1)]; int p[r(2)]; { return lg; }\nint main(void) { return f(3, (int *)0, (int *)0); }\n", 12},
+		/* The size of a declared array of an old-style definition is evaluated once: n is 4 afterwards. */
+		{"int f(p, n) int n; int p[n++]; { return n; }\nint main(void) { return f((int *)0, 3); }\n", 4},
+		/* A typeof of an expression has the sizes its operand made: they are not evaluated again, and the call is made once (1 * 10 + 4). */
+		{PARAM_PRELUDE "int f(int n, __typeof__(*(g(), (int (*)[n++])0)) a) { return c * 10 + n; }\nint main(void) { return f(3, 0); }\n", 14},
+		/* A typeof of a type name has a size of its own: n is 4 afterwards. */
+		{"int f(int n, __typeof__(int[n++]) a) { return n; }\nint main(void) { return f(3, 0); }\n", 4},
+	};
+
+	run_cases(cases, (unsigned)(sizeof(cases) / sizeof(cases[0])));
+}
+
+/*
+ * Checks that the sizes of an old-style definition's parameters are evaluated in the order of their declarations.
+ *
+ * Values referenced: [C99] 6.9.1p10 (the sizes are evaluated on entry),
+ * 6.2.1p7 (the scope of a parameter begins after its declarator, so a size
+ * can only use the parameters declared before it).  The order of the
+ * identifier list is not the order of the declarations: the sizes follow
+ * the declarations, and every parameter is stored before any size is
+ * evaluated.
+ */
+static void
+test_vla_old_style_entry_order(void)
+{
+	static const struct run_case cases[] = {
+		/* A size that takes the size of a parameter declared before it (1, 2, and the row is 3 ints). */
+		{PARAM_PRELUDE "int f(p, q) int (*q)[r(1)]; int (*p)[(int)(sizeof *q / 4) + r(2) - 3]; { return lg == 12 && sizeof *p == 12 ? 12 : 1; }\nint main(void) { return f((void *)0, (void *)0); }\n", 12},
+		/* The declarations are in the other order from the list (1, 2). */
+		{PARAM_PRELUDE "int f(p, q) int (*q)[r(1)]; int (*p)[r(2)]; { return lg; }\nint main(void) { return f((void *)0, (void *)0); }\n", 12},
+		/* A size that uses a parameter later in the list but declared before it: 3 ints. */
+		{"int f(p, n) int n; int (*p)[n]; { return (int)(sizeof *p / 4); }\nint main(void) { return f((void *)0, 3); }\n", 3},
+		/* Two declarators of one declaration go in order (1, 2). */
+		{PARAM_PRELUDE "int f(p, q) int (*q)[r(1)], (*p)[r(2)]; { return lg; }\nint main(void) { return f((void *)0, (void *)0); }\n", 12},
+		/* The size of one parameter changes n for the next: n is 4 for p (4 * 10 + 4). */
+		{"int f(p, q, n) int n; int (*q)[n++]; int (*p)[n]; { return n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f((void *)0, (void *)0, 3); }\n", 44},
+		/* The operand of a typeof goes with its parameter (1, 2). */
+		{PARAM_PRELUDE "int f(n, p, q) int n; __typeof__((r(1), (int (*)[n])0)) q, (*p)[r(2)]; { return lg; }\nint main(void) { return f(3, (void *)0, (void *)0); }\n", 12},
+		/* A prototype keeps the order of the parameters (1, 2, 3). */
+		{PARAM_PRELUDE "int f(int (*a)[r(1)], int (*b)[r(2)], int (*d)[r(3)]) { return lg; }\nint main(void) { return f(0, 0, 0); }\n", 123},
+	};
+
+	run_cases(cases, (unsigned)(sizeof(cases) / sizeof(cases[0])));
+}
+
+/*
  * Checks that a block that runs again and again gives its array back each time.
  *
  * Values referenced: [C99] 6.2.4p5 (the lifetime of the array ends when its
@@ -970,6 +1056,8 @@ main(void)
 	test_vla_typeof_reads_size();
 	test_vla_two_dimensions_run();
 	test_vla_parameter_run();
+	test_vla_parameter_dropped_length();
+	test_vla_old_style_entry_order();
 	test_vla_loop_restores_stack();
 	test_vla_break_continue_restore();
 	test_vla_goto_out_restores();

@@ -3582,7 +3582,45 @@ gen_parameter_typeof(
 	return 0;
 }
 
-/* Copies the parameters into slots at the entry of a function. */
+/*
+ * Evaluates the size expression of the array a parameter was declared as, when the adjustment to a pointer took one away, and keeps nothing of its value.
+ *
+ * Procedure referenced: [C99] 6.9.1p10 and [C23] 6.9.2p11 (the size
+ * expressions of each variably modified parameter are evaluated on entry),
+ * [C11] 6.7.6p3 (the type is variably modified by the declarator, before the
+ * parameter is adjusted).
+ */
+static int
+gen_parameter_dropped_length(
+	struct fe_irgen *gen,
+	unsigned index)
+{
+	const struct fe_function *function;
+	struct fe_value discarded;
+	int status;
+
+	function = gen->function;
+	if (function->param_dropped_lengths == NULL || function->param_dropped_lengths[index] == NULL)
+		return 0;
+
+	status = fe_irgen_expr(gen, function->param_dropped_lengths[index], &discarded);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the size expression is evaluated. */
+	return 0;
+}
+
+/*
+ * Copies the parameters into slots at the entry of a function, then evaluates what their types say.
+ *
+ * Procedure referenced: [C99] 6.9.1p10 (the size expressions of the
+ * parameters are evaluated on entry, the order is not said), 6.2.1p7 (the
+ * scope of a parameter begins after its declarator, so only a size that
+ * comes after the parameter it uses can be evaluated).  All the parameters
+ * are stored first, and the sizes follow in the order of declaration, which
+ * is the order of the parameters except for an old-style definition.
+ */
 static int
 gen_function_entry(
 	struct fe_irgen *gen)
@@ -3604,6 +3642,7 @@ gen_function_entry(
 	int is_variable;
 	int status;
 	unsigned index;
+	unsigned order;
 	unsigned align;
 	uint32_t number;
 	uint32_t slot;
@@ -3613,7 +3652,7 @@ gen_function_entry(
 	if (info == NULL)
 		return 0;
 
-	/* Each parameter the function takes, in order. */
+	/* Each parameter the function takes is stored, in order. */
 	for (index = 0;
 	     index < info->param_count;
 	     index++) {
@@ -3639,28 +3678,9 @@ gen_function_entry(
 		param = ir_param_at(gen->func, number);
 		param->ext = ext_of(gen->ctx, parameter_type);
 
-		/*
-		 * A parameter with no name still takes its place in the argument
-		 * list, and the sizes in its type are taken on entry as for any
-		 * other parameter.
-		 *
-		 * Procedure referenced: [C23] 6.9.2p11 (the size expressions of
-		 * each variably modified parameter are evaluated on entry).
-		 */
-		if (object == NULL) {
-			status = gen_parameter_typeof(gen, index);
-			if (status != 0)
-				return -1;
-
-			is_variable = fe_type_is_variably_modified(parameter_type);
-			if (is_variable != 0) {
-				status = gen_vla_evaluate(gen, parameter_type, NULL, 0);
-				if (status != 0)
-					return -1;
-			}
-
+		/* A parameter with no name still takes its place in the argument list; its sizes are taken below with the others. */
+		if (object == NULL)
 			continue;
-		}
 
 		/* A parameter of an old-style definition arrives promoted and is made the declared type. */
 		object_type = object->type;
@@ -3675,19 +3695,40 @@ gen_function_entry(
 		object_ir = fe_type_ir(gen->ctx, object_type);
 		set_address(&target, address, object_ir, 0, align, is_volatile);
 		emit_store(gen, &target, target.type, converted);
+	}
 
-		/*
-		 * The operand of a typeof in the specifiers is evaluated before the
-		 * sizes of the declarator, whether or not the adjusted type is
-		 * variably modified.
-		 *
-		 * Procedure referenced: [C23] 6.9.2p11, 6.7.3.6p4.
-		 */
+	/*
+	 * The sizes are taken one parameter at a time.  The operand of a typeof
+	 * in the specifiers comes first, whether or not the adjusted type is
+	 * variably modified, then the size of the array the parameter was
+	 * declared as, then the sizes in the adjusted type.
+	 *
+	 * Procedure referenced: [C23] 6.9.2p11, 6.7.3.6p4, [C99] 6.9.1p10.
+	 */
+	for (order = 0;
+	     order < info->param_count;
+	     order++) {
+		index = order;
+		if (function->param_entry_order != NULL)
+			index = function->param_entry_order[order];
+
+		object = NULL;
+		if (index < function->param_count)
+			object = function->params[index];
+
 		status = gen_parameter_typeof(gen, index);
 		if (status != 0)
 			return -1;
 
-		/* The sizes in a parameter's type are taken when the function is entered, in parameter order (C99 6.9.1p10). */
+		status = gen_parameter_dropped_length(gen, index);
+		if (status != 0)
+			return -1;
+
+		/* A named parameter has the declared type; one with no name only the type a caller passes. */
+		object_type = info->params[index].type;
+		if (object != NULL)
+			object_type = object->type;
+
 		is_variable = fe_type_is_variably_modified(object_type);
 		if (is_variable != 0) {
 			status = gen_vla_evaluate(gen, object_type, object, 0);

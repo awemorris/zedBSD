@@ -114,6 +114,8 @@ struct fe_derive {
 	struct fe_func_info *func;	/* FUNCTION */
 	struct fe_symbol **param_symbols;	/* FUNCTION in a definition: the parameter objects */
 	struct fe_expr **param_typeof_exprs;	/* FUNCTION in a definition: the typeof operand of each parameter's specifiers (NULL for none), same index as param_symbols */
+	struct fe_expr **param_dropped_lengths;	/* FUNCTION in a definition: the size expression of the array each parameter was declared as, which the adjustment to a pointer took away (NULL for none), same index as param_symbols */
+	unsigned *param_entry_order;	/* FUNCTION in an old-style definition: the parameters' indexes in the order of their declarations, each once; NULL for the order of the indexes */
 	const char **identifiers;	/* FUNCTION with an identifier list (old style) */
 	struct zc_loc *identifier_locs;
 	unsigned identifier_count;
@@ -237,6 +239,7 @@ static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe
 static const struct fe_type *declarator_derive(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
 static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_derive *derive, const struct fe_type *base);
 static const struct fe_type *adjust_parameter_type(struct fe_ctx *ctx, const struct fe_type *type);
+static struct fe_expr *dropped_vla_length(const struct fe_type *declared);
 static struct fe_derive *declarator_last_derive(const struct fe_declarator *declarator);
 static struct fe_derive *declarator_function(const struct fe_declarator *declarator);
 static void check_alignas(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, enum fe_symbol_kind kind, enum fe_storage storage, const struct zc_loc *loc, const char *name);
@@ -3230,6 +3233,7 @@ parse_parameter_list(
 	struct zc_vec params;
 	struct zc_vec symbols;
 	struct zc_vec typeofs;
+	struct zc_vec lengths;
 	struct fe_func_info *info;
 	struct fe_declspec spec;
 	struct fe_declarator *declarator;
@@ -3237,11 +3241,13 @@ parse_parameter_list(
 	struct fe_param *param_slot;
 	struct fe_symbol **symbol_slot;
 	struct fe_expr **typeof_slot;
+	struct fe_expr **length_slot;
 	struct fe_symbol *symbol;
 	struct fe_attrs param_attrs;
 	struct fe_attr_seq leading;
 	const struct fe_type *base;
 	const struct fe_type *type;
+	const struct fe_type *declared;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	struct zc_loc star_loc;
@@ -3304,6 +3310,7 @@ parse_parameter_list(
 	zc_vec_init(&params, sizeof(struct fe_param));
 	zc_vec_init(&symbols, sizeof(struct fe_symbol *));
 	zc_vec_init(&typeofs, sizeof(struct fe_expr *));
+	zc_vec_init(&lengths, sizeof(struct fe_expr *));
 	failed = 0;
 	for (;;) {
 		/* A trailing ellipsis makes the function variadic. */
@@ -3369,6 +3376,7 @@ parse_parameter_list(
 		}
 
 		type = declarator_type(ctx, declarator, base);
+		declared = type;
 		type = adjust_parameter_type(ctx, type);
 		type = apply_parameter_forms(ctx, declarator, type);
 		loc = declarator->loc;
@@ -3433,6 +3441,10 @@ parse_parameter_list(
 		typeof_slot = zc_vec_push(&typeofs);
 		*typeof_slot = spec.typeof_expr;
 
+		/* The size of the array the parameter was declared as is kept too, since the adjusted type no longer has it. */
+		length_slot = zc_vec_push(&lengths);
+		*length_slot = dropped_vla_length(declared);
+
 		/* A comma goes on to the next parameter, the closing parenthesis ends the list. */
 		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
 		if (is_comma != 0) {
@@ -3459,11 +3471,14 @@ parse_parameter_list(
 		memcpy(derive->param_symbols, symbols.items, (size_t)count * sizeof(struct fe_symbol *));
 		derive->param_typeof_exprs = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_expr *), 8);
 		memcpy(derive->param_typeof_exprs, typeofs.items, (size_t)count * sizeof(struct fe_expr *));
+		derive->param_dropped_lengths = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_expr *), 8);
+		memcpy(derive->param_dropped_lengths, lengths.items, (size_t)count * sizeof(struct fe_expr *));
 	}
 
 	zc_vec_free(&params);
 	zc_vec_free(&symbols);
 	zc_vec_free(&typeofs);
+	zc_vec_free(&lengths);
 
 	/* Reports whether the list was damaged. */
 	if (failed != 0)
@@ -3797,6 +3812,31 @@ apply_derive(
 
 	/* Succeeded: the function type. */
 	return type;
+}
+
+/*
+ * Returns the size expression of the array a parameter was declared as, or NULL.
+ *
+ * Procedure referenced: [C99] 6.9.1p10 (the size expressions of a variably
+ * modified parameter are evaluated on entry), 6.7.5.3p7 (the parameter
+ * declared as an array is adjusted to a pointer, and the array type is gone
+ * with its size).  declared is the type before the adjustment.  The size
+ * of a node that a declaration owns, or that a typeof took from another
+ * expression, is evaluated by that declaration or expression instead.
+ */
+static struct fe_expr *
+dropped_vla_length(
+	const struct fe_type *declared)
+{
+	/* Only a variable length array written by this declarator has a size expression to evaluate. */
+	if (declared->kind != FE_TY_ARRAY || declared->is_vla == 0)
+		return NULL;
+
+	if (declared->vla_length == NULL || declared->vla_owner != NULL || declared->vla_borrowed != 0)
+		return NULL;
+
+	/* Succeeded: the size expression the adjustment took away. */
+	return declared->vla_length;
 }
 
 /* Array/function to pointer. */
@@ -5127,16 +5167,20 @@ parse_old_style_declarations(
 	struct fe_declarator *declarator;
 	struct fe_symbol **symbols;
 	struct fe_expr **typeofs;
+	struct fe_expr **lengths;
+	unsigned *order;
 	struct fe_symbol *symbol;
 	struct fe_func_info *info;
 	struct fe_param *params;
 	const struct fe_type *base;
 	const struct fe_type *type;
+	const struct fe_type *declared;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned count;
 	unsigned index;
 	unsigned found;
+	unsigned placed;
 	int same;
 	int is_brace;
 	int is_semicolon;
@@ -5149,6 +5193,9 @@ parse_old_style_declarations(
 	count = derive->identifier_count;
 	symbols = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_symbol *), 8);
 	typeofs = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_expr *), 8);
+	lengths = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_expr *), 8);
+	order = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(unsigned), 4);
+	placed = 0;
 	failed = 0;
 
 	/* The declarations are read in a scope of their own, like the parameters of a prototype. */
@@ -5194,6 +5241,7 @@ parse_old_style_declarations(
 
 			loc = declarator->loc;
 			type = declarator_type(ctx, declarator, base);
+			declared = type;
 			type = adjust_parameter_type(ctx, type);
 
 			/* The name has to be in the identifier list, once. */
@@ -5218,6 +5266,11 @@ parse_old_style_declarations(
 				symbol->is_param = 1;
 				symbol->defined = 1;
 				symbols[found] = symbol;
+
+				/* The sizes are evaluated on entry in the order of the declarations, the only order in which each can use the parameters declared before it (C99 6.2.1p7). */
+				order[placed] = found;
+				placed++;
+				lengths[found] = dropped_vla_length(declared);
 
 				/* The first parameter a declaration names keeps the operand of the typeof in its specifiers, which is evaluated on entry once. */
 				if (spec.typeof_expr != NULL) {
@@ -5278,6 +5331,8 @@ parse_old_style_declarations(
 		symbol->is_param = 1;
 		symbol->defined = 1;
 		symbols[index] = symbol;
+		order[placed] = index;
+		placed++;
 	}
 
 	fe_scope_pop(ctx);
@@ -5300,6 +5355,8 @@ parse_old_style_declarations(
 	derive->func = info;
 	derive->param_symbols = symbols;
 	derive->param_typeof_exprs = typeofs;
+	derive->param_dropped_lengths = lengths;
+	derive->param_entry_order = order;
 
 	/* Reports whether the declarations were damaged. */
 	if (failed != 0)
@@ -6342,6 +6399,8 @@ function_new(
 	function->type = type;
 	function->params = derive->param_symbols;
 	function->param_typeof_exprs = derive->param_typeof_exprs;
+	function->param_dropped_lengths = derive->param_dropped_lengths;
+	function->param_entry_order = derive->param_entry_order;
 	function->param_count = derive->func->param_count;
 
 	/* The tables the body parser fills as it meets labels and switch statements. */
