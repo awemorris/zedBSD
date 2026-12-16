@@ -789,6 +789,7 @@ test_combine_integers(void)
 		{ "2f lor 0 0", &zc_target_x86_64, &d_i32s, OM_OP_LOR, { { 0 } }, { { 0 } }, { { 0 } } },
 		{ "2f lor 0 7", &zc_target_x86_64, &d_i32s, OM_OP_LOR, { { 0 } }, { { 7 } }, { { 1 } } },
 		{ "2f lor 3 0", &zc_target_x86_64, &d_i32s, OM_OP_LOR, { { 3 } }, { { 0 } }, { { 1 } } },
+		{ "2f lor 3 5", &zc_target_x86_64, &d_i32s, OM_OP_LOR, { { 3 } }, { { 5 } }, { { 1 } } },
 		/* .eqv. is true when both are true or both false, .neqv. when they differ. */
 		{ "2g eqv 0 0", &zc_target_x86_64, &d_i32s, OM_OP_EQV, { { 0 } }, { { 0 } }, { { 1 } } },
 		{ "2g eqv 2 0", &zc_target_x86_64, &d_i32s, OM_OP_EQV, { { 2 } }, { { 0 } }, { { 0 } } },
@@ -871,6 +872,7 @@ test_combine_bool(void)
 		{ "3d or", &zc_target_x86_64, &d_bool, OM_OP_OR, { { 0 } }, { { 1 } }, { { 1 } } },
 		{ "3d land", &zc_target_x86_64, &d_bool, OM_OP_LAND, { { 1 } }, { { 1 } }, { { 1 } } },
 		{ "3d lor", &zc_target_x86_64, &d_bool, OM_OP_LOR, { { 0 } }, { { 0 } }, { { 0 } } },
+		{ "3d lor 1 1", &zc_target_x86_64, &d_bool, OM_OP_LOR, { { 1 } }, { { 1 } }, { { 1 } } },
 		{ "3d eqv", &zc_target_x86_64, &d_bool, OM_OP_EQV, { { 1 } }, { { 1 } }, { { 1 } } },
 		{ "3d neqv", &zc_target_x86_64, &d_bool, OM_OP_NEQV, { { 1 } }, { { 1 } }, { { 0 } } },
 		{ "3d eqv 0 1", &zc_target_x86_64, &d_bool, OM_OP_EQV, { { 0 } }, { { 1 } }, { { 0 } } },
@@ -905,6 +907,9 @@ test_combine_float(void)
 		/* A comparison with NaN is false, so a NaN in the private copy does not replace the original. */
 		{ "4e max nan", &zc_target_x86_64, &d_f64, OM_OP_MAX, { { 0x3ff8000000000000 } }, { { 0x7ff8000000000000 } }, { { 0x3ff8000000000000 } } },
 		{ "4e min nan", &zc_target_x86_64, &d_f64, OM_OP_MIN, { { 0x3ff8000000000000 } }, { { 0x7ff8000000000000 } }, { { 0x3ff8000000000000 } } },
+		/* The comparison is strict: +0.0 and -0.0 are equal, so the original +0.0 stays (omp_in > omp_out is false). */
+		{ "4e max zeros", &zc_target_x86_64, &d_f64, OM_OP_MAX, { { 0 } }, { { 0x8000000000000000 } }, { { 0 } } },
+		{ "4e min zeros", &zc_target_x86_64, &d_f64, OM_OP_MIN, { { 0 } }, { { 0x8000000000000000 } }, { { 0 } } },
 		/* && compares each with 0.0 (NaN != 0 is true) and gives 1.0 or 0.0. */
 		{ "4f land 0 2", &zc_target_x86_64, &d_f64, OM_OP_LAND, { { 0 } }, { { 0x4000000000000000 } }, { { 0 } } },
 		{ "4f land 1.5 2", &zc_target_x86_64, &d_f64, OM_OP_LAND, { { 0x3ff8000000000000 } }, { { 0x4000000000000000 } }, { { 0x3ff0000000000000 } } },
@@ -914,6 +919,7 @@ test_combine_float(void)
 		{ "4g lor 0 0", &zc_target_x86_64, &d_f64, OM_OP_LOR, { { 0 } }, { { 0 } }, { { 0 } } },
 		{ "4g lor 0 -3", &zc_target_x86_64, &d_f64, OM_OP_LOR, { { 0 } }, { { 0xc008000000000000 } }, { { 0x3ff0000000000000 } } },
 		{ "4g lor 2 0", &zc_target_x86_64, &d_f64, OM_OP_LOR, { { 0x4000000000000000 } }, { { 0 } }, { { 0x3ff0000000000000 } } },
+		{ "4g lor 2 3", &zc_target_x86_64, &d_f64, OM_OP_LOR, { { 0x4000000000000000 } }, { { 0x4008000000000000 } }, { { 0x3ff0000000000000 } } },
 		/* binary32: 1.5f is 0x3fc00000, 2.25f is 0x40100000, 3.75f is 0x40700000, 2.0f is 0x40000000, 3.0f is 0x40400000. */
 		{ "4h f32 add", &zc_target_x86_64, &d_f32, OM_OP_ADD, { { 0x3fc00000 } }, { { 0x40100000 } }, { { 0x40700000 } } },
 		{ "4h f32 mul", &zc_target_x86_64, &d_f32, OM_OP_MUL, { { 0x3fc00000 } }, { { 0x40000000 } }, { { 0x40400000 } } },
