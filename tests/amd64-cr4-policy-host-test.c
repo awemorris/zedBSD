@@ -42,6 +42,7 @@ static void test_required_and_keep(void);
 static void test_other_bits_dropped(void);
 static void test_osxsave_requested(void);
 static void test_mce_added(void);
+static void test_fsgsbase_never(void);
 
 /* How many checks failed. */
 static int failures;
@@ -60,6 +61,7 @@ main(
 	test_other_bits_dropped();
 	test_osxsave_requested();
 	test_mce_added();
+	test_fsgsbase_never();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -309,4 +311,58 @@ test_mce_added(void)
 	expect(bad_set == 0, "MCE set for every random input");
 	expect(bad_other == 0, "request adds MCE and nothing else");
 	expect(bad_keep == 0, "no request leaves CR4 alone for every random input");
+}
+
+/*
+ * CR4.FSGSBASE is never set: the entry paths take a negative GS base for the
+ * kernel's, which only holds while a user program cannot write its own GS
+ * base with WRGSBASE.
+ */
+static void
+test_fsgsbase_never(void)
+{
+	uint64_t state;
+	uint64_t input;
+	uint64_t out;
+	int bad_compose;
+	int bad_mce;
+	int index;
+
+	/* Checks that the bit under test is CR4 bit 16. */
+	expect(CR4_FSGSBASE == ((uint64_t)1U << 16), "FSGSBASE is CR4 bit 16");
+
+	/* Drops the firmware's bit, on its own and with every other bit. */
+	out = amd64_cr4_compose(CR4_FSGSBASE, 0);
+	expect((out & CR4_FSGSBASE) == 0U, "compose drops the firmware's FSGSBASE");
+	out = amd64_cr4_compose(~(uint64_t)0, 0);
+	expect((out & CR4_FSGSBASE) == 0U, "compose drops FSGSBASE from all-ones");
+	out = amd64_cr4_compose(~(uint64_t)0, 1);
+	expect((out & CR4_FSGSBASE) == 0U, "compose drops FSGSBASE with OSXSAVE requested");
+
+	/* Does not let the machine-check step add it either. */
+	out = amd64_cr4_with_mce(amd64_cr4_compose(~(uint64_t)0, 1), 1);
+	expect((out & CR4_FSGSBASE) == 0U, "the final CR4 has no FSGSBASE");
+
+	/* Checks 10000 pseudo-random inputs through both steps. */
+	state = 0x8f1bbcdc6a09e667ULL;
+	bad_compose = 0;
+	bad_mce = 0;
+	for (index = 0;
+	     index < 10000;
+	     index++) {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		input = state | CR4_FSGSBASE;
+		if ((amd64_cr4_compose(input, 0) & CR4_FSGSBASE) != 0U ||
+		    (amd64_cr4_compose(input, 1) & CR4_FSGSBASE) != 0U)
+			bad_compose++;
+		if ((amd64_cr4_with_mce(amd64_cr4_compose(input, 1), 1) &
+		    CR4_FSGSBASE) != 0U)
+			bad_mce++;
+	}
+
+	/* Reports whether any random input left the bit set. */
+	expect(bad_compose == 0, "compose clears FSGSBASE for every random input");
+	expect(bad_mce == 0, "the final CR4 clears FSGSBASE for every random input");
 }

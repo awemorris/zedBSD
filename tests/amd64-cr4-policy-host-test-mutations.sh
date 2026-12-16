@@ -57,6 +57,12 @@ mutate M3 's/#define CR4_LONG_MODE_KEEP \(AMD64_CR4_PAE \| AMD64_CR4_LA57\)/#def
 mutate M4 's/return current \| AMD64_CR4_MCE;/return AMD64_CR4_MCE;/'
 # M5: OSXSAVE is carried through the compose step.
 mutate M5 's/#define CR4_LONG_MODE_KEEP \(AMD64_CR4_PAE \| AMD64_CR4_LA57\)/#define CR4_LONG_MODE_KEEP (AMD64_CR4_PAE | AMD64_CR4_LA57 | AMD64_CR4_OSXSAVE)/'
+# M6: the compose step carries the firmware's FSGSBASE bit through.
+mutate M6 's/#define CR4_LONG_MODE_KEEP \(AMD64_CR4_PAE \| AMD64_CR4_LA57\)/#define CR4_LONG_MODE_KEEP (AMD64_CR4_PAE | AMD64_CR4_LA57 | ((uint64_t)1 << 16))/'
+# M7: the machine-check step also turns FSGSBASE on.
+mutate M7 's/return current \| AMD64_CR4_MCE;/return current | AMD64_CR4_MCE | ((uint64_t)1 << 16);/'
+# M8: the compose step requires FSGSBASE, as a kernel that uses WRGSBASE would.
+mutate M8 's/#define CR4_KERNEL_REQUIRED \(AMD64_CR4_OSFXSR \| AMD64_CR4_OSXMMEXCPT\)/#define CR4_KERNEL_REQUIRED (AMD64_CR4_OSFXSR | AMD64_CR4_OSXMMEXCPT | ((uint64_t)1 << 16))/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

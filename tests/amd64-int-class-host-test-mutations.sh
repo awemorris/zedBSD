@@ -6,7 +6,8 @@
 # Each mutation changes one thing in a copy of src/hal/x86_64/int-class.c;
 # the test must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a
 # last line with the count; exits 1 if any mutation survived or did not
-# apply or did not build.
+# apply or did not build.  The directories under WORKDIR are reused, never
+# removed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -21,7 +22,6 @@ mutate() {
 	id=$1
 	expr=$2
 	n=$((n + 1))
-	rm -rf "${WORK:?}/$id"
 	mkdir -p "$WORK/$id/src/hal/x86_64" "$WORK/$id/tests"
 	for f in int-class.h defs.h irq.h bsp-pcat/acpi.h; do
 		mkdir -p "$WORK/$id/src/hal/x86_64/$(dirname "$f")"
@@ -84,6 +84,20 @@ mutate M15 's/if \(vector == AMD64_VECTOR_ERROR\)\n\t\treturn AMD64_INT_CLASS_ER
 mutate M16 's/if \(vector == AMD64_INT_VECTOR_MCE\)\n\t\treturn AMD64_INT_CLASS_MCE;\n//'
 # M17: the machine check runs the user-return work from ring 3.
 mutate M17 's/if \(class == AMD64_INT_CLASS_IRQ\)\n\t\treturn 1;/if (class == AMD64_INT_CLASS_IRQ || class == AMD64_INT_CLASS_MCE)\n\t\treturn 1;/'
+# M18: an entry from ring 0 swaps GS too.
+mutate M18 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) == SELECTOR_RING_USER;/return 1;/'
+# M19: only bit 0 of the privilege level decides the swap.
+mutate M19 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) == SELECTOR_RING_USER;/return (cs \& 1U) == 1U;/'
+# M20: an entry from ring 3 does not swap GS.
+mutate M20 's/return \(cs & SELECTOR_PRIVILEGE_MASK\) == SELECTOR_RING_USER;/return 0;/'
+# M21: every GS base is the user's.
+mutate M21 's/return \(int64_t\)gs_base < 0;/return 0;/'
+# M22: a zero GS base is taken for the kernel's.
+mutate M22 's/return \(int64_t\)gs_base < 0;/return (int64_t)gs_base <= 0;/'
+# M23: the sign is read the wrong way round.
+mutate M23 's/return \(int64_t\)gs_base < 0;/return (int64_t)gs_base > 0;/'
+# M24: only the top of the address space counts as the kernel's.
+mutate M24 's/return \(int64_t\)gs_base < 0;/return gs_base >= AMD64_IMAGE_BASE + 0x100000000ULL;/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

@@ -46,6 +46,8 @@ static void test_local_apic_vectors(void);
 static void test_syscall(void);
 static void test_undefined(void);
 static void test_returns_to_user(void);
+static void test_entry_swaps_gs(void);
+static void test_gs_base_is_kernel(void);
 
 /* How many checks failed. */
 static int failures;
@@ -67,6 +69,8 @@ main(
 	test_syscall();
 	test_undefined();
 	test_returns_to_user();
+	test_entry_swaps_gs();
+	test_gs_base_is_kernel();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -292,4 +296,51 @@ test_returns_to_user(void)
 	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_FAULT, CS_USER) == 0, "fault is not an asynchronous return");
 	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_SYSCALL, CS_USER) == 0, "syscall is not an asynchronous return");
 	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_UNDEFINED, CS_USER) == 0, "undefined is not an asynchronous return");
+}
+
+/*
+ * An ordinary entry exchanges the GS base exactly when it came from ring 3.
+ */
+static void
+test_entry_swaps_gs(void)
+{
+	uint64_t cs;
+
+	/* The user code segment (the descriptor and the RPL 3 forms) swaps. */
+	expect(amd64_entry_swaps_gs(CS_USER) == 1, "an entry from ring 3 swaps GS");
+	expect(amd64_entry_swaps_gs(0x1bU) == 1, "the user data selector's RPL swaps GS");
+	expect(amd64_entry_swaps_gs(0x03U) == 1, "any selector with RPL 3 swaps GS");
+
+	/* The kernel code segment does not. */
+	expect(amd64_entry_swaps_gs(CS_KERNEL) == 0, "an entry from ring 0 does not swap GS");
+	expect(amd64_entry_swaps_gs(0x10U) == 0, "the kernel data selector does not swap GS");
+
+	/* Only the two low bits decide: RPL 1 and 2 are not ring 3. */
+	expect(amd64_entry_swaps_gs(0x09U) == 0, "RPL 1 does not swap GS");
+	expect(amd64_entry_swaps_gs(0x0aU) == 0, "RPL 2 does not swap GS");
+
+	/* The bits above the privilege level do not matter. */
+	cs = 0xffffffffffff0000ULL;
+	expect(amd64_entry_swaps_gs(cs | 3U) == 1, "high bits do not stop a swap");
+	expect(amd64_entry_swaps_gs(cs) == 0, "high bits do not cause a swap");
+}
+
+/*
+ * A GS base is the kernel's exactly when its sign bit is set.
+ */
+static void
+test_gs_base_is_kernel(void)
+{
+	/* The per-CPU states are in the kernel image, in the upper half. */
+	expect(amd64_gs_base_is_kernel(AMD64_IMAGE_BASE) == 1, "the image base is a kernel GS base");
+	expect(amd64_gs_base_is_kernel(AMD64_IMAGE_BASE + 0x123456U) == 1, "an address in the image is a kernel GS base");
+	expect(amd64_gs_base_is_kernel(AMD64_DIRECT_BASE) == 1, "the direct map is the upper half too");
+	expect(amd64_gs_base_is_kernel(~(uint64_t)0) == 1, "the highest address is a kernel GS base");
+	expect(amd64_gs_base_is_kernel(0x8000000000000000ULL) == 1, "the lowest upper-half value is a kernel GS base");
+
+	/* What a user program can load is zero, or anything in the lower half. */
+	expect(amd64_gs_base_is_kernel(0) == 0, "zero is the user's GS base");
+	expect(amd64_gs_base_is_kernel(0x10U) == 0, "a small address is the user's");
+	expect(amd64_gs_base_is_kernel(0x00007fffffffffffULL) == 0, "the top of the user half is the user's");
+	expect(amd64_gs_base_is_kernel(0x7fffffffffffffffULL) == 0, "the highest positive value is the user's");
 }

@@ -1,0 +1,109 @@
+#!/bin/sh
+# Mutation check of tests/amd64-gs-entry-static-check.sh.
+#
+#   sh tests/amd64-gs-entry-static-check-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of the sources the check reads;
+# the check must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a
+# last line with the count; exits 1 if any mutation survived or did not
+# apply.  The directories under WORKDIR are reused, never removed.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/amd64-gs-entry-static-mut}
+mkdir -p "$WORK"
+survived=0
+n=0
+
+FILES="src/hal/x86_64/trap.S src/hal/x86_64/dispatch.S src/hal/x86_64/int.c
+src/hal/x86_64/defs.h src/hal/x86_64/percpu.c src/hal/x86_64/task.c"
+
+# mutate ID FILE PERL-EXPRESSION: applies the expression to FILE in a copy of the tree and runs the check.
+mutate() {
+	id=$1
+	file=$2
+	expr=$3
+	n=$((n + 1))
+	for f in $FILES; do
+		mkdir -p "$WORK/$id/$(dirname "$f")"
+		cp "$ROOT/$f" "$WORK/$id/$f"
+	done
+	perl -0pi -e "$expr" "$WORK/$id/$file"
+	if cmp -s "$ROOT/$file" "$WORK/$id/$file"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	if sh "$ROOT/tests/amd64-gs-entry-static-check.sh" "$WORK/$id" >"$WORK/$id/run.log" 2>&1; then
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+	else
+		echo "$id: KILLED ($(grep -c '^FAIL: ' "$WORK/$id/run.log") checks failed)"
+	fi
+}
+
+T=src/hal/x86_64/trap.S
+D=src/hal/x86_64/dispatch.S
+# M1: the common exit does not exchange the base for ring 3.
+mutate M1 $T 's/3:\tswapgs\n//'
+# M2: the SYSRETQ is not preceded by an exchange.
+mutate M2 $T 's/\tswapgs\n(\.global amd64_user_return_sysretq)/$1/'
+# M3: the first user task entry does not exchange.
+mutate M3 $D 's/\tcli\n\tswapgs\n(\.global amd64_user_task_iretq)/$1/'
+# M4: the user frame entry does not exchange.
+mutate M4 $D 's/\tswapgs\n(\.global amd64_user_frame_iretq)/$1/'
+# M5: the SYSCALL entry does not begin with an exchange.
+mutate M5 $T 's/amd64_syscall_fast_entry:\n\tswapgs\n/amd64_syscall_fast_entry:\n/'
+# M6: the SYSCALL entry exchanges after its first GS-relative access.
+mutate M6 $T 's/\tswapgs\n(\tmovq %rsp, %gs:AMD64_PERCPU_SYSCALL_SCRATCH\n)/$1\tswapgs\n/'
+# M7: the SYSCALL entry joins before the code segment test.
+mutate M7 $T 's/jmp amd64_common_interrupt_kgs/jmp amd64_common_interrupt/'
+# M8: the ordinary entry exchanges for every entry.
+mutate M8 $T 's/\ttestb \$3, 24\(%rsp\)\n\tjz 1f\n//'
+# M9: the ordinary entry does not fence.
+mutate M9 $T 's/1:\tlfence\n\n\/\*\n \* The join/1:\n\n\/*\n * The join/'
+# M10: the NMI gate uses the ordinary entry.
+mutate M10 $T 's/ISR_PARANOID_NOERR 2\n/ISR_NOERR 2\n/'
+# M11: the machine check gate uses the ordinary entry.
+mutate M11 $T 's/ISR_PARANOID_NOERR 18\n/ISR_NOERR 18\n/'
+# M12: the double fault gate uses the ordinary entry.
+mutate M12 $T 's/ISR_PARANOID_ERR 8\n/ISR_ERR   8\n/'
+# M13: the debug gate uses the ordinary entry.
+mutate M13 $T 's/ISR_PARANOID_NOERR 1\n/ISR_NOERR 1\n/'
+# M14: the paranoid entry never exchanges.
+mutate M14 $T 's/\tjs 1f\n\tswapgs\n/\tjs 1f\n/'
+# M15: the paranoid entry reads the sign the wrong way round.
+mutate M15 $T 's/\tjs 1f\n/\tjns 1f\n/'
+# M16: the paranoid exit does not exchange back.
+mutate M16 $T 's/\taddq \$16, %rsp\n\tswapgs\n(\.global amd64_paranoid_user_iretq)/\taddq \$16, %rsp\n$1/'
+# M17: the paranoid exit always exchanges back.
+mutate M17 $T 's/\ttestl %r12d, %r12d\n\tjnz 2f\n/\tjmp 2f\n/'
+# M18: the common exit leaves interrupts on.
+mutate M18 $T 's/ \*\/\n\tcli\n\n\t\/\* A system call/ *\/\n\n\t\/* A system call/'
+# M19: the entry does not compare with the dispatch file IRETQ.
+mutate M19 $T 's/\tleaq amd64_user_task_iretq\(%rip\), %rdx\n\tcmpq %rdx, %rax\n\tje \.Luser_return_fault\n//'
+# M20: the common exit has no label on its IRETQ.
+mutate M20 $T 's/\.global amd64_user_return_iretq\namd64_user_return_iretq:\n//'
+# M21: the double fault gate loses its stack.
+mutate M21 src/hal/x86_64/int.c 's/\tidt\[8\]\.ist = 1;\n//'
+# M22: the base the exchange brings in is left as firmware had it.
+mutate M22 src/hal/x86_64/percpu.c 's/\tasm_write_msr\(AMD64_MSR_KERNEL_GS_BASE, 0\);\n//'
+# M23: the MSR number is wrong.
+mutate M23 src/hal/x86_64/defs.h 's/0xc0000102U/0xc0000101U/'
+# M24: a signal handler is not checked.
+mutate M24 src/hal/x86_64/task.c 's/\t    !amd64_user_address_valid\(stack_pointer\)\)/\t    0)/'
+# M25: the kernel uses WRGSBASE.
+mutate M25 src/hal/x86_64/task.c 's/(\tif \(!amd64_user_address_valid\(handler\) \|\|)/\t__asm__ volatile("wrgsbase %rax");\n$1/'
+# M26: the SYSRETQ path does not turn interrupts off.
+mutate M26 $T 's/\tcli\n\tmovq 40\(%rsp\), %rsp\n/\tmovq 40(%rsp), %rsp\n/'
+# M27: the fault on a return to ring 3 does not exchange back.
+mutate M27 $T 's/\.Luser_return_fault:\n\tswapgs\n/.Luser_return_fault:\n/'
+# M28: the kernel's iretq of the common exit is taken for every frame.
+mutate M28 $T 's/\ttestb \$3, 8\(%rsp\)\n\tjnz 3f\n\tiretq\n3:\tswapgs\n/\tiretq\n/'
+# M29: the user task entry does not turn interrupts off before the exchange.
+mutate M29 $D 's/\tcli\n\tswapgs\n(\.global amd64_user_task_iretq)/\tswapgs\n$1/'
+# M30: a machine check gate is dropped from the paranoid macro (it enters the ordinary entry).
+mutate M30 $T 's/(\.macro ISR_PARANOID_NOERR n\n\.Lfault\\n:\n\tpushq \$0\n\tpushq \$\\n\n\tjmp )amd64_paranoid_interrupt/$1amd64_common_interrupt/'
+
+echo "mutations: $n, not killed: $survived"
+test "$survived" -eq 0

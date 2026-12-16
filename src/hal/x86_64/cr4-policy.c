@@ -33,6 +33,10 @@
  * kernel uses, so that the firmware's leftover bits on the boot CPU (for
  * example OSXSAVE, FSGSBASE, SMEP) never differ from an application CPU.
  * OSXSAVE is set when osxsave is nonzero and never taken from current.
+ *
+ * FSGSBASE must stay out: it lets ring 3 write its own GS base with WRGSBASE,
+ * and the entry paths take a GS base with the sign bit set for the kernel's
+ * (amd64_gs_base_is_kernel), which a user program must not be able to make.
  */
 uint64_t
 amd64_cr4_compose(
