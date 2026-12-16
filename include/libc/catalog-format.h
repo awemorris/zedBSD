@@ -6,9 +6,26 @@
  */
 
 /*
- * XXX:
- *  - Describe what this is for.
- *  - If it is not used, just remove.
+ * The file format of a compiled message catalog (the file gencat writes and
+ * catopen reads).
+ *
+ * All numbers are 32-bit and big-endian.  A file is:
+ *
+ *   header (28 bytes):
+ *     0   magic "ZMCAT01" and a NUL (8 bytes)
+ *     8   version (KERN_CATALOG_VERSION)
+ *     12  size of the header (KERN_CATALOG_HEADER_SIZE)
+ *     16  number of messages
+ *     20  offset of the entry table
+ *     24  offset of the string area
+ *   entry table: 16 bytes for each message, sorted by set number and then
+ *   by message number, without repeats:
+ *     0   set number (1 or more)
+ *     4   message number (1 or more)
+ *     8   offset of the text, from the start of the file
+ *     12  length of the text in bytes
+ *   string area: each text, followed by a NUL that the length does not
+ *   count.
  */
 
 #ifndef LIBC_KERN_CATALOG_FORMAT_H

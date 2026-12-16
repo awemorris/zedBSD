@@ -6,16 +6,16 @@
  */
 
 /*
- * zedBSD's EGL 1.5 (WS068 p002, plan/ws068/design.md): displays, configs,
- * window surfaces, OpenGL ES contexts and the calling thread's current
- * context, over Vulkan (vulkan.c).
+ * zedBSD's EGL 1.5: displays, configs, window surfaces, pbuffer surfaces,
+ * OpenGL ES contexts and the calling thread's current context, over
+ * Vulkan (vulkan.c).
  *
  * A display is on Wayland (eglGetPlatformDisplay with
  * EGL_PLATFORM_WAYLAND_KHR, or eglGetDisplay with a wl_display), or drives
  * the screen directly (EGL_DEFAULT_DISPLAY: the first display's native mode
  * through VK_KHR_display, for a program run without a compositor), or is
- * surfaceless.  Pbuffers, pixmaps, EGLImage and fence syncs are not there
- * yet.
+ * surfaceless.  A pbuffer is one off-screen colour image with a depth
+ * buffer.  Pixmaps, EGLImage and fence syncs are not there.
  */
 
 #include "zegl.h"

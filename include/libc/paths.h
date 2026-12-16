@@ -41,8 +41,7 @@
 #define _PATH_MAILDIR    "/var/mail"
 #define _PATH_MAN        "/usr/share/man"
 
-#define _PATH_UTMPX      "/var/run/utmpx"
-#define _PATH_WTMPX      "/var/log/wtmpx"
-#define _PATH_LASTLOG    "/var/log/lastlog"
+/* The login database: the same file as _PATH_UTMP of <utmpx.h>. */
+#define _PATH_UTMPX      "/var/run/utmp"
 
 #endif

@@ -41,11 +41,8 @@ Names are taken as they are written; no space is removed from around them.
 .SS Syntax
 A line that begins with
 .B #
-and an empty line are skipped by the lookup functions.
-.BR initgroups (3)
-does not make that test: a line such as
-.B #a:b:1:user
-is read by it as a group.
+and an empty line are skipped by the lookup functions and by
+.BR initgroups (3).
 .PP
 A line is read with a buffer of 1024 bytes.
 .PP

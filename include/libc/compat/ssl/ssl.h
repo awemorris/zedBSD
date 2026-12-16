@@ -6,20 +6,22 @@
  */
 
 /*
- * libssl-compat: zedBSD's own TLS client (TLS 1.3 and TLS 1.2), with a
- * subset of OpenSSL's libssl interface.
+ * libssl-compat: zedBSD's own TLS library, with a subset of OpenSSL's
+ * libssl interface.  The client speaks TLS 1.3 and TLS 1.2; the server
+ * speaks TLS 1.3 only.
  * It holds no OpenSSL code; the names, the signatures and the numeric
  * values are OpenSSL 3.5's, so that the same program works with either
  * library.  It is built on libcrypto-compat (<compat/crypto/...>), which
  * holds the error queue and the certificates.
  *
- * Range: a client only (TLS_client_method); certificate verification
- * against the trust store, the host name or the address; SNI; blocking
- * and non-blocking sockets.  No server, no client certificates, no session
- * resumption, no 0-RTT, no ALPN, no renegotiation, no BIOs.  The behaviour
- * of each function is OpenSSL's for the arguments described here; other
- * arguments (another ctrl command, another option) fail or are ignored as
- * each comment says.
+ * Range: a client (TLS_client_method) with certificate verification
+ * against the trust store, the host name or the address, SNI, and blocking
+ * and non-blocking sockets; and a server (TLS_server_method, SSL_accept)
+ * with one TLS 1.3 cipher suite and one ECDSA P-256 certificate and key
+ * per context.  No client certificates, no session resumption, no 0-RTT,
+ * no ALPN, no renegotiation, no BIOs.  The behaviour of each function is
+ * OpenSSL's for the arguments described here; other arguments (another
+ * ctrl command, another option) fail or are ignored as each comment says.
  *
  * Threads: an SSL_CTX may be used by several threads to make SSL objects
  * after it is set up (its settings and its store are read under locks);
@@ -135,9 +137,10 @@ const SSL_METHOD *TLS_server_method(void);
 #define SSL_FILETYPE_ASN1	2
 
 /*
- * Makes a context: the client method only (another is NULL with an
- * error); versions TLS 1.2 to 1.3; SSL_VERIFY_NONE; an empty store.
- * Returns it with one reference, or NULL.
+ * Makes a context: for the client method or the server method (another is
+ * NULL with an error); versions TLS 1.2 to 1.3 (a server context
+ * negotiates TLS 1.3 only); SSL_VERIFY_NONE; an empty store.  Returns it
+ * with one reference, or NULL.
  */
 SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
 
@@ -218,13 +221,29 @@ X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
  * same SSL after the socket is ready.
  */
 int SSL_connect(SSL *ssl);
+
+/* Runs the server handshake on an SSL made from a server context; the result is the same as SSL_connect's. */
 int SSL_accept(SSL *ssl);
+
+/* Sets the DER certificate (len bytes at d) a server context sends.  Returns 1, or 0 on failure. */
 int SSL_CTX_use_certificate_ASN1(SSL_CTX *ctx, int len, const unsigned char *d);
+
+/* Sets the server's ECDSA P-256 private key from its raw 32-byte scalar (not an encoded key); pk is ignored.  Returns 1, or 0 on failure. */
 int SSL_CTX_use_PrivateKey_ASN1(int pk, SSL_CTX *ctx, const unsigned char *d, long len);
+
+/* Reads the server's certificate from a file (SSL_FILETYPE_PEM or SSL_FILETYPE_ASN1).  Returns 1, or 0 on failure. */
 int SSL_CTX_use_certificate_file(SSL_CTX *ctx, const char *file, int type);
+
+/* Reads the server's ECDSA P-256 private key from a file: PEM (PKCS#8 or SEC1), DER (SEC1 or PKCS#8) when type is SSL_FILETYPE_ASN1, or the raw 32-byte scalar.  Returns 1, or 0 on failure. */
 int SSL_CTX_use_PrivateKey_file(SSL_CTX *ctx, const char *file, int type);
+
+/* zedBSD addition, not in OpenSSL: makes an ECDSA P-256 key and a self-signed certificate for common_name and sets both on the context.  Returns 1, or 0 on failure. */
 int SSL_CTX_generate_self_signed(SSL_CTX *ctx, const char *common_name);
+
+/* zedBSD addition, not in OpenSSL: points *der and *len at the context's certificate (owned by the context).  Returns 1, or 0 when it has none. */
 int SSL_CTX_get0_certificate_ASN1(SSL_CTX *ctx, const uint8_t **der, size_t *len);
+
+/* zedBSD addition, not in OpenSSL: makes malloc'd PEM texts of the context's certificate and private key, for the caller to free.  Returns 1, or 0 on failure. */
 int SSL_CTX_export_PEM(SSL_CTX *ctx, char **cert_pem, size_t *cert_len, char **key_pem, size_t *key_len);
 
 /*

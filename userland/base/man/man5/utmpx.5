@@ -127,6 +127,14 @@ record whose process no longer exists.
 .TP
 .I /var/run/utmp
 The database.
+.B _PATH_UTMP
+of
+.I <utmpx.h>
+and
+.B _PATH_UTMPX
+of
+.I <paths.h>
+both name it.
 .TP
 .I <utmpx.h>
 The record.
@@ -136,22 +144,3 @@ The record.
 .BR getutxent (3),
 .BR pututxline (3),
 .BR getty (8)
-.SH BUGS
-.I <paths.h>
-defines
-.BR _PATH_UTMPX ,
-.B _PATH_WTMPX
-and
-.BR _PATH_LASTLOG ,
-as
-.IR /var/run/utmpx ,
-.I /var/log/wtmpx
-and
-.IR /var/log/lastlog ,
-but the library uses only
-.IR /var/run/utmp ,
-which
-.I <utmpx.h>
-names
-.BR _PATH_UTMP ,
-and nothing writes the other two files.
