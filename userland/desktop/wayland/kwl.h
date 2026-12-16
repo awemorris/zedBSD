@@ -2197,6 +2197,8 @@ struct kwl_server {
 	 * touch pad or a tablet that moves the pointer clears it.
 	 */
 	unsigned pointer_unmoved;
+	/* Why the cursor was last logged as drawn or not (compose.c; 0 before the first), so a line is written only when the reason changes. */
+	unsigned cursor_reason_logged;
 	/*
 	 * The surface whose client was told the pointer entered it (seat.c): it
 	 * hears the pointer's events.  It is the focused window, or the

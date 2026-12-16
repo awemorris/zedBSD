@@ -166,6 +166,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/clipboard.c \
 	userland/desktop/wayland/rdp-headless.c \
 	userland/desktop/wayland/rdp-headless-proto.c \
+	userland/desktop/wayland/rdp-headless-out.c \
 	userland/desktop/wayland/netdisp.c \
 	apps/mikuterm-common/netdisp-proto.c \
 	userland/tests/vkdemo/display.c \

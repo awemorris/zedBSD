@@ -81,6 +81,7 @@ static void compose_quad_place(struct kwl_server *server, struct kwl_list *comma
 static void compose_cursor_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *image, const struct kwl_object *surface, int32_t x, int32_t y);
 static const struct kwl_import *surface_image(const struct kwl_object *surface);
 static void compose_cursor(struct kwl_server *server, struct kwl_list *command);
+static void compose_cursor_note(struct kwl_server *server, unsigned reason, unsigned drawn);
 static void compose_background(struct kwl_list *command, const VkRect2D *rects, unsigned count);
 static VkResult compose_record(struct kwl_server *server, uint32_t image, struct kwl_object **windows, unsigned count, const struct kwl_frame_region *drawn);
 static void compose_turn_regions(struct kwl_server *server, struct kwl_frame_region *drawn, const VkRect2D *region, const VkRect2D *rects, unsigned count);
@@ -4590,10 +4591,16 @@ compose_cursor(
 	 */
 	showing = kwl_admin_ask_showing();
 	if (showing) {
-		if (server->pointer_unmoved || server->compose->cursor_plane.shown)
+		if (server->pointer_unmoved || server->compose->cursor_plane.shown) {
+			compose_cursor_note(server, 1U, 0U);
 			return;
-		if (server->arrow != NULL)
+		}
+		if (server->arrow != NULL) {
+			compose_cursor_note(server, 1U, 1U);
 			compose_cursor_quad(server, command, server->arrow, NULL, server->pointer_x, server->pointer_y);
+			return;
+		}
+		compose_cursor_note(server, 1U, 0U);
 		return;
 	}
 
@@ -4622,21 +4629,28 @@ compose_cursor(
 	}
 
 	/* A cursor that has not moved since the start is not drawn. */
-	if (server->pointer_unmoved)
+	if (server->pointer_unmoved) {
+		compose_cursor_note(server, 2U, 0U);
 		return;
+	}
 
 	/* A game that fills the output shows no cursor. */
 	hidden = kwl_scanout_cursor_hidden(server);
-	if (hidden)
+	if (hidden) {
+		compose_cursor_note(server, 3U, 0U);
 		return;
+	}
 
 	/* The cursor plane shows the cursor without the frame (cursor-plane.c). */
-	if (server->compose->cursor_plane.shown)
+	if (server->compose->cursor_plane.shown) {
+		compose_cursor_note(server, 4U, 0U);
 		return;
+	}
 
 	/* A client's cursor only over its own window: elsewhere the frame's arrow or the compositor's. */
 	shown = kwl_cursor_client_shown(server);
 	if (!shown) {
+		compose_cursor_note(server, 7U, 1U);
 		if (server->frame_edges != 0U) {
 			image = kwl_cursor_image(server, &hotspot_x, &hotspot_y);
 			if (image != NULL) {
@@ -4652,13 +4666,16 @@ compose_cursor(
 	}
 
 	/* A hidden cursor is not drawn. */
-	if (server->cursor_hidden)
+	if (server->cursor_hidden) {
+		compose_cursor_note(server, 5U, 0U);
 		return;
+	}
 
 	/* A window frame's resize arrow, over the client's own cursor (shell.c, cursor.c). */
 	if (server->frame_edges != 0U) {
 		image = kwl_cursor_image(server, &hotspot_x, &hotspot_y);
 		if (image != NULL) {
+			compose_cursor_note(server, 7U, 1U);
 			compose_cursor_quad(server, command, image, NULL, server->pointer_x - hotspot_x, server->pointer_y - hotspot_y);
 			return;
 		}
@@ -4668,8 +4685,11 @@ compose_cursor(
 	surface = server->cursor_surface;
 	if (surface != NULL && !surface->dead) {
 		image = surface_image(surface);
-		if (image == NULL)
+		if (image == NULL) {
+			compose_cursor_note(server, 6U, 0U);
 			return;
+		}
+		compose_cursor_note(server, 8U, 1U);
 		alpha = *image;
 		alpha.draw = KWL_DRAW_ALPHA;
 		compose_cursor_quad(server, command, &alpha, surface, server->pointer_x - server->cursor_hotspot_x, server->pointer_y - server->cursor_hotspot_y);
@@ -4679,13 +4699,36 @@ compose_cursor(
 	/* A shape the client asked for, its hotspot at the pointer (cursor.c). */
 	image = kwl_cursor_image(server, &hotspot_x, &hotspot_y);
 	if (image != NULL) {
+		compose_cursor_note(server, 8U, 1U);
 		compose_cursor_quad(server, command, image, NULL, server->pointer_x - hotspot_x, server->pointer_y - hotspot_y);
 		return;
 	}
 
 	/* Otherwise the arrow, its tip at the pointer. */
+	compose_cursor_note(server, 7U, 1U);
 	if (server->arrow != NULL)
 		compose_cursor_quad(server, command, server->arrow, NULL, server->pointer_x, server->pointer_y);
+}
+
+/*
+ * Writes a line when the reason the cursor is drawn or not (or whether it is) has changed (1 the
+ * admin dialog's arrow, 2 not moved yet, 3 over a game, 4 the cursor plane
+ * shows it, 5 the client hid it, 6 the client's surface has no image, 7 the
+ * compositor's arrow or shape, 8 the client's cursor).
+ */
+static void
+compose_cursor_note(
+	struct kwl_server *server,
+	unsigned reason,
+	unsigned drawn)
+{
+	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client" };
+	unsigned key;
+	key = reason | (drawn << 8);
+	if (server->cursor_reason_logged == key)
+		return;
+	server->cursor_reason_logged = key;
+	printf("KWL CURSOR drawn=%u reason=%s\n", drawn, names[reason]);
 }
 
 /*
