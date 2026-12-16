@@ -438,7 +438,11 @@ file_async_send(
 		return 0;
 	}
 
-	/* A negative owner is a process group, whatever its session. */
+	/*
+	 * A negative owner is a process group, whatever its session.  It has
+	 * no generation: a group id reused after the group is gone is reached
+	 * too, but only through the saved credential, member by member.
+	 */
 	if (owner < 0)
 		return process_signal_pgrp_id((pid_t)-owner, SIGIO, cred);
 
