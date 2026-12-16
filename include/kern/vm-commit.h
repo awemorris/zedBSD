@@ -96,6 +96,14 @@ struct vm_commit_stats {
 	uint64_t meta_overrun;
 	uint64_t forced_after_init;
 	uint64_t user_refused;
+
+	/*
+	 * Kept inside the kernel only, not in the user interface: the
+	 * records of the interrupt trampoline, and the thread switches made
+	 * at an interrupt depth other than 0 (which is a mistake).
+	 */
+	uint64_t irq_trampoline_records;
+	uint64_t irq_depth_switches;
 };
 
 int

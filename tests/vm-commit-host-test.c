@@ -26,7 +26,8 @@
  * pin reserve cannot be overdrawn, that the swap can shrink only to what
  * the books hold, that a stall is logged at most once a minute and the
  * audit at most once in ten minutes, and that the frame floor follows what
- * the books publish.  Every programming error stops the kernel; the stub
+ * the books publish, and that the statistics carry the counts of the
+ * interrupt depth.  Every programming error stops the kernel; the stub
  * of the HAL's fatal stop jumps back to the check that expects it.
  *
  * Build and run from the top of the tree:
@@ -91,6 +92,9 @@ static int stub_have_swap;
 static struct thread *stub_thread;
 static uint64_t stub_ticks;
 static unsigned stub_irq_depth;
+static bool stub_in_interrupt;
+static unsigned stub_irq_records;
+static unsigned stub_irq_switches;
 static unsigned log_stall_lines;
 static unsigned log_audit_lines;
 static struct swap_backend *stub_backend = (struct swap_backend *)0x1000;
@@ -137,6 +141,25 @@ hal_assert(
 	const char *expression)
 {
 	hal_fatal(file, line, expression);
+}
+
+/* Stands for the kernel's count of interrupts: the test sets the answer. */
+bool
+kern_in_interrupt(void)
+{
+	return stub_in_interrupt;
+}
+
+unsigned
+kern_irq_trampoline_records(void)
+{
+	return stub_irq_records;
+}
+
+unsigned
+kern_irq_depth_switches(void)
+{
+	return stub_irq_switches;
 }
 
 bool
@@ -264,6 +287,9 @@ reset(
 	log_stall_lines = 0;
 	log_audit_lines = 0;
 	stub_irq_depth = 0;
+	stub_in_interrupt = false;
+	stub_irq_records = 0;
+	stub_irq_switches = 0;
 
 	/* A kernel thread of process0 asks, until a check says otherwise. */
 	kern_memset(&test_thread, 0, sizeof(test_thread));
@@ -615,15 +641,26 @@ test_actor_rows(void)
 	vm_commit_get_stats(&stats);
 	user_room = stats.limit_pages - stats.root_reserve_t_pages;
 
-	/* Row 2 is not there yet: nothing counts an interrupt, so the row is false. */
-	CHECK(commit_in_interrupt() == 0);
-
 	/* Row 1: no thread, the early boot. */
 	stub_thread = NULL;
 	CHECK(vm_commit_actor() == VM_COMMIT_ACTOR_PRIV);
 	CHECK(vm_commit_reserve((user_room + 1) * 4096) == 0);
 	vm_commit_release((user_room + 1) * 4096);
 	stub_thread = &test_thread;
+
+	/* Row 2: a handler of an interrupt works for the kernel, whoever it interrupted. */
+	actor_user();
+	CHECK(vm_commit_actor() == VM_COMMIT_ACTOR_USER);
+	stub_in_interrupt = true;
+	CHECK(vm_commit_actor() == VM_COMMIT_ACTOR_PRIV);
+	CHECK(vm_commit_reserve((user_room + 1) * 4096) == 0);
+	vm_commit_release((user_room + 1) * 4096);
+	test_thread.cred = NULL;
+	CHECK(vm_commit_actor() == VM_COMMIT_ACTOR_PRIV);
+	stub_in_interrupt = false;
+	CHECK(vm_commit_actor() == VM_COMMIT_ACTOR_USER);
+	CHECK(vm_commit_reserve((user_room + 1) * 4096) == ENOMEM);
+	actor_kernel();
 
 	/* Row 3: a kernel thread belongs to process0, with or without a credential that is not root's. */
 	actor_kernel();
@@ -646,6 +683,27 @@ test_actor_rows(void)
 	test_cred.euid = 0;
 	CHECK(vm_commit_actor() == VM_COMMIT_ACTOR_USER);
 	CHECK(vm_commit_reserve((user_room + 1) * 4096) == ENOMEM);
+	check_quiet();
+}
+
+/* The statistics carry the interrupt depth's own counts. */
+static void
+test_irq_stats(void)
+{
+	struct vm_commit_stats stats;
+
+	reset(200000);
+	CHECK(vm_commit_init() == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.irq_trampoline_records == 0);
+	CHECK(stats.irq_depth_switches == 0);
+
+	/* Each count comes from its own getter. */
+	stub_irq_records = 7;
+	stub_irq_switches = 3;
+	vm_commit_get_stats(&stats);
+	CHECK(stats.irq_trampoline_records == 7);
+	CHECK(stats.irq_depth_switches == 3);
 	check_quiet();
 }
 
@@ -1086,6 +1144,7 @@ main(void)
 	test_available();
 	test_pinned_limits();
 	test_actor_rows();
+	test_irq_stats();
 	test_meta();
 	test_thread_pin();
 	test_halfix();

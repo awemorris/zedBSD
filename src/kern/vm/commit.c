@@ -19,6 +19,7 @@
 #include "kern/atomic.h"
 #include "kern/clock.h"
 #include "kern/cred.h"
+#include "kern/irq.h"
 #include "kern/klog.h"
 #include "kern/process.h"
 #include "kern/sched.h"
@@ -156,20 +157,6 @@ commit_lock_leave(
 }
 
 /*
- * Tells whether the caller runs inside an interrupt handler.
- *
- * Nothing counts the depth of interrupts yet, so no caller is inside one.
- * The depth gets counted with the interrupt trampoline, and this then
- * reads it.
- */
-static int
-commit_in_interrupt(
-	void)
-{
-	return 0;
-}
-
-/*
  * Tells who is asking for memory: the kernel and the superuser may use the
  * reserve that an ordinary user may not.
  *
@@ -187,7 +174,7 @@ vm_commit_actor(
 		return VM_COMMIT_ACTOR_PRIV;
 
 	/* A handler of an interrupt works for the kernel. */
-	if (commit_in_interrupt())
+	if (kern_in_interrupt())
 		return VM_COMMIT_ACTOR_PRIV;
 
 	/* A kernel thread belongs to process0. */
@@ -854,6 +841,10 @@ vm_commit_get_stats(
 
 	/* The frame floor is the memory a user frame must leave. */
 	output->floor_frame_pages = vm_free_min_pages();
+
+	/* The interrupt depth keeps its own counts, outside the books' lock. */
+	output->irq_trampoline_records = kern_irq_trampoline_records();
+	output->irq_depth_switches = kern_irq_depth_switches();
 }
 
 /*
@@ -955,6 +946,9 @@ vm_commit_stall_note(
 	    (unsigned)memory.page_table_count, (unsigned)memory.task_count,
 	    (unsigned long long)stats.meta_overrun,
 	    (unsigned long long)stats.forced_after_init);
+	kern_logf("kern: VM STALL: irq records=%llu depth switches=%llu\n",
+	    (unsigned long long)stats.irq_trampoline_records,
+	    (unsigned long long)stats.irq_depth_switches);
 }
 
 /*
