@@ -67,13 +67,13 @@ mutate M10 src/kern/sched/sched.c 's/\t\tcurrent->irq_depth_saved = depth;\n//'
 # M11: the trampoline runs a removed registration's handler.
 mutate M11 src/kern/dev/irq.c 's/if \(atomic_raw_load_acquire\(&record->valid\) != 0U\)\n\t\trecord->handler/if (1)\n\t\trecord->handler/'
 # M12: a removed registration's record is freed.
-mutate M12 src/kern/dev/irq.c 's/(\tif \(status == HAL_OK\)\n\t\tatomic_raw_store_release\(&record->valid, 0U\);\n)(\treturn irq_error\(status\);\n\}\n\n\/\*\n \* Allocates one message-signalled interrupt for a device)/\tif (status == HAL_OK) {\n\t\tatomic_raw_store_release(&record->valid, 0U);\n\t\tkern_free(record);\n\t}\n$2/'
+mutate M12 src/kern/dev/irq.c 's/(\t\tatomic_raw_store_release\(&record->valid, was_valid\);\n)(\treturn irq_error\(status\);)/$1\telse\n\t\tkern_free(record);\n$2/; s/(\tif \(status != HAL_OK\)\n\t\tatomic_raw_store_release\(&record->valid, was_valid\);)/$1/'
 # M13: a registration does not use the record of the removed one.
 mutate M13 src/kern/dev/irq.c 's/(\t\trecord = )irq_record_find_locked\(irq, handler, argument\);\n(\t\tif \(record == NULL && fresh != NULL\))/$1NULL;\n$2/'
 # M14: kern_irq_detach_msi_sync() does not free the record.
 mutate M14 src/kern/dev/irq.c 's/\tirq_record_count--;\n\tspin_unlock_irqrestore\(&irq_table_lock, flags\);\n\tkern_free\(record\);/\tspin_unlock_irqrestore(&irq_table_lock, flags);/'
 # M15: kern_irq_unregister_msi() does not end the registrations.
-mutate M15 src/kern/dev/irq.c 's/\t\tif \(record->irq == mapped_irq\)\n\t\t\tatomic_raw_store_release\(&record->valid, 0U\);\n//'
+mutate M15 src/kern/dev/irq.c 's/\t\tif \(record->irq == mapped_irq && status == HAL_OK\)\n\t\t\tatomic_raw_store_release\(&record->valid, 0U\);\n//'
 # M16: kern_in_interrupt() reads CPU 0's depth.
 mutate M16 src/kern/dev/irq.c 's/depth = atomic_raw_load_relaxed\(&irq_depth\[hal_cpu_current\(\)\]\);/depth = atomic_raw_load_relaxed(&irq_depth[0]);/'
 # M17: a switch is never put off.
@@ -88,6 +88,32 @@ mutate M20 src/kern/sched/sched.c 's/\t\tif \(!moved\)\n\t\t\tsched_yield\(\);\n
 mutate M21 src/kern/dev/irq.c 's/#ifdef CONFIG_VM_COMMIT_VERIFY\n\tHAL_FATAL\("thread switch inside an interrupt"\);\n#endif\n//'
 # M22: the trampoline passes a record whose handler is not the driver's (the argument is lost).
 mutate M22 src/kern/dev/irq.c 's/record->handler\(irq, \(kern_irq_ack_t\)acknowledge,\n\t\t\t\trecord->argument\);/record->handler(irq, (kern_irq_ack_t)acknowledge,\n\t\t\t\trecord);/'
+
+# M23: kern_irq_register() takes a NULL handler.
+mutate M23 src/kern/dev/irq.c 's/\tif \(handler == NULL\)\n\t\treturn EINVAL;\n\n\t\/\* The HAL runs the trampoline, with the record as its argument\. \*\/\n\trecord = irq_record_acquire\(irq,/\t\/* The HAL runs the trampoline, with the record as its argument. *\/\n\trecord = irq_record_acquire(irq,/'
+# M24: kern_irq_attach_msi() takes a NULL handler.
+mutate M24 src/kern/dev/irq.c 's/\tif \(handler == NULL\)\n\t\treturn EINVAL;\n\n\t\/\* The HAL runs the trampoline, with the record as its argument\. \*\/\n\trecord = irq_record_acquire\(mapped_irq,/\t\/* The HAL runs the trampoline, with the record as its argument. *\/\n\trecord = irq_record_acquire(mapped_irq,/'
+# M25: kern_irq_register_msi() takes a NULL handler.
+mutate M25 src/kern/dev/irq.c 's/if \(handler == NULL \|\| mapped_irq == NULL\)/if (mapped_irq == NULL)/'
+# M26: kern_irq_register_msi() takes a NULL place for the number.
+mutate M26 src/kern/dev/irq.c 's/if \(handler == NULL \|\| mapped_irq == NULL\)/if (handler == NULL)/'
+# M27: kern_irq_unregister_msi() ends every registration of the number, also a new one.
+mutate M27 src/kern/dev/irq.c 's/\t\tif \(atomic_raw_load_acquire\(&record->retiring\) == 0U\)\n\t\t\tcontinue;\n/\t\tif (record->irq != mapped_irq \&\& atomic_raw_load_acquire(\&record->retiring) == 0U)\n\t\t\tcontinue;\n/'
+# M28: a refused kern_irq_unregister_msi() leaves the registrations marked.
+mutate M28 src/kern/dev/irq.c 's/\t\tatomic_raw_store_release\(&record->retiring, 0U\);\n\t\}/\t}/'
+# M29: kern_irq_unregister() ends the registration after the HAL, not before.
+mutate M29 src/kern/dev/irq.c 's/\tatomic_raw_store_release\(&record->valid, 0U\);\n\tstatus = hal_irq_unregister\(irq, irq_trampoline, record\);\n\tif \(status != HAL_OK\)\n\t\tatomic_raw_store_release\(&record->valid, was_valid\);/\t(void)was_valid;\n\tstatus = hal_irq_unregister(irq, irq_trampoline, record);\n\tif (status == HAL_OK)\n\t\tatomic_raw_store_release(&record->valid, 0U);/'
+# M30: kern_irq_detach_msi_sync() leaves the record in the table while the HAL waits.
+mutate M30 src/kern/dev/irq.c 's/\tif \(record != NULL\)\n\t\tirq_record_unlink_locked\(record\);\n\tspin_unlock_irqrestore\(&irq_table_lock, flags\);\n\tif \(record == NULL\)/\tspin_unlock_irqrestore(&irq_table_lock, flags);\n\tif (record == NULL)/; s/irq_record_discard\(record, 0\);\n\n\t\/\* Succeeded: the caller may free/irq_record_discard(record, 1);\n\n\t\/* Succeeded: the caller may free/'
+# M31: a refused kern_irq_detach_msi_sync() does not put the record back.
+mutate M31 src/kern/dev/irq.c 's/(\/\* Still attached: the record goes back\. \*\/\n\t\tflags = spin_lock_irqsave\(&irq_table_lock\);\n)\t\tirq_record_link_locked\(record\);\n/$1/'
+# M32: a new record the HAL refused is kept.
+mutate M32 src/kern/dev/irq.c 's/\tif \(created\) \{\n\t\tirq_record_discard\(record, 1\);\n\t\treturn;\n\t\}\n/\t(void)created;\n/'
+# M33: a new MSI record the HAL refused is kept.
+mutate M33 src/kern/dev/irq.c 's/\t\tif \(created\) \{\n\t\t\tirq_record_discard\(record, 0\);\n\t\t\treturn irq_error\(status\);\n\t\t\}\n/\t\t(void)created;\n/'
+# M34: the line about a switch inside an interrupt is never asked for.
+mutate M34 src/kern/dev/irq.c 's/\t\tatomic_raw_store_release\(&irq_depth_switch_pending, 1U\);\n//'
+
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ]

@@ -67,6 +67,8 @@ static volatile unsigned irq_depth[HAL_CPU_MAX];
 /* How often a switch was made at a depth other than 0. */
 static volatile unsigned irq_depth_switch_count;
 static volatile unsigned irq_depth_switch_logged;
+static volatile unsigned irq_depth_switch_pending;
+static volatile unsigned irq_depth_switch_depth;
 
 /*
  * One registration of a driver handler, as the trampoline runs it.
@@ -90,6 +92,13 @@ struct irq_record {
 	kern_irq_handler_t handler;
 	void *argument;
 	volatile unsigned valid;
+
+	/*
+	 * Set while kern_irq_unregister_msi() is taking the registrations of
+	 * a vector away, so that a registration that gets the vector's number
+	 * again meanwhile is not taken with them.
+	 */
+	volatile unsigned retiring;
 };
 
 /* The records, by interrupt number. */
@@ -225,6 +234,7 @@ irq_record_make(
 	record->handler = handler;
 	record->argument = argument;
 	record->valid = 0;
+	record->retiring = 0;
 
 	/* Counts it, and writes one line when the count gets large. */
 	flags = spin_lock_irqsave(&irq_table_lock);
@@ -240,15 +250,16 @@ irq_record_make(
  * Reports the record for a registration, using the one a removed
  * registration of the same (irq, handler, argument) left, and marks it
  * valid.  *was_valid tells whether it already was, which only a driver
- * that registers the same thing twice causes.  Returns NULL when memory is
- * short.
+ * that registers the same thing twice causes, and *created whether the
+ * record is a new one.  Returns NULL when memory is short.
  */
 static struct irq_record *
 irq_record_acquire(
 	int irq,
 	kern_irq_handler_t handler,
 	void *argument,
-	unsigned *was_valid)
+	unsigned *was_valid,
+	int *created)
 {
 	struct irq_record *record;
 	struct irq_record *fresh;
@@ -256,6 +267,7 @@ irq_record_acquire(
 
 	/* Looks for the registration's record, and makes one when there is none. */
 	fresh = NULL;
+	*created = 0;
 	for (;;) {
 		flags = spin_lock_irqsave(&irq_table_lock);
 		record = irq_record_find_locked(irq, handler, argument);
@@ -263,6 +275,7 @@ irq_record_acquire(
 			record = fresh;
 			fresh = NULL;
 			irq_record_link_locked(record);
+			*created = 1;
 		}
 		if (record != NULL) {
 			*was_valid = atomic_raw_load_acquire(&record->valid);
@@ -285,14 +298,43 @@ irq_record_acquire(
 }
 
 /*
- * Ends a registration the HAL refused: the record stays for a later
- * registration, unless the record was valid already.
+ * Gives back a record the HAL never held, which the caller made (the
+ * table's lock is not held).  The record is in the table when linked is
+ * not 0.
+ */
+static void
+irq_record_discard(
+	struct irq_record *record,
+	int linked)
+{
+	unsigned long flags;
+
+	/* Takes it out of the table and the count, then frees it. */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	if (linked)
+		irq_record_unlink_locked(record);
+	irq_record_count--;
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	kern_free(record);
+}
+
+/*
+ * Ends a registration the HAL refused.  A record the HAL never held is
+ * given back; an older one stays for a later registration, ended unless it
+ * was valid already.
  */
 static void
 irq_record_refused(
 	struct irq_record *record,
-	unsigned was_valid)
+	unsigned was_valid,
+	int created)
 {
+	/* The HAL never held a record this call made. */
+	if (created) {
+		irq_record_discard(record, 1);
+		return;
+	}
+
 	/* A record somebody else registered is theirs still. */
 	if (was_valid == 0U)
 		atomic_raw_store_release(&record->valid, 0U);
@@ -354,7 +396,12 @@ kern_irq_exit(void)
 #endif
 		return;
 	}
-	(void)atomic_raw_fetch_add_relaxed(&irq_depth[cpu], (unsigned)-1);
+	if (atomic_raw_fetch_add_relaxed(&irq_depth[cpu], (unsigned)-1) == 1U &&
+	    atomic_raw_load_relaxed(&irq_depth_switch_pending) != 0U &&
+	    atomic_raw_fetch_add_relaxed(&irq_depth_switch_pending,
+					 (unsigned)-1) == 1U)
+		kern_logf("irq: thread switch at interrupt depth %u\n",
+			  irq_depth_switch_depth);
 }
 
 /*
@@ -423,9 +470,16 @@ kern_irq_depth_unpark(
 	(void)atomic_raw_fetch_add_relaxed(
 	    &irq_depth[hal_cpu_current()], depth);
 
-	/* Writes one line, here and not in the switch, where the CPU is in between. */
-	if (atomic_raw_fetch_add_relaxed(&irq_depth_switch_logged, 1U) == 0U)
-		kern_logf("irq: thread switch at interrupt depth %u\n", depth);
+	/*
+	 * Asks for one line in the log, for the first time only.  It is
+	 * written when the handler that was left counts itself out, not here:
+	 * the thread has not yet finished the switch, and the log may take
+	 * locks.
+	 */
+	if (atomic_raw_fetch_add_relaxed(&irq_depth_switch_logged, 1U) == 0U) {
+		irq_depth_switch_depth = depth;
+		atomic_raw_store_release(&irq_depth_switch_pending, 1U);
+	}
 }
 
 /*
@@ -457,15 +511,21 @@ kern_irq_register(
 {
 	struct irq_record *record;
 	unsigned was_valid;
+	int created;
 	int status;
 
+	/* A line without a handler is a mistake the HAL used to refuse. */
+	if (handler == NULL)
+		return EINVAL;
+
 	/* The HAL runs the trampoline, with the record as its argument. */
-	record = irq_record_acquire(irq, handler, argument, &was_valid);
+	record = irq_record_acquire(irq, handler, argument, &was_valid,
+				    &created);
 	if (record == NULL)
 		return ENOMEM;
 	status = hal_irq_register(irq, irq_trampoline, record);
 	if (status != HAL_OK)
-		irq_record_refused(record, was_valid);
+		irq_record_refused(record, was_valid, created);
 	return irq_error(status);
 }
 
@@ -480,6 +540,7 @@ kern_irq_unregister(
 {
 	struct irq_record *record;
 	unsigned long flags;
+	unsigned was_valid;
 	int status;
 
 	/* Removal must name the registration it owns. */
@@ -489,10 +550,17 @@ kern_irq_unregister(
 	if (record == NULL)
 		return EINVAL;
 
-	/* The record stays: a handler on another CPU may still read it. */
+	/*
+	 * The registration ends before the HAL is asked, so a registration of
+	 * the same names that the HAL accepts right after is not ended by this
+	 * call; if the HAL refuses, the registration stands.  The record
+	 * stays: a handler on another CPU may still read it.
+	 */
+	was_valid = atomic_raw_load_acquire(&record->valid);
+	atomic_raw_store_release(&record->valid, 0U);
 	status = hal_irq_unregister(irq, irq_trampoline, record);
-	if (status == HAL_OK)
-		atomic_raw_store_release(&record->valid, 0U);
+	if (status != HAL_OK)
+		atomic_raw_store_release(&record->valid, was_valid);
 	return irq_error(status);
 }
 
@@ -512,7 +580,12 @@ kern_irq_register_msi(
 	unsigned long flags;
 	hal_physaddr_t address;
 	int number;
+	int created;
 	int status;
+
+	/* A vector without a handler or without a place for its number is useless. */
+	if (handler == NULL || mapped_irq == NULL)
+		return EINVAL;
 
 	/*
 	 * The vector's number is not known until the HAL has chosen it, so
@@ -522,8 +595,11 @@ kern_irq_register_msi(
 	flags = spin_lock_irqsave(&irq_table_lock);
 	record = irq_record_take_idle_locked(handler, argument);
 	spin_unlock_irqrestore(&irq_table_lock, flags);
-	if (record == NULL)
+	created = 0;
+	if (record == NULL) {
 		record = irq_record_make(-1, handler, argument);
+		created = 1;
+	}
 	if (record == NULL)
 		return ENOMEM;
 	atomic_raw_store_release(&record->valid, 1U);
@@ -534,7 +610,13 @@ kern_irq_register_msi(
 	status = hal_irq_register_msi(source, irq_trampoline, record, &number,
 				      &address, mapped_event);
 	if (status != HAL_OK) {
-		/* The record goes back to the table for a later registration. */
+		/* A record the HAL never held is given back. */
+		if (created) {
+			irq_record_discard(record, 0);
+			return irq_error(status);
+		}
+
+		/* An older one goes back to the table for a later registration. */
 		atomic_raw_store_release(&record->valid, 0U);
 		number = -1;
 	}
@@ -546,8 +628,7 @@ kern_irq_register_msi(
 	spin_unlock_irqrestore(&irq_table_lock, flags);
 	if (status != HAL_OK)
 		return irq_error(status);
-	if (mapped_irq != NULL)
-		*mapped_irq = number;
+	*mapped_irq = number;
 
 	/* Publishes the message address the device must write. */
 	if (mapped_address != NULL)
@@ -566,24 +647,40 @@ kern_irq_unregister_msi(
 	unsigned long flags;
 	int status;
 
-	/* Releases the vector and its mapping. */
-	status = hal_irq_unregister_msi(mapped_irq);
-	if (status != HAL_OK)
-		return irq_error(status);
-
 	/*
-	 * Every registration on the vector ends.  The records stay (see
-	 * struct irq_record): a handler on another CPU may still read one.
+	 * The registrations the vector has now are the ones that end.  Once
+	 * the HAL has released the vector it may give the number to another
+	 * registration at once, whose record must not end with them, so they
+	 * are marked before the HAL is asked.
 	 */
 	flags = spin_lock_irqsave(&irq_table_lock);
-	record = irq_buckets[irq_bucket(mapped_irq)];
-	while (record != NULL) {
-		if (record->irq == mapped_irq)
+	for (record = irq_buckets[irq_bucket(mapped_irq)]; record != NULL;
+	     record = record->next)
+		if (record->irq == mapped_irq &&
+		    atomic_raw_load_acquire(&record->valid) != 0U &&
+		    atomic_raw_load_acquire(&record->retiring) == 0U)
+			atomic_raw_store_release(&record->retiring, 1U);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+
+	/* Releases the vector and its mapping. */
+	status = hal_irq_unregister_msi(mapped_irq);
+
+	/*
+	 * The marked registrations end, or stand again when the HAL refused.
+	 * The records stay (see struct irq_record): a handler on another CPU
+	 * may still read one.
+	 */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	for (record = irq_buckets[irq_bucket(mapped_irq)]; record != NULL;
+	     record = record->next) {
+		if (atomic_raw_load_acquire(&record->retiring) == 0U)
+			continue;
+		if (record->irq == mapped_irq && status == HAL_OK)
 			atomic_raw_store_release(&record->valid, 0U);
-		record = record->next;
+		atomic_raw_store_release(&record->retiring, 0U);
 	}
 	spin_unlock_irqrestore(&irq_table_lock, flags);
-	return 0;
+	return irq_error(status);
 }
 
 /*
@@ -624,15 +721,21 @@ kern_irq_attach_msi(
 {
 	struct irq_record *record;
 	unsigned was_valid;
+	int created;
 	int status;
 
+	/* A vector without a handler is a mistake the HAL used to refuse. */
+	if (handler == NULL)
+		return EINVAL;
+
 	/* The HAL runs the trampoline, with the record as its argument. */
-	record = irq_record_acquire(mapped_irq, handler, argument, &was_valid);
+	record = irq_record_acquire(mapped_irq, handler, argument, &was_valid,
+				    &created);
 	if (record == NULL)
 		return ENOMEM;
 	status = hal_irq_attach_msi(mapped_irq, irq_trampoline, record);
 	if (status != HAL_OK) {
-		irq_record_refused(record, was_valid);
+		irq_record_refused(record, was_valid, created);
 		return irq_error(status);
 	}
 
@@ -653,25 +756,33 @@ kern_irq_detach_msi_sync(
 	unsigned long flags;
 	int status;
 
-	/* Removal must name the handler and argument that were attached. */
+	/*
+	 * Removal must name the handler and argument that were attached.  The
+	 * record leaves the table first, so an attach of the same names that
+	 * comes while the HAL waits makes a record of its own and does not
+	 * find the one that is about to be freed.
+	 */
 	flags = spin_lock_irqsave(&irq_table_lock);
 	record = irq_record_find_locked(mapped_irq, handler, argument);
+	if (record != NULL)
+		irq_record_unlink_locked(record);
 	spin_unlock_irqrestore(&irq_table_lock, flags);
 	if (record == NULL)
 		return EINVAL;
 	status = hal_irq_detach_msi_sync(mapped_irq, irq_trampoline, record);
-	if (status != HAL_OK)
+	if (status != HAL_OK) {
+		/* Still attached: the record goes back. */
+		flags = spin_lock_irqsave(&irq_table_lock);
+		irq_record_link_locked(record);
+		spin_unlock_irqrestore(&irq_table_lock, flags);
 		return irq_error(status);
+	}
 
 	/*
 	 * The HAL has waited for every run of the handler to end, so the
 	 * record may be freed here; the other removals leave theirs.
 	 */
-	flags = spin_lock_irqsave(&irq_table_lock);
-	irq_record_unlink_locked(record);
-	irq_record_count--;
-	spin_unlock_irqrestore(&irq_table_lock, flags);
-	kern_free(record);
+	irq_record_discard(record, 0);
 
 	/* Succeeded: the caller may free the handler's argument. */
 	return 0;

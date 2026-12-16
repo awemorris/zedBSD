@@ -208,6 +208,11 @@ static int hal_eoi_count;
 static hal_irq_ack_t hal_eoi_last;
 static int hal_detach_status;
 
+/* A call another thread makes while the HAL is inside a call (set by a test). */
+static void (*hook_unregister)(void);
+static void (*hook_unregister_msi)(int);
+static void (*hook_detach)(void);
+
 static struct hal_registration *
 hal_find(int irq)
 {
@@ -249,6 +254,12 @@ hal_irq_unregister(int irq, hal_irq_handler_t func, void *argument)
 
 	if (hal_status != HAL_OK)
 		return hal_status;
+	if (hook_unregister != NULL) {
+		void (*hook)(void) = hook_unregister;
+
+		hook_unregister = NULL;
+		hook();
+	}
 	slot = hal_find(irq);
 	if (slot == NULL || slot->handler != func || slot->argument != argument)
 		return HAL_ERR_INVALID;
@@ -282,6 +293,12 @@ hal_irq_unregister_msi(int mapped_irq)
 	if (slot == NULL)
 		return HAL_ERR_INVALID;
 	slot->used = 0;
+	if (hook_unregister_msi != NULL) {
+		void (*hook)(int) = hook_unregister_msi;
+
+		hook_unregister_msi = NULL;
+		hook(mapped_irq);
+	}
 	return HAL_OK;
 }
 
@@ -313,6 +330,12 @@ hal_irq_detach_msi_sync(int mapped_irq, hal_irq_handler_t handler,
 
 	if (hal_detach_status != HAL_OK)
 		return hal_detach_status;
+	if (hook_detach != NULL) {
+		void (*hook)(void) = hook_detach;
+
+		hook_detach = NULL;
+		hook();
+	}
 	slot = hal_find(mapped_irq);
 	if (slot == NULL || slot->handler != handler || slot->argument != argument)
 		return HAL_ERR_INVALID;
@@ -703,40 +726,50 @@ test_refused(void)
 {
 	static int marker;
 	struct hal_registration saved;
+	unsigned records;
 	long blocks;
 
 	reset_depths();
 	handler_inner = NULL;
 
-	/* The HAL says no: the record is left, invalid. */
+	/* The HAL says no to a new registration: the record it never held is given back. */
+	blocks = live_blocks;
+	records = kern_irq_trampoline_records();
 	hal_status = HAL_ERR_BUSY;
 	CHECK(kern_irq_register(20, handler_a, &marker) == EBUSY);
 	hal_status = HAL_OK;
 	CHECK(hal_find(20) == NULL);
-	{
-		struct irq_record *record;
-
-		record = irq_record_find_locked(20, handler_a, &marker);
-		CHECK(record != NULL);
-		CHECK(record->valid == 0);
-		saved.handler = irq_trampoline;
-		saved.argument = record;
-	}
-	handler_calls = 0;
-	saved.handler(20, 1, saved.argument);
-	CHECK(handler_calls == 0);
+	CHECK(irq_record_find_locked(20, handler_a, &marker) == NULL);
+	CHECK(live_blocks == blocks);
+	CHECK(kern_irq_trampoline_records() == records);
 
 	/* A later registration with the same names works. */
+	handler_calls = 0;
 	CHECK(kern_irq_register(20, handler_a, &marker) == 0);
 	deliver(20, 1);
 	CHECK(handler_calls == 1);
+
+	/* An ended registration's record, refused again, stays invalid. */
+	saved.handler = irq_trampoline;
+	saved.argument = hal_find(20)->argument;
+	CHECK(kern_irq_unregister(20, handler_a, &marker) == 0);
+	hal_status = HAL_ERR_BUSY;
+	CHECK(kern_irq_register(20, handler_a, &marker) == EBUSY);
+	hal_status = HAL_OK;
+	CHECK(irq_record_find_locked(20, handler_a, &marker) == saved.argument);
+	CHECK(((struct irq_record *)saved.argument)->valid == 0);
+	saved.handler(20, 1, saved.argument);
+	CHECK(handler_calls == 1);
+	CHECK(kern_irq_register(20, handler_a, &marker) == 0);
+	deliver(20, 1);
+	CHECK(handler_calls == 2);
 
 	/* A second registration of the same thing, refused, does not end the first. */
 	hal_status = HAL_ERR_BUSY;
 	CHECK(kern_irq_register(20, handler_a, &marker) == EBUSY);
 	hal_status = HAL_OK;
 	deliver(20, 1);
-	CHECK(handler_calls == 2);
+	CHECK(handler_calls == 3);
 	CHECK(kern_irq_unregister(20, handler_a, &marker) == 0);
 
 	/* No memory for a record (arguments no registration has used). */
@@ -851,6 +884,179 @@ test_msi(void)
 	CHECK(kern_irq_detach_msi_sync(number, handler_a, &attach_arg) == 0);
 	CHECK(kern_irq_trampoline_records() == records + 1);
 	CHECK(irq_depth[0] == 0);
+}
+
+/* A call that must be refused before anything is made. */
+static void
+test_arguments(void)
+{
+	static int arg;
+	int number;
+	uint64_t address;
+	uint32_t event;
+	unsigned records;
+	long blocks;
+	unsigned slots;
+
+	reset_depths();
+	records = kern_irq_trampoline_records();
+	blocks = live_blocks;
+	slots = hal_used;
+
+	/* A handler that is NULL is refused by all three, with no record and no HAL call. */
+	CHECK(kern_irq_register(30, NULL, &arg) == EINVAL);
+	CHECK(kern_irq_attach_msi(31, NULL, &arg) == EINVAL);
+	CHECK(kern_irq_register_msi("PCI 0000:00:04.0", NULL, &arg, &number,
+	    &address, &event) == EINVAL);
+	CHECK(kern_irq_trampoline_records() == records);
+	CHECK(live_blocks == blocks);
+	CHECK(hal_used == slots);
+
+	/* A vector without a place for its number is refused too. */
+	CHECK(kern_irq_register_msi("PCI 0000:00:04.0", handler_a, &arg, NULL,
+	    &address, &event) == EINVAL);
+	CHECK(kern_irq_trampoline_records() == records);
+	CHECK(live_blocks == blocks);
+	CHECK(hal_used == slots);
+
+	/* A new MSI registration the HAL refuses gives its record back. */
+	hal_status = HAL_ERR_NOMEM;
+	CHECK(kern_irq_register_msi("PCI 0000:00:04.0", handler_a, &arg,
+	    &number, &address, &event) == ENOMEM);
+	hal_status = HAL_OK;
+	CHECK(kern_irq_trampoline_records() == records);
+	CHECK(live_blocks == blocks);
+
+	/* So does a new attach. */
+	hal_status = HAL_ERR_BUSY;
+	CHECK(kern_irq_attach_msi(32, handler_a, &arg) == EBUSY);
+	hal_status = HAL_OK;
+	CHECK(kern_irq_trampoline_records() == records);
+	CHECK(live_blocks == blocks);
+}
+
+/* Another thread's registration of the same vector number meanwhile. */
+static int race_irq;
+static void *race_argument;
+static int race_value;
+
+static void
+race_register_msi(int mapped_irq)
+{
+	/* The HAL has released the vector; another driver gets its number at once. */
+	race_irq = mapped_irq;
+	hal_next_msi = mapped_irq;
+	CHECK(kern_irq_attach_msi(mapped_irq, handler_a, &race_value) == 0);
+	race_argument = hal_find(mapped_irq)->argument;
+}
+
+static void
+race_register(void)
+{
+	CHECK(kern_irq_register(race_irq, handler_a, &race_value) == 0);
+}
+
+static void
+race_attach(void)
+{
+	race_argument = NULL;
+	CHECK(kern_irq_attach_msi(race_irq, handler_a, &race_value) == 0);
+}
+
+static void
+test_races(void)
+{
+	static int first_arg;
+	int number;
+	uint64_t address;
+	uint32_t event;
+	struct irq_record *record;
+	struct hal_registration *slot;
+	long freed;
+
+	reset_depths();
+	handler_inner = NULL;
+
+	/* A vector's number reused while kern_irq_unregister_msi() runs keeps the new registration. */
+	CHECK(kern_irq_alloc_msi("PCI 0000:00:05.0", &number, &address, &event) == 0);
+	CHECK(kern_irq_attach_msi(number, handler_a, &first_arg) == 0);
+	hook_unregister_msi = race_register_msi;
+	CHECK(kern_irq_unregister_msi(number) == 0);
+	CHECK(race_irq == number);
+	record = irq_record_find_locked(number, handler_a, &first_arg);
+	CHECK(record != NULL && record->valid == 0 && record->retiring == 0);
+	record = irq_record_find_locked(number, handler_a, &race_value);
+	CHECK(record != NULL && record->valid == 1 && record->retiring == 0);
+	handler_calls = 0;
+	deliver(number, 4);
+	CHECK(handler_calls == 1);
+	CHECK(handler_arg == &race_value);
+	CHECK(kern_irq_unregister_msi(number) == 0);
+	CHECK(record->valid == 0);
+
+	/* A refusal of the HAL leaves the registrations as they were. */
+	CHECK(kern_irq_alloc_msi("PCI 0000:00:05.0", &number, &address, &event) == 0);
+	CHECK(kern_irq_attach_msi(number, handler_a, &first_arg) == 0);
+	hal_status = HAL_ERR_BUSY;
+	CHECK(kern_irq_unregister_msi(number) == EBUSY);
+	hal_status = HAL_OK;
+	record = irq_record_find_locked(number, handler_a, &first_arg);
+	CHECK(record != NULL && record->valid == 1 && record->retiring == 0);
+	handler_calls = 0;
+	deliver(number, 4);
+	CHECK(handler_calls == 1);
+	CHECK(kern_irq_unregister_msi(number) == 0);
+
+	/* A registration of the same names while kern_irq_unregister() waits for the HAL stays. */
+	race_irq = 40;
+	CHECK(kern_irq_register(40, handler_a, &race_value) == 0);
+	record = irq_record_find_locked(40, handler_a, &race_value);
+	hook_unregister = race_register;
+	CHECK(kern_irq_unregister(40, handler_a, &race_value) == 0);
+	CHECK(record->valid == 1);
+	slot = hal_find(40);
+	CHECK(slot != NULL && slot->argument == record);
+	CHECK(kern_irq_unregister(40, handler_a, &race_value) == 0);
+	CHECK(record->valid == 0);
+
+	/* A refused unregister keeps the registration. */
+	CHECK(kern_irq_register(41, handler_a, &race_value) == 0);
+	record = irq_record_find_locked(41, handler_a, &race_value);
+	hal_status = HAL_ERR_BUSY;
+	CHECK(kern_irq_unregister(41, handler_a, &race_value) == EBUSY);
+	hal_status = HAL_OK;
+	CHECK(record->valid == 1);
+	CHECK(kern_irq_unregister(41, handler_a, &race_value) == 0);
+
+	/* An attach of the same names while kern_irq_detach_msi_sync() waits makes a record of its own. */
+	CHECK(kern_irq_alloc_msi("PCI 0000:00:06.0", &number, &address, &event) == 0);
+	CHECK(kern_irq_attach_msi(number, handler_a, &first_arg) == 0);
+	record = irq_record_find_locked(number, handler_a, &first_arg);
+	race_irq = number;
+	hook_detach = race_attach;
+	freed = frees;
+	CHECK(kern_irq_detach_msi_sync(number, handler_a, &first_arg) == 0);
+	CHECK(frees == freed + 1);
+	CHECK(last_freed == record);
+	{
+		struct irq_record *other;
+
+		other = irq_record_find_locked(number, handler_a, &race_value);
+		CHECK(other != NULL && other != record && other->valid == 1);
+	}
+	CHECK(kern_irq_unregister_msi(number) == 0);
+
+	/* A detach the HAL refuses puts the record back where it was found. */
+	CHECK(kern_irq_alloc_msi("PCI 0000:00:07.0", &number, &address, &event) == 0);
+	CHECK(kern_irq_attach_msi(number, handler_a, &first_arg) == 0);
+	record = irq_record_find_locked(number, handler_a, &first_arg);
+	hal_detach_status = HAL_ERR_BUSY;
+	CHECK(kern_irq_detach_msi_sync(number, handler_a, &first_arg) == EBUSY);
+	hal_detach_status = HAL_OK;
+	CHECK(irq_record_find_locked(number, handler_a, &first_arg) == record);
+	CHECK(record->valid == 1);
+	CHECK(kern_irq_detach_msi_sync(number, handler_a, &first_arg) == 0);
+	(void)race_argument;
 }
 
 /* The notice at 4096 records. */
@@ -1010,8 +1216,11 @@ test_context_switch(void)
 {
 	struct thread from;
 	struct thread to;
+	unsigned log_before;
 
 	reset_depths();
+	log_before = 0;
+	(void)log_before;
 	from.irq_depth_saved = 0;
 	to.task = NULL;
 	switch_thread = &from;
@@ -1051,10 +1260,14 @@ test_context_switch(void)
 	}
 #else
 	/* Another build moves the depth to the thread, and gives it back where it runs. */
+	log_before = log_lines;
 	kern_irq_enter();
 	kern_irq_enter();
 	resume_cpu = 3;
 	sched_context_switch(&from, &to);
+
+	/* The switch writes nothing to the log. */
+	CHECK(log_lines == log_before);
 	CHECK(switch_depth == 0);
 	CHECK(!switch_in_interrupt);
 	CHECK(switch_saved == 2);
@@ -1067,11 +1280,13 @@ test_context_switch(void)
 
 	/* The handler goes on and counts itself out on that CPU. */
 	kern_irq_exit();
+	CHECK(log_lines == log_before);
 	kern_irq_exit();
 	CHECK(!kern_in_interrupt());
 	CHECK(irq_depth[3] == 0);
 
-	/* The log is written once. */
+	/* The line is written when the handler counts itself out, once. */
+	CHECK(log_lines == log_before + 1);
 	{
 		unsigned lines = log_lines;
 
@@ -1103,6 +1318,8 @@ main(void)
 	test_trampoline();
 	test_refused();
 	test_msi();
+	test_arguments();
+	test_races();
 	test_notice();
 	test_entries();
 	test_act();
