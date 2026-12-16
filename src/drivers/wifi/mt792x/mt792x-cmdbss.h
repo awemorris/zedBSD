@@ -179,6 +179,13 @@ struct mt792x_edca_info {
 	struct wlan_link_edca ac[WLAN_LINK_AC_COUNT];
 };
 
+/* The beacon-filter command of a BSS: the interval and the DTIM period it watches. */
+struct mt792x_bcnft_info {
+	uint8_t bss_index;
+	uint8_t dtim_period;
+	uint16_t beacon_interval;
+};
+
 /* The device information command (DEV_INFO, tag active). */
 int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
 	const struct mt792x_dev_info *info, uint8_t *out, size_t capacity,
@@ -343,5 +350,36 @@ int drv_mt792x_cmd_sta_ba_needs_wtbl(enum mt792x_gen gen);
 int drv_mt792x_cmd_edca_build(enum mt792x_gen gen,
 	const struct mt792x_edca_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
+
+/*
+ * The beacon-filter command (unified BSS information, tag BCNFT): from
+ * now on the firmware watches the beacons of the access point the BSS is
+ * joined to and reports their loss with a beacon-loss event, instead of the
+ * host counting beacons.  The payload is the BSS request header, then one
+ * tag-length-value {tag 22, length 8, le16 beacon interval in TU, u8 DTIM
+ * period, 1 pad}.  Sent after the association.  Connac3 has its own
+ * command (not built here): ENOTSUP.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.h (UNI_BSS_INFO_BCNFT) and mt7921/mcu.c
+ * (mt7921_mcu_uni_bss_bcnft, struct bcnft_tlv).
+ */
+int drv_mt792x_cmd_bss_bcnft_build(enum mt792x_gen gen,
+	const struct mt792x_bcnft_info *info, uint8_t *out, size_t capacity,
+	size_t *length, struct mt792x_mcu_command *command);
+
+/*
+ * The BSS abort command (CE SET_BSS_ABORT): ends the firmware's
+ * beacon watch of the BSS, the opposite of the beacon-filter command.  The
+ * payload is the BSS request header; the reference sends it without waiting
+ * for an answer.  Connac3: ENOTSUP.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.h (MCU_CE_CMD_SET_BSS_ABORT) and mt7921/mcu.c
+ * (mt7921_mcu_set_bss_pm).
+ */
+int drv_mt792x_cmd_bss_abort_build(enum mt792x_gen gen, uint8_t bss_index,
+	uint8_t *out, size_t capacity, size_t *length,
+	struct mt792x_mcu_command *command);
 
 #endif

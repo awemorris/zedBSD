@@ -193,7 +193,9 @@ struct mt792x_rx_ring {
  * queue had no entry for.  rx_errors counts receive descriptors and
  * packets that could not be read, rx_other the packets of a kind the driver
  * ignores, rx_undeliverable the frames the chip or the WLAN layer cannot
- * take (damaged, translated, aggregated), rx_dropped the frames lost for
+ * take (damaged, translated, aggregated), rx_plain_mismatch the delivered
+ * plain frames of a station with a key that the chip flagged as a cipher
+ * mismatch, rx_dropped the frames lost for
  * lack of a frame slot or a report entry, and rx_data_stops how many times
  * a data ring stopped for lack of a frame slot.  high_token_seen is set
  * once a token above 0x1fff has come back.  A log tick of 0 means the line
@@ -207,6 +209,7 @@ struct mt792x_txrx_counts {
 	unsigned rx_errors;
 	unsigned rx_other;
 	unsigned rx_undeliverable;
+	unsigned rx_plain_mismatch;
 	unsigned rx_dropped;
 	unsigned rx_data_stops;
 	/* How many event packets' ring descriptor lengths were logged this epoch. */
@@ -325,6 +328,9 @@ struct mt792x_connection {
 	/* How many beacon losses the firmware reported before the association, which are counted and logged only. */
 	uint32_t beacon_loss_early;
 	uint32_t reserved_loss;
+	/* The firmware watches the access point's beacons: the beacon filter was sent and not yet aborted. */
+	uint8_t beacon_filter;
+	uint8_t reserved_filter[7];
 };
 
 /* One adapter. */

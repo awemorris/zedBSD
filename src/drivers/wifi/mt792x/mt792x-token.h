@@ -53,9 +53,11 @@
 #define MT792X_TOKEN_GENERATION_LAST 62U
 
 /*
- * What a frame is, for the completion report: management frames are not
- * reported (they carry no cookie); EAPOL and data frames are reported to the
- * WLAN layer exactly once (the WPA2 engine waits for the EAPOL report).
+ * What a frame is, for the completion report: a management frame is reported
+ * only when it carries a cookie (a Block Ack action frame the WLAN layer holds
+ * a slot for; the WPA2 engine's management frames carry cookie 0); EAPOL and
+ * data frames are reported to the WLAN layer exactly once (the WPA2 engine
+ * waits for the EAPOL report).
  */
 enum mt792x_token_class {
 	MT792X_TOKEN_MANAGEMENT = 1,

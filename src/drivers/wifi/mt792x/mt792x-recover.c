@@ -270,12 +270,13 @@ recover_log_counters(
 		  (unsigned)controller->tx[MT792X_RING_TX_FWDL].index_refusals);
 	kern_logf("mt792x: %s receive counters txfree_range=%u txfree_unused=%u txfree_stale=%u "
 		  "complete_lost=%u rx_errors=%u rx_other=%u rx_undeliverable=%u "
-		  "rx_dropped=%u rx_data_stops=%u high_token_seen=%u mcu_notices=%u\n",
+		  "rx_dropped=%u rx_data_stops=%u high_token_seen=%u mcu_notices=%u "
+		  "rx_plain_mismatch=%u\n",
 		  name, counts->txfree_range, counts->txfree_unused,
 		  counts->txfree_stale, counts->complete_lost, counts->rx_errors,
 		  counts->rx_other, counts->rx_undeliverable, counts->rx_dropped,
 		  counts->rx_data_stops, (unsigned)counts->high_token_seen,
-		  controller->mcu_notices);
+		  controller->mcu_notices, counts->rx_plain_mismatch);
 }
 
 /* Writes the interface's name, or the PCI function's address before there is one. */

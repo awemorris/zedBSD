@@ -199,6 +199,8 @@ static void radio_event_unknown(struct mt792x_controller *controller, const stru
 static int radio_command_wait(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline_ticks);
 static int radio_bss_send(struct mt792x_controller *controller, const struct mt792x_bss_info *info, uint64_t deadline_ticks);
 static int radio_station_send(struct mt792x_controller *controller, const struct mt792x_sta_info *info, uint64_t deadline_ticks);
+static int radio_beacon_filter_send(struct mt792x_controller *controller, const struct mt792x_bss_info *bss, uint64_t deadline_ticks);
+static int radio_beacon_abort_send(struct mt792x_controller *controller, uint64_t deadline_ticks);
 static void radio_bss_base(const struct mt792x_controller *controller, struct mt792x_bss_info *info);
 static void radio_connection_begin(struct mt792x_controller *controller, uint64_t generation, const struct wlan_bss_record *bss, uint8_t band);
 static void radio_connection_reset(struct mt792x_controller *controller);
@@ -2531,6 +2533,61 @@ radio_bss_send(
 	return 0;
 }
 
+/* Sends the beacon filter of the BSS the association joined and waits for the answer. */
+static int
+radio_beacon_filter_send(
+	struct mt792x_controller *controller,
+	const struct mt792x_bss_info *bss,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_mcu_command command;
+	struct mt792x_bcnft_info info;
+	uint8_t payload[MT792X_RADIO_PAYLOAD_MAX];
+	size_t length;
+	int error;
+
+	/* Builds the command. */
+	info.bss_index = bss->bss_index;
+	info.dtim_period = bss->dtim_period;
+	info.beacon_interval = bss->beacon_interval;
+	error = drv_mt792x_cmd_bss_bcnft_build(controller->row->gen, &info, payload,
+					       sizeof(payload), &length, &command);
+	if (error != 0)
+		return error;
+
+	/* Notes the watch before sending, so a half-sent command is aborted by the teardown. */
+	controller->connection.beacon_filter = 1U;
+
+	/* Sends it and waits for the answer. */
+	error = radio_command_wait(controller, &command, payload, length, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the firmware watches the beacons. */
+	return 0;
+}
+
+/* Sends the abort of the BSS's beacon watch, without waiting for an answer. */
+static int
+radio_beacon_abort_send(
+	struct mt792x_controller *controller,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_PAYLOAD_MAX];
+	size_t length;
+	int error;
+
+	/* Builds the command. */
+	error = drv_mt792x_cmd_bss_abort_build(controller->row->gen, MT792X_RADIO_SCAN_BSS, payload,
+					       sizeof(payload), &length, &command);
+	if (error != 0)
+		return error;
+
+	/* Sends it. */
+	return radio_command_send(controller, &command, payload, length, deadline_ticks);
+}
+
 /* Builds the station record command of a description and sends it. */
 static int
 radio_station_send(
@@ -3187,6 +3244,20 @@ radio_association_join(
 			return error;
 	}
 
+	/*
+	 * Turns on the firmware's beacon watch of the access point: the WLAN
+	 * layer, told by the radio's beacon-filter capability, no longer times
+	 * the beacons out, so the firmware's beacon-loss event is the only
+	 * report of a vanished access point.  Only the BCNFT tag is sent; the
+	 * reference's receive filter that drops other access points' beacons
+	 * is not, because this station scans while connected and needs them.
+	 */
+	if (controller->row->gen == MT792X_GEN_CONNAC2) {
+		error = radio_beacon_filter_send(controller, &bss_info, deadline_ticks);
+		if (error != 0)
+			return error;
+	}
+
 	/* Notes the association in the connection's copy. */
 	connection->associated = 1U;
 	connection->aid = aid;
@@ -3278,6 +3349,20 @@ radio_connection_leave(
 		}
 		if (verdict < 0)
 			return error;
+	}
+
+	/* Ends the firmware's beacon watch of the access point. */
+	if (connection->beacon_filter != 0U) {
+		error = radio_beacon_abort_send(controller, deadline_ticks);
+		verdict = radio_leave_check(controller, error);
+		if (verdict > 0) {
+			radio_connection_reset(controller);
+			return 0;
+		}
+		if (verdict < 0)
+			return error;
+
+		connection->beacon_filter = 0U;
 	}
 
 	/* Removes the access point's record. */

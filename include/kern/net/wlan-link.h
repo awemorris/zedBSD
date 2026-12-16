@@ -59,12 +59,17 @@
  * the reorder window may be released; the common layer keeps no timer.
  * TX_DONE: the driver reports the completion of every data frame it
  * accepted exactly once, so the common layer may hold the packet until then.
+ * BEACON_FILTER: the firmware watches the beacons of the access point this
+ * station is joined to and reports their loss with a link-loss event, so the
+ * common layer does not time the beacons out itself.  The radio then need not
+ * hand the host every beacon of the joined access point.
  */
 #define WLAN_RADIO_CAP_WMM 0x00000001U
 #define WLAN_RADIO_CAP_TX_BA_HOST 0x00000002U
 #define WLAN_RADIO_CAP_RX_BA 0x00000004U
 #define WLAN_RADIO_CAP_REORDER_FIRMWARE 0x00000008U
 #define WLAN_RADIO_CAP_TX_DONE 0x00000010U
+#define WLAN_RADIO_CAP_BEACON_FILTER 0x00000020U
 
 /*
  * What one band of a radio supports, in the field formats the 802.11

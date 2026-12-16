@@ -69,6 +69,8 @@
 #define RXD1_KEY_MASK 0x03U
 #define RXD1_CIPHER_MISMATCH 0x00800000UL
 #define RXD1_CIPHER_LENGTH_MISMATCH 0x01000000UL
+/* The Protected bit of the second byte of an 802.11 frame control field. */
+#define FRAME_CONTROL_PROTECTED 0x40U
 #define RXD1_ICV_ERROR 0x02000000UL
 #define RXD1_FCS_ERROR 0x08000000UL
 #define RXD1_BAND_INDEX 0x10000000UL
@@ -160,6 +162,7 @@
 static enum mt792x_rx_kind rxd_classify(uint32_t word0);
 static enum mt792x_rx_kind rxd3_classify(uint32_t word0);
 static int rxd3_parse(const uint8_t *packet, size_t length, struct mt792x_rxd_info *info);
+static void rxd_plain_mismatch(const uint8_t *packet, uint32_t word1, struct mt792x_rxd_info *info);
 static int32_t rxd_rcpi_to_dbm(uint8_t rcpi);
 static int rxd_group_fits(size_t position, size_t size, size_t length);
 
@@ -168,6 +171,16 @@ static int rxd_group_fits(size_t position, size_t size, size_t length);
  *
  * *info is cleared first, so a packet that is not a frame has every field 0
  * except its kind and -128 for the signal.
+ *
+ * A frame the chip flags as a cipher mismatch (CM) whose Protected bit is 0
+ * is a plain frame from a station that has a key (a Block Ack action frame
+ * or a deauthentication without protected management frames).  It is
+ * reported as plain: cipher 0, key 0, not decrypted, no packet number, and
+ * plain_mismatch 1.  A cipher length mismatch, a header-translated frame,
+ * a frame of under 2 bytes and a frame with the Protected bit set are not
+ * changed.  The reference driver treats a CM frame with an 802.11 header
+ * as undecrypted and passes it up (Linux 7.2 mt7921/mac.c,
+ * mt7921_mac_fill_rx).
  */
 int
 drv_mt792x_rxd_parse(
@@ -212,6 +225,7 @@ drv_mt792x_rxd_parse(
 	info->non_ampdu = 0;
 	info->has_packet_number = 0;
 	info->reserved = 0;
+	info->plain_mismatch = 0;
 	info->rssi_dbm = RSSI_UNKNOWN;
 	info->packet_number = 0;
 	info->frame_offset = 0;
@@ -340,6 +354,9 @@ drv_mt792x_rxd_parse(
 	info->frame_offset = position;
 	info->frame_length = length - position;
 
+	/* Reports a plain frame that the chip flagged as a cipher mismatch as plain. */
+	rxd_plain_mismatch(packet, word1, info);
+
 	/* Succeeded: the frame is located and described. */
 	return 0;
 }
@@ -462,6 +479,46 @@ rxd_rcpi_to_dbm(
 
 	/* A weaker indicator is a negative number of half-dB steps below. */
 	return -(int32_t)((RCPI_OFFSET - rcpi) / 2U);
+}
+
+/*
+ * Turns a plain frame the chip flagged as a cipher mismatch into a plain
+ * frame in *info, once the frame has been located.
+ *
+ * It does nothing unless the security mode is nonzero, the cipher mismatch
+ * bit is set, the cipher length mismatch bit is not, the header is not
+ * translated, the frame has at least its frame control field and its
+ * Protected bit is 0.
+ */
+static void
+rxd_plain_mismatch(
+	const uint8_t *packet,
+	uint32_t word1,
+	struct mt792x_rxd_info *info)
+{
+	/* A frame the chip did not call a cipher mismatch is left as it is. */
+	if (info->cipher == 0 || (word1 & RXD1_CIPHER_MISMATCH) == 0)
+		return;
+	if ((word1 & RXD1_CIPHER_LENGTH_MISMATCH) != 0)
+		return;
+
+	/* A header translated frame has no 802.11 header to look at. */
+	if (info->header_translated != 0)
+		return;
+
+	/* The Protected bit is in the second byte of the frame. */
+	if (info->frame_length < 2U)
+		return;
+	if ((packet[info->frame_offset + 1U] & FRAME_CONTROL_PROTECTED) != 0)
+		return;
+
+	/* Reports the frame as a plain frame from a station that has a key. */
+	info->cipher = 0;
+	info->key_index = 0;
+	info->decrypted = 0;
+	info->has_packet_number = 0;
+	info->packet_number = 0;
+	info->plain_mismatch = 1;
 }
 
 /*
@@ -615,6 +672,9 @@ rxd3_parse(
 	/* Publishes where the 802.11 frame is. */
 	info->frame_offset = position;
 	info->frame_length = length - position;
+
+	/* Reports a plain frame that the chip flagged as a cipher mismatch as plain. */
+	rxd_plain_mismatch(packet, word1, info);
 
 	/* Succeeded: the frame is located and described. */
 	return 0;

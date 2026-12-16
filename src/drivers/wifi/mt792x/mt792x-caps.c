@@ -238,6 +238,15 @@ drv_mt792x_caps_radio(
 	kern_memset(&built, 0, sizeof(built));
 	built.flags = WLAN_RADIO_CAP_WMM | WLAN_RADIO_CAP_TX_BA_HOST |
 		      WLAN_RADIO_CAP_RX_BA | WLAN_RADIO_CAP_TX_DONE;
+
+	/*
+	 * Connac2 firmware watches the access point's beacons once the
+	 * association sent the beacon filter (mt792x-radio.c) and reports the
+	 * loss itself, so the WLAN layer does not time the beacons out.
+	 * Connac3 has no such command here yet and keeps the host's watch.
+	 */
+	if (row->gen == MT792X_GEN_CONNAC2)
+		built.flags |= WLAN_RADIO_CAP_BEACON_FILTER;
 	built.rx_ba_window_max = CAPS_RX_BA_WINDOW;
 
 	/* Describes the 2.4 GHz band: HT, and HE when the firmware has it. */
