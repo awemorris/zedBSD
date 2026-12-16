@@ -39,6 +39,7 @@
 #include <sys/un.h>
 #include <syslog.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #define NET_DNS_LIMIT 8
@@ -106,6 +107,9 @@ static int lan_command(int argc, char **argv);
 static int lan_set_command(int argc, char **argv);
 static int startup_command(void);
 static int start_detached(uint32_t opcode);
+static int startup_retryable(void);
+static int startup_retry_pause(const struct timespec *started);
+static int startup_wifi_send(uint32_t opcode);
 static int lan_send_policy(void);
 static int configure_loopback(const struct netconf_interface *item);
 static int mask_from_prefix(unsigned prefix, char *output, size_t capacity);
@@ -129,6 +133,19 @@ static int decimal_mtu(const char *text, unsigned *result);
  * a USB adapter may appear well after the boot.
  */
 #define NET_STARTUP_ROUTE_SECONDS 120U
+
+/*
+ * How long a startup keeps sending its first requests to a daemon that does
+ * not answer.  The disk can stall for longer than one request waits during
+ * a boot, and a startup that gave up then would leave the machine without a
+ * network for as long as it ran, since nothing starts it again.  Sending
+ * the same requests again is harmless: each sets a state, it does not add
+ * one.
+ */
+#define NET_STARTUP_DAEMON_SECONDS 120U
+
+/* How long a startup waits before it sends to a daemon that did not answer again. */
+#define NET_STARTUP_RETRY_SECONDS 2U
 
 static int startup_send_routing(void);
 static void startup_routing_worker(const char *gateway, const char *servers);
@@ -1011,6 +1028,14 @@ backend_exchange(
 	    response_seconds, report_errors, NULL, NULL);
 }
 
+/*
+ * The error of the last exchange that could not reach the daemon or get an
+ * answer from it, or 0 when the last exchange got one, whatever it said.
+ * A startup reads it to tell a daemon that is not there yet from one that
+ * refused.
+ */
+static int backend_transport_error;
+
 /* Exchanges a request which may return a token and exact server error. */
 static int
 backend_exchange_result(
@@ -1038,6 +1063,7 @@ backend_exchange_result(
 		*returned_token = 0U;
 	if (server_error != NULL)
 		*server_error = 0;
+	backend_transport_error = 0;
 
 	/* Allocates one nonzero request identity. */
 	request_id = next_request_id++;
@@ -1113,6 +1139,7 @@ backend_exchange_result(
 
 unavailable:
 	saved = errno != 0 ? errno : EIO;
+	backend_transport_error = saved;
 	NCOM_TRACE("client-error-cleanup-enter", opcode);
 	if (descriptor >= 0)
 		close(descriptor);
@@ -2601,11 +2628,29 @@ static int
 startup_command(
 	void)
 {
+	struct timespec started;
 	int remembered_off;
+	int failed;
 
-	/* Handles a failed enable, which leaves nothing to wait for. */
-	if (lan_send_policy() != 0)
-		return 1;
+	/*
+	 * Sends the policy until the daemon has answered it.  A daemon that
+	 * is slow to answer or not there yet is tried again until the time is
+	 * up; a refusal, or a configuration that cannot be read, fails at once.
+	 */
+	if (clock_gettime(CLOCK_MONOTONIC, &started) != 0) {
+		started.tv_sec = 0;
+		started.tv_nsec = 0;
+	}
+	for (;;) {
+		backend_transport_error = 0;
+		failed = lan_send_policy();
+		if (failed == 0)
+			break;
+
+		/* Handles a failed enable, which leaves nothing to wait for. */
+		if (startup_retry_pause(&started) != 0)
+			return 1;
+	}
 
 	/* The default route and the name servers the file names, which the policy does not carry. */
 	(void)startup_send_routing();
@@ -2629,6 +2674,88 @@ startup_command(
 
 	/* Obtains the wait for address result. */
 	return wait_for_address(NET_STARTUP_WAIT_SECONDS);
+}
+
+/*
+ * Tells whether the last exchange failed in a way that waiting may mend: the
+ * daemon did not answer in time, was interrupted, is not listening yet, or
+ * is between one run and the next.  What the daemon refused, or a request
+ * that was never sent, is not mended by sending it again.
+ */
+static int
+startup_retryable(
+	void)
+{
+	int error;
+
+	error = backend_transport_error;
+	if (error == ETIMEDOUT || error == EAGAIN || error == EWOULDBLOCK ||
+	    error == EINTR)
+		return 1;
+	if (error == ECONNREFUSED || error == ENOENT)
+		return 1;
+	if (error == ECONNRESET || error == EPIPE)
+		return 1;
+	return 0;
+}
+
+/*
+ * Decides whether a startup sends again after a failed exchange, and waits
+ * before it does.  Returns 0 to send again, or 1 to give up: the failure is
+ * not one waiting mends, or NET_STARTUP_DAEMON_SECONDS have passed since
+ * `started'.
+ */
+static int
+startup_retry_pause(
+	const struct timespec *started)
+{
+	struct timespec now;
+	int error;
+
+	/* Handles a failure that sending again would not mend. */
+	if (!startup_retryable())
+		return 1;
+
+	/* Handles the end of the time given, or a clock that cannot be read. */
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+		return 1;
+	if (now.tv_sec - started->tv_sec >= (time_t)NET_STARTUP_DAEMON_SECONDS)
+		return 1;
+
+	/* Says why the wait goes on, and waits. */
+	error = backend_transport_error;
+	fprintf(stderr, "net: networkd did not answer (%s); trying again\n",
+	    strerror(error));
+	(void)sleep(NET_STARTUP_RETRY_SECONDS);
+	return 0;
+}
+
+/*
+ * Sends one startup operation to the radio side of the daemon, again after
+ * a failure that waiting may mend, in the same way and for as long as
+ * startup_command does for the wired side.  Returns 0 when the daemon
+ * accepted it.
+ */
+static int
+startup_wifi_send(
+	uint32_t opcode)
+{
+	struct timespec started;
+	int failed;
+
+	/* The time is counted from the first request. */
+	if (clock_gettime(CLOCK_MONOTONIC, &started) != 0) {
+		started.tv_sec = 0;
+		started.tv_nsec = 0;
+	}
+	for (;;) {
+		backend_transport_error = 0;
+		failed = wifi_backend(opcode, NULL, 0U, 0);
+		if (failed == 0)
+			return 0;
+		if (startup_retry_pause(&started) != 0)
+			return 1;
+	}
 }
 
 /*
@@ -2659,7 +2786,7 @@ start_detached(
 		if (fork() != 0)
 			_exit(0);
 		(void)setsid();
-		_exit(wifi_backend(opcode, NULL, 0U, 0) == 0 ? 0 : 1);
+		_exit(startup_wifi_send(opcode) == 0 ? 0 : 1);
 	}
 	status = 0;
 
