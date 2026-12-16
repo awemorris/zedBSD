@@ -129,6 +129,8 @@ KERN_SOURCES := \
 	src/kern/vm/object-io.c \
 	src/kern/vm/object-page.c \
 	src/kern/vm/commit.c \
+	src/kern/vm/vm-commit-logic.c \
+	src/kern/vm/phys.c \
 	src/kern/vm/metadata-lock.c \
 	src/kern/vm/private-page.c \
 	src/kern/vm/page-track.c \

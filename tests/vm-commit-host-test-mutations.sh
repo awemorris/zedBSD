@@ -1,0 +1,240 @@
+#!/bin/sh
+# Mutation check of tests/vm-commit-host-test.c.
+#
+#   sh tests/vm-commit-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of src/kern/vm/commit.c,
+# phys.c or vm-commit-logic.c; the test must FAIL for it.  Prints
+# `Mn: KILLED` or `Mn: SURVIVED` and a last line with the count; exits 1 if
+# any mutation survived, did not apply exactly once or did not build.  Also
+# checks that the page-out worker asks for the books before it starts.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/vm-commit-mut}
+mkdir -p "$WORK"
+RES=$(clang -print-resource-dir)
+exec /usr/bin/python3 - "$ROOT" "$WORK" "$RES" <<'PYEOF'
+import concurrent.futures
+import os
+import shutil
+import subprocess
+import sys
+
+root = sys.argv[1]
+work = sys.argv[2]
+resource = sys.argv[3]
+C = "src/kern/vm/commit.c"
+P = "src/kern/vm/phys.c"
+L = "src/kern/vm/vm-commit-logic.c"
+H = "src/kern/vm/vm-commit-logic.h"
+SOURCES = (C, P, L, H)
+
+# (id, file, text to find exactly once, replacement, what the mistake is)
+MUTATIONS = [
+    ("M1", C, "vm_pinned_total(&commit_pinned), limit)) {",
+     "0, limit)) {",
+     "the swap may shrink below the pinned memory"),
+    ("M2", C, "\tcommit_r0_pages += commit_pinned.kind[VM_PINNED_KERNEL];\n",
+     "",
+     "the start does not add what the kernel counted for itself"),
+    ("M3", C, 'HAL_FATAL("VM pinned accounting underflow");',
+     "(void)0;",
+     "an unpin of more than the kind holds is not caught"),
+    ("M4", C, "\treturn VM_COMMIT_ACTOR_USER;\n}",
+     "\treturn VM_COMMIT_ACTOR_PRIV;\n}",
+     "everyone is the superuser"),
+    ("M5", P, "return floor > minimum ? floor : minimum;",
+     "return minimum;",
+     "the frame floor is cached as the old reserve"),
+    ("M5b", P, "return floor > minimum ? floor : minimum;",
+     "return floor;",
+     "the frame floor replaces the old reserve instead of raising it"),
+    ("M6", C, "log = !commit_stall_logged ||\n\t    now - commit_stall_log_ms >= VM_STALL_LOG_INTERVAL_MS;",
+     "log = 1;",
+     "a stall is logged every time"),
+    ("M7", C, "\tif (refused)\n\t\tcommit_stats.user_refused++;\n\tif (answer != VM_COMMIT_CHECK_OK) {",
+     "\tif (answer != VM_COMMIT_CHECK_OK) {",
+     "a refusal by the reserve is not counted"),
+    ("M8", C, "\t\t\tcommit_stats.meta_overrun++;\n",
+     "\t\t\t(void)0;\n",
+     "a slab beyond the reservation is not noted"),
+    ("M9", C, "\tif (commit_initialized)\n\t\tcommit_stats.forced_after_init++;",
+     "\tcommit_stats.forced_after_init++;",
+     "what is counted before the start is noted as forced"),
+    ("M10", C, "} else if (commit_stats.swap_pages != swap_pages) {",
+     "} else if (0) {",
+     "the start does not compare the seeded swap with the backend"),
+    ("M11", C, "if (thread->proc == &process0)",
+     "if (0)",
+     "a kernel thread is an ordinary user"),
+    ("M12", C, "if (thread->cred != NULL && cred_is_superuser(thread->cred))",
+     "if (0)",
+     "the superuser's system call is an ordinary user"),
+    ("M13", C, "\tif (thread == NULL)\n\t\treturn VM_COMMIT_ACTOR_PRIV;\n\n\t/* A handler",
+     "\tif (thread == NULL)\n\t\treturn VM_COMMIT_ACTOR_USER;\n\n\t/* A handler",
+     "the early boot is an ordinary user"),
+    ("M14", C, "if (tables <= commit_halfix_tables) {",
+     "if (0) {",
+     "a mark that is not higher counts tables"),
+    ("M15", C, "commit_meta_slots[pool] -= slots;\n\t\tafter = commit_meta_pool_charge(pool);\n\t\tif (before > after)",
+     "commit_meta_slots[pool] -= slots;\n\t\tafter = commit_meta_pool_charge(pool);\n\t\tif (0)",
+     "the slabs of a reservation given back stay counted"),
+    ("M16", C, "log = (meta_bad || forced_bad || tables_bad) &&\n\t    (!commit_audit_logged ||\n\t    now - commit_audit_log_ms >= VM_AUDIT_LOG_INTERVAL_MS);",
+     "log = (meta_bad || forced_bad || tables_bad);",
+     "the audit logs every time"),
+    ("M17", C, "\t    add_pinned, &refused);",
+     "\t    0, &refused);",
+     "a pin is checked as if it added nothing"),
+    ("M18", C, "commit_stats.used_pages, vm_pinned_total(&commit_pinned), pages, 0,",
+     "commit_stats.used_pages, 0, pages, 0,",
+     "an anonymous reservation does not see the pinned memory"),
+    ("M19", C, "failed = vm_pinned_sub(&commit_pinned, (enum vm_pinned_kind)kind, pages);",
+     "failed = 0;",
+     "an unpin gives nothing back"),
+    ("M20", C, "\tif (!commit_initialized) {\n\t\tvm_pinned_add(&commit_pinned, (enum vm_pinned_kind)kind, pages);\n\t\tcommit_lock_leave(enabled);\n\t\treturn 0;\n\t}\n",
+     "",
+     "a pin before the start is checked against limits that do not exist"),
+    ("M21", C, "pages > thread->vm_pin_spare)",
+     "pages > thread->vm_pin_spare + 100)",
+     "the pin reserve can be overdrawn"),
+    ("M22", C, "||\n\t    thread->vm_pin_spare + pages > VM_COMMIT_PIN_THREAD_PAGES)",
+     ")",
+     "the pin reserve can be overfilled"),
+    ("M23", C, "if (pages > commit_stats.used_pages) {",
+     "if (0) {",
+     "a release of more than was reserved is not caught"),
+    ("M24", C, "if (commit_stats.swap_pages != expected_pages) {",
+     "if (0) {",
+     "a resize from a stale capacity is accepted"),
+    ("M25", C, "\toutput->floor_frame_pages = vm_free_min_pages();\n",
+     "",
+     "the statistics do not report the frame floor"),
+    ("M26", C, "commit_ram_pages = (uint64_t)memory.physical_total / VM_COMMIT_PAGE_SIZE;",
+     "commit_ram_pages = 0;",
+     "the start does not know the RAM"),
+    ("M27", C, "commit_rres_pages = VM_COMMIT_SYSTEM_RESERVE_PAGES;",
+     "commit_rres_pages = 0;",
+     "the system reserve of 64 pages is dropped"),
+    ("M28", C, "\t\treturn EBUSY;",
+     "\t\treturn 0;",
+     "a second start is accepted"),
+    ("M29", C, "if (waited_ms < VM_STALL_REPORT_MS)",
+     "if (0)",
+     "a short wait is a stall"),
+    ("M30", C, "\tcommit_stats.stalls++;\n",
+     "",
+     "a stall is not counted"),
+    ("M31", C, "\tatomic_store_release(&commit_lock, 0U);\n\n\t/* Turns",
+     "\t/* Turns",
+     "the lock is never released"),
+    ("M32", C, "\tif (enabled)\n\t\thal_irq_enable();",
+     "",
+     "interrupts are not turned back on"),
+    ("M33", C, "\tVM_META_PAGE_PER_SLAB,\n\tVM_META_PRIVATE_PER_SLAB,",
+     "\tVM_META_PAGE_PER_SLAB,\n\tVM_META_PAGE_PER_SLAB,",
+     "a pool is charged at another pool's slab size"),
+    ("M34", C, "\t\tcommit_meta_slots[pool] -= slots;\n\t\tcommit_lock_leave(enabled);\n\t\treturn ENOMEM;",
+     "\t\tcommit_lock_leave(enabled);\n\t\treturn ENOMEM;",
+     "a refused reservation stays reserved"),
+    ("M35", C, "VM_PT_PAGES_PER_TABLE + commit_halfix_tables;",
+     "VM_PT_PAGES_PER_TABLE;",
+     "the audit does not allow the window's tables"),
+    ("M36", C, "memory.page_table_count - commit_page_table_base : 0;",
+     "memory.page_table_count : 0;",
+     "the audit does not subtract the tables of the start"),
+    ("M37", C, "\tcommit_page_table_base = memory.page_table_count;\n",
+     "",
+     "the start does not record the tables it found"),
+    ("M38", C, "\tif (after > before)\n\t\tvm_pinned_add(&commit_pinned, VM_PINNED_META, after - before);",
+     "",
+     "a reservation of slots is not counted as META"),
+    ("M39", C, "commit_stats.limit_pages = commit_limits.t_limit;",
+     "commit_stats.limit_pages = commit_limits.p_limit;",
+     "the limit published is the pinned limit"),
+    ("M40", L, "\treturn vm_logic_sub(limit, taken);",
+     "\treturn vm_logic_sub(limit, vm_logic_add(anon, pinned));",
+     "what is available forgets the superuser's reserve"),
+    ("M41", L, "\ttaken = vm_logic_add(vm_logic_add(anon, pinned), root_reserve);",
+     "\ttaken = vm_logic_add(anon, root_reserve);",
+     "what is available forgets the pinned memory"),
+    ("M42", C, "\tcommit_halfix_tables = tables;\n",
+     "",
+     "the high-water mark does not rise"),
+    ("M43", C, "\t\tcommit_stats.limit_pages = limit;\n\t\tcommit_swap_seeded = 1;",
+     "\t\tcommit_swap_seeded = 1;",
+     "a swap resize before the start does not show in the limit"),
+]
+
+CFLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
+          "-nostdinc", "-isystem", resource + "/include", "-DKERN_UAPI_NATIVE",
+          "-fsanitize=address,undefined", "-ffunction-sections", "-fdata-sections",
+          "-Wno-error=unused-parameter", "-Wno-error=unused-variable",
+          "-Wno-error=unused-but-set-variable", "-Wno-error=unused-function"]
+
+
+def run_one(mutation):
+    ident, path, old, new, what = mutation
+    directory = os.path.join(work, ident)
+    shutil.rmtree(directory, ignore_errors=True)
+    os.makedirs(os.path.join(directory, "src/kern/vm"))
+    os.makedirs(os.path.join(directory, "tests"))
+    for name in SOURCES:
+        shutil.copy(os.path.join(root, name), os.path.join(directory, name))
+    shutil.copy(os.path.join(root, "tests/vm-commit-host-test.c"),
+                os.path.join(directory, "tests/vm-commit-host-test.c"))
+    target = os.path.join(directory, path)
+    with open(target) as handle:
+        text = handle.read()
+    count = text.count(old)
+    if count != 1:
+        return ident, "NOT APPLIED (found %d times)" % count, what, False
+    with open(target, "w") as handle:
+        handle.write(text.replace(old, new, 1))
+    binary = os.path.join(directory, "test")
+    build = subprocess.run(
+        ["clang"] + CFLAGS + ["-I" + os.path.join(root, "include"),
+                              "-I" + os.path.join(root, "include/libc"),
+                              "-I" + os.path.join(root, "src"),
+                              os.path.join(directory, "tests/vm-commit-host-test.c"),
+                              "-Wl,--gc-sections", "-o", binary],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if build.returncode != 0:
+        return ident, "DID NOT BUILD", what + "\n" + build.stdout[:600], False
+    try:
+        run = subprocess.run([binary], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return ident, "KILLED (timeout)", what, True
+    if run.returncode == 0:
+        return ident, "SURVIVED", what, False
+    first = next((line for line in run.stdout.splitlines() if line.startswith("FAIL")), "exit %d" % run.returncode)
+    return ident, "KILLED (%s)" % first, what, True
+
+
+good = 0
+bad = 0
+jobs = int(os.environ.get("MUTATION_JOBS", "2"))
+with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+    for ident, state, what, ok in pool.map(run_one, MUTATIONS):
+        print("%s: %s -- %s" % (ident, state, what))
+        if ok:
+            good += 1
+        else:
+            bad += 1
+
+# The page-out worker must ask for the books before it starts.
+with open(os.path.join(root, "src/kern/vm/pageout.c")) as handle:
+    pageout = handle.read()
+order = pageout.find("HAL_ASSERT(vm_commit_initialized());")
+start = pageout.find("error = kthread_create(pageout_worker")
+if order != -1 and start != -1 and order < start:
+    print("boot order: the worker asserts the books are started before it is created")
+    good += 1
+else:
+    print("boot order: the assert is missing or after the worker's creation")
+    bad += 1
+
+print("%d checks, %d killed, %d not killed" % (good + bad, good, bad))
+sys.exit(1 if bad else 0)
+PYEOF

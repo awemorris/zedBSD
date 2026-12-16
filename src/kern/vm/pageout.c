@@ -214,30 +214,6 @@ vm_free_pages(
 }
 
 /*
- * Reports the reserve of free pages a user frame may not take.
- */
-size_t
-vm_free_min_pages(
-	void)
-{
-	static size_t cached;
-	struct hal_memstat stats;
-	size_t minimum;
-
-	/* Managed memory does not change, so the reserve is computed once. */
-	if (cached != 0)
-		return cached;
-
-	/* Takes a share of managed memory, with a floor for a small machine. */
-	hal_get_memstat(&stats);
-	minimum = stats.physical_total / PAGE_SIZE / VM_FREE_MIN_SHARE;
-	if (minimum < VM_FREE_MIN_FLOOR)
-		minimum = VM_FREE_MIN_FLOOR;
-	cached = minimum;
-	return minimum;
-}
-
-/*
  * Wakes the page-out worker, starting it on first use.
  */
 void
@@ -261,6 +237,12 @@ vm_reclaim_pageout_kick(
 	/* Starts the worker once; a failure leaves faults to reclaim directly. */
 	if (!start)
 		return;
+
+	/*
+	 * The worker works to the frame floor the commit books publish when
+	 * they start, so the books must be started before it is.
+	 */
+	HAL_ASSERT(vm_commit_initialized());
 	error = kthread_create(pageout_worker, NULL, SCHED_PRIORITY_DEFAULT, &thread);
 	if (error != 0) {
 		irq = spin_lock_irqsave(&pageout_lock);

@@ -571,6 +571,30 @@ vm_commit_limit_check(
 }
 
 /*
+ * Gives what an ordinary user may still take of a limit.
+ *
+ * The limit less the part kept for the superuser and less what is already
+ * held (the anonymous reservation and the pinned memory).  The superuser
+ * goes on into the reserve, so the books may be past this, and the answer
+ * then stops at zero.
+ */
+uint64_t
+vm_commit_available_pages(
+	uint64_t limit,
+	uint64_t root_reserve,
+	uint64_t anon,
+	uint64_t pinned)
+{
+	uint64_t taken;
+
+	/* Adds what is held and what is kept for the superuser. */
+	taken = vm_logic_add(vm_logic_add(anon, pinned), root_reserve);
+
+	/* Succeeded: what is left, and not below zero. */
+	return vm_logic_sub(limit, taken);
+}
+
+/*
  * Tells whether the books fit a new T limit.
  *
  * A swap device may be taken away only when what has been handed out still

@@ -32,6 +32,7 @@ struct process;
 struct spinlock;
 struct ucred;
 struct thread;
+struct vm_io_token;
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* The thread object, which only the kernel reads; drivers hold a pointer. */
@@ -236,6 +237,26 @@ struct thread {
 	uint32_t fault_vector;
 	uintptr_t fault_eip;
 	uintptr_t fault_address;
+
+	/*
+	 * What the memory books keep for the thread.
+	 *
+	 * vm_io_commit_depth counts the journal commits the thread is inside
+	 * of; irq_depth_saved is the depth of interrupt handlers a context
+	 * switch moved off the CPU; vm_fault_depth counts the page faults the
+	 * thread is handling; vm_io_token_stack and vm_io_token_depth hold the
+	 * I/O tokens it holds (at most two, the outer one first);
+	 * vm_inflight_frames counts the frames it has taken and not yet handed
+	 * over; vm_pin_spare is what is left of its pin reserve.  Nothing
+	 * reads them until the stages that use them are in; they are zero.
+	 */
+	unsigned vm_io_commit_depth;
+	unsigned irq_depth_saved;
+	unsigned vm_fault_depth;
+	struct vm_io_token *vm_io_token_stack[2];
+	unsigned vm_io_token_depth;
+	unsigned vm_inflight_frames;
+	unsigned vm_pin_spare;
 
 #if CONFIG_KERN_DESKTOP_BALANCER
 	/*
