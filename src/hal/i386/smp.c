@@ -14,6 +14,7 @@
 #include "../fatal-guard.h"
 #include "apic-topology.h"
 #include "asm.h"
+#include "bsp.h"
 #include "int.h"
 #include "irq.h"
 #include "lapic.h"
@@ -366,6 +367,9 @@ hal_cpu_park(
 	/* Disables interrupts before entering the permanent halt loop. */
 	(void)hal_irq_disable();
 
+	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
+	i386_bsp_cons_abandon();
+
 	/* Halts this CPU permanently. */
 	for (;;)
 		asm_hlt();
@@ -444,6 +448,9 @@ hal_cpu_panic_all(
 
 	/* Disables interrupts before entering the permanent halt loop. */
 	(void)hal_irq_disable();
+
+	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
+	i386_bsp_cons_abandon();
 
 	/* Halts this CPU permanently. */
 	for (;;)

@@ -14,6 +14,7 @@
 #include <uapi/errno.h>
 
 #include "asm.h"
+#include "bsp.h"
 #include "int.h"
 #include "irq.h"
 #include "mce.h"
@@ -207,6 +208,8 @@ int_handler(
 
 	/* Rejects every vector outside the installed dispatch classes. */
 	if (!is_handled) {
+		/* Bounds the console waits of the report. */
+		i386_bsp_cons_fatal();
 		hal_printf("\nunexpected interrupt vector %02X\n", int_num);
 		HAL_FATAL("IRQ error");
 	}
@@ -384,6 +387,7 @@ handle_fault(
 			return;
 
 		/* Reports the complete kernel fault register frame. */
+		i386_bsp_cons_fatal();
 		hal_printf(
 			"[INT] int 0x%02X handled!\n"
 			"CS:  %04X  EIP: %08X\n"

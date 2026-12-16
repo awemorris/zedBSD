@@ -85,6 +85,8 @@ i386_nmi_handle(
 
 	/* Stops the machine for a chipset error, saying where it hit. */
 	if (action == X86_NMI_ACTION_FATAL) {
+		/* Bounds the console waits of the report. */
+		i386_bsp_cons_fatal();
 		hal_printf("i386 NMI cpu=%u reason=%02X eip=%08X cs=%04X\n",
 			   (uint32_t)cpu,
 			   (uint32_t)reason,
