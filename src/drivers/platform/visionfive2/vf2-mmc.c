@@ -38,6 +38,7 @@
 #include <drivers/platform/visionfive2/vf2-pinctrl.h>
 #include <drivers/platform/visionfive2/vf2-syscon.h>
 #include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/pmem.h>
 #include <drivers/kapi/disk.h>
@@ -137,6 +138,9 @@ drv_vf2_mmc_attach(
 
 	/* Writes the sample phase the firmware left to the boot log. */
 	phase = describe_sample_phase(fdt, node, mapped);
+
+	/* Clears the description, so a field the glue does not set reads as off. */
+	kern_memset(&config, 0, sizeof(config));
 
 	/* Describes the controller and the slot to the DesignWare driver. */
 	config.registers = mapped;
