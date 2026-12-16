@@ -628,6 +628,7 @@ static int xhci_device_bus_address(struct drv_usb_hcd *h, struct drv_usb_device 
 static int xhci_guarded_root_status(struct drv_usb_hcd *h, void *buffer, size_t length, size_t *actual);
 static int xhci_guarded_root_control(struct drv_usb_hcd *h, const struct drv_usb_control_request *request, void *buffer, size_t length, size_t *actual);
 static int xhci_guarded_root_port_reset(struct drv_usb_hcd *h, unsigned port);
+static int xhci_root_port_relink(struct drv_usb_hcd *h, unsigned port);
 static int xhci_attach(struct drv_pci_device *d, const struct drv_pci_id *id);
 static int xhci_detach(struct drv_pci_device *d, unsigned flags);
 
@@ -655,6 +656,7 @@ static const struct drv_usb_hcd_ops xhci_ops = {
 	.root_hub_status = xhci_guarded_root_status,
 	.root_hub_control = xhci_guarded_root_control,
 	.root_port_reset = xhci_guarded_root_port_reset,
+	.root_port_relink = xhci_root_port_relink,
 	.hub_configure = xhci_hub_configure,
 	.device_bus_address = xhci_device_bus_address};
 
@@ -7325,6 +7327,37 @@ xhci_guarded_root_port_reset(
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Makes a root port report its connection as changed (1-based port), so the
+ * USB core takes the device on it away and enumerates it again.  It sets the
+ * forced change of the port and wakes the port worker; it holds a spinlock
+ * only, so any context may call it.
+ */
+static int
+xhci_root_port_relink(
+	struct drv_usb_hcd *h,
+	unsigned port)
+{
+	struct xhci_controller *c = hcd_controller(h);
+	unsigned long irq;
+
+	/* A port the controller does not have, or the bitmap does not hold. */
+	if (port == 0U || port > c->ports || port > 256U)
+		return EINVAL;
+
+	/* The change the status of the port reports until the core clears the connection change. */
+	irq = spin_lock_irqsave(&c->active_lock);
+	c->forced_port_change[(port - 1U) / 8U] |=
+	    (uint8_t)(1U << ((port - 1U) % 8U));
+	spin_unlock_irqrestore(&c->active_lock, irq);
+
+	/* Wakes the port worker to look at it. */
+	port_change_defer(c);
 
 	/* Succeeded. */
 	return 0;
