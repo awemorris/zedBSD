@@ -75,6 +75,7 @@
  * Interrupts
  */
 #define INT_DIVBYZERO		(0x00)
+#define INT_NMI			(0x02)
 #define INT_GPE			(0x0d)
 #define INT_PAGEFAULT		(0x0e)
 #define INT_SYSCALL		(0xc2)

@@ -135,7 +135,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
 - **System Traps**: Hardware exceptions (page faults, division by zero, invalid
   opcodes) and system calls enter through assembly entrypoints (`trap.S`) and
   dispatch to `kernel_syscall()`, `kernel_user_fault()`, or `kernel_system_fault()`.
-- **Non-maskable interrupts (x86_64)**: An NMI is a report about the machine, not
+- **Non-maskable interrupts (x86_64 and i386)**: An NMI is a report about the machine, not
   an exception of the code it interrupted, so it never reaches the kernel's fault
   callbacks and a process never receives a signal for it, whether it interrupted
   ring 3 or ring 0. It has its own path (`nmi.c`, with the decisions in
@@ -156,8 +156,12 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   `amd64.nmi-test=SECONDS,ROUNDS` sends such NMIs to itself on a schedule, to check
   this path on real hardware. The NMI path only counts the NMIs it receives, with
   atomic additions; the test hook writes its lines to the kernel log directly from the
-  scheduler tick (an exception to the layering, present in test builds only). The other architectures have no NMI that the kernel
-  uses.
+  scheduler tick (an exception to the layering, present in test builds only).
+  The i386 HAL has the same path (`i386/nmi.c`, with the same `nmi-policy.c`), minus
+  the stop request, which i386 sends as an ordinary vector, and the test hook; its
+  report reads `i386: NMI cpu=... count=...`. The PC/AT board reads port B as above;
+  the PC-98 has no status to read, so there every NMI is fatal. The other
+  architectures have no NMI that the kernel uses.
 
 ### 2.4 Virtual Memory and Address Spaces (`hal_space_*`)
 
