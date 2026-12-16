@@ -23,7 +23,8 @@
  * Reads the NMI status latches of system control port B.
  */
 uint8_t
-i386_bsp_nmi_reason(void)
+i386_bsp_nmi_reason(
+	void)
 {
 	uint8_t value;
 

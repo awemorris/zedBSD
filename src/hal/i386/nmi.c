@@ -52,6 +52,16 @@ static struct x86_nmi_slot nmi_slots[I386_NMI_CPU_MAX];
 static uint32_t nmi_reports[I386_NMI_CPU_MAX];
 
 /*
+ * Whether some CPU may have a note waiting: set by the NMI path after it
+ * fills a slot, and cleared by a report that found no note left on any CPU,
+ * so that an interrupt with nothing to report costs one load.  Read and
+ * written atomically.
+ */
+static int nmi_noted;
+
+static int nmi_any_waiting(void);
+
+/*
  * Handles one NMI taken on the current CPU, from ring 3 or ring 0.
  */
 void
@@ -92,13 +102,17 @@ i386_nmi_handle(
 	record.rip = fp->eip;
 	record.cs = fp->cs;
 	x86_nmi_note(&nmi_slots[cpu], &record);
+
+	/* Tells the reporting path that a note may be waiting. */
+	__atomic_store_n(&nmi_noted, 1, __ATOMIC_SEQ_CST);
 }
 
 /*
  * Prints the NMI the current CPU noted since the last report, if any.
  */
 void
-i386_nmi_report(void)
+i386_nmi_report(
+	void)
 {
 	struct x86_nmi_record record;
 	hal_cpu_id_t cpu;
@@ -107,6 +121,10 @@ i386_nmi_report(void)
 	bool enabled;
 	int taken;
 	int wanted;
+
+	/* Most interrupts find nothing noted on any CPU and leave at once. */
+	if (!__atomic_load_n(&nmi_noted, __ATOMIC_SEQ_CST))
+		return;
 
 	/* Keeps this CPU for the whole report: the slots are per CPU. */
 	enabled = hal_irq_disable();
@@ -134,7 +152,37 @@ i386_nmi_report(void)
 		}
 	}
 
+	/*
+	 * Drops the mark when no CPU has a note left; a note that a CPU's NMI
+	 * path fills after the mark is dropped raises it again, and one filled
+	 * before is seen by the look.
+	 */
+	__atomic_store_n(&nmi_noted, 0, __ATOMIC_SEQ_CST);
+	if (nmi_any_waiting())
+		__atomic_store_n(&nmi_noted, 1, __ATOMIC_SEQ_CST);
+
 	/* Puts the interrupt state back as it was. */
 	if (enabled)
 		hal_irq_enable();
+}
+
+/*
+ * Reports whether any CPU has a note that is complete and not yet reported.
+ */
+static int
+nmi_any_waiting(
+	void)
+{
+	unsigned index;
+	uint32_t state;
+
+	/* Looks at the slot of every CPU. */
+	for (index = 0; index < I386_NMI_CPU_MAX; index++) {
+		state = __atomic_load_n(&nmi_slots[index].state, __ATOMIC_SEQ_CST);
+		if (state != X86_NMI_SLOT_EMPTY)
+			return 1;
+	}
+
+	/* Succeeded: every slot is empty. */
+	return 0;
 }

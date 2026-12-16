@@ -60,6 +60,7 @@ static uint8_t cleared_reason;
 static hal_cpu_id_t test_cpu;
 static int irq_enabled = 1;
 static unsigned irq_calls;
+static unsigned cpu_calls;
 
 /* What was printed, and how the stop ended. */
 static char printed[8192];
@@ -84,6 +85,7 @@ i386_bsp_nmi_reason_clear(uint8_t reason)
 hal_cpu_id_t
 hal_cpu_current(void)
 {
+	cpu_calls++;
 	return test_cpu;
 }
 
@@ -134,6 +136,8 @@ reset(void)
 {
 	memset(nmi_slots, 0, sizeof(nmi_slots));
 	memset(nmi_reports, 0, sizeof(nmi_reports));
+	nmi_noted = 0;
+	cpu_calls = 0;
 	board_reason = 0;
 	reason_reads = 0;
 	clears = 0;
@@ -297,6 +301,46 @@ test_two_cpus(void)
 	CHECK(printed_has("cpu=0 count=1 reason=00 eip=00007000"));
 }
 
+/* T8: a report with nothing noted on any CPU asks nothing of the CPU or the interrupt state. */
+static void
+test_report_idle(void)
+{
+	reset();
+	i386_nmi_report();
+	CHECK(irq_calls == 0 && cpu_calls == 0 && printed_length == 0);
+
+	/* Once everything noted is reported, the later reports are idle again. */
+	CHECK(take_nmi(0x8000U, 0x0008U) == 0);
+	cpu_calls = 0;
+	i386_nmi_report();
+	CHECK(printed_has("eip=00008000"));
+	CHECK(nmi_noted == 0);
+	irq_calls = 0;
+	cpu_calls = 0;
+	i386_nmi_report();
+	CHECK(irq_calls == 0 && cpu_calls == 0);
+
+	/* A note on another CPU keeps the mark until that CPU reports it. */
+	test_cpu = 0;
+	CHECK(take_nmi(0x8100U, 0x0008U) == 0);
+	test_cpu = 3;
+	CHECK(take_nmi(0x8200U, 0x0008U) == 0);
+	test_cpu = 0;
+	i386_nmi_report();
+	CHECK(nmi_noted == 1);
+	test_cpu = 3;
+	i386_nmi_report();
+	CHECK(printed_has("cpu=3 count=1 reason=00 eip=00008200"));
+	CHECK(nmi_noted == 0);
+
+	/* A note made after a report is reported by the next one. */
+	test_cpu = 3;
+	CHECK(take_nmi(0x8300U, 0x0008U) == 0);
+	CHECK(nmi_noted == 1);
+	i386_nmi_report();
+	CHECK(printed_has("eip=00008300"));
+}
+
 int
 main(void)
 {
@@ -307,6 +351,7 @@ main(void)
 	test_report_rate();
 	test_cpu_out_of_range();
 	test_two_cpus();
+	test_report_idle();
 	printf("i386-nmi-host-test: PASS\n");
 	return 0;
 }

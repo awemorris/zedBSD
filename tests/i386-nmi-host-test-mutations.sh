@@ -66,6 +66,14 @@ mutate M9 's/\(uint32_t\)\(record\.cs & 3U\)/0U/'
 mutate M10 's/\(uint32_t\)record\.rip,/0U,/'
 # M11: the slots are shared by every CPU.
 mutate M11 's/&nmi_slots\[cpu\]\)/\&nmi_slots[0])/g; s/&nmi_slots\[cpu\],/&nmi_slots[0],/g'
+# M12: a report never drops the mark, so every interrupt asks the CPU.
+mutate M12 's/\t__atomic_store_n\(&nmi_noted, 0, __ATOMIC_SEQ_CST\);\n//'
+# M13: a report drops the mark although another CPU has a note.
+mutate M13 's/\tif \(nmi_any_waiting\(\)\)\n\t\t__atomic_store_n\(&nmi_noted, 1, __ATOMIC_SEQ_CST\);\n//'
+# M14: the NMI path does not raise the mark.
+mutate M14 's/\t__atomic_store_n\(&nmi_noted, 1, __ATOMIC_SEQ_CST\);\n\}/}/'
+# M15: the report does not look at the mark first.
+mutate M15 's/\tif \(!__atomic_load_n\(&nmi_noted, __ATOMIC_SEQ_CST\)\)\n\t\treturn;\n//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
