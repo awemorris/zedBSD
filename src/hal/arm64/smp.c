@@ -555,8 +555,9 @@ cpu_is_ready(
 /*
  * Releases one core through the board and waits until it is up.
  *
- * A core that is not released, or does not come up, stops the boot: the
- * kernel was already told it exists (D6).
+ * A core that is not released, or does not come up, is reported to the
+ * caller as an error; the kernel was already told the core exists and
+ * decides what a missing core means for the boot.
  */
 static int
 start_one(
@@ -594,7 +595,9 @@ start_one(
 			   (uint32_t)cpu,
 			   (uint32_t)core,
 			   error);
-		HAL_FATAL("arm64 secondary CPU was not released");
+
+		/* Failed: the board did not release the core. */
+		return HAL_ERR_IO;
 	}
 
 	/* The limit of the wait for the core to publish itself. */
@@ -608,14 +611,16 @@ start_one(
 		if (ready)
 			break;
 
-		/* A core that does not come up stops the boot. */
+		/* A core that does not come up within the wait is reported. */
 		__asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(now) : : "memory");
 		if (now >= deadline) {
 			hal_printf("ARM64 SMP cpu %u (core %u) did not come up; "
 				   "add cpus=1 to cmdline.txt to boot on one CPU\n",
 				   (uint32_t)cpu,
 				   (uint32_t)core);
-			HAL_FATAL("arm64 secondary CPU did not come up");
+
+			/* Failed: the core never published itself. */
+			return HAL_ERR_TIMEOUT;
 		}
 
 		/* Lets the other hardware thread run while the core starts. */

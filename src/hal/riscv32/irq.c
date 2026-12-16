@@ -167,11 +167,21 @@ hal_irq_unregister(
 	if (!valid)
 		return HAL_ERR_INVALID;
 
+	/* Confirms the registration is the caller's before the hardware is touched. */
+	enabled = riscv32_spin_lock(&slots_lock);
+
+	if (slots[irq].handler != handler || slots[irq].argument != argument) {
+		riscv32_spin_unlock(&slots_lock, enabled);
+		return HAL_ERR_INVALID;
+	}
+
+	riscv32_spin_unlock(&slots_lock, enabled);
+
 	/* Stops the source before its handler goes. */
 	riscv32_plic_set_priority((uint32_t)irq, 0);
 	riscv32_plic_enable((uint32_t)irq, 0);
 
-	/* Removes the pair, which must be the caller's. */
+	/* Removes the pair, which must still be the caller's. */
 	enabled = riscv32_spin_lock(&slots_lock);
 
 	if (slots[irq].handler != handler || slots[irq].argument != argument) {

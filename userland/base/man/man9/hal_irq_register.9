@@ -82,7 +82,9 @@ It cannot be called from the handler of the line itself, and it fails if a
 task owns the line.
 On arm64 the handler and its argument are cleared at once, without waiting for
 a delivery that is running on another processor.
-On riscv64 the source is masked and disabled first.
+On riscv64 the pair is compared first, and a call with another pair leaves the
+source as it was; for the pair that was installed the source is masked and
+disabled before the handler is cleared.
 .SH RETURN VALUES
 .B hal_irq_register
 and
@@ -100,23 +102,13 @@ scheduling tick); or, for
 the installed handler or argument is not the pair given.
 .TP
 .B HAL_ERR_BUSY
-x86_64 only.
 For
 .BR hal_irq_register :
-the line already has a handler, or its removal has not finished.
+the line already has a handler (on x86_64 also: its removal has not finished).
+Remove the handler first; a second registration does not replace the first.
 For
 .BR hal_irq_unregister :
-the caller is the line's own handler, or a task owns the line.
-.PP
-The arm64 and riscv64 ports do not refuse a second registration; the new
-pair replaces the old.
-.SH BUGS
-On riscv64
-.B hal_irq_unregister
-masks and disables the source before it compares the pair, so a call that
-returns
-.B HAL_ERR_INVALID
-for a mismatch has nevertheless stopped the source.
+the caller is the line's own handler, or a task owns the line (x86_64 only).
 .SH SEE ALSO
 .BR hal (9),
 .BR hal_irq (9),

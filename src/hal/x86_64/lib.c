@@ -22,6 +22,29 @@
 /* The most return addresses a fatal's line names (BUG-202). */
 #define FATAL_TRACE_MAX		12U
 
+/*
+ * The chipset's reset control register and the bits that request a hard
+ * reset, the keyboard controller's command port, its input-buffer-full bit
+ * and the command that pulses the CPU's reset line.
+ */
+#define HAL_RESET_CONTROL_PORT		0xcf9U
+#define HAL_RESET_CONTROL_SYS_RST	0x02U
+#define HAL_RESET_CONTROL_RST_CPU	0x04U
+#define HAL_RESET_CONTROL_FULL_RST	0x08U
+#define HAL_RESET_KBC_PORT		0x64U
+#define HAL_RESET_KBC_INPUT_FULL	0x02U
+#define HAL_RESET_KBC_PULSE		0xfeU
+
+/*
+ * How many reads of the status bound the wait for the keyboard
+ * controller, and how many reads of an unused port (about a microsecond
+ * each) separate the two register writes and give a reset time to take
+ * effect.
+ */
+#define HAL_RESET_KBC_SPINS		1000000U
+#define HAL_RESET_WAIT_READS		200000U
+#define HAL_RESET_EDGE_READS		50U
+
 /* The kernel's text (vmunix.ld): a word on the stack inside it may be a return address. */
 extern char __kernel_text_virt_start[];
 extern char __kernel_text_virt_end[];
@@ -506,6 +529,14 @@ hal_entropy_fill(
 	unsigned char ready;
 	size_t chunk;
 
+	/* An empty request needs no source, so it succeeds on every processor. */
+	if (size == 0U)
+		return true;
+
+	/* A missing buffer cannot be filled. */
+	if (buffer == NULL)
+		return false;
+
 	/* Queries processor support for the RDRAND instruction. */
 	bytes = buffer;
 	eax = 1;
@@ -701,4 +732,137 @@ hal_icache_invalidate_range(
 {
 	(void)address;
 	(void)size;
+}
+
+/*
+ * Writes dirty data cache lines of a range back to memory.
+ *
+ * Devices on this machine snoop the processor caches, so a device always
+ * sees what the processor wrote and there is nothing to write back.
+ */
+void
+hal_dcache_clean_range(
+	uintptr_t address,
+	size_t size)
+{
+	(void)address;
+	(void)size;
+}
+
+/*
+ * Discards the data cache lines of a range.
+ *
+ * Devices on this machine snoop the processor caches, so the processor
+ * never reads a line a device has made stale.
+ */
+void
+hal_dcache_invalidate_range(
+	uintptr_t address,
+	size_t size)
+{
+	(void)address;
+	(void)size;
+}
+
+/*
+ * Writes back and discards the data cache lines of a range.
+ *
+ * Devices on this machine snoop the processor caches, so there is
+ * nothing to write back or to discard.
+ */
+void
+hal_dcache_clean_invalidate_range(
+	uintptr_t address,
+	size_t size)
+{
+	(void)address;
+	(void)size;
+}
+
+/*
+ * Makes code written through the data side visible to instruction fetch.
+ *
+ * This processor keeps its instruction fetch coherent with stores, and the
+ * return to user mode serializes the instruction stream, so a range the
+ * kernel wrote is what the processor fetches next.
+ */
+void
+hal_sync_instruction_stream(
+	void *address,
+	size_t size)
+{
+	(void)address;
+	(void)size;
+}
+
+/*
+ * Halts the calling CPU for good after a kernel panic.
+ *
+ * The panic was already reported; parking stops the local tick as well, so
+ * nothing runs on this CPU again.
+ */
+void
+hal_panic(
+	void)
+{
+	/* Parks the CPU. */
+	hal_cpu_park();
+}
+
+/*
+ * Turns the machine off as far as the HAL can.
+ *
+ * Soft-off needs the platform's power management tables, which the kernel
+ * owns on this machine, so the HAL has no way to cut the power and stops
+ * the CPU instead.
+ */
+void
+hal_poweroff(
+	void)
+{
+	/* Parks the CPU: the power stays on. */
+	hal_cpu_park();
+}
+
+/*
+ * Resets the machine by the two ways every PC chipset provides.
+ *
+ * The chipset's reset control register is written first, then the keyboard
+ * controller's reset line.  The firmware's own reset register is the
+ * kernel's to use, since only it has read the platform tables.  The CPU is
+ * parked when neither takes effect.
+ */
+void
+hal_reset(
+	void)
+{
+	unsigned spin;
+	uint8_t status;
+
+	/* Chooses a system reset with the power cycled, then starts it by the CPU reset bit's rising edge. */
+	asm_outb(HAL_RESET_CONTROL_PORT, HAL_RESET_CONTROL_SYS_RST | HAL_RESET_CONTROL_FULL_RST);
+	for (spin = 0U; spin < HAL_RESET_EDGE_READS; spin++)
+		(void)asm_inb(0x80U);
+	asm_outb(HAL_RESET_CONTROL_PORT, HAL_RESET_CONTROL_SYS_RST | HAL_RESET_CONTROL_RST_CPU | HAL_RESET_CONTROL_FULL_RST);
+
+	/* Gives a reset that works time to take effect, by reads of an unused port. */
+	for (spin = 0U; spin < HAL_RESET_WAIT_READS; spin++)
+		(void)asm_inb(0x80U);
+
+	/* Waits a bounded time for the keyboard controller's input buffer to drain. */
+	for (spin = 0U; spin < HAL_RESET_KBC_SPINS; spin++) {
+		status = asm_inb(HAL_RESET_KBC_PORT);
+		if ((status & HAL_RESET_KBC_INPUT_FULL) == 0U)
+			break;
+	}
+
+	/* Pulses the CPU's reset line through the keyboard controller. */
+	asm_outb(HAL_RESET_KBC_PORT, HAL_RESET_KBC_PULSE);
+
+	/* Gives that reset time to take effect too. */
+	for (spin = 0U; spin < HAL_RESET_WAIT_READS; spin++)
+		(void)asm_inb(0x80U);
+
+	/* Parks the CPU: neither way reset the machine. */
+	hal_cpu_park();
 }

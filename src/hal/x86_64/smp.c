@@ -380,6 +380,7 @@ hal_cpu_notify_mask(
 {
 	struct amd64_percpu *target;
 	hal_cpu_id_t logical_cpu;
+	int named_count;
 	int error;
 
 	/* Rejects an absent target mask. */
@@ -387,10 +388,14 @@ hal_cpu_notify_mask(
 		return HAL_ERR_INVALID;
 
 	/* Validates every requested CPU before sending any interrupt. */
+	named_count = 0;
 	for (logical_cpu = 0; logical_cpu < HAL_CPU_MAX; logical_cpu++) {
 		/* Skips CPUs absent from the requested mask. */
 		if (!hal_cpu_mask_test(targets, logical_cpu))
 			continue;
+
+		/* Counts the CPU the mask names. */
+		named_count++;
 
 		/* Rejects targets absent from the discovered topology. */
 		if (logical_cpu >= present_count)
@@ -401,8 +406,12 @@ hal_cpu_notify_mask(
 
 		/* Rejects targets that have not published readiness. */
 		if (__atomic_load_n(&target->ready, __ATOMIC_ACQUIRE) == 0)
-			return HAL_ERR_INVALID;
+			return HAL_ERR_STATE;
 	}
+
+	/* An empty mask is not a request. */
+	if (named_count == 0)
+		return HAL_ERR_INVALID;
 
 	/* Sends notifications to each validated requested CPU. */
 	for (logical_cpu = 0; logical_cpu < present_count; logical_cpu++) {

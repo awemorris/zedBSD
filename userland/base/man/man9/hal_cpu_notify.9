@@ -52,20 +52,13 @@ does not exist (it is not below
 For
 .BR hal_cpu_notify_mask :
 .I targets
-is null or names a processor that does not exist.
-On the arm64 and riscv64 ports an empty set is also refused with this
-error; on x86_64 an empty set returns
-.B HAL_OK
-and sends nothing.
+is null, is empty, or names a processor that does not exist.
 .TP
 .B HAL_ERR_STATE
 The processor exists but is not online (it has not been started, or its
 start-up failed).
-On arm64 and riscv64
 .B hal_cpu_notify_mask
-reports an offline processor of the set with this error; on x86_64 it
-reports it with
-.BR HAL_ERR_INVALID .
+reports an offline processor of the set with this error.
 .TP
 .B HAL_ERR_UNSUPPORTED
 The machine has no way to interrupt another processor.
@@ -73,10 +66,6 @@ This is what a HAL for a machine with one processor returns for CPU 0; for
 any other number, or for a set that names anything else,
 it returns
 .BR HAL_ERR_INVALID .
-.PP
-On the riscv64 port an error from the firmware's interprocessor interrupt
-call is returned as it is, and when it occurs in the middle of a set the
-processors before it have already been notified.
 .SH SEE ALSO
 .BR hal_cpu (9),
 .BR hal_cpu_idle (9),

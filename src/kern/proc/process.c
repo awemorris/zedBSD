@@ -3246,7 +3246,7 @@ process_vmspace_reaper_notify(
 
 	/*
 	 * sched_notify_task() is a retained notification: if the reaper has
-	 * not entered kernel_wait_task() yet, notify_pending closes that
+	 * not entered sched_wait_task() yet, notify_pending closes that
 	 * handoff.
 	 */
 	sched_notify_task(task);
@@ -3503,7 +3503,7 @@ process_reaper(
 			 * condition-lock inversion is needed to close the
 			 * scan-to-sleep handoff.
 			 */
-			kernel_wait_task();
+			sched_wait_task();
 		}
 	}
 }

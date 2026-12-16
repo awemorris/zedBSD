@@ -39,9 +39,8 @@ Writes the dirty lines back and discards them.
 .PP
 A port whose devices snoop the caches does nothing in these three: the
 riscv64 QEMU virtual board returns without doing anything.
-The x86_64 port does not define them; its caches are coherent with DMA, and
-the kernel's cache maintenance support is built only for the ports that
-implement them.
+The x86_64 port defines them as functions that do nothing: its caches are
+coherent with DMA.
 .SS Instruction cache
 .TP
 .B hal_icache_invalidate_range
@@ -62,7 +61,8 @@ synchronization barriers.
 On riscv64 the range is ignored: the calling hart executes
 .B fence.i
 and every other hart that is up is asked through the firmware to do the same.
-The x86_64 port does not define it.
+The x86_64 port does nothing: the return to user mode serializes the
+instruction stream.
 .PP
 On arm64 and riscv64 the HAL itself calls
 .B hal_sync_instruction_stream

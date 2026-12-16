@@ -408,7 +408,9 @@ hal_irq_get_affinity(
  *  polarity ... HAL_IRQ_POLARITY_HIGH or HAL_IRQ_POLARITY_LOW.
  *
  * Returns HAL_ERR_UNSUPPORTED if the interrupt controller cannot
- * represent the requested configuration.
+ * represent the requested configuration, HAL_ERR_INVALID if the IRQ
+ * number is out of range or a value is not valid, and HAL_ERR_BUSY if
+ * the line is not masked or an interrupt is being delivered.
  */
 int
 hal_irq_set_mode(
@@ -597,11 +599,13 @@ uint32_t
 hal_rtc_get_tick_hz(void);
 
 /*
- * Set the scheduling tick resolution of the local CPU.  Note that
- * this is not a guarantee that the tick will be delivered at that
- * rate and delivered immediate, only that the HAL will try to deliver
- * it at around that rate on the next timer interrupt.  The returned
- * value is the actual tick rate that the HAL will try to deliver.
+ * Set the scheduling tick resolution of the local CPU.  A port that can
+ * change the rate re-arms the tick at once, so that the next tick is
+ * one new period away rather than whatever the old period left over.
+ * A port that cannot change the rate keeps its current one.  The tick
+ * is not guaranteed to be delivered at exactly that rate, only at
+ * around it.  The returned value is the actual tick rate that the HAL
+ * will try to deliver.
  */
 uint32_t
 hal_rtc_set_tick_hz(
@@ -665,7 +669,7 @@ hal_pmem_alloc(
  *
  * RAM is direct-mapped into the kernel half of the address space, so
  * this is a pure address translation and never fails for managed RAM.
- * Device memory is not direct-mapped; map it with hal_space_map().
+ * Device memory is not direct-mapped; map it with hal_space_map_device().
  * Returns NULL for an address outside managed RAM.
  */
 void *

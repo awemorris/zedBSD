@@ -231,12 +231,33 @@ hal_irq_get_affinity(int irq, struct hal_cpu_mask *requested,
 int
 hal_irq_register(int irq_num, hal_irq_handler_t func, void *arg)
 {
+	bool enabled;
+
 	/* Requires a handler; removal goes through hal_irq_unregister(). */
 	if (func == NULL)
 		return HAL_ERR_INVALID;
 
-	/* Installs the callback for this line. */
-	return hal_irq_set_handler(irq_num, func, arg);
+	/* Refuses a line the table does not have. */
+	if (irq_num < 0 || irq_num >= IRQ_MAX)
+		return HAL_ERR_INVALID;
+
+	/* Installs the pair under the lock the dispatch reads it under, unless the line is taken. */
+	enabled = arm64_spin_lock(&slots_lock);
+
+	if (slots[irq_num].handler != NULL) {
+		arm64_spin_unlock(&slots_lock, enabled);
+
+		/* Failed: the line already has a handler, which must be removed first. */
+		return HAL_ERR_BUSY;
+	}
+
+	slots[irq_num].handler = func;
+	slots[irq_num].argument = arg;
+
+	arm64_spin_unlock(&slots_lock, enabled);
+
+	/* Succeeded: the next interrupt of the line goes to the handler. */
+	return HAL_OK;
 }
 
 /*

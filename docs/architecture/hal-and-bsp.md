@@ -125,7 +125,9 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
 - **State Flags**: `hal_irq_disable()` and `hal_irq_enable()` control interrupt
   delivery on the calling core.
 - **Vector Registration**:
-  - `hal_irq_register(irq, handler, ctx)`: Registers a line-based interrupt.
+  - `hal_irq_register(irq, handler, ctx)`: Registers a line-based interrupt. A line
+    holds one handler; registering a second one returns `HAL_ERR_BUSY` until the
+    first is unregistered.
   - `hal_irq_mask(irq)` / `hal_irq_unmask(irq)`: Masks/unmasks line interrupts at
     the controller.
   - `hal_irq_set_trigger(irq, trigger, polarity)`: Configures level/edge and
