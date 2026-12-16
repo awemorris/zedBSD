@@ -63,6 +63,16 @@ struct outline_fields {
 };
 
 /*
+ * The regions inside the region being outlined, and the blocks they cover.
+ */
+struct outline_inner {
+	size_t count;			/* the number of regions inside */
+	uint32_t *list;			/* their numbers in the function, in the order of the function's list */
+	uint32_t *map;			/* by number in the function: the number in the child, IR_NONE for a region that is not inside */
+	unsigned char *covered;		/* by block of the function: 1 for a block that an inner region's range holds */
+};
+
+/*
  * The numbers a region's moved code is renumbered by.
  */
 struct outline_map {
@@ -78,11 +88,17 @@ struct outline_map {
 /* Static functions. */
 static void outline_function(struct outline_state *state, uint32_t symbol);
 static void outline_region(struct outline_state *state, uint32_t symbol, uint32_t index, unsigned char *dead_blocks, unsigned char *moved_slots);
-static void outline_collect_fields(const struct ir_module *m, const struct ir_func *func, const struct ir_omp_region *region, struct outline_fields *fields);
+static void outline_inner_find(const struct ir_func *func, uint32_t index, struct outline_inner *inner);
+static void outline_inner_free(struct outline_inner *inner);
+static void outline_collect_fields(const struct ir_module *m, const struct ir_func *func, const struct ir_omp_region *region, const struct outline_inner *inner, struct outline_fields *fields);
+static void outline_field_vreg(const struct ir_func *func, const struct ir_omp_region *region, struct outline_fields *fields, ir_vreg vreg);
+static void outline_compact(struct ir_func *func, const unsigned char *dead_blocks, const unsigned char *moved_slots, size_t slot_count);
 static void outline_fields_free(struct outline_fields *fields);
 static uint32_t outline_make_child(struct outline_state *state, uint32_t parent_symbol);
-static void outline_build_child(struct outline_state *state, const struct ir_func *func, const struct ir_omp_region *region, struct outline_fields *fields, uint32_t child_symbol);
-static void outline_copy_block(struct outline_state *state, const struct ir_func *func, struct ir_func *child, const struct outline_map *map, uint32_t block);
+static void outline_build_child(struct outline_state *state, struct ir_func *func, const struct ir_omp_region *region, const struct outline_inner *inner, struct outline_fields *fields, uint32_t child_symbol);
+static void outline_move_inner(struct ir_func *func, struct ir_func *child, const struct ir_omp_region *region, const struct outline_inner *inner, const struct outline_map *map);
+static void outline_map_clause(const struct outline_map *map, const struct ir_operand *operand, struct ir_operand *out);
+static void outline_copy_block(struct outline_state *state, const struct ir_func *func, struct ir_func *child, const struct outline_map *map, uint32_t block, int direct);
 static ir_vreg outline_map_vreg(const struct outline_map *map, ir_vreg vreg);
 static uint32_t outline_map_block(const struct outline_map *map, uint32_t block);
 static void outline_rewrite_parent(struct outline_state *state, struct ir_func *func, const struct ir_omp_region *region, const struct outline_fields *fields, uint32_t child_symbol, unsigned char *dead_blocks, unsigned char *moved_slots);
@@ -98,7 +114,6 @@ om_outline_run(
 {
 	struct outline_state state;
 	const struct ir_symbol *symbol;
-	uint32_t count;
 	uint32_t i;
 
 	/* The state of the walk. */
@@ -107,10 +122,9 @@ om_outline_run(
 	state.next_number = 0;
 	state.thread_num_symbol = ir_symbol_find(m, "__zomp_thread_num");
 
-	/* Every function that was in the module when the pass began and holds a region. */
-	count = ir_symbol_count(m);
+	/* Every function that holds a region, the children that the walk makes included (they come last). */
 	for (i = 0;
-	     i < count;
+	     i < ir_symbol_count(m);
 	     i++) {
 		symbol = ir_symbol_at(m, i);
 		if (symbol->func != NULL && symbol->func->omp_regions.count > 0)
@@ -171,6 +185,7 @@ outline_function(
 	uint32_t *order;
 	size_t count;
 	size_t outer;
+	size_t slot_count;
 	size_t i;
 	size_t j;
 	uint32_t held;
@@ -201,18 +216,10 @@ outline_function(
 		}
 	}
 
-	/* A region inside a region is not moved yet. */
-	for (i = 0;
-	     i < count;
-	     i++) {
-		region = zc_vec_at(&func->omp_regions, i);
-		if (region->parent != IR_NONE)
-			zc_internal_error(__FILE__, __LINE__, "nested OpenMP regions are not outlined yet");
-	}
-
 	/* The marks of the blocks that die and the slots that move. */
+	slot_count = func->slots.count;
 	dead_blocks = zc_xcalloc(ir_block_count(func), 1);
-	moved_slots = zc_xcalloc(func->slots.count, 1);
+	moved_slots = zc_xcalloc(slot_count, 1);
 
 	/* Each outermost region in turn. */
 	for (i = 0;
@@ -220,8 +227,11 @@ outline_function(
 	     i++)
 		outline_region(state, symbol, order[i], dead_blocks, moved_slots);
 
-	/* The descriptions are gone once every region is outlined. */
+	/* The dead blocks and the moved slots are closed up once. */
 	func = ir_symbol_at(state->m, symbol)->func;
+	outline_compact(func, dead_blocks, moved_slots, slot_count);
+
+	/* The descriptions are gone once every region is outlined. */
 	for (i = 0;
 	     i < func->omp_regions.count;
 	     i++) {
@@ -249,6 +259,7 @@ outline_region(
 	unsigned char *moved_slots)
 {
 	struct outline_fields fields;
+	struct outline_inner inner;
 	struct ir_omp_region region;
 	struct ir_func *func;
 	uint32_t child_symbol;
@@ -257,12 +268,15 @@ outline_region(
 	func = ir_symbol_at(state->m, symbol)->func;
 	region = *(struct ir_omp_region *)zc_vec_at(&func->omp_regions, index);
 
+	/* The regions inside it travel with it. */
+	outline_inner_find(func, index, &inner);
+
 	/* What the region takes from the function around it, and the layout of the context. */
-	outline_collect_fields(state->m, func, &region, &fields);
+	outline_collect_fields(state->m, func, &region, &inner, &fields);
 
 	/* The child, then the parent's side of the call. */
 	child_symbol = outline_make_child(state, symbol);
-	outline_build_child(state, func, &region, &fields, child_symbol);
+	outline_build_child(state, func, &region, &inner, &fields, child_symbol);
 	outline_rewrite_parent(state, func, &region, &fields, child_symbol, dead_blocks, moved_slots);
 
 	/* The report names the fields as the parent had them. */
@@ -270,6 +284,65 @@ outline_region(
 		outline_report_region(state, func, &fields, child_symbol);
 
 	outline_fields_free(&fields);
+	outline_inner_free(&inner);
+}
+
+/*
+ * Finds the regions inside the region numbered index (the ones whose
+ * enclosing regions lead to it) and the blocks their ranges hold.
+ */
+static void
+outline_inner_find(
+	const struct ir_func *func,
+	uint32_t index,
+	struct outline_inner *inner)
+{
+	const struct ir_omp_region *other;
+	size_t count;
+	size_t i;
+	uint32_t up;
+	uint32_t b;
+
+	/* The tables are as big as the function's lists. */
+	count = func->omp_regions.count;
+	inner->count = 0;
+	inner->list = zc_xcalloc(count + 1, sizeof(uint32_t));
+	inner->map = zc_xcalloc(count + 1, sizeof(uint32_t));
+	inner->covered = zc_xcalloc(ir_block_count(func), 1);
+
+	/* A region is inside when walking up from it reaches the region. */
+	for (i = 0;
+	     i < count;
+	     i++) {
+		inner->map[i] = IR_NONE;
+		other = zc_vec_at(&func->omp_regions, i);
+		up = other->parent;
+		while (up != IR_NONE && up != index)
+			up = ((const struct ir_omp_region *)zc_vec_at(&func->omp_regions, up))->parent;
+
+		if (up != index)
+			continue;
+
+		/* The numbers in the child follow the order of the function's list. */
+		inner->map[i] = (uint32_t)inner->count;
+		inner->list[inner->count++] = (uint32_t)i;
+		for (b = other->block_begin;
+		     b < other->block_end;
+		     b++)
+			inner->covered[b] = 1;
+	}
+}
+
+/*
+ * Frees the tables of the regions inside a region.
+ */
+static void
+outline_inner_free(
+	struct outline_inner *inner)
+{
+	free(inner->list);
+	free(inner->map);
+	free(inner->covered);
 }
 
 /*
@@ -286,19 +359,21 @@ outline_collect_fields(
 	const struct ir_module *m,
 	const struct ir_func *func,
 	const struct ir_omp_region *region,
+	const struct outline_inner *inner,
 	struct outline_fields *fields)
 {
 	struct ir_inst *inst;
 	struct ir_block *block;
 	struct outline_field *field;
+	const struct ir_omp_region *other;
 	struct ir_operand *operand;
 	unsigned operands;
 	unsigned k;
 	uint32_t b;
 	uint32_t n;
-	uint32_t at;
 	uint64_t position;
 	unsigned align;
+	size_t i;
 
 	/* The tables start empty. */
 	zc_vec_init(&fields->items, sizeof(struct outline_field));
@@ -335,24 +410,22 @@ outline_collect_fields(
 			     k < operands;
 			     k++) {
 				operand = ir_inst_operand_at(inst, k);
-				if (operand->kind != IR_OPD_VREG || operand->u.vreg == 0)
-					continue;
-
-				at = operand->u.vreg;
-				if (at >= region->vreg_begin && at < region->vreg_end)
-					continue;
-
-				if (fields->vreg_field[at] != 0)
-					continue;
-
-				field = zc_vec_push(&fields->items);
-				field->by_address = 0;
-				field->vreg = operand->u.vreg;
-				field->type = ir_vreg_type(func, operand->u.vreg);
-				field->size = ir_type_size(field->type);
-				fields->vreg_field[at] = (uint32_t)fields->items.count;
+				if (operand->kind == IR_OPD_VREG && operand->u.vreg != 0)
+					outline_field_vreg(func, region, fields, operand->u.vreg);
 			}
 		}
+	}
+
+	/* The clauses of the regions inside are no instruction's operands; they become arguments of the fork the child makes. */
+	for (i = 0;
+	     i < inner->count;
+	     i++) {
+		other = zc_vec_at(&func->omp_regions, inner->list[i]);
+		if (other->num_threads.kind == IR_OPD_VREG && other->num_threads.u.vreg != 0)
+			outline_field_vreg(func, region, fields, other->num_threads.u.vreg);
+
+		if (other->if_value.kind == IR_OPD_VREG && other->if_value.u.vreg != 0)
+			outline_field_vreg(func, region, fields, other->if_value.u.vreg);
 	}
 
 	/* Each field is aligned to its own size; the context to the largest. */
@@ -370,6 +443,35 @@ outline_collect_fields(
 	}
 
 	fields->total_size = (position + fields->total_align - 1) / fields->total_align * fields->total_align;
+}
+
+/*
+ * Makes a field of the register when it was made outside the region and
+ * has none yet.
+ */
+static void
+outline_field_vreg(
+	const struct ir_func *func,
+	const struct ir_omp_region *region,
+	struct outline_fields *fields,
+	ir_vreg vreg)
+{
+	struct outline_field *field;
+
+	/* A register of the region stays inside. */
+	if (vreg >= region->vreg_begin && vreg < region->vreg_end)
+		return;
+
+	/* One field serves every use. */
+	if (fields->vreg_field[vreg] != 0)
+		return;
+
+	field = zc_vec_push(&fields->items);
+	field->by_address = 0;
+	field->vreg = vreg;
+	field->type = ir_vreg_type(func, vreg);
+	field->size = ir_type_size(field->type);
+	fields->vreg_field[vreg] = (uint32_t)fields->items.count;
 }
 
 /*
@@ -396,6 +498,7 @@ outline_make_child(
 {
 	struct zc_buf name;
 	struct ir_symbol *symbol;
+	const struct ir_symbol *parent;
 	const char *parent_name;
 	uint32_t number;
 
@@ -413,11 +516,14 @@ outline_make_child(
 			break;
 	}
 
-	/* The new symbol is internal to the translation unit. */
+	/* The new symbol is internal to the translation unit; it is placed and dropped as its parent is, and is never kept alone. */
 	number = ir_symbol_get(state->m, (const char *)name.data, IR_SYM_FUNCTION);
 	symbol = ir_symbol_at(state->m, number);
+	parent = ir_symbol_at(state->m, parent_symbol);
 	symbol->linkage = IR_LINK_INTERNAL;
 	symbol->keep = 0;
+	symbol->section = parent->section;
+	symbol->discardable = parent->discardable;
 
 	zc_buf_free(&name);
 
@@ -435,8 +541,9 @@ outline_make_child(
 static void
 outline_build_child(
 	struct outline_state *state,
-	const struct ir_func *func,
+	struct ir_func *func,
 	const struct ir_omp_region *region,
+	const struct outline_inner *inner,
 	struct outline_fields *fields,
 	uint32_t child_symbol)
 {
@@ -510,12 +617,73 @@ outline_build_child(
 	for (i = region->block_begin;
 	     i < region->block_end;
 	     i++)
-		outline_copy_block(state, func, child, &map, i);
+		outline_copy_block(state, func, child, &map, i, !inner->covered[i]);
 
 	/* The region's exit returns. */
 	ir_builder_set_block(&builder, exit_block);
 	ir_emit_ret(&builder, ir_opd_none());
 
+	/* The regions inside become the child's own. */
+	outline_move_inner(func, child, region, inner, &map);
+}
+
+/*
+ * Moves the descriptions of the regions inside a region into the child,
+ * renumbered like the code they describe.
+ */
+static void
+outline_move_inner(
+	struct ir_func *func,
+	struct ir_func *child,
+	const struct ir_omp_region *region,
+	const struct outline_inner *inner,
+	const struct outline_map *map)
+{
+	struct ir_omp_region *from;
+	struct ir_omp_region *to;
+	size_t i;
+
+	/* Each in the order of the function's list. */
+	for (i = 0;
+	     i < inner->count;
+	     i++) {
+		from = zc_vec_at(&func->omp_regions, inner->list[i]);
+		if (from->copies.count != 0)
+			zc_internal_error(__FILE__, __LINE__, "OpenMP task copies are not outlined yet");
+
+		/* The exit of a region inside is a block of the region (the exit of the region itself is not). */
+		if (from->block_end >= region->block_end)
+			zc_internal_error(__FILE__, __LINE__, "outlining met a reference that leaves the region");
+
+		to = zc_vec_push(&child->omp_regions);
+		*to = *from;
+		to->parent = inner->map[from->parent];
+		to->block_begin = from->block_begin - region->block_begin + 1;
+		to->block_end = from->block_end - region->block_begin + 1;
+		to->slot_begin = from->slot_begin - region->slot_begin;
+		to->slot_end = from->slot_end - region->slot_begin;
+		to->vreg_begin = from->vreg_begin - region->vreg_begin + OUTLINE_FIRST_VREG;
+		to->vreg_end = from->vreg_end - region->vreg_begin + OUTLINE_FIRST_VREG;
+		outline_map_clause(map, &from->num_threads, &to->num_threads);
+		outline_map_clause(map, &from->if_value, &to->if_value);
+	}
+}
+
+/*
+ * Writes into out the child's operand for a clause operand of a region
+ * inside: a register is renumbered like any other, a number or a missing
+ * clause is as it was.
+ */
+static void
+outline_map_clause(
+	const struct outline_map *map,
+	const struct ir_operand *operand,
+	struct ir_operand *out)
+{
+	/* The clause is an operand of its own, so it is copied and a register is renumbered. */
+	*out = *operand;
+	if (operand->kind == IR_OPD_VREG && operand->u.vreg != 0)
+		out->u.vreg = outline_map_vreg(map, operand->u.vreg);
 }
 
 /*
@@ -560,7 +728,10 @@ outline_map_block(
 }
 
 /*
- * Copies one block of the region into the child and renumbers it.
+ * Copies one block of the region into the child and renumbers it.  A
+ * block of the region's own code (direct) has the thread number calls
+ * replaced; a block that belongs to a region inside keeps them, for that
+ * region's child.
  *
  * Procedure referenced: [OMP52] 18.2.4 (omp_get_thread_num: inside the
  * region's own code it is the thread number the child was started with).
@@ -571,7 +742,8 @@ outline_copy_block(
 	const struct ir_func *func,
 	struct ir_func *child,
 	const struct outline_map *map,
-	uint32_t block)
+	uint32_t block,
+	int direct)
 {
 	const struct ir_block *from;
 	const struct ir_inst *src;
@@ -645,7 +817,7 @@ outline_copy_block(
 			child->calls_alloca = 1;
 
 		/* The thread number the region asks the runtime for is the argument the child was started with. */
-		if (dst->op == IR_CALL && state->thread_num_symbol != IR_NONE && dst->result != 0 && dst->call != NULL
+		if (direct && dst->op == IR_CALL && state->thread_num_symbol != IR_NONE && dst->result != 0 && dst->call != NULL
 		    && dst->call->callee.kind == IR_OPD_GLOBAL && dst->call->callee.u.global.symbol == state->thread_num_symbol
 		    && dst->call->callee.u.global.offset == 0) {
 			loc = dst->loc;
@@ -756,6 +928,159 @@ outline_rewrite_parent(
 	     i < region->slot_end;
 	     i++)
 		moved_slots[i] = 1;
+}
+
+/*
+ * Closes up the function's blocks and slots once every region is moved:
+ * the blocks that died and the slots that went to the children are
+ * removed, and the numbers that remain are changed in the instructions
+ * and the parameters.  The registers are not closed up.
+ */
+static void
+outline_compact(
+	struct ir_func *func,
+	const unsigned char *dead_blocks,
+	const unsigned char *moved_slots,
+	size_t slot_count)
+{
+	struct ir_block *block;
+	struct ir_inst *inst;
+	struct ir_operand *operand;
+	struct ir_param *param;
+	struct ir_switch *table;
+	uint32_t *block_map;
+	uint32_t *slot_map;
+	size_t block_count;
+	size_t live;
+	size_t i;
+	unsigned operands;
+	unsigned k;
+	uint32_t n;
+
+	/* The new number of each block that lives, and of each slot that stays (a slot the regions made is last and stays). */
+	block_count = func->blocks.count;
+	block_map = zc_xcalloc(block_count + 1, sizeof(uint32_t));
+	live = 0;
+	for (i = 0;
+	     i < block_count;
+	     i++)
+		block_map[i] = dead_blocks[i] ? IR_NONE : (uint32_t)live++;
+
+	slot_map = zc_xcalloc(func->slots.count + 1, sizeof(uint32_t));
+	n = 0;
+	for (i = 0;
+	     i < func->slots.count;
+	     i++)
+		slot_map[i] = i < slot_count && moved_slots[i] ? IR_NONE : n++;
+
+	/* Nothing died and nothing moved. */
+	if (live == block_count && n == func->slots.count) {
+		free(block_map);
+		free(slot_map);
+		return;
+	}
+
+	/* Every block and slot a living instruction names gets its new number. */
+	for (i = 0;
+	     i < block_count;
+	     i++) {
+		if (dead_blocks[i])
+			continue;
+
+		block = ir_block_at(func, (uint32_t)i);
+		for (n = 0;
+		     n < ir_inst_count(block);
+		     n++) {
+			inst = ir_inst_at(block, n);
+			operands = ir_inst_operand_count(inst);
+			for (k = 0;
+			     k < operands;
+			     k++) {
+				operand = ir_inst_operand_at(inst, k);
+				if (operand->kind != IR_OPD_BLOCK)
+					continue;
+
+				if (block_map[operand->u.block] == IR_NONE)
+					zc_internal_error(__FILE__, __LINE__, "outlining left a reference to a moved block or slot");
+
+				operand->u.block = block_map[operand->u.block];
+			}
+
+			if (inst->op == IR_SWITCH) {
+				table = inst->switch_table;
+				for (k = 0;
+				     k < table->case_count;
+				     k++) {
+					if (block_map[table->cases[k].block] == IR_NONE)
+						zc_internal_error(__FILE__, __LINE__, "outlining left a reference to a moved block or slot");
+
+					table->cases[k].block = block_map[table->cases[k].block];
+				}
+
+				if (block_map[table->default_block] == IR_NONE)
+					zc_internal_error(__FILE__, __LINE__, "outlining left a reference to a moved block or slot");
+
+				table->default_block = block_map[table->default_block];
+			}
+
+			if (inst->op == IR_SLOTADDR) {
+				if (slot_map[inst->slot] == IR_NONE)
+					zc_internal_error(__FILE__, __LINE__, "outlining left a reference to a moved block or slot");
+
+				inst->slot = slot_map[inst->slot];
+			}
+		}
+	}
+
+	/* The slot a parameter that is an aggregate is filled into. */
+	for (i = 0;
+	     i < func->params.count;
+	     i++) {
+		param = zc_vec_at(&func->params, i);
+		if (param->type != IR_BLK)
+			continue;
+
+		if (slot_map[param->slot] == IR_NONE)
+			zc_internal_error(__FILE__, __LINE__, "outlining left a reference to a moved block or slot");
+
+		param->slot = slot_map[param->slot];
+	}
+
+	/* The blocks that live move to the front; the dead ones are released. */
+	live = 0;
+	for (i = 0;
+	     i < block_count;
+	     i++) {
+		block = ir_block_at(func, (uint32_t)i);
+		if (dead_blocks[i]) {
+			zc_vec_free(&block->insts);
+			free(block);
+			continue;
+		}
+
+		block->index = (uint32_t)live;
+		*(struct ir_block **)zc_vec_at(&func->blocks, live) = block;
+		live++;
+	}
+
+	zc_vec_truncate(&func->blocks, live);
+
+	/* The slots that stay move to the front. */
+	live = 0;
+	for (i = 0;
+	     i < func->slots.count;
+	     i++) {
+		if (slot_map[i] == IR_NONE)
+			continue;
+
+		*(struct ir_slot *)zc_vec_at(&func->slots, live) = *(const struct ir_slot *)zc_vec_at(&func->slots, i);
+		live++;
+	}
+
+	zc_vec_truncate(&func->slots, live);
+
+	free(block_map);
+	free(slot_map);
 }
 
 /*

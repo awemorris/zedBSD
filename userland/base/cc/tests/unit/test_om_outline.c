@@ -66,7 +66,7 @@ enum abort_case {
 	ABORT_BEGIN_NO_OPTIONS,
 	ABORT_BEGIN_BLOCK_OPERAND,
 	ABORT_BROKEN_REGION,
-	ABORT_NESTED
+	ABORT_COPIES
 };
 
 /*
@@ -86,6 +86,15 @@ struct fixture {
 struct expected_run {
 	int code;
 	const char *output;
+};
+
+/*
+ * The numbers one run records in its log (each a byte of the output) and
+ * prints, which is also the exit code (the count).
+ */
+struct expected_log {
+	const unsigned char *bytes;
+	size_t length;
 };
 
 /*
@@ -186,28 +195,25 @@ static const char *const b_child_lines[] = {
 	NULL
 };
 
-/* The parent of B and of the D and L cases, before the dead blocks are closed up (the call is put in the middle). */
+/* The parent of B and of the D and L cases, with the dead block and the moved slot closed up (the call is put in the middle). */
 #define B_PARENT_PRE \
 	"func $main global () -> i32 {\n", \
 	"  slot s0 size 4 align 4 taken \"a\"\n", \
-	"  slot s1 size 4 align 4 local \"p\"\n", \
-	"  slot s2 size 16 align 8 taken\n", \
+	"  slot s1 size 16 align 8 taken\n", \
 	"b0:\n", \
 	"  v1 = slotaddr s0\n", \
 	"  store.i32 [v1+0], 5 align 4\n", \
 	"  v2 = const.i32 7\n", \
 	"  br b1\n", \
 	"b1:\n", \
-	"  v22 = slotaddr s2\n", \
+	"  v22 = slotaddr s1\n", \
 	"  v23 = slotaddr s0\n", \
 	"  store.i64 [v22+0], v23 align 8\n", \
 	"  store.i32 [v22+8], v2 align 4\n"
 
 #define B_PARENT_POST \
-	"  br b3\n", \
+	"  br b2\n", \
 	"b2:\n", \
-	"  unreachable\n", \
-	"b3:\n", \
 	"  v15 = load.i32 [$out+0] align 4\n", \
 	"  v16 = load.i32 [$out+4] align 4\n", \
 	"  v17 = load.i32 [$out+8] align 4\n", \
@@ -322,11 +328,10 @@ static const char *const c1_input[] = {
 static const char *const c1_parent_lines[] = {
 	"func $main global () -> i32 {\n",
 	"  slot s0 size 4 align 4 taken \"x\"\n",
-	"  slot s1 size 4 align 4 local \"priv\"\n",
-	"  slot s2 size 40 align 8 taken\n",
+	"  slot s1 size 40 align 8 taken\n",
 	C1_BLOCKS,
 	"b1:\n",
-	"  v30 = slotaddr s2\n",
+	"  v30 = slotaddr s1\n",
 	"  store.i8 [v30+0], v1 align 1\n",
 	"  v31 = slotaddr s0\n",
 	"  store.i64 [v30+8], v31 align 8\n",
@@ -335,12 +340,18 @@ static const char *const c1_parent_lines[] = {
 	"  store.f64 [v30+32], v4 align 8\n",
 	"  v32 = globaladdr $main.region0\n",
 	"  call.void $__zomp_fork(i64 v32, i64 v30, i32 0, i32 0)\n",
-	"  br b4\n",
+	"  br b2\n",
 	"b2:\n",
-	"  unreachable\n",
-	"b3:\n",
-	"  unreachable\n",
-	C1_EXIT, NULL
+	"  v23 = load.i32 [$out+0] align 4\n",
+	"  v24 = load.i32 [$out+4] align 4\n",
+	"  v25 = load.i32 [$out+8] align 4\n",
+	"  v26 = load.i32 [$out+12] align 4\n",
+	"  v27 = add.i32 v23, v24\n",
+	"  v28 = add.i32 v27, v25\n",
+	"  v29 = add.i32 v28, v26\n",
+	"  ret v29\n",
+	"}\n",
+	NULL
 };
 
 static const char *const c1_child_lines[] = {
@@ -428,11 +439,10 @@ static const char *const m1_input[] = {
 static const char *const m1_parent_lines[] = {
 	"func $main global () -> i32 {\n",
 	"  slot s0 size 4 align 4 taken \"x\"\n",
-	"  slot s1 size 4 align 4 local \"priv\"\n",
-	"  slot s2 size 32 align 8 taken\n",
+	"  slot s1 size 32 align 8 taken\n",
 	M1_BLOCKS,
 	"b1:\n",
-	"  v15 = slotaddr s2\n",
+	"  v15 = slotaddr s1\n",
 	"  store.i8 [v15+0], v1 align 1\n",
 	"  v16 = slotaddr s0\n",
 	"  store.i32 [v15+4], v16 align 4\n",
@@ -441,10 +451,12 @@ static const char *const m1_parent_lines[] = {
 	"  store.f64 [v15+24], v4 align 8\n",
 	"  v17 = globaladdr $main.region0\n",
 	"  call.void $__zomp_fork(i32 v17, i32 v15, i32 0, i32 0)\n",
-	"  br b3\n",
+	"  br b2\n",
 	"b2:\n",
-	"  unreachable\n",
-	M1_TAIL, NULL
+	"  v14 = load.i32 [$out+0] align 4\n",
+	"  ret v14\n",
+	"}\n",
+	NULL
 };
 
 /* The entry of the child of M1 reads each field with its own offset. */
@@ -599,10 +611,8 @@ static const char *const e1_parent_lines[] = {
 	"b1:\n",
 	"  v10 = globaladdr $main.region0\n",
 	"  call.void $__zomp_fork(i64 v10, i64 0, i32 0, i32 0)\n",
-	"  br b3\n",
+	"  br b2\n",
 	"b2:\n",
-	"  unreachable\n",
-	"b3:\n",
 	"  ret 0\n",
 	"}\n",
 	NULL
@@ -797,39 +807,14 @@ static const char *const g1_parent_lines[] = {
 	"b1:\n",
 	"  v4 = globaladdr $main.region0\n",
 	"  call.void $__zomp_fork(i64 v4, i64 0, i32 0, i32 0)\n",
-	"  br b3\n",
+	"  br b2\n",
 	"b2:\n",
-	"  unreachable\n",
+	"  br b3\n",
 	"b3:\n",
-	"  br b4\n",
-	"b4:\n",
 	"  v5 = slotaddr s0\n",
 	"  store.i32 [v5+0], v1 align 4\n",
 	"  v6 = globaladdr $main.region1\n",
 	"  call.void $__zomp_fork(i64 v6, i64 v5, i32 0, i32 0)\n",
-	"  br b6\n",
-	"b5:\n",
-	"  unreachable\n",
-	"b6:\n",
-	"  ret 0\n",
-	"}\n",
-	NULL
-};
-
-/* K2: a region inside a region, which this pass does not move yet. */
-static const char *const k2_input[] = {
-	"func $main global () -> i32 {\n",
-	"  omp parallel r0 parent - blocks [b1,b4) slots [s0,s0) vregs [v1,v3) nthreads - if - flags 0\n",
-	"  omp parallel r1 parent r0 blocks [b2,b3) slots [s0,s0) vregs [v2,v3) nthreads - if - flags 0\n",
-	"b0:\n",
-	"  br b1\n",
-	"b1:\n",
-	"  v1 = const.i32 1\n",
-	"  br b2\n",
-	"b2:\n",
-	"  v2 = const.i32 2\n",
-	"  br b3\n",
-	"b3:\n",
 	"  br b4\n",
 	"b4:\n",
 	"  ret 0\n",
@@ -948,14 +933,8 @@ static const char *const s1_parent_lines[] = {
 	"b2:\n",
 	"  v14 = globaladdr $main.region0\n",
 	"  call.void $__zomp_fork(i64 v14, i64 0, i32 0, i32 0)\n",
-	"  br b6\n",
+	"  br b3\n",
 	"b3:\n",
-	"  unreachable\n",
-	"b4:\n",
-	"  unreachable\n",
-	"b5:\n",
-	"  unreachable\n",
-	"b6:\n",
 	"  v7 = load.i32 [$out+0] align 4\n",
 	"  v8 = load.i32 [$out+4] align 4\n",
 	"  v9 = load.i32 [$out+8] align 4\n",
@@ -994,6 +973,715 @@ static const char *const s1_child_lines[] = {
 	NULL
 };
 
+/*
+ * The N cases: the module head every one starts with (declarations, the log
+ * of 32 numbers and its count k), $rec(v), which appends a number to the log,
+ * and $dump(), which prints the log one byte per number and returns the count.
+ */
+#define N_DECLS \
+	"declare func $__zomp_thread_num\n", \
+	"declare func $__zomp_team_size\n", \
+	"declare func $putchar\n", \
+	"object $log size 128 align 4 local zero\n", \
+	"object $k size 4 align 4 local zero\n"
+
+#define N_REC \
+	"func $rec local (i32 v1) -> void {\n", \
+	"b0:\n", \
+	"  v2 = load.i32 [$k+0] align 4\n", \
+	"  v3 = zext.i64.i32 v2\n", \
+	"  v4 = shl.i64 v3, 2\n", \
+	"  v5 = globaladdr $log\n", \
+	"  v6 = add.i64 v5, v4\n", \
+	"  store.i32 [v6+0], v1 align 4\n", \
+	"  v7 = add.i32 v2, 1\n", \
+	"  store.i32 [$k+0], v7 align 4\n", \
+	"  ret\n", \
+	"}\n"
+
+#define N_DUMP \
+	"func $dump local () -> i32 {\n", \
+	"b0:\n", \
+	"  v1 = load.i32 [$k+0] align 4\n", \
+	"  v2 = const.i32 0\n", \
+	"  br b1\n", \
+	"b1:\n", \
+	"  v3 = icmp.slt.i32 v2, v1\n", \
+	"  cbr v3, b2, b3\n", \
+	"b2:\n", \
+	"  v4 = zext.i64.i32 v2\n", \
+	"  v5 = shl.i64 v4, 2\n", \
+	"  v6 = globaladdr $log\n", \
+	"  v7 = add.i64 v6, v5\n", \
+	"  v8 = load.i32 [v7+0] align 4\n", \
+	"  v9 = call.i32 $putchar(i32 v8)\n", \
+	"  v2 = add.i32 v2, 1\n", \
+	"  br b1\n", \
+	"b3:\n", \
+	"  ret v1\n", \
+	"}\n"
+
+#define N_HEAD N_DECLS, N_REC, N_DUMP
+
+/* N1: three regions, one inside the other.  The slot "a" holds 5; vm is 30. */
+static const char *const n1_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 4 align 4 local \"a\"\n",
+	"  omp parallel r0 parent - blocks [b1,b8) slots [s1,s1) vregs [v2,v14) nthreads - if - flags 0\n",
+	"  omp parallel r1 parent r0 blocks [b2,b7) slots [s1,s1) vregs [v8,v14) nthreads - if - flags 0\n",
+	"  omp parallel r2 parent r1 blocks [b4,b6) slots [s1,s1) vregs [v10,v14) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  v1 = slotaddr s0\n",
+	"  store.i32 [v1+0], 5 align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v2 = slotaddr s0\n",
+	"  v3 = call.i32 $__zomp_thread_num()\n",
+	"  v4 = mul.i32 v3, 16\n",
+	"  v5 = call.i32 $__zomp_team_size()\n",
+	"  v6 = add.i32 v4, v5\n",
+	"  call.void $rec(i32 v6)\n",
+	"  v7 = const.i32 30\n",
+	"  br b2\n",
+	"b2:\n",
+	"  br b3\n",
+	"b3:\n",
+	"  v8 = call.i32 $__zomp_thread_num()\n",
+	"  v9 = add.i32 v8, 100\n",
+	"  call.void $rec(i32 v9)\n",
+	"  br b4\n",
+	"b4:\n",
+	"  br b5\n",
+	"b5:\n",
+	"  v10 = load.i32 [v2+0] align 4\n",
+	"  v11 = call.i32 $__zomp_thread_num()\n",
+	"  v12 = add.i32 v10, v11\n",
+	"  v13 = add.i32 v12, 200\n",
+	"  call.void $rec(i32 v13)\n",
+	"  call.void $rec(i32 v7)\n",
+	"  br b6\n",
+	"b6:\n",
+	"  br b7\n",
+	"b7:\n",
+	"  br b8\n",
+	"b8:\n",
+	"  v14 = call.i32 $dump()\n",
+	"  ret v14\n",
+	"}\n",
+	NULL
+};
+
+/* The parent of N1: the outermost region is gone, its blocks 2 to 7 closed up. */
+static const char *const n1_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 4 align 4 taken \"a\"\n",
+	"  slot s1 size 8 align 8 taken\n",
+	"b0:\n",
+	"  v1 = slotaddr s0\n",
+	"  store.i32 [v1+0], 5 align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v15 = slotaddr s1\n",
+	"  v16 = slotaddr s0\n",
+	"  store.i64 [v15+0], v16 align 8\n",
+	"  v17 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v17, i64 v15, i32 0, i32 0)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v14 = call.i32 $dump()\n",
+	"  ret v14\n",
+	"}\n",
+	NULL
+};
+
+/* The child of the outermost region: the middle region is gone from it too; the thread number call of the middle region's own code is still there. */
+static const char *const n1_region0_lines[] = {
+	"func $main.region0 local (i64 v1, i32 v2) -> void {\n",
+	"  slot s0 size 16 align 8 taken\n",
+	"b0:\n",
+	"  v15 = load.i64 [v1+0] align 8\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v3 = copy.i64 v15\n",
+	"  v4 = copy.i32 v2\n",
+	"  v5 = mul.i32 v4, 16\n",
+	"  v6 = call.i32 $__zomp_team_size()\n",
+	"  v7 = add.i32 v5, v6\n",
+	"  call.void $rec(i32 v7)\n",
+	"  v8 = const.i32 30\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v16 = slotaddr s0\n",
+	"  store.i64 [v16+0], v3 align 8\n",
+	"  store.i32 [v16+8], v8 align 4\n",
+	"  v17 = globaladdr $main.region0.region1\n",
+	"  call.void $__zomp_fork(i64 v17, i64 v16, i32 0, i32 0)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  br b4\n",
+	"b4:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n1_region1_lines[] = {
+	"func $main.region0.region1 local (i64 v1, i32 v2) -> void {\n",
+	"  slot s0 size 16 align 8 taken\n",
+	"b0:\n",
+	"  v9 = load.i64 [v1+0] align 8\n",
+	"  v10 = load.i32 [v1+8] align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = copy.i32 v2\n",
+	"  v4 = add.i32 v3, 100\n",
+	"  call.void $rec(i32 v4)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  v11 = slotaddr s0\n",
+	"  store.i64 [v11+0], v9 align 8\n",
+	"  store.i32 [v11+8], v10 align 4\n",
+	"  v12 = globaladdr $main.region0.region1.region2\n",
+	"  call.void $__zomp_fork(i64 v12, i64 v11, i32 0, i32 0)\n",
+	"  br b4\n",
+	"b4:\n",
+	"  br b5\n",
+	"b5:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n1_region2_lines[] = {
+	"func $main.region0.region1.region2 local (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  v7 = load.i64 [v1+0] align 8\n",
+	"  v8 = load.i32 [v1+8] align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = load.i32 [v7+0] align 4\n",
+	"  v4 = copy.i32 v2\n",
+	"  v5 = add.i32 v3, v4\n",
+	"  v6 = add.i32 v5, 200\n",
+	"  call.void $rec(i32 v6)\n",
+	"  call.void $rec(i32 v8)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+/* N2: three sibling regions; the thread t of region k records 10 + k + 16 t. */
+static const char *const n2_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  omp parallel r0 parent - blocks [b1,b3) slots [s0,s0) vregs [v1,v4) nthreads - if - flags 0\n",
+	"  omp parallel r1 parent - blocks [b4,b6) slots [s0,s0) vregs [v4,v7) nthreads - if - flags 0\n",
+	"  omp parallel r2 parent - blocks [b7,b9) slots [s0,s0) vregs [v7,v10) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v1 = call.i32 $__zomp_thread_num()\n",
+	"  v2 = mul.i32 v1, 16\n",
+	"  v3 = add.i32 v2, 10\n",
+	"  call.void $rec(i32 v3)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  br b4\n",
+	"b4:\n",
+	"  br b5\n",
+	"b5:\n",
+	"  v4 = call.i32 $__zomp_thread_num()\n",
+	"  v5 = mul.i32 v4, 16\n",
+	"  v6 = add.i32 v5, 11\n",
+	"  call.void $rec(i32 v6)\n",
+	"  br b6\n",
+	"b6:\n",
+	"  br b7\n",
+	"b7:\n",
+	"  br b8\n",
+	"b8:\n",
+	"  v7 = call.i32 $__zomp_thread_num()\n",
+	"  v8 = mul.i32 v7, 16\n",
+	"  v9 = add.i32 v8, 12\n",
+	"  call.void $rec(i32 v9)\n",
+	"  br b9\n",
+	"b9:\n",
+	"  v10 = call.i32 $dump()\n",
+	"  ret v10\n",
+	"}\n",
+	NULL
+};
+
+/* N3: a region with a region inside it, then a sibling region. */
+static const char *const n3_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  omp parallel r0 parent - blocks [b1,b6) slots [s0,s0) vregs [v1,v1) nthreads - if - flags 0\n",
+	"  omp parallel r1 parent r0 blocks [b3,b5) slots [s0,s0) vregs [v1,v1) nthreads - if - flags 0\n",
+	"  omp parallel r2 parent - blocks [b7,b9) slots [s0,s0) vregs [v1,v1) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  call.void $rec(i32 1)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  br b4\n",
+	"b4:\n",
+	"  call.void $rec(i32 2)\n",
+	"  br b5\n",
+	"b5:\n",
+	"  br b6\n",
+	"b6:\n",
+	"  br b7\n",
+	"b7:\n",
+	"  br b8\n",
+	"b8:\n",
+	"  call.void $rec(i32 3)\n",
+	"  br b9\n",
+	"b9:\n",
+	"  v1 = call.i32 $dump()\n",
+	"  ret v1\n",
+	"}\n",
+	NULL
+};
+
+/* N5: the slot s0 is outside the region, s1 and s2 are its own, s3 is made after it; the exit block holds a switch. */
+#define N5_TEXT(value) \
+	N_HEAD, \
+	"func $main global () -> i32 {\n", \
+	"  slot s0 size 4 align 4 local \"x\"\n", \
+	"  slot s1 size 4 align 4 local \"p\"\n", \
+	"  slot s2 size 4 align 4 local \"q\"\n", \
+	"  slot s3 size 4 align 4 local \"y\"\n", \
+	"  omp parallel r0 parent - blocks [b1,b4) slots [s1,s3) vregs [v3,v12) nthreads - if - flags 0\n", \
+	"b0:\n", \
+	"  v1 = const.i32 " value "\n", \
+	"  v2 = slotaddr s0\n", \
+	"  store.i32 [v2+0], 7 align 4\n", \
+	"  br b1\n", \
+	"b1:\n", \
+	"  br b2\n", \
+	"b2:\n", \
+	"  v3 = slotaddr s1\n", \
+	"  v4 = call.i32 $__zomp_thread_num()\n", \
+	"  store.i32 [v3+0], v4 align 4\n", \
+	"  v5 = slotaddr s2\n", \
+	"  store.i32 [v5+0], 3 align 4\n", \
+	"  br b3\n", \
+	"b3:\n", \
+	"  v6 = slotaddr s0\n", \
+	"  v7 = load.i32 [v6+0] align 4\n", \
+	"  v8 = load.i32 [v3+0] align 4\n", \
+	"  v9 = load.i32 [v5+0] align 4\n", \
+	"  v10 = add.i32 v7, v8\n", \
+	"  v11 = add.i32 v10, v9\n", \
+	"  call.void $rec(i32 v11)\n", \
+	"  br b4\n", \
+	"b4:\n", \
+	"  switch.i32 v1 [0: b5, 1: b6] default b7\n", \
+	"b5:\n", \
+	"  v12 = slotaddr s3\n", \
+	"  store.i32 [v12+0], 20 align 4\n", \
+	"  br b8\n", \
+	"b6:\n", \
+	"  v13 = slotaddr s3\n", \
+	"  store.i32 [v13+0], 30 align 4\n", \
+	"  br b8\n", \
+	"b7:\n", \
+	"  v14 = slotaddr s3\n", \
+	"  store.i32 [v14+0], 40 align 4\n", \
+	"  br b8\n", \
+	"b8:\n", \
+	"  v15 = slotaddr s3\n", \
+	"  v16 = load.i32 [v15+0] align 4\n", \
+	"  call.void $rec(i32 v16)\n", \
+	"  v17 = call.i32 $dump()\n", \
+	"  ret v17\n", \
+	"}\n"
+
+static const char *const n5_input_0[] = { N5_TEXT("0"), NULL };
+static const char *const n5_input_1[] = { N5_TEXT("1"), NULL };
+static const char *const n5_input_2[] = { N5_TEXT("2"), NULL };
+
+/* The parent of N5 (value 0): blocks 2 and 3, slots s1 and s2 are gone, the context is the last slot. */
+static const char *const n5_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 4 align 4 taken \"x\"\n",
+	"  slot s1 size 4 align 4 local \"y\"\n",
+	"  slot s2 size 8 align 8 taken\n",
+	"b0:\n",
+	"  v1 = const.i32 0\n",
+	"  v2 = slotaddr s0\n",
+	"  store.i32 [v2+0], 7 align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v18 = slotaddr s2\n",
+	"  v19 = slotaddr s0\n",
+	"  store.i64 [v18+0], v19 align 8\n",
+	"  v20 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v20, i64 v18, i32 0, i32 0)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  switch.i32 v1 [0: b3, 1: b4] default b5\n",
+	"b3:\n",
+	"  v12 = slotaddr s1\n",
+	"  store.i32 [v12+0], 20 align 4\n",
+	"  br b6\n",
+	"b4:\n",
+	"  v13 = slotaddr s1\n",
+	"  store.i32 [v13+0], 30 align 4\n",
+	"  br b6\n",
+	"b5:\n",
+	"  v14 = slotaddr s1\n",
+	"  store.i32 [v14+0], 40 align 4\n",
+	"  br b6\n",
+	"b6:\n",
+	"  v15 = slotaddr s1\n",
+	"  v16 = load.i32 [v15+0] align 4\n",
+	"  call.void $rec(i32 v16)\n",
+	"  v17 = call.i32 $dump()\n",
+	"  ret v17\n",
+	"}\n",
+	NULL
+};
+
+/* N6: a function that is discardable and in a section, and one that is kept; each has a region. */
+static const char *const n6_input[] = {
+	N_HEAD,
+	"func $g local discardable section \".text.omp\" () -> void {\n",
+	"  omp parallel r0 parent - blocks [b1,b3) slots [s0,s0) vregs [v1,v3) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v1 = call.i32 $__zomp_thread_num()\n",
+	"  v2 = add.i32 v1, 1\n",
+	"  call.void $rec(i32 v2)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  ret\n",
+	"}\n",
+	"func $kept local keep () -> void {\n",
+	"  omp parallel r0 parent - blocks [b1,b3) slots [s0,s0) vregs [v1,v3) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v1 = call.i32 $__zomp_thread_num()\n",
+	"  v2 = add.i32 v1, 100\n",
+	"  call.void $rec(i32 v2)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  ret\n",
+	"}\n",
+	"func $main global () -> i32 {\n",
+	"b0:\n",
+	"  call.void $g()\n",
+	"  call.void $kept()\n",
+	"  v1 = call.i32 $dump()\n",
+	"  ret v1\n",
+	"}\n",
+	NULL
+};
+
+/* N7: the number of threads of the region inside is made outside the outer region. */
+static const char *const n7_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  omp parallel r0 parent - blocks [b1,b5) slots [s0,s0) vregs [v2,v3) nthreads - if - flags 0\n",
+	"  omp parallel r1 parent r0 blocks [b2,b4) slots [s0,s0) vregs [v2,v3) nthreads v1 if - flags 0\n",
+	"b0:\n",
+	"  v1 = const.i32 2\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  br b3\n",
+	"b3:\n",
+	"  v2 = call.i32 $__zomp_team_size()\n",
+	"  call.void $rec(i32 v2)\n",
+	"  br b4\n",
+	"b4:\n",
+	"  br b5\n",
+	"b5:\n",
+	"  v3 = call.i32 $dump()\n",
+	"  ret v3\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n7_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 4 align 4 taken\n",
+	"b0:\n",
+	"  v1 = const.i32 2\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v4 = slotaddr s0\n",
+	"  store.i32 [v4+0], v1 align 4\n",
+	"  v5 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v5, i64 v4, i32 0, i32 0)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = call.i32 $dump()\n",
+	"  ret v3\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n7_region0_lines[] = {
+	"func $main.region0 local (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  v4 = load.i32 [v1+0] align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v5 = globaladdr $main.region0.region1\n",
+	"  call.void $__zomp_fork(i64 v5, i64 0, i32 v4, i32 0)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  br b4\n",
+	"b4:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n7_region1_lines[] = {
+	"func $main.region0.region1 local (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = call.i32 $__zomp_team_size()\n",
+	"  call.void $rec(i32 v3)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+/* N8: the thread number is asked in the code of the outer region, in the region inside, and in the block that follows the region inside. */
+static const char *const n8_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  omp parallel r0 parent - blocks [b1,b6) slots [s0,s0) vregs [v1,v6) nthreads - if - flags 0\n",
+	"  omp parallel r1 parent r0 blocks [b3,b5) slots [s0,s0) vregs [v2,v4) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v1 = call.i32 $__zomp_thread_num()\n",
+	"  call.void $rec(i32 v1)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  br b4\n",
+	"b4:\n",
+	"  v2 = call.i32 $__zomp_thread_num()\n",
+	"  v3 = add.i32 v2, 100\n",
+	"  call.void $rec(i32 v3)\n",
+	"  br b5\n",
+	"b5:\n",
+	"  v4 = call.i32 $__zomp_thread_num()\n",
+	"  v5 = add.i32 v4, 50\n",
+	"  call.void $rec(i32 v5)\n",
+	"  br b6\n",
+	"b6:\n",
+	"  v6 = call.i32 $dump()\n",
+	"  ret v6\n",
+	"}\n",
+	NULL
+};
+
+/* N7b: the region inside has an if value and a proc_bind; the outer region uses a register of its own too. */
+static const char *const n7b_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  omp parallel r0 parent - blocks [b1,b5) slots [s0,s0) vregs [v4,v5) nthreads - if - flags 0\n",
+	"  omp parallel r1 parent r0 blocks [b2,b4) slots [s0,s0) vregs [v5,v5) nthreads v1 if v2 flags 768\n",
+	"b0:\n",
+	"  v1 = const.i32 2\n",
+	"  v2 = const.i32 1\n",
+	"  v3 = const.i32 9\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v4 = add.i32 v3, 1\n",
+	"  call.void $rec(i32 v4)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  br b3\n",
+	"b3:\n",
+	"  call.void $rec(i32 7)\n",
+	"  br b4\n",
+	"b4:\n",
+	"  br b5\n",
+	"b5:\n",
+	"  v6 = call.i32 $dump()\n",
+	"  ret v6\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n7b_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 12 align 4 taken\n",
+	"b0:\n",
+	"  v1 = const.i32 2\n",
+	"  v2 = const.i32 1\n",
+	"  v3 = const.i32 9\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v7 = slotaddr s0\n",
+	"  store.i32 [v7+0], v3 align 4\n",
+	"  store.i32 [v7+4], v1 align 4\n",
+	"  store.i32 [v7+8], v2 align 4\n",
+	"  v8 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v8, i64 v7, i32 0, i32 0)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v6 = call.i32 $dump()\n",
+	"  ret v6\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n7b_region0_lines[] = {
+	"func $main.region0 local (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  v4 = load.i32 [v1+0] align 4\n",
+	"  v5 = load.i32 [v1+4] align 4\n",
+	"  v6 = load.i32 [v1+8] align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v3 = add.i32 v4, 1\n",
+	"  call.void $rec(i32 v3)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v7 = icmp.eq.i32 v6, 0\n",
+	"  v8 = or.i32 v7, 768\n",
+	"  v9 = globaladdr $main.region0.region1\n",
+	"  call.void $__zomp_fork(i64 v9, i64 0, i32 v5, i32 v8)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  br b4\n",
+	"b4:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+/* N11: a region of one block whose own slot is its only change to the function. */
+static const char *const n11_input[] = {
+	N_HEAD,
+	"func $main global () -> i32 {\n",
+	"  slot s0 size 4 align 4 local \"x\"\n",
+	"  omp parallel r0 parent - blocks [b1,b2) slots [s0,s1) vregs [v1,v3) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v1 = slotaddr s0\n",
+	"  store.i32 [v1+0], 5 align 4\n",
+	"  v2 = load.i32 [v1+0] align 4\n",
+	"  call.void $rec(i32 v2)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = call.i32 $dump()\n",
+	"  ret v3\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n11_parent_lines[] = {
+	"func $main global () -> i32 {\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v4 = globaladdr $main.region0\n",
+	"  call.void $__zomp_fork(i64 v4, i64 0, i32 0, i32 0)\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = call.i32 $dump()\n",
+	"  ret v3\n",
+	"}\n",
+	NULL
+};
+
+/* The logs of the N cases: before outlining (and outlined in a team of 1), and outlined in a team of 4. */
+static const unsigned char n1_one_bytes[] = { 1, 100, 205, 30 };
+static const unsigned char n1_team4_bytes[] = { 4, 100, 205, 30, 20, 100, 205, 30, 36, 100, 205, 30, 52, 100, 205, 30 };
+static const unsigned char n2_one_bytes[] = { 10, 11, 12 };
+static const unsigned char n2_team4_bytes[] = { 10, 26, 42, 58, 11, 27, 43, 59, 12, 28, 44, 60 };
+static const unsigned char n3_one_bytes[] = { 1, 2, 3 };
+static const unsigned char n3_team4_bytes[] = { 1, 2, 1, 2, 1, 2, 1, 2, 3, 3, 3, 3 };
+static const unsigned char n5_a_one_bytes[] = { 10, 20 };
+static const unsigned char n5_a_team4_bytes[] = { 10, 11, 12, 13, 20 };
+static const unsigned char n5_b_one_bytes[] = { 10, 30 };
+static const unsigned char n5_b_team4_bytes[] = { 10, 11, 12, 13, 30 };
+static const unsigned char n5_c_one_bytes[] = { 10, 40 };
+static const unsigned char n5_c_team4_bytes[] = { 10, 11, 12, 13, 40 };
+static const unsigned char n6_one_bytes[] = { 1, 100 };
+static const unsigned char n6_team4_bytes[] = { 1, 2, 3, 4, 100, 101, 102, 103 };
+static const unsigned char n7_one_bytes[] = { 1 };
+static const unsigned char n7_team4_bytes[] = { 1, 1, 1, 1 };
+static const unsigned char n7b_one_bytes[] = { 10, 7 };
+static const unsigned char n7b_team4_bytes[] = { 10, 7, 10, 7, 10, 7, 10, 7 };
+static const unsigned char n11_one_bytes[] = { 5 };
+static const unsigned char n11_team4_bytes[] = { 5, 5, 5, 5 };
+static const unsigned char n8_one_bytes[] = { 0, 100, 50 };
+static const unsigned char n8_team4_bytes[] = { 0, 100, 50, 1, 100, 51, 2, 100, 52, 3, 100, 53 };
+
+/* The child's expected text of N6: the same attributes as the function it came from, no keep. */
+static const char *const n6_g_child_lines[] = {
+	"func $g.region0 local discardable section \".text.omp\" (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = copy.i32 v2\n",
+	"  v4 = add.i32 v3, 1\n",
+	"  call.void $rec(i32 v4)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
+static const char *const n6_k_child_lines[] = {
+	"func $kept.region1 local (i64 v1, i32 v2) -> void {\n",
+	"b0:\n",
+	"  br b1\n",
+	"b1:\n",
+	"  br b2\n",
+	"b2:\n",
+	"  v3 = copy.i32 v2\n",
+	"  v4 = add.i32 v3, 100\n",
+	"  call.void $rec(i32 v4)\n",
+	"  br b3\n",
+	"b3:\n",
+	"  ret\n",
+	"}\n",
+	NULL
+};
+
 /* Static functions. */
 static void join_lines(char *out, size_t size, const char *const *lines);
 static void strip_regions(char *out, size_t size, const char *in);
@@ -1006,6 +1694,13 @@ static const struct ir_func *func_named(struct fixture *f, const char *name);
 static void expect_func(struct fixture *f, const char *name, const char *const *lines);
 static void run_module(struct fixture *f, unsigned team, const struct expected_run *expected);
 static void run_program(const char *const *input, int outline, unsigned team, const struct expected_run *expected);
+static void run_module_log(struct fixture *f, unsigned team, const struct expected_log *expected);
+static void run_program_log(const char *const *input, int outline, unsigned team, const struct expected_log *expected);
+static void run_three_log(const char *const *input, const struct expected_log *before, const struct expected_log *team1, const struct expected_log *team4);
+static void expect_regions_empty(struct fixture *f, const char *name);
+static void print_module(struct fixture *f, struct zc_buf *out);
+static int outline_text(const char *const *input, struct zc_buf *out);
+static unsigned count_text(const char *text, const char *needle);
 static void run_three(const char *const *input, const struct expected_run *before, const struct expected_run *team1, const struct expected_run *team4);
 static void expect_field(const struct om_outline_report *r, unsigned region, unsigned field, const char *slot_name, ir_vreg vreg, int by_address, uint32_t slot);
 static void check_case_b(const char *const *input, const char *const *parent, const struct expected_run *before, const struct expected_run *team1, const struct expected_run *team4);
@@ -1322,6 +2017,158 @@ run_three(
 }
 
 /*
+ * Runs the module in the interpreter with a team and checks that it ran to
+ * the end, that the log it printed is the expected bytes and that the exit
+ * code is their count.
+ */
+static void
+run_module_log(
+	struct fixture *f,
+	unsigned team,
+	const struct expected_log *expected)
+{
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	int ran;
+
+	/* Runs it. */
+	ir_interp_options_init(&options);
+	options.omp_team = team;
+	memset(&result, 0, sizeof(result));
+	zc_buf_init(&result.output);
+	ran = ir_interp_run(&f->module, &options, &result);
+	CHECK_I64(ran, 0);
+	if (ran == 0) {
+		CHECK_I64(result.status, IR_INTERP_EXIT);
+		CHECK_I64(result.exit_code, (long)expected->length);
+		CHECK_U64(result.output.length, expected->length);
+		if (result.output.length == expected->length && expected->length > 0)
+			CHECK_MEM(result.output.data, expected->bytes, expected->length);
+
+		if (result.status != IR_INTERP_EXIT)
+			printf("  status: %d message: %s\n", (int)result.status, result.message);
+	}
+
+	ir_interp_result_free(&result);
+}
+
+/*
+ * Reads a program, outlines it when outline is 1 (otherwise the region lines
+ * are left out), and runs it with a team against the expected log.
+ */
+static void
+run_program_log(
+	const char *const *input,
+	int outline,
+	unsigned team,
+	const struct expected_log *expected)
+{
+	struct fixture f;
+	char text[TEXT_SIZE];
+	char stripped[TEXT_SIZE];
+	int ready;
+
+	join_lines(text, sizeof(text), input);
+	if (!outline) {
+		strip_regions(stripped, sizeof(stripped), text);
+		ready = fixture_open(&f, &zc_target_x86_64, stripped);
+	} else {
+		ready = fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL);
+	}
+
+	if (ready)
+		run_module_log(&f, team, expected);
+
+	fixture_close(&f);
+}
+
+/*
+ * Runs a program three ways: without the regions in a team of 1, outlined in
+ * a team of 1, and outlined in a team of 4.
+ */
+static void
+run_three_log(
+	const char *const *input,
+	const struct expected_log *before,
+	const struct expected_log *team1,
+	const struct expected_log *team4)
+{
+	run_program_log(input, 0, 1, before);
+	run_program_log(input, 1, 1, team1);
+	run_program_log(input, 1, 4, team4);
+}
+
+/*
+ * Checks that the function named name has no region description left.
+ */
+static void
+expect_regions_empty(
+	struct fixture *f,
+	const char *name)
+{
+	const struct ir_func *func;
+
+	func = func_named(f, name);
+	CHECK(func != NULL);
+	if (func != NULL)
+		CHECK_U64(func->omp_regions.count, 0);
+}
+
+/*
+ * Appends the printed text of the whole module to out (which the caller
+ * has initialized).
+ */
+static void
+print_module(
+	struct fixture *f,
+	struct zc_buf *out)
+{
+	ir_print(&f->module, out);
+	zc_buf_putc(out, '\0');
+}
+
+/*
+ * Reads the program, outlines it and appends the printed text of the whole
+ * module to out (NUL-terminated); returns 1 when it worked.
+ */
+static int
+outline_text(
+	const char *const *input,
+	struct zc_buf *out)
+{
+	struct fixture f;
+	char text[TEXT_SIZE];
+	int done;
+
+	join_lines(text, sizeof(text), input);
+	done = fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL);
+	if (done)
+		print_module(&f, out);
+
+	fixture_close(&f);
+	return done;
+}
+
+/*
+ * Returns how many times needle is in text.
+ */
+static unsigned
+count_text(
+	const char *text,
+	const char *needle)
+{
+	unsigned count;
+
+	count = 0;
+	while ((text = strstr(text, needle)) != NULL) {
+		count++;
+		text += strlen(needle);
+	}
+
+	return count;
+}
+
+/*
  * Checks one field of the report.
  */
 static void
@@ -1396,7 +2243,6 @@ child_aborts(
 	struct ir_builder b;
 	struct ir_omp_region *region;
 	struct om_region_options o;
-	char text[TEXT_SIZE];
 	char buffer[512];
 	pid_t child;
 	pid_t waited;
@@ -1420,17 +2266,8 @@ child_aborts(
 		close(pipe_fds[0]);
 		dup2(pipe_fds[1], 2);
 
-		/* The nested regions are read from text; the others are built with the API. */
+		/* Every case is built with the API. */
 		memset(&o, 0, sizeof(o));
-		if (which == ABORT_NESTED) {
-			join_lines(text, sizeof(text), k2_input);
-			if (!fixture_open(&f, &zc_target_x86_64, text))
-				_exit(0);
-
-			om_outline_run(&f.module, NULL);
-			_exit(0);
-		}
-
 		fixture_open_empty(&f, &zc_target_x86_64);
 		func = ir_func_new(&f.module, ir_symbol_get(&f.module, "f", IR_SYM_FUNCTION), IR_VOID, NULL, 0);
 		ir_builder_init(&b, &f.module, func);
@@ -1477,6 +2314,15 @@ child_aborts(
 			region->vreg_begin = 1;
 			region->vreg_end = 1;
 			zc_vec_init(&region->copies, sizeof(struct ir_omp_copy));
+			om_outline_run(&f.module, NULL);
+			break;
+		case ABORT_COPIES:
+			/* A region that holds a copy the front end never makes in a parallel region (the verifier is not asked first). */
+			outer = om_region_begin(&b, IR_OMP_PARALLEL, &o);
+			om_region_end(&b, outer);
+			ir_emit_ret(&b, ir_opd_none());
+			region = zc_vec_at(&func->omp_regions, 0);
+			zc_vec_push(&region->copies);
 			om_outline_run(&f.module, NULL);
 			break;
 		default:
@@ -1534,6 +2380,9 @@ main(void)
 	static const struct expected_run c3_run = { 10, "" };
 	static const struct expected_run s1_one = { 10, "" };
 	static const struct expected_run s1_team4 = { 60, "" };
+	struct expected_log n1_log_one, n1_log_four, n2_log_one, n2_log_four, n3_log_one, n3_log_four;
+	struct expected_log n5_log_one, n5_log_four, n6_log_one, n6_log_four, n7_log_one, n7_log_four;
+	struct expected_log n8_log_one, n8_log_four, n7b_log_one, n7b_log_four, n11_log_one, n11_log_four;
 	struct fixture f;
 	struct fixture g;
 	struct om_outline_report report;
@@ -2078,12 +2927,11 @@ main(void)
 	om_outline_report_free(&report);
 
 	/*
-	 * Case K1 and K2.  Expected by hand: a description whose exit block
-	 * does not exist is a broken region (internal error); a region inside
-	 * a region is not outlined by this pass (internal error).
+	 * Case K1.  Expected by hand: a description whose exit block does not
+	 * exist is a broken region (internal error).  A region inside another
+	 * one is outlined (the N cases).
 	 */
 	CHECK(child_aborts(ABORT_BROKEN_REGION, "a function with a broken OpenMP region reached outlining"));
-	CHECK(child_aborts(ABORT_NESTED, "nested OpenMP regions are not outlined yet"));
 
 	/*
 	 * Case L1.  Expected by hand: the name main.region0 is taken by an
@@ -2187,8 +3035,379 @@ main(void)
 	fixture_close(&f);
 	run_three(s1_input, &s1_one, &s1_one, &s1_team4);
 
-	/* Counts the cases that are not written yet. */
-	CHECK_TODO();
+	/*
+	 * Case N1.  Expected by hand: three regions, each inside the one before.
+	 * Thread t of the outermost region (4 threads, or 1) records 16 t + the
+	 * team size (4 in a team of 4, 1 in a team of 1: 4, 20, 36, 52), the
+	 * regions inside have a team of 1 whatever the team of the outer one
+	 * (max-active-levels is 1: [OMP52] 10.1.1) and record 100 + 0, then
+	 * 200 + 5 (the value of "a") + 0, then 30 (vm).  So a team of 1 gives
+	 * 1 100 205 30, and a team of 4 gives each of 4 20 36 52 followed by 100
+	 * 205 30.  The children are made in the order of the walk: the child of
+	 * the outermost region first, and the regions inside are found in the
+	 * children (so the names are numbered 0, 1, 2 down the nest).  The
+	 * outermost region's only field is the address of "a"; the middle one
+	 * takes the register that holds that address and vm (both values, in
+	 * the order of first use inside it); the innermost takes the same two.
+	 * The report names the registers of the function that held them.
+	 */
+	join_lines(text, sizeof(text), n1_input);
+	if (fixture_open(&f, &zc_target_x86_64, text)) {
+		om_outline_report_init(&report);
+		if (fixture_outline(&f, &report)) {
+			expect_func(&f, "main", n1_parent_lines);
+			expect_func(&f, "main.region0", n1_region0_lines);
+			expect_func(&f, "main.region0.region1", n1_region1_lines);
+			expect_func(&f, "main.region0.region1.region2", n1_region2_lines);
+			expect_regions_empty(&f, "main");
+			expect_regions_empty(&f, "main.region0");
+			expect_regions_empty(&f, "main.region0.region1");
+			expect_regions_empty(&f, "main.region0.region1.region2");
+			number = ir_symbol_find(&f.module, "main.region0");
+			inner = ir_symbol_find(&f.module, "main.region0.region1");
+			CHECK(number != IR_NONE && inner != IR_NONE && number < inner);
+			CHECK(ir_symbol_find(&f.module, "main.region0.region1.region2") != IR_NONE);
+			CHECK(inner < ir_symbol_find(&f.module, "main.region0.region1.region2"));
+			CHECK_U64(report.regions.count, 3);
+			if (report.regions.count == 3) {
+				entry = zc_vec_at(&report.regions, 0);
+				CHECK_STR(entry->child_name, "main.region0");
+				CHECK_U64(entry->fields.count, 1);
+				entry = zc_vec_at(&report.regions, 1);
+				CHECK_STR(entry->child_name, "main.region0.region1");
+				CHECK_U64(entry->fields.count, 2);
+				entry = zc_vec_at(&report.regions, 2);
+				CHECK_STR(entry->child_name, "main.region0.region1.region2");
+				CHECK_U64(entry->fields.count, 2);
+			}
+
+			expect_field(&report, 0, 0, "a", 0, 1, 0);
+			expect_field(&report, 1, 0, NULL, 3, 0, IR_NONE);
+			expect_field(&report, 1, 1, NULL, 8, 0, IR_NONE);
+			expect_field(&report, 2, 0, NULL, 9, 0, IR_NONE);
+			expect_field(&report, 2, 1, NULL, 10, 0, IR_NONE);
+		}
+
+		om_outline_report_free(&report);
+	}
+
+	fixture_close(&f);
+	n1_log_one.bytes = n1_one_bytes;
+	n1_log_one.length = sizeof(n1_one_bytes);
+	n1_log_four.bytes = n1_team4_bytes;
+	n1_log_four.length = sizeof(n1_team4_bytes);
+	run_three_log(n1_input, &n1_log_one, &n1_log_one, &n1_log_four);
+
+	/*
+	 * Case N2.  Expected by hand: three sibling regions are three children
+	 * named in the order of the blocks.  Thread t of region k records
+	 * 10 + k + 16 t, so a team of 1 gives 10 11 12 and a team of 4 gives
+	 * 10 26 42 58, 11 27 43 59, 12 28 44 60.  Of the 10 blocks of the
+	 * function 3 die (the body of each region), so 7 are left.
+	 */
+	join_lines(text, sizeof(text), n2_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		number = ir_symbol_find(&f.module, "main.region0");
+		inner = ir_symbol_find(&f.module, "main.region1");
+		CHECK(number != IR_NONE && inner != IR_NONE && number < inner);
+		CHECK(ir_symbol_find(&f.module, "main.region2") != IR_NONE);
+		CHECK(inner < ir_symbol_find(&f.module, "main.region2"));
+		child = func_named(&f, "main");
+		CHECK(child != NULL);
+		if (child != NULL) {
+			CHECK_U64(ir_block_count(child), 7);
+			CHECK_U64(child->omp_regions.count, 0);
+		}
+	}
+
+	fixture_close(&f);
+	n2_log_one.bytes = n2_one_bytes;
+	n2_log_one.length = sizeof(n2_one_bytes);
+	n2_log_four.bytes = n2_team4_bytes;
+	n2_log_four.length = sizeof(n2_team4_bytes);
+	run_three_log(n2_input, &n2_log_one, &n2_log_one, &n2_log_four);
+
+	/*
+	 * Case N3.  Expected by hand: the walk goes down the list of symbols,
+	 * so the second region of the function is made before the region
+	 * inside the first one: main.region0 is the first region, main.region1
+	 * its sibling, and the region inside the first (found when the walk
+	 * reaches main.region0) is main.region0.region2.  A team of 4 runs the
+	 * first region 4 times, each with the region inside as a team of 1
+	 * (1 2 1 2 1 2 1 2), then the sibling 4 times (3 3 3 3).
+	 */
+	join_lines(text, sizeof(text), n3_input);
+	if (fixture_open(&f, &zc_target_x86_64, text)) {
+		om_outline_report_init(&report);
+		if (fixture_outline(&f, &report)) {
+			number = ir_symbol_find(&f.module, "main.region0");
+			inner = ir_symbol_find(&f.module, "main.region1");
+			CHECK(number != IR_NONE && inner != IR_NONE && number < inner);
+			CHECK(ir_symbol_find(&f.module, "main.region0.region2") != IR_NONE);
+			CHECK(inner < ir_symbol_find(&f.module, "main.region0.region2"));
+			CHECK_U64(report.regions.count, 3);
+			if (report.regions.count == 3) {
+				entry = zc_vec_at(&report.regions, 0);
+				CHECK_STR(entry->child_name, "main.region0");
+				entry = zc_vec_at(&report.regions, 1);
+				CHECK_STR(entry->child_name, "main.region1");
+				entry = zc_vec_at(&report.regions, 2);
+				CHECK_STR(entry->child_name, "main.region0.region2");
+			}
+
+			expect_regions_empty(&f, "main.region0");
+		}
+
+		om_outline_report_free(&report);
+	}
+
+	fixture_close(&f);
+	n3_log_one.bytes = n3_one_bytes;
+	n3_log_one.length = sizeof(n3_one_bytes);
+	n3_log_four.bytes = n3_team4_bytes;
+	n3_log_four.length = sizeof(n3_team4_bytes);
+	run_three_log(n3_input, &n3_log_one, &n3_log_one, &n3_log_four);
+
+	/*
+	 * Case N4.  Expected by hand: the same program outlined twice gives
+	 * the same module text, byte for byte (the names, the order of the
+	 * symbols, the numbers).
+	 */
+	for (i = 0;
+	     i < 2;
+	     i++) {
+		zc_buf_init(&before_text);
+		zc_buf_init(&after_text);
+		if (outline_text(i == 0 ? n1_input : n3_input, &before_text) && outline_text(i == 0 ? n1_input : n3_input, &after_text)) {
+			CHECK(before_text.length > 0);
+			CHECK_U64(before_text.length, after_text.length);
+			if (before_text.length == after_text.length && before_text.length > 0)
+				CHECK_MEM(before_text.data, after_text.data, before_text.length);
+		}
+
+		zc_buf_free(&before_text);
+		zc_buf_free(&after_text);
+	}
+
+	/*
+	 * Case N5.  Expected by hand: the region is blocks 1 to 3 (exit 4) and
+	 * has the slots s1 and s2 of its own; the slot s3 is made after it and
+	 * the outlining makes the context as a fifth slot.  Blocks 2 and 3 die,
+	 * slots s1 and s2 move to the child: the blocks 4 to 8 become 2 to 6 (the
+	 * switch's cases 0 and 1 and its default 5, 6 and 7 become 3, 4 and 5),
+	 * s3 becomes s1 and the context s2.  The region writes 7 + t + 3 = 10 +
+	 * t; the switch value 0, 1 and 2 (the default) then leave 20, 30 and 40
+	 * in s3, which the code after the region records.
+	 */
+	join_lines(text, sizeof(text), n5_input_0);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		expect_func(&f, "main", n5_parent_lines);
+		child = func_named(&f, "main");
+		CHECK(child != NULL);
+		if (child != NULL) {
+			CHECK_U64(ir_block_count(child), 7);
+			CHECK_U64(child->slots.count, 3);
+		}
+	}
+
+	fixture_close(&f);
+	n5_log_one.bytes = n5_a_one_bytes;
+	n5_log_one.length = sizeof(n5_a_one_bytes);
+	n5_log_four.bytes = n5_a_team4_bytes;
+	n5_log_four.length = sizeof(n5_a_team4_bytes);
+	run_three_log(n5_input_0, &n5_log_one, &n5_log_one, &n5_log_four);
+	n5_log_one.bytes = n5_b_one_bytes;
+	n5_log_one.length = sizeof(n5_b_one_bytes);
+	n5_log_four.bytes = n5_b_team4_bytes;
+	n5_log_four.length = sizeof(n5_b_team4_bytes);
+	run_three_log(n5_input_1, &n5_log_one, &n5_log_one, &n5_log_four);
+	n5_log_one.bytes = n5_c_one_bytes;
+	n5_log_one.length = sizeof(n5_c_one_bytes);
+	n5_log_four.bytes = n5_c_team4_bytes;
+	n5_log_four.length = sizeof(n5_c_team4_bytes);
+	run_three_log(n5_input_2, &n5_log_one, &n5_log_one, &n5_log_four);
+
+	/*
+	 * Case N6.  Expected by hand: a child is made with the section and the
+	 * discardable mark of the function it came from (the same interned
+	 * name), is local, and does not keep what the parent keeps.  The first
+	 * function's child is region0 (the number is one for the module) and the
+	 * second's is region1.
+	 */
+	join_lines(text, sizeof(text), n6_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		expect_func(&f, "g.region0", n6_g_child_lines);
+		expect_func(&f, "kept.region1", n6_k_child_lines);
+		number = ir_symbol_find(&f.module, "g.region0");
+		inner = ir_symbol_find(&f.module, "g");
+		CHECK(number != IR_NONE && inner != IR_NONE);
+		if (number != IR_NONE && inner != IR_NONE) {
+			symbol = ir_symbol_at(&f.module, number);
+			CHECK_I64(symbol->discardable, 1);
+			CHECK_I64(symbol->keep, 0);
+			CHECK_I64(symbol->linkage, IR_LINK_INTERNAL);
+			CHECK(symbol->section == ir_symbol_at(&f.module, inner)->section);
+		}
+
+		number = ir_symbol_find(&f.module, "kept.region1");
+		inner = ir_symbol_find(&f.module, "kept");
+		CHECK(number != IR_NONE && inner != IR_NONE);
+		if (number != IR_NONE && inner != IR_NONE) {
+			symbol = ir_symbol_at(&f.module, number);
+			CHECK_I64(symbol->discardable, 0);
+			CHECK_I64(symbol->keep, 0);
+			CHECK(symbol->section == NULL);
+			CHECK_I64(ir_symbol_at(&f.module, inner)->keep, 1);
+		}
+	}
+
+	fixture_close(&f);
+	n6_log_one.bytes = n6_one_bytes;
+	n6_log_one.length = sizeof(n6_one_bytes);
+	n6_log_four.bytes = n6_team4_bytes;
+	n6_log_four.length = sizeof(n6_team4_bytes);
+	run_three_log(n6_input, &n6_log_one, &n6_log_one, &n6_log_four);
+
+	/*
+	 * Case N7.  Expected by hand: the number of threads of the region inside
+	 * is a register made outside the outer region, so it is a field of the
+	 * outer region (a value, the only one) though no instruction of the
+	 * outer region names it; the child loads it, and the fork that makes the
+	 * inner child gets that register.  The region inside runs as a team of 1
+	 * whatever it asks for (max-active-levels is 1: [OMP52] 10.1.1), so it
+	 * records the team size 1 once per thread of the outer team.
+	 */
+	join_lines(text, sizeof(text), n7_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		expect_func(&f, "main", n7_parent_lines);
+		expect_func(&f, "main.region0", n7_region0_lines);
+		expect_func(&f, "main.region0.region1", n7_region1_lines);
+	}
+
+	fixture_close(&f);
+	n7_log_one.bytes = n7_one_bytes;
+	n7_log_one.length = sizeof(n7_one_bytes);
+	n7_log_four.bytes = n7_team4_bytes;
+	n7_log_four.length = sizeof(n7_team4_bytes);
+	run_three_log(n7_input, &n7_log_one, &n7_log_one, &n7_log_four);
+
+	/*
+	 * Case N7b.  Expected by hand: the outer region's own code uses the
+	 * register v3 (9), and the region inside asks for 2 threads (v1) with
+	 * an if value (v2, 1) and proc_bind close (3, 768).  The outer region's
+	 * fields are in the order of use: the instructions first (v3), then the
+	 * clauses of the region inside in the order number of threads, if value
+	 * (v1, v2), each 4 bytes (12 bytes in all).  The fork of the inner child
+	 * gets the loaded number of threads and the flags: the comparison of the
+	 * if value with 0 ored with 768.  The outer thread records 9 + 1, the
+	 * region inside (a team of 1) records 7.
+	 */
+	join_lines(text, sizeof(text), n7b_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		expect_func(&f, "main", n7b_parent_lines);
+		expect_func(&f, "main.region0", n7b_region0_lines);
+	}
+
+	fixture_close(&f);
+	n7b_log_one.bytes = n7b_one_bytes;
+	n7b_log_one.length = sizeof(n7b_one_bytes);
+	n7b_log_four.bytes = n7b_team4_bytes;
+	n7b_log_four.length = sizeof(n7b_team4_bytes);
+	run_three_log(n7b_input, &n7b_log_one, &n7b_log_one, &n7b_log_four);
+
+	/*
+	 * Case N11.  Expected by hand: the region's own slot moves to the child
+	 * though no block dies and nothing is in the context, so the function
+	 * has no slot left and the same three blocks.  Every thread records 5.
+	 */
+	join_lines(text, sizeof(text), n11_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL))
+		expect_func(&f, "main", n11_parent_lines);
+
+	fixture_close(&f);
+	n11_log_one.bytes = n11_one_bytes;
+	n11_log_one.length = sizeof(n11_one_bytes);
+	n11_log_four.bytes = n11_team4_bytes;
+	n11_log_four.length = sizeof(n11_team4_bytes);
+	run_three_log(n11_input, &n11_log_one, &n11_log_one, &n11_log_four);
+
+	/*
+	 * Case N8.  Expected by hand: a thread number is the argument only in
+	 * the code the region itself runs: the first block of the outer region,
+	 * the block that follows the region inside (it is the outer region's
+	 * code), and the code inside the region inside (which is that region's
+	 * own).  No call of the runtime's thread number is left in any function;
+	 * the outer child has 2 copies of its argument, the inner child 1.  Thread
+	 * t records t, then 100 + 0 (the inner team is 1), then 50 + t.
+	 */
+	join_lines(text, sizeof(text), n8_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		zc_buf_init(&before_text);
+		print_module(&f, &before_text);
+		CHECK_U64(count_text((const char *)before_text.data, "call.i32 $__zomp_thread_num"), 0);
+		zc_buf_free(&before_text);
+		zc_buf_init(&after_text);
+		child = func_named(&f, "main.region0");
+		CHECK(child != NULL);
+		if (child != NULL) {
+			ir_print_func(&f.module, child, &after_text);
+			zc_buf_putc(&after_text, '\0');
+			CHECK_U64(count_text((const char *)after_text.data, "copy.i32 v2"), 2);
+		}
+
+		zc_buf_free(&after_text);
+		zc_buf_init(&after_text);
+		child = func_named(&f, "main.region0.region1");
+		CHECK(child != NULL);
+		if (child != NULL) {
+			ir_print_func(&f.module, child, &after_text);
+			zc_buf_putc(&after_text, '\0');
+			CHECK_U64(count_text((const char *)after_text.data, "copy.i32 v2"), 1);
+		}
+
+		zc_buf_free(&after_text);
+	}
+
+	fixture_close(&f);
+	n8_log_one.bytes = n8_one_bytes;
+	n8_log_one.length = sizeof(n8_one_bytes);
+	n8_log_four.bytes = n8_team4_bytes;
+	n8_log_four.length = sizeof(n8_team4_bytes);
+	run_three_log(n8_input, &n8_log_one, &n8_log_one, &n8_log_four);
+
+	/*
+	 * Case N9.  Expected by hand, for the middle child of N1 (the middle
+	 * region moved into main.region0 with its blocks 2 to 6 and exit 7, its
+	 * registers 9 to 14 and no slot; the innermost region inside it has
+	 * blocks 4 to 5 (exit 6), no slot and registers 11 to 14; the middle
+	 * region has the 2 fields).  The blocks: its entry 1 + 5 blocks of the
+	 * region + the exit 1 = 7, minus the 1 block of the innermost region's
+	 * body that died = 6.  The slots: 0 of its own - 0 that moved + the 1 of
+	 * the innermost region's context = 1.  The registers: 2 arguments + 6 of
+	 * its own + 2 fields + 2 (the context's address and the child's address
+	 * that the call of the innermost region needs; its fields are values, so
+	 * no address of an outer slot and no clause) = 12.
+	 */
+	join_lines(text, sizeof(text), n1_input);
+	if (fixture_open(&f, &zc_target_x86_64, text) && fixture_outline(&f, NULL)) {
+		child = func_named(&f, "main.region0.region1");
+		CHECK(child != NULL);
+		if (child != NULL) {
+			CHECK_U64(ir_block_count(child), 6);
+			CHECK_U64(child->slots.count, 1);
+			CHECK_U64(child->vreg_count, 12);
+		}
+	}
+
+	fixture_close(&f);
+
+	/*
+	 * Case N10.  Expected by hand: a parallel region that holds a copy is
+	 * a broken description (the verifier says so before the outlining
+	 * looks at the copies), so the pass stops with the message of a broken
+	 * region.
+	 */
+	CHECK(child_aborts(ABORT_COPIES, "a function with a broken OpenMP region reached outlining"));
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_om_outline");
