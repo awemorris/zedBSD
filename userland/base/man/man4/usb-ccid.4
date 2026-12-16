@@ -58,6 +58,15 @@ A reader was taken.
 .BI "usb-ccid: reader's longest message " b " is too short"
 The reader cannot take a message that is long enough for a short APDU, and is
 not used.
+.TP
+.BI "usb-ccid: " name ": endpoint " ep " transfer failed (" error ")"
+A bulk transfer failed with a STALL or a transfer error.
+The command failed; the endpoint's halt is cleared before the next one.
+This is told the first time and then once in ten.
+.TP
+.BI "usb-ccid: " name ": endpoint " ep " halt not cleared (" error ")"
+The endpoint's halt could not be cleared, and the reader's commands may keep
+failing until it is plugged in again.
 .SH BUGS
 At most four slots of a reader are used.
 Readers that exchange characters or TPDUs are not supported.
