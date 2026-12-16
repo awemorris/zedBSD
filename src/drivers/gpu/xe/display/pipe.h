@@ -94,6 +94,15 @@ drv_xe_pipe_power(
  * bus's split are written; the panel's cold light places pipe A's planes
  * itself from the bus's join bit.
  *
+ * plane_words, when not NULL, are the watermark words pipe A's first plane
+ * takes in its half (XE_WM_LEVELS + 3 of them: the levels 0 to
+ * XE_WM_LEVELS - 1, the transition, the SAGV level and its transition),
+ * which the caller made for the part drv_xe_pipe_split_plan() plans from
+ * the plane's and the cursor's ranges as the registers hold them
+ * (drv_xe_native_split_words()), holding the panel's plane lock from then
+ * to this call's end.  NULL turns the words the plane has off where its
+ * smaller part cannot hold them for linear rows (drv_xe_wm_fit_word()).
+ *
  * Returns 0, ENOSPC when pipe A's planes do not fit their half, or
  * ETIMEDOUT.
  */
@@ -101,7 +110,8 @@ int
 drv_xe_pipe_dbuf_begin(
 	struct xe_de *de,
 	struct xe_dbuf_split *split,
-	int pipe_a_lit);
+	int pipe_a_lit,
+	const uint32_t *plane_words);
 
 /* Lets slices 2 and 3 go after pipe B is dark; pipe A stays in its half. */
 void

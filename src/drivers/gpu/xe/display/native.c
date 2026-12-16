@@ -722,6 +722,9 @@ static void xe_native_enter_panel(struct xe_native *native);
 static int xe_native_either_wm(struct xe_native *native, uint32_t blocks, uint32_t *words);
 static int xe_native_lease_wm(struct xe_native *native, uint32_t blocks, uint32_t *words);
 static void xe_native_same_wm(struct xe_native *native);
+static int xe_native_at_extent(const struct xe_native *native);
+static int xe_native_part_either(struct xe_native *native, uint32_t blocks, int at_extent, uint32_t *words);
+static int xe_native_untile_shown(struct xe_native *native);
 static void xe_native_panel_writes(struct xe_native *native);
 static int xe_native_window_enter(struct xe_native *native, const struct xe_native_evade *evade, int active_only);
 static int xe_native_window_exit(struct xe_native *native, int say);
@@ -1161,6 +1164,54 @@ drv_xe_native_plane_release(
 
 	/* The next holder may write. */
 	mutex_unlock(&device->native->plane_lock);
+}
+
+/*
+ * Readies the first plane for the display buffer's split (native.h).  The
+ * part is planned as drv_xe_pipe_dbuf_begin() plans it, from the same
+ * registers, which nothing writes until the split: the caller holds the
+ * lease mutex, so no lease start, presentation or plane update runs, and
+ * the cold light and the external outputs' split take the outputs' mutex.
+ */
+int
+drv_xe_native_split_words(
+	struct xe_device *device,
+	uint32_t *words)
+{
+	struct xe_native *native;
+	struct xe_dbuf_split split;
+	uint32_t blocks;
+
+	/* Without flips, or with the panel held or dark, the split fits the words the plane has. */
+	native = device->native;
+	if (native == NULL || native->failed != 0U || native->core_failed != 0U)
+		return 0;
+	if (native->lit == 0U || drv_xe_display_held(device, XE_HOLD_PANEL))
+		return 0;
+
+	/* The split moves pipe A's planes alone, and only when the bus is joined. */
+	if (native->firmware.pipe != 0U)
+		return 0;
+	if ((drv_xe_de_read(&native->de, XE_NATIVE_MBUS_CONTROL) & XE_NATIVE_MBUS_JOIN) == 0U)
+		return 0;
+
+	/* The part the split plans for the first plane; planes that do not fit are the split's refusal. */
+	kern_memset(&split, 0, sizeof(split));
+	split.plane_before = drv_xe_de_read(&native->de, XE_DE_PLANE_BUFFER);
+	split.cursor_before = drv_xe_de_read(&native->de, XE_DE_CURSOR_BUFFER);
+	if (drv_xe_pipe_split_plan(&split, XE_NATIVE_HALF_BLOCKS) != 0)
+		return 0;
+	blocks = ((split.plane_after & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) + 1U - (split.plane_after & XE_DE_BUFFER_START_MASK);
+
+	/* The words for either layout, when they fit the half and the plane shows frames at their extent. */
+	if (xe_native_part_either(native, blocks, xe_native_at_extent(native), words))
+		return 1;
+
+	/* The split writes words for linear rows: a Tile4 frame the plane shows goes to a copy first, on the words it has (a copy that does not latch fails the flips). */
+	(void)xe_native_untile_shown(native);
+
+	/* Succeeded: the split fits the plane's words. */
+	return 0;
 }
 
 /*
@@ -4725,7 +4776,10 @@ xe_native_restore_plane(
  * The first plane's part is made from the registers as they are now, not
  * saved: while an update's picture is on, a second pipe's display buffer
  * split may have halved it.  The part runs from the first plane's start
- * to the cursor's start, and the watermarks that do not fit it are off.
+ * to the cursor's start, and the watermarks that do not fit it for linear
+ * rows are off (the firmware's framebuffer, in linear rows, follows).  The
+ * answer the words for either layout give (drv_xe_native_tile4_scanout())
+ * is worked out again for the part.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/skl_universal_plane.c
@@ -4737,6 +4791,7 @@ static void
 xe_native_planes_back(
 	struct xe_native *native)
 {
+	uint32_t words[XE_NATIVE_WM_WORDS];
 	uint32_t at;
 	uint32_t start;
 	uint32_t end;
@@ -4790,7 +4845,15 @@ xe_native_planes_back(
 	end = cursor_buffer & XE_DE_BUFFER_START_MASK;
 
 	if (end > start) {
-		/* The watermark words that fit the part, the rest off, then the part itself. */
+		/*
+		 * The answer for the part, worked out again (the plane goes back
+		 * to the firmware's framebuffer next, whose linear rows the saved
+		 * words serve; the next lease writes the words for either layout).
+		 */
+		if (native->failed == 0U)
+			(void)xe_native_part_either(native, end - start, 0, words);
+
+		/* The watermark words that fit the part for linear rows, the rest off, then the part itself. */
 		for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
 			drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, drv_xe_wm_fit_word(native->alone[XE_NATIVE_ALONE_WM_FIRST + index], end - start));
 		drv_xe_de_write(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset, ((end - 1U) << XE_DE_BUFFER_END_SHIFT) | start);
@@ -5057,6 +5120,127 @@ xe_native_same_wm(
 	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
 		drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, words[index]);
 	drv_xe_native_plane_release(native->device);
+}
+
+/*
+ * Reports nonzero when the first plane shows frames at the extent the
+ * words for either layout are made for (native->width by native->height,
+ * unscaled), with the desktop on it: the firmware's own source, or the
+ * panel's switch while it is on.  The caller holds the lease mutex.
+ */
+static int
+xe_native_at_extent(
+	const struct xe_native *native)
+{
+	/* The overlay moved the desktop off the first plane: its words are the overlay's. */
+	if (native->desktop_plane != 1U)
+		return 0;
+
+	/* Succeeded: the firmware's own source, or the switch done. */
+	return native->panel.decision == XE_PANEL_SAME || native->panel_mode != 0U;
+}
+
+/*
+ * Works out the first plane's words for either layout for a part of the
+ * given blocks that the plane has, or is about to have, after its part
+ * changed, and keeps the answer they give (xe_native_either_wm()).  Only
+ * the panel's switch and the firmware's own source have such words; any
+ * other decision keeps the firmware's words and the answer false, and is
+ * not worked out.  Returns 1 with the words when they fit and at_extent
+ * is nonzero (the plane shows frames at the extent they are made for),
+ * else 0 with words left as they are: the caller gives the plane words
+ * for linear rows alone, fitted to the part.  The caller holds the lease
+ * mutex.
+ */
+static int
+xe_native_part_either(
+	struct xe_native *native,
+	uint32_t blocks,
+	int at_extent,
+	uint32_t *words)
+{
+	uint32_t either[XE_NATIVE_WM_WORDS];
+	unsigned index;
+	int error;
+
+	/* Only the switch and the firmware's own source have words for either layout. */
+	if (native->panel.decision != XE_PANEL_SWITCH && native->panel.decision != XE_PANEL_SAME)
+		return 0;
+
+	/* The answer for the part; words that do not fit, or a plane at another extent, take no words. */
+	error = xe_native_either_wm(native, blocks, either);
+	if (error != 0 || !at_extent)
+		return 0;
+
+	/* Succeeded: the words. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		words[index] = either[index];
+	return 1;
+}
+
+/*
+ * Moves the first plane off a Tile4 frame it scans out where it lies,
+ * before its words become those for linear rows alone: the frame (its
+ * binding's pages, offset and stride) is copied by the CPU into the buffer
+ * the plane does not show, the copy is flipped to, and its latch is waited
+ * for, so the words the plane has (which hold both layouts) are those the
+ * Tile4 frame is read on to its last line.  The plane at the panel's
+ * extent shows the frame's top-left part, so that part is copied.  The
+ * caller holds the lease mutex.  Returns 0 (also when the plane shows no
+ * Tile4 frame, or the frame's binding is not found: a line says it), or
+ * EIO when the copy did not latch (the flips failed).
+ */
+static int
+xe_native_untile_shown(
+	struct xe_native *native)
+{
+	struct xe_direct_slot *slot;
+	struct xe_frame_layout layout;
+	unsigned index;
+	int error;
+
+	/* Only a Tile4 frame a lease flipped to is read in Tile4. */
+	if (native->armed_valid == 0U || native->armed_tile4 == 0U)
+		return 0;
+
+	/* The binding the plane reads the frame through. */
+	slot = NULL;
+	for (index = 0U; index < XE_DIRECT_SLOTS; index++) {
+		if (native->direct.slots[index].owner != NULL &&
+		    native->direct.slots[index].tile4 != 0 &&
+		    (uint32_t)native->direct.slots[index].ggtt_address == native->armed_surface) {
+			slot = &native->direct.slots[index];
+			break;
+		}
+	}
+	if (slot == NULL) {
+		kern_logf("xe: display: XXX the Tile4 frame on the first plane has no binding (surface 0x%08x); it is not copied\n", (unsigned)native->armed_surface);
+		return 0;
+	}
+
+	/* The frame's part the plane shows, copied into the buffer it does not show and flipped to. */
+	kern_memset(&layout, 0, sizeof(layout));
+	layout.offset = slot->offset;
+	layout.stride = slot->stride;
+	layout.width = native->width;
+	layout.height = native->height;
+	layout.format = native->armed_format;
+	layout.tile4 = 1;
+	xe_native_copy(native, slot->owner, &layout);
+	xe_native_arm(native, (uint32_t)native->buffers[native->back].ggtt_address, native->buffer_stride, layout.format, 0);
+	native->back ^= 1U;
+	native->copied_frames++;
+
+	/* The copy is on the screen before the part shrinks. */
+	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	if (error != 0) {
+		xe_native_fail(native, "the copy of a Tile4 frame did not latch");
+		return EIO;
+	}
+
+	/* Succeeded: the plane reads linear rows. */
+	kern_logf("xe: display: the first plane's Tile4 frame is copied before its part of the display buffer shrinks\n");
+	return 0;
 }
 
 /*
@@ -8406,7 +8590,8 @@ xe_native_on_color(
  * words as they are.  A split bus (read now: the bus stays split after a
  * second pipe's light) takes the ranges the split plans in the pipe's
  * half, and the first plane's words turned off where its smaller part
- * cannot hold them.
+ * cannot hold them.  The answer the words for either layout give for the
+ * part (drv_xe_native_tile4_scanout()) is worked out again.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/skl_universal_plane.c
@@ -8417,6 +8602,7 @@ xe_native_on_buffers(
 	struct xe_native *native)
 {
 	struct xe_dbuf_split split;
+	uint32_t words[XE_NATIVE_WM_WORDS];
 	uint32_t plane_buffer;
 	uint32_t cursor_buffer;
 	uint32_t blocks;
@@ -8455,6 +8641,17 @@ xe_native_on_buffers(
 	/* The ranges first: a watermark is meaningful for its range. */
 	drv_xe_de_write(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset, plane_buffer);
 	drv_xe_de_write(&native->de, XE_DE_CURSOR_BUFFER + native->plane_offset, cursor_buffer);
+
+	/* The joined bus's part, as the start left it (none when its end is before its start). */
+	if (fit == 0 && ((plane_buffer & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) >= (plane_buffer & XE_DE_BUFFER_START_MASK))
+		blocks = ((plane_buffer & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) + 1U - (plane_buffer & XE_DE_BUFFER_START_MASK);
+
+	/*
+	 * The answer for the part, worked out again: the plane shows the
+	 * firmware's framebuffer (linear rows) next on the start's words, and
+	 * the replay of a lease writes the words for either layout.
+	 */
+	(void)xe_native_part_either(native, blocks, 0, words);
 
 	/* The first plane's watermark words, each turned off when a split's smaller part cannot hold it. */
 	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++) {

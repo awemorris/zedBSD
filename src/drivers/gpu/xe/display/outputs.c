@@ -1773,9 +1773,10 @@ xe_outputs_probe(
  * steps every output takes and those of its signal, the plane on the
  * first buffer.  The caller holds the mutex and no output is lit; it
  * shows the frame next.  Returns 0 with the output lit, or the failing
- * step's error with everything done undone.  When the panel has an
- * overlay the caller also holds the panel's lease mutex (the overlay's
- * yield writes and waits on the native display's planes).
+ * step's error with everything done undone.  The caller also holds the
+ * panel's lease mutex (the overlay's yield, and the copy of a Tile4 frame
+ * before the display buffer's split, write and wait on the native
+ * display's planes).
  */
 static int
 xe_outputs_light(
@@ -1785,6 +1786,8 @@ xe_outputs_light(
 {
 	struct xe_connector *connector;
 	struct xe_pmdemand demand;
+	uint32_t words[XE_NATIVE_WM_WORDS];
+	const uint32_t *plane_words;
 	uint32_t clock_khz;
 	uint32_t control;
 	unsigned lanes;
@@ -1823,8 +1826,8 @@ xe_outputs_light(
 	/*
 	 * The panel's overlay picture is taken off the planes before the
 	 * display buffer is split for two pipes.  The caller holds the panel's
-	 * lease mutex when the panel has an overlay, because this writes and
-	 * waits on the native display's planes.
+	 * lease mutex, because this writes and waits on the native display's
+	 * planes.
 	 */
 	drv_xe_overlay_yield(outputs->device);
 
@@ -1891,9 +1894,18 @@ xe_outputs_light(
 	if (error != 0)
 		goto fail;
 
-	/* The display buffer split for two pipes, pipe A's planes kept in their half; the panel's switch does not write the first plane meanwhile. */
+	/*
+	 * The panel's first plane readied for its half: its words for either
+	 * layout when they fit, else a Tile4 frame it shows copied first
+	 * (native.h).  Then the display buffer split for two pipes, pipe A's
+	 * planes kept in their half; the panel's switch does not write the
+	 * first plane meanwhile.
+	 */
+	plane_words = NULL;
+	if (pipe_a_lit && drv_xe_native_split_words(outputs->device, words))
+		plane_words = words;
 	drv_xe_native_plane_hold(outputs->device);
-	error = drv_xe_pipe_dbuf_begin(outputs->de, &outputs->split, pipe_a_lit);
+	error = drv_xe_pipe_dbuf_begin(outputs->de, &outputs->split, pipe_a_lit, plane_words);
 	drv_xe_native_plane_release(outputs->device);
 	if (error != 0)
 		goto fail;
