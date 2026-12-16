@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "acpimodel.h"
+#include "acpimodel-x9.h"
 #include "fake-kern.h"
 
 #define NODES_MAX	128U
@@ -60,6 +61,9 @@ static struct model_table tables[TABLES_MAX];
 static unsigned table_count;
 static unsigned objects_live;
 static int in_walk;
+static unsigned walks_made;
+static void (*after_walk_hook)(void *argument);
+static void *after_walk_argument;
 
 static struct drv_acpi_object *
 object_make(
@@ -305,6 +309,9 @@ acpimodel_reset(void)
 	value_count = 0;
 	table_count = 0;
 	in_walk = 0;
+	walks_made = 0;
+	after_walk_hook = NULL;
+	after_walk_argument = NULL;
 	nodes[node_count].type = DRV_ACPI_TYPE_SCOPE;
 	nodes[node_count].segment[0] = '\\';
 	node_count++;
@@ -350,6 +357,26 @@ acpimodel_set_value(
 	values[value_count].object = value;
 	value_count++;
 	return 0;
+}
+
+int
+acpimodel_replace_value(
+	struct drv_acpi_node *node,
+	const char *segment,
+	struct drv_acpi_object *value)
+{
+	unsigned index;
+
+	for (index = 0; index < value_count; index++) {
+		if (values[index].node == node &&
+		    strcmp(values[index].segment, segment) == 0) {
+			drv_acpi_object_release(values[index].object);
+			values[index].object = value;
+			return 0;
+		}
+	}
+	drv_acpi_object_release(value);
+	return ENOENT;
 }
 
 void
@@ -512,15 +539,40 @@ drv_acpi_walk(
 	drv_acpi_walk_visitor_t visitor,
 	void *argument)
 {
+	struct drv_acpi_node *start;
+	void (*hook)(void *);
+	void *hook_argument;
+	unsigned index;
 	int answer;
 
 	if (in_walk)
 		fake_fail(__FILE__, __LINE__, "walk inside a walk");
 	in_walk = 1;
-	answer = walk_node(scope != NULL ? scope : &nodes[0], visitor,
-			   argument, 0);
+	walks_made++;
+
+	/*
+	 * Like the kernel's walk, visit the nodes below the scope, not the
+	 * scope itself, with the scope's children at depth 0, and report the
+	 * visitor's negative answer when it stops the walk.
+	 */
+	start = scope != NULL ? scope : &nodes[0];
+	answer = 0;
+	for (index = 0; index < start->child_count; index++) {
+		answer = walk_node(start->children[index], visitor, argument,
+				   0);
+		if (answer < 0)
+			break;
+		answer = 0;
+	}
 	in_walk = 0;
-	return answer < 0 ? 0 : answer;
+
+	hook = after_walk_hook;
+	hook_argument = after_walk_argument;
+	after_walk_hook = NULL;
+	after_walk_argument = NULL;
+	if (hook != NULL)
+		hook(hook_argument);
+	return answer;
 }
 
 int
@@ -588,4 +640,297 @@ drv_acpi_evaluate_integer(
 	*value = object->integer;
 	drv_acpi_object_release(object);
 	return 0;
+}
+
+unsigned
+acpimodel_walks(void)
+{
+	return walks_made;
+}
+
+void
+acpimodel_after_walk(
+	void (*hook)(void *argument),
+	void *argument)
+{
+	after_walk_hook = hook;
+	after_walk_argument = argument;
+}
+
+void
+acpimodel_remove_node(
+	struct drv_acpi_node *node)
+{
+	struct drv_acpi_node *parent;
+	unsigned index;
+
+	parent = node->parent;
+	if (parent == NULL) {
+		fake_fail(__FILE__, __LINE__, "cannot remove the root");
+		return;
+	}
+	for (index = 0; index < parent->child_count; index++) {
+		if (parent->children[index] == node) {
+			for (; index + 1U < parent->child_count; index++)
+				parent->children[index] =
+				    parent->children[index + 1U];
+			parent->child_count--;
+			node->parent = NULL;
+			return;
+		}
+	}
+	fake_fail(__FILE__, __LINE__, "node is not below its parent");
+}
+
+struct drv_acpi_node *
+acpimodel_add_path(
+	const char *path,
+	enum drv_acpi_type type)
+{
+	struct drv_acpi_node *node;
+	struct drv_acpi_node *child;
+	char segment[8];
+	size_t length;
+	unsigned index;
+	int found;
+
+	node = &nodes[0];
+	if (path[0] == '\\')
+		path++;
+	while (*path != '\0') {
+		length = strcspn(path, ".");
+		if (length == 0 || length > 4U) {
+			fake_fail(__FILE__, __LINE__, "bad path");
+			return NULL;
+		}
+		memcpy(segment, path, length);
+		segment[length] = '\0';
+		found = 0;
+		child = NULL;
+		for (index = 0; index < node->child_count; index++) {
+			if (strcmp(node->children[index]->segment, segment) ==
+			    0) {
+				child = node->children[index];
+				found = 1;
+				break;
+			}
+		}
+		if (!found)
+			child = acpimodel_add_node(node, segment,
+						   DRV_ACPI_TYPE_DEVICE);
+		if (child == NULL)
+			return NULL;
+		node = child;
+		path += length;
+		if (*path == '.')
+			path++;
+	}
+	node->type = type;
+	return node;
+}
+
+/*
+ * The parser of the text form.  Every function takes the position in the
+ * text, moves it past what it read, and returns the object or NULL.
+ */
+static struct drv_acpi_object *parse_element(const char **position);
+
+static void
+parse_spaces(
+	const char **position)
+{
+	while (**position == ' ')
+		(*position)++;
+}
+
+static int
+parse_word(
+	const char **position,
+	const char *word)
+{
+	size_t length;
+
+	parse_spaces(position);
+	length = strlen(word);
+	if (strncmp(*position, word, length) != 0)
+		return 0;
+	*position += length;
+	return 1;
+}
+
+static int
+parse_count(
+	const char **position,
+	unsigned *count)
+{
+	char *end;
+	unsigned long value;
+
+	if (!parse_word(position, "["))
+		return 0;
+	value = strtoul(*position, &end, 10);
+	if (end == *position || *end != ']')
+		return 0;
+	*position = end + 1;
+	*count = (unsigned)value;
+	return 1;
+}
+
+static struct drv_acpi_object *
+parse_element(
+	const char **position)
+{
+	struct drv_acpi_object *object;
+	struct drv_acpi_object *element;
+	unsigned char *bytes;
+	unsigned count;
+	unsigned index;
+	char *end;
+	char *quote;
+	char *text;
+	unsigned long long value;
+
+	if (parse_word(position, "Integer")) {
+		parse_spaces(position);
+		value = strtoull(*position, &end, 0);
+		if (end == *position)
+			return NULL;
+		*position = end;
+		return drv_acpi_object_integer_new(value);
+	}
+	if (parse_word(position, "String")) {
+		if (!parse_word(position, "\""))
+			return NULL;
+		quote = strchr((char *)*position, '"');
+		if (quote == NULL)
+			return NULL;
+		text = malloc((size_t)(quote - *position) + 1U);
+		if (text == NULL)
+			return NULL;
+		memcpy(text, *position, (size_t)(quote - *position));
+		text[quote - *position] = '\0';
+		*position = quote + 1;
+		object = drv_acpi_object_string_new(text);
+		free(text);
+		return object;
+	}
+	if (parse_word(position, "Buffer")) {
+		if (!parse_count(position, &count))
+			return NULL;
+		bytes = malloc(count == 0 ? 1U : count);
+		if (bytes == NULL)
+			return NULL;
+		for (index = 0; index < count; index++) {
+			parse_spaces(position);
+			value = strtoull(*position, &end, 16);
+			if (end == *position || value > 0xffU) {
+				free(bytes);
+				return NULL;
+			}
+			bytes[index] = (unsigned char)value;
+			*position = end;
+		}
+		object = drv_acpi_object_buffer_new(bytes, count);
+		free(bytes);
+		return object;
+	}
+	if (parse_word(position, "Package")) {
+		if (!parse_count(position, &count) ||
+		    !parse_word(position, "{"))
+			return NULL;
+		object = drv_acpi_object_package_new(count);
+		if (object == NULL)
+			return NULL;
+		for (index = 0; index < count; index++) {
+			element = parse_element(position);
+			if (element == NULL ||
+			    (index + 1U < count && !parse_word(position, ","))) {
+				drv_acpi_object_release(element);
+				drv_acpi_object_release(object);
+				return NULL;
+			}
+			drv_acpi_object_package_set(object, index, element);
+		}
+		if (!parse_word(position, "}")) {
+			drv_acpi_object_release(object);
+			return NULL;
+		}
+		return object;
+	}
+	return NULL;
+}
+
+struct drv_acpi_object *
+acpimodel_parse_object(
+	const char *text)
+{
+	const char *position;
+	struct drv_acpi_object *object;
+
+	position = text;
+	object = parse_element(&position);
+	parse_spaces(&position);
+	if (object == NULL || *position != '\0') {
+		fake_fail(__FILE__, __LINE__, "cannot parse object text near "
+			  "\"%.40s\"", position);
+		drv_acpi_object_release(object);
+		return NULL;
+	}
+	return object;
+}
+
+void
+acpimodel_load_x9(void)
+{
+	struct drv_acpi_node *device;
+	struct drv_acpi_node *method;
+	struct drv_acpi_object *object;
+	char *text;
+	size_t length;
+	size_t total;
+	unsigned index;
+	unsigned part;
+
+	acpimodel_reset();
+	for (index = 0; index < sizeof(x9_objects) / sizeof(x9_objects[0]);
+	     index++) {
+		device = acpimodel_add_path(x9_objects[index].device,
+					    DRV_ACPI_TYPE_DEVICE);
+		if (device == NULL)
+			return;
+
+		/* The method nodes the manager has are listed with it. */
+		if (strcmp(x9_objects[index].name, "_ADR") == 0 &&
+		    strcmp(x9_objects[index].device,
+			   "\\_SB_.PC00.HDAS.IDA_.SNDW") == 0) {
+			for (part = 0; part < sizeof(x9_manager_methods) /
+			     sizeof(x9_manager_methods[0]); part++)
+				acpimodel_add_node(device,
+						   x9_manager_methods[part],
+						   DRV_ACPI_TYPE_METHOD);
+		}
+
+		/* Joins the fragments and parses the object. */
+		total = 0;
+		for (part = 0; x9_objects[index].text[part] != NULL; part++)
+			total += strlen(x9_objects[index].text[part]);
+		text = malloc(total + 1U);
+		if (text == NULL)
+			return;
+		length = 0;
+		for (part = 0; x9_objects[index].text[part] != NULL; part++) {
+			strcpy(text + length, x9_objects[index].text[part]);
+			length += strlen(x9_objects[index].text[part]);
+		}
+		object = acpimodel_parse_object(text);
+		free(text);
+		if (object == NULL)
+			return;
+		method = acpimodel_add_node(device, x9_objects[index].name,
+					    x9_objects[index].method ?
+					    DRV_ACPI_TYPE_METHOD :
+					    drv_acpi_object_type(object));
+		(void)method;
+		acpimodel_set_value(device, x9_objects[index].name, object);
+	}
 }

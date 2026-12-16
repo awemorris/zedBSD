@@ -48,6 +48,17 @@ acpimodel_set_value(
 	struct drv_acpi_object *value);
 
 /*
+ * Replaces the value of an object that was set before.  The model keeps the
+ * new object and releases the old one.  Returns ENOENT when the node has no
+ * such object.
+ */
+int
+acpimodel_replace_value(
+	struct drv_acpi_node *node,
+	const char *segment,
+	struct drv_acpi_object *value);
+
+/*
  * Adds a table the table lookup returns.  The bytes are borrowed.
  */
 void
@@ -61,5 +72,58 @@ acpimodel_add_table(
  */
 unsigned
 acpimodel_objects_live(void);
+
+/*
+ * Builds an object from the text form the platform firmware's own listings
+ * use: "Integer 0x10", "String \"text\"", "Buffer [2] 01 02", and "Package
+ * [2] { element, element }" with the elements in the same form.  Returns
+ * NULL, after recording a failure, when the text is malformed.
+ */
+struct drv_acpi_object *
+acpimodel_parse_object(
+	const char *text);
+
+/*
+ * Adds a node by its absolute path, creating the nodes on the way (as
+ * devices) that do not exist yet.  An existing node of the path is returned
+ * as it is.
+ */
+struct drv_acpi_node *
+acpimodel_add_path(
+	const char *path,
+	enum drv_acpi_type type);
+
+/*
+ * Removes a node, and with it everything below it, from the namespace, as a
+ * table unload would.  A lookup of its path then reports ENOENT.
+ */
+void
+acpimodel_remove_node(
+	struct drv_acpi_node *node);
+
+/*
+ * Fills the namespace with the objects of an X9 machine's audio controller
+ * (see acpimodel-x9.h): the controller device with its address and
+ * properties, the SoundWire manager under it with four links, the
+ * peripheral on link 0 and its functions.  The namespace is reset first.
+ */
+void
+acpimodel_load_x9(void);
+
+/*
+ * Runs the function once, with the argument, when the next walk has ended.
+ * A test uses it to change the namespace between a walk and the lookups
+ * that follow it.
+ */
+void
+acpimodel_after_walk(
+	void (*hook)(void *argument),
+	void *argument);
+
+/*
+ * The number of namespace walks made since the model was reset.
+ */
+unsigned
+acpimodel_walks(void);
 
 #endif

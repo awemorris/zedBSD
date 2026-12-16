@@ -95,6 +95,20 @@ struct ace_acpi_config {
 	unsigned paging_supported;
 	uint32_t source_ports;
 	uint32_t sink_ports;
+	/*
+	 * The sidecar amplifiers the peripheral's smart-amplifier function
+	 * lists, at most four.  Each has its type, the chip select mask it is
+	 * wired to and, when the firmware gives one, its calibration index
+	 * (cal_valid says so).  spk_id_valid says the firmware gave a speaker
+	 * identifier.
+	 */
+	unsigned sidecar_count;
+	uint32_t sidecar_type[4];
+	uint32_t sidecar_spi_mask[4];
+	unsigned sidecar_cal_valid[4];
+	unsigned sidecar_cal_index[4];
+	unsigned spk_id_valid;
+	unsigned spk_id;
 	/* fields: end */
 };
 
