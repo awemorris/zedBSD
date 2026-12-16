@@ -11,6 +11,7 @@
 
 #include <hal/hal.h>
 
+#include "atomic-guard.h"
 #include "defs.h"
 #include "smp.h"
 
@@ -63,13 +64,46 @@ static void runtime_bytes_copy(volatile uint8_t *destination, const volatile uin
 static bool runtime_bytes_equal(const volatile uint8_t *left, const volatile uint8_t *right, size_t size);
 #endif
 
+#if !defined(HAL_CPU_UP)
 /*
- * An i386 has XCHG but no CMPXCHG.  This guard serializes the uncommon
- * read-modify-write and 64-bit operations across CPUs.  IRQs are disabled
- * before acquisition so an interrupt cannot recursively wait on the guard
- * held by the interrupted context.
+ * The guard that serializes the atomic regions of every CPU.
+ *
+ * The i386 HAL emulates its atomic operations in regions, on every
+ * processor from the 386 up, and once a second CPU runs every region
+ * takes this word.  The word is zero when it is free and holds the
+ * token of the CPU in the region otherwise.  LOCK CMPXCHG tests the word
+ * and stores the token as one instruction, so the word always names its
+ * holder.  It is a 486 instruction; it runs only after i386_smp_started is
+ * set, which a 386 never reaches, as starting a second CPU needs a local
+ * APIC that no 386 machine has.
+ *
+ * IRQs are disabled before the guard is taken, so no interrupt enters a
+ * region of its own CPU.  An NMI, a machine check or a processor fault
+ * still can: such an entry finds its own token in the word and goes on
+ * without waiting, still excluded from every other CPU by the region it
+ * interrupted.  It is not atomic against that region itself.  The only
+ * entry that returns to the region, an NMI that is only noted, writes
+ * nothing such a region touches; every other one never returns and gives
+ * the guard up first (i386_atomic_guard_abandon()), so that the other
+ * CPUs do not wait for a CPU that has stopped.
+ *
+ * A region never enters another one, as the macros and the functions
+ * below touch only plain memory inside it.  So finding its own token
+ * always means one of those entries; a recursion of ordinary code, which
+ * <hal/atomic.h> forbids, is not caught here.
  */
 static volatile unsigned atomic_guard;
+
+static unsigned atomic_cpu_token(void);
+static unsigned atomic_guard_take(unsigned token);
+static unsigned atomic_guard_release(unsigned token);
+static uintptr_t atomic_guard_enter(uintptr_t cookie, unsigned token);
+static void atomic_guard_leave(unsigned token);
+
+#if defined(I386_ATOMIC_GUARD_TEST)
+unsigned i386_atomic_guard_test_token(void);
+#endif
+#endif
 
 /*
  * The cookie bits: interrupts were enabled on entry, and the region took
@@ -88,7 +122,9 @@ hal_atomic_enter(
 {
 	uintptr_t cookie;
 	uint32_t flags;
-	bool acquired;
+#if !defined(HAL_CPU_UP)
+	unsigned token;
+#endif
 
 	/*
 	 * Preserves the caller's interrupt state while acquiring the guard.
@@ -104,18 +140,15 @@ hal_atomic_enter(
 	if ((flags & EFLAGS_IF) != 0)
 		cookie = ATOMIC_COOKIE_IF;
 
+#if !defined(HAL_CPU_UP)
 	/* Nothing else can run while only this CPU does. */
 	if (!i386_smp_started)
 		return cookie;
 
-	/* Waits until this CPU owns the atomic-operation guard. */
-	for (;;) {
-		acquired = hal_atomic_uint_try_acquire(&atomic_guard);
-		if (acquired)
-			break;
-		hal_atomic_relax();
-	}
-	cookie |= ATOMIC_COOKIE_GUARD;
+	/* Waits until this CPU holds the guard, or finds that its own region already does. */
+	token = atomic_cpu_token();
+	cookie = atomic_guard_enter(cookie, token);
+#endif
 
 	/* Returns the saved interrupt-state cookie. */
 	return cookie;
@@ -128,28 +161,172 @@ void
 hal_atomic_leave(
 	uintptr_t cookie)
 {
-	unsigned previous;
+#if !defined(HAL_CPU_UP)
+	unsigned token;
 
-	/* Releases the guard the region took, and checks it was held. */
+	/* Releases the guard the region took, and checks this CPU held it. */
 	if ((cookie & ATOMIC_COOKIE_GUARD) != 0U) {
-		previous = 0U;
-		__asm__ volatile("xchgl %0, %1"
-		    : "+r"(previous), "+m"(atomic_guard)
-		    :
-		    : "memory");
-
-		/* Rejects a release by a CPU which did not own the guard. */
-		if (previous != 1U)
-			__builtin_trap();
+		token = atomic_cpu_token();
+		atomic_guard_leave(token);
 	} else {
 		/* Keeps the region's accesses before the end of the region. */
 		__asm__ volatile("" : : : "memory");
 	}
+#else
+	/* Keeps the region's accesses before the end of the region. */
+	__asm__ volatile("" : : : "memory");
+#endif
 
 	/* Restores interrupts only when they were enabled on entry. */
 	if ((cookie & ATOMIC_COOKIE_IF) != 0U)
 		__asm__ volatile("sti" : : : "memory");
 }
+
+#if !defined(HAL_CPU_UP)
+/*
+ * Gives up the atomic-operation guard when the calling CPU holds it.
+ *
+ * Called with interrupts disabled, only by a path that never returns to the
+ * code it interrupted.  It leaves a guard that another CPU holds, or that
+ * nobody holds, as it is.
+ */
+void
+i386_atomic_guard_abandon(
+	void)
+{
+	unsigned token;
+	unsigned found;
+
+	/* A 386 never runs the 486 instruction below: the guard is taken only after a second CPU starts. */
+	if (!i386_smp_started)
+		return;
+
+	/* Leaves the guard alone when another CPU holds it or it is free. */
+	token = atomic_cpu_token();
+	found = atomic_guard_release(token);
+	UNUSED_PARAMETER(found);
+}
+
+/*
+ * Reports the calling CPU's guard token: the base of the descriptor
+ * table it runs on, which is never zero.  i386_percpu_init() gives each
+ * CPU a table of its own before the CPU takes the guard: the boot CPU
+ * loads its table before i386_smp_started is set, and an application
+ * CPU loads its table first, except for the HAL_FATAL of an invalid
+ * entry, which runs on the start-up trampoline's table; the boot CPU
+ * starts one application CPU at a time, so that table also names one
+ * CPU.  SGDT reads no device register and cannot fault in ring 0.
+ */
+static unsigned
+atomic_cpu_token(
+	void)
+{
+#if defined(I386_ATOMIC_GUARD_TEST)
+	return i386_atomic_guard_test_token();
+#else
+	struct atomic_gdtr {
+		uint16_t limit;
+		uint32_t base;
+	} __attribute__((packed)) gdtr;
+
+	/* Reads the base of the descriptor table of this CPU. */
+	__asm__ volatile("sgdt %0" : "=m"(gdtr));
+	return gdtr.base;
+#endif
+}
+
+/*
+ * Takes the guard for a CPU.
+ *
+ * Returns 0 when this call took it, and 1 when this CPU already held it.
+ */
+static unsigned
+atomic_guard_take(
+	unsigned token)
+{
+	unsigned found;
+
+	for (;;) {
+		/* Stores this CPU's token where the word is free, as one instruction. */
+		found = 0U;
+		__asm__ volatile("lock cmpxchgl %2, %1"
+		    : "+a"(found), "+m"(atomic_guard)
+		    : "r"(token)
+		    : "memory", "cc");
+
+		/* Took the guard. */
+		if (found == 0U)
+			return 0U;
+
+		/* An NMI, machine check or fault inside this CPU's own region. */
+		if (found == token)
+			return 1U;
+
+		/* Waits with plain loads until the word looks free, then tries again. */
+		do {
+			hal_atomic_relax();
+		} while (atomic_guard != 0U);
+	}
+}
+
+/*
+ * Releases the guard for a CPU, only when the word holds its token.
+ *
+ * Returns the value the word held.
+ */
+static unsigned
+atomic_guard_release(
+	unsigned token)
+{
+	unsigned found;
+
+	/* Stores zero only where the word still holds this CPU's token. */
+	found = token;
+	__asm__ volatile("lock cmpxchgl %2, %1"
+	    : "+a"(found), "+m"(atomic_guard)
+	    : "r"(0U)
+	    : "memory", "cc");
+
+	/* Reports what the word held. */
+	return found;
+}
+
+/*
+ * Takes the guard for a region and tells the cookie whether the region owns it.
+ */
+static uintptr_t
+atomic_guard_enter(
+	uintptr_t cookie,
+	unsigned token)
+{
+	unsigned nested;
+
+	nested = atomic_guard_take(token);
+
+	/* The interrupted region of this CPU keeps the guard and releases it. */
+	if (nested != 0U)
+		return cookie;
+
+	/* Succeeded: the region releases the guard it took. */
+	return cookie | ATOMIC_COOKIE_GUARD;
+}
+
+/*
+ * Releases the guard the region took.
+ */
+static void
+atomic_guard_leave(
+	unsigned token)
+{
+	unsigned found;
+
+	found = atomic_guard_release(token);
+
+	/* Rejects a release by a CPU which did not hold the guard. */
+	if (found != token)
+		__builtin_trap();
+}
+#endif
 
 #if !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
 /*

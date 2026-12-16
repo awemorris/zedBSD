@@ -14,6 +14,7 @@
 #include "../fatal-guard.h"
 #include "apic-topology.h"
 #include "asm.h"
+#include "atomic-guard.h"
 #include "bsp.h"
 #include "int.h"
 #include "irq.h"
@@ -367,6 +368,9 @@ hal_cpu_park(
 	/* Disables interrupts before entering the permanent halt loop. */
 	(void)hal_irq_disable();
 
+	/* Gives up the atomic guard this CPU may hold, so that no other CPU waits for a CPU that stops. */
+	i386_atomic_guard_abandon();
+
 	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
 	i386_bsp_cons_abandon();
 
@@ -448,6 +452,9 @@ hal_cpu_panic_all(
 
 	/* Disables interrupts before entering the permanent halt loop. */
 	(void)hal_irq_disable();
+
+	/* Gives up the atomic guard this CPU may hold, so that no other CPU waits for a CPU that stops. */
+	i386_atomic_guard_abandon();
 
 	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
 	i386_bsp_cons_abandon();

@@ -161,7 +161,12 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   scheduler tick (an exception to the layering, present in test builds only).
   The i386 HAL has the same path (`i386/nmi.c`, with the same `nmi-policy.c`), minus
   the stop request, which i386 sends as an ordinary vector, and the test hook; its
-  report reads `i386: NMI cpu=... count=...`. The PC/AT board reads port B as above;
+  report reads `i386: NMI cpu=... count=...`.
+  On i386 and the PC-98, whose atomic operations run in regions that one guard word
+  serializes across CPUs, the word holds the token of the CPU in the region, so an NMI,
+  machine check or fault that enters a region of its own CPU goes on without waiting for
+  itself, and a path that stops the CPU for good gives the guard up first. The PC/AT
+  board reads port B as above;
   the PC-98 has no status to read, so there every NMI is fatal. The other
   architectures have no NMI that the kernel uses.
 - **Machine checks (x86_64 and i386)**: A machine check (vector 18) is, like the NMI,
