@@ -83,6 +83,9 @@ mutate unknown-number-as-tty \
 	(void)snprintf(buffer, size, "?");' \
 	'	/* No node has it. */
 	(void)snprintf(buffer, size, "tty");'
+mutate serial-not-named \
+	'			skip = skip || strcmp(entry->d_name, "console") == 0 || strcmp(entry->d_name, "tty") == 0;' \
+	'			skip = skip || strcmp(entry->d_name, "console") == 0 || strcmp(entry->d_name, "tty") == 0 || strncmp(entry->d_name, "ttyU", 4) == 0;'
 mutate failure-not-recorded \
 	'			fprintf(stderr, "ps: %s: unknown terminal\n", item);
 			terms->failed = 1;' \

@@ -67,6 +67,8 @@ static int fake_closedir(DIR *directory);
 #define DEVICE_TTY	0x00010020U
 #define DEVICE_PTS3	0x00020003U
 #define DEVICE_PTS4	0x00020004U
+#define DEVICE_TTYU0	0x001c0000U
+#define DEVICE_TTYU1	0x001c0001U
 #define DEVICE_NULL	0x00030001U
 
 /* One node of the fake /dev: its path, whether it is a character device, and its number. */
@@ -81,6 +83,8 @@ static const struct fake_node fake_nodes[] = {
 	{ "/dev/ttyv0", 1, DEVICE_TTYV0 },
 	{ "/dev/ttyv1", 1, DEVICE_TTYV1 },
 	{ "/dev/tty", 1, DEVICE_TTY },
+	{ "/dev/ttyU0", 1, DEVICE_TTYU0 },
+	{ "/dev/ttyU1", 1, DEVICE_TTYU1 },
 	{ "/dev/null", 1, DEVICE_NULL },
 	{ "/dev/data", 0, 0U },
 	{ "/dev/pts", 0, 0U },
@@ -90,7 +94,7 @@ static const struct fake_node fake_nodes[] = {
 
 /* The names /dev and /dev/pts list, ended by NULL. */
 static const char *const fake_dev_names[] = {
-	".", "..", "console", "ttyv0", "ttyv1", "tty", "null", "data", "pts", NULL
+	".", "..", "console", "ttyv0", "ttyv1", "ttyU0", "ttyU1", "tty", "null", "data", "pts", NULL
 };
 static const char *const fake_pts_names[] = {
 	".", "..", "3", "4", NULL
@@ -138,6 +142,23 @@ main(
 	check_number("-t ttyv0: pts/3", (uint64_t)selects(&request, DEVICE_PTS3), 0U);
 	check_number("-t ttyv0: no terminal", (uint64_t)selects(&request, 0U), 0U);
 	check_number("-t ttyv0: failed", (uint64_t)request.terms.failed, 0U);
+
+	/* A serial port is named by its node, with or without the "tty" and the /dev. */
+	reset(&request);
+	check_number("-t ttyU0: parsed", (uint64_t)parse(&request, "-t", "ttyU0"), 0U);
+	check_number("-t ttyU0: ttyU0", (uint64_t)selects(&request, DEVICE_TTYU0), 1U);
+	check_number("-t ttyU0: ttyU1", (uint64_t)selects(&request, DEVICE_TTYU1), 0U);
+	check_number("-t ttyU0: ttyv0", (uint64_t)selects(&request, DEVICE_TTYV0), 0U);
+	check_number("-t ttyU0: failed", (uint64_t)request.terms.failed, 0U);
+	reset(&request);
+	check_number("-t U1: parsed", (uint64_t)parse(&request, "-t", "U1"), 0U);
+	check_number("-t U1: ttyU1", (uint64_t)selects(&request, DEVICE_TTYU1), 1U);
+	check_number("-t U1: ttyU0", (uint64_t)selects(&request, DEVICE_TTYU0), 0U);
+	reset(&request);
+	check_number("-t /dev/ttyU1,ttyv1: parsed", (uint64_t)parse(&request, "-t", "/dev/ttyU1,ttyv1"), 0U);
+	check_number("-t /dev/ttyU1,ttyv1: ttyU1", (uint64_t)selects(&request, DEVICE_TTYU1), 1U);
+	check_number("-t /dev/ttyU1,ttyv1: ttyv1", (uint64_t)selects(&request, DEVICE_TTYV1), 1U);
+	check_number("-t /dev/ttyU1,ttyv1: ttyU0", (uint64_t)selects(&request, DEVICE_TTYU0), 0U);
 
 	/* 2: -t v0 is the same, the "tty" being left off. */
 	reset(&request);
@@ -220,6 +241,9 @@ main(
 	check_tty("tty column: ttyv0", DEVICE_TTYV0, "ttyv0");
 	check_tty("tty column: pts/3", DEVICE_PTS3, "pts/3");
 	check_tty("tty column: pts/4", DEVICE_PTS4, "pts/4");
+	check_tty("tty column: ttyU0", DEVICE_TTYU0, "ttyU0");
+	check_tty("tty column: ttyU1", DEVICE_TTYU1, "ttyU1");
+	check_tty("tty column: unknown serial number", 0x001c0007U, "?");
 	check_tty("tty column: unknown number", 0x00020009U, "?");
 	check_tty("tty column: the console's own number", DEVICE_CONSOLE, "?");
 	check_tty("tty column: /dev/tty", DEVICE_TTY, "?");

@@ -568,7 +568,7 @@ static int tty_backend_drain(struct tty *tty, struct file *file);
 static int tty_backend_flush_output(struct tty *tty, struct file *file);
 static int tty_backend_send_control(struct tty *tty, struct file *file, uint8_t byte);
 static void pty_input_byte(struct pty_pair *pair, uint8_t byte);
-static struct tty_port * tty_backend_port(struct tty *tty);
+static struct tty_port * tty_backend_port(const struct tty *tty);
 static ssize_t tty_output_port(struct tty *tty, struct tty_port *tp, struct file *file, const uint8_t *bytes, size_t size, int echo);
 static const struct tty_port_ops * tty_port_call_begin(struct tty_port *tp, void **port);
 static void tty_port_call_end(struct tty_port *tp);
@@ -6250,7 +6250,7 @@ tty_backend_pair(
 /* Finds the serial port a terminal is, or NULL for a terminal that is not one. */
 static struct tty_port *
 tty_backend_port(
-	struct tty *tty)
+	const struct tty *tty)
 {
 	struct tty_port *tp;
 	unsigned index;
@@ -6828,8 +6828,8 @@ tty_slave_pair(
 }
 
 /*
- * Reports the device number of a terminal, or zero when it is neither a
- * virtual terminal nor a pseudo terminal slave.
+ * Reports the device number of a terminal, or zero when it is none of a
+ * virtual terminal, a pseudo terminal slave and a serial port.
  *
  * The arrays are fixed and a terminal never moves, so the lookup takes no
  * lock and may run under a process's lock.
@@ -6839,6 +6839,7 @@ tty_device_number(
 	const struct tty *tty)
 {
 	const struct pty_pair *pair;
+	const struct tty_port *tp;
 	int console;
 
 	/* A virtual terminal is numbered by its place in the array. */
@@ -6850,6 +6851,11 @@ tty_device_number(
 	pair = tty_slave_pair(tty);
 	if (pair != NULL)
 		return TTY_PTS_DEVICE_BASE + (uint32_t)pair->index;
+
+	/* A serial port is numbered by the N of its /dev/ttyU<N>. */
+	tp = tty_backend_port(tty);
+	if (tp != NULL)
+		return (uint32_t)TTY_PORT_DEVICE_BASE + (uint32_t)tp->index;
 
 	/* No node of its own. */
 	return 0U;
