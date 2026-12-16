@@ -46,6 +46,7 @@
 #define KERN_KERN_POLL_H
 #define KERN_KERN_SIGNAL_H
 #define KERN_KERN_THREAD_H
+#define KERN_KERN_UACCESS_H
 #define KERN_KERN_WAITQ_H
 
 #ifndef O_CLOFORK
@@ -88,6 +89,7 @@ struct file_ops {
 	int (*open)(struct file *file);
 	ssize_t (*read)(struct file *file, void *buffer, size_t length);
 	ssize_t (*write)(struct file *file, const void *buffer, size_t length);
+	int (*ioctl)(struct file *file, unsigned long request, uintptr_t argument);
 	int (*poll)(struct file *file, short events, short *revents);
 	int (*close)(struct file *file);
 };
@@ -275,6 +277,16 @@ file_close(struct file *file)
 {
 	(void)file;
 	return 0;
+}
+
+/* The test never asks FIONREAD, so the copy to the user is not reached. */
+static inline int
+copyout(const void *source, uintptr_t destination, size_t size)
+{
+	(void)source;
+	(void)destination;
+	(void)size;
+	return EFAULT;
 }
 
 #ifndef FIFO_TEST_PIPE_SOURCE
