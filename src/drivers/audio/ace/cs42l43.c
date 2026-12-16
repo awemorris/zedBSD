@@ -17,6 +17,7 @@
 
 #include "ace-regs.h"
 #include "cs42l43-regs.h"
+#include "cs42l43-regs-in.h"
 #include "cs42l43.h"
 
 /* The most register writes one table holds. */
@@ -69,6 +70,14 @@ static int cs42l43_hp_stop(struct cs42l43 *codec, const struct ace_cancel *cance
 static int cs42l43_asp_start(struct cs42l43 *codec);
 static int cs42l43_asp_stop(struct cs42l43 *codec);
 static int cs42l43_asp_sources_write(struct cs42l43 *codec, unsigned silent, uint32_t left, uint32_t right);
+static int cs42l43_hs_bias_start(struct cs42l43 *codec, int type_detect);
+static int cs42l43_hs_bias_stop(struct cs42l43 *codec);
+static int cs42l43_jack_config(struct cs42l43 *codec);
+static int cs42l43_jack_clear(struct cs42l43 *codec);
+static int cs42l43_jack_present(struct cs42l43 *codec, int *present);
+static int cs42l43_jack_clock_hold(struct cs42l43 *codec);
+static void cs42l43_jack_clock_release(struct cs42l43 *codec);
+static int cs42l43_jack_type(struct cs42l43 *codec, enum cs42l43_jack *jack);
 static int cs42l43_patch_check(const struct ace_fw_image *patch, uint32_t *load_address);
 static int cs42l43_patch_load(struct cs42l43 *codec, const struct ace_fw_image *patch, const struct ace_cancel *cancel);
 static int cs42l43_soft_reset(struct cs42l43 *codec, const struct ace_cancel *cancel);
@@ -114,6 +123,7 @@ cs42l43_bind(
 	codec->asp_on = 0;
 	codec->speaker_left = CS42L43_VOLUME_LOWEST_CODE;
 	codec->speaker_right = CS42L43_VOLUME_LOWEST_CODE;
+	codec->hs_bias = 0;
 }
 
 /*
@@ -349,6 +359,10 @@ cs42l43_route_set(
 	/* The registers hold the selection from here. */
 	codec->out = out;
 
+	/* Which PDM input the built-in microphone is read from is worth a line. */
+	if (in == CS42L43_IN_INTERNAL_MIC)
+		kern_logf("cs42l43: internal mic on pdm %u\n", CS42L43_DMIC_PDM);
+
 	/* The speaker gets its levels first, and the serial port starts after them. */
 	if (out == CS42L43_OUT_SPEAKER || out == CS42L43_OUT_BOTH) {
 		error = cs42l43_asp_sources_write(codec, codec->muted != 0U || codec->user_muted != 0U,
@@ -548,35 +562,139 @@ cs42l43_volume_set(
 /*
  * Serves the interrupt of the codec.
  *
- * The function has no implementation yet and does nothing.
+ * Procedure referenced: Linux 7.1 drivers/mfd/cs42l43.c (the interrupt
+ * controller that reads the 16 status registers from CS42L43_DECIM_INT) and
+ * Linux 7.1 drivers/mfd/cs42l43-sdw.c (cs42l43_sdw_interrupt).
  */
 int
 cs42l43_alert_service(
 	struct cs42l43 *codec,
 	struct cs42l43_events *events)
 {
-	(void)codec;
-	(void)events;
+	uint32_t status[CS42L43_INT_COUNT];
+	uint32_t word;
+	uint8_t general;
+	unsigned index;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* Refuses a missing argument or a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL || events == NULL)
+		return EINVAL;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A codec that is not usable has nothing to serve. */
+	if (codec->state != CS42L43_READY) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return EIO;
+	}
+
+	/* Reading a status register clears it, so each is read once. */
+	for (index = 0; index < CS42L43_INT_COUNT; index++) {
+		error = sdw_bus_read32(codec->bus, codec->dev_num,
+				       CS42L43_REG_INT_FIRST + index * CS42L43_INT_STRIDE, &status[index]);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
+	}
+
+	/* The general status bit is a register of one byte and clears when it is written back. */
+	error = sdw_bus_read8(codec->bus, codec->dev_num, CS42L43_REG_GEN_INT_STAT_1, &general);
+	if (error == 0)
+		error = sdw_bus_write8(codec->bus, codec->dev_num, CS42L43_REG_GEN_INT_STAT_1, CS42L43_GEN_INT_BIT);
+
+	mutex_unlock(&codec->codec_mutex);
+
+	/* Reports why the status could not be acknowledged. */
+	if (error != 0)
+		return error;
+
+	/* The events are the headset bits of the one register that holds them. */
+	word = status[CS42L43_INT_MSM_INDEX];
+	events->tip_plug = 0;
+	events->tip_unplug = 0;
+	events->detect_done = 0;
+	if ((word & CS42L43_MSM_TIP_PLUG) != 0U)
+		events->tip_plug = 1;
+	if ((word & CS42L43_MSM_TIP_UNPLUG) != 0U)
+		events->tip_unplug = 1;
+	if ((word & CS42L43_MSM_HSDET_DONE) != 0U)
+		events->detect_done = 1;
+
+	/* Succeeded: the events are described. */
+	return 0;
 }
 
 /*
  * Reads what is plugged into the jack.
- *
- * The function has no implementation yet and does nothing.
  */
 int
 cs42l43_jack_state(
 	struct cs42l43 *codec,
 	enum cs42l43_jack *jack)
 {
-	(void)codec;
-	(void)jack;
+	enum cs42l43_jack found;
+	int present;
+	int error;
 
-	/* Reports that the operation is not available. */
-	return ENOSYS;
+	/* Refuses a missing argument or a codec that is not bound. */
+	if (codec == NULL || codec->bus == NULL || jack == NULL)
+		return EINVAL;
+
+	mutex_lock(&codec->codec_mutex);
+
+	/* A codec that is not usable has no jack to read. */
+	if (codec->state != CS42L43_READY) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return EIO;
+	}
+
+	/* The tip contact says whether anything is plugged in. */
+	error = cs42l43_jack_present(codec, &present);
+	if (error != 0) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return error;
+	}
+
+	/* An empty jack is put back to rest. */
+	if (present == 0) {
+		error = cs42l43_jack_clear(codec);
+		mutex_unlock(&codec->codec_mutex);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: nothing is plugged in. */
+		*jack = CS42L43_PLUG_NONE;
+
+		return 0;
+	}
+
+	/* The type detect runs with the clock held. */
+	error = cs42l43_jack_clock_hold(codec);
+	if (error != 0) {
+		mutex_unlock(&codec->codec_mutex);
+
+		return error;
+	}
+
+	found = CS42L43_PLUG_NONE;
+	error = cs42l43_jack_type(codec, &found);
+	cs42l43_jack_clock_release(codec);
+	mutex_unlock(&codec->codec_mutex);
+
+	/* Reports why the type could not be detected. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the plug is known. */
+	*jack = found;
+
+	return 0;
 }
 
 /*
@@ -638,6 +756,12 @@ cs42l43_power_off(
 				kern_logf("cs42l43: serial port stop failed: %d\n", error);
 		}
 
+		if (codec->hs_bias != 0U) {
+			error = cs42l43_hs_bias_stop(codec);
+			if (error != 0)
+				kern_logf("cs42l43: headset bias stop failed: %d\n", error);
+		}
+
 		if (codec->pll_refs != 0U || codec->jack_pll != 0U) {
 			error = cs42l43_pll_stop(codec);
 			if (error != 0)
@@ -648,6 +772,7 @@ cs42l43_power_off(
 	/* Nothing holds the clock any more. */
 	codec->hp_on = 0;
 	codec->asp_on = 0;
+	codec->hs_bias = 0;
 	codec->out = CS42L43_OUT_NONE;
 	codec->pll_refs = 0;
 	codec->jack_pll = 0;
@@ -898,6 +1023,7 @@ cs42l43_forget_references(
 	codec->jack_pll = 0;
 	codec->hp_on = 0;
 	codec->asp_on = 0;
+	codec->hs_bias = 0;
 	codec->out = CS42L43_OUT_NONE;
 }
 
@@ -1661,6 +1787,362 @@ cs42l43_boot_request(
 }
 
 /*
+ * Starts the headset microphone's bias and waits for it to ramp up.  The
+ * bias of a type detect leaves the automatic sense and clamp off.  The bias
+ * counts as on from the first write, so a failure part-way still gets it
+ * stopped.  The caller holds codec_mutex.
+ *
+ * Procedure referenced: Linux 7.1 sound/soc/codecs/cs42l43-jack.c
+ * (cs42l43_start_hs_bias).
+ */
+static int
+cs42l43_hs_bias_start(
+	struct cs42l43 *codec,
+	int type_detect)
+{
+	int error;
+
+	codec->hs_bias = 1;
+
+	/* The clamp on the bias pin is released. */
+	error = cs42l43_update(codec, CS42L43_REG_HS2, CS42L43_HS2_CLAMP_DISABLE, CS42L43_HS2_CLAMP_DISABLE);
+	if (error != 0)
+		return error;
+
+	/* A bias that stays on is watched by the sense and clamp control. */
+	if (type_detect == 0) {
+		error = cs42l43_update(codec, CS42L43_REG_AUTOCONTROL, CS42L43_AUTO_SENSE_EN | CS42L43_AUTO_CLAMP_EN,
+				       CS42L43_AUTO_SENSE_EN | CS42L43_AUTO_CLAMP_EN);
+		if (error != 0)
+			return error;
+	}
+
+	/* The bias comes on and ramps up. */
+	error = cs42l43_update(codec, CS42L43_REG_MIC_DETECT_CTRL1, CS42L43_MIC_BIAS_MASK, CS42L43_MIC_BIAS_ON);
+	if (error != 0)
+		return error;
+
+	error = ace_io_sleep_cancel(codec->bus->io, NULL, CS42L43_JACK_BIAS_RAMP_MS);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bias runs. */
+	return 0;
+}
+
+/*
+ * Stops the headset microphone's bias.  Every step is tried and the first
+ * failure is reported.  The caller holds codec_mutex.
+ *
+ * Procedure referenced: Linux 7.1 sound/soc/codecs/cs42l43-jack.c
+ * (cs42l43_stop_hs_bias).
+ */
+static int
+cs42l43_hs_bias_stop(
+	struct cs42l43 *codec)
+{
+	int first;
+	int error;
+
+	/* The bias goes off, the clamp comes back and the automatic control rests. */
+	first = cs42l43_update(codec, CS42L43_REG_MIC_DETECT_CTRL1, CS42L43_MIC_BIAS_MASK, CS42L43_MIC_BIAS_OFF);
+
+	error = cs42l43_update(codec, CS42L43_REG_HS2, CS42L43_HS2_CLAMP_DISABLE, 0);
+	if (first == 0)
+		first = error;
+
+	error = cs42l43_update(codec, CS42L43_REG_AUTOCONTROL, CS42L43_AUTO_SENSE_EN | CS42L43_AUTO_CLAMP_EN, 0);
+	if (first == 0)
+		first = error;
+
+	/* The bias is off from now, whatever the writes report. */
+	codec->hs_bias = 0;
+
+	/* Reports the first write that failed, or success. */
+	return first;
+}
+
+/*
+ * Sets up the jack detection: the detect timing and the automatic control,
+ * which are fields of registers that hold more, then the plain writes of the
+ * table.  The caller holds codec_mutex.
+ *
+ * Procedure referenced: Linux 7.1 sound/soc/codecs/cs42l43-jack.c
+ * (cs42l43_set_jack).
+ */
+static int
+cs42l43_jack_config(
+	struct cs42l43 *codec)
+{
+	struct sdw_seq_step steps[CS42L43_SEQ_MAX];
+	unsigned count;
+	int error;
+
+	/* The bias ramp, the detect mode and the detect time. */
+	error = cs42l43_update(codec, CS42L43_REG_HS2,
+			       CS42L43_HS2_RAMP_MASK | CS42L43_HS2_MODE_MASK | CS42L43_HS2_TIME_MASK,
+			       CS42L43_HS2_RAMP_170MS | CS42L43_HS2_MODE_IDLE | CS42L43_HS2_TIME_50MS);
+	if (error != 0)
+		return error;
+
+	/* The tip pin's detect mode, the button mute and the sense trip. */
+	error = cs42l43_update(codec, CS42L43_REG_AUTOCONTROL,
+			       CS42L43_AUTO_JACKDET_MASK | CS42L43_AUTO_ADCMUTE_DISABLE | CS42L43_AUTO_TRIP_MASK,
+			       CS42L43_AUTO_JACKDET_PULLUP | CS42L43_AUTO_ADCMUTE_DISABLE);
+	if (error != 0)
+		return error;
+
+	/* The codec's interrupt is let through to the bus. */
+	error = sdw_bus_write8(codec->bus, codec->dev_num, CS42L43_REG_GEN_INT_MASK_1, CS42L43_GEN_INT_BIT);
+	if (error != 0)
+		return error;
+
+	/* The plain writes come as one table. */
+	count = 0;
+	error = cs42l43_seq_jack_init(steps, CS42L43_SEQ_MAX, &count);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write_seq(codec->bus, codec->dev_num, steps, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the jack detection is set up. */
+	return 0;
+}
+
+/*
+ * Puts the jack's pins back to rest after a plug left: the bias off and the
+ * stereo microphone pins, the converter's wide swing and the detect mode as
+ * they are with nothing plugged in.  Every step is tried and the first
+ * failure is reported.  The caller holds codec_mutex.
+ *
+ * Procedure referenced: Linux 7.1 sound/soc/codecs/cs42l43-jack.c
+ * (cs42l43_clear_jack).
+ */
+static int
+cs42l43_jack_clear(
+	struct cs42l43 *codec)
+{
+	int first;
+	int error;
+
+	first = cs42l43_hs_bias_stop(codec);
+
+	error = cs42l43_update(codec, CS42L43_REG_ADC_B_CTRL1, CS42L43_ADC_WIDESWING, 0);
+	if (first == 0)
+		first = error;
+
+	error = cs42l43_update(codec, CS42L43_REG_ADC_B_CTRL2, CS42L43_ADC_WIDESWING, 0);
+	if (first == 0)
+		first = error;
+
+	error = cs42l43_update(codec, CS42L43_REG_STEREO_MIC_CTRL, CS42L43_STEREO_CONFIG_MASK, 0);
+	if (first == 0)
+		first = error;
+
+	error = cs42l43_update(codec, CS42L43_REG_STEREO_MIC_CLAMP, CS42L43_SMIC_CLAMP_FRC, CS42L43_SMIC_CLAMP_FRC);
+	if (first == 0)
+		first = error;
+
+	error = cs42l43_update(codec, CS42L43_REG_HS2, CS42L43_HS2_MODE_MASK | CS42L43_HS2_MANUAL_MASK,
+			       CS42L43_HS2_MODE_IDLE);
+	if (first == 0)
+		first = error;
+
+	/* Reports the first write that failed, or success. */
+	return first;
+}
+
+/*
+ * Reads whether the tip contact says a plug is in: both of its debounced
+ * bits are set.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_jack_present(
+	struct cs42l43 *codec,
+	int *present)
+{
+	uint32_t word;
+	int error;
+
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_TIP_RING_STATUS, &word);
+	if (error != 0)
+		return error;
+
+	/* Both the plug and the unplug bit of the tip are set while it is plugged. */
+	*present = 0;
+	if (((word >> CS42L43_TIP_STATUS_SHIFT) & CS42L43_TIP_STATUS_MASK) == CS42L43_TIP_PRESENT)
+		*present = 1;
+
+	/* Succeeded: the tip is read. */
+	return 0;
+}
+
+/*
+ * Takes the clock reference of the jack detection.  The caller holds
+ * codec_mutex.
+ */
+static int
+cs42l43_jack_clock_hold(
+	struct cs42l43 *codec)
+{
+	int error;
+
+	/* A reference already held is enough. */
+	if (codec->jack_pll != 0U)
+		return 0;
+
+	/* The first holder starts the clock. */
+	if (codec->pll_refs == 0U) {
+		error = cs42l43_pll_start(codec, NULL);
+		if (error != 0)
+			return cs42l43_clock_error(error);
+	}
+
+	/* The count rises only once the clock is running. */
+	codec->pll_refs++;
+	codec->jack_pll = 1;
+
+	/* Succeeded: the clock runs. */
+	return 0;
+}
+
+/*
+ * Drops the clock reference of the jack detection, stopping the clock at the
+ * last one.  The caller holds codec_mutex.
+ */
+static void
+cs42l43_jack_clock_release(
+	struct cs42l43 *codec)
+{
+	int error;
+
+	/* Nothing is held. */
+	if (codec->jack_pll == 0U)
+		return;
+
+	/* The count falls whatever the registers say. */
+	codec->jack_pll = 0;
+	if (codec->pll_refs != 0U)
+		codec->pll_refs--;
+
+	/* The last holder stops the clock, as far as the codec answers. */
+	if (codec->pll_refs == 0U) {
+		error = cs42l43_pll_stop(codec);
+		if (error != 0)
+			kern_logf("cs42l43: clock stop failed: %d\n", error);
+	}
+}
+
+/*
+ * Detects what is plugged in: runs the codec's headset type detect and, for
+ * a plug with a microphone, leaves the bias on.  The clock must run and the
+ * caller holds codec_mutex.
+ *
+ * Procedure referenced: Linux 7.1 sound/soc/codecs/cs42l43-jack.c
+ * (cs42l43_run_type_detect; the load detect and the buttons are not done).
+ */
+static int
+cs42l43_jack_type(
+	struct cs42l43 *codec,
+	enum cs42l43_jack *jack)
+{
+	uint32_t word;
+	uint32_t type;
+	int present;
+	int detect_error;
+	int first;
+	int error;
+
+	/* Reading the status clears a detect report left from before. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_MSM_INT, &word);
+	if (error != 0)
+		return error;
+
+	/* The detect runs on a bias without the automatic clamp, in its own mode. */
+	detect_error = cs42l43_update(codec, CS42L43_REG_STEREO_MIC_CLAMP, CS42L43_SMIC_CLAMP_FRC_VAL,
+				      CS42L43_SMIC_CLAMP_FRC_VAL);
+	if (detect_error == 0)
+		detect_error = cs42l43_hs_bias_start(codec, 1);
+
+	if (detect_error == 0)
+		detect_error = cs42l43_update(codec, CS42L43_REG_HS2, CS42L43_HS2_MODE_MASK, CS42L43_HS2_MODE_DETECT);
+
+	/* Waits for the detect to report its end. */
+	if (detect_error == 0)
+		detect_error = cs42l43_poll(codec, CS42L43_REG_MSM_INT_SHADOW, CS42L43_MSM_HSDET_DONE,
+					    CS42L43_MSM_HSDET_DONE, CS42L43_JACK_POLL_MS,
+					    CS42L43_JACK_DETECT_TIMEOUT_MS, NULL);
+
+	/* The mode, the bias and the pins are put back whether or not the detect finished. */
+	first = cs42l43_update(codec, CS42L43_REG_HS2, CS42L43_HS2_MODE_MASK, CS42L43_HS2_MODE_IDLE);
+
+	error = cs42l43_hs_bias_stop(codec);
+	if (first == 0)
+		first = error;
+
+	error = cs42l43_update(codec, CS42L43_REG_STEREO_MIC_CLAMP, CS42L43_SMIC_CLAMP_FRC_VAL, 0);
+	if (first == 0)
+		first = error;
+
+	if (detect_error != 0)
+		return detect_error;
+
+	if (first != 0)
+		return first;
+
+	/* The type is read from the status. */
+	error = sdw_bus_read32(codec->bus, codec->dev_num, CS42L43_REG_HS_STAT, &word);
+	if (error != 0)
+		return error;
+
+	type = word & CS42L43_HS_STAT_TYPE_MASK;
+
+	/* A plug that left while it was detected is no plug. */
+	error = cs42l43_jack_present(codec, &present);
+	if (error != 0)
+		return error;
+
+	if (present == 0) {
+		error = cs42l43_jack_clear(codec);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: nothing is plugged in any more. */
+		*jack = CS42L43_PLUG_NONE;
+
+		return 0;
+	}
+
+	/* A headset in either wiring has a microphone, whose bias stays on. */
+	if (type == CS42L43_HS_TYPE_CTIA || type == CS42L43_HS_TYPE_OMTP || type == CS42L43_HS_TYPE_HEADSET) {
+		error = cs42l43_hs_bias_start(codec, 0);
+		if (error != 0)
+			return error;
+
+		*jack = CS42L43_PLUG_HEADSET;
+		kern_logf("cs42l43: jack headset type %u\n", type);
+
+		return 0;
+	}
+
+	/* A plug of three poles is a headphone, and an open circuit is no plug. */
+	if (type == CS42L43_HS_TYPE_3POLE) {
+		*jack = CS42L43_PLUG_HEADPHONE;
+		kern_logf("cs42l43: jack headphone type %u\n", type);
+
+		return 0;
+	}
+
+	*jack = CS42L43_PLUG_NONE;
+	kern_logf("cs42l43: jack none type %u\n", type);
+
+	/* Succeeded: the plug is known. */
+	return 0;
+}
+
+/*
  * Writes the register patch that follows a reset.  The caller holds
  * codec_mutex.
  */
@@ -1731,6 +2213,11 @@ cs42l43_boot_run(
 		/* A finished processor takes the register patch and the boot is over. */
 		if (step.action == CS42L43_BOOT_ACTION_DONE) {
 			error = cs42l43_register_patch(codec);
+			if (error != 0)
+				return error;
+
+			/* The jack detection is set up and its interrupts are let through. */
+			error = cs42l43_jack_config(codec);
 			if (error != 0)
 				return error;
 
