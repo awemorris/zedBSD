@@ -755,6 +755,24 @@ test_typeof_parameter_operand(void)
 	/* A parameter adjusted to a pointer to a type that is no longer variably modified still evaluates the operand (1 * 10 + 2). */
 	check_run(PARAM_PRELUDE "int f(int n, typeof(*(g(), (int (*)[n])0)) a) { n = 9; return c * 10 + (int)(sizeof a / sizeof a[0]); }\nint main(void) { int x[3]; return f(3, x); }\n", 12);
 
+	/* A parameter with no name evaluates the size of the array it was declared as (4). */
+	check_run("int f(int n, int [n++]) { return n; }\nint main(void) { return f(3, 0); }\n", 4);
+
+	/* The operand of the typeof comes before the size of the declared array (1, 2). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((r(1), (int (*)[n])0)) a[r(2)]) { return lg; }\nint main(void) { return f(3, 0); }\n", 12);
+
+	/* The same with no name (1, 2). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((r(1), (int (*)[n])0)) [r(2)]) { return lg; }\nint main(void) { return f(3, 0); }\n", 12);
+
+	/* The operand, the declared array's size, then the size of the adjusted type (1, 2, 3). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((r(1), (int (*)[n])0)) a[r(2)][r(3)]) { return lg; }\nint main(void) { return f(3, 0); }\n", 123);
+
+	/* A typeof of a type name has a size of its own, evaluated once (4). */
+	check_run("int f(int n, typeof(int[n++]) a) { return n; }\nint main(void) { return f(3, 0); }\n", 4);
+
+	/* A typeof of an expression has the size its operand made: the sizes are not taken again (1 * 10 + 4). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof(*(g(), (int (*)[n++])0)) a) { return c * 10 + n; }\nint main(void) { return f(3, 0); }\n", 14);
+
 	/* An atomic type specifier in a block passes the operand on as well (1 * 100 + 4 * 10 + 3). */
 	check_run(PARAM_PRELUDE "int main(void) { int n = 3; _Atomic(typeof((g(), (int (*)[n++])0))) w = 0; return c * 100 + n * 10 + (int)(sizeof *w / 4); }\n", 143);
 }
