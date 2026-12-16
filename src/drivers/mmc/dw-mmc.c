@@ -1195,6 +1195,8 @@ prepare_dma_memory(
 		release_dma_memory(unit);
 		return error;
 	}
+
+	/* Records that the ring is held, so a failure after this gives it back. */
 	unit->ring_ready = 1;
 
 	/* Takes the bounce buffer, which the data is copied through. */
@@ -1206,6 +1208,8 @@ prepare_dma_memory(
 		release_dma_memory(unit);
 		return error;
 	}
+
+	/* Records that the bounce buffer is held, so a failure after this gives it back. */
 	unit->bounce_ready = 1;
 
 	/* Refuses a ring that ends above the addresses a descriptor holds. */
@@ -1239,11 +1243,13 @@ release_dma_memory(
 {
 	int error;
 
-	/* Gives back the bounce buffer, then the ring. */
+	/* Gives back the bounce buffer, which was taken last. */
 	if (unit->bounce_ready) {
 		drv_dma_free_coherent(unit->dma, &unit->bounce);
 		unit->bounce_ready = 0;
 	}
+
+	/* Gives back the ring. */
 	if (unit->ring_ready) {
 		drv_dma_free_coherent(unit->dma, &unit->ring);
 		unit->ring_ready = 0;
