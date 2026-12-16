@@ -33,16 +33,11 @@
  * kernel uses, so that the firmware's leftover bits on the boot CPU (for
  * example OSXSAVE, FSGSBASE, SMEP) never differ from an application CPU.
  * OSXSAVE is set when osxsave is nonzero and never taken from current.
- * MCE is set when mce is nonzero (the CPU reports the machine-check
- * exception, CPUID.1:EDX bit 7) and never taken from current either: a
- * firmware's MCE bit is not trusted, and setting a bit the CPU lacks is a
- * #GP.
  */
 uint64_t
 amd64_cr4_compose(
 	uint64_t current,
-	int osxsave,
-	int mce)
+	int osxsave)
 {
 	uint64_t cr4;
 
@@ -53,14 +48,30 @@ amd64_cr4_compose(
 	if (osxsave != 0)
 		cr4 |= AMD64_CR4_OSXSAVE;
 
-	/*
-	 * Adds MCE only for a CPU that has it: with CR4.MCE clear an
-	 * uncorrectable machine check shuts the CPU down and the machine
-	 * resets without leaving anything behind.
-	 */
-	if (mce != 0)
-		cr4 |= AMD64_CR4_MCE;
-
 	/* Reports the CR4 value to run with. */
 	return cr4;
+}
+
+/*
+ * Returns the CR4 value with the machine-check exception enabled.
+ *
+ * This is a second step, after amd64_cr4_compose(): CR4.MCE is added once
+ * the interrupt table, which holds the machine-check gate and its stack, is
+ * loaded, so that no CPU takes a machine check through a table that is not
+ * the kernel's.  The compose step never lets the firmware's MCE bit through,
+ * so every CPU ends with the same CR4.  Setting a bit the CPU lacks is a #GP,
+ * hence mce.  With CR4.MCE clear an uncorrectable machine check shuts the CPU
+ * down and the machine resets without leaving anything behind.
+ */
+uint64_t
+amd64_cr4_with_mce(
+	uint64_t current,
+	int mce)
+{
+	/* Leaves CR4 alone for a CPU without the exception. */
+	if (mce == 0)
+		return current;
+
+	/* Adds the bit and nothing else. */
+	return current | AMD64_CR4_MCE;
 }

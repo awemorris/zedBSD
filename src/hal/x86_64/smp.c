@@ -283,6 +283,9 @@ amd64_ap_entry(
 	amd64_int_load();
 	amd64_syscall_init();
 
+	/* Turns machine checks on now that their gate and stack are loaded. */
+	amd64_cpu_enable_mce();
+
 	/* Validates and enables this secondary CPU's local APIC. */
 	error = amd64_lapic_init_secondary(cpu->apic_id, &startup_error);
 	if (error != HAL_OK) {

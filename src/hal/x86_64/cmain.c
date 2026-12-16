@@ -82,6 +82,9 @@ prekern_amd64_cmain(
 	prekern_amd64_int_init();
 	amd64_syscall_init();
 
+	/* Turns machine checks on now that their gate and stack are loaded. */
+	amd64_cpu_enable_mce();
+
 	hal_puts("A64 IDT READY\n");
 
 	/* Records what the firmware left of the machine-check registers. */

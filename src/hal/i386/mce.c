@@ -128,6 +128,7 @@ i386_mce_report_boot(void)
 	uint32_t banks;
 	uint32_t bank;
 	uint32_t ctl_mask;
+	uint32_t val_mask;
 	uint32_t edx;
 
 	/* A CPU without the architecture has nothing to read. */
@@ -145,22 +146,31 @@ i386_mce_report_boot(void)
 	if ((mcg_cap & X86_MCG_CAP_CTL_P) != 0U)
 		mcg_ctl = read_msr(X86_MSR_MCG_CTL);
 
-	/* Marks the banks whose error reporting the firmware enabled. */
+	/*
+	 * Marks the banks whose error reporting the firmware enabled, and the
+	 * banks that still hold an error from before this boot (a warm reset
+	 * keeps the status registers), which a later machine check report would
+	 * show beside its own.
+	 */
 	ctl_mask = 0;
+	val_mask = 0;
 	for (bank = 0; bank < banks; bank++) {
 		if (read_msr(x86_mce_bank_msr(bank, X86_MCE_BANK_CTL)) != 0U)
 			ctl_mask |= 1U << bank;
+		if (x86_mce_status_valid(read_msr(x86_mce_bank_msr(bank, X86_MCE_BANK_STATUS))))
+			val_mask |= 1U << bank;
 	}
 
 	/* Leaves the record in the boot log. */
-	hal_printf("i386 MCE mce=%d mca=1 banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X\n",
+	hal_printf("i386 MCE mce=%d mca=1 banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X val_mask=%08X\n",
 	    x86_mce_cpuid_has_mce(edx),
 	    banks,
 	    (uint32_t)(mcg_cap >> 32),
 	    (uint32_t)mcg_cap,
 	    (uint32_t)(mcg_ctl >> 32),
 	    (uint32_t)mcg_ctl,
-	    ctl_mask);
+	    ctl_mask,
+	    val_mask);
 }
 
 /*

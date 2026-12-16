@@ -152,27 +152,35 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
 - **Machine checks (x86_64 and i386)**: A machine check (vector 18) is, like the NMI,
   a report about the machine and not an exception of the code it interrupted, so a
   process never receives a signal for it and no fault callback of the kernel sees it.
-  It is enabled by CR4.MCE, which the HAL sets on every CPU when CPUID reports the
-  feature (CPUID.1:EDX bit 7; on i386 the machine-check architecture, bit 14, is needed
-  too, so that a Pentium or a K6, whose one bus-check pin boards often wire wrongly, runs
-  as it always has; the amd64 allow-list of CR4 bits includes it only on
-  that condition, and a firmware's own setting is not trusted). With the bit clear
-  an uncorrectable machine check shuts the CPU down and the machine resets without
-  leaving anything on the screen or in the log. On x86_64 the machine check has
-  its own path (`mce.c`, with the decisions in `src/hal/x86/mce-policy.c`) on a
-  per-CPU stack, IST3, since it can arrive right after `SYSCALL` while the stack
-  pointer is still the user's; the i386 HAL runs the same code on the kernel stack,
-  as it has no such window. The path prints the faulting `cs:rip`, `MCG_STATUS`, and
-  every bank whose `MCi_STATUS` has VAL set (with `MCi_ADDR` and `MCi_MISC` when the
-  status says they hold something), and then stops through the HAL's fatal path, so the stop is handed to
-  `kernel_fatal_handler()` and follows `panic.action` (by default a reboot after the
-  countdown), on the screen and in the log like any other fatal stop. It always
-  stops, and never tries to continue: the registers are not cleared, so the record
-  survives a warm reset for the next boot or the firmware. The boot log carries one
-  line (`A64 MCE ...` or `i386 MCE ...`) with the number of banks and which banks the
-  firmware enabled (`ctl_mask`), read only. Writing `MCG_CTL` and `MCi_CTL`, and
-  reporting corrected errors, are not done. The other architectures have no machine
-  check that the kernel uses.
+  It is enabled by CR4.MCE. With the bit clear an uncorrectable machine check shuts the
+  CPU down and the machine resets without leaving anything on the screen or in the log.
+  On x86_64 every CPU adds the bit (`amd64_cpu_enable_mce()`) when CPUID reports the
+  exception (CPUID.1:EDX bit 7), right after its interrupt table, which holds the
+  machine-check gate and its stack, is loaded; the first CR4 step, the allow-list,
+  never lets a firmware's own setting through, so every CPU ends with the same CR4.
+  On i386 the machine-check architecture (bit 14) is needed as well, so that a Pentium
+  or a K6, whose one bus-check pin boards often wire wrongly, runs as it always has.
+  On x86_64 the machine check has its own path (`mce.c`, with the decisions in
+  `src/hal/x86/mce-policy.c`) on a per-CPU stack, IST3, since it can arrive right
+  after `SYSCALL` while the stack pointer is still the user's; the i386 HAL runs the
+  same code on the kernel stack, as it has no such window. The path prints the
+  faulting `cs:rip`, `MCG_STATUS`, and every bank whose `MCi_STATUS` has VAL set (with
+  `MCi_ADDR` and `MCi_MISC` when the status says they hold something), and then stops
+  through the HAL's fatal path, so the stop is handed to `kernel_fatal_handler()` and
+  follows `panic.action` (by default a reboot after the countdown), on the screen and
+  in the log like any other fatal stop. When a machine check is broadcast to every CPU
+  on x86_64, a CPU that finds no error in its own banks waits a bounded time before
+  it stops, so that a CPU that holds the error can take the stop and print it first;
+  the console output of the CPUs is serialized. On i386 the lines of the CPUs of an
+  SMP machine can be mixed, since the console output is not serialized there. It
+  always stops, and never tries to continue. The bank registers are not cleared, so
+  the record survives a warm reset; a status left from before the reset is shown
+  beside a new one in a later report, and the boot log tells which banks hold one:
+  its one line (`A64 MCE ...` or `i386 MCE ...`) has the number of banks, which
+  banks the firmware enabled (`ctl_mask`) and which hold an error already
+  (`val_mask`); on x86_64 it also has the CR4 the CPU runs with. This is read only.
+  Writing `MCG_CTL` and `MCi_CTL`, and reporting corrected errors, are not done.
+  The other architectures have no machine check that the kernel uses.
 
 ### 2.4 Virtual Memory and Address Spaces (`hal_space_*`)
 

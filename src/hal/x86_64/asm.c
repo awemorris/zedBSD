@@ -415,6 +415,27 @@ amd64_cpu_report_cr4(
 }
 
 /*
+ * Makes a machine check an exception on the current CPU, when the CPU has it.
+ *
+ * Called on every CPU right after its interrupt table (the machine-check
+ * gate and its stack) is loaded, never before.  Adds CR4.MCE to the CR4 that
+ * amd64_cpu_init() set, so the final CR4 is the same on every CPU.
+ */
+void
+amd64_cpu_enable_mce(
+	void)
+{
+	uint64_t cr4;
+
+	/* Reads the CR4 the CPU runs with. */
+	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
+
+	/* Adds the machine-check bit for a CPU whose CPUID reports the exception. */
+	cr4 = amd64_cr4_with_mce(cr4, amd64_mce_available());
+	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
+}
+
+/*
  * Enables the amd64 floating-point, SSE and extended-state execution
  * environment.
  *
@@ -434,7 +455,6 @@ amd64_cpu_init(
 	int boot_cpu;
 	int selected;
 	int use_osxsave;
-	int use_mce;
 	int enable_error;
 	int error;
 
@@ -471,19 +491,12 @@ amd64_cpu_init(
 		use_osxsave = 1;
 
 	/*
-	 * Asks CPUID whether the machine-check exception exists, because CR4.MCE
-	 * on a CPU (or hypervisor) without it is a #GP.
-	 */
-	use_mce = amd64_mce_available();
-
-	/*
 	 * Replaces CR4 with the kernel's allow-list so that every CPU runs
 	 * with the same value, whatever the firmware left on the boot CPU.
-	 * OSXSAVE is in the list only when the extended state is used, and MCE
-	 * whenever the CPU has it: a machine check then reaches the IDT (its own
-	 * stack and handler) instead of resetting the machine.
+	 * OSXSAVE is in the list only when the extended state is used.  MCE is
+	 * not: amd64_cpu_enable_mce() adds it once the interrupt table is loaded.
 	 */
-	cr4 = amd64_cr4_compose(cr4_before, use_osxsave, use_mce);
+	cr4 = amd64_cr4_compose(cr4_before, use_osxsave);
 	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
 
 	/* Programs XCR0, which needs OSXSAVE, and checks the processor agrees. */
@@ -491,7 +504,7 @@ amd64_cpu_init(
 		enable_error = amd64_xstate_cpu_enable(boot_cpu);
 		if (enable_error != 0) {
 			/* Takes OSXSAVE away again; the boot CPU now runs FXSAVE. */
-			cr4 = amd64_cr4_compose(cr4_before, 0, use_mce);
+			cr4 = amd64_cr4_compose(cr4_before, 0);
 			__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
 
 			/* A secondary CPU that cannot run the boot layout must stop. */

@@ -96,14 +96,21 @@ amd64_mce_report_boot(void)
 	uint64_t mcg_ctl;
 	uint32_t banks;
 	uint32_t bank;
+	uint64_t cr4;
 	uint32_t ctl_mask;
+	uint32_t val_mask;
 	uint32_t edx;
+
+	/* Reads the CR4 this CPU runs with, to show whether CR4.MCE is on. */
+	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
 
 	/* A CPU without the architecture has nothing to read. */
 	edx = cpuid_edx();
 	if (!x86_mce_cpuid_has_mca(edx)) {
-		hal_printf("A64 MCE mce=%d mca=0\n",
-		    x86_mce_cpuid_has_mce(edx));
+		hal_printf("A64 MCE mce=%d mca=0 cr4=%08X:%08X\n",
+		    x86_mce_cpuid_has_mce(edx),
+		    (uint32_t)(cr4 >> 32),
+		    (uint32_t)cr4);
 		return;
 	}
 
@@ -114,22 +121,33 @@ amd64_mce_report_boot(void)
 	if ((mcg_cap & X86_MCG_CAP_CTL_P) != 0U)
 		mcg_ctl = asm_read_msr(X86_MSR_MCG_CTL);
 
-	/* Marks the banks whose error reporting the firmware enabled. */
+	/*
+	 * Marks the banks whose error reporting the firmware enabled, and the
+	 * banks that still hold an error from before this boot (a warm reset
+	 * keeps the status registers), which a later machine check report would
+	 * show beside its own.
+	 */
 	ctl_mask = 0;
+	val_mask = 0;
 	for (bank = 0; bank < banks; bank++) {
 		if (asm_read_msr(x86_mce_bank_msr(bank, X86_MCE_BANK_CTL)) != 0U)
 			ctl_mask |= 1U << bank;
+		if (x86_mce_status_valid(asm_read_msr(x86_mce_bank_msr(bank, X86_MCE_BANK_STATUS))))
+			val_mask |= 1U << bank;
 	}
 
 	/* Leaves the record in the boot log. */
-	hal_printf("A64 MCE mce=%d mca=1 banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X\n",
+	hal_printf("A64 MCE mce=%d mca=1 cr4=%08X:%08X banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X val_mask=%08X\n",
 	    x86_mce_cpuid_has_mce(edx),
+	    (uint32_t)(cr4 >> 32),
+	    (uint32_t)cr4,
 	    banks,
 	    (uint32_t)(mcg_cap >> 32),
 	    (uint32_t)mcg_cap,
 	    (uint32_t)(mcg_ctl >> 32),
 	    (uint32_t)mcg_ctl,
-	    ctl_mask);
+	    ctl_mask,
+	    val_mask);
 }
 
 /*
