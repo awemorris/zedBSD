@@ -603,7 +603,9 @@ See [the device interface](gpu-interface.md) for the general rules.
   when no lease is held. If a device cannot say (it has no such operation; one
   device without the operation keeps the console off the display whichever other
   device would answer), is busy or not showing the boot screen, the console stays
-  off the display, and the kernel logs the reason once per boot. A device that
+  off the display, and the kernel logs the reason once per boot. A device that is
+  bringing the boot framebuffer back answers "in progress" instead of busy: the
+  kernel waits, logs nothing, and asks again when the device says it is done. A device that
   draws the console itself, or never shows the boot framebuffer again, answers
   that the boot framebuffer is not its own (venus; ghci too when the boot
   framebuffer is outside its BARs, and it answers busy when it is inside them).

@@ -148,15 +148,18 @@ struct drv_gpu_display_ops {
 	 * driver draws the console itself (kern_text_snapshot() onto its own
 	 * scanout while no lease is held) or never shows the boot framebuffer
 	 * again; EBUSY when it is the device's but is not shown again or the
-	 * memory was used for something else.
+	 * memory was used for something else; EINPROGRESS when the driver has
+	 * begun to show the boot framebuffer again (or is doing so), so the
+	 * answer is not yet 0: it calls drv_gpu_console_ready() when it is
+	 * done, and the core asks again then and does not log this answer.
 	 * A driver that reuses the memory (a ghci scan-out, say) answers EBUSY
 	 * or ENODEV, never 0, and a driver with no operation at all stops every
 	 * other device from bringing the console back, so each display driver
 	 * adds one.  A driver whose lease-free present (GPU_PRESENT without a
 	 * lease) moves the console off the display does not answer 0 unless
 	 * that present is counted as a lease (ENODEV and EBUSY are fine).
-	 * When a latch or a held picture makes the answer 0 later, the driver
-	 * tells the core with drv_gpu_console_ready().  drv_gpu_console_answer()
+	 * When a latch, a held picture or a return under way makes the answer 0
+	 * later, the driver tells the core with drv_gpu_console_ready().  drv_gpu_console_answer()
 	 * orders the usual four facts into the answer, and
 	 * drv_gpu_boot_framebuffer() fills surface.
 	 */

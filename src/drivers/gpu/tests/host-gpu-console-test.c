@@ -288,6 +288,37 @@ test_verdict(void)
 	check("busy", drv_gpu_console_verdict(answers, 1U, &boot_screen, &chosen), GPU_CONSOLE_STAY_BUSY);
 	answer(&answers[0], 0U, 1U, EIO);
 	check("another error", drv_gpu_console_verdict(answers, 1U, &boot_screen, &chosen), GPU_CONSOLE_STAY_BUSY);
+	check("in progress is not another error", (long)EINPROGRESS != (long)EIO, 1);
+	check("in progress is not busy", (long)EINPROGRESS != (long)EBUSY, 1);
+	check("in progress is not no device", (long)EINPROGRESS != (long)ENODEV, 1);
+	check("the wait shares no reason", GPU_CONSOLE_STAY_WAIT != GPU_CONSOLE_LOG_UNDERFLOW
+	      && GPU_CONSOLE_STAY_WAIT != GPU_CONSOLE_LOG_NO_WORKER && GPU_CONSOLE_STAY_WAIT > GPU_CONSOLE_STAY_RESTART, 1);
+
+	/* A device bringing the screen back makes the walk wait, wherever the others stand. */
+	answer(&answers[0], 0U, 1U, EINPROGRESS);
+	check("in progress", drv_gpu_console_verdict(answers, 1U, &boot_screen, &chosen), GPU_CONSOLE_STAY_WAIT);
+	check("in progress index", (long)chosen, 0);
+	answer(&answers[0], 0U, 1U, ENODEV);
+	answer(&answers[1], 1U, 1U, EINPROGRESS);
+	answer(&answers[2], 2U, 1U, 0);
+	check("in progress after no device", drv_gpu_console_verdict(answers, 3U, &boot_screen, &chosen), GPU_CONSOLE_STAY_WAIT);
+	check("in progress after no device index", (long)chosen, 1);
+	answer(&answers[0], 0U, 1U, EINPROGRESS);
+	answer(&answers[1], 1U, 1U, EBUSY);
+	check("in progress before busy", drv_gpu_console_verdict(answers, 2U, &boot_screen, &chosen), GPU_CONSOLE_STAY_WAIT);
+	check("in progress before busy index", (long)chosen, 0);
+	answer(&answers[0], 0U, 1U, EBUSY);
+	answer(&answers[1], 1U, 1U, EINPROGRESS);
+	check("busy before in progress", drv_gpu_console_verdict(answers, 2U, &boot_screen, &chosen), GPU_CONSOLE_STAY_BUSY);
+	check("busy before in progress index", (long)chosen, 0);
+	answer(&answers[0], 0U, 0U, 0);
+	answer(&answers[1], 1U, 1U, EINPROGRESS);
+	check("no op before in progress", drv_gpu_console_verdict(answers, 2U, &boot_screen, &chosen), GPU_CONSOLE_STAY_NO_OP);
+	check("no op before in progress index", (long)chosen, 0);
+	answer(&answers[0], 0U, 1U, EINPROGRESS);
+	answer(&answers[1], 1U, 1U, 0);
+	check("in progress beside an owner", drv_gpu_console_verdict(answers, 2U, &boot_screen, &chosen), GPU_CONSOLE_STAY_WAIT);
+	check("in progress beside an owner index", (long)chosen, 0);
 
 	/* The first refusal wins, wherever it is, even when another device owns the screen. */
 	answer(&answers[0], 0U, 1U, 0);
