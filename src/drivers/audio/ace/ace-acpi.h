@@ -109,6 +109,13 @@ struct ace_acpi_config {
 	unsigned sidecar_cal_index[4];
 	unsigned spk_id_valid;
 	unsigned spk_id;
+	/*
+	 * The vendor quirk mask the firmware gives links 1 to 3, in that order,
+	 * or ACE_ACPI_QUIRK_UNKNOWN when it gives none or the manager does not
+	 * list the link.  The driver only reports them: it leaves those links
+	 * off.
+	 */
+	uint32_t other_quirk[3];
 	/* fields: end */
 };
 

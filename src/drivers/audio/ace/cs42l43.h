@@ -77,6 +77,14 @@ struct cs42l43 {
 struct cs42l43_identity {
 	/* fields: begin */
 	unsigned reserved;
+	uint32_t devid;		/* the device id register */
+	uint32_t revid;		/* the revision register */
+	uint32_t otp;		/* the one-time-programmable revision */
+	unsigned mcu_rev;	/* the processor firmware revision, 0xMmss */
+	unsigned bios_rev;	/* the BIOS revision, 0xMmss */
+	unsigned patched;	/* nonzero when either revision differs from the ROM's */
+	unsigned shadow;	/* nonzero when the shadow registers are required */
+	unsigned hw_lock;	/* nonzero when the processor is hardware locked */
 	/* fields: end */
 };
 

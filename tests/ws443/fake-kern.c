@@ -31,9 +31,9 @@
 
 #include "fake-kern.h"
 
-#define LOCKS_MAX	256U
+#define LOCKS_MAX	2048U
 #define HELD_MAX	16U
-#define BINDS_MAX	64U
+#define BINDS_MAX	256U
 #define FILES_MAX	32U
 #define LOG_MAX		65536U
 
@@ -272,11 +272,13 @@ fake_log_count(
 	const char *at;
 
 	count = 0;
+	pthread_mutex_lock(&state_mutex);
 	at = log_buffer;
 	while ((at = strstr(at, text)) != NULL) {
 		count++;
 		at += strlen(text);
 	}
+	pthread_mutex_unlock(&state_mutex);
 	return count;
 }
 
@@ -410,6 +412,32 @@ kern_ticks_to_us(
 	return ticks * 1000U;
 }
 
+/*
+ * The free-running counter: one tick is one microsecond of the virtual clock,
+ * and each read moves the clock on by one tick so that a busy wait ends.
+ */
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc99-extensions"
+#endif
+bool
+kern_rtc_read_counter(
+	uint64_t *counter,
+	uint64_t *frequency_hz)
+{
+	if (counter == NULL || frequency_hz == NULL)
+		return 0;
+	fake_clock_advance_us(1U);
+	*counter = fake_clock_us();
+	*frequency_hz = 1000000U;
+	return 1;
+}
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+
+void (*fake_usleep_hook)(void);
+
 void
 kern_usleep_range(
 	unsigned min_us,
@@ -419,6 +447,8 @@ kern_usleep_range(
 	if (held_count != 0 && held[held_count - 1].lock->spin)
 		fake_fail(__FILE__, __LINE__,
 			  "sleep with a spinlock held");
+	if (fake_usleep_hook != NULL)
+		fake_usleep_hook();
 	fake_clock_advance_us(min_us);
 }
 
@@ -520,6 +550,58 @@ held_remove(
 /*
  * Checks that taking a lock follows the order and the spinlock rule.
  */
+/*
+ * The driver's locks that have a fixed order (the order of the design's lock
+ * table, with the audio framework's device lock after the last).  They all
+ * share one rank in the kernel, which does not check the order, so the fake
+ * knows them by name.  Any other lock follows the rank rule.
+ */
+static const char *const order_table[] = {
+	"ctl_mutex",
+	"amp_mutex",
+	"codec_mutex",
+	"spi_mutex",
+	"sdw_mutex",
+	"irq_lock",
+	"audio-device"
+};
+
+#define ORDER_COUNT (sizeof(order_table) / sizeof(order_table[0]))
+
+/* Returns the place of the lock in the table, or -1 when it is not there. */
+static int
+order_index(
+	const struct fake_lock *lock)
+{
+	unsigned index;
+
+	if (lock->name == NULL)
+		return -1;
+	for (index = 0; index < ORDER_COUNT; index++) {
+		if (strcmp(lock->name, order_table[index]) == 0)
+			return (int)index;
+	}
+	return -1;
+}
+
+/*
+ * Tells whether taking the lock while the other is held breaks the order.
+ */
+static int
+order_broken(
+	const struct fake_lock *lock,
+	const struct fake_lock *held_lock)
+{
+	int taking;
+	int holding;
+
+	taking = order_index(lock);
+	holding = order_index(held_lock);
+	if (taking >= 0 && holding >= 0)
+		return taking <= holding;
+	return lock->rank <= held_lock->rank;
+}
+
 static void
 lock_check_take(
 	const struct fake_lock *lock,
@@ -536,7 +618,7 @@ lock_check_take(
 			fake_fail(__FILE__, __LINE__,
 				  "mutex %s taken with spinlock %s held",
 				  lock->name, held[index].lock->name);
-		if (lock->rank <= held[index].lock->rank)
+		if (order_broken(lock, held[index].lock))
 			fake_fail(__FILE__, __LINE__,
 				  "lock order: %s (rank %d) taken after %s "
 				  "(rank %d)", lock->name, lock->rank,
