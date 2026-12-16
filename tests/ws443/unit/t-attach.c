@@ -39,6 +39,7 @@
 #include <unistd.h>
 
 #include <drivers/audio/pci-ace.h>
+#include <kern/clock.h>
 
 #include "ace-internal.h"
 #include "ace-regs.h"
@@ -115,6 +116,11 @@ static unsigned cadence_accesses;
 static unsigned stall_armed;
 static unsigned stalled;
 static unsigned stall_released;
+static unsigned stall_in_sleep;
+
+/* What the registers held at the moment the link's power or the controller's reset went away. */
+static unsigned intctl_at_hold;
+static unsigned intmask_at_power_off;
 
 /* A detach made from inside the worker, at its next poll of the link. */
 static unsigned self_detach_armed;
@@ -183,6 +189,14 @@ stall_point(void)
 		pthread_cond_broadcast(&world_cond);
 	}
 	pthread_mutex_unlock(&world_mutex);
+}
+
+/* Holds the worker inside its next sleep when a test asked for that. */
+static void
+sleep_hook(void)
+{
+	if (A_GET(stall_in_sleep) != 0)
+		stall_point();
 }
 
 static uint32_t
@@ -270,6 +284,7 @@ world_io(
 			value &= ~ACE_GCTL_CRST;
 		}
 		if ((value & ACE_GCTL_CRST) == 0) {
+			A_SET(intctl_at_hold, mem_get(ACE_REG_INTCTL, 4));
 			mem_put(ACE_REG_INTCTL, 4, 0);
 			mem_put(ACE_REG_STATESTS, 2, 0);
 			A_SET(intsts_value, 0);
@@ -278,6 +293,8 @@ world_io(
 		/* The power-ready bits follow the power requests. */
 		value &= ~LCTL_INTSTS;
 		value &= ~0x3F800000U;
+		if ((old & SPA) != 0 && (value & SPA) == 0)
+			A_SET(intmask_at_power_off, sdwmodel_peek(&manager, SDWMODEL_SPACE_BASE, SDW_CDNS_B_INTMASK));
 		if (A_GET(cpa_stuck) == 0)
 			value |= (value & 0x007F0000U) << 7;
 		if ((value & LCTL_INTEN) != 0 && (old & LCTL_INTEN) == 0)
@@ -318,6 +335,7 @@ world(
 {
 	fake_log_clear();
 	fake_pci_reset();
+	fake_usleep_hook = sleep_hook;
 	acpimodel_reset();
 	acpimodel_load_x9();
 	acpimodel_add_table("NHLT", nhlt_table, sizeof(nhlt_table));
@@ -333,6 +351,9 @@ world(
 	A_SET(stall_armed, 0);
 	A_SET(stalled, 0);
 	A_SET(stall_released, 0);
+	A_SET(stall_in_sleep, 0);
+	A_SET(intctl_at_hold, 0xFFFFFFFFU);
+	A_SET(intmask_at_power_off, 0xFFFFFFFFU);
 	A_SET(self_detach_armed, 0);
 	A_SET(self_detach_done, 0);
 	A_SET(self_detach_result, 0);
@@ -498,6 +519,10 @@ test_attach_full(void)
 	CHECK_EQ_INT(A_GET(removal_threads), 0);
 	CHECK_EQ_U32(A_GET(removal_lctl) & SPA, SPA);
 	CHECK_EQ_U32(A_GET(removal_intctl) & (ACE_INT_GIE | ACE_INT_CIE), 0);
+
+	/* The manager's interrupts were masked before the link lost its power, and the controller's before its reset. */
+	CHECK_EQ_U32(A_GET(intmask_at_power_off), 0);
+	CHECK_EQ_U32(A_GET(intctl_at_hold) & (ACE_INT_GIE | ACE_INT_CIE), 0);
 
 	/* Everything is given back, and the hardware is left powered down in reset. */
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -758,8 +783,12 @@ test_hard_irq(void)
 
 	/*
 	 * The link's interrupt: counted, the link's enable bit dropped so the
-	 * level goes quiet, and the worker woken to serve it.
+	 * level goes quiet, and the worker woken to serve it.  The poll is
+	 * switched off, so only the wake-up can bring the worker.
 	 */
+	ace_pci_flags_update(ctl, 0, ACE_FLAG_POLL_LCTL);
+	for (waited = 0; waited < 50; waited++)
+		usleep(1000);
 	A_SET(link_pending, 1);
 	A_SET(intsts_value, ACE_INTSTS_GIS);
 	CHECK_EQ_INT(fake_pci_irq_fire(&pci), 1);
@@ -846,6 +875,8 @@ test_suspend_resume(void)
 	CHECK_EQ_U32(mem_get(LCTL, 4) & (SPA | CPA | LCTL_INTEN), 0);
 	CHECK_EQ_U32(mem_get(ACE_REG_GCTL, 4) & ACE_GCTL_CRST, 0);
 	CHECK_EQ_U32(mem_get(ACE_REG_INTCTL, 4) & (ACE_INT_GIE | ACE_INT_CIE), 0);
+	CHECK_EQ_U32(A_GET(intmask_at_power_off), 0);
+	CHECK_EQ_U32(A_GET(intctl_at_hold) & (ACE_INT_GIE | ACE_INT_CIE), 0);
 	pthread_mutex_unlock(&world_mutex);
 
 	/* The state of the first job is forgotten and the log shows the set-up again. */
@@ -1026,6 +1057,7 @@ test_detach_from_worker(void)
 static void
 test_resume_failure(void)
 {
+	unsigned long saved;
 	unsigned waited;
 
 	/* One failed attempt, then the hardware answers. */
@@ -1054,6 +1086,11 @@ test_resume_failure(void)
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 	fake_log_clear();
 	A_SET(crst_stuck, 100);
+
+	/* A link event that was asked for before the sleep must not reach a stopped link. */
+	saved = spin_lock_irqsave(&controller()->irq_lock);
+	controller()->requests |= ACE_REQ_EVENT;
+	spin_unlock_irqrestore(&controller()->irq_lock, saved);
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_state(ACE_STATE_BROKEN, 10000));
 	CHECK_EQ_INT(fake_log_count("ace: restart attempt 1: 110\n"), 1);
@@ -1143,6 +1180,9 @@ test_attach_cleanup_retained(void)
 	CHECK(pci.driver_data != NULL);
 	CHECK_EQ_U32(pci.irq_established, 1);
 	CHECK_EQ_INT(fake_threads_live(), 0);
+
+	/* With no worker to answer, a suspend does not wait for one. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
@@ -1291,6 +1331,172 @@ test_restart_attempts_per_resume(void)
 	world_free();
 }
 
+/*
+ * The enable bit of the link's interrupt is given back only when the
+ * controller is neither going to sleep nor being detached and the link is on.
+ */
+static void
+test_interrupt_restore(void)
+{
+	struct ace_controller *ctl;
+	uint32_t lctl;
+
+	world(1);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	settle();
+	ctl = controller();
+
+	/* The enable bit, once off, comes back by the call and by nothing else. */
+	pthread_mutex_lock(&world_mutex);
+	mem_put(LCTL, 4, mem_get(LCTL, 4) & ~LCTL_INTEN);
+	pthread_mutex_unlock(&world_mutex);
+
+	ace_pci_flags_update(ctl, ACE_FLAG_SUSPENDING, 0);
+	ace_pci_link_interrupt_restore(ctl);
+	pthread_mutex_lock(&world_mutex);
+	lctl = mem_get(LCTL, 4);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_U32(lctl & LCTL_INTEN, 0);
+	ace_pci_flags_update(ctl, 0, ACE_FLAG_SUSPENDING);
+
+	ace_pci_flags_update(ctl, ACE_FLAG_DETACHING, 0);
+	ace_pci_link_interrupt_restore(ctl);
+	pthread_mutex_lock(&world_mutex);
+	lctl = mem_get(LCTL, 4);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_U32(lctl & LCTL_INTEN, 0);
+	ace_pci_flags_update(ctl, 0, ACE_FLAG_DETACHING);
+
+	ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
+	ace_pci_link_interrupt_restore(ctl);
+	pthread_mutex_lock(&world_mutex);
+	lctl = mem_get(LCTL, 4);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_U32(lctl & LCTL_INTEN, 0);
+	ace_pci_flags_update(ctl, ACE_FLAG_LINK_ON, 0);
+
+	ace_pci_link_interrupt_restore(ctl);
+	pthread_mutex_lock(&world_mutex);
+	lctl = mem_get(LCTL, 4);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_U32(lctl & LCTL_INTEN, LCTL_INTEN);
+
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	world_free();
+}
+
+static void *
+suspend_thread(
+	void *argument)
+{
+	int *result;
+
+	result = argument;
+	*result = fake_pci_suspend(&pci);
+	return NULL;
+}
+
+/*
+ * A suspend that comes while the set-up is sleeping makes the job give up:
+ * it does not finish before the sleep, and runs from its start after the
+ * resume.
+ */
+static void
+test_suspend_cancels_job(void)
+{
+	pthread_t thread;
+	int result;
+	unsigned waited;
+
+	world(1);
+	A_SET(stall_in_sleep, 1);
+	A_SET(stall_armed, 1);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	for (waited = 0; waited < 5000 && A_GET(stalled) == 0; waited++)
+		usleep(1000);
+	CHECK_EQ_INT(A_GET(stalled), 1);
+
+	result = -1;
+	CHECK_EQ_INT(pthread_create(&thread, NULL, suspend_thread, &result), 0);
+	for (waited = 0; waited < 5000 && (flags_now() & ACE_FLAG_SUSPENDING) == 0U; waited++)
+		usleep(1000);
+	CHECK((flags_now() & ACE_FLAG_SUSPENDING) != 0U);
+
+	/* The worker is let go within the time the suspend waits. */
+	pthread_mutex_lock(&world_mutex);
+	A_SET(stall_released, 1);
+	pthread_cond_broadcast(&world_cond);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_INT(pthread_join(thread, NULL), 0);
+	CHECK_EQ_INT(result, 0);
+	CHECK_EQ_INT(state_now(), ACE_STATE_SUSPENDED);
+	CHECK_EQ_INT(fake_log_count("ace: setup done in"), 0);
+
+	A_SET(stall_in_sleep, 0);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_log("ace: setup done in", 5000));
+	CHECK(wait_state(ACE_STATE_SETUP_DONE1, 5000));
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	world_free();
+}
+
+/*
+ * A second detach while one waits for the worker is refused at once, and
+ * does not disturb the first.
+ */
+static void
+test_second_detach(void)
+{
+	struct ace_controller *ctl;
+	pthread_t thread;
+	int result;
+	int second;
+	unsigned waited;
+	unsigned joining;
+	unsigned long saved;
+	uint64_t began;
+	uint64_t took;
+
+	world(1);
+	A_SET(stall_armed, 1);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	for (waited = 0; waited < 5000 && A_GET(stalled) == 0; waited++)
+		usleep(1000);
+	CHECK_EQ_INT(A_GET(stalled), 1);
+	ctl = controller();
+
+	result = -1;
+	CHECK_EQ_INT(pthread_create(&thread, NULL, detach_thread, &result), 0);
+	joining = 0;
+	for (waited = 0; waited < 5000 && joining == 0; waited++) {
+		saved = spin_lock_irqsave(&ctl->irq_lock);
+		joining = ctl->joining;
+		spin_unlock_irqrestore(&ctl->irq_lock, saved);
+		if (joining == 0)
+			usleep(1000);
+	}
+	CHECK_EQ_INT(joining, 1);
+
+	began = clock_ticks();
+	second = fake_pci_detach(&pci, 0);
+	took = clock_ticks() - began;
+	CHECK_EQ_INT(second, EBUSY);
+	CHECK(took < 50);
+	CHECK_EQ_INT(fake_log_count("ace: detach busy: worker\n"), 1);
+
+	/* The first detach goes on and finishes when the worker is let go. */
+	pthread_mutex_lock(&world_mutex);
+	A_SET(stall_released, 1);
+	pthread_cond_broadcast(&world_cond);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_INT(pthread_join(thread, NULL), 0);
+	CHECK_EQ_INT(result, 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	world_free();
+}
+
 int
 main(void)
 {
@@ -1315,5 +1521,8 @@ main(void)
 	test_irq_not_ours();
 	test_suspend_during_detach();
 	test_restart_attempts_per_resume();
+	test_interrupt_restore();
+	test_suspend_cancels_job();
+	test_second_detach();
 	return fake_kern_finish() != 0;
 }

@@ -436,6 +436,8 @@ kern_rtc_read_counter(
 #pragma clang diagnostic pop
 #endif
 
+void (*fake_usleep_hook)(void);
+
 void
 kern_usleep_range(
 	unsigned min_us,
@@ -445,6 +447,8 @@ kern_usleep_range(
 	if (held_count != 0 && held[held_count - 1].lock->spin)
 		fake_fail(__FILE__, __LINE__,
 			  "sleep with a spinlock held");
+	if (fake_usleep_hook != NULL)
+		fake_usleep_hook();
 	fake_clock_advance_us(min_us);
 }
 

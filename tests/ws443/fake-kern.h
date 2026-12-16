@@ -84,6 +84,12 @@ void
 fake_log_clear(void);
 
 /*
+ * A function that every kern_usleep_range call runs first, for a test that
+ * must hold a thread inside a sleep; null when unused.
+ */
+extern void (*fake_usleep_hook)(void);
+
+/*
  * Returns the number of times the text occurs in the log.
  */
 unsigned
