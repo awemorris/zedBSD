@@ -406,7 +406,9 @@ kl_slider(
 /*
  * Draws a slider as kl_slider does, with flags (KL_VERSION 48,
  * ws090-p023): KL_BUTTON_DISABLED draws it faded, takes no input and
- * leaves the value.  Reports 1 when the value changed.
+ * leaves the value.  KL_SLIDER_HELD (KL_VERSION 118) draws *value as
+ * given and leaves it, whatever the pointer or the keys do, and reports 0.
+ * Reports 1 when the value changed.
  */
 int
 kl_slider_flags(
@@ -438,6 +440,7 @@ kl_slider_flags(
 	int ring;
 	float knob;
 	int taken;
+	int held;
 
 	/* The record: it takes the keyboard and a drag (a disabled one nothing). */
 	theme = style->theme;
@@ -452,8 +455,9 @@ kl_slider_flags(
 	left = (float)rect->x + WIDGETS_SLIDER_KNOB;
 	right = (float)(rect->x + rect->width) - WIDGETS_SLIDER_KNOB;
 
-	/* Held or clicked: the value where the pointer or the finger is along the track. */
-	if ((state & (KL_HIT_ACTIVE | KL_HIT_CLICKED)) != 0U && right > left) {
+	/* Held or clicked: the value where the pointer or the finger is along the track (unless the caller keeps the value). */
+	held = (flags & KL_SLIDER_HELD) != 0U;
+	if (!held && (state & (KL_HIT_ACTIVE | KL_HIT_CLICKED)) != 0U && right > left) {
 		kl_ui_pointer(ui, &pointer_x, &pointer_y);
 		share = ((double)pointer_x - (double)left) / (double)(right - left);
 		*value = widgets_snap(minimum + share * (maximum - minimum), minimum, maximum, step);
@@ -469,6 +473,10 @@ kl_slider_flags(
 			taken = keiui_ui_take_key(ui, id, 0U, widgets_slider_key, &code, &modifiers);
 		if (!taken)
 			break;
+
+		/* The keys are taken as before, but a value the caller keeps stays. */
+		if (held)
+			continue;
 		switch (code) {
 		case KL_KEY_LEFT:
 		case KL_KEY_DOWN:

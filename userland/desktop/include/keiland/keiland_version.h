@@ -175,6 +175,7 @@ extern "C" {
  * 114: a window that follows the compositor's scale, kl_window_follow_scale, and the widgets' scale, kl_ui_set_scale
  * 115: a switch whose state the caller keeps, KL_SWITCH_HELD
  * 116: a titlebar's menu control, KL_CONTROL_MENU
+ * 118: a slider whose value the caller keeps, KL_SLIDER_HELD
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -184,7 +185,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 116U
+#define KL_VERSION 118U
 
 /*
  * Reports the interface version of the library that was loaded.
