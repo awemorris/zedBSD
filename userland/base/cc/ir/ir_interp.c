@@ -20,6 +20,11 @@
  * floating-point arithmetic, conversion and comparison), which are computed
  * with the software arithmetic of lib/zc_num.c.
  *
+ * A call of the OpenMP runtime's __zomp_fork runs the region body once for
+ * each thread of the team, one thread after another in one interpreter
+ * thread: every frame knows its thread number and team size, which the
+ * functions it calls inherit.
+ *
  * The interpreted address space is as wide as the module's pointers (64 or 32
  * bits) and never holds a host pointer.  From low to high: functions at
  * 0x10000, globals at 0x1000000, the stack at 0x40000000, the argv block at
@@ -99,6 +104,18 @@
 /* The longest field width or precision the printf subset accepts. */
 #define PRINTF_FIELD_MAX 4096
 
+/* The serial bit of __zomp_fork's flags (ABI version 1): the region runs as a team of 1. */
+#define INTERP_FORK_SERIAL 0x1U
+
+/* The name of the runtime's fork entry, which the interpreter runs itself. */
+#define INTERP_FORK_NAME "__zomp_fork"
+
+/* The number of arguments of __zomp_fork: body, context, requested threads, flags. */
+#define INTERP_FORK_ARGS 4U
+
+/* The active levels an OpenMP run may nest at the start (max-active-levels-var). */
+#define INTERP_OMP_MAX_ACTIVE_LEVELS 1
+
 /*
  * What a region of interpreted memory stands for.
  */
@@ -143,7 +160,9 @@ enum builtin_id {
 	BUILTIN_ID_STRLEN,
 	BUILTIN_ID_PRINTF,
 	BUILTIN_ID_EXIT,
-	BUILTIN_ID_ABORT
+	BUILTIN_ID_ABORT,
+	BUILTIN_ID_ZOMP_THREAD_NUM,
+	BUILTIN_ID_ZOMP_TEAM_SIZE
 };
 
 /*
@@ -167,7 +186,9 @@ static const struct builtin_entry builtin_table[] = {
 	{ "strlen", BUILTIN_ID_STRLEN },
 	{ "printf", BUILTIN_ID_PRINTF },
 	{ "exit", BUILTIN_ID_EXIT },
-	{ "abort", BUILTIN_ID_ABORT }
+	{ "abort", BUILTIN_ID_ABORT },
+	{ "__zomp_thread_num", BUILTIN_ID_ZOMP_THREAD_NUM },
+	{ "__zomp_team_size", BUILTIN_ID_ZOMP_TEAM_SIZE }
 };
 
 /*
@@ -366,6 +387,16 @@ struct interp_frame {
 	struct zc_fp *fresult_out;	/* the entry's floating result goes here */
 	uint64_t return_value;		/* set by IR_RET: the integer or the address of a BLK */
 	struct zc_fp return_fvalue;	/* set by IR_RET: the floating value */
+	int32_t omp_thread;		/* inherited by the calls: the number of the thread in its team */
+	int32_t omp_team_size;		/* inherited: the size of that team */
+	int32_t omp_level;		/* inherited: the parallel regions around the call */
+	int32_t omp_active_level;	/* inherited: the active ones among them (0 or 1 here) */
+	int32_t omp_active_at;		/* inherited: the level of the active region, or 0 */
+	int32_t omp_active_thread;	/* inherited: the thread's number in the active region */
+	int32_t omp_active_size;	/* inherited: the size of the active region's team */
+	uint32_t omp_fork_next;		/* not inherited, a fork's frame only: the next thread to run, 0 between forks */
+	uint32_t omp_fork_team;		/* not inherited: the team size of the fork being run, fixed at its first run */
+	int omp_repeat;			/* not inherited: run the calling instruction again when the callee returns */
 };
 
 /*
@@ -400,6 +431,15 @@ struct interp {
 	int stopped;
 	struct interp_frame *frame;	/* the innermost frame, which runs next; NULL when the entry has returned */
 	const struct ir_inst *current_inst;
+	/*
+	 * The OpenMP settings of the run.  They are kept once for the whole run,
+	 * not once per task, so a region that sets one changes it for every
+	 * thread (a simplification: such a program is not run as a sequential
+	 * team).
+	 */
+	int32_t omp_limit;		/* thread-limit-var: the largest team */
+	int32_t omp_nthreads;		/* nthreads-var, its first element */
+	int32_t omp_max_active_levels;	/* max-active-levels-var */
 };
 
 static size_t region_lower_bound(const struct interp *interp, uint64_t address);
@@ -462,6 +502,9 @@ static int exec_atomic(struct interp *interp, struct interp_frame *frame, const 
 static int atomic_rmw_value(enum ir_rmw_op op, uint64_t old, uint64_t operand, uint64_t *result);
 static enum builtin_id builtin_find(const char *name);
 static int exec_builtin(struct interp *interp, const char *name, const uint64_t *args, unsigned count, uint64_t *result);
+static int exec_omp_fork(struct interp *interp, struct interp_frame *frame, const uint64_t *args, unsigned count);
+static int trap_builtin_arguments(struct interp *interp, const char *name);
+static int module_has_omp_region(const struct ir_module *module);
 static int builtin_printf(struct interp *interp, const uint64_t *args, unsigned count, uint64_t *result);
 static const struct helper_entry *helper_find(const char *name);
 static int helper_signature_ok(const struct helper_entry *helper, const struct ir_call *call);
@@ -538,6 +581,10 @@ ir_interp_run(
 		options = &defaults;
 	}
 
+	/* A function that still has an OpenMP region means the outlining pass was forgotten. */
+	if (module_has_omp_region(module))
+		zc_internal_error(__FILE__, __LINE__, "a function with an OpenMP region reached the interpreter before outlining");
+
 	/* Finds the entry function; a missing or undefined one is a start failure. */
 	entry_name = options->entry;
 	if (entry_name == NULL)
@@ -571,6 +618,17 @@ ir_interp_run(
 	interp.memory_limit = options->memory_limit;
 	if (interp.memory_limit == 0)
 		interp.memory_limit = DEFAULT_MEMORY_LIMIT;
+
+	/* The OpenMP settings: the largest team is omp_team (1 at least), and a region asks for that many by default. */
+	interp.omp_limit = 1;
+	if (options->omp_team > 1)
+		interp.omp_limit = (int32_t)options->omp_team;
+
+	if (options->omp_team > 0x7fffffffU)
+		interp.omp_limit = 0x7fffffff;
+
+	interp.omp_nthreads = interp.omp_limit;
+	interp.omp_max_active_levels = INTERP_OMP_MAX_ACTIVE_LEVELS;
 
 	interp.function_next = ADDRESS_FUNCTIONS;
 	interp.global_next = ADDRESS_GLOBALS;
@@ -1498,6 +1556,21 @@ interp_call(
 	frame->fresult_out = fresult;
 	frame->stack_mark = interp->stack_top;
 	frame->aux_mark = interp->aux_next;
+	if (caller != NULL) {
+		/* A callee runs in the thread of its caller. */
+		frame->omp_thread = caller->omp_thread;
+		frame->omp_team_size = caller->omp_team_size;
+		frame->omp_level = caller->omp_level;
+		frame->omp_active_level = caller->omp_active_level;
+		frame->omp_active_at = caller->omp_active_at;
+		frame->omp_active_thread = caller->omp_active_thread;
+		frame->omp_active_size = caller->omp_active_size;
+	} else {
+		/* The entry is the one thread of the initial team. */
+		frame->omp_team_size = 1;
+		frame->omp_active_size = 1;
+	}
+
 	frame->vregs = zc_xcalloc((size_t)func->vreg_count + 1, sizeof(uint64_t));
 	frame->fvals = zc_xcalloc((size_t)func->vreg_count + 1, sizeof(struct zc_fp));
 	slot_count = (uint32_t)func->slots.count;
@@ -1894,7 +1967,13 @@ interp_block(
 
 		/* A call into an IR function: the callee runs first, and this frame resumes after the call. */
 		if (interp->frame != frame) {
+			/* A fork runs its call instruction once more for the next thread. */
 			frame->inst_index = index + 1;
+			if (frame->omp_repeat) {
+				frame->inst_index = index;
+				frame->omp_repeat = 0;
+			}
+
 			return 0;
 		}
 
@@ -2782,6 +2861,7 @@ exec_call(
 	unsigned count;
 	unsigned index;
 	int status;
+	int difference;
 	int is_floating;
 	int returns_integer;
 
@@ -2810,6 +2890,17 @@ exec_call(
 			args[index] = get_int(interp, frame, &arg->value, interp->pointer_type);
 		else
 			args[index] = get_int(interp, frame, &arg->value, arg->type);
+	}
+
+	/* The OpenMP runtime's fork is run by the interpreter itself, one thread after another. */
+	if (symbol->func == NULL) {
+		difference = strcmp(symbol->name, INTERP_FORK_NAME);
+		if (difference == 0) {
+			status = exec_omp_fork(interp, frame, args, count);
+			free(args);
+			free(fargs);
+			return status;
+		}
 	}
 
 	/* Runs the callee: an IR function, or for an external one a runtime helper or a built-in. */
@@ -3308,6 +3399,28 @@ exec_builtin(
 		status = 1;
 		break;
 
+	case BUILTIN_ID_ZOMP_THREAD_NUM:
+		/* The thread's number in its team, as the calling frame inherited it. */
+		if (count != 0) {
+			status = trap_builtin_arguments(interp, name);
+			break;
+		}
+
+		*result = (uint64_t)(uint32_t)interp->frame->omp_thread;
+		status = 0;
+		break;
+
+	case BUILTIN_ID_ZOMP_TEAM_SIZE:
+		/* The size of the thread's team. */
+		if (count != 0) {
+			status = trap_builtin_arguments(interp, name);
+			break;
+		}
+
+		*result = (uint64_t)(uint32_t)interp->frame->omp_team_size;
+		status = 0;
+		break;
+
 	case BUILTIN_ID_ABORT:
 		/* abort ends the run with its own status. */
 		run = interp->result;
@@ -3325,6 +3438,176 @@ exec_builtin(
 		return BUILTIN_STOPPED;
 
 	return BUILTIN_DONE;
+}
+
+/*
+ * Ends the run with the trap of a built-in called with the wrong number of arguments.
+ */
+static int
+trap_builtin_arguments(
+	struct interp *interp,
+	const char *name)
+{
+	struct zc_buf text;
+	int stopped;
+
+	/* Builds "built-in <name> called with the wrong arguments" with a NUL and traps with it. */
+	zc_buf_init(&text);
+	zc_buf_printf(&text, "built-in %s called with the wrong arguments", name);
+	zc_buf_putc(&text, 0);
+	stopped = trap(interp, NULL, (const char *)text.data);
+	zc_buf_free(&text);
+
+	/* Reports that the run stopped. */
+	return stopped;
+}
+
+/*
+ * Runs one thread of a call of __zomp_fork, or ends the fork.
+ *
+ * The team runs one thread after another: this function starts the body for
+ * the next thread and asks interp_block (through omp_repeat) to run the
+ * calling instruction again when the body returns; once every thread has run
+ * it does nothing, and the frame goes on to the next instruction.  The size of
+ * the team is decided when the fork first runs, from the serial flag, the
+ * nesting, the requested number and the settings of the run, and does not
+ * change until the fork ends.
+ *
+ * Returns 0, or 1 when the run stopped.
+ *
+ * Procedure referenced: [OMP52] 10.1.1 (determining the number of threads
+ * of a parallel region: num_threads, nthreads-var and thread-limit-var, and
+ * a team of 1 for a nested region when the active levels are used up).
+ */
+static int
+exec_omp_fork(
+	struct interp *interp,
+	struct interp_frame *frame,
+	const uint64_t *args,
+	unsigned count)
+{
+	const struct interp_region *region;
+	const struct ir_symbol *symbol;
+	const struct ir_func *func;
+	const struct ir_param *first;
+	const struct ir_param *second;
+	struct interp_frame *thread;
+	uint64_t body_args[2];
+	uint64_t body;
+	int32_t requested;
+	int32_t wanted;
+	uint32_t flags;
+	uint32_t team;
+	int stopped;
+
+	/* The call must carry the body, its context, the requested number and the flags. */
+	if (count != INTERP_FORK_ARGS)
+		return trap(interp, NULL, "__zomp_fork called with the wrong arguments");
+
+	body = args[0];
+	requested = (int32_t)(uint32_t)args[2];
+	flags = (uint32_t)args[3];
+
+	/* The first run of the fork decides the size of the team. */
+	if (frame->omp_fork_next == 0) {
+		wanted = interp->omp_nthreads;
+		if (requested > 0)
+			wanted = requested;
+
+		if (wanted > interp->omp_limit)
+			wanted = interp->omp_limit;
+
+		/* The serial flag, and a region nested in an active one, run as a team of 1. */
+		if ((flags & INTERP_FORK_SERIAL) != 0)
+			wanted = 1;
+		else if (frame->omp_active_level >= interp->omp_max_active_levels)
+			wanted = 1;
+
+		frame->omp_fork_team = (uint32_t)wanted;
+	}
+
+	team = frame->omp_fork_team;
+
+	/* Every thread has run: the fork is over. */
+	if (frame->omp_fork_next >= team) {
+		frame->omp_fork_next = 0;
+		frame->omp_fork_team = 0;
+		return 0;
+	}
+
+	/* The body must be a function of the module with a body of its own. */
+	region = region_find(interp, body);
+	if (region == NULL || region->kind != REGION_FUNCTION || region->base != body)
+		return trap(interp, NULL, "call through non-function pointer");
+
+	symbol = ir_symbol_at(interp->module, region->owner);
+	func = symbol->func;
+	if (func == NULL)
+		return trap(interp, NULL, "__zomp_fork body has the wrong type");
+
+	/* Its type is void (pointer, int), because the thread number is the second argument. */
+	if (func->params.count != 2 || func->ret_type != IR_VOID)
+		return trap(interp, NULL, "__zomp_fork body has the wrong type");
+
+	first = zc_vec_at(&func->params, 0);
+	second = zc_vec_at(&func->params, 1);
+	if (first->type != interp->pointer_type || second->type != IR_I32)
+		return trap(interp, NULL, "__zomp_fork body has the wrong type");
+
+	/*
+	 * Starts the body for the next thread.  The body has no floating or
+	 * aggregate parameter (checked above), so interp_call reads no floating
+	 * argument and the array of them can be NULL.
+	 */
+	body_args[0] = args[1];
+	body_args[1] = frame->omp_fork_next;
+	stopped = interp_call(interp, func, body_args, NULL, NULL, frame, NULL, NULL);
+	if (stopped != 0)
+		return 1;
+
+	/* The new frame is the thread: its number, its team and the levels it is inside. */
+	thread = interp->frame;
+	thread->omp_thread = (int32_t)frame->omp_fork_next;
+	thread->omp_team_size = (int32_t)team;
+	thread->omp_level = frame->omp_level + 1;
+	if (team > 1) {
+		thread->omp_active_level = frame->omp_active_level + 1;
+		thread->omp_active_at = thread->omp_level;
+		thread->omp_active_thread = thread->omp_thread;
+		thread->omp_active_size = (int32_t)team;
+	}
+
+	/* This frame runs the fork's call again, for the next thread, when the body returns. */
+	frame->omp_fork_next++;
+	frame->omp_repeat = 1;
+
+	/* Succeeded: the body is entered. */
+	return 0;
+}
+
+/*
+ * Tells whether a function of the module still holds an OpenMP region: 1 or 0.
+ */
+static int
+module_has_omp_region(
+	const struct ir_module *module)
+{
+	const struct ir_symbol *symbol;
+	uint32_t count;
+	uint32_t index;
+
+	/* Looks at every defined function. */
+	count = ir_symbol_count(module);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		symbol = ir_symbol_at(module, index);
+		if (symbol->func != NULL && symbol->func->omp_regions.count != 0)
+			return 1;
+	}
+
+	/* No function has a region. */
+	return 0;
 }
 
 /*
