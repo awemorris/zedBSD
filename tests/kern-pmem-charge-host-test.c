@@ -31,7 +31,11 @@
  *    whatever the shape of the tree and the way it is truncated, so that no
  *    run is left in the table and the pool is empty;
  *  - return_frames() of tmpfs returns VM frames through
- *    kern_pmem_free_uncharged() and gives back one charge for each.
+ *    kern_pmem_free_uncharged() and gives back one charge for each;
+ *  - a run is counted in the kernel books when it is taken and leaves them
+ *    when kern_pmem_free() gives it back; a refusal of the kernel floor is
+ *    ENOMEM without a HAL call, a HAL failure cancels the count, and a VM
+ *    frame is only noted freed.
  *
  * Build and run through tests/kern-pmem-charge-host-test.sh.  The last line
  * is "kern-pmem-charge-host-test: PASS".
@@ -70,6 +74,7 @@ static const char *fatal_message;
 static long hal_live;
 static unsigned long hal_frees;
 static int hal_fake;
+static int hal_refuse;
 static uintptr_t hal_fake_next;
 
 void
@@ -100,6 +105,8 @@ hal_pmem_alloc(size_t size, size_t alignment, hal_physaddr_t *address)
 	void *memory;
 	size_t rounded;
 
+	if (hal_refuse)
+		return HAL_ERR_NOMEM;
 	hal_live++;
 	if (hal_fake) {
 		hal_fake_next += KERN_PAGE_SIZE;
@@ -192,6 +199,56 @@ unsigned long spin_lock_irqsave(struct spinlock *lock)
 { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 { (void)lock; (void)irq; }
+
+
+/*
+ * The books: what the kernel helpers of vm-phys count.  pinned is the pages
+ * counted as kernel memory, inflight the pages claimed and not yet settled;
+ * freed_plain counts the pages noted freed that were never in the books.
+ */
+static long books_pinned;
+static long books_inflight;
+static long books_freed_plain;
+static unsigned long books_takes;
+static unsigned long books_cancels;
+static int books_refuse;
+
+int
+vm_phys_kernel_take(size_t pages)
+{
+	if (books_refuse)
+		return ENOMEM;
+	books_takes++;
+	books_pinned += (long)pages;
+	books_inflight += (long)pages;
+	return 0;
+}
+
+void
+vm_phys_kernel_settle(size_t pages)
+{
+	books_inflight -= (long)pages;
+}
+
+void
+vm_phys_kernel_cancel(size_t pages)
+{
+	books_cancels++;
+	books_inflight -= (long)pages;
+	books_pinned -= (long)pages;
+}
+
+void
+vm_phys_kernel_freed(size_t pages)
+{
+	books_pinned -= (long)pages;
+}
+
+void
+vm_phys_freed(size_t pages)
+{
+	books_freed_plain += (long)pages;
+}
 
 /* The part of tmpfs.c's state return_frames() touches, and its uncharge. */
 struct tmpfs_state {
@@ -462,10 +519,70 @@ test_return_frames(void)
 	CHECK(hal_live == live);
 }
 
+/* The books follow the runs: counted at the take, settled, and left at the free. */
+static void
+test_books(void)
+{
+	struct kern_pmem run;
+	struct kern_pmem frame;
+	long live;
+	unsigned long takes;
+	unsigned long cancels;
+
+	live = hal_live;
+	takes = books_takes;
+	cancels = books_cancels;
+	books_freed_plain = 0;
+
+	/* A run is counted and settled by whole pages, rounded up. */
+	CHECK(books_pinned == 0 && books_inflight == 0);
+	CHECK(kern_pmem_alloc(2 * KERN_PAGE_SIZE + 1U, KERN_PAGE_SIZE, &run) == 0);
+	CHECK(books_pinned == 3);
+	CHECK(books_inflight == 0);
+	CHECK(books_takes == takes + 1);
+
+	/* Giving it back takes its pages out of the books and notes nothing plain. */
+	CHECK(kern_pmem_free(&run) == 0);
+	CHECK(books_pinned == 0);
+	CHECK(books_freed_plain == 0);
+
+	/* A limited run is counted the same way. */
+	CHECK(kern_pmem_alloc_limited(KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, &run) == 0);
+	CHECK(books_pinned == 1 && books_inflight == 0);
+	CHECK(kern_pmem_free(&run) == 0);
+	CHECK(books_pinned == 0);
+
+	/* A refusal of the floor is ENOMEM, and the HAL is not asked. */
+	books_refuse = 1;
+	run.size = 0;
+	CHECK(kern_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, &run) == ENOMEM);
+	CHECK(kern_pmem_alloc_limited(KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, &run) == ENOMEM);
+	CHECK(run.size == 0);
+	CHECK(hal_live == live);
+	books_refuse = 0;
+
+	/* A HAL failure cancels the claim and leaves nothing counted. */
+	hal_refuse = 1;
+	CHECK(kern_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, &run) != 0);
+	CHECK(kern_pmem_alloc_limited(KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, &run) != 0);
+	hal_refuse = 0;
+	CHECK(books_cancels == cancels + 2);
+	CHECK(books_pinned == 0 && books_inflight == 0);
+
+	/* A VM frame is not in the books: only the plain free is noted. */
+	vm_frame(&frame);
+	CHECK(kern_pmem_free_uncharged(&frame) == 0);
+	CHECK(books_pinned == 0);
+	CHECK(books_freed_plain == 1);
+	books_freed_plain = 0;
+	CHECK(hal_live == live);
+}
+
 int
 main(void)
 {
 	test_uncharged();
+	test_books();
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	test_verify();
 	test_overflow();

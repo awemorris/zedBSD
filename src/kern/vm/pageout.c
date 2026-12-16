@@ -112,6 +112,7 @@ static unsigned oom_dying_waits;
 static size_t vm_free_pages_exact(void);
 static void vm_oom_sample(struct process *process, uint64_t *mapped, int *dying);
 static void pageout_worker(void *argument);
+static int pageout_pass(void);
 
 /*
  * Waits until memory has been freed or a short time has passed.
@@ -396,15 +397,10 @@ pageout_worker(
 {
 	unsigned long irq;
 	uint64_t sequence;
-	size_t minimum;
-	size_t free_pages;
-	unsigned taken;
-	int error;
 	int failed;
 
-	/* The worker takes no argument and keeps memory above the same reserve. */
+	/* The worker takes no argument. */
 	(void)argument;
-	minimum = vm_free_min_pages();
 
 	/* Names itself, so that a wait for memory inside its own reclaim does not wait for it. */
 	__atomic_store_n(&pageout_thread, thread_current(), __ATOMIC_RELEASE);
@@ -423,25 +419,8 @@ pageout_worker(
 		pageout_requested = 0;
 		spin_unlock_irqrestore(&pageout_lock, irq);
 
-		/* Reclaims to the high mark, waking waiters as memory frees. */
-		taken = 0;
-		failed = 0;
-		for (;;) {
-			free_pages = vm_free_pages_exact();
-			if (free_pages >= 3U * minimum)
-				break;
-			error = vm_reclaim_one(NULL);
-			if (error != 0) {
-				failed = 1;
-				break;
-			}
-			taken++;
-			if ((taken % 16U) == 0) {
-				irq = spin_lock_irqsave(&pageout_lock);
-				waitq_wake_all(&free_waitq);
-				spin_unlock_irqrestore(&pageout_lock, irq);
-			}
-		}
+		/* Reclaims to the high mark. */
+		failed = pageout_pass();
 
 		/* Wakes every fault waiting for memory. */
 		irq = spin_lock_irqsave(&pageout_lock);
@@ -451,6 +430,45 @@ pageout_worker(
 		/* Leaves the CPU alone for a moment when nothing could be reclaimed. */
 		if (failed)
 			kern_usleep_range(5000U, 10000U);
+	}
+}
+
+/*
+ * Reclaims until free memory reaches the high mark, and reports whether it
+ * stopped because nothing more could be reclaimed.
+ *
+ * The high mark is read at every pass: the reserve is published when the
+ * commit books start, which may be after the worker was made, and a worker
+ * that kept the value of its start would go on with the old reserve.
+ */
+static int
+pageout_pass(
+	void)
+{
+	unsigned long irq;
+	size_t target;
+	size_t free_pages;
+	unsigned taken;
+	int error;
+
+	/* Reads the high mark afresh. */
+	target = 3U * vm_free_min_pages();
+
+	/* Reclaims to the high mark, waking waiters as memory frees. */
+	taken = 0;
+	for (;;) {
+		free_pages = vm_free_pages_exact();
+		if (free_pages >= target)
+			return 0;
+		error = vm_reclaim_one(NULL);
+		if (error != 0)
+			return 1;
+		taken++;
+		if ((taken % 16U) == 0) {
+			irq = spin_lock_irqsave(&pageout_lock);
+			waitq_wake_all(&free_waitq);
+			spin_unlock_irqrestore(&pageout_lock, irq);
+		}
 	}
 }
 

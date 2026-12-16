@@ -82,6 +82,18 @@ static unsigned fatal_count;
 		CHECK(atomic_load_acquire(&commit_lock) == 0U);		\
 	} while (0)
 
+/*
+ * The CPUs of the machine, and the floors and the reserve worked out by hand
+ * for it and its RAM (1 GiB): 10 tokens of faults and 4 of writes give a
+ * line reserve of 10 x 51 + 3 x 52 + 51 + 51 = 768, the HAL's share is 4 x 8
+ * = 32, the kernel floor 800, the gap above it 400, the frame floor 1200
+ * (the old reserve is 512), and the reserve 1200 + 32 + 1 = 1233.
+ */
+#define STUB_CPUS	4U
+#define EXPECT_LK	800ULL
+#define EXPECT_LF	1200ULL
+#define EXPECT_RRES	1233ULL
+
 /* What the stubs say and count. */
 static struct hal_memstat stub_memory;
 
@@ -187,6 +199,12 @@ hal_get_memstat(
 	*stat = stub_memory;
 }
 
+unsigned
+hal_cpu_count(void)
+{
+	return STUB_CPUS;
+}
+
 struct swap_backend *
 swap_system_backend(void)
 {
@@ -250,6 +268,7 @@ kern_logf(
 
 /* The memory of the machine: 1 GiB of RAM with the given pages free. */
 #define RAM_PAGES	262144ULL
+
 #define PAGE_BYTES	4096ULL
 
 /* Puts the books back as they were at the boot, and the stubs with them. */
@@ -276,6 +295,10 @@ reset(
 	commit_swap_seeded = 0;
 	atomic_store_release(&free_min_old_pages, 0U);
 	atomic_store_release(&floor_frame_pages, 0U);
+	atomic_store_release(&floor_kernel_pages, 0U);
+	kern_memset(&phys_book, 0, sizeof(phys_book));
+	phys_freed_pages = 0;
+	atomic_store_release(&phys_lock, 0U);
 
 	kern_memset(&stub_memory, 0, sizeof(stub_memory));
 	stub_memory.physical_total = RAM_PAGES * PAGE_BYTES;
@@ -417,25 +440,25 @@ test_start(void)
 	CHECK(vm_commit_initialized());
 	vm_commit_get_stats(&stats);
 
-	/* R0 = 200000 + 10, less the 64 pages kept: the pinned kinds other than the kernel's do not add. */
+	/* R0 = 200000 + 10, less the reserve kept (1233 pages, worked out by hand: see EXPECT_RRES): the pinned kinds other than the kernel's do not add. */
 	CHECK(commit_r0_pages == 200010);
-	CHECK(stats.physical_pages == 200010 - 64);
-	CHECK(stats.limit_pages == 200010 - 64);
-	CHECK(stats.reserve_pages == VM_COMMIT_SYSTEM_RESERVE_PAGES);
+	CHECK(stats.physical_pages == 200010 - EXPECT_RRES);
+	CHECK(stats.limit_pages == 200010 - EXPECT_RRES);
+	CHECK(stats.reserve_pages == EXPECT_RRES);
 	CHECK(stats.used_pages == 0);
 
 	/* Worked out from the rules: Wmin is a sixteenth of the RAM, the reserve a thirty-second. */
 	CHECK(stats.working_min_pages == 16384);
-	CHECK(stats.pinned_limit_pages == 200010 - 64 - 16384);
+	CHECK(stats.pinned_limit_pages == 200010 - EXPECT_RRES - 16384);
 	CHECK(stats.root_reserve_t_pages == 8192);
 	CHECK(stats.root_reserve_p_pages == 2048);
 	CHECK(stats.pinned_used_pages == 510);
-	CHECK(stats.floor_frame_pages == RAM_PAGES / 512);
+	CHECK(stats.floor_frame_pages == EXPECT_LF);
 
 	/* A second start is refused and changes nothing. */
 	CHECK(vm_commit_init() == EBUSY);
 	vm_commit_get_stats(&stats);
-	CHECK(stats.limit_pages == 200010 - 64);
+	CHECK(stats.limit_pages == 200010 - EXPECT_RRES);
 	check_quiet();
 
 	/* A machine with nothing to commit is refused. */
@@ -444,7 +467,7 @@ test_start(void)
 	CHECK(!vm_commit_initialized());
 
 	/* A machine with no more than the reserve free has only its swap. */
-	reset(64);
+	reset(EXPECT_RRES);
 	stub_have_swap = 1;
 	stub_swap_total = 1000;
 	CHECK(vm_commit_init() == 0);
@@ -474,7 +497,7 @@ test_swap_match(void)
 	CHECK(vm_commit_init() == 0);
 	vm_commit_get_stats(&stats);
 	CHECK(stats.swap_pages == 100);
-	CHECK(stats.limit_pages == 200000 - 64 + 100);
+	CHECK(stats.limit_pages == 200000 - EXPECT_RRES + 100);
 
 	/* Without a seed the backend's capacity is taken. */
 	reset(200000);
@@ -577,7 +600,7 @@ test_available(void)
 	vm_commit_get_stats(&stats);
 	room = vm_commit_available_pages(stats.limit_pages,
 	    stats.root_reserve_t_pages, stats.used_pages, stats.pinned_used_pages);
-	CHECK(room == 200000 - 64 - 8192 - 700 - 300);
+	CHECK(room == 200000 - EXPECT_RRES - 8192 - 700 - 300);
 	CHECK(vm_commit_reserve((room + 1) * 4096) == ENOMEM);
 	CHECK(vm_commit_reserve(room * 4096) == 0);
 	CHECK(vm_commit_reserve(4096) == ENOMEM);
@@ -883,7 +906,7 @@ test_resize_swap(void)
 	CHECK(vm_commit_init() == 0);
 	actor_kernel();
 	vm_commit_get_stats(&stats);
-	CHECK(stats.limit_pages == 200000 - 64 + 1000);
+	CHECK(stats.limit_pages == 200000 - EXPECT_RRES + 1000);
 
 	/* A stale capacity is refused. */
 	CHECK(vm_commit_resize_swap(999, 2000) == EAGAIN);
@@ -892,7 +915,7 @@ test_resize_swap(void)
 	CHECK(vm_commit_resize_swap(1000, UINT64_MAX) == EOVERFLOW);
 
 	/* The books hold the anonymous reservation and the pinned memory. */
-	CHECK(vm_commit_reserve((200000 - 64 + 400) * 4096) == 0);
+	CHECK(vm_commit_reserve((200000 - EXPECT_RRES + 400) * 4096) == 0);
 	CHECK(vm_commit_pin(VM_COMMIT_PIN_PAGES, 300) == 0);
 
 	/* The books hold 200336 + 300 pages; the memory gives 199936, so the swap must give 700. */
@@ -901,7 +924,7 @@ test_resize_swap(void)
 	CHECK(vm_commit_resize_swap(1000, 700) == 0);
 	vm_commit_get_stats(&stats);
 	CHECK(stats.swap_pages == 700);
-	CHECK(stats.limit_pages == 200000 - 64 + 700);
+	CHECK(stats.limit_pages == 200000 - EXPECT_RRES + 700);
 
 	/* The reserve of the superuser follows the new limit. */
 	CHECK(stats.root_reserve_t_pages == 8192);
@@ -910,7 +933,7 @@ test_resize_swap(void)
 	CHECK(vm_commit_resize_swap(700, 5000) == 0);
 	CHECK(vm_commit_resize_swap(700, 5000) == EAGAIN);
 	vm_commit_get_stats(&stats);
-	CHECK(stats.limit_pages == 200000 - 64 + 5000);
+	CHECK(stats.limit_pages == 200000 - EXPECT_RRES + 5000);
 	check_quiet();
 }
 
@@ -920,21 +943,22 @@ test_resize_swap_small(void)
 {
 	struct vm_commit_stats stats;
 
+	/* 30 pages free is far below the reserve: the limit is 30 + 2000 - 1233 = 797. */
 	reset(30);
 	stub_have_swap = 1;
-	stub_swap_total = 1000;
+	stub_swap_total = 2000;
 	CHECK(vm_commit_init() == 0);
 	actor_kernel();
 	vm_commit_get_stats(&stats);
-	CHECK(stats.limit_pages == 30 + 1000 - 64);
-	CHECK(vm_commit_reserve(960 * 4096) == 0);
+	CHECK(stats.limit_pages == 30 + 2000 - EXPECT_RRES);
+	CHECK(vm_commit_reserve(760 * 4096) == 0);
 
-	/* The plain sum would allow 990 pages of swap, the limit it gives is 956. */
-	CHECK(vm_commit_resize_swap(1000, 990) == ENOMEM);
-	CHECK(vm_commit_resize_swap(1000, 993) == ENOMEM);
-	CHECK(vm_commit_resize_swap(1000, 994) == 0);
+	/* The plain sum would allow 760 pages of swap; the limit the derivation gives needs 1963. */
+	CHECK(vm_commit_resize_swap(2000, 760) == ENOMEM);
+	CHECK(vm_commit_resize_swap(2000, 1962) == ENOMEM);
+	CHECK(vm_commit_resize_swap(2000, 1963) == 0);
 	vm_commit_get_stats(&stats);
-	CHECK(stats.limit_pages == 960);
+	CHECK(stats.limit_pages == 760);
 	check_quiet();
 }
 
@@ -1039,11 +1063,14 @@ test_frame_floor(void)
 	reset(200000);
 	CHECK(vm_free_min_pages() == RAM_PAGES / 512);
 
-	/* The books starting does not move it while the floor they publish is 0. */
+	/* The books starting publishes the frame floor and the kernel floor they worked out. */
 	CHECK(vm_commit_init() == 0);
-	CHECK(vm_free_min_pages() == RAM_PAGES / 512);
+	CHECK(vm_free_min_pages() == EXPECT_LF);
+	CHECK(phys_floor_pages(VM_PHYS_FLOOR_FRAME) == EXPECT_LF);
+	CHECK(phys_floor_pages(VM_PHYS_FLOOR_KERNEL) == EXPECT_LK);
+	CHECK(phys_floor_pages(VM_PHYS_FLOOR_TOKEN) == 0);
 	vm_commit_get_stats(&stats);
-	CHECK(stats.floor_frame_pages == RAM_PAGES / 512);
+	CHECK(stats.floor_frame_pages == EXPECT_LF);
 
 	/* A floor the books publish above it wins, and the answer is not held on to. */
 	vm_phys_floor_frame_set(5000);

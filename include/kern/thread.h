@@ -15,6 +15,7 @@
 #include <kern/atomic.h>
 #include <kern/sched-priority.h>
 #include <kern/types.h>
+#include <kern/vm-phys.h>
 #include <kern/waitq.h>
 #include <uapi/signal.h>
 #include <uapi/types.h>
@@ -254,8 +255,9 @@ struct thread {
 	 * vm_io_token_stack and vm_io_token_depth hold the I/O tokens it
 	 * holds (at most two, the outer one first);
 	 * vm_inflight_frames counts the frames it has taken and not yet handed
-	 * over; vm_pin_spare is what is left of its pin reserve.  Nothing
-	 * reads them until the stages that use them are in; they are zero.
+	 * over; vm_pin_spare is what is left of its pin reserve; and
+	 * vm_last_shortage is the last claim of physical memory that was
+	 * refused to the thread.  They are zero until used.
 	 */
 	unsigned vm_io_commit_depth;
 	unsigned vm_fault_depth;
@@ -263,6 +265,7 @@ struct thread {
 	unsigned vm_io_token_depth;
 	unsigned vm_inflight_frames;
 	unsigned vm_pin_spare;
+	struct vm_phys_shortage vm_last_shortage;
 
 #if CONFIG_KERN_DESKTOP_BALANCER
 	/*

@@ -32,6 +32,7 @@
 #include <limits.h>
 #include <hal/hal.h>
 #include <kern/pmem.h>
+#include <kern/vm-phys.h>
 #include <uapi/block.h>
 #include <uapi/sysctl.h>
 #include "kern/clock.h"
@@ -2829,12 +2830,14 @@ bio_async_enable(struct disk *disk)
 	struct thread *thread;
 	struct kern_pmem memory;
 	size_t allocation_size;
+	size_t allocation_pages;
 	unsigned long registry_irq;
 	unsigned long irq;
 	unsigned index;
 	size_t controls;
 	int error;
 
+	allocation_pages = 0;
 	error = async_initialize();
 	if (error != 0)
 		return error;
@@ -2876,10 +2879,25 @@ bio_async_enable(struct disk *disk)
 
 	allocation_size = controls + ASYNC_SLOTS * KERN_IO_BATCH_MAX;
 	kern_memset(&memory, 0, sizeof(memory));
+
+	/* Counts the pages as pinned kernel memory and claims them above the floor of the kernel. */
+	allocation_pages = (allocation_size + KERN_PAGE_SIZE - 1U) / KERN_PAGE_SIZE;
+	if (vm_phys_kernel_take(allocation_pages) != 0) {
+		error = ENOMEM;
+		goto failed_memory;
+	}
+
 	memory.size = allocation_size;
 	error = hal_pmem_alloc(allocation_size, KERN_PAGE_SIZE,
 			       &memory.paddr);
-	if (error != HAL_OK || hal_pmem_to_kernel(memory.paddr) == NULL) {
+	if (error != HAL_OK) {
+		vm_phys_kernel_cancel(allocation_pages);
+		memory.size = 0;
+		error = ENOMEM;
+		goto failed_memory;
+	}
+	vm_phys_kernel_settle(allocation_pages);
+	if (hal_pmem_to_kernel(memory.paddr) == NULL) {
 		error = ENOMEM;
 		goto failed_memory;
 	}
@@ -2921,6 +2939,8 @@ bio_async_enable(struct disk *disk)
 failed_memory:
 	if (memory.size != 0 && hal_pmem_free(&memory.paddr, memory.size) != HAL_OK)
 		HAL_FATAL("BIO endpoint rollback failed");
+	if (memory.size != 0)
+		vm_phys_kernel_freed(allocation_pages);
 	registry_irq = spin_lock_irqsave(&async_registry);
 	irq = spin_lock_irqsave(&endpoint->lock);
 
@@ -2974,6 +2994,8 @@ bio_async_disable(struct disk *disk)
 		spin_unlock_irqrestore(&endpoint->lock, irq);
 		spin_unlock_irqrestore(&async_registry, registry_irq);
 		error = hal_pmem_free(&memory.paddr, memory.size);
+		if (error == HAL_OK)
+			vm_phys_kernel_freed((memory.size + KERN_PAGE_SIZE - 1U) / KERN_PAGE_SIZE);
 		registry_irq = spin_lock_irqsave(&async_registry);
 		irq = spin_lock_irqsave(&endpoint->lock);
 		if (error != HAL_OK) {

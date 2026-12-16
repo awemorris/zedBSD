@@ -20,6 +20,7 @@
 #include "kern/vm-lock.h"
 #include "kern/vmspace.h"
 #include "kern/vm-commit.h"
+#include "kern/vm-phys.h"
 #include "kern/io-pool.h"
 #include "kern/disk.h"
 #include "kern/cache-memory.h"
@@ -503,6 +504,7 @@ vm_object_release_page_storage(
 	/* Returns data credits only after the physical frame has retired. */
 	if (hal_pmem_free(&page->pmem.paddr, page->pmem.size) != HAL_OK)
 		HAL_FATAL("VM object frame retirement failed");
+	vm_phys_freed(page->pmem.size / PAGE_SIZE);
 
 	if (cache_memory_release != NULL)
 		cache_memory_release(CACHE_MEMORY_FILE_DATA, PAGE_SIZE);
@@ -876,6 +878,7 @@ object_descriptor_free(
 	if (memory.size != 0) {
 		if (hal_pmem_free(&memory.paddr, memory.size) != HAL_OK)
 			HAL_FATAL("VM descriptor slab retirement failed");
+		vm_phys_freed(memory.size / PAGE_SIZE);
 		if (cache_memory_release != NULL)
 			cache_memory_release(CACHE_MEMORY_FILE_META, PAGE_SIZE);
 	}

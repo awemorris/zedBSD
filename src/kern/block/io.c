@@ -24,6 +24,7 @@
 #include "kern/atomic.h"
 #include "kern/io-stats.h"
 #include "kern/klog.h"
+#include "kern/vm-phys.h"
 #include <kern/kcrt.h>
 
 #define IO_POOL_MAX_BYTES (64U * 1024U * 1024U)
@@ -333,6 +334,7 @@ io_scratch_alloc(
 	struct io_scratch scratch;
 	size_t page;
 	size_t rounded;
+	size_t pages;
 	int error;
 
 	/* Rejects a missing output and empties it before any allocation. */
@@ -346,23 +348,32 @@ io_scratch_alloc(
 		return HAL_ERR_INVALID;
 	rounded = (size + page - 1U) / page * page;
 
+	/* Counts the pages as pinned kernel memory and claims them above the floor of the kernel. */
+	pages = rounded / page;
+	if (vm_phys_kernel_take(pages) != 0)
+		return HAL_ERR_NOMEM;
+
 	/* Asks for contiguous physical memory of at least the rounded size. */
 	kern_memset(&scratch, 0, sizeof(scratch));
 	scratch.physical.size = rounded;
 	error = hal_pmem_alloc(rounded, page, &scratch.physical.paddr);
-	if (error == HAL_OK &&
-	    hal_pmem_to_kernel(scratch.physical.paddr) != NULL) {
+	if (error != HAL_OK) {
+		vm_phys_kernel_cancel(pages);
+		return HAL_ERR_NOMEM;
+	}
+	vm_phys_kernel_settle(pages);
+	if (hal_pmem_to_kernel(scratch.physical.paddr) != NULL) {
 		scratch.vaddr = hal_pmem_to_kernel(scratch.physical.paddr);
 		scratch.size = scratch.physical.size;
 		*result = scratch;
 		return HAL_OK;
 	}
 
-	/* Returns a short or failed physical allocation. */
-	if (scratch.physical.size != 0 &&
-	    hal_pmem_free(&scratch.physical.paddr,
+	/* Returns a short physical allocation. */
+	if (hal_pmem_free(&scratch.physical.paddr,
 			  scratch.physical.size) != HAL_OK)
 		HAL_FATAL("scratch physical rollback failed");
+	vm_phys_kernel_freed(pages);
 
 	/* Failed. */
 	return HAL_ERR_NOMEM;
@@ -378,19 +389,25 @@ int
 io_scratch_free(
 	struct io_scratch *scratch)
 {
+	size_t pages;
 	int error;
 
 	/* Rejects a description that owns no region. */
 	if (scratch == NULL || scratch->vaddr == NULL || scratch->size == 0)
 		return HAL_ERR_INVALID;
 
+	/* Counts the pages of the region before the description is emptied. */
+	pages = scratch->physical.size / hal_space_get_page_size(1);
+
 	/* Returns the contiguous physical memory. */
 	error = hal_pmem_free(&scratch->physical.paddr,
 			      scratch->physical.size);
 
-	/* Empties the description only once its region is really gone. */
-	if (error == HAL_OK)
+	/* Empties the description only once its region is really gone, and takes its pages out of the books. */
+	if (error == HAL_OK) {
 		kern_memset(scratch, 0, sizeof(*scratch));
+		vm_phys_kernel_freed(pages);
+	}
 
 	/* Reports why the release failed. */
 	if (error != 0)

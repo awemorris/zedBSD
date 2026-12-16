@@ -22,7 +22,6 @@
 #include <stdint.h>
 
 #define VM_COMMIT_PAGE_SIZE	4096U
-#define VM_COMMIT_SYSTEM_RESERVE_PAGES	64U
 
 /* The kinds of pinned memory, in the order of the pinned book. */
 enum vm_commit_pin_kind {

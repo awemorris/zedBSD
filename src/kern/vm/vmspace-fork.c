@@ -23,6 +23,8 @@
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
 #include "kern/vm-reclaim.h"
+#include "kern/vm-phys.h"
+#include "kern/vm-phys-hal.h"
 #include <uapi/errno.h>
 #include <uapi/mman.h>
 #include <kern/kcrt.h>
@@ -55,7 +57,7 @@ static int fork_batch_share(struct vmspace *source, struct vmspace *copy, struct
 static int fork_share_page(struct vmspace *source, struct vm_region *source_region, struct vm_region *copy_region, struct vm_page *source_page, struct vm_page *copy_page, struct vmspace_fork_entry *entry, struct vm_private_page **wait_backing);
 static int fork_batch_map(struct vmspace *source, struct vmspace *copy, struct vmspace_fork_entry *batch, unsigned count);
 static unsigned fork_run_end(const struct vmspace_fork_entry *batch, unsigned first, unsigned count, uintptr_t *start, size_t *size);
-static int fork_entry_map(struct vmspace *copy, struct vmspace_fork_entry *entry);
+static int fork_entry_map(struct vmspace *copy, struct vmspace_fork_entry *entry, int claimed);
 static void fork_batch_release(struct vmspace *source, struct vm_region *source_region, struct vmspace_fork_entry *batch, unsigned count);
 
 /*
@@ -575,6 +577,7 @@ fork_batch_map(
 	struct vmspace_fork_entry *entry;
 	uintptr_t run_start;
 	size_t run_size;
+	size_t run_pages;
 	unsigned run_end;
 	unsigned index;
 	int status;
@@ -593,7 +596,7 @@ fork_batch_map(
 
 		/* An outright copy is the child's alone: the parent's PTE stays. */
 		if (entry->eager) {
-			map_error = fork_entry_map(copy, entry);
+			map_error = fork_entry_map(copy, entry, 0);
 			index++;
 			continue;
 		}
@@ -609,11 +612,25 @@ fork_batch_map(
 			break;
 		}
 
+		/*
+		 * Claims what the child's tables of the run may take, before the
+		 * run is mapped.  The run's own range is what bounds them, not
+		 * the batch's: the batch does not come in address order.
+		 */
+		run_pages = vm_phys_fork_run_pages(run_start, run_start + run_size);
+		if (vm_phys_take(run_pages, VM_PHYS_FLOOR_KERNEL) != 0) {
+			map_error = ENOMEM;
+			break;
+		}
+
 		/* Maps the child's pages of the run now that the parent's are read-only. */
 		while (index < run_end && map_error == 0) {
-			map_error = fork_entry_map(copy, &batch[index]);
+			map_error = fork_entry_map(copy, &batch[index], 1);
 			index++;
 		}
+
+		/* Ends the claim of the run. */
+		vm_phys_settle(run_pages);
 	}
 
 	/* Reports a PTE that could not be changed. */
@@ -679,16 +696,25 @@ fork_run_end(
 static int
 fork_entry_map(
 	struct vmspace *copy,
-	struct vmspace_fork_entry *entry)
+	struct vmspace_fork_entry *entry,
+	int claimed)
 {
 	int status;
 
-	/* Makes the child's PTE. */
-	status = hal_space_map(copy->space,
-			       (void *)entry->page_address,
-			       entry->physical,
-			       PAGE_SIZE,
-			       entry->cow_prot);
+	/* Makes the child's PTE, under the claim of its run or with a claim of its own. */
+	if (claimed)
+		status = hal_space_map(copy->space,
+				       (void *)entry->page_address,
+				       entry->physical,
+				       PAGE_SIZE,
+				       entry->cow_prot);
+	else
+		status = vm_space_map(copy->space,
+				      (void *)entry->page_address,
+				      entry->physical,
+				      PAGE_SIZE,
+				      entry->cow_prot,
+				      VM_PHYS_MAP_PAGES);
 	if (status != HAL_OK)
 		return ENOMEM;
 

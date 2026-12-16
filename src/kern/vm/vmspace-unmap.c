@@ -25,6 +25,7 @@
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
 #include "kern/vm-reclaim.h"
+#include "kern/vm-phys-hal.h"
 #include <uapi/errno.h>
 #include <uapi/mman.h>
 #include <kern/kcrt.h>
@@ -1963,28 +1964,28 @@ vmspace_protect_locked(
 				/* Restores a previously inaccessible device page from its immutable physical extent. */
 				physical = (hal_physaddr_t)(region->device->physical +
 				    region->device_offset + page->address - region->start);
-				hal_error = hal_space_map(
+				hal_error = vm_space_map(
 					vm->space,
 					(void *)page->address,
 					physical,
 					PAGE_SIZE,
-					page_prot);
+					page_prot, VM_PHYS_MAP_PAGES);
 				if (hal_error == HAL_OK) {
 					/* Rollback must remove this newly restored PTE if a later page fails. */
 					page->flags |= VM_MAPPING_MAPPED | VM_MAPPING_PROTECT_ADDED;
 				}
 			} else if (prot != 0 && page->object_page != NULL) {
-				hal_error = hal_space_map(vm->space,
+				hal_error = vm_space_map(vm->space,
 				    (void *)page->address,
-				    page->object_page->pmem.paddr, PAGE_SIZE, page_prot);
+				    page->object_page->pmem.paddr, PAGE_SIZE, page_prot, VM_PHYS_MAP_PAGES);
 				if (hal_error == HAL_OK)
 					page->flags |= VM_MAPPING_MAPPED |
 					    VM_MAPPING_PROTECT_ADDED;
 			} else if (prot != 0 &&
 			    vm_private_page_is_resident(page)) {
-				hal_error = hal_space_map(vm->space,
+				hal_error = vm_space_map(vm->space,
 				    (void *)page->address,
-				    page->private_page->pmem.paddr, PAGE_SIZE, page_prot);
+				    page->private_page->pmem.paddr, PAGE_SIZE, page_prot, VM_PHYS_MAP_PAGES);
 				if (hal_error == HAL_OK)
 					page->flags |= VM_MAPPING_MAPPED |
 					    VM_MAPPING_PROTECT_ADDED;
@@ -2057,10 +2058,21 @@ rollback:
 				 * calls hal_space_unmap() alone, which does not fail for
 				 * a valid user range, so a rollback never gets here.  If
 				 * it did, the invariant is broken.
+				 *
+				 * The tables the map may take are claimed first.  When
+				 * the floor refuses them the page is left unmapped,
+				 * and the next fault on it maps it again.
 				 */
-				if (hal_space_map(vm->space,
+				if (vm_phys_take(VM_PHYS_MAP_PAGES,
+				    VM_PHYS_FLOOR_KERNEL) != 0) {
+					rollback->flags &= ~VM_MAPPING_PROTECT_REMOVED;
+					continue;
+				}
+				hal_error = hal_space_map(vm->space,
 				    (void *)rollback->address, physical, PAGE_SIZE,
-				    vm_page_effective_prot(rollback)) != HAL_OK)
+				    vm_page_effective_prot(rollback));
+				vm_phys_settle(VM_PHYS_MAP_PAGES);
+				if (hal_error != HAL_OK)
 					HAL_FATAL("VM protection rollback map failed");
 				rollback->flags &= ~VM_MAPPING_PROTECT_REMOVED;
 				rollback->flags |= VM_MAPPING_MAPPED;

@@ -1,0 +1,138 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The calls of the HAL that take physical memory (kernel's own header)
+ *
+ * The HAL takes memory for tables, records and stacks inside some of its
+ * calls.  The kernel claims the most such a call may take before it makes
+ * the call, so that the floors of vm-phys.h hold for the HAL's memory too.
+ */
+
+#ifndef KERN_KERN_VM_PHYS_HAL_H
+#define KERN_KERN_VM_PHYS_HAL_H
+
+#include <kern/vm-phys.h>
+#include <hal/hal.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * The most pages the HAL may take from the allocator for one call, by kind
+ * of call, for the machine this is built for.  Each is what the caller takes
+ * from the books of the floor before it makes the call.
+ *
+ * A map of one page needs a table and a record for each level of the space
+ * (three levels on x86_64 and arm64, two on riscv64).  A space needs its
+ * root and a record.  A task needs its kernel stack, its records and, on
+ * x86_64, the areas of the floating-point state; the leaf table of the
+ * stack window and the stack sink of the first stack are a few more.
+ */
+#if defined(__riscv)
+#define VM_PHYS_PT_LEVELS	2U
+#else
+#define VM_PHYS_PT_LEVELS	3U
+#endif
+#define VM_PHYS_MAP_PAGES	(2U * VM_PHYS_PT_LEVELS)
+#define VM_SPACE_HAL_PAGES	2U
+#if defined(__x86_64__)
+#define KERN_THREAD_HAL_PAGES		23U
+#define KERN_THREAD_HAL_WINDOW_PAGES	1U
+#else
+#define KERN_THREAD_HAL_PAGES		12U
+#define KERN_THREAD_HAL_WINDOW_PAGES	5U
+#endif
+
+/*
+ * The calls of the HAL that may take physical memory for tables and records,
+ * each preceded by a claim of what the call may take at most and followed by
+ * the end of the claim.  A claim the floor refuses is a failure of the same
+ * kind as the HAL's own (no memory) and the HAL is not called.
+ */
+static inline int
+vm_space_map(
+	hal_space_t space,
+	void *address,
+	hal_physaddr_t paddr,
+	size_t size,
+	uint32_t attributes,
+	size_t table_pages)
+{
+	int status;
+
+	/* Claims what the tables of the map may take. */
+	if (vm_phys_take(table_pages, VM_PHYS_FLOOR_KERNEL) != 0)
+		return HAL_ERR_NOMEM;
+
+	/* Maps, and ends the claim whether or not the HAL took the pages. */
+	status = hal_space_map(space, address, paddr, size, attributes);
+	vm_phys_settle(table_pages);
+
+	/* Reports the HAL's answer. */
+	return status;
+}
+
+static inline hal_space_t
+vm_space_create(void)
+{
+	hal_space_t space;
+
+	/* Claims the root of the space and its record. */
+	if (vm_phys_take(VM_SPACE_HAL_PAGES, VM_PHYS_FLOOR_KERNEL) != 0)
+		return NULL;
+
+	/* Creates the space, and ends the claim. */
+	space = hal_space_create();
+	vm_phys_settle(VM_SPACE_HAL_PAGES);
+
+	/* Reports the space, or none. */
+	return space;
+}
+
+static inline hal_task_t
+vm_task_create(
+	hal_space_t space,
+	void (*start)(void *p),
+	void *argument,
+	void *user_stack_pointer)
+{
+	hal_task_t task;
+
+	/* Claims what a task may take. */
+	if (vm_phys_take(KERN_THREAD_HAL_PAGES + KERN_THREAD_HAL_WINDOW_PAGES,
+	    VM_PHYS_FLOOR_KERNEL) != 0)
+		return NULL;
+
+	/* Creates the task, and ends the claim. */
+	task = hal_task_create(space, start, argument, user_stack_pointer);
+	vm_phys_settle(KERN_THREAD_HAL_PAGES + KERN_THREAD_HAL_WINDOW_PAGES);
+
+	/* Reports the task, or none. */
+	return task;
+}
+
+static inline hal_task_t
+vm_task_fork_current(
+	hal_space_t child_space,
+	intptr_t child_syscall_result)
+{
+	hal_task_t task;
+
+	/* Claims what a task may take. */
+	if (vm_phys_take(KERN_THREAD_HAL_PAGES + KERN_THREAD_HAL_WINDOW_PAGES,
+	    VM_PHYS_FLOOR_KERNEL) != 0)
+		return NULL;
+
+	/* Forks the task, and ends the claim. */
+	task = hal_task_fork_current(child_space, child_syscall_result);
+	vm_phys_settle(KERN_THREAD_HAL_PAGES + KERN_THREAD_HAL_WINDOW_PAGES);
+
+	/* Reports the task, or none. */
+	return task;
+}
+
+#endif

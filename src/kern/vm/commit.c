@@ -260,10 +260,13 @@ vm_commit_init(
 {
 	struct hal_memstat memory;
 	struct swap_backend *swap;
+	struct vm_floor_input floor_input;
+	struct vm_floors floors;
 	uint32_t swap_pages;
 	uint32_t swap_free;
 	uint64_t kernel_before;
 	uint64_t kernel_after;
+	unsigned small_memory;
 	bool enabled;
 
 	swap_pages = 0;
@@ -285,6 +288,19 @@ vm_commit_init(
 	swap = swap_system_backend();
 	if (swap != NULL)
 		(void)swap_get_stats(swap, &swap_pages, &swap_free);
+
+	/*
+	 * Works out the floors and the reserve from the CPUs, the memory and
+	 * the kind of build.  They depend on nothing the books hold, so the
+	 * arithmetic is done outside the lock.
+	 */
+	small_memory = 0;
+#ifdef CONFIG_VM_IO_TOKEN_MIN
+	small_memory = 1;
+#endif
+	floor_input = vm_floor_input_for((uint64_t)hal_cpu_count(),
+	    (uint64_t)memory.physical_total / VM_COMMIT_PAGE_SIZE, small_memory);
+	floors = vm_commit_limits_compute(&floor_input);
 
 	/* Rejects a second initialization. */
 	enabled = commit_lock_enter();
@@ -314,7 +330,7 @@ vm_commit_init(
 	commit_r0_pages = (uint64_t)memory.physical_free / VM_COMMIT_PAGE_SIZE;
 	kernel_after = commit_pinned.kind[VM_PINNED_KERNEL];
 	commit_r0_pages += kernel_before < kernel_after ? kernel_before : kernel_after;
-	commit_rres_pages = VM_COMMIT_SYSTEM_RESERVE_PAGES;
+	commit_rres_pages = floors.rres;
 	commit_page_table_base = memory.page_table_count;
 
 	/* Publishes the limits; a zero limit means nothing can ever commit. */
@@ -324,6 +340,9 @@ vm_commit_init(
 		return ENOMEM;
 	}
 
+	/* Publishes the floors the claims of physical memory are judged by, with the limits. */
+	vm_phys_floor_frame_set((size_t)floors.lf);
+	vm_phys_floor_kernel_set((size_t)floors.lk);
 	atomic_store_release(&commit_initialized, 1U);
 
 	commit_lock_leave(enabled);

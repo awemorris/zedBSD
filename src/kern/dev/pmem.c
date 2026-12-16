@@ -21,8 +21,10 @@
 #include "kern/clock.h"
 #include "kern/klog.h"
 #include "kern/lock.h"
+#include "kern/page.h"
 #include "kern/platform.h"
 #include "kern/pmem.h"
+#include "kern/vm-phys.h"
 
 /* The longest name of one boot framebuffer value, terminator included. */
 #define BOOT_FRAMEBUFFER_NAME_MAX	64U
@@ -31,7 +33,8 @@
 #define DEVICE_CACHE_POLICY_MASK	0xffU
 
 static int boot_framebuffer_value(const char *prefix, const char *value_name, uint64_t *value);
-static int pmem_release(struct kern_pmem *run);
+static int pmem_release(struct kern_pmem *run, int counted);
+static size_t pmem_run_pages(size_t size);
 
 #ifdef CONFIG_VM_COMMIT_VERIFY
 /*
@@ -96,16 +99,25 @@ kern_pmem_alloc(
 	size_t alignment,
 	struct kern_pmem *run)
 {
+	size_t pages;
 	int status;
 
 	/* Requires a destination for the run. */
 	if (run == NULL)
 		return EINVAL;
 
+	/* Counts the pages as pinned kernel memory and claims them above the floor of the kernel. */
+	pages = pmem_run_pages(size);
+	if (vm_phys_kernel_take(pages) != 0)
+		return ENOMEM;
+
 	/* Records the requested size so the release can repeat it. */
 	status = hal_pmem_alloc(size, alignment, &run->paddr);
-	if (status != HAL_OK)
+	if (status != HAL_OK) {
+		vm_phys_kernel_cancel(pages);
 		return pmem_error(status);
+	}
+	vm_phys_kernel_settle(pages);
 	run->size = size;
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	pmem_verify_add(run);
@@ -127,18 +139,27 @@ kern_pmem_alloc_limited(
 	size_t boundary,
 	struct kern_pmem *run)
 {
+	size_t pages;
 	int status;
 
 	/* Requires a destination for the run. */
 	if (run == NULL)
 		return EINVAL;
 
+	/* Counts the pages as pinned kernel memory and claims them above the floor of the kernel. */
+	pages = pmem_run_pages(size);
+	if (vm_phys_kernel_take(pages) != 0)
+		return ENOMEM;
+
 	/* Searches only the range the device can reach. */
 	status = hal_pmem_alloc_limited(size, alignment,
 					(hal_physaddr_t)max_address, boundary,
 					&run->paddr);
-	if (status != HAL_OK)
+	if (status != HAL_OK) {
+		vm_phys_kernel_cancel(pages);
 		return pmem_error(status);
+	}
+	vm_phys_kernel_settle(pages);
 	run->size = size;
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	pmem_verify_add(run);
@@ -172,8 +193,8 @@ kern_pmem_free(
 	}
 #endif
 
-	/* Releases the run. */
-	return pmem_release(run);
+	/* Releases the run, and takes its pages out of the books. */
+	return pmem_release(run, 1);
 }
 
 /*
@@ -192,25 +213,57 @@ kern_pmem_free_uncharged(
 	if (run->size == 0)
 		return 0;
 
-	/* Releases the run. */
-	return pmem_release(run);
+	/* Releases the run; its pages are not in the books. */
+	return pmem_release(run, 0);
 }
 
 /*
  * Gives one run back to the HAL and empties the caller's record.
+ *
+ * counted says whether the run's pages are in the books as pinned kernel
+ * memory, which they leave when the run goes back.
  */
 static int
 pmem_release(
-	struct kern_pmem *run)
+	struct kern_pmem *run,
+	int counted)
 {
+	size_t pages;
 	int status;
+
+	/* Counts the pages before the record is emptied. */
+	pages = pmem_run_pages(run->size);
 
 	/* Releases the run and empties the caller's record. */
 	status = hal_pmem_free(&run->paddr, run->size);
 	if (status != HAL_OK)
 		return pmem_error(status);
 	run->size = 0;
+
+	/* Takes the pages out of the books, and notes them freed. */
+	if (counted)
+		vm_phys_kernel_freed(pages);
+	else
+		vm_phys_freed(pages);
 	return 0;
+}
+
+/*
+ * Gives the pages a run of a size takes.
+ */
+static size_t
+pmem_run_pages(
+	size_t size)
+{
+	size_t pages;
+
+	/* Rounds the size up to whole pages. */
+	pages = size / KERN_PAGE_SIZE;
+	if ((size % KERN_PAGE_SIZE) != 0)
+		pages++;
+
+	/* Reports the pages. */
+	return pages;
 }
 
 /*
