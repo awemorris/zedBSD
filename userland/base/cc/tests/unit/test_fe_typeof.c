@@ -26,11 +26,15 @@
 #include "fe/fe.h"
 #include "tests/unit/fe_testlib.h"
 
+/* The globals the parameter operand programs count with: c counts calls of g, lg logs the calls of r in decimal digits. */
+#define PARAM_PRELUDE "int c;\nint lg;\nint g(void)\n{\n\treturn ++c;\n}\nint r(int v)\n{\n\tlg = lg * 10 + v;\n\treturn 3;\n}\n"
+
 static void test_typeof_basic(void);
 static void test_typeof_no_conversion(void);
 static void test_typeof_not_evaluated(void);
 static void test_typeof_vla_size_kept(void);
 static void test_typeof_vla_borrowed_copies(void);
+static void test_typeof_parameter_operand(void);
 static void test_typeof_errors(void);
 static void test_nullptr_basic(void);
 static void test_nullptr_errors(void);
@@ -683,6 +687,76 @@ test_typeof_vla_borrowed_copies(void)
 }
 
 /*
+ * Checks that the operand of a typeof in the specifiers of a parameter is evaluated when the function is entered.
+ *
+ * Values referenced: [C23] 6.9.2p11 (the size expressions of each variably
+ * modified parameter and the typeof operators used in the declarations of
+ * the parameters are evaluated on entry), 6.7.3.6p4 (the operand is
+ * evaluated when its type is variably modified).  The parameters go in
+ * order, and within one the operand comes before its declarator's sizes.
+ */
+static void
+test_typeof_parameter_operand(void)
+{
+	/* The operand in a parameter list is evaluated on entry, though the type is not used: g is called once and the pointer is to 3 ints (1 * 10 + 3). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((g(), (int (*)[n])0)) p) { return c * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 13);
+
+	/* A side effect on a parameter inside the operand happens once (4 * 10 + 3). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((int (*)[n++])0) p) { return n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 43);
+
+	/* The operands and the sizes are evaluated in the order of the parameters, and within one parameter the operand comes before its own sizes (1, 2, 3). */
+	check_run(PARAM_PRELUDE "int f(int n, int (*a)[r(1)], typeof((r(2), (int (*)[n])0)) p, int (*b)[r(3)]) { return lg; }\nint main(void) { return f(3, 0, 0, 0); }\n", 123);
+
+	/* Within a parameter the operand of the typeof comes before the size of the declarator (1, 2). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((r(1), (int (*)[n])0)) (*p)[r(2)]) { return lg; }\nint main(void) { return f(3, 0); }\n", 12);
+
+	/* A parameter with no name evaluates its operand too, once (1 * 10 + 4). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((g(), (int (*)[n++])0))) { return c * 10 + n; }\nint main(void) { return f(3, 0); }\n", 14);
+
+	/* A qualified type of a dereferenced operand: once (1 * 100 + 4 * 10 + 3). */
+	check_run(PARAM_PRELUDE "int f(int n, const typeof(*(g(), (int (*)[n++])0)) *p) { return c * 100 + n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 143);
+
+	/* A typeof of a typeof: once. */
+	check_run(PARAM_PRELUDE "int f(int n, typeof(typeof((g(), (int (*)[n++])0))) p) { return c * 100 + n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 143);
+
+	/* An operand whose type is not variably modified is not evaluated. */
+	check_run(PARAM_PRELUDE "int f(int n, typeof(g()) p) { return c * 10 + n + p; }\nint main(void) { return f(3, 0); }\n", 3);
+
+	/* Each call to the function evaluates the operand again. */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((g(), (int (*)[n])0)) p) { return c * 10 + (int)(sizeof *p / 4); }\nint main(void) { f(3, 0); return f(3, 0); }\n", 23);
+
+	/* A definition after a prototype of the same function evaluates the operand as well. */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((g(), (int (*)[n])0)) p);\nint f(int n, typeof((g(), (int (*)[n])0)) p) { return c * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 13);
+
+	/* An operand that changes a parameter is evaluated before the sizes that read it: n is 13 by then (13 * 10 + 13). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((n += 10, (int (*)[n])0)) p) { return n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 143);
+
+	/* Two parameters each evaluate their own operand, in order (2 * 100 + 3 * 10 + 4). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((g(), (int (*)[n])0)) p, typeof((g(), (int (*)[n + 1])0)) q) { return c * 100 + (int)(sizeof *p / 4) * 10 + (int)(sizeof *q / 4); }\nint main(void) { return f(3, 0, 0); }\n", 234);
+
+	/* An atomic type specifier passes the operand of its type name on (1 * 100 + 4 * 10 + 3). */
+	check_run(PARAM_PRELUDE "int f(int n, _Atomic(typeof((g(), (int (*)[n++])0))) p) { return c * 100 + n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 143);
+
+	/* A typeof inside the type name of a typeof is evaluated once. */
+	check_run(PARAM_PRELUDE "int f(int n, typeof(typeof((g(), (int (*)[n++])0)) *) p) { return c * 100 + n * 10 + (int)(sizeof **p / 4); }\nint main(void) { int a[3]; int (*ap)[3] = &a; return f(3, &ap); }\n", 143);
+
+	/* An operand that is an expression on a cast is evaluated once (4 * 10 + 3). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((int (*)[n++])0 + 1) p) { return n * 10 + (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 43);
+
+	/* Operands that are variably modified are evaluated and the others are not: three calls. */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((g(), (int (*)[n])0)) p, typeof((g(), (int (*)[n])0)) q, typeof(g()) s, typeof((g(), (int (*)[n])0)) t) { return c; }\nint main(void) { return f(3, 0, 0, 0, 0); }\n", 3);
+
+	/* A cast to a variably modified type inside the operand evaluates its own size before its operand (1, 2). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof((int (*)[r(1)])(r(2), (void *)0)) p) { return lg; }\nint main(void) { return f(3, 0); }\n", 12);
+
+	/* A parameter adjusted to a pointer to a type that is no longer variably modified still evaluates the operand (1 * 10 + 2). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof(*(g(), (int (*)[n])0)) a) { n = 9; return c * 10 + (int)(sizeof a / sizeof a[0]); }\nint main(void) { int x[3]; return f(3, x); }\n", 12);
+
+	/* An atomic type specifier in a block passes the operand on as well (1 * 100 + 4 * 10 + 3). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; _Atomic(typeof((g(), (int (*)[n++])0))) w = 0; return c * 100 + n * 10 + (int)(sizeof *w / 4); }\n", 143);
+}
+
+/*
  * Checks the errors of typeof.
  *
  * Values referenced: [C23] 6.7.3.6p3 (the operand is not an expression that
@@ -1146,6 +1220,7 @@ main(void)
 	test_typeof_not_evaluated();
 	test_typeof_vla_size_kept();
 	test_typeof_vla_borrowed_copies();
+	test_typeof_parameter_operand();
 	test_typeof_errors();
 	test_nullptr_basic();
 	test_nullptr_errors();
