@@ -1626,33 +1626,56 @@ network configuration without manual user intervention.
   the new epoch's scan profile, and the next join waits for a new scan.
   The automatic attempts for a saved network are paced by
   [`wifi-backoff.c`](../../userland/base/networkd/wifi-backoff.c). The wait
-  between attempts starts at 5 seconds. When an attempt fails for any reason
-  other than the network refusing the key (`EACCES`), the wait doubles up to
-  300 seconds, so a device that fails on every join is not driven in a tight
-  loop; a refused key does not lengthen it, because the device itself worked.
-  A success, a change of the saved profiles, or an explicit Wi-Fi request
-  (on, off, connect, disconnect) puts the wait back to 5 seconds. Each failed
-  attempt logs one line with the error and the next wait, and a Wi-Fi request
+  between attempts starts at 5 seconds. When a wave fails because the Wi-Fi
+  device itself failed (`EIO`, `ENXIO` or `ENODEV` for any of its candidates),
+  the wait doubles up to 300 seconds, so a device that fails on every join is
+  not driven in a tight loop. A refused key (`EACCES`), a network out of
+  reach and a join that timed out do not lengthen it, because the device
+  worked. The time before which no attempt may start is kept as well, so that
+  a routing-socket event cannot start one earlier. A success, a change of the
+  saved profiles, or an explicit Wi-Fi request (on, off, connect,
+  disconnect) puts the wait back to 5 seconds and clears that time. Each failed
+  wave logs one line with the error and the next wait, and a Wi-Fi request
   that turns Wi-Fi on, off or disconnects logs one line with the user's id. A
-  failed join says which of two states `networkd` is left in: paused until the
-  next Wi-Fi request (the user disconnected), or not paused.
+  failed join says which of two states `networkd` is left in: paused until
+  the next Wi-Fi request (the user disconnected), or not paused.
 - **Saved Keys**:
   A key typed for a network is not kept before it is known to work.
   The compositor stages it first (saved with the automatic join off, keeping
   what the profile held before), then joins. If the join works, the profile is
   committed (automatic join on). If it fails, the profile is rolled back: a
   profile that did not exist is deleted, and an earlier one gets its old key and
-  mode back. A key the network refused, therefore, never stays in the store,
-  and a join that failed for another reason never turns on the automatic join.
-  The store (`wifi-store.c`) does each of stage, commit, rollback and forget as
-  a locked, atomic rewrite of the file. The system protocol
-  (`kl_system_network`, since manager version 40) has a `forget_key` request
-  that deletes a profile; Settings offers it as a Forget button on a saved
-  network that is not connected. A store that cannot be written is answered
+  mode back, so a key the network refused never stays in the store, and a
+  join that failed for another reason never turns on the automatic join. A
+  failure after the stage, before the join is answered (the daemon cannot be
+  told, or the join cannot be sent), rolls back the same way. The store
+  (`wifi-store.c`) does each of stage, commit and rollback as a locked,
+  atomic rewrite of the file; the stage itself is two such steps (reading the
+  profile it replaces, then writing the new one), so it is not one atomic
+  change. A store that cannot be written is answered
   `KL_SYSTEM_RESULT_NOT_SAVED`, which the client shows as "could not be saved"
-  and not as a failed join. A refusal (`EACCES`) of a saved network opens the
-  key field again; `EIO` and `ETIMEDOUT` are shown as a device failure, with
-  the key not checked.
+  and not as a failed join; a key refused for its form stays `EINVAL`. The
+  rollback is also tried on the compositor's own thread when no memory is left
+  for its job, but a compositor that ends between the join's answer and the
+  end of the rollback leaves the staged profile (manual, so it is not joined
+  by itself) in the store until the next save of that network. Where the OS
+  store cannot give a key back (the wpa_supplicant backends of Linux and
+  FreeBSD), a rollback removes the profile, and the earlier key is not
+  restored.
+- **Refused Keys**:
+  When a network refuses the saved key of a network that was joined without a
+  new key (`EACCES` during the association), the saved key is removed from
+  the store it came from, however often it worked before, and the person is
+  asked for the key again. For a join from Settings or the system bar the
+  compositor removes it (through the rollback of a network that was not saved,
+  then tells `networkd` the saved networks changed, as `PROFILES_CHANGED`),
+  and the client opens its key field and says that the saved key was removed.
+  For an automatic attempt `networkd` removes it from the store of the
+  account the profile came from, in addition to setting it aside until its
+  store changes, and logs one line. A failure of the device (`EIO`,
+  `ETIMEDOUT`) says nothing of the key: it is kept, the failure is shown as
+  "the Wi-Fi device failed while joining, the key was not checked and no key
+  was saved", and `networkd` slows its attempts down as above.
 - **Diagnostics**:
   The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
   of each client admission stays on the standard error it was started with.

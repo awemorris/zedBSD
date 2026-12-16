@@ -467,21 +467,17 @@ struct kl_backend_network_undo {
  * automatic search does not join, with the earlier key and mode (or that
  * there were none) kept in undo.  commit_key, once the join worked, makes
  * the profile automatic; rollback_key, once it failed, puts the earlier key
- * and mode back, or removes the profile when there was none.  Each returns
- * 0 or an errno value (EINVAL for an SSID or a key outside the bounds);
- * where the OS keeps no mode a profile is joined by itself from, commit is
- * a success that changes nothing.
+ * and mode back, or removes the profile when there was none (so an undo
+ * that says there was none removes a saved network's key, as when the
+ * network refused it).  Each returns 0 or an errno value (EINVAL for an SSID or a key outside the bounds).
+ * An OS whose store cannot give a key back (the wpa_supplicant backends)
+ * records nothing in undo (it says the network was not saved), so a
+ * rollback there removes the profile whatever it held before: the earlier
+ * key is lost when the new one is staged.  Its commit_key changes nothing.
  */
 int kl_backend_network_stage_key(const char *ssid, const char *key, struct kl_backend_network_undo *undo);
 int kl_backend_network_commit_key(const char *ssid);
 int kl_backend_network_rollback_key(const char *ssid, const struct kl_backend_network_undo *undo);
-
-/*
- * Removes the saved key of a Wi-Fi network from the user's credential
- * store (one that is not saved is not an error).  Returns 0 or an errno
- * value.
- */
-int kl_backend_network_forget_key(const char *ssid);
 
 /*
  * Copies up to capacity SSIDs the user has saved keys for and returns how

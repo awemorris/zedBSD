@@ -1,9 +1,10 @@
 #!/bin/sh
 # Builds and runs tests/wifi-store-stage-host-test.c against the credential
-# store (userland/base/net/wifi-store.c, wifi-conf.c) under ASan and UBSan,
+# store (userland/base/net/wifi-store.c, wifi-conf.c) and networkd's decision
+# about a refused key (userland/base/networkd/wifi-refusal.c) under ASan and UBSan,
 # from the top of the tree.  Last line: PASS or FAIL.
 #   sh tests/wifi-store-stage-host-test.sh [BUILD_DIR]
-# STORE_C and CONF_C name other copies of the sources (the mutation check).
+# STORE_C, CONF_C and REFUSAL_C name other copies of the sources (the mutation check).
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -15,6 +16,7 @@ ${CC:-cc} -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE \
     -I. \
     ${STORE_C:-userland/base/net/wifi-store.c} \
     ${CONF_C:-userland/base/net/wifi-conf.c} \
+    ${REFUSAL_C:-userland/base/networkd/wifi-refusal.c} \
     tests/wifi-store-stage-host-test.c -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 work=$(mktemp -d "$out/store.XXXXXX") || { echo "FAIL (mktemp)"; exit 1; }

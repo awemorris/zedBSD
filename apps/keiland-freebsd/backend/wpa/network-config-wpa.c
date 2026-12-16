@@ -18,6 +18,7 @@
 #include <string.h>
 
 static int network_ack(struct kwpa_socket *connection, const char *command);
+static int network_remove_profile(const char *ssid);
 static unsigned network_prefix6(const struct sockaddr *netmask);
 
 /*
@@ -269,8 +270,9 @@ kl_backend_network_save_key(
 /*
  * Saves a key for a join that has not happened yet.
  *
- * The daemon keeps a saved profile disabled until the explicit join and never reveals a stored passphrase, so there is nothing to
- * record for a rollback: undo says the network was not saved before.
+ * The daemon keeps a saved profile disabled until the explicit join and never reveals a stored passphrase, so the earlier key
+ * cannot be recorded: undo is empty (it says the network was not saved before, whatever it was), and a rollback removes the profile.
+ * A key that was replaced stays replaced.
  */
 int
 kl_backend_network_stage_key(
@@ -310,26 +312,35 @@ kl_backend_network_commit_key(
 }
 
 /*
- * Rolls back a staged key; the daemon's profile stays disabled until the explicit join, so it joins nothing by itself.
+ * Rolls back a staged key by removing the profile when undo says the network was not saved, which is all this OS can record (a
+ * network whose key was refused is removed the same way): the earlier key cannot be put back, as the daemon never reveals it.
  */
 int
 kl_backend_network_rollback_key(
 	const char *ssid,
 	const struct kl_backend_network_undo *undo)
 {
+	int error;
+
 	/* A network and the record. */
 	if (ssid == NULL || undo == NULL)
 		return EINVAL;
 
-	/* Succeeded: the earlier passphrase cannot be put back, and the profile cannot join by itself. */
+	/* The key that was staged, or refused, is removed with its profile. */
+	if (!undo->existed) {
+		error = network_remove_profile(ssid);
+		return error;
+	}
+
+	/* Succeeded as far as this OS can: a record of an earlier key would be put back, but none is ever made here. */
 	return 0;
 }
 
 /*
  * Removes a saved network from the daemon's configuration; one that is not saved is not an error.
  */
-int
-kl_backend_network_forget_key(
+static int
+network_remove_profile(
 	const char *ssid)
 {
 	struct kwpa_socket connection;
@@ -338,7 +349,7 @@ kl_backend_network_forget_key(
 	unsigned id;
 	int error;
 
-	/* A network to forget. */
+	/* A network to remove. */
 	if (ssid == NULL || ssid[0] == '\0')
 		return EINVAL;
 

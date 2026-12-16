@@ -9,10 +9,12 @@
 
 /*
  * Host test of the pace of networkd's automatic Wi-Fi attempts
- * (wifi-backoff.c): a failure of the device or the air doubles the wait from
- * the ordinary 5 seconds up to 300, a refused key leaves it at the ordinary
- * wait and puts it back, and a reset (a join, a change of the saved
- * networks, a request of the person) starts again.
+ * (wifi-backoff.c): a failure of the device (EIO, ENXIO, ENODEV) doubles the
+ * wait from the ordinary 5 seconds up to 300, any other failure (a refused
+ * key, a network out of reach, no answer in time) leaves it at the ordinary
+ * wait and puts it back, a reset (a join, a change of the saved networks, a
+ * request of the person) starts again, and no attempt starts before the time
+ * the failures asked for.
  *
  *   sh tests/networkd-wifi-backoff-host-test.sh
  *
@@ -35,6 +37,7 @@ static void test_refused_key_keeps_the_pace(void);
 static void test_reset_starts_again(void);
 static void test_unset_record(void);
 static void test_every_device_error_counts(void);
+static void test_start_time(void);
 
 int
 main(void)
@@ -44,6 +47,7 @@ main(void)
 	test_reset_starts_again();
 	test_unset_record();
 	test_every_device_error_counts();
+	test_start_time();
 
 	printf("networkd-wifi-backoff-host-test: %u checks, %u failed\n", checks, failures);
 	if (failures != 0U) {
@@ -116,13 +120,13 @@ test_reset_starts_again(void)
 	unsigned wait;
 
 	networkd_wifi_backoff_reset(&backoff);
-	(void)networkd_wifi_backoff_failed(&backoff, ETIMEDOUT);
-	(void)networkd_wifi_backoff_failed(&backoff, ETIMEDOUT);
-	(void)networkd_wifi_backoff_failed(&backoff, ETIMEDOUT);
+	(void)networkd_wifi_backoff_failed(&backoff, EIO);
+	(void)networkd_wifi_backoff_failed(&backoff, EIO);
+	(void)networkd_wifi_backoff_failed(&backoff, EIO);
 	networkd_wifi_backoff_reset(&backoff);
-	wait = networkd_wifi_backoff_failed(&backoff, ETIMEDOUT);
+	wait = networkd_wifi_backoff_failed(&backoff, EIO);
 	check_wait("after a reset", wait, 5U, __LINE__);
-	wait = networkd_wifi_backoff_failed(&backoff, ETIMEDOUT);
+	wait = networkd_wifi_backoff_failed(&backoff, EIO);
 	check_wait("second after a reset", wait, 10U, __LINE__);
 }
 
@@ -144,19 +148,40 @@ test_unset_record(void)
 	check_wait("beyond the limit again", wait, 300U, __LINE__);
 }
 
-/* Every failure but a refusal counts: the device's, the air's and the unknown. */
+/* Only the device's own failures double the wait; the air's and the unknown leave the ordinary pace. */
 static void
 test_every_device_error_counts(void)
 {
-	static const int errors[] = { EIO, ETIMEDOUT, ENODEV, EBUSY, ENETDOWN, EPROTO };
+	static const int device[] = { EIO, ENXIO, ENODEV };
+	static const int other[] = { ETIMEDOUT, ENETUNREACH, EACCES, EBUSY, ENETDOWN, EPROTO };
 	struct networkd_wifi_backoff backoff;
 	size_t index;
 	unsigned wait;
 
-	for (index = 0; index < sizeof(errors) / sizeof(errors[0]); index++) {
+	for (index = 0; index < sizeof(device) / sizeof(device[0]); index++) {
 		networkd_wifi_backoff_reset(&backoff);
-		(void)networkd_wifi_backoff_failed(&backoff, errors[index]);
-		wait = networkd_wifi_backoff_failed(&backoff, errors[index]);
-		check_wait("second failure", wait, 10U, __LINE__);
+		(void)networkd_wifi_backoff_failed(&backoff, device[index]);
+		wait = networkd_wifi_backoff_failed(&backoff, device[index]);
+		check_wait("second device failure", wait, 10U, __LINE__);
 	}
+	for (index = 0; index < sizeof(other) / sizeof(other[0]); index++) {
+		networkd_wifi_backoff_reset(&backoff);
+		(void)networkd_wifi_backoff_failed(&backoff, EIO);
+		(void)networkd_wifi_backoff_failed(&backoff, EIO);
+		wait = networkd_wifi_backoff_failed(&backoff, other[index]);
+		check_wait("other failure", wait, 5U, __LINE__);
+		wait = networkd_wifi_backoff_failed(&backoff, other[index]);
+		check_wait("other failure again", wait, 5U, __LINE__);
+		wait = networkd_wifi_backoff_failed(&backoff, EIO);
+		check_wait("device failure after others", wait, 5U, __LINE__);
+	}
+}
+
+/* No attempt starts before the time the failures asked for, and none is held back without one. */
+static void
+test_start_time(void)
+{
+	check_wait("held back", (unsigned)networkd_wifi_backoff_start(100ULL, 500ULL), 500U, __LINE__);
+	check_wait("later than the hold", (unsigned)networkd_wifi_backoff_start(900ULL, 500ULL), 900U, __LINE__);
+	check_wait("no hold", (unsigned)networkd_wifi_backoff_start(100ULL, 0ULL), 100U, __LINE__);
 }

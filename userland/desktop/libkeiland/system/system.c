@@ -911,39 +911,6 @@ kl_system_network_save_key(
 }
 
 /*
- * Asks for the saved key of a Wi-Fi network to be removed.
- */
-int
-kl_system_network_forget_key(
-	struct kl_system *system,
-	const char *ssid,
-	uint32_t *request)
-{
-	uint32_t number;
-	size_t ssid_length;
-
-	/* The network object, of a compositor that knows the request (version 40). */
-	if (system->network == NULL || system->lost)
-		return ENOTSUP;
-	if (system->manager_version < KL_SYSTEM_NETWORK_SINCE_FORGET)
-		return ENOTSUP;
-
-	/* A network within its bounds. */
-	if (ssid == NULL)
-		return EINVAL;
-	ssid_length = strlen(ssid);
-	if (ssid_length == 0U || ssid_length >= KL_NETWORK_SSID_MAX)
-		return EINVAL;
-
-	/* Sent with the application's next flush. */
-	number = system_number(system, request);
-	wl_proxy_marshal(system->network, KL_SYSTEM_NETWORK_FORGET_KEY, number, ssid);
-
-	/* Succeeded: the answer comes as a result. */
-	return 0;
-}
-
-/*
  * Asks the compositor to keep the radios scanning while the application
  * shows the networks around, or no longer.
  */

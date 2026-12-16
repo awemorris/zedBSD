@@ -310,11 +310,15 @@ kl_backend_network_commit_key(
 	const char *ssid)
 {
 	char diagnostic[WIFI_CONF_DIAGNOSTIC_MAX];
+	size_t ssid_length;
 	int status;
 	int error;
 
 	/* A network to commit. */
-	if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > KL_BACKEND_NETWORK_SSID_MAX - 1U)
+	if (ssid == NULL)
+		return EINVAL;
+	ssid_length = strlen(ssid);
+	if (ssid_length == 0U || ssid_length > KL_BACKEND_NETWORK_SSID_MAX - 1U)
 		return EINVAL;
 
 	/* The store of the user this process runs as. */
@@ -344,11 +348,15 @@ kl_backend_network_rollback_key(
 {
 	char diagnostic[WIFI_CONF_DIAGNOSTIC_MAX];
 	struct wifi_store_undo previous;
+	size_t ssid_length;
 	int status;
 	int error;
 
 	/* A network, and the record of what was replaced. */
-	if (ssid == NULL || undo == NULL || ssid[0] == '\0' || strlen(ssid) > KL_BACKEND_NETWORK_SSID_MAX - 1U)
+	if (ssid == NULL || undo == NULL)
+		return EINVAL;
+	ssid_length = strlen(ssid);
+	if (ssid_length == 0U || ssid_length > KL_BACKEND_NETWORK_SSID_MAX - 1U)
 		return EINVAL;
 
 	/* The record in the store's own form (wiped after use). */
@@ -370,38 +378,6 @@ kl_backend_network_rollback_key(
 	}
 
 	/* Succeeded: the store is as it was before the key was tried. */
-	return 0;
-}
-
-/*
- * Removes the saved key of a Wi-Fi network from the user's credential store.
- *
- * Returns 0 or an errno value.
- */
-int
-kl_backend_network_forget_key(
-	const char *ssid)
-{
-	char diagnostic[WIFI_CONF_DIAGNOSTIC_MAX];
-	int status;
-	int error;
-
-	/* A network to forget. */
-	if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > KL_BACKEND_NETWORK_SSID_MAX - 1U)
-		return EINVAL;
-
-	/* The store of the user this process runs as. */
-	diagnostic[0] = '\0';
-	status = wifi_store_forget_for_effective_user(ssid, diagnostic, sizeof(diagnostic));
-	error = errno;
-	wifi_conf_explicit_clear(diagnostic, sizeof(diagnostic));
-	if (status != 0) {
-		if (error == 0)
-			error = EIO;
-		return error;
-	}
-
-	/* Succeeded: the network is no longer saved. */
 	return 0;
 }
 

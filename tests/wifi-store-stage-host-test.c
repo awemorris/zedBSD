@@ -8,7 +8,8 @@
  */
 
 /*
- * Host test of the credential store's staged save (wifi-store.c): a key
+ * Host test of the credential store's staged save (wifi-store.c) and of what
+ * a refused key leads to (networkd's wifi-refusal.c): a key
  * saved for a join is a manual profile until the join works (commit makes
  * it automatic), and a join that fails puts the store back as it was
  * (rollback restores the earlier key and mode, or removes the profile
@@ -23,6 +24,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "userland/base/net/wifi-store.h"
+#include "userland/base/networkd/wifi-refusal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -57,6 +59,9 @@ static void test_commit_and_forget_edges(void);
 static void test_refused_stage_changes_nothing(void);
 static void test_store_failure_changes_nothing(void);
 static void test_undo_clear(void);
+static void test_refused_key_removed(void);
+static void test_refused_key_removed_whatever_it_did(void);
+static void after_failed_join(const char *target, const char *ssid, int error, int l2_succeeded);
 
 #define CHECK(condition) check((condition) != 0, #condition, __LINE__)
 
@@ -87,6 +92,8 @@ main(
 	test_refused_stage_changes_nothing();
 	test_store_failure_changes_nothing();
 	test_undo_clear();
+	test_refused_key_removed();
+	test_refused_key_removed_whatever_it_did();
 
 	(void)close(directory_fd);
 	printf("wifi-store-stage-host-test: %u checks, %u failed\n", checks, failures);
@@ -424,4 +431,94 @@ test_undo_clear(void)
 	}
 	CHECK(zero);
 	CHECK(undo.existed == 0);
+}
+
+/*
+ * What networkd and the compositor do after a join of a saved network
+ * failed: the saved key is removed when the network refused it, and kept
+ * for any other failure (the compositor does it through a rollback of a
+ * network that was not saved, networkd through a forget).
+ */
+static void
+after_failed_join(
+	const char *target,
+	const char *ssid,
+	int error,
+	int l2_succeeded)
+{
+	char message[WIFI_CONF_DIAGNOSTIC_MAX];
+	int removes;
+	int result;
+
+	removes = networkd_wifi_refusal_removes_key(error, l2_succeeded);
+	if (!removes)
+		return;
+	result = wifi_store_forget_at(directory_fd, target, owner_uid, owner_gid, ssid, message, sizeof(message));
+	CHECK(result == 0);
+}
+
+/* A key the network refused is removed from its store; a failure of the device or the air leaves it. */
+static void
+test_refused_key_removed(void)
+{
+	static const int kept[] = { EIO, ENXIO, ENODEV, ETIMEDOUT, ENETUNREACH, EBUSY, EPROTO };
+	char error[WIFI_CONF_DIAGNOSTIC_MAX];
+	size_t index;
+	int result;
+
+	result = wifi_store_set_key_at(directory_fd, "refusal-removes.conf", owner_uid, owner_gid, "home", 4U, "home-secret-1", 13U, 1, error, sizeof(error));
+	CHECK(result == 0);
+	result = wifi_store_set_key_at(directory_fd, "refusal-removes.conf", owner_uid, owner_gid, "work", 4U, "work-secret-1", 13U, 1, error, sizeof(error));
+	CHECK(result == 0);
+
+	/* No failure but the network's refusal removes the key. */
+	for (index = 0; index < sizeof(kept) / sizeof(kept[0]); index++) {
+		after_failed_join("refusal-removes.conf", "home", kept[index], 0);
+		expect_profile("refusal-removes.conf", "home", "home-secret-1", 1, __LINE__);
+	}
+
+	/* A refusal after the link came up (the address, say) is not the key's fault either. */
+	after_failed_join("refusal-removes.conf", "home", EACCES, 1);
+	expect_profile("refusal-removes.conf", "home", "home-secret-1", 1, __LINE__);
+
+	/* The refusal removes that key and no other. */
+	after_failed_join("refusal-removes.conf", "home", EACCES, 0);
+	expect_absent("refusal-removes.conf", "home", __LINE__);
+	expect_profile("refusal-removes.conf", "work", "work-secret-1", 1, __LINE__);
+	expect_count("refusal-removes.conf", 1U, __LINE__);
+
+	/* A second refusal of what is already gone is no error. */
+	after_failed_join("refusal-removes.conf", "home", EACCES, 0);
+	expect_count("refusal-removes.conf", 1U, __LINE__);
+}
+
+/* A key that had worked before, and was made automatic by a commit, is removed all the same when the network refuses it. */
+static void
+test_refused_key_removed_whatever_it_did(void)
+{
+	struct wifi_store_undo undo;
+	struct wifi_store_undo none;
+	char error[WIFI_CONF_DIAGNOSTIC_MAX];
+	int result;
+
+	/* The key was typed, joined and committed (automatic), and has worked since. */
+	result = wifi_store_stage_at(directory_fd, "worked.conf", owner_uid, owner_gid, "cafe", "cafe-secret-1", &undo, error, sizeof(error));
+	CHECK(result == 0);
+	result = wifi_store_commit_at(directory_fd, "worked.conf", owner_uid, owner_gid, "cafe", error, sizeof(error));
+	CHECK(result == 0);
+	expect_profile("worked.conf", "cafe", "cafe-secret-1", 1, __LINE__);
+
+	/* The network refuses it one day: networkd's way. */
+	after_failed_join("worked.conf", "cafe", EACCES, 0);
+	expect_absent("worked.conf", "cafe", __LINE__);
+
+	/* The compositor's way: a rollback with the record of a network that was not saved. */
+	result = wifi_store_stage_at(directory_fd, "worked2.conf", owner_uid, owner_gid, "cafe", "cafe-secret-1", &undo, error, sizeof(error));
+	CHECK(result == 0);
+	result = wifi_store_commit_at(directory_fd, "worked2.conf", owner_uid, owner_gid, "cafe", error, sizeof(error));
+	CHECK(result == 0);
+	memset(&none, 0, sizeof(none));
+	result = wifi_store_rollback_at(directory_fd, "worked2.conf", owner_uid, owner_gid, "cafe", &none, error, sizeof(error));
+	CHECK(result == 0);
+	expect_absent("worked2.conf", "cafe", __LINE__);
 }

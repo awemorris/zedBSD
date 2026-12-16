@@ -12,7 +12,7 @@
  * compositor serves them and libkeiland speaks them; both include this
  * header and neither the other's code (WS131 D4 (c)).
  *
- * kl_system_manager_v1 (a global, version 40; its objects are made at its version)
+ * kl_system_manager_v1 (a global, version 39; its objects are made at its version)
  *   request 0 destroy
  *   request 1 get_settings(new_id kl_system_settings_v1)
  *   request 2 get_network(new_id kl_system_network_v1)    (WS131 p010)
@@ -60,10 +60,6 @@
  *                                                              which may name static ones) or a static IPv4
  *                                                              address (mode 2; router and DNS may be empty), kept
  *                                                              by the network daemon for the next start too
- *   request 6 forget_key(uint request, string ssid)
- *                                                              since version 40: removes the saved key of a network
- *                                                              from the user's store; the result follows (ok, or
- *                                                              not_saved when the store could not be written)
  *   event   0 state(uint reachable, uint connected, uint kind, string interface, string wired, uint wifi,
  *                   string wifi_interface, string ssid)
  *   event   1 access_point(string ssid, int rssi, uint secured)
@@ -96,7 +92,9 @@
  *   is saved for the join (the automatic search does not use it yet), made
  *   automatic once the join worked, and put back as it was (the earlier key,
  *   or no key) once the join failed; a store that could not be written is
- *   answered not_saved.  set_scanning is no request and has no answer: the
+ *   answered not_saved.  On an OS whose store cannot give an earlier key back (the wpa_supplicant backends) the earlier key
+ *   is not restored (the profile is removed).  A join of a saved network that is refused for its key (refused) also removes the saved key.
+ *   set_scanning is no request and has no answer: the
  *   compositor keeps the radios scanning while any object asked for it
  *   (or the system bar's menu is open), and a new scan comes as the
  *   access points and a scan_done; the object's going ends its asking, and
@@ -437,7 +435,7 @@
 
 /* The interfaces' names and versions. */
 #define KL_SYSTEM_MANAGER_NAME			"kl_system_manager_v1"
-#define KL_SYSTEM_MANAGER_VERSION 40U
+#define KL_SYSTEM_MANAGER_VERSION 39U
 #define KL_SYSTEM_SETTINGS_NAME			"kl_system_settings_v1"
 
 /* kl_system_manager_v1's requests and event. */
@@ -1043,7 +1041,6 @@
 #define KL_SYSTEM_NETWORK_QUERY_DETAILS		3U
 #define KL_SYSTEM_NETWORK_SET_SCANNING		4U
 #define KL_SYSTEM_NETWORK_CONFIGURE_WIRED	5U
-#define KL_SYSTEM_NETWORK_FORGET_KEY		6U
 #define KL_SYSTEM_NETWORK_EVENT_STATE		0U
 #define KL_SYSTEM_NETWORK_EVENT_ACCESS_POINT	1U
 #define KL_SYSTEM_NETWORK_EVENT_SCAN_DONE	2U
@@ -1058,11 +1055,10 @@
 #define KL_SYSTEM_NETWORK_EVENT_LINK_INET6	11U
 #define KL_SYSTEM_NETWORK_EVENT_LINK_ROUTER6	12U
 
-/* Since when the network has configure_wired and wired, link_speed, link_inet6 and link_router6, and forget_key. */
+/* Since when the network has configure_wired and wired (ws089-p022), link_speed (BUG-222), and link_inet6 and link_router6. */
 #define KL_SYSTEM_NETWORK_SINCE_WIRED		6U
 #define KL_SYSTEM_NETWORK_SINCE_LINK_SPEED	12U
 #define KL_SYSTEM_NETWORK_SINCE_INET6		35U
-#define KL_SYSTEM_NETWORK_SINCE_FORGET		40U
 
 /* How a wired interface is configured (configure_wired's mode and wired's). */
 #define KL_SYSTEM_WIRED_UNKNOWN			0U

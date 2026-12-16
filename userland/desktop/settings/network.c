@@ -72,7 +72,6 @@
 static int network_take_details(struct se_app *app, uint64_t now);
 static void network_outcome(struct se_app *app, int error);
 static void network_join_outcome(struct se_app *app, unsigned request, int error);
-static void network_forget_outcome(struct se_app *app, int error);
 static void network_ask(struct se_app *app, unsigned request, const char *ssid, unsigned step);
 static void network_send_waiting(struct se_app *app);
 static void network_send(struct se_app *app, unsigned request, const char *ssid);
@@ -469,20 +468,6 @@ se_network_configure_wired(
 }
 
 /*
- * Removes the saved key of a Wi-Fi network from the user's store; the
- * network is joined with a new key from then on.  The answer comes to
- * network_outcome.
- */
-void
-se_network_forget(
-	struct se_app *app,
-	const char *ssid)
-{
-	/* The request, sent or kept until the outstanding one is answered. */
-	network_ask(app, SE_NETWORK_FORGET, ssid, SE_JOIN_NONE);
-}
-
-/*
  * Leaves the Wi-Fi network the machine is on.
  */
 void
@@ -653,12 +638,6 @@ network_outcome(
 		return;
 	}
 
-	/* A saved key removed: the network is no longer listed as saved at once, and the details come again. */
-	if (request == SE_NETWORK_FORGET) {
-		network_forget_outcome(app, error);
-		return;
-	}
-
 	/* The switch's answer: a failure puts it back at once, a success leaves the state a few seconds to agree (BUG-183). */
 	if (request == KL_NETWORK_WIFI_ON || request == KL_NETWORK_WIFI_OFF) {
 		network->wifi_until = app->now + NETWORK_SWITCH_HOLD_MS;
@@ -680,49 +659,6 @@ network_outcome(
 		network->message[0] = '\0';
 }
 
-/* Says how a saved key's removal went, and drops the network from the saved ones shown when it worked. */
-static void
-network_forget_outcome(
-	struct se_app *app,
-	int error)
-{
-	struct se_network *network;
-	char reason[SE_MESSAGE];
-	size_t index;
-	int differs;
-
-	/* The removal of the network asked for. */
-	network = &app->network;
-	se_log("NETWORK forget-key ssid=%s errno=%d", network->forget_ssid, error);
-
-	/* A key that could not be removed says so. */
-	if (error != 0) {
-		if (error == EROFS) {
-			(void)kl_tr_format(reason, sizeof(reason), kl_tr("The key of {1} could not be removed. The store of the keys could not be written."), network->forget_ssid, (const char *)NULL);
-		} else {
-			(void)kl_tr_format(reason, sizeof(reason), kl_tr("The key of {1} could not be removed ({2})."), network->forget_ssid, strerror(error), (const char *)NULL);
-		}
-		network_message(app, 1, "%s", reason);
-		return;
-	}
-
-	/* The network is not saved from now on: its row says so before the details come again. */
-	for (index = 0; index < network->saved_count; index++) {
-		differs = strcmp(network->saved[index], network->forget_ssid);
-		if (differs != 0)
-			continue;
-		network->saved_count--;
-		if (index < network->saved_count)
-			memmove(&network->saved[index], &network->saved[index + 1U], (network->saved_count - index) * sizeof(network->saved[0]));
-		break;
-	}
-
-	/* Said, and the details are asked for again at the next round. */
-	(void)kl_tr_format(reason, sizeof(reason), kl_tr("The key of {1} was removed."), network->forget_ssid, (const char *)NULL);
-	network_message(app, 0, "%s", reason);
-	network->details_at = 0U;
-}
-
 /* Says how a join (of a saved network, or with a new key) went; the key form closes when it worked, and opens again when the key did not work. */
 static void
 network_join_outcome(
@@ -734,6 +670,7 @@ network_join_outcome(
 	enum se_network_failure failure;
 	char reason[SE_MESSAGE];
 	int key_request;
+	int asks_key;
 	int wifi_off;
 	int differs;
 
@@ -760,7 +697,8 @@ network_join_outcome(
 	 */
 	if (key_request)
 		se_field_clear(&network->join_key);
-	if (se_network_failure_asks_key(key_request, error, failure)) {
+	asks_key = se_network_failure_asks_key(key_request, error, failure);
+	if (asks_key) {
 		(void)snprintf(network->key_ssid, sizeof(network->key_ssid), "%s", network->join_ssid);
 		se_field_clear(&network->key);
 		network->key_shown = 0;
@@ -790,8 +728,12 @@ network_join_outcome(
 		network_message(app, 1, "%s", reason);
 		break;
 	case SE_FAILURE_REFUSED:
-		/* The network refused the key during its handshake. */
-		(void)kl_tr_format(reason, sizeof(reason), kl_tr("{1} did not accept the key. Check the key and try again."), network->join_ssid, (const char *)NULL);
+		/* The network refused the key during its handshake: a key typed is gone, a saved key was removed (the compositor does it), and either way a new one is asked for. */
+		if (key_request) {
+			(void)kl_tr_format(reason, sizeof(reason), kl_tr("{1} did not accept the key. Check the key and try again."), network->join_ssid, (const char *)NULL);
+		} else {
+			(void)kl_tr_format(reason, sizeof(reason), kl_tr("{1} did not accept the key. The saved key was removed; enter the key again."), network->join_ssid, (const char *)NULL);
+		}
 		network_message(app, 1, "%s", reason);
 		break;
 	case SE_FAILURE_UNREACHABLE:
@@ -811,7 +753,7 @@ network_join_outcome(
 		break;
 	case SE_FAILURE_DEVICE:
 		/* The device failed while joining: nothing is known of the key. */
-		(void)kl_tr_format(reason, sizeof(reason), kl_tr("The Wi-Fi device failed while joining {1}. The key has not been checked."), network->join_ssid, (const char *)NULL);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("The Wi-Fi device failed while joining {1}. The key was not checked, and no key was saved."), network->join_ssid, (const char *)NULL);
 		network_message(app, 1, "%s", reason);
 		break;
 	case SE_FAILURE_NOT_SAVED:
@@ -866,8 +808,8 @@ network_ask(
 	if (step != SE_JOIN_NONE && ssid != NULL)
 		(void)snprintf(network->join_ssid, sizeof(network->join_ssid), "%s", ssid);
 
-	/* Only a join, a key and a removal name their network. */
-	if (request == KL_NETWORK_JOIN || request == SE_NETWORK_SAVE_KEY || request == SE_NETWORK_FORGET) {
+	/* Only a join and a key name their network. */
+	if (request == KL_NETWORK_JOIN || request == SE_NETWORK_SAVE_KEY) {
 		network_send(app, request, ssid);
 	} else {
 		network_send(app, request, NULL);
@@ -926,9 +868,6 @@ network_send(
 	/* A key with its network (the join's, taken from the form when it was confirmed), or a request of the daemon's. */
 	if (request == SE_NETWORK_SAVE_KEY) {
 		error = kl_system_network_save_key(app->system, ssid, network->join_key.text, &network->request_id);
-	} else if (request == SE_NETWORK_FORGET) {
-		(void)snprintf(network->forget_ssid, sizeof(network->forget_ssid), "%s", ssid);
-		error = kl_system_network_forget_key(app->system, ssid, &network->request_id);
 	} else {
 		error = kl_system_network_request(app->system, request, ssid, &network->request_id);
 	}

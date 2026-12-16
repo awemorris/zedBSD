@@ -76,6 +76,7 @@ int wifi_store_rollback_for_effective_user(const char *,
 					   const struct wifi_store_undo *,
 					   char *, size_t);
 int wifi_store_forget_for_effective_user(const char *, char *, size_t);
+int wifi_store_forget_for_user(uid_t, const char *, char *, size_t);
 
 enum wifi_store_test_stage {
 	WIFI_STORE_TEST_NONE,

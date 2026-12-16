@@ -2824,21 +2824,6 @@ kl_system_network_save_key(
 
 /* Not on Windows. */
 int
-kl_system_network_forget_key(
-	struct kl_system *system,
-	const char *ssid,
-	uint32_t *request)
-{
-	(void)system;
-	(void)ssid;
-	(void)request;
-
-	/* Not on Windows. */
-	return ENOTSUP;
-}
-
-/* Not on Windows. */
-int
 kl_system_network_set_scanning(
 	struct kl_system *system,
 	unsigned on)

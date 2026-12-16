@@ -297,8 +297,9 @@ msg	Wi-Fi is off; turn it on to join	Wi-Fi está desactivado; actívelo para uni
 msg	This account may not control Wi-Fi	Esta cuenta no puede controlar el Wi-Fi
 # userland/desktop/wayland/network.c:2258
 msg	{1} did not accept the key	{1} no aceptó la clave
+msg	{1} did not accept the key. The saved key was removed.	{1} no aceptó la clave. Se eliminó la clave guardada
 msg	Could not save the key of {1}	No se pudo guardar la clave de {1}
-msg	The Wi-Fi device failed while joining {1}; the key was not checked	El dispositivo Wi-Fi falló al unirse a {1}; no se comprobó la clave
+msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	El dispositivo Wi-Fi falló al unirse a {1}; la clave no se comprobó ni se guardó
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	No hay notificaciones
 # userland/desktop/wayland/notify-log.c:232

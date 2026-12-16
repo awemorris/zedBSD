@@ -25,17 +25,6 @@
 #define WIFI_STORE_LOCK_TIMEOUT_NS 5000000000ULL
 #define WIFI_STORE_LOCK_POLL_NS 10000000L
 
-#ifndef WIFI_STORE_TESTING
-/* The entry points the test build declares in the header; the others in this file reach them directly. */
-int wifi_store_load_at(int, const char *, uid_t, gid_t, struct wifi_conf_model *, char *, size_t);
-int wifi_store_set_key_at(int, const char *, uid_t, gid_t, const void *, size_t, const void *, size_t, int, char *, size_t);
-int wifi_store_update_at(int, const char *, uid_t, gid_t, const struct wifi_store_edit *, char *, size_t);
-int wifi_store_stage_at(int, const char *, uid_t, gid_t, const char *, const char *, struct wifi_store_undo *, char *, size_t);
-int wifi_store_commit_at(int, const char *, uid_t, gid_t, const char *, char *, size_t);
-int wifi_store_rollback_at(int, const char *, uid_t, gid_t, const char *, const struct wifi_store_undo *, char *, size_t);
-int wifi_store_forget_at(int, const char *, uid_t, gid_t, const char *, char *, size_t);
-#endif
-
 #ifdef WIFI_STORE_TESTING
 static unsigned char wifi_store_failure_pending[WIFI_STORE_TEST_UNLOCK + 1U];
 static int wifi_store_failure_errno[WIFI_STORE_TEST_UNLOCK + 1U];
@@ -933,213 +922,6 @@ wifi_store_set_key_at(int directory, const char *target, uid_t uid, gid_t gid,
 	return 0;
 }
 
-/* Wipes a record of what a staged key replaced. */
-void
-wifi_store_undo_clear(
-	struct wifi_store_undo *undo)
-{
-	/* Nothing to wipe without a record. */
-	if (undo == NULL)
-		return;
-
-	/* The key through volatile stores, then the rest. */
-	wifi_conf_explicit_clear(undo->passphrase, sizeof(undo->passphrase));
-	undo->existed = 0;
-	undo->automatic = 0;
-}
-
-/*
- * Saves a key as a manual profile and records what it replaced.
- *
- * The profile is read first (a store that does not exist yet holds
- * nothing), then written with its mode manual, so that the automatic
- * search cannot join the network before the person's own join has shown
- * the key works.  When the record cannot be made, nothing is written.
- */
-int
-wifi_store_stage_at(int directory, const char *target, uid_t uid, gid_t gid,
-		    const char *ssid, const char *passphrase,
-		    struct wifi_store_undo *undo, char *error,
-		    size_t error_capacity)
-{
-	struct wifi_conf_model *model;
-	struct wifi_store_undo previous;
-	size_t ssid_length;
-	size_t passphrase_length;
-	size_t index;
-	int loaded;
-	int saved;
-	int result;
-
-	/* A request needs a network, a key and a place for the record. */
-	if (ssid == NULL || passphrase == NULL || undo == NULL) {
-		errno = EINVAL;
-		return store_error(error, error_capacity, errno,
-		    "invalid stage request", 0);
-	}
-	ssid_length = strnlen(ssid, WIFI_CONF_SSID_MAX + 1U);
-	passphrase_length = strnlen(passphrase, WIFI_CONF_PASSPHRASE_MAX + 1U);
-	memset(&previous, 0, sizeof(previous));
-
-	/* The model holds keys: it is allocated and wiped. */
-	model = malloc(sizeof(*model));
-	if (model == NULL)
-		return store_error(error, error_capacity, ENOMEM, "stage key", 0);
-	wifi_conf_model_init(model);
-
-	/* The profile as it is now; a store that is not there yet holds none. */
-	loaded = wifi_store_load_at(directory, target, uid, gid, model, error,
-	    error_capacity);
-	saved = errno;
-	if (loaded != 0 && saved != ENOENT) {
-		wifi_conf_model_clear(model);
-		free(model);
-		errno = saved;
-		return -1;
-	}
-	if (loaded != 0 && error != NULL && error_capacity != 0)
-		error[0] = '\0';
-
-	/* What the profile held, if it was saved. */
-	if (loaded == 0) {
-		for (index = 0; index < model->profile_count; index++) {
-			if (model->profiles[index].ssid_length != ssid_length)
-				continue;
-			if (memcmp(model->profiles[index].ssid, ssid, ssid_length) != 0)
-				continue;
-			previous.existed = 1;
-			previous.automatic = model->profiles[index].automatic;
-			memcpy(previous.passphrase, model->profiles[index].passphrase,
-			    model->profiles[index].passphrase_length);
-			previous.passphrase[model->profiles[index].passphrase_length] = '\0';
-			break;
-		}
-	}
-	wifi_conf_model_clear(model);
-	free(model);
-
-	/* The new key, as a manual profile. */
-	result = wifi_store_set_key_at(directory, target, uid, gid, ssid,
-	    ssid_length, passphrase, passphrase_length, 0, error,
-	    error_capacity);
-	saved = errno;
-	if (result != 0) {
-		wifi_store_undo_clear(&previous);
-		errno = saved;
-		return -1;
-	}
-
-	/* Succeeded: the record is handed over. */
-	*undo = previous;
-	wifi_store_undo_clear(&previous);
-	return 0;
-}
-
-/*
- * Makes a staged profile automatic, once the join with its key worked.
- *
- * The key stays as it is.  A profile that is no longer there is ENOENT.
- */
-int
-wifi_store_commit_at(int directory, const char *target, uid_t uid, gid_t gid,
-		     const char *ssid, char *error, size_t error_capacity)
-{
-	struct wifi_store_edit edit;
-
-	/* A request needs a network. */
-	if (ssid == NULL) {
-		errno = EINVAL;
-		return store_error(error, error_capacity, errno,
-		    "invalid commit request", 0);
-	}
-
-	/* The mode alone changes (a NULL passphrase keeps the key). */
-	edit.kind = WIFI_STORE_EDIT_MODIFY;
-	edit.ssid = ssid;
-	edit.passphrase = NULL;
-	edit.automatic = 1;
-	return wifi_store_update_at(directory, target, uid, gid, &edit, error,
-	    error_capacity);
-}
-
-/*
- * Puts a staged profile back as it was, after the join with its key failed.
- *
- * A network that was not saved before is removed (one that is already gone
- * is as wanted); one that was saved gets its earlier key and mode again.
- */
-int
-wifi_store_rollback_at(int directory, const char *target, uid_t uid,
-		       gid_t gid, const char *ssid,
-		       const struct wifi_store_undo *undo, char *error,
-		       size_t error_capacity)
-{
-	struct wifi_store_edit edit;
-	char passphrase[WIFI_CONF_PASSPHRASE_MAX + 1U];
-	int result;
-	int saved;
-
-	/* A request needs a network and the record of what it replaced. */
-	if (ssid == NULL || undo == NULL) {
-		errno = EINVAL;
-		return store_error(error, error_capacity, errno,
-		    "invalid rollback request", 0);
-	}
-
-	/* A network that was not saved is removed again. */
-	if (!undo->existed)
-		return wifi_store_forget_at(directory, target, uid, gid, ssid,
-		    error, error_capacity);
-
-	/* A saved network gets its key and its mode back. */
-	memcpy(passphrase, undo->passphrase, sizeof(passphrase));
-	edit.kind = WIFI_STORE_EDIT_SET;
-	edit.ssid = ssid;
-	edit.passphrase = passphrase;
-	edit.automatic = undo->automatic;
-	result = wifi_store_update_at(directory, target, uid, gid, &edit, error,
-	    error_capacity);
-	saved = errno;
-	wifi_conf_explicit_clear(passphrase, sizeof(passphrase));
-	errno = saved;
-	return result;
-}
-
-/*
- * Removes a saved profile; one that is not saved is not an error.
- */
-int
-wifi_store_forget_at(int directory, const char *target, uid_t uid, gid_t gid,
-		     const char *ssid, char *error, size_t error_capacity)
-{
-	struct wifi_store_edit edit;
-	int result;
-	int saved;
-
-	/* A request needs a network. */
-	if (ssid == NULL) {
-		errno = EINVAL;
-		return store_error(error, error_capacity, errno,
-		    "invalid forget request", 0);
-	}
-
-	/* The delete; a profile that is not there already is as wanted. */
-	edit.kind = WIFI_STORE_EDIT_DELETE;
-	edit.ssid = ssid;
-	edit.passphrase = NULL;
-	edit.automatic = -1;
-	result = wifi_store_update_at(directory, target, uid, gid, &edit, error,
-	    error_capacity);
-	saved = errno;
-	if (result != 0 && saved == ENOENT) {
-		if (error != NULL && error_capacity != 0)
-			error[0] = '\0';
-		return 0;
-	}
-	errno = saved;
-	return result;
-}
-
 /* Applies one edit to a parsed store model. */
 static int
 apply_edit(
@@ -1501,6 +1283,241 @@ done:
 
 	/* Returns the computed result. */
 	return function_result;
+}
+
+/*
+ * Wipes a record of what a staged key replaced.
+ */
+void
+wifi_store_undo_clear(
+	struct wifi_store_undo *undo)
+{
+	/* Nothing to wipe without a record. */
+	if (undo == NULL)
+		return;
+
+	/* The key through volatile stores, then the rest. */
+	wifi_conf_explicit_clear(undo->passphrase, sizeof(undo->passphrase));
+	undo->existed = 0;
+	undo->automatic = 0;
+}
+
+/*
+ * Saves a key as a manual profile and records what it replaced.
+ *
+ * The profile is read first (a store that does not exist yet holds
+ * nothing), then written with its mode manual, so that the automatic
+ * search cannot join the network before the person's own join has shown
+ * the key works.  The read and the write are two locked steps, each atomic;
+ * the stage as a whole is not one atomic change (the profile could be
+ * changed by another process between them), and a failure of the write
+ * leaves the store as it was, as the read changes nothing.
+ */
+int
+wifi_store_stage_at(
+	int directory,
+	const char *target,
+	uid_t uid,
+	gid_t gid,
+	const char *ssid,
+	const char *passphrase,
+	struct wifi_store_undo *undo,
+	char *error,
+	size_t error_capacity)
+{
+	struct wifi_conf_model *model;
+	struct wifi_store_undo previous;
+	size_t ssid_length;
+	size_t passphrase_length;
+	size_t index;
+	int differs;
+	int loaded;
+	int saved;
+	int result;
+
+	/* A request needs a network, a key and a place for the record. */
+	if (ssid == NULL || passphrase == NULL || undo == NULL) {
+		errno = EINVAL;
+		result = store_error(error, error_capacity, errno, "invalid stage request", 0);
+		return result;
+	}
+	ssid_length = strnlen(ssid, WIFI_CONF_SSID_MAX + 1U);
+	passphrase_length = strnlen(passphrase, WIFI_CONF_PASSPHRASE_MAX + 1U);
+	memset(&previous, 0, sizeof(previous));
+
+	/* The model holds keys: it is allocated and wiped. */
+	model = malloc(sizeof(*model));
+	if (model == NULL) {
+		result = store_error(error, error_capacity, ENOMEM, "stage key", 0);
+		return result;
+	}
+	wifi_conf_model_init(model);
+
+	/* The profile as it is now; a store that is not there yet holds none. */
+	loaded = wifi_store_load_at(directory, target, uid, gid, model, error, error_capacity);
+	saved = errno;
+	if (loaded != 0 && saved != ENOENT) {
+		wifi_conf_model_clear(model);
+		free(model);
+		errno = saved;
+		return -1;
+	}
+	if (loaded != 0 && error != NULL && error_capacity != 0)
+		error[0] = '\0';
+
+	/* What the profile held, if it was saved. */
+	if (loaded == 0) {
+		for (index = 0; index < model->profile_count; index++) {
+			if (model->profiles[index].ssid_length != ssid_length)
+				continue;
+			differs = memcmp(model->profiles[index].ssid, ssid, ssid_length);
+			if (differs != 0)
+				continue;
+			previous.existed = 1;
+			previous.automatic = model->profiles[index].automatic;
+			memcpy(previous.passphrase, model->profiles[index].passphrase, model->profiles[index].passphrase_length);
+			previous.passphrase[model->profiles[index].passphrase_length] = '\0';
+			break;
+		}
+	}
+	wifi_conf_model_clear(model);
+	free(model);
+
+	/* The new key, as a manual profile. */
+	result = wifi_store_set_key_at(directory, target, uid, gid, ssid, ssid_length, passphrase, passphrase_length, 0, error, error_capacity);
+	saved = errno;
+	if (result != 0) {
+		wifi_store_undo_clear(&previous);
+		errno = saved;
+		return -1;
+	}
+
+	/* Succeeded: the record is handed over. */
+	*undo = previous;
+	wifi_store_undo_clear(&previous);
+	return 0;
+}
+
+/*
+ * Makes a staged profile automatic, once the join with its key worked.
+ *
+ * The key stays as it is.  A profile that is no longer there is ENOENT.
+ */
+int
+wifi_store_commit_at(
+	int directory,
+	const char *target,
+	uid_t uid,
+	gid_t gid,
+	const char *ssid,
+	char *error,
+	size_t error_capacity)
+{
+	struct wifi_store_edit edit;
+	int result;
+
+	/* A request needs a network. */
+	if (ssid == NULL) {
+		errno = EINVAL;
+		result = store_error(error, error_capacity, errno, "invalid commit request", 0);
+		return result;
+	}
+
+	/* The mode alone changes (a NULL passphrase keeps the key). */
+	edit.kind = WIFI_STORE_EDIT_MODIFY;
+	edit.ssid = ssid;
+	edit.passphrase = NULL;
+	edit.automatic = 1;
+	result = wifi_store_update_at(directory, target, uid, gid, &edit, error, error_capacity);
+	return result;
+}
+
+/*
+ * Removes a saved profile; one that is not saved is not an error.
+ */
+int
+wifi_store_forget_at(
+	int directory,
+	const char *target,
+	uid_t uid,
+	gid_t gid,
+	const char *ssid,
+	char *error,
+	size_t error_capacity)
+{
+	struct wifi_store_edit edit;
+	int result;
+	int saved;
+
+	/* A request needs a network. */
+	if (ssid == NULL) {
+		errno = EINVAL;
+		result = store_error(error, error_capacity, errno, "invalid forget request", 0);
+		return result;
+	}
+
+	/* The delete; a profile that is not there already is as wanted. */
+	edit.kind = WIFI_STORE_EDIT_DELETE;
+	edit.ssid = ssid;
+	edit.passphrase = NULL;
+	edit.automatic = -1;
+	result = wifi_store_update_at(directory, target, uid, gid, &edit, error, error_capacity);
+	saved = errno;
+	if (result != 0 && saved == ENOENT) {
+		if (error != NULL && error_capacity != 0)
+			error[0] = '\0';
+		return 0;
+	}
+	errno = saved;
+	return result;
+}
+
+/*
+ * Puts a staged profile back as it was, after the join with its key failed.
+ *
+ * A network that was not saved before is removed (one that is already gone
+ * is as wanted); one that was saved gets its earlier key and mode again.
+ */
+int
+wifi_store_rollback_at(
+	int directory,
+	const char *target,
+	uid_t uid,
+	gid_t gid,
+	const char *ssid,
+	const struct wifi_store_undo *undo,
+	char *error,
+	size_t error_capacity)
+{
+	struct wifi_store_edit edit;
+	char passphrase[WIFI_CONF_PASSPHRASE_MAX + 1U];
+	int result;
+	int saved;
+
+	/* A request needs a network and the record of what it replaced. */
+	if (ssid == NULL || undo == NULL) {
+		errno = EINVAL;
+		result = store_error(error, error_capacity, errno, "invalid rollback request", 0);
+		return result;
+	}
+
+	/* A network that was not saved is removed again. */
+	if (!undo->existed) {
+		result = wifi_store_forget_at(directory, target, uid, gid, ssid, error, error_capacity);
+		return result;
+	}
+
+	/* A saved network gets its key and its mode back. */
+	memcpy(passphrase, undo->passphrase, sizeof(passphrase));
+	edit.kind = WIFI_STORE_EDIT_SET;
+	edit.ssid = ssid;
+	edit.passphrase = passphrase;
+	edit.automatic = undo->automatic;
+	result = wifi_store_update_at(directory, target, uid, gid, &edit, error, error_capacity);
+	saved = errno;
+	wifi_conf_explicit_clear(passphrase, sizeof(passphrase));
+	errno = saved;
+	return result;
 }
 
 static int
@@ -2022,11 +2039,12 @@ wifi_store_edit_for_effective_user(
 }
 
 /*
- * Opens the store of the invoking account, runs one operation at it and
- * closes it again; a failed close counts only after a good operation.
+ * Opens the store of one account, runs one operation at it and closes it
+ * again; a failed close counts only after a good operation.
  */
 static int
-effective_store_run(
+store_run(
+	uid_t account,
 	int (*operation)(int, const char *, uid_t, gid_t, const void *, void *, char *, size_t),
 	const void *input,
 	void *output,
@@ -2034,11 +2052,14 @@ effective_store_run(
 	size_t error_capacity)
 {
 	struct selected_store selected;
+	int selected_result;
+	int closed;
 	int result;
 	int saved;
 
-	/* The invoking account's store directory. */
-	if (select_store(&selected, geteuid()) != 0) {
+	/* The account's store directory. */
+	selected_result = select_store(&selected, account);
+	if (selected_result != 0) {
 		(void)store_error(error, error_capacity, errno, "select credential store", 0);
 		return -1;
 	}
@@ -2046,7 +2067,8 @@ effective_store_run(
 	/* The operation, then the directory closed. */
 	result = operation(selected.directory, selected.target, selected.uid, selected.gid, input, output, error, error_capacity);
 	saved = errno;
-	if (close(selected.directory) != 0 && result == 0) {
+	closed = close(selected.directory);
+	if (closed != 0 && result == 0) {
 		saved = errno;
 		result = store_error(error, error_capacity, saved, "close credential directory", 0);
 	}
@@ -2074,9 +2096,11 @@ effective_stage(
 	size_t error_capacity)
 {
 	const struct effective_request *request;
+	int result;
 
 	request = input;
-	return wifi_store_stage_at(directory, target, uid, gid, request->ssid, request->passphrase, output, error, error_capacity);
+	result = wifi_store_stage_at(directory, target, uid, gid, request->ssid, request->passphrase, output, error, error_capacity);
+	return result;
 }
 
 /* Runs wifi_store_commit_at on the store a request names. */
@@ -2092,10 +2116,12 @@ effective_commit(
 	size_t error_capacity)
 {
 	const struct effective_request *request;
+	int result;
 
 	(void)output;
 	request = input;
-	return wifi_store_commit_at(directory, target, uid, gid, request->ssid, error, error_capacity);
+	result = wifi_store_commit_at(directory, target, uid, gid, request->ssid, error, error_capacity);
+	return result;
 }
 
 /* Runs wifi_store_rollback_at on the store a request names. */
@@ -2111,10 +2137,12 @@ effective_rollback(
 	size_t error_capacity)
 {
 	const struct effective_request *request;
+	int result;
 
 	(void)output;
 	request = input;
-	return wifi_store_rollback_at(directory, target, uid, gid, request->ssid, request->undo, error, error_capacity);
+	result = wifi_store_rollback_at(directory, target, uid, gid, request->ssid, request->undo, error, error_capacity);
+	return result;
 }
 
 /* Runs wifi_store_forget_at on the store a request names. */
@@ -2130,10 +2158,12 @@ effective_forget(
 	size_t error_capacity)
 {
 	const struct effective_request *request;
+	int result;
 
 	(void)output;
 	request = input;
-	return wifi_store_forget_at(directory, target, uid, gid, request->ssid, error, error_capacity);
+	result = wifi_store_forget_at(directory, target, uid, gid, request->ssid, error, error_capacity);
+	return result;
 }
 
 /* Saves a key as a manual profile in the invoking account's store; undo records what it replaced. */
@@ -2146,11 +2176,13 @@ wifi_store_stage_for_effective_user(
 	size_t error_capacity)
 {
 	struct effective_request request;
+	int result;
 
 	request.ssid = ssid;
 	request.passphrase = passphrase;
 	request.undo = NULL;
-	return effective_store_run(effective_stage, &request, undo, error, error_capacity);
+	result = store_run(geteuid(), effective_stage, &request, undo, error, error_capacity);
+	return result;
 }
 
 /* Makes a staged profile of the invoking account's store automatic. */
@@ -2161,11 +2193,13 @@ wifi_store_commit_for_effective_user(
 	size_t error_capacity)
 {
 	struct effective_request request;
+	int result;
 
 	request.ssid = ssid;
 	request.passphrase = NULL;
 	request.undo = NULL;
-	return effective_store_run(effective_commit, &request, NULL, error, error_capacity);
+	result = store_run(geteuid(), effective_commit, &request, NULL, error, error_capacity);
+	return result;
 }
 
 /* Puts a staged profile of the invoking account's store back as undo says. */
@@ -2177,11 +2211,13 @@ wifi_store_rollback_for_effective_user(
 	size_t error_capacity)
 {
 	struct effective_request request;
+	int result;
 
 	request.ssid = ssid;
 	request.passphrase = NULL;
 	request.undo = undo;
-	return effective_store_run(effective_rollback, &request, NULL, error, error_capacity);
+	result = store_run(geteuid(), effective_rollback, &request, NULL, error, error_capacity);
+	return result;
 }
 
 /* Removes a profile from the invoking account's store. */
@@ -2192,11 +2228,31 @@ wifi_store_forget_for_effective_user(
 	size_t error_capacity)
 {
 	struct effective_request request;
+	int result;
 
 	request.ssid = ssid;
 	request.passphrase = NULL;
 	request.undo = NULL;
-	return effective_store_run(effective_forget, &request, NULL, error, error_capacity);
+	result = store_run(geteuid(), effective_forget, &request, NULL, error, error_capacity);
+	return result;
+}
+
+/* Removes a profile from the store of one account (the daemon removes a key the network refused, as root). */
+int
+wifi_store_forget_for_user(
+	uid_t uid,
+	const char *ssid,
+	char *error,
+	size_t error_capacity)
+{
+	struct effective_request request;
+	int result;
+
+	request.ssid = ssid;
+	request.passphrase = NULL;
+	request.undo = NULL;
+	result = store_run(uid, effective_forget, &request, NULL, error, error_capacity);
+	return result;
 }
 
 int

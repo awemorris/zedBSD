@@ -27,6 +27,33 @@ networkd_wifi_backoff_reset(
 }
 
 /*
+ * Tells whether an errno value is a failure of the device itself.
+ */
+int
+networkd_wifi_backoff_is_device_failure(
+	int error)
+{
+	/* The device did not do what it was asked, whatever the air was. */
+	if (error == EIO || error == ENXIO || error == ENODEV)
+		return 1;
+	return 0;
+}
+
+/*
+ * Returns the time an attempt may start at.
+ */
+unsigned long long
+networkd_wifi_backoff_start(
+	unsigned long long candidate,
+	unsigned long long not_before)
+{
+	/* No attempt starts before the time the failures asked for. */
+	if (candidate < not_before)
+		return not_before;
+	return candidate;
+}
+
+/*
  * Counts one failed attempt and returns the wait before the next one.
  */
 unsigned
@@ -35,9 +62,11 @@ networkd_wifi_backoff_failed(
 	int error)
 {
 	unsigned wait;
+	int device;
 
-	/* A key the network refused is set aside by the search itself: no failure of the device, so the ordinary pace. */
-	if (error == EACCES) {
+	/* Only the device's own failure slows the search; a refused key, a network out of reach or one that did not answer leaves the ordinary pace. */
+	device = networkd_wifi_backoff_is_device_failure(error);
+	if (!device) {
 		networkd_wifi_backoff_reset(backoff);
 		return NETWORKD_WIFI_BACKOFF_BASE_SECONDS;
 	}
