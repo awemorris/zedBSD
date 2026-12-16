@@ -4946,7 +4946,8 @@ vla_node_size(
  *
  * A copy of an owner's node made when the type is qualified has no
  * register of its own; its size is that of the owner's node, found by the
- * size expression the two share.
+ * size expression the two share.  A copy that no declaration owns reads
+ * the register of the node it was copied from.
  */
 static int
 vla_read_size(
@@ -4966,6 +4967,10 @@ vla_read_size(
 		if (holder != NULL)
 			number = holder->vla_size_vreg;
 	}
+
+	/* A copy of a node no declaration owns reads the register of the node it was copied from. */
+	if (number == 0 && node->vla_origin != NULL)
+		number = node->vla_origin->vla_size_vreg;
 
 	/* A size that was never evaluated here would be read as an unset register, which is refused instead. */
 	if (number == 0) {

@@ -259,6 +259,7 @@ static int declarator_find_star(const struct fe_declarator *declarator, struct z
 static const struct fe_type *apply_parameter_forms(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *type);
 static int check_vm_identifier(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct zc_loc *loc, const char *name, const struct fe_type *type, int at_file_scope, enum fe_linkage linkage);
 static void claim_vla_nodes(const struct fe_type *type, const struct fe_symbol *symbol);
+static void claim_parameter_vla_nodes(const struct fe_type *type, const struct fe_symbol *symbol);
 static void seal_vla_nodes(const struct fe_type *type);
 static void enter_vla_scope(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
@@ -321,6 +322,7 @@ static int check_object_type(struct fe_ctx *ctx, const struct fe_declspec *spec,
 static int parse_typeof(struct fe_ctx *ctx, struct fe_declspec *spec, int unqual);
 static const struct fe_type *infer_auto_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, struct fe_expr *init_expr);
 static const struct fe_type *typeof_unqualified(struct fe_ctx *ctx, const struct fe_type *type);
+static const struct fe_type *parse_type_name(struct fe_ctx *ctx, struct fe_expr **typeof_expr);
 static int declarator_is_plain(const struct fe_declarator *declarator);
 static int type_defines_record_after(const struct fe_type *type, const struct zc_loc *loc);
 static struct fe_init *inferred_init(struct fe_ctx *ctx, const struct fe_type *type, struct fe_expr *value, int is_static, const struct zc_loc *loc);
@@ -623,6 +625,23 @@ const struct fe_type *
 fe_parse_type_name(
 	struct fe_ctx *ctx)
 {
+	struct fe_expr *typeof_expr;
+	const struct fe_type *type;
+
+	/* An operand of typeof in the specifiers is not evaluated apart from the type here. */
+	type = parse_type_name(ctx, &typeof_expr);
+	return type;
+}
+
+/*
+ * Parses a type-name and returns its type; *typeof_expr is the operand of a
+ * typeof of a variably modified type in its specifiers, or NULL.
+ */
+static const struct fe_type *
+parse_type_name(
+	struct fe_ctx *ctx,
+	struct fe_expr **typeof_expr)
+{
 	struct fe_declspec spec;
 	struct fe_declarator *declarator;
 	const struct fe_type *base;
@@ -632,6 +651,7 @@ fe_parse_type_name(
 	int status;
 
 	/* Reads the specifiers and qualifiers, which must name a type. */
+	*typeof_expr = NULL;
 	status = parse_declspec(ctx, &spec, DECL_STORAGE_NONE, 0);
 	if (status != 0)
 		return ctx->basic[FE_TY_INT];
@@ -654,7 +674,8 @@ fe_parse_type_name(
 	/* Builds the type the abstract declarator gives to the specifiers. */
 	type = declarator_type(ctx, declarator, base);
 
-	/* Succeeded: the type the name denotes. */
+	/* Succeeded: the type the name denotes, and the operand its specifiers' typeof left. */
+	*typeof_expr = spec.typeof_expr;
 	return type;
 }
 
@@ -3388,7 +3409,7 @@ parse_parameter_list(
 
 				/* The sizes in the type of a parameter are those of its declaration. */
 				if (fe_type_is_variably_modified(type) != 0)
-					claim_vla_nodes(type, symbol);
+					claim_parameter_vla_nodes(type, symbol);
 			}
 		}
 
@@ -4486,6 +4507,32 @@ claim_vla_nodes(
 }
 
 /*
+ * Marks the variable length array nodes of the type of a parameter that no declaration owns as owned by it, borrowed ones too.
+ *
+ * The operand of a typeof in a parameter's specifiers is not evaluated
+ * apart, so the parameter evaluates the sizes of the nodes it took.
+ */
+static void
+claim_parameter_vla_nodes(
+	const struct fe_type *type,
+	const struct fe_symbol *symbol)
+{
+	const struct fe_type *current;
+	struct fe_type *node;
+
+	/* Follows the derivation down the parameter's type. */
+	current = type;
+	while (current != NULL) {
+		if (current->kind == FE_TY_ARRAY && current->is_vla != 0 && current->vla_owner == NULL) {
+			node = (struct fe_type *)current;
+			node->vla_owner = symbol;
+		}
+
+		current = current->base;
+	}
+}
+
+/*
  * Marks the variable length array nodes of the type that no declaration owns as borrowed, so that no declaration claims them.
  *
  * Procedure referenced: [C23] 6.7.3.6 (typeof of an expression has the type
@@ -5188,7 +5235,7 @@ parse_old_style_declarations(
 
 				/* The sizes in the type of a parameter are those of its declaration. */
 				if (fe_type_is_variably_modified(type) != 0)
-					claim_vla_nodes(type, symbol);
+					claim_parameter_vla_nodes(type, symbol);
 			}
 
 			/* A parameter has no initializer. */
@@ -7198,7 +7245,7 @@ parse_typeof(
 	is_expression = 0;
 	is_type = fe_is_type_name_start(ctx, 0);
 	if (is_type != 0) {
-		type = fe_parse_type_name(ctx);
+		type = parse_type_name(ctx, &expr);
 	} else {
 		is_expression = 1;
 		errors_before = ctx->diag->error_count;
@@ -7234,6 +7281,10 @@ parse_typeof(
 			seal_vla_nodes(type);
 		}
 	}
+
+	/* A type name passes on the operand of a typeof in its specifiers, which this declaration evaluates. */
+	if (is_type != 0 && expr != NULL)
+		spec->typeof_expr = expr;
 
 	/* typeof_unqual takes away the qualifiers, and _Atomic. */
 	if (unqual != 0)
@@ -7282,6 +7333,9 @@ typeof_unqualified(
 		node = (struct fe_type *)rebuilt;
 		node->vla_owner = plain->vla_owner;
 		node->vla_borrowed = plain->vla_borrowed;
+		node->vla_origin = plain->vla_origin;
+		if (node->vla_origin == NULL)
+			node->vla_origin = plain;
 	} else {
 		rebuilt = fe_type_array(ctx, element, plain->array_length, plain->array_complete);
 	}
