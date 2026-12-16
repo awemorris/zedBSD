@@ -74,6 +74,14 @@ struct cs42l43 {
 	unsigned asp_on;	/* nonzero while the serial port toward the speaker amplifiers runs */
 	uint32_t speaker_left;	/* the speaker level of the left channel, in the volume step code */
 	uint32_t speaker_right;	/* the speaker level of the right channel, in the volume step code */
+
+	/*
+	 * The value of the pin control register while the first amplifier's
+	 * chip select is idle (guarded by spi_mutex).  A transfer asserts the
+	 * select by clearing the level bit of this value and writing it, so
+	 * it needs no read of the register.
+	 */
+	uint32_t spi_gpio;
 	/* fields: end */
 };
 
