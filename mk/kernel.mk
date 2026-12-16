@@ -832,6 +832,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/draw.c \
 	src/drivers/gpu/nvrtx/heap.c \
 	src/drivers/gpu/nvrtx/vram.c \
+	src/drivers/gpu/nvrtx/fault.c \
 	src/drivers/gpu/nvrtx/compute-launch.c \
 	src/drivers/gpu/nvrtx/runtime.c \
 	src/drivers/gpu/nvrtx/vk-node.c \
