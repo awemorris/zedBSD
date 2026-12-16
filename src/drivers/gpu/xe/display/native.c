@@ -4158,6 +4158,18 @@ xe_native_core_start(
 		return EIO;
 	}
 
+	/*
+	 * Power well 1 is the driver's too: the firmware may hold its
+	 * request in the driver's word, where the takeover does not see it,
+	 * and the display core's power down turns it off through the
+	 * driver's request.
+	 */
+	error = drv_xe_de_well_on(&native->de, XE_DE_WELL_1);
+	if (error != 0) {
+		drv_xe_de_dc_off_put(&native->de, XE_DC_START);
+		return EIO;
+	}
+
 	/* Without a DMC file the DC states stay off. */
 	drv_xe_dmc_init(&native->dmc);
 	error = drv_xe_firmware_request(&file, device->family_info->dmc_file);

@@ -32,6 +32,7 @@
 #define XE_DE_WELL_DRIVER		0x45404U
 #define XE_DE_WELL_REQUEST(index)	(2U << ((index) * 2U))
 #define XE_DE_WELL_STATE(index)		(1U << ((index) * 2U))
+#define XE_DE_WELL_1			0U
 #define XE_DE_WELL_2			1U
 #define XE_DE_WELL_PIPE_A		5U
 #define XE_DE_WELL_PIPE_D		8U

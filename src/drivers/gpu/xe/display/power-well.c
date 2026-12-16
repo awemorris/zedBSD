@@ -58,11 +58,10 @@ struct xe_de_range {
 #define XE_DE_WELL_TIMEOUT_US		1000U
 
 /*
- * Power well 1's index in the request words and the last index of the
- * wells the driver manages (power wells 1 and 2 and the pipes' wells A
- * to D; the indices between 2 and 5 are not wells the driver turns on).
+ * The last index of the wells the driver manages (power wells 1 and 2 and
+ * the pipes' wells A to D; the indices between 2 and 5 are not wells the
+ * driver turns on); power well 1's index is in de-regs.h.
  */
-#define XE_DE_WELL_1			0U
 #define XE_DE_WELL_PIPE_B		6U
 #define XE_DE_WELL_PIPE_C		7U
 #define XE_DE_WELL_LAST			XE_DE_WELL_PIPE_D
