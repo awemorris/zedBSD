@@ -2,6 +2,7 @@
 #ifndef KERN_STDLIB_H
 #define KERN_STDLIB_H
 
+#include <features.h>
 #include <locale.h>
 
 #ifdef __cplusplus
@@ -63,15 +64,19 @@ typedef struct {
 typedef struct {
 	long quot, rem;
 } ldiv_t;
+#if __LIBC_C99_VISIBLE
 typedef struct {
 	long long quot, rem;
 } lldiv_t;
+#endif
 
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *pointer, size_t size);
 void free(void *pointer);
+#if __LIBC_C11_VISIBLE
 void *aligned_alloc(size_t, size_t);
+#endif
 int posix_memalign(void **memory, size_t alignment, size_t size);
 char *strdup(const char *string);
 char *getenv(const char *name);
@@ -87,21 +92,31 @@ extern char **environ;
 
 int atoi(const char *string);
 long atol(const char *string);
+#if __LIBC_C99_VISIBLE
 long long atoll(const char *string);
+#endif
 long strtol(const char *string, char **end, int base);
 unsigned long strtoul(const char *string, char **end, int base);
+#if __LIBC_C99_VISIBLE
 long long strtoll(const char *string, char **end, int base);
 unsigned long long strtoull(const char *string, char **end, int base);
+#endif
 double atof(const char *string);
 double strtod(const char *string, char **end);
+#if __LIBC_C99_VISIBLE
 float strtof(const char *, char **);
 long double strtold(const char *, char **);
+#endif
 int abs(int value);
 long labs(long value);
+#if __LIBC_C99_VISIBLE
 long long llabs(long long);
+#endif
 div_t div(int, int);
 ldiv_t ldiv(long, long);
+#if __LIBC_C99_VISIBLE
 lldiv_t lldiv(long long, long long);
+#endif
 void *bsearch(const void *, const void *, size_t, size_t,
 	      int (*)(const void *, const void *));
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
@@ -110,10 +125,14 @@ int rand_r(unsigned int *seed);
 void srand(unsigned int seed);
 void abort(void) __attribute__((__noreturn__));
 void exit(int status) __attribute__((__noreturn__));
+#if __LIBC_C99_VISIBLE
 void _Exit(int) __attribute__((__noreturn__));
+#endif
 int atexit(void (*)(void));
+#if __LIBC_C11_VISIBLE
 int at_quick_exit(void (*)(void));
 void quick_exit(int) __attribute__((__noreturn__));
+#endif
 int system(const char *);
 int mblen(const char *, size_t);
 int mbtowc(wchar_t *, const char *, size_t);
@@ -144,15 +163,6 @@ int mkstemps(char *, int);
 /* Detaches from the controlling terminal and the caller's session. */
 int daemon(int, int);
 
-/* Releases an allocation after erasing it, for memory that held a secret. */
-void freezero(void *, size_t);
-
-/* Makes a private temporary directory, or a file with a fixed suffix. */
-char *mkdtemp(char *);
-int mkstemps(char *, int);
-
-/* Detaches from the controlling terminal and the caller's session. */
-int daemon(int, int);
 int heapsort(void *, size_t, size_t, int (*)(const void *, const void *));
 int mergesort(void *, size_t, size_t, int (*)(const void *, const void *));
 void qsort_r(void *, size_t, size_t,
@@ -164,7 +174,9 @@ int mkostemps(char *, int, int);
 void *reallocf(void *, size_t);
 void *recallocarray(void *, size_t, size_t, size_t);
 void srandomdev(void);
+#if __LIBC_C99_VISIBLE
 long long strtonum(const char *, long long, long long, const char **);
+#endif
 int posix_openpt(int);
 int grantpt(int);
 int unlockpt(int);

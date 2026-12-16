@@ -3,6 +3,7 @@
 # The POSIX, XSI and BSD names of stdlib.h are not listed yet.
 # stdlib.h includes headers that are not yet clean under -I.
 @isystem-only
+@no-gcc-c++
 
 ISO90 type div_t
 ISO90 type ldiv_t

@@ -32,7 +32,9 @@
 # standard that defines the name: ISO90, ISO99, ISO11, ISO23, POSIX, XSI or
 # BSD.  KIND is how a program uses it: macro, func, object or type.  A table
 # with the line "@isystem-only" is compiled with -isystem alone, for a header
-# that includes others which are not yet clean under -I.
+# that includes others which are not yet clean under -I.  A table with the
+# line "@no-gcc-c++" is not compiled by gcc as C++, for a header that includes
+# <uapi/signal.h>, whose _Static_assert g++ does not take.
 #
 # For each header, compiler, path form and mode, one program per class is
 # compiled.  When the class is visible in the mode, the program uses every
@@ -441,6 +443,10 @@ for name in $headers; do
 	fi
 	check_table "$table" || exit 2
 	classes=$(awk '/^[ \t]*(#|@|$)/ { next } { print $1 }' "$table" | LC_ALL=C sort -u)
+	gcc_cxx=1
+	if grep -q '^@no-gcc-c++' "$table"; then
+		gcc_cxx=0
+	fi
 	forms=$incs
 	if grep -q '^@isystem-only' "$table"; then
 		forms=isystem
@@ -455,6 +461,9 @@ for name in $headers; do
 			fi
 			for mode_name in $modes; do
 				set_mode "$mode_name"
+				if [ "$cc_name" = host-gcc ] && [ "$mode_cxx" -eq 1 ] && [ "$gcc_cxx" -eq 0 ]; then
+					continue
+				fi
 				for cls in $classes; do
 					visible=$(class_visible "$cls")
 					if [ "$visible" = skip ]; then
