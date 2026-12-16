@@ -134,6 +134,16 @@ size_t kern_page_size(int level);
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Kernel-internal; drivers do not see these. */
 /*
+ * Release a run that kern_pmem_alloc*() did not allocate.
+ *
+ * kern_pmem_free() gives back a run the kern_pmem allocator took and
+ * accounted.  A frame taken by another allocator, such as the VM's
+ * vm_reclaim_frame_private(), is released with this call instead, which
+ * leaves the accounting alone.
+ */
+int kern_pmem_free_uncharged(struct kern_pmem *run);
+
+/*
  * Report physical memory accounting.
  *
  * The record is the platform's own, so its fields follow the port.

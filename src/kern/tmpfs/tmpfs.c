@@ -2538,9 +2538,9 @@ return_frames(
 	size_t index;
 	int error;
 
-	/* Frees each unused frame and its charge. */
+	/* Frees each unused frame, which the VM's allocator took, and its charge. */
 	for (index = first; index < first + count; index++) {
-		error = kern_pmem_free(&frames[index]);
+		error = kern_pmem_free_uncharged(&frames[index]);
 		if (error != 0)
 			HAL_FATAL("tmpfs frame free failed");
 		uncharge_page(state);

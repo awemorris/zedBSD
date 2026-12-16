@@ -47,7 +47,8 @@ static hal_physaddr_t * table_of(hal_physaddr_t entry);
 static uint64_t span_of(unsigned level);
 static int covers(unsigned height, uint64_t index);
 static int allocate_table(hal_physaddr_t *entry);
-static void free_page(hal_physaddr_t entry);
+static void free_table_page(hal_physaddr_t entry);
+static void free_data_page(hal_physaddr_t entry);
 static size_t free_subtree(hal_physaddr_t entry, unsigned level);
 static size_t truncate_table(hal_physaddr_t entry, unsigned level, uint64_t base, uint64_t first, int *emptied);
 
@@ -211,7 +212,7 @@ tmpfs_pages_truncate(
 
 	/* A tree with nothing left in its top table is empty again. */
 	if (emptied) {
-		free_page(pages->root);
+		free_table_page(pages->root);
 		pages->root = 0;
 		pages->height = 0;
 	}
@@ -306,9 +307,9 @@ allocate_table(
 	return 0;
 }
 
-/* Gives one table or data page back to the physical allocator. */
+/* Gives one table page back to the physical allocator that took it. */
 static void
-free_page(
+free_table_page(
 	hal_physaddr_t entry)
 {
 	struct kern_pmem run;
@@ -318,8 +319,26 @@ free_page(
 	run.paddr = entry & ~TMPFS_PAGES_PRESENT;
 	run.size = KERN_PAGE_SIZE;
 
-	/* A page this tree allocated always goes back. */
+	/* A table came from kern_pmem_alloc, so kern_pmem_free takes it back. */
 	error = kern_pmem_free(&run);
+	if (error != 0)
+		HAL_FATAL("tmpfs page free failed");
+}
+
+/* Gives one data page back to the physical allocator. */
+static void
+free_data_page(
+	hal_physaddr_t entry)
+{
+	struct kern_pmem run;
+	int error;
+
+	/* The run is the page the entry names. */
+	run.paddr = entry & ~TMPFS_PAGES_PRESENT;
+	run.size = KERN_PAGE_SIZE;
+
+	/* A data page came from the VM's frame allocator, not from kern_pmem. */
+	error = kern_pmem_free_uncharged(&run);
 	if (error != 0)
 		HAL_FATAL("tmpfs page free failed");
 }
@@ -346,7 +365,7 @@ free_subtree(
 
 		/* A data page is one page freed; a table frees its own subtree. */
 		if (level == 1U) {
-			free_page(table[slot]);
+			free_data_page(table[slot]);
 			freed++;
 		} else {
 			freed += free_subtree(table[slot], level - 1U);
@@ -357,7 +376,7 @@ free_subtree(
 	}
 
 	/* The table itself goes last. */
-	free_page(entry);
+	free_table_page(entry);
 
 	/* Reports the data pages freed. */
 	return freed;
@@ -410,7 +429,7 @@ truncate_table(
 		/* A child wholly at or after the cut is freed. */
 		if (child_base >= first) {
 			if (level == 1U) {
-				free_page(child);
+				free_data_page(child);
 				freed++;
 			} else {
 				freed += free_subtree(child, level - 1U);
@@ -431,7 +450,7 @@ truncate_table(
 		child_emptied = 0;
 		freed += truncate_table(child, level - 1U, child_base, first, &child_emptied);
 		if (child_emptied) {
-			free_page(child);
+			free_table_page(child);
 			table[slot] = 0;
 		} else {
 			kept++;
