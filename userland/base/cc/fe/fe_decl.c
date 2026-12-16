@@ -39,6 +39,7 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
+#include "fe/fe_omp.h"
 
 /* No storage class may be written (members and type names). */
 #define DECL_STORAGE_NONE		0
@@ -345,8 +346,10 @@ fe_parse_translation_unit(
 	unsigned long declaration_count;
 	unsigned long start_line;
 	unsigned long start_column;
+	unsigned long claimed_before;
 	int at_end;
 	int from_system;
+	int is_pending;
 	int status;
 
 	errors_before = ctx->diag->error_count;
@@ -354,13 +357,24 @@ fe_parse_translation_unit(
 
 	/* Parses one external declaration after another until the input ends. */
 	for (;;) {
+		/* The OpenMP directives written before the end of the input are read at file scope. */
 		at_end = token_is_end(ctx);
-		if (at_end != 0)
+		if (at_end != 0) {
+			fe_omp_eof_pragmas(ctx);
 			break;
+		}
+
+		/* An OpenMP directive at file scope is read by itself and is not a declaration; it always claims a pragma, so the loop goes on. */
+		is_pending = fe_omp_pending(ctx);
+		if (is_pending != 0) {
+			fe_omp_parse_pragma(ctx, FE_OMP_AT_FILE);
+			continue;
+		}
 
 		token = fe_peek(&ctx->lexer, 0);
 		start_line = token->loc.line;
 		start_column = token->loc.column;
+		claimed_before = ctx->lexer.pragmas_claimed;
 
 		status = parse_external_declaration(ctx);
 		declaration_count++;
@@ -370,7 +384,8 @@ fe_parse_translation_unit(
 			token = fe_peek(&ctx->lexer, 0);
 			if (token->kind != FE_T_EOF &&
 			    token->loc.line == start_line &&
-			    token->loc.column == start_column)
+			    token->loc.column == start_column &&
+			    ctx->lexer.pragmas_claimed == claimed_before)
 				fe_advance(&ctx->lexer);
 		}
 	}
@@ -5333,7 +5348,7 @@ skip_declaration(
 		/* Only punctuators open or close a body. */
 		if (token->kind == FE_T_PUNCT) {
 			if (token->punct == FE_P_SEMICOLON && depth == 0) {
-				fe_advance(&ctx->lexer);
+				fe_skip_token(&ctx->lexer);
 				return;
 			}
 
@@ -5347,7 +5362,7 @@ skip_declaration(
 					return;
 
 				depth--;
-				fe_advance(&ctx->lexer);
+				fe_skip_token(&ctx->lexer);
 				if (depth == 0)
 					return;
 
@@ -5355,7 +5370,7 @@ skip_declaration(
 			}
 		}
 
-		fe_advance(&ctx->lexer);
+		fe_skip_token(&ctx->lexer);
 	}
 }
 
