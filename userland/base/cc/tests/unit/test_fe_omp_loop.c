@@ -176,6 +176,9 @@ static const struct loop_row rows[] = {
 	  { P(0, -2), P(1, -1) }, 1, 0, 1, 1, 1 },
 	{ "16", "", "int i = -2147483647 - 1; i < 2147483647; i++", NULL, NULL, 0, "i", 0, 4294967295U, 4294967295U, 4,
 	  { P(0, -2147483647 - 1), P(1, -2147483647), P(4294967294U, 2147483646), P(4294967295U, 2147483647) }, 1, 0, 1, 1, 1 },
+	/* The count 2^32 does not fit the width of int, so +1 must be done in unsigned long long. */
+	{ "16b", "", "int i = -2147483647 - 1; i <= 2147483647; i++", NULL, NULL, 0, "i", 0, 4294967296U, 4294967296U, 4,
+	  { P(0, -2147483647 - 1), P(1, -2147483647), P(4294967295U, 2147483647), P(4294967296U, -2147483647 - 1) }, 1, 0, 1, 1, 1 },
 	{ "17", "signed char c;", "c = 0; c < 100; c += 7", NULL, NULL, 1, "c", 0, 15, 15, 4,
 	  { P(0, 0), P(1, 7), P(14, 98), P(15, 105) }, 1, 0, 1, 7, 1 },
 	{ "18", "unsigned char uc;", "uc = 250; uc != 4; uc++", NULL, NULL, 1, "uc", 1, 10, 10, 4,
@@ -186,6 +189,15 @@ static const struct loop_row rows[] = {
 	  { P(0, 100), P(1, 93), P(14, 2), P(15, -5) }, 0, 0, 1, -7, 1 },
 	{ "18d", "unsigned short us;", "us = 65530; us != 4; us++", NULL, NULL, 1, "us", 1, 10, 10, 4,
 	  { P(0, 65530), P(1, 65531), P(9, 3), P(10, 4) }, 1, 0, 1, 1, 1 },
+	/* 30000 + 5536 = 35536, which is -30000 as a short; the distance is 5536 modulo 65536. */
+	{ "short", "short sh;", "sh = 30000; sh != -30000; sh++", NULL, NULL, 1, "sh", 0, 5536, 5536, 4,
+	  { P(0, 30000), P(1, 30001), P(5535, -30001), P(5536, -30000) }, 1, 0, 1, 1, 1 },
+	/* 30000 down by 25000 is 5000, then -20000, which is not above -20000. */
+	{ "short down", "short sh;", "sh = 30000; sh > -20000; sh -= 25000", NULL, NULL, 1, "sh", 0, 2, 2, 3,
+	  { P(0, 30000), P(1, 5000), P(2, -20000) }, 0, 1, 1, 25000, 1 },
+	/* Plain char: 100 + 160 = 260, which is 4 once the char wraps, on a signed and on an unsigned char; the distance 160 does not fit a signed char. */
+	{ "char", "char ch;", "ch = 100; ch != 4; ch++", NULL, NULL, 1, "ch", 0, 160, 160, 3,
+	  { P(0, 100), P(1, 101), P(160, 4) }, 1, 0, 1, 1, 1 },
 	{ "19", "long long ll;", "ll = 0; ll < 10; ll += 4", NULL, NULL, 1, "ll", 0, 3, 3, 4,
 	  { P(0, 0), P(1, 4), P(2, 8), P(3, 12) }, 1, 0, 1, 4, 1 },
 	{ "20a", "int i;", "i = 0; i < 10; i = i + 2", NULL, NULL, 1, "i", 0, 5, 5, 4,
@@ -656,12 +668,19 @@ check_types(void)
 static void
 check_pointers(void)
 {
-	static const char *const headers[] = {
-		"p = a; p < a + 10; p++",
-		"p = a + 10; p > a; p--",
-		"p = a; p <= a + 9; p += 2",
-		"p = a + 10; p >= a; p -= 3",
-		"p = a; p != a + 10; p++"
+	/* The header, the operator at the root of the value (PLUS or MINUS), and whether the step is negated in the tree. */
+	static const struct {
+		const char *header;
+		enum fe_punct op;
+		int negated;
+	} headers[] = {
+		{ "p = a; p < a + 10; p++", FE_P_PLUS, 0 },
+		{ "p = a + 10; p > a; p--", FE_P_MINUS, 0 },
+		{ "p = a; p <= a + 9; p += 2", FE_P_PLUS, 0 },
+		{ "p = a + 10; p >= a; p -= 3", FE_P_MINUS, 0 },
+		{ "p = a; p != a + 10; p++", FE_P_PLUS, 0 },
+		{ "p = a + 10; p > a; p += -1", FE_P_MINUS, 1 },
+		{ "p = a; p < a + 10; p -= -1", FE_P_PLUS, 1 }
 	};
 	struct fe_test_unit unit;
 	struct fe_omp *omp;
@@ -674,7 +693,7 @@ check_pointers(void)
 	/* Every header on every target. */
 	for (header = 0; header < sizeof(headers) / sizeof(headers[0]); header++) {
 		for (target = 0; target < TARGET_COUNT; target++) {
-			build_source("int a[10]; int *p;", "#pragma omp for", headers[header]);
+			build_source("int a[10]; int *p;", "#pragma omp for", headers[header].header);
 			status = open_unit(&unit, target_names[target], source_text);
 			if (status != 0)
 				continue;
@@ -708,6 +727,17 @@ check_pointers(void)
 			if (expr != NULL) {
 				CHECK_I64(expr->type->kind, FE_TY_POINTER);
 				CHECK(expr->type->base->kind == FE_TY_INT);
+
+				/* The tree is lb plus or minus index times the step, the step negated when the direction and the written sign differ. */
+				CHECK_I64(expr->kind, FE_E_BINARY);
+				CHECK_I64(expr->op, headers[header].op);
+				CHECK(expr->right != NULL && expr->right->kind == FE_E_BINARY && expr->right->op == FE_P_STAR);
+				if (expr->right != NULL && expr->right->right != NULL) {
+					if (headers[header].negated != 0)
+						CHECK(expr->right->right->kind == FE_E_BINARY && expr->right->right->op == FE_P_MINUS);
+					else
+						CHECK(expr->right->right->kind != FE_E_BINARY);
+				}
 			}
 
 			CHECK_U64(fe_test_error_count(&unit), 0);
