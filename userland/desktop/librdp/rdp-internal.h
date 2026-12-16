@@ -56,6 +56,9 @@
 #define RDPGFX_CMD_CAPS_ADVERTISE	0x0012U
 #define RDPGFX_CMD_CAPS_CONFIRM		0x0013U
 
+/* queueDepth of a frame acknowledgement that suspends further acks. */
+#define RDPGFX_SUSPEND_FRAME_ACK	0xFFFFFFFFU
+
 /* RDPEGFX capability versions. */
 #define RDPGFX_CAPVERSION_81		0x00080105U
 #define RDPGFX_CAPVERSION_104		0x000A0400U
