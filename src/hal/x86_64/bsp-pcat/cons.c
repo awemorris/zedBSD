@@ -152,6 +152,7 @@ static void putc_locked(int character);
 static void write_n_locked(const char *string, unsigned length);
 static int quiet_boot(void);
 static void quiet_panel_locked(void);
+static void reveal_fatal_locked(void);
 
 /*
  * Acquires recursive console-output ownership.
@@ -238,8 +239,21 @@ void
 pcat_cons_output_fatal(
 	void)
 {
+	struct console_output_token token;
+
 	/* Publishes the sticky mark. */
 	__atomic_store_n(&console_output_fatal, 1U, __ATOMIC_RELEASE);
+
+	/* Leaves a console the kernel published, or one already shown, alone. */
+	if (__atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE) != NULL ||
+	    __atomic_load_n(&console_suspended, __ATOMIC_ACQUIRE) == 0) {
+		return;
+	}
+
+	/* Shows the quiet early console so that the report is visible. */
+	token = console_output_lock();
+	reveal_fatal_locked();
+	console_output_unlock(token);
 }
 
 /*
@@ -438,6 +452,46 @@ pcat_console_output_test_reentrant_transient(
 }
 
 /*
+ * Suspends the simulated framebuffer console the way a quiet boot does.
+ */
+void
+pcat_console_output_test_suspend(
+	void)
+{
+	struct console_output_token token;
+
+	/* Publishes the suspension under output serialization. */
+	token = console_output_lock();
+	console_suspended = 1;
+	console_output_unlock(token);
+}
+
+/*
+ * Reports whether the simulated framebuffer console is suspended.
+ */
+int
+pcat_console_output_test_suspended(
+	void)
+{
+	/* Reports the suspension. */
+	return __atomic_load_n(&console_suspended, __ATOMIC_ACQUIRE);
+}
+
+/*
+ * Reports the character and attribute cell of the simulated console.
+ */
+uint16_t
+pcat_console_output_test_cell(
+	unsigned row,
+	unsigned column)
+{
+	/* Reports the shadow cell, or 0 outside the geometry. */
+	if (row >= PCAT_CONS_ROWS || column >= PCAT_CONS_COLUMNS)
+		return 0;
+	return framebuffer_cells[row * PCAT_CONS_COLUMNS + column];
+}
+
+/*
  * Reports the simulated framebuffer cursor state.
  */
 int
@@ -552,6 +606,59 @@ prekern_pcat_cons_init(
 	reset_locked();
 	console_output_unlock(token);
 
+}
+
+/*
+ * Ends the quiet boot's silence of the early console: stops the splash,
+ * clears the logo and draws the tail of what the console printed, so that
+ * a fatal report before the kernel's console is published is seen.  The
+ * caller holds the output ownership.  It runs once; the first call clears
+ * console_suspended.
+ */
+static void
+reveal_fatal_locked(
+	void)
+{
+	uint64_t pixel;
+	uint64_t pixel_count;
+	uint32_t start;
+	unsigned lines;
+
+	/* Does nothing unless the early console is suspended over a framebuffer. */
+	if (!console_suspended ||
+	    framebuffer == NULL ||
+	    framebuffer_pixels == NULL) {
+		return;
+	}
+
+	/* Stops the spinner and clears the logo. */
+	drv_pcat_splash_stop();
+	__atomic_store_n(&console_suspended, 0, __ATOMIC_RELEASE);
+	pixel_count = (uint64_t)framebuffer->stride * framebuffer->height;
+	for (pixel = 0; pixel < pixel_count; pixel++)
+		framebuffer_pixels[pixel] = 0;
+	reset_locked();
+
+	/* A log that lost characters has no latest tail to show. */
+	if (early_log.lost != 0)
+		return;
+
+	/* Finds the start of the last lines that fit above the report. */
+	start = early_log.used;
+	lines = 0;
+	while (start > 0) {
+		if (early_log.text[start - 1U] == '\n' &&
+		    start != early_log.used) {
+			if (lines + 1U >= PCAT_CONS_ROWS - 8U)
+				break;
+			lines++;
+		}
+		start--;
+	}
+
+	/* Draws that tail without recording it again. */
+	while (start < early_log.used)
+		putc_locked((unsigned char)early_log.text[start++]);
 }
 
 /* Reports whether the boot parameters have the whole token kmsg=quiet. */

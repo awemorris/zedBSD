@@ -12,7 +12,7 @@
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
  * two CPUs (pcat_console_output_test_set_cpu).  One case per process:
  *
- *   pcat-cons-ownership-host-test T1 .. T5
+ *   pcat-cons-ownership-host-test T1 .. T8
  *
  * tests/pcat-cons-ownership-host-test.sh builds it, runs every case in a
  * process of its own under timeout, and runs the static checks of the call
@@ -29,6 +29,14 @@
  *       and then owns the console (output stays serialized)
  *   T4  an abandon by a CPU that does not hold the console changes nothing
  *   T5  recursion on one CPU is as before; abandon clears every level
+ *
+ * The reveal of a quiet boot's early console by a fatal report (T6..T8):
+ *
+ *   T6  suspended over a framebuffer: pcat_cons_output_fatal() stops the
+ *       splash once, clears the pixels, draws the last 22 lines of the early
+ *       log, leaves the log as it was, and a second report does nothing
+ *   T7  after the kernel published its console nothing is revealed
+ *   T8  a log that lost characters is not drawn, the screen is still cleared
  *
  * The functions the fix adds are weak references, so the same test source
  * builds against a cons.c without them (the unfixed one): T1 and T2 then
@@ -53,11 +61,20 @@ extern void pcat_console_output_test_clock(uint64_t, uint64_t) __attribute__((we
 extern uint32_t pcat_console_output_test_clock_reads(void) __attribute__((weak));
 extern uint64_t pcat_console_output_test_raw_state(uint32_t *, uint32_t *) __attribute__((weak));
 
+extern void pcat_console_output_test_reset(uint32_t *, size_t) __attribute__((weak));
+extern void pcat_console_output_test_suspend(void) __attribute__((weak));
+extern int pcat_console_output_test_suspended(void) __attribute__((weak));
+extern uint16_t pcat_console_output_test_cell(unsigned, unsigned) __attribute__((weak));
+const char *pcat_cons_early_log(const uint32_t **lost);
+void hal_putc(int character);
+
 /* Stubs for what cons.c calls outside itself. */
 const unsigned char drv_pcat_vgafont16[256 * 16];
 void asm_outb(unsigned p, unsigned v) { (void)p; (void)v; }
 void drv_pcat_splash_step(void) {}
 void drv_pcat_splash_start(void) {}
+static unsigned splash_stops;
+void drv_pcat_splash_stop(void) { splash_stops++; }
 void *kernel_putc;
 const void *bsp_boot_framebuffer(void) { return 0; }
 void *hal_get_arch_handoff(void) { return 0; }
@@ -138,6 +155,68 @@ wait_flag(volatile int *flag, int ms)
 }
 
 static unsigned mode;
+
+#define FB_WIDTH	640U
+#define FB_HEIGHT	480U
+#define FB_PIXELS	(FB_WIDTH * FB_HEIGHT)
+#define TEST_FILL	0x00ffffffU
+
+static uint32_t fb_pixels[FB_PIXELS];
+
+/* Puts a quiet boot's early console over the simulated framebuffer. */
+static int
+quiet_setup(const char *name)
+{
+	size_t i;
+
+	if (pcat_console_output_test_reset == NULL ||
+	    pcat_console_output_test_suspend == NULL ||
+	    pcat_console_output_test_suspended == NULL ||
+	    pcat_console_output_test_cell == NULL) {
+		printf("FAIL %s: cons.c has no reveal fixture\n", name);
+		return 0;
+	}
+	pcat_console_output_test_set_cpu(0);
+	pcat_console_output_test_reset(fb_pixels, FB_PIXELS);
+	for (i = 0; i < FB_PIXELS; i++)
+		fb_pixels[i] = TEST_FILL;
+	pcat_console_output_test_suspend();
+	return 1;
+}
+
+static unsigned
+count_pixels(uint32_t value)
+{
+	unsigned n = 0;
+	size_t i;
+
+	for (i = 0; i < FB_PIXELS; i++)
+		if (fb_pixels[i] == value)
+			n++;
+	return n;
+}
+
+/* Writes the lines "L00".."L(n-1)", each ending in a newline. */
+static void
+put_lines(unsigned n)
+{
+	unsigned i;
+	char line[8];
+	const char *p;
+
+	for (i = 0; i < n; i++) {
+		snprintf(line, sizeof(line), "L%02u\n", i);
+		for (p = line; *p != '\0'; p++)
+			hal_putc((unsigned char)*p);
+	}
+}
+
+/* The cell of a character in the default attribute. */
+static uint16_t
+cell_of(char c)
+{
+	return (uint16_t)((unsigned char)c | (0x07U << 8));
+}
 
 /* The owning CPU of every case. */
 static void *
@@ -365,13 +444,123 @@ t5(const char *name)
 	(void)t2v;
 }
 
+static void
+t6(const char *name)
+{
+	const uint32_t *lost;
+	const char *log;
+	unsigned used_before;
+	unsigned row;
+	unsigned empty_before;
+	char want[8];
+	uint16_t blank_cell;
+
+	if (!quiet_setup(name)) {
+		failures++;
+		return;
+	}
+	blank_cell = pcat_console_output_test_cell(0, 0);
+
+	/* Forty lines go to the log only: the screen stays logo-like. */
+	put_lines(40);
+	log = pcat_cons_early_log(&lost);
+	used_before = (unsigned)strlen(log);
+	CHECK(used_before == 160, "early log has %u bytes, want 160", used_before);
+	CHECK(count_pixels(TEST_FILL) == FB_PIXELS, "a suspended console drew");
+	CHECK(pcat_console_output_test_cell(0, 0) == blank_cell, "a suspended console left a cell");
+	CHECK(pcat_console_output_test_suspended() == 1, "not suspended at the start");
+
+	/* The fatal report reveals it. */
+	splash_stops = 0;
+	pcat_cons_output_fatal();
+	CHECK(pcat_console_output_test_suspended() == 0, "still suspended after the fatal mark");
+	CHECK(splash_stops == 1, "splash stopped %u times, want 1", splash_stops);
+	CHECK(count_pixels(TEST_FILL) == 0, "the logo was not cleared (%u pixels left)", count_pixels(TEST_FILL));
+	CHECK(count_pixels(0) > 0, "no pixel was cleared");
+
+	/* The last 22 of the 40 lines (L18..L39) are on rows 0..21. */
+	for (row = 0; row < 22; row++) {
+		snprintf(want, sizeof(want), "L%02u", 18 + row);
+		CHECK(pcat_console_output_test_cell(row, 0) == cell_of(want[0]) &&
+		    pcat_console_output_test_cell(row, 1) == cell_of(want[1]) &&
+		    pcat_console_output_test_cell(row, 2) == cell_of(want[2]),
+		    "row %u does not show %s", row, want);
+	}
+	CHECK(pcat_console_output_test_cell(22, 0) == blank_cell, "row 22 has text");
+
+	/* The redraw is not recorded again. */
+	log = pcat_cons_early_log(&lost);
+	CHECK((unsigned)strlen(log) == used_before, "early log grew from %u to %u", used_before, (unsigned)strlen(log));
+	CHECK(*lost == 0, "early log lost %u", *lost);
+
+	/* A second report does nothing: no second stop, nothing is cleared again. */
+	empty_before = count_pixels(0);
+	fb_pixels[0] = TEST_FILL;
+	pcat_cons_output_fatal();
+	CHECK(splash_stops == 1, "second report stopped the splash again (%u)", splash_stops);
+	CHECK(fb_pixels[0] == TEST_FILL, "second report cleared the screen again");
+	CHECK(count_pixels(0) == empty_before - 1, "second report changed the screen");
+}
+
+static void
+t7(const char *name)
+{
+	if (!quiet_setup(name)) {
+		failures++;
+		return;
+	}
+	put_lines(5);
+
+	/* The kernel published its console: its text layer owns the screen. */
+	kernel_putc = (void *)(uintptr_t)1;
+	splash_stops = 0;
+	pcat_cons_output_fatal();
+	CHECK(pcat_console_output_test_suspended() == 1, "revealed after the kernel's console was published");
+	CHECK(splash_stops == 0, "stopped the splash after the kernel's console was published");
+	CHECK(count_pixels(TEST_FILL) == FB_PIXELS, "touched the screen after the kernel's console was published");
+	kernel_putc = NULL;
+}
+
+static void
+t8(const char *name)
+{
+	const uint32_t *lost;
+	unsigned i;
+	unsigned row;
+	unsigned column;
+
+	if (!quiet_setup(name)) {
+		failures++;
+		return;
+	}
+
+	/* More than the log keeps: its tail is not the latest text. */
+	for (i = 0; i < 17000; i++)
+		hal_putc('x');
+	(void)pcat_cons_early_log(&lost);
+	CHECK(*lost != 0, "the log did not overflow");
+	splash_stops = 0;
+	pcat_cons_output_fatal();
+	CHECK(pcat_console_output_test_suspended() == 0, "still suspended");
+	CHECK(splash_stops == 1, "splash stopped %u times, want 1", splash_stops);
+	CHECK(count_pixels(TEST_FILL) == 0, "the logo was not cleared");
+	/* Only the cursor cell (8x16 pixels) is lit on a blank console. */
+	CHECK(count_pixels(0) >= FB_PIXELS - 128U, "the screen is not blank (%u blank pixels)", count_pixels(0));
+	for (row = 0; row < 30; row++)
+		for (column = 0; column < 80; column++)
+			if ((pcat_console_output_test_cell(row, column) & 0xffU) == 'x') {
+				CHECK(0, "a lost log was drawn at %u,%u", row, column);
+				return;
+			}
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *name;
 
 	if (argc < 2) {
-		printf("usage: %s T1..T5\n", argv[0]);
+		printf("usage: %s T1..T8\n", argv[0]);
 		return 2;
 	}
 	name = argv[1];
@@ -385,6 +574,12 @@ main(int argc, char **argv)
 		t4(name);
 	else if (strcmp(name, "T5") == 0)
 		t5(name);
+	else if (strcmp(name, "T6") == 0)
+		t6(name);
+	else if (strcmp(name, "T7") == 0)
+		t7(name);
+	else if (strcmp(name, "T8") == 0)
+		t8(name);
 	else {
 		printf("unknown case %s\n", name);
 		return 2;
