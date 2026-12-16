@@ -576,6 +576,11 @@ start_one(
 	if (error != HAL_OK)
 		return HAL_ERR_NOMEM;
 
+	/* Makes the secondary CPU's exception stacks before it runs. */
+	error = amd64_descriptor_prepare(cpu->logical_id);
+	if (error != HAL_OK)
+		return HAL_ERR_NOMEM;
+
 	/* Resets the startup and cross-CPU timecounter handshake state. */
 	*timecounter_valid = 0;
 	__atomic_store_n(&cpu->startup_error, 0U, __ATOMIC_RELEASE);

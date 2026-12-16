@@ -147,9 +147,9 @@ mutate M45 src/hal/x86_64/int.c 's/\t\tamd64_debug_user_return\(\);\n//'
 # M46: a ring 0 debug exception is not dropped before the status is read for a task.
 mutate M46 src/hal/x86_64/int.c 's/if \(vector == INT_DEBUG && \(frame->cs & 3U\) == 0U\) \{/if (0) {/'
 # M47: the TSS does not name the debug stack.
-mutate M47 src/hal/x86_64/descriptor.c 's/\tstate->tss\.ist4 = \(uintptr_t\)state->debug_stack \+\n\t    sizeof\(state->debug_stack\);\n//'
-# M48: the debug stack is 8 KiB.
-mutate M48 src/hal/x86_64/descriptor.c 's/debug_stack\[PAGE_SIZE \* 4\]/debug_stack[PAGE_SIZE * 2]/'
+mutate M47 src/hal/x86_64/descriptor.c 's/\tstate->tss\.ist4 = ist_bottoms\[cpu\]\[3\] \+ AMD64_STACK_SIZE;\n//'
+# M48: there are only three IST stacks.
+mutate M48 src/hal/x86_64/descriptor.c 's/AMD64_IST_COUNT 4U/AMD64_IST_COUNT 3U/'
 # M49: the ring 0 debug path prints.
 mutate M49 src/hal/x86_64/task.c 's/(\tamd64_debug_kernel_decide\()/\thal_printf("debug\\n");\n$1/'
 # M50: another vector uses a paranoid stub.
