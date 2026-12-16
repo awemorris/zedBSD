@@ -32,6 +32,12 @@
  *     space, and the shootdown stub notes which pages the root no longer
  *     reaches when a full shootdown of the space is requested.
  *
+ * A cleared leaf must also be flushed: a range or full request that covers
+ * its address reaches the second CPU after the leaf left the tree, for an
+ * unmap and for a map that failed after it set some leaves.  A space whose
+ * count of a table is wrong must stop the release of its tables (the
+ * hal_fatal stub returns to the test).
+ *
  * Directed cases also cover the counts a detached path lowers, a list of
  * detached tables that fills, the pruning of the path of a failed map, the
  * destruction of a space that still holds tables, and many tables at once.
@@ -46,6 +52,7 @@
 
 #define _GNU_SOURCE
 #include <asm/prctl.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,9 +107,22 @@ char __kernel_rodata_phys_end[1], __kernel_rodata_phys_start[1];
 char __kernel_text_phys_end[1], __kernel_text_phys_start[1];
 char __kernel_virt_end[1], __kernel_virt_start[1];
 
+/*
+ * A test that expects a stop of the HAL arms fatal_jump: hal_fatal() then
+ * records the message and returns to the test instead of aborting.
+ */
+static jmp_buf fatal_jump;
+static int fatal_armed;
+static char fatal_message[128];
+
 void
 hal_fatal(const char *file, int line, const char *message)
 {
+	if (fatal_armed) {
+		fatal_armed = 0;
+		snprintf(fatal_message, sizeof(fatal_message), "%s", message);
+		longjmp(fatal_jump, 1);
+	}
 	fprintf(stderr, "HAL_FATAL %s:%d: %s\n", file, line, message);
 	abort();
 }
@@ -149,6 +169,9 @@ static unsigned char arena_used[ARENA_PAGES];
  */
 static unsigned char flushed_detached[ARENA_PAGES];
 
+static void dirty_capture_failed_map(void);
+static void dirty_note_request(const struct amd64_shootdown_request *request);
+
 int
 hal_pmem_alloc(size_t size, size_t align, hal_physaddr_t *block)
 {
@@ -156,8 +179,10 @@ hal_pmem_alloc(size_t size, size_t align, hal_physaddr_t *block)
 
 	if (size != PAGE_SIZE || align != PAGE_SIZE)
 		FAIL("unexpected allocation %zu/%zu", size, align);
-	if (pmem_fail_at >= 0 && (long)pmem_allocs++ >= pmem_fail_at)
+	if (pmem_fail_at >= 0 && (long)pmem_allocs++ >= pmem_fail_at) {
+		dirty_capture_failed_map();
 		return HAL_ERR_NOMEM;
+	}
 	for (index = 0; index < ARENA_PAGES; index++) {
 		if (!arena_used[index])
 			break;
@@ -178,16 +203,24 @@ hal_pmem_free(hal_physaddr_t *block, size_t size)
 	unsigned index;
 
 	(void)size;
-	index = (unsigned)((*block - ARENA_BASE) / PAGE_SIZE);
-	if (pmem_live == 0 || index >= ARENA_PAGES || !arena_used[index])
-		FAIL("hal_pmem_free of a page that is not live");
-	else
-		arena_used[index] = 0;
-	if (check_free_after_shootdown && index < ARENA_PAGES && !flushed_detached[index]) {
-		FAIL("page table freed without a full shootdown after its parent entry was cleared");
+
+	/* Stops at a page outside the arena before any write to it. */
+	if (*block < ARENA_BASE ||
+	    *block >= ARENA_BASE + (uint64_t)ARENA_PAGES * PAGE_SIZE ||
+	    (*block - ARENA_BASE) % PAGE_SIZE != 0) {
+		FAIL("hal_pmem_free of a page outside the arena: %#llx",
+		    (unsigned long long)*block);
+		return HAL_OK;
 	}
-	if (index < ARENA_PAGES)
-		flushed_detached[index] = 0;
+	index = (unsigned)((*block - ARENA_BASE) / PAGE_SIZE);
+	if (pmem_live == 0 || !arena_used[index]) {
+		FAIL("hal_pmem_free of a page that is not live");
+		return HAL_OK;
+	}
+	arena_used[index] = 0;
+	if (check_free_after_shootdown && !flushed_detached[index])
+		FAIL("page table freed without a full shootdown after its parent entry was cleared");
+	flushed_detached[index] = 0;
 	pmem_live--;
 	/* Poisons the page, so a walk that still reaches it finds garbage. */
 	memset((void *)(uintptr_t)*block, 0xdd, PAGE_SIZE);
@@ -327,6 +360,7 @@ amd64_lapic_send_vector(uint32_t apic_id, uint8_t vector)
 		    (request->pending & ((uint64_t)1U << apic_id)) == 0) {
 			continue;
 		}
+		dirty_note_request(request);
 		if (request->vaddr == NULL && request->global == 0) {
 			full_shootdowns++;
 			memset(seen, 0, sizeof(seen));
@@ -406,6 +440,127 @@ static uintptr_t
 page_address(unsigned region, unsigned page)
 {
 	return region_base[region] + (uintptr_t)page * PAGE_SIZE;
+}
+
+/*
+ * Leaves cleared by an operation and not yet flushed.  A leaf is flushed
+ * when a request that covers its address (a range over it, or a full one)
+ * reaches the second CPU at a time when the leaf is no longer present in
+ * the tree: a request sent before the leaf was cleared does not count.
+ * Every cleared leaf must be flushed when the operation returns.
+ */
+struct dirty_page {
+	unsigned region;
+	unsigned page;
+	int flushed;
+};
+
+static struct dirty_page dirty[REGIONS * REGION_PAGES];
+static unsigned dirty_count;
+static unsigned char dirty_marked[REGIONS][REGION_PAGES];
+static int track_map_active;
+static unsigned track_map_region, track_map_first, track_map_count;
+
+/* Tells whether the tree of a space holds a present leaf for an address. */
+static int
+leaf_present(const struct amd64_space *sp, uintptr_t address)
+{
+	const uint64_t *pdpt;
+	const uint64_t *pd;
+	const uint64_t *pt;
+	uint64_t entry;
+
+	entry = sp->pml4[(address >> 39) & 511U];
+	if (!(entry & AMD64_PTE_PRESENT))
+		return 0;
+	pdpt = (const uint64_t *)(uintptr_t)(entry & AMD64_PTE_ADDR_MASK);
+	entry = pdpt[(address >> 30) & 511U];
+	if (!(entry & AMD64_PTE_PRESENT))
+		return 0;
+	pd = (const uint64_t *)(uintptr_t)(entry & AMD64_PTE_ADDR_MASK);
+	entry = pd[(address >> 21) & 511U];
+	if (!(entry & AMD64_PTE_PRESENT))
+		return 0;
+	pt = (const uint64_t *)(uintptr_t)(entry & AMD64_PTE_ADDR_MASK);
+	return (pt[(address >> 12) & 511U] & AMD64_PTE_PRESENT) != 0;
+}
+
+static void
+dirty_add(unsigned region, unsigned page)
+{
+	if (dirty_marked[region][page])
+		return;
+	dirty_marked[region][page] = 1;
+	dirty[dirty_count].region = region;
+	dirty[dirty_count].page = page;
+	dirty[dirty_count].flushed = 0;
+	dirty_count++;
+}
+
+/* A shootdown request reached the second CPU: flushes the covered leaves that are gone. */
+static void
+dirty_note_request(const struct amd64_shootdown_request *request)
+{
+	uintptr_t address;
+	unsigned index;
+	int covered;
+
+	if (request->space != space)
+		return;
+	for (index = 0; index < dirty_count; index++) {
+		if (dirty[index].flushed)
+			continue;
+		address = page_address(dirty[index].region, dirty[index].page);
+		covered = request->vaddr == NULL ||
+		    ((uintptr_t)request->vaddr <= address &&
+		    address < (uintptr_t)request->vaddr + request->size);
+		if (covered && !leaf_present(space, address))
+			dirty[index].flushed = 1;
+	}
+}
+
+/* Notes the leaves the model holds in a range, which an unmap is about to clear. */
+static void
+dirty_begin_unmap(unsigned region, unsigned first, unsigned count)
+{
+	unsigned index;
+
+	for (index = 0; index < count; index++) {
+		if (mapped[region][first + index])
+			dirty_add(region, first + index);
+	}
+}
+
+/* A map fails: the leaves it set so far are about to be rolled back. */
+static void
+dirty_capture_failed_map(void)
+{
+	unsigned index;
+
+	if (!track_map_active)
+		return;
+	for (index = 0; index < track_map_count; index++) {
+		if (!mapped[track_map_region][track_map_first + index] &&
+		    leaf_present(space, page_address(track_map_region, track_map_first + index))) {
+			dirty_add(track_map_region, track_map_first + index);
+		}
+	}
+}
+
+/* Requires that every cleared leaf was flushed, then forgets them. */
+static void
+dirty_check(const char *what)
+{
+	unsigned index;
+
+	for (index = 0; index < dirty_count; index++) {
+		if (!dirty[index].flushed) {
+			FAIL("%s: no shootdown after the leaf of region %u page %u was cleared",
+			    what, dirty[index].region, dirty[index].page);
+		}
+		dirty_marked[dirty[index].region][dirty[index].page] = 0;
+	}
+	dirty_count = 0;
 }
 
 /* Counts the distinct spans at one level the mapped pages fall in. */
@@ -583,11 +738,17 @@ do_map(unsigned region, unsigned first, unsigned count, int inject)
 	/* A failing kernel_alloc must change nothing: map and unmap never call it. */
 	if (inject == 2)
 		kalloc_fail_at = 0;
+	track_map_active = inject == 1;
+	track_map_region = region;
+	track_map_first = first;
+	track_map_count = count;
 	begin_op();
 	result = hal_space_map(space, (void *)page_address(region, first),
 	    0x1000000U + first * PAGE_SIZE, (size_t)count * PAGE_SIZE,
 	    HAL_SPACE_READ | HAL_SPACE_WRITE);
 	end_op();
+	track_map_active = 0;
+	dirty_check("map");
 	expect = overlap ? HAL_ERR_INVALID : HAL_OK;
 	if (result == HAL_OK && expect != HAL_OK)
 		FAIL("map over a mapped page succeeded");
@@ -616,10 +777,12 @@ do_unmap(unsigned region, unsigned first, unsigned count)
 	unsigned index;
 	int result;
 
+	dirty_begin_unmap(region, first, count);
 	begin_op();
 	result = hal_space_unmap(space, (void *)page_address(region, first),
 	    (size_t)count * PAGE_SIZE);
 	end_op();
+	dirty_check("unmap");
 	if (result != HAL_OK)
 		FAIL("unmap returned %d", result);
 	for (index = 0; index < count; index++)
@@ -630,6 +793,7 @@ static void directed_counts(unsigned long *step);
 static void directed_batch(void);
 static void directed_failed_path(void);
 static void directed_destroy(void);
+static void directed_destroy_counts(void);
 static void directed_scale(void);
 
 /* Directed cases: the sparse pattern the old code left tables behind for. */
@@ -689,6 +853,8 @@ directed(void)
 	verify("scale", step++);
 	directed_destroy();
 	verify("destroy of a second space", step++);
+	directed_destroy_counts();
+	verify("destroy with a wrong count", step++);
 
 	/* Each allocation of a map that crosses table levels fails in turn. */
 	for (fail_at = 0; fail_at < 12; fail_at++) {
@@ -907,6 +1073,79 @@ directed_destroy(void)
 		FAIL("destroy left %ld pages", (long)pmem_live - (long)before.pages);
 	if (kalloc_live != before.records)
 		FAIL("destroy left %ld records", (long)kalloc_live - (long)before.records);
+}
+
+/*
+ * A space whose present count of a table is wrong: the release of its tables
+ * stops with a message instead of freeing on a count it cannot trust.  The
+ * test then repairs the space and destroys it.
+ */
+static void
+directed_destroy_counts(void)
+{
+	struct snapshot before;
+	uint64_t *pdpt;
+	uint64_t *pd;
+	volatile int variant;
+	int stopped;
+	unsigned pml4_index;
+
+	before = snapshot();
+	for (variant = 0; variant < 2; variant++) {
+		other_space = hal_space_create();
+		if (other_space == NULL) {
+			FAIL("count test: space was not created");
+			return;
+		}
+		if (hal_space_map(other_space, (void *)page_address(0, 5), 0x1000000U,
+		    PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE) != HAL_OK) {
+			FAIL("count test: map failed");
+			return;
+		}
+		pml4_index = (unsigned)((page_address(0, 5) >> 39) & 511U);
+		pdpt = (uint64_t *)(uintptr_t)(other_space->pml4[pml4_index] & AMD64_PTE_ADDR_MASK);
+		pd = (uint64_t *)(uintptr_t)(pdpt[0] & AMD64_PTE_ADDR_MASK);
+
+		/* Variant 0 breaks the count of the directory, variant 1 that of the level-3 table. */
+		if (variant == 0)
+			table_count_adjust(&pdpt[0], 1);
+		else
+			table_count_adjust(&other_space->pml4[pml4_index], 1);
+
+		fatal_message[0] = '\0';
+		stopped = 0;
+		if (setjmp(fatal_jump) == 0) {
+			fatal_armed = 1;
+			free_user_tables(other_space);
+			fatal_armed = 0;
+		} else {
+			stopped = 1;
+		}
+		if (!stopped || strstr(fatal_message, "count mismatch") == NULL) {
+			FAIL("a wrong count of variant %d did not stop the release (%s)",
+			    variant, fatal_message);
+			return;
+		}
+
+		/*
+		 * Repairs the part the stopped release had already freed: the
+		 * leaf table (and in variant 1 the directory) is gone, so its
+		 * entry is cleared and the count below it set to what is left.
+		 */
+		if (variant == 0) {
+			pd[(page_address(0, 5) >> 21) & 511U] = 0;
+			table_count_adjust(&pdpt[0], -2);
+		} else {
+			pdpt[0] = 0;
+			table_count_adjust(&other_space->pml4[pml4_index], -2);
+		}
+		hal_space_destroy(other_space);
+		other_space = NULL;
+		if (page_table_count != before.tables || pmem_live != before.pages)
+			FAIL("count test variant %d left %d tables, %ld pages", variant,
+			    (int)page_table_count - (int)before.tables,
+			    (long)pmem_live - (long)before.pages);
+	}
 }
 
 /* Many tables, released in random order. */

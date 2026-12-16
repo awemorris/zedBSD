@@ -80,6 +80,18 @@ mutate N15 's/for \(first = 0; first < 256U; first\+\+\)/for (first = 0; first <
 mutate N16 's/\thal_memset\(amd64_phys_to_direct\(\*paddr\), 0, PAGE_SIZE\);\n//'
 # N17: unmap allocates kernel memory.
 mutate N17 's/(\tdetached\.count = 0;\n)(\tfor)/$1\tkernel_free(kernel_alloc(8));\n$2/'
+# N18: unmap that detaches no table does not flush the range it cleared.
+mutate N18 's/\t\} else \{\n\t\tshootdown\(space, pointer, size\);\n\t\}/\t}/'
+# N19: a failed map that detaches no table does not flush the leaves it rolled back.
+mutate N19 's/\t\t\t\} else if \(offset != 0\) \{\n\t\t\t\tshootdown\(space, pointer, offset\);\n\t\t\t\}/\t\t\t}/'
+# N20: destroy does not check the counts of the directories and of the level-3 tables.
+mutate N20 's/if \(count2 != table_count_get\(&pdpt\[second\]\)\)/if (0)/; s/if \(count1 != table_count_get\(&space->pml4\[first\]\)\)/if (0)/'
+# N21: destroy does not check the count of the directories.
+mutate N21 's/if \(count2 != table_count_get\(&pdpt\[second\]\)\)/if (0)/'
+# N22: destroy does not check the count of the level-3 tables.
+mutate N22 's/if \(count1 != table_count_get\(&space->pml4\[first\]\)\)/if (0)/'
+# N23: destroy counts the directories of a level-3 table wrongly (a leaf table also counts).
+mutate N23 's/\t\t\t\tcount2\+\+;\n/\t\t\t\tcount2++;\n\t\t\t\tcount1++;\n/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
