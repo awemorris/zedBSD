@@ -30,6 +30,7 @@ static void test_typeof_basic(void);
 static void test_typeof_no_conversion(void);
 static void test_typeof_not_evaluated(void);
 static void test_typeof_vla_size_kept(void);
+static void test_typeof_vla_borrowed_copies(void);
 static void test_typeof_errors(void);
 static void test_nullptr_basic(void);
 static void test_nullptr_errors(void);
@@ -619,6 +620,69 @@ test_typeof_vla_size_kept(void)
 }
 
 /*
+ * Checks that a copy of a variable length array type that typeof of an
+ * expression took, a typeof inside a type name, and a typeof in the
+ * specifiers of a parameter all read the size the operand's evaluation filled.
+ *
+ * Values referenced: [C23] 6.7.3.6p4 (the operand of typeof is evaluated
+ * when its type is variably modified, and a typeof of a type name when the
+ * type name is), 6.7.3.6p5 (typeof_unqual takes away the qualifiers), [C17]
+ * 6.7.6.3p12 (the size expressions of a parameter are evaluated when the
+ * function is entered).
+ */
+static void
+test_typeof_vla_borrowed_copies(void)
+{
+	/* typeof_unqual of a cast: n++ is evaluated once, and w has 3 ints (4 * 10 + 3). */
+	check_run("int main(void)\n{\n\tint n = 3;\n\ttypeof_unqual(*(const int (*)[n++])0) w;\n\treturn n * 10 + (int)(sizeof w / 4);\n}\n", 43);
+
+	/* A qualified use of typeof of a cast reads the size the cast took. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tconst typeof(*(int (*)[n++])0) w;\n\treturn n * 10 + (int)(sizeof w / 4);\n}\n", 43);
+
+	/* Two dimensions: n and k are each evaluated once (n == 4, k == 3, then 3 * 2 = 6 ints of 3 rows: 1 * 100 + 6 * 10 + 2). */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint k = 2;\n\ttypeof_unqual(*(const int (*)[n++][k++])0) w;\n\treturn (n == 4 && k == 3) * 100 + (int)(sizeof w / 4) * 10 + (int)(sizeof w[0] / 4);\n}\n", 162);
+
+	/* A typedef of typeof_unqual of a cast evaluates the operand once, where the typedef is. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\ttypedef typeof_unqual(*(const int (*)[n++])0) T;\n\tT w;\n\treturn n * 10 + (int)(sizeof w / 4);\n}\n", 43);
+
+	/* A chain of copies reads the node the first one was copied from. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tconst typeof(*(int (*)[n++])0) w;\n\ttypeof_unqual(w) x;\n\tvolatile typeof(x) y;\n\treturn n * 10 + (int)(sizeof y / 4);\n}\n", 43);
+
+	/* Two declarators of one specifier share the operand, evaluated once. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tconst typeof(*(int (*)[n++])0) w, x;\n\treturn (n == 4) * 100 + (int)(sizeof w / 4) * 10 + (int)(sizeof x / 4);\n}\n", 133);
+
+	/* A loop declares them again on each pass (1, 2, 3). */
+	check_run("int main(void)\n{\n\tint s = 0;\n\tint i;\n\tfor (i = 1; i <= 3; i++) {\n\t\tconst typeof(*(int (*)[i])0) w;\n\t\ttypeof_unqual(w) x;\n\t\ts = s * 10 + (int)(sizeof x / 4);\n\t}\n\treturn s;\n}\n", 123);
+
+	/* A static pointer to the qualified type. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tstatic const typeof(*(int (*)[n++])0) *p;\n\treturn n * 10 + (int)(sizeof *p / 4);\n}\n", 43);
+
+	/* A typeof of a type name that is a typeof of a cast: the operand is evaluated once. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\ttypeof(typeof(*(int (*)[n++])0)) w;\n\treturn n * 10 + (int)(sizeof w / 4);\n}\n", 43);
+
+	/* The inner typeof_unqual of a constant element. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\ttypeof(typeof_unqual(*(const int (*)[n++])0)) w;\n\treturn n * 10 + (int)(sizeof w / 4);\n}\n", 43);
+
+	/* Two declarators share the operand of the inner typeof. */
+	check_run("int main(void)\n{\n\tint n = 3;\n\ttypeof(typeof(*(int (*)[n++])0)) a, b;\n\treturn (n == 4) * 100 + (int)(sizeof a / 4) * 10 + (int)(sizeof b / 4);\n}\n", 133);
+
+	/* The inner typeof is the element of an array whose length is evaluated too (n == 4, m == 3, 3 * 3 ints, element 3 ints). */
+	check_run("int main(void)\n{\n\tint n = 3;\n\tint m = 2;\n\ttypeof(typeof(*(int (*)[n++])0)[m++]) w;\n\treturn (n == 4 && m == 3) * 100 + (int)(sizeof w / 4) * 10 + (int)(sizeof w[0] / 4);\n}\n", 163);
+
+	/* The side effect of the operand happens once: g is called once, and the pointer is to 3 ints (1 * 10 + 3). */
+	check_run("int c;\nint g(void)\n{\n\treturn ++c;\n}\nint main(void)\n{\n\tint n = 3;\n\ttypeof(typeof((g(), (int (*)[n])0))) q;\n\treturn c * 10 + (int)(sizeof *q / 4);\n}\n", 13);
+
+	/* A typeof of a cast in the specifiers of a parameter is evaluated on entry: n is 9 afterwards, the type still has 3 ints. */
+	check_run("int f(int n, typeof(*(int (*)[n])0) *p)\n{\n\tn = 9;\n\ttypeof(*p) w;\n\treturn (int)(sizeof *p / 4) * 10 + (int)(sizeof w / 4);\n}\nint main(void)\n{\n\treturn f(3, 0);\n}\n", 33);
+
+	/* A qualified one does the same. */
+	check_run("int f(int n, const typeof(*(int (*)[n])0) *p)\n{\n\tn = 9;\n\treturn (int)(sizeof *p / 4);\n}\nint main(void)\n{\n\treturn f(3, 0);\n}\n", 3);
+
+	/* A parameter does not take a node another parameter owns: p and r are evaluated once each, and q reads p (1 * 100 + 2 * 10 + 1). */
+	check_run("int f(int n, int (*p)[n++], int (*r)[n++], typeof(p) q)\n{\n\treturn (int)(sizeof *p / 4) * 100 + (int)(sizeof *r / 4) * 10 + (int)(sizeof *q / 4);\n}\nint main(void)\n{\n\treturn f(1, 0, 0, 0);\n}\n", 121);
+}
+
+/*
  * Checks the errors of typeof.
  *
  * Values referenced: [C23] 6.7.3.6p3 (the operand is not an expression that
@@ -1081,6 +1145,7 @@ main(void)
 	test_typeof_no_conversion();
 	test_typeof_not_evaluated();
 	test_typeof_vla_size_kept();
+	test_typeof_vla_borrowed_copies();
 	test_typeof_errors();
 	test_nullptr_basic();
 	test_nullptr_errors();

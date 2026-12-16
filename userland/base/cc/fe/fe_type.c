@@ -173,6 +173,10 @@ fe_type_qualified(
 		copy->unqualified = copy;
 		copy->base = element;
 
+		/* A copy of a variable length array has the size of the node it was copied from, held in that node's register. */
+		if (copy->is_vla != 0 && copy->vla_origin == NULL)
+			copy->vla_origin = type;
+
 		/* Succeeded: a new array type of the qualified elements. */
 		return copy;
 	}

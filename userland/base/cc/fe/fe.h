@@ -493,6 +493,7 @@ struct fe_type {
 	uint32_t vla_size_vreg;		/* ARRAY with is_vla: IR register holding the whole array's byte size, plus 1; 0 until irgen evaluates the size at the declaration (irgen writes it through a cast: the node is the function's own) */
 	const struct fe_symbol *vla_owner;	/* ARRAY with is_vla: the declaration (typedef, object or parameter) that evaluates the node; every other declaration, typeof and type name only reads the register it filled.  NULL for a type name inside an expression (a cast) and for a declaration specifier's type name no declarator has claimed yet: evaluated where it is reached; set by declare */
 	int vla_borrowed;		/* ARRAY with is_vla: a node with no owner that typeof (expression) or auto took as the type of an expression; a declaration does not claim it */
+	const struct fe_type *vla_origin;	/* ARRAY with is_vla: for a node made as a copy of another (a qualified copy, or the array typeof_unqual rebuilds over the plain element), the first node it was copied from, whose register holds the same size; NULL for a node made from a declarator or a type name */
 	unsigned param_array_quals;	/* C99 [const 3] in a parameter: qualifiers of the adjusted pointer */
 	int param_array_static;		/* C99 [static 3] in a parameter */
 	const struct fe_func_info *func;	/* FUNCTION */

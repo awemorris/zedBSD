@@ -541,6 +541,8 @@ test_vla_size_fixed_at_declaration(void)
 		{"int f(void) { int i, s = 0; for (i = 1; i <= 3; i++) { int a[i]; s += (int)sizeof a; } return s; }\nint main(void) { return f(); }\n", 24},
 		/* An old-style parameter: the type of *p has the size taken on entry (3 ints), though n is 9 now (3 * 10 + 3). */
 		{"int f(n, p) int n; int (*p)[n]; { n = 9; __typeof__(*p) w; return (int)(sizeof w / 4) * 10 + (int)(sizeof *p / 4); }\nint main(void) { int a[3]; return f(3, &a); }\n", 33},
+		/* An old-style parameter whose typeof is of a cast: the size is taken on entry, though n is 9 now (3). */
+		{"int f(n, p) int n; __typeof__(*(int (*)[n])0) *p; { n = 9; return (int)(sizeof *p / 4); }\nint main(void) { return f(3, 0); }\n", 3},
 		/* A static pointer to a variable length array: the type of the pointer steps by the size where it was declared, 3 ints = 12 bytes. */
 		{"int f(int n) { static int (*p)[n]; int a[n]; p = &a; n = 9; { __typeof__(p) q = p; q++; return (int)((char *)q - (char *)&a); } }\nint main(void) { return f(3); }\n", 12},
 	};
