@@ -14,6 +14,7 @@
 #include <uapi/errno.h>
 
 #include "asm.h"
+#include "atomic-guard.h"
 #include "bsp.h"
 #include "int.h"
 #include "irq.h"
@@ -375,6 +376,14 @@ handle_fault(
 		i386_task_leave_user_frame();
 		HAL_FATAL("user fault handler returned");
 	} else {
+		/*
+		 * Gives up the atomic guard this CPU may hold, so that no other
+		 * CPU waits for it: the kernel does not resume a supervisor
+		 * fault, so the interrupted region never finishes.  A fixup
+		 * that resumes must keep the guard held instead.
+		 */
+		i386_atomic_guard_abandon();
+
 		/* Gives a supervisor fault to the kernel's fixed entry first. */
 		handled = kernel_sys_fault_handler(
 			cause,

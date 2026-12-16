@@ -199,7 +199,9 @@ out:
  * either resets the machine after the wait the policy gives or returns, in
  * which case the HAL prints its register diagnostics and stops.  The
  * arguments are the same as for a user fault so that a later fixup table
- * can use them.
+ * can use them.  A HAL may give up locks of its own before calling here (the
+ * i386 atomic guard), so a fixup that resumes has to agree on them with the
+ * HAL first.
  */
 int
 kernel_sys_fault_handler(
