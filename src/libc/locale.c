@@ -698,11 +698,17 @@ duplocale(locale_t locale)
 	if (copy == NULL)
 		return NULL;
 	if (locale == LC_GLOBAL_LOCALE) {
+		/*
+		 * The copy is of the locale that setlocale sets, not of the
+		 * calling thread's, and its six categories are read at once.
+		 */
+		locale_lock();
 		for (category = 0; category < LOCALE_CATEGORY_COUNT; category++) {
-			source = effective_locale_category((int)category);
+			source = global_category[category];
 			copy->categories[category] = source->categories[category];
 			names[category] = source->name;
 		}
+		locale_unlock();
 		/* The name is the one that setlocale(LC_ALL, NULL) gives. */
 		single = locale_composite_format(copy->name, names);
 		if (single != NULL)

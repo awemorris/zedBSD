@@ -135,9 +135,16 @@ returns a new object that is a copy of
 for
 .B LC_GLOBAL_LOCALE
 the copy has the locales currently set with
-.BR setlocale (3)
-and is named
-.IR global .
+.BR setlocale (3),
+also while the calling thread uses a locale of its own with
+.BR uselocale ,
+and its name is the one that
+.B setlocale
+with
+.B LC_ALL
+and
+.B NULL
+returns.
 The copy is shallow; the locale records are shared.
 .PP
 .B freelocale
