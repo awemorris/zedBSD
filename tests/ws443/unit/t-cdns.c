@@ -1279,6 +1279,129 @@ test_restart(void)
 	world_free();
 }
 
+/*
+ * The data port registers of the manager: what is written for a layout, the
+ * limits of each field (the value at the limit goes through and the next one
+ * is refused with no access), and the calls with no manager.
+ *
+ * Port 2 of bank 0 has its configuration at 0x200, the channel enable at
+ * 0x204, the sample interval at 0x208, the offsets at 0x20C and the columns
+ * at 0x210; bank 1 is 0x18 higher.  A word length of 16 is the code 15 in
+ * bits 12:8 (0xF00), a column block 6 to 7 is (6 << 4) | 7 = 0x67, and an
+ * interval of 400 is written as 399.
+ */
+static void
+test_ports(void)
+{
+	struct sdw_dp_layout layout;
+	struct sdw_dp_layout good;
+	size_t before;
+
+	world_init();
+	sdwmodel_allow(&model, BASE, 0x100U, 0x900U);
+	sdwmodel_allow(&model, BASE, 0x1100U, 0x1200U);
+	started();
+
+	memset(&good, 0, sizeof(good));
+	good.manager_port = 2;
+	good.peripheral_port = 5;
+	good.channels = 2;
+	good.bits = 16;
+	good.hstart = 6;
+	good.hstop = 7;
+	good.offset = 33;
+	good.sample_interval = 400;
+
+	mutex_lock(&bus_lock);
+
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &good, 0), 0);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x200U) & 0x1FFFU, 0x0F00U);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x208U), 399U);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x20CU), 33U);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x210U), 0x67U);
+
+	/* The columns 0 to 15 are the most a block can span: the fields are four bits wide. */
+	layout = good;
+	layout.hstart = 0;
+	layout.hstop = 15;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), 0);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x210U), 0x0FU);
+	layout.hstart = 15;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), 0);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x210U), 0xFFU);
+
+	/* The 32 bits and the interval of 65536 and the offset of 65535 are the largest. */
+	layout = good;
+	layout.bits = 32;
+	layout.sample_interval = 0x10000U;
+	layout.offset = 0xFFFFU;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 1), 0);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x218U) & 0x1FFFU, 0x1F00U);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x220U), 0xFFFFU);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x224U), 0xFFFFU);
+
+	/* One past each of those is refused, and nothing is accessed. */
+	before = sdwmodel_trace_count(&model);
+	layout = good;
+	layout.hstart = 7;
+	layout.hstop = 16;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), EINVAL);
+	layout = good;
+	layout.hstart = 15;
+	layout.hstop = 16;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), EINVAL);
+	layout = good;
+	layout.hstart = 0;
+	layout.hstop = 17;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), EINVAL);
+	layout = good;
+	layout.bits = 33;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), EINVAL);
+	layout = good;
+	layout.sample_interval = 0x10001U;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), EINVAL);
+	layout = good;
+	layout.offset = 0x10000U;
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &layout, 0), EINVAL);
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 15, &good, 0), EINVAL);
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &good, 2), EINVAL);
+	CHECK_EQ_INT(sdwmodel_trace_count(&model), before);
+
+	/* The manager's port 14 is the last. */
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 14, &good, 0), 0);
+
+	/* The channel enable of port 2: bank 0 at 0x204, bank 1 at 0x21C. */
+	sdw_cdns_channel_enable(&cdns, 2, 0, 0x81);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x204U), 0x81U);
+	sdw_cdns_channel_enable(&cdns, 2, 1, 0x42);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x21CU), 0x42U);
+
+	mutex_unlock(&bus_lock);
+
+	/* A missing manager is refused or ignored without a fault, whatever the call. */
+	before = sdwmodel_trace_count(&model);
+	CHECK_EQ_U32(sdw_cdns_active_bank(NULL), 0U);
+	CHECK_EQ_INT(sdw_cdns_port_write(NULL, 2, &good, 0), EINVAL);
+	CHECK_EQ_INT(sdw_cdns_pdi_config(NULL, 2, 2, 0), EINVAL);
+	sdw_cdns_channel_enable(NULL, 2, 0, 3);
+	CHECK_EQ_INT(sdwmodel_trace_count(&model), before);
+	CHECK_EQ_U32(fake_log_count("ace: assert"), 0U);
+
+	/* Without the lock the bank and the enables are not touched and the assertion is logged. */
+	fake_expect_begin();
+	sdw_cdns_channel_enable(&cdns, 2, 0, 0x11);
+	CHECK_EQ_U32(fake_expect_end(), 1);
+	fake_expect_begin();
+	CHECK_EQ_U32(sdw_cdns_active_bank(&cdns), 0U);
+	CHECK_EQ_U32(fake_expect_end(), 1);
+	fake_expect_begin();
+	CHECK_EQ_INT(sdw_cdns_port_write(&cdns, 2, &good, 0), EINVAL);
+	CHECK_EQ_U32(fake_expect_end(), 1);
+	CHECK_EQ_INT(sdwmodel_trace_count(&model), before);
+	CHECK_EQ_U32(sdwmodel_peek(&model, BASE, 0x204U), 0x81U);
+	world_free();
+}
+
 typedef void (*test_function_t)(void);
 
 struct test_case {
@@ -1303,7 +1426,8 @@ static const struct test_case cases[] = {
 	{ "service", test_service },
 	{ "service-slave", test_service_slave },
 	{ "stop", test_stop },
-	{ "restart", test_restart }
+	{ "restart", test_restart },
+	{ "ports", test_ports }
 };
 
 int

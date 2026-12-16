@@ -446,6 +446,8 @@ fake_pci_device_init(
 	memset(device, 0, sizeof(*device));
 	device->vendor = 0x8086;
 	device->product = 0xA828;
+	device->subvendor = 0x17AA;
+	device->subproduct = 0x233B;
 	device->class_code = 0x040100;
 	device->address.segment = 0;
 	device->address.bus = 0;
@@ -751,6 +753,20 @@ drv_pci_device_driver_data(
 	return d->driver_data;
 }
 
+/*
+ * The DMA owner of the function.  The fake allocator never looks at it, so a
+ * static object stands in for it; every function has the same one.
+ */
+static char fake_dma_owner;
+
+struct drv_dma_device *
+drv_pci_device_dma(
+	struct drv_pci_device *d)
+{
+	(void)d;
+	return (struct drv_dma_device *)&fake_dma_owner;
+}
+
 void
 drv_pci_device_address(
 	const struct drv_pci_device *d,
@@ -771,6 +787,20 @@ drv_pci_device_product(
 	const struct drv_pci_device *d)
 {
 	return d->product;
+}
+
+uint16_t
+drv_pci_device_subvendor(
+	const struct drv_pci_device *d)
+{
+	return d->subvendor;
+}
+
+uint16_t
+drv_pci_device_subproduct(
+	const struct drv_pci_device *d)
+{
+	return d->subproduct;
 }
 
 uint32_t

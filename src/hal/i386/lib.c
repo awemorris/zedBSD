@@ -17,6 +17,7 @@
 
 #include "../fatal-guard.h"
 #include "asm.h"
+#include "atomic-guard.h"
 #include "bsp.h"
 #include "i386.h"
 #include "smp.h"
@@ -446,6 +447,9 @@ fatal_stop(
 
 	/* Disables interrupts first, so that the CPU's value stays its own. */
 	(void)hal_irq_disable();
+
+	/* Gives up the atomic guard this CPU may hold, so that no other CPU waits for a CPU that stops. */
+	i386_atomic_guard_abandon();
 
 	/* Reads once whether the kernel takes a stop, and names this CPU. */
 	hands_over = hal_fatal_guard_hands_over(&fatal_guard);

@@ -232,7 +232,51 @@ struct ace_controller {
 	enum cs42l43_in route_in;
 	enum cs42l43_jack jack;
 	unsigned amp_ready;
+
+	/*
+	 * Nonzero when the firmware's endpoint table lists a digital-microphone
+	 * capture endpoint: the built-in microphone is then on the PCH, not on
+	 * the codec's PDM input, and the driver records nothing from it.  Set at
+	 * attach and not changed after.
+	 */
+	unsigned pch_dmic;
 	struct audio_volume volume[ACE_DIRECTIONS];
+
+	/*
+	 * Nonzero when a volume was set while the hardware could not take it, so
+	 * the worker writes it once the controller serves audio again.  Protected
+	 * by ctl_mutex.
+	 */
+	unsigned volume_dirty[ACE_DIRECTIONS];
+
+	/*
+	 * The amplifiers, one bit each (bit 0 the left, bit 1 the right).
+	 * amp_ready, above, says which of them can play: a bit is set when the
+	 * amplifier's firmware runs and is cleared while it is set up again,
+	 * when it fails and when the controller sleeps.  amp_held says which
+	 * of them a protection event paused; they play again at the next
+	 * start.  Both are protected by ctl_mutex.
+	 */
+	unsigned amp_held;
+
+	/*
+	 * Nonzero when the jack has to be read: set when something may have
+	 * changed it, cleared when the worker tries to read it, whether or not
+	 * the read works.  Protected by ctl_mutex.
+	 */
+	unsigned jack_pending;
+
+	/*
+	 * The clock tick at which the worker next looks for a protection event
+	 * of the amplifiers that play.  Only the worker uses it.
+	 */
+	uint64_t amp_check_next;
+
+	/*
+	 * The clock tick at which the worker next moves the stalled streams on
+	 * while the controller is broken.  Only the worker uses it.
+	 */
+	uint64_t broken_next;
 
 	/* The modules' own structures, each guarded by its own lock. */
 	struct sdw_cdns cdns;

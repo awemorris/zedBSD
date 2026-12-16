@@ -179,6 +179,28 @@ drv_intel_wifi_ratefw_config_from_link(
 	uint8_t authorized,
 	struct intel_wifi_ratefw_config *config);
 
+/*
+ * Names the layout of the image to a built configuration.
+ *
+ * Input: api (must not be NULL) whose ratefw_config_layout is 4 or 6 (0 is
+ * read as 4); phy_id, the channel context of the station's link; config
+ * (must not be NULL), as built by drv_intel_wifi_ratefw_config_legacy() or
+ * drv_intel_wifi_ratefw_config_from_link().
+ * Output: OK with config->layout the layout (also the command's version) and,
+ * under layout 6, config->phy_id phy_id; under layout 4 config->phy_id is 0.
+ * On error config is not written.
+ * Errors: INTEL_WIFI_RATEFW_INVALID for NULL arguments;
+ * INTEL_WIFI_RATEFW_UNSUPPORTED for another layout.
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/rs.h (struct
+ * iwl_tlc_config_cmd_v4 and struct iwl_tlc_config_cmd for the 28 and 44
+ * bytes).
+ */
+int
+drv_intel_wifi_ratefw_config_layout_set(
+	const struct intel_wifi_fw_api *api,
+	uint8_t phy_id,
+	struct intel_wifi_ratefw_config *config);
+
 int
 drv_intel_wifi_ratefw_config_encode(
 	const struct intel_wifi_ratefw_config *config,

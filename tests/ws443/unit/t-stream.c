@@ -74,6 +74,7 @@ struct sfx {
 	uint8_t pending_mask;
 	uint8_t pending_value;
 	uint64_t visible_at;
+	int srst_drops_run;
 	unsigned run_set_word;
 	unsigned run_set_count;
 	unsigned run_clear_word;
@@ -151,6 +152,14 @@ ctl_written(
 			item->run_clear_word = word;
 			item->run_clear_count++;
 		}
+	}
+
+	/* A stream put into reset stops its DMA at once, whatever was held back. */
+	if (item->srst_drops_run != 0 && (written & CTL_SRST) != 0) {
+		written = (uint8_t)(written & ~CTL_RUN);
+		item->visible = (uint8_t)(item->visible & ~CTL_RUN);
+		changed = (uint8_t)(written ^ item->visible);
+		regmodel_poke(&fx.model, item->base, 1, written);
 	}
 
 	/* A newer write replaces what was held back. */
@@ -350,6 +359,34 @@ trace_touches(
 		entry = regmodel_trace_at(&fx.model, index);
 		if (entry->offset == offset)
 			count++;
+	}
+	return count;
+}
+
+/*
+ * Returns the run and reset bits of each write of the control byte of the
+ * stream at base since the trace entry from, in order, up to max of them.
+ */
+static unsigned
+ctl_writes(
+	size_t from,
+	uint32_t base,
+	uint32_t *values,
+	unsigned max)
+{
+	size_t index;
+	unsigned count;
+	const struct regmodel_trace *entry;
+
+	count = 0;
+	for (index = from; index < regmodel_trace_count(&fx.model); index++) {
+		entry = regmodel_trace_at(&fx.model, index);
+		if (entry->write == 0 || entry->width != 1 ||
+		    entry->offset != base + ACE_SD_CTL)
+			continue;
+		if (count < max)
+			values[count] = entry->value & (CTL_RUN | CTL_SRST);
+		count++;
 	}
 	return count;
 }
@@ -1101,9 +1138,14 @@ test_deadline(
 	 */
 	if (late != 0 && what == DEADLINE_RESET_LEAVE)
 		CHECK_EQ_U64(elapsed, limit + 3U);
+	else if (late != 0 && what == DEADLINE_STOP)
+		CHECK_EQ_U64(elapsed, 2U * limit);
 	else if (late != 0)
 		CHECK_EQ_U64(elapsed, limit);
-	CHECK(elapsed <= limit + 10U);
+	if (late != 0 && what == DEADLINE_STOP)
+		CHECK(elapsed <= 2U * limit + 10U);
+	else
+		CHECK(elapsed <= limit + 10U);
 
 	/* A failed start takes the run bit back and leaves the word frozen. */
 	if (what == DEADLINE_START && late != 0) {
@@ -1118,12 +1160,18 @@ test_deadline(
 		CHECK_EQ_U32(atomic_load_acquire(&stream->position),
 			     ACE_STREAM_POSITION_LIVE | 3U);
 
-	/* A failed stop leaves the word frozen and the run bit on. */
+	/*
+	 * A failed stop leaves the word frozen and the run bit on, and the
+	 * stream in reset: the reset was tried and did not bring the run bit
+	 * down either.
+	 */
 	if (what == DEADLINE_STOP) {
 		CHECK_EQ_U32(atomic_load_acquire(&stream->position),
 			     5U * FRAGMENT);
-		if (late != 0)
+		if (late != 0) {
 			CHECK_EQ_U32(ctl & CTL_RUN, CTL_RUN);
+			CHECK_EQ_U32(ctl & CTL_SRST, CTL_SRST);
+		}
 	}
 
 	/* A failed prepare is not prepared: the stream does not start. */
@@ -1135,6 +1183,60 @@ test_deadline(
 	}
 
 	/* The model's start checks and the read rules held. */
+	CHECK_EQ_U32(fake_failures(), 0);
+	fixture_done();
+}
+
+/*
+ * A stop whose run bit stays up resets the stream.  The reset is set after
+ * the first deadline of 1000 microseconds; a stream whose run bit then goes
+ * down is let out of reset again, so the stop succeeds, takes 1000
+ * microseconds and leaves neither bit set.  The order of the writes is the
+ * clear of the run bit, the set of the reset bit and the clear of the reset
+ * bit.
+ */
+static void
+test_stop_reset(void)
+{
+	struct ace_stream *stream;
+	struct sfx *item;
+	uint32_t written[4];
+	size_t before;
+	uint64_t start;
+	uint64_t elapsed;
+	int error;
+
+	fixture_init(GCAP_FIXTURE);
+	stream = take_playback();
+	item = &fx.stream[0];
+	CHECK_EQ_INT(prepare_usual(stream, 3), 0);
+	regmodel_expect_start(&fx.model, 0, RING_BUS, FRAGMENT, 3);
+	CHECK_EQ_INT(ace_stream_start(stream), 0);
+
+	/* The run bit does not follow the clear until the stream is reset. */
+	item->fall_mask = CTL_RUN;
+	item->delay_us = 100000U;
+	item->srst_drops_run = 1;
+	before = regmodel_trace_count(&fx.model);
+	start = fake_clock_us();
+	error = ace_stream_stop(stream, 5);
+	elapsed = fake_clock_us() - start;
+	CHECK_EQ_INT(error, 0);
+	CHECK(elapsed >= 1000U);
+	CHECK(elapsed <= 1010U);
+	CHECK_EQ_U32(regmodel_peek(&fx.model, item->base, 1) & (CTL_RUN | CTL_SRST), 0);
+	CHECK_EQ_U32(atomic_load_acquire(&stream->position), 5U * FRAGMENT);
+
+	/*
+	 * The writes of the control byte are the clear of the run bit, the set of
+	 * the reset bit (the run bit still shows) and the clear of the reset
+	 * bit.
+	 */
+	CHECK_EQ_U32(ctl_writes(before, item->base, written, 4U), 3U);
+	CHECK_EQ_U32(written[0], 0U);
+	CHECK_EQ_U32(written[1], CTL_RUN | CTL_SRST);
+	CHECK_EQ_U32(written[2], 0U);
+
 	CHECK_EQ_U32(fake_failures(), 0);
 	fixture_done();
 }
@@ -1295,6 +1397,7 @@ static void case_start_stop(unsigned v) { (void)v; test_start_stop(); }
 static void case_bad(unsigned v) { (void)v; test_prepare_bad(); }
 static void case_ack(unsigned v) { (void)v; test_ack(); }
 static void case_lpib(unsigned v) { (void)v; test_lpib_reuse(); }
+static void case_stop_reset(unsigned v) { (void)v; test_stop_reset(); }
 static void case_deadline(unsigned v) { test_deadline(v / 2U, (int)(v % 2U)); }
 
 int
@@ -1318,7 +1421,8 @@ main(void)
 		CASE(case_deadline, 8),
 		CASE(case_deadline, 9),
 		CASE(case_ack, 0),
-		CASE(case_lpib, 0)
+		CASE(case_lpib, 0),
+		CASE(case_stop_reset, 0)
 	};
 	unsigned index;
 	int failed;

@@ -16,12 +16,11 @@
  * has started, waits for another CPU only for a bounded time.
  *
  * Nothing here uses the __atomic builtins.  A kernel for the plain i386
- * calls the HAL's atomic runtime for every one of them, and that runtime
- * serializes with a global guard once more than one CPU runs; a report that
- * started inside such a region on the same CPU would wait for itself.  The
- * lock word is taken with one inline exchange instruction instead, and every
- * other field is a plain volatile word that one CPU writes and any CPU
- * reads, which the processor orders in program order.
+ * calls the HAL's atomic runtime for every one of them, which serializes
+ * every CPU through one guard; the console lock does not depend on that
+ * guard.  The lock word is taken with one inline exchange instruction
+ * instead, and every other field is a plain volatile word that one CPU
+ * writes and any CPU reads, which the processor orders in program order.
  *
  * Everything here is inline and touches only the lock it is given, so a
  * host test can include this file with I386_CONS_LOCK_TEST defined; that

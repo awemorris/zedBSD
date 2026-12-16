@@ -218,12 +218,15 @@ fake_audio_interrupt(
 	drv_audio_interrupt(&device, capture);
 }
 
+/*
+ * Gives the stream its ring and calls prepare, as the framework does at the
+ * open of the device.
+ */
 int
-fake_audio_open(
+fake_audio_prepare(
 	int capture)
 {
 	struct fake_stream *stream;
-	unsigned long irq;
 	int error;
 
 	stream = &device.stream[capture != 0];
@@ -250,13 +253,36 @@ fake_audio_open(
 	memset(&stream->format, 0, sizeof(stream->format));
 	if (device.ops->formats != NULL)
 		stream->format = device.ops->formats[0];
-	/* prepare and start follow one another with no lock between. */
 	error = device.ops->prepare(device.private_data, capture,
 				    &stream->format, &stream->buffer,
 				    FAKE_AUDIO_FRAGMENT_BYTES,
 				    FAKE_AUDIO_FRAGMENT_COUNT);
-	if (error != 0)
-		goto fail;
+	if (error != 0) {
+		free(stream->ring);
+		stream->ring = NULL;
+		stream->open = 0;
+	}
+	return error;
+}
+
+/*
+ * Calls start for a stream that was prepared.  A start that fails frees the
+ * ring without a stop, as the framework does.
+ */
+int
+fake_audio_start(
+	int capture)
+{
+	struct fake_stream *stream;
+	unsigned long irq;
+	int error;
+
+	stream = &device.stream[capture != 0];
+	if (!stream->open) {
+		fake_fail(__FILE__, __LINE__, "start of a stream that is not "
+			  "open");
+		return EINVAL;
+	}
 	irq = spin_lock_irqsave(&device.lock);
 	stream->running = 1;
 	spin_unlock_irqrestore(&device.lock, irq);
@@ -265,14 +291,74 @@ fake_audio_open(
 		irq = spin_lock_irqsave(&device.lock);
 		stream->running = 0;
 		spin_unlock_irqrestore(&device.lock, irq);
-		goto fail;
+		irq = spin_lock_irqsave(&device.lock);
+		if (freed_count != FREED_MAX) {
+			freed[freed_count].start = stream->buffer.device_address;
+			freed[freed_count].end = stream->buffer.device_address +
+			    FAKE_AUDIO_RING_BYTES;
+			freed_count++;
+		}
+		spin_unlock_irqrestore(&device.lock, irq);
+		free(stream->ring);
+		stream->ring = NULL;
+		stream->open = 0;
 	}
-	return 0;
-fail:
-	free(stream->ring);
-	stream->ring = NULL;
-	stream->open = 0;
 	return error;
+}
+
+/*
+ * Calls prepare again for a stream that is already open, with the ring it
+ * has, as the framework does before every start.
+ */
+int
+fake_audio_reprepare(
+	int capture)
+{
+	struct fake_stream *stream;
+
+	stream = &device.stream[capture != 0];
+	if (!stream->open) {
+		fake_fail(__FILE__, __LINE__, "prepare of a stream that is "
+			  "not open");
+		return EINVAL;
+	}
+	return device.ops->prepare(device.private_data, capture,
+				   &stream->format, &stream->buffer,
+				   FAKE_AUDIO_FRAGMENT_BYTES,
+				   FAKE_AUDIO_FRAGMENT_COUNT);
+}
+
+/*
+ * The volume of the device, as the framework's ioctl reaches it.
+ */
+int
+fake_audio_volume_set(
+	const struct audio_volume *volume)
+{
+	return device.ops->set_volume(device.private_data, volume);
+}
+
+int
+fake_audio_volume_get(
+	struct audio_volume *volume)
+{
+	return device.ops->get_volume(device.private_data, volume);
+}
+
+/*
+ * Opens a stream the way /dev/dsp does: prepare and start follow one another
+ * with no lock between.
+ */
+int
+fake_audio_open(
+	int capture)
+{
+	int error;
+
+	error = fake_audio_prepare(capture);
+	if (error != 0)
+		return error;
+	return fake_audio_start(capture);
 }
 
 void
@@ -292,12 +378,14 @@ fake_audio_close(
 		stream->interrupts = 0;
 		spin_unlock_irqrestore(&device.lock, irq);
 	}
+	irq = spin_lock_irqsave(&device.lock);
 	if (freed_count != FREED_MAX) {
 		freed[freed_count].start = stream->buffer.device_address;
 		freed[freed_count].end = stream->buffer.device_address +
 		    FAKE_AUDIO_RING_BYTES;
 		freed_count++;
 	}
+	spin_unlock_irqrestore(&device.lock, irq);
 	free(stream->ring);
 	stream->ring = NULL;
 	stream->open = 0;
@@ -354,7 +442,15 @@ unsigned
 fake_audio_interrupts(
 	int capture)
 {
-	return (unsigned)device.stream[capture != 0].interrupts;
+	unsigned long irq;
+	unsigned count;
+
+	/* The worker raises interrupts of its own while a controller is broken. */
+	irq = spin_lock_irqsave(&device.lock);
+	count = (unsigned)device.stream[capture != 0].interrupts;
+	spin_unlock_irqrestore(&device.lock, irq);
+
+	return count;
 }
 
 unsigned

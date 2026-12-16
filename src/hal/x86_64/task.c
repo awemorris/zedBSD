@@ -222,6 +222,15 @@ hal_task_create(
 	    ((space == HAL_SPACE_SYS) != (user_stack_pointer == NULL)))
 		return NULL;
 
+	/*
+	 * Requires a user entry point the processor can return to.  The stack
+	 * is not checked: the stack a fork copies is the program's own, and it
+	 * may hold any value.
+	 */
+	if (space != HAL_SPACE_SYS &&
+	    !amd64_user_address_valid((uint64_t)(uintptr_t)start))
+		return NULL;
+
 	/* Allocates the task record. */
 	task = kernel_alloc(sizeof(*task));
 	if (task == NULL)
@@ -393,6 +402,11 @@ hal_task_exec_validate(
 
 	/* Requires nonzero user entry and stack addresses. */
 	if (entry == 0 || user_stack_pointer == 0)
+		return -1;
+
+	/* Requires an entry and a stack in the user half of the address space. */
+	if (!amd64_user_address_valid(entry) ||
+	    !amd64_user_address_valid(user_stack_pointer))
 		return -1;
 
 	/* Reports a valid user exec transition. */

@@ -18,10 +18,17 @@
  * each second until it goes.  Only a failure of the device quarantines
  * the adapter, and a stop that takes every transfer back (the interface
  * taken down) ends the quarantine.
+ *
+ * A transfer that stays refused after a halt, in either direction or on
+ * the notification endpoint, is not left to the interface being taken down
+ * and up: while the interface is up, the worker stops the adapter, clears
+ * the halt of every endpoint and starts it again, and tries once more every
+ * DRV_USB_NET_RECOVERY_MS when that fails.
  */
 
 #include <drivers/usb/usb-cdc-ecm.h>
 #include <drivers/usb/usb-cdc-notification.h>
+#include <drivers/usb/usb-net-recovery.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
 #include <drivers/kapi/atomic.h>
@@ -68,6 +75,12 @@
 #define ECM_TRANSFER_TIMEOUT_MS 5000U
 #define ECM_CONTROL_TIMEOUT_MS 1000U
 #define ECM_REARM_WAIT_MS 1000U
+
+/* How many times a clear of a halt is tried while the interface still has a transfer on the bus. */
+#define ECM_CLEAR_TRIES 10U
+
+/* How long to wait between two tries of a clear, in milliseconds. */
+#define ECM_CLEAR_STEP_MS 5U
 #define ECM_COMPLETION_KINDS 3U
 
 #define ECM_COMPLETION_TX 0U
@@ -129,9 +142,19 @@ struct ecm_adapter {
 	/*
 	 * Set when a transfer failed for a fault of the device, or a stop
 	 * could not take every transfer back; it keeps the adapter down until
-	 * a stop that takes them all back (the interface taken down and up).
+	 * a stop that takes them all back: the worker's recovery, or the
+	 * interface taken down and up.
 	 */
 	unsigned quarantined;
+	/*
+	 * Under the lock: want_open is set from the open of the interface to
+	 * its close, so the worker never opens an interface the stack took
+	 * down.  recovery says whether the transfers stopped and the worker
+	 * must stop the adapter, clear the halt of its endpoints and start it
+	 * again, and when the next attempt is due.
+	 */
+	unsigned want_open;
+	struct drv_usb_net_recovery recovery;
 	unsigned notification_ready;
 	unsigned rx_ready;
 	unsigned tx_ready;
@@ -198,7 +221,12 @@ static int ecm_hex(unsigned char character);
 static int ecm_get_mac(const struct ecm_binding *binding, uint8_t mac[6]);
 static int ecm_control(struct ecm_adapter *adapter, uint8_t request_type, uint8_t request, uint16_t value, void *buffer, size_t length, size_t *actual);
 static int ecm_program_packet_filter(struct ecm_adapter *adapter);
+static int ecm_clear_halt(struct drv_usb_endpoint *endpoint);
 static void ecm_clear_halts(struct ecm_adapter *adapter);
+static int ecm_start(struct ecm_adapter *adapter, struct net_device *device);
+static void ecm_request_recover(struct ecm_adapter *adapter, const char *what, int error);
+static int ecm_restart(struct ecm_adapter *adapter);
+static void ecm_recover(struct ecm_adapter *adapter);
 static int ecm_urb_status_error(enum drv_usb_urb_status status);
 static int ecm_tx_status_is_error(enum drv_usb_urb_status status);
 static void ecm_completion(struct drv_usb_urb *urb, void *argument);
@@ -1097,6 +1125,42 @@ ecm_stop(
 }
 
 /*
+ * Clears the halt of one endpoint.
+ *
+ * The core refuses while a transfer of the interface is still on the bus,
+ * which is a short wait when the caller has just taken them back, so a
+ * refusal for being busy is tried again a few times.  An endpoint that is
+ * not halted is left as it is.  Returns 0 or the core's error.
+ */
+static int
+ecm_clear_halt(
+	struct drv_usb_endpoint *endpoint)
+{
+	unsigned attempt;
+	int error;
+
+	/* Tries the clear until the core stops answering that it is busy. */
+	error = 0;
+	for (attempt = 0;
+	     attempt < ECM_CLEAR_TRIES;
+	     attempt++) {
+		error = drv_usb_endpoint_clear_halt(endpoint);
+		if (error != EBUSY)
+			break;
+
+		/* Gives the transfers still leaving the bus a moment. */
+		ecm_sleep_ms(ECM_CLEAR_STEP_MS);
+	}
+
+	/* Reports what the last try said. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the endpoint takes transfers. */
+	return 0;
+}
+
+/*
  * Clears the halt of each endpoint the adapter uses.  A transfer that
  * ended in a STALL, or in an error that stopped the endpoint in the host
  * controller, leaves the endpoint refusing transfers until it is cleared,
@@ -1110,55 +1174,44 @@ ecm_clear_halts(
 	int error;
 
 	/* The notification endpoint. */
-	error = drv_usb_endpoint_clear_halt(adapter->notification_endpoint);
+	error = ecm_clear_halt(adapter->notification_endpoint);
 	if (error != 0) {
 		kern_logf("usb-cdc-ecm: notification endpoint halt not cleared (%d)\n",
 			  error);
 	}
 
 	/* The bulk IN endpoint. */
-	error = drv_usb_endpoint_clear_halt(adapter->bulk_in);
+	error = ecm_clear_halt(adapter->bulk_in);
 	if (error != 0) {
 		kern_logf("usb-cdc-ecm: receive endpoint halt not cleared (%d)\n",
 			  error);
 	}
 
 	/* The bulk OUT endpoint. */
-	error = drv_usb_endpoint_clear_halt(adapter->bulk_out);
+	error = ecm_clear_halt(adapter->bulk_out);
 	if (error != 0) {
 		kern_logf("usb-cdc-ecm: transmit endpoint halt not cleared (%d)\n",
 			  error);
 	}
 }
 
-/* Brings the interface up and starts its transfers. */
+/*
+ * Starts the adapter's transfers once the interface is marked open.
+ *
+ * Clears a halt a stop left on the endpoints, programs the packet filter,
+ * puts the notification and the receive transfers on the bus and gives the
+ * carrier back.  The caller has set opened and takes the adapter down with
+ * a stop when this fails; this function never stops it.
+ */
 static int
-ecm_open(
+ecm_start(
+	struct ecm_adapter *adapter,
 	struct net_device *device)
 {
-	struct ecm_adapter *adapter = device->driver_data;
 	unsigned long irq;
 	unsigned restore;
 	unsigned link;
 	int error;
-
-	irq = spin_lock_irqsave(&adapter->lock);
-
-	/* Handles the adapter condition. */
-	if (!adapter->ready || adapter->opened || adapter->closing ||
-	    adapter->stopping || adapter->quarantined) {
-		error = !adapter->ready ? ENETDOWN
-					: (adapter->quarantined ? EIO : EBUSY);
-		spin_unlock_irqrestore(&adapter->lock, irq);
-
-		/* Failed. */
-		return error;
-	}
-
-	adapter->opened = 1;
-	adapter->stop_error = 0;
-
-	spin_unlock_irqrestore(&adapter->lock, irq);
 
 	/* Clears a halt a stop left on the endpoints, before any transfer goes on. */
 	ecm_clear_halts(adapter);
@@ -1175,12 +1228,8 @@ ecm_open(
 		error = ecm_start_urb(adapter, adapter->rx_urb,
 				      adapter->rx_buffer, adapter->rx_length, 0);
 	}
-	if (error != 0) {
-		(void)ecm_stop(adapter);
-
-		/* Failed. */
+	if (error != 0)
 		return error;
-	}
 
 	/*
 	 * A carrier the driver took away for a quarantine is the device's
@@ -1203,13 +1252,77 @@ ecm_open(
 	return 0;
 }
 
+/* Brings the interface up and starts its transfers. */
+static int
+ecm_open(
+	struct net_device *device)
+{
+	struct ecm_adapter *adapter = device->driver_data;
+	unsigned long irq;
+	int error;
+
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	/* Handles the adapter condition. */
+	if (!adapter->ready || adapter->opened || adapter->closing ||
+	    adapter->stopping || adapter->quarantined) {
+		error = !adapter->ready ? ENETDOWN
+					: (adapter->quarantined ? EIO : EBUSY);
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* Failed. */
+		return error;
+	}
+
+	/*
+	 * The interface is up from here until its close: the worker may
+	 * restore the transfers meanwhile, and a recovery of an earlier run
+	 * is forgotten.
+	 */
+	adapter->opened = 1;
+	adapter->want_open = 1;
+	drv_usb_net_recovery_reset(&adapter->recovery);
+	adapter->stop_error = 0;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Starts the transfers. */
+	error = ecm_start(adapter, device);
+	if (error != 0) {
+		/* A failed open leaves nothing for the worker to restore. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		adapter->want_open = 0;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* Takes back what the start put on the bus. */
+		(void)ecm_stop(adapter);
+
+		/* Failed. */
+		return error;
+	}
+
+	/* Succeeded: the transfers are on the bus. */
+	return 0;
+}
+
 /* Takes the interface down. */
 static void
 ecm_close(
 	struct net_device *device)
 {
 	struct ecm_adapter *adapter = device->driver_data;
+	unsigned long irq;
 
+	/* The interface is down: the worker must not start the adapter again. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->want_open = 0;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Takes every transfer back. */
 	(void)ecm_stop(adapter);
 }
 
@@ -1301,9 +1414,12 @@ ecm_tx_submit(
 	struct ecm_adapter *adapter,
 	struct packet_buf *packet)
 {
+	enum drv_usb_net_refusal refusal;
 	unsigned long irq;
 	unsigned flags = 0;
 	size_t length;
+	int submit_error = 0;
+	int recover;
 	int error = 0;
 
 	/* Copies the frame; the transfer never refers to the packet. */
@@ -1329,8 +1445,15 @@ ecm_tx_submit(
 			adapter->tx_urb, adapter->tx_buffer, length, flags,
 			ECM_TRANSFER_TIMEOUT_MS, ecm_completion, adapter);
 	}
-	if (error == 0)
-		error = drv_usb_urb_submit(adapter->tx_urb);
+	if (error == 0) {
+		/* Puts the frame on the bus; only this refusal can mean stopped transfers. */
+		submit_error = drv_usb_urb_submit(adapter->tx_urb);
+		error = submit_error;
+	}
+
+	/* Classifies the refusal of the bus: a short resource or a going down is no halt. */
+	refusal = drv_usb_net_refusal(submit_error);
+
 	irq = spin_lock_irqsave(&adapter->lock);
 
 	/* Handles the adapter condition. */
@@ -1342,7 +1465,18 @@ ecm_tx_submit(
 	if (error != 0)
 		adapter->tx_busy = 0;
 
+	/* A refusal while the interface is up and not being stopped says the transmit endpoint is stuck. */
+	recover = 0;
+	if (refusal == DRV_USB_NET_REFUSAL_RECOVER &&
+	    adapter->opened &&
+	    !adapter->closing)
+		recover = 1;
+
 	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Asks the worker to stop the adapter and start it again. */
+	if (recover)
+		ecm_request_recover(adapter, "transmit transfer", submit_error);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -1609,10 +1743,6 @@ ecm_rearm(
 			kern_logf("usb-cdc-ecm: %s %s transfer back on\n",
 				  adapter->net_device->name, kind);
 		}
-		if (quarantine) {
-			kern_logf("usb-cdc-ecm: %s %s transfer failed (%d); quarantined until the interface is taken down\n",
-				  adapter->net_device->name, kind, error);
-		}
 	}
 
 	/* A waiting transfer is asked again by the worker. */
@@ -1622,6 +1752,13 @@ ecm_rearm(
 	/* A quarantined adapter carries no traffic. */
 	if (quarantine && adapter->net_device != NULL)
 		(void)net_device_set_carrier(adapter->net_device, 0);
+
+	/* The worker stops the adapter, clears the halts and starts it again. */
+	if (quarantine) {
+		ecm_request_recover(adapter,
+				    notification ? "notification transfer" : "receive transfer",
+				    error);
+	}
 
 	/* A retry is asked of the worker. */
 	if (retry)
@@ -1654,29 +1791,205 @@ ecm_sleep_ms(
 }
 
 /*
+ * Asks the worker to stop the adapter and start it again.
+ *
+ * Any context may call it, and it never sleeps.  what says which transfer
+ * stopped and error why; the first ask of a recovery is written to the log.
+ */
+static void
+ecm_request_recover(
+	struct ecm_adapter *adapter,
+	const char *what,
+	int error)
+{
+	struct thread *worker;
+	unsigned long irq;
+	uint64_t now;
+	int newly;
+
+	/* Reads the clock before the lock is taken. */
+	now = clock_ticks();
+
+	/* Records the ask and finds the worker to wake. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	newly = drv_usb_net_recovery_ask(&adapter->recovery, now);
+	worker = adapter->worker;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Tells the first ask of a recovery. */
+	if (newly && adapter->net_device != NULL) {
+		kern_logf("usb-cdc-ecm: %s %s failed (%d); starting the device again\n",
+			  adapter->net_device->name, what, error);
+	}
+
+	/* The worker does the restart. */
+	if (worker != NULL)
+		kern_thread_wakeup(worker);
+}
+
+/*
+ * Stops the adapter and starts it again with every halt cleared.
+ *
+ * Called by the worker.  The stop takes back every transfer and ends a
+ * quarantine; the start runs only when the interface is still up and the
+ * adapter is still there.  Returns 0 when the transfers are on the bus again
+ * or the interface has gone down meanwhile, or the error of the step that
+ * failed; a failed start is stopped again.
+ */
+static int
+ecm_restart(
+	struct ecm_adapter *adapter)
+{
+	unsigned long irq;
+	unsigned wanted;
+	int error;
+
+	/* Takes every transfer back; a stop that fails keeps the adapter quarantined. */
+	error = ecm_stop(adapter);
+	if (error != 0)
+		return error;
+
+	/* Marks the interface open again, unless it went down or the adapter is going. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	wanted = 0;
+	if (adapter->want_open &&
+	    adapter->ready &&
+	    !adapter->opened &&
+	    !adapter->closing &&
+	    !adapter->stopping &&
+	    !adapter->quarantined)
+		wanted = 1;
+	if (wanted) {
+		adapter->opened = 1;
+		adapter->stop_error = 0;
+	}
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* The interface went down or the adapter is going: nothing to start. */
+	if (!wanted)
+		return 0;
+
+	/* Clears the halts and puts the transfers back on the bus. */
+	error = ecm_start(adapter, adapter->net_device);
+	if (error != 0) {
+		if (adapter->net_device != NULL) {
+			kern_logf("usb-cdc-ecm: %s restart failed (%d)\n",
+				  adapter->net_device->name, error);
+		}
+
+		/* Takes back what the start put on the bus. */
+		(void)ecm_stop(adapter);
+
+		/* Failed. */
+		return error;
+	}
+
+	/* Succeeded: the transfers are on the bus again. */
+	return 0;
+}
+
+/*
+ * Makes one attempt to restore stopped transfers, if one is due.
+ *
+ * Called by the worker.  The attempt ends the recovery when it works and
+ * nobody asked again meanwhile; otherwise the next one is due after
+ * DRV_USB_NET_RECOVERY_MS.
+ */
+static void
+ecm_recover(
+	struct ecm_adapter *adapter)
+{
+	unsigned long irq;
+	unsigned tries;
+	unsigned open_wanted;
+	uint64_t now;
+	int tell;
+	int run;
+	int error;
+
+	/* Reads the clock before the lock is taken. */
+	now = clock_ticks();
+
+	/* Decides whether an attempt is due and still wanted. */
+	tries = 0;
+
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	open_wanted = 0;
+	if (adapter->want_open && adapter->ready)
+		open_wanted = 1;
+	run = drv_usb_net_recovery_take(&adapter->recovery, open_wanted, now, &tries);
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* No attempt is due, or the interface is down. */
+	if (!run)
+		return;
+
+	/* Tells the first attempt and every tenth after it. */
+	tell = drv_usb_net_recovery_tell(tries);
+	if (tell && adapter->net_device != NULL) {
+		kern_logf("usb-cdc-ecm: %s recovering the transfers (try %u)\n",
+			  adapter->net_device->name, tries);
+	}
+
+	/* Stops the adapter and starts it again. */
+	error = ecm_restart(adapter);
+
+	/* Records the result, and the pause before another attempt if it failed. */
+	now = clock_ticks();
+
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	(void)drv_usb_net_recovery_settle(&adapter->recovery, error, now,
+					  kern_ms_to_ticks(DRV_USB_NET_RECOVERY_MS));
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Tells that the transfers are back. */
+	if (error == 0 && adapter->net_device != NULL) {
+		kern_logf("usb-cdc-ecm: %s recovered\n",
+			  adapter->net_device->name);
+	}
+}
+
+/*
  * Runs the adapter's worker: while a rearm waits for resources, it asks a
- * poll to try again each second; otherwise it sleeps until a rearm waits
- * or the detach ends it.  It allocates nothing.
+ * poll to try again each second; while transfers stay stopped, it restores
+ * them; otherwise it sleeps until one of those is wanted or the detach ends
+ * it.  It allocates nothing.
  */
 static void
 ecm_worker(
 	void *argument)
 {
+	enum drv_usb_net_recovery_state recovery_state;
 	struct ecm_adapter *adapter;
 	unsigned long irq;
 	unsigned stopping;
+	uint64_t wake;
+	uint64_t now;
+	uint64_t due;
 	int waiting;
 
 	/* Until the detach. */
 	adapter = argument;
 	for (;;) {
-		/* Whether a rearm waits, and whether the detach asked the worker to end. */
+		/* Whether a rearm waits, whether a restore is due, and whether the detach asked the worker to end. */
+		now = clock_ticks();
+
 		irq = spin_lock_irqsave(&adapter->lock);
 
 		stopping = adapter->worker_stopping;
 		waiting = 0;
 		if (adapter->notification_rearm_wait || adapter->rx_rearm_wait)
 			waiting = 1;
+		recovery_state = drv_usb_net_recovery_state(&adapter->recovery, now);
+		due = adapter->recovery.due;
 
 		spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -1684,9 +1997,27 @@ ecm_worker(
 		if (stopping)
 			return;
 
-		/* Nothing waits: sleeps until a rearm that waits wakes it (a wake just before is kept). */
+		/* Stopped transfers are restored, then everything is looked at again. */
+		if (recovery_state == DRV_USB_NET_RECOVERY_DUE) {
+			ecm_recover(adapter);
+			continue;
+		}
+
+		/*
+		 * Nothing waits for a poll: sleeps until the next restore is due, but
+		 * no longer than a second (a wake that came before the sleep is not
+		 * seen by it, and the detach must not wait for long), or until a
+		 * rearm that waits or a restore wakes it (a wake just before is kept).
+		 */
 		if (!waiting) {
-			kern_thread_block();
+			if (recovery_state == DRV_USB_NET_RECOVERY_LATER) {
+				wake = now + kern_ms_to_ticks(ECM_REARM_WAIT_MS);
+				if (due < wake)
+					wake = due;
+				kern_thread_sleep_until(wake);
+			} else {
+				kern_thread_block();
+			}
 			continue;
 		}
 
