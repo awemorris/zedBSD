@@ -23,7 +23,13 @@
  * A call of the OpenMP runtime's __zomp_fork runs the region body once for
  * each thread of the team, one thread after another in one interpreter
  * thread: every frame knows its thread number and team size, which the
- * functions it calls inherit.
+ * functions it calls inherit.  The rest of the runtime's entries (the
+ * worksharing, barrier, reduction, atomic, critical and ordered entries) and
+ * the omp_* routines are run by the interpreter too: a worksharing loop or a
+ * single construct goes to thread 0, a barrier or a critical section does
+ * nothing, a lock that would have to wait stops the run, and the clock
+ * counts one nanosecond a step.  The module's reference to the runtime's ABI
+ * mark is a read-only byte the interpreter provides.
  *
  * The interpreted address space is as wide as the module's pointers (64 or 32
  * bits) and never holds a host pointer.  From low to high: functions at
@@ -117,6 +123,23 @@
 #define INTERP_OMP_MAX_ACTIVE_LEVELS 1
 
 /*
+ * The name of the object the OpenMP runtime of ABI version 1 defines;
+ * outlined modules refer to it.
+ */
+#define INTERP_ABI_MARK "__zomp_abi_v1"
+
+/* The most active levels the interpreter supports. */
+#define INTERP_OMP_SUPPORTED_LEVELS 1
+
+/* The state of a lock, kept in its first four bytes. */
+#define LOCK_UNINITIALIZED 0U
+#define LOCK_FREE 1U
+#define LOCK_SET 2U
+
+/* One nanosecond in seconds is 1 / 10^9; a step counts as one nanosecond. */
+#define INTERP_NANOSECONDS 1000000000U
+
+/*
  * What a region of interpreted memory stands for.
  */
 enum interp_region_kind {
@@ -160,9 +183,7 @@ enum builtin_id {
 	BUILTIN_ID_STRLEN,
 	BUILTIN_ID_PRINTF,
 	BUILTIN_ID_EXIT,
-	BUILTIN_ID_ABORT,
-	BUILTIN_ID_ZOMP_THREAD_NUM,
-	BUILTIN_ID_ZOMP_TEAM_SIZE
+	BUILTIN_ID_ABORT
 };
 
 /*
@@ -186,9 +207,118 @@ static const struct builtin_entry builtin_table[] = {
 	{ "strlen", BUILTIN_ID_STRLEN },
 	{ "printf", BUILTIN_ID_PRINTF },
 	{ "exit", BUILTIN_ID_EXIT },
-	{ "abort", BUILTIN_ID_ABORT },
-	{ "__zomp_thread_num", BUILTIN_ID_ZOMP_THREAD_NUM },
-	{ "__zomp_team_size", BUILTIN_ID_ZOMP_TEAM_SIZE }
+	{ "abort", BUILTIN_ID_ABORT }
+};
+
+/*
+ * The OpenMP built-ins, by the number the dispatch uses.
+ */
+enum omp_id {
+	OMP_ID_THREAD_NUM,
+	OMP_ID_TEAM_SIZE,
+	OMP_ID_WS_LOOP,
+	OMP_ID_WS_NEXT,
+	OMP_ID_WS_SINGLE,
+	OMP_ID_NOTHING,
+	OMP_ID_GET_THREAD_NUM,
+	OMP_ID_GET_NUM_THREADS,
+	OMP_ID_GET_MAX_THREADS,
+	OMP_ID_SET_NUM_THREADS,
+	OMP_ID_IN_PARALLEL,
+	OMP_ID_GET_LEVEL,
+	OMP_ID_GET_ACTIVE_LEVEL,
+	OMP_ID_GET_ANCESTOR,
+	OMP_ID_GET_TEAM_SIZE,
+	OMP_ID_SET_DYNAMIC,
+	OMP_ID_GET_DYNAMIC,
+	OMP_ID_SET_SCHEDULE,
+	OMP_ID_GET_SCHEDULE,
+	OMP_ID_SET_MAX_ACTIVE,
+	OMP_ID_GET_MAX_ACTIVE,
+	OMP_ID_GET_SUPPORTED,
+	OMP_ID_GET_THREAD_LIMIT,
+	OMP_ID_GET_NUM_PROCS,
+	OMP_ID_GET_PROC_BIND,
+	OMP_ID_GET_WTIME,
+	OMP_ID_GET_WTICK,
+	OMP_ID_LOCK_INIT,
+	OMP_ID_LOCK_DESTROY,
+	OMP_ID_LOCK_SET,
+	OMP_ID_LOCK_UNSET,
+	OMP_ID_LOCK_TEST,
+	OMP_ID_NEST_INIT,
+	OMP_ID_NEST_DESTROY,
+	OMP_ID_NEST_SET,
+	OMP_ID_NEST_UNSET,
+	OMP_ID_NEST_TEST
+};
+
+/*
+ * One OpenMP built-in's name, number and types.  The signature's first
+ * character is the result and the others are the arguments: v void, i 32-bit
+ * integer, l 64-bit integer, d double, p pointer.
+ */
+struct omp_entry {
+	const char *name;
+	enum omp_id id;
+	const char *signature;
+};
+
+/*
+ * The OpenMP functions the interpreter runs itself (the runtime's
+ * __zomp_* entries and the omp_* routines); a program that defines a
+ * function of the same name runs its own.
+ */
+static const struct omp_entry omp_table[] = {
+	{ "__zomp_thread_num", OMP_ID_THREAD_NUM, "i" },
+	{ "__zomp_team_size", OMP_ID_TEAM_SIZE, "i" },
+	{ "__zomp_ws_loop", OMP_ID_WS_LOOP, "vlil" },
+	{ "__zomp_ws_next", OMP_ID_WS_NEXT, "ipp" },
+	{ "__zomp_ws_single", OMP_ID_WS_SINGLE, "i" },
+	{ "__zomp_ws_end", OMP_ID_NOTHING, "vi" },
+	{ "__zomp_barrier", OMP_ID_NOTHING, "v" },
+	{ "__zomp_reduce_enter", OMP_ID_NOTHING, "v" },
+	{ "__zomp_reduce_exit", OMP_ID_NOTHING, "v" },
+	{ "__zomp_atomic_enter", OMP_ID_NOTHING, "v" },
+	{ "__zomp_atomic_exit", OMP_ID_NOTHING, "v" },
+	{ "__zomp_critical_enter", OMP_ID_NOTHING, "vpp" },
+	{ "__zomp_critical_exit", OMP_ID_NOTHING, "vp" },
+	{ "__zomp_ordered_enter", OMP_ID_NOTHING, "vl" },
+	{ "__zomp_ordered_exit", OMP_ID_NOTHING, "vl" },
+	{ "__zomp_ordered_skip", OMP_ID_NOTHING, "vl" },
+	{ "omp_get_thread_num", OMP_ID_GET_THREAD_NUM, "i" },
+	{ "omp_get_num_threads", OMP_ID_GET_NUM_THREADS, "i" },
+	{ "omp_get_max_threads", OMP_ID_GET_MAX_THREADS, "i" },
+	{ "omp_set_num_threads", OMP_ID_SET_NUM_THREADS, "vi" },
+	{ "omp_in_parallel", OMP_ID_IN_PARALLEL, "i" },
+	{ "omp_get_level", OMP_ID_GET_LEVEL, "i" },
+	{ "omp_get_active_level", OMP_ID_GET_ACTIVE_LEVEL, "i" },
+	{ "omp_get_ancestor_thread_num", OMP_ID_GET_ANCESTOR, "ii" },
+	{ "omp_get_team_size", OMP_ID_GET_TEAM_SIZE, "ii" },
+	{ "omp_set_dynamic", OMP_ID_SET_DYNAMIC, "vi" },
+	{ "omp_get_dynamic", OMP_ID_GET_DYNAMIC, "i" },
+	{ "omp_set_schedule", OMP_ID_SET_SCHEDULE, "vii" },
+	{ "omp_get_schedule", OMP_ID_GET_SCHEDULE, "vpp" },
+	{ "omp_set_max_active_levels", OMP_ID_SET_MAX_ACTIVE, "vi" },
+	{ "omp_get_max_active_levels", OMP_ID_GET_MAX_ACTIVE, "i" },
+	{ "omp_get_supported_active_levels", OMP_ID_GET_SUPPORTED, "i" },
+	{ "omp_get_thread_limit", OMP_ID_GET_THREAD_LIMIT, "i" },
+	{ "omp_get_num_procs", OMP_ID_GET_NUM_PROCS, "i" },
+	{ "omp_get_proc_bind", OMP_ID_GET_PROC_BIND, "i" },
+	{ "omp_get_wtime", OMP_ID_GET_WTIME, "d" },
+	{ "omp_get_wtick", OMP_ID_GET_WTICK, "d" },
+	{ "omp_init_lock", OMP_ID_LOCK_INIT, "vp" },
+	{ "omp_init_lock_with_hint", OMP_ID_LOCK_INIT, "vpi" },
+	{ "omp_destroy_lock", OMP_ID_LOCK_DESTROY, "vp" },
+	{ "omp_set_lock", OMP_ID_LOCK_SET, "vp" },
+	{ "omp_unset_lock", OMP_ID_LOCK_UNSET, "vp" },
+	{ "omp_test_lock", OMP_ID_LOCK_TEST, "ip" },
+	{ "omp_init_nest_lock", OMP_ID_NEST_INIT, "vp" },
+	{ "omp_init_nest_lock_with_hint", OMP_ID_NEST_INIT, "vpi" },
+	{ "omp_destroy_nest_lock", OMP_ID_NEST_DESTROY, "vp" },
+	{ "omp_set_nest_lock", OMP_ID_NEST_SET, "vp" },
+	{ "omp_unset_nest_lock", OMP_ID_NEST_UNSET, "vp" },
+	{ "omp_test_nest_lock", OMP_ID_NEST_TEST, "ip" }
 };
 
 /*
@@ -440,6 +570,16 @@ struct interp {
 	int32_t omp_limit;		/* thread-limit-var: the largest team */
 	int32_t omp_nthreads;		/* nthreads-var, its first element */
 	int32_t omp_max_active_levels;	/* max-active-levels-var */
+	int32_t omp_dyn;		/* dyn-var, 0 or 1 */
+	int32_t omp_sched_kind;		/* run-sched-var: the kind, with the monotonic bit when set */
+	int32_t omp_sched_chunk;	/* run-sched-var: the chunk size, 0 for the default */
+	/*
+	 * The worksharing loop being run.  Threads run one after another and a
+	 * loop's begin, next and end calls stay in one thread, so one count and
+	 * one flag serve the whole run.
+	 */
+	int64_t omp_ws_count;		/* the iterations of the loop */
+	int omp_ws_given;		/* 1 once thread 0 has taken them */
 };
 
 static size_t region_lower_bound(const struct interp *interp, uint64_t address);
@@ -503,7 +643,18 @@ static int atomic_rmw_value(enum ir_rmw_op op, uint64_t old, uint64_t operand, u
 static enum builtin_id builtin_find(const char *name);
 static int exec_builtin(struct interp *interp, const char *name, const uint64_t *args, unsigned count, uint64_t *result);
 static int exec_omp_fork(struct interp *interp, struct interp_frame *frame, const uint64_t *args, unsigned count);
-static int trap_builtin_arguments(struct interp *interp, const char *name);
+static int trap_builtin_types(struct interp *interp, const char *name);
+static const struct omp_entry *omp_find(const char *name);
+static enum ir_type omp_signature_type(const struct interp *interp, char letter);
+static uint64_t omp_int_result(int32_t number);
+static int32_t omp_int_argument(uint64_t bits);
+static int omp_signature_ok(const struct interp *interp, const struct omp_entry *entry, const struct ir_call *call);
+static int exec_omp_builtin(struct interp *interp, const struct omp_entry *entry, const uint64_t *args, uint64_t *value, struct zc_fp *fvalue);
+static int omp_builtin_ws_next(struct interp *interp, const uint64_t *args, uint64_t *value);
+static int omp_builtin_get_schedule(struct interp *interp, const uint64_t *args);
+static int omp_lock_op(struct interp *interp, enum omp_id id, uint64_t address, uint64_t *value);
+static int omp_nest_op(struct interp *interp, enum omp_id id, uint64_t address, uint64_t *value);
+static int omp_lock_bytes(struct interp *interp, uint64_t address, unsigned size, unsigned char **bytes);
 static int module_has_omp_region(const struct ir_module *module);
 static int builtin_printf(struct interp *interp, const uint64_t *args, unsigned count, uint64_t *result);
 static const struct helper_entry *helper_find(const char *name);
@@ -629,6 +780,11 @@ ir_interp_run(
 
 	interp.omp_nthreads = interp.omp_limit;
 	interp.omp_max_active_levels = INTERP_OMP_MAX_ACTIVE_LEVELS;
+	interp.omp_dyn = 0;
+	interp.omp_sched_kind = 1;
+	interp.omp_sched_chunk = 0;
+	interp.omp_ws_count = 0;
+	interp.omp_ws_given = 0;
 
 	interp.function_next = ADDRESS_FUNCTIONS;
 	interp.global_next = ADDRESS_GLOBALS;
@@ -780,7 +936,7 @@ region_release(
  * A function takes a 16-byte region of its own whose base is the function's
  * address.  An object takes a region aligned to its alignment (at least 16)
  * holding a copy of its image.  An undefined object cannot be run and is
- * reported.
+ * reported, except the runtime's ABI mark, which is a read-only byte of 0.
  */
 static int
 interp_layout(
@@ -797,8 +953,10 @@ interp_layout(
 	uint64_t align;
 	uint64_t base;
 	uint64_t value;
+	uint64_t object_size;
 	unsigned pointer_size;
 	int power_of_two;
+	int builtin_object;
 
 	module = interp->module;
 	symbol_count = ir_symbol_count(module);
@@ -828,10 +986,18 @@ interp_layout(
 			continue;
 		}
 
-		/* An object without an image cannot be run. */
+		/* The runtime's ABI mark is the one object without an image that can be run: a read-only byte of 0. */
+		builtin_object = 0;
 		if (symbol->data == NULL) {
-			report_start_error(module, "undefined object", symbol->name);
-			return -1;
+			if (strcmp(symbol->name, INTERP_ABI_MARK) != 0) {
+				report_start_error(module, "undefined object", symbol->name);
+				return -1;
+			}
+
+			builtin_object = 1;
+			object_size = 1;
+		} else {
+			object_size = symbol->size;
 		}
 
 		/* The object's region is aligned to its alignment, and to 16 at least. */
@@ -841,24 +1007,28 @@ interp_layout(
 			align = 16;
 
 		base = zc_align_up(interp->global_next, align);
-		if (base == 0 || base + symbol->size + REGION_GAP >= ADDRESS_STACK) {
+		if (base == 0 || base + object_size + REGION_GAP >= ADDRESS_STACK) {
 			report_start_error(module, "globals too large at", symbol->name);
 			return -1;
 		}
 
 		/* Copies the initial image; an empty image is zero-filled. */
-		region = region_new(interp, REGION_GLOBAL, base, symbol->size);
+		region = region_new(interp, REGION_GLOBAL, base, object_size);
 		region->owner = index;
 		region->read_only = symbol->read_only;
-		copy_size = symbol->data->bytes.length;
-		if (copy_size > symbol->size)
-			copy_size = (size_t)symbol->size;
+		if (builtin_object) {
+			region->read_only = 1;
+		} else {
+			copy_size = symbol->data->bytes.length;
+			if (copy_size > symbol->size)
+				copy_size = (size_t)symbol->size;
 
-		if (copy_size > 0)
-			memcpy(region->bytes, symbol->data->bytes.data, copy_size);
+			if (copy_size > 0)
+				memcpy(region->bytes, symbol->data->bytes.data, copy_size);
+		}
 
 		interp->symbol_base[index] = base;
-		interp->global_next = base + symbol->size + REGION_GAP;
+		interp->global_next = base + object_size + REGION_GAP;
 	}
 
 	/* Writes each relocated pointer once every symbol has an address. */
@@ -2852,6 +3022,7 @@ exec_call(
 	const struct ir_symbol *symbol;
 	const struct helper_entry *helper;
 	const struct atomic_helper_entry *atomic;
+	const struct omp_entry *omp;
 	struct interp_region *region;
 	struct zc_fp *fargs;
 	struct zc_fp fvalue;
@@ -2908,10 +3079,14 @@ exec_call(
 	memset(&fvalue, 0, sizeof(fvalue));
 	helper = NULL;
 	atomic = NULL;
+	omp = NULL;
 	if (symbol->func == NULL) {
 		helper = helper_find(symbol->name);
 		if (helper == NULL)
 			atomic = atomic_helper_find(symbol->name);
+
+		if (helper == NULL && atomic == NULL)
+			omp = omp_find(symbol->name);
 	}
 
 	if (symbol->func != NULL) {
@@ -2920,6 +3095,12 @@ exec_call(
 		status = exec_helper(interp, inst, helper, args, fargs, &value, &fvalue);
 	} else if (atomic != NULL) {
 		status = exec_atomic_helper(interp, inst, atomic, args, &value);
+	} else if (omp != NULL) {
+		/* An OpenMP built-in is called with the types its signature names, or the run traps. */
+		if (omp_signature_ok(interp, omp, call))
+			status = exec_omp_builtin(interp, omp, args, &value, &fvalue);
+		else
+			status = trap_builtin_types(interp, symbol->name);
 	} else {
 		status = exec_builtin(interp, symbol->name, args, count, &value);
 	}
@@ -2939,8 +3120,8 @@ exec_call(
 	if (symbol->func != NULL)
 		return 0;
 
-	/* A helper with a floating result stores it in the call's register now. */
-	if (helper != NULL && ir_type_is_float(call->ret_type)) {
+	/* A helper or OpenMP built-in with a floating result stores it in the call's register now. */
+	if ((helper != NULL || omp != NULL) && ir_type_is_float(call->ret_type)) {
 		frame_set_float(frame, inst->result, &fvalue);
 		return 0;
 	}
@@ -3399,28 +3580,6 @@ exec_builtin(
 		status = 1;
 		break;
 
-	case BUILTIN_ID_ZOMP_THREAD_NUM:
-		/* The thread's number in its team, as the calling frame inherited it. */
-		if (count != 0) {
-			status = trap_builtin_arguments(interp, name);
-			break;
-		}
-
-		*result = (uint64_t)(uint32_t)interp->frame->omp_thread;
-		status = 0;
-		break;
-
-	case BUILTIN_ID_ZOMP_TEAM_SIZE:
-		/* The size of the thread's team. */
-		if (count != 0) {
-			status = trap_builtin_arguments(interp, name);
-			break;
-		}
-
-		*result = (uint64_t)(uint32_t)interp->frame->omp_team_size;
-		status = 0;
-		break;
-
 	case BUILTIN_ID_ABORT:
 		/* abort ends the run with its own status. */
 		run = interp->result;
@@ -3441,25 +3600,620 @@ exec_builtin(
 }
 
 /*
- * Ends the run with the trap of a built-in called with the wrong number of arguments.
+ * Ends the run with the trap of a built-in called with the wrong types.
  */
 static int
-trap_builtin_arguments(
+trap_builtin_types(
 	struct interp *interp,
 	const char *name)
 {
 	struct zc_buf text;
 	int stopped;
 
-	/* Builds "built-in <name> called with the wrong arguments" with a NUL and traps with it. */
+	/* Builds "built-in <name> called with the wrong types" with a NUL and traps with it. */
 	zc_buf_init(&text);
-	zc_buf_printf(&text, "built-in %s called with the wrong arguments", name);
+	zc_buf_printf(&text, "built-in %s called with the wrong types", name);
 	zc_buf_putc(&text, 0);
 	stopped = trap(interp, NULL, (const char *)text.data);
 	zc_buf_free(&text);
 
 	/* Reports that the run stopped. */
 	return stopped;
+}
+
+/*
+ * Returns the OpenMP built-in named name, or NULL.
+ */
+static const struct omp_entry *
+omp_find(
+	const char *name)
+{
+	size_t index;
+	int difference;
+
+	/* Looks through the table for the name. */
+	for (index = 0;
+	     index < ZC_COUNTOF(omp_table);
+	     index++) {
+		difference = strcmp(name, omp_table[index].name);
+		if (difference == 0)
+			return &omp_table[index];
+	}
+
+	/* No OpenMP built-in has this name. */
+	return NULL;
+}
+
+/*
+ * Returns the IR type a signature character stands for.
+ */
+static enum ir_type
+omp_signature_type(
+	const struct interp *interp,
+	char letter)
+{
+	/* v void, i 32-bit integer, l 64-bit integer, d double, p pointer. */
+	switch (letter) {
+	case 'i':
+		return IR_I32;
+
+	case 'l':
+		return IR_I64;
+
+	case 'd':
+		return IR_F64;
+
+	case 'p':
+		return interp->pointer_type;
+
+	default:
+		break;
+	}
+
+	return IR_VOID;
+}
+
+/*
+ * Returns 1 when the call has the result and argument types the built-in's
+ * signature names, so that a declaration that differs from the runtime's is
+ * not read as something else.
+ */
+static int
+omp_signature_ok(
+	const struct interp *interp,
+	const struct omp_entry *entry,
+	const struct ir_call *call)
+{
+	size_t length;
+	unsigned index;
+
+	/* The signature holds the result and then one letter per argument. */
+	length = strlen(entry->signature);
+	if (call->arg_count != length - 1)
+		return 0;
+
+	if (call->ret_type != omp_signature_type(interp, entry->signature[0]))
+		return 0;
+
+	for (index = 0;
+	     index < call->arg_count;
+	     index++) {
+		if (call->args[index].type != omp_signature_type(interp, entry->signature[index + 1]))
+			return 0;
+	}
+
+	/* Succeeded: the types are the built-in's. */
+	return 1;
+}
+
+/*
+ * Returns an int result as the bits of a 32-bit register value.
+ */
+static uint64_t
+omp_int_result(
+	int32_t number)
+{
+	/* Wraps through unsigned so that a negative number is its two's complement. */
+	return (uint64_t)(uint32_t)number;
+}
+
+/*
+ * Returns a 32-bit argument as a signed number.
+ */
+static int32_t
+omp_int_argument(
+	uint64_t bits)
+{
+	uint32_t low;
+
+	/* Takes the low 32 bits and reads them as two's complement. */
+	low = (uint32_t)(bits & 0xffffffffU);
+	if (low > 0x7fffffffU)
+		return -(int32_t)(0xffffffffU - low) - 1;
+
+	return (int32_t)low;
+}
+
+/*
+ * Runs one OpenMP built-in whose call has the right types.
+ *
+ * The threads of a team run one after another, so worksharing goes to thread
+ * 0 and the synchronization does nothing.  An integer result is put in
+ * *value and a double result in *fvalue.  Returns 0, or 1 when the run
+ * stopped.
+ *
+ * Procedure referenced: [OMP52] 18.2.1 to 18.2.20 (the thread team and level
+ * routines), 18.3.1 (omp_get_proc_bind), 18.7.1 (omp_get_num_procs), 18.10.1
+ * and 18.10.2 (the clock), 11.1 and 11.5 (the single and loop constructs).
+ */
+static int
+exec_omp_builtin(
+	struct interp *interp,
+	const struct omp_entry *entry,
+	const uint64_t *args,
+	uint64_t *value,
+	struct zc_fp *fvalue)
+{
+	struct interp_frame *frame;
+	struct zc_fp numerator;
+	struct zc_fp denominator;
+	int32_t level;
+	int32_t number;
+	int32_t chunk;
+	int32_t base;
+	int stopped;
+
+	frame = interp->frame;
+	*value = 0;
+	stopped = 0;
+
+	switch (entry->id) {
+	case OMP_ID_THREAD_NUM:
+	case OMP_ID_GET_THREAD_NUM:
+		/* The thread's number in its team, as the calling frame inherited it. */
+		*value = omp_int_result(frame->omp_thread);
+		break;
+
+	case OMP_ID_TEAM_SIZE:
+	case OMP_ID_GET_NUM_THREADS:
+		/* The size of the thread's team. */
+		*value = omp_int_result(frame->omp_team_size);
+		break;
+
+	case OMP_ID_WS_LOOP:
+		/* A new loop: its iterations are not given out yet. */
+		interp->omp_ws_count = (int64_t)args[0];
+		interp->omp_ws_given = 0;
+		break;
+
+	case OMP_ID_WS_NEXT:
+		stopped = omp_builtin_ws_next(interp, args, value);
+		break;
+
+	case OMP_ID_WS_SINGLE:
+		/* Thread 0 runs the single construct. */
+		if (frame->omp_thread == 0)
+			*value = 1;
+
+		break;
+
+	case OMP_ID_NOTHING:
+		/* Barriers, reductions, critical, atomic and ordered need no waiting for the other threads. */
+		break;
+
+	case OMP_ID_GET_MAX_THREADS:
+		*value = omp_int_result(interp->omp_nthreads);
+		break;
+
+	case OMP_ID_SET_NUM_THREADS:
+		/* A value below 1 leaves nthreads-var as it is. */
+		number = omp_int_argument(args[0]);
+		if (number >= 1)
+			interp->omp_nthreads = number;
+
+		break;
+
+	case OMP_ID_IN_PARALLEL:
+		if (frame->omp_active_level > 0)
+			*value = 1;
+
+		break;
+
+	case OMP_ID_GET_LEVEL:
+		*value = omp_int_result(frame->omp_level);
+		break;
+
+	case OMP_ID_GET_ACTIVE_LEVEL:
+		*value = omp_int_result(frame->omp_active_level);
+		break;
+
+	case OMP_ID_GET_ANCESTOR:
+		/* Level 0 is the initial thread, the current level is this thread, the active level's thread is remembered; other levels have one thread. */
+		level = omp_int_argument(args[0]);
+		if (level < 0 || level > frame->omp_level)
+			number = -1;
+		else if (level == 0)
+			number = 0;
+		else if (level == frame->omp_level)
+			number = frame->omp_thread;
+		else if (level == frame->omp_active_at)
+			number = frame->omp_active_thread;
+		else
+			number = 0;
+
+		*value = omp_int_result(number);
+		break;
+
+	case OMP_ID_GET_TEAM_SIZE:
+		/* The same levels, by the size of their team. */
+		level = omp_int_argument(args[0]);
+		if (level < 0 || level > frame->omp_level)
+			number = -1;
+		else if (level == 0)
+			number = 1;
+		else if (level == frame->omp_level)
+			number = frame->omp_team_size;
+		else if (level == frame->omp_active_at)
+			number = frame->omp_active_size;
+		else
+			number = 1;
+
+		*value = omp_int_result(number);
+		break;
+
+	case OMP_ID_SET_DYNAMIC:
+		/* Any value but 0 is true. */
+		interp->omp_dyn = 0;
+		if (omp_int_argument(args[0]) != 0)
+			interp->omp_dyn = 1;
+
+		break;
+
+	case OMP_ID_GET_DYNAMIC:
+		*value = omp_int_result(interp->omp_dyn);
+		break;
+
+	case OMP_ID_SET_SCHEDULE:
+		/* An unknown kind leaves run-sched-var as it is; auto and a chunk below 1 mean the default chunk. */
+		number = omp_int_argument(args[0]);
+		chunk = omp_int_argument(args[1]);
+		base = (int32_t)((uint32_t)number & 0x7fffffffU);
+		if (base >= 1 && base <= 4) {
+			interp->omp_sched_kind = (int32_t)(((uint32_t)number & 0x80000000U) | (uint32_t)base);
+			interp->omp_sched_chunk = chunk;
+			if (base == 4 || chunk < 1)
+				interp->omp_sched_chunk = 0;
+		}
+
+		break;
+
+	case OMP_ID_GET_SCHEDULE:
+		stopped = omp_builtin_get_schedule(interp, args);
+		break;
+
+	case OMP_ID_SET_MAX_ACTIVE:
+		/* A negative value leaves it as it is; others are cut to what the interpreter supports. */
+		number = omp_int_argument(args[0]);
+		if (number >= 0) {
+			if (number > INTERP_OMP_SUPPORTED_LEVELS)
+				number = INTERP_OMP_SUPPORTED_LEVELS;
+
+			interp->omp_max_active_levels = number;
+		}
+
+		break;
+
+	case OMP_ID_GET_MAX_ACTIVE:
+		*value = omp_int_result(interp->omp_max_active_levels);
+		break;
+
+	case OMP_ID_GET_SUPPORTED:
+		*value = omp_int_result(INTERP_OMP_SUPPORTED_LEVELS);
+		break;
+
+	case OMP_ID_GET_THREAD_LIMIT:
+	case OMP_ID_GET_NUM_PROCS:
+		/* The processors are as many as the largest team, so that the answer does not depend on the host. */
+		*value = omp_int_result(interp->omp_limit);
+		break;
+
+	case OMP_ID_GET_PROC_BIND:
+		/* omp_proc_bind_false: there is no affinity. */
+		*value = 0;
+		break;
+
+	case OMP_ID_GET_WTIME:
+		/* A step is one nanosecond, so the time is the steps run so far over 10^9. */
+		zc_fp_from_int(interp->result->steps, 0, ZC_FP_BINARY64, &numerator);
+		zc_fp_from_int(INTERP_NANOSECONDS, 0, ZC_FP_BINARY64, &denominator);
+		zc_fp_div(&numerator, &denominator, ZC_FP_BINARY64, fvalue);
+		break;
+
+	case OMP_ID_GET_WTICK:
+		/* The clock ticks once a nanosecond. */
+		zc_fp_from_int(1, 0, ZC_FP_BINARY64, &numerator);
+		zc_fp_from_int(INTERP_NANOSECONDS, 0, ZC_FP_BINARY64, &denominator);
+		zc_fp_div(&numerator, &denominator, ZC_FP_BINARY64, fvalue);
+		break;
+
+	case OMP_ID_LOCK_INIT:
+	case OMP_ID_LOCK_DESTROY:
+	case OMP_ID_LOCK_SET:
+	case OMP_ID_LOCK_UNSET:
+	case OMP_ID_LOCK_TEST:
+		stopped = omp_lock_op(interp, entry->id, args[0], value);
+		break;
+
+	case OMP_ID_NEST_INIT:
+	case OMP_ID_NEST_DESTROY:
+	case OMP_ID_NEST_SET:
+	case OMP_ID_NEST_UNSET:
+	case OMP_ID_NEST_TEST:
+		stopped = omp_nest_op(interp, entry->id, args[0], value);
+		break;
+	}
+
+	/* Tells the caller whether the run went on. */
+	return stopped;
+}
+
+/*
+ * Gives the next range of a worksharing loop.
+ *
+ * Thread 0 takes all the iterations, once per loop: [0, count) is written
+ * through the two addresses (8 bytes each, in the target's byte order) and
+ * *value is 1.  Any other thread, a second call and an empty loop give 0
+ * and write nothing.  Returns 0, or 1 when an address cannot be written.
+ */
+static int
+omp_builtin_ws_next(
+	struct interp *interp,
+	const uint64_t *args,
+	uint64_t *value)
+{
+	unsigned char *begin_bytes;
+	unsigned char *end_bytes;
+	int checked;
+
+	/* No range for another thread, a second call or an empty loop. */
+	if (interp->frame->omp_thread != 0 || interp->omp_ws_given != 0 || interp->omp_ws_count <= 0)
+		return 0;
+
+	/* Both places must be writable before either is written. */
+	checked = region_access(interp, args[0], 8, 1, &begin_bytes);
+	if (checked != ACCESS_OK)
+		return trap_access(interp, NULL, checked, 1);
+
+	checked = region_access(interp, args[1], 8, 1, &end_bytes);
+	if (checked != ACCESS_OK)
+		return trap_access(interp, NULL, checked, 1);
+
+	/* Gives the whole loop. */
+	zc_put_endian(begin_bytes, 0, 8, interp->big_endian);
+	zc_put_endian(end_bytes, (uint64_t)interp->omp_ws_count, 8, interp->big_endian);
+	interp->omp_ws_given = 1;
+	*value = 1;
+
+	/* Succeeded: the range is given. */
+	return 0;
+}
+
+/*
+ * Writes run-sched-var through the two addresses (32-bit integers; an
+ * address of 0 is skipped).  Returns 0, or 1 when an address cannot be written.
+ */
+static int
+omp_builtin_get_schedule(
+	struct interp *interp,
+	const uint64_t *args)
+{
+	unsigned char *bytes;
+	int checked;
+
+	/* The kind first, then the chunk; both are checked before either is written. */
+	if (args[0] != 0) {
+		checked = region_access(interp, args[0], 4, 1, &bytes);
+		if (checked != ACCESS_OK)
+			return trap_access(interp, NULL, checked, 1);
+	}
+
+	if (args[1] != 0) {
+		checked = region_access(interp, args[1], 4, 1, &bytes);
+		if (checked != ACCESS_OK)
+			return trap_access(interp, NULL, checked, 1);
+	}
+
+	if (args[0] != 0) {
+		region_access(interp, args[0], 4, 1, &bytes);
+		zc_put_endian(bytes, (uint64_t)(uint32_t)interp->omp_sched_kind, 4, interp->big_endian);
+	}
+
+	if (args[1] != 0) {
+		region_access(interp, args[1], 4, 1, &bytes);
+		zc_put_endian(bytes, (uint64_t)(uint32_t)interp->omp_sched_chunk, 4, interp->big_endian);
+	}
+
+	/* Succeeded: the schedule is written. */
+	return 0;
+}
+
+/*
+ * Gives the writable bytes of a lock object, or stops the run.
+ *
+ * Returns 0 with the bytes, or 1 when the lock is not in memory the program
+ * may write.
+ */
+static int
+omp_lock_bytes(
+	struct interp *interp,
+	uint64_t address,
+	unsigned size,
+	unsigned char **bytes)
+{
+	int checked;
+
+	/* Every lock routine may write the lock. */
+	checked = region_access(interp, address, size, 1, bytes);
+	if (checked != ACCESS_OK)
+		return trap_access(interp, NULL, checked, 1);
+
+	return 0;
+}
+
+/*
+ * Runs a simple lock routine.
+ *
+ * The state is the first 4 bytes of the lock (LOCK_UNINITIALIZED,
+ * LOCK_FREE, LOCK_SET).  The threads of a team run one after another, so a
+ * lock that is set stays set until its own thread unsets it: setting it
+ * again would wait for ever, which stops the run.  Returns 0, or 1 when the
+ * run stopped.
+ *
+ * Procedure referenced: [OMP52] 18.9.1 to 18.9.6 (the lock routines).
+ */
+static int
+omp_lock_op(
+	struct interp *interp,
+	enum omp_id id,
+	uint64_t address,
+	uint64_t *value)
+{
+	unsigned char *bytes;
+	uint64_t state;
+	int stopped;
+
+	stopped = omp_lock_bytes(interp, address, 4, &bytes);
+	if (stopped != 0)
+		return 1;
+
+	state = zc_get_endian(bytes, 4, interp->big_endian);
+
+	/* Every routine but init needs an initialized lock; destroy and unset report their own misuse. */
+	if (id == OMP_ID_LOCK_INIT) {
+		zc_put_endian(bytes, LOCK_FREE, 4, interp->big_endian);
+		return 0;
+	}
+
+	if (id == OMP_ID_LOCK_DESTROY) {
+		if (state == LOCK_SET)
+			return trap(interp, NULL, "omp_destroy_lock of a locked lock");
+
+		zc_put_endian(bytes, LOCK_UNINITIALIZED, 4, interp->big_endian);
+		return 0;
+	}
+
+	if (id == OMP_ID_LOCK_UNSET) {
+		if (state != LOCK_SET)
+			return trap(interp, NULL, "omp_unset_lock of a lock that is not set");
+
+		zc_put_endian(bytes, LOCK_FREE, 4, interp->big_endian);
+		return 0;
+	}
+
+	if (state == LOCK_UNINITIALIZED)
+		return trap(interp, NULL, "omp lock used before omp_init_lock");
+
+	/* A set waits for a free lock, which no running thread can give; a test says no. */
+	if (id == OMP_ID_LOCK_SET) {
+		if (state == LOCK_SET)
+			return trap(interp, NULL, "omp_set_lock would wait forever");
+
+		zc_put_endian(bytes, LOCK_SET, 4, interp->big_endian);
+		return 0;
+	}
+
+	if (state == LOCK_FREE) {
+		zc_put_endian(bytes, LOCK_SET, 4, interp->big_endian);
+		*value = 1;
+	}
+
+	/* Succeeded: the lock routine is done. */
+	return 0;
+}
+
+/*
+ * Runs a nestable lock routine.
+ *
+ * Beside the state the lock keeps a count (the 4 bytes after the state) and
+ * the number of the owner thread (the 4 bytes after the count).  Returns 0,
+ * or 1 when the run stopped.
+ */
+static int
+omp_nest_op(
+	struct interp *interp,
+	enum omp_id id,
+	uint64_t address,
+	uint64_t *value)
+{
+	unsigned char *bytes;
+	uint64_t state;
+	uint64_t count;
+	uint64_t owner;
+	uint64_t self;
+	int stopped;
+
+	stopped = omp_lock_bytes(interp, address, 12, &bytes);
+	if (stopped != 0)
+		return 1;
+
+	state = zc_get_endian(bytes, 4, interp->big_endian);
+	count = zc_get_endian(bytes + 4, 4, interp->big_endian);
+	owner = zc_get_endian(bytes + 8, 4, interp->big_endian);
+	self = (uint64_t)(uint32_t)interp->frame->omp_thread;
+
+	/* Makes and destroys the lock. */
+	if (id == OMP_ID_NEST_INIT) {
+		zc_put_endian(bytes, LOCK_FREE, 4, interp->big_endian);
+		zc_put_endian(bytes + 4, 0, 4, interp->big_endian);
+		zc_put_endian(bytes + 8, 0, 4, interp->big_endian);
+		return 0;
+	}
+
+	if (id == OMP_ID_NEST_DESTROY) {
+		if (state == LOCK_SET)
+			return trap(interp, NULL, "omp_destroy_lock of a locked lock");
+
+		zc_put_endian(bytes, LOCK_UNINITIALIZED, 4, interp->big_endian);
+		return 0;
+	}
+
+	/* An unset takes one away from the owner's count; at 0 the lock is free. */
+	if (id == OMP_ID_NEST_UNSET) {
+		if (state != LOCK_SET || owner != self)
+			return trap(interp, NULL, "omp_unset_lock of a lock that is not set");
+
+		count--;
+		zc_put_endian(bytes + 4, count, 4, interp->big_endian);
+		if (count == 0)
+			zc_put_endian(bytes, LOCK_FREE, 4, interp->big_endian);
+
+		return 0;
+	}
+
+	if (state == LOCK_UNINITIALIZED)
+		return trap(interp, NULL, "omp lock used before omp_init_lock");
+
+	/* A set or test takes a free lock; the owner adds to the count; another thread's lock does not free while it runs. */
+	if (state == LOCK_FREE) {
+		zc_put_endian(bytes, LOCK_SET, 4, interp->big_endian);
+		zc_put_endian(bytes + 4, 1, 4, interp->big_endian);
+		zc_put_endian(bytes + 8, self, 4, interp->big_endian);
+		*value = 1;
+		return 0;
+	}
+
+	if (owner == self) {
+		count++;
+		zc_put_endian(bytes + 4, count, 4, interp->big_endian);
+		*value = count;
+		return 0;
+	}
+
+	if (id == OMP_ID_NEST_SET)
+		return trap(interp, NULL, "omp_set_lock would wait forever");
+
+	/* Succeeded: a test of another thread's lock says no. */
+	return 0;
 }
 
 /*
