@@ -4,8 +4,11 @@
 #   sh tests/errno-unique-host-test.sh [WORKDIR]
 #
 # Environment: ERRNO_TEST_ROOT (a tree whose include/ is checked, default:
-# this tree) and STRING_C (the C library string.c given to the strerror
-# test, default: ERRNO_TEST_ROOT/src/libc/string.c).  Checks that no two
+# this tree), STRING_C (the C library string.c given to the strerror test,
+# default: ERRNO_TEST_ROOT/src/libc/string.c) and STRERROR_TEST (the strerror
+# test script, default: plan/ws001/tests/strerror-host-test.py of this tree;
+# the plan repository is a repository of its own, so a tree without the plan/
+# link must name the script).  Checks that no two
 # numeric error names share a value except the documented aliases, that
 # EHOSTDOWN is 82, that a program including <errno.h> can use EHOSTDOWN, and
 # that strerror describes every number.  Prints `PASS:` or `FAIL:` for each
@@ -66,16 +69,17 @@ else
 fi
 
 # strerror describes every number of the header.
-STRERROR_TEST=$HERE/plan/ws001/tests/strerror-host-test.py
-if [ -f "$STRERROR_TEST" ]; then
+STRERROR_TEST=${STRERROR_TEST:-$HERE/plan/ws001/tests/strerror-host-test.py}
+if [ ! -f "$STRERROR_TEST" ]; then
+	echo "strerror test not found: $STRERROR_TEST (set STRERROR_TEST)"
+	report "strerror describes every error number" 1
+else
 	if ZEDBSD_ROOT="$ROOT" TMPDIR="$WORK" /usr/bin/python3 "$STRERROR_TEST" "$STRING_C" >"$WORK/strerror.log" 2>&1; then
 		report "strerror describes every error number" 0
 	else
 		tail -5 "$WORK/strerror.log"
 		report "strerror describes every error number" 1
 	fi
-else
-	echo "SKIP: strerror test not found"
 fi
 
 exit $bad
