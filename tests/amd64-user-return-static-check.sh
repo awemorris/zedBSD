@@ -60,9 +60,16 @@ ordered() {
 # The fault on a return to ring 3 is converted for the process before anything is reported.
 fault=$(cfunc "$X/int.c" amd64_user_return_fault)
 ordered "$fault" 'a refused return address is converted before the kernel reports and stops' \
-	'amd64_user_return_convertible(frame, (uintptr_t)amd64_user_return_iretq)' \
+	'amd64_user_return_convertible(frame, (uintptr_t)amd64_user_return_iretq, stack_top)' \
 	'return amd64_user_return_rebuild(frame);' \
 	'pcat_cons_output_fatal();'
+
+# The conversion is given the top of this processor's kernel stack, from the per-processor area.
+if echo "$fault" | tr '\n' ' ' | grep -qE 'stack_top = \(uintptr_t\)amd64_percpu_current\(\)->syscall_rsp;'; then
+	ok 'the conversion is given the top of the kernel stack of this processor'
+else
+	bad 'the conversion is given the top of the kernel stack of this processor'
+fi
 
 # The frame of a SYSRET is never read: the stack the processor pushed on is the user's.
 a=$(first "$fault" 'amd64_user_return_sysretq')
@@ -87,7 +94,8 @@ if echo "$create" | grep -qF 'amd64_user_address_valid((uint64_t)(uintptr_t)star
 else
 	bad 'hal_task_create checks the entry'
 fi
-if echo "$create" | grep -qE 'amd64_user_address_valid\(.*user_stack_pointer'; then
+create_flat=$(echo "$create" | tr '\n' ' ')
+if echo "$create_flat" | grep -qE 'amd64_user_address_valid\([^;]*user_stack_pointer'; then
 	bad 'hal_task_create does not check the stack a fork copies'
 else
 	ok 'hal_task_create does not check the stack a fork copies'

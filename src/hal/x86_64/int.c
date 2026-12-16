@@ -15,6 +15,7 @@
 #include "bsp.h"
 #include "int-class.h"
 #include "user-return.h"
+#include "percpu.h"
 #include "mce.h"
 #include "nmi.h"
 #include "task.h"
@@ -303,10 +304,14 @@ amd64_user_return_fault(
 	struct amd64_interrupt_frame *frame)
 {
 	const uint64_t *words;
+	uintptr_t stack_top;
 	int convertible;
 
+	/* The top of this processor's kernel stack, where a return frame ends. */
+	stack_top = (uintptr_t)amd64_percpu_current()->syscall_rsp;
+
 	/* Turns a refused return address into a fault of the process, silently. */
-	convertible = amd64_user_return_convertible(frame, (uintptr_t)amd64_user_return_iretq);
+	convertible = amd64_user_return_convertible(frame, (uintptr_t)amd64_user_return_iretq, stack_top);
 	if (convertible)
 		return amd64_user_return_rebuild(frame);
 

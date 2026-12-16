@@ -82,15 +82,23 @@ mutate M8 's/\tif \(frame->rsp == end \+ 8U\)\n\t\treturn \(const uint64_t \*\)\
 # M9: a stack 16 bytes above the end is accepted too.
 mutate M9 's/if \(frame->rsp == end \+ 8U\)/if (frame->rsp == end + 8U || frame->rsp == end + 16U)/'
 # M10: the built frame does not name the general-protection vector.
-mutate M10 's/\tcopy\.vector = AMD64_INT_VECTOR_GP;\n//'
+mutate M10 's/\trebuilt->vector = AMD64_INT_VECTOR_GP;\n//'
 # M11: the built frame lies 8 bytes too high.
 mutate M11 's/(__builtin_offsetof\(struct amd64_interrupt_frame, rip\))\);/$1 - 8U);/'
 # M12: the built frame keeps the kernel's code segment.
-mutate M12 's/\tcopy\.cs = words\[AMD64_IRET_WORD_CS\];\n//'
+mutate M12 's/\trebuilt->cs = cs;\n//'
 # M13: a fault taken in ring 3 converts too.
 mutate M13 's/\tif \(frame->cs != SEG_KERNEL_CODE\)\n\t\treturn 0;\n//'
 # M14: the user code segment is compared without its privilege level.
 mutate M14 's/words\[AMD64_IRET_WORD_CS\] != \(SEG_USER_CODE \| 3U\)/(words[AMD64_IRET_WORD_CS] & ~3U) != SEG_USER_CODE/'
+# M15: the top of the kernel stack is not checked.
+mutate M15 's/\tif \(\(uintptr_t\)words \+ AMD64_IRET_FRAME_BYTES != stack_top\)\n\t\treturn 0;\n//'
+# M16: the top is compared a word too high.
+mutate M16 's/\(uintptr_t\)words \+ AMD64_IRET_FRAME_BYTES != stack_top/(uintptr_t)words + AMD64_IRET_FRAME_BYTES + 8U != stack_top/'
+# M17: a rebuild without words goes on.
+mutate M17 's/\tif \(words == NULL\)\n\t\treturn NULL;\n\n\t\/\* Reads/\n\t\/* Reads/'
+# M18: the words move from the lowest up, over words not yet read.
+mutate M18 's/for \(i = sizeof\(\*frame\) \/ sizeof\(uint64_t\); i > 0; i--\)\n\t\tto\[i - 1U\] = from\[i - 1U\];/for (i = 0; i < sizeof(*frame) \/ sizeof(uint64_t); i++)\n\t\tto[i] = from[i];/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

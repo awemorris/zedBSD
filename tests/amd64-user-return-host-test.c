@@ -63,6 +63,9 @@ static void test_error_code(void);
 static void test_frame_code_segment(void);
 static void test_user_selectors(void);
 static void test_saved_stack_pointer(void);
+static void test_stack_top(void);
+static void test_rebuild_without_words(void);
+static uintptr_t top(void);
 static void test_canonical(void);
 
 /* The frame area: sixteen-byte aligned, so the aligned end is a real boundary. */
@@ -92,6 +95,8 @@ main(
 	test_frame_code_segment();
 	test_user_selectors();
 	test_saved_stack_pointer();
+	test_stack_top();
+	test_rebuild_without_words();
 	test_canonical();
 
 	/* Reports the outcome. */
@@ -194,8 +199,8 @@ test_rebuild(
 
 	/* The refusal is converted. */
 	snprintf(what, sizeof(what), "%s: the refusal is converted", name);
-	expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 1, what);
-	if (amd64_user_return_convertible(frame, LABEL_IRETQ) != 1)
+	expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 1, what);
+	if (amd64_user_return_convertible(frame, LABEL_IRETQ, top()) != 1)
 		return;
 
 	/* The words are found where the saved stack pointer is. */
@@ -283,14 +288,14 @@ test_canonical_return_address(void)
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		frame = build(0, bad[i], USER_CS, USER_SS);
 		snprintf(what, sizeof(what), "H3 %#llx converts", (unsigned long long)bad[i]);
-		expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 1, what);
+		expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 1, what);
 	}
 
 	/* A canonical address does not. */
 	for (i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
 		frame = build(0, good[i], USER_CS, USER_SS);
 		snprintf(what, sizeof(what), "H3 %#llx does not convert", (unsigned long long)good[i]);
-		expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, what);
+		expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, what);
 	}
 }
 
@@ -305,11 +310,11 @@ test_label(void)
 	/* A fault on the SYSRETQ, or one byte past the IRETQ, is not the one. */
 	frame = build(0, RIP_BAD, USER_CS, USER_SS);
 	frame->rip = LABEL_SYSRET;
-	expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, "H4 a fault on the SYSRETQ does not convert");
+	expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, "H4 a fault on the SYSRETQ does not convert");
 	frame->rip = LABEL_IRETQ + 1U;
-	expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, "H4 a fault one byte past the IRETQ does not convert");
+	expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, "H4 a fault one byte past the IRETQ does not convert");
 	frame->rip = LABEL_IRETQ - 1U;
-	expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, "H4 a fault one byte before the IRETQ does not convert");
+	expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, "H4 a fault one byte before the IRETQ does not convert");
 }
 
 /*
@@ -328,7 +333,7 @@ test_vector(void)
 		frame = build(0, RIP_BAD, USER_CS, USER_SS);
 		frame->vector = other[i];
 		snprintf(what, sizeof(what), "H5 vector %u does not convert", (unsigned)other[i]);
-		expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, what);
+		expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, what);
 	}
 }
 
@@ -343,7 +348,7 @@ test_error_code(void)
 	/* The error code of a refused selector names the selector. */
 	frame = build(0, RIP_BAD, USER_CS, USER_SS);
 	frame->error_code = 0x18;
-	expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, "H6 a nonzero error code does not convert");
+	expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, "H6 a nonzero error code does not convert");
 }
 
 /*
@@ -357,7 +362,7 @@ test_frame_code_segment(void)
 	/* The code segment of the fault must be the kernel's. */
 	frame = build(0, RIP_BAD, USER_CS, USER_SS);
 	frame->cs = 0x23;
-	expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, "H7 a fault in ring 3 does not convert");
+	expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, "H7 a fault in ring 3 does not convert");
 }
 
 /*
@@ -376,14 +381,14 @@ test_user_selectors(void)
 	for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
 		frame = build(0, RIP_BAD, codes[i], USER_SS);
 		snprintf(what, sizeof(what), "H8 code segment %#x does not convert", (unsigned)codes[i]);
-		expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, what);
+		expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, what);
 	}
 
 	/* Any stack segment but 0x1b is a mistake of the kernel. */
 	for (i = 0; i < sizeof(stacks) / sizeof(stacks[0]); i++) {
 		frame = build(0, RIP_BAD, USER_CS, stacks[i]);
 		snprintf(what, sizeof(what), "H8 stack segment %#x does not convert", (unsigned)stacks[i]);
-		expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, what);
+		expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, what);
 	}
 }
 
@@ -413,7 +418,7 @@ test_saved_stack_pointer(void)
 		snprintf(what, sizeof(what), "H9 saved stack pointer %u finds no words", i);
 		expect(amd64_user_return_iret_words(frame) == NULL, what);
 		snprintf(what, sizeof(what), "H9 saved stack pointer %u does not convert", i);
-		expect(amd64_user_return_convertible(frame, LABEL_IRETQ) == 0, what);
+		expect(amd64_user_return_convertible(frame, LABEL_IRETQ, top()) == 0, what);
 	}
 }
 
@@ -429,4 +434,64 @@ test_canonical(void)
 	expect(amd64_address_canonical(0xffff800000000000ULL) == 1, "H10 the bottom of the upper half is canonical");
 	expect(amd64_address_canonical(0) == 1, "H10 zero is canonical");
 	expect(amd64_address_canonical(~(uint64_t)0) == 1, "H10 all ones is canonical");
+}
+
+/*
+ * The top of the kernel stack the frame is expected to end at: the end of the five words.
+ */
+static uintptr_t
+top(
+	void)
+{
+	/* The five words of the last build lie at iret_words. */
+	return (uintptr_t)iret_words + AMD64_IRET_FRAME_BYTES;
+}
+
+/*
+ * A frame that does not end at the top of this processor's kernel stack is not converted.
+ */
+static void
+test_stack_top(void)
+{
+	struct amd64_interrupt_frame *frame;
+	uintptr_t expected;
+	uintptr_t other[5];
+	unsigned gap;
+	unsigned i;
+	char what[96];
+
+	/* Both layouts convert when the top is theirs. */
+	for (gap = 0; gap <= 8; gap += 8) {
+		frame = build(gap, RIP_BAD, USER_CS, USER_SS);
+		expected = top();
+		snprintf(what, sizeof(what), "H11 gap %u converts at its own top", gap);
+		expect(amd64_user_return_convertible(frame, LABEL_IRETQ, expected) == 1, what);
+
+		/* A top a word off either way, the first word, another stack and zero do not. */
+		other[0] = expected + 8U;
+		other[1] = expected - 8U;
+		other[2] = (uintptr_t)iret_words;
+		other[3] = (uintptr_t)0x00007fffffffe000ULL;
+		other[4] = 0;
+		for (i = 0; i < 5; i++) {
+			snprintf(what, sizeof(what), "H11 gap %u top %u does not convert", gap, i);
+			expect(amd64_user_return_convertible(frame, LABEL_IRETQ, other[i]) == 0, what);
+		}
+	}
+}
+
+/*
+ * A rebuild with no words to read builds nothing.
+ */
+static void
+test_rebuild_without_words(void)
+{
+	struct amd64_interrupt_frame *frame;
+
+	/* A saved stack pointer that is not where a refusal leaves it. */
+	frame = build(0, RIP_BAD, USER_CS, USER_SS);
+	frame->rsp = 0;
+	expect(amd64_user_return_rebuild(frame) == NULL, "H12 a rebuild without words reports no frame");
+	frame->rsp = (uint64_t)(uintptr_t)frame + sizeof(*frame) + 16U;
+	expect(amd64_user_return_rebuild(frame) == NULL, "H12 a rebuild with a misplaced pointer reports no frame");
 }

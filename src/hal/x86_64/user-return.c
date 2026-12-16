@@ -63,7 +63,8 @@ amd64_user_return_iret_words(
 int
 amd64_user_return_convertible(
 	const struct amd64_interrupt_frame *frame,
-	uintptr_t iretq)
+	uintptr_t iretq,
+	uintptr_t stack_top)
 {
 	const uint64_t *words;
 	int canonical;
@@ -87,6 +88,10 @@ amd64_user_return_convertible(
 	/* Finds the frame the IRETQ was about to pop. */
 	words = amd64_user_return_iret_words(frame);
 	if (words == NULL)
+		return 0;
+
+	/* The return frame must end at the top of this processor's kernel stack. */
+	if ((uintptr_t)words + AMD64_IRET_FRAME_BYTES != stack_top)
 		return 0;
 
 	/* The code segment must be the user's: a wrong one is the kernel's own mistake. */
@@ -113,32 +118,54 @@ struct amd64_interrupt_frame *
 amd64_user_return_rebuild(
 	struct amd64_interrupt_frame *frame)
 {
-	struct amd64_interrupt_frame copy;
 	struct amd64_interrupt_frame *rebuilt;
 	const uint64_t *words;
+	const uint64_t *from;
+	uint64_t *to;
+	uint64_t rip;
+	uint64_t cs;
+	uint64_t rflags;
+	uint64_t rsp;
+	uint64_t ss;
+	unsigned i;
 
-	/*
-	 * Keeps the registers and the error code, and names the vector: the
-	 * dispatcher sees a fault of the program, not of the kernel's return.
-	 */
+	/* Finds the five words of the return; without them there is nothing to build. */
 	words = amd64_user_return_iret_words(frame);
-	copy = *frame;
-	copy.vector = AMD64_INT_VECTOR_GP;
+	if (words == NULL)
+		return NULL;
 
-	/* Takes the five words of the return as the place the fault happened. */
-	copy.rip = words[AMD64_IRET_WORD_RIP];
-	copy.cs = words[AMD64_IRET_WORD_CS];
-	copy.rflags = words[AMD64_IRET_WORD_RFLAGS];
-	copy.rsp = words[AMD64_IRET_WORD_RSP];
-	copy.ss = words[AMD64_IRET_WORD_SS];
+	/* Reads the five words before anything is written over them. */
+	rip = words[AMD64_IRET_WORD_RIP];
+	cs = words[AMD64_IRET_WORD_CS];
+	rflags = words[AMD64_IRET_WORD_RFLAGS];
+	rsp = words[AMD64_IRET_WORD_RSP];
+	ss = words[AMD64_IRET_WORD_SS];
 
 	/*
 	 * Puts the frame where an entry from ring 3 puts it, over the words
-	 * that were just read.  The copy is whole, so the overlap is harmless.
+	 * just read.  The new frame lies above the old one and overlaps it, so
+	 * the words move from the highest down: a word is never written
+	 * before it has been read.  Each word is moved by hand, not by a
+	 * library call whose direction is the library's business.
 	 */
 	rebuilt = (struct amd64_interrupt_frame *)((uintptr_t)words -
 	    __builtin_offsetof(struct amd64_interrupt_frame, rip));
-	*rebuilt = copy;
+	from = (const uint64_t *)(const void *)frame;
+	to = (uint64_t *)(void *)rebuilt;
+	for (i = sizeof(*frame) / sizeof(uint64_t); i > 0; i--)
+		to[i - 1U] = from[i - 1U];
+
+	/*
+	 * Names the vector: the dispatcher sees a fault of the program, not
+	 * of the kernel's return.  Takes the five words of the return as the
+	 * place the fault happened.
+	 */
+	rebuilt->vector = AMD64_INT_VECTOR_GP;
+	rebuilt->rip = rip;
+	rebuilt->cs = cs;
+	rebuilt->rflags = rflags;
+	rebuilt->rsp = rsp;
+	rebuilt->ss = ss;
 
 	/* Reports the frame the dispatcher takes over. */
 	return rebuilt;
