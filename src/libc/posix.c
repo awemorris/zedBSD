@@ -5211,16 +5211,20 @@ uname_field(
  */
 int
 fileno(
-	void *stream)
+	FILE *stream)
 {
-	FILE *file;
+	/* Rejects streams that are not backed by a descriptor. */
+	if (stream == NULL || stream->context == NULL
+	    || stream->cookie_read != NULL || stream->cookie_write != NULL
+	    || stream->cookie_seek != NULL || stream->cookie_close != NULL) {
+		errno = EBADF;
 
-	file = stream;
+		/* Reports that no result is available. */
+		return -1;
+	}
 
 	/* Returns the computed result. */
-	return file == NULL || file->context == NULL
-		   ? -1
-		   : (int)(intptr_t)file->context - 1;
+	return (int)(intptr_t)stream->context - 1;
 }
 
 /*
@@ -6318,6 +6322,14 @@ fgets(
 	/* Handles the buffer availability. */
 	if (buffer == NULL || stream == NULL || size <= 0)
 		return NULL;
+
+	/* Stores the empty string when the buffer holds no characters. */
+	if (size == 1) {
+		buffer[0] = '\0';
+
+		/* Returns the buffer unchanged. */
+		return buffer;
+	}
 	stream_enter(stream, &old);
 
 	/* Process input until it is exhausted. */

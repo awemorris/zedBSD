@@ -458,10 +458,10 @@ getspnam_r(
 	int error;
 
 	error = 0;
-	*result = NULL;
 	/* Validates the current name. */
 	if (!name || !entry || !buffer || !result)
 		return EINVAL;
+	*result = NULL;
 	stream = fopen("/etc/shadow", "r");
 
 	/* Handles the stream condition. */

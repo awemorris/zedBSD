@@ -1842,12 +1842,12 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 
 	if (pointer == NULL)
 		return heap_allocator_alloc(heap, size);
-	if (size == 0) {
-		heap_allocator_free(heap, pointer);
-		return NULL;
-	}
 	if (heap == NULL)
 		return NULL;
+
+	/* A zero size keeps a minimal block, as malloc does. */
+	if (size == 0)
+		size = 1;
 	block = pointer_block(heap, pointer);
 	if (block == NULL || block->state != HEAP_USED ||
 	    block->used > block->capacity) {
@@ -2375,7 +2375,7 @@ realloc(void *pointer, size_t size)
 {
 	void *result = heap_realloc_active(pointer, size);
 
-	if (result == NULL && size != 0)
+	if (result == NULL)
 		errno = ENOMEM;
 	return result;
 }

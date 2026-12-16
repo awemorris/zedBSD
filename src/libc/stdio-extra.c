@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <wchar.h>
 
@@ -70,7 +71,26 @@ int fgetpos(FILE *stream, fpos_t *position)
 { long at = ftell(stream); if (at < 0) return -1; *position = at; return 0; }
 int fsetpos(FILE *stream, const fpos_t *position) { return fseek(stream, *position, SEEK_SET); }
 void rewind(FILE *stream) { clearerr(stream); (void)fseek(stream, 0, SEEK_SET); }
-int remove(const char *path) { if (unlink(path) == 0) return 0; return rmdir(path); }
+int
+remove(const char *path)
+{
+	struct stat status;
+	int error;
+
+	/* Removes a file; success needs no further work. */
+	if (unlink(path) == 0)
+		return 0;
+	error = errno;
+
+	/* Only a directory refused by unlink is retried with rmdir. */
+	if (error != EPERM && error != EISDIR)
+		return -1;
+	if (lstat(path, &status) != 0 || !S_ISDIR(status.st_mode)) {
+		errno = error;
+		return -1;
+	}
+	return rmdir(path);
+}
 
 int vasprintf(char **result, const char *format, va_list ap)
 {

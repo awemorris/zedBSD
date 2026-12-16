@@ -126,7 +126,7 @@ ftok(const char *path, int project)
 {
 	struct stat status;
 	if(stat(path,&status)!=0)return (key_t)-1;
-	return (key_t)(((project&0xff)<<24)|((status.st_dev&0xff)<<16)|(status.st_ino&0xffff));
+	return (key_t)(((uint32_t)project&0xffU)<<24|((uint32_t)status.st_dev&0xffU)<<16|((uint32_t)status.st_ino&0xffffU));
 }
 
 long
