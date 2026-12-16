@@ -60,6 +60,16 @@ vm_private_page_io_acquire(
 	struct vm_private_page *backing);
 
 /*
+ * Owns an idle backing (*pinned is 0) or pins a resident one that only pins
+ * hold (*pinned is 1), waiting otherwise.  Requires a caller-owned lifetime
+ * reference, as the blocking acquire does.
+ */
+int
+vm_private_page_io_acquire_or_pin(
+	struct vm_private_page *backing,
+	int *pinned);
+
+/*
  * On success the nonblocking form also returns an I/O lifetime reference.
  */
 int

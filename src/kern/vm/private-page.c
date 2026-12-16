@@ -8,6 +8,12 @@
 /*
  * The private pages that back anonymous memory: their reference, I/O,
  * pin and operation state.
+ *
+ * To hold a backing is to own it for I/O or to hold a pin of one's own.  A
+ * pin keeps other owners, reclaim and swap away just as ownership does, and
+ * keeps the frame resident and in the same place.  Mapping a resident frame
+ * and copying it therefore need a pin and no more.  Ownership is needed only
+ * to bring a page back from swap.
  */
 
 #include "kern/vm-object.h"
@@ -40,9 +46,11 @@
 #include <uapi/signal.h>
 #include <kern/kcrt.h>
 #include "reclaim-internal.h"
+#include "private-page-logic.h"
 
 static int private_page_wait_sequence(struct vm_private_page *backing, uint64_t sequence);
 static int private_page_wait_sequence_interruptible(struct vm_private_page *backing, uint64_t sequence);
+static void private_page_pin_locked(struct vm_private_page *backing);
 
 /*
  * Initializes a private backing with one reference and no page.
@@ -168,6 +176,80 @@ vm_private_page_io_acquire(
 
 		spin_unlock_irqrestore(&backing->state_lock, irq);
 
+		error = private_page_wait_sequence(backing, sequence);
+		if (error != 0 && error != EAGAIN)
+			return error;
+	}
+}
+
+/*
+ * Holds a backing as an owner, or as a pin when it is resident and pinned.
+ *
+ * An idle backing is owned, as vm_private_page_io_acquire() does, and
+ * *pinned is set to 0.  A resident backing that only pins hold is pinned
+ * with a pin of the caller's own, and *pinned is set to 1.  Anything else
+ * waits.  The caller drops what it got with vm_private_page_io_release() or
+ * vm_private_page_unpin(), as *pinned says, and needs a caller-owned
+ * lifetime reference as for the blocking acquire.
+ */
+int
+vm_private_page_io_acquire_or_pin(
+	struct vm_private_page *backing,
+	int *pinned)
+{
+	uint64_t sequence;
+	unsigned long irq;
+	int error;
+	int busy;
+	int resident;
+	enum vm_private_claim claim;
+
+	/* Rejects a missing backing or result. */
+	if (backing == NULL || pinned == NULL)
+		return EINVAL;
+
+	/* Retries until the backing can be owned or pinned. */
+	for (;;) {
+		/* Reads the facts the decision needs under the state lock. */
+		irq = spin_lock_irqsave(&backing->state_lock);
+
+		busy = (backing->flags & VM_PAGE_BUSY) != 0;
+		resident = (backing->flags & VM_PAGE_RESIDENT) != 0;
+		claim = vm_private_page_claim(busy,
+					      resident,
+					      backing->active_operations,
+					      backing->pin_count);
+
+		/* Takes ownership of an idle backing. */
+		if (claim == VM_PRIVATE_CLAIM_OWN) {
+			backing->flags |= VM_PAGE_BUSY;
+			vm_reclaim_class_update_locked(backing);
+			vm_reclaim_private_page_advance_locked(backing);
+			spin_unlock_irqrestore(&backing->state_lock, irq);
+
+			*pinned = 0;
+
+			/* Succeeded: the caller owns the backing for I/O. */
+			return 0;
+		}
+
+		/* Joins the pins on a resident backing. */
+		if (claim == VM_PRIVATE_CLAIM_PIN) {
+			private_page_pin_locked(backing);
+			spin_unlock_irqrestore(&backing->state_lock, irq);
+
+			*pinned = 1;
+
+			/* Succeeded: the caller holds a pin of its own. */
+			return 0;
+		}
+
+		/* Takes the sequence to wait on before the facts can change. */
+		sequence = waitq_sequence(&backing->state_waitq);
+
+		spin_unlock_irqrestore(&backing->state_lock, irq);
+
+		/* Waits for the owner, the operations or the pins to change. */
 		error = private_page_wait_sequence(backing, sequence);
 		if (error != 0 && error != EAGAIN)
 			return error;
@@ -397,10 +479,7 @@ vm_private_page_pin(
 		return EBUSY;
 	}
 
-	refcount_get(&backing->refs);
-	backing->pin_count++;
-	if (backing->pin_count == 0)
-		HAL_FATAL("VM private backing pin counter overflow");
+	private_page_pin_locked(backing);
 
 	*memory = backing->pmem;
 
@@ -639,6 +718,23 @@ vm_private_page_wait_idle_cancelable(
 		if (error != 0 && error != EAGAIN)
 			return error;
 	}
+}
+
+/*
+ * Counts one more pin on a backing and takes the reference the pin holds.
+ *
+ * The caller holds the state lock and has checked that the backing is
+ * resident, not owned and not under an operation.
+ */
+static void
+private_page_pin_locked(
+	struct vm_private_page *backing)
+{
+	/* The pin keeps the backing alive until vm_private_page_unpin(). */
+	refcount_get(&backing->refs);
+	backing->pin_count++;
+	if (backing->pin_count == 0)
+		HAL_FATAL("VM private backing pin counter overflow");
 }
 
 /* Sleeps on a backing's state queue for the sequence observed. */
