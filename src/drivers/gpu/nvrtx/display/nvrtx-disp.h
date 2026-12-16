@@ -862,6 +862,31 @@ struct nvrtx_disp_mirror_place {
 	uint32_t height;
 };
 
+/*
+ * What the display does when the GPU core asks whether the boot framebuffer
+ * is shown again: answers from what the head shows (ANSWER), or brings the
+ * mode takeover set and the console back first and says it is doing so
+ * (FIRST_MODE).
+ */
+enum nvrtx_disp_console_step {
+	NVRTX_DISP_CONSOLE_ANSWER = 0,
+	NVRTX_DISP_CONSOLE_FIRST_MODE
+};
+
+/*
+ * The facts of that question, read together under the node's locks: a lease
+ * is held, the display is broken, the head is the firmware's with its
+ * console kept and mapped, the window shows the console's surface, and the
+ * first mode was already tried since the last lease ended.
+ */
+struct nvrtx_disp_console_facts {
+	int leased;
+	int broken;
+	int firmware;
+	int shows_console;
+	int tried;
+};
+
 /* The display's events, the hotplug decisions and the console's copy (disp-records.c). */
 int nvrtx_disp_post_event_decode(const uint8_t *payload, size_t length, struct nvrtx_disp_post_event *event);
 int nvrtx_disp_post_event_masks(const struct nvrtx_disp_post_event *event, uint32_t *plug, uint32_t *unplug, uint32_t *irq);
@@ -869,6 +894,7 @@ enum nvrtx_disp_hotplug_action nvrtx_disp_hotplug_decide(const struct nvrtx_disp
 enum nvrtx_disp_hotplug_action nvrtx_disp_hotplug_request_verdict(const struct nvrtx_disp_hotplug_request *request, int sink_there);
 void nvrtx_disp_hotplug_done(struct nvrtx_disp_hotplug_state *state, enum nvrtx_disp_hotplug_action action, int error, uint64_t now_us);
 const char *nvrtx_disp_hotplug_name(enum nvrtx_disp_hotplug_action action);
+enum nvrtx_disp_console_step nvrtx_disp_console_decide(const struct nvrtx_disp_console_facts *facts);
 void nvrtx_disp_mirror_place(uint32_t snapshot_width, uint32_t snapshot_height, uint32_t capacity_width, uint32_t capacity_height, struct nvrtx_disp_mirror_place *place);
 uint64_t nvrtx_disp_row_hash(const uint32_t *row, uint32_t width);
 

@@ -620,6 +620,12 @@ See [the device interface](gpu-interface.md) for the general rules.
   leaves the framebuffer again. The i915 capture build says yes while no lease is
   held and the boot framebuffer lies in its aperture, as it never touches the
   firmware's display.
+  The nvrtx display, on the head the firmware lit with its console kept, leaves a
+  lease's mode in place when the lease ends; when the kernel asks and the head
+  shows a black frame because the console does not fit that mode, the device puts
+  back the mode it took the head over in, with the console, answers "in progress",
+  and asks the kernel again when the console is back (once in each time without a
+  lease).
   The text console's own restart is
   needed too: the PC console and the framebuffer text console of arm64, riscv64
   and mac99 map the boot framebuffer again for it. The boot's splash

@@ -17,7 +17,8 @@
  * blob on the screen brings the console surface (takeover's first) back to
  * the head; the text console draws on it again once the GPU core asks the
  * display (console_surface) after every lease of the system has been over
- * for its delay.
+ * for its delay.  A lease's mode stays after it; the core's question brings
+ * the takeover's mode and the console back.
  *
  * The node's present lock puts the presentations, the lease's end and a
  * blob's going off the screen in one order; a presentation takes the
@@ -153,6 +154,8 @@ static void present_copy(struct nvrtx_node *node, const struct nvrtx_resource *r
 static int present_pick(const struct nvrtx_node *node, const struct gpu_display_present *request, struct nvrtx_disp_timing *timing, uint32_t *refresh);
 static int present_rest(struct nvrtx_node *node);
 static void present_first_mode(struct nvrtx_node *node);
+static int present_firmware(const struct nvrtx_node *node);
+static int present_shows_console(const struct nvrtx_display_state *display);
 static uint32_t present_format(uint32_t format);
 static int present_frames_alloc(struct nvrtx_node *node, uint32_t width, uint32_t height);
 static int present_mode_locked(struct nvrtx_node *node, struct gpu_display_mode *request);
@@ -1297,6 +1300,9 @@ present_end_lease(
 	node->lease = 0U;
 	node->sequence = 0U;
 
+	/* The first mode is asked for again once in the time without a lease. */
+	node->gpu->display.console_tried = 0;
+
 	/* The service brings the console's copy up to date on the head again. */
 	nvrtx_display_service_wake(node->gpu);
 }
@@ -1500,6 +1506,42 @@ present_edid(
 }
 
 /*
+ * Reports whether the head is the firmware's with its console kept in the
+ * VRAM and mapped: the one the boot framebuffer can be shown on again.
+ */
+static int
+present_firmware(
+	const struct nvrtx_node *node)
+{
+	const struct nvrtx_gpu *gpu;
+
+	gpu = node->gpu;
+
+	/* A head the driver lit itself, or lit without a console it can show, has none. */
+	if (gpu->display.source != NVRTX_DISP_SOURCE_FIRMWARE || gpu->display.taken == 0)
+		return 0;
+	if (gpu->console.kept == 0 || gpu->console.mapped == 0)
+		return 0;
+
+	/* Succeeded: the firmware's picture is on the head's surface. */
+	return 1;
+}
+
+/* Reports whether the window is flipped to the console's surface, not to a frame of a lease or a black one. */
+static int
+present_shows_console(
+	const struct nvrtx_display_state *display)
+{
+	if (display->shown.offset != display->surfaces[0].offset)
+		return 0;
+	if (display->shown.handle != display->surfaces[0].handle)
+		return 0;
+
+	/* Succeeded: the console's surface is on the screen. */
+	return 1;
+}
+
+/*
  * Answers the GPU core's question whether the boot framebuffer is shown
  * again as it was, so the text console may draw on it.
  *
@@ -1511,7 +1553,10 @@ present_edid(
  * again, so it answers that the framebuffer is not shown; a GPU the
  * firmware's picture is not on answers that it is not its own.  A mode a
  * lease changed, in which the console does not fit, leaves a black frame
- * on the head, and the answer is busy.
+ * on the head: the display then puts back the mode takeover set and the
+ * console in it (the service does, once in each time without a lease),
+ * answers that it is doing so (EINPROGRESS), and asks the core again
+ * when the console is back.
  */
 static int
 present_console_surface(
@@ -1519,9 +1564,11 @@ present_console_surface(
 	struct kern_boot_framebuffer *surface)
 {
 	struct gpu_console_scan scan;
+	struct nvrtx_disp_console_facts facts;
 	struct nvrtx_display_state *display;
 	struct nvrtx_node *node;
 	struct nvrtx_gpu *gpu;
+	enum nvrtx_disp_console_step step;
 	int error;
 
 	node = private_data;
@@ -1552,17 +1599,31 @@ present_console_surface(
 	 * firmware's head with its console kept, and the window is flipped to
 	 * the console's surface, not to a frame of a lease or a black one.
 	 */
+	facts.leased = scan.leased;
+	facts.broken = scan.failed;
+	facts.firmware = present_firmware(node);
+	facts.shows_console = present_shows_console(display);
+	facts.tried = display->console_tried;
 	scan.shows_boot = 0U;
-	if (display->source == NVRTX_DISP_SOURCE_FIRMWARE &&
-	    display->taken != 0 &&
-	    gpu->console.kept != 0 &&
-	    gpu->console.mapped != 0 &&
-	    display->shown.offset == display->surfaces[0].offset &&
-	    display->shown.handle == display->surfaces[0].handle)
+	if (facts.firmware != 0 && facts.shows_console != 0)
 		scan.shows_boot = 1U;
+
+	/* A mode the console does not fit: the service brings the first mode back, once. */
+	step = nvrtx_disp_console_decide(&facts);
+	if (step == NVRTX_DISP_CONSOLE_FIRST_MODE) {
+		display->console_tried = 1;
+		__atomic_store_n(&display->console_wanted, 1, __ATOMIC_RELEASE);
+	}
 
 	mutex_unlock(&node->lock);
 	mutex_unlock(&node->present_lock);
+
+	/* The service's step, outside the locks. */
+	if (step == NVRTX_DISP_CONSOLE_FIRST_MODE) {
+		nvrtx_display_service_wake(gpu);
+		kern_logf("nvrtx: display: the display core asks for the console: the first mode comes back\n");
+		return EINPROGRESS;
+	}
 
 	/* Orders the four facts into the answer. */
 	error = drv_gpu_console_answer(&scan);
@@ -1576,6 +1637,36 @@ present_console_surface(
 
 	/* Succeeded: the boot framebuffer is shown as it was. */
 	return 0;
+}
+
+/*
+ * Puts the mode takeover set back and the console in it, for the service's
+ * step after the GPU core asked for the console and was told it is coming
+ * (console_surface).  Nothing is done under a lease, on a broken display or
+ * on a head that is not the firmware's with its console.  Returns 1 when the
+ * head shows the console, 0 when not.  The caller holds the node's present
+ * lock and its lock.
+ */
+int
+nvrtx_present_console_return(
+	struct nvrtx_node *node)
+{
+	if (node->owner != NULL || node->broken != 0)
+		return 0;
+	if (present_firmware(node) == 0)
+		return 0;
+
+	/* The first mode with the console in it, when the mode was changed. */
+	present_first_mode(node);
+
+	/* The console, enlarged to the mode (it fits in the first mode). */
+	if (node->broken == 0)
+		(void)present_rest(node);
+	if (node->broken != 0)
+		return 0;
+
+	/* Succeeded: the head shows the console when the window is on its surface. */
+	return present_shows_console(&node->gpu->display);
 }
 
 /*

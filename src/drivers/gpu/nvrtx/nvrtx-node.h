@@ -484,6 +484,7 @@ void nvrtx_present_session_close(struct nvrtx_node *node, void *session);
 void nvrtx_present_resource_gone(struct nvrtx_node *node, struct nvrtx_resource *resource);
 void nvrtx_present_refresh_sample(struct nvrtx_node *node, uint64_t *count, uint64_t *time_ns);
 void nvrtx_present_stop(struct nvrtx_node *node);
+int nvrtx_present_console_return(struct nvrtx_node *node);
 int nvrtx_present_frames_fit(struct nvrtx_node *node, struct nvrtx_bo *old, int *replaced);
 void nvrtx_present_relight_surface(struct nvrtx_node *node, int avoid_shown, struct nvrtx_disp_surface *surface, int *black_frame);
 void nvrtx_present_console_resize(struct nvrtx_node *node, uint32_t width, uint32_t height);
