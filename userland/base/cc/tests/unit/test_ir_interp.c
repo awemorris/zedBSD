@@ -183,11 +183,12 @@ expect_end(
 }
 
 /*
- * Runs a program on x86_64 with options and checks the output and the exit
+ * Runs a program on target with options and checks the output and the exit
  * code.
  */
 static void
-expect_output(
+expect_output_on(
+	const struct zc_target *target,
 	const struct ir_interp_options *options,
 	const char *label,
 	const char *text,
@@ -201,7 +202,7 @@ expect_output(
 
 	before = check_failures;
 	length = strlen(output);
-	started = run_text(&zc_target_x86_64, options, text, &result);
+	started = run_text(target, options, text, &result);
 	if (!started)
 		return;
 
@@ -215,6 +216,21 @@ expect_output(
 		printf("  case: %s\n  message: %s\n", label, result.message);
 
 	ir_interp_result_free(&result);
+}
+
+/*
+ * Runs a program on x86_64 with options and checks the output and the exit
+ * code.
+ */
+static void
+expect_output(
+	const struct ir_interp_options *options,
+	const char *label,
+	const char *text,
+	const char *output,
+	int code)
+{
+	expect_output_on(&zc_target_x86_64, options, label, text, output, code);
 }
 
 /*
@@ -1220,7 +1236,9 @@ test_varargs(void)
  * v2, the address of $str, so that a case can name it.
  */
 static void
-check_printf(
+check_printf_on(
+	const struct zc_target *target,
+	const char *pointer,
 	const char *format,
 	const char *arguments,
 	const char *expected)
@@ -1245,9 +1263,21 @@ check_printf(
 	if (arguments[0] != '\0')
 		separator = ", ";
 
-	sprintf(text, "object $fmt size %lu align 1 local readonly string {\n  bytes%s\n}\nobject $str size 6 align 1 local readonly string {\n  bytes 68 65 6c 6c 6f 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v2 = globaladdr $str\n  v3 = call.i32 $printf(i64 v1%s%s) fixed 1 variadic\n  ret v3\n}\n", (unsigned long)length + 1, bytes, separator, arguments);
+	sprintf(text, "object $fmt size %lu align 1 local readonly string {\n  bytes%s\n}\nobject $str size 6 align 1 local readonly string {\n  bytes 68 65 6c 6c 6f 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v2 = globaladdr $str\n  v3 = call.i32 $printf(%s v1%s%s) fixed 1 variadic\n  ret v3\n}\n", (unsigned long)length + 1, bytes, pointer, separator, arguments);
 	sprintf(label, "printf(\"%s\", %s)", format, arguments);
-	expect_output(NULL, label, text, expected, (int)strlen(expected));
+	expect_output_on(target, NULL, label, text, expected, (int)strlen(expected));
+}
+
+/*
+ * Runs check_printf on x86_64, where an address is an i64.
+ */
+static void
+check_printf(
+	const char *format,
+	const char *arguments,
+	const char *expected)
+{
+	check_printf_on(&zc_target_x86_64, "i64", format, arguments, expected);
 }
 
 /*
@@ -1287,6 +1317,41 @@ test_builtins_printf(void)
 	check_printf("%lo", "i64 0x8000000000000000", "1000000000000000000000");
 	check_printf("%lu", "i64 0x100000000", "4294967296");
 	check_printf("%u", "i64 0x100000001", "1");
+
+	/* On an ILP32 target "l" reads 32 bits, and a negative long is sign-extended from them. */
+	{
+		static const struct {
+			const struct zc_target *target;
+			const char *name;
+		} narrow[] = {
+			{ &zc_target_i386, "i386" },
+			{ &zc_target_ppc32, "ppc32" },
+			{ &zc_target_m68k, "m68k" }
+		};
+		unsigned index;
+
+		for (index = 0;
+		     index < sizeof narrow / sizeof narrow[0];
+		     index++) {
+			const struct zc_target *narrow_target;
+
+			narrow_target = narrow[index].target;
+			check_printf_on(narrow_target, "i32", "%ld", "i32 0xfffffffe", "-2");
+			check_printf_on(narrow_target, "i32", "%li", "i32 0xfffffffe", "-2");
+			check_printf_on(narrow_target, "i32", "%ld", "i32 0x80000000", "-2147483648");
+			check_printf_on(narrow_target, "i32", "%ld", "i32 0x7fffffff", "2147483647");
+			check_printf_on(narrow_target, "i32", "%5ld", "i32 0xfffffffe", "   -2");
+			check_printf_on(narrow_target, "i32", "%05ld", "i32 0xfffffffe", "-0002");
+			check_printf_on(narrow_target, "i32", "%.3ld", "i32 0xfffffffe", "-002");
+			check_printf_on(narrow_target, "i32", "%lu", "i32 0xfffffffe", "4294967294");
+			check_printf_on(narrow_target, "i32", "%lu", "i32 0x80000000", "2147483648");
+			check_printf_on(narrow_target, "i32", "%lx", "i32 0xfffffffe", "fffffffe");
+			check_printf_on(narrow_target, "i32", "%d", "i32 0xfffffffe", "-2");
+
+			/* A value wider than the target's long is cut to it, so a mismatched argument cannot set bit 63. */
+			check_printf_on(narrow_target, "i32", "%ld", "i64 0x1fffffffe", "-2");
+		}
+	}
 
 	/* Width, the "-" and "0" flags and precision. */
 	check_printf("%5d", "i32 42", "   42");

@@ -556,6 +556,7 @@ struct interp {
 	uint64_t address_limit;		/* no region may end past this address */
 	enum ir_type pointer_type;	/* the IR type of an address: I32 or I64 */
 	unsigned pointer_size;		/* the bytes of a pointer in memory: 4 or 8 */
+	unsigned long_width;		/* the bits of the target's long, which the printf length "l" reads */
 	int big_endian;			/* 1 when integers in memory are most significant byte first */
 	unsigned depth;			/* nested calls now */
 	int stopped;
@@ -791,6 +792,7 @@ ir_interp_run(
 	interp.stack_top = ADDRESS_STACK;
 	interp.pointer_type = ir_pointer_type(module);
 	interp.pointer_size = module->target->size[ZC_CT_POINTER];
+	interp.long_width = module->target->size[ZC_CT_LONG] * 8;
 	interp.big_endian = module->target->big_endian;
 	if (interp.pointer_size == 4) {
 		interp.heap_next = ADDRESS_HEAP_32;
@@ -5236,9 +5238,9 @@ printf_digits(
  * Runs the printf subset into the result's output.
  *
  * The conversions are %d %i %u %x %X %o %c %s %p and %%, with the flags "-"
- * and "0", a decimal width, a decimal precision and the length "l".  Anything
- * else (including a floating conversion) traps.  The result is the number of
- * bytes written.
+ * and "0", a decimal width, a decimal precision and the length "l" (the width
+ * of the target's long).  Anything else (including a floating conversion)
+ * traps.  The result is the number of bytes written.
  */
 static int
 builtin_printf(
@@ -5374,7 +5376,7 @@ builtin_printf(
 		case 'x':
 		case 'X':
 		case 'o':
-			/* An integer conversion: signed or unsigned, 32 bits or (with "l") 64 bits. */
+			/* An integer conversion: signed or unsigned, 32 bits or (with "l") the target's long width. */
 			is_signed = (conversion == 'd' || conversion == 'i');
 			upper = (conversion == 'X');
 			base = 10;
@@ -5383,8 +5385,8 @@ builtin_printf(
 			else if (conversion == 'o')
 				base = 8;
 
-			if (!long_value)
-				value = zc_int_wrap(value, 32, is_signed);
+			/* A register holds its value zero-extended; this makes it the C value of the type read. */
+			value = zc_int_wrap(value, long_value ? interp->long_width : 32, is_signed);
 
 			negative = 0;
 			magnitude = value;
