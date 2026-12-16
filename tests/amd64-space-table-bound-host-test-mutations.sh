@@ -4,7 +4,7 @@
 #   sh tests/amd64-space-table-bound-host-test-mutations.sh [WORKDIR]
 #
 # Each mutation changes one thing in a copy of src/hal/x86_64/space.c; the
-# test must FAIL (or abort) for it.  Prints `Mn: KILLED` or `Mn: SURVIVED`;
+# test must FAIL (or abort) for it.  Prints `Nn: KILLED` or `Nn: SURVIVED`;
 # exits 1 if any mutation survived, did not apply or did not build.
 # Nothing is removed: the copies stay in WORKDIR (default build/tmp).
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -42,38 +42,44 @@ mutate() {
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
 	else
-		echo "$id: KILLED ($(grep -m1 -E '^(FAIL|HAL_FATAL|FAILED)|ERROR' "$WORK/$id/run.log" | cut -c1-100))"
+		echo "$id: KILLED ($(grep -m1 -E '^(FAIL|HAL_FATAL|FAILED)|ERROR|runtime error' "$WORK/$id/run.log" | sed 's|[^ ]*/tests/||' | cut -c1-110))"
 	fi
 }
 
-# M1: unmap never releases an emptied table.
-mutate M1 's/if \(emptied\)\n\t\tdetached = detach_range_tables/if (0)\n\t\tdetached = detach_range_tables/'
-# M2: unmap releases only for a range of one leaf table'"'"'s span or more (the old rule).
-mutate M2 's/if \(emptied\)\n\t\tdetached = detach_range_tables/if (emptied \&\& size >= 512U * PAGE_SIZE)\n\t\tdetached = detach_range_tables/'
-# (A parent emptied by a detached child is looked at again by a second pass.
-# The table list holds a child before its parent, since a child is made after
-# the parent it hangs from, so one pass already finds both and that second
-# pass is only a safeguard: its removal cannot be told by a test.)
-# M4: a failed map keeps the tables it made.
-mutate M4 's/detached = detach_range_tables\(space, address, size\);\n\n\t\t\t\/\* Flushes the broadest/detached = NULL;\n\n\t\t\t\/* Flushes the broadest/'
-# M5: a table is detached without looking at its count.
-mutate M5 's/\|\|\n\t\t\t    !table_is_empty\(page\)\)/)/'
-# M6: the range filter skips tables that start after the range'"'"'s first address.
-mutate M6 's/page->base >= end \|\|/page->base >= address + PAGE_SIZE ||/'
-# M7: the parent'"'"'s count is not lowered by a detached child.
-mutate M7 's/table_count_adjust\(upper, -1\);\n\t\t\t\tif/if/'
-# M8: a failed map looks only at the first page of its range.
-mutate M8 's/detach_range_tables\(space, address, size\);\n\n\t\t\t\/\* Flushes the broadest/detach_range_tables(space, address, PAGE_SIZE);\n\n\t\t\t\/* Flushes the broadest/'
-# M9: the record of a released table is not freed.
-mutate M9 's/\(void\)hal_pmem_free\(&page->paddr, PAGE_SIZE\);\n\t\tkernel_free\(page\);\n\t\ttable_count_drop\(\);\n\t\tpage = next;/(void)hal_pmem_free(&page->paddr, PAGE_SIZE);\n\t\ttable_count_drop();\n\t\tpage = next;/'
-# M10: the parent entry of a detached table is left pointing at it.
-mutate M10 's/\/\* Disconnects the empty table from its parent. \*\/\n\t\t\tpage->parent\[page->parent_index\] = 0;//'
-# M11: an unmap frees the tables before any shootdown.
-mutate M11 's/\/\* Flushes the full space when parent entries were disconnected. \*\/\n\tif \(detached != NULL\) \{\n\t\tshootdown\(space, NULL, 0\);\n\t\} else \{\n\t\tshootdown\(space, pointer, size\);\n\t\}//'
-# M12: a table is created with the wrong span, so its range test misses it.
-mutate M12 's/address & ~\(\(\(uintptr_t\)1 << shifts\[level\]\) - 1U\),/address,/'
-# M13: the last page of a leaf table is not counted when it is unmapped.
-mutate M13 's/\*leaf = 0;\n\t\t\ttable_count_adjust\(owner, -1\);\n\t\t\tif \(table_count_get/*leaf = 0;\n\t\t\tif (table_count_get/'
+# N1: unmap does not look at the path of a leaf that emptied its table.
+mutate N1 's/if \(table_count_get\(owner\) == 0\)\n(\t+detach_path\(space, address \+ offset)/if (0)\n$1/'
+# N2: unmap detaches only for a range of one leaf table's span or more (the old rule).
+mutate N2 's/if \(table_count_get\(owner\) == 0\)\n(\t+detach_path\(space, address \+ offset)/if (table_count_get(owner) == 0 \&\& size >= 512U * PAGE_SIZE)\n$1/'
+# N3: the walk up the path stops after the first table.
+mutate N3 's/(\t\tdetached_push\(space, list, paddr\);\n)(\t\}\n\})/$1\t\tbreak;\n$2/'
+# N4: a detached table does not lower the count of the entry above it.
+mutate N4 's/\t\tif \(depth > 0\)\n\t\t\ttable_count_adjust\(entry\[depth - 1\], -1\);\n//'
+# N5: the parent entry of a detached table is left pointing at it.
+mutate N5 's/\t\t\*entry\[depth\] = 0;\n//'
+# N6: a failed map does not prune the path of the page that failed.
+mutate N6 's/\*\/\n\t\t\tdetach_path\(space, address \+ offset, &detached\);\n/*\/\n/'
+# N7: the rollback of a failed map does not detach the table a leaf emptied.
+mutate N7 's/if \(table_count_get\(owner\) == 0\)\n(\t+detach_path\(space, address \+ rollback)/if (0)\n$1/'
+# N8: the full shootdown is done before the tables are disconnected, not after.
+mutate N8 's/\t\/\* Closes every cached translation of the space on every CPU\. \*\/\n\tshootdown\(space, NULL, 0\);\n\n/\t(void)space;\n\n/; s/(\tdetached\.count = 0;\n)(\tfor)/$1\tshootdown(space, NULL, 0);\n$2/'
+# N9: the shootdown before the release covers one page, not the space.
+mutate N9 's/\tshootdown\(space, NULL, 0\);\n\n(\t\/\* Returns the storage)/\tshootdown(space, (void *)PAGE_SIZE, PAGE_SIZE);\n\n$1/'
+# N10: the storage is returned before the shootdown.
+mutate N10 's/(\t\/\* Closes every cached translation of the space on every CPU\. \*\/\n\tshootdown\(space, NULL, 0\);\n\n)(\t\/\* Returns the storage after every CPU has acknowledged\. \*\/\n[^\n]*\n[^\n]*\n)(\tlist->count = 0;\n)/$2$1$3/'
+# N11: a full list is not released, so the list overflows.
+mutate N11 's/if \(list->count == AMD64_DETACH_BATCH\)/if (0)/'
+# N12: unmap flushes only the range and returns the tables without a full shootdown.
+mutate N12 's/\tif \(detached\.count != 0\) \{\n\t\tdetached_release\(space, &detached\);\n\t\} else \{\n\t\tshootdown\(space, pointer, size\);\n\t\}/\tshootdown(space, pointer, size);\n\twhile (detached.count != 0)\n\t\ttable_release(detached.table[--detached.count]);/'
+# N13: destroy releases the level-3 table but not the tables below it.
+mutate N13 's/table_release\(\(hal_physaddr_t\)\(entry3 & AMD64_PTE_ADDR_MASK\)\);/(void)entry3;/; s/table_release\(\(hal_physaddr_t\)\(entry2 & AMD64_PTE_ADDR_MASK\)\);/(void)entry2;/'
+# N14: destroy releases what a leaf table maps instead of the leaf table.
+mutate N14 's/table_release\(\(hal_physaddr_t\)\(entry3 & AMD64_PTE_ADDR_MASK\)\);/table_release((hal_physaddr_t)(table_at(entry3)[0] \& AMD64_PTE_ADDR_MASK));/'
+# N15: destroy walks the whole top-level table, kernel half included.
+mutate N15 's/for \(first = 0; first < 256U; first\+\+\)/for (first = 0; first < 512U; first++)/'
+# N16: a new table is not cleared.
+mutate N16 's/\thal_memset\(amd64_phys_to_direct\(\*paddr\), 0, PAGE_SIZE\);\n//'
+# N17: unmap allocates kernel memory.
+mutate N17 's/(\tdetached\.count = 0;\n)(\tfor)/$1\tkernel_free(kernel_alloc(8));\n$2/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
