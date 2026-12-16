@@ -1,0 +1,57 @@
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+# Names of include/libc/stdlib.h (C90 7.10, C99 7.20, C11 7.22).
+# The POSIX, XSI and BSD names of stdlib.h are not listed yet.
+# stdlib.h includes headers that are not yet clean under -I.
+@isystem-only
+
+ISO90 type div_t
+ISO90 type ldiv_t
+ISO90 type size_t
+ISO90 type wchar_t
+ISO90 macro NULL
+ISO90 macro EXIT_SUCCESS
+ISO90 macro EXIT_FAILURE
+ISO90 macro RAND_MAX
+ISO90 macro MB_CUR_MAX
+ISO90 func abort
+ISO90 func abs
+ISO90 func atexit
+ISO90 func atof
+ISO90 func atoi
+ISO90 func atol
+ISO90 func bsearch
+ISO90 func calloc
+ISO90 func div
+ISO90 func exit
+ISO90 func free
+ISO90 func getenv
+ISO90 func labs
+ISO90 func ldiv
+ISO90 func malloc
+ISO90 func mblen
+ISO90 func mbstowcs
+ISO90 func mbtowc
+ISO90 func qsort
+ISO90 func rand
+ISO90 func realloc
+ISO90 func srand
+ISO90 func strtod
+ISO90 func strtol
+ISO90 func strtoul
+ISO90 func system
+ISO90 func wcstombs
+ISO90 func wctomb
+
+ISO99 type lldiv_t
+ISO99 func atoll
+ISO99 func llabs
+ISO99 func lldiv
+ISO99 func strtoll
+ISO99 func strtoull
+ISO99 func strtof
+ISO99 func strtold
+ISO99 func _Exit
+
+ISO11 func aligned_alloc
+ISO11 func at_quick_exit
+ISO11 func quick_exit
