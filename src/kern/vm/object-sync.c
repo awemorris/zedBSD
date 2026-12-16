@@ -36,6 +36,7 @@
 #include "kern/process.h"
 #include "kern/signal.h"
 #include "kern/klog.h"
+#include "kern/slow-report.h"
 #include "kern/io-epoch.h"
 #include "kern/mount.h"
 #include "kern/inode.h"
@@ -72,6 +73,17 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
  * pages it wrote go instead of keeping them clean (drop_behind_wanted).
  */
 #define VM_OBJECT_SYNC_DROP_BEHIND_QUARTERS	3U
+
+/*
+ * How long a sync of one file takes, in milliseconds, before the file is
+ * named in the log; how often a write-back that goes on says how far it
+ * has got; and how long a sync waits for one page before it names the page.
+ * The log lines let a sync that runs long be told from one that makes no
+ * progress.
+ */
+#define VM_OBJECT_SYNC_SLOW_INODE_MS	5000ULL
+#define VM_OBJECT_SYNC_PROGRESS_MS	30000ULL
+#define VM_OBJECT_SYNC_PAGE_WAIT_MS	30000ULL
 
 static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity);
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
@@ -838,6 +850,9 @@ sync_mount_pass(
 	uint64_t cursor;
 	uint64_t next;
 	unsigned long irq;
+	uint64_t started;
+	uint64_t took_ms;
+	const char *mount_path;
 	bool enabled;
 	int lean;
 	int idle;
@@ -902,7 +917,21 @@ sync_mount_pass(
 		 * a drain attempt.
 		 */
 		cursor = next;
+		started = clock_ticks();
 		error = sync_inode_flags(inode, scratch, capacity, flags);
+
+		/* Names a file whose sync took long, with the mount it is on. */
+		took_ms = kern_ticks_to_ms(slow_report_ticks(started, clock_ticks()));
+		if (slow_report_reached(took_ms, VM_OBJECT_SYNC_SLOW_INODE_MS)) {
+			mount_path = "none";
+			if (inode->i_mount != NULL)
+				mount_path = inode->i_mount->m_path;
+			kern_logf("vm: the sync of inode %llu on %s took %llu ms (error %d)\n",
+				  (unsigned long long)inode->i_ino,
+				  mount_path,
+				  (unsigned long long)took_ms,
+				  error);
+		}
 		if (error == EBUSY && lean) {
 			/* A busy file waits for the pass that comes back for it. */
 			if (busy != NULL)
@@ -1228,9 +1257,23 @@ vm_object_sync_range_buffer(
 	uint32_t observed;
 	unsigned dropped;
 	int drop_behind;
+	struct slow_report_gate wait_gate;
+	uint64_t wait_started;
+	uint64_t wait_now;
+	uint64_t waited_ms;
+	off_t waited_offset;
+	unsigned waited_flags;
+	unsigned waited_holds;
+	unsigned waited_pins;
+	int waiting;
 
 	retired = NULL;
 	dropped = 0;
+	waiting = 0;
+	wait_started = 0;
+	waited_offset = 0;
+	wait_gate.last_ms = 0;
+	wait_gate.armed = 0;
 	first_error = 0;
 	selected_write = 0;
 	held_inode_io = 0;
@@ -1485,17 +1528,51 @@ vm_object_sync_range_buffer(
 
 		/* Sleeps until a page that is still busy reports progress. */
 		if (wait_for_page) {
+			/* Notes the page and what holds it, for the line a long wait writes. */
+			waited_flags = (unsigned)page->flags;
+			waited_holds = (unsigned)page->hold_count;
+			waited_pins = (unsigned)page->pin_count;
+			if (!waiting || waited_offset != page->offset) {
+				waiting = 1;
+				waited_offset = page->offset;
+				wait_started = clock_ticks();
+				wait_gate.last_ms = 0;
+				wait_gate.armed = 0;
+			}
+
+			/*
+			 * Wakes now and then, so that a page that never frees
+			 * is named; the page is looked at again either way.
+			 */
 			sequence = waitq_sequence(&object->page_waitq);
-			error = waitq_sleep(&object->page_waitq, &object->lock, sequence, 0, 0);
-			if (error != 0 && error != EAGAIN) {
+			error = waitq_sleep(&object->page_waitq, &object->lock, sequence,
+			    clock_ticks() + kern_ms_to_ticks(VM_OBJECT_SYNC_PAGE_WAIT_MS), 0);
+			if (error != 0 && error != EAGAIN && error != ETIMEDOUT) {
 				first_error = error;
 				spin_unlock_irqrestore(&object->lock, irq);
 				break;
 			}
 
 			spin_unlock_irqrestore(&object->lock, irq);
+
+			/* Names a page this pass has waited long for, once in a while. */
+			wait_now = clock_ticks();
+			waited_ms = kern_ticks_to_ms(slow_report_ticks(wait_started, wait_now));
+			if (slow_report_reached(waited_ms, VM_OBJECT_SYNC_PAGE_WAIT_MS) &&
+			    slow_report_gate_admit(&wait_gate, kern_ticks_to_ms(wait_now), VM_OBJECT_SYNC_PAGE_WAIT_MS)) {
+				kern_logf("vm: a sync has waited %llu ms for the page at offset %llu of inode %llu (flags %x, holds %u, pins %u)\n",
+					  (unsigned long long)waited_ms,
+					  (unsigned long long)waited_offset,
+					  object->inode != NULL ? (unsigned long long)object->inode->i_ino : 0ULL,
+					  waited_flags,
+					  waited_holds,
+					  waited_pins);
+			}
 			continue;
 		}
+
+		/* A page that is free again ends the wait for the one before. */
+		waiting = 0;
 
 		/* Ends the pass once the range holds no untaken page. */
 		if (candidate == NULL) {
@@ -1791,6 +1868,12 @@ write_dirty_pages(
 	unsigned io_flags;
 	unsigned skipped;
 	ssize_t count;
+	struct slow_report_gate progress_gate;
+	uint64_t progress_started;
+	uint64_t progress_now;
+	uint64_t pages_written;
+	uint64_t batch_start;
+	int batch_open;
 	int page_io;
 	int stored;
 	int error;
@@ -1828,6 +1911,13 @@ write_dirty_pages(
 	error = 0;
 	io_flags = FILE_IO_VM_OBJECT | FILE_IO_CONTENT_CHANGE | FILE_IO_DRAIN;
 
+	/* Starts the count of the pages written and the clock of the progress line. */
+	pages_written = 0;
+	batch_start = 0;
+	batch_open = 0;
+	progress_started = clock_ticks();
+	slow_report_gate_start(&progress_gate, kern_ticks_to_ms(progress_started));
+
 	if (inode_io_owned)
 		io_flags |= FILE_IO_INODE_IO_OWNED;
 
@@ -1836,6 +1926,24 @@ write_dirty_pages(
 	 * pages.
 	 */
 	for (;;) {
+		/*
+		 * Counts the pages of the batch that was just written, and says
+		 * how far the write-back has got once in a while, so that a
+		 * write-back that goes on can be told from one that is stuck.
+		 */
+		if (batch_open) {
+			pages_written += (position - batch_start) / PAGE_SIZE;
+			batch_open = 0;
+		}
+		progress_now = clock_ticks();
+		if (slow_report_gate_admit(&progress_gate, kern_ticks_to_ms(progress_now), VM_OBJECT_SYNC_PROGRESS_MS)) {
+			kern_logf("vm: the write-back of inode %llu is at offset %llu after %llu ms, %llu pages written\n",
+				  object->inode != NULL ? (unsigned long long)object->inode->i_ino : 0ULL,
+				  (unsigned long long)position,
+				  (unsigned long long)kern_ticks_to_ms(slow_report_ticks(progress_started, progress_now)),
+				  (unsigned long long)pages_written);
+		}
+
 		irq = spin_lock_irqsave(&object->lock);
 
 		/*
@@ -1872,6 +1980,8 @@ write_dirty_pages(
 		 * and whether a mapping stored into its first page.
 		 */
 		start = page->offset;
+		batch_start = (uint64_t)start;
+		batch_open = 1;
 		dirty_generation = page->write_dirty_generation;
 		stored = 0;
 		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)

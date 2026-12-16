@@ -30,6 +30,7 @@
 #include "kern/path-buffer.h"
 #include "kern/vm-object.h"
 #include "kern/klog.h"
+#include "kern/slow-report.h"
 #include <hal/hal.h>
 #include <kern/kcrt.h>
 
@@ -46,6 +47,13 @@
 
 /* How often kern_root_wait() looks at the root while it waits, in milliseconds. */
 #define ROOT_WAIT_POLL_MS 10U
+
+/*
+ * How long a mount's sync takes, in milliseconds, before it is named in the
+ * log.  A sync is normally quick; one this long is worth knowing about
+ * whether it went on to succeed or not.
+ */
+#define MOUNT_SLOW_SYNC_MS 10000ULL
 
 #define MOUNT_BIND_INTERNAL 0x00000001U
 /*
@@ -975,6 +983,11 @@ mount_sync_buffer(
 	int observed;
 	struct io_error_snapshot snapshot;
 	uint64_t target;
+	uint64_t started;
+	uint64_t pages_done;
+	uint64_t finished;
+	uint64_t pages_ms;
+	uint64_t file_system_ms;
 
 	/* Rejects a mount without a type. */
 	if (mountp == NULL || mountp->m_type == NULL)
@@ -983,11 +996,27 @@ mount_sync_buffer(
 	target = io_epoch_target(&mountp->m_write_epoch);
 
 	/* Drains authoritative VM data before publishing the filesystem barrier. */
+	started = clock_ticks();
 	error = 0;
 	if (vm_object_sync_mount_buffer != NULL)
 		error = vm_object_sync_mount_buffer(mountp, scratch, capacity);
+	pages_done = clock_ticks();
 	if (error == 0 && mountp->m_type->sync != NULL)
 		error = mountp->m_type->sync(mountp);
+	finished = clock_ticks();
+
+	/* Names a sync that took long, and which of its two parts it spent the time in. */
+	pages_ms = kern_ticks_to_ms(slow_report_ticks(started, pages_done));
+	file_system_ms = kern_ticks_to_ms(slow_report_ticks(pages_done, finished));
+	if (slow_report_reached(pages_ms + file_system_ms, MOUNT_SLOW_SYNC_MS)) {
+		kern_logf("mount: the sync of %s (%s) took %llu ms (pages %llu ms, file system %llu ms, error %d)\n",
+			  mountp->m_path,
+			  mountp->m_type->fs_name,
+			  (unsigned long long)(pages_ms + file_system_ms),
+			  (unsigned long long)pages_ms,
+			  (unsigned long long)file_system_ms,
+			  error);
+	}
 	if (error == 0)
 		io_epoch_complete(&mountp->m_write_epoch, target);
 	else {
