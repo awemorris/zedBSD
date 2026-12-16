@@ -24,7 +24,7 @@
 
 #include <stdint.h>
 
-#include <kern/tty.h>
+#include <drivers/kapi/tty.h>
 
 /*
  * The entries a FIFO holds.  4096 entries hold 8 IN transfers of 512

@@ -586,7 +586,8 @@ test_irgen_varargs(void)
 		{"#include <stdarg.h>\nint twice(int n, ...) { va_list ap, bp; int a, b; va_start(ap, n); va_copy(bp, ap); a = va_arg(ap, int); b = va_arg(bp, int); va_end(ap); va_end(bp); return a * 10 + b; } int main(void) { return twice(0, 4); }", 44, -1, NULL},
 		{"#include <stdarg.h>\nint first(va_list ap) { return va_arg(ap, int); } int f(int n, ...) { va_list ap; int r; va_start(ap, n); r = first(ap); va_end(ap); return r; } int main(void) { return f(1, 42); }", 42, -1, NULL},
 		{"#include <stdarg.h>\nlong lsum(int n, ...) { va_list ap; long t = 0; va_start(ap, n); t += va_arg(ap, long); t += va_arg(ap, long); va_end(ap); return t; } int main(void) { return (int)(lsum(2, 3000000000L, 5L) - 3000000000L); }", 5, -1, NULL},
-		{"int printf(const char *, ...);\nint main(void) { printf(\"%d %s\\n\", 3, \"ab\"); return 0; }", 0, -1, "3 ab\n"}
+		{"int printf(const char *, ...);\nint main(void) { printf(\"%d %s\\n\", 3, \"ab\"); return 0; }", 0, -1, "3 ab\n"},
+		{"int printf(const char *, ...);\nint main(void) { printf(\"%ld|%li|%5ld|%05ld|%.3ld|%lu|%lx\\n\", (long)-2, (long)-7, (long)-2, (long)-2, (long)-2, (unsigned long)4000000000UL, (unsigned long)0xfffffffeUL); return 0; }", 0, -1, "-2|-7|   -2|-0002|-002|4000000000|fffffffe\n"}
 	};
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));

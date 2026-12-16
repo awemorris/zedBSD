@@ -210,13 +210,16 @@ ghci_memory_free(
 		return 0;
 	}
 
-	/* The uncached view goes first. */
-	if (device->host_uncached && kern_pmem_unmap_uncached != NULL) {
+	/* The uncached view goes first, once: its address may be reused after the unmap. */
+	if (device->host_uncached && kern_pmem_unmap_uncached != NULL && allocation->view != NULL) {
 		error = kern_pmem_unmap_uncached(allocation->view, allocation->run.size);
 		if (error != 0) {
 			kern_logf("ghci: %s: host view not removed (%d); run kept\n", device->name, error);
 			return error;
 		}
+
+		/* A retry after a failed free must not unmap the reused address. */
+		allocation->view = NULL;
 	}
 
 	/* The RAM goes back. */

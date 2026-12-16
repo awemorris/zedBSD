@@ -35,6 +35,12 @@
 #define current_task ((struct amd64_task *)hal_task_get_current())
 
 /*
+ * The direction flag of the flags register.  A signal handler starts with it
+ * clear.
+ */
+#define AMD64_RFLAGS_DIRECTION		0x0000000000000400ULL
+
+/*
  * The byte a kernel stack is filled with before its task first runs.  The
  * lowest byte that no longer holds it marks how deep the stack has grown,
  * because nothing else writes to a task's own stack.
@@ -548,6 +554,13 @@ hal_task_signal_enter(
 	frame->rdi = (uint64_t)(uint32_t)signal;
 	frame->rsi = information;
 	frame->rdx = context;
+
+	/*
+	 * Starts the handler with the direction flag clear as the ABI
+	 * requires.  The saved frame keeps the interrupted flags, so the
+	 * signal return restores the direction flag the code had.
+	 */
+	frame->rflags &= ~AMD64_RFLAGS_DIRECTION;
 
 	/* Reports a completed signal entry. */
 	return 0;

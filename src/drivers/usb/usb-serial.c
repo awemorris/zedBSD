@@ -23,15 +23,15 @@
 #include <drivers/usb/usb-serial-fifo.h>
 #include <drivers/usb/usb.h>
 
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/tty.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/tty.h>
 #include <uapi/errno.h>
 
 /* The time a transfer that has ended or been cancelled is given to be retired, in milliseconds. */
@@ -532,14 +532,14 @@ drv_usb_serial_sleep(
 	ticks = kern_ms_to_ticks(milliseconds);
 	if (ticks == 0U)
 		ticks = 1U;
-	deadline = sched_ticks() + ticks;
+	deadline = clock_ticks() + ticks;
 
 	/* Sleeps again after a wakeup that came before the deadline. */
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 }
 
@@ -1003,7 +1003,7 @@ usb_serial_tty_drain(
 	/* The port the terminal was registered with, and the deadline of the whole drain. */
 	port = argument;
 	total_ticks = kern_ms_to_ticks(DRV_USB_SERIAL_DRAIN_MS);
-	deadline = sched_ticks() + total_ticks;
+	deadline = clock_ticks() + total_ticks;
 
 	/* Waits a millisecond at a time while a transfer is on the bus or holds bytes not yet sent. */
 	for (;;) {
@@ -1018,7 +1018,7 @@ usb_serial_tty_drain(
 			break;
 
 		/* The transfer did not end in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -1031,7 +1031,7 @@ usb_serial_tty_drain(
 		return 0;
 
 	/* The time that is left, in milliseconds, in the proportion of the ticks left to the ticks of the whole. */
-	now = sched_ticks();
+	now = clock_ticks();
 	remaining_ticks = 0U;
 	if (deadline > now)
 		remaining_ticks = deadline - now;
@@ -1927,7 +1927,7 @@ usb_serial_wait_submissions(
 		spin_unlock_irqrestore(&port->lock, irq);
 		if (submitting == 0U)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

@@ -35,6 +35,7 @@ fake_pci_reset(void)
 	suspended = 0;
 	pthread_cond_broadcast(&freeze_cond);
 	pthread_mutex_unlock(&freeze_mutex);
+	fake_pci_config_reset();
 }
 
 int
@@ -165,4 +166,197 @@ fake_pci_resume(
 		pthread_mutex_unlock(&freeze_mutex);
 	}
 	return error;
+}
+
+/*
+ * The configuration space.
+ */
+#define CONFIG_TRACE_MAX 256U
+
+static uint8_t config_space[FAKE_PCI_CONFIG_SIZE];
+static struct fake_pci_config_access config_trace[CONFIG_TRACE_MAX];
+static size_t config_trace_count;
+static unsigned config_fail_nth;
+static int config_fail_error;
+static pthread_mutex_t config_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void
+fake_pci_config_reset(void)
+{
+	pthread_mutex_lock(&config_mutex);
+	memset(config_space, 0, sizeof(config_space));
+	config_trace_count = 0;
+	config_fail_nth = 0;
+	config_fail_error = 0;
+	pthread_mutex_unlock(&config_mutex);
+}
+
+void
+fake_pci_config_set32(
+	unsigned offset,
+	uint32_t value)
+{
+	if (offset + 4U > FAKE_PCI_CONFIG_SIZE)
+		return;
+	memcpy(config_space + offset, &value, 4);
+}
+
+uint32_t
+fake_pci_config_get32(
+	unsigned offset)
+{
+	uint32_t value;
+
+	value = 0;
+	if (offset + 4U <= FAKE_PCI_CONFIG_SIZE)
+		memcpy(&value, config_space + offset, 4);
+	return value;
+}
+
+void
+fake_pci_config_fail_nth(
+	unsigned nth,
+	int error)
+{
+	pthread_mutex_lock(&config_mutex);
+	config_fail_nth = nth;
+	config_fail_error = error;
+	pthread_mutex_unlock(&config_mutex);
+}
+
+size_t
+fake_pci_config_count(void)
+{
+	return config_trace_count;
+}
+
+const struct fake_pci_config_access *
+fake_pci_config_at(
+	size_t index)
+{
+	return index < config_trace_count ? &config_trace[index] : NULL;
+}
+
+/*
+ * One configuration access: the common part of the six calls.
+ */
+static int
+config_access(
+	struct drv_pci_device *device,
+	unsigned write,
+	unsigned width,
+	unsigned offset,
+	uint32_t *value)
+{
+	struct fake_pci_config_access *entry;
+	int error;
+
+	if (device == NULL || value == NULL)
+		return EINVAL;
+	if (offset % width != 0 || offset + width > FAKE_PCI_CONFIG_SIZE) {
+		fake_fail(__FILE__, __LINE__, "bad configuration access: "
+			  "offset 0x%x width %u", offset, width);
+		return EINVAL;
+	}
+	pthread_mutex_lock(&config_mutex);
+	error = 0;
+	if (config_fail_nth != 0 && --config_fail_nth == 0)
+		error = config_fail_error;
+	if (error == 0) {
+		if (write)
+			memcpy(config_space + offset, value, width);
+		else {
+			*value = 0;
+			memcpy(value, config_space + offset, width);
+		}
+		if (config_trace_count < CONFIG_TRACE_MAX) {
+			entry = &config_trace[config_trace_count++];
+			entry->write = write;
+			entry->width = width;
+			entry->offset = offset;
+			entry->value = *value;
+		}
+	}
+	pthread_mutex_unlock(&config_mutex);
+	return error;
+}
+
+int
+drv_pci_device_config_read8(
+	struct drv_pci_device *d,
+	unsigned o,
+	uint8_t *v)
+{
+	uint32_t value;
+	int error;
+
+	if (v == NULL)
+		return EINVAL;
+	value = 0;
+	error = config_access(d, 0, 1, o, &value);
+	if (error == 0)
+		*v = (uint8_t)value;
+	return error;
+}
+
+int
+drv_pci_device_config_read16(
+	struct drv_pci_device *d,
+	unsigned o,
+	uint16_t *v)
+{
+	uint32_t value;
+	int error;
+
+	if (v == NULL)
+		return EINVAL;
+	value = 0;
+	error = config_access(d, 0, 2, o, &value);
+	if (error == 0)
+		*v = (uint16_t)value;
+	return error;
+}
+
+int
+drv_pci_device_config_read32(
+	struct drv_pci_device *d,
+	unsigned o,
+	uint32_t *v)
+{
+	if (v == NULL)
+		return EINVAL;
+	return config_access(d, 0, 4, o, v);
+}
+
+int
+drv_pci_device_config_write8(
+	struct drv_pci_device *d,
+	unsigned o,
+	uint8_t v)
+{
+	uint32_t value;
+
+	value = v;
+	return config_access(d, 1, 1, o, &value);
+}
+
+int
+drv_pci_device_config_write16(
+	struct drv_pci_device *d,
+	unsigned o,
+	uint16_t v)
+{
+	uint32_t value;
+
+	value = v;
+	return config_access(d, 1, 2, o, &value);
+}
+
+int
+drv_pci_device_config_write32(
+	struct drv_pci_device *d,
+	unsigned o,
+	uint32_t v)
+{
+	return config_access(d, 1, 4, o, &v);
 }

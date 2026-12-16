@@ -119,9 +119,9 @@ void kern_thread_wakeup(struct thread *thread);
 void kern_thread_wait_exit(struct thread *thread);
 
 /* Time and the scheduler; the fake clock counts one tick a millisecond. */
-void sched_yield(void);
-void sched_sleep(uint64_t timeout_tick);
-uint64_t sched_ticks(void);
+void kern_thread_yield(void);
+void kern_thread_sleep_until(uint64_t timeout_tick);
+uint64_t clock_ticks(void);
 uint64_t kern_ms_to_ticks(uint64_t milliseconds);
 
 /* An acquiring load of a word another thread stores. */

@@ -32,6 +32,8 @@ struct dma_allocation {
 	struct kern_pmem memory;
 	void *address;
 	size_t payload_size;
+	/* Set once the uncached view is gone, so a retried release does not unmap its reused address again. */
+	int view_removed;
 	struct dma_allocation *next;
 };
 
@@ -1127,7 +1129,8 @@ allocation_map(
 /*
  * Removes an allocation's uncached view and returns its memory.
  *
- * A refusal keeps both, so the owner can retry.
+ * A refusal keeps what remains, so the owner can retry; a view already
+ * removed is not removed again.
  */
 static int
 allocation_release(
@@ -1136,8 +1139,8 @@ allocation_release(
 {
 	int error;
 
-	/* Removes the uncached view of a device that does not snoop. */
-	if (!device->constraints.coherent) {
+	/* Removes the uncached view of a device that does not snoop, once. */
+	if (!device->constraints.coherent && !allocation->view_removed) {
 		/* The view exists only where the uncached calls do. */
 		if (kern_pmem_unmap_uncached == NULL)
 			return ENOTSUP;
@@ -1146,6 +1149,9 @@ allocation_release(
 		error = kern_pmem_unmap_uncached(allocation->address, allocation->memory.size);
 		if (error != 0)
 			return error;
+
+		/* The address may now belong to another view; a retry must not unmap it. */
+		allocation->view_removed = 1;
 	}
 
 	/* Returns the memory to the physical allocator. */
