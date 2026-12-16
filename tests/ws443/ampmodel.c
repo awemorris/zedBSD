@@ -57,6 +57,70 @@ find(
 }
 
 static int
+in_window(
+	const struct ampmodel *model,
+	uint32_t address)
+{
+	unsigned index;
+
+	for (index = 0; index < model->window_count; index++) {
+		if (address >= model->window[index].base &&
+		    address - model->window[index].base < model->window[index].size)
+			return 1;
+	}
+	return 0;
+}
+
+static struct ampmodel_word *
+mem_find(
+	struct ampmodel *model,
+	uint32_t address)
+{
+	unsigned index;
+
+	for (index = 0; index < model->mem_count; index++) {
+		if (model->mem[index].address == address)
+			return &model->mem[index];
+	}
+	return NULL;
+}
+
+void
+ampmodel_window_define(
+	struct ampmodel *model,
+	uint32_t base,
+	uint32_t size)
+{
+	if (model->window_count == AMPMODEL_WINDOWS_MAX) {
+		fake_fail(__FILE__, __LINE__, "too many windows");
+		return;
+	}
+	model->window[model->window_count].base = base;
+	model->window[model->window_count].size = size;
+	model->window_count++;
+}
+
+uint32_t
+ampmodel_mem_value(
+	const struct ampmodel *model,
+	uint32_t address,
+	int *written)
+{
+	unsigned index;
+
+	for (index = 0; index < model->mem_count; index++) {
+		if (model->mem[index].address == address) {
+			if (written != NULL)
+				*written = 1;
+			return model->mem[index].value;
+		}
+	}
+	if (written != NULL)
+		*written = 0;
+	return 0;
+}
+
+static int
 transfer_begin(
 	struct ampmodel *model,
 	uint32_t address,
@@ -67,7 +131,7 @@ transfer_begin(
 		return EBUSY;
 	}
 	*entry = find(model, address);
-	if (*entry == NULL) {
+	if (*entry == NULL && !in_window(model, address)) {
 		fake_fail(__FILE__, __LINE__, "register 0x%x is not in the "
 			  "amp", (unsigned)address);
 		return EIO;
@@ -83,12 +147,18 @@ ampmodel_read(
 	uint32_t *value)
 {
 	struct ampmodel_register *entry;
+	struct ampmodel_word *word;
 	int error;
 
 	error = transfer_begin(model, address, &entry);
 	if (error != 0)
 		return error;
-	*value = entry->value;
+	if (entry != NULL) {
+		*value = entry->value;
+		return 0;
+	}
+	word = mem_find(model, address);
+	*value = word != NULL ? word->value : 0U;
 	return 0;
 }
 
@@ -99,12 +169,26 @@ ampmodel_write(
 	uint32_t value)
 {
 	struct ampmodel_register *entry;
+	struct ampmodel_word *word;
 	int error;
 
 	error = transfer_begin(model, address, &entry);
 	if (error != 0)
 		return error;
-	entry->value = value;
+	if (entry != NULL) {
+		entry->value = value;
+		return 0;
+	}
+	word = mem_find(model, address);
+	if (word == NULL) {
+		if (model->mem_count == AMPMODEL_MEM_MAX) {
+			fake_fail(__FILE__, __LINE__, "too many memory words");
+			return ENOSPC;
+		}
+		word = &model->mem[model->mem_count++];
+		word->address = address;
+	}
+	word->value = value;
 	return 0;
 }
 
@@ -203,6 +287,28 @@ enum {
 #define AMP_B2_PM_CUR_STATE	0x02804678U
 #define AMP_CMD_SYSTEM_RESET	0x02000007U
 #define AMP_CMD_PING		0x0A000000U
+#define AMP_CMD_PREVENT		0x02000003U
+#define AMP_CMD_SHUTDOWN	0x02000005U
+#define AMP_CMD_PLAY		0x0B000001U
+#define AMP_CMD_PAUSE		0x0B000002U
+#define AMP_CMD_REINIT		0x0B000003U
+#define AMP_EINT_1		0x0000E010U
+#define AMP_EINT_4		0x0000E01CU
+#define AMP_EINT_8		0x0000E02CU
+#define AMP_MASK_1		0x0000E090U
+#define AMP_MASK_8		0x0000E0ACU
+#define AMP_MASK_18		0x0000E0D4U
+#define AMP_MASK_20		0x0000E0DCU
+#define AMP_DP3_1		0x00004C70U
+#define AMP_MUTE		0x03400024U
+#define AMP_VOLUME		0x0340002CU
+#define AMP_POSTURE		0x03400094U
+#define AMP_PS			0x03400150U
+#define AMP_ASP_ENABLES1	0x00004800U
+#define AMP_OTP_FIRST		0x000300D4U
+#define AMP_PM_WINDOW		0x03800000U
+#define AMP_PM_WINDOW_SIZE	0x00020000U
+#define AMP_WINDOW_SIZE		0x00020000U
 
 static int
 reg_index(
@@ -250,9 +356,17 @@ chip_progress(
 {
 	struct ampspi_chip *chip;
 	uint64_t now;
+	unsigned item;
 
 	chip = &spi->chip[index];
 	now = fake_clock_us();
+	for (item = 0; item < AMPSPI_EVENTS_MAX; item++) {
+		if (chip->event[item].active && now >= chip->event[item].at_us) {
+			ampmodel_set(&spi->amp[index], chip->event[item].address,
+				     chip->event[item].value);
+			chip->event[item].active = 0;
+		}
+	}
 	if (chip->first_boot_pending && now >= chip->first_boot_at_us) {
 		ampmodel_set(&spi->amp[index], chip->halo_reg, chip->config.halo_before);
 		chip->first_boot_pending = 0;
@@ -267,6 +381,80 @@ chip_progress(
 		if (now >= chip->mbox_at_us)
 			chip->boot_pending = 0;
 	}
+}
+
+/*
+ * Makes a register change now, or at a time: the firmware taking a command,
+ * the power state moving.
+ */
+static void
+chip_event(
+	struct ampspi *spi,
+	unsigned index,
+	unsigned delay_us,
+	uint32_t address,
+	uint32_t value)
+{
+	struct ampspi_chip *chip;
+	unsigned item;
+
+	chip = &spi->chip[index];
+	if (delay_us == 0U) {
+		ampmodel_set(&spi->amp[index], address, value);
+		return;
+	}
+	for (item = 0; item < AMPSPI_EVENTS_MAX; item++) {
+		if (!chip->event[item].active) {
+			chip->event[item].active = 1;
+			chip->event[item].at_us = fake_clock_us() + delay_us;
+			chip->event[item].address = address;
+			chip->event[item].value = value;
+			return;
+		}
+	}
+	fake_fail(__FILE__, __LINE__, "too many pending events");
+}
+
+/*
+ * The firmware's answer to a command written to the first mailbox word.
+ */
+static void
+chip_command(
+	struct ampspi *spi,
+	unsigned index,
+	uint32_t command)
+{
+	struct ampspi_chip *chip;
+
+	chip = &spi->chip[index];
+	switch (command) {
+	case AMP_CMD_PREVENT:
+		break;
+	case AMP_CMD_REINIT:
+		chip->reinits++;
+		break;
+	case AMP_CMD_SHUTDOWN:
+		chip->down = 1;
+		if (!chip->config.shutdown_stuck)
+			chip_event(spi, index, chip->config.cmd_delay_us, chip->pm_reg, 1);
+		break;
+	case AMP_CMD_PLAY:
+		chip->plays++;
+		if (!chip->config.ps_stuck)
+			chip_event(spi, index, chip->config.ps_delay_us, AMP_PS, 0);
+		break;
+	case AMP_CMD_PAUSE:
+		chip->pauses++;
+		if (!chip->config.ps_stuck)
+			chip_event(spi, index, chip->config.ps_delay_us, AMP_PS, 3);
+		break;
+	default:
+		fake_fail(__FILE__, __LINE__, "amp %u: unknown mailbox command 0x%x",
+			  index, (unsigned)command);
+		return;
+	}
+	if (!chip->config.mbox_stuck)
+		chip_event(spi, index, chip->config.cmd_delay_us, AMP_MBOX_1, 0);
 }
 
 /*
@@ -332,12 +520,21 @@ chip_access_inner(
 	if (address == AMP_MBOX_1 && *value == AMP_CMD_SYSTEM_RESET) {
 		error = ampmodel_write(&spi->amp[index], address, *value);
 		ampmodel_soft_reset(&spi->amp[index], RESET_US);
+		if (chip->patched && chip->config.patched_protection_set)
+			ampmodel_set(&spi->amp[index], AMP_PROTECTION_STATUS,
+				     chip->config.patched_protection);
+		memset(chip->event, 0, sizeof(chip->event));
+		chip->down = 0;
 		spi->quiet_until_us = now + RESET_US;
 		chip->reset_started = 1;
 		chip->boot_pending = 0;
 		return error;
 	}
 	error = ampmodel_write(&spi->amp[index], address, *value);
+	if (error == 0 && address >= AMP_PM_WINDOW && address - AMP_PM_WINDOW < AMP_PM_WINDOW_SIZE)
+		chip->patched = 1;
+	if (error == 0 && address == AMP_MBOX_1 && *value != AMP_CMD_SYSTEM_RESET)
+		chip_command(spi, index, *value);
 	if (address == AMP_MBOX_1_RAW && *value == AMP_CMD_PING && chip->reset_started) {
 		spi->quiet_until_us = now + RESET_US;
 		chip->boot_pending = 1;
@@ -388,8 +585,8 @@ frame_record(
 		frame->complete = complete;
 		frame->tx_len = spi->frame_len;
 		frame->rx_len = spi->frame_rx_len;
-		memcpy(frame->tx, spi->frame, spi->frame_len < AMPSPI_FRAME_BYTES ?
-		       spi->frame_len : AMPSPI_FRAME_BYTES);
+		memcpy(frame->tx, spi->frame, spi->frame_len < AMPSPI_RECORD_BYTES ?
+		       spi->frame_len : AMPSPI_RECORD_BYTES);
 		frame->tx_sum = spi->frame_sum;
 		frame->time_us = fake_clock_us();
 	}
@@ -830,6 +1027,7 @@ ampspi_amp_setup(
 	struct ampspi_chip *chip;
 	uint32_t halo;
 	uint32_t pm;
+	unsigned word;
 
 	if (index >= 2U) {
 		fake_fail(__FILE__, __LINE__, "amp %u", index);
@@ -849,6 +1047,7 @@ ampspi_amp_setup(
 		pm = AMP_B2_PM_CUR_STATE;
 	}
 	chip->halo_reg = halo;
+	chip->pm_reg = pm;
 
 	ampmodel_define(amp, AMP_DEVID, config->devid);
 	ampmodel_define(amp, AMP_REVID, config->revid);
@@ -862,6 +1061,44 @@ ampspi_amp_setup(
 	ampmodel_define(amp, AMP_PROTECTION_STATUS, config->protection_after);
 	ampmodel_define(amp, halo, 0);
 	ampmodel_define(amp, pm, 0);
+
+	/* The registers the driver sets up, at values a reset leaves and the driver must change. */
+	ampmodel_define(amp, AMP_EINT_1, 0);
+	ampmodel_define(amp, AMP_EINT_4, 0);
+	ampmodel_define(amp, AMP_EINT_8, 0);
+	ampmodel_define(amp, AMP_MASK_1, 0xFFFFFFFFU);
+	ampmodel_define(amp, AMP_MASK_8, 0xFFFFFFFFU);
+	ampmodel_define(amp, AMP_MASK_18, 0xFFFFFFFFU);
+	ampmodel_define(amp, AMP_MASK_20, 0xFFFFFFFFU);
+	for (word = 0; word < 4U; word++)
+		ampmodel_define(amp, AMP_DP3_1 + 4U * word, 0);
+	ampmodel_define(amp, AMP_MUTE, 1);
+	ampmodel_define(amp, AMP_VOLUME, 0x0000FC00U);
+	ampmodel_define(amp, AMP_POSTURE, 7);
+	ampmodel_define(amp, AMP_PS, 3);
+	ampmodel_define(amp, AMP_ASP_ENABLES1, 0);
+	ampmodel_define(amp, 0x00004804U, 0x00000028U);
+	ampmodel_define(amp, 0x00004808U, 0x18180200U);
+	ampmodel_define(amp, 0x0000480CU, 0x00000002U);
+	ampmodel_define(amp, 0x00004810U, 0x03020100U);
+	ampmodel_define(amp, 0x00004820U, 0x00020100U);
+	ampmodel_define(amp, 0x00004830U, 0x00000018U);
+	ampmodel_define(amp, 0x00004840U, 0x00000018U);
+	for (word = 0; word < 4U; word++)
+		ampmodel_define(amp, 0x00004C20U + 4U * word, 0x00000008U);
+	for (word = 0; word < 3U; word++)
+		ampmodel_define(amp, AMP_OTP_FIRST + 4U * word,
+				((uint32_t)config->otp[4U * word] << 24) |
+				((uint32_t)config->otp[4U * word + 1U] << 16) |
+				((uint32_t)config->otp[4U * word + 2U] << 8) |
+				(uint32_t)config->otp[4U * word + 3U]);
+
+	/* The memories a download writes. */
+	ampmodel_window_define(amp, 0x02000000U, AMP_WINDOW_SIZE);
+	ampmodel_window_define(amp, 0x02800000U, AMP_WINDOW_SIZE);
+	ampmodel_window_define(amp, 0x02C00000U, AMP_WINDOW_SIZE);
+	ampmodel_window_define(amp, 0x03400000U, AMP_WINDOW_SIZE);
+	ampmodel_window_define(amp, AMP_PM_WINDOW, AMP_PM_WINDOW_SIZE);
 
 	ampmodel_set(amp, AMP_FW_VER, config->fw_ver_before);
 	ampmodel_set(amp, AMP_PROTECTION_STATUS, config->protection_before);

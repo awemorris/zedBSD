@@ -105,4 +105,132 @@
 #define CS35L56_BOOT_POLL_US		1000U
 #define CS35L56_BOOT_TIMEOUT_US		250000U
 
+/*
+ * Value(s) referenced: Linux 7.1 include/sound/cs35l56.h (the ASP1, SWIRE_DP3,
+ * IRQ1_MASK, IRQ1_EINT, OTP_MEM, MAIN_RENDER and TRANSDUCER_ACTUAL_PS
+ * registers, the mailbox commands, CS35L56_HALO_STATE_SHUTDOWN, the PS0 and
+ * PS3 states, the mailbox, PS0 and PS3 poll times and
+ * CS35L56_MAIN_RENDER_USER_VOLUME_*), Linux 7.1
+ * sound/soc/codecs/cs35l56-shared.c (cs35l56_patch, cs35l56_patch_fw,
+ * cs35l56_asp_patch, cs35l56_dsp1_regions, cs35l56_read_silicon_uid) and
+ * Linux 7.1 drivers/firmware/cirrus/cs_dsp.c (the Halo memory regions).
+ */
+
+/* The mixer inputs that route the serial port and the monitors. */
+#define CS35L56_REG_SWIRE_DP3_CH1_INPUT	0x00004C70U
+#define CS35L56_REG_SWIRE_DP3_CH2_INPUT	0x00004C74U
+#define CS35L56_REG_SWIRE_DP3_CH3_INPUT	0x00004C78U
+#define CS35L56_REG_SWIRE_DP3_CH4_INPUT	0x00004C7CU
+#define CS35L56_SWIRE_DP3_CH1_DEFAULT	0x00000018U
+#define CS35L56_SWIRE_DP3_CH2_DEFAULT	0x00000019U
+#define CS35L56_SWIRE_DP3_CH3_DEFAULT	0x00000029U
+#define CS35L56_SWIRE_DP3_CH4_DEFAULT	0x00000028U
+
+/* The interrupt registers: the status latches and the masks. */
+#define CS35L56_REG_IRQ1_EINT_1		0x0000E010U
+#define CS35L56_REG_IRQ1_EINT_4		0x0000E01CU
+#define CS35L56_REG_IRQ1_EINT_8		0x0000E02CU
+#define CS35L56_REG_IRQ1_MASK_1		0x0000E090U
+#define CS35L56_REG_IRQ1_MASK_8		0x0000E0ACU
+#define CS35L56_REG_IRQ1_MASK_18	0x0000E0D4U
+#define CS35L56_REG_IRQ1_MASK_20	0x0000E0DCU
+#define CS35L56_IRQ1_MASK_18_VALUE	0x1F7DF0FFU
+#define CS35L56_IRQ1_MASK_ALL		0xFFFFFFFFU
+
+/* The amplifier short and over-temperature latches, and the boot-done latch. */
+#define CS35L56_AMP_SHORT_ERR		0x80000000U
+#define CS35L56_TEMP_ERR		0x80000000U
+#define CS35L56_OTP_BOOT_DONE		0x00000002U
+
+/* The protection events that a check reports. */
+#define CS35L56_EVENT_AMP_SHORT		0x00000001U
+#define CS35L56_EVENT_OVERTEMP		0x00000002U
+
+/* The unique silicon identifier: three words of one-time-programmable memory. */
+#define CS35L56_REG_OTP_MEM_53		0x000300D4U
+#define CS35L56_OTP_BYTES		12U
+
+/* The levels the firmware's rendering stage keeps across a reset. */
+#define CS35L56_REG_MAIN_RENDER_USER_MUTE	0x03400024U
+#define CS35L56_REG_MAIN_RENDER_USER_VOLUME	0x0340002CU
+#define CS35L56_REG_MAIN_POSTURE_NUMBER		0x03400094U
+
+/* The volume is a signed 10-bit number of quarter decibels in bits 15:6. */
+#define CS35L56_VOLUME_MASK		0x0000FFC0U
+#define CS35L56_VOLUME_SHIFT		6U
+#define CS35L56_VOLUME_FIELD_MASK	0x000003FFU
+#define CS35L56_VOLUME_MIN_QUARTER_DB	(-400)
+#define CS35L56_VOLUME_MAX_QUARTER_DB	0
+
+/* The firmware's power state of the transducer: 0 plays, 3 and up is idle. */
+#define CS35L56_REG_TRANSDUCER_ACTUAL_PS	0x03400150U
+#define CS35L56_PS0			0U
+#define CS35L56_PS3			3U
+
+/* The serial port. */
+#define CS35L56_REG_ASP1_ENABLES1	0x00004800U
+#define CS35L56_REG_ASP1_CONTROL1	0x00004804U
+#define CS35L56_REG_ASP1_CONTROL2	0x00004808U
+#define CS35L56_REG_ASP1_CONTROL3	0x0000480CU
+#define CS35L56_REG_ASP1_FRAME_CONTROL1	0x00004810U
+#define CS35L56_REG_ASP1_FRAME_CONTROL5	0x00004820U
+#define CS35L56_REG_ASP1_DATA_CONTROL1	0x00004830U
+#define CS35L56_REG_ASP1_DATA_CONTROL5	0x00004840U
+#define CS35L56_REG_ASP1TX1_INPUT	0x00004C20U
+#define CS35L56_REG_ASP1TX2_INPUT	0x00004C24U
+#define CS35L56_REG_ASP1TX3_INPUT	0x00004C28U
+#define CS35L56_REG_ASP1TX4_INPUT	0x00004C2CU
+
+/* The receive channels 1 and 2 of the serial port. */
+#define CS35L56_ASP1_RX_ENABLES		0x00030000U
+
+/* The low two bits of ASP1_CONTROL3 keep the data output high impedance when idle. */
+#define CS35L56_ASP1_DOUT_HIZ_MASK	0x00000003U
+
+/*
+ * The serial port of this wiring: four 16-bit slots at a 3.072 MHz bit clock
+ * in the I2S format with both clocks inverted, the two receive channels in
+ * slots 0 and 1, and a 16-bit receive word.
+ */
+#define CS35L56_ASP1_CONTROL1_VALUE	0x00000021U
+#define CS35L56_ASP1_CONTROL2_VALUE	0x10100244U
+#define CS35L56_ASP1_CONTROL3_VALUE	0x00000003U
+#define CS35L56_ASP1_FRAME_CONTROL1_VALUE	0x3F3F0100U
+#define CS35L56_ASP1_FRAME_CONTROL5_VALUE	0x003F0100U
+#define CS35L56_ASP1_DATA_CONTROL1_VALUE	0x00000018U
+#define CS35L56_ASP1_DATA_CONTROL5_VALUE	0x00000010U
+
+/* The mailbox commands. */
+#define CS35L56_MBOX_CMD_AUDIO_PLAY		0x0B000001U
+#define CS35L56_MBOX_CMD_AUDIO_PAUSE		0x0B000002U
+#define CS35L56_MBOX_CMD_AUDIO_REINIT		0x0B000003U
+#define CS35L56_MBOX_CMD_PREVENT_AUTO_HIBERNATE	0x02000003U
+#define CS35L56_MBOX_CMD_SHUTDOWN		0x02000005U
+
+/* The firmware's power state word after a shutdown. */
+#define CS35L56_HALO_STATE_SHUTDOWN	1U
+
+/*
+ * The poll times of the firmware's answers, in microseconds: the mailbox
+ * returning to 0, the transducer reaching PS0 and reaching PS3, and the
+ * shutdown state.
+ */
+#define CS35L56_MBOX_POLL_US		250U
+#define CS35L56_MBOX_TIMEOUT_US		5000U
+#define CS35L56_PS0_POLL_US		500U
+#define CS35L56_PS0_TIMEOUT_US		50000U
+#define CS35L56_PS3_POLL_US		500U
+#define CS35L56_PS3_TIMEOUT_US		300000U
+#define CS35L56_STATE_POLL_US		1000U
+#define CS35L56_STATE_TIMEOUT_US	250000U
+
+/*
+ * The most bytes of one write to the amplifier's memory, so a stop request is
+ * seen between transfers.
+ */
+#define CS35L56_TRANSFER_BYTES		1024U
+
+/* The base addresses of the firmware's memory spaces, for the reference of the parsers. */
+#define CS35L56_ALG_LIST_ADDRESS	0x02800000U
+
 #endif

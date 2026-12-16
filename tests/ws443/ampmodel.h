@@ -23,6 +23,14 @@
 
 #define AMPMODEL_REGISTERS_MAX	128U
 
+/*
+ * The amplifier's memory windows: ranges of addresses whose words read as
+ * written (0 before the first write), standing for the program and data
+ * memories the firmware downloads write.  MEM_MAX words can be written in all.
+ */
+#define AMPMODEL_WINDOWS_MAX	8U
+#define AMPMODEL_MEM_MAX	4096U
+
 struct ampmodel_register {
 	uint32_t address;
 	uint32_t value;
@@ -30,9 +38,23 @@ struct ampmodel_register {
 	int present;
 };
 
+struct ampmodel_window {
+	uint32_t base;
+	uint32_t size;
+};
+
+struct ampmodel_word {
+	uint32_t address;
+	uint32_t value;
+};
+
 struct ampmodel {
 	struct ampmodel_register reg[AMPMODEL_REGISTERS_MAX];
 	unsigned reg_count;
+	struct ampmodel_window window[AMPMODEL_WINDOWS_MAX];
+	unsigned window_count;
+	struct ampmodel_word mem[AMPMODEL_MEM_MAX];
+	unsigned mem_count;
 	uint64_t reset_until_us;
 	unsigned transfers;
 };
@@ -49,6 +71,26 @@ ampmodel_define(
 	struct ampmodel *model,
 	uint32_t address,
 	uint32_t reset_value);
+
+/*
+ * Declares a memory window of size bytes at base.  A word of a window that no
+ * register covers reads the value last written, 0 if none.
+ */
+void
+ampmodel_window_define(
+	struct ampmodel *model,
+	uint32_t base,
+	uint32_t size);
+
+/*
+ * The value last written to a word of a window, 0 if none, and whether the
+ * word was written at all.
+ */
+uint32_t
+ampmodel_mem_value(
+	const struct ampmodel *model,
+	uint32_t address,
+	int *written);
 
 /*
  * Reads and writes a register.  An address that is not defined, and a
@@ -108,10 +150,11 @@ ampmodel_set(
  * a frame is only recorded, and a read returns the bytes seed, seed + 1, ...
  * The transfers of either amplifier during a reset are a failure.
  */
-#define AMPSPI_FRAME_BYTES	256U
+#define AMPSPI_FRAME_BYTES	2048U
+#define AMPSPI_RECORD_BYTES	64U
 #define AMPSPI_FRAMES_MAX	512U
 #define AMPSPI_WRITES_MAX	2048U
-#define AMPSPI_ACCESSES_MAX	1024U
+#define AMPSPI_ACCESSES_MAX	16384U
 
 struct sdwmodel;
 struct mutex;
@@ -122,7 +165,7 @@ struct ampspi_frame {
 	unsigned complete;
 	size_t tx_len;
 	size_t rx_len;
-	uint8_t tx[AMPSPI_FRAME_BYTES];
+	uint8_t tx[AMPSPI_RECORD_BYTES];
 	unsigned tx_sum;
 	uint64_t time_us;
 };
@@ -160,10 +203,47 @@ struct ampspi_amp_config {
 	unsigned halo_delay_us;
 	uint32_t mbox_answer;
 	int asleep;
+
+	/*
+	 * The firmware's behaviour after boot, 0 for the simple form.
+	 * cmd_delay_us: how long a mailbox command stays in MBOX_1 before the
+	 * firmware takes it.  ps_delay_us: how long the power state takes to
+	 * change after a play or a pause.  mbox_stuck: the firmware never takes
+	 * a command.  ps_stuck: the power state never changes.  shutdown_stuck:
+	 * the shutdown state never comes.  patched_protection and
+	 * patched_protection_set: the protection status after a reset that
+	 * followed a write into the program memory.
+	 */
+	unsigned cmd_delay_us;
+	unsigned ps_delay_us;
+	int mbox_stuck;
+	int ps_stuck;
+	int shutdown_stuck;
+	uint32_t patched_protection;
+	int patched_protection_set;
+
+	/* The 12 bytes of the one-time-programmable unique identifier, in the order they are read. */
+	uint8_t otp[12];
+};
+
+#define AMPSPI_EVENTS_MAX	8U
+
+/* A register change that happens at a time: a command taken, a state reached. */
+struct ampspi_event {
+	int active;
+	uint64_t at_us;
+	uint32_t address;
+	uint32_t value;
 };
 
 struct ampspi_chip {
 	struct ampspi_amp_config config;
+	struct ampspi_event event[AMPSPI_EVENTS_MAX];
+	unsigned patched;
+	unsigned down;
+	unsigned reinits;
+	unsigned plays;
+	unsigned pauses;
 	unsigned configured;
 	unsigned awake;
 	unsigned wake_seen;
@@ -174,6 +254,7 @@ struct ampspi_chip {
 	uint64_t mbox_at_us;
 	uint64_t halo_at_us;
 	uint32_t halo_reg;
+	uint32_t pm_reg;
 	unsigned first_boot_pending;
 	uint64_t first_boot_at_us;
 };
