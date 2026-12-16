@@ -328,7 +328,7 @@ walk_type(
 	/* The chain of derived types is short; the walk stops at the limit. */
 	while (type != NULL && depth < REFS_TREE_DEPTH_MAX) {
 		if (type->kind == FE_TY_ARRAY) {
-			if (type->is_vla != 0 && type->vla_length != NULL && (type->vla_typedef == NULL || type->vla_typedef == owner))
+			if (type->is_vla != 0 && type->vla_length != NULL && (type->vla_owner == NULL || type->vla_owner == owner))
 				walk_expr(walk, type->vla_length, depth + 1);
 
 			type = type->base;

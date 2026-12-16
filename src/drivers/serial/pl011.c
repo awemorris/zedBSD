@@ -49,6 +49,7 @@
 
 #include <drivers/generic/fdt.h>
 #include <drivers/serial/uart-line.h>
+#include "uart-output-lock.h"
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/device-io.h>
 #include <drivers/kapi/irq.h>
@@ -94,12 +95,15 @@
 
 /*
  * How many times a sender reads the flags for room in the transmitter
- * before it drops the byte, and how many times it tries for the line
- * before it sends without it (a holder that stopped on a fatal error never
- * lets go).
+ * before it drops the byte.
  */
 #define PL011_TRANSMIT_WAIT_LIMIT	100000U
-#define PL011_LOCK_SPIN_LIMIT		1000000U
+
+/*
+ * Whether a wait for the line ran out after a panic began; after that the
+ * line is not waited for again.
+ */
+static unsigned pl011_fatal_lockless;
 
 /* Marks a parameter the interrupt handler's signature carries but the driver does not need. */
 #define UNUSED_PARAMETER(parameter)	((void)(parameter))
@@ -336,8 +340,6 @@ drv_pl011_putc_polled(
 	uint8_t byte)
 {
 	bool interrupts_enabled;
-	unsigned previous;
-	unsigned spins;
 	unsigned waited;
 	uint32_t flags;
 	bool owned;
@@ -353,17 +355,10 @@ drv_pl011_putc_polled(
 	 * Takes the line from the other processors.  A holder that never lets
 	 * go (one stopped on a fatal error, or this processor interrupted by
 	 * a fatal stop inside the send) is waited for a bounded time only,
-	 * and the byte then goes out without the line.
+	 * and the byte then goes out without the line.  Once that wait has run
+	 * out after a panic began, later bytes do not wait again.
 	 */
-	owned = false;
-	for (spins = 0; spins < PL011_LOCK_SPIN_LIMIT; spins++) {
-		/* Stops once this processor holds the line. */
-		previous = __atomic_exchange_n(&port->output_lock, 1U, __ATOMIC_ACQUIRE);
-		if (previous == 0U) {
-			owned = true;
-			break;
-		}
-	}
+	owned = uart_output_lock_take(&port->output_lock, &pl011_fatal_lockless);
 
 	/* Waits a bounded time for room in the transmitter. */
 	for (waited = 0; waited < PL011_TRANSMIT_WAIT_LIMIT; waited++) {
@@ -378,8 +373,7 @@ drv_pl011_putc_polled(
 		write_register(port, PL011_DATA, byte);
 
 	/* Lets the other processors send. */
-	if (owned)
-		__atomic_store_n(&port->output_lock, 0U, __ATOMIC_RELEASE);
+	uart_output_lock_give(&port->output_lock, owned);
 
 	/* Restores interrupts only when they were on. */
 	if (interrupts_enabled)
@@ -650,7 +644,8 @@ read_clock_frequency(
  * Takes the line from the other processors with interrupts off, for a
  * bounded time.  A holder that never lets go (one stopped on a fatal
  * error, or this processor interrupted by a fatal stop inside its
- * section) is waited for that long only.
+ * section) is waited for that long only; after a panic began, once that
+ * wait has run out it is not repeated.
  *
  * Returns whether this processor holds the line now; the caller passes
  * that and what is put in interrupts_enabled to unlock_output().
@@ -660,23 +655,13 @@ lock_output(
 	struct drv_pl011 *port,
 	bool *interrupts_enabled)
 {
-	unsigned previous;
-	unsigned spins;
 	bool owned;
 
 	/* Keeps an interrupt from coming into the section. */
 	*interrupts_enabled = kern_irq_disable();
 
 	/* Waits a bounded time for the line. */
-	owned = false;
-	for (spins = 0; spins < PL011_LOCK_SPIN_LIMIT; spins++) {
-		/* Stops once this processor holds the line. */
-		previous = __atomic_exchange_n(&port->output_lock, 1U, __ATOMIC_ACQUIRE);
-		if (previous == 0U) {
-			owned = true;
-			break;
-		}
-	}
+	owned = uart_output_lock_take(&port->output_lock, &pl011_fatal_lockless);
 
 	/* Succeeded: whether the line is held. */
 	return owned;
@@ -690,8 +675,7 @@ unlock_output(
 	bool interrupts_enabled)
 {
 	/* Lets the other processors at the line. */
-	if (owned)
-		__atomic_store_n(&port->output_lock, 0U, __ATOMIC_RELEASE);
+	uart_output_lock_give(&port->output_lock, owned);
 
 	/* Restores interrupts only when they were on. */
 	if (interrupts_enabled)

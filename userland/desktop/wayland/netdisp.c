@@ -13,6 +13,7 @@
 #include "netdisp.h"
 #include "compose.h"
 #include "kwl.h"
+#include "netdisp-send.h"
 #include "rdp-headless.h"
 #include "apps/mikuterm-common/netdisp-proto.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -221,41 +222,6 @@ frame_hash(
 	return h;
 }
 
-static int
-write_all_fd(
-	struct kwl_rdp_ext *ext,
-	const uint8_t *buf,
-	size_t len)
-{
-	size_t off = 0U;
-
-	while (off < len) {
-		ssize_t n = write(ext->fd, buf + off, len - off);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			if (errno == EAGAIN || errno == EWOULDBLOCK) {
-				struct pollfd pfd;
-				int prc;
-				if (__atomic_load_n(&ext->stop, __ATOMIC_ACQUIRE))
-					return -1;
-				pfd.fd = ext->fd;
-				pfd.events = POLLOUT;
-				pfd.revents = 0;
-				prc = poll(&pfd, 1, 200);
-				if (prc < 0 && errno != EINTR)
-					return -1;
-				if (prc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
-					return -1;
-				continue;
-			}
-			return -1;
-		}
-		off += (size_t)n;
-	}
-	return 0;
-}
-
 static void *
 netdisp_encode_thread(
 	void *arg)
@@ -279,6 +245,7 @@ netdisp_encode_thread(
 		uint32_t send_flags;
 		uint32_t out_flags;
 		int rc;
+		int err;
 
 		pthread_mutex_lock(&ext->mu);
 		while (!ext->frame_ready && !ext->stop)
@@ -325,8 +292,20 @@ netdisp_encode_thread(
 		out_flags = ((pkt.flags & MEDIA_ENCODED_KEY) != 0U) ? KWL_RDP_FRAME_KEY : 0U;
 		kwl_rdp_pack_frame_hdr(hdr, out_flags,
 				       kwl_log_us(), (uint32_t)pkt.size);
-		if (write_all_fd(ext, hdr, sizeof(hdr)) != 0 ||
-		    write_all_fd(ext, (const uint8_t *)pkt.data, pkt.size) != 0) {
+		err = kwl_netdisp_send_all(ext->fd, &ext->stop, hdr, sizeof(hdr));
+		if (err == 0)
+			err = kwl_netdisp_send_all(ext->fd, &ext->stop, pkt.data, pkt.size);
+		if (err != 0) {
+			/*
+			 * A stop is the normal end.  Any other failure leaves the
+			 * peer waiting for the rest of a frame, so shut the socket
+			 * down: the peer sees EOF and the compositor's own read of
+			 * the fd sees it too and detaches the head.
+			 */
+			if (!__atomic_load_n(&ext->stop, __ATOMIC_ACQUIRE)) {
+				printf("KWL NETDISP send failed errno=%d\n", err);
+				(void)shutdown(ext->fd, SHUT_RDWR);
+			}
 			break;
 		}
 	}
@@ -971,9 +950,13 @@ rdp_ext_destroy(
 		return;
 	if (ext->thread_running) {
 		pthread_mutex_lock(&ext->mu);
-		ext->stop = 1;
+		__atomic_store_n(&ext->stop, 1, __ATOMIC_RELEASE);
 		pthread_cond_signal(&ext->cond);
 		pthread_mutex_unlock(&ext->mu);
+
+		/* Wake a send that waits on a full socket, so the join is quick. */
+		if (ext->fd >= 0)
+			(void)shutdown(ext->fd, SHUT_RDWR);
 		(void)pthread_join(ext->thread, NULL);
 		ext->thread_running = 0;
 	}

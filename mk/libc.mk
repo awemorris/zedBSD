@@ -61,6 +61,7 @@ LIBC_SOURCES := \
 	src/libc/openbsd-vis.c \
 	src/libc/openbsd-base64.c \
 	src/libc/readpassphrase.c \
+	src/libc/getpass.c \
 	src/libc/openbsd-opts.c \
 	src/libc/openbsd-glob.c \
 	src/libc/openbsd-digest.c \

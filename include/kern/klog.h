@@ -97,6 +97,32 @@ kern_log_record_fatal(
 	const char *text);
 
 /*
+ * Draws the last lines of the ring again on the way to a stop, for a
+ * console that was quiet until the stop showed it: what the HAL printed
+ * meanwhile reached the ring and the debug console only.
+ *
+ * put: draws one character; NULL draws nothing.  lines: at most this many
+ * lines, counted back from the end of the ring (a last line without its
+ * newline counts as one); 0 draws nothing.  bytes: at most this many bytes
+ * are drawn; when the lines are longer, the oldest of them are cut and the
+ * first one drawn may start in its middle.
+ *
+ * The ring's lock is taken as kern_log_record_fatal() takes it: not when
+ * this CPU holds it already, and only for a bounded time when another CPU
+ * holds it; past the bound the ring is read without the lock.  With the
+ * lock, the HAL's complete lines that wait for the ring are moved into it
+ * first; without it, they are drawn after the ring's lines from where they
+ * wait, and left there.  Called with interrupts disabled; allocates
+ * nothing, records nothing and removes nothing from the ring.  Returns the
+ * number of bytes drawn.
+ */
+size_t
+kern_log_replay_fatal(
+	kern_log_console_fn put,
+	unsigned lines,
+	size_t bytes);
+
+/*
  * Appends one record to the ring only, without waiting for a CPU that
  * holds it: tried within a bound, and dropped (EBUSY) when the ring stays
  * taken or this CPU holds it already.  The consoles are not written.

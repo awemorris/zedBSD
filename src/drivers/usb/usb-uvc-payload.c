@@ -218,6 +218,25 @@ uvc_assembler_bulk(
 }
 
 /*
+ * Takes a bulk transfer that ended on an error and gave no bytes.  The
+ * payload it was part of is lost: the frame being filled is spoiled and
+ * the next transfer is read from its header.
+ */
+void
+uvc_assembler_bulk_lost(
+	struct uvc_assembler *assembler)
+{
+	/* Counted as a packet that was lost to an error. */
+	assembler->packet_errors++;
+	if (assembler->current != NULL)
+		assembler->error = 1U;
+
+	/* No payload is under way. */
+	assembler->bulk_in_payload = 0U;
+	assembler->bulk_discard = 0U;
+}
+
+/*
  * Gives back the slot being filled, unfinished, and forgets the frame.
  * The next payload is the first again.
  */

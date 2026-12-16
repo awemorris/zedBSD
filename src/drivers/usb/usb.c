@@ -213,6 +213,9 @@ struct drv_usb_bus {
 		unsigned connected;
 		unsigned enabled;
 		uint64_t connection_generation;
+
+		/* Non-zero once an unreadable status of the port was logged. */
+		unsigned status_failed;
 	} *ports;
 	unsigned number;
 	unsigned stopping;
@@ -980,6 +983,11 @@ drv_usb_hcd_root_hub_changed(
 				   bus->number, port, error);
 			continue;
 		}
+
+		/* Reports a root port whose over-current condition changed. */
+		if ((status & (1U << 19)) != 0)
+			kern_logf("usb%u: port %u over-current changed\n",
+				   bus->number, port);
 
 		connected = (status & 1U) != 0;
 		enabled = (status & 2U) != 0;
@@ -5756,8 +5764,18 @@ hub_scan_locked(
 	for (port = 1; port <= state->port_count; port++) {
 		port_state = &state->ports[port];
 		status = 0;
-		if (state->ops->port_status(state->context, port, &status) != 0)
+
+		/* Reads the port, reporting once a port whose status cannot be read. */
+		error = state->ops->port_status(state->context, port, &status);
+		if (error != 0) {
+			if (!port_state->status_failed) {
+				port_state->status_failed = 1U;
+				kern_logf("usb%u: hub %u port %u status unreadable (%d)\n",
+				    bus->number, hub->address, port, error);
+			}
 			continue;
+		}
+		port_state->status_failed = 0;
 
 		/* Acknowledges each change so that the hub reports the next. */
 		for (index = 0; index < sizeof(change_features) / sizeof(change_features[0]);

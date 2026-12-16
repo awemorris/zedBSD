@@ -20,6 +20,7 @@
 #include "kern/sched.h"
 #include "kern/swap.h"
 #include "kern/vm-commit.h"
+#include "kern/vm-phys.h"
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
 #include "kern/vm-reclaim.h"
@@ -159,8 +160,8 @@ vm_page_alloc_metadata(
 
 	spin_unlock_irqrestore(&vm_page_slab_lock, irq);
 
-	if (fresh != NULL)
-		(void)hal_pmem_free(&memory.paddr, memory.size);
+	if (fresh != NULL && hal_pmem_free(&memory.paddr, memory.size) == HAL_OK)
+		vm_phys_freed(memory.size / PAGE_SIZE);
 
 	return page;
 }
@@ -234,6 +235,7 @@ vm_page_free_metadata(
 		error = hal_pmem_free(&released.paddr, released.size);
 		if (error != HAL_OK)
 			HAL_FATAL("VM page metadata slab free failed");
+		vm_phys_freed(released.size / PAGE_SIZE);
 	}
 }
 
@@ -307,6 +309,7 @@ vm_private_page_free_metadata(
 		error = hal_pmem_free(&released.paddr, released.size);
 		if (error != HAL_OK)
 			HAL_FATAL("VM private metadata slab free failed");
+		vm_phys_freed(released.size / PAGE_SIZE);
 	}
 }
 
@@ -597,5 +600,7 @@ vm_private_page_alloc_metadata(
 
 	if (fresh != NULL && hal_pmem_free(&memory.paddr, memory.size) != HAL_OK)
 		HAL_FATAL("unused VM private metadata slab free failed");
+	if (fresh != NULL)
+		vm_phys_freed(memory.size / PAGE_SIZE);
 	return backing;
 }

@@ -180,6 +180,9 @@ nvrtx_gsp_start(
 		}
 	}
 
+	/* Reads the MMU's fault record as it is before the GSP starts, to leave an earlier boot's out of the judgement later. */
+	nvrtx_vram_fault_before(gpu);
+
 	/* Prepares everything devinit and later need. */
 	nvrtx_stage_mark("layout begin");
 	error = gsp_prepare(gpu);

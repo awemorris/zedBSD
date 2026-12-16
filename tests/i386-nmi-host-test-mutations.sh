@@ -74,6 +74,10 @@ mutate M13 's/\tif \(nmi_any_waiting\(\)\)\n\t\t__atomic_store_n\(&nmi_noted, 1,
 mutate M14 's/\t__atomic_store_n\(&nmi_noted, 1, __ATOMIC_SEQ_CST\);\n\}/}/'
 # M15: the report does not look at the mark first.
 mutate M15 's/\tif \(!__atomic_load_n\(&nmi_noted, __ATOMIC_SEQ_CST\)\)\n\t\treturn;\n//'
+# M16: a chipset error stops without giving up the atomic guard.
+mutate M16 's/\t\ti386_atomic_guard_abandon\(\);\n\n//'
+# M17: the atomic guard is given up after the console waits are bounded.
+mutate M17 's/(\t\ti386_atomic_guard_abandon\(\);\n)(\n\t\t\/\* Bounds[^\n]*\n\t\ti386_bsp_cons_fatal\(\);\n)/$2$1/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

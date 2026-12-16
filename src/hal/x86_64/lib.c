@@ -376,7 +376,7 @@ hal_assert(
 		fatal_halt_abandoned();
 	}
 
-	/* Bounds the console waits of the report that follows (BUG-887). */
+	/* Bounds the console waits of the report that follows. */
 	pcat_cons_output_fatal();
 
 	/* Reports the assertion through the serialized console path. */
@@ -442,7 +442,7 @@ hal_fatal(
 		fatal_halt_abandoned();
 	}
 
-	/* Bounds the console waits of the report that follows (BUG-887). */
+	/* Bounds the console waits of the report that follows. */
 	pcat_cons_output_fatal();
 
 	/*
@@ -605,7 +605,7 @@ fatal_halt_abandoned(
 	/* Disables interrupts so that nothing runs on this CPU again. */
 	asm_cli();
 
-	/* Gives up the console ownership it may hold (BUG-887). */
+	/* Gives up the console ownership it may hold. */
 	pcat_cons_output_abandon();
 
 	/* Halts this CPU permanently. */

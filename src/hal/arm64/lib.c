@@ -327,6 +327,7 @@ fatal_stop(
 		if (!handed)
 			fatal_halt();
 		arm64_smp_stop_others();
+		arm64_watch_hand_over();
 		kernel_fatal_handler(file != NULL ? file : "?", line, message != NULL ? message : "unknown");
 		fatal_halt();
 
@@ -351,7 +352,8 @@ fatal_stop(
 	if (cpu == HAL_FATAL_GUARD_CPU_UNKNOWN)
 		fatal_halt();
 
-	/* Hands the stop to the kernel, which does not return. */
+	/* Hands the stop to the kernel, which does not return; the watch draws no more after it. */
+	arm64_watch_hand_over();
 	kernel_fatal_handler(file != NULL ? file : "?", line, message != NULL ? message : "unknown");
 	fatal_halt();
 }

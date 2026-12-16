@@ -306,12 +306,12 @@ unsigned drv_gpu_display_refreshed(struct drv_gpu_device *device, uint32_t displ
  * which answered that the boot framebuffer was not yet shown again (EBUSY,
  * or EINPROGRESS while it was bringing it back), would now answer 0 (a
  * picture it kept for the next lease went away, a latch or a return
- * completed).  A driver that answered EINPROGRESS calls it when done.  The core then asks every display device again once the
- * display has been without a lease for the delay (at once when that has
- * passed already).  It may be called from any context, with the driver's
- * own locks held, from an interrupt handler too: it takes only the core's
- * wake lock and wakes a thread.  A device that has no such delayed answer
- * never calls it.
+ * completed).  A driver that answered EINPROGRESS calls it when done.  The
+ * core then asks every display device again once the display has been
+ * without a lease for the delay (at once when that has passed already).  It
+ * may be called from any context, with the driver's own locks held, from an
+ * interrupt handler too: it takes only the core's wake lock and wakes a
+ * thread.  A device that has no such delayed answer never calls it.
  */
 void drv_gpu_console_ready(struct drv_gpu_device *device);
 

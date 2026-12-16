@@ -77,6 +77,10 @@ prekern_amd64_cmain(
 
 	hal_puts("A64 PAGING PASS\n");
 
+	/* Makes the boot CPU's exception stacks, each above an unmapped guard. */
+	if (amd64_descriptor_prepare(hal_cpu_current()) != HAL_OK)
+		HAL_FATAL("amd64 boot CPU exception stacks allocation failed");
+
 	/* Installs the BSP descriptor and interrupt tables. */
 	amd64_descriptor_init();
 	prekern_amd64_int_init();

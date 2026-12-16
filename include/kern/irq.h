@@ -125,4 +125,46 @@ void kern_irq_send_eoi(kern_irq_ack_t acknowledge);
 bool kern_irq_disable(void);
 void kern_irq_enable(void);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/*
+ * How deep this CPU is inside an interrupt.  The kernel reads it;
+ * drivers do not.
+ *
+ * The depth is one number for each CPU, not for each thread.  It counts the
+ * driver handlers the registration functions above run (through a trampoline
+ * of the kernel's), and the timer and notification entries of the clock.  A
+ * thread switch happens at depth 0 only: the timer and notification entries
+ * give the depth back before they switch, and the switch functions of the
+ * scheduler put off a switch that is asked for from inside a handler.
+ *
+ * kern_irq_enter() and kern_irq_exit() are called in pairs by the entries
+ * that run a handler, nowhere else.  kern_in_interrupt() reports whether the
+ * CPU the caller runs on is inside an interrupt; it holds the CPU still while
+ * it reads, so a thread at depth 0 never reads another CPU's depth.
+ */
+void kern_irq_enter(void);
+void kern_irq_exit(void);
+bool kern_in_interrupt(void);
+
+/*
+ * The scheduler's use of the depth around one thread switch.
+ *
+ * kern_irq_depth_park() is called with interrupts off, just before the
+ * switch.  It returns the depth of this CPU.  At depth 0 nothing else
+ * happens.  At any other depth the switch is a mistake (a handler slept), and
+ * a debug build (CONFIG_VM_COMMIT_VERIFY) stops; any other build sets the
+ * CPU's depth to 0 so that the thread that runs next is not taken for an
+ * interrupt, counts the case (kern_irq_depth_switches()) and writes it to the
+ * log once.  The caller keeps the returned depth in the thread that leaves,
+ * and gives it back with kern_irq_depth_unpark() when that thread runs again,
+ * perhaps on another CPU.
+ */
+unsigned kern_irq_depth_park(void);
+void kern_irq_depth_unpark(unsigned depth);
+
+/* Counts for the statistics: the cases above, and the trampoline records. */
+unsigned kern_irq_depth_switches(void);
+unsigned kern_irq_trampoline_records(void);
+#endif
+
 #endif

@@ -37,6 +37,8 @@
 #define INT_DEBUG              0x01
 #define INT_DOUBLE_FAULT       0x08
 #define INT_PAGEFAULT          0x0e
+#define INT_X87_FP             0x10
+#define INT_SIMD_FP            0x13
 #define INT_SYSCALL            0xc2
 /*
  * The frame marker of a system call entered by the SYSCALL instruction;

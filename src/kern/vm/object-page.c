@@ -20,6 +20,7 @@
 #include "kern/vm-lock.h"
 #include "kern/vmspace.h"
 #include "kern/vm-commit.h"
+#include "kern/vm-phys.h"
 #include "kern/io-pool.h"
 #include "kern/disk.h"
 #include "kern/cache-memory.h"
@@ -43,24 +44,18 @@
 #include "object-internal.h"
 
 /*
- * One page of storage carved into page descriptors.
- *
- * Descriptors are handed out from a slab's free list rather than allocated
- * one at a time, and a slab that still has a free descriptor stays on the
- * global list so the next allocation finds it without a search.
+ * The slab layout (struct vm_object_page_slab) lives in kern/vm-object.h so that
+ * the commit books can count the descriptors a slab holds.
  */
-struct vm_page_slab {
-	struct kern_pmem memory;
-	struct vm_page_slab *next;
-	struct vm_page_slab *previous;
-	struct vm_object_page *free_pages;
-	unsigned used;
-};
+_Static_assert(VM_COMMIT_PAGE_SIZE == PAGE_SIZE,
+    "the commit books and the descriptor slab disagree on the page size");
+_Static_assert(VM_OBJECT_PAGE_SLAB_CAPACITY(PAGE_SIZE) >= 1,
+    "a page descriptor does not fit a metadata slab");
 
 /*
  * The slabs that back the object page descriptors.
  */
-static struct vm_page_slab *page_slabs VM_OBJECT_DATA;
+static struct vm_object_page_slab *page_slabs VM_OBJECT_DATA;
 
 /*
  * The spin word that guards the slab list above.
@@ -107,7 +102,7 @@ static void object_slab_unlock(bool enabled);
 static bool clock_lock(void);
 static void clock_unlock(bool enabled);
 static struct vm_object_page *clock_page(struct page_clock_node *node);
-static struct vm_page_slab *object_slab_alloc(int optional);
+static struct vm_object_page_slab *object_slab_alloc(int optional);
 static struct vm_object_page *object_descriptor_alloc(int optional);
 static void object_descriptor_free(struct vm_object_page *page);
 static unsigned page_index_height(const struct vm_object_page *page);
@@ -509,6 +504,7 @@ vm_object_release_page_storage(
 	/* Returns data credits only after the physical frame has retired. */
 	if (hal_pmem_free(&page->pmem.paddr, page->pmem.size) != HAL_OK)
 		HAL_FATAL("VM object frame retirement failed");
+	vm_phys_freed(page->pmem.size / PAGE_SIZE);
 
 	if (cache_memory_release != NULL)
 		cache_memory_release(CACHE_MEMORY_FILE_DATA, PAGE_SIZE);
@@ -707,12 +703,12 @@ clock_page(
 }
 
 /* Constructs a private metadata slab outside all VM and slab locks. */
-static struct vm_page_slab *
+static struct vm_object_page_slab *
 object_slab_alloc(
 	int optional)
 {
 	struct kern_pmem memory;
-	struct vm_page_slab *slab;
+	struct vm_object_page_slab *slab;
 	struct vm_object_page *page;
 	size_t header;
 	size_t offset;
@@ -748,7 +744,7 @@ object_slab_alloc(
 	 * rounded up so the first descriptor is correctly aligned, and the
 	 * walk stops before the last descriptor that would not fit whole.
 	 */
-	header = (sizeof(*slab) + __alignof__(struct vm_object_page) - 1U) & ~(size_t)(__alignof__(struct vm_object_page) - 1U);
+	header = VM_OBJECT_PAGE_SLAB_HEADER;
 	for (offset = header;
 	     offset + sizeof(*page) <= PAGE_SIZE;
 	     offset += sizeof(*page)) {
@@ -772,8 +768,8 @@ static struct vm_object_page *
 object_descriptor_alloc(
 	int optional)
 {
-	struct vm_page_slab *slab;
-	struct vm_page_slab *prepared;
+	struct vm_object_page_slab *slab;
+	struct vm_object_page_slab *prepared;
 	struct vm_object_page *page;
 	bool enabled;
 
@@ -832,7 +828,7 @@ static void
 object_descriptor_free(
 	struct vm_object_page *page)
 {
-	struct vm_page_slab *slab;
+	struct vm_object_page_slab *slab;
 	struct kern_pmem memory;
 	bool enabled;
 
@@ -882,6 +878,7 @@ object_descriptor_free(
 	if (memory.size != 0) {
 		if (hal_pmem_free(&memory.paddr, memory.size) != HAL_OK)
 			HAL_FATAL("VM descriptor slab retirement failed");
+		vm_phys_freed(memory.size / PAGE_SIZE);
 		if (cache_memory_release != NULL)
 			cache_memory_release(CACHE_MEMORY_FILE_META, PAGE_SIZE);
 	}

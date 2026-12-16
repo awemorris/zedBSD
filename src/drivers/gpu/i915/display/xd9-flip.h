@@ -116,6 +116,9 @@ const char *drv_i915_xd9_flip_direct_check(const struct i915_xd9_flip_frame *fra
 /* Reports the plane's control for a surface of a byte order: the firmware's with the order bit. */
 uint32_t drv_i915_xd9_flip_plane_control(uint32_t firmware_control, int rgbx);
 
+/* Reports the plane's control for the panel lit again: the firmware's with the surface's byte order. */
+uint32_t drv_i915_xd9_flip_relight_control(uint32_t firmware_control, int rgbx);
+
 /* Encodes a cursor position (the image's top-left corner) as the cursor's position register holds it. */
 uint32_t drv_i915_xd9_cursor_position(int32_t x, int32_t y);
 

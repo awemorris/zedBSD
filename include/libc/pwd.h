@@ -7,6 +7,8 @@
 
 #ifndef LIBC_PWD_H
 #define LIBC_PWD_H
+/* The guard name glibc uses, which some programs test for. */
+#define _PWD_H 1
 
 #ifdef __cplusplus
 extern "C" {

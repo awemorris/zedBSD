@@ -165,9 +165,9 @@ struct drv_gpu_display_ops {
 	 * lease) moves the console off the display does not answer 0 unless
 	 * that present is counted as a lease (ENODEV and EBUSY are fine).
 	 * When a latch, a held picture or a return under way makes the answer 0
-	 * later, the driver tells the core with drv_gpu_console_ready().  drv_gpu_console_answer()
-	 * orders the usual four facts into the answer, and
-	 * drv_gpu_boot_framebuffer() fills surface.
+	 * later, the driver tells the core with drv_gpu_console_ready().
+	 * drv_gpu_console_answer() orders the usual four facts into the answer,
+	 * and drv_gpu_boot_framebuffer() fills surface.
 	 */
 	int (*console_surface)(void *, struct kern_boot_framebuffer *);
 };

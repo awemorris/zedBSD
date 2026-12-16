@@ -48,7 +48,7 @@ mutate() {
 # M1: vector 18 does not use IST3.
 mutate M1 src/hal/x86_64/int.c 's/idt\[18\]\.ist = 3;//'
 # M2: the TSS does not name the machine-check stack.
-mutate M2 src/hal/x86_64/descriptor.c 's/state->tss\.ist3 = \(uintptr_t\)state->mce_stack \+\n\t    sizeof\(state->mce_stack\);//'
+mutate M2 src/hal/x86_64/descriptor.c 's/\tstate->tss\.ist3 = ist_bottoms\[cpu\]\[2\] \+ AMD64_STACK_SIZE;\n//'
 # M3: the machine check handler clears a status register.
 mutate M3 src/hal/x86_64/mce.c 's/pcat_cons_output_end\(output_token\);\n\n\t\/\* Lets/asm_write_msr(0x401, 0);\n\tpcat_cons_output_end(output_token);\n\n\t\/* Lets/'
 # M4: the i386 handler clears a status register.

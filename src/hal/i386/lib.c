@@ -17,6 +17,8 @@
 
 #include "../fatal-guard.h"
 #include "asm.h"
+#include "atomic-guard.h"
+#include "bsp.h"
 #include "i386.h"
 #include "smp.h"
 
@@ -420,6 +422,9 @@ fatal_halt(
 	/* Disables interrupts before entering the permanent halt loop. */
 	asm_cli();
 
+	/* Gives up the console lock this CPU may hold, so that nobody waits for it. */
+	i386_bsp_cons_abandon();
+
 	/* Halts permanently. */
 	for (;;)
 		asm_hlt();
@@ -442,6 +447,9 @@ fatal_stop(
 
 	/* Disables interrupts first, so that the CPU's value stays its own. */
 	(void)hal_irq_disable();
+
+	/* Gives up the atomic guard this CPU may hold, so that no other CPU waits for a CPU that stops. */
+	i386_atomic_guard_abandon();
 
 	/* Reads once whether the kernel takes a stop, and names this CPU. */
 	hands_over = hal_fatal_guard_hands_over(&fatal_guard);
@@ -471,6 +479,8 @@ fatal_stop(
 
 	/* Reports the fatal source location. */
 	if (entry == HAL_FATAL_ENTRY_FIRST) {
+		/* Bounds the console waits of the report. */
+		i386_bsp_cons_fatal();
 		hal_printf("\n%s: %s:%d: %s\n", kind, file, line, message);
 
 		/* Halts as it did when the kernel has not taken a stop yet. */

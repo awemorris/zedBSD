@@ -25,6 +25,7 @@
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
 #include "kern/vm-reclaim.h"
+#include "kern/vm-phys-hal.h"
 #include <uapi/mman.h>
 #include "kern/clock.h"
 #include "vmspace-internal.h"
@@ -446,12 +447,12 @@ vmspace_device_fault(
 	physical = (hal_physaddr_t)(region->device->physical +
 	    region->device_offset + page->address - region->start);
 	attributes = region->prot | vm_device_page_attributes(region->device);
-	status = hal_space_map(
+	status = vm_space_map(
 		vm->space,
 		(void *)page->address,
 		physical,
 		PAGE_SIZE,
-		attributes);
+		attributes, VM_PHYS_MAP_PAGES);
 	error = 0;
 	if (status == HAL_ERR_NOMEM)
 		error = ENOMEM;

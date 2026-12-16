@@ -199,6 +199,44 @@ asm_get_rflags(
 }
 
 /*
+ * Reads the x87 control word and status word of the current CPU.
+ *
+ * The control word is returned in the upper 16 bits and the status word in the
+ * lower 16 bits.  The no-wait forms are used, so a pending unmasked exception
+ * does not raise itself again while it is being read.
+ */
+uint32_t
+asm_get_x87_status_control(
+	void)
+{
+	uint16_t control;
+	uint16_t status;
+
+	/* Samples the x87 control word and status word. */
+	__asm__ volatile("fnstcw %0" : "=m"(control));
+	__asm__ volatile("fnstsw %0" : "=m"(status));
+
+	/* Returns the control word above the status word. */
+	return ((uint32_t)control << 16) | (uint32_t)status;
+}
+
+/*
+ * Reads the MXCSR of the current CPU.
+ */
+uint32_t
+asm_get_mxcsr(
+	void)
+{
+	uint32_t value;
+
+	/* Samples the SIMD control and status register. */
+	__asm__ volatile("stmxcsr %0" : "=m"(value));
+
+	/* Returns the sampled register. */
+	return value;
+}
+
+/*
  * Reads the current CPU's page-fault linear address.
  */
 uintptr_t
