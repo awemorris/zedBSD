@@ -3741,6 +3741,10 @@ omp_int_argument(
  * 0 and the synchronization does nothing.  An integer result is put in
  * *value and a double result in *fvalue.  Returns 0, or 1 when the run
  * stopped.
+ *
+ * Procedure referenced: [OMP52] 18.2.1 to 18.2.20 (the thread team and level
+ * routines), 18.3.1 (omp_get_proc_bind), 18.7.1 (omp_get_num_procs), 18.10.1
+ * and 18.10.2 (the clock), 11.1 and 11.5 (the single and loop constructs).
  */
 static int
 exec_omp_builtin(
@@ -4064,6 +4068,8 @@ omp_lock_bytes(
  * lock that is set stays set until its own thread unsets it: setting it
  * again would wait for ever, which stops the run.  Returns 0, or 1 when the
  * run stopped.
+ *
+ * Procedure referenced: [OMP52] 18.9.1 to 18.9.6 (the lock routines).
  */
 static int
 omp_lock_op(
