@@ -575,6 +575,10 @@ fe_parse_function_body(
 	/* Every label that was named by a goto has to be defined somewhere in the function. */
 	check_labels_defined(ctx, function);
 
+	/* No goto may enter or leave the structured block of an OpenMP construct. */
+	if (ctx->options->openmp != 0)
+		fe_omp_check_function(ctx, function);
+
 	/* The tables that only the parser needed are released; the tree keeps what it needs in the arena. */
 	zc_hash_free(&function->labels);
 	zc_vec_free(&function->switch_stack);
