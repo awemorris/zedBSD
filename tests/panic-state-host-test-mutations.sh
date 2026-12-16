@@ -62,7 +62,7 @@ mutate M3 's/panic_stopped_count\(&asked, self\) < others\)/1)/'
 # M4: the wait for the others is skipped.
 mutate M4 's/counted = kern_rtc_read_counter\(&start, &frequency\) && frequency != 0U;/counted = 0;/'
 # M5: the caller is printed before the record.
-mutate M5 's/\treboot = panic_can_reboot\(\);\n\tif \(reboot\)\n\t\tpanic_puts\(record\);\n/\treboot = panic_can_reboot();\n/; s/(\tpanic_puts\(caller\);\n)/$1\tif (reboot)\n\t\tpanic_puts(record);\n/'
+mutate M5 's/\tif \(reboot && !handed\)\n\t\tpanic_puts\(record\);\n//; s/(\tpanic_puts\(caller\);\n)/$1\tif (reboot && !handed)\n\t\tpanic_puts(record);\n/'
 # M6: the nested halt stops only this CPU, through the printing path.
 mutate M6 's/\t\thal_cpu_panic_all\(\);\n\t\}\n\n\t\/\* The stop or the wait/\t\tpanic_halt_here();\n\t}\n\n\t\/* The stop or the wait/'
 # M7: a nested entry at the stop stage goes on instead of resetting.
@@ -84,9 +84,9 @@ mutate M14 's/if \(atomic_raw_load_acquire\(&panic_owner\) == \(unsigned\)hal_cp
 # M15: kernel_fatal_handler() does not check for an unset policy.
 mutate M15 's/\tif \(panic_policy\.action == KERN_PANIC_ACTION_UNSET\)\n\t\thal_cpu_park\(\);\n//'
 # M16: the handler always keeps the stop's line in the ring.
-mutate M16 's/if \(kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/kern_log_record_fatal(record);/'
+mutate M16 's/if \(owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/kern_log_record_fatal(record);/'
 # M17: the handler never keeps the stop's line in the ring.
-mutate M17 's/if \(kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/(void)record;/'
+mutate M17 's/if \(owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/(void)record;/'
 # M18: the handler does not show the console the first time.
 mutate M18 's/\tkern_text_reveal_fatal\(\);\n(\n\t\/\* From here the HAL.s characters[^\n]*\n\tkern_text_fatal_draw_begin\(\);\n\n\t\/\* A screen that missed)/$1/'
 # M19: the handler draws the ring again even when the boot was loud and nothing was skipped.
@@ -165,15 +165,34 @@ mutate M55 's/(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\* A screen that misse
 # M56: the handler does not begin the fatal drawing.
 mutate M56 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* A screen that missed)/$1/'
 # M57: kern_fatal does not begin the fatal drawing.
-mutate M57 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* A reset prints the record first)/$1/'
+mutate M57 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\*\n\t \* Before a console is published only the HAL)/$1/'
 # M58: kern_panic_fault does not begin the fatal drawing.
-mutate M58 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* Resets after the wait when the policy and the platform allow it\. \*\/\n\tif \(panic_can_reboot\(\)\) \{\n\t\tpanic_puts\(record\);)/$1/'
+mutate M58 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* Resets after the wait when the policy and the platform allow it\. \*\/\n\tif \(panic_can_reboot\(\)\) \{\n\t\t\/\*\n\t\t \* Before a console is published the HAL prints)/$1/'
 # M59: the handler begins the fatal drawing before the console is shown.
 mutate M59 's/(\tkern_text_reveal_fatal\(\);\n)(\n[^\n]*\n)(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\* A screen that missed)/$3$2$1$4/'
 # M60: kern_fatal begins the fatal drawing before the console is shown.
-mutate M60 's/(\tkern_text_reveal_fatal\(\);\n)(\n[^\n]*\n)(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\* A reset prints the record first)/$3$2$1$4/'
+mutate M60 's/(\tkern_text_reveal_fatal\(\);\n)(\n[^\n]*\n)(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\*\n\t \* Before a console is published only the HAL)/$3$2$1$4/'
 # M61: kern_fatal begins the fatal drawing after the HAL's stop is left to (the halt policy).
-mutate M61 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* A reset prints the record first)/$1/; s/(\tpanic_stop_others\(\);\n)(\thal_fatal\(file, line, message\);)/$1\tkern_text_fatal_draw_begin();\n$2/'
+mutate M61 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\*\n\t \* Before a console is published only the HAL)/$1/; s/(\tpanic_stop_others\(\);\n)(\thal_fatal\(file, line, message\);)/$1\tkern_text_fatal_draw_begin();\n$2/'
+
+# M62: kern_fatal never hands a reset to the HAL before a console is published.
+mutate M62 's/handed = reboot && kern_log_console_current\(\) == NULL;/handed = 0;/'
+# M63: kern_fatal hands a reset to the HAL although a console is published.
+mutate M63 's/handed = reboot && kern_log_console_current\(\) == NULL;/handed = reboot;/'
+# M64: kern_fatal prints the record although the HAL prints it.
+mutate M64 's/if \(reboot && !handed\)/if (reboot)/'
+# M65: the HAL's entry of a handed stop is taken as a report gone wrong.
+mutate M65 's/\t\tif \(hal_stop\) \{/\t\tif (0) {/'
+# M66: the take-back leaves the stage at HANDED.
+mutate M66 's/\t\t\tpanic_stage = KERN_PANIC_STAGE_STOP;\n\t\t\treturn PANIC_ENTRY_TAKEN_BACK;/\t\t\treturn PANIC_ENTRY_TAKEN_BACK;/'
+# M67: any entry at the HANDED stage is taken back, not only the HAL's.
+mutate M67 's/\t\tstep = KERN_PANIC_REENTRY_CONTINUE_QUIET;\n\t\}/\t\tpanic_stage = KERN_PANIC_STAGE_STOP;\n\t\treturn PANIC_ENTRY_TAKEN_BACK;\n\t}/'
+# M68: kern_panic_fault resets by itself before a console is published.
+mutate M68 's/\t\tif \(kern_log_console_current\(\) == NULL\) \{\n\t\t\tpanic_stage = KERN_PANIC_STAGE_HANDED;\n\t\t\treturn;\n\t\t\}\n//'
+# M69: the handler records a stop that was handed back.
+mutate M69 's/owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current/kern_log_console_current/'
+# M70: the HANDED stage has no step of its own.
+mutate M70 's/\tcase KERN_PANIC_STAGE_HANDED:\n\t\treturn KERN_PANIC_REENTRY_TAKE_BACK;\n//'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
