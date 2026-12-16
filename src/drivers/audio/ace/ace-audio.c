@@ -290,6 +290,16 @@ ace_audio_route_update(
 		}
 	}
 
+	/*
+	 * A volume that was set while the hardware could not take it is
+	 * written once it can.
+	 */
+	if (usable != 0 && error == 0 && ctl->volume_dirty[0] != 0U) {
+		error = cs42l43_volume_set(&ctl->codec, &ctl->volume[0]);
+		if (error == 0)
+			ctl->volume_dirty[0] = 0;
+	}
+
 	mutex_unlock(&ctl->ctl_mutex);
 
 	/* A route that changed may change when the worker has to look again. */
@@ -572,9 +582,15 @@ audio_set_volume(
 	if (usable != 0)
 		error = cs42l43_volume_set(&ctl->codec, volume);
 
-	/* The value is kept either way; a failed write keeps the old one. */
-	if (error == 0)
+	/*
+	 * The value is kept either way; a failed write keeps the old one.  A
+	 * value the hardware could not take is marked, so the worker writes it
+	 * when the controller serves audio again.
+	 */
+	if (error == 0) {
 		ctl->volume[0] = *volume;
+		ctl->volume_dirty[0] = usable == 0 ? 1U : 0U;
+	}
 
 	mutex_unlock(&ctl->ctl_mutex);
 
@@ -869,6 +885,9 @@ audio_stuck(
 
 	/* The state says that prepare fails until a rebuild. */
 	ace_setup_set_state(ctl, ACE_STATE_BROKEN);
+
+	/* The worker keeps the stalled streams moving while the controller is broken. */
+	ace_setup_request(ctl, 0);
 }
 
 /*

@@ -18,6 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <drivers/audio/audio.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/clock.h>
 #include <uapi/errno.h>
@@ -53,6 +54,19 @@
 #define ACE_SETUP_RESTART_MAX	3U
 
 /*
+ * How many times a lost peripheral is looked for again before the bus is
+ * reset, and how long each look waits for it to attach.
+ */
+#define ACE_SETUP_RECOVER_MAX	3U
+#define ACE_SETUP_REENUMERATE_MS 5000U
+
+/*
+ * How often the worker moves a stalled stream on while the controller is
+ * broken, in milliseconds: the time one fragment of the one format takes.
+ */
+#define ACE_SETUP_BROKEN_TICK_MS 21U
+
+/*
  * How long a restart waits before each of its attempts, in milliseconds.
  *
  * The first attempt follows quickly in case the failure was momentary; the
@@ -70,6 +84,13 @@ static enum ace_setup_job setup_step_locked(struct ace_controller *ctl, enum ace
 static enum ace_setup_job setup_step(struct ace_controller *ctl, enum ace_setup_event_kind kind, int error, unsigned hint, struct ace_setup_action *action);
 static enum ace_setup_job setup_requeue(struct ace_controller *ctl, unsigned *bus_reset);
 static void setup_run_job(struct ace_controller *ctl, enum ace_setup_job job, unsigned bus_reset, const struct ace_cancel *cancel);
+static enum ace_setup_job setup_rebuild(struct ace_controller *ctl, const struct ace_cancel *cancel, unsigned *bus_reset);
+static void setup_recover(struct ace_controller *ctl, unsigned bus_reset, const struct ace_cancel *cancel);
+static int setup_revive(struct ace_controller *ctl, const struct ace_cancel *cancel, unsigned enumerate_ms, const char **stage);
+static int setup_link_reset(struct ace_controller *ctl, const char **stage);
+static int setup_route_restore(struct ace_controller *ctl, const struct ace_cancel *cancel);
+static void setup_broken(struct ace_controller *ctl);
+static uint64_t setup_broken_tick(struct ace_controller *ctl);
 static void setup_job(struct ace_controller *ctl, unsigned bus_reset, const struct ace_cancel *cancel);
 static void setup_fail(struct ace_controller *ctl, const char *stage, int error);
 static void setup_amps_probe(struct ace_controller *ctl);
@@ -78,7 +99,6 @@ static int setup_streams(struct ace_controller *ctl);
 static int setup_publish(struct ace_controller *ctl);
 static int setup_bus_reset(struct ace_controller *ctl);
 static enum ace_setup_job setup_restart(struct ace_controller *ctl, const struct ace_cancel *cancel);
-static void setup_recover(struct ace_controller *ctl);
 static unsigned setup_events(struct ace_controller *ctl);
 static void setup_report_interrupts(struct ace_controller *ctl, unsigned *sdw);
 static void next_stage_done(const struct ace_setup_state *state, const struct ace_setup_event *event, struct ace_setup_action *action);
@@ -132,6 +152,7 @@ ace_setup_run(
 	unsigned flags;
 	uint64_t observed;
 	uint64_t deadline;
+	uint64_t broken_deadline;
 	unsigned long irq_flags;
 
 	/* The turn starts with no job and with nothing served. */
@@ -213,6 +234,9 @@ ace_setup_run(
 	/* Brings the route in line with what the controller can serve now. */
 	(void)ace_audio_route_update(ctl, &cancel);
 
+	/* A broken controller keeps its stalled streams moving, so their writers do not wait for ever. */
+	broken_deadline = setup_broken_tick(ctl);
+
 	/* Gives the link interrupt back after serving it. */
 	if (served != 0U)
 		ace_pci_link_interrupt_restore(ctl);
@@ -220,12 +244,15 @@ ace_setup_run(
 	/*
 	 * Sleeps until something is requested.  A poll of the link control
 	 * register replaces the interrupt when the interrupt does not arrive,
-	 * so the sleep is then short.
+	 * so the sleep is then short; so is the sleep of a broken controller
+	 * with a stalled stream.
 	 */
 	if (served == 0U) {
 		deadline = 0;
 		if ((flags & ACE_FLAG_POLL_LCTL) != 0U)
 			deadline = clock_ticks() + kern_ms_to_ticks(ACE_SETUP_POLL_MS);
+		if (broken_deadline != 0U && (deadline == 0U || broken_deadline < deadline))
+			deadline = broken_deadline;
 
 		irq_flags = spin_lock_irqsave(&ctl->irq_lock);
 
@@ -319,6 +346,14 @@ ace_setup_unquiesce(
 
 	ctl->flags &= ~(ACE_FLAG_SUSPENDING | ACE_FLAG_QUIESCENT);
 	ctl->requests &= ~ACE_REQ_STOP_JOB;
+
+	/*
+	 * A job that follows a resume starts from hardware that was just
+	 * brought up again, so what was asked while the controller slept, or
+	 * while the job before it ran, no longer means anything.
+	 */
+	if (job != (unsigned)ACE_JOB_NONE)
+		ctl->requests &= ~(ACE_REQ_RECOVER | ACE_REQ_EVENT | ACE_REQ_AMP_CHECK);
 	if (job == (unsigned)ACE_JOB_SETUP)
 		ctl->requests |= ACE_REQ_SETUP;
 	else if (job == (unsigned)ACE_JOB_REBUILD)
@@ -742,7 +777,7 @@ setup_run_job(
 	unsigned bus_reset,
 	const struct ace_cancel *cancel)
 {
-	/* Runs each job; a restart that succeeds names the job that follows. */
+	/* Runs each job; a restart that succeeded, or a rebuild that failed, names the job that follows. */
 	while (job != ACE_JOB_NONE) {
 		/* Records which job runs, for the machine's decisions. */
 		mutex_lock(&ctl->ctl_mutex);
@@ -755,18 +790,20 @@ setup_run_job(
 		} else if (job == ACE_JOB_RESTART) {
 			job = setup_restart(ctl, cancel);
 			bus_reset = 0;
-		} else if (job == ACE_JOB_RECOVER) {
-			setup_recover(ctl);
-			job = ACE_JOB_NONE;
+		} else if (job == ACE_JOB_REBUILD) {
+			bus_reset = 0;
+			job = setup_rebuild(ctl, cancel, &bus_reset);
 		} else {
-			/* No other job exists in this stage of the driver. */
-			kern_logf("ace: job %u is not available\n", (unsigned)job);
-			mutex_lock(&ctl->ctl_mutex);
-			ctl->setup.job = ACE_JOB_NONE;
-			mutex_unlock(&ctl->ctl_mutex);
+			setup_recover(ctl, bus_reset, cancel);
+			bus_reset = 0;
 			job = ACE_JOB_NONE;
 		}
 	}
+
+	/* No job is left: the record says so. */
+	mutex_lock(&ctl->ctl_mutex);
+	ctl->setup.job = ACE_JOB_NONE;
+	mutex_unlock(&ctl->ctl_mutex);
 }
 
 /*
@@ -1241,38 +1278,485 @@ setup_restart(
 		if (action.next == ACE_STATE_BROKEN) {
 			kern_logf("ace: restart failed at %s: %d\n", stage, error);
 
+			mutex_lock(&ctl->ctl_mutex);
+			setup_broken(ctl);
+			mutex_unlock(&ctl->ctl_mutex);
+
 			return ACE_JOB_NONE;
 		}
 	}
 }
 
 /*
- * Runs the recover job: the peripheral was lost or the bus kept timing out.
+ * Brings the peripheral side back after the link is up: finds the codec on
+ * the bus again, brings the data ports and the codec back to what they were,
+ * writes the route and sets the streams that were stalled running again.
+ *
+ * *stage names the step that failed.  A stop request ends it with ECANCELED.
+ */
+static int
+setup_revive(
+	struct ace_controller *ctl,
+	const struct ace_cancel *cancel,
+	unsigned enumerate_ms,
+	const char **stage)
+{
+	struct cs42l43_identity identity;
+	uint32_t relid;
+	unsigned device;
+	int error;
+
+	/* The codec attaches again at the default number and is given its number. */
+	*stage = "enumerate";
+	error = sdw_bus_enumerate(&ctl->bus, &ctl->codec_adr, enumerate_ms, cancel, &device);
+	if (error != 0)
+		return error;
+
+	/* The data ports of both sides start from a state both agree on. */
+	*stage = "ports";
+	error = sdw_port_realign(&ctl->ports);
+	if (error != 0)
+		return error;
+
+	/* The codec is identified again, as after the first enumeration. */
+	*stage = "identify";
+	ctl->codec_dev = device;
+	cs42l43_bind(&ctl->codec, &ctl->bus, device);
+
+	error = cs42l43_probe(&ctl->codec, &identity);
+	if (error != 0)
+		return error;
+
+	/* A reset indicator of 0 shows that the chip was reset, which loses the SPI master's set-up. */
+	*stage = "reset-indicator";
+	error = cs42l43_relid(&ctl->codec, &relid);
+	if (error != 0)
+		return error;
+
+	*stage = "boot";
+	error = setup_boot(ctl, cancel);
+	if (error != 0)
+		return error;
+
+	/*
+	 * The SPI master is set up again after a chip reset, in a step of its
+	 * own, without the codec's lock.  Only the speaker needs it, so a
+	 * failure is logged and the headphone goes on.
+	 */
+	if (relid == 0U && ctl->acpi.sidecar_count != 0U) {
+		error = cs42l43_spi_init(&ctl->codec);
+		if (error != 0)
+			kern_logf("cs42l43: spi master setup failed: %d\n", error);
+	}
+
+	/* The route and the volume the codec lost are written back. */
+	*stage = "route";
+	error = setup_route_restore(ctl, cancel);
+	if (error != 0)
+		return error;
+
+	/* The streams that stalled run again from where the framework counted. */
+	*stage = "unpark";
+	mutex_lock(&ctl->ctl_mutex);
+
+	error = ace_audio_unpark(ctl);
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the peripheral side is as it was. */
+	return 0;
+}
+
+/*
+ * Writes the route and the volume the codec held before it was booted again.
+ *
+ * A route that was never written has nothing to restore.
+ */
+static int
+setup_route_restore(
+	struct ace_controller *ctl,
+	const struct ace_cancel *cancel)
+{
+	struct audio_volume volume;
+	enum cs42l43_out out;
+	enum cs42l43_in in;
+	int error;
+
+	/* Takes what the mixer holds; nothing else changes it while the worker runs this. */
+	mutex_lock(&ctl->ctl_mutex);
+
+	out = ctl->route_out;
+	in = ctl->route_in;
+	volume = ctl->volume[0];
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	if (out == CS42L43_OUT_NONE && in == CS42L43_IN_NONE)
+		return 0;
+
+	error = cs42l43_route_set(&ctl->codec, out, in, cancel);
+	if (error != 0)
+		return error;
+
+	error = cs42l43_volume_set(&ctl->codec, &volume);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the codec holds the route and the volume. */
+	return 0;
+}
+
+/*
+ * Resets the link: the manager, the link's power and the controller go down
+ * and come up again, so the peripheral starts from nothing.
+ */
+static int
+setup_link_reset(
+	struct ace_controller *ctl,
+	const char **stage)
+{
+	int error;
+
+	mutex_lock(&ctl->ctl_mutex);
+
+	ace_pci_hw_down(ctl);
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	*stage = "bus-reset";
+	error = ace_pci_hw_up(ctl, stage);
+	if (error != 0) {
+		mutex_lock(&ctl->ctl_mutex);
+
+		ace_pci_hw_down(ctl);
+
+		mutex_unlock(&ctl->ctl_mutex);
+
+		return error;
+	}
+
+	/* Succeeded: the link runs again. */
+	return 0;
+}
+
+/*
+ * Ends the controller in BROKEN: the streams are put aside, the manager and
+ * the link stop and the controller is held in reset.  The device node stays
+ * and prepare fails until a later resume builds everything again.
+ *
+ * The caller holds ctl_mutex and has put the state in BROKEN.
  */
 static void
-setup_recover(
+setup_broken(
 	struct ace_controller *ctl)
+{
+	/* Nothing may keep running on a hardware that is about to be reset. */
+	ace_audio_park(ctl, ACE_PARK_BROKEN);
+
+	ace_pci_hw_down(ctl);
+}
+
+/*
+ * Runs the rebuild job after a resume of a controller whose device node
+ * exists: the peripheral side is brought back and the stalled streams run
+ * again.
+ *
+ * Returns the job that follows, ACE_JOB_NONE or the recovery after a
+ * failure; *bus_reset says whether that job starts by resetting the bus.
+ */
+static enum ace_setup_job
+setup_rebuild(
+	struct ace_controller *ctl,
+	const struct ace_cancel *cancel,
+	unsigned *bus_reset)
 {
 	struct ace_setup_action action;
 	enum ace_setup_job job;
+	const char *stage;
+	unsigned long irq_flags;
+	uint64_t started;
+	unsigned sdw;
+	int error;
+
+	started = clock_ticks();
+
+	/* Gives the peripheral time to start after the link comes up. */
+	stage = "settle";
+	error = ace_io_sleep_cancel(&ctl->io, cancel, ACE_SETUP_SETTLE_MS);
+	if (error == 0)
+		error = setup_revive(ctl, cancel, ACE_SETUP_ENUMERATE_MS, &stage);
+
+	/* A stop request leaves the job to be taken up again from the state. */
+	if (error == ECANCELED) {
+		(void)setup_step(ctl, ACE_SETUP_CANCELLED, error, 0, &action);
+
+		return ACE_JOB_NONE;
+	}
+
+	if (error != 0) {
+		kern_logf("ace: rebuild failed at %s: %d\n", stage, error);
+
+		mutex_lock(&ctl->ctl_mutex);
+
+		/* A stream that would not stop already broke the controller. */
+		if (ctl->state == ACE_STATE_BROKEN) {
+			mutex_unlock(&ctl->ctl_mutex);
+
+			return ACE_JOB_NONE;
+		}
+
+		/* The recovery goes straight to resetting the bus. */
+		ctl->setup.recover_from = ACE_STATE_PUBLISHED;
+		ctl->setup.recover_attempt = ACE_SETUP_RECOVER_MAX;
+		ctl->setup.bus_reset_done = 0;
+
+		job = setup_step_locked(ctl, ACE_SETUP_STAGE_FAILED, error, 0, &action);
+
+		mutex_unlock(&ctl->ctl_mutex);
+
+		*bus_reset = action.bus_reset;
+
+		return job;
+	}
+
+	/* The rebuild finished: what was asked of the controller while it ran is stale. */
+	job = setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
+
+	irq_flags = spin_lock_irqsave(&ctl->irq_lock);
+
+	ctl->requests &= ~(ACE_REQ_RECOVER | ACE_REQ_AMP_CHECK);
+
+	spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
+
+	setup_report_interrupts(ctl, &sdw);
+
+	kern_logf("ace: rebuild done in %u ms\n",
+		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+
+	/* Succeeded: the controller is as it was before it slept. */
+	return job;
+}
+
+/*
+ * Runs the recover job: the peripheral was lost or the bus kept timing out.
+ *
+ * Before anything is published the loss ends the set-up.  Afterwards the
+ * streams are put aside and the peripheral is looked for again, up to three
+ * times; then the bus is reset once; if that fails too the controller is
+ * BROKEN.  bus_reset says that the job starts with the bus reset.
+ */
+static void
+setup_recover(
+	struct ace_controller *ctl,
+	unsigned bus_reset,
+	const struct ace_cancel *cancel)
+{
+	struct ace_setup_action action;
+	enum ace_ctl_state before;
+	const char *stage;
+	const char *why;
+	unsigned long irq_flags;
+	uint64_t started;
+	unsigned attempt;
+	unsigned reset;
+	int error;
+
+	started = clock_ticks();
 
 	/* Asks the machine what a lost peripheral means in this state. */
-	job = setup_step(ctl, ACE_SETUP_LOST, 0, 0, &action);
+	mutex_lock(&ctl->ctl_mutex);
+
+	before = ctl->state;
+	if (before == ACE_STATE_PUBLISHED || before == ACE_STATE_AMPS || before == ACE_STATE_READY) {
+		ctl->setup.recover_from = before;
+		ctl->setup.recover_attempt = 0;
+		ctl->setup.bus_reset_done = 0;
+	}
+
+	(void)setup_step_locked(ctl, ACE_SETUP_LOST, 0, 0, &action);
 
 	/* Before anything is published the loss ends the set-up. */
 	if (action.next == ACE_STATE_SETUP_FAILED) {
 		kern_logf("ace: setup stopped at lost: %d\n", ENODEV);
 
-		mutex_lock(&ctl->ctl_mutex);
 		ace_pci_hw_down(ctl);
+
 		mutex_unlock(&ctl->ctl_mutex);
 
 		return;
 	}
 
-	/* Recovery of a published controller is not available. */
-	if (job != ACE_JOB_NONE)
-		kern_logf("ace: recover is not available\n");
+	/* The recovery runs, whichever state it was entered from. */
+	if (action.next == ACE_STATE_RECOVERING)
+		ctl->setup.job = ACE_JOB_RECOVER;
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	/* A state with nothing to recover leaves the request unanswered. */
+	if (action.next != ACE_STATE_RECOVERING)
+		return;
+
+	/* Tries until the peripheral is back, the attempts run out or a stop comes. */
+	for (;;) {
+		mutex_lock(&ctl->ctl_mutex);
+
+		reset = bus_reset != 0U || ctl->setup.recover_attempt >= ACE_SETUP_RECOVER_MAX ? 1U : 0U;
+		attempt = ctl->setup.recover_attempt + 1U;
+		if (reset != 0U)
+			ctl->setup.bus_reset_done = 1;
+
+		/* The streams stop before the hardware under them is reset or lost. */
+		ace_audio_park(ctl, reset != 0U ? ACE_PARK_BUS_RESET : ACE_PARK_LOST);
+
+		mutex_unlock(&ctl->ctl_mutex);
+
+		why = "lost";
+		if (reset != 0U) {
+			why = "bus reset";
+			attempt = 1;
+		}
+
+		stage = "bus-reset";
+		error = 0;
+		if (reset != 0U)
+			error = setup_link_reset(ctl, &stage);
+		if (error == 0)
+			error = setup_revive(ctl, cancel, ACE_SETUP_REENUMERATE_MS, &stage);
+
+		/* A stop request leaves the job to be taken up again from the state. */
+		if (error == ECANCELED) {
+			(void)setup_step(ctl, ACE_SETUP_CANCELLED, error, 0, &action);
+
+			return;
+		}
+
+		kern_logf("ace: recover %s attempt %u: %d\n", why, attempt, error);
+
+		/* The peripheral is back: the controller returns to the state it was in. */
+		if (error == 0) {
+			(void)setup_step(ctl, ACE_SETUP_STAGE_DONE, 0, 0, &action);
+
+			/* What was asked while recovery ran is stale; a bus reset also gave the interrupt back. */
+			irq_flags = spin_lock_irqsave(&ctl->irq_lock);
+
+			ctl->requests &= ~(ACE_REQ_RECOVER | ACE_REQ_AMP_CHECK);
+			if (reset != 0U)
+				ctl->requests &= ~ACE_REQ_EVENT;
+
+			spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
+
+			kern_logf("ace: recover done in %u ms\n",
+				  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+
+			return;
+		}
+
+		/* The attempt failed: the machine says whether to try again, reset the bus or give up. */
+		mutex_lock(&ctl->ctl_mutex);
+
+		/* A stream that would not stop already broke the controller. */
+		if (ctl->state == ACE_STATE_BROKEN) {
+			mutex_unlock(&ctl->ctl_mutex);
+
+			return;
+		}
+
+		if (reset == 0U)
+			ctl->setup.recover_attempt++;
+
+		(void)setup_step_locked(ctl, ACE_SETUP_STAGE_FAILED, error, 0, &action);
+
+		/* The last attempt failed: the controller stays down. */
+		if (action.next == ACE_STATE_BROKEN) {
+			kern_logf("ace: recover failed at %s: %d\n", stage, error);
+
+			setup_broken(ctl);
+
+			mutex_unlock(&ctl->ctl_mutex);
+
+			return;
+		}
+
+		mutex_unlock(&ctl->ctl_mutex);
+
+		bus_reset = action.bus_reset;
+	}
+}
+
+/*
+ * Moves the streams a broken controller stalled on, one fragment at a time,
+ * as if they played silence, so their writers go on and the position and the
+ * framework's count stay together.
+ *
+ * Returns the tick at which the next move is due, or 0 when there is nothing
+ * to move.
+ */
+static uint64_t
+setup_broken_tick(
+	struct ace_controller *ctl)
+{
+	struct ace_stream *hda;
+	unsigned long irq_flags;
+	uint64_t now;
+	uint64_t due;
+	unsigned fragment;
+	unsigned stalled;
+	unsigned direction;
+
+	mutex_lock(&ctl->ctl_mutex);
+
+	/* Only a broken controller has streams that nobody will start again soon. */
+	stalled = 0;
+	if (ctl->state == ACE_STATE_BROKEN) {
+		for (direction = 0; direction < ACE_DIRECTIONS; direction++) {
+			if (ctl->dir[direction].state == ACE_STREAM_STALLED && ctl->dir[direction].hda != NULL)
+				stalled = 1;
+		}
+	}
+
+	if (stalled == 0U) {
+		mutex_unlock(&ctl->ctl_mutex);
+
+		return 0;
+	}
+
+	/* Moves the streams on when a fragment's time has passed. */
+	now = clock_ticks();
+	if (now >= ctl->broken_next) {
+		for (direction = 0; direction < ACE_DIRECTIONS; direction++) {
+			if (ctl->dir[direction].state != ACE_STREAM_STALLED)
+				continue;
+
+			hda = ctl->dir[direction].hda;
+			if (hda == NULL)
+				continue;
+
+			irq_flags = spin_lock_irqsave(&ctl->irq_lock);
+
+			fragment = ctl->irq_frag_done[direction] + 1U;
+			if (fragment >= ctl->irq_fragments[direction])
+				fragment = 0;
+			ctl->irq_frag_done[direction] = fragment;
+			ace_stream_freeze(hda, fragment);
+
+			/* The framework counts the fragment as it counts a completed one. */
+			if (ctl->irq_audio != NULL)
+				drv_audio_interrupt(ctl->irq_audio, (int)direction);
+
+			spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
+		}
+
+		ctl->broken_next = now + kern_ms_to_ticks(ACE_SETUP_BROKEN_TICK_MS);
+	}
+
+	due = ctl->broken_next;
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	return due;
 }
 
 /*
@@ -1360,7 +1844,23 @@ next_stage_done(
 		return;
 	}
 
-	/* Only the set-up job has steps of its own in this stage. */
+	/* A rebuild that worked ends where the set-up ends. */
+	if (state->job == ACE_JOB_REBUILD) {
+		if (state->state == ACE_STATE_REBUILDING)
+			action->next = ACE_STATE_PUBLISHED;
+
+		return;
+	}
+
+	/* A recovery that worked returns to the state it started from. */
+	if (state->job == ACE_JOB_RECOVER) {
+		if (state->state == ACE_STATE_RECOVERING)
+			action->next = state->recover_from;
+
+		return;
+	}
+
+	/* Only the set-up job has the steps below. */
 	if (state->job != ACE_JOB_SETUP)
 		return;
 
@@ -1423,6 +1923,33 @@ next_stage_failed(
 	if (state->job == ACE_JOB_SETUP) {
 		action->next = ACE_STATE_SETUP_FAILED;
 		action->job = ACE_JOB_NONE;
+
+		return;
+	}
+
+	/* A failed rebuild is recovered, starting with a reset of the bus. */
+	if (state->job == ACE_JOB_REBUILD) {
+		action->next = ACE_STATE_RECOVERING;
+		action->job = ACE_JOB_RECOVER;
+		action->bus_reset = 1;
+
+		return;
+	}
+
+	/*
+	 * A failed recovery looks for the peripheral again until the attempts
+	 * run out, then resets the bus once, then gives up; recover_attempt
+	 * already counts the failure.
+	 */
+	if (state->job == ACE_JOB_RECOVER) {
+		if (state->bus_reset_done != 0U) {
+			action->next = ACE_STATE_BROKEN;
+		} else {
+			action->next = ACE_STATE_RECOVERING;
+			action->job = ACE_JOB_RECOVER;
+			if (state->recover_attempt >= ACE_SETUP_RECOVER_MAX)
+				action->bus_reset = 1;
+		}
 
 		return;
 	}
