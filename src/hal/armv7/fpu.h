@@ -75,7 +75,7 @@ int
 armv7_fpu_take_trap(
 	int from_user);
 
-int
+uint32_t
 armv7_fpu_take_exception(
 	void);
 

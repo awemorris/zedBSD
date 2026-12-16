@@ -383,7 +383,8 @@ take_undefined(
 {
 	struct int_fault fault;
 	int taken;
-	int exception;
+	uint32_t exception;
+	uint32_t status;
 
 	/* A Thumb instruction lies 2 bytes below the link register, not 4 as vectors.S took. */
 	if ((frame->cpsr & ARMV7_PSR_T) != 0)
@@ -399,16 +400,23 @@ take_undefined(
 	fault.mode = HAL_TRAP_MODE_EXEC;
 	fault.address = frame->pc;
 
-	/* A user floating-point instruction the unit stopped with an exception is an arithmetic fault. */
+	/*
+	 * A user floating-point instruction the unit stopped with an exception
+	 * is an arithmetic fault; the kernel is told the unit's FPEXC, whose
+	 * flags say which exception it was.
+	 */
+	status = 0;
 	if (from_user) {
 		exception = armv7_fpu_take_exception();
-		if (exception)
+		if (exception != 0) {
 			fault.cause = HAL_TRAP_CAUSE_ARITHMETIC;
+			status = exception;
+		}
 	}
 
 	/* The user's goes to the kernel with the frame recorded. */
 	if (from_user) {
-		report_user_fault(frame, ARMV7_TRAP_UNDEFINED, &fault, 0);
+		report_user_fault(frame, ARMV7_TRAP_UNDEFINED, &fault, status);
 		return;
 	}
 

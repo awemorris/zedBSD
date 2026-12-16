@@ -360,16 +360,27 @@ trap_user_fault(
 	uint32_t code)
 {
 	struct trap_fault fault;
+	uintptr_t error_code;
+	uint32_t float_control;
 	int handled;
 
+	/*
+	 * What the kernel is told as the error code: the Cause register of the
+	 * trap, or for a floating-point exception the control and status
+	 * register of the unit, whose Cause field says which exception it was.
+	 */
+	error_code = frame->cause;
+
 	/* A floating-point exception leaves the unit's Cause field clear for the return. */
-	if (code == MIPS_EXCEPTION_FLOAT)
-		(void)mips_fpu_clear_cause();
+	if (code == MIPS_EXCEPTION_FLOAT) {
+		float_control = mips_fpu_clear_cause();
+		error_code = float_control;
+	}
 
 	/* The kernel sees the cause and the task's frame. */
 	classify(frame, code, &fault);
 	mips_task_enter_user_frame(frame);
-	handled = kernel_user_fault_handler(fault.cause, fault.mode, frame->exception_pc, fault.address, code, frame->cause);
+	handled = kernel_user_fault_handler(fault.cause, fault.mode, frame->exception_pc, fault.address, code, error_code);
 
 	/* A fault the kernel could not take stops the system. */
 	if (handled != HAL_TRAP_RET_SUCCESS) {
