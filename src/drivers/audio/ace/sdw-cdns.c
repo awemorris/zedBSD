@@ -9,10 +9,10 @@
  * The SoundWire manager of the Intel ACE audio driver.
  *
  * The manager's registers lie in two spaces.  The base space starts at the
- * window the manager was bound to; the IP space starts 0x4000 above it.  Each
- * space has its own pair of access helpers and every register constant below
- * is named for the space it belongs to, so a register can not be reached
- * through the wrong one by accident.
+ * window the manager was bound to; the IP space starts above it.  Each space
+ * has its own pair of access helpers, and every register constant (in
+ * ace-regs.h) is named for the space it belongs to, so a register can not be
+ * reached through the wrong one by accident.
  */
 
 #include <stddef.h>
@@ -20,72 +20,7 @@
 #include <uapi/errno.h>
 
 #include "ace-internal.h"
-
-/*
- * The distance from the base space to the IP space.
- *
- * Value(s) referenced: Linux 7.1 drivers/soundwire/cadence_master.h (the
- * register offset of the IP space) and drivers/soundwire/intel_init.c (the
- * value given to it for the Intel controller).
- */
-#define SDW_CDNS_IP_SPACE		0x4000U
-
-/*
- * The registers of the base space and the bits this driver uses.
- *
- * Value(s) referenced: Linux 7.1 drivers/soundwire/cadence_master.c (the
- * register and field definitions at the top of the file).
- */
-#define SDW_CDNS_B_MCP_CONFIG		0x00U
-#define SDW_CDNS_B_MCP_CONFIG_BUS_REL	0x00000040UL
-#define SDW_CDNS_B_MCP_CONTROL		0x04U
-#define SDW_CDNS_B_CONTROL_CMD_RST	0x00000080UL
-#define SDW_CDNS_B_CONTROL_SOFT_RST	0x00000040UL
-#define SDW_CDNS_B_CONTROL_HW_RST	0x00000010UL
-#define SDW_CDNS_B_CONTROL_CLK_STOP_CLR	0x00000004UL
-#define SDW_CDNS_B_FRAME_SHAPE_INIT	0x14U
-#define SDW_CDNS_B_CONFIG_UPDATE	0x18U
-#define SDW_CDNS_B_CONFIG_UPDATE_BIT	0x00000001UL
-#define SDW_CDNS_B_SSP_CTRL0		0x20U
-#define SDW_CDNS_B_SSP_CTRL1		0x28U
-#define SDW_CDNS_B_CLK_CTRL0		0x30U
-#define SDW_CDNS_B_CLK_CTRL1		0x38U
-#define SDW_CDNS_B_CLK_MCLKD_MASK	0x000000FFUL
-#define SDW_CDNS_B_INTSTAT		0x44U
-#define SDW_CDNS_B_INTMASK		0x48U
-#define SDW_CDNS_B_INT_IRQ		0x80000000UL
-#define SDW_CDNS_B_INT_SLAVE_MASK	0x0000F000UL
-#define SDW_CDNS_B_INT_CTRL_CLASH	0x00000400UL
-#define SDW_CDNS_B_INT_DATA_CLASH	0x00000200UL
-#define SDW_CDNS_B_INT_PARITY		0x00000100UL
-#define SDW_CDNS_B_SLAVE_STAT		0x50U
-#define SDW_CDNS_B_SLAVE_INTSTAT0	0x54U
-#define SDW_CDNS_B_SLAVE_INTSTAT1	0x58U
-#define SDW_CDNS_B_SLAVE_INTMASK0	0x5CU
-#define SDW_CDNS_B_SLAVE_INTMASK1	0x60U
-#define SDW_CDNS_B_FIFOLEVEL		0x78U
-#define SDW_CDNS_B_FIFOSTAT		0x7CU
-#define SDW_CDNS_B_FIFOSTAT_AVAIL_MASK	0x0000003FUL
-
-/*
- * The registers of the IP space and the bits this driver uses.
- *
- * Value(s) referenced: Linux 7.1 drivers/soundwire/cadence_master.c (the
- * register and field definitions at the top of the file, the ones marked as
- * having the IP offset added).  The command and response FIFOs share the
- * window that starts at 0x80: a write at word i is command i and a read is
- * the next response.
- */
-#define SDW_CDNS_IP_MCP_CONFIG		0x00U
-#define SDW_CDNS_IP_CONFIG_MMASTER	0x00000080UL
-#define SDW_CDNS_IP_CONFIG_SNIFFER	0x00000020UL
-#define SDW_CDNS_IP_CONFIG_CMD		0x00000008UL
-#define SDW_CDNS_IP_CONFIG_OP_MASK	0x00000007UL
-#define SDW_CDNS_IP_MCP_CONTROL		0x04U
-#define SDW_CDNS_IP_CONTROL_SW_RST	0x00000020UL
-#define SDW_CDNS_IP_CONTROL_CMD_ACCEPT	0x00000002UL
-#define SDW_CDNS_IP_CONTROL_BLOCK_WAKEUP 0x00000001UL
-#define SDW_CDNS_IP_FIFO		0x80U
+#include "ace-regs.h"
 
 /*
  * The frame this manager supports and the numbers derived from it.
@@ -220,7 +155,7 @@ sdw_cdns_setup(
 		return error;
 
 	/* Step 1: resets the manager's own state and waits for it to finish. */
-	cdns_base_update(cdns, SDW_CDNS_B_MCP_CONTROL, 0, SDW_CDNS_B_CONTROL_SOFT_RST);
+	cdns_base_update(cdns, SDW_CDNS_B_CONTROL, 0, SDW_CDNS_B_CONTROL_SOFT_RST);
 	error = cdns_commit(cdns);
 	if (error != 0) {
 		kern_logf("sdw: link 0 soft reset not committed\n");
@@ -228,7 +163,7 @@ sdw_cdns_setup(
 	}
 
 	/* The soft reset bit clears by itself once the reset has run. */
-	error = cdns_wait(cdns, SDW_CDNS_B_MCP_CONTROL, SDW_CDNS_B_CONTROL_SOFT_RST, 0, 0,
+	error = cdns_wait(cdns, SDW_CDNS_B_CONTROL, SDW_CDNS_B_CONTROL_SOFT_RST, 0, 0,
 			  0, 0, SDW_CDNS_UPDATE_INTERVAL_US, SDW_CDNS_UPDATE_TIMEOUT_US,
 			  &observed);
 	if (error != 0) {
@@ -237,8 +172,8 @@ sdw_cdns_setup(
 	}
 
 	/* Step 2: programs the clock divider, the frame shape and the sync period. */
-	cdns_base_update(cdns, SDW_CDNS_B_CLK_CTRL0, SDW_CDNS_B_CLK_MCLKD_MASK, divider);
-	cdns_base_update(cdns, SDW_CDNS_B_CLK_CTRL1, SDW_CDNS_B_CLK_MCLKD_MASK, divider);
+	cdns_base_update(cdns, SDW_CDNS_B_CLK_CTRL0, SDW_CDNS_CLK_MCLKD_MASK, divider);
+	cdns_base_update(cdns, SDW_CDNS_B_CLK_CTRL1, SDW_CDNS_CLK_MCLKD_MASK, divider);
 	cdns_base_write(cdns, SDW_CDNS_B_FRAME_SHAPE_INIT, frame_shape);
 	cdns_base_write(cdns, SDW_CDNS_B_SSP_CTRL0, ssp_interval);
 	cdns_base_write(cdns, SDW_CDNS_B_SSP_CTRL1, ssp_interval);
@@ -250,22 +185,22 @@ sdw_cdns_setup(
 	cdns->fifo_level = cdns_base_read(cdns, SDW_CDNS_B_FIFOLEVEL);
 
 	/* Step 4: empties the command FIFO. */
-	cdns_base_update(cdns, SDW_CDNS_B_MCP_CONTROL, 0, SDW_CDNS_B_CONTROL_CMD_RST);
+	cdns_base_update(cdns, SDW_CDNS_B_CONTROL, 0, SDW_CDNS_B_CONTROL_CMD_RST);
 
 	/* Step 5: lets the manager accept commands. */
-	cdns_ip_update(cdns, SDW_CDNS_IP_MCP_CONTROL, 0, SDW_CDNS_IP_CONTROL_CMD_ACCEPT);
+	cdns_ip_update(cdns, SDW_CDNS_IP_CONTROL, 0, SDW_CDNS_IP_CONTROL_CMD_ACCEPT);
 
 	/* Step 6: stops blocking the wake-up of the bus. */
-	cdns_ip_update(cdns, SDW_CDNS_IP_MCP_CONTROL, SDW_CDNS_IP_CONTROL_BLOCK_WAKEUP, 0);
+	cdns_ip_update(cdns, SDW_CDNS_IP_CONTROL, SDW_CDNS_IP_CONTROL_BLOCK_WAKE, 0);
 
 	/* Step 7: keeps the bus from being released automatically. */
-	cdns_base_update(cdns, SDW_CDNS_B_MCP_CONFIG, SDW_CDNS_B_MCP_CONFIG_BUS_REL, 0);
+	cdns_base_update(cdns, SDW_CDNS_B_CONFIG, SDW_CDNS_B_CONFIG_BUS_REL, 0);
 
 	/*
 	 * Step 8: selects normal operation, the command mode and no sniffer,
 	 * and a manager that is not one of several on a shared link.
 	 */
-	cdns_ip_update(cdns, SDW_CDNS_IP_MCP_CONFIG,
+	cdns_ip_update(cdns, SDW_CDNS_IP_CONFIG,
 		       SDW_CDNS_IP_CONFIG_OP_MASK | SDW_CDNS_IP_CONFIG_CMD |
 		       SDW_CDNS_IP_CONFIG_SNIFFER | SDW_CDNS_IP_CONFIG_MMASTER,
 		       0);
@@ -287,12 +222,12 @@ sdw_cdns_setup(
 	cdns_base_write(cdns, SDW_CDNS_B_SLAVE_INTMASK0, SDW_CDNS_SLAVE_INTMASK0_ALL);
 	cdns_base_write(cdns, SDW_CDNS_B_SLAVE_INTMASK1, SDW_CDNS_SLAVE_INTMASK1_ALL);
 	cdns_base_write(cdns, SDW_CDNS_B_INTMASK,
-			SDW_CDNS_B_INT_IRQ | SDW_CDNS_B_INT_SLAVE_MASK |
-			SDW_CDNS_B_INT_CTRL_CLASH | SDW_CDNS_B_INT_DATA_CLASH |
-			SDW_CDNS_B_INT_PARITY);
+			SDW_CDNS_INT_IRQ | SDW_CDNS_INT_SLAVE_MASK |
+			SDW_CDNS_INT_CTRL_CLASH | SDW_CDNS_INT_DATA_CLASH |
+			SDW_CDNS_INT_PARITY);
 
 	/* Step 11: releases the hardware reset and commits it. */
-	cdns_base_update(cdns, SDW_CDNS_B_MCP_CONTROL, 0, SDW_CDNS_B_CONTROL_HW_RST);
+	cdns_base_update(cdns, SDW_CDNS_B_CONTROL, 0, SDW_CDNS_B_CONTROL_HW_RST);
 	error = cdns_commit(cdns);
 	if (error != 0) {
 		kern_logf("sdw: link 0 reset release not committed\n");
@@ -303,7 +238,7 @@ sdw_cdns_setup(
 	 * Step 12: waits for the hardware reset bit to clear.  A bit that
 	 * stays set is only reported, because the link may still work.
 	 */
-	error = cdns_wait(cdns, SDW_CDNS_B_MCP_CONTROL, SDW_CDNS_B_CONTROL_HW_RST, 0, 0,
+	error = cdns_wait(cdns, SDW_CDNS_B_CONTROL, SDW_CDNS_B_CONTROL_HW_RST, 0, 0,
 			  0, 0, SDW_CDNS_RESET_INTERVAL_US, SDW_CDNS_RESET_TIMEOUT_US,
 			  &control);
 	if (error != 0)
@@ -377,7 +312,7 @@ sdw_cdns_xfer(
 	 * it for its own.
 	 */
 	status = cdns_base_read(cdns, SDW_CDNS_B_FIFOSTAT);
-	avail = (unsigned)(status & SDW_CDNS_B_FIFOSTAT_AVAIL_MASK);
+	avail = (unsigned)(status & SDW_CDNS_FIFOSTAT_AVAIL_MASK);
 	if (avail != 0U) {
 		discarded = cdns_discard(cdns, avail);
 		cdns->stale_responses++;
@@ -397,10 +332,10 @@ sdw_cdns_xfer(
 	/* Writes the command words into the FIFO and starts the clock. */
 	started = cdns->io->now_us(cdns->io->context);
 	for (index = 0; index < count; index++)
-		cdns_ip_write(cdns, SDW_CDNS_IP_FIFO + 4U * index, words[index]);
+		cdns_ip_write(cdns, SDW_CDNS_IP_FIFO(index), words[index]);
 
 	/* Waits until a response has arrived for every command. */
-	error = cdns_wait(cdns, SDW_CDNS_B_FIFOSTAT, SDW_CDNS_B_FIFOSTAT_AVAIL_MASK, count, 1,
+	error = cdns_wait(cdns, SDW_CDNS_B_FIFOSTAT, SDW_CDNS_FIFOSTAT_AVAIL_MASK, count, 1,
 			  ACE_IO_SPIN_BUDGET_DEFAULT_US, SDW_CDNS_BATCH_SPIN_STEP_US,
 			  SDW_CDNS_BATCH_SLEEP_STEP_US, SDW_CDNS_BATCH_TIMEOUT_US,
 			  &status);
@@ -410,20 +345,20 @@ sdw_cdns_xfer(
 	 * emptied, so nothing of this batch is read by the next one.
 	 */
 	if (error != 0) {
-		avail = (unsigned)(status & SDW_CDNS_B_FIFOSTAT_AVAIL_MASK);
+		avail = (unsigned)(status & SDW_CDNS_FIFOSTAT_AVAIL_MASK);
 		(void)cdns_discard(cdns, avail);
 		cdns->timeouts++;
-		control = cdns_base_read(cdns, SDW_CDNS_B_MCP_CONTROL);
-		cdns_base_write(cdns, SDW_CDNS_B_MCP_CONTROL,
+		control = cdns_base_read(cdns, SDW_CDNS_B_CONTROL);
+		cdns_base_write(cdns, SDW_CDNS_B_CONTROL,
 				control | SDW_CDNS_B_CONTROL_CMD_RST);
 		(void)cdns_commit(cdns);
 		return ETIMEDOUT;
 	}
 
 	/* Reads the response of every command, in the order they were sent. */
-	avail = (unsigned)(status & SDW_CDNS_B_FIFOSTAT_AVAIL_MASK);
+	avail = (unsigned)(status & SDW_CDNS_FIFOSTAT_AVAIL_MASK);
 	for (index = 0; index < count; index++)
-		responses[index] = cdns_ip_read(cdns, SDW_CDNS_IP_FIFO + 4U * index);
+		responses[index] = cdns_ip_read(cdns, SDW_CDNS_IP_FIFO(index));
 
 	/* The status can run past the batch; the extra words are thrown away. */
 	if (avail > count)
@@ -508,7 +443,7 @@ sdw_cdns_service(
 		return 0;
 
 	/* Counts a parity error and logs the first of each run. */
-	if ((intstat & SDW_CDNS_B_INT_PARITY) != 0U) {
+	if ((intstat & SDW_CDNS_INT_PARITY) != 0U) {
 		events->parity = 1;
 		cdns->parity_errors++;
 		if (cdns_log_this(cdns->parity_errors) != 0)
@@ -516,7 +451,7 @@ sdw_cdns_service(
 	}
 
 	/* Counts a clash of the control word and logs the first of each run. */
-	if ((intstat & SDW_CDNS_B_INT_CTRL_CLASH) != 0U) {
+	if ((intstat & SDW_CDNS_INT_CTRL_CLASH) != 0U) {
 		events->ctrl_clash = 1;
 		cdns->ctrl_clashes++;
 		if (cdns_log_this(cdns->ctrl_clashes) != 0)
@@ -524,7 +459,7 @@ sdw_cdns_service(
 	}
 
 	/* Counts a clash of the data and logs the first of each run. */
-	if ((intstat & SDW_CDNS_B_INT_DATA_CLASH) != 0U) {
+	if ((intstat & SDW_CDNS_INT_DATA_CLASH) != 0U) {
 		events->data_clash = 1;
 		cdns->data_clashes++;
 		if (cdns_log_this(cdns->data_clashes) != 0)
@@ -537,9 +472,9 @@ sdw_cdns_service(
 	 * that happens after the read raises the cause again.
 	 */
 	remaining = intstat;
-	if ((intstat & SDW_CDNS_B_INT_SLAVE_MASK) != 0U) {
+	if ((intstat & SDW_CDNS_INT_SLAVE_MASK) != 0U) {
 		cdns_base_write(cdns, SDW_CDNS_B_INTSTAT,
-				intstat & SDW_CDNS_B_INT_SLAVE_MASK);
+				intstat & SDW_CDNS_INT_SLAVE_MASK);
 
 		slave = cdns_base_read(cdns, SDW_CDNS_B_SLAVE_INTSTAT0);
 		cdns_base_write(cdns, SDW_CDNS_B_SLAVE_INTSTAT0, slave);
@@ -550,7 +485,7 @@ sdw_cdns_service(
 		events->slave_event = 1;
 
 		/* The status cause is already cleared; it is not cleared twice. */
-		remaining = intstat & ~SDW_CDNS_B_INT_SLAVE_MASK;
+		remaining = intstat & ~SDW_CDNS_INT_SLAVE_MASK;
 	}
 
 	/* Clears the remaining causes, which need no action. */
@@ -727,7 +662,7 @@ cdns_ip_read(
 
 	/* Reads the register at its place in the IP space. */
 	value = cdns->io->read32(cdns->io->context,
-				 cdns->base + SDW_CDNS_IP_SPACE + offset);
+				 cdns->base + SDW_CDNS_IP_BASE + offset);
 
 	/* Reports the register's value. */
 	return value;
@@ -744,7 +679,7 @@ cdns_ip_write(
 {
 	/* Writes the register at its place in the IP space. */
 	cdns->io->write32(cdns->io->context,
-			  cdns->base + SDW_CDNS_IP_SPACE + offset, value);
+			  cdns->base + SDW_CDNS_IP_BASE + offset, value);
 }
 
 /*
@@ -769,9 +704,10 @@ cdns_ip_update(
 /*
  * Waits until a register of the base space reaches the wanted value.
  *
- * The order is the one the hardware port helpers use: read the register,
- * accept a match, and only when the deadline has passed read once more and
- * accept a match before reporting a timeout.  A sleep can step far past a
+ * The order is the one the ace_io polls use: read the register, accept a
+ * match, and only when the deadline has passed read once more and accept a
+ * match before reporting a timeout.  This one is private because the batch
+ * wait compares with "at least" where the ace_io polls compare for equality.  A sleep can step far past a
  * short deadline, so checking the clock before the read would report a
  * timeout for a condition that was already satisfied.  The wait is a busy
  * wait in steps of spin_step_us while less than spin_budget_us has passed
@@ -855,10 +791,10 @@ cdns_commit(
 	int error;
 
 	/* Asks the manager to take the configuration. */
-	cdns_base_write(cdns, SDW_CDNS_B_CONFIG_UPDATE, SDW_CDNS_B_CONFIG_UPDATE_BIT);
+	cdns_base_write(cdns, SDW_CDNS_B_CONFIG_UPDATE, SDW_CDNS_CONFIG_UPDATE_GO);
 
 	/* Waits for the update bit to clear by itself. */
-	error = cdns_wait(cdns, SDW_CDNS_B_CONFIG_UPDATE, SDW_CDNS_B_CONFIG_UPDATE_BIT, 0, 0,
+	error = cdns_wait(cdns, SDW_CDNS_B_CONFIG_UPDATE, SDW_CDNS_CONFIG_UPDATE_GO, 0, 0,
 			  0, 0, SDW_CDNS_UPDATE_INTERVAL_US, SDW_CDNS_UPDATE_TIMEOUT_US,
 			  &observed);
 	if (error != 0)
@@ -915,13 +851,13 @@ cdns_shape_derive(
 		return EINVAL;
 	if ((source % shape->clock_hz) != 0U)
 		return EINVAL;
-	if ((source / shape->clock_hz) - 1U > SDW_CDNS_B_CLK_MCLKD_MASK)
+	if ((source / shape->clock_hz) - 1U > SDW_CDNS_CLK_MCLKD_MASK)
 		return EINVAL;
 
 	/* Computes the divider, the frame shape and the sync period. */
 	column_index = shape->columns / 2U - 1U;
 	*divider = (uint32_t)(source / shape->clock_hz) - 1U;
-	*frame_shape = (SDW_CDNS_ROW_INDEX << 3) | column_index;
+	*frame_shape = (SDW_CDNS_ROW_INDEX << SDW_CDNS_FRAME_ROW_SHIFT) | column_index;
 	*ssp_interval = shape->frame_rate_hz / SDW_CDNS_SYNC_HZ;
 
 	/* Succeeded: the shape is supported. */
@@ -947,8 +883,8 @@ cdns_check_self_clearing(
 	uint32_t stuck;
 
 	/* Reads the three registers whose bits clear themselves. */
-	ip_control = cdns_ip_read(cdns, SDW_CDNS_IP_MCP_CONTROL);
-	control = cdns_base_read(cdns, SDW_CDNS_B_MCP_CONTROL);
+	ip_control = cdns_ip_read(cdns, SDW_CDNS_IP_CONTROL);
+	control = cdns_base_read(cdns, SDW_CDNS_B_CONTROL);
 	update = cdns_base_read(cdns, SDW_CDNS_B_CONFIG_UPDATE);
 
 	/* Collects the bits that are still set. */
@@ -958,8 +894,8 @@ cdns_check_self_clearing(
 	stuck |= control & (SDW_CDNS_B_CONTROL_CMD_RST |
 			    SDW_CDNS_B_CONTROL_SOFT_RST |
 			    SDW_CDNS_B_CONTROL_CLK_STOP_CLR);
-	if ((update & SDW_CDNS_B_CONFIG_UPDATE_BIT) != 0U)
-		stuck |= SDW_CDNS_B_CONFIG_UPDATE_BIT;
+	if ((update & SDW_CDNS_CONFIG_UPDATE_GO) != 0U)
+		stuck |= SDW_CDNS_CONFIG_UPDATE_GO;
 
 	/* Reports what stayed set. */
 	if (stuck != 0U)
@@ -987,7 +923,7 @@ cdns_discard(
 
 	/* Reads each waiting word and drops it. */
 	for (index = 0; index < total; index++)
-		(void)cdns_ip_read(cdns, SDW_CDNS_IP_FIFO + 4U * index);
+		(void)cdns_ip_read(cdns, SDW_CDNS_IP_FIFO(index));
 
 	/* Reports how many words were thrown away. */
 	return total;
