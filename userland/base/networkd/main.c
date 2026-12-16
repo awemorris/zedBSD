@@ -24,6 +24,7 @@
 #include "userland/base/networkd/managed-wlan.h"
 #include "userland/base/networkd/request-frame.h"
 #include "userland/base/networkd/sleep-state.h"
+#include "userland/base/networkd/wifi-backoff.h"
 #include "userland/base/networkd/wifi-child.h"
 
 #include <arpa/inet.h>
@@ -457,6 +458,14 @@ static int ipv6_events = -1;
 static uint64_t route_event_sequence;
 static uint64_t automatic_retry_at;
 static unsigned retirement_retry_seconds = NETWORKD_WLAN_RESCAN_SECONDS;
+
+/*
+ * The wait the next failed automatic attempt is followed by.  A failure of
+ * the device or the air doubles it (a refused key does not, it is set
+ * aside by itself); a join, a change of the saved networks and a request of
+ * the person put it back.  Only the event loop touches it.
+ */
+static struct networkd_wifi_backoff automatic_backoff = { NETWORKD_WIFI_BACKOFF_BASE_SECONDS };
 static size_t automatic_candidate_skip;
 
 /*
@@ -741,7 +750,7 @@ static void wifi_rejection_note(uid_t, const struct wifi_conf_profile *);
 static int wifi_rejection_find(uid_t, const unsigned char *, size_t);
 static void wifi_rejection_forget(uid_t, const unsigned char *, size_t);
 static void wifi_rejection_forget_store(uid_t);
-static void wifi_join_failed(void);
+static void wifi_join_failed(int);
 static void wifi_scan_request(int, const struct networkd_request *);
 static int wifi_scan_wanted(void);
 static int wifi_scan_poll_timeout(void);
@@ -4226,6 +4235,7 @@ run_automatic_work(
 	char diagnostic[WIFI_CONF_DIAGNOSTIC_MAX];
 	size_t radio_count;
 	uint64_t deadline;
+	unsigned next_wait;
 	int no_candidate;
 	int joined;
 	int saved;
@@ -4244,6 +4254,7 @@ run_automatic_work(
 	memset(diagnostic, 0, sizeof(diagnostic));
 	radio_count = 0U;
 	no_candidate = 0;
+	next_wait = NETWORKD_WLAN_RESCAN_SECONDS;
 
 	/* Keeps an unconsumed completed scan available to the current profiles. */
 	ready = enumerate_wlan_radios(radios, NETWORKD_WLAN_RADIO_MAX,
@@ -4267,11 +4278,14 @@ run_automatic_work(
 		    deadline, NULL, 0U, NULL, &no_candidate);
 		if (joined == 0) {
 			connection_store_note(&model, stores);
+			networkd_wifi_backoff_reset(&automatic_backoff);
 		} else if (!no_candidate && !wifi_work.cancelled &&
 		    !wifi_work.profiles_changed) {
+			/* A refused key is set aside; any other failure leaves the key unchecked and waits longer each time. */
 			saved = errno != 0 ? errno : EIO;
-			fprintf(stderr, "networkd: automatic Wi-Fi attempt: %s\n",
-			    strerror(saved));
+			next_wait = networkd_wifi_backoff_failed(&automatic_backoff, saved);
+			fprintf(stderr, "networkd: automatic Wi-Fi attempt failed: %s; next attempt in %u seconds\n",
+			    strerror(saved), next_wait);
 		}
 	}
 
@@ -4283,7 +4297,7 @@ run_automatic_work(
 	wifi_work_end();
 	if (managed_wlan.state == NETWORKD_WLAN_AUTO_SEARCHING) {
 		automatic_retry_at = 0U;
-		schedule_automatic_work(changed ? 0U : NETWORKD_WLAN_RESCAN_SECONDS);
+		schedule_automatic_work(changed ? 0U : next_wait);
 	}
 }
 
@@ -6063,6 +6077,9 @@ wifi_request_enable(
 		errno = EBUSY;
 		return -1;
 	}
+
+	/* The person's request puts the automatic attempts back at the ordinary pace. */
+	networkd_wifi_backoff_reset(&automatic_backoff);
 	work->stage = "load Wi-Fi profiles";
 	if (load_policy(peer->euid, &work->profiles, work->diagnostic,
 	    sizeof(work->diagnostic)) != 0 && errno != ENOENT)
@@ -6134,6 +6151,9 @@ wifi_request_stop(
 	if (disable)
 		wifi_disable_pending = 1;
 	automatic_retry_at = 0U;
+
+	/* The person's request puts the automatic attempts back at the ordinary pace. */
+	networkd_wifi_backoff_reset(&automatic_backoff);
 	work->stage = "retire Wi-Fi connection";
 	automatic_candidate_skip = 0U;
 	if (managed_wlan.owner_valid &&
@@ -6205,6 +6225,9 @@ wifi_request_connect(
 		return -1;
 	}
 
+	/* The person's request puts the automatic attempts back at the ordinary pace. */
+	networkd_wifi_backoff_reset(&automatic_backoff);
+
 	/*
 	 * A join by an account that does not own the policy moves the policy to
 	 * that account (user decision 2026-10-02, ws005-p019), so the key comes
@@ -6266,7 +6289,7 @@ wifi_request_connect(
 		saved = errno;
 		if (saved == ENOENT || saved == ETIMEDOUT)
 			saved = ENETUNREACH;
-		wifi_join_failed();
+		wifi_join_failed(saved);
 		errno = saved;
 		return -1;
 	}
@@ -6285,7 +6308,7 @@ wifi_request_connect(
 			work->stage = "Wi-Fi key refused";
 			wifi_rejection_note(store_uid, profile);
 		}
-		wifi_join_failed();
+		wifi_join_failed(saved);
 		errno = saved;
 		return -1;
 	}
@@ -6371,11 +6394,15 @@ process_wifi_request(
 	    opcode == NETWORKD_OP_WIFI_LIST))
 		status = NETWORKD_RESULT_DEGRADED;
 
-	/* An explicit off is remembered across a restart, and an explicit on forgets it. */
+	/* An explicit off is remembered across a restart, and an explicit on forgets it; each is told once, with who asked. */
 	if (result == 0 && opcode == NETWORKD_OP_WIFI_DISABLE) {
 		wifi_off_remember(1);
+		fprintf(stderr, "networkd: Wi-Fi turned off at the request of uid %lu\n", (unsigned long)peer->euid);
 	} else if (result == 0 && opcode == NETWORKD_OP_WIFI_ENABLE) {
 		wifi_off_remember(0);
+		fprintf(stderr, "networkd: Wi-Fi turned on at the request of uid %lu\n", (unsigned long)peer->euid);
+	} else if (result == 0 && opcode == NETWORKD_OP_WIFI_DISCONNECT) {
+		fprintf(stderr, "networkd: Wi-Fi disconnected at the request of uid %lu\n", (unsigned long)peer->euid);
 	}
 
 	/* A failed control operation is told with its stage (never a key or an SSID). */
@@ -6669,8 +6696,9 @@ wifi_candidates_changed(
 {
 	size_t index;
 
-	/* Every candidate is tried again, against every radio's current scan. */
+	/* Every candidate is tried again, against every radio's current scan, at the ordinary pace. */
 	automatic_candidate_skip = 0U;
+	networkd_wifi_backoff_reset(&automatic_backoff);
 	for (index = 0U; index < known_wlan_radio_count; index++)
 		known_wlan_radios[index].consumed_snapshot_generation = 0U;
 
@@ -6883,26 +6911,31 @@ recheck_connection_profile(
 }
 
 /*
- * Leaves the policy on and unconnected after an explicit join failed
- * (BUG-187, the user's decision of 2026-10-05).
+ * Leaves the policy on and unconnected after an explicit join failed.
  *
  * The join left the earlier connection on purpose, and a join the person
  * chose that failed is not followed by a join of another saved network:
- * the radio stays on and unconnected (manual-disconnected) until the
- * person acts again -- joins a network, or turns Wi-Fi off and on.  A new
- * boot and a new login search on their own as before.  This replaces
- * ws005-p020's searching again after a failed join (q631).
+ * the radio stays on and unconnected (manual-disconnected) until a request
+ * of the person arrives -- a join, or Wi-Fi turned off and on, which asks
+ * for the automatic search again.  A new boot and a new login search on
+ * their own as before.  The line says what is true of the policy now: a
+ * policy that is not manual-disconnected is not paused by this failure.
  */
 static void
 wifi_join_failed(
-	void)
+	int error)
 {
 	/* No automatic wave is planned for a policy the person left unconnected. */
-	if (managed_wlan.state == NETWORKD_WLAN_MANUAL_DISCONNECTED)
+	if (managed_wlan.state == NETWORKD_WLAN_MANUAL_DISCONNECTED) {
 		automatic_retry_at = 0U;
+		fprintf(stderr, "networkd: explicit Wi-Fi join failed (%s); automatic joining stays paused until the next Wi-Fi request\n",
+		    strerror(error));
+		return;
+	}
 
-	/* The failure is told; the policy stays as the join left it. */
-	fprintf(stderr, "networkd: explicit Wi-Fi join failed; not joining another network until the user acts\n");
+	/* Any other state keeps its own course. */
+	fprintf(stderr, "networkd: explicit Wi-Fi join failed (%s); automatic joining is not paused (policy state %d)\n",
+	    strerror(error), (int)managed_wlan.state);
 }
 
 /*

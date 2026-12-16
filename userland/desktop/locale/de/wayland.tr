@@ -297,6 +297,8 @@ msg	Wi-Fi is off; turn it on to join	WLAN ist aus; zum Verbinden einschalten
 msg	This account may not control Wi-Fi	Dieses Konto darf WLAN nicht steuern
 # userland/desktop/wayland/network.c:2258
 msg	{1} did not accept the key	{1} hat den Schlüssel nicht akzeptiert
+msg	Could not save the key of {1}	Schlüssel für {1} konnte nicht gespeichert werden
+msg	The Wi-Fi device failed while joining {1}; the key was not checked	WLAN-Gerät ist beim Verbinden mit {1} fehlgeschlagen; Schlüssel nicht geprüft
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	Keine Benachrichtigungen
 # userland/desktop/wayland/notify-log.c:232

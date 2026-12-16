@@ -334,7 +334,13 @@ msg	The network could not do that ({1}).	Le réseau n'a pas pu effectuer cette a
 # userland/desktop/settings/network.c:705
 msg	Connected to {1}.	Connecté à {1}.
 # userland/desktop/settings/network.c:711
-msg	The key of {1} could not be saved, or the network not joined.	Impossible d'enregistrer la clé de {1} ou de rejoindre le réseau.
+# msg	The key of {1} could not be saved, or the network not joined.	Impossible d'enregistrer la clé de {1} ou de rejoindre le réseau.
+msg	The key of {1} could not be removed. The store of the keys could not be written.	Impossible de supprimer la clé de {1}. Le magasin de clés n'a pas pu être écrit.
+msg	The key of {1} could not be removed ({2}).	Impossible de supprimer la clé de {1} ({2}).
+msg	The key of {1} was removed.	La clé de {1} a été supprimée.
+msg	The Wi-Fi device failed while joining {1}. The key has not been checked.	Le périphérique Wi-Fi a échoué en rejoignant {1}. La clé n'a pas été vérifiée.
+msg	The key of {1} could not be saved.	Impossible d'enregistrer la clé de {1}.
+msg	Forget	Oublier
 # userland/desktop/settings/network.c:714
 msg	{1} has no saved key.	{1} n'a aucune clé enregistrée.
 # userland/desktop/settings/network.c:718

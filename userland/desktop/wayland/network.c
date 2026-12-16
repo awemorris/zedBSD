@@ -801,8 +801,12 @@ kwl_network_key_failed(
 	const char *ssid,
 	int error)
 {
-	/* The failure in the menu, and no network shown as being joined. */
-	(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("Could not join {1} ({2})"), ssid, strerror(error), (const char *)NULL);
+	/* The failure in the menu (a store that could not be written says so), and no network shown as being joined. */
+	if (error == EROFS) {
+		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("Could not save the key of {1}"), ssid, (const char *)NULL);
+	} else {
+		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("Could not join {1} ({2})"), ssid, strerror(error), (const char *)NULL);
+	}
 	network_connecting(NULL);
 	network_notify_failure(server, ssid);
 	server->dirty = 1;
@@ -2211,10 +2215,12 @@ network_finished(
 	int error)
 {
 	unsigned index;
+	int asked_key;
 	int differs;
 
 	/* No failure from before. */
 	network_view.failure[0] = '\0';
+	asked_key = 0;
 
 	/* The switch's answer: a failure puts it back at once, a success leaves the state a few seconds to agree. */
 	if (request == KL_BACKEND_NETWORK_REQUEST_WIFI_ON || request == KL_BACKEND_NETWORK_REQUEST_WIFI_OFF) {
@@ -2237,6 +2243,7 @@ network_finished(
 			if (differs == 0 && network_view.scan[index].secured)
 				network_key_open(server, network_view.joining);
 		}
+		asked_key = network_view.key_open;
 
 		/* A network that asks for no key, or is no longer seen, says so. */
 		if (!network_view.key_open)
@@ -2250,8 +2257,16 @@ network_finished(
 		/* Only root and the network group may control Wi-Fi (2026-10-02, ws005-p019). */
 		(void)snprintf(network_view.failure, sizeof(network_view.failure), "%s", kl_tr("This account may not control Wi-Fi"));
 	} else if (error == EACCES && request == KL_BACKEND_NETWORK_REQUEST_JOIN) {
-		/* The network refused the key in its handshake (BUG-157, BUG-187): said until the user acts again. */
+		/* The network refused the key in its handshake: the key field opens again for a new one, and the refusal is said under it. */
+		for (index = 0; index < network_view.scan_count; index++) {
+			differs = strcmp(network_view.scan[index].ssid, network_view.joining);
+			if (differs == 0 && network_view.scan[index].secured)
+				network_key_open(server, network_view.joining);
+		}
 		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("{1} did not accept the key"), network_view.joining, (const char *)NULL);
+	} else if ((error == EIO || error == ETIMEDOUT) && request == KL_BACKEND_NETWORK_REQUEST_JOIN) {
+		/* The Wi-Fi device failed while joining: the key was never checked. */
+		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("The Wi-Fi device failed while joining {1}; the key was not checked"), network_view.joining, (const char *)NULL);
 	} else if (error != 0 && request != KL_BACKEND_NETWORK_REQUEST_SCAN) {
 		/* Anything else that failed says the errno's text. */
 		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("Could not {1} ({2})"), network_request_phrase(request), strerror(error), (const char *)NULL);
@@ -2260,7 +2275,7 @@ network_finished(
 	/* A join that failed is told by a notification too, the menu's words its body (WS156); one that asks for a key has not failed. */
 	if (request == KL_BACKEND_NETWORK_REQUEST_JOIN &&
 	    error != 0 &&
-	    !network_view.key_open &&
+	    !asked_key &&
 	    network_view.failure[0] != '\0')
 		network_notify_failure(server, network_view.joining);
 

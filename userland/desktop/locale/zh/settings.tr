@@ -334,7 +334,13 @@ msg	The network could not do that ({1}).	网络无法执行该操作（{1}）。
 # userland/desktop/settings/network.c:705
 msg	Connected to {1}.	已连接到 {1}。
 # userland/desktop/settings/network.c:711
-msg	The key of {1} could not be saved, or the network not joined.	无法保存 {1} 的密钥或无法加入网络。
+# msg	The key of {1} could not be saved, or the network not joined.	无法保存 {1} 的密钥或无法加入网络。
+msg	The key of {1} could not be removed. The store of the keys could not be written.	无法移除 {1} 的密钥。无法写入密钥存储。
+msg	The key of {1} could not be removed ({2}).	无法移除 {1} 的密钥（{2}）。
+msg	The key of {1} was removed.	已移除 {1} 的密钥。
+msg	The Wi-Fi device failed while joining {1}. The key has not been checked.	加入 {1} 时 Wi-Fi 设备出错。密钥尚未验证。
+msg	The key of {1} could not be saved.	无法保存 {1} 的密钥。
+msg	Forget	忘记
 # userland/desktop/settings/network.c:714
 msg	{1} has no saved key.	{1} 没有已保存的密钥。
 # userland/desktop/settings/network.c:718

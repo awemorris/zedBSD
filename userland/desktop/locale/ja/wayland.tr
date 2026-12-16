@@ -297,6 +297,8 @@ msg	Wi-Fi is off; turn it on to join	Wi-Fi がオフです。接続するには�
 msg	This account may not control Wi-Fi	このアカウントは Wi-Fi を操作できません
 # userland/desktop/wayland/network.c:2258
 msg	{1} did not accept the key	{1} がパスワードを受け付けませんでした
+msg	Could not save the key of {1}	{1} のパスワードを保存できませんでした
+msg	The Wi-Fi device failed while joining {1}; the key was not checked	{1} への接続中に Wi-Fi 機器が失敗しました。パスワードは確認されていません
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	通知はありません
 # userland/desktop/wayland/notify-log.c:232

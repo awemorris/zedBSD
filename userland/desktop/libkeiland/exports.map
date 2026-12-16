@@ -127,6 +127,7 @@
 		kl_system_network_query_details;
 		kl_system_network_set_scanning;
 		kl_system_network_configure_wired;
+		kl_system_network_forget_key;
 		kl_system_sharing_get_state;
 		kl_system_sharing_set_ssh;
 		kl_system_sharing_query;

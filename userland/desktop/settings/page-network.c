@@ -40,6 +40,7 @@
 #define NETWORK_WIFI_ALL	8
 #define NETWORK_KEY_FIELD	9
 #define NETWORK_AP_FIRST	100
+#define NETWORK_FORGET_FIRST	1000
 
 /* The space between two cards, and a card's inner margin. */
 #define NETWORK_GAP		16
@@ -56,6 +57,9 @@
 
 /* The room the Disconnect button takes on the row of the network in use: the button (32) and a margin. */
 #define NETWORK_DISCONNECT_ROOM	40
+
+/* The margin between a saved network's Forget button and the words and the lock around it. */
+#define NETWORK_FORGET_MARGIN	8
 
 /* A tile of the connection's state. */
 #define NETWORK_TILE_HEIGHT	78
@@ -288,6 +292,17 @@ se_network_press(
 		return;
 	default:
 		break;
+	}
+
+	/* A saved network's Forget: its key is removed from the store. */
+	if (index >= NETWORK_FORGET_FIRST) {
+		if (index - NETWORK_FORGET_FIRST >= (int)network->scan_count)
+			return;
+		ap = &network->scan[index - NETWORK_FORGET_FIRST];
+		saved = network_saved(network, ap->ssid);
+		if (saved != 0)
+			se_network_forget(app, ap->ssid);
+		return;
 	}
 
 	/* Anything else is a network of the scan. */
@@ -723,6 +738,7 @@ network_row_draw(
 	int joining;
 	int differs;
 	int control;
+	int forget;
 	int saved;
 	int words;
 	int lit;
@@ -787,10 +803,19 @@ network_row_draw(
 		glyph = SE_COLOR_ACCENT;
 	}
 
-	/* The room of the words: less on the network in use, whose row has Disconnect too. */
+	/*
+	 * The room of the words: less on the network in use, whose row has
+	 * Disconnect too, and on a saved network that is not in use, whose row
+	 * has Forget.
+	 */
 	words = width - 140;
+	forget = 0;
 	if (current != 0)
 		words = width - 140 - NETWORK_DISCONNECT_ROOM;
+	if (saved != 0 && current == 0 && joining == 0 && row->index >= 0) {
+		forget = se_button_width(app, kl_tr("Forget"));
+		words = width - 140 - forget - NETWORK_FORGET_MARGIN;
+	}
 
 	/* The picture, the SSID and the state. */
 	se_glyph_draw(canvas, SE_GLYPH_WIFI, (float)x + 12.0f, (float)y + 13.0f, 24.0f, glyph);
@@ -805,6 +830,10 @@ network_row_draw(
 	/* A network of the scan is clickable. */
 	if (row->index >= 0)
 		se_ui_hit(app, &rect, SE_HIT_CONTROL, control);
+
+	/* A saved network that is not in use has Forget left of its lock, over the row's region: the key is removed and the next join asks for a new one. */
+	if (forget != 0)
+		(void)se_button_draw(app, canvas, x + width - 70 - forget, y + (NETWORK_ROW - 32) / 2, kl_tr("Forget"), 0, 1, NETWORK_FORGET_FIRST + row->index);
 
 	/* The network in use has Disconnect left of its lock, over the row's region (ws089-p021: a picture, not a word). */
 	if (current != 0)

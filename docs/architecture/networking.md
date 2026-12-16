@@ -1624,6 +1624,35 @@ network configuration without manual user intervention.
   reset has halted it. The restarted firmware keeps nothing of the earlier
   scan, so the WLAN layer forgets its scan results when the driver gives it
   the new epoch's scan profile, and the next join waits for a new scan.
+  The automatic attempts for a saved network are paced by
+  [`wifi-backoff.c`](../../userland/base/networkd/wifi-backoff.c). The wait
+  between attempts starts at 5 seconds. When an attempt fails for any reason
+  other than the network refusing the key (`EACCES`), the wait doubles up to
+  300 seconds, so a device that fails on every join is not driven in a tight
+  loop; a refused key does not lengthen it, because the device itself worked.
+  A success, a change of the saved profiles, or an explicit Wi-Fi request
+  (on, off, connect, disconnect) puts the wait back to 5 seconds. Each failed
+  attempt logs one line with the error and the next wait, and a Wi-Fi request
+  that turns Wi-Fi on, off or disconnects logs one line with the user's id. A
+  failed join says which of two states `networkd` is left in: paused until the
+  next Wi-Fi request (the user disconnected), or not paused.
+- **Saved Keys**:
+  A key typed for a network is not kept before it is known to work.
+  The compositor stages it first (saved with the automatic join off, keeping
+  what the profile held before), then joins. If the join works, the profile is
+  committed (automatic join on). If it fails, the profile is rolled back: a
+  profile that did not exist is deleted, and an earlier one gets its old key and
+  mode back. A key the network refused, therefore, never stays in the store,
+  and a join that failed for another reason never turns on the automatic join.
+  The store (`wifi-store.c`) does each of stage, commit, rollback and forget as
+  a locked, atomic rewrite of the file. The system protocol
+  (`kl_system_network`, since manager version 40) has a `forget_key` request
+  that deletes a profile; Settings offers it as a Forget button on a saved
+  network that is not connected. A store that cannot be written is answered
+  `KL_SYSTEM_RESULT_NOT_SAVED`, which the client shows as "could not be saved"
+  and not as a failed join. A refusal (`EACCES`) of a saved network opens the
+  key field again; `EIO` and `ETIMEDOUT` are shown as a device failure, with
+  the key not checked.
 - **Diagnostics**:
   The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
   of each client admission stays on the standard error it was started with.

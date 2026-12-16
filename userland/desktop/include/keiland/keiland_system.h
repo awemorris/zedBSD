@@ -303,7 +303,8 @@ unsigned kl_system_capabilities(const struct kl_system *system);
  * Takes one answered request: 1 with its number and its error (0, EPERM,
  * ENOTSUP, EBUSY, EINVAL, ENODEV, EIO; a join's and a save_key's own
  * ENOENT: no key saved, EACCES: the network refused the key, ENETUNREACH:
- * the network is out of reach), 0 when none is answered.
+ * the network is out of reach, EROFS: the store of the keys could not be
+ * written), 0 when none is answered.
  */
 int kl_system_take_result(struct kl_system *system, uint32_t *request, int *error);
 
@@ -327,11 +328,22 @@ int kl_system_network_request(struct kl_system *system, unsigned what, const cha
 
 /*
  * Asks for a Wi-Fi network's key to be saved in the user's store and the
- * network joined, answered once it is joined or it failed.  Returns 0 when
+ * network joined, answered once it is joined or it failed.  The key stays
+ * in the store only when the join worked; a failed join puts the store back
+ * as it was.  Returns 0 when
  * asked, ENOTSUP, or EINVAL (an SSID or key outside its bounds).  The key
  * is not kept.
  */
 int kl_system_network_save_key(struct kl_system *system, const char *ssid, const char *key, uint32_t *request);
+
+/*
+ * Asks for the saved key of a Wi-Fi network to be removed from the user's
+ * store, answered once it is (a network that is not saved is removed
+ * too).  The answer is 0, or EROFS when the store could not be written.
+ * Returns 0 when asked, ENOTSUP (a desktop older than the request, or
+ * without the network), or EINVAL.
+ */
+int kl_system_network_forget_key(struct kl_system *system, const char *ssid, uint32_t *request);
 
 /*
  * Asks for the network's details: the interfaces, the DNS servers and the

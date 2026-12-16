@@ -452,6 +452,38 @@ size_t kl_backend_network_get_dns(char (*servers)[KL_BACKEND_NETWORK_ADDRESS_MAX
 int kl_backend_network_save_key(const char *ssid, const char *key);
 
 /*
+ * What a staged key replaced, kept so that a join that fails can put the
+ * credential store back: whether the network was saved before, and its
+ * mode and key (secret; the holder wipes it).
+ */
+struct kl_backend_network_undo {
+	unsigned existed;
+	unsigned automatic;
+	char key[KL_BACKEND_NETWORK_KEY_MAX + 1U];
+};
+
+/*
+ * Saves a key for a join that has not happened yet: as a profile the
+ * automatic search does not join, with the earlier key and mode (or that
+ * there were none) kept in undo.  commit_key, once the join worked, makes
+ * the profile automatic; rollback_key, once it failed, puts the earlier key
+ * and mode back, or removes the profile when there was none.  Each returns
+ * 0 or an errno value (EINVAL for an SSID or a key outside the bounds);
+ * where the OS keeps no mode a profile is joined by itself from, commit is
+ * a success that changes nothing.
+ */
+int kl_backend_network_stage_key(const char *ssid, const char *key, struct kl_backend_network_undo *undo);
+int kl_backend_network_commit_key(const char *ssid);
+int kl_backend_network_rollback_key(const char *ssid, const struct kl_backend_network_undo *undo);
+
+/*
+ * Removes the saved key of a Wi-Fi network from the user's credential
+ * store (one that is not saved is not an error).  Returns 0 or an errno
+ * value.
+ */
+int kl_backend_network_forget_key(const char *ssid);
+
+/*
  * Copies up to capacity SSIDs the user has saved keys for and returns how
  * many there are (0 when none, or the store cannot be read).
  */

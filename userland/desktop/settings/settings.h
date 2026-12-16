@@ -404,11 +404,13 @@ struct se_panel {
 
 /*
  * The network's requests Settings makes: none, the daemon's (KL_NETWORK_JOIN
- * to KL_NETWORK_WIFI_OFF; no scan, ws089-p021), and a key saved and its
- * network joined, which the compositor carries out as one request.
+ * to KL_NETWORK_WIFI_OFF; no scan, ws089-p021), a key saved and its
+ * network joined, which the compositor carries out as one request, and a
+ * saved key removed.
  */
 #define SE_NETWORK_NONE		0U
 #define SE_NETWORK_SAVE_KEY	6U
+#define SE_NETWORK_FORGET	7U
 
 /* How many seconds of the network's activity the graph keeps (one sample a second). */
 #define SE_USAGE_SAMPLES	120U
@@ -501,6 +503,7 @@ struct se_network {
 	unsigned usage_count;
 	unsigned usage_next;
 	uint32_t wired_request;
+	char forget_ssid[KL_NETWORK_SSID_MAX];
 };
 
 /*
@@ -1651,6 +1654,7 @@ int se_network_wifi_on(const struct se_network *network);
 void se_network_join(struct se_app *app, const char *ssid);
 void se_network_join_key(struct se_app *app, const char *ssid, const char *key);
 void se_network_disconnect(struct se_app *app);
+void se_network_forget(struct se_app *app, const char *ssid);
 int se_network_configure_wired(struct se_app *app, const struct kl_network_wired_config *config);
 void se_wired_edit(struct se_app *app, const struct kl_network_link *link);
 void se_storage_analyze(struct se_app *app, const char *root);

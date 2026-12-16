@@ -297,6 +297,8 @@ msg	Wi-Fi is off; turn it on to join	Wi-Fi 已关闭；请开启后再加入
 msg	This account may not control Wi-Fi	此账户无权控制 Wi-Fi
 # userland/desktop/wayland/network.c:2258
 msg	{1} did not accept the key	{1} 未接受该密钥
+msg	Could not save the key of {1}	无法保存 {1} 的密钥
+msg	The Wi-Fi device failed while joining {1}; the key was not checked	加入 {1} 时 Wi-Fi 设备出错；密钥未验证
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	无通知
 # userland/desktop/wayland/notify-log.c:232
