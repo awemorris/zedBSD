@@ -141,6 +141,12 @@ mutate M42 's/(\tatomic_raw_store_release\(&panic_takeover_cpu, \(unsigned\)hal_
 mutate M43 's/takeover != 0U && takeover == \(unsigned\)hal_cpu_current\(\) \+ 1U/takeover != 0U/'
 # M44: the mark is not set when the owner's report had gone wrong.
 mutate M44 's/(\tatomic_raw_store_release\(&panic_takeover_cpu, \(unsigned\)hal_cpu_current\(\) \+ 1U\);\n)(.*?\tif \(panic_quiet == 0U\) \{\n)/$2$1/s'
+# M45: the hal test goes through KERN_FATAL() instead of calling the HAL.
+mutate M45 's/\thal_fatal\(__FILE__, __LINE__, "test panic requested by panic.test=,hal"\);/\tKERN_FATAL("test panic requested by panic.test=,hal");/'
+# M46: the hal test's message is the fatal test's.
+mutate M46 's/"test panic requested by panic.test=,hal"\);/"test panic requested by panic.test="\);/'
+# M47: every kind of test calls the HAL directly.
+mutate M47 's/if \(panic_policy.test_kind == KERN_PANIC_TEST_HAL\) \{/if (panic_policy.test_kind != KERN_PANIC_TEST_FAULT) {/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
