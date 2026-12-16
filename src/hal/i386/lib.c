@@ -17,6 +17,7 @@
 
 #include "../fatal-guard.h"
 #include "asm.h"
+#include "i386.h"
 #include "smp.h"
 
 static struct hal_fatal_guard fatal_guard;
@@ -24,7 +25,6 @@ static void *(*allocator_alloc)(size_t size);
 static void (*allocator_free)(void *p);
 
 static void put_unsigned(uint64_t value, unsigned base, int upper, int width, int zero);
-static bool cpuid_supported(void);
 
 /*
  * Counts bytes in a terminated string.
@@ -539,7 +539,7 @@ hal_entropy_fill(
 
 	/* A 386 or an early 486 has no CPUID, and so no RDRAND either. */
 	bytes = buffer;
-	if (!cpuid_supported())
+	if (!i386_cpuid_supported())
 		return false;
 
 	/* Queries whether this processor implements RDRAND. */
@@ -586,8 +586,8 @@ hal_entropy_fill(
  * CPUID; on a 386 and on early 486s the bit stays as it was.  EFLAGS is
  * restored before returning.
  */
-static bool
-cpuid_supported(
+bool
+i386_cpuid_supported(
 	void)
 {
 	uint32_t original;

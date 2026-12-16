@@ -16,6 +16,7 @@
 #include "asm.h"
 #include "int.h"
 #include "irq.h"
+#include "mce.h"
 #include "pic.h"
 #include "space.h"
 #include "task.h"
@@ -111,6 +112,15 @@ int_handler(
 	is_handled = 0;
 	int_num = fp->int_num;
 	user_interrupt = 0;
+
+	/*
+	 * A machine check has its own path whichever ring it hit: it reports the
+	 * machine, not the program, and it never returns (BUG-890).
+	 */
+	if (int_num == INT_MACHINE_CHECK) {
+		i386_mce_handle(fp);
+		return;
+	}
 
 	/* Recognizes asynchronous interrupts which can return to user mode. */
 	if ((fp->cs & 3U) == 3U) {

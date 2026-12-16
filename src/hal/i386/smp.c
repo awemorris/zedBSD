@@ -17,6 +17,7 @@
 #include "int.h"
 #include "irq.h"
 #include "lapic.h"
+#include "mce.h"
 #include "percpu.h"
 #include "smp.h"
 #include "space.h"
@@ -230,6 +231,7 @@ i386_smp_ap_entry(
 	stack_top = (uintptr_t)cpus[cpu].stack + AP_STACK_SIZE;
 	i386_percpu_init(cpu, stack_top);
 	i386_int_load();
+	i386_mce_init_cpu();
 	i386_space_init_secondary();
 	i386_task_init_secondary(cpu, stack_top);
 

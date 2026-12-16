@@ -21,7 +21,8 @@
  * The expected values are the vector assignments of src/hal/x86_64/defs.h
  * (IRQ 0x40 to 0x7f, MSI 0xd0 to 0xdf, notify 0xf0, TLB 0xf1, error 0xfe,
  * spurious 0xff, system call 0xc2 and the 0xc3 marker) and the architectural
- * rule that vectors 0 to 31 are exceptions, written out by hand below.
+ * rule that vectors 0 to 31 are exceptions (the NMI, vector 2, and the machine check,
+ * vector 18, being classes of their own), written out by hand below.
  */
 
 #include <stdint.h>
@@ -37,6 +38,7 @@
 static void expect(int condition, const char *what);
 static void expect_class(int vector, uint64_t cs, enum amd64_int_class want, const char *what);
 static void test_nmi(void);
+static void test_mce(void);
 static void test_exceptions(void);
 static void test_irq_range(void);
 static void test_msi_range(void);
@@ -57,6 +59,7 @@ main(
 {
 	/* Runs the checks. */
 	test_nmi();
+	test_mce();
 	test_exceptions();
 	test_irq_range();
 	test_msi_range();
@@ -126,6 +129,30 @@ test_nmi(void)
 }
 
 /*
+ * Vector 18 is the machine check from either ring (BUG-890): never a fault
+ * handed to a process.
+ */
+static void
+test_mce(void)
+{
+	/* From ring 3 it is not an exception delivered to the process. */
+	expect_class(18, CS_USER, AMD64_INT_CLASS_MCE, "machine check from ring 3");
+
+	/* From ring 0 it is the same class. */
+	expect_class(18, CS_KERNEL, AMD64_INT_CLASS_MCE, "machine check from ring 0");
+
+	/* Its neighbours are still faults. */
+	expect_class(17, CS_USER, AMD64_INT_CLASS_FAULT, "alignment check is a fault");
+	expect_class(19, CS_USER, AMD64_INT_CLASS_FAULT, "SIMD exception is a fault");
+
+	/* It never runs the user-return work, even from ring 3. */
+	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_MCE, CS_USER) == 0,
+	    "machine check from ring 3 has no user-return work");
+	expect(amd64_int_returns_to_user(AMD64_INT_CLASS_MCE, CS_KERNEL) == 0,
+	    "machine check from ring 0 has no user-return work");
+}
+
+/*
  * The other vectors below 32 are exceptions from either ring.
  */
 static void
@@ -135,9 +162,9 @@ test_exceptions(void)
 	enum amd64_int_class from_user;
 	enum amd64_int_class from_kernel;
 
-	/* Walks 0 to 31 except the NMI. */
+	/* Walks 0 to 31 except the NMI and the machine check. */
 	for (vector = 0; vector < 32; vector++) {
-		if (vector == 2)
+		if (vector == 2 || vector == 18)
 			continue;
 		from_user = amd64_int_classify(vector, CS_USER);
 		from_kernel = amd64_int_classify(vector, CS_KERNEL);

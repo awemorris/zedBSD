@@ -52,6 +52,7 @@ KERN_SOURCES += \
 	src/hal/cpu-up.c \
 	src/hal/x86/boot-parameters.c \
 	src/hal/x86/io.c \
+	src/hal/x86/mce-policy.c \
 	src/hal/i386/percpu.c \
 	src/hal/i386/lib.c \
 	src/hal/i386/atomic.c \
@@ -59,6 +60,7 @@ KERN_SOURCES += \
 	src/hal/i386/page.c \
 	src/hal/i386/space.c \
 	src/hal/i386/int.c \
+	src/hal/i386/mce.c \
 	src/hal/i386/cmain.c \
 	src/hal/i386/task.c \
 	src/hal/i386/debug.c \

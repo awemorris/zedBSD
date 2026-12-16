@@ -13,6 +13,7 @@
 #include "cr4-policy.h"
 #include "defs.h"
 #include <hal/hal.h>
+#include "mce.h"
 #include "xstate.h"
 
 /*
@@ -433,6 +434,7 @@ amd64_cpu_init(
 	int boot_cpu;
 	int selected;
 	int use_osxsave;
+	int use_mce;
 	int enable_error;
 	int error;
 
@@ -469,11 +471,19 @@ amd64_cpu_init(
 		use_osxsave = 1;
 
 	/*
+	 * Asks CPUID whether the machine-check exception exists, because CR4.MCE
+	 * on a CPU (or hypervisor) without it is a #GP (BUG-890).
+	 */
+	use_mce = amd64_mce_available();
+
+	/*
 	 * Replaces CR4 with the kernel's allow-list so that every CPU runs
 	 * with the same value, whatever the firmware left on the boot CPU.
-	 * OSXSAVE is in the list only when the extended state is used.
+	 * OSXSAVE is in the list only when the extended state is used, and MCE
+	 * whenever the CPU has it: a machine check then reaches the IDT (its own
+	 * stack and handler) instead of resetting the machine.
 	 */
-	cr4 = amd64_cr4_compose(cr4_before, use_osxsave);
+	cr4 = amd64_cr4_compose(cr4_before, use_osxsave, use_mce);
 	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
 
 	/* Programs XCR0, which needs OSXSAVE, and checks the processor agrees. */
@@ -481,7 +491,7 @@ amd64_cpu_init(
 		enable_error = amd64_xstate_cpu_enable(boot_cpu);
 		if (enable_error != 0) {
 			/* Takes OSXSAVE away again; the boot CPU now runs FXSAVE. */
-			cr4 = amd64_cr4_compose(cr4_before, 0);
+			cr4 = amd64_cr4_compose(cr4_before, 0, use_mce);
 			__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
 
 			/* A secondary CPU that cannot run the boot layout must stop. */

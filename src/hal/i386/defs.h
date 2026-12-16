@@ -77,6 +77,7 @@
 #define INT_DIVBYZERO		(0x00)
 #define INT_GPE			(0x0d)
 #define INT_PAGEFAULT		(0x0e)
+#define INT_MACHINE_CHECK	(0x12)
 #define INT_SYSCALL		(0xc2)
 #define INT_CPU_NOTIFY		(0xd0)
 #define INT_CPU_PANIC		(0xd1)

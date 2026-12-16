@@ -36,6 +36,10 @@ amd64_int_classify(
 	if (vector == AMD64_INT_VECTOR_NMI)
 		return AMD64_INT_CLASS_NMI;
 
+	/* The machine check is its own class in either ring. */
+	if (vector == AMD64_INT_VECTOR_MCE)
+		return AMD64_INT_CLASS_MCE;
+
 	/* The other architectural exceptions. */
 	if (vector >= 0 && vector < AMD64_INT_EXCEPTION_COUNT)
 		return AMD64_INT_CLASS_FAULT;

@@ -16,6 +16,7 @@
 #include "image.h"
 #include "descriptor.h"
 #include "irq.h"
+#include "mce.h"
 #include "clock.h"
 #include "percpu.h"
 #include "smp.h"
@@ -82,6 +83,9 @@ prekern_amd64_cmain(
 	amd64_syscall_init();
 
 	hal_puts("A64 IDT READY\n");
+
+	/* Records what the firmware left of the machine-check registers (BUG-890). */
+	amd64_mce_report_boot();
 
 	/* Discovers the platform interrupt topology from ACPI. */
 	rsdp_address = prekern_bsp_acpi_rsdp();

@@ -33,11 +33,16 @@
  * kernel uses, so that the firmware's leftover bits on the boot CPU (for
  * example OSXSAVE, FSGSBASE, SMEP) never differ from an application CPU.
  * OSXSAVE is set when osxsave is nonzero and never taken from current.
+ * MCE is set when mce is nonzero (the CPU reports the machine-check
+ * exception, CPUID.1:EDX bit 7) and never taken from current either: a
+ * firmware's MCE bit is not trusted, and setting a bit the CPU lacks is a
+ * #GP.
  */
 uint64_t
 amd64_cr4_compose(
 	uint64_t current,
-	int osxsave)
+	int osxsave,
+	int mce)
 {
 	uint64_t cr4;
 
@@ -47,6 +52,14 @@ amd64_cr4_compose(
 	/* Adds OSXSAVE only for a kernel that manages extended state. */
 	if (osxsave != 0)
 		cr4 |= AMD64_CR4_OSXSAVE;
+
+	/*
+	 * Adds MCE only for a CPU that has it: with CR4.MCE clear an
+	 * uncorrectable machine check shuts the CPU down and the machine
+	 * resets without leaving anything behind (BUG-890).
+	 */
+	if (mce != 0)
+		cr4 |= AMD64_CR4_MCE;
 
 	/* Reports the CR4 value to run with. */
 	return cr4;

@@ -80,6 +80,10 @@ mutate M13 's/user = \(cs & SELECTOR_PRIVILEGE_MASK\) == SELECTOR_RING_USER;/use
 mutate M14 's/vector >= 0 &&/vector >= -1 \&\&/'
 # M15: the error vector is not recognised.
 mutate M15 's/if \(vector == AMD64_VECTOR_ERROR\)\n\t\treturn AMD64_INT_CLASS_ERROR;\n//'
+# M16: vector 18 is a fault, like the other exceptions (BUG-890).
+mutate M16 's/if \(vector == AMD64_INT_VECTOR_MCE\)\n\t\treturn AMD64_INT_CLASS_MCE;\n//'
+# M17: the machine check runs the user-return work from ring 3.
+mutate M17 's/if \(class == AMD64_INT_CLASS_IRQ\)\n\t\treturn 1;/if (class == AMD64_INT_CLASS_IRQ || class == AMD64_INT_CLASS_MCE)\n\t\treturn 1;/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

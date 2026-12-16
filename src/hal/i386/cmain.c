@@ -16,6 +16,7 @@
 #include "clock.h"
 #include "i386.h"
 #include "irq.h"
+#include "mce.h"
 #include "smp.h"
 #include "space.h"
 
@@ -57,6 +58,8 @@ cmain(
 	i386_page_init();
 	i386_space_init();
 	i386_int_init();
+	i386_mce_init_cpu();
+	i386_mce_report_boot();
 	irq_init();
 	bsp_timer_init();
 	(void)i386_interrupt_select();
