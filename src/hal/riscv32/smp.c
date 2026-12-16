@@ -361,8 +361,10 @@ hal_cpu_notify_mask(
 		if (!named)
 			continue;
 		error = send_reason(cpu, RISCV32_IPI_NOTIFY);
+
+		/* A failure after the check leaves the mask half notified, which the contract rules out. */
 		if (error != HAL_OK)
-			return error;
+			HAL_FATAL("riscv32 CPU notify delivery failed");
 	}
 
 	/* Succeeded: every named hart runs kernel_cpu_notify_handler(). */

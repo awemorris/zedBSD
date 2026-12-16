@@ -139,13 +139,25 @@ stores 0 and the set of points is always empty.
 .SH RETURN VALUES
 All return 0 on success.
 .SH ERRORS
-On x86_64 and arm64 every failure returns \-1: a null task or pointer, a
-task with no user frame for the single-step functions, a count above
-.BR HAL_DEBUG_POINT_MAX ,
-a point or a set that does not fit, or a
+.B hal_task_set_debug_points
+and
+.B hal_task_get_debug_points
+fail with:
+.TP
+.B HAL_ERR_INVALID
+A null task or pointer, or a
 .I capacity
-that is too small.
-On riscv64 the failures are
+that is too small for the points the task has.
+.TP
+.B HAL_ERR_UNSUPPORTED
+A count above
+.BR HAL_DEBUG_POINT_MAX ,
+or a point or a set that this processor cannot hold (on riscv64, any nonzero
+count).
+.PP
+On x86_64 and arm64 the single-step functions return \-1 for a null task or
+pointer and for a task with no user frame.
+On riscv64 the single-step functions fail with
 .B HAL_ERR_INVALID
 (a null task or pointer) and
 .BR HAL_ERR_UNSUPPORTED .

@@ -8,7 +8,8 @@
 /*
  * Data cache maintenance for drivers.
  *
- * Built only for architectures whose HAL implements hal_dcache_*.
+ * The work is the HAL's hal_dcache_*, which do nothing on a machine whose
+ * devices snoop the processor caches.
  */
 
 #include <kern/dcache.h>

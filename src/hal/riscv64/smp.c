@@ -394,8 +394,10 @@ hal_cpu_notify_mask(
 
 		/* Raises the notification on the named hart. */
 		error = send_reason(cpu, RISCV64_IPI_NOTIFY);
+
+		/* A failure after the check leaves the mask half notified, which the contract rules out. */
 		if (error != HAL_OK)
-			return error;
+			HAL_FATAL("riscv64 CPU notify delivery failed");
 	}
 
 	/* Succeeded: every named hart runs kernel_cpu_notify_handler(). */
@@ -576,8 +578,9 @@ send_reason(
 /*
  * Starts one hart through the firmware and waits until it is up.
  *
- * A hart that does not come up stops the boot: the kernel was already
- * told it exists.
+ * A hart that the firmware does not start, or that does not come up, is
+ * reported to the caller as an error; the kernel was already told the
+ * hart exists and decides what a missing hart means for the boot.
  */
 static int
 start_one(
@@ -614,7 +617,9 @@ start_one(
 		hal_printf("RISCV64 SMP hart %lu could not be started (%u)\n",
 			   cpu_hart_id[cpu],
 			   (uint32_t)error);
-		HAL_FATAL("riscv64 secondary hart did not start");
+
+		/* Failed: the firmware did not start the hart. */
+		return HAL_ERR_IO;
 	}
 
 	/* Waits for the hart to publish itself, up to the limit. */
@@ -627,14 +632,16 @@ start_one(
 		if (ready)
 			break;
 
-		/* A hart that does not come up stops the boot. */
+		/* A hart that does not come up within the wait is reported. */
 		now = riscv64_read_time();
 		if (now >= deadline) {
 			hal_printf("RISCV64 SMP cpu %u (hart %lu) did not come up; "
 				   "boot with cpus=1 to use one hart\n",
 				   (uint32_t)cpu,
 				   cpu_hart_id[cpu]);
-			HAL_FATAL("riscv64 secondary hart did not come up");
+
+			/* Failed: the hart never published itself. */
+			return HAL_ERR_TIMEOUT;
 		}
 
 		/* Waits a moment before looking again. */
