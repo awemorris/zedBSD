@@ -40,6 +40,7 @@
 #include "ace-stream.h"
 #include "check.h"
 #include "fake-audio.h"
+#include "fake-dma.h"
 #include "fake-kern.h"
 #include "regmodel.h"
 
@@ -94,56 +95,8 @@ struct fixture {
 
 static struct fixture fx;
 
-/* The DMA memory the fake allocator has handed out and not got back. */
-static unsigned dma_live;
-static unsigned dma_fail;
-static unsigned dma_allocs;
-static size_t dma_last_alignment;
+/* The device the pool is given; the fake allocator never looks at it. */
 static char dma_device_byte;
-
-/* Fakes the DMA allocator: aligned host memory filled with a pattern. */
-int
-drv_dma_alloc_coherent(
-	struct drv_dma_device *device,
-	size_t size,
-	size_t alignment,
-	struct drv_dma_buffer *buffer)
-{
-	void *memory;
-
-	(void)device;
-	if (dma_fail != 0) {
-		dma_fail--;
-		return ENOMEM;
-	}
-	if (posix_memalign(&memory, alignment, size) != 0)
-		return ENOMEM;
-	memset(memory, 0xa5, size);
-	memset(buffer, 0, sizeof(*buffer));
-	buffer->address = memory;
-	buffer->device_address = (uint64_t)(uintptr_t)memory;
-	buffer->size = size;
-	dma_live++;
-	dma_allocs++;
-	dma_last_alignment = alignment;
-	return 0;
-}
-
-/* Fakes the DMA free: the memory goes back. */
-void
-drv_dma_free_coherent(
-	struct drv_dma_device *device,
-	struct drv_dma_buffer *buffer)
-{
-	(void)device;
-	if (buffer->address == NULL) {
-		fake_fail(__FILE__, __LINE__, "free of no memory");
-		return;
-	}
-	free(buffer->address);
-	memset(buffer, 0, sizeof(*buffer));
-	dma_live--;
-}
 
 /* Applies a held-back effect that is due. */
 static void
@@ -293,9 +246,7 @@ fixture_init(
 	int error;
 
 	memset(&fx, 0, sizeof(fx));
-	dma_live = 0;
-	dma_fail = 0;
-	dma_allocs = 0;
+	fake_dma_reset();
 	regmodel_init(&fx.model, NULL);
 	regmodel_range(&fx.model, 0, 0x2000U);
 	fx.base = regmodel_io(&fx.model);
@@ -345,7 +296,7 @@ fixture_done(void)
 {
 	ace_stream_put(&fx.pool, &fx.pool.stream[0]);
 	ace_stream_put(&fx.pool, &fx.pool.stream[1]);
-	CHECK_EQ_U32(dma_live, 0);
+	CHECK_EQ_U32(fake_dma_live(), 0);
 	regmodel_free(&fx.model);
 }
 
@@ -634,7 +585,7 @@ test_pool(void)
 	CHECK_EQ_INT(play->capture, 0);
 	CHECK(play->bdl.address != NULL);
 	CHECK_EQ_U32(play->bdl.size, 4096);
-	CHECK_EQ_U32(dma_last_alignment, 128);
+	CHECK_EQ_U32(fake_dma_last_alignment(), 128);
 	CHECK_EQ_U32((unsigned)(play->bdl.device_address % 128), 0);
 
 	/* The list was cleared, whatever the memory held. */
@@ -675,27 +626,27 @@ test_pool(void)
 
 	/* Putting back a stream frees its memory and the stream can be taken. */
 	ace_stream_put(&fx.pool, capture);
-	CHECK_EQ_U32(dma_live, 1);
+	CHECK_EQ_U32(fake_dma_live(), 1);
 	again = NULL;
 	error = ace_stream_get(&fx.pool, 1, &again);
 	CHECK_EQ_INT(error, 0);
 	CHECK(again == capture);
-	CHECK_EQ_U32(dma_live, 2);
+	CHECK_EQ_U32(fake_dma_live(), 2);
 
 	/* A put of a pointer that is not the pool's, or of NULL, is ignored. */
 	ace_stream_put(&fx.pool, NULL);
 	ace_stream_put(NULL, play);
 	ace_stream_put(&fx.pool, (struct ace_stream *)&pool);
-	CHECK_EQ_U32(dma_live, 2);
+	CHECK_EQ_U32(fake_dma_live(), 2);
 
 	/* A put of a stream that is not taken is ignored. */
 	ace_stream_put(&fx.pool, play);
-	CHECK_EQ_U32(dma_live, 1);
+	CHECK_EQ_U32(fake_dma_live(), 1);
 	ace_stream_put(&fx.pool, play);
-	CHECK_EQ_U32(dma_live, 1);
+	CHECK_EQ_U32(fake_dma_live(), 1);
 
 	/* A failed allocation is ENOMEM and leaves the stream free. */
-	dma_fail = 1;
+	fake_dma_fail(1);
 	again = NULL;
 	error = ace_stream_get(&fx.pool, 0, &again);
 	CHECK_EQ_INT(error, ENOMEM);
@@ -703,7 +654,7 @@ test_pool(void)
 	CHECK_EQ_U32(fx.pool.taken[0], 0);
 	error = ace_stream_get(&fx.pool, 0, &again);
 	CHECK_EQ_INT(error, 0);
-	CHECK_EQ_U32(dma_live, 2);
+	CHECK_EQ_U32(fake_dma_live(), 2);
 
 	CHECK_EQ_U32(fake_failures(), 0);
 	fixture_done();
