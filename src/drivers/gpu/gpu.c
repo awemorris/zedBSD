@@ -2840,12 +2840,16 @@ gpu_console_return_locked(
 			break;
 		}
 
-		/* A device offline or failed is not asked: it is taken as busy. */
+		/*
+		 * A device withdrawn or being reset is not asked: it is taken as busy.  One the GPU
+		 * failed on is asked, as its display may run apart from the GPU; the driver answers
+		 * from the display's own state and does not wait for the GPU.
+		 */
 		kern_memset(&answers[count], 0, sizeof(answers[count]));
 		answers[count].number = device->number;
 		answers[count].has_op = 1U;
 		asked[count] = NULL;
-		if (device->online == 0U || device->error != 0) {
+		if (drv_gpu_console_askable(device->online, device->recovering) == 0) {
 			answers[count].error = EBUSY;
 		} else {
 			device->console_calls++;
@@ -11235,6 +11239,7 @@ gpu_recover_unused(
 	uint64_t started;
 	uint64_t epoch;
 	unsigned long irq;
+	unsigned cleared;
 	int failure;
 	int result;
 
@@ -11264,6 +11269,7 @@ gpu_recover_unused(
 		(void)gpu_device_fail(device, NULL, result);
 
 	/* The device's state, then the waiting opens. */
+	cleared = 0U;
 	irq = spin_lock_irqsave(&gpu_registry_lock);
 
 	device->recovering = 0U;
@@ -11272,11 +11278,16 @@ gpu_recover_unused(
 		if (device->fault_epoch == epoch && device->fault_epoch_overflow == 0U) {
 			device->error = 0;
 			device->quarantined = 0U;
+			cleared = 1U;
 		}
 	}
 	gpu_capacity_changed_locked(device);
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* The device is askable again: the display core looks again at the console, with no registry lock held. */
+	if (cleared != 0U)
+		drv_gpu_console_ready(device);
 }
 
 /*
@@ -11750,6 +11761,7 @@ gpu_reset_end(
 	struct drv_gpu_device *device;
 	const struct drv_gpu_recovery_ops *recovery;
 	unsigned long irq;
+	unsigned cleared;
 
 	/* A failed reset: the hardware's use stops and every open sees the loss. */
 	device = session->device;
@@ -11760,6 +11772,7 @@ gpu_reset_end(
 	}
 
 	/* The device's and the open's state, then the waiting opens. */
+	cleared = 0U;
 	irq = spin_lock_irqsave(&gpu_registry_lock);
 
 	device->recovering = 0U;
@@ -11768,6 +11781,7 @@ gpu_reset_end(
 		if (device->fault_epoch == epoch && device->fault_epoch_overflow == 0U) {
 			device->error = 0;
 			device->quarantined = 0U;
+			cleared = 1U;
 		} else {
 			/* A fault after the reset took the device keeps it failed; the answer says so. */
 			result = device->error;
@@ -11781,6 +11795,10 @@ gpu_reset_end(
 	gpu_capacity_changed_locked(device);
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* The device is askable again: the display core looks again at the console, with no registry lock held. */
+	if (cleared != 0U)
+		drv_gpu_console_ready(device);
 
 	/* The reset's outcome. */
 	if (result != 0)

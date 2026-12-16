@@ -313,6 +313,31 @@ drv_gpu_console_verdict(
 }
 
 /*
+ * Tells whether the core asks a display device whether the boot framebuffer
+ * is shown again.
+ *
+ * A device being withdrawn or reset is not asked and counts as busy.  A
+ * device the GPU failed on is asked: its display often runs apart from the
+ * GPU, so its driver answers from the display's own state.
+ */
+int
+drv_gpu_console_askable(
+	unsigned online,
+	unsigned recovering)
+{
+	/* A device being withdrawn is going away. */
+	if (online == 0U)
+		return 0;
+
+	/* A device being reset has its hardware taken by the reset. */
+	if (recovering != 0U)
+		return 0;
+
+	/* Succeeded: the driver may be asked. */
+	return 1;
+}
+
+/*
  * Orders a display driver's four facts into the answer of the
  * console_surface display operation.
  *

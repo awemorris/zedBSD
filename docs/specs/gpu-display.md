@@ -605,7 +605,11 @@ See [the device interface](gpu-interface.md) for the general rules.
   device would answer), is busy or not showing the boot screen, the console stays
   off the display, and the kernel logs the reason once per boot. A device that is
   bringing the boot framebuffer back answers "in progress" instead of busy: the
-  kernel waits, logs nothing, and asks again when the device says it is done. A device that
+  kernel waits, logs nothing, and asks again when the device says it is done. A device whose
+  GPU has failed is asked like any other, since its display often runs apart from
+  the GPU, so a failed GPU does not keep the console off the screen; a device being
+  reset or withdrawn is not asked and counts as busy, and the kernel asks again once
+  a reset has succeeded. A device that
   draws the console itself, or never shows the boot framebuffer again, answers
   that the boot framebuffer is not its own (venus; ghci too when the boot
   framebuffer is outside its BARs, and it answers busy when it is inside them).
