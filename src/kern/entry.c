@@ -45,6 +45,7 @@
 #include "kern/sysctl.h"
 #include "kern/thermal.h"
 #include "kern/thread.h"
+#include "kern/vm-phys.h"
 
 /*
  * The fixed kernel heap.  A small allocation that does not fit falls back
@@ -67,12 +68,32 @@
 /* Marks a live large allocation's header, so kern_free() finds it without a search. */
 #define KERNEL_LARGE_MAGIC 0x6b6c617267656d6bULL
 
+/*
+ * Whose books a large allocation is in, which decides where it goes back.
+ *
+ * A charged one is counted as pinned kernel memory and gives its pages back
+ * to the count.  The HAL's own allocations are not counted (the kernel
+ * claims their memory before it calls the HAL).  One of an I/O token is a
+ * slot of the token's arena and does not go to the HAL.
+ */
+enum kernel_large_kind {
+	KERNEL_LARGE_CHARGED,
+	KERNEL_LARGE_TOKEN,
+	KERNEL_LARGE_UNCHARGED
+};
+
+/*
+ * The header in front of a large allocation, which says how to give it back.
+ */
 struct kernel_large_allocation {
 	struct kernel_large_allocation *next;
 	struct kernel_large_allocation *prev;
 	void *pointer;
 	uint64_t magic;
 	struct kern_pmem memory;
+	struct vm_io_token *token;
+	uint32_t charged;
+	uint8_t kind;
 };
 
 /* The hidden header's size: the block starts this far into its first page. */
@@ -128,22 +149,66 @@ extern char __kernel_vma_start[], __kernel_vma_end[];
 
 static bool kernel_heap_lock_enter(void);
 static void kernel_heap_lock_leave(bool enabled);
+static void *kernel_allocate(size_t size, enum kernel_large_kind kind);
+static void *kern_malloc_uncharged(size_t size);
 
 /*
  * Allocates kernel memory.
  *
  * Small requests are served from the fixed heap; large ones, and small ones
  * the fragmented heap cannot serve, get page-backed physical memory with a
- * hidden header that records the allocation for kern_free().
+ * hidden header that records the allocation for kern_free().  The pages of
+ * a large one are counted as pinned kernel memory and stay above the floor
+ * of the kernel.
  */
 void *
 kern_malloc(
 	size_t size)
 {
+	return kernel_allocate(size, KERNEL_LARGE_CHARGED);
+}
+
+/*
+ * Allocates kernel memory out of an I/O token's arena, or as kern_malloc()
+ * does when there is no token.
+ */
+void *
+kern_malloc_io(
+	struct vm_io_token *token,
+	size_t size)
+{
+	/* No token has an arena yet: every request is an ordinary one. */
+	(void)token;
+
+	return kern_malloc(size);
+}
+
+/*
+ * Allocates kernel memory that the books do not count, for the HAL.
+ *
+ * The kernel claims the memory of a call into the HAL before it makes the
+ * call, so what the HAL allocates inside it is already accounted for.
+ */
+static void *
+kern_malloc_uncharged(
+	size_t size)
+{
+	return kernel_allocate(size, KERNEL_LARGE_UNCHARGED);
+}
+
+/*
+ * Allocates kernel memory, counting it or not.
+ */
+static void *
+kernel_allocate(
+	size_t size,
+	enum kernel_large_kind kind)
+{
 	struct kernel_large_allocation *large;
 	struct kern_pmem memory;
 	void *result;
 	size_t header_size;
+	size_t pages;
 	bool enabled;
 
 	/* Tries the fixed heap first for a small request. */
@@ -168,11 +233,25 @@ kern_malloc(
 	if (size > SIZE_MAX - header_size)
 		return NULL;
 
-	/* Allocates page-aligned physical memory for the header and the block. */
+	/* Counts the pages the block takes. */
 	memory.size = size + header_size;
-	if (hal_pmem_alloc(memory.size, KERN_PAGE_SIZE,
-			   &memory.paddr) != HAL_OK)
+	pages = memory.size / KERN_PAGE_SIZE;
+	if ((memory.size % KERN_PAGE_SIZE) != 0)
+		pages++;
+
+	/* Counts them as pinned kernel memory and claims them above the floor of the kernel. */
+	if (kind == KERNEL_LARGE_CHARGED && vm_phys_kernel_take(pages) != 0)
 		return NULL;
+
+	/* Allocates page-aligned physical memory for the header and the block. */
+	if (hal_pmem_alloc(memory.size, KERN_PAGE_SIZE,
+			   &memory.paddr) != HAL_OK) {
+		if (kind == KERNEL_LARGE_CHARGED)
+			vm_phys_kernel_cancel(pages);
+		return NULL;
+	}
+	if (kind == KERNEL_LARGE_CHARGED)
+		vm_phys_kernel_settle(pages);
 
 	/* Fills the header and links it into the large allocation list. */
 	large = hal_pmem_to_kernel(memory.paddr);
@@ -181,6 +260,10 @@ kern_malloc(
 	    header_size;
 	large->memory = memory;
 	large->magic = KERNEL_LARGE_MAGIC;
+	large->kind = (uint8_t)kind;
+	large->charged = 0;
+	if (kind == KERNEL_LARGE_CHARGED)
+		large->charged = (uint32_t)pages;
 	enabled = kernel_heap_lock_enter();
 	large->next = kernel_large_allocations;
 	if (large->next != NULL)
@@ -234,9 +317,13 @@ kern_free(
 	struct kernel_large_allocation *large;
 	struct kern_pmem memory;
 	uintptr_t address;
+	size_t charged;
+	unsigned kind;
 	bool enabled;
 
 	large = NULL;
+	charged = 0;
+	kind = KERNEL_LARGE_UNCHARGED;
 	address = (uintptr_t)pointer;
 
 	/* Ignores a null pointer. */
@@ -268,6 +355,8 @@ kern_free(
 			large->next->prev = large->prev;
 		large->magic = 0;
 		memory = large->memory;
+		charged = large->charged;
+		kind = large->kind;
 	}
 
 	kernel_heap_lock_leave(enabled);
@@ -280,9 +369,19 @@ kern_free(
 		HAL_FATAL("invalid kernel allocation free");
 	}
 
+	/* A slot of a token's arena goes back to the token, not to the HAL. */
+	if (kind == KERNEL_LARGE_TOKEN)
+		HAL_FATAL("kernel token allocation without a token arena");
+
 	/* Releases the physical memory outside the lock. */
 	if (hal_pmem_free(&memory.paddr, memory.size) != HAL_OK)
 		HAL_FATAL("kernel large allocation free failed");
+
+	/* Takes the pages back out of the books, and notes them freed. */
+	if (kind == KERNEL_LARGE_CHARGED)
+		vm_phys_kernel_freed(charged);
+	else
+		vm_phys_freed(memory.size / KERN_PAGE_SIZE + ((memory.size % KERN_PAGE_SIZE) != 0));
 }
 
 /*
@@ -599,7 +698,8 @@ kernel_alloc(
 {
 	void *result;
 
-	result = kern_malloc(size);
+	/* The books count nothing of the HAL's own allocations. */
+	result = kern_malloc_uncharged(size);
 
 	/* Reports the allocation. */
 	return result;

@@ -1078,6 +1078,7 @@ show_vm_commit(
 	void)
 {
 	struct vm_statistics vm;
+	struct vm_commit_statistics commit;
 	int status;
 	int saved;
 	int fd;
@@ -1096,6 +1097,9 @@ show_vm_commit(
 		return -1;
 	}
 
+	/* Samples the books of the strict commit; a kernel without them leaves the extra line out. */
+	status = ioctl(fd, KERN_SYSTEM_GET_COMMIT, &commit);
+
 	close(fd);
 
 	/* Prints the commit charge and the physical memory it is compared with. */
@@ -1108,6 +1112,53 @@ show_vm_commit(
 	       (unsigned long long)vm.physical_free,
 	       (unsigned long long)vm.swap_total * KERN_SYSTEM_SWAP_PAGE_SIZE,
 	       (unsigned long long)vm.swap_free * KERN_SYSTEM_SWAP_PAGE_SIZE);
+
+	/* Prints the pages the kernel holds as page tables, which the checks of the strict commit compare. */
+	printf("vm.kern.page_tables: %llu\n", (unsigned long long)vm.kern_page_tables);
+
+	/* Prints the books of the strict commit, which the line above sums up. */
+	if (status == 0 && commit.version >= VM_COMMIT_STATISTICS_VERSION) {
+		printf("vm.commit.swappable: limit=%llu used=%llu available=%llu "
+		       "root_reserve=%llu\n",
+		       (unsigned long long)commit.swappable_limit,
+		       (unsigned long long)commit.swappable_used,
+		       (unsigned long long)commit.swappable_available,
+		       (unsigned long long)commit.root_reserve_swappable);
+		printf("vm.commit.pinned: limit=%llu used=%llu available=%llu "
+		       "root_reserve=%llu working_minimum=%llu\n",
+		       (unsigned long long)commit.pinned_limit,
+		       (unsigned long long)commit.pinned_used,
+		       (unsigned long long)commit.pinned_available,
+		       (unsigned long long)commit.root_reserve_pinned,
+		       (unsigned long long)commit.working_minimum);
+		printf("vm.commit.kinds: kernel=%llu pin=%llu pages=%llu "
+		       "metadata=%llu page_tables=%llu threads=%llu exec=%llu "
+		       "hal_fixed=%llu\n",
+		       (unsigned long long)commit.kernel_used,
+		       (unsigned long long)commit.pin_used,
+		       (unsigned long long)commit.pages_used,
+		       (unsigned long long)commit.metadata_used,
+		       (unsigned long long)commit.page_tables_used,
+		       (unsigned long long)commit.threads_used,
+		       (unsigned long long)commit.exec_used,
+		       (unsigned long long)commit.hal_fixed_used);
+		printf("vm.commit.floors: free_reserve=%llu floor_frame=%llu "
+		       "floor_kernel=%llu io_reserve=%llu io_reserve_used=%llu\n",
+		       (unsigned long long)commit.free_reserve,
+		       (unsigned long long)commit.floor_frame,
+		       (unsigned long long)commit.floor_kernel,
+		       (unsigned long long)commit.io_reserve,
+		       (unsigned long long)commit.io_reserve_used);
+		printf("vm.commit.events: stalls=%llu metadata_overruns=%llu "
+		       "forced_after_init=%llu user_refusals=%llu io_overruns=%llu "
+		       "io_waits=%llu\n",
+		       (unsigned long long)commit.stalls,
+		       (unsigned long long)commit.metadata_overruns,
+		       (unsigned long long)commit.forced_after_init,
+		       (unsigned long long)commit.user_refusals,
+		       (unsigned long long)commit.io_overruns,
+		       (unsigned long long)commit.io_waits);
+	}
 
 	/* Succeeded. */
 	return 0;

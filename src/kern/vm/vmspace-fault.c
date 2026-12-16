@@ -23,6 +23,7 @@
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
 #include "kern/vm-reclaim.h"
+#include "kern/vm-phys-hal.h"
 #include <uapi/errno.h>
 #include <uapi/mman.h>
 #include <kern/kcrt.h>
@@ -438,8 +439,8 @@ retry:
 
 		/* Installs the copy, giving up on map pressure so a reclaim can run. */
 		if (error == 0 && fresh != NULL) {
-			if (hal_space_map(vm->space, (void *)page_address,
-			    fresh->pmem.paddr, PAGE_SIZE, region->prot) != HAL_OK) {
+			if (vm_space_map(vm->space, (void *)page_address,
+			    fresh->pmem.paddr, PAGE_SIZE, region->prot, VM_PHYS_MAP_PAGES) != HAL_OK) {
 				error = ENOMEM;
 				map_pressure = 1;
 			} else {
@@ -451,9 +452,9 @@ retry:
 			}
 		} else if (error == 0 &&
 		    (page->flags & VM_MAPPING_MAPPED) == 0) {
-			if (hal_space_map(vm->space, (void *)page_address,
+			if (vm_space_map(vm->space, (void *)page_address,
 			    prepared_physical, PAGE_SIZE,
-			    vm_page_effective_prot(page)) != HAL_OK) {
+			    vm_page_effective_prot(page), VM_PHYS_MAP_PAGES) != HAL_OK) {
 				error = ENOMEM;
 				map_pressure = 1;
 			} else {
@@ -641,13 +642,13 @@ retry:
 
 		/* Maps the object page, read-only when it is copied on write. */
 		page->object_page = object_page;
-		mapped = hal_space_map(vm->space,
+		mapped = vm_space_map(vm->space,
 				      (void *)page_address,
 				      object_page->pmem.paddr,
 				      PAGE_SIZE,
 				      snapshot_cached ?
 				      region->prot & ~HAL_SPACE_WRITE :
-				      region->prot) == HAL_OK;
+				      region->prot, VM_PHYS_MAP_PAGES) == HAL_OK;
 		if (!mapped) {
 			/*
 			 * The fault hold keeps this cache page out of object
@@ -781,8 +782,8 @@ retry:
 		goto unlink_locked;
 	}
 
-	if (hal_space_map(vm->space, (void *)page_address,
-	    prepared_physical, PAGE_SIZE, region->prot) != HAL_OK) {
+	if (vm_space_map(vm->space, (void *)page_address,
+	    prepared_physical, PAGE_SIZE, region->prot, VM_PHYS_MAP_PAGES) != HAL_OK) {
 		/*
 		 * The frame allocator already retries after reclaim, but the
 		 * HAL can need another physical page for a new page-table
@@ -1264,9 +1265,9 @@ vmspace_exec_cache_fault(
 	    region->prot != prot || (prot & required) == 0))
 		error = EAGAIN;
 
-	if (error == 0 && hal_space_map(vm->space, (void *)address,
+	if (error == 0 && vm_space_map(vm->space, (void *)address,
 	    writing ? fresh->pmem.paddr : source->pmem.paddr, PAGE_SIZE,
-	    writing ? prot : prot & ~HAL_SPACE_WRITE) != HAL_OK)
+	    writing ? prot : prot & ~HAL_SPACE_WRITE, VM_PHYS_MAP_PAGES) != HAL_OK)
 		error = ENOMEM;
 
 	/* Publishes the mapping, taking a private copy when this was a write. */
@@ -1458,8 +1459,8 @@ vmspace_fault_around_page_locked(
 		page->flags |= VM_MAPPING_COW;
 
 	/* Installs the translation. */
-	error = hal_space_map(vm->space, (void *)address,
-	    object_page->pmem.paddr, PAGE_SIZE, prot);
+	error = vm_space_map(vm->space, (void *)address,
+	    object_page->pmem.paddr, PAGE_SIZE, prot, VM_PHYS_MAP_PAGES);
 	if (error != HAL_OK) {
 		vm_page_free_metadata(page);
 		vm_object_fault_release(object_page);

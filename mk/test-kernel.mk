@@ -84,3 +84,15 @@ KERN_SOURCES += \
 	src/hal/x86_64/bsp-pcat/nmi-test-policy.c \
 	src/hal/x86_64/bsp-pcat/nmi-test.c
 endif
+
+# [Kernel Test] strict commit checks (a debug build of the commit books, the HAL window books and the physical claims)
+ifneq ($(filter y,$(CONFIG_VM_COMMIT_VERIFY)),)
+KERN_CPPFLAGS += -DCONFIG_VM_COMMIT_VERIFY=1
+endif
+
+# [Kernel Test] HAL window test (boot parameters vmwindowtest and vmwindowfail; x86_64 with PCI and the commit checks)
+ifeq ($(ARCHITECTURE)$(CONFIG_DRIVER_PCI)$(CONFIG_VM_COMMIT_VERIFY)$(CONFIG_VM_WINDOW_TEST),x86_64yyy)
+KERN_CPPFLAGS += -DCONFIG_VM_WINDOW_TEST=1
+KERN_SOURCES += \
+	src/drivers/pci/pci-vm-window-test.c
+endif

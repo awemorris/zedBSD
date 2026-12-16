@@ -23,6 +23,7 @@
 #include "kern/vmspace.h"
 #include "kern/kmem.h"
 #include "kern/test-checkpoint.h"
+#include "kern/vm-phys-hal.h"
 
 #include <uapi/errno.h>
 #include <uapi/thread.h>
@@ -118,7 +119,7 @@ thread_create(
 #endif
 
 	/* Creates the HAL task in the process address space. */
-	thread->task = hal_task_create(process->vmspace->space,
+	thread->task = vm_task_create(process->vmspace->space,
 		(void (*)(void *))entry, NULL, (void *)user_sp);
 	if (thread->task == NULL) {
 		release_tid(thread);
@@ -287,8 +288,8 @@ kthread_create(
 #endif
 
 	/* Creates the HAL task in the kernel address space. */
-	thread->task = hal_task_create(HAL_SPACE_SYS, kernel_thread_trampoline,
-				       thread, NULL);
+	thread->task = vm_task_create(HAL_SPACE_SYS, kernel_thread_trampoline,
+				      thread, NULL);
 	if (thread->task == NULL) {
 		release_tid(thread);
 		kern_free(thread);
