@@ -155,12 +155,17 @@ socket_file_ref_get(
 	reference->file = filedesc_get_ref(fd, descriptor);
 	reference->socket = socket_from_file(reference->file);
 
-	/* A descriptor without a socket is released again. */
+	/*
+	 * A descriptor without a socket is released again.  A descriptor that
+	 * names no file is a bad descriptor; one that names a file that is not
+	 * a socket is the wrong kind of object.
+	 */
 	if (reference->socket == NULL) {
-		if (reference->file != NULL)
-			(void)file_close(reference->file);
+		if (reference->file == NULL)
+			return EBADF;
+		(void)file_close(reference->file);
 		reference->file = NULL;
-		return EBADF;
+		return ENOTSOCK;
 	}
 
 	/* Reports the referenced socket file. */

@@ -1794,9 +1794,15 @@ vmspace_protect_locked(
 	/* Rejects a malformed range or a protection the hardware has no bit for. */
 	if (vm == NULL ||
 	    vm == &kernel_vmspace ||
-	    !vmspace_range_valid(start, size) ||
+	    size == 0 ||
+	    (start & (PAGE_SIZE - 1U)) != 0 ||
+	    (size & (PAGE_SIZE - 1U)) != 0 ||
 	    (prot & ~(HAL_SPACE_READ | HAL_SPACE_WRITE | HAL_SPACE_EXEC)) != 0)
 		return EINVAL;
+
+	/* A well-formed range that lies outside the user address space maps no memory. */
+	if (!vmspace_range_valid(start, size))
+		return ENOMEM;
 
 	/* Waits for the faults in flight before changing the protections. */
 	vmspace_wait_faults_locked(vm);
@@ -1808,7 +1814,7 @@ vmspace_protect_locked(
 	     region != NULL && covered < end;
 	     region = region->next) {
 		if (covered < region->start)
-			return EINVAL;
+			return ENOMEM;
 		if (covered >= region->start + region->size)
 			continue;
 		if (region->flags & VM_REGION_IMMUTABLE)
@@ -1826,7 +1832,7 @@ vmspace_protect_locked(
 	}
 
 	if (covered != end)
-		return EINVAL;
+		return ENOMEM;
 
 	/* Does nothing when every covered region already has the requested protection. */
 	unchanged = 1;
