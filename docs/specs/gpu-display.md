@@ -613,8 +613,9 @@ See [the device interface](gpu-interface.md) for the general rules.
   lease ends and, when the firmware's framebuffer can be scanned out again (it lies
   in the device's aperture and is the boot framebuffer, in the byte order and with
   the rows the plane reads), ends the hold by flipping the plane to it: the question
-  of the two seconds ends the hold at once and the device asks the core again after
-  the flip; a hold that runs out flips there too. The device then says yes while
+  of the two seconds ends the hold at once, and the device answers "in progress" to it
+  (and to every question until the flip) and asks the core again after the flip; a
+  hold that runs out flips there too. The device then says yes while
   the plane shows exactly those pages, and busy during a lease or when the flip is
   refused (the output is then stopped as before). The next lease's first frame
   leaves the framebuffer again. The i915 capture build says yes while no lease is
