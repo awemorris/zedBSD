@@ -232,6 +232,31 @@ struct xe_context_layout {
 	uint32_t engine_state_offset;
 	const struct xe_lrc_state_command *render_state;
 	unsigned render_state_count;
+
+	/*
+	 * The register state's word indices of the context's address space
+	 * ID and of the context timestamp's high half, which the driver sets
+	 * when the layout has them; 0 when it has not, and the driver then
+	 * leaves the word as the image has it.  Word 0 is never one of them
+	 * (it is the first register load's padding).
+	 * Xe2: XE_LRC_WORD_ADDRESS_SPACE (0x2f, register 0x278) and
+	 * XE_LRC_WORD_TIMESTAMP_HIGH (0x25, register 0x3ac).
+	 * Graphics 12.70 to 12.74: 0 and 0.  Their images hold other
+	 * registers at those words (0x278 at 0x2f, 0x28c at 0x25: the context's
+	 * page directory pointers), and the IPs have neither an address space
+	 * ID nor a 64-bit context timestamp.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_lrc.c lines 484 to
+	 * 530 (mtl_rcs_offsets[]), lines 238 to 300 (gen12_xcs_offsets[],
+	 * dg2_xcs_offsets[]), lines 549 and 554 (XE2_CTX_COMMON: 0x3ac at word
+	 * 0x24, 0x278 at word 0x2e, each the load's offset before its value)
+	 * and lines 1572 to 1590 (the timestamp's high half only with
+	 * has_64bit_timestamp, the address space ID only with has_asid), and
+	 * drivers/gpu/drm/xe/xe_pci.c lines 101 to 111 (XE2_GFX_FEATURES: both,
+	 * which graphics_xelpg at lines 91 to 99 lacks).
+	 */
+	unsigned address_space_word;
+	unsigned timestamp_high_word;
 };
 
 /*
@@ -240,7 +265,23 @@ struct xe_context_layout {
  * to start, in the context's page tables or the GGTT, when batch_address
  * is nonzero), the GGTT address and value of the seqno the job writes
  * when it is done, and, for a render or compute engine, whether its flush
- * names the untyped data port cache (graphics 20 on).
+ * names the untyped data port cache (graphics 20 on; zero when the graphics
+ * description's no_untyped_flush is set).
+ *
+ * depth_flush_first, for a render or compute engine, puts a pipe control
+ * that flushes only the depth cache before the closing flush: its flags are
+ * XE_PIPE_DEPTH_FLUSH alone (the compute engine keeps it, as the hardware
+ * workaround asks for both classes), no first flags, the status page's
+ * scratch word (XE_LRC_SCRATCH_OFFSET) as its address and 0 as its value;
+ * no post-sync write is asked, since no write flag is set.  It adds the
+ * six words of one pipe control.  It is
+ * nonzero when the graphics description's render_flush_depth_first is set
+ * (graphics 12.70 to 12.74), and ignored for the other classes.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_ring_ops.c lines
+ * 211 to 220 (emit_render_cache_flush(): the depth flush before the
+ * flags, for every class that reaches it) and
+ * drivers/gpu/drm/xe/xe_wa_oob.rules lines 40 and 41 (14016712196).
  */
 struct xe_ring_job {
 	unsigned hw_class;
@@ -251,6 +292,7 @@ struct xe_ring_job {
 	uint32_t seqno_address;
 	uint32_t seqno;
 	unsigned untyped_flush;
+	unsigned depth_flush_first;
 };
 
 /*
