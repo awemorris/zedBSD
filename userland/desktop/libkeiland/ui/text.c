@@ -720,6 +720,10 @@ text_glyph(
 	if (pixels == 0U || pixels > TEXT_PIXELS_MAX)
 		return NULL;
 
+	/* A text that failed to open, or was closed, has no cache and no main face: nothing can be drawn (and no font may be opened into it). */
+	if (text->cache == NULL || text->faces[0].face == NULL)
+		return NULL;
+
 	/* The first face with a glyph for the character, or the main face's missing glyph. */
 	text_ensure_ja(text);
 	face_index = 0;

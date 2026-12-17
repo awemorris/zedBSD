@@ -87,6 +87,7 @@ struct kl_text_line {
 };
 
 /* The text (text.c). */
+/* A text that failed to open (or was closed) stays usable: every string has width 0 and draws nothing, kl_text_metrics gives an estimate from the size, and kl_text_close may be called again. */
 int kl_text_open(struct kl_text *text, const char *primary, const char *fallback);
 /* KL_VERSION 48: the companions' files for fonts opened from now on (a host test with the tree's fonts); NULL: the installed ones. */
 void kl_text_companions(const char *bold, const char *mono);
