@@ -337,14 +337,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	rdpd \
 	wallpapers\
 	xserver \
-	i915-firmware \
-	xe-firmware \
-	intel-wifi-firmware \
-	intelbt-firmware \
-	nvidia-gsp-firmware \
-	amd-navi-firmware \
-	rtl8822b-firmware \
-	cirrus-audio-firmware \
 	hand-hershey \
 	noto-color-emoji \
 	ca-certificates \
