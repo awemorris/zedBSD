@@ -297,6 +297,15 @@
 #define XE_REG_MOCS_BASE		0x04000U
 
 /*
+ * The L3 cache control table of a GT, one register per pair of object
+ * control states.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/regs/xe_gt_regs.h lines
+ * 405 to 407 (XELP_LNCFCMOCS(), XEHP_LNCFCMOCS()).
+ */
+#define XE_REG_MOCS_L3_BASE		0x0b020U
+
+/*
  * The GuC's TLB invalidation descriptors, written by the driver before the
  * GuC runs to drop a GT's cached GGTT translations: the second word with
  * its invalidate bit, then the first with its valid bit.
