@@ -108,7 +108,8 @@
  * refused (ENOTSUP) before any lowering, so a Gen12.5 kernel is never made
  * from a lowering written for Xe2; Xe2 lowers every stage.
  */
-#define COMPILE_GEN125_STAGES	((1U << DRV_GPU_STAGE_COMPUTE) | (1U << DRV_GPU_STAGE_VERTEX) | (1U << DRV_GPU_STAGE_FRAGMENT))
+#define COMPILE_GEN125_STAGES	((1U << DRV_GPU_STAGE_COMPUTE) | (1U << DRV_GPU_STAGE_VERTEX) | (1U << DRV_GPU_STAGE_FRAGMENT) | \
+				 (1U << DRV_GPU_STAGE_GEOMETRY))
 
 /*
  * Nonzero when the code generator lowers sampling and texture
@@ -400,6 +401,9 @@ static void xe_compile_describe_graphics(const struct xe_compile_state *state, s
 static void xe_compile_geometry_interface(struct xe_compile_state *state);
 static void xe_compile_geometry_prologue(struct xe_compile_state *state);
 static uint32_t xe_compile_geometry_urb(struct xe_compile_state *state, uint32_t opcode, uint32_t vector);
+static uint32_t xe_compile_geometry_simd8_write(uint32_t global, uint32_t header_regs, int per_slot, int channel_mask);
+static uint32_t xe_compile_geometry_simd8_read(uint32_t slot, uint32_t length);
+static void xe_compile_control_write_simd8(struct xe_compile_state *state, int predicated);
 static struct xe_eu_reg xe_compile_geometry_handle(const struct xe_compile_state *state, uint32_t vertex, int instanced);
 static void xe_compile_flush_cut_bits(struct xe_compile_state *state, uint32_t live_grf);
 static void xe_compile_control_write(struct xe_compile_state *state, int predicated);
