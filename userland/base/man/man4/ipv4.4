@@ -117,8 +117,9 @@ and the option
 .BR TCP_FASTOPEN .
 .TP
 Offloads
-Three features are built and off by default, and a token on the boot
-command line turns each on (see
+Three features are built, and a token on the boot command line turns on
+two that are off by default and turns off the one that is on by default
+(see
 .BR boot (7)):
 .B rtl8168.tso=on
 and
@@ -131,10 +132,13 @@ and
 .B ipv4.gro=on
 merges the in-order segments of one connection that are already queued into one
 packet for TCP;
-.B tcp.tsq=on
-keeps a connection from filling the transmit queue of a device that reports its
-completions, by holding what is more than about a millisecond of its data in
-TCP.
+tcp small queues, on by default through wired devices that report their
+completions (and turned off by
+.BR tcp.tsq=off ,
+or extended to wireless devices by
+.BR tcp.tsq=on ),
+keep a connection from filling the transmit queue of a device, by holding what
+is more than about a millisecond of its data in TCP.
 The counts of the first two are
 .I tso_frames
 and

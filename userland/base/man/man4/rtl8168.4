@@ -65,9 +65,9 @@ The controller interrupts for the frames it has sent (TxOK) as well as for
 those it receives, and the driver gives the packets of sent frames back to the
 network stack as the controller finishes them.
 That is what lets TCP bound how much of a connection's data waits on the ring
-when the boot parameter
-.B tcp.tsq=on
-(TCP small queues, see
+unless the boot parameter
+.B tcp.tsq=off
+(TCP small queues, on by default, see
 .BR ipv4 (4))
 is given.
 A frame is refused with
