@@ -56,6 +56,11 @@ struct xe_eu_format;
  *    register distance on every pipe together with the token it sets (Xe2);
  *    zero when it may not, and the wait goes on a sync.nop before the SEND
  *    (Gen12.5, whose SEND has no inferred pipe to wait on).
+ *  - math_out_of_order: nonzero when a MATH instruction runs out of order,
+ *    as a SEND does: it names a token, a later reader of its destination
+ *    syncs on the token, and it does not count among the in-order
+ *    instructions a register distance counts back over (Gen12.5); zero when
+ *    MATH is in order, on a pipe of its own (Xe2).
  *  - urb_through_lsc: nonzero when the URB is written and read through LSC
  *    messages (Xe2); zero when through the URB shared function's own SIMD8
  *    messages (Gen12.5).
@@ -81,7 +86,8 @@ struct xe_eu_format;
  * xe2_lsc_cache_load, enum xe2_lsc_cache_store), brw_lower_scoreboard.cpp
  * (the tokens allocated, num_sbids; inferred_sync_pipe and
  * baked_ordered_dependency_mode: a SEND's register distance before version
- * 20), brw_fs_nir.cpp (Wa_14014063774), and the build's generated
+ * 20; ordered_unit), brw_ir_fs.h (is_unordered: MATH before version 20),
+ * brw_fs_nir.cpp (Wa_14014063774), and the build's generated
  * src/intel/dev/intel_wa.c (the products Wa_14014063774 applies to).
  */
 struct xe_eu_target {
@@ -91,6 +97,7 @@ struct xe_eu_target {
 	uint32_t grf_count;
 	uint32_t sbid_count;
 	uint32_t send_regdist_with_token;
+	uint32_t math_out_of_order;
 	uint32_t urb_through_lsc;
 	uint32_t slm_fence_after_allwr;
 	uint32_t lsc_cache_shift;

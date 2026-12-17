@@ -252,6 +252,7 @@ const struct xe_eu_target xe_eu_target_xe2 = {
 	128U,
 	16U,
 	1U,
+	0U,
 	1U,
 	0U,
 	XE2_EU_LSC_CACHE_SHIFT,
@@ -269,8 +270,9 @@ const struct xe_eu_target xe_eu_target_xe2 = {
  *
  * Values referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c (the
  * graphics 12.5 family's grf_size), src/intel/compiler/brw_lower_scoreboard.cpp
- * (num_sbids, inferred_sync_pipe, baked_ordered_dependency_mode),
- * brw_eu.h (lsc_msg_desc below version 20), brw_eu_defines.h (enum
+ * (num_sbids, inferred_sync_pipe, baked_ordered_dependency_mode,
+ * ordered_unit), brw_ir_fs.h (is_unordered), brw_eu.h (lsc_msg_desc below
+ * version 20), brw_eu_defines.h (enum
  * lsc_cache_load, enum lsc_cache_store), brw_fs_nir.cpp and the generated
  * src/intel/dev/intel_wa.c (Wa_14014063774 for MTL_H, MTL_U and ARL_H).
  */
@@ -281,6 +283,7 @@ const struct xe_eu_target xe_eu_target_gen125 = {
 	128U,
 	16U,
 	0U,
+	1U,
 	0U,
 	1U,
 	GEN125_EU_LSC_CACHE_SHIFT,
