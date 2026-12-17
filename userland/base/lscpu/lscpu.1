@@ -1,0 +1,63 @@
+.TH LSCPU 1
+.SH NAME
+lscpu \- show the processors' architecture, topology and features
+.SH SYNOPSIS
+\fBlscpu\fR [\fB\-BJ\fR] [\fB\-e\fR[\fILIST\fR] | \fB\-p\fR[\fILIST\fR] | \fB\-C\fR[\fILIST\fR]] [\fB\-\-output\-all\fR]
+.br
+\fBlscpu\fR \fB\-h\fR
+.SH DESCRIPTION
+Show what is known about the machine's processors. Without options, write a summary of two columns, the name of the information and its value: the architecture, the operating modes and address sizes, the number of CPUs, the vendor, model name, family, model and stepping, the threads per core, cores per socket and sockets, the highest and lowest rates, the feature flags, the hardware virtualization and the hypervisor the system runs under, and the sizes of the caches. A line is written only for what is known on this machine.
+.PP
+The information comes from two places. On x86_64 the identity of the processor (vendor, model name, family, model, stepping, flags, address sizes and caches) is read with the CPUID instruction; it is read on the CPU the program happens to run on, so a machine whose CPUs differ shows the values of one of them. On other architectures only the operating mode (64-bit) is shown of these. The number of CPUs is read from the kernel (\fBhw.ncpu\fR), and their places in the packages and cores, their classes (performance or efficiency) and their rates from \fB/dev/thermal\fR. On a system without \fB/dev/thermal\fR only the number of CPUs is shown, and the topology and rates are left out.
+.PP
+There is no line for BogoMIPS, NUMA nodes or vulnerabilities, because the system has no such information to show.
+.SH OPTIONS
+.TP
+\fB\-B\fR, \fB\-\-bytes\fR
+Show sizes as numbers of bytes instead of with a unit (\fB32K\fR).
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Write the summary, the table of \fB\-e\fR or the table of \fB\-C\fR in JSON.
+.TP
+\fB\-e\fR[\fILIST\fR], \fB\-\-extended\fR[=\fILIST\fR]
+Write one line for each CPU. The columns are CPU, SOCKET, CORE, ONLINE, MAXMHZ, MINMHZ, MHZ and CLASS; without \fILIST\fR all but CLASS are shown. \fILIST\fR is a comma\-separated list of column names; a list that begins with \fB+\fR adds the columns to the default ones. An option argument is written next to the option (\fB\-eCPU,CORE\fR or \fB\-\-extended=CPU,CORE\fR).
+.TP
+\fB\-p\fR[\fILIST\fR], \fB\-\-parse\fR[=\fILIST\fR]
+Write the CPUs in a form for other programs: comment lines that begin with \fB#\fR, one of them naming the columns, then one line of comma\-separated values for each CPU. A value that is not known is empty. Each different socket and core is given a number, starting from zero. The default columns are CPU, CORE and SOCKET; \fILIST\fR is as for \fB\-e\fR.
+.TP
+\fB\-C\fR[\fILIST\fR], \fB\-\-caches\fR[=\fILIST\fR]
+Write one line for each cache. The columns are NAME, ONE\-SIZE, ALL\-SIZE, WAYS, TYPE, LEVEL, SETS, PHY\-LINE and COHERENCY\-SIZE; without \fILIST\fR all are shown. ALL\-SIZE is the size of one instance multiplied by the number of instances, which is worked out from the number of CPUs that share one.
+.TP
+\fB\-\-output\-all\fR
+Show every column of \fB\-e\fR, \fB\-p\fR or \fB\-C\fR.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Write the usage and the columns of \fB\-e\fR and \fB\-C\fR, and stop.
+.PP
+Only one of \fB\-e\fR, \fB\-p\fR and \fB\-C\fR may be given.
+.SH FILES
+.TP
+/dev/thermal
+The device through which the kernel reports the CPUs' places and rates.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The usage was wrong, a column named is not known, or the output could not be written.
+.SH EXAMPLES
+Show the cores and the rates:
+.RS
+.EX
+lscpu \-eCPU,CORE,MAXMHZ
+.EE
+.RE
+Show the caches in JSON:
+.RS
+.EX
+lscpu \-JC
+.EE
+.RE
+.SH SEE ALSO
+.BR thermal (8)
