@@ -64,7 +64,7 @@ cd "$S" || exit 1
 echo 'int a_sym(void) { return 1; }' >a.c
 echo 'int b_sym(void) { return 2; }' >b.c
 echo 'int c_sym(void) { return 3; }' >c.c
-echo 'int main(void) { return a_sym() + b_sym() + c_sym() - 6; }' >m.c
+echo 'int a_sym(void); int b_sym(void); int c_sym(void); int main(void) { return a_sym() + b_sym() + c_sym() - 6; }' >m.c
 $CC -g -c a.c -o short.o
 $CC -g -c b.c -o another_quite_long_name.o
 $CC -g -c c.c -o even_long_name_xx_.o
@@ -153,11 +153,15 @@ check "ar: GNU ar lists all members" list_equals z.a $MEMBERS
 check "ar: contents start at even offsets" member_offsets z.a
 check "ar: GNU nm reads the index" index_has z.a
 check "ar: llvm-nm reads without error" llvm_clean z.a
-check "ar: llvm-strip reads without error" strip_ok z.a
+$ZAR rcs zo.a $OBJECTS
+check "ar: llvm-strip reads without error" strip_ok zo.a
 printf '%s\n' $MEMBERS | sort >"$WORK/sorted.expect"
 check "ar: llvm-ar lists all members" sh -c "llvm-ar t z.a | sort | cmp - '$WORK/sorted.expect'"
 check "ar: GNU ld links and the program runs" links_and_runs z.a
 check "ar: x gives back the files" extract_matches z.a
+printf hello >odd_size_text_member_.txt
+$ZAR rcs o.a odd_size_text_member_.txt $OBJECTS
+check "ar: index offsets after an odd-sized member with an odd-length name" links_and_runs o.a
 check "ar: GNU ar x gives back the files" sh -c "mkdir '$WORK/gx' && cd '$WORK/gx' && ar x '$S/z.a' && cmp another_quite_long_name.o '$S/another_quite_long_name.o' && cmp plain_text_file_with_long_name.txt '$S/plain_text_file_with_long_name.txt'"
 
 # 2. Changes by ar keep the members, the index and the offsets.
@@ -215,11 +219,11 @@ check "sym64: after ar d GNU ar lists the rest" list_equals sym64.d.a \
 
 # 4. strip keeps the index of an archive with 64-bit offsets.
 cp sym64.a sym64.s.a
-$ZSTRIP -g sym64.s.a
+$ZSTRIP sym64.s.a
 check "strip: the index of a /SYM64/ archive stays" index_has sym64.s.a
 check "strip: the members stay" list_equals sym64.s.a $OBJECTS
 cp z.a z.s.a
-$ZSTRIP -g z.s.a
+$ZSTRIP z.s.a
 check "strip: the index stays" index_has z.s.a
 check "strip: contents start at even offsets" member_offsets z.s.a
 

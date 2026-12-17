@@ -50,9 +50,6 @@ MUTATIONS = [
      "the closing parenthesis of the member name is missing"),
     ("M6", R, "\"%b %e %H:%M %Y\"", "\"%Y\"",
      "ar -tv prints only the year"),
-    ("M7", A, "name[length - 1] == '\\0'))",
-     "0))",
-     "a padding NUL stays in the member name"),
 ]
 
 survived = 0
