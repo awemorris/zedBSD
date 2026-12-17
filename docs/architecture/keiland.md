@@ -205,6 +205,96 @@ POSIX system such as FreeBSD, not a Linux program with a compatibility layer.
 The backend covers every area where the systems differ: the network, sound,
 power, the seat and session, input devices, the display and the GPU buffers.
 
+## Where libkeiland runs
+
+An application calls the same libkeiland API in every place it runs, but what
+libkeiland does with a call depends on what is on the other side. There are
+three cases. They differ in one question: does the compositor (or the system)
+speak Keiland's own Wayland extensions?
+
+| | Where | What carries the display | What carries sound, Wi-Fi, Bluetooth, the phone and the rest | Status |
+| --- | --- | --- | --- | --- |
+| 1 | zedBSD | Wayland: the Keiland compositor | The compositor, through Keiland's extensions | Built |
+| 2 | The Linux and FreeBSD builds of Keiland's compositor | Wayland: the Keiland compositor | The compositor, through the same extensions | Built |
+| 3 | An ordinary Wayland compositor, or another operating system (Windows, Android) | An ordinary Wayland window, or the system's own window | The operating system's own API where the layer has one; otherwise a stub that answers "not supported" | Windows and Android are built; the ordinary Wayland layer on Linux is planned |
+
+### 1. On zedBSD
+
+Only the display is plain Wayland (core Wayland and `xdg-shell`). Everything
+else an application can reach is owned by the compositor, which is the one
+program that talks to the system's services, and libkeiland asks it through
+Keiland's extensions:
+
+| Extension | What libkeiland uses it for |
+| --- | --- |
+| `kl_system_manager_v1` | The entry point of the system calls. Its `get_*` requests make one object per area: `kl_system_settings_v1` (the desktop's settings), `kl_system_network_v1` (Wi-Fi, links, DNS), `kl_system_audio_v1` (output devices, volume, mute), `kl_system_power_v1`, `kl_system_devices_v1` (removable media), `kl_system_bluetooth_v1`, `kl_system_phone_v1` (messages and calls through a paired phone), `kl_system_printers_v1`, `kl_system_displays_v1`, `kl_system_notify_v1`, `kl_system_mail_v1`, `kl_system_account_v1`, `kl_system_machine_v1`, `kl_system_monitor_v1` and others. When a client binds the manager, the compositor sends a `capabilities` event telling which areas this system has (`KL_SYSTEM_HAS_*` in `<keiland/keiland_system.h>`) |
+| `kl_audio_v1` | Audio streams. The compositor makes a ring in shared memory for each stream; the application writes sound into it and the sound never passes through the compositor's messages |
+| `kl_gpu_buffer_v1` | Sharing GPU buffers with the compositor (see below) |
+| `kl_titlebar_v1`, `kl_theme_v1`, `kl_glass_v1`, `kl_edit_v1`, `kl_keyboard_inset_v1`, `kl_ime_status_v1` | The window UI described in [Wayland compositor and protocols](#wayland-compositor-and-protocols) |
+| `kl_game_v1` | The game mode: the compositor lends a full-screen surface its display images and the program's Vulkan presents into them. Only libvulkan's Wayland surface speaks it |
+
+The wire of each extension is a header shared by the compositor and libkeiland
+(for example `userland/desktop/libkeiland/system/kl-system-protocol.h` and
+`userland/desktop/libkeiland/audio/kl-audio-protocol.h`); neither side includes
+the other's code, and an application includes neither.
+
+zedBSD's Wayland is its own implementation (`userland/desktop/libwayland/`). It
+has no DRM/KMS and no dma-buf. A client shares a GPU buffer by giving the
+compositor a descriptor that the kernel's GPU driver understands, through
+`kl_gpu_buffer_v1`, instead of through `zwp_linux_dmabuf_v1`. The same
+extension carries the fence a surface's next commit waits for, the alpha mode
+of a buffer and the capabilities of the compositor's overlay plane. This is
+the one place where the zedBSD compositor's graphics path is not shared with
+an ordinary Wayland compositor.
+
+### 2. On Keiland's compositor for Linux and FreeBSD
+
+The Linux and FreeBSD builds ([apps/keiland-linux](../../apps/keiland-linux/),
+[apps/keiland-freebsd](../../apps/keiland-freebsd/)) are the same compositor
+with a different [libkeiland-backend](#libkeiland-backend-the-operating-system-boundary).
+The compositor, not the application, owns the device support: the backend turns
+the system calls into that system's own mechanisms. So libkeiland runs there
+unchanged, with the same extensions as on zedBSD: the same
+`kl_system_manager_v1`, `kl_audio_v1`, `kl_titlebar_v1` and the others. The
+backend answers `ENOTSUP` for an area the system does not offer, and the
+compositor's `capabilities` event tells the application.
+
+The one difference is the GPU buffer. The backend names the compositor's
+buffer global (`kl_backend_gpu_global_interface()`): it is `kl_gpu_buffer_v1`
+on zedBSD and `zwp_linux_dmabuf_v1` (the standard Linux dma-buf protocol)
+on Linux and FreeBSD, where the GPU driver has dma-buf.
+
+### 3. On an ordinary Wayland compositor, and on other operating systems
+
+Here there is no Keiland compositor, so none of the `kl_*` extensions exists
+and libkeiland cannot ask anyone to open a menu, play a sound or join a
+Wi-Fi network for it. libkeiland is built with a platform layer instead,
+which gives the window and the input from the system and fills in the rest:
+
+- **The display and input** are the system's own: a Win32 window, an Android
+  Activity, or (planned) an ordinary Wayland window, with `zwp_linux_dmabuf_v1`
+  as the way to share GPU buffers on Linux. The widgets, the touch motion, the
+  scroller and the gestures are libkeiland's own code and are the same
+  everywhere.
+- **Sound** is meant to go through the operating system's own API. The
+  Windows and Android layers do not have it yet: their audio calls are stubs.
+- **Every other device area** (Bluetooth, Wi-Fi control, the phone, printers
+  and so on) is answered "not supported". For each function of the public
+  headers that the layer does not implement, `unsupported.c` has a stub: a
+  function that returns `int` returns `ENOTSUP`, one that returns a pointer
+  returns `NULL`, any other value returns 0, and a `void` function does
+  nothing. The Windows layer's `unsupported.c` is generated from the public
+  headers and not edited by hand, so every function of the API has a
+  definition; the Android layer's is made from it.
+
+The layers that exist are in [apps/libkeiland](../../apps/libkeiland/README.md):
+`win32/` (used by the Windows terminal and browser) and `android/` (used by the
+Android terminal and the Android display sink). A layer for ordinary Wayland
+compositors on Linux is planned. An application is therefore written once
+against the API; what it can do on a given system is what that system's layer
+implements, and a program that uses a device area checks the result of the call
+(or the capabilities where they exist) instead of assuming it.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A
