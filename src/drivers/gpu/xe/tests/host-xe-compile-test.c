@@ -92,6 +92,7 @@ kern_free(
 #define TEST_OP_CMP		112U
 #define TEST_HANDLE_MASK	0xFFFFFFU
 #define TEST_VERTEX_COUNT_BYTES	0x20U
+#define TEST_ADDRESS_BYTES	16U
 #define TEST_LSC_OP_STORE	4U
 #define TEST_LSC_OP_MASK	0x3FU
 
@@ -328,6 +329,8 @@ test_check_kernel(
 	uint32_t count;
 	uint32_t index;
 	uint32_t invocations;
+	uint32_t bytes;
+	uint32_t end;
 
 	/* The binary carries the register size and the channels of the target it was compiled for. */
 	if (binary->grf_bytes != target->grf_bytes || binary->simd != target->simd) {
@@ -391,6 +394,24 @@ test_check_kernel(
 	    binary->cross_thread_regs != binary->push_regs ||
 	    (binary->per_thread_regs != 0U && binary->per_thread_regs != XE_SHADER_PER_THREAD_REGS)) {
 		printf("%s: FAIL the workgroup is described wrong\n", path);
+		return 1;
+	}
+
+	/*
+	 * The push data takes whole registers of the target: the push constants, then each block at its
+	 * offset, a block read from memory by its 16-byte address and range.
+	 */
+	end = binary->push_constant_bytes;
+	for (index = 0U; index < binary->block_count; index++) {
+		bytes = binary->blocks[index].bytes;
+		if (binary->blocks[index].address != 0U)
+			bytes = TEST_ADDRESS_BYTES;
+		if (binary->blocks[index].push_offset + bytes > end)
+			end = binary->blocks[index].push_offset + bytes;
+	}
+	if (binary->push_regs != (end + target->grf_bytes - 1U) / target->grf_bytes) {
+		printf("%s: FAIL %u push registers of %u bytes for %u bytes of push data\n", path,
+		       binary->push_regs, target->grf_bytes, end);
 		return 1;
 	}
 

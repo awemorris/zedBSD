@@ -108,7 +108,7 @@
  * refused (ENOTSUP) before any lowering, so a Gen12.5 kernel is never made
  * from a lowering written for Xe2; Xe2 lowers every stage.
  */
-#define COMPILE_GEN125_STAGES	0U
+#define COMPILE_GEN125_STAGES	(1U << DRV_GPU_STAGE_COMPUTE)
 
 /*
  * Nonzero when the code generator lowers sampling and texture
@@ -402,6 +402,8 @@ static int xe_compile_run(const struct xe_eu_target *target, const struct drv_gp
 static int xe_compile_known_target(const struct xe_eu_target *target);
 static int xe_compile_stage_lowered(const struct xe_eu_target *target, enum drv_gpu_shader_stage stage);
 static int xe_compile_sampler_lowered(const struct xe_eu_target *target);
+static uint32_t xe_compile_barrier_active(const struct xe_eu_target *target);
+static uint32_t xe_compile_per_thread_shift(const struct xe_compile_state *state);
 
 /*
  * Compiles one shader IR into an Xe2 EU binary.
@@ -750,6 +752,28 @@ xe_compile_sampler_lowered(
 
 	/* No Gen12.5 sampler messages yet. */
 	return 0;
+}
+
+/*
+ * Returns the bit of the gateway barrier message's dword 2 that makes the
+ * barrier wait only for the threads of the group still running, or 0 for a
+ * target whose message does not have it: Xe2 has it (bit 8), Gen12.5 does
+ * not.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_nir.cpp
+ * (setup_barrier_message_payload_gfx125: the active threads barrier is for
+ * version 20 and later).
+ */
+static uint32_t
+xe_compile_barrier_active(
+	const struct xe_eu_target *target)
+{
+	/* Xe2: the active threads barrier. */
+	if (target == &xe_eu_target_xe2)
+		return 0x100U;
+
+	/* Gen12.5: the barrier waits for every thread of the group. */
+	return 0U;
 }
 
 /*
