@@ -394,6 +394,81 @@ Not yet implemented: there is no `libpulse` in the source tree, and the
 Chromium build does not use PulseAudio. Applications reach `audiod` through
 `libkeiland` and Keiland (section 6.1).
 
+### 6.3 libkeiland without a Keiland compositor
+
+Section 6.1 describes how `kl_audio_*` reaches sound when a Keiland compositor is
+on the other side of the Wayland connection: the compositor makes a ring,
+the application writes into it, and the compositor plays it. On Linux there is a
+second case, where libkeiland runs as a client of an ordinary Wayland
+compositor that has no `kl_audio_v1`. The Linux layer of libkeiland (see
+[Where libkeiland runs](keiland.md#where-libkeiland-runs)) then plays the
+streams itself, inside the application's process. This is what lets
+a libkeiland program such as the Browser App's Linux build make sound on a
+development machine. The code is in `apps/libkeiland/linux/`; this section
+describes what it does and not how it is written.
+
+**One API, two transports.** libkeiland's audio code (`audio.c`) does the
+bookkeeping of the streams and gives them to a *transport*, which is the part
+that talks to whoever plays the sound. The Wayland transport speaks to the
+compositor. The Linux layer replaces it with a local transport that keeps the
+same rules the compositor keeps, so a program sees the same behaviour: the same
+checks of a stream's format (S16, S32 or F32; 1 or 2 channels; 8000 to
+192000 Hz), the same limit of 8 streams in a process, and the same order of
+events (ready, then stopped or running, draining, an underrun told once after
+each control, failure). The two are written separately, so a change in the
+compositor's rules is made in both.
+
+**Ring, pump and sink.** Each stream has a ring of the kind section 6.1 describes,
+in a memfd sealed against growing and shrinking, and a *pump*, a thread of the library
+that carries frames from the ring to a *sink*. The application's thread never
+writes to a device; only the pump does. A sink is one of:
+
+| Sink | Where the frames go |
+| --- | --- |
+| `pulse` | alsa-lib's `pulse` PCM, which the PulseAudio of alsa-plugins and PipeWire's `pipewire-pulse` both serve. |
+| `alsa` | alsa-lib's `default` PCM, which on a desktop with PipeWire goes through `pipewire-alsa`. |
+| `null` | Nowhere. The sink takes frames at the stream's rate by `CLOCK_MONOTONIC`, holding about 40 ms, as a sound card would, and drops them. The program sees a stream that plays in real time. |
+| `wav` | Like `null`, and each frame is also appended to a new file `stream-<pid>-<n>.wav` in a directory. The header is rewritten after each write, so the file is a whole WAV file even if the process ends at once. |
+
+alsa-lib is opened at run time (`dlopen`), so the program needs no sound
+library to build and starts without one; without alsa-lib, the `pulse` and
+`alsa` sinks are not there.
+
+**Choosing the sink.** The environment variable `KEILAND_AUDIO` is read once,
+when the process opens its first stream:
+
+- `auto` (also the default when it is unset or empty) tries `pulse`, then
+  `alsa`, and takes `null` if neither answers. A candidate counts only when it
+  reports that it is ready; one that fails because its device is missing or unusable,
+  or does not answer, is skipped. Both candidates share one deadline of two seconds, so the
+  first stream waits at most that long (and then a moment for `null`). The
+  result is kept for the life of the process, and later streams wait for
+  nothing.
+- `pulse`, `alsa` and `null` ask for that sink and nothing else.
+- `wav:<absolute directory>` asks for `wav`; the directory must exist.
+- Any other value plays to `null`.
+
+The choice is printed once on the standard error as a line that starts with
+`keiland: sound:`, with the reason for each candidate that `auto` skipped. A
+sink asked for by name does not fall back: if its device cannot be opened, the
+stream reports an error to the application and the program goes on without
+sound.
+
+**When the ring runs dry.** If the application does not keep the ring filled,
+the pump writes silence to the sink, so that the device keeps its clock, and it
+tells the application of one underrun when the dry spell begins; it tells again
+only after real frames have come and the ring has gone dry again. For `wav`,
+the silence is written to the file as well, so a test that compares a waveform
+should fill the ring before it starts the stream. The position the application
+reads leaves the silence out. The pump is not joined when the process exits, so
+the last few milliseconds of a file may be missing.
+
+**What it does not do.** This layer has no mixing or volume of its own and no
+choice of device: it plays to one PCM, and the desktop's sound server (PipeWire
+or PulseAudio) does the mixing. The system's audio controls (`kl_system_audio_*`:
+the list of devices, volume, mute) belong to a Keiland compositor and are stubs
+here, answering "not supported".
+
 ---
 
 ## 7. Hot-plug

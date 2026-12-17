@@ -212,11 +212,16 @@ libkeiland does with a call depends on what is on the other side. There are
 three cases. They differ in one question: does the compositor (or the system)
 speak Keiland's own Wayland extensions?
 
+Linux appears twice, because the question has two answers there. On a Linux
+desktop that runs Keiland's own compositor, libkeiland is case 2. On a Linux
+desktop that runs any other Wayland compositor (weston, GNOME, KDE, Sway), it
+is case 3.
+
 | | Where | What carries the display | What carries sound, Wi-Fi, Bluetooth, the phone and the rest | Status |
 | --- | --- | --- | --- | --- |
 | 1 | zedBSD | Wayland: the Keiland compositor | The compositor, through Keiland's extensions | Built |
 | 2 | The Linux and FreeBSD builds of Keiland's compositor | Wayland: the Keiland compositor | The compositor, through the same extensions | Built |
-| 3 | An ordinary Wayland compositor, or another operating system (Windows, Android) | An ordinary Wayland window, or the system's own window | The operating system's own API where the layer has one; otherwise a stub that answers "not supported" | Windows and Android are built; the ordinary Wayland layer on Linux is planned |
+| 3 | An ordinary Wayland compositor on Linux, or another operating system (Windows, Android) | An ordinary Wayland window, or the system's own window | The operating system's own API where the layer has one; otherwise a stub that answers "not supported" | Built for Windows, Android and ordinary Wayland on Linux; sound works only on Linux |
 
 ### 1. On zedBSD
 
@@ -272,28 +277,67 @@ Wi-Fi network for it. libkeiland is built with a platform layer instead,
 which gives the window and the input from the system and fills in the rest:
 
 - **The display and input** are the system's own: a Win32 window, an Android
-  Activity, or (planned) an ordinary Wayland window, with `zwp_linux_dmabuf_v1`
-  as the way to share GPU buffers on Linux. The widgets, the touch motion, the
-  scroller and the gestures are libkeiland's own code and are the same
-  everywhere.
-- **Sound** is meant to go through the operating system's own API. The
-  Windows and Android layers do not have it yet: their audio calls are stubs.
+  Activity, or an ordinary Wayland window (`xdg-shell`, `wl_shm`, and the
+  standard clipboard, text input and tablet protocols). The widgets, the
+  touch motion, the scroller and the gestures are libkeiland's own code and
+  are the same everywhere. The Wayland layer reuses libkeiland's own Wayland
+  client files unchanged; Windows and Android replace them.
+- **Sound** goes through the operating system's own API where the layer has
+  one. The Linux layer plays the streams itself (see below and
+  [Audio, section 6.3](audio.md#63-libkeiland-without-a-keiland-compositor));
+  the Windows and Android layers do not have it yet, and their audio calls
+  are stubs.
 - **Every other device area** (Bluetooth, Wi-Fi control, the phone, printers
   and so on) is answered "not supported". For each function of the public
   headers that the layer does not implement, `unsupported.c` has a stub: a
   function that returns `int` returns `ENOTSUP`, one that returns a pointer
   returns `NULL`, any other value returns 0, and a `void` function does
-  nothing. The Windows layer's `unsupported.c` is generated from the public
-  headers and not edited by hand, so every function of the API has a
-  definition; the Android layer's is made from it.
+  nothing. The Windows and Linux layers' `unsupported.c` is generated from
+  the public headers and not edited by hand, so every function of the API has a
+  definition; the Android layer's is made from the Windows one. The Keiland-only window features (the titlebar presentation,
+  application menus, glass, the keyboard inset and the settings) and every
+  `kl_system_*` call are among them.
 
 The layers that exist are in [apps/libkeiland](../../apps/libkeiland/README.md):
-`win32/` (used by the Windows terminal and browser) and `android/` (used by the
-Android terminal and the Android display sink). A layer for ordinary Wayland
-compositors on Linux is planned. An application is therefore written once
-against the API; what it can do on a given system is what that system's layer
-implements, and a program that uses a device area checks the result of the call
-(or the capabilities where they exist) instead of assuming it.
+`win32/` (used by the Windows terminal and browser), `android/` (used by the
+Android terminal and the Android display sink) and `linux/` (used by the
+Browser App's Linux build, [apps/browser-linux](../../apps/browser-linux/README.md),
+which runs the browser on a development machine). An application is therefore
+written once against the API; what it can do on a given system is what that
+system's layer implements, and a program that uses a device area checks the
+result of the call (or the capabilities where they exist) instead of assuming it.
+
+The Linux layer differs from the other two in that it needs no window code of
+its own. Its appearance comes from the environment (`KEILAND_APPEARANCE`,
+`KEILAND_ACCENT`) and is not watched, and its sound is the process's own
+(`KEILAND_AUDIO` chooses where it goes).
+
+#### Sharing GPU buffers on Linux
+
+A program that draws with Vulkan reaches the compositor through
+`libvulkan-compat`, which wraps the host's Vulkan loader and gives it a Wayland
+surface. It can present in two ways, and chooses between them when the
+swapchain is made:
+
+- **DMA-BUF**: the swapchain's images are exported and handed to the compositor
+  through `zwp_linux_dmabuf_v1` (version 3), so that the compositor uses the
+  GPU's memory without a copy. This is the path of a hardware GPU.
+- **`wl_shm`**: nothing is exported. The program renders into ordinary Vulkan
+  images, waits for the work to finish, reads the frame back into host memory
+  and copies it row by row into a `wl_shm` buffer. It is slower, but it works
+  wherever a compositor can read shared memory. Its surface formats are the two blue-first 8-bit formats
+  (`B8G8R8A8_UNORM` and `_SRGB`).
+
+The choice is automatic. `wl_shm` is used when the Vulkan device is a CPU
+device (a software renderer such as lavapipe, whose memory a compositor has
+nothing to gain from, and some compositors cannot read such a DMA-BUF at all),
+and when the compositor does not offer `zwp_linux_dmabuf_v1` (for example weston
+on an X11 backend). Otherwise the DMA-BUF path is used. A compositor that
+offers neither global leaves the program without a swapchain. For a test, the
+environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
+`dmabuf`; any other value is ignored. The same library is used by Keiland's
+compositor builds for Linux and FreeBSD, where the compositor offers
+`zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
 
 ## Touch input, on-screen keyboard and input method
 
@@ -442,5 +486,9 @@ socket.
 - [Graphics and Wayland architecture](graphics-and-wayland.md): GPU capability handles, WSI, and `/usr/bin/wayland` modes
 - [Session management and graphical login](session-management.md): `sessiond`, greeter, and console fallback
 - [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and how applications reach it through `kl_audio_*`
+- [libkeiland's platform layers](../../apps/libkeiland/README.md): Windows, Android
+  and ordinary Wayland on Linux, and what each of them stubs
+- [The Browser App on Linux](../../apps/browser-linux/README.md): libkeiland's Linux
+  layer and the browser, built on a development machine
 - [Keiland on Linux](../../apps/keiland-linux/README.md) and
   [on FreeBSD](../../apps/keiland-freebsd/README.md): build and launch
