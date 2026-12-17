@@ -253,9 +253,14 @@ world_io(
 		return result;
 	}
 
-	/* A read of the link's control register from the worker may start a detach. */
+	/*
+	 * A read of the link's control register from the worker may start a
+	 * detach, but not from inside the interrupt lock: a detach started there
+	 * would take the lock again.
+	 */
 	detach_now = 0;
-	if (!write && offset == LCTL && !pthread_equal(pthread_self(), main_thread)) {
+	if (!write && offset == LCTL && !pthread_equal(pthread_self(), main_thread) &&
+	    (ctl == NULL || !fake_lock_held_by_me(&ctl->irq_lock))) {
 		pthread_mutex_lock(&world_mutex);
 		if (A_GET(self_detach_armed) != 0) {
 			A_SET(self_detach_armed, 0);
