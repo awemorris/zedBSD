@@ -340,8 +340,8 @@ test_xelpg_flags(void)
 		check(ip->guc_control_workarounds == 0x00400000U, "the GuC control word has bit 22");
 		check(ip->no_guc_shim_mocs == 1U, "the GuC shim control has no control state");
 
-		/* What is left to the later stages, and the flags of the differences. */
-		check(ip->contexts == NULL, "Xe_LPG has no context layout yet");
+		/* The context layout, and the flags of the differences. */
+		check(ip->contexts != NULL, "Xe_LPG has a context layout");
 		check(ip->priority_memory_read == 0U && ip->save_idle_delay == 0U, "Xe_LPG reads at no priority and saves no idle delay");
 		check(ip->single_dss_fuse == 1U && ip->ccs_fixed == 1U && ip->no_pat_translation == 1U, "Xe_LPG's fuse, compute and translation flags are 1");
 		check(ip->has_range_tlb_invalidation == 1U, "Xe_LPG has range invalidations");
