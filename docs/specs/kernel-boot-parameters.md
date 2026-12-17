@@ -526,14 +526,14 @@ what TCP, IPv4 and the offloads do is described in
 **`tcp.tsq=on`, `tcp.tsq=off`.** TCP small queues: a connection keeps no more
 than about a millisecond of its data in the transmit queue of a device that
 reports its completions, and holds the rest in TCP. Without a token it is on
-through the wired devices that report completions (`intel-gbe`, `rtl8168`,
-`usb-rtl815x`) and not through a wireless one. `tcp.tsq=on` also turns it on
-through the wireless devices that report completions. `tcp.tsq=off` turns it
-off everywhere (it wins when both tokens are given): segments are handed to the
+through every device that reports completions (wired ones such as `intel-gbe`,
+`rtl8168` and `usb-rtl815x`, and wireless ones). `tcp.tsq=on` is accepted and
+means the default, so that a command line that has it keeps working.
+`tcp.tsq=off` turns it off everywhere (it wins when both tokens are given):
+segments are handed to the
 device uncounted, and a full transmit ring refuses them, which TCP takes as a
 failed send and tries again. TCP reads the loader's line when the network stack
-starts, and logs `tcp: TCP small queues on (wired devices)`, `tcp: TCP small
-queues on` or `tcp: TCP small queues off`.
+starts, and logs `tcp: TCP small queues on` or `tcp: TCP small queues off`.
 
 **`ipv4.gro=on`.** Generic receive offload of TCP over IPv4: IPv4 input merges
 the in-order segments of one connection that are already queued behind a

@@ -303,8 +303,8 @@ timeout, with K = 0).
 ## 5. Offloads
 
 TCP segmentation offload (TSO), generic receive offload (GRO) and TCP small
-queues (TSQ) are built. TSO and GRO are off by default and TSQ is on by default
-through wired devices. Each is controlled by a token of the [kernel boot parameters](kernel-boot-parameters.md#12-network-and-tcp),
+queues (TSQ) are built. TSO and GRO are off by default and TSQ is on by default.
+Each is controlled by a token of the [kernel boot parameters](kernel-boot-parameters.md#12-network-and-tcp),
 which lists every boot token of the network stack and its drivers in one
 section.
 
@@ -312,7 +312,7 @@ section.
 | --- | --- | --- |
 | TCP segmentation offload (TSO) | `rtl8168.tso=on`, `intel-gbe.tso=on` | TCP over IPv4, through an RTL8168 controller (`re0` and on) and an Intel 82574L (`em0` and on). Not an I219 (its chipset's erratum, as Linux and FreeBSD treat it), not the RTL8125 family (no public source for its descriptors' large-send bits), not IPv6. |
 | Generic receive offload (GRO) | `ipv4.gro=on` | TCP over IPv4, in the software IPv4 input of any interface. |
-| TCP small queues (TSQ) | on by default for wired devices; `tcp.tsq=on` adds wireless ones, `tcp.tsq=off` turns it off | Through a device that gives back every packet it accepted (wired by default: `intel-gbe`, `rtl8168`, `usb-rtl815x`). Through any other device nothing is counted or held. |
+| TCP small queues (TSQ) | on by default; `tcp.tsq=off` turns it off (`tcp.tsq=on` is accepted and means the default) | Through a device that gives back every packet it accepted (`intel-gbe`, `rtl8168`, `usb-rtl815x`, and a wireless one that does). Through any other device nothing is counted or held. |
 
 **TSO.** With the token, the driver tells TCP it can cut one large packet into
 segments: an RTL8168 takes up to 64000 bytes and 64 fragments, and an 82574L up
@@ -345,7 +345,7 @@ devices hold of it. The effect shows as `send_refused` and the device's
 When a token of TSO or GRO is absent, or TSQ is off, nothing of that runs: a segment goes to the device one
 at a time, uncounted, and a full ring refuses it, which TCP takes as a failed
 send and tries again; every received segment goes to TCP alone. Each part logs
-a line when it turns on (`tcp: TCP small queues on (wired devices)`, `ipv4: generic receive
+a line when it turns on (`tcp: TCP small queues on`, `ipv4: generic receive
 offload on`, `rtl8168: re0 TCP segmentation offload on`, `intel-gbe: em0 TCP
 segmentation offload on`). The tokens are listed in
 [the kernel boot parameters](kernel-boot-parameters.md#12-network-and-tcp).

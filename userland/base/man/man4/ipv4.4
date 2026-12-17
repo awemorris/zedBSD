@@ -132,11 +132,11 @@ and
 .B ipv4.gro=on
 merges the in-order segments of one connection that are already queued into one
 packet for TCP;
-tcp small queues, on by default through wired devices that report their
+tcp small queues, on by default through the devices that report their
 completions (and turned off by
-.BR tcp.tsq=off ,
-or extended to wireless devices by
-.BR tcp.tsq=on ),
+.BR tcp.tsq=off ;
+.B tcp.tsq=on
+is accepted and means the default),
 keep a connection from filling the transmit queue of a device, by holding what
 is more than about a millisecond of its data in TCP.
 The counts of the first two are

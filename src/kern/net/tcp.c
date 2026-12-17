@@ -61,8 +61,8 @@
  * millisecond of pacing (an eighth of the window without it).  A way that
  * cannot take it has the segments unsent again and sent one by one.
  *
- * TCP Small Queues, on by default through a wired device and through any
- * device with the boot token tcp.tsq=on, off with tcp.tsq=off: through a
+ * TCP Small Queues, on by default and off with the boot token tcp.tsq=off:
+ * through a
  * device that gives back each packet it sent
  * (NET_DEVICE_CAP_TX_DONE), a connection counts the bytes of its data
  * segments the device holds, and new data waits once they pass about a
@@ -366,19 +366,18 @@
 
 /*
  * The boot tokens of TCP Small Queues.  Without either, a segment is
- * counted through a wired device that gives its packets back (not through
- * a wireless one); TCP_TSQ_TOKEN counts through every such device, and
- * TCP_TSQ_OFF_TOKEN, which wins over it, counts none, so that a segment
- * is handed to a device uncounted, as through a device without
- * completions.
+ * counted through every device that gives its packets back;
+ * TCP_TSQ_TOKEN says the same (it is accepted so that a command line that
+ * has it keeps working), and TCP_TSQ_OFF_TOKEN, which wins over it,
+ * counts none, so that a segment is handed to a device uncounted, as
+ * through a device without completions.
  */
 #define TCP_TSQ_TOKEN "tcp.tsq=on"
 #define TCP_TSQ_OFF_TOKEN "tcp.tsq=off"
 
 /* The modes the tokens choose. */
 #define TCP_TSQ_MODE_OFF 0
-#define TCP_TSQ_MODE_WIRED 1
-#define TCP_TSQ_MODE_ALL 2
+#define TCP_TSQ_MODE_ON 1
 
 /* The IPv4 and TCP headers without options, and the IPv6 and TCP headers. */
 #define TCP_HEADERS 40U
@@ -1058,14 +1057,13 @@ static struct tcp_endpoint *tcp_tsq_dead;
 
 /*
  * The mode of TCP Small Queues, one of TCP_TSQ_MODE_*: counted through
- * wired devices only (the default), through every device that gives its
- * packets back, or not at all, where a segment is handed to a device
- * uncounted.
+ * every device that gives its packets back (the default), or not at all,
+ * where a segment is handed to a device uncounted.
  *
  * tcp_init writes it once, before the network worker thread exists, and
  * every later access only reads it, so it needs no lock.
  */
-static int tcp_tsq_mode = TCP_TSQ_MODE_WIRED;
+static int tcp_tsq_mode = TCP_TSQ_MODE_ON;
 
 /*
  * The congestion control a new socket starts with (TCP_CC_*), which
@@ -1672,10 +1670,8 @@ tcp_init(
 	tcp_tsq_mode = tcp_tsq_mode_of(line);
 
 	/* Announces the mode of TCP small queues. */
-	if (tcp_tsq_mode == TCP_TSQ_MODE_ALL)
+	if (tcp_tsq_mode == TCP_TSQ_MODE_ON)
 		kern_logf("tcp: TCP small queues on\n");
-	else if (tcp_tsq_mode == TCP_TSQ_MODE_WIRED)
-		kern_logf("tcp: TCP small queues on (wired devices)\n");
 	else
 		kern_logf("tcp: TCP small queues off\n");
 
@@ -4932,34 +4928,29 @@ tcp_tsq_done(
 
 /*
  * Gives the mode of TCP Small Queues the boot command line chooses: off
- * with TCP_TSQ_OFF_TOKEN (which wins), every device with TCP_TSQ_TOKEN,
- * wired devices otherwise, also without a command line.
+ * with TCP_TSQ_OFF_TOKEN (which wins), on otherwise, also with
+ * TCP_TSQ_TOKEN and without a command line.
  */
 static int
 tcp_tsq_mode_of(
 	const char *line)
 {
-	/* Wired devices without a command line. */
+	/* On without a command line. */
 	if (line == NULL)
-		return TCP_TSQ_MODE_WIRED;
+		return TCP_TSQ_MODE_ON;
 
 	/* The off token wins. */
 	if (kern_boot_parameters_token_present(line, TCP_TSQ_OFF_TOKEN) != 0)
 		return TCP_TSQ_MODE_OFF;
 
-	/* The on token adds wireless devices. */
-	if (kern_boot_parameters_token_present(line, TCP_TSQ_TOKEN) != 0)
-		return TCP_TSQ_MODE_ALL;
-
-	/* The default. */
-	return TCP_TSQ_MODE_WIRED;
+	/* Otherwise on, with TCP_TSQ_TOKEN too, which only says what the default does. */
+	return TCP_TSQ_MODE_ON;
 }
 
 /*
  * Tells whether a data segment through a device is counted against its
  * connection (TCP Small Queues): not with the off mode, only through a
- * device that gives its packets back (a wireless one only with the on
- * token), and only with payload.
+ * device that gives its packets back, and only with payload.
  */
 static int
 tcp_tsq_counts(
@@ -4976,11 +4967,6 @@ tcp_tsq_counts(
 
 	/* The device must give back packets it has sent. */
 	if ((device->capabilities & NET_DEVICE_CAP_TX_DONE) == 0)
-		return 0;
-
-	/* A wireless device only with the on token. */
-	if (tcp_tsq_mode == TCP_TSQ_MODE_WIRED &&
-	    (device->capabilities & NET_DEVICE_CAP_WLAN) != 0)
 		return 0;
 
 	/* Only data. */
