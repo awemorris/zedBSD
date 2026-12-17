@@ -208,29 +208,46 @@ drv_xe_gt_read_fuses(
 
 	/*
 	 * Primary GT: the compute engines whose bit the compute fuse shows are
-	 * present (the copy engines are not fused on these IPs), and the DSS
-	 * the geometry and compute fuses show.
+	 * present unless the IP has a fixed set of them (the copy engines are
+	 * not fused on these IPs), and the DSS the geometry and compute fuses
+	 * show; an IP with one fuse register of each kind has only the first.
 	 *
-	 * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
-	 * (read_copy_fuses(), read_compute_fuses_from_reg()).
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_hw_engine.c lines
+	 * 768 to 817 (read_compute_fuses_from_dss(), read_compute_fuses_from_reg(),
+	 * read_compute_fuses()) and drivers/gpu/drm/xe/xe_gt_topology.c lines 209
+	 * to 235 (xe_gt_topology_init()).
 	 */
 	if (gt->graphics != NULL) {
-		fuse = drv_xe_mmio_read32(&gt->mmio, XE_REG_FUSE_COMPUTE);
-		present = (fuse >> XE_FUSE_COMPUTE_ENGINES_SHIFT) & XE_FUSE_COMPUTE_ENGINES_MASK;
+		/* An IP with a fixed set of compute engines is not told by the fuse. */
+		if (gt->graphics->ccs_fixed == 0U) {
+			fuse = drv_xe_mmio_read32(&gt->mmio, XE_REG_FUSE_COMPUTE);
+			present = (fuse >> XE_FUSE_COMPUTE_ENGINES_SHIFT) & XE_FUSE_COMPUTE_ENGINES_MASK;
 
-		/* Removes each compute engine the fuse does not show. */
-		for (index = 0U; index < XE_ENGINE_COMPUTE_COUNT; index++) {
-			if ((present & (1U << index)) == 0U)
-				gt->engine_mask &= ~XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + index);
+			/* Removes each compute engine the fuse does not show. */
+			for (index = 0U; index < XE_ENGINE_COMPUTE_COUNT; index++) {
+				if ((present & (1U << index)) == 0U)
+					gt->engine_mask &= ~XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + index);
+			}
 		}
 
 		/* Records the DSS that render geometry and those that run compute. */
 		gt->geometry_dss[0] = drv_xe_mmio_read32(&gt->mmio, XE_REG_GEOMETRY_DSS_0);
-		gt->geometry_dss[1] = drv_xe_mmio_read32(&gt->mmio, XE_REG_GEOMETRY_DSS_1);
-		gt->geometry_dss[2] = drv_xe_mmio_read32(&gt->mmio, XE_REG_GEOMETRY_DSS_2);
+		if (gt->graphics->single_dss_fuse == 0U) {
+			gt->geometry_dss[1] = drv_xe_mmio_read32(&gt->mmio, XE_REG_GEOMETRY_DSS_1);
+			gt->geometry_dss[2] = drv_xe_mmio_read32(&gt->mmio, XE_REG_GEOMETRY_DSS_2);
+		} else {
+			gt->geometry_dss[1] = 0U;
+			gt->geometry_dss[2] = 0U;
+		}
+
 		gt->compute_dss[0] = drv_xe_mmio_read32(&gt->mmio, XE_REG_COMPUTE_DSS_0);
-		gt->compute_dss[1] = drv_xe_mmio_read32(&gt->mmio, XE_REG_COMPUTE_DSS_1);
-		gt->compute_dss[2] = drv_xe_mmio_read32(&gt->mmio, XE_REG_COMPUTE_DSS_2);
+		if (gt->graphics->single_dss_fuse == 0U) {
+			gt->compute_dss[1] = drv_xe_mmio_read32(&gt->mmio, XE_REG_COMPUTE_DSS_1);
+			gt->compute_dss[2] = drv_xe_mmio_read32(&gt->mmio, XE_REG_COMPUTE_DSS_2);
+		} else {
+			gt->compute_dss[1] = 0U;
+			gt->compute_dss[2] = 0U;
+		}
 	}
 
 	/*
@@ -603,12 +620,14 @@ xe_gt_lowest_bit(
  * Works out the steering target of each kind of replicated register from
  * the fuses: instance 0 of group 0; the first present DSS, split into a
  * group and an instance by the IP's DSS per group; the first present
- * node; the first media slice that has its first video or enhancement
- * engine.
+ * node; the L3 bank of an IP that steers it; the first media slice that
+ * has its first video or enhancement engine.
  *
- * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_mcr.c
- * (init_steering_dss(), init_steering_sqidi_psmi(), init_steering_oaddrm(),
- * xe_gt_mcr_get_dss_steering()).
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_gt_mcr.c lines 297
+ * to 345 and 505 to 540 (init_steering_dss(), init_steering_sqidi_psmi(),
+ * init_steering_oaddrm(), init_steering_l3bank(),
+ * xe_gt_mcr_get_dss_steering()); the L3 bank is lines 314 to 327
+ * (init_steering_l3bank()).
  */
 static void
 xe_gt_steering_init(
@@ -616,7 +635,10 @@ xe_gt_steering_init(
 {
 	unsigned dss;
 	unsigned node;
+	unsigned bank_group;
+	unsigned bank_instance;
 	uint32_t fuse;
+	uint32_t compute_fuse;
 	int error;
 
 	/* Instance 0 of group 0 is always present. */
@@ -641,6 +663,16 @@ xe_gt_steering_init(
 
 		gt->steering[XE_STEERING_NODE].group = node >> 1;
 		gt->steering[XE_STEERING_NODE].instance = node & 1U;
+
+		/* An IP with an L3 bank table steers it from the memory and compute fuses. */
+		gt->steering[XE_STEERING_L3_BANK].group = 0U;
+		gt->steering[XE_STEERING_L3_BANK].instance = 0U;
+		if (gt->graphics->steering[XE_STEERING_L3_BANK] != NULL) {
+			compute_fuse = drv_xe_mmio_read32(&gt->mmio, XE_REG_FUSE_COMPUTE);
+			drv_xe_platform_l3_bank_target(fuse, compute_fuse, &bank_group, &bank_instance);
+			gt->steering[XE_STEERING_L3_BANK].group = bank_group;
+			gt->steering[XE_STEERING_L3_BANK].instance = bank_instance;
+		}
 	}
 
 	/* The media GT steers to its first slice unless that slice has neither of its first engines. */
