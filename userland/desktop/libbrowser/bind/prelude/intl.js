@@ -1,0 +1,53 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- Intl (the formats of the page's locale, without locale data)
+  if (!g.Intl) {
+    var Intl_ = {};
+    var locales = function (l) { return Array.isArray(l) ? (l[0] || 'ja-JP') : (l || 'ja-JP'); };
+    function intlType(name, init, methods) {
+      var C = function (l, o) {
+        if (!(this instanceof C)) return new C(l, o);
+        hidden(this, '_l', locales(l));
+        hidden(this, '_o', o || {});
+        if (init) init.call(this);
+      };
+      Object.defineProperty(C, 'name', { value: name });
+      Object.keys(methods).forEach(function (k) { def(C.prototype, k, methods[k]); });
+      def(C, 'supportedLocalesOf', function (l) { return Array.isArray(l) ? l : [l]; });
+      return C;
+    }
+    var DateTimeFormat = intlType('DateTimeFormat', null, {
+      format: function (d) { d = d === undefined ? new Date() : new Date(d); return this._o.timeStyle || this._o.hour ? d.toLocaleString() : d.toLocaleDateString(); },
+      formatToParts: function (d) { return [{ type: 'literal', value: this.format(d) }]; },
+      resolvedOptions: function () { return { locale: this._l, calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }; }
+    });
+    var NumberFormat = intlType('NumberFormat', null, {
+      format: function (n) { return Number(n).toLocaleString(this._l, this._o); },
+      formatToParts: function (n) { return [{ type: 'integer', value: this.format(n) }]; },
+      resolvedOptions: function () { return { locale: this._l, numberingSystem: 'latn', style: this._o.style || 'decimal' }; }
+    });
+    var Collator = intlType('Collator', null, {
+      compare: function (a, b) { return String(a).localeCompare(String(b)); },
+      resolvedOptions: function () { return { locale: this._l, usage: 'sort', sensitivity: 'variant' }; }
+    });
+    var PluralRules = intlType('PluralRules', null, {
+      select: function (n) { return n === 1 ? 'one' : 'other'; },
+      resolvedOptions: function () { return { locale: this._l }; }
+    });
+    var RelativeTimeFormat = intlType('RelativeTimeFormat', null, { format: function (v, unit) { return v + ' ' + unit; } });
+    var ListFormat = intlType('ListFormat', null, { format: function (list) { return Array.from(list).join(', '); } });
+    var Segmenter = intlType('Segmenter', null, {
+      segment: function (s) { s = String(s); return Array.from(s).map(function (c, i) { return { segment: c, index: i, input: s }; }); }
+    });
+    [['DateTimeFormat', DateTimeFormat], ['NumberFormat', NumberFormat], ['Collator', Collator], ['PluralRules', PluralRules],
+      ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Segmenter', Segmenter]].forEach(function (p) {
+      def(Intl_, p[0], p[1]);
+    });
+    def(Intl_, 'getCanonicalLocales', function (l) { return l === undefined ? [] : Array.isArray(l) ? l : [l]; });
+    def(Intl_, 'supportedValuesOf', function () { return []; });
+    Object.defineProperty(Intl_, Symbol.toStringTag, { value: 'Intl', configurable: true });
+    def(g, 'Intl', Intl_);
+  }
+

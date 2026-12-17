@@ -1,4 +1,4 @@
-/* Made by plan/ws074/phase230/make-prelude.py from plan/ws074/phase232/net.js; edit that and run the script. */
+/* Made by tools/gen-prelude.py from bind/prelude/net.js; edit that and run the script. */
 static const char prelude_net_source[] =
 	"// The network objects of the web platform written in the page's own language (ws074-p232): fetch, Headers,\n"
 	"// Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.\n"

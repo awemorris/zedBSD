@@ -1,0 +1,156 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- View Transitions (https://drafts.csswg.org/css-view-transitions-1/)
+  // The script side: the states of a transition, its three promises and its types.  What the transition shows
+  // (the captured images and the pseudo-element tree) is the engine's, told through native.viewTransition.
+  if (typeof document !== 'undefined' && typeof g.Document === 'function' && !g.Document.prototype.startViewTransition) (function () {
+    var then = Promise.prototype.then;
+    var VT = {};
+    var current = null;
+    function deferred() {
+      var d = {};
+      d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
+      return d;
+    }
+    function markHandled(p) { then.call(p, undefined, function () {}); return p; }
+    class ViewTransitionTypeSet extends Set {
+      constructor(key) {
+        if (key !== VT) throw new TypeError('Illegal constructor');
+        super();
+      }
+      add(value) { var r = super.add(String(value)); typesChanged(this); return r; }
+      delete(value) { var r = super.delete(String(value)); typesChanged(this); return r; }
+      clear() { super.clear(); typesChanged(this); }
+    }
+    // The style engine matches :active-view-transition-type() against the active transition's types.
+    function typesChanged(set) { if (current && current._types === set) native.viewTransitionActive(1, Array.from(set)); }
+    tag(ViewTransitionTypeSet, 'ViewTransitionTypeSet');
+    class ViewTransition {
+      constructor(key) {
+        if (key !== VT) throw new TypeError('Illegal constructor');
+        hidden(this, '_ready', deferred());
+        hidden(this, '_done', deferred());
+        hidden(this, '_finished', deferred());
+        hidden(this, '_phase', 'pending-capture');
+        hidden(this, '_callback', null);
+        hidden(this, '_types', new ViewTransitionTypeSet(VT));
+        markHandled(this._ready.promise);
+        markHandled(this._done.promise);
+        markHandled(this._finished.promise);
+      }
+      get ready() { return this._ready.promise; }
+      get finished() { return this._finished.promise; }
+      get updateCallbackDone() { return this._done.promise; }
+      get types() { return this._types; }
+      skipTransition() { if (this._phase !== 'done') skip(this, new DOMException('Skipped view transition due to skipTransition() call.', 'AbortError')); }
+    }
+    tag(ViewTransition, 'ViewTransition');
+    // Calls the update callback once; its outcome settles updateCallbackDone.
+    function callUpdate(t) {
+      var result, d = t._done;
+      if (t._phase === 'pending-capture') t._phase = 'update-callback-called';
+      if (t._updated) return;
+      t._updated = true;
+      try {
+        result = t._callback ? t._callback.call(undefined) : undefined;
+      } catch (e) {
+        d.reject(e);
+        return;
+      }
+      then.call(Promise.resolve(result), function () { d.resolve(undefined); t._updateDone = 1; }, function (e) { d.reject(e); t._updateDone = 2; });
+    }
+    function skip(t, reason) {
+      var wasPending = t._phase === 'pending-capture';
+      t._phase = 'done';
+      if (current === t) {
+        current = null;
+        native.viewTransition(0);
+        native.viewTransitionActive(0, []);
+      }
+      if (wasPending) setTimeout(function () { callUpdate(t); }, 0);
+      t._ready.reject(reason);
+      then.call(t._done.promise, function () { t._finished.resolve(undefined); }, function (e) { t._finished.reject(e); });
+      if (!wasPending && !t._updated) callUpdate(t);
+    }
+    function finish(t) {
+      if (t._phase === 'done') return;
+      t._phase = 'done';
+      if (current === t) {
+        current = null;
+        native.viewTransition(0);
+        native.viewTransitionActive(0, []);
+      }
+      t._finished.resolve(undefined);
+    }
+    // After the update callback: the new state, the pseudo-element tree and the animations.
+    function activate(t) {
+      if (t._phase === 'done') return;
+      t._phase = 'animating';
+      if (!native.viewTransition(2)) {
+        skip(t, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
+        return;
+      }
+      t._ready.resolve(undefined);
+      requestAnimationFrame(function () {
+        // The transition ends when its animations have; one a script paused does not end.
+        var tick = function () {
+          if (t._phase === 'done') return;
+          if (typeof g.__vtPaused === 'function' && g.__vtPaused()) { setTimeout(tick, 100); return; }
+          finish(t);
+        };
+        setTimeout(tick, Math.max(native.viewTransitionDuration(), typeof g.__vtAnimations === 'function' ? g.__vtAnimations() : 0));
+      });
+    }
+    g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions) {
+      var t = new ViewTransition(VT), cb = callbackOptions, i, list;
+      if (typeof cb === 'function') {
+        t._callback = cb;
+      } else if (cb !== undefined && cb !== null) {
+        if (typeof cb !== 'object') throw new TypeError("Failed to execute 'startViewTransition' on 'Document': The provided value is not of type 'StartViewTransitionOptions'.");
+        if (cb.update !== undefined && cb.update !== null) {
+          if (typeof cb.update !== 'function') throw new TypeError("Failed to execute 'startViewTransition' on 'Document': The provided callback is not a function.");
+          t._callback = cb.update;
+        }
+        if (cb.types !== undefined && cb.types !== null) {
+          list = Array.from(cb.types);
+          for (i = 0; i < list.length; i++) t._types.add(String(list[i]));
+        }
+      }
+      if (document.visibilityState === 'hidden') {
+        skip(t, new DOMException('Skipped view transition due to document being hidden.', 'InvalidStateError'));
+        return t;
+      }
+      if (current) skip(current, new DOMException('Old view transition aborted by new view transition.', 'AbortError'));
+      current = t;
+      native.viewTransitionActive(1, Array.from(t._types));
+      // A document in a frame keeps showing its old painting until the update callback is done.
+      native.frameHold(1);
+      then.call(t._done.promise, function () { native.frameHold(0); }, function () { native.frameHold(0); });
+      // The next rendering opportunity: the old state is captured, then the callback runs and the new state is made.
+      requestAnimationFrame(function () {
+        if (t._phase === 'done') return;
+        if (!native.viewTransition(1)) {
+          skip(t, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
+          return;
+        }
+        setTimeout(function () {
+          if (t._phase === 'done') return;
+          // The new state is made before the page's own frame callbacks (the update callback's) run: this one is asked for first.
+          var fired = false, waiting = false;
+          requestAnimationFrame(function () {
+            fired = true;
+            if (t._phase === 'done') return;
+            if (t._updateDone === 1) activate(t); else waiting = true;
+          });
+          callUpdate(t);
+          then.call(t._done.promise, function () { if (fired && waiting) requestAnimationFrame(function () { activate(t); }); }, function (e) { skip(t, e); });
+        }, 0);
+      });
+      return t;
+    };
+    Object.defineProperty(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });
+    def(g, 'ViewTransition', ViewTransition);
+    def(g, 'ViewTransitionTypeSet', ViewTransitionTypeSet);
+  })();

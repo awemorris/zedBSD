@@ -1,4 +1,4 @@
-/* Made by plan/ws074/phase230/make-prelude.py from plan/ws074/phase230/prelude.js; edit that and run the script. */
+/* Made by tools/gen-prelude.py from the files of bind/prelude/; edit those and run the script. */
 static const char prelude_source[] =
 	"// The web platform pieces that are written in the page's own language (ws074-p230).\n"
 	"// bind/prelude.c holds this text as a C string; this file is the readable source it is made from.\n"
