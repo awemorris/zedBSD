@@ -210,6 +210,22 @@ struct mview_renderer {
 	int offscreen;
 	struct mview_image *offscreen_images;
 	uint32_t offscreen_latest;
+
+	/*
+	 * Nonzero when the model is coloured without sampling any texture
+	 * (--texture=off): the groups and colours below, made by
+	 * mview_model_plain, replace the model's own, and every draw binds the
+	 * one white texel.
+	 */
+	int plain;
+	struct mview_group *plain_groups;
+	uint32_t plain_group_count;
+	float (*plain_colors)[4];
+	uint32_t plain_color_count;
+
+	/* The text a physical device's name must contain (--device), NULL for the first usable one, and the name of the one chosen. */
+	const char *device_match;
+	char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
 };
 
 /* Window lifetime encloses all renderer use of the borrowed native surface. */
@@ -218,7 +234,7 @@ int mview_window_dispatch(struct mview_window *window, int timeout);
 void mview_window_close(struct mview_window *window);
 
 /* Renderer cleanup releases Vulkan ownership before the native window closes. */
-VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images);
+VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images, int plain, const char *device);
 VkResult mview_renderer_load(struct mview_renderer *renderer, const struct mview_model *model);
 VkResult mview_renderer_draw(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera);
 VkResult mview_renderer_recreate(struct mview_renderer *renderer, uint32_t width, uint32_t height);

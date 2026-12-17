@@ -53,6 +53,14 @@
       "binary": "pixel-cutout.frag.spv",
       "binary_sha256": "c852924ec942f0cf3055a595b5f39c5da785a45b729ec4b1b913e626a47d1073",
       "bytes": 5168
+    },
+    "plain.frag": {
+      "stage": "fragment",
+      "array": "mview_plain_fragment_shader",
+      "source_sha256": "4a6d5d1ec4ab79c0c7e3dfdbb00d0e51ed65481e1386a97de717ba0db5df6f44",
+      "binary": "plain.frag.spv",
+      "binary_sha256": "4201fb4c84401b9d56b8af9e159ef27c04240c17722b3335b3b90443b32da8b6",
+      "bytes": 1012
     }
   }
 }
