@@ -80,10 +80,41 @@
  * discards keeps its live pixels in f1.0, loaded from the dispatched pixels
  * at the start, and writes only to them.
  *
+ * On Gen12.5 a fragment thread has eight channels, two subspans, and a
+ * register of 32 bytes holds the eight pixels' value of one 32-bit quantity,
+ * so the register counts of the colours, the staged outputs and every
+ * message are Xe2's.  What differs is where the thread's payload puts things
+ * (struct xe_compile_fs_layout, one table to a target):
+ *
+ *   r0              the thread header, nothing else
+ *   r1              the dispatched pixels, the facing and the x and y of the
+ *                   two subspans
+ *   r2, r3          the two perspective barycentrics of each pixel
+ *   then            only when the kernel reads them, as on Xe2 but for the
+ *                   sample position offsets, which the compiler never reads:
+ *                   the two linear barycentrics (two registers), the source
+ *                   depth, the source w and the input coverage mask
+ *   then            the push data
+ *   then            the inputs' setup data: two components to a register,
+ *                   sixteen bytes each, whose last dword is a0 and whose
+ *                   first two are the differences the two multiply-adds use
+ *
+ * The render-target write is the SIMD8 form of the message: its control is
+ * the subspan-0-and-1 single-source or dual-source one, its render target
+ * index is in the extended descriptor from bit 12, and the extended
+ * descriptor does not say that a depth or an oMask is present (the pixel
+ * shader state does), so every write of a shader that stores either carries
+ * both the oMask and the depth slots it stores, whichever render target it
+ * goes to.
+ *
  * A sampler message is a payload of consecutive registers -- a header when
  * it has a texel offset or is a gather, then one register to a parameter --
  * and a reply of four registers.  The n-th sampled image of the shader's
- * uniforms is binding table entry 1 + n and sampler n, in every stage.
+ * uniforms is binding table entry 1 + n and sampler n, in every stage.  The
+ * message's parameters, their order and its type are the same on both
+ * targets; its SIMD mode is the same two bits (the one-register mode and the
+ * half-width mode a 16-bit payload takes), which mean sixteen channels on Xe2
+ * and eight on Gen12.5.
  *
  * The file is part of compile.c's translation unit: it uses that file's
  * state, constants and helpers, and its functions are declared with the
@@ -101,49 +132,154 @@
 #define COMPILE_VS_PUSH_GRF		2U
 
 /*
- * Fragment: the perspective barycentrics, two registers in SIMD16, then
- * what the kernel asks for.
+ * Where one target's fragment thread puts what the code generator reads, and
+ * how its render-target write says what it carries.
  *
- * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_thread_payload.cpp
- * (setup_fs_payload_gfx20), brw_builder.cpp (the Gfx20 barycentric registers).
+ * One constant table exists for each target (xe_compile_fs_xe2,
+ * xe_compile_fs_gen125); a compile of a fragment shader keeps a pointer to its
+ * target's in the state.  Registers are numbered from r0; a byte is a byte of
+ * the register named.
+ *
+ *  - bary_grf: the first register of the perspective barycentrics, two
+ *    registers: the barycentric the first difference multiplies, then the one
+ *    the second multiplies.
+ *  - setup_grf: the first register after the barycentrics, where what the
+ *    kernel asks for follows in order.
+ *  - subspan_grf, subspan_x_byte, subspan_y_byte: the register of the subspan
+ *    coordinates, and the byte of the x and of the y of subspan 0 in it, as
+ *    16-bit words; subspan k's are four bytes on from each.
+ *  - facing_grf, facing_byte, back_facing: the register and byte of the dword
+ *    that holds the facing word, and the bit of it set for a back face.
+ *  - dispatch_grf, dispatch_byte: the register and byte of the 16-bit word of
+ *    the dispatched pixels, a bit to a pixel.
+ *  - setup_components, setup_bytes: the components of an input's setup data
+ *    that one register holds, and the bytes of one component's plane.
+ *  - plane_a0_byte, plane_d1_byte, plane_d2_byte: in a component's plane, the
+ *    byte of the value at the provoking vertex, of the difference the first
+ *    barycentric multiplies and of the one the second multiplies.
+ *  - rt_single, rt_dual: the message control of the render-target write for
+ *    one colour and for two (dual source), at bit 8 of the descriptor.
+ *  - rt_index_shift: the bit of the extended descriptor where the render
+ *    target index starts.
+ *  - rt_present_bits: nonzero when the extended descriptor says that the
+ *    payload carries a source depth and an oMask (Xe2); zero when the pixel
+ *    shader state does (Gen12.5).
  */
-#define COMPILE_FS_BARY_GRF		1U
-#define COMPILE_FS_SETUP_GRF		3U
+struct xe_compile_fs_layout {
+	uint32_t bary_grf;
+	uint32_t setup_grf;
+	uint32_t subspan_grf;
+	uint32_t subspan_x_byte;
+	uint32_t subspan_y_byte;
+	uint32_t facing_grf;
+	uint32_t facing_byte;
+	uint32_t back_facing;
+	uint32_t dispatch_grf;
+	uint32_t dispatch_byte;
+	uint32_t setup_components;
+	uint32_t setup_bytes;
+	uint32_t plane_a0_byte;
+	uint32_t plane_d1_byte;
+	uint32_t plane_d2_byte;
+	uint32_t rt_single;
+	uint32_t rt_dual;
+	uint32_t rt_index_shift;
+	uint32_t rt_present_bits;
+};
 
 /*
- * Fragment: bytes of r0 -- the x and y of subspan k as words at 40 + 4 k
- * and 42 + 4 k; the facing word at 36, whose bit 11 is set for a back face;
- * the dispatched pixels as the word at 60 -- and the offsets of the pixels of
- * a subspan (x 0 1 0 1, y 0 0 1 1) as immediates of eight nibbles, repeated
- * for the sixteen channels.
+ * The fragment layout of Xe2: the pixel positions, the facing and the
+ * dispatched pixels in bytes 32 .. 63 of r0; the perspective barycentrics in
+ * r1 and r2; five components of twelve bytes to a setup register, a0 first
+ * and then the two differences; the SIMD16 render-target write with its
+ * index at bit 21 of the extended descriptor.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_thread_payload.cpp
+ * (setup_fs_payload_gfx20), brw_builder.cpp (the Gfx20 barycentric
+ * registers), brw_compile_fs.cpp (brw_emit_interpolation_setup, the Gfx20
+ * subspan coordinates; brw_assign_urb_setup, the Gfx20 vertex setup data; the
+ * dispatch mask in R0.15), brw_fs_nir.cpp (emit_frontfacing_interpolation:
+ * bit 11 of the facing word at byte 36; the Gfx20 order of the plane
+ * parameters), brw_eu_defines.h (the SIMD16 single-source and dual-source
+ * render-target write controls), brw_lower_logical_sends.cpp
+ * (lower_fb_write_logical_send, the Gfx20 extended descriptor).
+ */
+static const struct xe_compile_fs_layout xe_compile_fs_xe2 = {
+	1U,	/* bary_grf */
+	3U,	/* setup_grf */
+	0U,	/* subspan_grf */
+	40U,	/* subspan_x_byte */
+	42U,	/* subspan_y_byte */
+	0U,	/* facing_grf */
+	36U,	/* facing_byte */
+	0x800U,	/* back_facing */
+	0U,	/* dispatch_grf */
+	60U,	/* dispatch_byte */
+	5U,	/* setup_components */
+	12U,	/* setup_bytes */
+	0U,	/* plane_a0_byte */
+	4U,	/* plane_d1_byte */
+	8U,	/* plane_d2_byte */
+	0U,	/* rt_single */
+	2U,	/* rt_dual */
+	21U,	/* rt_index_shift */
+	1U	/* rt_present_bits */
+};
+
+/*
+ * The fragment layout of Gen12.5: the dispatched pixels, the facing and the
+ * subspan coordinates in r1; the perspective barycentrics in r2 and r3; two
+ * components of sixteen bytes to a setup register, whose last dword is a0 and
+ * whose first two are the two differences; the SIMD8 render-target write
+ * (subspans 0 and 1) with its index at bit 12 of the extended descriptor.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_thread_payload.cpp
+ * (setup_fs_payload_gfx9), brw_compile_fs.cpp (brw_emit_interpolation_setup:
+ * the subspan coordinates at R1.4 and R1.5 as words; brw_assign_urb_setup,
+ * the vertex setup data of four dwords to a component), brw_fs_nir.cpp
+ * (brw_interp_reg and the order of the plane parameters before Gfx20: a0 in
+ * component 3, the differences in components 1 and 0; the dispatch mask in
+ * R1.7; emit_frontfacing_interpolation: bit 15 of the word at R1.1),
+ * brw_eu_defines.h (BRW_DATAPORT_RENDER_TARGET_WRITE_SIMD8_SINGLE_SOURCE_SUBSPAN01,
+ * BRW_DATAPORT_RENDER_TARGET_WRITE_SIMD8_DUAL_SOURCE_SUBSPAN01),
+ * brw_lower_logical_sends.cpp (lower_fb_write_logical_send: the render
+ * target index in the extended descriptor from bit 12, and no depth or oMask
+ * bit there).
+ */
+static const struct xe_compile_fs_layout xe_compile_fs_gen125 = {
+	2U,	/* bary_grf */
+	4U,	/* setup_grf */
+	1U,	/* subspan_grf */
+	8U,	/* subspan_x_byte */
+	10U,	/* subspan_y_byte */
+	1U,	/* facing_grf */
+	4U,	/* facing_byte */
+	0x8000U,	/* back_facing */
+	1U,	/* dispatch_grf */
+	28U,	/* dispatch_byte */
+	2U,	/* setup_components */
+	16U,	/* setup_bytes */
+	12U,	/* plane_a0_byte */
+	0U,	/* plane_d1_byte */
+	4U,	/* plane_d2_byte */
+	4U,	/* rt_single */
+	2U,	/* rt_dual */
+	12U,	/* rt_index_shift */
+	0U	/* rt_present_bits */
+};
+
+/*
+ * Fragment: the offsets of the pixels of a subspan (x 0 1 0 1, y 0 0 1 1) as
+ * immediates of eight nibbles, repeated for the channels.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_compile_fs.cpp
- * (brw_emit_interpolation_setup, the Gfx20 subspan coordinates; the
- * dispatch mask in R0.15), brw_fs_nir.cpp (emit_frontfacing_interpolation).
+ * (brw_emit_interpolation_setup, the pixel position).
  */
-#define COMPILE_FS_SUBSPAN_X_BYTE	40U
-#define COMPILE_FS_SUBSPAN_Y_BYTE	42U
-#define COMPILE_FS_FACING_BYTE		36U
-#define COMPILE_FS_BACK_FACING		0x800U
-#define COMPILE_FS_DISPATCH_BYTE	60U
 #define COMPILE_FS_PIXEL_X		0x10101010U
 #define COMPILE_FS_PIXEL_Y		0x11001100U
 
 /* The bits of the float 0.5: the centre of a pixel. */
 #define COMPILE_FLOAT_HALF		0x3F000000U
-
-/*
- * Fragment: the input components of one setup register, the bytes of one
- * component's plane, and the bytes of its a1 - a0 and a2 - a0 after its a0.
- *
- * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_compile_fs.cpp
- * (brw_assign_urb_setup, the Gfx20 vertex setup data), brw_fs_nir.cpp (the
- * Gfx20 order of the plane parameters).
- */
-#define COMPILE_FS_SETUP_COMPONENTS	5U
-#define COMPILE_FS_SETUP_BYTES		12U
-#define COMPILE_FS_PLANE_D1_BYTE	4U
-#define COMPILE_FS_PLANE_D2_BYTE	8U
 
 /*
  * Vertex: the VUE header's first dword, the coarse pixel shading rate of
@@ -198,23 +334,21 @@
 #define COMPILE_SFID_URB		6U
 
 /*
- * The render-target write's descriptor and extended descriptor on Xe2: the
- * message type (bits 17:14), the SIMD16 single-source and dual-source
- * controls (bits 13:8), the last render target (bit 12); the render
- * target index (bits 31:21), and the source depth and the oMask present
- * (bits 13 and 12) in the extended descriptor.
+ * The render-target write's descriptor and extended descriptor: in the
+ * descriptor the message type (bits 17:14), the message control (bits 13:8,
+ * the layout's rt_single and rt_dual) and the last render target (bit 12);
+ * in the extended descriptor the render target index (the layout's
+ * rt_index_shift), and on Xe2 the source depth and the oMask present (bits 13
+ * and 12).
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
  * (brw_fb_write_desc), brw_eu_defines.h
- * (GFX6_DATAPORT_WRITE_MESSAGE_RENDER_TARGET_WRITE,
- * XE2_DATAPORT_RENDER_TARGET_WRITE_SIMD16_DUAL_SOURCE),
+ * (GFX6_DATAPORT_WRITE_MESSAGE_RENDER_TARGET_WRITE),
  * brw_lower_logical_sends.cpp (lower_fb_write_logical_send).
  */
 #define COMPILE_DESC_RT_WRITE		(12U << 14)
-#define COMPILE_DESC_RT_SIMD16		(0U << 8)
-#define COMPILE_DESC_RT_DUAL		(2U << 8)
+#define COMPILE_DESC_RT_CONTROL_SHIFT	8
 #define COMPILE_DESC_RT_LAST		(1U << 12)
-#define COMPILE_EX_RT_INDEX_SHIFT	21
 #define COMPILE_EX_RT_DEPTH		(1U << 13)
 #define COMPILE_EX_RT_OMASK		(1U << 12)
 
@@ -222,23 +356,27 @@
 #define COMPILE_DESC_HEADER		(1U << 19)
 
 /*
- * The sampler's descriptor on Xe2: the sampler (bits 11:8), the low five
- * bits of the message type (16:12) and its sixth (31), the SIMD16 mode
- * (bits 18:17 and 29: mode 1, or with bit 29 mode 5, SIMD16H, whose
- * parameters are 16-bit), and 32-bit replies (bit 30 clear).  The header
- * takes the texel offsets and a gather's channel in dword 2, and the
- * sampler state pointer of r0.3 without its low five bits in dword 3.
+ * The sampler's descriptor: the sampler (bits 11:8), the low five bits of
+ * the message type (16:12) and its sixth (31, which no message the
+ * compiler sends sets, and which Gen12.5 has no use for), the SIMD mode
+ * (bits 18:17 and 29: mode 1 is the form whose parameters are 32-bit, to a
+ * register each -- SIMD16 on Xe2, SIMD8 on Gen12.5 -- and with bit 29 mode 5,
+ * the half-width form, SIMD16H or SIMD8H, whose parameters are 16-bit), and
+ * 32-bit replies (bit 30 clear).  The header takes the texel offsets and a
+ * gather's channel in dword 2, and the sampler state pointer of r0.3 without
+ * its low five bits in dword 3.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
- * (brw_sampler_desc), brw_eu_defines.h (XE2_SAMPLER_SIMD_MODE_SIMD16 and
- * XE2_SAMPLER_SIMD_MODE_SIMD16H),
+ * (brw_sampler_desc), brw_eu_defines.h (XE2_SAMPLER_SIMD_MODE_SIMD16,
+ * XE2_SAMPLER_SIMD_MODE_SIMD16H, BRW_SAMPLER_SIMD_MODE_SIMD8,
+ * GFX10_SAMPLER_SIMD_MODE_SIMD8H),
  * brw_lower_logical_sends.cpp (lower_sampler_logical_send).
  */
 #define COMPILE_SAMPLER_INDEX_SHIFT	8
 #define COMPILE_SAMPLER_TYPE_SHIFT	12
 #define COMPILE_SAMPLER_TYPE_LOW	0x1FU
 #define COMPILE_SAMPLER_TYPE_HIGH_SHIFT	31
-#define COMPILE_SAMPLER_SIMD16		(1U << 17)
+#define COMPILE_SAMPLER_SIMD_MODE_FULL	(1U << 17)
 #define COMPILE_SAMPLER_HALF		(1U << 29)
 #define COMPILE_SAMPLER_REPLY_REGS	4U
 #define COMPILE_SAMPLER_OFFSET_BYTE	8U
@@ -253,9 +391,9 @@
  * The sampler's fetch of one sample of a multisampled surface (ld2dms_w),
  * and its parameters: the sample, the four words of the multisample control
  * surface (zero: no surface here is compressed), then the integer u and v
- * and, for an array, r -- each a 16-bit value per channel, the sixteen of
- * a parameter packed into the low half of a register of its own (SIMD16H,
- * the only mode the message has from Gfx12.5 on).
+ * and, for an array, r -- each a 16-bit value per channel, the channels of
+ * a parameter packed into the low half of a register of its own (SIMD16H on
+ * Xe2 and SIMD8H on Gen12.5, the only mode the message has from Gfx12.5 on).
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h
  * (GFX9_SAMPLER_MESSAGE_SAMPLE_LD2DMS_W, XE2_SAMPLER_SIMD_MODE_SIMD16H) and
@@ -368,8 +506,9 @@ xe_compile_graphics_interface(
 		return;
 	}
 
-	/* A fragment thread: after the perspective barycentrics, what the kernel reads, in the order of the conventions. */
-	next = COMPILE_FS_SETUP_GRF;
+	/* A fragment thread: the target's payload places, then after the perspective barycentrics what the kernel reads, in the order of the conventions. */
+	state->fs = xe_compile_fs_layout_of(state->target);
+	next = state->fs->setup_grf;
 	if (state->uses_linear != 0U) {
 		state->fs_linear_grf = next;
 		next += 2U;
@@ -387,11 +526,11 @@ xe_compile_graphics_interface(
 		next++;
 	}
 
-	/* The push data, then the setup data of four components to an input, five to a register. */
+	/* The push data, then the setup data of four components to an input, as many to a register as the target's setup data holds. */
 	state->push_grf = next;
 	state->input_grf = state->push_grf + state->push_regs;
 	state->first_value_grf = state->input_grf +
-		(4U * state->input_count + COMPILE_FS_SETUP_COMPONENTS - 1U) / COMPILE_FS_SETUP_COMPONENTS;
+		(4U * state->input_count + state->fs->setup_components - 1U) / state->fs->setup_components;
 
 	/* The colours staged at the top, up to the highest location written (location 1 for a second colour). */
 	outputs = xe_compile_fs_outputs(state);
@@ -516,6 +655,57 @@ xe_compile_fs_outputs(
 	return state->fs_outputs;
 }
 
+/* Returns the fragment payload layout of a target. */
+static const struct xe_compile_fs_layout *
+xe_compile_fs_layout_of(
+	const struct xe_eu_target *target)
+{
+	/* Xe2: the SIMD16 payload. */
+	if (target == &xe_eu_target_xe2)
+		return &xe_compile_fs_xe2;
+
+	/* Gen12.5, the only other target: the SIMD8 payload. */
+	return &xe_compile_fs_gen125;
+}
+
+/*
+ * Names a register as one value of `type` to each channel of the dispatch,
+ * read packed: <16;16,1> on a 16-channel target, <8;8,1> on an 8-channel one.
+ * Used for the 16-bit words the pixel positions and the oMask are built in,
+ * which a whole-register operand (32-bit channels) does not name.
+ */
+static struct xe_eu_reg
+xe_compile_row(
+	const struct xe_compile_state *state,
+	uint32_t nr,
+	uint32_t type)
+{
+	/* A 16-channel dispatch reads sixteen packed elements in a row. */
+	if (state->target->simd == 16U)
+		return drv_xe_eu_grf_region(nr, 0U, type, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1);
+
+	/* An 8-channel dispatch reads eight. */
+	return drv_xe_eu_grf_region(nr, 0U, type, XE_EU_VSTRIDE_8, XE_EU_WIDTH_8, XE_EU_HSTRIDE_1);
+}
+
+/*
+ * Names the low 16 bits of each channel of a register as words, one to a
+ * channel: <32;16,2>:uw on a 16-channel target (the whole register), <16;8,2>:uw
+ * on an 8-channel one.
+ */
+static struct xe_eu_reg
+xe_compile_low_words(
+	const struct xe_compile_state *state,
+	uint32_t nr)
+{
+	/* A 16-channel dispatch takes every second word of the 64-byte register. */
+	if (state->target->simd == 16U)
+		return drv_xe_eu_grf_region(nr, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_32, XE_EU_WIDTH_16, XE_EU_HSTRIDE_2);
+
+	/* An 8-channel dispatch takes every second word of the 32-byte register. */
+	return drv_xe_eu_grf_region(nr, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_8, XE_EU_HSTRIDE_2);
+}
+
 /*
  * Readies a vertex or fragment shader's outputs before its first
  * instruction: the VUE header and the components no store always writes,
@@ -556,7 +746,7 @@ xe_compile_graphics_prologue(
 
 		/* One that discards starts with every dispatched pixel live in f1.0. */
 		if (state->uses_kill != 0U)
-			drv_xe_eu_flag_load(&state->code, XE_EU_FLAG_F1_0, 0U, COMPILE_FS_DISPATCH_BYTE);
+			drv_xe_eu_flag_load(&state->code, XE_EU_FLAG_F1_0, state->fs->dispatch_grf, state->fs->dispatch_byte);
 		return;
 	}
 
@@ -653,14 +843,15 @@ xe_compile_load_input(
 	}
 
 	/*
-	 * gl_FrontFacing: bit 11 of the facing word of r0 is set for a back
-	 * face; the Boolean is all ones where it is clear.
+	 * gl_FrontFacing: the facing bit (bit 11 of a word of r0 on Xe2, bit 15
+	 * of a word of r1 on Gen12.5) is set for a back face; the Boolean is all
+	 * ones where it is clear.
 	 */
 	if (state->ir->stage == DRV_GPU_STAGE_FRAGMENT && inst->location == DRV_GPU_SHADER_LOCATION_FRONT_FACING) {
 		dst = xe_compile_define(state, inst->dst);
-		facing = drv_xe_eu_grf_scalar(0U, COMPILE_FS_FACING_BYTE);
+		facing = drv_xe_eu_grf_scalar(state->fs->facing_grf, state->fs->facing_byte);
 		facing.type = XE_EU_TYPE_D;
-		drv_xe_eu_alu2(&state->code, XE_EU_AND, drv_xe_eu_grf_d(dst), facing, drv_xe_eu_imm_d(COMPILE_FS_BACK_FACING));
+		drv_xe_eu_alu2(&state->code, XE_EU_AND, drv_xe_eu_grf_d(dst), facing, drv_xe_eu_imm_d(state->fs->back_facing));
 		drv_xe_eu_cmp(&state->code, XE_EU_COND_EQ, XE_EU_FLAG_F0_0, 0, drv_xe_eu_grf_d(dst), drv_xe_eu_grf_d(dst), drv_xe_eu_imm_d(0U));
 		return;
 	}
@@ -709,49 +900,51 @@ xe_compile_load_input(
 		return;
 	}
 
-	/* Locates the component's plane: the (4 rank + component)-th of the setup data, five to a register. */
+	/* Locates the component's plane: the (4 rank + component)-th of the setup data, as many to a register as the target's hold. */
 	component = 4U * rank + inst->component;
-	plane = state->input_grf + component / COMPILE_FS_SETUP_COMPONENTS;
-	byte = COMPILE_FS_SETUP_BYTES * (component % COMPILE_FS_SETUP_COMPONENTS);
+	plane = state->input_grf + component / state->fs->setup_components;
+	byte = state->fs->setup_bytes * (component % state->fs->setup_components);
 
 	/* A Flat input is the provoking vertex's value, moved bit for bit (an integer stays one). */
 	if (xe_compile_input_flat(state, inst->location)) {
-		origin = drv_xe_eu_grf_scalar(plane, byte);
+		origin = drv_xe_eu_grf_scalar(plane, byte + state->fs->plane_a0_byte);
 		origin.type = XE_EU_TYPE_UD;
 		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(dst), origin);
 		return;
 	}
 
 	/* An input without perspective is interpolated with the linear barycentrics. */
-	bary = COMPILE_FS_BARY_GRF;
+	bary = state->fs->bary_grf;
 	if (xe_compile_input_linear(state, inst->location))
 		bary = state->fs_linear_grf;
 
 	/*
-	 * a0 + (a1 - a0) b1 + (a2 - a0) b2, two multiply-adds: Xe2 has no PLN.
+	 * a0 + (a1 - a0) b1 + (a2 - a0) b2, two multiply-adds: Xe2 has no PLN, and
+	 * Gen12.5's is not used, so both targets take the same form.
 	 *
 	 * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_generator.cpp
 	 * (generate_linterp, Gfx11+).
 	 */
 	drv_xe_eu_mad(&state->code, drv_xe_eu_grf(dst),
-		      drv_xe_eu_grf_scalar(plane, byte),
+		      drv_xe_eu_grf_scalar(plane, byte + state->fs->plane_a0_byte),
 		      drv_xe_eu_grf(bary),
-		      drv_xe_eu_grf_scalar(plane, byte + COMPILE_FS_PLANE_D1_BYTE));
+		      drv_xe_eu_grf_scalar(plane, byte + state->fs->plane_d1_byte));
 	drv_xe_eu_mad(&state->code, drv_xe_eu_grf(dst),
 		      drv_xe_eu_grf(dst),
 		      drv_xe_eu_grf(bary + 1U),
-		      drv_xe_eu_grf_scalar(plane, byte + COMPILE_FS_PLANE_D2_BYTE));
+		      drv_xe_eu_grf_scalar(plane, byte + state->fs->plane_d2_byte));
 }
 
 /*
  * Lowers a component of gl_FragCoord: x and y are the pixel's integer
- * position plus 0.5 -- the x or the y of each subspan (a word of r0)
- * replicated to its four pixels and the offsets of the pixels in the
- * subspan added as words, widened and made a float -- z is the source depth, w the reciprocal of
- * the source w.
+ * position plus 0.5 -- the x or the y of each subspan (a word of the
+ * payload's subspan register) replicated to its four pixels and the offsets
+ * of the pixels in the subspan added as words, widened and made a float -- z
+ * is the source depth, w the reciprocal of the source w.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_compile_fs.cpp
- * (brw_emit_interpolation_setup, the Gfx12.5+ pixel position),
+ * (brw_emit_interpolation_setup, the pixel position before Gfx20 and from
+ * Gfx20 on),
  * src/intel/vulkan/anv_pipeline.c (nir_lower_wpos_center).
  */
 static void
@@ -781,28 +974,25 @@ xe_compile_frag_coord(
 	}
 
 	/* x or y: the subspan's word four times (<2;4,0> from its first), plus the pixel's offset in it. */
-	byte = COMPILE_FS_SUBSPAN_X_BYTE;
+	byte = state->fs->subspan_x_byte;
 	offsets = COMPILE_FS_PIXEL_X;
 	if (inst->component == 1U) {
-		byte = COMPILE_FS_SUBSPAN_Y_BYTE;
+		byte = state->fs->subspan_y_byte;
 		offsets = COMPILE_FS_PIXEL_Y;
 	}
-	/* A vector immediate is added into packed words only: the sixteen words go to a temporary first. */
+	/* A vector immediate is added into packed words only: the words of the channels go to a temporary first. */
 	words = xe_compile_temporaries(state, 1U);
 	if (state->out_of_registers != 0)
 		return;
-	subspans = drv_xe_eu_grf_region(0U, byte, XE_EU_TYPE_UW, XE_EU_VSTRIDE_2, XE_EU_WIDTH_4, XE_EU_HSTRIDE_0);
-	drv_xe_eu_alu2(&state->code, XE_EU_ADD,
-		       drv_xe_eu_grf_region(words, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1),
-		       subspans, drv_xe_eu_imm_v(offsets));
+	subspans = drv_xe_eu_grf_region(state->fs->subspan_grf, byte, XE_EU_TYPE_UW, XE_EU_VSTRIDE_2, XE_EU_WIDTH_4, XE_EU_HSTRIDE_0);
+	drv_xe_eu_alu2(&state->code, XE_EU_ADD, xe_compile_row(state, words, XE_EU_TYPE_UW), subspans, drv_xe_eu_imm_v(offsets));
 
 	/*
 	 * The words widened to dwords, then made floats in place (a float
 	 * keeps its channel's bytes where its source has them), and the centre
 	 * of the pixel.
 	 */
-	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(dst),
-		      drv_xe_eu_grf_region(words, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1));
+	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(dst), xe_compile_row(state, words, XE_EU_TYPE_UW));
 	xe_compile_free(state, words, 1U);
 	drv_xe_eu_mov(&state->code, drv_xe_eu_grf(dst), drv_xe_eu_grf_ud(dst));
 	drv_xe_eu_alu2(&state->code, XE_EU_ADD, drv_xe_eu_grf(dst), drv_xe_eu_grf(dst), drv_xe_eu_imm_f(COMPILE_FLOAT_HALF));
@@ -1216,9 +1406,7 @@ xe_compile_multisample_fetch(
 		return;
 
 	/* Packs the sample's low halves into the first register (each channel's sample fits 16 bits). */
-	drv_xe_eu_mov(&state->code,
-		      drv_xe_eu_grf_region(payload, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1),
-		      drv_xe_eu_grf_uw_half(sample_grf, 0));
+	drv_xe_eu_mov(&state->code, xe_compile_row(state, payload, XE_EU_TYPE_UW), drv_xe_eu_grf_uw_half(sample_grf, 0));
 
 	/* Zeroes the control words: no surface here is compressed. */
 	for (index = 0U; index < COMPILE_MULTISAMPLE_CONTROL; index++)
@@ -1227,9 +1415,7 @@ xe_compile_multisample_fetch(
 	/* Packs u, v and the layer the same way after them. */
 	next = payload + 1U + COMPILE_MULTISAMPLE_CONTROL;
 	for (index = 0U; index < source_count; index++) {
-		drv_xe_eu_mov(&state->code,
-			      drv_xe_eu_grf_region(next + index, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1),
-			      drv_xe_eu_grf_uw_half(sources[index], 0));
+		drv_xe_eu_mov(&state->code, xe_compile_row(state, next + index, XE_EU_TYPE_UW), drv_xe_eu_grf_uw_half(sources[index], 0));
 	}
 
 	/* Sends the 16-bit message, and frees its registers. */
@@ -1295,10 +1481,10 @@ xe_compile_sampler_send(
 		return;
 	}
 
-	/* The descriptor: the lengths, the header, SIMD16, the message type, the sampler and the entry. */
+	/* The descriptor: the lengths, the header, the SIMD mode, the message type, the sampler and the entry. */
 	descriptor = (length << XE_EU_DESC_MLEN_SHIFT) |
 		     (COMPILE_SAMPLER_REPLY_REGS << XE_EU_DESC_RLEN_SHIFT) |
-		     COMPILE_SAMPLER_SIMD16 |
+		     COMPILE_SAMPLER_SIMD_MODE_FULL |
 		     ((message & COMPILE_SAMPLER_TYPE_LOW) << COMPILE_SAMPLER_TYPE_SHIFT) |
 		     ((message >> 5) << COMPILE_SAMPLER_TYPE_HIGH_SHIFT) |
 		     (sampler << COMPILE_SAMPLER_INDEX_SHIFT) |
@@ -1353,9 +1539,11 @@ xe_compile_sampler_header(
 /*
  * Lowers a derivative: the difference of two pixels of each 2x2 quad,
  * right minus left (x) or bottom minus top (y), of the quad's top left pixel
- * for all four (coarse) or of each row or column (fine).  Xe2 keeps a float
- * channel's bytes where its source has them, so the two pixels are first
- * gathered by integer moves outside the mask, then subtracted.
+ * for all four (coarse) or of each row or column (fine).  The two pixels are
+ * first gathered by integer moves outside the mask (on Xe2 a float move keeps
+ * a channel's bytes where its source has them), then subtracted, on both
+ * targets.  A register holds the quads of its channels, four dwords (sixteen
+ * bytes) to a quad: four of them on Xe2, two on Gen12.5.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_lower.cpp
  * (brw_lower_derivatives), brw_generator.cpp (generate_quad_swizzle).
@@ -1389,11 +1577,11 @@ xe_compile_derivative(
 
 	/*
 	 * The fine y derivative: each quad's top row twice (<0;2,1>), and its
-	 * bottom row twice, one quad at a time -- no one region of sixteen
-	 * channels repeats a row of every quad.
+	 * bottom row twice, one quad at a time -- no one region of the
+	 * dispatch's channels repeats a row of every quad.
 	 */
 	if (inst->op == DRV_GPU_IR_DDY_FINE) {
-		for (quad = 0U; quad < 4U; quad++) {
+		for (quad = 0U; quad < state->target->simd / 4U; quad++) {
 			target = drv_xe_eu_grf_ud(subtrahend);
 			target.subnr = 16U * quad;
 			drv_xe_eu_mov_four(&state->code, target,
@@ -1707,13 +1895,19 @@ xe_compile_terminate_fragment(
 		return;
 	}
 
-	/* The writes carry the oMask before the colour and the depth after it. */
+	/*
+	 * The writes carry the oMask before the colour and the depth after it,
+	 * every write the same slots; the extended descriptor says so where the
+	 * target's does (Xe2), and on Gen12.5 the pixel shader state does.
+	 */
 	length = 4U + state->writes_sample_mask + state->writes_depth;
 	extended = 0U;
-	if (state->writes_sample_mask != 0U)
-		extended |= COMPILE_EX_RT_OMASK;
-	if (state->writes_depth != 0U)
-		extended |= COMPILE_EX_RT_DEPTH;
+	if (state->fs->rt_present_bits != 0U) {
+		if (state->writes_sample_mask != 0U)
+			extended |= COMPILE_EX_RT_OMASK;
+		if (state->writes_depth != 0U)
+			extended |= COMPILE_EX_RT_DEPTH;
+	}
 	build = xe_compile_temporaries(state, length);
 	if (state->out_of_registers != 0)
 		return;
@@ -1725,9 +1919,8 @@ xe_compile_terminate_fragment(
 		/* The oMask first, a word to each pixel: the low halves of the stored value. */
 		next = build;
 		if (state->writes_sample_mask != 0U) {
-			drv_xe_eu_mov(&state->code,
-				      drv_xe_eu_grf_region(next, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1),
-				      drv_xe_eu_grf_region(stored + state->writes_depth, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_32, XE_EU_WIDTH_16, XE_EU_HSTRIDE_2));
+			drv_xe_eu_mov(&state->code, xe_compile_row(state, next, XE_EU_TYPE_UW),
+				      xe_compile_low_words(state, stored + state->writes_depth));
 			next++;
 		}
 
@@ -1752,7 +1945,7 @@ xe_compile_terminate_fragment(
 }
 
 /*
- * Sends one SIMD16 render-target write of colour location `location`:
+ * Sends one render-target write (SIMD16 on Xe2, SIMD8 on Gen12.5) of colour location `location`:
  * `length` registers from `payload`, and for a dual-source write the second
  * colour's four from `second`, `extended` naming what the payload carries
  * besides the colour; `last` ends the thread.  A shader that discards
@@ -1770,17 +1963,19 @@ xe_compile_rt_write(
 {
 	struct xe_eu_reg source1;
 	uint32_t descriptor;
+	uint32_t control;
 
 	/* The descriptor: the payload's length, the target's entry, single or dual source, the last target. */
 	descriptor = (length << XE_EU_DESC_MLEN_SHIFT) | COMPILE_DESC_RT_WRITE | XE_SHADER_RT_BTI(location);
-	descriptor |= COMPILE_DESC_RT_SIMD16;
-	extended |= location << COMPILE_EX_RT_INDEX_SHIFT;
+	extended |= location << state->fs->rt_index_shift;
 	source1 = drv_xe_eu_null();
+	control = state->fs->rt_single;
 	if (second != COMPILE_NO_GRF) {
-		descriptor |= COMPILE_DESC_RT_DUAL;
+		control = state->fs->rt_dual;
 		extended |= 4U << XE_EU_EX_DESC_SRC1_LEN_SHIFT;
 		source1 = drv_xe_eu_grf(second);
 	}
+	descriptor |= control << COMPILE_DESC_RT_CONTROL_SHIFT;
 	if (last)
 		descriptor |= COMPILE_DESC_RT_LAST;
 
