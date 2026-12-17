@@ -1,0 +1,87 @@
+.TH LSIPC 1
+.SH NAME
+lsipc \- show the System V IPC facilities and the POSIX shared memory and semaphores
+.SH SYNOPSIS
+\fBlsipc\fR [\fB\-q\fR | \fB\-m\fR | \fB\-s\fR | \fB\-M\fR | \fB\-S\fR] [\fB\-g\fR] [\fB\-i\fR \fIID\fR] [\fB\-b\fR] [\fB\-J\fR | \fB\-P\fR | \fB\-r\fR] [\fB\-n\fR] [\fB\-o\fR \fILIST\fR] [\fB\-\-output\-all\fR] [\fB\-\-numeric\-perms\fR] [\fB\-\-time\-format\fR=\fIFORMAT\fR] [\fB\-h\fR]
+.SH DESCRIPTION
+Show the limits and the use of the System V inter\-process communication facilities, the objects each facility holds, and the POSIX shared memory objects and named semaphores. The System V tables are read from the kernel; the POSIX objects are the files of \fB/dev/shm\fR.
+.PP
+With none of \fB\-q\fR, \fB\-m\fR, \fB\-s\fR, \fB\-M\fR and \fB\-S\fR, a summary of the three System V facilities is written, one line for each resource, with the columns \fBRESOURCE\fR, \fBDESCRIPTION\fR, \fBLIMIT\fR, \fBUSED\fR and \fBUSE%\fR. The limits are those of the kernel. The sums for the bytes and the messages of the message queues, the bytes of the shared memory segments and the semaphores of the semaphore sets add up the objects the user may read.
+.PP
+The output is a table. It is aligned, with a line of headings, unless another form is chosen. Times are written for the local time zone.
+.SH OPTIONS
+At most one of \fB\-q\fR, \fB\-m\fR, \fB\-s\fR, \fB\-M\fR and \fB\-S\fR may be given.
+.TP
+\fB\-q\fR, \fB\-\-queues\fR
+List the message queues, with the columns \fBKEY\fR, \fBID\fR, \fBPERMS\fR, \fBOWNER\fR, \fBUSEDBYTES\fR, \fBMSGS\fR, \fBLSPID\fR and \fBLRPID\fR; \fBCUID\fR, \fBCGID\fR, \fBUID\fR, \fBGID\fR, \fBSEND\fR, \fBRECV\fR and \fBCTIME\fR can be added.
+.TP
+\fB\-m\fR, \fB\-\-shmems\fR
+List the shared memory segments, with the columns \fBKEY\fR, \fBID\fR, \fBPERMS\fR, \fBOWNER\fR, \fBSIZE\fR, \fBNATTCH\fR, \fBCTIME\fR, \fBCPID\fR, \fBLPID\fR and \fBCOMMAND\fR (the command of the creator, empty when that process is gone); \fBCUID\fR, \fBCGID\fR, \fBUID\fR, \fBGID\fR, \fBATTACH\fR and \fBDETACH\fR can be added.
+.TP
+\fB\-s\fR, \fB\-\-semaphores\fR
+List the semaphore sets, with the columns \fBKEY\fR, \fBID\fR, \fBPERMS\fR, \fBOWNER\fR and \fBNSEMS\fR; \fBOTIME\fR, \fBCTIME\fR, \fBCUID\fR, \fBCGID\fR, \fBUID\fR and \fBGID\fR can be added.
+.TP
+\fB\-M\fR, \fB\-\-posix\-shmems\fR
+List the POSIX shared memory objects, with the columns \fBNAME\fR, \fBOWNER\fR, \fBPERMS\fR, \fBSIZE\fR and \fBMTIME\fR; \fBUID\fR and \fBGID\fR can be added.
+.TP
+\fB\-S\fR, \fB\-\-posix\-semaphores\fR
+List the POSIX named semaphores, with the columns \fBNAME\fR, \fBOWNER\fR, \fBPERMS\fR and \fBMTIME\fR; \fBUID\fR and \fBGID\fR can be added.
+.TP
+\fB\-g\fR, \fB\-\-global\fR
+With \fB\-q\fR, \fB\-m\fR or \fB\-s\fR, write only the summary lines of that facility. It cannot be used with \fB\-i\fR.
+.TP
+\fB\-i\fR \fIID\fR, \fB\-\-id\fR \fIID\fR
+With \fB\-q\fR, \fB\-m\fR or \fB\-s\fR, show only the object with that identifier. When there is no such object nothing is written and the exit status is 1.
+.TP
+\fB\-b\fR, \fB\-\-bytes\fR
+Write sizes as a number of bytes instead of with a unit (\fB8K\fR).
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Write JSON. The array is named \fBipclimits\fR for the summary, and \fBmessages\fR, \fBsharedmemory\fR, \fBsemaphores\fR, \fBposixsharedmemory\fR or \fBposixsemaphores\fR for a list.
+.TP
+\fB\-P\fR, \fB\-\-pairs\fR
+Write each cell as \fBNAME="value"\fR.
+.TP
+\fB\-r\fR, \fB\-\-raw\fR
+Write the cells separated by one space, with special bytes escaped.
+.TP
+\fB\-n\fR, \fB\-\-noheadings\fR
+Leave out the line of headings.
+.TP
+\fB\-o\fR \fILIST\fR, \fB\-\-output\fR \fILIST\fR
+Write the columns of the comma separated \fILIST\fR, in that order. A list that begins with \fB+\fR adds its columns to those already chosen. The option may be given more than once.
+.TP
+\fB\-\-output\-all\fR
+Write every column.
+.TP
+\fB\-\-numeric\-perms\fR
+Write the permissions as an octal number (\fB644\fR) instead of nine letters (\fBrw\-r\-\-r\-\-\fR).
+.TP
+\fB\-\-time\-format\fR=\fIFORMAT\fR
+Write times as \fBshort\fR (the clock for today, the month and day for this year, the year otherwise; the default), \fBfull\fR or \fBiso\fR. A time that never happened is written as \fB\-\fR.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Write the usage and the columns of the output chosen, and exit.
+.SH LIMITS
+POSIX message queues cannot be listed and are not shown. The status columns that util\-linux's \fBlsipc\fR writes for the System V objects (destroyed, locked) are not available and are not written.
+.PP
+An object the user may not read is counted in \fBUSED\fR of its facility's \fBNumber of ...\fR line, but is not in the sums or in the list. A kernel without a facility shows it with no slots and no objects.
+.PP
+The value of a POSIX semaphore is not shown: reading it would mean opening the semaphore.
+.SH FILES
+.TP
+\fB/dev/shm\fR
+The POSIX shared memory objects (\fINAME\fR) and the named semaphores (\fBsem.\fINAME\fR).
+.TP
+\fB/dev/system\fR
+Where the command of the creator of a shared memory segment is looked up.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The usage was wrong, a column is unknown, the object asked for with \fB\-i\fR does not exist, a table could not be read, or the output could not be written.
+.SH SEE ALSO
+.BR ipcs (1),
+.BR ipcrm (1)
