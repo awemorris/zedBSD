@@ -67,11 +67,11 @@ Note that our retro and minor targets are for portability demonstration only.
 
 ---
 
-Intel GPU driver is tested on:
+Intel GPU drivers (i915 and xe) are tested on:
 
 | Model              | GPU                    | GPU GEN              |
 |--------------------|------------------------|----------------------|
-| Core Ultra 5 228V  | Intel Iris Xe Graphics | Xe2-LPG (Lunar Lake) |
+| Core Ultra 5 228V  | Intel Arc 130V         | Xe2-LPG (Lunar Lake) |
 | Core i5 1235U      | Intel Iris Xe Graphics | Gen12 Xe-LP ADL      |
 | Core i5 1135G7     | Intel Iris Xe Graphics | Gen12 Xe-LP TGL      |
 | Core i5 8265U      | Intel UHD 620          | Gen9.5               |
