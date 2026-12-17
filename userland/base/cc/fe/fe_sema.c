@@ -2414,6 +2414,7 @@ sema_sizeof(
 	expr->is_lvalue = 0;
 	expr->left = NULL;
 	expr->type_operand = NULL;
+	expr->typeof_operand = NULL;
 
 	/* Succeeded: the size as a constant. */
 	return expr;
@@ -4389,6 +4390,7 @@ sema_sizeof_vla(
 	expr->is_lvalue = 0;
 	expr->left = NULL;
 	expr->type_operand = NULL;
+	expr->typeof_operand = NULL;
 
 	/* Succeeded: the size as a constant. */
 	return expr;

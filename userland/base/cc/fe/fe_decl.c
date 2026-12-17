@@ -626,13 +626,17 @@ fe_parse_block_declaration_after_attrs(
  */
 const struct fe_type *
 fe_parse_type_name(
-	struct fe_ctx *ctx)
+	struct fe_ctx *ctx,
+	struct fe_expr **typeof_expr)
 {
-	struct fe_expr *typeof_expr;
+	struct fe_expr *operand;
 	const struct fe_type *type;
 
-	/* An operand of typeof in the specifiers is not evaluated apart from the type here. */
-	type = parse_type_name(ctx, &typeof_expr);
+	/* A caller that does not evaluate the type name passes NULL and drops the operand. */
+	type = parse_type_name(ctx, &operand);
+	if (typeof_expr != NULL)
+		*typeof_expr = operand;
+
 	return type;
 }
 
@@ -5555,7 +5559,7 @@ parse_alignas(
 	value = 0;
 	starts_type = fe_is_type_name_start(ctx, 0);
 	if (starts_type != 0) {
-		type = fe_parse_type_name(ctx);
+		type = fe_parse_type_name(ctx, NULL);
 		is_complete = fe_type_is_complete(type);
 		if (is_complete == 0) {
 			zc_error(ctx->diag, &loc, "_Alignas names a function or an incomplete type");

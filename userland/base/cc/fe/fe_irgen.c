@@ -123,8 +123,8 @@ static int gen_vla_sizeof(struct fe_irgen *gen, const struct fe_type *type, stru
 static void gen_vla_scope_exit(struct fe_irgen *gen, ir_vreg saved_stack);
 static int gen_vla_evaluate(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner, int with_borrowed);
 static int gen_parameter_typeof(struct fe_irgen *gen, unsigned index);
-static int vla_type_size(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner, int evaluate, struct ir_operand *size);
-static int vla_node_size(struct fe_irgen *gen, const struct fe_type *node, const struct fe_symbol *owner, int evaluate, struct ir_operand *size);
+static int vla_type_size(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner, int evaluate, int with_borrowed, struct ir_operand *size);
+static int vla_node_size(struct fe_irgen *gen, const struct fe_type *node, const struct fe_symbol *owner, int evaluate, int with_borrowed, struct ir_operand *size);
 static int vla_read_size(struct fe_irgen *gen, const struct fe_type *node, struct ir_operand *size);
 static const struct fe_type *vla_find_owned_node(const struct fe_type *type, const struct fe_type *node);
 static int type_is_vla_array(const struct fe_type *type);
@@ -2276,7 +2276,14 @@ gen_convert(
 	if (expr->kind == FE_E_CAST) {
 		is_variable = fe_type_is_variably_modified(expr->type);
 		if (is_variable != 0) {
-			status = gen_vla_evaluate(gen, expr->type, NULL, 1);
+			/* The operand of a typeof in the type name comes first; it evaluates the nodes the type borrowed from it. */
+			if (expr->typeof_operand != NULL) {
+				status = fe_irgen_expr(gen, expr->typeof_operand, &operand);
+				if (status != 0)
+					return -1;
+			}
+
+			status = gen_vla_evaluate(gen, expr->type, NULL, expr->typeof_operand == NULL);
 			if (status != 0)
 				return -1;
 		}
@@ -4697,7 +4704,7 @@ gen_vla_declaration(
 		return 0;
 
 	/* The whole size of the array is the value its type's size register holds. */
-	status = vla_type_size(gen, symbol->type, NULL, 0, &size);
+	status = vla_type_size(gen, symbol->type, NULL, 0, 0, &size);
 	if (status != 0)
 		return -1;
 
@@ -4794,7 +4801,7 @@ gen_vla_sizeof(
 	int status;
 
 	/* The size is the register of the type's own node, or that of its elements times the length. */
-	status = vla_type_size(gen, type, NULL, 0, &size);
+	status = vla_type_size(gen, type, NULL, 0, 0, &size);
 	if (status != 0)
 		return -1;
 
@@ -4884,7 +4891,8 @@ vla_element_align(
  * it.  A node that an expression's type borrowed has no owner; it is
  * evaluated here only when with_borrowed is set, since the operand that made
  * the type evaluated it already, except in a type name inside an expression,
- * whose operand nobody else evaluates.
+ * whose operand nobody else evaluates.  The setting reaches the element
+ * arrays below a node as well.
  */
 static int
 gen_vla_evaluate(
@@ -4903,7 +4911,7 @@ gen_vla_evaluate(
 		if (current->kind == FE_TY_ARRAY) {
 			/* An array node of this declaration evaluates itself and the array nodes below it. */
 			if (current->is_vla != 0 && current->vla_owner == owner && (with_borrowed != 0 || current->vla_borrowed == 0)) {
-				status = vla_node_size(gen, current, owner, 1, &size);
+				status = vla_node_size(gen, current, owner, 1, with_borrowed, &size);
 				if (status != 0)
 					return -1;
 			}
@@ -4936,6 +4944,7 @@ vla_type_size(
 	const struct fe_type *type,
 	const struct fe_symbol *owner,
 	int evaluate,
+	int with_borrowed,
 	struct ir_operand *size)
 {
 	uint64_t constant;
@@ -4945,7 +4954,7 @@ vla_type_size(
 	/* An array of variable length is measured by its node. */
 	is_variable_array = type_is_vla_array(type);
 	if (is_variable_array != 0) {
-		status = vla_node_size(gen, type, owner, evaluate, size);
+		status = vla_node_size(gen, type, owner, evaluate, with_borrowed, size);
 		if (status != 0)
 			return -1;
 
@@ -4975,6 +4984,7 @@ vla_node_size(
 	const struct fe_type *node,
 	const struct fe_symbol *owner,
 	int evaluate,
+	int with_borrowed,
 	struct ir_operand *size)
 {
 	struct fe_value length;
@@ -4985,8 +4995,8 @@ vla_node_size(
 	ir_vreg vreg;
 	int status;
 
-	/* A node that is not the evaluator's own is read from the register its declaration filled. */
-	if (evaluate == 0 || node->vla_owner != owner) {
+	/* A node that is not the evaluator's own, or a borrowed one that is not asked for, is read from the register its declaration or operand filled. */
+	if (evaluate == 0 || node->vla_owner != owner || (with_borrowed == 0 && node->vla_borrowed != 0)) {
 		status = vla_read_size(gen, node, size);
 		if (status != 0)
 			return -1;
@@ -5008,7 +5018,7 @@ vla_node_size(
 	count = convert_operand(gen, length.operand, node->vla_length->type, gen->ctx->size_type);
 
 	/* The element's size follows, evaluating the arrays below this one. */
-	status = vla_type_size(gen, node->base, owner, evaluate, &element);
+	status = vla_type_size(gen, node->base, owner, evaluate, with_borrowed, &element);
 	if (status != 0)
 		return -1;
 
@@ -5120,7 +5130,7 @@ vla_pointee_size(
 	/* A pointer to an array of variable length steps by that array's size at run time. */
 	is_variable_array = type_is_vla_array(pointer_type->base);
 	if (is_variable_array != 0) {
-		status = vla_type_size(gen, pointer_type->base, NULL, 0, size);
+		status = vla_type_size(gen, pointer_type->base, NULL, 0, 0, size);
 		if (status != 0)
 			return -1;
 
@@ -5185,7 +5195,15 @@ gen_sizeof_vla(
 		type = expr->left->type;
 	} else {
 		type = expr->type_operand;
-		status = gen_vla_evaluate(gen, type, NULL, 1);
+
+		/* The operand of a typeof in the type name comes first, before the type name's own sizes. */
+		if (expr->typeof_operand != NULL) {
+			status = fe_irgen_expr(gen, expr->typeof_operand, &discarded);
+			if (status != 0)
+				return -1;
+		}
+
+		status = gen_vla_evaluate(gen, type, NULL, expr->typeof_operand == NULL);
 		if (status != 0)
 			return -1;
 	}
