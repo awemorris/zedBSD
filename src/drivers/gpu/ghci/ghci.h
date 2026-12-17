@@ -90,16 +90,25 @@
 #define GHCI_MEMORY_WAIT_MS		1000U
 #define GHCI_LIVENESS_MS		1000U
 
-/* The watchdog time the driver programs into WDT_CYCLES. */
-#define GHCI_WATCHDOG_MS		2000U
+/*
+ * The watchdog time the driver programs into WDT_CYCLES.  On the FPGA's
+ * first frame one command takes up to 1.8 s (the software clear of a
+ * 640x480 image, or the copy of a large one), which leaves a 2 s watchdog
+ * no room; 10 s does.
+ */
+#define GHCI_WATCHDOG_MS		10000U
+
+/* How long the CP firmware has to start after CPFW_CTRL.RUN (ghci.md section 4.3). */
+#define GHCI_CP_FW_WAIT_MS		100U
 
 /*
  * The service thread wakes at least this often, and a fence that is
  * behind the last one placed while neither it nor RING_RPTR moves for
- * GHCI_HANG_MS counts as a hang.
+ * GHCI_HANG_MS counts as a hang.  GHCI_HANG_MS stays well past
+ * GHCI_WATCHDOG_MS, so that the device's own watchdog reports first.
  */
 #define GHCI_SERVICE_PERIOD_MS		100U
-#define GHCI_HANG_MS			10000U
+#define GHCI_HANG_MS			30000U
 
 /* How often a polled device, and a wait for the ring's room, look at the device. */
 #define GHCI_POLL_MS			1U
@@ -1028,7 +1037,9 @@ enum ghci_ticket_state ghci_cp_ticket(struct ghci_device *device, const struct g
 enum ghci_ticket_state ghci_cp_ticket_locked(struct ghci_device *device, const struct ghci_ticket *ticket);
 int ghci_cp_await_fence(struct ghci_device *device, uint64_t seq, unsigned milliseconds);
 void ghci_cp_ring_reset(struct ghci_device *device);
-void ghci_cp_run(struct ghci_device *device);
+int ghci_cp_fw_start(struct ghci_device *device);
+int ghci_cp_run(struct ghci_device *device);
+void ghci_cp_ctrl_write(struct ghci_device *device);
 void ghci_cp_irq_enable(struct ghci_device *device);
 int ghci_cp_interrupt(void *argument);
 

@@ -174,7 +174,11 @@ ghci_cp_start(
 		(void)ghci_cp_stop(device);
 		return error;
 	}
-	ghci_cp_run(device);
+	error = ghci_cp_run(device);
+	if (error != 0) {
+		(void)ghci_cp_stop(device);
+		return error;
+	}
 
 	/* One fence must be written; a device with an interrupt should raise it too. */
 	error = liveness(device, !device->polled, &raised);
@@ -226,7 +230,7 @@ poll_instead(
 
 	/* IRQ_ENABLE zero and CTRL without IRQ_GLOBAL, as on a device that never had an interrupt. */
 	ghci_cp_irq_enable(device);
-	ghci_cp_run(device);
+	ghci_cp_ctrl_write(device);
 }
 
 /*
@@ -1031,12 +1035,65 @@ ghci_cp_ring_reset(
 }
 
 /*
- * Lets the processor run the ring: with the watchdog, and with the
- * interrupt unless the device is polled.  The caller holds cp_lock or
- * owns the device alone.
+ * Starts the firmware core of the command processor (ghci.md section
+ * 4.3).  A core held stopped after power-on and after every CTRL.RESET
+ * leaves a command the firmware executes at the ring's read pointer until
+ * the watchdog reports it, so this runs before CTRL.RUN is set, at the
+ * attach and in each recovery.  A device without the CPFW window has no
+ * firmware to start.  The caller holds cp_lock or owns the device alone.
+ *
+ * Returns 0 when there is nothing to start or the firmware runs, or EIO
+ * when no image is present, the core faulted, or it did not start within
+ * GHCI_CP_FW_WAIT_MS.
+ */
+int
+ghci_cp_fw_start(
+	struct ghci_device *device)
+{
+	uint32_t status;
+	unsigned waited;
+
+	/* A device without the window has nothing to start. */
+	if ((device->caps.boot_caps & GHCI_BOOT_CPFW) == 0U)
+		return 0;
+
+	/* An image must be present and the core must not have faulted. */
+	status = ghci_read(device, GHCI_REG_CPFW_STATUS);
+	if ((status & GHCI_CP_FW_STATUS_READY) == 0U || (status & GHCI_CP_FW_STATUS_FAULT) != 0U) {
+		kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+		return EIO;
+	}
+
+	/* RUN, and no other bit. */
+	ghci_write(device, GHCI_REG_CPFW_CTRL, GHCI_CP_FW_CTRL_RUN);
+
+	/* Reads CPFW_STATUS every millisecond until the core runs and the firmware has a state, or the time is up. */
+	for (waited = 0U; waited <= GHCI_CP_FW_WAIT_MS; waited++) {
+		status = ghci_read(device, GHCI_REG_CPFW_STATUS);
+		if ((status & GHCI_CP_FW_STATUS_FAULT) != 0U)
+			break;
+		if ((status & GHCI_CP_FW_STATUS_STOPPED) == 0U &&
+		    ((status >> GHCI_CP_FW_STATUS_STATE_SHIFT) & GHCI_CP_FW_STATUS_STATE_MASK) != 0U) {
+			/* Succeeded: the firmware runs, and says which one. */
+			kern_logf("ghci: CP firmware %08x started\n", (unsigned)ghci_read(device, GHCI_REG_CPFW_VERSION));
+			return 0;
+		}
+
+		/* Sleeps for a millisecond before the next read. */
+		ghci_sleep_ms(1U);
+	}
+
+	/* The core faulted or never ran. */
+	kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+	return EIO;
+}
+
+/*
+ * Writes CTRL: RUN and WDT_EN, and IRQ_GLOBAL only when an interrupt is
+ * taken.  The caller holds cp_lock or owns the device alone.
  */
 void
-ghci_cp_run(
+ghci_cp_ctrl_write(
 	struct ghci_device *device)
 {
 	uint32_t ctrl;
@@ -1046,6 +1103,30 @@ ghci_cp_run(
 	if (!device->polled)
 		ctrl |= GHCI_CTRL_IRQ_GLOBAL;
 	ghci_write(device, GHCI_REG_CTRL, ctrl);
+}
+
+/*
+ * Lets the processor run the ring: the firmware core starts first when
+ * the device has one, then CTRL.RUN is set with the watchdog, and with
+ * the interrupt unless the device is polled.  The caller holds cp_lock or
+ * owns the device alone.
+ *
+ * Returns 0, or what ghci_cp_fw_start returns; CTRL is then not written.
+ */
+int
+ghci_cp_run(
+	struct ghci_device *device)
+{
+	int error;
+
+	/* The firmware before the ring. */
+	error = ghci_cp_fw_start(device);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the ring runs. */
+	ghci_cp_ctrl_write(device);
+	return 0;
 }
 
 /*

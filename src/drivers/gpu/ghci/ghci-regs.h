@@ -64,6 +64,29 @@
 
 #define GHCI_PROT_TABLE_ENABLE		(1U << 0)
 
+/*
+ * The CPFW window, present when BOOT_CAPS[4] is set: the core that runs
+ * the command processor's firmware is held stopped after power-on and
+ * after every CTRL.RESET, and the driver starts it with RUN before it
+ * sets CTRL.RUN.  STATUS says whether an image is present (READY), whether
+ * the core faulted (FAULT), whether it is stopped (STOPPED) and, in
+ * [15:8], the firmware's state, which is 0 until the firmware has
+ * started.  VERSION is written by the firmware when it starts.
+ *
+ * Values referenced: lumiere-gpu 15191482 ghci.md (section 4.3, CPFW_CTRL
+ * 0x170 [1] RUN, CPFW_STATUS 0x174 [0] READY [1] FAULT [3] STOPPED [15:8]
+ * state, CPFW_VERSION 0x178; include/atg1_regs.vh, the same offsets).
+ */
+#define GHCI_REG_CPFW_CTRL		0x170U
+#define GHCI_REG_CPFW_STATUS		0x174U
+#define GHCI_REG_CPFW_VERSION		0x178U
+#define GHCI_CP_FW_CTRL_RUN		(1U << 1)
+#define GHCI_CP_FW_STATUS_READY		(1U << 0)
+#define GHCI_CP_FW_STATUS_FAULT		(1U << 1)
+#define GHCI_CP_FW_STATUS_STOPPED	(1U << 3)
+#define GHCI_CP_FW_STATUS_STATE_SHIFT	8U
+#define GHCI_CP_FW_STATUS_STATE_MASK	0xFFU
+
 /* MEM_WINDOW_CTRL[0]: the host-visible local window is open. */
 #define GHCI_MEM_WINDOW_ENABLE		(1U << 0)
 
