@@ -418,13 +418,14 @@ xe_compile_run(
 	if (binary == NULL)
 		return ENOMEM;
 	binary->stage = ir->stage;
+	binary->grf_bytes = XE_SHADER_GRF_BYTES;
 	binary->simd = XE_SHADER_SIMD;
 
 	/* Prepares the state: the IR and an empty encoder buffer. */
 	kern_memset(&state, 0, sizeof(state));
 	state.ir = ir;
 	state.producer = producer;
-	drv_xe_eu_init(&state.code);
+	drv_xe_eu_init(&state.code, &xe_eu_target_xe2);
 
 	/* The register, last-use and definition maps share one allocation, which starts every value without a register. */
 	map_entries = 3U * (size_t)ir->value_count;
@@ -537,6 +538,40 @@ drv_xe_shader_compile_stage(
 
 	/* Compiles it against the producer. */
 	return xe_compile_run(ir, producer, out);
+}
+
+/*
+ * Returns the instruction set target of a graphics IP version (see
+ * compiler.h), NULL for a version without one.
+ */
+const struct xe_eu_target *
+drv_xe_shader_target(
+	unsigned graphics_version_x100)
+{
+	(void)graphics_version_x100;
+
+	/* Not implemented: no target. */
+	return NULL;
+}
+
+/*
+ * Compiles one shader IR for `target` against the stage before it (see
+ * compiler.h).
+ */
+int
+drv_xe_shader_compile_for(
+	const struct xe_eu_target *target,
+	const struct drv_gpu_shader_ir *ir,
+	const struct xe_shader_binary *producer,
+	struct xe_shader_binary **out)
+{
+	(void)target;
+	(void)ir;
+	(void)producer;
+
+	/* Not implemented: no binary. */
+	*out = NULL;
+	return ENOSYS;
 }
 
 /*

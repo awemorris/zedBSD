@@ -6,11 +6,19 @@
  */
 
 /*
- * The Xe2 backend: common scalar shader IR to Xe2 EU code (Lunar Lake).
+ * The xe backend: common scalar shader IR to EU code, for the Xe2 target
+ * (Lunar Lake) and the Gen12.5 target (Meteor Lake, Arrow Lake).
  *
- * A kernel runs sixteen channels (SIMD16) and a general register is 64
- * bytes, so one register holds a 32-bit value of every channel.  The
- * compiler touches no device.  It returns the encoded instruction words
+ * The caller names the target (struct xe_eu_target in compiler/eu.h),
+ * chosen from the graphics version of the device's description with
+ * drv_xe_shader_target().  A kernel runs as many channels as one general
+ * register holds 32-bit values -- sixteen (SIMD16) of a 64-byte register
+ * on Xe2, eight (SIMD8) of a 32-byte register on Gen12.5 -- so one register
+ * holds a 32-bit value of every channel on either target.  The binary says
+ * which (`grf_bytes`, `simd`), and every size below that is counted in
+ * registers is counted in registers of that many bytes.
+ *
+ * The compiler touches no device.  It returns the encoded instruction words
  * together with what a dispatch has to program around them; placing the
  * words in GPU memory, and filling the data the kernel reads at its start,
  * stays with the caller.
@@ -24,10 +32,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The bytes of one general register of an Xe2 thread. */
-#define XE_SHADER_GRF_BYTES		64U
+/* The instruction set target of a compile (compiler/eu.h). */
+struct xe_eu_target;
 
-/* The channels of one thread: every kernel is a SIMD16 kernel. */
+/*
+ * The bytes of one general register of an Xe2 thread, and the channels of
+ * one Xe2 thread.  A binary carries its own (struct xe_shader_binary,
+ * `grf_bytes` and `simd`), which a dispatch reads instead; these name
+ * Xe2's values for the code that does not read a binary's yet.
+ */
+#define XE_SHADER_GRF_BYTES		64U
 #define XE_SHADER_SIMD			16U
 
 /*
@@ -94,7 +108,7 @@
 /*
  * Compute: the registers of per-thread data after the cross-thread data,
  * in this order -- LocalInvocationID x, y, z and LocalInvocationIndex of the
- * thread's sixteen channels, a dword each.
+ * thread's channels (`simd` of them), a dword each.
  */
 #define XE_SHADER_PER_THREAD_REGS	4U
 
@@ -149,7 +163,20 @@ struct xe_shader_binary {
 	/* One past the highest general register the kernel uses. */
 	uint32_t grf_used;
 
-	/* The channels of one thread (XE_SHADER_SIMD). */
+	/*
+	 * The bytes of one general register of the target the kernel was
+	 * compiled for (64 on Xe2, 32 on Gen12.5): the unit of every count of
+	 * registers below, and of the push data and the per-thread data a
+	 * dispatch delivers.
+	 */
+	uint32_t grf_bytes;
+
+	/*
+	 * The channels of one thread of the kernel (16 on Xe2, 8 on Gen12.5):
+	 * the dispatch's SIMD width, and the invocations (compute), vertices
+	 * (vertex), pixels (fragment) or input primitives (geometry) one thread
+	 * runs.
+	 */
 	uint32_t simd;
 
 	/*
@@ -170,7 +197,7 @@ struct xe_shader_binary {
 	uint32_t dispatch_grf_start;
 
 	/*
-	 * Registers of push data, 64 bytes each: the push constants first
+	 * Registers of push data, grf_bytes each: the push constants first
 	 * (push_constant_bytes of them), then the uniform blocks and the
 	 * storage buffers' addresses.
 	 */
@@ -188,11 +215,11 @@ struct xe_shader_binary {
 	 * header, a 32-bit flat address): `cross_thread_regs` registers every
 	 * thread of a group reads (the push data above), then, for thread t of
 	 * the group, `per_thread_regs` registers of its own at byte
-	 * 64 * (cross_thread_regs + t * per_thread_regs) -- the x, y and z of
-	 * each channel's invocation in the group and its linear index, one
+	 * grf_bytes * (cross_thread_regs + t * per_thread_regs) -- the x, y and
+	 * z of each channel's invocation in the group and its linear index, one
 	 * register each (XE_SHADER_PER_THREAD_REGS), or none when the kernel
-	 * reads none of them.  Channel c of thread t is invocation 16 t + c of
-	 * the group, in x-major order.  A block whose set is
+	 * reads none of them.  Channel c of thread t is invocation simd * t + c
+	 * of the group, in x-major order.  A block whose set is
 	 * DRV_GPU_IR_SYSTEM_SET takes the address of the three group counts.
 	 * Zero for another stage.
 	 */
@@ -200,7 +227,7 @@ struct xe_shader_binary {
 	uint32_t cross_thread_regs;
 	uint32_t per_thread_regs;
 
-	/* Compute: the threads of one workgroup, sixteen invocations to a thread. */
+	/* Compute: the threads of one workgroup, `simd` invocations to a thread. */
 	uint32_t group_threads;
 
 	/*
@@ -213,8 +240,9 @@ struct xe_shader_binary {
 
 	/*
 	 * Vertex: the attributes, four registers each (x, y, z, w of the
-	 * thread's sixteen vertices); fragment: the interpolated inputs, whose
-	 * setup data comes five components to a register, an input taking four
+	 * thread's `simd` vertices); fragment: the interpolated inputs, whose
+	 * setup data comes five components to a 64-byte register on Xe2 and two
+	 * components to a 32-byte register on Gen12.5, an input taking four
 	 * whether or not the kernel reads them all.  In ascending location
 	 * order: the payload order.
 	 */
@@ -262,10 +290,11 @@ struct xe_shader_binary {
 	uint32_t writes_sample_mask;
 
 	/*
-	 * Geometry: what the draw programs in 3DSTATE_GS and the URB.  An Xe2
-	 * geometry thread runs sixteen channels, one input primitive each
-	 * (3DSTATE_GS Dispatch Mode keeps its SIMD8 enumerant), and writes its
-	 * output vertices with URB messages through the LSC.
+	 * Geometry: what the draw programs in 3DSTATE_GS and the URB.  A
+	 * geometry thread runs `simd` channels, one input primitive each
+	 * (3DSTATE_GS Dispatch Mode SIMD8, the enumerant Xe2 keeps for its
+	 * sixteen), and writes its output vertices with URB messages: through
+	 * the LSC on Xe2, through the URB shared function on Gen12.5.
 	 *
 	 *  - vertices_in: the vertices of one input primitive (1 points, 2
 	 *    lines, 3 triangles; 4 and 6 with adjacency).
@@ -308,6 +337,34 @@ struct xe_shader_binary {
 	uint32_t writes_layer;
 };
 
+/*
+ * Returns the instruction set target of a graphics IP version, as the
+ * device's description names it (struct xe_graphics_ip, `version_x100`:
+ * the architecture times 100 plus the release).
+ *
+ * Input: `graphics_version_x100`, any value.
+ *
+ * Output: xe_eu_target_xe2 for 2004 (Xe2_LPG, Lunar Lake);
+ * xe_eu_target_gen125 for 1270, 1271 and 1274 (Xe_LPG and Xe_LPG+, the
+ * graphics of Meteor Lake and Arrow Lake); NULL for every other version,
+ * which this compiler has no target for.
+ * The target returned may still lack its encoder (`format` NULL), and a
+ * compile for it is then refused (ENOTSUP).
+ *
+ * Preconditions: none.  Errors: none (NULL as above).
+ *
+ * Values referenced: the graphics IP versions 12.70, 12.71, 12.74 and
+ * 20.04 are those the device's description carries (platform.c); Mesa
+ * 25.0.7 src/intel/dev/intel_device_info.c gives the instruction set of
+ * each family (MTL_FEATURES, which the ARL products share, verx10 125;
+ * XE2_FEATURES, verx10 200).
+ */
+const struct xe_eu_target *drv_xe_shader_target(unsigned graphics_version_x100);
+
+/*
+ * Compiles one shader IR into an Xe2 EU binary on its own:
+ * drv_xe_shader_compile_for(&xe_eu_target_xe2, ir, NULL, out).
+ */
 int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_binary **out);
 
 /*
@@ -347,6 +404,34 @@ int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_b
  * front end; every index into it is checked and the lowering ends.
  */
 int drv_xe_shader_compile_stage(const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *producer, struct xe_shader_binary **out);
+
+/*
+ * Compiles one shader IR for `target`, against the stage before it.
+ *
+ * It is drv_xe_shader_compile_stage() with the target named: the same
+ * input, output, preconditions and errors, and these besides.
+ *
+ * Input: `target` is xe_eu_target_xe2 or xe_eu_target_gen125 (as
+ * drv_xe_shader_target() returns them), not NULL; `producer` is NULL or a
+ * binary compiled for the same target (equal `grf_bytes` and `simd`).
+ *
+ * Output: the binary's `grf_bytes` and `simd` are the target's, and every
+ * count of registers in it is in registers of the target's size.  For
+ * xe_eu_target_xe2 the binary is, byte for byte and field for field, what
+ * drv_xe_shader_compile_stage() returns.
+ *
+ * Errors: ENOTSUP for a target whose encoder is not there (`format`
+ * NULL), and for the stages the target has no lowering for yet; EINVAL for
+ * a NULL target, a target that is neither of the two, or a producer of
+ * another target (unequal `grf_bytes` or `simd`).
+ *
+ * References: Mesa 25.0.7 src/intel/compiler/brw_simd_selection.cpp (the
+ * SIMD widths of the 12.5 and 20 families), brw_compile_vs.cpp,
+ * brw_compile_fs.cpp, brw_compile_gs.cpp, brw_compile_cs.cpp,
+ * brw_fs_thread_payload.cpp, brw_lower_logical_sends.cpp (the payloads and
+ * messages below and from version 20).
+ */
+int drv_xe_shader_compile_for(const struct xe_eu_target *target, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *producer, struct xe_shader_binary **out);
 
 void drv_xe_shader_binary_free(struct xe_shader_binary *binary);
 
