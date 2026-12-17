@@ -23,6 +23,7 @@ static void surface_global(void *data, struct wl_registry *registry, uint32_t na
 static void surface_global_remove(void *data, struct wl_registry *registry, uint32_t name);
 static void surface_format(void *data, struct zwp_linux_dmabuf_v1 *object, uint32_t format);
 static void surface_modifier(void *data, struct zwp_linux_dmabuf_v1 *object, uint32_t format, uint32_t high, uint32_t low);
+static void surface_shm_format(void *data, struct wl_shm *object, uint32_t format);
 static void surface_sync(void *data, struct wl_callback *callback, uint32_t serial);
 static int surface_roundtrip(struct compat_surface *surface);
 static int surface_initialize(struct compat_surface *surface, struct wl_surface *application_surface);
@@ -122,6 +123,10 @@ vkDestroySurfaceKHR(
 	/* Retires the privately bound DMA-BUF global. */
 	if (surface->dmabuf != NULL)
 		compat_dmabuf_destroy(surface->dmabuf);
+
+	/* Retires the privately bound shared-memory global. */
+	if (surface->shm != NULL)
+		wl_shm_destroy(surface->shm);
 
 	/* Retires registry announcements before the queue itself disappears. */
 	if (surface->registry != NULL)
@@ -284,6 +289,7 @@ vkGetPhysicalDeviceSurfaceFormatsKHR(
 	uint32_t fourcc;
 	uint64_t modifier;
 	int supported;
+	int shm;
 
 	/* Requires a count and a live private surface. */
 	if (pSurfaceFormatCount == NULL)
@@ -294,8 +300,9 @@ vkGetPhysicalDeviceSurfaceFormatsKHR(
 	if (surface == NULL)
 		return VK_ERROR_SURFACE_LOST_KHR;
 
-	/* KMS XRGB buffers support the two blue-first Vulkan encodings independently of DMA-BUF export. */
-	if (surface->kms != NULL) {
+	/* KMS XRGB buffers and wl_shm buffers support the two blue-first Vulkan encodings independently of DMA-BUF export. */
+	shm = compat_surface_shm(surface, physicalDevice);
+	if (surface->kms != NULL || shm != 0) {
 		/* Measurement reports both display formats without reading count input. */
 		if (pSurfaceFormats == NULL) {
 			*pSurfaceFormatCount = 2;
@@ -319,7 +326,7 @@ vkGetPhysicalDeviceSurfaceFormatsKHR(
 		if (capacity < 2)
 			return VK_INCOMPLETE;
 
-		/* Succeeded: both KMS encodings fit in the output. */
+		/* Succeeded: both blue-first encodings fit in the output. */
 		*pSurfaceFormatCount = 2;
 		return VK_SUCCESS;
 	}
@@ -462,6 +469,43 @@ vkGetPhysicalDevicePresentRectanglesKHR(
 
 	/* Succeeded: the rectangle covers the current client-selected buffer. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Chooses whether this surface is presented through wl_shm copies instead of exported DMA-BUF images.
+ *
+ * The copy is chosen for a software device, for a compositor without a DMA-BUF global, and on explicit request.
+ */
+int
+compat_surface_shm(
+	struct compat_surface *surface,
+	VkPhysicalDevice physical)
+{
+	unsigned choice;
+	int capable;
+
+	/* A compositor without the shared-memory global leaves only the exported path. */
+	if (surface->shm == NULL)
+		return 0;
+
+	/* An explicit request decides before the compositor or the device is examined. */
+	choice = compat_wsi_choice();
+	if (choice == COMPAT_WSI_CHOICE_SHM)
+		return 1;
+	if (choice == COMPAT_WSI_CHOICE_DMABUF)
+		return 0;
+
+	/* Without a DMA-BUF factory there is nothing to export into. */
+	if (surface->dmabuf == NULL)
+		return 1;
+
+	/* A software device is copied rather than exported. */
+	capable = compat_wsi_shm_capable(physical);
+	if (capable != 0)
+		return 1;
+
+	/* Succeeded: the device exports its images as before. */
+	return 0;
 }
 
 /*
@@ -846,7 +890,7 @@ compat_surface_modifier(
 	return 0;
 }
 
-/* Binds the compositor's DMA-BUF global only when modifier events are available. */
+/* Binds the compositor's shared-memory global and its DMA-BUF global when modifier events are available. */
 static void
 surface_global(
 	void *data,
@@ -858,12 +902,35 @@ surface_global(
 	/* Version-three modifiers supply the complete format/modifier intersection. */
 	static const struct zwp_linux_dmabuf_v1_listener surface_dmabuf_listener = {
 	    surface_format, surface_modifier};
+	static const struct wl_shm_listener surface_shm_listener = {
+	    surface_shm_format};
 	struct compat_surface *surface;
 	int error;
 	int evaluated;
 
-	/* Ignores unrelated globals and servers older than version three. */
+	/* The shared-memory global serves software devices; version one has every format used here. */
 	surface = data;
+	evaluated = strcmp(interface, "wl_shm");
+	if (evaluated == 0) {
+		/* A surface owns only one shared-memory factory. */
+		if (surface->shm != NULL)
+			return;
+
+		/* Binds on the queue inherited from the registry proxy. */
+		surface->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+		if (surface->shm == NULL) {
+			surface->lost = 1;
+			return;
+		}
+
+		/* Format announcements are not needed; ARGB8888 and XRGB8888 are mandatory in every compositor. */
+		error = wl_shm_add_listener(surface->shm, &surface_shm_listener, surface);
+		if (error != 0)
+			surface->lost = 1;
+		return;
+	}
+
+	/* Ignores unrelated globals and servers older than version three. */
 	evaluated = strcmp(interface, "zwp_linux_dmabuf_v1");
 	if (evaluated != 0)
 		return;
@@ -958,6 +1025,22 @@ surface_modifier(
 	return;
 }
 
+/* Format announcements of the shared-memory global carry nothing this WSI needs. */
+static void
+surface_shm_format(
+	void *data,
+	struct wl_shm *object,
+	uint32_t format)
+{
+	/* ARGB8888 and XRGB8888 are guaranteed, so no format is recorded. */
+	(void)data;
+	(void)object;
+	(void)format;
+
+	/* Succeeded: the announcement is ignored. */
+	return;
+}
+
 /* Completes one bounded initialization sync and retires its callback proxy. */
 static void
 surface_sync(
@@ -1043,16 +1126,18 @@ surface_support(
 	VkQueueFamilyProperties *queues;
 	uint32_t count;
 	VkBool32 supported;
+	int shm;
 
 	/* A physical device outside the chain has no safe instance dispatch table. */
 	instance = compat_instance_for_physical(physical);
 	if (instance == NULL)
 		return VK_FALSE;
 
-	/* Wayland requires DMA-BUF export; KMS uses ordinary optimal images and CPU copy. */
+	/* Wayland requires DMA-BUF export or a shared-memory copy; KMS uses ordinary optimal images and CPU copy. */
 	if (external != 0) {
 		compat_physical_capabilities(physical, &capabilities);
-		if (capabilities.path == COMPAT_WSI_NONE)
+		shm = compat_wsi_shm_capable(physical);
+		if (capabilities.path == COMPAT_WSI_NONE && shm == 0)
 			return VK_FALSE;
 	}
 
