@@ -73,7 +73,8 @@ ghci_isa_native(
 /*
  * Fills the options a device gives every compile: the registers a lane
  * may use, min(63, RESIDENT_WARPS[23:16]) (63 when the field reads 0), and
- * whether the rasterizer writes the sample mask in (DEVICE_CAPS[31]).
+ * whether the rasterizer writes the sample mask in (DEVICE_CAPS[31]), and
+ * whether the shader units lack the transcendental unit.
  */
 void
 ghci_isa_options(
@@ -94,4 +95,8 @@ ghci_isa_options(
 	multisampling = ghci_caps_has(caps, GHCI_HAS_MSAA);
 	if (multisampling != 0)
 		options->sample_mask_input = 1U;
+
+	/* A GPU without the transcendental unit hangs on its instructions. */
+	if (ghci_caps_has(caps, GHCI_HAS_TRANSCENDENTAL) == 0)
+		options->no_transcendental = 1U;
 }

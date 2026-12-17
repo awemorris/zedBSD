@@ -943,6 +943,11 @@ srgb_to_linear(
 	uint32_t mark;
 	int error;
 
+	/* The curve is a pow. */
+	error = gsi1_need_transcendental(lowering, "an sRGB read needs exp2 and log2 of the transcendental unit, which this GPU lacks");
+	if (error != 0)
+		return error;
+
 	/* Takes the registers of the two branches and of the choice, given back after it. */
 	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_scratch(lowering, &curve);

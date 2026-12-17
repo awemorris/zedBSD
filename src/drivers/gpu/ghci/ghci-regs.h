@@ -605,7 +605,8 @@ enum ghci_caps_flag {
 	GHCI_HAS_TEX_TRILINEAR,
 	GHCI_HAS_GEOMETRY_SHADER,
 	GHCI_HAS_TESSELLATION,
-	GHCI_HAS_STREAM_OUT
+	GHCI_HAS_STREAM_OUT,
+	GHCI_HAS_TRANSCENDENTAL
 };
 
 int ghci_caps_identify(const uint32_t *window);

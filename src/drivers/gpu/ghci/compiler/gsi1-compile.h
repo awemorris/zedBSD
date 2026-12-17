@@ -148,6 +148,13 @@ struct ghci_gsi1_options {
 	uint32_t robust_buffer_access;
 
 	/*
+	 * Nonzero when the shader unit has no transcendental unit (XU): rcp,
+	 * rsq and fsqrt.s become sequences of FPU instructions, and exp2, log2,
+	 * sin and cos are refused.
+	 */
+	uint32_t no_transcendental;
+
+	/*
 	 * A vertex program: nonzero has_attribute_map gives each location's
 	 * bound attribute's components (its format's, 1 to 4; 0 for a
 	 * location without an attribute), in place of the variables'; bit L

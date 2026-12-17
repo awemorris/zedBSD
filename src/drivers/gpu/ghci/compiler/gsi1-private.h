@@ -423,6 +423,15 @@ void gsi1_emit_fused(struct gsi1_lowering *lowering, uint32_t opcode, uint32_t r
 /* Emits one of the transcendental unit's operations. */
 void gsi1_emit_transcendental(struct gsi1_lowering *lowering, uint32_t sub, uint32_t rd, uint32_t rs1);
 
+/* Emits rd = 1 / rs: the transcendental unit's rcp, or FPU instructions without it. */
+int gsi1_emit_reciprocal(struct gsi1_lowering *lowering, uint32_t rd, uint32_t rs);
+
+/* Emits rd = sqrt(rs), or 1 / sqrt(rs) when inverse is nonzero, with FPU instructions when the GPU has no transcendental unit. */
+int gsi1_emit_root(struct gsi1_lowering *lowering, int inverse, uint32_t rd, uint32_t rs);
+
+/* Refuses the program when the GPU has no transcendental unit; reason says what needed it. */
+int gsi1_need_transcendental(struct gsi1_lowering *lowering, const char *reason);
+
 /* Emits an exec.* operation: exec.save writes rd, the others read rs1. */
 void gsi1_emit_exec(struct gsi1_lowering *lowering, uint32_t sub, uint32_t operand);
 
