@@ -27,6 +27,7 @@ plan/ws031/mesa-refs/
 /plan
 /AGENTS.md
 /CLAUDE.md
+/CLAUDE.local.md
 /docs/agent
 /.claude/agents
 /.claude/settings.json
