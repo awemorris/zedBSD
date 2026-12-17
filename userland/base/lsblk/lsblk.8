@@ -1,0 +1,80 @@
+.TH LSBLK 8
+.SH NAME
+lsblk \- list block devices
+.SH SYNOPSIS
+\fBlsblk\fR [\fB\-b\fR] [\fB\-d\fR] [\fB\-f\fR] [\fB\-i\fR] [\fB\-J\fR|\fB\-P\fR|\fB\-r\fR|\fB\-l\fR] [\fB\-n\fR] [\fB\-o\fR \fIlist\fR] [\fB\-O\fR] [\fB\-p\fR] [\fB\-h\fR] [\fIdevice\fR...]
+.SH DESCRIPTION
+List the block devices of the system as a tree of whole disks and their partitions, with their sizes, types, identities, mount points and the use of their file systems. The output looks like that of the lsblk of util\-linux; it is not meant to match it byte for byte.
+.PP
+Each device is a block node of \fB/dev\fR. The names, the device numbers, the transport and the mount points can be read by anyone. The size, the type, the sector size, the start of a partition and the identity (the file system type, label and UUID, and the partition UUID and label) come from asking the node itself, and the nodes of block devices are readable by the super\-user only. For anyone else those columns are empty (null in JSON), and a line on standard error says so. The columns \fBRM\fR and \fBRO\fR are still shown for the whole disks the kernel lists in \fBhw.diskstats\fR.
+.PP
+Without the answer of the kernel, the tree is drawn from the names: a device whose name is that of a whole disk followed by digits, or by \fBp\fR and digits, is taken to be a partition of it (\fBsda1\fR of \fBsda\fR, \fBnvme0n1p2\fR of \fBnvme0n1\fR). A device that matches the name of a whole disk of \fBhw.diskstats\fR itself is never taken for a partition. Children are shown in the order of their first sector when it is known, otherwise by name; names are ordered with numbers as numbers, so that \fBsda2\fR comes before \fBsda10\fR.
+.PP
+The default columns are \fBNAME\fR, \fBMAJ:MIN\fR, \fBRM\fR, \fBSIZE\fR, \fBRO\fR, \fBTYPE\fR and \fBMOUNTPOINTS\fR. \fBTRAN\fR names the transport reported by the kernel: \fBnvme\fR, \fBusb\fR, \fBata\fR, \fBmmc\fR or \fBscsi\fR. The value \fBata\fR also covers a SATA disk behind an AHCI controller. A device the kernel does not name a transport for has none. There are no columns for the model, the serial number, the partition table type or the partition type, nor for the rotational flag; they are not available.
+.SH OPTIONS
+.TP
+\fB\-b\fR, \fB\-\-bytes\fR
+Show sizes as numbers of bytes.
+.TP
+\fB\-d\fR, \fB\-\-nodeps\fR
+Do not show the partitions of a disk.
+.TP
+\fB\-f\fR, \fB\-\-fs\fR
+Show the columns \fBNAME\fR, \fBFSTYPE\fR, \fBLABEL\fR, \fBUUID\fR, \fBFSAVAIL\fR, \fBFSUSE%\fR and \fBMOUNTPOINTS\fR.
+.TP
+\fB\-i\fR, \fB\-\-ascii\fR
+Draw the tree with ASCII characters. This is also done when the codeset of the locale is not UTF\-8.
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Write JSON: an object with the array \fBblockdevices\fR, flat, the parent of a partition given by the column \fBPKNAME\fR.
+.TP
+\fB\-P\fR, \fB\-\-pairs\fR
+Write each cell as \fBKEY="value"\fR.
+.TP
+\fB\-r\fR, \fB\-\-raw\fR
+Write raw output: cells separated by one space, unsafe bytes written as \fB\\x\fR and two hexadecimal digits.
+.TP
+\fB\-l\fR, \fB\-\-list\fR
+Write a list without the tree.
+.TP
+\fB\-n\fR, \fB\-\-noheadings\fR
+Do not write the line of headings.
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIlist\fR
+Choose the columns, separated by commas. A list that begins with \fB+\fR adds its columns to the default ones. \fB\-h\fR lists the columns.
+.TP
+\fB\-O\fR, \fB\-\-output\-all\fR
+Show every column.
+.TP
+\fB\-p\fR, \fB\-\-paths\fR
+Show \fB/dev/\fR before the names in \fBNAME\fR and \fBPKNAME\fR.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Write the usage and the list of columns, and exit.
+.PP
+With \fIdevice\fR operands, only those devices (written as \fB/dev/\fR\fIname\fR or \fIname\fR) and, unless \fB\-d\fR is given, their partitions are shown. An operand that is not a block device is named on standard error, the others are shown, and the exit status is 1.
+.SH FILES
+.TP
+/dev
+The block device nodes that are listed.
+.TP
+/dev/system
+Read for the table of mounts.
+.SH EXIT STATUS
+.TP
+0
+Success. A table with empty columns for lack of privilege is a success.
+.TP
+1
+A wrong option or column, /dev could not be read, a write error, or a \fIdevice\fR that is not a block device.
+.SH EXAMPLES
+Show the file systems:
+.RS
+.EX
+lsblk \-f
+.EE
+.RE
+.SH SEE ALSO
+.BR blkid (8),
+.BR diskpart (8),
+.BR df (1)
