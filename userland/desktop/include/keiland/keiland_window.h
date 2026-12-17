@@ -236,6 +236,18 @@ void kl_window_size(const struct kl_window *window, uint32_t *width, uint32_t *h
 unsigned kl_window_scale(const struct kl_window *window);
 int kl_window_follow_scale(struct kl_window *window);
 int kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height);
+/*
+ * kl_window_present, kl_window_present_part and kl_window_present_parts return:
+ * 0, the frame is on its way; EAGAIN, the frame was not shown because the
+ * swapchain is out of date or the GPU was lost and the window moved to shared
+ * memory (call kl_window_present_resize and draw the frame again at the size it
+ * reports); EBUSY (KL_VERSION 118), the frame was not shown because the
+ * compositor still reads every shared-memory buffer of the window (draw the
+ * frame again after the window's events were dispatched: the compositor's
+ * giving a buffer back arrives as one, so that a program that tries again
+ * without dispatching never succeeds, and a resize does not help); EINVAL,
+ * KL_PRESENT_NONE; EIO; or the errno value of making a shared-memory buffer.
+ */
 int kl_window_present(struct kl_window *window, const uint32_t *pixels, size_t stride);
 int kl_window_present_part(struct kl_window *window, const uint32_t *pixels, size_t stride, const struct kl_rect *part);
 /* KL_VERSION 90: a frame shown by up to KL_FRAME_PARTS_MAX changed parts (count 0: the whole frame). */

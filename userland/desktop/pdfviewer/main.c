@@ -46,6 +46,9 @@
 /* The longest the loop sleeps when nothing is due, in milliseconds. */
 #define MAIN_IDLE_MS		1000
 
+/* The wait while a frame the compositor could not take yet is drawn again, in milliseconds. */
+#define MAIN_FRAME_MS		16
+
 /* The application's identity in the compositor and the recent files. */
 #define MAIN_APPLICATION	"pdfviewer"
 
@@ -83,6 +86,9 @@ static uint32_t main_height;
 /* Whether the compositor gave a new size, or asked to close, since the loop last looked. */
 static int main_resized;
 static int main_closed;
+
+/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+static int main_busy;
 
 /* The viewer: the document and the view, made once the swapchain's size is known. */
 static struct pv_app main_app;
@@ -472,6 +478,10 @@ main_loop(
 		if (main_app.dirty)
 			timeout = 0;
 
+		/* A frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
+		if (main_busy && (main_app.dirty || timeout > MAIN_FRAME_MS))
+			timeout = MAIN_FRAME_MS;
+
 		/* With time to spare, the pages next to the view are drawn ahead, one a round. */
 		if (timeout > 0) {
 			prefetched = pv_app_prefetch(&main_app);
@@ -587,7 +597,7 @@ main_loop(
 	}
 }
 
-/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown. */
+/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown.  A frame the compositor cannot take yet (its buffers are all in use) is drawn again after the next dispatch. */
 static int
 main_frame(void)
 {
@@ -612,8 +622,16 @@ main_frame(void)
 		/* Shown. */
 		status = kl_window_present(main_window.kui, main_pixels, (size_t)main_width);
 		if (status == 0) {
+			main_busy = 0;
 			shown = pv_clock();
 			main_turn_frame(started, shown);
+			return 0;
+		}
+
+		/* No buffer is free: nothing to remake, the frame comes again once the events are dispatched. */
+		if (status == EBUSY) {
+			main_busy = 1;
+			main_app.dirty = 1;
 			return 0;
 		}
 

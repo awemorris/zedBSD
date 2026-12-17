@@ -100,6 +100,8 @@ struct cal_window {
 	/* Why the whole window is to be drawn, for the log of a slow frame (NULL: nothing told). */
 	const char *why;
 	int resized;
+	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+	int present_busy;
 	int moving;
 	int animating;
 	int glass_decided;
@@ -830,6 +832,9 @@ cal_draw(
 		status = kl_window_present_part(calendar->window, calendar->pixels, (size_t)calendar->width, &desk_part);
 		if (status == EAGAIN)
 			calendar->resized = 1;
+		calendar->present_busy = (status == EBUSY);
+		if (calendar->present_busy)
+			calendar->dirty = 1;
 		cal_slow_frame(calendar, started, drawn, &calendar->view.desk_area, 1U, "desk");
 		return;
 	}
@@ -964,6 +969,9 @@ cal_draw(
 	}
 	if (status == EAGAIN)
 		calendar->resized = 1;
+	calendar->present_busy = (status == EBUSY);
+	if (calendar->present_busy)
+		calendar->dirty = 1;
 	if (redraw_count != 0U && part_count != 0U)
 		why = "day";
 	cal_slow_frame(calendar, started, drawn, parts, part_count, why);
@@ -1050,11 +1058,11 @@ cal_wait(
 		pace = kl_window_frame_wait(calendar->window, now_us);
 
 	/* A frame due now. */
-	if (pace == 0 && (calendar->dirty || calendar->lit_changed))
+	if (pace == 0 && !calendar->present_busy && (calendar->dirty || calendar->lit_changed))
 		return 0;
 
-	/* Something moving: a frame at its pace. */
-	if (pace == 0 && calendar->moving)
+	/* Something moving, or a frame the compositor could not take yet (it waits for a buffer it gives back, which arrives as an event). */
+	if (pace == 0 && (calendar->moving || calendar->present_busy))
 		return CAL_MOVING_MS;
 
 	/* The view's own time (its motion's next frame only when a frame may be drawn, the notice's end), or a second. */

@@ -176,6 +176,9 @@ extern "C" {
  * 115: a switch whose state the caller keeps, KL_SWITCH_HELD
  * 116: a titlebar's menu control, KL_CONTROL_MENU
  * 117: a slider whose value the caller keeps, KL_SLIDER_HELD
+ * 118: kl_window_present, kl_window_present_part and kl_window_present_parts return EBUSY when the compositor still
+ *      reads every shared-memory buffer (EAGAIN is only the swapchain out of date or lost), and the errno value of
+ *      making a buffer when it could not be made
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -185,7 +188,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 117U
+#define KL_VERSION 118U
 
 /*
  * Reports the interface version of the library that was loaded.

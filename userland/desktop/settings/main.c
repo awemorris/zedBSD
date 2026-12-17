@@ -59,6 +59,9 @@
 /* How often a flight of the touch pad's scrolling moves, at the least (milliseconds, BUG-211). */
 #define MAIN_KINETIC_MS	8
 
+/* The wait while a frame the compositor could not take yet is drawn again, in milliseconds. */
+#define MAIN_BUSY_WAIT_MS	16
+
 /*
  * What the command line asked for.
  */
@@ -141,6 +144,9 @@ main_process_event(
  */
 static uint64_t main_resize_began;
 static uint64_t main_resize_made;
+
+/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+static int main_busy;
 
 static int main_parse(int argc, char **argv, struct main_options *options);
 static const char *main_value(const char *argument, const char *name);
@@ -637,13 +643,13 @@ main_loop(
 				return -1;
 
 			/* The first frame at a new size says how long it took. */
-			if (main_resize_began != 0U)
+			if (main_resize_began != 0U && !main_busy)
 				main_resize_shown();
 		}
 	}
 }
 
-/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown. */
+/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown.  A frame the compositor cannot take yet (its buffers are all in use) is drawn again after the next dispatch. */
 static int
 main_frame(void)
 {
@@ -687,7 +693,15 @@ main_frame(void)
 
 		/* Succeeded: the frame is shown (the retries below are for a stale swapchain only); the text input follows it. */
 		if (result == VK_SUCCESS) {
+			main_busy = 0;
 			main_text_input();
+			return 0;
+		}
+
+		/* No buffer is free: nothing to remake, the frame comes again once the events are dispatched. */
+		if (result == VK_NOT_READY) {
+			main_busy = 1;
+			main_app.dirty = 1;
 			return 0;
 		}
 
@@ -843,8 +857,12 @@ main_timeout(
 	    main_app.hover_moved != 0 ||
 	    main_app.hover_pending != 0) {
 		pace = kl_window_frame_wait(main_window.kui, kl_clock_us());
-		if (pace == 0)
-			return 0;
+		if (pace == 0) {
+			/* A frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
+			if (!main_busy)
+				return 0;
+			pace = MAIN_BUSY_WAIT_MS;
+		}
 	}
 
 	/* A touch pad's scrolling that flies on moves every frame (BUG-211). */

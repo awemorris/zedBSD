@@ -186,6 +186,7 @@ struct demo {
 	/* A frame is due, something moves, the window changed size or was closed. */
 	int dirty;
 	int moving;
+	int busy;
 	int resized;
 	int closed;
 	int quit;
@@ -541,6 +542,10 @@ demo_loop(
 			timeout = DEMO_FRAME_MS;
 		if (demo->dirty)
 			timeout = 0;
+
+		/* A frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
+		if (demo->busy)
+			timeout = DEMO_FRAME_MS;
 		status = kl_app_dispatch(demo->app, timeout);
 		if (status != 0) {
 			demo_log("DONE reason=disconnected");
@@ -744,7 +749,7 @@ demo_states(
 	(void)kl_window_set_action_state(demo->window, DEMO_ACTION_AFTER, state);
 }
 
-/* Draws and shows a frame, remaking a stale swapchain; nonzero when it cannot be shown. */
+/* Draws and shows a frame, remaking a stale swapchain; nonzero when it cannot be shown.  A frame the compositor cannot take yet (its buffers are all in use) is drawn again after the next dispatch. */
 static int
 demo_frame(
 	struct demo *demo)
@@ -758,8 +763,17 @@ demo_frame(
 		demo_draw(demo, kl_clock_us());
 		demo_glass_refresh(demo);
 		status = kl_window_present(demo->window, demo->pixels, (size_t)demo->width);
-		if (status == 0)
+		if (status == 0) {
+			demo->busy = 0;
 			return 0;
+		}
+
+		/* No buffer is free: nothing to remake, the frame comes again once the events are dispatched. */
+		if (status == EBUSY) {
+			demo->busy = 1;
+			demo->dirty = 1;
+			return 0;
+		}
 
 		/* Anything but a stale swapchain is a failure. */
 		if (status != EAGAIN) {

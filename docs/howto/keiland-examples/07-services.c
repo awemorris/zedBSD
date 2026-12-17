@@ -373,8 +373,8 @@ services_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(services->window, services->pixels, services->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		services->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */

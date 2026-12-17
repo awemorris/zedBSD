@@ -144,7 +144,7 @@ terminal_display_draw(
 	display->operation = "kl_window_present_parts";
 	error = kl_window_present_parts(display->window, display->cpu.pixels, (size_t)display->cpu.width, shown, count);
 	display->result = error;
-	if (error == EAGAIN) {
+	if (error == EAGAIN || error == EBUSY) {
 		display->pending = 1;
 		return EBUSY;
 	}
@@ -187,7 +187,7 @@ terminal_display_page(
 	display->operation = "kl_window_present_parts";
 	error = kl_window_present_parts(display->window, pixels, (size_t)width, parts, count);
 	display->result = error;
-	if (error == EAGAIN)
+	if (error == EAGAIN || error == EBUSY)
 		return EBUSY;
 	if (error != 0)
 		return error;
