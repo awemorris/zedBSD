@@ -64,6 +64,9 @@ static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
+static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
+static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
 /* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse. */
 static int
@@ -1236,6 +1239,18 @@ prelude_node_rect(
 	return 0;
 }
 
+/*
+ * The names of a request's credentials mode, in the order of the BIND_CREDENTIALS_* values (a name's position is its
+ * value).  Read only, for the life of the program.
+ */
+static const char *const prelude_credentials_names[] = {"same-origin", "omit", "include"};
+
+/*
+ * The names of a request's mode, in the order of the BIND_MODE_* values (a name's position is its value).  Read only,
+ * for the life of the program.
+ */
+static const char *const prelude_mode_names[] = {"cors", "same-origin", "no-cors", "navigate"};
+
 /* A script request under way: its number, the script's callback (a heap root) and the host's handle. */
 struct bind_request_pending {
 	struct bind_request_pending *next;
@@ -1264,6 +1279,109 @@ prelude_utf8_argument(
 	return vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), out);
 }
 
+/*
+ * Reads a request body argument: a string as UTF-8, an ArrayBuffer, typed array or DataView as its bytes (copied,
+ * since the script runs again before the host has read them), undefined and null as no body.  Anything else
+ * throws a TypeError (VM_THROWN).
+ */
+static int
+prelude_body_argument(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	struct wb_buffer *out,
+	int *present)
+{
+	unsigned char *bytes;
+	size_t length;
+	vm_value value;
+	int typed;
+	int status;
+
+	/* No body at all. */
+	value = js_argument(args, count, index);
+	*present = 0;
+	if (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)
+		return 0;
+
+	/* A string goes out as UTF-8. */
+	if (vm_value_is_string(value)) {
+		status = prelude_utf8_argument(args, count, index, out, present);
+		return status;
+	}
+
+	/* Bytes go out as they are. */
+	bytes = NULL;
+	length = 0;
+	typed = js_typed_bytes(value, &bytes, &length);
+	if (!typed)
+		return vm_throw_type_error(realm, "A request body is a string or bytes.");
+	*present = 1;
+	if (length == 0U)
+		return 0;
+	status = wb_buffer_append(out, bytes, length);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the bytes are copied. */
+	return 0;
+}
+
+/*
+ * Reads a request's credentials mode or mode argument: one of the names (whose positions are the values of the
+ * BIND_CREDENTIALS_* or BIND_MODE_* defines), or undefined for the first.  Another string throws a TypeError.
+ */
+static int
+prelude_choice_argument(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	const char *const *names,
+	int name_count,
+	int *choice)
+{
+	struct wb_buffer text;
+	int present;
+	int found;
+	int position;
+	int status;
+
+	/* An absent value is the default. */
+	*choice = 0;
+	if (js_argument(args, count, index) == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* The value as text. */
+	wb_buffer_init(&text);
+	status = prelude_utf8_argument(args, count, index, &text, &present);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+	if (!present) {
+		wb_buffer_release(&text);
+		return vm_throw_type_error(realm, "A request's mode and credentials are strings.");
+	}
+
+	/* Its place in the table of names. */
+	found = 0;
+	for (position = 0; position < name_count; position++) {
+		if (strcmp(wb_buffer_string(&text), names[position]) == 0) {
+			*choice = position;
+			found = 1;
+			break;
+		}
+	}
+	wb_buffer_release(&text);
+	if (!found)
+		return vm_throw_type_error(realm, "A request's mode or credentials is not one of the known values.");
+
+	/* Succeeded: the choice is one of the names. */
+	return 0;
+}
+
 /* Ends a pending request: out of the window's list, its root dropped, freed. */
 static void
 prelude_request_end(
@@ -1281,7 +1399,7 @@ prelude_request_end(
 	free(pending);
 }
 
-/* A request ended: calls the script's callback with (error, status, url, headers, body). */
+/* A request ended: calls the script's callback with (error, status, url, headers, body as an ArrayBuffer). */
 static void
 prelude_request_done(
 	void *context,
@@ -1299,6 +1417,7 @@ prelude_request_done(
 	vm_value callback;
 	vm_value returned;
 	int result;
+	int made;
 
 	/* The record goes before the script runs, since the script may cancel others (not this one). */
 	pending = context;
@@ -1315,7 +1434,18 @@ prelude_request_done(
 	if (error == 0) {
 		arguments[2] = vm_value_cell(vm_string_from_utf8(realm->heap, url == NULL ? "" : url, url == NULL ? 0 : strlen(url)));
 		arguments[3] = vm_value_cell(vm_string_from_utf8(realm->heap, headers == NULL ? "" : headers, headers == NULL ? 0 : strlen(headers)));
-		arguments[4] = vm_value_cell(vm_string_from_utf8(realm->heap, bytes == NULL ? "" : (const char *)bytes, bytes == NULL ? 0 : length));
+
+		/* The body as bytes; a body that cannot be made reads as a request that ran out of memory. */
+		made = js_typed_buffer_from(realm, bytes, bytes == NULL ? 0U : length, &arguments[4]);
+		if (made != 0) {
+			if (made == VM_THROWN)
+				realm->exception = VM_VALUE_UNDEFINED;
+			arguments[0] = vm_value_int32(ENOMEM);
+			arguments[1] = vm_value_int32(0);
+			arguments[2] = VM_VALUE_UNDEFINED;
+			arguments[3] = VM_VALUE_UNDEFINED;
+			arguments[4] = VM_VALUE_UNDEFINED;
+		}
 	}
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 5, &returned);
 	if (result == VM_THROWN) {
@@ -1327,7 +1457,10 @@ prelude_request_done(
 	prelude_request_end(pending);
 }
 
-/* send(method, url, headers, body, callback): starts a request; returns its number. */
+/*
+ * send(method, url, headers, body, callback, credentials, mode): starts a request; returns its number.
+ * The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
+ */
 static int
 prelude_send(
 	struct vm_realm *realm,
@@ -1350,6 +1483,8 @@ prelude_send(
 	int has_href;
 	int has_headers;
 	int has_body;
+	int credentials;
+	int mode;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1367,7 +1502,11 @@ prelude_send(
 	if (status == 0)
 		status = prelude_utf8_argument(args, count, 2, &headers, &has_headers);
 	if (status == 0)
-		status = prelude_utf8_argument(args, count, 3, &body, &has_body);
+		status = prelude_body_argument(realm, args, count, 3, &body, &has_body);
+	if (status == 0)
+		status = prelude_choice_argument(realm, args, count, 5, prelude_credentials_names, 3, &credentials);
+	if (status == 0)
+		status = prelude_choice_argument(realm, args, count, 6, prelude_mode_names, 4, &mode);
 	pending = NULL;
 	if (status == 0 && (!has_href || window->host.request == NULL || window->detached))
 		status = EINVAL;
@@ -1394,12 +1533,15 @@ prelude_send(
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
 		request.headers = has_headers ? wb_buffer_string(&headers) : NULL;
-		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : wb_buffer_string(&body)) : NULL;
+		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;
+		request.credentials = credentials;
+		request.mode = mode;
 		handle = NULL;
 		status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
 		if (getenv("BROWSER_NET_DUMP") != NULL)
-			fprintf(stderr, "request %lu: %s %.200s (body %lu) -> start %d\n", id, request.method, request.href, (unsigned long)body.length, status);
+			fprintf(stderr, "request %lu: %s %.200s (body %lu) credentials=%d mode=%d -> start %d\n", id, request.method, request.href,
+			    (unsigned long)body.length, request.credentials, request.mode, status);
 
 		/* A request that did not start tells the script it failed (it did not finish yet). */
 		if (status != 0) {
@@ -1452,7 +1594,7 @@ prelude_cancel(
 	return 0;
 }
 
-/* syncGet(url): the final URL and text of a blocking GET as [url, text], or null. */
+/* syncGet(url): the final URL and body (an ArrayBuffer) of a blocking GET as [url, body], or null. */
 static int
 prelude_sync_get(
 	struct vm_realm *realm,
@@ -1484,8 +1626,9 @@ prelude_sync_get(
 		fprintf(stderr, "xhr: %.200s -> status %d bytes %lu\n", present ? wb_buffer_string(&href) : "", status, (unsigned long)bytes.length);
 	if (status == 0) {
 		parts[0] = vm_value_cell(vm_string_from_utf8(realm->heap, final_url.data == NULL ? "" : wb_buffer_string(&final_url), final_url.length));
-		parts[1] = vm_value_cell(vm_string_from_utf8(realm->heap, bytes.data == NULL ? "" : (const char *)bytes.data, bytes.length));
-		status = js_builtin_array(realm, parts, 2, result);
+		status = js_typed_buffer_from(realm, bytes.data, bytes.length, &parts[1]);
+		if (status == 0)
+			status = js_builtin_array(realm, parts, 2, result);
 	} else if (status != ENOMEM) {
 		status = 0;
 	}
@@ -1531,9 +1674,10 @@ prelude_sync_done(
 }
 
 /*
- * syncSend(method, url, headers, body): a blocking request with its method,
- * header lines and body (undefined: none) as [status, url, headerLines,
- * text], or null when no response came.
+ * syncSend(method, url, headers, body, credentials, mode): a blocking request
+ * with its method, header lines and body (a string or bytes; undefined or null:
+ * none) as [status, url, headerLines, body as an ArrayBuffer], or null when no
+ * response came.
  */
 static int
 prelude_sync_send(
@@ -1550,12 +1694,14 @@ prelude_sync_send(
 	struct wb_buffer href;
 	struct wb_buffer headers;
 	struct wb_buffer body;
-	struct vm_string *strings[3];
+	struct vm_string *strings[2];
 	vm_value parts[4];
 	int has_method;
 	int has_href;
 	int has_headers;
 	int has_body;
+	int credentials;
+	int mode;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1577,7 +1723,11 @@ prelude_sync_send(
 	if (status == 0)
 		status = prelude_utf8_argument(args, count, 2, &headers, &has_headers);
 	if (status == 0)
-		status = prelude_utf8_argument(args, count, 3, &body, &has_body);
+		status = prelude_body_argument(realm, args, count, 3, &body, &has_body);
+	if (status == 0)
+		status = prelude_choice_argument(realm, args, count, 4, prelude_credentials_names, 3, &credentials);
+	if (status == 0)
+		status = prelude_choice_argument(realm, args, count, 5, prelude_mode_names, 4, &mode);
 	if (status == 0 && (!has_href || window->host.request_sync == NULL || window->detached))
 		status = ENOSYS;
 
@@ -1587,30 +1737,32 @@ prelude_sync_send(
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
 		request.headers = has_headers ? wb_buffer_string(&headers) : NULL;
-		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : wb_buffer_string(&body)) : NULL;
+		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;
+		request.credentials = credentials;
+		request.mode = mode;
 		got.error = ENOSYS;
 		status = window->host.request_sync(window->host.context, &request, prelude_sync_done, &got);
 		if (status == 0)
 			status = got.error != 0 ? got.error : got.copy_error;
 		if (getenv("BROWSER_NET_DUMP") != NULL)
-			fprintf(stderr, "sync request: %s %.200s (body %lu) -> error %d status %d bytes %lu\n", request.method, request.href,
-			    (unsigned long)body.length, status, got.status, (unsigned long)got.body.length);
+			fprintf(stderr, "sync request: %s %.200s (body %lu) credentials=%d mode=%d -> error %d status %d bytes %lu\n", request.method,
+			    request.href, (unsigned long)body.length, request.credentials, request.mode, status, got.status, (unsigned long)got.body.length);
 	}
 
-	/* The response as [status, url, headerLines, text]. */
+	/* The response as [status, url, headerLines, body]. */
 	if (status == 0) {
 		strings[0] = vm_string_from_utf8(realm->heap, got.url.data == NULL ? "" : wb_buffer_string(&got.url), got.url.length);
 		strings[1] = vm_string_from_utf8(realm->heap, got.headers.data == NULL ? "" : wb_buffer_string(&got.headers), got.headers.length);
-		strings[2] = vm_string_from_utf8(realm->heap, got.body.data == NULL ? "" : (const char *)got.body.data, got.body.length);
-		if (strings[0] == NULL || strings[1] == NULL || strings[2] == NULL) {
+		if (strings[0] == NULL || strings[1] == NULL) {
 			status = ENOMEM;
 		} else {
 			parts[0] = vm_value_int32(got.status);
 			parts[1] = vm_value_cell(strings[0]);
 			parts[2] = vm_value_cell(strings[1]);
-			parts[3] = vm_value_cell(strings[2]);
-			status = js_builtin_array(realm, parts, 4, result);
+			status = js_typed_buffer_from(realm, got.body.data, got.body.length, &parts[3]);
+			if (status == 0)
+				status = js_builtin_array(realm, parts, 4, result);
 		}
 	} else if (status != ENOMEM) {
 		/* No response: null, which the script reports as a network error. */
@@ -1624,6 +1776,48 @@ prelude_sync_send(
 	wb_buffer_release(&headers);
 	wb_buffer_release(&body);
 	return status;
+}
+
+/*
+ * decode(buffer): the text of an ArrayBuffer, typed array or DataView read as UTF-8, less one byte order mark at its
+ * start.  A sequence that is not UTF-8 reads as U+FFFD.  Another value throws a TypeError.
+ */
+static int
+prelude_decode(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	unsigned char *bytes;
+	size_t length;
+	int typed;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only bytes are text to decode. */
+	bytes = NULL;
+	length = 0;
+	typed = js_typed_bytes(js_argument(args, count, 0), &bytes, &length);
+	if (!typed)
+		return vm_throw_type_error(realm, "Only bytes can be decoded.");
+
+	/* A byte order mark at the start is not part of the text. */
+	if (length >= 3U && bytes[0] == 0xEFU && bytes[1] == 0xBBU && bytes[2] == 0xBFU) {
+		bytes += 3;
+		length -= 3U;
+	}
+
+	/* The text. */
+	string = vm_string_from_utf8(realm->heap, bytes == NULL ? "" : (const char *)bytes, length);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the string. */
+	*result = vm_value_cell(string);
+	return 0;
 }
 
 /*
@@ -1891,7 +2085,7 @@ bind_install_prelude(
 	if (status != 0)
 		return status;
 
-	/* The network objects (fetch, XMLHttpRequest, Headers, ...) over three natives. */
+	/* The network objects (fetch, XMLHttpRequest, Headers, ...) over a few natives. */
 	natives = vm_object_create(realm->heap, realm->object_prototype);
 	if (natives == NULL)
 		return ENOMEM;
@@ -1911,6 +2105,10 @@ bind_install_prelude(
 	status = js_builtin_function(realm, "syncSend", 4, prelude_sync_send, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "syncSend", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "decode", 1, prelude_decode, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "decode", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) - 1U, vm_value_cell(natives));

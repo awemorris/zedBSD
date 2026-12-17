@@ -84,6 +84,7 @@ static int typed_get_own(struct vm_object *object, vm_value key, struct vm_prope
 static int typed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int typed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int typed_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int typed_make_buffer(struct vm_realm *realm, size_t length, struct vm_object *prototype, vm_value *result);
 
 static const struct vm_native_operations typed_operations = {
 	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL};
@@ -398,11 +399,7 @@ js_typed_detached(
 	return buffer != NULL && buffer->detached;
 }
 
-/*
- * Makes an ArrayBuffer holding a copy of some bytes (for the host's own users).
- *
- * Not built yet: returns ENOSYS.
- */
+/* Makes an ArrayBuffer holding a copy of some bytes (for the host's own users). */
 int
 js_typed_buffer_from(
 	struct vm_realm *realm,
@@ -410,12 +407,23 @@ js_typed_buffer_from(
 	size_t length,
 	vm_value *result)
 {
-	/* Nothing is made yet. */
-	(void)realm;
-	(void)bytes;
-	(void)length;
-	(void)result;
-	return ENOSYS;
+	struct typed_buffer *buffer;
+	vm_value made;
+	int status;
+
+	/* A new zero-filled buffer of the length; a length too large throws a RangeError (VM_THROWN). */
+	status = typed_make_buffer(realm, length, NULL, &made);
+	if (status != 0)
+		return status;
+
+	/* The bytes, copied in (a buffer of no bytes has nothing to copy, and bytes may be NULL then). */
+	buffer = typed_buffer_of(made);
+	if (length != 0U)
+		memcpy(buffer->data, bytes, length);
+
+	/* Succeeded: the buffer, a new object of the realm. */
+	*result = made;
+	return 0;
 }
 
 /* Reports the bytes of an ArrayBuffer, a typed array or a DataView (for the host's own users). */
