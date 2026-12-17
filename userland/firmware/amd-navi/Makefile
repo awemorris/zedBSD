@@ -107,15 +107,6 @@ override AMD_NAVI_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override AMD_NAVI_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,amd-navi-firmware,$(AMD_NAVI_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/amd-navi/amd-navi-firmware.notice,LICENSE.amdgpu,$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.amdgpu,3,$(AMD_NAVI_FIRMWARE_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.amdgpu,4,$(AMD_NAVI_FIRMWARE_FILES)),$(AMD_NAVI_FIRMWARE_ZEDBSD_URL),$(AMD_NAVI_FIRMWARE_BASE_URL)/$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.amdgpu,2,$(AMD_NAVI_FIRMWARE_FILES))$(AMD_NAVI_FIRMWARE_URL_SUFFIX),$(AMD_NAVI_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,amd-navi-firmware,$(filter amd-navi-firmware,$(ZEDBSD_USER_PROGRAMS)),$(AMD_NAVI_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(AMD_NAVI_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error amd-navi-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter amd-navi-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: amd-navi-firmware-license
-firmware-licenses-pending: amd-navi-firmware-license-pending
-endif
 .PHONY: amd-navi-firmware-license amd-navi-firmware-license-pending
 amd-navi-firmware-license:
 	@if test ! -d '$(AMD_NAVI_FIRMWARE_CACHE_DIR)'; then $(AMD_NAVI_FIRMWARE_LICENSE_COMMAND); fi

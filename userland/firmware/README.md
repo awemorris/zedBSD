@@ -178,8 +178,8 @@ the firmware is and its copyright (the package's `*.notice` file), the whole
 license text, and asks `yes/no`. An accepted text is recorded beside the cache
 (`build/sources/firmware/PACKAGE/license-accepted`) and is not asked about
 again; a changed text is. Any other answer, or none, stops the build without
-fetching. A build goal asks while make reads the makefiles, so `make -j` is
-safe; an unattended build answers first with `yes | make firmware-licenses`,
-as CI does. `make firmware-licenses-pending` lists what would be asked without
-asking.
+fetching. The question is asked when the build reaches the package's firmware,
+and `make -j` may not hand the standard input to that job, so settle the
+licenses first with `make firmware-licenses`; an unattended build answers
+there with `yes | make firmware-licenses`, as CI does.
 This hierarchy is package organization, not a common hardware-driver layer.

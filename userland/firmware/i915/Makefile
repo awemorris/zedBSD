@@ -111,15 +111,6 @@ override I915_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override I915_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,i915-firmware,$(I915_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/i915/i915-firmware.notice,$(I915_FIRMWARE_LICENSE_PATH),$(I915_FIRMWARE_LICENSE_SIZE),$(I915_FIRMWARE_LICENSE_SHA256),$(I915_FIRMWARE_ZEDBSD_URL),$(I915_FIRMWARE_BASE_URL)/$(I915_FIRMWARE_LICENSE_PATH)$(I915_FIRMWARE_URL_SUFFIX),$(I915_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,i915-firmware,$(filter i915-firmware,$(ZEDBSD_USER_PROGRAMS)),$(I915_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(I915_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error i915-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter i915-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: i915-firmware-license
-firmware-licenses-pending: i915-firmware-license-pending
-endif
 .PHONY: i915-firmware-license i915-firmware-license-pending
 i915-firmware-license:
 	@if test ! -d '$(I915_FIRMWARE_CACHE_DIR)'; then $(I915_FIRMWARE_LICENSE_COMMAND); fi

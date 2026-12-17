@@ -87,15 +87,6 @@ override CIRRUS_AUDIO_FIRMWARE_DATA := \
 # $(call CIRRUS_AUDIO_FIRMWARE_LICENSE_COMMAND,LICENSE-NAME)
 override CIRRUS_AUDIO_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,cirrus-audio-firmware,$(CIRRUS_AUDIO_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/cirrus-audio/cirrus-audio-firmware.notice,$(1),$(call CIRRUS_AUDIO_FIRMWARE_ENTRY,$(1),3),$(call CIRRUS_AUDIO_FIRMWARE_ENTRY,$(1),4),$(CIRRUS_AUDIO_FIRMWARE_ZEDBSD_URL),$(CIRRUS_AUDIO_FIRMWARE_BASE_URL)/$(call CIRRUS_AUDIO_FIRMWARE_ENTRY,$(1),2)$(CIRRUS_AUDIO_FIRMWARE_URL_SUFFIX),$(CIRRUS_AUDIO_FIRMWARE_FETCH))
 override CIRRUS_AUDIO_FIRMWARE_LICENSE_COMMANDS = $(call CIRRUS_AUDIO_FIRMWARE_LICENSE_COMMAND,LICENSE.cirrus)
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,cirrus-audio-firmware,$(filter cirrus-audio-firmware,$(ZEDBSD_USER_PROGRAMS)),$(CIRRUS_AUDIO_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(CIRRUS_AUDIO_FIRMWARE_LICENSE_COMMANDS) && echo accepted),accepted)
-$(error cirrus-audio-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter cirrus-audio-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: cirrus-audio-firmware-license
-firmware-licenses-pending: cirrus-audio-firmware-license-pending
-endif
 .PHONY: cirrus-audio-firmware-license cirrus-audio-firmware-license-pending
 cirrus-audio-firmware-license:
 	@if test ! -d '$(CIRRUS_AUDIO_FIRMWARE_CACHE_DIR)'; then $(CIRRUS_AUDIO_FIRMWARE_LICENSE_COMMANDS); fi
