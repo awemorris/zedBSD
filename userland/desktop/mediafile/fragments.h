@@ -18,10 +18,10 @@
  *
  * It reports what the container says and nothing more: times are the
  * stream's own (the base media decode time and the durations, with the
- * composition offsets), with no edit list applied and no timestamp
- * offset; the rules of Media Source Extensions over the frames (the
- * timestamp offset, the append window, the splicing of overlapping
- * frames) are the caller's.
+ * composition offsets), with no edit list applied (each track's shift_us
+ * tells it) and no timestamp offset; the rules of Media Source Extensions
+ * over the frames (the timestamp offset, the append window, the splicing
+ * of overlapping frames) are the caller's.
  *
  * Its use: create, append (again and again), reset when the caller aborts
  * an append, destroy.  One parser serves one byte stream (one
@@ -62,6 +62,7 @@ struct media_fragments_track {
 	struct media_track info;
 	uint32_t id;
 	uint32_t timescale;
+	int64_t shift_us;	/* the edit list's shift (microseconds): the media time of its first edit that is not empty, less the empty edits before it; the caller subtracts it from the frames' times. 0 without an edit list */
 };
 
 /*

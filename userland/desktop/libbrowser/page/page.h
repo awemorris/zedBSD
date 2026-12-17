@@ -569,6 +569,11 @@ int page_media_status(const struct page *page, const struct dom_element *element
 void page_media_seek(struct page *page, const struct dom_element *element, double seconds);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
+/* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
+int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
+int page_media_text(void *context, struct dom_element *element, int which, struct wb_buffer *text);
+/* The MediaSource stores of the page's media elements (bind_host.mse; media-mse.c). */
+extern const struct bind_mse_calls page_mse_calls;
 /* The cookies of an http or https fetch go to and come from a jar (page_cookies; NULL for none). */
 int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */

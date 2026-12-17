@@ -33,7 +33,7 @@ PARTS = [
     "form-reflection", "probes", "lcp", "event-timing", "custom-elements", "events", "geometry-misc",
     "cssom", "focus", "iterables", "view-transitions", "import", "animation", "fonts", "range-rects",
     "caret", "html-unsafe", "iframe", "storage-access", "frames", "popover", "document-misc", "canvas",
-    "dialog", "streams", "tail",
+    "dialog", "streams", "media", "mse", "tail",
 ]
 
 LIBBROWSER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))

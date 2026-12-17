@@ -82,6 +82,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
+	$(LIBBROWSER_DIR)/base/media-type.c \
+	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/html/input.c \
 	$(LIBBROWSER_DIR)/html/entities-table.c \
 	$(LIBBROWSER_DIR)/html/tokenizer.c \
@@ -135,6 +137,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/markup.c \
 	$(LIBBROWSER_DIR)/bind/shadow.c \
 	$(LIBBROWSER_DIR)/bind/media.c \
+	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
 	$(LIBBROWSER_DIR)/bind/node.c \
@@ -188,6 +191,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/svg.c \
 	$(LIBBROWSER_DIR)/page/media.c \
 	$(LIBBROWSER_DIR)/page/media-range.c \
+	$(LIBBROWSER_DIR)/page/media-element.c \
+	$(LIBBROWSER_DIR)/page/mse.c \
+	$(LIBBROWSER_DIR)/page/media-mse.c \
 	$(LIBBROWSER_DIR)/page/sheets.c \
 	$(LIBBROWSER_DIR)/page/fonts.c \
 	$(LIBBROWSER_DIR)/page/network.c \

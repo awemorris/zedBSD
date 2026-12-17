@@ -96,6 +96,30 @@ const struct bind_interface bind_html_audio_element_interface = {
 	"HTMLAudioElement", BIND_HTML_MEDIA_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+/*
+ * Tells a media element's script side what the host saw.
+ *
+ * Not written yet: the script side is told nothing and answers 0.
+ */
+int
+bind_media_notify(
+	struct bind_window *window,
+	struct dom_element *element,
+	int what,
+	const char *text,
+	int *answer)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(element);
+	UNUSED_PARAMETER(what);
+	UNUSED_PARAMETER(text);
+
+	/* No script side yet: the answer is 0. */
+	if (answer != NULL)
+		*answer = 0;
+	return 0;
+}
+
 /* Finds the element of this (a TypeError for anything else). */
 static int
 media_this(
