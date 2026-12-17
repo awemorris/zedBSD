@@ -748,6 +748,7 @@ walk_expr(
 	walk_expr(walk, expr->third);
 	for (index = 0; index < expr->arg_count; index++)
 		walk_expr(walk, expr->args[index]);
+	walk_expr(walk, expr->typeof_operand);
 
 	/* A compound literal's values (sema replaces a generic selection by the arm it chose). */
 	if (expr->kind == FE_E_COMPOUND_LITERAL)

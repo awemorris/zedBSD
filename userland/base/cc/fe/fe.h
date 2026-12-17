@@ -1069,6 +1069,7 @@ struct fe_expr {
 	const struct fe_member *member;	/* after sema */
 	uint64_t member_offset;		/* after sema: total offset of member from the start of the record (through anonymous members) */
 	const struct fe_type *type_operand;	/* CAST, SIZEOF_TYPE, VA_ARG, OFFSETOF */
+	struct fe_expr *typeof_operand;	/* CAST, SIZEOF_TYPE: the operand of a typeof of a variably modified type in the type name's specifiers; evaluated before the type name's own sizes (C23 6.7.3.6); NULL when none */
 	uint64_t int_value;		/* INT (bits of the type) */
 	enum fe_int_const_type int_type;	/* INT from an integer constant: its type by the suffix rules */
 	unsigned int_bit_width;		/* INT of FE_ICT_BITINT or FE_ICT_UBITINT: the N of its _BitInt(N) type; 0 otherwise */
@@ -1402,9 +1403,11 @@ int fe_is_type_name_start(struct fe_ctx *ctx, unsigned distance);
 int fe_parse_block_declaration(struct fe_ctx *ctx, struct zc_vec *locals);
 
 /*
- * 6.5.5; returns int after an error.
+ * 6.5.5; returns int after an error.  *typeof_expr, when not NULL, receives
+ * the operand of a typeof of a variably modified type in the specifiers (or
+ * NULL); NULL means the place does not evaluate the type name.
  */
-const struct fe_type *fe_parse_type_name(struct fe_ctx *ctx);
+const struct fe_type *fe_parse_type_name(struct fe_ctx *ctx, struct fe_expr **typeof_expr);
 
 /*
  * 6.3.17 expression (comma).

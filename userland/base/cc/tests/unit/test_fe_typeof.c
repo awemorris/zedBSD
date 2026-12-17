@@ -35,6 +35,7 @@ static void test_typeof_not_evaluated(void);
 static void test_typeof_vla_size_kept(void);
 static void test_typeof_vla_borrowed_copies(void);
 static void test_typeof_parameter_operand(void);
+static void test_typeof_type_name_operand(void);
 static void test_typeof_errors(void);
 static void test_nullptr_basic(void);
 static void test_nullptr_errors(void);
@@ -778,6 +779,61 @@ test_typeof_parameter_operand(void)
 }
 
 /*
+ * Checks the operand of a typeof in a type name inside an expression.
+ *
+ * Procedure referenced: [C23] 6.7.3.6p4 (the operand is evaluated when its
+ * type is variably modified), 6.5.3.4p2 (a type name is evaluated by a
+ * sizeof of a variable length array and by a cast).  The operand comes
+ * before the sizes of the type name itself.
+ */
+static void
+test_typeof_type_name_operand(void)
+{
+	/* sizeof of a type name whose typeof operand has a side effect: g runs once, n++ once (1, 4, 3). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = (int)sizeof(typeof(*(g(), (int (*)[n++])0))) / 4; return c * 100 + n * 10 + s; }\n", 143);
+
+	/* A cast to the type of such an operand evaluates the operand (1, 4, pointer is null). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int (*q)[3] = (typeof((g(), (int (*)[n++])0)))0; return c * 100 + n * 10 + (q == 0); }\n", 141);
+
+	/* A typeof of a typeof passes the operand on, in sizeof and in a cast. */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = (int)sizeof(typeof(typeof(*(g(), (int (*)[n++])0)))) / 4; return c * 100 + n * 10 + s; }\n", 143);
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int (*q)[3] = (typeof(typeof((g(), (int (*)[n++])0))))0; return c * 100 + n * 10 + (q == 0); }\n", 141);
+
+	/* Each time the expression is reached the operand is evaluated again: n is 5, g ran twice, the sizes are 3 and 4. */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = 0; int i; for (i = 0; i < 2; i++) s += (int)sizeof(typeof(*(g(), (int (*)[n++])0))) / 4; return (n == 5) * 100 + c * 10 + s; }\n", 127);
+
+	/* The operand that does not make the size gives the size it had (n is changed after the pointer was made). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int (*p)[n] = 0; int s; n = 7; s = (int)sizeof(typeof(*(g(), p))) / 4; return c * 100 + n * 10 + s; }\n", 173);
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int a[3]; auto x = (int (*)[n++])a; int s; n = 7; s = (int)sizeof(typeof(*x)) / 4; return n * 10 + s; }\n", 73);
+
+	/* The operand comes before the operand of the cast: the cast's operand sees g's effect (10) and the pointer is null (100). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int k = 0; void *q = (typeof((g(), (int (*)[n++])0)))(k = c * 10, (void *)0); return k + (q == 0) * 100; }\n", 110);
+
+	/* The operand comes before the sizes of the type name itself, in a cast and in sizeof (1, 2 and 12, 9). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; void *q = (typeof((r(1), (int (*)[n])0)) (*)[r(2)])0; return lg + (q == 0) * 100; }\n", 112);
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = (int)sizeof(typeof(*(r(1), (int (*)[n])0)) [r(2)]) / 4; return lg * 10 + s; }\n", 129);
+
+	/* An element array that the operand made is read, not evaluated again: n++ once, in sizeof (1, 4, 9) and in a cast (1, 4, 2). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = (int)sizeof(typeof(*(g(), (int (*)[n++])0)) [r(2)]) / 4; return c * 100 + n * 10 + s; }\n", 149);
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; void *q = (typeof(*(g(), (int (*)[n++])0)) (*)[r(2)])0; return c * 100 + n * 10 + lg + (q != 0); }\n", 142);
+
+	/* Two dimensions and typeof_unqual: n++ and k++ once each (1, n 4 and k 3, 24 / 8). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int k = 2; int s = (int)sizeof(typeof_unqual(*(g(), (const int (*)[n++][k++])0))); return c * 100 + (n == 4 && k == 3) * 10 + s / 8; }\n", 113);
+
+	/* A typeof of a type name has its own size, evaluated once with the arrays outside it (2 and 3, n is 4). */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = (int)sizeof(typeof(int[n++]) [r(2)]) / 4; return lg * 10 + n + s; }\n", 33);
+
+	/* The guards: a sizeof whose type is not a variable length array, an _Alignof and an _Alignas do not evaluate the operand. */
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = sizeof(typeof((g(), (int (*)[n++])0))) == sizeof(void *); return c * 100 + n * 10 + s; }\n", 31);
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; int s = (int)_Alignof(typeof(*(g(), (int (*)[n++])0))); return c * 100 + n * 10 + s; }\n", 34);
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; _Alignas(typeof(*(g(), (int (*)[n++])0))) int x = 0; return c * 100 + n * 10 + x; }\n", 30);
+	check_run(PARAM_PRELUDE "int main(void) { int n = 3; void *q = (typeof(int[n++]) *)0; return n * 10 + (q == 0); }\n", 41);
+
+	/* A parameter with no name, a pointer to an array of the element the operand made, evaluates the operand once and reads the element (1, 4, 2). */
+	check_run(PARAM_PRELUDE "int f(int n, typeof(*(g(), (int (*)[n++])0)) (*)[r(2)]) { return c * 100 + n * 10 + lg; }\nint main(void) { return f(3, 0); }\n", 142);
+}
+
+/*
  * Checks the errors of typeof.
  *
  * Values referenced: [C23] 6.7.3.6p3 (the operand is not an expression that
@@ -1242,6 +1298,7 @@ main(void)
 	test_typeof_vla_size_kept();
 	test_typeof_vla_borrowed_copies();
 	test_typeof_parameter_operand();
+	test_typeof_type_name_operand();
 	test_typeof_errors();
 	test_nullptr_basic();
 	test_nullptr_errors();
