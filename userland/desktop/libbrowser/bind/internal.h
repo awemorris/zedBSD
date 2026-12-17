@@ -290,6 +290,8 @@ struct bind_window {
 	int top_navigation_replace;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
+	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
+	struct vm_cell *media_hook;
 	/* The prelude's function that gives a restricted view of another window (postMessage only), for an opaque origin (NULL until the prelude sets it). */
 	struct vm_cell *window_wrapper;
 	/* The prelude's function that gives the one window proxy an <iframe> element has (it follows the element's current document) (NULL until the prelude sets it). */
@@ -714,6 +716,8 @@ int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offs
 int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
+/* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
+int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);

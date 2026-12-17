@@ -565,8 +565,6 @@ const struct img_bitmap *page_media_bitmap(const struct page *page, const struct
 int page_media_timeout(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
-int page_media_status(const struct page *page, const struct dom_element *element, struct media_status *status);
-void page_media_seek(struct page *page, const struct dom_element *element, double seconds);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */

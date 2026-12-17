@@ -288,6 +288,9 @@ struct media_engine {
 	int inner_started;
 	int seek_wanted;
 	double seek_to;
+	uint64_t seek_asked;
+	uint64_t seek_done;
+	uint64_t seek_serial;
 	int quit;
 	uint64_t decoded;
 	uint64_t dropped;
@@ -622,6 +625,7 @@ media_engine_status(
 	status->waiting = engine->waiting;
 	status->decoded = engine->decoded;
 	status->dropped = engine->dropped;
+	status->seeked = engine->seek_done;
 
 	media_os_mutex_unlock(&engine->lock);
 }
@@ -707,8 +711,9 @@ media_engine_seek(
 	if (seconds < 0.0)
 		seconds = 0.0;
 
-	/* The request. */
+	/* The request, counted. */
 	media_os_mutex_lock(&engine->lock);
+	engine->seek_asked++;
 	engine_seek_ask(engine, seconds);
 	media_os_mutex_unlock(&engine->lock);
 }
@@ -2402,6 +2407,7 @@ engine_seek_ask(
 	/* The request; the clock stands at the time sought until the thread starts it again. */
 	engine->seek_wanted = 1;
 	engine->seek_to = seconds;
+	engine->seek_serial++;
 	engine->clock_time = seconds;
 	engine->waiting = 0;
 	engine->wait_reason = ENGINE_WAIT_NONE;
@@ -3218,16 +3224,20 @@ static int
 engine_seek(
 	struct media_engine *engine)
 {
+	uint64_t asked;
+	uint64_t serial;
 	double seconds;
 	double start;
 	int wanted;
 	int error;
 	int left;
 
-	/* A seek asked for. */
+	/* A seek asked for, and how many were asked by now (a request that comes meanwhile is not lost). */
 	media_os_mutex_lock(&engine->lock);
 	wanted = engine->seek_wanted;
 	seconds = engine->seek_to;
+	asked = engine->seek_asked;
+	serial = engine->seek_serial;
 	media_os_mutex_unlock(&engine->lock);
 	if (!wanted)
 		return 0;
@@ -3242,7 +3252,9 @@ engine_seek(
 	}
 	if (error != 0) {
 		media_os_mutex_lock(&engine->lock);
-		engine->seek_wanted = 0;
+		engine->seek_done = asked;
+		if (engine->seek_serial == serial)
+			engine->seek_wanted = 0;
 		media_os_mutex_unlock(&engine->lock);
 		engine_fail(engine, error);
 		return 1;
@@ -3305,7 +3317,9 @@ engine_seek(
 		engine->state = MEDIA_PAUSED;
 	if (engine->state == MEDIA_PLAYING)
 		engine_sink_start(engine);
-	engine->seek_wanted = 0;
+	engine->seek_done = asked;
+	if (engine->seek_serial == serial)
+		engine->seek_wanted = 0;
 	media_os_mutex_unlock(&engine->lock);
 	media_log("MEDIA seek to_ms=%lld", (long long)(seconds * 1000.0));
 	engine_wake(engine);
