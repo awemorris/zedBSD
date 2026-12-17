@@ -325,7 +325,8 @@ stored_member_size(
 
 	/* A name that does not fit the header is stored in front of the contents. */
 	if (name_length > 15U || spaced != NULL) {
-		if (stored > SIZE_MAX - name_length)
+		name_length = archive_stored_name_length(name_length);
+		if (name_length == SIZE_MAX || stored > SIZE_MAX - name_length)
 			return SIZE_MAX;
 
 		/* The name takes room in front of the contents. */

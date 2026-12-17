@@ -237,8 +237,8 @@ display_object(
 
 	/* Handles the elf symbols read condition. */
 	if (elf_symbols_read(data, size, options.dynamic, &table)) {
-		fprintf(stderr, "nm: %s%s%s: %s\n", file, member ? "(" : "",
-			member ? member : "",
+		fprintf(stderr, "nm: %s%s%s%s: %s\n", file, member ? "(" : "",
+			member ? member : "", member ? ")" : "",
 			errno == ENOENT ? "no symbols" : "invalid object");
 
 		/* Reports operation failure. */
