@@ -8,8 +8,8 @@
 /*
  * The functions of libkeiland that its Windows backend does not have yet:
  * a function returning int returns ENOTSUP, a pointer NULL, another value
- * 0, and a void function does nothing.  Generated from the headers by the
- * stubs' generator of the Windows build's tests; do not edit.
+ * 0, and a void function does nothing.  Generated from the headers by
+ * apps/libkeiland/tools/stubs.py; do not edit.
  */
 
 #ifndef KEILAND_WIN32_NO_VULKAN

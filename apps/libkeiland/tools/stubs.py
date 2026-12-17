@@ -20,8 +20,8 @@ present.c's Vulkan surface out); the browser's build defines nothing and compile
     python3 -I apps/libkeiland/tools/stubs.py --layer=win32 --check   # fails when it differs
     python3 -I apps/libkeiland/tools/stubs.py --layer=linux --check
 
-LLVM_MINGW=<root> chooses llvm-mingw for the win32 layer (default
-$HOME/opt/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64).  The objects are built under
+The win32 layer needs LLVM_MINGW=<root of llvm-mingw> in the environment; the linux layer
+does not read it.  The objects are built under
 build/tmp/<layer>-keiland-stubs.  Last line: keiland-stubs: PASS or FAIL.
 """
 
@@ -32,7 +32,6 @@ import subprocess
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-LLVM_MINGW = os.environ.get("LLVM_MINGW", os.path.expanduser("~/opt/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64"))
 
 
 def build_directory(layer):
@@ -46,14 +45,14 @@ def build_directory(layer):
 # "vulkan_guard" the macro that stands around what needs Vulkan's headers (None: no guard).
 LAYERS = {
     "win32": {
-        "make": ["-f", "apps/browser-win32/Makefile", "WIN32_ARCH=x86_64", "LLVM_MINGW=" + LLVM_MINGW,
+        "make": ["-f", "apps/browser-win32/Makefile", "WIN32_ARCH=x86_64",
                  "BROWSER_WIN32_SOURCES=build/tmp/browser-win32-sources"],
         "build_variable": "BROWSER_WIN32_BUILD",
         "objects": "LIBKEILAND_WIN32_OBJECTS",
-        "nm": os.path.join(LLVM_MINGW, "bin", "llvm-nm"),
+        "nm": None,
         "output": "apps/libkeiland/win32/unsupported.c",
         "system": "Windows",
-        "made_by": " the\n * stubs' generator of the Windows build's tests;",
+        "made_by": "\n * apps/libkeiland/tools/stubs.py;",
         "vulkan_guard": "KEILAND_WIN32_NO_VULKAN",
     },
     "linux": {
@@ -260,6 +259,20 @@ def stub(name, result, parameters, system):
     return "\n".join(lines) + "\n"
 
 
+def configure(layer):
+    """Adds what a layer needs from the environment to its table; False when it is not there."""
+    table = LAYERS[layer]
+    if layer != "win32":
+        return True
+    llvm_mingw = os.environ.get("LLVM_MINGW", "")
+    if not llvm_mingw:
+        print("keiland-stubs: LLVM_MINGW is not set: pass LLVM_MINGW=<the root of llvm-mingw>")
+        return False
+    table["make"] = table["make"] + ["LLVM_MINGW=" + llvm_mingw]
+    table["nm"] = os.path.join(llvm_mingw, "bin", "llvm-nm")
+    return True
+
+
 def usage():
     """Prints the command line's form and fails."""
     print("usage: stubs.py --layer=%s [--check]" % "|".join(sorted(LAYERS)))
@@ -279,6 +292,9 @@ def main():
             return usage()
     if layer not in LAYERS:
         return usage()
+    if not configure(layer):
+        print("keiland-stubs: FAIL")
+        return 1
     table = LAYERS[layer]
     output = os.path.join(ROOT, table["output"])
     guard = table["vulkan_guard"]
