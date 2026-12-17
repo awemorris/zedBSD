@@ -21,9 +21,10 @@
  * disassembler of the target and compare the listing with the one the
  * test's cases mean.  Without an option the target is Xe2 and the cases are
  * in emit_kernel(), in order.  With -gen125 the target is Gen12.5 and the
- * cases are in emit_alu_kernel(), in order: the arithmetic and control
- * instructions of the Xe2 kernel, without the messages, the syncs and the
- * math function.
+ * cases are in emit_alu_kernel() and then emit_message_kernel(), in order:
+ * the arithmetic and control instructions of the Xe2 kernel, and after them
+ * its math, message and sync cases in the same order, in the scoreboard
+ * forms of this target.
  */
 
 #include <stdint.h>
@@ -71,6 +72,7 @@ static unsigned failures;
 static void check(int condition, const char *what);
 static void emit_kernel(struct xe_eu_buf *buffer);
 static void emit_alu_kernel(struct xe_eu_buf *buffer);
+static void emit_message_kernel(struct xe_eu_buf *buffer);
 static void check_refusals(void);
 static int refused(int which);
 static void check_refusals_gen125(void);
@@ -107,6 +109,7 @@ main(
 	if (gen125 != 0) {
 		drv_xe_eu_init(&buffer, &xe_eu_target_gen125);
 		emit_alu_kernel(&buffer);
+		emit_message_kernel(&buffer);
 	} else {
 		drv_xe_eu_init(&buffer, &xe_eu_target_xe2);
 		emit_kernel(&buffer);
@@ -318,9 +321,8 @@ emit_kernel(
  * Encodes the cases of the Gen12.5 kernel, in the order the expected
  * listing has them: the arithmetic, comparison, flag, multiply-add and
  * branch cases of emit_kernel() with their subregisters within a 32-byte
- * register.  The messages and the syncs belong to the scoreboard forms of
- * the message path, and the math function is out of order on this target;
- * neither is encoded here.
+ * register.  The math, the messages and the syncs follow in
+ * emit_message_kernel().
  */
 static void
 emit_alu_kernel(
@@ -406,6 +408,98 @@ emit_alu_kernel(
 	while_position = drv_xe_eu_position(buffer);
 	drv_xe_eu_while(buffer, XE_EU_FLAG_F1_0, loop);
 	drv_xe_eu_patch_endif(buffer, endif_position, while_position);
+}
+
+/*
+ * Encodes the math, message and sync cases of emit_kernel() for Gen12.5, in
+ * the same order, after the arithmetic kernel: the integer division is not
+ * here (this target refuses it), the cache controls are Gen12.5's, and a
+ * short run at the end puts a write, a sync of all writes and a message
+ * that reads the written register in a row.
+ */
+static void
+emit_message_kernel(
+	struct xe_eu_buf *buffer)
+{
+	struct xe_eu_lsc lsc;
+	uint32_t descriptor;
+
+	/* Math, out of order on this target; the add after it reads a result and needs no wait of its own. */
+	drv_xe_eu_math(buffer, XE_EU_MATH_INV, drv_xe_eu_grf(30), drv_xe_eu_grf(2), drv_xe_eu_null());
+	drv_xe_eu_math(buffer, XE_EU_MATH_SQRT, drv_xe_eu_grf(30), drv_xe_eu_abs(drv_xe_eu_grf(2)), drv_xe_eu_null());
+	drv_xe_eu_alu2(buffer, XE_EU_ADD, drv_xe_eu_grf(32), drv_xe_eu_grf(30), drv_xe_eu_grf(2));
+
+	/* Messages: each form, and the token's wait after it. */
+	drv_xe_eu_send(buffer, drv_xe_eu_grf_ud(40), drv_xe_eu_grf_ud(50), drv_xe_eu_null(), TEST_SFID, TEST_DESC_ONE_ONE, 0U, 0, 0);
+	drv_xe_eu_send(buffer, drv_xe_eu_null(), drv_xe_eu_grf_ud(50), drv_xe_eu_grf_ud(52), TEST_SFID, TEST_DESC_TWO_NONE, TEST_EX_DESC_TWO, 0, 0);
+	drv_xe_eu_send_masked(buffer, XE_EU_FLAG_F0_1, drv_xe_eu_null(), drv_xe_eu_grf_ud(50), drv_xe_eu_null(), TEST_SFID, TEST_DESC_TWO_NONE, 0U, 1, 0);
+	drv_xe_eu_send_all(buffer, drv_xe_eu_grf_ud(41), drv_xe_eu_grf_ud(50), drv_xe_eu_null(), TEST_SFID, TEST_DESC_ONE_ONE, 0U);
+	drv_xe_eu_send_scalar(buffer, drv_xe_eu_grf_ud(42), drv_xe_eu_grf_ud(50), TEST_SFID, TEST_DESC_ONE_ONE);
+
+	/* LSC messages: an A64 gather, a vec4 store to a binding table entry, a shared-memory atomic, a block load and a fence. */
+	lsc.opcode = XE_EU_LSC_OP_LOAD;
+	lsc.addr_type = XE_EU_LSC_ADDR_FLAT;
+	lsc.addr_size = XE_EU_LSC_ADDR_A64;
+	lsc.data_size = XE_EU_LSC_DATA_D32;
+	lsc.vector = 1U;
+	lsc.transpose = 0U;
+	lsc.cache = GEN125_EU_LSC_CACHE_DEFAULT;
+	lsc.payload = 2U;
+	lsc.reply = 1U;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send(buffer, drv_xe_eu_grf_ud(43), drv_xe_eu_grf_ud(50), drv_xe_eu_null(), XE_EU_SFID_UGM, descriptor, 0U, 0, 0);
+	lsc.opcode = XE_EU_LSC_OP_STORE;
+	lsc.addr_type = XE_EU_LSC_ADDR_BTI;
+	lsc.addr_size = XE_EU_LSC_ADDR_A32;
+	lsc.vector = 4U;
+	lsc.cache = GEN125_EU_LSC_STORE_L1UC_L3WB;
+	lsc.payload = 1U;
+	lsc.reply = 0U;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send(buffer,
+		       drv_xe_eu_null(),
+		       drv_xe_eu_grf_ud(50),
+		       drv_xe_eu_grf_ud(52),
+		       XE_EU_SFID_UGM,
+		       descriptor,
+		       (5U << XE_EU_LSC_EX_DESC_BTI_SHIFT) | (4U << XE_EU_EX_DESC_SRC1_LEN_SHIFT),
+		       0,
+		       0);
+	lsc.opcode = XE_EU_LSC_OP_ATOMIC_ADD;
+	lsc.addr_type = XE_EU_LSC_ADDR_FLAT;
+	lsc.vector = 1U;
+	lsc.cache = GEN125_EU_LSC_CACHE_DEFAULT;
+	lsc.reply = 1U;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send(buffer,
+		       drv_xe_eu_grf_ud(44),
+		       drv_xe_eu_grf_ud(50),
+		       drv_xe_eu_grf_ud(52),
+		       XE_EU_SFID_SLM,
+		       descriptor,
+		       1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+		       0,
+		       0);
+	lsc.opcode = XE_EU_LSC_OP_LOAD;
+	lsc.vector = 8U;
+	lsc.transpose = 1U;
+	lsc.cache = GEN125_EU_LSC_LOAD_L1C_L3C;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send_scalar(buffer, drv_xe_eu_grf_ud(45), drv_xe_eu_grf_ud(50), XE_EU_SFID_UGM, descriptor);
+	descriptor = drv_xe_eu_lsc_fence_desc(buffer, XE_EU_LSC_FENCE_GPU, XE_EU_LSC_FLUSH_NONE, 1U, 1U);
+	drv_xe_eu_send_scalar(buffer, drv_xe_eu_grf_ud(46), drv_xe_eu_grf_ud(0), XE_EU_SFID_UGM, descriptor);
+
+	/* Syncs. */
+	drv_xe_eu_sync_function(buffer, XE_EU_SYNC_BAR);
+	drv_xe_eu_sync_function(buffer, XE_EU_SYNC_ALLWR);
+
+	/* A write, the wait for all writes, then a message that reads the written register: the message still waits for the write. */
+	drv_xe_eu_alu2(buffer, XE_EU_ADD, drv_xe_eu_grf_ud(60), drv_xe_eu_grf_ud(5), drv_xe_eu_grf_ud(6));
+	drv_xe_eu_sync_function(buffer, XE_EU_SYNC_ALLWR);
+	drv_xe_eu_send(buffer, drv_xe_eu_grf_ud(61), drv_xe_eu_grf_ud(60), drv_xe_eu_null(), TEST_SFID, TEST_DESC_ONE_ONE, 0U, 0, 0);
+
+	/* The thread's end. */
+	drv_xe_eu_send_all_end(buffer, drv_xe_eu_grf_ud(127), TEST_SFID, 1U << XE_EU_DESC_MLEN_SHIFT);
 }
 
 /* Checks that every operand the layout cannot say poisons its buffer. */
@@ -545,7 +639,7 @@ check_refusals_gen125(
 	}
 
 	/* Every case ran. */
-	check(which == 22, "all twenty-two Gen12.5 edge cases ran");
+	check(which == 26, "all twenty-six Gen12.5 edge cases ran");
 }
 
 /*
@@ -560,10 +654,22 @@ gen125_case(
 	int *expected)
 {
 	struct xe_eu_buf buffer;
+	struct xe_eu_lsc lsc;
 	int poisoned;
 
 	/* Every case but the refused ones is taken. */
 	*expected = 0;
+
+	/* A valid LSC load, which each LSC case spoils in one field. */
+	lsc.opcode = XE_EU_LSC_OP_LOAD;
+	lsc.addr_type = XE_EU_LSC_ADDR_FLAT;
+	lsc.addr_size = XE_EU_LSC_ADDR_A64;
+	lsc.data_size = XE_EU_LSC_DATA_D32;
+	lsc.vector = 1U;
+	lsc.transpose = 0U;
+	lsc.cache = GEN125_EU_LSC_CACHE_DEFAULT;
+	lsc.payload = 2U;
+	lsc.reply = 1U;
 
 	/* Encodes the case into a fresh buffer. */
 	drv_xe_eu_init(&buffer, &xe_eu_target_gen125);
@@ -668,6 +774,27 @@ gen125_case(
 		/* A multiply-add whose destination is not a whole register. */
 		*expected = 1;
 		drv_xe_eu_mad(&buffer, drv_xe_eu_grf_scalar(2, 4), drv_xe_eu_grf(3), drv_xe_eu_grf(4), drv_xe_eu_grf(5));
+		break;
+	case 22:
+		/* A cache control of the last of the three bits: no refusal. */
+		lsc.cache = xe_eu_target_gen125.lsc_cache_max;
+		drv_xe_eu_lsc_desc(&buffer, &lsc);
+		break;
+	case 23:
+		/* A cache control that needs a fourth bit, which only Xe2 has. */
+		*expected = 1;
+		lsc.cache = xe_eu_target_gen125.lsc_cache_max + 1U;
+		drv_xe_eu_lsc_desc(&buffer, &lsc);
+		break;
+	case 24:
+		/* An integer quotient, which this target has no hardware instruction for. */
+		*expected = 1;
+		drv_xe_eu_math(&buffer, XE_EU_MATH_INT_QUOTIENT, drv_xe_eu_grf_d(2), drv_xe_eu_grf_d(3), drv_xe_eu_grf_d(4));
+		break;
+	case 25:
+		/* An integer remainder, likewise. */
+		*expected = 1;
+		drv_xe_eu_math(&buffer, XE_EU_MATH_INT_REMAINDER, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_ud(3), drv_xe_eu_grf_ud(4));
 		break;
 	default:
 		drv_xe_eu_free(&buffer);
