@@ -315,6 +315,10 @@ void
 signal_discard_process(struct process *process, sigset_t set)
 { (void)process; (void)set; }
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
+int signal_cred_may_send(const struct ucred *sender_cred,
+    struct process *target)
+{ (void)sender_cred; (void)target; return 1; }
+void sched_wait_task(void) { CHECK(0); }
 void thread_ref(struct thread *thread) { (void)thread; }
 void thread_release(struct thread *thread) { (void)thread; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
