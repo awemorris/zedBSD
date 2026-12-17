@@ -106,6 +106,7 @@ kern_free(
 #define TEST_OP_AND		101U
 #define TEST_OP_CMP		112U
 #define TEST_HANDLE_MASK	0xFFFFFFU
+#define TEST_HANDLE_MASK_GEN125	0xFFFFU
 #define TEST_VERTEX_COUNT_BYTES	0x20U
 #define TEST_ADDRESS_BYTES	16U
 #define TEST_LSC_OP_STORE	4U
@@ -113,6 +114,7 @@ kern_free(
 
 /* The URB's SIMD8 write message: its type in the descriptor's low four bits, and the first register an end of the thread may send from. */
 #define TEST_URB_SIMD8_WRITE	7U
+#define TEST_URB_SIMD8_READ	8U
 #define TEST_URB_TYPE_MASK	0xFU
 #define TEST_EOT_GRF		112U
 #define TEST_VERTEX_PUSH_GRF	2U
@@ -151,8 +153,9 @@ static int test_check_fragment(const char *path, const struct drv_gpu_shader_ir 
 static uint32_t test_send_descriptor(const uint32_t *inst);
 static uint32_t test_send_extended(const uint32_t *inst);
 static int test_render_write(const uint32_t *inst);
-static int test_check_messages(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
-static int test_check_control(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
+static int test_check_messages(const struct xe_eu_target *target, const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
+static int test_check_messages_simd8(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
+static int test_check_control(const struct xe_eu_target *target, const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
 static int test_check_geometry(const struct xe_eu_target *target, const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *vs, int argc, char **argv);
 static int test_divide(void);
 static uint32_t test_divide_one(uint32_t dividend, uint32_t divisor, int remainder);
@@ -995,6 +998,21 @@ test_chain(
 			printf("%s: FAIL a producer of %u varyings gave %d\n", argv[4], hostile.varying_count, error);
 			return 1;
 		}
+
+		/* A producer made for another target has registers of another size: a Gen12.5 geometry shader against an Xe2 vertex binary is inconsistent. */
+		if (target == &xe_eu_target_gen125) {
+			error = drv_xe_shader_compile_for(&xe_eu_target_xe2, ir[0], NULL, &older);
+			if (error != 0) {
+				printf("%s: FAIL the vertex shader is refused for Xe2: %d\n", argv[3], error);
+				return 1;
+			}
+			error = drv_xe_shader_compile_for(target, ir[1], older, &hostile_out);
+			if (error != EINVAL || hostile_out != NULL) {
+				printf("%s: FAIL a Gen12.5 geometry shader against an Xe2 vertex binary gave %d\n", argv[4], error);
+				return 1;
+			}
+			drv_xe_shader_binary_free(older);
+		}
 	}
 
 	/* The fragment shader against the last of them; the same kernel as one compiled alone. */
@@ -1105,7 +1123,7 @@ test_check_geometry(
 	}
 
 	/* The URB messages: the stores the vertices and the count take, the dwords of the input VUE read, the places the stores go to. */
-	if (test_check_messages(gs, ir, argv[4], want) != 0)
+	if (test_check_messages(target, gs, ir, argv[4], want) != 0)
 		return 1;
 
 	/* A vertex shader has none of the geometry fields. */
@@ -1138,6 +1156,7 @@ test_check_geometry(
  */
 static int
 test_check_messages(
+	const struct xe_eu_target *target,
 	const struct xe_shader_binary *gs,
 	const struct drv_gpu_shader_ir *ir,
 	const char *path,
@@ -1164,6 +1183,10 @@ test_check_messages(
 	uint32_t elements;
 	uint32_t data;
 	uint32_t opcode;
+
+	/* A target that reaches the URB with its own messages is read message by message. */
+	if (target->urb_through_lsc == 0U)
+		return test_check_messages_simd8(gs, ir, path, want);
 
 	/* The handle's mask and the guard of an emit: the immediates of the ANDs and of the less-than comparisons. */
 	masks = 0U;
@@ -1284,7 +1307,208 @@ test_check_messages(
 		       path, found, control, (unsigned long long)load_mask, (unsigned long long)store_mask, want[7], want[10], want[8]);
 		return 1;
 	}
-	return test_check_control(gs, ir, path, want);
+	return test_check_control(target, gs, ir, path, want);
+}
+
+/*
+ * Reads a Gen12.5 geometry kernel's URB messages, the URB's own SIMD8 ones.  A
+ * read is opcode 8 of the descriptor's low four bits: the slot is its global
+ * offset (16-byte units), the reply is a register to each component up to the
+ * one read (so it loads the dwords from the slot's first to that component),
+ * and its header is one register, the vertex's handle.  A write is opcode 7:
+ *   - an emit's write has per-slot offsets and no channel mask, a header of
+ *     two registers that are the output handle and the vertex's place (the
+ *     registers the layout puts after the vertex count's), data of four
+ *     registers to a slot, and a global offset after the vertex count and
+ *     the control data (2 + 2 * control hwords, then 2 more for the second
+ *     pair of slots);
+ *   - a write of cut bits has global offset 2, a header of the handle alone
+ *     (32 bits or fewer), or the handle and a channel mask (past 32) and, past
+ *     128 bits, the per-slot offsets between them; its data is one register,
+ *     or four under a mask; it is predicated exactly past 32 bits;
+ *   - the thread's own write of the vertex count ends the thread, at global
+ *     offset 0, a header of the handle, one register of data, no mask.
+ * It also checks that the output handle is made by an AND with its low 16
+ * bits, that an emit tests the count against OutputVertices with a less-than,
+ * counts the vertex (an ADD of 1) and moves the place on by the vertex's size
+ * in 16-byte units (an ADD of 2 * hwords), and that the loaded dwords, the
+ * handle registers read, the number of writes and of cut-bit writes are the
+ * hand-worked numbers.  Returns 0, or 1 after printing the difference.
+ */
+static int
+test_check_messages_simd8(
+	const struct xe_shader_binary *gs,
+	const struct drv_gpu_shader_ir *ir,
+	const char *path,
+	const uint32_t *want)
+{
+	const uint32_t *inst;
+	uint64_t load_mask;
+	uint32_t store_mask;
+	uint32_t handle_mask;
+	uint32_t scalar_mask;
+	uint32_t base;
+	uint32_t out_grf;
+	uint32_t entry_base;
+	uint32_t count;
+	uint32_t index;
+	uint32_t found;
+	uint32_t control;
+	uint32_t masks;
+	uint32_t guards;
+	uint32_t counted;
+	uint32_t moved;
+	uint32_t descriptor;
+	uint32_t extended;
+	uint32_t type;
+	uint32_t global;
+	uint32_t per_slot;
+	uint32_t channel_mask;
+	uint32_t mlen;
+	uint32_t rlen;
+	uint32_t data;
+	uint32_t source;
+	uint32_t opcode;
+	uint32_t elements;
+	uint32_t want_mask;
+	uint32_t want_per_slot;
+
+	/* The handle's mask, the guard of an emit, and what an emit does after its writes. */
+	masks = 0U;
+	guards = 0U;
+	counted = 0U;
+	moved = 0U;
+	for (index = 0U; index < gs->code_bytes / 16U; index++) {
+		inst = gs->code + 4U * index;
+		if ((inst[0] & 0x7fU) == TEST_OP_AND && inst[3] == TEST_HANDLE_MASK_GEN125)
+			masks++;
+		if ((inst[0] & 0x7fU) == TEST_OP_ADD && inst[3] == 1U)
+			counted++;
+		if ((inst[0] & 0x7fU) == TEST_OP_ADD && inst[3] == 2U * gs->output_vertex_hwords)
+			moved++;
+		if ((inst[0] & 0x7fU) == TEST_OP_CMP && test_field(inst, XE2_EU_COND_MODIFIER_HI, XE2_EU_COND_MODIFIER_LO) == XE_EU_CMOD_L &&
+		    inst[3] == ir->max_vertices)
+			guards++;
+	}
+	if (masks == 0U || guards == 0U || counted == 0U || moved == 0U) {
+		printf("%s: FAIL the handle is not masked to 16 bits (%u), an emit is not guarded by OutputVertices (%u), or an emit does not count (%u) or move on (%u)\n",
+		       path, masks, guards, counted, moved);
+		return 1;
+	}
+
+	/* The registers: the input vertices' handles after r1 and the primitive's number, the output handle after the push data and the count. */
+	base = 2U + want[12];
+	out_grf = gs->dispatch_grf_start + gs->push_regs + 1U;
+	entry_base = 2U + 2U * gs->control_data_hwords;
+
+	/* What the cut bits are written with, from the shader's size: a mask past 32, per-slot offsets past 128. */
+	want_mask = ir->max_vertices > 32U ? 1U : 0U;
+	want_per_slot = ir->max_vertices > 128U ? 1U : 0U;
+
+	/* Walks every message to the URB, and every scalar read of the handles' first payload register. */
+	count = gs->code_bytes / 16U;
+	load_mask = 0U;
+	store_mask = 0U;
+	handle_mask = 0U;
+	scalar_mask = 0U;
+	found = 0U;
+	control = 0U;
+	for (index = 0U; index < count; index++) {
+		inst = gs->code + 4U * index;
+		opcode = inst[0] & 0x7fU;
+
+		/* A scalar read of a dword of the first handle register: the handle of the vertex of that dword. */
+		if ((opcode == XE_EU_OP_MOV || opcode == XE_EU_OP_SEL) && test_bit(inst, XE2_EU_SRC0_IS_IMM_BIT) == 0U &&
+		    test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) == base &&
+		    test_field(inst, GEN125_EU_SRC0_VSTRIDE_HI, GEN125_EU_SRC0_VSTRIDE_LO) == XE_EU_VSTRIDE_0) {
+			elements = test_field(inst, GEN125_EU_SRC0_SUBREG_HI, GEN125_EU_SRC0_SUBREG_LO);
+			scalar_mask |= 1U << (elements / 4U);
+		}
+		if (opcode != TEST_OP_SEND || ((inst[2] >> 28) & 0xfU) != TEST_SFID_URB)
+			continue;
+		descriptor = test_send_descriptor(inst);
+		extended = test_send_extended(inst);
+		type = descriptor & TEST_URB_TYPE_MASK;
+		global = (descriptor >> 4) & 0x7ffU;
+		channel_mask = (descriptor >> 15) & 1U;
+		per_slot = (descriptor >> 17) & 1U;
+		mlen = (descriptor >> TEST_DESC_MLEN_SHIFT) & TEST_DESC_MLEN_MASK;
+		rlen = (descriptor >> 20) & 0x1fU;
+		data = (extended >> 6) & 0x1fU;
+		source = test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO);
+		if ((descriptor & TEST_DESC_HEADER) == 0U) {
+			printf("%s: FAIL a URB message without its header\n", path);
+			return 1;
+		}
+
+		/* A read: the slot's components up to the one read, from the handle of a vertex. */
+		if (type == TEST_URB_SIMD8_READ) {
+			if (mlen != 1U || data != 0U || per_slot != 0U || channel_mask != 0U || rlen < 1U || rlen > 4U) {
+				printf("%s: FAIL a URB read of %u header registers, %u of data, per-slot %u, mask %u, reply %u\n", path, mlen, data, per_slot,
+				       channel_mask, rlen);
+				return 1;
+			}
+			load_mask |= (uint64_t)((1U << rlen) - 1U) << (4U * global);
+			if (source >= base && source < base + ir->vertices_in)
+				handle_mask |= 1U << source;
+			continue;
+		}
+		if (type != TEST_URB_SIMD8_WRITE) {
+			printf("%s: FAIL a URB message of type %u is neither a SIMD8 read nor a write\n", path, type);
+			return 1;
+		}
+		found++;
+
+		/* The thread's own write: the vertex count at the entry's start. */
+		if (test_bit(inst, TEST_EOT_BIT) != 0U) {
+			if (global != 0U || mlen != 1U || data != 1U || per_slot != 0U || channel_mask != 0U) {
+				printf("%s: FAIL the write that ends the thread: offset %u, %u header registers, %u of data, per-slot %u, mask %u\n", path, global,
+				       mlen, data, per_slot, channel_mask);
+				return 1;
+			}
+			continue;
+		}
+
+		/* An emit's write: per-slot offsets and no mask, the output handle and the place as the header, two slots at most. */
+		if (per_slot != 0U && channel_mask == 0U) {
+			if (mlen != 2U || source != out_grf || (data != 4U && data != 8U) || global < entry_base || global - entry_base > 2U) {
+				printf("%s: FAIL an emit's write: offset %u (the vertices start at %u), %u header registers from r%u (the handle is r%u), %u of data\n",
+				       path, global, entry_base, mlen, source, out_grf, data);
+				return 1;
+			}
+			store_mask |= 1U << (global - entry_base);
+			continue;
+		}
+
+		/* A write of cut bits: after the vertex count, as the shader's size says, predicated past 32 bits. */
+		control++;
+		if (global != 2U || channel_mask != want_mask || per_slot != want_per_slot || mlen != 1U + per_slot + channel_mask ||
+		    data != (channel_mask != 0U ? 4U : 1U) ||
+		    (test_field(inst, GEN125_EU_PRED_CONTROL_HI, GEN125_EU_PRED_CONTROL_LO) != 0U) != (want_mask != 0U)) {
+			printf("%s: FAIL a write of cut bits for %u vertices: offset %u, mask %u, per-slot %u, %u header registers, %u of data\n", path,
+			       ir->max_vertices, global, channel_mask, per_slot, mlen, data);
+			return 1;
+		}
+	}
+
+	/* The handles read: the registers they are in, or, for a shader that runs several times, the dwords of the one register. */
+	if (ir->invocations > 1U) {
+		if (handle_mask != 0U || scalar_mask != want[9]) {
+			printf("%s: FAIL the handle dwords read 0x%x (registers 0x%x); wanted 0x%x and no register\n", path, scalar_mask, handle_mask, want[9]);
+			return 1;
+		}
+	} else if (handle_mask != want[9]) {
+		printf("%s: FAIL the reads use the handle registers 0x%x; wanted 0x%x\n", path, handle_mask, want[9]);
+		return 1;
+	}
+
+	/* A vertex's slots go out two at a time, from the vertices' start and two 16-byte units on. */
+	if (found != want[7] || load_mask != want[8] || (store_mask != 0x1U && store_mask != 0x5U) || control != want[10]) {
+		printf("%s: FAIL URB messages: %u writes (%u of cut bits), loaded dwords 0x%llx, write offsets 0x%x; wanted %u (%u), 0x%x\n",
+		       path, found, control, (unsigned long long)load_mask, store_mask, want[7], want[10], want[8]);
+		return 1;
+	}
+	return test_check_control(&xe_eu_target_gen125, gs, ir, path, want);
 }
 
 /*
@@ -1300,6 +1524,7 @@ test_check_messages(
  */
 static int
 test_check_control(
+	const struct xe_eu_target *target,
 	const struct xe_shader_binary *gs,
 	const struct drv_gpu_shader_ir *ir,
 	const char *path,
@@ -1324,6 +1549,15 @@ test_check_control(
 	uint32_t layer_grf;
 	uint32_t opcode;
 	uint32_t long_header;
+	uint32_t units;
+	uint32_t mask_ands;
+	uint32_t mask_shifts;
+	uint32_t vstride;
+	uint32_t very_long;
+	int simd8;
+
+	/* A target with the URB's own messages finds the dword of a long header by a channel mask and per-slot offsets, not a byte offset. */
+	simd8 = target->urb_through_lsc == 0U;
 
 	/* What the IR asks for. */
 	ends = 0U;
@@ -1353,6 +1587,10 @@ test_check_control(
 		return 1;
 	}
 
+	very_long = 0U;
+	if (long_header != 0U && ir->max_vertices > 128U)
+		very_long = 1U;
+
 	/* An ADD of -1 to the count makes each end's bit; a long header's dword writes (one at each 32nd vertex and one at the end) make theirs. */
 	want_adds = 0U;
 	if (gs->control_data_hwords != 0U)
@@ -1362,6 +1600,9 @@ test_check_control(
 	ors = 0U;
 	dwords = 0U;
 	bytes = 0U;
+	units = 0U;
+	mask_ands = 0U;
+	mask_shifts = 0U;
 	moves = 0U;
 	numbers_seen = 0U;
 	ids_seen = 0U;
@@ -1384,13 +1625,28 @@ test_check_control(
 		if (opcode == XE_EU_OP_SHL && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 2U)
 			bytes++;
 
+		/* A 16-byte unit's number (the dword's / 4), the dword's place in it (& 3), and the mask's place in the mask register's bits 23:16. */
+		if (opcode == XE_EU_OP_SHR && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 2U)
+			units++;
+		if (opcode == TEST_OP_AND && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 3U &&
+		    test_field(inst, XE2_EU_DST_REG_NR_HI, XE2_EU_DST_REG_NR_LO) == test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO))
+			mask_ands++;
+
+		/* The shift by 16 of the register the shift by the dword's place has just made (a shift of 1 by a register). */
+		if (index != 0U && opcode == XE_EU_OP_SHL && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 16U &&
+		    (gs->code[4U * (index - 1U)] & 0x7fU) == XE_EU_OP_SHL && test_bit(gs->code + 4U * (index - 1U), XE2_EU_SRC1_IS_IMM_BIT) == 0U &&
+		    test_field(inst, XE2_EU_DST_REG_NR_HI, XE2_EU_DST_REG_NR_LO) ==
+		    test_field(gs->code + 4U * (index - 1U), XE2_EU_DST_REG_NR_HI, XE2_EU_DST_REG_NR_LO))
+			mask_shifts++;
+
 		/* The invocation's number: r1 shifted right by 27; the primitive's number: r2 moved. */
 		if (opcode == XE_EU_OP_SHR && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 27U &&
 		    test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) == 1U)
 			numbers_seen++;
+		vstride = simd8 ? test_field(inst, GEN125_EU_SRC0_VSTRIDE_HI, GEN125_EU_SRC0_VSTRIDE_LO) :
+				  test_field(inst, XE2_EU_SRC0_VSTRIDE_HI, XE2_EU_SRC0_VSTRIDE_LO);
 		if (want[12] != 0U && opcode == XE_EU_OP_MOV && test_bit(inst, XE2_EU_SRC0_IS_IMM_BIT) == 0U &&
-		    test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) == 2U &&
-		    test_field(inst, XE2_EU_SRC0_VSTRIDE_HI, XE2_EU_SRC0_VSTRIDE_LO) != XE_EU_VSTRIDE_0)
+		    test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) == 2U && vstride != XE_EU_VSTRIDE_0)
 			ids_seen++;
 
 		/* A move of a value into the layer's dword of the VUE header (the prologue's zero is an immediate). */
@@ -1403,12 +1659,27 @@ test_check_control(
 		       path, adds, want[11], want_adds);
 		return 1;
 	}
-	if (shifts != (gs->control_data_hwords != 0U ? ends : 0U) || ors != shifts) {
+	if (!simd8 && (shifts != (gs->control_data_hwords != 0U ? ends : 0U) || ors != shifts)) {
 		printf("%s: FAIL %u shifts and %u ORs set the cut bits of %u ends\n", path, shifts, ors, ends);
 		return 1;
 	}
-	if (dwords != 2U * long_header || bytes != 2U * long_header) {
+	if (!simd8 && (dwords != 2U * long_header || bytes != 2U * long_header)) {
 		printf("%s: FAIL a long header's dword is found by %u shifts by 5 and %u by 2; wanted %u\n", path, dwords, bytes, 2U * long_header);
+		return 1;
+	}
+
+	/*
+	 * On Gen12.5 each write of a long header's dword shifts the count by 5 (the dword), and makes the channel mask
+	 * (an AND with 3, a shift of 1 by it and a shift of the result by 16) and, past 128 bits, the 16-byte unit (a shift
+	 * right by 2); the shifts by a register are those of the ends' bits and of the masks.
+	 */
+	if (simd8 && (shifts != (gs->control_data_hwords != 0U ? ends : 0U) + 2U * long_header || ors != (gs->control_data_hwords != 0U ? ends : 0U))) {
+		printf("%s: FAIL %u shifts and %u ORs set the cut bits of %u ends and make the channel masks of %u writes\n", path, shifts, ors, ends, 2U * long_header);
+		return 1;
+	}
+	if (simd8 && (dwords != 2U * long_header || units != 2U * very_long || mask_ands != 2U * long_header || mask_shifts != 2U * long_header || bytes != 0U)) {
+		printf("%s: FAIL a long header's dword is found by %u shifts by 5, %u units, %u ANDs with 3, %u mask shifts and %u byte shifts; wanted %u, %u, %u, %u and 0\n",
+		       path, dwords, units, mask_ands, mask_shifts, bytes, 2U * long_header, 2U * very_long, 2U * long_header, 2U * long_header);
 		return 1;
 	}
 	if ((point_sizes != 0U) != (gs->writes_point_size != 0U)) {
