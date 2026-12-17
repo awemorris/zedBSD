@@ -678,7 +678,7 @@ media_start(
 
 	/* A local file by its path. */
 	if (bytes == NULL) {
-		error = media_engine_open(media->location, NULL, flags, &media_threads, media_waker(media), media, &media->engine);
+		error = media_engine_open(media->location, NULL, NULL, flags, &media_threads, media_waker(media), media, &media->engine);
 		if (error != 0)
 			media->failed = 1;
 		return;
@@ -703,7 +703,7 @@ media_start(
 	source.read_at = media_read_at;
 	source.size = length;
 	source.context = media;
-	error = media_engine_open(NULL, &source, flags, &media_threads, media_waker(media), media, &media->engine);
+	error = media_engine_open(NULL, &source, NULL, flags, &media_threads, media_waker(media), media, &media->engine);
 	if (error != 0)
 		media->failed = 1;
 }

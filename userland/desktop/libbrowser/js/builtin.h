@@ -43,6 +43,14 @@ int js_builtin_install_symbol(struct vm_realm *realm);
 int js_builtin_install_bigint(struct vm_realm *realm);
 int js_builtin_install_typed(struct vm_realm *realm);
 int js_typed_bytes(vm_value value, unsigned char **bytes, size_t *length);
+/*
+ * Makes a new ArrayBuffer of the realm holding a copy of length bytes
+ * (bytes may be NULL only when length is 0), for the host's natives that
+ * hand bytes to scripts (a response's body).  Returns 0 with *result, a
+ * thrown RangeError (VM_THROWN) when length is above what an ArrayBuffer
+ * may hold, or ENOMEM.
+ */
+int js_typed_buffer_from(struct vm_realm *realm, const unsigned char *bytes, size_t length, vm_value *result);
 int js_typed_random_fill(vm_value value);
 void js_typed_detach(vm_value value);
 int js_typed_detached(vm_value value);

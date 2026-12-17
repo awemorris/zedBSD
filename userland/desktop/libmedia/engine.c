@@ -171,6 +171,7 @@ int
 media_engine_open(
 	const char *path,
 	const struct media_source *source,
+	const struct media_sound *sound,
 	unsigned flags,
 	const struct media_threads *threads,
 	media_wake_function wake,
@@ -179,6 +180,9 @@ media_engine_open(
 {
 	struct media_engine *made;
 	int error;
+
+	/* The sink is not used yet: the engine plays silent by the monotonic clock. */
+	(void)sound;
 
 	/* The engine, nothing open yet. */
 	*engine = NULL;
@@ -224,6 +228,77 @@ media_engine_open(
 	made->thread_started = 1;
 	*engine = made;
 	return 0;
+}
+
+/*
+ * Opens an engine that plays the frames a feed hands over (media.h).
+ *
+ * Not built yet: returns ENOSYS.
+ */
+int
+media_engine_open_feed(
+	const struct media_feed *feed,
+	const struct media_sound *sound,
+	unsigned flags,
+	const struct media_threads *threads,
+	media_wake_function wake,
+	void *wake_context,
+	struct media_engine **engine)
+{
+	/* Nothing is made. */
+	(void)feed;
+	(void)sound;
+	(void)flags;
+	(void)threads;
+	(void)wake;
+	(void)wake_context;
+	*engine = NULL;
+
+	/* Not built yet. */
+	return ENOSYS;
+}
+
+/*
+ * Tells an engine that frames were appended or the end was told (media.h).
+ *
+ * Not built yet: does nothing.
+ */
+void
+media_engine_kick(
+	struct media_engine *engine)
+{
+	/* Nothing to wake yet. */
+	(void)engine;
+}
+
+/*
+ * Reports the time played, from any thread (media.h).
+ *
+ * Not built yet: reports 0.
+ */
+double
+media_engine_clock(
+	struct media_engine *engine)
+{
+	/* No clock yet. */
+	(void)engine;
+	return 0.0;
+}
+
+/*
+ * Sets the rate of playing (media.h).
+ *
+ * Not built yet: returns ENOSYS.
+ */
+int
+media_engine_set_rate(
+	struct media_engine *engine,
+	double rate)
+{
+	/* Nothing changes yet. */
+	(void)engine;
+	(void)rate;
+	return ENOSYS;
 }
 
 /*

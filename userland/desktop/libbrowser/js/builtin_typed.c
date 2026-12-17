@@ -398,6 +398,26 @@ js_typed_detached(
 	return buffer != NULL && buffer->detached;
 }
 
+/*
+ * Makes an ArrayBuffer holding a copy of some bytes (for the host's own users).
+ *
+ * Not built yet: returns ENOSYS.
+ */
+int
+js_typed_buffer_from(
+	struct vm_realm *realm,
+	const unsigned char *bytes,
+	size_t length,
+	vm_value *result)
+{
+	/* Nothing is made yet. */
+	(void)realm;
+	(void)bytes;
+	(void)length;
+	(void)result;
+	return ENOSYS;
+}
+
 /* Reports the bytes of an ArrayBuffer, a typed array or a DataView (for the host's own users). */
 int
 js_typed_bytes(
