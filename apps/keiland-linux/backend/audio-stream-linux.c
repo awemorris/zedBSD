@@ -8,7 +8,8 @@
 /*
  * The sound's playback streams on Linux (keiland-backend.h): the pump
  * (apps/keiland-linux/backend/audio/pump.c) writes to alsa-lib's PCM
- * "default", which on a desktop with PipeWire goes through pipewire-alsa.
+ * "default" (or another PCM by name: alsa.h), which on a desktop with
+ * PipeWire goes through pipewire-alsa.
  * alsa-lib is opened with dlopen: without it, or without one of the calls
  * used, there are no streams, and the compositor does not offer them.  Its
  * declarations are written here (the types are opaque, the values
@@ -99,7 +100,9 @@ struct pump_device {
 
 static int alsa_load(void);
 static void *alsa_symbol(void *library, const char *name, int *missing);
-static unsigned alsa_open(const struct kl_backend_audio_stream_format *format, struct pump_device **device, unsigned *device_format, unsigned *period_frames);
+static unsigned alsa_open_default(const struct kl_backend_audio_stream_format *format, struct pump_device **device, unsigned *device_format, unsigned *period_frames);
+static unsigned alsa_open_pulse(const struct kl_backend_audio_stream_format *format, struct pump_device **device, unsigned *device_format, unsigned *period_frames);
+static unsigned alsa_open_named(const char *name, const struct kl_backend_audio_stream_format *format, struct pump_device **device, unsigned *device_format, unsigned *period_frames);
 static int alsa_descriptors(struct pump_device *device, struct pollfd *descriptors, int capacity);
 static long alsa_avail(struct pump_device *device);
 static long alsa_write(struct pump_device *device, const void *frames, unsigned long count);
@@ -110,12 +113,26 @@ static void alsa_start(struct pump_device *device);
 static int alsa_idle(struct pump_device *device);
 static void alsa_close(struct pump_device *device);
 static unsigned alsa_error(int error);
-static unsigned alsa_open_once(int alsa_format, unsigned channels, unsigned rate, void **pcm, int *retry);
+static unsigned alsa_open_once(const char *name, int alsa_format, unsigned channels, unsigned rate, void **pcm, int *retry);
 static void alsa_sleep_ms(unsigned ms);
 
-/* The device calls of an alsa-lib PCM. */
-static const struct pump_device_ops alsa_ops = {
-	alsa_open,
+/* The device calls of alsa-lib's PCM "default". */
+static const struct pump_device_ops alsa_default_ops = {
+	alsa_open_default,
+	alsa_descriptors,
+	alsa_avail,
+	alsa_write,
+	alsa_delay,
+	alsa_pause,
+	alsa_drop,
+	alsa_start,
+	alsa_idle,
+	alsa_close
+};
+
+/* The device calls of alsa-lib's PCM "pulse": only its open differs. */
+static const struct pump_device_ops alsa_pulse_ops = {
+	alsa_open_pulse,
 	alsa_descriptors,
 	alsa_avail,
 	alsa_write,
@@ -152,17 +169,9 @@ kl_backend_audio_stream_open(
 	const struct kl_backend_audio_stream_format *format)
 {
 	struct kl_backend_audio_stream *stream;
-	int loaded;
 
-	/* No alsa-lib: no streams. */
-	loaded = alsa_load();
-	if (!loaded) {
-		errno = ENOTSUP;
-		return NULL;
-	}
-
-	/* The ring and the pump, which opens the PCM. */
-	stream = kl_backend_audio_pump_open(&alsa_ops, format);
+	/* The PCM "default". */
+	stream = kl_backend_audio_stream_open_pcm(format, KL_BACKEND_ALSA_PCM_DEFAULT);
 
 	/* Succeeded: the stream, or NULL with errno. */
 	return stream;
@@ -176,11 +185,33 @@ kl_backend_audio_stream_open_pcm(
 	const struct kl_backend_audio_stream_format *format,
 	const char *name)
 {
-	/* Not written yet. */
-	(void)format;
-	(void)name;
-	errno = ENOSYS;
-	return NULL;
+	const struct pump_device_ops *ops;
+	struct kl_backend_audio_stream *stream;
+	int loaded;
+
+	/* The calls of the PCM's name; no other name is known. */
+	ops = NULL;
+	if (name != NULL && strcmp(name, KL_BACKEND_ALSA_PCM_DEFAULT) == 0)
+		ops = &alsa_default_ops;
+	if (name != NULL && strcmp(name, KL_BACKEND_ALSA_PCM_PULSE) == 0)
+		ops = &alsa_pulse_ops;
+	if (ops == NULL) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	/* No alsa-lib: no streams. */
+	loaded = alsa_load();
+	if (!loaded) {
+		errno = ENOTSUP;
+		return NULL;
+	}
+
+	/* The ring and the pump, which opens the PCM. */
+	stream = kl_backend_audio_pump_open(ops, format);
+
+	/* Succeeded: the stream, or NULL with errno. */
+	return stream;
 }
 
 /* Opens alsa-lib and finds its calls, once; returns 1 when every call was found. */
@@ -254,9 +285,44 @@ alsa_symbol(
 	return address;
 }
 
-/* Opens the default PCM for a format: the PCM's own conversion takes every format the streams carry. */
+/* Opens the PCM "default" for a format. */
 static unsigned
-alsa_open(
+alsa_open_default(
+	const struct kl_backend_audio_stream_format *format,
+	struct pump_device **result,
+	unsigned *device_format,
+	unsigned *period_frames)
+{
+	unsigned error;
+
+	/* The PCM by its name. */
+	error = alsa_open_named(KL_BACKEND_ALSA_PCM_DEFAULT, format, result, device_format, period_frames);
+
+	/* Succeeded: what it gave. */
+	return error;
+}
+
+/* Opens the PCM "pulse" for a format. */
+static unsigned
+alsa_open_pulse(
+	const struct kl_backend_audio_stream_format *format,
+	struct pump_device **result,
+	unsigned *device_format,
+	unsigned *period_frames)
+{
+	unsigned error;
+
+	/* The PCM by its name. */
+	error = alsa_open_named(KL_BACKEND_ALSA_PCM_PULSE, format, result, device_format, period_frames);
+
+	/* Succeeded: what it gave. */
+	return error;
+}
+
+/* Opens a PCM of a name for a format: the PCM's own conversion takes every format the streams carry. */
+static unsigned
+alsa_open_named(
+	const char *name,
 	const struct kl_backend_audio_stream_format *format,
 	struct pump_device **result,
 	unsigned *device_format,
@@ -289,7 +355,7 @@ alsa_open(
 	for (tries = 1U; tries <= ALSA_OPEN_TRIES; tries++) {
 		/* One try. */
 		retry = 0;
-		error = alsa_open_once(alsa_format, format->channels, format->rate, &device->pcm, &retry);
+		error = alsa_open_once(name, alsa_format, format->channels, format->rate, &device->pcm, &retry);
 		if (error == KL_BACKEND_AUDIO_ERROR_NONE)
 			break;
 
@@ -494,13 +560,14 @@ alsa_close(
 }
 
 /*
- * Opens the default PCM once and sets its format (resampled by alsa-lib
+ * Opens a PCM of a name once and sets its format (resampled by alsa-lib
  * when the device's rate differs, at about 40 ms of latency).  Reports the
  * backend's error, and whether another try may succeed (a service not
  * ready yet), not for a device that is not there.
  */
 static unsigned
 alsa_open_once(
+	const char *name,
 	int alsa_format,
 	unsigned channels,
 	unsigned rate,
@@ -514,7 +581,7 @@ alsa_open_once(
 	*retry = 0;
 	pthread_mutex_lock(&alsa_lock);
 
-	status = alsa.pcm_open(pcm, "default", ALSA_STREAM_PLAYBACK, ALSA_NONBLOCK);
+	status = alsa.pcm_open(pcm, name, ALSA_STREAM_PLAYBACK, ALSA_NONBLOCK);
 
 	pthread_mutex_unlock(&alsa_lock);
 
