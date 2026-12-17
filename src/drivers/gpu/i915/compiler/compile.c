@@ -3987,7 +3987,9 @@ i915_compile_sample_message(
 /*
  * Lowers a texture message (DRV_GPU_IR_TEXTURE) on Gen12.0: a header
  * when there is a texel offset (as i915_compile_sample_message() writes
- * it) or the message is a gather, whose channel the header names, then
+ * it), the message is a gather, whose channel the header names, or the
+ * message is the sample count query (sampleinfo, a header and nothing
+ * else), then
  * the parameters in the order the IR gives them, each copied bit for bit
  * into consecutive temporaries, sent as one run with a four-register
  * reply.  The n-th sampled image of the shader's uniforms is binding table
@@ -4005,6 +4007,7 @@ i915_compile_texture(
 	uint32_t sampler;
 	uint32_t message;
 	uint32_t param_count;
+	uint32_t sent;
 	uint32_t texel_offset;
 	uint32_t header_bits;
 	uint32_t payload;
@@ -4044,7 +4047,8 @@ i915_compile_texture(
 	/*
 	 * The message: a header for an offset or for a gather (its dword 2
 	 * holds both: the offsets, and the gather's channel in bits 17:16), then
-	 * the parameters.
+	 * the parameters.  The sample count query has a header and no parameter:
+	 * its one parameter in the IR is zero and is not sent.
 	 */
 	texel_offset = inst->component >> 8;
 	header_bits = texel_offset;
@@ -4053,7 +4057,13 @@ i915_compile_texture(
 	header = 0U;
 	if (header_bits != 0U || gather != 0)
 		header = 1U;
-	length = header + param_count;
+	sent = param_count;
+	if (message == DRV_GPU_IR_TEXTURE_SAMPLES) {
+		header = 1U;
+		header_bits = 0U;
+		sent = 0U;
+	}
+	length = header + sent;
 
 	/* Takes the message's registers. */
 	payload = i915_compile_temporaries(state, length);
@@ -4068,7 +4078,7 @@ i915_compile_texture(
 	}
 
 	/* Copies each parameter's bits after it: floats and integers alike. */
-	for (index = 0U; index < param_count; index++) {
+	for (index = 0U; index < sent; index++) {
 		source_grf = i915_compile_grf(state, inst->src[0] + index);
 		drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(next), drv_i915_eu_grf_ud(source_grf));
 		next++;
