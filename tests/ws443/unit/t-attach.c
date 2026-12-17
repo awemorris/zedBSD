@@ -42,6 +42,7 @@
 #include <kern/clock.h>
 
 #include "ace-internal.h"
+#include "ace-test.h"
 #include "ace-regs.h"
 #include "acpimodel.h"
 #include "ampmodel.h"
@@ -64,6 +65,12 @@
 #define CDNS_BASE_END	0x30180U
 #define CDNS_IP		0x34100U
 #define CDNS_IP_END	0x341A8U
+
+/* The second sublink's manager, one instance stride above the first's. */
+#define CDNS1_BASE	0x38100U
+#define CDNS1_BASE_END	0x38180U
+#define CDNS1_IP	0x3C100U
+#define CDNS1_IP_END	0x3C1A8U
 
 #define SPA		0x00010000U
 #define CPA		0x00800000U
@@ -99,6 +106,7 @@ static const uint8_t nhlt_table[89] = {
 /* The world: the function, the registers and the manager. */
 static struct drv_pci_device pci;
 static struct sdwmodel manager;
+static struct sdwmodel manager1;
 static struct ampspi amp_spi;
 static uint8_t regs[BAR_SIZE];
 static pthread_mutex_t world_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -162,6 +170,7 @@ controller(void)
 	return pci.driver_data;
 }
 
+/* Tells which manager a register belongs to: 1 for the first sublink's, 2 for the second's, 0 for none. */
 static int
 in_cadence(
 	uint32_t offset)
@@ -170,6 +179,10 @@ in_cadence(
 		return 1;
 	if (offset >= CDNS_IP && offset < CDNS_IP_END)
 		return 1;
+	if (offset >= CDNS1_BASE && offset < CDNS1_BASE_END)
+		return 2;
+	if (offset >= CDNS1_IP && offset < CDNS1_IP_END)
+		return 2;
 	return 0;
 }
 
@@ -214,18 +227,20 @@ world_io(
 	uint32_t old;
 	uint32_t result;
 	unsigned detach_now;
+	int which;
 
 	(void)context;
 	ctl = controller();
 
 	/* The manager's own registers are the manager model's. */
-	if (in_cadence(offset)) {
+	which = in_cadence(offset);
+	if (which != 0) {
 		stall_point();
 		pthread_mutex_lock(&world_mutex);
 		A_ADD(cadence_accesses, 1);
-		if ((mem_get(LCTL, 4) & SPA) == 0)
+		if ((mem_get(LCTL, 4) & (SPA << (which - 1))) == 0)
 			A_ADD(sdw_accesses_without_power, 1);
-		real = sdwmodel_io(&manager);
+		real = sdwmodel_io(which == 1 ? &manager : &manager1);
 		if (width != 4)
 			fake_fail(__FILE__, __LINE__, "manager access of width %u", width);
 		if (write) {
@@ -356,6 +371,20 @@ amps_install(void)
 	ampspi_amp_setup(&amp_spi, 1, &config);
 }
 
+/* Puts the codec behind a manager, with the registers the set-up reads. */
+static void
+codec_install(
+	struct sdwmodel *model)
+{
+	sdwmodel_attach(model, 0, codec_id);
+	sdwmodel_peripheral_set_word(model, 0, 0x3000, 0x00042A43U);
+	sdwmodel_peripheral_set_word(model, 0, 0x3004, 0x00000007U);
+	sdwmodel_peripheral_set_word(model, 0, 0xB02C, 0x00000003U);
+	sdwmodel_peripheral_set_word(model, 0, 0x114000, 0x00000512U);
+	sdwmodel_peripheral_set_word(model, 0, 0x11401C, 0x00000004U);
+	sdwmodel_peripheral_set_word(model, 0, 0x101000, 0x00000000U);
+}
+
 static void
 world(
 	unsigned peripheral)
@@ -400,14 +429,10 @@ world(
 
 	sdwmodel_init(&manager);
 	sdwmodel_cadence_init(&manager, CDNS_BASE);
+	sdwmodel_init(&manager1);
+	sdwmodel_cadence_init(&manager1, CDNS1_BASE);
 	if (peripheral != 0) {
-		sdwmodel_attach(&manager, 0, codec_id);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x3000, 0x00042A43U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x3004, 0x00000007U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0xB02C, 0x00000003U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x114000, 0x00000512U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x11401C, 0x00000004U);
-		sdwmodel_peripheral_set_word(&manager, 0, 0x101000, 0x00000000U);
+		codec_install(&manager);
 		amps_install();
 	}
 	pthread_mutex_unlock(&world_mutex);
@@ -423,6 +448,7 @@ world_free(void)
 {
 	pthread_mutex_lock(&world_mutex);
 	sdwmodel_free(&manager);
+	sdwmodel_free(&manager1);
 	pthread_mutex_unlock(&world_mutex);
 	CHECK_EQ_INT(drv_pci_driver_unregister((struct drv_pci_driver *)fake_pci_driver()), 0);
 }
@@ -573,7 +599,7 @@ test_attach_full(void)
 	CHECK_EQ_INT(fake_log_count("ace: no link interrupt seen, polling the link\n"), 1);
 	CHECK((flags_now() & ACE_FLAG_POLL_LCTL) != 0U);
 	CHECK((flags_now() & (ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP)) == (ACE_FLAG_LINK_ON | ACE_FLAG_CTRL_UP));
-	CHECK_EQ_INT(controller()->codec_dev, 1);
+	CHECK_EQ_INT(ace_test_codec_dev(controller()), 1);
 
 	/* The hardware is as the steps left it. */
 	pthread_mutex_lock(&world_mutex);
@@ -1040,7 +1066,7 @@ test_link_selection(void)
 	check_bound_attach(alloc);
 	world_free();
 
-	/* The only codec is on link 1: it is made, but the set-up does not drive it through link 0. */
+	/* The only codec is on link 1: its own manager enumerates it, and link 0 is never started. */
 	world_fixture(ACPIMODEL_FIXTURE_UNKNOWN_ONLY);
 	alloc = fake_alloc_count();
 	unsup_set(UNSUP_LINK_PATH, "LNK1",
@@ -1056,18 +1082,35 @@ test_link_selection(void)
 		CHECK(node != NULL);
 		CHECK_EQ_INT(acpimodel_set_value(node, "_ADR", drv_acpi_object_integer_new(0x00013201FA424301ULL)), 0);
 	}
+	pthread_mutex_lock(&world_mutex);
+	codec_install(&manager1);
+	pthread_mutex_unlock(&world_mutex);
 	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
 	ctl = controller();
 	CHECK_EQ_U32(ctl->link_mask, 2);
 	CHECK_EQ_U32(ctl->fn_count, 1);
 	CHECK_EQ_U32(ctl->fn[0].link, 1);
-	CHECK(wait_log("ace: link 1: peripheral 01fa:4243 is not driven yet, set-up skipped\n", 5000));
-	CHECK(wait_state(ACE_STATE_SETUP_FAILED, 5000));
-	CHECK_EQ_INT(fake_log_count("ace: link 1: peripheral 01fa:4243 is not driven yet, set-up skipped\n"), 1);
-	CHECK_EQ_INT(fake_log_count("sdw: dev"), 0);
+	CHECK(wait_log("sdw: dev1 attached id 01fa:4243 version 3 unique 0 class 1 gen 1", 5000));
+	CHECK(wait_state(ACE_STATE_READY, 5000));
+	CHECK_EQ_INT(fake_log_count("sdw: link 1 up"), 1);
+	CHECK_EQ_INT(fake_log_count("sdw: link 0 up"), 0);
+	CHECK_EQ_INT(fake_log_count("not driven yet"), 0);
+
+	/* The manager of link 1 numbered the codec, the sublink was powered alone and owns the sync. */
+	CHECK_EQ_U32(ctl->links[1].shim.sublink, 1);
+	CHECK_EQ_U32(ctl->links[1].shim.sync_owner, 1);
+	CHECK_EQ_U32(ctl->links[1].bus.link, 1);
+	CHECK_EQ_U32(ctl->links[1].cdns.link, 1);
+	pthread_mutex_lock(&world_mutex);
+	CHECK_EQ_INT(manager1.peripheral[0].device_number, 1);
+	CHECK_EQ_INT(sdwmodel_trace_count(&manager), 0);
+	CHECK_EQ_U32(mem_get(LCTL, 4) & SPA, 0);
+	CHECK_EQ_U32(mem_get(LCTL, 4) & (SPA << 1), SPA << 1);
+	pthread_mutex_unlock(&world_mutex);
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
 	CHECK_EQ_INT(fake_alloc_count(), alloc);
+	CHECK_EQ_U32(mem_get(LCTL, 4) & (SPA << 1), 0);
 	world_free();
 
 	/* A controller with two sublinks has none for link 2, whatever the window. */

@@ -98,7 +98,11 @@ static void setup_fail(struct ace_controller *ctl, const char *stage, int error)
 static void setup_amps_probe(struct ace_controller *ctl);
 static int setup_amps(struct ace_controller *ctl, const struct ace_cancel *cancel, unsigned init_spi);
 static int setup_amp_one(struct ace_controller *ctl, unsigned index, const struct ace_cancel *cancel);
-static void setup_fn_mark(struct ace_controller *ctl, unsigned dev_num, unsigned present);
+static void setup_fn_mark(struct ace_controller *ctl, unsigned index, unsigned dev_num, unsigned present);
+static void setup_fn_reset(struct ace_controller *ctl);
+static int setup_enumerate(struct ace_controller *ctl, const struct ace_cancel *cancel, unsigned enumerate_ms, unsigned only_present);
+static int setup_enumerate_link(struct ace_controller *ctl, unsigned link, unsigned wait_mask, const struct ace_cancel *cancel, unsigned enumerate_ms, unsigned *found_mask);
+static int setup_identify(struct ace_controller *ctl);
 static unsigned setup_amps_verify(struct ace_controller *ctl);
 static uint64_t setup_amp_monitor(struct ace_controller *ctl);
 static int setup_boot(struct ace_controller *ctl, const struct ace_cancel *cancel);
@@ -107,7 +111,7 @@ static int setup_publish(struct ace_controller *ctl);
 static int setup_bus_reset(struct ace_controller *ctl);
 static enum ace_setup_job setup_restart(struct ace_controller *ctl, const struct ace_cancel *cancel);
 static unsigned setup_events(struct ace_controller *ctl);
-static void setup_alert(struct ace_controller *ctl);
+static void setup_alert(struct ace_controller *ctl, unsigned index);
 static void setup_jack_forget(struct ace_controller *ctl);
 static void setup_jack_read(struct ace_controller *ctl);
 static void setup_report_interrupts(struct ace_controller *ctl, unsigned *sdw);
@@ -832,24 +836,32 @@ setup_run_job(
 }
 
 /*
- * Resets the bus to its start: the manager is stopped and started again with
- * the frame it ran with.
+ * Resets the buses to their start: each manager is stopped and started again
+ * with the frame it ran with.
  */
 static int
 setup_bus_reset(
 	struct ace_controller *ctl)
 {
+	unsigned link;
 	int error;
 
-	/* Stops the manager so that the start finds it idle. */
-	sdw_bus_stop(&ctl->bus);
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
 
-	/* Starts it again; the bus forgets what it knew of the peripherals. */
-	error = sdw_bus_start(&ctl->bus, &ctl->shape);
-	if (error != 0)
-		return error;
+		/* Stops the manager so that the start finds it idle. */
+		sdw_bus_stop(&ctl->links[link].bus);
 
-	/* Succeeded: the manager runs again. */
+		/* Starts it again; the bus forgets what it knew of the peripherals. */
+		error = sdw_bus_start(&ctl->links[link].bus, &ctl->shape);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the managers run again. */
 	return 0;
 }
 
@@ -865,10 +877,8 @@ setup_job(
 	const struct ace_cancel *cancel)
 {
 	struct ace_setup_action action;
-	struct ace_fn_inst *fn;
 	const char *stage;
 	uint64_t started;
-	unsigned device;
 	unsigned sdw;
 	int error;
 
@@ -876,16 +886,7 @@ setup_job(
 	started = clock_ticks();
 
 	/* No codec has answered yet in this run of the job. */
-	setup_fn_mark(ctl, 0, 0);
-
-	/* The manager of link 0 is the only one driven, so a codec on another link cannot be served. */
-	if (ctl->fn_count != 0U && ctl->fn[0].link != 0U) {
-		kern_logf("ace: link %u: peripheral %04x:%04x is not driven yet, set-up skipped\n",
-			  ctl->fn[0].link, ctl->fn[0].adr.manufacturer, ctl->fn[0].adr.part);
-		setup_fail(ctl, "link", ENODEV);
-
-		return;
-	}
+	setup_fn_reset(ctl);
 
 	/* An interrupted job restarts from a bus that is reset. */
 	stage = "bus-reset";
@@ -910,24 +911,18 @@ setup_job(
 		return;
 	}
 
-	/* Waits for the peripheral to attach and gives it its device number. */
+	/* Waits for the peripherals to attach and gives them their device numbers. */
 	stage = "enumerate";
-	error = sdw_bus_enumerate(&ctl->bus, &ctl->codec_adr, ACE_SETUP_ENUMERATE_MS, cancel, &device);
+	error = setup_enumerate(ctl, cancel, ACE_SETUP_ENUMERATE_MS, 0);
 	if (error != 0) {
 		setup_fail(ctl, stage, error);
 
 		return;
 	}
 
-	/* Binds the codec to the number the bus gave it, then reads its identity. */
-	ctl->codec_dev = device;
-	setup_fn_mark(ctl, device, 1);
-
-	fn = &ctl->fn[0];
-	fn->ops->bind(fn->priv, &ctl->bus, device);
-
+	/* Binds each codec to the number the bus gave it, then reads its identity. */
 	stage = "identify";
-	error = fn->ops->probe(fn->priv);
+	error = setup_identify(ctl);
 	if (error != 0) {
 		setup_fail(ctl, stage, error);
 
@@ -1161,7 +1156,7 @@ setup_publish(
 }
 
 /*
- * Records the device number the bus gave the codec and whether it answered.
+ * Records the device number the bus gave a codec and whether it answered.
  *
  * The worker writes both under ctl_mutex; the number is 0 and the codec is
  * not present until an enumeration finds it.
@@ -1169,15 +1164,239 @@ setup_publish(
 static void
 setup_fn_mark(
 	struct ace_controller *ctl,
+	unsigned index,
 	unsigned dev_num,
 	unsigned present)
 {
 	mutex_lock(&ctl->ctl_mutex);
 
-	ctl->fn[0].dev_num = dev_num;
-	ctl->fn[0].present = present;
+	ctl->fn[index].dev_num = dev_num;
+	ctl->fn[index].present = present;
 
 	mutex_unlock(&ctl->ctl_mutex);
+}
+
+/*
+ * Forgets every codec's number and answer: none has answered yet in a run of
+ * the set-up job, and an earlier run's answers say nothing about this one.
+ */
+static void
+setup_fn_reset(
+	struct ace_controller *ctl)
+{
+	unsigned index;
+
+	mutex_lock(&ctl->ctl_mutex);
+
+	for (index = 0;
+	     index < ctl->fn_count;
+	     index++) {
+		ctl->fn[index].dev_num = 0;
+		ctl->fn[index].present = 0;
+	}
+
+	mutex_unlock(&ctl->ctl_mutex);
+}
+
+/*
+ * Enumerates the peripherals of every link in use and marks the codecs that
+ * answered with the numbers the bus gave them.
+ *
+ * Only_present is nonzero to wait for the codecs that answered before, as a
+ * rebuild does; zero waits for every codec the controller drives.  A link
+ * with no codec to wait for is not enumerated.  A codec on a link that did
+ * not answer is marked absent and the others go on, unless it is the only
+ * codec, which fails the job.  Returns 0 when at least one codec answered,
+ * the error of the enumeration, or ENODEV when none did.
+ */
+static int
+setup_enumerate(
+	struct ace_controller *ctl,
+	const struct ace_cancel *cancel,
+	unsigned enumerate_ms,
+	unsigned only_present)
+{
+	struct ace_fn_inst *fn;
+	unsigned wait_mask;
+	unsigned found_mask;
+	unsigned answered;
+	unsigned number;
+	unsigned link;
+	unsigned index;
+	int error;
+
+	answered = 0;
+
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		/* The codecs of the link that are waited for, one bit each by their number. */
+		wait_mask = 0;
+		for (index = 0;
+		     index < ctl->fn_count;
+		     index++) {
+			fn = &ctl->fn[index];
+			if (fn->link != link)
+				continue;
+
+			if (only_present != 0U && fn->present == 0U)
+				continue;
+
+			wait_mask |= 1U << (fn->acpi_index + 1U);
+		}
+
+		/* A link with nothing to wait for is left alone. */
+		if (wait_mask == 0U)
+			continue;
+
+		found_mask = 0;
+		error = setup_enumerate_link(ctl, link, wait_mask, cancel, enumerate_ms, &found_mask);
+		if (error != 0 && (error != ETIMEDOUT || ctl->fn_count < 2U))
+			return error;
+
+		/* A link whose codecs did not come is reported, and the others go on. */
+		if (error != 0) {
+			kern_logf("ace: link %u: no peripheral answered\n", link);
+			found_mask = 0;
+		}
+
+		/* Each codec that came has the number its position in the firmware's list gives it. */
+		for (index = 0;
+		     index < ctl->fn_count;
+		     index++) {
+			fn = &ctl->fn[index];
+			number = fn->acpi_index + 1U;
+			if (fn->link != link || (wait_mask & (1U << number)) == 0U)
+				continue;
+
+			if ((found_mask & (1U << number)) == 0U) {
+				setup_fn_mark(ctl, index, 0, 0);
+
+				continue;
+			}
+
+			setup_fn_mark(ctl, index, number, 1);
+			answered++;
+		}
+	}
+
+	/* No codec answered: the job has nothing to drive. */
+	if (answered == 0U)
+		return ENODEV;
+
+	/* Succeeded: the codecs that answered have their numbers. */
+	return 0;
+}
+
+/*
+ * Enumerates the peripherals of one link: the firmware's list for the link is
+ * the set of entries, and a peripheral the list does not have is numbered and
+ * left alone.
+ */
+static int
+setup_enumerate_link(
+	struct ace_controller *ctl,
+	unsigned link,
+	unsigned wait_mask,
+	const struct ace_cancel *cancel,
+	unsigned enumerate_ms,
+	unsigned *found_mask)
+{
+	const struct ace_acpi_link_info *info;
+	struct sdw_adr expected[ACE_ACPI_PERIPHERALS_MAX];
+	unsigned dev_num[ACE_ACPI_PERIPHERALS_MAX];
+	unsigned index;
+	int error;
+
+	info = &ctl->acpi.links[link];
+
+	/* The entries are the peripherals the firmware lists, in the order of their addresses. */
+	for (index = 0;
+	     index < info->peripheral_count;
+	     index++) {
+		(void)sdw_adr_decode(info->peripheral[index].adr, &expected[index]);
+		dev_num[index] = 0;
+	}
+
+	/* Each codec says which interrupt sources of its control port it wants on. */
+	for (index = 0;
+	     index < ctl->fn_count;
+	     index++) {
+		if (ctl->fn[index].link != link)
+			continue;
+
+		if ((wait_mask & (1U << (ctl->fn[index].acpi_index + 1U))) == 0U)
+			continue;
+
+		error = sdw_bus_dev_props(&ctl->links[link].bus, ctl->fn[index].acpi_index + 1U,
+					  ctl->fn[index].ops->int1_extra);
+		if (error != 0)
+			return error;
+	}
+
+	error = sdw_bus_enumerate_set(&ctl->links[link].bus, expected, info->peripheral_count,
+				      SDW_ENUM_NUMBER_UNKNOWN, wait_mask, enumerate_ms, cancel,
+				      dev_num, found_mask);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: found_mask has the numbers of the peripherals that came. */
+	return 0;
+}
+
+/*
+ * Binds each codec that answered to the number the bus gave it and reads its
+ * identity.
+ *
+ * A codec that cannot be identified fails the job when it is the only one;
+ * otherwise it is marked absent and the others go on.  Returns 0 when at
+ * least one codec is identified.
+ */
+static int
+setup_identify(
+	struct ace_controller *ctl)
+{
+	struct ace_fn_inst *fn;
+	unsigned identified;
+	unsigned index;
+	int error;
+
+	identified = 0;
+
+	for (index = 0;
+	     index < ctl->fn_count;
+	     index++) {
+		fn = &ctl->fn[index];
+		if (fn->present == 0U)
+			continue;
+
+		fn->ops->bind(fn->priv, &ctl->links[fn->link].bus, fn->dev_num);
+
+		error = fn->ops->probe(fn->priv);
+		if (error != 0 && ctl->fn_count < 2U)
+			return error;
+
+		/* One of several codecs that cannot be identified is left out. */
+		if (error != 0) {
+			kern_logf("ace: link %u: peripheral %04x:%04x not identified: %d\n",
+				  fn->link, fn->adr.manufacturer, fn->adr.part, error);
+			setup_fn_mark(ctl, index, 0, 0);
+
+			continue;
+		}
+
+		identified++;
+	}
+
+	/* No codec is left: the job has nothing to drive. */
+	if (identified == 0U)
+		return ENODEV;
+
+	/* Succeeded: the codecs that answered are identified. */
+	return 0;
 }
 
 /*
@@ -1644,35 +1863,38 @@ setup_revive(
 {
 	struct ace_fn_inst *fn;
 	uint32_t relid;
-	unsigned device;
+	unsigned link;
 	int error;
 
 	/* No amplifier needs to be set up again unless the checks below say so. */
 	*amps_stale = 0;
 
-	/* The codec attaches again at the default number and is given its number. */
+	/* The codecs that were there attach again at the default number and are given their numbers. */
 	*stage = "enumerate";
-	error = sdw_bus_enumerate(&ctl->bus, &ctl->codec_adr, enumerate_ms, cancel, &device);
+	error = setup_enumerate(ctl, cancel, enumerate_ms, 1);
 	if (error != 0)
 		return error;
 
 	/* The data ports of both sides start from a state both agree on. */
 	*stage = "ports";
-	error = sdw_port_realign(&ctl->ports);
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		error = sdw_port_realign(&ctl->links[link].ports);
+		if (error != 0)
+			return error;
+	}
+
+	/* The codecs are identified again, as after the first enumeration. */
+	*stage = "identify";
+	error = setup_identify(ctl);
 	if (error != 0)
 		return error;
-
-	/* The codec is identified again, as after the first enumeration. */
-	*stage = "identify";
-	ctl->codec_dev = device;
-	setup_fn_mark(ctl, device, 1);
 
 	fn = &ctl->fn[0];
-	fn->ops->bind(fn->priv, &ctl->bus, device);
-
-	error = fn->ops->probe(fn->priv);
-	if (error != 0)
-		return error;
 
 	/* A reset indicator of 0 shows that the chip was reset, which loses the SPI master's set-up. */
 	*stage = "reset-indicator";
@@ -2163,9 +2385,12 @@ setup_events(
 	struct ace_controller *ctl)
 {
 	struct sdw_bus_changes changes;
+	struct ace_fn_inst *fn;
 	unsigned long irq_flags;
 	unsigned flags;
 	unsigned requested;
+	unsigned link;
+	unsigned index;
 	int pending;
 	int error;
 
@@ -2193,23 +2418,40 @@ setup_events(
 	if (requested == 0U)
 		return 0;
 
-	/* Reads the status of the peripherals and clears the manager's causes. */
-	error = sdw_bus_service(&ctl->bus, &changes);
-	if (error != 0) {
-		kern_logf("ace: sdw service failed: %d\n", error);
+	/* The link interrupt is shared, so every link in use is looked at. */
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
 
-		return 1;
+		/* Reads the status of the peripherals and clears the manager's causes. */
+		error = sdw_bus_service(&ctl->links[link].bus, &changes);
+		if (error != 0) {
+			kern_logf("ace: sdw service failed: %d\n", error);
+
+			continue;
+		}
+
+		/* What happened is told to the codec that has the number; a number no codec has is ignored. */
+		for (index = 0;
+		     index < ctl->fn_count;
+		     index++) {
+			fn = &ctl->fn[index];
+			if (fn->link != link || fn->present == 0U || fn->dev_num == 0U)
+				continue;
+
+			/* The codec left the bus unexpectedly: asks for the recovery. */
+			if ((changes.detached & (1U << fn->dev_num)) != 0U) {
+				kern_logf("ace: sdw dev%u detached\n", fn->dev_num);
+				ace_setup_request(ctl, ACE_REQ_RECOVER);
+			}
+
+			/* The codec asks for service: its interrupts are read. */
+			if ((changes.alert & (1U << fn->dev_num)) != 0U)
+				setup_alert(ctl, index);
+		}
 	}
-
-	/* The codec left the bus unexpectedly: asks for the recovery. */
-	if (ctl->codec_dev != 0U && (changes.detached & (1U << ctl->codec_dev)) != 0U) {
-		kern_logf("ace: sdw dev%u detached\n", ctl->codec_dev);
-		ace_setup_request(ctl, ACE_REQ_RECOVER);
-	}
-
-	/* The codec asks for service: its interrupts are read. */
-	if (ctl->codec_dev != 0U && (changes.alert & (1U << ctl->codec_dev)) != 0U)
-		setup_alert(ctl);
 
 	/* Succeeded: the interrupt was served. */
 	return 1;
@@ -2227,8 +2469,11 @@ setup_events(
  */
 static void
 setup_alert(
-	struct ace_controller *ctl)
+	struct ace_controller *ctl,
+	unsigned index)
 {
+	struct ace_fn_inst *fn;
+	struct sdw_bus *bus;
 	unsigned changed;
 	unsigned round;
 	unsigned plug;
@@ -2236,11 +2481,13 @@ setup_alert(
 	int still;
 	int error;
 
+	fn = &ctl->fn[index];
+	bus = &ctl->links[fn->link].bus;
 	plug = 0;
 
 	for (round = 0; round < ACE_SETUP_ALERT_ROUNDS; round++) {
 		/* Reads what the peripheral reports; a peripheral that stopped asking has nothing. */
-		error = sdw_bus_alert_read(&ctl->bus, ctl->codec_dev, &status);
+		error = sdw_bus_alert_read(bus, fn->dev_num, &status);
 		if (error != 0) {
 			if (error != ENOENT)
 				kern_logf("ace: alert read failed: %d\n", error);
@@ -2255,7 +2502,7 @@ setup_alert(
 		if ((status & SDW_PR_INT1_IMPL_DEF) != 0U) {
 			changed = 0;
 
-			error = ctl->fn[0].ops->alert(ctl->fn[0].priv, &changed);
+			error = fn->ops->alert(fn->priv, &changed);
 			if (error != 0)
 				kern_logf("ace: codec interrupt service failed: %d\n", error);
 			else if (changed != 0U)
@@ -2263,7 +2510,7 @@ setup_alert(
 		}
 
 		/* The report is acknowledged whatever the service made of it, or it would be raised again. */
-		error = sdw_bus_alert_ack(&ctl->bus, ctl->codec_dev, status, &still);
+		error = sdw_bus_alert_ack(bus, fn->dev_num, status, &still);
 		if (error != 0) {
 			kern_logf("ace: alert acknowledge failed: %d\n", error);
 
