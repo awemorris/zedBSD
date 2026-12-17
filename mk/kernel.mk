@@ -1368,6 +1368,8 @@ KERN_SOURCES += \
 	src/drivers/audio/ace/ace-caps.c \
 	src/drivers/audio/ace/ace-ctrl.c \
 	src/drivers/audio/ace/ace-dsd.c \
+	src/drivers/audio/ace/ace-fn-table.c \
+	src/drivers/audio/ace/ace-fn.c \
 	src/drivers/audio/ace/ace-fw.c \
 	src/drivers/audio/ace/ace-io.c \
 	src/drivers/audio/ace/ace-nhlt.c \

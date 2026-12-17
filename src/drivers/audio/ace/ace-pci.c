@@ -23,6 +23,7 @@
  *   ace-sdwshim   the platform's SoundWire block
  *   ace-acpi      ACPI properties (ace-dsd parses _DSD, ace-nhlt the table)
  *   ace-fw        firmware files
+ *   ace-fn        the tables of the codec and amplifier drivers
  *   sdw-cdns      the SoundWire manager
  *   sdw-bus       the SoundWire bus (sdw-cmd, sdw-alloc, sdw-port)
  *   cs42l43       the codec (cs42l43-seq, cs42l43-spi)
@@ -51,6 +52,7 @@
 #include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
+#include "ace-fn.h"
 #include "ace-internal.h"
 #include "ace-regs.h"
 
@@ -85,18 +87,6 @@
 #define ACE_STREAM_BITS		30U
 
 /*
- * A SoundWire codec the driver supports, named by the manufacturer and part
- * the firmware gives the peripheral's address.
- */
-struct ace_pci_codec {
-	/* fields: begin */
-	unsigned manufacturer;
-	unsigned part;
-	const char *name;
-	/* fields: end */
-};
-
-/*
  * The functions the driver binds to.
  *
  * The table lives as long as the driver is registered.
@@ -109,20 +99,6 @@ static const struct drv_pci_id ace_ids[] = {
 		0,
 		0
 	}
-};
-
-/*
- * The codecs and the sidecar amplifier types the driver supports.
- *
- * A machine whose firmware lists anything else is left to other drivers: the
- * driver does not bind to it.
- */
-static const struct ace_pci_codec ace_pci_codecs[] = {
-	{ 0x01FAU, 0x4243U, "CS42L43" }
-};
-
-static const uint32_t ace_pci_sidecar_types[] = {
-	0x3556U
 };
 
 /* Forward declarations of the static functions. */
@@ -1581,9 +1557,9 @@ static int
 ace_pci_supported(
 	const struct ace_controller *ctl)
 {
+	const struct ace_fn_codec_entry *codec;
+	const struct ace_fn_amp_entry *amp;
 	unsigned index;
-	unsigned entry;
-	unsigned known;
 
 	/* A link with no peripheral has nothing to drive. */
 	if (ctl->acpi.peripheral_adr == 0U) {
@@ -1591,16 +1567,18 @@ ace_pci_supported(
 		return ENODEV;
 	}
 
-	/* The peripheral must be a codec of the table. */
-	known = 0;
-	for (index = 0;
-	     index < sizeof(ace_pci_codecs) / sizeof(ace_pci_codecs[0]);
-	     index++) {
-		if (ctl->codec_adr.manufacturer == ace_pci_codecs[index].manufacturer &&
-		    ctl->codec_adr.part == ace_pci_codecs[index].part)
-			known = 1;
+	/*
+	 * The peripheral must be a codec of the table.  A manufacturer or part
+	 * wider than the table's 16 bits cannot be in it.
+	 */
+	codec = NULL;
+	if (ctl->codec_adr.manufacturer <= 0xFFFFU && ctl->codec_adr.part <= 0xFFFFU) {
+		codec = ace_fn_codec_find(ace_fn_codecs,
+					  ace_fn_codec_count,
+					  (uint16_t)ctl->codec_adr.manufacturer,
+					  (uint16_t)ctl->codec_adr.part);
 	}
-	if (known == 0) {
+	if (codec == NULL) {
 		kern_logf("ace: SoundWire codec %04x:%04x on link 0 is not supported, not binding\n",
 			  ctl->codec_adr.manufacturer, ctl->codec_adr.part);
 		return ENODEV;
@@ -1610,14 +1588,11 @@ ace_pci_supported(
 	for (index = 0;
 	     index < ctl->acpi.sidecar_count;
 	     index++) {
-		known = 0;
-		for (entry = 0;
-		     entry < sizeof(ace_pci_sidecar_types) / sizeof(ace_pci_sidecar_types[0]);
-		     entry++) {
-			if (ctl->acpi.sidecar_type[index] == ace_pci_sidecar_types[entry])
-				known = 1;
-		}
-		if (known == 0) {
+		amp = ace_fn_amp_find(ace_fn_amps,
+				      ace_fn_amp_count,
+				      codec->mfg,
+				      ctl->acpi.sidecar_type[index]);
+		if (amp == NULL) {
 			kern_logf("ace: sidecar amplifier %u type %#x is not supported, not binding\n",
 				  index, (unsigned)ctl->acpi.sidecar_type[index]);
 			return ENODEV;
