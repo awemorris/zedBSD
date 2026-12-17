@@ -233,11 +233,13 @@ const char *lsblk_transport_name(uint32_t kind);
  * NULL then).  A record whose name equals an entry's name (compared up to
  * the entry's terminating NUL or its 32 bytes) gets transport and
  * TRANSPORT; when it lacks GEOMETRY, it also gets read_only and removable
- * from the entry's flags, type DISK, and FLAGS.  A record that is a
- * partition of such a disk (its parent_registration equals the disk
- * record's registration, both GEOMETRY; or, lacking GEOMETRY, its name is
- * the disk's name followed by digits, or by "p" and digits) gets the same
- * transport.
+ * from the entry's flags, type DISK, and FLAGS.  Then a record that matched
+ * no entry by name and is a partition of such a disk gets the same
+ * transport: its parent_registration equals the disk record's
+ * registration, both having GEOMETRY; or, lacking GEOMETRY, its name is
+ * the disk's name followed by digits, or by "p" and digits (the longest
+ * such disk name when several fit).  An entry whose name matches no record
+ * is ignored.
  *
  * Returns 0, or EINVAL for a NULL list or NULL entries with a nonzero
  * count.
@@ -249,11 +251,13 @@ int lsblk_attach_transport(struct lsblk_list *list, const struct disk_stats_entr
  *
  * A record with GEOMETRY and a nonzero parent_registration gets as parent
  * the record with GEOMETRY whose registration equals it.  A record without
- * GEOMETRY gets as parent the record of type DISK (known from GEOMETRY or
- * FLAGS) whose name is the longest such that the record's name is that
- * name followed by digits, or by "p" and digits; such a record also gets
- * type PART.  Any other record gets LSBLK_NO_PARENT.  parent_name is set
- * from the parent.  A record is never its own parent.
+ * GEOMETRY whose type is not DISK gets as parent the record of type DISK
+ * (known from GEOMETRY or FLAGS) whose name is the longest such that the
+ * record's name is that name followed by digits, or by "p" and digits;
+ * such a record also gets type PART.  Any other record gets
+ * LSBLK_NO_PARENT and keeps its type.  parent_name is set from the parent
+ * ("" without one).  A record is never its own parent.  Running it again
+ * gives the same result.
  *
  * Returns 0, or EINVAL for a NULL list.
  */
@@ -289,8 +293,12 @@ int lsblk_attach_usage(struct lsblk_list *list);
 /*
  * Compares two device names in the order lsblk shows them: byte by byte,
  * except that runs of digits compare as numbers ("sda" < "sdb", "nvme0n1"
- * < "nvme1n1", "nvme0n1p2" < "nvme0n1p10").  Equal numbers with a
- * different count of leading zeros compare shorter first.
+ * < "nvme1n1", "nvme0n1p2" < "nvme0n1p10").  Two runs compare without
+ * converting them (so a run of any length works): leading zeros aside, the
+ * longer run is the larger, and runs of the same length compare byte by
+ * byte.  Equal numbers with a different count of leading zeros compare the
+ * run with fewer zeros first ("a1" < "a01"), and the comparison goes on
+ * after the runs only when they are equal in both ways.
  *
  * Returns a negative value, 0 or a positive value as a is before, the same
  * as, or after b.
