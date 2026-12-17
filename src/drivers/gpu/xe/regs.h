@@ -320,6 +320,17 @@
 #define XE_TLB_DESCRIPTOR1_INVALIDATE	0x00000040U
 
 /*
+ * The GuC's TLB invalidation control register, which drops a GT's cached
+ * GGTT translations on a device without the descriptors above, with its
+ * invalidate bit.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/regs/xe_guc_regs.h lines
+ * 128 to 129 (GUC_TLB_INV_CR, GUC_TLB_INV_CR_INVALIDATE).
+ */
+#define XE_REG_TLB_CONTROL		0x0cee8U
+#define XE_TLB_CONTROL_INVALIDATE	0x00000001U
+
+/*
  * A device register whose read orders the GGTT writes before it ahead of
  * what the GuC reads next.
  *

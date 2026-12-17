@@ -51,6 +51,8 @@ static void test_states(void);
 static void test_ids(void);
 static void test_messages(void);
 static void test_tlb(void);
+static unsigned tlb_for_ip(const struct xe_graphics_ip *ip, uint32_t *message, uint32_t asid, uint64_t start, uint64_t length);
+static void test_tlb_ip(void);
 static void test_image(void);
 static void test_xelpg_image(void);
 static void test_xelpg_render_state(void);
@@ -73,6 +75,7 @@ main(
 	test_ids();
 	test_messages();
 	test_tlb();
+	test_tlb_ip();
 	test_image();
 	test_xelpg_image();
 	test_xelpg_render_state();
@@ -294,6 +297,87 @@ test_tlb(void)
 	check(message[4] == 0x40000000U && message[6] == 12U, "tlb: 2 MiB becomes 16 MiB");
 	(void)drv_xe_guc_tlb_message(message, 15U, 0U, 4U, 0x0U, 0x4000000U);
 	check(message[4] == 0x0U && message[6] == 14U, "tlb: 64 MiB stays");
+}
+
+/* One TLB invalidation as the driver builds it for a graphics IP: the helpers, then the message. */
+static unsigned
+tlb_for_ip(
+	const struct xe_graphics_ip *ip,
+	uint32_t *message,
+	uint32_t asid,
+	uint64_t start,
+	uint64_t length)
+{
+	return drv_xe_guc_tlb_message(message, 21U, 0U,
+	    drv_xe_platform_tlb_address_space(ip, asid), start,
+	    drv_xe_platform_tlb_length(ip, start, length));
+}
+
+/* Checks the TLB invalidations of each graphics IP: full fallbacks, the address space word, the range. */
+static void
+test_tlb_ip(void)
+{
+	uint32_t message[XE_GUC_TLB_WORDS_MAX];
+	struct xe_graphics_ip no_range;
+	const struct xe_graphics_ip *lnl;
+	const struct xe_graphics_ip *mtl;
+	const struct xe_graphics_ip *arl;
+	unsigned words;
+
+	lnl = drv_xe_platform_graphics_ip(2004U);
+	mtl = drv_xe_platform_graphics_ip(1270U);
+	arl = drv_xe_platform_graphics_ip(1274U);
+	check(lnl != NULL && mtl != NULL && arl != NULL, "tlb ip: the descriptions exist");
+	if (lnl == NULL || mtl == NULL || arl == NULL)
+		return;
+
+	/* Lunar Lake keeps the address space and the range as before. */
+	words = tlb_for_ip(lnl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[0] == 0x7000U && message[1] == 21U && message[2] == 0x80000001U && message[3] == 7U,
+	      "tlb ip: 2004 range and address space");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 2004 12 KiB becomes 16 KiB");
+
+	/* Meteor Lake and Arrow Lake send the range with address space 0. */
+	words = tlb_for_ip(mtl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 0U, "tlb ip: 1270 range, address space 0");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 1270 12 KiB becomes 16 KiB");
+	words = tlb_for_ip(arl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 0U, "tlb ip: 1274 range, address space 0");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 1274 12 KiB becomes 16 KiB");
+
+	/* No length is everything. */
+	words = tlb_for_ip(mtl, message, 7U, 0x10000U, 0U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: length 0 is everything");
+
+	/* A range longer than 2^63 is everything; 2^63 itself is a range. */
+	words = tlb_for_ip(lnl, message, 7U, 0U, (1ULL << 63) + 1U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: longer than 2^63 is everything");
+	words = tlb_for_ip(lnl, message, 7U, 0U, 1ULL << 63);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 7U, "tlb ip: 2^63 is a range");
+	check(message[4] == 0U && message[5] == 0U && message[6] == 51U, "tlb ip: 2^63 is 51 page orders");
+
+	/* A range that ends past 2^63 is everything, and the widening of the others stops. */
+	words = tlb_for_ip(lnl, message, 7U, 1U, 1ULL << 63);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: ends past 2^63 is everything");
+
+	/* From 2 MiB on, 16 MiB, aligned to itself. */
+	words = tlb_for_ip(mtl, message, 7U, 0x200000U, 0x200000U);
+	check(words == 7U && message[4] == 0U && message[5] == 0U && message[6] == 12U, "tlb ip: 1270 2 MiB becomes 16 MiB");
+
+	/* A range astride a 128 KiB boundary grows to 256 KiB. */
+	words = tlb_for_ip(mtl, message, 7U, 0x1f000U, 0x2000U);
+	check(words == 7U && message[4] == 0U && message[5] == 0U && message[6] == 6U, "tlb ip: 1270 astride a boundary");
+
+	/* A high start with less than a page. */
+	words = tlb_for_ip(arl, message, 7U, 0x7fff00003000ULL, 0x10U);
+	check(words == 7U && message[3] == 0U && message[4] == 0x00003000U && message[5] == 0x7fffU && message[6] == 0U,
+	      "tlb ip: 1274 high start");
+
+	/* A device without range invalidations drops everything. */
+	no_range = *mtl;
+	no_range.has_range_tlb_invalidation = 0U;
+	words = tlb_for_ip(&no_range, message, 7U, 0x10000U, 0x3000U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: no range invalidation is everything");
 }
 
 /* Checks a new image's words the driver sets, and the descriptor. */
