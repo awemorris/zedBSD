@@ -2300,6 +2300,8 @@ window_trace(
 		vm_heap_mark(heap, window->follow_hyperlink);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
+	if (window->media_hook != NULL)
+		vm_heap_mark(heap, window->media_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

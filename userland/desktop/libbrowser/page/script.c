@@ -463,6 +463,8 @@ page_start_scripts(
 	host.child_element_at = page_child_element_at;
 	host.document_write = script_document_write;
 	host.media = page_media_host;
+	host.media_ranges = page_media_ranges;
+	host.media_text = page_media_text;
 	host.image = page_image_host;
 	host.vt_pseudo_style = page_vt_pseudo_style;
 	host.view_transition_active = page_view_transition_active;

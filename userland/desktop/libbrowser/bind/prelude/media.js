@@ -2,3 +2,242 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // ---- HTMLMediaElement, HTMLVideoElement, TimeRanges, MediaError, TextTrackList and Audio().
+  // The element's state is the host's (the page's media): mediaState reads it, mediaCall asks for a play, a seek, a load, a rate, the volume;
+  // the host's news (events to queue, play() promises to settle) comes to one hook, which only queues work behind a timer of this window.
+  var MEDIA_STATE = 0, MEDIA_PLAY = 1, MEDIA_PAUSE = 2, MEDIA_SEEK = 3, MEDIA_LOAD = 4, MEDIA_RATE = 5, MEDIA_DEFAULT_RATE = 6;
+  var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9;
+  var MEDIA_BUFFERED = 0, MEDIA_SEEKABLE = 1, MEDIA_PLAYED = 2;
+  var mediaPost = (function (set) { return function (fn) { set.call(g, fn, 0); }; })(g.setTimeout);
+  var mediaEvent = g.Event;
+  var mediaURL = g.URL;
+  var mediaPending = new WeakMap();
+  var mediaSrcObjects = new WeakMap();
+  var mediaErrors = new WeakMap();
+  var mediaTextTracks = new WeakMap();
+  var mediaObjectSelect = null;
+  var mediaDetach = null;
+  var mediaRangesToken = {};
+  var mediaErrorToken = {};
+  var mediaTracksToken = {};
+  var mediaSettleMessages = {
+    AbortError: 'The play() request was interrupted.',
+    NotSupportedError: 'The element has no supported sources.'
+  };
+  native.setMediaHook(function (what, element, text) {
+    var list;
+    try {
+      if (what === 1) {
+        mediaPost(function () { element.dispatchEvent(new mediaEvent(text)); });
+        return 0;
+      }
+      if (what === 2) {
+        list = mediaPending.get(element);
+        if (!list || list.length === 0) return 0;
+        mediaPending.set(element, []);
+        mediaPost(function () {
+          var i, message = mediaSettleMessages[text] || 'The play() request failed.';
+          for (i = 0; i < list.length; i++) {
+            if (text === null) list[i][0]();
+            else list[i][1](new DOMException(message, text));
+          }
+        });
+        return 0;
+      }
+      if (what === 3) {
+        if (text !== null) return 0;
+        if (!mediaSrcObjects.get(element)) return 0;
+        return mediaObjectSelect ? mediaObjectSelect(element, mediaSrcObjects.get(element)) : 2;
+      }
+      if (what === 4) {
+        if (mediaDetach) mediaDetach(element);
+        return 0;
+      }
+    } catch (e) {
+    }
+    return 0;
+  });
+  function mediaAccessor(P, name, get, set) {
+    Object.defineProperty(P, name, { get: get, set: set, enumerable: true, configurable: true });
+  }
+  function mediaMethod(P, name, f) {
+    Object.defineProperty(P, name, { value: f, writable: true, enumerable: true, configurable: true });
+  }
+  function mediaDouble(value, what, name) {
+    var n = Number(value);
+    if (!isFinite(n)) throw new TypeError("Failed to set the '" + name + "' property on '" + what + "': The provided double value is non-finite.");
+    return n;
+  }
+  function mediaResolve(element, name) {
+    var value = element.getAttribute(name);
+    if (value === null) return '';
+    try { return new mediaURL(value, document.baseURI).href; } catch (e) { return value; }
+  }
+  function mediaReflectBool(P, name, attribute) {
+    mediaAccessor(P, name,
+      function () { return this.hasAttribute(attribute); },
+      function (value) { if (value) this.setAttribute(attribute, ''); else this.removeAttribute(attribute); });
+  }
+  function mediaState(element) { return native.mediaState(element); }
+  function TimeRanges(token, data) {
+    if (token !== mediaRangesToken) throw new TypeError('Illegal constructor');
+    hidden(this, '_r', data);
+  }
+  Object.defineProperty(TimeRanges.prototype, 'length', { get: function () { return this._r.length / 2; }, enumerable: true, configurable: true });
+  function mediaRangeIndex(ranges, args, which) {
+    var index;
+    if (args.length < 1) throw new TypeError("Failed to execute '" + which + "' on 'TimeRanges': 1 argument required, but only 0 present.");
+    index = Number(args[0]) >>> 0;
+    if (index >= ranges._r.length / 2) {
+      throw new DOMException("Failed to execute '" + which + "' on 'TimeRanges': The index provided (" + index + ') is greater than or equal to the maximum bound (' + ranges._r.length / 2 + ').', 'IndexSizeError');
+    }
+    return index;
+  }
+  mediaMethod(TimeRanges.prototype, 'start', function start(index) { return this._r[mediaRangeIndex(this, arguments, 'start') * 2]; });
+  mediaMethod(TimeRanges.prototype, 'end', function end(index) { return this._r[mediaRangeIndex(this, arguments, 'end') * 2 + 1]; });
+  tag(TimeRanges, 'TimeRanges');
+  def(g, 'TimeRanges', TimeRanges);
+  function MediaError(token, code, message) {
+    if (token !== mediaErrorToken) throw new TypeError('Illegal constructor');
+    hidden(this, '_code', code);
+    hidden(this, '_message', message);
+  }
+  Object.defineProperty(MediaError.prototype, 'code', { get: function () { return this._code; }, enumerable: true, configurable: true });
+  Object.defineProperty(MediaError.prototype, 'message', { get: function () { return this._message; }, enumerable: true, configurable: true });
+  [['MEDIA_ERR_ABORTED', 1], ['MEDIA_ERR_NETWORK', 2], ['MEDIA_ERR_DECODE', 3], ['MEDIA_ERR_SRC_NOT_SUPPORTED', 4]].forEach(function (c) {
+    Object.defineProperty(MediaError, c[0], { value: c[1], enumerable: true });
+    Object.defineProperty(MediaError.prototype, c[0], { value: c[1], enumerable: true });
+  });
+  tag(MediaError, 'MediaError');
+  def(g, 'MediaError', MediaError);
+  class TextTrackList extends EventTarget {
+    constructor(token) {
+      if (token !== mediaTracksToken) throw new TypeError('Illegal constructor');
+      super();
+      this.onchange = null;
+      this.onaddtrack = null;
+      this.onremovetrack = null;
+    }
+    get length() { return 0; }
+    getTrackById(id) { return null; }
+  }
+  tag(TextTrackList, 'TextTrackList');
+  def(g, 'TextTrackList', TextTrackList);
+  (function () {
+    var P = g.HTMLMediaElement.prototype, V = g.HTMLVideoElement.prototype;
+    mediaAccessor(P, 'src', function () { return mediaResolve(this, 'src'); }, function (value) { this.setAttribute('src', String(value)); });
+    mediaAccessor(P, 'currentSrc', function () { return native.mediaCurrentSrc(this); });
+    mediaAccessor(P, 'srcObject',
+      function () { var o = mediaSrcObjects.get(this); return o === undefined ? null : o; },
+      function (value) {
+        if (value === undefined) value = null;
+        if (value !== null && typeof value !== 'object' && typeof value !== 'function') {
+          throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type 'MediaStream or MediaSource or Blob'.");
+        }
+        if (value === null) mediaSrcObjects.delete(this); else mediaSrcObjects.set(this, value);
+        native.mediaCall(this, MEDIA_LOAD, value === null ? 0 : 1);
+      });
+    mediaAccessor(P, 'crossOrigin',
+      function () {
+        var value = this.getAttribute('crossorigin');
+        if (value === null) return null;
+        return value === 'use-credentials' ? 'use-credentials' : 'anonymous';
+      },
+      function (value) { if (value === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(value)); });
+    mediaAccessor(P, 'preload',
+      function () {
+        var value = this.getAttribute('preload');
+        if (value === null) return 'metadata';
+        value = value.toLowerCase();
+        return value === 'none' || value === 'metadata' ? value : 'auto';
+      },
+      function (value) { this.setAttribute('preload', String(value)); });
+    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });
+    mediaAccessor(P, 'readyState', function () { return mediaState(this)[2]; });
+    mediaAccessor(P, 'seeking', function () { return mediaState(this)[5] !== 0; });
+    mediaAccessor(P, 'paused', function () { return mediaState(this)[3] !== 0; });
+    mediaAccessor(P, 'ended', function () { return mediaState(this)[4] !== 0; });
+    mediaAccessor(P, 'duration', function () { return mediaState(this)[7]; });
+    mediaAccessor(P, 'currentTime',
+      function () { return mediaState(this)[6]; },
+      function (value) { native.mediaCall(this, MEDIA_SEEK, mediaDouble(value, 'HTMLMediaElement', 'currentTime')); });
+    mediaAccessor(P, 'playbackRate',
+      function () { return mediaState(this)[8]; },
+      function (value) { native.mediaCall(this, MEDIA_RATE, mediaDouble(value, 'HTMLMediaElement', 'playbackRate')); });
+    mediaAccessor(P, 'defaultPlaybackRate',
+      function () { return mediaState(this)[9]; },
+      function (value) { native.mediaCall(this, MEDIA_DEFAULT_RATE, mediaDouble(value, 'HTMLMediaElement', 'defaultPlaybackRate')); });
+    mediaAccessor(P, 'preservesPitch',
+      function () { return mediaState(this)[12] !== 0; },
+      function (value) { native.mediaCall(this, MEDIA_PRESERVES_PITCH, value ? 1 : 0); });
+    mediaAccessor(P, 'volume',
+      function () { return mediaState(this)[10]; },
+      function (value) {
+        var n = mediaDouble(value, 'HTMLMediaElement', 'volume');
+        if (n < 0 || n > 1) {
+          throw new DOMException("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided (" + n + ') is outside the range [0, 1].', 'IndexSizeError');
+        }
+        native.mediaCall(this, MEDIA_VOLUME, n);
+      });
+    mediaAccessor(P, 'muted',
+      function () {
+        var state = mediaState(this);
+        return state[0] === 0 ? this.hasAttribute('muted') : state[11] !== 0;
+      },
+      function (value) { native.mediaCall(this, MEDIA_MUTED, value ? 1 : 0); });
+    mediaReflectBool(P, 'autoplay', 'autoplay');
+    mediaReflectBool(P, 'loop', 'loop');
+    mediaReflectBool(P, 'controls', 'controls');
+    mediaReflectBool(P, 'defaultMuted', 'muted');
+    mediaAccessor(P, 'buffered', function () { return new TimeRanges(mediaRangesToken, native.mediaRanges(this, MEDIA_BUFFERED)); });
+    mediaAccessor(P, 'seekable', function () { return new TimeRanges(mediaRangesToken, native.mediaRanges(this, MEDIA_SEEKABLE)); });
+    mediaAccessor(P, 'played', function () { return new TimeRanges(mediaRangesToken, native.mediaRanges(this, MEDIA_PLAYED)); });
+    mediaAccessor(P, 'error', function () {
+      var code = mediaState(this)[13], current;
+      if (code === 0) { mediaErrors.delete(this); return null; }
+      current = mediaErrors.get(this);
+      if (current && current.code === code) return current.object;
+      current = { code: code, object: new MediaError(mediaErrorToken, code, native.mediaErrorMessage(this)) };
+      mediaErrors.set(this, current);
+      return current.object;
+    });
+    mediaAccessor(P, 'textTracks', function () {
+      var list = mediaTextTracks.get(this);
+      if (!list) { list = new TextTrackList(mediaTracksToken); mediaTextTracks.set(this, list); }
+      return list;
+    });
+    mediaMethod(P, 'load', function load() { native.mediaCall(this, MEDIA_LOAD, -1); });
+    mediaMethod(P, 'pause', function pause() { native.mediaCall(this, MEDIA_PAUSE, 0); });
+    mediaMethod(P, 'fastSeek', function fastSeek(time) { native.mediaCall(this, MEDIA_SEEK, mediaDouble(time, 'HTMLMediaElement', 'fastSeek')); });
+    mediaMethod(P, 'getStartDate', function getStartDate() { return new Date(NaN); });
+    mediaMethod(P, 'play', function play() {
+      var element = this;
+      return new Promise(function (resolve, reject) {
+        var entry = [resolve, reject], list = mediaPending.get(element), at;
+        if (!list) { list = []; mediaPending.set(element, list); }
+        list.push(entry);
+        try {
+          native.mediaCall(element, MEDIA_PLAY, 0);
+        } catch (e) {
+          list = mediaPending.get(element);
+          at = list ? list.indexOf(entry) : -1;
+          if (at >= 0) list.splice(at, 1);
+          reject(e);
+        }
+      });
+    });
+    mediaAccessor(V, 'videoWidth', function () { return mediaState(this)[14]; });
+    mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });
+    mediaAccessor(V, 'poster', function () { return mediaResolve(this, 'poster'); }, function (value) { this.setAttribute('poster', String(value)); });
+    mediaReflectBool(V, 'playsInline', 'playsinline');
+  })();
+  function Audio(src) {
+    var audio;
+    if (!new.target) throw new TypeError("Failed to construct 'Audio': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+    audio = document.createElement('audio');
+    audio.preload = 'auto';
+    if (src !== undefined) audio.src = src;
+    return audio;
+  }
+  Audio.prototype = g.HTMLAudioElement.prototype;
+  def(g, 'Audio', Audio);

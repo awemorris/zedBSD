@@ -6,66 +6,57 @@
  */
 
 /*
- * HTMLMediaElement, HTMLVideoElement and HTMLAudioElement (ws121-p005):
- * what a script sees of a <video> or an <audio>.  The playing is the
- * host's (the page's media, page/media.c, through bind_host.media): play()
- * and pause() ask it, and the state (paused, ended, currentTime, duration,
- * readyState, the video's size) is read from it.  play() returns a
- * Promise resolved at once.  The events (play, pause, ended, timeupdate
- * and the loading ones) are fired by the host as its engine moves on.
+ * HTMLMediaElement, HTMLVideoElement and HTMLAudioElement: what a script
+ * sees of a <video> or an <audio>.  The interfaces here hold only
+ * canPlayType and the constants; every attribute and operation else is the
+ * prelude's (prelude/media.js), over a few natives:
  *
- * Normal use only: muted reflects the attribute (a change does not reach
- * the sound of a playing element), and load() does nothing.
+ * - mediaState reads the element's state from the host (the page's media),
+ *   mediaCall asks the host for a play, a seek, a load, a rate and so on,
+ *   mediaRanges, mediaCurrentSrc and mediaErrorMessage read what is more
+ *   than a number, and mediaType answers a media type.
+ * - setMediaHook gives the one function the host's news comes to
+ *   (bind_media_notify): an event to queue at the element, play() promises
+ *   to settle, a MediaSource to attach.
  */
 
 #include "bind/internal.h"
+#include "base/media-type.h"
+#include "js/builtin.h"
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 
-/* The ready states (HTMLMediaElement). */
-#define MEDIA_HAVE_NOTHING	0
-#define MEDIA_HAVE_ENOUGH_DATA	4
+/* How many numbers mediaState gives (struct bind_media's, in its order). */
+#define MEDIA_STATE_COUNT	18
 
 static int media_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
-static int media_ask(struct vm_realm *realm, vm_value this_value, int request, double value, struct bind_media *state);
-static int media_paused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_current_time_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_current_time_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_duration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_ready_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_muted_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_muted_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_play(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_pause(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_load(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_element_argument(struct vm_realm *realm, const vm_value *args, unsigned count, struct dom_element **element);
+static int media_text_result(struct vm_realm *realm, const char *text, size_t length, vm_value *result);
+static int media_type_answer(struct vm_realm *realm, vm_value text, unsigned use, unsigned *answer);
+static int media_native_text(struct vm_realm *realm, const vm_value *args, unsigned count, int which, vm_value *result);
+static int media_native_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_ranges(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_current_src(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_set_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_can_play_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_video_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int media_video_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
-/* The attributes of HTMLMediaElement. */
-static const struct bind_attribute media_attributes[] = {
-	{ "paused", media_paused, NULL },
-	{ "ended", media_ended, NULL },
-	{ "currentTime", media_current_time_get, media_current_time_set },
-	{ "duration", media_duration, NULL },
-	{ "readyState", media_ready_state, NULL },
-	{ "muted", media_muted_get, media_muted_set },
-	{ NULL, NULL, NULL }
-};
-
-/* The operations of HTMLMediaElement. */
+/* The operations of HTMLMediaElement: the rest is the prelude's. */
 static const struct bind_operation media_operations[] = {
-	{ "play", 0, media_play },
-	{ "pause", 0, media_pause },
-	{ "load", 0, media_load },
 	{ "canPlayType", 1, media_can_play_type },
 	{ NULL, 0, NULL }
 };
 
-/* The constants of HTMLMediaElement (the ready states, on the interface and its prototype). */
+/* The constants of HTMLMediaElement (the network and ready states, on the interface and its prototype). */
 static const struct bind_constant media_constants[] = {
+	{ "NETWORK_EMPTY", 0 },
+	{ "NETWORK_IDLE", 1 },
+	{ "NETWORK_LOADING", 2 },
+	{ "NETWORK_NO_SOURCE", 3 },
 	{ "HAVE_NOTHING", 0 },
 	{ "HAVE_METADATA", 1 },
 	{ "HAVE_CURRENT_DATA", 2 },
@@ -74,21 +65,14 @@ static const struct bind_constant media_constants[] = {
 	{ NULL, 0 }
 };
 
-/* The attributes of HTMLVideoElement. */
-static const struct bind_attribute video_attributes[] = {
-	{ "videoWidth", media_video_width, NULL },
-	{ "videoHeight", media_video_height, NULL },
-	{ NULL, NULL, NULL }
-};
-
 /* The HTMLMediaElement interface. */
 const struct bind_interface bind_html_media_element_interface = {
-	"HTMLMediaElement", BIND_HTML_ELEMENT, 0, NULL, media_attributes, media_operations, media_constants
+	"HTMLMediaElement", BIND_HTML_ELEMENT, 0, NULL, NULL, media_operations, media_constants
 };
 
 /* The HTMLVideoElement interface (video elements'). */
 const struct bind_interface bind_html_video_element_interface = {
-	"HTMLVideoElement", BIND_HTML_MEDIA_ELEMENT, 0, NULL, video_attributes, NULL, NULL
+	"HTMLVideoElement", BIND_HTML_MEDIA_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
 /* The HTMLAudioElement interface (audio elements'). */
@@ -97,9 +81,65 @@ const struct bind_interface bind_html_audio_element_interface = {
 };
 
 /*
- * Tells a media element's script side what the host saw.
- *
- * Not written yet: the script side is told nothing and answers 0.
+ * Adds the media natives (mediaState, mediaCall, mediaRanges,
+ * mediaCurrentSrc, mediaErrorMessage, setMediaHook, mediaType) to the
+ * object the prelude is given.  Returns 0, or the error of making one.
+ */
+int
+bind_media_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	int status;
+
+	/* mediaState(element): the element's numbers. */
+	status = js_builtin_function(realm, "mediaState", 1, media_native_state, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaState", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* mediaCall(element, request, value): a play, a seek, a load, a rate... */
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaCall", 3, media_native_call, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaCall", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* mediaRanges(element, which): buffered, seekable or played as start and end numbers. */
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaRanges", 2, media_native_ranges, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaRanges", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* mediaCurrentSrc(element) and mediaErrorMessage(element): text. */
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaCurrentSrc", 1, media_native_current_src, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaCurrentSrc", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaErrorMessage", 1, media_native_error_message, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaErrorMessage", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* setMediaHook(function): the function the host's news comes to. */
+	if (status == 0)
+		status = js_builtin_function(realm, "setMediaHook", 1, media_native_set_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setMediaHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* mediaType(type, use): the browser's answer about a media type. */
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaType", 2, media_native_type, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaType", vm_value_cell(function), JS_BUILTIN_METHOD);
+	return status;
+}
+
+/*
+ * Tells a media element's script side what the host saw: calls the hook the
+ * prelude set with what (BIND_MEDIA_NOTIFY_*), the element and the text.
+ * The hook only queues work; it runs no script of the page.  *answer is
+ * what the hook returned (0 without a hook, or when it threw: the
+ * exception is reported).  Returns 0, or ENOMEM.
  */
 int
 bind_media_notify(
@@ -109,14 +149,45 @@ bind_media_notify(
 	const char *text,
 	int *answer)
 {
-	UNUSED_PARAMETER(window);
-	UNUSED_PARAMETER(element);
-	UNUSED_PARAMETER(what);
-	UNUSED_PARAMETER(text);
+	struct vm_realm *realm;
+	struct vm_string *string;
+	vm_value arguments[3];
+	vm_value returned;
+	int status;
 
-	/* No script side yet: the answer is 0. */
+	/* No answer unless the hook gives one. */
 	if (answer != NULL)
 		*answer = 0;
+	realm = window->realm;
+	if (window->media_hook == NULL || window->detached)
+		return 0;
+
+	/* The arguments: what, the element's wrapper, and the text last (a string made now is not left across another allocation). */
+	arguments[0] = vm_value_int32(what);
+	status = bind_wrap(window, &element->node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = VM_VALUE_NULL;
+	if (text != NULL) {
+		string = vm_string_from_utf8(realm->heap, text, strlen(text));
+		if (string == NULL)
+			return ENOMEM;
+		arguments[2] = vm_value_cell((struct vm_cell *)string);
+	}
+
+	/* The call; a hook that throws is reported and answers 0. */
+	status = vm_call(realm, vm_value_cell(window->media_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status != 0)
+		return status;
+
+	/* A number answers. */
+	if (answer != NULL && vm_value_is_number(returned))
+		*answer = (int)vm_value_as_number(returned);
 	return 0;
 }
 
@@ -142,133 +213,152 @@ media_this(
 	return 0;
 }
 
-/* Asks the host about this element (its state, or a play, a pause or a seek); a host without media reports none. */
+/* Finds the media element the first argument of a native is (a TypeError for any other). */
 static int
-media_ask(
+media_element_argument(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	struct dom_element **element)
+{
+	struct dom_element *found;
+	int status;
+
+	/* An element. */
+	status = media_this(realm, js_argument(args, count, 0), &found);
+	if (status != 0)
+		return status;
+
+	/* A <video> or an <audio>. */
+	if (found->ns != DOM_NS_HTML || (found->tag != DOM_TAG_VIDEO && found->tag != DOM_TAG_AUDIO))
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the media element. */
+	*element = found;
+	return 0;
+}
+
+/* Makes a string value of UTF-8 text. */
+static int
+media_text_result(
+	struct vm_realm *realm,
+	const char *text,
+	size_t length,
+	vm_value *result)
+{
+	struct vm_string *string;
+
+	/* The string. */
+	string = vm_string_from_utf8(realm->heap, text, length);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell((struct vm_cell *)string);
+	return 0;
+}
+
+/* Asks the browser about a type given as a script value (a string, or what turns into one) for a use; *answer is MEDIA_TYPE_*. */
+static int
+media_type_answer(
+	struct vm_realm *realm,
+	vm_value text,
+	unsigned use,
+	unsigned *answer)
+{
+	struct vm_string *type;
+	struct wb_buffer bytes;
+	unsigned kinds;
+	int status;
+
+	/* The type's bytes. */
+	*answer = MEDIA_TYPE_NO;
+	status = vm_to_string(realm, text, &type);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&bytes);
+	status = vm_string_to_utf8(type, &bytes);
+	if (status != 0) {
+		wb_buffer_release(&bytes);
+		return status;
+	}
+
+	/* The answer; a type the check refuses is not playable. */
+	status = wb_media_type_check(wb_buffer_string(&bytes), bytes.length, use, answer, &kinds);
+	wb_buffer_release(&bytes);
+	if (status != 0)
+		*answer = MEDIA_TYPE_NO;
+	return 0;
+}
+
+/* mediaState(element): the element's state as an array of numbers (struct bind_media's fields in order). */
+static int
+media_native_state(
 	struct vm_realm *realm,
 	vm_value this_value,
-	int request,
-	double value,
-	struct bind_media *state)
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
 {
-	struct dom_element *element;
+	struct bind_media state;
 	struct bind_window *window;
+	struct dom_element *element;
+	struct vm_object *array;
+	double numbers[MEDIA_STATE_COUNT];
+	int index;
 	int status;
 
-	/* The element. */
-	memset(state, 0, sizeof(*state));
-	state->paused = 1;
-	status = media_this(realm, this_value, &element);
+	UNUSED_PARAMETER(this_value);
+
+	/* The element, and the host's state of it (a window without media says the defaults). */
+	status = media_element_argument(realm, args, count, &element);
 	if (status != 0)
 		return status;
-
-	/* The host's answer (an element without media is paused and has nothing). */
+	memset(&state, 0, sizeof(state));
+	state.paused = 1;
+	state.duration = NAN;
+	state.playback_rate = 1.0;
+	state.default_playback_rate = 1.0;
+	state.volume = 1.0;
+	state.preserves_pitch = 1;
 	window = bind_window_of(realm);
-	if (window->host.media == NULL)
-		return 0;
-	(void)window->host.media(window->host.context, element, request, value, state);
-	return 0;
-}
+	if (window->host.media != NULL)
+		(void)window->host.media(window->host.context, element, BIND_MEDIA_STATE, 0.0, &state);
 
-/* Reports whether the element is paused (paused). */
-static int
-media_paused(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_media state;
-	int status;
+	/* The numbers in the order of the structure. */
+	numbers[0] = (double)state.has;
+	numbers[1] = (double)state.network_state;
+	numbers[2] = (double)state.ready_state;
+	numbers[3] = (double)state.paused;
+	numbers[4] = (double)state.ended;
+	numbers[5] = (double)state.seeking;
+	numbers[6] = state.current_time;
+	numbers[7] = state.duration;
+	numbers[8] = state.playback_rate;
+	numbers[9] = state.default_playback_rate;
+	numbers[10] = state.volume;
+	numbers[11] = (double)state.muted;
+	numbers[12] = (double)state.preserves_pitch;
+	numbers[13] = (double)state.error;
+	numbers[14] = (double)state.width;
+	numbers[15] = (double)state.height;
+	numbers[16] = (double)state.decoded;
+	numbers[17] = (double)state.dropped;
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The host's state. */
-	status = media_ask(realm, this_value, BIND_MEDIA_STATE, 0.0, &state);
+	/* The array of them. */
+	status = bind_array_create(realm, &array);
 	if (status != 0)
 		return status;
-	*result = vm_value_boolean(state.paused);
-	return 0;
-}
-
-/* Reports whether the element played to its end (ended). */
-static int
-media_ended(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_media state;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The host's state. */
-	status = media_ask(realm, this_value, BIND_MEDIA_STATE, 0.0, &state);
-	if (status != 0)
-		return status;
-	*result = vm_value_boolean(state.ended);
-	return 0;
-}
-
-/* Reports where the element is, in seconds (currentTime). */
-static int
-media_current_time_get(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_media state;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The host's state. */
-	status = media_ask(realm, this_value, BIND_MEDIA_STATE, 0.0, &state);
-	if (status != 0)
-		return status;
-	*result = vm_value_number(state.current_time);
-	return 0;
-}
-
-/* Moves the element to a time in seconds (currentTime =). */
-static int
-media_current_time_set(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_media state;
-	double seconds;
-	int status;
-
-	/* The time asked. */
-	seconds = 0.0;
-	if (count > 0U) {
-		status = vm_to_number(realm, args[0], &seconds);
+	for (index = 0; index < MEDIA_STATE_COUNT; index++) {
+		status = vm_object_define(realm->heap, array, vm_value_int32(index), vm_value_number(numbers[index]), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}
-
-	/* Asked of the host. */
-	status = media_ask(realm, this_value, BIND_MEDIA_SEEK, seconds, &state);
-	*result = VM_VALUE_UNDEFINED;
-	return status;
+	*result = vm_value_cell(array);
+	return 0;
 }
 
-/* Reports the element's length in seconds, NaN before it is known (duration). */
+/* mediaCall(element, request, value): asks the host; a refusal (ENOTSUP) is a NotSupportedError. */
 static int
-media_duration(
+media_native_call(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -276,188 +366,213 @@ media_duration(
 	vm_value *result)
 {
 	struct bind_media state;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The host's state; nothing known is NaN. */
-	status = media_ask(realm, this_value, BIND_MEDIA_STATE, 0.0, &state);
-	if (status != 0)
-		return status;
-	*result = vm_value_number(state.duration);
-	if (state.ready_state == MEDIA_HAVE_NOTHING)
-		*result = vm_value_number(0.0 / 0.0);
-	return 0;
-}
-
-/* Reports how ready the element is (readyState). */
-static int
-media_ready_state(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_media state;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The host's state. */
-	status = media_ask(realm, this_value, BIND_MEDIA_STATE, 0.0, &state);
-	if (status != 0)
-		return status;
-	*result = vm_value_int32(state.ready_state);
-	return 0;
-}
-
-/* Reports whether the element has the muted attribute (muted). */
-static int
-media_muted_get(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	const struct dom_attribute *attribute;
+	struct bind_window *window;
 	struct dom_element *element;
-	struct vm_string *name;
+	double request;
+	double value;
+	int error;
 	int status;
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(this_value);
 
-	/* The element and the attribute. */
-	status = media_this(realm, this_value, &element);
+	/* The element, the request and its value. */
+	*result = VM_VALUE_UNDEFINED;
+	status = media_element_argument(realm, args, count, &element);
 	if (status != 0)
 		return status;
-	name = vm_atom_from_ascii(realm->heap, "muted");
-	if (name == NULL)
+	status = vm_to_number(realm, js_argument(args, count, 1), &request);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 2), &value);
+	if (status != 0)
+		return status;
+
+	/* A window without media does nothing. */
+	window = bind_window_of(realm);
+	if (window->host.media == NULL)
+		return 0;
+
+	/* The host's answer. */
+	error = window->host.media(window->host.context, element, (int)request, value, &state);
+	if (error == 0)
+		return 0;
+	if (error == ENOMEM)
 		return ENOMEM;
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
-	*result = vm_value_boolean(attribute != NULL);
+	if (error == ENOTSUP)
+		return bind_throw_dom(realm, "NotSupportedError", "The operation is not supported.");
+	return bind_throw_dom(realm, "InvalidStateError", "The element cannot do this.");
+}
+
+/* mediaRanges(element, which): the ranges as an array of start and end numbers. */
+static int
+media_native_ranges(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct vm_object *array;
+	struct wb_vector ranges;
+	double which;
+	double edge;
+	size_t index;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The element and which ranges. */
+	status = media_element_argument(realm, args, count, &element);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 1), &which);
+	if (status != 0)
+		return status;
+
+	/* The host's ranges (none without media). */
+	window = bind_window_of(realm);
+	wb_vector_init(&ranges, sizeof(double));
+	if (window->host.media_ranges != NULL) {
+		error = window->host.media_ranges(window->host.context, element, (int)which, &ranges);
+		if (error != 0) {
+			wb_vector_release(&ranges);
+			return ENOMEM;
+		}
+	}
+
+	/* The array of them. */
+	status = bind_array_create(realm, &array);
+	for (index = 0; status == 0 && index < ranges.count; index++) {
+		edge = *(double *)wb_vector_at(&ranges, index);
+		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_number(edge), VM_PROPERTY_DEFAULT);
+	}
+	wb_vector_release(&ranges);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(array);
 	return 0;
 }
 
-/* Sets or takes away the muted attribute (muted =). */
+/* Gives the host's text of an element (which 0: currentSrc, 1: the error's message) as a string. */
 static int
-media_muted_set(
+media_native_text(
 	struct vm_realm *realm,
-	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
+	int which,
 	vm_value *result)
 {
+	struct bind_window *window;
 	struct dom_element *element;
-	struct vm_string *name;
-	struct vm_string *empty;
-	int muted;
+	struct wb_buffer text;
 	int status;
 
-	/* The element and the attribute's name. */
-	*result = VM_VALUE_UNDEFINED;
-	status = media_this(realm, this_value, &element);
+	/* The element, and the host's text (empty when it has none). */
+	status = media_element_argument(realm, args, count, &element);
 	if (status != 0)
 		return status;
-	name = vm_atom_from_ascii(realm->heap, "muted");
-	empty = vm_atom_from_ascii(realm->heap, "");
-	if (name == NULL || empty == NULL)
-		return ENOMEM;
+	wb_buffer_init(&text);
+	window = bind_window_of(realm);
+	if (window->host.media_text != NULL) {
+		status = window->host.media_text(window->host.context, element, which, &text);
+		if (status != 0) {
+			wb_buffer_release(&text);
+			return ENOMEM;
+		}
+	}
 
-	/* Set or taken away. */
-	muted = 0;
-	if (count > 0U)
-		muted = vm_to_boolean(args[0]);
-	if (muted)
-		status = dom_element_set_attribute(element, name, empty);
-	else
-		status = dom_element_remove_attribute(element, name);
+	/* The string. */
+	status = media_text_result(realm, text.data == NULL ? "" : wb_buffer_string(&text), text.length, result);
+	wb_buffer_release(&text);
 	return status;
 }
 
-/* Asks the element to play; returns a Promise resolved at once (play()). */
+/* mediaCurrentSrc(element): the URL the element chose, "" for none. */
 static int
-media_play(
+media_native_current_src(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_media state;
-	vm_value promise;
-	int status;
+	UNUSED_PARAMETER(this_value);
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
+	/* The host's text 0. */
+	return media_native_text(realm, args, count, 0, result);
+}
 
-	/* Asked of the host. */
-	status = media_ask(realm, this_value, BIND_MEDIA_PLAY, 0.0, &state);
-	if (status != 0)
-		return status;
+/* mediaErrorMessage(element): the reason of the element's error, "" for none. */
+static int
+media_native_error_message(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
 
-	/* The Promise, resolved. */
-	status = vm_promise_create(realm, NULL, &promise);
-	if (status != 0)
-		return status;
-	status = vm_promise_resolve(realm, promise, VM_VALUE_UNDEFINED);
-	if (status != 0)
-		return status;
-	*result = promise;
+	/* The host's text 1. */
+	return media_native_text(realm, args, count, 1, result);
+}
+
+/* setMediaHook(function): the function bind_media_notify calls (what, element, text). */
+static int
+media_native_set_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A function. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setMediaHook: parameter 1 is not a function.");
+
+	/* The window keeps it (and marks it). */
+	window = bind_window_of(realm);
+	window->media_hook = vm_value_as_cell(hook);
 	return 0;
 }
 
-/* Asks the element to pause (pause()). */
+/* mediaType(type, use): 0, 1 or 2 for a media type that cannot, may or can probably be played (use 0), or taken by Media Source Extensions (use 1). */
 static int
-media_pause(
+media_native_type(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_media state;
+	unsigned answer;
+	double use;
 	int status;
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(this_value);
 
-	/* Asked of the host. */
-	status = media_ask(realm, this_value, BIND_MEDIA_PAUSE, 0.0, &state);
-	*result = VM_VALUE_UNDEFINED;
-	return status;
+	/* The use, and the answer. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &use);
+	if (status != 0)
+		return status;
+	status = media_type_answer(realm, js_argument(args, count, 0), use == 1.0 ? MEDIA_TYPE_MSE : MEDIA_TYPE_PLAY, &answer);
+	if (status != 0)
+		return status;
+	*result = vm_value_int32((int32_t)answer);
+	return 0;
 }
 
-/* Starts the element's loading again: nothing in this pass (load()). */
-static int
-media_load(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct dom_element *element;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* this must be an element. */
-	status = media_this(realm, this_value, &element);
-	*result = VM_VALUE_UNDEFINED;
-	return status;
-}
-
-/*
- * Tells whether a type can be played (canPlayType): "maybe" for the
- * containers the reader knows (MP4 and WebM, video or audio), "" for
- * others.
- */
+/* Tells whether a type can be played (canPlayType): "", "maybe" or "probably". */
 static int
 media_can_play_type(
 	struct vm_realm *realm,
@@ -466,100 +581,24 @@ media_can_play_type(
 	unsigned count,
 	vm_value *result)
 {
-	static const char *const known[] = { "video/mp4", "audio/mp4", "audio/x-m4a", "video/webm", "audio/webm", "video/x-matroska", NULL };
 	struct dom_element *element;
-	struct vm_string *type;
-	struct vm_string *answer;
-	struct wb_buffer bytes;
-	const char *text;
-	size_t length;
-	size_t index;
-	int same;
+	unsigned answer;
 	int status;
 
-	/* this must be an element, and the type a string. */
+	/* this must be an element. */
 	status = media_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	type = NULL;
-	if (count > 0U) {
-		status = vm_to_string(realm, args[0], &type);
-		if (status != 0)
-			return status;
-	}
 
-	/* The type's bytes. */
-	wb_buffer_init(&bytes);
-	if (type != NULL) {
-		status = vm_string_to_utf8(type, &bytes);
-		if (status != 0) {
-			wb_buffer_release(&bytes);
-			return status;
-		}
-	}
-
-	/* A known container's type, alone or before its parameters. */
-	answer = vm_atom_from_ascii(realm->heap, "");
-	text = wb_buffer_string(&bytes);
-	for (index = 0; type != NULL && known[index] != NULL; index++) {
-		length = strlen(known[index]);
-		same = strncmp(text, known[index], length);
-		if (same == 0 && (text[length] == '\0' || text[length] == ';' || text[length] == ' '))
-			answer = vm_atom_from_ascii(realm->heap, "maybe");
-	}
-
-	/* The bytes are not needed after. */
-	wb_buffer_release(&bytes);
-
-	/* The answer. */
-	if (answer == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(answer);
-	return 0;
-}
-
-/* Reports the video's width in pixels, 0 before it is known (videoWidth). */
-static int
-media_video_width(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_media state;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The host's state. */
-	status = media_ask(realm, this_value, BIND_MEDIA_STATE, 0.0, &state);
+	/* The answer for the type given (none given is the string "undefined" as a string, which is not playable). */
+	status = media_type_answer(realm, js_argument(args, count, 0), MEDIA_TYPE_PLAY, &answer);
 	if (status != 0)
 		return status;
-	*result = vm_value_int32(state.width);
-	return 0;
-}
 
-/* Reports the video's height in pixels, 0 before it is known (videoHeight). */
-static int
-media_video_height(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_media state;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The host's state. */
-	status = media_ask(realm, this_value, BIND_MEDIA_STATE, 0.0, &state);
-	if (status != 0)
-		return status;
-	*result = vm_value_int32(state.height);
-	return 0;
+	/* The word. */
+	if (answer == MEDIA_TYPE_PROBABLY)
+		return media_text_result(realm, "probably", 8U, result);
+	if (answer == MEDIA_TYPE_MAYBE)
+		return media_text_result(realm, "maybe", 5U, result);
+	return media_text_result(realm, "", 0U, result);
 }

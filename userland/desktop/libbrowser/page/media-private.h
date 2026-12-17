@@ -1,0 +1,158 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the page's media files share (page/media.c: the engines, the
+ * fetching and the pictures; page/media-element.c: the state machine of a
+ * media element, HTML's media element algorithms).  Only these files
+ * include this header.  Every function runs on the page's (script's)
+ * thread.
+ */
+
+#ifndef KEILAND_BROWSER_PAGE_MEDIA_PRIVATE_H
+#define KEILAND_BROWSER_PAGE_MEDIA_PRIVATE_H
+
+#include "page/page.h"
+#include "page/media-range.h"
+#include "base/audio.h"
+#include "base/ranges.h"
+
+#include "userland/desktop/libmedia/media.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The requests of one media's ranges that are out at once (a read that waits, and the read-ahead). */
+#define MEDIA_RANGE_REQUESTS	2
+
+/* How a media fetched over HTTP is being read: not known yet, by ranges, whole, or no longer readable. */
+#define MEDIA_RANGE_UNKNOWN	0
+#define MEDIA_RANGE_RANGES	1
+#define MEDIA_RANGE_WHOLE	2
+#define MEDIA_RANGE_DEAD	3
+
+/* What the fetching tells the element's network state (media_element_network). */
+#define MEDIA_NET_SENT		0	/* a request went out */
+#define MEDIA_NET_BYTES		1	/* bytes came */
+#define MEDIA_NET_DONE		2	/* nothing more is being fetched */
+
+/*
+ * One request of a media's ranges while it is out: the media, the request,
+ * and the bytes it asked for.  The loader gives the media_range_arrived
+ * callback this record.
+ */
+struct media_fetch {
+	struct page_media *media;
+	struct net_request *request;
+	uint64_t first;
+	uint64_t last;
+	int busy;
+};
+
+/*
+ * One media element of the page: the element (a root of the page's heap
+ * while the page lives), its location, the request while it is fetched,
+ * the bytes it was fetched into (the engine's source reads them), the
+ * engine, the state last read from it, the element's picture, whether it
+ * is a local file, the controls, and the page.  An http(s) media fetched
+ * by ranges also has its block cache, the validator its later requests
+ * carry, how its preload attribute asks it to be fetched, whether the
+ * first request went, how it is being read (MEDIA_RANGE_*), the answers
+ * that came short in a row, and the requests out.  The rest is the
+ * element's own state (HTML 4.8.11), changed by the script's thread only.
+ */
+struct page_media {
+	struct dom_element *element;
+	char *location;
+	struct net_request *request;
+	unsigned char *bytes;
+	size_t length;
+	struct media_engine *engine;
+	struct media_status status;
+	struct img_bitmap bitmap;
+	int local;
+	int sized;
+	int controls;
+	unsigned drawn_state;
+	int drawn_position;
+	struct media_range *range;
+	char *validator;
+	unsigned preload;
+	int range_started;
+	int range_mode;
+	unsigned short_answers;
+	struct media_fetch fetches[MEDIA_RANGE_REQUESTS];
+	struct page *page;
+
+	/* The element's state. */
+	int network_state;		/* BIND_MEDIA_NETWORK_* */
+	int ready_state;		/* BIND_MEDIA_HAVE_* */
+	int paused;
+	int seeking;
+	int autoplaying;
+	int loaded_data;		/* loadeddata fired since the load */
+	int ended_seen;			/* the engine ended and no seek or load came since (the ended attribute) */
+	double current_time;		/* the official playback position */
+	double default_start;		/* the default playback start position */
+	double duration;		/* NaN unknown, +inf unbounded */
+	double playback_rate;
+	double default_rate;
+	double volume;
+	int muted;
+	int preserves_pitch;
+	int error;			/* BIND_MEDIA_ERR_*, 0 none */
+	char *error_message;		/* malloc'd, NULL none */
+	int object;			/* srcObject is not null */
+	int select_pending;		/* the resource selection waits for the stable state */
+	unsigned load_serial;
+	uint64_t seeks_asked;		/* engine seeks asked since the engine opened (0 again at each open: the engine's seeked counts from its open) */
+	struct wb_ranges played;
+	double play_from;		/* start of the range being played, NaN when not playing */
+	double told_time;		/* the position of the last timeupdate */
+	int told_width;
+	int told_height;
+	double progress_at;		/* the time (seconds, monotonic) of the last progress event */
+	double engine_rate;		/* the rate the engine was last given */
+	char *current_src;		/* malloc'd, NULL for "" */
+	struct wb_audio_source *sound;
+	struct media_sound sink;
+	void *mse;			/* the MediaSource attached, NULL for none */
+};
+
+/* The element's state (media-element.c). */
+void media_element_init(struct page_media *media);
+void media_element_release(struct page_media *media);
+int media_element_load(struct page_media *media, int object);
+void media_element_resume(struct page_media *media);
+int media_element_select_wanted(const struct page_media *media);
+void media_element_select_run(struct page_media *media);
+void media_element_set_ready(struct page_media *media, int ready);
+int media_element_play(struct page_media *media);
+void media_element_pause(struct page_media *media);
+void media_element_seek(struct page_media *media, double seconds, int internal);
+void media_element_queue(struct page_media *media, const char *type);
+void media_element_settle(struct page_media *media, const char *exception);
+void media_element_fail(struct page_media *media, int code, const char *message);
+void media_element_follow(struct page_media *media, unsigned before);
+void media_element_network(struct page_media *media, int what);
+void media_element_volume(struct page_media *media, double volume);
+void media_element_mute(struct page_media *media, int muted);
+int media_element_rate(struct page_media *media, double rate, int is_default);
+void media_element_engine_sync(struct page_media *media);
+int media_element_ended(const struct page_media *media);
+int media_element_ranges(const struct page_media *media, int which, struct wb_vector *ranges);
+
+/* What media.c gives media-element.c. */
+int media_attribute(struct page *page, const struct dom_element *element, const char *name, struct wb_buffer *value);
+int media_fetch_start(struct page_media *media, const char *location);
+void media_engine_stop(struct page_media *media);
+void media_fetch_clear(struct page_media *media);
+int media_sound_open(struct page_media *media);
+void media_sound_gain(struct page_media *media);
+void media_engine_rate(struct page_media *media);
+
+#endif
