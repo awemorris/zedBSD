@@ -11,12 +11,14 @@ include mk/config.mk
 include mk/platform-$(PLATFORM)/defaults.mk
 include $(ZEDBSD_CONFIGMK)
 
-# Import KERN_MANPAGES
+# Import KERN_MANPAGES and KERN_REQ_FIRMWARE
 include mk/kernel.mk
 
 ifeq ($(strip $(CONFIG_USERLAND_PROGRAMS)),)
 CONFIG_USERLAND_PROGRAMS := $(USERLAND_PROGRAMS)
 endif
+
+CONFIG_USERLAND_PROGRAMS += $(KERN_REQ_FIRMWARE)
 
 # The programs every image has.  networkd runs ifconfig, route and dhcpc
 # to configure an interface, so they come with it.

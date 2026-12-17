@@ -315,7 +315,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	wayland \
 	wallpapers \
 	xserver \
-	bcm43455-firmware \
 	hand-hershey \
 	noto-color-emoji \
 	ca-certificates \

@@ -9,15 +9,11 @@ explicitly selected, verifies all declared bytes before publishing its cache,
 and installs the firmware below `/lib/firmware` together with its applicable
 license, WHENCE record when required, and provenance manifest.
 
-Every Firmware menu entry is selectable on every CPU architecture. The build
-registry supplies the same catalog to the menu, configuration saving and image
-packaging; selection follows the attached device rather than the CPU. Selecting
-a firmware package installs its data without enabling a hardware driver. The
-other way round, menuconfig selects the firmware a driver needs when the
-driver is turned on, and drops it when no driver that is on needs it any more
-(`config/drivers/firmware.list`), and the firmware a board needs whatever
-its drivers are when the board is chosen; the licenses are still accepted
-when the image is built.
+A program is selected by naming it in `CONFIG_USERLAND_PROGRAMS`; naming `NAME`
+or `NAME-firmware` selects `userland/firmware/NAME/` (`mk/userland.mk`). Turning
+a driver on selects its firmware package as well, through `KERN_REQ_FIRMWARE` in
+the driver's block of `mk/kernel.mk`. Selecting a firmware package alone does
+not turn a driver on. The licenses are accepted when the image is built.
 
 The entries are `rtl8822b/`, `intel-wifi/`, `intelbt/`, `i915/`, `xe/`, `brcmbt/`,
 `bcm43455/`, `mt792x/`, `nvidia-gsp/`, `powervr/`, `intelmid64-powervr/`, `wave511/`, `mali-csf/`, `cirrus-audio/`, and `amlogic-s7d/`; future
@@ -81,7 +77,8 @@ whose `debian/copyright` places them under the Cypress licence. The
 same NVRAM values are published in linux-firmware under GPL-2.0+, so the
 package installs the plain `LICENCE.cypress` and `GPL-2` of the official
 linux-firmware commit above together with the full `debian/copyright` and
-the manifest. Only the Raspberry Pi 4 image configuration selects it.
+the manifest. Turning on the Raspberry Pi 4 or Raspberry Pi 5 Wi-Fi driver
+selects it.
 Its focused check is `plan/ws206/tests/bcm43455-firmware-package-test.sh`.
 `nvidia-gsp/` (package `nvidia-gsp-firmware`) uses the same official
 linux-firmware commit and installs NVIDIA's GSP-RM firmware 570.144 for
@@ -104,7 +101,7 @@ images.
 `powervr/` (package `powervr-firmware`) installs Imagination's PowerVR Rogue
 firmware 1.1.OS@6976702 for the BXE-4-32 (BVNC 36.50.54.182) of the
 VisionFive 2's StarFive JH7110, which the powervr driver loads
-(`CONFIG_DRIVER_POWERVR`, plan/ws269/design.md sections 3.3 and 4):
+(`CONFIG_DRIVER_VF2_GPU_VPU`, plan/ws269/design.md sections 3.3 and 4):
 `powervr/rogue_36.50.54.182_v1.fw`, together with the complete
 `LICENSE.powervr`, WHENCE, and manifest. The file is not in kernel.org's
 linux-firmware; the upstream is Imagination's fork
@@ -115,26 +112,23 @@ redistribution of the unmodified binary with its notice and disclaimer, only
 for use with products licensed by Imagination. **It forbids reverse
 engineering, decompilation and disassembly: do not disassemble this firmware.**
 The driver is developed from the firmware's trace buffer, its interface's
-replies and register values alone. The driver is not built yet; when its catalog
-row is added (plan/ws269, p004, on by default for the VisionFive 2), its
-`config/drivers/firmware.list` row makes selecting it select the package.
-Until then the package is chosen in the Firmware menu. The license is accepted
-when the image is built. The kernel reads the file from the root file system, which is built from the
+replies and register values alone. Turning on the driver selects the package.
+The license is accepted when the image is built. The kernel reads the file from the root file system, which is built from the
 same tree for every root image.
 `intelmid64-powervr/` (package `intelmid64-powervr-firmware`) installs the Intel
 Moorefield PowerVR Rogue G6430 signed GPU firmware 1.72.4.12 for the Intel Atom
 Z3560 / Z3580 (ASUS ZenFone 2 ZE550ML / ZE551ML, ASUS Nexus Player "fugu"), which the
-Intel MID PowerVR driver loads (`CONFIG_DRIVER_INTELMID_POWERVR`):
+Intel MID PowerVR driver loads (`CONFIG_DRIVER_INTELMID64_GPU_VPU`):
 `powervr/rgx.fw.signed.1.72.4.12` (and symlinks `powervr/rgx.fw.signed` and `powervr/rgx.fw`),
 together with `LICENSE.intel` and the manifest. The upstream is Google's official
 AOSP Nexus Player device binary driver package `intel-fugu-opr2.170623.027-82108990.tgz`
 (SHA-256 `114c20b8335f3c166c76d590c6d238153c463c2fa2dea3da56d1ce3ffd1ec6ed`), with
 `LICENSE.intel` from Google AOSP's `device/asus/fugu` repository (`self-extractors/intel/LICENSE`).
-Selecting the `intelmid64` platform or the driver selects the package.
+The `intelmid64` platform defaults name the package.
 `wave511/` (package `wave511-firmware`) installs the Chips&Media Wave511
 video decoder firmware of the VisionFive 2's StarFive JH7110 (revision
 0x0002d46a, which the decoder's identity query reports), which the Wave5
-decoder driver boots (`CONFIG_DRIVER_VF2_VPU`):
+decoder driver boots (`CONFIG_DRIVER_VF2_GPU_VPU`):
 `wave511/chagall.bin`, together with the `LICENSE.txt` beside it upstream and
 the manifest. The upstream is StarFive's `github.com/starfive-tech/soft_3rdpart`,
 branch `JH7110_VisionFive2_devel`, pinned to commit
@@ -142,14 +136,15 @@ branch `JH7110_VisionFive2_devel`, pinned to commit
 `LICENSE.txt` permits redistribution and use in binary form with its notice,
 conditions and disclaimer. **It forbids reverse engineering, decompilation and
 disassembly: do not disassemble this firmware.** The driver uses only the
-firmware's command replies and register values. Selecting the driver selects
-the package (`config/drivers/firmware.list`).
+firmware's command replies and register values. Turning on the driver selects
+the package.
 `mali-csf/` (package `mali-csf-firmware`) uses the official linux-firmware
 commit above and installs `arm/mali/arch10.8/mali_csffw.bin`, the program of the
 Command Stream Frontend of the ODROID-C5's Mali-G310, under the arch 10.8,
 10.10 and 10.12 names linux-firmware gives the same bytes, with the complete
-`LICENCE.mali_csffw`, WHENCE and the manifest; the mali driver
-(`CONFIG_DRIVER_MALI_GPU`) selects it. `amlogic-s7d/` (package
+`LICENCE.mali_csffw`, WHENCE and the manifest; no
+driver of the current build uses it, so a configuration names the package
+itself. `amlogic-s7d/` (package
 `amlogic-s7d-bootloader`) is the ODROID-C5's bootloader: Amlogic's signed boot
 stages and Hardkernel's U-Boot, in sectors 1 to 6538 of Hardkernel's official
 ODROID-C5 image `ubuntu-22.04-gnome-desktop-odroidc5-20260610-bsp-boot.img.xz`.
@@ -158,7 +153,7 @@ with Amlogic's `LICENSE.amlogic`, in the firmware repository below, which is
 the package's only network source (without it the two files are placed by
 hand, as the notice says). The package checks the image's size and SHA-256,
 decompresses it, cuts the sectors and checks their size and SHA-256 too.
-Choosing the ODROID-C5 board selects it; the image build writes the area from
+A configuration for the ODROID-C5 names it; the image build writes the area from
 the SD card's sector 1 and the root file system gets only `LICENSE.amlogic`,
 U-Boot's `GPL-2` (from linux-firmware), the notice and the manifest. Amlogic's license allows redistribution only
 with its written permission, which Hardkernel holds; the files are
@@ -177,7 +172,7 @@ it says nothing about modification or reverse engineering, so the package
 ships the bytes unmodified and the driver reads only the layout it needs to
 download them. The MT7927 files are not in the pinned commit and are not in
 this package.
-Every entry is default-off, and ordinary builds perform no firmware fetch.
+A build selects the firmware of the drivers it turns on and fetches those packages; a build that turns on none of them performs no firmware fetch.
 
 Every file a package fetches is also kept, byte for byte and with its license
 texts, in the GitHub repository `awemorris/zedBSD-firmware`, one directory per
@@ -195,8 +190,6 @@ license text, and asks `yes/no`. An accepted text is recorded beside the cache
 again; a changed text is. Any other answer, or none, stops the build without
 fetching. A build goal asks while make reads the makefiles, so `make -j` is
 safe; an unattended build answers first with `yes | make firmware-licenses`,
-as CI does. The build menu (`make menuconfig`, Build boot image) asks in a
-license screen of its own before it builds: `make firmware-licenses-pending`
-lists what would be asked without asking, and `license-agree.sh` in its
-accept mode writes the record.
+as CI does. `make firmware-licenses-pending` lists what would be asked without
+asking.
 This hierarchy is package organization, not a common hardware-driver layer.
