@@ -141,7 +141,7 @@ are in [`sysctl(7)`](../../userland/base/man/man7/sysctl.7).
 it was created. A read returns a header (`struct tcp_stats_header`) followed by
 `count` entries (`struct tcp_stats_entry`), both in
 [`include/uapi/sysctl.h`](../../include/uapi/sysctl.h). The current version is
-`TCP_STATS_VERSION`, 4. A later version only appends fields to the end of an
+`TCP_STATS_VERSION`, 5. A later version only appends fields to the end of an
 entry; it does not move or resize the ones before. A reader therefore checks
 `version`, and takes the sizes from the header: `struct_size` for the header
 and `element_size` for each entry. A reader of an older version reads the
@@ -155,15 +155,16 @@ privilege, but the three sequence numbers are given to the superuser only.
 
 The version a field first appears in is in the "Since version" column.
 Version 2 added the congestion control's fields, version 3 the loss recovery
-counts, and version 4 the ECN, SYN cookie, Fast Open, offload and BBR fields.
+counts, version 4 the ECN, SYN cookie, Fast Open, offload and BBR fields, and
+version 5 what the devices hold of the connection.
 
 ### 4.1 Header
 
 | Field | Since version | Meaning |
 | --- | --- | --- |
-| `version` | 1 | `TCP_STATS_VERSION`, 4: the layout of the entries. |
+| `version` | 1 | `TCP_STATS_VERSION`, 5: the layout of the entries. |
 | `struct_size` | 1 | The size of this header in bytes (72). |
-| `element_size` | 1 | The size of one entry in bytes (536 in version 4). |
+| `element_size` | 1 | The size of one entry in bytes (552 in version 5). |
 | `count` | 1 | The number of entries that follow. |
 | `packets_total` | 1 | The standard packets of the network stack's pool. |
 | `packets_used` | 1 | How many of them are taken now. |
@@ -262,6 +263,9 @@ counts, and version 4 the ECN, SYN cookie, Fast Open, offload and BBR fields.
 | `gro_merges` | 4 | Received segments merged onto another before TCP saw them; 0 while GRO is off. |
 | `bbr_bandwidth` | 4 | BBR's estimate of the path's bandwidth, in bytes per second (`TCP_STATS_HAVE_BBR`). |
 | `bbr_min_rtt_us` | 4 | The shortest round trip BBR keeps, in microseconds; 0 before the first sample. |
+| `tsq_held` | 5 | The bytes the network devices hold of the connection (TCP Small Queues; `TCP_STATS_HAVE_TSQ` covers this and the two after it). |
+| `tsq_ceiling` | 5 | The bound a device's refusal for a full queue set on `tsq_held`, as it has grown since; 0 when none. |
+| `tsq_rate_shift` | 5 | The shift of the pacing rate that gives the share the connection may keep queued: 0 before a counted segment, 8 through a wireless device, 10 through any other. |
 
 ### 4.3 Values
 
@@ -282,6 +286,7 @@ The bits of `features`:
 | `TCP_STATS_HAVE_FASTOPEN` | 0x400 | `fastopen_cookies_sent` to `fastopen_fallbacks` |
 | `TCP_STATS_HAVE_OFFLOAD` | 0x800 | `tso_frames`, `gro_merges` |
 | `TCP_STATS_HAVE_BBR` | 0x1000 | `bbr_state`, `bbr_bandwidth`, `bbr_min_rtt_us`: the entry's congestion control is BBR |
+| `TCP_STATS_HAVE_TSQ` | 0x2000 | `tsq_held`, `tsq_ceiling`, `tsq_rate_shift` |
 
 The values of `cc`: `TCP_STATS_CC_RENO` 0, `TCP_STATS_CC_CUBIC` 1,
 `TCP_STATS_CC_BBR` 2.

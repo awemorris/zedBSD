@@ -371,6 +371,15 @@
 #define TCP_TSQ_CEILING_SHIFT 1U
 
 /*
+ * A device that aggregates frames (a wireless one) sends bursts that
+ * fill by the queue's depth: halving the queue at a refusal thins them
+ * and costs throughput.  The ring refuses a little before it is full, so
+ * keeping seven eighths of what was held after a refusal still never
+ * fills it.
+ */
+#define TCP_TSQ_CEILING_SHIFT_WLAN 3U
+
+/*
  * The boot tokens of TCP Small Queues.  Without either, a segment is
  * counted through every device that gives its packets back;
  * TCP_TSQ_TOKEN says the same (it is accepted so that a command line that
@@ -4673,6 +4682,12 @@ tcp_stats_fill_locked(
 	entry->features |= TCP_STATS_HAVE_OFFLOAD;
 	entry->tso_frames = counters->tso_frames;
 	entry->gro_merges = counters->gro_merges;
+
+	/* What the devices hold of it, the bound they set on it and the share of the pacing rate (version 5). */
+	entry->features |= TCP_STATS_HAVE_TSQ;
+	entry->tsq_held = atomic_load_acquire(&endpoint->tcp.tsq_state) & TCP_TSQ_BYTES;
+	entry->tsq_ceiling = tcp_tsq_ceiling_locked(endpoint);
+	entry->tsq_rate_shift = atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift);
 }
 
 /*
@@ -5051,6 +5066,25 @@ tcp_tsq_charge(
 }
 
 /*
+ * The shift of what the devices held of a connection when one refused
+ * its segment, which gives what the connection is bounded to: a
+ * connection through a wireless device (its tsq_rate_shift is the
+ * wireless one) keeps TCP_TSQ_CEILING_SHIFT_WLAN's share, any other
+ * TCP_TSQ_CEILING_SHIFT's.
+ */
+static unsigned
+tcp_tsq_ceiling_shift(
+	const struct tcp_endpoint *endpoint)
+{
+	/* A connection through a wireless device keeps more of its queue. */
+	if (atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift) == TCP_TSQ_RATE_SHIFT_WLAN)
+		return TCP_TSQ_CEILING_SHIFT_WLAN;
+
+	/* Any other: half. */
+	return TCP_TSQ_CEILING_SHIFT;
+}
+
+/*
  * Bounds the connection by the device after a device that reports its
  * completions refused one of its data segments for a full queue
  * (TCP_TSQ_CEILING_SHIFT), taking the socket lock.  What the devices hold
@@ -5069,11 +5103,11 @@ tcp_tsq_device_full(
 	/* The bound is read under the socket lock, which nests inside the output lock the caller holds. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	/* Half of what the devices hold of it, from now. */
+	/* Most of what the devices hold of it (half, or seven eighths through a wireless device), from now. */
 	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
 	held = state & TCP_TSQ_BYTES;
 	if (held != 0) {
-		endpoint->tcp.tsq_ceiling = held - (held >> TCP_TSQ_CEILING_SHIFT);
+		endpoint->tcp.tsq_ceiling = held - (held >> tcp_tsq_ceiling_shift(endpoint));
 		endpoint->tcp.tsq_ceiling_since = sched_ticks();
 	}
 
