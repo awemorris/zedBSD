@@ -409,6 +409,18 @@ static const struct xe_compile_fs_layout xe_compile_fs_gen125 = {
 #define COMPILE_SAMPLE_LOD		2U
 
 /*
+ * A cube array's sample_l and sample_b on Xe2 take the level of detail or
+ * the bias and the layer in one parameter: the layer, rounded to even and
+ * clamped to 0..511, in the low nine bits, the level's or bias's bits above
+ * them.
+ *
+ * Values referenced: Mesa 25.0.7
+ * src/intel/compiler/intel_nir_lower_texture.c (pack_lod_and_array_index).
+ */
+#define COMPILE_LAYER_MAX		511U
+#define COMPILE_LEVEL_LAYER_MASK	0xFFFFFE00U
+
+/*
  * Reads what a vertex or fragment shader reads and writes, and places its
  * payload, its values and its staged outputs (see the conventions).
  */
@@ -1245,7 +1257,10 @@ xe_compile_sample(
  * Lowers a texture message (DRV_GPU_IR_TEXTURE): a header when there is a
  * texel offset or the message is a gather, whose channel the header names,
  * then the parameters in the order the IR gives them, each copied bit for
- * bit into consecutive temporaries.  Xe2's sample_d takes the derivatives
+ * bit into consecutive temporaries.  Where the target packs a cube array's
+ * layer with its level of detail or bias (sampler_level_layer_packed), the
+ * layer is no parameter of its own: the one after the coordinate is folded
+ * into the level's (xe_compile_level_layer()).  Xe2's sample_d takes the derivatives
  * of a 1D or 2D coordinate only; one of a 3D or cube image is refused.  A
  * fetch from a multisampled image is the multisample fetch
  * (xe_compile_multisample_fetch()).
@@ -1253,7 +1268,8 @@ xe_compile_sample(
  * Procedure referenced: Mesa 25.0.7
  * src/intel/compiler/brw_lower_logical_sends.cpp (lower_sampler_logical_send,
  * the sample_d layout from Gfx12.5 on), brw_fs_nir.cpp
- * (fs_nir_emit_texture, the gather's channel).
+ * (fs_nir_emit_texture, the gather's channel), intel_nir_lower_texture.c
+ * (pack_lod_and_array_index), brw_nir.c (combined_lod_and_array_index).
  */
 static void
 xe_compile_texture(
@@ -1272,6 +1288,9 @@ xe_compile_texture(
 	uint32_t next;
 	uint32_t dst;
 	uint32_t index;
+	uint32_t level_index;
+	uint32_t packed;
+	uint32_t layer_grf;
 	int gather;
 
 	/* Finds the sampled image the instruction names. */
@@ -1328,8 +1347,30 @@ xe_compile_texture(
 	header = 0U;
 	if (header_bits != 0U || gather != 0)
 		header = 1U;
-	length = header + param_count;
-	payload = xe_compile_temporaries(state, length);
+
+	/*
+	 * A cube array's level or bias and layer share one parameter where the
+	 * target packs them: the parameters are [reference] level u v r layer,
+	 * and the layer, the fifth after the level, is folded into the level.
+	 */
+	packed = 0U;
+	level_index = 0U;
+	if (state->target->sampler_level_layer_packed != 0U && kind == DRV_GPU_IR_IMAGE_CUBE &&
+	    (inst->image_shape & DRV_GPU_IR_IMAGE_ARRAYED) != 0U &&
+	    (message == DRV_GPU_IR_TEXTURE_SAMPLE_BIAS || message == DRV_GPU_IR_TEXTURE_SAMPLE_LOD ||
+	     message == DRV_GPU_IR_TEXTURE_SAMPLE_BIAS_COMPARE || message == DRV_GPU_IR_TEXTURE_SAMPLE_LOD_COMPARE)) {
+		if (message == DRV_GPU_IR_TEXTURE_SAMPLE_BIAS_COMPARE || message == DRV_GPU_IR_TEXTURE_SAMPLE_LOD_COMPARE)
+			level_index = 1U;
+		if (param_count != level_index + 5U) {
+			state->unsupported = 1;
+			return;
+		}
+		packed = 1U;
+	}
+
+	/* One more register than the message holds, for the packing's scratch. */
+	length = header + param_count - packed;
+	payload = xe_compile_temporaries(state, header + param_count);
 	if (state->out_of_registers != 0)
 		return;
 
@@ -1340,14 +1381,45 @@ xe_compile_texture(
 		next++;
 	}
 	for (index = 0U; index < param_count; index++) {
+		if (packed != 0U && index == level_index + 4U)
+			continue;
 		source_grf = xe_compile_grf(state, xe_compile_source(inst, index));
-		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(next), drv_xe_eu_grf_ud(source_grf));
+		if (packed != 0U && index == level_index) {
+			layer_grf = xe_compile_grf(state, xe_compile_source(inst, level_index + 4U));
+			xe_compile_level_layer(state, next, source_grf, layer_grf, payload + length);
+		} else {
+			drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(next), drv_xe_eu_grf_ud(source_grf));
+		}
 		next++;
 	}
 
 	/* Sends the message, and frees its registers. */
 	xe_compile_sampler_send(state, dst, payload, length, header, message, sampler, 0);
-	xe_compile_free(state, payload, length);
+	xe_compile_free(state, payload, header + param_count);
+}
+
+/*
+ * Packs a cube array's level of detail or bias and its layer into the one
+ * parameter register `dst`: the level's bits with the low nine cleared, or
+ * the layer, rounded to even and clamped to 0..511, through `scratch`.  The
+ * layer is a float, a negative one saturates to 0 in the conversion.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/intel/compiler/intel_nir_lower_texture.c (pack_lod_and_array_index).
+ */
+static void
+xe_compile_level_layer(
+	struct xe_compile_state *state,
+	uint32_t dst,
+	uint32_t level_grf,
+	uint32_t layer_grf,
+	uint32_t scratch)
+{
+	drv_xe_eu_alu1(&state->code, XE_EU_RNDE, drv_xe_eu_grf(scratch), drv_xe_eu_grf(layer_grf));
+	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(scratch), drv_xe_eu_grf(scratch));
+	drv_xe_eu_minmax(&state->code, XE_EU_COND_LT, drv_xe_eu_grf_ud(scratch), drv_xe_eu_grf_ud(scratch), drv_xe_eu_imm_ud(COMPILE_LAYER_MAX));
+	drv_xe_eu_alu2(&state->code, XE_EU_AND, drv_xe_eu_grf_ud(dst), drv_xe_eu_grf_ud(level_grf), drv_xe_eu_imm_ud(COMPILE_LEVEL_LAYER_MASK));
+	drv_xe_eu_alu2(&state->code, XE_EU_OR, drv_xe_eu_grf_ud(dst), drv_xe_eu_grf_ud(dst), drv_xe_eu_grf_ud(scratch));
 }
 
 /*
