@@ -1144,7 +1144,7 @@ engine_open_file(
 	 */
 	engine->sound_usable = engine->sound != NULL;
 	engine_sink_select(engine);
-	engine->clock_time = 0.0;
+	engine->clock_time = engine->seek_wanted ? engine->seek_to : 0.0;
 	engine->clock_frames = engine->sink.heard(engine->sink.context);
 	media_os_mutex_unlock(&engine->lock);
 
@@ -1511,7 +1511,7 @@ engine_feed_open(
 	/* The sink the clock follows, as for a file; the anchor starts with nothing heard. */
 	engine->sound_usable = engine->sound != NULL;
 	engine_sink_select(engine);
-	engine->clock_time = 0.0;
+	engine->clock_time = engine->seek_wanted ? engine->seek_to : 0.0;
 	engine->clock_frames = engine->sink.heard(engine->sink.context);
 	media_os_mutex_unlock(&engine->lock);
 
@@ -2435,6 +2435,7 @@ engine_seek_wait(
 		engine_sink_stop(engine);
 		engine->waiting = 1;
 		engine->wait_reason = ENGINE_WAIT_SEEK;
+		engine->clock_time = engine->seek_to;
 		entered = 1;
 	}
 	media_os_mutex_unlock(&engine->lock);
@@ -3104,8 +3105,10 @@ engine_sound(
 		engine->sound_anchored = 1;
 		engine->sound_anchor_us = first_us;
 		media_os_mutex_lock(&engine->lock);
-		engine->clock_time = (double)first_us / 1000000.0;
-		engine->clock_frames = 0U;
+		if (!engine->seek_wanted) {
+			engine->clock_time = (double)first_us / 1000000.0;
+			engine->clock_frames = 0U;
+		}
 		media_os_mutex_unlock(&engine->lock);
 	}
 
