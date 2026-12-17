@@ -1380,8 +1380,10 @@ KERN_SOURCES += \
 	src/drivers/audio/ace/ace-setup.c \
 	src/drivers/audio/ace/ace-stream.c \
 	src/drivers/audio/ace/cs35l56-cal.c \
+	src/drivers/audio/ace/cs35l56-fn.c \
 	src/drivers/audio/ace/cs35l56-wmfw.c \
 	src/drivers/audio/ace/cs35l56.c \
+	src/drivers/audio/ace/cs42l43-fn.c \
 	src/drivers/audio/ace/cs42l43-seq.c \
 	src/drivers/audio/ace/cs42l43-spi.c \
 	src/drivers/audio/ace/cs42l43.c \

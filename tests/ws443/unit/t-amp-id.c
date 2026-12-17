@@ -956,11 +956,13 @@ test_bad_binds(void)
 	CHECK_EQ_INT(cs35l56_probe_reset(&odd, &after), EINVAL);
 	odd = amp[0];
 	odd.codec = NULL;
+	odd.ctrl = NULL;
 	CHECK_EQ_INT(cs35l56_identify(&odd, &identity), EINVAL);
 	CHECK_EQ_INT(cs35l56_probe_reset(&odd, &after), EINVAL);
 	odd = amp[0];
 	odd.halo_state_reg = 0x1234U;
 	odd.codec = NULL;
+	odd.ctrl = NULL;
 	CHECK_EQ_INT(cs35l56_probe_reset(&odd, &after), EINVAL);
 	odd = amp[0];
 	odd.halo_state_reg = 0x1234U;

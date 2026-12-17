@@ -72,6 +72,14 @@ enum cs35l56_fw_kind {
 struct cs35l56 {
 	/* fields: begin */
 	struct cs42l43 *codec;
+	/*
+	 * The control bus the amplifier's frames go over, and the context its
+	 * hooks take.  Bound to a codec, the bus is the codec's SPI master and
+	 * the context is the codec; bound through the control bus of another
+	 * driver, codec is NULL.
+	 */
+	const struct ace_ctrl_bus *ctrl;
+	void *ctrl_ctx;
 	unsigned index;
 	unsigned cs;
 	struct mutex *amp_mutex;

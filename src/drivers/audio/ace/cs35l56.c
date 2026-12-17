@@ -35,7 +35,10 @@
 #include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
+#include "ace-fn.h"
 #include "ace-internal.h"
+#include "cs35l56-fn.h"
+#include "cs42l43-fn.h"
 #include "cs35l56-regs.h"
 #include "cs35l56-regs-tx.h"
 #include "cs35l56-wmfw.h"
@@ -184,8 +187,43 @@ cs35l56_bind(
 	unsigned cs,
 	struct mutex *amp_mutex)
 {
-	/* Remembers where the amplifier is and which lock guards it. */
+	/* Remembers where the amplifier is: the codec's own SPI master carries its frames. */
 	amp->codec = codec;
+	amp->ctrl = &cs42l43_spi_ctrl_bus;
+	amp->ctrl_ctx = codec;
+
+	/* Remembers which side it is and which lock guards it. */
+	amp->index = index;
+	amp->cs = cs;
+	amp->amp_mutex = amp_mutex;
+
+	/* Nothing is known of the silicon yet. */
+	amp->state = CS35L56_ABSENT;
+	amp->halo_state_reg = 0;
+	amp->pm_state_reg = 0;
+	amp->fw_kind = CS35L56_FW_NONE;
+	amp->irq_mask_1 = CS35L56_IRQ1_MASK_ALL;
+	amp->irq_mask_8 = CS35L56_IRQ1_MASK_ALL;
+	amp->volume = CS35L56_VOLUME_MAX_QUARTER_DB;
+}
+
+/*
+ * Binds the amplifier to a control bus and a chip select.
+ */
+void
+cs35l56_bind_ctrl(
+	struct cs35l56 *amp,
+	const struct ace_ctrl_bus *bus,
+	unsigned index,
+	unsigned cs,
+	struct mutex *amp_mutex)
+{
+	/* Remembers where the amplifier is: the bus's own hooks carry its frames. */
+	amp->codec = NULL;
+	amp->ctrl = bus;
+	amp->ctrl_ctx = bus->context;
+
+	/* Remembers which side it is and which lock guards it. */
 	amp->index = index;
 	amp->cs = cs;
 	amp->amp_mutex = amp_mutex;
@@ -212,7 +250,7 @@ cs35l56_identify(
 	int error;
 
 	/* Refuses missing arguments and an amplifier that was never bound. */
-	if (amp == NULL || identity == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || identity == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -268,7 +306,7 @@ cs35l56_probe_reset(
 	int error;
 
 	/* Refuses missing arguments and an amplifier that was never bound. */
-	if (amp == NULL || after == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || after == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -341,7 +379,7 @@ cs35l56_start(
 	int error;
 
 	/* Refuses missing arguments and an amplifier that was never bound. */
-	if (amp == NULL || fw_state == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || fw_state == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -441,7 +479,7 @@ cs35l56_fw_apply(
 	int error;
 
 	/* Refuses missing arguments and an amplifier that was never bound. */
-	if (amp == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -623,7 +661,7 @@ cs35l56_play(
 	int clear_error;
 
 	/* Refuses an amplifier that was never bound. */
-	if (amp == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -684,7 +722,7 @@ cs35l56_pause(
 	int disable_error;
 
 	/* Refuses an amplifier that was never bound. */
-	if (amp == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -725,7 +763,7 @@ cs35l56_volume_set(
 	int error;
 
 	/* Refuses an amplifier that was never bound. */
-	if (amp == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -768,7 +806,7 @@ cs35l56_check(
 	int error;
 
 	/* Refuses missing arguments and an amplifier that was never bound. */
-	if (amp == NULL || events == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || events == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -827,7 +865,7 @@ cs35l56_suspend(
 	int latch_error;
 
 	/* Refuses an amplifier that was never bound. */
-	if (amp == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller keeps the amplifiers one at a time. */
@@ -879,7 +917,7 @@ cs35l56_shutdown(
 	int disable_error;
 
 	/* Refuses an amplifier that was never bound. */
-	if (amp == NULL || amp->codec == NULL || amp->amp_mutex == NULL)
+	if (amp == NULL || amp->ctrl == NULL || amp->amp_mutex == NULL)
 		return EINVAL;
 
 	/* The caller took amp_mutex without waiting. */
@@ -890,7 +928,7 @@ cs35l56_shutdown(
 		return 0;
 
 	/* A reboot does not wait for a transfer another thread has in flight. */
-	error = cs42l43_spi_trylock(amp->codec);
+	error = amp->ctrl->trylock(amp->ctrl_ctx);
 	if (error != 0)
 		return EBUSY;
 
@@ -898,7 +936,7 @@ cs35l56_shutdown(
 	error = amp_mbox_send(amp, CS35L56_MBOX_CMD_AUDIO_PAUSE, NULL, 1);
 	disable_error = amp_write_locked(amp, CS35L56_REG_ASP1_ENABLES1, 0);
 
-	cs42l43_spi_unlock(amp->codec);
+	amp->ctrl->unlock(amp->ctrl_ctx);
 
 	if (error == 0)
 		error = disable_error;
@@ -956,7 +994,7 @@ amp_read_locked(
 	tx[5] = 0;
 
 	/* Sends the address and receives the value in one chip select. */
-	error = cs42l43_spi_transfer(amp->codec, amp->cs, tx, sizeof(tx), rx, sizeof(rx));
+	error = amp->ctrl->transfer(amp->ctrl_ctx, amp->cs, tx, sizeof(tx), rx, sizeof(rx));
 	if (error != 0)
 		return error;
 
@@ -996,7 +1034,7 @@ amp_write_locked(
 	tx[9] = (uint8_t)value;
 
 	/* Sends the frame. */
-	error = cs42l43_spi_transfer(amp->codec, amp->cs, tx, sizeof(tx), NULL, 0);
+	error = amp->ctrl->transfer(amp->ctrl_ctx, amp->cs, tx, sizeof(tx), NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -1016,11 +1054,11 @@ amp_read(
 	int error;
 
 	/* The bus is held only while the frame is on it, so the other amplifier's work can interleave. */
-	cs42l43_spi_lock(amp->codec);
+	amp->ctrl->lock(amp->ctrl_ctx);
 
 	error = amp_read_locked(amp, address, value);
 
-	cs42l43_spi_unlock(amp->codec);
+	amp->ctrl->unlock(amp->ctrl_ctx);
 
 	/* Reports a frame the master could not send. */
 	if (error != 0)
@@ -1042,11 +1080,11 @@ amp_write(
 	int error;
 
 	/* The bus is held only while the frame is on it. */
-	cs42l43_spi_lock(amp->codec);
+	amp->ctrl->lock(amp->ctrl_ctx);
 
 	error = amp_write_locked(amp, address, value);
 
-	cs42l43_spi_unlock(amp->codec);
+	amp->ctrl->unlock(amp->ctrl_ctx);
 
 	/* Reports a frame the master could not send. */
 	if (error != 0)
@@ -1081,11 +1119,11 @@ amp_read_block(
 	tx[5] = 0;
 
 	/* Sends the address and receives the words in one chip select. */
-	cs42l43_spi_lock(amp->codec);
+	amp->ctrl->lock(amp->ctrl_ctx);
 
-	error = cs42l43_spi_transfer(amp->codec, amp->cs, tx, sizeof(tx), data, length);
+	error = amp->ctrl->transfer(amp->ctrl_ctx, amp->cs, tx, sizeof(tx), data, length);
 
-	cs42l43_spi_unlock(amp->codec);
+	amp->ctrl->unlock(amp->ctrl_ctx);
 
 	/* Reports a frame the master could not send. */
 	if (error != 0)
@@ -1121,12 +1159,12 @@ amp_write_block(
 	memcpy(scratch + AMP_FRAME_HEADER_BYTES, data, length);
 
 	/* Sends the frame. */
-	cs42l43_spi_lock(amp->codec);
+	amp->ctrl->lock(amp->ctrl_ctx);
 
-	error = cs42l43_spi_transfer(amp->codec, amp->cs, scratch,
+	error = amp->ctrl->transfer(amp->ctrl_ctx, amp->cs, scratch,
 				     AMP_FRAME_HEADER_BYTES + length, NULL, 0);
 
-	cs42l43_spi_unlock(amp->codec);
+	amp->ctrl->unlock(amp->ctrl_ctx);
 
 	/* Reports a frame the master could not send. */
 	if (error != 0)
@@ -1209,7 +1247,7 @@ amp_poll(
 	int error;
 
 	/* The time is measured with the bus's clock. */
-	io = amp->codec->bus->io;
+	io = amp->ctrl->io(amp->ctrl_ctx);
 	started = io->now_us(io->context);
 	expired = 0;
 
@@ -1300,7 +1338,7 @@ amp_soft_reset(
 	int error;
 
 	/* The bus is held from the first write to the end of the second wait. */
-	cs42l43_spi_lock(amp->codec);
+	amp->ctrl->lock(amp->ctrl_ctx);
 
 	error = amp_write_locked(amp, CS35L56_REG_MBOX_1, CS35L56_MBOX_CMD_SYSTEM_RESET);
 	if (error == 0)
@@ -1313,7 +1351,7 @@ amp_soft_reset(
 	if (error == 0)
 		amp_pause_us(amp, CS35L56_RESET_SETTLE_US);
 
-	cs42l43_spi_unlock(amp->codec);
+	amp->ctrl->unlock(amp->ctrl_ctx);
 
 	/* Reports a frame the master could not send. */
 	if (error != 0)
@@ -1979,7 +2017,7 @@ amp_pause_us(
 	const struct drv_ace_io *io;
 
 	/* The bus's clock does the waiting. */
-	io = amp->codec->bus->io;
+	io = amp->ctrl->io(amp->ctrl_ctx);
 	io->sleep_us(io->context, microseconds);
 }
 
@@ -1993,7 +2031,7 @@ amp_now_us(
 	const struct drv_ace_io *io;
 
 	/* The bus's clock keeps the time. */
-	io = amp->codec->bus->io;
+	io = amp->ctrl->io(amp->ctrl_ctx);
 
 	return io->now_us(io->context);
 }
