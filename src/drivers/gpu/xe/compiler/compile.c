@@ -108,7 +108,7 @@
  * refused (ENOTSUP) before any lowering, so a Gen12.5 kernel is never made
  * from a lowering written for Xe2; Xe2 lowers every stage.
  */
-#define COMPILE_GEN125_STAGES	(1U << DRV_GPU_STAGE_COMPUTE)
+#define COMPILE_GEN125_STAGES	((1U << DRV_GPU_STAGE_COMPUTE) | (1U << DRV_GPU_STAGE_VERTEX))
 
 /*
  * Nonzero when the code generator lowers sampling and texture
@@ -381,6 +381,7 @@ static void xe_compile_sampler_header(struct xe_compile_state *state, uint32_t h
 static void xe_compile_derivative(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_terminate_vertex(struct xe_compile_state *state);
 static void xe_compile_urb_write(struct xe_compile_state *state, uint32_t slot, uint32_t count, uint32_t mask, uint32_t data, uint32_t address, int end_of_thread);
+static void xe_compile_urb_write_simd8(struct xe_compile_state *state, uint32_t slot, uint32_t count, uint32_t mask, uint32_t data, uint32_t address, int end_of_thread);
 static void xe_compile_direct_vue_prologue(struct xe_compile_state *state);
 static void xe_compile_terminate_fragment(struct xe_compile_state *state);
 static void xe_compile_rt_write(struct xe_compile_state *state, uint32_t location, uint32_t payload, uint32_t second, uint32_t length, uint32_t extended, int last);

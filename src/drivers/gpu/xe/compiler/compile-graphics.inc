@@ -36,6 +36,24 @@
  * stores (a store of a component mask), and at the end the header's first
  * dword, which ends the thread from r126 (addresses) and r127 (data).
  *
+ * On Gen12.5 a vertex thread has eight channels, so every register above
+ * holds the eight vertices of the thread (32 bytes), r1 holds their URB
+ * handles, which the write message takes as they are, and the attributes,
+ * the staged VUE and the values are laid out in the same registers as on
+ * Xe2.  A URB write is the URB shared function's SIMD8 write message, not
+ * an LSC store: its first run of registers is the handles (and, for a
+ * write of some components only, a register of channel masks after them),
+ * its second run the data, a register to a component of a slot, and the
+ * slot to write is the message's global offset, in 16-byte units, not an
+ * address.  The slots still go out two at a time from the end; the last
+ * write ends the thread with the handles copied to r127.  A
+ * write of some components only carries the data a register to a component
+ * of the slot, from its first -- the component takes its own place, and the
+ * registers before it are not read -- so it sends as many registers as its
+ * highest component is high.  A vertex shader that writes its VUE directly
+ * ends the thread from r125 (handles, channel masks) and r127 (data); the
+ * registers of its values stop at r124.
+ *
  * Register conventions of a SIMD16 fragment thread on Xe2:
  *
  *   r0              the thread header in bytes 0 .. 31; the pixel
@@ -143,6 +161,31 @@
 /* Vertex: the slots of one URB write, and the bytes of one slot. */
 #define COMPILE_URB_WRITE_SLOTS		2U
 #define COMPILE_URB_SLOT_BYTES		16U
+
+/*
+ * Vertex: the registers at the top that a VUE written directly keeps for
+ * the write that ends the thread -- addresses and data on Xe2, handles,
+ * channel masks and data on Gen12.5.
+ */
+#define COMPILE_DIRECT_VUE_REGS_LSC	2U
+#define COMPILE_DIRECT_VUE_REGS_SIMD8	3U
+
+/*
+ * The URB's SIMD8 write message of Gen12.5: the message type (bits 3:0),
+ * the global offset, in 16-byte units, of the first slot (bits 14:4), the
+ * channel masks present after the handles (bit 15); the mask of a write
+ * of some components is the components' bits at bit 16 of each channel's
+ * dword.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h (brw_urb_desc),
+ * brw_eu_defines.h (GFX8_URB_OPCODE_SIMD8_WRITE),
+ * brw_lower_logical_sends.cpp (lower_urb_write_logical_send), brw_fs_nir.cpp
+ * (the channel mask of a masked write, mask << 16).
+ */
+#define COMPILE_URB_OPCODE_SIMD8_WRITE	7U
+#define COMPILE_URB_GLOBAL_OFFSET_SHIFT	4
+#define COMPILE_URB_CHANNEL_MASK_PRESENT	(1U << 15)
+#define COMPILE_URB_CHANNEL_MASK_SHIFT	16
 
 /*
  * The shared functions: the sampler, the render cache and the URB.
@@ -313,11 +356,14 @@ xe_compile_graphics_interface(
 		state->vue_grf = COMPILE_MAX_GRF - 4U * (2U + state->varying_count);
 		state->last_value_grf = state->vue_grf - 1U;
 
-		/* A VUE that leaves too few registers to the values is written directly; r126 and r127 end the thread. */
+		/* A VUE that leaves too few registers to the values is written directly; the top registers end the thread. */
 		if (state->vue_grf < state->first_value_grf + COMPILE_VS_MIN_VALUES) {
 			state->direct_vue = 1U;
 			state->vue_grf = COMPILE_NO_GRF;
-			state->last_value_grf = COMPILE_MAX_GRF - 2U;
+			if (state->target->urb_through_lsc != 0U)
+				state->last_value_grf = COMPILE_MAX_GRF - COMPILE_DIRECT_VUE_REGS_LSC;
+			else
+				state->last_value_grf = COMPILE_MAX_GRF - COMPILE_DIRECT_VUE_REGS_SIMD8;
 		}
 		return;
 	}
@@ -774,6 +820,7 @@ xe_compile_store_output(
 {
 	uint32_t source_grf;
 	uint32_t address;
+	uint32_t component;
 	uint32_t rank;
 	uint32_t slot;
 	uint32_t grf;
@@ -801,14 +848,27 @@ xe_compile_store_output(
 			return;
 		}
 		source_grf = xe_compile_grf(state, inst->src[0]);
+		if (inst->location == DRV_GPU_IR_LOCATION_POINT_SIZE)
+			component = COMPILE_VUE_POINT_SIZE;
+		else
+			component = inst->component;
+
+		/* The SIMD8 write takes the handles and the channel masks in two registers, then a register to each component up to the one stored. */
+		if (state->target->urb_through_lsc == 0U) {
+			address = xe_compile_temporaries(state, 3U + component);
+			if (state->out_of_registers != 0)
+				return;
+			drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(address + 2U + component), drv_xe_eu_grf_ud(source_grf));
+			xe_compile_urb_write(state, slot, 1U, 1U << component, address + 2U, address, 0);
+			xe_compile_free(state, address, 3U + component);
+			return;
+		}
+
+		/* The LSC store takes the addresses in a register and the component's register as it is. */
 		address = xe_compile_temporaries(state, 1U);
 		if (state->out_of_registers != 0)
 			return;
-		if (inst->location == DRV_GPU_IR_LOCATION_POINT_SIZE) {
-			xe_compile_urb_write(state, slot, 1U, 1U << COMPILE_VUE_POINT_SIZE, source_grf, address, 0);
-		} else {
-			xe_compile_urb_write(state, slot, 1U, 1U << inst->component, source_grf, address, 0);
-		}
+		xe_compile_urb_write(state, slot, 1U, 1U << component, source_grf, address, 0);
 		xe_compile_free(state, address, 1U);
 		return;
 	}
@@ -1371,13 +1431,21 @@ xe_compile_derivative(
 
 /*
  * Writes to the URB at slot `slot` of each vertex: `count` whole slots
- * (mask 0), or of one slot the components of `mask`, a register each, from
- * register `data` on.  The addresses -- the handles plus 16 bytes to a slot
- * -- are made in register `address`; `end_of_thread` ends the thread.
+ * (mask 0), or of one slot the components of `mask`, from register `data`
+ * on; `end_of_thread` ends the thread.
+ *
+ * On a target that writes the URB through the LSC, the data of a mask is a
+ * register to each component in it, and register `address` gets the
+ * addresses -- the handles plus 16 bytes to a slot.  On Gen12.5 the
+ * message is the SIMD8 write: the data of a mask is a register to each
+ * component up to its highest (the highest component's data is the last
+ * one), and register `address` gets the handles, with the channel masks in
+ * the register after it when there is a mask; a write that has neither a
+ * mask nor the end of the thread takes the handles from r1 itself.
  *
  * Procedure referenced: Mesa 25.0.7
  * src/intel/compiler/brw_lower_logical_sends.cpp
- * (lower_urb_write_logical_send_xe2).
+ * (lower_urb_write_logical_send_xe2, lower_urb_write_logical_send).
  */
 static void
 xe_compile_urb_write(
@@ -1392,6 +1460,12 @@ xe_compile_urb_write(
 	struct xe_eu_lsc message;
 	uint32_t descriptor;
 	uint32_t registers;
+
+	/* Gen12.5 sends the URB's own message. */
+	if (state->target->urb_through_lsc == 0U) {
+		xe_compile_urb_write_simd8(state, slot, count, mask, data, address, end_of_thread);
+		return;
+	}
 
 	/* The addresses: each vertex's handle plus its slots before. */
 	drv_xe_eu_alu2(&state->code, XE_EU_ADD, drv_xe_eu_grf_ud(address), drv_xe_eu_grf_ud(COMPILE_VS_HANDLE_GRF),
@@ -1431,6 +1505,67 @@ xe_compile_urb_write(
 }
 
 /*
+ * Writes to the URB with the SIMD8 write message of Gen12.5 (see
+ * xe_compile_urb_write()): the handles, and the channel masks after them
+ * when `mask` is not 0, are the message's own registers, and the data
+ * follows in a second run of registers.  The slot is the global offset.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/intel/compiler/brw_lower_logical_sends.cpp
+ * (lower_urb_write_logical_send), brw_eu.h (brw_urb_desc).
+ */
+static void
+xe_compile_urb_write_simd8(
+	struct xe_compile_state *state,
+	uint32_t slot,
+	uint32_t count,
+	uint32_t mask,
+	uint32_t data,
+	uint32_t address,
+	int end_of_thread)
+{
+	uint32_t descriptor;
+	uint32_t header;
+	uint32_t registers;
+	uint32_t first;
+	uint32_t bits;
+
+	/* The handles of a write that neither masks nor ends the thread are read in place; any other write has them in the message's registers. */
+	header = 1U;
+	first = COMPILE_VS_HANDLE_GRF;
+	if (mask != 0U || end_of_thread != 0) {
+		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(address), drv_xe_eu_grf_ud(COMPILE_VS_HANDLE_GRF));
+		first = address;
+	}
+
+	/* The channel masks, the same for every vertex, follow the handles. */
+	descriptor = COMPILE_DESC_HEADER | COMPILE_URB_OPCODE_SIMD8_WRITE | (slot << COMPILE_URB_GLOBAL_OFFSET_SHIFT);
+	registers = 4U * count;
+	if (mask != 0U) {
+		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(address + 1U), drv_xe_eu_imm_ud(mask << COMPILE_URB_CHANNEL_MASK_SHIFT));
+		header = 2U;
+		descriptor |= COMPILE_URB_CHANNEL_MASK_PRESENT;
+
+		/* The data reaches as far as the highest component. */
+		registers = 0U;
+		for (bits = mask; bits != 0U; bits >>= 1)
+			registers++;
+	}
+	descriptor |= header << XE_EU_DESC_MLEN_SHIFT;
+
+	/* Sends the handles and the data. */
+	drv_xe_eu_send(&state->code,
+		       drv_xe_eu_null(),
+		       drv_xe_eu_grf(first),
+		       drv_xe_eu_grf(data),
+		       COMPILE_SFID_URB,
+		       descriptor,
+		       registers << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+		       0,
+		       end_of_thread);
+}
+
+/*
  * Starts a VUE written directly: zeros to every slot, two slots to a
  * write, from eight temporaries of zeros.
  */
@@ -1445,9 +1580,11 @@ xe_compile_direct_vue_prologue(
 	uint32_t count;
 	uint32_t index;
 
-	/* Takes the zeros and the addresses' register. */
+	/* Takes the zeros and, where the write needs one, the addresses' register; the SIMD8 write of whole slots takes the handles of r1. */
 	zeros = xe_compile_temporaries(state, 4U * COMPILE_URB_WRITE_SLOTS);
-	address = xe_compile_temporaries(state, 1U);
+	address = COMPILE_NO_GRF;
+	if (state->target->urb_through_lsc != 0U)
+		address = xe_compile_temporaries(state, 1U);
 	if (state->out_of_registers != 0)
 		return;
 	for (index = 0U; index < 4U * COMPILE_URB_WRITE_SLOTS; index++)
@@ -1464,18 +1601,20 @@ xe_compile_direct_vue_prologue(
 
 	/* The registers are free again. */
 	xe_compile_free(state, zeros, 4U * COMPILE_URB_WRITE_SLOTS);
-	xe_compile_free(state, address, 1U);
+	if (address != COMPILE_NO_GRF)
+		xe_compile_free(state, address, 1U);
 }
 
 /*
  * Writes the staged VUE, two slots at a time from its end: each write's
  * addresses are the handles of r1 plus 16 bytes to a slot, in a temporary
  * register, or in r127 for the last write, which ends the thread with its
- * two slots from r119 .. r126.
+ * two slots from r119 .. r126.  On Gen12.5 each write but the last reads
+ * the handles from r1, and the last has them copied to r127.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_visitor.cpp
  * (emit_urb_writes), brw_lower_logical_sends.cpp
- * (lower_urb_write_logical_send_xe2).
+ * (lower_urb_write_logical_send_xe2, lower_urb_write_logical_send).
  */
 static void
 xe_compile_terminate_vertex(
@@ -1486,18 +1625,25 @@ xe_compile_terminate_vertex(
 	uint32_t first;
 	uint32_t count;
 
-	/* A VUE written directly ends with the header's first dword, the shading rate, from r126 and r127. */
+	/*
+	 * A VUE written directly ends with the header's first dword, the shading
+	 * rate: from r126 (addresses) and r127 (data), or on Gen12.5 from r125
+	 * (handles), r126 (channel masks) and r127.
+	 */
 	if (state->direct_vue != 0U) {
 		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(COMPILE_MAX_GRF), drv_xe_eu_imm_ud(COMPILE_VUE_SHADING_RATE));
-		xe_compile_urb_write(state, 0U, 1U, 1U, COMPILE_MAX_GRF, COMPILE_MAX_GRF - 1U, 1);
+		if (state->target->urb_through_lsc != 0U)
+			xe_compile_urb_write(state, 0U, 1U, 1U, COMPILE_MAX_GRF, COMPILE_MAX_GRF - 1U, 1);
+		else
+			xe_compile_urb_write(state, 0U, 1U, 1U, COMPILE_MAX_GRF, COMPILE_MAX_GRF - 2U, 1);
 		return;
 	}
 
-	/* The slots before the last two go out first, one write to a pair, a lone first slot on its own. */
+	/* The slots before the last two go out first, one write to a pair, a lone first slot on its own; the SIMD8 write takes the handles of r1. */
 	slots = 2U + state->varying_count;
 	first = 0U;
 	address = COMPILE_NO_GRF;
-	if (slots > COMPILE_URB_WRITE_SLOTS) {
+	if (slots > COMPILE_URB_WRITE_SLOTS && state->target->urb_through_lsc != 0U) {
 		address = xe_compile_temporaries(state, 1U);
 		if (state->out_of_registers != 0)
 			return;
@@ -1513,7 +1659,7 @@ xe_compile_terminate_vertex(
 	if (address != COMPILE_NO_GRF)
 		xe_compile_free(state, address, 1U);
 
-	/* Writes the last slots and ends the thread: addresses in r127, data in r119 .. r126. */
+	/* Writes the last slots and ends the thread: addresses (or handles) in r127, data in r119 .. r126. */
 	xe_compile_urb_write(state, first, slots - first, 0U, state->vue_grf + 4U * first, COMPILE_MAX_GRF, 1);
 }
 
