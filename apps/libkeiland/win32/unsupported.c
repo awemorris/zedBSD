@@ -1818,6 +1818,62 @@ kl_system_audio_feedback(
 }
 
 /* Not on Windows. */
+size_t
+kl_system_audio_get_devices(
+	const struct kl_system *system,
+	struct kl_audio_device *devices,
+	size_t capacity)
+{
+	(void)system;
+	(void)devices;
+	(void)capacity;
+
+	/* Not on Windows. */
+	return 0;
+}
+
+/* Not on Windows. */
+void
+kl_system_audio_get_format(
+	const struct kl_system *system,
+	struct kl_audio_format_info *format)
+{
+	(void)system;
+	(void)format;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+size_t
+kl_system_audio_get_formats(
+	const struct kl_system *system,
+	struct kl_audio_format_info *formats,
+	size_t capacity)
+{
+	(void)system;
+	(void)formats;
+	(void)capacity;
+
+	/* Not on Windows. */
+	return 0;
+}
+
+/* Not on Windows. */
+void
+kl_system_audio_get_route(
+	const struct kl_system *system,
+	uint32_t *output_id,
+	uint32_t *input_id)
+{
+	(void)system;
+	(void)output_id;
+	(void)input_id;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
 void
 kl_system_audio_get_state(
 	const struct kl_system *system,
@@ -1827,6 +1883,42 @@ kl_system_audio_get_state(
 	(void)state;
 
 	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+int
+kl_system_audio_set_format(
+	struct kl_system *system,
+	unsigned format,
+	unsigned channels,
+	unsigned rate,
+	uint32_t *request)
+{
+	(void)system;
+	(void)format;
+	(void)channels;
+	(void)rate;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_system_audio_set_route(
+	struct kl_system *system,
+	uint32_t output_id,
+	uint32_t input_id,
+	uint32_t *request)
+{
+	(void)system;
+	(void)output_id;
+	(void)input_id;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
 }
 
 /* Not on Windows. */
@@ -2067,6 +2159,36 @@ kl_system_displays_apply(
 }
 
 /* Not on Windows. */
+int
+kl_system_displays_connect_network(
+	struct kl_system *system,
+	const char *device_id_hex,
+	uint32_t *request)
+{
+	(void)system;
+	(void)device_id_hex;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_system_displays_disconnect_network(
+	struct kl_system *system,
+	const char *device_id_hex,
+	uint32_t *request)
+{
+	(void)system;
+	(void)device_id_hex;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
 size_t
 kl_system_displays_get(
 	const struct kl_system *system,
@@ -2118,6 +2240,21 @@ kl_system_displays_modes(
 	(void)system;
 	(void)key;
 	(void)modes;
+	(void)capacity;
+
+	/* Not on Windows. */
+	return 0;
+}
+
+/* Not on Windows. */
+size_t
+kl_system_displays_network_get(
+	const struct kl_system *system,
+	struct kl_network_display *displays,
+	size_t capacity)
+{
+	(void)system;
+	(void)displays;
 	(void)capacity;
 
 	/* Not on Windows. */
@@ -3314,6 +3451,33 @@ kl_system_printers_set_default(
 }
 
 /* Not on Windows. */
+int
+kl_system_sharing_add_rdp_user(
+	struct kl_system *system,
+	const char *password,
+	uint32_t *request)
+{
+	(void)system;
+	(void)password;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+void
+kl_system_sharing_get_rdp_state(
+	const struct kl_system *system,
+	struct kl_rdp_state *state)
+{
+	(void)system;
+	(void)state;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
 void
 kl_system_sharing_get_state(
 	const struct kl_system *system,
@@ -3340,7 +3504,20 @@ kl_system_sharing_query(
 
 /* Not on Windows. */
 int
-kl_system_sharing_set_ssh(
+kl_system_sharing_query_rdp(
+	struct kl_system *system,
+	uint32_t *request)
+{
+	(void)system;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_system_sharing_set_rdp(
 	struct kl_system *system,
 	unsigned on,
 	uint32_t *request)
@@ -3354,18 +3531,8 @@ kl_system_sharing_set_ssh(
 }
 
 /* Not on Windows. */
-void
-kl_system_sharing_get_rdp_state(
-	const struct kl_system *system,
-	struct kl_rdp_state *state)
-{
-	(void)system;
-	(void)state;
-}
-
-/* Not on Windows. */
 int
-kl_system_sharing_set_rdp(
+kl_system_sharing_set_ssh(
 	struct kl_system *system,
 	unsigned on,
 	uint32_t *request)
@@ -3373,30 +3540,8 @@ kl_system_sharing_set_rdp(
 	(void)system;
 	(void)on;
 	(void)request;
-	return ENOTSUP;
-}
 
-/* Not on Windows. */
-int
-kl_system_sharing_query_rdp(
-	struct kl_system *system,
-	uint32_t *request)
-{
-	(void)system;
-	(void)request;
-	return ENOTSUP;
-}
-
-/* Not on Windows. */
-int
-kl_system_sharing_add_rdp_user(
-	struct kl_system *system,
-	const char *password,
-	uint32_t *request)
-{
-	(void)system;
-	(void)password;
-	(void)request;
+	/* Not on Windows. */
 	return ENOTSUP;
 }
 
