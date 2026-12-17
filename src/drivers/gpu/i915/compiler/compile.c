@@ -149,6 +149,20 @@
 #define COMPILE_FS_DISPATCH_GRF		1U
 #define COMPILE_FS_DISPATCH_BYTE	28U
 
+/*
+ * Fragment: the polygon info word holding gl_FrontFacing.  On Gen12 it is
+ * the low word of dword 1 of r1 (R1.1, byte 4); on Gen9 and Gen11 it is the
+ * low word of dword 0 of r0 (R0.0, byte 0).  Bit 15 is set for a back face.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_nir.cpp
+ * (emit_frontfacing_interpolation).
+ */
+#define COMPILE_FS_POLY_INFO_GEN12_GRF	1U
+#define COMPILE_FS_POLY_INFO_GEN12_BYTE	4U
+#define COMPILE_FS_POLY_INFO_GEN11_GRF	0U
+#define COMPILE_FS_POLY_INFO_GEN11_BYTE	0U
+#define COMPILE_FS_BACK_FACE_SHIFT	15U
+
 /* The one temporary of the interpolation, unless the payload reaches it. */
 #define COMPILE_SCRATCH_GRF	15U
 
@@ -2712,15 +2726,23 @@ i915_compile_load_input(
 	}
 
 	/*
-	 * gl_FrontFacing: bit 15 of the payload's r1.1 word (bit 31 of r1.0) is
-	 * set for a back face; its sign spread over the channel, inverted, is the
-	 * all-ones or zero Boolean (brw's Gen12 lowering).
+	 * gl_FrontFacing: bit 15 of the payload's polygon info word (r1.1 on
+	 * Gen12, r0.0 before) is set for a back face; its sign spread over the
+	 * channel, inverted, is the all-ones or zero Boolean (brw's lowering).
 	 */
 	if (state->ir->stage == DRV_GPU_STAGE_FRAGMENT && inst->location == DRV_GPU_SHADER_LOCATION_FRONT_FACING) {
 		dst = i915_compile_define(state, inst->dst, 1U);
-		facing = drv_i915_eu_grf_scalar(COMPILE_FS_DISPATCH_GRF, 0U);
-		facing.type = drv_i915_eu_grf_d(COMPILE_FS_DISPATCH_GRF).type;
-		drv_i915_eu_alu2(code, I915_EU_ASR, drv_i915_eu_grf_d(dst), facing, drv_i915_eu_imm_d(31U));
+
+		/* Names the polygon info word where this version puts it. */
+		if (state->graphics_ver >= 12U) {
+			facing = drv_i915_eu_grf_scalar(COMPILE_FS_POLY_INFO_GEN12_GRF, COMPILE_FS_POLY_INFO_GEN12_BYTE);
+		} else {
+			facing = drv_i915_eu_grf_scalar(COMPILE_FS_POLY_INFO_GEN11_GRF, COMPILE_FS_POLY_INFO_GEN11_BYTE);
+		}
+
+		/* Reads it as a word: bit 15 is its sign. */
+		facing.type = EU_TYPE_W;
+		drv_i915_eu_alu2(code, I915_EU_ASR, drv_i915_eu_grf_d(dst), facing, drv_i915_eu_imm_d(COMPILE_FS_BACK_FACE_SHIFT));
 		drv_i915_eu_alu1(code, I915_EU_NOT, drv_i915_eu_grf_d(dst), drv_i915_eu_grf_d(dst));
 		return;
 	}
