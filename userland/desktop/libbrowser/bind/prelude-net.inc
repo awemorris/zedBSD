@@ -1,12 +1,12 @@
 /* Made by tools/gen-prelude.py from bind/prelude/net.js; edit that and run the script. */
 static const char prelude_net_source[] =
-	"// The network objects of the web platform written in the page's own language (ws074-p232): fetch, Headers,\n"
+	"// The network objects of the web platform written in the page's own language: fetch, Headers,\n"
 	"// Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.\n"
 	"// bind/prelude.c runs this over three natives: send(method, url, headerLines, body, callback) starts a request\n"
 	"// (the page's loader; callback(error, status, url, headerLines, bodyText) is called on the page's event loop),\n"
 	"// cancel(id) drops it, syncGet(url) is a blocking GET and syncSend(method, url, headers, body) a blocking request of any\n"
 	"// method for a synchronous XMLHttpRequest.\n"
-	"// bind/prelude-net.inc is made from this file by plan/ws074/phase230/make-prelude.py.\n"
+	"// tools/gen-prelude.py makes bind/prelude-net.inc from this file.\n"
 	"(function (native, g) {\n"
 	"  'use strict';\n"
 	"  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"

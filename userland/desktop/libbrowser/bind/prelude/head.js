@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-// The web platform pieces that are written in the page's own language (ws074-p230).
-// bind/prelude.c holds this text as a C string; this file is the readable source it is made from.
+// The web platform pieces that are written in the page's own language.
+// tools/gen-prelude.py joins the files of bind/prelude/ into bind/prelude-source.inc, the C string bind/prelude.c runs.
 // It is a function of the natives (parseURL, setURL, scrollToFragment, fire, setHyperlinkFollower, nodeRect, colorScheme) and the global object.
 (function (native, g) {
   'use strict';

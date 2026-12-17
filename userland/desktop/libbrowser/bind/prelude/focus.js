@@ -10,7 +10,7 @@
       HTMLElementPrototype = Object.getPrototypeOf(HTMLElementPrototype);
   }
   if (HTMLElementPrototype && HTMLElementPrototype.constructor && !HTMLElementPrototype.focus) {
-    // Focus (ws074-p232): the element a script focuses is document.activeElement and gets focus and blur events.
+    // Focus: the element a script focuses is document.activeElement and gets focus and blur events.
     var focused = null;
     var focusable = /^(a|area|button|input|select|textarea|iframe|summary)$/i;
     var fire = function (el, type, related) {

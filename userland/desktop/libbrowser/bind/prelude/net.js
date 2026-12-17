@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-// The network objects of the web platform written in the page's own language (ws074-p232): fetch, Headers,
+// The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
 // bind/prelude.c runs this over three natives: send(method, url, headerLines, body, callback) starts a request
 // (the page's loader; callback(error, status, url, headerLines, bodyText) is called on the page's event loop),
 // cancel(id) drops it, syncGet(url) is a blocking GET and syncSend(method, url, headers, body) a blocking request of any
 // method for a synchronous XMLHttpRequest.
-// bind/prelude-net.inc is made from this file by plan/ws074/phase230/make-prelude.py.
+// tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
   'use strict';
   function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }
