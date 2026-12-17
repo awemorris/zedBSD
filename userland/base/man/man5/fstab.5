@@ -237,15 +237,23 @@ Not a file; see above.
 /swapfile        none        swap    sw          0     0
 .EE
 .RE
+.SH NOTES
+.B mount \-a
+and
+.B swapon \-a
+and
+.BR getmntent (3)
+treat a line of fewer than four fields differently, on purpose.
+The commands act on the file, so they reject such a line, as the section Syntax says,
+rather than mount or enable something from half a line.
+.BR getmntent (3)
+only reads, and the same call reads the kernel's table and any other file in
+this form, so it returns a short line with the missing fields empty and the
+dump and pass numbers
+.BR 0 .
 .SH SEE ALSO
 .BR mount (8),
 .BR swapon (8),
 .BR init (8),
 .BR setmntent (3),
 .BR getmntent (3)
-.SH BUGS
-.B mount \-a
-and
-.BR getmntent (3)
-do not agree on a line: the first rejects a line of fewer than four fields,
-the second returns it.

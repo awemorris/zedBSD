@@ -240,6 +240,7 @@
 #define EU_TYPE_UW			1U
 #define EU_TYPE_UD			2U
 #define EU_TYPE_V			4U
+#define EU_TYPE_W			5U
 #define EU_TYPE_D			6U
 #define EU_TYPE_HF			9U
 #define EU_TYPE_F			10U

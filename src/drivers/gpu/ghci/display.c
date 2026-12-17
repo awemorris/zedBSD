@@ -227,6 +227,7 @@ display_query(
 	struct ghci_device *device;
 	struct ghci_display *display;
 	const struct ghci_display_mode *current;
+	const struct ghci_display_mode *preferred;
 	const struct ghci_display_mode *largest;
 
 	(void)opaque;
@@ -248,6 +249,7 @@ display_query(
 	mutex_lock(&device->display_lock);
 
 	current = &display->modes[display->mode];
+	preferred = &display->modes[ghci_scan_default_mode(display)];
 	largest = &display->modes[ghci_scan_largest_mode(display)];
 	request->display_id = GHCI_DISPLAY_ID;
 	request->generation = display->generation;
@@ -263,8 +265,8 @@ display_query(
 	request->max_frame_bytes = ghci_scan_frame_bytes(display);
 	request->current_width = current->width;
 	request->current_height = current->height;
-	request->preferred_width = largest->width;
-	request->preferred_height = largest->height;
+	request->preferred_width = preferred->width;
+	request->preferred_height = preferred->height;
 	request->max_width = largest->width;
 	request->max_height = largest->height;
 	request->refresh_millihz = current->refresh_millihz;

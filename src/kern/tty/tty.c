@@ -23,6 +23,7 @@
 #include "kern/clock.h"
 #include "kern/cred.h"
 #include "kern/file.h"
+#include "kern/file-async.h"
 #include "kern/cdev.h"
 #include "kern/kmem.h"
 #include "kern/input-keymap.h"
@@ -100,6 +101,14 @@
  * longer one is cut short (the line itself is kept whole).
  */
 #define TTY_ECHO_MAX (256U * 6U + 4U)
+
+/*
+ * The longest line the kill character can rub out under ECHOKE.  Rubbing
+ * out a byte echoes up to six characters (two columns of caret notation,
+ * three characters each), so this is what the echo's room, less its
+ * reserve, takes.  A longer line is killed as ECHOK would, with a new line.
+ */
+#define TTY_ECHO_KILL_RUBOUT_MAX ((TTY_ECHO_MAX - 4U) / 6U)
 
 /*
  * The longest the last close of a serial port waits for the output it holds
@@ -514,6 +523,7 @@ static void tty_echo_erase(const struct tty *tty, struct tty_input_result *resul
 static void tty_echo_queue_full(const struct tty *tty, struct tty_input_result *result);
 static enum tty_edit_action tty_canonical_action(const struct tty *tty, uint8_t byte);
 static void tty_erase_word_locked(struct tty *tty, struct tty_input_result *result);
+static void tty_kill_line_locked(struct tty *tty, struct tty_input_result *result);
 static void tty_canonical_byte_locked(struct tty *tty, uint8_t byte, int quoted, struct tty_input_result *result);
 static void tty_input_byte_locked(struct tty *tty, uint8_t byte, struct tty_input_result *result);
 static void tty_switch_mode_locked(struct tty *tty, unsigned old_lflag);
@@ -600,6 +610,7 @@ static ssize_t tty_port_read(struct file *file, void *buffer, size_t size);
 static ssize_t tty_port_write(struct file *file, const void *buffer, size_t size);
 static int tty_port_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int tty_port_poll(struct file *file, short events, short *revents);
+static const void *tty_port_async_key(struct file *file);
 static void tty_hangup(struct tty *tty);
 static void tty_port_hangup(struct tty_port *tp);
 static int tty_port_open_wait(struct tty_port *tp, const struct tty_port_handle *handle, int nonblocking);
@@ -616,18 +627,21 @@ static ssize_t pty_master_read(struct file *file, void *buffer, size_t size);
 static ssize_t pty_master_write(struct file *file, const void *buffer, size_t size);
 static int pty_master_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int pty_master_poll(struct file *file, short events, short *revents);
+static const void *pty_master_async_key(struct file *file);
 static int pty_slave_open(struct file *file);
 static int pty_slave_close(struct file *file);
 static ssize_t pty_slave_read(struct file *file, void *buffer, size_t size);
 static ssize_t pty_slave_write(struct file *file, const void *buffer, size_t size);
 static int pty_slave_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int pty_slave_poll(struct file *file, short events, short *revents);
+static const void *pty_slave_async_key(struct file *file);
 
 static const struct file_ops pty_master_file_ops = {
 	.read = pty_master_read,
 	.write = pty_master_write,
 	.ioctl = pty_master_ioctl,
 	.poll = pty_master_poll,
+	.async_key = pty_master_async_key,
 	.close = pty_master_close,
 };
 
@@ -643,6 +657,7 @@ static const struct cdev_ops tty_port_cdev_ops = {
 	.write = tty_port_write,
 	.ioctl = tty_port_ioctl,
 	.poll = tty_port_poll,
+	.async_key = tty_port_async_key,
 };
 
 /* The line operations of every serial port's terminal: they pass on to the port's driver. */
@@ -661,6 +676,7 @@ const struct file_ops tty_pty_slave_file_ops = {
 	.write = pty_slave_write,
 	.ioctl = pty_slave_ioctl,
 	.poll = pty_slave_poll,
+	.async_key = pty_slave_async_key,
 	.close = pty_slave_close,
 };
 
@@ -872,8 +888,10 @@ tty_console_input_event(
 		}
 
 		spin_unlock_irqrestore(&tty->lock, irq);
-		if (accepted)
+		if (accepted) {
 			poll_notify();
+			file_async_notify(tty);
+		}
 		return;
 	}
 
@@ -1029,8 +1047,10 @@ tty_input_feed(
 	if (result.flow_changed)
 		tty_backend_set_flow(tty, result.output_stopped);
 
-	if (result.notify)
+	if (result.notify) {
 		poll_notify();
+		file_async_notify(tty);
+	}
 
 	/* Shows the echo under the output flags unless output is stopped. */
 	if (!result.output_stopped)
@@ -1950,6 +1970,22 @@ tty_console_poll(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Names the console terminal an O_ASYNC owner follows: the terminal the input
+ * paths name when they queue a byte.
+ */
+const void *
+tty_vt_async_key(
+	unsigned vt)
+{
+	/* A console that does not exist cannot be followed. */
+	if (vt >= TTY_VT_COUNT)
+		return NULL;
+
+	/* Reports the terminal. */
+	return &console_ttys[vt];
 }
 
 /*
@@ -4011,6 +4047,22 @@ tty_port_poll(
 	return 0;
 }
 
+/* Names the terminal of a serial port's file, which its input path names. */
+static const void *
+tty_port_async_key(
+	struct file *file)
+{
+	struct tty_port_handle *handle;
+
+	/* A file that never bound a port has none. */
+	handle = cdev_file_private(file);
+	if (handle == NULL)
+		return NULL;
+
+	/* Reports the port's terminal. */
+	return &handle->tp->tty;
+}
+
 #ifdef KERN_TTY_TEST
 /*
  * Tests that a VLNEXT-quoted VSTOP reaches the input as a plain byte.
@@ -4820,6 +4872,44 @@ tty_erase_word_locked(
 }
 
 /*
+ * Takes back the whole line being edited, as the kill character does.
+ *
+ * ECHOKE wipes the line from the screen a byte at a time, as the erase
+ * character does, as long as the echo has room for it.  A line too long for
+ * that is killed as ECHOK says.
+ */
+static void
+tty_kill_line_locked(
+	struct tty *tty,
+	struct tty_input_result *result)
+{
+	unsigned lflag;
+	unsigned edit_length;
+	uint8_t erased;
+
+	/* The line being edited is what follows the completed lines. */
+	lflag = tty->termios.c_lflag;
+	edit_length = tty->input_used - tty->line_used;
+
+	/* Rubs the line out of the screen, a byte at a time, when ECHOKE asks and the echo can hold it. */
+	if ((lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE) &&
+	    edit_length <= TTY_ECHO_KILL_RUBOUT_MAX) {
+		while (tty->input_used != tty->line_used) {
+			erased = tty_edit_remove_last_locked(tty);
+			tty_echo_erase(tty, result, erased);
+		}
+
+		return;
+	}
+
+	/* Takes back the whole line: the queue ends with the completed lines. */
+	tty->input_head = tty_input_index(tty, tty->line_used);
+	tty->input_used = tty->line_used;
+	if ((lflag & ECHOK) != 0)
+		tty_echo_append(result, '\n');
+}
+
+/*
  * Edits the line being typed with one byte in canonical mode.
  *
  * The line is the end of the input queue, after the completed lines.  Text
@@ -4867,12 +4957,8 @@ tty_canonical_byte_locked(
 
 		break;
 	case TTY_EDIT_KILL:
-		/* Takes back the whole line: the queue ends with the completed lines. */
-		tty->input_head = tty_input_index(tty, tty->line_used);
-		tty->input_used = tty->line_used;
-		if ((lflag & ECHOK) != 0)
-			tty_echo_append(result, '\n');
-
+		/* Takes back the whole line, wiping it from the screen if ECHOKE asks. */
+		tty_kill_line_locked(tty, result);
 		break;
 	case TTY_EDIT_WORD_ERASE:
 		/* Takes back the last word typed. */
@@ -5873,6 +5959,8 @@ tty_ioctl_instance(
 	int duration;
 	int line_present;
 	int closed;
+	int readable_count;
+	unsigned readable_bytes;
 	struct tty_line_request line_request;
 
 	/* Names the calling process, if the request came from one. */
@@ -5905,6 +5993,22 @@ tty_ioctl_instance(
 	}
 
 	switch (request) {
+	case FIONREAD:
+		/*
+		 * Counts what a read could take now, as poll decides
+		 * readability: the completed lines in canonical mode, the
+		 * whole queue otherwise.  A line ended by the end-of-file
+		 * character counts that character, which a read drops.
+		 */
+		irq = spin_lock_irqsave(&tty->lock);
+		if ((tty->termios.c_lflag & ICANON) != 0)
+			readable_bytes = tty->line_used;
+		else
+			readable_bytes = tty->input_used;
+		spin_unlock_irqrestore(&tty->lock, irq);
+		readable_count = (int)readable_bytes;
+		error = copyout(&readable_count, argument, sizeof(readable_count));
+		return error;
 	case TCGETS:
 		/* Copies the settings out. */
 		irq = spin_lock_irqsave(&tty->lock);
@@ -6192,6 +6296,7 @@ pty_output_bytes(
 		if (done != 0) {
 			waitq_wake_all(&pair->output_waitq);
 			poll_notify();
+			file_async_notify(pair);
 		}
 
 		if (done == length)
@@ -7291,8 +7396,10 @@ pty_input_byte(
 
 	if (result.flow_changed)
 		tty_backend_set_flow(tty, result.output_stopped);
-	if (result.notify)
+	if (result.notify) {
 		poll_notify();
+		file_async_notify(tty);
+	}
 
 	/* Echoes back to the master under the output flags. */
 	(void)tty_output_send(tty, NULL, result.echo, result.echo_length, 1);
@@ -7461,6 +7568,9 @@ tty_hangup(
 	waitq_wake_all(&tty->write_waitq);
 
 	spin_unlock_irqrestore(&tty->lock, irq);
+
+	/* Tells the owners that asked to be told, since a hung-up terminal reads as ended. */
+	file_async_notify(tty);
 
 	/* Tells the session's processes, with no lock held. */
 	if (session > 0)
@@ -7651,9 +7761,12 @@ pty_master_ioctl(
 	int error;
 	uint32_t number;
 	int32_t locked;
+	unsigned readable_bytes;
+	int readable_count;
 
 	handle = file->f_data;
 	error = 0;
+	readable_bytes = 0;
 
 	/* Rejects an unbound file. */
 	if (handle == NULL)
@@ -7664,6 +7777,19 @@ pty_master_ioctl(
 		/* Reports the slave's number. */
 		number = pair->index;
 		error = copyout(&number, argument, sizeof(number));
+		return error;
+	case FIONREAD:
+		/* Counts the slave's output that a read of the master could take. */
+		irq = spin_lock_irqsave(&pair->lock);
+		if (!pty_handle_valid_locked(handle))
+			error = EIO;
+		else
+			readable_bytes = pair->output_used;
+		spin_unlock_irqrestore(&pair->lock, irq);
+		if (error != 0)
+			return error;
+		readable_count = (int)readable_bytes;
+		error = copyout(&readable_count, argument, sizeof(readable_count));
 		return error;
 	case TIOCSPTLCK:
 		/* Locks or unlocks the slave against opening. */
@@ -7681,6 +7807,22 @@ pty_master_ioctl(
 		error = tty_ioctl_instance(&pair->slave, file, request, argument);
 		return error;
 	}
+}
+
+/* Names the pair of a master, whose output queue the slave fills. */
+static const void *
+pty_master_async_key(
+	struct file *file)
+{
+	struct pty_handle *handle;
+
+	/* An unbound file has none. */
+	handle = file->f_data;
+	if (handle == NULL)
+		return NULL;
+
+	/* Reports the pair. */
+	return handle->pair;
 }
 
 /* Reports the readiness of the master side. */
@@ -7814,6 +7956,14 @@ pty_slave_close(
 
 	spin_unlock_irqrestore(&pair->lock, irq);
 
+	/*
+	 * Tells the master's owner that asked to be told, since the master reads
+	 * the slave's close as a hangup.  It is done before the pair is made
+	 * inactive, so that a master that reuses the pair is not told of this
+	 * close, and with no lock held, as the notification takes its own.
+	 */
+	file_async_notify(pair);
+
 	if (deactivate) {
 		irq = spin_lock_irqsave(&pty_registry_lock);
 		pair->active = 0;
@@ -7932,6 +8082,22 @@ pty_slave_ioctl(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Names the terminal of a slave, which the master's writes feed. */
+static const void *
+pty_slave_async_key(
+	struct file *file)
+{
+	struct pty_handle *handle;
+
+	/* An unbound file has none. */
+	handle = file->f_data;
+	if (handle == NULL)
+		return NULL;
+
+	/* Reports the slave's terminal. */
+	return &handle->pair->slave;
 }
 
 /* Reports the readiness of a slave. */

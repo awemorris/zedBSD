@@ -228,7 +228,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	write \
 	xargs \
 	zcat \
-	rtl8822b-firmware \
 	ca-certificates \
 	xzed \
 	zshell \

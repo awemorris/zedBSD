@@ -18,12 +18,13 @@ extern "C" {
 /*
  * Flags for getrandom.
  *
- * zedBSD draws from the processor's own random instruction, which answers
- * from the first instruction a program executes.  There is no pool waiting
- * to be seeded, so a draw never blocks and GRND_NONBLOCK never has anything
- * to report, while the other two choose between sources this system does not
- * keep apart.  The values are the ones every system carrying this call uses,
- * because software passes them as constants it compiled elsewhere.
+ * zedBSD draws from the kernel's generator, which makes a draw wait until
+ * it has received its first seed.  A draw made after that never blocks.
+ * GRND_NONBLOCK is accepted and changes nothing (a draw made before the
+ * seed still waits), and GRND_RANDOM and GRND_INSECURE choose between
+ * sources this system does not keep apart.  The values are the ones every
+ * system carrying this call uses, because software passes them as
+ * constants it compiled elsewhere.
  */
 #define GRND_NONBLOCK 0x0001
 #define GRND_RANDOM   0x0002

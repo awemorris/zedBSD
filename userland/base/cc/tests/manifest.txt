@@ -153,6 +153,7 @@ tests/a64dec.c
 tests/a64dec.h
 tests/a64run-start.s
 tests/a64run.sh
+tests/assert-reinclude.sh
 tests/build-host-tools.sh
 tests/build-stage.sh
 tests/build-userland.sh

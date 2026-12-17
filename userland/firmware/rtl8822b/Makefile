@@ -68,15 +68,6 @@ override RTL8822B_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override RTL8822B_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,rtl8822b-firmware,$(RTL8822B_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/rtl8822b/rtl8822b-firmware.notice,LICENCE.rtlwifi_firmware.txt,$(RTL8822B_FIRMWARE_LICENSE_SIZE),$(RTL8822B_FIRMWARE_LICENSE_SHA256),$(RTL8822B_FIRMWARE_ZEDBSD_URL),$(RTL8822B_FIRMWARE_MIRROR_BASE_URL)/$(RTL8822B_FIRMWARE_MIRROR_REVISION)/$(RTL8822B_FIRMWARE_LICENSE_UPSTREAM_PATH),$(RTL8822B_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,rtl8822b-firmware,$(filter rtl8822b-firmware,$(ZEDBSD_USER_PROGRAMS)),$(RTL8822B_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(RTL8822B_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error rtl8822b-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter rtl8822b-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: rtl8822b-firmware-license
-firmware-licenses-pending: rtl8822b-firmware-license-pending
-endif
 .PHONY: rtl8822b-firmware-license rtl8822b-firmware-license-pending
 rtl8822b-firmware-license:
 	@if test ! -d '$(RTL8822B_FIRMWARE_CACHE_DIR)'; then $(RTL8822B_FIRMWARE_LICENSE_COMMAND); fi

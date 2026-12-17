@@ -1546,6 +1546,21 @@ decimal_id(const unsigned char *text, size_t length, unsigned long *result)
 	return 0;
 }
 
+/*
+ * Checks that /etc/passwd names the user the library found (selected) as
+ * the only holder of uid, with the same name, group and home directory.
+ *
+ * The check is strict on purpose.  The wifi store keeps a user's networks
+ * under that user's home directory, so one uid must map to exactly one
+ * account.  libc's getpwuid skips a line it cannot parse and goes on,
+ * which could hide a second line for the same uid; this function instead
+ * fails on any line with a carriage return or a NUL, a line without seven
+ * fields, an id that is not a decimal number, a line that is too long, a
+ * file that does not end in a newline, or a uid that appears twice (EEXIST)
+ * or not at all (ENOENT).  A damaged passwd file therefore refuses the
+ * store and does not guess which account owns it.  Blank lines and lines
+ * that begin with '#' are skipped.
+ */
 static int
 strict_passwd_unique(uid_t uid, const struct passwd *selected)
 {

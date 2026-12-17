@@ -1,0 +1,48 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The answers about a media type: whether the browser can play it (an
+ * HTMLMediaElement's canPlayType) and whether Media Source Extensions
+ * take it (MediaSource.isTypeSupported, addSourceBuffer).  A type is a
+ * MIME type with parameters (RFC 9110 8.3.1); only its "codecs"
+ * parameter (RFC 6381) is read, every other parameter is passed over.
+ * The playable codecs are those the decoders have: H.264 (Baseline,
+ * Main, High; level 5.1 at most) and AAC-LC.
+ */
+
+#ifndef KEILAND_BROWSER_BASE_MEDIA_TYPE_H
+#define KEILAND_BROWSER_BASE_MEDIA_TYPE_H
+
+#include <stddef.h>
+
+#define MEDIA_TYPE_NO		0U	/* "" */
+#define MEDIA_TYPE_MAYBE	1U	/* "maybe" */
+#define MEDIA_TYPE_PROBABLY	2U	/* "probably" */
+
+#define MEDIA_TYPE_PLAY		0U	/* the question of canPlayType */
+#define MEDIA_TYPE_MSE		1U	/* the question of Media Source Extensions: only PROBABLY or NO */
+
+#define MEDIA_TYPE_VIDEO	1U	/* a kind the type says (*kinds) */
+#define MEDIA_TYPE_AUDIO	2U
+
+#define MEDIA_TYPE_TEXT_MAX	1024U	/* the longest type read; a longer one is NO */
+#define MEDIA_TYPE_CODECS_MAX	8U	/* the most codecs in the list; more is NO */
+
+/*
+ * Answers a type (length bytes of text, not NUL-terminated, any bytes)
+ * for a use (MEDIA_TYPE_PLAY or MEDIA_TYPE_MSE): writes *answer
+ * (MEDIA_TYPE_*) and *kinds (the MEDIA_TYPE_VIDEO and _AUDIO bits of
+ * its codecs, or of its major type when it names none; 0 for NO).
+ * Returns 0, or EINVAL when answer or kinds is NULL, text is NULL with
+ * length above 0, or use is neither.  The rules are the design's (the
+ * containers, the codec items, the answers).
+ * Untrusted input: reads only the length bytes; every call returns.
+ */
+int wb_media_type_check(const char *text, size_t length, unsigned use, unsigned *answer, unsigned *kinds);
+
+#endif

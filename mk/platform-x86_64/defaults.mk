@@ -7,8 +7,8 @@ override ARCHITECTURE             := x86_64
 override BOARD                    := pcat
 
 CONFIG_ROOTFS_DEVELOPMENT         := y
-CONFIG_BOOT_SPLASH                := y
-CONFIG_QUIET_BOOT                 := y
+CONFIG_BOOT_SPLASH                := n
+CONFIG_QUIET_BOOT                 := n
 CONFIG_GRAPHICAL_LOGIN            := y
 
 CONFIG_DRIVER_PCI                 := y
@@ -43,6 +43,7 @@ CONFIG_DRIVER_PCI_AMDRDNA         := y
 CONFIG_DRIVER_PCI_VENUS           := y
 CONFIG_DRIVER_AUDIO               := y
 CONFIG_DRIVER_PCI_HDA             := y
+CONFIG_DRIVER_PCI_ACE             := y
 CONFIG_DRIVER_HID                 := y
 CONFIG_DRIVER_I2C_HID             := y
 CONFIG_DRIVER_USB                 := y
@@ -172,6 +173,10 @@ CONFIG_USERLAND_PROGRAMS          += \
 	lp \
 	lpr \
 	ls \
+	lsblk \
+	lscpu \
+	lsipc \
+	lsmem \
 	lspci \
 	lsusb \
 	m4 \
@@ -332,13 +337,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	rdpd \
 	wallpapers\
 	xserver \
-	i915-firmware \
-	xe-firmware \
-	intel-wifi-firmware \
-	intelbt-firmware \
-	nvidia-gsp-firmware \
-	amd-navi-firmware \
-	rtl8822b-firmware \
 	hand-hershey \
 	noto-color-emoji \
 	ca-certificates \

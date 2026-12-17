@@ -141,7 +141,12 @@ struct browser_image;
 /* An instance of the engine: what its views share and what it remembers (cookies, the HTTP cache, Web Storage). */
 struct browser_instance;
 
-/* The version of struct browser_threads; browser_threads_set refuses a table of another one (ENOTSUP). */
+/*
+ * The version of struct browser_threads.  A later version only adds
+ * fields at the struct's end; browser_threads_set takes a table of this
+ * version or an older one (reading only the fields that version has) and
+ * refuses one of a later version or below 1 (ENOTSUP).
+ */
 #define BROWSER_THREADS_VERSION		1
 
 /*
@@ -195,11 +200,75 @@ struct browser_threads {
  * Gives the engine the program's threads, once in the process and before
  * any instance, view or offscreen image is made (the engine keeps a copy
  * of the table; its context must outlive the engine's use).  Returns 0,
- * EINVAL (NULL), ENOTSUP (a table of another version, or missing a call)
- * or EBUSY (the threads were given already).  An instance or a view made
+ * EINVAL (NULL), ENOTSUP (a table of a version the engine does not know,
+ * or missing a call) or EBUSY (the threads were given already).  An instance or a view made
  * before fails with ENOTSUP.
  */
 int browser_threads_set(const struct browser_threads *threads);
+
+/*
+ * The version of struct browser_audio.  A later version only adds fields
+ * at the struct's end; browser_audio_set takes a table of this version or
+ * an older one (reading only the fields that version has) and refuses
+ * one of a later version or below 1 (ENOTSUP).
+ */
+#define BROWSER_AUDIO_VERSION		1
+
+/*
+ * The program's sound output, which the engine plays the sound of every
+ * page's <video> and <audio> through: the engine mixes all of them into
+ * one stream of 16-bit signed samples, interleaved, and opens at most one
+ * stream at a time.  A program without one (or whose open fails) has its
+ * media play silent at the pace of the monotonic clock.
+ *
+ * Every call comes from one thread of the engine's (named browser-audio),
+ * never from two at once, so the table needs no lock of its own.  open,
+ * start and stop may wait (a sound service's answer): that holds up only
+ * that thread, and the media's clocks go on meanwhile by the monotonic
+ * clock.
+ *
+ * - open: opens a stream, stopped, of rate frames a second (48000) and
+ *   channels channels (2).  Sets *stream to the program's handle and
+ *   returns 0, or an errno value (no sound: the engine plays silent and
+ *   tries again when sound is next wanted, not sooner than half a
+ *   minute after).
+ * - close: closes a stream; the handle is not used again.
+ * - start, stop: the stream plays what it was written, or holds it.  0 or
+ *   an errno value (which the engine notes and goes on).
+ * - write: takes up to count frames and returns how many it took, 0 to
+ *   count; it never waits.
+ * - heard: the frames heard since the stream was opened: it never goes
+ *   back and never passes what was written.  time_ns, when not NULL, gets
+ *   the monotonic time it was reckoned at (0 when the program cannot
+ *   tell); the engine reckons the position between its reads from it.
+ * - consumed: the frames the device took from what was written since the
+ *   open (what was written and not consumed waits in the stream); never
+ *   less than heard.
+ *
+ * A stream whose sound service went keeps taking frames at its rate (a
+ * silent sink), so that the engine's clock goes on.
+ */
+struct browser_audio {
+	int version;
+	void *context;
+	int (*open)(void *context, unsigned rate, unsigned channels, void **stream);
+	void (*close)(void *context, void *stream);
+	int (*start)(void *context, void *stream);
+	int (*stop)(void *context, void *stream);
+	size_t (*write)(void *context, void *stream, const int16_t *frames, size_t count);
+	uint64_t (*heard)(void *context, void *stream, int64_t *time_ns);
+	uint64_t (*consumed)(void *context, void *stream);
+};
+
+/*
+ * Gives the engine the program's sound output, once in the process and
+ * before any instance, view or offscreen image is made (the engine keeps
+ * a copy of the table; its context must outlive the engine's use).
+ * Returns 0, EINVAL (NULL), ENOTSUP (a table of a version the engine does
+ * not know, or missing a call) or EBUSY (a table was given already, or
+ * the engine has begun to mix without one).
+ */
+int browser_audio_set(const struct browser_audio *audio);
 
 /*
  * What an instance is made with: the interface's version
@@ -452,11 +521,63 @@ uint64_t browser_view_snapshot_serial(const struct browser_view *view);
  * threads take turns.  browser_view_presented tells the view the frame of
  * a number was presented: the page's animation frames
  * (requestAnimationFrame) wait for it, so that they stop while nothing is
- * drawn; nothing in a view of the caller's thread.
+ * drawn; nothing in a view of the caller's thread.  A number of 0 is the
+ * frame the view drew last for the drawing thread (browser_view_render,
+ * _render_pixels).
  */
 int browser_view_render_pixels(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 int browser_view_render(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 void browser_view_presented(struct browser_view *view, uint64_t serial);
+
+/*
+ * The diagnostic counters of a view and of the engine it runs on, for
+ * measuring (a diagnostic interface: nothing in the engine depends on
+ * them).  A program sets stats->version to BROWSER_STATS_VERSION and
+ * calls browser_view_stats, from any thread, at any time: it does not
+ * wait for the view's threads (it reads counters they keep up to date),
+ * so it answers during a long script too.
+ *
+ * Each item is a name and a signed value.  The names are the library's
+ * static strings (lowercase words joined by dots, such as "mem.js" or
+ * "mark.load"), valid as long as the library is loaded; the unit is in
+ * the name's last word (".bytes", ".us" for microseconds, ".count") or
+ * documented with the name.  An item the engine cannot tell (a mark not
+ * reached yet, a count the system has no way to read) is left out rather
+ * than given as zero.  Items of the engine (names starting "mem.", "js.",
+ * "net.", "gpu.", "font.", "image.", "style.", "layout.", "list.",
+ * "intern.") count for the whole process, every view included; the
+ * others are the view's.  The items fit in BROWSER_STATS_MAX; scripts
+ * lists the scripts whose first run took longest, longest first.
+ *
+ * Reports 0; EINVAL when view or stats is NULL; ENOTSUP when
+ * stats->version is not BROWSER_STATS_VERSION (stats is left as it was).
+ * The view's options and BROWSER_API_VERSION are unchanged (a call
+ * added).
+ */
+#define BROWSER_STATS_VERSION		1
+#define BROWSER_STATS_MAX		192
+#define BROWSER_STATS_SCRIPTS		8
+#define BROWSER_STATS_URL		160
+
+struct browser_stat {
+	const char *name;
+	int64_t value;
+};
+
+struct browser_stat_script {
+	char url[BROWSER_STATS_URL];
+	int64_t microseconds;
+};
+
+struct browser_stats {
+	int version;
+	unsigned count;
+	struct browser_stat items[BROWSER_STATS_MAX];
+	unsigned script_count;
+	struct browser_stat_script scripts[BROWSER_STATS_SCRIPTS];
+};
+
+int browser_view_stats(const struct browser_view *view, struct browser_stats *stats);
 
 /*
  * Asks for the image at a place of the view (a picture dragged out): the

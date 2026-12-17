@@ -306,18 +306,14 @@ CONFIG_DRIVER_RPI5_GPU            ?= n
 #  - Depends: CONFIG_DRIVER_GPU
 CONFIG_DRIVER_VF2_GPU_VPU         ?= n
 
-# [Intel MID Imagination PowerVR G64xx driver]
-#  - Depends: CONFIG_DRIVER_GPU
-CONFIG_DRIVER_INTELMID64_GPU_VPU  ?= n
-
 # [GHCI GPU driver]
 #  - Depends: CONFIG_DRIVER_GPU
-#  - Depends: CONFIG_DRIVER_CI
+#  - Depends: CONFIG_DRIVER_PCI
 CONFIG_DRIVER_PCI_GHCI            ?= n
 
 # [Venus GPU Driver]
 #  - Depends: CONFIG_DRIVER_GPU
-#  - Depends: CONFIG_DRIVER_CI
+#  - Depends: CONFIG_DRIVER_PCI
 CONFIG_DRIVER_PCI_VENUS           ?= n
 
 ########################
@@ -326,14 +322,17 @@ CONFIG_DRIVER_PCI_VENUS           ?= n
 
 # [Boot Linear Framebuffer driver]
 #  - Depends: CONFIG_DRIVER_GRAPHICS
+#  - Note: Enable only one of BOOTLFB, PCAT and PC98.
 CONFIG_DRIVER_GRAPHICS_BOOTLFB    ?= n
 
 # [PC/AT VGA driver]
 #  - Depends: CONFIG_DRIVER_GRAPHICS
+#  - Note: Enable only one of BOOTLFB, PCAT and PC98.
 CONFIG_DRIVER_GRAPHICS_PCAT       ?= n
 
 # [PC-98 GDC driver]
 #  - Depends: CONFIG_DRIVER_GRAPHICS
+#  - Note: Enable only one of BOOTLFB, PCAT and PC98.
 CONFIG_DRIVER_GRAPHICS_PC98       ?= n
 
 ################################################
@@ -618,6 +617,8 @@ CONFIG_DRIVER_PCI_AMD_GPIO        ?= n
 
 # [I2C-HID driver]
 #  - Depends: CONFIG_DRIVER_I2C
+#  - Depends: CONFIG_DRIVER_ACPI
+#  - Optional: CONFIG_DRIVER_PCI_LPSS_GPIO
 CONFIG_DRIVER_I2C_HID             ?= n
 
 ################################################

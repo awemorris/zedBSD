@@ -1021,7 +1021,9 @@ screen_linear(
 		if (error != 0)
 			return error;
 	}
-	gsi1_emit_transcendental(lowering, GSI1_XU_RCP, reciprocal, sum);
+	error = gsi1_emit_reciprocal(lowering, reciprocal, sum);
+	if (error != 0)
+		return error;
 
 	/* The screen-linear barycentrics, when an input reads them. */
 	if (keep_linear == 0)
@@ -1062,7 +1064,9 @@ point_reciprocal_w(
 
 	/* rcp of the primitive table's word 3 of vertex 0. */
 	emit_lda(lowering, w, GSI1_PT_POSITION(3U), 0U);
-	gsi1_emit_transcendental(lowering, GSI1_XU_RCP, reciprocal, w);
+	error = gsi1_emit_reciprocal(lowering, reciprocal, w);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: 1 / w is in its register. */
 	return 0;

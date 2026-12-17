@@ -525,8 +525,28 @@ test_parse_operand_order(void)
 static void
 test_parse_traditional(void)
 {
+	static const struct {
+		const char *arguments;
+		enum pp_standard standard;
+		int strict;
+	} gnu_dialects[] = {
+		{ "-std=gnu89 a.c", PP_STD_C89, 0 },
+		{ "-std=gnu90 a.c", PP_STD_C89, 0 },
+		{ "-std=gnu99 a.c", PP_STD_C99, 0 },
+		{ "-std=gnu11 a.c", PP_STD_C11, 0 },
+		{ "-std=gnu1x a.c", PP_STD_C11, 0 },
+		{ "-std=gnu17 a.c", PP_STD_C17, 0 },
+		{ "-std=gnu18 a.c", PP_STD_C17, 0 },
+		{ "-std=gnu23 a.c", PP_STD_C23, 0 },
+		{ "-std=gnu2x a.c", PP_STD_C23, 0 },
+		{ "-std=c17 -std=gnu17 a.c", PP_STD_C17, 0 },
+		{ "-std=gnu17 -std=c17 a.c", PP_STD_C17, 1 },
+		{ "-std=gnu17 -ansi a.c", PP_STD_C89, 1 },
+		{ "-ansi -std=gnu99 a.c", PP_STD_C99, 0 }
+	};
 	struct session session;
 	const struct pp_define *define;
+	size_t index;
 	int status;
 
 	/* The target in the three spellings, and a triple whose first part is the CPU. */
@@ -618,26 +638,30 @@ test_parse_traditional(void)
 	CHECK_I64(session_operand(&session, 4)->language, CCD_LANG_PREPROCESSED);
 	session_stop(&session);
 
-	/* The default of cc is C17; -std=c89 and -ansi alone, and the c89 utility, are C89. */
+	/* The default of cc is C17; -std=c89 and -ansi alone, and the c89 utility, are C89.  cc alone is not strict; every ISO name and -ansi are. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C17);
+	CHECK_I64(session.options.strict_ansi, 0);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-std=c89 a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-ansi a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_C89);
 	status = session_parse(&session, "a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 
 	/* The language standard: c89 and its names, and -ansi; the later ones are recorded. */
@@ -645,29 +669,45 @@ test_parse_traditional(void)
 	status = session_parse(&session, "-std=c99 -std=c89 a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-std=c99 -ansi a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-std=iso9899:1990 a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-std=c99 a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C99);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-std=c18 a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.standard, PP_STD_C17);
+	CHECK_I64(session.options.strict_ansi, 1);
 	session_stop(&session);
 
-	/* -pedantic-errors turns the extension diagnostics on as well as into errors. */
+		/* The GNU dialects of cc: the language of the ISO name, and not strict; the last of -std= and -ansi decides. */
+	for (index = 0; index < ZC_COUNTOF(gnu_dialects); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, gnu_dialects[index].arguments);
+		CHECK_I64(status, 0);
+		CHECK_I64(session.options.standard, gnu_dialects[index].standard);
+		CHECK_I64(session.options.strict_ansi, gnu_dialects[index].strict);
+		session_stop(&session);
+	}
+	expect_usage_error(CCD_UTILITY_C89, "--sysroot=/s -std=gnu89 a.c", "unknown language standard");
+
+/* -pedantic-errors turns the extension diagnostics on as well as into errors. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-pedantic-errors a.c");
 	CHECK_I64(status, 0);
@@ -762,8 +802,8 @@ test_usage_errors(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -B", "needs an argument");
 
 	/* Values no option accepts. */
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=gnu89 a.c", "unknown language standard");
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=gnu11 a.c", "unknown language standard");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=gnu2y a.c", "unknown language standard");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=gnu++17 a.c", "unknown language standard");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -x fortran a.c", "unknown language");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target nosuch a.c", "unknown target");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target=-unknown a.c", "unknown target");

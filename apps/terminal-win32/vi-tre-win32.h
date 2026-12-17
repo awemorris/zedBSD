@@ -37,6 +37,12 @@ int vi_tre_mbtowc(wchar_t *pwc, const char *s, size_t n);
 #define MB_CUR_MAX 4
 #undef mbtowc
 #define mbtowc(pwc, s, n) vi_tre_mbtowc((pwc), (s), (n))
+/* The names the collation entry points of zedBSD's C library use (src/libc/locale-collate.h). */
+#include <locale.h>
+#ifndef COLL_WEIGHTS_MAX
+#define COLL_WEIGHTS_MAX 2
+#endif
+typedef _locale_t locale_t;
 #endif
 
 #endif

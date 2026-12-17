@@ -136,6 +136,13 @@ hal_irq_register(
 	/* Installs the pair under the lock the dispatch reads it under. */
 	enabled = riscv64_spin_lock(&slots_lock);
 
+	if (slots[irq].handler != NULL) {
+		riscv64_spin_unlock(&slots_lock, enabled);
+
+		/* Failed: the source already has a handler, which must be removed first. */
+		return HAL_ERR_BUSY;
+	}
+
 	slots[irq].handler = handler;
 	slots[irq].argument = argument;
 
@@ -167,11 +174,21 @@ hal_irq_unregister(
 	if (!valid)
 		return HAL_ERR_INVALID;
 
+	/* Confirms the registration is the caller's before the hardware is touched. */
+	enabled = riscv64_spin_lock(&slots_lock);
+
+	if (slots[irq].handler != handler || slots[irq].argument != argument) {
+		riscv64_spin_unlock(&slots_lock, enabled);
+		return HAL_ERR_INVALID;
+	}
+
+	riscv64_spin_unlock(&slots_lock, enabled);
+
 	/* Stops the source before its handler goes. */
 	riscv64_plic_set_priority((uint32_t)irq, 0);
 	riscv64_plic_enable((uint32_t)irq, 0);
 
-	/* Removes the pair, which must be the caller's. */
+	/* Removes the pair, which must still be the caller's. */
 	enabled = riscv64_spin_lock(&slots_lock);
 
 	if (slots[irq].handler != handler || slots[irq].argument != argument) {

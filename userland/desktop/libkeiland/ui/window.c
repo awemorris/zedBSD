@@ -920,10 +920,13 @@ kl_window_present_resize(
 
 /*
  * Shows a frame (premultiplied 0xAARRGGBB words, stride words a row) of
- * the size kl_window_present_resize reported.  Returns 0, EAGAIN when it
- * could not be shown now (the swapchain is out of date: resize and draw
- * again; no shared-memory buffer is free: draw again later), EINVAL for
- * KL_PRESENT_NONE, or EIO.
+ * the size kl_window_present_resize reported.  Returns 0, EAGAIN when the
+ * swapchain is out of date or the GPU was lost (resize and draw again),
+ * EBUSY (KL_VERSION 118) when the compositor still reads every
+ * shared-memory buffer (nothing was shown: draw again after the window's
+ * events were dispatched, which is how a buffer given back arrives),
+ * EINVAL for KL_PRESENT_NONE, EIO, or the errno value of making a
+ * shared-memory buffer.
  */
 int
 kl_window_present(
@@ -1166,8 +1169,7 @@ kl_window_present_part(
 /*
  * Shows a frame of which only some parts changed since the last one
  * (KL_VERSION 90): at most KL_FRAME_PARTS_MAX of them, the
- * whole frame when count is 0.  Returns 0, EAGAIN when the window's size
- * changed (a resize and another frame), or EIO.
+ * whole frame when count is 0.  Returns as kl_window_present.
  */
 int
 kl_window_present_parts(

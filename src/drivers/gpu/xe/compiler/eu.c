@@ -6,32 +6,41 @@
  */
 
 /*
- * Xe2 EU instruction encoder (see eu.h).
+ * EU instruction encoder of the xe backend (see eu.h).
  *
  * Each instruction is four little-endian 32-bit words.  Field bit positions,
  * hardware opcode values, register types and the descriptor layout of SEND
  * are in compiler/eu-encoding.h.  A buffer is encoded in one layout (struct
  * xe_eu_format), chosen when it is prepared; the emitters ask the layout
- * where each field that moves between graphics versions goes.  Only the
- * Xe2 layout exists: a register holds 64 bytes, so a subregister (a byte
- * offset) is written halved, with its bit 0 in a field of its own where the
- * layout has one.
+ * where each field that moves between graphics versions goes.  Two layouts
+ * exist.  In Xe2 a register holds 64 bytes, so a subregister (a byte offset)
+ * is written halved, with its bit 0 in a field of its own where the layout
+ * has one.  In Gen12.5 a register holds 32 bytes and the subregister is the
+ * byte offset itself.
  *
  * SOFTWARE SCOREBOARD.  The hardware does not track register dependencies
  * between instructions; the program says them in the SWSB annotation.  This
  * encoder says the one thing that is always true of its output: every
  * instruction depends on the one before it.
  *
- *   - an in-order instruction (every ALU instruction, MATH among them, and
- *     the branches) waits for the previous in-order instruction on every
+ *   - an in-order instruction (every ALU instruction and the branches, and
+ *     on Xe2 MATH too) waits for the previous in-order instruction on every
  *     pipe (A@1); a flag a CMP writes is read only by a later in-order
  *     instruction, so the same wait covers it.  The wait counts back over
  *     the instructions as they ran, so the first instruction of a loop,
  *     reached again from the WHILE, still waits for the one before it;
- *   - a SEND, out of order, waits the same way, names itself with token 0
- *     and is followed by a sync.nop that waits until it has written its
- *     destination (or, having none, has read its sources), so nothing
- *     overlaps it and token 0 is free again;
+ *   - a SEND, out of order, names itself with token 0 and is followed by a
+ *     sync.nop that waits until it has written its destination (or, having
+ *     none, has read its sources), so nothing overlaps it and token 0 is
+ *     free again.  Where the target says a SEND may carry a register
+ *     distance beside its token (Xe2), the SEND itself waits for the
+ *     previous in-order instruction (A@1 $0).  Where it may not (Gen12.5),
+ *     a sync.nop A@1 comes first and the SEND carries the token alone
+ *     ($0);
+ *   - on a target whose MATH runs out of order (Gen12.5), MATH is a message
+ *     in this sense: the sync.nop A@1 before it, the token on it, the
+ *     sync.nop wait after it, and it does not count as an in-order
+ *     instruction for the waits that follow;
  *   - the SEND that ends the thread needs nothing after it.
  *
  * XXX: this serialises the kernel.  It is correct for any program this
@@ -137,6 +146,9 @@ struct xe_eu_format {
 	struct xe_eu_operand_layout src1;
 	unsigned subreg_shift;
 
+	/* How far a three-source operand's subregister is shifted; it has no bit 0 field. */
+	unsigned three_src_subreg_shift;
+
 	/* The scoreboard annotation's field and its forms. */
 	struct xe_eu_field swsb;
 	uint32_t swsb_pipe_all;
@@ -227,6 +239,7 @@ static const struct xe_eu_format xe_eu_format_xe2 = {
 		XE2_EU_SRC1_IS_IMM_BIT,
 	},
 	1U,
+	1U,
 	{ XE2_EU_SWSB_HI, XE2_EU_SWSB_LO },
 	XE2_EU_SWSB_PIPE_ALL,
 	XE2_EU_SWSB_TOKEN_SET,
@@ -234,6 +247,131 @@ static const struct xe_eu_format xe_eu_format_xe2 = {
 	XE2_EU_SWSB_REGDIST_SHIFT,
 	XE2_EU_SWSB_SYNC_DST,
 	XE2_EU_SWSB_SYNC_SRC,
+};
+
+/*
+ * The Gen12.5 layout (compiler/eu-encoding.h): Meteor Lake and Arrow Lake.
+ *
+ * A kernel runs eight channels, one 32-byte register of 32-bit values.  A
+ * subregister is the byte offset itself, so no field shifts it and none
+ * keeps a bit 0 apart.  Every position the layout shares with Xe2 is
+ * spelled with the Xe2 name.
+ */
+static const struct xe_eu_format xe_eu_format_gen125 = {
+	12U,
+	XE_EU_EXEC_SIZE_8,
+	{ GEN125_EU_EXEC_SIZE_HI, GEN125_EU_EXEC_SIZE_LO },
+	{ GEN125_EU_PRED_CONTROL_HI, GEN125_EU_PRED_CONTROL_LO },
+	{ GEN125_EU_FLAG_REG_NR_HI, GEN125_EU_FLAG_REG_NR_LO },
+	GEN125_EU_FLAG_SUBREG_NR_BIT,
+	{
+		XE2_EU_DST_REG_FILE_BIT,
+		{ XE2_EU_DST_REG_TYPE_HI, XE2_EU_DST_REG_TYPE_LO },
+		{ GEN125_EU_DST_SUBREG_HI, GEN125_EU_DST_SUBREG_LO },
+		XE_EU_NO_BIT,
+		{ XE2_EU_DST_REG_NR_HI, XE2_EU_DST_REG_NR_LO },
+		{ XE2_EU_DST_HSTRIDE_HI, XE2_EU_DST_HSTRIDE_LO },
+		{ 0U, 0U },
+		{ 0U, 0U },
+		XE_EU_NO_BIT,
+		XE_EU_NO_BIT,
+		XE_EU_NO_BIT,
+	},
+	{
+		XE2_EU_SRC0_REG_FILE_BIT,
+		{ XE2_EU_SRC0_REG_TYPE_HI, XE2_EU_SRC0_REG_TYPE_LO },
+		{ GEN125_EU_SRC0_SUBREG_HI, GEN125_EU_SRC0_SUBREG_LO },
+		XE_EU_NO_BIT,
+		{ XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO },
+		{ XE2_EU_SRC0_HSTRIDE_HI, XE2_EU_SRC0_HSTRIDE_LO },
+		{ XE2_EU_SRC0_WIDTH_HI, XE2_EU_SRC0_WIDTH_LO },
+		{ GEN125_EU_SRC0_VSTRIDE_HI, GEN125_EU_SRC0_VSTRIDE_LO },
+		XE2_EU_SRC0_ABS_BIT,
+		XE2_EU_SRC0_NEGATE_BIT,
+		XE2_EU_SRC0_IS_IMM_BIT,
+	},
+	{
+		XE2_EU_SRC1_REG_FILE_BIT,
+		{ XE2_EU_SRC1_REG_TYPE_HI, XE2_EU_SRC1_REG_TYPE_LO },
+		{ GEN125_EU_SRC1_SUBREG_HI, GEN125_EU_SRC1_SUBREG_LO },
+		XE_EU_NO_BIT,
+		{ XE2_EU_SRC1_REG_NR_HI, XE2_EU_SRC1_REG_NR_LO },
+		{ XE2_EU_SRC1_HSTRIDE_HI, XE2_EU_SRC1_HSTRIDE_LO },
+		{ XE2_EU_SRC1_WIDTH_HI, XE2_EU_SRC1_WIDTH_LO },
+		{ GEN125_EU_SRC1_VSTRIDE_HI, GEN125_EU_SRC1_VSTRIDE_LO },
+		XE2_EU_SRC1_ABS_BIT,
+		XE2_EU_SRC1_NEGATE_BIT,
+		XE2_EU_SRC1_IS_IMM_BIT,
+	},
+	0U,
+	0U,
+	{ GEN125_EU_SWSB_HI, GEN125_EU_SWSB_LO },
+	GEN125_EU_SWSB_PIPE_ALL,
+	GEN125_EU_SWSB_TOKEN_SET,
+	GEN125_EU_SWSB_REGDIST_SET,
+	GEN125_EU_SWSB_REGDIST_SHIFT,
+	GEN125_EU_SWSB_SYNC_DST,
+	GEN125_EU_SWSB_SYNC_SRC,
+};
+
+/*
+ * The Xe2 target (see struct xe_eu_target): SIMD16 kernels of 64-byte
+ * registers, encoded in the Xe2 layout.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c (the
+ * graphics 20 family's grf_size), src/intel/compiler/brw_lower_scoreboard.cpp
+ * (num_sbids), brw_eu.h (lsc_msg_desc for ver >= 20), brw_eu_defines.h
+ * (enum xe2_lsc_cache_load, enum xe2_lsc_cache_store).
+ */
+const struct xe_eu_target xe_eu_target_xe2 = {
+	"Xe2",
+	64U,
+	16U,
+	128U,
+	16U,
+	1U,
+	0U,
+	1U,
+	0U,
+	XE2_EU_LSC_CACHE_SHIFT,
+	XE2_EU_LSC_CACHE_MAX,
+	XE2_EU_LSC_LOAD_L1UC_L3UC,
+	XE2_EU_LSC_STORE_L1UC_L3UC,
+	XE2_EU_LSC_STORE_L1UC_L3WB,
+	1U,
+	&xe_eu_format_xe2,
+};
+
+/*
+ * The Gen12.5 target (see struct xe_eu_target): SIMD8 kernels of 32-byte
+ * registers, encoded in the Gen12.5 layout.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c (the
+ * graphics 12.5 family's grf_size), src/intel/compiler/brw_lower_scoreboard.cpp
+ * (num_sbids, inferred_sync_pipe, baked_ordered_dependency_mode,
+ * ordered_unit), brw_ir_fs.h (is_unordered), brw_eu.h (lsc_msg_desc below
+ * version 20), brw_eu_defines.h (enum
+ * lsc_cache_load, enum lsc_cache_store), brw_fs_nir.cpp and the generated
+ * src/intel/dev/intel_wa.c (Wa_14014063774 for MTL_H, MTL_U, ARL_H and
+ * ARL_U).
+ */
+const struct xe_eu_target xe_eu_target_gen125 = {
+	"Gen12.5",
+	32U,
+	8U,
+	128U,
+	16U,
+	0U,
+	1U,
+	0U,
+	1U,
+	GEN125_EU_LSC_CACHE_SHIFT,
+	GEN125_EU_LSC_CACHE_MAX,
+	GEN125_EU_LSC_LOAD_L1UC_L3UC,
+	GEN125_EU_LSC_STORE_L1UC_L3UC,
+	GEN125_EU_LSC_STORE_L1UC_L3WB,
+	0U,
+	&xe_eu_format_gen125,
 };
 
 static struct xe_eu_reg xe_eu_grf_typed(uint32_t nr, uint32_t type);
@@ -247,6 +385,8 @@ static void xe_eu_alu2_common(struct xe_eu_buf *buffer, int predicated, enum xe_
 static void xe_eu_send_common(struct xe_eu_buf *buffer, int predicated, enum xe_eu_flag flag, int scope, struct xe_eu_reg dst, struct xe_eu_reg src0, struct xe_eu_reg src1, uint32_t sfid, uint32_t descriptor, uint32_t ex_descriptor, int conditional, int end_of_thread);
 static void xe_eu_send_operands(struct xe_eu_buf *buffer, uint32_t *inst, struct xe_eu_reg dst, struct xe_eu_reg src0, struct xe_eu_reg src1, uint32_t descriptor, uint32_t ex_descriptor);
 static void xe_eu_sync(struct xe_eu_buf *buffer, uint32_t swsb);
+static void xe_eu_wait_in_order(struct xe_eu_buf *buffer);
+static void xe_eu_wait_for_message(struct xe_eu_buf *buffer, struct xe_eu_reg dst);
 static int xe_eu_lsc_vector_code(uint32_t vector, uint32_t *code);
 static uint32_t xe_eu_message_lengths(struct xe_eu_buf *buffer, uint32_t payload, uint32_t reply);
 static int xe_eu_mad_source(struct xe_eu_reg reg, uint32_t *vstride);
@@ -263,11 +403,14 @@ static void xe_eu_set(uint32_t *inst, unsigned high, unsigned low, uint32_t valu
 static void xe_eu_bit(uint32_t *inst, unsigned position, uint32_t value);
 
 /*
- * Prepares an empty instruction buffer for Xe2.
+ * Prepares an empty instruction buffer that encodes for `target`.
+ *
+ * A target without a layout leaves the buffer failed from the start.
  */
 void
 drv_xe_eu_init(
-	struct xe_eu_buf *buffer)
+	struct xe_eu_buf *buffer,
+	const struct xe_eu_target *target)
 {
 	/* Starts with no storage, no error and no instruction to wait for. */
 	buffer->words = NULL;
@@ -276,8 +419,13 @@ drv_xe_eu_init(
 	buffer->error = 0;
 	buffer->in_order = 0U;
 
-	/* Encodes in the Xe2 layout, the only one there is. */
-	buffer->format = &xe_eu_format_xe2;
+	/* Encodes for the target, in its layout. */
+	buffer->target = target;
+	buffer->format = target->format;
+
+	/* A target whose layout is not there encodes nothing. */
+	if (buffer->format == NULL)
+		buffer->error = 1;
 }
 
 /*
@@ -1179,12 +1327,18 @@ drv_xe_eu_mad(
  * integer division of src0 by src1.
  *
  * Math runs in order on Xe2 (in a pipe of its own), so the next
- * instruction's wait on every pipe covers it.  The integer division reads
- * its operands as their type says (signed D or unsigned UD) and takes no
- * source modifier; a negated or absolute integer source poisons the buffer.
+ * instruction's wait on every pipe covers it.  On a target whose math is out
+ * of order (Gen12.5) it is a message in the scoreboard's terms: a sync.nop
+ * A@1 before it, token 0 on it, a sync.nop wait on the token after it, and
+ * it is not counted among the in-order instructions.  The integer division
+ * reads its operands as their type says (signed D or unsigned UD) and takes
+ * no source modifier; a negated or absolute integer source poisons the
+ * buffer, and so does an integer division on a layout below Xe2, which has
+ * no such hardware instruction.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_emit.c
- * (gfx6_math), brw_ir_fs.h (is_unordered).
+ * (gfx6_math), brw_ir_fs.h (is_unordered), brw_lower_scoreboard.cpp
+ * (ordered_unit), brw_nir.c (nir_lower_idiv for verx10 >= 125).
  */
 void
 drv_xe_eu_math(
@@ -1221,6 +1375,17 @@ drv_xe_eu_math(
 		return;
 	}
 
+	/*
+	 * A layout below Xe2 has no hardware integer division: Mesa lowers
+	 * the division in the shader there (brw_nir.c, nir_lower_idiv).
+	 */
+	if (func == XE_EU_MATH_INT_QUOTIENT || func == XE_EU_MATH_INT_REMAINDER) {
+		if (buffer->format->graphics_ver < 20U) {
+			buffer->error = 1;
+			return;
+		}
+	}
+
 	/* The integer division takes no source modifier. */
 	if (func == XE_EU_MATH_INT_QUOTIENT || func == XE_EU_MATH_INT_REMAINDER) {
 		if (src0.negate != 0U ||
@@ -1232,17 +1397,29 @@ drv_xe_eu_math(
 		}
 	}
 
+	/* A math that runs out of order waits for the in-order instructions as a message does. */
+	if (buffer->target->math_out_of_order != 0U)
+		xe_eu_wait_in_order(buffer);
+
 	/* Reserves the instruction; a poisoned or full buffer takes nothing. */
 	inst = xe_eu_reserve(buffer);
 	if (inst == NULL)
 		return;
 
-	/* Encodes an in-order math instruction, its function and its operands. */
-	xe_eu_common(buffer, inst, XE_EU_OP_MATH, XE_EU_IN_ORDER);
+	/* Encodes the math instruction, in order or naming itself with the token, its function and its operands. */
+	if (buffer->target->math_out_of_order != 0U) {
+		xe_eu_common(buffer, inst, XE_EU_OP_MATH, XE_EU_OUT_OF_ORDER);
+	} else {
+		xe_eu_common(buffer, inst, XE_EU_OP_MATH, XE_EU_IN_ORDER);
+	}
 	xe_eu_set(inst, XE2_EU_MATH_FUNCTION_HI, XE2_EU_MATH_FUNCTION_LO, selector);
 	xe_eu_dst(buffer, inst, dst);
 	xe_eu_source(buffer, inst, &buffer->format->src0, src0);
 	xe_eu_source(buffer, inst, &buffer->format->src1, src1);
+
+	/* A math that runs out of order is waited for until it has written its destination. */
+	if (buffer->target->math_out_of_order != 0U)
+		xe_eu_wait_for_message(buffer, dst);
 }
 
 /*
@@ -1435,6 +1612,10 @@ drv_xe_eu_send_scalar(
  * the eight, or a transposed message other than a load or a store poisons
  * the buffer; the descriptor returned then is zero.
  *
+ * The cache control sits where the target's lsc_cache_shift says and may
+ * be as large as its lsc_cache_max: bits 19:16 on Xe2, bits 19:17 on
+ * Gen12.5.
+ *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h (lsc_msg_desc,
  * lsc_opcode_has_transpose, brw_message_desc).
  */
@@ -1453,7 +1634,7 @@ drv_xe_eu_lsc_desc(
 	    message->addr_type > XE_EU_LSC_ADDR_BTI ||
 	    message->addr_size > XE_EU_LSC_ADDR_A64 ||
 	    message->data_size > XE_EU_LSC_DATA_MAX ||
-	    message->cache > XE2_EU_LSC_CACHE_MAX) {
+	    message->cache > buffer->target->lsc_cache_max) {
 		buffer->error = 1;
 		return 0U;
 	}
@@ -1482,7 +1663,7 @@ drv_xe_eu_lsc_desc(
 	descriptor |= message->addr_size << XE_EU_LSC_ADDR_SIZE_SHIFT;
 	descriptor |= message->data_size << XE_EU_LSC_DATA_SIZE_SHIFT;
 	descriptor |= vector << XE_EU_LSC_VECTOR_SHIFT;
-	descriptor |= message->cache << XE2_EU_LSC_CACHE_SHIFT;
+	descriptor |= message->cache << buffer->target->lsc_cache_shift;
 	descriptor |= message->addr_type << XE_EU_LSC_ADDR_TYPE_SHIFT;
 
 	/* A transposed block says so. */
@@ -1898,8 +2079,8 @@ xe_eu_reserve(
 /*
  * Sets the control fields every instruction carries: the opcode, the
  * dispatch's execution size and the scoreboard annotation.  `order` is
- * XE_EU_IN_ORDER or XE_EU_OUT_OF_ORDER (a SEND, which names itself with the
- * token).
+ * XE_EU_IN_ORDER or XE_EU_OUT_OF_ORDER (a SEND, or on a target whose math is
+ * out of order a MATH, which names itself with the token).
  */
 static void
 xe_eu_common(
@@ -1921,9 +2102,13 @@ xe_eu_common(
 	/*
 	 * Waits for the previous in-order instruction on every pipe; the first
 	 * one has nothing before it.  An out-of-order instruction also names
-	 * itself with the token.
+	 * itself with the token.  A target that cannot put a register distance
+	 * beside the token gets the token alone: the caller has put the wait
+	 * for the in-order instructions in a sync.nop before the instruction.
 	 */
-	if (order == XE_EU_OUT_OF_ORDER && buffer->in_order != 0U) {
+	if (order == XE_EU_OUT_OF_ORDER &&
+	    buffer->in_order != 0U &&
+	    buffer->target->send_regdist_with_token != 0U) {
 		swsb = format->swsb_regdist_set | (1U << format->swsb_regdist_shift) | XE_EU_TOKEN;
 	} else if (order == XE_EU_OUT_OF_ORDER) {
 		swsb = format->swsb_token_set | XE_EU_TOKEN;
@@ -2077,7 +2262,6 @@ xe_eu_send_common(
 {
 	uint32_t *inst;
 	uint32_t opcode;
-	uint32_t swsb;
 
 	/* The extended descriptor's low six bits have no place in the instruction. */
 	if ((ex_descriptor & XE2_EU_SEND_EX_DESC_LOW_MASK) != 0U) {
@@ -2090,6 +2274,9 @@ xe_eu_send_common(
 		buffer->error = 1;
 		return;
 	}
+
+	/* A target whose message cannot carry a register distance waits for the in-order instructions first. */
+	xe_eu_wait_in_order(buffer);
 
 	/* Reserves the instruction; a poisoned or full buffer takes nothing. */
 	inst = xe_eu_reserve(buffer);
@@ -2119,18 +2306,8 @@ xe_eu_send_common(
 		return;
 	}
 
-	/*
-	 * A message with a destination is waited for until it has written it;
-	 * one without, until it has read its sources.
-	 */
-	if (dst.file == XE_EU_FILE_GRF) {
-		swsb = buffer->format->swsb_sync_dst | XE_EU_TOKEN;
-	} else {
-		swsb = buffer->format->swsb_sync_src | XE_EU_TOKEN;
-	}
-
 	/* Waits until the message is done with its registers. */
-	xe_eu_sync(buffer, swsb);
+	xe_eu_wait_for_message(buffer, dst);
 }
 
 /*
@@ -2196,6 +2373,59 @@ xe_eu_sync(
 	xe_eu_field(inst, buffer->format->swsb, swsb);
 	xe_eu_field(inst, buffer->format->exec_size, XE_EU_EXEC_SIZE_1);
 	xe_eu_bit(inst, XE2_EU_NO_MASK_BIT, 1U);
+}
+
+/*
+ * Encodes the wait that stands in front of a message on a target whose
+ * messages cannot carry a register distance: a sync.nop that waits for the
+ * previous in-order instruction on every pipe (A@1).
+ *
+ * It is put only when an in-order instruction has been encoded, the same
+ * condition under which xe_eu_common() writes a register distance.  The
+ * previous instruction being a sync does not matter: a sync that waits for a
+ * token or for the writes in flight does not wait for the in-order pipes.
+ * A target whose messages carry the distance itself gets nothing here.
+ */
+static void
+xe_eu_wait_in_order(
+	struct xe_eu_buf *buffer)
+{
+	/* The message carries its own register distance. */
+	if (buffer->target->send_regdist_with_token != 0U)
+		return;
+
+	/* The first instructions of the kernel have no in-order instruction to wait for. */
+	if (buffer->in_order == 0U)
+		return;
+
+	/* Waits for the previous in-order instruction on every pipe. */
+	xe_eu_sync(buffer, buffer->format->swsb_pipe_all | 1U);
+}
+
+/*
+ * Encodes the sync.nop that follows a message: it waits until the message,
+ * named by the token, has written its destination `dst`, or, having none,
+ * has read its sources, so token 0 is free for the next message.
+ */
+static void
+xe_eu_wait_for_message(
+	struct xe_eu_buf *buffer,
+	struct xe_eu_reg dst)
+{
+	uint32_t swsb;
+
+	/*
+	 * A message with a destination is waited for until it has written it;
+	 * one without, until it has read its sources.
+	 */
+	if (dst.file == XE_EU_FILE_GRF) {
+		swsb = buffer->format->swsb_sync_dst | XE_EU_TOKEN;
+	} else {
+		swsb = buffer->format->swsb_sync_src | XE_EU_TOKEN;
+	}
+
+	/* Waits for the token. */
+	xe_eu_sync(buffer, swsb);
 }
 
 /*
@@ -2275,9 +2505,10 @@ xe_eu_mad_source(
 }
 
 /*
- * Encodes a three-source operand's subregister: its byte offset halved, in
- * bits `high` down to `low`.  An odd offset has no encoding and poisons the
- * buffer.
+ * Encodes a three-source operand's subregister, a byte offset, in bits
+ * `high` down to `low`: shifted right by the layout's three-source shift
+ * (Xe2 halves it, Gen12.5 keeps it whole).  An offset with bits the shift
+ * drops, or one beyond the field, has no encoding and poisons the buffer.
  */
 static void
 xe_eu_mad_subreg(
@@ -2287,14 +2518,27 @@ xe_eu_mad_subreg(
 	unsigned low,
 	uint32_t subnr)
 {
-	/* The operand starts at an even byte of the register. */
-	if ((subnr & 1U) != 0U) {
+	uint32_t shift;
+	uint32_t limit;
+
+	/* The bits the field drops, and the first offset past what it can hold. */
+	shift = buffer->format->three_src_subreg_shift;
+	limit = 1U << (high - low + 1U + shift);
+
+	/* The operand starts at a byte the layout can name. */
+	if ((subnr & ((1U << shift) - 1U)) != 0U) {
 		buffer->error = 1;
 		return;
 	}
 
-	/* Encodes the offset in two-byte units. */
-	xe_eu_set(inst, high, low, subnr >> 1);
+	/* An offset past the register is refused. */
+	if (subnr >= limit) {
+		buffer->error = 1;
+		return;
+	}
+
+	/* Encodes the offset in the layout's units. */
+	xe_eu_set(inst, high, low, subnr >> shift);
 }
 
 /*

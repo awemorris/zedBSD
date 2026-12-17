@@ -284,9 +284,11 @@ The directories searched for the data of a locale, separated by colons; an
 empty entry stands for the current directory.
 For a name given to
 .BR setlocale (3)
-the library takes the first file
+the library takes, in the first directory that has one, the file
+.IB directory / name /locale.zloc
+(the layout of the standard place), or the older form, the file
 .IB directory / name
-that can be read, and else
+itself; and else
 .IR /usr/share/locale/ name /locale.zloc .
 A name that contains a slash is taken as the path of the file.
 A program that runs with the privilege of another user (a setuid or setgid
@@ -715,12 +717,6 @@ ZEDBSD_AMBIGUOUS_WIDE=1 vi notes.txt
 .BR man (1),
 .BR hier (7)
 .SH BUGS
-.B LOCPATH
-names directories that hold a file for each locale, while the default place
-is the file
-.I locale.zloc
-inside a directory for each locale.
-.PP
 .BR login (1)
 sets
 .B SHELL

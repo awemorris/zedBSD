@@ -49,7 +49,7 @@ in
 The name of the system shown by the installer.
 When the key is missing the installer uses the name it was built with.
 .SS How the programs read the file
-.BR uname (3)
+.BR uname (2)
 reads only the first 2047 bytes of the file.
 It takes a line that begins with the key and an equals sign, with nothing
 before it, and its value up to the end of the line.
@@ -99,10 +99,15 @@ ZEDBSD_VERSION="zedBSD 1.0 (release build)"
 .RE
 .SH SEE ALSO
 .BR uname (1),
-.BR uname (3)
+.BR uname (2)
 .SH BUGS
-Nothing in the build of the system writes the file, so a system installed
-from the build has none, and
-.BR uname (3)
-reports the release
-.BR unknown .
+The build of the system does not write the file, so a system installed from
+the build normally has none.
+The About page of the desktop settings then shows only the name compiled
+into the system, without a version, and the installer shows the same name.
+.BR uname (2)
+is not affected as long as the kernel provides
+.B kern.osrelease
+and
+.BR kern.osversion ,
+because it reads the file only for a value the kernel does not give.

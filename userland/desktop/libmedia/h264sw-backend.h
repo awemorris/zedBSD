@@ -10,10 +10,10 @@
  * struct media_decoder_ops (media-private.h) over h264sw-decoder.h.
  *
  * Its place in decoder.c's table of back ends is right after the Vulkan
- * Video one, and before the libavcodec one: a track whose Vulkan Video
+ * Video one, and before the AAC one: a track whose Vulkan Video
  * decoder cannot open (no device, an unsupported profile, all contexts
  * busy) is tried here, and a track this decoder does not take goes on to
- * libavcodec.
+ * the next back end.
  *
  * The operations:
  *

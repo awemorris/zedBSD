@@ -1,0 +1,61 @@
+# zedBSD optional firmware package manifest
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+
+package=cirrus-audio-firmware
+package-version=20261124
+installed-codec-patch=/lib/firmware/cs42l43.bin
+installed-amp-wmfw-spkid0=/lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid0.wmfw
+installed-amp-wmfw-spkid1=/lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid1.wmfw
+installed-amp-bin-spkid0-ampl=/lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid0-ampl.bin
+installed-amp-bin-spkid0-ampr=/lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid0-ampr.bin
+installed-amp-bin-spkid1-ampl=/lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid1-ampl.bin
+installed-amp-bin-spkid1-ampr=/lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid1-ampr.bin
+installed-license-cirrus=/usr/share/licenses/cirrus-audio-firmware/LICENSE.cirrus
+installed-whence=/usr/share/licenses/cirrus-audio-firmware/WHENCE
+installed-manifest=/usr/share/zedbsd/packages/cirrus-audio-firmware.manifest
+installed-copy=cs35l56-b0-dsp1-misc-17aa233b-spkid0.wmfw of cirrus/cs35l56/CS35L56_Rev3.11.20.wmfw
+installed-copy=cs35l56-b0-dsp1-misc-17aa233b-spkid1.wmfw of cirrus/cs35l56/CS35L56_Rev3.11.20.wmfw
+installed-copy-reason=WHENCE links these names; the image builder installs files only, so each link is a copy of the same verified bytes
+
+acquisition-repository=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+acquisition-tag=20261124
+acquisition-tag-object=fb38917ad9afbb1df16de8c2d1caa3afbbea312d
+acquisition-revision=c46910a4cbd8332ac45205424c5383dfbcb99ac5
+acquisition-base-url=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
+acquisition-url-suffix=?id=c46910a4cbd8332ac45205424c5383dfbcb99ac5
+acquisition-codec-patch-path=cs42l43.bin
+acquisition-codec-patch-size=560
+acquisition-codec-patch-sha256=8708742e09d2d392d8e2731f9ba06fdb73486362e4df576c0b32c34b1cf825ce
+acquisition-amp-wmfw-path=cirrus/cs35l56/CS35L56_Rev3.11.20.wmfw
+acquisition-amp-wmfw-size=33388
+acquisition-amp-wmfw-sha256=bc08e85c477bd851ee71375460d171c0a8b6cbe48cf84c9ff3386e6cdc9575c7
+acquisition-amp-bin-spkid0-ampl-path=cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid0-ampl.bin
+acquisition-amp-bin-spkid0-ampl-size=12892
+acquisition-amp-bin-spkid0-ampl-sha256=0c030ead061030307b5e5c48f80e2030443326b6f6087a6fd992546a30526e5e
+acquisition-amp-bin-spkid0-ampr-path=cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid0-ampr.bin
+acquisition-amp-bin-spkid0-ampr-size=12896
+acquisition-amp-bin-spkid0-ampr-sha256=a558d734afe1810fa9311a934e8eb44b3774abf4356a0989080f67d15431ffba
+acquisition-amp-bin-spkid1-ampl-path=cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid1-ampl.bin
+acquisition-amp-bin-spkid1-ampl-size=12872
+acquisition-amp-bin-spkid1-ampl-sha256=5268ca521b92bd9aeead4660dab110b9e80a40156bbaa79ae4f1036763335a6f
+acquisition-amp-bin-spkid1-ampr-path=cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid1-ampr.bin
+acquisition-amp-bin-spkid1-ampr-size=12872
+acquisition-amp-bin-spkid1-ampr-sha256=138d7174957c98ee95a119592b3fdb706f49a1f04da49582a2e07b3cffdf402c
+acquisition-license-cirrus-path=LICENSES/LICENSE.cirrus
+acquisition-license-cirrus-size=26746
+acquisition-license-cirrus-sha256=ff6e5ab98d3e3c50d9e750580059bc23a0663a5613659828d0536db44c38f4e0
+acquisition-whence-path=WHENCE
+acquisition-whence-size=542288
+acquisition-whence-sha256=783450053f1668b80783e50dc84ddc1dc17379ee80cd3e7f55e8f77d5359cfdc
+
+amp-wmfw-version=3.11.20
+codec-patch-license=LICENSE.cirrus
+amp-license=LICENSE.cirrus
+subsystem=17aa:233b
+driver-named-programs=the CS42L43 patch and the CS35L56 firmware and tuning the ace driver names for PCI subsystem 17aa:233b, speaker identifiers 0 and 1
+redistribution=unmodified-binary-only
+redistribution-notice=A copy of the Cirrus Logic agreement must accompany the unmodified binaries; consult the exact installed LICENSE.cirrus
+use-restriction=only in connection with Cirrus Logic hardware products
+license=Cirrus Logic software license agreement in the installed LICENSE.cirrus
+source-tree-blob=absent
+runtime-network-fetch=forbidden

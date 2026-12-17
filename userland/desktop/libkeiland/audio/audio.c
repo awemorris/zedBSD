@@ -6,30 +6,25 @@
  */
 
 /*
- * The sound's playback streams, kl_audio_stream_* (WS191,
- * plan/ws191/design.md sections 4 and 5).
+ * The sound's playback streams, kl_audio_stream_*.
  *
- * A stream has its own connection to the compositor (WAYLAND_DISPLAY):
- * kl_audio_v1's create_stream makes it, and its ready event hands over the
- * ring, a shared memory of a page of positions and the frames, which is
- * mapped here.  The frames are written into the ring and the write position
+ * A stream is made on its far side by a transport (audio-transport.h), whose
+ * ready hands over the ring, a shared memory of a page of positions and the
+ * frames, which is mapped here.  The frames are written into the ring and the write position
  * advanced; the device side advances the read position and reckons the
- * position heard.  The connection carries only the controls and what comes
+ * position heard.  The transport carries only the controls and what comes
  * of them.  A stream whose service went becomes a silent sink: its
  * positions advance by the monotonic clock while it runs.
  */
 
 #include <keiland/keiland.h>
 
-#include <wayland-client.h>
-
-#include "audio-protocol.h"
+#include "audio-transport.h"
 #include "userland/desktop/libkeiland/audio/kl-audio-protocol.h"
 
 #include <keiland/keiland_thread.h>
 
 #include <errno.h>
-#include <poll.h>
 #include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -84,9 +79,6 @@ _Static_assert(KL_AUDIO_FORMAT_F32_LE == KL_AUDIO_WIRE_FORMAT_F32_LE, "F32_LE");
 /* How many times a reader looks again at a position its writer is in the middle of before it gives up (a writer that died). */
 #define AUDIO_RETRIES		1000U
 
-/* How long an open or a control waits for the compositor (ms). */
-#define AUDIO_WAIT_MS		2000
-
 /* The nanoseconds of a second. */
 #define AUDIO_NS		1000000000LL
 
@@ -96,7 +88,7 @@ _Static_assert(KL_AUDIO_FORMAT_F32_LE == KL_AUDIO_WIRE_FORMAT_F32_LE, "F32_LE");
 /*
  * One stream.
  *
- * lock orders the connection (the controls, the dispatch) and the fields
+ * lock orders the transport (the controls, the dispatch) and the fields
  * the events fill; the writing thread uses the ring and written without
  * it.  The sink's fields are written under lock with sink_sequence odd,
  * and read by any thread without lock through that sequence.  lost and
@@ -104,10 +96,9 @@ _Static_assert(KL_AUDIO_FORMAT_F32_LE == KL_AUDIO_WIRE_FORMAT_F32_LE, "F32_LE");
  */
 struct kl_audio_stream {
 	struct kl_mutex lock;
-	struct wl_display *display;
-	struct wl_registry *registry;
-	struct wl_proxy *audio;
-	struct wl_proxy *stream;
+
+	/* The far side of the stream: keiui_audio_transport_open makes it, kl_audio_stream_close hands it to keiui_audio_transport_close (NULL: none). */
+	struct keiui_audio_transport *transport;
 
 	/* The ring, and what its frames are. */
 	unsigned char *ring;
@@ -119,10 +110,6 @@ struct kl_audio_stream {
 	/* The frames written (the writer's; others read it atomically), and the floor of the position after a flush. */
 	_Alignas(8) uint64_t written;
 	_Alignas(8) uint64_t flush_floor;
-
-	/* The registry's kl_audio_v1, and the round trip's end. */
-	uint32_t audio_name;
-	unsigned synced;
 
 	/* What the events told: ready (with its ring), failed, the result awaited, the events for dispatch. */
 	unsigned ready;
@@ -150,10 +137,9 @@ struct kl_audio_stream {
 	unsigned sink_running;
 };
 
-static int audio_connect(struct kl_audio_stream *stream, const struct kl_audio_format *format);
 static int audio_map(struct kl_audio_stream *stream, const struct kl_audio_format *format);
-static int audio_control(struct kl_audio_stream *stream, uint32_t opcode, unsigned starts, unsigned stops);
-static void audio_sink_control(struct kl_audio_stream *stream, uint32_t opcode, unsigned starts, unsigned stops);
+static int audio_control(struct kl_audio_stream *stream, unsigned opcode, unsigned starts, unsigned stops);
+static void audio_sink_control(struct kl_audio_stream *stream, unsigned opcode, unsigned starts, unsigned stops);
 static void audio_sink_set(struct kl_audio_stream *stream, uint64_t consumed, uint64_t played);
 static int audio_wait(struct kl_audio_stream *stream, int (*done)(const struct kl_audio_stream *stream));
 static int audio_read(struct kl_audio_stream *stream, int timeout_ms);
@@ -166,46 +152,8 @@ static uint64_t audio_ring_halves(const struct kl_audio_stream *stream, unsigned
 static void audio_ring_played(const struct kl_audio_stream *stream, uint64_t *played, int64_t *time_ns);
 static int64_t audio_now_ns(void);
 static int audio_errno(uint32_t error);
-static int audio_synced_done(const struct kl_audio_stream *stream);
 static int audio_ready_done(const struct kl_audio_stream *stream);
 static int audio_answer_done(const struct kl_audio_stream *stream);
-static void audio_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version);
-static void audio_global_remove(void *data, struct wl_registry *registry, uint32_t name);
-static void audio_sync_done(void *data, struct wl_callback *callback, uint32_t serial);
-static void audio_on_ready(void *data, struct wl_proxy *proxy, int32_t fd, uint32_t bytes, uint32_t capacity, uint32_t period);
-static void audio_on_failed(void *data, struct wl_proxy *proxy, uint32_t error);
-static void audio_on_result(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t error);
-static void audio_on_drained(void *data, struct wl_proxy *proxy, uint32_t request);
-static void audio_on_underrun(void *data, struct wl_proxy *proxy, uint32_t count);
-static void audio_on_lost(void *data, struct wl_proxy *proxy, uint32_t error);
-
-/* The registry's callbacks: kl_audio_v1 is looked for. */
-static const struct wl_registry_listener audio_registry_listener = {
-	audio_global,
-	audio_global_remove
-};
-
-/* The round trip's callback. */
-static const struct wl_callback_listener audio_sync_listener = {
-	audio_sync_done
-};
-
-/* A stream's events, in kl_audio_stream_v1's order. */
-static const struct {
-	void (*ready)(void *data, struct wl_proxy *proxy, int32_t fd, uint32_t bytes, uint32_t capacity, uint32_t period);
-	void (*failed)(void *data, struct wl_proxy *proxy, uint32_t error);
-	void (*result)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t error);
-	void (*drained)(void *data, struct wl_proxy *proxy, uint32_t request);
-	void (*underrun)(void *data, struct wl_proxy *proxy, uint32_t count);
-	void (*lost)(void *data, struct wl_proxy *proxy, uint32_t error);
-} audio_stream_listener = {
-	audio_on_ready,
-	audio_on_failed,
-	audio_on_result,
-	audio_on_drained,
-	audio_on_underrun,
-	audio_on_lost
-};
 
 /*
  * Opens a stream and waits until the desktop made it.
@@ -216,21 +164,12 @@ kl_audio_stream_open(
 	struct kl_audio_stream **result)
 {
 	struct kl_audio_stream *stream;
-	const char *variable;
 	int error;
 
 	/* A format and a place for the stream. */
 	if (format == NULL || result == NULL)
 		return EINVAL;
 	*result = NULL;
-
-	/* A connection made by name only: an inherited socket is the program's own, and an unnamed display may be another. */
-	variable = getenv("WAYLAND_SOCKET");
-	if (variable != NULL)
-		return ENOTSUP;
-	variable = getenv("WAYLAND_DISPLAY");
-	if (variable == NULL || variable[0] == '\0')
-		return ENOTSUP;
 
 	/* The record. */
 	stream = calloc(1, sizeof(*stream));
@@ -244,8 +183,12 @@ kl_audio_stream_open(
 		return error;
 	}
 
-	/* The connection, the stream made, and its ring mapped. */
-	error = audio_connect(stream, format);
+	/* The stream asked for, made (ready or failed), and its ring mapped. */
+	error = keiui_audio_transport_open(stream, format, &stream->transport);
+	if (error == 0)
+		error = audio_wait(stream, audio_ready_done);
+	if (error == 0 && stream->failed)
+		error = audio_errno(stream->failed_error);
 	if (error == 0)
 		error = audio_map(stream, format);
 	if (error != 0) {
@@ -259,7 +202,7 @@ kl_audio_stream_open(
 }
 
 /*
- * Closes a stream: its object, its connection and its ring.
+ * Closes a stream: its far side and its ring.
  */
 void
 kl_audio_stream_close(
@@ -269,17 +212,8 @@ kl_audio_stream_close(
 	if (stream == NULL)
 		return;
 
-	/* The objects, then the connection (the compositor closes the stream's backend side with the object). */
-	if (stream->stream != NULL)
-		(void)wl_proxy_marshal_flags(stream->stream, KL_AUDIO_STREAM_DESTROY, NULL, KL_AUDIO_VERSION, WL_MARSHAL_FLAG_DESTROY);
-	if (stream->audio != NULL)
-		(void)wl_proxy_marshal_flags(stream->audio, KL_AUDIO_DESTROY, NULL, KL_AUDIO_VERSION, WL_MARSHAL_FLAG_DESTROY);
-	if (stream->registry != NULL)
-		wl_registry_destroy(stream->registry);
-	if (stream->display != NULL) {
-		(void)wl_display_flush(stream->display);
-		wl_display_disconnect(stream->display);
-	}
+	/* The far side (the transport lets it go; NULL when none was made). */
+	keiui_audio_transport_close(stream->transport);
 
 	/* A ring handed over and not mapped, and the mapping. */
 	if (stream->ready_fd >= 0)
@@ -302,7 +236,7 @@ kl_audio_stream_start(
 	int error;
 
 	/* start: the stream runs from now. */
-	error = audio_control(stream, KL_AUDIO_STREAM_START, 1U, 0U);
+	error = audio_control(stream, KEIUI_AUDIO_CONTROL_START, 1U, 0U);
 	if (error != 0)
 		return error;
 
@@ -320,7 +254,7 @@ kl_audio_stream_stop(
 	int error;
 
 	/* stop: what is written stays. */
-	error = audio_control(stream, KL_AUDIO_STREAM_STOP, 0U, 1U);
+	error = audio_control(stream, KEIUI_AUDIO_CONTROL_STOP, 0U, 1U);
 	if (error != 0)
 		return error;
 
@@ -338,7 +272,7 @@ kl_audio_stream_flush(
 	int error;
 
 	/* flush: a running stream keeps running. */
-	error = audio_control(stream, KL_AUDIO_STREAM_FLUSH, 0U, 0U);
+	error = audio_control(stream, KEIUI_AUDIO_CONTROL_FLUSH, 0U, 0U);
 	if (error != 0)
 		return error;
 
@@ -356,7 +290,7 @@ kl_audio_stream_drain(
 	int error;
 
 	/* drain: the stream runs until the ring is played out. */
-	error = audio_control(stream, KL_AUDIO_STREAM_DRAIN, 1U, 0U);
+	error = audio_control(stream, KEIUI_AUDIO_CONTROL_DRAIN, 1U, 0U);
 	if (error != 0)
 		return error;
 
@@ -571,65 +505,105 @@ kl_audio_stream_dispatch(
 	return 0;
 }
 
-/* Connects, finds kl_audio_v1, makes the stream and waits for ready or failed. Returns 0 or an errno value. */
-static int
-audio_connect(
+/*
+ * Takes the ring a transport says the stream was made with.
+ */
+void
+keiui_audio_told_ready(
 	struct kl_audio_stream *stream,
-	const struct kl_audio_format *format)
+	int fd,
+	uint32_t bytes,
+	uint32_t capacity,
+	uint32_t period)
 {
-	struct wl_callback *callback;
-	int error;
+	UNUSED_PARAMETER(period);
 
-	/* The connection to the compositor named by WAYLAND_DISPLAY. */
-	stream->display = wl_display_connect(NULL);
-	if (stream->display == NULL)
-		return ENOTSUP;
-
-	/* The globals, and a round trip so that all are announced. */
-	stream->registry = wl_display_get_registry(stream->display);
-	if (stream->registry == NULL)
-		return ENOMEM;
-	(void)wl_registry_add_listener(stream->registry, &audio_registry_listener, stream);
-	callback = wl_display_sync(stream->display);
-	if (callback == NULL)
-		return ENOMEM;
-	(void)wl_callback_add_listener(callback, &audio_sync_listener, stream);
-	error = audio_wait(stream, audio_synced_done);
-	if (error != 0)
-		return error;
-
-	/* No kl_audio_v1: not Keiland, another user's, or a backend without streams. */
-	if (stream->audio_name == 0U)
-		return ENOTSUP;
-
-	/* kl_audio_v1, then the stream. */
-	stream->audio = wl_registry_bind(stream->registry, stream->audio_name, &kl_audio_v1_interface, KL_AUDIO_VERSION);
-	if (stream->audio == NULL)
-		return ENOMEM;
-	stream->stream = wl_proxy_marshal_flags(stream->audio, KL_AUDIO_CREATE_STREAM, &kl_audio_stream_v1_interface, KL_AUDIO_VERSION, 0U,
-	    NULL,
-	    format->format,
-	    format->channels,
-	    format->rate,
-	    format->buffer_frames,
-	    format->period_frames);
-	if (stream->stream == NULL)
-		return ENOMEM;
-	(void)wl_proxy_add_listener(stream->stream, (void (**)(void))&audio_stream_listener, stream);
-
-	/* ready, or failed. */
-	error = audio_wait(stream, audio_ready_done);
-	if (error != 0)
-		return error;
-
-	/* Refused. */
-	if (stream->failed) {
-		error = audio_errno(stream->failed_error);
-		return error;
+	/* Only the first ring, and none after a refusal. */
+	if (stream->ready || stream->failed) {
+		(void)close(fd);
+		return;
 	}
 
-	/* Succeeded: the ring came. */
-	return 0;
+	/* Kept for the open. */
+	stream->ready = 1U;
+	stream->ready_fd = fd;
+	stream->ready_bytes = bytes;
+	stream->ready_capacity = capacity;
+}
+
+/*
+ * Notes why a transport says the stream was not made.
+ */
+void
+keiui_audio_told_failed(
+	struct kl_audio_stream *stream,
+	uint32_t error)
+{
+	/* Why. */
+	stream->failed = 1U;
+	stream->failed_error = error;
+}
+
+/*
+ * Takes a control's result a transport brought back.
+ */
+void
+keiui_audio_told_result(
+	struct kl_audio_stream *stream,
+	uint32_t request,
+	uint32_t error)
+{
+	/* Only the control awaited. */
+	if (request != stream->awaited)
+		return;
+
+	/* Answered. */
+	stream->answered = 1U;
+	stream->answer_error = error;
+}
+
+/*
+ * Notes a completed drain for the next dispatch.
+ */
+void
+keiui_audio_told_drained(
+	struct kl_audio_stream *stream,
+	uint32_t request)
+{
+	UNUSED_PARAMETER(request);
+
+	/* Told by the next dispatch. */
+	stream->running = 0U;
+	stream->draining = 0U;
+	stream->events |= KL_AUDIO_EVENT_DRAINED;
+}
+
+/*
+ * Notes an underrun for the next dispatch.
+ */
+void
+keiui_audio_told_underrun(
+	struct kl_audio_stream *stream,
+	uint32_t count)
+{
+	UNUSED_PARAMETER(count);
+
+	/* Told by the next dispatch. */
+	stream->events |= KL_AUDIO_EVENT_UNDERRUN;
+}
+
+/*
+ * Makes the stream a silent sink when a transport says it is gone.
+ */
+void
+keiui_audio_told_lost(
+	struct kl_audio_stream *stream,
+	uint32_t error)
+{
+	UNUSED_PARAMETER(error);
+
+	/* The sink (under the lock the dispatching holds). */
+	audio_lose(stream);
 }
 
 /* Checks and maps the ring the ready event handed over. Returns 0, EPROTO or an errno value. */
@@ -703,14 +677,14 @@ audio_map(
 static int
 audio_control(
 	struct kl_audio_stream *stream,
-	uint32_t opcode,
+	unsigned opcode,
 	unsigned starts,
 	unsigned stops)
 {
 	uint64_t consumed;
 	int error;
 
-	/* One control at a time on the connection. */
+	/* One control at a time on the transport. */
 	kl_mutex_lock(&stream->lock);
 
 	/* A lost stream: the sink takes the control. */
@@ -723,21 +697,29 @@ audio_control(
 	/* The request, and its result awaited. */
 	stream->awaited = stream->next_request++;
 	stream->answered = 0U;
-	(void)wl_proxy_marshal_flags(stream->stream, opcode, NULL, KL_AUDIO_VERSION, 0U, stream->awaited);
-	error = audio_wait(stream, audio_answer_done);
-	if (error == 0)
-		error = audio_errno(stream->answer_error);
+	error = keiui_audio_transport_send(stream->transport, opcode, stream->awaited);
+
+	/* The far side cannot take it now, or refuses it: nothing was sent, and the state stays as it was. */
+	if (error == EAGAIN || error == EIO) {
+		kl_mutex_unlock(&stream->lock);
+		return error;
+	}
+
+	/* Sent: its result awaited. */
+	if (error == 0) {
+		error = audio_wait(stream, audio_answer_done);
+		if (error == 0)
+			error = audio_errno(stream->answer_error);
+	}
 
 	/*
 	 * No answer in time: the stream's state is not known any more, so it is
-	 * given up -- destroyed, its backend side with it -- and the sink takes
+	 * given up -- destroyed, its far side with it -- and the sink takes
 	 * this control and the rest (a late answer would otherwise leave the
-	 * compositor and the stream apart).
+	 * far side and the stream apart).
 	 */
 	if (error == ETIMEDOUT) {
-		(void)wl_proxy_marshal_flags(stream->stream, KL_AUDIO_STREAM_DESTROY, NULL, KL_AUDIO_VERSION, WL_MARSHAL_FLAG_DESTROY);
-		stream->stream = NULL;
-		(void)wl_display_flush(stream->display);
+		keiui_audio_transport_abandon(stream->transport);
 		audio_lose(stream);
 		error = EPIPE;
 	}
@@ -751,7 +733,7 @@ audio_control(
 
 	/* A success: the running and draining as the stream's state moved (the design's section 3), and after a flush the floor of the position. */
 	if (error == 0) {
-		if (opcode == KL_AUDIO_STREAM_FLUSH && stream->draining) {
+		if (opcode == KEIUI_AUDIO_CONTROL_FLUSH && stream->draining) {
 			stream->running = 0U;
 			stream->draining = 0U;
 		}
@@ -763,9 +745,9 @@ audio_control(
 			stream->running = 0U;
 		if (starts || stops)
 			stream->draining = 0U;
-		if (opcode == KL_AUDIO_STREAM_DRAIN)
+		if (opcode == KEIUI_AUDIO_CONTROL_DRAIN)
 			stream->draining = 1U;
-		if (opcode == KL_AUDIO_STREAM_FLUSH) {
+		if (opcode == KEIUI_AUDIO_CONTROL_FLUSH) {
 			consumed = audio_ring_load(stream, KL_AUDIO_RING_READ_POSITION, KL_AUDIO_RING_READ_SEQUENCE);
 			__atomic_store_n(&stream->flush_floor, consumed, __ATOMIC_RELEASE);
 		}
@@ -789,7 +771,7 @@ audio_control(
 static void
 audio_sink_control(
 	struct kl_audio_stream *stream,
-	uint32_t opcode,
+	unsigned opcode,
 	unsigned starts,
 	unsigned stops)
 {
@@ -803,7 +785,7 @@ audio_sink_control(
 	stream->draining = 0U;
 
 	/* A drain: told as done; the sink stands. */
-	if (opcode == KL_AUDIO_STREAM_DRAIN) {
+	if (opcode == KEIUI_AUDIO_CONTROL_DRAIN) {
 		stream->running = 0U;
 		stream->events |= KL_AUDIO_EVENT_DRAINED;
 	}
@@ -814,14 +796,14 @@ audio_sink_control(
 	audio_sink_anchor(stream, stream->running);
 
 	/* A flush: what is written is taken at once. */
-	if (opcode == KL_AUDIO_STREAM_FLUSH) {
+	if (opcode == KEIUI_AUDIO_CONTROL_FLUSH) {
 		written = __atomic_load_n(&stream->written, __ATOMIC_ACQUIRE);
 		audio_sink_set(stream, written, written);
 		__atomic_store_n(&stream->flush_floor, written, __ATOMIC_RELEASE);
 	}
 }
 
-/* Reads and dispatches until done says so, for at most AUDIO_WAIT_MS; the lock is held. Returns 0, ETIMEDOUT or EPIPE. */
+/* Reads and dispatches until done says so, for at most KEIUI_AUDIO_WAIT_MS; the lock is held. Returns 0, ETIMEDOUT or EPIPE. */
 static int
 audio_wait(
 	struct kl_audio_stream *stream,
@@ -832,8 +814,8 @@ audio_wait(
 	int finished;
 	int error;
 
-	/* Until done, the time is up, or the connection ends. */
-	deadline = audio_now_ns() + (int64_t)AUDIO_WAIT_MS * 1000000LL;
+	/* Until done, the time is up, or the far side ends. */
+	deadline = audio_now_ns() + (int64_t)KEIUI_AUDIO_WAIT_MS * 1000000LL;
 	for (;;) {
 		finished = done(stream);
 		if (finished)
@@ -858,60 +840,22 @@ audio_wait(
 	return 0;
 }
 
-/* Sends what waits, reads what came within timeout_ms, and dispatches it; the lock is held. Returns 0, or EPIPE when the connection ended. */
+/* Takes what the far side told, waiting for at most timeout_ms, and makes the stream a silent sink when it ended; the lock is held. Returns 0, or EPIPE when the far side ended. */
 static int
 audio_read(
 	struct kl_audio_stream *stream,
 	int timeout_ms)
 {
-	struct pollfd descriptor;
-	int status;
+	int error;
 
-	/* What waits to be sent (a full socket is sent later). */
-	status = wl_display_flush(stream->display);
-	if (status < 0 && errno != EAGAIN) {
+	/* What came is told through keiui_audio_told_*. */
+	error = keiui_audio_transport_read(stream->transport, timeout_ms);
+	if (error != 0) {
 		audio_lose(stream);
 		return EPIPE;
 	}
 
-	/* Events read before are dispatched first. */
-	status = wl_display_prepare_read(stream->display);
-	if (status != 0) {
-		status = wl_display_dispatch_pending(stream->display);
-		if (status < 0) {
-			audio_lose(stream);
-			return EPIPE;
-		}
-
-		/* Succeeded: the events read before are dispatched. */
-		return 0;
-	}
-
-	/* The socket, for at most the time given. */
-	descriptor.fd = wl_display_get_fd(stream->display);
-	descriptor.events = POLLIN;
-	descriptor.revents = 0;
-	status = poll(&descriptor, 1, timeout_ms);
-	if (status <= 0) {
-		wl_display_cancel_read(stream->display);
-		return 0;
-	}
-
-	/* Read, then dispatched; an end of the connection is the stream lost. */
-	status = wl_display_read_events(stream->display);
-	if (status < 0) {
-		audio_lose(stream);
-		return EPIPE;
-	}
-
-	/* The events read, to their callbacks. */
-	status = wl_display_dispatch_pending(stream->display);
-	if (status < 0) {
-		audio_lose(stream);
-		return EPIPE;
-	}
-
-	/* Succeeded: what came is dispatched. */
+	/* Succeeded: what came is taken. */
 	return 0;
 }
 
@@ -1229,15 +1173,6 @@ audio_errno(
 	return EIO;
 }
 
-/* Tells whether the round trip ended. */
-static int
-audio_synced_done(
-	const struct kl_audio_stream *stream)
-{
-	/* Succeeded: whether it ended. */
-	return (int)stream->synced;
-}
-
 /* Tells whether the stream was made or refused. */
 static int
 audio_ready_done(
@@ -1258,179 +1193,4 @@ audio_answer_done(
 {
 	/* Succeeded: whether it was answered. */
 	return (int)stream->answered;
-}
-
-/* Notes kl_audio_v1 among the globals. */
-static void
-audio_global(
-	void *data,
-	struct wl_registry *registry,
-	uint32_t name,
-	const char *interface,
-	uint32_t version)
-{
-	struct kl_audio_stream *stream;
-	int differs;
-
-	UNUSED_PARAMETER(registry);
-	UNUSED_PARAMETER(version);
-
-	/* Only kl_audio_v1. */
-	stream = data;
-	differs = strcmp(interface, KL_AUDIO_NAME);
-	if (differs != 0)
-		return;
-
-	/* Its name, to bind. */
-	stream->audio_name = name;
-}
-
-/* A global that goes: kl_audio_v1 does not go while the compositor runs. */
-static void
-audio_global_remove(
-	void *data,
-	struct wl_registry *registry,
-	uint32_t name)
-{
-	UNUSED_PARAMETER(data);
-	UNUSED_PARAMETER(registry);
-	UNUSED_PARAMETER(name);
-}
-
-/* The round trip's end. */
-static void
-audio_sync_done(
-	void *data,
-	struct wl_callback *callback,
-	uint32_t serial)
-{
-	struct kl_audio_stream *stream;
-
-	UNUSED_PARAMETER(serial);
-
-	/* Every global before it is announced. */
-	stream = data;
-	stream->synced = 1U;
-	wl_callback_destroy(callback);
-}
-
-/* ready: the ring, kept until it is mapped. */
-static void
-audio_on_ready(
-	void *data,
-	struct wl_proxy *proxy,
-	int32_t fd,
-	uint32_t bytes,
-	uint32_t capacity,
-	uint32_t period)
-{
-	struct kl_audio_stream *stream;
-
-	UNUSED_PARAMETER(proxy);
-	UNUSED_PARAMETER(period);
-
-	/* Only the first ring. */
-	stream = data;
-	if (stream->ready) {
-		(void)close(fd);
-		return;
-	}
-
-	/* Kept for the open. */
-	stream->ready = 1U;
-	stream->ready_fd = fd;
-	stream->ready_bytes = bytes;
-	stream->ready_capacity = capacity;
-}
-
-/* failed: the stream was not made. */
-static void
-audio_on_failed(
-	void *data,
-	struct wl_proxy *proxy,
-	uint32_t error)
-{
-	struct kl_audio_stream *stream;
-
-	UNUSED_PARAMETER(proxy);
-
-	/* Why. */
-	stream = data;
-	stream->failed = 1U;
-	stream->failed_error = error;
-}
-
-/* result: the answer to the control awaited (others are passed over). */
-static void
-audio_on_result(
-	void *data,
-	struct wl_proxy *proxy,
-	uint32_t request,
-	uint32_t error)
-{
-	struct kl_audio_stream *stream;
-
-	UNUSED_PARAMETER(proxy);
-
-	/* Only the control awaited. */
-	stream = data;
-	if (request != stream->awaited)
-		return;
-
-	/* Answered. */
-	stream->answered = 1U;
-	stream->answer_error = error;
-}
-
-/* drained: a drain is complete, and the stream stopped. */
-static void
-audio_on_drained(
-	void *data,
-	struct wl_proxy *proxy,
-	uint32_t request)
-{
-	struct kl_audio_stream *stream;
-
-	UNUSED_PARAMETER(proxy);
-	UNUSED_PARAMETER(request);
-
-	/* Told by the next dispatch. */
-	stream = data;
-	stream->running = 0U;
-	stream->draining = 0U;
-	stream->events |= KL_AUDIO_EVENT_DRAINED;
-}
-
-/* underrun: the device found the ring empty. */
-static void
-audio_on_underrun(
-	void *data,
-	struct wl_proxy *proxy,
-	uint32_t count)
-{
-	struct kl_audio_stream *stream;
-
-	UNUSED_PARAMETER(proxy);
-	UNUSED_PARAMETER(count);
-
-	/* Told by the next dispatch. */
-	stream = data;
-	stream->events |= KL_AUDIO_EVENT_UNDERRUN;
-}
-
-/* lost: the stream is a silent sink from now. */
-static void
-audio_on_lost(
-	void *data,
-	struct wl_proxy *proxy,
-	uint32_t error)
-{
-	struct kl_audio_stream *stream;
-
-	UNUSED_PARAMETER(proxy);
-	UNUSED_PARAMETER(error);
-
-	/* The sink (under the lock the dispatching holds). */
-	stream = data;
-	audio_lose(stream);
 }

@@ -375,6 +375,10 @@ main_loop(
 			timeout = MAIN_FRAME_MS;
 		if (app->dirty)
 			timeout = 0;
+
+		/* A frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
+		if (app->busy)
+			timeout = MAIN_FRAME_MS;
 		status = kl_app_dispatch(app->app, timeout);
 		if (status != 0) {
 			inst_log("DONE reason=disconnected");
@@ -520,7 +524,7 @@ main_key(
 		inst_cancel_asked(app);
 }
 
-/* Draws and shows a frame, remaking a stale swapchain; nonzero when it cannot be shown. */
+/* Draws and shows a frame, remaking a stale swapchain; nonzero when it cannot be shown.  A frame the compositor cannot take yet (its buffers are all in use) is drawn again after the next dispatch. */
 static int
 main_frame(
 	struct inst_app *app)
@@ -559,7 +563,15 @@ main_frame(
 		/* The frame shown. */
 		status = kl_window_present(app->window, app->pixels, (size_t)app->width);
 		if (status == 0) {
+			app->busy = 0;
 			main_frames_log(app, now);
+			return 0;
+		}
+
+		/* No buffer is free: nothing to remake, the frame comes again once the events are dispatched. */
+		if (status == EBUSY) {
+			app->busy = 1;
+			app->dirty = 1;
 			return 0;
 		}
 

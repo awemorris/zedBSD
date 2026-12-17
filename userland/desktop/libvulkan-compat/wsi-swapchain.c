@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 /* Bounds each protocol or device wait with the same monotonic time units. */
@@ -30,6 +31,11 @@ static VkResult chain_present(struct compat_swapchain *chain, struct compat_queu
 static VkResult chain_record(struct compat_swapchain *chain, uint32_t index, unsigned acquire, VkCommandBuffer command);
 static VkResult chain_display_image(struct compat_swapchain *chain, uint32_t index, const VkSwapchainCreateInfoKHR *create);
 static VkResult chain_display_readback(struct compat_swapchain *chain);
+static void chain_readback_free(struct compat_swapchain *chain);
+static VkResult chain_shm_setup(struct compat_swapchain *chain, const VkSwapchainCreateInfoKHR *create);
+static VkResult chain_shm_buffers(struct compat_swapchain *chain);
+static void chain_shm_free(struct compat_swapchain *chain);
+static void chain_shm_copy(struct compat_swapchain *chain, uint32_t index);
 
 /*
  * Creates exportable images and their compositor buffers without using backend WSI.
@@ -49,6 +55,7 @@ vkCreateSwapchainKHR(
 	uint32_t count;
 	uint32_t index;
 	int supported;
+	int shm;
 
 	/* Requires the application's swapchain-enabled device. */
 	owner = compat_device_get(device);
@@ -82,10 +89,15 @@ vkCreateSwapchainKHR(
 		return VK_SUCCESS;
 	}
 
+	/* A software device or a compositor without DMA-BUF is fed through shared-memory copies. */
+	shm = compat_surface_shm(surface, owner->physical);
+
 	/* An older or absent protocol is diagnosed once per failed creation. */
-	if (surface->dmabuf == NULL) {
-		fprintf(stderr, "libvulkan-compat: compositor has no version-three linux-dmabuf\n");
-		return VK_ERROR_SURFACE_LOST_KHR;
+	if (shm == 0) {
+		if (surface->dmabuf == NULL) {
+			fprintf(stderr, "libvulkan-compat: compositor has no version-three linux-dmabuf\n");
+			return VK_ERROR_SURFACE_LOST_KHR;
+		}
 	}
 
 	/* A disconnected connection cannot accept a new buffer. */
@@ -139,6 +151,30 @@ vkCreateSwapchainKHR(
 		/* A partially created image can always use the common destructor. */
 		chain->images[index].fd = -1;
 		chain->images[index].chain = chain;
+	}
+
+	/* Shared-memory chains render into ordinary images and copy them out, like the display path. */
+	if (shm != 0) {
+		/* Nothing is exported, so no foreign ownership transfer or implicit synchronization applies. */
+		chain->path = COMPAT_WSI_SHM;
+		chain->copy = 1;
+		chain->fallback = 1;
+		chain->foreign = 0;
+
+		/* Partial failures retire every earlier image, the readback buffer and the pool. */
+		error = chain_shm_setup(chain, pCreateInfo);
+		if (error != VK_SUCCESS) {
+			chain_free(chain);
+			return error;
+		}
+
+		/* Keeps callback records of previously destroyed chains alive until their buffers release. */
+		compat_swapchain_collect(surface, 0);
+		surface->extent = chain->extent;
+		*pSwapchain = (VkSwapchainKHR)(uintptr_t)chain;
+
+		/* Succeeded: the application owns the new copy chain and destroys oldSwapchain itself. */
+		return VK_SUCCESS;
 	}
 
 	/* Selects a single-plane compositor/driver modifier intersection. */
@@ -603,6 +639,7 @@ compat_display_swapchain_create(
 	chain->format = create->imageFormat;
 	chain->mode = VK_PRESENT_MODE_FIFO_KHR;
 	chain->fallback = 1;
+	chain->copy = 1;
 	chain->count = count;
 	chain->dumb[0].fd = -1;
 	chain->dumb[1].fd = -1;
@@ -681,12 +718,10 @@ void
 compat_display_chain_free(
 	struct compat_swapchain *chain)
 {
-	struct compat_device *device;
 	struct compat_display *display;
 	uint32_t index;
 
 	/* An old chain cannot restore the console over a newer chain's active scanout. */
-	device = chain->device;
 	display = chain->surface->kms;
 	if (display->scanout_chain == chain)
 		compat_kms_restore(display);
@@ -697,7 +732,25 @@ compat_display_chain_free(
 		compat_kms_dumb_destroy(display, &chain->dumb[index]);
 	}
 
+	/* The readback allocation retires while the creating device remains live. */
+	chain_readback_free(chain);
+
+	/* Direct applications drop only the display ownership acquired by this chain. */
+	if (chain->master_owned != 0) {
+		compat_kms_release(display);
+		chain->master_owned = 0;
+	}
+}
+
+/* Retires the copy path's coherent host buffer, which both display and shared-memory chains own. */
+static void
+chain_readback_free(
+	struct compat_swapchain *chain)
+{
+	struct compat_device *device;
+
 	/* Unmaps the backend readback allocation before freeing its memory. */
+	device = chain->device;
 	if (chain->readback_mapping != NULL) {
 		device->unmap_memory(device->handle, chain->readback_memory);
 		chain->readback_mapping = NULL;
@@ -714,11 +767,155 @@ compat_display_chain_free(
 		device->free_memory(device->handle, chain->readback_memory, NULL);
 		chain->readback_memory = VK_NULL_HANDLE;
 	}
+}
 
-	/* Direct applications drop only the display ownership acquired by this chain. */
-	if (chain->master_owned != 0) {
-		compat_kms_release(display);
-		chain->master_owned = 0;
+/* Creates the rendering images, the readback buffer and the shared-memory buffers of a copy chain. */
+static VkResult
+chain_shm_setup(
+	struct compat_swapchain *chain,
+	const VkSwapchainCreateInfoKHR *create)
+{
+	VkResult error;
+	uint32_t index;
+
+	/* wl_shm carries the two blue-first encodings as ARGB8888 and XRGB8888. */
+	if (chain->format != VK_FORMAT_B8G8R8A8_UNORM) {
+		if (chain->format != VK_FORMAT_B8G8R8A8_SRGB)
+			return VK_ERROR_FORMAT_NOT_SUPPORTED;
+	}
+
+	/* Only a premultiplied request keeps the alpha channel; every other mode is shown opaque. */
+	chain->fourcc = WL_SHM_FORMAT_XRGB8888;
+	if (create->compositeAlpha == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)
+		chain->fourcc = WL_SHM_FORMAT_ARGB8888;
+
+	/* Ordinary optimal images are copied out after rendering instead of exported. */
+	for (index = 0; index < chain->count; index++) {
+		/* Partial allocation failure uses the common cleanup. */
+		error = chain_display_image(chain, index, create);
+		if (error != VK_SUCCESS)
+			return error;
+	}
+
+	/* One tightly packed, coherent readback allocation serves every present. */
+	error = chain_display_readback(chain);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* One pool holds a compositor buffer for each image. */
+	error = chain_shm_buffers(chain);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Succeeded: the chain can render, copy and attach. */
+	return VK_SUCCESS;
+}
+
+/* Makes one anonymous shared-memory object, a pool over it and one wl_buffer for each image. */
+static VkResult
+chain_shm_buffers(
+	struct compat_swapchain *chain)
+{
+	/* Release callbacks own no buffer storage and stay valid until the retired chain is collected. */
+	static const struct wl_buffer_listener chain_buffer_listener = {
+	    chain_release};
+	static unsigned serial;
+	struct compat_surface *surface;
+	struct wl_shm_pool *pool;
+	char name[64];
+	size_t frame;
+	uint32_t index;
+	int descriptor;
+	int status;
+
+	/* Rows are tightly packed, matching the readback buffer, so a pool of frames follows each other. */
+	surface = chain->surface;
+	chain->shm_stride = chain->extent.width * 4U;
+	frame = (size_t)chain->shm_stride * chain->extent.height;
+	chain->shm_size = frame * chain->count;
+
+	/* Protocol offsets and sizes are signed 32-bit values. */
+	if (chain->shm_size > (size_t)INT32_MAX)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* A shared-memory object with a name nobody else uses, unlinked at once. */
+	serial++;
+	(void)snprintf(name, sizeof(name), "/vkcompat-%ld-%u-%lx", (long)getpid(), serial, (unsigned long)(uintptr_t)chain);
+	descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (descriptor < 0)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	(void)shm_unlink(name);
+
+	/* Sizes the object before mapping or handing it to the compositor. */
+	status = ftruncate(descriptor, (off_t)chain->shm_size);
+	if (status != 0) {
+		(void)close(descriptor);
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
+	/* Mapped for the copy of each rendered frame. */
+	chain->shm_mapping = mmap(NULL, chain->shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+	if (chain->shm_mapping == MAP_FAILED) {
+		chain->shm_mapping = NULL;
+		(void)close(descriptor);
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
+	/* The marshaller keeps its own transmission descriptor, so this one can close now. */
+	pool = wl_shm_create_pool(surface->shm, descriptor, (int32_t)chain->shm_size);
+	(void)close(descriptor);
+	if (pool == NULL)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* One compositor buffer for each image, one frame apart. */
+	for (index = 0; index < chain->count; index++) {
+		chain->images[index].buffer = wl_shm_pool_create_buffer(pool, (int32_t)(frame * index), (int32_t)chain->extent.width, (int32_t)chain->extent.height, (int32_t)chain->shm_stride, chain->fourcc);
+		if (chain->images[index].buffer == NULL) {
+			wl_shm_pool_destroy(pool);
+			return VK_ERROR_OUT_OF_HOST_MEMORY;
+		}
+
+		/* Installs release ownership before the first buffer can be committed. */
+		status = wl_buffer_add_listener(chain->images[index].buffer, &chain_buffer_listener, &chain->images[index]);
+		if (status != 0) {
+			wl_shm_pool_destroy(pool);
+			return VK_ERROR_OUT_OF_HOST_MEMORY;
+		}
+	}
+
+	/* The buffers keep the pool's memory alive in the compositor, so the pool itself is not needed. */
+	wl_shm_pool_destroy(pool);
+
+	/* Succeeded: the chain owns a mapping and one buffer proxy per image. */
+	return VK_SUCCESS;
+}
+
+/* Unmaps the shared-memory frames; the compositor's own mapping lasts as long as its buffers. */
+static void
+chain_shm_free(
+	struct compat_swapchain *chain)
+{
+	/* A partially created chain may never have mapped its frames. */
+	if (chain->shm_mapping != NULL) {
+		(void)munmap(chain->shm_mapping, chain->shm_size);
+		chain->shm_mapping = NULL;
+	}
+}
+
+/* Copies the completed readback rows into the shared-memory frame that belongs to one image. */
+static void
+chain_shm_copy(
+	struct compat_swapchain *chain,
+	uint32_t index)
+{
+	unsigned char *frame;
+	uint32_t row;
+
+	/* Readback completion was established by the caller's fence wait. */
+	frame = (unsigned char *)chain->shm_mapping + (size_t)chain->shm_stride * chain->extent.height * index;
+	for (row = 0; row < chain->extent.height; row++) {
+		/* Both sides are tightly packed, but a row is copied at a time to keep the stride explicit. */
+		memcpy(frame + (size_t)row * chain->shm_stride, (unsigned char *)chain->readback_mapping + (size_t)row * chain->extent.width * 4, (size_t)chain->extent.width * 4);
 	}
 }
 
@@ -1094,8 +1291,8 @@ chain_record(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* KMS presentation copies the ordinary rendered image into coherent readback storage. */
-	if (chain->surface->kms != NULL) {
+	/* KMS and shared-memory presentation copy the ordinary rendered image into coherent readback storage. */
+	if (chain->copy != 0) {
 		/* Acquire has no display ownership command; only present performs the readback. */
 		if (acquire == 0) {
 			/* Transfers completed color writes into a source layout for one tightly packed image copy. */
@@ -1428,7 +1625,7 @@ chain_present(
 	submit.waitSemaphoreCount = wait_count;
 	submit.pWaitSemaphores = waits;
 	submit.pWaitDstStageMask = stages;
-	if (chain->foreign != 0 || surface->kms != NULL) {
+	if (chain->foreign != 0 || chain->copy != 0) {
 		submit.commandBufferCount = 1;
 		submit.pCommandBuffers = &chain->release_command[index];
 	}
@@ -1498,6 +1695,10 @@ chain_present(
 		chain->images[index].presented = 1;
 		return VK_SUCCESS;
 	}
+
+	/* The shared-memory frame of this image is idle, since acquire never hands out a buffer the compositor still holds. */
+	if (chain->path == COMPAT_WSI_SHM)
+		chain_shm_copy(chain, index);
 
 	/* FIFO waits no longer than 100 ms for the prior frame callback. */
 	start = compat_time();
@@ -1608,6 +1809,12 @@ chain_gpu_free(
 	/* KMS copy allocations and scanout retire while the creating device remains live. */
 	if (chain->surface->kms != NULL)
 		compat_display_chain_free(chain);
+
+	/* Shared-memory chains retire their readback buffer and frames the same way. */
+	if (chain->path == COMPAT_WSI_SHM) {
+		chain_readback_free(chain);
+		chain_shm_free(chain);
+	}
 
 	/* Deferred protocol records retain no backend device dependency. */
 	chain->device = NULL;

@@ -45,28 +45,22 @@ is up.
 Otherwise the error of the first processor that could not be started;
 the processors after it are not started.
 .SH ERRORS
-The x86_64 port returns:
 .TP
 .B HAL_ERR_NOMEM
 The start-up code or the processor's boot stack could not be allocated.
 .TP
 .B HAL_ERR_IO
-The INIT or start-up message could not be sent to the processor.
+The processor could not be started: on x86_64 the INIT or start-up message
+could not be sent to it, on arm64 the board did not release it, and on riscv64
+the firmware did not start it.
 .TP
 .B HAL_ERR_UNSUPPORTED
 The processor reported itself in a form the HAL does not accept: its local
-interrupt controller was refused, or its tick could not be started.
+interrupt controller was refused, or its tick could not be started
+(x86_64).
 .TP
 .B HAL_ERR_TIMEOUT
 The processor did not report ready within the HAL's wait.
-.PP
-The arm64 and riscv64 ports return the error of the allocation of the
-processor's boot stack
-.RB ( HAL_ERR_NOMEM ).
-A processor that the board or the firmware cannot start, or that does not
-come up within the wait, is not reported by an error: the HAL prints a
-message and stops the system with
-.BR HAL_FATAL .
 .SH NOTES
 On x86_64, once every processor is up, the HAL permits
 .BR hal_cpu_panic_all (9)

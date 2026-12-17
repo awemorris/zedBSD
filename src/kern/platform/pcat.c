@@ -500,7 +500,7 @@ kern_platform_input_init(
 	 */
 	drv_pcat_serial_mirror_start_input();
 
-#if CONFIG_DRIVER_PCI_LPSS_I2C && CONFIG_DRIVER_ACPI
+#if CONFIG_DRIVER_PCI_LPSS_I2C && CONFIG_DRIVER_ACPI && CONFIG_DRIVER_I2C_HID
 	/*
 	 * Starts the HID over I2C devices the ACPI tables name (a laptop's
 	 * touch pad); each publishes its input device from its own

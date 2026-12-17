@@ -97,6 +97,8 @@ struct ml_window {
 	/* The pointer's buttons held now: while one is, every motion is drawn (a drag); otherwise only one that lights another widget (BUG-226). */
 	unsigned buttons_held;
 	int resized;
+	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+	int present_busy;
 	int moving;
 	int glass_decided;
 
@@ -810,6 +812,9 @@ ml_draw(
 	}
 	if (status == EAGAIN)
 		mailer->resized = 1;
+	mailer->present_busy = (status == EBUSY);
+	if (mailer->present_busy)
+		mailer->dirty = 1;
 
 	/* The keys no widget took, and the input that met no widget. */
 	for (;;) {
@@ -844,13 +849,13 @@ ml_wait(
 		pace = kl_window_frame_wait(mailer->window, now_us);
 
 	/* A frame due now (or its lit part), or requests to carry out (which do not wait for the compositor). */
-	if (pace == 0 && (mailer->dirty || mailer->lit_changed))
+	if (pace == 0 && !mailer->present_busy && (mailer->dirty || mailer->lit_changed))
 		return 0;
 	if (mailer->view.request_count != 0U)
 		return 0;
 
-	/* Something moving. */
-	if (pace == 0 && mailer->moving)
+	/* Something moving, or a frame the compositor could not take yet (it waits for a buffer it gives back, which arrives as an event). */
+	if (pace == 0 && (mailer->moving || mailer->present_busy))
 		return ML_MOVING_MS;
 
 	/* The view's notice, or a second. */

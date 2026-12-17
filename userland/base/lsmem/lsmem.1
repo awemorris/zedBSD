@@ -1,0 +1,147 @@
+.TH LSMEM 1
+.SH NAME
+lsmem \- list the memory the system runs on
+.SH SYNOPSIS
+.B lsmem
+.RB [ \-b ]
+.RB [ \-J " | " \-P " | " \-r ]
+.RB [ \-n ]
+.RB [ \-o
+.IR list ]
+.RB [ \-\-output\-all ]
+.RB [ \-\-summary\fR[ =\fIwhen ]]
+.RB [ \-h ]
+.SH DESCRIPTION
+.B lsmem
+shows the memory the system runs on as a table with one row for each range
+of physical memory, and under the table the total of the memory that is
+online and of the memory that is offline.
+.PP
+The kernel does not yet tell an ordinary user where the ranges of physical
+memory lie, only how much memory there is.
+Until it does,
+.B lsmem
+shows a single row that stands for all the memory: its
+.B RANGE
+is
+.BR \- ,
+and its
+.B SIZE
+is the total.
+The total is the amount of memory the firmware reported as usable when the
+kernel read a firmware table, and the amount of memory the kernel's page
+allocator manages when it did not.
+It is read from the sysctl variable
+.BR hw.memory.stats ,
+which anyone may read.
+.PP
+The output looks like that of the util-linux command of the same name; it is
+not meant to match it byte for byte.
+.SH OPTIONS
+.TP
+.BR \-b ", " \-\-bytes
+Show
+.B SIZE
+as a number of bytes instead of in the short form with a unit
+(such as
+.BR 16G ).
+.TP
+.BR \-J ", " \-\-json
+Write JSON: one object whose
+.B memory
+array has one object for each row.
+The summary is not written.
+.TP
+.BR \-P ", " \-\-pairs
+Write
+.IB KEY =\&" value \&"
+pairs, one line for each row.
+The summary is not written.
+.TP
+.BR \-r ", " \-\-raw
+Write the cells separated by single spaces, with unsafe bytes escaped.
+The summary is not written.
+.TP
+.BR \-n ", " \-\-noheadings
+Do not write the line of headings.
+.TP
+.BI \-o " list" "\fR, \fB\-\-output " list
+Show only the named columns, separated by commas, in the order given.
+When
+.I list
+begins with
+.BR + ,
+the columns are added after the default ones.
+Names are matched without regard to case.
+.TP
+.B \-\-output\-all
+Show every column.
+.TP
+.BR \-\-summary [= \fIwhen ]
+Choose whether the summary is written under the table.
+.I when
+is
+.B never
+(the table only),
+.B always
+(the table and then the summary; the default, and what
+.B \-\-summary
+alone means), or
+.B only
+(the summary only).
+The summary is written under the table only in the default aligned form;
+.B only
+writes it in any form.
+Any other value is an error.
+.TP
+.BR \-h ", " \-\-help
+Show the usage and the list of columns, and exit.
+.SH COLUMNS
+.TP
+.B RANGE
+The first and the last byte of the range, as
+.BR 0x\fIfirst\fB\-0x\fIlast .
+.B \-
+while the ranges are not known (see above).
+.TP
+.B SIZE
+The size of the range.
+.TP
+.B STATE
+Always
+.BR online :
+the system has no memory hotplug, so no memory is offline.
+.TP
+.B REMOVABLE
+Always
+.BR no :
+memory cannot be removed while the system runs.
+.TP
+.B BLOCK
+Always
+.BR \- :
+the system has no memory blocks to number.
+.PP
+The columns
+.B NODE
+and
+.B ZONES
+of the util-linux command are not offered, because the system has neither
+NUMA nodes nor memory zones to name.
+.SH SUMMARY
+The summary gives two lines:
+.B Total online memory
+and
+.BR "Total offline memory" .
+The memory offline is always zero.
+The util-linux line for the memory block size is not written.
+.SH EXIT STATUS
+.B lsmem
+exits with 0 on success, and with 1 on a wrong option or operand, an unknown
+column, a failure to read the kernel's answer, or a failure to write the
+output.
+A message beginning with
+.B lsmem:
+and the reason is written to the standard error.
+.SH SEE ALSO
+.BR sysctl (8)

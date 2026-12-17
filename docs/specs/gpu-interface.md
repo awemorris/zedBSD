@@ -357,10 +357,10 @@ Rules:
 4. A set bit does not promise every guarded request succeeds: a driver may lack
    the operation (a display without a cursor plane fails the cursor requests
    with `EOPNOTSUPP`; read the output's flags). A Venus node (a virtual
-   machine's GPU) reports `JOB` and `JOB_CAPACITY` always, but the job
-   reservation works only when the host's capset reports strict queue
-   completion; otherwise `GPU_JOB_RESERVE` and `GPU_JOB_CAPACITY` fail with
-   `ENOTSUP`.
+   machine's GPU) reports `JOB` and `JOB_CAPACITY` always. Its job
+   reservation works when the host's capset reports strict queue completion
+   (the paired profile) and also on every other host (the stock Venus profile
+   below), where a job completes when the host retires its fence.
 5. libvulkan uses a node for native Vulkan only if it has `CAPSET`, `BLOB`,
    `TRANSFER`, `COMMAND`, `MAPPING`, `JOB` and `JOB_CAPACITY`, and uses
    `NOTIFICATION` for queued submission.
@@ -382,7 +382,7 @@ and read by libvulkan. All words are little-endian 32-bit.
 | Offset | Field | Meaning |
 | ---: | --- | --- |
 | 0 | `wire_version` | Command stream wire format; libvulkan accepts only 1. |
-| 4 | `xml_version` | Vulkan registry version the stream was generated from, `VK_MAKE_VERSION` encoding; libvulkan accepts 1.3.269 (0x0040310d) and 1.4.343 (0x00404157). Native drivers write 1.3.269. |
+| 4 | `xml_version` | Vulkan registry version the stream was generated from, `VK_MAKE_VERSION` encoding; libvulkan accepts 1.3.269 (0x0040310d) or any later one, with no upper bound. Native drivers write 1.3.269. |
 | 8..151 | renderer data | A VM host's renderer data (Venus copies it); zero on native drivers. |
 | 152 | `timelines` | Nonzero if the renderer completes work on timelines; libvulkan rejects 0. |
 | 160 | `vendor_magic` | `0x5a424453` (stored bytes `S D B Z`), present when `bytes` is 168 or 176. |
@@ -391,7 +391,9 @@ and read by libvulkan. All words are little-endian 32-bit.
 | 172 | `native_flags` | Bits below; unknown bits are ignored. |
 
 libvulkan accepts a node only when `bytes` is at least 156, `wire_version` is
-1, `xml_version` is one of the two accepted values and `timelines` is not 0.
+1, `xml_version` is at least 1.3.269 and `timelines` is not 0. An older value
+(1.3.252, upstream 1.0.x) is refused: the library's commands are within the
+1.3.269 set only.
 
 Vendor flags: `OPAQUE` (1) allocations share by an opaque descriptor;
 `STRICT_QUEUE` (2) a native fence completes only when the work succeeded;
@@ -399,10 +401,31 @@ Vendor flags: `OPAQUE` (1) allocations share by an opaque descriptor;
 session can be stopped without failing the others; `HOST_SCANOUT` (8) the
 display may use renderer images directly. libvulkan reads exact values: 1, 3,
 7 or 15 select the opaque-descriptor external memory type; 3, 7 and 15 give a
-strict queue; 7 and 15 give quiescence; a native Vulkan device needs 7 or 15,
-`bytes` 168 or 176 and the node's `JOB` and `JOB_CAPACITY` bits. Any other value
-(or any other `bytes`) leaves the `BLOB_FD` default and no native device. Every
-native driver reports vendor flags 7.
+strict queue; 7 and 15 give quiescence. When the vendor word is present, a native Vulkan
+device needs 7 or 15, `bytes` 168 or 176 and the node's `JOB` and `JOB_CAPACITY`
+bits, and any other value leaves the `BLOB_FD` default and no native device.
+When the vendor word is absent (any `bytes`) the stock Venus profile below
+decides. Every native driver reports vendor flags 7.
+
+Stock Venus profile: a record whose `bytes` is 156 or 160, or whose
+`vendor_magic` is absent or not `0x5a424453`, describes an unmodified
+virglrenderer Venus renderer. libvulkan then uses the node for native Vulkan
+under these terms: the `xml_version` is at least 1.3.269; there is no vendor
+word, so the `BLOB_FD` external memory type stays; a job completes when the
+host retires its fence, which is not a proof that the work succeeded;
+there is no quiescence, so the driver never sends the private stop packet
+and stopping a session waits for the session's queued descriptors and for an
+empty standard fence (the same fence-and-ring-index request a job marker uses)
+on each timeline the session reserved a job on, which the host retires after
+the work that came before it on that timeline; the display is the ordinary
+copied one (`copy_display`), never the renderer's images. A paired record
+(vendor flags 7 or 15) keeps its own terms. Of the paired records, flags 15
+(`HOST_SCANOUT`) is the only one whose display uses the renderer's own scanout
+memory (host scanout); the others are shown by a copy, except a record whose
+`xml_version` is 1.3.269 (the Linux pair), which shares the scanout memory
+with the display as it always has. A stock record with a nonzero `use_guest_vram`
+word (offset 156 of a 160-byte record) is refused: its blobs would not be host
+memory.
 
 Native flags: `VIDEO_DECODE_H264` (1), `SYNC_COMMAND` (2, `GPU_COMMAND` runs at
 once on the calling thread, so libvulkan sends commands with it first when the
@@ -429,7 +452,7 @@ per GPU. The capability bits decide what a node offers at run time.
 | nvrtx | NVIDIA RTX | One. | One output, the head the firmware lit; mode changes with EDID. |
 | powervr | Imagination PowerVR (VisionFive 2) | Render; display (DC8200) on the boot framebuffer | One output in the loader's mode. |
 | venus | QEMU's virtual GPU | One per virtual GPU. | One output per virtual output; mode and image change in one step; virtual refresh clock. |
-| xe | Intel Meteor Lake, Arrow Lake and Lunar Lake | One per GPU. | The panel the firmware lit (display 1), in the firmware's mode or, on display 20, at the other refresh rates its EDID names at the same clock (a present at one changes it), with no EDID. On display 20 the firmware's plane is flipped natively: FIFO without tearing, refresh boundaries from the pipe's frame counter, shared frames scanned out where they lie (linear or Tile4), a hardware cursor (`HAS_CURSOR`) and power control of the panel's light (`POWER_CONTROL`), the light also a backlight device, and, in a kernel built with the overlay plane (the build option `XE_OVERLAY_ENABLE`, off in the default build), one NV12 overlay plane (`HAS_OVERLAYS`, `plane_count` 2, `GPU_DISPLAY_COMMIT`, `GPU_DISPLAY_OVERLAY_INFO`) shown under or over the desktop, offered while no external output is lit and refused with `ENOSPC` when the display buffer, the memory's slow points, the frame buffer compressor or the scalers cannot carry the picture ([display](gpu-display.md) section 9); otherwise, or after a flip fails, frames are copied by the CPU into the firmware's framebuffer at 60 Hz with a virtual refresh clock and no cursor. Shared or copied (`GPU_SCANOUT_SHARED`, `GPU_SCANOUT_COPY`). On display 20 every external port the VBT names is one more output (display 2 on, connected or not): hotplug from a poll of the ports' live status moves its generation and the device's event sequence (`GPU_CAP_DISPLAY_EVENTS`), `GPU_DISPLAY_EDID` returns the sink's EDID, and the modes are those DisplayPort 8b/10b SST (to HBR3) or HDMI TMDS (to 600 MHz, scrambled above 340) carry at the present CD clock. A claim writes nothing; the lease holder's first frame lights the output on pipe B in the mode the frames pick (`ATOMIC_MODE_PRESENT`), and the release, the holder's exit or an unplug turns it dark. One external output is lit at a time (the others are `LIMITED` while one is claimed); its frames are flipped to where they lie when shared (linear, or Tile4 through a display page table) or copied, with refresh boundaries from pipe B, and no cursor, overlay or power control. A device whose framebuffer cannot be taken over is held, and its node, rendering only, is published when root writes `hw.gpu.start` ([Intel xe GPU driver](../architecture/intel-xe-gpu.md)). Blobs are shared between the opens of the node (`SHARE`, and `ALLOCATION_SHARE` for an export without an image, as a video decoder's pictures) in linear rows or, for 32-bit RGB, Tile4 (`GPU_IMAGE_LAYOUTS` lists Tile4 only when neither drawing nor sampling is asked for), and the video decoder's NV12 pictures in Tile4 and then linear rows (sampled and shared, and scanout on the panel's display while it offers its overlay plane); a scanout import from the same node is an ordinary import on a node with the display and refused (`ENOTSUP`) on one without. Its capset is the 176-byte form with vendor flags 7 and the Vulkan 1.1 and 1.2 queries. On a device whose media GT has its first video engine (Lunar Lake) the native flags also name H.264 and H.265 decode (bits 1 and 4) and H.264 encode (bit 32), and libvulkan then offers a video queue family (family 1, one queue, decode and encode); a device without that engine offers no video, and none of the three bits is set ([Vulkan Video](vulkan-video.md)). Built only when its driver option is on. Its reports (`GPU_DIAGNOSE`) are in [`<uapi/xe.h>`](../../include/uapi/xe.h). |
+| xe | Intel Meteor Lake, Arrow Lake and Lunar Lake | One per GPU. | The panel the firmware lit (display 1), in the firmware's mode or, on display 20, at the other refresh rates its EDID names at the same clock (a present at one changes it), with no EDID. On display 20 the firmware's plane is flipped natively: FIFO without tearing, refresh boundaries from the pipe's frame counter, shared frames scanned out where they lie (linear or Tile4), a hardware cursor (`HAS_CURSOR`) and power control of the panel's light (`POWER_CONTROL`), the light also a backlight device, and, in a kernel built with the overlay plane (the build option `XE_OVERLAY_ENABLE`, off in the default build), one NV12 overlay plane (`HAS_OVERLAYS`, `plane_count` 2, `GPU_DISPLAY_COMMIT`, `GPU_DISPLAY_OVERLAY_INFO`) shown under or over the desktop, offered while no external output is lit and refused with `ENOSPC` when the display buffer, the memory's slow points, the frame buffer compressor or the scalers cannot carry the picture ([display](gpu-display.md) section 9); otherwise, or after a flip fails, frames are copied by the CPU into the firmware's framebuffer at 60 Hz with a virtual refresh clock and no cursor. Shared or copied (`GPU_SCANOUT_SHARED`, `GPU_SCANOUT_COPY`). On display 20 every external port the VBT names is one more output (display 2 on, connected or not): hotplug from a poll of the ports' live status moves its generation and the device's event sequence (`GPU_CAP_DISPLAY_EVENTS`), `GPU_DISPLAY_EDID` returns the sink's EDID, and the modes are those DisplayPort 8b/10b SST (to HBR3) or HDMI TMDS (to 600 MHz, scrambled above 340) carry at the CD clock the firmware left. A claim writes nothing; the lease holder's first frame lights the output on pipe B in the mode the frames pick (`ATOMIC_MODE_PRESENT`), and the release, the holder's exit or an unplug turns it dark. One external output is lit at a time (the others are `LIMITED` while one is claimed); its frames are flipped to where they lie when shared (linear, or Tile4 through a display page table) or copied, with refresh boundaries from pipe B, and no cursor, overlay or power control. A device whose framebuffer cannot be taken over is held, and its node, rendering only, is published when root writes `hw.gpu.start` ([Intel xe GPU driver](../architecture/intel-xe-gpu.md)). Blobs are shared between the opens of the node (`SHARE`, and `ALLOCATION_SHARE` for an export without an image, as a video decoder's pictures) in linear rows or, for 32-bit RGB, Tile4 (`GPU_IMAGE_LAYOUTS` lists Tile4 only when neither drawing nor sampling is asked for), and the video decoder's NV12 pictures in Tile4 and then linear rows (sampled and shared, and scanout on the panel's display while it offers its overlay plane); a scanout import from the same node is an ordinary import on a node with the display and refused (`ENOTSUP`) on one without. Its capset is the 176-byte form with vendor flags 7 and the Vulkan 1.1 and 1.2 queries. On a device whose media GT has its first video engine (Lunar Lake) the native flags also name H.264 and H.265 decode (bits 1 and 4) and H.264 encode (bit 32), and libvulkan then offers a video queue family (family 1, one queue, decode and encode); a device without that engine offers no video, and none of the three bits is set ([Vulkan Video](vulkan-video.md)). Built only when its driver option is on. Its reports (`GPU_DIAGNOSE`) are in [`<uapi/xe.h>`](../../include/uapi/xe.h). |
 
 Render/display pairs: a display node has `GPU_CAP_DISPLAY` and none of the
 rendering bits, and `GPU_DEVICE_QUERY` reports only `GPU_DEVICE_DISPLAY`; the

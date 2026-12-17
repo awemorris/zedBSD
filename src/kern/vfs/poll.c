@@ -25,6 +25,7 @@
  */
 
 #include "kern/poll.h"
+#include "kern/file-async.h"
 #include "kern/file.h"
 #include "kern/handle.h"
 #include "kern/filedesc.h"
@@ -151,6 +152,9 @@ poll_notify_object(
 	}
 
 	spin_unlock_irqrestore(&channel.lock, irq);
+
+	/* Tells the owners of the files that follow this object, once no lock is held here. */
+	file_async_notify(object);
 }
 
 /*

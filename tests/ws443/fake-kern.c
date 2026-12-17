@@ -234,17 +234,25 @@ kern_logf(
 	va_list ap;
 	char text[512];
 	size_t length;
+	int dropped;
 
 	va_start(ap, format);
 	vsnprintf(text, sizeof(text), format, ap);
 	va_end(ap);
 	length = strlen(text);
 	pthread_mutex_lock(&state_mutex);
+	dropped = 0;
 	if (log_length + length < LOG_MAX) {
 		memcpy(log_buffer + log_length, text, length + 1);
 		log_length += length;
+	} else {
+		dropped = 1;
 	}
 	pthread_mutex_unlock(&state_mutex);
+
+	/* A line that does not fit would vanish from every test that counts the lines. */
+	if (dropped != 0)
+		fake_fail(__FILE__, __LINE__, "the log is full: dropped %s", text);
 	if (strncmp(text, "ace: assert", 11) == 0)
 		fake_fail(__FILE__, __LINE__, "%s", text);
 }

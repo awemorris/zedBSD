@@ -87,8 +87,8 @@ More than 40 symbolic links were met while resolving
 .TP
 .B ENAMETOOLONG
 .I path
-does not fit in 256 bytes including the terminating null byte, or a component
-is longer than 255 bytes.
+does not fit in 4096 bytes ({PATH_MAX}) including the terminating null byte,
+or a component is longer than 255 bytes.
 .TP
 .B ENOENT
 .I path

@@ -201,8 +201,8 @@ hello_frame(
 	hello_draw(hello);
 	status = kl_window_present(hello->window, hello->pixels, hello->width);
 
-	/* The window's size changed under the frame: a new frame of the new size. */
-	if (status == EAGAIN) {
+	/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
+	if (status == EAGAIN || status == EBUSY) {
 		hello->resized = 1;
 		return 0;
 	}

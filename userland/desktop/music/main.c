@@ -86,6 +86,8 @@ struct mu_window {
 	struct mu_player player;
 	int dirty;
 	int resized;
+	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+	int present_busy;
 	int moving;
 	int lit_changed;
 	unsigned buttons_held;
@@ -1352,6 +1354,9 @@ mu_draw(
 	}
 	if (status == EAGAIN)
 		music->resized = 1;
+	music->present_busy = (status == EBUSY);
+	if (music->present_busy)
+		music->dirty = 1;
 
 	/* The keys no widget took are the view's; it draws again. */
 	for (;;) {
@@ -1385,13 +1390,13 @@ mu_wait(
 		pace = kl_window_frame_wait(music->window, now_us);
 
 	/* A frame due now, or a request waiting (which does not wait for the compositor). */
-	if (pace == 0 && (music->dirty || music->lit_changed))
+	if (pace == 0 && !music->present_busy && (music->dirty || music->lit_changed))
 		return 0;
 	if (music->view.request_count != 0U)
 		return 0;
 
-	/* A widget moving. */
-	if (pace == 0 && music->moving)
+	/* Something moving, or a frame the compositor could not take yet (it waits for a buffer it gives back, which arrives as an event). */
+	if (pace == 0 && (music->moving || music->present_busy))
 		return MU_MOVING_MS;
 
 	/* The view's time, or a second. */

@@ -1,0 +1,165 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- URLSearchParams and URL
+  function formEncode(s) {
+    return encodeURIComponent(s).replace(/%20/g, '+').replace(/[!'()~]/g, function (c) {
+      return '%' + c.charCodeAt(0).toString(16).toUpperCase();
+    });
+  }
+  function formDecode(s) {
+    s = s.replace(/\+/g, ' ');
+    try { return decodeURIComponent(s); } catch (e) {
+      return s.replace(/(%[0-9a-fA-F]{2})+/g, function (m) { try { return decodeURIComponent(m); } catch (e2) { return m; } });
+    }
+  }
+  class URLSearchParams {
+    constructor(init) {
+      hidden(this, '_l', []);
+      hidden(this, '_u', null);
+      if (init === undefined || init === null) return;
+      if (typeof init === 'object' || typeof init === 'function') {
+        if (typeof init[Symbol.iterator] === 'function') {
+          var pair, p;
+          for (pair of init) {
+            p = Array.from(pair);
+            if (p.length !== 2) throw new TypeError("Failed to construct 'URLSearchParams': Each pair must be an iterable [name, value] tuple");
+            this._l.push([String(p[0]), String(p[1])]);
+          }
+        } else {
+          Object.keys(init).forEach(function (k) { this._l.push([k, String(init[k])]); }, this);
+        }
+      } else {
+        this._parse(String(init));
+      }
+    }
+    _parse(s) {
+      if (s.charAt(0) === '?') s = s.slice(1);
+      this._l.length = 0;
+      if (s === '') return;
+      s.split('&').forEach(function (part) {
+        if (part === '') return;
+        var i = part.indexOf('=');
+        this._l.push(i < 0 ? [formDecode(part), ''] : [formDecode(part.slice(0, i)), formDecode(part.slice(i + 1))]);
+      }, this);
+    }
+    _changed() { if (this._u) this._u._setSearch(this.toString()); }
+    get size() { return this._l.length; }
+    append(k, v) { this._l.push([String(k), String(v)]); this._changed(); }
+    delete(k, v) {
+      k = String(k);
+      this._l = this._l.filter(function (e) { return !(e[0] === k && (v === undefined || e[1] === String(v))); });
+      this._changed();
+    }
+    get(k) { k = String(k); for (var i = 0; i < this._l.length; i++) if (this._l[i][0] === k) return this._l[i][1]; return null; }
+    getAll(k) { k = String(k); return this._l.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }
+    has(k, v) {
+      k = String(k);
+      return this._l.some(function (e) { return e[0] === k && (v === undefined || e[1] === String(v)); });
+    }
+    set(k, v) {
+      k = String(k); v = String(v);
+      var found = false;
+      this._l = this._l.filter(function (e) {
+        if (e[0] !== k) return true;
+        if (found) return false;
+        found = true; e[1] = v; return true;
+      });
+      if (!found) this._l.push([k, v]);
+      this._changed();
+    }
+    sort() {
+      var l = this._l.map(function (e, i) { return [e, i]; });
+      l.sort(function (a, b) { return a[0][0] < b[0][0] ? -1 : a[0][0] > b[0][0] ? 1 : a[1] - b[1]; });
+      this._l = l.map(function (x) { return x[0]; });
+      this._changed();
+    }
+    forEach(f, thisArg) { this._l.slice().forEach(function (e) { f.call(thisArg, e[1], e[0], this); }, this); }
+    keys() { return this._l.map(function (e) { return e[0]; })[Symbol.iterator](); }
+    values() { return this._l.map(function (e) { return e[1]; })[Symbol.iterator](); }
+    entries() { return this._l.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
+    toString() { return this._l.map(function (e) { return formEncode(e[0]) + '=' + formEncode(e[1]); }).join('&'); }
+  }
+  def(URLSearchParams.prototype, Symbol.iterator, URLSearchParams.prototype.entries);
+  tag(URLSearchParams, 'URLSearchParams');
+
+  var PARTS = ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
+  function reparse(url, text) {
+    var r = parseURL(text);
+    if (!r) return false;
+    url._r = r;
+    if (url._sp) url._sp._parse(r[9]);
+    return true;
+  }
+  class URL {
+    constructor(url, base) {
+      var r = parseURL(String(url), base === undefined ? undefined : String(base));
+      if (!r) throw new TypeError("Failed to construct 'URL': Invalid URL");
+      hidden(this, '_r', r);
+      hidden(this, '_sp', null);
+    }
+    static canParse(url, base) { return !!parseURL(String(url), base === undefined ? undefined : String(base)); }
+    static parse(url, base) { try { return new URL(url, base); } catch (e) { return null; } }
+    static createObjectURL() { return 'blob:' + location.origin + '/' + Math.random().toString(16).slice(2); }
+    static revokeObjectURL() {}
+    _setSearch(s) {
+      var h = this._r[0], i = h.indexOf('#'), hash = i < 0 ? '' : h.slice(i), rest = i < 0 ? h : h.slice(0, i), q = rest.indexOf('?');
+      if (q >= 0) rest = rest.slice(0, q);
+      reparse(this, rest + (s ? '?' + s : '') + hash);
+    }
+    get href() { return this._r[0]; }
+    set href(v) { if (!reparse(this, String(v))) throw new TypeError("Failed to set the 'href' property on 'URL': Invalid URL"); }
+    get origin() { return this._r[1]; }
+    get protocol() { return this._r[2]; }
+    set protocol(v) { v = String(v).replace(/:.*$/, ''); reparse(this, v + ':' + this._r[0].slice(this._r[2].length)); }
+    get username() { return this._r[3]; }
+    set username(v) { this._auth(encodeURIComponent(String(v)), this._r[4]); }
+    get password() { return this._r[4]; }
+    set password(v) { this._auth(this._r[3], encodeURIComponent(String(v))); }
+    _auth(u, p) {
+      var h = this._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/?#]*@)?(.*)$/.exec(h);
+      if (!m) return;
+      reparse(this, m[1] + (u ? u + (p ? ':' + p : '') + '@' : '') + m[3]);
+    }
+    _host(host) {
+      var h = this._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/?#@]*@)?([^\/?#]*)(.*)$/.exec(h);
+      if (!m) return;
+      reparse(this, m[1] + (m[2] || '') + host + m[4]);
+    }
+    get host() { return this._r[5]; }
+    set host(v) { v = String(v); if (v) this._host(v); }
+    get hostname() { return this._r[6]; }
+    set hostname(v) { v = String(v); if (v) this._host(v + (this._r[7] ? ':' + this._r[7] : '')); }
+    get port() { return this._r[7]; }
+    set port(v) { v = String(v).replace(/[^0-9].*$/, ''); this._host(this._r[6] + (v ? ':' + v : '')); }
+    get pathname() { return this._r[8]; }
+    set pathname(v) {
+      v = String(v);
+      var h = this._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/?#]*)([^?#]*)(.*)$/.exec(h);
+      if (!m) return;
+      reparse(this, m[1] + (v.charAt(0) === '/' ? '' : '/') + v.replace(/\?/g, '%3F').replace(/#/g, '%23') + m[3]);
+    }
+    get search() { return this._r[9]; }
+    set search(v) { v = String(v); if (v.charAt(0) === '?') v = v.slice(1); this._setSearch(v); }
+    get searchParams() {
+      if (!this._sp) {
+        var sp = new URLSearchParams(this._r[9]);
+        sp._u = this;
+        this._sp = sp;
+      }
+      return this._sp;
+    }
+    get hash() { return this._r[10]; }
+    set hash(v) {
+      v = String(v); if (v.charAt(0) === '#') v = v.slice(1);
+      var h = this._r[0], i = h.indexOf('#');
+      reparse(this, (i < 0 ? h : h.slice(0, i)) + (v ? '#' + v : ''));
+    }
+    toString() { return this._r[0]; }
+    toJSON() { return this._r[0]; }
+  }
+  tag(URL, 'URL');
+  def(g, 'URLSearchParams', URLSearchParams);
+  def(g, 'URL', URL);
+

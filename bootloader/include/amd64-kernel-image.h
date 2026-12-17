@@ -38,8 +38,8 @@
 
 /*
  * Largest image any placement supports: sixteen 2 MiB W^X leaf tables in
- * src/hal/x86_64/space.c.  mk/platform-x86_64/vmunix.ld and
- * mk/platform-intelmid64/vmunix.ld assert the same literal.
+ * src/hal/x86_64/space.c.  mk/platform-x86_64/vmunix.ld asserts the same
+ * literal.
  */
 #define AMD64_KERNEL_MAX_BYTES		0x02000000ULL
 

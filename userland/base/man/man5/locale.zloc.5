@@ -33,8 +33,10 @@ Otherwise each directory of the colon separated list in the environment
 variable
 .B LOCPATH
 is tried in turn, an empty element meaning the current directory; the file is
+.IB directory / name /locale.zloc
+when that can be read, as in the standard place, and else the older form
 .IB directory / name
-and it is used when it can be read.
+when that is a regular file that can be read.
 If none can be, the file is
 .IB /usr/share/locale/ name /locale.zloc\fR.
 The name of a locale is at most 63 bytes.
@@ -298,9 +300,3 @@ A program that runs with the privilege of another user does not read it.
 .BR localeconv (3),
 .BR nl_langinfo (3),
 .BR catalog (5)
-.SH BUGS
-The file has a different shape in the two places it is looked for: under
-.B LOCPATH
-the file is named after the locale, and in the standard place the directory
-is, with the file named
-.BR locale.zloc .

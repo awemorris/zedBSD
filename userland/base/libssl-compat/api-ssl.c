@@ -237,7 +237,7 @@ static int ssl_address_form(const char *text);
 const SSL_METHOD *
 TLS_client_method(void)
 {
-	/* Succeeded: the only method there is. */
+	/* Succeeded: the client method. */
 	return &ssl_client_method;
 }
 
@@ -252,8 +252,9 @@ TLS_server_method(void)
 }
 
 /*
- * Makes a context: the client method only (another is NULL with an error);
- * versions TLS 1.2 to 1.3; SSL_VERIFY_NONE; an empty store.
+ * Makes a context: for the client method or the server method (another is
+ * NULL with an error); versions TLS 1.2 to 1.3 (a server negotiates TLS 1.3
+ * only); SSL_VERIFY_NONE; an empty store.
  */
 SSL_CTX *
 SSL_CTX_new(

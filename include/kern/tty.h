@@ -534,6 +534,15 @@ tty_console_poll(
 	short events,
 	short *revents);
 
+/*
+ * The object an O_ASYNC owner of a terminal's file is told the readiness
+ * of: the terminal itself, which every input path names when it queues a
+ * byte.  None for a console that does not exist.
+ */
+const void *
+tty_vt_async_key(
+	unsigned vt);
+
 void
 tty_attach_console(
 	struct process *process);

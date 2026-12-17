@@ -10,10 +10,130 @@ library on another operating system.
   drag and drop, title bar and presentation on the Win32 API, and the stubs
   (`unsupported.c`) of what Windows does not have.  It is used by
   `apps/terminal-win32` (mikuterm for Windows) and `apps/browser-win32`.
+- `android/`: the Android backend.  It runs a libkeiland program as a
+  NativeActivity: the Activity's callbacks and the input queue become libkeiland's
+  events (`activity.c`, `app.c`, `input.c`), the one native window is shown as
+  logical windows drawn on the processor (`window.c`, `present.c`), and the title bar
+  with its tabs is a strip libkeiland draws itself (`titlebar.c`, `tabs.c`).  What only
+  Java can reach (the soft keyboard and input methods, the clipboard, menus, the
+  system's light or dark mode and accent, the insets) comes through a bridge
+  (`bridge.c`, `bridge-jni.c`, and the classes in `java/io/noctvm/keiland/`).  The
+  functions it does not have are stubbed in `unsupported.c`.  It is used by
+  `apps/terminal-android` and `apps/displaysink-tv-android`.
+- `linux/`: the layer for an ordinary Wayland compositor on Linux (weston, GNOME,
+  KDE, Sway and the like).  It is described in the next section.  It is used by
+  `apps/browser-linux`.
 - `cmake/keiland-sources.cmake`: the lists of source files a CMake build reads, as
   paths from the root of the tree.  `KEILAND_COMMON_SOURCES` are the files every
   system shares; `KEILAND_WIN32_SOURCES` are a Windows program's files (the Windows
-  platform layer in `userland/desktop/libkeiland/platform/` and `win32/`).
-  `apps/terminal-win32/CMakeLists.txt` includes it.
+  platform layer in `userland/desktop/libkeiland/platform/` and `win32/`);
+  `KEILAND_ANDROID_SOURCES` are an Android program's files (`android/`), which a
+  program builds with `KEILAND_POSIX_SOURCES`.  `apps/terminal-win32/CMakeLists.txt`,
+  `apps/terminal-android/native/CMakeLists.txt` and
+  `apps/displaysink-tv-android/native/CMakeLists.txt` include it.
 
 `apps/browser-win32/Makefile` names the same Windows files in its own lists.
+
+## These layers have no Keiland compositor
+
+On zedBSD, and on Keiland's own compositor for Linux and FreeBSD, libkeiland reaches the
+system's devices (sound, Bluetooth, Wi-Fi, the phone and so on) through Keiland's Wayland
+extensions, and the compositor does the work.  The layers here are the other case: the
+program runs on Windows or Android, where there is no such compositor, so the window and
+the input come from the system and the devices libkeiland cannot reach are stubs.  A
+stubbed function does not fail the build: it returns `ENOTSUP` (or `NULL`, or 0, or does
+nothing, by its return type), so a program that uses a device must check the result.  The
+sound calls (`kl_audio_*`, `kl_system_audio_*`) are stubs in both layers today.  See
+"Where libkeiland runs" in [docs/architecture/keiland.md](../../docs/architecture/keiland.md).
+
+The Linux layer below is the one that has a way to play sound.
+
+## The Linux layer (`linux/`)
+
+`linux/` builds libkeiland as a client of an ordinary Wayland compositor on Linux, one
+that has none of Keiland's extensions.  It is a layer for running and testing a libkeiland
+program on a development machine, such as the Browser App in `apps/browser-linux`.  It is
+not the library that the Keiland compositor's own Linux build uses: that one
+(`apps/keiland-linux`) talks to Keiland's compositor through the extensions, as it does on
+zedBSD.  Both are described in "Where libkeiland runs" of the architecture document.
+
+### What it is made of
+
+Unlike `win32/` and `android/`, the layer does not replace the window code.  The window,
+input and presentation files of `userland/desktop/libkeiland/ui/` are already a client of
+the standard protocols, so the layer takes them as they are and adds only what an
+ordinary compositor does not give.  `linux.mk` lists the files, by name:
+
+- The files every layer shares and the generic Wayland client files of
+  `userland/desktop/libkeiland/`.
+- `theme.c`: the appearance.  There is no compositor to ask, so the program reads it
+  from the environment when the first call needs it: `KEILAND_APPEARANCE` is `light`
+  (the default) or `dark`, and `KEILAND_ACCENT` is one of `blue` (the default), `purple`,
+  `pink`, `red`, `orange`, `yellow`, `green` and `graphite`.  It is read once; a watch
+  of the appearance never calls back.
+- `audio-local.c`, `audio-sink.c` and `audio-clock.c`: sound (below).
+- `unsupported.c`: the stubs, generated.
+- Two files of `apps/keiland-linux/backend/`, which the layer compiles as they are: the
+  pump that carries a stream's frames to a device (`audio/pump.c`) and the code that
+  plays to alsa-lib's PCMs (`audio-stream-linux.c`).
+
+### What works and what does not
+
+What works is what the standard protocols carry:
+
+- Windows (`xdg-shell`, with `zxdg_decoration_manager_v1` when the compositor has it),
+  pointer, keyboard and touch input, drawing into `wl_shm` buffers, and drawing with
+  Vulkan.
+- The clipboard, drag and drop, and the primary selection (`wl_data_device_manager`,
+  `zwp_primary_selection_device_manager_v1`).
+- Text input (`zwp_text_input_v3`) and tablets (`zwp_tablet_manager_v2`).
+- Sound (below).
+
+Everything that is done by a Keiland extension, or by a device service of the Keiland
+compositor, is a stub.  The stub of a function that returns `int` returns `ENOTSUP`, a
+function that returns a pointer returns `NULL`, any other value returns 0, and a `void`
+function does nothing.  A program must check the result.  The stubbed areas are:
+
+- the title bar (`kl_titlebar_*`), menus (`kl_menu_*`, `kl_window_menu_*`,
+  `kl_context_menu_*`), glass (`kl_glass_*`), the desktop surface (`kl_desktop_*`), the
+  keyboard inset (`kl_keyboard_inset_*`) and the edit operations (`kl_edit_*`);
+- the desktop's settings (`kl_settings_*`);
+- every system call (`kl_system_*`): Wi-Fi, Bluetooth, the phone, power, printers,
+  notifications, mail and the rest.  That includes the system's audio controls
+  (`kl_system_audio_*`: output devices, volume, mute), which belong to the compositor.
+
+`stubs.py` writes `unsupported.c` from the public headers, so that a function the layer
+does not define is a stub and not a link error:
+
+    /usr/bin/python3 -I apps/libkeiland/tools/stubs.py --layer=linux          # writes it
+    /usr/bin/python3 -I apps/libkeiland/tools/stubs.py --layer=linux --check  # fails when it differs
+
+### Building
+
+The Linux layer has no build of its own.  `apps/browser-linux/Makefile` includes
+`linux/Makefile.linux`, which makes `lib/libkeiland.so`; `make -f apps/browser-linux/Makefile
+keiland` builds it with `bin/kuidemo` (a demonstration program of the widgets) and the fonts.
+The build needs the host's compiler, GNU make and the Vulkan headers.  See
+`apps/browser-linux/README.md` for the variables, the other targets and how to run
+a program.
+
+### Sound
+
+The streams of `kl_audio_*` work.  There is no compositor to hand them to, so the program
+plays them itself, from a thread of the library.  The environment variable
+`KEILAND_AUDIO`, read once when the first stream opens, says where the sound goes:
+
+| Value | Where |
+| --- | --- |
+| unset, empty or `auto` | The first of `pulse`, `alsa` and `null` that starts. |
+| `pulse` | alsa-lib's `pulse` PCM (alsa-plugins; PipeWire's `pipewire-pulse` serves it too). |
+| `alsa` | alsa-lib's `default` PCM. |
+| `null` | Nothing is played.  The stream runs at its rate against the clock. |
+| `wav:<absolute directory>` | Each stream is written to a new file `stream-<pid>-<n>.wav` in the directory, which must exist. |
+
+alsa-lib is opened at run time, so it is not needed to build.  A value that means nothing
+plays to `null`, with one line on the standard error.  The sink in use is printed once, as a
+line that starts with `keiland: sound:`.  `pulse` and `alsa` named explicitly do not
+fall back: if the device cannot be opened, the stream reports an error and the program
+goes on.  The design of the sinks and of the transport under them is in
+[the audio architecture](../../docs/architecture/audio.md#63-libkeiland-without-a-keiland-compositor).

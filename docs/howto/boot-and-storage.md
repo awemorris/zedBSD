@@ -8,8 +8,8 @@ amd64 image for the following disposable QEMU example. Commands run in the
 repository root on the host:
 
 ```sh
-make -j16 ZEDBSD_CONFIG=config/ci/config-amd64.mk disk-image
-cp build/amd64/hdd-image.img /tmp/zedbsd-trial.img
+make -j16 PLATFORM=x86_64 CONFIGMK=<configuration> disk
+cp build/x86_64/hdd-image.img /tmp/zedbsd-trial.img
 qemu-system-x86_64 -machine pc -m 512 -smp 4 \
   -drive file=/tmp/zedbsd-trial.img,format=raw,if=ide -boot c
 ```

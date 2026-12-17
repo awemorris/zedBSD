@@ -153,28 +153,109 @@ struct bind_storage_calls {
 };
 
 /*
- * A media element's state as the host reports it (ws121-p005): whether it
- * has media, whether it is paused or ended, where it is and how long it is
- * (seconds), how ready it is (HTMLMediaElement's HAVE_* number), the
- * video's size, and whether it failed.
+ * A media element's state as the host reports it: whether it has media,
+ * its network and ready states (HTMLMediaElement's NETWORK_* and HAVE_*
+ * numbers), whether it is paused, ended or seeking, where it is and how
+ * long it is (seconds), its rates, volume and muting, its error, the
+ * video's size, and the pictures decoded and dropped.  The host fills one
+ * for every request.
  */
 struct bind_media {
-	int has;
+	int has;			/* the element has a media entry (else the rest are the defaults) */
+	int network_state;		/* BIND_MEDIA_NETWORK_* */
+	int ready_state;		/* BIND_MEDIA_HAVE_* */
 	int paused;
 	int ended;
-	double current_time;
-	double duration;
-	int ready_state;
-	int width;
+	int seeking;
+	double current_time;		/* the official playback position, seconds */
+	double duration;		/* seconds; NaN unknown, +inf unbounded */
+	double playback_rate;
+	double default_playback_rate;
+	double volume;			/* 0 to 1 */
+	int muted;
+	int preserves_pitch;
+	int error;			/* BIND_MEDIA_ERR_*, 0 for none */
+	int width;			/* the video's size, 0 unknown */
 	int height;
-	int error;
+	uint64_t decoded;		/* pictures decoded and dropped (getVideoPlaybackQuality) */
+	uint64_t dropped;
 };
 
-/* What a script asks of a media element's host (bind_host.media). */
+/* A media element's network state (HTMLMediaElement.networkState). */
+#define BIND_MEDIA_NETWORK_EMPTY	0
+#define BIND_MEDIA_NETWORK_IDLE		1
+#define BIND_MEDIA_NETWORK_LOADING	2
+#define BIND_MEDIA_NETWORK_NO_SOURCE	3
+
+/* A media element's ready state (HTMLMediaElement.readyState). */
+#define BIND_MEDIA_HAVE_NOTHING		0
+#define BIND_MEDIA_HAVE_METADATA	1
+#define BIND_MEDIA_HAVE_CURRENT_DATA	2
+#define BIND_MEDIA_HAVE_FUTURE_DATA	3
+#define BIND_MEDIA_HAVE_ENOUGH_DATA	4
+
+/* A media element's error code (MediaError.code). */
+#define BIND_MEDIA_ERR_ABORTED		1
+#define BIND_MEDIA_ERR_NETWORK		2
+#define BIND_MEDIA_ERR_DECODE		3
+#define BIND_MEDIA_ERR_SRC_NOT_SUPPORTED	4
+
+/*
+ * What a script asks of a media element's host (bind_host.media), with
+ * its value.  PLAY fails with ENOTSUP when the element's error is
+ * SRC_NOT_SUPPORTED; RATE and DEFAULT_RATE fail with ENOTSUP for a rate
+ * out of range (nothing changes).
+ */
 #define BIND_MEDIA_STATE	0
 #define BIND_MEDIA_PLAY		1
 #define BIND_MEDIA_PAUSE	2
-#define BIND_MEDIA_SEEK		3
+#define BIND_MEDIA_SEEK		3	/* value: the time (seconds) */
+#define BIND_MEDIA_LOAD		4	/* value: 1 a srcObject is set, 0 none, -1 unchanged (load() and a change of src) */
+#define BIND_MEDIA_RATE		5	/* value: playbackRate */
+#define BIND_MEDIA_DEFAULT_RATE	6	/* value: defaultPlaybackRate */
+#define BIND_MEDIA_VOLUME	7	/* value: 0 to 1 */
+#define BIND_MEDIA_MUTED	8	/* value: 1 or 0 */
+#define BIND_MEDIA_PRESERVES_PITCH	9	/* value: 1 or 0 */
+
+/* Which time ranges of a media element bind_host.media_ranges gives. */
+#define BIND_MEDIA_BUFFERED	0
+#define BIND_MEDIA_SEEKABLE	1
+#define BIND_MEDIA_PLAYED	2
+
+/* What bind_media_notify tells a media element's script side (text, and the answer). */
+#define BIND_MEDIA_NOTIFY_EVENT		1	/* text: the type of an event queued at the element */
+#define BIND_MEDIA_NOTIFY_SETTLE	2	/* text: NULL resolves the pending play promises, else the DOMException's name rejects them */
+#define BIND_MEDIA_NOTIFY_SELECT	3	/* text: the URL chosen (NULL: the srcObject); *answer 0 no MediaSource, 1 attached, 2 not taken */
+#define BIND_MEDIA_NOTIFY_DETACH	4	/* text: NULL; the MediaSource attached to the element is closed */
+
+/*
+ * What an append is given and reports (bind_mse_calls.append).
+ *
+ * The script side fills it from a SourceBuffer's attributes for one
+ * appendBuffer and reads the flags back.
+ */
+struct bind_mse_append {
+	double timestamp_offset;	/* seconds */
+	double window_start;
+	double window_end;		/* +inf allowed */
+	unsigned flags;			/* out: MSE_APPEND_* of page/mse.h (the bits are the same numbers) */
+};
+
+/*
+ * The host's MediaSource and SourceBuffer stores (bind_host.mse), by id
+ * (a MediaSource's from attach, a SourceBuffer's from add; never 0).
+ * An unknown id is EINVAL (InvalidStateError).
+ */
+struct bind_mse_calls {
+	int (*attach)(void *context, struct dom_element *element, uint32_t *source);
+	int (*add)(void *context, uint32_t source, unsigned kinds, uint32_t *buffer);	/* ENOSPC: too many */
+	int (*remove)(void *context, uint32_t source, uint32_t buffer);
+	int (*append)(void *context, uint32_t source, uint32_t buffer, const unsigned char *bytes, size_t length, struct bind_mse_append *append);
+	/* append: 0; ENOSPC: no room (QuotaExceededError, nothing appended); EPROTO: the append error (the parser is reset) */
+	int (*buffered)(void *context, uint32_t source, uint32_t buffer, struct wb_vector *ranges);
+	int (*duration)(void *context, uint32_t source, int set, double *value);	/* set: EINVAL below the highest buffered time */
+	int (*end)(void *context, uint32_t source, int error);	/* 0, 1 network, 2 decode */
+};
 
 /* An image element's state for scripts (bind_host.image): no source, loading, decoded at a natural size, or broken. */
 #define BIND_IMAGE_NONE		0
@@ -189,9 +270,24 @@ struct bind_image {
 };
 
 /*
+ * How a request treats cookies (bind_request.credentials, from the request's credentials mode) and how far it may
+ * reach across origins (bind_request.mode, from the request's mode).  0 is the default of each.
+ */
+#define BIND_CREDENTIALS_SAME_ORIGIN	0
+#define BIND_CREDENTIALS_OMIT		1
+#define BIND_CREDENTIALS_INCLUDE	2
+#define BIND_MODE_CORS			0
+#define BIND_MODE_SAME_ORIGIN		1
+#define BIND_MODE_NO_CORS		2
+#define BIND_MODE_NAVIGATE		3
+
+/*
  * A request a script makes (fetch and XMLHttpRequest): the
  * method, the URL (resolved by the host against the page), the header lines
- * (each "Name: value" ending in CR LF, or NULL) and the body (NULL for none).
+ * (each "Name: value" ending in CR LF, or NULL) and the body (NULL for none;
+ * the bytes are sent as they are).  credentials and mode are what the script
+ * asked for (a BIND_CREDENTIALS_* and a BIND_MODE_*): the host applies them
+ * (cookies and the CORS check); a host that does not yet leaves them unused.
  */
 struct bind_request {
 	const char *method;
@@ -199,6 +295,8 @@ struct bind_request {
 	const char *headers;
 	const unsigned char *body;
 	size_t body_length;
+	int credentials;
+	int mode;
 };
 
 /*
@@ -343,8 +441,14 @@ struct bind_host {
 	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
 	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
 	int (*document_write)(void *context, const uint16_t *units, size_t length);
-	/* A media element's state, play, pause or seek to a time (BIND_MEDIA_*, ws121-p005); fills state. */
+	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
 	int (*media)(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
+	/* Appends a media element's time ranges (BIND_MEDIA_BUFFERED, _SEEKABLE or _PLAYED) as pairs of doubles, start and end. */
+	int (*media_ranges)(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
+	/* Writes a media element's text: which 0 its currentSrc, 1 its error's message. */
+	int (*media_text)(void *context, struct dom_element *element, int which, struct wb_buffer *text);
+	/* The MediaSource stores (NULL: no Media Source Extensions; a MediaSource then never attaches). */
+	const struct bind_mse_calls *mse;
 	/* An <img>'s state (BIND_IMAGE_*); restart loads its source again, a load or error event to follow. */
 	int (*image)(void *context, struct dom_element *element, int restart, struct bind_image *state);
 	/* The style of a view transition pseudo-element of the root (CSS_PSEUDO_ELEMENT_VT_*; name NULL for any) for getComputedStyle; ENOENT for an element that has none. */
@@ -435,6 +539,13 @@ void bind_window_set_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);
 void bind_window_set_unloading(struct bind_window *window);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
+/*
+ * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*
+ * with its text); writes the script's answer into *answer (answer may be
+ * NULL; 0 without a script).  Returns 0, or ENOMEM; an exception the script
+ * throws is reported and taken as 0.
+ */
+int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
 struct dom_document *bind_window_child_document(struct bind_window *window);

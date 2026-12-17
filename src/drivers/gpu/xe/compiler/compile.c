@@ -18,6 +18,12 @@
  * on every pass.  A Boolean is all ones or zero, as CMP writes it; it is
  * read as a signed integer.
  *
+ * The shader is lowered for one instruction set target (struct xe_eu_target):
+ * the register size, the channels of a thread and the cache controls come
+ * from it.  The conventions below are written for Xe2; a stage is lowered
+ * for Gen12.5 only once its bit is in COMPILE_GEN125_STAGES, and any other
+ * stage is refused for it (ENOTSUP) rather than lowered as Xe2's.
+ *
  * A shader whose values do not fit the registers at once is refused
  * (ENOTSUP); nothing is moved to scratch memory.  The compute stage
  * (compile-compute.inc), the vertex and the fragment stage
@@ -71,8 +77,14 @@
  * Geometry:      compile-geometry.inc.
  */
 
-/* The bytes of one general register. */
-#define COMPILE_GRF_BYTES	XE_SHADER_GRF_BYTES
+/*
+ * The cache control that leaves the choice to the surface's own setting.
+ *
+ * It is 0 on both targets (XE2_EU_LSC_CACHE_DEFAULT and
+ * GEN125_EU_LSC_CACHE_DEFAULT), so it is not a field of the target; the
+ * other cache controls are (struct xe_eu_target).
+ */
+#define COMPILE_LSC_CACHE_DEFAULT	XE2_EU_LSC_CACHE_DEFAULT
 
 /* A message that ends the thread reads r112..r127 only; the last of them is its payload. */
 #define COMPILE_EOT_GRF		112U
@@ -89,6 +101,24 @@
 
 /* The deepest nesting of loops the code generator follows. */
 #define COMPILE_MAX_LOOPS	16U
+
+/*
+ * The stages the code generator lowers for the Gen12.5 target: one bit for
+ * each stage (1 << DRV_GPU_STAGE_...).  A stage whose bit is clear is
+ * refused (ENOTSUP) before any lowering, so a Gen12.5 kernel is never made
+ * from a lowering written for Xe2; Xe2 lowers every stage.
+ */
+#define COMPILE_GEN125_STAGES	((1U << DRV_GPU_STAGE_COMPUTE) | (1U << DRV_GPU_STAGE_VERTEX) | (1U << DRV_GPU_STAGE_FRAGMENT) | \
+				 (1U << DRV_GPU_STAGE_GEOMETRY))
+
+/*
+ * Nonzero when the code generator lowers sampling and texture
+ * instructions for the Gen12.5 target.  While it is zero a shader that
+ * samples is refused (ENOTSUP) even in a stage that is open, because the
+ * sampler messages are Xe2's.  The sampler messages of Gen12.5 are the same
+ * messages in the same parameter order, with the SIMD8 form of the mode.
+ */
+#define COMPILE_GEN125_SAMPLER	1U
 
 /*
  * The bytes a storage buffer's or a pulled uniform block's address takes in
@@ -116,6 +146,9 @@
 /* The registers an unsigned division takes while it runs (xe_compile_divide_unsigned()). */
 #define COMPILE_DIVIDE_TEMPORARIES	8U
 
+/* The places a fragment thread's payload puts what the kernel reads, for one target (compile-graphics.inc). */
+struct xe_compile_fs_layout;
+
 /*
  * One loop of the IR: the index of its LOOP_BEGIN and of its LOOP_END.
  *
@@ -130,11 +163,14 @@ struct xe_compile_loop {
 /*
  * The lowering state threaded through the instruction walk.
  *
- * It lives on the stack of drv_xe_shader_compile() for one compile and owns
+ * It lives on the stack of xe_compile_run() for one compile and owns
  * the encoder buffer and the value maps until the compile ends.
  */
 struct xe_compile_state {
 	const struct drv_gpu_shader_ir *ir;
+
+	/* The instruction set target the shader is lowered for: its register size, channels and cache controls. */
+	const struct xe_eu_target *target;
 	struct xe_eu_buf code;
 
 	/* Geometry: the binary of the vertex shader whose VUE the inputs are read from; NULL for none. */
@@ -243,6 +279,9 @@ struct xe_compile_state {
 	uint8_t uses_w;
 	uint8_t uses_coverage_mask;
 
+	/* Fragment: where the target's payload and render-target write put what the kernel reads and says (compile-graphics.inc). */
+	const struct xe_compile_fs_layout *fs;
+
 	/* Fragment: the payload registers of what the kernel reads beyond the perspective barycentrics. */
 	uint32_t fs_linear_grf;
 	uint32_t fs_depth_grf;
@@ -334,6 +373,9 @@ static int xe_compile_rank(const uint32_t *list, uint32_t count, uint32_t locati
 static int xe_compile_input_flat(const struct xe_compile_state *state, uint32_t location);
 static int xe_compile_input_linear(const struct xe_compile_state *state, uint32_t location);
 static uint32_t xe_compile_fs_outputs(const struct xe_compile_state *state);
+static const struct xe_compile_fs_layout *xe_compile_fs_layout_of(const struct xe_eu_target *target);
+static struct xe_eu_reg xe_compile_row(const struct xe_compile_state *state, uint32_t nr, uint32_t type);
+static struct xe_eu_reg xe_compile_low_words(const struct xe_compile_state *state, uint32_t nr);
 static void xe_compile_graphics_prologue(struct xe_compile_state *state);
 static void xe_compile_vue_written(const struct xe_compile_state *state, uint8_t written[COMPILE_MAX_GRF + 1U]);
 static void xe_compile_load_input(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
@@ -343,6 +385,7 @@ static void xe_compile_kill(struct xe_compile_state *state, const struct drv_gpu
 static int xe_compile_sampler_index(const struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t *sampler);
 static void xe_compile_sample(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_texture(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_level_layer(struct xe_compile_state *state, uint32_t dst, uint32_t level_grf, uint32_t layer_grf, uint32_t scratch);
 static void xe_compile_multisample_fetch(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t sampler);
 static uint32_t xe_compile_reply(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_sampler_send(struct xe_compile_state *state, uint32_t dst, uint32_t payload, uint32_t length, uint32_t header, uint32_t message, uint32_t sampler, int half);
@@ -350,6 +393,7 @@ static void xe_compile_sampler_header(struct xe_compile_state *state, uint32_t h
 static void xe_compile_derivative(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_terminate_vertex(struct xe_compile_state *state);
 static void xe_compile_urb_write(struct xe_compile_state *state, uint32_t slot, uint32_t count, uint32_t mask, uint32_t data, uint32_t address, int end_of_thread);
+static void xe_compile_urb_write_simd8(struct xe_compile_state *state, uint32_t slot, uint32_t count, uint32_t mask, uint32_t data, uint32_t address, int end_of_thread);
 static void xe_compile_direct_vue_prologue(struct xe_compile_state *state);
 static void xe_compile_terminate_fragment(struct xe_compile_state *state);
 static void xe_compile_rt_write(struct xe_compile_state *state, uint32_t location, uint32_t payload, uint32_t second, uint32_t length, uint32_t extended, int last);
@@ -357,6 +401,9 @@ static void xe_compile_describe_graphics(const struct xe_compile_state *state, s
 static void xe_compile_geometry_interface(struct xe_compile_state *state);
 static void xe_compile_geometry_prologue(struct xe_compile_state *state);
 static uint32_t xe_compile_geometry_urb(struct xe_compile_state *state, uint32_t opcode, uint32_t vector);
+static uint32_t xe_compile_geometry_simd8_write(uint32_t global, uint32_t header_regs, int per_slot, int channel_mask);
+static uint32_t xe_compile_geometry_simd8_read(uint32_t slot, uint32_t length);
+static void xe_compile_control_write_simd8(struct xe_compile_state *state, int predicated);
 static struct xe_eu_reg xe_compile_geometry_handle(const struct xe_compile_state *state, uint32_t vertex, int instanced);
 static void xe_compile_flush_cut_bits(struct xe_compile_state *state, uint32_t live_grf);
 static void xe_compile_control_write(struct xe_compile_state *state, int predicated);
@@ -367,7 +414,12 @@ static void xe_compile_end_primitive(struct xe_compile_state *state, const struc
 static void xe_compile_geometry_system(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_terminate_geometry(struct xe_compile_state *state);
 static void xe_compile_describe_geometry(const struct xe_compile_state *state, struct xe_shader_binary *binary);
-static int xe_compile_run(const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *producer, struct xe_shader_binary **out);
+static int xe_compile_run(const struct xe_eu_target *target, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *producer, struct xe_shader_binary **out);
+static int xe_compile_known_target(const struct xe_eu_target *target);
+static int xe_compile_stage_lowered(const struct xe_eu_target *target, enum drv_gpu_shader_stage stage);
+static int xe_compile_sampler_lowered(const struct xe_eu_target *target);
+static uint32_t xe_compile_barrier_active(const struct xe_eu_target *target);
+static uint32_t xe_compile_per_thread_shift(const struct xe_compile_state *state);
 
 /*
  * Compiles one shader IR into an Xe2 EU binary.
@@ -383,17 +435,154 @@ drv_xe_shader_compile(
 	const struct drv_gpu_shader_ir *ir,
 	struct xe_shader_binary **out)
 {
-	/* Compiles the stage on its own. */
-	return xe_compile_run(ir, NULL, out);
+	int error;
+
+	/* Compiles the stage on its own, for Xe2. */
+	error = drv_xe_shader_compile_for(&xe_eu_target_xe2, ir, NULL, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the binary is in `*out`. */
+	return 0;
 }
 
 /*
- * Compiles one shader IR into an Xe2 EU binary; `producer` is the binary of
- * the stage before a geometry shader, or NULL.  The results are those of
- * drv_xe_shader_compile().
+ * Compiles one shader IR of a graphics pipeline against the stage before it.
+ *
+ * A geometry shader reads its per-vertex inputs from the VUE of the vertex
+ * shader `producer`; a fragment shader's inputs are placed by the draw's
+ * setup, so its kernel does not depend on `producer`, whose stage is only
+ * checked.
+ */
+int
+drv_xe_shader_compile_stage(
+	const struct drv_gpu_shader_ir *ir,
+	const struct xe_shader_binary *producer,
+	struct xe_shader_binary **out)
+{
+	int error;
+
+	/* Compiles the stage against its producer, for Xe2. */
+	error = drv_xe_shader_compile_for(&xe_eu_target_xe2, ir, producer, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the binary is in `*out`. */
+	return 0;
+}
+
+/*
+ * Returns the instruction set target of a graphics IP version (see
+ * compiler.h), NULL for a version without one.
+ *
+ * This is the one place a graphics version number is compared; the code
+ * generator reads the target's fields after it.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c
+ * (graphics_ips[]: the graphics IP versions 12.70, 12.71, 12.74 and 20.04,
+ * written here as version_x100 the way platform.c carries them); Mesa
+ * 25.0.7 src/intel/dev/intel_device_info.c (MTL_FEATURES, which the Arrow
+ * Lake products share, verx10 125; XE2_FEATURES, verx10 200: the
+ * instruction set of each family).
+ */
+const struct xe_eu_target *
+drv_xe_shader_target(
+	unsigned graphics_version_x100)
+{
+	/* Names the target of the version, if the compiler has one. */
+	switch (graphics_version_x100) {
+	case 2004U:
+		/* Xe2_LPG (Lunar Lake). */
+		return &xe_eu_target_xe2;
+
+	case 1270U:
+	case 1271U:
+	case 1274U:
+		/* Xe_LPG and Xe_LPG+ (Meteor Lake, Arrow Lake). */
+		return &xe_eu_target_gen125;
+
+	default:
+		break;
+	}
+
+	/* A version this compiler has no target for. */
+	return NULL;
+}
+
+/*
+ * Compiles one shader IR for `target` against the stage before it (see
+ * compiler.h).
+ */
+int
+drv_xe_shader_compile_for(
+	const struct xe_eu_target *target,
+	const struct drv_gpu_shader_ir *ir,
+	const struct xe_shader_binary *producer,
+	struct xe_shader_binary **out)
+{
+	int known;
+	int lowered;
+	int error;
+
+	/* The caller receives nothing unless the whole shader lowers. */
+	*out = NULL;
+
+	/* Only the two targets this compiler defines are accepted, by address: a copy with the same contents is not one of them. */
+	known = xe_compile_known_target(target);
+	if (known == 0)
+		return EINVAL;
+
+	/* A stage past the known ones is inconsistent IR. */
+	if (ir->stage >= DRV_GPU_STAGE_COUNT)
+		return EINVAL;
+
+	/* Only a geometry shader or a fragment shader has a stage before it, and a producer's own VUE must be one a binary describes. */
+	if (producer != NULL) {
+		if (ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+			if (producer->stage != DRV_GPU_STAGE_VERTEX)
+				return EINVAL;
+		} else if (ir->stage == DRV_GPU_STAGE_FRAGMENT) {
+			if (producer->stage != DRV_GPU_STAGE_VERTEX && producer->stage != DRV_GPU_STAGE_GEOMETRY)
+				return EINVAL;
+		} else {
+			return EINVAL;
+		}
+		if (producer->varying_count > XE_SHADER_MAX_INPUTS)
+			return EINVAL;
+
+		/* A producer compiled for another target has registers of another size and another channel count. */
+		if (producer->grf_bytes != target->grf_bytes)
+			return EINVAL;
+		if (producer->simd != target->simd)
+			return EINVAL;
+	}
+
+	/* A target whose encoder is not there cannot make a kernel. */
+	if (target->format == NULL)
+		return ENOTSUP;
+
+	/* A stage the target has no lowering for yet is refused, not lowered as another target's. */
+	lowered = xe_compile_stage_lowered(target, ir->stage);
+	if (lowered == 0)
+		return ENOTSUP;
+
+	/* Lowers the shader. */
+	error = xe_compile_run(target, ir, producer, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the binary is in `*out`. */
+	return 0;
+}
+
+/*
+ * Lowers one shader IR into an EU binary for `target`; `producer` is the
+ * binary of the stage before a geometry shader, or NULL.  The arguments are
+ * those drv_xe_shader_compile_for() has checked; the results are its.
  */
 static int
 xe_compile_run(
+	const struct xe_eu_target *target,
 	const struct drv_gpu_shader_ir *ir,
 	const struct xe_shader_binary *producer,
 	struct xe_shader_binary **out)
@@ -409,22 +598,20 @@ xe_compile_run(
 	/* The caller receives nothing unless the whole shader lowers. */
 	*out = NULL;
 
-	/* A stage past the known ones is inconsistent IR. */
-	if (ir->stage >= DRV_GPU_STAGE_COUNT)
-		return EINVAL;
-
 	/* Allocates the binary and records what is known before lowering. */
 	binary = kern_calloc(1U, sizeof(*binary));
 	if (binary == NULL)
 		return ENOMEM;
 	binary->stage = ir->stage;
-	binary->simd = XE_SHADER_SIMD;
+	binary->grf_bytes = target->grf_bytes;
+	binary->simd = target->simd;
 
-	/* Prepares the state: the IR and an empty encoder buffer. */
+	/* Prepares the state: the IR, the target and an empty encoder buffer. */
 	kern_memset(&state, 0, sizeof(state));
 	state.ir = ir;
+	state.target = target;
 	state.producer = producer;
-	drv_xe_eu_init(&state.code);
+	drv_xe_eu_init(&state.code, target);
 
 	/* The register, last-use and definition maps share one allocation, which starts every value without a register. */
 	map_entries = 3U * (size_t)ir->value_count;
@@ -500,46 +687,6 @@ xe_compile_run(
 }
 
 /*
- * Compiles one shader IR of a graphics pipeline against the stage before it.
- *
- * A geometry shader reads its per-vertex inputs from the VUE of the vertex
- * shader `producer`; a fragment shader's inputs are placed by the draw's
- * setup, so its kernel does not depend on `producer`, whose stage is only
- * checked.
- */
-int
-drv_xe_shader_compile_stage(
-	const struct drv_gpu_shader_ir *ir,
-	const struct xe_shader_binary *producer,
-	struct xe_shader_binary **out)
-{
-	/* The caller receives nothing unless the whole shader lowers. */
-	*out = NULL;
-
-	/* A stage past the known ones is inconsistent IR. */
-	if (ir->stage >= DRV_GPU_STAGE_COUNT)
-		return EINVAL;
-
-	/* Only a geometry shader or a fragment shader has a stage before it, and a producer's own VUE must be one a binary describes. */
-	if (producer != NULL) {
-		if (ir->stage == DRV_GPU_STAGE_GEOMETRY) {
-			if (producer->stage != DRV_GPU_STAGE_VERTEX)
-				return EINVAL;
-		} else if (ir->stage == DRV_GPU_STAGE_FRAGMENT) {
-			if (producer->stage != DRV_GPU_STAGE_VERTEX && producer->stage != DRV_GPU_STAGE_GEOMETRY)
-				return EINVAL;
-		} else {
-			return EINVAL;
-		}
-		if (producer->varying_count > XE_SHADER_MAX_INPUTS)
-			return EINVAL;
-	}
-
-	/* Compiles it against the producer. */
-	return xe_compile_run(ir, producer, out);
-}
-
-/*
  * Releases a compiled shader binary and its EU code.
  */
 void
@@ -554,6 +701,95 @@ drv_xe_shader_binary_free(
 	if (binary->code != NULL)
 		kern_free(binary->code);
 	kern_free(binary);
+}
+
+/*
+ * Reports whether `target` is one of the targets this compiler defines.
+ *
+ * It compares addresses, so a copy of a target is not a target.
+ */
+static int
+xe_compile_known_target(
+	const struct xe_eu_target *target)
+{
+	/* The Xe2 target. */
+	if (target == &xe_eu_target_xe2)
+		return 1;
+
+	/* The Gen12.5 target. */
+	if (target == &xe_eu_target_gen125)
+		return 1;
+
+	/* Anything else, NULL included, is not a target. */
+	return 0;
+}
+
+/*
+ * Reports whether the code generator lowers `stage` for `target`.
+ *
+ * Xe2 lowers every stage; Gen12.5 only the stages whose bit is set in
+ * COMPILE_GEN125_STAGES.
+ */
+static int
+xe_compile_stage_lowered(
+	const struct xe_eu_target *target,
+	enum drv_gpu_shader_stage stage)
+{
+	uint32_t bit;
+
+	/* Xe2 has a lowering for every stage. */
+	if (target == &xe_eu_target_xe2)
+		return 1;
+
+	/* Gen12.5: the stage's bit in the set of stages opened so far. */
+	bit = 1U << (uint32_t)stage;
+	if ((COMPILE_GEN125_STAGES & bit) != 0U)
+		return 1;
+
+	/* This stage has no Gen12.5 lowering yet. */
+	return 0;
+}
+
+/*
+ * Reports whether the code generator lowers sampling and texture
+ * instructions for `target`.
+ */
+static int
+xe_compile_sampler_lowered(
+	const struct xe_eu_target *target)
+{
+	/* Xe2 lowers every sampler instruction. */
+	if (target == &xe_eu_target_xe2)
+		return 1;
+
+	/* Gen12.5: only once its own sampler messages are written. */
+	if (COMPILE_GEN125_SAMPLER != 0U)
+		return 1;
+
+	/* No Gen12.5 sampler messages yet. */
+	return 0;
+}
+
+/*
+ * Returns the bit of the gateway barrier message's dword 2 that makes the
+ * barrier wait only for the threads of the group still running, or 0 for a
+ * target whose message does not have it: Xe2 has it (bit 8), Gen12.5 does
+ * not.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_nir.cpp
+ * (setup_barrier_message_payload_gfx125: the active threads barrier is for
+ * version 20 and later).
+ */
+static uint32_t
+xe_compile_barrier_active(
+	const struct xe_eu_target *target)
+{
+	/* Xe2: the active threads barrier. */
+	if (target == &xe_eu_target_xe2)
+		return 0x100U;
+
+	/* Gen12.5: the barrier waits for every thread of the group. */
+	return 0U;
 }
 
 /*
@@ -970,8 +1206,8 @@ xe_compile_push_word(
 {
 	struct xe_eu_reg word;
 
-	/* The push data is 64 bytes to a register from its first one. */
-	word = drv_xe_eu_grf_scalar(state->push_grf + byte / COMPILE_GRF_BYTES, byte % COMPILE_GRF_BYTES);
+	/* The push data fills the target's registers one after another from its first one. */
+	word = drv_xe_eu_grf_scalar(state->push_grf + byte / state->target->grf_bytes, byte % state->target->grf_bytes);
 	word.type = XE_EU_TYPE_UD;
 
 	/* Succeeded: the word, replicated. */
@@ -1119,6 +1355,7 @@ xe_compile_instruction(
 	const struct drv_gpu_shader_ir_inst *inst)
 {
 	uint32_t dst;
+	int sampled;
 
 	/* Lowers by the operation. */
 	switch (inst->op) {
@@ -1178,10 +1415,22 @@ xe_compile_instruction(
 	case DRV_GPU_IR_SAMPLE:
 	case DRV_GPU_IR_SAMPLE_BIAS:
 	case DRV_GPU_IR_SAMPLE_LOD:
+		/* The sampler messages written so far are Xe2's, so another target refuses a shader that samples. */
+		sampled = xe_compile_sampler_lowered(state->target);
+		if (sampled == 0) {
+			state->unsupported = 1;
+			break;
+		}
 		xe_compile_sample(state, inst);
 		break;
 
 	case DRV_GPU_IR_TEXTURE:
+		/* A texture message is a sampler message too. */
+		sampled = xe_compile_sampler_lowered(state->target);
+		if (sampled == 0) {
+			state->unsupported = 1;
+			break;
+		}
 		xe_compile_texture(state, inst);
 		break;
 
@@ -1632,7 +1881,7 @@ xe_compile_load_pulled(
 		      null,
 		      xe_compile_push_word(state, state->block_push_offset[block] + COMPILE_ADDRESS_RANGE_BYTE),
 		      last);
-	descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A64, XE2_EU_LSC_CACHE_DEFAULT, 2U, 1U);
+	descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A64, COMPILE_LSC_CACHE_DEFAULT, 2U, 1U);
 	drv_xe_eu_send_masked(&state->code,
 			      XE_EU_FLAG_F0_0,
 			      drv_xe_eu_grf(dst),
@@ -1725,10 +1974,10 @@ xe_compile_storage(
 
 	/* The message: two address registers, and a reply register for a load or a data register for a store. */
 	if (inst->op == DRV_GPU_IR_LOAD_STORAGE) {
-		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A64, XE2_EU_LSC_CACHE_DEFAULT, 2U, 1U);
+		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A64, COMPILE_LSC_CACHE_DEFAULT, 2U, 1U);
 		ex_descriptor = 0U;
 	} else {
-		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_STORE, XE_EU_LSC_ADDR_A64, XE2_EU_LSC_CACHE_DEFAULT, 2U, 0U);
+		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_STORE, XE_EU_LSC_ADDR_A64, COMPILE_LSC_CACHE_DEFAULT, 2U, 0U);
 		ex_descriptor = 1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT;
 	}
 
@@ -2715,7 +2964,7 @@ xe_compile_blocks(
 	}
 
 	/* The push data takes whole registers. */
-	state->push_regs = (bytes + COMPILE_GRF_BYTES - 1U) / COMPILE_GRF_BYTES;
+	state->push_regs = (bytes + state->target->grf_bytes - 1U) / state->target->grf_bytes;
 }
 
 /* Emits what the stage does before the shader's first instruction. */

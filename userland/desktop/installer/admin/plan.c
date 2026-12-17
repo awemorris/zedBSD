@@ -479,11 +479,12 @@ plan_tuple_same(
 }
 
 /*
- * Writes the text of an installed system's zedbsd.cfg: the kernel and
- * the logo from the root's UFS, the root (and the swap partition, when
- * there is one) by PARTUUID, the graphical login when the desktop is
- * installed, and the kernel's messages kept quiet.  boot0= is not
- * written: the loader adds it from the ESP it was read from.  Returns 0,
+ * Writes the text of an installed system's zedbsd.cfg: the kernel from
+ * the root's UFS, the root (and the swap partition, when there is one) by
+ * PARTUUID, and the graphical login when the desktop is installed.  No
+ * logo and no quiet kernel: the kernel's messages stay on the screen until
+ * the graphical login takes it, so a boot that stops shows where.  boot0=
+ * is not written: the loader adds it from the ESP it was read from.  Returns 0,
  * EINVAL for a PARTUUID that is not one, or ERANGE when the text does not
  * fit.
  */
@@ -529,22 +530,12 @@ plan_cfg_text(
 			return error;
 	}
 
-	/* The logo from the root. */
-	error = plan_append(text, capacity, &used, "logo=rootpart:/boot/logo.ppm", NULL);
-	if (error != 0)
-		return error;
-
 	/* The graphical login, only with the desktop to log in to. */
 	if (cfg->graphical) {
 		error = plan_append(text, capacity, &used, "login=graphical", NULL);
 		if (error != 0)
 			return error;
 	}
-
-	/* The kernel's messages, kept off the screen. */
-	error = plan_append(text, capacity, &used, "kmsg=quiet", NULL);
-	if (error != 0)
-		return error;
 
 	/* Succeeded: the text and its length. */
 	*length = used;

@@ -66,16 +66,7 @@ larger value beats a smaller one when several drivers match
 (see
 .BR drv_pci_id_match (9)).
 Without the function the score is
-.BR DRV_PCI_MATCH_GENERIC ,
-except that the i386 and Intel MID builds of the kernel then score a
-match with the exact vendor and product, with only the vendor, with only a
-class, and with none of these as
-.BR DRV_PCI_MATCH_EXACT ,
-.BR DRV_PCI_MATCH_VENDOR ,
-.B DRV_PCI_MATCH_CLASS
-and
-.B DRV_PCI_MATCH_GENERIC
-respectively.
+.BR DRV_PCI_MATCH_GENERIC .
 .TP
 .I attach
 Called when the driver is chosen for a function, with the function and the

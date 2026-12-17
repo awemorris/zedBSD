@@ -72,15 +72,6 @@ override POWERVR_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override POWERVR_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,powervr-firmware,$(POWERVR_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/powervr/powervr-firmware.notice,LICENSE.powervr,$(POWERVR_FIRMWARE_LICENSE_SIZE),$(POWERVR_FIRMWARE_LICENSE_SHA256),$(POWERVR_FIRMWARE_ZEDBSD_URL),$(POWERVR_FIRMWARE_MIRROR_BASE_URL)/$(POWERVR_FIRMWARE_MIRROR_REVISION)/$(POWERVR_FIRMWARE_LICENSE_UPSTREAM_PATH),$(POWERVR_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,powervr-firmware,$(filter powervr-firmware,$(ZEDBSD_USER_PROGRAMS)),$(POWERVR_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(POWERVR_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error powervr-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter powervr-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: powervr-firmware-license
-firmware-licenses-pending: powervr-firmware-license-pending
-endif
 .PHONY: powervr-firmware-license powervr-firmware-license-pending
 powervr-firmware-license:
 	@if test ! -d '$(POWERVR_FIRMWARE_CACHE_DIR)'; then $(POWERVR_FIRMWARE_LICENSE_COMMAND); fi

@@ -56,6 +56,9 @@ int ghci_scan_ring_usable(struct ghci_device *device);
 /* Reports the index of the display's largest mode, by its pixels. */
 unsigned ghci_scan_largest_mode(const struct ghci_display *display);
 
+/* Reports the index of the mode the display is in when nobody has chosen one, and which a client is told to prefer. */
+unsigned ghci_scan_default_mode(const struct ghci_display *display);
+
 /* Reports the bytes a frame of every mode fits in, its rows on the memory line. */
 uint64_t ghci_scan_frame_bytes(const struct ghci_display *display);
 

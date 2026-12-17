@@ -124,6 +124,10 @@ void kl_file_chooser_destroy(struct kl_file_chooser *chooser);
  * Shows a modal file-open dialog owned by owner (may be NULL) and writes
  * the selected UTF-8 path into path (up to size bytes).
  *
+ * Only the Windows build shows a dialog.  Every other build, zedBSD's
+ * among them, returns ENOTSUP without touching path; use
+ * kl_file_chooser_open there.
+ *
  * Returns 0 on selection, ECANCELED when cancelled, or an errno value.
  */
 int kl_file_open_dialog(struct kl_window *owner, char *path, size_t size);

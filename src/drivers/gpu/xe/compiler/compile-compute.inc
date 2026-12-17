@@ -8,7 +8,9 @@
 /*
  * The compute part of the code generator, included by compile.c.
  *
- * Register conventions of a SIMD16 compute thread on Xe2 (COMPUTE_WALKER):
+ * Register conventions of a compute thread (COMPUTE_WALKER).  A register is
+ * the target's grf_bytes and a thread has the target's simd channels: 64 bytes
+ * and 16 channels on Xe2, 32 bytes and 8 channels on Gen12.5.
  *
  *   r0              the thread header: the address of the dispatch's
  *                   indirect data in dword 0 bits 31:6, the thread's number
@@ -23,7 +25,7 @@
  *                   the x, y and z of each channel's invocation in its group
  *                   and its linear index, a register each, loaded from the
  *                   indirect data after the cross-thread data, at the
- *                   thread's number times 256 bytes
+ *                   thread's number times the bytes of those registers
  *   after them      the values
  *   r127            the thread's end: a copy of r0 sent to the message
  *                   gateway
@@ -70,11 +72,8 @@
 /* The push data starts right after the thread header. */
 #define COMPILE_CS_PUSH_GRF		1U
 
-/* The registers one transposed load of the push data reads at most: 64 dwords. */
+/* The registers one transposed load of the push data reads at most (64 dwords on Xe2, 32 on Gen12.5). */
 #define COMPILE_CS_LOAD_REGS		4U
-
-/* The bytes of one thread's own data: XE_SHADER_PER_THREAD_REGS registers, a power of two. */
-#define COMPILE_CS_PER_THREAD_SHIFT	8U
 
 /* The register the message that ends a compute thread is sent from: the last one. */
 #define COMPILE_CS_END_GRF		COMPILE_MAX_GRF
@@ -82,8 +81,8 @@
 /*
  * The gateway's barrier message (descriptor bits 2:0), and the bits of
  * the barrier's dword 2: the barrier ID from r0.2 bits 31:24 in bits 31:24
- * and again in 23:16, and bit 8, which waits for the group's threads that
- * are still running.
+ * and again in 23:16.  Bit 8, which waits only for the group's threads that
+ * are still running, is in the dword on Xe2 alone (xe_compile_barrier_active()).
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h
  * (BRW_MESSAGE_GATEWAY_SFID_BARRIER_MSG), brw_fs_nir.cpp
@@ -94,7 +93,28 @@
 #define COMPILE_BARRIER_ID_MASK		0xFF000000U
 #define COMPILE_BARRIER_COPY_MASK	0x00FF0000U
 #define COMPILE_BARRIER_COPY_SHIFT	8U
-#define COMPILE_BARRIER_ACTIVE		0x100U
+
+/*
+ * Returns the shift that turns a thread's number into the byte offset of
+ * its own data: the log2 of the bytes of XE_SHADER_PER_THREAD_REGS
+ * registers (8 on Xe2, 7 on Gen12.5), which is a power of two.
+ */
+static uint32_t
+xe_compile_per_thread_shift(
+	const struct xe_compile_state *state)
+{
+	uint32_t bytes;
+	uint32_t shift;
+
+	/* Counts the doublings from one byte. */
+	bytes = XE_SHADER_PER_THREAD_REGS * state->target->grf_bytes;
+	shift = 0U;
+	while (bytes > 1U) {
+		bytes >>= 1;
+		shift++;
+	}
+	return shift;
+}
 
 /*
  * Checks what a compute shader reads and writes, and places its payload:
@@ -134,7 +154,7 @@ xe_compile_compute_interface(
  * indirect data: transposed LSC loads of one flat 32-bit address, outside
  * the channel mask, the address from r0.  The push data comes in loads of
  * four, two or one register; the thread's own data in one load of its four
- * registers at the thread's number times 256 bytes past it.
+ * registers at the thread's number times the bytes of those registers past it.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_fs.cpp
  * (assign_curb_setup, the compute push data from Gen12.5 on).
@@ -179,7 +199,7 @@ xe_compile_compute_prologue(
 	message.addr_size = XE_EU_LSC_ADDR_A32;
 	message.data_size = XE_EU_LSC_DATA_D32;
 	message.transpose = 1U;
-	message.cache = XE2_EU_LSC_CACHE_DEFAULT;
+	message.cache = COMPILE_LSC_CACHE_DEFAULT;
 	message.payload = 1U;
 
 	/* Loads the push data, four, two or one register at a time. */
@@ -197,10 +217,10 @@ xe_compile_compute_prologue(
 				      XE_EU_ADD,
 				      drv_xe_eu_grf_ud(address),
 				      base_word,
-				      drv_xe_eu_imm_ud(loaded * COMPILE_GRF_BYTES));
+				      drv_xe_eu_imm_ud(loaded * state->target->grf_bytes));
 
 		/* Loads the registers' words. */
-		message.vector = chunk * (COMPILE_GRF_BYTES / 4U);
+		message.vector = chunk * (state->target->grf_bytes / 4U);
 		message.reply = chunk;
 		descriptor = drv_xe_eu_lsc_desc(&state->code, &message);
 		drv_xe_eu_send_scalar(&state->code, drv_xe_eu_grf_ud(state->push_grf + loaded), drv_xe_eu_grf_ud(address), XE_EU_SFID_UGM, descriptor);
@@ -213,16 +233,16 @@ xe_compile_compute_prologue(
 		return;
 	}
 
-	/* The thread's own data: its number in the group times 256 bytes, past the base and the cross-thread data. */
+	/* The thread's own data: its number in the group times the bytes of its registers, past the base and the cross-thread data. */
 	header = drv_xe_eu_grf_scalar(0U, COMPILE_CS_THREAD_BYTE);
 	header.type = XE_EU_TYPE_UD;
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_AND, drv_xe_eu_grf_ud(address), header, drv_xe_eu_imm_ud(COMPILE_CS_THREAD_MASK));
-	drv_xe_eu_alu2_scalar(&state->code, XE_EU_SHL, drv_xe_eu_grf_ud(address), address_word, drv_xe_eu_imm_ud(COMPILE_CS_PER_THREAD_SHIFT));
-	drv_xe_eu_alu2_scalar(&state->code, XE_EU_ADD, drv_xe_eu_grf_ud(base), base_word, drv_xe_eu_imm_ud(state->push_regs * COMPILE_GRF_BYTES));
+	drv_xe_eu_alu2_scalar(&state->code, XE_EU_SHL, drv_xe_eu_grf_ud(address), address_word, drv_xe_eu_imm_ud(xe_compile_per_thread_shift(state)));
+	drv_xe_eu_alu2_scalar(&state->code, XE_EU_ADD, drv_xe_eu_grf_ud(base), base_word, drv_xe_eu_imm_ud(state->push_regs * state->target->grf_bytes));
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_ADD, drv_xe_eu_grf_ud(address), address_word, base_word);
 
 	/* Loads its four registers in one message. */
-	message.vector = state->per_thread_regs * (COMPILE_GRF_BYTES / 4U);
+	message.vector = state->per_thread_regs * (state->target->grf_bytes / 4U);
 	message.reply = state->per_thread_regs;
 	descriptor = drv_xe_eu_lsc_desc(&state->code, &message);
 	drv_xe_eu_send_scalar(&state->code, drv_xe_eu_grf_ud(state->per_thread_grf), drv_xe_eu_grf_ud(address), XE_EU_SFID_UGM, descriptor);
@@ -468,9 +488,9 @@ xe_compile_atomic(
 	reply = drv_xe_eu_null();
 	if (returns != 0) {
 		reply = drv_xe_eu_grf(dst);
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, XE2_EU_LSC_STORE_L1UC_L3WB, 2U, 1U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, state->target->lsc_store_l3_writeback, 2U, 1U);
 	} else {
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, XE2_EU_LSC_STORE_L1UC_L3WB, 2U, 0U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, state->target->lsc_store_l3_writeback, 2U, 0U);
 	}
 
 	/* A predicated atomic changes the word only for the channels whose predicate is not zero. */
@@ -505,7 +525,7 @@ xe_compile_atomic(
 }
 
 /*
- * Ends a compute thread: a copy of the header, for all sixteen channels,
+ * Ends a compute thread: a copy of the header, for all the thread's channels,
  * sent to the message gateway with the end-of-thread bit.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_visitor.cpp
@@ -553,7 +573,7 @@ xe_compile_describe_compute(
 
 /*
  * Returns how many threads a group of the kernel takes: its invocations,
- * sixteen to a thread; zero for a group of no invocation or of more than
+ * one to each channel of a thread (the target's simd); zero for a group of no invocation or of more than
  * the parser allows.
  */
 static uint32_t
@@ -568,7 +588,7 @@ xe_compile_group_threads(
 		return 0U;
 
 	/* Reports the invocations rounded up to whole threads. */
-	return (uint32_t)((invocations + XE_SHADER_SIMD - 1U) / XE_SHADER_SIMD);
+	return (uint32_t)((invocations + state->target->simd - 1U) / state->target->simd);
 }
 
 /*
@@ -612,10 +632,10 @@ xe_compile_shared(
 	if (inst->op == DRV_GPU_IR_LOAD_SHARED) {
 		dst = xe_compile_define(state, inst->dst);
 		reply = drv_xe_eu_grf(dst);
-		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 1U);
+		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 1U);
 		ex_descriptor = 0U;
 	} else {
-		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_STORE, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 0U);
+		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_STORE, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 0U);
 		ex_descriptor = 1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT;
 	}
 
@@ -712,9 +732,9 @@ xe_compile_atomic_shared(
 	reply = drv_xe_eu_null();
 	if (returns != 0) {
 		reply = drv_xe_eu_grf(dst);
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 1U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 1U);
 	} else {
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 0U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 0U);
 	}
 
 	/* A predicated atomic changes the word only for the channels whose predicate is not zero. */
@@ -758,8 +778,9 @@ xe_compile_atomic_shared(
  * in order.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_nir.cpp
- * (the memory barrier with LSC, lsc_fence_descriptor_for_intrinsic),
- * brw_eu_emit.c (brw_memory_fence, gfx12_set_memory_fence_message).
+ * (the memory barrier with LSC, lsc_fence_descriptor_for_intrinsic;
+ * Wa_14014063774, the SLM fence), brw_eu_emit.c (brw_memory_fence,
+ * gfx12_set_memory_fence_message).
  */
 static void
 xe_compile_fence(
@@ -797,8 +818,14 @@ xe_compile_fence(
 		drv_xe_eu_send_scalar(&state->code, drv_xe_eu_grf_ud(reply), drv_xe_eu_grf_ud(0U), XE_EU_SFID_UGM, descriptor);
 	}
 
-	/* Then shared memory's. */
+	/*
+	 * Then shared memory's.  Where the target asks (Gen12.5), every reply is in again right
+	 * before it, after the buffers' fence's own wait; without a buffers' fence the sync above
+	 * is that one.
+	 */
 	if (shared) {
+		if (state->target->slm_fence_after_allwr != 0U && global)
+			drv_xe_eu_sync_function(&state->code, XE_EU_SYNC_ALLWR);
 		descriptor = drv_xe_eu_lsc_fence_desc(&state->code, XE_EU_LSC_FENCE_THREADGROUP, XE_EU_LSC_FLUSH_NONE, 1U, 1U);
 		drv_xe_eu_send_scalar(&state->code, drv_xe_eu_grf_ud(reply), drv_xe_eu_grf_ud(0U), XE_EU_SFID_SLM, descriptor);
 	}
@@ -829,6 +856,7 @@ xe_compile_barrier(
 	struct xe_eu_reg identity;
 	struct xe_eu_reg copy;
 	uint32_t payload;
+	uint32_t active;
 
 	/* The fences before the barrier. */
 	xe_compile_fence(state, inst->immediate);
@@ -856,11 +884,13 @@ xe_compile_barrier(
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_SHR, drv_xe_eu_grf_ud(payload + 1U), identity, drv_xe_eu_imm_ud(COMPILE_BARRIER_COPY_SHIFT));
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_AND, drv_xe_eu_grf_ud(payload + 1U), copy, drv_xe_eu_imm_ud(COMPILE_BARRIER_COPY_MASK));
 
-	/* Joins it to dword 2, with the bit of the threads still running. */
+	/* Joins it to dword 2, with the bit of the threads still running where the target has it. */
 	identity = drv_xe_eu_grf_scalar(payload, COMPILE_BARRIER_DWORD_BYTE);
 	identity.type = XE_EU_TYPE_UD;
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_OR, dword, identity, copy);
-	drv_xe_eu_alu2_scalar(&state->code, XE_EU_OR, dword, identity, drv_xe_eu_imm_ud(COMPILE_BARRIER_ACTIVE));
+	active = xe_compile_barrier_active(state->target);
+	if (active != 0U)
+		drv_xe_eu_alu2_scalar(&state->code, XE_EU_OR, dword, identity, drv_xe_eu_imm_ud(active));
 
 	/* The gateway message for the whole thread, then the wait for the group. */
 	drv_xe_eu_send_all(&state->code,

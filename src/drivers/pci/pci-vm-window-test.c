@@ -35,7 +35,7 @@
 /* The token that turns on the failure injection of the HAL; the thread also holds views then. */
 #define VM_WINDOW_TEST_FAIL_TOKEN	"vmwindowfail"
 
-/* The length the HAL's failure injection hits: 2 MiB and 8 KiB. */
+/* The length the HAL's failure injection hits: 2 MiB and 8 KiB.  It is HAL_WINDOW_FAULT_SIZE of src/hal/window-fault.h and KERN_HAL_WINDOW_FAULT_SIZE of include/kern/hal-window.h; change the three together. */
 #define VM_WINDOW_TEST_FAULT_SIZE	(0x200000ULL + 0x2000ULL)
 
 /* The step between the views held in the fault phase: one page. */

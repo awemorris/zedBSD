@@ -289,7 +289,6 @@ confirms the licenses of the selected firmware packages.
 |---|---|---|---|
 | `x86_64` | x86_64 / pcat | UEFI (`BOOTX64.EFI`), BIOS (stage1, `stage2-chain`, `partition-pbr`, `BOOTZBSD.EXE`), or both (hybrid). Selected with `VARIANT` (default `uefi`) | `make-x86-hdd-image.py`. FAT boot partition, UFS root, swap |
 | `i386` | i386 / pcat | `bootloader-platform` builds the BIOS stages (there is also a rule for `BOOTX32.EFI`). The image is BIOS (`image.mk` passes `--variant bios`) | `make-x86-hdd-image.py` |
-| `intelmid64` | x86_64 / pcat | UEFI (edk2-intel-mid). Uses the x86_64 stage files as they are, and adds `-DPCI_INTEL_MID_QUIRKS` to the kernel flags | Same as x86_64 |
 | `pc9821`, `pc9801ns` | i386 / pc98 | The PC-98 loader stages: stage1 (IPL), stage2 (LBA2 loader), `partition-pbr` and `BOOTZBSD.EXE`. After linking, `patch-stage2.py` fixes the kernel's header | `make-pc98-hdd-image.py` (number of heads: 8 for `pc9821`, 4 for `pc9801ns`) |
 | `rpi4` | arm64 / rpi4 | The Raspberry Pi firmware (`start4.elf` and others) reads the kernel (the flat binary `vmunix`) from the FAT partition of the SD card. `config.txt`, `cmdline.txt` and the device tree are generated | `make-rpi4-ufs-root-hdd-image.py` (`make-rpi4-hdd-image.py` builds an MBR/FAT32 boot partition, and the UFS root and swap are added) |
 | `rpi5` | arm64 / rpi5 | The EEPROM bootloader reads `config.txt`, the kernel and the device tree from FAT | Same tool as `rpi4` |
@@ -300,11 +299,6 @@ confirms the licenses of the selected firmware packages.
 
 How complete the set of stage files is on each platform:
 
-- `intelmid64`: has only `defaults.mk`, `Makefile` and `vmunix.ld`. `defaults.mk` reads the x86_64 defaults, removes the
-  desktop GPU drivers and firmware, and adds the PowerVR driver and firmware package. The `Makefile` reads the x86_64
-  stage files (`vmunix.mk` uses the `vmunix.ld` of `$(PLATFORM)`, so this platform's linker script is the one used).
-  Because the x86_64 `vmunix.mk` sets `KERN_CPPFLAGS` afresh, the `Makefile` adds `-DPCI_INTEL_MID_QUIRKS` (the SoC's PCI
-  bus has functions at every slot and fixed BARs) after reading it; no other platform sets this define.
 - `mac68k`: has no `user.ld`. Its `libc.mk`, `sysroot.mk`, `programs.mk` and `rootfs.mk` hold only an empty target (the
   kernel uses the headers in `include/libc` rather than a libc, and `image.mk` makes the minimal root itself), and its
   `firmware.mk` is read. `vmunix.mk` reads `mk/kernel.mk`, so the kernel links the common sources with the HAL, and
@@ -423,7 +417,6 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 | Tool | Contents |
 |---|---|
 | `zedbuild.py` | Helpers shared by the scripts above |
-| `menuconfig.py` | A curses configuration menu. It is written to read the option lists from under `config/`, but this tree has no `config/`, and the variable names it writes (`ZEDBSD_PLATFORM`, `ZEDBSD_ARCHITECTURE`, `ZEDBSD_USER_PROGRAMS` and so on) differ from those the current `mk/` reads (`PLATFORM`, `ARCHITECTURE`, `CONFIG_USERLAND_PROGRAMS` and so on) |
 | `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py`, `license-components.json`), uploading to R2 (`r2.py`), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
 
 `tools/` directories inside platform directories: `platform-rpi4/tools/make-rpi4-config.py` (generates `config.txt` to

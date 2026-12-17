@@ -525,6 +525,12 @@ riscv64_tlb_flush_everywhere(
  * the kernel counts the tables of a call; change the two together.  A call
  * that fails links no table: the missing tables are counted and taken
  * first, and linked only when all were taken.
+ *
+ * The counting, the taking and the linking are all done in one hold of
+ * kernel_table_lock, not with the lock taken again for each megapage.  The
+ * count is then exact, as no other call can link a table between the count
+ * and the link, so no table is left over to give back.  The hold is as long
+ * as the range, which is one leaf write for each page.
  */
 int
 riscv64_space_map_alias(

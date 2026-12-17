@@ -767,3 +767,37 @@ write_in_place(
 	CloseHandle(handle);
 	return error;
 }
+
+/*
+ * The recovery files of preserve, recover and -r are not kept on Windows:
+ * the abnormal exit's copy above is the only one.
+ */
+int
+vi_file_preserve(
+	struct vi_editor *editor,
+	char *path,
+	size_t size)
+{
+	(void)editor;
+	if (size > 0U)
+		path[0] = '\0';
+	return ENOSYS;
+}
+
+int
+vi_file_recover_named(
+	struct vi_editor *editor,
+	const char *name)
+{
+	(void)snprintf(editor->message, sizeof(editor->message),
+	    "%s: recovery files are not kept on Windows", name);
+	return ENOSYS;
+}
+
+int
+vi_file_recover_list(
+	const struct vi_editor *editor)
+{
+	(void)editor;
+	return 0;
+}

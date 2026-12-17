@@ -220,11 +220,13 @@ file_may_be_read(
 	const char *path,
 	const struct stat *status)
 {
+#ifndef _WIN32
 	/* The owner must be the real user, or the process must be privileged. */
 	if (status->st_uid != getuid() && geteuid() != 0) {
 		ex_error(editor, "%s: not owned by you", path);
 		return 0;
 	}
+#endif
 
 	/* A file others can write is not trusted. */
 	if ((status->st_mode & (S_IWGRP | S_IWOTH)) != 0) {

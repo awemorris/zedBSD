@@ -363,3 +363,21 @@ wb_os_data_directory(
 	/* Succeeded: the buffer holds the data directory. */
 	return 0;
 }
+
+/*
+ * Reports that the C library's allocator does not tell what it has handed out.
+ */
+int
+wb_os_heap_in_use(
+	size_t *bytes)
+{
+	/* Refuses a call that names no place for the answer. */
+	if (bytes == NULL)
+		return EINVAL;
+
+	/* This system's C library does not tell it. */
+	*bytes = 0;
+
+	/* Reports that the system cannot tell. */
+	return ENOTSUP;
+}

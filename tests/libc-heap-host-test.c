@@ -135,6 +135,7 @@ static void fake_fill(uint8_t *start, size_t length, unsigned seed);
 static int fake_verify(const uint8_t *start, size_t length, unsigned seed);
 static void test_doubling_realloc_brk_only(void);
 static void test_previous_free_reuse(void);
+static void test_realloc_zero(void);
 static void test_growth_at_the_end(void);
 static void test_dedicated_mapping(void);
 static void test_dedicated_realloc(void);
@@ -155,6 +156,7 @@ main(void)
 	/* Runs every test on a fresh pretend system. */
 	test_doubling_realloc_brk_only();
 	test_previous_free_reuse();
+	test_realloc_zero();
 	test_growth_at_the_end();
 	test_dedicated_mapping();
 	test_dedicated_realloc();
@@ -738,6 +740,51 @@ test_previous_free_reuse(void)
 	CHECK(heap_allocator_validate(&heap));
 	CHECK(heap_allocator_error_count(&heap) == 0);
 	CHECK(heap_allocator_current(&heap) == 0);
+}
+
+/*
+ * realloc of a block to size 0 returns a minimal block, as malloc(0) does,
+ * and the old block is released: the call frees nothing twice and returns a
+ * pointer that free accepts.  The same holds for a block with a mapping of
+ * its own and for realloc of a null pointer.
+ */
+static void
+test_realloc_zero(void)
+{
+	uint8_t *block;
+	uint8_t *small;
+	uint8_t *large;
+	uint8_t *shrunk;
+	uint8_t *fresh;
+
+	/* A small block shrinks to the minimal block. */
+	fake_start((size_t)64 << 20);
+	block = malloc(100);
+	CHECK(block != NULL);
+	fake_fill(block, 100, 5);
+	small = realloc(block, 0);
+	CHECK(small != NULL);
+	CHECK(heap_allocator_current(&heap) == 1);
+	CHECK(heap_allocator_validate(&heap));
+	free(small);
+	CHECK(heap_allocator_current(&heap) == 0);
+
+	/* A block with a mapping of its own does the same. */
+	large = malloc(300 * 1024);
+	CHECK(large != NULL);
+	shrunk = realloc(large, 0);
+	CHECK(shrunk != NULL);
+	CHECK(heap_allocator_current(&heap) == 1);
+	free(shrunk);
+	CHECK(heap_allocator_current(&heap) == 0);
+
+	/* A null pointer allocates the minimal block. */
+	fresh = realloc(NULL, 0);
+	CHECK(fresh != NULL);
+	free(fresh);
+	CHECK(heap_allocator_current(&heap) == 0);
+	CHECK(heap_allocator_validate(&heap));
+	CHECK(heap_allocator_error_count(&heap) == 0);
 }
 
 /*

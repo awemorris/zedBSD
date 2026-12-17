@@ -58,8 +58,8 @@ browser_threads_set(
 	if (threads == NULL)
 		return EINVAL;
 
-	/* A table of this version, with every call. */
-	if (threads->version != BROWSER_THREADS_VERSION)
+	/* A table of this version or an older one, with every call. */
+	if (threads->version < 1 || threads->version > BROWSER_THREADS_VERSION)
 		return ENOTSUP;
 	complete = thread_table_complete(threads);
 	if (!complete)

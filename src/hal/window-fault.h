@@ -16,8 +16,14 @@
  * the page allocator had answered "no memory", but only in a call whose
  * length, rounded up to pages, is HAL_WINDOW_FAULT_SIZE.  No other length is
  * touched, so nothing but the test sees a failure.  include/kern/hal-window.h
- * names the same length as KERN_HAL_WINDOW_FAULT_SIZE; change the two
+ * names the same length as KERN_HAL_WINDOW_FAULT_SIZE, and the window test
+ * of the kernel (src/drivers/pci/pci-vm-window-test.c) keeps it too; change the three
  * together.
+ *
+ * The counts of the injection are kept in static variables of the inline
+ * function below, so every file that includes this header has its own.  One
+ * file (the space.c of the x86_64 HAL) uses it; a second user would count
+ * the takes apart from the first.
  *
  * A build without the checks has no failure at all: the hook is a constant
  * zero that the compiler removes.

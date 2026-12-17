@@ -649,9 +649,9 @@ test_c11_predefines(void)
 	/* C99 has no UTF macro: the names stay as they are written. */
 	CHECK_I64(expands_to(host_bin, "cc", "-std=c99", all_four, "\n199901L 1 __STDC_UTF_16__ __STDC_UTF_32__\n"), 1);
 
-	/* C90 has neither the version nor the strict mode; cc without an option is C17. */
-	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", all_four, "\n__STDC_VERSION__ __STRICT_ANSI__ __STDC_UTF_16__ __STDC_UTF_32__\n"), 1);
-	CHECK_I64(expands_to(host_bin, "cc", "", all_four, "\n201710L 1 1 1\n"), 1);
+	/* C90 has no version and is strict; cc without an option is C17 and not strict. */
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", all_four, "\n__STDC_VERSION__ 1 __STDC_UTF_16__ __STDC_UTF_32__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "", all_four, "\n201710L __STRICT_ANSI__ 1 1\n"), 1);
 }
 
 /* Checks a C11 source compiled by c11 and refused by c99. */

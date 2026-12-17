@@ -16,6 +16,7 @@
 		browser_add_ca_file;
 		browser_script_tool;
 		browser_threads_set;
+		browser_audio_set;
 	local:
 		*;
 };

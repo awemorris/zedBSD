@@ -44,11 +44,12 @@ true random number generator of the VisionFive 2 board, and the one-time
 seed that the firmware put in the device tree.
 .SH RETURN VALUES
 True when the buffer was filled completely, false otherwise.
-On arm64 and riscv64 a
+On a port that has an entropy source (x86_64, arm64 and riscv64) a
 .I size
-of 0 returns true, and a null
+of 0 returns true whether or not the source exists, and a null
 .I buffer
 with a nonzero size returns false.
+A port with no source returns false.
 .SH SEE ALSO
 .BR hal (9),
 .BR hal_rtc (9)

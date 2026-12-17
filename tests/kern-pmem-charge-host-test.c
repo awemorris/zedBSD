@@ -655,13 +655,22 @@ test_window_calls(void)
 	CHECK(window_begin_length == 0x3000);
 #if KERN_HAL_WINDOW_ARCH == KERN_HAL_WINDOW_ARCH_ARM64
 	/* On arm64 the view is at the direct-map alias, which the ledger is told as the address. */
-	CHECK(window_begin_address == 0xffff000000000000ULL + 0x1234ULL);
+	CHECK(window_begin_address == 0xffff000000000000ULL + 0x1000ULL);
 #else
 	CHECK(window_begin_address == 0);
 #endif
 	CHECK(window_end_calls == 1);
 	CHECK(window_end_status == HAL_OK);
 	CHECK(window_end_address == (uint64_t)(uintptr_t)view);
+
+	/* A range that starts inside the last page of a gigabyte: the view is counted from the page, so it ends where the range does. */
+	CHECK(kern_device_map(0x7ffff800, 0x800, KERN_DEVICE_UNCACHED, &mapped) == 0);
+	CHECK(window_begin_length == 0x1000);
+#if KERN_HAL_WINDOW_ARCH == KERN_HAL_WINDOW_ARCH_ARM64
+	CHECK(window_begin_address == 0xffff000000000000ULL + 0x7ffff000ULL);
+#else
+	CHECK(window_begin_address == 0);
+#endif
 
 	/* A range an exact number of pages long, at a page: no more. */
 	CHECK(kern_device_map(0x4000, 0x1000, KERN_DEVICE_UNCACHED, &mapped) == 0);

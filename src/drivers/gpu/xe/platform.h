@@ -82,12 +82,27 @@ struct xe_steering_range {
  * The kinds of steering target a replicated register can need.  Each GT
  * keeps one group and instance per kind; a register in no table is not
  * replicated.
+ *
+ * XE_STEERING_L3_BANK is the L3 bank of Xe_LPG and Xe_LPG+ (graphics 12.70
+ * to 12.74): its range is 0xb100 to 0xb3ff, its group selects the first
+ * memory slice the memory fuse (0x9118, bits 3:0) shows, and its instance
+ * selects bank 0, or bank 2 when the compute fuse's L3 bank mask (0x9114,
+ * bits 6:4) lacks bank 0.  Xe2_LPG reads those registers through its
+ * instance 0 ranges and has no L3 bank table.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_gt_mcr.c lines 122 to
+ * 125 (xelpg_l3bank_steering_table), lines 314 to 327
+ * (init_steering_l3bank(), the branch for graphics 12.70 on) and lines
+ * 535 to 540 (xe_gt_mcr_init(): the tables of graphics 12.70 to 12.74),
+ * and drivers/gpu/drm/xe/regs/xe_gt_regs.h lines 233, 236, 237 and 247
+ * (XEHP_FUSE4, GT_L3_EXC_MASK, MIRROR_FUSE3, MEML3_EN_MASK).
  */
 enum xe_steering_kind {
 	XE_STEERING_INSTANCE0 = 0,
 	XE_STEERING_DSS,
 	XE_STEERING_NODE,
 	XE_STEERING_MEDIA_SLICE,
+	XE_STEERING_L3_BANK,
 	XE_STEERING_KIND_COUNT
 };
 
@@ -216,6 +231,224 @@ struct xe_graphics_ip {
 	/* The primary GT's workaround and tuning register settings. */
 	const struct xe_register_setting *settings;
 	unsigned setting_count;
+
+	/*
+	 * The fields below are the differences between Xe2_LPG (graphics
+	 * 20.04) and Xe_LPG or Xe_LPG+ (graphics 12.70, 12.71 and 12.74).  A
+	 * flag is zero for Xe2_LPG's behaviour, except the three that guard
+	 * memory (has_range_tlb_invalidation, has_address_space_id and
+	 * ggtt_invalidation_descriptor): those name what the hardware has, so
+	 * a description that leaves them zero takes the slower path that is
+	 * right on every version, and the Xe2_LPG row sets them to one.
+	 */
+
+	/*
+	 * Nonzero when the DSS fuses are one register each: the geometry DSS
+	 * at 0x913c and the compute DSS at 0x9144.  Zero reads three of each
+	 * (0x913c, 0x9150, 0x9154 and 0x9144, 0x9148, 0x914c).
+	 * Xe2_LPG: 0.  Graphics 12.70 to 12.74: 1.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_pci.c lines 91 to
+	 * 99 (graphics_xelpg: one fuse register of each kind) and lines 113 to
+	 * 117 (graphics_xe2: three), drivers/gpu/drm/xe/xe_gt_topology.c lines
+	 * 210 to 235 (xe_gt_topology_init()) and
+	 * drivers/gpu/drm/xe/regs/xe_gt_regs.h lines 260 and 266
+	 * (XELP_GT_GEOMETRY_DSS_ENABLE, XEHP_GT_COMPUTE_DSS_ENABLE).
+	 */
+	unsigned single_dss_fuse;
+
+	/*
+	 * Nonzero when the compute engines are not read from the compute fuse
+	 * (0x9114, bits 19:16): every compute engine of engine_mask is kept.
+	 * The IPs this applies to have one compute engine, which no fuse
+	 * removes.
+	 * Xe2_LPG: 0.  Graphics 12.70 to 12.74: 1.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_hw_engine.c
+	 * lines 768 to 791 (read_compute_fuses_from_dss(): nothing to do with
+	 * at most one compute engine) and lines 811 to 817
+	 * (read_compute_fuses(): the register only from graphics 20 on).
+	 */
+	unsigned ccs_fixed;
+
+	/*
+	 * Nonzero when the page attribute for address translation requests
+	 * (0x47fc) is not written: the IP has no such register, and
+	 * pat_translation is unused.
+	 * Xe2_LPG: 0.  Graphics 12.70 to 12.74: 1.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_pat.c line 23
+	 * (_PAT_ATS), lines 328 to 345 (program_pat(): the register only when
+	 * the device has an entry for it), line 595 (the entry of graphics 20
+	 * and 30) and lines 611 to 618 (Meteor Lake: no entry).
+	 */
+	unsigned no_pat_translation;
+
+	/*
+	 * The L3 cache control table both GTs are programmed with, one 32-bit
+	 * register per pair of object control states (the state 2n in bits
+	 * 15:0, the state 2n + 1 in bits 31:16), from 0xb020 on; NULL and 0
+	 * when the IP has none.  The registers are replicated on the primary
+	 * GT, and on the media GT plain or replicated as its description's
+	 * mocs_unicast says.
+	 * Xe2_LPG: NULL and 0.  Graphics 12.70 to 12.74: 8 registers.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_mocs.c lines 447
+	 * to 496 (mtl_mocs_desc[]: the L3 cache control of each state), lines
+	 * 625 to 632 (16 states, the unused ones as state 1), lines 683 to 686
+	 * (the L3 table only before graphics 20) and lines 742 to 762
+	 * (init_l3cc_table()), and drivers/gpu/drm/xe/regs/xe_gt_regs.h line
+	 * 407 (XELP_LNCFCMOCS()).
+	 */
+	const uint32_t *mocs_l3_table;
+	unsigned mocs_l3_count;
+
+	/*
+	 * The object control states the executor names in its commands, as
+	 * indices of mocs_table: for its own state and buffers (cached), for
+	 * images another process or the display reads, for memory read
+	 * uncached, and for the copy engine's blits.
+	 * Xe2_LPG: 1, 1, 0 and 1.  Graphics 12.70 to 12.74: 1, 14, 5 and 9.
+	 *
+	 * Values referenced: Mesa 25.0.7 src/intel/isl/isl.c lines 113 to 125
+	 * (isl_device_setup_mocs(), graphics 20 on: no uncached state is set,
+	 * so it stays 0) and lines 127 to 139 (Meteor Lake and Arrow Lake).
+	 */
+	unsigned mocs_internal;
+	unsigned mocs_external;
+	unsigned mocs_executor_uncached;
+	unsigned mocs_blitter;
+
+	/*
+	 * The workaround bits ORed into the GuC's control word of workarounds
+	 * (its second word, GuC control 1) for the primary GT, besides the
+	 * ones the driver works out from the GT (the dual queue).
+	 * Xe2_LPG: 0.  Graphics 12.70 to 12.74: bit 22, the timestamp counter
+	 * check on leaving RC6.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_guc.c lines 188 to
+	 * 227 (guc_ctl_wa_flags(): lines 220 and 221),
+	 * drivers/gpu/drm/xe/xe_guc_fwif.h line 61
+	 * (GUC_WA_ENABLE_TSC_CHECK_ON_RC6) and
+	 * drivers/gpu/drm/xe/xe_wa_oob.rules lines 17 to 19 (14018913170 for
+	 * graphics 12.70 to 12.74 and media 13.00).
+	 */
+	uint32_t guc_control_workarounds;
+
+	/*
+	 * Nonzero when the GuC's shim control (0xc064) is written without an
+	 * object control state in bits 27:24: the IP's GuC takes none there.
+	 * Zero writes mocs_uncached there.
+	 * Xe2_LPG: 0.  Graphics 12.70 to 12.74: 1.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_guc.c lines 1015
+	 * and 1016 (guc_prepare_xfer(): the index only from graphics 20 on) and
+	 * drivers/gpu/drm/xe/regs/xe_guc_regs.h lines 52 and 53
+	 * (GUC_SHIM_CONTROL, GUC_MOCS_INDEX_MASK).
+	 */
+	unsigned no_guc_shim_mocs;
+
+	/*
+	 * Nonzero when the GuC can drop the translations of a range of an
+	 * address space; zero makes every per-process invalidation drop every
+	 * translation (drv_xe_platform_tlb_length() reports 0 for it).  The
+	 * device's flag: both GTs follow the primary GT's description.
+	 * Xe2_LPG: 1.  Graphics 12.70 to 12.74: 1.
+	 *
+	 * A zero here is never wrong, only slower: the full invalidation
+	 * covers any range.  The Xe2_LPG row must set it to 1 to keep its
+	 * range invalidations.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_pci.c lines 57 and
+	 * 58 (XE_HP_FEATURES: range invalidation), lines 91 to 99
+	 * (graphics_xelpg takes XE_HP_FEATURES), line 105 (XE2_GFX_FEATURES)
+	 * and line 980, and drivers/gpu/drm/xe/xe_guc_tlb_inval.c lines 175 to
+	 * 190 (send_tlb_inval_ppgtt(): the full invalidation without the flag
+	 * or past the longest range).
+	 */
+	unsigned has_range_tlb_invalidation;
+
+	/*
+	 * Nonzero when the hardware tags translations with an address space
+	 * ID, so a range invalidation names the address space it drops.  Zero
+	 * sends address space 0 in a range invalidation, since no context
+	 * carries an ID (drv_xe_platform_tlb_address_space()).  The device's
+	 * flag: both GTs follow the primary GT's description.
+	 * Xe2_LPG: 1.  Graphics 12.70 to 12.74: 0.
+	 *
+	 * A zero here makes a range invalidation drop the range in every
+	 * address space, which is never wrong.  The Xe2_LPG row must set it
+	 * to 1.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_pci.c line 103
+	 * (XE2_GFX_FEATURES: has_asid; graphics_xelpg at lines 91 to 99 has
+	 * none) and line 975, drivers/gpu/drm/xe/xe_vm.c line 1789 (an address
+	 * space ID only with has_asid, otherwise 0) and
+	 * drivers/gpu/drm/xe/xe_lrc.c lines 1589 and 1590 (the context's ID
+	 * only with has_asid).
+	 */
+	unsigned has_address_space_id;
+
+	/*
+	 * Nonzero when a GT drops its GGTT translations through the
+	 * registers (before the GuC schedules work) with the two descriptor
+	 * registers: 0x40 to 0xcf80, then 1 to 0xcf7c.  Zero writes 1 to
+	 * 0xcee8 instead.  The device's flag: both GTs follow the primary
+	 * GT's description.
+	 * Xe2_LPG: 1.  Graphics 12.70 to 12.74: 0.
+	 *
+	 * Graphics 12.70 to 12.74 have no descriptor registers, so a wrong 1
+	 * would leave stale GGTT translations; the zero is what every version
+	 * before 20 takes.  The Xe2_LPG row must set it to 1.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_guc_tlb_inval.c
+	 * lines 87 to 95 (send_tlb_inval_ggtt(): the descriptors from graphics
+	 * 20 on, 0xcee8 before) and drivers/gpu/drm/xe/regs/xe_guc_regs.h
+	 * lines 128 to 133 (GUC_TLB_INV_CR, GUC_TLB_INV_CR_INVALIDATE,
+	 * PVC_GUC_TLB_INV_DESC0, PVC_GUC_TLB_INV_DESC0_VALID,
+	 * PVC_GUC_TLB_INV_DESC1, PVC_GUC_TLB_INV_DESC1_INVALIDATE).
+	 */
+	unsigned ggtt_invalidation_descriptor;
+
+	/*
+	 * Nonzero when a render or compute job's closing flush is preceded by
+	 * a pipe control that flushes only the depth cache (writing the
+	 * status page's scratch word), as xe_ring_job's depth_flush_first.
+	 * Xe2_LPG: 0.  Graphics 12.70 to 12.74: 1.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_ring_ops.c
+	 * lines 218 to 220 (emit_render_cache_flush()) and
+	 * drivers/gpu/drm/xe/xe_wa_oob.rules lines 40 and 41 (14016712196 for
+	 * graphics 12.55 and 12.70 to 12.74).
+	 */
+	unsigned render_flush_depth_first;
+
+	/*
+	 * Nonzero when a render or compute job's closing flush does not name
+	 * the untyped data port cache (xe_ring_job's untyped_flush stays 0).
+	 * Xe2_LPG: 0 (the flush names it).  Graphics 12.70 to 12.74: 1.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_ring_ops.c
+	 * lines 211 to 243 (emit_render_cache_flush(): the flush of graphics
+	 * 12.70 to 12.74 names the pipeline's data cache and no untyped cache).
+	 */
+	unsigned no_untyped_flush;
+
+	/*
+	 * Nonzero when the default object control of commands that name none
+	 * (the engine's command cache control, 0xc4 from its base) is written
+	 * on every engine of both GTs; zero writes it on the primary GT's
+	 * engines only.  The engines take mocs_uncached for both reads and
+	 * writes.
+	 * Xe2_LPG: 0.  Graphics 12.70 to 12.74 (with media 13.00): 1.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_hw_engine.c
+	 * lines 388 to 416 (hw_engine_setup_default_state(): every engine) and
+	 * drivers/gpu/drm/xe/regs/xe_engine_regs.h lines 98, 112 and 113
+	 * (RING_CMD_CCTL(), CMD_CCTL_WRITE_OVERRIDE_MASK,
+	 * CMD_CCTL_READ_OVERRIDE_MASK).
+	 */
+	unsigned cmd_cctl_all_engines;
 };
 
 /*
@@ -253,6 +486,40 @@ struct xe_media_ip {
 	/* The media GT's workaround and tuning register settings. */
 	const struct xe_register_setting *settings;
 	unsigned setting_count;
+
+	/*
+	 * The fields below are the differences between Xe2_LPM (media 20.00)
+	 * and Xe_LPM+ (media 13.00); zero is Xe2_LPM's behaviour.
+	 */
+
+	/*
+	 * Nonzero when the media GT's object control states (from 0x4000) and
+	 * L3 cache control table (from 0xb020, the graphics description's
+	 * mocs_l3_table) are plain registers, written once each; zero writes
+	 * them as replicated registers.  The page attribute table is written
+	 * plainly on the media GT either way.
+	 * Xe2_LPM: 0.  Media 13.00: 1.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_mocs.c lines
+	 * 258 to 266 (regs_are_mcr(): the media GT's registers are replicated
+	 * only from media 20 on), lines 703 to 722 (__init_mocs_table()) and
+	 * lines 742 to 762 (init_l3cc_table()).
+	 */
+	unsigned mocs_unicast;
+
+	/*
+	 * The workaround bits ORed into the media GT's GuC control word of
+	 * workarounds, as the graphics description's guc_control_workarounds.
+	 * Xe2_LPM: 0.  Media 13.00: bit 22, the timestamp counter check on
+	 * leaving RC6.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_guc.c lines 220
+	 * and 221 (guc_ctl_wa_flags()), drivers/gpu/drm/xe/xe_guc_fwif.h line
+	 * 61 (GUC_WA_ENABLE_TSC_CHECK_ON_RC6) and
+	 * drivers/gpu/drm/xe/xe_wa_oob.rules lines 17 and 18 (14018913170 for
+	 * media 13.00).
+	 */
+	uint32_t guc_control_workarounds;
 };
 
 /*
@@ -312,6 +579,36 @@ struct xe_ip_version {
  */
 enum xe_family
 drv_xe_platform_family(
+	uint16_t product);
+
+/*
+ * The traits of a PCI product that its IP versions do not tell, one bit
+ * each, as drv_xe_platform_product_traits() reports them.
+ *
+ * XE_PRODUCT_U_SERIES marks the low power (U) parts of Meteor Lake and
+ * Arrow Lake, 0x7d40, 0x7d45 and 0x7d41: their display's C20 PHY drives
+ * an HDMI link with the transmitter's miscellaneous control 3 where the
+ * other display 14 parts take 7.  The Arrow Lake S parts the hardware
+ * would also give 3 are not told apart by their PCI product, and Linux
+ * 7.2's test of the host bridge for them never matches, so they take 7
+ * here as there.
+ *
+ * Values referenced: Linux 7.2 include/drm/intel/pciids.h lines 805 to 806
+ * and 818 to 820 (INTEL_ARL_U_IDS, INTEL_MTL_U_IDS),
+ * drivers/gpu/drm/i915/display/intel_display_device.c lines 1376 to 1380
+ * (mtl_u_ids[]) and drivers/gpu/drm/i915/display/intel_cx0_phy.c lines
+ * 2341 to 2370 (is_arrowlake_s_by_host_bridge(),
+ * intel_c20_hdmi_tmds_tx_cgf_1()), the display code the xe driver builds.
+ */
+#define XE_PRODUCT_U_SERIES		0x1U
+
+/*
+ * Reports the traits of an Intel PCI product (XE_PRODUCT_* bits): 0 for a
+ * product with none, and 0 for a product the driver does not attach.
+ * Touches no hardware.
+ */
+unsigned
+drv_xe_platform_product_traits(
 	uint16_t product);
 
 /*
@@ -377,6 +674,29 @@ drv_xe_platform_steering_kind(
 	uint32_t offset);
 
 /*
+ * Works out the steering target of XE_STEERING_L3_BANK from two fuse
+ * values: the group is the lowest memory slice bit 3:0 of memory_fuse
+ * shows (0 when none does), and the instance is bank 0 when bit 0 of the
+ * L3 bank mask, bits 6:4 of compute_fuse, is set, and bank 2 otherwise
+ * (bank 0 is present on every part but those whose mask reads 010b).
+ *
+ * Input: memory_fuse is the value read at 0x9118 and compute_fuse the one
+ * read at 0x9114, any values.  group and instance must not be NULL.
+ * Output: group (0 to 3) and instance (0 or 2) are written.
+ * Errors: none.  Touches no hardware.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_gt_mcr.c lines 314
+ * to 327 (init_steering_l3bank(), the branch for graphics 12.70 on) and
+ * drivers/gpu/drm/xe/regs/xe_gt_regs.h lines 233, 236, 237 and 247.
+ */
+void
+drv_xe_platform_l3_bank_target(
+	uint32_t memory_fuse,
+	uint32_t compute_fuse,
+	unsigned *group,
+	unsigned *instance);
+
+/*
  * Reports the frequency of a GT's crystal clock code (bits 5:3 of its
  * clock configuration) and the base of the GT's tick-counted delays in
  * picoseconds: 0, or -1 for a code the driver does not know.
@@ -404,5 +724,64 @@ drv_xe_platform_gather_settings(
 	unsigned reset_domain,
 	struct xe_register_value *values,
 	unsigned capacity);
+
+/*
+ * The longest range, in bytes, one range invalidation may name: 2^63.  A
+ * longer one drops every translation instead, so rounding the range up to
+ * a power of two cannot overflow 64 bits.
+ *
+ * Value referenced: Linux 7.2 drivers/gpu/drm/xe/xe_guc_tlb_inval.c lines
+ * 150 to 155 (MAX_RANGE_TLB_INVALIDATION_LENGTH: the largest power of two
+ * an unsigned long holds, on a 64-bit kernel).
+ */
+#define XE_TLB_RANGE_BYTES_MAX		(((uint64_t)1) << 63)
+
+/*
+ * Reports the length a per-process TLB invalidation of length bytes from
+ * start asks the GuC for, on a device with graphics IP ip: length itself
+ * when the IP has range invalidations, length is at most
+ * XE_TLB_RANGE_BYTES_MAX and the range ends at or below
+ * XE_TLB_RANGE_BYTES_MAX, and 0 otherwise, which the invalidation message
+ * takes as every translation of every address space.  The end bound keeps
+ * the range's power-of-two span, aligned to itself, within 2^63, so
+ * widening it always stops.
+ *
+ * Input: ip is the primary GT's description (both GTs follow it); NULL is
+ * allowed and reports 0.  start is the range's first byte, any value.
+ * length is any value; 0 reports 0.
+ * Output: the length to send, 0 or length; nothing is written.
+ * Errors: none.  Touches no hardware, so the host tests call it as it is.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_guc_tlb_inval.c
+ * lines 157 to 201 (send_tlb_inval_ppgtt(): lines 175 to 177 fall back to
+ * the full invalidation; lines 118 to 148, normalize_invalidation_range(),
+ * align a range that stays).
+ */
+uint64_t
+drv_xe_platform_tlb_length(
+	const struct xe_graphics_ip *ip,
+	uint64_t start,
+	uint64_t length);
+
+/*
+ * Reports the address space a range invalidation names, on a device with
+ * graphics IP ip: address_space when the IP tags translations with an
+ * address space ID, and 0 when it does not (no context carries an ID
+ * then, and the range is dropped in every address space).
+ *
+ * Input: ip is the primary GT's description; NULL is allowed and reports
+ * 0.  address_space is the session's address space ID, any value.
+ * Output: the address space to send; nothing is written.
+ * Errors: none.  Touches no hardware.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_vm.c line 1789 (an
+ * address space ID only with has_asid; otherwise it stays 0) and
+ * drivers/gpu/drm/xe/xe_guc_tlb_inval.c lines 185 and 186 (the ID word of
+ * a range invalidation).
+ */
+uint32_t
+drv_xe_platform_tlb_address_space(
+	const struct xe_graphics_ip *ip,
+	uint32_t address_space);
 
 #endif

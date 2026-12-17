@@ -46,11 +46,16 @@ static unsigned failures;
 static void check(int condition, const char *what);
 static uint32_t get32(const uint8_t *bytes, size_t offset);
 static const struct xe_context_layout *xe2_layout(void);
+static const struct xe_context_layout *xelpg_layout(unsigned version_x100);
 static void test_states(void);
 static void test_ids(void);
 static void test_messages(void);
 static void test_tlb(void);
+static unsigned tlb_for_ip(const struct xe_graphics_ip *ip, uint32_t *message, uint32_t asid, uint64_t start, uint64_t length);
+static void test_tlb_ip(void);
 static void test_image(void);
+static void test_xelpg_image(void);
+static void test_xelpg_render_state(void);
 static void test_jobs(void);
 static void test_ads(void);
 static void test_engines(void);
@@ -70,7 +75,10 @@ main(
 	test_ids();
 	test_messages();
 	test_tlb();
+	test_tlb_ip();
 	test_image();
+	test_xelpg_image();
+	test_xelpg_render_state();
 	test_jobs();
 	test_ads();
 	test_engines();
@@ -119,6 +127,21 @@ xe2_layout(void)
 
 	/* Lunar Lake's graphics IP carries it. */
 	ip = drv_xe_platform_graphics_ip(2004U);
+	if (ip == NULL)
+		return NULL;
+
+	return ip->contexts;
+}
+
+/* The context layout of a graphics IP of Meteor Lake or Arrow Lake. */
+static const struct xe_context_layout *
+xelpg_layout(
+	unsigned version_x100)
+{
+	const struct xe_graphics_ip *ip;
+
+	/* The IP's description carries it. */
+	ip = drv_xe_platform_graphics_ip(version_x100);
 	if (ip == NULL)
 		return NULL;
 
@@ -276,6 +299,87 @@ test_tlb(void)
 	check(message[4] == 0x0U && message[6] == 14U, "tlb: 64 MiB stays");
 }
 
+/* One TLB invalidation as the driver builds it for a graphics IP: the helpers, then the message. */
+static unsigned
+tlb_for_ip(
+	const struct xe_graphics_ip *ip,
+	uint32_t *message,
+	uint32_t asid,
+	uint64_t start,
+	uint64_t length)
+{
+	return drv_xe_guc_tlb_message(message, 21U, 0U,
+	    drv_xe_platform_tlb_address_space(ip, asid), start,
+	    drv_xe_platform_tlb_length(ip, start, length));
+}
+
+/* Checks the TLB invalidations of each graphics IP: full fallbacks, the address space word, the range. */
+static void
+test_tlb_ip(void)
+{
+	uint32_t message[XE_GUC_TLB_WORDS_MAX];
+	struct xe_graphics_ip no_range;
+	const struct xe_graphics_ip *lnl;
+	const struct xe_graphics_ip *mtl;
+	const struct xe_graphics_ip *arl;
+	unsigned words;
+
+	lnl = drv_xe_platform_graphics_ip(2004U);
+	mtl = drv_xe_platform_graphics_ip(1270U);
+	arl = drv_xe_platform_graphics_ip(1274U);
+	check(lnl != NULL && mtl != NULL && arl != NULL, "tlb ip: the descriptions exist");
+	if (lnl == NULL || mtl == NULL || arl == NULL)
+		return;
+
+	/* Lunar Lake keeps the address space and the range as before. */
+	words = tlb_for_ip(lnl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[0] == 0x7000U && message[1] == 21U && message[2] == 0x80000001U && message[3] == 7U,
+	      "tlb ip: 2004 range and address space");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 2004 12 KiB becomes 16 KiB");
+
+	/* Meteor Lake and Arrow Lake send the range with address space 0. */
+	words = tlb_for_ip(mtl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 0U, "tlb ip: 1270 range, address space 0");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 1270 12 KiB becomes 16 KiB");
+	words = tlb_for_ip(arl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 0U, "tlb ip: 1274 range, address space 0");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 1274 12 KiB becomes 16 KiB");
+
+	/* No length is everything. */
+	words = tlb_for_ip(mtl, message, 7U, 0x10000U, 0U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: length 0 is everything");
+
+	/* A range longer than 2^63 is everything; 2^63 itself is a range. */
+	words = tlb_for_ip(lnl, message, 7U, 0U, (1ULL << 63) + 1U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: longer than 2^63 is everything");
+	words = tlb_for_ip(lnl, message, 7U, 0U, 1ULL << 63);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 7U, "tlb ip: 2^63 is a range");
+	check(message[4] == 0U && message[5] == 0U && message[6] == 51U, "tlb ip: 2^63 is 51 page orders");
+
+	/* A range that ends past 2^63 is everything, and the widening of the others stops. */
+	words = tlb_for_ip(lnl, message, 7U, 1U, 1ULL << 63);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: ends past 2^63 is everything");
+
+	/* From 2 MiB on, 16 MiB, aligned to itself. */
+	words = tlb_for_ip(mtl, message, 7U, 0x200000U, 0x200000U);
+	check(words == 7U && message[4] == 0U && message[5] == 0U && message[6] == 12U, "tlb ip: 1270 2 MiB becomes 16 MiB");
+
+	/* A range astride a 128 KiB boundary grows to 256 KiB. */
+	words = tlb_for_ip(mtl, message, 7U, 0x1f000U, 0x2000U);
+	check(words == 7U && message[4] == 0U && message[5] == 0U && message[6] == 6U, "tlb ip: 1270 astride a boundary");
+
+	/* A high start with less than a page. */
+	words = tlb_for_ip(arl, message, 7U, 0x7fff00003000ULL, 0x10U);
+	check(words == 7U && message[3] == 0U && message[4] == 0x00003000U && message[5] == 0x7fffU && message[6] == 0U,
+	      "tlb ip: 1274 high start");
+
+	/* A device without range invalidations drops everything. */
+	no_range = *mtl;
+	no_range.has_range_tlb_invalidation = 0U;
+	words = tlb_for_ip(&no_range, message, 7U, 0x10000U, 0x3000U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: no range invalidation is everything");
+}
+
 /* Checks a new image's words the driver sets, and the descriptor. */
 static void
 test_image(void)
@@ -330,6 +434,140 @@ test_image(void)
 	/* A class without an image. */
 	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_COUNT, 0U, image, 4096U) == EINVAL, "image: no class");
 	free(image);
+}
+
+/*
+ * Checks the images of Xe_LPG and Xe_LPG+: their sizes, the register loads
+ * of each class at the word places Linux's tables give, and the two words
+ * that Xe2 sets and they do not.
+ *
+ * The places are counted by hand from Linux's offsets tables.  A load's
+ * header is the command, the engine relative bit, the posted bit when it
+ * is posted, and twice the count of registers less one; each register's
+ * offset is followed by the word its value takes.  The words are those
+ * after the status page.
+ */
+static void
+test_xelpg_image(void)
+{
+	const struct xe_context_layout *layout;
+	const struct xe_context_layout *xe2;
+	const uint32_t *state;
+	uint32_t *image;
+
+	layout = xelpg_layout(1270U);
+	check(layout != NULL, "xelpg image: Xe_LPG has a context layout");
+	if (layout == NULL)
+		return;
+
+	/* Xe_LPG+ and the Arrow Lake graphics IP share it. */
+	check(xelpg_layout(1271U) == layout, "xelpg image: 12.71 shares the layout");
+	check(xelpg_layout(1274U) == layout, "xelpg image: 12.74 shares the layout");
+
+	/* The sizes: 13 pages of render or compute state and one of any other, each with a status page. */
+	check(layout->image_bytes[XE_HW_CLASS_RENDER] == 57344U && layout->image_bytes[XE_HW_CLASS_COMPUTE] == 57344U, "xelpg image: render and compute sizes");
+	check(layout->image_bytes[XE_HW_CLASS_COPY] == 8192U && layout->image_bytes[XE_HW_CLASS_VIDEO] == 8192U, "xelpg image: other sizes");
+	check(layout->image_bytes[XE_HW_CLASS_ENHANCE] == 8192U && layout->image_bytes[XE_HW_CLASS_OTHER] == 8192U, "xelpg image: enhance and security sizes");
+	check(layout->engine_state_offset == 4480U, "xelpg image: engine state offset");
+
+	image = calloc(14U * 1024U, 4U);
+	if (image == NULL) {
+		check(0, "xelpg image: memory");
+		return;
+	}
+	state = image + XE_LRC_STATUS_BYTES / 4U;
+
+	/* The copy image of bcs0: 13 registers, five words left, then nine. */
+	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_COPY, 0x22000U, image, 2U * 1024U) == 0, "xelpg image: copy builds");
+	check(state[0] == 0U, "xelpg image: copy first word left");
+	check(state[1] == 0x11081019U, "xelpg image: copy first load of 13 posted registers");
+	check(state[2] == 0x22244U && state[4] == 0x22034U && state[6] == 0x22030U, "xelpg image: copy first load's first offsets");
+	check(state[26] == 0x222b4U, "xelpg image: copy first load's last offset");
+	check(state[0x21] == 0x11081011U, "xelpg image: copy second load of nine posted registers");
+	check(state[0x22] == 0x223a8U && state[0x24] == 0x2228cU && state[0x2e] == 0x22278U, "xelpg image: copy second load's offsets");
+	check(state[0x30] == 0x22274U && state[0x32] == 0x22270U, "xelpg image: copy second load's last offsets");
+	check(state[0x34] == 0x05000001U, "xelpg image: copy ends the loads");
+	check(state[XE_LRC_WORD_CONTROL] == 0x00090009U && state[XE_LRC_WORD_MODE] == 0x01000000U, "xelpg image: copy control and mode");
+
+	/* The render image of rcs0: 15 registers, nine, two, then one that is not posted. */
+	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_RENDER, 0x2000U, image, 14U * 1024U) == 0, "xelpg image: render builds");
+	check(state[1] == 0x1108101dU, "xelpg image: render first load of 15 posted registers");
+	check(state[2] == 0x2244U && state[0x1c] == 0x2120U && state[0x1e] == 0x2124U, "xelpg image: render first load's offsets");
+	check(state[0x21] == 0x11081011U && state[0x22] == 0x23a8U && state[0x24] == 0x228cU, "xelpg image: render second load");
+	check(state[0x36] == 0x11081003U && state[0x37] == 0x25a8U && state[0x39] == 0x25acU, "xelpg image: render third load of two posted registers");
+	check(state[0x41] == 0x11080001U && state[0x42] == 0x20c8U, "xelpg image: render fourth load of one register not posted");
+	check(state[0x44] == 0x05000001U, "xelpg image: render ends the loads");
+	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_RENDER, 0x2000U, image, 14U * 1024U - 1U) == E2BIG, "xelpg image: render too small");
+
+	/* The compute image of ccs0 and the video image of vcs0: the two loads every other class has. */
+	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_COMPUTE, 0x1a000U, image, 14U * 1024U) == 0, "xelpg image: compute builds");
+	check(state[1] == 0x1108101dU && state[0x21] == 0x11081011U && state[0x22] == 0x1a000U + 0x3a8U && state[0x34] == 0x05000001U, "xelpg image: compute loads");
+	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_VIDEO, 0x1c0000U, image, 2U * 1024U) == 0, "xelpg image: video builds");
+	check(state[1] == 0x1108101dU && state[0x21] == 0x11081011U && state[0x22] == 0x1c0000U + 0x3a8U && state[0x34] == 0x05000001U, "xelpg image: video loads");
+
+	/* The words Xe2 sets are not set. */
+	check(layout->address_space_word == 0U && layout->timestamp_high_word == 0U, "xelpg image: no address space or timestamp word");
+
+	/* Where Xe_LPG's image holds other registers than Xe2's: the word before a register's value is its offset. */
+	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_COPY, 0x22000U, image, 2U * 1024U) == 0, "xelpg image: copy builds again");
+	check(state[0x2fU - 1U] == 0x22278U && state[0x25U - 1U] == 0x2228cU, "xelpg image: words 0x2f and 0x25 follow other registers");
+
+	/* Xe2 sets both, which follow its own registers. */
+	xe2 = xe2_layout();
+	check(xe2 != NULL, "xelpg image: Xe2 has a context layout");
+	if (xe2 != NULL) {
+		check(xe2->address_space_word == 0x2fU && xe2->timestamp_high_word == 0x25U, "xelpg image: Xe2's address space and timestamp words");
+		check(drv_xe_lrc_build_default(xe2, XE_HW_CLASS_COPY, 0x22000U, image, 2U * 1024U) == 0, "xelpg image: Xe2 copy builds");
+		check(state[0x2fU - 1U] == 0x22278U && state[0x25U - 1U] == 0x223acU, "xelpg image: Xe2's words follow its registers");
+	}
+
+	free(image);
+}
+
+/* Checks the 3D state of Xe_LPG's render golden image: Xe2's but for the last command's pipeline form. */
+static void
+test_xelpg_render_state(void)
+{
+	const struct xe_context_layout *layout;
+	const struct xe_context_layout *xe2;
+	uint32_t words[1024];
+	uint32_t xe2_words[1024];
+	unsigned count;
+	unsigned xe2_count;
+	unsigned index;
+	unsigned total;
+
+	layout = xelpg_layout(1270U);
+	xe2 = xe2_layout();
+	check(layout != NULL && xe2 != NULL, "xelpg state: layouts");
+	if (layout == NULL || xe2 == NULL)
+		return;
+
+	/* Every command's words together. */
+	total = 0U;
+	for (index = 0U; index < layout->render_state_count; index++)
+		total += layout->render_state[index].words;
+
+	count = drv_xe_ring_render_state(layout, words, sizeof(words) / sizeof(words[0]));
+	check(count == total && count != 0U, "xelpg state: length");
+	check(words[0] == (0x78150000U | 9U), "xelpg state: first command");
+
+	/* The last command is the drawing rectangle in its non-pipelined form. */
+	check(words[count - 4U] == (0x79000000U | 2U), "xelpg state: the drawing rectangle's non-pipelined form last");
+
+	/* Xe2 keeps the pipelined form, and has as many words, which are the same before it. */
+	xe2_count = drv_xe_ring_render_state(xe2, xe2_words, sizeof(xe2_words) / sizeof(xe2_words[0]));
+	check(xe2_count == count, "xelpg state: the same number of words as Xe2");
+	check(xe2_count >= 4U && xe2_words[xe2_count - 4U] == (0x78000000U | 2U), "xelpg state: Xe2 keeps the pipelined form");
+	if (xe2_count == count && count >= 4U) {
+		for (index = 0U; index < count - 4U; index++) {
+			if (words[index] != xe2_words[index]) {
+				check(0, "xelpg state: the commands before the last equal Xe2's");
+				break;
+			}
+		}
+	}
+	check(layout->render_state_count == xe2->render_state_count, "xelpg state: the same number of commands as Xe2");
 }
 
 /* Checks the commands of a job of each kind, their copy into a ring, and the seqno's wrap. */

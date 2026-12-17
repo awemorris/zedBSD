@@ -39,8 +39,12 @@
 #include "drivers/platform/rpi-common/rpi-sdhci.h"
 #include "drivers/platform/rpi5/rp1.h"
 #include "drivers/platform/rpi5/rp1-usb.h"
+#if CONFIG_DRIVER_RPI5_ETHERNET
 #include "drivers/platform/rpi5/rp1-ethernet.h"
+#endif
+#if CONFIG_DRIVER_RPI5_WIFI
 #include "drivers/platform/rpi5/rpi5-wifi.h"
+#endif
 #include "drivers/platform/rpi5/rpi5-serror.h"
 #include "drivers/platform/rpi5/rpi5-pcie.h"
 #if CONFIG_DRIVER_RPI5_BT
@@ -192,9 +196,11 @@ kern_platform_refresh_devices(
 	drv_rp1_usb_refresh();
 	(void)drv_rpi5_serror_check("rp1-usb: finding devices");
 
+#if CONFIG_DRIVER_RPI5_ETHERNET
 	/* Starts the Ethernet port's link and missed-interrupt service. */
 	drv_rp1_ethernet_refresh();
 	(void)drv_rpi5_serror_check("gem: starting the service");
+#endif
 
 	/* Publishes the NVMe drive behind the external PCIe port. */
 	drv_rpi5_pcie_refresh();
@@ -209,11 +215,13 @@ kern_platform_refresh_devices(
 	(void)drv_rpi5_serror_check("rpi5-fan: starting the fan");
 #endif
 
+#if CONFIG_DRIVER_RPI5_WIFI
 	/*
 	 * Starts the onboard Wi-Fi's thread; a board without the chip goes on
 	 * without it.
 	 */
 	(void)drv_rpi5_wifi_probe(rpi5_fdt_phys);
+#endif
 
 #if CONFIG_DRIVER_RPI5_BT
 	/*
@@ -412,11 +420,13 @@ start_rp1(
 	if (error != 0)
 		kern_logf("rpi5: USB unavailable (%d)\n", error);
 
+#if CONFIG_DRIVER_RPI5_ETHERNET
 	/* Starts the Ethernet port. */
 	error = drv_rp1_ethernet_init();
 	(void)drv_rpi5_serror_check("gem: starting the port");
 	if (error != 0)
 		kern_logf("rpi5: Ethernet unavailable (%d)\n", error);
+#endif
 }
 
 /*

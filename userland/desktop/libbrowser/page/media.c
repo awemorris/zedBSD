@@ -6,33 +6,38 @@
  */
 
 /*
- * A page's media (ws121-p004): each <video> and <audio> with a source (its
- * src, or the first <source> child's) is played by an engine of libmedia
- * (userland/desktop/libmedia/media.h), which reads and decodes on a thread
- * of its own.  A local file is read by its path; an http or https source is
- * fetched whole with the page's loader (without one, at once) and a data:
- * URL decoded, and the engine reads those bytes from memory.  Each
- * engine's wake rings the page's loader (net_loader_ring), whose network
- * thread tells the view, which then follows the engines: when an engine
- * opened, the video's size lays the page out again; when a picture came,
- * it is scaled into the element's bitmap (the video's own size, which the
- * layout and the painting take as an <img>'s) and the page is painted
- * again.  The engines go with the page.
+ * A page's media: each <video> and <audio> is a media element (the state
+ * machine of page/media-element.c) whose media is played by an engine of
+ * libmedia (userland/desktop/libmedia/media.h), which reads and decodes on
+ * a thread of its own.  This file fetches and plays what the element chose:
+ * a local file is read by its path; an http or https source with the page's
+ * loader is fetched by ranges (page/media-range.c: blocks asked with Range
+ * requests as the engine reads, the engine reading through the block
+ * cache), and a server that ignores ranges is fetched whole; a data: URL is
+ * decoded (and an http source without a loader fetched) at once, and the
+ * engine reads those bytes from memory.  Each engine's sound is a source of
+ * the process's mixer, its volume the source's gain.  Each engine's wake
+ * rings the page's loader (net_loader_ring), whose network thread tells the
+ * view, which then follows the engines: the element's state is moved on,
+ * when an engine opened the video's size lays the page out again, and when
+ * a picture came it is scaled into the element's bitmap (the video's own
+ * size, which the layout and the painting take as an <img>'s) and the page
+ * is painted again.  The engines go with the page.
  *
- * Normal playing only (plan/ws121/phase004): autoplay plays a muted
- * element at once (one with sound waits for a script's play(), ws121-p005);
- * the media are not given up when an element leaves the document, and an
- * element's later change of source is not followed.
+ * An element's media are not given up when it leaves the document.
  */
 
-#include "page/page.h"
+#include "page/media-private.h"
 #include "base/os-file.h"
+#include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
 
 #include "userland/desktop/libmedia/media.h"
 
 #include <errno.h>
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,36 +60,19 @@
 #define MEDIA_BAR_PLAYED	0x3d8bfdU
 #define MEDIA_BAR_TRACK		0x8a8f98U
 
-/* The largest media fetched whole (plan/ws121/phase001 U7). */
+/* The largest media fetched whole (a file a server does not give by ranges, and a data: URL). */
 #define MEDIA_BODY_MAX		((size_t)64 * 1024U * 1024U)
 
-/*
- * One media element of the page: the element (a root of the page's heap
- * while the page lives), its location, the request while it is fetched,
- * the bytes it was fetched into (the engine's source reads them), the
- * engine, the state last read
- * from it, the element's picture, whether it failed, whether it is muted
- * and asked to play, and the page.
- */
-struct page_media {
-	struct dom_element *element;
-	char *location;
-	struct net_request *request;
-	unsigned char *bytes;
-	size_t length;
-	struct media_engine *engine;
-	struct media_status status;
-	struct img_bitmap bitmap;
-	int failed;
-	int muted;
-	int play_wanted;
-	int sized;
-	double told_time;
-	int controls;
-	unsigned drawn_state;
-	int drawn_position;
-	struct page *page;
-};
+/* How many answers in a row may come short of what was asked before the block's fetch is given up. */
+#define MEDIA_RANGE_SHORT_MAX	16U
+
+/* The longest validator kept (a longer one is not sent). */
+#define MEDIA_VALIDATOR_MAX	200U
+
+/* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
+#define MEDIA_PRELOAD_NONE	0U
+#define MEDIA_PRELOAD_METADATA	1U
+#define MEDIA_PRELOAD_AUTO	2U
 
 static int media_thread_start(void *context, const char *name, void (*run)(void *argument), void *argument, void **thread);
 static void media_thread_join(void *context, void *thread);
@@ -108,22 +96,46 @@ static const struct media_threads media_threads = {
 static struct wb_once media_log_once = WB_ONCE_INIT;
 
 static int media_walk(struct page *page, struct dom_node *node, int depth);
-static int media_add(struct page *page, struct dom_element *element);
-static int media_source(struct page *page, const struct dom_element *element, struct wb_buffer *location, int *found);
-static int media_attribute(struct page *page, const struct dom_element *element, const char *name, struct wb_buffer *value);
+static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
 static void media_start(struct page_media *media, const unsigned char *bytes, size_t length);
+static int media_open_engine(struct page_media *media, const char *path, const struct media_source *source);
+static int media_wants_play(struct page_media *media);
+static void media_sound_close(struct page_media *media);
+static size_t media_sink_write(void *context, const int16_t *frames, size_t count);
+static uint64_t media_sink_heard(void *context);
+static void media_sink_flush(void *context);
+static void media_sink_start(void *context);
+static void media_sink_stop(void *context);
 static media_wake_function media_waker(const struct page_media *media);
 static void media_wake(void *context);
 static void media_arrived(void *context, struct net_request *request);
+static int media_range_prepare(struct page_media *media);
+static char *media_validator_copy(const char *text, size_t length);
+static int media_range_free_slot(const struct page_media *media);
+static int media_range_idle(const struct page_media *media);
+static void media_range_begin(struct page_media *media);
+static void media_range_pump(struct page_media *media);
+static int media_range_send(struct page_media *media, uint64_t first, uint64_t last);
+static void media_range_arrived(void *context, struct net_request *request);
+static void media_range_first_answer(struct page_media *media, const struct net_response *response, int error);
+static void media_range_later_answer(struct page_media *media, struct media_fetch *fetch, const struct net_response *response, int error);
+static void media_range_store(struct page_media *media, uint64_t first, uint64_t last, const struct net_response *response);
+static void media_range_open(struct page_media *media, uint64_t total);
+static void media_range_give_up(struct page_media *media);
+static int media_range_content_range(const struct net_response *response, uint64_t *first, uint64_t *last, uint64_t *total);
+static void media_range_pick_validator(struct page_media *media, const struct net_response *response);
+static int media_response_header(const struct net_response *response, const char *name, const char **value, size_t *length);
+static int media_http_date(const char *text, size_t length, int64_t *seconds);
+static int media_equal_nocase(const char *text, size_t length, const char *lower);
+static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
 static struct page_media *media_find(const struct page *page, const struct dom_element *element);
-static int media_follow(struct page_media *media);
-static void media_events(struct page_media *media, unsigned before);
-static void media_fire(struct page_media *media, const char *type);
+static int media_follow(struct page_media *media, unsigned before);
 static void media_log_line(void *context, const char *line);
 static void media_controls(struct page_media *media);
 static int media_bar_height(int height);
 static void media_fill(struct img_bitmap *bitmap, int x, int y, int width, int height, uint32_t color, unsigned alpha);
+static void media_state_fill(const struct page_media *media, struct bind_media *state);
 static void media_log_start(void *argument);
 
 /*
@@ -166,15 +178,19 @@ page_media_release(
 	struct page_media *media;
 	size_t index;
 
-	/* Each media: its engine (its thread reads the bytes and rings the loader; it stops before the loader goes), then the rest. */
+	/*
+	 * Each media: its fetching and engine given up (the block cache is
+	 * stopped first so that the engine's thread does not wait for the
+	 * network; the engine's thread rings the loader, so it stops before the
+	 * loader goes), then the rest.
+	 */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
-		media_engine_close(media->engine);
-		net_request_cancel(media->request);
+		media_engine_stop(media);
+		media_fetch_clear(media);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
-		free(media->bytes);
-		free(media->location);
 		img_bitmap_release(&media->bitmap);
+		media_element_release(media);
 		free(media);
 	}
 
@@ -218,7 +234,8 @@ page_media_bitmap(
 
 /*
  * Reports how long the caller may wait before the next picture of a
- * playing video is due (ms), or -1 for none.
+ * playing video is due (ms), or -1 for none; an element that waits for its
+ * resource to be chosen is due at once.
  */
 int
 page_media_timeout(
@@ -228,10 +245,12 @@ page_media_timeout(
 	size_t index;
 	int timeout;
 
-	/* A playing video's next picture: a frame's time; other playing media, their time's updates. */
+	/* A choice of a resource is made on the next round; a playing video's next picture comes at a frame's time; other playing media, their time's updates. */
 	timeout = -1;
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->select_pending)
+			return 0;
 		if (media->engine == NULL || media->status.state != MEDIA_PLAYING)
 			continue;
 		if (media->status.has_video)
@@ -245,33 +264,46 @@ page_media_timeout(
 }
 
 /*
- * Follows each engine: its state, the size its video came with (the page
- * is laid out again), and the picture whose time has come (the page is
- * painted again).
+ * Follows each media: the resource an element chose is fetched, the blocks
+ * the engine's reads asked for are fetched, and the engine's state moves
+ * the element on, the size its video came with (the page is laid out
+ * again), and the picture whose time has come (the page is painted again).
  */
 void
 page_media_process(
 	struct page *page)
 {
 	struct page_media *media;
+	unsigned before;
 	size_t index;
 	int drawn;
 
-	/* Each media with an engine. */
+	/* Each media. */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
+
+		/* A resource to choose, at this stable state. */
+		media_element_select_run(media);
+
+		/* The blocks the engine's reads asked for are fetched, before the engine is looked at. */
+		media_range_pump(media);
 		if (media->engine == NULL)
 			continue;
-		drawn = media_follow(media);
+
+		/* The engine's state, the picture, and the element that follows. */
+		before = media->status.state;
+		media_engine_status(media->engine, &media->status);
+		drawn = media_follow(media, before);
+		media_element_follow(media, before);
 		if (drawn)
 			page->media_generation++;
 	}
 }
 
 /*
- * Asks a media element to play or to pause (the scripts' play() and
- * pause(), and autoplay); one without media does nothing.  Returns 0, or
- * ENOENT when the element has none.
+ * Asks a media element to play or to pause (the controls' button); one
+ * without media does nothing.  Returns 0, or ENOENT when the element has
+ * none.
  */
 int
 page_media_play(
@@ -286,57 +318,15 @@ page_media_play(
 	if (media == NULL)
 		return ENOENT;
 
-	/* Remembered until the engine is open, or asked of it now (the engine plays an ended file from its start). */
-	media->play_wanted = play;
-	if (media->engine == NULL || media->status.state == MEDIA_OPENING)
-		return 0;
-	if (play)
-		media_engine_play(media->engine);
-	else
-		media_engine_pause(media->engine);
+	/* The steps of play() or pause(); a media whose preload was none starts fetching when it is played. */
+	if (play) {
+		(void)media_element_play(media);
+		if (media->range != NULL && !media->range_started)
+			media_range_begin(media);
+	} else {
+		media_element_pause(media);
+	}
 	return 0;
-}
-
-/*
- * Reports a media element's state as the engine last told (zero for an
- * element without media); returns 1 when it has media.
- */
-int
-page_media_status(
-	const struct page *page,
-	const struct dom_element *element,
-	struct media_status *status)
-{
-	struct page_media *media;
-
-	/* The element's media. */
-	memset(status, 0, sizeof(*status));
-	media = media_find(page, element);
-	if (media == NULL)
-		return 0;
-	*status = media->status;
-	if (media->failed)
-		status->state = MEDIA_FAILED;
-	return 1;
-}
-
-/*
- * Moves a media element to a time (seconds); one without an engine does
- * nothing.
- */
-void
-page_media_seek(
-	struct page *page,
-	const struct dom_element *element,
-	double seconds)
-{
-	struct page_media *media;
-
-	/* The element's engine. */
-	media = media_find(page, element);
-	if (media == NULL || media->engine == NULL)
-		return;
-	media_engine_seek(media->engine, seconds);
 }
 
 /*
@@ -382,7 +372,7 @@ page_media_click(
 
 	/* Above the bar, or on its button: play or pause. */
 	if ((double)y < top + height - bar || (double)x < left + bar) {
-		(void)page_media_play(page, element, !media->play_wanted);
+		(void)page_media_play(page, element, media->paused);
 		return 1;
 	}
 
@@ -392,14 +382,19 @@ page_media_click(
 		fraction = 0.0;
 	if (fraction > 1.0)
 		fraction = 1.0;
-	media_engine_seek(media->engine, fraction * media->status.duration);
+	if (isnan(media->duration) || isinf(media->duration))
+		return 1;
+	media_element_seek(media, fraction * media->duration, 0);
 	return 1;
 }
 
 /*
- * The scripts' questions about a media element (bind_host.media,
- * ws121-p005): its state, and a play, a pause or a seek.  An element a
- * script asks to play before the page found it is started then.
+ * The scripts' questions about a media element (bind_host.media): its
+ * state, and what the script asks of it (play, pause, seek, load, the
+ * rates, the volume).  An element a script asks something of before the
+ * page found it is made then.  Returns 0, or ENOTSUP for a play of an
+ * element whose source cannot be played and a rate that cannot be, or
+ * what making the element gave.
  */
 int
 page_media_host(
@@ -413,40 +408,117 @@ page_media_host(
 	struct page *page;
 	int error;
 
-	/* The element's media; a play starts one not found yet. */
+	/* The element's media; a question about the state does not make one. */
 	page = context;
+	error = 0;
 	media = media_find(page, element);
-	if (media == NULL && request == BIND_MEDIA_PLAY) {
-		error = media_add(page, element);
+	if (media == NULL && request != BIND_MEDIA_STATE) {
+		error = media_add(page, element, &media);
 		if (error != 0)
-			return error;
-		media = media_find(page, element);
+			media = NULL;
 	}
 
 	/* What is asked. */
-	if (media != NULL && request == BIND_MEDIA_PLAY)
-		(void)page_media_play(page, element, 1);
-	else if (media != NULL && request == BIND_MEDIA_PAUSE)
-		(void)page_media_play(page, element, 0);
-	else if (media != NULL && request == BIND_MEDIA_SEEK)
-		page_media_seek(page, element, value);
+	if (media != NULL) {
+		switch (request) {
+		case BIND_MEDIA_PLAY:
+			error = media_element_play(media);
+			if (error == 0 && media->range != NULL && !media->range_started)
+				media_range_begin(media);
+			break;
 
-	/* The state as the engine last told: nothing without media. */
-	memset(state, 0, sizeof(*state));
-	state->paused = 1;
+		case BIND_MEDIA_PAUSE:
+			media_element_pause(media);
+			break;
+
+		case BIND_MEDIA_SEEK:
+			media_element_seek(media, value, 0);
+			break;
+
+		case BIND_MEDIA_LOAD:
+			if (value < 0.0)
+				error = media_element_load(media, -1);
+			else
+				error = media_element_load(media, value != 0.0);
+			break;
+
+		case BIND_MEDIA_RATE:
+			error = media_element_rate(media, value, 0);
+			break;
+
+		case BIND_MEDIA_DEFAULT_RATE:
+			error = media_element_rate(media, value, 1);
+			break;
+
+		case BIND_MEDIA_VOLUME:
+			media_element_volume(media, value);
+			break;
+
+		case BIND_MEDIA_MUTED:
+			media_element_mute(media, value != 0.0);
+			break;
+
+		case BIND_MEDIA_PRESERVES_PITCH:
+			media->preserves_pitch = value != 0.0;
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	/* The state as the element has it: the defaults for an element without media. */
+	if (state != NULL)
+		media_state_fill(media, state);
+	return error;
+}
+
+/*
+ * Appends an element's time ranges (bind_host.media_ranges) as pairs of
+ * doubles; an element without media has none.
+ */
+int
+page_media_ranges(
+	void *context,
+	struct dom_element *element,
+	int which,
+	struct wb_vector *ranges)
+{
+	struct page_media *media;
+
+	/* The element's media. */
+	media = media_find(context, element);
 	if (media == NULL)
 		return 0;
-	state->has = 1;
-	state->paused = !media->play_wanted;
-	state->ended = media->status.state == MEDIA_ENDED;
-	state->current_time = media->status.position;
-	state->duration = media->status.duration;
-	state->width = media->status.width;
-	state->height = media->status.height;
-	state->error = media->failed;
-	if (media->status.state != MEDIA_OPENING && !media->failed)
-		state->ready_state = 4;
-	return 0;
+	return media_element_ranges(media, which, ranges);
+}
+
+/*
+ * Appends an element's text (bind_host.media_text): which 0 is its
+ * currentSrc, 1 its error's message; an element without either has "".
+ */
+int
+page_media_text(
+	void *context,
+	struct dom_element *element,
+	int which,
+	struct wb_buffer *text)
+{
+	struct page_media *media;
+	const char *chosen;
+
+	/* The element's media. */
+	media = media_find(context, element);
+	if (media == NULL)
+		return 0;
+
+	/* The text asked for. */
+	chosen = media->current_src;
+	if (which == 1)
+		chosen = media->error_message;
+	if (chosen == NULL)
+		return 0;
+	return wb_buffer_append_string(text, chosen);
 }
 
 /* Starts the media of a node's <video> and <audio> descendants (and its own). */
@@ -457,6 +529,7 @@ media_walk(
 	int depth)
 {
 	struct page_media *known;
+	struct page_media *added;
 	struct dom_element *element;
 	struct dom_node *child;
 	int error;
@@ -465,16 +538,21 @@ media_walk(
 	if (depth > MEDIA_DEPTH)
 		return 0;
 
-	/* A <video> or an <audio> not in the table yet. */
+	/* A <video> or an <audio>: a new one is made and loads, one that is empty is looked at again. */
 	if (node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)node;
-		known = NULL;
-		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO))
+		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO)) {
 			known = media_find(page, element);
-		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) && known == NULL) {
-			error = media_add(page, element);
-			if (error != 0)
-				return error;
+			if (known == NULL) {
+				error = media_add(page, element, &added);
+				if (error != 0)
+					return error;
+				error = media_element_load(added, -1);
+				if (error != 0)
+					return error;
+			} else {
+				media_element_resume(known);
+			}
 		}
 	}
 
@@ -490,23 +568,23 @@ media_walk(
 }
 
 /*
- * Adds a media element to the table and starts its media (a source that
- * cannot be had marks it failed): a path is played at once, a remote
- * source fetched first.
+ * Adds a media element to the table with the state of an element that has
+ * loaded nothing; its resource is chosen by the element's load.  *added is
+ * the new entry.
  */
 static int
 media_add(
 	struct page *page,
-	struct dom_element *element)
+	struct dom_element *element,
+	struct page_media **added)
 {
 	struct page_media *media;
-	struct wb_buffer location;
 	struct wb_buffer value;
-	int autoplay;
-	int remote;
-	int local;
-	int found;
 	int error;
+
+	/* Only a <video> or an <audio> has media. */
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_VIDEO && element->tag != DOM_TAG_AUDIO))
+		return EINVAL;
 
 	/* The entry, allocated alone so that its bitmap stays where it is while the table grows. */
 	media = calloc(1, sizeof(*media));
@@ -515,18 +593,16 @@ media_add(
 	media->element = element;
 	media->page = page;
 
-	/* Muted, and playing at once when muted with autoplay. */
+	/* The element's defaults, and its controls. */
+	media_element_init(media);
 	wb_buffer_init(&value);
-	media->muted = media_attribute(page, element, "muted", &value);
 	media->controls = media_attribute(page, element, "controls", &value);
-	autoplay = media_attribute(page, element, "autoplay", &value);
-	if (autoplay && media->muted)
-		media->play_wanted = 1;
 	wb_buffer_release(&value);
 
 	/* The element is kept while the page lives (the engine's thread reports to it). */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&media->element);
 	if (error != 0) {
+		media_element_release(media);
 		free(media);
 		return error;
 	}
@@ -535,103 +611,101 @@ media_add(
 	error = wb_vector_push(&page->media, &media);
 	if (error != 0) {
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
+		media_element_release(media);
 		free(media);
 		return error;
 	}
 
-	/* Its source; an element without one waits for nothing. */
-	wb_buffer_init(&location);
-	error = media_source(page, element, &location, &found);
-	if (error != 0 || !found) {
-		wb_buffer_release(&location);
-		media->failed = !found;
-		return error;
-	}
+	/* Succeeded: the entry. */
+	*added = media;
+	return 0;
+}
+
+/*
+ * Starts the fetching of the media an element chose, from its location
+ * (resolved): a local path is played at once, a remote source is fetched by
+ * ranges or whole, a data: URL is decoded.  A source that cannot be had
+ * fails the element.  Returns 0, or ENOMEM.
+ */
+int
+media_fetch_start(
+	struct page_media *media,
+	const char *location)
+{
+	struct wb_buffer value;
+	struct page *page;
+	int remote;
+	int error;
 
 	/* The location kept. */
-	media->location = strdup(wb_buffer_string(&location));
-	wb_buffer_release(&location);
+	page = media->page;
+	media->location = strdup(location);
 	if (media->location == NULL)
 		return ENOMEM;
 
 	/* A local file by its path. */
-	local = wb_os_path_is_absolute(media->location);
-	if (local) {
+	if (wb_os_path_is_absolute(media->location)) {
+		media->local = 1;
 		media_start(media, NULL, 0U);
 		return 0;
 	}
 
-	/* A remote source with the loader is fetched without blocking. */
+	/* A remote source with the loader is fetched by ranges when the cache can be made (without threads it cannot), else whole. */
 	remote = net_loader_takes(media->location);
 	if (page->loader != NULL && remote) {
+		error = media_range_prepare(media);
+		if (error == 0) {
+			if (media->preload != MEDIA_PRELOAD_NONE || media_wants_play(media))
+				media_range_begin(media);
+			else
+				media_element_network(media, MEDIA_NET_DONE);
+			return 0;
+		}
 		error = net_loader_client_send(page_client(page), media->location, NET_FETCH_DOCUMENT, NULL, media_arrived, media, &media->request);
 		if (error != 0)
-			media->failed = 1;
+			media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 		return 0;
 	}
 
 	/* Otherwise its bytes at once (a data: URL, or no loader). */
 	wb_buffer_init(&value);
 	error = page_fetch(page_cookies(page), page->base, media->location, &value, NULL);
-	if (error == 0)
+	if (error == 0) {
 		media_start(media, value.data, value.length);
-	else
-		media->failed = 1;
+		media_element_network(media, MEDIA_NET_DONE);
+	} else {
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+	}
 	wb_buffer_release(&value);
 	return 0;
 }
 
 /*
- * Writes a media element's source resolved against the page's location:
- * its src, or the src of its first <source> child; *found is 0 for none.
+ * Tells whether the element is to play as soon as it can (a play() came, or
+ * a muted autoplay), so that a fetching that waits for a play starts.
  */
 static int
-media_source(
-	struct page *page,
-	const struct dom_element *element,
-	struct wb_buffer *location,
-	int *found)
+media_wants_play(
+	struct page_media *media)
 {
-	const struct dom_element *child_element;
-	const struct dom_node *child;
-	struct wb_buffer href;
-	int has;
-	int error;
+	struct wb_buffer value;
+	int autoplay;
 
-	/* The element's own src, or the first <source> child's. */
-	*found = 0;
-	wb_buffer_init(&href);
-	has = media_attribute(page, element, "src", &href);
-	for (child = element->node.first_child; child != NULL && !has; child = child->next) {
-		if (child->type != DOM_ELEMENT)
-			continue;
-		child_element = (const struct dom_element *)child;
-		if (child_element->ns != DOM_NS_HTML || child_element->tag != DOM_TAG_SOURCE)
-			continue;
-		has = media_attribute(page, child_element, "src", &href);
-	}
+	/* A play() came. */
+	if (!media->paused)
+		return 1;
 
-	/* None, or no location to resolve it against. */
-	if (!has || page->base == NULL) {
-		wb_buffer_release(&href);
-		return 0;
-	}
-
-	/* The location it names; a source that is not a URL has none. */
-	error = page_resolve_location(page->base, wb_buffer_string(&href), location);
-	wb_buffer_release(&href);
-	if (error == EINVAL)
-		return 0;
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the location is written. */
-	*found = 1;
+	/* A muted autoplay plays by itself. */
+	wb_buffer_init(&value);
+	autoplay = media_attribute(media->page, media->element, "autoplay", &value);
+	wb_buffer_release(&value);
+	if (autoplay && media->muted)
+		return 1;
 	return 0;
 }
 
 /* Reads an attribute of an element into a buffer (emptied first); 1 when the element has it. */
-static int
+int
 media_attribute(
 	struct page *page,
 	const struct dom_element *element,
@@ -657,9 +731,157 @@ media_attribute(
 }
 
 /*
- * Starts a media's engine: from its path (bytes NULL), or from a copy of
- * the bytes fetched, which the engine reads from memory.  A failure marks
- * the media failed.
+ * Gives up an element's fetching and engine in the order that lets the
+ * engine's thread end: the block cache is stopped (the thread does not wait
+ * for the network), the engine closed, then its sound, then the requests
+ * cancelled and the cache freed.
+ */
+void
+media_engine_stop(
+	struct page_media *media)
+{
+	int slot;
+
+	/* The cache stops, and the engine that read through it ends. */
+	media_range_stop(media->range);
+	media_engine_close(media->engine);
+	media->engine = NULL;
+
+	/* The sound is the engine's sink, so it goes after the engine. */
+	media_sound_close(media);
+
+	/* The requests out are cancelled (no answer comes for them), and the cache freed. */
+	net_request_cancel(media->request);
+	media->request = NULL;
+	for (slot = 0; slot < MEDIA_RANGE_REQUESTS; slot++) {
+		if (media->fetches[slot].busy)
+			net_request_cancel(media->fetches[slot].request);
+		media->fetches[slot].busy = 0;
+		media->fetches[slot].request = NULL;
+	}
+	media_range_destroy(media->range);
+	media->range = NULL;
+}
+
+/*
+ * Frees what an element's fetching kept (its bytes, location and validator)
+ * and puts its fetching back to the start, for a load of another resource or
+ * the end of the page.  The engine is given up already.
+ */
+void
+media_fetch_clear(
+	struct page_media *media)
+{
+	/* What was fetched. */
+	free(media->bytes);
+	media->bytes = NULL;
+	media->length = 0U;
+	free(media->location);
+	media->location = NULL;
+	free(media->validator);
+	media->validator = NULL;
+
+	/* How it was being fetched. */
+	media->local = 0;
+	media->preload = 0U;
+	media->range_started = 0;
+	media->range_mode = MEDIA_RANGE_UNKNOWN;
+	media->short_answers = 0U;
+
+	/* The engine's state as of a new engine. */
+	memset(&media->status, 0, sizeof(media->status));
+	media->engine_rate = 1.0;
+}
+
+/*
+ * Opens the sound source of an element on the process's mixer, its gain
+ * the element's volume (or 0 when muted), and the sink that gives the engine
+ * the source.  Returns 0, or the error (no threads, no memory): the engine
+ * is then opened without a sink and keeps time by its own clock.
+ */
+int
+media_sound_open(
+	struct page_media *media)
+{
+	struct wb_audio_mixer *mixer;
+	int error;
+
+	/* The process's mixer. */
+	error = wb_audio_mixer_process(&mixer);
+	if (error != 0)
+		return error;
+
+	/* A source of it. */
+	error = wb_audio_source_open(mixer, &media->sound);
+	if (error != 0) {
+		media->sound = NULL;
+		return error;
+	}
+
+	/* The sink the engine writes the sound to. */
+	memset(&media->sink, 0, sizeof(media->sink));
+	media->sink.context = media->sound;
+	media->sink.rate = WB_AUDIO_RATE;
+	media->sink.write = media_sink_write;
+	media->sink.heard = media_sink_heard;
+	media->sink.flush = media_sink_flush;
+	media->sink.start = media_sink_start;
+	media->sink.stop = media_sink_stop;
+
+	/* The element's volume. */
+	media_sound_gain(media);
+	return 0;
+}
+
+/* Sets the sound source's gain to the element's volume, 0 while it is muted. */
+void
+media_sound_gain(
+	struct page_media *media)
+{
+	/* An element without a sound source has none to set. */
+	if (media->sound == NULL)
+		return;
+	if (media->muted)
+		wb_audio_source_set_gain(media->sound, 0.0f);
+	else
+		wb_audio_source_set_gain(media->sound, (float)media->volume);
+}
+
+/*
+ * Gives the engine the element's playback rate (not 0: that holds the
+ * engine in pause instead).  A sound alone is played at 4 times at most,
+ * the sound's own limit; the element's rate stays what the script set.
+ */
+void
+media_engine_rate(
+	struct page_media *media)
+{
+	double rate;
+	int error;
+
+	/* An engine that is open. */
+	if (media->engine == NULL || media->status.state == MEDIA_OPENING)
+		return;
+
+	/* Zero is a pause, and a rate that is the engine's already is not given again (it makes the engine seek). */
+	rate = media->playback_rate;
+	if (rate == 0.0)
+		return;
+	if (!media->status.has_video && rate > MEDIA_RATE_SOUND_MAX)
+		rate = MEDIA_RATE_SOUND_MAX;
+	if (rate == media->engine_rate)
+		return;
+
+	/* The engine's rate. */
+	error = media_engine_set_rate(media->engine, rate);
+	if (error == 0)
+		media->engine_rate = rate;
+}
+
+/*
+ * Starts an element's engine: from its path (bytes NULL), or from a copy of
+ * the bytes fetched, which the engine reads from memory.  A failure fails
+ * the element.
  */
 static void
 media_start(
@@ -668,32 +890,26 @@ media_start(
 	size_t length)
 {
 	struct media_source source;
-	unsigned flags;
 	int error;
-
-	/* The sound, unless muted. */
-	flags = MEDIA_SOUND;
-	if (media->muted)
-		flags = 0U;
 
 	/* A local file by its path. */
 	if (bytes == NULL) {
-		error = media_engine_open(media->location, NULL, flags, &media_threads, media_waker(media), media, &media->engine);
+		error = media_open_engine(media, media->location, NULL);
 		if (error != 0)
-			media->failed = 1;
+			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
 	}
 
 	/* The bytes kept, read through a source. */
 	if (length > MEDIA_BODY_MAX || length == 0U) {
-		media->failed = 1;
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
 	}
 
 	/* The copy. */
 	media->bytes = malloc(length);
 	if (media->bytes == NULL) {
-		media->failed = 1;
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
 	}
 
@@ -703,9 +919,101 @@ media_start(
 	source.read_at = media_read_at;
 	source.size = length;
 	source.context = media;
-	error = media_engine_open(NULL, &source, flags, &media_threads, media_waker(media), media, &media->engine);
+	error = media_open_engine(media, NULL, &source);
 	if (error != 0)
-		media->failed = 1;
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+}
+
+/*
+ * Opens the engine over a path or a source with the element's sound as its
+ * sink (without one when the sound could not be made).  The seeks asked
+ * count from this open.  Returns 0, or the open's error.
+ */
+static int
+media_open_engine(
+	struct page_media *media,
+	const char *path,
+	const struct media_source *source)
+{
+	const struct media_sound *sink;
+	int error;
+
+	/* The sound source; failing, the engine keeps time by itself. */
+	sink = NULL;
+	error = media_sound_open(media);
+	if (error == 0)
+		sink = &media->sink;
+
+	/* A new engine starts with no seeks asked, the normal rate, and nothing read. */
+	media->seeks_asked = 0U;
+	media->engine_rate = 1.0;
+	memset(&media->status, 0, sizeof(media->status));
+
+	/* The engine; the sound goes with it when it does not open. */
+	error = media_engine_open(path, source, sink, MEDIA_SOUND, &media_threads, media_waker(media), media, &media->engine);
+	if (error != 0) {
+		media->engine = NULL;
+		media_sound_close(media);
+		return error;
+	}
+	return 0;
+}
+
+/* Closes the sound source of an element (its engine is closed already). */
+static void
+media_sound_close(
+	struct page_media *media)
+{
+	/* The mixer stops reading the source and frees it. */
+	wb_audio_source_close(media->sound);
+	media->sound = NULL;
+}
+
+/* The sink's write: frames to the source's ring. */
+static size_t
+media_sink_write(
+	void *context,
+	const int16_t *frames,
+	size_t count)
+{
+	/* The context is the source. */
+	return wb_audio_source_write(context, frames, count);
+}
+
+/* The sink's heard: how many of the written frames were heard. */
+static uint64_t
+media_sink_heard(
+	void *context)
+{
+	/* The context is the source. */
+	return wb_audio_source_heard(context);
+}
+
+/* The sink's flush: what was written and not heard is dropped. */
+static void
+media_sink_flush(
+	void *context)
+{
+	/* The context is the source. */
+	wb_audio_source_flush(context);
+}
+
+/* The sink's start: the mixer reads the source. */
+static void
+media_sink_start(
+	void *context)
+{
+	/* The context is the source. */
+	wb_audio_source_play(context, 1);
+}
+
+/* The sink's stop: the mixer holds the source. */
+static void
+media_sink_stop(
+	void *context)
+{
+	/* The context is the source. */
+	wb_audio_source_play(context, 0);
 }
 
 /* Starts an engine's thread through the program's threads (the engine's start). */
@@ -777,7 +1085,7 @@ media_wake(
 	net_loader_ring(media->page->loader);
 }
 
-/* The loader's callback for a media: its body played when it came (a failure, or a status other than 2xx, marks it failed). */
+/* The loader's callback for a media: its body played when it came (a failure, or a status other than 2xx, fails the element). */
 static void
 media_arrived(
 	void *context,
@@ -797,12 +1105,750 @@ media_arrived(
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	if (error != 0) {
-		media->failed = 1;
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 		return;
 	}
 
-	/* Played from a copy of the body. */
+	/* Played from a copy of the body; there is no more to fetch. */
 	media_start(media, (const unsigned char *)response->body.data, response->body.length);
+	media_element_network(media, MEDIA_NET_DONE);
+}
+
+/*
+ * Reads the media's preload attribute and makes its block cache (the
+ * media is then fetched by ranges).  Returns 0, or the error of making
+ * the cache (a program without threads gives ENOTSUP), after which the
+ * media is fetched whole.
+ */
+static int
+media_range_prepare(
+	struct page_media *media)
+{
+	struct wb_buffer value;
+	const char *text;
+	size_t length;
+	int matches;
+	int found;
+	int error;
+
+	/* The preload attribute: none, metadata or auto; anything else, and no attribute, is the element's default, metadata. */
+	wb_buffer_init(&value);
+	media->preload = MEDIA_PRELOAD_METADATA;
+	found = media_attribute(media->page, media->element, "preload", &value);
+	if (found) {
+		text = wb_buffer_string(&value);
+		length = strlen(text);
+		matches = media_equal_nocase(text, length, "none");
+		if (matches)
+			media->preload = MEDIA_PRELOAD_NONE;
+		matches = media_equal_nocase(text, length, "auto");
+		if (matches)
+			media->preload = MEDIA_PRELOAD_AUTO;
+	}
+	wb_buffer_release(&value);
+
+	/* The block cache; the engine's reads ring the page's loader when they lack a block. */
+	error = media_range_create(MEDIA_RANGE_BUDGET, media_wake, media, &media->range);
+	if (error != 0) {
+		media->range = NULL;
+		return error;
+	}
+
+	/* A preload of auto reads further ahead than the default. */
+	if (media->preload == MEDIA_PRELOAD_AUTO)
+		media_range_set_ahead(media->range, MEDIA_RANGE_AHEAD_AUTO);
+
+	/* Succeeded: the cache is made and the media's first request is not yet sent. */
+	return 0;
+}
+
+/*
+ * Sends the first request of a media fetched by ranges (its first block:
+ * the answer tells the file's size and whether the server gives ranges at
+ * all), once.  A failure marks the media failed.
+ */
+static void
+media_range_begin(
+	struct page_media *media)
+{
+	uint64_t first;
+	uint64_t last;
+	int error;
+
+	/* Once, and only for a media with a cache. */
+	if (media->range == NULL || media->range_started)
+		return;
+	media->range_started = 1;
+
+	/* The first block is asked for, and taken as the request to send. */
+	error = media_range_want(media->range, 0U, 1U);
+	if (error == 0)
+		error = media_range_next(media->range, &first, &last);
+	if (error == 0)
+		error = media_range_send(media, first, last);
+
+	/* The first block could not be asked for: the media cannot play. */
+	if (error != 0) {
+		media->range_mode = MEDIA_RANGE_DEAD;
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+	}
+}
+
+/*
+ * Sends the requests for the blocks the cache wants, while a request slot
+ * is free (the page's thread, from its process and after each answer).  A
+ * media whose size is not known yet has its first request out and sends
+ * nothing more.
+ */
+static void
+media_range_pump(
+	struct page_media *media)
+{
+	uint64_t first;
+	uint64_t last;
+	int slot;
+	int error;
+
+	/* Only a media read by ranges. */
+	if (media->range == NULL || media->range_mode != MEDIA_RANGE_RANGES)
+		return;
+
+	/* The wanted blocks, one request each, while a slot is free. */
+	slot = media_range_free_slot(media);
+	while (slot >= 0) {
+		error = media_range_next(media->range, &first, &last);
+		if (error != 0)
+			return;
+		error = media_range_send(media, first, last);
+		if (error != 0) {
+			/* The reads that wait for the block end with an error (a later read asks again). */
+			media_range_fail(media->range, first);
+			return;
+		}
+		slot = media_range_free_slot(media);
+	}
+}
+
+/* Finds a request slot of a media that is not out; -1 for none. */
+static int
+media_range_free_slot(
+	const struct page_media *media)
+{
+	int slot;
+
+	/* Each slot. */
+	for (slot = 0; slot < MEDIA_RANGE_REQUESTS; slot++) {
+		if (!media->fetches[slot].busy)
+			return slot;
+	}
+
+	/* All are out. */
+	return -1;
+}
+
+/* Tells whether none of a media's range requests is out. */
+static int
+media_range_idle(
+	const struct page_media *media)
+{
+	int slot;
+
+	/* Each slot. */
+	for (slot = 0; slot < MEDIA_RANGE_REQUESTS; slot++) {
+		if (media->fetches[slot].busy)
+			return 0;
+	}
+
+	/* All are free. */
+	return 1;
+}
+
+/*
+ * Sends the request for a block's bytes (a Range request, with the
+ * validator once there is one) in a free slot.  Returns 0, EBUSY (no slot
+ * is free), or the error of the request.
+ */
+static int
+media_range_send(
+	struct page_media *media,
+	uint64_t first,
+	uint64_t last)
+{
+	struct media_fetch *fetch;
+	struct net_send send;
+	char headers[MEDIA_RANGE_HEADERS_MAX];
+	int slot;
+	int error;
+
+	/* A slot to keep the request in. */
+	slot = media_range_free_slot(media);
+	if (slot < 0)
+		return EBUSY;
+
+	/* The header lines of the range. */
+	error = media_range_request_headers(first, last, media->validator, headers, sizeof(headers));
+	if (error != 0)
+		return error;
+
+	/* The slot's record, which the loader gives back with the answer. */
+	fetch = &media->fetches[slot];
+	fetch->media = media;
+	fetch->request = NULL;
+	fetch->first = first;
+	fetch->last = last;
+	fetch->busy = 1;
+
+	/* The GET with the range (the loader keeps its own copy of the headers). */
+	memset(&send, 0, sizeof(send));
+	send.method = "GET";
+	send.headers = headers;
+	error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_DOCUMENT, &send, media_range_arrived, fetch, &fetch->request);
+	if (error != 0) {
+		fetch->busy = 0;
+		fetch->request = NULL;
+		return error;
+	}
+
+	/* Succeeded: the request is out. */
+	media_element_network(media, MEDIA_NET_SENT);
+	return 0;
+}
+
+/*
+ * The loader's callback for a request of a media's ranges: the first
+ * answer tells how the media is read, the later ones deliver blocks; then
+ * the blocks still wanted are sent.
+ */
+static void
+media_range_arrived(
+	void *context,
+	struct net_request *request)
+{
+	const struct net_response *response;
+	struct media_fetch *fetch;
+	struct page_media *media;
+	int error;
+
+	/* The slot is free again, and the answer is the loader's to keep until this returns. */
+	fetch = context;
+	media = fetch->media;
+	fetch->busy = 0;
+	fetch->request = NULL;
+	error = net_request_error(request);
+	response = net_request_response(request);
+
+	/* The answer by how the media is read: the first, or a later one; an answer after the media was given up is ignored. */
+	if (media->range_mode == MEDIA_RANGE_UNKNOWN)
+		media_range_first_answer(media, response, error);
+	else if (media->range_mode == MEDIA_RANGE_RANGES)
+		media_range_later_answer(media, fetch, response, error);
+
+	/* The blocks asked meanwhile. */
+	media_range_pump(media);
+
+	/* Nothing is out and nothing more is wanted: the fetching has paused. */
+	if (media->range_mode == MEDIA_RANGE_RANGES && media_range_idle(media))
+		media_element_network(media, MEDIA_NET_DONE);
+}
+
+/*
+ * Reads the first answer of a media's ranges.  A 206 gives the size and
+ * the first block, and the engine is opened on the block cache; a 200
+ * means the server ignores ranges, so the body (the whole file) is played
+ * as a file fetched whole; anything else fails the media.
+ */
+static void
+media_range_first_answer(
+	struct page_media *media,
+	const struct net_response *response,
+	int error)
+{
+	uint64_t first;
+	uint64_t last;
+	uint64_t total;
+
+	/* The request failed. */
+	if (error != 0) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+		return;
+	}
+
+	/* A server that ignores ranges sent the whole file: it is played from the bytes, and the cache is not needed. */
+	if (response->status == 200) {
+		media->range_mode = MEDIA_RANGE_WHOLE;
+		media_range_destroy(media->range);
+		media->range = NULL;
+		media_start(media, (const unsigned char *)response->body.data, response->body.length);
+		media_element_network(media, MEDIA_NET_DONE);
+		return;
+	}
+
+	/* Anything but a partial answer fails the media. */
+	if (response->status != 206) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+		return;
+	}
+
+	/* The range answered is the file's start, and the file's size is known. */
+	error = media_range_content_range(response, &first, &last, &total);
+	if (error == 0 && first != 0U)
+		error = EINVAL;
+	if (error == 0)
+		error = media_range_set_size(media->range, total);
+	if (error != 0) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+		return;
+	}
+
+	/* The validator the later requests carry, and the block that came. */
+	media_range_pick_validator(media, response);
+	media->range_mode = MEDIA_RANGE_RANGES;
+	media_range_store(media, 0U, MEDIA_RANGE_BLOCK - 1U, response);
+
+	/* The engine reads the file through the cache. */
+	media_range_open(media, total);
+}
+
+/*
+ * Reads a later answer of a media's ranges.  A 206 for the range asked
+ * gives its block; a 200 (the validator no longer matched: the resource
+ * changed), another status or a failure ends the reads waiting for the
+ * block with an error, and a 200 or a changed size ends the media's reads
+ * for good.
+ */
+static void
+media_range_later_answer(
+	struct page_media *media,
+	struct media_fetch *fetch,
+	const struct net_response *response,
+	int error)
+{
+	uint64_t first;
+	uint64_t last;
+	uint64_t total;
+
+	/* The request failed: the reads waiting for the block end with an error. */
+	if (error != 0) {
+		media_range_fail(media->range, fetch->first);
+		return;
+	}
+
+	/* The whole resource instead of the range: it is not the file the engine opened. */
+	if (response->status == 200) {
+		media_range_fail(media->range, fetch->first);
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+		return;
+	}
+
+	/* Anything but a partial answer. */
+	if (response->status != 206) {
+		media_range_fail(media->range, fetch->first);
+		return;
+	}
+
+	/* The range answered is the one asked, of a file of the size known. */
+	error = media_range_content_range(response, &first, &last, &total);
+	if (error != 0 || first != fetch->first) {
+		media_range_fail(media->range, fetch->first);
+		return;
+	}
+	if (total != media_range_size(media->range)) {
+		media_range_fail(media->range, fetch->first);
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+		return;
+	}
+
+	/* The block that came. */
+	media_range_store(media, fetch->first, fetch->last, response);
+}
+
+/*
+ * Delivers the body of an answer to the cache.  An answer shorter than
+ * the range asked leaves its last block unstored (it is asked again); a
+ * server that keeps answering short fails the block's reads.
+ */
+static void
+media_range_store(
+	struct page_media *media,
+	uint64_t first,
+	uint64_t last,
+	const struct net_response *response)
+{
+	uint64_t size;
+	uint64_t expected;
+	int error;
+
+	/* The bytes the range asked for, up to the file's end. */
+	size = media_range_size(media->range);
+	if (last >= size)
+		last = size - 1U;
+	expected = last - first + 1U;
+
+	/* The body into the cache. */
+	error = media_range_deliver(media->range, first, (const unsigned char *)response->body.data, response->body.length);
+	if (error != 0) {
+		media_range_fail(media->range, first);
+		return;
+	}
+
+	/* The bytes that came are progress. */
+	media_element_network(media, MEDIA_NET_BYTES);
+
+	/* An answer that came whole ends the run of short ones. */
+	if (response->body.length >= expected) {
+		media->short_answers = 0U;
+		return;
+	}
+
+	/* A short answer: the block is asked again, up to a limit. */
+	media->short_answers++;
+	if (media->short_answers > MEDIA_RANGE_SHORT_MAX) {
+		media->short_answers = 0U;
+		media_range_fail(media->range, first);
+	}
+}
+
+/* Opens the engine on the block cache of a file of total bytes; a failure marks the media failed. */
+static void
+media_range_open(
+	struct page_media *media,
+	uint64_t total)
+{
+	struct media_source source;
+	int error;
+
+	/* The engine reads through the cache; its thread waits there for the blocks. */
+	source.read_at = media_range_read_at;
+	source.size = total;
+	source.context = media->range;
+	error = media_open_engine(media, NULL, &source);
+	if (error != 0) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+	}
+}
+
+/* Ends the media's fetching by ranges: no more requests, and the engine's reads end with an error. */
+static void
+media_range_give_up(
+	struct page_media *media)
+{
+	/* No request is sent after this, and no answer is read. */
+	media->range_mode = MEDIA_RANGE_DEAD;
+	media_range_stop(media->range);
+}
+
+/*
+ * Reads the range an answer's Content-Range header gives.  Returns 0, or
+ * ENOENT (no such header, or an unknown total) or EINVAL (not a range).
+ */
+static int
+media_range_content_range(
+	const struct net_response *response,
+	uint64_t *first,
+	uint64_t *last,
+	uint64_t *total)
+{
+	const char *value;
+	size_t length;
+	int found;
+	int error;
+
+	/* The header. */
+	found = media_response_header(response, "content-range", &value, &length);
+	if (!found)
+		return ENOENT;
+
+	/* Its range and total. */
+	error = media_range_parse_content_range(value, length, first, last, total);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the range and the total are read. */
+	return 0;
+}
+
+/*
+ * Keeps the validator the later requests of a media carry: the answer's
+ * strong ETag, else its Last-Modified when the answer's Date is at least
+ * a second later (a strong date); else none, and the later requests carry
+ * no If-Range.
+ */
+static void
+media_range_pick_validator(
+	struct page_media *media,
+	const struct net_response *response)
+{
+	const char *etag;
+	const char *modified;
+	const char *date;
+	size_t etag_length;
+	size_t modified_length;
+	size_t date_length;
+	int64_t modified_seconds;
+	int64_t date_seconds;
+	int found;
+	int valid;
+
+	/* None until one is found. */
+	free(media->validator);
+	media->validator = NULL;
+
+	/* A strong entity tag (a weak one, W/"...", does not say the bytes are the same). */
+	etag = (const char *)response->etag.data;
+	etag_length = response->etag.length;
+	if (etag_length > 0U) {
+		if (etag_length < 2U || etag[0] != 'W' || etag[1] != '/') {
+			media->validator = media_validator_copy(etag, etag_length);
+			if (media->validator != NULL)
+				return;
+		}
+	}
+
+	/* Otherwise the Last-Modified date, when it is a second before the answer's own date. */
+	found = media_response_header(response, "last-modified", &modified, &modified_length);
+	if (!found)
+		return;
+	found = media_response_header(response, "date", &date, &date_length);
+	if (!found)
+		return;
+	valid = media_http_date(modified, modified_length, &modified_seconds);
+	if (!valid)
+		return;
+	valid = media_http_date(date, date_length, &date_seconds);
+	if (!valid)
+		return;
+	if (date_seconds - modified_seconds < 1)
+		return;
+
+	/* A strong date: the later requests carry it. */
+	media->validator = media_validator_copy(modified, modified_length);
+}
+
+/* Copies a validator's text (NULL when it is empty, too long, or holds a control character, which a header line cannot). */
+static char *
+media_validator_copy(
+	const char *text,
+	size_t length)
+{
+	unsigned char c;
+	size_t index;
+	char *copy;
+
+	/* A length a header carries. */
+	if (length == 0U || length > MEDIA_VALIDATOR_MAX)
+		return NULL;
+
+	/* Each character is printable. */
+	for (index = 0; index < length; index++) {
+		c = (unsigned char)text[index];
+		if (c < 0x20U || c == 0x7fU)
+			return NULL;
+	}
+
+	/* The copy. */
+	copy = malloc(length + 1U);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, text, length);
+	copy[length] = '\0';
+
+	/* Succeeded: the copy is the caller's to free. */
+	return copy;
+}
+
+/*
+ * Finds a header of an answer by its name (lower case in name): *value
+ * and *length are its text without the whitespace around it.  Returns 1
+ * when it is there.
+ */
+static int
+media_response_header(
+	const struct net_response *response,
+	const char *name,
+	const char **value,
+	size_t *length)
+{
+	const char *text;
+	size_t total;
+	size_t name_length;
+	size_t position;
+	size_t end;
+	size_t start;
+	int matches;
+
+	/* The lines, each ending in LF. */
+	text = (const char *)response->headers.data;
+	total = response->headers.length;
+	name_length = strlen(name);
+	position = 0U;
+
+	/* Each line, until the one with the name. */
+	while (position < total) {
+		end = position;
+		while (end < total && text[end] != '\n')
+			end++;
+
+		/* The name, a colon. */
+		if (end - position > name_length && text[position + name_length] == ':') {
+			matches = media_equal_nocase(text + position, name_length, name);
+			if (matches) {
+				/* The value without the whitespace around it. */
+				start = position + name_length + 1U;
+				while (start < end && (text[start] == ' ' || text[start] == '\t'))
+					start++;
+				while (end > start && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\r'))
+					end--;
+				*value = text + start;
+				*length = end - start;
+				return 1;
+			}
+		}
+		position = end + 1U;
+	}
+
+	/* Not there. */
+	return 0;
+}
+
+/* Tells whether a text of a length is the lower-case text, ignoring the case of its letters. */
+static int
+media_equal_nocase(
+	const char *text,
+	size_t length,
+	const char *lower)
+{
+	size_t index;
+	int c;
+
+	/* The same length. */
+	if (strlen(lower) != length)
+		return 0;
+
+	/* Each letter. */
+	for (index = 0; index < length; index++) {
+		c = (unsigned char)text[index];
+		if (c >= 'A' && c <= 'Z')
+			c += 0x20;
+		if (c != (unsigned char)lower[index])
+			return 0;
+	}
+
+	/* The same. */
+	return 1;
+}
+
+/* Reads count decimal digits of a text; 0 when one is not a digit. */
+static int
+media_digits(
+	const char *text,
+	size_t count,
+	int64_t *value)
+{
+	size_t index;
+	int64_t number;
+
+	/* Each digit. */
+	number = 0;
+	for (index = 0; index < count; index++) {
+		if (text[index] < '0' || text[index] > '9')
+			return 0;
+		number = number * 10 + (text[index] - '0');
+	}
+
+	/* Succeeded: the number is read. */
+	*value = number;
+	return 1;
+}
+
+/*
+ * Reads an HTTP date of the preferred form ("Sun, 06 Nov 1994 08:49:37
+ * GMT", RFC 9110 5.6.7) into seconds since 1970; 0 for another form
+ * (the obsolete forms are not read, which only means a validator is not
+ * made of them).
+ */
+static int
+media_http_date(
+	const char *text,
+	size_t length,
+	int64_t *seconds)
+{
+	static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+	int64_t day;
+	int64_t year;
+	int64_t hour;
+	int64_t minute;
+	int64_t second;
+	int64_t month;
+	int64_t days;
+	int64_t era;
+	int64_t year_of_era;
+	int64_t day_of_year;
+	int matches;
+	int index;
+
+	/* The fixed layout: 29 characters. */
+	if (length != 29U)
+		return 0;
+	if (text[3] != ',' || text[4] != ' ')
+		return 0;
+	if (text[7] != ' ' || text[11] != ' ' || text[16] != ' ')
+		return 0;
+	if (text[19] != ':' || text[22] != ':' || text[25] != ' ')
+		return 0;
+	matches = media_equal_nocase(text + 26, 3U, "gmt");
+	if (!matches)
+		return 0;
+
+	/* The numbers. */
+	matches = media_digits(text + 5, 2U, &day);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 12, 4U, &year);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 17, 2U, &hour);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 20, 2U, &minute);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 23, 2U, &second);
+	if (!matches)
+		return 0;
+	if (day < 1 || day > 31 || year < 1970)
+		return 0;
+	if (hour > 23 || minute > 59 || second > 60)
+		return 0;
+
+	/* The month's name. */
+	month = 0;
+	for (index = 0; index < 12; index++) {
+		if (memcmp(text + 8, months + index * 3, 3U) == 0)
+			month = index + 1;
+	}
+	if (month == 0)
+		return 0;
+
+	/* The days since 1970 (the proleptic Gregorian calendar, the year starting in March). */
+	if (month <= 2)
+		year--;
+	era = year / 400;
+	year_of_era = year - era * 400;
+	if (month > 2)
+		day_of_year = (153 * (month - 3) + 2) / 5 + day - 1;
+	else
+		day_of_year = (153 * (month + 9) + 2) / 5 + day - 1;
+	days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468;
+
+	/* Succeeded: the seconds since 1970. */
+	*seconds = days * 86400 + hour * 3600 + minute * 60 + second;
+	return 1;
 }
 
 /* The engine's source of fetched bytes: a copy of the bytes asked (they stay while the engine lives). */
@@ -844,42 +1890,28 @@ media_find(
 }
 
 /*
- * Reads an engine's state: when it opened, the video's size (its bitmap
- * made, the page laid out again) and a play asked meanwhile; then the
- * picture whose time has come.  Returns 1 when the bitmap was drawn.
+ * Draws an engine's picture: when it opened, the video's picture of its
+ * size is made; then the picture whose time has come is scaled into it.
+ * The engine's state (before: the round before's) is read already.
+ * Returns 1 when the bitmap was drawn.
  */
 static int
 media_follow(
-	struct page_media *media)
+	struct page_media *media,
+	unsigned before)
 {
-	unsigned before;
 	double next;
 	int drawn;
 	int error;
 
-	/* The state. */
-	before = media->status.state;
-	media_engine_status(media->engine, &media->status);
-
-	/* Opened: the video's picture of its size, a play asked meanwhile. */
+	/* Opened: the video's picture of its size. */
 	if (before == MEDIA_OPENING && media->status.state == MEDIA_PAUSED) {
 		if (media->status.width > 0 && media->status.height > 0 && media->bitmap.pixels == NULL) {
 			error = img_bitmap_create(&media->bitmap, media->status.width, media->status.height);
 			if (error == 0)
 				media->sized = 1;
 		}
-
-		/* A play asked before it opened. */
-		if (media->play_wanted)
-			media_engine_play(media->engine);
 	}
-
-	/* A failure is kept. */
-	if (media->status.state == MEDIA_FAILED)
-		media->failed = 1;
-
-	/* The events of what changed (the scripts they run may play or pause it). */
-	media_events(media, before);
 
 	/* The picture whose time has come, into the bitmap (a new serial: the GPU takes it anew). */
 	if (media->bitmap.pixels == NULL)
@@ -917,66 +1949,50 @@ media_follow(
 }
 
 /*
- * Fires the events of an engine's change of state, and timeupdate four
- * times a second while it plays.
+ * Fills the state of a media element for a script: the defaults of an
+ * element without media (NULL), else what the element is.
  */
 static void
-media_events(
-	struct page_media *media,
-	unsigned before)
+media_state_fill(
+	const struct page_media *media,
+	struct bind_media *state)
 {
-	unsigned now;
-
-	/* Opened: what is known of it. */
-	now = media->status.state;
-	if (before == MEDIA_OPENING && now != MEDIA_OPENING && now != MEDIA_FAILED) {
-		media_fire(media, "durationchange");
-		media_fire(media, "loadedmetadata");
-		media_fire(media, "loadeddata");
-		media_fire(media, "canplay");
-	}
-
-	/* A failure. */
-	if (now == MEDIA_FAILED && before != MEDIA_FAILED)
-		media_fire(media, "error");
-	if (now == MEDIA_PLAYING && before != MEDIA_PLAYING) {
-		media_fire(media, "play");
-		media_fire(media, "playing");
-	}
-
-	/* A pause. */
-	if (now == MEDIA_PAUSED && before == MEDIA_PLAYING)
-		media_fire(media, "pause");
-
-	/* The end: paused there. */
-	if (now == MEDIA_ENDED && before != MEDIA_ENDED) {
-		media->play_wanted = 0;
-		media->told_time = media->status.position;
-		media_fire(media, "timeupdate");
-		media_fire(media, "pause");
-		media_fire(media, "ended");
+	/* An element without media is paused, has nothing, and has the defaults. */
+	memset(state, 0, sizeof(*state));
+	state->paused = 1;
+	state->duration = NAN;
+	state->playback_rate = 1.0;
+	state->default_playback_rate = 1.0;
+	state->volume = 1.0;
+	state->preserves_pitch = 1;
+	if (media == NULL)
 		return;
+
+	/* What the element is; the position is the default start while it has not loaded enough to play. */
+	state->has = 1;
+	state->network_state = media->network_state;
+	state->ready_state = media->ready_state;
+	state->paused = media->paused;
+	state->ended = media_element_ended(media);
+	state->seeking = media->seeking;
+	state->current_time = media->current_time;
+	if (media->default_start != 0.0)
+		state->current_time = media->default_start;
+	state->duration = media->duration;
+	state->playback_rate = media->playback_rate;
+	state->default_playback_rate = media->default_rate;
+	state->volume = media->volume;
+	state->muted = media->muted;
+	state->preserves_pitch = media->preserves_pitch;
+	state->error = media->error;
+
+	/* The video's size once the metadata is there, and the pictures the engine decoded and dropped. */
+	if (media->ready_state >= BIND_MEDIA_HAVE_METADATA) {
+		state->width = media->status.width;
+		state->height = media->status.height;
 	}
-
-	/* The time moving on. */
-	if (now == MEDIA_PLAYING && (media->status.position - media->told_time >= 0.25 || media->status.position < media->told_time)) {
-		media->told_time = media->status.position;
-		media_fire(media, "timeupdate");
-	}
-}
-
-/* Fires a media event at the element (it does not bubble). */
-static void
-media_fire(
-	struct page_media *media,
-	const char *type)
-{
-	int canceled;
-
-	/* The window's, when the page runs scripts. */
-	if (media->page->window == NULL)
-		return;
-	(void)bind_fire_event(media->page->window, &media->element->node, type, 0U, &canceled);
+	state->decoded = media->status.decoded;
+	state->dropped = media->status.dropped;
 }
 
 /* The height of the controls' bar for a video of a height (pixels of the video). */
@@ -1027,7 +2043,7 @@ media_controls(
 
 	/* The sign in a square at the left: two bars while playing, a triangle otherwise. */
 	mark = bar / 2;
-	if (media->play_wanted) {
+	if (!media->paused) {
 		media_fill(bitmap, bar / 2 - mark / 2, top + bar / 4, mark / 3, mark, MEDIA_BAR_MARK, 255U);
 		media_fill(bitmap, bar / 2 + mark / 6, top + bar / 4, mark / 3, mark, MEDIA_BAR_MARK, 255U);
 	} else {

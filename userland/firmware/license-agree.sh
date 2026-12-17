@@ -160,7 +160,8 @@ yes | y)
 $package: the license was not accepted ($reason), so the firmware is not fetched.
   To accept it, answer yes: run "make firmware-licenses" in a terminal, or in a
   script or CI run "yes | make firmware-licenses" before the build.
-  To build without it, remove $package from ZEDBSD_USER_PROGRAMS.
+  To build without it, remove it from CONFIG_USERLAND_PROGRAMS, or turn off the
+  driver that requires it (KERN_REQ_FIRMWARE in mk/kernel.mk).
 EOF
 	exit 1
 	;;

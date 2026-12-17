@@ -26,6 +26,8 @@ plan/ws031/mesa-refs/
 # The plan records live in a separate private repository; plan is a local symlink to it
 /plan
 /AGENTS.md
+/CLAUDE.md
+/CLAUDE.local.md
 /docs/agent
 /.claude/agents
 /.claude/settings.json

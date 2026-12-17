@@ -189,6 +189,9 @@ struct vp_player {
 	int dirty;
 	int resized;
 	int quit;
+
+	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+	int present_busy;
 };
 
 /* The window's menu. */
@@ -991,6 +994,7 @@ vp_draw(
 
 	/* The player's own presenter draws the frame. */
 	if (player->present_open) {
+		player->present_busy = 0;
 		vp_draw_gpu(player, now_us, overlay_dirty);
 		return;
 	}
@@ -1009,10 +1013,15 @@ vp_draw(
 	if (status == EAGAIN)
 		player->resized = 1;
 
+	/* No buffer was free: the frame is drawn again after the next dispatch. */
+	player->present_busy = (status == EBUSY);
+	if (player->present_busy)
+		player->dirty = 1;
+
 	/* A frame that could not be shown is logged once for each new error (it is drawn again when something changes). */
-	if (status != 0 && status != EAGAIN && status != player->present_error)
+	if (status != 0 && status != EAGAIN && status != EBUSY && status != player->present_error)
 		vp_log("FAILED operation=frame error=%d", status);
-	if (status != EAGAIN)
+	if (status != EAGAIN && status != EBUSY)
 		player->present_error = status;
 
 	/* The first frame shown at a new size, and how long after the size came (ws122-p005a, T1-235; the loop's time is from before the resize, T1-237). */
@@ -1634,7 +1643,9 @@ vp_wait(
 	double until;
 	int wait;
 
-	/* Something to draw now. */
+	/* Something to draw now; a frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
+	if (player->dirty && player->present_busy)
+		return 10;
 	if (player->dirty)
 		return 0;
 

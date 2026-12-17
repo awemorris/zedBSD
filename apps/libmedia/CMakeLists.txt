@@ -74,6 +74,18 @@ if(NOT LIBMEDIA_VULKAN_INCLUDE)
 	set(LIBMEDIA_VULKAN_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/vulkan-headers/Vulkan-Headers-${LIBMEDIA_VULKAN_SDK_TAG}/include)
 endif()
 
+# The kernel's interface headers picture.h reads (<uapi/gpu.h> and the ones it reads) and
+# Vulkan's zedBSD extension (<vulkan/vulkan_zedbsd.h>), copied apart so that the rest of the
+# tree's include directory is not on the include path.
+set(LIBMEDIA_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include)
+file(GLOB LIBMEDIA_UAPI_HEADERS CONFIGURE_DEPENDS RELATIVE ${LIBMEDIA_ROOT}/include
+	${LIBMEDIA_ROOT}/include/uapi/*.h)
+foreach(header IN LISTS LIBMEDIA_UAPI_HEADERS)
+	configure_file(${LIBMEDIA_ROOT}/include/${header} ${LIBMEDIA_INCLUDE}/${header} COPYONLY)
+endforeach()
+configure_file(${LIBMEDIA_ROOT}/include/libc/vulkan/vulkan_zedbsd.h
+	${LIBMEDIA_INCLUDE}/vulkan/vulkan_zedbsd.h COPYONLY)
+
 add_library(libmedia STATIC ${LIBMEDIA_CORE_SOURCES})
 add_library(media ALIAS libmedia)
 set_target_properties(libmedia PROPERTIES OUTPUT_NAME media)
@@ -83,11 +95,14 @@ target_include_directories(libmedia PUBLIC
 	${LIBMEDIA_ROOT}/userland/desktop/include)
 target_include_directories(libmedia PRIVATE
 	${LIBMEDIA_ROOT}/userland/desktop/libmedia
-	${LIBMEDIA_VULKAN_INCLUDE})
+	${LIBMEDIA_INCLUDE}
+	${LIBMEDIA_VULKAN_INCLUDE}
+	${LIBMEDIA_VULKAN_INCLUDE}/vulkan)
 
 if(WIN32)
 	target_compile_definitions(libmedia PRIVATE
-		_WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE)
+		_WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE
+		KERN_UAPI_NATIVE)
 endif()
 
 if(LIBMEDIA_MSVC_STYLE)

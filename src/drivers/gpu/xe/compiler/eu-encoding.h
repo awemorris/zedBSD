@@ -10,9 +10,12 @@
  * compiler/eu.c.  A native instruction is four little-endian 32-bit words
  * (128 bits); ranges are HI, LO inclusive.
  *
- * XE2_ names a position or a value of the Xe2 layout (Lunar Lake); XE_EU_
- * names a value the layouts of Gen12.5 and later share (opcodes, types,
- * regions, function selectors).
+ * XE2_ names a position or a value of the Xe2 layout (Lunar Lake); GEN125_
+ * names one of the Gen12.5 layout (Meteor Lake, Arrow Lake) that differs from
+ * Xe2's; XE_EU_ names a value the layouts of Gen12.5 and later share
+ * (opcodes, types, regions, function selectors).  A field position that the
+ * two layouts share keeps its XE2_ name, and the Gen12.5 layout uses it
+ * from there.
  */
 
 #ifndef DRIVERS_GPU_XE_COMPILER_EU_ENCODING_H
@@ -54,6 +57,26 @@
 #define XE2_EU_MATH_FUNCTION_LO		92
 
 /*
+ * The control fields of Gen12.5 that sit elsewhere than in Xe2.  The flag
+ * register number is one bit (f0 or f1), the scoreboard annotation is eight
+ * bits, and the quarter and nibble controls (21:20 and 19) stay zero in a
+ * SIMD8 kernel.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_inst.h (the 12+
+ * positions of exec_size, flag_reg_nr, flag_subreg_nr, pred_control and
+ * swsb).
+ */
+#define GEN125_EU_SWSB_HI		15
+#define GEN125_EU_SWSB_LO		8
+#define GEN125_EU_EXEC_SIZE_HI		18
+#define GEN125_EU_EXEC_SIZE_LO		16
+#define GEN125_EU_FLAG_SUBREG_NR_BIT	22
+#define GEN125_EU_FLAG_REG_NR_HI	23
+#define GEN125_EU_FLAG_REG_NR_LO	23
+#define GEN125_EU_PRED_CONTROL_HI	27
+#define GEN125_EU_PRED_CONTROL_LO	24
+
+/*
  * Destination (direct).  The subregister is a byte offset in the 64-byte
  * register: its bits 5:1 sit in 55:51, its bit 0 in bit 33.
  *
@@ -71,6 +94,16 @@
 #define XE2_EU_DST_SUBREG_LO		51
 #define XE2_EU_DST_REG_NR_HI		63
 #define XE2_EU_DST_REG_NR_LO		56
+
+/*
+ * Gen12.5's destination subregister: the byte offset in the 32-byte
+ * register, whole, in five bits.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_inst.h (the 12+
+ * position of dst_da1_subreg_nr).
+ */
+#define GEN125_EU_DST_SUBREG_HI		55
+#define GEN125_EU_DST_SUBREG_LO		51
 
 /*
  * Source 0.  An immediate is said by its own bit, and the operand fields
@@ -101,6 +134,18 @@
 #define XE2_EU_SRC0_SUBREG_LOW_BIT	87
 
 /*
+ * Gen12.5's source 0: the subregister is the whole byte offset in 71:67,
+ * and the vertical stride has four bits (87:84).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_inst.h (the 12+
+ * positions of src0_da1_subreg_nr and src0_vstride).
+ */
+#define GEN125_EU_SRC0_SUBREG_HI	71
+#define GEN125_EU_SRC0_SUBREG_LO	67
+#define GEN125_EU_SRC0_VSTRIDE_HI	87
+#define GEN125_EU_SRC0_VSTRIDE_LO	84
+
+/*
  * Source 1.  The vertical stride has three bits (118:116); the subregister
  * has no bit 0, so source 1 starts at an even byte.
  *
@@ -125,6 +170,19 @@
 #define XE2_EU_SRC1_VSTRIDE_LO		116
 #define XE2_EU_SRC1_ABS_BIT		120
 #define XE2_EU_SRC1_NEGATE_BIT		121
+
+/*
+ * Gen12.5's source 1: the subregister is the whole byte offset in 103:99
+ * (an odd offset is allowed), and the vertical stride has four bits
+ * (119:116).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_inst.h (the 12+
+ * positions of src1_da1_subreg_nr and src1_vstride).
+ */
+#define GEN125_EU_SRC1_SUBREG_HI	103
+#define GEN125_EU_SRC1_SUBREG_LO	99
+#define GEN125_EU_SRC1_VSTRIDE_HI	119
+#define GEN125_EU_SRC1_VSTRIDE_LO	116
 
 /*
  * A 32-bit immediate occupies the last word.
@@ -188,14 +246,15 @@
 
 /*
  * The three-source (align1) layout, the one MAD takes: each field's highest
- * and lowest bit.  A source's subregister drops its bit 0 (the source starts
- * at an even byte).  A vertical stride is split over two bits (0, 1, 4 or 8
+ * and lowest bit.  A source's subregister holds the byte offset in Gen12.5
+ * and drops its bit 0 in Xe2 (the source starts at an even byte); the bit
+ * positions are the same.  A vertical stride is split over two bits (0, 1, 4 or 8
  * elements as 0..3, the high bit first); source two has only a horizontal
  * stride.  The type is the low three bits of the operand's size and sign (F
  * is 2) with the execution type 1 for float.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_inst.h (the
- * three-source align1 fields, 12+, and the 20+ subregisters),
+ * three-source align1 fields, 12+, and the 20+ subregisters, which halve),
  * brw_reg_type.c (brw_type_encode_for_3src), brw_eu_emit.c
  * (to_3src_align1_vstride, to_3src_align1_hstride).
  */
@@ -438,6 +497,27 @@
 #define XE2_EU_SWSB_REGDIST_MAX		7U
 
 /*
+ * The software scoreboard annotation of Gen12.5 (eight bits):
+ *   pipe | n             in order: as on Xe2 (0x08: every pipe, A@n)
+ *   0x40 | id            an out-of-order instruction names itself with
+ *                        token id (0..15)
+ *   0x80 | n << 4 | id   regdist n, and token id
+ *   0x20 | id            sync on token id's destination
+ *   0x30 | id            sync on token id's sources
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h
+ * (tgl_swsb_encode, below version 20).
+ */
+#define GEN125_EU_SWSB_PIPE_ALL		0x08U
+#define GEN125_EU_SWSB_TOKEN_SET	0x40U
+#define GEN125_EU_SWSB_REGDIST_SET	0x80U
+#define GEN125_EU_SWSB_REGDIST_SHIFT	4
+#define GEN125_EU_SWSB_SYNC_DST		0x20U
+#define GEN125_EU_SWSB_SYNC_SRC		0x30U
+#define GEN125_EU_SWSB_TOKEN_MASK	0x0fU
+#define GEN125_EU_SWSB_REGDIST_MAX	7U
+
+/*
  * The shared functions a SEND addresses: the message gateway (the workgroup
  * barrier), the thread spawner (the end of a compute thread), and the three
  * ports of the load/store cache (LSC): typed and untyped global memory and
@@ -575,6 +655,23 @@
 #define XE2_EU_LSC_STORE_L1UC_L3UC	2U
 #define XE2_EU_LSC_STORE_L1UC_L3WB	4U
 #define XE2_EU_LSC_STORE_L1WB_L3WB	14U
+
+/*
+ * Gen12.5's LSC cache controls, three bits at 19:17 of the descriptor: the
+ * surface's or the state's setting, or an override of both levels.  A
+ * load's and a store's are numbered apart.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h (lsc_msg_desc
+ * below version 20), brw_eu_defines.h (enum lsc_cache_load, enum
+ * lsc_cache_store).
+ */
+#define GEN125_EU_LSC_CACHE_SHIFT	17
+#define GEN125_EU_LSC_CACHE_MAX		0x7U
+#define GEN125_EU_LSC_CACHE_DEFAULT	0U
+#define GEN125_EU_LSC_LOAD_L1UC_L3UC	1U
+#define GEN125_EU_LSC_LOAD_L1C_L3C	4U
+#define GEN125_EU_LSC_STORE_L1UC_L3UC	1U
+#define GEN125_EU_LSC_STORE_L1UC_L3WB	2U
 
 /*
  * LSC fence scopes and flush types: how far the thread's earlier memory

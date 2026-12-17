@@ -125,10 +125,8 @@ vmspace_fault(
 	uint32_t reservation_prot;
 	unsigned long state_irq;
 	int backing_owner;
-	int pinned_copy;
-	int cow_write;
+	int backing_pinned;
 	unsigned held_flags;
-	struct kern_pmem pinned_memory;
 	int need_cow;
 	int was_mapped;
 	int old_unmapped;
@@ -265,8 +263,7 @@ retry:
 	if (page != NULL) {
 		fresh = NULL;
 		backing_owner = 0;
-		pinned_copy = 0;
-		cow_write = 0;
+		backing_pinned = 0;
 		need_cow = 0;
 		was_mapped = 0;
 		old_unmapped = 0;
@@ -288,34 +285,31 @@ retry:
 
 		reservation_generation = vm->generation;
 		reservation_prot = region->prot;
-		cow_write = required == HAL_SPACE_WRITE &&
-		    (page->flags & VM_MAPPING_COW) != 0;
 
 		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		/*
-		 * Takes exclusive I/O ownership of the backing.
+		 * Holds the backing, by ownership or by a pin of this fault's
+		 * own.
 		 *
-		 * A copy-on-write break of a page someone else has pinned is
-		 * the exception.  Ownership waits for every pin to go, and the
-		 * pin may belong to another process's system call blocked for
-		 * as long as it likes (a write to a socket waiting for its
-		 * peer, which may be this very process).  Copying needs only
-		 * to read the page, and a shared copy-on-write page carries
-		 * read pins alone, so the copy is made under a pin of this
-		 * fault's own, which keeps the page resident and reclaim away
-		 * from it, as fork() does for such a page.
+		 * Ownership waits for every pin to go, and a pin may belong to
+		 * another process's system call blocked for as long as it
+		 * likes (a read from a pipe nobody writes yet, a write to a
+		 * socket waiting for its peer, which may be this very
+		 * process).  While this fault waits it holds its region, so
+		 * every unmap, protection change and fork of the address
+		 * space would wait with it.  A pin keeps other owners,
+		 * reclaim and swap away just as ownership does, and keeps the
+		 * frame where it is, which is all that mapping the frame or
+		 * copying it needs.  So a resident page that only pins hold
+		 * is held by a pin.  Ownership is kept for a page nobody
+		 * holds, because bringing a swapped-out page back needs it.
 		 */
-		if (cow_write && vmspace_private_page_pinned_resident(reserved_backing) &&
-		    vm_private_page_pin(reserved_backing, &pinned_memory) == 0) {
-			pinned_copy = 1;
-			error = 0;
-		} else {
-			error = vm_private_page_io_acquire(reserved_backing);
-			if (error == 0)
-				backing_owner = 1;
-		}
+		error = vm_private_page_io_acquire_or_pin(reserved_backing,
+							  &backing_pinned);
+		if (error == 0 && !backing_pinned)
+			backing_owner = 1;
 
 		/* Waiting for another vmspace's owner may have changed this backing. */
 		vm_metadata_enter();
@@ -351,10 +345,6 @@ retry:
 			reservation_generation = vm->generation;
 			need_cow = required == HAL_SPACE_WRITE && (page->flags & VM_MAPPING_COW) != 0;
 			was_mapped = (page->flags & VM_MAPPING_MAPPED) != 0;
-
-			/* Without ownership, only the copy may be made; else start over. */
-			if (pinned_copy && !need_cow)
-				error = EAGAIN;
 		}
 
 		rwlock_wunlock(&vm->lock);
@@ -375,8 +365,8 @@ retry:
 			error = vmspace_prepare_cow_copy(page, reserved_backing, &fresh);
 
 		/*
-		 * Samples what the copy must still match when it is installed.
-		 * The owner holds the page busy; a pinned copy holds it
+		 * Samples what the mapping must still match when it is
+		 * installed.  The owner holds the page busy; a pin holds it
 		 * resident.
 		 */
 		held_flags = backing_owner ? VM_PAGE_BUSY | VM_PAGE_RESIDENT :
@@ -412,13 +402,26 @@ retry:
 		if (old_unmapped)
 			page->flags &= ~VM_MAPPING_MAPPED;
 
-		/* Refuses the mapping if the backing moved since it was sampled. */
+		/*
+		 * Refuses the mapping if the backing moved since it was sampled.
+		 *
+		 * The generation moves whenever anyone unpins or dirties the
+		 * page, or takes or gives up ownership.  Under ownership nobody
+		 * else can unpin or dirty it, so a change means the page was
+		 * touched in a way this fault did not expect.  Under a pin,
+		 * other holders of pins unpin and dirty the page all the time,
+		 * and the frame can neither be freed, replaced nor swapped out,
+		 * so the flags and the frame address say all there is to check.
+		 * A change to the exclusion between pins and the other holds
+		 * must bring this comparison back.
+		 */
 		if (error == 0) {
 			state_irq = spin_lock_irqsave(&reserved_backing->state_lock);
 			if ((reserved_backing->flags &
 			    (VM_PAGE_BUSY | VM_PAGE_RESIDENT)) != held_flags ||
-			    reserved_backing->generation !=
-			    prepared_backing_generation ||
+			    (backing_owner &&
+			     reserved_backing->generation !=
+			     prepared_backing_generation) ||
 			    reserved_backing->pmem.paddr != prepared_physical)
 				error = EAGAIN;
 			spin_unlock_irqrestore(&reserved_backing->state_lock,
@@ -499,7 +502,7 @@ retry:
 
 		if (backing_owner)
 			vm_private_page_io_release(reserved_backing);
-		if (pinned_copy)
+		if (backing_pinned)
 			vm_private_page_unpin(reserved_backing);
 
 		vm_private_page_put(reserved_backing);
@@ -902,7 +905,8 @@ release_region:
  *
  * Such a page cannot be shared copy-on-write, because whoever pinned it
  * may still write into it; but it can be copied outright, since a pin
- * keeps the page in memory and keeps reclaim away from it.
+ * keeps the page in memory and keeps reclaim away from it.  The pin may
+ * be only the brief one of a fault that is mapping the page.
  */
 int
 vmspace_private_page_pinned_resident(

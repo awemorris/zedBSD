@@ -61,28 +61,64 @@
  * byte offset in the header, which an LSC store takes without a channel
  * mask.  The thread ends with the store of the vertex count.
  *
+ * Gen12.5 runs a SIMD8 thread with the same registers (one 32-byte register
+ * holds a dword to each of eight channels, so every register above is one
+ * register there too) and reaches the URB with the URB shared function's own
+ * SIMD8 messages instead of LSC messages:
+ *
+ *   - the output handle is bits 15:0 of r1 (the instance is bits 31:27 as
+ *     on Xe2), and the register after the output handle's value register
+ *     holds, instead of the byte address of the next vertex, its per-slot
+ *     offset: the vertex's place in 16-byte units (the vertices already
+ *     emitted times the vertex's size), so the two registers are one
+ *     message header;
+ *   - an input is read with one SIMD8 read of the slot the input is in, the
+ *     producer's vertex handle as the header, and a reply of a register to
+ *     a component up to the one read;
+ *   - an emit writes the staged VUE two slots at a time with the SIMD8
+ *     write, whose header is the output handle and the per-slot offset and
+ *     whose global offset is the slot's place after the vertex count and
+ *     the control data header (16-byte units);
+ *   - the cut bits are written at global offset 2 as the one dword when
+ *     they are 32 or fewer.  Past that a channel mask picks the dword in its
+ *     16 bytes (the dword's data goes out four times) and, past 128 bits, a
+ *     per-slot offset picks the 16 bytes;
+ *   - the thread ends with the vertex count as one data register at global
+ *     offset 0.
+ *
  * The file is part of compile.c's translation unit: it uses that file's
  * state, constants and helpers, and its functions are declared with the
  * others at the top of compile.c.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_thread_payload.cpp
- * (gs_thread_payload, the Gfx20 handle mask, the instance in bits 31:27),
- * brw_compile_gs.cpp (the output URB entry layout, the control data
- * header's size).
+ * (gs_thread_payload, the handle mask of each generation, the instance in
+ * bits 31:27), brw_compile_gs.cpp (the output URB entry layout, the control
+ * data header's size), brw_eu.h (brw_urb_desc), brw_eu_defines.h
+ * (GFX8_URB_OPCODE_SIMD8_READ).
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_visitor.cpp
  * (emit_urb_writes, the geometry offsets), brw_fs_nir.cpp (emit_gs_vertex,
- * emit_gs_input_load, emit_gs_end_primitive, emit_gs_control_data_bits),
+ * emit_gs_input_load, emit_gs_end_primitive, emit_gs_control_data_bits,
+ * gs_urb_per_slot_dword_index, gs_urb_channel_mask),
+ * brw_compile_gs.cpp (brw_emit_gs_thread_end),
  * brw_lower_logical_sends.cpp (lower_urb_write_logical_send_xe2,
- * lower_urb_read_logical_send_xe2).
+ * lower_urb_read_logical_send_xe2, lower_urb_write_logical_send,
+ * lower_urb_read_logical_send).
  */
 
 /* Geometry: the output URB handles, and the input primitive's number when the kernel reads it. */
 #define COMPILE_GS_OUTPUT_HANDLES_GRF	1U
 #define COMPILE_GS_PRIMITIVE_ID_GRF	2U
 
-/* Geometry: the bits of an output handle that are the URB offset; bits 31:27 are the instance. */
-#define COMPILE_GS_HANDLE_MASK		0xFFFFFFU
+/*
+ * Geometry: the bits of an output handle that are the URB offset, on Xe2 and
+ * on Gen12.5; bits 31:27 are the instance.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_thread_payload.cpp
+ * (gs_thread_payload).
+ */
+#define COMPILE_GS_HANDLE_MASK_XE2	0xFFFFFFU
+#define COMPILE_GS_HANDLE_MASK_GEN125	0xFFFFU
 #define COMPILE_GS_INSTANCE_SHIFT	27U
 
 /* Geometry: the most vertices an input primitive has, a triangle with adjacency. */
@@ -131,6 +167,94 @@
  */
 #define COMPILE_GS_CONTROL_CUT		0U
 #define COMPILE_GS_CONTROL_SID		1U
+
+/*
+ * Geometry on Gen12.5, where the URB is addressed in 16-byte units: the units
+ * of the vertex count's 32 bytes (where the control data header is), the
+ * most cut bits one 16-byte unit holds, the shift from a dword's number to
+ * its unit, the mask of the dword's place in its unit, and the registers of
+ * data a write with a channel mask carries (the dword once for each place it
+ * may land on).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_nir.cpp
+ * (emit_gs_control_data_bits, gs_urb_channel_mask).
+ */
+#define COMPILE_GS_COUNT_UNITS		2U
+#define COMPILE_GS_CUT_UNIT_BITS	128U
+#define COMPILE_GS_UNIT_DWORDS_SHIFT	2U
+#define COMPILE_GS_UNIT_DWORD_MASK	3U
+#define COMPILE_GS_MASKED_DATA_REGS	4U
+
+/*
+ * The URB's SIMD8 read message and the bit of the descriptor that says
+ * per-slot offsets follow the handles; the write is in compile-graphics.inc.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h
+ * (GFX8_URB_OPCODE_SIMD8_READ), brw_eu.h (brw_urb_desc).
+ */
+#define COMPILE_URB_OPCODE_SIMD8_READ	8U
+#define COMPILE_URB_PER_SLOT_PRESENT	(1U << 17)
+
+/* Returns the bits of an output handle that are the URB offset. */
+static uint32_t
+xe_compile_geometry_handle_mask(
+	const struct xe_compile_state *state)
+{
+	/* Xe2 addresses the URB by LSC with a byte offset of 24 bits. */
+	if (state->target->urb_through_lsc != 0U)
+		return COMPILE_GS_HANDLE_MASK_XE2;
+
+	/* Gen12.5's handle is 16 bits. */
+	return COMPILE_GS_HANDLE_MASK_GEN125;
+}
+
+/*
+ * Returns the descriptor of a SIMD8 URB write at 16-byte unit `global`,
+ * whose first run of registers is `header_regs` long: the handles, then the
+ * per-slot offsets and the channel mask when present.
+ */
+static uint32_t
+xe_compile_geometry_simd8_write(
+	uint32_t global,
+	uint32_t header_regs,
+	int per_slot,
+	int channel_mask)
+{
+	uint32_t descriptor;
+
+	/* The header run, the write and its offset. */
+	descriptor = (header_regs << XE_EU_DESC_MLEN_SHIFT) | COMPILE_DESC_HEADER | COMPILE_URB_OPCODE_SIMD8_WRITE;
+	descriptor |= global << COMPILE_URB_GLOBAL_OFFSET_SHIFT;
+
+	/* What follows the handles. */
+	if (per_slot != 0)
+		descriptor |= COMPILE_URB_PER_SLOT_PRESENT;
+	if (channel_mask != 0)
+		descriptor |= COMPILE_URB_CHANNEL_MASK_PRESENT;
+
+	/* Succeeded: the descriptor. */
+	return descriptor;
+}
+
+/*
+ * Returns the descriptor of a SIMD8 URB read of the slot at 16-byte unit
+ * `slot`: the handle is the one-register header and the reply is `length`
+ * registers, component c of the slot in register c.
+ */
+static uint32_t
+xe_compile_geometry_simd8_read(
+	uint32_t slot,
+	uint32_t length)
+{
+	uint32_t descriptor;
+
+	/* The header, the reply's length, the read and its offset. */
+	descriptor = (1U << XE_EU_DESC_MLEN_SHIFT) | (length << XE_EU_DESC_RLEN_SHIFT) | COMPILE_DESC_HEADER | COMPILE_URB_OPCODE_SIMD8_READ;
+	descriptor |= slot << COMPILE_URB_GLOBAL_OFFSET_SHIFT;
+
+	/* Succeeded: the descriptor. */
+	return descriptor;
+}
 
 /*
  * Lays out a geometry thread: where its handles and its push data are, the
@@ -275,7 +399,9 @@ xe_compile_geometry_interface(
  * Readies a geometry thread before its first instruction: no vertex is
  * emitted yet and no strip ended, the output handle is without the instance
  * bits, the first vertex goes after the vertex count and the control data,
- * and the staged VUE starts as the header's shading rate and zeros.
+ * and the staged VUE starts as the header's shading rate and zeros.  On
+ * Gen12.5 the first vertex's place is the per-slot offset 0 (the global
+ * offset of each write skips the count and the control data).
  */
 static void
 xe_compile_geometry_prologue(
@@ -293,12 +419,17 @@ xe_compile_geometry_prologue(
 		       XE_EU_AND,
 		       drv_xe_eu_grf_ud(state->gs_out_grf),
 		       drv_xe_eu_grf_ud(COMPILE_GS_OUTPUT_HANDLES_GRF),
-		       drv_xe_eu_imm_ud(COMPILE_GS_HANDLE_MASK));
-	drv_xe_eu_alu2(&state->code,
-		       XE_EU_ADD,
-		       drv_xe_eu_grf_ud(state->gs_vertex_grf),
-		       drv_xe_eu_grf_ud(state->gs_out_grf),
-		       drv_xe_eu_imm_ud(COMPILE_GS_HWORD_BYTES * (1U + state->gs_control_hwords)));
+		       drv_xe_eu_imm_ud(xe_compile_geometry_handle_mask(state)));
+	if (state->target->urb_through_lsc != 0U) {
+		drv_xe_eu_alu2(&state->code,
+			       XE_EU_ADD,
+			       drv_xe_eu_grf_ud(state->gs_vertex_grf),
+			       drv_xe_eu_grf_ud(state->gs_out_grf),
+			       drv_xe_eu_imm_ud(COMPILE_GS_HWORD_BYTES * (1U + state->gs_control_hwords)));
+	} else {
+		/* The per-slot offset of the first vertex: none, the global offset skips the count and the control data. */
+		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(state->gs_vertex_grf), drv_xe_eu_imm_ud(0U));
+	}
 
 	/* The VUE header: the shading rate, then the layer, the viewport and the point size as zeros. */
 	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(state->vue_grf), drv_xe_eu_imm_ud(COMPILE_VUE_SHADING_RATE));
@@ -332,10 +463,10 @@ xe_compile_geometry_urb(
 	message.vector = vector;
 	message.payload = 1U;
 	if (opcode == XE_EU_LSC_OP_LOAD) {
-		message.cache = XE2_EU_LSC_LOAD_L1UC_L3UC;
+		message.cache = state->target->lsc_load_uncached;
 		message.reply = vector;
 	} else {
-		message.cache = XE2_EU_LSC_STORE_L1UC_L3UC;
+		message.cache = state->target->lsc_store_uncached;
 	}
 
 	/* Packs it; a field out of range poisons the buffer. */
@@ -370,6 +501,9 @@ xe_compile_geometry_handle(
  * in the producer's VUE of the vertex, from the vertex's handle -- a
  * constant vertex's own register, or one chosen channel by channel.  The
  * value is the dword, bit for bit; an input the producer does not write is 0.
+ * On Xe2 the load is an LSC load at the dword's byte address; on Gen12.5 a
+ * SIMD8 read of the slot, the dword being the reply's register of its
+ * component.
  */
 static void
 xe_compile_load_vertex_input(
@@ -382,6 +516,9 @@ xe_compile_load_vertex_input(
 	uint32_t address;
 	uint32_t vertex;
 	uint32_t offset;
+	uint32_t slot;
+	uint32_t component;
+	uint32_t reply_grf;
 	uint32_t rank;
 	uint32_t dst;
 	int chosen;
@@ -404,12 +541,15 @@ xe_compile_load_vertex_input(
 
 	/* The dword's place in the VUE: the position follows the header, the point size is its last dword, a varying follows the position. */
 	if (inst->location == DRV_GPU_IR_LOCATION_POSITION) {
-		offset = COMPILE_URB_SLOT_BYTES + 4U * inst->component;
+		slot = 1U;
+		component = inst->component;
 	} else if (inst->location == DRV_GPU_IR_LOCATION_POINT_SIZE) {
-		offset = 4U * COMPILE_VUE_POINT_SIZE;
+		slot = 0U;
+		component = COMPILE_VUE_POINT_SIZE;
 	} else if (state->producer != NULL &&
 		   xe_compile_rank(state->producer->varying_locations, state->producer->varying_count, inst->location, &rank) == 0) {
-		offset = COMPILE_URB_SLOT_BYTES * (2U + rank) + 4U * inst->component;
+		slot = 2U + rank;
+		component = inst->component;
 	} else {
 		/* The producer does not write it: it reads 0. */
 		dst = xe_compile_define(state, inst->dst);
@@ -455,7 +595,36 @@ xe_compile_load_vertex_input(
 		}
 	}
 
+	/*
+	 * Gen12.5 reads the slot with the vertex's handle as the header: the
+	 * reply is a register to each component up to the one read.
+	 */
+	if (state->target->urb_through_lsc == 0U) {
+		reply_grf = xe_compile_temporaries(state, component + 1U);
+		if (state->out_of_registers != 0)
+			return;
+		drv_xe_eu_send(&state->code,
+			       drv_xe_eu_grf_ud(reply_grf),
+			       drv_xe_eu_grf_ud(handle_grf),
+			       drv_xe_eu_null(),
+			       COMPILE_SFID_URB,
+			       xe_compile_geometry_simd8_read(slot, component + 1U),
+			       0U,
+			       0,
+			       0);
+
+		/* The value is the component's register, bit for bit. */
+		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(dst), drv_xe_eu_grf_ud(reply_grf + component));
+
+		/* The reply and a handle made here are free again. */
+		xe_compile_free(state, reply_grf, component + 1U);
+		if (chosen != 0 || instanced != 0)
+			xe_compile_free(state, handle_grf, 1U);
+		return;
+	}
+
 	/* The address of the dword in each channel's vertex. */
+	offset = COMPILE_URB_SLOT_BYTES * slot + 4U * component;
 	address = xe_compile_temporaries(state, 1U);
 	if (state->out_of_registers != 0)
 		return;
@@ -527,7 +696,10 @@ xe_compile_geometry_store_output(
  * for one more vertex, writes the staged VUE at the vertex's place in the
  * output entry two slots at a time, then counts the vertex and moves the
  * place on by one vertex.  Past 32 cut bits, the vertex that starts a new
- * dword of them first writes the dword before.
+ * dword of them first writes the dword before.  On Gen12.5 each write is a
+ * SIMD8 write whose header is the output handle and the vertex's place (the
+ * per-slot offset, in 16-byte units) and whose global offset is the slot
+ * after the count and the control data.
  */
 static void
 xe_compile_emit_vertex(
@@ -541,6 +713,7 @@ xe_compile_emit_vertex(
 	uint32_t slots;
 	uint32_t first;
 	uint32_t count;
+	uint32_t vertex_step;
 	int flushed;
 
 	/* Reads the predicate of the emit's block when it has one. */
@@ -548,9 +721,11 @@ xe_compile_emit_vertex(
 	if (inst->component != 0U)
 		predicate_grf = xe_compile_grf(state, inst->src[0]);
 
-	/* Takes the register of the channels that emit, and the address of each write. */
+	/* Takes the register of the channels that emit, and the address of each write (Gen12.5 has the per-slot offset instead). */
 	live_grf = xe_compile_temporaries(state, 1U);
-	address = xe_compile_temporaries(state, 1U);
+	address = COMPILE_NO_GRF;
+	if (state->target->urb_through_lsc != 0U)
+		address = xe_compile_temporaries(state, 1U);
 	if (state->out_of_registers != 0)
 		return;
 
@@ -585,6 +760,20 @@ xe_compile_emit_vertex(
 		count = COMPILE_URB_WRITE_SLOTS;
 		if (slots - first < count)
 			count = slots - first;
+		if (state->target->urb_through_lsc == 0U) {
+			/* The output handle and the per-slot offset are the two registers of the header; the slot is after the count and the control data. */
+			drv_xe_eu_send_masked(&state->code,
+					      XE_EU_FLAG_F0_0,
+					      drv_xe_eu_null(),
+					      drv_xe_eu_grf(state->gs_out_grf),
+					      drv_xe_eu_grf(state->vue_grf + 4U * first),
+					      COMPILE_SFID_URB,
+					      xe_compile_geometry_simd8_write(COMPILE_GS_COUNT_UNITS + 2U * state->gs_control_hwords + first, 2U, 1, 0),
+					      (4U * count) << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+					      0,
+					      0);
+			continue;
+		}
 		drv_xe_eu_alu2(&state->code,
 			       XE_EU_ADD,
 			       drv_xe_eu_grf_ud(address),
@@ -602,23 +791,27 @@ xe_compile_emit_vertex(
 				      0);
 	}
 
-	/* Counts the vertex and moves the place on by one vertex, for the channels that emitted one. */
+	/* Counts the vertex and moves the place on by one vertex (its bytes on Xe2, its 16-byte units on Gen12.5), for the channels that emitted one. */
 	drv_xe_eu_alu2_masked(&state->code,
 			      XE_EU_FLAG_F0_0,
 			      XE_EU_ADD,
 			      drv_xe_eu_grf_d(state->gs_count_grf),
 			      drv_xe_eu_grf_d(state->gs_count_grf),
 			      drv_xe_eu_imm_d(1U));
+	vertex_step = COMPILE_GS_HWORD_BYTES * state->gs_vertex_hwords;
+	if (state->target->urb_through_lsc == 0U)
+		vertex_step = COMPILE_GS_HWORD_BYTES * state->gs_vertex_hwords / COMPILE_URB_SLOT_BYTES;
 	drv_xe_eu_alu2_masked(&state->code,
 			      XE_EU_FLAG_F0_0,
 			      XE_EU_ADD,
 			      drv_xe_eu_grf_ud(state->gs_vertex_grf),
 			      drv_xe_eu_grf_ud(state->gs_vertex_grf),
-			      drv_xe_eu_imm_ud(COMPILE_GS_HWORD_BYTES * state->gs_vertex_hwords));
+			      drv_xe_eu_imm_ud(vertex_step));
 
 	/* The registers of the emit are free again. */
 	xe_compile_free(state, live_grf, 1U);
-	xe_compile_free(state, address, 1U);
+	if (address != COMPILE_NO_GRF)
+		xe_compile_free(state, address, 1U);
 }
 
 /*
@@ -712,6 +905,12 @@ xe_compile_control_write(
 	uint32_t address;
 	uint32_t index_grf;
 
+	/* Gen12.5 writes the dword with the SIMD8 write. */
+	if (state->target->urb_through_lsc == 0U) {
+		xe_compile_control_write_simd8(state, predicated);
+		return;
+	}
+
 	/* Takes the registers of the dword's address and of its index. */
 	address = xe_compile_temporaries(state, 1U);
 	index_grf = xe_compile_temporaries(state, 1U);
@@ -766,6 +965,143 @@ xe_compile_control_write(
 
 	/* The registers of the write are free again. */
 	xe_compile_free(state, address, 1U);
+	xe_compile_free(state, index_grf, 1U);
+}
+
+/*
+ * Writes the dword of cut bits with the SIMD8 write (see
+ * xe_compile_control_write()).  With 32 bits or fewer the header's one dword
+ * is written whole, from the output handle and the cut bits' register
+ * themselves.  Past that a channel mask picks the dword in its 16 bytes (bit
+ * (index % 4) of the mask's bits 23:16, the dword sent four times) and, past
+ * 128 bits, a per-slot offset picks the 16 bytes, (index / 4) of them; the
+ * index is (count - 1) / 32, the dword of the last vertex's bit.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_nir.cpp
+ * (emit_gs_control_data_bits, gs_urb_per_slot_dword_index,
+ * gs_urb_channel_mask), brw_lower_logical_sends.cpp
+ * (lower_urb_write_logical_send).
+ */
+static void
+xe_compile_control_write_simd8(
+	struct xe_compile_state *state,
+	int predicated)
+{
+	uint32_t header_grf;
+	uint32_t data_grf;
+	uint32_t index_grf;
+	uint32_t header_regs;
+	uint32_t data_regs;
+	uint32_t descriptor;
+	uint32_t next;
+	uint32_t data;
+	int per_slot;
+	int channel_mask;
+
+	/* Past 32 bits a channel mask picks the dword, past 128 bits a per-slot offset the 16 bytes. */
+	channel_mask = 0;
+	per_slot = 0;
+	if (state->gs_control_bits > COMPILE_GS_CUT_DWORD_BITS)
+		channel_mask = 1;
+	if (state->gs_control_bits > COMPILE_GS_CUT_UNIT_BITS)
+		per_slot = 1;
+
+	/* The handles, the per-slot offsets and the channel mask; the dword once, or four times under a mask. */
+	header_regs = 1U + (uint32_t)per_slot + (uint32_t)channel_mask;
+	data_regs = 1U;
+	if (channel_mask != 0)
+		data_regs = COMPILE_GS_MASKED_DATA_REGS;
+	descriptor = xe_compile_geometry_simd8_write(COMPILE_GS_COUNT_UNITS, header_regs, per_slot, channel_mask);
+
+	/* The one dword of a short header goes from the registers that are already there. */
+	if (header_regs == 1U) {
+		if (predicated != 0) {
+			drv_xe_eu_send_masked(&state->code,
+					      XE_EU_FLAG_F0_1,
+					      drv_xe_eu_null(),
+					      drv_xe_eu_grf(state->gs_out_grf),
+					      drv_xe_eu_grf(state->gs_cut_grf),
+					      COMPILE_SFID_URB,
+					      descriptor,
+					      1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+					      0,
+					      0);
+		} else {
+			drv_xe_eu_send(&state->code,
+				       drv_xe_eu_null(),
+				       drv_xe_eu_grf(state->gs_out_grf),
+				       drv_xe_eu_grf(state->gs_cut_grf),
+				       COMPILE_SFID_URB,
+				       descriptor,
+				       1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+				       0,
+				       0);
+		}
+		return;
+	}
+
+	/* Takes the registers of the message and of the dword's index. */
+	header_grf = xe_compile_temporaries(state, header_regs);
+	data_grf = xe_compile_temporaries(state, data_regs);
+	index_grf = xe_compile_temporaries(state, 1U);
+	if (state->out_of_registers != 0)
+		return;
+
+	/* The handles every write goes to. */
+	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(header_grf), drv_xe_eu_grf_ud(state->gs_out_grf));
+
+	/* The dword of the last vertex's bit: (count - 1) / 32. */
+	drv_xe_eu_alu2(&state->code, XE_EU_ADD, drv_xe_eu_grf_d(index_grf), drv_xe_eu_grf_d(state->gs_count_grf), drv_xe_eu_imm_d(0xFFFFFFFFU));
+	drv_xe_eu_alu2(&state->code, XE_EU_SHR, drv_xe_eu_grf_ud(index_grf), drv_xe_eu_grf_ud(index_grf), drv_xe_eu_imm_ud(COMPILE_GS_CUT_DWORD_SHIFT));
+
+	/* The 16 bytes of the dword: its index / 4. */
+	next = header_grf + 1U;
+	if (per_slot != 0) {
+		drv_xe_eu_alu2(&state->code,
+			       XE_EU_SHR,
+			       drv_xe_eu_grf_ud(next),
+			       drv_xe_eu_grf_ud(index_grf),
+			       drv_xe_eu_imm_ud(COMPILE_GS_UNIT_DWORDS_SHIFT));
+		next++;
+	}
+
+	/* The dword in its 16 bytes: bit (index % 4) of the mask's bits 23:16. */
+	drv_xe_eu_alu2(&state->code, XE_EU_AND, drv_xe_eu_grf_ud(index_grf), drv_xe_eu_grf_ud(index_grf), drv_xe_eu_imm_ud(COMPILE_GS_UNIT_DWORD_MASK));
+	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(next), drv_xe_eu_imm_ud(1U));
+	drv_xe_eu_alu2(&state->code, XE_EU_SHL, drv_xe_eu_grf_ud(next), drv_xe_eu_grf_ud(next), drv_xe_eu_grf_ud(index_grf));
+	drv_xe_eu_alu2(&state->code, XE_EU_SHL, drv_xe_eu_grf_ud(next), drv_xe_eu_grf_ud(next), drv_xe_eu_imm_ud(COMPILE_URB_CHANNEL_MASK_SHIFT));
+
+	/* The cut bits, once for each dword the write may land on. */
+	for (data = 0U; data < data_regs; data++)
+		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(data_grf + data), drv_xe_eu_grf_ud(state->gs_cut_grf));
+
+	/* Writes them after the vertex count. */
+	if (predicated != 0) {
+		drv_xe_eu_send_masked(&state->code,
+				      XE_EU_FLAG_F0_1,
+				      drv_xe_eu_null(),
+				      drv_xe_eu_grf(header_grf),
+				      drv_xe_eu_grf(data_grf),
+				      COMPILE_SFID_URB,
+				      descriptor,
+				      data_regs << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+				      0,
+				      0);
+	} else {
+		drv_xe_eu_send(&state->code,
+			       drv_xe_eu_null(),
+			       drv_xe_eu_grf(header_grf),
+			       drv_xe_eu_grf(data_grf),
+			       COMPILE_SFID_URB,
+			       descriptor,
+			       data_regs << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+			       0,
+			       0);
+	}
+
+	/* The registers of the write are free again. */
+	xe_compile_free(state, header_grf, header_regs);
+	xe_compile_free(state, data_grf, data_regs);
 	xe_compile_free(state, index_grf, 1U);
 }
 
@@ -899,6 +1235,20 @@ xe_compile_terminate_geometry(
 	/* The handle, without the instance bits, and the count, in the last two registers. */
 	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(COMPILE_MAX_GRF - 1U), drv_xe_eu_grf_ud(state->gs_out_grf));
 	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(COMPILE_MAX_GRF), drv_xe_eu_grf_ud(state->gs_count_grf));
+
+	/* Gen12.5 writes the count as one data register at the entry's first 16 bytes, with no mask. */
+	if (state->target->urb_through_lsc == 0U) {
+		drv_xe_eu_send(&state->code,
+			       drv_xe_eu_null(),
+			       drv_xe_eu_grf(COMPILE_MAX_GRF - 1U),
+			       drv_xe_eu_grf(COMPILE_MAX_GRF),
+			       COMPILE_SFID_URB,
+			       xe_compile_geometry_simd8_write(0U, 1U, 0, 0),
+			       1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+			       0,
+			       1);
+		return;
+	}
 
 	/* Writes the count at the entry's start and ends the thread. */
 	drv_xe_eu_send(&state->code,

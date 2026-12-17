@@ -153,6 +153,10 @@ CONFIG_USERLAND_PROGRAMS          += \
 	lp \
 	lpr \
 	ls \
+	lsblk \
+	lscpu \
+	lsipc \
+	lsmem \
 	lspci \
 	lsusb \
 	m4 \
@@ -310,14 +314,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	wayland \
 	wallpapers \
 	xserver \
-	i915-firmware \
-	intel-wifi-firmware \
-	intelbt-firmware \
-	nvidia-gsp-firmware \
-	amd-navi-firmware \
-	rtl8822b-firmware \
-	bcm43455-firmware \
-	brcmbt-firmware \
 	hand-hershey \
 	noto-color-emoji \
 	ca-certificates \

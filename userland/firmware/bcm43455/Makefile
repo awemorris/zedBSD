@@ -90,15 +90,6 @@ override BCM43455_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override BCM43455_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,bcm43455-firmware,$(BCM43455_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/bcm43455/bcm43455-firmware.notice,LICENCE.cypress,$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.cypress,4,$(BCM43455_FIRMWARE_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.cypress,5,$(BCM43455_FIRMWARE_FILES)),$(BCM43455_FIRMWARE_ZEDBSD_URL),$(BCM43455_FIRMWARE_LINUX_BASE_URL)/$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.cypress,3,$(BCM43455_FIRMWARE_FILES))$(BCM43455_FIRMWARE_LINUX_URL_SUFFIX),$(BCM43455_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,bcm43455-firmware,$(filter bcm43455-firmware,$(ZEDBSD_USER_PROGRAMS)),$(BCM43455_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(BCM43455_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error bcm43455-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter bcm43455-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: bcm43455-firmware-license
-firmware-licenses-pending: bcm43455-firmware-license-pending
-endif
 .PHONY: bcm43455-firmware-license bcm43455-firmware-license-pending
 bcm43455-firmware-license:
 	@if test ! -d '$(BCM43455_FIRMWARE_CACHE_DIR)'; then $(BCM43455_FIRMWARE_LICENSE_COMMAND); fi

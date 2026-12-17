@@ -36,9 +36,11 @@ Sets the tick rate of the calling processor to the nearest available to
 that was chosen.
 This is not a guarantee that the tick is delivered at that rate and at
 once; the HAL tries to deliver it at about that rate.
-Where the timer already runs, the tick that was armed is moved at once to the
-next multiple of the new period, so a fast tick is not left over after
-a slowdown and a slow one is not waited for after a speedup.
+Where the timer already runs, the tick that was armed is moved at once, so
+that the next tick comes no later than one new period from now (on ports that
+keep a common grid, at the next multiple of the new period); a fast tick is
+not left over after a slowdown and a slow one is not waited for after a
+speedup.
 The kernel uses the call to slow the tick of an idle processor.
 .PP
 Both functions turn interrupts off for a moment while they read or change the

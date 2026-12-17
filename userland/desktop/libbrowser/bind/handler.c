@@ -28,7 +28,10 @@
 /*
  * The event types whose handlers the interfaces have (the common part of
  * GlobalEventHandlers and WindowEventHandlers).  The table is constant for
- * the life of the program and ends with NULL.
+ * the life of the program and ends with NULL.  The pointer and touch
+ * handlers are left out until the engine fires those events, so that a page
+ * which picks its input path by testing for them (such as 'ontouchstart' in
+ * window) does not wait for events that never come.
  */
 static const char *const handler_types[] = {
 	"abort", "blur", "change", "click", "contextmenu", "dblclick", "error", "focus", "input", "keydown",
@@ -39,10 +42,9 @@ static const char *const handler_types[] = {
 	"seeking", "timeupdate",
 	"auxclick", "beforeinput", "beforematch", "beforetoggle", "cancel", "canplaythrough", "close", "copy", "cut",
 	"drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "emptied", "formdata",
-	"gotpointercapture", "invalid", "loadstart", "lostpointercapture", "paste", "pointercancel", "pointerdown",
-	"pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover", "pointerrawupdate", "pointerup",
+	"invalid", "loadstart", "paste",
 	"progress", "ratechange", "scrollend", "securitypolicyviolation", "selectionchange", "selectstart",
-	"slotchange", "stalled", "suspend", "toggle", "touchcancel", "touchend", "touchmove", "touchstart",
+	"slotchange", "stalled", "suspend", "toggle",
 	"transitioncancel", "transitionend", "transitionrun", "transitionstart", "animationcancel", "animationend",
 	"animationiteration", "animationstart", "volumechange", "waiting", "languagechange", "offline", "online",
 	"rejectionhandled", "unhandledrejection", "afterprint", "beforeprint",

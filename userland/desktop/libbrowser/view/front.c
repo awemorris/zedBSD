@@ -30,8 +30,10 @@
 #include "view/front.h"
 #include "view/frames.h"
 #include "view/remote.h"
+#include "view/stats.h"
 #include "view/style.h"
 #include "base/base.h"
+#include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
 
@@ -45,6 +47,9 @@
 
 /* The most notifications that wait for the program at once (more console lines are counted, then told in one line). */
 #define FRONT_NOTES_MAX		1024U
+
+/* How long a task of the script thread runs before it counts as a long one, in microseconds (the threshold of the W3C Long Tasks API). */
+#define FRONT_LONG_TASK_US	50000
 
 /* The stack of the script thread: the interpreter's recursion and the collector's scan of it. */
 #define FRONT_STACK_64		(8U * 1024U * 1024U)
@@ -109,6 +114,10 @@ struct front_call {
  * kind uses is the call's), with the strings the entry owns (NULL when
  * none).  checked says a commit carries the session the program saw; call
  * is the waiting call of a settle, a dump or a frame (NULL for the rest).
+ * pushed_us is when the program queued the entry and stamp_us, for an
+ * input, when the input was first made (0 for the rest); an entry that
+ * merged with the one before keeps the older times, so that its wait is not
+ * shown shorter than it was.
  */
 struct front_item {
 	int kind;
@@ -130,6 +139,8 @@ struct front_item {
 	char *code;
 	char *typed;
 	struct front_call *call;
+	int64_t pushed_us;
+	int64_t stamp_us;
 };
 
 /*
@@ -180,9 +191,15 @@ struct front_note {
  * script thread) and the threads of the page's iframes (frames, made
  * before the view and ended after it, by the script thread; the agent is
  * held through them for every task) and the settle the program waits for
- * (settling, NULL when none).  The program's thread's alone: shown
- * (the state its getters read, replaced in browser_view_process) and the
- * copy of the options and callbacks.
+ * (settling, NULL when none) and what the inputs of the round wait for:
+ * input_oldest_us is the oldest stamp of the inputs run since the last
+ * committed frame (0 for none) and input_pending how many they are.  The
+ * program's thread's alone: shown (the state its getters read, replaced in
+ * browser_view_process) and the copy of the options and callbacks.  The
+ * drawing thread's alone, read and written atomically: the frame it drew
+ * last (drawn_serial, 0 for none), the time of the oldest input that frame
+ * shows for the first time (drawn_input_us, taken by its first present) and
+ * the navigation it is of (drawn_nav).
  */
 struct view_front {
 	struct browser_view *view;
@@ -215,6 +232,11 @@ struct view_front {
 	struct view_style *style;
 	struct view_frames *frames;
 	struct front_call *settling;
+	int64_t input_oldest_us;
+	int64_t input_pending;
+	uint64_t drawn_serial;
+	int64_t drawn_input_us;
+	int64_t drawn_nav;
 };
 
 /*
@@ -231,6 +253,8 @@ static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height);
 static int front_push(struct browser_view *view, struct front_item *item);
+static int front_input_kind(int kind);
+static void front_task_noted(struct view_stats *stats, int64_t started_us);
 static void front_navigation(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
 static void front_note_free(struct front_note *note);
@@ -1192,9 +1216,40 @@ view_commit_release(
 }
 
 /*
+ * Notes, from the drawing thread, that a committed frame was drawn: the
+ * present that follows tells the view how long the inputs it shows waited.
+ * The same frame drawn again keeps the input its first drawing took.
+ */
+void
+view_front_drawn(
+	struct browser_view *view,
+	const struct view_commit *commit)
+{
+	struct view_front *front;
+	uint64_t drawn;
+
+	/* A view of the caller's thread has no front, and no frame to wait for. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return;
+
+	/* A frame drawn again is not a new one. */
+	drawn = __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE);
+	if (drawn == commit->serial)
+		return;
+
+	/* The frame's input and navigation first, then its number, which a present reads before them. */
+	__atomic_store_n(&front->drawn_input_us, commit->input_us, __ATOMIC_RELAXED);
+	__atomic_store_n(&front->drawn_nav, commit->nav, __ATOMIC_RELAXED);
+	__atomic_store_n(&front->drawn_serial, commit->serial, __ATOMIC_RELEASE);
+}
+
+/*
  * Tells a view of its own threads, from the drawing thread, that a frame
- * was presented: the script thread takes it as the chance for the page's
- * animation frames and its rendering update.
+ * was presented: the view counts how long the input the frame shows waited
+ * and the navigation's first present, and the script thread takes it as the
+ * chance for the page's animation frames and its rendering update.  A
+ * number of 0 is the frame drawn last.
  */
 void
 view_front_presented(
@@ -1202,11 +1257,31 @@ view_front_presented(
 	uint64_t serial)
 {
 	struct view_front *front;
+	struct view_stats *stats;
+	int64_t now;
+	int64_t input_us;
+	int64_t nav;
+	uint64_t drawn;
 
-	UNUSED_PARAMETER(serial);
+	/* The frame drawn last, which a number of 0 stands for. */
+	front = view_front_of(view);
+	stats = view_stats_of(view);
+	drawn = __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE);
+	if (serial == 0)
+		serial = drawn;
+
+	/* The present of the frame drawn last: its input's wait ends, once, and the navigation's first present is marked. */
+	if (serial != 0 && serial == drawn) {
+		now = wb_stats_now_us();
+		input_us = __atomic_exchange_n(&front->drawn_input_us, 0, __ATOMIC_RELAXED);
+		if (input_us != 0)
+			view_stats_input_presented(stats, now - input_us);
+		nav = __atomic_load_n(&front->drawn_nav, __ATOMIC_RELAXED);
+		if (nav == __atomic_load_n(&stats->nav_count, __ATOMIC_ACQUIRE))
+			view_stats_mark(stats, VIEW_MARK_PRESENT_FIRST, now);
+	}
 
 	/* The chance, and the script thread wakes. */
-	front = view_front_of(view);
 	wb_mutex_lock(&front->lock);
 
 	front->opportunity = 1;
@@ -1394,11 +1469,18 @@ front_loop(
 {
 	struct wb_vector taken;
 	struct front_item *item;
+	struct view_stats *stats;
 	size_t index;
+	int64_t now;
+	int64_t started;
+	int64_t waited;
 	int opportunity;
 	int changed;
 	int timeout;
 	int ending;
+
+	/* The view's counters, which the round's tasks and waits are noted in. */
+	stats = view_stats_of(front->view);
 
 	/* The first wait's bound (the page's timers are the agent's). */
 	view_frames_enter(front->frames);
@@ -1428,15 +1510,35 @@ front_loop(
 
 		wb_mutex_unlock(&front->lock);
 
+		/* How long each entry waited in the mailbox. */
+		now = wb_stats_now_us();
+		for (index = 0; index < taken.count; index++) {
+			item = wb_vector_at(&taken, index);
+			waited = now - item->pushed_us;
+			if (waited < 0)
+				waited = 0;
+			__atomic_fetch_add(&stats->mailbox_wait_us, waited, __ATOMIC_RELAXED);
+			view_stats_raise(&stats->mailbox_wait_max_us, waited);
+		}
+
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
 		view_frames_enter(front->frames);
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = __atomic_load_n(&front->ending, __ATOMIC_ACQUIRE);
 			if (!ending) {
+				started = wb_stats_now_us();
 				vm_agent_task_begin(&front->agent);
 				front_execute(front, item);
 				vm_agent_task_end(&front->agent);
+				front_task_noted(stats, started);
+
+				/* An input run waits for the next committed frame; the oldest of them is the one the frame's wait is measured from. */
+				if (front_input_kind(item->kind)) {
+					if (front->input_oldest_us == 0 || item->stamp_us < front->input_oldest_us)
+						front->input_oldest_us = item->stamp_us;
+					front->input_pending++;
+				}
 			} else if (item->call != NULL) {
 				front_answer(front, item->call, ECANCELED);
 				item->call = NULL;
@@ -1465,24 +1567,30 @@ front_loop(
 		}
 
 		/* What the frames of other agents asked of the page's documents, a task. */
+		started = wb_stats_now_us();
 		vm_agent_task_begin(&front->agent);
 		view_frames_deliver(front->frames);
 		vm_agent_task_end(&front->agent);
+		front_task_noted(stats, started);
 
 		/* A present came: the page's animation frames are due in the round. */
 		if (opportunity)
 			view_frame_opportunity(front->view);
 
 		/* The view's round (the news, the timers, the images), a task too. */
+		started = wb_stats_now_us();
 		vm_agent_task_begin(&front->agent);
 		browser_view_process(front->view);
 		vm_agent_task_end(&front->agent);
+		front_task_noted(stats, started);
 
 		/* What the program sees, with what the microtasks the rendering update left changed, and the calls of the round answered with it (a settle when the page is at rest). */
 		front_publish(front);
+		started = wb_stats_now_us();
 		vm_agent_task_begin(&front->agent);
 		changed = view_rendering_checkpoint(front->view);
 		vm_agent_task_end(&front->agent);
+		front_task_noted(stats, started);
 		if (changed)
 			front_publish(front);
 		for (index = 0; index < taken.count; index++) {
@@ -1652,11 +1760,18 @@ front_publish(
 	struct view_snapshot next;
 	struct view_snapshot old;
 	struct front_note *note;
+	struct view_stats *stats;
 	size_t index;
+	int64_t started;
+	int64_t length;
 	int changed;
 	int painted;
 	int wake;
 	int error;
+
+	/* The update's time is counted from here. */
+	stats = view_stats_of(front->view);
+	started = wb_stats_now_us();
 
 	/* The state now. */
 	memset(&next, 0, sizeof(next));
@@ -1672,6 +1787,13 @@ front_publish(
 		error = front_commit(front, next.width, next.height);
 		if (error == 0)
 			painted = 1;
+	}
+
+	/* Inputs that no frame took are counted as such: the page did not change for them. */
+	if (!painted) {
+		__atomic_fetch_add(&stats->input_unpainted, front->input_pending, __ATOMIC_RELAXED);
+		front->input_oldest_us = 0;
+		front->input_pending = 0;
 	}
 
 	/* The state replaces the published one when it differs. */
@@ -1718,6 +1840,14 @@ front_publish(
 		front->options.frame_wake(front->options.frame_wake_context);
 	if (wake && front->options.wake != NULL)
 		front->options.wake(front->options.wake_context);
+
+	/* The update, with the frame it committed, counted. */
+	length = wb_stats_now_us() - started;
+	if (length < 0)
+		length = 0;
+	__atomic_fetch_add(&stats->update_count, 1, __ATOMIC_RELAXED);
+	__atomic_fetch_add(&stats->update_us, length, __ATOMIC_RELAXED);
+	view_stats_raise(&stats->update_max_us, length);
 }
 
 /*
@@ -1734,6 +1864,7 @@ front_commit(
 {
 	struct view_commit *commit;
 	struct view_commit *old;
+	struct view_stats *stats;
 	struct paint_scene *scene;
 	layout_unit scroll_y;
 	int error;
@@ -1764,6 +1895,18 @@ front_commit(
 	commit->height = height;
 	commit->serial = front->commit_serial;
 
+	/* The inputs the frame shows for the first time, and the navigation it is of. */
+	stats = view_stats_of(front->view);
+	commit->input_us = front->input_oldest_us;
+	commit->nav = __atomic_load_n(&stats->nav_count, __ATOMIC_ACQUIRE);
+
+	/* The frame before, when nobody drew it, is replaced by this one: the input it showed first is shown by this frame, and waited since then. */
+	old = front->latest;
+	if (old != NULL && old->input_us != 0 && old->serial != __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE)) {
+		if (commit->input_us == 0 || old->input_us < commit->input_us)
+			commit->input_us = old->input_us;
+	}
+
 	/* The latest; the old one goes when nobody draws from it. */
 	wb_mutex_lock(&front->lock);
 
@@ -1774,6 +1917,12 @@ front_commit(
 
 	/* The front's hold on the old one ends. */
 	view_commit_release(old);
+
+	/* The frame took the inputs that waited; it is counted, and the navigation's marks look at its list. */
+	front->input_oldest_us = 0;
+	front->input_pending = 0;
+	__atomic_fetch_add(&stats->commit_count, 1, __ATOMIC_RELAXED);
+	view_stats_note_list(stats, &scene->list, scroll_y, height);
 
 	/* Succeeded: the drawing thread draws this one next. */
 	return 0;
@@ -1916,9 +2065,21 @@ front_push(
 {
 	struct view_front *front;
 	struct front_item *last;
+	int64_t now;
+	int64_t older_pushed_us;
+	int64_t older_stamp_us;
+	int input;
 	int press;
 	int merged;
 	int error;
+
+	/* When the entry was queued, and for an input when it was made: the clocks of the mailbox's wait and of the input's wait for its frame. */
+	now = wb_stats_now_us();
+	item->pushed_us = now;
+	item->stamp_us = 0;
+	input = front_input_kind(item->kind);
+	if (input)
+		item->stamp_us = now;
 
 	/* Presses are bounded; releases, the focus and the commands are not. */
 	front = view_front_of(view);
@@ -1938,8 +2099,12 @@ front_push(
 		last = wb_vector_at(&front->items, front->items.count - 1U);
 	if (last != NULL && last->kind == item->kind) {
 		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME) {
-			/* The newer move, size or scheme stands for both. */
+			/* The newer move, size or scheme stands for both, with the older times (the wait of the first). */
+			older_pushed_us = last->pushed_us;
+			older_stamp_us = last->stamp_us;
 			*last = *item;
+			last->pushed_us = older_pushed_us;
+			last->stamp_us = older_stamp_us;
 			merged = 1;
 		} else if (item->kind == FRONT_WHEEL && last->modifiers == item->modifiers) {
 			/* The turns add up, at the newer place. */
@@ -1969,8 +2134,56 @@ front_push(
 		return error;
 	}
 
+	/* An input queued is counted. */
+	if (input)
+		__atomic_fetch_add(&view_stats_of(view)->input_count, 1, __ATOMIC_RELAXED);
+
 	/* Succeeded: the entry waits for the script thread. */
 	return 0;
+}
+
+/* Tells whether an entry of the mailbox is an input of the person (the ones whose wait for a frame is measured). */
+static int
+front_input_kind(
+	int kind)
+{
+	/* By the kind of the entry. */
+	switch (kind) {
+	case FRONT_MOVE:
+	case FRONT_BUTTON:
+	case FRONT_LEAVE:
+	case FRONT_WHEEL:
+	case FRONT_KEY:
+	case FRONT_FOCUS:
+	case FRONT_COMPOSE:
+	case FRONT_COMMIT:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Every other entry is a command of the program. */
+	return 0;
+}
+
+/* Counts a task of the script thread that began at a time: its length for the longest and the long ones. */
+static void
+front_task_noted(
+	struct view_stats *stats,
+	int64_t started_us)
+{
+	int64_t length;
+
+	/* How long the task ran. */
+	length = wb_stats_now_us() - started_us;
+	if (length < 0)
+		length = 0;
+
+	/* The count, the longest, and the ones past the threshold of a long task. */
+	__atomic_fetch_add(&stats->task_count, 1, __ATOMIC_RELAXED);
+	view_stats_raise(&stats->task_max_us, length);
+	if (length > FRONT_LONG_TASK_US)
+		__atomic_fetch_add(&stats->task_long, 1, __ATOMIC_RELAXED);
 }
 
 /*

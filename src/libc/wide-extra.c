@@ -34,6 +34,16 @@ uchar_internal_state(void)
 	return state != NULL ? state : &bootstrap;
 }
 
+static mbstate_t *
+uchar32_internal_state(void)
+{
+	static mbstate_t bootstrap;
+	void *state = __libc_internal_mbstate != NULL ?
+	    __libc_internal_mbstate(3) : NULL;
+
+	return state != NULL ? state : &bootstrap;
+}
+
 wchar_t *wcscat(wchar_t *d, const wchar_t *s) { wcscpy(d + wcslen(d), s); return d; }
 wchar_t *wcsncat(wchar_t *d, const wchar_t *s, size_t n)
 { wchar_t *p = d + wcslen(d); while (n-- && *s) *p++ = *s++; *p = 0; return d; }
@@ -193,10 +203,36 @@ int wscanf(const wchar_t *f,...) {va_list ap;va_start(ap,f);int r=vwscanf(f,ap);
 size_t wcsftime(wchar_t *output,size_t size,const wchar_t *format,const struct tm *timeptr)
 { char *f=wide_to_bytes(format,NULL); if(!f)return 0; size_t cap=size?size*4:1;char *text=malloc(cap);if(!text){free(f);return 0;}size_t n=strftime(text,cap,f,timeptr);free(f);if(!n){free(text);return 0;}const char *p=text;mbstate_t state={0};size_t r=mbsrtowcs(output,&p,size,&state);free(text);return r==(size_t)-1||r>=size?0:r; }
 
-size_t mbrtoc32(char32_t *out,const char *s,size_t n,mbstate_t *state)
-{ wchar_t wc; size_t r=mbrtowc(&wc,s,n,state);if(out&&r!=(size_t)-1&&r!=(size_t)-2)*out=(char32_t)wc;return r; }
-size_t c32rtomb(char *s,char32_t c,mbstate_t *state)
-{ if(c>0x10ffffU||(c>=0xd800U&&c<=0xdfffU)){errno=EILSEQ;return(size_t)-1;}return wcrtomb(s,(wchar_t)c,state); }
+size_t
+mbrtoc32(char32_t *out, const char *s, size_t n, mbstate_t *state)
+{
+	wchar_t wc = 0;
+	size_t r;
+
+	/* Uses the conversion state of this function when none is given. */
+	if (!state)
+		state = uchar32_internal_state();
+
+	/* A null pointer resets the state and stores nothing. */
+	if (!s)
+		return mbrtowc(NULL, NULL, n, state);
+	r = mbrtowc(&wc, s, n, state);
+	if (out && r != (size_t)-1 && r != (size_t)-2)
+		*out = (char32_t)wc;
+	return r;
+}
+size_t
+c32rtomb(char *s, char32_t c, mbstate_t *state)
+{
+	/* Uses the conversion state of this function when none is given. */
+	if (!state)
+		state = uchar32_internal_state();
+	if (c > 0x10ffffU || (c >= 0xd800U && c <= 0xdfffU)) {
+		errno = EILSEQ;
+		return (size_t)-1;
+	}
+	return wcrtomb(s, (wchar_t)c, state);
+}
 size_t mbrtoc16(char16_t *out,const char *s,size_t n,mbstate_t *state)
 {
 	if (!state)

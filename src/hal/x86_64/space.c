@@ -2366,7 +2366,8 @@ table_release(
  * rounded up to pages, which the failure injection of a check build tests
  * (zero for a window with no injection).
  * Output: *head is the first page of the chain, or 0 when count is 0.
- * Errors: HAL_ERR_NOMEM, and then *head is 0.
+ * Errors: the status alloc_page() gave (HAL_ERR_NOMEM when the injection
+ * refused the take), and then *head is 0.
  */
 static int
 window_table_take(
@@ -2391,7 +2392,7 @@ window_table_take(
 		if (error != HAL_OK) {
 			window_table_return(&first);
 			*head = 0;
-			return HAL_ERR_NOMEM;
+			return error;
 		}
 
 		/* Chains the page. */
