@@ -163,6 +163,15 @@ mutate M49 's/(file_pool_chunk_release\(.*?)vm_phys_kernel_freed\(1U\);/$1(void)
 # M50: a claimed page is never settled.
 mutate M50 's/\tvm_phys_kernel_settle\(1U\);\n//'
 
+# M51: the number a description is given does not count up.
+mutate M51 's/atomic_u64_fetch_add_relaxed\(&file_serial_last, 1U\) \+\n\t    1U;/atomic_u64_fetch_add_relaxed(&file_serial_last, 0U) +\n\t    1U;/'
+# M52: the number is made from the address of the description.
+mutate M52 's/file->f_serial = atomic_u64_fetch_add_relaxed\(&file_serial_last, 1U\) \+\n\t    1U;/file->f_serial = (uint64_t)((uintptr_t)file \/ sizeof(*file));/'
+# M53: the description is given no number.
+mutate M53 's/file->f_serial = atomic_u64_fetch_add_relaxed\(&file_serial_last, 1U\) \+\n\t    1U;//'
+# M54: the first number is zero.
+mutate M54 's/atomic_u64_fetch_add_relaxed\(&file_serial_last, 1U\) \+\n\t    1U;/atomic_u64_fetch_add_relaxed(&file_serial_last, 1U);/'
+
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
 	exit 1
