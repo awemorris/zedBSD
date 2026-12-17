@@ -12,6 +12,7 @@
  */
 
 #include "apps/terminal-win32/vi-tre-win32.h"
+#include "src/libc/locale-collate.h"
 
 #include <stdint.h>
 
@@ -96,4 +97,46 @@ vi_tre_mbtowc(
 
 	/* Returns the UTF-8 byte length consumed. */
 	return (int)needed;
+}
+
+/*
+ * The collating symbol [.name.] and the equivalence class [=name=] as the C
+ * locale has them (the patterns' locale has no collation tables here): a
+ * name of one character stands for that character, and a character's class
+ * is the character alone.
+ */
+int
+__zed_collate_symbol(
+	locale_t locale,
+	const char *name,
+	size_t length,
+	uint32_t *seq,
+	size_t *seq_len)
+{
+	wchar_t wc;
+	int used;
+
+	(void)locale;
+	if (length == 0U)
+		return -1;
+	used = vi_tre_mbtowc(&wc, name, length);
+	if (used <= 0 || (size_t)used != length)
+		return -1;
+	seq[0] = (uint32_t)wc;
+	*seq_len = 1U;
+	return 0;
+}
+
+int
+__zed_collate_equiv(
+	locale_t locale,
+	uint32_t character,
+	uint32_t *out,
+	size_t capacity)
+{
+	(void)locale;
+	if (capacity == 0U)
+		return 0;
+	out[0] = character;
+	return 1;
 }

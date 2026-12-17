@@ -161,6 +161,7 @@ endforeach()
 set(MIKUTERM_VI_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/vi-include)
 configure_file(${MIKUTERM_ROOT}/include/libc/regex.h ${MIKUTERM_VI_INCLUDE}/regex.h COPYONLY)
 configure_file(${MIKUTERM_ROOT}/include/libc/terminfo.h ${MIKUTERM_VI_INCLUDE}/terminfo.h COPYONLY)
+configure_file(${MIKUTERM_ROOT}/include/libc/locale-format.h ${MIKUTERM_VI_INCLUDE}/locale-format.h COPYONLY)
 
 # The version, for the resource and Help > About.
 configure_file(${MIKUTERM_VERSION_IN} ${MIKUTERM_INCLUDE}/mikuterm-version.h @ONLY)

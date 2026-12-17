@@ -22,8 +22,8 @@
 #include <string.h>
 #ifndef _WIN32
 #include <signal.h>
-#include <unistd.h>
 #endif
+#include <unistd.h>
 
 /* The number of lines a window shows when nothing says otherwise. */
 #define EX_DEFAULT_WINDOW 23L
@@ -46,7 +46,9 @@ static int append_list_text(struct ex_string *out, const char *text, size_t leng
 static void trim_blanks(char *text);
 static int expand_names(struct vi_editor *editor, const char *text, int allow_bang, struct ex_string *out, int *changed);
 static int run_shell(struct vi_editor *editor, const char *command, const char *input_path, const char *output_path);
+#ifndef _WIN32
 static int append_quoted(struct ex_string *out, const char *text);
+#endif
 static int make_temporary(char *path, size_t size);
 static int read_text_file(struct vi_editor *editor, const char *path, struct ex_string *text);
 static int read_shell_output(struct vi_editor *editor, const char *command, struct ex_string *text);
@@ -2904,6 +2906,7 @@ run_shell(
 #endif
 }
 
+#ifndef _WIN32
 /* Adds a text in single quotes, so that the shell reads it as one word. */
 static int
 append_quoted(
@@ -2940,6 +2943,7 @@ append_quoted(
 	/* Succeeded. */
 	return 0;
 }
+#endif
 
 /* Makes a new temporary file and gives its descriptor and path. */
 static int

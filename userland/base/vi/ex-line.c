@@ -51,7 +51,11 @@ static volatile sig_atomic_t ex_hangup_requested;
 static char *ex_line_storage;
 static size_t ex_line_capacity;
 
+#ifndef _WIN32
 static void ex_signal_handler(int number);
+#else
+static ssize_t read_stdin_line(char **storage, size_t *capacity);
+#endif
 static int input_from_feed(struct vi_editor *editor, struct ex_string *text, int *finished);
 static int input_from_terminal(struct vi_editor *editor, struct ex_string *text, int *finished);
 static int input_from_stdin(struct vi_editor *editor, struct ex_string *text, int *finished);
@@ -69,12 +73,14 @@ int
 ex_run(
 	struct vi_editor *editor)
 {
+#ifndef _WIN32
 	struct sigaction action;
 	struct sigaction old_interrupt;
 	struct sigaction old_hangup;
 	struct sigaction old_terminate;
 	sigset_t unblock;
 	sigset_t old_mask;
+#endif
 	struct ex_string line;
 	int status;
 	int is_terminal;
@@ -85,6 +91,7 @@ ex_run(
 	ex_hangup_requested = 0;
 	editor->ex_visual = 0;
 
+#ifndef _WIN32
 	/* Takes the signals that end a command or the session, without restarting a read. */
 	memset(&action, 0, sizeof(action));
 	action.sa_handler = ex_signal_handler;
@@ -100,6 +107,7 @@ ex_run(
 	(void)sigaddset(&unblock, SIGHUP);
 	(void)sigaddset(&unblock, SIGTERM);
 	(void)sigprocmask(SIG_UNBLOCK, &unblock, &old_mask);
+#endif
 
 	/* An interactive session writes the prompt; a script does not. */
 	is_terminal = isatty(STDIN_FILENO);
@@ -161,10 +169,12 @@ ex_run(
 
 	/* Gives the signals back as they were. */
 	ex_string_free(&line);
+#ifndef _WIN32
 	(void)sigprocmask(SIG_SETMASK, &old_mask, NULL);
 	(void)sigaction(SIGINT, &old_interrupt, NULL);
 	(void)sigaction(SIGHUP, &old_hangup, NULL);
 	(void)sigaction(SIGTERM, &old_terminate, NULL);
+#endif
 
 	/* Succeeded: the caller reads quit and ex_visual. */
 	return 0;
@@ -478,7 +488,11 @@ ex_read_line(
 	UNUSED_PARAMETER(editor);
 
 	/* Reads up to the newline. */
+#ifndef _WIN32
 	count = getline(&ex_line_storage, &ex_line_capacity, stdin);
+#else
+	count = read_stdin_line(&ex_line_storage, &ex_line_capacity);
+#endif
 	if (count < 0) {
 		/* A signal cut the read short; the caller looks at which one. */
 		error = errno;
@@ -581,6 +595,7 @@ ex_string_append(
 	return 0;
 }
 
+#ifndef _WIN32
 /* Notes a signal that ends a command or the session. */
 static void
 ex_signal_handler(
@@ -593,6 +608,46 @@ ex_signal_handler(
 		ex_hangup_requested = 1;
 	}
 }
+#else
+/* Reads one line of the standard input with its newline, as getline does. */
+static ssize_t
+read_stdin_line(
+	char **storage,
+	size_t *capacity)
+{
+	size_t length;
+	size_t grown;
+	char *bigger;
+	int c;
+
+	length = 0;
+	for (;;) {
+		c = getc(stdin);
+		if (c == EOF) {
+			break;
+		}
+		if (length + 2 > *capacity) {
+			grown = *capacity < 128 ? 128 : *capacity * 2;
+			bigger = realloc(*storage, grown);
+			if (bigger == NULL) {
+				errno = ENOMEM;
+				return -1;
+			}
+			*storage = bigger;
+			*capacity = grown;
+		}
+		(*storage)[length++] = (char)c;
+		if (c == '\n') {
+			break;
+		}
+	}
+	if (length == 0) {
+		return -1;
+	}
+	(*storage)[length] = '\0';
+	return (ssize_t)length;
+}
+#endif
 
 /* Takes the next line of the text being run into the lines of an append, up to the period. */
 static int
