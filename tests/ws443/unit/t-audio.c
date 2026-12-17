@@ -42,6 +42,7 @@
 #include <kern/clock.h>
 
 #include "ace-internal.h"
+#include "ace-test.h"
 #include "ace-regs.h"
 #include "acpimodel.h"
 #include "ampmodel.h"
@@ -677,9 +678,9 @@ snap(
 	out->ring = ctl->dir[0].ring;
 	out->ctl_state = ctl->state;
 	mutex_unlock(&ctl->ctl_mutex);
-	mutex_lock(&ctl->bus.lock);
-	out->port_state = ctl->ports.state[0];
-	mutex_unlock(&ctl->bus.lock);
+	mutex_lock(&ace_test_bus(ctl)->lock);
+	out->port_state = ace_test_ports(ctl)->state[0];
+	mutex_unlock(&ace_test_bus(ctl)->lock);
 	flags = spin_lock_irqsave(&ctl->irq_lock);
 	out->irq_running = ctl->irq_running[0];
 	out->irq_frag_done = ctl->irq_frag_done[0];
@@ -1513,9 +1514,9 @@ test_stalled_stop(void)
 
 	/* The data ports, as the mirror says idle, are not touched by calls that have nothing to do. */
 	commands = command_count();
-	CHECK_EQ_INT(sdw_port_enable(&ctl->ports, 0), EIO);
-	CHECK_EQ_INT(sdw_port_disable(&ctl->ports, 0), 0);
-	CHECK_EQ_INT(sdw_port_deprepare(&ctl->ports, 0), 0);
+	CHECK_EQ_INT(sdw_port_enable(ace_test_ports(ctl), 0), EIO);
+	CHECK_EQ_INT(sdw_port_disable(ace_test_ports(ctl), 0), 0);
+	CHECK_EQ_INT(sdw_port_deprepare(ace_test_ports(ctl), 0), 0);
 	CHECK_EQ_U32(command_count(), commands);
 	snap(&s);
 	CHECK_EQ_U32(s.port_state, PORT_IDLE);

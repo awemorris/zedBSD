@@ -338,6 +338,9 @@ link_set(
 	link->link_offset = LINK;
 	link->ext_pointer = POINTER;
 	link->sublink = sublink;
+
+	/* The first sublink owns the synchronisation period, as the driver gives it to the first link in use. */
+	link->sync_owner = (sublink == 0U) ? 1U : 0U;
 }
 
 /* The properties of the platform: only the two interface fields. */
@@ -678,6 +681,46 @@ test_second_sublink(void)
 	finish();
 }
 
+/* The synchronisation period is written by the link that owns it, whichever sublink that is. */
+static void
+test_sync_owner_second(void)
+{
+	struct ace_sdw_link link;
+	struct ace_acpi_link acpi;
+
+	setup(1, 0, 0, 0);
+	link_set(&link, 1);
+	link.sync_owner = 1;
+	acpi_x9(&acpi);
+
+	CHECK_EQ_INT(ace_sdwshim_start(&wrapped, &link, &acpi), 0);
+
+	/* The period is written once, with the update bit, and the hardware cleared that bit. */
+	CHECK_EQ_U32(count_writes(LSYNC), 1);
+	CHECK(find_write(0, LSYNC, 1, 0x0010257FU) >= 0);
+	CHECK_EQ_U32(regmodel_peek(&model, LSYNC, 4), 0x0000257F);
+	CHECK_EQ_INT(ace_sdwshim_stop(&wrapped, &link, &acpi), 0);
+	CHECK_EQ_U32(fake_failures(), 0);
+	finish();
+}
+
+/* A link that was never started can be stopped: the power it never had is already gone. */
+static void
+test_stop_unstarted(void)
+{
+	struct ace_sdw_link link;
+	struct ace_acpi_link acpi;
+
+	setup(1, 0, 0, 0);
+	link_set(&link, 1);
+	acpi_x9(&acpi);
+
+	CHECK_EQ_INT(ace_sdwshim_stop(&wrapped, &link, &acpi), 0);
+	CHECK_EQ_U32(regmodel_peek(&model, LCTL, 4), 0);
+	CHECK_EQ_U32(fake_failures(), 0);
+	finish();
+}
+
 /* The last sublink the power bits can hold uses bits 22 and 29. */
 static void
 test_last_sublink(void)
@@ -986,6 +1029,8 @@ main(void)
 		test_actmctl_value,
 		test_start_map_stop,
 		test_second_sublink,
+		test_sync_owner_second,
+		test_stop_unstarted,
 		test_last_sublink,
 		test_pointer,
 		test_pdi_caps,

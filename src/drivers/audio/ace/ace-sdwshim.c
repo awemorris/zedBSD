@@ -120,7 +120,7 @@ static int ace_sdwshim_program(const struct drv_ace_io *io, const struct ace_sdw
  * Starts a SoundWire link.
  *
  * The link is powered first, then its clock source, the synchronisation
- * period (for the first sublink only), the link interrupt and the
+ * period (for the link that owns it only), the link interrupt and the
  * active-management control register are programmed.  A failure after the
  * power was switched on powers the link down again, so the caller never has
  * to undo a half-started link.
@@ -589,10 +589,11 @@ ace_sdwshim_program(
 	io->write32(io->context, offset, value);
 
 	/*
-	 * Programs the synchronisation period of the first sublink, which
-	 * hardware clears once the link is active, and waits for that.
+	 * Programs the synchronisation period, which the links share, in the
+	 * link that owns it; hardware clears the update bit once the link is
+	 * active, and this waits for that.
 	 */
-	if (link->sublink == 0) {
+	if (link->sync_owner != 0U) {
 		offset = link->link_offset + ACE_LINK_REG_LSYNC;
 		value = io->read32(io->context, offset);
 		value &= ~ACE_LSYNC_SYNCPRD_MASK;

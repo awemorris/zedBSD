@@ -73,6 +73,9 @@ struct sdw_bus {
 	const struct drv_ace_io *io;
 	struct sdw_bus_hooks hooks;
 
+	/* The number of the link the bus serves, for the log lines. */
+	unsigned link;
+
 	/* The frame the manager was started with, kept for the clock registers. */
 	struct sdw_bus_shape shape;
 
@@ -103,6 +106,14 @@ struct sdw_bus {
 		uint8_t page1;
 		uint8_t page2;
 		unsigned timeouts;
+
+		/*
+		 * The interrupt sources of the peripheral's control port the
+		 * driver of the peripheral wants on besides the parity error
+		 * and the bus clash.  Set by sdw_bus_dev_props and kept across
+		 * a start.
+		 */
+		uint8_t int1_extra;
 	} dev[SDW_DEV_BROADCAST];
 	/* fields: end */
 };

@@ -495,6 +495,7 @@ ace_pci_shutdown(
 {
 	struct ace_controller *ctl;
 	unsigned flags;
+	unsigned link;
 	int error;
 
 	/* A controller that is not bound has nothing to quiet. */
@@ -533,16 +534,30 @@ ace_pci_shutdown(
 					ACE_LCTL_INTEN,
 					0);
 
-		/* The manager's interrupts are masked only when its lock is free. */
-		if (mutex_trylock(&ctl->bus.lock) != 0) {
-			sdw_cdns_stop(&ctl->cdns);
+		/* The managers' interrupts are masked only when their locks are free. */
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
 
-			mutex_unlock(&ctl->bus.lock);
+			if (mutex_trylock(&ctl->links[link].bus.lock) != 0) {
+				sdw_cdns_stop(&ctl->links[link].cdns);
+
+				mutex_unlock(&ctl->links[link].bus.lock);
+			}
 		}
 
-		error = ace_sdwshim_stop(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
-		if (error != 0)
-			kern_logf("ace: link power down failed: %d\n", error);
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
+
+			error = ace_sdwshim_stop(&ctl->io, &ctl->links[link].shim, &ctl->acpi.links[link].props);
+			if (error != 0)
+				kern_logf("ace: link power down failed: %d\n", error);
+		}
 	}
 }
 
@@ -1122,31 +1137,52 @@ ace_pci_link_start(
 	struct ace_controller *ctl,
 	const char **stage)
 {
+	unsigned link;
+	unsigned undo;
 	int error;
 
-	/* Marks the link on so the interrupt handler looks at it. */
+	/* Marks the links on so the interrupt handler looks at them. */
 	ace_pci_flags_update(ctl, ACE_FLAG_LINK_ON, 0);
 
-	/* Powers the link, synchronises it and enables its interrupt. */
-	*stage = "link-power";
-	error = ace_sdwshim_start(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
-	if (error != 0) {
-		/*
-		 * The start powered the link down again itself, so there is
-		 * nothing for the stop path to undo on the link.
-		 */
-		ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
+	/* The links come up in the order of their numbers, each one powered and then started. */
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
 
-		return error;
+		/* Powers the link, synchronises it and enables its interrupt. */
+		*stage = "link-power";
+		error = ace_sdwshim_start(&ctl->io, &ctl->links[link].shim, &ctl->acpi.links[link].props);
+		if (error != 0) {
+			/*
+			 * The start powered this link down again itself; the
+			 * links that came up before it are stopped, last first.
+			 */
+			for (undo = link;
+			     undo > 0U;
+			     undo--) {
+				if ((ctl->link_mask & (1U << (undo - 1U))) == 0U)
+					continue;
+
+				sdw_bus_stop(&ctl->links[undo - 1U].bus);
+				(void)ace_sdwshim_stop(&ctl->io, &ctl->links[undo - 1U].shim,
+						       &ctl->acpi.links[undo - 1U].props);
+			}
+
+			ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
+
+			return error;
+		}
+
+		/* Starts the manager with the frame of the link. */
+		*stage = "bus-start";
+		error = sdw_bus_start(&ctl->links[link].bus, &ctl->shape);
+		if (error != 0)
+			return error;
 	}
 
-	/* Starts the manager with the frame of the link. */
-	*stage = "bus-start";
-	error = sdw_bus_start(&ctl->bus, &ctl->shape);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the manager runs and the peripheral can attach. */
+	/* Succeeded: the managers run and the peripherals can attach. */
 	return 0;
 }
 
@@ -1159,23 +1195,40 @@ ace_pci_hw_down(
 	struct ace_controller *ctl)
 {
 	unsigned flags;
+	unsigned link;
 	int error;
 
 	flags = ace_pci_flags(ctl);
 
 	/*
-	 * Stops the manager first, then drops the marker before the link's
+	 * Stops the managers first, then drops the marker before the links'
 	 * power, so the interrupt handler never reads a link whose power is
-	 * going away.
+	 * going away.  A link that was not started is stopped all the same: the
+	 * power it never had is already gone.
 	 */
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
-		sdw_bus_stop(&ctl->bus);
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
+
+			sdw_bus_stop(&ctl->links[link].bus);
+		}
+
 		ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
 
-		/* Powers the link down; a failure leaves it to the reset below. */
-		error = ace_sdwshim_stop(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
-		if (error != 0)
-			kern_logf("ace: link power down failed: %d\n", error);
+		/* Powers the links down; a failure leaves it to the reset below. */
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
+
+			error = ace_sdwshim_stop(&ctl->io, &ctl->links[link].shim, &ctl->acpi.links[link].props);
+			if (error != 0)
+				kern_logf("ace: link power down failed: %d\n", error);
+		}
 	}
 
 	/* Masks the interrupt and keeps the controller in reset. */
@@ -1345,6 +1398,7 @@ ace_pci_start(
 {
 	struct sdw_bus_hooks hooks;
 	uint32_t cdns_base;
+	unsigned link;
 	int error;
 
 	/* Maps and claims the register window. */
@@ -1371,16 +1425,27 @@ ace_pci_start(
 
 	ace_pci_step(ctl, ACE_STATE_ACPI);
 
-	/* Makes the bus over the Cadence block of the link. */
-	cdns_base = ctl->sdw_link.ext_pointer + ACE_SDW_CDNS_OFFSET +
-	    ctl->sdw_link.sublink * ACE_SDW_INSTANCE_STRIDE;
+	/* Makes the bus over the Cadence block of each link in use. */
 	hooks.trouble = ace_pci_trouble;
 	hooks.context = ctl;
 
 	*stage = "bus-init";
-	error = sdw_bus_init(&ctl->bus, &ctl->cdns, &ctl->io, cdns_base, &hooks);
-	if (error != 0)
-		return error;
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		cdns_base = ctl->links[link].shim.ext_pointer + ACE_SDW_CDNS_OFFSET +
+		    ctl->links[link].shim.sublink * ACE_SDW_INSTANCE_STRIDE;
+		error = sdw_bus_init(&ctl->links[link].bus, &ctl->links[link].cdns, &ctl->io, cdns_base, &hooks);
+		if (error != 0)
+			return error;
+
+		/* The number the log lines name the link by. */
+		ctl->links[link].bus.link = link;
+		ctl->links[link].cdns.link = link;
+	}
 
 	/* Makes the stream pool and the fixed data port layout. */
 	*stage = "streams";
@@ -1590,12 +1655,30 @@ ace_pci_discover(
 	if (error != 0)
 		return error;
 
-	/* The frame the manager runs, from the properties of the first link in use. */
-	*stage = "shape";
+	/*
+	 * The place of each link in use: the sublinks of the one SoundWire block
+	 * follow each other, and the first link in use owns the synchronisation
+	 * period the links share.
+	 */
 	for (first = 0;
 	     (ctl->link_mask & ((unsigned)1U << first)) == 0U;
 	     first++)
 		;
+
+	for (index = 0;
+	     index < ACE_LINKS_MAX;
+	     index++) {
+		if ((ctl->link_mask & ((unsigned)1U << index)) == 0U)
+			continue;
+
+		ctl->links[index].shim.link_offset = ctl->sdw_link.link_offset;
+		ctl->links[index].shim.ext_pointer = ctl->sdw_link.ext_pointer;
+		ctl->links[index].shim.sublink = index;
+		ctl->links[index].shim.sync_owner = (index == first) ? 1U : 0U;
+	}
+
+	/* The frame the manager runs, from the properties of the first link in use. */
+	*stage = "shape";
 
 	link = &ctl->acpi.links[first].props;
 	if (link->rows == 0U || link->frame_rate == 0U)
@@ -1867,7 +1950,6 @@ ace_pci_fn_create_one(
 	fn->dev_num = 0;
 	fn->present = 0;
 	fn->child_count = count;
-	ctl->codec_adr = adr;
 
 	/* Binds each amplifier that has a driver to the control bus the codec lends. */
 	bus = NULL;
@@ -1973,6 +2055,7 @@ ace_pci_streams_init(
 	struct sdw_dp_layout play;
 	struct sdw_dp_layout capture;
 	uint16_t gcap;
+	unsigned link;
 	int error;
 
 	/* The number of streams of each direction is in the global capabilities. */
@@ -1986,9 +2069,16 @@ ace_pci_streams_init(
 	if (error != 0)
 		return error;
 
-	error = sdw_port_init(&ctl->ports, &ctl->bus, &play, &capture);
-	if (error != 0)
-		return error;
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		error = sdw_port_init(&ctl->links[link].ports, &ctl->links[link].bus, &play, &capture);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the streams and the ports are ready to be used. */
 	return 0;

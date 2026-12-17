@@ -763,6 +763,7 @@ audio_prepare_hw(
 	uint32_t first_fragment)
 {
 	struct ace_stream *hda;
+	struct ace_link *link;
 	unsigned pdi;
 	int capture;
 	int error;
@@ -771,8 +772,11 @@ audio_prepare_hw(
 	capture = (int)dir;
 	pdi = audio_pdi(dir);
 
+	/* The data flows through the link the codec is on. */
+	link = &ctl->links[ctl->fn[0].link];
+
 	/* Clears the stream map first, so the stream is not mapped while it changes. */
-	error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, pdi, 0, ACE_AUDIO_CHANNELS, capture);
+	error = ace_sdwshim_pdi_map(&ctl->io, &link->shim, pdi, 0, ACE_AUDIO_CHANNELS, capture);
 	if (error != 0)
 		return error;
 
@@ -789,16 +793,16 @@ audio_prepare_hw(
 		return error;
 
 	/* Maps the stream tag to the manager's data interface. */
-	error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, pdi, hda->tag, ACE_AUDIO_CHANNELS, capture);
+	error = ace_sdwshim_pdi_map(&ctl->io, &link->shim, pdi, hda->tag, ACE_AUDIO_CHANNELS, capture);
 	if (error != 0)
 		return error;
 
 	/* Prepares the data ports of both sides and configures the interface. */
-	error = sdw_port_prepare(&ctl->ports, capture);
+	error = sdw_port_prepare(&link->ports, capture);
 	if (error != 0)
 		return error;
 
-	error = sdw_bus_pdi_config(&ctl->bus, pdi, ACE_AUDIO_CHANNELS, capture);
+	error = sdw_bus_pdi_config(&link->bus, pdi, ACE_AUDIO_CHANNELS, capture);
 	if (error != 0)
 		return error;
 
@@ -829,6 +833,7 @@ audio_unprepare(
 	unsigned ports)
 {
 	struct ace_stream *hda;
+	struct ace_link *link;
 	unsigned flags;
 	int capture;
 	int error;
@@ -837,15 +842,18 @@ audio_unprepare(
 	capture = (int)dir;
 	flags = ace_pci_flags(ctl);
 
+	/* The data flows through the link the codec is on. */
+	link = &ctl->links[ctl->fn[0].link];
+
 	/* The ports, the stream map and the link ownership need the link. */
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
 		if (ports != 0U) {
-			error = sdw_port_deprepare(&ctl->ports, capture);
+			error = sdw_port_deprepare(&link->ports, capture);
 			if (error != 0)
 				kern_logf("ace: port deprepare failed: %d\n", error);
 		}
 
-		error = ace_sdwshim_pdi_map(&ctl->io, &ctl->sdw_link, audio_pdi(dir), 0, ACE_AUDIO_CHANNELS, capture);
+		error = ace_sdwshim_pdi_map(&ctl->io, &link->shim, audio_pdi(dir), 0, ACE_AUDIO_CHANNELS, capture);
 		if (error != 0)
 			kern_logf("ace: stream map clear failed: %d\n", error);
 
@@ -876,6 +884,7 @@ audio_run(
 	unsigned dir)
 {
 	struct ace_stream *hda;
+	struct ace_link *link;
 	unsigned long irq_flags;
 	unsigned changed;
 	uint32_t bit;
@@ -884,6 +893,9 @@ audio_run(
 	hda = ctl->dir[dir].hda;
 	bit = (uint32_t)1U << hda->index;
 	changed = 0;
+
+	/* The data flows through the link the codec is on. */
+	link = &ctl->links[ctl->fn[0].link];
 
 	/* Lets the stream raise its interrupt, then tells the handler it runs. */
 	ctl->io.update_shared32(ctl->io.context, ACE_REG_INTCTL, bit, bit);
@@ -900,7 +912,7 @@ audio_run(
 		return error;
 
 	/* Then the data ports carry the data out to the codec. */
-	error = sdw_port_enable(&ctl->ports, (int)dir);
+	error = sdw_port_enable(&link->ports, (int)dir);
 	if (error != 0)
 		return error;
 
@@ -951,6 +963,7 @@ audio_halt(
 	unsigned amps)
 {
 	struct ace_stream *hda;
+	struct ace_link *link;
 	unsigned long irq_flags;
 	unsigned changed;
 	unsigned flags;
@@ -962,6 +975,9 @@ audio_halt(
 	bit = (uint32_t)1U << hda->index;
 	flags = ace_pci_flags(ctl);
 	changed = 0;
+
+	/* The data flows through the link the codec is on. */
+	link = &ctl->links[ctl->fn[0].link];
 
 	/* The codec, the amplifiers behind it and the data ports need the link. */
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
@@ -978,12 +994,12 @@ audio_halt(
 				kern_logf("ace: mute failed: %d\n", error);
 		}
 
-		error = sdw_port_disable(&ctl->ports, (int)dir);
+		error = sdw_port_disable(&link->ports, (int)dir);
 		if (error != 0)
 			kern_logf("ace: port disable failed: %d\n", error);
 
 		if (ports != 0U) {
-			error = sdw_port_deprepare(&ctl->ports, (int)dir);
+			error = sdw_port_deprepare(&link->ports, (int)dir);
 			if (error != 0)
 				kern_logf("ace: port deprepare failed: %d\n", error);
 		}

@@ -486,8 +486,8 @@ test_enumerate_without_clash(void)
 }
 
 /*
- * A peripheral that is not the one described is not given a number, whichever
- * field differs.
+ * A peripheral that is not the one described is not given a number when its
+ * manufacturer, its part or its class differs.
  */
 static void
 test_enumerate_mismatch(void)
@@ -500,19 +500,13 @@ test_enumerate_mismatch(void)
 
 	world_init();
 	bus_up();
-	for (attempt = 0; attempt < 5; attempt++) {
+	for (attempt = 0; attempt < 3; attempt++) {
 		bad = expected;
 		switch (attempt) {
 		case 0:
-			bad.version++;
-			break;
-		case 1:
-			bad.unique++;
-			break;
-		case 2:
 			bad.manufacturer++;
 			break;
-		case 3:
+		case 1:
 			bad.part++;
 			break;
 		default:
@@ -534,11 +528,49 @@ test_enumerate_mismatch(void)
 	CHECK_EQ_INT(bus.dev[0].state, SDW_DEV_ATTACHED);
 	CHECK_EQ_INT(bus.dev[1].state, SDW_DEV_ABSENT);
 	CHECK_EQ_INT(sdw_bus_generation(&bus, 1), 0);
-	CHECK(fake_log_count("does not match") == 5);
+	CHECK(fake_log_count("does not match") == 3);
 
 	/* The same peripheral is still enumerated by the right description. */
 	CHECK_EQ_INT(sdw_bus_enumerate(&bus, &expected, 2000, NULL, &dev_num), 0);
 	world_free();
+}
+
+/*
+ * A peripheral whose version or unique number differs from the description
+ * is the same peripheral: the version is never compared, and the unique number
+ * only when the firmware lists two of the same part.  It is given the number 1
+ * and initialised.
+ */
+static void
+test_enumerate_version_unique(void)
+{
+	struct sdw_adr other;
+	unsigned attempt;
+	unsigned dev_num;
+
+	for (attempt = 0; attempt < 2; attempt++) {
+		world_init();
+		bus_up();
+		other = expected;
+		if (attempt == 0)
+			other.version++;
+		else
+			other.unique++;
+
+		dev_num = 99;
+		CHECK_EQ_INT(sdw_bus_enumerate(&bus, &other, 2000, NULL, &dev_num), 0);
+		CHECK_EQ_INT(dev_num, 1);
+
+		/* The identity read, the number write and the initialisation went out. */
+		CHECK_EQ_INT(sdwmodel_command_count(&model), 13);
+		CHECK_EQ_U32(sdwmodel_command_word(&model, 6), 0x30004601U);
+		CHECK_EQ_INT(model.peripheral[0].device_number, 1);
+		CHECK_EQ_INT(bus.dev[1].state, SDW_DEV_INITIALIZED);
+		CHECK_EQ_INT(sdw_bus_generation(&bus, 1), 1);
+		CHECK_EQ_INT(fake_log_count("does not match"), 0);
+		CHECK_EQ_U32(fake_failures(), 0);
+		world_free();
+	}
 }
 
 /*
@@ -1606,6 +1638,7 @@ static const struct test_case cases[] = {
 	{ "enumerate-order", test_enumerate_order },
 	{ "enumerate-without-clash", test_enumerate_without_clash },
 	{ "enumerate-mismatch", test_enumerate_mismatch },
+	{ "enumerate-version-unique", test_enumerate_version_unique },
 	{ "enumerate-waits", test_enumerate_waits },
 	{ "enumerate-failures", test_enumerate_failures },
 	{ "paging", test_paging },

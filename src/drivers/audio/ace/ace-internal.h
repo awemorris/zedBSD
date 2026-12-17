@@ -66,6 +66,7 @@
 #include "cs42l43.h"
 #include "sdw-alloc.h"
 #include "sdw-bus.h"
+#include "sdw-bus-set.h"
 #include "sdw-cdns.h"
 #include "sdw-cmd.h"
 #include "sdw-port.h"
@@ -137,6 +138,30 @@ enum ace_gen {
 #define ACE_AMPS_MAX		4U
 #define ACE_FNS_EMBEDDED	1U
 #define ACE_AMPS_EMBEDDED	2U
+
+/*
+ * The most links the controller drives: the sublinks of the SoundWire block
+ * the platform's firmware can list.
+ */
+#define ACE_LINKS_MAX		4U
+
+/*
+ * One SoundWire link the controller drives: its place in the register window,
+ * its manager, its bus and its data ports.
+ *
+ * The array of the controller has one entry per link number; an entry whose
+ * bit in link_mask is clear is not used and is never initialised.  Everything
+ * here is set at attach and the structures are guarded by their own locks.
+ * The link number is the sublink number.
+ */
+struct ace_link {
+	/* fields: begin */
+	struct ace_sdw_link shim;
+	struct sdw_cdns cdns;
+	struct sdw_bus bus;
+	struct sdw_ports ports;
+	/* fields: end */
+};
 
 /*
  * One codec the controller drives: the operations that serve it, its data,
@@ -403,6 +428,14 @@ struct ace_controller {
 	 * never changed.
 	 */
 	unsigned link_mask;
+
+	/*
+	 * The links in use, indexed by link number.  They hold the manager, the
+	 * bus and the data ports of each link; the single cdns, bus, ports and
+	 * shape above are no longer used by the code, which reaches the bus of
+	 * a codec through its link.
+	 */
+	struct ace_link links[ACE_LINKS_MAX];
 };
 
 /*

@@ -22,23 +22,25 @@
 #include "ace-internal.h"
 #include "ace-regs.h"
 #include "sdw-bus-locked.h"
+#include "sdw-bus-set.h"
 
 /*
  * The highest device number a peripheral can be given.
  *
  * Number 0 is the default number of a peripheral that has not been
  * enumerated.  The table of the bus has room for every number below the
- * broadcast number.
+ * broadcast number.  A peripheral the firmware does not list is given the
+ * highest number that is free, so it never takes a number the listed
+ * peripherals will get.
  */
 #define SDW_BUS_DEV_LAST		11U
 
 /*
- * The device number the driver gives the one peripheral it enumerates.
- *
- * Nothing wakes the bus by itself and there is a single peripheral, so the
- * number is fixed.
+ * The most attaches one enumeration serves: every number twice, so a
+ * peripheral that attaches again after it was numbered cannot keep the
+ * enumeration going for ever.
  */
-#define SDW_BUS_DEV_NUMBER		1U
+#define SDW_BUS_ENUM_ROUNDS		(2U * SDW_BUS_DEV_LAST)
 
 /*
  * How the status waits are paced.
@@ -60,11 +62,11 @@
 #define SDW_BUS_TROUBLE_LIMIT		3U
 
 /*
- * The interrupt sources of the peripheral's control port the driver enables:
- * the parity error, the bus clash and the implementation defined source.
+ * The interrupt sources of the peripheral's control port the driver always
+ * enables: the parity error and the bus clash.  The driver of a peripheral may
+ * ask for more.
  */
-#define SDW_BUS_INT1_ENABLE		(SDW_PR_INT1_PARITY | SDW_PR_INT1_BUS_CLASH | \
-					 SDW_PR_INT1_IMPL_DEF)
+#define SDW_BUS_INT1_ENABLE		(SDW_PR_INT1_PARITY | SDW_PR_INT1_BUS_CLASH)
 
 /*
  * The longest busy wait one step of an uninterrupted sequence may ask for.
@@ -100,6 +102,9 @@ static int bus_wait_present(struct sdw_bus *bus, unsigned dev_num, unsigned time
 static int bus_wait_step(struct sdw_bus *bus, uint64_t started, unsigned timeout_ms, const struct ace_cancel *cancel);
 static int bus_clock_registers(const struct sdw_bus *bus, uint8_t *base, uint8_t *scale);
 static int bus_initialize(struct sdw_bus *bus, unsigned dev_num, unsigned class_code);
+static unsigned bus_unique_matters(const struct sdw_adr *expected, unsigned count, unsigned index);
+static unsigned bus_number_free(unsigned count, unsigned taken);
+static void bus_numbered(struct sdw_bus *bus, unsigned device);
 
 /*
  * Initialises the bus and binds its manager.
@@ -123,6 +128,7 @@ sdw_bus_init(
 	bus->cdns = cdns;
 	bus->io = io;
 	bus->hooks = *hooks;
+	bus->link = 0;
 
 	/* Starts with nothing started and nothing known about any peripheral. */
 	bus->started = 0;
@@ -147,6 +153,7 @@ sdw_bus_init(
 		bus->dev[index].page1 = 0;
 		bus->dev[index].page2 = 0;
 		bus->dev[index].timeouts = 0;
+		bus->dev[index].int1_extra = 0;
 	}
 
 	/* Creates the bus lock that the whole bus layer and the manager share. */
@@ -347,8 +354,8 @@ sdw_bus_wait_status(
 /*
  * Enumerates the peripheral that has attached at the default device number.
  *
- * Procedure referenced: Linux 7.1 drivers/soundwire/bus.c
- * (sdw_assign_device_num, sdw_initialize_slave, sdw_slave_set_frequency).
+ * The one peripheral is the only entry of a set of one, so it is given the
+ * number 1 and initialised, and one that does not match is left alone.
  */
 int
 sdw_bus_enumerate(
@@ -358,121 +365,307 @@ sdw_bus_enumerate(
 	const struct ace_cancel *cancel,
 	unsigned *dev_num)
 {
-	uint8_t id_bytes[SDW_PR_DEVID_BYTES];
-	struct sdw_devid id;
-	unsigned device;
-	unsigned generation;
+	unsigned found;
 	int error;
 
 	/* Refuses a missing argument. */
 	if (bus == NULL || expected == NULL || dev_num == NULL)
 		return EINVAL;
 
-	/* Waits for a peripheral to show up at the default number. */
-	error = bus_wait_present(bus, 0, timeout_ms, cancel);
-	if (error == ETIMEDOUT)
-		kern_logf("sdw: no peripheral on link 0\n");
+	/* The peripheral is the codec of the driver, which wants its own interrupt source. */
+	error = sdw_bus_dev_props(bus, 1, SDW_PR_INT1_IMPL_DEF);
 	if (error != 0)
 		return error;
 
-	/* Reads the identity and gives the peripheral its number, under the lock. */
-	mutex_lock(&bus->lock);
-
-	/* Refuses to touch a manager that is not running. */
-	error = bus_started(bus);
-	if (error != 0) {
-		mutex_unlock(&bus->lock);
-		return error;
-	}
-
-	/* The peripheral at the default number is now known to be there. */
-	bus->dev[0].state = SDW_DEV_ATTACHED;
-
-	/* Reads the six identification bytes of the peripheral at number 0. */
-	error = bus_access(bus, 0, SDW_PR_DEVID_0, 0, id_bytes,
-			   SDW_PR_DEVID_BYTES, 1);
-	if (error != 0) {
-		mutex_unlock(&bus->lock);
-		return error;
-	}
-
-	/* Decodes the identity. */
-	error = sdw_devid_decode(id_bytes, &id);
-	if (error != 0) {
-		mutex_unlock(&bus->lock);
-		return error;
-	}
-
-	/*
-	 * A peripheral that is not the one the firmware describes is left at
-	 * the default number; nothing is written to it.
-	 */
-	if (id.version != expected->version ||
-	    id.unique != expected->unique ||
-	    id.manufacturer != expected->manufacturer ||
-	    id.part != expected->part ||
-	    id.class_code != expected->class_code) {
-		kern_logf("sdw: dev0 id %04x:%04x version %u unique %u class %u does not match\n",
-			  id.manufacturer, id.part, id.version, id.unique,
-			  id.class_code);
-		mutex_unlock(&bus->lock);
-		return ENODEV;
-	}
-
-	/* Writes the device number; the peripheral moves to it at once. */
-	device = SDW_BUS_DEV_NUMBER;
-	error = bus_write_register(bus, 0, SDW_PR_DEVNUMBER, device);
-	if (error != 0) {
-		mutex_unlock(&bus->lock);
-		return error;
-	}
-
-	/*
-	 * The peripheral is numbered: it is no longer at the default number,
-	 * it counts as enumerated once more, it starts from page registers
-	 * that no one has written, and a mirror of the data ports must be
-	 * dropped.  The attach this enumeration answered is not reported
-	 * again by the next service pass.
-	 */
-	bus->dev[0].state = SDW_DEV_ABSENT;
-	bus->dev[device].state = SDW_DEV_NUMBERED;
-	bus->dev[device].generation++;
-	bus->dev[device].page_known = 0;
-	bus->dev[device].timeouts = 0;
-	bus->epoch++;
-	bus->pending_attached &= ~(1U | (1U << device));
-	bus->pending_detached &= ~(1U << device);
-
-	mutex_unlock(&bus->lock);
-
-	/* Waits for the peripheral to show up at its new number. */
-	error = bus_wait_present(bus, device, SDW_BUS_NUMBER_WAIT_MS, cancel);
+	/* A set of one entry, waited for, with no number for strangers. */
+	error = sdw_bus_enumerate_set(bus, expected, 1, 0, 0x2U, timeout_ms, cancel, dev_num, &found);
 	if (error != 0)
 		return error;
-
-	/* Programs the clock, clears the first clash and enables the interrupts. */
-	mutex_lock(&bus->lock);
-
-	error = bus_started(bus);
-	if (error == 0)
-		error = bus_initialize(bus, device, expected->class_code);
-	if (error == 0)
-		bus->dev[device].state = SDW_DEV_INITIALIZED;
-	generation = bus->dev[device].generation;
-
-	mutex_unlock(&bus->lock);
-
-	/* Reports why the peripheral could not be initialised. */
-	if (error != 0)
-		return error;
-
-	/* Reports the enumeration and hands the device number to the caller. */
-	kern_logf("sdw: dev%u attached id %04x:%04x version %u unique %u class %u gen %u\n",
-		  device, id.manufacturer, id.part, id.version, id.unique,
-		  id.class_code, generation);
-	*dev_num = device;
 
 	/* Succeeded: the peripheral is numbered and initialised. */
+	return 0;
+}
+
+/*
+ * Compares the identity a peripheral reports with the one the firmware lists.
+ *
+ * Procedure referenced: Linux 7.1 drivers/soundwire/bus.c
+ * (sdw_compare_devid).
+ */
+int
+sdw_devid_match(
+	const struct sdw_adr *expected,
+	const struct sdw_devid *id,
+	unsigned unique_matters)
+{
+	/* Refuses a missing argument. */
+	if (expected == NULL || id == NULL)
+		return EINVAL;
+
+	/* A different manufacturer is a different peripheral. */
+	if (id->manufacturer != expected->manufacturer)
+		return ENODEV;
+
+	/* So is a different part. */
+	if (id->part != expected->part)
+		return ENODEV;
+
+	/* So is a different class. */
+	if (id->class_code != expected->class_code)
+		return ENODEV;
+
+	/*
+	 * The unique number tells two of the same part apart, and only then is
+	 * it compared.  The version is not compared: a newer revision of the
+	 * part is the same part.
+	 */
+	if (unique_matters != 0U && id->unique != expected->unique)
+		return ENODEV;
+
+	/* Succeeded: the identities match. */
+	return 0;
+}
+
+/*
+ * Records the interrupt sources the driver of a peripheral wants on.
+ */
+int
+sdw_bus_dev_props(
+	struct sdw_bus *bus,
+	unsigned dev_num,
+	uint8_t int1_extra)
+{
+	/* Refuses a missing bus and a number a peripheral cannot have. */
+	if (bus == NULL || dev_num == 0U || dev_num > SDW_BUS_DEV_LAST)
+		return EINVAL;
+
+	mutex_lock(&bus->lock);
+
+	bus->dev[dev_num].int1_extra = int1_extra;
+
+	mutex_unlock(&bus->lock);
+
+	/* Succeeded: the next initialisation enables the sources. */
+	return 0;
+}
+
+/*
+ * Enumerates the peripherals that attach at the default device number,
+ * against the set the firmware lists.
+ *
+ * Procedure referenced: Linux 7.1 drivers/soundwire/bus.c
+ * (sdw_assign_device_num, sdw_program_device_num, sdw_initialize_slave,
+ * sdw_slave_set_frequency).
+ */
+int
+sdw_bus_enumerate_set(
+	struct sdw_bus *bus,
+	const struct sdw_adr *expected,
+	unsigned count,
+	unsigned flags,
+	unsigned wait_mask,
+	unsigned timeout_ms,
+	const struct ace_cancel *cancel,
+	unsigned *dev_num,
+	unsigned *found_mask)
+{
+	uint8_t id_bytes[SDW_PR_DEVID_BYTES];
+	struct sdw_devid id;
+	unsigned listed_mask;
+	unsigned found;
+	unsigned taken;
+	unsigned matched;
+	unsigned device;
+	unsigned generation;
+	unsigned round;
+	unsigned index;
+	int error;
+
+	/* Refuses a missing argument. */
+	if (bus == NULL || expected == NULL || dev_num == NULL || found_mask == NULL)
+		return EINVAL;
+
+	/* Refuses a set that is empty or longer than the numbers before the strangers' range. */
+	if (count == 0U || count > SDW_ENUM_LISTED_MAX)
+		return EINVAL;
+
+	/* The numbers waited for are the numbers of listed entries, and at least one. */
+	listed_mask = ((1U << (count + 1U)) - 1U) & ~1U;
+	if (wait_mask == 0U || (wait_mask & ~listed_mask) != 0U)
+		return EINVAL;
+
+	found = 0;
+	taken = 0;
+
+	for (round = 0;
+	     round < SDW_BUS_ENUM_ROUNDS;
+	     round++) {
+		/* Every peripheral that is waited for has its number: done. */
+		if ((found & wait_mask) == wait_mask)
+			break;
+
+		/*
+		 * Waits for a peripheral to show up at the default number.  When
+		 * the time runs out after some peripheral was found, the others
+		 * did not come, which the caller sees in found_mask.
+		 */
+		error = bus_wait_present(bus, 0, timeout_ms, cancel);
+		if (error == ETIMEDOUT && (found & wait_mask) != 0U)
+			break;
+
+		if (error == ETIMEDOUT)
+			kern_logf("sdw: no peripheral on link %u\n", bus->link);
+
+		if (error != 0)
+			return error;
+
+		/* Reads the identity and gives the peripheral its number, under the lock. */
+		mutex_lock(&bus->lock);
+
+		/* Refuses to touch a manager that is not running. */
+		error = bus_started(bus);
+		if (error != 0) {
+			mutex_unlock(&bus->lock);
+			return error;
+		}
+
+		/* The peripheral at the default number is now known to be there. */
+		bus->dev[0].state = SDW_DEV_ATTACHED;
+
+		/* Reads the six identification bytes of the peripheral at number 0. */
+		error = bus_access(bus, 0, SDW_PR_DEVID_0, 0, id_bytes,
+				   SDW_PR_DEVID_BYTES, 1);
+		if (error != 0) {
+			mutex_unlock(&bus->lock);
+			return error;
+		}
+
+		/* Decodes the identity. */
+		error = sdw_devid_decode(id_bytes, &id);
+		if (error != 0) {
+			mutex_unlock(&bus->lock);
+			return error;
+		}
+
+		/* Looks for the entry the identity belongs to, among those not numbered yet. */
+		matched = count;
+		for (index = 0;
+		     index < count;
+		     index++) {
+			if ((found & (1U << (index + 1U))) != 0U)
+				continue;
+
+			error = sdw_devid_match(&expected[index], &id,
+						bus_unique_matters(expected, count, index));
+			if (error == 0) {
+				matched = index;
+				break;
+			}
+		}
+
+		/*
+		 * A peripheral the firmware does not list is left at the default
+		 * number, with nothing written to it, unless the caller allows
+		 * a number from the top of the range.
+		 */
+		if (matched == count && (flags & SDW_ENUM_NUMBER_UNKNOWN) == 0U) {
+			kern_logf("sdw: dev0 id %04x:%04x version %u unique %u class %u does not match\n",
+				  id.manufacturer, id.part, id.version, id.unique,
+				  id.class_code);
+			mutex_unlock(&bus->lock);
+			return ENODEV;
+		}
+
+		if (matched == count) {
+			device = bus_number_free(count, taken);
+
+			/* No number is left: the enumeration ends with what it has. */
+			if (device == 0U) {
+				kern_logf("sdw: link %u: no device number left for peripheral %04x:%04x\n",
+					  bus->link, id.manufacturer, id.part);
+				mutex_unlock(&bus->lock);
+				break;
+			}
+
+			/* Numbers the stranger and leaves it uninitialised. */
+			error = bus_write_register(bus, 0, SDW_PR_DEVNUMBER, device);
+			if (error != 0) {
+				mutex_unlock(&bus->lock);
+				return error;
+			}
+
+			bus_numbered(bus, device);
+			taken |= 1U << device;
+
+			kern_logf("sdw: link %u: peripheral %04x:%04x not in the firmware tables, numbered %u\n",
+				  bus->link, id.manufacturer, id.part, device);
+			mutex_unlock(&bus->lock);
+
+			continue;
+		}
+
+		/* Writes the device number; the peripheral moves to it at once. */
+		device = matched + 1U;
+		error = bus_write_register(bus, 0, SDW_PR_DEVNUMBER, device);
+		if (error != 0) {
+			mutex_unlock(&bus->lock);
+			return error;
+		}
+
+		/*
+		 * The peripheral is numbered: it is no longer at the default
+		 * number, it counts as enumerated once more, it starts from page
+		 * registers that no one has written, and a mirror of the data
+		 * ports must be dropped.  The attach this enumeration answered
+		 * is not reported again by the next service pass.
+		 */
+		bus_numbered(bus, device);
+
+		/* A peripheral nobody waits for is numbered and not initialised. */
+		if ((wait_mask & (1U << device)) == 0U) {
+			kern_logf("sdw: link %u: peripheral %04x:%04x has no driver, numbered %u\n",
+				  bus->link, id.manufacturer, id.part, device);
+			mutex_unlock(&bus->lock);
+
+			found |= 1U << device;
+			dev_num[matched] = device;
+
+			continue;
+		}
+
+		mutex_unlock(&bus->lock);
+
+		/* Waits for the peripheral to show up at its new number. */
+		error = bus_wait_present(bus, device, SDW_BUS_NUMBER_WAIT_MS, cancel);
+		if (error != 0)
+			return error;
+
+		/* Programs the clock, clears the first clash and enables the interrupts. */
+		mutex_lock(&bus->lock);
+
+		error = bus_started(bus);
+		if (error == 0)
+			error = bus_initialize(bus, device, expected[matched].class_code);
+		if (error == 0)
+			bus->dev[device].state = SDW_DEV_INITIALIZED;
+		generation = bus->dev[device].generation;
+
+		mutex_unlock(&bus->lock);
+
+		/* Reports why the peripheral could not be initialised. */
+		if (error != 0)
+			return error;
+
+		/* Reports the enumeration and hands the device number to the caller. */
+		kern_logf("sdw: dev%u attached id %04x:%04x version %u unique %u class %u gen %u\n",
+			  device, id.manufacturer, id.part, id.version, id.unique,
+			  id.class_code, generation);
+		found |= 1U << device;
+		dev_num[matched] = device;
+	}
+
+	/* Succeeded: the peripherals that attached are numbered, and found_mask says which. */
+	*found_mask = found;
 	return 0;
 }
 
@@ -1813,11 +2006,91 @@ bus_initialize(
 	error = bus_read_register(bus, dev_num, SDW_PR_INTMASK1, &mask);
 	if (error != 0)
 		return error;
-	mask = (uint8_t)(mask | SDW_BUS_INT1_ENABLE);
+	mask = (uint8_t)(mask | SDW_BUS_INT1_ENABLE | bus->dev[dev_num].int1_extra);
 	error = bus_write_register(bus, dev_num, SDW_PR_INTMASK1, mask);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the peripheral is ready to be used. */
 	return 0;
+}
+
+/*
+ * Tells whether the unique number is what separates entry index from the
+ * others: another entry of the same manufacturer and part is listed.
+ *
+ * Procedure referenced: Linux 7.1 drivers/soundwire/slave.c
+ * (sdw_acpi_find_one).
+ */
+static unsigned
+bus_unique_matters(
+	const struct sdw_adr *expected,
+	unsigned count,
+	unsigned index)
+{
+	unsigned other;
+
+	for (other = 0;
+	     other < count;
+	     other++) {
+		if (other == index)
+			continue;
+
+		if (expected[other].manufacturer != expected[index].manufacturer)
+			continue;
+
+		if (expected[other].part != expected[index].part)
+			continue;
+
+		/* A second entry of the same part: the unique number decides. */
+		return 1;
+	}
+
+	/* The part is listed once: its unique number is not compared. */
+	return 0;
+}
+
+/*
+ * Finds the highest device number that neither a listed peripheral nor a
+ * stranger already has, or 0 when none is left.
+ *
+ * The numbers 1 to count belong to the listed peripherals.
+ */
+static unsigned
+bus_number_free(
+	unsigned count,
+	unsigned taken)
+{
+	unsigned number;
+
+	for (number = SDW_BUS_DEV_LAST;
+	     number > count;
+	     number--) {
+		if ((taken & (1U << number)) == 0U)
+			return number;
+	}
+
+	/* Every number above the listed ones is taken. */
+	return 0;
+}
+
+/*
+ * Records that a peripheral at the default number was given a device number:
+ * the bus's view of both numbers and of the data ports changes.
+ *
+ * The caller holds the bus lock.
+ */
+static void
+bus_numbered(
+	struct sdw_bus *bus,
+	unsigned device)
+{
+	bus->dev[0].state = SDW_DEV_ABSENT;
+	bus->dev[device].state = SDW_DEV_NUMBERED;
+	bus->dev[device].generation++;
+	bus->dev[device].page_known = 0;
+	bus->dev[device].timeouts = 0;
+	bus->epoch++;
+	bus->pending_attached &= ~(1U | (1U << device));
+	bus->pending_detached &= ~(1U << device);
 }

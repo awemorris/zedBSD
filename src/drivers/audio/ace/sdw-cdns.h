@@ -47,6 +47,9 @@ struct sdw_cdns {
 	const struct drv_ace_io *io;
 	uint32_t base;
 	struct mutex *bus_lock;
+
+	/* The number of the link the manager serves, for the log lines. */
+	unsigned link;
 	unsigned fifo_level;
 	unsigned batches;
 	unsigned stale_responses;

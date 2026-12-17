@@ -89,9 +89,9 @@ snap_cap(
 	out->ring = ctl->dir[1].ring;
 	out->ctl_state = ctl->state;
 	mutex_unlock(&ctl->ctl_mutex);
-	mutex_lock(&ctl->bus.lock);
-	out->port_state = ctl->ports.state[1];
-	mutex_unlock(&ctl->bus.lock);
+	mutex_lock(&ace_test_bus(ctl)->lock);
+	out->port_state = ace_test_ports(ctl)->state[1];
+	mutex_unlock(&ace_test_bus(ctl)->lock);
 	flags = spin_lock_irqsave(&ctl->irq_lock);
 	out->irq_running = ctl->irq_running[1];
 	out->irq_frag_done = ctl->irq_frag_done[1];
