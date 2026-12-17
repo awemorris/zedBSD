@@ -10,6 +10,7 @@
  */
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -932,5 +933,156 @@ acpimodel_load_x9(void)
 					    drv_acpi_object_type(object));
 		(void)method;
 		acpimodel_set_value(device, x9_objects[index].name, object);
+	}
+}
+
+/* The path of the SoundWire manager in the machine's namespace. */
+#define FIXTURE_MANAGER "\\_SB_.PC00.HDAS.IDA_.SNDW"
+
+/* The Device Properties UUID, as the buffers of the firmware carry it. */
+#define FIXTURE_UUID "Buffer [16] 14 D8 FF DA BA 6E 8C 4D 8A 91 BC 9B BF 4A A3 01"
+
+/* The address of a peripheral of a manufacturer the driver has no driver for (a Realtek codec on link 0). */
+#define FIXTURE_UNKNOWN_ADR 0x30025D071301ULL
+
+/*
+ * Replaces an object of the namespace with the object of a text.
+ */
+static void
+fixture_replace(
+	const char *path,
+	const char *name,
+	const char *text)
+{
+	struct drv_acpi_node *node;
+	struct drv_acpi_object *object;
+
+	node = NULL;
+	if (drv_acpi_lookup(NULL, path, &node) != 0) {
+		fake_fail(__FILE__, __LINE__, "no node %s", path);
+		return;
+	}
+	object = acpimodel_parse_object(text);
+	if (object == NULL)
+		return;
+	if (acpimodel_replace_value(node, name, object) != 0)
+		fake_fail(__FILE__, __LINE__, "no object %s", name);
+}
+
+/*
+ * Adds a peripheral device under the manager with an address.
+ */
+static void
+fixture_peripheral(
+	const char *segment,
+	uint64_t adr)
+{
+	struct drv_acpi_node *node;
+	char path[64];
+
+	sprintf(path, "%s.%s", FIXTURE_MANAGER, segment);
+	node = acpimodel_add_path(path, DRV_ACPI_TYPE_DEVICE);
+	if (node == NULL)
+		return;
+	acpimodel_set_value(node, "_ADR", drv_acpi_object_integer_new(adr));
+}
+
+/*
+ * Adds a function under a peripheral, with its address and its expansion
+ * package.  The function has no _DSD, so the package is found by its
+ * conventional name.
+ */
+static void
+fixture_function(
+	const char *segment,
+	const char *function,
+	uint64_t adr,
+	const char *text)
+{
+	struct drv_acpi_node *node;
+	char path[80];
+
+	sprintf(path, "%s.%s.%s", FIXTURE_MANAGER, segment, function);
+	node = acpimodel_add_path(path, DRV_ACPI_TYPE_DEVICE);
+	if (node == NULL)
+		return;
+	acpimodel_set_value(node, "_ADR", drv_acpi_object_integer_new(adr));
+	acpimodel_set_value(node, "EXT0", acpimodel_parse_object(text));
+}
+
+/*
+ * Makes the link packages of links 2 and 3 the one of link 0 (the platform
+ * no longer disables them: their quirk mask is 0).
+ */
+static void
+fixture_links_enabled(void)
+{
+	const char *const *part;
+	char text[2048];
+
+	text[0] = '\0';
+	for (part = x9_text_9; *part != NULL; part++)
+		strcat(text, *part);
+	fixture_replace(FIXTURE_MANAGER, "LNK2", text);
+	fixture_replace(FIXTURE_MANAGER, "LNK3", text);
+}
+
+/*
+ * Gives link 0's codec a function with a hundred vendor properties more.
+ */
+static void
+fixture_pool_full(void)
+{
+	char text[8192];
+	char entry[80];
+	unsigned index;
+
+	sprintf(text, "Package [2] { %s, Package [100] { ", FIXTURE_UUID);
+	for (index = 0; index < 100U; index++) {
+		sprintf(entry, "%sPackage [2] { String \"fill-%u\", Integer 0x%x }",
+			index == 0U ? "" : ", ", index, index + 1U);
+		strcat(text, entry);
+	}
+	strcat(text, " } }");
+	fixture_replace(FIXTURE_MANAGER ".SWD6.AF03", "EXT0", text);
+}
+
+void
+acpimodel_load_fixture(
+	enum acpimodel_fixture fixture)
+{
+	acpimodel_load_x9();
+
+	switch (fixture) {
+	case ACPIMODEL_FIXTURE_X9:
+		break;
+	case ACPIMODEL_FIXTURE_L0_AMPS_L23:
+	case ACPIMODEL_FIXTURE_L23_UNREADABLE:
+		fixture_links_enabled();
+		fixture_peripheral("SWD2", 0x00023201FA355601ULL);
+		fixture_peripheral("SWD3", 0x00033301FA355601ULL);
+		if (fixture == ACPIMODEL_FIXTURE_L0_AMPS_L23) {
+			fixture_function("SWD2", "AF01", 1,
+					 "Package [2] { " FIXTURE_UUID ", Package [2] { "
+					 "Package [2] { String \"01fa-first\", Integer 0x1 }, "
+					 "Package [2] { String \"01fa-second\", Integer 0x2 } } }");
+		} else {
+			fixture_function("SWD2", "AF01", 1, "Integer 0x1");
+		}
+		break;
+	case ACPIMODEL_FIXTURE_UNKNOWN_ONLY:
+		fixture_replace(FIXTURE_MANAGER ".SWD6", "_ADR", "Integer 0x30025D071301");
+		break;
+	case ACPIMODEL_FIXTURE_SECOND_UNKNOWN:
+		fixture_peripheral("SWD7", FIXTURE_UNKNOWN_ADR);
+		fixture_function("SWD7", "AF01", 1,
+				 "Package [2] { " FIXTURE_UUID ", Package [3] { "
+				 "Package [2] { String \"rtk-a\", Integer 0x1 }, "
+				 "Package [2] { String \"rtk-b\", Integer 0x2 }, "
+				 "Package [2] { String \"rtk-c\", Integer 0x3 } } }");
+		break;
+	case ACPIMODEL_FIXTURE_POOL_FULL:
+		fixture_pool_full();
+		break;
 	}
 }

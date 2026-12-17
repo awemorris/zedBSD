@@ -44,7 +44,6 @@
 #include <uapi/audio.h>
 #include <uapi/errno.h>
 
-#include "ace-acpi-bag.h"
 #include "ace-acpi.h"
 #include "ace-audio.h"
 #include "ace-caps.h"
@@ -386,17 +385,24 @@ struct ace_controller {
 	 * The functions and amplifiers the drivers of the codec tables serve.
 	 * The data of the one codec and the two amplifiers is stored here until
 	 * the driver allocates it; fn[] and amps[] point into it.  The
-	 * vendor properties are what the codec's driver reads its amplifier
-	 * list from.  All are set at attach and never changed, except the
-	 * fields of fn[] that name the worker as their writer.
+	 * vendor properties the drivers read are in acpi.  All are set at
+	 * attach and never changed, except the fields of fn[] that name the
+	 * worker as their writer.
 	 */
-	struct ace_acpi_bag acpi_bag;
 	struct cs42l43_fn codec_fn;
 	struct cs35l56_fn amp_fn[ACE_AMPS_EMBEDDED];
 	struct ace_fn_inst fn[ACE_FNS_MAX];
 	unsigned fn_count;
 	struct ace_amp_inst amps[ACE_AMPS_MAX];
 	unsigned amp_slots;
+
+	/*
+	 * The links the controller uses, one bit per link number: those of the
+	 * manager's list that are not disabled, lie in the controller's
+	 * window and have a peripheral with a driver.  Set at attach and
+	 * never changed.
+	 */
+	unsigned link_mask;
 };
 
 /*

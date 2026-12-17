@@ -1181,9 +1181,9 @@ audio_amp_count(
 {
 	unsigned count;
 
-	count = ctl->acpi.sidecar_count;
-	if (count > 2U)
-		count = 2U;
+	count = ctl->fn[0].child_count;
+	if (count > ACE_AMPS_EMBEDDED)
+		count = ACE_AMPS_EMBEDDED;
 
 	/* The number of amplifiers. */
 	return count;
