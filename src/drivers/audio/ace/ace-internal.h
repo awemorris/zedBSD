@@ -287,9 +287,9 @@ struct ace_controller {
 	 * each direction, protected by ctl_mutex.  The volume is kept while
 	 * the hardware cannot take it.
 	 */
-	enum cs42l43_out route_out;
-	enum cs42l43_in route_in;
-	enum cs42l43_jack jack;
+	enum ace_out route_out;
+	enum ace_in route_in;
+	enum ace_jack jack;
 	unsigned amp_ready;
 
 	/*
