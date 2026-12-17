@@ -5019,7 +5019,8 @@ sys_nanosleep_call(
 		}
 
 		if (!signal_pending_unblocked_locked(curthread)) {
-			sched_sleep_locked(deadline, &process->lock);
+			kern_thread_sleep_signal_locked(deadline,
+			    &process->lock, "nanosleep");
 			continue;
 		}
 
@@ -8841,7 +8842,8 @@ sys_sigsuspend_call(
 			break;
 		}
 
-		sched_sleep_locked(0, &process->lock);
+		kern_thread_sleep_signal_locked(0, &process->lock,
+		    "sigsuspend");
 	}
 
 	/*

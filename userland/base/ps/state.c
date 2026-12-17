@@ -24,25 +24,39 @@
  */
 static const char ps_state_letters[] = "?RTXZX";
 
-/* Gives the letter of a process's state. */
+/*
+ * Gives the letter of a process's state.
+ *
+ * A running process shows R while any thread can run, D when none can run
+ * and one waits for something a signal does not end, and S when all of them
+ * wait for something a signal ends.
+ */
 char
 ps_state_letter(
 	uint32_t state,
 	uint32_t threads,
-	uint32_t sleeping_threads)
+	uint32_t sleeping_threads,
+	uint32_t uninterruptible_threads,
+	int kernel)
 {
 	/* A state the table does not have. */
 	if (state >= sizeof(ps_state_letters) - 1U)
 		return '?';
 
-	/* A running process whose every thread sleeps is sleeping. */
-	if (state == PS_STATE_RUNNING &&
-	    threads != 0U &&
-	    sleeping_threads >= threads)
-		return 'S';
+	/* A process that is not running keeps the letter of its state. */
+	if (state != PS_STATE_RUNNING)
+		return ps_state_letters[state];
 
-	/* Succeeded: the state's letter. */
-	return ps_state_letters[state];
+	/* No thread count or a thread that can run: the process runs. */
+	if (threads == 0U || sleeping_threads < threads)
+		return 'R';
+
+	/* The kernel's own workers wait by design; it is not shown as stuck. */
+	if (!kernel && uninterruptible_threads > 0U)
+		return 'D';
+
+	/* Succeeded: every thread waits for something a signal ends. */
+	return 'S';
 }
 
 /* Writes where a process waits. */
