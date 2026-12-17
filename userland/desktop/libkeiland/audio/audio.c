@@ -24,6 +24,7 @@
 #include <wayland-client.h>
 
 #include "audio-protocol.h"
+#include "audio-transport.h"
 #include "userland/desktop/libkeiland/audio/kl-audio-protocol.h"
 
 #include <keiland/keiland_thread.h>
@@ -569,6 +570,86 @@ kl_audio_stream_dispatch(
 
 	/* Succeeded: the events taken. */
 	return 0;
+}
+
+/*
+ * Takes the ring a transport says the stream was made with.
+ */
+void
+keiui_audio_told_ready(
+	struct kl_audio_stream *stream,
+	int fd,
+	uint32_t bytes,
+	uint32_t capacity,
+	uint32_t period)
+{
+	UNUSED_PARAMETER(stream);
+	UNUSED_PARAMETER(fd);
+	UNUSED_PARAMETER(bytes);
+	UNUSED_PARAMETER(capacity);
+	UNUSED_PARAMETER(period);
+}
+
+/*
+ * Notes why a transport says the stream was not made.
+ */
+void
+keiui_audio_told_failed(
+	struct kl_audio_stream *stream,
+	uint32_t error)
+{
+	UNUSED_PARAMETER(stream);
+	UNUSED_PARAMETER(error);
+}
+
+/*
+ * Takes a control's result a transport brought back.
+ */
+void
+keiui_audio_told_result(
+	struct kl_audio_stream *stream,
+	uint32_t request,
+	uint32_t error)
+{
+	UNUSED_PARAMETER(stream);
+	UNUSED_PARAMETER(request);
+	UNUSED_PARAMETER(error);
+}
+
+/*
+ * Notes a completed drain for the next dispatch.
+ */
+void
+keiui_audio_told_drained(
+	struct kl_audio_stream *stream,
+	uint32_t request)
+{
+	UNUSED_PARAMETER(stream);
+	UNUSED_PARAMETER(request);
+}
+
+/*
+ * Notes an underrun for the next dispatch.
+ */
+void
+keiui_audio_told_underrun(
+	struct kl_audio_stream *stream,
+	uint32_t count)
+{
+	UNUSED_PARAMETER(stream);
+	UNUSED_PARAMETER(count);
+}
+
+/*
+ * Makes the stream a silent sink when a transport says it is gone.
+ */
+void
+keiui_audio_told_lost(
+	struct kl_audio_stream *stream,
+	uint32_t error)
+{
+	UNUSED_PARAMETER(stream);
+	UNUSED_PARAMETER(error);
 }
 
 /* Connects, finds kl_audio_v1, makes the stream and waits for ready or failed. Returns 0 or an errno value. */

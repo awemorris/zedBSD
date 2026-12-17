@@ -27,6 +27,7 @@ KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/libkeiland/translate-follow.c \
 	userland/desktop/libkeiland/audio/audio.c \
 	userland/desktop/libkeiland/audio/audio-protocol.c \
+	userland/desktop/libkeiland/audio/audio-wayland.c \
 	userland/desktop/libkeiland/platform/platform-posix.c \
 	userland/desktop/libkeiland/platform/process-posix.c \
 	userland/desktop/libkeiland/platform/thread-posix.c \
