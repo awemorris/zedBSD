@@ -75,6 +75,10 @@ struct xe_eu_format;
  *    that caches at neither level, and of a store that writes back to L3
  *    only (L1UC_L3UC, L1UC_L3UC, L1UC_L3WB); 0 is the surface's own setting
  *    on both targets.
+ *  - sampler_level_layer_packed: nonzero when a cube array's sample_l and
+ *    sample_b (and their _c forms) take the level of detail or the bias and
+ *    the array layer in one parameter (Xe2); zero when the layer follows the
+ *    coordinate, last (Gen12.5).
  *  - format: the field layout the encoder writes (opaque outside
  *    compiler/eu.c); NULL while the target's layout is not there, and a
  *    buffer prepared for such a target refuses every instruction.
@@ -87,8 +91,11 @@ struct xe_eu_format;
  * (the tokens allocated, num_sbids; inferred_sync_pipe and
  * baked_ordered_dependency_mode: a SEND's register distance before version
  * 20; ordered_unit), brw_ir_fs.h (is_unordered: MATH before version 20),
- * brw_fs_nir.cpp (Wa_14014063774), and the build's generated
- * src/intel/dev/intel_wa.c (the products Wa_14014063774 applies to).
+ * brw_fs_nir.cpp (Wa_14014063774), intel_nir_lower_texture.c
+ * (pack_lod_and_array_index), brw_nir.c (combined_lod_and_array_index),
+ * brw_lower_logical_sends.cpp (the Bspec 64985 layout of sample_b), and the
+ * build's generated src/intel/dev/intel_wa.c (the products Wa_14014063774
+ * applies to).
  */
 struct xe_eu_target {
 	const char *name;
@@ -105,6 +112,7 @@ struct xe_eu_target {
 	uint32_t lsc_load_uncached;
 	uint32_t lsc_store_uncached;
 	uint32_t lsc_store_l3_writeback;
+	uint32_t sampler_level_layer_packed;
 	const struct xe_eu_format *format;
 };
 

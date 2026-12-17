@@ -338,6 +338,7 @@ const struct xe_eu_target xe_eu_target_xe2 = {
 	XE2_EU_LSC_LOAD_L1UC_L3UC,
 	XE2_EU_LSC_STORE_L1UC_L3UC,
 	XE2_EU_LSC_STORE_L1UC_L3WB,
+	1U,
 	&xe_eu_format_xe2,
 };
 
@@ -369,6 +370,7 @@ const struct xe_eu_target xe_eu_target_gen125 = {
 	GEN125_EU_LSC_LOAD_L1UC_L3UC,
 	GEN125_EU_LSC_STORE_L1UC_L3UC,
 	GEN125_EU_LSC_STORE_L1UC_L3WB,
+	0U,
 	&xe_eu_format_gen125,
 };
 
