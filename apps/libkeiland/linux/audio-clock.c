@@ -33,6 +33,9 @@
 #include <time.h>
 #include <unistd.h>
 
+/* The bytes of the buffer that holds a WAV header (the larger, with fact: 58). */
+#define CLOCK_WAV_HEADER_MAX	64U
+
 /* The nanoseconds of a second. */
 #define CLOCK_NS		1000000000ULL
 
@@ -98,6 +101,9 @@ static void clock_drop(struct pump_device *device);
 static void clock_start(struct pump_device *device);
 static int clock_idle(struct pump_device *device);
 static void clock_close(struct pump_device *device);
+static unsigned clock_open_common(const struct kl_backend_audio_stream_format *format, struct pump_device **device, unsigned *device_format, unsigned *period_frames);
+static int clock_wav_rewrite(struct pump_device *device);
+static int clock_wav_append(struct pump_device *device, const void *frames, unsigned long count);
 static int64_t clock_now_ns(void);
 static uint64_t clock_consumed(const struct pump_device *device, int64_t now);
 static void clock_advance(struct pump_device *device);
@@ -177,9 +183,9 @@ keiui_audio_clock_open(
 	return stream;
 }
 
-/* Opens a device of null for a format. */
+/* Makes a device of the clock for a format, with no file: what null and wav share. */
 static unsigned
-clock_open_null(
+clock_open_common(
 	const struct kl_backend_audio_stream_format *format,
 	struct pump_device **result,
 	unsigned *device_format,
@@ -246,21 +252,201 @@ clock_open_null(
 	return KL_BACKEND_AUDIO_ERROR_NONE;
 }
 
-/* Opens a device of wav for a format: a new file in the directory, with its header. */
+/* Opens a device of null for a format. */
 static unsigned
-clock_open_wav(
+clock_open_null(
 	const struct kl_backend_audio_stream_format *format,
 	struct pump_device **device,
 	unsigned *device_format,
 	unsigned *period_frames)
 {
-	/* Not written yet. */
-	(void)format;
-	(void)device;
-	(void)device_format;
-	(void)period_frames;
-	(void)clock_files;
-	return KL_BACKEND_AUDIO_ERROR_UNSUPPORTED;
+	unsigned error;
+
+	/* A device with no file. */
+	error = clock_open_common(format, device, device_format, period_frames);
+
+	/* Succeeded, or the error. */
+	return error;
+}
+
+/* Puts a 16-bit little-endian number at a place. */
+static void
+clock_put16(
+	unsigned char *place,
+	unsigned value)
+{
+	/* The low byte first. */
+	place[0] = (unsigned char)(value & 0xffU);
+	place[1] = (unsigned char)((value >> 8) & 0xffU);
+}
+
+/* Puts a 32-bit little-endian number at a place. */
+static void
+clock_put32(
+	unsigned char *place,
+	uint32_t value)
+{
+	/* The low byte first. */
+	place[0] = (unsigned char)(value & 0xffU);
+	place[1] = (unsigned char)((value >> 8) & 0xffU);
+	place[2] = (unsigned char)((value >> 16) & 0xffU);
+	place[3] = (unsigned char)((value >> 24) & 0xffU);
+}
+
+/*
+ * Makes the header of the device's file for the data it holds so far, in
+ * a buffer of CLOCK_WAV_HEADER_MAX bytes; gives the header's size: 44 for
+ * PCM (S16, S32), 58 for float (with its fmt chunk's size field, and the
+ * fact chunk that a format other than PCM carries).
+ */
+static size_t
+clock_wav_header(
+	const struct pump_device *device,
+	unsigned char *header)
+{
+	uint32_t data;
+	uint32_t at;
+	int is_float;
+
+	/* The data so far, in bytes (never past what the file can name: clock_write sees to it). */
+	data = (uint32_t)device->data_bytes;
+	is_float = device->format == KL_BACKEND_AUDIO_FORMAT_F32_LE;
+
+	/* The RIFF chunk: its size is the file's less these 8 bytes, and the form is WAVE. */
+	memcpy(header + 0, "RIFF", 4U);
+	clock_put32(header + 4, (is_float ? 50U : 36U) + data);
+	memcpy(header + 8, "WAVE", 4U);
+
+	/* The fmt chunk: 16 bytes of PCM, or 18 with the size of what follows (none). */
+	memcpy(header + 12, "fmt ", 4U);
+	clock_put32(header + 16, is_float ? 18U : 16U);
+	clock_put16(header + 20, is_float ? 3U : 1U);
+	clock_put16(header + 22, device->channels);
+	clock_put32(header + 24, device->rate);
+	clock_put32(header + 28, device->rate * device->frame_bytes);
+	clock_put16(header + 32, device->frame_bytes);
+	clock_put16(header + 34, device->format == KL_BACKEND_AUDIO_FORMAT_S16_LE ? 16U : 32U);
+	at = 36U;
+
+	/* Float: no extra bytes, and the fact chunk with the number of frames. */
+	if (is_float) {
+		clock_put16(header + 36, 0U);
+		memcpy(header + 38, "fact", 4U);
+		clock_put32(header + 42, 4U);
+		clock_put32(header + 46, data / device->frame_bytes);
+		at = 50U;
+	}
+
+	/* The data chunk's head: the file's data follows it. */
+	memcpy(header + at, "data", 4U);
+	clock_put32(header + at + 4U, data);
+	return (size_t)at + 8U;
+}
+
+/* Writes the header of the device's file again, whole and in one write at the file's head; gives 0 or -errno. */
+static int
+clock_wav_rewrite(
+	struct pump_device *device)
+{
+	unsigned char header[CLOCK_WAV_HEADER_MAX];
+	size_t size;
+	ssize_t put;
+
+	/* One write for every number of the header, so that they always agree with each other. */
+	size = clock_wav_header(device, header);
+	put = pwrite(device->fd, header, size, 0);
+	if (put < 0)
+		return -errno;
+	if ((size_t)put != size)
+		return -EIO;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Gives the backend's error for the errno of an open that failed. */
+static unsigned
+clock_wav_error(
+	int error)
+{
+	/* No such directory (or not one). */
+	if (error == ENOENT || error == ENOTDIR)
+		return KL_BACKEND_AUDIO_ERROR_NO_DEVICE;
+
+	/* No memory. */
+	if (error == ENOMEM)
+		return KL_BACKEND_AUDIO_ERROR_NO_MEMORY;
+
+	/* Any other: the file cannot be had. */
+	return KL_BACKEND_AUDIO_ERROR_UNAVAILABLE;
+}
+
+/* Opens a device of wav for a format: a new file in the directory, with its header. */
+static unsigned
+clock_open_wav(
+	const struct kl_backend_audio_stream_format *format,
+	struct pump_device **result,
+	unsigned *device_format,
+	unsigned *period_frames)
+{
+	struct pump_device *device;
+	char directory[PATH_MAX];
+	char path[PATH_MAX];
+	unsigned number;
+	unsigned error;
+	int length;
+	int status;
+	int fd;
+
+	/* The directory, copied under the lock (set by the stream's open before the pump got here). */
+	pthread_mutex_lock(&clock_lock);
+	memcpy(directory, clock_directory, sizeof(directory));
+	pthread_mutex_unlock(&clock_lock);
+	if (directory[0] == '\0')
+		return KL_BACKEND_AUDIO_ERROR_NO_DEVICE;
+
+	/* The device that takes and counts frames, as null does. */
+	error = clock_open_common(format, &device, device_format, period_frames);
+	if (error != KL_BACKEND_AUDIO_ERROR_NONE)
+		return error;
+
+	/* The name: this process's, and the next number of its files. */
+	number = __atomic_fetch_add(&clock_files, 1U, __ATOMIC_RELAXED);
+	length = snprintf(path, sizeof(path), "%s/stream-%ld-%u.wav", directory, (long)getpid(), number);
+	if (length < 0 || (size_t)length >= sizeof(path)) {
+		(void)close(device->timer);
+		free(device);
+		return KL_BACKEND_AUDIO_ERROR_UNAVAILABLE;
+	}
+
+	/* A new file: one that is there is not touched. */
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		error = clock_wav_error(errno);
+		(void)close(device->timer);
+		free(device);
+		return error;
+	}
+
+	/* The header with no data yet; a file that cannot have it is taken away again (it is the one just made). */
+	device->fd = fd;
+	device->data_bytes = 0U;
+	status = clock_wav_rewrite(device);
+
+	/* The frames follow the header (the header is written at a place, not at the offset of the file). */
+	if (status == 0 && lseek(fd, 0, SEEK_END) < 0)
+		status = -errno;
+	if (status != 0) {
+		(void)close(fd);
+		(void)unlink(path);
+		(void)close(device->timer);
+		free(device);
+		return KL_BACKEND_AUDIO_ERROR_UNAVAILABLE;
+	}
+
+	/* Succeeded: the frames are written as they are (device_format is the stream's, from the common open). */
+	*result = device;
+	return KL_BACKEND_AUDIO_ERROR_NONE;
 }
 
 /* Gives the timer, emptied, as the one descriptor to wait on. */
@@ -314,9 +500,9 @@ clock_write(
 {
 	uint64_t held;
 	uint64_t room;
+	int status;
 
 	/* What it holds, once the frames played so far are counted. */
-	(void)frames;
 	clock_advance(device);
 	held = device->written - device->base_consumed;
 
@@ -327,11 +513,57 @@ clock_write(
 	if (count > room)
 		count = (unsigned long)room;
 
+	/* Wav: the frames go to the file, and the header follows them; a failure is the device gone. */
+	if (device->fd >= 0 && count != 0UL) {
+		status = clock_wav_append(device, frames, count);
+		if (status != 0)
+			return status;
+	}
+
 	/* The frames are held until the clock takes them. */
 	device->written += count;
 
 	/* Succeeded: what was taken. */
 	return (long)count;
+}
+
+/* Appends frames to the device's file and makes its header right; gives 0 or -errno (-EFBIG when the file would pass what WAV can name). */
+static int
+clock_wav_append(
+	struct pump_device *device,
+	const void *frames,
+	unsigned long count)
+{
+	const unsigned char *at;
+	uint64_t bytes;
+	size_t left;
+	ssize_t put;
+	int status;
+
+	/* No more than a WAV file can name: 4 GiB less the header. */
+	bytes = (uint64_t)count * device->frame_bytes;
+	if (device->data_bytes + bytes + CLOCK_WAV_HEADER_MAX > 0xffffffffULL)
+		return -EFBIG;
+
+	/* All of it, at the end of the file (the file offset follows each write). */
+	at = frames;
+	left = (size_t)bytes;
+	while (left > 0U) {
+		put = write(device->fd, at, left);
+		if (put < 0 && errno == EINTR)
+			continue;
+		if (put < 0)
+			return -errno;
+		at += put;
+		left -= (size_t)put;
+	}
+
+	/* The header counts them: the file is whole at any end. */
+	device->data_bytes += bytes;
+	status = clock_wav_rewrite(device);
+
+	/* Succeeded, or the error. */
+	return status;
 }
 
 /* Gives the frames the device holds and has not taken. */
