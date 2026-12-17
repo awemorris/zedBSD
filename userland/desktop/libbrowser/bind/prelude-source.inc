@@ -1,7 +1,7 @@
-/* Made by plan/ws074/phase230/make-prelude.py from plan/ws074/phase230/prelude.js; edit that and run the script. */
+/* Made by tools/gen-prelude.py from the files of bind/prelude/; edit those and run the script. */
 static const char prelude_source[] =
-	"// The web platform pieces that are written in the page's own language (ws074-p230).\n"
-	"// bind/prelude.c holds this text as a C string; this file is the readable source it is made from.\n"
+	"// The web platform pieces that are written in the page's own language.\n"
+	"// tools/gen-prelude.py joins the files of bind/prelude/ into bind/prelude-source.inc, the C string bind/prelude.c runs.\n"
 	"// It is a function of the natives (parseURL, setURL, scrollToFragment, fire, setHyperlinkFollower, nodeRect, colorScheme) and the global object.\n"
 	"(function (native, g) {\n"
 	"  'use strict';\n"
@@ -3184,7 +3184,7 @@ static const char prelude_source[] =
 	"      HTMLElementPrototype = Object.getPrototypeOf(HTMLElementPrototype);\n"
 	"  }\n"
 	"  if (HTMLElementPrototype && HTMLElementPrototype.constructor && !HTMLElementPrototype.focus) {\n"
-	"    // Focus (ws074-p232): the element a script focuses is document.activeElement and gets focus and blur events.\n"
+	"    // Focus: the element a script focuses is document.activeElement and gets focus and blur events.\n"
 	"    var focused = null;\n"
 	"    var focusable = /^(a|area|button|input|select|textarea|iframe|summary)$/i;\n"
 	"    var fire = function (el, type, related) {\n"

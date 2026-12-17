@@ -6,13 +6,14 @@
  */
 
 /*
- * The parts of the web platform written in the page's own language
- * (ws074-p230): AbortController, URL and URLSearchParams (over the browser's
+ * The parts of the web platform written in the page's own language:
+ * AbortController, URL and URLSearchParams (over the browser's
  * own URL parser), the session history (History, Location's navigation and
  * the Navigation API, over the natives that change the document's URL and
  * scroll to a fragment), and the smaller objects that scripts probe for
- * (Intl, matchMedia, MessageChannel).  The source is
- * prelude-source.inc, made from plan/ws074/phase230/prelude.js.
+ * (Intl, matchMedia, MessageChannel).  The source is the files of
+ * bind/prelude/, joined into prelude-source.inc (and bind/prelude/net.js into
+ * prelude-net.inc) by tools/gen-prelude.py.
  */
 
 #include "bind/internal.h"
