@@ -7,7 +7,8 @@
 
 /*
  * Host test of the xe driver's memory encodings and bookkeeping: the Xe2
- * page attribute and object control state tables against their fields,
+ * and Xe_LPG page attribute and object control state tables against their
+ * fields,
  * the GGTT and page-table entries, the stolen memory's size codes, the
  * size of the firmware's lit plane, and the range set, including a GGTT
  * clear that writes only the holes around the firmware's range.
@@ -64,11 +65,55 @@ static const struct test_pat_fields test_pat_xe2[32] = {
 	{ 0, 0, 3, 0, 3, 0 }, { 0, 1, 3, 0, 3, 0 }, { 0, 0, 3, 0, 3, 2 }, { 0, 0, 3, 0, 3, 3 }
 };
 
+/*
+ * One Xe_LPG page attribute entry by its fields: the L4 policy (write-back
+ * 0, write-through 1, uncached 3) and the coherency (none 0, one-way 2,
+ * two-way 3).
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_pat.c lines 36 to 43
+ * and 112 to 118 (xelpg_pat_table).
+ */
+struct test_xelpg_pat_fields {
+	unsigned l4_policy;
+	unsigned coherency;
+};
+
+static const struct test_xelpg_pat_fields test_pat_xelpg[5] = {
+	{ 0, 0 }, { 1, 0 }, { 3, 0 }, { 0, 2 }, { 0, 3 }
+};
+
+/*
+ * One Xe_LPG object control state by its fields: ignore-PAT, the L4 policy,
+ * and the L3 control's lookup, global observation and cacheability
+ * (uncached 1, write-back 3).
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_mocs.c lines 447 to
+ * 496 (mtl_mocs_desc[]) and lines 625 to 632 (the unused states 10 to 13 as
+ * state 1).
+ */
+struct test_xelpg_mocs_fields {
+	unsigned ignore_pat;
+	unsigned l4_policy;
+	unsigned l3_lookup;
+	unsigned l3_global_observation;
+	unsigned l3_cacheability;
+};
+
+static const struct test_xelpg_mocs_fields test_mocs_xelpg[16] = {
+	{ 0, 0, 1, 0, 3 }, { 1, 0, 1, 0, 3 }, { 1, 0, 1, 0, 1 }, { 1, 3, 1, 0, 1 },
+	{ 1, 0, 1, 1, 1 }, { 1, 3, 1, 1, 1 }, { 1, 0, 0, 0, 1 }, { 1, 3, 0, 0, 1 },
+	{ 1, 0, 0, 1, 1 }, { 1, 3, 0, 1, 1 }, { 1, 0, 1, 0, 3 }, { 1, 0, 1, 0, 3 },
+	{ 1, 0, 1, 0, 3 }, { 1, 0, 1, 0, 3 }, { 1, 1, 1, 0, 3 }, { 1, 0, 0, 1, 1 }
+};
+
 /* How many checks failed. */
 static unsigned failures;
 
 static void check(int condition, const char *what);
 static uint32_t test_pat_value(const struct test_pat_fields *fields);
+static uint32_t test_xelpg_mocs_value(const struct test_xelpg_mocs_fields *fields);
+static uint32_t test_xelpg_l3_value(const struct test_xelpg_mocs_fields *fields);
+static void test_xelpg_tables(unsigned version);
 static void test_tables(void);
 static void test_entries(void);
 static void test_stolen_and_plane(void);
@@ -185,9 +230,125 @@ test_tables(void)
 	}
 	check(same, "control states 4 to 15 cache in both");
 
-	/* The not yet driven versions have no tables, so a GT of theirs is never programmed. */
-	ip = drv_xe_platform_graphics_ip(1270U);
-	check(ip != NULL && ip->pat_table == NULL && ip->mocs_table == NULL, "Xe_LPG has no tables yet");
+	/* The executor's control states: 1, 1, 0 (none uncached) and 1. */
+	check(ip->mocs_internal == 1U && ip->mocs_external == 1U, "Xe2_LPG's executor caches its own and external images with state 1");
+	check(ip->mocs_executor_uncached == 0U && ip->mocs_blitter == 1U, "Xe2_LPG's executor has no uncached state and blits with state 1");
+
+	/* Xe_LPG and Xe_LPG+ have their own tables, which are checked though the versions are not driven. */
+	test_xelpg_tables(1270U);
+	test_xelpg_tables(1271U);
+	test_xelpg_tables(1274U);
+}
+
+/* Builds an Xe_LPG object control state's register value from its fields. */
+static uint32_t
+test_xelpg_mocs_value(
+	const struct test_xelpg_mocs_fields *fields)
+{
+	uint32_t value;
+
+	/* Places the ignore-PAT bit and the L4 policy where the register holds them. */
+	value = fields->ignore_pat << 8;
+	value |= fields->l4_policy << 2;
+
+	/* The value. */
+	return value;
+}
+
+/* Builds an Xe_LPG object control state's L3 control, the half of an L3 register, from its fields. */
+static uint32_t
+test_xelpg_l3_value(
+	const struct test_xelpg_mocs_fields *fields)
+{
+	uint32_t value;
+
+	/* Places the lookup bit, the global observation bit and the cacheability where the register holds them. */
+	value = fields->l3_lookup << 7;
+	value |= fields->l3_global_observation << 6;
+	value |= fields->l3_cacheability << 4;
+
+	/* The value. */
+	return value;
+}
+
+/* Checks the tables of one Xe_LPG or Xe_LPG+ version against their fields. */
+static void
+test_xelpg_tables(
+	unsigned version)
+{
+	const struct xe_graphics_ip *ip;
+	uint32_t expected;
+	unsigned index;
+	int same;
+
+	/* The page attribute table: five entries built from their fields. */
+	ip = drv_xe_platform_graphics_ip(version);
+	check(ip != NULL && ip->pat_table != NULL && ip->pat_count == 5U, "Xe_LPG has a 5-entry page attribute table");
+	if (ip == NULL || ip->pat_table == NULL)
+		return;
+
+	same = 1;
+	for (index = 0U; index < 5U; index++) {
+		expected = (test_pat_xelpg[index].l4_policy << 2) | test_pat_xelpg[index].coherency;
+		if (ip->pat_table[index] != expected) {
+			printf("  PAT %u: 0x%03x, the fields give 0x%03x\n", index, (unsigned)ip->pat_table[index], (unsigned)expected);
+			same = 0;
+		}
+	}
+	check(same, "every Xe_LPG page attribute value matches its fields");
+
+	/* The kernel's indices: 3 is cached and coherent one way with the CPU, 2 is uncached; the programs' are 3 and 1. */
+	check(ip->pat_kernel_cached == 3U, "kernel objects use index 3");
+	check((ip->pat_table[3] & 0x3U) == 2U && ((ip->pat_table[3] >> 2) & 0x3U) == 0U, "index 3 is write-back and coherent one way");
+	check(ip->pat_kernel_uncached == 2U, "uncached kernel objects use index 2");
+	check(((ip->pat_table[2] >> 2) & 0x3U) == 3U, "index 2 is uncached");
+	check(ip->pat_user_cached == 3U && ip->pat_user_uncached == 1U, "the programs use indices 3 and 1");
+	check(((ip->pat_table[1] >> 2) & 0x3U) == 1U && (ip->pat_table[1] & 0x3U) == 0U, "index 1 is write-through and not coherent");
+	check(ip->pat_translation == 0U && ip->no_pat_translation == 1U, "Xe_LPG has no translation attribute");
+	check(ip->pat_kernel_cached < XE_GGTT_PAT_LIMIT && ip->pat_kernel_uncached < XE_GGTT_PAT_LIMIT, "a GGTT entry can name both kernel indices");
+	check(ip->pat_user_cached < XE_GGTT_PAT_LIMIT && ip->pat_user_uncached < XE_GGTT_PAT_LIMIT, "a GGTT entry can name both program indices");
+
+	/* The object control states: sixteen built from their fields, the uncached one is 9. */
+	check(ip->mocs_table != NULL && ip->mocs_count == 16U && ip->mocs_uncached == 9U, "Xe_LPG has 16 control states, 9 uncached");
+	if (ip->mocs_table == NULL || ip->mocs_count != 16U)
+		return;
+
+	same = 1;
+	for (index = 0U; index < 16U; index++) {
+		expected = test_xelpg_mocs_value(&test_mocs_xelpg[index]);
+		if (ip->mocs_table[index] != expected) {
+			printf("  MOCS %u: 0x%03x, the fields give 0x%03x\n", index, (unsigned)ip->mocs_table[index], (unsigned)expected);
+			same = 0;
+		}
+	}
+	check(same, "every Xe_LPG control state matches its fields");
+	check(ip->mocs_table[10] == ip->mocs_table[1] && ip->mocs_table[11] == ip->mocs_table[1] &&
+	      ip->mocs_table[12] == ip->mocs_table[1] && ip->mocs_table[13] == ip->mocs_table[1],
+	      "control states 10 to 13 repeat state 1");
+
+	/* The L3 table: eight registers, each the L3 controls of two states. */
+	check(ip->mocs_l3_table != NULL && ip->mocs_l3_count == 8U, "Xe_LPG has 8 L3 control registers");
+	if (ip->mocs_l3_table == NULL || ip->mocs_l3_count != 8U)
+		return;
+
+	same = 1;
+	for (index = 0U; index < 8U; index++) {
+		expected = test_xelpg_l3_value(&test_mocs_xelpg[2U * index]);
+		expected |= test_xelpg_l3_value(&test_mocs_xelpg[2U * index + 1U]) << 16;
+		if (ip->mocs_l3_table[index] != expected) {
+			printf("  L3 %u: 0x%08x, the fields give 0x%08x\n", index, (unsigned)ip->mocs_l3_table[index], (unsigned)expected);
+			same = 0;
+		}
+	}
+	check(same, "every Xe_LPG L3 control register matches its fields");
+
+	/* The executor's states exist, state 5 is uncached in L3 with global observation, and state 14 is write-through in L4. */
+	check(ip->mocs_internal == 1U && ip->mocs_external == 14U, "the executor's own and external states are 1 and 14");
+	check(ip->mocs_executor_uncached == 5U && ip->mocs_blitter == 9U, "the executor's uncached and blitter states are 5 and 9");
+	check(ip->mocs_internal < ip->mocs_count && ip->mocs_external < ip->mocs_count, "the executor's cached states are in the table");
+	check(ip->mocs_executor_uncached < ip->mocs_count && ip->mocs_blitter < ip->mocs_count, "the executor's other states are in the table");
+	check(((ip->mocs_l3_table[2] >> 16) & 0xffffU) == (0x80U | 0x40U | 0x10U), "state 5 looks up L3, observes globally and is uncached");
+	check(ip->mocs_table[14] == (0x100U | 0x4U), "state 14 ignores the PAT and is write-through in L4");
 }
 
 /* Checks the GGTT and page-table entries. */
