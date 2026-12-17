@@ -80,6 +80,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/tool.c
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
+	$(LIBBROWSER_DIR)/base/audio.c \
 	$(LIBBROWSER_DIR)/html/input.c \
 	$(LIBBROWSER_DIR)/html/entities-table.c \
 	$(LIBBROWSER_DIR)/html/tokenizer.c \
@@ -185,6 +186,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/images.c \
 	$(LIBBROWSER_DIR)/page/svg.c \
 	$(LIBBROWSER_DIR)/page/media.c \
+	$(LIBBROWSER_DIR)/page/media-range.c \
 	$(LIBBROWSER_DIR)/page/sheets.c \
 	$(LIBBROWSER_DIR)/page/fonts.c \
 	$(LIBBROWSER_DIR)/page/network.c \

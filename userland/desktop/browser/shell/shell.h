@@ -64,6 +64,18 @@ struct browser_threads;
  */
 const struct browser_threads *shell_threads(void);
 
+struct browser_audio;
+
+/*
+ * The program's sound output the engine plays the media's sound through
+ * (given to it with browser_audio_set after the threads): one stream of
+ * libkeiland's (kl_audio_stream_*) of 16-bit stereo at the rate asked,
+ * which the desktop plays through the system's sound service
+ * (shell/audio.c).  Where libkeiland has no sound streams (another
+ * system, no compositor) the open fails and the engine plays silent.
+ */
+const struct browser_audio *shell_audio(void);
+
 /*
  * The system's wrapping of the storage backend the instance keeps its
  * records with: on Windows a backend that keeps the cookies encrypted for
