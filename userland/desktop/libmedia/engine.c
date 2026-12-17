@@ -35,8 +35,15 @@
  * the clock again at the sound's first frame after the time sought.
  *
  * Where the next packet comes from, and how a seek moves the reading, are
- * engine_next_packet and engine_seek_source, so that another source of
- * packets is added in those two places.
+ * engine_next_packet and engine_seek_source for a file.  A feed (media.h)
+ * hands over its frames by kind instead: the thread reads the sound while
+ * the sink holds less than a quarter of a second of it and otherwise the
+ * pictures while the ring has room, and a kind whose next frame is not
+ * appended yet (EAGAIN) is waited for until a kick or the poll time.  When
+ * the clock has run through what a feed holds the engine stands still and
+ * says that it waits.  A frame of another generation than its kind's
+ * decoder was opened for drains the decoder, which opens again at the
+ * frame.
  */
 
 #include "media.h"
@@ -90,6 +97,23 @@
 /* What the pumping of pictures reports when the ring is full and a picture is held back. */
 #define ENGINE_FULL		2
 
+/*
+ * The sound a feed's engine reads while the sink holds less than this
+ * much of it not yet heard (ms); with nothing else to read it reads up to
+ * MEDIA_SOUND_AHEAD_MS less a margin that keeps a frame's sound from
+ * waiting for room.
+ */
+#define ENGINE_FEED_AHEAD_MS	250U
+
+/* The most frames of a kind a feed's engine passes over (not decoded) in one round. */
+#define ENGINE_FEED_DISCARD	64U
+
+/* Why a playing engine stands still (engine->wait_reason). */
+#define ENGINE_WAIT_NONE	0	/* it does not */
+#define ENGINE_WAIT_SOUND	1	/* a feed has no sound to go on with */
+#define ENGINE_WAIT_VIDEO	2	/* a feed has no picture to go on with */
+#define ENGINE_WAIT_SEEK	3	/* a feed has not the time sought yet */
+
 /* The rate of the inner sink (frames a second; the clock's reckoning does not depend on it). */
 #define ENGINE_INNER_RATE	48000U
 
@@ -133,6 +157,20 @@ struct engine_queued {
  * last step back was (negative before any), and deblock_fixed 1 once the
  * decoder has said it has no choice.
  *
+ * A feed's engine also keeps, on the thread, the generation each kind's
+ * decoder was opened for, whether the last read of a kind found its next
+ * frame not appended yet (video_wait, sound_wait), whether the video's
+ * decoder is being drained to open another at the first frame of the
+ * generation that came (switching, with that frame in stash and its
+ * generation), the size of the picture held back, whether the feed has a
+ * kind of sound the engine reads (audio_kind), the end of the latest
+ * picture frame read (video_read_end, seconds), and the sound's place in
+ * the feed's times: the time the next sound frame is due at
+ * (sound_next_us, when sound_pts_valid) and how long a frame is, and the
+ * frames of silence put in or taken out since the sound's start (the
+ * decoder counts the sound it is given, so a gap between frames is made up
+ * before them, sound_inserted).
+ *
  * The caller's own: the picture shown, its scaler, and the size it was
  * last scaled to.
  *
@@ -140,11 +178,15 @@ struct engine_queued {
  * the pictures waiting (a ring of references with their times), the end
  * of the file reached, the sink the clock follows (the caller's or the
  * inner one, started or not) with the frames written to it, whether the
- * sound has ended, whether a playing engine waits for sound, the clock's
- * anchor (clock_time at the frames clock_frames the sink had heard), the
- * rate of playing, the inner sink's state, the requests (a seek, the end
- * of the thread), the numbers of pictures decoded and dropped, and the
- * number of the latest picture taken.
+ * sound has ended, whether a sound decoder is kept for writing
+ * (sound_usable) and the rate its sound is made at (sound_rate: the
+ * sink's over the rate of playing), whether a playing engine waits and
+ * why (waiting, wait_reason), whether a feed was kicked since the thread
+ * last looked, the clock's anchor (clock_time at the frames clock_frames
+ * the sink had heard), the rate of playing, the inner sink's state, the
+ * requests (a seek, the end of the thread), the numbers of pictures
+ * decoded and dropped, the number of the latest picture taken, and the
+ * size of each picture waiting.
  */
 struct media_engine {
 	struct media_os_thread thread;
@@ -160,6 +202,8 @@ struct media_engine {
 	struct media_sound caller;
 	int has_caller;
 	struct media_sound inner;
+	struct media_feed feed;
+	int feed_mode;
 
 	struct media_file *file;
 	struct media_decoder *video;
@@ -187,6 +231,21 @@ struct media_engine {
 	double calm_needed;
 	double stepped_back;
 	int deblock_fixed;
+	uint64_t video_generation;
+	uint64_t sound_generation;
+	int video_wait;
+	int sound_wait;
+	int switching;
+	struct engine_queued stash;
+	uint64_t stash_generation;
+	int held_width;
+	int held_height;
+	int audio_kind;
+	double video_read_end;
+	int sound_pts_valid;
+	int64_t sound_next_us;
+	int64_t sound_frame_us;
+	int64_t sound_inserted;
 
 	struct media_frame *shown;
 	struct media_scaler *scaler;
@@ -205,6 +264,8 @@ struct media_engine {
 	int has_audio;
 	struct media_frame *pictures[ENGINE_PICTURES];
 	double picture_times[ENGINE_PICTURES];
+	int picture_widths[ENGINE_PICTURES];
+	int picture_heights[ENGINE_PICTURES];
 	unsigned picture_first;
 	unsigned picture_count;
 	int eof;
@@ -214,7 +275,11 @@ struct media_engine {
 	int sink_writes;
 	uint64_t written;
 	int sound_ended;
+	int sound_usable;
+	uint32_t sound_rate;
 	int waiting;
+	int wait_reason;
+	int kicked;
 	double clock_time;
 	uint64_t clock_frames;
 	double rate;
@@ -242,7 +307,34 @@ static const int16_t engine_silence[ENGINE_SOUND_FRAMES * 2U] = { 0 };
 static void engine_run(void *argument);
 static int engine_step(struct media_engine *engine);
 static int engine_sink_check(const struct media_sound *sink);
+static int engine_create(const struct media_sound *sound, unsigned flags, media_wake_function wake, void *wake_context, struct media_engine **result);
+static int engine_launch(struct media_engine *engine, const struct media_threads *threads);
+static int engine_open_track(struct media_engine *engine, const struct media_track *track, struct media_decoder **decoder);
 static int engine_open_file(struct media_engine *engine);
+static int engine_feed_open(struct media_engine *engine);
+static int engine_feed_idle(struct media_engine *engine, int watch_seek);
+static int engine_feed_step(struct media_engine *engine);
+static int engine_feed_sound_wanted(struct media_engine *engine, unsigned milliseconds);
+static int engine_feed_video_wanted(struct media_engine *engine);
+static int engine_feed_pull(struct media_engine *engine, int *progress);
+static void engine_feed_release(struct media_engine *engine, void *hold);
+static int engine_pull_sound(struct media_engine *engine, int *progress);
+static int engine_pull_sound_end(struct media_engine *engine);
+static int engine_sound_align(struct media_engine *engine, const struct media_packet *packet, int *drop);
+static void engine_sound_frame_us(struct media_engine *engine, const struct media_track *track);
+static int engine_pull_sound_switch(struct media_engine *engine, uint64_t generation);
+static int engine_pull_video(struct media_engine *engine, int *progress);
+static int engine_stash_put(struct media_engine *engine, const struct media_packet *packet, uint64_t generation);
+static void engine_stash_free(struct media_engine *engine);
+static int engine_feed_switch(struct media_engine *engine);
+static int engine_fail_decoder(struct media_engine *engine, int problem);
+static void engine_feed_settle(struct media_engine *engine);
+static int engine_wait_begin(struct media_engine *engine);
+static void engine_wait_end(struct media_engine *engine);
+static int engine_sound_handoff(struct media_engine *engine, int remaining, double *clock);
+static void engine_sink_select(struct media_engine *engine);
+static void engine_seek_ask(struct media_engine *engine, double seconds);
+static void engine_seek_wait(struct media_engine *engine);
 static int engine_decoder(struct media_engine *engine, unsigned kind, struct media_decoder **result, unsigned *track);
 static int engine_next_packet(struct media_engine *engine, struct media_packet *packet);
 static int engine_seek_source(struct media_engine *engine, double seconds, double *start);
@@ -272,7 +364,6 @@ static void engine_waiting_check(struct media_engine *engine);
 static void engine_sink_start(struct media_engine *engine);
 static void engine_sink_stop(struct media_engine *engine);
 static void engine_use_inner(struct media_engine *engine);
-static void engine_use_caller(struct media_engine *engine);
 static size_t engine_inner_write(void *context, const int16_t *frames, size_t count);
 static uint64_t engine_inner_heard(void *context);
 static void engine_inner_flush(void *context);
@@ -351,43 +442,10 @@ media_engine_open(
 	if (path == NULL && (source == NULL || source->read_at == NULL))
 		return EINVAL;
 
-	/* A sink that does not keep media.h's contract is refused before anything is made. */
-	if (sound != NULL) {
-		error = engine_sink_check(sound);
-		if (error != 0)
-			return error;
-	}
-
-	/* The engine, nothing open yet. */
-	made = calloc(1, sizeof(*made));
-	if (made == NULL)
-		return ENOMEM;
-	made->wake_function = wake;
-	made->wake_context = wake_context;
-	made->flags = flags;
-	made->state = MEDIA_OPENING;
-	made->rate = 1.0;
-	made->late_since = -1.0;
-	made->calm_since = -1.0;
-	made->calm_needed = ENGINE_CALM_SECONDS;
-	made->stepped_back = -1.0;
-	(void)media_os_mutex_init(&made->lock);
-	(void)media_os_cond_init(&made->ready);
-
-	/* The caller's sink is copied; the inner sink is made, and keeps the clock until the sound is written. */
-	if (sound != NULL) {
-		made->caller = *sound;
-		made->has_caller = 1;
-	}
-	made->inner.context = made;
-	made->inner.rate = ENGINE_INNER_RATE;
-	made->inner.write = engine_inner_write;
-	made->inner.heard = engine_inner_heard;
-	made->inner.flush = engine_inner_flush;
-	made->inner.start = engine_inner_start;
-	made->inner.stop = engine_inner_stop;
-	made->sink = made->inner;
-	made->sink_inner = 1;
+	/* The engine, nothing open yet; a sink that does not keep media.h's contract is refused. */
+	error = engine_create(sound, flags, wake, wake_context, &made);
+	if (error != 0)
+		return error;
 
 	/* The path, or the source. */
 	if (path != NULL) {
@@ -400,31 +458,21 @@ media_engine_open(
 		made->source = *source;
 	}
 
-	/* The thread, which opens the file: the caller's when it makes its threads, else the system's. */
-	if (threads != NULL) {
-		made->threads = *threads;
-		made->threads_given = 1;
-		error = made->threads.start(made->threads.context, made->threads.name, engine_run, made, &made->threads_handle);
-	} else {
-		error = media_os_thread_start(&made->thread, engine_run, made);
-	}
-
-	/* A thread that did not start fails the open. */
+	/* The thread, which opens the file. */
+	error = engine_launch(made, threads);
 	if (error != 0) {
 		media_engine_close(made);
 		return error;
 	}
 
 	/* Succeeded: opening. */
-	made->thread_started = 1;
 	*engine = made;
 	return 0;
 }
 
 /*
- * Opens an engine that plays the frames a feed hands over (media.h).
- *
- * Not built yet: returns ENOSYS.
+ * Opens an engine that plays the frames a feed hands over (media.h).  It
+ * is opening (MEDIA_OPENING) until the feed has a track of some kind.
  */
 int
 media_engine_open_feed(
@@ -436,30 +484,62 @@ media_engine_open_feed(
 	void *wake_context,
 	struct media_engine **engine)
 {
-	/* Nothing is made. */
-	(void)feed;
-	(void)sound;
-	(void)flags;
-	(void)threads;
-	(void)wake;
-	(void)wake_context;
+	struct media_engine *made;
+	int error;
+
+	/* Nothing is made yet. */
 	*engine = NULL;
 
-	/* Not built yet. */
-	return ENOSYS;
+	/* A feed that has every call the engine makes. */
+	if (feed == NULL)
+		return EINVAL;
+	if (feed->track == NULL)
+		return EINVAL;
+	if (feed->read == NULL)
+		return EINVAL;
+	if (feed->release == NULL)
+		return EINVAL;
+	if (feed->seek == NULL)
+		return EINVAL;
+
+	/* The engine, nothing open yet; a sink that does not keep media.h's contract is refused. */
+	error = engine_create(sound, flags, wake, wake_context, &made);
+	if (error != 0)
+		return error;
+
+	/* The feed's table is copied. */
+	made->feed = *feed;
+	made->feed_mode = 1;
+
+	/* The thread, which waits for the feed's first track. */
+	error = engine_launch(made, threads);
+	if (error != 0) {
+		media_engine_close(made);
+		return error;
+	}
+
+	/* Succeeded: opening. */
+	*engine = made;
+	return 0;
 }
 
 /*
- * Tells an engine that frames were appended or the end was told (media.h).
- *
- * Not built yet: does nothing.
+ * Tells an engine that frames were appended or the end was told (media.h):
+ * the engine of a feed that waits for them looks again at once.
  */
 void
 media_engine_kick(
 	struct media_engine *engine)
 {
-	/* Nothing to wake yet. */
-	(void)engine;
+	/* A file has nothing to wait for. */
+	if (!engine->feed_mode)
+		return;
+
+	/* The thread's wait ends, and its next look is told that a kick came. */
+	media_os_mutex_lock(&engine->lock);
+	engine->kicked = 1;
+	media_os_cond_broadcast(&engine->ready);
+	media_os_mutex_unlock(&engine->lock);
 }
 
 /*
@@ -482,19 +562,34 @@ media_engine_clock(
 }
 
 /*
- * Sets the rate of playing (media.h).
- *
- * Not built yet: returns ENOSYS.
+ * Sets the rate of playing (media.h).  The clock's anchor is taken at the
+ * rate it had, and the playing goes on from that time by a seek to it: the
+ * sound already written was made for the old rate, and the sink the clock
+ * follows is chosen again for the new one (the thread does it, in the
+ * seek).  An engine that is not open, has ended or has failed keeps the
+ * rate for when it plays.
  */
 int
 media_engine_set_rate(
 	struct media_engine *engine,
 	double rate)
 {
-	/* Nothing changes yet. */
-	(void)engine;
-	(void)rate;
-	return ENOSYS;
+	/* A rate outside the range, or not a number, changes nothing. */
+	if (!(rate >= MEDIA_RATE_MIN && rate <= MEDIA_RATE_MAX))
+		return EINVAL;
+
+	/* The time now is kept, at the old rate, and the new rate takes over from it. */
+	media_os_mutex_lock(&engine->lock);
+	engine_anchor(engine);
+	engine->rate = rate;
+
+	/* The playing goes on from there: the thread asks the source for the time and makes the sound again. */
+	if (engine->state == MEDIA_PAUSED || engine->state == MEDIA_PLAYING)
+		engine_seek_ask(engine, engine->clock_time);
+	media_os_mutex_unlock(&engine->lock);
+
+	/* Succeeded: the rate is set. */
+	return 0;
 }
 
 /*
@@ -612,18 +707,9 @@ media_engine_seek(
 	if (seconds < 0.0)
 		seconds = 0.0;
 
-	/* The request; the clock stands at the time sought until the thread starts it again. */
+	/* The request. */
 	media_os_mutex_lock(&engine->lock);
-	if (engine->duration > 0.0 && seconds > engine->duration)
-		seconds = engine->duration;
-	engine->seek_wanted = 1;
-	engine->seek_to = seconds;
-	engine->clock_time = seconds;
-	engine->waiting = 0;
-	if (engine->state == MEDIA_ENDED)
-		engine->state = MEDIA_PAUSED;
-	engine_drop_pictures(engine);
-	media_os_cond_broadcast(&engine->ready);
+	engine_seek_ask(engine, seconds);
 	media_os_mutex_unlock(&engine->lock);
 }
 
@@ -650,9 +736,13 @@ media_engine_picture(
 	unsigned slot;
 	int status;
 	int drawn;
+	int taken_width;
+	int taken_height;
 
 	/* The latest due: it replaces the ones before it. */
 	taken = NULL;
+	taken_width = 0;
+	taken_height = 0;
 	*next = -1.0;
 	media_os_mutex_lock(&engine->lock);
 	clock = engine_clock(engine);
@@ -669,14 +759,21 @@ media_engine_picture(
 			engine->dropped++;
 		media_frame_free(&taken);
 		taken = engine->pictures[slot];
+		taken_width = engine->picture_widths[slot];
+		taken_height = engine->picture_heights[slot];
 		engine->pictures[slot] = NULL;
 		engine->picture_first = (slot + 1U) % ENGINE_PICTURES;
 		engine->picture_count--;
 	}
 
-	/* A new one is counted; the thread may decode on. */
-	if (taken != NULL)
+	/* A new one is counted, and its size is the picture's size from now on; the thread may decode on. */
+	if (taken != NULL) {
 		engine->taken++;
+		if (taken_width > 0 && taken_height > 0) {
+			engine->width = taken_width;
+			engine->height = taken_height;
+		}
+	}
 	media_os_cond_broadcast(&engine->ready);
 	media_os_mutex_unlock(&engine->lock);
 
@@ -779,16 +876,23 @@ engine_run(
 	int status;
 	int stop;
 
-	/* The file and its decoders. */
+	/* The file and its decoders, or the feed's tracks and their decoders. */
 	engine = argument;
-	opened = engine_open_file(engine);
-	media_os_mutex_lock(&engine->lock);
-	engine->error = opened;
-	engine->state = MEDIA_PAUSED;
-	if (opened != 0)
-		engine->state = MEDIA_FAILED;
-	media_os_mutex_unlock(&engine->lock);
-	engine_wake(engine);
+	if (engine->feed_mode)
+		opened = engine_feed_open(engine);
+	else
+		opened = engine_open_file(engine);
+
+	/* An open that the end of the thread cut short is not told to the caller (it is closing). */
+	if (opened != ECANCELED) {
+		media_os_mutex_lock(&engine->lock);
+		engine->error = opened;
+		engine->state = MEDIA_PAUSED;
+		if (opened != 0)
+			engine->state = MEDIA_FAILED;
+		media_os_mutex_unlock(&engine->lock);
+		engine_wake(engine);
+	}
 
 	/* Each round until told to end (a file that failed waits for that). */
 	for (;;) {
@@ -855,6 +959,12 @@ engine_step(
 	int status;
 	int full;
 
+	/* A feed's frames are read by kind. */
+	if (engine->feed_mode) {
+		status = engine_feed_step(engine);
+		return status;
+	}
+
 	/* A sink that ran dry is noticed. */
 	media_os_mutex_lock(&engine->lock);
 	engine_waiting_check(engine);
@@ -902,7 +1012,7 @@ engine_step(
 	status = 0;
 	if (engine->video != NULL && packet.track == engine->video_track)
 		status = engine_enqueue(engine, &packet);
-	else if (engine->sound != NULL && packet.track == engine->sound_track)
+	else if (engine->sound != NULL && engine->sink_writes && packet.track == engine->sound_track)
 		status = engine_feed(engine, engine->sound, &packet);
 
 	/* A failure is negative; an interruption (a seek or the end) is looked at by the loop. */
@@ -1023,15 +1133,12 @@ engine_open_file(
 	engine->has_audio = sound_status == 0;
 
 	/*
-	 * The sink the clock follows: the caller's when its sound is written,
-	 * else the inner one (already the sink).  The anchor starts at the
-	 * start of the file with nothing heard.
+	 * The sink the clock follows: the caller's when its sound is written
+	 * (and the rate of playing lets it be), else the inner one.  The
+	 * anchor starts at the start of the file with nothing heard.
 	 */
-	if (engine->sound != NULL) {
-		engine->sink = engine->caller;
-		engine->sink_inner = 0;
-		engine->sink_writes = 1;
-	}
+	engine->sound_usable = engine->sound != NULL;
+	engine_sink_select(engine);
 	engine->clock_time = 0.0;
 	engine->clock_frames = engine->sink.heard(engine->sink.context);
 	media_os_mutex_unlock(&engine->lock);
@@ -1119,7 +1226,21 @@ engine_seek_source(
 	double seconds,
 	double *start)
 {
+	int64_t feed_start;
 	int status;
+
+	/*
+	 * A feed puts both kinds at the random access point before the time
+	 * (EAGAIN when the time is not appended yet).
+	 */
+	if (engine->feed_mode) {
+		feed_start = 0;
+		status = engine->feed.seek(engine->feed.context, (int64_t)(seconds * 1000000.0), &feed_start);
+		if (status != 0)
+			return status;
+		*start = seconds;
+		return 0;
+	}
 
 	/* The file at the key frame before it. */
 	status = media_file_seek(engine->file, (int64_t)(seconds * 1000000.0));
@@ -1129,6 +1250,1193 @@ engine_seek_source(
 	/* Succeeded: what decodes before the time itself is passed over. */
 	*start = seconds;
 	return 0;
+}
+
+/*
+ * Makes an engine that is not open yet: the sink checked and copied, the
+ * inner sink made (it keeps the clock until sound is written), the locks
+ * and the state at its start.  Returns 0 with the engine, or an errno
+ * value (EINVAL for a sink that is not kept to media.h's contract).
+ */
+static int
+engine_create(
+	const struct media_sound *sound,
+	unsigned flags,
+	media_wake_function wake,
+	void *wake_context,
+	struct media_engine **result)
+{
+	struct media_engine *made;
+	int error;
+
+	/* Nothing is made yet. */
+	*result = NULL;
+
+	/* A sink that does not keep media.h's contract is refused before anything is made. */
+	if (sound != NULL) {
+		error = engine_sink_check(sound);
+		if (error != 0)
+			return error;
+	}
+
+	/* The engine, nothing open yet. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->wake_function = wake;
+	made->wake_context = wake_context;
+	made->flags = flags;
+	made->state = MEDIA_OPENING;
+	made->rate = 1.0;
+	made->late_since = -1.0;
+	made->calm_since = -1.0;
+	made->calm_needed = ENGINE_CALM_SECONDS;
+	made->stepped_back = -1.0;
+	(void)media_os_mutex_init(&made->lock);
+	(void)media_os_cond_init(&made->ready);
+
+	/* The caller's sink is copied; the inner sink is made, and keeps the clock until the sound is written. */
+	if (sound != NULL) {
+		made->caller = *sound;
+		made->has_caller = 1;
+	}
+	made->inner.context = made;
+	made->inner.rate = ENGINE_INNER_RATE;
+	made->inner.write = engine_inner_write;
+	made->inner.heard = engine_inner_heard;
+	made->inner.flush = engine_inner_flush;
+	made->inner.start = engine_inner_start;
+	made->inner.stop = engine_inner_stop;
+	made->sink = made->inner;
+	made->sink_inner = 1;
+	made->sound_rate = ENGINE_INNER_RATE;
+
+	/* Succeeded: the caller opens it. */
+	*result = made;
+	return 0;
+}
+
+/*
+ * Starts the thread of an engine made by engine_create: the caller's when
+ * it makes its threads, else the system's.  Returns 0 or what the start
+ * returned.
+ */
+static int
+engine_launch(
+	struct media_engine *engine,
+	const struct media_threads *threads)
+{
+	int error;
+
+	/* The thread, which opens the stream. */
+	if (threads != NULL) {
+		engine->threads = *threads;
+		engine->threads_given = 1;
+		error = engine->threads.start(engine->threads.context, engine->threads.name, engine_run, engine, &engine->threads_handle);
+	} else {
+		error = media_os_thread_start(&engine->thread, engine_run, engine);
+	}
+
+	/* A thread that did not start fails the open. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the thread runs. */
+	engine->thread_started = 1;
+	return 0;
+}
+
+/*
+ * Opens the decoder of a track, by the threads the engine's own were made
+ * with.  Returns 0, or the last MEDIA_PROBLEM_* problem or an errno value.
+ */
+static int
+engine_open_track(
+	struct media_engine *engine,
+	const struct media_track *track,
+	struct media_decoder **decoder)
+{
+	const struct media_threads *threads;
+	int status;
+
+	/* The decoder's threads are made the way the engine's was. */
+	threads = NULL;
+	if (engine->threads_given)
+		threads = &engine->threads;
+
+	/* The decoder. */
+	status = media_decoder_open_threads(track, threads, decoder);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the decoder is open. */
+	return 0;
+}
+
+/*
+ * Waits for the next kick or the poll time, whichever comes first; with
+ * watch_seek a seek asked for ends the wait at once too (a thread that
+ * waits for the time of a seek to be appended does not).  A kick that came
+ * before the wait is not lost.  Returns 1 when the thread is to end.
+ */
+static int
+engine_feed_idle(
+	struct media_engine *engine,
+	int watch_seek)
+{
+	int wait;
+	int quit;
+
+	/* Looks again at the next kick, a request or after the poll time. */
+	media_os_mutex_lock(&engine->lock);
+	wait = 1;
+	if (engine->kicked || engine->quit)
+		wait = 0;
+	if (watch_seek && engine->seek_wanted)
+		wait = 0;
+	if (wait)
+		media_os_cond_wait_for(&engine->ready, &engine->lock, MEDIA_SOUND_POLL_MS);
+	engine->kicked = 0;
+	quit = engine->quit;
+	media_os_mutex_unlock(&engine->lock);
+
+	/* Whether the thread is to end. */
+	return quit;
+}
+
+/*
+ * Opens a feed's engine: waits until the feed has a track of some kind,
+ * then opens the decoder of the latest generation's track of each kind it
+ * has (a kind that comes later is not added) and notes what is known of
+ * the stream.  Returns 0, an errno value (ENOTSUP with engine->problem
+ * when no decoder opened), or ECANCELED when the thread was told to end
+ * meanwhile.
+ */
+static int
+engine_feed_open(
+	struct media_engine *engine)
+{
+	struct media_track video_track;
+	struct media_track sound_track;
+	const char *sound_name;
+	uint64_t actual;
+	int video_status;
+	int sound_status;
+	int stopped;
+	int status;
+
+	/* Until the feed has a track of some kind (or the thread is told to end). */
+	for (;;) {
+		/* The video's track and the sound's, as of the latest generation. */
+		video_status = engine->feed.track(engine->feed.context, MEDIA_TRACK_VIDEO, 0U, &actual, &video_track);
+		if (video_status == 0)
+			engine->video_generation = actual;
+		if (video_status != 0 && video_status != ENOENT)
+			return video_status;
+		sound_status = engine->feed.track(engine->feed.context, MEDIA_TRACK_AUDIO, 0U, &actual, &sound_track);
+		if (sound_status == 0)
+			engine->sound_generation = actual;
+		if (sound_status != 0 && sound_status != ENOENT)
+			return sound_status;
+
+		/* Some. */
+		if (video_status == 0 || sound_status == 0)
+			break;
+
+		/* None yet: a kick or the poll time. */
+		stopped = engine_feed_idle(engine, 0);
+		if (stopped)
+			return ECANCELED;
+	}
+
+	/* The decoders of the kinds the feed has. */
+	if (video_status == 0)
+		video_status = engine_open_track(engine, &video_track, &engine->video);
+	if (sound_status == 0)
+		sound_status = engine_open_track(engine, &sound_track, &engine->sound);
+	sound_name = media_decoder_name(engine->sound);
+
+	/* Neither: why. */
+	if (engine->video == NULL && engine->sound == NULL) {
+		engine->problem = video_status;
+		if (video_status == ENOENT)
+			engine->problem = sound_status;
+		if (engine->problem == ENOENT || engine->problem == ENOMEM || engine->problem == ENODEV)
+			engine->problem = 0;
+		media_log("MEDIA open error=%d problem=%d", ENOTSUP, engine->problem);
+		return ENOTSUP;
+	}
+
+	/* The sound is kept for writing when the caller gave a sink and asked for sound, and else closed. */
+	if (engine->sound != NULL) {
+		if (!engine->has_caller || (engine->flags & MEDIA_SOUND) == 0U) {
+			media_decoder_close(engine->sound);
+			engine->sound = NULL;
+		}
+	}
+
+	/* A sound decoded from the start drops what is before its own start (its priming). */
+	if (engine->sound != NULL) {
+		status = media_decoder_trim(engine->sound, 0);
+		if (status == 0)
+			engine->sound_trimmed = 1;
+		engine_sound_frame_us(engine, &sound_track);
+	}
+
+	/* A kind without a decoder has no generation. */
+	if (engine->video == NULL)
+		engine->video_generation = 0U;
+	if (engine->sound == NULL)
+		engine->sound_generation = 0U;
+
+	/* What is known of the stream: the video track's size, whether it has pictures and whether it sounds. */
+	media_os_mutex_lock(&engine->lock);
+	if (engine->video != NULL) {
+		engine->width = (int)video_track.width;
+		engine->height = (int)video_track.height;
+		if (engine->width > ENGINE_SIDE_MAX || engine->height > ENGINE_SIDE_MAX) {
+			media_os_mutex_unlock(&engine->lock);
+			return EFBIG;
+		}
+	}
+	engine->has_video = engine->video != NULL;
+	engine->has_audio = sound_status == 0;
+	engine->audio_kind = engine->sound != NULL;
+
+	/* The sink the clock follows, as for a file; the anchor starts with nothing heard. */
+	engine->sound_usable = engine->sound != NULL;
+	engine_sink_select(engine);
+	engine->clock_time = 0.0;
+	engine->clock_frames = engine->sink.heard(engine->sink.context);
+	media_os_mutex_unlock(&engine->lock);
+
+	/* Succeeded: the log line the tests read. */
+	media_log("MEDIA open width=%d height=%d duration_ms=0 video=%s audio=%s container=feed", engine->width, engine->height,
+	    media_decoder_name(engine->video), sound_name);
+	return 0;
+}
+
+/*
+ * One round of a feed's thread: the pictures the decoder has and the
+ * frames waiting for it, the replacing of the video's decoder when another
+ * generation came, then the frames of the feed (sound while the sink is
+ * short of it, pictures while the ring has room), and the engine's own
+ * state (the end, the waiting, the sound ending before the pictures).
+ * Returns 0, or a negative errno value for a failure.
+ */
+static int
+engine_feed_step(
+	struct media_engine *engine)
+{
+	int progress;
+	int status;
+
+	/* The pictures decoded from the video frames waiting, as far as the ring has room. */
+	status = engine_video_pump(engine);
+	if (status < 0)
+		return status;
+
+	/* A seek or the end interrupted the pictures: the next round starts with it. */
+	if (status != 0)
+		return 0;
+
+	/* A decoder drained for a frame of another generation is replaced (1: the engine failed). */
+	status = engine_feed_switch(engine);
+	if (status < 0)
+		return status;
+	if (status != 0)
+		return 0;
+
+	/* Every kind of the feed was read: the last pictures are placed, and the playing ends. */
+	if (engine->eof) {
+		status = engine_finish(engine);
+		return status;
+	}
+
+	/* The frames the feed has. */
+	progress = 0;
+	status = engine_feed_pull(engine, &progress);
+	if (status < 0)
+		return status;
+
+	/* A seek, the end or a failure interrupted: the next round starts with it. */
+	if (status != 0)
+		return 0;
+
+	/* What the frames changed in the engine. */
+	engine_feed_settle(engine);
+
+	/* Nothing was read: a kick or the poll time brings the next look. */
+	if (!progress)
+		(void)engine_feed_idle(engine, 1);
+
+	/* Succeeded: the round is done. */
+	return 0;
+}
+
+/*
+ * Tells whether the feed's sound is to be read now: the engine reads the
+ * sound of a kind it has and has not read to the end, while the sink holds
+ * less of it not yet heard than a limit (milliseconds), or at once when the
+ * sound is only passed over (the inner sink keeps the clock).  Returns 1 or 0.
+ */
+static int
+engine_feed_sound_wanted(
+	struct media_engine *engine,
+	unsigned milliseconds)
+{
+	uint64_t limit;
+	uint64_t heard;
+	uint64_t ahead;
+
+	/* No sound of the feed to read. */
+	if (!engine->audio_kind || engine->sound_drained)
+		return 0;
+
+	/* The sound not written is passed over as it comes. */
+	if (!engine->sink_writes)
+		return 1;
+
+	/* How much sound the sink holds that was not heard. */
+	limit = (uint64_t)engine->sink.rate * milliseconds / 1000U;
+	heard = engine->sink.heard(engine->sink.context);
+	ahead = 0U;
+	if (engine->written > heard)
+		ahead = engine->written - heard;
+
+	/* Short of it. */
+	if (ahead < limit)
+		return 1;
+
+	/* Enough. */
+	return 0;
+}
+
+/*
+ * Tells whether the feed's pictures are to be read now: the engine has a
+ * video it has not read to the end, nothing waits to be decoded and the
+ * ring (and the place for a picture held back) has room.  Returns 1 or 0.
+ */
+static int
+engine_feed_video_wanted(
+	struct media_engine *engine)
+{
+	unsigned count;
+
+	/* No video, or all of it read, or its decoder being replaced. */
+	if (!engine->has_video || engine->video_ended || engine->switching)
+		return 0;
+
+	/* Something waits to be decoded, or a picture waits for room. */
+	if (engine->queue_count > 0U || engine->held != NULL)
+		return 0;
+
+	/* The ring's room. */
+	media_os_mutex_lock(&engine->lock);
+	count = engine->picture_count;
+	media_os_mutex_unlock(&engine->lock);
+	if (count >= ENGINE_PICTURES)
+		return 0;
+
+	/* Room. */
+	return 1;
+}
+
+/*
+ * Reads one frame of the feed, the kind it is the turn of: the sound while
+ * the sink is short of it, else the pictures while the ring has room, else
+ * more sound (up to MEDIA_SOUND_AHEAD_MS less a margin).  *progress is set
+ * when a frame was read.  Returns 0, 1 when a seek or the end interrupted,
+ * or a negative errno value.
+ */
+static int
+engine_feed_pull(
+	struct media_engine *engine,
+	int *progress)
+{
+	unsigned margin;
+	int tried;
+	int wanted;
+	int status;
+
+	/* The sound first while the sink holds less than a quarter second of it. */
+	*progress = 0;
+	tried = 0;
+	wanted = engine_feed_sound_wanted(engine, ENGINE_FEED_AHEAD_MS);
+	if (wanted) {
+		tried = 1;
+		status = engine_pull_sound(engine, progress);
+		if (status != 0)
+			return status;
+	}
+
+	/* Otherwise the pictures, while the ring has room. */
+	if (*progress)
+		return 0;
+	wanted = engine_feed_video_wanted(engine);
+	if (wanted) {
+		status = engine_pull_video(engine, progress);
+		if (status != 0)
+			return status;
+	}
+
+	/* Otherwise more sound, so far that a frame of it still finds room in the sink. */
+	if (*progress || tried)
+		return 0;
+	margin = MEDIA_SOUND_AHEAD_MS - MEDIA_SOUND_AHEAD_MS / 8U;
+	wanted = engine_feed_sound_wanted(engine, margin);
+	if (wanted) {
+		status = engine_pull_sound(engine, progress);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: what could be read was. */
+	return 0;
+}
+
+/*
+ * Lets a hold of the feed go.  Every hold read is released exactly once,
+ * as soon as the engine has what it needs of the frame (the decoder takes
+ * what it is sent, and the video's bytes are copied into the queue).
+ */
+static void
+engine_feed_release(
+	struct media_engine *engine,
+	void *hold)
+{
+	/* The feed's own call. */
+	engine->feed.release(engine->feed.context, hold);
+}
+
+/*
+ * Reads the next sound frame of the feed and writes it to the sink (or
+ * passes it over, a batch of them, when the sink does not take the sound).
+ * Returns 0 (also when the next frame is not appended yet or the end was
+ * reached), 1 when a seek, the end or a failure of the decoder interrupted,
+ * or a negative errno value.
+ */
+static int
+engine_pull_sound(
+	struct media_engine *engine,
+	int *progress)
+{
+	struct media_packet packet;
+	uint64_t generation;
+	void *hold;
+	unsigned passed;
+	int status;
+	int result;
+	int drop;
+
+	/* Frames passed over come in a batch; a frame written ends the turn. */
+	passed = 0U;
+	do {
+		/* The next frame of the sound. */
+		hold = NULL;
+		generation = 0U;
+		memset(&packet, 0, sizeof(packet));
+		status = engine->feed.read(engine->feed.context, MEDIA_TRACK_AUDIO, &packet, &generation, &hold);
+
+		/* Not appended yet: the engine looks again at a kick or after the poll time. */
+		if (status == EAGAIN) {
+			engine->sound_wait = 1;
+			return 0;
+		}
+
+		/* The stream's end: the decoder gives what it still holds, and the sound has ended. */
+		if (status == ENODATA) {
+			result = engine_pull_sound_end(engine);
+			if (result == 0)
+				*progress = 1;
+			return result;
+		}
+
+		/* Any other answer fails the engine. */
+		if (status != 0)
+			return -status;
+
+		/* A frame; another generation than the decoder's replaces the decoder first. */
+		*progress = 1;
+		engine->sound_wait = 0;
+		result = 0;
+		if (engine->sink_writes) {
+			if (generation != engine->sound_generation || engine->sound == NULL)
+				result = engine_pull_sound_switch(engine, generation);
+
+			/* The frame is put at its time (a gap is filled with silence, a frame repeated is passed over). */
+			drop = 0;
+			if (result == 0 && engine->sound != NULL && !engine->sound_drained)
+				result = engine_sound_align(engine, &packet, &drop);
+
+			/* The decoder turns the frame into sound, which is written to the sink. */
+			if (result == 0 && drop == 0 && engine->sound != NULL && !engine->sound_drained) {
+				result = engine_feed(engine, engine->sound, &packet);
+				engine->sound_next_us = packet.pts_us + engine->sound_frame_us;
+				engine->sound_pts_valid = 1;
+			}
+		}
+		engine_feed_release(engine, hold);
+
+		/* A failure or an interruption ends the batch. */
+		if (result != 0)
+			return result;
+		passed++;
+	} while (!engine->sink_writes && passed < ENGINE_FEED_DISCARD);
+
+	/* Succeeded: the frames are dealt with. */
+	return 0;
+}
+
+/*
+ * Puts a sound frame at its time: the decoder counts the sound it is given
+ * and gives it times by that count, so the frame's own time is looked at
+ * here.  A frame later than the one before it ended by more than a frame
+ * of the sink leaves a gap, which is written as silence first; a frame
+ * earlier than that repeats sound already given, and is passed over (*drop).
+ * Nothing is judged for the first frame after a seek, or before the first
+ * sound was written.  Returns 0, 1 when a seek or the end interrupted, or
+ * a negative errno value.
+ */
+static int
+engine_sound_align(
+	struct media_engine *engine,
+	const struct media_packet *packet,
+	int *drop)
+{
+	int64_t difference;
+	int64_t tolerance;
+	int64_t frames;
+	size_t gap;
+	size_t chunk;
+	int status;
+
+	/* Nothing is expected of the first frame, or of a sound whose frames have no known length. */
+	*drop = 0;
+	if (!engine->sound_pts_valid || engine->sound_frame_us <= 0 || !engine->sound_anchored)
+		return 0;
+
+	/* How far the frame is from where the one before it ended, within what the sink's frames and the microseconds' rounding allow. */
+	difference = packet->pts_us - engine->sound_next_us;
+	tolerance = 1000000 / (int64_t)engine->sound_rate + 2;
+
+	/* A gap: the frames the sound lacks are written as silence, and counted so that the decoder's sound still lands at its time. */
+	if (difference > tolerance) {
+		frames = (difference * (int64_t)engine->sound_rate + 500000) / 1000000;
+		media_log("MEDIA sound gap frames=%lld", (long long)frames);
+		gap = (size_t)frames;
+		while (gap > 0U) {
+			chunk = gap;
+			if (chunk > ENGINE_SOUND_FRAMES)
+				chunk = ENGINE_SOUND_FRAMES;
+			status = engine_sound_put(engine, engine_silence, chunk);
+			if (status != 0)
+				return status;
+			gap -= chunk;
+		}
+		engine->sound_inserted += frames;
+		return 0;
+	}
+
+	/* A repeat: the frame is not given to the decoder. */
+	if (difference < -tolerance) {
+		frames = (-difference * (int64_t)engine->sound_rate + 500000) / 1000000;
+		media_log("MEDIA sound gap frames=%lld", (long long)-frames);
+		*drop = 1;
+	}
+
+	/* Succeeded: the frame is dealt with. */
+	return 0;
+}
+
+/* Notes how long a sound frame is (1024 samples at the track's rate), or 0 when the rate is not known. */
+static void
+engine_sound_frame_us(
+	struct media_engine *engine,
+	const struct media_track *track)
+{
+	/* The length of 1024 samples. */
+	engine->sound_frame_us = 0;
+	if (track->sample_rate != 0U)
+		engine->sound_frame_us = (1024000000LL + (int64_t)track->sample_rate / 2) / (int64_t)track->sample_rate;
+	engine->sound_pts_valid = 0;
+}
+
+/*
+ * The sound reached its end: the decoder is drained, and what it gave is
+ * written; the sound has ended when all of it is heard.  Returns 0, 1 when
+ * a seek or the end interrupted, or a negative errno value.
+ */
+static int
+engine_pull_sound_end(
+	struct media_engine *engine)
+{
+	int status;
+
+	/* The decoder gives the sound it still holds. */
+	if (engine->sink_writes && engine->sound != NULL) {
+		status = engine_feed(engine, engine->sound, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/* The sound's end, which the clock leaves the sink by when pictures remain. */
+	media_os_mutex_lock(&engine->lock);
+	engine->sound_drained = 1;
+	if (engine->sink_writes)
+		engine->sound_ended = 1;
+	media_os_mutex_unlock(&engine->lock);
+
+	/* Succeeded: the sound ended. */
+	return 0;
+}
+
+/*
+ * A sound frame of another generation than the decoder was opened for (or
+ * no decoder): the decoder gives what it holds, which is written, and is
+ * replaced by one for the generation's track.  The sound of the new
+ * generation is put at its time among what was written, so the clock goes
+ * on without a break.  A generation without sound ends the sound.  Returns
+ * 0, 1 when a seek, the end or a failure of the decoder interrupted
+ * (nothing is replaced), or a negative errno value.
+ */
+static int
+engine_pull_sound_switch(
+	struct media_engine *engine,
+	uint64_t generation)
+{
+	struct media_track track;
+	uint64_t actual;
+	int status;
+
+	/* The old decoder gives all it holds before it goes. */
+	if (engine->sound != NULL) {
+		status = engine_feed(engine, engine->sound, NULL);
+		if (status != 0)
+			return status;
+		media_decoder_close(engine->sound);
+		engine->sound = NULL;
+		engine->sound_generation = 0U;
+	}
+
+	/* The track of the generation. */
+	status = engine->feed.track(engine->feed.context, MEDIA_TRACK_AUDIO, generation, &actual, &track);
+	if (status == ENOENT) {
+		/* The generation has no sound: the sound ends. */
+		status = engine_pull_sound_end(engine);
+		return status;
+	}
+	if (status != 0)
+		return -status;
+	if (actual != generation)
+		return -EINVAL;
+
+	/* A decoder for it, which drops what the old one was to drop (what is before a seek). */
+	status = engine_open_track(engine, &track, &engine->sound);
+	if (status != 0) {
+		status = engine_fail_decoder(engine, status);
+		return status;
+	}
+	engine->sound_generation = generation;
+	engine_sound_frame_us(engine, &track);
+	status = media_decoder_trim(engine->sound, engine->sound_before_us);
+	engine->sound_trimmed = status == 0;
+	media_log("MEDIA generation kind=%u generation=%llu width=0 height=0", MEDIA_TRACK_AUDIO, (unsigned long long)generation);
+
+	/* Succeeded: the decoder is ready for the frame. */
+	return 0;
+}
+
+/*
+ * Reads the next picture frame of the feed into the queue to the video
+ * decoder (the queue owns a copy of its bytes, so the hold is let go at
+ * once).  A frame of another generation waits aside while the decoder is
+ * drained.  Returns 0 (also when the next frame is not appended yet or the
+ * end was reached) or a negative errno value.
+ */
+static int
+engine_pull_video(
+	struct media_engine *engine,
+	int *progress)
+{
+	struct media_packet packet;
+	uint64_t generation;
+	void *hold;
+	double length;
+	int status;
+	int result;
+
+	/* The next frame of the video. */
+	hold = NULL;
+	generation = 0U;
+	memset(&packet, 0, sizeof(packet));
+	status = engine->feed.read(engine->feed.context, MEDIA_TRACK_VIDEO, &packet, &generation, &hold);
+
+	/* Not appended yet: the engine looks again at a kick or after the poll time. */
+	if (status == EAGAIN) {
+		engine->video_wait = 1;
+		return 0;
+	}
+
+	/* The stream's end: the end of the track follows the last frame in the queue and drains the decoder. */
+	if (status == ENODATA) {
+		result = 0;
+		if (engine->video != NULL)
+			result = engine_enqueue(engine, NULL);
+		if (result < 0)
+			return result;
+		engine->video_ended = 1;
+		*progress = 1;
+		return 0;
+	}
+
+	/* Any other answer fails the engine. */
+	if (status != 0)
+		return -status;
+
+	/* Where the frame ends, for a clock that runs through what the feed has. */
+	*progress = 1;
+	engine->video_wait = 0;
+	length = (double)ENGINE_PICTURE_US / 1000000.0;
+	if (engine->video != NULL)
+		length = (double)engine_frame_us(engine) / 1000000.0;
+	if ((double)packet.pts_us / 1000000.0 + length > engine->video_read_end)
+		engine->video_read_end = (double)packet.pts_us / 1000000.0 + length;
+
+	/* A frame of the decoder's generation goes to the decoder; another waits aside, behind the end of the track. */
+	if (generation == engine->video_generation && engine->video != NULL) {
+		result = engine_enqueue(engine, &packet);
+	} else {
+		result = engine_stash_put(engine, &packet, generation);
+		if (result == 0 && engine->video != NULL)
+			result = engine_enqueue(engine, NULL);
+		if (result == 0)
+			engine->switching = 1;
+	}
+	engine_feed_release(engine, hold);
+
+	/* A failure (no memory). */
+	if (result < 0)
+		return result;
+
+	/* Succeeded: the frame is queued. */
+	return 0;
+}
+
+/*
+ * Keeps a copy of a video frame whose generation is not the decoder's, for
+ * the decoder that is opened for it.  Returns 0 or -ENOMEM.
+ */
+static int
+engine_stash_put(
+	struct media_engine *engine,
+	const struct media_packet *packet,
+	uint64_t generation)
+{
+	struct engine_queued *entry;
+
+	/* An empty place. */
+	entry = &engine->stash;
+	memset(entry, 0, sizeof(*entry));
+
+	/* The bytes, which the feed keeps only until the hold is let go. */
+	entry->bytes = malloc(packet->size + 1U);
+	if (entry->bytes == NULL)
+		return -ENOMEM;
+	if (packet->size > 0U)
+		memcpy(entry->bytes, packet->data, packet->size);
+
+	/* The packet points at the copy. */
+	entry->packet = *packet;
+	entry->packet.data = entry->bytes;
+	engine->stash_generation = generation;
+
+	/* Succeeded: the frame is kept. */
+	return 0;
+}
+
+/* Frees the frame kept aside, if any. */
+static void
+engine_stash_free(
+	struct media_engine *engine)
+{
+	/* The bytes and the place. */
+	free(engine->stash.bytes);
+	memset(&engine->stash, 0, sizeof(engine->stash));
+}
+
+/*
+ * Replaces the video's decoder once it was drained for a frame of another
+ * generation (the pictures it gave are in the ring or placed in turn): the
+ * old one is closed, one is opened for the generation's track, and the
+ * frame kept aside is queued for it.  A generation without pictures ends
+ * the video.  Returns 0, 1 when the engine failed (published here), or a
+ * negative errno value.
+ */
+static int
+engine_feed_switch(
+	struct media_engine *engine)
+{
+	struct media_track track;
+	uint64_t actual;
+	int status;
+
+	/* Only a decoder that gave everything. */
+	if (!engine->switching)
+		return 0;
+	if (engine->queue_count > 0U || engine->held != NULL)
+		return 0;
+
+	/* The old decoder goes. */
+	media_decoder_close(engine->video);
+	engine->video = NULL;
+	engine->video_generation = 0U;
+
+	/* The track of the generation that came. */
+	status = engine->feed.track(engine->feed.context, MEDIA_TRACK_VIDEO, engine->stash_generation, &actual, &track);
+	if (status == ENOENT) {
+		/* The generation has no pictures: the video ends. */
+		engine_stash_free(engine);
+		engine->switching = 0;
+		engine->video_ended = 1;
+		return 0;
+	}
+	if (status != 0)
+		return -status;
+	if (actual != engine->stash_generation)
+		return -EINVAL;
+	if (track.width > ENGINE_SIDE_MAX || track.height > ENGINE_SIDE_MAX)
+		return -EFBIG;
+
+	/* A decoder for it. */
+	status = engine_open_track(engine, &track, &engine->video);
+	if (status != 0) {
+		engine_stash_free(engine);
+		engine->switching = 0;
+		status = engine_fail_decoder(engine, status);
+		return status;
+	}
+
+	/* The pictures come by the filter the old decoder's came by. */
+	if (engine->deblock != MEDIA_DEBLOCK_EXACT && !engine->deblock_fixed) {
+		status = media_decoder_deblock(engine->video, engine->deblock);
+		if (status != 0)
+			engine->deblock_fixed = 1;
+	}
+	engine->video_generation = actual;
+	media_log("MEDIA generation kind=%u generation=%llu width=%d height=%d", MEDIA_TRACK_VIDEO, (unsigned long long)actual,
+	    (int)track.width, (int)track.height);
+
+	/* The frame that came is the decoder's first. */
+	status = engine_enqueue(engine, &engine->stash.packet);
+	if (status < 0)
+		return status;
+	engine_stash_free(engine);
+	engine->switching = 0;
+
+	/* Succeeded: the new decoder has its first frame. */
+	return 0;
+}
+
+/*
+ * Publishes that a decoder could not be opened for a generation (the
+ * engine fails, with the add-in's reason in problem) and leaves the engine
+ * for a later seek.  Returns 1 (the round ends).
+ */
+static int
+engine_fail_decoder(
+	struct media_engine *engine,
+	int problem)
+{
+	/* The failure and its reason. */
+	media_os_mutex_lock(&engine->lock);
+	engine->error = ENOTSUP;
+	engine->problem = 0;
+	if (problem >= MEDIA_PROBLEM_MISSING)
+		engine->problem = problem;
+	engine->state = MEDIA_FAILED;
+	engine->waiting = 0;
+	engine->wait_reason = ENGINE_WAIT_NONE;
+
+	/* The sound stops with the picture. */
+	engine_sink_stop(engine);
+	media_os_mutex_unlock(&engine->lock);
+	engine_wake(engine);
+
+	/* The failure is published: the round ends. */
+	return 1;
+}
+
+/*
+ * Takes the engine's own state after the frames were read: every kind read
+ * to its end (the playing may end), the end of a wait (the pictures or the
+ * sound the engine waited for came) or the start of one (a playing engine
+ * whose clock reached the end of what the feed has), and the sound ending
+ * before the pictures (the clock goes on by the inner sink).
+ */
+static void
+engine_feed_settle(
+	struct media_engine *engine)
+{
+	uint64_t heard;
+	double clock;
+	int video_done;
+	int sound_done;
+	int remaining;
+	int ended;
+	int changed;
+	int moved;
+
+	/* Whether every kind the engine reads was read to its end. */
+	video_done = 1;
+	if (engine->has_video && !engine->video_ended)
+		video_done = 0;
+	sound_done = 1;
+	if (engine->audio_kind && !engine->sound_drained)
+		sound_done = 0;
+
+	/* The engine's own state, under the lock. */
+	changed = 0;
+	moved = 0;
+	clock = 0.0;
+	media_os_mutex_lock(&engine->lock);
+	if (video_done && sound_done && !engine->seek_wanted)
+		engine->eof = 1;
+
+	/* A wait ends when what was waited for came (a seek's wait ends with the seek). */
+	if (engine->waiting && engine->wait_reason != ENGINE_WAIT_SEEK) {
+		heard = engine->sink.heard(engine->sink.context);
+		ended = 0;
+		if (engine->wait_reason == ENGINE_WAIT_VIDEO) {
+			if (engine->picture_count > 0U || engine->video_ended)
+				ended = 1;
+		} else {
+			if (engine->written > heard || engine->sound_drained)
+				ended = 1;
+		}
+		if (ended) {
+			engine_wait_end(engine);
+			changed = 1;
+		}
+	}
+
+	/* A playing engine waits when the clock reached the end of what the feed has. */
+	if (!engine->waiting && !engine->eof && engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
+		if (engine_wait_begin(engine))
+			changed = 1;
+	}
+
+	/* The sound ended while pictures remain: the clock goes on from where it is by the inner sink. */
+	if (!engine->waiting && engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
+		remaining = 0;
+		if (engine->has_video)
+			remaining = 1;
+		if (engine->video_ended && engine->queue_count == 0U && engine->held == NULL && engine->picture_count == 0U)
+			remaining = 0;
+		moved = engine_sound_handoff(engine, remaining, &clock);
+	}
+	media_os_mutex_unlock(&engine->lock);
+
+	/* The sound's end is told once; the caller hears of a wait that began or ended. */
+	if (moved)
+		media_log("MEDIA sound ended clock_ms=%lld", (long long)(clock * 1000.0));
+	if (changed)
+		engine_wake(engine);
+}
+
+/*
+ * Begins a wait if the playing engine has run through what the feed holds:
+ * the picture the feed has no more of (nothing is left to decode or show
+ * and the clock reached the end of the last picture), or the sound the feed
+ * has no more of (all of what was written was heard).  The clock's anchor
+ * is taken, the sink holds, and the clock stands until the wait ends.
+ * Called with the lock held.  Returns 1 when a wait began.
+ */
+static int
+engine_wait_begin(
+	struct media_engine *engine)
+{
+	uint64_t heard;
+	double clock;
+	int reason;
+
+	/* The picture. */
+	reason = ENGINE_WAIT_NONE;
+	if (engine->has_video && engine->video_wait && !engine->video_ended && !engine->switching) {
+		if (engine->picture_count == 0U && engine->held == NULL && engine->queue_count == 0U) {
+			clock = engine_clock(engine);
+			if (clock >= engine->last_picture_end && clock >= engine->video_read_end)
+				reason = ENGINE_WAIT_VIDEO;
+		}
+	}
+
+	/* The sound. */
+	if (reason == ENGINE_WAIT_NONE && engine->sink_writes && !engine->sink_inner) {
+		if (engine->sound_wait && !engine->sound_drained) {
+			heard = engine->sink.heard(engine->sink.context);
+			if (heard >= engine->written)
+				reason = ENGINE_WAIT_SOUND;
+		}
+	}
+
+	/* Nothing runs out. */
+	if (reason == ENGINE_WAIT_NONE)
+		return 0;
+
+	/* The clock stands where it is, with the anchor taken there, and the sink holds. */
+	engine_anchor(engine);
+	engine_sink_stop(engine);
+	engine->waiting = 1;
+	engine->wait_reason = reason;
+
+	/* Succeeded: the engine waits. */
+	return 1;
+}
+
+/*
+ * Ends a wait: the clock goes on from where it stood, with the anchor taken
+ * at the frames the sink has heard now, and the sink plays again.  Called
+ * with the lock held.
+ */
+static void
+engine_wait_end(
+	struct media_engine *engine)
+{
+	/* The frames heard now are the anchor's (the sink held, so none came meanwhile). */
+	engine->waiting = 0;
+	engine->wait_reason = ENGINE_WAIT_NONE;
+	engine->clock_frames = engine->sink.heard(engine->sink.context);
+
+	/* The sink plays what it is written. */
+	if (engine->state == MEDIA_PLAYING)
+		engine_sink_start(engine);
+}
+
+/*
+ * Moves the clock to the inner sink when the sound ended (every frame
+ * written was heard) while pictures remain.  Called with the lock held.
+ * Returns 1 with the clock then in *clock, or 0.
+ */
+static int
+engine_sound_handoff(
+	struct media_engine *engine,
+	int remaining,
+	double *clock)
+{
+	uint64_t heard;
+
+	/* Only a sound written to the caller's sink that ended, with pictures to go. */
+	if (!engine->sink_writes || engine->sink_inner)
+		return 0;
+	if (!engine->sound_ended || !remaining)
+		return 0;
+
+	/* Every frame written was heard. */
+	heard = engine->sink.heard(engine->sink.context);
+	if (heard < engine->written)
+		return 0;
+
+	/* The clock goes on from where it is. */
+	*clock = engine_clock(engine);
+	engine_use_inner(engine);
+
+	/* Succeeded: the sink's end is passed. */
+	return 1;
+}
+
+/*
+ * Chooses the sink the clock follows and the sound is written to: the
+ * caller's when the engine keeps a sound decoder for it and the rate of
+ * playing is one the sound follows, else the inner sink (which hears at
+ * the monotonic clock's pace).  The sound is made at the sink's rate over
+ * the rate of playing, so that the sink's frames played in a second are a
+ * rate's number of seconds of the sound.  The sink in use holds still
+ * first.  Called with the lock held.
+ */
+static void
+engine_sink_select(
+	struct media_engine *engine)
+{
+	int caller;
+
+	/* The caller's sink takes the sound when there is a decoder for it and the rate is one it follows. */
+	caller = 0;
+	if (engine->sound_usable) {
+		if (engine->rate >= MEDIA_RATE_SOUND_MIN && engine->rate <= MEDIA_RATE_SOUND_MAX)
+			caller = 1;
+	}
+
+	/* The sink in use holds still before the other one takes the clock. */
+	engine_sink_stop(engine);
+
+	/* The caller's sink, which the sound is made for. */
+	if (caller) {
+		engine->sink = engine->caller;
+		engine->sink_inner = 0;
+		engine->sink_writes = 1;
+		engine->sound_rate = (uint32_t)((double)engine->sink.rate / engine->rate + 0.5);
+		return;
+	}
+
+	/* The inner sink, which the sound is not made for. */
+	engine->sink = engine->inner;
+	engine->sink_inner = 1;
+	engine->sink_writes = 0;
+	engine->sound_rate = engine->sink.rate;
+}
+
+/*
+ * Asks for a seek to a time (seconds, kept within the length when it is
+ * known): the clock stands at the time until the thread carries it out.
+ * Called with the lock held.
+ */
+static void
+engine_seek_ask(
+	struct media_engine *engine,
+	double seconds)
+{
+	/* Within the stream. */
+	if (engine->duration > 0.0 && seconds > engine->duration)
+		seconds = engine->duration;
+
+	/* The request; the clock stands at the time sought until the thread starts it again. */
+	engine->seek_wanted = 1;
+	engine->seek_to = seconds;
+	engine->clock_time = seconds;
+	engine->waiting = 0;
+	engine->wait_reason = ENGINE_WAIT_NONE;
+	if (engine->state == MEDIA_ENDED)
+		engine->state = MEDIA_PAUSED;
+	engine_drop_pictures(engine);
+	media_os_cond_broadcast(&engine->ready);
+}
+
+/*
+ * A seek whose time the feed does not have yet: the engine stands still
+ * and says it waits (the clock is at the time sought), with the sound held,
+ * and looks again at the next kick or after the poll time.
+ */
+static void
+engine_seek_wait(
+	struct media_engine *engine)
+{
+	int entered;
+
+	/* The wait begins once. */
+	entered = 0;
+	media_os_mutex_lock(&engine->lock);
+	if (!engine->waiting) {
+		engine_sink_stop(engine);
+		engine->waiting = 1;
+		engine->wait_reason = ENGINE_WAIT_SEEK;
+		entered = 1;
+	}
+	media_os_mutex_unlock(&engine->lock);
+	if (entered)
+		engine_wake(engine);
+
+	/* A kick, a new request or the poll time brings the next look. */
+	(void)engine_feed_idle(engine, 0);
 }
 
 /*
@@ -1153,8 +2461,8 @@ engine_read_end(
 		engine->video_ended = 1;
 	}
 
-	/* The sound decoder gives the sound it still holds. */
-	if (engine->sound != NULL && !engine->sound_drained) {
+	/* The sound decoder gives the sound it still holds (a sound not written is passed over). */
+	if (engine->sound != NULL && engine->sink_writes && !engine->sound_drained) {
 		status = engine_feed(engine, engine->sound, NULL);
 		if (status < 0)
 			return status;
@@ -1189,6 +2497,7 @@ engine_finish(
 	double clock;
 	double end;
 	uint64_t heard;
+	uint64_t dropped;
 	unsigned remain;
 	int remaining;
 	int playing;
@@ -1216,14 +2525,7 @@ engine_finish(
 		 * The sound ended (every frame written was heard) while pictures
 		 * remain: the clock goes on from where it is by the inner sink.
 		 */
-		if (engine->sink_writes && !engine->sink_inner && engine->sound_ended && remaining) {
-			heard = engine->sink.heard(engine->sink.context);
-			if (heard >= engine->written) {
-				clock = engine_clock(engine);
-				engine_use_inner(engine);
-				moved = 1;
-			}
-		}
+		moved = engine_sound_handoff(engine, remaining, &clock);
 
 		/* No picture waits any more: has the sound been heard, or the clock reached the end? */
 		if (!remaining) {
@@ -1260,8 +2562,10 @@ engine_finish(
 
 	/* The end told once. */
 	if (ended) {
-		media_log("MEDIA ended position_ms=%lld dropped=%llu", (long long)(clock * 1000.0),
-		    (unsigned long long)media_file_dropped(engine->file));
+		dropped = 0U;
+		if (engine->file != NULL)
+			dropped = media_file_dropped(engine->file);
+		media_log("MEDIA ended position_ms=%lld dropped=%llu", (long long)(clock * 1000.0), (unsigned long long)dropped);
 		engine_wake(engine);
 		return 0;
 	}
@@ -1396,9 +2700,10 @@ engine_picture(
 		return 0;
 	}
 
-	/* The thread holds it until it is in the ring. */
+	/* The thread holds it, with its size, until it is in the ring. */
 	engine->held = picture;
 	engine->held_time = time;
+	media_frame_size(picture, &engine->held_width, &engine->held_height);
 
 	/* Into the ring, when it has room. */
 	status = engine_place(engine);
@@ -1438,6 +2743,8 @@ engine_place(
 	slot = (engine->picture_first + engine->picture_count) % ENGINE_PICTURES;
 	engine->pictures[slot] = engine->held;
 	engine->picture_times[slot] = engine->held_time;
+	engine->picture_widths[slot] = engine->held_width;
+	engine->picture_heights[slot] = engine->held_height;
 	engine->picture_count++;
 	media_os_mutex_unlock(&engine->lock);
 
@@ -1589,8 +2896,10 @@ engine_video_reset(
 	engine->queue_first = 0U;
 	engine->queue_bytes = 0U;
 
-	/* The picture held back, and the end of the track, which is read again. */
+	/* The picture held back, the frame kept aside for another decoder, and the end of the track, which is read again. */
 	media_frame_free(&engine->held);
+	engine_stash_free(engine);
+	engine->switching = 0;
 	engine->video_ended = 0;
 }
 
@@ -1770,7 +3079,7 @@ engine_sound(
 		return 0;
 
 	/* Converted to the sink's rate. */
-	converted = media_decoder_sound(engine->sound, engine->samples, ENGINE_SOUND_FRAMES, engine->sink.rate);
+	converted = media_decoder_sound(engine->sound, engine->samples, ENGINE_SOUND_FRAMES, engine->sound_rate);
 	if (converted == 0U)
 		return 0;
 
@@ -1795,12 +3104,12 @@ engine_sound(
 	}
 
 	/* Where the piece belongs in the frames written since then: its time, in frames of the sink. */
-	numerator = (first_us - engine->sound_anchor_us) * (int64_t)engine->sink.rate;
+	numerator = (first_us - engine->sound_anchor_us) * (int64_t)engine->sound_rate;
 	if (numerator >= 0)
 		expected = (numerator + 500000) / 1000000;
 	else
 		expected = -((-numerator + 500000) / 1000000);
-	difference = expected - (int64_t)engine->written;
+	difference = expected + engine->sound_inserted - (int64_t)engine->written;
 
 	/* A gap: the frames the sound lacks are written as silence. */
 	if (difference > 1) {
@@ -1873,7 +3182,7 @@ engine_sound_put(
 		/* Room: a wait for sound ends with the anchor taken at the frames heard now, and the sink is given what it takes. */
 		if (ahead < limit) {
 			media_os_mutex_lock(&engine->lock);
-			if (engine->waiting) {
+			if (engine->waiting && !engine->feed_mode) {
 				engine->waiting = 0;
 				engine->clock_frames = engine->sink.heard(engine->sink.context);
 			}
@@ -1913,6 +3222,7 @@ engine_seek(
 	double start;
 	int wanted;
 	int error;
+	int left;
 
 	/* A seek asked for. */
 	media_os_mutex_lock(&engine->lock);
@@ -1924,6 +3234,12 @@ engine_seek(
 
 	/* The source at the time, before anything decoded is touched. */
 	error = engine_seek_source(engine, seconds, &start);
+
+	/* A feed that has not the time yet: the engine waits for it, and the request stays. */
+	if (error == EAGAIN && engine->feed_mode) {
+		engine_seek_wait(engine);
+		return 1;
+	}
 	if (error != 0) {
 		media_os_mutex_lock(&engine->lock);
 		engine->seek_wanted = 0;
@@ -1940,6 +3256,11 @@ engine_seek(
 	engine->sound_before_us = 0;
 	engine->sound_anchored = 0;
 	engine->sound_drained = 0;
+	engine->video_wait = 0;
+	engine->sound_wait = 0;
+	engine->video_read_end = 0.0;
+	engine->sound_pts_valid = 0;
+	engine->sound_inserted = 0;
 	if (engine->sound != NULL) {
 		media_decoder_flush(engine->sound);
 		error = media_decoder_trim(engine->sound, (int64_t)(start * 1000000.0));
@@ -1965,12 +3286,17 @@ engine_seek(
 	media_os_mutex_lock(&engine->lock);
 	engine_drop_pictures(engine);
 	engine_sink_stop(engine);
-	if (engine->sink_writes && engine->sink_inner)
-		engine_use_caller(engine);
+
+	/* The sink the clock follows is chosen again (the rate of playing may have changed); one the clock leaves is emptied too. */
+	left = engine->sink_writes;
+	engine_sink_select(engine);
+	if (left && engine->sink_inner)
+		engine->caller.flush(engine->caller.context);
 	engine->sink.flush(engine->sink.context);
 	engine->written = 0U;
 	engine->sound_ended = 0;
 	engine->waiting = 0;
+	engine->wait_reason = ENGINE_WAIT_NONE;
 	engine->clock_time = seconds;
 	engine->clock_frames = 0U;
 	engine->eof = 0;
@@ -2000,6 +3326,7 @@ engine_fail(
 	engine->problem = 0;
 	engine->state = MEDIA_FAILED;
 	engine->waiting = 0;
+	engine->wait_reason = ENGINE_WAIT_NONE;
 
 	/* The sound stops with the picture. */
 	engine_sink_stop(engine);
@@ -2065,6 +3392,10 @@ engine_waiting_check(
 	struct media_engine *engine)
 {
 	uint64_t heard;
+
+	/* A feed's engine waits by what its feed has (engine_wait_begin). */
+	if (engine->feed_mode)
+		return;
 
 	/* Only a playing engine that writes sound, before its sound ended. */
 	if (engine->state != MEDIA_PLAYING || engine->seek_wanted)
@@ -2139,23 +3470,6 @@ engine_use_inner(
 	/* It plays when the engine does. */
 	if (engine->state == MEDIA_PLAYING)
 		engine_sink_start(engine);
-}
-
-/*
- * Gives the clock back to the caller's sink (after a seek, which writes
- * sound again).  The inner sink is stopped first.  Called with the lock
- * held.
- */
-static void
-engine_use_caller(
-	struct media_engine *engine)
-{
-	/* The inner sink holds still. */
-	engine_sink_stop(engine);
-
-	/* The caller's sink is the sink again; it was held when the clock left it. */
-	engine->sink = engine->caller;
-	engine->sink_inner = 0;
 }
 
 /* The inner sink takes every frame written and plays none. */
