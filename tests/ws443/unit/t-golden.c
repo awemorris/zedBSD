@@ -35,6 +35,17 @@
  *   shutdown        the shutdown hook with a playback running
  *   detach-busy     a detach that is refused while the node is open and
  *                   while the framework refuses to unregister it
+ *   no-codec        nothing answers on the link: the set-up stops at the
+ *                   enumeration
+ *   amp-probe-fail  an amplifier that is not a supported part: the speaker
+ *                   plays with the other one
+ *   amp-firmware    firmware files for both amplifiers, which the driver
+ *                   writes into their memories
+ *   amp-firmware-fail  a program image that cannot be used: that amplifier
+ *                   is left out
+ *   amp-play-fail   an amplifier whose power state does not follow a play
+ *   lost-broken     the codec leaves the bus for good: three looks, a bus
+ *                   reset, and the controller is broken
  *
  * What is kept: the writes of the controller's registers, the writes of the
  * SoundWire manager's registers (the command words to the codec among them),
@@ -66,6 +77,8 @@
 #define main audio_test_main
 #include "t-audio.c"
 #undef main
+
+#include "ace-fw.h"
 
 #include "golden.c"
 
@@ -535,13 +548,27 @@ scene_world(
 	golden_scene(name);
 }
 
+/*
+ * Attaches the controller.  The worker is held at its first sleep until the
+ * attach has returned, so the log line of the attach comes before the lines
+ * of the set-up whatever the host's scheduling does.
+ */
+static void
+attach_start(void)
+{
+	gate_arm();
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	CHECK(gate_wait(20000));
+	gate_release();
+}
+
 static void
 scene_attach(void)
 {
-	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
-	CHECK(wait_log("ace: setup done in", 5000));
-	CHECK(wait_state(ACE_STATE_READY, 5000));
-	CHECK(wait_jack(5000));
+	attach_start();
+	CHECK(wait_log("ace: setup done in", 20000));
+	CHECK(wait_state(ACE_STATE_READY, 20000));
+	CHECK(wait_jack(20000));
 	settle();
 	mark("attach");
 }
@@ -905,7 +932,7 @@ scene_probe_fail(void)
 {
 	scene_world("probe-fail");
 	codec_word_set(0x3000, 0x12345678U);
-	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	attach_start();
 	CHECK(wait_log("ace: setup stopped at identify: ", 20000));
 	CHECK(wait_state(ACE_STATE_SETUP_FAILED, 20000));
 	usleep(50000);
@@ -992,6 +1019,418 @@ scene_detach_busy(void)
 	scene_down();
 }
 
+/* ------------------------------------------------------------------ */
+
+/* The images of the firmware files an amplifier is given, as the amplifier tests build them. */
+#define IMAGE_MAX	4096U
+
+struct image {
+	uint8_t bytes[IMAGE_MAX];
+	size_t length;
+};
+
+static struct image reinit_wmfw;
+static struct image tuning;
+
+/* The base of the algorithm list a running firmware keeps in its memory. */
+#define A_ALG_LIST	0x02800000U
+
+static void
+put_le(
+	uint8_t *bytes,
+	uint32_t value,
+	unsigned width)
+{
+	unsigned index;
+
+	for (index = 0; index < width; index++)
+		bytes[index] = (uint8_t)(value >> (8 * index));
+}
+
+static void
+put_be(
+	uint8_t *bytes,
+	uint32_t value)
+{
+	bytes[0] = (uint8_t)(value >> 24);
+	bytes[1] = (uint8_t)(value >> 16);
+	bytes[2] = (uint8_t)(value >> 8);
+	bytes[3] = (uint8_t)value;
+}
+
+static void
+wmfw_begin(
+	struct image *image)
+{
+	memset(image, 0, sizeof(*image));
+	memcpy(image->bytes, "WMFW", 4);
+	put_le(image->bytes + 4, 40, 4);
+	image->bytes[8] = 1;
+	image->bytes[10] = 4;
+	image->bytes[11] = 3;
+	image->length = 40;
+}
+
+static void
+wmfw_region(
+	struct image *image,
+	uint32_t offset,
+	uint8_t type,
+	const uint8_t *data,
+	uint32_t length)
+{
+	uint8_t *at;
+
+	at = image->bytes + image->length;
+	put_le(at, offset, 3);
+	at[3] = type;
+	put_le(at + 4, length, 4);
+	memcpy(at + 8, data, length);
+	image->length += 8U + length;
+}
+
+static void
+bin_begin(
+	struct image *image)
+{
+	memset(image, 0, sizeof(*image));
+	memcpy(image->bytes, "WMDR", 4);
+	put_le(image->bytes + 4, 16, 4);
+	image->bytes[11] = 1;
+	image->length = 16;
+}
+
+static void
+bin_block(
+	struct image *image,
+	uint32_t offset16,
+	uint32_t type,
+	uint32_t algorithm,
+	const uint8_t *data,
+	uint32_t length)
+{
+	uint8_t *at;
+
+	at = image->bytes + image->length;
+	put_le(at, offset16, 2);
+	put_le(at + 2, type, 2);
+	put_le(at + 4, algorithm, 4);
+	put_le(at + 8, 1, 4);
+	put_le(at + 12, 0, 4);
+	put_le(at + 16, length, 4);
+	memcpy(at + 20, data, length);
+	image->length += 20U + ((length + 3U) & ~3U);
+}
+
+static void
+images_build(void)
+{
+	uint8_t eight[8];
+	uint8_t four[4];
+	unsigned index;
+
+	for (index = 0; index < 8U; index++)
+		eight[index] = (uint8_t)(0x80U + index);
+	for (index = 0; index < 4U; index++)
+		four[index] = (uint8_t)(0xC1U + index);
+
+	wmfw_begin(&reinit_wmfw);
+	wmfw_region(&reinit_wmfw, 0x100, 5, eight, 8);
+	wmfw_region(&reinit_wmfw, 0, 0xFE, eight, 4);
+
+	bin_begin(&tuning);
+	bin_block(&tuning, 8, 5, 0xAAA1, four, 4);
+	bin_block(&tuning, 0, 6, 0xBBB2, eight, 8);
+	bin_block(&tuning, 0, 0x12, 0xAAA1, four, 4);
+}
+
+/* Puts the algorithm list into both amplifiers' memory, as a running firmware has it. */
+static void
+preload_alg_lists(void)
+{
+	uint8_t list[92];
+	unsigned word;
+	unsigned index;
+	uint32_t value;
+
+	memset(list, 0, sizeof(list));
+	put_be(list + 12, 0xFAFAU);
+	put_be(list + 16, 0x00030404U);
+	put_be(list + 20, 0x100U);
+	put_be(list + 28, 0x200U);
+	put_be(list + 36, 2U);
+	put_be(list + 40, 0xAAA1U);
+	put_be(list + 48, 0x300U);
+	put_be(list + 56, 0x400U);
+	put_be(list + 64, 0xBBB2U);
+	put_be(list + 72, 0x500U);
+	put_be(list + 80, 0x600U);
+	put_be(list + 88, 0x00BEDEADU);
+	pthread_mutex_lock(&world_mutex);
+	for (index = 0; index < 2U; index++) {
+		for (word = 0; word < 23U; word++) {
+			value = ((uint32_t)list[4U * word] << 24) | ((uint32_t)list[4U * word + 1U] << 16) |
+				((uint32_t)list[4U * word + 2U] << 8) | (uint32_t)list[4U * word + 3U];
+			CHECK_EQ_INT(ampmodel_write(&amp_spi.amp[index], A_ALG_LIST + 4U * word, value), 0);
+		}
+	}
+	pthread_mutex_unlock(&world_mutex);
+}
+
+/* The four file names the driver tries for an amplifier of this machine. */
+static void
+names_of(
+	unsigned side,
+	char names[][ACE_FW_NAME_MAX])
+{
+	struct cs35l56_fw_key key;
+	unsigned count;
+
+	memset(&key, 0, sizeof(key));
+	key.ssid = 0x17AA233BU;
+	key.rev = 0xB2U;
+	key.secured = 0;
+	key.reinit = 1;
+	key.fw_version = 0x030404U;
+	key.speaker_id = 0;
+	key.side = side;
+	CHECK_EQ_INT(ace_fw_cs35l56_names(&key, names, 4U, &count), 0);
+	CHECK_EQ_U32(count, 4);
+}
+
+/* Waits until the amplifiers in the mask have joined the speaker route. */
+static int
+wait_amps_ready(
+	unsigned mask,
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	unsigned ready;
+	unsigned waited;
+
+	ctl = controller();
+	ready = 0;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->ctl_mutex);
+		ready = ctl->amp_ready;
+		mutex_unlock(&ctl->ctl_mutex);
+		if (ready == mask)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
+/* Waits until the amplifier is in the state. */
+static int
+wait_amp_state(
+	unsigned index,
+	enum cs35l56_state state,
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	enum cs35l56_state now;
+	unsigned waited;
+
+	ctl = controller();
+	now = CS35L56_ABSENT;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->amp_mutex);
+		now = ctl->amp[index].state;
+		mutex_unlock(&ctl->amp_mutex);
+		if (now == state)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
+/* Gives an amplifier another part number, before the controller is attached. */
+static void
+amp_devid_set(
+	unsigned index,
+	uint32_t devid)
+{
+	struct ampspi_amp_config config;
+
+	pthread_mutex_lock(&world_mutex);
+	config = amp_spi.chip[index].config;
+	config.devid = devid;
+	ampspi_amp_setup(&amp_spi, index, &config);
+	pthread_mutex_unlock(&world_mutex);
+}
+
+/* Nothing answers on the link: the set-up stops at the enumeration. */
+static void
+scene_no_codec(void)
+{
+	scene_world("no-codec");
+	pthread_mutex_lock(&world_mutex);
+	manager.peripheral[0].present = 0;
+	pthread_mutex_unlock(&world_mutex);
+	attach_start();
+	CHECK(wait_log("ace: setup stopped at enumerate: ", 20000));
+	CHECK(wait_state(ACE_STATE_SETUP_FAILED, 20000));
+	CHECK_EQ_INT(fake_log_count("sdw: no peripheral on link 0\n"), 1);
+	usleep(50000);
+	mark("attach-failed");
+	scene_down();
+}
+
+/* An amplifier that is not a supported part is left out; the other one plays. */
+static void
+scene_amp_probe_fail(void)
+{
+	scene_world("amp-probe-fail");
+	amp_devid_set(0, 0x00035A55U);
+	scene_attach();
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 probe failed: 19\n"), 1);
+	CHECK(wait_amps_ready(2U, 20000));
+	settle();
+	mark("amps-ready");
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	fragments(2);
+	settle();
+	mark("play");
+	volume_set(50, 25);
+	settle();
+	mark("volume");
+	fake_audio_close(0);
+	settle();
+	mark("stop");
+	scene_down();
+}
+
+/* Firmware files for both amplifiers: each is written into the amplifier's memory. */
+static void
+scene_amp_firmware(void)
+{
+	static char left[4][ACE_FW_NAME_MAX];
+	static char right[4][ACE_FW_NAME_MAX];
+	char line[ACE_FW_NAME_MAX + 64];
+
+	images_build();
+	fake_firmware_clear();
+	names_of(0, left);
+	names_of(1, right);
+
+	/* The left amplifier has the files of its side; the right one the shared files. */
+	fake_firmware_add(left[0], reinit_wmfw.bytes, reinit_wmfw.length);
+	fake_firmware_add(left[2], tuning.bytes, tuning.length);
+	fake_firmware_add(right[1], reinit_wmfw.bytes, reinit_wmfw.length);
+	fake_firmware_add(right[3], tuning.bytes, tuning.length);
+
+	scene_world("amp-firmware");
+	preload_alg_lists();
+	scene_attach();
+	snprintf(line, sizeof(line), "cs35l56: amp 0 firmware reinit file %s\n", left[0]);
+	CHECK_EQ_INT(fake_log_count(line), 1);
+	snprintf(line, sizeof(line), "cs35l56: amp 0 firmware reinit file %s\n", left[2]);
+	CHECK_EQ_INT(fake_log_count(line), 1);
+	snprintf(line, sizeof(line), "cs35l56: amp 1 firmware reinit file %s\n", right[1]);
+	CHECK_EQ_INT(fake_log_count(line), 1);
+	snprintf(line, sizeof(line), "cs35l56: amp 1 firmware reinit file %s\n", right[3]);
+	CHECK_EQ_INT(fake_log_count(line), 1);
+	CHECK(wait_amps_ready(3U, 20000));
+	settle();
+	mark("amps-ready");
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	fragments(2);
+	settle();
+	mark("play");
+	fake_audio_close(0);
+	settle();
+	mark("stop");
+	scene_down();
+	fake_firmware_clear();
+}
+
+/* A program image that cannot be used: that amplifier is left out, the other one is not. */
+static void
+scene_amp_firmware_fail(void)
+{
+	static char left[4][ACE_FW_NAME_MAX];
+	static char right[4][ACE_FW_NAME_MAX];
+	char line[ACE_FW_NAME_MAX + 64];
+
+	images_build();
+	fake_firmware_clear();
+	names_of(0, left);
+	names_of(1, right);
+
+	/* The left amplifier's program image ends in the middle of a region. */
+	fake_firmware_add(left[0], reinit_wmfw.bytes, reinit_wmfw.length - 3U);
+	fake_firmware_add(left[2], tuning.bytes, tuning.length);
+	fake_firmware_add(right[1], reinit_wmfw.bytes, reinit_wmfw.length);
+	fake_firmware_add(right[3], tuning.bytes, tuning.length);
+
+	scene_world("amp-firmware-fail");
+	preload_alg_lists();
+	scene_attach();
+	snprintf(line, sizeof(line), "cs35l56: amp 0 firmware reinit file %s\n", left[0]);
+	CHECK_EQ_INT(fake_log_count(line), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 0 firmware failed: "), 1);
+	CHECK_EQ_INT(fake_log_count("cs35l56: amp 1 firmware failed: "), 0);
+	CHECK(wait_amps_ready(2U, 20000));
+	settle();
+	mark("amps-ready");
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	fragments(2);
+	settle();
+	mark("play");
+	fake_audio_close(0);
+	settle();
+	mark("stop");
+	scene_down();
+	fake_firmware_clear();
+}
+
+/* An amplifier whose power state does not follow a play is left out; the other one plays. */
+static void
+scene_amp_play_fail(void)
+{
+	scene_up("amp-play-fail");
+	pthread_mutex_lock(&world_mutex);
+	amp_spi.chip[0].config.ps_stuck = 1;
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	CHECK(wait_amp_state(0, CS35L56_FAILED, 20000));
+	CHECK_EQ_INT(fake_log_count("ace: amp 0 play failed"), 1);
+	fragments(2);
+	settle();
+	mark("play");
+	fake_audio_close(0);
+	settle();
+	mark("stop");
+	scene_down();
+}
+
+/*
+ * The codec leaves the bus for good: the recovery looks for it three times,
+ * resets the bus once and gives up; the controller is broken and the node is
+ * kept until the detach.
+ */
+static void
+scene_lost_broken(void)
+{
+	scene_up("lost-broken");
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	fragments(2);
+	settle();
+	mark("play");
+	pthread_mutex_lock(&world_mutex);
+	manager.peripheral[0].reset_pending = 0;
+	manager.peripheral[0].present = 0;
+	pthread_mutex_unlock(&world_mutex);
+	link_kick();
+	CHECK(wait_state(ACE_STATE_BROKEN, 30000));
+	CHECK_EQ_INT(fake_log_count("ace: recover failed at enumerate"), 1);
+	fake_audio_close(0);
+	usleep(50000);
+	mark("broken");
+	scene_down();
+}
+
 int
 main(void)
 {
@@ -1010,6 +1449,12 @@ main(void)
 	scene_poll_link();
 	scene_shutdown();
 	scene_detach_busy();
+	scene_no_codec();
+	scene_amp_probe_fail();
+	scene_amp_firmware();
+	scene_amp_firmware_fail();
+	scene_amp_play_fail();
+	scene_lost_broken();
 	(void)golden_finish();
 	return fake_kern_finish() != 0;
 }
