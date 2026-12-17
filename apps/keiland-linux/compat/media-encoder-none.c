@@ -13,6 +13,7 @@
  * Linux and FreeBSD do not build libmedia, so an encoder cannot be made
  * here: creating one answers ENOTSUP, which both of them already handle as
  * a session that cannot start, and the calls on an encoder are never made.
+ * media_encoder_backend() names no back end, whatever it is given.
  * The declarations are libmedia's (userland/desktop/libmedia/media-encoder.h).
  */
 
@@ -79,4 +80,16 @@ media_encoder_close(
 {
 	/* There is nothing to let go of. */
 	(void)encoder;
+}
+
+/*
+ * Names no back end: there is no encoder.
+ */
+const char *
+media_encoder_backend(
+	const struct media_encoder *encoder)
+{
+	/* No encoder has a back end. */
+	(void)encoder;
+	return "";
 }
