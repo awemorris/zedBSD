@@ -18,16 +18,17 @@
 #include <stdint.h>
 
 #include "ace-fn.h"
+#include "cs35l56-fn.h"
+#include "cs42l43-fn.h"
 
 /*
  * The codecs the driver knows, by the manufacturer and part of the
  * peripheral's address.
  *
- * The operations are NULL until the codec's driver supplies them.  The
- * table is constant and lives for the life of the driver.
+ * The table is constant and lives for the life of the driver.
  */
 const struct ace_fn_codec_entry ace_fn_codecs[] = {
-	{ 0x01FAU, 0x4243U, NULL }
+	{ 0x01FAU, 0x4243U, &cs42l43_fn_ops }
 };
 
 const unsigned ace_fn_codec_count = sizeof(ace_fn_codecs) / sizeof(ace_fn_codecs[0]);
@@ -36,11 +37,10 @@ const unsigned ace_fn_codec_count = sizeof(ace_fn_codecs) / sizeof(ace_fn_codecs
  * The sidecar amplifiers the driver knows, by the manufacturer of the codec
  * they sit under and the type the firmware lists.
  *
- * The operations are NULL until the amplifier's driver supplies them.  The
- * table is constant and lives for the life of the driver.
+ * The table is constant and lives for the life of the driver.
  */
 const struct ace_fn_amp_entry ace_fn_amps[] = {
-	{ 0x01FAU, 0x3556U, NULL }
+	{ 0x01FAU, 0x3556U, &cs35l56_fn_ops }
 };
 
 const unsigned ace_fn_amp_count = sizeof(ace_fn_amps) / sizeof(ace_fn_amps[0]);

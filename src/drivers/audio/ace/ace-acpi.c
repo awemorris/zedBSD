@@ -17,6 +17,7 @@
 #include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
+#include "ace-acpi-bag.h"
 #include "ace-acpi.h"
 #include "ace-dsd.h"
 #include "ace-internal.h"
@@ -60,6 +61,26 @@
 /* The most links a manager lists and the most sidecar amplifiers it reads. */
 #define ACPI_LINKS_MAX 4U
 #define ACPI_SIDECARS_MAX 4U
+
+/*
+ * The conventional name of a function's expansion package, tried when the
+ * function's own properties do not name one.
+ *
+ * Some platform firmware gives a function the package without the _DSD that
+ * would point at it; every function of such a platform that carries vendor
+ * properties keeps them under this name.
+ */
+#define ACPI_EXPANSION_NAME "EXT0"
+
+/*
+ * The fields of a peripheral's _ADR the log shows: the manufacturer in bits
+ * 39:24 and the part in bits 23:8.
+ *
+ * Value(s) referenced: Linux 7.1 include/linux/soundwire/sdw.h
+ * (SDW_MFG_ID_MASK, SDW_PART_ID_MASK).
+ */
+#define ACPI_PERIPHERAL_MFG_SHIFT 24U
+#define ACPI_PERIPHERAL_PART_SHIFT 8U
 
 /* The size of the buffer a property name is formatted into. */
 #define ACPI_NAME_MAX 48U
@@ -136,6 +157,10 @@ static int acpi_children_find(struct drv_acpi_node *scope, unsigned link_only, u
 static int acpi_peripheral_read(struct drv_acpi_node *manager, struct drv_acpi_node **peripheral, struct ace_acpi_config *config);
 static int acpi_sidecars_read(struct drv_acpi_node *peripheral, struct ace_acpi_config *config);
 static int acpi_sidecar_values_read(const struct ace_dsd *dsd, struct ace_acpi_config *config);
+static int acpi_manager_locate(uint32_t pci_adr, struct drv_acpi_node **manager);
+static int acpi_bag_function_read(struct drv_acpi_node *function, uint64_t peripheral_adr, uint64_t function_adr, struct ace_acpi_bag *bag);
+static int acpi_bag_expansion_load(struct drv_acpi_node *function, struct acpi_package *extension);
+static void acpi_bag_collect(const struct ace_dsd *dsd, uint64_t function_adr, struct ace_acpi_bag *bag);
 
 /*
  * Reads the SoundWire manager, link 0 and peripheral properties.
@@ -156,8 +181,6 @@ ace_acpi_read(
 	struct drv_acpi_node *manager;
 	struct drv_acpi_node *peripheral;
 	struct acpi_package package;
-	unsigned vanished;
-	unsigned attempt;
 	int error;
 
 	/* Refuses a missing destination. */
@@ -168,20 +191,7 @@ ace_acpi_read(
 	kern_memset(config, 0, sizeof(*config));
 
 	/* Finds the manager; a namespace that changed under the walk is walked once more. */
-	manager = NULL;
-	error = ENODEV;
-	for (attempt = 0;
-	     attempt < 2U;
-	     attempt++) {
-		vanished = 0;
-		error = acpi_manager_find(pci_adr, &manager, &vanished);
-		if (error != EAGAIN)
-			break;
-	}
-
-	/* A manager that kept vanishing is no manager. */
-	if (error == EAGAIN)
-		return ENODEV;
+	error = acpi_manager_locate(pci_adr, &manager);
 	if (error != 0)
 		return error;
 
@@ -204,6 +214,85 @@ ace_acpi_read(
 	}
 
 	/* Succeeded: config holds every property the firmware gave. */
+	return 0;
+}
+
+/*
+ * Reads the vendor properties of the peripheral on link 0.
+ *
+ * The peripheral's functions are its device children.  Each function's
+ * expansion package is looked up through the function's own _DSD, and its
+ * integer properties are copied into the bag with the function's _ADR; the
+ * bag does not interpret them.
+ *
+ * Procedure referenced: Linux 7.1 drivers/spi/spi-cs42l43.c
+ * (cs42l43_find_xu_node).
+ */
+int
+ace_acpi_bag_read(
+	uint32_t pci_adr,
+	struct ace_acpi_bag *bag)
+{
+	struct acpi_candidates candidates;
+	struct drv_acpi_node *manager;
+	struct drv_acpi_node *peripheral;
+	struct drv_acpi_node *function;
+	uint64_t peripheral_adr;
+	uint64_t function_adr;
+	unsigned index;
+	int error;
+
+	/* Refuses a missing destination. */
+	if (bag == NULL)
+		return EINVAL;
+
+	/* Starts from an empty bag. */
+	kern_memset(bag, 0, sizeof(*bag));
+
+	/* Finds the manager the controller owns. */
+	error = acpi_manager_locate(pci_adr, &manager);
+	if (error != 0)
+		return error;
+
+	/* Finds the peripheral on link 0; a manager without one leaves the bag empty. */
+	peripheral = NULL;
+	error = acpi_children_find(manager, 1, 0, &peripheral);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Reads the peripheral's address, which the log names it by. */
+	error = drv_acpi_evaluate_integer(peripheral, "_ADR", &peripheral_adr);
+	if (error != 0)
+		return EINVAL;
+
+	/* Walks the peripheral for its functions, which are its device children. */
+	acpi_candidates_collect(peripheral, NULL, 1, &candidates);
+
+	/* Reads the vendor properties of each function. */
+	for (index = 0;
+	     index < candidates.count;
+	     index++) {
+		error = drv_acpi_lookup(NULL, candidates.path[index], &function);
+		if (error != 0)
+			continue;
+
+		/* A function with no address cannot be told from the others. */
+		error = drv_acpi_evaluate_integer(function, "_ADR", &function_adr);
+		if (error != 0)
+			continue;
+
+		error = acpi_bag_function_read(function, peripheral_adr, function_adr, bag);
+		if (error == ENOMEM)
+			return ENOMEM;
+	}
+
+	/* Reports once that properties were left out. */
+	if (bag->dropped != 0U)
+		kern_logf("ace: ACPI vendor properties overflow, %u dropped\n", bag->dropped);
+
+	/* Succeeded: the bag holds the properties that fit. */
 	return 0;
 }
 
@@ -1066,4 +1155,202 @@ acpi_sidecar_values_read(
 
 	/* Succeeded: the extension's values are stored. */
 	return 0;
+}
+
+/*
+ * Finds the manager of the PCI function, searching once more when the
+ * namespace changed under the first search.
+ *
+ * Returns ENODEV when there is no manager, also when one kept vanishing.
+ */
+static int
+acpi_manager_locate(
+	uint32_t pci_adr,
+	struct drv_acpi_node **manager)
+{
+	unsigned vanished;
+	unsigned attempt;
+	int error;
+
+	/* Finds the manager; a namespace that changed under the walk is walked once more. */
+	*manager = NULL;
+	error = ENODEV;
+	for (attempt = 0;
+	     attempt < 2U;
+	     attempt++) {
+		vanished = 0;
+		error = acpi_manager_find(pci_adr, manager, &vanished);
+		if (error != EAGAIN)
+			break;
+	}
+
+	/* A manager that kept vanishing is no manager. */
+	if (error == EAGAIN)
+		return ENODEV;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: manager is the node of the controller's manager. */
+	return 0;
+}
+
+/*
+ * Copies the vendor properties of one function into the bag.
+ *
+ * A function whose expansion package cannot be read is logged and skipped,
+ * not an error; only an allocation failure is passed on.
+ */
+static int
+acpi_bag_function_read(
+	struct drv_acpi_node *function,
+	uint64_t peripheral_adr,
+	uint64_t function_adr,
+	struct ace_acpi_bag *bag)
+{
+	struct acpi_package extension;
+	unsigned manufacturer;
+	unsigned part;
+	int error;
+
+	/* Finds and loads the function's expansion package. */
+	error = acpi_bag_expansion_load(function, &extension);
+	if (error == ENOENT)
+		return 0;
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0) {
+		manufacturer = (unsigned)((peripheral_adr >> ACPI_PERIPHERAL_MFG_SHIFT) & 0xFFFFU);
+		part = (unsigned)((peripheral_adr >> ACPI_PERIPHERAL_PART_SHIFT) & 0xFFFFU);
+		kern_logf("ace: link 0 peripheral %04x:%04x function %u properties unreadable: %d\n",
+			  manufacturer, part, (unsigned)function_adr, error);
+
+		return 0;
+	}
+
+	/* Copies the package's integer properties into the bag. */
+	acpi_bag_collect(&extension.dsd, function_adr, bag);
+	acpi_package_release(&extension);
+
+	/* Succeeded: the function's properties are in the bag. */
+	return 0;
+}
+
+/*
+ * Loads the expansion package of a function.
+ *
+ * The function's _DSD names it.  A function without a _DSD, or whose _DSD
+ * names none, is tried under the conventional name, because some platform
+ * firmware leaves the pointer out and keeps the package beside the function.
+ * Returns ENOENT when the function has no expansion package.
+ */
+static int
+acpi_bag_expansion_load(
+	struct drv_acpi_node *function,
+	struct acpi_package *extension)
+{
+	struct acpi_package own;
+	const char *child;
+	int error;
+
+	/* Loads the function's own properties to learn where its expansion is. */
+	child = ACPI_EXPANSION_NAME;
+	error = acpi_package_load(function, "_DSD", &own);
+	if (error != 0 && error != ENOENT)
+		return error;
+	if (error == 0) {
+		/* The package's own name is used when it gives one; the object holds the name until it is released. */
+		error = ace_dsd_child_name(&own.dsd, "mipi-sdca-function-expansion-subproperties", &child);
+		if (error == ENOENT) {
+			child = ACPI_EXPANSION_NAME;
+		} else if (error != 0) {
+			acpi_package_release(&own);
+
+			return EINVAL;
+		}
+
+		error = acpi_package_load(function, child, extension);
+		acpi_package_release(&own);
+	} else {
+		/* No _DSD of its own: the conventional name is tried. */
+		error = acpi_package_load(function, child, extension);
+	}
+
+	/* Reports a package that is absent or unreadable. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: extension holds the expansion package. */
+	return 0;
+}
+
+/*
+ * Appends the integer properties of a package to the bag.
+ *
+ * A property that is not an integer is not a vendor value and is skipped.  A
+ * name that does not fit the record, or a bag that is full, counts the
+ * property as dropped.
+ */
+static void
+acpi_bag_collect(
+	const struct ace_dsd *dsd,
+	uint64_t function_adr,
+	struct ace_acpi_bag *bag)
+{
+	const struct drv_acpi_object *entry;
+	const struct drv_acpi_object *key;
+	const struct drv_acpi_object *value;
+	const char *text;
+	size_t length;
+	unsigned count;
+	unsigned index;
+	struct ace_fn_prop *record;
+
+	/* A package without a property table has nothing to copy. */
+	if (dsd->properties == NULL)
+		return;
+
+	/* Walks the entries, which the parse checked to be a name and a value each. */
+	count = drv_acpi_object_package_count(dsd->properties);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		entry = drv_acpi_object_package_element(dsd->properties, index);
+		if (entry == NULL)
+			continue;
+		key = drv_acpi_object_package_element(entry, 0);
+		value = drv_acpi_object_package_element(entry, 1);
+		if (key == NULL || value == NULL)
+			continue;
+
+		/* Only integers are kept. */
+		if (drv_acpi_object_type(value) != DRV_ACPI_TYPE_INTEGER)
+			continue;
+
+		/* A name that leaves no room for the terminator does not fit. */
+		length = 0;
+		text = drv_acpi_object_string(key, &length);
+		if (text == NULL)
+			continue;
+		if (length >= ACE_FN_PROP_KEY_MAX) {
+			bag->dropped++;
+
+			continue;
+		}
+
+		/* A full bag drops what comes after. */
+		if (bag->count >= ACE_ACPI_BAG_MAX) {
+			bag->dropped++;
+
+			continue;
+		}
+
+		/* Stores the record. */
+		record = &bag->prop[bag->count];
+		kern_memset(record, 0, sizeof(*record));
+		record->function_adr = (unsigned)function_adr;
+		kern_memcpy(record->key, text, length);
+		record->key[length] = '\0';
+		record->value = drv_acpi_object_integer(value);
+		bag->count++;
+	}
 }

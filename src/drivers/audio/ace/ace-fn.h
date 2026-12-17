@@ -177,6 +177,8 @@ struct ace_ctrl_bus {
 	void (*unlock)(void *context);
 	int (*transfer)(void *context, unsigned select, const uint8_t *tx, size_t tx_len,
 	    uint8_t *rx, size_t rx_len);
+	/* The clock and sleep port a child waits with; read when used, never kept. */
+	const struct drv_ace_io *(*io)(void *context);
 	void *context;
 	/* fields: end */
 };

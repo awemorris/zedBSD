@@ -2,3 +2,4 @@ cs35l56-cal.c
 ace-fw.c
 ace-acpi.c
 ace-dsd.c
+ace-fn.c
