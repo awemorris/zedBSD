@@ -85,6 +85,18 @@
 #define ACE_STREAM_BITS		30U
 
 /*
+ * A SoundWire codec the driver supports, named by the manufacturer and part
+ * the firmware gives the peripheral's address.
+ */
+struct ace_pci_codec {
+	/* fields: begin */
+	unsigned manufacturer;
+	unsigned part;
+	const char *name;
+	/* fields: end */
+};
+
+/*
  * The functions the driver binds to.
  *
  * The table lives as long as the driver is registered.
@@ -97,6 +109,20 @@ static const struct drv_pci_id ace_ids[] = {
 		0,
 		0
 	}
+};
+
+/*
+ * The codecs and the sidecar amplifier types the driver supports.
+ *
+ * A machine whose firmware lists anything else is left to other drivers: the
+ * driver does not bind to it.
+ */
+static const struct ace_pci_codec ace_pci_codecs[] = {
+	{ 0x01FAU, 0x4243U, "CS42L43" }
+};
+
+static const uint32_t ace_pci_sidecar_types[] = {
+	0x3556U
 };
 
 /* Forward declarations of the static functions. */
@@ -130,6 +156,7 @@ static void ace_pci_controller_hold(struct ace_controller *ctl);
 static int ace_pci_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_map(struct ace_controller *ctl, const char **stage);
 static int ace_pci_discover(struct ace_controller *ctl, const char **stage);
+static int ace_pci_supported(const struct ace_controller *ctl);
 static int ace_pci_irq_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_streams_init(struct ace_controller *ctl);
 static void ace_pci_streams_put(struct ace_controller *ctl);
@@ -1518,6 +1545,11 @@ ace_pci_discover(
 	if (error != 0)
 		return error;
 
+	/* A machine whose codec or amplifiers the driver does not know is left alone. */
+	error = ace_pci_supported(ctl);
+	if (error != 0)
+		return error;
+
 	/* The frame the manager runs, from the link's properties. */
 	*stage = "shape";
 	if (ctl->acpi.link0.rows == 0U || ctl->acpi.link0.frame_rate == 0U)
@@ -1534,6 +1566,65 @@ ace_pci_discover(
 	ace_pci_log_links(ctl);
 
 	/* Succeeded: the controller's layout is known. */
+	return 0;
+}
+
+/*
+ * Tells whether the firmware's description of the SoundWire link is one the
+ * driver supports: a peripheral that is a known codec and sidecar amplifiers
+ * of known types (no sidecar at all is allowed).
+ *
+ * Returns 0 when it is supported, ENODEV, after a log line saying why, when
+ * it is not.  Nothing of the hardware has been started when this runs.
+ */
+static int
+ace_pci_supported(
+	const struct ace_controller *ctl)
+{
+	unsigned index;
+	unsigned entry;
+	unsigned known;
+
+	/* A link with no peripheral has nothing to drive. */
+	if (ctl->acpi.peripheral_adr == 0U) {
+		kern_logf("ace: no supported SoundWire codec on link 0, not binding\n");
+		return ENODEV;
+	}
+
+	/* The peripheral must be a codec of the table. */
+	known = 0;
+	for (index = 0;
+	     index < sizeof(ace_pci_codecs) / sizeof(ace_pci_codecs[0]);
+	     index++) {
+		if (ctl->codec_adr.manufacturer == ace_pci_codecs[index].manufacturer &&
+		    ctl->codec_adr.part == ace_pci_codecs[index].part)
+			known = 1;
+	}
+	if (known == 0) {
+		kern_logf("ace: SoundWire codec %04x:%04x on link 0 is not supported, not binding\n",
+			  ctl->codec_adr.manufacturer, ctl->codec_adr.part);
+		return ENODEV;
+	}
+
+	/* Every sidecar amplifier must be of a type of the table. */
+	for (index = 0;
+	     index < ctl->acpi.sidecar_count;
+	     index++) {
+		known = 0;
+		for (entry = 0;
+		     entry < sizeof(ace_pci_sidecar_types) / sizeof(ace_pci_sidecar_types[0]);
+		     entry++) {
+			if (ctl->acpi.sidecar_type[index] == ace_pci_sidecar_types[entry])
+				known = 1;
+		}
+		if (known == 0) {
+			kern_logf("ace: sidecar amplifier %u type %#x is not supported, not binding\n",
+				  index, (unsigned)ctl->acpi.sidecar_type[index]);
+			return ENODEV;
+		}
+	}
+
+	/* Succeeded: the codec and the amplifiers are supported. */
 	return 0;
 }
 
