@@ -15,6 +15,7 @@ COMMON_SOURCES := \
 	userland/base/common/elf_strip.c \
 	userland/base/common/elf_symbols.c \
 	userland/base/common/format-file.c \
+	userland/base/common/lstable.c \
 	userland/base/common/lzw.c \
 	userland/base/common/pager.c \
 	userland/base/common/sccs.c \
