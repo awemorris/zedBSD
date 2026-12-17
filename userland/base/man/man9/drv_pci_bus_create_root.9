@@ -149,8 +149,6 @@ For each of the 32 slots it reads the vendor identifier of function 0; a
 slot that reads all ones is empty.
 Functions 1 to 7 of a slot are read only when function 0 declares itself a
 multifunction device.
-On the i386 and Intel MID builds of the kernel all eight functions of every
-slot are read.
 A function that is already known on the bus is skipped.
 For each new function the core reads its identifiers, class, header type and
 BARs and links it to the bus; sizing a BAR temporarily turns off I/O and
