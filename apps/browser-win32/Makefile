@@ -193,9 +193,12 @@ MAKE_ICO_SOURCES = apps/browser-win32/tools/make-ico.c apps/browser-win32/tools/
 	userland/desktop/wayland/icons.c userland/desktop/picture/png-write.c $(LIBZ_COMPAT_SOURCES)
 
 CA_CERTIFICATES_PACKAGE := userland/base/ca-certificates/Makefile
-CA_CERTIFICATES_ARCHIVE := $(shell sed -n 's/^EXT_ca-certificates_ARCHIVE := //p' $(CA_CERTIFICATES_PACKAGE))
-CA_CERTIFICATES_URL := $(shell sed -n 's/^EXT_ca-certificates_URL := //p' $(CA_CERTIFICATES_PACKAGE))
-CA_CERTIFICATES_SHA256 := $(shell sed -n 's/^EXT_ca-certificates_SHA256 := //p' $(CA_CERTIFICATES_PACKAGE))
+CA_CERTIFICATES_ARCHIVE := $(shell sed -n 's/^CA_CERTIFICATES_ARCHIVE := //p' $(CA_CERTIFICATES_PACKAGE))
+CA_CERTIFICATES_URL := $(shell sed -n 's/^CA_CERTIFICATES_URL := //p' $(CA_CERTIFICATES_PACKAGE))
+CA_CERTIFICATES_SHA256 := $(shell sed -n 's/^CA_CERTIFICATES_SHA256 := //p' $(CA_CERTIFICATES_PACKAGE))
+ifeq ($(strip $(CA_CERTIFICATES_ARCHIVE)),)
+$(error CA_CERTIFICATES_ARCHIVE is not defined in $(CA_CERTIFICATES_PACKAGE))
+endif
 CA_CERTIFICATES_FILE := $(BROWSER_WIN32_SOURCES)/$(CA_CERTIFICATES_ARCHIVE)
 
 WIN32_TOOLCHAIN_ROOT := $(abspath $(dir $(shell command -v $(WIN32_CC) 2>/dev/null || echo $(WIN32_CC)))..)
@@ -216,7 +219,7 @@ OMNIGRAMMATON_ZIP := $(BROWSER_WIN32_BUILD)/OmniGrammaton-$(OMNIGRAMMATON_VERSIO
 WIN32_SOURCES_browser := $(LIBBROWSER_CORE_SOURCES) \
 	$(filter-out $(LIBBROWSER_CORE_SOURCES),$(filter userland/desktop/libbrowser/%,$(BROWSER_WIN32_LAYER_SOURCES)))
 WIN32_SOURCES_media := $(LIBMEDIA_CORE_SOURCES) $(filter userland/desktop/libmedia/%,$(BROWSER_WIN32_LAYER_SOURCES))
-WIN32_SOURCES_keiland := $(LIBKEILAND_WIN32_COMMON_SOURCES) $(filter userland/desktop/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)) \
+WIN32_SOURCES_keiland := $(LIBKEILAND_WIN32_COMMON_SOURCES) $(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)) \
 	$(LIBKEILAND_WIN32_CRT_SOURCES) $(LIBKEILAND_WIN32_OWN_SOURCES) $(LIBKEILAND_WIN32_STUB_SOURCES)
 WIN32_TREE_LIBRARIES := browser-ui browser media keiland
 
@@ -255,6 +258,11 @@ TEST_PROGRAM_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(TEST_PROGRAM_S
 WIN32_COMPAT_HEADERS := $(wildcard include/libc/compat/*.h include/libc/compat/*/*.h)
 WIN32_COMPAT_HEADER_COPIES := $(patsubst include/libc/%,$(BROWSER_WIN32_OBJ)/include/%,$(WIN32_COMPAT_HEADERS))
 
+# <uapi/gpu.h> and <vulkan/vulkan_zedbsd.h>, which libmedia's picture and Vulkan video code reads.
+WIN32_UAPI_HEADERS := $(wildcard include/uapi/*.h)
+WIN32_MEDIA_HEADER_COPIES := $(patsubst include/uapi/%,$(BROWSER_WIN32_OBJ)/include/uapi/%,$(WIN32_UAPI_HEADERS)) \
+	$(BROWSER_WIN32_OBJ)/include/vulkan/vulkan_zedbsd.h
+
 VULKAN_SDK_TAG := vulkan-sdk-1.4.309.0
 VULKAN_HEADERS_TARBALL := $(BROWSER_WIN32_SOURCES)/Vulkan-Headers-$(VULKAN_SDK_TAG).tar.gz
 VULKAN_HEADERS_URL := https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/$(VULKAN_SDK_TAG).tar.gz
@@ -278,7 +286,7 @@ libbrowser-core: $(LIBBROWSER_CORE_OBJECTS)
 libraries: $(WIN32_PROGRAM_ARCHIVES)
 vulkan: $(WIN32_VULKAN_HEADERS) $(WIN32_VULKAN_LIBRARY)
 tls: $(WIN32_TLS_ARCHIVES)
-headers: $(WIN32_VULKAN_HEADERS) $(WIN32_COMPAT_HEADER_COPIES)
+headers: $(WIN32_VULKAN_HEADERS) $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_MEDIA_HEADER_COPIES)
 # libkeiland's objects but the stubs (what the stubs' generator reads).
 keiland-objects: $(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)))
 libbrowser-script: $(LIBBROWSER_SCRIPT_ARCHIVE)
@@ -294,7 +302,9 @@ $(BROWSER_WIN32_OBJ)/%.o: %.c
 	$(WIN32_CC) $(WIN32_CFLAGS) -c $< -o $@
 
 $(LIBBROWSER_CORE_OBJECTS) $(BROWSER_UI_OBJECTS) $(OMNIGRAMMATON_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_VULKAN_HEADERS)
-$(LIBMEDIA_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS)
+$(LIBMEDIA_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS) $(WIN32_MEDIA_HEADER_COPIES)
+# Windows has no <sys/ioctl.h>, so the uapi headers use their own ioctl macros.
+$(LIBMEDIA_CORE_OBJECTS): WIN32_CFLAGS += -DKERN_UAPI_NATIVE
 
 $(WIN32_TLS_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES)
 
@@ -307,6 +317,14 @@ $(WIN32_COMPAT_OBJECTS): $(BROWSER_WIN32_OBJ)/%.o: %.c | $(WIN32_COMPAT_HEADER_C
 	$(WIN32_CC) $(WIN32_COMPAT_CFLAGS) -c $< -o $@ 2> $@.log || { cat $@.log; exit 1; }
 
 $(BROWSER_WIN32_OBJ)/include/compat/%.h: include/libc/compat/%.h
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BROWSER_WIN32_OBJ)/include/uapi/%.h: include/uapi/%.h
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BROWSER_WIN32_OBJ)/include/vulkan/vulkan_zedbsd.h: include/libc/vulkan/vulkan_zedbsd.h | $(WIN32_VULKAN_HEADERS)
 	@mkdir -p $(dir $@)
 	cp $< $@
 
@@ -447,7 +465,7 @@ flags:
 	@echo 'WIN32_PROGRAM_ARCHIVES=$(WIN32_PROGRAM_ARCHIVES)'
 	@echo 'LIBBROWSER_CORE_OBJECTS=$(LIBBROWSER_CORE_OBJECTS)'
 	@echo 'LIBKEILAND_WIN32_COMMON_SOURCES=$(LIBKEILAND_WIN32_COMMON_SOURCES)'
-	@echo 'LIBKEILAND_WIN32_OBJECTS=$(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)))'
+	@echo 'LIBKEILAND_WIN32_OBJECTS=$(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)))'
 
 # Removes this build's output only; refuses an output directory that is empty, the root or build itself.
 clean:
