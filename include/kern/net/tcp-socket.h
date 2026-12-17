@@ -674,6 +674,13 @@ struct tcp_socket {
 	uint32_t tsq_ceiling;
 	uint64_t tsq_ceiling_since;
 	/*
+	 * TCP Small Queues: the shift of the pacing rate for the device the
+	 * connection's last counted segment went through (tcp_tsq_rate_shift),
+	 * 0 before any.  Written without the socket lock, read under it; a
+	 * stale value only gives the other device's share for a segment.
+	 */
+	volatile unsigned tsq_rate_shift;
+	/*
 	 * Pure acknowledgements the device or the pool refused, which the
 	 * output retry sends again, and the receive_next of the last one
 	 * refused: while it stands they are duplicates, each of which the

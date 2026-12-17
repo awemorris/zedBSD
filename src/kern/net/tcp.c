@@ -61,8 +61,9 @@
  * millisecond of pacing (an eighth of the window without it).  A way that
  * cannot take it has the segments unsent again and sent one by one.
  *
- * TCP Small Queues, only with the boot token tcp.tsq=on: through a device
- * that gives back each packet it sent
+ * TCP Small Queues, on by default and off with the boot token tcp.tsq=off:
+ * through a
+ * device that gives back each packet it sent
  * (NET_DEVICE_CAP_TX_DONE), a connection counts the bytes of its data
  * segments the device holds, and new data waits once they pass about a
  * millisecond at its pacing rate (resends of entries made unsent again at
@@ -340,9 +341,15 @@
  * (tcp_update_pacing_rate: 200 % below half of ssthresh, 120 % after, of
  * the larger of the window and the packets out, over srtt);
  * net/ipv4/tcp_ipv4.c (net.ipv4.tcp_pacing_ss_ratio 200,
- * tcp_pacing_ca_ratio 120).
+ * tcp_pacing_ca_ratio 120); net/mac80211/main.c (ieee80211_register_hw:
+ * sk_pacing_shift 8 for a wireless device, a four times larger share).
+ *
+ * A connection through a wireless device (NET_DEVICE_CAP_WLAN) may keep
+ * TCP_TSQ_RATE_SHIFT_WLAN's share instead (about four milliseconds), so
+ * that the frames the device aggregates fill a burst.
  */
 #define TCP_TSQ_RATE_SHIFT 10U
+#define TCP_TSQ_RATE_SHIFT_WLAN 8U
 #define TCP_TSQ_SEGMENTS_MIN 2U
 #define TCP_TSQ_LIMIT_MAX (4U << 20)
 #define TCP_TSQ_RATIO_SLOW_START 200U
@@ -364,11 +371,28 @@
 #define TCP_TSQ_CEILING_SHIFT 1U
 
 /*
- * The boot token that turns TCP Small Queues on; without it a segment
- * is handed to a device uncounted, as through a device without
- * completions.
+ * A device that aggregates frames (a wireless one) sends bursts that
+ * fill by the queue's depth: halving the queue at a refusal thins them
+ * and costs throughput.  The ring refuses a little before it is full, so
+ * keeping seven eighths of what was held after a refusal still never
+ * fills it.
+ */
+#define TCP_TSQ_CEILING_SHIFT_WLAN 3U
+
+/*
+ * The boot tokens of TCP Small Queues.  Without either, a segment is
+ * counted through every device that gives its packets back;
+ * TCP_TSQ_TOKEN says the same (it is accepted so that a command line that
+ * has it keeps working), and TCP_TSQ_OFF_TOKEN, which wins over it,
+ * counts none, so that a segment is handed to a device uncounted, as
+ * through a device without completions.
  */
 #define TCP_TSQ_TOKEN "tcp.tsq=on"
+#define TCP_TSQ_OFF_TOKEN "tcp.tsq=off"
+
+/* The modes the tokens choose. */
+#define TCP_TSQ_MODE_OFF 0
+#define TCP_TSQ_MODE_ON 1
 
 /* The IPv4 and TCP headers without options, and the IPv6 and TCP headers. */
 #define TCP_HEADERS 40U
@@ -1047,14 +1071,14 @@ static struct spinlock tcp_registry_lock;
 static struct tcp_endpoint *tcp_tsq_dead;
 
 /*
- * Whether TCP Small Queues is on: 1 when the boot command line has the
- * token TCP_TSQ_TOKEN, 0 otherwise, where a segment is handed to a device
- * uncounted.
+ * The mode of TCP Small Queues, one of TCP_TSQ_MODE_*: counted through
+ * every device that gives its packets back (the default), or not at all,
+ * where a segment is handed to a device uncounted.
  *
  * tcp_init writes it once, before the network worker thread exists, and
  * every later access only reads it, so it needs no lock.
  */
-static int tcp_tsq_on;
+static int tcp_tsq_mode = TCP_TSQ_MODE_ON;
 
 /*
  * The congestion control a new socket starts with (TCP_CC_*), which
@@ -1263,7 +1287,9 @@ static uint64_t tcp_refusal_delay(enum tcp_refusal refusal);
 static int tcp_refusal_retries(enum tcp_refusal refusal);
 static unsigned tcp_sent_count_locked(const struct tcp_endpoint *endpoint);
 static void tcp_tsq_reap(void);
+static int tcp_tsq_mode_of(const char *line);
 static int tcp_tsq_counts(const struct net_device *device, size_t payload);
+static unsigned tcp_tsq_rate_shift(const struct net_device *device);
 static void tcp_tsq_done(void *owner, unsigned bytes);
 static int tcp_tsq_charge(struct tcp_endpoint *endpoint, const struct net_device *device, struct packet_buf *packet, size_t payload);
 static void tcp_tsq_device_full(struct tcp_endpoint *endpoint);
@@ -1655,15 +1681,15 @@ tcp_init(
 	/* Makes the secret key the initial sequence numbers are hashed with. */
 	tcp_isn_key_init();
 
-	/* TCP Small Queues only with its boot token. */
-	tcp_tsq_on = 0;
+	/* TCP Small Queues as the boot tokens choose. */
 	line = kern_boot_handoff("boot.command-line");
-	if (line != NULL)
-		tcp_tsq_on = kern_boot_parameters_token_present(line, TCP_TSQ_TOKEN) != 0;
+	tcp_tsq_mode = tcp_tsq_mode_of(line);
 
-	/* Announces that TCP small queues are on. */
-	if (tcp_tsq_on != 0)
+	/* Announces the mode of TCP small queues. */
+	if (tcp_tsq_mode == TCP_TSQ_MODE_ON)
 		kern_logf("tcp: TCP small queues on\n");
+	else
+		kern_logf("tcp: TCP small queues off\n");
 
 	/* Reports why the registration failed. */
 	error = ipv4_protocol_register(IPPROTO_TCP, tcp_input);
@@ -4656,6 +4682,12 @@ tcp_stats_fill_locked(
 	entry->features |= TCP_STATS_HAVE_OFFLOAD;
 	entry->tso_frames = counters->tso_frames;
 	entry->gro_merges = counters->gro_merges;
+
+	/* What the devices hold of it, the bound they set on it and the share of the pacing rate (version 5). */
+	entry->features |= TCP_STATS_HAVE_TSQ;
+	entry->tsq_held = atomic_load_acquire(&endpoint->tcp.tsq_state) & TCP_TSQ_BYTES;
+	entry->tsq_ceiling = tcp_tsq_ceiling_locked(endpoint);
+	entry->tsq_rate_shift = atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift);
 }
 
 /*
@@ -4917,8 +4949,29 @@ tcp_tsq_done(
 }
 
 /*
+ * Gives the mode of TCP Small Queues the boot command line chooses: off
+ * with TCP_TSQ_OFF_TOKEN (which wins), on otherwise, also with
+ * TCP_TSQ_TOKEN and without a command line.
+ */
+static int
+tcp_tsq_mode_of(
+	const char *line)
+{
+	/* On without a command line. */
+	if (line == NULL)
+		return TCP_TSQ_MODE_ON;
+
+	/* The off token wins. */
+	if (kern_boot_parameters_token_present(line, TCP_TSQ_OFF_TOKEN) != 0)
+		return TCP_TSQ_MODE_OFF;
+
+	/* Otherwise on, with TCP_TSQ_TOKEN too, which only says what the default does. */
+	return TCP_TSQ_MODE_ON;
+}
+
+/*
  * Tells whether a data segment through a device is counted against its
- * connection (TCP Small Queues): only with the boot token, only through a
+ * connection (TCP Small Queues): not with the off mode, only through a
  * device that gives its packets back, and only with payload.
  */
 static int
@@ -4926,8 +4979,8 @@ tcp_tsq_counts(
 	const struct net_device *device,
 	size_t payload)
 {
-	/* Off without the boot token. */
-	if (tcp_tsq_on == 0)
+	/* Off with the off token. */
+	if (tcp_tsq_mode == TCP_TSQ_MODE_OFF)
 		return 0;
 
 	/* Only through a device that gives its packets back. */
@@ -4947,6 +5000,23 @@ tcp_tsq_counts(
 }
 
 /*
+ * The shift of the pacing rate that gives what a connection may keep queued in a device
+ * (TCP Small Queues): a wireless device aggregates frames and gives them back late, so it
+ * takes four times the share of a wired one.
+ */
+static unsigned
+tcp_tsq_rate_shift(
+	const struct net_device *device)
+{
+	/* A wireless device keeps four times as much. */
+	if (device != NULL && (device->capabilities & NET_DEVICE_CAP_WLAN) != 0)
+		return TCP_TSQ_RATE_SHIFT_WLAN;
+
+	/* Any other: about a millisecond. */
+	return TCP_TSQ_RATE_SHIFT;
+}
+
+/*
  * Counts a data segment handed to a device that reports its completions
  * against the connection (TCP Small Queues), with a reference the caller
  * keeps across the hand-over and gives to tcp_tsq_settle.  0, nothing
@@ -4963,12 +5033,18 @@ tcp_tsq_charge(
 {
 	unsigned bytes;
 	unsigned held;
+	unsigned shift;
 	int counts;
 
 	/* Only with the boot token, and only data through a device that gives its packets back. */
 	counts = tcp_tsq_counts(device, payload);
 	if (!counts)
 		return 0;
+
+	/* Notes the device's share for the limit; written only when it changes. */
+	shift = tcp_tsq_rate_shift(device);
+	if (atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift) != shift)
+		atomic_raw_store_relaxed(&endpoint->tcp.tsq_rate_shift, shift);
 
 	/* A packet counted already is not counted twice. */
 	held = atomic_load_acquire(&packet->tx_bytes);
@@ -4990,6 +5066,25 @@ tcp_tsq_charge(
 }
 
 /*
+ * The shift of what the devices held of a connection when one refused
+ * its segment, which gives what the connection is bounded to: a
+ * connection through a wireless device (its tsq_rate_shift is the
+ * wireless one) keeps TCP_TSQ_CEILING_SHIFT_WLAN's share, any other
+ * TCP_TSQ_CEILING_SHIFT's.
+ */
+static unsigned
+tcp_tsq_ceiling_shift(
+	const struct tcp_endpoint *endpoint)
+{
+	/* A connection through a wireless device keeps more of its queue. */
+	if (atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift) == TCP_TSQ_RATE_SHIFT_WLAN)
+		return TCP_TSQ_CEILING_SHIFT_WLAN;
+
+	/* Any other: half. */
+	return TCP_TSQ_CEILING_SHIFT;
+}
+
+/*
  * Bounds the connection by the device after a device that reports its
  * completions refused one of its data segments for a full queue
  * (TCP_TSQ_CEILING_SHIFT), taking the socket lock.  What the devices hold
@@ -5008,11 +5103,11 @@ tcp_tsq_device_full(
 	/* The bound is read under the socket lock, which nests inside the output lock the caller holds. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	/* Half of what the devices hold of it, from now. */
+	/* Most of what the devices hold of it (half, or seven eighths through a wireless device), from now. */
 	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
 	held = state & TCP_TSQ_BYTES;
 	if (held != 0) {
-		endpoint->tcp.tsq_ceiling = held - (held >> TCP_TSQ_CEILING_SHIFT);
+		endpoint->tcp.tsq_ceiling = held - (held >> tcp_tsq_ceiling_shift(endpoint));
 		endpoint->tcp.tsq_ceiling_since = sched_ticks();
 	}
 
@@ -5089,7 +5184,7 @@ tcp_tsq_ceiling_locked(
 /*
  * Gives the most bytes the connection may keep in its devices now, under
  * the socket lock: TCP_TSQ_RATE_SHIFT's share of a second at its pacing
- * rate, between TCP_TSQ_SEGMENTS_MIN segments and TCP_TSQ_LIMIT_MAX, the
+ * rate (TCP_TSQ_RATE_SHIFT_WLAN's through a wireless device), between TCP_TSQ_SEGMENTS_MIN segments and TCP_TSQ_LIMIT_MAX, the
  * cap while there is no rate yet, and twice that for a resend.  The rate
  * is BBR's own, or the window (or the flight, when larger) over the
  * smoothed round trip at the ratio of slow start or after it, whether
@@ -5112,6 +5207,12 @@ tcp_tsq_limit_locked(
 	uint32_t floor;
 	uint32_t ceiling;
 	unsigned ratio;
+	unsigned shift;
+
+	/* The device's share of the rate, a wired one's before any segment was counted. */
+	shift = atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift);
+	if (shift == 0)
+		shift = TCP_TSQ_RATE_SHIFT;
 
 	/* The rate: BBR's, or the window's over the round trip once one was measured. */
 	rate = 0;
@@ -5136,7 +5237,7 @@ tcp_tsq_limit_locked(
 	floor = TCP_TSQ_SEGMENTS_MIN * tcp_segment_size_locked(endpoint);
 	limit = TCP_TSQ_LIMIT_MAX;
 	if (rate != 0) {
-		limit = rate >> TCP_TSQ_RATE_SHIFT;
+		limit = rate >> shift;
 		if (limit < floor)
 			limit = floor;
 

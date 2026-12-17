@@ -141,7 +141,7 @@ are in [`sysctl(7)`](../../userland/base/man/man7/sysctl.7).
 it was created. A read returns a header (`struct tcp_stats_header`) followed by
 `count` entries (`struct tcp_stats_entry`), both in
 [`include/uapi/sysctl.h`](../../include/uapi/sysctl.h). The current version is
-`TCP_STATS_VERSION`, 4. A later version only appends fields to the end of an
+`TCP_STATS_VERSION`, 5. A later version only appends fields to the end of an
 entry; it does not move or resize the ones before. A reader therefore checks
 `version`, and takes the sizes from the header: `struct_size` for the header
 and `element_size` for each entry. A reader of an older version reads the
@@ -155,15 +155,16 @@ privilege, but the three sequence numbers are given to the superuser only.
 
 The version a field first appears in is in the "Since version" column.
 Version 2 added the congestion control's fields, version 3 the loss recovery
-counts, and version 4 the ECN, SYN cookie, Fast Open, offload and BBR fields.
+counts, version 4 the ECN, SYN cookie, Fast Open, offload and BBR fields, and
+version 5 what the devices hold of the connection.
 
 ### 4.1 Header
 
 | Field | Since version | Meaning |
 | --- | --- | --- |
-| `version` | 1 | `TCP_STATS_VERSION`, 4: the layout of the entries. |
+| `version` | 1 | `TCP_STATS_VERSION`, 5: the layout of the entries. |
 | `struct_size` | 1 | The size of this header in bytes (72). |
-| `element_size` | 1 | The size of one entry in bytes (536 in version 4). |
+| `element_size` | 1 | The size of one entry in bytes (552 in version 5). |
 | `count` | 1 | The number of entries that follow. |
 | `packets_total` | 1 | The standard packets of the network stack's pool. |
 | `packets_used` | 1 | How many of them are taken now. |
@@ -262,6 +263,9 @@ counts, and version 4 the ECN, SYN cookie, Fast Open, offload and BBR fields.
 | `gro_merges` | 4 | Received segments merged onto another before TCP saw them; 0 while GRO is off. |
 | `bbr_bandwidth` | 4 | BBR's estimate of the path's bandwidth, in bytes per second (`TCP_STATS_HAVE_BBR`). |
 | `bbr_min_rtt_us` | 4 | The shortest round trip BBR keeps, in microseconds; 0 before the first sample. |
+| `tsq_held` | 5 | The bytes the network devices hold of the connection (TCP Small Queues; `TCP_STATS_HAVE_TSQ` covers this and the two after it). |
+| `tsq_ceiling` | 5 | The bound a device's refusal for a full queue set on `tsq_held`, as it has grown since; 0 when none. |
+| `tsq_rate_shift` | 5 | The shift of the pacing rate that gives the share the connection may keep queued: 0 before a counted segment, 8 through a wireless device, 10 through any other. |
 
 ### 4.3 Values
 
@@ -282,6 +286,7 @@ The bits of `features`:
 | `TCP_STATS_HAVE_FASTOPEN` | 0x400 | `fastopen_cookies_sent` to `fastopen_fallbacks` |
 | `TCP_STATS_HAVE_OFFLOAD` | 0x800 | `tso_frames`, `gro_merges` |
 | `TCP_STATS_HAVE_BBR` | 0x1000 | `bbr_state`, `bbr_bandwidth`, `bbr_min_rtt_us`: the entry's congestion control is BBR |
+| `TCP_STATS_HAVE_TSQ` | 0x2000 | `tsq_held`, `tsq_ceiling`, `tsq_rate_shift` |
 
 The values of `cc`: `TCP_STATS_CC_RENO` 0, `TCP_STATS_CC_CUBIC` 1,
 `TCP_STATS_CC_BBR` 2.
@@ -303,8 +308,8 @@ timeout, with K = 0).
 ## 5. Offloads
 
 TCP segmentation offload (TSO), generic receive offload (GRO) and TCP small
-queues (TSQ) are built and are off by default. Each is turned on by a token
-of the [kernel boot parameters](kernel-boot-parameters.md#12-network-and-tcp),
+queues (TSQ) are built. TSO and GRO are off by default and TSQ is on by default.
+Each is controlled by a token of the [kernel boot parameters](kernel-boot-parameters.md#12-network-and-tcp),
 which lists every boot token of the network stack and its drivers in one
 section.
 
@@ -312,7 +317,7 @@ section.
 | --- | --- | --- |
 | TCP segmentation offload (TSO) | `rtl8168.tso=on`, `intel-gbe.tso=on` | TCP over IPv4, through an RTL8168 controller (`re0` and on) and an Intel 82574L (`em0` and on). Not an I219 (its chipset's erratum, as Linux and FreeBSD treat it), not the RTL8125 family (no public source for its descriptors' large-send bits), not IPv6. |
 | Generic receive offload (GRO) | `ipv4.gro=on` | TCP over IPv4, in the software IPv4 input of any interface. |
-| TCP small queues (TSQ) | `tcp.tsq=on` | Through a device that gives back every packet it accepted (`intel-gbe`, `rtl8168`, `usb-rtl815x`). Through any other device nothing is counted or held. |
+| TCP small queues (TSQ) | on by default; `tcp.tsq=off` turns it off (`tcp.tsq=on` is accepted and means the default) | Through a device that gives back every packet it accepted (`intel-gbe`, `rtl8168`, `usb-rtl815x`, and a wireless one that does). Through any other device nothing is counted or held. |
 
 **TSO.** With the token, the driver tells TCP it can cut one large packet into
 segments: an RTL8168 takes up to 64000 bytes and 64 fragments, and an 82574L up
@@ -334,15 +339,17 @@ established connection takes such a packet whole; anything else is taken apart
 and handled segment by segment. `gro_merges` counts the segments merged onto a
 head. There is no LRO. Fewer acknowledgements go than one by one would send.
 
-**TSQ.** With the token, a connection keeps no more than about a millisecond of
+**TSQ.** Unless `tcp.tsq=off`, a connection keeps no more than about a millisecond of
 its data (at least two segments, at most 4 MiB) in the transmit queue of such a
 device, and holds the rest in TCP, so a fast sender no longer fills the
 transmit ring and has segments refused. The completions wake the sender. When a
 device's queue is full the connection also bounds itself to half of what the
-devices hold of it. The effect shows as `send_refused` and the device's
+devices hold of it. A connection through a wireless device (`NET_DEVICE_CAP_WLAN`)
+keeps four times as much (about four milliseconds), so that the frames the device
+aggregates fill a burst. The effect shows as `send_refused` and the device's
 `tx_dropped` staying near 0.
 
-When a token is absent nothing of this runs: a segment goes to the device one
+When a token of TSO or GRO is absent, or TSQ is off, nothing of that runs: a segment goes to the device one
 at a time, uncounted, and a full ring refuses it, which TCP takes as a failed
 send and tries again; every received segment goes to TCP alone. Each part logs
 a line when it turns on (`tcp: TCP small queues on`, `ipv4: generic receive

@@ -453,9 +453,10 @@ _Static_assert(sizeof(struct tcp_test_loss) == 48U,
 /*
  * The version of the net.tcpstats layout (2: the congestion control's
  * fields at the end of an entry; 3: the loss recovery counts after them;
- * 4: the ECN, SYN cookie, Fast Open, offload and BBR fields after those).
+ * 4: the ECN, SYN cookie, Fast Open, offload and BBR fields after those;
+ * 5: what the devices hold of the connection after them).
  */
-#define TCP_STATS_VERSION	4U
+#define TCP_STATS_VERSION	5U
 
 /* The address family of an entry: its addresses are IPv4 (4 bytes) or IPv6 (16). */
 #define TCP_STATS_FAMILY_INET	4U
@@ -495,6 +496,8 @@ _Static_assert(sizeof(struct tcp_test_loss) == 48U,
 #define TCP_STATS_HAVE_OFFLOAD	0x00000800U
 /* bbr_state, bbr_bandwidth and bbr_min_rtt_us are kept: the entry's congestion control is BBR (version 4). */
 #define TCP_STATS_HAVE_BBR	0x00001000U
+/* tsq_held, tsq_ceiling and tsq_rate_shift are kept (version 5). */
+#define TCP_STATS_HAVE_TSQ	0x00002000U
 
 /*
  * The congestion control of an entry (cc): RFC 5681's (NewReno), CUBIC
@@ -647,6 +650,13 @@ struct tcp_stats_header {
  * estimate of the path's bandwidth in bytes per second (bbr_bandwidth),
  * and the shortest round trip it keeps (bbr_min_rtt_us; 0 before the first
  * sample).
+ *
+ * With TCP_STATS_HAVE_TSQ: the bytes the devices hold of the connection
+ * (tsq_held, TCP Small Queues), the bound a device's refusal set on
+ * them as it has grown since (tsq_ceiling; 0: none), and the shift of the
+ * pacing rate that gives the share a connection may keep queued
+ * (tsq_rate_shift; 0 before a counted segment, 8 through a wireless
+ * device, 10 through any other).
  */
 struct tcp_stats_entry {
 	uint32_t family;
@@ -732,11 +742,15 @@ struct tcp_stats_entry {
 	uint64_t bbr_bandwidth;
 	uint32_t bbr_min_rtt_us;
 	uint32_t reserved4;
+	uint32_t tsq_held;
+	uint32_t tsq_ceiling;
+	uint32_t tsq_rate_shift;
+	uint32_t reserved5;
 };
 
 _Static_assert(sizeof(struct tcp_stats_header) == 72U,
     "net.tcpstats header ABI must be identical on ILP32 and LP64");
-_Static_assert(sizeof(struct tcp_stats_entry) == 536U,
+_Static_assert(sizeof(struct tcp_stats_entry) == 552U,
     "net.tcpstats entry ABI must be identical on ILP32 and LP64");
 
 /* Firmware RAM and actually managed RAM are distinct. */

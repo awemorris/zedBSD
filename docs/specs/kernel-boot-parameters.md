@@ -515,20 +515,25 @@ descriptor and its first 300 reports in hex, to find out what a device sends.
 ## 12. Network and TCP
 
 These are all the boot tokens of the network stack and of the Ethernet
-drivers' offloads. Every one is off without its token, and the token turns it
-on. The loader's line is read by the part named in the token, which the
+drivers' offloads. Every one but TCP small queues is off without its token, and
+the token turns it on; TCP small queues are on by default and `tcp.tsq=off`
+turns them off. The loader's line is read by the part named in the token, which the
 parser does not know and counts as unknown (section 1). The run-time
 parameters of TCP are in [the list of system variables](sysctl.md#net), and
 what TCP, IPv4 and the offloads do is described in
 [TCP and IPv4 interfaces, section 5](tcp.md#5-offloads).
 
-**`tcp.tsq=on`.** TCP small queues: a connection keeps no more than about a
-millisecond of its data in the transmit queue of a device that reports its
-completions (`intel-gbe`, `rtl8168`, `usb-rtl815x`), and holds the rest in
-TCP. Off without the token: segments are handed to the device uncounted, and a
-full transmit ring refuses them, which TCP takes as a failed send and tries
-again. TCP reads the loader's line when the network stack starts, and logs
-`tcp: TCP small queues on`.
+**`tcp.tsq=on`, `tcp.tsq=off`.** TCP small queues: a connection keeps no more
+than about a millisecond of its data in the transmit queue of a device that
+reports its completions, and holds the rest in TCP. Without a token it is on
+through every device that reports completions (wired ones such as `intel-gbe`,
+`rtl8168` and `usb-rtl815x`, and wireless ones). `tcp.tsq=on` is accepted and
+means the default, so that a command line that has it keeps working.
+`tcp.tsq=off` turns it off everywhere (it wins when both tokens are given):
+segments are handed to the
+device uncounted, and a full transmit ring refuses them, which TCP takes as a
+failed send and tries again. TCP reads the loader's line when the network stack
+starts, and logs `tcp: TCP small queues on` or `tcp: TCP small queues off`.
 
 **`ipv4.gro=on`.** Generic receive offload of TCP over IPv4: IPv4 input merges
 the in-order segments of one connection that are already queued behind a

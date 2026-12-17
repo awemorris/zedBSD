@@ -137,7 +137,7 @@ Both drivers share the same contract with the stack:
   as Linux's `r8169` unmasks it) and gives the packets of sent frames back to
   the stack through `net_device_tx_done` (`NET_DEVICE_CAP_TX_DONE`): from
   the poll, from a transmit that reclaims, and at close and reset, so that,
-  when TCP Small Queues is on (`tcp.tsq=on`, section 1.3.9), it bounds what a
+  when TCP Small Queues is on (the default; `tcp.tsq=off` turns it off, section 1.3.9), it bounds what a
   connection keeps on its ring.
   A frame waits on that ring only while there is a link: transmit refuses
   frames without one (`ENETDOWN`), and when the link goes down the link
@@ -921,7 +921,8 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
 - **Output.**  Every segment of a connection goes to the device under the
   connection's output lock, so the device takes them in the order their
   headers were written.  TCP segmentation offload, GRO and TCP small queues
-  are built and off by default; a boot token turns each on (1.3.9).
+  are built; TSO and GRO are off by default and a boot token turns each on, and
+  TCP small queues are on by default (1.3.9).
 - **Counters and switches.**  `net.tcpstats` (`struct tcp_stats_entry`,
   [`<uapi/sysctl.h>`](../../include/uapi/sysctl.h), version 4) gives each
   socket's state and counts; `TCP_INFO` gives a connection's own (1.3.8);
@@ -962,7 +963,7 @@ the reach of the path.  Each step builds and is checked on its own.
 | 6. Path and options | IPv4 path MTU discovery (RFC 1191, RFC 5927 checks) with black hole fallback; `TCP_MAXSEG`; `TCP_INFO` | none |
 | 7. Congestion signals | ECN (RFC 3168) and AccECN (RFC 9768); BBR as a third congestion control (1.3.9) | 3, 4 |
 | 8. Handshake | listen backlog 128; SYN cookies (RFC 4987); TCP Fast Open (RFC 7413) | 5, 7 |
-| 9. Offloads | serialized output per connection; driver TSO, GRO and TCP Small Queues (off by default) | 4, 5, 7 |
+| 9. Offloads | serialized output per connection; driver TSO, GRO and TCP Small Queues (TSO and GRO off by default, TSQ on by default) | 4, 5, 7 |
 
 #### 1.3.3 Foundation
 
@@ -1381,7 +1382,7 @@ This comes in three steps, in this order:
 
 - **Step 7:** ECN, AccECN and BBR. Built (`tcp.c`, `tcp-bbr.c`).
 - **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Built (`tcp.c`, `tcp-cookie.c`).
-- **Step 9:** serialized output for each connection, TSO of IPv4, GRO of TCP over IPv4 and TCP Small Queues (built; TSO, GRO and TCP Small Queues are off by default).
+- **Step 9:** serialized output for each connection, TSO of IPv4, GRO of TCP over IPv4 and TCP Small Queues (built; TSO and GRO are off by default, TCP Small Queues are on by default).
 
 Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
 
@@ -1511,7 +1512,7 @@ Each step is checked on its own. The last part of this section lists what each s
   - Order: `rtl8168.c` (`rtl8168.tso=on`, section 1.2) and the Intel 82574L (`intel-gbe.tso=on`, section 1.2.1; not yet run on a controller), both off by default; none for the I219 (its errata); the RTL8125 family has none.
 - Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
 
-**TCP Small Queues (built).** Off by default; the boot token `tcp.tsq=on` turns it on (`kernel-boot-parameters.md`, section 12), and without it a segment is handed to a device uncounted, as through a device without completions. A connection keeps no more than about a millisecond of its data in a device's queue, so a fast sender does not fill the transmit ring (on a 1 Gbit/s Intel controller, a bulk send was refused tens of thousands of times per 256 MiB before), and what it holds back waits in TCP, where it costs nothing, instead of being built, refused and rewound (`tcp_mark_sent_locked`'s effects are not undone by a refusal). Linux 7.2's TSQ is the model.
+**TCP Small Queues (built).** On by default through every device that gives its packets back; the boot token `tcp.tsq=off` turns it off (`tcp.tsq=on` is accepted and means the default; `kernel-boot-parameters.md`, section 12), where a segment is handed to a device uncounted, as through a device without completions. A connection keeps no more than about a millisecond of its data in a device's queue, so a fast sender does not fill the transmit ring (on a 1 Gbit/s Intel controller, a bulk send was refused tens of thousands of times per 256 MiB before), and what it holds back waits in TCP, where it costs nothing, instead of being built, refused and rewound (`tcp_mark_sent_locked`'s effects are not undone by a refusal). Linux 7.2's TSQ is the model.
 - What counts. Only a device that gives back every packet its transmit accepted, through `net_device_tx_done`, once it no longer reads it (`NET_DEVICE_CAP_TX_DONE`): `intel-gbe`, `rtl8168`, `usb-rtl815x` and `intel-wifi` on the AX211 (through the WLAN layer, which holds each data packet until the driver reports it) now. Through any other device nothing is counted or held.
   - `tcp_output_segment` counts every segment with payload (first sendings, resends, probes; not pure acknowledgements, as Linux does not) against the connection's `tsq_state` before it hands the segment over: the packet carries `tx_done` = `tcp_tsq_done`, `tx_owner` = the connection and `tx_bytes` (its TCP header and payload, a TSO packet's fragments included).
   - The bytes come back once, at the first of `net_device_tx_done`, `packet_buf_tx_done` and the packet's last free. `tcp_output_segment` keeps a reference across the hand-over, so a refusal anywhere on the way (route, neighbour, device) gives the bytes back at once.
