@@ -43,6 +43,7 @@ CONFIG_DRIVER_PCI_AMDRDNA         := y
 CONFIG_DRIVER_PCI_VENUS           := y
 CONFIG_DRIVER_AUDIO               := y
 CONFIG_DRIVER_PCI_HDA             := y
+CONFIG_DRIVER_PCI_ACE             := y
 CONFIG_DRIVER_HID                 := y
 CONFIG_DRIVER_I2C_HID             := y
 CONFIG_DRIVER_USB                 := y
