@@ -9,9 +9,12 @@
  * A page's media (ws121-p004): each <video> and <audio> with a source (its
  * src, or the first <source> child's) is played by an engine of libmedia
  * (userland/desktop/libmedia/media.h), which reads and decodes on a thread
- * of its own.  A local file is read by its path; an http or https source is
- * fetched whole with the page's loader (without one, at once) and a data:
- * URL decoded, and the engine reads those bytes from memory.  Each
+ * of its own.  A local file is read by its path; an http or https source
+ * with the page's loader is fetched by ranges (page/media-range.c: blocks
+ * asked with Range requests as the engine reads, the engine reading through
+ * the block cache), and a server that ignores ranges is fetched whole; a
+ * data: URL is decoded (and an http source without a loader fetched) at
+ * once, and the engine reads those bytes from memory.  Each
  * engine's wake rings the page's loader (net_loader_ring), whose network
  * thread tells the view, which then follows the engines: when an engine
  * opened, the video's size lays the page out again; when a picture came,
@@ -26,6 +29,7 @@
  */
 
 #include "page/page.h"
+#include "page/media-range.h"
 #include "base/os-file.h"
 #include "base/thread.h"
 #include "net/net.h"
@@ -33,6 +37,7 @@
 #include "userland/desktop/libmedia/media.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,8 +60,41 @@
 #define MEDIA_BAR_PLAYED	0x3d8bfdU
 #define MEDIA_BAR_TRACK		0x8a8f98U
 
-/* The largest media fetched whole (plan/ws121/phase001 U7). */
+/* The largest media fetched whole (a file a server does not give by ranges, and a data: URL). */
 #define MEDIA_BODY_MAX		((size_t)64 * 1024U * 1024U)
+
+/* The requests of one media's ranges that are out at once (a read that waits, and the read-ahead). */
+#define MEDIA_RANGE_REQUESTS	2
+
+/* How many answers in a row may come short of what was asked before the block's fetch is given up. */
+#define MEDIA_RANGE_SHORT_MAX	16U
+
+/* The longest validator kept (a longer one is not sent). */
+#define MEDIA_VALIDATOR_MAX	200U
+
+/* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
+#define MEDIA_PRELOAD_NONE	0U
+#define MEDIA_PRELOAD_METADATA	1U
+#define MEDIA_PRELOAD_AUTO	2U
+
+/* How a media fetched over HTTP is being read: not known yet, by ranges, whole, or no longer readable. */
+#define MEDIA_RANGE_UNKNOWN	0
+#define MEDIA_RANGE_RANGES	1
+#define MEDIA_RANGE_WHOLE	2
+#define MEDIA_RANGE_DEAD	3
+
+/*
+ * One request of a media's ranges while it is out: the media, the request,
+ * and the bytes it asked for.  The loader gives the media_range_arrived
+ * callback this record.
+ */
+struct media_fetch {
+	struct page_media *media;
+	struct net_request *request;
+	uint64_t first;
+	uint64_t last;
+	int busy;
+};
 
 /*
  * One media element of the page: the element (a root of the page's heap
@@ -64,7 +102,11 @@
  * the bytes it was fetched into (the engine's source reads them), the
  * engine, the state last read
  * from it, the element's picture, whether it failed, whether it is muted
- * and asked to play, and the page.
+ * and asked to play, and the page.  An http(s) media fetched by ranges also
+ * has its block cache, the validator its later requests carry, how its
+ * preload attribute asks it to be fetched, whether the first request went,
+ * how it is being read (MEDIA_RANGE_*), the answers that came short in a
+ * row, and the requests out.
  */
 struct page_media {
 	struct dom_element *element;
@@ -83,6 +125,13 @@ struct page_media {
 	int controls;
 	unsigned drawn_state;
 	int drawn_position;
+	struct media_range *range;
+	char *validator;
+	unsigned preload;
+	int range_started;
+	int range_mode;
+	unsigned short_answers;
+	struct media_fetch fetches[MEDIA_RANGE_REQUESTS];
 	struct page *page;
 };
 
@@ -115,6 +164,24 @@ static void media_start(struct page_media *media, const unsigned char *bytes, si
 static media_wake_function media_waker(const struct page_media *media);
 static void media_wake(void *context);
 static void media_arrived(void *context, struct net_request *request);
+static int media_range_prepare(struct page_media *media);
+static char *media_validator_copy(const char *text, size_t length);
+static int media_range_free_slot(const struct page_media *media);
+static void media_range_begin(struct page_media *media);
+static void media_range_pump(struct page_media *media);
+static int media_range_send(struct page_media *media, uint64_t first, uint64_t last);
+static void media_range_arrived(void *context, struct net_request *request);
+static void media_range_first_answer(struct page_media *media, const struct net_response *response, int error);
+static void media_range_later_answer(struct page_media *media, struct media_fetch *fetch, const struct net_response *response, int error);
+static void media_range_store(struct page_media *media, uint64_t first, uint64_t last, const struct net_response *response);
+static void media_range_open(struct page_media *media, uint64_t total);
+static void media_range_give_up(struct page_media *media);
+static int media_range_content_range(const struct net_response *response, uint64_t *first, uint64_t *last, uint64_t *total);
+static void media_range_pick_validator(struct page_media *media, const struct net_response *response);
+static int media_response_header(const struct net_response *response, const char *name, const char **value, size_t *length);
+static int media_http_date(const char *text, size_t length, int64_t *seconds);
+static int media_equal_nocase(const char *text, size_t length, const char *lower);
+static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
 static struct page_media *media_find(const struct page *page, const struct dom_element *element);
 static int media_follow(struct page_media *media);
@@ -165,12 +232,25 @@ page_media_release(
 {
 	struct page_media *media;
 	size_t index;
+	int slot;
 
-	/* Each media: its engine (its thread reads the bytes and rings the loader; it stops before the loader goes), then the rest. */
+	/*
+	 * Each media: its block cache is stopped (so that the engine's thread does
+	 * not wait for the network), its engine closed (its thread reads the bytes
+	 * and rings the loader; it stops before the loader goes), the requests out
+	 * cancelled, the cache freed, then the rest.
+	 */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		media_range_stop(media->range);
 		media_engine_close(media->engine);
 		net_request_cancel(media->request);
+		for (slot = 0; slot < MEDIA_RANGE_REQUESTS; slot++) {
+			if (media->fetches[slot].busy)
+				net_request_cancel(media->fetches[slot].request);
+		}
+		media_range_destroy(media->range);
+		free(media->validator);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
 		free(media->bytes);
 		free(media->location);
@@ -260,6 +340,9 @@ page_media_process(
 	/* Each media with an engine. */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
+
+		/* The blocks the engine's reads asked for are fetched, before the engine is looked at. */
+		media_range_pump(media);
 		if (media->engine == NULL)
 			continue;
 		drawn = media_follow(media);
@@ -285,6 +368,10 @@ page_media_play(
 	media = media_find(page, element);
 	if (media == NULL)
 		return ENOENT;
+
+	/* A media whose preload was none starts fetching when it is asked to play. */
+	if (play && media->range != NULL && !media->range_started)
+		media_range_begin(media);
 
 	/* Remembered until the engine is open, or asked of it now (the engine plays an ended file from its start). */
 	media->play_wanted = play;
@@ -561,9 +648,15 @@ media_add(
 		return 0;
 	}
 
-	/* A remote source with the loader is fetched without blocking. */
+	/* A remote source with the loader is fetched by ranges when the cache can be made (without threads it cannot), else whole. */
 	remote = net_loader_takes(media->location);
 	if (page->loader != NULL && remote) {
+		error = media_range_prepare(media);
+		if (error == 0) {
+			if (media->preload != MEDIA_PRELOAD_NONE || media->play_wanted)
+				media_range_begin(media);
+			return 0;
+		}
 		error = net_loader_client_send(page_client(page), media->location, NET_FETCH_DOCUMENT, NULL, media_arrived, media, &media->request);
 		if (error != 0)
 			media->failed = 1;
@@ -803,6 +896,721 @@ media_arrived(
 
 	/* Played from a copy of the body. */
 	media_start(media, (const unsigned char *)response->body.data, response->body.length);
+}
+
+/*
+ * Reads the media's preload attribute and makes its block cache (the
+ * media is then fetched by ranges).  Returns 0, or the error of making
+ * the cache (a program without threads gives ENOTSUP), after which the
+ * media is fetched whole.
+ */
+static int
+media_range_prepare(
+	struct page_media *media)
+{
+	struct wb_buffer value;
+	const char *text;
+	size_t length;
+	int matches;
+	int found;
+	int error;
+
+	/* The preload attribute: none, metadata or auto; anything else, and no attribute, is the element's default, metadata. */
+	wb_buffer_init(&value);
+	media->preload = MEDIA_PRELOAD_METADATA;
+	found = media_attribute(media->page, media->element, "preload", &value);
+	if (found) {
+		text = wb_buffer_string(&value);
+		length = strlen(text);
+		matches = media_equal_nocase(text, length, "none");
+		if (matches)
+			media->preload = MEDIA_PRELOAD_NONE;
+		matches = media_equal_nocase(text, length, "auto");
+		if (matches)
+			media->preload = MEDIA_PRELOAD_AUTO;
+	}
+	wb_buffer_release(&value);
+
+	/* The block cache; the engine's reads ring the page's loader when they lack a block. */
+	error = media_range_create(MEDIA_RANGE_BUDGET, media_wake, media, &media->range);
+	if (error != 0) {
+		media->range = NULL;
+		return error;
+	}
+
+	/* A preload of auto reads further ahead than the default. */
+	if (media->preload == MEDIA_PRELOAD_AUTO)
+		media_range_set_ahead(media->range, MEDIA_RANGE_AHEAD_AUTO);
+
+	/* Succeeded: the cache is made and the media's first request is not yet sent. */
+	return 0;
+}
+
+/*
+ * Sends the first request of a media fetched by ranges (its first block:
+ * the answer tells the file's size and whether the server gives ranges at
+ * all), once.  A failure marks the media failed.
+ */
+static void
+media_range_begin(
+	struct page_media *media)
+{
+	uint64_t first;
+	uint64_t last;
+	int error;
+
+	/* Once, and only for a media with a cache. */
+	if (media->range == NULL || media->range_started)
+		return;
+	media->range_started = 1;
+
+	/* The first block is asked for, and taken as the request to send. */
+	error = media_range_want(media->range, 0U, 1U);
+	if (error == 0)
+		error = media_range_next(media->range, &first, &last);
+	if (error == 0)
+		error = media_range_send(media, first, last);
+
+	/* The first block could not be asked for: the media cannot play. */
+	if (error != 0) {
+		media->failed = 1;
+		media->range_mode = MEDIA_RANGE_DEAD;
+	}
+}
+
+/*
+ * Sends the requests for the blocks the cache wants, while a request slot
+ * is free (the page's thread, from its process and after each answer).  A
+ * media whose size is not known yet has its first request out and sends
+ * nothing more.
+ */
+static void
+media_range_pump(
+	struct page_media *media)
+{
+	uint64_t first;
+	uint64_t last;
+	int slot;
+	int error;
+
+	/* Only a media read by ranges. */
+	if (media->range == NULL || media->range_mode != MEDIA_RANGE_RANGES)
+		return;
+
+	/* The wanted blocks, one request each, while a slot is free. */
+	slot = media_range_free_slot(media);
+	while (slot >= 0) {
+		error = media_range_next(media->range, &first, &last);
+		if (error != 0)
+			return;
+		error = media_range_send(media, first, last);
+		if (error != 0) {
+			/* The reads that wait for the block end with an error (a later read asks again). */
+			media_range_fail(media->range, first);
+			return;
+		}
+		slot = media_range_free_slot(media);
+	}
+}
+
+/* Finds a request slot of a media that is not out; -1 for none. */
+static int
+media_range_free_slot(
+	const struct page_media *media)
+{
+	int slot;
+
+	/* Each slot. */
+	for (slot = 0; slot < MEDIA_RANGE_REQUESTS; slot++) {
+		if (!media->fetches[slot].busy)
+			return slot;
+	}
+
+	/* All are out. */
+	return -1;
+}
+
+/*
+ * Sends the request for a block's bytes (a Range request, with the
+ * validator once there is one) in a free slot.  Returns 0, EBUSY (no slot
+ * is free), or the error of the request.
+ */
+static int
+media_range_send(
+	struct page_media *media,
+	uint64_t first,
+	uint64_t last)
+{
+	struct media_fetch *fetch;
+	struct net_send send;
+	char headers[MEDIA_RANGE_HEADERS_MAX];
+	int slot;
+	int error;
+
+	/* A slot to keep the request in. */
+	slot = media_range_free_slot(media);
+	if (slot < 0)
+		return EBUSY;
+
+	/* The header lines of the range. */
+	error = media_range_request_headers(first, last, media->validator, headers, sizeof(headers));
+	if (error != 0)
+		return error;
+
+	/* The slot's record, which the loader gives back with the answer. */
+	fetch = &media->fetches[slot];
+	fetch->media = media;
+	fetch->request = NULL;
+	fetch->first = first;
+	fetch->last = last;
+	fetch->busy = 1;
+
+	/* The GET with the range (the loader keeps its own copy of the headers). */
+	memset(&send, 0, sizeof(send));
+	send.method = "GET";
+	send.headers = headers;
+	error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_DOCUMENT, &send, media_range_arrived, fetch, &fetch->request);
+	if (error != 0) {
+		fetch->busy = 0;
+		fetch->request = NULL;
+		return error;
+	}
+
+	/* Succeeded: the request is out. */
+	return 0;
+}
+
+/*
+ * The loader's callback for a request of a media's ranges: the first
+ * answer tells how the media is read, the later ones deliver blocks; then
+ * the blocks still wanted are sent.
+ */
+static void
+media_range_arrived(
+	void *context,
+	struct net_request *request)
+{
+	const struct net_response *response;
+	struct media_fetch *fetch;
+	struct page_media *media;
+	int error;
+
+	/* The slot is free again, and the answer is the loader's to keep until this returns. */
+	fetch = context;
+	media = fetch->media;
+	fetch->busy = 0;
+	fetch->request = NULL;
+	error = net_request_error(request);
+	response = net_request_response(request);
+
+	/* The answer by how the media is read: the first, or a later one; an answer after the media was given up is ignored. */
+	if (media->range_mode == MEDIA_RANGE_UNKNOWN)
+		media_range_first_answer(media, response, error);
+	else if (media->range_mode == MEDIA_RANGE_RANGES)
+		media_range_later_answer(media, fetch, response, error);
+
+	/* The blocks asked meanwhile. */
+	media_range_pump(media);
+}
+
+/*
+ * Reads the first answer of a media's ranges.  A 206 gives the size and
+ * the first block, and the engine is opened on the block cache; a 200
+ * means the server ignores ranges, so the body (the whole file) is played
+ * as a file fetched whole; anything else fails the media.
+ */
+static void
+media_range_first_answer(
+	struct page_media *media,
+	const struct net_response *response,
+	int error)
+{
+	uint64_t first;
+	uint64_t last;
+	uint64_t total;
+
+	/* The request failed. */
+	if (error != 0) {
+		media->failed = 1;
+		media_range_give_up(media);
+		return;
+	}
+
+	/* A server that ignores ranges sent the whole file: it is played from the bytes, and the cache is not needed. */
+	if (response->status == 200) {
+		media->range_mode = MEDIA_RANGE_WHOLE;
+		media_range_destroy(media->range);
+		media->range = NULL;
+		media_start(media, (const unsigned char *)response->body.data, response->body.length);
+		return;
+	}
+
+	/* Anything but a partial answer fails the media. */
+	if (response->status != 206) {
+		media->failed = 1;
+		media_range_give_up(media);
+		return;
+	}
+
+	/* The range answered is the file's start, and the file's size is known. */
+	error = media_range_content_range(response, &first, &last, &total);
+	if (error == 0 && first != 0U)
+		error = EINVAL;
+	if (error == 0)
+		error = media_range_set_size(media->range, total);
+	if (error != 0) {
+		media->failed = 1;
+		media_range_give_up(media);
+		return;
+	}
+
+	/* The validator the later requests carry, and the block that came. */
+	media_range_pick_validator(media, response);
+	media->range_mode = MEDIA_RANGE_RANGES;
+	media_range_store(media, 0U, MEDIA_RANGE_BLOCK - 1U, response);
+
+	/* The engine reads the file through the cache. */
+	media_range_open(media, total);
+}
+
+/*
+ * Reads a later answer of a media's ranges.  A 206 for the range asked
+ * gives its block; a 200 (the validator no longer matched: the resource
+ * changed), another status or a failure ends the reads waiting for the
+ * block with an error, and a 200 or a changed size ends the media's reads
+ * for good.
+ */
+static void
+media_range_later_answer(
+	struct page_media *media,
+	struct media_fetch *fetch,
+	const struct net_response *response,
+	int error)
+{
+	uint64_t first;
+	uint64_t last;
+	uint64_t total;
+
+	/* The request failed: the reads waiting for the block end with an error. */
+	if (error != 0) {
+		media_range_fail(media->range, fetch->first);
+		return;
+	}
+
+	/* The whole resource instead of the range: it is not the file the engine opened. */
+	if (response->status == 200) {
+		media_range_fail(media->range, fetch->first);
+		media_range_give_up(media);
+		return;
+	}
+
+	/* Anything but a partial answer. */
+	if (response->status != 206) {
+		media_range_fail(media->range, fetch->first);
+		return;
+	}
+
+	/* The range answered is the one asked, of a file of the size known. */
+	error = media_range_content_range(response, &first, &last, &total);
+	if (error != 0 || first != fetch->first) {
+		media_range_fail(media->range, fetch->first);
+		return;
+	}
+	if (total != media_range_size(media->range)) {
+		media_range_fail(media->range, fetch->first);
+		media_range_give_up(media);
+		return;
+	}
+
+	/* The block that came. */
+	media_range_store(media, fetch->first, fetch->last, response);
+}
+
+/*
+ * Delivers the body of an answer to the cache.  An answer shorter than
+ * the range asked leaves its last block unstored (it is asked again); a
+ * server that keeps answering short fails the block's reads.
+ */
+static void
+media_range_store(
+	struct page_media *media,
+	uint64_t first,
+	uint64_t last,
+	const struct net_response *response)
+{
+	uint64_t size;
+	uint64_t expected;
+	int error;
+
+	/* The bytes the range asked for, up to the file's end. */
+	size = media_range_size(media->range);
+	if (last >= size)
+		last = size - 1U;
+	expected = last - first + 1U;
+
+	/* The body into the cache. */
+	error = media_range_deliver(media->range, first, (const unsigned char *)response->body.data, response->body.length);
+	if (error != 0) {
+		media_range_fail(media->range, first);
+		return;
+	}
+
+	/* An answer that came whole ends the run of short ones. */
+	if (response->body.length >= expected) {
+		media->short_answers = 0U;
+		return;
+	}
+
+	/* A short answer: the block is asked again, up to a limit. */
+	media->short_answers++;
+	if (media->short_answers > MEDIA_RANGE_SHORT_MAX) {
+		media->short_answers = 0U;
+		media_range_fail(media->range, first);
+	}
+}
+
+/* Opens the engine on the block cache of a file of total bytes; a failure marks the media failed. */
+static void
+media_range_open(
+	struct page_media *media,
+	uint64_t total)
+{
+	struct media_source source;
+	unsigned flags;
+	int error;
+
+	/* The sound, unless muted. */
+	flags = MEDIA_SOUND;
+	if (media->muted)
+		flags = 0U;
+
+	/* The engine reads through the cache; its thread waits there for the blocks. */
+	source.read_at = media_range_read_at;
+	source.size = total;
+	source.context = media->range;
+	error = media_engine_open(NULL, &source, NULL, flags, &media_threads, media_waker(media), media, &media->engine);
+	if (error != 0) {
+		media->failed = 1;
+		media_range_give_up(media);
+	}
+}
+
+/* Ends the media's fetching by ranges: no more requests, and the engine's reads end with an error. */
+static void
+media_range_give_up(
+	struct page_media *media)
+{
+	/* No request is sent after this, and no answer is read. */
+	media->range_mode = MEDIA_RANGE_DEAD;
+	media_range_stop(media->range);
+}
+
+/*
+ * Reads the range an answer's Content-Range header gives.  Returns 0, or
+ * ENOENT (no such header, or an unknown total) or EINVAL (not a range).
+ */
+static int
+media_range_content_range(
+	const struct net_response *response,
+	uint64_t *first,
+	uint64_t *last,
+	uint64_t *total)
+{
+	const char *value;
+	size_t length;
+	int found;
+	int error;
+
+	/* The header. */
+	found = media_response_header(response, "content-range", &value, &length);
+	if (!found)
+		return ENOENT;
+
+	/* Its range and total. */
+	error = media_range_parse_content_range(value, length, first, last, total);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the range and the total are read. */
+	return 0;
+}
+
+/*
+ * Keeps the validator the later requests of a media carry: the answer's
+ * strong ETag, else its Last-Modified when the answer's Date is at least
+ * a second later (a strong date); else none, and the later requests carry
+ * no If-Range.
+ */
+static void
+media_range_pick_validator(
+	struct page_media *media,
+	const struct net_response *response)
+{
+	const char *etag;
+	const char *modified;
+	const char *date;
+	size_t etag_length;
+	size_t modified_length;
+	size_t date_length;
+	int64_t modified_seconds;
+	int64_t date_seconds;
+	int found;
+	int valid;
+
+	/* None until one is found. */
+	free(media->validator);
+	media->validator = NULL;
+
+	/* A strong entity tag (a weak one, W/"...", does not say the bytes are the same). */
+	etag = (const char *)response->etag.data;
+	etag_length = response->etag.length;
+	if (etag_length > 0U) {
+		if (etag_length < 2U || etag[0] != 'W' || etag[1] != '/') {
+			media->validator = media_validator_copy(etag, etag_length);
+			if (media->validator != NULL)
+				return;
+		}
+	}
+
+	/* Otherwise the Last-Modified date, when it is a second before the answer's own date. */
+	found = media_response_header(response, "last-modified", &modified, &modified_length);
+	if (!found)
+		return;
+	found = media_response_header(response, "date", &date, &date_length);
+	if (!found)
+		return;
+	valid = media_http_date(modified, modified_length, &modified_seconds);
+	if (!valid)
+		return;
+	valid = media_http_date(date, date_length, &date_seconds);
+	if (!valid)
+		return;
+	if (date_seconds - modified_seconds < 1)
+		return;
+
+	/* A strong date: the later requests carry it. */
+	media->validator = media_validator_copy(modified, modified_length);
+}
+
+/* Copies a validator's text (NULL when it is empty, too long, or holds a control character, which a header line cannot). */
+static char *
+media_validator_copy(
+	const char *text,
+	size_t length)
+{
+	unsigned char c;
+	size_t index;
+	char *copy;
+
+	/* A length a header carries. */
+	if (length == 0U || length > MEDIA_VALIDATOR_MAX)
+		return NULL;
+
+	/* Each character is printable. */
+	for (index = 0; index < length; index++) {
+		c = (unsigned char)text[index];
+		if (c < 0x20U || c == 0x7fU)
+			return NULL;
+	}
+
+	/* The copy. */
+	copy = malloc(length + 1U);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, text, length);
+	copy[length] = '\0';
+
+	/* Succeeded: the copy is the caller's to free. */
+	return copy;
+}
+
+/*
+ * Finds a header of an answer by its name (lower case in name): *value
+ * and *length are its text without the whitespace around it.  Returns 1
+ * when it is there.
+ */
+static int
+media_response_header(
+	const struct net_response *response,
+	const char *name,
+	const char **value,
+	size_t *length)
+{
+	const char *text;
+	size_t total;
+	size_t name_length;
+	size_t position;
+	size_t end;
+	size_t start;
+	int matches;
+
+	/* The lines, each ending in LF. */
+	text = (const char *)response->headers.data;
+	total = response->headers.length;
+	name_length = strlen(name);
+	position = 0U;
+
+	/* Each line, until the one with the name. */
+	while (position < total) {
+		end = position;
+		while (end < total && text[end] != '\n')
+			end++;
+
+		/* The name, a colon. */
+		if (end - position > name_length && text[position + name_length] == ':') {
+			matches = media_equal_nocase(text + position, name_length, name);
+			if (matches) {
+				/* The value without the whitespace around it. */
+				start = position + name_length + 1U;
+				while (start < end && (text[start] == ' ' || text[start] == '\t'))
+					start++;
+				while (end > start && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\r'))
+					end--;
+				*value = text + start;
+				*length = end - start;
+				return 1;
+			}
+		}
+		position = end + 1U;
+	}
+
+	/* Not there. */
+	return 0;
+}
+
+/* Tells whether a text of a length is the lower-case text, ignoring the case of its letters. */
+static int
+media_equal_nocase(
+	const char *text,
+	size_t length,
+	const char *lower)
+{
+	size_t index;
+	int c;
+
+	/* The same length. */
+	if (strlen(lower) != length)
+		return 0;
+
+	/* Each letter. */
+	for (index = 0; index < length; index++) {
+		c = (unsigned char)text[index];
+		if (c >= 'A' && c <= 'Z')
+			c += 0x20;
+		if (c != (unsigned char)lower[index])
+			return 0;
+	}
+
+	/* The same. */
+	return 1;
+}
+
+/* Reads count decimal digits of a text; 0 when one is not a digit. */
+static int
+media_digits(
+	const char *text,
+	size_t count,
+	int64_t *value)
+{
+	size_t index;
+	int64_t number;
+
+	/* Each digit. */
+	number = 0;
+	for (index = 0; index < count; index++) {
+		if (text[index] < '0' || text[index] > '9')
+			return 0;
+		number = number * 10 + (text[index] - '0');
+	}
+
+	/* Succeeded: the number is read. */
+	*value = number;
+	return 1;
+}
+
+/*
+ * Reads an HTTP date of the preferred form ("Sun, 06 Nov 1994 08:49:37
+ * GMT", RFC 9110 5.6.7) into seconds since 1970; 0 for another form
+ * (the obsolete forms are not read, which only means a validator is not
+ * made of them).
+ */
+static int
+media_http_date(
+	const char *text,
+	size_t length,
+	int64_t *seconds)
+{
+	static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+	int64_t day;
+	int64_t year;
+	int64_t hour;
+	int64_t minute;
+	int64_t second;
+	int64_t month;
+	int64_t days;
+	int64_t era;
+	int64_t year_of_era;
+	int64_t day_of_year;
+	int matches;
+	int index;
+
+	/* The fixed layout: 29 characters. */
+	if (length != 29U)
+		return 0;
+	if (text[3] != ',' || text[4] != ' ')
+		return 0;
+	if (text[7] != ' ' || text[11] != ' ' || text[16] != ' ')
+		return 0;
+	if (text[19] != ':' || text[22] != ':' || text[25] != ' ')
+		return 0;
+	matches = media_equal_nocase(text + 26, 3U, "gmt");
+	if (!matches)
+		return 0;
+
+	/* The numbers. */
+	matches = media_digits(text + 5, 2U, &day);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 12, 4U, &year);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 17, 2U, &hour);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 20, 2U, &minute);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 23, 2U, &second);
+	if (!matches)
+		return 0;
+	if (day < 1 || day > 31 || year < 1970)
+		return 0;
+	if (hour > 23 || minute > 59 || second > 60)
+		return 0;
+
+	/* The month's name. */
+	month = 0;
+	for (index = 0; index < 12; index++) {
+		if (memcmp(text + 8, months + index * 3, 3U) == 0)
+			month = index + 1;
+	}
+	if (month == 0)
+		return 0;
+
+	/* The days since 1970 (the proleptic Gregorian calendar, the year starting in March). */
+	if (month <= 2)
+		year--;
+	era = year / 400;
+	year_of_era = year - era * 400;
+	if (month > 2)
+		day_of_year = (153 * (month - 3) + 2) / 5 + day - 1;
+	else
+		day_of_year = (153 * (month + 9) + 2) / 5 + day - 1;
+	days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468;
+
+	/* Succeeded: the seconds since 1970. */
+	*seconds = days * 86400 + hour * 3600 + minute * 60 + second;
+	return 1;
 }
 
 /* The engine's source of fetched bytes: a copy of the bytes asked (they stay while the engine lives). */
