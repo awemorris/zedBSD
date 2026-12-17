@@ -753,9 +753,16 @@ static const struct xe_engine_info xe_engine_infos[XE_ENGINE_COUNT] = {
  * status and the power clock state; the copy image the copy engine's
  * software control and default object control.
  *
+ * The first 15 registers (the copy engine of Xe_LPG loads the first 13)
+ * and the render image's two scheduling registers and its power clock
+ * register are the same on Xe_LPG and Xe_LPG+, whose images use these
+ * tables too.
+ *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_lrc.c
  * (XE2_CTX_COMMON, xe2_rcs_offsets[], xe2_bcs_offsets[],
- * xe2_xcs_offsets[]).
+ * xe2_xcs_offsets[]).  Values referenced for Xe_LPG and Xe_LPG+: Linux
+ * 7.2 drivers/gpu/drm/xe/xe_lrc.c lines 238 to 300 (gen12_xcs_offsets[],
+ * dg2_xcs_offsets[]) and lines 484 to 530 (mtl_rcs_offsets[]).
  */
 static const uint16_t xe_lrc_xe2_ring_registers[15] = {
 	0x244U, 0x034U, 0x030U, 0x038U, 0x03cU, 0x168U, 0x140U, 0x110U,
@@ -851,13 +858,119 @@ static const struct xe_context_layout xe_contexts_xe2 = {
 	4096U + 96U * 4U,
 	xe_lrc_xe2_render_state,
 	sizeof(xe_lrc_xe2_render_state) / sizeof(xe_lrc_xe2_render_state[0]),
+	XE_LRC_WORD_ADDRESS_SPACE, XE_LRC_WORD_TIMESTAMP_HIGH
+};
+
+/*
+ * The registers the Xe_LPG and Xe_LPG+ images load after the first 15, by
+ * offset from the engine's base: the context's status and the page
+ * directory pointers (high and low, 3 to 0).  Xe2 has other registers at
+ * the second and third places.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_lrc.c lines 238 to
+ * 300 (gen12_xcs_offsets[], dg2_xcs_offsets[]) and lines 484 to 530
+ * (mtl_rcs_offsets[]).
+ */
+static const uint16_t xe_lrc_xelpg_context_registers[9] = {
+	0x3a8U, 0x28cU, 0x288U, 0x284U, 0x280U, 0x27cU, 0x278U, 0x274U, 0x270U
+};
+
+/*
+ * The steps of the Xe_LPG and Xe_LPG+ images: the render image's four
+ * loads, the copy image's two (its first with 13 registers and five words
+ * left before the second), and the two of every other class.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_lrc.c lines 484 to
+ * 530 (mtl_rcs_offsets[]), lines 238 to 268 (gen12_xcs_offsets[]) and
+ * lines 270 to 300 (dg2_xcs_offsets[]), and lines 621 to 647
+ * (reg_offsets(): the table of each class).
+ */
+static const struct xe_lrc_step xe_lrc_xelpg_render_steps[] = {
+	{ 1U, 1U, 15U, xe_lrc_xe2_ring_registers },
+	{ 1U, 1U, 9U, xe_lrc_xelpg_context_registers },
+	{ 2U, 1U, 2U, xe_lrc_xe2_render_registers },
+	{ 6U, 0U, 1U, xe_lrc_xe2_render_power_registers }
+};
+static const struct xe_lrc_step xe_lrc_xelpg_copy_steps[] = {
+	{ 1U, 1U, 13U, xe_lrc_xe2_ring_registers },
+	{ 5U, 1U, 9U, xe_lrc_xelpg_context_registers }
+};
+static const struct xe_lrc_step xe_lrc_xelpg_other_steps[] = {
+	{ 1U, 1U, 15U, xe_lrc_xe2_ring_registers },
+	{ 1U, 1U, 9U, xe_lrc_xelpg_context_registers }
+};
+
+/*
+ * The 3D state commands an Xe_LPG or Xe_LPG+ render golden image is
+ * primed with, the same as Xe2's but for the last: the drawing rectangle
+ * in its non-pipelined form (opcode 1, sub-opcode 0), where Xe2 uses the
+ * pipelined one.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_lrc.c lines 2378 to
+ * 2429 (xe_hpg_svg_state[]) and lines 2431 to 2490
+ * (xe_lrc_emit_hwe_state_instructions(): the replacement of the drawing
+ * rectangle only from graphics 20),
+ * drivers/gpu/drm/xe/instructions/xe_gfxpipe_commands.h lines 35, 57 and
+ * 150 (GFXPIPE_3D_CMD, CMD_3DSTATE_DRAWING_RECTANGLE_FAST,
+ * CMD_3DSTATE_DRAWING_RECTANGLE) and drivers/gpu/drm/xe/xe_wa_oob.rules
+ * lines 34 and 35 (14019789679 for graphics 12.70 to 20.04).
+ */
+static const struct xe_lrc_state_command xe_lrc_xelpg_render_state[] = {
+	{ 0x78150000U, 11U }, { 0x78190000U, 11U }, { 0x781a0000U, 11U }, { 0x78160000U, 11U },
+	{ 0x78090000U, 69U }, { 0x78550000U, 5U }, { 0x784a0000U, 2U }, { 0x78560000U, 3U },
+	{ 0x78100000U, 9U }, { 0x78260000U, 2U }, { 0x782b0000U, 2U }, { 0x78580000U, 3U },
+	{ 0x781e0000U, 5U }, { 0x78600000U, 8U }, { 0x78610000U, 8U }, { 0x78620000U, 8U },
+	{ 0x78630000U, 8U }, { 0x78120000U, 4U }, { 0x786c0000U, 6U }, { 0x78810000U, 2U },
+	{ 0x78130000U, 4U }, { 0x780f0000U, 2U }, { 0x78210000U, 2U }, { 0x78500000U, 5U },
+	{ 0x786e0000U, 4U }, { 0x78520000U, 6U }, { 0x780d0000U, 2U }, { 0x781b0000U, 9U },
+	{ 0x78270000U, 2U }, { 0x782c0000U, 2U }, { 0x78590000U, 3U }, { 0x787c0000U, 3U },
+	{ 0x787d0000U, 7U }, { 0x787e0000U, 10U }, { 0x78800000U, 3U }, { 0x781c0000U, 5U },
+	{ 0x78790000U, 2U }, { 0x781d0000U, 11U }, { 0x78280000U, 2U }, { 0x782d0000U, 2U },
+	{ 0x785a0000U, 3U }, { 0x78110000U, 10U }, { 0x78290000U, 2U }, { 0x782e0000U, 2U },
+	{ 0x785b0000U, 3U }, { 0x78770000U, 3U }, { 0x787b0000U, 10U }, { 0x787f0000U, 3U },
+	{ 0x787a0000U, 8U }, { 0x79000000U, 4U }
+};
+
+/*
+ * How Xe_LPG and Xe_LPG+ contexts are laid out: a page of status then 13
+ * pages of render or compute state and one of any other engine's state;
+ * the engine state proper starts after the status page and the 96 words
+ * of register loads.  The images hold neither an address space ID nor a
+ * 64-bit context timestamp, so the two words are not set.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_lrc.c lines 115 to
+ * 159 (xe_gt_lrc_hang_replay_size(), xe_gt_lrc_size() for graphics before
+ * 20: no indirect ring state page) and lines 720 to 730
+ * (xe_lrc_reg_size()).
+ */
+static const struct xe_context_layout xe_contexts_xelpg = {
+	{ 14U * 4096U, 2U * 4096U, 2U * 4096U, 2U * 4096U, 2U * 4096U, 14U * 4096U },
+	{
+		xe_lrc_xelpg_render_steps,
+		xe_lrc_xelpg_other_steps,
+		xe_lrc_xelpg_other_steps,
+		xe_lrc_xelpg_copy_steps,
+		xe_lrc_xelpg_other_steps,
+		xe_lrc_xelpg_other_steps
+	},
+	{
+		sizeof(xe_lrc_xelpg_render_steps) / sizeof(xe_lrc_xelpg_render_steps[0]),
+		sizeof(xe_lrc_xelpg_other_steps) / sizeof(xe_lrc_xelpg_other_steps[0]),
+		sizeof(xe_lrc_xelpg_other_steps) / sizeof(xe_lrc_xelpg_other_steps[0]),
+		sizeof(xe_lrc_xelpg_copy_steps) / sizeof(xe_lrc_xelpg_copy_steps[0]),
+		sizeof(xe_lrc_xelpg_other_steps) / sizeof(xe_lrc_xelpg_other_steps[0]),
+		sizeof(xe_lrc_xelpg_other_steps) / sizeof(xe_lrc_xelpg_other_steps[0])
+	},
+	4096U + 96U * 4U,
+	xe_lrc_xelpg_render_state,
+	sizeof(xe_lrc_xelpg_render_state) / sizeof(xe_lrc_xelpg_render_state[0]),
 	0U, 0U
 };
 
 /*
  * The graphics IP versions.  Xe2_LPG (Lunar Lake) is driven; Xe_LPG and
  * Xe_LPG+ (Meteor Lake, Arrow Lake) have their tables but are not driven
- * yet.  The Xe_LPG rows do not name a context layout.
+ * yet.  Xe_LPG and Xe_LPG+ share one context layout.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c
  * (graphics_ips[], graphics_xelpg, XE2_GFX_FEATURES: the engines, the
@@ -933,7 +1046,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		xe_mocs_xelpg, 16U, 9U,
 		xe_guc_workarounds_xelpg,
 		sizeof(xe_guc_workarounds_xelpg) / sizeof(xe_guc_workarounds_xelpg[0]),
-		NULL,
+		&xe_contexts_xelpg,
 		0U, 0U,
 		xe_settings_xelpg_1270,
 		sizeof(xe_settings_xelpg_1270) / sizeof(xe_settings_xelpg_1270[0]),
@@ -971,7 +1084,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		xe_mocs_xelpg, 16U, 9U,
 		xe_guc_workarounds_xelpg,
 		sizeof(xe_guc_workarounds_xelpg) / sizeof(xe_guc_workarounds_xelpg[0]),
-		NULL,
+		&xe_contexts_xelpg,
 		0U, 0U,
 		xe_settings_xelpg_1270,
 		sizeof(xe_settings_xelpg_1270) / sizeof(xe_settings_xelpg_1270[0]),
@@ -1009,7 +1122,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		xe_mocs_xelpg, 16U, 9U,
 		xe_guc_workarounds_xelpg,
 		sizeof(xe_guc_workarounds_xelpg) / sizeof(xe_guc_workarounds_xelpg[0]),
-		NULL,
+		&xe_contexts_xelpg,
 		0U, 0U,
 		xe_settings_xelpg_1274,
 		sizeof(xe_settings_xelpg_1274) / sizeof(xe_settings_xelpg_1274[0]),
