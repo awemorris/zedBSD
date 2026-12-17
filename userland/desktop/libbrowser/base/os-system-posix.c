@@ -17,6 +17,9 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -328,4 +331,37 @@ wb_os_data_directory(
 
 	/* Succeeded: the buffer holds the data directory. */
 	return 0;
+}
+
+/*
+ * Reports the bytes the C library's allocator has handed out and not taken back.
+ */
+int
+wb_os_heap_in_use(
+	size_t *bytes)
+{
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+	struct mallinfo2 info;
+
+	/* Refuses a call that names no place for the answer. */
+	if (bytes == NULL)
+		return EINVAL;
+
+	/* The allocator's own account: the arenas' blocks in use and the blocks it mapped for large requests. */
+	info = mallinfo2();
+	*bytes = info.uordblks + info.hblkhd;
+
+	/* Succeeded: the bytes in use. */
+	return 0;
+#else
+	/* Refuses a call that names no place for the answer. */
+	if (bytes == NULL)
+		return EINVAL;
+
+	/* This system's C library does not tell it. */
+	*bytes = 0;
+
+	/* Reports that the system cannot tell. */
+	return ENOTSUP;
+#endif
 }

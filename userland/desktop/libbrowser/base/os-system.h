@@ -135,4 +135,13 @@ const char *wb_os_user_agent_system(void);
  */
 int wb_os_data_directory(char *buffer, size_t size);
 
+/*
+ * Reports the bytes the process's C library allocator has handed out and
+ * not taken back (*bytes).  Returns 0, or ENOTSUP when the system's C
+ * library does not tell it (*bytes is then 0).
+ * POSIX: mallinfo2 of the GNU C library (2.33 or later); ENOTSUP elsewhere.
+ * Windows: ENOTSUP.
+ */
+int wb_os_heap_in_use(size_t *bytes);
+
 #endif

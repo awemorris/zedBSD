@@ -122,7 +122,7 @@ struct page_cache_counts {
  * changes of the three, and painted_focus is its value when the display
  * list was made, so a change paints the page again without a new layout.
  *
- * The geometry scripts ask for (geometry.c, ws074-p031): query_css is the
+ * The geometry scripts ask for (geometry.c): query_css is the
  * style engine their selectors are matched with (made when first needed,
  * apart from the styling's engine, which is made anew at each change);
  * font_paths are the fonts the view gives (NULL until it does), with the
@@ -131,7 +131,7 @@ struct page_cache_counts {
  * question lays the page out when it changed, and dark its color scheme
  * (nonzero for the dark one, prefers-color-scheme); scroll_x and scroll_y are
  * how far the view is scrolled, in CSS pixels.  scroll_requested says a
- * script moved them (ws074-p082), which the view takes as its scroll.
+ * script moved them, which the view takes as its scroll.
  * layout_serial counts the layouts; box_index (box_index_capacity slots,
  * open addressing by the node) finds each node's first box of the layout
  * whose serial box_index_serial is, made when a script first asks after a
@@ -210,6 +210,18 @@ struct page {
 	uint64_t frames;
 	char *base;
 	double now;
+	/*
+	 * When the document's bytes were in hand for the page to read (a
+	 * document read at once, as the loader's response is for a fetched
+	 * one), when it finished parsing, when DOMContentLoaded was
+	 * dispatched and when the window's load was, as wb_stats_now_us tells
+	 * (0 until each happened).  The view reads them for its navigation's
+	 * marks.
+	 */
+	int64_t fetched_us;
+	int64_t parse_end_us;
+	int64_t dcl_us;
+	int64_t load_us;
 	uint32_t styled_generation;
 	uint32_t laid_out_generation;
 	/* The sum of the generations of the documents in the iframes when the page was laid out, and how many iframe elements there were. */
@@ -255,7 +267,7 @@ struct page {
 	struct wb_vector deferred_scripts;
 	struct js_module_graph *module_graph;
 	struct wb_vector fetches;
-	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *, BUG-207). */
+	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
 	/* Pending child responses own temporary native roots until task completion. */
 	struct wb_vector frame_loads;
@@ -285,7 +297,7 @@ struct page {
 	int window_focused;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
-	/* The media (media.c, ws121-p004): struct page_media *, the pictures that came, and their count when painted. */
+	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
 	uint32_t media_generation;
 	uint32_t painted_media;
@@ -398,7 +410,7 @@ int page_sheets_blocking(const struct page *page);
 int page_sheets_blocking_for(const struct page *page, const struct net_loader_client *client);
 void page_sheets_release(struct page *page);
 
-/* Web fonts (fonts.c, ws074-p070). */
+/* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
 int page_fonts_add_sheet(struct page *page, const struct css_sheet *sheet);
 void page_fonts_install(struct page *page);
@@ -444,7 +456,7 @@ int page_paint_caret(struct page *page);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
-/* What the focused control is for, for an input method (ws177-p019; the numbers are text-input-v3's purposes and hints). */
+/* What the focused control is for, for an input method (the numbers are text-input-v3's purposes and hints). */
 #define PAGE_PURPOSE_NORMAL	0
 #define PAGE_PURPOSE_DIGITS	2
 #define PAGE_PURPOSE_NUMBER	3
@@ -495,7 +507,7 @@ int page_frame_count(void *context, uint64_t *count);
 int page_sticky_sync(struct page *page, layout_unit scroll_y);
 void page_set_scroll(struct page *page, double x, double y);
 
-/* The geometry and the selectors of scripts (geometry.c, ws074-p031). */
+/* The geometry and the selectors of scripts (geometry.c). */
 struct css_engine *page_selector_engine(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
@@ -544,7 +556,7 @@ int page_images_waiting(const struct page *page);
 int page_images_pending(const struct page *page);
 int page_images_ready(const struct page *page);
 
-/* The media of <video> and <audio> (media.c, ws121-p004). */
+/* The media of <video> and <audio> (media.c). */
 struct media_status;
 void page_media_init(struct page *page);
 void page_media_release(struct page *page);

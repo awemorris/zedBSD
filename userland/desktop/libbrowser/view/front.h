@@ -39,14 +39,18 @@
 #define VIEW_SNAPSHOT_TEXT_MAX	8192U
 
 struct view_front;
+struct view_stats;
 struct net_loader;
 
 /*
  * A committed frame of the page: the scene of its display list (shared by
  * the frames of the same list), the scroll it is drawn at, the view's size
- * it was laid out for and its number (growing, from 1).  Nothing changes
- * it once made; refs counts its holders (the front's latest, a drawing
- * under way, the drawing thread's last) and is changed atomically.
+ * it was laid out for and its number (growing, from 1).  input_us is the
+ * time (wb_stats_now_us) of the oldest input that waits for a frame to show
+ * it, which this frame is the first drawn to show (0 for none), and nav the
+ * number of the navigation the frame is of, for the view's counters.  Nothing changes it once made; refs counts its
+ * holders (the front's latest, a drawing under way, the drawing thread's
+ * last) and is changed atomically.
  */
 struct view_commit {
 	unsigned refs;
@@ -55,6 +59,8 @@ struct view_commit {
 	unsigned width;
 	unsigned height;
 	uint64_t serial;
+	int64_t input_us;
+	int64_t nav;
 };
 
 /*
@@ -137,6 +143,9 @@ struct view_commit *view_front_commit(struct browser_view *view);
 void view_commit_release(struct view_commit *commit);
 void view_front_presented(struct browser_view *view, uint64_t serial);
 
+/* The drawing thread's note that it drew a committed frame (view.c, once the frame is drawn): a present of it is the one its input waits for. */
+void view_front_drawn(struct browser_view *view, const struct view_commit *commit);
+
 /* How many entries wait in the view's mailbox now (front.c), from any thread. */
 size_t view_front_queued(const struct browser_view *view);
 
@@ -152,6 +161,7 @@ struct view_frames *view_front_frames(struct view_front *front);
 void view_attach_front(struct browser_view *view, struct view_front *front);
 struct view_front *view_front_of(const struct browser_view *view);
 struct net_loader *view_loader(const struct browser_view *view);
+struct view_stats *view_stats_of(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, layout_unit *scroll_y);
 void view_frame_opportunity(struct browser_view *view);

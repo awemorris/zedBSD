@@ -13,6 +13,7 @@
 
 #include "page/page.h"
 #include "base/os-file.h"
+#include "base/stats.h"
 #include "bind/internal.h"
 #include "net/net.h"
 #include "xml/dom.h"
@@ -281,6 +282,9 @@ page_parse_html(
 	struct wb_units units;
 	int error;
 
+	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
+	page->fetched_us = wb_stats_now_us();
+
 	/* Decodes the bytes, dropping a UTF-8 byte order mark. */
 	if (length >= 3 && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
 		bytes += 3;
@@ -315,6 +319,9 @@ page_parse_html(
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
+
+	/* The time the parse ended, for the view's marks. */
+	page->parse_end_us = wb_stats_now_us();
 
 	/* Succeeded: the document is parsed. */
 	return 0;
