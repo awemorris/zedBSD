@@ -15,76 +15,12 @@
 #include <vulkan/vulkan.h>
 
 #include <keiland/keiland.h>
-#include "userland/desktop/libkeiland/audio/audio-transport.h"
 #include "userland/desktop/libkeiland/desktop-private.h"
 #include "userland/desktop/libkeiland/process.h"
 
 #include <errno.h>
 #include <stddef.h>
 #include <string.h>
-
-/* Not on Linux. */
-void
-keiui_audio_transport_abandon(
-	struct keiui_audio_transport *transport)
-{
-	(void)transport;
-
-	/* Nothing is done on Linux. */
-}
-
-/* Not on Linux. */
-void
-keiui_audio_transport_close(
-	struct keiui_audio_transport *transport)
-{
-	(void)transport;
-
-	/* Nothing is done on Linux. */
-}
-
-/* Not on Linux. */
-int
-keiui_audio_transport_open(
-	struct kl_audio_stream *stream,
-	const struct kl_audio_format *format,
-	struct keiui_audio_transport **transport)
-{
-	(void)stream;
-	(void)format;
-	(void)transport;
-
-	/* Not on Linux. */
-	return ENOTSUP;
-}
-
-/* Not on Linux. */
-int
-keiui_audio_transport_read(
-	struct keiui_audio_transport *transport,
-	int timeout_ms)
-{
-	(void)transport;
-	(void)timeout_ms;
-
-	/* Not on Linux. */
-	return ENOTSUP;
-}
-
-/* Not on Linux. */
-int
-keiui_audio_transport_send(
-	struct keiui_audio_transport *transport,
-	unsigned control,
-	uint32_t request)
-{
-	(void)transport;
-	(void)control;
-	(void)request;
-
-	/* Not on Linux. */
-	return ENOTSUP;
-}
 
 /* Not on Linux. */
 void
