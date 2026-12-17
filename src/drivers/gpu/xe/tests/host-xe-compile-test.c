@@ -98,6 +98,7 @@ kern_free(
 #define TEST_NO_MASK_BIT	31U
 #define TEST_SFID_GATEWAY	3U
 #define TEST_SFID_RENDER_CACHE	5U
+#define TEST_SFID_SAMPLER	2U
 #define TEST_SFID_URB		6U
 
 /* The LSC operation of a store, in the descriptor's low six bits, and where those bits are in a SEND. */
@@ -116,9 +117,22 @@ kern_free(
 #define TEST_EOT_GRF		112U
 #define TEST_VERTEX_PUSH_GRF	2U
 
+/*
+ * The sampler's sample count query (sampleinfo): the message type in the descriptor's bits 16:12, the header-present bit
+ * (19), and the message length (28:25), one register that is the header and nothing else.
+ */
+#define TEST_SAMPLER_TYPE_SHIFT	12U
+#define TEST_SAMPLER_TYPE_MASK	0x1FU
+#define TEST_SAMPLER_SAMPLEINFO	11U
+#define TEST_DESC_HEADER	(1U << 19)
+#define TEST_DESC_MLEN_SHIFT	25U
+#define TEST_DESC_MLEN_MASK	0xFU
+
 static uint32_t *test_read(const char *path, size_t *words);
 static uint32_t test_bit(const uint32_t *inst, unsigned bit);
 static int test_check_kernel(const struct xe_eu_target *target, const char *path, const struct xe_shader_binary *binary);
+static int test_check_sampleinfo(const char *path, const struct xe_shader_binary *binary);
+static uint32_t test_send_descriptor(const uint32_t *inst);
 static int test_same_binary(const char *path, const struct xe_shader_binary *left, const struct xe_shader_binary *right);
 static int test_xe2_for(int argc, char **argv);
 static int test_contract(int argc, char **argv);
@@ -386,6 +400,10 @@ test_check_kernel(
 		}
 	}
 
+	/* A sample count query is a message of a header alone. */
+	if (test_check_sampleinfo(path, binary) != 0)
+		return 1;
+
 	/* A vertex or geometry thread ends with a URB write, a fragment thread with a render-target write. */
 	inst = binary->code + 4U * (count - 1U);
 	if (binary->stage != DRV_GPU_STAGE_COMPUTE) {
@@ -459,6 +477,51 @@ test_check_kernel(
 	/* Succeeded. */
 	printf("%s: ends at the gateway; workgroup %ux%ux%u described\n", path,
 	       binary->local_size[0], binary->local_size[1], binary->local_size[2]);
+	return 0;
+}
+
+/*
+ * Checks every sample count query (sampleinfo, sampler message type 11) of a
+ * kernel: it has a header (descriptor bit 19) and the header is the whole
+ * message (length 1), as Mesa's lower_sampler_logical_send sends it (a Xe2
+ * descriptor of 0x024ab001 for the first sampler).  Returns 0, or 1 after
+ * printing the failure.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/intel/compiler/brw_lower_logical_sends.cpp (shader_opcode_needs_header,
+ * lower_sampler_logical_send).
+ */
+static int
+test_check_sampleinfo(
+	const char *path,
+	const struct xe_shader_binary *binary)
+{
+	const uint32_t *inst;
+	uint32_t count;
+	uint32_t index;
+	uint32_t descriptor;
+
+	/* Each SEND to the sampler whose message type is sampleinfo. */
+	count = binary->code_bytes / 16U;
+	for (index = 0U; index < count; index++) {
+		inst = binary->code + 4U * index;
+		if ((inst[0] & 0x7fU) != TEST_OP_SEND && (inst[0] & 0x7fU) != TEST_OP_SENDC)
+			continue;
+		if (((inst[2] >> 28) & 0xfU) != TEST_SFID_SAMPLER)
+			continue;
+		descriptor = test_send_descriptor(inst);
+		if (((descriptor >> TEST_SAMPLER_TYPE_SHIFT) & TEST_SAMPLER_TYPE_MASK) != TEST_SAMPLER_SAMPLEINFO)
+			continue;
+
+		/* A header, and nothing after it. */
+		if ((descriptor & TEST_DESC_HEADER) == 0U ||
+		    ((descriptor >> TEST_DESC_MLEN_SHIFT) & TEST_DESC_MLEN_MASK) != 1U) {
+			printf("%s: FAIL instruction %u, a sampleinfo, has descriptor 0x%08x: it needs the header bit and a message length of 1\n",
+			       path, index, descriptor);
+			return 1;
+		}
+		printf("%s: instruction %u, a sampleinfo, has its header (descriptor 0x%08x)\n", path, index, descriptor);
+	}
 	return 0;
 }
 

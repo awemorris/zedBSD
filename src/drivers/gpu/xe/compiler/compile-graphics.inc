@@ -108,7 +108,8 @@
  * goes to.
  *
  * A sampler message is a payload of consecutive registers -- a header when
- * it has a texel offset or is a gather, then one register to a parameter --
+ * it has a texel offset, is a gather or is the sample count query (sampleinfo,
+ * which has no parameter), then one register to a parameter --
  * and a reply of four registers.  The n-th sampled image of the shader's
  * uniforms is binding table entry 1 + n and sampler n, in every stage.  The
  * message's parameters, their order and its type are the same on both
@@ -1256,7 +1257,8 @@ xe_compile_sample(
 /*
  * Lowers a texture message (DRV_GPU_IR_TEXTURE): a header when there is a
  * texel offset or the message is a gather, whose channel the header names,
- * then the parameters in the order the IR gives them, each copied bit for
+ * or the message is the sample count query (sampleinfo, a header and
+ * nothing else), then the parameters in the order the IR gives them, each copied bit for
  * bit into consecutive temporaries.  Where the target packs a cube array's
  * layer with its level of detail or bias (sampler_level_layer_packed), the
  * layer is no parameter of its own: the one after the coordinate is folded
@@ -1279,6 +1281,7 @@ xe_compile_texture(
 	uint32_t sampler;
 	uint32_t message;
 	uint32_t param_count;
+	uint32_t sent;
 	uint32_t header_bits;
 	uint32_t kind;
 	uint32_t payload;
@@ -1340,13 +1343,23 @@ xe_compile_texture(
 	if (state->out_of_registers != 0 || state->error != 0)
 		return;
 
-	/* The message: a header for an offset or for a gather (its dword 2 holds both), then the parameters. */
+	/*
+	 * The message: a header for an offset or for a gather (its dword 2 holds
+	 * both), then the parameters.  The sample count query has a header and
+	 * no parameter: its one parameter in the IR is zero and is not sent.
+	 */
 	header_bits = inst->component >> 8;
 	if (gather != 0)
 		header_bits |= DRV_GPU_IR_TEXTURE_CHANNEL(inst->component) << COMPILE_GATHER_CHANNEL_SHIFT;
 	header = 0U;
 	if (header_bits != 0U || gather != 0)
 		header = 1U;
+	sent = param_count;
+	if (message == DRV_GPU_IR_TEXTURE_SAMPLES) {
+		header = 1U;
+		header_bits = 0U;
+		sent = 0U;
+	}
 
 	/*
 	 * A cube array's level or bias and layer share one parameter where the
@@ -1369,8 +1382,8 @@ xe_compile_texture(
 	}
 
 	/* One more register than the message holds, for the packing's scratch. */
-	length = header + param_count - packed;
-	payload = xe_compile_temporaries(state, header + param_count);
+	length = header + sent - packed;
+	payload = xe_compile_temporaries(state, header + sent);
 	if (state->out_of_registers != 0)
 		return;
 
@@ -1380,7 +1393,7 @@ xe_compile_texture(
 		xe_compile_sampler_header(state, payload, header_bits);
 		next++;
 	}
-	for (index = 0U; index < param_count; index++) {
+	for (index = 0U; index < sent; index++) {
 		if (packed != 0U && index == level_index + 4U)
 			continue;
 		source_grf = xe_compile_grf(state, xe_compile_source(inst, index));
@@ -1395,7 +1408,7 @@ xe_compile_texture(
 
 	/* Sends the message, and frees its registers. */
 	xe_compile_sampler_send(state, dst, payload, length, header, message, sampler, 0);
-	xe_compile_free(state, payload, header + param_count);
+	xe_compile_free(state, payload, header + sent);
 }
 
 /*

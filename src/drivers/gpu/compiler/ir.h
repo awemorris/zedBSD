@@ -257,8 +257,9 @@
 
 /*
  * The samples of a multisampled image (OpImageQuerySamples), in the reply's
- * first value; its one parameter is zero.  Only a parse with the GHCI
- * features makes it.
+ * first value; its one parameter is zero.  Only a parse with the
+ * DRV_GPU_SPIRV_FEATURE_QUERY_SAMPLES feature (the GHCI, Xe and i915 backends)
+ * makes it.
  */
 #define DRV_GPU_IR_TEXTURE_SAMPLES 11U
 #define DRV_GPU_IR_TEXTURE_GATHER4_COMPARE 16U
