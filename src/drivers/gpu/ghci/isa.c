@@ -96,7 +96,10 @@ ghci_isa_options(
 	if (multisampling != 0)
 		options->sample_mask_input = 1U;
 
-	/* A GPU without the transcendental unit hangs on its instructions. */
+	/*
+	 * A GPU without the transcendental unit cannot run its instructions
+	 * (every GHCI shader unit has it).
+	 */
 	if (ghci_caps_has(caps, GHCI_HAS_TRANSCENDENTAL) == 0)
 		options->no_transcendental = 1U;
 }

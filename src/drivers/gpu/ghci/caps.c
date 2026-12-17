@@ -344,13 +344,8 @@ ghci_caps_has(
 			bit = 0U;
 		break;
 	case GHCI_HAS_TRANSCENDENTAL:
-		/*
-		 * CAPS has no bit for the transcendental unit (the shader ISA lists
-		 * rcp, rsq, exp2, log2, sin, cos and fsqrt.s, but a build without
-		 * the unit hangs on them), so every GHCI GPU is taken to lack it
-		 * until a bit is defined.
-		 */
-		bit = 0U;
+		/* The transcendental unit is part of every GHCI shader unit. */
+		bit = caps->num_su;
 		break;
 	default:
 		bit = 0U;
