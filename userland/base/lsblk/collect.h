@@ -158,8 +158,9 @@ struct lsblk_device {
  * The records lsblk knows, in the order step 1 found them.
  *
  * devices: an array of capacity records, count of them used; allocated
- * and grown by the functions here, freed by lsblk_list_free.  A list
- * initialized to all zeros is empty and valid.
+ * and grown with malloc and realloc by the functions here, freed with free
+ * by lsblk_list_free (so a test may build a list of its own with malloc).
+ * A list initialized to all zeros is empty and valid.
  */
 struct lsblk_list {
 	struct lsblk_device *devices;

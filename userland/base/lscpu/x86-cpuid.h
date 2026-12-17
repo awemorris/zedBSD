@@ -136,8 +136,9 @@ int lscpu_cpuid_lookup(const struct lscpu_cpuid_dump *dump, uint32_t leaf, uint3
  *     "Microsoft Hv" gives "Microsoft", "VMwareVMware" gives "VMware",
  *     "XenVMMXenVMM" gives "Xen", "TCGTCGTCGTCG" gives "QEMU",
  *     "VBoxVBoxVBox" gives "Oracle", "bhyve bhyve " gives "bhyve",
- *     " lrpepyh  vr" gives "Parallels"); an unknown signature gives the
- *     signature's printable bytes.  Set when 40000000H is in the dump.
+ *     " lrpepyh  vr" gives "Parallels"); an unknown signature gives its
+ *     bytes 21H-7EH in order (spaces, NULs and other bytes dropped).  Set
+ *     when 40000000H is in the dump and the result is not empty.
  *   - CACHES (04H for "GenuineIntel", 8000001DH for the AMD vendors; the
  *     same layout, Table 21-14): for each sub-leaf in order until EAX[4:0]
  *     is 0: type EAX[4:0] (1 data, 2 instruction, 3 unified; other values
@@ -146,7 +147,8 @@ int lscpu_cpuid_lookup(const struct lscpu_cpuid_dump *dump, uint32_t leaf, uint3
  *     EAX[9], fully associative, is set), sets ECX + 1, and size =
  *     ways x partitions x line_size x sets computed in 64 bits (with the
  *     fully associative cache's ways taken as EBX[31:22] + 1 for the
- *     size).  At most LSCPU_CACHE_MAX caches; set when at least one is.
+ *     size); a product that would exceed 64 bits gives UINT64_MAX.  At
+ *     most LSCPU_CACHE_MAX caches; set when at least one is.
  *
  * The dump is untrusted data: any register values give a terminated
  * identity, no read outside the dump and no overflow.
