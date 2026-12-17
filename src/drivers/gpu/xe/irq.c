@@ -66,6 +66,7 @@ static unsigned xe_irq_bank(struct xe_device *device, const struct xe_mmio *mmio
 static uint32_t xe_irq_identity(struct xe_device *device, const struct xe_mmio *mmio, unsigned bank, unsigned bit);
 static unsigned xe_irq_route(struct xe_device *device, uint32_t identity, struct xe_irq_engines *engines);
 static void xe_irq_block_reset(const struct xe_mmio *mmio, uint32_t block);
+static void xe_irq_master_on(struct xe_device *device);
 
 /*
  * Turns off and masks every interrupt source of the device and clears the
@@ -155,11 +156,7 @@ int
 drv_xe_irq_install(
 	struct xe_device *device)
 {
-	const struct xe_mmio *mmio;
-	unsigned long enabled;
 	int error;
-
-	mmio = &device->gts[XE_GT_PRIMARY].mmio;
 
 	/* Takes one message interrupt; the device has no other kind the driver uses. */
 	device->irq_count = 0U;
@@ -180,17 +177,8 @@ drv_xe_irq_install(
 
 	device->irq_established = 1U;
 
-	/*
-	 * interrupts_on lets the handler turn the tile master back on; every
-	 * source below it is still masked.
-	 */
-	enabled = spin_lock_irqsave(&device->interrupt_lock);
-
-	device->interrupts_on = 1U;
-	drv_xe_mmio_write32(mmio, XE_REG_TILE_INTERRUPT, XE_TILE_INTERRUPT_ON);
-	(void)drv_xe_mmio_read32(mmio, XE_REG_TILE_INTERRUPT);
-
-	spin_unlock_irqrestore(&device->interrupt_lock, enabled);
+	/* Turns the tile master on; every source below it is still masked. */
+	xe_irq_master_on(device);
 
 	/* Succeeded: the handler serves the sources that are unmasked. */
 	return 0;
@@ -578,4 +566,50 @@ xe_irq_block_reset(
 	(void)drv_xe_mmio_read32(mmio, block + XE_BLOCK_IDENTITY);
 	drv_xe_mmio_write32(mmio, block + XE_BLOCK_IDENTITY, 0xffffffffU);
 	(void)drv_xe_mmio_read32(mmio, block + XE_BLOCK_IDENTITY);
+}
+
+/*
+ * Lets the handler turn the tile master back on and turns it on; every
+ * source below it stays as it is.
+ */
+static void
+xe_irq_master_on(
+	struct xe_device *device)
+{
+	const struct xe_mmio *mmio;
+	unsigned long enabled;
+
+	mmio = &device->gts[XE_GT_PRIMARY].mmio;
+
+	/* interrupts_on and the master change together, one writer at a time. */
+	enabled = spin_lock_irqsave(&device->interrupt_lock);
+
+	device->interrupts_on = 1U;
+	drv_xe_mmio_write32(mmio, XE_REG_TILE_INTERRUPT, XE_TILE_INTERRUPT_ON);
+	(void)drv_xe_mmio_read32(mmio, XE_REG_TILE_INTERRUPT);
+
+	spin_unlock_irqrestore(&device->interrupt_lock, enabled);
+}
+
+/*
+ * ==== The sleep ====
+ */
+
+/*
+ * Turns the tile master back on after a sleep, as the install did once the
+ * handler was attached.  The sources below it are the GuC's and the
+ * engines', which their GuC start unmasks.
+ */
+int
+drv_xe_irq_rearm(
+	struct xe_device *device)
+{
+	/* A master with no handler attached raises an interrupt nobody serves. */
+	if (device->irq_established == 0U)
+		return ENODEV;
+
+	xe_irq_master_on(device);
+
+	/* Succeeded: the handler serves the sources that are unmasked. */
+	return 0;
 }

@@ -32,6 +32,7 @@
 #ifndef DRIVERS_GPU_XE_DISPLAY_OUTPUTS_H
 #define DRIVERS_GPU_XE_DISPLAY_OUTPUTS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -72,7 +73,9 @@ struct xe_user_object;
  * the display buffer split, pipe B's power well, the AUX channel's power,
  * the PHY's PLL, the transcoder clock, the DDI buffer, the DisplayPort
  * sink woken (it is put to sleep again), the AVI InfoFrame, the
- * transcoder, the plane, and the sink's scrambling over SCDC.
+ * transcoder, the plane, and the sink's scrambling over SCDC.  The first
+ * step of all is the output's user of the device's runtime power
+ * management (rpm.h): a lit output keeps the device awake.
  */
 #define XE_LIT_FRAMES			0x0001U
 #define XE_LIT_DC_OFF			0x0002U
@@ -89,6 +92,7 @@ struct xe_user_object;
 #define XE_LIT_PIPE			0x1000U
 #define XE_LIT_PLANE			0x2000U
 #define XE_LIT_SCDC			0x4000U
+#define XE_LIT_USER			0x8000U
 
 struct xe_outputs;
 
@@ -192,6 +196,27 @@ struct xe_outputs {
 	unsigned running;
 
 	/*
+	 * The hotplug thread's park (under the thread lock): park asks it to
+	 * stop at the head of its loop, before it polls; parked is nonzero
+	 * while it sleeps there, until park is 0 or stop.
+	 */
+	unsigned park;
+	unsigned parked;
+
+	/*
+	 * Nonzero (under the thread lock) while the park is the runtime
+	 * sleep's: the parked thread then looks at the ports once every
+	 * XE_OUTPUTS_RUNTIME_POLL_MS, waking the device for it, and runtime_due
+	 * is when (a tick of clock_ticks(); 0 before the park began its first
+	 * wait).
+	 */
+	unsigned runtime;
+	uint64_t runtime_due;
+
+	/* Nonzero when the sleep turned a lit output off (under the mutex); the wake moves the sequence on for it. */
+	unsigned sleep_lit;
+
+	/*
 	 * The CD clock (kHz) the modes are limited by, twice it the highest
 	 * pixel clock: drv_xe_native_cdclk_floor(), read once at the start.
 	 * The clock may run above it while the overlay needs it, never below.
@@ -214,6 +239,15 @@ struct xe_outputs {
 	/* The power demand words before the raise, and what the display buffer's split did. */
 	uint32_t pmdemand_saved[2];
 	struct xe_dbuf_split split;
+
+	/*
+	 * Nonzero while the lit output's first plane has watermarks for linear
+	 * rows alone: those for either layout (XE_PLANES_EITHER) did not fit
+	 * its part of the display buffer at its lighting or its latest mode
+	 * change.  0 while all are dark.  Written under the mutex;
+	 * drv_xe_outputs_tile4_scanout() reads it without a lock.
+	 */
+	unsigned linear_only;
 
 	/*
 	 * The two buffers the plane flips between, their stride, the one it
@@ -265,6 +299,37 @@ drv_xe_outputs_publish(
 unsigned
 drv_xe_outputs_count(
 	const struct xe_device *device);
+
+/*
+ * Reports whether pipe B's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it.  Every lighting of an external output
+ * and every mode change computes the first plane's words for either
+ * layout first (drv_xe_planes_wm() with XE_PLANES_EITHER: field by field
+ * the larger of linear rows' and Tile4's, for the mode's active width and
+ * pixel rate); words that do not fit the plane's part of the display
+ * buffer (slices 2 and 3: level 0 not held, or the SAGV level not held
+ * while the pipe has a SAGV block time) leave the plane on words for
+ * linear rows alone, log one line and set linear_only.  So the answer is
+ * false while the lit output's plane has words for linear rows alone, and
+ * true otherwise: while an output is lit on words for either layout, and
+ * while all are dark (it then says what the next lighting tries; a mode
+ * whose words do not fit makes it false from that lighting until the
+ * output goes dark or changes to a mode whose words fit).  Without
+ * outputs (no native display, or no port the VBT names) true: no external
+ * plane limits the layouts, and drv_xe_native_tile4_scanout() answers for
+ * the panel.
+ *
+ * Touches no register, takes no lock and does not sleep; any context.
+ * It is a plain read of linear_only, written under the outputs' mutex, so
+ * an answer may be one lighting old.  While the device sleeps (a system
+ * sleep turns the lit output dark; the runtime sleep, in D3hot with its
+ * runtime PM state SUSPENDED, has every output dark) the kept word is
+ * read: nothing is woken and no runtime PM reference is taken for it.  The
+ * caller keeps the device, as for drv_xe_outputs_count().
+ */
+bool
+drv_xe_outputs_tile4_scanout(
+	struct xe_device *device);
 
 /* Reports the device's display event sequence (1 without outputs); any context. */
 uint64_t
@@ -389,6 +454,103 @@ int
 drv_xe_outputs_constraints(
 	struct xe_device *device,
 	struct gpu_scanout_constraints *request);
+
+/*
+ * ==== The sleep and the runtime sleep ====
+ */
+
+/*
+ * Holds and lets go the outputs' mutex for the native display (its cold
+ * power off and on, and its wake's core state written back), which takes
+ * it under the lease mutex.  Without outputs both do nothing.  May sleep.
+ */
+void
+drv_xe_outputs_lock(
+	struct xe_device *device);
+void
+drv_xe_outputs_unlock(
+	struct xe_device *device);
+
+/*
+ * Rests the external outputs for a system sleep: under the mutex the
+ * outputs are marked held (XE_HOLD_OUTPUTS) and the mutex let go; the
+ * hotplug thread is parked (park set, the thread woken, parked waited for
+ * without the mutex); then under the mutex the lit output is turned off
+ * as a release turns it off (its direct frames and copies given back, the
+ * XE_DC_LIT holder put) and sleep_lit set when one was.  Leases and their
+ * buffers stay; no surface is kept.  While held, a presentation lights
+ * nothing and succeeds (the sequence moves), a wait succeeds, a refresh
+ * has no boundary and a poll does nothing.  Without outputs nothing is
+ * done.  May sleep.
+ */
+void
+drv_xe_outputs_sleep(
+	struct xe_device *device);
+
+/*
+ * Wakes the external outputs after a system sleep (after the native
+ * display's wake): under the mutex the ports' hotplug detection is
+ * enabled, the hold is cleared and, when sleep_lit was set, it is cleared
+ * and the sequence moved on; the mutex is let go, the GPU framework told
+ * when the sequence moved, and the hotplug thread unparked (it polls at
+ * the head of its loop at once).  Nothing is lit (the next presentation
+ * lights).  drv_xe_outputs_poll() is not called.  Returns 0 (an int so
+ * the resume's calls have one form); without outputs 0.  May sleep.
+ */
+int
+drv_xe_outputs_wake(
+	struct xe_device *device);
+
+/*
+ * Turns every lit external output off as a release does (the leases and
+ * their buffers kept).  Returns 0, or the first error of a step (the rest
+ * still done).  Without outputs 0.  May sleep.
+ */
+int
+drv_xe_outputs_dark_all(
+	struct xe_device *device);
+
+/*
+ * Looks at every port's live status twice, XE_OUTPUTS_POLL_MS apart, and
+ * takes a change in as drv_xe_outputs_poll() does, in one call (the
+ * runtime sleep's poll).  *changed is 1 when an output came or went, else
+ * 0.  Returns 0, or EBUSY while the outputs are held for a system sleep.
+ * May sleep.
+ */
+int
+drv_xe_outputs_poll_once(
+	struct xe_outputs *outputs,
+	int *changed);
+
+/* How often the thread of a device in the runtime sleep looks at the ports, in milliseconds. */
+#define XE_OUTPUTS_RUNTIME_POLL_MS	10000U
+
+/*
+ * Parks the display for the runtime sleep: precondition, the panel is off
+ * (its power off) and every external output is dark.  The hotplug thread
+ * is parked (no hold is set: a presentation to an external output wakes
+ * the device first), the Type-C ports are let go (drv_xe_tc_sleep()), and
+ * under the outputs' mutex the power demand is lowered
+ * (drv_xe_native_demand_lower()).  Without outputs only the power demand
+ * is lowered.  While parked, the thread wakes the device every
+ * XE_OUTPUTS_RUNTIME_POLL_MS (a get of the runtime power management), looks
+ * at the ports once (drv_xe_outputs_poll_once()) and gives the device back.
+ * May sleep.
+ */
+void
+drv_xe_display_runtime_park(
+	struct xe_device *device);
+
+/*
+ * Unparks the display after the runtime sleep: under the outputs' mutex
+ * the power demand is raised back (drv_xe_native_demand_restore(); its
+ * timeout is a line), the Type-C ports are read again (drv_xe_tc_wake()),
+ * the hotplug detection enabled, and the hotplug thread unparked.  Nothing
+ * is lit.  May sleep.
+ */
+void
+drv_xe_display_runtime_unpark(
+	struct xe_device *device);
 
 /*
  * ==== The arithmetic (host-tested) ====

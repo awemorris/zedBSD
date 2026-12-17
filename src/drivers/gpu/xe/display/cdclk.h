@@ -35,8 +35,9 @@
  * bus clock ratio follows the CD clock (display 20).
  *
  * Nothing here decides when to change the clock.  The caller serializes
- * (the overlay's lock) and calls drv_xe_cdclk_set() with a row of the
- * table; the arithmetic (the table, the stages, the words) is host-tested
+ * (the overlay's lock, or the display gate while the panel is held for a
+ * sleep and the overlay has yielded) and calls drv_xe_cdclk_set() with a
+ * row of the table; the arithmetic (the table, the stages, the words) is host-tested
  * and the sequences are host-tested over a stand-in register file.
  */
 
@@ -78,12 +79,21 @@ struct xe_cdclk_stage {
 /*
  * What the driver knows of the CD clock: whether the state is one the
  * table describes (legal: the clock may fall back to the firmware's), whether
- * rises are stopped (rise_off, after the PUnit or the PLL failed to answer),
- * what the firmware left (the lowest the clock may go to, and the power
- * demand's voltage and MHz the driver never lowers under) and what the
- * registers hold now.  The raw registers of the start are kept for the
- * log.  One instance lives in the display engine's state; only the caller
- * that serializes changes writes it.
+ * rises are stopped (rise_off, after the PUnit or the PLL failed to answer,
+ * and also when a read again after a failed PLL step found a state the
+ * table does not describe), what the firmware left (the lowest the clock
+ * may go to, and the power demand's voltage and MHz the driver never
+ * lowers under, except from drv_xe_cdclk_off() to drv_xe_cdclk_on() while
+ * the clock is stopped) and what the registers hold now.  The raw
+ * registers of the start are kept for the log and for putting the
+ * firmware's state back when changes are off: the CD clock's four, the
+ * power demand's two request words (demand), the memory bus control
+ * (mbus) and the four display buffer slices' controls (dbuf).  The raw
+ * values are read by drv_xe_cdclk_init() right after the state is
+ * decided, before any early return, and every later read of the state
+ * (drv_xe_cdclk_on() and the read again after a failed step) keeps them.
+ * One instance lives in the display engine's state; only the caller that
+ * serializes changes writes it.
  */
 struct xe_cdclk {
 	unsigned legal;
@@ -99,10 +109,14 @@ struct xe_cdclk {
 	uint32_t pll;
 	uint32_t control;
 	uint32_t squash;
+	uint32_t demand[2];
+	uint32_t mbus;
+	uint32_t dbuf[4];
 };
 
 /*
- * ==== The hardware (the overlay's lock is held) ====
+ * ==== The hardware (the overlay's lock is held, or the display gate while
+ *      the panel is held for a sleep) ====
  */
 
 /*
@@ -148,8 +162,88 @@ drv_xe_cdclk_set(
 	uint32_t target_khz);
 
 /*
+ * Stops the CD clock for the display core's power down (after the display
+ * buffer slices are off): the squash off while the PLL runs, the PLL off
+ * and its lock's clear waited for (1 ms), the control word of the bypass
+ * (the 38.4 MHz reference, no PLL), and, when legal, the power demand's
+ * voltage and CD clock MHz lowered to the table's lowest row (voltage 0,
+ * 154 MHz; the previous request's answer waited for first, the other
+ * fields kept, a line before and after).  When the PLL's lock did not
+ * clear in time the power demand is not lowered (a line) and the rest is
+ * still done.  A power demand that is not answered is a line only.
+ * cdclk_khz becomes 0; base_khz, base_voltage, base_mhz, rise_off, legal
+ * and the raw values are kept.
+ *
+ * Preconditions: the caller holds the display gate; no pipe runs.
+ *
+ * Returns 0, or ETIMEDOUT when the PLL's lock did not clear (every step
+ * done all the same; drv_xe_cdclk_on() may write the PLL again).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c (intel_cdclk_uninit_hw(),
+ * icl_cdclk_pll_disable(), bxt_cdclk_ctl()) and intel_pmdemand.c
+ * (intel_pmdemand_atomic_check(): the voltage and MHz of a display with
+ * no pipe).
+ */
+int
+drv_xe_cdclk_off(
+	struct xe_de *de,
+	struct xe_cdclk *cdclk);
+
+/*
+ * Starts the CD clock for the display core's power up.  When cdclk_khz is
+ * not 0 (drv_xe_cdclk_off() did not run) nothing is written and 0 is
+ * returned.  When legal: the structure set to the table's lowest row
+ * first, the PLL written at that row's ratio and enabled, its lock waited
+ * for (1 ms), the squash and the control word of that row, the memory
+ * bus clock ratio for it; the state read again (as drv_xe_cdclk_check())
+ * keeping base_khz, base_voltage, base_mhz, rise_off, legal and the raw
+ * values; then the power demand's voltage and MHz raised back to
+ * base_voltage and base_mhz (the higher of those and what the request
+ * holds).  The clock is left at the table's lowest row (153600 kHz); the
+ * rise to base_khz is the caller's (drv_xe_cdclk_set()).  When not legal:
+ * the firmware's state is written back from the raw values (the power
+ * demand first, then the PLL, the squash, the control, the memory bus
+ * and the display buffer slices' ratio fields), legal stays 0.
+ *
+ * Preconditions: the caller holds the display gate; power well 1 is on.
+ *
+ * Returns 0, or ETIMEDOUT: the PLL did not lock (legal becomes 0), or the
+ * power demand's raise was not answered (rise_off becomes 1, legal is
+ * kept).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c (bxt_cdclk_init_hw(),
+ * _bxt_set_cdclk()).
+ */
+int
+drv_xe_cdclk_on(
+	struct xe_de *de,
+	struct xe_cdclk *cdclk);
+
+/*
+ * Writes the memory bus's throttle and the display buffer slices'
+ * trackers again for the present clock and PLL, reading the memory bus's
+ * join from its control now (after the join was put back).  Writes
+ * nothing else.  The caller holds the display gate.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c
+ * (intel_dbuf_mdclk_cdclk_ratio_update(), intel_dbuf_mbus_pre_ddb_update()).
+ */
+void
+drv_xe_cdclk_ratio_update(
+	struct xe_de *de,
+	const struct xe_cdclk *cdclk);
+
+/*
  * ==== The arithmetic (host-tested) ====
  */
+
+/* Reports the index of the table's row of a clock in kHz, or the table's count when no row has it. */
+unsigned
+drv_xe_cdclk_row_of(
+	uint32_t khz);
 
 /* Reports the row of an index in the table, or NULL past its end (lowest clock first). */
 const struct xe_cdclk_row *

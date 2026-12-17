@@ -83,6 +83,31 @@ drv_xe_bootfb_session_close(
 	struct xe_device *device,
 	void *session);
 
+/*
+ * Rests the panel's display for a system sleep: under the lease mutex the
+ * panel's hold (XE_HOLD_PANEL in display_quiesced) is set, then the
+ * native display sleeps (drv_xe_native_sleep()).  While held, a claim's
+ * clear of the framebuffer and the copy of a failed native display are
+ * recorded and the console's surface is EBUSY.  Without the display
+ * nothing is done.  May sleep.
+ */
+void
+drv_xe_bootfb_sleep(
+	struct xe_device *device);
+
+/*
+ * Wakes the panel's display after a system sleep, under the lease mutex:
+ * the native display's wake (drv_xe_native_wake()), then the recorded
+ * claim's clear and a failed native display's copy of the last frame (one
+ * each), then the panel's hold cleared; then, when a lease ended while
+ * held and no session holds the display now, the text console is resumed
+ * again (kern_text_resume()).  Returns the native display's wake's error,
+ * or 0; without the display 0.  May sleep.
+ */
+int
+drv_xe_bootfb_wake(
+	struct xe_device *device);
+
 /* Removes the framebuffer's view and forgets the display; nothing may use it any more. */
 void
 drv_xe_bootfb_fini(

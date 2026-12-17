@@ -85,13 +85,33 @@ drv_xe_pipe_power(
  * Splits the display buffer for a second pipe when the firmware joined
  * the bus: pipe A's planes moved into slices 0 and 1, the bus split,
  * slices 2 and 3 powered.  Stores what it did for drv_xe_pipe_dbuf_end().
+ *
+ * pipe_a_lit is nonzero while the panel's pipe A is lit (its power well
+ * on).  When it is 0, nothing of pipe A is read or written (its planes'
+ * and cursor's buffer ranges, watermarks and surfaces, its memory bus box
+ * control, its frame counter): split's before and after stay 0 with
+ * joined 1 when the bus was joined, and only the trackers' halves and the
+ * bus's split are written; the panel's cold light places pipe A's planes
+ * itself from the bus's join bit.
+ *
+ * plane_words, when not NULL, are the watermark words pipe A's first plane
+ * takes in its half (XE_WM_LEVELS + 3 of them: the levels 0 to
+ * XE_WM_LEVELS - 1, the transition, the SAGV level and its transition),
+ * which the caller made for the part drv_xe_pipe_split_plan() plans from
+ * the plane's and the cursor's ranges as the registers hold them
+ * (drv_xe_native_split_words()), holding the panel's plane lock from then
+ * to this call's end.  NULL turns the words the plane has off where its
+ * smaller part cannot hold them for linear rows (drv_xe_wm_fit_word()).
+ *
  * Returns 0, ENOSPC when pipe A's planes do not fit their half, or
  * ETIMEDOUT.
  */
 int
 drv_xe_pipe_dbuf_begin(
 	struct xe_de *de,
-	struct xe_dbuf_split *split);
+	struct xe_dbuf_split *split,
+	int pipe_a_lit,
+	const uint32_t *plane_words);
 
 /* Lets slices 2 and 3 go after pipe B is dark; pipe A stays in its half. */
 void
@@ -115,6 +135,90 @@ void
 drv_xe_pipe_pmdemand_restore(
 	struct xe_de *de,
 	const uint32_t *saved);
+
+/*
+ * ==== The same pieces for a transcoder the caller names (0 for A, 1 for
+ *      B; the panel's cold power off and on use A) ====
+ */
+
+/* Selects (on nonzero) the port's clock for a transcoder, or none (on 0). */
+void
+drv_xe_pipe_transcoder_clock(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned ddi,
+	int on);
+
+/* Sets the DisplayPort pattern a transcoder sends; pattern 1 enables its DP transport as drv_xe_pipe_dp_pattern() does. */
+void
+drv_xe_pipe_transcoder_dp_pattern(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned pattern,
+	unsigned enhanced_framing);
+
+/* Writes a transcoder's DDI function word with its enable bit clear. */
+void
+drv_xe_pipe_transcoder_ddi_select(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t ddi_function);
+
+/* Writes a transcoder's DDI function word with its enable bit set. */
+void
+drv_xe_pipe_transcoder_ddi_enable(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t ddi_function);
+
+/*
+ * Enables a transcoder (its configuration word as given, the enable set)
+ * and waits for its state to say it runs (up to 100 ms).  Returns 0, or
+ * ETIMEDOUT.
+ */
+int
+drv_xe_pipe_transcoder_enable(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t configuration);
+
+/*
+ * Disables a transcoder, waits for its state to say it stopped (a line
+ * when it does not), and clears its DDI function's enable and port.
+ */
+void
+drv_xe_pipe_transcoder_disable(
+	struct xe_de *de,
+	unsigned transcoder);
+
+/*
+ * Enables a port's DDI buffer from words the caller has (the panel's, as
+ * the takeover read them): the die-to-die link enabled and its state
+ * waited for, the PHY's buffer control's width, data width and reversal
+ * fields from port_buffer, the DDI buffer control written with
+ * ddi_buffer (its enable set), and the PHY's leaving idle waited for.
+ * Returns 0, or ETIMEDOUT.
+ */
+int
+drv_xe_pipe_ddi_buffer_on(
+	struct xe_de *de,
+	unsigned ddi,
+	uint32_t port_buffer,
+	uint32_t ddi_buffer);
+
+/*
+ * Disables a port's DDI buffer and its die-to-die link (each state waited
+ * for, a line when it does not come) and the transcoder's DP transport.
+ */
+void
+drv_xe_pipe_transcoder_buffer_off(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned ddi);
+
+/*
+ * ==== Transcoder and pipe B ====
+ */
 
 /* Selects (on nonzero) or deselects the port's clock for transcoder B. */
 void
@@ -190,9 +294,13 @@ drv_xe_pipe_buffer_off(
 /*
  * Points pipe B's first plane at a linear 32-bit frame in the GGTT, with
  * the display buffer slices 2 and 3 and watermarks for the mode, and
- * enables it.  rgbx says R in the low byte.
+ * enables it.  rgbx says R in the low byte.  The watermarks are those for
+ * either layout of a frame (linear rows or Tile4, drv_xe_planes_wm() in
+ * XE_PLANES_EITHER) when they fit the plane's part; else those for linear
+ * rows alone.  Returns nonzero for the first, 0 for the second (a Tile4
+ * frame must then not be flipped to).
  */
-void
+int
 drv_xe_pipe_plane(
 	struct xe_de *de,
 	const struct gpu_display_timing *timing,
@@ -290,6 +398,48 @@ drv_xe_pipe_split_plan(
 void
 drv_xe_pipe_pmdemand_words(
 	const struct xe_pmdemand *demand,
+	uint32_t *word0,
+	uint32_t *word1);
+
+/*
+ * Reports the memory bus box control word of pipe A: the firmware's word
+ * while the bus is joined (joined nonzero), else the word a split bus
+ * gives pipe A (the one drv_xe_pipe_dbuf_begin() writes).
+ */
+uint32_t
+drv_xe_pipe_dbox_word(
+	unsigned joined,
+	uint32_t firmware);
+
+/*
+ * Copies the power demand's fields the display's pipes set from the two
+ * words in from (from[0] the first request word, from[1] the second)
+ * into *word0 and *word1: every bit but the voltage (word 0 bits 14:12),
+ * the CD clock's MHz (word 1 bits 30:20), the display buffer slices (word
+ * 0 bits 5:4) and the request bit (word 1 bit 31), which keep what *word0
+ * and *word1 hold.  Pure; any value is taken.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (XELPDP_PMDEMAND_*).
+ */
+void
+drv_xe_pipe_pmdemand_display_words(
+	const uint32_t *from,
+	uint32_t *word0,
+	uint32_t *word1);
+
+/*
+ * Sets the power demand's fields to those of a display with no pipe lit,
+ * in place: the pipes (word 0 bits 7:6), the PHYs (word 0 bits 2:0) and
+ * the DDI clock (word 1 bits 18:8) 0, the PLLs (word 1 bits 2:0) 1 (the
+ * CD clock's); every other field kept.  Pure; any value is taken.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (XELPDP_PMDEMAND_*)
+ * and intel_pmdemand.c (intel_pmdemand_atomic_check()).
+ */
+void
+drv_xe_pipe_pmdemand_idle_words(
 	uint32_t *word0,
 	uint32_t *word1);
 

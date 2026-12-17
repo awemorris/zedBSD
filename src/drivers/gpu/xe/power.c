@@ -41,14 +41,24 @@
 /*
  * The record a device lists in hw.gputelemetry: the device while it is
  * there (NULL once it went), and the readers inside it.  The lock guards
- * both; the queue wakes a device waiting for the readers to leave.  The
- * record is never freed, as the kernel's list keeps it.
+ * both, and so does the last answer of the registers; the queue wakes a
+ * device waiting for the readers to leave.  The record is never freed, as
+ * the kernel's list keeps it.
  */
 struct xe_telemetry {
 	struct spinlock lock;
 	struct wait_queue queue;
 	struct xe_device *device;
 	unsigned readers;
+
+	/* What the last read of the GT's registers answered, which a read during a sleep gives again. */
+	unsigned have_last;
+	uint32_t last_valid;
+	uint32_t last_cur_mhz;
+	uint32_t last_req_mhz;
+	uint32_t last_min_mhz;
+	uint32_t last_max_mhz;
+	uint64_t last_sleep_ns;
 };
 
 static int xe_power_wait_running(struct xe_gt *gt, unsigned timeout_ms);
@@ -474,6 +484,7 @@ xe_telemetry_read(
 	uint32_t now;
 	uint32_t request;
 	unsigned long enabled;
+	int awake;
 	int error;
 
 	telemetry = context;
@@ -492,6 +503,40 @@ xe_telemetry_read(
 		return ENODEV;
 
 	gt = &device->gts[XE_GT_PRIMARY];
+
+	/*
+	 * A read does not wake a sleeping device: it takes a user only when
+	 * the device is awake and managed, and otherwise the last answer
+	 * stands.  That covers the runtime sleep, a system sleep, and the
+	 * time before the start enables the runtime power management.
+	 */
+	awake = drv_xe_rpm_get_if_active(&device->rpm);
+
+	/* A device with no registers to read: the last answer stands. */
+	if (awake == 0 || device->suspended != 0U) {
+		/* The user taken is given back before the record is left, which lets the device go. */
+		if (awake != 0)
+			drv_xe_rpm_put(&device->rpm);
+
+		enabled = spin_lock_irqsave(&telemetry->lock);
+
+		if (telemetry->have_last != 0U) {
+			entry->cur_mhz = telemetry->last_cur_mhz;
+			entry->req_mhz = telemetry->last_req_mhz;
+			entry->min_mhz = telemetry->last_min_mhz;
+			entry->max_mhz = telemetry->last_max_mhz;
+			entry->sleep_ns = telemetry->last_sleep_ns;
+			entry->valid |= telemetry->last_valid;
+		}
+
+		telemetry->readers--;
+		waitq_wake_all(&telemetry->queue);
+
+		spin_unlock_irqrestore(&telemetry->lock, enabled);
+
+		/* Succeeded: the entry is filled. */
+		return 0;
+	}
 
 	/* The frequencies and the sleep, once the GuC manages them. */
 	if (gt->power.running != 0U) {
@@ -512,8 +557,21 @@ xe_telemetry_read(
 		}
 	}
 
-	/* Leaves the record, waking a device that waits to go. */
+	/* The registers are not read again; the user taken is given back before the record is left, which lets the device go. */
+	drv_xe_rpm_put(&device->rpm);
+
+	/* Keeps the answer for a read during a sleep, and leaves the record, waking a device that waits to go. */
 	enabled = spin_lock_irqsave(&telemetry->lock);
+
+	if (gt->power.running != 0U) {
+		telemetry->have_last = 1U;
+		telemetry->last_valid = entry->valid & (GPU_TELEMETRY_CUR_MHZ | GPU_TELEMETRY_RANGE_MHZ | GPU_TELEMETRY_SLEEP | GPU_TELEMETRY_REQ_MHZ);
+		telemetry->last_cur_mhz = entry->cur_mhz;
+		telemetry->last_req_mhz = entry->req_mhz;
+		telemetry->last_min_mhz = entry->min_mhz;
+		telemetry->last_max_mhz = entry->max_mhz;
+		telemetry->last_sleep_ns = entry->sleep_ns;
+	}
 
 	telemetry->readers--;
 	waitq_wake_all(&telemetry->queue);
@@ -522,4 +580,33 @@ xe_telemetry_read(
 
 	/* Succeeded: the entry is filled. */
 	return 0;
+}
+
+/*
+ * ==== The sleep ====
+ */
+
+/*
+ * Forgets the raw sleep count the residency was last read from: the
+ * hardware's count starts again after a sleep, so the next read counts
+ * what it holds from zero.  The nanoseconds counted so far stay.
+ */
+void
+drv_xe_power_forget_residency(
+	struct xe_gt *gt)
+{
+	struct xe_power *power;
+	unsigned long enabled;
+
+	power = &gt->power;
+
+	/* A GT whose sleep was never counted has no count to forget. */
+	if (power->sleep_initialized == 0U)
+		return;
+
+	enabled = spin_lock_irqsave(&power->sleep_lock);
+
+	power->sleep_raw = 0U;
+
+	spin_unlock_irqrestore(&power->sleep_lock, enabled);
 }

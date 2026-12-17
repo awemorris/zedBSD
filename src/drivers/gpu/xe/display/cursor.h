@@ -89,6 +89,13 @@ struct xe_cursor_plan {
  * the base holds and the base armed last, whether the lease has an image,
  * whether it asked for it shown, where its top-left corner is, and the
  * image being set, in the plane's B, G, R, A order.
+ *
+ * While the panel's cursor is held for a sleep or a power off (native.h's
+ * XE_HOLD_CURSOR), a set, a move or a hide is recorded only: the image
+ * goes into the buffer's memory and front, has_image, shown, x and y
+ * change, no register is written and held_changed becomes 1.
+ * drv_xe_cursor_restore() writes the recorded state and sets it 0.  The
+ * fields change under the native display's cursor lock.
  */
 struct xe_cursor {
 	struct xe_device *device;
@@ -104,6 +111,7 @@ struct xe_cursor {
 	int shown;
 	int32_t x;
 	int32_t y;
+	unsigned held_changed;
 	uint32_t image[XE_CURSOR_SIDE * XE_CURSOR_SIDE];
 };
 
@@ -159,6 +167,22 @@ void
 drv_xe_cursor_hide(
 	struct xe_cursor *cursor,
 	int forget);
+
+/*
+ * Writes the cursor plane again after the panel's power came back (its
+ * cold light): the control and position for the recorded image, position
+ * and visibility, then the base (front's buffer) armed; armed_base
+ * becomes that base, so the next wait compares the live base with it.
+ * The display buffer's part and the watermarks are not written (the cold
+ * light writes them).  held_changed becomes 0.
+ *
+ * Preconditions: the caller holds the native display's cursor lock; the
+ * cursor was made (made nonzero), else nothing is written; pipe A's power
+ * well is on.
+ */
+void
+drv_xe_cursor_restore(
+	struct xe_cursor *cursor);
 
 /* Turns the cursor off and frees its buffers (kept when they may still be read). */
 void

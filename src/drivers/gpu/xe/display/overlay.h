@@ -182,6 +182,14 @@ struct xe_overlay {
 	/* Why the overlays were given up for the rest of the boot, or NULL. */
 	const char *given_up;
 
+	/*
+	 * Nonzero once a commit was recorded while the panel was held for a
+	 * sleep or a power off (its result APPLIED, nothing written, no image
+	 * bound); drv_xe_overlay_wake() tells the sessions the picture is
+	 * lost and sets it 0.
+	 */
+	unsigned commit_held;
+
 	/* Commits recorded and refused, updates written, slots evicted, for the log. */
 	uint64_t commits;
 	uint64_t refusals;
@@ -263,6 +271,13 @@ drv_xe_overlay_claim(
  * (the caller then gives the commit the panel's next number, else the last
  * one).  On an error nothing is recorded and nothing written.
  *
+ * While the panel is held for a sleep or a power off
+ * (drv_xe_display_held(device, XE_HOLD_PANEL)) the commit succeeds without
+ * touching the hardware: the named planes' results are APPLIED, the
+ * commit's number is adopted, no image is bound, and commit_held is set;
+ * the wake or the power on tells the sessions the overlay picture is lost
+ * (GPU_DISPLAY_EVENT_OVERLAY_LOST), and they commit it again.
+ *
  * Returns 0, or:
  *   EOPNOTSUPP  the overlay is not offered now (drv_xe_overlay_available());
  *   EINVAL      a plane other than 0 and 1; an overlay image that is not
@@ -322,6 +337,17 @@ drv_xe_overlay_display_info(
  */
 void
 drv_xe_overlay_yield(
+	struct xe_device *device);
+
+/*
+ * Tells the sessions the overlay picture is lost (the event of
+ * GPU_DISPLAY_EVENT_OVERLAY_LOST) when a commit was recorded while the panel was
+ * held (commit_held), and sets commit_held 0; else does nothing.  Called by
+ * the panel's wake and power on, the lease mutex held.  Without the
+ * overlay nothing is done.  Takes the overlay's lock.
+ */
+void
+drv_xe_overlay_wake(
 	struct xe_device *device);
 
 /*

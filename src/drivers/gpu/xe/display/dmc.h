@@ -157,6 +157,34 @@ drv_xe_dmc_load(
 	struct xe_dmc *dmc,
 	struct xe_de *de);
 
+/*
+ * Loads the taken programs into the DMCs again for the display core's
+ * power up, as drv_xe_dmc_load() does (the handlers off, the programs,
+ * the header registers, the flip queue's select and the debug control),
+ * then sets and clears the clock gating workaround bit of the south
+ * display clock gate.
+ *
+ * Preconditions: the display gate and XE_DC_SLEEP are held; power well 1
+ * is on.
+ *
+ * Output: loaded as drv_xe_dmc_load() leaves it.  When the main program's
+ * first dword does not read back (loaded 0) the DC states are allowed no
+ * more (drv_xe_de_dc_allow(de, 0): the put of XE_DC_SLEEP then enables
+ * none) and a line is logged.
+ *
+ * Returns 0, ENOENT without a main program (nothing written), or EIO when
+ * the load did not read back.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc.c (intel_dmc_load_program()) and
+ * intel_display_power.c (icl_display_core_init(): the display 20
+ * workaround of the south display clock gate).
+ */
+int
+drv_xe_dmc_reload(
+	struct xe_dmc *dmc,
+	struct xe_de *de);
+
 /* Spells a display revision as a package entry names its stepping (host-tested). */
 void
 drv_xe_dmc_stepping(

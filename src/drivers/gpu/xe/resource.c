@@ -41,13 +41,14 @@
  * the owner's pages, and every later export of them must give the same
  * one: an alias and its owner hold one image, which a display presenting
  * either lays out as recorded.  Besides linear rows the node names Intel's
- * Tile4 for the RGB images it shares and its display scans out
- * (image-layout.h); the executor draws and samples linear rows only.
+ * Tile4 for the RGB images it draws to, samples, shares and its displays
+ * scan out (image-layout.h).
  */
 
 #include "session.h"
 #include "display/bootfb.h"
 #include "display/native.h"
+#include "display/outputs.h"
 #include "display/overlay.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
@@ -341,17 +342,31 @@ xe_resource_destroy(
 	void *private_session,
 	void *private_object)
 {
+	struct xe_device *device;
 	struct xe_session *session;
 	struct xe_user_object *object;
+	int error;
 
-	UNUSED_PARAMETER(opaque);
-
+	device = opaque;
 	session = private_session;
 	object = private_object;
 
 	/* The framework destroys only what it created. */
 	if (object == NULL)
 		return;
+
+	/*
+	 * The GPU's translations of the object are dropped through the GuC,
+	 * so the device is awake until the destroy is through.  A device that
+	 * cannot wake gives the memory back all the same (the pages stay with
+	 * the translations that were not proven gone).
+	 */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0) {
+		kern_logf("xe: session %u: a resource is destroyed on a device that could not be woken: %d\n",
+		    session->identifier,
+		    error);
+	}
 
 	/* An allocation whose storage the blob was has none from here on. */
 	if (session->device->node->vk != NULL)
@@ -360,6 +375,10 @@ xe_resource_destroy(
 	mutex_lock(&session->lock);
 	drv_xe_user_object_destroy(object);
 	mutex_unlock(&session->lock);
+
+	/* A user taken is given back. */
+	if (error == 0)
+		drv_xe_rpm_put(&device->rpm);
 }
 
 /* Copies bytes out of an object. */
@@ -878,11 +897,11 @@ xe_image_layout(
 }
 
 /*
- * Answers the layouts of an image: Tile4 first for sharing and the
- * display's scanout while the plane is flipped natively (the copies take
- * Tile4 too, but slowly), then linear rows; linear rows alone for drawing
- * and sampling RGB; NV12 in Tile4 then linear rows, sampled and shared, and
- * shown by the panel while it offers its overlay plane.
+ * Answers the layouts of an image: Tile4 first for drawing, sampling,
+ * sharing and the display's scanout while both displays' watermarks hold
+ * for Tile4 (a frame the display cannot scan out is copied to linear rows,
+ * slowly), then linear rows; NV12 in Tile4 then linear rows, sampled and
+ * shared, and shown by the panel while it offers its overlay plane.
  */
 static int
 xe_image_layouts(
@@ -891,15 +910,15 @@ xe_image_layouts(
 	struct gpu_image_layouts *request)
 {
 	struct xe_device *device;
-	int native;
+	int tile4;
 	int overlay;
 
 	UNUSED_PARAMETER(private_session);
 
 	device = opaque;
 
-	/* Whether the display scans Tile4 frames out where they lie. */
-	native = drv_xe_native_ready(device);
+	/* Whether both displays (the panel and an external output) scan Tile4 frames out where they lie: the watermarks hold for either layout. */
+	tile4 = drv_xe_native_tile4_scanout(device) && drv_xe_outputs_tile4_scanout(device);
 
 	/* Whether the panel offers its overlay plane, asked only for NV12 because it takes the overlay's lock. */
 	overlay = 0;
@@ -907,7 +926,7 @@ xe_image_layouts(
 		overlay = drv_xe_overlay_available(device);
 
 	/* Succeeded: the node's layouts, fastest first. */
-	xe_image_layouts_answer(device->node->ops.capabilities, native, overlay, request);
+	xe_image_layouts_answer(device->node->ops.capabilities, tile4, overlay, request);
 	return 0;
 }
 

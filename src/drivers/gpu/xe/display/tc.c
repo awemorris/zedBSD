@@ -20,13 +20,20 @@
 
 #include "tc.h"
 #include "cx0.h"
+#include "outputs.h"
 #include "ports.h"
 #include "power-well.h"
+#include "../xe.h"
 #include <kern/kcrt.h>
 
 #include <kern/klog.h>
 
 #include <uapi/errno.h>
+
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
 
 /*
  * The PICA's power well: its control, with the request and the status.
@@ -439,4 +446,79 @@ xe_tc_mode_name(
 
 	/* None. */
 	return "nothing";
+}
+
+/*
+ * ==== The sleep (tc.h) ====
+ */
+
+/*
+ * Lets every external Type-C port go for a sleep.  Under the outputs'
+ * mutex, so a probe that began before the outputs were held has finished.
+ */
+void
+drv_xe_tc_sleep(
+	struct xe_device *device)
+{
+	struct xe_outputs *outputs;
+	struct xe_output *output;
+	unsigned index;
+
+	/* Without outputs there is no port to let go. */
+	outputs = device->outputs;
+	if (outputs == NULL)
+		return;
+
+	drv_xe_outputs_lock(device);
+
+	for (index = 0U; index < outputs->ports.count; index++) {
+		output = &outputs->output[index];
+		if (!output->has_tc)
+			continue;
+
+		/* A port still connected is given back; one that is not has nothing to give. */
+		drv_xe_tc_disconnect(&output->tc);
+	}
+
+	drv_xe_outputs_unlock(device);
+}
+
+/*
+ * Reads every external Type-C port's mode again after a sleep.  A sleep
+ * cools the Type-C subsystem and the PICA, and the sleep gave every port
+ * back, so every port is as the hardware is: not connected.  Nothing is
+ * written and nothing is connected (an output's lighting connects its
+ * port); a port that is connected without a lit output on it, which the
+ * sleep missed, is forgotten in software only.
+ */
+void
+drv_xe_tc_wake(
+	struct xe_device *device)
+{
+	struct xe_outputs *outputs;
+	struct xe_output *output;
+	unsigned index;
+
+	/* Without outputs there is no port to read. */
+	outputs = device->outputs;
+	if (outputs == NULL)
+		return;
+
+	drv_xe_outputs_lock(device);
+
+	for (index = 0U; index < outputs->ports.count; index++) {
+		output = &outputs->output[index];
+		if (!output->has_tc)
+			continue;
+		if (output->tc.mode == XE_TC_DISCONNECTED || outputs->lit == output)
+			continue;
+
+		/* The hardware lost what the port held: the ownership, the TCSS power and the PICA's hold. */
+		if (output->tc.pica->users != 0U)
+			output->tc.pica->users--;
+		output->tc.mode = XE_TC_DISCONNECTED;
+		output->tc.max_lanes = 0U;
+	}
+
+	drv_xe_outputs_unlock(device);
 }

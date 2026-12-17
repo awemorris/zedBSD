@@ -168,6 +168,8 @@
 #define XE_CX0_LANE1_CLOCK		0x00000100U
 #define XE_CX0_SSC_PLLA			0x00000002U
 #define XE_CX0_SSC_PLLB			0x00000001U
+#define XE_CX0_UHBR10_KHZ		1000000U
+#define XE_CX0_UHBR20_KHZ		2000000U
 
 /*
  * The waits, in microseconds: the message bus (its slow wait, 1 ms), the
@@ -423,7 +425,7 @@ static int xe_cx0_wait_ack(struct xe_cx0 *phy, unsigned lane, unsigned type, uin
 static int xe_cx0_read_once(struct xe_cx0 *phy, unsigned lane, uint16_t address, uint8_t *value);
 static int xe_cx0_write_once(struct xe_cx0 *phy, unsigned lane, uint16_t address, uint8_t value, int committed);
 static int xe_c20_sram_write(struct xe_cx0 *phy, uint16_t address, uint16_t value);
-static void xe_cx0_clock_mux(struct xe_cx0 *phy);
+static void xe_cx0_clock_mux(struct xe_cx0 *phy, unsigned ssc, uint32_t port_clock_khz);
 static void xe_cx0_lane_reset(struct xe_cx0 *phy);
 static void xe_cx0_powerdown(struct xe_cx0 *phy, unsigned lanes, unsigned state);
 static int xe_c10_program(struct xe_cx0 *phy, const struct xe_c10_pll *pll);
@@ -603,8 +605,8 @@ drv_xe_cx0_enable(
 	/* The message bus timer, for the reads and writes that follow. */
 	xe_cx0_bus_timer(phy);
 
-	/* 1. The port's clock muxes and gating, no spread spectrum. */
-	xe_cx0_clock_mux(phy);
+	/* 1. The port's clock muxes and gating, the spread spectrum the PLL's settings say. */
+	xe_cx0_clock_mux(phy, pll->ssc, pll->clock_khz);
 
 	/* 2. The lanes out of reset. */
 	xe_cx0_lane_reset(phy);
@@ -936,6 +938,34 @@ drv_xe_cx0_base(
 	return XE_CX0_BLOCK_TC1 + (index - XE_PORT_TC1) * XE_CX0_BLOCK_STRIDE;
 }
 
+/* Reports the offset of one of a port's registers in the PICA. */
+uint32_t
+drv_xe_cx0_register(
+	unsigned ddi,
+	unsigned which)
+{
+	uint32_t base;
+
+	/* A DDI without a block has no registers. */
+	base = drv_xe_cx0_base(ddi);
+	if (base == 0U)
+		return 0U;
+
+	/* Succeeded or not: the register's place in the block. */
+	switch (which) {
+	case XE_CX0_REGISTER_BUF_CTL1:
+		return base + XE_CX0_BUF_CTL1;
+	case XE_CX0_REGISTER_BUF_CTL2:
+		return base + XE_CX0_BUF_CTL2;
+	case XE_CX0_REGISTER_BUF_CTL3:
+		return base + XE_CX0_BUF_CTL3;
+	case XE_CX0_REGISTER_CLOCK:
+		return base + XE_CX0_CLOCK;
+	default:
+		return 0U;
+	}
+}
+
 /*
  * Reports the table entry of a training setting: swing 0 takes entries 0
  * to 3 by pre-emphasis, swing 1 entries 4 to 6, swing 2 entries 7 and 8,
@@ -1221,7 +1251,9 @@ xe_c20_sram_write(
 
 /*
  * Sets the port's clock muxes: the lane reversal, the forward clock
- * ungated, the PHY's maximum PCLK as the DDI clock, no spread spectrum.
+ * ungated, the PHY's maximum PCLK as the DDI clock, and the spread
+ * spectrum of the PLL the link uses when ssc is nonzero (the second PLL,
+ * the first for the 10 and 20 Gbps rates).
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_cx0_phy.c
@@ -1229,7 +1261,9 @@ xe_c20_sram_write(
  */
 static void
 xe_cx0_clock_mux(
-	struct xe_cx0 *phy)
+	struct xe_cx0 *phy,
+	unsigned ssc,
+	uint32_t port_clock_khz)
 {
 	uint32_t value;
 
@@ -1243,6 +1277,15 @@ xe_cx0_clock_mux(
 	value = XE_CX0_FORWARD_UNGATE | XE_CX0_CLOCK_SELECT_MAXPCLK;
 	if (phy->reversal)
 		value |= XE_CX0_LANE1_CLOCK;
+
+	/* The spread spectrum of the PLL the rate uses. */
+	if (ssc != 0U) {
+		if (port_clock_khz == XE_CX0_UHBR10_KHZ || port_clock_khz == XE_CX0_UHBR20_KHZ) {
+			value |= XE_CX0_SSC_PLLA;
+		} else {
+			value |= XE_CX0_SSC_PLLB;
+		}
+	}
 	(void)drv_xe_de_rmw(phy->de,
 	    xe_cx0_reg(phy, XE_CX0_CLOCK, 0U),
 	    XE_CX0_LANE1_CLOCK | XE_CX0_FORWARD_UNGATE | XE_CX0_CLOCK_SELECT_MASK | XE_CX0_SSC_PLLA | XE_CX0_SSC_PLLB,
@@ -1615,4 +1658,46 @@ xe_cx0_log2(
 
 	/* Succeeded: the logarithm. */
 	return bits;
+}
+
+/*
+ * Reads a C10 PHY's PLL as it runs.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * (intel_c10pll_readout_hw_state()).
+ */
+int
+drv_xe_cx0_c10_readout(
+	struct xe_cx0 *phy,
+	struct xe_c10_pll *pll)
+{
+	unsigned index;
+	int error;
+
+	/* The result starts empty; the clock is the caller's. */
+	kern_memset(pll, 0, sizeof(*pll));
+
+	/* The vendor registers reachable over the bus, on lane 0 only. */
+	error = drv_xe_cx0_rmw(phy, XE_CX0_LANE0, XE_C10_CONTROL, 0U, XE_C10_CONTROL_BUS, 1);
+	if (error != 0)
+		return error;
+
+	/* The twenty PLL registers, from lane 0 whatever the lane reversal. */
+	for (index = 0U; index < 20U; index++) {
+		error = drv_xe_cx0_read(phy, 0U, (uint16_t)(XE_C10_PLL + index), &pll->pll[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The common and transmitter registers. */
+	error = drv_xe_cx0_read(phy, 0U, XE_C10_CMN, &pll->cmn);
+	if (error != 0)
+		return error;
+	error = drv_xe_cx0_read(phy, 0U, XE_C10_TX, &pll->tx);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PLL's settings. */
+	return 0;
 }
