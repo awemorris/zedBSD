@@ -136,7 +136,7 @@ drv_pc98_lgy98_init(
 
 	/* Drops the handler when it was registered. */
 	if (irq_registered)
-		(void)kern_irq_register(LGY_IRQ, NULL, NULL);
+		(void)kern_irq_unregister(LGY_IRQ, lgy_irq_handler, &lgy_dp);
 
 	/* Closes the device when something opened it. */
 	if (lgy_device->open_count != 0)
