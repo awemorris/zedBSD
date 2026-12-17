@@ -56,9 +56,17 @@
 #include "ace-internal.h"
 #include "ace-regs.h"
 
-/* The function the driver binds to: Intel's audio controller of Lunar Lake. */
+/* The vendor of the controllers the driver binds to: Intel. */
 #define ACE_PCI_VENDOR		0x8086U
-#define ACE_PCI_DEVICE		0xA828U
+
+/*
+ * The class of a controller that has the DSP's interface: audio, other
+ * (base class 4, subclass 1, programming interface 0).  A controller in the
+ * class of a High Definition Audio function (0x0403xx) is left to that
+ * driver.
+ */
+#define ACE_PCI_CLASS		0x040100U
+#define ACE_PCI_CLASS_MASK	0xFFFFFFU
 
 /* How long suspend waits for the worker to go quiet, and detach for it to end. */
 #define ACE_QUIESCE_MS		2000U
@@ -87,17 +95,54 @@
 #define ACE_STREAM_BITS		30U
 
 /*
- * The functions the driver binds to.
+ * The functions the driver binds to, with the generation of each in the
+ * driver data.
  *
- * The table lives as long as the driver is registered.
+ * The table lives as long as the driver is registered.  The first row is the
+ * Lunar Lake controller.
  */
 static const struct drv_pci_id ace_ids[] = {
 	{
-		ACE_PCI_VENDOR, ACE_PCI_DEVICE,
+		ACE_PCI_VENDOR, 0xA828U,
 		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
-		0,
-		0,
-		0
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_2
+	},
+	{
+		ACE_PCI_VENDOR, 0xE428U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_3
+	},
+	{
+		ACE_PCI_VENDOR, 0xE328U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_3
+	},
+	{
+		ACE_PCI_VENDOR, 0x4D28U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_3
+	},
+	{
+		ACE_PCI_VENDOR, 0x7E28U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_1
+	},
+	{
+		ACE_PCI_VENDOR, 0x7728U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_1
+	},
+	{
+		ACE_PCI_VENDOR, 0x7F50U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_1
 	}
 };
 
@@ -656,7 +701,8 @@ ace_pci_trouble(
 }
 
 /*
- * Says whether the driver binds to a function.
+ * Says whether the driver binds to a function: an Intel audio controller of
+ * the table whose class is the DSP's, not the High Definition Audio one.
  */
 static int
 ace_pci_match(
@@ -665,20 +711,30 @@ ace_pci_match(
 {
 	uint16_t vendor;
 	uint16_t product;
+	size_t index;
 
 	/* The id table has already narrowed the candidates. */
 	(void)id;
 
-	/* Only the controller of the supported platform matches. */
 	vendor = drv_pci_device_vendor(device);
 	product = drv_pci_device_product(device);
 	if (vendor != ACE_PCI_VENDOR)
 		return DRV_PCI_MATCH_NONE;
-	if (product != ACE_PCI_DEVICE)
+
+	/* A controller of the High Definition Audio class belongs to its own driver. */
+	if (drv_pci_device_class(device) != ACE_PCI_CLASS)
 		return DRV_PCI_MATCH_NONE;
 
-	/* Succeeded: the vendor and the device id both match. */
-	return DRV_PCI_MATCH_EXACT;
+	/* Looks the product up in the table. */
+	for (index = 0;
+	     index < sizeof(ace_ids) / sizeof(ace_ids[0]);
+	     index++) {
+		if (ace_ids[index].device == product)
+			return DRV_PCI_MATCH_EXACT;
+	}
+
+	/* The product is not in the table. */
+	return DRV_PCI_MATCH_NONE;
 }
 
 /*
@@ -699,8 +755,18 @@ ace_pci_attach(
 	unsigned index;
 	int error;
 
-	/* The id table has already narrowed the candidates. */
-	(void)id;
+	/*
+	 * The first generation's SoundWire audio goes through the DSP, which
+	 * needs its firmware: the driver does not bind, before it allocates or
+	 * touches the hardware.
+	 */
+	if (id->driver_data == ACE_GEN_1) {
+		kern_logf("ace: %04x:%04x is an ACE 1.x controller; its SoundWire audio needs the DSP firmware, not binding\n",
+			  (unsigned)drv_pci_device_vendor(device),
+			  (unsigned)drv_pci_device_product(device));
+
+		return ENODEV;
+	}
 
 	/* Remembers when the attach began, for the log. */
 	started = clock_ticks();
@@ -711,6 +777,7 @@ ace_pci_attach(
 		return ENOMEM;
 
 	ctl->pci = device;
+	ctl->gen = (enum ace_gen)id->driver_data;
 
 	/* No stream owns a bit of the interrupt status yet. */
 	for (index = 0;
@@ -1721,14 +1788,15 @@ ace_pci_log_identity(
 	if (error == 0 && bar.type != DRV_PCI_BAR_NONE)
 		bar4 = "yes";
 
-	kern_logf("ace: %04x:%02x:%02x.%x %04x:%04x class %06x bar0 %#llx size %#llx bar4 %s\n",
+	kern_logf("ace: %04x:%02x:%02x.%x %04x:%04x class %06x bar0 %#llx size %#llx bar4 %s%s\n",
 		  (unsigned)address.segment, (unsigned)address.bus,
 		  (unsigned)address.device, (unsigned)address.function,
 		  (unsigned)drv_pci_device_vendor(ctl->pci),
 		  (unsigned)drv_pci_device_product(ctl->pci),
 		  (unsigned)drv_pci_device_class(ctl->pci),
 		  (unsigned long long)ctl->bar0.physical_address,
-		  (unsigned long long)ctl->bar0.size, bar4);
+		  (unsigned long long)ctl->bar0.size, bar4,
+		  ctl->gen == ACE_GEN_3 ? " ace3" : "");
 }
 
 /*

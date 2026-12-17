@@ -1686,6 +1686,146 @@ test_second_detach(void)
 	world_free();
 }
 
+/* The identities the binding test flows through the PCI core's rule. */
+struct pci_case {
+	uint16_t device;
+	unsigned generation;
+	const char *identity_tail;
+};
+
+static const struct pci_case pci_cases[] = {
+	{ 0xA828U, 2U, "bar4 no\n" },
+	{ 0xE428U, 3U, "bar4 no ace3\n" },
+	{ 0xE328U, 3U, "bar4 no ace3\n" },
+	{ 0x4D28U, 3U, "bar4 no ace3\n" },
+	{ 0x7E28U, 1U, NULL },
+	{ 0x7728U, 1U, NULL },
+	{ 0x7F50U, 1U, NULL }
+};
+
+static const uint32_t pci_classes[] = { 0x040100U, 0x040101U, 0x040300U, 0x040380U };
+
+static unsigned mmio_touched;
+
+static uint32_t
+count_io(
+	void *context,
+	int write,
+	unsigned width,
+	uint32_t offset,
+	uint32_t value)
+{
+	(void)context;
+	(void)write;
+	(void)width;
+	(void)offset;
+	(void)value;
+	A_ADD(mmio_touched, 1);
+	return 0;
+}
+
+/*
+ * The PCI core's binding of the driver: which functions match, and what the
+ * generations do.  Every function of the table with the DSP's class (0x040100)
+ * binds; the HDA classes and 0x040101 do not.  The first generation stops
+ * before it allocates or touches anything, with one line.
+ */
+static void
+test_pci_binding(void)
+{
+	char line[160];
+	unsigned c;
+	unsigned k;
+	unsigned alloc;
+	unsigned calls;
+	size_t config;
+	int attach_error;
+	int score;
+
+	/* The table: 7 rows, the Lunar Lake controller first, the DSP class in each. */
+	world(1);
+	CHECK_EQ_INT((int)fake_pci_driver()->id_count, 7);
+	for (c = 0; c < 7U; c++) {
+		CHECK_EQ_U32(fake_pci_driver()->ids[c].vendor, 0x8086U);
+		CHECK_EQ_U32(fake_pci_driver()->ids[c].device, pci_cases[c].device);
+		CHECK_EQ_U32(fake_pci_driver()->ids[c].class_code, 0x040100U);
+		CHECK_EQ_U32(fake_pci_driver()->ids[c].class_mask, 0xFFFFFFU);
+		CHECK_EQ_U32((unsigned)fake_pci_driver()->ids[c].driver_data, pci_cases[c].generation);
+	}
+	world_free();
+
+	for (c = 0; c < 7U; c++) {
+		/* The classes that are not the DSP's are refused whatever the device is. */
+		world(1);
+		alloc = fake_alloc_count();
+		pci.product = pci_cases[c].device;
+		for (k = 1; k < 4U; k++) {
+			pci.class_code = pci_classes[k];
+			score = fake_pci_probe(&pci, &attach_error);
+			CHECK_EQ_INT(score, DRV_PCI_MATCH_NONE);
+			CHECK_EQ_INT(attach_error, 0);
+		}
+		CHECK_EQ_INT(fake_log_count("ace:"), 0);
+		CHECK_EQ_INT(fake_alloc_count(), alloc);
+		CHECK_EQ_INT(pci.driver_data == NULL, 1);
+		world_free();
+
+		/* A product that is not in the table does not match in the DSP's class either. */
+		if (c == 0U) {
+			world(1);
+			pci.product = 0x1234U;
+			pci.class_code = 0x040100U;
+			score = fake_pci_probe(&pci, &attach_error);
+			CHECK_EQ_INT(score, DRV_PCI_MATCH_NONE);
+			CHECK_EQ_INT(attach_error, 0);
+			world_free();
+		}
+
+		/* The DSP's class. */
+		world(1);
+		alloc = fake_alloc_count();
+		pci.product = pci_cases[c].device;
+		pci.class_code = 0x040100U;
+		if (pci_cases[c].generation == 1U) {
+			/* No allocation, no PCI call, no register access, one line. */
+			fake_mmio_set(count_io, NULL);
+			A_SET(mmio_touched, 0);
+			calls = fake_pci_calls();
+			config = fake_pci_config_count();
+			score = fake_pci_probe(&pci, &attach_error);
+			CHECK_EQ_INT(score, DRV_PCI_MATCH_EXACT);
+			CHECK_EQ_INT(attach_error, ENODEV);
+			(void)snprintf(line, sizeof(line),
+				       "ace: 8086:%04x is an ACE 1.x controller; its SoundWire audio needs the DSP firmware, not binding\n",
+				       (unsigned)pci_cases[c].device);
+			CHECK_EQ_INT(fake_log_count(line), 1);
+			CHECK_EQ_INT(fake_log_count("ace:"), 1);
+			CHECK_EQ_INT(fake_alloc_count(), alloc);
+			CHECK_EQ_U32(A_GET(mmio_touched), 0);
+			CHECK_EQ_U32(fake_pci_calls(), calls);
+			CHECK_EQ_INT((int)fake_pci_config_count() == (int)config, 1);
+			CHECK_EQ_INT(pci.driver_data == NULL, 1);
+			CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+			CHECK_EQ_INT(fake_threads_live(), 0);
+		} else {
+			/* Binds, and the identity line carries the third generation's mark. */
+			score = fake_pci_probe(&pci, &attach_error);
+			CHECK_EQ_INT(score, DRV_PCI_MATCH_EXACT);
+			CHECK_EQ_INT(attach_error, 0);
+			settle();
+			CHECK_EQ_INT((int)controller()->gen, (int)pci_cases[c].generation);
+			(void)snprintf(line, sizeof(line),
+				       "ace: 0000:00:1f.3 8086:%04x class 040100 bar0 0x6000000000 size 0x40000 %s",
+				       (unsigned)pci_cases[c].device, pci_cases[c].identity_tail);
+			CHECK_EQ_INT(fake_log_count(line), 1);
+			CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+			CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+			CHECK_EQ_INT(fake_alloc_count(), alloc);
+		}
+		world_free();
+	}
+}
+
 int
 main(void)
 {
@@ -1714,5 +1854,6 @@ main(void)
 	test_interrupt_restore();
 	test_suspend_cancels_job();
 	test_second_detach();
+	test_pci_binding();
 	return fake_kern_finish() != 0;
 }
