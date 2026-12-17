@@ -4,10 +4,12 @@
 
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
-// bind/prelude.c runs this over three natives: send(method, url, headerLines, body, callback) starts a request
-// (the page's loader; callback(error, status, url, headerLines, bodyText) is called on the page's event loop),
-// cancel(id) drops it, syncGet(url) is a blocking GET and syncSend(method, url, headers, body) a blocking request of any
-// method for a synchronous XMLHttpRequest.
+// bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode) starts a
+// request (the page's loader; callback(error, status, url, headerLines, bodyBuffer) is called on the page's event loop; the body
+// of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
+// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
+// a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
+// decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
   'use strict';
@@ -58,6 +60,16 @@
     }
     parts.push(out);
     return parts.join('');
+  }
+  // The body of a Request or a Response is its "source": null (none), a string, or a Uint8Array nobody writes to.
+  function bodyText(src) { return src === null ? '' : typeof src === 'string' ? src : native.decode(src); }
+  function bodyBytes(src) { return src === null ? new Uint8Array(0) : typeof src === 'string' ? utf8Encode(src) : copyBytes(src); }
+  function concatBytes(list) {
+    var total = 0, out, at = 0;
+    list.forEach(function (b) { total += b.length; });
+    out = new Uint8Array(total);
+    list.forEach(function (b) { out.set(b, at); at += b.length; });
+    return out;
   }
   if (!g.TextEncoder) {
     class TextEncoder {
@@ -162,7 +174,7 @@
   }
 
   // ---- Blob and File
-  // A Blob holds bytes; _text is their UTF-8 reading for the consumers that send text (fetch, FormData).
+  // A Blob holds bytes, which nothing writes to after it is made.
   function copyBytes(view) { var out = new Uint8Array(view.length); out.set(view); return out; }
   function partBytes(p) {
     if (p instanceof Blob) return p._bytes;
@@ -188,7 +200,6 @@
       hidden(this, '_bytes', bytes);
       hidden(this, '_type', blobType(options && options.type));
     }
-    get _text() { return utf8Decode(this._bytes); }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
     text() { return Promise.resolve(utf8Decode(this._bytes)); }
@@ -271,18 +282,22 @@
   def(FormData.prototype, Symbol.iterator, FormData.prototype.entries);
   tag(FormData, 'FormData');
   if (!g.FormData) def(g, 'FormData', FormData);
+  // The multipart body of a FormData as bytes: the text parts are UTF-8, a file's bytes go in as they are.
   function multipart(fd, boundary) {
-    var out = '';
+    var parts = [];
     fd._entries.forEach(function (e) {
-      out += '--' + boundary + '\r\n';
+      var head = '--' + boundary + '\r\n';
       if (typeof e[1] === 'string') {
-        out += 'Content-Disposition: form-data; name="' + e[0].replace(/"/g, '%22') + '"\r\n\r\n' + e[1].replace(/\r?\n/g, '\r\n') + '\r\n';
+        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name="' + e[0].replace(/"/g, '%22') + '"\r\n\r\n' + e[1].replace(/\r?\n/g, '\r\n') + '\r\n'));
       } else {
-        out += 'Content-Disposition: form-data; name="' + e[0].replace(/"/g, '%22') + '"; filename="' + e[1].name.replace(/"/g, '%22') + '"\r\n' +
-          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n' + e[1]._text + '\r\n';
+        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name="' + e[0].replace(/"/g, '%22') + '"; filename="' + e[1].name.replace(/"/g, '%22') + '"\r\n' +
+          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n'));
+        parts.push(e[1]._bytes);
+        parts.push(utf8Encode('\r\n'));
       }
     });
-    return out + '--' + boundary + '--\r\n';
+    parts.push(utf8Encode('--' + boundary + '--\r\n'));
+    return concatBytes(parts);
   }
   function urlencoded(fd) {
     var p = new g.URLSearchParams();
@@ -290,43 +305,43 @@
     return p.toString();
   }
 
-  // ---- The body of a Request or a Response: a string, and its Content-Type when none was given
+  // ---- The body of a Request or a Response: its source (null, a string or a Uint8Array), and its Content-Type when none was given
   function extractBody(body) {
     var boundary;
-    if (body === undefined || body === null) return { text: null, type: null };
-    if (typeof body === 'string') return { text: body, type: 'text/plain;charset=UTF-8' };
-    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { text: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
+    if (body === undefined || body === null) return { src: null, type: null };
+    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };
+    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
     if (body instanceof FormData) {
       boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
-      return { text: multipart(body, boundary), type: 'multipart/form-data; boundary=' + boundary };
+      return { src: multipart(body, boundary), type: 'multipart/form-data; boundary=' + boundary };
     }
-    if (body instanceof Blob) return { text: body._text, type: body.type || null };
-    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { text: partText(body), type: null };
-    return { text: String(body), type: 'text/plain;charset=UTF-8' };
+    if (body instanceof Blob) return { src: body._bytes, type: body.type || null };
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };
+    return { src: String(body), type: 'text/plain;charset=UTF-8' };
   }
   function bodyMixin(C) {
     var P = C.prototype;
     function consume(self) {
       if (self._used) return Promise.reject(new TypeError('Body has already been consumed.'));
       if (self._body !== null) self._used = true;
-      return Promise.resolve(self._body === null ? '' : self._body);
+      return Promise.resolve(self._body);
     }
     Object.defineProperty(P, 'bodyUsed', { get: function () { return !!this._used; }, configurable: true });
     Object.defineProperty(P, 'body', { get: function () { return null; }, configurable: true });
-    def(P, 'text', function text() { return consume(this); });
-    def(P, 'json', function json() { return consume(this).then(function (t) { return JSON.parse(t); }); });
-    def(P, 'arrayBuffer', function arrayBuffer() { return consume(this).then(function (t) { return utf8Encode(t).buffer; }); });
-    def(P, 'bytes', function bytes() { return consume(this).then(function (t) { return utf8Encode(t); }); });
+    def(P, 'text', function text() { return consume(this).then(bodyText); });
+    def(P, 'json', function json() { return consume(this).then(function (src) { return JSON.parse(bodyText(src)); }); });
+    def(P, 'arrayBuffer', function arrayBuffer() { return consume(this).then(function (src) { return bodyBytes(src).buffer; }); });
+    def(P, 'bytes', function bytes() { return consume(this).then(bodyBytes); });
     def(P, 'blob', function blob() {
       var type = this.headers.get('content-type') || '';
-      return consume(this).then(function (t) { return new Blob([t], { type: type }); });
+      return consume(this).then(function (src) { return new Blob([src === null ? '' : src], { type: type }); });
     });
     def(P, 'formData', function formData() {
       var type = lower(this.headers.get('content-type') || '');
-      return consume(this).then(function (t) {
+      return consume(this).then(function (src) {
         var fd = new FormData(), p;
         if (type.indexOf('application/x-www-form-urlencoded') !== 0) throw new TypeError('Failed to fetch');
-        p = new g.URLSearchParams(t);
+        p = new g.URLSearchParams(bodyText(src));
         p.forEach(function (v, k) { fd.append(k, v); });
         return fd;
       });
@@ -341,8 +356,8 @@
       status = init.status === undefined ? 200 : Number(init.status);
       if (status < 200 || status > 599) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ') is outside the range [200, 599].');
       headers = new Headers(init.headers);
-      if (b.text !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
-      hidden(this, '_body', b.text);
+      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
+      hidden(this, '_body', b.src);
       hidden(this, '_used', false);
       hidden(this, '_status', status);
       hidden(this, '_statusText', init.statusText === undefined ? (STATUS_TEXT[status] || '') : String(init.statusText));
@@ -384,6 +399,8 @@
 
   // ---- Request
   var METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
+  var CREDENTIALS = ['omit', 'same-origin', 'include'];
+  var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];
   class Request {
     constructor(input, init) {
       var src = input instanceof Request ? input : null, b, method, headers;
@@ -395,13 +412,17 @@
       headers = new Headers(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
-      b = init.body !== undefined ? extractBody(init.body) : (src ? { text: src._body, type: null } : { text: null, type: null });
-      if (b.text !== null && (method === 'GET' || method === 'HEAD')) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
-      if (b.text !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
-      hidden(this, '_body', b.text);
+      b = init.body !== undefined ? extractBody(init.body) : (src ? { src: src._body, type: null } : { src: null, type: null });
+      if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
+      if (init.credentials !== undefined && CREDENTIALS.indexOf(String(init.credentials)) < 0)
+        throw new TypeError("Failed to construct 'Request': The provided value '" + init.credentials + "' is not a valid enum value of type RequestCredentials.");
+      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
+        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
+      hidden(this, '_body', b.src);
       hidden(this, '_used', false);
-      hidden(this, '_credentials', init.credentials !== undefined ? init.credentials : (src ? src._credentials : 'same-origin'));
-      hidden(this, '_mode', init.mode !== undefined ? init.mode : (src ? src._mode : 'cors'));
+      hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
+      hidden(this, '_mode', init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors'));
       hidden(this, '_cache', init.cache !== undefined ? init.cache : (src ? src._cache : 'default'));
       hidden(this, '_redirect', init.redirect !== undefined ? init.redirect : (src ? src._redirect : 'follow'));
       hidden(this, '_referrer', init.referrer !== undefined ? init.referrer : (src ? src._referrer : 'about:client'));
@@ -430,13 +451,13 @@
   function sameOrigin(url) {
     try { return new g.URL(url).origin === g.location.origin; } catch (e) { return true; }
   }
-  function startRequest(method, url, headers, body, callback) {
+  function startRequest(method, url, headers, body, callback, credentials, mode) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
-    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, text) {
-      if (sync) { queued = [error, status, finalUrl, lines, text]; return; }
-      callback(error, status, finalUrl, lines, text);
-    });
+    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer) {
+      if (sync) { queued = [error, status, finalUrl, lines, buffer]; return; }
+      callback(error, status, finalUrl, lines, buffer);
+    }, credentials, mode);
     sync = false;
     if (queued) Promise.resolve().then(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
     return id;
@@ -455,13 +476,14 @@
         headers.set('origin', g.location.origin);
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
-      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, text) {
+      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer) {
         var response;
         if (finished) return;
         finished = true;
         if (signal && onabort) signal.removeEventListener('abort', onabort);
         if (error !== 0) { reject(networkError()); return; }
-        response = new Response(status === 204 || status === 205 || status === 304 || request._method === 'HEAD' ? null : text, { status: status < 200 ? 200 : status, headers: new Headers() });
+        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });
+        if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) response._body = new Uint8Array(buffer);
         response._status = status;
         response._statusText = STATUS_TEXT[status] || '';
         response._headers = parseHeaderLines(lines);
@@ -472,7 +494,7 @@
           response._headers.set('content-type', (/^data:([^,;]*)/i.exec(request._url) || [0, 'text/plain'])[1] || 'text/plain');
         }
         resolve(response);
-      });
+      }, request._credentials, request._mode);
       if (signal) {
         onabort = function () {
           if (finished) return;
@@ -488,7 +510,7 @@
     def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {
       var b = extractBody(data), h = new Headers();
       if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);
-      try { startRequest('POST', new g.URL(String(url), g.location.href).href, headerLines(h), b.text === null ? '' : b.text, function () {}); } catch (e) { return false; }
+      try { startRequest('POST', new g.URL(String(url), g.location.href).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
       return true;
     });
   }
@@ -597,7 +619,9 @@
       hidden(this, '_headers', new Headers());
       hidden(this, '_status', 0);
       hidden(this, '_statusText', '');
-      hidden(this, '_text', '');
+      hidden(this, '_body', null);
+      hidden(this, '_textCache', null);
+      hidden(this, '_responseCache', null);
       hidden(this, '_responseHeaders', new Headers());
       hidden(this, '_responseUrl', '');
       hidden(this, '_responseType', '');
@@ -624,26 +648,40 @@
       if (this._state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.", 'InvalidStateError');
       this._responseType = String(v);
     }
+    // The response as text, read from the bytes the first time it is asked for.
+    _textOf() {
+      if (this._textCache === null) this._textCache = bodyText(this._body);
+      return this._textCache;
+    }
+    // Forgets the response (a new open, an abort, a timeout, an error).
+    _clear() { this._body = null; this._textCache = null; this._responseCache = null; }
     get responseText() {
       if (this._responseType !== '' && this._responseType !== 'text')
         throw new DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + this._responseType + "').", 'InvalidStateError');
-      return this._state === 4 || this._state === 3 ? this._text : '';
+      return this._state === 4 || this._state === 3 ? this._textOf() : '';
     }
     get response() {
-      var t = this._text;
-      if (this._state !== 4 && !(this._state === 3 && (this._responseType === '' || this._responseType === 'text'))) return this._responseType === '' || this._responseType === 'text' ? '' : null;
-      switch (this._responseType) {
-        case 'json': try { return JSON.parse(t); } catch (e) { return null; }
-        case 'arraybuffer': return utf8Encode(t).buffer;
-        case 'blob': return new Blob([t], { type: this._responseHeaders.get('content-type') || '' });
-        case 'document':
-          try { return new g.DOMParser().parseFromString(t, (this._responseHeaders.get('content-type') || 'text/html').split(';')[0]); } catch (e) { return null; }
-        default: return t;
+      var type = this._responseType, value;
+      if (this._state !== 4 && !(this._state === 3 && (type === '' || type === 'text'))) return type === '' || type === 'text' ? '' : null;
+      if (type === '' || type === 'text') return this._textOf();
+      // The object of a binary type is made once: the same one is returned each time.
+      if (this._responseCache === null) {
+        switch (type) {
+          case 'json': try { value = JSON.parse(this._textOf()); } catch (e) { value = null; } break;
+          case 'arraybuffer': value = bodyBytes(this._body).buffer; break;
+          case 'blob': value = new Blob([this._body === null ? '' : this._body], { type: this._responseHeaders.get('content-type') || '' }); break;
+          case 'document':
+            try { value = new g.DOMParser().parseFromString(this._textOf(), (this._responseHeaders.get('content-type') || 'text/html').split(';')[0]); } catch (e) { value = null; }
+            break;
+          default: value = this._textOf(); break;
+        }
+        this._responseCache = { value: value };
       }
+      return this._responseCache.value;
     }
     get responseXML() {
       if (this._state !== 4) return null;
-      try { return new g.DOMParser().parseFromString(this._text, 'text/xml'); } catch (e) { return null; }
+      try { return new g.DOMParser().parseFromString(this._textOf(), 'text/xml'); } catch (e) { return null; }
     }
     open(method, url, async, user, password) {
       var m = String(method);
@@ -655,7 +693,7 @@
       this._url = new g.URL(String(url), g.location.href).href;
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
-      this._status = 0; this._statusText = ''; this._text = ''; this._responseHeaders = new Headers(); this._sent = false;
+      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;
       if (this._state !== 1) setState(this, 1); else fire(this, 'readystatechange');
     }
     setRequestHeader(name, value) {
@@ -674,8 +712,8 @@
       if (this._id) { native.cancel(this._id); this._id = 0; }
       if (this._timer) { clearTimeout(this._timer); this._timer = 0; }
     }
-    _finish(error, status, finalUrl, lines, text) {
-      var self = this, kind = error !== 0 ? 'error' : 'load';
+    _finish(error, status, finalUrl, lines, buffer) {
+      var kind = error !== 0 ? 'error' : 'load', length;
       this._id = 0;
       if (this._timer) { clearTimeout(this._timer); this._timer = 0; }
       if (error === 0) {
@@ -686,15 +724,16 @@
         if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))
           this._responseHeaders.set('content-type', (/^data:([^,;]*)/i.exec(this._url) || [0, 'text/plain'])[1] || 'text/plain');
         setState(this, 2);
-        this._text = text;
+        this._body = new Uint8Array(buffer);
+        length = this._body.length;
         setState(this, 3);
-        fire(this, 'progress', utf8Encode(text).length);
+        fire(this, 'progress', length);
         setState(this, 4);
       } else {
-        this._status = 0; this._text = '';
+        this._status = 0; this._clear();
         setState(this, 4);
       }
-      fire(this, kind, kind === 'load' ? utf8Encode(this._text).length : 0);
+      fire(this, kind, kind === 'load' ? (this._body === null ? 0 : this._body.length) : 0);
       fire(this, 'loadend');
     }
     send(body) {
@@ -703,7 +742,7 @@
       if (this._method === 'GET' || this._method === 'HEAD') body = null;
       b = extractBody(body);
       headers = new Headers(this._headers);
-      if (b.text !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
+      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
       if (!headers.has('referer') && /^https?:/.test(g.location.href)) headers.set('referer', g.location.href.split('#')[0]);
       if (!headers.has('origin') && /^https?:/.test(g.location.href) && (this._method !== 'GET' && this._method !== 'HEAD' || !sameOrigin(this._url)))
@@ -714,7 +753,7 @@
       if (!this._async) {
         // A web resource is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && /^https?:/i.test(new URL(this._url, g.location.href).href)) {
-          got = native.syncSend(this._method, this._url, headerLines(headers), b.text);
+          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
           return;
@@ -729,22 +768,22 @@
         this._timer = setTimeout(function () {
           self._timer = 0;
           if (self._id) { native.cancel(self._id); self._id = 0; }
-          self._status = 0; self._text = '';
+          self._status = 0; self._clear();
           setState(self, 4);
           fire(self, 'timeout');
           fire(self, 'loadend');
         }, this._timeout);
       }
-      this._id = startRequest(this._method, this._url, headerLines(headers), b.text, function (error, status, finalUrl, lines, text) {
-        self._finish(error, status, finalUrl, lines, text);
-      });
+      this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {
+        self._finish(error, status, finalUrl, lines, buffer);
+      }, this._withCredentials ? 'include' : 'same-origin', 'cors');
     }
     abort() {
       var active = this._id !== 0 || this._timer !== 0;
       this._abortQuiet();
       if (this._state === 4 || (this._state === 1 && !this._sent) || this._state === 0) { this._state = 0; return; }
       if (active || this._state === 2 || this._state === 3 || this._sent) {
-        this._status = 0; this._text = ''; this._responseHeaders = new Headers();
+        this._status = 0; this._clear(); this._responseHeaders = new Headers();
         setState(this, 4);
         fire(this, 'abort');
         fire(this, 'loadend');

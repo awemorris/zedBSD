@@ -189,9 +189,24 @@ struct bind_image {
 };
 
 /*
+ * How a request treats cookies (bind_request.credentials, from the request's credentials mode) and how far it may
+ * reach across origins (bind_request.mode, from the request's mode).  0 is the default of each.
+ */
+#define BIND_CREDENTIALS_SAME_ORIGIN	0
+#define BIND_CREDENTIALS_OMIT		1
+#define BIND_CREDENTIALS_INCLUDE	2
+#define BIND_MODE_CORS			0
+#define BIND_MODE_SAME_ORIGIN		1
+#define BIND_MODE_NO_CORS		2
+#define BIND_MODE_NAVIGATE		3
+
+/*
  * A request a script makes (fetch and XMLHttpRequest): the
  * method, the URL (resolved by the host against the page), the header lines
- * (each "Name: value" ending in CR LF, or NULL) and the body (NULL for none).
+ * (each "Name: value" ending in CR LF, or NULL) and the body (NULL for none;
+ * the bytes are sent as they are).  credentials and mode are what the script
+ * asked for (a BIND_CREDENTIALS_* and a BIND_MODE_*): the host applies them
+ * (cookies and the CORS check); a host that does not yet leaves them unused.
  */
 struct bind_request {
 	const char *method;
@@ -199,6 +214,8 @@ struct bind_request {
 	const char *headers;
 	const unsigned char *body;
 	size_t body_length;
+	int credentials;
+	int mode;
 };
 
 /*
