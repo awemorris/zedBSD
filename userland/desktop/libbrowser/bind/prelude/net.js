@@ -319,15 +319,42 @@
     if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };
     return { src: String(body), type: 'text/plain;charset=UTF-8' };
   }
+  var ReadableStreamClass = g.ReadableStream;
   function bodyMixin(C) {
     var P = C.prototype;
+    // The stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
+    function bodyStream(self) {
+      var stream = new ReadableStreamClass({
+        pull: function (c) {
+          var src = self._body;
+          if (self._aborted) { c.error(self._abortReason); return; }
+          if (typeof src === 'string') src = utf8Encode(src);
+          else if (!self._owned || self._cloned) src = copyBytes(src);
+          if (src.length > 0) c.enqueue(src);
+          c.close();
+        },
+        cancel: function () { }
+      }, { highWaterMark: 0 });
+      return stream;
+    }
     function consume(self) {
       if (self._used) return Promise.reject(new TypeError('Body has already been consumed.'));
+      if (self._stream && (self._stream.locked || self._stream._disturbed)) return Promise.reject(new TypeError('Body is unusable: Body has already been read'));
       if (self._body !== null) self._used = true;
       return Promise.resolve(self._body);
     }
-    Object.defineProperty(P, 'bodyUsed', { get: function () { return !!this._used; }, configurable: true });
-    Object.defineProperty(P, 'body', { get: function () { return null; }, configurable: true });
+    Object.defineProperty(P, 'bodyUsed', { get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
+    Object.defineProperty(P, 'body', {
+      get: function () {
+        if (this._body === null) return null;
+        if (!this._stream) {
+          hidden(this, '_stream', bodyStream(this));
+          if (this._used) { this._stream.getReader(); this._stream._disturbed = true; }
+        }
+        return this._stream;
+      },
+      configurable: true
+    });
     def(P, 'text', function text() { return consume(this).then(bodyText); });
     def(P, 'json', function json() { return consume(this).then(function (src) { return JSON.parse(bodyText(src)); }); });
     def(P, 'arrayBuffer', function arrayBuffer() { return consume(this).then(function (src) { return bodyBytes(src).buffer; }); });
@@ -359,6 +386,11 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
+      hidden(this, '_stream', null);
+      hidden(this, '_owned', false);
+      hidden(this, '_cloned', false);
+      hidden(this, '_aborted', false);
+      hidden(this, '_abortReason', undefined);
       hidden(this, '_status', status);
       hidden(this, '_statusText', init.statusText === undefined ? (STATUS_TEXT[status] || '') : String(init.statusText));
       hidden(this, '_headers', headers);
@@ -375,8 +407,9 @@
     get type() { return this._type; }
     clone() {
       var r;
-      if (this._used) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       r = new Response(null, { status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
+      this._cloned = r._cloned = true;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
       return r;
     }
@@ -421,6 +454,12 @@
         throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
+      hidden(this, '_stream', null);
+      hidden(this, '_owned', false);
+      hidden(this, '_cloned', false);
+      hidden(this, '_aborted', false);
+      hidden(this, '_abortReason', undefined);
+      if (src && b.src !== null && init.body === undefined) src._cloned = this._cloned = true;
       hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
       hidden(this, '_mode', init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors'));
       hidden(this, '_cache', init.cache !== undefined ? init.cache : (src ? src._cache : 'default'));
@@ -465,7 +504,7 @@
   function networkError() { return new TypeError('Failed to fetch'); }
   def(g, 'fetch', function fetch(input, init) {
     return new Promise(function (resolve, reject) {
-      var request, signal, headers, body, id, finished = false, onabort, abortReason;
+      var request, signal, headers, body, id, finished = false, onabort, abortReason, response;
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
       abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
@@ -477,13 +516,12 @@
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
       id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer) {
-        var response;
         if (finished) return;
         finished = true;
-        if (signal && onabort) signal.removeEventListener('abort', onabort);
-        if (error !== 0) { reject(networkError()); return; }
+        if (error !== 0) { if (signal && onabort) signal.removeEventListener('abort', onabort); reject(networkError()); return; }
         response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });
-        if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) response._body = new Uint8Array(buffer);
+        if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }
+        if (signal && onabort && response._body === null) signal.removeEventListener('abort', onabort);
         response._status = status;
         response._statusText = STATUS_TEXT[status] || '';
         response._headers = parseHeaderLines(lines);
@@ -497,7 +535,15 @@
       }, request._credentials, request._mode);
       if (signal) {
         onabort = function () {
-          if (finished) return;
+          if (finished) {
+            // The response is out; its body stream, if it is not finished, fails with the reason.
+            if (response && response._body !== null && !response._aborted) {
+              response._aborted = true;
+              response._abortReason = abortReason();
+              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abortReason);
+            }
+            return;
+          }
           finished = true;
           native.cancel(id);
           reject(abortReason());
