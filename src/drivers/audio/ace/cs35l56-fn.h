@@ -15,8 +15,27 @@
 #ifndef ACE_CS35L56_FN_H
 #define ACE_CS35L56_FN_H
 
+#include <stdint.h>
+
 #include "ace-fn.h"
 #include "cs35l56.h"
+
+/*
+ * The data of one amplifier: the amplifier itself and what the codec's list
+ * said of it.
+ *
+ * One instance stands for one amplifier.  The controller holds it, with the
+ * size the operations record states.  The list's values are copied at bind,
+ * so the record that held them is not kept.
+ */
+struct cs35l56_fn {
+	/* fields: begin */
+	struct cs35l56 amp;
+	unsigned number;
+	uint32_t type;
+	uint32_t select_mask;
+	/* fields: end */
+};
 
 /*
  * The operations of the CS35L56 amplifier's driver.

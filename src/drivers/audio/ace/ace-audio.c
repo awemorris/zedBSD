@@ -329,7 +329,7 @@ ace_audio_route_update(
 	 * written once it can.
 	 */
 	if (usable != 0 && error == 0 && ctl->volume_dirty[0] != 0U) {
-		error = cs42l43_volume_set(&ctl->codec, &ctl->volume[0]);
+		error = cs42l43_volume_set(&ctl->codec_fn.codec, &ctl->volume[0]);
 		if (error == 0) {
 			ctl->volume_dirty[0] = 0;
 			if (audio_route_speaker(ctl->route_out) != 0)
@@ -426,7 +426,7 @@ audio_route_sync(
 	if (audio_route_speaker(ctl->route_out) != 0 && audio_route_speaker(out) == 0)
 		audio_amps_pause(ctl, ACE_AUDIO_AMPS_PAUSE);
 
-	error = cs42l43_route_set(&ctl->codec, out, in, cancel);
+	error = cs42l43_route_set(&ctl->codec_fn.codec, out, in, cancel);
 	if (error != 0)
 		return error;
 
@@ -434,7 +434,7 @@ audio_route_sync(
 	ctl->route_in = in;
 
 	/* The codec comes up with the volume the mixer holds. */
-	error = cs42l43_volume_set(&ctl->codec, &ctl->volume[0]);
+	error = cs42l43_volume_set(&ctl->codec_fn.codec, &ctl->volume[0]);
 	if (error == 0 && audio_route_speaker(out) != 0)
 		audio_amps_volume(ctl);
 
@@ -702,7 +702,7 @@ audio_set_volume(
 	/* The hardware takes the value only while the controller serves audio. */
 	usable = audio_usable(ctl);
 	if (usable != 0)
-		error = cs42l43_volume_set(&ctl->codec, volume);
+		error = cs42l43_volume_set(&ctl->codec_fn.codec, volume);
 
 	/*
 	 * The value is kept either way; a failed write keeps the old one.  A
@@ -812,7 +812,7 @@ audio_prepare_hw(
 
 	/* Takes a reference on the codec's clock unless the stream holds one. */
 	if (ctl->dir[dir].pll_held == 0U) {
-		error = cs42l43_pll_get(&ctl->codec, NULL);
+		error = cs42l43_pll_get(&ctl->codec_fn.codec, NULL);
 		if (error != 0)
 			return error;
 
@@ -866,7 +866,7 @@ audio_unprepare(
 
 	/* The clock reference is returned whatever the hardware says. */
 	if (ctl->dir[dir].pll_held != 0U) {
-		cs42l43_pll_put(&ctl->codec);
+		cs42l43_pll_put(&ctl->codec_fn.codec);
 		ctl->dir[dir].pll_held = 0;
 	}
 }
@@ -923,7 +923,7 @@ audio_run(
 	}
 
 	/* Last the codec's output is let through. */
-	error = cs42l43_mute(&ctl->codec, 0);
+	error = cs42l43_mute(&ctl->codec_fn.codec, 0);
 	if (error != 0)
 		return error;
 
@@ -981,7 +981,7 @@ audio_halt(
 			if (amps != ACE_AUDIO_AMPS_KEEP)
 				audio_amps_pause(ctl, amps);
 
-			error = cs42l43_mute(&ctl->codec, 1);
+			error = cs42l43_mute(&ctl->codec_fn.codec, 1);
 			if (error != 0)
 				kern_logf("ace: mute failed: %d\n", error);
 		}
@@ -1272,7 +1272,7 @@ audio_amps_volume(
 
 		mutex_lock(&ctl->amp_mutex);
 
-		error = cs35l56_volume_set(&ctl->amp[index], audio_amp_level(ctl, index));
+		error = cs35l56_volume_set(&ctl->amp_fn[index].amp, audio_amp_level(ctl, index));
 
 		mutex_unlock(&ctl->amp_mutex);
 
@@ -1305,7 +1305,7 @@ audio_amps_play(
 		if ((ctl->amp_held & (1U << index)) != 0U)
 			continue;
 
-		amp = &ctl->amp[index];
+		amp = &ctl->amp_fn[index].amp;
 
 		mutex_lock(&ctl->amp_mutex);
 
@@ -1363,13 +1363,13 @@ audio_amps_pause(
 			if (mutex_trylock(&ctl->amp_mutex) == 0)
 				continue;
 
-			error = cs35l56_shutdown(&ctl->amp[index]);
+			error = cs35l56_shutdown(&ctl->amp_fn[index].amp);
 		} else {
 			mutex_lock(&ctl->amp_mutex);
 
 			error = 0;
-			if (ctl->amp[index].state == CS35L56_PLAYING)
-				error = cs35l56_pause(&ctl->amp[index]);
+			if (ctl->amp_fn[index].amp.state == CS35L56_PLAYING)
+				error = cs35l56_pause(&ctl->amp_fn[index].amp);
 		}
 
 		mutex_unlock(&ctl->amp_mutex);

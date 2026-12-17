@@ -44,11 +44,13 @@
 #include <uapi/audio.h>
 #include <uapi/errno.h>
 
+#include "ace-acpi-bag.h"
 #include "ace-acpi.h"
 #include "ace-audio.h"
 #include "ace-caps.h"
 #include "ace-ctrl.h"
 #include "ace-dsd.h"
+#include "ace-fn.h"
 #include "ace-fw.h"
 #include "ace-io.h"
 #include "ace-nhlt.h"
@@ -56,8 +58,10 @@
 #include "ace-setup.h"
 #include "ace-stream.h"
 #include "cs35l56-cal.h"
+#include "cs35l56-fn.h"
 #include "cs35l56-wmfw.h"
 #include "cs35l56.h"
+#include "cs42l43-fn.h"
 #include "cs42l43-seq.h"
 #include "cs42l43-spi.h"
 #include "cs42l43.h"
@@ -123,6 +127,49 @@ enum ace_gen {
 	ACE_GEN_1 = 1,
 	ACE_GEN_2 = 2,
 	ACE_GEN_3 = 3
+};
+
+/*
+ * The most functions, amplifiers and links the controller's tables hold, and
+ * how many codecs and amplifiers the controller's own storage can serve until
+ * the driver allocates them: one codec and two amplifiers.
+ */
+#define ACE_FNS_MAX		8U
+#define ACE_AMPS_MAX		4U
+#define ACE_FNS_EMBEDDED	1U
+#define ACE_AMPS_EMBEDDED	2U
+
+/*
+ * One codec the controller drives: the operations that serve it, its data,
+ * where it sits, the device number the bus gave it and whether it answered.
+ *
+ * ops and priv are set at attach and never changed; dev_num and present are
+ * set by the worker and protected by ctl_mutex.  child_count is the number of
+ * amplifiers the codec lists.
+ */
+struct ace_fn_inst {
+	/* fields: begin */
+	const struct ace_codec_ops *ops;
+	void *priv;
+	unsigned link;
+	unsigned acpi_index;
+	struct sdw_adr adr;
+	unsigned dev_num;
+	unsigned present;
+	unsigned child_count;
+	/* fields: end */
+};
+
+/*
+ * One amplifier under a codec: the operations that serve it, its data and
+ * the codec it sits under.  Set at attach and never changed.
+ */
+struct ace_amp_inst {
+	/* fields: begin */
+	const struct ace_amp_ops *ops;
+	void *priv;
+	unsigned parent;
+	/* fields: end */
 };
 
 /*
@@ -294,6 +341,11 @@ struct ace_controller {
 	struct sdw_cdns cdns;
 	struct sdw_bus bus;
 	struct sdw_ports ports;
+	/*
+	 * The next two records are no longer used: the codec and the
+	 * amplifiers are the ones in codec_fn and amp_fn, which the drivers of
+	 * the codec tables serve.
+	 */
 	struct cs42l43 codec;
 	struct cs35l56 amp[2];
 	struct ace_stream_pool pool;
@@ -329,6 +381,22 @@ struct ace_controller {
 	struct sdw_adr codec_adr;
 	unsigned codec_dev;
 	struct sdw_bus_shape shape;
+
+	/*
+	 * The functions and amplifiers the drivers of the codec tables serve.
+	 * The data of the one codec and the two amplifiers is stored here until
+	 * the driver allocates it; fn[] and amps[] point into it.  The
+	 * vendor properties are what the codec's driver reads its amplifier
+	 * list from.  All are set at attach and never changed, except the
+	 * fields of fn[] that name the worker as their writer.
+	 */
+	struct ace_acpi_bag acpi_bag;
+	struct cs42l43_fn codec_fn;
+	struct cs35l56_fn amp_fn[ACE_AMPS_EMBEDDED];
+	struct ace_fn_inst fn[ACE_FNS_MAX];
+	unsigned fn_count;
+	struct ace_amp_inst amps[ACE_AMPS_MAX];
+	unsigned amp_slots;
 };
 
 /*

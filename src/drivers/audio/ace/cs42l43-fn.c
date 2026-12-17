@@ -40,9 +40,6 @@
  */
 #define FN_SMART_AMP_FUNCTION	1U
 
-/* The most amplifiers the codec's property list may name. */
-#define FN_SIDECARS_MAX		4U
-
 /* The largest value a vendor property of the amplifier list may have. */
 #define FN_PROP_MAX		0xFFFFFFFFU
 
@@ -50,8 +47,8 @@
 #define FN_NAME_MAX		48U
 
 /* The file the codec's patch is read from and the largest the file may be. */
-#define FN_PATCH_PATH		"/lib/firmware/cs42l43.bin"
-#define FN_PATCH_MAX		0x100000U
+#define CS42L43_FN_PATCH_PATH	"/lib/firmware/cs42l43.bin"
+#define CS42L43_FN_PATCH_MAX	0x100000U
 
 /*
  * The sign bit and the range of the 9-bit signed volume step of the codec.
@@ -67,24 +64,6 @@
 static const struct ace_fn_port fn_ports[] = {
 	{ 5U, 0U, 2U, 16U, ACE_FN_ENDPOINT_HEADPHONE | ACE_FN_ENDPOINT_SPEAKER },
 	{ 1U, 1U, 2U, 16U, ACE_FN_ENDPOINT_HEADSET_MIC | ACE_FN_ENDPOINT_INTERNAL_MIC }
-};
-
-/*
- * The data of one codec: the codec itself, the control bus it lends and the
- * amplifier list the vendor properties gave.
- *
- * One instance stands for one codec on the bus.  The controller allocates it
- * with the size the operations record states.  The amplifier list is copied
- * out of the property array at creation, so the array is not kept.
- */
-struct cs42l43_fn {
-	struct cs42l43 codec;
-	struct ace_ctrl_bus spi;
-	unsigned child_count;
-	uint32_t child_type[FN_SIDECARS_MAX];
-	uint32_t child_mask[FN_SIDECARS_MAX];
-	unsigned child_cal_valid[FN_SIDECARS_MAX];
-	unsigned child_cal_index[FN_SIDECARS_MAX];
 };
 
 /* Forward declarations of the static functions. */
@@ -123,8 +102,8 @@ const struct ace_codec_ops cs42l43_fn_ops = {
 	1U,
 	1U,
 	SDW_PR_INT1_IMPL_DEF,
-	FN_PATCH_PATH,
-	FN_PATCH_MAX,
+	CS42L43_FN_PATCH_PATH,
+	CS42L43_FN_PATCH_MAX,
 	fn_create,
 	fn_children,
 	fn_child_bus,
@@ -147,8 +126,8 @@ const struct ace_codec_ops cs42l43_fn_ops = {
 /*
  * Creates the codec's data: reads the amplifier list out of the properties.
  *
- * The amplifier count must be at most FN_SIDECARS_MAX and every value must
- * fit 32 bits, or the firmware's list is not believed.  The properties are
+ * The amplifier count must be at most CS42L43_FN_SIDECARS_MAX and every
+ * value must fit 32 bits, or the firmware's list is not believed.  The properties are
  * lent for the call, so everything needed later is copied.
  */
 static int
@@ -173,7 +152,7 @@ fn_create(
 
 	/* Reads how many amplifiers there are; none are listed when the property is absent. */
 	error = ace_fn_prop_find(env->props, env->prop_count, FN_SMART_AMP_FUNCTION,
-				 "01fa-sidecar-instances", FN_SIDECARS_MAX, &value, &found);
+				 "01fa-sidecar-instances", CS42L43_FN_SIDECARS_MAX, &value, &found);
 	if (error != 0)
 		return EINVAL;
 	count = 0;

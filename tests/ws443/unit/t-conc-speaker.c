@@ -654,7 +654,7 @@ amp_state(
 
 	ctl = controller();
 	mutex_lock(&ctl->amp_mutex);
-	state = ctl->amp[index].state;
+	state = ctl->amp_fn[index].amp.state;
 	mutex_unlock(&ctl->amp_mutex);
 	return state;
 }
@@ -1306,7 +1306,7 @@ test_jack_switch(void)
 	CHECK_EQ_U32(amp_reg(0, A_ASP_EN1), 0);
 	CHECK_EQ_U32(amps_ready_now(), 3);
 	CHECK_EQ_U32(ctl->dir[0].state, ACE_STREAM_RUNNING);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 
 	/* Taken out: the speaker plays again at once, without a new start. */
 	jack_event(0, 0, 0x8);

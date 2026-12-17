@@ -40,22 +40,11 @@
  */
 #define ACE_SETUP_POLL_MS	10U
 
-/*
- * How long the set-up waits for the root file system when the codec needs its
- * patch file, the largest patch file it reads, and where the file is.
- */
+/* How long the set-up waits for the root file system when the codec needs its patch file. */
 #define ACE_SETUP_ROOT_MS	30000U
-#define ACE_SETUP_PATCH_MAX	0x100000U
-#define ACE_SETUP_PATCH_PATH	"/lib/firmware/cs42l43.bin"
 
-/*
- * The largest firmware file of an amplifier that is read, how long the
- * worker waits between looks at the amplifiers that play, and the largest
- * speaker identifier that names a firmware file.
- */
-#define ACE_SETUP_AMP_FILE_MAX	0x100000U
+/* How long the worker waits between looks at the amplifiers that play. */
 #define ACE_SETUP_AMP_CHECK_MS	1000U
-#define ACE_SETUP_SPEAKER_ID_MAX 0x7FFFFFFFU
 
 /* How many times in a row the codec's interrupt status is read and acknowledged. */
 #define ACE_SETUP_ALERT_ROUNDS	8U
@@ -109,7 +98,7 @@ static void setup_fail(struct ace_controller *ctl, const char *stage, int error)
 static void setup_amps_probe(struct ace_controller *ctl);
 static int setup_amps(struct ace_controller *ctl, const struct ace_cancel *cancel, unsigned init_spi);
 static int setup_amp_one(struct ace_controller *ctl, unsigned index, const struct ace_cancel *cancel);
-static int setup_amp_files(struct ace_controller *ctl, unsigned index, struct ace_fw_image *wmfw, struct ace_fw_image *bin, const char **wmfw_name, const char **bin_name, char names[][ACE_FW_NAME_MAX], const struct ace_cancel *cancel);
+static void setup_fn_mark(struct ace_controller *ctl, unsigned dev_num, unsigned present);
 static unsigned setup_amps_verify(struct ace_controller *ctl);
 static uint64_t setup_amp_monitor(struct ace_controller *ctl);
 static int setup_boot(struct ace_controller *ctl, const struct ace_cancel *cancel);
@@ -876,7 +865,7 @@ setup_job(
 	const struct ace_cancel *cancel)
 {
 	struct ace_setup_action action;
-	struct cs42l43_identity identity;
+	struct ace_fn_inst *fn;
 	const char *stage;
 	uint64_t started;
 	unsigned device;
@@ -885,6 +874,9 @@ setup_job(
 
 	/* Remembers when the job began, for the log. */
 	started = clock_ticks();
+
+	/* No codec has answered yet in this run of the job. */
+	setup_fn_mark(ctl, 0, 0);
 
 	/* An interrupted job restarts from a bus that is reset. */
 	stage = "bus-reset";
@@ -920,10 +912,13 @@ setup_job(
 
 	/* Binds the codec to the number the bus gave it, then reads its identity. */
 	ctl->codec_dev = device;
-	cs42l43_bind(&ctl->codec, &ctl->bus, device);
+	setup_fn_mark(ctl, device, 1);
+
+	fn = &ctl->fn[0];
+	fn->ops->bind(fn->priv, &ctl->bus, device);
 
 	stage = "identify";
-	error = cs42l43_probe(&ctl->codec, &identity);
+	error = fn->ops->probe(fn->priv);
 	if (error != 0) {
 		setup_fail(ctl, stage, error);
 
@@ -1023,12 +1018,19 @@ setup_boot(
 	struct ace_controller *ctl,
 	const struct ace_cancel *cancel)
 {
+	struct ace_fn_inst *fn;
 	struct ace_fw_image image;
 	int error;
 
+	fn = &ctl->fn[0];
+
 	/* Tries without the patch first; most codecs do not need it. */
-	error = cs42l43_boot(&ctl->codec, NULL, cancel);
+	error = fn->ops->boot(fn->priv, NULL, cancel);
 	if (error != ENOENT)
+		return error;
+
+	/* A codec with no patch file has nothing more to try. */
+	if (fn->ops->patch_path == NULL)
 		return error;
 
 	/* The patch is on the root file system, which may not be mounted yet. */
@@ -1036,11 +1038,11 @@ setup_boot(
 	if (error != 0)
 		return error;
 
-	error = ace_fw_load(ACE_SETUP_PATCH_PATH, ACE_SETUP_PATCH_MAX, &image);
+	error = ace_fw_load(fn->ops->patch_path, fn->ops->patch_max, &image);
 	if (error != 0)
 		return error;
 
-	error = cs42l43_boot(&ctl->codec, &image, cancel);
+	error = fn->ops->boot(fn->priv, &image, cancel);
 	ace_fw_free(&image);
 	if (error != 0)
 		return error;
@@ -1150,64 +1152,73 @@ setup_publish(
 }
 
 /*
+ * Records the device number the bus gave the codec and whether it answered.
+ *
+ * The worker writes both under ctl_mutex; the number is 0 and the codec is
+ * not present until an enumeration finds it.
+ */
+static void
+setup_fn_mark(
+	struct ace_controller *ctl,
+	unsigned dev_num,
+	unsigned present)
+{
+	mutex_lock(&ctl->ctl_mutex);
+
+	ctl->fn[0].dev_num = dev_num;
+	ctl->fn[0].present = present;
+
+	mutex_unlock(&ctl->ctl_mutex);
+}
+
+/*
  * Identifies the speaker amplifiers and learns their firmware state after a
  * reset.
  *
- * The amplifiers are the ones the firmware's sidecar list names, at most the
- * two the controller has.  The SPI master of the codec is set up first.  A
- * failure is logged and does not stop the set-up: the machine then has no
- * speaker.  The chip select pin mask the firmware gives each amplifier is
- * logged so that it can be compared with the pin that answered.
+ * The amplifiers are the ones the codec's driver lists, at most the two the
+ * controller has.  The SPI master of the codec is set up first.  A failure
+ * is logged and does not stop the set-up: the machine then has no speaker.
+ * The drivers log what they read, so the chip select pin mask the firmware
+ * gives each amplifier can be compared with the pin that answered.
  */
 static void
 setup_amps_probe(
 	struct ace_controller *ctl)
 {
-	struct cs35l56_identity identity;
-	unsigned count;
+	struct ace_fn_inst *fn;
 	unsigned index;
 	int error;
 
-	/* A machine with no sidecar list has no amplifier to read. */
-	count = ctl->acpi.sidecar_count;
-	if (count == 0U) {
-		kern_logf("cs35l56: no amplifier is listed\n");
+	fn = &ctl->fn[0];
+
+	/* A machine with no amplifier listed has none to read; the codec's driver says so. */
+	if (fn->child_count == 0U) {
+		(void)fn->ops->children_init(fn->priv, 0);
 
 		return;
 	}
-
-	/* The controller has two amplifiers. */
-	if (count > 2U)
-		count = 2U;
 
 	/* The codec's SPI master carries every frame to the amplifiers. */
-	error = cs42l43_spi_init(&ctl->codec);
-	if (error != 0) {
-		kern_logf("cs42l43: spi master setup failed: %d\n", error);
-
+	error = fn->ops->children_init(fn->priv, fn->child_count);
+	if (error != 0)
 		return;
-	}
 
 	/* Reads the amplifiers one after the other. */
 	for (index = 0;
-	     index < count;
+	     index < ctl->amp_slots;
 	     index++) {
-		kern_logf("cs35l56: amp %u acpi type %#x spi mask %#x\n", index,
-			  (unsigned)ctl->acpi.sidecar_type[index],
-			  (unsigned)ctl->acpi.sidecar_spi_mask[index]);
+		if (ctl->amps[index].ops == NULL)
+			continue;
 
 		/* The amplifiers share the lock, so their work runs one at a time. */
 		mutex_lock(&ctl->amp_mutex);
 
-		error = cs35l56_identify(&ctl->amp[index], &identity);
-		if (error == 0)
-			error = cs35l56_probe_reset(&ctl->amp[index], &identity);
+		error = ctl->amps[index].ops->probe(ctl->amps[index].priv);
 
 		mutex_unlock(&ctl->amp_mutex);
 
-		/* Reports the amplifier that could not be read. */
-		if (error != 0)
-			kern_logf("cs35l56: amp %u probe failed: %d\n", index, error);
+		/* The amplifier's driver logs the one that could not be read. */
+		(void)error;
 	}
 }
 
@@ -1227,7 +1238,7 @@ setup_amps(
 	const struct ace_cancel *cancel,
 	unsigned init_spi)
 {
-	unsigned count;
+	struct ace_fn_inst *fn;
 	unsigned index;
 	int error;
 
@@ -1240,28 +1251,24 @@ setup_amps(
 	mutex_unlock(&ctl->ctl_mutex);
 
 	/* A machine with no amplifier has nothing to do here. */
-	count = ctl->acpi.sidecar_count;
-	if (count == 0U)
+	fn = &ctl->fn[0];
+	if (fn->child_count == 0U)
 		return 0;
-
-	/* The controller has two amplifiers. */
-	if (count > 2U)
-		count = 2U;
 
 	/* The codec's SPI master carries every frame to the amplifiers. */
 	if (init_spi != 0U) {
-		error = cs42l43_spi_init(&ctl->codec);
-		if (error != 0) {
-			kern_logf("cs42l43: spi master setup failed: %d\n", error);
-
+		error = fn->ops->children_init(fn->priv, fn->child_count);
+		if (error != 0)
 			return 0;
-		}
 	}
 
 	/* The amplifiers are set up one after the other. */
 	for (index = 0;
-	     index < count;
+	     index < ctl->amp_slots;
 	     index++) {
+		if (ctl->amps[index].ops == NULL)
+			continue;
+
 		if (ace_cancel_requested(cancel) != 0)
 			return ECANCELED;
 
@@ -1286,119 +1293,32 @@ setup_amp_one(
 	unsigned index,
 	const struct ace_cancel *cancel)
 {
-	struct cs35l56_fw_state fw_state;
-	struct cs35l56_fw_key key;
-	struct ace_fw_image wmfw;
-	struct ace_fw_image bin;
-	char names[4][ACE_FW_NAME_MAX];
-	const struct ace_fw_image *wmfw_use;
-	const struct ace_fw_image *bin_use;
-	const char *wmfw_name;
-	const char *bin_name;
-	const char *kind;
-	struct cs35l56 *amp;
-	unsigned long long uid_log;
-	uint64_t uid;
-	unsigned names_count;
+	struct ace_fn_env env;
 	unsigned ready;
 	int error;
 
-	amp = &ctl->amp[index];
-	memset(&wmfw, 0, sizeof(wmfw));
-	memset(&bin, 0, sizeof(bin));
-	wmfw_name = NULL;
-	bin_name = NULL;
+	/* What the amplifier's driver may look at while it starts. */
+	memset(&env, 0, sizeof(env));
+	env.link = ctl->fn[0].link;
+	env.adr = ctl->acpi.peripheral_adr;
+	env.ssid_vendor = drv_pci_device_subvendor(ctl->pci);
+	env.ssid_device = drv_pci_device_subproduct(ctl->pci);
 
 	/* The amplifiers share the lock, so their work runs one at a time. */
 	mutex_lock(&ctl->amp_mutex);
 
-	/* Resets it and learns whether its firmware runs. */
-	error = cs35l56_start(amp, &fw_state, cancel);
-	if (error != 0) {
-		mutex_unlock(&ctl->amp_mutex);
-
-		/* A failure is logged by the amplifier; the speaker goes without it. */
-		if (error == ECANCELED)
-			return ECANCELED;
-
-		return 0;
-	}
-
-	/* The unique identifier is shown so a calibration can be matched to it later. */
-	uid = 0;
-	(void)cs35l56_uid_build(fw_state.otp, &uid);
-	uid_log = (unsigned long long)uid;
-	kern_logf("cs35l56: amp %u uid %#llx\n", index, uid_log);
-
-	/* Says which files fit this amplifier on this machine. */
-	memset(&key, 0, sizeof(key));
-	key.ssid = ((uint32_t)drv_pci_device_subvendor(ctl->pci) << 16) | (uint32_t)drv_pci_device_subproduct(ctl->pci);
-	key.rev = (unsigned)(fw_state.revid & 0xFFU);
-	key.secured = fw_state.secured;
-	key.reinit = fw_state.fw_missing == 0U ? 1U : 0U;
-	key.fw_version = fw_state.fw_ver & 0xFFFFFFU;
-	key.speaker_id = -1;
-	if (ctl->acpi.spk_id_valid != 0U && ctl->acpi.spk_id <= ACE_SETUP_SPEAKER_ID_MAX)
-		key.speaker_id = (int)ctl->acpi.spk_id;
-	key.side = index;
-
-	kind = "patch";
-	if (fw_state.fw_missing == 0U)
-		kind = "reinit";
-
-	/* Reads the files; an amplifier with none runs the firmware it has. */
-	error = ace_fw_cs35l56_names(&key, names, 4U, &names_count);
-	if (error == 0)
-		error = setup_amp_files(ctl, index, &wmfw, &bin, &wmfw_name, &bin_name, names, cancel);
-	else
-		kern_logf("cs35l56: amp %u firmware names failed: %d\n", index, error);
-
-	if (error == ECANCELED) {
-		ace_fw_free(&wmfw);
-		ace_fw_free(&bin);
-
-		mutex_unlock(&ctl->amp_mutex);
-
-		return ECANCELED;
-	}
-
-	/* Names the files, so the log says which firmware an amplifier runs. */
-	if (wmfw_name == NULL && bin_name == NULL)
-		kern_logf("cs35l56: amp %u firmware %s file none\n", index, kind);
-	if (wmfw_name != NULL)
-		kern_logf("cs35l56: amp %u firmware %s file %s\n", index, kind, wmfw_name);
-	if (bin_name != NULL)
-		kern_logf("cs35l56: amp %u firmware %s file %s\n", index, kind, bin_name);
-
-	/* Applies what was read. */
-	wmfw_use = NULL;
-	if (wmfw.data != NULL)
-		wmfw_use = &wmfw;
-
-	bin_use = NULL;
-	if (bin.data != NULL)
-		bin_use = &bin;
-
-	error = cs35l56_fw_apply(amp, wmfw_use, bin_use, NULL, cancel);
-
-	ace_fw_free(&wmfw);
-	ace_fw_free(&bin);
-
-	/* Notes whether the amplifier can play, before the lock is let go. */
+	/* Resets it, reads the firmware files that fit and applies them. */
 	ready = 0;
-	if (amp->state == CS35L56_READY)
-		ready = 1;
+	error = ctl->amps[index].ops->start(ctl->amps[index].priv, &env, ctl->acpi_bag.prop,
+					    ctl->acpi_bag.count, cancel, &ready);
 
 	mutex_unlock(&ctl->amp_mutex);
 
 	if (error == ECANCELED)
 		return ECANCELED;
 
-	if (error != 0)
-		kern_logf("cs35l56: amp %u firmware failed: %d\n", index, error);
-
 	/* A ready amplifier joins the speaker route at the worker's next look. */
-	if (ready != 0U && error == 0) {
+	if (ready != 0U) {
 		mutex_lock(&ctl->ctl_mutex);
 
 		ctl->amp_ready |= 1U << index;
@@ -1409,92 +1329,6 @@ setup_amp_one(
 	}
 
 	/* Succeeded: the amplifier is ready or left out. */
-	return 0;
-}
-
-/*
- * Reads the firmware files of an amplifier by the rules of the names: the
- * program image with the side qualifier first, then without it; a program
- * image found with the qualifier needs the tuning with it, and otherwise the
- * tuning is looked for with the qualifier and then without.
- *
- * The images are filled with what was read and *wmfw_name and *bin_name point
- * into names for the files found.  A missing file is not an error; a stop
- * request is returned as ECANCELED.  When the tuning the program image needs
- * is missing, neither is used.
- */
-static int
-setup_amp_files(
-	struct ace_controller *ctl,
-	unsigned index,
-	struct ace_fw_image *wmfw,
-	struct ace_fw_image *bin,
-	const char **wmfw_name,
-	const char **bin_name,
-	char names[][ACE_FW_NAME_MAX],
-	const struct ace_cancel *cancel)
-{
-	unsigned with_side;
-	int error;
-
-	(void)ctl;
-
-	/* The files are on the root file system, which may not be mounted yet. */
-	error = ace_fw_wait_root(cancel, ACE_SETUP_ROOT_MS);
-	if (error == ECANCELED)
-		return error;
-	if (error != 0) {
-		kern_logf("cs35l56: amp %u firmware files not read: %d\n", index, error);
-
-		return 0;
-	}
-
-	/* The program image, with the side qualifier first. */
-	with_side = 0;
-	error = ace_fw_load(names[0], ACE_SETUP_AMP_FILE_MAX, wmfw);
-	if (error == 0) {
-		*wmfw_name = names[0];
-		with_side = 1;
-	} else {
-		if (error != ENOENT)
-			kern_logf("cs35l56: amp %u %s not read: %d\n", index, names[0], error);
-
-		error = ace_fw_load(names[1], ACE_SETUP_AMP_FILE_MAX, wmfw);
-		if (error == 0)
-			*wmfw_name = names[1];
-		else if (error != ENOENT)
-			kern_logf("cs35l56: amp %u %s not read: %d\n", index, names[1], error);
-	}
-
-	if (ace_cancel_requested(cancel) != 0)
-		return ECANCELED;
-
-	/* A program image found with the qualifier is tuned only with the qualifier. */
-	error = ace_fw_load(names[2], ACE_SETUP_AMP_FILE_MAX, bin);
-	if (error == 0) {
-		*bin_name = names[2];
-	} else {
-		if (error != ENOENT)
-			kern_logf("cs35l56: amp %u %s not read: %d\n", index, names[2], error);
-
-		if (with_side == 0U) {
-			error = ace_fw_load(names[3], ACE_SETUP_AMP_FILE_MAX, bin);
-			if (error == 0)
-				*bin_name = names[3];
-			else if (error != ENOENT)
-				kern_logf("cs35l56: amp %u %s not read: %d\n", index, names[3], error);
-		}
-	}
-
-	/* The tuning the program image needs is missing: the program image alone is not used. */
-	if (with_side != 0U && *bin_name == NULL) {
-		kern_logf("cs35l56: amp %u tuning for %s is missing\n", index, *wmfw_name);
-
-		ace_fw_free(wmfw);
-		*wmfw_name = NULL;
-	}
-
-	/* Succeeded: the files that exist are read. */
 	return 0;
 }
 
@@ -1510,9 +1344,6 @@ static unsigned
 setup_amps_verify(
 	struct ace_controller *ctl)
 {
-	struct cs35l56_identity identity;
-	enum cs35l56_state before;
-	unsigned count;
 	unsigned index;
 	unsigned ready;
 	unsigned stale;
@@ -1520,13 +1351,12 @@ setup_amps_verify(
 
 	stale = 0;
 
-	count = ctl->acpi.sidecar_count;
-	if (count > 2U)
-		count = 2U;
-
 	for (index = 0;
-	     index < count;
+	     index < ctl->amp_slots;
 	     index++) {
+		if (ctl->amps[index].ops == NULL)
+			continue;
+
 		mutex_lock(&ctl->ctl_mutex);
 
 		ready = ctl->amp_ready & (1U << index);
@@ -1536,23 +1366,15 @@ setup_amps_verify(
 		if (ready == 0U)
 			continue;
 
-		/* Reading the identity changes the state, which a good amplifier gets back. */
+		/* The amplifier's driver reads its identity and logs the one that lost its firmware. */
 		mutex_lock(&ctl->amp_mutex);
 
-		before = ctl->amp[index].state;
-		error = cs35l56_identify(&ctl->amp[index], &identity);
-		if (error == 0 && identity.fw_missing == 0U)
-			ctl->amp[index].state = before;
-		else
-			error = EIO;
+		error = ctl->amps[index].ops->verify(ctl->amps[index].priv);
 
 		mutex_unlock(&ctl->amp_mutex);
 
-		if (error != 0) {
-			kern_logf("cs35l56: amp %u lost its firmware: %d\n", index, error);
-
+		if (error != 0)
 			stale++;
-		}
 	}
 
 	/* The number of amplifiers to set up again. */
@@ -1616,7 +1438,7 @@ setup_amp_monitor(
 			if (mutex_trylock(&ctl->amp_mutex) == 0)
 				continue;
 
-			amp = &ctl->amp[index];
+			amp = &ctl->amp_fn[index].amp;
 			events = 0;
 			if (amp->state == CS35L56_PLAYING) {
 				error = cs35l56_check(amp, &events);
@@ -1808,7 +1630,7 @@ setup_revive(
 	const char **stage,
 	unsigned *amps_stale)
 {
-	struct cs42l43_identity identity;
+	struct ace_fn_inst *fn;
 	uint32_t relid;
 	unsigned device;
 	int error;
@@ -1831,15 +1653,18 @@ setup_revive(
 	/* The codec is identified again, as after the first enumeration. */
 	*stage = "identify";
 	ctl->codec_dev = device;
-	cs42l43_bind(&ctl->codec, &ctl->bus, device);
+	setup_fn_mark(ctl, device, 1);
 
-	error = cs42l43_probe(&ctl->codec, &identity);
+	fn = &ctl->fn[0];
+	fn->ops->bind(fn->priv, &ctl->bus, device);
+
+	error = fn->ops->probe(fn->priv);
 	if (error != 0)
 		return error;
 
 	/* A reset indicator of 0 shows that the chip was reset, which loses the SPI master's set-up. */
 	*stage = "reset-indicator";
-	error = cs42l43_relid(&ctl->codec, &relid);
+	error = fn->ops->reset_seen(fn->priv, &relid);
 	if (error != 0)
 		return error;
 
@@ -1851,12 +1676,10 @@ setup_revive(
 	/*
 	 * The SPI master is set up again after a chip reset, in a step of its
 	 * own, without the codec's lock.  Only the speaker needs it, so a
-	 * failure is logged and the headphone goes on.
+	 * failure is logged by the codec's driver and the headphone goes on.
 	 */
-	if (relid == 0U && ctl->acpi.sidecar_count != 0U) {
-		error = cs42l43_spi_init(&ctl->codec);
-		if (error != 0)
-			kern_logf("cs42l43: spi master setup failed: %d\n", error);
+	if (relid == 0U && fn->child_count != 0U) {
+		error = fn->ops->children_init(fn->priv, fn->child_count);
 
 		/*
 		 * The amplifiers were not reset with the codec, but they only
@@ -1915,11 +1738,11 @@ setup_route_restore(
 	if (out == CS42L43_OUT_NONE && in == CS42L43_IN_NONE)
 		return 0;
 
-	error = cs42l43_route_set(&ctl->codec, out, in, cancel);
+	error = cs42l43_route_set(&ctl->codec_fn.codec, out, in, cancel);
 	if (error != 0)
 		return error;
 
-	error = cs42l43_volume_set(&ctl->codec, &volume);
+	error = cs42l43_volume_set(&ctl->codec_fn.codec, &volume);
 	if (error != 0)
 		return error;
 
@@ -2420,7 +2243,7 @@ setup_alert(
 		if ((status & SDW_PR_INT1_IMPL_DEF) != 0U) {
 			memset(&events, 0, sizeof(events));
 
-			error = cs42l43_alert_service(&ctl->codec, &events);
+			error = cs42l43_alert_service(&ctl->codec_fn.codec, &events);
 			if (error != 0)
 				kern_logf("ace: codec interrupt service failed: %d\n", error);
 			else if (events.tip_plug != 0U || events.tip_unplug != 0U)
@@ -2495,7 +2318,7 @@ setup_jack_read(
 	if (go == 0U)
 		return;
 
-	error = cs42l43_jack_state(&ctl->codec, &jack);
+	error = cs42l43_jack_state(&ctl->codec_fn.codec, &jack);
 	if (error != 0) {
 		kern_logf("ace: jack read failed: %d\n", error);
 
