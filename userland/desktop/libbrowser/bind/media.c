@@ -221,7 +221,7 @@ media_element_argument(
 	unsigned count,
 	struct dom_element **element)
 {
-	struct dom_element *found;
+	struct dom_element *found = NULL;
 	int status;
 
 	/* An element. */
