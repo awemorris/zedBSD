@@ -17,6 +17,7 @@
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "apps/keiland-linux/backend/audio/pump.h"
+#include "apps/keiland-linux/backend/audio/alsa.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -165,6 +166,21 @@ kl_backend_audio_stream_open(
 
 	/* Succeeded: the stream, or NULL with errno. */
 	return stream;
+}
+
+/*
+ * Starts making a stream on alsa-lib's PCM of a name (alsa.h).
+ */
+struct kl_backend_audio_stream *
+kl_backend_audio_stream_open_pcm(
+	const struct kl_backend_audio_stream_format *format,
+	const char *name)
+{
+	/* Not written yet. */
+	(void)format;
+	(void)name;
+	errno = ENOSYS;
+	return NULL;
 }
 
 /* Opens alsa-lib and finds its calls, once; returns 1 when every call was found. */
