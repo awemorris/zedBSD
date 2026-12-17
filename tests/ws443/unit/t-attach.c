@@ -812,6 +812,120 @@ test_wrong_codec(void)
 }
 
 /*
+ * What the firmware lists for the SoundWire link decides whether the driver
+ * binds.  A peripheral of another codec, no peripheral and a sidecar
+ * amplifier of another type each stop the attach before the link is started;
+ * a machine with no sidecar amplifier goes on.
+ */
+#define UNSUP_UUID_PROPS "Buffer [16] 14 D8 FF DA BA 6E 8C 4D 8A 91 BC 9B BF 4A A3 01"
+#define UNSUP_LINK_PATH "\\_SB_.PC00.HDAS.IDA_.SNDW"
+#define UNSUP_PERIPHERAL_PATH "\\_SB_.PC00.HDAS.IDA_.SNDW.SWD6"
+#define UNSUP_FUNCTION_PATH "\\_SB_.PC00.HDAS.IDA_.SNDW.SWD6.AF01"
+
+static struct drv_acpi_node *
+unsup_node(
+	const char *path)
+{
+	struct drv_acpi_node *node;
+
+	node = NULL;
+	CHECK_EQ_INT(drv_acpi_lookup(NULL, path, &node), 0);
+	CHECK(node != NULL);
+	return node;
+}
+
+static void
+unsup_set(
+	const char *path,
+	const char *name,
+	const char *text)
+{
+	int error;
+
+	error = acpimodel_replace_value(unsup_node(path), name, acpimodel_parse_object(text));
+	CHECK_EQ_INT(error, 0);
+}
+
+/* The attach stops with the reason logged and the link never started. */
+static void
+check_unsupported_attach(
+	const char *line,
+	unsigned alloc)
+{
+	CHECK_EQ_INT(fake_log_count(line), 1);
+	CHECK_EQ_INT(fake_log_count("ace: attach stopped at acpi: 19\n"), 1);
+	check_failed_attach(line, ENODEV, alloc);
+	pthread_mutex_lock(&world_mutex);
+	CHECK_EQ_U32(mem_get(LCTL, 4) & (SPA | CPA | LCTL_INTEN), 0);
+	CHECK_EQ_U32(mem_get(ACE_REG_GCTL, 4) & ACE_GCTL_CRST, 0);
+	pthread_mutex_unlock(&world_mutex);
+	CHECK_EQ_INT(fake_log_count("sdw: link 0 up"), 0);
+	CHECK_EQ_INT(fake_log_count("sdw: no peripheral on link 0\n"), 0);
+}
+
+static void
+test_unsupported_machine(void)
+{
+	unsigned alloc;
+
+	/* Another codec: the address of a Realtek peripheral. */
+	world(1);
+	alloc = fake_alloc_count();
+	unsup_set(UNSUP_PERIPHERAL_PATH, "_ADR", "Integer 0x30025D071301");
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
+	check_unsupported_attach("ace: SoundWire codec 025d:0713 on link 0 is not supported, not binding\n", alloc);
+	world_free();
+
+	/* No peripheral on the link. */
+	world(1);
+	alloc = fake_alloc_count();
+	acpimodel_remove_node(unsup_node(UNSUP_PERIPHERAL_PATH));
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
+	CHECK_EQ_INT(fake_log_count("ace: no SoundWire peripheral listed for link 0\n"), 1);
+	check_unsupported_attach("ace: no supported SoundWire codec on link 0, not binding\n", alloc);
+	world_free();
+
+	/* Another type of sidecar amplifier. */
+	world(1);
+	alloc = fake_alloc_count();
+	unsup_set(UNSUP_FUNCTION_PATH, "EXT0",
+		  "Package [2] { " UNSUP_UUID_PROPS ", Package [3] { "
+		  "Package [2] { String \"01fa-sidecar-instances\", Integer 0x1 }, "
+		  "Package [2] { String \"01fa-sidecar-0-sidecar-type\", Integer 0x3557 }, "
+		  "Package [2] { String \"01fa-sidecar-0-spi-ss-gpio-mask\", Integer 0x100 } } }");
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
+	check_unsupported_attach("ace: sidecar amplifier 0 type 0x3557 is not supported, not binding\n", alloc);
+	world_free();
+
+	/* The second of two amplifiers is of another type. */
+	world(1);
+	alloc = fake_alloc_count();
+	unsup_set(UNSUP_FUNCTION_PATH, "EXT0",
+		  "Package [2] { " UNSUP_UUID_PROPS ", Package [5] { "
+		  "Package [2] { String \"01fa-sidecar-instances\", Integer 0x2 }, "
+		  "Package [2] { String \"01fa-sidecar-0-sidecar-type\", Integer 0x3556 }, "
+		  "Package [2] { String \"01fa-sidecar-0-spi-ss-gpio-mask\", Integer 0x100 }, "
+		  "Package [2] { String \"01fa-sidecar-1-sidecar-type\", Integer 0x3557 }, "
+		  "Package [2] { String \"01fa-sidecar-1-spi-ss-gpio-mask\", Integer 0x80000000 } } }");
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
+	check_unsupported_attach("ace: sidecar amplifier 1 type 0x3557 is not supported, not binding\n", alloc);
+	world_free();
+
+	/* No sidecar amplifier at all: the attach goes past the check. */
+	world(1);
+	alloc = fake_alloc_count();
+	unsup_set(UNSUP_FUNCTION_PATH, "EXT0", "Package [0] { }");
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	CHECK(wait_log("ace: attach done in", 5000) || fake_log_count("ace: attach stopped") != 0);
+	CHECK_EQ_INT(fake_log_count("not binding"), 0);
+	CHECK_EQ_INT(fake_log_count("ace: attach stopped at acpi"), 0);
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	CHECK_EQ_INT(fake_alloc_count(), alloc);
+	world_free();
+}
+
+/*
  * The hard interrupt handler: what it counts, acknowledges and wakes.
  */
 static void
@@ -1582,6 +1696,7 @@ main(void)
 	test_attach_hardware_failures();
 	test_no_peripheral();
 	test_wrong_codec();
+	test_unsupported_machine();
 	test_hard_irq();
 	test_poll_path();
 	test_suspend_resume();
