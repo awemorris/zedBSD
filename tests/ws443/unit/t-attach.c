@@ -485,16 +485,16 @@ wait_jack(
 	unsigned ms)
 {
 	struct ace_controller *ctl;
-	enum cs42l43_jack jack;
+	enum ace_jack jack;
 	unsigned waited;
 
 	ctl = controller();
-	jack = CS42L43_PLUG_UNKNOWN;
+	jack = ACE_JACK_UNKNOWN;
 	for (waited = 0; waited < ms; waited++) {
 		mutex_lock(&ctl->ctl_mutex);
 		jack = ctl->jack;
 		mutex_unlock(&ctl->ctl_mutex);
-		if (jack != CS42L43_PLUG_UNKNOWN)
+		if (jack != ACE_JACK_UNKNOWN)
 			return 1;
 		usleep(1000);
 	}

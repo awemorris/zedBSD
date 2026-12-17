@@ -251,9 +251,9 @@ wait_log_more(
 
 static void
 route_get(
-	enum cs42l43_out *out,
-	enum cs42l43_in *in,
-	enum cs42l43_jack *jack)
+	enum ace_out *out,
+	enum ace_in *in,
+	enum ace_jack *jack)
 {
 	struct ace_controller *ctl;
 
@@ -267,14 +267,14 @@ route_get(
 
 static int
 wait_route(
-	enum cs42l43_out out_want,
-	enum cs42l43_in in_want,
-	enum cs42l43_jack jack_want,
+	enum ace_out out_want,
+	enum ace_in in_want,
+	enum ace_jack jack_want,
 	unsigned ms)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned waited;
 
 	for (waited = 0; waited < ms; waited++) {
@@ -439,12 +439,12 @@ volume_mute(
 
 static int
 wait_out(
-	enum cs42l43_out want,
+	enum ace_out want,
 	unsigned ms)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned waited;
 
 	for (waited = 0; waited < ms; waited++) {
@@ -662,7 +662,7 @@ scene_main(void)
 
 	/* A headset: the output goes to the headphone and the microphone to the headset. */
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
-	CHECK(wait_route(CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, CS42L43_PLUG_HEADSET, 20000));
+	CHECK(wait_route(ACE_OUT_HEADPHONE, ACE_IN_NONE, ACE_JACK_HEADSET, 20000));
 	settle();
 	mark("plug");
 	CHECK_EQ_INT(fake_audio_open(0), 0);
@@ -670,7 +670,7 @@ scene_main(void)
 	settle();
 	mark("headset-play");
 	CHECK_EQ_INT(fake_audio_open(1), 0);
-	CHECK(wait_route(CS42L43_OUT_HEADPHONE, CS42L43_IN_HEADSET_MIC, CS42L43_PLUG_HEADSET, 20000));
+	CHECK(wait_route(ACE_OUT_HEADPHONE, ACE_IN_HEADSET_MIC, ACE_JACK_HEADSET, 20000));
 	cap_fragment();
 	cap_fragment();
 	settle();
@@ -682,7 +682,7 @@ scene_main(void)
 
 	/* The headset is taken out. */
 	jack_event(0, 0, MSM_UNPLUG);
-	CHECK(wait_route(CS42L43_OUT_SPEAKER, CS42L43_IN_NONE, CS42L43_PLUG_NONE, 20000));
+	CHECK(wait_route(ACE_OUT_SPEAKER, ACE_IN_NONE, ACE_JACK_NONE, 20000));
 	settle();
 	mark("unplug");
 
@@ -729,7 +729,7 @@ scene_jack_unknown(void)
 	sim_set(&sim.hs_silent, 1);
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
 	CHECK(wait_log("ace: jack read failed: ", 20000));
-	CHECK(wait_out(CS42L43_OUT_BOTH, 20000));
+	CHECK(wait_out(ACE_OUT_BOTH, 20000));
 	settle();
 	mark("plug-unreadable");
 	CHECK_EQ_INT(fake_audio_open(0), 0);
@@ -741,7 +741,7 @@ scene_jack_unknown(void)
 	mark("both-stop");
 	sim_set(&sim.hs_silent, 0);
 	jack_event(0, 0, MSM_UNPLUG);
-	CHECK(wait_out(CS42L43_OUT_SPEAKER, 20000));
+	CHECK(wait_out(ACE_OUT_SPEAKER, 20000));
 	settle();
 	mark("unplug");
 	scene_down();
@@ -970,7 +970,7 @@ scene_poll_link(void)
 	for (waited = 0; waited < 20000U && A_GET(poll_once) != 0U; waited++)
 		usleep(1000);
 	CHECK_EQ_U32(A_GET(poll_once), 0);
-	CHECK(wait_route(CS42L43_OUT_HEADPHONE, CS42L43_IN_NONE, CS42L43_PLUG_HEADSET, 20000));
+	CHECK(wait_route(ACE_OUT_HEADPHONE, ACE_IN_NONE, ACE_JACK_HEADSET, 20000));
 	settle();
 	mark("plug");
 	scene_down();

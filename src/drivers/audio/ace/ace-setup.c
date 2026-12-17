@@ -1393,7 +1393,6 @@ static uint64_t
 setup_amp_monitor(
 	struct ace_controller *ctl)
 {
-	struct cs35l56 *amp;
 	unsigned long irq_flags;
 	uint64_t now;
 	uint64_t due;
@@ -1433,24 +1432,20 @@ setup_amp_monitor(
 		     index++) {
 			if ((watched & (1U << index)) == 0U)
 				continue;
+			if (ctl->amps[index].ops == NULL)
+				continue;
 
 			/* A lock that is not free means the amplifier is being set up. */
 			if (mutex_trylock(&ctl->amp_mutex) == 0)
 				continue;
 
-			amp = &ctl->amp_fn[index].amp;
+			/* The driver reports a failed read and an event in its own words; one that does not play has none. */
 			events = 0;
-			if (amp->state == CS35L56_PLAYING) {
-				error = cs35l56_check(amp, &events);
-				if (error != 0) {
-					kern_logf("cs35l56: amp %u check failed: %d\n", index, error);
-				} else if (events != 0U) {
-					kern_logf("cs35l56: amp %u protection event %#x\n", index, (unsigned)events);
-
-					/* It stays paused until the stream is started again. */
-					(void)cs35l56_pause(amp);
-					ctl->amp_held |= 1U << index;
-				}
+			error = ctl->amps[index].ops->check(ctl->amps[index].priv, &events);
+			if (error == 0 && events != 0U) {
+				/* It stays paused until the stream is started again. */
+				(void)ctl->amps[index].ops->pause(ctl->amps[index].priv, 0);
+				ctl->amp_held |= 1U << index;
 			}
 
 			mutex_unlock(&ctl->amp_mutex);
@@ -1722,8 +1717,8 @@ setup_route_restore(
 	const struct ace_cancel *cancel)
 {
 	struct audio_volume volume;
-	enum cs42l43_out out;
-	enum cs42l43_in in;
+	enum ace_out out;
+	enum ace_in in;
 	int error;
 
 	/* Takes what the mixer holds; nothing else changes it while the worker runs this. */
@@ -1735,14 +1730,14 @@ setup_route_restore(
 
 	mutex_unlock(&ctl->ctl_mutex);
 
-	if (out == CS42L43_OUT_NONE && in == CS42L43_IN_NONE)
+	if (out == ACE_OUT_NONE && in == ACE_IN_NONE)
 		return 0;
 
-	error = cs42l43_route_set(&ctl->codec_fn.codec, out, in, cancel);
+	error = ctl->fn[0].ops->route_set(ctl->fn[0].priv, out, in, cancel);
 	if (error != 0)
 		return error;
 
-	error = cs42l43_volume_set(&ctl->codec_fn.codec, &volume);
+	error = ctl->fn[0].ops->volume_set(ctl->fn[0].priv, &volume);
 	if (error != 0)
 		return error;
 
@@ -2217,7 +2212,7 @@ static void
 setup_alert(
 	struct ace_controller *ctl)
 {
-	struct cs42l43_events events;
+	unsigned changed;
 	unsigned round;
 	unsigned plug;
 	uint8_t status;
@@ -2241,12 +2236,12 @@ setup_alert(
 
 		/* The codec reads and clears its own causes when it has one. */
 		if ((status & SDW_PR_INT1_IMPL_DEF) != 0U) {
-			memset(&events, 0, sizeof(events));
+			changed = 0;
 
-			error = cs42l43_alert_service(&ctl->codec_fn.codec, &events);
+			error = ctl->fn[0].ops->alert(ctl->fn[0].priv, &changed);
 			if (error != 0)
 				kern_logf("ace: codec interrupt service failed: %d\n", error);
-			else if (events.tip_plug != 0U || events.tip_unplug != 0U)
+			else if (changed != 0U)
 				plug = 1;
 		}
 
@@ -2276,7 +2271,7 @@ setup_jack_forget(
 {
 	mutex_lock(&ctl->ctl_mutex);
 
-	ctl->jack = CS42L43_PLUG_UNKNOWN;
+	ctl->jack = ACE_JACK_UNKNOWN;
 	ctl->jack_pending = 1;
 
 	mutex_unlock(&ctl->ctl_mutex);
@@ -2294,7 +2289,7 @@ static void
 setup_jack_read(
 	struct ace_controller *ctl)
 {
-	enum cs42l43_jack jack;
+	enum ace_jack jack;
 	unsigned flags;
 	unsigned go;
 	int verdict;
@@ -2318,7 +2313,7 @@ setup_jack_read(
 	if (go == 0U)
 		return;
 
-	error = cs42l43_jack_state(&ctl->codec_fn.codec, &jack);
+	error = ctl->fn[0].ops->jack_read(ctl->fn[0].priv, &jack);
 	if (error != 0) {
 		kern_logf("ace: jack read failed: %d\n", error);
 

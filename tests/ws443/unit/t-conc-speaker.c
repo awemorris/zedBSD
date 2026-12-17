@@ -529,16 +529,16 @@ wait_jack(
 	unsigned ms)
 {
 	struct ace_controller *ctl;
-	enum cs42l43_jack jack;
+	enum ace_jack jack;
 	unsigned waited;
 
 	ctl = controller();
-	jack = CS42L43_PLUG_UNKNOWN;
+	jack = ACE_JACK_UNKNOWN;
 	for (waited = 0; waited < ms; waited++) {
 		mutex_lock(&ctl->ctl_mutex);
 		jack = ctl->jack;
 		mutex_unlock(&ctl->ctl_mutex);
-		if (jack != CS42L43_PLUG_UNKNOWN)
+		if (jack != ACE_JACK_UNKNOWN)
 			return 1;
 		usleep(1000);
 	}
@@ -601,11 +601,11 @@ amps_held_now(void)
 }
 
 /* The output the codec holds. */
-static enum cs42l43_out
+static enum ace_out
 route_now(void)
 {
 	struct ace_controller *ctl;
-	enum cs42l43_out value;
+	enum ace_out value;
 
 	ctl = controller();
 	mutex_lock(&ctl->ctl_mutex);
@@ -631,7 +631,7 @@ wait_amps(
 
 static int
 wait_route(
-	enum cs42l43_out out,
+	enum ace_out out,
 	unsigned ms)
 {
 	unsigned waited;
@@ -720,7 +720,7 @@ up_speaker(void)
 {
 	up();
 	CHECK(wait_amps(3U, 5000));
-	CHECK(wait_route(CS42L43_OUT_SPEAKER, 5000));
+	CHECK(wait_route(ACE_OUT_SPEAKER, 5000));
 }
 
 static void
@@ -874,7 +874,7 @@ test_play_failure(void)
 	CHECK_EQ_INT(fake_log_count("ace: amp 0 play failed"), 1);
 
 	/* The route still holds the speaker, for the amplifier that plays. */
-	CHECK_EQ_INT(route_now(), CS42L43_OUT_SPEAKER);
+	CHECK_EQ_INT(route_now(), ACE_OUT_SPEAKER);
 	fake_audio_close(0);
 	CHECK_EQ_INT(amp_state(1), CS35L56_READY);
 	CHECK_EQ_INT(fake_log_count("ace: assert"), 0);
@@ -1184,7 +1184,7 @@ test_suspend_resume(void)
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_amps(3U, 8000));
 	CHECK(wait_state(ACE_STATE_READY, 8000));
-	CHECK(wait_route(CS42L43_OUT_SPEAKER, 5000));
+	CHECK(wait_route(ACE_OUT_SPEAKER, 5000));
 
 	/* The framework restarts the stream that the suspend put aside, and the amplifiers play again. */
 	CHECK(wait_amp_state(0, CS35L56_PLAYING, 5000));
@@ -1298,7 +1298,7 @@ test_jack_switch(void)
 
 	/* A headphone: the amplifiers pause before the data goes, the stream goes on. */
 	jack_event(1, 2, 0x4);
-	CHECK(wait_route(CS42L43_OUT_HEADPHONE, 5000));
+	CHECK(wait_route(ACE_OUT_HEADPHONE, 5000));
 	CHECK(wait_amp_state(0, CS35L56_READY, 5000));
 	CHECK(wait_amp_state(1, CS35L56_READY, 5000));
 	CHECK_EQ_U32(chip_pauses(0), 1);
@@ -1310,7 +1310,7 @@ test_jack_switch(void)
 
 	/* Taken out: the speaker plays again at once, without a new start. */
 	jack_event(0, 0, 0x8);
-	CHECK(wait_route(CS42L43_OUT_SPEAKER, 5000));
+	CHECK(wait_route(ACE_OUT_SPEAKER, 5000));
 	CHECK(wait_amp_state(0, CS35L56_PLAYING, 5000));
 	CHECK(wait_amp_state(1, CS35L56_PLAYING, 5000));
 	CHECK_EQ_U32(chip_plays(0), 2);
@@ -1320,7 +1320,7 @@ test_jack_switch(void)
 
 	/* A headset takes the output the same way. */
 	jack_event(1, 4, 0x4);
-	CHECK(wait_route(CS42L43_OUT_HEADPHONE, 5000));
+	CHECK(wait_route(ACE_OUT_HEADPHONE, 5000));
 	CHECK(wait_amp_state(0, CS35L56_READY, 5000));
 	CHECK_EQ_U32(chip_pauses(0), 2);
 
@@ -1334,13 +1334,13 @@ test_jack_switch(void)
 
 	/* A jack that cannot be read: both play. */
 	jack_event(0, 0, 0x8);
-	CHECK(wait_route(CS42L43_OUT_SPEAKER, 5000));
+	CHECK(wait_route(ACE_OUT_SPEAKER, 5000));
 	sim.hs_silent = 1;
 	jack_event(1, 4, 0x4);
 	for (waited = 0; waited < 5000 && fake_log_count("ace: jack read failed: ") == 0; waited++)
 		usleep(1000);
 	CHECK_EQ_INT(fake_log_count("ace: jack read failed: "), 1);
-	CHECK(wait_route(CS42L43_OUT_BOTH, 5000));
+	CHECK(wait_route(ACE_OUT_BOTH, 5000));
 	sim.hs_silent = 0;
 	CHECK_EQ_INT(fake_log_count("ace: assert"), 0);
 	down();
