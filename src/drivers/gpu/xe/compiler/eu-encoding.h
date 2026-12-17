@@ -10,9 +10,10 @@
  * compiler/eu.c.  A native instruction is four little-endian 32-bit words
  * (128 bits); ranges are HI, LO inclusive.
  *
- * XE2_ names a position or a value of the Xe2 layout (Lunar Lake); XE_EU_
- * names a value the layouts of Gen12.5 and later share (opcodes, types,
- * regions, function selectors).
+ * XE2_ names a position or a value of the Xe2 layout (Lunar Lake); GEN125_
+ * names one of the Gen12.5 layout (Meteor Lake, Arrow Lake); XE_EU_ names a
+ * value the layouts of Gen12.5 and later share (opcodes, types, regions,
+ * function selectors).
  */
 
 #ifndef DRIVERS_GPU_XE_COMPILER_EU_ENCODING_H
@@ -575,6 +576,22 @@
 #define XE2_EU_LSC_STORE_L1UC_L3UC	2U
 #define XE2_EU_LSC_STORE_L1UC_L3WB	4U
 #define XE2_EU_LSC_STORE_L1WB_L3WB	14U
+
+/*
+ * Gen12.5's LSC cache controls, three bits at 19:17 of the descriptor: the
+ * surface's or the state's setting, or an override of both levels.  A
+ * load's and a store's are numbered apart.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h (lsc_msg_desc
+ * below version 20), brw_eu_defines.h (enum lsc_cache_load, enum
+ * lsc_cache_store).
+ */
+#define GEN125_EU_LSC_CACHE_SHIFT	17
+#define GEN125_EU_LSC_CACHE_MAX		0x7U
+#define GEN125_EU_LSC_CACHE_DEFAULT	0U
+#define GEN125_EU_LSC_LOAD_L1UC_L3UC	1U
+#define GEN125_EU_LSC_STORE_L1UC_L3UC	1U
+#define GEN125_EU_LSC_STORE_L1UC_L3WB	2U
 
 /*
  * LSC fence scopes and flush types: how far the thread's earlier memory

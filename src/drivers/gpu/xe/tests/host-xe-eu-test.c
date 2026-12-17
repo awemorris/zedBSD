@@ -87,7 +87,7 @@ main(
 	}
 
 	/* Encodes every emitter's cases into one kernel. */
-	drv_xe_eu_init(&buffer);
+	drv_xe_eu_init(&buffer, &xe_eu_target_xe2);
 	emit_kernel(&buffer);
 	check(buffer.error == 0, "every case of the kernel encodes");
 	words = drv_xe_eu_data(&buffer, &bytes);
@@ -336,7 +336,7 @@ refused(
 	lsc.reply = 1U;
 
 	/* Encodes the case into a fresh buffer. */
-	drv_xe_eu_init(&buffer);
+	drv_xe_eu_init(&buffer, &xe_eu_target_xe2);
 	switch (which) {
 	case 0:
 		drv_xe_eu_alu2(&buffer, XE_EU_ADD, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_ud(2), odd);
