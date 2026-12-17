@@ -44,14 +44,14 @@
 /*
  * The other headers of every request: the types a browser's navigation
  * accepts, the star, the slash and the star (written apart so that they do
- * not read as a comment) last; Japanese, then English; and no compression.
+ * not read as a comment) last; Japanese, then English; and the content
+ * codings are added by the request's text.
  * A server may answer "any type" with nothing a page can use: AWS WAF's
  * challenge (Amazon, BUG-227) sends its page, which gets the token, only
  * to a client that accepts HTML, and an empty 202 otherwise.
  */
 #define NET_HTTP_HEADERS	"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*" "/" "*;q=0.8\r\n" \
-				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n" \
-				"Accept-Encoding: identity\r\n"
+				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
 
 /* Writes a response's body into the directory BROWSER_NET_DUMP names, and lists it on the standard error. */
 static void
@@ -80,8 +80,7 @@ http_dump(
 
 /* The fixed headers of an image's request: only the formats the decoders read. */
 #define NET_HTTP_IMAGE_HEADERS	"Accept: image/webp,image/png,image/jpeg,image/gif\r\n" \
-				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n" \
-				"Accept-Encoding: identity\r\n"
+				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
 
 /* The kind of the blocking fetches that follow (NET_FETCH_*); each thread has its own, for the fetches it makes. */
 static _Thread_local int http_fetch_kind = NET_FETCH_DOCUMENT;
@@ -367,6 +366,23 @@ http_append_script_headers(
 }
 
 /*
+ * The Accept-Encoding line a request writes, or NULL when the extra lines
+ * carry their own.  A request for a range is asked for as it is, since the
+ * positions of its bytes are those of the coding.
+ */
+static const char *
+http_accept_encoding(
+	const struct net_send *send,
+	const char *extra)
+{
+	if (http_has_header(extra, "accept-encoding"))
+		return NULL;
+	if (http_has_header(extra, "range") || http_has_header(send != NULL ? send->headers : NULL, "range"))
+		return "Accept-Encoding: identity\r\n";
+	return "Accept-Encoding: gzip, deflate\r\n";
+}
+
+/*
  * The same, with what a script's request adds (send: the method, the
  * headers and the body; NULL for a plain GET).  For the script kind the
  * fixed Accept and Accept-Language are left out when the script gives them.
@@ -384,6 +400,7 @@ net_http_request_text_send(
 	const char *target;
 	const char *method;
 	const char *fixed;
+	const char *coding;
 	int error;
 
 	/* The request line: the method, the path (at least "/") and the query. */
@@ -409,12 +426,15 @@ net_http_request_text_send(
 			error = wb_buffer_append_string(request, "Accept: *" "/" "*\r\n");
 		if (error == 0 && !http_has_header(send != NULL ? send->headers : NULL, "accept-language"))
 			error = wb_buffer_append_string(request, "Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n");
-		if (error == 0)
-			error = wb_buffer_append_string(request, "Accept-Encoding: identity\r\n");
 	} else if (error == 0) {
 		fixed = kind == NET_FETCH_IMAGE ? NET_HTTP_IMAGE_HEADERS : NET_HTTP_HEADERS;
 		error = wb_buffer_append_string(request, fixed);
 	}
+
+	/* The content codings: one line, unless the extra lines give their own. */
+	coding = http_accept_encoding(send, extra);
+	if (error == 0 && coding != NULL)
+		error = wb_buffer_append_string(request, coding);
 	if (error == 0 && !keep_alive)
 		error = wb_buffer_append_string(request, "Connection: close\r\n");
 	if (error == 0 && send != NULL)
@@ -1121,7 +1141,11 @@ http_dechunk(
 	return 0;
 }
 
-/* Inflates a body's bytes (a zlib stream, or raw deflate after a gzip header) into a buffer; EINVAL when they are no stream. */
+/*
+ * Inflates a body's bytes (a zlib stream, or raw deflate after a gzip
+ * header) into a buffer; EINVAL when they are no stream, EFBIG when the
+ * result passes the largest response.
+ */
 static int
 http_inflate(
 	const unsigned char *bytes,
@@ -1145,6 +1169,11 @@ http_inflate(
 		stream.avail_out = sizeof(chunk);
 		result = inflate(&stream, Z_FINISH);
 		if (stream.avail_out != sizeof(chunk)) {
+			/* A body inflated past what a fetch reads: it is refused. */
+			if (out->length + (sizeof(chunk) - stream.avail_out) > NET_HTTP_MAX_RESPONSE) {
+				error = EFBIG;
+				break;
+			}
 			error = wb_buffer_append(out, chunk, sizeof(chunk) - stream.avail_out);
 			if (error != 0)
 				break;
