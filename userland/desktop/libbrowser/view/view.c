@@ -39,6 +39,7 @@
 
 #include "base/os-file.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
 #include "page/page.h"
@@ -48,6 +49,7 @@
 #include "view/front.h"
 #include "view/remote.h"
 #include "view/frames.h"
+#include "view/stats.h"
 #include "base/os-error.h"
 
 #include <browser/browser.h>
@@ -226,7 +228,7 @@ struct view_prefetch_script {
  * its release nearby is a click), and whether the caller's program has the
  * focus (a new page starts with it).  page_serial counts the pages shown,
  * which with the document's compose_session makes the text input's
- * session (browser_view_text_session, ws177-p019).
+ * session (browser_view_text_session).
  */
 struct browser_view {
 	struct page *page;
@@ -314,6 +316,13 @@ struct browser_view {
 	uint64_t finishing_since;
 	/* The front of a view of its own threads (NULL for a view of the caller's), set once before the program has the view. */
 	struct view_front *front;
+	/*
+	 * The view's diagnostic counters (browser_view_stats): changed
+	 * atomically by the view's threads, except the scripts' table, which
+	 * stats_lock guards.
+	 */
+	struct view_stats stats;
+	struct wb_mutex stats_lock;
 };
 
 /*
@@ -343,7 +352,25 @@ static const struct view_key_name view_key_names[] = {
 	{ NULL, VIEW_KEY_OTHER }
 };
 
+/*
+ * The names of a navigation's marks in browser_view_stats, in the order of
+ * enum view_mark.  The strings are static: the program holds the pointers.
+ */
+static const char *const view_mark_names[] = {
+	"mark.first_byte.us",
+	"mark.parse_end.us",
+	"mark.dcl.us",
+	"mark.load.us",
+	"mark.commit_first.us",
+	"mark.commit_text.us",
+	"mark.commit_contentful.us",
+	"mark.present_first.us"
+};
+
+_Static_assert(sizeof(view_mark_names) / sizeof(view_mark_names[0]) == VIEW_MARKS, "every mark has a name");
+
 static int view_dimensions(unsigned width, unsigned height);
+static void view_stats_put(struct browser_stats *stats, const char *name, int64_t value);
 static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
@@ -398,6 +425,10 @@ static int view_scroll_into_view(struct browser_view *view);
 static void view_scroll_pages(struct browser_view *view, int pages);
 static void view_scroll_to(struct browser_view *view, int place);
 static layout_unit view_drawn_scroll(const struct browser_view *view);
+static void view_process_round(struct browser_view *view);
+static void view_stats_poll(struct browser_view *view);
+static uint32_t view_document_generation(const struct browser_view *view);
+static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 
 /*
  * Makes a view of an instance with its loader and no page.
@@ -463,6 +494,13 @@ browser_view_create(
 		free(made);
 		return error;
 	}
+	error = wb_mutex_init(&made->stats_lock);
+	if (error != 0) {
+		wb_mutex_destroy(&made->render_lock);
+		free(made);
+		return error;
+	}
+	view_stats_init(&made->stats);
 
 	/* The fonts the program names, and the system's for the ones it leaves out. */
 	made->fonts.sans = text_default_path(TEXT_FACE_SANS);
@@ -512,6 +550,7 @@ browser_view_create(
 	/* The loader of the http and https pages and images, with the instance's cookies, which wakes the program when it has news. */
 	error = page_net_create(instance->cookies, instance->cache, options->wake, options->wake_context, &made->loader);
 	if (error != 0) {
+		wb_mutex_destroy(&made->stats_lock);
 		wb_mutex_destroy(&made->render_lock);
 		free(made);
 		return error;
@@ -550,6 +589,7 @@ browser_view_destroy(
 	if (view->render_text_open)
 		text_system_close(&view->render_text);
 	wb_mutex_destroy(&view->render_lock);
+	wb_mutex_destroy(&view->stats_lock);
 
 	/* The scene made last. */
 	paint_scene_release(view->scene);
@@ -1007,7 +1047,7 @@ browser_view_timeout(
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
 		return 0;
 
-	/* A playing video's next picture (ws121-p004). */
+	/* A playing video's next picture. */
 	media = page_media_timeout(view->page);
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
@@ -1039,8 +1079,6 @@ void
 browser_view_process(
 	struct browser_view *view)
 {
-	int changed;
-	int error;
 	int windowed;
 
 	/* A view of its own threads: the program's side only (the state and the callbacks). */
@@ -1049,6 +1087,19 @@ browser_view_process(
 		view_front_process(view);
 		return;
 	}
+
+	/* The round of work, then the navigation's marks the page reached in it. */
+	view_process_round(view);
+	view_stats_poll(view);
+}
+
+/* Does the round of a view that runs on this thread (browser_view_process). */
+static void
+view_process_round(
+	struct browser_view *view)
+{
+	int changed;
+	int error;
 
 	/* The storage's failure to save, told on the view's console once. */
 	error = wb_storage_queue_take_error(view->instance->queue);
@@ -1076,7 +1127,7 @@ browser_view_process(
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
 
-	/* The media's engines: their states and the pictures due (ws121-p004). */
+	/* The media's engines: their states and the pictures due. */
 	page_media_process(view->page);
 
 	/* The images that came fire their elements' events. */
@@ -1330,14 +1381,10 @@ browser_view_pointer_button(
 	int pressed,
 	uint32_t modifiers)
 {
-	struct page_pointer pointer;
-	float distance_x;
-	float distance_y;
-	const char *type;
-	int clicked;
-	int canceled;
+	uint32_t generation;
+	int64_t navigations;
+	int64_t now;
 	int error;
-	int routed;
 	int windowed;
 
 	/* A view of its own threads: the program's thread only queues the button. */
@@ -1346,6 +1393,46 @@ browser_view_pointer_button(
 		error = view_front_pointer_button(view, x, y, button, pressed, modifiers);
 		return error;
 	}
+
+	/* What a release can change (the document, or the page shown) is read before the button is carried out. */
+	generation = view_document_generation(view);
+	navigations = __atomic_load_n(&view->stats.nav_count, __ATOMIC_ACQUIRE);
+
+	/* The button, as a view of this thread carries it out. */
+	error = view_pointer_button_run(view, x, y, button, pressed, modifiers);
+
+	/* A release that changed the document or began a navigation was a click with an effect. */
+	if (!pressed) {
+		if (generation != view_document_generation(view) ||
+		    navigations != __atomic_load_n(&view->stats.nav_count, __ATOMIC_ACQUIRE)) {
+			now = wb_stats_now_us();
+			__atomic_fetch_add(&view->stats.input_effect_count, 1, __ATOMIC_RELAXED);
+			__atomic_store_n(&view->stats.input_effect_last_us, now, __ATOMIC_RELAXED);
+		}
+	}
+
+	/* Reports what the button's carrying out reported. */
+	return error;
+}
+
+/* Carries out a pointer button on the view's own thread (browser_view_pointer_button). */
+static int
+view_pointer_button_run(
+	struct browser_view *view,
+	float x,
+	float y,
+	int button,
+	int pressed,
+	uint32_t modifiers)
+{
+	struct page_pointer pointer;
+	float distance_x;
+	float distance_y;
+	const char *type;
+	int clicked;
+	int canceled;
+	int error;
+	int routed;
 
 	/* Over a frame of another agent, the frame's press or release (a press there sends it the keys too). */
 	if (pressed)
@@ -2109,6 +2196,9 @@ browser_view_draw_pixels(
 	if (error != 0)
 		return error;
 
+	/* The frame this call draws is the navigation's frame, when it is the first or shows the first content. */
+	view_stats_note_list(&view->stats, &view->page->paint, view_drawn_scroll(view), view->height);
+
 	/* Rows packed one after another are drawn in place. */
 	if (stride == (size_t)width * sizeof(uint32_t)) {
 		bitmap.pixels = pixels;
@@ -2385,6 +2475,9 @@ browser_view_record(
 	if (error != 0)
 		return error;
 
+	/* The frame this call records is the navigation's frame, when it is the first or shows the first content. */
+	view_stats_note_list(&view->stats, &view->page->paint, view_drawn_scroll(view), view->height);
+
 	/* The renderer for the target's format and layout, and the framebuffer over the target. */
 	error = view_gpu_ready(view, target);
 	if (error != 0)
@@ -2476,6 +2569,125 @@ browser_view_presented(
 	view_front_presented(view, serial);
 }
 
+/*
+ * Reports the diagnostic counters of the engine and of a view: the
+ * process's, then the view's (browser_view_stats).
+ */
+int
+browser_view_stats(
+	const struct browser_view *view,
+	struct browser_stats *stats)
+{
+	struct wb_stats_item process[WB_STATS_ITEMS];
+	size_t process_count;
+	size_t index;
+	size_t mark;
+	int64_t now;
+	int64_t value;
+	int64_t samples;
+	int64_t effects;
+	unsigned script_count;
+	struct wb_mutex *lock;
+
+	/* Refuses a call that names no view or no place for the answer. */
+	if (view == NULL || stats == NULL)
+		return EINVAL;
+
+	/* Refuses a table of another layout, leaving it as it was. */
+	if (stats->version != BROWSER_STATS_VERSION)
+		return ENOTSUP;
+
+	/* The process's items come first. */
+	stats->count = 0;
+	process_count = wb_stats_items(process, WB_STATS_ITEMS);
+	for (index = 0; index < process_count; index++)
+		view_stats_put(stats, process[index].name, process[index].value);
+
+	/* The clock the view's absolute times are read against, and the navigation's start. */
+	now = wb_stats_now_us();
+	view_stats_put(stats, "clock.now.us", now);
+	value = __atomic_load_n(&view->stats.nav_count, __ATOMIC_ACQUIRE);
+	view_stats_put(stats, "nav.count", value);
+	value = __atomic_load_n(&view->stats.nav_start_us, __ATOMIC_RELAXED);
+	view_stats_put(stats, "nav.start.us", value);
+
+	/* The marks the navigation reached, in the order they are named. */
+	for (mark = 0; mark < (size_t)VIEW_MARKS; mark++) {
+		value = __atomic_load_n(&view->stats.marks[mark], __ATOMIC_RELAXED);
+		if (value >= 0)
+			view_stats_put(stats, view_mark_names[mark], value);
+	}
+
+	/* The inputs: how many were queued, and how long the shown ones waited for the frame that shows them (no sample, no wait to report). */
+	value = __atomic_load_n(&view->stats.input_count, __ATOMIC_RELAXED);
+	view_stats_put(stats, "input.count", value);
+	samples = __atomic_load_n(&view->stats.input_present_count, __ATOMIC_ACQUIRE);
+	if (samples > 0) {
+		view_stats_put(stats, "input.present.count", samples);
+		value = view_stats_p95_us(&view->stats);
+		view_stats_put(stats, "input.present.p95.us", value);
+		value = __atomic_load_n(&view->stats.input_present_max_us, __ATOMIC_RELAXED);
+		view_stats_put(stats, "input.present.max.us", value);
+	}
+	value = __atomic_load_n(&view->stats.input_unpainted, __ATOMIC_RELAXED);
+	view_stats_put(stats, "input.unpainted.count", value);
+
+	/* The clicks that changed the page, and when the last did (none, no time). */
+	effects = __atomic_load_n(&view->stats.input_effect_count, __ATOMIC_RELAXED);
+	view_stats_put(stats, "input.effect.count", effects);
+	if (effects > 0) {
+		value = __atomic_load_n(&view->stats.input_effect_last_us, __ATOMIC_RELAXED);
+		view_stats_put(stats, "input.effect.last.us", value);
+	}
+
+	/* The script thread's tasks and how long the inputs waited in the mailbox. */
+	value = __atomic_load_n(&view->stats.task_count, __ATOMIC_RELAXED);
+	view_stats_put(stats, "task.count", value);
+	value = __atomic_load_n(&view->stats.task_max_us, __ATOMIC_RELAXED);
+	view_stats_put(stats, "task.max.us", value);
+	value = __atomic_load_n(&view->stats.task_long, __ATOMIC_RELAXED);
+	view_stats_put(stats, "task.long.count", value);
+	value = __atomic_load_n(&view->stats.mailbox_wait_max_us, __ATOMIC_RELAXED);
+	view_stats_put(stats, "mailbox.wait.max.us", value);
+	value = __atomic_load_n(&view->stats.mailbox_wait_us, __ATOMIC_RELAXED);
+	view_stats_put(stats, "mailbox.wait.us", value);
+
+	/* The rendering updates and the frames they committed. */
+	value = __atomic_load_n(&view->stats.update_count, __ATOMIC_RELAXED);
+	view_stats_put(stats, "render.update.count", value);
+	value = __atomic_load_n(&view->stats.update_us, __ATOMIC_RELAXED);
+	view_stats_put(stats, "render.update.us", value);
+	value = __atomic_load_n(&view->stats.update_max_us, __ATOMIC_RELAXED);
+	view_stats_put(stats, "render.update.max.us", value);
+	value = __atomic_load_n(&view->stats.commit_count, __ATOMIC_RELAXED);
+	view_stats_put(stats, "commit.count", value);
+
+	/* The scripts that ran longest, copied under the lock their writer holds. */
+	lock = (struct wb_mutex *)&view->stats_lock;
+	wb_mutex_lock(lock);
+
+	script_count = view->stats.script_count;
+	if (script_count > BROWSER_STATS_SCRIPTS)
+		script_count = BROWSER_STATS_SCRIPTS;
+	for (index = 0; index < script_count; index++)
+		stats->scripts[index] = view->stats.scripts[index];
+	stats->script_count = script_count;
+
+	wb_mutex_unlock(lock);
+
+	/* Succeeded: the table is filled. */
+	return 0;
+}
+
+/* Gives the view's diagnostic counters to front.c, which counts the mailbox and the frames. */
+struct view_stats *
+view_stats_of(
+	struct browser_view *view)
+{
+	/* The counters live in the view. */
+	return &view->stats;
+}
+
 /* Records the latest committed frame on the drawing thread (the render lock held). */
 static int
 view_render_gpu(
@@ -2538,6 +2750,9 @@ view_render_gpu(
 	view->drawn_frames_set = 1;
 	view->drawn = commit;
 	*serial = commit->serial;
+
+	/* The frame the drawing thread drew last, which its present is for. */
+	view_front_drawn(view, commit);
 
 	/* Succeeded: the caller's commands draw the frame. */
 	return 0;
@@ -2606,6 +2821,10 @@ view_render_cpu(
 		/* Gives the packed bitmap back. */
 		paint_bitmap_release(&bitmap);
 	}
+
+	/* The frame the drawing thread drew last, which its present is for. */
+	if (error == 0)
+		view_front_drawn(view, commit);
 
 	/* The frame is let go, with its frames. */
 	paint_drawing_release(&drawing);
@@ -2998,7 +3217,7 @@ view_settle_state(
 }
 
 /*
- * Finds the image shown at a place of the view (ws189-p003: a picture
+ * Finds the image shown at a place of the view (a picture
  * dragged out of the browser): a copy of its pixels, premultiplied
  * 0xAARRGGBB words (the decoder's are straight), and the absolute URL of
  * its source.  browser_view_image_release frees them.  Returns 0, ENOENT
@@ -3565,6 +3784,9 @@ view_navigate(
 	int remote;
 	int error;
 
+	/* A navigation begins: its marks start over. */
+	view_stats_navigation(&view->stats);
+
 	/* Whether an http or https page is fetched without blocking: never without a loader, the first one only when asked. */
 	remote = page_net_is_remote(path);
 	background = 0;
@@ -3911,6 +4133,9 @@ view_document_arrived(
 		free(path);
 		return;
 	}
+
+	/* The document's response is in (the time its request ended stands for its first bytes). */
+	view_stats_mark(&view->stats, VIEW_MARK_FIRST_BYTE, wb_stats_now_us());
 	response = net_request_response(request);
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
@@ -4161,6 +4386,9 @@ view_restore(
 	view->scroll_y = kept.scroll_y;
 	view->overscroll_y = 0;
 	view->history_index = index;
+
+	/* A page kept for the history shown again is a navigation of its own: its marks start over. */
+	view_stats_navigation(&view->stats);
 
 	/* Its title, then the caller hears of it and draws it. */
 	wb_buffer_clear(&view->title);
@@ -5365,6 +5593,65 @@ view_drawn_scroll(
 {
 	/* The scroll with the shift. */
 	return view->scroll_y - view->overscroll_y;
+}
+
+/* Adds one item to the table browser_view_stats fills; an item that does not fit is left out. */
+static void
+view_stats_put(
+	struct browser_stats *stats,
+	const char *name,
+	int64_t value)
+{
+	/* The table holds BROWSER_STATS_MAX items. */
+	if (stats->count >= BROWSER_STATS_MAX)
+		return;
+
+	/* The item, named and valued. */
+	stats->items[stats->count].name = name;
+	stats->items[stats->count].value = value;
+	stats->count++;
+}
+
+/*
+ * Records the marks the page shown reached since the navigation began (the
+ * times its parser, its DOMContentLoaded and its load wrote); a time of the
+ * navigation before is left by view_stats_mark.
+ */
+static void
+view_stats_poll(
+	struct browser_view *view)
+{
+	const struct page *page;
+
+	/* No page has reached nothing. */
+	page = view->page;
+	if (page == NULL)
+		return;
+
+	/* The document's bytes in hand (the mark of a document read at once; a fetched one has it already), the parse's end, DOMContentLoaded and the window's load, each when it happened. */
+	if (page->fetched_us != 0)
+		view_stats_mark(&view->stats, VIEW_MARK_FIRST_BYTE, page->fetched_us);
+	if (page->parse_end_us != 0)
+		view_stats_mark(&view->stats, VIEW_MARK_PARSE_END, page->parse_end_us);
+	if (page->dcl_us != 0)
+		view_stats_mark(&view->stats, VIEW_MARK_DCL, page->dcl_us);
+	if (page->load_us != 0)
+		view_stats_mark(&view->stats, VIEW_MARK_LOAD, page->load_us);
+}
+
+/* Reports the generation of the document shown (0 without a page): it grows with every change to a tree of the document. */
+static uint32_t
+view_document_generation(
+	const struct browser_view *view)
+{
+	/* No page, no document. */
+	if (view->page == NULL)
+		return 0;
+	if (view->page->document == NULL)
+		return 0;
+
+	/* Succeeded: the document's generation. */
+	return view->page->document->generation;
 }
 
 /* Rejects sizes the signed layout coordinates cannot represent. */

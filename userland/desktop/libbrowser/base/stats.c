@@ -1,0 +1,361 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The engine's diagnostic counters of the whole process (base/stats.h):
+ * static tables of 64-bit values changed with atomic operations, so that
+ * any thread adds to them and any thread reads them without a lock.
+ */
+
+#include "base/stats.h"
+#include "base/os-system.h"
+#include "base/os-time.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+/*
+ * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
+ * serializes the counters under a lock.  Clang notes that such an operation
+ * is slower than a lock-free one, which that target accepts for a
+ * diagnostic.
+ */
+#pragma clang diagnostic ignored "-Watomic-alignment"
+#endif
+
+/*
+ * The names of the memory kinds' bytes now, in the order of enum wb_memory.
+ * The strings are static: browser_view_stats hands the pointers out.
+ */
+static const char *const stats_memory_names[] = {
+	"mem.js.bytes",
+	"mem.dom.bytes",
+	"mem.style.bytes",
+	"mem.layout.bytes",
+	"mem.list.bytes",
+	"mem.image.bytes",
+	"mem.font.bytes",
+	"mem.net.bytes",
+	"mem.gpu.bytes"
+};
+
+/* The names of the memory kinds' most bytes, in the same order. */
+static const char *const stats_memory_peak_names[] = {
+	"mem.js.bytes.peak",
+	"mem.dom.bytes.peak",
+	"mem.style.bytes.peak",
+	"mem.layout.bytes.peak",
+	"mem.list.bytes.peak",
+	"mem.image.bytes.peak",
+	"mem.font.bytes.peak",
+	"mem.net.bytes.peak",
+	"mem.gpu.bytes.peak"
+};
+
+/*
+ * The names of the counters, in the order of enum wb_stat (the unit is the
+ * name's last word).  The table is built without a size so that the check
+ * below can tell a counter without a name.
+ */
+static const char *const stats_names[] = {
+	"js.live.bytes",
+	"js.gc.count",
+	"js.gc.us",
+	"js.gc.max.us",
+	"js.exec.us",
+	"js.parse.us",
+	"js.parse.bytes",
+	"js.compile.us",
+	"net.requests.count",
+	"net.dns.us",
+	"net.dns.max.us",
+	"net.connect.us",
+	"net.connect.max.us",
+	"net.tls.us",
+	"net.tls.max.us",
+	"net.ttfb.us",
+	"net.ttfb.max.us",
+	"net.host.waits.count",
+	"net.raw.bytes",
+	"net.body.bytes",
+	"net.replay.hits.count",
+	"net.replay.misses.count",
+	"gpu.frames.count",
+	"gpu.items.count",
+	"gpu.vertex.bytes",
+	"gpu.atlas.upload.bytes",
+	"gpu.atlas.resets.count",
+	"gpu.prepare.us",
+	"gpu.record.us",
+	"gpu.pipeline.us",
+	"cpu.draw.us",
+	"style.us",
+	"layout.us",
+	"paint.us",
+	"layout.count",
+	"style.cache.entries.count",
+	"style.cache.detached.count",
+	"copy.style.bytes",
+	"layout.boxes.count",
+	"list.items.count",
+	"image.count",
+	"image.decodes.count",
+	"font.glyphs.count"
+};
+
+_Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");
+_Static_assert(sizeof(stats_memory_names) / sizeof(stats_memory_names[0]) == WB_MEMORY_KINDS, "every memory kind has a name");
+_Static_assert(sizeof(stats_memory_peak_names) / sizeof(stats_memory_peak_names[0]) == WB_MEMORY_KINDS, "every memory kind has a name for its peak");
+
+/* The bytes each memory kind holds now; a value is never below zero. */
+static int64_t stats_memory_now[WB_MEMORY_KINDS];
+
+/* The most bytes each memory kind has held since the process began. */
+static int64_t stats_memory_peak[WB_MEMORY_KINDS];
+
+/* The bytes all the kinds hold now, kept with the kinds by the same additions. */
+static int64_t stats_total_now;
+
+/* The most bytes all the kinds have held together. */
+static int64_t stats_total_peak;
+
+/* The counters, gauges and longest times, indexed by enum wb_stat. */
+static int64_t stats_counters[WB_STAT_COUNT];
+
+static int64_t stats_add_floor(int64_t *slot, int64_t delta);
+static void stats_raise(int64_t *slot, int64_t value);
+
+/*
+ * Adds bytes to a kind of memory and to the total, and raises the peaks.
+ */
+void
+wb_stats_memory_add(
+	enum wb_memory kind,
+	int64_t delta)
+{
+	int64_t now;
+	int64_t total;
+
+	/* A kind out of range is ignored. */
+	if ((unsigned)kind >= (unsigned)WB_MEMORY_KINDS)
+		return;
+
+	/* The kind's bytes now and its peak. */
+	now = stats_add_floor(&stats_memory_now[kind], delta);
+	stats_raise(&stats_memory_peak[kind], now);
+
+	/* The total's bytes now and its peak. */
+	total = stats_add_floor(&stats_total_now, delta);
+	stats_raise(&stats_total_peak, total);
+}
+
+/*
+ * Adds to a counter.
+ */
+void
+wb_stats_add(
+	enum wb_stat stat,
+	int64_t delta)
+{
+	/* A counter out of range is ignored. */
+	if ((unsigned)stat >= (unsigned)WB_STAT_COUNT)
+		return;
+
+	/* The counter only grows with the additions, so a plain add serves. */
+	__atomic_fetch_add(&stats_counters[stat], delta, __ATOMIC_RELAXED);
+}
+
+/*
+ * Sets a gauge to a value.
+ */
+void
+wb_stats_set(
+	enum wb_stat stat,
+	int64_t value)
+{
+	/* A gauge out of range is ignored. */
+	if ((unsigned)stat >= (unsigned)WB_STAT_COUNT)
+		return;
+
+	/* The gauge now holds the value. */
+	__atomic_store_n(&stats_counters[stat], value, __ATOMIC_RELAXED);
+}
+
+/*
+ * Raises a counter to a value when the value is larger.
+ */
+void
+wb_stats_max(
+	enum wb_stat stat,
+	int64_t value)
+{
+	/* A counter out of range is ignored. */
+	if ((unsigned)stat >= (unsigned)WB_STAT_COUNT)
+		return;
+
+	/* The longest value seen. */
+	stats_raise(&stats_counters[stat], value);
+}
+
+/*
+ * Reads one counter.
+ */
+int64_t
+wb_stats_get(
+	enum wb_stat stat)
+{
+	int64_t value;
+
+	/* A counter out of range reads as zero. */
+	if ((unsigned)stat >= (unsigned)WB_STAT_COUNT)
+		return 0;
+
+	/* The counter, as it is at this moment. */
+	value = __atomic_load_n(&stats_counters[stat], __ATOMIC_RELAXED);
+
+	/* Succeeded: the value. */
+	return value;
+}
+
+/*
+ * Writes the process's items: the memory kinds with their peaks, the total,
+ * the allocator's heap when the system tells it, and the counters that are
+ * not zero.
+ */
+size_t
+wb_stats_items(
+	struct wb_stats_item *items,
+	size_t count)
+{
+	size_t written;
+	size_t heap;
+	size_t index;
+	int64_t value;
+	int error;
+
+	/* Nothing fits in no room. */
+	written = 0;
+	if (items == NULL)
+		return 0;
+
+	/* Each memory kind: its bytes now, then its peak. */
+	for (index = 0; index < (size_t)WB_MEMORY_KINDS; index++) {
+		/* Stops at the room's end. */
+		if (written + 2U > count)
+			return written;
+		items[written].name = stats_memory_names[index];
+		items[written].value = __atomic_load_n(&stats_memory_now[index], __ATOMIC_RELAXED);
+		written++;
+		items[written].name = stats_memory_peak_names[index];
+		items[written].value = __atomic_load_n(&stats_memory_peak[index], __ATOMIC_RELAXED);
+		written++;
+	}
+
+	/* The total of the kinds: its bytes now, then its peak (stops at the room's end). */
+	if (written + 2U > count)
+		return written;
+	items[written].name = "mem.total.bytes";
+	items[written].value = __atomic_load_n(&stats_total_now, __ATOMIC_RELAXED);
+	written++;
+	items[written].name = "mem.total.bytes.peak";
+	items[written].value = __atomic_load_n(&stats_total_peak, __ATOMIC_RELAXED);
+	written++;
+
+	/* The allocator's heap in use, when the system's C library tells it. */
+	heap = 0;
+	error = wb_os_heap_in_use(&heap);
+	if (error == 0) {
+		/* Stops at the room's end. */
+		if (written + 1U > count)
+			return written;
+		items[written].name = "mem.heap.bytes";
+		items[written].value = (int64_t)heap;
+		written++;
+	}
+
+	/* Each counter that is not zero, in the order of its enum. */
+	for (index = 0; index < (size_t)WB_STAT_COUNT; index++) {
+		value = __atomic_load_n(&stats_counters[index], __ATOMIC_RELAXED);
+		/* A counter nothing has touched is left out. */
+		if (value == 0)
+			continue;
+
+		/* Stops at the room's end. */
+		if (written + 1U > count)
+			return written;
+		items[written].name = stats_names[index];
+		items[written].value = value;
+		written++;
+	}
+
+	/* Succeeded: the items written. */
+	return written;
+}
+
+/*
+ * Reads the engine's monotonic clock in microseconds.
+ */
+int64_t
+wb_stats_now_us(
+	void)
+{
+	uint64_t nanoseconds;
+
+	/* The clock's nanoseconds, in the unit every time of the counters has. */
+	nanoseconds = wb_os_monotonic_ns();
+
+	/* Succeeded: the microseconds. */
+	return (int64_t)(nanoseconds / 1000U);
+}
+
+/*
+ * Adds delta to a slot and keeps it from going below zero (a missed
+ * addition must not wrap: the next reading shows it low).  Returns the value
+ * the slot holds after the addition.
+ */
+static int64_t
+stats_add_floor(
+	int64_t *slot,
+	int64_t delta)
+{
+	int64_t old_value;
+	int64_t new_value;
+	int swapped;
+
+	/* Retries the swap until no other thread changed the slot in between. */
+	old_value = __atomic_load_n(slot, __ATOMIC_RELAXED);
+	do {
+		new_value = old_value + delta;
+		if (new_value < 0)
+			new_value = 0;
+		swapped = __atomic_compare_exchange_n(slot, &old_value, new_value, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+	} while (!swapped);
+
+	/* Succeeded: the value the slot was given. */
+	return new_value;
+}
+
+/*
+ * Raises a slot to a value when the value is larger (a peak, a longest time).
+ */
+static void
+stats_raise(
+	int64_t *slot,
+	int64_t value)
+{
+	int64_t old_value;
+	int swapped;
+
+	/* Retries until the slot holds a value at least as large, or this thread's swap won. */
+	old_value = __atomic_load_n(slot, __ATOMIC_RELAXED);
+	while (old_value < value) {
+		swapped = __atomic_compare_exchange_n(slot, &old_value, value, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+		if (swapped)
+			break;
+	}
+}

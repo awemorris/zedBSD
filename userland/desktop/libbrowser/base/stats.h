@@ -1,0 +1,126 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The engine's diagnostic counters of the whole process: the memory each
+ * kind of user holds now and at most, and counters and times of the
+ * engine's work (browser_view_stats reports them).  Every function may be
+ * called from any thread at any time and never allocates; the counters are
+ * changed atomically and read without a lock, so a reading may mix values
+ * of a moment apart (good enough for measuring).
+ */
+
+#ifndef KEILAND_BROWSER_BASE_STATS_H
+#define KEILAND_BROWSER_BASE_STATS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The kinds of memory the engine accounts (mem.<kind>.bytes). */
+enum wb_memory {
+	WB_MEMORY_JS,
+	WB_MEMORY_DOM,
+	WB_MEMORY_STYLE,
+	WB_MEMORY_LAYOUT,
+	WB_MEMORY_LIST,
+	WB_MEMORY_IMAGE,
+	WB_MEMORY_FONT,
+	WB_MEMORY_NET,
+	WB_MEMORY_GPU,
+	WB_MEMORY_KINDS
+};
+
+/* The counters of the process (every reported item that is not memory); the table in stats.c gives each its name. */
+enum wb_stat {
+	WB_STAT_JS_LIVE_BYTES,
+	WB_STAT_JS_GC_COUNT,
+	WB_STAT_JS_GC_US,
+	WB_STAT_JS_GC_MAX_US,
+	WB_STAT_JS_EXEC_US,
+	WB_STAT_JS_PARSE_US,
+	WB_STAT_JS_PARSE_BYTES,
+	WB_STAT_JS_COMPILE_US,
+	WB_STAT_NET_REQUESTS_COUNT,
+	WB_STAT_NET_DNS_US,
+	WB_STAT_NET_DNS_MAX_US,
+	WB_STAT_NET_CONNECT_US,
+	WB_STAT_NET_CONNECT_MAX_US,
+	WB_STAT_NET_TLS_US,
+	WB_STAT_NET_TLS_MAX_US,
+	WB_STAT_NET_TTFB_US,
+	WB_STAT_NET_TTFB_MAX_US,
+	WB_STAT_NET_HOST_WAITS_COUNT,
+	WB_STAT_NET_RAW_BYTES,
+	WB_STAT_NET_BODY_BYTES,
+	WB_STAT_NET_REPLAY_HITS_COUNT,
+	WB_STAT_NET_REPLAY_MISSES_COUNT,
+	WB_STAT_GPU_FRAMES_COUNT,
+	WB_STAT_GPU_ITEMS_COUNT,
+	WB_STAT_GPU_VERTEX_BYTES,
+	WB_STAT_GPU_ATLAS_UPLOAD_BYTES,
+	WB_STAT_GPU_ATLAS_RESETS_COUNT,
+	WB_STAT_GPU_PREPARE_US,
+	WB_STAT_GPU_RECORD_US,
+	WB_STAT_GPU_PIPELINE_US,
+	WB_STAT_CPU_DRAW_US,
+	WB_STAT_STYLE_US,
+	WB_STAT_LAYOUT_US,
+	WB_STAT_PAINT_US,
+	WB_STAT_LAYOUT_COUNT,
+	WB_STAT_STYLE_CACHE_ENTRIES_COUNT,
+	WB_STAT_STYLE_CACHE_DETACHED_COUNT,
+	WB_STAT_COPY_STYLE_BYTES,
+	WB_STAT_LAYOUT_BOXES_COUNT,
+	WB_STAT_LIST_ITEMS_COUNT,
+	WB_STAT_IMAGE_COUNT,
+	WB_STAT_IMAGE_DECODES_COUNT,
+	WB_STAT_FONT_GLYPHS_COUNT,
+	WB_STAT_COUNT
+};
+
+/* The most items wb_stats_items writes: two per memory kind, the total's two, the heap's, and one per counter. */
+#define WB_STATS_ITEMS	(2 * WB_MEMORY_KINDS + 3 + WB_STAT_COUNT)
+
+/* One counter as it is reported: its name (a static string) and its value. */
+struct wb_stats_item {
+	const char *name;
+	int64_t value;
+};
+
+/*
+ * Adds delta bytes (negative to take away) to a kind of memory, and raises
+ * its peak and the total's peak when they are passed.  A kind out of range
+ * is ignored.  A count that would go below zero stays at zero (a missed
+ * addition must not wrap; the next reading shows it low).
+ */
+void wb_stats_memory_add(enum wb_memory kind, int64_t delta);
+
+/* Adds to a counter (a count, bytes or microseconds); a counter out of range is ignored. */
+void wb_stats_add(enum wb_stat stat, int64_t delta);
+
+/* Sets a gauge (a value that is replaced, such as the boxes of the current tree). */
+void wb_stats_set(enum wb_stat stat, int64_t value);
+
+/* Raises a counter to value when value is larger (a longest time). */
+void wb_stats_max(enum wb_stat stat, int64_t value);
+
+/* Reads one counter (0 for one out of range). */
+int64_t wb_stats_get(enum wb_stat stat);
+
+/*
+ * Writes the process's items into items (room for count): each memory
+ * kind and its peak, the total and its peak, the process's heap in use when
+ * the system tells it (wb_os_heap_in_use), then every counter whose value
+ * is not zero (a zero counter is left out, except the memory items).
+ * Returns how many were written (at most count).
+ */
+size_t wb_stats_items(struct wb_stats_item *items, size_t count);
+
+/* The microseconds of the engine's monotonic clock (wb_os_monotonic_ns / 1000), the time base of every .us and mark. */
+int64_t wb_stats_now_us(void);
+
+#endif

@@ -20,6 +20,7 @@
 #include "page/page.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "net/net.h"
 #include "base/os-error.h"
 
@@ -38,7 +39,7 @@
 /* The deepest inserted subtree searched for scripts. */
 #define SCRIPT_INSERT_DEPTH	512
 
-/* The most parser-blocking scripts a document's scan names for fetching ahead (BUG-207). */
+/* The most parser-blocking scripts a document's scan names for fetching ahead. */
 #define SCRIPT_PREFETCH_MAX	64U
 
 /* An external script prepared by insertion and waiting for its task or fetch. */
@@ -1343,6 +1344,9 @@ page_fire_load(
 	/* The document is interactive, and its DOMContentLoaded bubbles to the window. */
 	bind_window_set_ready_state(page->window, "interactive");
 	error = bind_fire_event(page->window, &page->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+
+	/* The time DOMContentLoaded was dispatched, for the view's marks. */
+	page->dcl_us = wb_stats_now_us();
 	if (error != 0)
 		return error;
 
@@ -1501,6 +1505,9 @@ page_fire_load_events(
 	bind_window_set_ready_state(page->window, "complete");
 	error = bind_fire_event(page->window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
 	bind_window_set_load_ended(page->window);
+
+	/* The time the window's load was dispatched, for the view's marks. */
+	page->load_us = wb_stats_now_us();
 	if (error != 0)
 		return error;
 
@@ -1686,7 +1693,7 @@ page_needs_layout(
 			return 1;
 	}
 
-	/* Web fonts that arrived since the layout (ws074-p070). */
+	/* Web fonts that arrived since the layout. */
 	if (page->laid_out_fonts != page->fonts_generation)
 		return 1;
 
@@ -2047,7 +2054,7 @@ script_ascii_equal_folded(
 	return 1;
 }
 
-/* Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once (BUG-207). */
+/* Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once. */
 static int
 script_fetch_file(
 	struct page *page,

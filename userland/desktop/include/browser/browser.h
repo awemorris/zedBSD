@@ -521,11 +521,63 @@ uint64_t browser_view_snapshot_serial(const struct browser_view *view);
  * threads take turns.  browser_view_presented tells the view the frame of
  * a number was presented: the page's animation frames
  * (requestAnimationFrame) wait for it, so that they stop while nothing is
- * drawn; nothing in a view of the caller's thread.
+ * drawn; nothing in a view of the caller's thread.  A number of 0 is the
+ * frame the view drew last for the drawing thread (browser_view_render,
+ * _render_pixels).
  */
 int browser_view_render_pixels(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 int browser_view_render(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 void browser_view_presented(struct browser_view *view, uint64_t serial);
+
+/*
+ * The diagnostic counters of a view and of the engine it runs on, for
+ * measuring (a diagnostic interface: nothing in the engine depends on
+ * them).  A program sets stats->version to BROWSER_STATS_VERSION and
+ * calls browser_view_stats, from any thread, at any time: it does not
+ * wait for the view's threads (it reads counters they keep up to date),
+ * so it answers during a long script too.
+ *
+ * Each item is a name and a signed value.  The names are the library's
+ * static strings (lowercase words joined by dots, such as "mem.js" or
+ * "mark.load"), valid as long as the library is loaded; the unit is in
+ * the name's last word (".bytes", ".us" for microseconds, ".count") or
+ * documented with the name.  An item the engine cannot tell (a mark not
+ * reached yet, a count the system has no way to read) is left out rather
+ * than given as zero.  Items of the engine (names starting "mem.", "js.",
+ * "net.", "gpu.", "font.", "image.", "style.", "layout.", "list.",
+ * "intern.") count for the whole process, every view included; the
+ * others are the view's.  The items fit in BROWSER_STATS_MAX; scripts
+ * lists the scripts whose first run took longest, longest first.
+ *
+ * Reports 0; EINVAL when view or stats is NULL; ENOTSUP when
+ * stats->version is not BROWSER_STATS_VERSION (stats is left as it was).
+ * The view's options and BROWSER_API_VERSION are unchanged (a call
+ * added).
+ */
+#define BROWSER_STATS_VERSION		1
+#define BROWSER_STATS_MAX		192
+#define BROWSER_STATS_SCRIPTS		8
+#define BROWSER_STATS_URL		160
+
+struct browser_stat {
+	const char *name;
+	int64_t value;
+};
+
+struct browser_stat_script {
+	char url[BROWSER_STATS_URL];
+	int64_t microseconds;
+};
+
+struct browser_stats {
+	int version;
+	unsigned count;
+	struct browser_stat items[BROWSER_STATS_MAX];
+	unsigned script_count;
+	struct browser_stat_script scripts[BROWSER_STATS_SCRIPTS];
+};
+
+int browser_view_stats(const struct browser_view *view, struct browser_stats *stats);
 
 /*
  * Asks for the image at a place of the view (a picture dragged out): the
