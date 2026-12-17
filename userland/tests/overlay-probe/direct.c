@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The hole the desktop leaves for the video, and where it lies. */
 #define DIRECT_HOLE_W		1280U
@@ -43,6 +44,9 @@
 
 /* How long an acquire and a fence wait at most, in nanoseconds. */
 #define DIRECT_WAIT_NS		2000000000ULL
+
+/* The longest the panel's power off may take with an overlay shown, in milliseconds (the overlay's frame wait alone is a second). */
+#define DIRECT_POWER_OFF_MS	500LL
 
 /* The backlight percentage at which a kernel built for the test takes the overlay off. */
 #define DIRECT_LOST_PERCENT	1U
@@ -69,6 +73,8 @@ struct direct_state {
 	uint32_t hole_x;
 	uint32_t hole_y;
 	PFN_vkRegisterDeviceEventEXT register_event;
+	PFN_vkDisplayPowerControlEXT power_control;
+	VkDisplayKHR target;
 };
 
 static VkResult direct_open(struct direct_state *state);
@@ -81,6 +87,8 @@ static void direct_state_of(struct direct_state *state, VkOverlayPresentZEDBSD *
 static uint64_t direct_import(struct direct_state *state, const struct probe_picture *picture, const char *what);
 static void direct_cases(struct direct_state *state, uint64_t linear, uint64_t small, const struct probe_video *video, const uint64_t *decoded, unsigned hold_ms);
 static void direct_lost(struct direct_state *state, uint64_t first, uint64_t second, const struct gpu_image_descriptor *image, unsigned hold_ms);
+static void direct_power(struct direct_state *state, uint64_t handle, unsigned hold_ms);
+static VkResult direct_power_set(struct direct_state *state, VkDisplayPowerStateEXT power_state, long long *milliseconds);
 
 /*
  * Runs the direct cases on the first display.  video_path names a video
@@ -252,6 +260,9 @@ direct_cases(
 	probe_check(status == VK_SUCCESS && scheduled == VK_SUCCESS, "schedule: once, then shown again", (long long)status, (long long)scheduled);
 	probe_sleep_ms(hold_ms);
 
+	/* The panel's power off and on with the overlay shown after the shrink. */
+	direct_power(state, linear, hold_ms);
+
 	/* The output takes the overlay off by itself. */
 	if (video->count == PROBE_DECODED_MAX)
 		direct_lost(state, decoded[0], decoded[1], &video->pictures[0].image, hold_ms);
@@ -264,6 +275,76 @@ direct_cases(
 	overlay.acquireFenceFd = -1;
 	status = direct_present(state, &overlay, &scheduled);
 	probe_check(status == VK_SUCCESS, "schedule: hidden at the end", (long long)status, (long long)scheduled);
+}
+
+/*
+ * Powers the display off and on again with the overlay shown: the off must
+ * not wait out the overlay's frame wait (a second), and after the on the
+ * overlay is shown again.
+ */
+static void
+direct_power(
+	struct direct_state *state,
+	uint64_t handle,
+	unsigned hold_ms)
+{
+	VkOverlayPresentZEDBSD overlay;
+	VkResult scheduled;
+	VkResult status;
+	long long milliseconds;
+
+	/* The overlay shown. */
+	direct_state_of(state, &overlay, handle, NULL, DIRECT_HOLE_W, DIRECT_HOLE_H, DIRECT_HOLE_W, DIRECT_HOLE_H, 1);
+	status = direct_present(state, &overlay, &scheduled);
+	probe_check(status == VK_SUCCESS && scheduled == VK_SUCCESS, "power: the overlay shown", (long long)status, (long long)scheduled);
+
+	/* The power off, timed. */
+	milliseconds = 0;
+	status = direct_power_set(state, VK_DISPLAY_POWER_STATE_OFF_EXT, &milliseconds);
+	probe_check(status == VK_SUCCESS, "power: off", (long long)status, milliseconds);
+	probe_check(milliseconds < DIRECT_POWER_OFF_MS, "power: off within the bound", milliseconds, DIRECT_POWER_OFF_MS);
+	probe_sleep_ms(hold_ms);
+
+	/* The power on. */
+	status = direct_power_set(state, VK_DISPLAY_POWER_STATE_ON_EXT, &milliseconds);
+	probe_check(status == VK_SUCCESS, "power: on", (long long)status, milliseconds);
+	probe_sleep_ms(hold_ms);
+
+	/* The overlay shown again (a refusal the power off left is reported once). */
+	status = direct_present(state, &overlay, &scheduled);
+	if (status == VK_SUCCESS && scheduled != VK_SUCCESS)
+		status = direct_present(state, &overlay, &scheduled);
+	probe_check(status == VK_SUCCESS && scheduled == VK_SUCCESS, "power: the overlay shown again", (long long)status, (long long)scheduled);
+	probe_sleep_ms(hold_ms);
+}
+
+/*
+ * Sets the display's power and gives how long the call took.
+ */
+static VkResult
+direct_power_set(
+	struct direct_state *state,
+	VkDisplayPowerStateEXT power_state,
+	long long *milliseconds)
+{
+	VkDisplayPowerInfoEXT power;
+	struct timespec begin;
+	struct timespec end;
+	VkResult status;
+
+	/* Without the entry point there is nothing to power. */
+	if (state->power_control == NULL)
+		return VK_ERROR_EXTENSION_NOT_PRESENT;
+
+	/* The request, timed. */
+	memset(&power, 0, sizeof(power));
+	power.sType = VK_STRUCTURE_TYPE_DISPLAY_POWER_INFO_EXT;
+	power.powerState = power_state;
+	(void)clock_gettime(CLOCK_MONOTONIC, &begin);
+	status = state->power_control(state->device, state->target, &power);
+	(void)clock_gettime(CLOCK_MONOTONIC, &end);
+	*milliseconds = ((long long)end.tv_sec - (long long)begin.tv_sec) * 1000LL + ((long long)end.tv_nsec - (long long)begin.tv_nsec) / 1000000LL;
+	return status;
 }
 
 /*
@@ -612,11 +693,14 @@ direct_open(
 	vkGetDeviceQueue(state->device, state->family, 0U, &state->queue);
 	address = vkGetDeviceProcAddr(state->device, "vkRegisterDeviceEventEXT");
 	memcpy(&state->register_event, &address, sizeof(address));
+	address = vkGetDeviceProcAddr(state->device, "vkDisplayPowerControlEXT");
+	memcpy(&state->power_control, &address, sizeof(address));
 
 	/* The display and its swapchain, copied into. */
 	status = direct_panel(state, &target, &panel_width, &panel_height);
 	if (status != VK_SUCCESS)
 		return status;
+	state->target = target;
 	status = vkdemo_display_open_on(state->instance, state->physical, target, panel_width, panel_height, &state->display);
 	if (status != VK_SUCCESS)
 		return status;

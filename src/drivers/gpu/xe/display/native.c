@@ -7136,9 +7136,9 @@ xe_native_record(
 }
 
 /*
- * Turns the panel off from cold for a power off.  A lit panel's state is
- * recorded, its families held dark and the overlay's picture taken off,
- * and the panel goes off with the outputs' mutex held; a dark one (a
+ * Turns the panel off from cold for a power off.  A lit panel has the
+ * overlay's picture taken off, its state recorded and its families held
+ * dark, and the panel goes off with the outputs' mutex held; a dark one (a
  * light that failed, or a second power off) keeps the record and the holds
  * it has.  The wanted power becomes off.  The caller holds the lease mutex.
  */
@@ -7152,13 +7152,13 @@ xe_native_power_off(
 
 	/* Only a lit panel has a state to record and a power to take. */
 	if (native->lit != 0U) {
+		/* The overlay's picture comes off first, before the families are held (its frame wait would run into the count's hold; a failed native display shows copies). */
+		if (native->failed == 0U)
+			drv_xe_overlay_yield(device);
+
 		/* The record starts from what the panel is now, and the families are held dark. */
 		xe_native_record(native);
 		xe_native_dark_enter(native);
-
-		/* The overlay's picture comes off before the planes go (a failed native display shows copies). */
-		if (native->failed == 0U)
-			drv_xe_overlay_yield(device);
 
 		/* The cold off, with the outputs held: it writes what the external outputs share. */
 		drv_xe_outputs_lock(device);
