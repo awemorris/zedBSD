@@ -1810,8 +1810,18 @@ out:
 	 * started the program takes hold of it: the program it asked for
 	 * exists, and has not yet done anything.
 	 */
-	if (process->traced)
+	if (process->traced) {
+		/*
+		 * A stop that was under way when exec retired the other
+		 * threads is still open: it ends here, as a stop of its own,
+		 * before the exec stop begins.  Joined by the exec stop it
+		 * would report the signal that began it in place of the
+		 * exec trap, and the trap would be lost.
+		 */
+		if (process_stop_requested(curthread))
+			process_stop_current(0);
 		(void)process_trace_stop(PTRACE_STOP_EXEC, SIGTRAP, NULL);
+	}
 
 	/* Succeeded. */
 	return 0;

@@ -45,8 +45,10 @@ trace_thread(
 	tid_t tid)
 {
 	struct thread *thread;
+	tid_t requested;
 
 	/* Takes the stopping thread when none is named. */
+	requested = tid;
 	if (tid == 0)
 		tid = process->trace_thread;
 
@@ -56,6 +58,24 @@ trace_thread(
 		/* Handles the thread condition. */
 		if (thread->tid == tid)
 			return thread;
+	}
+
+	/*
+	 * The thread the stop was reported for can have left since (exec
+	 * retires every thread but one), and a stop recorded for no thread
+	 * names none; the stop belongs to the process, so a request that
+	 * named no thread takes the first one still alive.
+	 */
+	if (requested == 0) {
+		for (thread = process->threads; thread != NULL;
+		     thread = thread->proc_next) {
+			if (!thread->exit_committed &&
+			    thread->state != THREAD_EXITING &&
+			    thread->state != THREAD_ZOMBIE &&
+			    thread->state != THREAD_REAPING &&
+			    thread->state != THREAD_DEAD)
+				return thread;
+		}
 	}
 
 	/* Reports that the process has no such thread. */
