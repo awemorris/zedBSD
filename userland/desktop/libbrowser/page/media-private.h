@@ -113,6 +113,8 @@ struct page_media {
 	struct wb_ranges played;
 	double play_from;		/* start of the range being played, NaN when not playing */
 	double told_time;		/* the position of the last timeupdate */
+	double start_position;		/* the position the engine stood at before it played */
+	int advanced;			/* the position moved since the engine began to play */
 	int told_width;
 	int told_height;
 	double progress_at;		/* the time (seconds, monotonic) of the last progress event */

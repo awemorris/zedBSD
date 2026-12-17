@@ -491,6 +491,14 @@ media_element_follow(
 		media_element_queue(media, "seeked");
 	}
 
+	/* Whether the position has moved since the engine began to play. */
+	if (status->state != MEDIA_PLAYING || media->seeking) {
+		media->start_position = status->position;
+		media->advanced = 0;
+	} else if (status->position != media->start_position) {
+		media->advanced = 1;
+	}
+
 	/* The position while playing, and the time played. */
 	if (!media->seeking && !media->paused && status->state == MEDIA_PLAYING) {
 		media->current_time = status->position;
@@ -1017,8 +1025,8 @@ media_element_target(
 	if (media->status.state == MEDIA_OPENING)
 		return BIND_MEDIA_HAVE_NOTHING;
 
-	/* One that ran out of sound stands at the current data. */
-	if (media->status.waiting)
+	/* One that ran out of sound stands at the current data; the first moments of playing do not count, the sink is not fed yet. */
+	if (media->status.waiting && media->advanced)
 		return BIND_MEDIA_HAVE_CURRENT_DATA;
 	return BIND_MEDIA_HAVE_ENOUGH_DATA;
 }
