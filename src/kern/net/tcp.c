@@ -341,9 +341,15 @@
  * (tcp_update_pacing_rate: 200 % below half of ssthresh, 120 % after, of
  * the larger of the window and the packets out, over srtt);
  * net/ipv4/tcp_ipv4.c (net.ipv4.tcp_pacing_ss_ratio 200,
- * tcp_pacing_ca_ratio 120).
+ * tcp_pacing_ca_ratio 120); net/mac80211/main.c (ieee80211_register_hw:
+ * sk_pacing_shift 8 for a wireless device, a four times larger share).
+ *
+ * A connection through a wireless device (NET_DEVICE_CAP_WLAN) may keep
+ * TCP_TSQ_RATE_SHIFT_WLAN's share instead (about four milliseconds), so
+ * that the frames the device aggregates fill a burst.
  */
 #define TCP_TSQ_RATE_SHIFT 10U
+#define TCP_TSQ_RATE_SHIFT_WLAN 8U
 #define TCP_TSQ_SEGMENTS_MIN 2U
 #define TCP_TSQ_LIMIT_MAX (4U << 20)
 #define TCP_TSQ_RATIO_SLOW_START 200U
@@ -1274,6 +1280,7 @@ static unsigned tcp_sent_count_locked(const struct tcp_endpoint *endpoint);
 static void tcp_tsq_reap(void);
 static int tcp_tsq_mode_of(const char *line);
 static int tcp_tsq_counts(const struct net_device *device, size_t payload);
+static unsigned tcp_tsq_rate_shift(const struct net_device *device);
 static void tcp_tsq_done(void *owner, unsigned bytes);
 static int tcp_tsq_charge(struct tcp_endpoint *endpoint, const struct net_device *device, struct packet_buf *packet, size_t payload);
 static void tcp_tsq_device_full(struct tcp_endpoint *endpoint);
@@ -4978,6 +4985,23 @@ tcp_tsq_counts(
 }
 
 /*
+ * The shift of the pacing rate that gives what a connection may keep queued in a device
+ * (TCP Small Queues): a wireless device aggregates frames and gives them back late, so it
+ * takes four times the share of a wired one.
+ */
+static unsigned
+tcp_tsq_rate_shift(
+	const struct net_device *device)
+{
+	/* A wireless device keeps four times as much. */
+	if (device != NULL && (device->capabilities & NET_DEVICE_CAP_WLAN) != 0)
+		return TCP_TSQ_RATE_SHIFT_WLAN;
+
+	/* Any other: about a millisecond. */
+	return TCP_TSQ_RATE_SHIFT;
+}
+
+/*
  * Counts a data segment handed to a device that reports its completions
  * against the connection (TCP Small Queues), with a reference the caller
  * keeps across the hand-over and gives to tcp_tsq_settle.  0, nothing
@@ -4994,12 +5018,18 @@ tcp_tsq_charge(
 {
 	unsigned bytes;
 	unsigned held;
+	unsigned shift;
 	int counts;
 
 	/* Only with the boot token, and only data through a device that gives its packets back. */
 	counts = tcp_tsq_counts(device, payload);
 	if (!counts)
 		return 0;
+
+	/* Notes the device's share for the limit; written only when it changes. */
+	shift = tcp_tsq_rate_shift(device);
+	if (atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift) != shift)
+		atomic_raw_store_relaxed(&endpoint->tcp.tsq_rate_shift, shift);
 
 	/* A packet counted already is not counted twice. */
 	held = atomic_load_acquire(&packet->tx_bytes);
@@ -5120,7 +5150,7 @@ tcp_tsq_ceiling_locked(
 /*
  * Gives the most bytes the connection may keep in its devices now, under
  * the socket lock: TCP_TSQ_RATE_SHIFT's share of a second at its pacing
- * rate, between TCP_TSQ_SEGMENTS_MIN segments and TCP_TSQ_LIMIT_MAX, the
+ * rate (TCP_TSQ_RATE_SHIFT_WLAN's through a wireless device), between TCP_TSQ_SEGMENTS_MIN segments and TCP_TSQ_LIMIT_MAX, the
  * cap while there is no rate yet, and twice that for a resend.  The rate
  * is BBR's own, or the window (or the flight, when larger) over the
  * smoothed round trip at the ratio of slow start or after it, whether
@@ -5143,6 +5173,12 @@ tcp_tsq_limit_locked(
 	uint32_t floor;
 	uint32_t ceiling;
 	unsigned ratio;
+	unsigned shift;
+
+	/* The device's share of the rate, a wired one's before any segment was counted. */
+	shift = atomic_raw_load_relaxed(&endpoint->tcp.tsq_rate_shift);
+	if (shift == 0)
+		shift = TCP_TSQ_RATE_SHIFT;
 
 	/* The rate: BBR's, or the window's over the round trip once one was measured. */
 	rate = 0;
@@ -5167,7 +5203,7 @@ tcp_tsq_limit_locked(
 	floor = TCP_TSQ_SEGMENTS_MIN * tcp_segment_size_locked(endpoint);
 	limit = TCP_TSQ_LIMIT_MAX;
 	if (rate != 0) {
-		limit = rate >> TCP_TSQ_RATE_SHIFT;
+		limit = rate >> shift;
 		if (limit < floor)
 			limit = floor;
 

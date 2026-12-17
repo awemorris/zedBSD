@@ -339,7 +339,9 @@ its data (at least two segments, at most 4 MiB) in the transmit queue of such a
 device, and holds the rest in TCP, so a fast sender no longer fills the
 transmit ring and has segments refused. The completions wake the sender. When a
 device's queue is full the connection also bounds itself to half of what the
-devices hold of it. The effect shows as `send_refused` and the device's
+devices hold of it. A connection through a wireless device (`NET_DEVICE_CAP_WLAN`)
+keeps four times as much (about four milliseconds), so that the frames the device
+aggregates fill a burst. The effect shows as `send_refused` and the device's
 `tx_dropped` staying near 0.
 
 When a token of TSO or GRO is absent, or TSQ is off, nothing of that runs: a segment goes to the device one
