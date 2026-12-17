@@ -1,0 +1,18 @@
+Firmware: Cirrus Logic CS42L43 codec patch, and CS35L56 speaker amplifier
+          firmware (Rev3.11.20) and tuning
+Hardware: The Cirrus Logic CS42L43 SoundWire codec and the two CS35L56
+          speaker amplifiers of PCI subsystem 17aa:233b
+Files:    /lib/firmware/cs42l43.bin
+          /lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid0-ampl.bin,
+          -spkid0-ampr.bin, -spkid1-ampl.bin, -spkid1-ampr.bin, and two copies
+          of cirrus/cs35l56/CS35L56_Rev3.11.20.wmfw under the names
+          linux-firmware links to it (-spkid0.wmfw, -spkid1.wmfw)
+Source:   linux-firmware tag 20261124 (commit c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+
+Use of Cirrus Logic drivers, firmware and other materials is permitted
+only in connection with Cirrus Logic hardware products.
+
+Copyright © 2023 Cirrus Logic, Inc. and Cirrus Logic International
+Semiconductor Ltd. All Rights Reserved. (cs42l43.bin)
+Copyright © 2024 Cirrus Logic, Inc. and Cirrus Logic International
+Semiconductor Ltd. All Rights Reserved. (CS35L56 files)

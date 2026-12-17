@@ -344,6 +344,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nvidia-gsp-firmware \
 	amd-navi-firmware \
 	rtl8822b-firmware \
+	cirrus-audio-firmware \
 	hand-hershey \
 	noto-color-emoji \
 	ca-certificates \
