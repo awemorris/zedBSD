@@ -240,7 +240,7 @@ $(ROOTFS_CONFIG_STAMP): FORCE_ROOTFS_CONFIG
 	@platform='$(PLATFORM)'; \
 	architecture='$(ARCHITECTURE)'; \
 	board='$(BOARD)'; \
-	programs='$(strip $(USERLAND_PROGRAMS))'; \
+	programs='$(strip $(CONFIG_USERLAND_PROGRAMS))'; \
 	extra='$(strip $(ROOTFS_EXTRA_FILES))'; \
 	value="platform=$$platform;architecture=$$architecture;board=$$board;programs=$$programs;extra=$$extra"; \
 	if ! test -f $@ || ! grep -Fqx -- "$$value" $@; then \
