@@ -108,15 +108,16 @@
  * refused (ENOTSUP) before any lowering, so a Gen12.5 kernel is never made
  * from a lowering written for Xe2; Xe2 lowers every stage.
  */
-#define COMPILE_GEN125_STAGES	((1U << DRV_GPU_STAGE_COMPUTE) | (1U << DRV_GPU_STAGE_VERTEX))
+#define COMPILE_GEN125_STAGES	((1U << DRV_GPU_STAGE_COMPUTE) | (1U << DRV_GPU_STAGE_VERTEX) | (1U << DRV_GPU_STAGE_FRAGMENT))
 
 /*
  * Nonzero when the code generator lowers sampling and texture
  * instructions for the Gen12.5 target.  While it is zero a shader that
  * samples is refused (ENOTSUP) even in a stage that is open, because the
- * sampler messages are Xe2's.
+ * sampler messages are Xe2's.  The sampler messages of Gen12.5 are the same
+ * messages in the same parameter order, with the SIMD8 form of the mode.
  */
-#define COMPILE_GEN125_SAMPLER	0U
+#define COMPILE_GEN125_SAMPLER	1U
 
 /*
  * The bytes a storage buffer's or a pulled uniform block's address takes in
@@ -143,6 +144,9 @@
 
 /* The registers an unsigned division takes while it runs (xe_compile_divide_unsigned()). */
 #define COMPILE_DIVIDE_TEMPORARIES	8U
+
+/* The places a fragment thread's payload puts what the kernel reads, for one target (compile-graphics.inc). */
+struct xe_compile_fs_layout;
 
 /*
  * One loop of the IR: the index of its LOOP_BEGIN and of its LOOP_END.
@@ -274,6 +278,9 @@ struct xe_compile_state {
 	uint8_t uses_w;
 	uint8_t uses_coverage_mask;
 
+	/* Fragment: where the target's payload and render-target write put what the kernel reads and says (compile-graphics.inc). */
+	const struct xe_compile_fs_layout *fs;
+
 	/* Fragment: the payload registers of what the kernel reads beyond the perspective barycentrics. */
 	uint32_t fs_linear_grf;
 	uint32_t fs_depth_grf;
@@ -365,6 +372,9 @@ static int xe_compile_rank(const uint32_t *list, uint32_t count, uint32_t locati
 static int xe_compile_input_flat(const struct xe_compile_state *state, uint32_t location);
 static int xe_compile_input_linear(const struct xe_compile_state *state, uint32_t location);
 static uint32_t xe_compile_fs_outputs(const struct xe_compile_state *state);
+static const struct xe_compile_fs_layout *xe_compile_fs_layout_of(const struct xe_eu_target *target);
+static struct xe_eu_reg xe_compile_row(const struct xe_compile_state *state, uint32_t nr, uint32_t type);
+static struct xe_eu_reg xe_compile_low_words(const struct xe_compile_state *state, uint32_t nr);
 static void xe_compile_graphics_prologue(struct xe_compile_state *state);
 static void xe_compile_vue_written(const struct xe_compile_state *state, uint8_t written[COMPILE_MAX_GRF + 1U]);
 static void xe_compile_load_input(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);

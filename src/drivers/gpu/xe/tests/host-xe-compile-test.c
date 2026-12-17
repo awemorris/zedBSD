@@ -52,7 +52,13 @@
  *     the URB sent from registers the end of a thread may send from, its
  *     push data starts at r2 and takes whole registers of 32 bytes, and
  *     the rest of its description is that of the same module compiled for
- *     Xe2.
+ *     Xe2;
+ *   - a Gen12.5 fragment binary: the rest of its description is that of the
+ *     same module compiled for Xe2, its push data starts after the payload
+ *     of four registers and what the kernel reads, and each of its
+ *     render-target writes is the SIMD8 form of the one Xe2 makes (control,
+ *     entry, payload length, last-target bit, and an extended descriptor of
+ *     the render target index at bit 12 and nothing else).
  *
  * Nothing in this file is evidence about GPU execution: the encoding is
  * judged by Mesa's Xe2 disassembler and assembler (the script), and the
@@ -127,6 +133,10 @@ static int test_chain_refuse(const struct xe_eu_target *target, int argc, char *
 static int test_chain_fragment_refuse(const struct xe_eu_target *target, int argc, char **argv);
 static int test_check_push_regs(const struct xe_eu_target *target, const char *path, const struct xe_shader_binary *binary);
 static int test_check_vertex(const char *path, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *binary);
+static int test_check_fragment(const char *path, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *binary);
+static uint32_t test_send_descriptor(const uint32_t *inst);
+static uint32_t test_send_extended(const uint32_t *inst);
+static int test_render_write(const uint32_t *inst);
 static int test_check_messages(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
 static int test_check_control(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
 static int test_check_geometry(const struct xe_eu_target *target, const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *vs, int argc, char **argv);
@@ -258,6 +268,8 @@ main(
 	if (test_check_kernel(target, path, binary) != 0)
 		return 1;
 	if (target == &xe_eu_target_gen125 && stage == DRV_GPU_STAGE_VERTEX && test_check_vertex(path, ir, binary) != 0)
+		return 1;
+	if (target == &xe_eu_target_gen125 && stage == DRV_GPU_STAGE_FRAGMENT && test_check_fragment(path, ir, binary) != 0)
 		return 1;
 
 	/* Writes the kernel for the disassembler. */
@@ -529,6 +541,218 @@ test_check_vertex(
 	return 0;
 }
 
+/*
+ * Reassembles a SEND's 32-bit descriptor from the fields it is scattered in.
+ */
+static uint32_t
+test_send_descriptor(
+	const uint32_t *inst)
+{
+	uint32_t descriptor;
+
+	/* The five fields, from the lowest bits up. */
+	descriptor = test_field(inst, XE2_EU_SEND_DESC_10_0_HI, XE2_EU_SEND_DESC_10_0_LO);
+	descriptor |= test_field(inst, XE2_EU_SEND_DESC_19_11_HI, XE2_EU_SEND_DESC_19_11_LO) << 11;
+	descriptor |= test_field(inst, XE2_EU_SEND_DESC_24_20_HI, XE2_EU_SEND_DESC_24_20_LO) << 20;
+	descriptor |= test_field(inst, XE2_EU_SEND_DESC_29_25_HI, XE2_EU_SEND_DESC_29_25_LO) << 25;
+	descriptor |= test_field(inst, XE2_EU_SEND_DESC_31_30_HI, XE2_EU_SEND_DESC_31_30_LO) << 30;
+	return descriptor;
+}
+
+/*
+ * Reassembles a SEND's 32-bit extended descriptor (its bits 5:0 have no
+ * place in the instruction and read as zero).
+ */
+static uint32_t
+test_send_extended(
+	const uint32_t *inst)
+{
+	uint32_t extended;
+
+	/* The five fields, from the lowest bits up. */
+	extended = test_field(inst, XE2_EU_SEND_EX_DESC_10_6_HI, XE2_EU_SEND_EX_DESC_10_6_LO) << 6;
+	extended |= test_field(inst, XE2_EU_SEND_EX_DESC_23_11_HI, XE2_EU_SEND_EX_DESC_23_11_LO) << 11;
+	extended |= test_field(inst, XE2_EU_SEND_EX_DESC_25_24_HI, XE2_EU_SEND_EX_DESC_25_24_LO) << 24;
+	extended |= test_field(inst, XE2_EU_SEND_EX_DESC_27_26_HI, XE2_EU_SEND_EX_DESC_27_26_LO) << 26;
+	extended |= test_field(inst, XE2_EU_SEND_EX_DESC_31_28_HI, XE2_EU_SEND_EX_DESC_31_28_LO) << 28;
+	return extended;
+}
+
+/* Reports whether an instruction is a message to the render cache. */
+static int
+test_render_write(
+	const uint32_t *inst)
+{
+	/* A SEND or a SENDC. */
+	if ((inst[0] & 0x7fU) != TEST_OP_SEND && (inst[0] & 0x7fU) != TEST_OP_SENDC)
+		return 0;
+
+	/* To the render cache's shared function. */
+	if (((inst[2] >> 28) & 0xfU) != TEST_SFID_RENDER_CACHE)
+		return 0;
+	return 1;
+}
+
+/*
+ * Checks a Gen12.5 fragment binary against the same module compiled for Xe2.
+ *
+ * The description a draw programs around the kernel (inputs, varyings, push
+ * data, samplers, discard, dual source, depth, oMask, and what the payload
+ * carries) does not depend on the target; the first register after the
+ * payload does, and is worked out here from the payload's layout: r0 the
+ * header, r1 the dispatched pixels, the facing and the subspan coordinates,
+ * r2 and r3 the perspective barycentrics, then a register each for the
+ * source depth, the source w and the coverage mask the kernel reads, and two
+ * for the linear barycentrics.  Every render-target write of the kernel is
+ * the one Xe2 makes of the same module in its own form: the same entry
+ * (descriptor bits 7:0), the SIMD8 single-source control 4 or dual-source
+ * control 2 (bits 11:8), the last-target bit on the last write only, a
+ * payload of four registers plus the oMask and the depth when the shader
+ * stores them (and four for the first colour of a dual-source write, the
+ * second colour in the second source), and an extended descriptor that is
+ * the render target index from bit 12 and, for a dual-source write, the
+ * second source's length at bit 6, and nothing else.  Returns 0, or 1 after
+ * printing the first difference.
+ */
+static int
+test_check_fragment(
+	const char *path,
+	const struct drv_gpu_shader_ir *ir,
+	const struct xe_shader_binary *binary)
+{
+	struct xe_shader_binary *xe2;
+	const uint32_t *gen_inst;
+	const uint32_t *xe2_inst;
+	uint32_t gen_desc;
+	uint32_t xe2_desc;
+	uint32_t gen_ex;
+	uint32_t xe2_ex;
+	uint32_t payload;
+	uint32_t want_control;
+	uint32_t want_mlen;
+	uint32_t want_second;
+	uint32_t gen_count;
+	uint32_t xe2_count;
+	uint32_t gen_index;
+	uint32_t xe2_index;
+	uint32_t writes;
+	int error;
+
+	/* The Xe2 binary of the same module. */
+	error = drv_xe_shader_compile_for(&xe_eu_target_xe2, ir, NULL, &xe2);
+	if (error != 0) {
+		printf("%s: FAIL Gen12.5 compiled a fragment module that Xe2 refuses with %d\n", path, error);
+		return 1;
+	}
+
+	/* The counts, the locations and the push data. */
+	if (binary->input_count != xe2->input_count || binary->varying_count != xe2->varying_count ||
+	    binary->push_constant_bytes != xe2->push_constant_bytes || binary->block_count != xe2->block_count ||
+	    binary->input_flat_mask != xe2->input_flat_mask || binary->sampler_count != xe2->sampler_count) {
+		printf("%s: FAIL the fragment description differs from Xe2's: inputs %u/%u, varyings %u/%u, push bytes %u/%u, blocks %u/%u, flat %x/%x, samplers %u/%u\n",
+		       path, binary->input_count, xe2->input_count, binary->varying_count, xe2->varying_count,
+		       binary->push_constant_bytes, xe2->push_constant_bytes, binary->block_count, xe2->block_count,
+		       binary->input_flat_mask, xe2->input_flat_mask, binary->sampler_count, xe2->sampler_count);
+		return 1;
+	}
+	if (memcmp(binary->input_locations, xe2->input_locations, sizeof(binary->input_locations)) != 0 ||
+	    memcmp(binary->varying_locations, xe2->varying_locations, sizeof(binary->varying_locations)) != 0) {
+		printf("%s: FAIL the fragment inputs or varyings are in other places than Xe2's\n", path);
+		return 1;
+	}
+
+	/* What the draw declares around the kernel. */
+	if (binary->uses_kill != xe2->uses_kill || binary->dual_source != xe2->dual_source ||
+	    binary->writes_depth != xe2->writes_depth || binary->writes_sample_mask != xe2->writes_sample_mask ||
+	    binary->uses_linear_barycentrics != xe2->uses_linear_barycentrics ||
+	    binary->uses_source_depth != xe2->uses_source_depth || binary->uses_source_w != xe2->uses_source_w ||
+	    binary->uses_coverage_mask != xe2->uses_coverage_mask || binary->writes_memory != xe2->writes_memory ||
+	    binary->early_fragment_tests != xe2->early_fragment_tests) {
+		printf("%s: FAIL the fragment flags differ from Xe2's: kill %u/%u, dual %u/%u, depth %u/%u, omask %u/%u, linear %u/%u, source depth %u/%u, source w %u/%u, coverage %u/%u\n",
+		       path, binary->uses_kill, xe2->uses_kill, binary->dual_source, xe2->dual_source, binary->writes_depth,
+		       xe2->writes_depth, binary->writes_sample_mask, xe2->writes_sample_mask, binary->uses_linear_barycentrics,
+		       xe2->uses_linear_barycentrics, binary->uses_source_depth, xe2->uses_source_depth, binary->uses_source_w,
+		       xe2->uses_source_w, binary->uses_coverage_mask, xe2->uses_coverage_mask);
+		return 1;
+	}
+
+	/* The first register after the payload: four, two more for the linear barycentrics, one each for what else is read. */
+	payload = 4U + 2U * xe2->uses_linear_barycentrics + xe2->uses_source_depth + xe2->uses_source_w + xe2->uses_coverage_mask;
+	if (binary->dispatch_grf_start != payload) {
+		printf("%s: FAIL the payload takes %u registers, the kernel's push data starts at r%u\n", path, payload,
+		       binary->dispatch_grf_start);
+		return 1;
+	}
+
+	/* What every render-target write of the kernel must be, from the module's own description. */
+	want_control = 4U;
+	want_mlen = 4U + xe2->writes_sample_mask + xe2->writes_depth;
+	want_second = 0U;
+	if (xe2->dual_source != 0U) {
+		want_control = 2U;
+		want_mlen = 4U;
+		want_second = 4U;
+	}
+
+	/* Walks the writes of both kernels together. */
+	gen_count = binary->code_bytes / 16U;
+	xe2_count = xe2->code_bytes / 16U;
+	xe2_index = 0U;
+	writes = 0U;
+	for (gen_index = 0U; gen_index < gen_count; gen_index++) {
+		gen_inst = binary->code + 4U * gen_index;
+		if (test_render_write(gen_inst) == 0)
+			continue;
+
+		/* The same write of the Xe2 kernel. */
+		while (xe2_index < xe2_count && test_render_write(xe2->code + 4U * xe2_index) == 0)
+			xe2_index++;
+		if (xe2_index == xe2_count) {
+			printf("%s: FAIL the Gen12.5 kernel has more render-target writes than Xe2's\n", path);
+			return 1;
+		}
+		xe2_inst = xe2->code + 4U * xe2_index;
+		xe2_index++;
+		writes++;
+		gen_desc = test_send_descriptor(gen_inst);
+		xe2_desc = test_send_descriptor(xe2_inst);
+		gen_ex = test_send_extended(gen_inst);
+		xe2_ex = test_send_extended(xe2_inst);
+
+		/* The control, the entry and the payload's length. */
+		if (((gen_desc >> 8) & 0xfU) != want_control || (gen_desc & 0xffU) != (xe2_desc & 0xffU) ||
+		    ((gen_desc >> XE_EU_DESC_MLEN_SHIFT) & 0xfU) != want_mlen) {
+			printf("%s: FAIL write %u: descriptor %08x (control %u, entry %u, length %u), want control %u, entry %u, length %u\n",
+			       path, writes, gen_desc, (gen_desc >> 8) & 0xfU, gen_desc & 0xffU, (gen_desc >> XE_EU_DESC_MLEN_SHIFT) & 0xfU,
+			       want_control, xe2_desc & 0xffU, want_mlen);
+			return 1;
+		}
+
+		/* The last render target is the last write, which ends the thread, and no other. */
+		if (((gen_desc >> 12) & 1U) != (test_bit(gen_inst, TEST_EOT_BIT) != 0U ? 1U : 0U)) {
+			printf("%s: FAIL write %u: the last-target bit is not the end of the thread's\n", path, writes);
+			return 1;
+		}
+
+		/* The extended descriptor: the render target index from bit 12 and the second source's length, nothing more. */
+		if (gen_ex != (((xe2_ex >> 21) & 0x7ffU) << 12 | (want_second << 6))) {
+			printf("%s: FAIL write %u: extended descriptor %08x, want index %u at bit 12 and second source %u at bit 6\n", path, writes,
+			       gen_ex, (xe2_ex >> 21) & 0x7ffU, want_second);
+			return 1;
+		}
+	}
+
+	/* The same number of writes as Xe2's. */
+	while (xe2_index < xe2_count && test_render_write(xe2->code + 4U * xe2_index) == 0)
+		xe2_index++;
+	if (writes == 0U || xe2_index != xe2_count) {
+		printf("%s: FAIL %u render-target writes, and Xe2's has more or none\n", path, writes);
+		return 1;
+	}
+	drv_xe_shader_binary_free(xe2);
+	return 0;
+}
+
 /* Returns the bits [high:low] of a 128-bit instruction (at most 32). */
 static uint32_t
 test_field(
@@ -610,6 +834,7 @@ test_chain(
 	struct xe_shader_binary *binary[3];
 	struct xe_shader_binary *alone;
 	struct xe_shader_binary hostile;
+	struct xe_shader_binary *hostile_out;
 	struct xe_shader_binary *older;
 	const struct xe_shader_binary *producer;
 	uint32_t *code[3];
@@ -724,6 +949,23 @@ test_chain(
 	}
 	if (test_check_kernel(target, argv[5], binary[2]) != 0)
 		return 1;
+	if (target == &xe_eu_target_gen125 && test_check_fragment(argv[5], ir[2], binary[2]) != 0)
+		return 1;
+
+	/* A producer made for another target has registers of another size: the pair is inconsistent, not lowered. */
+	if (target == &xe_eu_target_gen125) {
+		error = drv_xe_shader_compile_for(&xe_eu_target_xe2, ir[0], NULL, &older);
+		if (error != 0) {
+			printf("%s: FAIL the vertex shader is refused for Xe2: %d\n", argv[3], error);
+			return 1;
+		}
+		error = drv_xe_shader_compile_for(target, ir[2], older, &hostile_out);
+		if (error != EINVAL || hostile_out != NULL) {
+			printf("%s: FAIL a Gen12.5 fragment shader against an Xe2 vertex binary gave %d\n", argv[5], error);
+			return 1;
+		}
+		drv_xe_shader_binary_free(older);
+	}
 	if (target == &xe_eu_target_xe2) {
 		error = drv_xe_shader_compile_stage(ir[2], producer, &older);
 		if (error != 0 || test_same_binary(argv[5], binary[2], older) != 0) {
@@ -742,6 +984,20 @@ test_chain(
 		printf("%s: chain of two stages: vs %u, fs %u instructions\n", argv[5], binary[0]->code_bytes / 16U,
 		       binary[2]->code_bytes / 16U);
 	}
+
+	/* Gives back what the chain made, so a run under the leak checker is clean. */
+	drv_xe_shader_binary_free(alone);
+	drv_xe_shader_binary_free(binary[2]);
+	drv_gpu_shader_ir_free(ir[2]);
+	free(code[2]);
+	if (has_geometry) {
+		drv_xe_shader_binary_free(binary[1]);
+		drv_gpu_shader_ir_free(ir[1]);
+		free(code[1]);
+	}
+	drv_xe_shader_binary_free(binary[0]);
+	drv_gpu_shader_ir_free(ir[0]);
+	free(code[0]);
 	return 0;
 }
 
