@@ -51,6 +51,7 @@ KERN_SOURCES := \
 	src/kern/block/readahead.c \
 	src/kern/block/writeback.c \
 	src/kern/vfs/poll.c \
+	src/kern/vfs/file-async.c \
 	src/kern/proc/usync.c \
 	src/kern/block/disk.c \
 	src/kern/dev/device-io.c \
@@ -365,8 +366,6 @@ ifneq ($(filter y,$(CONFIG_DRIVER_RPI4_ETHERNET)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI4_ETHERNET=1
 KERN_SOURCES += \
 	src/drivers/platform/rpi4/rpi4-ethernet.c \
-	src/drivers/ethernet/cadence-gem.c \
-	src/drivers/ethernet/mii-phy.c \
 	src/drivers/ethernet/bcm54213pe.c
 KERN_MANPAGES += rpi4-ethernet
 endif
@@ -377,7 +376,8 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI5_ETHERNET=1
 KERN_SOURCES += \
 	src/drivers/ethernet/cadence-gem.c \
 	src/drivers/ethernet/mii-phy.c \
-	src/drivers/ethernet/bcm54213pe.c
+	src/drivers/ethernet/bcm54213pe.c \
+	src/drivers/platform/rpi5/rp1-ethernet.c
 KERN_MANPAGES += rpi5-ethernet
 endif
 

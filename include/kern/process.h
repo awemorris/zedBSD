@@ -71,6 +71,14 @@ struct process {
 	struct mutex resource_lock;
 	struct wait_queue child_waitq;
 	pid_t pid;
+
+	/*
+	 * Which process this one is, once its number has been given to another.
+	 * It is taken from a counter that only grows when the number is
+	 * assigned, so a holder of a number and this value can tell a later
+	 * process of the same number from the one it named.  Zero means none.
+	 */
+	uint64_t generation;
 	pid_t pgrp;
 	pid_t session;
 	mode_t umask;
@@ -121,6 +129,20 @@ struct process {
 	 * a lock.  The space's System V segments are not this process's.
 	 */
 	unsigned vfork_borrowing;
+
+	/*
+	 * Nonzero from the moment the process becomes a zombie that owns the
+	 * end of its address space until that space is destroyed and its
+	 * commit is returned.  It is set under the tree lock and the lock
+	 * above, in the same step that makes the process a zombie, so a
+	 * parent that sees the zombie sees it.  Wait does not report the
+	 * child before it is zero, except that a wait ended by a kill goes
+	 * on without it.  vm_teardown_lock guards the clearing and the
+	 * sleep; its waiters sleep on vm_teardown_waitq.
+	 */
+	atomic_uint_t vm_teardown_pending;
+	struct spinlock vm_teardown_lock;
+	struct wait_queue vm_teardown_waitq;
 
 	/*
 	 * Stop notification is committed only after all live threads
@@ -379,6 +401,12 @@ process_signal_pgrp_except(
 	pid_t pgrp,
 	int signo,
 	struct process *excluded);
+
+int
+process_signal_pgrp_id(
+	pid_t pgrp,
+	int signo,
+	const struct ucred *sender_cred);
 
 int process_pgrp_in_session(
 	pid_t session,

@@ -60,6 +60,7 @@ static ssize_t cdev_read_file(struct file *file, void *buffer, size_t size);
 static ssize_t cdev_write_file(struct file *file, const void *buffer, size_t size);
 static int cdev_ioctl_file(struct file *file, unsigned long request, uintptr_t argument);
 static int cdev_poll_file(struct file *file, short events, short *revents);
+static const void *cdev_async_key_file(struct file *file);
 static off_t cdev_seek_file(struct file *file, off_t offset, int whence);
 static int cdev_mmap_file(struct file *file, off_t offset, size_t bytes, uint32_t prot, struct vm_device_mapping **result);
 static int cdev_name_valid(const char *name);
@@ -71,6 +72,7 @@ const struct file_ops cdev_file_ops = {
 	.write = cdev_write_file,
 	.ioctl = cdev_ioctl_file,
 	.poll = cdev_poll_file,
+	.async_key = cdev_async_key_file,
 	.seek = cdev_seek_file,
 	.mmap = cdev_mmap_file,
 };
@@ -623,6 +625,42 @@ cdev_file_read_never_waits(
 }
 
 /*
+ * Reports whether a file is a device that keeps a position to seek in.
+ */
+int
+cdev_file_can_seek(
+	struct file *file)
+{
+	const struct cdev *device;
+
+	/* Only a file opened through a device has device operations. */
+	if (file == NULL || file->f_ops != &cdev_file_ops)
+		return 0;
+	device = file_cdev(file);
+
+	/* Reports the device's declaration. */
+	return device != NULL && device->ops->seek != NULL;
+}
+
+/*
+ * Reports whether a file is a device that can be mapped into memory.
+ */
+int
+cdev_file_can_map(
+	struct file *file)
+{
+	const struct cdev *device;
+
+	/* Only a file opened through a device has device operations. */
+	if (file == NULL || file->f_ops != &cdev_file_ops)
+		return 0;
+	device = file_cdev(file);
+
+	/* Reports the device's declaration. */
+	return device != NULL && device->ops->mmap != NULL;
+}
+
+/*
  * Reads the driver data of one open of a device.
  */
 void *
@@ -895,6 +933,28 @@ cdev_write_file(
 	return result;
 }
 
+/* Asks a device which object its readiness follows, none if it cannot be followed. */
+static const void *
+cdev_async_key_file(
+	struct file *file)
+{
+	const struct cdev *device;
+	const void *key;
+
+	/* A device that is gone, or one that names no object, cannot be followed. */
+	device = file_cdev(file);
+	if (device == NULL)
+		return NULL;
+	if (device->ops->async_key == NULL)
+		return NULL;
+
+	/* Asks the device. */
+	key = device->ops->async_key(file);
+
+	/* Reports the device's object. */
+	return key;
+}
+
 /* Forwards an ioctl to a device's ioctl operation. */
 static int
 cdev_ioctl_file(
@@ -1005,8 +1065,10 @@ cdev_mmap_file(
 	/* Resolves the immutable cdev generation retained by this open file. */
 	*result = NULL;
 	device = file_cdev(file);
+
+	/* A device that is gone, or that offers no view of itself, cannot be mapped. */
 	if (device == NULL || device->ops->mmap == NULL)
-		return EOPNOTSUPP;
+		return ENODEV;
 
 	/* The backend retains its resource before exposing any physical view. */
 	error = device->ops->mmap(file, offset, bytes, prot, result);

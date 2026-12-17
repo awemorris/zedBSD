@@ -121,6 +121,25 @@ static const uint8_t nhlt_table[89] = {
 	0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
+/*
+ * What the endpoint table the world serves holds for a digital microphone:
+ * 0 none (the first endpoint is a serial port), 1 a capture endpoint on the
+ * PDM link, as the X9's table does, 2 a PDM endpoint that plays.  A test
+ * sets it before up().
+ */
+static unsigned nhlt_dmic;
+
+/* The offset of the first endpoint's link type, and the link type of a serial port. */
+#define NHLT_EP0_LINK_TYPE	41U
+#define NHLT_LINK_SSP		3U
+
+/* The offset of the first endpoint's direction, and the direction of a render one. */
+#define NHLT_EP0_DIRECTION	54U
+#define NHLT_DIR_RENDER		0U
+
+/* The table the world serves, a copy of nhlt_table that world() adjusts. */
+static uint8_t nhlt_work[sizeof(nhlt_table)];
+
 /* The world: the function, the registers and the manager. */
 static struct drv_pci_device pci;
 static struct sdwmodel manager;
@@ -143,6 +162,8 @@ struct sim {
 	unsigned nak_after_chen;/* after a channel enable the codec stops answering */
 	unsigned crst_stuck;	/* how many times the controller's reset is not left */
 	unsigned last_hp;
+	unsigned last_spk;
+	unsigned spk_silent;	/* the tweeter amplifiers never report their start or stop */
 	unsigned run_rises;	/* how many times the DMA was started */
 	uint64_t entry0;	/* the first entry of the list at the last start */
 	unsigned lvi;		/* the last valid index at the last start */
@@ -257,6 +278,7 @@ codec_react(void)
 {
 	uint32_t word;
 	unsigned hp;
+	unsigned spk;
 
 	/* The clock enable is answered by the ready bit, and its disable clears it. */
 	word = sdwmodel_peripheral_get_word(&manager, 0, 0x14000);
@@ -270,6 +292,14 @@ codec_react(void)
 	if (hp != sim.last_hp) {
 		sim.last_hp = hp;
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, hp != 0U ? 0x800U : 0x400U);
+	}
+
+	/* The tweeter amplifiers' enable and disable are answered by their start and stop bits. */
+	spk = sdwmodel_peripheral_get_word(&manager, 0, 0x10124) & 3U;
+	if (spk != sim.last_spk) {
+		sim.last_spk = spk;
+		if (sim.spk_silent == 0U)
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, spk != 0U ? 0xC0U : 0x300U);
 	}
 
 	/* The type detect reports its end as soon as its mode is selected. */
@@ -480,7 +510,12 @@ world(void)
 	fake_audio_reset();
 	acpimodel_reset();
 	acpimodel_load_x9();
-	acpimodel_add_table("NHLT", nhlt_table, sizeof(nhlt_table));
+	memcpy(nhlt_work, nhlt_table, sizeof(nhlt_work));
+	if (nhlt_dmic == 0U)
+		nhlt_work[NHLT_EP0_LINK_TYPE] = NHLT_LINK_SSP;
+	else if (nhlt_dmic == 2U)
+		nhlt_work[NHLT_EP0_DIRECTION] = NHLT_DIR_RENDER;
+	acpimodel_add_table("NHLT", nhlt_work, sizeof(nhlt_work));
 
 	pthread_mutex_lock(&world_mutex);
 	A_SET(link_pending, 0);

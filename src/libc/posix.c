@@ -4688,9 +4688,13 @@ getentropy(
  * Implements the getrandom operation.
  *
  * The bytes come from the draw getentropy makes, taken in the largest pieces
- * one draw may be.  The caller is told how many bytes it received, which is
- * always all of them: the source answers immediately, so nothing here waits
- * and nothing is left over for a second call to finish.
+ * one draw may be.  The kernel's generator makes a draw wait until it has
+ * received its first seed, so a call made very early in the boot may sleep
+ * until then; once it is seeded, nothing waits.  The caller is told how many
+ * bytes it received, which is always all of them: a draw either fills its
+ * piece or fails, so nothing is left over for a second call to finish.
+ * GRND_NONBLOCK is accepted and changes nothing: a call made before the seed
+ * still waits.
  */
 ssize_t
 getrandom(
@@ -5211,16 +5215,20 @@ uname_field(
  */
 int
 fileno(
-	void *stream)
+	FILE *stream)
 {
-	FILE *file;
+	/* Rejects streams that are not backed by a descriptor. */
+	if (stream == NULL || stream->context == NULL
+	    || stream->cookie_read != NULL || stream->cookie_write != NULL
+	    || stream->cookie_seek != NULL || stream->cookie_close != NULL) {
+		errno = EBADF;
 
-	file = stream;
+		/* Reports that no result is available. */
+		return -1;
+	}
 
 	/* Returns the computed result. */
-	return file == NULL || file->context == NULL
-		   ? -1
-		   : (int)(intptr_t)file->context - 1;
+	return (int)(intptr_t)stream->context - 1;
 }
 
 /*
@@ -6318,6 +6326,14 @@ fgets(
 	/* Handles the buffer availability. */
 	if (buffer == NULL || stream == NULL || size <= 0)
 		return NULL;
+
+	/* Stores the empty string when the buffer holds no characters. */
+	if (size == 1) {
+		buffer[0] = '\0';
+
+		/* Returns the buffer unchanged. */
+		return buffer;
+	}
 	stream_enter(stream, &old);
 
 	/* Process input until it is exhausted. */

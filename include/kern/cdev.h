@@ -36,6 +36,13 @@ struct cdev_ops {
 	int (*poll)(struct file *, short, short *);
 
 	/*
+	 * The object whose readiness changes an O_ASYNC owner is told of, as
+	 * struct file_ops async_key says for a file.  A device whose changes
+	 * are not reported by name leaves this out and cannot be followed.
+	 */
+	const void *(*async_key)(struct file *);
+
+	/*
 	 * Moves the read and write position.  A device without one leaves
 	 * this out and a seek on it is refused, which is right for a
 	 * terminal; a device whose contents do not depend on the position
@@ -152,6 +159,16 @@ cdev_count(void);
 /* Reports whether a file is a device whose reads never wait. */
 int
 cdev_file_read_never_waits(
+	struct file *file);
+
+/* Reports whether a file is a device that keeps a position to seek in. */
+int
+cdev_file_can_seek(
+	struct file *file);
+
+/* Reports whether a file is a device that can be mapped into memory. */
+int
+cdev_file_can_map(
 	struct file *file);
 #endif
 

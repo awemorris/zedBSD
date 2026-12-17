@@ -3165,4 +3165,5 @@ regfree(regex_t *preg)
 	if (tnfa->minimal_tags)
 		xfree(tnfa->minimal_tags);
 	xfree(tnfa);
+	preg->TRE_REGEX_T_FIELD = NULL;
 }

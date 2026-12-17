@@ -40,6 +40,7 @@
 #include "kern/random.h"
 #include "kern/sched.h"
 #include "kern/desktop-balancer.h"
+#include "kern/file-async.h"
 #include "kern/user-probe.h"
 #include "kern/syscall.h"
 #include "kern/sysctl.h"
@@ -544,10 +545,17 @@ kernel_entry(
 	/* Starts the thread that panics on purpose when panic.test= asks for one. */
 	(void)kern_panic_test_start();
 
-	/* Starts the reaper and the network stack. */
+	/* Starts the reaper. */
 	if (process_reaper_start() != 0)
 		hal_fatal(__FILE__, __LINE__,
 			  "process reaper initialization failed");
+
+	/* Starts the thread that sends SIGIO; a file cannot ask for it before. */
+	error = file_async_start();
+	if (error != 0)
+		kern_logf("file-async: the SIGIO thread is not started (%d)\n", error);
+
+	/* Starts the network stack. */
 	if (net_init() != 0)
 		hal_fatal(__FILE__, __LINE__,
 			  "network subsystem initialization failed");

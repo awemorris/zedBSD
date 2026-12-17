@@ -232,6 +232,14 @@ struct ace_controller {
 	enum cs42l43_in route_in;
 	enum cs42l43_jack jack;
 	unsigned amp_ready;
+
+	/*
+	 * Nonzero when the firmware's endpoint table lists a digital-microphone
+	 * capture endpoint: the built-in microphone is then on the PCH, not on
+	 * the codec's PDM input, and the driver records nothing from it.  Set at
+	 * attach and not changed after.
+	 */
+	unsigned pch_dmic;
 	struct audio_volume volume[ACE_DIRECTIONS];
 
 	/*

@@ -502,11 +502,17 @@ hal_task_set_debug_points(
 	task = handle;
 	running = arm64_task_running();
 
-	/* Requires a task, and a set no larger than the interface allows. */
-	if (task == NULL || count > HAL_DEBUG_POINT_MAX)
-		return -1;
+	/* Requires a task. */
+	if (task == NULL)
+		return HAL_ERR_INVALID;
+
+	/* Requires a set no larger than the interface allows. */
+	if (count > HAL_DEBUG_POINT_MAX)
+		return HAL_ERR_UNSUPPORTED;
+
+	/* Requires the points a nonempty set names. */
 	if (count != 0U && points == NULL)
-		return -1;
+		return HAL_ERR_INVALID;
 
 	/* Checks that every point can be expressed and that each bank has room. */
 	breakpoints = 0;
@@ -515,9 +521,9 @@ hal_task_set_debug_points(
 		/* An instruction point covers the one instruction at an aligned address. */
 		if (points[index].kind == HAL_DEBUG_KIND_EXECUTE) {
 			if (points[index].length != 1U)
-				return -1;
+				return HAL_ERR_UNSUPPORTED;
 			if ((points[index].address & 3U) != 0U)
-				return -1;
+				return HAL_ERR_UNSUPPORTED;
 			breakpoints++;
 			continue;
 		}
@@ -525,15 +531,15 @@ hal_task_set_debug_points(
 		/* A data point must fit the byte-select field of a watchpoint. */
 		error = watchpoint_control(&points[index], &address, &control);
 		if (error != 0)
-			return -1;
+			return HAL_ERR_UNSUPPORTED;
 		watchpoints++;
 	}
 
 	/* Refuses a set that needs more registers of a kind than exist. */
 	if (breakpoints > debug_breakpoint_count)
-		return -1;
+		return HAL_ERR_UNSUPPORTED;
 	if (watchpoints > debug_watchpoint_count)
-		return -1;
+		return HAL_ERR_UNSUPPORTED;
 
 	/* Records the accepted set. */
 	for (index = 0; index < count; index++)
@@ -554,7 +560,7 @@ hal_task_set_debug_points(
 	arm64_irq_restore(irq);
 
 	/* Succeeded. */
-	return 0;
+	return HAL_OK;
 }
 
 /*
@@ -575,13 +581,15 @@ hal_task_get_debug_points(
 
 	/* Requires a task and somewhere to report the number. */
 	if (task == NULL || count == NULL)
-		return -1;
+		return HAL_ERR_INVALID;
 
 	/* Requires room for every point the task has. */
 	if (task->debug_point_count > capacity)
-		return -1;
+		return HAL_ERR_INVALID;
+
+	/* Requires somewhere to report the points a nonempty set holds. */
 	if (task->debug_point_count != 0U && points == NULL)
-		return -1;
+		return HAL_ERR_INVALID;
 
 	/* Copies out the points the task runs with. */
 	for (index = 0; index < task->debug_point_count; index++)
@@ -589,7 +597,7 @@ hal_task_get_debug_points(
 	*count = task->debug_point_count;
 
 	/* Succeeded. */
-	return 0;
+	return HAL_OK;
 }
 
 /*

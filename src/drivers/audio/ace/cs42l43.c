@@ -18,6 +18,7 @@
 #include "ace-regs.h"
 #include "cs42l43-regs.h"
 #include "cs42l43-regs-in.h"
+#include "cs42l43-regs-spk.h"
 #include "cs42l43.h"
 
 /* The most register writes one table holds. */
@@ -69,6 +70,9 @@ static int cs42l43_hp_start(struct cs42l43 *codec, const struct ace_cancel *canc
 static int cs42l43_hp_stop(struct cs42l43 *codec, const struct ace_cancel *cancel);
 static int cs42l43_asp_start(struct cs42l43 *codec);
 static int cs42l43_asp_stop(struct cs42l43 *codec);
+static int cs42l43_spk_volume_write(struct cs42l43 *codec, uint32_t volume);
+static int cs42l43_spk_start(struct cs42l43 *codec, const struct ace_cancel *cancel);
+static int cs42l43_spk_stop(struct cs42l43 *codec, const struct ace_cancel *cancel);
 static int cs42l43_asp_sources_write(struct cs42l43 *codec, unsigned silent, uint32_t left, uint32_t right);
 static int cs42l43_hs_bias_start(struct cs42l43 *codec, int type_detect);
 static int cs42l43_hs_bias_stop(struct cs42l43 *codec);
@@ -121,6 +125,7 @@ cs42l43_bind(
 	codec->volume_right = CS42L43_HPPATHVOL_MUTE & CS42L43_HPPATHVOL_STEP_MASK;
 	codec->out = CS42L43_OUT_NONE;
 	codec->asp_on = 0;
+	codec->spk_on = 0;
 	codec->speaker_left = CS42L43_VOLUME_LOWEST_CODE;
 	codec->speaker_right = CS42L43_VOLUME_LOWEST_CODE;
 	codec->hs_bias = 0;
@@ -338,6 +343,16 @@ cs42l43_route_set(
 		}
 	}
 
+	/* The tweeter amplifiers stop before the serial port that feeds them. */
+	if ((out == CS42L43_OUT_NONE || out == CS42L43_OUT_HEADPHONE) && codec->spk_on != 0U) {
+		error = cs42l43_spk_stop(codec, cancel);
+		if (error != 0) {
+			mutex_unlock(&codec->codec_mutex);
+
+			return error;
+		}
+	}
+
 	/* The serial port stops before the transmit inputs that feed it are changed. */
 	if ((out == CS42L43_OUT_NONE || out == CS42L43_OUT_HEADPHONE) && codec->asp_on != 0U) {
 		error = cs42l43_asp_stop(codec);
@@ -375,6 +390,16 @@ cs42l43_route_set(
 
 		if (codec->asp_on == 0U) {
 			error = cs42l43_asp_start(codec);
+			if (error != 0) {
+				mutex_unlock(&codec->codec_mutex);
+
+				return error;
+			}
+		}
+
+		/* The tweeter amplifiers start once the serial port runs. */
+		if (codec->spk_on == 0U) {
+			error = cs42l43_spk_start(codec, cancel);
 			if (error != 0) {
 				mutex_unlock(&codec->codec_mutex);
 
@@ -750,6 +775,12 @@ cs42l43_power_off(
 				kern_logf("cs42l43: amplifier stop failed: %d\n", error);
 		}
 
+		if (codec->spk_on != 0U) {
+			error = cs42l43_spk_stop(codec, NULL);
+			if (error != 0)
+				kern_logf("cs42l43: tweeter amplifier stop failed: %d\n", error);
+		}
+
 		if (codec->asp_on != 0U) {
 			error = cs42l43_asp_stop(codec);
 			if (error != 0)
@@ -772,6 +803,7 @@ cs42l43_power_off(
 	/* Nothing holds the clock any more. */
 	codec->hp_on = 0;
 	codec->asp_on = 0;
+	codec->spk_on = 0;
 	codec->hs_bias = 0;
 	codec->out = CS42L43_OUT_NONE;
 	codec->pll_refs = 0;
@@ -1023,6 +1055,7 @@ cs42l43_forget_references(
 	codec->jack_pll = 0;
 	codec->hp_on = 0;
 	codec->asp_on = 0;
+	codec->spk_on = 0;
 	codec->hs_bias = 0;
 	codec->out = CS42L43_OUT_NONE;
 }
@@ -1365,8 +1398,8 @@ cs42l43_asp_start(
 }
 
 /*
- * Turns the serial port toward the speaker amplifiers off: the transmit
- * channels, then the bit clock, then the frame clock.  The port counts as
+ * Turns the serial port toward the speaker amplifiers off: the receive
+ * channels, the transmit channels, then the bit clock, then the frame clock.  The port counts as
  * off afterwards whatever the writes report, and the first error is
  * returned.  The caller holds codec_mutex.
  */
@@ -1377,7 +1410,11 @@ cs42l43_asp_stop(
 	int first;
 	int error;
 
-	first = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASP_TX_EN, 0);
+	first = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASP_RX_EN, 0);
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASP_TX_EN, 0);
+	if (first == 0)
+		first = error;
 
 	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_ASP_CTRL,
 				CS42L43_ASP_CTRL_I2S | CS42L43_ASP_FSYNC_EN);
@@ -1392,6 +1429,139 @@ cs42l43_asp_stop(
 	codec->asp_on = 0;
 
 	/* Reports the first write that failed, or success. */
+	return first;
+}
+
+/*
+ * Writes the volume of the two interpolators that feed the tweeter
+ * amplifiers, then latches it with the update bit of the first.  The caller
+ * holds codec_mutex.
+ */
+static int
+cs42l43_spk_volume_write(
+	struct cs42l43 *codec,
+	uint32_t volume)
+{
+	int error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_INTP_VOLUME_CTRL2, volume);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_INTP_VOLUME_CTRL1, volume);
+	if (error != 0)
+		return error;
+
+	/* The update bit is raised and dropped again. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_INTP_VOLUME_CTRL1,
+				volume | CS42L43_INTP_VOLUME_UPDATE);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_INTP_VOLUME_CTRL1, volume);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the volume is latched. */
+	return 0;
+}
+
+/*
+ * Starts the tweeter amplifiers: the mixers take the two receive channels of
+ * the serial port, the volume goes to 0 dB, the amplifiers are enabled and
+ * the start-up is waited for.  The serial port runs.  The caller holds
+ * codec_mutex.
+ */
+static int
+cs42l43_spk_start(
+	struct cs42l43 *codec,
+	const struct ace_cancel *cancel)
+{
+	int error;
+	int stop_error;
+
+	/* The mixers listen to the receive channels at 0 dB. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_AMP1MIX_INPUT1,
+				CS42L43_MIXER_VOL_0DB | CS42L43_MIXER_SRC_ASPRX1);
+	if (error != 0)
+		return error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_AMP2MIX_INPUT1,
+				CS42L43_MIXER_VOL_0DB | CS42L43_MIXER_SRC_ASPRX2);
+	if (error != 0)
+		return error;
+
+	/* The volume is 0 dB, never muted. */
+	error = cs42l43_spk_volume_write(codec, CS42L43_INTP_VOLUME_0DB);
+	if (error != 0)
+		return error;
+
+	/* Turns the two amplifiers on. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_BLOCK_EN10, CS42L43_BLOCK_EN10_AMPS);
+
+	/* Waits for both start-ups to be reported. */
+	if (error == 0)
+		error = cs42l43_poll(codec, CS42L43_REG_CLASS_D_AMP_INT_SHADOW, CS42L43_CLASS_D_STARTUP_DONE,
+				     CS42L43_CLASS_D_STARTUP_DONE, CS42L43_CLASS_D_POLL_MS,
+				     CS42L43_CLASS_D_TIMEOUT_MS, cancel);
+
+	/* A start that did not finish turns the amplifiers off again. */
+	if (error != 0) {
+		stop_error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_BLOCK_EN10, 0);
+		if (stop_error != 0)
+			kern_logf("cs42l43: tweeter amplifier stop after a failed start: %d\n", stop_error);
+
+		return error;
+	}
+
+	/* Succeeded: the tweeter amplifiers run. */
+	codec->spk_on = 1;
+
+	return 0;
+}
+
+/*
+ * Stops the tweeter amplifiers: the volume is muted, the amplifiers are
+ * disabled, the shut-down is waited for and the mixers listen to nothing.
+ * The amplifiers count as off afterwards whatever the writes report, and the
+ * first error is returned.  The caller holds codec_mutex.
+ */
+static int
+cs42l43_spk_stop(
+	struct cs42l43 *codec,
+	const struct ace_cancel *cancel)
+{
+	int first;
+	int error;
+
+	/* The volume is muted before the amplifiers go off. */
+	first = cs42l43_spk_volume_write(codec, CS42L43_INTP_VOLUME_MUTE);
+
+	/* Turns the two amplifiers off. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_BLOCK_EN10, 0);
+	if (first == 0)
+		first = error;
+
+	/* The amplifiers are off from now, whatever the writes report. */
+	codec->spk_on = 0;
+
+	/* Waits for both shut-downs to be reported. */
+	error = cs42l43_poll(codec, CS42L43_REG_CLASS_D_AMP_INT_SHADOW, CS42L43_CLASS_D_SHUTDOWN_DONE,
+			     CS42L43_CLASS_D_SHUTDOWN_DONE, CS42L43_CLASS_D_POLL_MS,
+			     CS42L43_CLASS_D_TIMEOUT_MS, cancel);
+	if (first == 0)
+		first = error;
+
+	/* The mixers listen to nothing. */
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_AMP1MIX_INPUT1, CS42L43_MIXER_VOL_0DB);
+	if (first == 0)
+		first = error;
+
+	error = sdw_bus_write32(codec->bus, codec->dev_num, CS42L43_REG_AMP2MIX_INPUT1, CS42L43_MIXER_VOL_0DB);
+	if (first == 0)
+		first = error;
+
+	/* Reports the first step that failed, or success. */
 	return first;
 }
 

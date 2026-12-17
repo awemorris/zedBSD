@@ -271,6 +271,26 @@ kl_file_chooser_destroy(
 }
 
 /*
+ * The modal file-open dialog of the Windows build.  There is no modal
+ * dialog here: a chooser is a window on the application's connection that
+ * answers through a listener, so this function answers ENOTSUP and leaves
+ * the path alone.  An application opens kl_file_chooser_open instead.
+ */
+int
+kl_file_open_dialog(
+	struct kl_window *owner,
+	char *path,
+	size_t size)
+{
+	(void)owner;
+	(void)path;
+	(void)size;
+
+	/* Not supported here: use the chooser window. */
+	return ENOTSUP;
+}
+
+/*
  * The window's input is queued, its configure came or a buffer came back:
  * carries out the input and draws when something changed and the
  * compositor took the frame shown last.

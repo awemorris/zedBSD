@@ -359,7 +359,7 @@ access(const char *path, int mode)
 }
 
 __attribute__((weak)) int isatty(int descriptor) { (void)descriptor; return 0; }
-__attribute__((weak)) int fileno(void *stream) { (void)stream; return -1; }
+__attribute__((weak)) int fileno(FILE *stream) { (void)stream; return -1; }
 __attribute__((weak)) time_t time(time_t *result) { if (result != NULL) *result = 0; return 0; }
 
 __attribute__((weak, noreturn)) void

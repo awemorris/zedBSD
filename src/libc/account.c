@@ -398,6 +398,10 @@ initgroups(
 	while (fgets(line, sizeof(line), stream)) {
 		duplicate = 0;
 
+		/* A comment line or an empty line names no group, as in getgrent. */
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+
 		/* Handles a failed group parse operation. */
 		if (group_parse(line, &entry, buffer, sizeof(buffer)) != 0)
 			continue;
@@ -458,10 +462,10 @@ getspnam_r(
 	int error;
 
 	error = 0;
-	*result = NULL;
 	/* Validates the current name. */
 	if (!name || !entry || !buffer || !result)
 		return EINVAL;
+	*result = NULL;
 	stream = fopen("/etc/shadow", "r");
 
 	/* Handles the stream condition. */

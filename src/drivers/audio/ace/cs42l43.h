@@ -72,6 +72,7 @@ struct cs42l43 {
 	uint32_t volume_right;	/* the headphone volume step of the right channel */
 	enum cs42l43_out out;	/* the output the last route selected */
 	unsigned asp_on;	/* nonzero while the serial port toward the speaker amplifiers runs */
+	unsigned spk_on;	/* nonzero while the codec's amplifiers for the tweeters are enabled */
 	uint32_t speaker_left;	/* the speaker level of the left channel, in the volume step code */
 	uint32_t speaker_right;	/* the speaker level of the right channel, in the volume step code */
 	unsigned hs_bias;	/* nonzero while the headset microphone's bias may be on */

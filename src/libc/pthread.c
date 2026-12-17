@@ -58,7 +58,7 @@ struct pthread_tcb {
 	int cancel_type;
 	int error;
 	const void *locale_value;
-	uint32_t multibyte_state[6];
+	uint32_t multibyte_state[8];
 	fenv_t floating_environment;
 	char ptsname_buffer[32];
 	/*
@@ -388,7 +388,7 @@ __pthread_mbstate(
 	tcb = self_tcb();
 
 	/* Handles the tcb availability. */
-	if (tcb == NULL || which > 2U)
+	if (tcb == NULL || which > 3U)
 		return NULL;
 
 	/* Returns the computed result. */

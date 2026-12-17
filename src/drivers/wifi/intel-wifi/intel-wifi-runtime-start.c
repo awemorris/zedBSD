@@ -13,6 +13,8 @@
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 
+#include <uapi/errno.h>
+
 /*
  * The largest country answer of versions 5 and 6: the 20-byte header and up
  * to 110 channel words.  The answer buffer is sized for the longer version-10
@@ -42,6 +44,8 @@ static int iwifi_runtime_start_table_pinned(const struct intel_wifi_protocol_com
 static void iwifi_runtime_start_run_state_clear(struct intel_wifi_runtime_start *session);
 static uint32_t iwifi_runtime_start_next_generation(uint32_t generation);
 static int iwifi_runtime_start_load_and_profile(struct intel_wifi_runtime_start *session);
+static const char *iwifi_runtime_start_firmware_failure_reason(int error);
+static void iwifi_runtime_start_firmware_failure_log(const struct intel_wifi_runtime_start *session, int error);
 static int iwifi_runtime_start_runtime_result(int result);
 static int iwifi_runtime_start_fail(struct intel_wifi_runtime_start *session, int result);
 static void iwifi_runtime_start_release_files(struct intel_wifi_runtime_start *session);
@@ -573,6 +577,70 @@ iwifi_runtime_start_next_generation(
 	return generation;
 }
 
+/*
+ * Names why a firmware file could not be loaded, or NULL for a reason with
+ * no wording of its own.
+ */
+static const char *
+iwifi_runtime_start_firmware_failure_reason(
+	int error)
+{
+	/* A file the table names is not on the file system. */
+	if (error == ENOENT)
+		return "not found; install the intel-wifi-firmware package";
+
+	/* A file whose size is not the accepted file's. */
+	if (error == EINVAL)
+		return "has an unexpected size";
+
+	/* A file whose digest, form or version is not the accepted file's. */
+	if (error == EILSEQ)
+		return "does not match the accepted file (digest, form or "
+		       "version)";
+
+	/* Any other error has no wording of its own. */
+	return NULL;
+}
+
+/*
+ * Logs the file a failed firmware load wanted and why it failed.
+ */
+static void
+iwifi_runtime_start_firmware_failure_log(
+	const struct intel_wifi_runtime_start *session,
+	int error)
+{
+	char path[128];
+	const char *reason;
+	int named;
+
+	/* Builds the name of the image, as a variant or a row spells it. */
+	named = 0;
+	if (session->variant != NULL) {
+		named = drv_intel_wifi_variant_firmware_name(
+			session->variant, path, sizeof(path)) == 0;
+	} else if (session->device != NULL &&
+		   session->device->firmware_prefix != NULL) {
+		kern_snprintf(path, sizeof(path), "intel/iwlwifi/%s-%u..%u.ucode",
+			      session->device->firmware_prefix,
+			      (unsigned int)session->device->api_min,
+			      (unsigned int)session->device->api_max);
+		named = 1;
+	}
+	if (!named)
+		kern_snprintf(path, sizeof(path), "(unnamed)");
+
+	/* Logs the file and the reason. */
+	reason = iwifi_runtime_start_firmware_failure_reason(error);
+	if (reason != NULL) {
+		kern_logf("intel-wifi: firmware file /lib/firmware/%s %s\n",
+			  path, reason);
+	} else {
+		kern_logf("intel-wifi: firmware file /lib/firmware/%s could "
+			  "not be loaded error=%d\n", path, error);
+	}
+}
+
 /* Reloads the exact artifact and builds a non-DQA operational profile. */
 static int
 iwifi_runtime_start_load_and_profile(
@@ -604,8 +672,10 @@ iwifi_runtime_start_load_and_profile(
 	}
 
 	/* Marks ownership before inspecting any borrowed member. */
-	if (result != 0)
+	if (result != 0) {
+		iwifi_runtime_start_firmware_failure_log(session, result);
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
+	}
 	session->files_loaded = 1U;
 
 	/* Requires the exact image buffer. */

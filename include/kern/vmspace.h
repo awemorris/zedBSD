@@ -267,6 +267,23 @@ struct vmspace {
 	struct vmspace *reap_next;
 
 	/*
+	 * Called once, when the space has been destroyed and its commit and
+	 * pages are returned; set by vmspace_set_teardown_hook() before the
+	 * last reference can be released.
+	 */
+	void (*teardown_hook)(void *);
+	void *teardown_argument;
+
+	/*
+	 * How many vfork children run on this space as borrowers: raised by
+	 * the vfork that lends it, lowered when the borrower execs or ends.
+	 * Only a thread that already runs on the space raises it (the owner's,
+	 * or a borrower's that vforks in turn), and a borrower holds a count
+	 * of its own, so an owner that has no thread left sees it only fall.
+	 */
+	atomic_uint_t borrowers;
+
+	/*
 	 * Serializes region/page metadata; generation changes on every commit.
 	 */
 	struct rwlock lock;
@@ -666,6 +683,53 @@ vmspace_put(
 void
 vmspace_put_deferred(
 	struct vmspace *vm);
+
+/*
+ * Registers a function that vmspace_destroy() calls after it has given back
+ * every region's commit and the space itself, whoever drops the last
+ * reference.  The caller holds a reference of its own, so the space cannot
+ * be destroyed before the call returns.
+ *
+ * The function runs in the context that destroys the space and holds no
+ * lock of the caller's: the process reaper, a parent's wait that took the
+ * space off the reaper's queue, or any thread that drops the last
+ * reference with vmspace_put() (exec, ptrace, the system devices, the user
+ * copy helpers).  All of them may sleep.
+ */
+void
+vmspace_set_teardown_hook(
+	struct vmspace *vm,
+	void (*hook)(void *),
+	void *argument);
+
+/*
+ * A vfork child borrows its parent's space: vmspace_borrow_begin() counts it
+ * while the lender still has a thread, vmspace_borrow_end() when the borrower
+ * execs or ends (before it drops its own reference).  The space of an owner
+ * that has borrowers gets no teardown hook: the last reference is the
+ * borrower's, and the owner's wait does not wait for it.
+ */
+void
+vmspace_borrow_begin(
+	struct vmspace *vm);
+
+void
+vmspace_borrow_end(
+	struct vmspace *vm);
+
+int
+vmspace_is_borrowed(
+	struct vmspace *vm);
+
+/*
+ * Destroys, in the caller's context, the queued space that carries the
+ * given teardown hook and argument, and reports how many it destroyed (zero
+ * when none is queued: the reaper has it, or it is not queued yet).
+ */
+unsigned
+vmspace_reap_owned(
+	void (*hook)(void *),
+	void *argument);
 
 /*
  * Register the retained, non-sleeping wakeup used by the deferred reaper.

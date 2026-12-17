@@ -31,6 +31,7 @@
 
 #include <drivers/mmc/dw-mmc.h>
 
+#include <drivers/generic/dma.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/device-io.h>
 #include <drivers/kapi/disk.h>
@@ -39,6 +40,7 @@
 #include <drivers/kapi/lock.h>
 #include <drivers/kapi/slow-report.h>
 #include <drivers/kapi/cpu.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
 
@@ -67,6 +69,56 @@
 #define DW_MMC_FIFO_THRESHOLD		0x04cU
 #define DW_MMC_VERSION			0x06cU
 #define DW_MMC_HARDWARE			0x070U
+
+/*
+ * The registers of the controller's internal DMA engine: its bus mode, the
+ * address of the descriptor chain, and its status and interrupt enable.
+ *
+ * Values referenced: Linux v6.12 drivers/mmc/host/dw_mmc.h (SDMMC_BMOD,
+ * SDMMC_DBADDR, SDMMC_IDSTS, SDMMC_IDINTEN).
+ */
+#define DW_MMC_BUS_MODE			0x080U
+#define DW_MMC_DESCRIPTOR_BASE		0x088U
+#define DW_MMC_DMA_STATUS		0x08cU
+#define DW_MMC_DMA_INTERRUPTS		0x090U
+
+/*
+ * The bits of the bus mode register and of the DMA engine's status, and
+ * the fields of the hardware configuration register that tell what DMA the
+ * controller has.
+ *
+ * Values referenced: Linux v6.12 drivers/mmc/host/dw_mmc.h (SDMMC_IDMAC_*,
+ * SDMMC_IDMAC_INT_*, SDMMC_GET_TRANS_MODE, SDMMC_GET_ADDR_CONFIG).
+ */
+#define DW_MMC_BUS_MODE_RESET		0x00000001U
+#define DW_MMC_DMA_TX_DONE		0x00000001U
+#define DW_MMC_DMA_RX_DONE		0x00000002U
+#define DW_MMC_DMA_BUS_ERROR		0x00000004U
+#define DW_MMC_DMA_NO_DESCRIPTOR	0x00000010U
+#define DW_MMC_DMA_CARD_ERROR		0x00000020U
+#define DW_MMC_DMA_NORMAL		0x00000100U
+#define DW_MMC_DMA_ABNORMAL		0x00000200U
+#define DW_MMC_HARDWARE_TRANSFER_SHIFT	16U
+#define DW_MMC_HARDWARE_TRANSFER_MASK	0x3U
+#define DW_MMC_HARDWARE_INTERNAL	0U
+#define DW_MMC_HARDWARE_ADDRESS_64	0x08000000U
+
+/*
+ * The bits of a descriptor's control word: the controller owns the
+ * descriptor, the last descriptor of the ring points back at the first, the
+ * next descriptor is the one the last word names, which descriptor opens
+ * and which closes a transfer, and the descriptor raises no interrupt of
+ * its own.
+ *
+ * Values referenced: Linux v6.12 drivers/mmc/host/dw_mmc.c
+ * (IDMAC_DES0_*).
+ */
+#define DW_MMC_DESCRIPTOR_OWNED		0x80000000U
+#define DW_MMC_DESCRIPTOR_END_OF_RING	0x00000020U
+#define DW_MMC_DESCRIPTOR_CHAINED	0x00000010U
+#define DW_MMC_DESCRIPTOR_FIRST		0x00000008U
+#define DW_MMC_DESCRIPTOR_LAST		0x00000004U
+#define DW_MMC_DESCRIPTOR_QUIET		0x00000002U
 
 /*
  * The bits of the control register: the three self-clearing resets, and
@@ -282,6 +334,25 @@
 #define DW_MMC_RUN_BLOCKS		128U
 
 /*
+ * How the DMA moves a run: through a bounce buffer of one run's bytes,
+ * which a ring of descriptors covers in pieces of DW_MMC_DESCRIPTOR_BYTES,
+ * the most one descriptor moves.  The ring needs the alignment of a cache
+ * line and the bounce buffer that of a page.
+ *
+ * Value referenced: Linux v6.12 drivers/mmc/host/dw_mmc.c
+ * (DW_MCI_DESC_DATA_LENGTH).
+ */
+#define DW_MMC_DESCRIPTOR_BYTES		4096U
+#define DW_MMC_DESCRIPTORS		16U
+#define DW_MMC_BOUNCE_BYTES		(DW_MMC_RUN_BLOCKS * DW_MMC_BLOCK_BYTES)
+#define DW_MMC_RING_ALIGNMENT		64U
+#define DW_MMC_BOUNCE_ALIGNMENT		4096U
+
+/* The widest bus address a descriptor holds: addresses end below 2^32. */
+#define DW_MMC_DMA_ADDRESS_BITS		32U
+#define DW_MMC_DMA_ADDRESS_LIMIT	(1ULL << DW_MMC_DMA_ADDRESS_BITS)
+
+/*
  * How many times one run is tried, with a recovery between the tries, and
  * how many times one recovery is tried before the card is taken as gone.
  * A run of several blocks that fails every try is then moved a block at a
@@ -375,6 +446,37 @@ enum dw_mmc_response {
 	DW_MMC_RESPONSE_LONG
 };
 
+/* How the data of a command reaches the card: through the FIFO by the CPU, or by the internal DMA. */
+enum dw_mmc_data_path {
+	DW_MMC_DATA_PIO = 0,
+	DW_MMC_DATA_DMA
+};
+
+/*
+ * One descriptor of the internal DMA engine's chain, which tells the engine
+ * where to move the next piece of a transfer.
+ *
+ * The engine reads and writes the words in little endian, so the type is
+ * not used on a big-endian CPU.  Its owned bit is the engine's to clear, so
+ * a descriptor is always touched through a volatile pointer.
+ *
+ * Values referenced: Linux v6.12 drivers/mmc/host/dw_mmc.c (struct
+ * idmac_desc, the 32-bit form).
+ */
+struct dw_mmc_descriptor {
+	/* OWNED, END_OF_RING, CHAINED, FIRST, LAST and QUIET. */
+	uint32_t control;
+
+	/* The buffer's bytes, in bits 12:0. */
+	uint32_t sizes;
+
+	/* The buffer's bus address. */
+	uint32_t buffer;
+
+	/* The next descriptor's bus address. */
+	uint32_t next;
+};
+
 /*
  * One command to the card, with the data it moves, as one call to
  * send_command() takes it and fills its response in.
@@ -427,6 +529,41 @@ struct dw_mmc_unit {
 	void (*set_sample_phase)(void *context, uint32_t phase);
 	uint32_t sample_phase_count;
 	void *phase_context;
+
+	/*
+	 * How the data moves, fixed by the attach and kept.  A data path of
+	 * programmed I/O says in pio_reason why the DMA was not used, and
+	 * holds the card clock to pio_max_frequency (zero for no limit).
+	 */
+	enum dw_mmc_data_path data_path;
+	const char *pio_reason;
+	uint64_t pio_max_frequency;
+
+	/*
+	 * What the DMA needs while the data path is the DMA: its device, the
+	 * ring of descriptors and the bounce buffer, each with a flag that
+	 * says it is held, and what the engine's interrupt enable register is
+	 * set to.  The DMA's memory is held from the attach until the attach
+	 * fails; a unit that goes on keeps it for the life of the system.
+	 */
+	struct drv_dma_device *dma;
+	struct drv_dma_buffer ring;
+	struct drv_dma_buffer bounce;
+	int ring_ready;
+	int bounce_ready;
+	uint32_t dma_interrupts;
+
+	/*
+	 * What a waiter for the end of a transfer sleeps on.  Prepared once
+	 * the first time the DMA is chosen and then kept, since a lock and a
+	 * queue cannot be prepared again while someone may hold them.
+	 */
+	int events_initialized;
+	struct spinlock event_lock;
+	struct wait_queue event_queue;
+
+	/* Nonzero when the end of a transfer is taken from the interrupt. */
+	int interrupt_driven;
 
 	/* How far data errors have adapted the bus.  Under the lock. */
 	enum dw_mmc_bus_step bus_step;
@@ -500,6 +637,13 @@ static int deadline_passed(uint64_t deadline);
 static void pause_microseconds(uint64_t microseconds);
 static int setup_controller(struct dw_mmc_unit *unit, const struct drv_dw_mmc_config *config);
 static int reset_controller(struct dw_mmc_unit *unit, uint32_t resets);
+static void select_data_path(struct dw_mmc_unit *unit, const struct drv_dw_mmc_config *config);
+static int prepare_dma_memory(struct dw_mmc_unit *unit, int coherent);
+static void release_dma_memory(struct dw_mmc_unit *unit);
+static void link_descriptor_ring(struct dw_mmc_unit *unit);
+static int reset_dma_engine(struct dw_mmc_unit *unit);
+static uint32_t dma_threshold(uint32_t depth, uint32_t width, uint32_t block_bytes);
+static uint64_t slot_max_frequency(const struct dw_mmc_unit *unit);
 static int update_clock_registers(struct dw_mmc_unit *unit);
 static int set_card_clock(struct dw_mmc_unit *unit, uint64_t target);
 static int set_bus_width(struct dw_mmc_unit *unit, uint32_t width);
@@ -600,12 +744,20 @@ drv_dw_mmc_attach(
 	unit->last_status = 0;
 	unit->command_classes = 0;
 	unit->bus_step = DW_MMC_BUS_AS_SET;
+	unit->data_path = DW_MMC_DATA_PIO;
+	unit->pio_reason = NULL;
+	unit->dma = NULL;
+	unit->ring_ready = 0;
+	unit->bounce_ready = 0;
+	unit->dma_interrupts = 0;
+	unit->interrupt_driven = 0;
 	kern_memset(&unit->card, 0, sizeof(unit->card));
 
 	/* Resets the controller and powers the card with its clock at 400 kHz. */
 	error = setup_controller(unit, config);
 	if (error != 0) {
 		kern_logf("dw-mmc: controller %u unusable (%d)\n", config->unit, error);
+		release_dma_memory(unit);
 		unit->in_use = 0;
 		return error;
 	}
@@ -617,6 +769,7 @@ drv_dw_mmc_attach(
 			  config->unit,
 			  error,
 			  unit->last_status);
+		release_dma_memory(unit);
 		unit->in_use = 0;
 		return error;
 	}
@@ -625,6 +778,7 @@ drv_dw_mmc_attach(
 	error = publish_disk(unit, config->unit);
 	if (error != 0) {
 		kern_logf("dw-mmc: disk for slot %u unavailable (%d)\n", config->unit, error);
+		release_dma_memory(unit);
 		unit->in_use = 0;
 		return error;
 	}
@@ -780,6 +934,7 @@ setup_controller(
 	unit->max_frequency = config->max_frequency;
 	unit->slot_bus_width = config->bus_width;
 	unit->high_speed_allowed = config->high_speed;
+	unit->pio_max_frequency = config->pio_max_frequency;
 
 	/* Records the glue's sample phase hook; without a hook there is no phase to tune. */
 	unit->set_sample_phase = config->set_sample_phase;
@@ -819,6 +974,7 @@ setup_controller(
 
 	/* Records the controller for the boot log. */
 	unit->card.controller_version = version;
+	unit->card.hardware = hardware;
 	unit->card.fifo_width = unit->fifo_width;
 	unit->card.fifo_depth = unit->fifo_depth;
 
@@ -845,11 +1001,27 @@ setup_controller(
 	control &= ~(DW_MMC_CONTROL_INTERNAL_DMA | DW_MMC_CONTROL_DMA_ENABLE);
 	write_register(unit, DW_MMC_CONTROL, control);
 
-	/* Sets the FIFO's thresholds to its halves, and the longest response and data timeouts. */
-	threshold = (2U << DW_MMC_THRESHOLD_BURST_SHIFT) |
-		    ((unit->fifo_depth / 2U - 1U) << DW_MMC_THRESHOLD_RX_SHIFT) |
-		    ((unit->fifo_depth / 2U) << DW_MMC_THRESHOLD_TX_SHIFT);
+	/*
+	 * Decides whether the data moves by the internal DMA or through the
+	 * FIFO.  It comes after the reset, which the DMA engine's own reset
+	 * follows, and before the FIFO's thresholds, which depend on it.
+	 */
+	select_data_path(unit, config);
+
+	/*
+	 * Sets the FIFO's thresholds: those the DMA's bursts fit when the DMA
+	 * moves the data, and the FIFO's halves when the CPU does.
+	 */
+	if (unit->data_path == DW_MMC_DATA_DMA) {
+		threshold = dma_threshold(unit->fifo_depth, unit->fifo_width, DW_MMC_BLOCK_BYTES);
+	} else {
+		threshold = (2U << DW_MMC_THRESHOLD_BURST_SHIFT) |
+			    ((unit->fifo_depth / 2U - 1U) << DW_MMC_THRESHOLD_RX_SHIFT) |
+			    ((unit->fifo_depth / 2U) << DW_MMC_THRESHOLD_TX_SHIFT);
+	}
 	write_register(unit, DW_MMC_FIFO_THRESHOLD, threshold);
+
+	/* Sets the longest response and data timeouts. */
 	write_register(unit, DW_MMC_TIMEOUT, 0xffffffffU);
 
 	/* Starts the bus one line wide, as every card is after its reset. */
@@ -905,6 +1077,366 @@ reset_controller(
 
 	/* Succeeded: the resets are done. */
 	return 0;
+}
+
+/*
+ * Decides whether the data moves by the internal DMA or through the FIFO,
+ * and prepares the DMA when it is chosen.
+ *
+ * The DMA is chosen only when the board offers it, the controller has the
+ * internal DMA with 32-bit descriptors, and its memory and engine come up;
+ * the first condition that fails leaves programmed I/O, with the reason
+ * kept for the boot log.  The choice is not revisited after the attach.
+ *
+ * Values referenced: Linux v6.12 drivers/mmc/host/dw_mmc.h
+ * (SDMMC_GET_TRANS_MODE, SDMMC_GET_ADDR_CONFIG).
+ */
+static void
+select_data_path(
+	struct dw_mmc_unit *unit,
+	const struct drv_dw_mmc_config *config)
+{
+	const char *reason;
+	uint32_t transfer_mode;
+	uint32_t hardware;
+	int error;
+
+	/* Starts from programmed I/O, which every condition below that rules the DMA out keeps. */
+	unit->data_path = DW_MMC_DATA_PIO;
+	unit->card.internal_dma = 0;
+
+	/* Names the first reason the DMA cannot be used, from what the board and the controller say. */
+	hardware = unit->card.hardware;
+	transfer_mode = (hardware >> DW_MMC_HARDWARE_TRANSFER_SHIFT) & DW_MMC_HARDWARE_TRANSFER_MASK;
+	reason = NULL;
+	if (config->internal_dma == 0) {
+		reason = "not offered by the board";
+	} else if (transfer_mode != DW_MMC_HARDWARE_INTERNAL) {
+		reason = "no internal DMA";
+	} else if ((hardware & DW_MMC_HARDWARE_ADDRESS_64) != 0) {
+		reason = "64-bit descriptors not served";
+	}
+
+	/* Keeps programmed I/O for the reason found. */
+	if (reason != NULL) {
+		unit->pio_reason = reason;
+		return;
+	}
+
+	/* Takes the DMA's device, ring and bounce buffer. */
+	error = prepare_dma_memory(unit, config->dma_coherent);
+	if (error != 0) {
+		unit->pio_reason = "DMA memory unavailable";
+		return;
+	}
+
+	/* Brings the DMA engine to its idle state, pointing at the ring. */
+	unit->dma_interrupts = 0;
+	error = reset_dma_engine(unit);
+	if (error != 0) {
+		release_dma_memory(unit);
+		unit->pio_reason = "DMA engine did not reset";
+		return;
+	}
+
+	/*
+	 * Prepares what a waiter for the end of a transfer sleeps on, once:
+	 * the same unit may attach again after a failed attach, and the lock
+	 * and the queue stay as they are.
+	 */
+	if (!unit->events_initialized) {
+		spin_init(&unit->event_lock, LOCK_RANK_DISK, "dw-mmc event");
+		waitq_init(&unit->event_queue, "dw-mmc transfer");
+		unit->events_initialized = 1;
+	}
+
+	/* Chooses the DMA. */
+	unit->pio_reason = NULL;
+	unit->data_path = DW_MMC_DATA_DMA;
+	unit->card.internal_dma = 1;
+}
+
+/*
+ * Creates the DMA device and takes the descriptor ring and the bounce
+ * buffer from it, and links the ring.
+ *
+ * Every address the engine is given must fit in 32 bits: the descriptors
+ * hold no more.  A failure gives back what was taken.
+ */
+static int
+prepare_dma_memory(
+	struct dw_mmc_unit *unit,
+	int coherent)
+{
+	struct drv_dma_constraints constraints;
+	uint64_t end;
+	int error;
+
+	/* Describes what the engine can reach: 32-bit addresses and runs of up to one bounce buffer. */
+	kern_memset(&constraints, 0, sizeof(constraints));
+	constraints.address_bits = DW_MMC_DMA_ADDRESS_BITS;
+	constraints.max_segment_size = DW_MMC_BOUNCE_BYTES;
+	constraints.segment_boundary = 0;
+	constraints.coherent = coherent;
+
+	/* Creates the device the memory comes from. */
+	error = drv_dma_device_create(&constraints, &unit->dma);
+	if (error != 0) {
+		unit->dma = NULL;
+		return error;
+	}
+
+	/* Takes the ring of descriptors. */
+	error = drv_dma_alloc_coherent(unit->dma,
+				       DW_MMC_DESCRIPTORS * sizeof(struct dw_mmc_descriptor),
+				       DW_MMC_RING_ALIGNMENT,
+				       &unit->ring);
+	if (error != 0) {
+		release_dma_memory(unit);
+		return error;
+	}
+
+	/* Records that the ring is held, so a failure after this gives it back. */
+	unit->ring_ready = 1;
+
+	/* Takes the bounce buffer, which the data is copied through. */
+	error = drv_dma_alloc_coherent(unit->dma,
+				       DW_MMC_BOUNCE_BYTES,
+				       DW_MMC_BOUNCE_ALIGNMENT,
+				       &unit->bounce);
+	if (error != 0) {
+		release_dma_memory(unit);
+		return error;
+	}
+
+	/* Records that the bounce buffer is held, so a failure after this gives it back. */
+	unit->bounce_ready = 1;
+
+	/* Refuses a ring that ends above the addresses a descriptor holds. */
+	end = unit->ring.device_address + unit->ring.size;
+	if (end > DW_MMC_DMA_ADDRESS_LIMIT) {
+		release_dma_memory(unit);
+		return ERANGE;
+	}
+
+	/* Refuses a bounce buffer that ends above them. */
+	end = unit->bounce.device_address + unit->bounce.size;
+	if (end > DW_MMC_DMA_ADDRESS_LIMIT) {
+		release_dma_memory(unit);
+		return ERANGE;
+	}
+
+	/* Links the ring, so the engine finds a chain from the start. */
+	link_descriptor_ring(unit);
+
+	/* Succeeded: the DMA has its memory. */
+	return 0;
+}
+
+/*
+ * Gives back what prepare_dma_memory took: the bounce buffer, the ring and
+ * then the device.  A unit that holds nothing is left alone.
+ */
+static void
+release_dma_memory(
+	struct dw_mmc_unit *unit)
+{
+	int error;
+
+	/* Gives back the bounce buffer, which was taken last. */
+	if (unit->bounce_ready) {
+		drv_dma_free_coherent(unit->dma, &unit->bounce);
+		unit->bounce_ready = 0;
+	}
+
+	/* Gives back the ring. */
+	if (unit->ring_ready) {
+		drv_dma_free_coherent(unit->dma, &unit->ring);
+		unit->ring_ready = 0;
+	}
+
+	/* Closes the device; one that is still busy is left, and said so. */
+	if (unit->dma != NULL) {
+		error = drv_dma_device_destroy(unit->dma);
+		if (error != 0)
+			kern_logf("dw-mmc: DMA device not released (%d)\n", error);
+		unit->dma = NULL;
+	}
+}
+
+/*
+ * Makes the descriptors an empty ring: each names the one after it, and
+ * the last names the first and ends the ring.
+ *
+ * Values referenced: Linux v6.12 drivers/mmc/host/dw_mmc.c
+ * (dw_mci_idmac_init, IDMAC_DES0_ER).
+ */
+static void
+link_descriptor_ring(
+	struct dw_mmc_unit *unit)
+{
+	volatile struct dw_mmc_descriptor *ring;
+	uint64_t next;
+	uint32_t index;
+
+	/* Clears each descriptor and points it at its successor. */
+	ring = (volatile struct dw_mmc_descriptor *)unit->ring.address;
+	for (index = 0; index < DW_MMC_DESCRIPTORS; index++) {
+		next = unit->ring.device_address +
+		       (uint64_t)((index + 1U) % DW_MMC_DESCRIPTORS) * sizeof(struct dw_mmc_descriptor);
+		ring[index].control = 0;
+		ring[index].sizes = 0;
+		ring[index].buffer = 0;
+		ring[index].next = (uint32_t)next;
+	}
+
+	/* Ends the ring at the last descriptor. */
+	ring[DW_MMC_DESCRIPTORS - 1U].control = DW_MMC_DESCRIPTOR_END_OF_RING;
+
+	/* Makes the ring visible to the engine before any register that points at it is written. */
+	kern_io_write_barrier();
+}
+
+/*
+ * Resets the DMA engine, forgets its events, sets which of them raise an
+ * interrupt, and points it at the ring.
+ *
+ * Procedure referenced: Linux v6.12 drivers/mmc/host/dw_mmc.c
+ * (dw_mci_idmac_init, dw_mci_idmac_reset).
+ */
+static int
+reset_dma_engine(
+	struct dw_mmc_unit *unit)
+{
+	uint64_t deadline;
+	uint32_t mode;
+	int passed;
+	int error;
+
+	/* Starts the engine's software reset, which also ends any transfer it was running. */
+	write_register(unit, DW_MMC_BUS_MODE, DW_MMC_BUS_MODE_RESET);
+
+	/* Sets how long the engine has to finish the reset. */
+	error = start_deadline(DW_MMC_RESET_WAIT_US, &deadline);
+	if (error != 0)
+		return error;
+
+	/* Waits until the engine clears the reset bit. */
+	for (;;) {
+		/* The reset is done once its bit reads back clear. */
+		mode = read_register(unit, DW_MMC_BUS_MODE);
+		if ((mode & DW_MMC_BUS_MODE_RESET) == 0)
+			break;
+
+		/* An engine that never finishes is given up on. */
+		passed = deadline_passed(deadline);
+		if (passed)
+			return ETIMEDOUT;
+	}
+
+	/* Forgets the events of the transfers before: the detail bits first, then the summaries they raise. */
+	write_register(unit,
+		       DW_MMC_DMA_STATUS,
+		       DW_MMC_DMA_TX_DONE |
+		       DW_MMC_DMA_RX_DONE |
+		       DW_MMC_DMA_BUS_ERROR |
+		       DW_MMC_DMA_NO_DESCRIPTOR |
+		       DW_MMC_DMA_CARD_ERROR);
+	write_register(unit, DW_MMC_DMA_STATUS, DW_MMC_DMA_NORMAL | DW_MMC_DMA_ABNORMAL);
+
+	/* Sets which events raise an interrupt. */
+	write_register(unit, DW_MMC_DMA_INTERRUPTS, unit->dma_interrupts);
+
+	/* Points the engine at the ring. */
+	write_register(unit, DW_MMC_DESCRIPTOR_BASE, (uint32_t)unit->ring.device_address);
+
+	/* Succeeded: the engine is idle and knows its ring. */
+	return 0;
+}
+
+/*
+ * Finds the FIFO thresholds for the DMA's bursts.
+ *
+ * The transmit threshold is half the FIFO.  The burst is the largest of 256
+ * down to 4 entries that divides both the entries of a block and the FIFO's
+ * room left above the transmit threshold, so a burst never straddles a
+ * block's end or the FIFO's limit, or one entry when none does; the receive
+ * threshold is one entry less than the burst.
+ *
+ * Procedure referenced: Linux v6.12 drivers/mmc/host/dw_mmc.c
+ * (dw_mci_adjust_fifoth).  Values referenced: drivers/mmc/host/dw_mmc.h
+ * (SDMMC_SET_FIFOTH).
+ */
+static uint32_t
+dma_threshold(
+	uint32_t depth,
+	uint32_t width,
+	uint32_t block_bytes)
+{
+	static const uint32_t burst_entries[] = { 1U, 4U, 8U, 16U, 32U, 64U, 128U, 256U };
+	uint32_t block_entries;
+	uint32_t transmit;
+	uint32_t room;
+	uint32_t receive;
+	uint32_t code;
+	uint32_t index;
+	uint32_t value;
+
+	/* Counts the entries of a block and the room above the transmit threshold. */
+	transmit = depth / 2U;
+	room = depth - transmit;
+	block_entries = block_bytes / width;
+
+	/* Finds the largest burst both counts are a multiple of; code 0 is a burst of one entry. */
+	code = 0;
+	for (index = 7U; index > 0; index--) {
+		/* A burst that leaves a remainder of the block's entries does not fit. */
+		if ((block_entries % burst_entries[index]) != 0)
+			continue;
+
+		/* A burst that leaves a remainder of the room does not fit. */
+		if ((room % burst_entries[index]) != 0)
+			continue;
+
+		/* The largest burst that fits. */
+		code = index;
+		break;
+	}
+
+	/* Puts the burst, the receive threshold and the transmit threshold in their fields. */
+	receive = burst_entries[code] - 1U;
+	value = (code << DW_MMC_THRESHOLD_BURST_SHIFT) |
+		(receive << DW_MMC_THRESHOLD_RX_SHIFT) |
+		(transmit << DW_MMC_THRESHOLD_TX_SHIFT);
+
+	/* Reports the register's value. */
+	return value;
+}
+
+/*
+ * Reports the fastest card clock the slot allows while the data moves the
+ * way this unit moves it, or zero for no limit.
+ *
+ * Through the FIFO the CPU must drain the FIFO as fast as the card fills it,
+ * so the glue's own limit for that path applies in addition to the slot's.
+ */
+static uint64_t
+slot_max_frequency(
+	const struct dw_mmc_unit *unit)
+{
+	uint64_t limit;
+
+	/* Starts from the limit of the slot. */
+	limit = unit->max_frequency;
+
+	/* Adds the limit of the CPU's drain, which only a transfer through the FIFO is held to. */
+	if (unit->data_path == DW_MMC_DATA_PIO && unit->pio_max_frequency != 0) {
+		if (limit == 0 || unit->pio_max_frequency < limit)
+			limit = unit->pio_max_frequency;
+	}
+
+	/* Reports the limit. */
+	return limit;
 }
 
 /*
@@ -1941,6 +2473,7 @@ configure_bus(
 	uint32_t specification;
 	uint32_t bus_widths;
 	uint64_t target;
+	uint64_t limit;
 	int switched;
 	int error;
 
@@ -1984,8 +2517,9 @@ configure_bus(
 	/* Runs the clock at high speed, kept under the slot's limit. */
 	if (switched) {
 		target = DW_MMC_HIGH_SPEED_HZ;
-		if (unit->max_frequency != 0 && unit->max_frequency < target)
-			target = unit->max_frequency;
+		limit = slot_max_frequency(unit);
+		if (limit != 0 && limit < target)
+			target = limit;
 
 		/* Gives the card eight clocks at the old rate to finish the switch. */
 		pause_microseconds(25ULL);
@@ -2720,6 +3254,7 @@ log_card(
 	const struct dw_mmc_unit *unit)
 {
 	const struct drv_dw_mmc_card *card;
+	const char *completion;
 	const char *speed;
 
 	/* Writes the controller's version, its FIFO and its interface clock. */
@@ -2755,6 +3290,20 @@ log_card(
 		  card->bus_width,
 		  (unsigned long long)card->card_clock,
 		  speed);
+
+	/* Writes how the data moves, and why it does not go by the DMA when it does not. */
+	if (unit->data_path == DW_MMC_DATA_DMA) {
+		completion = "completion polled";
+		kern_logf("dw-mmc: %s data by internal DMA, 32-bit descriptors, %s, hardware %x\n",
+			  unit->disk->d_name,
+			  completion,
+			  card->hardware);
+	} else {
+		kern_logf("dw-mmc: %s data by programmed I/O (%s), hardware %x\n",
+			  unit->disk->d_name,
+			  unit->pio_reason,
+			  card->hardware);
+	}
 }
 
 /*

@@ -18,21 +18,27 @@
 #include "kern/file.h"
 #include "kern/filedesc.h"
 #include "kern/poll.h"
+#include "kern/uaccess.h"
 
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
+#include <uapi/ioctl.h>
+#include <stdint.h>
 
 static ssize_t socket_file_read(struct file *file, void *buffer, size_t length);
 static ssize_t socket_file_write(struct file *file, const void *buffer, size_t length);
 static int socket_file_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int socket_file_close(struct file *file);
 static int socket_file_poll(struct file *file, short events, short *revents);
+static int socket_file_nread(struct socket *socket, uintptr_t argument);
+static const void *socket_file_async_key(struct file *file);
 
 static const struct file_ops socket_file_ops = {
 	.read = socket_file_read,
 	.write = socket_file_write,
 	.ioctl = socket_file_ioctl,
 	.poll = socket_file_poll,
+	.async_key = socket_file_async_key,
 	.close = socket_file_close,
 };
 
@@ -149,12 +155,17 @@ socket_file_ref_get(
 	reference->file = filedesc_get_ref(fd, descriptor);
 	reference->socket = socket_from_file(reference->file);
 
-	/* A descriptor without a socket is released again. */
+	/*
+	 * A descriptor without a socket is released again.  A descriptor that
+	 * names no file is a bad descriptor; one that names a file that is not
+	 * a socket is the wrong kind of object.
+	 */
 	if (reference->socket == NULL) {
-		if (reference->file != NULL)
-			(void)file_close(reference->file);
+		if (reference->file == NULL)
+			return EBADF;
+		(void)file_close(reference->file);
 		reference->file = NULL;
-		return EBADF;
+		return ENOTSOCK;
 	}
 
 	/* Reports the referenced socket file. */
@@ -346,12 +357,35 @@ socket_file_ioctl(
 	uintptr_t argument)
 {
 	struct socket *socket;
+	int count;
 	int error;
 
 	/* A reserved wrapper may be discarded before an endpoint is attached. */
 	socket = socket_from_file(file);
-	if (socket == NULL)
+	if (socket == NULL) {
+		/* A socket that is not attached has nothing queued to read. */
+		if (request == FIONREAD) {
+			count = 0;
+			error = copyout(&count, argument, sizeof(count));
+			if (error != 0)
+				return error;
+		}
 		return 0;
+	}
+
+	/*
+	 * The byte count is answered here, before the protocol sees the
+	 * request: the internet sockets refuse every request that is not a
+	 * query to a caller that is not the super-user.
+	 */
+	if (request == FIONREAD) {
+		error = socket_file_nread(socket, argument);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the count was copied out. */
+		return 0;
+	}
 
 	/* Rejects a socket without an ioctl operation. */
 	if (socket->ops == NULL || socket->ops->ioctl == NULL)
@@ -366,6 +400,73 @@ socket_file_ioctl(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Copies out how many bytes are queued for reading on a socket.
+ *
+ * The count is the whole receive queue, so a datagram socket reports every
+ * datagram together, as FreeBSD does; it is never less than the next
+ * datagram, which is what a caller sizing a buffer needs.  The count is cut
+ * to INT32_MAX because it is an int.
+ */
+static int
+socket_file_nread(
+	struct socket *socket,
+	uintptr_t argument)
+{
+	unsigned long irq;
+	size_t queued;
+	int count;
+	int error;
+
+	/* Samples the queued bytes. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	/* A protocol that queues its data itself counts it; the others use the receive queue. */
+	if (socket->ops != NULL && socket->ops->readable_bytes != NULL)
+		queued = socket->ops->readable_bytes(socket);
+	else
+		queued = socket->receive_bytes;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Cuts the count to what an int holds. */
+	if (queued > (size_t)INT32_MAX)
+		queued = (size_t)INT32_MAX;
+	count = (int)queued;
+
+	/* Hands the count to the caller, outside the socket's lock. */
+	error = copyout(&count, argument, sizeof(count));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the count was copied out. */
+	return 0;
+}
+
+/*
+ * Names the object an owner is told of the readiness of: the socket.
+ *
+ * A socket reports its changes to the pollers only once something has
+ * watched it, so asking for the key marks it watched, as a poll would.
+ */
+static const void *
+socket_file_async_key(
+	struct file *file)
+{
+	struct socket *socket;
+
+	/* A file without a socket cannot be followed. */
+	socket = socket_from_file(file);
+	if (socket == NULL)
+		return NULL;
+
+	/* Marks the socket watched so that its changes are told. */
+	socket_poll_watch(socket);
+
+	/* Reports the socket, which the poll and the wake-ups name. */
+	return socket;
 }
 
 /* Closes the socket when its file is closed. */

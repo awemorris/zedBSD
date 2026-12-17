@@ -28,18 +28,23 @@ The [client ABI](https://gitlab.freedesktop.org/wayland/wayland/-/blob/1.23.1/sr
 behavioral/interface facts. The maintained finite C descriptions and wrappers
 are independently expressed source, with no production generator.
 
-Selected wire descriptions: wl_display/registry/callback/region/buffer v1,
-wl_compositor/surface/output v4, wl_seat/wl_pointer/wl_keyboard v5,
-xdg_wm_base/positioner/surface/toplevel/popup v3 (v1 until WS035 p076),
-wl_subcompositor/wl_subsurface v1 (WS035 p077: requests destroy and
-get_subsurface `noo`; destroy, set_position `ii`, place_above `o`, place_below
-`o`, set_sync, set_desync; no events; checked against the pinned Wayland 1.23.1
-description), wl_data_device_manager/wl_data_source/wl_data_device/wl_data_offer
-v3 (WS035 p079; the requests, events, `since` versions and dnd_action values of
-the same pinned description; their events reach listeners through the generic
-dispatch, and wl_data_device.data_offer creates the server's wl_data_offer).
-This library does not claim a complete Wayland SDK. It does not supply
-wl_shm, EGL, a public server library, or general C callback FFI.
+Selected wire descriptions (the `*_interface` tables): wl_display, wl_registry,
+wl_callback, wl_region, wl_buffer, wl_shm, wl_shm_pool, wl_subcompositor and
+wl_subsurface v1; wl_compositor, wl_surface and wl_output v4; wl_seat, wl_pointer,
+wl_keyboard and wl_touch v5; xdg_wm_base, xdg_surface and xdg_toplevel v4;
+xdg_positioner and xdg_popup v3 (`protocol.c`). wl_subcompositor/wl_subsurface
+(`subsurface-protocol.c`): requests destroy and get_subsurface `noo`; destroy,
+set_position `ii`, place_above `o`, place_below `o`, set_sync, set_desync; no
+events; checked against the pinned Wayland 1.23.1 description.
+wl_data_device_manager/wl_data_source/wl_data_device/wl_data_offer are v3
+(`data-device-protocol.c`; the requests, events, `since` versions and dnd_action
+values of the same pinned description); their events reach listeners through
+the generic dispatch, and wl_data_device.data_offer creates the server's
+wl_data_offer. This library does not claim a complete Wayland SDK. It does not
+supply wl_egl_window (the separate libwayland-egl does), a public server library,
+or libffi; a listener of an interface without a typed dispatch table in
+`event.c` is called through a generic path that passes each argument as one
+machine word.
 
 Input interfaces (added for WS031 p013) were checked against the same pinned
 Wayland 1.23.1 description and client ABI: wl_seat requests get_pointer (0),
@@ -60,8 +65,10 @@ header; no upstream code or scanner output was copied. The xdg-shell seat
 arguments now use `struct wl_seat *` as upstream declares them. Custom event interfaces use `wl_proxy_add_dispatcher`; selected interface
 listeners have typed independent dispatch code. Extension arrays, strings,
 objects, scalar/fixed values and fd arguments use the standard wire format.
-Server-created new_id event objects are outside these selected interfaces and
-are rejected rather than silently synthesized. The fd count per outgoing
+A server-created new_id event object is made when the event's description names
+its interface (wl_data_device.data_offer, for example); an event that names none,
+or an identity outside the server's range or already in use, is a protocol error
+and the object is never synthesized. The fd count per outgoing
 message is limited by zedBSD's existing SCM_RIGHTS maximum of eight.
 
 The zedBSD-original `kl_gpu_buffer_v1` factory is version 4 (versions 2 and 3

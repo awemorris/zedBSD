@@ -237,6 +237,36 @@ Every other line is a boot parameter, and the parameters are joined with
 single spaces into a command line of up to 511 bytes.
 A line that does not fit is left out whole.
 No other check is made on the lines.
+.SS Differences between the loaders
+The UEFI and BIOS loaders share one strict parser, and the loader for the
+Macintosh 68k reads the file with a looser one of its own.
+The difference is on purpose and the two grammars are not meant to be made
+equal:
+.IP \(bu 2
+The UEFI and BIOS loaders refuse a quote, a backslash,
+.B #
+and
+.BR ;
+so that no line is misread as quoting or as a comment, and they require
+.BR kernel= ,
+so that the kernel to boot is always named by the file and never chosen by a
+default.
+A line that is wrong stops the boot.
+.IP \(bu
+The file for a Macintosh 68k machine is written on Mac OS, where a line
+ends with a carriage return, so that loader accepts a carriage return as
+the end of a line, and it skips a line that begins with
+.BR #
+so that the file can carry notes.
+The kernel is the file
+.B vmunix
+when no
+.B kernel=
+line names one, so a file that holds nothing still boots.
+.PP
+A file meant for more than one kind of machine must therefore keep to the
+strict rules, and must name the kernel with
+.BR kernel= .
 .SH FILES
 .TP
 .I zedbsd.cfg
@@ -266,8 +296,3 @@ panic.action=halt
 .BR boot (7),
 .BR hier (7),
 .BR kern_fatal (9)
-.SH BUGS
-The rules for the Macintosh 68k loader differ from those of the other
-loaders: it accepts comments and a missing
-.BR kernel= ,
-which the other loaders refuse.

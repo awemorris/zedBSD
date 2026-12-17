@@ -12,8 +12,8 @@
  * and writes it behind the caches.  Before such a device reads a buffer the
  * CPU wrote, the buffer is cleaned; before the CPU reads what the device
  * wrote, the buffer is invalidated.  Drivers reach the HAL's cache operations
- * through these calls.  Only architectures whose HAL maintains the data cache
- * build them.
+ * through these calls.  On a machine whose devices snoop the processor caches
+ * they do nothing.
  */
 
 #ifndef KERN_KERN_DCACHE_H

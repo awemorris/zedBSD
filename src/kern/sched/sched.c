@@ -1809,7 +1809,7 @@ sched_notify_task(
 		runnable = 1;
 	} else if (thread->state == THREAD_RUNNING ||
 	    thread->state == THREAD_RUNNABLE) {
-		/* Preserves a notification delivered before kernel_wait_task(). */
+		/* Preserves a notification delivered before sched_wait_task(). */
 		thread->notify_pending = 1;
 	}
 

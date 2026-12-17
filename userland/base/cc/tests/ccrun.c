@@ -15,10 +15,11 @@
  *              [--target x86_64|arm64|riscv64] [--emit-ir] [--lower] [-fsyntax-only]
  *              [-fopenmp] [--omp-team=N] FILE.c [ARG...]
  *
- * -std= takes the names the driver takes: c89, c90 and iso9899:1990 (the
- * default), c99 and iso9899:1999, c17, c18 and iso9899:2017.  C99 and C17
- * define __STRICT_ANSI__ as the driver does, so the C library's headers show
- * the same names as under cc.
+ * -std= takes the names the driver takes for ISO C: c89, c90 and iso9899:1990
+ * (the default), c99 and iso9899:1999, c17, c18 and iso9899:2017.  Every one
+ * of them defines __STRICT_ANSI__ as the driver does, so the C library's
+ * headers show the same names as under cc; without -std= the language is C90
+ * and __STRICT_ANSI__ is not defined.
  *
  * -fopenmp reads the OpenMP directives and moves every parallel region into
  * a function of its own before the program runs.  --omp-team=N (0 to 1024)
@@ -72,6 +73,7 @@ struct command_line {
 	int pedantic_errors;
 	int no_standard_includes;
 	enum pp_standard standard;	/* -std= */
+	int strict_ansi;		/* -std= was given: every name ccrun takes is ISO C, so __STRICT_ANSI__ is defined as under cc */
 	struct zc_vec defines;		/* struct pp_define */
 	struct zc_vec include_dirs;	/* const char * */
 	struct zc_vec system_dirs;	/* const char * */
@@ -343,6 +345,7 @@ parse_arguments(
 				return -1;
 			}
 
+			command->strict_ansi = 1;
 			continue;
 		}
 
@@ -577,8 +580,8 @@ apply_command_line(
 	options->standard = command->standard;
 	options->openmp = command->openmp;
 
-	/* C99 and C17 are the strict modes, as under the driver. */
-	if (command->standard != PP_STD_C89) {
+	/* -std= names ISO C, the strict mode, as under the driver. */
+	if (command->strict_ansi != 0) {
 		define = zc_vec_push(&options->predefines);
 		define->undefine = 0;
 		define->text = "__STRICT_ANSI__=1";

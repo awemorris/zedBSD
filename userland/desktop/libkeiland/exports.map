@@ -172,6 +172,9 @@
 		kl_system_displays_apply;
 		kl_system_displays_set_brightness;
 		kl_system_displays_set_shown;
+		kl_system_displays_network_get;
+		kl_system_displays_connect_network;
+		kl_system_displays_disconnect_network;
 		kl_system_displays_rotation;
 		kl_system_displays_rotations;
 		kl_system_displays_set_rotation;
@@ -183,9 +186,6 @@
 		kl_system_displays_reset_resolution;
 		kl_system_displays_scale;
 		kl_system_displays_set_scale;
-		kl_system_displays_network_get;
-		kl_system_displays_connect_network;
-		kl_system_displays_disconnect_network;
 		kl_system_machine_query;
 		kl_system_machine_known;
 		kl_system_machine_serial;
@@ -206,10 +206,10 @@
 		kl_system_audio_get_state;
 		kl_system_audio_get_devices;
 		kl_system_audio_get_route;
-		kl_system_audio_get_formats;
-		kl_system_audio_get_format;
 		kl_system_audio_set_volume;
 		kl_system_audio_set_route;
+		kl_system_audio_get_formats;
+		kl_system_audio_get_format;
 		kl_system_audio_set_format;
 		kl_system_audio_feedback;
 		kl_system_power_get_state;
@@ -565,8 +565,8 @@
 		kl_ui_text;
 		kl_ui_text_wanted;
 		kl_ui_window_input;
-		kl_ui_set_scale;
 		kl_ui_window_text;
+		kl_ui_set_scale;
 		kl_button;
 		kl_button_width;
 		kl_icon_button;
@@ -603,6 +603,7 @@
 		kl_progress;
 		kl_file_chooser_open;
 		kl_file_chooser_destroy;
+		kl_file_open_dialog;
 		kl_media_picker_open;
 		kl_media_picker_destroy;
 		kl_audio_stream_open;

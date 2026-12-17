@@ -18,7 +18,8 @@ whose contents are the string
 .IR target .
 The string is not interpreted when the link is made; it need not name an
 existing file.
-It must be non-empty and fit in 256 bytes including the terminating null byte.
+It must be non-empty and fit in 4096 bytes ({PATH_MAX}) including the terminating
+null byte, so the longest target is 4095 bytes.
 .PP
 .B symlinkat
 resolves a relative
@@ -85,8 +86,8 @@ More than 40 symbolic links were met while resolving
 .I target
 or
 .I path
-does not fit in 256 bytes including the terminating null byte, or a component
-of
+does not fit in 4096 bytes ({PATH_MAX}) including the terminating null byte, or
+a component of
 .I path
 is longer than 255 bytes.
 .TP

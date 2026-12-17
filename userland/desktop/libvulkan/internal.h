@@ -714,6 +714,10 @@ struct vulkan_context {
 	VkBool32 strict_queue;
 	VkBool32 native_quiescence;
 	VkBool32 copy_display;
+	/* An unmodified Venus renderer: no vendor suffix, fence-retire completion, no quiescence. */
+	VkBool32 stock_venus;
+	/* The paired renderer maps native scanout memory for its display. */
+	VkBool32 host_scanout;
 	/*
 	 * The native renderer's promises of an H.264 and of an H.265 decode
 	 * queue family.  Only a session whose capability record carries the
@@ -1110,6 +1114,10 @@ VkResult
 vulkan_context_open(
 	struct vulkan_context *context,
 	const char *path);
+
+VkBool32
+vulkan_context_jobs_usable(
+	const struct vulkan_context *context);
 
 VkResult
 vulkan_context_shut(

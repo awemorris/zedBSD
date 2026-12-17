@@ -25,7 +25,8 @@ struct disk;
  * The glue has mapped the registers and switched the controller's clocks,
  * reset and pins on before it hands the controller over; the driver only
  * talks to the controller and the card behind it.  The structure is read
- * during the attach and not kept.
+ * during the attach and not kept.  Every field the board does not set must
+ * be zero, so the glue clears the structure before it fills it in.
  */
 struct drv_dw_mmc_config {
 	/* The controller's registers, mapped as device memory. */
@@ -68,6 +69,31 @@ struct drv_dw_mmc_config {
 	void (*set_sample_phase)(void *context, uint32_t phase);
 	void *phase_context;
 
+	/*
+	 * Nonzero when the board lets the driver move the data with the
+	 * controller's internal DMA (IDMAC), when the controller has one;
+	 * zero keeps programmed I/O through the FIFO.
+	 */
+	int internal_dma;
+
+	/* Nonzero when the controller's DMA snoops the CPU caches. */
+	int dma_coherent;
+
+	/*
+	 * The controller's interrupt, as the interrupt controller numbers it,
+	 * and whether there is one; without one the driver polls for the end
+	 * of a transfer.
+	 */
+	int has_interrupt;
+	uint32_t interrupt;
+
+	/*
+	 * The fastest card clock in Hz while the data goes by programmed I/O,
+	 * which must drain the FIFO as fast as the card fills it; zero sets
+	 * no limit beyond max_frequency.  The internal DMA is not held to it.
+	 */
+	uint64_t pio_max_frequency;
+
 	/* The unit number, which names the disk mmcblk<unit>. */
 	unsigned unit;
 };
@@ -80,6 +106,13 @@ struct drv_dw_mmc_card {
 	uint32_t controller_version;
 	uint32_t fifo_width;
 	uint32_t fifo_depth;
+
+	/* The controller's hardware configuration register. */
+	uint32_t hardware;
+
+	/* Nonzero when the data moves by the internal DMA, and when its end is taken from the interrupt. */
+	int internal_dma;
+	int interrupt_driven;
 
 	/* The card's version 1 or 2 CSD, and whether blocks are addressed by number. */
 	unsigned csd_version;

@@ -2217,11 +2217,17 @@ hal_task_set_debug_points(
 
 	task = handle;
 
-	/* Requires a task, and a set this processor has registers for. */
-	if (task == NULL || count > HAL_DEBUG_POINT_MAX)
-		return -1;
+	/* Requires a task. */
+	if (task == NULL)
+		return HAL_ERR_INVALID;
+
+	/* Requires a set this processor has registers for. */
+	if (count > HAL_DEBUG_POINT_MAX)
+		return HAL_ERR_UNSUPPORTED;
+
+	/* Requires the points a nonempty set names. */
 	if (count != 0U && points == NULL)
-		return -1;
+		return HAL_ERR_INVALID;
 
 	/* Builds the whole control word before any of it is published. */
 	control = count != 0U ? (AMD64_DR7_RESERVED | AMD64_DR7_EXACT) : 0ULL;
@@ -2230,7 +2236,7 @@ hal_task_set_debug_points(
 	for (index = 0; index < count; index++) {
 		/* Handles a point this processor cannot express. */
 		if (debug_point_field(&points[index], index, &field) != 0)
-			return -1;
+			return HAL_ERR_UNSUPPORTED;
 		control |= field;
 	}
 
@@ -2245,7 +2251,7 @@ hal_task_set_debug_points(
 		amd64_debug_load(task);
 
 	/* Succeeded. */
-	return 0;
+	return HAL_OK;
 }
 
 /*
@@ -2265,13 +2271,15 @@ hal_task_get_debug_points(
 
 	/* Requires a task and somewhere to report the number. */
 	if (task == NULL || count == NULL)
-		return -1;
+		return HAL_ERR_INVALID;
 
 	/* Requires room for every point the task has. */
 	if (task->debug_point_count > capacity)
-		return -1;
+		return HAL_ERR_INVALID;
+
+	/* Requires somewhere to report the points a nonempty set holds. */
 	if (task->debug_point_count != 0U && points == NULL)
-		return -1;
+		return HAL_ERR_INVALID;
 
 	/* Process each element required by the operation. */
 	for (index = 0; index < task->debug_point_count; index++)
@@ -2279,5 +2287,5 @@ hal_task_get_debug_points(
 	*count = task->debug_point_count;
 
 	/* Succeeded. */
-	return 0;
+	return HAL_OK;
 }

@@ -104,6 +104,13 @@
 #define TOSTOP	0x00000100U
 #define ECHOCTL	0x00000200U
 
+/*
+ * With ECHO, the kill character erases the whole line from the screen, one
+ * character at a time as the erase character does, in place of ECHOK's new
+ * line.  It is not POSIX; the value is zedBSD's own.
+ */
+#define ECHOKE	0x00000400U
+
 #define B0	0U
 #define B50	50U
 #define B75	75U

@@ -307,10 +307,8 @@ device_validate(
 	uint32_t earlier;
 	int match;
 
-	/* Refuses native device creation when accepted work cannot have authoritative kernel completion. */
-	if (physical->object.context->strict_queue == VK_FALSE ||
-	    physical->object.context->native_quiescence == VK_FALSE ||
-	    (physical->object.context->capabilities & (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)) != (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY))
+	/* Refuses native device creation when the node and host give accepted work no kernel completion at all. */
+	if (vulkan_context_jobs_usable(physical->object.context) == VK_FALSE)
 		return VK_ERROR_INITIALIZATION_FAILED;
 
 	/* No unavailable legacy device layer can be silently enabled. */

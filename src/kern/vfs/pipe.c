@@ -22,11 +22,13 @@
 #include "kern/poll.h"
 #include "kern/signal.h"
 #include "kern/thread.h"
+#include "kern/uaccess.h"
 #include "kern/waitq.h"
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
+#include <uapi/ioctl.h>
 #include <stdint.h>
 
 struct pipe {
@@ -52,6 +54,8 @@ static ssize_t pipe_read_file(struct file *file, void *buffer, size_t length);
 static ssize_t pipe_write_file(struct file *file, const void *buffer, size_t length);
 static int pipe_close_file(struct file *file);
 static int pipe_poll_file(struct file *file, short events, short *revents);
+static int pipe_ioctl_file(struct file *file, unsigned long request, uintptr_t argument);
+static const void *pipe_async_key(struct file *file);
 static void fifo_special_destroy(void *pointer);
 static int fifo_open_file(struct file *file);
 
@@ -59,6 +63,8 @@ static const struct file_ops pipe_file_ops = {
 	.read = pipe_read_file,
 	.write = pipe_write_file,
 	.poll = pipe_poll_file,
+	.ioctl = pipe_ioctl_file,
+	.async_key = pipe_async_key,
 	.close = pipe_close_file,
 };
 
@@ -67,6 +73,8 @@ const struct file_ops fifo_file_ops = {
 	.read = pipe_read_file,
 	.write = pipe_write_file,
 	.poll = pipe_poll_file,
+	.ioctl = pipe_ioctl_file,
+	.async_key = pipe_async_key,
 	.close = pipe_close_file,
 };
 
@@ -458,6 +466,66 @@ pipe_poll_file(
 	*revents = result;
 
 	/* Reports the readiness. */
+	return 0;
+}
+
+/*
+ * Names the object an owner is told of the readiness of: the pipe, which is
+ * what the pipe's poll and its wake-ups name.
+ */
+static const void *
+pipe_async_key(
+	struct file *file)
+{
+	/* Reports the pipe the end belongs to. */
+	return file->f_data;
+}
+
+/*
+ * Answers a control request on a pipe end.
+ *
+ * Only FIONREAD is known: it reports the bytes waiting in the pipe, whichever
+ * end it is asked of.  Every other request is not a terminal's and is refused.
+ */
+static int
+pipe_ioctl_file(
+	struct file *file,
+	unsigned long request,
+	uintptr_t argument)
+{
+	struct pipe *pipe;
+	unsigned long irq;
+	size_t used;
+	int count;
+	int error;
+
+	/* Refuses every request but the byte count. */
+	if (request != FIONREAD)
+		return ENOTTY;
+
+	/* Finds the pipe the end belongs to. */
+	pipe = file->f_data;
+	if (pipe == NULL)
+		return EINVAL;
+
+	/* Samples how many bytes are waiting. */
+	irq = spin_lock_irqsave(&pipe->lock);
+
+	used = pipe->used;
+
+	spin_unlock_irqrestore(&pipe->lock, irq);
+
+	/* Cuts the count to what an int holds. */
+	if (used > (size_t)INT32_MAX)
+		used = (size_t)INT32_MAX;
+	count = (int)used;
+
+	/* Hands the count to the caller, outside the pipe's lock. */
+	error = copyout(&count, argument, sizeof(count));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the count was copied out. */
 	return 0;
 }
 
