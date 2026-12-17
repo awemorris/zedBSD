@@ -38,6 +38,15 @@ golden_start(
 	const char *path);
 
 /*
+ * Begins a scene: a new world.  Call it after the world is made and before the
+ * driver attaches; what the models and the log held before is not counted
+ * from here on.  The scenes of one record follow each other in one text.
+ */
+void
+golden_scene(
+	const char *name);
+
+/*
  * Keeps one write of the controller's registers, in the order the driver made
  * it.  Called from the register model's access function; any thread.
  */
