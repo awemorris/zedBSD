@@ -32,6 +32,9 @@
  *                                             OUT.gs.bin and OUT.fs.bin
  *   host-xe-compile-test [-gen125] -chain-refuse VS.spv GS.spv
  *                                             expects the geometry shader to be refused (ENOTSUP) against the vertex shader
+ *   host-xe-compile-test [-gen125] -chain-fragment-refuse OUT VS.spv FS.spv
+ *                                             expects the vertex shader to compile and the fragment shader to be
+ *                                             refused (ENOTSUP) against it; writes OUT.vs.bin
  *
  * The checks of a kernel, each printed as a line the script reads:
  *   - every instruction is whole (sixteen bytes) and the last one is the
@@ -44,7 +47,12 @@
  *   - a binary carries its target's register size and channel count; a
  *     compute binary describes the workgroup: the threads of a group at
  *     the target's channels to a thread, the push data and the thread's
- *     own data; a vertex or fragment binary its push data's register.
+ *     own data; a vertex or fragment binary its push data's register;
+ *   - a Gen12.5 vertex binary: its end of the thread is a SIMD8 write to
+ *     the URB sent from registers the end of a thread may send from, its
+ *     push data starts at r2 and takes whole registers of 32 bytes, and
+ *     the rest of its description is that of the same module compiled for
+ *     Xe2.
  *
  * Nothing in this file is evidence about GPU execution: the encoding is
  * judged by Mesa's Xe2 disassembler and assembler (the script), and the
@@ -96,6 +104,12 @@ kern_free(
 #define TEST_LSC_OP_STORE	4U
 #define TEST_LSC_OP_MASK	0x3FU
 
+/* The URB's SIMD8 write message: its type in the descriptor's low four bits, and the first register an end of the thread may send from. */
+#define TEST_URB_SIMD8_WRITE	7U
+#define TEST_URB_TYPE_MASK	0xFU
+#define TEST_EOT_GRF		112U
+#define TEST_VERTEX_PUSH_GRF	2U
+
 static uint32_t *test_read(const char *path, size_t *words);
 static uint32_t test_bit(const uint32_t *inst, unsigned bit);
 static int test_check_kernel(const struct xe_eu_target *target, const char *path, const struct xe_shader_binary *binary);
@@ -110,6 +124,9 @@ static int test_load(const char *path, enum drv_gpu_shader_stage stage, struct d
 static int test_write(const char *path, const struct xe_shader_binary *binary);
 static int test_chain(const struct xe_eu_target *target, int argc, char **argv);
 static int test_chain_refuse(const struct xe_eu_target *target, int argc, char **argv);
+static int test_chain_fragment_refuse(const struct xe_eu_target *target, int argc, char **argv);
+static int test_check_push_regs(const struct xe_eu_target *target, const char *path, const struct xe_shader_binary *binary);
+static int test_check_vertex(const char *path, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *binary);
 static int test_check_messages(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
 static int test_check_control(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
 static int test_check_geometry(const struct xe_eu_target *target, const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *vs, int argc, char **argv);
@@ -160,6 +177,8 @@ main(
 		return test_chain(target, argc, argv);
 	if (argc >= 2 && strcmp(argv[1], "-chain-refuse") == 0)
 		return test_chain_refuse(target, argc, argv);
+	if (argc >= 2 && strcmp(argv[1], "-chain-fragment-refuse") == 0)
+		return test_chain_fragment_refuse(target, argc, argv);
 
 	/* The mode, the stage, the module and the output. */
 	refuse = 0;
@@ -237,6 +256,8 @@ main(
 
 	/* The kernel's shape. */
 	if (test_check_kernel(target, path, binary) != 0)
+		return 1;
+	if (target == &xe_eu_target_gen125 && stage == DRV_GPU_STAGE_VERTEX && test_check_vertex(path, ir, binary) != 0)
 		return 1;
 
 	/* Writes the kernel for the disassembler. */
@@ -329,8 +350,6 @@ test_check_kernel(
 	uint32_t count;
 	uint32_t index;
 	uint32_t invocations;
-	uint32_t bytes;
-	uint32_t end;
 
 	/* The binary carries the register size and the channels of the target it was compiled for. */
 	if (binary->grf_bytes != target->grf_bytes || binary->simd != target->simd) {
@@ -375,6 +394,30 @@ test_check_kernel(
 			printf("%s: FAIL the last message of the geometry kernel is not a URB store\n", path);
 			return 1;
 		}
+
+		/*
+		 * Where the URB is written with its own SIMD8 write, the vertex thread's end is that message: its
+		 * type is the descriptor's low four bits, and its handles (the first run) and data (the second)
+		 * start where the end of a thread may send from.
+		 */
+		if (binary->stage == DRV_GPU_STAGE_VERTEX && target->urb_through_lsc == 0U) {
+			if ((test_field(inst, XE2_EU_SEND_DESC_10_0_HI, XE2_EU_SEND_DESC_10_0_LO) & TEST_URB_TYPE_MASK) != TEST_URB_SIMD8_WRITE) {
+				printf("%s: FAIL the last message of the vertex kernel is not a SIMD8 write to the URB\n", path);
+				return 1;
+			}
+			if (test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) < TEST_EOT_GRF ||
+			    test_field(inst, XE2_EU_SRC1_REG_NR_HI, XE2_EU_SRC1_REG_NR_LO) < TEST_EOT_GRF) {
+				printf("%s: FAIL the last message of the vertex kernel sends from below r%u\n", path, TEST_EOT_GRF);
+				return 1;
+			}
+			if (binary->dispatch_grf_start != TEST_VERTEX_PUSH_GRF) {
+				printf("%s: FAIL the vertex kernel's push data starts at r%u, not r%u\n", path, binary->dispatch_grf_start,
+				       TEST_VERTEX_PUSH_GRF);
+				return 1;
+			}
+			if (test_check_push_regs(target, path, binary) != 0)
+				return 1;
+		}
 		printf("%s: ends with its output message\n", path);
 		return 0;
 	}
@@ -397,10 +440,33 @@ test_check_kernel(
 		return 1;
 	}
 
-	/*
-	 * The push data takes whole registers of the target: the push constants, then each block at its
-	 * offset, a block read from memory by its 16-byte address and range.
-	 */
+	/* The push data takes whole registers of the target. */
+	if (test_check_push_regs(target, path, binary) != 0)
+		return 1;
+
+	/* Succeeded. */
+	printf("%s: ends at the gateway; workgroup %ux%ux%u described\n", path,
+	       binary->local_size[0], binary->local_size[1], binary->local_size[2]);
+	return 0;
+}
+
+/*
+ * Checks that the binary's push registers are the whole registers of the
+ * target that hold its push data: the push constants, then each block at
+ * its offset, a block read from memory by its 16-byte address and range.
+ * Returns 0, or 1 after printing the failure.
+ */
+static int
+test_check_push_regs(
+	const struct xe_eu_target *target,
+	const char *path,
+	const struct xe_shader_binary *binary)
+{
+	uint32_t index;
+	uint32_t bytes;
+	uint32_t end;
+
+	/* The end of the push data: the constants, then the farthest block. */
 	end = binary->push_constant_bytes;
 	for (index = 0U; index < binary->block_count; index++) {
 		bytes = binary->blocks[index].bytes;
@@ -409,15 +475,57 @@ test_check_kernel(
 		if (binary->blocks[index].push_offset + bytes > end)
 			end = binary->blocks[index].push_offset + bytes;
 	}
+
+	/* Whole registers of the target. */
 	if (binary->push_regs != (end + target->grf_bytes - 1U) / target->grf_bytes) {
 		printf("%s: FAIL %u push registers of %u bytes for %u bytes of push data\n", path,
 		       binary->push_regs, target->grf_bytes, end);
 		return 1;
 	}
+	return 0;
+}
 
-	/* Succeeded. */
-	printf("%s: ends at the gateway; workgroup %ux%ux%u described\n", path,
-	       binary->local_size[0], binary->local_size[1], binary->local_size[2]);
+/*
+ * Checks a Gen12.5 vertex binary's description against the same module
+ * compiled for Xe2: what the draw programs around the kernel -- the
+ * inputs, the varyings, the push data's constants and blocks, the point
+ * size, the samplers -- does not depend on the target.  Returns 0, or 1
+ * after printing the first difference.
+ */
+static int
+test_check_vertex(
+	const char *path,
+	const struct drv_gpu_shader_ir *ir,
+	const struct xe_shader_binary *binary)
+{
+	struct xe_shader_binary *xe2;
+	int error;
+
+	/* The Xe2 binary of the same module. */
+	error = drv_xe_shader_compile_for(&xe_eu_target_xe2, ir, NULL, &xe2);
+	if (error != 0) {
+		printf("%s: FAIL Gen12.5 compiled a vertex module that Xe2 refuses with %d\n", path, error);
+		return 1;
+	}
+
+	/* The counts, the locations and the push data. */
+	if (binary->input_count != xe2->input_count || binary->varying_count != xe2->varying_count ||
+	    binary->push_constant_bytes != xe2->push_constant_bytes || binary->block_count != xe2->block_count ||
+	    binary->input_flat_mask != xe2->input_flat_mask || binary->writes_point_size != xe2->writes_point_size ||
+	    binary->sampler_count != xe2->sampler_count) {
+		printf("%s: FAIL the vertex description differs from Xe2's: inputs %u/%u, varyings %u/%u, push bytes %u/%u, blocks %u/%u, flat %x/%x, point size %u/%u, samplers %u/%u\n",
+		       path, binary->input_count, xe2->input_count, binary->varying_count, xe2->varying_count,
+		       binary->push_constant_bytes, xe2->push_constant_bytes, binary->block_count, xe2->block_count,
+		       binary->input_flat_mask, xe2->input_flat_mask, binary->writes_point_size, xe2->writes_point_size,
+		       binary->sampler_count, xe2->sampler_count);
+		return 1;
+	}
+	if (memcmp(binary->input_locations, xe2->input_locations, sizeof(binary->input_locations)) != 0 ||
+	    memcmp(binary->varying_locations, xe2->varying_locations, sizeof(binary->varying_locations)) != 0) {
+		printf("%s: FAIL the vertex inputs or varyings are in other places than Xe2's\n", path);
+		return 1;
+	}
+	drv_xe_shader_binary_free(xe2);
 	return 0;
 }
 
@@ -529,6 +637,8 @@ test_chain(
 		return 1;
 	}
 	if (test_check_kernel(target, argv[3], binary[0]) != 0)
+		return 1;
+	if (target == &xe_eu_target_gen125 && test_check_vertex(argv[3], ir[0], binary[0]) != 0)
 		return 1;
 	if (target == &xe_eu_target_xe2) {
 		error = drv_xe_shader_compile_stage(ir[0], NULL, &older);
@@ -991,6 +1101,62 @@ test_check_control(
 		       path, numbers_seen, numbers, ids_seen, primitive_ids, moves, layers);
 		return 1;
 	}
+	return 0;
+}
+
+/*
+ * Expects the vertex shader of a pipeline to compile and its fragment shader
+ * to be refused (ENOTSUP) against it, for a target whose fragment stage is
+ * not lowered yet.  Writes OUT.vs.bin.
+ */
+static int
+test_chain_fragment_refuse(
+	const struct xe_eu_target *target,
+	int argc,
+	char **argv)
+{
+	struct drv_gpu_shader_ir *ir[2];
+	struct xe_shader_binary *binary[2];
+	uint32_t *code[2];
+	char path[512];
+	int error;
+
+	if (argc != 5) {
+		fprintf(stderr, "usage: host-xe-compile-test -chain-fragment-refuse OUT VS.spv FS.spv\n");
+		return 2;
+	}
+
+	/* The vertex shader compiles, and is the target's vertex kernel. */
+	if (test_load(argv[3], DRV_GPU_STAGE_VERTEX, &ir[0], &code[0]) != 0)
+		return 1;
+	error = drv_xe_shader_compile_for(target, ir[0], NULL, &binary[0]);
+	if (error != 0) {
+		printf("%s: FAIL the vertex shader is refused: %d\n", argv[3], error);
+		return 1;
+	}
+	if (test_check_kernel(target, argv[3], binary[0]) != 0)
+		return 1;
+	if (target == &xe_eu_target_gen125 && test_check_vertex(argv[3], ir[0], binary[0]) != 0)
+		return 1;
+	snprintf(path, sizeof(path), "%s.vs.bin", argv[2]);
+	if (test_write(path, binary[0]) != 0)
+		return 1;
+
+	/* The fragment shader is refused against it. */
+	if (test_load(argv[4], DRV_GPU_STAGE_FRAGMENT, &ir[1], &code[1]) != 0)
+		return 1;
+	error = drv_xe_shader_compile_for(target, ir[1], binary[0], &binary[1]);
+	if (error != ENOTSUP) {
+		printf("%s: FAIL the fragment shader gave %d, but must be refused with ENOTSUP\n", argv[4], error);
+		return 1;
+	}
+	printf("%s: chain of two stages: vertex compiled (%u instructions), fragment refused as expected: %d\n", argv[4],
+	       binary[0]->code_bytes / 16U, error);
+	drv_xe_shader_binary_free(binary[0]);
+	drv_gpu_shader_ir_free(ir[0]);
+	drv_gpu_shader_ir_free(ir[1]);
+	free(code[0]);
+	free(code[1]);
 	return 0;
 }
 
