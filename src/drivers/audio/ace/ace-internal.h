@@ -115,6 +115,17 @@ struct thread;
 #define ACE_DIRECTIONS 2U
 
 /*
+ * The generation of the audio controller, from the PCI id table's driver
+ * data.  The first generation's SoundWire audio needs the DSP's firmware, so
+ * the driver does not bind to it; the third is driven like the second.
+ */
+enum ace_gen {
+	ACE_GEN_1 = 1,
+	ACE_GEN_2 = 2,
+	ACE_GEN_3 = 3
+};
+
+/*
  * The counters the log reports.
  *
  * gis, cis, sdw and stream_errors are increased by the interrupt handler
@@ -161,6 +172,7 @@ struct ace_controller {
 	struct drv_pci_device *pci;
 	struct drv_ace_io io;
 	uint32_t bar_size;
+	enum ace_gen gen;
 	struct ace_acpi_config acpi;
 	struct ace_caps caps;
 	struct ace_sdw_link sdw_link;

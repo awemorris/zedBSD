@@ -110,6 +110,51 @@ fake_pci_attach(
 }
 
 int
+fake_pci_probe(
+	struct drv_pci_device *device,
+	int *attach_error)
+{
+	const struct drv_pci_id *row;
+	size_t index;
+	int score;
+
+	if (attach_error != NULL)
+		*attach_error = 0;
+	if (registered == NULL || registered->match == NULL ||
+	    registered->attach == NULL) {
+		if (attach_error != NULL)
+			*attach_error = EINVAL;
+		return DRV_PCI_MATCH_NONE;
+	}
+
+	/* The first row that matches, by the core's rule. */
+	row = NULL;
+	for (index = 0; index < registered->id_count; index++) {
+		const struct drv_pci_id *i = &registered->ids[index];
+
+		if ((i->vendor == DRV_PCI_ANY_ID || i->vendor == device->vendor) &&
+		    (i->device == DRV_PCI_ANY_ID || i->device == device->product) &&
+		    (i->subvendor == DRV_PCI_ANY_ID || i->subvendor == device->subvendor) &&
+		    (i->subdevice == DRV_PCI_ANY_ID || i->subdevice == device->subproduct) &&
+		    ((device->class_code & i->class_mask) == (i->class_code & i->class_mask))) {
+			row = i;
+			break;
+		}
+	}
+	if (row == NULL)
+		return DRV_PCI_MATCH_NONE;
+
+	score = registered->match(device, row);
+	if (score <= 0)
+		return DRV_PCI_MATCH_NONE;
+	if (attach_error != NULL)
+		*attach_error = registered->attach(device, row);
+	else
+		(void)registered->attach(device, row);
+	return score;
+}
+
+int
 fake_pci_detach(
 	struct drv_pci_device *device,
 	unsigned flags)
