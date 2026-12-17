@@ -43,7 +43,6 @@
 #include "fake-kern.h"
 #include "sdwmodel.h"
 
-#include "ace-acpi-bag.h"
 #include "ace-regs.h"
 #include "ace-internal.h"
 #include "cs35l56-fn.h"
@@ -53,9 +52,39 @@
 #define PCI_ADR		0x001F0003U
 #define AF03_PATH	"\\_SB_.PC00.HDAS.IDA_.SNDW.SWD6.AF03"
 
+/* What the tests of the vendor properties look at: link 0's pool and its counters. */
+struct bag_view {
+	const struct ace_fn_prop *prop;
+	unsigned count;
+	unsigned dropped;
+};
+
 static struct {
-	struct ace_acpi_bag bag;
+	struct ace_acpi_config config;
+	struct bag_view bag;
 } storage;
+
+/* Reads the firmware's tables and shows the pool of link 0. */
+static int
+bag_read(
+	uint32_t pci_adr,
+	struct bag_view *bag)
+{
+	int error;
+
+	if (bag == NULL)
+		return ace_acpi_read(pci_adr, NULL);
+
+	error = ace_acpi_read(pci_adr, &storage.config);
+	if (error != 0)
+		return error;
+
+	bag->prop = storage.config.links[0].prop;
+	bag->count = storage.config.links[0].prop_count;
+	bag->dropped = storage.config.links[0].prop_dropped;
+
+	return 0;
+}
 
 /* The real tables serve the codec and the amplifier through the adapters. */
 static void
@@ -109,7 +138,7 @@ test_tables(void)
 /* Counts the records of one function in a bag. */
 static unsigned
 bag_function_count(
-	const struct ace_acpi_bag *bag,
+	const struct bag_view *bag,
 	unsigned function_adr)
 {
 	unsigned index;
@@ -128,7 +157,7 @@ bag_function_count(
 static void
 test_bag_x9(void)
 {
-	struct ace_acpi_bag *bag;
+	struct bag_view *bag;
 	struct ace_acpi_config config;
 	uint64_t value;
 	unsigned found;
@@ -138,7 +167,7 @@ test_bag_x9(void)
 
 	bag = &storage.bag;
 	acpimodel_load_x9();
-	CHECK_EQ_INT(ace_acpi_bag_read(PCI_ADR, bag), 0);
+	CHECK_EQ_INT(bag_read(PCI_ADR, bag), 0);
 	CHECK_EQ_INT(bag->count, 29);
 	CHECK_EQ_INT(bag->dropped, 0);
 	CHECK_EQ_INT(bag_function_count(bag, 1U), 14);
@@ -225,7 +254,7 @@ replace_af03(
 static void
 test_bag_limits(void)
 {
-	struct ace_acpi_bag *bag;
+	struct bag_view *bag;
 	char name63[64];
 	char name64[65];
 	char text[1024];
@@ -250,7 +279,7 @@ test_bag_limits(void)
 	make_expansion(text, sizeof(text), names, values, 4U);
 	replace_af03(text);
 
-	CHECK_EQ_INT(ace_acpi_bag_read(PCI_ADR, bag), 0);
+	CHECK_EQ_INT(bag_read(PCI_ADR, bag), 0);
 
 	/* The 14 records of the first function, the 63-character name and the number; one name is dropped. */
 	CHECK_EQ_INT(bag->count, 16);
@@ -266,7 +295,7 @@ test_bag_limits(void)
 static void
 test_bag_overflow(void)
 {
-	struct ace_acpi_bag *bag;
+	struct bag_view *bag;
 	static char text[16384];
 	static char names_text[100][24];
 	const char *names[100];
@@ -286,7 +315,7 @@ test_bag_overflow(void)
 	replace_af03(text);
 
 	fake_log_clear();
-	CHECK_EQ_INT(ace_acpi_bag_read(PCI_ADR, bag), 0);
+	CHECK_EQ_INT(bag_read(PCI_ADR, bag), 0);
 
 	/* 14 + 100 properties offered, 96 kept, 18 dropped. */
 	CHECK_EQ_INT(bag->count, 96);
@@ -294,15 +323,15 @@ test_bag_overflow(void)
 	CHECK_EQ_INT(fake_log_count("ace: ACPI vendor properties overflow, 18 dropped"), 1);
 
 	/* A missing manager is an error; a missing controller too. */
-	CHECK_EQ_INT(ace_acpi_bag_read(0x001F0004U, bag), ENODEV);
-	CHECK_EQ_INT(ace_acpi_bag_read(PCI_ADR, NULL), EINVAL);
+	CHECK_EQ_INT(bag_read(0x001F0004U, bag), ENODEV);
+	CHECK_EQ_INT(bag_read(PCI_ADR, NULL), EINVAL);
 }
 
 /* Builds the environment of a codec from a bag. */
 static void
 env_of(
 	struct ace_fn_env *env,
-	const struct ace_acpi_bag *bag)
+	const struct bag_view *bag)
 {
 	memset(env, 0, sizeof(*env));
 	env->link = 0;
@@ -317,7 +346,7 @@ env_of(
 static void
 test_codec_children(void)
 {
-	struct ace_acpi_bag *bag;
+	struct bag_view *bag;
 	struct ace_fn_env env;
 	struct ace_fn_child child[ACE_FN_CHILDREN_MAX];
 	const struct ace_ctrl_bus *bus;
@@ -327,7 +356,7 @@ test_codec_children(void)
 
 	bag = &storage.bag;
 	acpimodel_load_x9();
-	CHECK_EQ_INT(ace_acpi_bag_read(PCI_ADR, bag), 0);
+	CHECK_EQ_INT(bag_read(PCI_ADR, bag), 0);
 	env_of(&env, bag);
 
 	priv = calloc(1, cs42l43_fn_ops.size);

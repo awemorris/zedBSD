@@ -178,8 +178,10 @@ static void ace_pci_controller_hold(struct ace_controller *ctl);
 static int ace_pci_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_map(struct ace_controller *ctl, const char **stage);
 static int ace_pci_discover(struct ace_controller *ctl, const char **stage);
-static int ace_pci_supported(const struct ace_controller *ctl);
+static int ace_pci_links_select(struct ace_controller *ctl, unsigned sublinks);
+static const struct ace_fn_codec_entry *ace_pci_codec_entry(uint64_t adr_value, struct sdw_adr *adr);
 static int ace_pci_fn_create(struct ace_controller *ctl);
+static int ace_pci_fn_create_one(struct ace_controller *ctl, unsigned link, unsigned index);
 static void ace_pci_fn_free(struct ace_controller *ctl);
 static void ace_pci_codec_power_off(struct ace_controller *ctl);
 static int ace_pci_irq_start(struct ace_controller *ctl, const char **stage);
@@ -1523,7 +1525,9 @@ ace_pci_discover(
 	const char **stage)
 {
 	struct drv_pci_address address;
+	const struct ace_acpi_link *link;
 	unsigned found;
+	unsigned first;
 	unsigned index;
 	uint64_t window_end;
 	uint32_t pci_adr;
@@ -1581,32 +1585,29 @@ ace_pci_discover(
 	if (error != 0)
 		return error;
 
-	/* The vendor properties of the peripheral's functions are what the codec's driver reads. */
-	error = ace_acpi_bag_read(pci_adr, &ctl->acpi_bag);
+	/* A machine whose links hold no peripheral the driver has a driver for is left alone. */
+	error = ace_pci_links_select(ctl, ctl->ml_links[found].sublinks);
 	if (error != 0)
 		return error;
 
-	error = sdw_adr_decode(ctl->acpi.peripheral_adr, &ctl->codec_adr);
-	if (error != 0)
-		return error;
-
-	/* A machine whose codec or amplifiers the driver does not know is left alone. */
-	error = ace_pci_supported(ctl);
-	if (error != 0)
-		return error;
-
-	/* The frame the manager runs, from the link's properties. */
+	/* The frame the manager runs, from the properties of the first link in use. */
 	*stage = "shape";
-	if (ctl->acpi.link0.rows == 0U || ctl->acpi.link0.frame_rate == 0U)
+	for (first = 0;
+	     (ctl->link_mask & ((unsigned)1U << first)) == 0U;
+	     first++)
+		;
+
+	link = &ctl->acpi.links[first].props;
+	if (link->rows == 0U || link->frame_rate == 0U)
 		return ENODEV;
 
-	ctl->shape.rows = ctl->acpi.link0.rows;
+	ctl->shape.rows = link->rows;
 	ctl->shape.columns = 8;
-	ctl->shape.frame_rate_hz = ctl->acpi.link0.frame_rate;
+	ctl->shape.frame_rate_hz = link->frame_rate;
 	ctl->shape.clock_hz = ctl->shape.rows * ctl->shape.columns * ctl->shape.frame_rate_hz;
 	ctl->shape.mclk_hz = 19200000U;
-	if (ctl->acpi.link0.ip_clock_hz != 0U)
-		ctl->shape.mclk_hz = ctl->acpi.link0.ip_clock_hz / 2U;
+	if (link->ip_clock_hz != 0U)
+		ctl->shape.mclk_hz = link->ip_clock_hz / 2U;
 
 	ace_pci_log_links(ctl);
 
@@ -1621,108 +1622,214 @@ ace_pci_discover(
 }
 
 /*
- * Tells whether the firmware's description of the SoundWire link is one the
- * driver supports: a peripheral that is a known codec and sidecar amplifiers
- * of known types (no sidecar at all is allowed).
+ * Finds the table row of the codec a peripheral's address names.
  *
- * Returns 0 when it is supported, ENODEV, after a log line saying why, when
- * it is not.  Nothing of the hardware has been started when this runs.
+ * Returns the row, or NULL when the table does not know the manufacturer and
+ * part; adr receives the decoded address either way.  A row whose operations
+ * are NULL names a codec the driver knows but cannot drive.
+ */
+static const struct ace_fn_codec_entry *
+ace_pci_codec_entry(
+	uint64_t adr_value,
+	struct sdw_adr *adr)
+{
+	/* A value that cannot be decoded names no codec. */
+	if (sdw_adr_decode(adr_value, adr) != 0)
+		return NULL;
+
+	/* A manufacturer or part wider than the table's 16 bits cannot be in it. */
+	if (adr->manufacturer > 0xFFFFU || adr->part > 0xFFFFU)
+		return NULL;
+
+	/* The table is searched by the manufacturer and the part. */
+	return ace_fn_codec_find(ace_fn_codecs,
+				 ace_fn_codec_count,
+				 (uint16_t)adr->manufacturer,
+				 (uint16_t)adr->part);
+}
+
+/*
+ * Chooses the links the driver uses and sets link_mask.
+ *
+ * A link is used when the manager lists it, its quirk mask does not disable
+ * it, it lies within the sublinks the controller has and its registers within
+ * the controller's window, and it has a peripheral the driver has a driver
+ * for.  A peripheral without a driver is left out and logged.  Returns 0 when
+ * a link is used and ENODEV, after a log line saying why, when none is.
+ * Nothing of the hardware has been started when this runs.
  */
 static int
-ace_pci_supported(
-	const struct ace_controller *ctl)
+ace_pci_links_select(
+	struct ace_controller *ctl,
+	unsigned sublinks)
 {
-	const struct ace_fn_codec_entry *codec;
-	const struct ace_fn_amp_entry *amp;
+	const struct ace_acpi_link_info *info;
+	const struct ace_fn_codec_entry *entry;
+	struct sdw_adr adr;
+	uint64_t window_end;
+	unsigned drivers;
+	unsigned link;
 	unsigned index;
 
-	/* A link with no peripheral has nothing to drive. */
-	if (ctl->acpi.peripheral_adr == 0U) {
-		kern_logf("ace: no supported SoundWire codec on link 0, not binding\n");
-		return ENODEV;
-	}
+	ctl->link_mask = 0;
+	for (link = 0;
+	     link < ACE_ACPI_LINKS_MAX;
+	     link++) {
+		info = &ctl->acpi.links[link];
 
-	/*
-	 * The peripheral must be a codec of the table.  A manufacturer or part
-	 * wider than the table's 16 bits cannot be in it.
-	 */
-	codec = NULL;
-	if (ctl->codec_adr.manufacturer <= 0xFFFFU && ctl->codec_adr.part <= 0xFFFFU) {
-		codec = ace_fn_codec_find(ace_fn_codecs,
-					  ace_fn_codec_count,
-					  (uint16_t)ctl->codec_adr.manufacturer,
-					  (uint16_t)ctl->codec_adr.part);
-	}
-	if (codec == NULL) {
-		kern_logf("ace: SoundWire codec %04x:%04x on link 0 is not supported, not binding\n",
-			  ctl->codec_adr.manufacturer, ctl->codec_adr.part);
-		return ENODEV;
-	}
+		/* The manager's list does not have the link. */
+		if (info->listed == 0U)
+			continue;
 
-	/* Every sidecar amplifier must be of a type of the table. */
-	for (index = 0;
-	     index < ctl->acpi.sidecar_count;
-	     index++) {
-		amp = ace_fn_amp_find(ace_fn_amps,
-				      ace_fn_amp_count,
-				      codec->mfg,
-				      ctl->acpi.sidecar_type[index]);
-		if (amp == NULL) {
-			kern_logf("ace: sidecar amplifier %u type %#x is not supported, not binding\n",
-				  index, (unsigned)ctl->acpi.sidecar_type[index]);
-			return ENODEV;
+		/* The platform's quirk mask, when it gives one, can disable the link. */
+		if ((info->props.present & ACE_ACPI_LINK_HAS_QUIRKS) != 0U &&
+		    (info->props.quirk_mask & ACE_ACPI_LINK_QUIRK_BUS_DISABLE) != 0U)
+			continue;
+
+		/* Counts the peripherals the driver has a driver for. */
+		drivers = 0;
+		for (index = 0;
+		     index < info->peripheral_count;
+		     index++) {
+			entry = ace_pci_codec_entry(info->peripheral[index].adr, &adr);
+			if (entry != NULL && entry->ops != NULL)
+				drivers++;
 		}
+
+		/* A link the controller has no sublink for cannot be used. */
+		if (link >= sublinks) {
+			if (drivers != 0U) {
+				kern_logf("ace: link %u is beyond the %u sublinks of the controller, not used\n",
+					  link, sublinks);
+			}
+
+			continue;
+		}
+
+		/* Reports the peripherals that are left out. */
+		for (index = 0;
+		     index < info->peripheral_count;
+		     index++) {
+			entry = ace_pci_codec_entry(info->peripheral[index].adr, &adr);
+			if (entry != NULL && entry->ops != NULL)
+				continue;
+
+			kern_logf("ace: link %u: SoundWire peripheral %04x:%04x has no driver, ignored\n",
+				  link, adr.manufacturer, adr.part);
+		}
+
+		/* A link with nothing to drive is not used. */
+		if (drivers == 0U)
+			continue;
+
+		/* The registers of the link's sublink must lie within the window. */
+		window_end = (uint64_t)ctl->sdw_link.ext_pointer + (uint64_t)ACE_SDW_INSTANCE_STRIDE * (link + 1U);
+		if (window_end > (uint64_t)ctl->bar_size) {
+			kern_logf("ace: link %u: the SoundWire registers lie beyond the controller's window, not used\n",
+				  link);
+
+			continue;
+		}
+
+		ctl->link_mask |= 1U << link;
 	}
 
-	/* Succeeded: the codec and the amplifiers are supported. */
+	/* No link left: nothing to drive. */
+	if (ctl->link_mask == 0U) {
+		kern_logf("ace: no SoundWire peripheral with a driver, not binding\n");
+		return ENODEV;
+	}
+
+	/* Succeeded: the links in use are known. */
 	return 0;
 }
 
 /*
- * Makes the drivers of the codec the firmware lists and of the amplifiers
- * under it.
+ * Makes the drivers of the codecs the firmware lists on the links in use and
+ * of the amplifiers under them.
+ *
+ * The peripherals are taken link by link, in the order of their addresses.
+ * Each one the table has a driver for is made by ace_pci_fn_create_one.
+ * Returns 0 when the drivers are made, an error when a codec's driver
+ * refuses the firmware's properties.
+ */
+static int
+ace_pci_fn_create(
+	struct ace_controller *ctl)
+{
+	unsigned link;
+	unsigned index;
+	int error;
+
+	for (link = 0;
+	     link < ACE_ACPI_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		for (index = 0;
+		     index < ctl->acpi.links[link].peripheral_count;
+		     index++) {
+			error = ace_pci_fn_create_one(ctl, link, index);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The selection of the links leaves at least one codec to make. */
+	if (ctl->fn_count == 0U)
+		return ENODEV;
+
+	/* Succeeded: the codecs and their amplifiers have their drivers. */
+	return 0;
+}
+
+/*
+ * Makes the driver of one peripheral and of the amplifiers under it.
  *
  * The codec's operations are found by the peripheral's manufacturer and part
  * and the codec's data is created from the firmware's properties; it then
  * lists its amplifiers, and each one that has a driver is bound to the codec's
  * control bus.  The data lives in the controller until the driver allocates
  * it, so the controller serves one codec and two amplifiers; what exceeds that
- * is left out and logged.  Returns 0 when the drivers are made, an error when
- * the codec's driver refuses the firmware's properties.
+ * is left out and logged.  A peripheral without a driver is left alone.
  */
 static int
-ace_pci_fn_create(
-	struct ace_controller *ctl)
+ace_pci_fn_create_one(
+	struct ace_controller *ctl,
+	unsigned link,
+	unsigned index)
 {
+	const struct ace_acpi_link_info *info;
+	const struct ace_acpi_peripheral *peripheral;
 	const struct ace_fn_codec_entry *entry;
 	const struct ace_codec_ops *ops;
 	const struct ace_amp_ops *amp_ops;
 	const struct ace_fn_amp_entry *amp_entry;
 	const struct ace_ctrl_bus *bus;
+	struct ace_fn_inst *fn;
 	struct ace_fn_child child[ACE_FN_CHILDREN_MAX];
 	struct ace_fn_env env;
+	struct sdw_adr adr;
 	unsigned count;
-	unsigned index;
 	unsigned slot;
+	unsigned child_index;
 	int error;
 
-	/* The tables are searched by the codec's address; one the table does not know is left alone. */
-	entry = NULL;
-	if (ctl->codec_adr.manufacturer <= 0xFFFFU && ctl->codec_adr.part <= 0xFFFFU) {
-		entry = ace_fn_codec_find(ace_fn_codecs,
-					  ace_fn_codec_count,
-					  (uint16_t)ctl->codec_adr.manufacturer,
-					  (uint16_t)ctl->codec_adr.part);
-	}
+	info = &ctl->acpi.links[link];
+	peripheral = &info->peripheral[index];
+
+	/* The tables are searched by the codec's address; one the table has no driver for is left alone. */
+	entry = ace_pci_codec_entry(peripheral->adr, &adr);
 	if (entry == NULL || entry->ops == NULL)
-		return ENODEV;
+		return 0;
 
 	ops = entry->ops;
 
 	/* A second codec has no storage until the driver allocates it. */
 	if (ctl->fn_count >= ACE_FNS_EMBEDDED) {
-		kern_logf("ace: link 0: peripheral %04x:%04x ignored, one codec only until the driver allocates\n",
-			  ctl->codec_adr.manufacturer, ctl->codec_adr.part);
+		kern_logf("ace: link %u: peripheral %04x:%04x ignored, one codec only until the driver allocates\n",
+			  link, adr.manufacturer, adr.part);
 
 		return 0;
 	}
@@ -1733,10 +1840,10 @@ ace_pci_fn_create(
 
 	/* What the codec's driver may look at while it is made. */
 	kern_memset(&env, 0, sizeof(env));
-	env.link = 0;
-	env.adr = ctl->acpi.peripheral_adr;
-	env.props = ctl->acpi_bag.prop;
-	env.prop_count = ctl->acpi_bag.count;
+	env.link = link;
+	env.adr = peripheral->adr;
+	env.props = info->prop + peripheral->prop_first;
+	env.prop_count = peripheral->prop_count;
 	env.ssid_vendor = drv_pci_device_subvendor(ctl->pci);
 	env.ssid_device = drv_pci_device_subproduct(ctl->pci);
 
@@ -1751,25 +1858,26 @@ ace_pci_fn_create(
 	if (error != 0)
 		return error;
 
-	ctl->fn[0].ops = ops;
-	ctl->fn[0].priv = &ctl->codec_fn;
-	ctl->fn[0].link = 0;
-	ctl->fn[0].acpi_index = 0;
-	ctl->fn[0].adr = ctl->codec_adr;
-	ctl->fn[0].dev_num = 0;
-	ctl->fn[0].present = 0;
-	ctl->fn[0].child_count = count;
-	ctl->fn_count = 1;
+	fn = &ctl->fn[ctl->fn_count];
+	fn->ops = ops;
+	fn->priv = &ctl->codec_fn;
+	fn->link = link;
+	fn->acpi_index = index;
+	fn->adr = adr;
+	fn->dev_num = 0;
+	fn->present = 0;
+	fn->child_count = count;
+	ctl->codec_adr = adr;
 
 	/* Binds each amplifier that has a driver to the control bus the codec lends. */
 	bus = NULL;
 	if (ops->child_bus != NULL)
-		bus = ops->child_bus(ctl->fn[0].priv);
+		bus = ops->child_bus(fn->priv);
 
-	for (index = 0;
-	     index < count && bus != NULL;
-	     index++) {
-		slot = child[index].number;
+	for (child_index = 0;
+	     child_index < count && bus != NULL;
+	     child_index++) {
+		slot = child[child_index].number;
 
 		/* An amplifier beyond the storage the controller holds is left out. */
 		if (slot >= ACE_AMPS_EMBEDDED) {
@@ -1779,22 +1887,28 @@ ace_pci_fn_create(
 		}
 
 		/* A type with no driver leaves its slot empty. */
-		amp_entry = ace_fn_amp_find(ace_fn_amps, ace_fn_amp_count, entry->mfg, child[index].type);
-		if (amp_entry == NULL || amp_entry->ops == NULL)
+		amp_entry = ace_fn_amp_find(ace_fn_amps, ace_fn_amp_count, entry->mfg, child[child_index].type);
+		if (amp_entry == NULL || amp_entry->ops == NULL) {
+			kern_logf("ace: sidecar %u type %#x has no driver, ignored\n",
+				  slot, (unsigned)child[child_index].type);
+
 			continue;
+		}
 
 		amp_ops = amp_entry->ops;
 		if (amp_ops->size > sizeof(ctl->amp_fn[0]))
 			continue;
 
-		amp_ops->bind(&ctl->amp_fn[slot], bus, &child[index], &ctl->amp_mutex);
+		amp_ops->bind(&ctl->amp_fn[slot], bus, &child[child_index], &ctl->amp_mutex);
 
 		ctl->amps[slot].ops = amp_ops;
 		ctl->amps[slot].priv = &ctl->amp_fn[slot];
-		ctl->amps[slot].parent = 0;
+		ctl->amps[slot].parent = ctl->fn_count;
 		if (ctl->amp_slots < slot + 1U)
 			ctl->amp_slots = slot + 1U;
 	}
+
+	ctl->fn_count++;
 
 	/* Succeeded: the codec and its amplifiers have their drivers. */
 	return 0;
@@ -2086,11 +2200,13 @@ ace_pci_log_links(
 {
 	unsigned link;
 
-	/* Links 1 to 3 are the ones the manager list names besides link 0. */
+	/* Links 1 to 3 that the manager lists and the driver does not use. */
 	for (link = 1;
 	     link <= 3U;
 	     link++) {
 		if ((ctl->acpi.manager_list & ((uint32_t)1U << link)) == 0U)
+			continue;
+		if ((ctl->link_mask & (1U << link)) != 0U)
 			continue;
 
 		kern_logf("sdw: link %u left off (quirk %#x)\n", link,

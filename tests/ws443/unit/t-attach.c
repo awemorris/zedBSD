@@ -812,15 +812,17 @@ test_wrong_codec(void)
 }
 
 /*
- * What the firmware lists for the SoundWire link decides whether the driver
- * binds.  A peripheral of another codec, no peripheral and a sidecar
- * amplifier of another type each stop the attach before the link is started;
- * a machine with no sidecar amplifier goes on.
+ * What the firmware lists for the SoundWire links decides whether the driver
+ * binds.  A machine whose links hold no peripheral the driver has a driver
+ * for stops the attach before the link is started; a peripheral without a
+ * driver is left out, and a sidecar amplifier of a type without a driver
+ * leaves its slot empty, while the attach goes on.
  */
 #define UNSUP_UUID_PROPS "Buffer [16] 14 D8 FF DA BA 6E 8C 4D 8A 91 BC 9B BF 4A A3 01"
 #define UNSUP_LINK_PATH "\\_SB_.PC00.HDAS.IDA_.SNDW"
 #define UNSUP_PERIPHERAL_PATH "\\_SB_.PC00.HDAS.IDA_.SNDW.SWD6"
 #define UNSUP_FUNCTION_PATH "\\_SB_.PC00.HDAS.IDA_.SNDW.SWD6.AF01"
+#define UNSUP_NOT_BINDING "ace: no SoundWire peripheral with a driver, not binding\n"
 
 static struct drv_acpi_node *
 unsup_node(
@@ -863,9 +865,23 @@ check_unsupported_attach(
 	CHECK_EQ_INT(fake_log_count("sdw: no peripheral on link 0\n"), 0);
 }
 
+/* The attach goes on past the choice of the links and the drivers are made. */
+static void
+check_bound_attach(
+	unsigned alloc)
+{
+	CHECK_EQ_INT(fake_log_count("ace: attach stopped at acpi"), 0);
+	CHECK_EQ_INT(fake_log_count("not binding"), 0);
+	CHECK(wait_log("ace: setup done in", 5000));
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	CHECK_EQ_INT(fake_alloc_count(), alloc);
+}
+
 static void
 test_unsupported_machine(void)
 {
+	struct ace_controller *ctl;
 	unsigned alloc;
 
 	/* Another codec: the address of a Realtek peripheral. */
@@ -873,7 +889,8 @@ test_unsupported_machine(void)
 	alloc = fake_alloc_count();
 	unsup_set(UNSUP_PERIPHERAL_PATH, "_ADR", "Integer 0x30025D071301");
 	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
-	check_unsupported_attach("ace: SoundWire codec 025d:0713 on link 0 is not supported, not binding\n", alloc);
+	CHECK_EQ_INT(fake_log_count("ace: link 0: SoundWire peripheral 025d:0713 has no driver, ignored\n"), 1);
+	check_unsupported_attach(UNSUP_NOT_BINDING, alloc);
 	world_free();
 
 	/* No peripheral on the link. */
@@ -882,10 +899,11 @@ test_unsupported_machine(void)
 	acpimodel_remove_node(unsup_node(UNSUP_PERIPHERAL_PATH));
 	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
 	CHECK_EQ_INT(fake_log_count("ace: no SoundWire peripheral listed for link 0\n"), 1);
-	check_unsupported_attach("ace: no supported SoundWire codec on link 0, not binding\n", alloc);
+	CHECK_EQ_INT(fake_log_count("has no driver, ignored"), 0);
+	check_unsupported_attach(UNSUP_NOT_BINDING, alloc);
 	world_free();
 
-	/* Another type of sidecar amplifier. */
+	/* Another type of sidecar amplifier: the codec binds and the amplifier's slot stays empty. */
 	world(1);
 	alloc = fake_alloc_count();
 	unsup_set(UNSUP_FUNCTION_PATH, "EXT0",
@@ -893,11 +911,18 @@ test_unsupported_machine(void)
 		  "Package [2] { String \"01fa-sidecar-instances\", Integer 0x1 }, "
 		  "Package [2] { String \"01fa-sidecar-0-sidecar-type\", Integer 0x3557 }, "
 		  "Package [2] { String \"01fa-sidecar-0-spi-ss-gpio-mask\", Integer 0x100 } } }");
-	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
-	check_unsupported_attach("ace: sidecar amplifier 0 type 0x3557 is not supported, not binding\n", alloc);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	ctl = controller();
+	CHECK_EQ_INT(fake_log_count("ace: sidecar 0 type 0x3557 has no driver, ignored\n"), 1);
+	CHECK_EQ_U32(ctl->fn_count, 1);
+	CHECK_EQ_U32(ctl->fn[0].child_count, 1);
+	CHECK(ctl->amps[0].ops == NULL);
+	CHECK_EQ_U32(ctl->amp_slots, 0);
+	CHECK_EQ_U32(ctl->link_mask, 1);
+	check_bound_attach(alloc);
 	world_free();
 
-	/* The second of two amplifiers is of another type. */
+	/* The second of two amplifiers is of another type: only its slot stays empty. */
 	world(1);
 	alloc = fake_alloc_count();
 	unsup_set(UNSUP_FUNCTION_PATH, "EXT0",
@@ -907,11 +932,18 @@ test_unsupported_machine(void)
 		  "Package [2] { String \"01fa-sidecar-0-spi-ss-gpio-mask\", Integer 0x100 }, "
 		  "Package [2] { String \"01fa-sidecar-1-sidecar-type\", Integer 0x3557 }, "
 		  "Package [2] { String \"01fa-sidecar-1-spi-ss-gpio-mask\", Integer 0x80000000 } } }");
-	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
-	check_unsupported_attach("ace: sidecar amplifier 1 type 0x3557 is not supported, not binding\n", alloc);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	ctl = controller();
+	CHECK_EQ_INT(fake_log_count("ace: sidecar 1 type 0x3557 has no driver, ignored\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: sidecar 0 "), 0);
+	CHECK_EQ_U32(ctl->fn[0].child_count, 2);
+	CHECK(ctl->amps[0].ops != NULL);
+	CHECK(ctl->amps[1].ops == NULL);
+	CHECK_EQ_U32(ctl->amp_slots, 1);
+	check_bound_attach(alloc);
 	world_free();
 
-	/* No sidecar amplifier at all: the attach goes past the check. */
+	/* No sidecar amplifier at all: the attach goes past the choice. */
 	world(1);
 	alloc = fake_alloc_count();
 	unsup_set(UNSUP_FUNCTION_PATH, "EXT0", "Package [0] { }");
@@ -922,6 +954,137 @@ test_unsupported_machine(void)
 	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
 	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
 	CHECK_EQ_INT(fake_alloc_count(), alloc);
+	world_free();
+}
+
+/*
+ * Loads one of the machines of the fixtures into a world that has no
+ * firmware tables of the controller's own yet.
+ */
+static void
+world_fixture(
+	enum acpimodel_fixture fixture)
+{
+	world(1);
+	acpimodel_load_fixture(fixture);
+	acpimodel_add_table("NHLT", nhlt_table, sizeof(nhlt_table));
+}
+
+/* The codec's address on link 2 (the codec 01fa:4243 with link number 2). */
+#define SELECT_CODEC_L2_ADR "Integer 0x00023201FA424301"
+
+/*
+ * Which links the driver uses: those of the manager's list that the quirk mask
+ * does not disable, that the controller has a sublink and a window for, and
+ * that have a peripheral with a driver.  A peripheral without a driver is
+ * left out with a line.
+ */
+static void
+test_link_selection(void)
+{
+	struct ace_controller *ctl;
+	unsigned alloc;
+
+	/* The codec on link 0 and an amplifier without a driver on each of links 2 and 3. */
+	world_fixture(ACPIMODEL_FIXTURE_L0_AMPS_L23);
+	alloc = fake_alloc_count();
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	ctl = controller();
+	CHECK_EQ_U32(ctl->link_mask, 1);
+	CHECK_EQ_U32(ctl->fn_count, 1);
+	CHECK_EQ_U32(ctl->fn[0].link, 0);
+	CHECK_EQ_U32(ctl->fn[0].acpi_index, 0);
+	CHECK_EQ_INT(fake_log_count("ace: link 2: SoundWire peripheral 01fa:3556 has no driver, ignored\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: link 3: SoundWire peripheral 01fa:3556 has no driver, ignored\n"), 1);
+	CHECK_EQ_INT(fake_log_count("has no driver, ignored"), 2);
+	CHECK_EQ_INT(fake_log_count("sdw: link 1 left off (quirk 0x2)\n"), 1);
+	CHECK_EQ_INT(fake_log_count("sdw: link 2 left off (quirk 0)\n"), 1);
+	CHECK_EQ_INT(fake_log_count("sdw: link 3 left off (quirk 0)\n"), 1);
+	check_bound_attach(alloc);
+	world_free();
+
+	/* A second peripheral of another manufacturer on link 0 is left out; the codec is used. */
+	world_fixture(ACPIMODEL_FIXTURE_SECOND_UNKNOWN);
+	alloc = fake_alloc_count();
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	ctl = controller();
+	CHECK_EQ_U32(ctl->link_mask, 1);
+	CHECK_EQ_U32(ctl->fn_count, 1);
+	CHECK_EQ_U64(ctl->acpi.links[0].peripheral[ctl->fn[0].acpi_index].adr, 0x3001FA424301ULL);
+	CHECK_EQ_INT(fake_log_count("ace: link 0: SoundWire peripheral 025d:0713 has no driver, ignored\n"), 1);
+	check_bound_attach(alloc);
+	world_free();
+
+	/* The quirk mask of the only link disables it: nothing is left to drive. */
+	world_fixture(ACPIMODEL_FIXTURE_X9);
+	alloc = fake_alloc_count();
+	unsup_set(UNSUP_LINK_PATH, "LNK0",
+		  "Package [2] { " UNSUP_UUID_PROPS ", Package [2] { "
+		  "Package [2] { String \"intel-quirk-mask\", Integer 0x2 }, "
+		  "Package [2] { String \"intel-sdw-ip-clock\", Integer 0x249F000 } } }");
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), ENODEV);
+	CHECK_EQ_INT(fake_log_count("has no driver, ignored"), 0);
+	check_unsupported_attach(UNSUP_NOT_BINDING, alloc);
+	world_free();
+
+	/* A codec on link 2 whose registers lie beyond the controller's window is not used; link 0's is. */
+	world_fixture(ACPIMODEL_FIXTURE_L0_AMPS_L23);
+	alloc = fake_alloc_count();
+	unsup_set(UNSUP_LINK_PATH ".SWD2", "_ADR", SELECT_CODEC_L2_ADR);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	ctl = controller();
+	CHECK_EQ_U32(ctl->link_mask, 1);
+	CHECK_EQ_U32(ctl->fn_count, 1);
+	CHECK_EQ_INT(fake_log_count("ace: link 2: the SoundWire registers lie beyond the controller's window, not used\n"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: link 2: SoundWire peripheral"), 0);
+	check_bound_attach(alloc);
+	world_free();
+
+	/* The only codec is on link 1: it is made, but the set-up does not drive it through link 0. */
+	world_fixture(ACPIMODEL_FIXTURE_UNKNOWN_ONLY);
+	alloc = fake_alloc_count();
+	unsup_set(UNSUP_LINK_PATH, "LNK1",
+		  "Package [2] { " UNSUP_UUID_PROPS ", Package [4] { "
+		  "Package [2] { String \"intel-quirk-mask\", Integer 0x0 }, "
+		  "Package [2] { String \"intel-sdw-ip-clock\", Integer 0x249F000 }, "
+		  "Package [2] { String \"mipi-sdw-default-frame-rate\", Integer 0xBB80 }, "
+		  "Package [2] { String \"mipi-sdw-default-frame-row-size\", Integer 0x32 } } }");
+	{
+		struct drv_acpi_node *node;
+
+		node = acpimodel_add_path(UNSUP_LINK_PATH ".SWD2", DRV_ACPI_TYPE_DEVICE);
+		CHECK(node != NULL);
+		CHECK_EQ_INT(acpimodel_set_value(node, "_ADR", drv_acpi_object_integer_new(0x00013201FA424301ULL)), 0);
+	}
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	ctl = controller();
+	CHECK_EQ_U32(ctl->link_mask, 2);
+	CHECK_EQ_U32(ctl->fn_count, 1);
+	CHECK_EQ_U32(ctl->fn[0].link, 1);
+	CHECK(wait_log("ace: link 1: peripheral 01fa:4243 is not driven yet, set-up skipped\n", 5000));
+	CHECK(wait_state(ACE_STATE_SETUP_FAILED, 5000));
+	CHECK_EQ_INT(fake_log_count("ace: link 1: peripheral 01fa:4243 is not driven yet, set-up skipped\n"), 1);
+	CHECK_EQ_INT(fake_log_count("sdw: dev"), 0);
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	CHECK_EQ_U32(fake_pci_device_held(&pci), 0);
+	CHECK_EQ_INT(fake_alloc_count(), alloc);
+	world_free();
+
+	/* A controller with two sublinks has none for link 2, whatever the window. */
+	world_fixture(ACPIMODEL_FIXTURE_L0_AMPS_L23);
+	alloc = fake_alloc_count();
+	pthread_mutex_lock(&world_mutex);
+	mem_put(LINK1, 4, 0x18100000U);
+	pthread_mutex_unlock(&world_mutex);
+	unsup_set(UNSUP_LINK_PATH ".SWD2", "_ADR", SELECT_CODEC_L2_ADR);
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	ctl = controller();
+	CHECK_EQ_U32(ctl->link_mask, 1);
+	CHECK_EQ_INT(fake_log_count("ace: link 2 is beyond the 2 sublinks of the controller, not used\n"), 1);
+	CHECK_EQ_INT(fake_log_count("registers lie beyond"), 0);
+	/* Link 3 has no driver either way; the sublink rule does not report a peripheral without a driver. */
+	CHECK_EQ_INT(fake_log_count("ace: link 3: SoundWire peripheral"), 0);
+	check_bound_attach(alloc);
 	world_free();
 }
 
@@ -1837,6 +2000,7 @@ main(void)
 	test_no_peripheral();
 	test_wrong_codec();
 	test_unsupported_machine();
+	test_link_selection();
 	test_hard_irq();
 	test_poll_path();
 	test_suspend_resume();

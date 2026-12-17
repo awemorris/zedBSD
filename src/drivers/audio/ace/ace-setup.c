@@ -878,6 +878,15 @@ setup_job(
 	/* No codec has answered yet in this run of the job. */
 	setup_fn_mark(ctl, 0, 0);
 
+	/* The manager of link 0 is the only one driven, so a codec on another link cannot be served. */
+	if (ctl->fn_count != 0U && ctl->fn[0].link != 0U) {
+		kern_logf("ace: link %u: peripheral %04x:%04x is not driven yet, set-up skipped\n",
+			  ctl->fn[0].link, ctl->fn[0].adr.manufacturer, ctl->fn[0].adr.part);
+		setup_fail(ctl, "link", ENODEV);
+
+		return;
+	}
+
 	/* An interrupted job restarts from a bus that is reset. */
 	stage = "bus-reset";
 	if (bus_reset != 0U) {
@@ -1293,14 +1302,22 @@ setup_amp_one(
 	unsigned index,
 	const struct ace_cancel *cancel)
 {
+	const struct ace_acpi_link_info *info;
+	const struct ace_acpi_peripheral *peripheral;
+	const struct ace_fn_inst *fn;
 	struct ace_fn_env env;
 	unsigned ready;
 	int error;
 
+	/* The codec the amplifier sits under names the peripheral whose properties the amplifier reads. */
+	fn = &ctl->fn[ctl->amps[index].parent];
+	info = &ctl->acpi.links[fn->link];
+	peripheral = &info->peripheral[fn->acpi_index];
+
 	/* What the amplifier's driver may look at while it starts. */
 	memset(&env, 0, sizeof(env));
-	env.link = ctl->fn[0].link;
-	env.adr = ctl->acpi.peripheral_adr;
+	env.link = fn->link;
+	env.adr = peripheral->adr;
 	env.ssid_vendor = drv_pci_device_subvendor(ctl->pci);
 	env.ssid_device = drv_pci_device_subproduct(ctl->pci);
 
@@ -1309,8 +1326,8 @@ setup_amp_one(
 
 	/* Resets it, reads the firmware files that fit and applies them. */
 	ready = 0;
-	error = ctl->amps[index].ops->start(ctl->amps[index].priv, &env, ctl->acpi_bag.prop,
-					    ctl->acpi_bag.count, cancel, &ready);
+	error = ctl->amps[index].ops->start(ctl->amps[index].priv, &env, info->prop + peripheral->prop_first,
+					    peripheral->prop_count, cancel, &ready);
 
 	mutex_unlock(&ctl->amp_mutex);
 
@@ -1423,9 +1440,9 @@ setup_amp_monitor(
 	/* Looks at them when a second has passed since the last look. */
 	now = clock_ticks();
 	if (now >= ctl->amp_check_next) {
-		count = ctl->acpi.sidecar_count;
-		if (count > 2U)
-			count = 2U;
+		count = ctl->fn[0].child_count;
+		if (count > ACE_AMPS_EMBEDDED)
+			count = ACE_AMPS_EMBEDDED;
 
 		for (index = 0;
 		     index < count;
