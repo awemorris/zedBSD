@@ -219,6 +219,19 @@ int mf_mp4_sample_entry(const struct mf_box *stbl, struct media_track *info);
 int mf_mp4_track_id(const struct mf_box *trak, uint32_t *id);
 
 /*
+ * Reads a track's edit list (its edts and elst; ISO/IEC 14496-12:2015
+ * 8.6.5, 8.6.6): the shift of its presentation times in the track's
+ * timescale (the media time of the first edit that is not empty, less
+ * the length of the empty edits before it, from the movie's timescale)
+ * and the end of its presentation (microseconds: the empty edits'
+ * length plus that edit's segment duration).  Returns 1 with both
+ * written, or 0 with neither for a track without an edit list, with a
+ * damaged one or with only empty edits.
+ * Untrusted input: reads only within trak's payload; always returns.
+ */
+int mf_mp4_edit_shift(const struct mf_box *trak, uint32_t movie_timescale, uint32_t track_timescale, int64_t *shift, int64_t *end_us);
+
+/*
  * Reads a track extends box (trex): the track it is for and the defaults
  * of its fragments' samples (duration, size, flags; the sample
  * description index is not kept, the first entry is used).  Returns 0, or

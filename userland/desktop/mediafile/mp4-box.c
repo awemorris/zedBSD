@@ -339,6 +339,29 @@ mf_mp4_track_id(
 }
 
 /*
+ * Reads a track's edit list: its shift and the end of its presentation.
+ *
+ * Not read yet: every track is taken as one without an edit list.
+ */
+int
+mf_mp4_edit_shift(
+	const struct mf_box *trak,
+	uint32_t movie_timescale,
+	uint32_t track_timescale,
+	int64_t *shift,
+	int64_t *end_us)
+{
+	(void)trak;
+	(void)movie_timescale;
+	(void)track_timescale;
+	(void)shift;
+	(void)end_us;
+
+	/* No edit list: nothing written. */
+	return 0;
+}
+
+/*
  * Reads a track extends box: the track it is for and the defaults its
  * fragments' samples use.
  */

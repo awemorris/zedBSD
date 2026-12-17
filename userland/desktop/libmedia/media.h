@@ -100,7 +100,9 @@
  * engine stands still for want of data (a feed with no frame appended at
  * the time, or a sink that ran out of sound: 1, else 0), and how many
  * pictures were decoded and how many of them were dropped unseen because
- * their time had passed (both from the open; a seek does not reset them).
+ * their time had passed (both from the open; a seek does not reset them),
+ * and how many of the calls of media_engine_seek since the open the engine
+ * has done (seeked).
  */
 struct media_status {
 	unsigned state;
@@ -116,6 +118,7 @@ struct media_status {
 	int waiting;
 	uint64_t decoded;
 	uint64_t dropped;
+	uint64_t seeked;
 };
 
 struct media_engine;
@@ -174,10 +177,12 @@ struct media_sound {
  * MEDIA_TRACK_VIDEO or MEDIA_TRACK_AUDIO.  A generation names one
  * initialization of a kind's frames (a new one comes with another picture
  * size, profile or codec configuration, as a quality is switched); each
- * kind has generations of its own, from 1, that only grow.  The table is
- * copied at the open; its context must outlive the engine.  Every call
- * comes from the engine's thread, at the same time as the caller's own
- * work on the feed on its thread (the feed locks what the two share).
+ * kind has generations of its own, from 1; one differs from the one
+ * before at a change, and one that comes again names the same track as
+ * before.  The table is copied at the open; its context must outlive the
+ * engine.  Every call comes from the engine's thread, at the same time as
+ * the caller's own work on the feed on its thread (the feed locks what
+ * the two share).
  * The engine never calls the feed while it holds a lock of its own, so
  * the feed may call media_engine_kick under its lock.
  *
@@ -236,6 +241,13 @@ void media_set_log(void (*log)(void *context, const char *line), void *context);
  * kinds at their end (ENODATA) and the pictures shown end the stream
  * (MEDIA_ENDED).  Returns 0 with the engine, EINVAL (no feed, or a feed
  * or sink missing a call), ENOMEM, or what the thread's start returned.
+ *
+ * media_engine_seek: asks the engine to play from seconds.  The engine has
+ * done a seek when it has moved its reading to the time asked and flushed
+ * its decoders; for a feed, not while the feed's seek answers EAGAIN.
+ * Seeks asked before the one being done are done with it, so
+ * status.seeked may grow by more than one at a time.  The seeks a change
+ * of rate makes inside the engine are not counted.  Any thread.
  *
  * media_engine_kick: tells the engine that frames were appended or the
  * end was told: an engine waiting for the feed looks again at once.  Any
