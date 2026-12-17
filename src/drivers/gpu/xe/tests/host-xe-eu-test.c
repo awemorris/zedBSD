@@ -6,19 +6,24 @@
  */
 
 /*
- * Host test of the xe driver's Xe2 EU encoder (compiler/eu.c): every
- * emitter encodes into one kernel, which is written out for a
- * disassembler, and the operands the layout cannot say are refused.
+ * Host test of the xe driver's EU encoder (compiler/eu.c): every emitter
+ * encodes into one kernel, which is written out for a disassembler, and the
+ * operands the layout cannot say are refused.
  *
  * Build and run from the top of the tree:
  *
  *   cc -std=gnu99 -Wall -Wextra -Werror -I include -DHAL_ARCH_AMD64 \
  *       src/drivers/gpu/xe/tests/host-xe-eu-test.c -o build/tmp/host-xe-eu-test
  *   build/tmp/host-xe-eu-test OUT.bin
+ *   build/tmp/host-xe-eu-test -gen125 OUT.bin
  *
- * OUT.bin is the kernel, sixteen bytes to an instruction; read it with an
- * Xe2 disassembler and compare the listing with the one the test's cases
- * mean (the cases are in emit_kernel(), in order).
+ * OUT.bin is the kernel, sixteen bytes to an instruction; read it with a
+ * disassembler of the target and compare the listing with the one the
+ * test's cases mean.  Without an option the target is Xe2 and the cases are
+ * in emit_kernel(), in order.  With -gen125 the target is Gen12.5 and the
+ * cases are in emit_alu_kernel(), in order: the arithmetic and control
+ * instructions of the Xe2 kernel, without the messages, the syncs and the
+ * math function.
  */
 
 #include <stdint.h>
@@ -65,8 +70,12 @@ static unsigned failures;
 
 static void check(int condition, const char *what);
 static void emit_kernel(struct xe_eu_buf *buffer);
+static void emit_alu_kernel(struct xe_eu_buf *buffer);
 static void check_refusals(void);
 static int refused(int which);
+static void check_refusals_gen125(void);
+static int gen125_case(int which, int *expected);
+static void check_no_layout_target(void);
 
 /* Encodes the kernel, writes it out and checks the refusals. */
 int
@@ -76,27 +85,40 @@ main(
 {
 	struct xe_eu_buf buffer;
 	const uint32_t *words;
+	const char *path;
+	int gen125;
 	size_t bytes;
 	size_t written;
 	FILE *out;
 
-	/* The output file is the one argument. */
-	if (argc != 2) {
-		fprintf(stderr, "usage: host-xe-eu-test OUT.bin\n");
+	/* The target is Xe2, or Gen12.5 when -gen125 comes first; the output file is the last argument. */
+	gen125 = 0;
+	if (argc == 2) {
+		path = argv[1];
+	} else if (argc == 3 && strcmp(argv[1], "-gen125") == 0) {
+		gen125 = 1;
+		path = argv[2];
+	} else {
+		fprintf(stderr, "usage: host-xe-eu-test [-gen125] OUT.bin\n");
 		return 2;
 	}
 
-	/* Encodes every emitter's cases into one kernel. */
-	drv_xe_eu_init(&buffer);
-	emit_kernel(&buffer);
+	/* Encodes every case of the target's kernel into one kernel. */
+	if (gen125 != 0) {
+		drv_xe_eu_init(&buffer, &xe_eu_target_gen125);
+		emit_alu_kernel(&buffer);
+	} else {
+		drv_xe_eu_init(&buffer, &xe_eu_target_xe2);
+		emit_kernel(&buffer);
+	}
 	check(buffer.error == 0, "every case of the kernel encodes");
 	words = drv_xe_eu_data(&buffer, &bytes);
 	check(bytes != 0U && bytes % 16U == 0U, "the kernel is whole instructions");
 
 	/* Writes the kernel for the disassembler. */
-	out = fopen(argv[1], "wb");
+	out = fopen(path, "wb");
 	if (out == NULL) {
-		perror(argv[1]);
+		perror(path);
 		return 1;
 	}
 	written = fwrite(words, 1U, bytes, out);
@@ -105,7 +127,12 @@ main(
 	drv_xe_eu_free(&buffer);
 
 	/* The operands the layout cannot say. */
-	check_refusals();
+	if (gen125 != 0) {
+		check_refusals_gen125();
+		check_no_layout_target();
+	} else {
+		check_refusals();
+	}
 
 	/* Reports the result. */
 	if (failures != 0U) {
@@ -287,6 +314,100 @@ emit_kernel(
 	drv_xe_eu_send_all_end(buffer, drv_xe_eu_grf_ud(127), TEST_SFID, 1U << XE_EU_DESC_MLEN_SHIFT);
 }
 
+/*
+ * Encodes the cases of the Gen12.5 kernel, in the order the expected
+ * listing has them: the arithmetic, comparison, flag, multiply-add and
+ * branch cases of emit_kernel() with their subregisters within a 32-byte
+ * register.  The messages and the syncs belong to the scoreboard forms of
+ * the message path, and the math function is out of order on this target;
+ * neither is encoded here.
+ */
+static void
+emit_alu_kernel(
+	struct xe_eu_buf *buffer)
+{
+	struct xe_eu_reg scalar;
+	uint32_t loop;
+	uint32_t if_position;
+	uint32_t endif_position;
+	uint32_t while_position;
+
+	/* Moves: whole registers, all channels outside the mask, one odd byte, one quad. */
+	drv_xe_eu_mov(buffer, drv_xe_eu_grf(10), drv_xe_eu_grf(2));
+	drv_xe_eu_mov(buffer, drv_xe_eu_grf_ud(11), drv_xe_eu_imm_ud(0x12345678U));
+	drv_xe_eu_mov_all(buffer, drv_xe_eu_grf_ud(12), drv_xe_eu_imm_ud(0U));
+	drv_xe_eu_mov_scalar(buffer,
+			     drv_xe_eu_grf_region(13, 3, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_1),
+			     drv_xe_eu_grf_region(14, 29, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0));
+	drv_xe_eu_mov_four(buffer,
+			   drv_xe_eu_grf_region(13, 16, XE_EU_TYPE_F, XE_EU_VSTRIDE_4, XE_EU_WIDTH_4, XE_EU_HSTRIDE_1),
+			   drv_xe_eu_grf_region(14, 16, XE_EU_TYPE_F, XE_EU_VSTRIDE_4, XE_EU_WIDTH_4, XE_EU_HSTRIDE_1));
+	drv_xe_eu_mov(buffer,
+		      drv_xe_eu_grf_region(15, 0, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1),
+		      drv_xe_eu_imm_v(0x11001010U));
+
+	/* Two sources: arithmetic, logic, shifts, modifiers and an immediate. */
+	drv_xe_eu_alu2(buffer, XE_EU_ADD, drv_xe_eu_grf(16), drv_xe_eu_grf(2), drv_xe_eu_grf(4));
+	drv_xe_eu_alu2(buffer, XE_EU_ADD, drv_xe_eu_grf(16), drv_xe_eu_negate(drv_xe_eu_grf(2)), drv_xe_eu_abs(drv_xe_eu_grf(4)));
+	drv_xe_eu_alu2(buffer, XE_EU_MUL, drv_xe_eu_grf(17), drv_xe_eu_grf(3), drv_xe_eu_imm_f(TEST_FLOAT_TWO));
+	drv_xe_eu_alu2(buffer, XE_EU_AND, drv_xe_eu_grf_ud(18), drv_xe_eu_grf_ud(5), drv_xe_eu_grf_ud(6));
+	drv_xe_eu_alu2(buffer, XE_EU_OR, drv_xe_eu_grf_ud(18), drv_xe_eu_grf_ud(5), drv_xe_eu_imm_ud(0xffU));
+	drv_xe_eu_alu2(buffer, XE_EU_XOR, drv_xe_eu_grf_ud(18), drv_xe_eu_grf_ud(5), drv_xe_eu_grf_ud(6));
+	drv_xe_eu_alu2(buffer, XE_EU_SHL, drv_xe_eu_grf_ud(19), drv_xe_eu_grf_ud(5), drv_xe_eu_imm_ud(4U));
+	drv_xe_eu_alu2(buffer, XE_EU_SHR, drv_xe_eu_grf_ud(19), drv_xe_eu_grf_ud(5), drv_xe_eu_imm_ud(4U));
+	drv_xe_eu_alu2(buffer, XE_EU_ASR, drv_xe_eu_grf_d(19), drv_xe_eu_grf_d(5), drv_xe_eu_imm_d(4U));
+	drv_xe_eu_alu2(buffer, XE_EU_MUL, drv_xe_eu_grf_d(20), drv_xe_eu_grf_d(5), drv_xe_eu_grf_uw_half(6, 1));
+	drv_xe_eu_alu2_masked(buffer, XE_EU_FLAG_F1_1, XE_EU_ADD, drv_xe_eu_grf_ud(21), drv_xe_eu_grf_ud(21), drv_xe_eu_imm_ud(1U));
+	drv_xe_eu_alu2_scalar(buffer,
+			      XE_EU_AND,
+			      drv_xe_eu_grf_region(22, 8, XE_EU_TYPE_UD, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_1),
+			      drv_xe_eu_grf_region(0, 12, XE_EU_TYPE_UD, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0),
+			      drv_xe_eu_imm_ud(0xfU));
+	drv_xe_eu_alu2_four(buffer,
+			    XE_EU_ADD,
+			    drv_xe_eu_grf_region(23, 16, XE_EU_TYPE_F, XE_EU_VSTRIDE_4, XE_EU_WIDTH_4, XE_EU_HSTRIDE_1),
+			    drv_xe_eu_grf_region(2, 16, XE_EU_TYPE_F, XE_EU_VSTRIDE_4, XE_EU_WIDTH_4, XE_EU_HSTRIDE_1),
+			    drv_xe_eu_negate(drv_xe_eu_grf_region(3, 16, XE_EU_TYPE_F, XE_EU_VSTRIDE_4, XE_EU_WIDTH_4, XE_EU_HSTRIDE_1)));
+
+	/* One source. */
+	drv_xe_eu_alu1(buffer, XE_EU_NOT, drv_xe_eu_grf_ud(24), drv_xe_eu_grf_ud(5));
+	drv_xe_eu_alu1(buffer, XE_EU_RNDD, drv_xe_eu_grf(24), drv_xe_eu_grf(2));
+	drv_xe_eu_alu1(buffer, XE_EU_FRC, drv_xe_eu_grf(24), drv_xe_eu_grf(2));
+	drv_xe_eu_alu1(buffer, XE_EU_RNDZ, drv_xe_eu_grf(24), drv_xe_eu_grf(2));
+	drv_xe_eu_alu1(buffer, XE_EU_RNDE, drv_xe_eu_grf(24), drv_xe_eu_grf(2));
+
+	/* Comparisons, selections and flags. */
+	drv_xe_eu_cmp(buffer, XE_EU_COND_LT, XE_EU_FLAG_F1_0, 0, drv_xe_eu_null(), drv_xe_eu_grf(2), drv_xe_eu_imm_f(TEST_FLOAT_ONE));
+	drv_xe_eu_cmp(buffer, XE_EU_COND_NE, XE_EU_FLAG_F0_0, 1, drv_xe_eu_grf_d(25), drv_xe_eu_grf_d(5), drv_xe_eu_grf_d(6));
+	drv_xe_eu_minmax(buffer, XE_EU_COND_LT, drv_xe_eu_grf(26), drv_xe_eu_grf(2), drv_xe_eu_grf(4));
+	drv_xe_eu_minmax(buffer, XE_EU_COND_GE, drv_xe_eu_grf(26), drv_xe_eu_grf(2), drv_xe_eu_imm_f(0U));
+	drv_xe_eu_select(buffer, XE_EU_FLAG_F1_0, drv_xe_eu_grf(27), drv_xe_eu_grf(2), drv_xe_eu_grf(4));
+	drv_xe_eu_flag_load(buffer, XE_EU_FLAG_F0_1, 1, 14);
+	drv_xe_eu_flag_clear(buffer, XE_EU_FLAG_F1_1);
+	drv_xe_eu_flag_store(buffer, XE_EU_FLAG_F1_0, 28, 4);
+
+	/* Multiply-add: whole registers, a negated addend, a replicated factor, a replicated addend. */
+	scalar = drv_xe_eu_grf_scalar(1, 4);
+	drv_xe_eu_mad(buffer, drv_xe_eu_grf(29), drv_xe_eu_negate(drv_xe_eu_grf(2)), drv_xe_eu_grf(3), scalar);
+	drv_xe_eu_mad(buffer, drv_xe_eu_grf(29), drv_xe_eu_grf(2), scalar, drv_xe_eu_abs(drv_xe_eu_grf(4)));
+	drv_xe_eu_mad(buffer, drv_xe_eu_grf(29), drv_xe_eu_grf_scalar(1, 12), drv_xe_eu_grf(3), drv_xe_eu_grf(4));
+
+	/* A no-op. */
+	drv_xe_eu_nop(buffer);
+
+	/* A loop holding an IF without an ELSE whose ENDIF jumps to the WHILE. */
+	loop = drv_xe_eu_position(buffer);
+	drv_xe_eu_cmp(buffer, XE_EU_COND_GT, XE_EU_FLAG_F0_0, 0, drv_xe_eu_null(), drv_xe_eu_grf(2), drv_xe_eu_grf(4));
+	if_position = drv_xe_eu_if(buffer, XE_EU_FLAG_F0_0);
+	drv_xe_eu_alu2(buffer, XE_EU_ADD, drv_xe_eu_grf(2), drv_xe_eu_grf(2), drv_xe_eu_imm_f(TEST_FLOAT_ONE));
+	endif_position = drv_xe_eu_endif(buffer);
+	drv_xe_eu_patch_if(buffer, if_position, endif_position);
+	drv_xe_eu_cmp(buffer, XE_EU_COND_LE, XE_EU_FLAG_F1_0, 0, drv_xe_eu_null(), drv_xe_eu_grf(2), drv_xe_eu_grf(4));
+	while_position = drv_xe_eu_position(buffer);
+	drv_xe_eu_while(buffer, XE_EU_FLAG_F1_0, loop);
+	drv_xe_eu_patch_endif(buffer, endif_position, while_position);
+}
+
 /* Checks that every operand the layout cannot say poisons its buffer. */
 static void
 check_refusals(
@@ -336,7 +457,7 @@ refused(
 	lsc.reply = 1U;
 
 	/* Encodes the case into a fresh buffer. */
-	drv_xe_eu_init(&buffer);
+	drv_xe_eu_init(&buffer, &xe_eu_target_xe2);
 	switch (which) {
 	case 0:
 		drv_xe_eu_alu2(&buffer, XE_EU_ADD, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_ud(2), odd);
@@ -403,4 +524,178 @@ refused(
 	poisoned = buffer.error != 0;
 	drv_xe_eu_free(&buffer);
 	return poisoned;
+}
+
+/* Checks the Gen12.5 operands at the edge of their fields: those that fit are taken and those past it refused. */
+static void
+check_refusals_gen125(
+	void)
+{
+	int which;
+	int expected;
+	int result;
+
+	/* Each case, numbered from zero until gen125_case() runs out of them. */
+	for (which = 0; ; which++) {
+		result = gen125_case(which, &expected);
+		if (result < 0)
+			break;
+
+		check(result == expected, "a Gen12.5 operand at the edge of its field is taken or refused as its width says");
+	}
+
+	/* Every case ran. */
+	check(which == 22, "all twenty-two Gen12.5 edge cases ran");
+}
+
+/*
+ * Encodes Gen12.5 case `which` into a buffer of its own: returns 1 when the
+ * buffer was poisoned, 0 when it was not, -1 past the last case; `expected`
+ * is what the field widths of the layout (five bits of byte offset for a
+ * subregister, eight bits of register number) make of it.
+ */
+static int
+gen125_case(
+	int which,
+	int *expected)
+{
+	struct xe_eu_buf buffer;
+	int poisoned;
+
+	/* Every case but the refused ones is taken. */
+	*expected = 0;
+
+	/* Encodes the case into a fresh buffer. */
+	drv_xe_eu_init(&buffer, &xe_eu_target_gen125);
+	switch (which) {
+	case 0:
+		/* A source 0 at the last byte of the register. */
+		drv_xe_eu_mov_scalar(&buffer, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_region(3, 31, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0));
+		break;
+	case 1:
+		/* A source 0 one byte past the register. */
+		*expected = 1;
+		drv_xe_eu_mov_scalar(&buffer, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_region(3, 32, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0));
+		break;
+	case 2:
+		/* A destination at the last byte of the register. */
+		drv_xe_eu_mov_scalar(&buffer, drv_xe_eu_grf_region(2, 31, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_1), drv_xe_eu_grf_ud(3));
+		break;
+	case 3:
+		/* A destination one byte past the register. */
+		*expected = 1;
+		drv_xe_eu_mov_scalar(&buffer, drv_xe_eu_grf_region(2, 32, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_1), drv_xe_eu_grf_ud(3));
+		break;
+	case 4:
+		/* A source 1 at an odd byte, which Xe2 cannot say and this layout can. */
+		drv_xe_eu_alu2(&buffer, XE_EU_ADD, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_ud(2), drv_xe_eu_grf_region(3, 1, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0));
+		break;
+	case 5:
+		/* A source 1 at the last byte of the register. */
+		drv_xe_eu_alu2(&buffer, XE_EU_ADD, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_ud(2), drv_xe_eu_grf_region(3, 31, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0));
+		break;
+	case 6:
+		/* A source 1 one byte past the register. */
+		*expected = 1;
+		drv_xe_eu_alu2(&buffer, XE_EU_ADD, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_ud(2), drv_xe_eu_grf_region(3, 32, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0));
+		break;
+	case 7:
+		/* A multiply-add whose addend is read at an odd byte. */
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf_scalar(3, 5), drv_xe_eu_grf(4), drv_xe_eu_grf(5));
+		break;
+	case 8:
+		/* A multiply-add whose first factor is read at the last byte. */
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf(3), drv_xe_eu_grf_scalar(4, 31), drv_xe_eu_grf(5));
+		break;
+	case 9:
+		/* A multiply-add whose second factor is read at an odd byte. */
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf(3), drv_xe_eu_grf(4), drv_xe_eu_grf_scalar(5, 7));
+		break;
+	case 10:
+		/* A multiply-add whose addend is one byte past the register. */
+		*expected = 1;
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf_scalar(3, 32), drv_xe_eu_grf(4), drv_xe_eu_grf(5));
+		break;
+	case 11:
+		/* A multiply-add whose first factor is one byte past the register. */
+		*expected = 1;
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf(3), drv_xe_eu_grf_scalar(4, 32), drv_xe_eu_grf(5));
+		break;
+	case 12:
+		/* A multiply-add whose second factor is one byte past the register. */
+		*expected = 1;
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf(3), drv_xe_eu_grf(4), drv_xe_eu_grf_scalar(5, 32));
+		break;
+	case 13:
+		/* The last general register. */
+		drv_xe_eu_mov(&buffer, drv_xe_eu_grf(255), drv_xe_eu_grf(2));
+		break;
+	case 14:
+		/* One register past the last. */
+		*expected = 1;
+		drv_xe_eu_mov(&buffer, drv_xe_eu_grf(256), drv_xe_eu_grf(2));
+		break;
+	case 15:
+		/* A source 0 one register past the last. */
+		*expected = 1;
+		drv_xe_eu_mov(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf(256));
+		break;
+	case 16:
+		/* A subtraction, which the hardware has no instruction for. */
+		*expected = 1;
+		drv_xe_eu_alu2(&buffer, XE_EU_SUB, drv_xe_eu_grf(2), drv_xe_eu_grf(2), drv_xe_eu_grf(3));
+		break;
+	case 17:
+		/* A multiply-add of a half-float source, which the three-source layout cannot say. */
+		*expected = 1;
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf_uw_half(3, 0), drv_xe_eu_grf(4), drv_xe_eu_grf(5));
+		break;
+	case 18:
+		/* A predicate on the second flag register's second subregister: no refusal. */
+		drv_xe_eu_alu2_masked(&buffer, XE_EU_FLAG_F1_1, XE_EU_ADD, drv_xe_eu_grf_ud(2), drv_xe_eu_grf_ud(2), drv_xe_eu_imm_ud(1U));
+		break;
+	case 19:
+		/* A flag outside the two flag registers. */
+		*expected = 1;
+		drv_xe_eu_flag_clear(&buffer, XE_EU_FLAG_COUNT);
+		break;
+	case 20:
+		/* A loop that jumps forward. */
+		*expected = 1;
+		drv_xe_eu_while(&buffer, XE_EU_FLAG_F0_0, 0U);
+		break;
+	case 21:
+		/* A multiply-add whose destination is not a whole register. */
+		*expected = 1;
+		drv_xe_eu_mad(&buffer, drv_xe_eu_grf_scalar(2, 4), drv_xe_eu_grf(3), drv_xe_eu_grf(4), drv_xe_eu_grf(5));
+		break;
+	default:
+		drv_xe_eu_free(&buffer);
+		return -1;
+	}
+
+	/* Reports whether the buffer was poisoned. */
+	poisoned = buffer.error != 0;
+	drv_xe_eu_free(&buffer);
+	return poisoned;
+}
+
+/* Checks that a target without a layout encodes nothing and says so. */
+static void
+check_no_layout_target(
+	void)
+{
+	struct xe_eu_target bare;
+	struct xe_eu_buf buffer;
+
+	/* A copy of the Gen12.5 target whose layout is taken away. */
+	bare = xe_eu_target_gen125;
+	bare.format = NULL;
+
+	/* Prepares a buffer for it and asks for an instruction. */
+	drv_xe_eu_init(&buffer, &bare);
+	check(buffer.error == 1, "a target without a layout starts its buffer failed");
+	drv_xe_eu_mov(&buffer, drv_xe_eu_grf(2), drv_xe_eu_grf(3));
+	check(buffer.count == 0U, "a target without a layout encodes no instruction");
+	drv_xe_eu_free(&buffer);
 }

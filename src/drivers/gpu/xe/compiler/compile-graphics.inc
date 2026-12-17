@@ -1404,7 +1404,7 @@ xe_compile_urb_write(
 	message.addr_size = XE_EU_LSC_ADDR_A32;
 	message.data_size = XE_EU_LSC_DATA_D32;
 	message.vector = 4U * count;
-	message.cache = XE2_EU_LSC_STORE_L1UC_L3UC;
+	message.cache = state->target->lsc_store_uncached;
 	message.payload = 1U;
 	registers = 4U * count;
 	if (mask != 0U) {

@@ -272,6 +272,11 @@ shell_run(
 		return 1;
 	}
 
+	/* The engine plays the media's sound through the program's output; without one it plays silent. */
+	error = browser_audio_set(shell_audio());
+	if (error != 0)
+		fprintf(stderr, "browser: no sound output: %s\n", wb_os_error_text(error));
+
 	/* The engine's instance, which remembers the cookies and localStorage. */
 	error = shell_instance(state.window.app, &state.instance);
 	if (error != 0) {

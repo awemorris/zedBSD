@@ -332,10 +332,10 @@ xe_compile_geometry_urb(
 	message.vector = vector;
 	message.payload = 1U;
 	if (opcode == XE_EU_LSC_OP_LOAD) {
-		message.cache = XE2_EU_LSC_LOAD_L1UC_L3UC;
+		message.cache = state->target->lsc_load_uncached;
 		message.reply = vector;
 	} else {
-		message.cache = XE2_EU_LSC_STORE_L1UC_L3UC;
+		message.cache = state->target->lsc_store_uncached;
 	}
 
 	/* Packs it; a field out of range poisons the buffer. */

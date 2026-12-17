@@ -6,14 +6,20 @@
  */
 
 /*
- * Xe2 EU instruction encoder: turns one instruction into its 128-bit word.
+ * EU instruction encoder of the xe backend: turns one instruction into its
+ * 128-bit word, for one of two instruction set targets.
+ *
+ * A target (struct xe_eu_target) is the instruction set of a family of
+ * graphics versions: Xe2 (Lunar Lake) and Gen12.5 (Meteor Lake and Arrow
+ * Lake).  Both run a kernel on as many channels as one general register
+ * holds 32-bit values: sixteen channels (SIMD16) of a 64-byte register on
+ * Xe2, eight (SIMD8) of a 32-byte register on Gen12.5.  So on either target
+ * an ordinary operand is one whole register, and the register counts of
+ * every message are the same.
  *
  * The values (opcodes, field positions, scoreboard annotations) are in
  * compiler/eu-encoding.h; instruction selection is the code generator's
- * job.  A kernel runs sixteen channels (SIMD16): one 64-byte general
- * register holds a 32-bit value of every channel, so an ordinary operand
- * is one whole register.  Only the compiler and its host tests use this
- * header.
+ * job.  Only the compiler and its host tests use this header.
  */
 
 #ifndef DRIVERS_GPU_XE_COMPILER_EU_H
@@ -24,6 +30,89 @@
 
 /* The field layout of one graphics version's instructions (compiler/eu.c). */
 struct xe_eu_format;
+
+/*
+ * The instruction set target of one family of graphics versions: what the
+ * code generator and the encoder need to know about it beyond the field
+ * layout.
+ *
+ * One constant instance exists per target (xe_eu_target_xe2,
+ * xe_eu_target_gen125), defined in compiler/eu.c and never changed; a
+ * compile names one, and every buffer and binary of that compile keeps a
+ * pointer to it.  The compiler picks the instance from the graphics version
+ * of the device's description (drv_xe_shader_target() in
+ * compiler/compiler.h); the code generator and the encoder then read these
+ * fields and never compare graphics version numbers.
+ *
+ *  - name: the target's name for logs and tests ("Xe2", "Gen12.5").
+ *  - grf_bytes: the bytes of one general register: 64 (Xe2), 32 (Gen12.5).
+ *  - simd: the channels of one thread, which is also the number of 32-bit
+ *    values one general register holds: 16 (Xe2), 8 (Gen12.5).
+ *  - grf_count: the general registers of a thread: 128 on both.
+ *  - sbid_count: the software scoreboard tokens an out-of-order instruction
+ *    may name, 0 to sbid_count - 1: 16 on both (Xe2's annotation has room
+ *    for 32, but only graphics 30 and later have them).
+ *  - send_regdist_with_token: nonzero when a SEND may carry an in-order
+ *    register distance on every pipe together with the token it sets (Xe2);
+ *    zero when it may not, and the wait goes on a sync.nop before the SEND
+ *    (Gen12.5, whose SEND has no inferred pipe to wait on).
+ *  - math_out_of_order: nonzero when a MATH instruction runs out of order,
+ *    as a SEND does: it names a token, a later reader of its destination
+ *    syncs on the token, and it does not count among the in-order
+ *    instructions a register distance counts back over (Gen12.5); zero when
+ *    MATH is in order, on a pipe of its own (Xe2).
+ *  - urb_through_lsc: nonzero when the URB is written and read through LSC
+ *    messages (Xe2); zero when through the URB shared function's own SIMD8
+ *    messages (Gen12.5).
+ *  - slm_fence_after_allwr: nonzero when a fence of shared local memory
+ *    must have a sync.allwr right before it (Gen12.5: Wa_14014063774
+ *    applies to every Meteor Lake and Arrow Lake product); zero on Xe2.
+ *  - lsc_cache_shift, lsc_cache_max: where the cache control sits in an
+ *    LSC message descriptor and its largest value: bits 19:16 (shift 16,
+ *    0xf) on Xe2, bits 19:17 (shift 17, 0x7) on Gen12.5.
+ *  - lsc_load_uncached, lsc_store_uncached, lsc_store_l3_writeback: the
+ *    cache control codes of a load that caches at neither level, of a store
+ *    that caches at neither level, and of a store that writes back to L3
+ *    only (L1UC_L3UC, L1UC_L3UC, L1UC_L3WB); 0 is the surface's own setting
+ *    on both targets.
+ *  - format: the field layout the encoder writes (opaque outside
+ *    compiler/eu.c); NULL while the target's layout is not there, and a
+ *    buffer prepared for such a target refuses every instruction.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c
+ * (grf_size, the 12.5 and 20 families), src/intel/compiler/brw_eu.h
+ * (lsc_msg_desc: the cache control's bits by version),
+ * brw_eu_defines.h (enum lsc_cache_load, enum lsc_cache_store, enum
+ * xe2_lsc_cache_load, enum xe2_lsc_cache_store), brw_lower_scoreboard.cpp
+ * (the tokens allocated, num_sbids; inferred_sync_pipe and
+ * baked_ordered_dependency_mode: a SEND's register distance before version
+ * 20; ordered_unit), brw_ir_fs.h (is_unordered: MATH before version 20),
+ * brw_fs_nir.cpp (Wa_14014063774), and the build's generated
+ * src/intel/dev/intel_wa.c (the products Wa_14014063774 applies to).
+ */
+struct xe_eu_target {
+	const char *name;
+	uint32_t grf_bytes;
+	uint32_t simd;
+	uint32_t grf_count;
+	uint32_t sbid_count;
+	uint32_t send_regdist_with_token;
+	uint32_t math_out_of_order;
+	uint32_t urb_through_lsc;
+	uint32_t slm_fence_after_allwr;
+	uint32_t lsc_cache_shift;
+	uint32_t lsc_cache_max;
+	uint32_t lsc_load_uncached;
+	uint32_t lsc_store_uncached;
+	uint32_t lsc_store_l3_writeback;
+	const struct xe_eu_format *format;
+};
+
+/* The Xe2 target (Lunar Lake: graphics 20.04). */
+extern const struct xe_eu_target xe_eu_target_xe2;
+
+/* The Gen12.5 target (Meteor Lake and Arrow Lake: graphics 12.70, 12.71 and 12.74). */
+extern const struct xe_eu_target xe_eu_target_gen125;
 
 /*
  * A growable buffer of encoded EU instructions.
@@ -41,7 +130,10 @@ struct xe_eu_buf {
 	/* In-order instructions so far: what the scoreboard's register distance counts back over. */
 	unsigned in_order;
 
-	/* The layout the words are encoded in, chosen when the buffer is prepared and kept for its life. */
+	/* The target the words are encoded for, named when the buffer is prepared and kept for its life. */
+	const struct xe_eu_target *target;
+
+	/* The layout the words are encoded in: the target's, kept for the buffer's life. */
 	const struct xe_eu_format *format;
 };
 
@@ -171,8 +263,9 @@ enum xe_eu_cond {
 };
 
 /*
- * A flag subregister: sixteen channel bits -- one per channel of the
- * dispatch -- a comparison writes and a predicate reads.
+ * A flag subregister: sixteen channel bits a comparison writes and a
+ * predicate reads, one per channel of the dispatch from bit 0 (the low
+ * eight on Gen12.5).
  */
 enum xe_eu_flag {
 	XE_EU_FLAG_F0_0 = 0,
@@ -182,7 +275,23 @@ enum xe_eu_flag {
 	XE_EU_FLAG_COUNT
 };
 
-void drv_xe_eu_init(struct xe_eu_buf *buffer);
+/*
+ * Prepares an empty instruction buffer that encodes for `target`.
+ *
+ * Input: `buffer` not NULL, its contents ignored; `target` is one of
+ * xe_eu_target_xe2 and xe_eu_target_gen125, not NULL.
+ *
+ * Output: the buffer is empty, has no storage and no error, counts no
+ * in-order instruction, and names `target` and its layout.  When the
+ * target has no layout (`format` NULL) the buffer starts with its error
+ * set, so every emitter leaves it empty and the caller sees the failure.
+ *
+ * Preconditions: none; a buffer that held storage is released with
+ * drv_xe_eu_free() first, or its storage leaks.
+ *
+ * Errors: none returned; see the output for a target without a layout.
+ */
+void drv_xe_eu_init(struct xe_eu_buf *buffer, const struct xe_eu_target *target);
 void drv_xe_eu_free(struct xe_eu_buf *buffer);
 const uint32_t *drv_xe_eu_data(const struct xe_eu_buf *buffer, size_t *bytes);
 
