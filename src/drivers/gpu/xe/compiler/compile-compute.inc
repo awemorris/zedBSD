@@ -179,7 +179,7 @@ xe_compile_compute_prologue(
 	message.addr_size = XE_EU_LSC_ADDR_A32;
 	message.data_size = XE_EU_LSC_DATA_D32;
 	message.transpose = 1U;
-	message.cache = XE2_EU_LSC_CACHE_DEFAULT;
+	message.cache = COMPILE_LSC_CACHE_DEFAULT;
 	message.payload = 1U;
 
 	/* Loads the push data, four, two or one register at a time. */
@@ -197,10 +197,10 @@ xe_compile_compute_prologue(
 				      XE_EU_ADD,
 				      drv_xe_eu_grf_ud(address),
 				      base_word,
-				      drv_xe_eu_imm_ud(loaded * COMPILE_GRF_BYTES));
+				      drv_xe_eu_imm_ud(loaded * state->target->grf_bytes));
 
 		/* Loads the registers' words. */
-		message.vector = chunk * (COMPILE_GRF_BYTES / 4U);
+		message.vector = chunk * (state->target->grf_bytes / 4U);
 		message.reply = chunk;
 		descriptor = drv_xe_eu_lsc_desc(&state->code, &message);
 		drv_xe_eu_send_scalar(&state->code, drv_xe_eu_grf_ud(state->push_grf + loaded), drv_xe_eu_grf_ud(address), XE_EU_SFID_UGM, descriptor);
@@ -218,11 +218,11 @@ xe_compile_compute_prologue(
 	header.type = XE_EU_TYPE_UD;
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_AND, drv_xe_eu_grf_ud(address), header, drv_xe_eu_imm_ud(COMPILE_CS_THREAD_MASK));
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_SHL, drv_xe_eu_grf_ud(address), address_word, drv_xe_eu_imm_ud(COMPILE_CS_PER_THREAD_SHIFT));
-	drv_xe_eu_alu2_scalar(&state->code, XE_EU_ADD, drv_xe_eu_grf_ud(base), base_word, drv_xe_eu_imm_ud(state->push_regs * COMPILE_GRF_BYTES));
+	drv_xe_eu_alu2_scalar(&state->code, XE_EU_ADD, drv_xe_eu_grf_ud(base), base_word, drv_xe_eu_imm_ud(state->push_regs * state->target->grf_bytes));
 	drv_xe_eu_alu2_scalar(&state->code, XE_EU_ADD, drv_xe_eu_grf_ud(address), address_word, base_word);
 
 	/* Loads its four registers in one message. */
-	message.vector = state->per_thread_regs * (COMPILE_GRF_BYTES / 4U);
+	message.vector = state->per_thread_regs * (state->target->grf_bytes / 4U);
 	message.reply = state->per_thread_regs;
 	descriptor = drv_xe_eu_lsc_desc(&state->code, &message);
 	drv_xe_eu_send_scalar(&state->code, drv_xe_eu_grf_ud(state->per_thread_grf), drv_xe_eu_grf_ud(address), XE_EU_SFID_UGM, descriptor);
@@ -468,9 +468,9 @@ xe_compile_atomic(
 	reply = drv_xe_eu_null();
 	if (returns != 0) {
 		reply = drv_xe_eu_grf(dst);
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, XE2_EU_LSC_STORE_L1UC_L3WB, 2U, 1U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, state->target->lsc_store_l3_writeback, 2U, 1U);
 	} else {
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, XE2_EU_LSC_STORE_L1UC_L3WB, 2U, 0U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A64, state->target->lsc_store_l3_writeback, 2U, 0U);
 	}
 
 	/* A predicated atomic changes the word only for the channels whose predicate is not zero. */
@@ -553,7 +553,7 @@ xe_compile_describe_compute(
 
 /*
  * Returns how many threads a group of the kernel takes: its invocations,
- * sixteen to a thread; zero for a group of no invocation or of more than
+ * one to each channel of a thread; zero for a group of no invocation or of more than
  * the parser allows.
  */
 static uint32_t
@@ -568,7 +568,7 @@ xe_compile_group_threads(
 		return 0U;
 
 	/* Reports the invocations rounded up to whole threads. */
-	return (uint32_t)((invocations + XE_SHADER_SIMD - 1U) / XE_SHADER_SIMD);
+	return (uint32_t)((invocations + state->target->simd - 1U) / state->target->simd);
 }
 
 /*
@@ -612,10 +612,10 @@ xe_compile_shared(
 	if (inst->op == DRV_GPU_IR_LOAD_SHARED) {
 		dst = xe_compile_define(state, inst->dst);
 		reply = drv_xe_eu_grf(dst);
-		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 1U);
+		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_LOAD, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 1U);
 		ex_descriptor = 0U;
 	} else {
-		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_STORE, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 0U);
+		descriptor = xe_compile_lsc(state, XE_EU_LSC_OP_STORE, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 0U);
 		ex_descriptor = 1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT;
 	}
 
@@ -712,9 +712,9 @@ xe_compile_atomic_shared(
 	reply = drv_xe_eu_null();
 	if (returns != 0) {
 		reply = drv_xe_eu_grf(dst);
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 1U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 1U);
 	} else {
-		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, XE2_EU_LSC_CACHE_DEFAULT, 1U, 0U);
+		descriptor = xe_compile_lsc(state, opcode, XE_EU_LSC_ADDR_A32, COMPILE_LSC_CACHE_DEFAULT, 1U, 0U);
 	}
 
 	/* A predicated atomic changes the word only for the channels whose predicate is not zero. */
