@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // Event interfaces a page constructs for events of its own; an interface whose events the engine never fires (pointer, touch, input) is left out, since a page that finds it waits for those events alone.
   [['ErrorEvent', 'error'], ['ProgressEvent', 'progress'], ['HashChangeEvent', 'hashchange'], ['PopStateEvent', 'popstate'],
-    ['PointerEvent', 'pointer'], ['InputEvent', 'input'], ['TouchEvent', 'touch'], ['StorageEvent', 'storage']].forEach(function (p) {
+    ['StorageEvent', 'storage']].forEach(function (p) {
     if (g[p[0]]) return;
-    var Base = p[0] === 'PointerEvent' && g.MouseEvent ? g.MouseEvent : Event;
-    var C = class extends Base {
+    var C = class extends Event {
       constructor(type, init) {
         super(type, init);
         if (init) Object.keys(init).forEach(function (k) { if (!(k in this)) hidden(this, k, init[k]); }, this);
