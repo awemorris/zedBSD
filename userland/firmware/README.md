@@ -20,7 +20,7 @@ its drivers are when the board is chosen; the licenses are still accepted
 when the image is built.
 
 The entries are `rtl8822b/`, `intel-wifi/`, `intelbt/`, `i915/`, `xe/`, `brcmbt/`,
-`bcm43455/`, `mt792x/`, `nvidia-gsp/`, `powervr/`, `intelmid64-powervr/`, `wave511/`, `mali-csf/`, and `amlogic-s7d/`; future
+`bcm43455/`, `mt792x/`, `nvidia-gsp/`, `powervr/`, `intelmid64-powervr/`, `wave511/`, `mali-csf/`, `cirrus-audio/`, and `amlogic-s7d/`; future
 RTL8822C support owns a separate `rtl8822c/` entry. RTL8822B uses its frozen GitHub
 acquisition mirror. AX211 uses the official `linux-firmware` tag `20260410`
 dereferenced commit and installs the exact `-89.ucode`, PNVM, complete Intel
@@ -163,6 +163,7 @@ the SD card's sector 1 and the root file system gets only `LICENSE.amlogic`,
 U-Boot's `GPL-2` (from linux-firmware), the notice and the manifest. Amlogic's license allows redistribution only
 with its written permission, which Hardkernel holds; the files are
 redistributed unmodified and only for use on the ODROID-C5.
+`cirrus-audio/` (package `cirrus-audio-firmware`) uses linux-firmware tag `20261124` (commit `c46910a4cbd8332ac45205424c5383dfbcb99ac5`) and installs what the ace driver reads for the Cirrus Logic CS42L43 SoundWire codec and its two CS35L56 speaker amplifiers on PCI subsystem 17aa:233b: the codec patch `/lib/firmware/cs42l43.bin`, the four amplifier tunings `cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid{0,1}-amp{l,r}.bin`, and the amplifier firmware `CS35L56_Rev3.11.20.wmfw` as copies under the two names WHENCE links it to (`...-spkid0.wmfw`, `...-spkid1.wmfw`), because the image builder installs files only. It installs them with the complete `LICENSE.cirrus` (`LICENSES/LICENSE.cirrus` upstream), WHENCE and manifest. The agreement permits redistribution of the unmodified binaries with a copy of it, only in connection with Cirrus Logic hardware, forbids reverse engineering, asks the licensee to keep records of its use, and is not assignable or sub-licensable.
 `mt792x/` (package `mt792x-firmware`) uses the same official commit and
 installs the ROM patch and the RAM code of the MediaTek MT7920, MT7921, MT7922
 and MT7925 Wi-Fi adapters below `/lib/firmware/mediatek/` (the MT7925 pair
