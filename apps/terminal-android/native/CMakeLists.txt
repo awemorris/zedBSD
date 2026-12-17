@@ -36,8 +36,10 @@ mikuterm_read_sources(MIKUTERM_SSL_SOURCES userland/base/libssl-compat/sources.m
 mikuterm_read_sources(MIKUTERM_RDP_SOURCES userland/desktop/librdp/sources.mk LIBRDP_SOURCES)
 mikuterm_read_sources(MIKUTERM_MEDIA_ALL_SOURCES userland/desktop/libmedia/sources.mk LIBMEDIA_SOURCES)
 set(MIKUTERM_H264SW_SOURCES "")
+# The software H.264 decoder core. Not libmedia's back end, its pictures on the GPU
+# (h264sw-backend.c, h264sw-gpu*.c: they use the zedBSD kernel's interfaces), or the encoder.
 foreach(src IN LISTS MIKUTERM_MEDIA_ALL_SOURCES)
-	if(src MATCHES "/(h264sw-|vcodec-bitreader|vcodec-nal|vcodec-cabac|bits\\.c)" AND NOT src MATCHES "/(h264sw-backend|h264sw-enc)\\.c$")
+	if(src MATCHES "/(h264sw-|vcodec-bitreader|vcodec-nal|vcodec-cabac|bits\\.c)" AND NOT src MATCHES "/(h264sw-backend|h264sw-enc|h264sw-gpu|h264sw-gpu-vulkan)\\.c$")
 		list(APPEND MIKUTERM_H264SW_SOURCES ${src})
 	endif()
 endforeach()
