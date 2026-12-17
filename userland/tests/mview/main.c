@@ -115,6 +115,9 @@ struct main_options {
 	float turn;
 	float pitch;
 
+	/* The frames an offscreen run skips (--first): it starts from the view the run drawing every frame has at that frame. */
+	uint32_t first;
+
 	/* Nonzero to colour the model without sampling any texture (--texture=off). */
 	int plain;
 
@@ -203,7 +206,7 @@ main(
 	/* Argument failure starts no connection or GPU namespace. */
 	status = options_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG]]\n");
+		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N]]\n");
 		return 2;
 	}
 
@@ -648,6 +651,15 @@ options_parse(
 			continue;
 		}
 
+		/* The frames of the turn an offscreen run starts after. */
+		match = strncmp(argv[index], "--first=", 8U);
+		if (match == 0) {
+			status = option_number(argv[index] + 8U, 9999U, &options->first);
+			if (status != 0)
+				return -1;
+			continue;
+		}
+
 		/* The tilt of an offscreen run's first view. */
 		match = strncmp(argv[index], "--pitch=", 8U);
 		if (match == 0) {
@@ -796,6 +808,10 @@ options_parse(
 
 	/* A frame's file name has four digits. */
 	if (options->shots != NULL && options->frames > 9999U)
+		return -1;
+
+	/* Skipped frames are an offscreen run's, and fewer than it draws. */
+	if (options->first != 0U && (options->offscreen == 0 || options->first >= (options->frames != 0U ? options->frames : 1U)))
 		return -1;
 
 	/* Succeeded: every option has a finite, understood meaning. */
@@ -1207,7 +1223,10 @@ main_device_log(
  * With --pitch the first view is tilted that many degrees.  With --shots
  * every frame is read back right after it is drawn and written to a file of
  * that directory, which the frame times then include.  With --turn the view
- * turns that many degrees about the vertical axis after each frame.
+ * turns that many degrees about the vertical axis after each frame.  With
+ * --first the run starts at the view that frame number has in a run drawing
+ * every frame, and draws the rest (the files and lines carry the frame's
+ * number in the whole run).
  */
 static VkResult
 main_offscreen(
@@ -1225,6 +1244,7 @@ main_offscreen(
 	double longest;
 	char path[MVIEW_PATH_MAX];
 	uint32_t frames;
+	uint32_t skipped;
 	uint32_t checksum;
 	VkResult result;
 
@@ -1238,7 +1258,13 @@ main_offscreen(
 	/* The first view looks down (or up) by the asked angle. */
 	if (options->pitch != 0.0f)
 		mview_camera_orbit(camera, 0.0f, options->pitch);
-	frames = options->frames != 0U ? options->frames : 1U;
+
+	/* Turns the view as the skipped frames would have, so the first drawn is the frame of the same number in a run from the start. */
+	for (skipped = 0U; skipped < options->first; skipped++) {
+		if (options->turn != 0.0f)
+			mview_camera_orbit(camera, options->turn, 0.0f);
+	}
+	frames = (options->frames != 0U ? options->frames : 1U) - options->first;
 
 	/* Draws the frames, timing each one past the first. */
 	shortest = 0.0;
@@ -1273,11 +1299,11 @@ main_offscreen(
 
 		/* Writes the frame just drawn to its own file, noting the yaw it was drawn at. */
 		if (options->shots != NULL) {
-			snprintf(path, sizeof(path), "%s/mview-%04u.ppm", options->shots, *completed);
+			snprintf(path, sizeof(path), "%s/mview-%04u.ppm", options->shots, options->first + *completed);
 			result = mview_renderer_read(renderer, path, &checksum);
 			if (result != VK_SUCCESS)
 				return result;
-			printf("MVIEW SHOTS run=%s frame=%u yaw=%.3f checksum=%08x file=%s\n", options->token, *completed, camera->yaw, checksum, path);
+			printf("MVIEW SHOTS run=%s frame=%u yaw=%.3f checksum=%08x file=%s\n", options->token, options->first + *completed, camera->yaw, checksum, path);
 			fflush(stdout);
 		}
 

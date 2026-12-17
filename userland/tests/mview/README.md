@@ -43,6 +43,7 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | `--shots=DIR` | with `--offscreen`, writes every frame to `DIR/mview-NNNN.ppm` (frame number from 0, at most 9999 frames); `DIR` must exist |
 | `--turn=DEG` | with `--offscreen`, turns the view DEG degrees about the vertical axis after each frame (-360 to 360, default 0) |
 | `--pitch=DEG` | with `--offscreen`, tilts the first view DEG degrees, positive looking down (-89 to 89, default 0) |
+| `--first=N` | with `--offscreen`, starts at frame N (0 to one less than `--frames`): the view is turned by `--turn` N times first, only the frames from N on are drawn, and `--shots` files and lines are numbered from N, so a run that failed can go on from the next frame |
 | `--texture=on\|off` | `off` draws without sampling any texture, for a device that cannot (see Rendering); not with `--shading=pixel` (default `on`) |
 | `--device=TEXT` | uses the first physical device whose name contains TEXT (default: the first one that can draw) |
 
