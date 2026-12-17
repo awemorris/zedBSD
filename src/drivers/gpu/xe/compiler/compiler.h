@@ -353,8 +353,11 @@ struct xe_shader_binary {
  *
  * Preconditions: none.  Errors: none (NULL as above).
  *
- * References: Mesa 25.0.7 src/intel/dev/intel_device_info.c (MTL_FEATURES,
- * which the ARL products share, verx10 125; XE2_FEATURES, verx10 200).
+ * Values referenced: the graphics IP versions 12.70, 12.71, 12.74 and
+ * 20.04 are those the device's description carries (platform.c); Mesa
+ * 25.0.7 src/intel/dev/intel_device_info.c gives the instruction set of
+ * each family (MTL_FEATURES, which the ARL products share, verx10 125;
+ * XE2_FEATURES, verx10 200).
  */
 const struct xe_eu_target *drv_xe_shader_target(unsigned graphics_version_x100);
 

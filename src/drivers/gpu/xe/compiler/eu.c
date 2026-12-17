@@ -274,7 +274,8 @@ const struct xe_eu_target xe_eu_target_xe2 = {
  * ordered_unit), brw_ir_fs.h (is_unordered), brw_eu.h (lsc_msg_desc below
  * version 20), brw_eu_defines.h (enum
  * lsc_cache_load, enum lsc_cache_store), brw_fs_nir.cpp and the generated
- * src/intel/dev/intel_wa.c (Wa_14014063774 for MTL_H, MTL_U and ARL_H).
+ * src/intel/dev/intel_wa.c (Wa_14014063774 for MTL_H, MTL_U, ARL_H and
+ * ARL_U).
  */
 const struct xe_eu_target xe_eu_target_gen125 = {
 	"Gen12.5",
