@@ -68,6 +68,50 @@
 #define GSI1_FLOAT_TWO			0x40000000U
 #define GSI1_FLOAT_MINUS_ONE		0xbf800000U
 
+/*
+ * The constants of the reciprocal and square root sequences a GPU without
+ * the transcendental unit runs.
+ *
+ * GSI1_FLOAT_MIN_NORMAL is the smallest normal float, 2^-126.
+ * GSI1_FLOAT_RCP_LIMIT is 2^126, the largest magnitude whose reciprocal is
+ * a normal float; GSI1_FLOAT_MAX is the largest finite float.
+ *
+ * Values referenced: IEEE 754-2019 (the binary32 encodings of 2^-126, 2^126
+ * and the largest finite number).
+ */
+#define GSI1_FLOAT_MIN_NORMAL		0x00800000U
+#define GSI1_FLOAT_RCP_LIMIT		0x7e800000U
+#define GSI1_FLOAT_MAX			0x7f7fffffU
+
+/*
+ * The first guess of the reciprocal, an integer subtraction from the
+ * float's bits: within 10.1 % of the true value for every normal input
+ * (checked on the host over the whole range).
+ */
+#define GSI1_RCP_GUESS			0x7ef311c7U
+
+/*
+ * The first guess of the reciprocal square root, the magic constant of the
+ * integer shift and subtraction.
+ *
+ * Value referenced: C. Lomont, "Fast Inverse Square Root" (2003), the
+ * constant 0x5F375A86.
+ */
+#define GSI1_RSQ_GUESS			0x5f375a86U
+
+/*
+ * The iteration counts: the Newton steps of the reciprocal, and the
+ * Goldschmidt steps of the square root (the last one is followed by one
+ * Newton step).  Fewer steps leave an error above the accuracy Vulkan asks
+ * for.
+ *
+ * Procedure referenced: Newton-Raphson and Goldschmidt iterations,
+ * J.-M. Muller et al., Handbook of Floating-Point Arithmetic, 2nd ed.
+ * (2018).
+ */
+#define GSI1_RCP_STEPS			3U
+#define GSI1_ROOT_STEPS			2U
+
 static int compile_parsed(const struct drv_gpu_shader_ir *parsed, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic);
 static int compile_sunk(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic);
 static int compile_once(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, int spill, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic, int *short_of_registers);
@@ -1101,6 +1145,194 @@ gsi1_emit_transcendental(
 
 	/* custom-3 funct3 011. */
 	gsi1_emit(lowering, gsi1_encode_r(GSI1_OP_CUSTOM3, GSI1_F3_XU, 0U, rd, rs1, 0U, &extra));
+}
+
+/*
+ * The arithmetic rules the next sequences rely on: denormals flushed to
+ * zero on input and output, the fused multiply-add family rounding once,
+ * fmin and fmax returning the other operand for a NaN, fsgnj copying bits
+ * without flushing.
+ *
+ * Values referenced: lumiere-gpu 15191482 docs/ghci.md (section 12.7,
+ * Arithmetic).
+ */
+/*
+ * Emits rd = 1 / rs.  With the transcendental unit that is its rcp; without
+ * it, FPU instructions: |rs| is clamped into [2^-126, 2^126], a first guess
+ * comes from an integer subtraction and three Newton steps refine it, and
+ * the sign of rs is put back.  A zero or denormal gives +-2^126 and an
+ * infinity or larger than 2^126 gives +-2^-126, not the IEEE values.
+ * rd may be rs.
+ */
+int
+gsi1_emit_reciprocal(
+	struct gsi1_lowering *lowering,
+	uint32_t rd,
+	uint32_t rs)
+{
+	uint32_t magnitude;
+	uint32_t bound;
+	uint32_t other;
+	uint32_t guess;
+	uint32_t mark;
+	uint32_t step;
+	int error;
+
+	/* The transcendental unit does it in one instruction. */
+	if (lowering->options.no_transcendental == 0U) {
+		gsi1_emit_transcendental(lowering, GSI1_XU_RCP, rd, rs);
+		return 0;
+	}
+
+	/* Takes the four registers the sequence works in, given back after it. */
+	mark = gsi1_scratch_mark(lowering);
+	error = gsi1_scratch(lowering, &magnitude);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &bound);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &other);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &guess);
+	if (error != 0)
+		return error;
+
+	/* The magnitude, raised to the smallest normal number (0, denormals and NaN become it) and cut to 2^126. */
+	gsi1_emit_float(lowering, GSI1_F7_FSGNJ, 0U, magnitude, rs, rs, GSI1_W1_A1 | GSI1_W1_A2);
+	gsi1_emit_constant(lowering, bound, GSI1_FLOAT_MIN_NORMAL);
+	gsi1_emit_float(lowering, GSI1_F7_FMINMAX, 1U, magnitude, magnitude, bound, 0U);
+	gsi1_emit_constant(lowering, other, GSI1_FLOAT_RCP_LIMIT);
+	gsi1_emit_float(lowering, GSI1_F7_FMINMAX, 0U, magnitude, magnitude, other, 0U);
+
+	/* The first guess, kept normal: a denormal one would flush to zero. */
+	gsi1_emit_constant(lowering, other, GSI1_RCP_GUESS);
+	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_ALT, guess, other, magnitude);
+	gsi1_emit_alu(lowering, GSI1_F3_MAX, GSI1_F7_MINMAX, guess, guess, bound);
+
+	/* Each Newton step: other = 1 - magnitude * guess, guess += guess * other. */
+	for (step = 0U; step < GSI1_RCP_STEPS; step++) {
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, other, magnitude, guess, GSI1_ONE, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, guess, guess, other, guess, 0U);
+	}
+
+	/* The result has the magnitude of the guess and the sign of the source. */
+	gsi1_emit_float(lowering, GSI1_F7_FSGNJ, 0U, rd, guess, rs, 0U);
+	gsi1_scratch_release(lowering, mark);
+
+	/* Succeeded: rd holds 1 / rs. */
+	return 0;
+}
+
+/*
+ * Emits rd = sqrt(rs), or 1 / sqrt(rs) when inverse is nonzero.  With the
+ * transcendental unit that is its rsq or the fsqrt.s instruction; without
+ * it, FPU instructions: rs is clamped to the largest finite number, an
+ * integer shift and subtraction give a first guess of 1 / sqrt, Goldschmidt
+ * steps and one Newton step refine it, and the square root is the product
+ * with rs corrected by one more step.  The square root of zero and of a
+ * denormal is zero; a negative source gives an unspecified value.
+ * rd may be rs.
+ */
+int
+gsi1_emit_root(
+	struct gsi1_lowering *lowering,
+	int inverse,
+	uint32_t rd,
+	uint32_t rs)
+{
+	uint32_t clamped;
+	uint32_t scratch;
+	uint32_t product;
+	uint32_t half;
+	uint32_t mark;
+	uint32_t step;
+	int error;
+
+	/* The transcendental unit does it in one instruction. */
+	if (lowering->options.no_transcendental == 0U) {
+		if (inverse != 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_RSQ, rd, rs);
+		else
+			gsi1_emit_float(lowering, GSI1_F7_FSQRT, GSI1_RM_RNE, rd, rs, 0U, 0U);
+		return 0;
+	}
+
+	/* Takes the four registers the sequence works in, given back after it. */
+	mark = gsi1_scratch_mark(lowering);
+	error = gsi1_scratch(lowering, &clamped);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &scratch);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &product);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &half);
+	if (error != 0)
+		return error;
+
+	/* The source with an infinity or NaN cut to the largest finite number. */
+	gsi1_emit_constant(lowering, scratch, GSI1_FLOAT_MAX);
+	gsi1_emit_float(lowering, GSI1_F7_FMINMAX, 0U, clamped, rs, scratch, 0U);
+
+	/* The first guess y0 of 1 / sqrt, and its product with the source and half of it. */
+	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, half, clamped, 1U));
+	gsi1_emit_constant(lowering, scratch, GSI1_RSQ_GUESS);
+	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_ALT, half, scratch, half);
+	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, product, clamped, half, 0U);
+	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, half, half, GSI1_HALF, 0U);
+
+	/*
+	 * The Goldschmidt steps: product is x * y and half is y / 2; each step
+	 * forms scratch = 0.5 - product * half and refines both (the last step
+	 * leaves the product alone).
+	 */
+	for (step = 0U; step < GSI1_ROOT_STEPS; step++) {
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, scratch, product, half, GSI1_HALF, 0U);
+		if (step + 1U < GSI1_ROOT_STEPS)
+			gsi1_emit_fused(lowering, GSI1_OP_MADD, product, product, scratch, product, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, half, half, scratch, half, 0U);
+	}
+
+	/* y = 2 * half, and its product with the source. */
+	gsi1_emit_float(lowering, GSI1_F7_FADD, GSI1_RM_RNE, product, half, half, 0U);
+	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, scratch, clamped, product, 0U);
+
+	/* The Newton step of the result. */
+	if (inverse != 0) {
+		/* y + half * (1 - x * y * y). */
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, scratch, scratch, product, GSI1_ONE, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, rd, half, scratch, product, 0U);
+	} else {
+		/* x * y + (x * half) * (1 - x * y * y). */
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, product, scratch, product, GSI1_ONE, 0U);
+		gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, clamped, clamped, half, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, rd, clamped, product, scratch, 0U);
+	}
+	gsi1_scratch_release(lowering, mark);
+
+	/* Succeeded: rd holds the root. */
+	return 0;
+}
+
+/* Refuses the program when the GPU has no transcendental unit; reason names what needed it. */
+int
+gsi1_need_transcendental(
+	struct gsi1_lowering *lowering,
+	const char *reason)
+{
+	int error;
+
+	/* The unit is there: nothing to refuse. */
+	if (lowering->options.no_transcendental == 0U)
+		return 0;
+
+	/* Without it the instruction would never finish. */
+	error = gsi1_refuse(lowering, ENOTSUP, reason);
+	return error;
 }
 
 /* Emits an exec.* operation: exec.save writes its operand, the others read it. */
@@ -2341,7 +2573,8 @@ lower_float_unary(
 	if (error != 0)
 		return error;
 
-	/* The instruction of the operation. */
+	/* The instruction of the operation; those that need the transcendental unit can refuse. */
+	error = 0;
 	switch (instruction->op) {
 	case DRV_GPU_IR_FNEG:
 		/* The magnitude of -a with the sign of -a. */
@@ -2352,28 +2585,36 @@ lower_float_unary(
 		gsi1_emit_float(lowering, GSI1_F7_FSGNJ, 0U, dst, a, a, GSI1_W1_A1 | GSI1_W1_A2);
 		break;
 	case DRV_GPU_IR_RSQ:
-		gsi1_emit_transcendental(lowering, GSI1_XU_RSQ, dst, a);
+		error = gsi1_emit_root(lowering, 1, dst, a);
 		break;
 	case DRV_GPU_IR_RCP:
-		gsi1_emit_transcendental(lowering, GSI1_XU_RCP, dst, a);
+		error = gsi1_emit_reciprocal(lowering, dst, a);
 		break;
 	case DRV_GPU_IR_EXP2:
-		gsi1_emit_transcendental(lowering, GSI1_XU_EXP2, dst, a);
+		error = gsi1_need_transcendental(lowering, "exp2 needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_EXP2, dst, a);
 		break;
 	case DRV_GPU_IR_LOG2:
-		gsi1_emit_transcendental(lowering, GSI1_XU_LOG2, dst, a);
+		error = gsi1_need_transcendental(lowering, "log2 needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_LOG2, dst, a);
 		break;
 	case DRV_GPU_IR_SIN:
-		gsi1_emit_transcendental(lowering, GSI1_XU_SIN, dst, a);
+		error = gsi1_need_transcendental(lowering, "sin needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_SIN, dst, a);
 		break;
 	case DRV_GPU_IR_COS:
-		gsi1_emit_transcendental(lowering, GSI1_XU_COS, dst, a);
+		error = gsi1_need_transcendental(lowering, "cos needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_COS, dst, a);
 		break;
 	case DRV_GPU_IR_FRACT:
 		gsi1_emit_transcendental(lowering, GSI1_XU_FRACT, dst, a);
 		break;
 	case DRV_GPU_IR_SQRT:
-		gsi1_emit_float(lowering, GSI1_F7_FSQRT, GSI1_RM_RNE, dst, a, 0U, 0U);
+		error = gsi1_emit_root(lowering, 0, dst, a);
 		break;
 	case DRV_GPU_IR_FLOOR:
 		gsi1_emit_float(lowering, GSI1_F7_FROUND, GSI1_RM_RDN, dst, a, GSI1_RS2_FROUND, 0U);
@@ -2391,6 +2632,10 @@ lower_float_unary(
 		gsi1_emit(lowering, gsi1_encode_r(GSI1_OP_CUSTOM2, GSI1_F3_PACK, GSI1_F7_UNPACKH, dst, a, 0U, &extra));
 		break;
 	}
+
+	/* Refused. */
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the result is in dst. */
 	return 0;

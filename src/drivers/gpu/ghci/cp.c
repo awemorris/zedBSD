@@ -45,7 +45,8 @@
 /* Every bit of IRQ_STATUS, which the start clears. */
 #define IRQ_ALL				0xffffffffU
 
-static int liveness(struct ghci_device *device, int want_interrupt);
+static int liveness(struct ghci_device *device, int want_interrupt, int *raised);
+static void poll_instead(struct ghci_device *device);
 static void release_memory(struct ghci_device *device);
 static int ring_room(struct ghci_device *device, uint32_t need, int log_entry);
 static void ring_store(struct ghci_device *device, uint32_t index, uint32_t word);
@@ -71,6 +72,7 @@ ghci_cp_start(
 	struct ghci_device *device)
 {
 	unsigned long irq;
+	int raised;
 	int error;
 
 	/* The ring's size: the glue's, or the default; a power of two between 4 KiB and 16 MiB. */
@@ -172,18 +174,63 @@ ghci_cp_start(
 		(void)ghci_cp_stop(device);
 		return error;
 	}
-	ghci_cp_run(device);
+	error = ghci_cp_run(device);
+	if (error != 0) {
+		(void)ghci_cp_stop(device);
+		return error;
+	}
 
-	/* One fence must be written, with its interrupt unless the device is polled. */
-	error = liveness(device, !device->polled);
+	/* One fence must be written; a device with an interrupt should raise it too. */
+	error = liveness(device, !device->polled, &raised);
 	if (error != 0) {
 		log_registers(device, "first fence not written");
 		(void)ghci_cp_stop(device);
 		return EIO;
 	}
 
+	/* A processor that runs but whose interrupt does not arrive is polled. */
+	if (!device->polled && !raised)
+		poll_instead(device);
+
 	/* Succeeded: the ring runs. */
 	return 0;
+}
+
+/*
+ * Makes a device whose interrupt was taken but does not arrive a polled
+ * one: the processor ran the first fence, so only the interrupt's way to
+ * the host is missing (a message the bridge does not send, a line routed
+ * elsewhere).  The handler stays, as it is harmless with IRQ_ENABLE zero,
+ * and the poll thread the device's start makes does its work.  Called at
+ * the start only, before anything else uses the ring.
+ */
+static void
+poll_instead(
+	struct ghci_device *device)
+{
+	unsigned long irq;
+	uint32_t status;
+	uint32_t enable;
+
+	/* What the GPU says of its interrupt, for whoever looks for the missing way. */
+	status = ghci_read(device, GHCI_REG_IRQ_STATUS);
+	enable = ghci_read(device, GHCI_REG_IRQ_ENABLE);
+	kern_logf("ghci: %s: fence written without its interrupt (irq status %08x, enable %08x); polled every %u ms\n",
+	    device->name,
+	    (unsigned)status,
+	    (unsigned)enable,
+	    (unsigned)GHCI_POLL_MS);
+
+	/* Polled from here, in the section the handler reads it in. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	device->polled = 1;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* IRQ_ENABLE zero and CTRL without IRQ_GLOBAL, as on a device that never had an interrupt. */
+	ghci_cp_irq_enable(device);
+	ghci_cp_ctrl_write(device);
 }
 
 /*
@@ -988,12 +1035,65 @@ ghci_cp_ring_reset(
 }
 
 /*
- * Lets the processor run the ring: with the watchdog, and with the
- * interrupt unless the device is polled.  The caller holds cp_lock or
- * owns the device alone.
+ * Starts the firmware core of the command processor (ghci.md section
+ * 4.3).  A core held stopped after power-on and after every CTRL.RESET
+ * leaves a command the firmware executes at the ring's read pointer until
+ * the watchdog reports it, so this runs before CTRL.RUN is set, at the
+ * attach and in each recovery.  A device without the CPFW window has no
+ * firmware to start.  The caller holds cp_lock or owns the device alone.
+ *
+ * Returns 0 when there is nothing to start or the firmware runs, or EIO
+ * when no image is present, the core faulted, or it did not start within
+ * GHCI_CP_FW_WAIT_MS.
+ */
+int
+ghci_cp_fw_start(
+	struct ghci_device *device)
+{
+	uint32_t status;
+	unsigned waited;
+
+	/* A device without the window has nothing to start. */
+	if ((device->caps.boot_caps & GHCI_BOOT_CPFW) == 0U)
+		return 0;
+
+	/* An image must be present and the core must not have faulted. */
+	status = ghci_read(device, GHCI_REG_CPFW_STATUS);
+	if ((status & GHCI_CP_FW_STATUS_READY) == 0U || (status & GHCI_CP_FW_STATUS_FAULT) != 0U) {
+		kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+		return EIO;
+	}
+
+	/* RUN, and no other bit. */
+	ghci_write(device, GHCI_REG_CPFW_CTRL, GHCI_CP_FW_CTRL_RUN);
+
+	/* Reads CPFW_STATUS every millisecond until the core runs and the firmware has a state, or the time is up. */
+	for (waited = 0U; waited <= GHCI_CP_FW_WAIT_MS; waited++) {
+		status = ghci_read(device, GHCI_REG_CPFW_STATUS);
+		if ((status & GHCI_CP_FW_STATUS_FAULT) != 0U)
+			break;
+		if ((status & GHCI_CP_FW_STATUS_STOPPED) == 0U &&
+		    ((status >> GHCI_CP_FW_STATUS_STATE_SHIFT) & GHCI_CP_FW_STATUS_STATE_MASK) != 0U) {
+			/* Succeeded: the firmware runs, and says which one. */
+			kern_logf("ghci: CP firmware %08x started\n", (unsigned)ghci_read(device, GHCI_REG_CPFW_VERSION));
+			return 0;
+		}
+
+		/* Sleeps for a millisecond before the next read. */
+		ghci_sleep_ms(1U);
+	}
+
+	/* The core faulted or never ran. */
+	kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+	return EIO;
+}
+
+/*
+ * Writes CTRL: RUN and WDT_EN, and IRQ_GLOBAL only when an interrupt is
+ * taken.  The caller holds cp_lock or owns the device alone.
  */
 void
-ghci_cp_run(
+ghci_cp_ctrl_write(
 	struct ghci_device *device)
 {
 	uint32_t ctrl;
@@ -1003,6 +1103,30 @@ ghci_cp_run(
 	if (!device->polled)
 		ctrl |= GHCI_CTRL_IRQ_GLOBAL;
 	ghci_write(device, GHCI_REG_CTRL, ctrl);
+}
+
+/*
+ * Lets the processor run the ring: the firmware core starts first when
+ * the device has one, then CTRL.RUN is set with the watchdog, and with
+ * the interrupt unless the device is polled.  The caller holds cp_lock or
+ * owns the device alone.
+ *
+ * Returns 0, or what ghci_cp_fw_start returns; CTRL is then not written.
+ */
+int
+ghci_cp_run(
+	struct ghci_device *device)
+{
+	int error;
+
+	/* The firmware before the ring. */
+	error = ghci_cp_fw_start(device);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the ring runs. */
+	ghci_cp_ctrl_write(device);
+	return 0;
 }
 
 /*
@@ -1096,12 +1220,15 @@ ghci_cp_interrupt(
 /*
  * Places one fence of the driver's and waits a bounded time for the
  * fence page to reach it, and with want_interrupt for its interrupt too.
- * Returns 0, or ETIMEDOUT.
+ * Returns 0 once the fence page reached it, with raised telling whether
+ * the interrupt asked for came (1 when none was asked for), or ETIMEDOUT
+ * when the fence was not written.
  */
 static int
 liveness(
 	struct ghci_device *device,
-	int want_interrupt)
+	int want_interrupt,
+	int *raised)
 {
 	struct ghci_ticket ticket;
 	unsigned long irq;
@@ -1132,7 +1259,7 @@ liveness(
 	if (error != 0)
 		return ETIMEDOUT;
 
-	/* A device with an interrupt must have raised it too. */
+	/* A device with an interrupt should have raised it too. */
 	for (waited = 0U; want_interrupt && waited <= GHCI_LIVENESS_MS; waited++) {
 		irq = spin_lock_irqsave(&device->irq_lock);
 
@@ -1145,10 +1272,9 @@ liveness(
 		if (want_interrupt)
 			ghci_sleep_ms(1U);
 	}
-	if (want_interrupt)
-		return ETIMEDOUT;
 
-	/* Succeeded: the processor runs and the interrupt comes. */
+	/* Succeeded: the processor runs; the caller hears whether the interrupt came. */
+	*raised = !want_interrupt;
 	return 0;
 }
 

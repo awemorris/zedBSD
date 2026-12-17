@@ -467,9 +467,9 @@ ghci_vm_close(
  * required_bytes and required_align, the driver waits for OK before work
  * uses the mapping, the rest of the memory given comes back at once).
  *
- * Returns 0 with the mapping, which holds the allocation; ENOTSUP for
- * local memory on a GPU without a page-table walker (whose addresses are
- * bus addresses); ENOMEM when no addresses or no memory for the record
+ * Returns 0 with the mapping, which holds the allocation (on a flat GPU
+ * at its address: the bus address of host memory, or MEM_VRAM_BASE plus
+ * the offset of local memory); ENOMEM when no addresses or no memory for the record
  * or the tables are left; or EIO when the session or the device is lost.
  */
 int
@@ -496,9 +496,7 @@ ghci_vm_map(
 	int lost;
 	int error;
 
-	/* Local memory needs a walker; the flags a caller adds are EXEC and NO_WRITE. */
-	if (allocation->kind == GHCI_MEMORY_LOCAL && vm->flat)
-		return ENOTSUP;
+	/* The flags a caller adds are EXEC and NO_WRITE. */
 	if ((flags & ~(GHCI_VM_FLAG_EXEC | GHCI_VM_MAP_NO_WRITE)) != 0U)
 		return EINVAL;
 
