@@ -1668,7 +1668,8 @@ signal_timedwait(
 		/* Sleeps with the claim published. */
 		thread->signal_wait_set = set;
 		thread->signal_waiting = 1;
-		sched_sleep_locked(deadline, &process->lock);
+		kern_thread_sleep_signal_locked(deadline, &process->lock,
+		    "sigwait");
 	}
 }
 

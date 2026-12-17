@@ -26,6 +26,7 @@
 #include <uapi/process.h>
 #include <uapi/system.h>
 #include <uapi/sysctl.h>
+#include "userland/base/ps/state.h"
 
 /* How many processes the first space of a snapshot holds; each growth doubles it. */
 #define TOP_FIRST_PROCESSES 256U
@@ -78,7 +79,7 @@ static int snapshot(int fd, struct process_info **p, size_t *n);
 static int grow(void **items, size_t *capacity, size_t element_size, size_t wanted);
 static void human(uint64_t bytes, char out[16]);
 static const char *user_name(uid_t uid, char b[16]);
-static char state_letter(unsigned state);
+static char state_letter(const struct process_info *info);
 static const char *leaf(const char *s);
 static void cpu_line(void);
 static int cpu_totals(uint64_t totals[4]);
@@ -235,15 +236,25 @@ draw(
 
 	/* Process each remaining element. */
 	for (i = 0; i < count; i++) {
-		/* Checks the current pointer. */
-		if (p[i].state == 1)
+		/* Counts the process by the letter ps shows for it. */
+		switch (state_letter(&p[i])) {
+		case 'R':
 			running++;
-		else if (p[i].state == 2)
-			stopped++;
-		else if (p[i].state == 4)
-			zombie++;
-		else
+			break;
+		case 'S':
+		case 'D':
 			sleeping++;
+			break;
+		case 'T':
+			stopped++;
+			break;
+		case 'Z':
+			zombie++;
+			break;
+		default:
+			/* An exiting or unknown process is in the total only. */
+			break;
+		}
 	}
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	elapsed = cpu_elapsed(&now);
@@ -289,7 +300,7 @@ draw(
 		ticks = p[i].cpu_ticks;
 		printf("%7d %-8.8s  20   0 %7s      0      0 %c %5.1f  0.0 "
 		       "%3llu:%02llu.%02llu %s\n",
-		       p[i].pid, u, virt, state_letter(p[i].state),
+		       p[i].pid, u, virt, state_letter(&p[i]),
 		       cpu_percent(&p[i], elapsed, &cursor),
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ / 60U),
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ % 60U),
@@ -441,19 +452,15 @@ user_name(
 	return b;
 }
 
-/* Supports the state letter operation. */
+/* Gives the letter ps shows for a process's state. */
 static char
 state_letter(
-	unsigned state)
+	const struct process_info *info)
 {
-	char function_result;
-	static const char map[] = "?RTXZX";
-
-	/* Computes the function result. */
-	function_result = state < sizeof(map) - 1U ? map[state] : '?';
-
-	/* Returns the computed result. */
-	return function_result;
+	/* The same rule as ps: R, S, D, T, Z, X or ?. */
+	return ps_state_letter(info->state, info->threads,
+	    info->sleeping_threads, info->uninterruptible_threads,
+	    info->command[0] == '\0');
 }
 
 /* Supports the leaf operation. */

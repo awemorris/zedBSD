@@ -1549,7 +1549,8 @@ ps_value(
 	case PS_FIELD_STATE:
 		(void)snprintf(buffer, size, "%c",
 		    ps_state_letter(info->state, info->threads,
-		        info->sleeping_threads));
+		        info->sleeping_threads, info->uninterruptible_threads,
+		        info->command[0] == '\0'));
 		break;
 	case PS_FIELD_WCHAN:
 		/* Where the process waits: an address for root, "-" for others. */

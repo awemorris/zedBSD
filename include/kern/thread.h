@@ -157,8 +157,8 @@ struct thread {
 	struct wait_token wait_token;
 
 	/*
-	 * Where this thread sleeps, for the diagnostic of BUG-788 and the
-	 * sleep state of BUG-789.  Only the thread itself writes them, around
+	 * Where this thread sleeps, for the sleep diagnostic and the sleep
+	 * state of a process.  Only the thread itself writes them, around
 	 * each sleep: wait_pc is the address the sleep was entered from (zero
 	 * while the thread is not asleep), wait_name the name of the queue it
 	 * waits on (empty when none), wait_interruptible whether a signal can
@@ -392,6 +392,28 @@ void
 kern_thread_sleep_until_locked(
 	uint64_t deadline,
 	struct spinlock *lock);
+
+/*
+ * Sleeps with a condition lock let go, for a wait that a signal can end.
+ *
+ * Like kern_thread_sleep_until_locked(), except that the sleep is recorded
+ * as open to a signal and a deadline of zero stays "no deadline".  The
+ * caller loops on its own condition and checks for signals after each
+ * return, as the system calls that wait for one do.
+ *
+ * Input: deadline as for sched_sleep_locked() (zero: until woken); lock, a
+ * spinlock the caller holds, not NULL; name, the label of the wait shown by
+ * the diagnostics, or NULL.
+ * Output: none.  lock is held on return.
+ * Precondition: as for kern_thread_sleep_until_locked().
+ * Errors: none are reported.
+ * Untrusted input: a NULL lock stops the kernel.
+ */
+void
+kern_thread_sleep_signal_locked(
+	uint64_t deadline,
+	struct spinlock *lock,
+	const char *name);
 
 /*
  * Waits until a thread has ended.

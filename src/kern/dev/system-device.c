@@ -1230,6 +1230,42 @@ system_show_console(
 	return 0;
 }
 
+/*
+ * Tells whether a thread can run, sleeps, or is gone, from its scheduling
+ * state.
+ *
+ * The state is read once without the scheduler's lock, as thread_wait() reads
+ * it; a value that is already out of date is a valid snapshot.  The idle
+ * threads are never counted: they always run and say nothing of a process.
+ * The caller holds the lock of the process the thread belongs to.
+ */
+static unsigned
+system_thread_class(
+	struct thread *thread)
+{
+	unsigned state;
+
+	/* A kernel idle thread is not a thread of work. */
+	if ((thread->flags & THREAD_FLAG_IDLE) != 0U)
+		return WAIT_THREAD_GONE;
+
+	/* Reads the state once. */
+	state = atomic_raw_load_acquire((volatile unsigned *)&thread->state);
+
+	/* Ready, running or being made: the thread can run. */
+	if (state == THREAD_NEW ||
+	    state == THREAD_RUNNABLE ||
+	    state == THREAD_RUNNING)
+		return WAIT_THREAD_RUNS;
+
+	/* Asleep in the kernel. */
+	if (state == THREAD_SLEEPING)
+		return WAIT_THREAD_SLEEPS;
+
+	/* Ended, joined or not, or on the way out: gone. */
+	return WAIT_THREAD_GONE;
+}
+
 /* Describes the first process at or after a process identifier. */
 static int
 system_get_process(
@@ -1268,7 +1304,6 @@ system_get_process(
 	}
 
 	output.state = process->state;
-	output.threads = process->thread_count;
 	output.process_group = process->pgrp;
 	output.session = process->session;
 	output.nice_value = process->nice_value;
@@ -1296,12 +1331,17 @@ system_get_process(
 	wait_summary_init(&waiting);
 	for (thread = process->threads; thread != NULL;
 	     thread = thread->proc_next)
-		wait_summary_add(&waiting, thread->wait_pc,
-		    thread->wait_interruptible, thread->wait_name);
+		wait_summary_add_thread(&waiting, system_thread_class(thread),
+		    thread->wait_pc, thread->wait_interruptible,
+		    thread->wait_name);
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
-	/* The number of sleeping threads is public; where they sleep is root's. */
+	/*
+	 * The threads that can run or sleep, and how many sleep, are public;
+	 * where and how they sleep is root's.
+	 */
+	output.threads = waiting.live;
 	output.sleeping_threads = waiting.sleeping;
 	if (caller_credential != NULL &&
 	    caller_credential->euid == 0) {
