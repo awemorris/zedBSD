@@ -644,56 +644,18 @@ read_edit_list(
 	struct mp4_track *track,
 	struct media_track *info)
 {
-	struct mf_box edts;
-	struct mf_box elst;
-	const unsigned char *entry;
-	uint32_t count;
-	uint32_t i;
-	uint64_t segment;
-	int64_t media_time;
-	size_t entry_size;
-	int64_t delay_us;
-	int error;
+	int64_t shift;
+	int64_t end_us;
+	int found;
 
-	/* The edit box and its list. */
-	error = mf_box_find(trak->payload, trak->size, "edts", &edts);
-	if (error == 0)
-		error = mf_box_find(edts.payload, edts.size, "elst", &elst);
-
-	/* No list (or a damaged one): no shift. */
-	if (error != 0 || elst.size < 8U)
+	/* The shift and the end of the presentation, when the list says them. */
+	found = mf_mp4_edit_shift(trak, movie_timescale, track->timescale, &shift, &end_us);
+	if (found == 0)
 		return;
 
-	/* Its entries, 12 bytes each in version 0 and 20 in version 1. */
-	entry_size = 12U;
-	if (elst.payload[0] == 1U)
-		entry_size = 20U;
-
-	/* The count of entries. */
-	count = mf_be32(elst.payload + 4);
-	delay_us = 0;
-	for (i = 0; i < count && 8U + ((size_t)i + 1U) * entry_size <= elst.size; i++) {
-		/* The segment's length (movie timescale) and the media time it starts at. */
-		entry = elst.payload + 8U + (size_t)i * entry_size;
-		if (entry_size == 20U) {
-			segment = mf_be64(entry);
-			media_time = (int64_t)mf_be64(entry + 8);
-		} else {
-			segment = mf_be32(entry);
-			media_time = (int32_t)mf_be32(entry + 4);
-		}
-
-		/* An empty edit delays what follows. */
-		if (media_time == -1) {
-			delay_us += mf_scale_us((int64_t)(segment & 0x7fffffffffffffffULL), movie_timescale);
-			continue;
-		}
-
-		/* The first real edit: the presentation starts at its media time, after the delay. */
-		track->shift = media_time - (delay_us * (int64_t)track->timescale) / 1000000;
-		info->end_us = delay_us + mf_scale_us((int64_t)(segment & 0x7fffffffffffffffULL), movie_timescale);
-		return;
-	}
+	/* The track keeps the shift (its timescale's units) and the file the end. */
+	track->shift = shift;
+	info->end_us = end_us;
 }
 
 /*
