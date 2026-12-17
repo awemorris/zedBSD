@@ -57,8 +57,8 @@ shell_cpu_resize(
  * the new size).
  *
  * Returns 0 once the frame is shown or dropped (*dropped says which),
- * EAGAIN when the window cannot take it now (the caller shows it again
- * after the next dispatch), or an error number.
+ * EAGAIN or EBUSY when the window cannot take it now (the caller shows it
+ * again after the next dispatch), or an error number.
  */
 int
 shell_cpu_show(

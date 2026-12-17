@@ -110,6 +110,8 @@ struct ph_window {
 	char chosen[PH_PATH_MAX];
 	int dirty;
 	int resized;
+	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+	int present_busy;
 	int moving;
 	int glass_decided;
 
@@ -1616,6 +1618,9 @@ ph_draw(
 	}
 	if (status == EAGAIN)
 		photos->resized = 1;
+	photos->present_busy = (status == EBUSY);
+	if (photos->present_busy)
+		photos->dirty = 1;
 
 	/* The keys no widget took are the view's; it draws again. */
 	for (;;) {
@@ -1762,13 +1767,13 @@ ph_wait(
 		pace = kl_window_frame_wait(photos->window, now_us);
 
 	/* A frame due now. */
-	if (pace == 0 && photos->dirty)
+	if (pace == 0 && !photos->present_busy && photos->dirty)
 		return 0;
-	if (pace == 0 && photos->lit_changed)
+	if (pace == 0 && !photos->present_busy && photos->lit_changed)
 		return 0;
 
-	/* A widget moving. */
-	if (pace == 0 && photos->moving)
+	/* Something moving, or a frame the compositor could not take yet (it waits for a buffer it gives back, which arrives as an event). */
+	if (pace == 0 && (photos->moving || photos->present_busy))
 		return PH_MOVING_MS;
 
 	/* The thread at work: its results are looked for soon. */

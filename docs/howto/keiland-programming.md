@@ -480,8 +480,8 @@ hello_frame(
 	hello_draw(hello);
 	status = kl_window_present(hello->window, hello->pixels, hello->width);
 
-	/* The window's size changed under the frame: a new frame of the new size. */
-	if (status == EAGAIN) {
+	/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
+	if (status == EAGAIN || status == EBUSY) {
 		hello->resized = 1;
 		return 0;
 	}
@@ -604,7 +604,7 @@ if (hello->pointer_in)
 ```c
 status = kl_window_present(hello->window, hello->pixels, hello->width);
 /* ... */
-if (status == EAGAIN) {
+if (status == EAGAIN || status == EBUSY) {
 	hello->resized = 1;
 	return 0;
 }
@@ -664,7 +664,7 @@ Then it acts on the flags: first the new size, then one frame. Many inputs make 
 ### The rules
 
 - A frame is memory the program owns: premultiplied `0xAARRGGBB` words, with the stride counted in words ([lines 148-151](keiland-examples/02-window.c#L148-L151), [158](keiland-examples/02-window.c#L158)). Premultiplied means each colour channel is already multiplied by the alpha. An opaque pixel is unchanged by this.
-- `kl_window_present` copies or shows the frame. It returns `EAGAIN` when the window's size has changed. Respond by making a new frame of the new size and drawing again ([lines 204-208](keiland-examples/02-window.c#L204-L208)).
+- `kl_window_present` copies or shows the frame. It returns `EAGAIN` when the window's size has changed, and `EBUSY` when the compositor still reads every buffer of a window shown through shared memory (a buffer comes back as an event, so draw again after the next dispatch). Respond by making a new frame of the new size and drawing again ([lines 204-208](keiland-examples/02-window.c#L204-L208)).
 - `KL_WINDOW_RESIZE` means: call `kl_window_present_resize` and make a new frame ([lines 240-243](keiland-examples/02-window.c#L240-L243), [108-114](keiland-examples/02-window.c#L108-L114)).
 - `KL_WINDOW_CLOSE` is a request. The program decides what to do. This one ends; another might ask "Save changes?" ([lines 244-247](keiland-examples/02-window.c#L244-L247)).
 - Coordinates in an input are in the surface's pixels. Times are `CLOCK_MONOTONIC` microseconds; `kl_clock_us()` reads that clock.
@@ -687,7 +687,7 @@ The headers are [keiland_window.h](../../userland/desktop/include/keiland/keilan
 - Drawing inside the input handler. Many inputs can arrive between two frames; draw once, after the queue is empty.
 - Forgetting to release the old canvas when the frame is remade.
 - Counting the stride in bytes. It is in words.
-- Treating `EAGAIN` from `kl_window_present` as an error.
+- Treating `EAGAIN` or `EBUSY` from `kl_window_present` as an error.
 
 The window's titlebar is not drawn by the program at all. Next: how to describe it to the desktop.
 
@@ -976,8 +976,8 @@ colours_frame(
 	colours_draw(colours);
 	status = kl_window_present(colours->window, colours->pixels, colours->width);
 
-	/* The window's size changed under the frame: a new frame of the new size. */
-	if (status == EAGAIN) {
+	/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
+	if (status == EAGAIN || status == EBUSY) {
 		colours->resized = 1;
 		return 0;
 	}
@@ -1536,8 +1536,8 @@ counter_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(counter->window, counter->pixels, counter->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		counter->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -2182,8 +2182,8 @@ counter_frame(
 
 	/* Hands it to the compositor: the whole frame (count 0) or its parts. */
 	status = kl_window_present_parts(counter->window, counter->pixels, counter->width, parts, count);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		counter->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -2842,8 +2842,8 @@ greeter_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(greeter->window, greeter->pixels, greeter->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		greeter->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -3414,8 +3414,8 @@ counter_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(counter->window, counter->pixels, counter->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		counter->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -4109,8 +4109,8 @@ services_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(services->window, services->pixels, services->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		services->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -4743,8 +4743,8 @@ primes_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(primes->window, primes->pixels, primes->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		primes->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -5610,8 +5610,8 @@ language_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(language->window, language->pixels, language->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		language->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -6264,8 +6264,8 @@ network_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(network->window, network->pixels, network->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		network->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -7418,8 +7418,8 @@ sorter_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(sorter->window, sorter->pixels, sorter->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		sorter->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -8116,8 +8116,8 @@ shell_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(shell->window, shell->pixels, shell->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		shell->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */
@@ -8816,8 +8816,8 @@ requests_frame(
 
 	/* Hands it to the compositor. */
 	status = kl_window_present(requests->window, requests->pixels, requests->width);
-	if (status == EAGAIN) {
-		/* The window's size changed under the frame: a new frame of the new size. */
+	if (status == EAGAIN || status == EBUSY) {
+		/* The window's size changed under the frame, or no buffer was free: a new frame, after the events. */
 		requests->resized = 1;
 	} else if (status != 0) {
 		/* Refuses to go on when the frame could not be shown. */

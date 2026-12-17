@@ -1131,7 +1131,7 @@ shell_cpu_frame(
 
 	/* Shown; an old size's is dropped (the drawing thread draws the new size). */
 	error = shell_cpu_show(&state->cpu, &state->window, frame, &dropped);
-	if (error == EAGAIN)
+	if (error == EAGAIN || error == EBUSY)
 		return 2;
 	state->cpu_waiting = 0;
 	if (error != 0) {

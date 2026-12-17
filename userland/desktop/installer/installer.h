@@ -339,6 +339,7 @@ struct inst_app {
 	/* A frame is due, something moves, the window changed size, closed or was asked to quit. */
 	int dirty;
 	int moving;
+	int busy;
 	int resized;
 	int closed;
 	int quit;

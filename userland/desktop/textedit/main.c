@@ -146,6 +146,9 @@ static struct kl_ui *main_panel_input;
 /* Whether the fingers or the view's scroll still move (the loop draws the next frame soon). */
 static int main_moving;
 
+/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+static int main_busy;
+
 /*
  * The Find and Replace panels' fields (BUG-248, ws128-p003): the text to
  * find (both panels') and its replacement, filled from the editor each
@@ -658,6 +661,10 @@ main_loop(
 		if (main_app.dirty)
 			timeout = 0;
 
+		/* A frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
+		if (main_busy && (main_app.dirty || timeout > MAIN_FRAME_MS))
+			timeout = MAIN_FRAME_MS;
+
 		/* Until READY is told, no later than its time without the keyboard. */
 		if (!ready_told) {
 			due = 0;
@@ -769,7 +776,7 @@ main_loop(
 	}
 }
 
-/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown. */
+/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown.  A frame the compositor cannot take yet (its buffers are all in use) is drawn again after the next dispatch. */
 static int
 main_frame(void)
 {
@@ -799,7 +806,15 @@ main_frame(void)
 		te_glass_refresh(&main_glass, &main_app);
 		status = kl_window_present(main_window.kui, main_pixels, (size_t)main_width);
 		if (status == 0) {
+			main_busy = 0;
 			main_text_caret();
+			return 0;
+		}
+
+		/* No buffer is free: nothing to remake, the frame comes again once the events are dispatched. */
+		if (status == EBUSY) {
+			main_busy = 1;
+			main_app.dirty = 1;
 			return 0;
 		}
 

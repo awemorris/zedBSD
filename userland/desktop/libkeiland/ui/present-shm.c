@@ -34,7 +34,7 @@
  */
 static unsigned shm_serial;
 
-static struct keiui_shm_buffer *shm_ready(struct kl_window *window);
+static int shm_ready(struct kl_window *window, struct keiui_shm_buffer **out);
 static void shm_release(void *data, struct wl_buffer *buffer);
 
 /* A buffer given back by the compositor. */
@@ -43,9 +43,10 @@ static const struct wl_buffer_listener shm_listener = {
 };
 
 /*
- * Shows a frame through a shared-memory buffer.  Returns 0, EAGAIN when
- * the compositor still reads both buffers (the frame is drawn again
- * later), or an errno value of making a buffer.
+ * Shows a frame through a shared-memory buffer.  Returns 0, EBUSY when
+ * the compositor still reads both buffers (nothing was shown; the frame
+ * is drawn again once a buffer was given back, which takes the window's
+ * events being dispatched), or an errno value of making a buffer.
  */
 int
 keiui_shm_present(
@@ -55,11 +56,12 @@ keiui_shm_present(
 {
 	struct keiui_shm_buffer *buffer;
 	int line;
+	int error;
 
 	/* A buffer the compositor does not read, of the frame's size. */
-	buffer = shm_ready(window);
-	if (buffer == NULL)
-		return EAGAIN;
+	error = shm_ready(window, &buffer);
+	if (error != 0)
+		return error;
 
 	/* The frame's rows into it. */
 	for (line = 0; line < buffer->height; line++)
@@ -177,10 +179,11 @@ keiui_shm_free(
 	memset(buffer, 0, sizeof(*buffer));
 }
 
-/* Finds a buffer the compositor has given back, of the frame's size (remade when the size changed); NULL when none is free. */
-static struct keiui_shm_buffer *
+/* Finds a buffer the compositor has given back, of the frame's size (remade when the size changed).  Returns 0 and the buffer, EBUSY when none is free, or the errno value of making one. */
+static int
 shm_ready(
-	struct kl_window *window)
+	struct kl_window *window,
+	struct keiui_shm_buffer **out)
 {
 	struct keiui_shm_buffer *buffer;
 	int index;
@@ -193,19 +196,22 @@ shm_ready(
 			continue;
 
 		/* Of the size already. */
-		if (buffer->buffer != NULL && buffer->width == (int)window->shm_width && buffer->height == (int)window->shm_height)
-			return buffer;
+		if (buffer->buffer != NULL && buffer->width == (int)window->shm_width && buffer->height == (int)window->shm_height) {
+			*out = buffer;
+			return 0;
+		}
 
 		/* Remade at the size. */
 		keiui_shm_free(buffer);
 		error = keiui_shm_make(window, buffer, (int)window->shm_width, (int)window->shm_height);
 		if (error != 0)
-			return NULL;
-		return buffer;
+			return error;
+		*out = buffer;
+		return 0;
 	}
 
 	/* Both are the compositor's still. */
-	return NULL;
+	return EBUSY;
 }
 
 /* The compositor gave a buffer back: free to draw into. */

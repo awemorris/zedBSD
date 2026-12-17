@@ -48,6 +48,9 @@
 /* How often the menus' state is checked at most while no input arrives, in milliseconds. */
 #define MAIN_MENU_CHECK_MS	250U
 
+/* The wait while a frame the compositor could not take yet is drawn again, in milliseconds. */
+#define MAIN_BUSY_WAIT_MS	16
+
 /*
  * The longest single wait for a moment far ahead (the end of a long
  * timeout), in milliseconds; the loop works the rest out again when it
@@ -133,6 +136,9 @@ static struct fm_touch main_touch;
 
 /* In how many milliseconds the fingers want the next round (-1: none). */
 static int main_touch_due = -1;
+
+/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+static int main_busy;
 
 /*
  * The desktop's system (libkeiland's kl_system_*, ws132-p005): the
@@ -812,7 +818,7 @@ main_loop(
 	}
 }
 
-/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown. */
+/* Draws and shows a frame, remaking the swapchain when it is out of date; nonzero when it cannot be shown.  A frame the compositor cannot take yet (its buffers are all in use) is drawn again after the next dispatch. */
 static int
 main_frame(void)
 {
@@ -903,7 +909,15 @@ main_frame(void)
 		if (shown - started > MAIN_SLOW_FRAME_MS)
 			fm_log("SLOW-FRAME draw=%lu present=%lu copy=%u acquire=%u queue=%u wait=%u", (unsigned long)(drawn - started), (unsigned long)(shown - drawn), main_present.copy_ms, main_present.acquire_ms, main_present.present_ms, main_present.wait_ms);
 		if (result == VK_SUCCESS) {
+			main_busy = 0;
 			main_text_input();
+			return 0;
+		}
+
+		/* No buffer is free: nothing to remake, the frame comes again once the events are dispatched. */
+		if (result == VK_NOT_READY) {
+			main_busy = 1;
+			main_app.dirty = 1;
 			return 0;
 		}
 
@@ -1083,8 +1097,12 @@ main_timeout(
 	    main_app.hover_moved != 0 ||
 	    main_app.damage_pending != 0) {
 		pace = kl_window_frame_wait(main_window.kui, kl_clock_us());
-		if (pace == 0)
-			return 0;
+		if (pace == 0) {
+			/* A frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
+			if (!main_busy)
+				return 0;
+			pace = MAIN_BUSY_WAIT_MS;
+		}
 	}
 
 	/* Nothing due yet: the wait has no end, except the end of the run when a timeout was given, and the frame's pace. */

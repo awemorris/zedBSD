@@ -75,8 +75,10 @@ se_present_resize(
 /*
  * Shows a frame of the presenter's size, all of it (count 0), or only the
  * parts that changed since the last frame.  Returns VK_SUCCESS,
- * VK_ERROR_OUT_OF_DATE_KHR when the frames need the window's new size, or
- * another error with the call that failed.
+ * VK_ERROR_OUT_OF_DATE_KHR when the frames need the window's new size,
+ * VK_NOT_READY when the compositor still reads every buffer (the frame is
+ * drawn again after the window's events were dispatched), or another error
+ * with the call that failed.
  */
 VkResult
 se_present_frame(
@@ -98,9 +100,11 @@ se_present_frame(
 	present->present_ms = times.present_ms;
 	present->wait_ms = times.wait_ms;
 
-	/* A stale swapchain asks for the new size, any other refusal is a failure. */
+	/* A stale swapchain asks for the new size, no free buffer asks for the frame again after the events, any other refusal is a failure. */
 	if (error == EAGAIN)
 		return VK_ERROR_OUT_OF_DATE_KHR;
+	if (error == EBUSY)
+		return VK_NOT_READY;
 	if (error != 0)
 		return VK_ERROR_DEVICE_LOST;
 

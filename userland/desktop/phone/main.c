@@ -179,6 +179,8 @@ struct ph_window {
 	/* The pointer's buttons held now: while one is, a motion that moves a held widget draws the whole window (a drag); otherwise only one that lights another widget draws its part (BUG-226). */
 	unsigned buttons_held;
 	int resized;
+	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
+	int present_busy;
 	int moving;
 	int glass_decided;
 
@@ -928,6 +930,9 @@ ph_draw(
 	}
 	if (status == EAGAIN)
 		phone->resized = 1;
+	phone->present_busy = (status == EBUSY);
+	if (phone->present_busy)
+		phone->dirty = 1;
 
 	/* The keys no widget took, and the input that met no widget. */
 	for (;;) {
@@ -963,13 +968,13 @@ ph_wait(
 		pace = kl_window_frame_wait(phone->window, now_us);
 
 	/* A frame due now (or its lit part), or requests to carry out (which do not wait for the compositor). */
-	if (pace == 0 && (phone->dirty || phone->lit_changed))
+	if (pace == 0 && !phone->present_busy && (phone->dirty || phone->lit_changed))
 		return 0;
 	if (phone->view.request_count != 0U)
 		return 0;
 
-	/* Something moving. */
-	if (pace == 0 && phone->moving)
+	/* Something moving, or a frame the compositor could not take yet (it waits for a buffer it gives back, which arrives as an event). */
+	if (pace == 0 && (phone->moving || phone->present_busy))
 		return PH_MOVING_MS;
 
 	/* Previews being made are looked at again soon. */
