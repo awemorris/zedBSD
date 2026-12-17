@@ -551,7 +551,8 @@ static const struct xe_context_layout xe_contexts_xe2 = {
 	},
 	4096U + 96U * 4U,
 	xe_lrc_xe2_render_state,
-	sizeof(xe_lrc_xe2_render_state) / sizeof(xe_lrc_xe2_render_state[0])
+	sizeof(xe_lrc_xe2_render_state) / sizeof(xe_lrc_xe2_render_state[0]),
+	0U, 0U
 };
 
 /*
@@ -594,7 +595,15 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		&xe_contexts_xe2,
 		1U, 1U,
 		xe_settings_xe2_graphics,
-		sizeof(xe_settings_xe2_graphics) / sizeof(xe_settings_xe2_graphics[0])
+		sizeof(xe_settings_xe2_graphics) / sizeof(xe_settings_xe2_graphics[0]),
+		0U, 0U, 0U,
+		NULL, 0U,
+		0U, 0U, 0U, 0U,
+		0U, 0U,
+
+		/* Xe2_LPG has range invalidations, address space IDs and the GGTT invalidation descriptors. */
+		1U, 1U, 1U,
+		0U, 0U, 0U
 	},
 	{
 		1270U, "Xe_LPG", 0U,
@@ -608,7 +617,13 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		NULL, 0U,
 		NULL,
 		0U, 0U,
-		NULL, 0U
+		NULL, 0U,
+		0U, 0U, 0U,
+		NULL, 0U,
+		0U, 0U, 0U, 0U,
+		0U, 0U,
+		0U, 0U, 0U,
+		0U, 0U, 0U
 	},
 	{
 		1271U, "Xe_LPG", 0U,
@@ -622,7 +637,13 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		NULL, 0U,
 		NULL,
 		0U, 0U,
-		NULL, 0U
+		NULL, 0U,
+		0U, 0U, 0U,
+		NULL, 0U,
+		0U, 0U, 0U, 0U,
+		0U, 0U,
+		0U, 0U, 0U,
+		0U, 0U, 0U
 	},
 	{
 		1274U, "Xe_LPG+", 0U,
@@ -636,7 +657,13 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		NULL, 0U,
 		NULL,
 		0U, 0U,
-		NULL, 0U
+		NULL, 0U,
+		0U, 0U, 0U,
+		NULL, 0U,
+		0U, 0U, 0U, 0U,
+		0U, 0U,
+		0U, 0U, 0U,
+		0U, 0U, 0U
 	}
 };
 
@@ -680,7 +707,8 @@ static const struct xe_media_ip xe_media_ips[] = {
 		sizeof(xe_guc_workarounds_xe2_media) / sizeof(xe_guc_workarounds_xe2_media[0]),
 		1U,
 		xe_settings_xe2_media,
-		sizeof(xe_settings_xe2_media) / sizeof(xe_settings_xe2_media[0])
+		sizeof(xe_settings_xe2_media) / sizeof(xe_settings_xe2_media[0]),
+		0U, 0U
 	},
 	{
 		1300U, "Xe_LPM+", 0U,
@@ -689,7 +717,8 @@ static const struct xe_media_ip xe_media_ips[] = {
 		0U, 1U,
 		NULL, 0U,
 		0U,
-		NULL, 0U
+		NULL, 0U,
+		0U, 0U
 	}
 };
 
