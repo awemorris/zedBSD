@@ -117,6 +117,7 @@ main(
 	wait_summary_add_thread(&summary, WAIT_THREAD_SLEEPS, 0U, 1U, "stale");
 	check_number("no address: sleeping", summary.sleeping, 1U);
 	check_number("no address: first pc", summary.first_pc, 0U);
+	check_text("no address: name", summary.first_name, "");
 	wait_summary_add_thread(&summary, WAIT_THREAD_SLEEPS, 0xa000U, 1U, "later");
 	check_number("then address: sleeping", summary.sleeping, 2U);
 	check_number("then address: first pc", summary.first_pc, 0xa000U);
