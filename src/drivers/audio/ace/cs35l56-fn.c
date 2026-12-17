@@ -49,21 +49,6 @@
 /* The most file names one amplifier tries. */
 #define FN_NAMES_MAX		4U
 
-/*
- * The data of one amplifier: the amplifier itself and what the codec's list
- * said of it.
- *
- * One instance stands for one amplifier.  The controller allocates it with the
- * size the operations record states.  The list's values are copied at bind,
- * so the record that held them is not kept.
- */
-struct cs35l56_fn {
-	struct cs35l56 amp;
-	unsigned number;
-	uint32_t type;
-	uint32_t select_mask;
-};
-
 /* Forward declarations of the static functions. */
 static void fn_bind(void *priv, const struct ace_ctrl_bus *bus, const struct ace_fn_child *child, struct mutex *amp_mutex);
 static int fn_probe(void *priv);

@@ -47,6 +47,7 @@
 #include <drivers/pci/pci.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/sched-priority.h>
 #include <drivers/kapi/thread.h>
@@ -178,6 +179,9 @@ static int ace_pci_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_map(struct ace_controller *ctl, const char **stage);
 static int ace_pci_discover(struct ace_controller *ctl, const char **stage);
 static int ace_pci_supported(const struct ace_controller *ctl);
+static int ace_pci_fn_create(struct ace_controller *ctl);
+static void ace_pci_fn_free(struct ace_controller *ctl);
+static void ace_pci_codec_power_off(struct ace_controller *ctl);
 static int ace_pci_irq_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_streams_init(struct ace_controller *ctl);
 static void ace_pci_streams_put(struct ace_controller *ctl);
@@ -304,6 +308,7 @@ ace_pci_detach(
 	if (error != 0)
 		return error;
 
+	ace_pci_fn_free(ctl);
 	kern_free(ctl);
 
 	/* Succeeded: the PCI core may clear the binding. */
@@ -320,7 +325,6 @@ ace_pci_suspend(
 {
 	struct ace_controller *ctl;
 	enum ace_ctl_state state;
-	unsigned count;
 	unsigned index;
 	unsigned flags;
 	int error;
@@ -387,16 +391,15 @@ ace_pci_suspend(
 	flags = ace_pci_flags(ctl);
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
 		/* The amplifiers settle before the codec's clock that feeds them goes. */
-		count = ctl->acpi.sidecar_count;
-		if (count > 2U)
-			count = 2U;
-
 		for (index = 0;
-		     index < count;
+		     index < ctl->amp_slots;
 		     index++) {
+			if (ctl->amps[index].ops == NULL)
+				continue;
+
 			mutex_lock(&ctl->amp_mutex);
 
-			error = cs35l56_suspend(&ctl->amp[index]);
+			error = ctl->amps[index].ops->suspend(ctl->amps[index].priv);
 
 			mutex_unlock(&ctl->amp_mutex);
 
@@ -404,7 +407,7 @@ ace_pci_suspend(
 				kern_logf("ace: amp %u suspend failed: %d\n", index, error);
 		}
 
-		cs42l43_power_off(&ctl->codec);
+		ace_pci_codec_power_off(ctl);
 	}
 
 	/* Stops the manager, the link and the controller. */
@@ -506,8 +509,8 @@ ace_pci_shutdown(
 		flags = ace_pci_flags(ctl);
 
 		/* The codec is muted first so the stop makes no click. */
-		if ((flags & ACE_FLAG_LINK_ON) != 0U)
-			(void)cs42l43_mute(&ctl->codec, 1);
+		if ((flags & ACE_FLAG_LINK_ON) != 0U && ctl->fn_count != 0U)
+			(void)ctl->fn[0].ops->mute(ctl->fn[0].priv, 1);
 
 		/* The streams stop: the data ports, the DMA and the clock. */
 		ace_audio_park(ctl, ACE_PARK_BROKEN);
@@ -796,13 +799,6 @@ ace_pci_attach(
 	ACE_WAITQ_BIND(&ctl->quiesce_wq, &ctl->irq_lock);
 	ACE_WAITQ_BIND(&ctl->ready_wq, &ctl->ctl_mutex);
 
-	/*
-	 * Binds the two speaker amplifiers to the codec's SPI master: the left
-	 * one is on chip select 0 and the right one on chip select 1.
-	 */
-	cs35l56_bind(&ctl->amp[0], &ctl->codec, 0, 0, &ctl->amp_mutex);
-	cs35l56_bind(&ctl->amp[1], &ctl->codec, 1, 1, &ctl->amp_mutex);
-
 	/* Gives the PCI core an owner before the first hardware acquisition. */
 	error = drv_pci_device_set_driver_data(device, ctl);
 	if (error != 0) {
@@ -833,6 +829,7 @@ ace_pci_attach(
 
 		/* Removes the PCI core's pointer, then the controller. */
 		(void)drv_pci_device_set_driver_data(device, NULL);
+		ace_pci_fn_free(ctl);
 		kern_free(ctl);
 
 		return error;
@@ -1584,6 +1581,11 @@ ace_pci_discover(
 	if (error != 0)
 		return error;
 
+	/* The vendor properties of the peripheral's functions are what the codec's driver reads. */
+	error = ace_acpi_bag_read(pci_adr, &ctl->acpi_bag);
+	if (error != 0)
+		return error;
+
 	error = sdw_adr_decode(ctl->acpi.peripheral_adr, &ctl->codec_adr);
 	if (error != 0)
 		return error;
@@ -1607,6 +1609,12 @@ ace_pci_discover(
 		ctl->shape.mclk_hz = ctl->acpi.link0.ip_clock_hz / 2U;
 
 	ace_pci_log_links(ctl);
+
+	/* The drivers of the codec and the amplifiers are made once the layout is settled. */
+	*stage = "fn";
+	error = ace_pci_fn_create(ctl);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the controller's layout is known. */
 	return 0;
@@ -1668,6 +1676,174 @@ ace_pci_supported(
 
 	/* Succeeded: the codec and the amplifiers are supported. */
 	return 0;
+}
+
+/*
+ * Makes the drivers of the codec the firmware lists and of the amplifiers
+ * under it.
+ *
+ * The codec's operations are found by the peripheral's manufacturer and part
+ * and the codec's data is created from the firmware's properties; it then
+ * lists its amplifiers, and each one that has a driver is bound to the codec's
+ * control bus.  The data lives in the controller until the driver allocates
+ * it, so the controller serves one codec and two amplifiers; what exceeds that
+ * is left out and logged.  Returns 0 when the drivers are made, an error when
+ * the codec's driver refuses the firmware's properties.
+ */
+static int
+ace_pci_fn_create(
+	struct ace_controller *ctl)
+{
+	const struct ace_fn_codec_entry *entry;
+	const struct ace_codec_ops *ops;
+	const struct ace_amp_ops *amp_ops;
+	const struct ace_fn_amp_entry *amp_entry;
+	const struct ace_ctrl_bus *bus;
+	struct ace_fn_child child[ACE_FN_CHILDREN_MAX];
+	struct ace_fn_env env;
+	unsigned count;
+	unsigned index;
+	unsigned slot;
+	int error;
+
+	/* The tables are searched by the codec's address; one the table does not know is left alone. */
+	entry = NULL;
+	if (ctl->codec_adr.manufacturer <= 0xFFFFU && ctl->codec_adr.part <= 0xFFFFU) {
+		entry = ace_fn_codec_find(ace_fn_codecs,
+					  ace_fn_codec_count,
+					  (uint16_t)ctl->codec_adr.manufacturer,
+					  (uint16_t)ctl->codec_adr.part);
+	}
+	if (entry == NULL || entry->ops == NULL)
+		return ENODEV;
+
+	ops = entry->ops;
+
+	/* A second codec has no storage until the driver allocates it. */
+	if (ctl->fn_count >= ACE_FNS_EMBEDDED) {
+		kern_logf("ace: link 0: peripheral %04x:%04x ignored, one codec only until the driver allocates\n",
+			  ctl->codec_adr.manufacturer, ctl->codec_adr.part);
+
+		return 0;
+	}
+
+	/* The storage the controller holds must be large enough for the driver's data. */
+	if (ops->size > sizeof(ctl->codec_fn))
+		return ENOMEM;
+
+	/* What the codec's driver may look at while it is made. */
+	kern_memset(&env, 0, sizeof(env));
+	env.link = 0;
+	env.adr = ctl->acpi.peripheral_adr;
+	env.props = ctl->acpi_bag.prop;
+	env.prop_count = ctl->acpi_bag.count;
+	env.ssid_vendor = drv_pci_device_subvendor(ctl->pci);
+	env.ssid_device = drv_pci_device_subproduct(ctl->pci);
+
+	/* Makes the codec's data and asks it for its amplifiers. */
+	error = ops->create(&ctl->codec_fn, &env);
+	if (error != 0)
+		return error;
+
+	count = 0;
+	kern_memset(child, 0, sizeof(child));
+	error = ops->children(&ctl->codec_fn, child, ACE_FN_CHILDREN_MAX, &count);
+	if (error != 0)
+		return error;
+
+	ctl->fn[0].ops = ops;
+	ctl->fn[0].priv = &ctl->codec_fn;
+	ctl->fn[0].link = 0;
+	ctl->fn[0].acpi_index = 0;
+	ctl->fn[0].adr = ctl->codec_adr;
+	ctl->fn[0].dev_num = 0;
+	ctl->fn[0].present = 0;
+	ctl->fn[0].child_count = count;
+	ctl->fn_count = 1;
+
+	/* Binds each amplifier that has a driver to the control bus the codec lends. */
+	bus = NULL;
+	if (ops->child_bus != NULL)
+		bus = ops->child_bus(ctl->fn[0].priv);
+
+	for (index = 0;
+	     index < count && bus != NULL;
+	     index++) {
+		slot = child[index].number;
+
+		/* An amplifier beyond the storage the controller holds is left out. */
+		if (slot >= ACE_AMPS_EMBEDDED) {
+			kern_logf("ace: sidecar %u ignored, two amplifiers only until the driver allocates\n", slot);
+
+			continue;
+		}
+
+		/* A type with no driver leaves its slot empty. */
+		amp_entry = ace_fn_amp_find(ace_fn_amps, ace_fn_amp_count, entry->mfg, child[index].type);
+		if (amp_entry == NULL || amp_entry->ops == NULL)
+			continue;
+
+		amp_ops = amp_entry->ops;
+		if (amp_ops->size > sizeof(ctl->amp_fn[0]))
+			continue;
+
+		amp_ops->bind(&ctl->amp_fn[slot], bus, &child[index], &ctl->amp_mutex);
+
+		ctl->amps[slot].ops = amp_ops;
+		ctl->amps[slot].priv = &ctl->amp_fn[slot];
+		ctl->amps[slot].parent = 0;
+		if (ctl->amp_slots < slot + 1U)
+			ctl->amp_slots = slot + 1U;
+	}
+
+	/* Succeeded: the codec and its amplifiers have their drivers. */
+	return 0;
+}
+
+/*
+ * Gives back the drivers of the codec and the amplifiers.
+ *
+ * The data is held by the controller until the driver allocates it, so there
+ * is nothing to free; the tables are emptied so no stale pointer is left.
+ */
+static void
+ace_pci_fn_free(
+	struct ace_controller *ctl)
+{
+	unsigned index;
+
+	/* Every slot is emptied, whether or not its driver was made. */
+	for (index = 0;
+	     index < ACE_AMPS_MAX;
+	     index++) {
+		ctl->amps[index].ops = NULL;
+		ctl->amps[index].priv = NULL;
+	}
+
+	for (index = 0;
+	     index < ACE_FNS_MAX;
+	     index++) {
+		ctl->fn[index].ops = NULL;
+		ctl->fn[index].priv = NULL;
+	}
+
+	ctl->fn_count = 0;
+	ctl->amp_slots = 0;
+}
+
+/*
+ * Powers the codec down when there is one: it stops its clock and the jack
+ * bias.
+ */
+static void
+ace_pci_codec_power_off(
+	struct ace_controller *ctl)
+{
+	/* A controller whose codec was never made has nothing to power down. */
+	if (ctl->fn_count == 0U)
+		return;
+
+	ctl->fn[0].ops->power_off(ctl->fn[0].priv);
 }
 
 /*
@@ -2010,7 +2186,7 @@ ace_pci_release(
 
 	flags = ace_pci_flags(ctl);
 	if ((flags & ACE_FLAG_LINK_ON) != 0U)
-		cs42l43_power_off(&ctl->codec);
+		ace_pci_codec_power_off(ctl);
 	if ((flags & ACE_FLAG_CTRL_UP) != 0U)
 		(void)ace_ctrl_irq_enable(&ctl->io, 0);
 

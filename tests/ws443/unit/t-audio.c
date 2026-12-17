@@ -673,7 +673,7 @@ snap(
 	mutex_lock(&ctl->ctl_mutex);
 	out->state = ctl->dir[0].state;
 	out->pll_held = ctl->dir[0].pll_held;
-	out->pll_refs = ctl->codec.pll_refs;
+	out->pll_refs = ctl->codec_fn.codec.pll_refs;
 	out->ring = ctl->dir[0].ring;
 	out->ctl_state = ctl->state;
 	mutex_unlock(&ctl->ctl_mutex);
@@ -1118,7 +1118,7 @@ test_lifecycle(void)
 	CHECK(sim.entry0 == fake_audio_ring_bus(0));
 	CHECK_EQ_U32(byte_codec_chen(), 3);
 	CHECK_EQ_U32(codec_word(0x14000) & 1U, 1);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 
 	/* Fragments complete: the handler counts them for the framework and the position follows. */
 	CHECK_EQ_U32(ace_stream_position(ctl->dir[0].hda), 0);
@@ -1142,8 +1142,8 @@ test_lifecycle(void)
 	CHECK_EQ_U32(got.left, 50);
 	CHECK_EQ_U32(got.right, 50);
 	CHECK_EQ_U32(got.muted, 0);
-	CHECK_EQ_U32(ctl->codec.volume_left, 0x1E2);
-	CHECK_EQ_U32(ctl->codec.volume_right, 0x1E2);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_left, 0x1E2);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_right, 0x1E2);
 
 	/* A value out of range is refused and changes nothing. */
 	volume.muted = 2;
@@ -1158,7 +1158,7 @@ test_lifecycle(void)
 	check_idle_hw();
 	CHECK_EQ_U32(ace_stream_position(ctl->dir[0].hda), 0);
 	CHECK_EQ_U32(sim.stale_reads, stale);
-	CHECK_EQ_U32(ctl->codec.muted, 1);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 1);
 	CHECK_EQ_U32(byte_codec_chen(), 0);
 
 	/* Opened again, it starts from the beginning of the ring. */
@@ -1698,8 +1698,8 @@ test_volume_unusable(void)
 	volume.right = 25;
 	volume.muted = 0;
 	CHECK_EQ_INT(fake_audio_volume_set(&volume), 0);
-	CHECK_EQ_U32(ctl->codec.volume_left, 0x1C4);
-	CHECK_EQ_U32(ctl->codec.volume_right, 0x1C4);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_left, 0x1C4);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_right, 0x1C4);
 	down();
 }
 
@@ -1839,7 +1839,7 @@ test_shutdown(void)
 	CHECK_EQ_U32(reg32(ACE_REG_INTCTL) & (1U << PLAY_INDEX), 0);
 	CHECK_EQ_U32(reg32(ACE_REG_INTCTL) & (ACE_INT_GIE | ACE_INT_CIE), 0);
 	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
-	CHECK_EQ_U32(ctl->codec.muted, 1);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 1);
 	CHECK_EQ_U32(ace_pci_flags(ctl) & ACE_FLAG_LINK_ON, 0);
 	CHECK_EQ_U32(reg32(LCTL) & (LCTL_INTEN | SPA), 0);
 	CHECK_EQ_U32(byte_codec_chen(), 0);

@@ -1236,7 +1236,7 @@ wait_amp_state(
 	now = CS35L56_ABSENT;
 	for (waited = 0; waited < ms; waited++) {
 		mutex_lock(&ctl->amp_mutex);
-		now = ctl->amp[index].state;
+		now = ctl->amp_fn[index].amp.state;
 		mutex_unlock(&ctl->amp_mutex);
 		if (now == state)
 			return 1;

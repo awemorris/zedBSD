@@ -16,7 +16,33 @@
 #ifndef ACE_CS42L43_FN_H
 #define ACE_CS42L43_FN_H
 
+#include <stdint.h>
+
 #include "ace-fn.h"
+#include "cs42l43.h"
+
+/* The most amplifiers the codec's property list may name. */
+#define CS42L43_FN_SIDECARS_MAX	4U
+
+/*
+ * The data of one codec: the codec itself, the control bus it lends and the
+ * amplifier list the vendor properties gave.
+ *
+ * One instance stands for one codec on the bus.  The controller holds it,
+ * with the size the operations record states.  The amplifier list is copied
+ * out of the property array at creation, so the array is not kept.
+ */
+struct cs42l43_fn {
+	/* fields: begin */
+	struct cs42l43 codec;
+	struct ace_ctrl_bus spi;
+	unsigned child_count;
+	uint32_t child_type[CS42L43_FN_SIDECARS_MAX];
+	uint32_t child_mask[CS42L43_FN_SIDECARS_MAX];
+	unsigned child_cal_valid[CS42L43_FN_SIDECARS_MAX];
+	unsigned child_cal_index[CS42L43_FN_SIDECARS_MAX];
+	/* fields: end */
+};
 
 /*
  * The operations of the CS42L43 codec's driver.

@@ -85,7 +85,7 @@ snap_cap(
 	mutex_lock(&ctl->ctl_mutex);
 	out->state = ctl->dir[1].state;
 	out->pll_held = ctl->dir[1].pll_held;
-	out->pll_refs = ctl->codec.pll_refs;
+	out->pll_refs = ctl->codec_fn.codec.pll_refs;
 	out->ring = ctl->dir[1].ring;
 	out->ctl_state = ctl->state;
 	mutex_unlock(&ctl->ctl_mutex);
@@ -376,12 +376,12 @@ test_capture_with_playback(void)
 	/* The playback first, then the recording. */
 	CHECK_EQ_INT(fake_audio_open(0), 0);
 	route_get(&out_before, &in, &jack);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	route_get(&out, &in, &jack);
 	CHECK_EQ_INT(out, out_before);
 	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	snap(&s);
 	CHECK_EQ_INT(s.state, ACE_STREAM_RUNNING);
 	CHECK_EQ_U32(s.pll_refs, 2);
@@ -397,7 +397,7 @@ test_capture_with_playback(void)
 	CHECK_EQ_INT(s.state, ACE_STREAM_RUNNING);
 	CHECK_EQ_U32(s.pll_refs, 1);
 	CHECK_EQ_U32(s.port_state, PORT_ENABLED);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	CHECK_EQ_U32(reg8(STREAM_CTL) & CTL_RUN, CTL_RUN);
 	route_get(&out, &in, &jack);
 	CHECK_EQ_INT(out, out_before);
@@ -413,7 +413,7 @@ test_capture_with_playback(void)
 	CHECK_EQ_U32(s.pll_refs, 1);
 	CHECK_EQ_U32(s.port_state, PORT_ENABLED);
 	CHECK_EQ_U32(reg8(CAP_CTL) & CTL_RUN, CTL_RUN);
-	CHECK_EQ_U32(ctl->codec.muted, 1);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 1);
 	route_get(&out, &in, &jack);
 	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x12);
@@ -422,7 +422,7 @@ test_capture_with_playback(void)
 
 	/* A playback starts beside the recording that runs. */
 	CHECK_EQ_INT(fake_audio_open(0), 0);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	route_get(&out, &in, &jack);
 	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
 	fake_audio_close(0);
@@ -610,7 +610,7 @@ test_jack_route(void)
 	CHECK_EQ_INT(s.state, ACE_STREAM_RUNNING);
 	CHECK_EQ_U32(s.port_state, PORT_ENABLED);
 	CHECK_EQ_U32(reg8(CAP_CTL) & CTL_RUN, CTL_RUN);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	hw_fragment();
 	cap_fragment();
 	CHECK_EQ_U32(fake_audio_interrupts(0), 1);
