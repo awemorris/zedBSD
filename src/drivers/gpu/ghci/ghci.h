@@ -753,6 +753,16 @@ struct ghci_display {
 	unsigned read_error_runs;
 	unsigned underflows;
 	unsigned errors_total;
+
+	/*
+	 * What the log was told: the underflows already reported, and for
+	 * each plane the flip the watch saw placed, since when, and whether
+	 * its missing record was reported.
+	 */
+	unsigned underflows_logged;
+	uint32_t watch_value[2];
+	uint64_t watch_tick[2];
+	int watch_logged[2];
 };
 
 /* The most memory ranges the bus decodes for a device: BAR0 and BAR2. */
@@ -1078,6 +1088,7 @@ extern const struct drv_gpu_scanout_ops ghci_scanout_ops;
 int ghci_display_attach(struct ghci_device *device);
 int ghci_display_start(struct ghci_device *device);
 void ghci_display_detach(struct ghci_device *device);
+void ghci_display_quiet(struct ghci_device *device);
 void ghci_display_session_close(struct ghci_device *device, struct ghci_session *session);
 void ghci_display_service(struct ghci_device *device, unsigned work);
 void ghci_display_interrupt(struct ghci_device *device);

@@ -45,7 +45,8 @@
 /* Every bit of IRQ_STATUS, which the start clears. */
 #define IRQ_ALL				0xffffffffU
 
-static int liveness(struct ghci_device *device, int want_interrupt);
+static int liveness(struct ghci_device *device, int want_interrupt, int *raised);
+static void poll_instead(struct ghci_device *device);
 static void release_memory(struct ghci_device *device);
 static int ring_room(struct ghci_device *device, uint32_t need, int log_entry);
 static void ring_store(struct ghci_device *device, uint32_t index, uint32_t word);
@@ -71,6 +72,7 @@ ghci_cp_start(
 	struct ghci_device *device)
 {
 	unsigned long irq;
+	int raised;
 	int error;
 
 	/* The ring's size: the glue's, or the default; a power of two between 4 KiB and 16 MiB. */
@@ -174,16 +176,57 @@ ghci_cp_start(
 	}
 	ghci_cp_run(device);
 
-	/* One fence must be written, with its interrupt unless the device is polled. */
-	error = liveness(device, !device->polled);
+	/* One fence must be written; a device with an interrupt should raise it too. */
+	error = liveness(device, !device->polled, &raised);
 	if (error != 0) {
 		log_registers(device, "first fence not written");
 		(void)ghci_cp_stop(device);
 		return EIO;
 	}
 
+	/* A processor that runs but whose interrupt does not arrive is polled. */
+	if (!device->polled && !raised)
+		poll_instead(device);
+
 	/* Succeeded: the ring runs. */
 	return 0;
+}
+
+/*
+ * Makes a device whose interrupt was taken but does not arrive a polled
+ * one: the processor ran the first fence, so only the interrupt's way to
+ * the host is missing (a message the bridge does not send, a line routed
+ * elsewhere).  The handler stays, as it is harmless with IRQ_ENABLE zero,
+ * and the poll thread the device's start makes does its work.  Called at
+ * the start only, before anything else uses the ring.
+ */
+static void
+poll_instead(
+	struct ghci_device *device)
+{
+	unsigned long irq;
+	uint32_t status;
+	uint32_t enable;
+
+	/* What the GPU says of its interrupt, for whoever looks for the missing way. */
+	status = ghci_read(device, GHCI_REG_IRQ_STATUS);
+	enable = ghci_read(device, GHCI_REG_IRQ_ENABLE);
+	kern_logf("ghci: %s: fence written without its interrupt (irq status %08x, enable %08x); polled every %u ms\n",
+	    device->name,
+	    (unsigned)status,
+	    (unsigned)enable,
+	    (unsigned)GHCI_POLL_MS);
+
+	/* Polled from here, in the section the handler reads it in. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	device->polled = 1;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* IRQ_ENABLE zero and CTRL without IRQ_GLOBAL, as on a device that never had an interrupt. */
+	ghci_cp_irq_enable(device);
+	ghci_cp_run(device);
 }
 
 /*
@@ -1096,12 +1139,15 @@ ghci_cp_interrupt(
 /*
  * Places one fence of the driver's and waits a bounded time for the
  * fence page to reach it, and with want_interrupt for its interrupt too.
- * Returns 0, or ETIMEDOUT.
+ * Returns 0 once the fence page reached it, with raised telling whether
+ * the interrupt asked for came (1 when none was asked for), or ETIMEDOUT
+ * when the fence was not written.
  */
 static int
 liveness(
 	struct ghci_device *device,
-	int want_interrupt)
+	int want_interrupt,
+	int *raised)
 {
 	struct ghci_ticket ticket;
 	unsigned long irq;
@@ -1132,7 +1178,7 @@ liveness(
 	if (error != 0)
 		return ETIMEDOUT;
 
-	/* A device with an interrupt must have raised it too. */
+	/* A device with an interrupt should have raised it too. */
 	for (waited = 0U; want_interrupt && waited <= GHCI_LIVENESS_MS; waited++) {
 		irq = spin_lock_irqsave(&device->irq_lock);
 
@@ -1145,10 +1191,9 @@ liveness(
 		if (want_interrupt)
 			ghci_sleep_ms(1U);
 	}
-	if (want_interrupt)
-		return ETIMEDOUT;
 
-	/* Succeeded: the processor runs and the interrupt comes. */
+	/* Succeeded: the processor runs; the caller hears whether the interrupt came. */
+	*raised = !want_interrupt;
 	return 0;
 }
 
