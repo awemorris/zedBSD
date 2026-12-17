@@ -703,6 +703,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/vk/vk-video-hcp.c \
 	src/drivers/gpu/i915/vk/vk.c
 KERN_MANPAGES += i915
+KERN_REQ_FIRMWARE += i915-firmware
 endif
 
 # [Intel xe GPU Driver]
