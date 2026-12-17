@@ -12,10 +12,11 @@
  * hardware opcode values, register types and the descriptor layout of SEND
  * are in compiler/eu-encoding.h.  A buffer is encoded in one layout (struct
  * xe_eu_format), chosen when it is prepared; the emitters ask the layout
- * where each field that moves between graphics versions goes.  Only the
- * Xe2 layout exists so far: a register holds 64 bytes, so a subregister (a
- * byte offset) is written halved, with its bit 0 in a field of its own
- * where the layout has one.
+ * where each field that moves between graphics versions goes.  Two layouts
+ * exist.  In Xe2 a register holds 64 bytes, so a subregister (a byte offset)
+ * is written halved, with its bit 0 in a field of its own where the layout
+ * has one.  In Gen12.5 a register holds 32 bytes and the subregister is the
+ * byte offset itself.
  *
  * SOFTWARE SCOREBOARD.  The hardware does not track register dependencies
  * between instructions; the program says them in the SWSB annotation.  This
@@ -137,6 +138,9 @@ struct xe_eu_format {
 	struct xe_eu_operand_layout src1;
 	unsigned subreg_shift;
 
+	/* How far a three-source operand's subregister is shifted; it has no bit 0 field. */
+	unsigned three_src_subreg_shift;
+
 	/* The scoreboard annotation's field and its forms. */
 	struct xe_eu_field swsb;
 	uint32_t swsb_pipe_all;
@@ -227,6 +231,7 @@ static const struct xe_eu_format xe_eu_format_xe2 = {
 		XE2_EU_SRC1_IS_IMM_BIT,
 	},
 	1U,
+	1U,
 	{ XE2_EU_SWSB_HI, XE2_EU_SWSB_LO },
 	XE2_EU_SWSB_PIPE_ALL,
 	XE2_EU_SWSB_TOKEN_SET,
@@ -234,6 +239,71 @@ static const struct xe_eu_format xe_eu_format_xe2 = {
 	XE2_EU_SWSB_REGDIST_SHIFT,
 	XE2_EU_SWSB_SYNC_DST,
 	XE2_EU_SWSB_SYNC_SRC,
+};
+
+/*
+ * The Gen12.5 layout (compiler/eu-encoding.h): Meteor Lake and Arrow Lake.
+ *
+ * A kernel runs eight channels, one 32-byte register of 32-bit values.  A
+ * subregister is the byte offset itself, so no field shifts it and none
+ * keeps a bit 0 apart.  Every position the layout shares with Xe2 is
+ * spelled with the Xe2 name.
+ */
+static const struct xe_eu_format xe_eu_format_gen125 = {
+	12U,
+	XE_EU_EXEC_SIZE_8,
+	{ GEN125_EU_EXEC_SIZE_HI, GEN125_EU_EXEC_SIZE_LO },
+	{ GEN125_EU_PRED_CONTROL_HI, GEN125_EU_PRED_CONTROL_LO },
+	{ GEN125_EU_FLAG_REG_NR_HI, GEN125_EU_FLAG_REG_NR_LO },
+	GEN125_EU_FLAG_SUBREG_NR_BIT,
+	{
+		XE2_EU_DST_REG_FILE_BIT,
+		{ XE2_EU_DST_REG_TYPE_HI, XE2_EU_DST_REG_TYPE_LO },
+		{ GEN125_EU_DST_SUBREG_HI, GEN125_EU_DST_SUBREG_LO },
+		XE_EU_NO_BIT,
+		{ XE2_EU_DST_REG_NR_HI, XE2_EU_DST_REG_NR_LO },
+		{ XE2_EU_DST_HSTRIDE_HI, XE2_EU_DST_HSTRIDE_LO },
+		{ 0U, 0U },
+		{ 0U, 0U },
+		XE_EU_NO_BIT,
+		XE_EU_NO_BIT,
+		XE_EU_NO_BIT,
+	},
+	{
+		XE2_EU_SRC0_REG_FILE_BIT,
+		{ XE2_EU_SRC0_REG_TYPE_HI, XE2_EU_SRC0_REG_TYPE_LO },
+		{ GEN125_EU_SRC0_SUBREG_HI, GEN125_EU_SRC0_SUBREG_LO },
+		XE_EU_NO_BIT,
+		{ XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO },
+		{ XE2_EU_SRC0_HSTRIDE_HI, XE2_EU_SRC0_HSTRIDE_LO },
+		{ XE2_EU_SRC0_WIDTH_HI, XE2_EU_SRC0_WIDTH_LO },
+		{ GEN125_EU_SRC0_VSTRIDE_HI, GEN125_EU_SRC0_VSTRIDE_LO },
+		XE2_EU_SRC0_ABS_BIT,
+		XE2_EU_SRC0_NEGATE_BIT,
+		XE2_EU_SRC0_IS_IMM_BIT,
+	},
+	{
+		XE2_EU_SRC1_REG_FILE_BIT,
+		{ XE2_EU_SRC1_REG_TYPE_HI, XE2_EU_SRC1_REG_TYPE_LO },
+		{ GEN125_EU_SRC1_SUBREG_HI, GEN125_EU_SRC1_SUBREG_LO },
+		XE_EU_NO_BIT,
+		{ XE2_EU_SRC1_REG_NR_HI, XE2_EU_SRC1_REG_NR_LO },
+		{ XE2_EU_SRC1_HSTRIDE_HI, XE2_EU_SRC1_HSTRIDE_LO },
+		{ XE2_EU_SRC1_WIDTH_HI, XE2_EU_SRC1_WIDTH_LO },
+		{ GEN125_EU_SRC1_VSTRIDE_HI, GEN125_EU_SRC1_VSTRIDE_LO },
+		XE2_EU_SRC1_ABS_BIT,
+		XE2_EU_SRC1_NEGATE_BIT,
+		XE2_EU_SRC1_IS_IMM_BIT,
+	},
+	0U,
+	0U,
+	{ GEN125_EU_SWSB_HI, GEN125_EU_SWSB_LO },
+	GEN125_EU_SWSB_PIPE_ALL,
+	GEN125_EU_SWSB_TOKEN_SET,
+	GEN125_EU_SWSB_REGDIST_SET,
+	GEN125_EU_SWSB_REGDIST_SHIFT,
+	GEN125_EU_SWSB_SYNC_DST,
+	GEN125_EU_SWSB_SYNC_SRC,
 };
 
 /*
@@ -265,8 +335,7 @@ const struct xe_eu_target xe_eu_target_xe2 = {
 
 /*
  * The Gen12.5 target (see struct xe_eu_target): SIMD8 kernels of 32-byte
- * registers.  Its layout is not there yet, so a buffer prepared for it
- * refuses every instruction.
+ * registers, encoded in the Gen12.5 layout.
  *
  * Values referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c (the
  * graphics 12.5 family's grf_size), src/intel/compiler/brw_lower_scoreboard.cpp
@@ -292,7 +361,7 @@ const struct xe_eu_target xe_eu_target_gen125 = {
 	GEN125_EU_LSC_LOAD_L1UC_L3UC,
 	GEN125_EU_LSC_STORE_L1UC_L3UC,
 	GEN125_EU_LSC_STORE_L1UC_L3WB,
-	NULL,
+	&xe_eu_format_gen125,
 };
 
 static struct xe_eu_reg xe_eu_grf_typed(uint32_t nr, uint32_t type);
@@ -2342,9 +2411,10 @@ xe_eu_mad_source(
 }
 
 /*
- * Encodes a three-source operand's subregister: its byte offset halved, in
- * bits `high` down to `low`.  An odd offset has no encoding and poisons the
- * buffer.
+ * Encodes a three-source operand's subregister, a byte offset, in bits
+ * `high` down to `low`: shifted right by the layout's three-source shift
+ * (Xe2 halves it, Gen12.5 keeps it whole).  An offset with bits the shift
+ * drops, or one beyond the field, has no encoding and poisons the buffer.
  */
 static void
 xe_eu_mad_subreg(
@@ -2354,14 +2424,27 @@ xe_eu_mad_subreg(
 	unsigned low,
 	uint32_t subnr)
 {
-	/* The operand starts at an even byte of the register. */
-	if ((subnr & 1U) != 0U) {
+	uint32_t shift;
+	uint32_t limit;
+
+	/* The bits the field drops, and the first offset past what it can hold. */
+	shift = buffer->format->three_src_subreg_shift;
+	limit = 1U << (high - low + 1U + shift);
+
+	/* The operand starts at a byte the layout can name. */
+	if ((subnr & ((1U << shift) - 1U)) != 0U) {
 		buffer->error = 1;
 		return;
 	}
 
-	/* Encodes the offset in two-byte units. */
-	xe_eu_set(inst, high, low, subnr >> 1);
+	/* An offset past the register is refused. */
+	if (subnr >= limit) {
+		buffer->error = 1;
+		return;
+	}
+
+	/* Encodes the offset in the layout's units. */
+	xe_eu_set(inst, high, low, subnr >> shift);
 }
 
 /*
