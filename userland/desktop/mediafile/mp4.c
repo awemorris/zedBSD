@@ -23,6 +23,7 @@
  */
 
 #include "mediafile-private.h"
+#include "mp4-box.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,37 +46,6 @@
 
 /* The samples a track's list first makes room for when fragments add to it. */
 #define MP4_SAMPLES_FIRST	256U
-
-/* The fields a track fragment header (tfhd) holds, by its flags. */
-#define MP4_TFHD_BASE_OFFSET	0x000001U
-#define MP4_TFHD_DESCRIPTION	0x000002U
-#define MP4_TFHD_DURATION	0x000008U
-#define MP4_TFHD_SIZE		0x000010U
-#define MP4_TFHD_FLAGS		0x000020U
-#define MP4_TFHD_BASE_IS_MOOF	0x020000U
-
-/* The fields a track run (trun) holds, by its flags. */
-#define MP4_TRUN_DATA_OFFSET	0x000001U
-#define MP4_TRUN_FIRST_FLAGS	0x000004U
-#define MP4_TRUN_DURATION	0x000100U
-#define MP4_TRUN_SIZE		0x000200U
-#define MP4_TRUN_FLAGS		0x000400U
-#define MP4_TRUN_CTS		0x000800U
-
-/* A sample's flags: set when a decoder cannot start at it (sample_is_non_sync_sample). */
-#define MP4_SAMPLE_NON_SYNC	0x00010000U
-
-/* An esds's descriptor tags. */
-#define MP4_TAG_ES		3U
-#define MP4_TAG_CONFIG		4U
-#define MP4_TAG_SPECIFIC	5U
-
-/* One box inside a buffer: its type and its payload (after the header). */
-struct mp4_box {
-	char type[4];
-	const unsigned char *payload;
-	size_t size;
-};
 
 /*
  * One sample of a track: where its bytes are, how many, its decoding time
@@ -142,12 +112,12 @@ struct mp4_fragment {
 
 /* The tables of one track's sample table box, found before they are combined. */
 struct mp4_tables {
-	struct mp4_box stts;
-	struct mp4_box ctts;
-	struct mp4_box stsc;
-	struct mp4_box stsz;
-	struct mp4_box stco;
-	struct mp4_box stss;
+	struct mf_box stts;
+	struct mf_box ctts;
+	struct mf_box stsc;
+	struct mf_box stsz;
+	struct mf_box stco;
+	struct mf_box stss;
 	unsigned has_ctts;
 	unsigned has_stss;
 	unsigned compact_sizes;
@@ -160,20 +130,10 @@ static int mp4_seek(struct media_file *file, int64_t time_us);
 static void mp4_close(struct media_file *file);
 static int find_moov(struct media_file *file, uint64_t *offset, uint64_t *size);
 static int top_box(struct media_file *file, uint64_t position, char *type, uint64_t *header_size, uint64_t *box_size);
-static int box_next(const unsigned char *data, size_t size, size_t *offset, struct mp4_box *box);
-static int box_find(const unsigned char *data, size_t size, const char *type, struct mp4_box *box);
 static int read_movie_header(struct mp4_state *state, struct media_file *file);
-static int read_track(struct media_file *file, struct mp4_state *state, const struct mp4_box *trak);
-static int read_media_header(const struct mp4_box *mdia, struct mp4_track *track, struct media_track *info);
-static int read_sample_entry(const struct mp4_box *stbl, struct media_track *info);
-static int read_visual_entry(const struct mp4_box *entry, struct media_track *info);
-static int read_audio_entry(const struct mp4_box *entry, struct media_track *info);
-static int read_esds(const struct mp4_box *esds, struct media_track *info);
-static int descriptor_next(const unsigned char *data, size_t size, size_t *offset, unsigned *tag, size_t *length);
-static void codec_of(struct media_track *info, const char *type);
-static int is_configuration(const char *type);
-static void read_edit_list(const struct mp4_box *trak, uint32_t movie_timescale, struct mp4_track *track, struct media_track *info);
-static int find_tables(const struct mp4_box *stbl, struct mp4_tables *tables);
+static int read_track(struct media_file *file, struct mp4_state *state, const struct mf_box *trak);
+static void read_edit_list(const struct mf_box *trak, uint32_t movie_timescale, struct mp4_track *track, struct media_track *info);
+static int find_tables(const struct mf_box *stbl, struct mp4_tables *tables);
 static int build_samples(const struct mp4_tables *tables, struct mp4_track *track);
 static int fill_sizes(const struct mp4_tables *tables, struct mp4_track *track);
 static int fill_offsets(const struct mp4_tables *tables, struct mp4_track *track);
@@ -181,39 +141,17 @@ static int fill_times(const struct mp4_tables *tables, struct mp4_track *track);
 static int fill_sync(const struct mp4_tables *tables, struct mp4_track *track);
 static int64_t sample_pts_us(const struct mp4_track *track, const struct mp4_sample *sample);
 static int64_t sample_dts_us(const struct mp4_track *track, const struct mp4_sample *sample);
-static void read_track_id(const struct mp4_box *trak, struct mp4_track *track);
 static void read_extends(struct media_file *file, struct mp4_state *state);
 static struct mp4_track *track_by_id(struct media_file *file, struct mp4_state *state, uint32_t id);
 static int read_fragments(struct media_file *file, struct mp4_state *state);
 static int read_moof(struct media_file *file, struct mp4_state *state, uint64_t moof_offset, uint64_t size);
-static int read_traf(struct media_file *file, struct mp4_state *state, const struct mp4_box *traf, uint64_t moof_offset, uint64_t *implicit);
-static int read_tfhd(struct media_file *file, struct mp4_state *state, const struct mp4_box *tfhd, uint64_t moof_offset, uint64_t implicit, struct mp4_fragment *fragment);
-static void read_tfdt(const struct mp4_box *tfdt, struct mp4_fragment *fragment);
-static int read_trun(const struct mp4_box *trun, struct mp4_fragment *fragment);
+static int read_traf(struct media_file *file, struct mp4_state *state, const struct mf_box *traf, uint64_t moof_offset, uint64_t *implicit);
+static int read_tfhd(struct media_file *file, struct mp4_state *state, const struct mf_box *tfhd, uint64_t moof_offset, uint64_t implicit, struct mp4_fragment *fragment);
+static void read_tfdt(const struct mf_box *tfdt, struct mp4_fragment *fragment);
+static int read_trun(const struct mf_box *trun, struct mp4_fragment *fragment);
 static int append_sample(struct mp4_track *track, const struct mp4_sample *sample);
 static void drop_outside(const struct media_file *file, struct mp4_track *track, struct media_track *info);
 static void finish_tracks(struct media_file *file, struct mp4_state *state);
-
-/* A sample entry's type and the codec it carries. */
-struct mp4_entry_codec {
-	const char *type;
-	unsigned codec;
-};
-
-/* The sample entry types this reader knows, by codec. */
-static const struct mp4_entry_codec entry_codecs[] = {
-	{ "avc1", MEDIA_CODEC_H264 },
-	{ "avc3", MEDIA_CODEC_H264 },
-	{ "hvc1", MEDIA_CODEC_HEVC },
-	{ "hev1", MEDIA_CODEC_HEVC },
-	{ "av01", MEDIA_CODEC_AV1 },
-	{ "vp09", MEDIA_CODEC_VP9 },
-	{ "vp08", MEDIA_CODEC_VP8 },
-	{ "mp4v", MEDIA_CODEC_MPEG4 },
-	{ "mp4a", MEDIA_CODEC_AAC },
-	{ "Opus", MEDIA_CODEC_OPUS },
-	{ ".mp3", MEDIA_CODEC_MP3 },
-};
 
 /* The reader as mediafile.c calls it. */
 const struct mf_format mf_mp4_format = {
@@ -232,8 +170,8 @@ mp4_open(
 	struct media_file *file)
 {
 	struct mp4_state *state;
-	struct mp4_box trak;
-	struct mp4_box mvex;
+	struct mf_box trak;
+	struct mf_box mvex;
 	uint64_t offset;
 	uint64_t size;
 	size_t cursor;
@@ -274,7 +212,7 @@ mp4_open(
 		return error;
 
 	/* A movie extends box says the samples are (also) in movie fragments after the movie. */
-	error = box_find(state->moov, state->moov_size, "mvex", &mvex);
+	error = mf_box_find(state->moov, state->moov_size, "mvex", &mvex);
 	if (error == 0)
 		state->fragmented = 1U;
 
@@ -282,7 +220,7 @@ mp4_open(
 	cursor = 0;
 	for (;;) {
 		/* The next box of the movie. */
-		error = box_next(state->moov, state->moov_size, &cursor, &trak);
+		error = mf_box_next(state->moov, state->moov_size, &cursor, &trak);
 		if (error == ENODATA)
 			break;
 
@@ -571,86 +509,6 @@ top_box(
 }
 
 /*
- * Reads the box at *offset of a buffer and moves *offset past it.  Returns
- * 0, ENODATA at the end of the buffer, or EINVAL for a box that does not
- * fit in it.
- */
-static int
-box_next(
-	const unsigned char *data,
-	size_t size,
-	size_t *offset,
-	struct mp4_box *box)
-{
-	uint64_t box_size;
-	size_t header_size;
-	size_t left;
-
-	/* The end of the buffer (trailing bytes too few for a header are ignored). */
-	left = size - *offset;
-	if (left < 8U)
-		return ENODATA;
-
-	/* The size: 32-bit, 64-bit (1) or to the end of the buffer (0). */
-	header_size = 8U;
-	box_size = mf_be32(data + *offset);
-	if (box_size == 1U) {
-		/* A 64-bit size needs its 8 bytes. */
-		if (left < 16U)
-			return EINVAL;
-
-		/* The 64-bit size. */
-		box_size = mf_be64(data + *offset + 8);
-		header_size = 16U;
-	} else if (box_size == 0U) {
-		box_size = left;
-	}
-
-	/* Refuses a box smaller than its header or larger than what is left. */
-	if (box_size < header_size || box_size > left)
-		return EINVAL;
-
-	/* The box. */
-	memcpy(box->type, data + *offset + 4, 4);
-	box->payload = data + *offset + header_size;
-	box->size = (size_t)box_size - header_size;
-	*offset += (size_t)box_size;
-
-	/* Succeeded: one box. */
-	return 0;
-}
-
-/*
- * Finds the first child box of a type in a payload.  Returns 0, ENODATA
- * when there is none, or EINVAL for a damaged payload.
- */
-static int
-box_find(
-	const unsigned char *data,
-	size_t size,
-	const char *type,
-	struct mp4_box *box)
-{
-	size_t offset;
-	int compared;
-	int error;
-
-	/* Each child in turn. */
-	offset = 0;
-	for (;;) {
-		/* The next child. */
-		error = box_next(data, size, &offset, box);
-		if (error != 0)
-			return error;
-
-		/* The type wanted. */
-		compared = memcmp(box->type, type, 4);
-		if (compared == 0)
-			return 0;
-	}
-}
-
-/*
  * Reads the movie header: the movie's timescale (for the edit lists) and
  * the presentation's length.
  */
@@ -659,12 +517,12 @@ read_movie_header(
 	struct mp4_state *state,
 	struct media_file *file)
 {
-	struct mp4_box mvhd;
+	struct mf_box mvhd;
 	uint64_t duration;
 	int error;
 
 	/* The movie header. */
-	error = box_find(state->moov, state->moov_size, "mvhd", &mvhd);
+	error = mf_box_find(state->moov, state->moov_size, "mvhd", &mvhd);
 	if (error != 0)
 		return EINVAL;
 
@@ -696,14 +554,14 @@ static int
 read_track(
 	struct media_file *file,
 	struct mp4_state *state,
-	const struct mp4_box *trak)
+	const struct mf_box *trak)
 {
 	struct mp4_track *track;
 	struct media_track *info;
 	struct mp4_tables tables;
-	struct mp4_box mdia;
-	struct mp4_box minf;
-	struct mp4_box stbl;
+	struct mf_box mdia;
+	struct mf_box minf;
+	struct mf_box stbl;
 	int error;
 
 	/* The slot of the next track, emptied of a track left out before. */
@@ -715,7 +573,7 @@ read_track(
 	memset(info, 0, sizeof(*info));
 
 	/* The media box; a track without one is left out. */
-	error = box_find(trak->payload, trak->size, "mdia", &mdia);
+	error = mf_box_find(trak->payload, trak->size, "mdia", &mdia);
 	if (error == ENODATA)
 		return 0;
 
@@ -724,14 +582,14 @@ read_track(
 		return error;
 
 	/* Its timescale, length and kind. */
-	error = read_media_header(&mdia, track, info);
+	error = mf_mp4_media_header(&mdia, &track->timescale, info);
 	if (error != 0)
 		return error;
 
 	/* The media information and its sample table. */
-	error = box_find(mdia.payload, mdia.size, "minf", &minf);
+	error = mf_box_find(mdia.payload, mdia.size, "minf", &minf);
 	if (error == 0)
-		error = box_find(minf.payload, minf.size, "stbl", &stbl);
+		error = mf_box_find(minf.payload, minf.size, "stbl", &stbl);
 
 	/* A track without a sample table is left out. */
 	if (error == ENODATA)
@@ -742,7 +600,7 @@ read_track(
 		return error;
 
 	/* The codec and its private data. */
-	error = read_sample_entry(&stbl, info);
+	error = mf_mp4_sample_entry(&stbl, info);
 	if (error != 0)
 		return error;
 
@@ -766,431 +624,11 @@ read_track(
 	}
 
 	/* The track's ID (for its fragments), the edit list's shift, and the track is counted. */
-	read_track_id(trak, track);
+	mf_mp4_track_id(trak, &track->id);
 	read_edit_list(trak, state->movie_timescale, track, info);
 	file->track_count++;
 
 	/* Succeeded: the track is read. */
-	return 0;
-}
-
-/*
- * Reads a media box's header (timescale, length) and handler (the kind of
- * track).
- */
-static int
-read_media_header(
-	const struct mp4_box *mdia,
-	struct mp4_track *track,
-	struct media_track *info)
-{
-	struct mp4_box mdhd;
-	struct mp4_box hdlr;
-	uint64_t duration;
-	int compared;
-	int error;
-
-	/* The media header. */
-	error = box_find(mdia->payload, mdia->size, "mdhd", &mdhd);
-	if (error != 0)
-		return EINVAL;
-
-	/* Version 1 has 64-bit times; version 0 32-bit ones. */
-	if (mdhd.size >= 32U && mdhd.payload[0] == 1U) {
-		track->timescale = mf_be32(mdhd.payload + 20);
-		duration = mf_be64(mdhd.payload + 24);
-	} else if (mdhd.size >= 20U) {
-		track->timescale = mf_be32(mdhd.payload + 12);
-		duration = mf_be32(mdhd.payload + 16);
-	} else {
-		return EINVAL;
-	}
-
-	/* Refuses a track without a timescale. */
-	if (track->timescale == 0)
-		return EINVAL;
-
-	/* The length, when it is known. */
-	if (duration != UINT64_MAX && duration != UINT32_MAX && duration <= (uint64_t)INT64_MAX)
-		info->duration_us = mf_scale_us((int64_t)duration, track->timescale);
-
-	/* The handler: video, sound or something else. */
-	error = box_find(mdia->payload, mdia->size, "hdlr", &hdlr);
-	if (error != 0 || hdlr.size < 12U)
-		return 0;
-
-	/* A video track. */
-	compared = memcmp(hdlr.payload + 8, "vide", 4);
-	if (compared == 0)
-		info->kind = MEDIA_TRACK_VIDEO;
-
-	/* A sound track. */
-	compared = memcmp(hdlr.payload + 8, "soun", 4);
-	if (compared == 0)
-		info->kind = MEDIA_TRACK_AUDIO;
-
-	/* Succeeded: the header is read. */
-	return 0;
-}
-
-/*
- * Reads the first entry of the sample description: the codec, the picture's
- * size or the sound's format, and the codec's private data.
- */
-static int
-read_sample_entry(
-	const struct mp4_box *stbl,
-	struct media_track *info)
-{
-	struct mp4_box stsd;
-	struct mp4_box entry;
-	size_t offset;
-	int error;
-
-	/* The sample description, version and count first. */
-	error = box_find(stbl->payload, stbl->size, "stsd", &stsd);
-	if (error != 0 || stsd.size < 8U)
-		return 0;
-
-	/* Its first entry. */
-	offset = 8U;
-	error = box_next(stsd.payload, stsd.size, &offset, &entry);
-	if (error != 0)
-		return 0;
-
-	/* The codec from the entry's type. */
-	mf_set_codec_name(info, entry.type, 4);
-	codec_of(info, entry.type);
-
-	/* A video entry's size and configuration. */
-	if (info->kind == MEDIA_TRACK_VIDEO) {
-		error = read_visual_entry(&entry, info);
-		return error;
-	}
-
-	/* A sound entry's format and configuration. */
-	if (info->kind == MEDIA_TRACK_AUDIO) {
-		error = read_audio_entry(&entry, info);
-		return error;
-	}
-
-	/* Succeeded: another kind of track keeps only its codec's name. */
-	return 0;
-}
-
-/*
- * Reads a visual sample entry: the picture's size, then its child boxes
- * (avcC, hvcC, av1C, vpcC or esds) for the codec's private data.
- */
-static int
-read_visual_entry(
-	const struct mp4_box *entry,
-	struct media_track *info)
-{
-	struct mp4_box child;
-	size_t offset;
-	int configuration;
-	int compared;
-	int error;
-
-	/* The fixed part: 8 bytes of the sample entry and 70 of the visual one. */
-	if (entry->size < 78U)
-		return 0;
-
-	/* The picture's size, in the fixed part. */
-	info->width = mf_be16(entry->payload + 24);
-	info->height = mf_be16(entry->payload + 26);
-
-	/* The child boxes after the fixed part. */
-	offset = 78U;
-	for (;;) {
-		/* The next child; the end or a damaged one ends the search. */
-		error = box_next(entry->payload, entry->size, &offset, &child);
-		if (error != 0)
-			return 0;
-
-		/* An MPEG-4 Part 2 stream keeps its configuration in an esds. */
-		compared = memcmp(child.type, "esds", 4);
-		if (compared == 0) {
-			error = read_esds(&child, info);
-			if (error != 0)
-				return error;
-			continue;
-		}
-
-		/* Optional sample geometry and numeric colour metadata may follow the codec configuration box. */
-		compared = memcmp(child.type, "pasp", 4U);
-		if (compared == 0 && child.size >= 8U) {
-			info->aspect_num = mf_be32(child.payload);
-			info->aspect_den = mf_be32(child.payload + 4U);
-			if (info->aspect_num == 0U || info->aspect_den == 0U) {
-				info->aspect_num = 0U;
-				info->aspect_den = 0U;
-			}
-
-			continue;
-		}
-
-		/* Read standard colour metadata independently of sample aspect ratio. */
-		compared = memcmp(child.type, "colr", 4U);
-		if (compared == 0 && child.size >= 10U) {
-			compared = memcmp(child.payload, "nclx", 4U);
-			if (compared == 0 && child.size >= 11U) {
-				info->colour_present = 1;
-				info->colour_matrix = mf_be16(child.payload + 8U);
-				info->full_range = (child.payload[10] >> 7U) & 1U;
-			} else {
-				compared = memcmp(child.payload, "nclc", 4U);
-				if (compared == 0) {
-					info->colour_present = 1;
-					info->colour_matrix = mf_be16(child.payload + 8U);
-				}
-			}
-
-			continue;
-		}
-
-		/* The configuration boxes of H.264, H.265, AV1 and VP9 are kept whole. */
-		configuration = is_configuration(child.type);
-		if (configuration) {
-			error = mf_keep_private(info, child.payload, child.size);
-			if (error != 0)
-				return error;
-			continue;
-		}
-	}
-}
-
-/*
- * Reads a sound sample entry (versions 0, 1 and 2 of QuickTime's layout):
- * the channels and rate, then its child boxes (esds, dOps) for the codec's
- * private data.
- */
-static int
-read_audio_entry(
-	const struct mp4_box *entry,
-	struct media_track *info)
-{
-	struct mp4_box child;
-	uint64_t bits;
-	double rate;
-	size_t offset;
-	unsigned version;
-	int compared;
-	int error;
-
-	/* The fixed part of version 0: 8 bytes of the sample entry and 20 of the sound one. */
-	if (entry->size < 28U)
-		return 0;
-
-	/* The channels and the rate (16.16), and where the child boxes start. */
-	version = mf_be16(entry->payload + 8);
-	info->channels = mf_be16(entry->payload + 16);
-	info->sample_rate = mf_be32(entry->payload + 24) >> 16;
-	offset = 28U;
-	if (version == 1U)
-		offset = 44U;
-
-	/* Version 2 holds the rate as a double and the channels after it. */
-	if (version == 2U && entry->size >= 64U) {
-		bits = mf_be64(entry->payload + 32);
-		memcpy(&rate, &bits, sizeof(rate));
-		info->sample_rate = 0;
-		if (rate > 0.0 && rate < 1000000.0)
-			info->sample_rate = (uint32_t)rate;
-
-		/* The channels, after the rate. */
-		info->channels = mf_be32(entry->payload + 40);
-		offset = 64U;
-	}
-
-	/* The child boxes. */
-	for (;;) {
-		/* The next child; the end or a damaged one ends the search. */
-		error = box_next(entry->payload, entry->size, &offset, &child);
-		if (error != 0)
-			return 0;
-
-		/* AAC and MP3 keep their configuration in an esds. */
-		compared = memcmp(child.type, "esds", 4);
-		if (compared == 0) {
-			error = read_esds(&child, info);
-			return error;
-		}
-
-		/* Opus keeps its header in dOps, kept whole. */
-		compared = memcmp(child.type, "dOps", 4);
-		if (compared == 0) {
-			error = mf_keep_private(info, child.payload, child.size);
-			return error;
-		}
-	}
-}
-
-/*
- * Reads an esds box: the object type in the decoder configuration (which
- * tells AAC, MP3 and MPEG-4 video apart) and the decoder-specific
- * information, kept as the private data.
- */
-static int
-read_esds(
-	const struct mp4_box *esds,
-	struct media_track *info)
-{
-	const unsigned char *data;
-	size_t size;
-	size_t offset;
-	size_t length;
-	unsigned tag;
-	unsigned flags;
-	unsigned object;
-	int error;
-
-	/* After the version and flags, the ES descriptor. */
-	if (esds->size < 4U)
-		return 0;
-
-	/* The descriptors after the version and flags. */
-	data = esds->payload + 4;
-	size = esds->size - 4U;
-	offset = 0;
-	error = descriptor_next(data, size, &offset, &tag, &length);
-	if (error != 0 || tag != MP4_TAG_ES || length < 3U)
-		return 0;
-
-	/* Its fixed part (ES_ID and flags) and the optional fields the flags announce. */
-	flags = data[offset + 2];
-	offset += 3U;
-	if ((flags & 0x80U) != 0U)
-		offset += 2U;
-
-	/* A URL, its length first. */
-	if ((flags & 0x40U) != 0U && offset < size)
-		offset += 1U + data[offset];
-
-	/* An OCR stream's ID. */
-	if ((flags & 0x20U) != 0U)
-		offset += 2U;
-
-	/* The decoder configuration descriptor. */
-	if (offset > size)
-		return 0;
-
-	/* The decoder configuration descriptor. */
-	error = descriptor_next(data, size, &offset, &tag, &length);
-	if (error != 0 || tag != MP4_TAG_CONFIG || length < 13U)
-		return 0;
-
-	/* The object type: AAC, MP3 or MPEG-4 video. */
-	object = data[offset];
-	if (object == 0x40U || object == 0x66U || object == 0x67U || object == 0x68U)
-		info->codec = MEDIA_CODEC_AAC;
-	else if (object == 0x69U || object == 0x6bU)
-		info->codec = MEDIA_CODEC_MP3;
-	else if (object == 0x20U)
-		info->codec = MEDIA_CODEC_MPEG4;
-
-	/* The decoder-specific information after the configuration's 13 bytes. */
-	offset += 13U;
-	error = descriptor_next(data, size, &offset, &tag, &length);
-	if (error != 0 || tag != MP4_TAG_SPECIFIC)
-		return 0;
-
-	/* Kept as the track's private data. */
-	error = mf_keep_private(info, data + offset, length);
-	return error;
-}
-
-/*
- * Reads a descriptor's tag and length (up to four 7-bit groups) at
- * *offset, and moves *offset to its contents.  Returns 0, or EINVAL when
- * it does not fit.
- */
-static int
-descriptor_next(
-	const unsigned char *data,
-	size_t size,
-	size_t *offset,
-	unsigned *tag,
-	size_t *length)
-{
-	unsigned i;
-	unsigned byte;
-
-	/* The tag. */
-	if (*offset >= size)
-		return EINVAL;
-
-	/* The tag, and the length follows it. */
-	*tag = data[*offset];
-	(*offset)++;
-
-	/* The length, seven bits a byte while the top bit is set. */
-	*length = 0;
-	for (i = 0; i < 4U; i++) {
-		/* One more byte of the length. */
-		if (*offset >= size)
-			return EINVAL;
-
-		/* The byte, and the length grows by its seven bits. */
-		byte = data[*offset];
-		(*offset)++;
-		*length = (*length << 7) | (byte & 0x7fU);
-		if ((byte & 0x80U) == 0U)
-			break;
-	}
-
-	/* Refuses contents past the end. */
-	if (*length > size - *offset)
-		return EINVAL;
-
-	/* Succeeded: *offset is at the contents. */
-	return 0;
-}
-
-/*
- * Tells the codec from a sample entry's type (an esds can refine it).
- */
-static void
-codec_of(
-	struct media_track *info,
-	const char *type)
-{
-	size_t i;
-	int compared;
-
-	/* The sample entry types of each codec. */
-	for (i = 0; i < sizeof(entry_codecs) / sizeof(entry_codecs[0]); i++) {
-		/* The type's codec. */
-		compared = memcmp(type, entry_codecs[i].type, 4);
-		if (compared == 0) {
-			info->codec = entry_codecs[i].codec;
-			return;
-		}
-	}
-}
-
-/*
- * Says whether a child box of a visual sample entry is a codec's
- * configuration kept whole (avcC, hvcC, av1C, vpcC).
- */
-static int
-is_configuration(
-	const char *type)
-{
-	static const char *const boxes[] = { "avcC", "hvcC", "av1C", "vpcC" };
-	size_t i;
-	int compared;
-
-	/* Each configuration box's type. */
-	for (i = 0; i < sizeof(boxes) / sizeof(boxes[0]); i++) {
-		/* The type is one of them. */
-		compared = memcmp(type, boxes[i], 4);
-		if (compared == 0)
-			return 1;
-	}
-
-	/* Another box. */
 	return 0;
 }
 
@@ -1201,13 +639,13 @@ is_configuration(
  */
 static void
 read_edit_list(
-	const struct mp4_box *trak,
+	const struct mf_box *trak,
 	uint32_t movie_timescale,
 	struct mp4_track *track,
 	struct media_track *info)
 {
-	struct mp4_box edts;
-	struct mp4_box elst;
+	struct mf_box edts;
+	struct mf_box elst;
 	const unsigned char *entry;
 	uint32_t count;
 	uint32_t i;
@@ -1218,9 +656,9 @@ read_edit_list(
 	int error;
 
 	/* The edit box and its list. */
-	error = box_find(trak->payload, trak->size, "edts", &edts);
+	error = mf_box_find(trak->payload, trak->size, "edts", &edts);
 	if (error == 0)
-		error = box_find(edts.payload, edts.size, "elst", &elst);
+		error = mf_box_find(edts.payload, edts.size, "elst", &elst);
 
 	/* No list (or a damaged one): no shift. */
 	if (error != 0 || elst.size < 8U)
@@ -1265,26 +703,26 @@ read_edit_list(
  */
 static int
 find_tables(
-	const struct mp4_box *stbl,
+	const struct mf_box *stbl,
 	struct mp4_tables *tables)
 {
 	int error;
 
 	/* The times, the chunks and the sizes are required. */
 	memset(tables, 0, sizeof(*tables));
-	error = box_find(stbl->payload, stbl->size, "stts", &tables->stts);
+	error = mf_box_find(stbl->payload, stbl->size, "stts", &tables->stts);
 	if (error != 0)
 		return error;
 
 	/* The sample-to-chunk table. */
-	error = box_find(stbl->payload, stbl->size, "stsc", &tables->stsc);
+	error = mf_box_find(stbl->payload, stbl->size, "stsc", &tables->stsc);
 	if (error != 0)
 		return error;
 
 	/* The sizes: stsz, or the compact stz2. */
-	error = box_find(stbl->payload, stbl->size, "stsz", &tables->stsz);
+	error = mf_box_find(stbl->payload, stbl->size, "stsz", &tables->stsz);
 	if (error == ENODATA) {
-		error = box_find(stbl->payload, stbl->size, "stz2", &tables->stsz);
+		error = mf_box_find(stbl->payload, stbl->size, "stz2", &tables->stsz);
 		tables->compact_sizes = 1U;
 	}
 
@@ -1293,9 +731,9 @@ find_tables(
 		return error;
 
 	/* The chunk offsets: stco, or the 64-bit co64. */
-	error = box_find(stbl->payload, stbl->size, "stco", &tables->stco);
+	error = mf_box_find(stbl->payload, stbl->size, "stco", &tables->stco);
 	if (error == ENODATA) {
-		error = box_find(stbl->payload, stbl->size, "co64", &tables->stco);
+		error = mf_box_find(stbl->payload, stbl->size, "co64", &tables->stco);
 		tables->wide_offsets = 1U;
 	}
 
@@ -1304,12 +742,12 @@ find_tables(
 		return error;
 
 	/* The optional composition offsets and sync samples. */
-	error = box_find(stbl->payload, stbl->size, "ctts", &tables->ctts);
+	error = mf_box_find(stbl->payload, stbl->size, "ctts", &tables->ctts);
 	if (error == 0)
 		tables->has_ctts = 1U;
 
 	/* No sync table means every sample is one. */
-	error = box_find(stbl->payload, stbl->size, "stss", &tables->stss);
+	error = mf_box_find(stbl->payload, stbl->size, "stss", &tables->stss);
 	if (error == 0)
 		tables->has_stss = 1U;
 
@@ -1663,30 +1101,6 @@ sample_dts_us(
 }
 
 /*
- * Reads a track's ID from its header (tkhd), which its fragments name it
- * by.  A track without a header keeps 0, which no fragment names.
- */
-static void
-read_track_id(
-	const struct mp4_box *trak,
-	struct mp4_track *track)
-{
-	struct mp4_box tkhd;
-	int error;
-
-	/* The track header. */
-	error = box_find(trak->payload, trak->size, "tkhd", &tkhd);
-	if (error != 0)
-		return;
-
-	/* Version 1 has 64-bit creation and modification times before the ID; version 0 32-bit ones. */
-	if (tkhd.size >= 24U && tkhd.payload[0] == 1U)
-		track->id = mf_be32(tkhd.payload + 20);
-	else if (tkhd.size >= 16U)
-		track->id = mf_be32(tkhd.payload + 12);
-}
-
-/*
  * Reads the movie extends box's track extends (trex): the defaults each
  * track's fragments use for a sample's duration, size and flags when
  * neither the fragment nor the run gives them.
@@ -1696,16 +1110,19 @@ read_extends(
 	struct media_file *file,
 	struct mp4_state *state)
 {
-	struct mp4_box mvex;
-	struct mp4_box trex;
+	struct mf_box mvex;
+	struct mf_box trex;
 	struct mp4_track *track;
 	uint32_t id;
+	uint32_t duration;
+	uint32_t size;
+	uint32_t flags;
 	size_t offset;
 	int compared;
 	int error;
 
 	/* The movie extends box. */
-	error = box_find(state->moov, state->moov_size, "mvex", &mvex);
+	error = mf_box_find(state->moov, state->moov_size, "mvex", &mvex);
 	if (error != 0)
 		return;
 
@@ -1713,25 +1130,29 @@ read_extends(
 	offset = 0;
 	for (;;) {
 		/* The next one; the end or a damaged one ends the defaults. */
-		error = box_next(mvex.payload, mvex.size, &offset, &trex);
+		error = mf_box_next(mvex.payload, mvex.size, &offset, &trex);
 		if (error != 0)
 			return;
 
-		/* Only a whole track extends box (version and flags, then five numbers). */
+		/* Only the track extends boxes. */
 		compared = memcmp(trex.type, "trex", 4);
-		if (compared != 0 || trex.size < 24U)
+		if (compared != 0)
+			continue;
+
+		/* Only a whole one (version and flags, then five numbers). */
+		error = mf_mp4_trex(&trex, &id, &duration, &size, &flags);
+		if (error != 0)
 			continue;
 
 		/* The track it is for; one left out has no defaults to keep. */
-		id = mf_be32(trex.payload + 4);
 		track = track_by_id(file, state, id);
 		if (track == NULL)
 			continue;
 
 		/* Its defaults (the sample description index after the ID is not used: the first entry is). */
-		track->default_duration = mf_be32(trex.payload + 12);
-		track->default_size = mf_be32(trex.payload + 16);
-		track->default_flags = mf_be32(trex.payload + 20);
+		track->default_duration = duration;
+		track->default_size = size;
+		track->default_flags = flags;
 	}
 }
 
@@ -1819,8 +1240,8 @@ read_moof(
 	uint64_t size)
 {
 	unsigned char *moof;
-	struct mp4_box box;
-	struct mp4_box traf;
+	struct mf_box box;
+	struct mf_box traf;
 	uint64_t implicit;
 	size_t offset;
 	int compared;
@@ -1842,9 +1263,9 @@ read_moof(
 		return error;
 	}
 
-	/* The fragment itself, inside the box read (box_next takes its header off). */
+	/* The fragment itself, inside the box read (mf_box_next takes its header off). */
 	offset = 0;
-	error = box_next(moof, (size_t)size, &offset, &box);
+	error = mf_box_next(moof, (size_t)size, &offset, &box);
 	if (error != 0) {
 		free(moof);
 		return EINVAL;
@@ -1855,7 +1276,7 @@ read_moof(
 	offset = 0;
 	for (;;) {
 		/* The next child of the fragment; its end ends the reading. */
-		error = box_next(box.payload, box.size, &offset, &traf);
+		error = mf_box_next(box.payload, box.size, &offset, &traf);
 		if (error == ENODATA)
 			break;
 
@@ -1894,20 +1315,20 @@ static int
 read_traf(
 	struct media_file *file,
 	struct mp4_state *state,
-	const struct mp4_box *traf,
+	const struct mf_box *traf,
 	uint64_t moof_offset,
 	uint64_t *implicit)
 {
 	struct mp4_fragment fragment;
-	struct mp4_box tfhd;
-	struct mp4_box tfdt;
-	struct mp4_box trun;
+	struct mf_box tfhd;
+	struct mf_box tfdt;
+	struct mf_box trun;
 	size_t offset;
 	int compared;
 	int error;
 
 	/* The header, which names the track; a fragment without one is damaged. */
-	error = box_find(traf->payload, traf->size, "tfhd", &tfhd);
+	error = mf_box_find(traf->payload, traf->size, "tfhd", &tfhd);
 	if (error != 0)
 		return EINVAL;
 
@@ -1919,7 +1340,7 @@ read_traf(
 		return error;
 
 	/* The decoding time of its first sample: its tfdt's, else after the track's last sample. */
-	error = box_find(traf->payload, traf->size, "tfdt", &tfdt);
+	error = mf_box_find(traf->payload, traf->size, "tfdt", &tfdt);
 	if (error == 0)
 		read_tfdt(&tfdt, &fragment);
 
@@ -1927,7 +1348,7 @@ read_traf(
 	offset = 0;
 	for (;;) {
 		/* The next child; the end ends the fragment. */
-		error = box_next(traf->payload, traf->size, &offset, &trun);
+		error = mf_box_next(traf->payload, traf->size, &offset, &trun);
 		if (error == ENODATA)
 			break;
 
@@ -1964,27 +1385,34 @@ static int
 read_tfhd(
 	struct media_file *file,
 	struct mp4_state *state,
-	const struct mp4_box *tfhd,
+	const struct mf_box *tfhd,
 	uint64_t moof_offset,
 	uint64_t implicit,
 	struct mp4_fragment *fragment)
 {
-	const unsigned char *field;
-	const unsigned char *end;
-	uint32_t flags;
-	uint32_t id;
+	struct mf_tfhd header;
+	struct mp4_track *named;
+	int error;
 
-	/* The version and flags, then the track's ID. */
-	if (tfhd->size < 8U)
-		return EINVAL;
-
-	/* The flags say which fields follow the ID. */
+	/* The flags, the track's ID and the fields the flags announce. */
 	memset(fragment, 0, sizeof(*fragment));
-	flags = mf_be32(tfhd->payload) & 0x00ffffffU;
-	id = mf_be32(tfhd->payload + 4);
+	error = mf_mp4_tfhd(tfhd, &header);
+	if (error != 0) {
+		/* A header too short for its fields still names its track, when it has the room for the ID. */
+		named = NULL;
+		if (tfhd->size >= 8U)
+			named = track_by_id(file, state, mf_be32(tfhd->payload + 4));
+
+		/* A header that names a track left out is skipped, whatever else is wrong with it. */
+		if (tfhd->size >= 8U && named == NULL)
+			return ENOENT;
+
+		/* Refuses a damaged header of a track that was read. */
+		return error;
+	}
 
 	/* The track; a fragment of a track that was left out is skipped. */
-	fragment->track = track_by_id(file, state, id);
+	fragment->track = track_by_id(file, state, header.track_id);
 	if (fragment->track == NULL)
 		return ENOENT;
 
@@ -1994,50 +1422,24 @@ read_tfhd(
 	fragment->flags = fragment->track->default_flags;
 	fragment->time = fragment->track->end;
 	fragment->base = implicit;
-	if ((flags & MP4_TFHD_BASE_IS_MOOF) != 0U)
+	if ((header.flags & MF_TFHD_BASE_IS_MOOF) != 0U)
 		fragment->base = moof_offset;
 
-	/* The optional fields, in their order, each present when its flag is set. */
-	field = tfhd->payload + 8;
-	end = tfhd->payload + tfhd->size;
-
-	/* The base data offset, 64 bits. */
-	if ((flags & MP4_TFHD_BASE_OFFSET) != 0U) {
-		if (end - field < 8)
-			return EINVAL;
-		fragment->base = mf_be64(field);
-		field += 8;
-	}
-
-	/* The sample description index (not used: the first entry is). */
-	if ((flags & MP4_TFHD_DESCRIPTION) != 0U) {
-		if (end - field < 4)
-			return EINVAL;
-		field += 4;
-	}
+	/* The base data offset. */
+	if ((header.flags & MF_TFHD_BASE_OFFSET) != 0U)
+		fragment->base = header.base_offset;
 
 	/* The default duration. */
-	if ((flags & MP4_TFHD_DURATION) != 0U) {
-		if (end - field < 4)
-			return EINVAL;
-		fragment->duration = mf_be32(field);
-		field += 4;
-	}
+	if ((header.flags & MF_TFHD_DURATION) != 0U)
+		fragment->duration = header.duration;
 
 	/* The default size. */
-	if ((flags & MP4_TFHD_SIZE) != 0U) {
-		if (end - field < 4)
-			return EINVAL;
-		fragment->size = mf_be32(field);
-		field += 4;
-	}
+	if ((header.flags & MF_TFHD_SIZE) != 0U)
+		fragment->size = header.size;
 
 	/* The default flags. */
-	if ((flags & MP4_TFHD_FLAGS) != 0U) {
-		if (end - field < 4)
-			return EINVAL;
-		fragment->flags = mf_be32(field);
-	}
+	if ((header.flags & MF_TFHD_FLAGS) != 0U)
+		fragment->flags = header.sample_flags;
 
 	/* Succeeded: the first run starts at the base. */
 	fragment->cursor = fragment->base;
@@ -2046,26 +1448,24 @@ read_tfhd(
 
 /*
  * Reads a track fragment's decoding time (tfdt): the decoding time of its
- * first sample, 64 bits in version 1 and 32 in version 0.  A box too short
- * for its version is ignored.
+ * first sample.  A box of another version or too short for its own is
+ * ignored.
  */
 static void
 read_tfdt(
-	const struct mp4_box *tfdt,
+	const struct mf_box *tfdt,
 	struct mp4_fragment *fragment)
 {
 	uint64_t time;
+	int error;
 
-	/* Version 1: 64 bits, kept within what a signed time holds. */
-	if (tfdt->size >= 12U && tfdt->payload[0] == 1U) {
-		time = mf_be64(tfdt->payload + 4);
-		fragment->time = (int64_t)(time & 0x7fffffffffffffffULL);
+	/* The time, kept within what a signed time holds. */
+	error = mf_mp4_tfdt(tfdt, &time);
+	if (error != 0)
 		return;
-	}
 
-	/* Version 0: 32 bits. */
-	if (tfdt->size >= 8U && tfdt->payload[0] == 0U)
-		fragment->time = mf_be32(tfdt->payload + 4);
+	/* The fragment starts at the box's time. */
+	fragment->time = (int64_t)time;
 }
 
 /*
@@ -2078,103 +1478,35 @@ read_tfdt(
  */
 static int
 read_trun(
-	const struct mp4_box *trun,
+	const struct mf_box *trun,
 	struct mp4_fragment *fragment)
 {
+	struct mf_trun run;
+	struct mf_trun_sample run_sample;
 	struct mp4_sample sample;
-	const unsigned char *field;
-	uint32_t flags;
-	uint32_t count;
-	uint32_t first_flags;
-	uint32_t sample_flags;
-	uint32_t duration;
 	uint32_t i;
-	size_t per_sample;
-	size_t needed;
-	unsigned has_first_flags;
 	int error;
 
-	/* The version and flags, and the count of samples. */
-	if (trun->size < 8U)
-		return EINVAL;
+	/* The run's own fields, and where its samples' records are (inside the box). */
+	error = mf_mp4_trun(trun, &run);
+	if (error != 0)
+		return error;
 
-	/* The flags say which fields the run and each sample hold. */
-	flags = mf_be32(trun->payload) & 0x00ffffffU;
-	count = mf_be32(trun->payload + 4);
-	field = trun->payload + 8;
-	needed = 8U;
-
-	/* The fields of each sample, 4 bytes each. */
-	per_sample = 0;
-	if ((flags & MP4_TRUN_DURATION) != 0U)
-		per_sample += 4U;
-	if ((flags & MP4_TRUN_SIZE) != 0U)
-		per_sample += 4U;
-	if ((flags & MP4_TRUN_FLAGS) != 0U)
-		per_sample += 4U;
-	if ((flags & MP4_TRUN_CTS) != 0U)
-		per_sample += 4U;
-
-	/* The run's own fields. */
-	if ((flags & MP4_TRUN_DATA_OFFSET) != 0U)
-		needed += 4U;
-	if ((flags & MP4_TRUN_FIRST_FLAGS) != 0U)
-		needed += 4U;
-
-	/* Refuses a run longer than its box, or one that would make the track too long. */
-	if (count > MP4_SAMPLES_MAX || fragment->track->count + count > MP4_SAMPLES_MAX)
-		return EINVAL;
-	if (needed > trun->size || (uint64_t)count * per_sample > trun->size - needed)
+	/* Refuses a run that would make the track too long. */
+	if (fragment->track->count + run.count > MP4_SAMPLES_MAX)
 		return EINVAL;
 
 	/* The data offset, signed, from the fragment's base; without one the run goes on after the last. */
-	if ((flags & MP4_TRUN_DATA_OFFSET) != 0U) {
-		fragment->cursor = fragment->base + (uint64_t)(int64_t)(int32_t)mf_be32(field);
-		field += 4;
-	}
-
-	/* The first sample's own flags (a key frame among frames that are not). */
-	has_first_flags = 0;
-	first_flags = 0;
-	if ((flags & MP4_TRUN_FIRST_FLAGS) != 0U) {
-		has_first_flags = 1U;
-		first_flags = mf_be32(field);
-		field += 4;
-	}
+	if ((run.flags & MF_TRUN_DATA_OFFSET) != 0U)
+		fragment->cursor = fragment->base + (uint64_t)(int64_t)run.data_offset;
 
 	/* Each sample. */
-	for (i = 0; i < count; i++) {
-		/* The defaults, which the sample's own fields replace. */
+	for (i = 0; i < run.count; i++) {
+		/* The sample's fields, from the run or the fragment's defaults. */
+		mf_mp4_trun_sample(&run, i, fragment->duration, fragment->size, fragment->flags, &run_sample);
 		memset(&sample, 0, sizeof(sample));
-		duration = fragment->duration;
-		sample.size = fragment->size;
-		sample_flags = fragment->flags;
-		if (i == 0 && has_first_flags)
-			sample_flags = first_flags;
-
-		/* Its duration. */
-		if ((flags & MP4_TRUN_DURATION) != 0U) {
-			duration = mf_be32(field);
-			field += 4;
-		}
-
-		/* Its size. */
-		if ((flags & MP4_TRUN_SIZE) != 0U) {
-			sample.size = mf_be32(field);
-			field += 4;
-		}
-
-		/* Its flags. */
-		if ((flags & MP4_TRUN_FLAGS) != 0U) {
-			sample_flags = mf_be32(field);
-			field += 4;
-		}
-
-		/* Its composition offset (read as signed, as writers use both versions so). */
-		if ((flags & MP4_TRUN_CTS) != 0U) {
-			sample.cts = (int32_t)mf_be32(field);
-			field += 4;
-		}
+		sample.size = run_sample.size;
+		sample.cts = run_sample.composition;
 
 		/* Refuses a time too late to be real (a damaged tfdt or durations). */
 		if (fragment->time / (int64_t)fragment->track->timescale > MP4_SECONDS_MAX)
@@ -2184,7 +1516,7 @@ read_trun(
 		sample.offset = fragment->cursor;
 		sample.dts = fragment->time;
 		sample.key = 1U;
-		if ((sample_flags & MP4_SAMPLE_NON_SYNC) != 0U)
+		if ((run_sample.flags & MF_SAMPLE_NON_SYNC) != 0U)
 			sample.key = 0;
 
 		/* Added to the track's list. */
@@ -2194,7 +1526,7 @@ read_trun(
 
 		/* The next sample follows its bytes and its duration. */
 		fragment->cursor += sample.size;
-		fragment->time += duration;
+		fragment->time += run_sample.duration;
 	}
 
 	/* Succeeded: the run's samples are in the track. */
