@@ -57,6 +57,13 @@ struct process_wait_event {
 	int status;
 	uid_t uid;
 	enum process_wait_kind kind;
+
+	/*
+	 * The wait was asked not to block (WNOHANG).  Committing it then does
+	 * not wait for the child's address space to be destroyed either: the
+	 * caller must be able to go on at once.
+	 */
+	int no_hang;
 };
 
 #define PROCESS_WAIT_EVENT_EXITED	0x01U

@@ -117,10 +117,10 @@ mutate m9 '	process_release(process);
 }
 
 /*
- * Waits until the address space' '}
+ * Says that a wait' '}
 
 /*
- * Waits until the address space'
+ * Says that a wait'
 # m10: the wait for the teardown does not look at the mark.
 mutate m10 'while (atomic_load_acquire(&process->vm_teardown_pending) != 0U) {' 'while (process == NULL) {'
 # m11: the wait for the teardown cannot be ended by a kill.
@@ -189,23 +189,47 @@ mutate m19 '		if (error == EINTR)
 			break;' '		if (error == EINTR)
 			continue;'
 # m20: a long wait says nothing.
-mutate m20 '			kern_logf("kern: wait' '			if (0) kern_logf("kern: wait'
+mutate m20 '	kern_logf("kern: wait' '	if (0) kern_logf("kern: wait'
 # m21: a long wait says so with the lock held.
-mutate m21 '			spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
-			kern_logf' '			kern_logf' '			irq = spin_lock_irqsave(&process->vm_teardown_lock);
-		}' '		}'
+mutate m21 '		spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
+
+		/* Long:' '		/* Long:' '		irq = spin_lock_irqsave(&process->vm_teardown_lock);
+	}
+	spin_unlock' '	}
+	spin_unlock'
 # m22: a long wait is given up when its time is out.
-mutate m22 '		if (error == ETIMEDOUT) {
-			deadline = 0;' '		if (error == ETIMEDOUT) {
+mutate m22 '		irq = spin_lock_irqsave(&process->vm_teardown_lock);
+	}
+	spin_unlock' '		irq = spin_lock_irqsave(&process->vm_teardown_lock);
+		if (error == ETIMEDOUT)
 			break;
-			deadline = 0;'
-# m23: a long wait goes on with the same deadline.
-mutate m23 '			deadline = 0;
-			spin_unlock' '			spin_unlock'
+	}
+	spin_unlock'
+# m23: a long wait goes on with no deadline.
+mutate m23 '			deadline = sched_ticks() +
+			    kern_ms_to_ticks(PROCESS_VM_TEARDOWN_REPORT_MS);
+			if (!reported)' '			deadline = 0;
+			if (!reported)'
 # m24: the wait has no time limit for the first sleep.
 mutate m24 'deadline = sched_ticks() + kern_ms_to_ticks(PROCESS_VM_TEARDOWN_REPORT_MS);' 'deadline = 0;'
 # m25: the mark stays set when the space has a borrower.
 mutate m25 '&& !vmspace_is_borrowed(dead_vmspace)) {' ') {'
+# m26: a wait that is not to block waits for the space all the same.
+mutate m26 '			if (!event->no_hang)
+				process_wait_vm_commit(child);' '			process_wait_vm_commit(child);'
+# m27: the select does not mark the wait as one that is not to block.
+mutate m27 '	event->no_hang = (options & WNOHANG) != 0;' '	event->no_hang = 0;'
+# m28: the wait for the teardown never asks for its space again.
+mutate m28 '		if (atomic_load_acquire(&process->vm_teardown_pending) != 0U)
+			(void)vmspace_reap_owned(process_vm_teardown_done,
+			    process);' '		(void)0;'
+# m29: the wait for the teardown says so at every interval.
+mutate m29 '			if (!reported) {' '			if (reported >= 0) {'
+# m30: the wait for the teardown asks for its space without looking at the mark.
+mutate m30 '		if (atomic_load_acquire(&process->vm_teardown_pending) != 0U)
+			(void)vmspace_reap_owned(process_vm_teardown_done,
+			    process);' '		(void)vmspace_reap_owned(process_vm_teardown_done,
+		    process);'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
