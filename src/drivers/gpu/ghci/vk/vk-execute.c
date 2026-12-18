@@ -4157,11 +4157,13 @@ has_blitter(
 /*
  * Reports whether a colour attachment of a format and samples is cleared
  * by the driver's clear draw: on a device without the blitter (whose
- * command processor would write each pixel itself) but with the polygon
- * clipper, a single-sampled attachment of a format that holds floats or
- * normalized values, the clear program placed.  An integer or
- * multisampled attachment, a device without the clipper, or a program
- * the compiler refuses goes the processor's way.
+ * command processor would write each pixel itself), a single-sampled
+ * attachment of a format that holds floats or normalized values, the clear
+ * program placed.  The clear triangle's vertices stay within a few
+ * multiples of w, inside the rasterizer's trivial-accept bound, so it passes
+ * unclipped and the polygon clipper is not needed.  An integer or
+ * multisampled attachment, or a program the compiler refuses goes the
+ * processor's way.
  */
 static int
 clear_draw_wanted(
@@ -4173,12 +4175,10 @@ clear_draw_wanted(
 	uint32_t traits;
 	int error;
 
-	/* No blitter, one sample, and a clipper (the triangle reaches past the viewport's corners). */
+	/* No blitter and one sample (the triangle reaches past the viewport's corners and is accepted whole). */
 	if (has_blitter(exec))
 		return 0;
 	if (samples != 1U)
-		return 0;
-	if (!ghci_caps_has(&exec->session->device->caps, GHCI_HAS_CLIP_POLY))
 		return 0;
 
 	/* A colour format of floats or normalized values (the colour stage converts the draw's floats). */
