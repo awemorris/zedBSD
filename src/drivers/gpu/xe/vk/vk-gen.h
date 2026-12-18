@@ -144,6 +144,19 @@ struct xe_vk_gen {
 	const uint8_t (*tile64_shape)[5][2];
 
 	/*
+	 * Nonzero when a post-sync write must follow the depth, stencil and
+	 * hierarchical depth state of every 3D batch, the executor's own
+	 * rectangles too (Gen12.5: Wa_14016712196).  The draws make the write
+	 * on every generation; the rectangles only where this says so.
+	 *
+	 * Procedure referenced: Mesa 25.0.7
+	 * src/intel/blorp/blorp_genX_exec_brw.h lines 1416 to 1432 (the
+	 * post-sync write after the depth and stencil state) and
+	 * src/intel/dev/mesa_defs.json (the platforms of the workaround).
+	 */
+	uint32_t depth_state_post_sync;
+
+	/*
 	 * Nonzero when the generation takes a command Xe2 has not:
 	 * - clear_params: a 3DSTATE_CLEAR_PARAMS of three dwords, zeros after
 	 *   the header, right after every 3DSTATE_HIER_DEPTH_BUFFER;

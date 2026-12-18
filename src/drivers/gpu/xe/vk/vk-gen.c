@@ -83,6 +83,7 @@ const struct xe_vk_gen xe_vk_gen_xe2 = {
 	0U,					/* ps_extra_attribute_enable */
 	0U,					/* streamout_force_rendering */
 	xe_vk_gen_xe2_tile64,			/* tile64_shape */
+	0U,					/* depth_state_post_sync */
 	0,					/* clear_params */
 	0,					/* constant_all_after_alloc */
 	1,					/* video */
@@ -97,8 +98,8 @@ const struct xe_vk_gen xe_vk_gen_xe2 = {
 /*
  * The table of Gen12.5 (graphics 12.70, 12.71 and 12.74).
  *
- * Its packers write the commands of Gen12.5, but drv_xe_vk_gen() does not
- * return it yet, so no batch is written through it.  It is constant.
+ * Its packers write the commands of Gen12.5.  It is constant, and a device
+ * and the batches written for it point to it.
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen125.xml, with the
  * gen120.xml it imports: 3DSTATE_HS 9 dwords, 3DSTATE_TE 4,
@@ -131,6 +132,7 @@ const struct xe_vk_gen xe_vk_gen_gen125 = {
 	1U << 8,				/* ps_extra_attribute_enable */
 	3U << 23,				/* streamout_force_rendering */
 	xe_vk_gen_gen125_tile64,		/* tile64_shape */
+	1U,					/* depth_state_post_sync */
 	1,					/* clear_params */
 	1,					/* constant_all_after_alloc */
 	0,					/* video */
@@ -146,7 +148,11 @@ const struct xe_vk_gen xe_vk_gen_gen125 = {
  * Returns the table the executor writes commands with for a graphics IP
  * version, or NULL when it writes none for that version.
  *
- * Graphics 20.04 is the only version with a table for now.
+ * Graphics 20.04 (Xe2_LPG, Lunar Lake) takes the table of Xe2; graphics
+ * 12.70, 12.71 and 12.74 (Xe_LPG and Xe_LPG+, the graphics of Meteor Lake
+ * and Arrow Lake) take that of Gen12.5.  These are the versions
+ * drv_xe_shader_target() has a target for: a version is served by a table
+ * and a compiler target together or not at all.
  */
 const struct xe_vk_gen *
 drv_xe_vk_gen(
@@ -155,6 +161,14 @@ drv_xe_vk_gen(
 	/* Graphics 20.04 is Xe2, whose commands the executor writes. */
 	if (graphics_version_x100 == 2004U)
 		return &xe_vk_gen_xe2;
+
+	/* Graphics 12.70, 12.71 and 12.74 write the commands of Gen12.5. */
+	if (graphics_version_x100 == 1270U)
+		return &xe_vk_gen_gen125;
+	if (graphics_version_x100 == 1271U)
+		return &xe_vk_gen_gen125;
+	if (graphics_version_x100 == 1274U)
+		return &xe_vk_gen_gen125;
 
 	/* Any other version has no table, so the executor offers no Vulkan there. */
 	return NULL;

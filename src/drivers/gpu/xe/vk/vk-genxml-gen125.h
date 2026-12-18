@@ -348,13 +348,20 @@ gen125_pack_compute_walker(
 	 * The interface descriptor: the kernel, its samplers (a count in
 	 * fours) and binding table, the threads of a group, the shared memory
 	 * and the barrier.  Thread preemption stays on because its disable bit
-	 * is zero, and the preferred shared memory size is zero.
+	 * is zero, and the preferred shared memory size is zero.  The binding
+	 * table's entry count is zero, whatever the dispatch's binding_entries
+	 * (which Xe2 programs), so that the entries are not prefetched on every
+	 * thread dispatch.
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_compute.c
+	 * lines 359 to 361 (Binding Table Entry Count is 0 on version 12.5, "to
+	 * avoid prefetching on every thread dispatch").
 	 */
 	interface = &words[GEN125_COMPUTE_WALKER_INTERFACE];
 	interface[0] = dispatch->kernel_offset & ~63U;
 	interface[2] = 0U;
 	interface[3] = (dispatch->sampler_state & ~31U) | (((dispatch->samplers + 3U) / 4U) << 2);
-	interface[4] = (dispatch->binding_table & ~31U) | (dispatch->binding_entries & 31U);
+	interface[4] = dispatch->binding_table & ~31U;
 	shared = xe2_shared_memory_code(dispatch->shared_bytes);
 	interface[5] = (dispatch->group_threads & 0x3ffU) | (shared << 16);
 	if (dispatch->barrier != 0U)

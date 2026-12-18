@@ -304,6 +304,7 @@ xe_image_plane_surface(
 	surface->tiled = XE_GFX_SURFACE_TILE4;
 	surface->samples = 1U;
 	surface->gen = image->gen;
+	surface->memory = image->memory;
 	if (image->samples > 1U) {
 		surface->tiled = XE_GFX_SURFACE_TILE64;
 		surface->samples = image->samples;
@@ -365,6 +366,7 @@ xe_nv12_plane_surface(
 		surface->tiled = XE_GFX_SURFACE_LINEAR;
 	surface->samples = 1U;
 	surface->gen = image->gen;
+	surface->memory = image->memory;
 
 	/* Refuses a picture that is not bound to storage. */
 	if (surface->va == 0U)
@@ -910,6 +912,7 @@ xe_execute_buffer_image_copy(
 	buffer_surface.tiled = XE_GFX_SURFACE_LINEAR;
 	buffer_surface.samples = 1U;
 	buffer_surface.gen = NULL;
+	buffer_surface.memory = buffer->memory;
 	if (buffer_surface.va == 0U)
 		return EINVAL;
 
