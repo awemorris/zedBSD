@@ -375,6 +375,13 @@ one the desktop continues on.
   (amdrdna does, when the lit output's monitor is gone and another connector
   has one): the timing generator and the plane stay the firmware's, only the
   encoder's back end and its PHY change.
+- `ZEDBSD_VULKAN_DEVICE=<text>` narrows the devices a Vulkan instance lists to
+  those whose name (`deviceName`) contains the text, ignoring ASCII case; a
+  text that names no device leaves every device listed, with one line on
+  stderr. A compositor that draws on one GPU and shows on another (the
+  `--scanout-device` form) puts the render device's name in this variable
+  for the programs it starts, so their buffers are drawn on the device it
+  imports from. Unset, the instance lists every GPU node as before.
 
 ---
 

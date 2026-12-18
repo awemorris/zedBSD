@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "internal.h"
+#include "device-select.h"
 #include <uapi/gpu.h>
 #include <uapi/gpu-display.h>
 #include <uapi/gpu-allocation.h>
@@ -43,6 +44,7 @@ static void physical_finish(struct VkPhysicalDevice_T *physical);
 static void instance_finish(struct VkInstance_T *instance);
 static VkResult enumerate_extensions(const VkExtensionProperties *available, uint32_t total, uint32_t *count, VkExtensionProperties *properties);
 static VkBool32 gpu_node_name(const char *name);
+static void instance_select_devices(struct VkInstance_T *instance, const char *wanted);
 
 /*
  * Creates a standard instance without coupling public handles to a single GPU.
@@ -57,6 +59,7 @@ vkCreateInstance(
 	struct vulkan_object *object;
 	struct dirent *entry;
 	DIR *directory;
+	const char *wanted;
 	char path[262];
 	uint64_t enabled;
 	uint32_t version;
@@ -155,6 +158,11 @@ vkCreateInstance(
 		instance_finish(instance);
 		return status;
 	}
+
+	/* A caller that names the device it wants sees only that device (its other sessions are closed again). */
+	wanted = getenv(VULKAN_DEVICE_SELECT_ENV);
+	if (wanted != NULL && wanted[0] != '\0')
+		instance_select_devices(instance, wanted);
 
 	/* Publishes a complete instance, including the valid zero-device case. */
 	status = vulkan_object_publish(&instance->object);
@@ -2321,6 +2329,101 @@ enumerate_extensions(
 
 	/* Succeeded: all available extension records fit the caller's array. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Keeps only the physical devices whose names contain the wanted text and
+ * closes the sessions that are left with none.  A text that names no device
+ * leaves the instance whole, with a line on stderr, so that a caller with a
+ * stale wish still runs.  The sessions had to be opened to learn the names,
+ * so those that do not stay are closed here, before the instance is
+ * published.  An allocation failure leaves the instance whole as well.
+ */
+static void
+instance_select_devices(
+	struct VkInstance_T *instance,
+	const char *wanted)
+{
+	struct vulkan_instance_context **link;
+	struct vulkan_instance_context *dropped;
+	struct VkPhysicalDevice_T *physical;
+	const char **names;
+	uint8_t *keep;
+	VkResult cleanup;
+	uint32_t count;
+	uint32_t index;
+	uint32_t kept;
+	uint32_t other;
+	int fallback;
+	int holds;
+
+	/* An instance without a device has nothing to narrow. */
+	count = instance->physical_device_count;
+	if (count == 0U)
+		return;
+
+	/* The names and the marks, from the instance's own allocator. */
+	names = vulkan_allocate(&instance->object.allocator, (size_t)count * sizeof(*names), __alignof__(void *), VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+	if (names == NULL)
+		return;
+	keep = vulkan_allocate(&instance->object.allocator, (size_t)count, 1U, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+	if (keep == NULL) {
+		vulkan_free(&instance->object.allocator, names);
+		return;
+	}
+	for (index = 0U; index < count; index++)
+		names[index] = instance->physical_devices[index]->properties.deviceName;
+
+	/* Which stay; a wish that names no device is told and ignored. */
+	kept = vulkan_device_select(names, count, wanted, keep, &fallback);
+	if (fallback) {
+		fprintf(stderr, "VULKAN %s=%s names no device; every device is listed\n", VULKAN_DEVICE_SELECT_ENV, wanted);
+		vulkan_free(&instance->object.allocator, keep);
+		vulkan_free(&instance->object.allocator, names);
+		return;
+	}
+
+	/* The devices that do not stay are let go of, and the ones that do are packed to the front. */
+	other = 0U;
+	for (index = 0U; index < count; index++) {
+		physical = instance->physical_devices[index];
+		if (keep[index] != 0U) {
+			instance->physical_devices[other] = physical;
+			other++;
+			continue;
+		}
+		physical_finish(physical);
+	}
+	instance->physical_device_count = kept;
+	vulkan_free(&instance->object.allocator, keep);
+	vulkan_free(&instance->object.allocator, names);
+
+	/* A session none of whose devices stays is closed. */
+	link = &instance->contexts;
+	while (*link != NULL) {
+		holds = 0;
+		for (index = 0U; index < instance->physical_device_count; index++) {
+			if (instance->physical_devices[index]->instance_context == *link) {
+				holds = 1;
+				break;
+			}
+		}
+		if (holds) {
+			link = &(*link)->next;
+			continue;
+		}
+
+		/* Unlinks it, then closes the session the way the instance's end does. */
+		dropped = *link;
+		*link = dropped->next;
+		cleanup = vulkan_context_close(dropped->context);
+		(void)cleanup;
+		vulkan_free(&instance->object.allocator, dropped->context);
+		vulkan_free(&instance->object.allocator, dropped);
+	}
+
+	/* Succeeded: the instance lists the named devices only. */
+	return;
 }
 
 /* Selects only decimal GPU character-device names owned by the common GPU subsystem. */

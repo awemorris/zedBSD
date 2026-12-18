@@ -61,6 +61,7 @@ struct kwl_frame_region {
 static VkResult compose_device(struct kwl_compose *compose, const struct kwl_server *server);
 static VkResult compose_physical_choose(struct kwl_compose *compose, const struct kwl_server *server);
 static VkResult compose_physical_choose_bridge(struct kwl_compose *compose, const struct kwl_server *server);
+static void compose_client_device(const struct kwl_compose *compose, struct kwl_server *server);
 static uint32_t compose_display_count(const struct kwl_compose *compose, VkPhysicalDevice physical);
 static int compose_graphics_family(VkPhysicalDevice physical, uint32_t *family);
 static const char *compose_physical_lacks(VkPhysicalDevice physical, uint32_t *family, int headless);
@@ -197,6 +198,10 @@ kwl_compose_open(
 		}
 		return EIO;
 	}
+
+	/* The bridge's clients are told the device it draws on, now that its own instance is made. */
+	if (server->bridge_wanted != 0U)
+		compose_client_device(compose, server);
 
 	/* The display's size (unless --width and --height chose one) and refresh, before anything is drawn at that size. */
 	display_started = kwl_milliseconds();
@@ -1793,6 +1798,34 @@ compose_physical_choose_bridge(
 	/* No device draws. */
 	printf("KWL BRIDGE refused reason=no-render-device\n");
 	return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+/*
+ * Records the text the programs the compositor starts are told, so that a
+ * Vulkan client draws on the device the bridge draws on (the compositor
+ * cannot import a buffer drawn on the device that shows): the render text
+ * the command line gave, or else the chosen render device's name.
+ */
+static void
+compose_client_device(
+	const struct kwl_compose *compose,
+	struct kwl_server *server)
+{
+	VkPhysicalDeviceProperties properties;
+	const char *text;
+
+	/* The command line's text names the device as the choice read it. */
+	text = server->render_select;
+	if (text[0] == '\0') {
+		vkGetPhysicalDeviceProperties(compose->physical, &properties);
+		properties.deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1U] = '\0';
+		text = properties.deviceName;
+	}
+
+	/* Kept for every program started from now on (a long name is cut, which still names the device). */
+	(void)snprintf(server->client_device, sizeof(server->client_device), "%s", text);
+	printf("KWL BRIDGE client-device text=\"%s\"\n", server->client_device);
+	return;
 }
 
 /* Counts the displays a physical device has (0 when it has none or cannot tell). */
