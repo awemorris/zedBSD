@@ -230,6 +230,13 @@ rdp_create_targets(
 			  0U, &rdp->mapped);
 	if (res != VK_SUCCESS)
 		return EIO;
+
+	/*
+	 * Without a channel to rdpd nothing is encoded: the picture is only
+	 * read back, so the encoder and the planes it needs are not made.
+	 */
+	if (rdp->fd < 0)
+		return 0;
 	y_size = (size_t)width * (size_t)height;
 	uv_size = (size_t)(width / 2U) * (size_t)(height / 2U);
 	rdp->y_plane = (uint8_t *)malloc(y_size);

@@ -25,6 +25,7 @@
 #include "extras.h"
 #include "ime.h"
 #include "rdp-headless.h"
+#include "bridge.h"
 #include "netdisp.h"
 
 #include <errno.h>
@@ -57,8 +58,11 @@ struct kwl_frame_region {
 	unsigned present_count;
 };
 
-static VkResult compose_device(struct kwl_compose *compose);
-static VkResult compose_physical_choose(struct kwl_compose *compose);
+static VkResult compose_device(struct kwl_compose *compose, const struct kwl_server *server);
+static VkResult compose_physical_choose(struct kwl_compose *compose, const struct kwl_server *server);
+static VkResult compose_physical_choose_bridge(struct kwl_compose *compose, const struct kwl_server *server);
+static uint32_t compose_display_count(const struct kwl_compose *compose, VkPhysicalDevice physical);
+static int compose_graphics_family(VkPhysicalDevice physical, uint32_t *family);
 static const char *compose_physical_lacks(VkPhysicalDevice physical, uint32_t *family, int headless);
 static VkResult compose_display(struct kwl_server *server);
 static void compose_rotation_choose(struct kwl_server *server);
@@ -178,7 +182,7 @@ kwl_compose_open(
 
 	/* The instance, the device and its graphics queue. */
 	started = kwl_milliseconds();
-	result = compose_device(compose);
+	result = compose_device(compose, server);
 	if (result != VK_SUCCESS) {
 		printf("KWL VULKAN_ERROR operation=device result=%d\n", (int)result);
 
@@ -289,6 +293,20 @@ kwl_compose_open(
 		error = kwl_compose_output_take(server, 0U, NULL, zero_extent, 0U);
 		if (error != 0)
 			return error;
+
+		/* The bridge's form shows the drawn picture on another device's display, made before the event loop. */
+		if (server->bridge_wanted != 0U) {
+			error = kwl_bridge_open(server);
+			if (error != 0) {
+				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				return EIO;
+			}
+			error = kwl_bridge_start(server);
+			if (error != 0) {
+				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				return EIO;
+			}
+		}
 		return 0;
 	}
 
@@ -1289,8 +1307,6 @@ kwl_compose_close(
 
 	/* The hotplug thread stops first: what it would tell is followed by nobody any more. */
 	kwl_output_hotplug_stop(server);
-	kwl_rdp_close(server);
-	kwl_rdp_close(server);
 
 	/* A change of the display running ends, and the display thread stops (the output's close runs here). */
 	kwl_display_stop(server);
@@ -1306,6 +1322,9 @@ kwl_compose_close(
 		kwl_render_destroy(&compose->render);
 		compose->render_started = 0U;
 	}
+
+	/* The bridge stops after the render thread, which feeds it, and before the instance it made its surface in goes. */
+	kwl_bridge_close(server);
 
 	/* The frames whose presents were never all told send their callbacks now; the buffers waiting for drawings go back. */
 	compose_told_flush(server);
@@ -1324,6 +1343,10 @@ kwl_compose_close(
 
 	/* The device's objects. */
 	if (compose->device != VK_NULL_HANDLE) {
+		/* The headless output's image, staging buffer and fence go while the device lives; nothing draws or reads back any more. */
+		kwl_rdp_close(server);
+		compose->rdp = NULL;
+
 		/* The pass's pipelines, including a partially constructed family. */
 		compose_pipelines_destroy(compose);
 
@@ -1597,7 +1620,8 @@ kwl_compose_forget(
  */
 static VkResult
 compose_physical_choose(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	const struct kwl_server *server)
 {
 	VkPhysicalDevice physicals[COMPOSE_PHYSICAL_MAX];
 	VkPhysicalDeviceProperties properties;
@@ -1607,6 +1631,10 @@ compose_physical_choose(
 	uint32_t index;
 	VkResult result;
 
+	/* The bridge's form draws on one device and shows on another. */
+	if (server->bridge_wanted != 0U)
+		return compose_physical_choose_bridge(compose, server);
+
 	/* The physical devices, as many as are looked at. */
 	count = COMPOSE_PHYSICAL_MAX;
 	result = vkEnumeratePhysicalDevices(compose->instance, &count, physicals);
@@ -1615,6 +1643,14 @@ compose_physical_choose(
 
 	/* The first that can show the desktop; the others are named with what they lack. */
 	for (index = 0U; index < count; index++) {
+		/* A headless compositor asked for a device by name passes over the others. */
+		if (compose->headless != 0U && server->render_select[0] != '\0') {
+			vkGetPhysicalDeviceProperties(physicals[index], &properties);
+			if (!kwl_bridge_name_matches(properties.deviceName, server->render_select)) {
+				printf("KWL GPU skipped device=\"%s\" reason=not-selected\n", properties.deviceName);
+				continue;
+			}
+		}
 		lacks = compose_physical_lacks(physicals[index], &family, compose->headless != 0U);
 		if (lacks == NULL) {
 			compose->physical = physicals[index];
@@ -1643,6 +1679,164 @@ compose_physical_choose(
 	printf("KWL GPU none devices=%u\n", (unsigned)count);
 	compose->physical_none = (count == 0U);
 	return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+/*
+ * Picks the two devices of the bridge's form: the one whose display shows
+ * the picture (the first whose name contains the scanout text, with a
+ * display and a graphics queue family) and the one the desktop is drawn on
+ * (the first whose name contains the render text, or without a render text
+ * the first that can draw headless, and not the scanout device).  Every
+ * device is listed, with how many displays it has.
+ */
+static VkResult
+compose_physical_choose_bridge(
+	struct kwl_compose *compose,
+	const struct kwl_server *server)
+{
+	VkPhysicalDevice physicals[COMPOSE_PHYSICAL_MAX];
+	VkPhysicalDeviceProperties properties;
+	VkPhysicalDeviceProperties scanout_properties;
+	const char *lacks;
+	uint32_t displays[COMPOSE_PHYSICAL_MAX];
+	uint32_t count;
+	uint32_t family;
+	uint32_t scanout_family;
+	uint32_t scanout_index;
+	uint32_t index;
+	VkResult result;
+	int named;
+	int has_family;
+
+	/* Without the display's two instance extensions no device can show anything. */
+	if (compose->display_api == 0U) {
+		printf("KWL BRIDGE refused reason=no-display-api\n");
+		return VK_ERROR_EXTENSION_NOT_PRESENT;
+	}
+
+	/* The physical devices, as many as are looked at. */
+	count = COMPOSE_PHYSICAL_MAX;
+	result = vkEnumeratePhysicalDevices(compose->instance, &count, physicals);
+	if (result != VK_SUCCESS && result != VK_INCOMPLETE)
+		return VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Every device is named with how many displays it has, whatever is chosen. */
+	for (index = 0U; index < count; index++) {
+		vkGetPhysicalDeviceProperties(physicals[index], &properties);
+		displays[index] = compose_display_count(compose, physicals[index]);
+		printf("KWL GPU listed index=%u device=\"%s\" displays=%u\n", (unsigned)index, properties.deviceName, (unsigned)displays[index]);
+	}
+
+	/* The scanout device: named by the text, with a display and a graphics queue family. */
+	scanout_index = UINT32_MAX;
+	scanout_family = UINT32_MAX;
+	for (index = 0U; index < count; index++) {
+		vkGetPhysicalDeviceProperties(physicals[index], &properties);
+		named = kwl_bridge_name_matches(properties.deviceName, server->scanout_select);
+		if (!named)
+			continue;
+		if (displays[index] == 0U)
+			continue;
+		has_family = compose_graphics_family(physicals[index], &family);
+		if (!has_family)
+			continue;
+		scanout_index = index;
+		scanout_family = family;
+		break;
+	}
+
+	/* No device shows: the bridge cannot start. */
+	if (scanout_index == UINT32_MAX) {
+		printf("KWL BRIDGE none scanout=\"%s\"\n", server->scanout_select);
+		return VK_ERROR_INITIALIZATION_FAILED;
+	}
+	vkGetPhysicalDeviceProperties(physicals[scanout_index], &scanout_properties);
+
+	/* The render device: not the scanout device, and one that can draw headless. */
+	for (index = 0U; index < count; index++) {
+		vkGetPhysicalDeviceProperties(physicals[index], &properties);
+
+		/* A render text passes over the devices it does not name. */
+		if (server->render_select[0] != '\0') {
+			named = kwl_bridge_name_matches(properties.deviceName, server->render_select);
+			if (!named)
+				continue;
+		}
+
+		/* The device that shows cannot also be the one that draws. */
+		if (index == scanout_index) {
+			if (server->render_select[0] != '\0') {
+				printf("KWL BRIDGE refused reason=same-device device=\"%s\"\n", properties.deviceName);
+				return VK_ERROR_INITIALIZATION_FAILED;
+			}
+			continue;
+		}
+
+		/* A device that cannot draw headless is named with what it lacks. */
+		lacks = compose_physical_lacks(physicals[index], &family, 1);
+		if (lacks != NULL) {
+			printf("KWL GPU skipped device=\"%s\" reason=%s\n", properties.deviceName, lacks);
+			continue;
+		}
+
+		/* Both devices are chosen. */
+		compose->physical = physicals[index];
+		compose->family = family;
+		compose->scanout_physical = physicals[scanout_index];
+		compose->scanout_family = scanout_family;
+		printf("KWL BRIDGE render device=\"%s\" scanout device=\"%s\" displays=%u\n", properties.deviceName, scanout_properties.deviceName,
+		    (unsigned)displays[scanout_index]);
+		return VK_SUCCESS;
+	}
+
+	/* No device draws. */
+	printf("KWL BRIDGE refused reason=no-render-device\n");
+	return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+/* Counts the displays a physical device has (0 when it has none or cannot tell). */
+static uint32_t
+compose_display_count(
+	const struct kwl_compose *compose,
+	VkPhysicalDevice physical)
+{
+	uint32_t count;
+	VkResult result;
+
+	/* Without the display's extensions no device is asked. */
+	if (compose->display_api == 0U)
+		return 0U;
+
+	/* The count the device tells. */
+	count = 0U;
+	result = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &count, NULL);
+	if (result != VK_SUCCESS)
+		return 0U;
+	return count;
+}
+
+/* Finds a physical device's first graphics queue family: 1 and *family, or 0 when it has none. */
+static int
+compose_graphics_family(
+	VkPhysicalDevice physical,
+	uint32_t *family)
+{
+	VkQueueFamilyProperties families[16];
+	uint32_t count;
+	uint32_t index;
+
+	/* The first family that draws. */
+	count = 16U;
+	vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families);
+	for (index = 0U; index < count; index++) {
+		if ((families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0U) {
+			*family = index;
+			return 1;
+		}
+	}
+
+	/* None draws. */
+	return 0;
 }
 
 /*
@@ -1714,7 +1908,8 @@ compose_physical_lacks(
 /* Creates the instance, picks the first device that can show the desktop, and creates the device. */
 static VkResult
 compose_device(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	const struct kwl_server *server)
 {
 	static const char *const instance_extensions[] = {
 		VK_KHR_SURFACE_EXTENSION_NAME,
@@ -1869,7 +2064,7 @@ compose_device(
 		return result;
 
 	/* The first physical device that can show the desktop, and its graphics queue family. */
-	result = compose_physical_choose(compose);
+	result = compose_physical_choose(compose, server);
 	if (result != VK_SUCCESS)
 		return result;
 

@@ -238,6 +238,75 @@ kwl_arrow_make(
 	unsigned scale120,
 	struct kwl_import **made)
 {
+	struct kwl_import *arrow;
+	uint32_t *pixels;
+	uint32_t *row;
+	uint32_t width;
+	uint32_t height;
+	uint32_t y;
+	int error;
+	VkResult result;
+
+	/* The arrow's size at the scale (the size is told even when no pixels fit). */
+	width = 0U;
+	height = 0U;
+	(void)kwl_arrow_pixels(scale120, NULL, 0U, &width, &height);
+
+	/* The pixels, made in memory before any image exists. */
+	pixels = malloc((size_t)width * (size_t)height * sizeof(*pixels));
+	if (pixels == NULL)
+		return ENOMEM;
+	error = kwl_arrow_pixels(scale120, pixels, width * height, &width, &height);
+	if (error != 0) {
+		free(pixels);
+		return EIO;
+	}
+
+	/* A linear, host-visible image the CPU writes once. */
+	arrow = calloc(1, sizeof(*arrow));
+	if (arrow == NULL) {
+		free(pixels);
+		return ENOMEM;
+	}
+	result = image_create(server->compose, width, height, server->compose->sampler, arrow);
+	if (result != VK_SUCCESS) {
+		kwl_host_image_release(server->compose, arrow);
+		free(arrow);
+		free(pixels);
+		return EIO;
+	}
+
+	/* Writes the pixels row by row into the image, whose rows may be padded. */
+	for (y = 0; y < height; y++) {
+		row = (uint32_t *)((unsigned char *)arrow->map + y * arrow->row_pitch);
+		memcpy(row, pixels + (size_t)y * (size_t)width, (size_t)width * sizeof(*pixels));
+	}
+	free(pixels);
+
+	/* Succeeded: drawn with alpha (the other cursor shapes are made when first asked for, cursor.c). */
+	arrow->draw = KWL_DRAW_ALPHA;
+	*made = arrow;
+	return 0;
+}
+
+/*
+ * Makes the arrow's pixels (0xAARRGGBB, premultiplied, rows packed) at a
+ * scale: the values are 0xff000000 for the edge, 0xffffffff inside and 0
+ * outside.  scale120 is in 120ths (KWL_SCALE_ONE is 100 %).
+ *
+ * *width and *height are always set to the arrow's size at the scale.
+ * Returns 0, or ENOBUFS when capacity (in pixels) is smaller than
+ * width * height, in which case no pixel is written.  pixels may be NULL
+ * when capacity is 0.
+ */
+int
+kwl_arrow_pixels(
+	unsigned scale120,
+	uint32_t *pixels,
+	uint32_t capacity,
+	uint32_t *width,
+	uint32_t *height)
+{
 	static const char *const shape[ARROW_HEIGHT] = {
 		"X           ",
 		"XX          ",
@@ -259,51 +328,40 @@ kwl_arrow_make(
 		"      X..X  ",
 		"       XX   "
 	};
-	struct kwl_import *arrow;
-	uint32_t *row;
-	uint32_t width;
-	uint32_t height;
+	uint32_t arrow_width;
+	uint32_t arrow_height;
 	uint32_t x;
 	uint32_t y;
 	uint32_t unit_x;
 	uint32_t unit_y;
 	char drawn;
-	VkResult result;
 
 	/* The arrow's pixels at the scale. */
-	width = (uint32_t)kwl_scale_snap((int32_t)ARROW_WIDTH, scale120);
-	height = (uint32_t)kwl_scale_snap((int32_t)ARROW_HEIGHT, scale120);
+	arrow_width = (uint32_t)kwl_scale_snap((int32_t)ARROW_WIDTH, scale120);
+	arrow_height = (uint32_t)kwl_scale_snap((int32_t)ARROW_HEIGHT, scale120);
+	*width = arrow_width;
+	*height = arrow_height;
 
-	/* A linear, host-visible image the CPU writes once. */
-	arrow = calloc(1, sizeof(*arrow));
-	if (arrow == NULL)
-		return ENOMEM;
-	result = image_create(server->compose, width, height, server->compose->sampler, arrow);
-	if (result != VK_SUCCESS) {
-		kwl_host_image_release(server->compose, arrow);
-		free(arrow);
-		return EIO;
-	}
+	/* Too small a buffer gets nothing written. */
+	if ((uint64_t)arrow_width * (uint64_t)arrow_height > (uint64_t)capacity)
+		return ENOBUFS;
 
 	/* Black edge, white inside, transparent elsewhere (B, G, R, A in memory), each pixel from its unit. */
-	for (y = 0; y < height; y++) {
-		row = (uint32_t *)((unsigned char *)arrow->map + y * arrow->row_pitch);
-		unit_y = ((2U * y + 1U) * ARROW_HEIGHT) / (2U * height);
-		for (x = 0; x < width; x++) {
-			unit_x = ((2U * x + 1U) * ARROW_WIDTH) / (2U * width);
+	for (y = 0; y < arrow_height; y++) {
+		unit_y = ((2U * y + 1U) * ARROW_HEIGHT) / (2U * arrow_height);
+		for (x = 0; x < arrow_width; x++) {
+			unit_x = ((2U * x + 1U) * ARROW_WIDTH) / (2U * arrow_width);
 			drawn = shape[unit_y][unit_x];
 			if (drawn == 'X')
-				row[x] = 0xff000000U;
+				pixels[y * arrow_width + x] = 0xff000000U;
 			else if (drawn == '.')
-				row[x] = 0xffffffffU;
+				pixels[y * arrow_width + x] = 0xffffffffU;
 			else
-				row[x] = 0x00000000U;
+				pixels[y * arrow_width + x] = 0x00000000U;
 		}
 	}
 
-	/* Succeeded: drawn with alpha (the other cursor shapes are made when first asked for, cursor.c). */
-	arrow->draw = KWL_DRAW_ALPHA;
-	*made = arrow;
+	/* Succeeded: the arrow is in pixels. */
 	return 0;
 }
 

@@ -1538,6 +1538,17 @@ struct kwl_server {
 	int rdp_fd;
 	unsigned headless;
 	struct kwl_rdp *rdp;
+	/*
+	 * The bridge's options: render_select and scanout_select are the texts
+	 * (--render-device, --scanout-device) a physical device's name must
+	 * contain, empty for none; bridge_wanted is set when a scanout device
+	 * was named (the compositor then draws headless and shows the picture on
+	 * that device's display); scanout_exact is --scanout-mode=exact.
+	 */
+	char render_select[64];
+	char scanout_select[64];
+	unsigned bridge_wanted;
+	unsigned scanout_exact;
 	unsigned handed_over;
 	uint64_t logout_ms;
 	/*
@@ -2797,6 +2808,7 @@ void kwl_cursor_plane_hold(struct kwl_server *server);
 void kwl_cursor_plane_forget(struct kwl_server *server);
 int kwl_arrow_create(struct kwl_server *server);
 int kwl_arrow_make(struct kwl_server *server, unsigned scale120, struct kwl_import **made);
+int kwl_arrow_pixels(unsigned scale120, uint32_t *pixels, uint32_t capacity, uint32_t *width, uint32_t *height);
 const struct kwl_import *kwl_cursor_scaled(struct kwl_server *server, const struct kwl_import *image, unsigned scale120);
 void kwl_arrow_destroy(struct kwl_server *server);
 struct kwl_object *kwl_top_window(struct kwl_server *server);

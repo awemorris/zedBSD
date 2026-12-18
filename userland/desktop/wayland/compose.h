@@ -1195,6 +1195,11 @@ struct kwl_compose {
 	/* Whether the instance was made with the display's extensions (always, but for a headless compositor on a library that lacks them). */
 	unsigned display_api;
 	struct kwl_rdp *rdp;
+	/* The bridge, while it is open (the compositor draws on physical and shows the picture on scanout_physical's display), else NULL. */
+	struct kwl_bridge *bridge;
+	/* The physical device whose display shows the picture and its graphics queue family (the bridge's form only). */
+	VkPhysicalDevice scanout_physical;
+	uint32_t scanout_family;
 	/* The heads' windows of the frame being recorded (bottom to top; ws113-p007), and how many. */
 	struct kwl_object **frame_heads;
 	unsigned frame_head_count;
