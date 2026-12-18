@@ -671,6 +671,11 @@ registry_events(
 		if (!visible)
 			continue;
 
+		/* The glass manager is shown on the glass look alone (panels.c). */
+		visible = kwl_panels_global_visible(registry->client, globals[index].kind);
+		if (!visible)
+			continue;
+
 		/* Resolve the OS-owned GPU global before encoding its registry event. */
 		global_identity(&globals[index], &interface, &version);
 		if (interface == NULL)
@@ -1100,6 +1105,11 @@ bind_global(
 
 		/* Nor the system extension, for a client that was not shown it (settings.c). */
 		visible = kwl_settings_global_visible(registry->client, globals[index].kind);
+		if (!visible)
+			return EPROTO;
+
+		/* Nor the glass manager, on the plain look (panels.c). */
+		visible = kwl_panels_global_visible(registry->client, globals[index].kind);
 		if (!visible)
 			return EPROTO;
 

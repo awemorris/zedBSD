@@ -120,6 +120,16 @@ an internal implementation detail between libkeiland and the compositor: a
 protocol can be renamed, versioned or replaced in any release, as long as the
 libkeiland API it serves keeps its meaning.
 
+**The plain look.** When the compositor runs the plain look (without the glass
+look, for a machine whose GPU cannot draw the glass), it is limited. The
+compositor does not advertise `kl_glass_manager_v1` and refuses a
+bind of it, so a client draws its windows on an opaque ground of its own. It
+draws no titlebar and no other decoration of a window, although
+`kl_titlebar_manager_v1` is still advertised, because a client that asks for
+a titlebar must not fail to start. A client that already holds a glass when the
+compositor falls back from the glass look to the plain look (after the GPU is
+lost) keeps it, and its clear parts show what is under the window.
+
 ## libkeiland: the stable public API
 
 [libkeiland](../../userland/desktop/include/keiland/keiland.h) is the one interface an
