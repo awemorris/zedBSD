@@ -477,9 +477,11 @@ kwl_compose_output_prepare(
 			}
 			kwl_batch_open(server);
 		}
+		/* The bridge's form (its own open comes after this one) may read the picture in place. */
 		if (kwl_rdp_open(server, compose->device, compose->physical,
 				 compose->queue, compose->family,
 				 compose->mode_width, compose->mode_height,
+				 server->bridge_wanted != 0U ? 1 : 0,
 				 &compose->output.images[0]) != 0)
 			return EIO;
 		compose->rdp = server->rdp;
@@ -6565,6 +6567,7 @@ compose_op_run(
 	unsigned index;
 	uint64_t start;
 	uint64_t mark;
+	uint64_t submitted_us;
 	VkResult result;
 
 	/* The list into the command buffers of the job's slot. */
@@ -6627,6 +6630,7 @@ compose_op_run(
 
 	/* The submission, timed for KWL PERF rec, under the queue's lock. */
 	kwl_queue_lock(compose);
+	submitted_us = kwl_microseconds();
 	mark = kwl_cycles();
 	result = vkQueueSubmit(compose->queue, 1U, &submit, slot->fence);
 	outcome->submit_cycles = kwl_cycles() - mark;
@@ -6647,6 +6651,9 @@ compose_op_run(
 		if (vkWaitForFences(compose->device, 1U, &slot->fence, VK_TRUE,
 				    UINT64_MAX) == VK_SUCCESS) {
 			if (compose->bridge != NULL) {
+				/* How long the GPU took for the frame, from its submission to its fence, for the bridge's statistics. */
+				kwl_bridge_gpu_done(compose->bridge, kwl_microseconds() - submitted_us);
+
 				/* The bridge's form: the picture is read back and handed to the bridge, which shows it on the other device's display. */
 				compose_headless_bridge(compose);
 			} else {

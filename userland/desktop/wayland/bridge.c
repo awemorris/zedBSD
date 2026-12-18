@@ -142,6 +142,7 @@ struct kwl_bridge {
 	uint32_t stat_cursor_presents;
 	uint32_t stat_dropped;
 	uint32_t stat_readback_max;
+	uint32_t stat_gpu_max;
 	uint32_t stat_upload_max;
 	uint32_t stat_gap_max;
 	uint32_t last_wake_ms;
@@ -402,6 +403,23 @@ kwl_bridge_readback_done(
 }
 
 /*
+ * Counts how long the GPU took for a frame, from its submission to its
+ * fence, as the longest of the window.
+ */
+void
+kwl_bridge_gpu_done(
+	struct kwl_bridge *bridge,
+	uint64_t microseconds)
+{
+	/* Nothing to count it on. */
+	if (bridge == NULL)
+		return;
+
+	/* The longest of the window. */
+	bridge_max_note(&bridge->stat_gpu_max, bridge_ms_ceil(microseconds));
+}
+
+/*
  * The event loop's turn: passes on whether the pointer shows, reports a
  * failure of the bridge's thread, and logs the statistics.
  */
@@ -423,6 +441,7 @@ kwl_bridge_tick(
 	uint32_t readback_max;
 	uint32_t upload_max;
 	uint32_t gap_max;
+	uint32_t gpu_max;
 	uint32_t last_wake;
 
 	/* Only an open bridge has anything to pass on. */
@@ -468,10 +487,11 @@ kwl_bridge_tick(
 		readback_max = __atomic_exchange_n(&bridge->stat_readback_max, 0U, __ATOMIC_RELAXED);
 		upload_max = __atomic_exchange_n(&bridge->stat_upload_max, 0U, __ATOMIC_RELAXED);
 		gap_max = __atomic_exchange_n(&bridge->stat_gap_max, 0U, __ATOMIC_RELAXED);
+		gpu_max = __atomic_exchange_n(&bridge->stat_gpu_max, 0U, __ATOMIC_RELAXED);
 		last_wake = __atomic_load_n(&bridge->last_wake_ms, __ATOMIC_ACQUIRE);
-		printf("KWL BRIDGE stats frames=%u presents=%u cursor_presents=%u dropped=%u readback_ms_max=%u upload_ms_max=%u present_gap_ms_max=%u idle_ms=%u\n",
+		printf("KWL BRIDGE stats frames=%u presents=%u cursor_presents=%u dropped=%u readback_ms_max=%u upload_ms_max=%u present_gap_ms_max=%u idle_ms=%u gpu_ms_max=%u\n",
 		    (unsigned)frames, (unsigned)presents, (unsigned)cursor_presents, (unsigned)dropped, (unsigned)readback_max, (unsigned)upload_max,
-		    (unsigned)gap_max, (unsigned)((uint32_t)now - last_wake));
+		    (unsigned)gap_max, (unsigned)((uint32_t)now - last_wake), (unsigned)gpu_max);
 		bridge->stats_due_ms = now + BRIDGE_STATS_MS;
 	}
 	kwl_timer_wake_at(server, &bridge->stats_timer, "bridge-stats", bridge->stats_due_ms);

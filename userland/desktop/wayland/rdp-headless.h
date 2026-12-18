@@ -60,9 +60,12 @@ void kwl_rdp_clamp_size(uint32_t *width, uint32_t *height);
 
 /*
  * Initializes headless Vulkan offscreen image, staging buffer, and H.264 encoder.
+ * bridge is nonzero in the bridge's form, where the picture may be read in place (the image is then a linear one
+ * that the processor maps, which kwl_rdp_read_back packs rows from) and where KWL_RDP_READBACK=copy keeps the
+ * copy through a buffer; other forms always copy.
  * out_image points to a VkImage (a 64 bit handle on a 32 bit platform, so not a void *).
  */
-int kwl_rdp_open(struct kwl_server *server, void *device, void *physical, void *queue, uint32_t queue_family, uint32_t width, uint32_t height, void *out_image);
+int kwl_rdp_open(struct kwl_server *server, void *device, void *physical, void *queue, uint32_t queue_family, uint32_t width, uint32_t height, int bridge, void *out_image);
 
 /* Recreates offscreen image and encoder for a dynamic resize (out_image points to a VkImage). */
 int kwl_rdp_resize(struct kwl_server *server, uint32_t width, uint32_t height, void *out_image);
@@ -71,10 +74,11 @@ int kwl_rdp_resize(struct kwl_server *server, uint32_t width, uint32_t height, v
 void kwl_compose_headless_resize(struct kwl_server *server, uint32_t width, uint32_t height);
 
 /*
- * Reads the rendered offscreen image back into the staging buffer (image points to its VkImage) and gives the
- * mapped pixels (BGRA, rows packed; valid until the next read back) in *pixels.  queue_lock (NULL for none) is
- * held for the submission only.  Returns 0, EINVAL (a size other than the offscreen image's, or a NULL argument)
- * or EIO (Vulkan failed).
+ * Reads the rendered offscreen image back to host memory (image points to its VkImage) and gives the pixels
+ * (BGRA, rows packed; valid until the next read back) in *pixels.  The picture is copied into a staging buffer, or,
+ * in the bridge's form on a device that allows it, read through the image's own mapping and packed.  queue_lock
+ * (NULL for none) is held for a submission only.  Returns 0, EINVAL (a size other than the offscreen image's, or a
+ * NULL argument) or EIO (Vulkan failed).
  */
 int kwl_rdp_read_back(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, const void *image, uint32_t width, uint32_t height, const void **pixels);
 

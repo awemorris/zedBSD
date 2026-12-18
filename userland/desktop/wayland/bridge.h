@@ -79,6 +79,12 @@ void kwl_bridge_frame(struct kwl_bridge *bridge, const void *pixels, uint32_t wi
 void kwl_bridge_readback_done(struct kwl_bridge *bridge, uint64_t microseconds, int failed);
 
 /*
+ * Called by the render thread for each frame the GPU finished: microseconds is how long the frame took from its
+ * submission to its fence (the window's longest is what the statistics show).  Does nothing for a NULL bridge.
+ */
+void kwl_bridge_gpu_done(struct kwl_bridge *bridge, uint64_t microseconds);
+
+/*
  * Called by the main thread once on each turn of the event loop: passes on
  * whether the pointer shows, reports a failure of the bridge's thread, and
  * logs its statistics at their interval.
