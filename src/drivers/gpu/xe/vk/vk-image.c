@@ -742,6 +742,7 @@ drv_xe_gfx_image_slice(
 	surface->tiled = XE_GFX_SURFACE_LINEAR;
 	surface->samples = 1U;
 	surface->gen = image->gen;
+	surface->memory = image->memory;
 	if (image->samples > 1U) {
 		surface->tiled = XE_GFX_SURFACE_TILE64;
 		surface->samples = image->samples;

@@ -862,6 +862,13 @@ struct xe_gfx_surface {
 	 * surface, which is never in Tile64.
 	 */
 	const struct xe_vk_gen *gen;
+
+	/*
+	 * The allocation the surface lies in, for its MOCS: memory shared
+	 * with another device or process takes the device's external MOCS
+	 * (drv_xe_gfx_memory_mocs()); NULL reads as the executor's own.
+	 */
+	const struct xe_gfx_memory *memory;
 };
 
 /*
