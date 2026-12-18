@@ -253,6 +253,7 @@ xe_compute_write_slot(
 	/* Fills the cross-thread push data in the slot's push buffer. */
 	push = space->slot + XE_GFX_PS_PUSH_BUFFER;
 	layout.regs = binary->cross_thread_regs;
+	layout.grf_bytes = binary->grf_bytes;
 	layout.constant_bytes = binary->push_constant_bytes;
 	layout.block_count = binary->block_count;
 	layout.blocks = binary->blocks;

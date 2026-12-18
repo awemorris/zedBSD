@@ -541,7 +541,7 @@
  * instruction base (64-byte aligned), its samplers and binding table
  * entries (zero for none), the first payload register and the attributes
  * the fetcher delivers (vec4 slots), and the most threads.  A vertex
- * thread runs sixteen vertices.
+ * thread runs as many vertices as its kernel's width (sixteen on Xe2).
  */
 struct xe2_vertex_stage {
 	uint32_t kernel_offset;

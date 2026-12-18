@@ -294,6 +294,7 @@ drv_xe_gfx_pipeline_kernels(
 	/* Takes the vertex kernel's payload start, push data and attribute locations. */
 	kernels->vs_grf_start = vertex->dispatch_grf_start;
 	kernels->vs_push.regs = vertex->push_regs;
+	kernels->vs_push.grf_bytes = vertex->grf_bytes;
 	kernels->vs_push.constant_bytes = vertex->push_constant_bytes;
 	kernels->vs_push.block_count = vertex->block_count;
 	kernels->vs_push.blocks = vertex->blocks;
@@ -316,6 +317,7 @@ drv_xe_gfx_pipeline_kernels(
 		kernels->gs_bytes = geometry->code_bytes;
 		kernels->gs_grf_start = geometry->dispatch_grf_start;
 		kernels->gs_push.regs = geometry->push_regs;
+		kernels->gs_push.grf_bytes = geometry->grf_bytes;
 		kernels->gs_push.constant_bytes = geometry->push_constant_bytes;
 		kernels->gs_push.block_count = geometry->block_count;
 		kernels->gs_push.blocks = geometry->blocks;
@@ -369,6 +371,7 @@ drv_xe_gfx_pipeline_kernels(
 	/* Takes the pixel kernel's first payload register, push data and sampled images. */
 	kernels->ps_grf_start = fragment->dispatch_grf_start;
 	kernels->ps_push.regs = fragment->push_regs;
+	kernels->ps_push.grf_bytes = fragment->grf_bytes;
 	kernels->ps_push.constant_bytes = fragment->push_constant_bytes;
 	kernels->ps_push.block_count = fragment->block_count;
 	kernels->ps_push.blocks = fragment->blocks;
@@ -1286,10 +1289,10 @@ drv_xe_gfx_emit_fixed(
 /*
  * Emits 3DSTATE_VS for the vertex kernel.
  *
- * The kernel runs SIMD16, sixteen vertices to a thread, with statistics;
- * it reads its attributes from the URB in pairs from slot 0, after its
- * URB handles and push data (the binary's dispatch_grf_start), and samples
- * through its own binding table.
+ * The kernel runs at the generation's width (sixteen vertices to a thread
+ * on Xe2, eight on Gen12.5), with statistics; it reads its attributes from
+ * the URB in pairs from slot 0, after its URB handles and push data (the
+ * binary's dispatch_grf_start), and samples through its own binding table.
  */
 void
 drv_xe_gfx_emit_vertex_shader(
