@@ -33,6 +33,9 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Marks a parameter a device call has no use for. */
+#define UNUSED_PARAMETER(name)	((void)(name))
+
 /* The bytes of the buffer that holds a WAV header (the larger, with fact: 58). */
 #define CLOCK_WAV_HEADER_MAX	64U
 
@@ -102,7 +105,11 @@ static void clock_start(struct pump_device *device);
 static int clock_idle(struct pump_device *device);
 static void clock_close(struct pump_device *device);
 static unsigned clock_open_common(const struct kl_backend_audio_stream_format *format, struct pump_device **device, unsigned *device_format, unsigned *period_frames);
+static void clock_put16(unsigned char *place, unsigned value);
+static void clock_put32(unsigned char *place, uint32_t value);
+static size_t clock_wav_header(const struct pump_device *device, unsigned char *header);
 static int clock_wav_rewrite(struct pump_device *device);
+static unsigned clock_wav_error(int error);
 static int clock_wav_append(struct pump_device *device, const void *frames, unsigned long count);
 static int64_t clock_now_ns(void);
 static uint64_t clock_consumed(const struct pump_device *device, int64_t now);
@@ -145,6 +152,8 @@ keiui_audio_clock_open(
 	const char *directory)
 {
 	struct kl_backend_audio_stream *stream;
+	size_t length;
+	int difference;
 	int same;
 
 	/* Null: no directory to keep. */
@@ -153,8 +162,11 @@ keiui_audio_clock_open(
 		return stream;
 	}
 
+	/* Measures the directory's name, which has to fit a path. */
+	length = strlen(directory);
+
 	/* A directory too long to be a path. */
-	if (strlen(directory) >= PATH_MAX) {
+	if (length >= PATH_MAX) {
 		errno = EINVAL;
 		return NULL;
 	}
@@ -163,10 +175,13 @@ keiui_audio_clock_open(
 	same = 1;
 	pthread_mutex_lock(&clock_lock);
 
-	if (clock_directory[0] == '\0')
-		memcpy(clock_directory, directory, strlen(directory) + 1U);
-	else if (strcmp(clock_directory, directory) != 0)
-		same = 0;
+	if (clock_directory[0] == '\0') {
+		memcpy(clock_directory, directory, length + 1U);
+	} else {
+		difference = strcmp(clock_directory, directory);
+		if (difference != 0)
+			same = 0;
+	}
 
 	pthread_mutex_unlock(&clock_lock);
 
@@ -213,9 +228,15 @@ clock_open_common(
 	device->period = format->rate / CLOCK_PERIOD_DIVISOR;
 	if (device->period > CLOCK_PERIOD_MAX)
 		device->period = CLOCK_PERIOD_MAX;
+
+	/* A rate too low for a whole frame in a period still has one. */
 	if (device->period == 0U)
 		device->period = 1U;
+
+	/* The most the device holds. */
 	device->hold = format->rate / CLOCK_HOLD_DIVISOR;
+
+	/* A rate too low for a whole frame in the hold still holds one. */
 	if (device->hold == 0U)
 		device->hold = 1U;
 
@@ -226,6 +247,7 @@ clock_open_common(
 		return KL_BACKEND_AUDIO_ERROR_NO_MEMORY;
 	}
 
+	/* Sets the timer to tick once a period, from now on. */
 	nanoseconds = (uint64_t)device->period * CLOCK_NS / device->rate;
 	memset(&interval, 0, sizeof(interval));
 	interval.it_interval.tv_sec = (time_t)(nanoseconds / CLOCK_NS);
@@ -306,26 +328,45 @@ clock_wav_header(
 {
 	uint32_t data;
 	uint32_t at;
+	uint32_t riff_overhead;
+	uint32_t fmt_size;
+	uint32_t format_tag;
+	uint32_t sample_bits;
 	int is_float;
 
 	/* The data so far, in bytes (never past what the file can name: clock_write sees to it). */
 	data = (uint32_t)device->data_bytes;
 	is_float = device->format == KL_BACKEND_AUDIO_FORMAT_F32_LE;
 
+	/* What the chunks before the data add to the RIFF size: PCM has 36 bytes of them, float 50 (the fmt chunk's size field and the fact chunk). */
+	riff_overhead = 36U;
+	fmt_size = 16U;
+	format_tag = 1U;
+	if (is_float) {
+		riff_overhead = 50U;
+		fmt_size = 18U;
+		format_tag = 3U;
+	}
+
+	/* The bits of a sample, as the format has them. */
+	sample_bits = 32U;
+	if (device->format == KL_BACKEND_AUDIO_FORMAT_S16_LE)
+		sample_bits = 16U;
+
 	/* The RIFF chunk: its size is the file's less these 8 bytes, and the form is WAVE. */
 	memcpy(header + 0, "RIFF", 4U);
-	clock_put32(header + 4, (is_float ? 50U : 36U) + data);
+	clock_put32(header + 4, riff_overhead + data);
 	memcpy(header + 8, "WAVE", 4U);
 
 	/* The fmt chunk: 16 bytes of PCM, or 18 with the size of what follows (none). */
 	memcpy(header + 12, "fmt ", 4U);
-	clock_put32(header + 16, is_float ? 18U : 16U);
-	clock_put16(header + 20, is_float ? 3U : 1U);
+	clock_put32(header + 16, fmt_size);
+	clock_put16(header + 20, format_tag);
 	clock_put16(header + 22, device->channels);
 	clock_put32(header + 24, device->rate);
 	clock_put32(header + 28, device->rate * device->frame_bytes);
 	clock_put16(header + 32, device->frame_bytes);
-	clock_put16(header + 34, device->format == KL_BACKEND_AUDIO_FORMAT_S16_LE ? 16U : 32U);
+	clock_put16(header + 34, sample_bits);
 	at = 36U;
 
 	/* Float: no extra bytes, and the fact chunk with the number of frames. */
@@ -340,6 +381,8 @@ clock_wav_header(
 	/* The data chunk's head: the file's data follows it. */
 	memcpy(header + at, "data", 4U);
 	clock_put32(header + at + 4U, data);
+
+	/* Succeeded: the header's size in bytes. */
 	return (size_t)at + 8U;
 }
 
@@ -357,6 +400,8 @@ clock_wav_rewrite(
 	put = pwrite(device->fd, header, size, 0);
 	if (put < 0)
 		return -errno;
+
+	/* A write that took less than the whole header leaves the numbers disagreeing. */
 	if ((size_t)put != size)
 		return -EIO;
 
@@ -394,14 +439,19 @@ clock_open_wav(
 	char path[PATH_MAX];
 	unsigned number;
 	unsigned error;
+	off_t end;
 	int length;
 	int status;
 	int fd;
 
 	/* The directory, copied under the lock (set by the stream's open before the pump got here). */
 	pthread_mutex_lock(&clock_lock);
+
 	memcpy(directory, clock_directory, sizeof(directory));
+
 	pthread_mutex_unlock(&clock_lock);
+
+	/* No directory kept: the device has nowhere to write. */
 	if (directory[0] == '\0')
 		return KL_BACKEND_AUDIO_ERROR_NO_DEVICE;
 
@@ -434,8 +484,13 @@ clock_open_wav(
 	status = clock_wav_rewrite(device);
 
 	/* The frames follow the header (the header is written at a place, not at the offset of the file). */
-	if (status == 0 && lseek(fd, 0, SEEK_END) < 0)
-		status = -errno;
+	if (status == 0) {
+		end = lseek(fd, 0, SEEK_END);
+		if (end < 0)
+			status = -errno;
+	}
+
+	/* A file that cannot take its header or its place is taken away again. */
 	if (status != 0) {
 		(void)close(fd);
 		(void)unlink(path);
@@ -480,15 +535,19 @@ clock_avail(
 	struct pump_device *device)
 {
 	uint64_t held;
+	uint64_t room;
 
 	/* What it holds, once the frames played so far are counted. */
 	clock_advance(device);
 	held = device->written - device->base_consumed;
 
-	/* Succeeded: the room left. */
+	/* The room left: none when it holds all it can. */
+	room = 0U;
 	if (device->hold > held)
-		return (long)(device->hold - held);
-	return 0;
+		room = device->hold - held;
+
+	/* Succeeded: the room left. */
+	return (long)room;
 }
 
 /* Takes frames (wav appends them to its file); gives how many. */
@@ -510,6 +569,8 @@ clock_write(
 	room = 0U;
 	if (device->hold > held)
 		room = device->hold - held;
+
+	/* What does not fit is left for the pump to offer again. */
 	if (count > room)
 		count = (unsigned long)room;
 
@@ -550,10 +611,16 @@ clock_wav_append(
 	left = (size_t)bytes;
 	while (left > 0U) {
 		put = write(device->fd, at, left);
+
+		/* A write the signal cut short is made again. */
 		if (put < 0 && errno == EINTR)
 			continue;
+
+		/* A write that failed leaves the file as it is. */
 		if (put < 0)
 			return -errno;
+
+		/* The part written is done with. */
 		at += put;
 		left -= (size_t)put;
 	}
@@ -586,7 +653,12 @@ clock_pause(
 {
 	/* What was taken until now is kept, and the clock runs from now or not at all. */
 	clock_advance(device);
-	device->running = on ? 0U : 1U;
+
+	/* Pausing stops the clock; resuming runs it. */
+	if (on)
+		device->running = 0U;
+	else
+		device->running = 1U;
 }
 
 /* Drops what the device holds. */
@@ -604,8 +676,7 @@ static void
 clock_start(
 	struct pump_device *device)
 {
-	/* The clock runs or stops by clock_pause only. */
-	(void)device;
+	UNUSED_PARAMETER(device);
 }
 
 /* Tells whether the device holds nothing (1) or not (0). */
@@ -613,11 +684,18 @@ static int
 clock_idle(
 	struct pump_device *device)
 {
+	int idle;
+
 	/* What it holds, once the frames played so far are counted. */
 	clock_advance(device);
 
-	/* Succeeded: nothing is held. */
-	return device->written == device->base_consumed;
+	/* Idle when everything written has been taken. */
+	idle = 0;
+	if (device->written == device->base_consumed)
+		idle = 1;
+
+	/* Succeeded: whether nothing is held. */
+	return idle;
 }
 
 /* Closes the device: the timer, the file (wav) and the record. */
@@ -629,6 +707,8 @@ clock_close(
 	(void)close(device->timer);
 	if (device->fd >= 0)
 		(void)close(device->fd);
+
+	/* The record goes with them. */
 	free(device);
 }
 
@@ -661,10 +741,12 @@ clock_consumed(
 	if (!device->running)
 		return device->base_consumed;
 
-	/* The time since the base, whole seconds apart so that the product cannot overflow. */
+	/* The time since the base. */
 	elapsed = 0U;
 	if (now > device->base_ns)
 		elapsed = (uint64_t)(now - device->base_ns);
+
+	/* The frames of it, counted from whole seconds apart so that the product cannot overflow. */
 	seconds = elapsed / CLOCK_NS;
 	fraction = elapsed % CLOCK_NS;
 	consumed = device->base_consumed + seconds * device->rate + fraction * device->rate / CLOCK_NS;

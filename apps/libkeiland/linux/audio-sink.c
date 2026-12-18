@@ -98,7 +98,11 @@ keiui_audio_sink_open(
 	if (sink_asked != SINK_AUTO) {
 		sink_announce(sink_asked);
 		error = sink_open_kind(sink_asked, format, backend);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the stream on the sink named. */
+		return 0;
 	}
 
 	/* Auto: the first open chooses while the others wait, and the choice is kept. */
@@ -115,8 +119,12 @@ keiui_audio_sink_open(
 	if (found != SINK_AUTO)
 		error = sink_open_kind(found, format, backend);
 
-	/* Succeeded: whether the stream was started. */
-	return error;
+	/* A stream that could not be started. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the stream was started. */
+	return 0;
 }
 
 /* Reads KEILAND_AUDIO into sink_asked and sink_directory; a value that is not valid plays to null, with one line. */
@@ -128,39 +136,62 @@ sink_read(
 	const char *value;
 	const char *directory;
 	size_t length;
+	int automatic;
+	int difference;
+	int error;
 	int found;
 
-	/* Not set, empty or auto. */
+	/* Whether the value leaves the choice to auto: not set, empty or "auto". */
 	value = getenv("KEILAND_AUDIO");
-	if (value == NULL || value[0] == '\0' || strcmp(value, "auto") == 0) {
+	automatic = 0;
+	if (value == NULL || value[0] == '\0') {
+		automatic = 1;
+	} else {
+		difference = strcmp(value, "auto");
+		if (difference == 0)
+			automatic = 1;
+	}
+
+	/* Not set, empty or auto. */
+	if (automatic) {
 		sink_asked = SINK_AUTO;
 		return;
 	}
 
-	/* The sinks named. */
-	if (strcmp(value, "pulse") == 0) {
+	/* The sink named pulse. */
+	difference = strcmp(value, "pulse");
+	if (difference == 0) {
 		sink_asked = SINK_PULSE;
 		return;
 	}
-	if (strcmp(value, "alsa") == 0) {
+
+	/* The sink named alsa. */
+	difference = strcmp(value, "alsa");
+	if (difference == 0) {
 		sink_asked = SINK_ALSA;
 		return;
 	}
-	if (strcmp(value, "null") == 0) {
+
+	/* The sink named null. */
+	difference = strcmp(value, "null");
+	if (difference == 0) {
 		sink_asked = SINK_NULL;
 		return;
 	}
 
 	/* A directory for wav: an absolute path of a directory that is there. */
-	if (strncmp(value, "wav:", 4) == 0) {
+	difference = strncmp(value, "wav:", 4);
+	if (difference == 0) {
 		directory = value + 4;
 		length = strlen(directory);
 		found = 0;
 		if (directory[0] == '/' && length < sizeof(sink_directory)) {
-			if (stat(directory, &status) == 0 && S_ISDIR(status.st_mode))
+			error = stat(directory, &status);
+			if (error == 0 && (status.st_mode & S_IFMT) == S_IFDIR)
 				found = 1;
 		}
 
+		/* A directory that is there is kept, and wav is the sink. */
 		if (found) {
 			memcpy(sink_directory, directory, length + 1U);
 			sink_asked = SINK_WAV;
@@ -183,15 +214,19 @@ sink_announce(
 	pthread_mutex_lock(&sink_lock);
 
 	if (!sink_announced) {
+		/* Marked first, so that no other stream says the line again. */
 		sink_announced = 1U;
-		if (kind == SINK_PULSE)
+
+		/* The line names the sink. */
+		if (kind == SINK_PULSE) {
 			fprintf(stderr, "keiland: sound: pulse\n");
-		if (kind == SINK_ALSA)
+		} else if (kind == SINK_ALSA) {
 			fprintf(stderr, "keiland: sound: alsa\n");
-		if (kind == SINK_NULL)
+		} else if (kind == SINK_NULL) {
 			fprintf(stderr, "keiland: sound: null\n");
-		if (kind == SINK_WAV)
+		} else if (kind == SINK_WAV) {
 			fprintf(stderr, "keiland: sound: wav %s\n", sink_directory);
+		}
 	}
 
 	pthread_mutex_unlock(&sink_lock);
@@ -215,12 +250,18 @@ sink_open_kind(
 	else
 		*backend = keiui_audio_clock_open(format, NULL);
 
-	/* Succeeded: the stream, or why there is none. */
-	if (*backend != NULL)
-		return 0;
-	if (errno == 0)
-		return ENOMEM;
-	return errno;
+	/* No stream: why. */
+	if (*backend == NULL) {
+		/* A pump that failed without saying why lacked memory. */
+		if (errno == 0)
+			return ENOMEM;
+
+		/* The errno of the open that failed. */
+		return errno;
+	}
+
+	/* Succeeded: the stream was made. */
+	return 0;
 }
 
 /*
@@ -245,6 +286,7 @@ sink_choose(
 	struct kl_backend_audio_stream_report report;
 	struct kl_backend_audio_stream *candidate;
 	int64_t deadline;
+	int64_t now;
 	unsigned index;
 	int answered;
 	int error;
@@ -254,8 +296,11 @@ sink_choose(
 
 	/* Each candidate in turn. */
 	for (index = 0U; index < sizeof(candidates) / sizeof(candidates[0]); index++) {
+		/* The time now. */
+		now = sink_now_ns();
+
 		/* No time left: a PCM's open waits for alsa-lib's lock, which a candidate that does not answer may hold. */
-		if (sink_now_ns() >= deadline) {
+		if (now >= deadline) {
 			fprintf(stderr, "keiland: sound: %s is not used: no time left\n", candidates[index].name);
 			continue;
 		}
@@ -268,6 +313,8 @@ sink_choose(
 				fprintf(stderr, "keiland: sound: %s is not used: no alsa-lib\n", candidates[index].name);
 			else
 				fprintf(stderr, "keiland: sound: %s is not used: errno %d\n", candidates[index].name, errno);
+
+			/* The next candidate is tried. */
 			continue;
 		}
 
@@ -283,7 +330,11 @@ sink_choose(
 		}
 
 		/* A candidate that is not there for this stream: dropped. */
-		if (report.what == KL_BACKEND_AUDIO_FAILED && (report.error == KL_BACKEND_AUDIO_ERROR_NO_DEVICE || report.error == KL_BACKEND_AUDIO_ERROR_UNAVAILABLE || report.error == KL_BACKEND_AUDIO_ERROR_UNSUPPORTED || report.error == KL_BACKEND_AUDIO_ERROR_INVALID)) {
+		if (report.what == KL_BACKEND_AUDIO_FAILED &&
+		    (report.error == KL_BACKEND_AUDIO_ERROR_NO_DEVICE ||
+		     report.error == KL_BACKEND_AUDIO_ERROR_UNAVAILABLE ||
+		     report.error == KL_BACKEND_AUDIO_ERROR_UNSUPPORTED ||
+		     report.error == KL_BACKEND_AUDIO_ERROR_INVALID)) {
 			kl_backend_audio_stream_close(candidate);
 			kl_backend_audio_stream_reap();
 			fprintf(stderr, "keiland: sound: %s is not used: error %u\n", candidates[index].name, report.error);
@@ -304,13 +355,15 @@ sink_choose(
 
 	/* None: null, which starts at once. */
 	error = sink_open_kind(SINK_NULL, format, backend);
-	if (error == 0) {
-		sink_found = SINK_NULL;
-		fprintf(stderr, "keiland: sound: null\n");
-	}
+	if (error != 0)
+		return error;
 
-	/* Succeeded: whether the stream was started. */
-	return error;
+	/* null is the sink, for good, and it is said. */
+	sink_found = SINK_NULL;
+	fprintf(stderr, "keiland: sound: null\n");
+
+	/* Succeeded: the stream was started on null. */
+	return 0;
 }
 
 /* Waits for a candidate's first report until the deadline; gives 1 with it, or 0 when none came. */
@@ -321,20 +374,28 @@ sink_first(
 	struct kl_backend_audio_stream_report *report)
 {
 	struct timespec step;
+	int64_t now;
 	int found;
 
 	/* Looked at every few milliseconds (a stream's reports come without an event). */
 	step.tv_sec = 0;
 	step.tv_nsec = (long)SINK_LOOK_MS * 1000000L;
 	for (;;) {
+		/* The first report is the one that tells whether the stream was made. */
 		found = kl_backend_audio_stream_next(candidate, report);
-		if (found && (report->what == KL_BACKEND_AUDIO_READY || report->what == KL_BACKEND_AUDIO_FAILED))
+		if (found &&
+		    (report->what == KL_BACKEND_AUDIO_READY ||
+		     report->what == KL_BACKEND_AUDIO_FAILED))
 			return 1;
 
+		/* The time now. */
+		now = sink_now_ns();
+
 		/* Out of time. */
-		if (sink_now_ns() >= deadline)
+		if (now >= deadline)
 			return 0;
 
+		/* A short sleep before the next look. */
 		(void)nanosleep(&step, NULL);
 	}
 }

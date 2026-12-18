@@ -169,6 +169,7 @@ keiui_audio_transport_open(
 	if (record == NULL)
 		return ENOMEM;
 
+	/* Initializes the record as a stream waiting to be made, and hands it to the caller. */
 	record->owner = stream;
 	record->state = LOCAL_PENDING;
 	*transport = record;
@@ -190,9 +191,13 @@ keiui_audio_transport_open(
 	if (error != 0) {
 		local_unreserve();
 
-		/* An error the callers know stays; a failure of a pipe, a memfd or a thread is a lack of memory. */
-		if (error == ENOTSUP || error == ENOMEM || error == EINVAL)
+		/* An error the callers know stays. */
+		if (error == ENOTSUP ||
+		    error == ENOMEM ||
+		    error == EINVAL)
 			return error;
+
+		/* A failure of a pipe, a memfd or a thread is a lack of memory. */
 		return ENOMEM;
 	}
 
@@ -223,7 +228,10 @@ keiui_audio_transport_send(
 		return EPIPE;
 
 	/* A control the stream cannot take now is answered as the compositor answers it. */
-	if (transport->state == LOCAL_PENDING || transport->state == LOCAL_FAILED || transport->backend == NULL || transport->waiting) {
+	if (transport->state == LOCAL_PENDING ||
+	    transport->state == LOCAL_FAILED ||
+	    transport->backend == NULL ||
+	    transport->waiting) {
 		local_answer(transport, request, KL_AUDIO_ERROR_STATE);
 		return 0;
 	}
@@ -261,6 +269,8 @@ keiui_audio_transport_read(
 {
 	/* What came since the last call. */
 	local_take(transport);
+
+	/* Something already queued is told at once, without a wait. */
 	if (transport->told_count != 0U) {
 		local_pass_on(transport);
 		return 0;
@@ -318,11 +328,15 @@ local_check(
 	uint64_t bytes;
 	unsigned sample_bytes;
 
-	/* A format, channels and a rate the streams carry. */
+	/* A format the streams carry. */
 	if (format->format < KL_AUDIO_WIRE_FORMAT_S16_LE || format->format > KL_AUDIO_WIRE_FORMAT_F32_LE)
 		return KL_AUDIO_ERROR_INVALID;
+
+	/* A count of channels the streams carry. */
 	if (format->channels < 1U || format->channels > KL_AUDIO_CHANNELS_MAX)
 		return KL_AUDIO_ERROR_INVALID;
+
+	/* The rates the streams carry. */
 	if (format->rate < KL_AUDIO_RATE_MIN || format->rate > KL_AUDIO_RATE_MAX)
 		return KL_AUDIO_ERROR_INVALID;
 
@@ -333,13 +347,17 @@ local_check(
 	/* A ring of at least 10 ms, and of two periods when a period is asked for. */
 	if (format->buffer_frames < format->rate / 100U)
 		return KL_AUDIO_ERROR_INVALID;
+
+	/* A period that two of do not fit in the ring. */
 	if (format->period_frames != 0U && format->buffer_frames / 2U < format->period_frames)
 		return KL_AUDIO_ERROR_INVALID;
 
-	/* At most the ring's limit of bytes. */
+	/* The bytes of a sample. */
 	sample_bytes = 4U;
 	if (format->format == KL_AUDIO_WIRE_FORMAT_S16_LE)
 		sample_bytes = 2U;
+
+	/* At most the ring's limit of bytes. */
 	bytes = (uint64_t)format->buffer_frames * sample_bytes * format->channels;
 	if (bytes > KL_AUDIO_RING_BYTES_MAX)
 		return KL_AUDIO_ERROR_INVALID;
@@ -416,6 +434,7 @@ local_take(
 		if (!found)
 			break;
 
+		/* The report is handled as the compositor's state machine handles it. */
 		local_report(transport, &report);
 	}
 }
@@ -447,11 +466,14 @@ local_report(
 		/* A control's answer; one to no control awaited is passed over. */
 		if (transport->waiting && transport->waiting_request == report->request)
 			local_answer(transport, report->request, report->error);
+
 		break;
 	case KL_BACKEND_AUDIO_DRAINED:
 		/* The drain of a draining stream is complete; any other is stale. */
 		if (transport->state != LOCAL_DRAINING)
 			break;
+
+		/* A complete drain leaves the stream stopped, and it is told. */
 		transport->state = LOCAL_STOPPED;
 		local_tell(transport, KL_BACKEND_AUDIO_DRAINED, KL_BACKEND_AUDIO_ERROR_NONE, report->request, 0U);
 		break;
@@ -459,6 +481,8 @@ local_report(
 		/* Told once after each control, while running. */
 		if (transport->state != LOCAL_RUNNING || !transport->underrun_armed)
 			break;
+
+		/* The underrun is told once, and not again until a control re-arms it. */
 		transport->underrun_armed = 0U;
 		local_tell(transport, KL_BACKEND_AUDIO_UNDERRUN, KL_BACKEND_AUDIO_ERROR_NONE, 0U, report->count);
 		break;
@@ -480,14 +504,18 @@ local_answer(
 {
 	unsigned awaited;
 
-	/* The control the request names. */
-	awaited = transport->waiting && transport->waiting_request == request;
+	/* Whether the request names the control awaited. */
+	awaited = 0U;
+	if (transport->waiting && transport->waiting_request == request)
+		awaited = 1U;
 
 	/* Its wait is over, and a control that succeeded moves the stream. */
 	if (awaited) {
 		transport->waiting = 0U;
 
+		/* A control that succeeded moves the stream to where it leads. */
 		if (error == KL_AUDIO_ERROR_NONE) {
+			/* Which control it was. */
 			switch (transport->waiting_what) {
 			case KL_BACKEND_AUDIO_START:
 				transport->state = LOCAL_RUNNING;
@@ -580,9 +608,15 @@ local_push(
 	/* Full: the report's descriptor is not kept, the queue is dropped, and the stream is lost. */
 	if (report->fd >= 0)
 		(void)close(report->fd);
+
+	/* What was queued is dropped. */
 	local_drop_told(transport);
+
+	/* The control awaited is answered gone. */
 	if (transport->waiting)
 		local_answer(transport, transport->waiting_request, KL_AUDIO_ERROR_GONE);
+
+	/* The backend stream goes, and the loss is the one thing told. */
 	local_release(transport);
 	transport->state = LOCAL_LOST;
 	local_tell(transport, KL_BACKEND_AUDIO_LOST, KL_AUDIO_ERROR_BROKEN, 0U, 0U);
@@ -640,6 +674,7 @@ local_drop_told(
 		if (report->what == KL_BACKEND_AUDIO_READY && report->fd >= 0)
 			(void)close(report->fd);
 
+		/* The report leaves the queue. */
 		transport->told_first = (transport->told_first + 1U) % LOCAL_TOLD_MAX;
 		transport->told_count--;
 	}
@@ -654,6 +689,7 @@ local_wait(
 	struct pollfd descriptor;
 	struct timespec step;
 	short events;
+	int slept;
 	int waited;
 	int fd;
 
@@ -675,10 +711,14 @@ local_wait(
 	/* No descriptor: the reports are looked for every few milliseconds, until one is queued or the time is up. */
 	step.tv_sec = 0;
 	step.tv_nsec = (long)LOCAL_LOOK_MS * 1000000L;
-	for (waited = 0; waited < timeout_ms && transport->told_count == 0U; waited += LOCAL_LOOK_MS) {
-		if (nanosleep(&step, NULL) != 0)
+	for (waited = 0;
+	     waited < timeout_ms && transport->told_count == 0U;
+	     waited += LOCAL_LOOK_MS) {
+		slept = nanosleep(&step, NULL);
+		if (slept != 0)
 			break;
 
+		/* What the backend stream reported meanwhile is taken. */
 		local_take(transport);
 	}
 }

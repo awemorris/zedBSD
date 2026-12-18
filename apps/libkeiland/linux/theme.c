@@ -21,6 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Marks a parameter this layer has no use for. */
+#define UNUSED_PARAMETER(name)	((void)(name))
+
 /* The name of an accent in the environment and the accent it stands for. */
 struct theme_accent_name {
 	const char *name;
@@ -70,8 +73,8 @@ kl_appearance_open(
 {
 	struct kl_appearance *watch;
 
-	(void)changed;
-	(void)data;
+	UNUSED_PARAMETER(changed);
+	UNUSED_PARAMETER(data);
 
 	/* The caller finds no watch where none was made. */
 	*appearance = NULL;
@@ -87,6 +90,8 @@ kl_appearance_open(
 	watch = calloc(1U, sizeof(*watch));
 	if (watch == NULL)
 		return ENOMEM;
+
+	/* The watch holds the appearance that was read, and the caller takes it. */
 	watch->appearance = theme_appearance;
 	*appearance = watch;
 
@@ -150,17 +155,23 @@ theme_read(void)
 {
 	const char *appearance_text;
 	const char *accent_text;
+	int difference;
 	int found;
 
 	/* The appearance; a missing or empty one is light. */
 	theme_appearance = KL_APPEARANCE_LIGHT;
 	appearance_text = getenv("KEILAND_APPEARANCE");
 	if (appearance_text != NULL && appearance_text[0] != '\0') {
-		if (strcmp(appearance_text, "dark") == 0) {
+		difference = strcmp(appearance_text, "dark");
+		if (difference == 0) {
 			theme_appearance = KL_APPEARANCE_DARK;
-		} else if (strcmp(appearance_text, "light") != 0) {
-			fprintf(stderr, "keiland: appearance: KEILAND_APPEARANCE=%s is not valid: using light\n",
-				appearance_text);
+		} else {
+			/* Not dark, and not light either: said once, and light is used. */
+			difference = strcmp(appearance_text, "light");
+			if (difference != 0) {
+				fprintf(stderr, "keiland: appearance: KEILAND_APPEARANCE=%s is not valid: using light\n",
+					appearance_text);
+			}
 		}
 	}
 
@@ -190,10 +201,12 @@ theme_accent_named(
 	unsigned *accent)
 {
 	size_t index;
+	int difference;
 
 	/* Compares the name with each accent's, whole and in lower case. */
 	for (index = 0U; index < sizeof(theme_accent_names) / sizeof(theme_accent_names[0]); index++) {
-		if (strcmp(name, theme_accent_names[index].name) == 0) {
+		difference = strcmp(name, theme_accent_names[index].name);
+		if (difference == 0) {
 			*accent = theme_accent_names[index].accent;
 			return 0;
 		}

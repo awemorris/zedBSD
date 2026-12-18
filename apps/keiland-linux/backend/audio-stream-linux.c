@@ -187,14 +187,24 @@ kl_backend_audio_stream_open_pcm(
 {
 	const struct pump_device_ops *ops;
 	struct kl_backend_audio_stream *stream;
+	int difference;
 	int loaded;
 
 	/* The calls of the PCM's name; no other name is known. */
 	ops = NULL;
-	if (name != NULL && strcmp(name, KL_BACKEND_ALSA_PCM_DEFAULT) == 0)
-		ops = &alsa_default_ops;
-	if (name != NULL && strcmp(name, KL_BACKEND_ALSA_PCM_PULSE) == 0)
-		ops = &alsa_pulse_ops;
+	if (name != NULL) {
+		/* The PCM "default". */
+		difference = strcmp(name, KL_BACKEND_ALSA_PCM_DEFAULT);
+		if (difference == 0)
+			ops = &alsa_default_ops;
+
+		/* The PCM "pulse". */
+		difference = strcmp(name, KL_BACKEND_ALSA_PCM_PULSE);
+		if (difference == 0)
+			ops = &alsa_pulse_ops;
+	}
+
+	/* A name that is neither is refused. */
 	if (ops == NULL) {
 		errno = EINVAL;
 		return NULL;
@@ -347,6 +357,8 @@ alsa_open_named(
 	alsa_format = ALSA_FORMAT_S16_LE;
 	if (format->format == KL_BACKEND_AUDIO_FORMAT_S32_LE)
 		alsa_format = ALSA_FORMAT_S32_LE;
+
+	/* The float format has its own value in alsa-lib. */
 	if (format->format == KL_BACKEND_AUDIO_FORMAT_F32_LE)
 		alsa_format = ALSA_FORMAT_FLOAT_LE;
 
@@ -383,6 +395,8 @@ alsa_open_named(
 	threshold = period_size;
 	if (threshold == 0U)
 		threshold = 1U;
+
+	/* The software parameters with that threshold; a PCM that cannot have them keeps its own. */
 	params = NULL;
 	status = alsa.sw_params_malloc(&params);
 	if (status == 0) {
@@ -500,6 +514,8 @@ alsa_pause(
 		status = alsa.pcm_pause(device->pcm, 1);
 		if (status < 0)
 			alsa_drop(device);
+
+		/* Paused, or dropped when it could not pause. */
 		return;
 	}
 
@@ -542,7 +558,9 @@ alsa_idle(
 
 	/* Running with the whole buffer free. */
 	avail = alsa.pcm_avail_update(device->pcm);
-	if (avail >= 0 && device->buffer_size != 0U && (unsigned long)avail >= device->buffer_size)
+	if (avail >= 0 &&
+	    device->buffer_size != 0U &&
+	    (unsigned long)avail >= device->buffer_size)
 		return 1;
 
 	/* Succeeded: still playing. */
@@ -591,6 +609,8 @@ alsa_open_once(
 		error = alsa_error(status);
 		if (error == KL_BACKEND_AUDIO_ERROR_UNAVAILABLE)
 			*retry = 1;
+
+		/* Why the PCM was not opened. */
 		return error;
 	}
 
@@ -601,8 +621,12 @@ alsa_open_once(
 		(void)alsa.pcm_close(*pcm);
 		*pcm = NULL;
 		*retry = 1;
+
+		/* A format alsa-lib calls invalid is invalid for the stream. */
 		if (status == -EINVAL)
 			return KL_BACKEND_AUDIO_ERROR_INVALID;
+
+		/* Any other refusal is told as the open's errors are. */
 		error = alsa_error(status);
 		return error;
 	}
@@ -630,13 +654,15 @@ alsa_error(
 	int error)
 {
 	/* No such device. */
-	if (error == -ENOENT || error == -ENODEV || error == -ENXIO)
+	if (error == -ENOENT ||
+	    error == -ENODEV ||
+	    error == -ENXIO)
 		return KL_BACKEND_AUDIO_ERROR_NO_DEVICE;
 
 	/* Out of memory. */
 	if (error == -ENOMEM)
 		return KL_BACKEND_AUDIO_ERROR_NO_MEMORY;
 
-	/* Succeeded: the service is not there now (busy, refused). */
+	/* Any other failure: the service is not there now (busy, refused). */
 	return KL_BACKEND_AUDIO_ERROR_UNAVAILABLE;
 }
