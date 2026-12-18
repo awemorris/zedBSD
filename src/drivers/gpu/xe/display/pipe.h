@@ -404,12 +404,37 @@ drv_xe_pipe_pmdemand_words(
 /*
  * Reports the memory bus box control word of pipe A: the firmware's word
  * while the bus is joined (joined nonzero), else the word a split bus
- * gives pipe A (the one drv_xe_pipe_dbuf_begin() writes).
+ * gives pipe A (the one drv_xe_pipe_dbuf_begin() writes, with the
+ * credits of drv_xe_pipe_dbox_bw() added on a display that has them).
  */
 uint32_t
 drv_xe_pipe_dbox_word(
 	unsigned joined,
 	uint32_t firmware);
+
+/*
+ * Reports the bandwidth credits a pipe's memory bus box control carries
+ * on a display of the given traits: on one with XE_DISPLAY_DBOX_BW, eight
+ * credits for the only active pipe of its display buffer bank (pipes A
+ * and D share one, B and C the other) and four otherwise; 0 on another
+ * display.  active holds a bit for each active pipe (bit 0 pipe A).
+ */
+uint32_t
+drv_xe_pipe_dbox_bw(
+	uint32_t traits,
+	unsigned pipe,
+	unsigned active);
+
+/*
+ * Prepares a transcoder's chicken register for its enable on a display of
+ * the given traits: on display 14 the stream's end-of-line workaround is
+ * cleared and the FEC jitter workaround set; on another display nothing
+ * is written.
+ */
+void
+drv_xe_pipe_transcoder_chicken(
+	struct xe_de *de,
+	unsigned transcoder);
 
 /*
  * Copies the power demand's fields the display's pipes set from the two
