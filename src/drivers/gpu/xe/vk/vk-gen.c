@@ -1,0 +1,173 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The tables of what the executor writes differently for each generation of
+ * the render engine, and the choice of the table for a device (see vk-gen.h).
+ */
+
+#include "vk-gen.h"
+#include "vk-genxml.h"
+#include "vk-genxml-3d.h"
+#include "../compiler/compiler.h"
+
+#include <uapi/errno.h>
+#include <stdint.h>
+
+/* The two packers of Xe2 whose table entry has one argument more than the packer. */
+static void xe_vk_gen_xe2_pixel_shader(uint32_t *words, const struct xe2_pixel_stage *stage, uint32_t push_regs);
+static void xe_vk_gen_xe2_vfg(uint32_t *words, uint32_t list_cut_index, uint32_t instance_granularity);
+
+/*
+ * The table of Xe2 (graphics 20.04).
+ *
+ * Every length and packer is the one the executor wrote before the tables
+ * existed, so a batch written through this table is the same bytes as one
+ * written with the packers of vk-genxml.h and vk-genxml-3d.h directly.  It is
+ * constant, and a device and the batches written for it point to it.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml (3DSTATE_HS 8
+ * dwords, 3DSTATE_TE 5, 3DSTATE_DEPTH_BUFFER 8, COMPUTE_WALKER 40; a general
+ * register of 64 bytes and the SIMD16 dispatch of the kernels the compiler
+ * makes for graphics 20.04).
+ */
+const struct xe_vk_gen xe_vk_gen_xe2 = {
+	"Xe2",					/* name */
+	64U,					/* grf_bytes */
+	16U,					/* dispatch_simd */
+	XE2_HS_DWORDS,				/* hs_dwords */
+	XE2_TE_DWORDS,				/* te_dwords */
+	XE2_DEPTH_BUFFER_DWORDS,		/* depth_buffer_dwords */
+	XE2_COMPUTE_WALKER_DWORDS,		/* compute_walker_dwords */
+	0U,					/* pipeline_select_bits */
+	0U,					/* pipe_control_tile_flush */
+	0U,					/* pipe_control_gpgpu_drop */
+	0U,					/* ps_extra_attribute_enable */
+	0,					/* clear_params */
+	0,					/* constant_all_after_alloc */
+	1,					/* video */
+	xe2_pack_vertex_shader,			/* pack_vertex_shader */
+	xe2_pack_geometry_shader,		/* pack_geometry_shader */
+	xe_vk_gen_xe2_pixel_shader,		/* pack_pixel_shader */
+	xe2_pack_depth_surface,			/* pack_depth_surface */
+	xe2_pack_compute_walker,		/* pack_compute_walker */
+	xe_vk_gen_xe2_vfg			/* pack_vfg */
+};
+
+/*
+ * The table of Gen12.5 (graphics 12.70, 12.71 and 12.74).
+ *
+ * Its packers are NULL until the packers of Gen12.5 exist, and
+ * drv_xe_vk_gen() does not return it, so no batch is written through it.
+ * It is constant.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/genxml/gen125.xml, with the
+ * gen120.xml it imports: 3DSTATE_HS 9 dwords, 3DSTATE_TE 4,
+ * 3DSTATE_DEPTH_BUFFER 10, COMPUTE_WALKER 39; PIPELINE_SELECT bit 4 (the
+ * media sampler DOP clock gate enable); PIPE_CONTROL dword 1 bit 0 (depth
+ * cache flush), bit 1 (stall at pixel scoreboard), bit 4 (vertex fetch cache
+ * invalidate), bit 12 (render target cache flush), bit 13 (depth stall) and
+ * bit 28 (tile cache flush); 3DSTATE_PS_EXTRA dword 1 bit 8 (attribute
+ * enable); a general register of 32 bytes and the SIMD8 dispatch of the
+ * kernels the compiler makes for graphics 12.70 to 12.74.
+ */
+const struct xe_vk_gen xe_vk_gen_gen125 = {
+	"Gen12.5",				/* name */
+	32U,					/* grf_bytes */
+	8U,					/* dispatch_simd */
+	9U,					/* hs_dwords */
+	4U,					/* te_dwords */
+	10U,					/* depth_buffer_dwords */
+	39U,					/* compute_walker_dwords */
+	1U << 4,				/* pipeline_select_bits */
+	1U << 28,				/* pipe_control_tile_flush */
+	XE2_PIPE_CONTROL_RENDER_TARGET_FLUSH |
+		XE2_PIPE_CONTROL_DEPTH_CACHE_FLUSH |
+		XE2_PIPE_CONTROL_DEPTH_STALL |
+		XE2_PIPE_CONTROL_STALL_AT_SCOREBOARD |
+		XE2_PIPE_CONTROL_VF_CACHE_INVALIDATE |
+		(1U << 28),			/* pipe_control_gpgpu_drop */
+	1U << 8,				/* ps_extra_attribute_enable */
+	1,					/* clear_params */
+	1,					/* constant_all_after_alloc */
+	0,					/* video */
+	NULL,					/* pack_vertex_shader */
+	NULL,					/* pack_geometry_shader */
+	NULL,					/* pack_pixel_shader */
+	NULL,					/* pack_depth_surface */
+	NULL,					/* pack_compute_walker */
+	NULL					/* pack_vfg */
+};
+
+/*
+ * Returns the table the executor writes commands with for a graphics IP
+ * version, or NULL when it writes none for that version.
+ *
+ * Graphics 20.04 is the only version with a table for now.
+ */
+const struct xe_vk_gen *
+drv_xe_vk_gen(
+	unsigned graphics_version_x100)
+{
+	/* Graphics 20.04 is Xe2, whose commands the executor writes. */
+	if (graphics_version_x100 == 2004U)
+		return &xe_vk_gen_xe2;
+
+	/* Any other version has no table, so the executor offers no Vulkan there. */
+	return NULL;
+}
+
+/*
+ * Checks that a compiled kernel runs as a table's packers dispatch it.
+ *
+ * Returns 0 when the kernel's register size and thread width are the
+ * table's, and ENOTSUP when either differs.
+ */
+int
+drv_xe_vk_gen_check_binary(
+	const struct xe_vk_gen *gen,
+	const struct xe_shader_binary *binary)
+{
+	/* A kernel compiled for another register size cannot run under the table. */
+	if (binary->grf_bytes != gen->grf_bytes)
+		return ENOTSUP;
+
+	/* A kernel compiled for another thread width cannot run under the table. */
+	if (binary->simd != gen->dispatch_simd)
+		return ENOTSUP;
+
+	/* Succeeded: the kernel and the table agree. */
+	return 0;
+}
+
+/* Packs the 3DSTATE_PS of Xe2, which has no push constant enable to set from the push registers. */
+static void
+xe_vk_gen_xe2_pixel_shader(
+	uint32_t *words,
+	const struct xe2_pixel_stage *stage,
+	uint32_t push_regs)
+{
+	/* Xe2 reads its push constants without being told how many registers there are. */
+	(void)push_regs;
+
+	/* Packs the command. */
+	xe2_pack_pixel_shader(words, stage);
+}
+
+/* Packs the 3DSTATE_VFG of Xe2, which has no distribution granularity to choose. */
+static void
+xe_vk_gen_xe2_vfg(
+	uint32_t *words,
+	uint32_t list_cut_index,
+	uint32_t instance_granularity)
+{
+	/* Xe2 does not distribute whole instances. */
+	(void)instance_granularity;
+
+	/* Packs the command. */
+	xe2_pack_vfg(words, list_cut_index);
+}

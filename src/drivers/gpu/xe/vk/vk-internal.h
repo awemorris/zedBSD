@@ -10,11 +10,11 @@
  *
  * The executor decodes the Vulkan command stream that libvulkan submits
  * through the GPU node (the zedBSD GPU command protocol, uapi/gpu-op.h) and
- * turns it into Xe2 work.  This header holds the executor's device and
- * session.  The wire cursors, the per-command arena and the record codec
- * are the GPU core's (drv_i915_wire_*, i915_vkc_*; see i915/vk/vk-codec.h),
- * shared by every Intel executor.  Types private to one part are defined
- * inside that part.
+ * turns it into work for the device's generation (vk-gen.h).  This header
+ * holds the executor's device and session.  The wire cursors, the
+ * per-command arena and the record codec are the GPU core's
+ * (drv_i915_wire_*, i915_vkc_*; see i915/vk/vk-codec.h), shared by every
+ * Intel executor.  Types private to one part are defined inside that part.
  */
 
 #ifndef DRIVERS_GPU_XE_VK_VK_INTERNAL_H
@@ -28,6 +28,8 @@
 #include <stdint.h>
 
 struct xe_device;
+struct xe_eu_target;
+struct xe_vk_gen;
 struct xe_session;
 struct xe_user_object;
 struct xe_gfx_memory;
@@ -113,10 +115,34 @@ struct xe_vk_device {
 	uint32_t urb_kb;
 
 	/*
-	 * Nonzero when the device offers Vulkan video decode: the media GT
-	 * has its first video decoder.  Set once when the executor attaches;
-	 * it gates the NV12 pictures, the second queue family and every
-	 * video command.
+	 * The table of the commands the device's generation writes
+	 * differently (vk-gen.h) and the compiler's target for its kernels
+	 * (compiler.h), chosen once when the executor attaches from the
+	 * graphics IP version.  Both are NULL for a generation the executor
+	 * writes no commands for: the device's capset and command streams
+	 * are then refused (ENOTSUP), while the node stays for its display.
+	 */
+	const struct xe_vk_gen *gen;
+	const struct xe_eu_target *shader_target;
+
+	/*
+	 * The MOCS field values (the index into the device's MOCS table
+	 * shifted left by one) of the executor's own state and buffers,
+	 * cached; of images another process or the display reads; and of
+	 * memory read uncached.  Taken when the executor attaches from the
+	 * graphics IP's mocs_internal, mocs_external and
+	 * mocs_executor_uncached.  Xe2: 2, 2 and 0.  Graphics 12.70 to
+	 * 12.74: 2, 28 and 10.
+	 */
+	uint32_t mocs_internal;
+	uint32_t mocs_external;
+	uint32_t mocs_uncached;
+
+	/*
+	 * Nonzero when the device offers Vulkan video decode: its generation's
+	 * table writes video commands and the media GT has its first video
+	 * decoder.  Set once when the executor attaches; it gates the NV12
+	 * pictures, the second queue family and every video command.
 	 */
 	int video;
 
