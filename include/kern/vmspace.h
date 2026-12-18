@@ -745,6 +745,36 @@ unsigned
 vmspace_reap_pending(void);
 
 /*
+ * The stage a teardown of an address space reached, for the report below.
+ * It names the call the teardown last entered for a region, or the last
+ * thing it finished.
+ */
+enum vmspace_destroy_stage {
+	VMSPACE_DESTROY_NONE = 0,
+	VMSPACE_DESTROY_FILE_CLOSE,
+	VMSPACE_DESTROY_OBJECT_PUT,
+	VMSPACE_DESTROY_SNAPSHOT_PUT,
+	VMSPACE_DESTROY_DEVICE_PUT,
+	VMSPACE_DESTROY_REGION_DONE,
+};
+
+/*
+ * The state of the reaper's queue and of the teardowns now running, as one
+ * look sees them: the spaces queued, the teardowns inside the call, and the
+ * last stage reached with the start of its region.
+ */
+struct vmspace_reap_report {
+	unsigned queued;
+	unsigned destroying;
+	unsigned stage;
+	uint64_t region_start;
+};
+
+void
+vmspace_reap_report(
+	struct vmspace_reap_report *report);
+
+/*
  * Writes back and destroys the file objects whose last mapping was released
  * while operations were in flight and that have since fallen idle.
  *

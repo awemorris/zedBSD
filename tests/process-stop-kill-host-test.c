@@ -363,6 +363,7 @@ UNUSED_STUB(thread_start);
 UNUSED_STUB(thread_wait);
 UNUSED_STUB(vmspace_fork);
 UNUSED_STUB(vmspace_reap_pending);
+UNUSED_STUB(vmspace_reap_report);
 UNUSED_STUB(vmspace_ref);
 UNUSED_STUB(kern_logf);
 UNUSED_STUB(vmspace_set_reaper_notify);

@@ -95,6 +95,28 @@ static atomic_uint_t vmspace_live;
 static void *vmspace_reap_notify_argument;
 
 static void (*vmspace_reap_notify)(void *);
+
+/*
+ * Where the teardown of address spaces is, for the report of a wait that goes
+ * long.  The teardown may close a device a region mapped, which can take a
+ * long time; these say how many teardowns are inside the call, and what the
+ * last one to move on was doing (its stage and the start of its region).
+ * They are written without a lock and read without one: with more than one
+ * teardown at a time they show only the latest step.
+ */
+static atomic_uint_t vmspace_destroy_active;
+static atomic_uint_t vmspace_destroy_stage;
+static volatile uint64_t vmspace_destroy_region_start;
+
+static void
+vmspace_destroy_step(
+	unsigned stage,
+	const struct vm_region *region)
+{
+	atomic_store_release(&vmspace_destroy_stage, stage);
+	atomic_u64_store_release(&vmspace_destroy_region_start,
+	    region != NULL ? (uint64_t)region->start : 0U);
+}
 static void vmspace_destroy(struct vmspace *vm);
 /*
  * Initializes the user address layout and the metadata allocators once.
@@ -427,6 +449,31 @@ vmspace_reap_pending(
 }
 
 /*
+ * Reports the queue of the reaper and the teardown in progress.
+ */
+void
+vmspace_reap_report(
+	struct vmspace_reap_report *report)
+{
+	struct vmspace *vm;
+	unsigned long irq;
+	unsigned queued;
+
+	/* Counts the queue under its lock. */
+	queued = 0;
+	irq = spin_lock_irqsave(&vmspace_reap_lock);
+	for (vm = vmspace_reap_head; vm != NULL; vm = vm->reap_next)
+		queued++;
+	spin_unlock_irqrestore(&vmspace_reap_lock, irq);
+
+	/* The progress of the teardowns is read as it stands. */
+	report->queued = queued;
+	report->destroying = atomic_load_acquire(&vmspace_destroy_active);
+	report->stage = atomic_load_acquire(&vmspace_destroy_stage);
+	report->region_start = atomic_u64_load_acquire(&vmspace_destroy_region_start);
+}
+
+/*
  * Destroys the queued address space that carries the given hook and
  * argument, in the caller's context.
  */
@@ -517,6 +564,7 @@ vmspace_destroy(
 	HAL_ASSERT(atomic_load_acquire(&vm->borrowers) == 0U);
 
 	/* Takes the regions off one at a time, freeing each outside the lock. */
+	(void)atomic_fetch_add_relaxed(&vmspace_destroy_active, 1U);
 	vm_metadata_enter();
 
 	/* Starts at the first region. */
@@ -545,14 +593,23 @@ vmspace_destroy(
 			sysv_shm_region_detached(region->file);
 
 		/* Gives back the file the region held. */
-		if (region->file != NULL)
+		if (region->file != NULL) {
+			vmspace_destroy_step(VMSPACE_DESTROY_FILE_CLOSE, region);
 			(void)file_close(region->file);
-		if (region->object != NULL)
+		}
+		if (region->object != NULL) {
+			vmspace_destroy_step(VMSPACE_DESTROY_OBJECT_PUT, region);
 			vm_object_put(region->object);
-		if (region->snapshot != NULL)
+		}
+		if (region->snapshot != NULL) {
+			vmspace_destroy_step(VMSPACE_DESTROY_SNAPSHOT_PUT, region);
 			file_exec_snapshot_put(region->snapshot);
-		if (region->device != NULL)
+		}
+		if (region->device != NULL) {
+			vmspace_destroy_step(VMSPACE_DESTROY_DEVICE_PUT, region);
 			vm_device_put(region->device);
+		}
+		vmspace_destroy_step(VMSPACE_DESTROY_REGION_DONE, region);
 		if (region->commit_size != 0)
 			vm_commit_release(region->commit_size);
 		vmspace_region_page_index_free(region);
@@ -576,6 +633,8 @@ vmspace_destroy(
 
 	/* Frees the address space itself. */
 	kern_free(vm);
+	vmspace_destroy_step(VMSPACE_DESTROY_NONE, NULL);
+	(void)atomic_fetch_add_relaxed(&vmspace_destroy_active, (unsigned)-1);
 	if (hook != NULL)
 		hook(hook_argument);
 }
