@@ -368,7 +368,8 @@ memory_import_object(
  * until its blob arrives.  An import (VkImportMemoryResourceInfoMESA) takes
  * as its storage the session's resource it names: an alias of another open's
  * object, such as a Wayland client's image the compositor samples.
- * An export declaration needs nothing here: sharing is by the
+ * An export declaration, as an import, marks the allocation as shared (its
+ * commands take the device's external MOCS); sharing itself is by the
  * node's resources.
  */
 int
@@ -387,6 +388,7 @@ drv_xe_gfx_allocate_memory(
 	uint32_t value;
 	uint32_t resource;
 	uint32_t type;
+	unsigned external;
 	int error;
 
 	/* Skips the device, the create info's presence marker and its sType. */
@@ -397,14 +399,17 @@ drv_xe_gfx_allocate_memory(
 	/* Reads the presence marker of the one extension record libvulkan may chain. */
 	chain = drv_i915_wire_read_u64(reader);
 
-	/* An import names its resource; an export declaration is only read. */
+	/* An import names its resource; an import and an export declaration both mark the allocation shared. */
 	resource = 0U;
+	external = 0U;
 	if (chain != 0U) {
 		kind = drv_i915_wire_read_u32(reader);
 		(void)drv_i915_wire_read_u64(reader);
 		value = drv_i915_wire_read_u32(reader);
 		if (kind == XE_VK_IMPORT_MEMORY_RESOURCE)
 			resource = value;
+		if (kind == XE_VK_IMPORT_MEMORY_RESOURCE || kind == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
+			external = 1U;
 	}
 
 	/* Reads the size, the memory type and the identity. */
@@ -448,6 +453,8 @@ drv_xe_gfx_allocate_memory(
 		memory->identity = identity;
 		memory->size = size;
 		memory->write_combine = type == XE_GFX_MEMORY_WRITE_COMBINE ? 1U : 0U;
+		memory->external = external;
+		memory->external_mocs = session->vk->mocs_external;
 		memory->object = imported;
 
 		/* An import's storage is seen as its owner made it, which the executor's CPU accesses follow. */

@@ -721,7 +721,7 @@ drv_xe_gfx_emit_vertex_input(
 		drv_xe_batch_emit(batch,
 				  (binding << 26) |
 				  XE2_VERTEX_BUFFER_L3_BYPASS_DISABLE |
-				  (mocs << 16) |
+				  (drv_xe_gfx_memory_mocs(buffer->memory, mocs) << 16) |
 				  XE2_VERTEX_BUFFER_MODIFY |
 				  (pipeline->bindings[index].stride & 0xfffU));
 		drv_xe_batch_emit(batch, (uint32_t)va);
@@ -891,7 +891,7 @@ drv_xe_gfx_emit_index_buffer(
 
 	/* Writes the MOCS, the index format and the L3 bypass disable; the address; the bytes up to the end of the buffer. */
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_INDEX_BUFFER, XE2_INDEX_BUFFER_DWORDS));
-	drv_xe_batch_emit(batch, mocs | (format << XE2_INDEX_FORMAT_SHIFT) | XE2_INDEX_BUFFER_L3_BYPASS_DISABLE);
+	drv_xe_batch_emit(batch, drv_xe_gfx_memory_mocs(buffer->memory, mocs) | (format << XE2_INDEX_FORMAT_SHIFT) | XE2_INDEX_BUFFER_L3_BYPASS_DISABLE);
 	drv_xe_batch_emit(batch, (uint32_t)va);
 	drv_xe_batch_emit(batch, (uint32_t)(va >> 32));
 	drv_xe_batch_emit(batch, (uint32_t)(buffer->size - offset));
@@ -2017,7 +2017,7 @@ xe_state_write_targets(
 		if (image != NULL) {
 			xe_state_target_range(state, color, &range);
 			va = drv_xe_gfx_memory_va(image->memory, image->offset);
-			error = drv_xe_gfx_image_surface_write(rss, image, va, &range, mocs);
+			error = drv_xe_gfx_image_surface_write(rss, image, va, &range, drv_xe_gfx_memory_mocs(image->memory, mocs));
 			if (error != 0)
 				return error;
 			continue;
@@ -2185,7 +2185,7 @@ xe_state_depth_surface(
 	surface->height = image->height;
 	surface->min_array_element = layer;
 	surface->depth = layers - 1U;
-	surface->mocs = mocs;
+	surface->mocs = drv_xe_gfx_memory_mocs(image->memory, mocs);
 
 	/* A multisampled plane is in Tile64, its samples interleaved. */
 	if (image->samples > 1U)
