@@ -33,6 +33,14 @@ struct parameter_name {
 
 #define PARAMETER_NAME(value) { value, sizeof(value) - 1U }
 
+/*
+ * The most bytes the value of kmsg.debug= has, and the most bytes one of its
+ * names has.  The names of the log's classes are short; 63 bytes hold four
+ * names of the longest length with their commas.
+ */
+#define KMSG_DEBUG_LENGTH_MAX		63U
+#define KMSG_DEBUG_NAME_MAX		15U
+
 /* The largest width or height, and the largest refresh rate, display.mode= takes. */
 #define DISPLAY_MODE_SIZE_MAX		16384U
 #define DISPLAY_MODE_REFRESH_MAX	1000U
@@ -51,6 +59,7 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("swap3"),
 	PARAMETER_NAME("init"),
 	PARAMETER_NAME("kmsg"),
+	PARAMETER_NAME("kmsg.debug"),
 	PARAMETER_NAME("login"),
 	PARAMETER_NAME("display"),
 	PARAMETER_NAME("display.mode"),
@@ -106,6 +115,7 @@ static void record_unknown(struct kern_boot_parameters *parameters, const char *
 static int parameter_separator(char character);
 static int parameter_word(enum kern_boot_parameter_key key, const char *value, size_t length);
 static int parameter_text_is(const char *value, size_t length, const char *word);
+static int parameter_class_list(const char *value, size_t length);
 static int parameter_seconds(enum kern_boot_parameter_key key, const char *value, size_t length);
 static int parameter_count(const char *value, size_t length);
 static int display_mode_number(const char *text, size_t length, size_t *position, uint32_t maximum, uint32_t *value);
@@ -360,6 +370,15 @@ kern_boot_parameters_parse(
 #endif
 		    key == KERN_BOOT_PARAMETER_CPUPERF_HWP) {
 			error = parameter_word(key, parameters->storage + value_start, value_length);
+			if (error != 0) {
+				error = parse_error(parameters, error);
+				return error;
+			}
+		}
+
+		/* kmsg.debug= gives a list of the log's class names. */
+		if (key == KERN_BOOT_PARAMETER_KMSG_DEBUG) {
+			error = parameter_class_list(parameters->storage + value_start, value_length);
 			if (error != 0) {
 				error = parse_error(parameters, error);
 				return error;
@@ -937,6 +956,120 @@ kern_boot_parameters_unknown_name(
 
 	/* Reports the remembered name. */
 	return parameters->unknown_name;
+}
+
+/*
+ * Checks the form of the value of kmsg.debug=: 1 to 63 bytes, names
+ * separated by commas, each name 1 to 15 bytes of lower case letters and
+ * digits.  Whether the log knows a name is not looked at here: a name it does
+ * not know is left out when the log takes the classes, and the boot goes on.
+ * Reports 0, or EINVAL for a value of another form.
+ */
+static int
+parameter_class_list(
+	const char *value,
+	size_t length)
+{
+	size_t position;
+	size_t name_length;
+	unsigned char byte;
+
+	/* The value is bounded and not empty. */
+	if (value == NULL || length == 0U || length > KMSG_DEBUG_LENGTH_MAX)
+		return EINVAL;
+
+	/* Each byte is a name's, or a comma that ends a name that is not empty. */
+	name_length = 0;
+	for (position = 0; position < length; position++) {
+		byte = (unsigned char)value[position];
+		if (byte == (unsigned char)',') {
+			if (name_length == 0U)
+				return EINVAL;
+			name_length = 0;
+			continue;
+		}
+		if (!((byte >= (unsigned char)'a' && byte <= (unsigned char)'z') ||
+		    (byte >= (unsigned char)'0' && byte <= (unsigned char)'9')))
+			return EINVAL;
+		name_length++;
+		if (name_length > KMSG_DEBUG_NAME_MAX)
+			return EINVAL;
+	}
+
+	/* The last name is not empty either. */
+	if (name_length == 0U)
+		return EINVAL;
+
+	/* The value has the form. */
+	return 0;
+}
+
+/*
+ * Finds the value of a name=value token in a boot parameter string.
+ *
+ * The string is read up to its terminator or the parameter storage size,
+ * whichever comes first; tokens are separated as the parser separates them.
+ * The name is matched whole: the bytes of a token before its first equals
+ * sign.  The first such token gives the value.
+ */
+const char *
+kern_boot_parameters_token_value(
+	const char *text,
+	const char *name,
+	size_t *length)
+{
+	size_t position;
+	size_t start;
+	size_t equal;
+	size_t end;
+	int separator;
+	int same;
+
+	/* Nothing is found until a token is. */
+	if (length != NULL)
+		*length = 0;
+	if (text == NULL || name == NULL || length == NULL)
+		return NULL;
+
+	/* Each token, its name compared whole. */
+	position = 0;
+	while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0') {
+		/* Steps over the separators. */
+		separator = parameter_separator(text[position]);
+		if (separator) {
+			position++;
+			continue;
+		}
+
+		/* The token's extent, and its first equals sign. */
+		start = position;
+		equal = KERN_BOOT_PARAMETERS_STORAGE_SIZE;
+		for (;;) {
+			if (position >= KERN_BOOT_PARAMETERS_STORAGE_SIZE || text[position] == '\0')
+				break;
+			separator = parameter_separator(text[position]);
+			if (separator)
+				break;
+			if (text[position] == '=' && equal == KERN_BOOT_PARAMETERS_STORAGE_SIZE)
+				equal = position;
+			position++;
+		}
+		end = position;
+
+		/* A token without an equals sign has no value. */
+		if (equal == KERN_BOOT_PARAMETERS_STORAGE_SIZE)
+			continue;
+
+		/* The same name, of the same length. */
+		same = parameter_text_is(text + start, equal - start, name);
+		if (same) {
+			*length = end - (equal + 1U);
+			return text + equal + 1U;
+		}
+	}
+
+	/* Not there. */
+	return NULL;
 }
 
 /*

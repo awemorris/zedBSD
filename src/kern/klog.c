@@ -264,6 +264,76 @@ kern_logf(
 }
 
 /*
+ * Logs one diagnostic record (skeleton: the class is not used yet).
+ */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	char text[512];
+	va_list args;
+	int rendered;
+	size_t used;
+
+	/* The class is not used yet. */
+	(void)log_class;
+
+	/* Ignores a missing format. */
+	if (format == NULL)
+		return;
+
+	/* Renders the record into the buffer. */
+	va_start(args, format);
+	rendered = kern_vsnprintf(text, sizeof(text), format, args);
+	va_end(args);
+
+	/* Keeps only the text that fits, and nothing for a failed rendering. */
+	used = 0;
+	if (rendered > 0)
+		used = (size_t)rendered;
+	if (used > sizeof(text) - 1U)
+		used = sizeof(text) - 1U;
+
+	/* Records the rendered text. */
+	kern_log_write(text, used);
+}
+
+void
+kern_log_debug_configure(
+	const char *value,
+	size_t length,
+	int all)
+{
+	(void)value;
+	(void)length;
+	(void)all;
+}
+
+unsigned
+kern_log_debug_unknown(
+	const char **first)
+{
+	if (first != NULL)
+		*first = NULL;
+	return 0;
+}
+
+int
+kern_log_debug_hidden(void)
+{
+	return 0;
+}
+
+void
+kern_log_console_report(
+	const char *step)
+{
+	(void)step;
+}
+
+/*
  * Logs one step of the boot with the milliseconds since the kernel's clock
  * started.
  *
