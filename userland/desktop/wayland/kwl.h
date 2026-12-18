@@ -1549,12 +1549,14 @@ struct kwl_server {
 	char scanout_select[64];
 
 	/*
-	 * In the bridge's form, the text the programs the compositor starts are
-	 * told (ZEDBSD_VULKAN_DEVICE) so that the Vulkan clients among them draw
-	 * on the device the compositor draws on: the render text, or else the
-	 * chosen render device's name.  Empty for none.  It is not put in the
-	 * compositor's own environment, which its own Vulkan instance is made
-	 * under (the instance is made again after a GPU is lost).
+	 * The text the programs the compositor starts are told
+	 * (ZEDBSD_VULKAN_DEVICE) so that the Vulkan clients among them draw on
+	 * the device the compositor draws on: in the bridge's form, and on a
+	 * machine with two or more physical devices, the render text, or else
+	 * the chosen device's name.  Empty for none (one device).  It is not
+	 * put in the compositor's own environment, which its own Vulkan
+	 * instance is made under (the instance is made again after a GPU is
+	 * lost).
 	 */
 	char client_device[64];
 	unsigned bridge_wanted;

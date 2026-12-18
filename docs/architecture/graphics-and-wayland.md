@@ -379,9 +379,14 @@ one the desktop continues on.
   those whose name (`deviceName`) contains the text, ignoring ASCII case; a
   text that names no device leaves every device listed, with one line on
   stderr. A compositor that draws on one GPU and shows on another (the
-  `--scanout-device` form) puts the render device's name in this variable
-  for the programs it starts, so their buffers are drawn on the device it
-  imports from. Unset, the instance lists every GPU node as before.
+  `--scanout-device` form), or that runs on a machine with two or more GPUs,
+  puts the device it draws on (the render text, or else the chosen device's
+  name) in this variable for the programs it starts, so their buffers are
+  drawn on the device it imports from. On a machine with one GPU and without
+  the `--scanout-device` form the compositor sets nothing. A program started
+  from outside the compositor's session (a shell over ssh, for one) does not
+  get it and takes the first GPU unless the variable is set by hand. Unset,
+  the instance lists every GPU node as before.
 
 ---
 

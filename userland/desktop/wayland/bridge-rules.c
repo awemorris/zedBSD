@@ -79,6 +79,27 @@ kwl_bridge_name_matches(
 }
 
 /*
+ * Tells whether the programs the compositor starts are told the device it
+ * draws on.
+ */
+int
+kwl_client_device_wanted(
+	unsigned bridge,
+	unsigned physical_count)
+{
+	/* The bridge's form always names the device it draws on. */
+	if (bridge != 0U)
+		return 1;
+
+	/* With two or more devices a client could take one the compositor does not draw on. */
+	if (physical_count >= 2U)
+		return 1;
+
+	/* One device (or none known): nothing to choose between. */
+	return 0;
+}
+
+/*
  * Picks the display mode that shows a picture of the wanted size.
  */
 int

@@ -63,6 +63,20 @@ struct kwl_bridge_rect {
 int kwl_bridge_name_matches(const char *device_name, const char *wanted);
 
 /*
+ * Tells whether the programs the compositor starts are told the device the
+ * compositor draws on (so that their Vulkan instance lists that device
+ * first): when the bridge draws on one device and shows on another, or
+ * when the machine has two or more physical devices (a Vulkan client that
+ * took another device could not hand its buffers to the compositor).  A
+ * machine with one device and no bridge tells nothing.
+ *
+ * bridge: non-zero for the bridge's form.  physical_count: how many
+ * physical devices the compositor's instance lists (0 when it could not
+ * tell).  Returns 1 to tell, else 0.
+ */
+int kwl_client_device_wanted(unsigned bridge, unsigned physical_count);
+
+/*
  * Picks the display mode that shows a picture of want_w x want_h.
  *
  * With exact set and a mode of exactly that size in modes, the one whose

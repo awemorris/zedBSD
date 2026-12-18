@@ -692,6 +692,8 @@ struct kwl_compose {
 	VkPhysicalDevice physical;
 	/* The enumeration returned no physical device at all (failed, no permission, or no GPU); zero devices is told apart from devices that cannot show the desktop. */
 	unsigned physical_none;
+	/* How many physical devices the instance listed (as many as are looked at), which tells whether a client could take another device. */
+	unsigned physical_count;
 	/* The display chosen before the OS acquires it for the swapchain, and its name (empty when it has none). */
 	VkDisplayKHR display;
 	char display_name[KWL_COMPOSE_NAME];

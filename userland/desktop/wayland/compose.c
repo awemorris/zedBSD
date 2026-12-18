@@ -199,9 +199,11 @@ kwl_compose_open(
 		return EIO;
 	}
 
-	/* The bridge's clients are told the device it draws on, now that its own instance is made. */
-	if (server->bridge_wanted != 0U)
+	/* The programs started are told the device drawn on (the bridge always, else when a client could take another one), now that the instance is made. */
+	if (kwl_client_device_wanted(server->bridge_wanted, compose->physical_count) != 0)
 		compose_client_device(compose, server);
+	else
+		server->client_device[0] = '\0';
 
 	/* The display's size (unless --width and --height chose one) and refresh, before anything is drawn at that size. */
 	display_started = kwl_milliseconds();
@@ -1648,6 +1650,7 @@ compose_physical_choose(
 	result = vkEnumeratePhysicalDevices(compose->instance, &count, physicals);
 	if (result != VK_SUCCESS && result != VK_INCOMPLETE)
 		return VK_ERROR_INITIALIZATION_FAILED;
+	compose->physical_count = count;
 
 	/* The first that can show the desktop; the others are named with what they lack. */
 	for (index = 0U; index < count; index++) {
@@ -1727,6 +1730,7 @@ compose_physical_choose_bridge(
 	result = vkEnumeratePhysicalDevices(compose->instance, &count, physicals);
 	if (result != VK_SUCCESS && result != VK_INCOMPLETE)
 		return VK_ERROR_INITIALIZATION_FAILED;
+	compose->physical_count = count;
 
 	/* Every device is named with how many displays it has, whatever is chosen. */
 	for (index = 0U; index < count; index++) {
@@ -1804,9 +1808,10 @@ compose_physical_choose_bridge(
 
 /*
  * Records the text the programs the compositor starts are told, so that a
- * Vulkan client draws on the device the bridge draws on (the compositor
- * cannot import a buffer drawn on the device that shows): the render text
- * the command line gave, or else the chosen render device's name.
+ * Vulkan client draws on the device the compositor draws on (it cannot
+ * import a buffer drawn on another device): in the bridge's form the
+ * render text the command line gave, otherwise (and in the bridge's form
+ * without one) the chosen device's name.
  */
 static void
 compose_client_device(
@@ -1816,8 +1821,10 @@ compose_client_device(
 	VkPhysicalDeviceProperties properties;
 	const char *text;
 
-	/* The command line's text names the device as the choice read it. */
-	text = server->render_select;
+	/* In the bridge's form the command line's text names the device as the choice read it. */
+	text = "";
+	if (server->bridge_wanted != 0U)
+		text = server->render_select;
 	if (text[0] == '\0') {
 		vkGetPhysicalDeviceProperties(compose->physical, &properties);
 		properties.deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1U] = '\0';
@@ -1825,7 +1832,7 @@ compose_client_device(
 	}
 
 	/* Kept for every program started from now on (a long name is cut, which still names the device). */
-	(void)snprintf(server->client_device, sizeof(server->client_device), "%s", text);
+	(void)snprintf(server->client_device, sizeof(server->client_device), "%.*s", (int)sizeof(server->client_device) - 1, text);
 	printf("KWL BRIDGE client-device text=\"%s\"\n", server->client_device);
 	return;
 }
