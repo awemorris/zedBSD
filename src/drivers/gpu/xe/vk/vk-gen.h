@@ -112,16 +112,24 @@ struct xe_vk_gen {
 	 * - ps_extra_attribute_enable is ORed into 3DSTATE_PS_EXTRA's second
 	 *   dword when the pixel kernel reads attributes from the previous
 	 *   stage (Gen12.5: bit 8).
+	 * - streamout_force_rendering is ORed into 3DSTATE_STREAMOUT's second
+	 *   dword for a draw recorded while an occlusion query is active,
+	 *   unless the pipeline discards its primitives, so the stream output
+	 *   stage passes them on to be counted (Gen12.5: Force Rendering on,
+	 *   bits 24:23 = 3, Wa_18022508906).
 	 *
 	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_buffer.c
-	 * lines 1615 to 1660 (the 3D bits held back in the GPGPU pipeline) and
+	 * lines 1615 to 1660 (the 3D bits held back in the GPGPU pipeline),
 	 * src/intel/vulkan/anv_private.h lines 3579 to 3620 (the flush bits
-	 * that carry the tile cache flush, and the 3D bits).
+	 * that carry the tile cache flush, and the 3D bits) and
+	 * src/intel/vulkan/genX_gfx_state.c lines 898 to 933 (the forced
+	 * rendering of the stream output stage during an occlusion query).
 	 */
 	uint32_t pipeline_select_bits;
 	uint32_t pipe_control_tile_flush;
 	uint32_t pipe_control_gpgpu_drop;
 	uint32_t ps_extra_attribute_enable;
+	uint32_t streamout_force_rendering;
 
 	/*
 	 * Nonzero when the generation takes a command Xe2 has not:

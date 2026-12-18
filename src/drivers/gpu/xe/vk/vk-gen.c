@@ -48,6 +48,7 @@ const struct xe_vk_gen xe_vk_gen_xe2 = {
 	0U,					/* pipe_control_tile_flush */
 	0U,					/* pipe_control_gpgpu_drop */
 	0U,					/* ps_extra_attribute_enable */
+	0U,					/* streamout_force_rendering */
 	0,					/* clear_params */
 	0,					/* constant_all_after_alloc */
 	1,					/* video */
@@ -72,7 +73,9 @@ const struct xe_vk_gen xe_vk_gen_xe2 = {
  * cache flush), bit 1 (stall at pixel scoreboard), bit 4 (vertex fetch cache
  * invalidate), bit 12 (render target cache flush), bit 13 (depth stall) and
  * bit 28 (tile cache flush); 3DSTATE_PS_EXTRA dword 1 bit 8 (attribute
- * enable); a general register of 32 bytes and the SIMD8 dispatch of the
+ * enable); 3DSTATE_STREAMOUT dword 1 bits 24:23 (Force Rendering, Force_on
+ * 3; src/intel/genxml/gen80.xml, imported by gen125.xml: in bits 56:55 of the
+ * command); a general register of 32 bytes and the SIMD8 dispatch of the
  * kernels the compiler makes for graphics 12.70 to 12.74.
  */
 const struct xe_vk_gen xe_vk_gen_gen125 = {
@@ -92,6 +95,7 @@ const struct xe_vk_gen xe_vk_gen_gen125 = {
 		XE2_PIPE_CONTROL_VF_CACHE_INVALIDATE |
 		(1U << 28),			/* pipe_control_gpgpu_drop */
 	1U << 8,				/* ps_extra_attribute_enable */
+	3U << 23,				/* streamout_force_rendering */
 	1,					/* clear_params */
 	1,					/* constant_all_after_alloc */
 	0,					/* video */

@@ -244,7 +244,7 @@ int drv_xe_gfx_emit_vertex_input(struct xe_gfx_batch *batch, const struct xe_gfx
 int drv_xe_gfx_emit_index_buffer(struct xe_gfx_batch *batch, const struct xe_gfx_draw_state *state, uint32_t mocs);
 uint32_t drv_xe_gfx_vue_entry_size(const struct xe_gfx_kernels *kernels);
 int drv_xe_gfx_urb_split(uint32_t urb_kb, uint32_t vs_entry_bytes, uint32_t gs_entry_bytes, struct xe_gfx_urb *urb);
-int drv_xe_gfx_emit_urb(struct xe_gfx_batch *batch, uint32_t vs_entry_size, uint32_t gs_entry_size, uint32_t urb_kb);
+int drv_xe_gfx_emit_urb(struct xe_gfx_batch *batch, uint32_t vs_entry_size, uint32_t gs_entry_size, uint32_t urb_kb, uint32_t mocs);
 void drv_xe_gfx_emit_constants(struct xe_gfx_batch *batch, uint64_t vs_push_va, uint32_t vs_push_regs, uint64_t gs_push_va, uint32_t gs_push_regs, uint64_t ps_push_va, uint32_t ps_push_regs, uint32_t mocs);
 void drv_xe_gfx_emit_fixed(struct xe_gfx_batch *batch, const struct xe_gfx_fixed *fixed);
 uint32_t drv_xe_gfx_samples_log2(uint32_t samples);
