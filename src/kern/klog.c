@@ -134,8 +134,7 @@ struct klog_class_name {
 
 /*
  * The names kmsg.debug= knows.  Adding a class adds a line here, a line in
- * the table of docs/specs/kernel-boot-parameters.md, and one in the
- * boot loader's table of parameters.
+ * the table of docs/specs/kernel-boot-parameters.md.
  */
 static const struct klog_class_name klog_class_names[] = {
 	{ "i915", KLOG_CLASS_BIT(KERN_LOG_CLASS_I915) },

@@ -33,7 +33,7 @@ boot0= boot1= boot2= boot3=
 rootpart= overlay-root= overlay-data=
 swap0= swap1= swap2= swap3=
 init=
-kmsg= login=
+kmsg= kmsg.debug= login=
 mac0=
 display= display.mode= i915.start= i915.debug= i915.gen9= xe.start= xe.debug=
 xe.native= xe.mtl=
@@ -227,7 +227,8 @@ it never falls back to another init.
 
 **`kmsg=console|quiet`.** Where kernel messages go. `console` (the default
 when absent) also writes every message on the console, and the HAL's own
-lines too. `quiet` keeps them in
+lines too; the diagnostic records of a driver are an exception unless
+`kmsg=console` is given in so many words (see `kmsg.debug=` below). `quiet` keeps them in
 the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port;
 the text console keeps what is written but does not draw it, so a boot logo
 stays on the screen. The console is shown again when a process first reads it
@@ -248,9 +249,73 @@ console for 90 seconds. A greeter has failed when it exits before it reports
 ready, or exits with an error or a signal within 20 seconds of starting.
 Serial and SSH logins are not affected. Any other value is an error.
 
+**`kmsg.debug=NAME[,NAME...]`.** Which diagnostic records the console draws.
+A diagnostic record tells how a driver or the kernel went about its work: the
+progress of a bring-up, what it read of the hardware, a dump, one event of
+many at run time. Every record, diagnostic or not, goes to the log buffer
+(`dmesg`) and the platform debug port; a diagnostic record is drawn on the
+console only when its class is named here. What a person at the machine needs
+without asking for it (an error, a warning, a device or a feature given up, an
+answer to a parameter the administrator set, the short summary of a device) is
+not a diagnostic record and is drawn as before.
+
+| Name | Class |
+| --- | --- |
+| `i915` | the Intel i915 GPU driver |
+| `xe` | the Intel xe GPU driver |
+| `nvrtx` | the NVIDIA RTX GPU driver |
+| `amdrdna` | the AMD RDNA GPU driver |
+| `boot` | what the log measured of the boot (see below) |
+| `gpu` | the four GPU drivers above (not `boot`) |
+| `all` | every class |
+| `off` | no class (it adds nothing to a list) |
+
+- Without the parameter no class is drawn. With `kmsg=quiet` nothing is drawn;
+  once the console is shown (a login prompt, a panic) the classes named here are
+  drawn as the parameter says.
+- The value is 1 to 63 bytes: names separated by single commas, each 1 to 15
+  bytes of lower case letters and digits. A value of another form (an empty
+  name, `a,,b`, a capital letter, 64 bytes) stops the boot as every malformed
+  parameter does, and so does a second `kmsg.debug=`.
+- A name the kernel does not know is left out and does not stop the boot. The
+  kernel logs `kmsg: kmsg.debug= names no class NAME; it is ignored` while it
+  reads the line, before the console exists, so only `dmesg` has it; once the
+  parameters are parsed it logs `kmsg: kmsg.debug= named N unknown class(es);
+  first=NAME` to the screen too. A newer name therefore does no harm on an
+  older kernel.
+- An explicit `kmsg=console` (written in `zedbsd.cfg`, or added by the Ctrl key
+  of section 8) names every class, as `kmsg.debug=all` does, so a machine
+  that is being debugged shows every record. The default, with no `kmsg=`, does
+  not.
+- `i915.debug=` and `xe.debug=` decide whether the driver makes its detailed
+  records at all; `kmsg.debug=` decides where they are shown. The detailed
+  records are diagnostic records of the driver's class, so `kmsg.debug=i915
+  i915.debug=display` is what draws them on the screen.
+- The kernel keeps what drawing the console has cost it. At `init is starting`
+  and each time `a GPU device finished attaching` it logs one record of the
+  class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
+
+  ```text
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0); 0 records not timed
+  ```
+
+  The counts are totals since the log started. The first two numbers are the
+  records and bytes drawn on the console (the kernel's own records and the
+  diagnostics of the named classes), with the time the drawing took;
+  `waited` is the time records spent waiting for another CPU's record to
+  reach the consoles, and `debug port` the time spent writing the debug port.
+  After `kept off the console` come the diagnostic records not drawn (all
+  classes, then by class). `N records not timed` counts the records whose time
+  could not be taken (written while the CPU held the consoles, or with the
+  counter unreadable). The times are counted on the amd64 kernel only; the
+  line of the other platforms has no times and no last count.
+
 The amd64 image's `zedbsd.cfg` gets `logo=logo.ppm`, `login=graphical` and
-`kmsg=quiet` from the image build options for the boot logo, graphical login
-and quiet boot. For kernel development, remove those tokens or write
+`kmsg=quiet` when the image build options ask for the boot logo, graphical
+login and quiet boot; the default image build options of x86_64 ask for the
+graphical login only, so the file has no `logo=` and no `kmsg=`: the console is
+loud, without the diagnostic records. A machine installed earlier may still have
+`kmsg=quiet` in its `zedbsd.cfg`. For kernel development, remove those tokens or write
 `kmsg=console login=console` in `zedbsd.cfg` on the boot FAT32 partition
 (labelled `ZEDBSD`; the running system shows it as
 `/boot/boot0/zedbsd.cfg`), or use the boot keys of section 8.
@@ -278,7 +343,9 @@ loaders do not read these keys.
   firmware that reports held state, and Shift with a letter may not be
   reported as Shift, so Space is used.
 - Ctrl shows kernel messages from the start, so the last message before a
-  stop stays on the screen. It also adds `panic.action=halt` (section 13), so
+  stop stays on the screen. It adds `kmsg=console`, which names every class of
+  diagnostic record (`kmsg.debug=all`, section 7), so the diagnostics of a driver
+  are on the screen too. It also adds `panic.action=halt` (section 13), so
   that a panic does not reset the machine after its wait and wipe that
   screen; a `panic.action=` the configuration already has, with either value,
   is kept and nothing is added, because the kernel refuses a name given twice.
@@ -435,7 +502,9 @@ ready. `manual` holds them until root writes 1 to `hw.gpu.start`
 ([GPU interface](gpu-interface.md)).
 
 **`i915.debug=off|display|video|display,video`.** `display` logs the display
-path in detail. `video` is accepted and changes nothing.
+path in detail. `video` is accepted and changes nothing. The detailed records
+are diagnostic records of the class `i915`: they are in `dmesg` and on the
+debug port, and are drawn on the screen only with `kmsg.debug=i915` (section 7).
 
 **`i915.gen9=on|off`.** Default `on`: the driver drives a Gen9 GPU (Skylake to
 Comet Lake). `off` leaves it to the firmware framebuffer.
@@ -447,7 +516,9 @@ a device it cannot show the desktop on is then held until root writes 1 to
 until that write.
 
 **`xe.debug=off|gt`.** `gt` logs what the bring-up reads of each GT: its DSS
-fuses and the targets its replicated registers are read from.
+fuses and the targets its replicated registers are read from. The records are
+diagnostic records of the class `xe`: they are in `dmesg` and on the debug port,
+and are drawn on the screen only with `kmsg.debug=xe` (section 7).
 
 **`xe.native=on|off`.** Default `on`: where the xe driver drives the display
 version natively (Lunar Lake, and Meteor Lake and Arrow Lake), it takes the
@@ -653,7 +724,10 @@ counter to time the wait prints `panic: asked M other CPUs to stop` instead. The
 number for each second on the same line.
 
 A console that is quiet (`kmsg=quiet`) or shows the graphical login is turned
-back to the text console first, so the report is on the screen. With
+back to the text console first, so the report is on the screen. When diagnostic
+records were kept off a loud console (`kmsg.debug=` did not name their class),
+the kernel also draws the last lines of the log's ring again before the report,
+so that what the drivers were doing just before the stop is on the screen. With
 `panic.action=halt` the same `fatal:` lines appear, the architecture's
 register dump follows for a fault, and the machine stops.
 
