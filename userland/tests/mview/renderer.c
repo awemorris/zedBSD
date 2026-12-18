@@ -72,6 +72,8 @@ static VkResult renderer_pipelines(struct mview_renderer *renderer);
 static VkResult renderer_pipeline(struct mview_renderer *renderer, enum mview_alpha alpha, enum mview_cull cull, VkPipeline *pipeline);
 static VkResult renderer_memory(struct mview_renderer *renderer, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags required, VkMemoryPropertyFlags avoided, VkDeviceMemory *memory);
 static VkResult renderer_image(struct mview_renderer *renderer, struct mview_image *image, VkFormat format, uint32_t width, uint32_t height, uint32_t levels, VkImageUsageFlags usage, VkImageAspectFlags aspect);
+static VkResult renderer_image_make(struct mview_renderer *renderer, struct mview_image *image, VkFormat format, uint32_t width, uint32_t height, uint32_t levels, VkImageUsageFlags usage, VkImageAspectFlags aspect, int host);
+static int renderer_linear_target(struct mview_renderer *renderer);
 static VkResult renderer_buffer(struct mview_renderer *renderer, struct mview_buffer *buffer, VkDeviceSize bytes, VkBufferUsageFlags usage, int host);
 static VkResult renderer_begin(struct mview_renderer *renderer);
 static uint64_t renderer_cycles(void);
@@ -1078,11 +1080,13 @@ renderer_offscreen_images(
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
-	/* Each image is drawn into and copied from. */
+	/* Each image is drawn into and read: in place when the device lets a linear image live in host memory, else copied back. */
+	renderer->offscreen_linear = renderer_linear_target(renderer);
 	for (index = 0U; index < renderer->count; index++) {
-		error = renderer_image(renderer, &renderer->offscreen_images[index], renderer->format,
-				       renderer->extent.width, renderer->extent.height, 1U,
-				       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+		error = renderer_image_make(renderer, &renderer->offscreen_images[index], renderer->format,
+					    renderer->extent.width, renderer->extent.height, 1U,
+					    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+					    renderer->offscreen_linear);
 		if (error != VK_SUCCESS)
 			return error;
 	}
@@ -1096,7 +1100,50 @@ renderer_offscreen_images(
 }
 
 /*
- * Copies the offscreen image drawn last back to the host and writes it to
+ * Reports whether the offscreen colour images can be linear images in
+ * host-visible coherent memory: the format draws, blends and copies out
+ * on a linear image of the size, and the device has a type the host maps.
+ * The host then reads the pixels where they lie, with no copy.
+ */
+static int
+renderer_linear_target(
+	struct mview_renderer *renderer)
+{
+	VkFormatProperties properties;
+	VkImageFormatProperties image;
+	VkFormatFeatureFlags needed;
+	uint32_t index;
+	VkResult error;
+
+	/* The linear format draws, blends and is copied from. */
+	vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
+	needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+	if ((properties.linearTilingFeatures & needed) != needed)
+		return 0;
+
+	/* A linear image of the size and usage. */
+	error = vkGetPhysicalDeviceImageFormatProperties(renderer->physical, renderer->format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_LINEAR,
+							 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0U, &image);
+	if (error != VK_SUCCESS)
+		return 0;
+	if (image.maxExtent.width < renderer->extent.width || image.maxExtent.height < renderer->extent.height)
+		return 0;
+
+	/* Memory the host maps and needs no flush. */
+	for (index = 0U; index < renderer->memory.memoryTypeCount; index++) {
+		if ((renderer->memory.memoryTypes[index].propertyFlags &
+		     (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+		    (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+			return 1;
+	}
+
+	/* No such type: the image is copied back. */
+	return 0;
+}
+
+/*
+ * Reads the offscreen image drawn last (in place when it is a linear host
+ * image, else copied back to the host) and writes it to
  * path as a binary PPM (when path is not NULL), with an FNV-1a checksum of
  * its RGB bytes in checksum.  The frame must have finished (every draw
  * waits for its fence with one frame in flight; with more, the device is
@@ -1111,8 +1158,11 @@ mview_renderer_read(
 	struct mview_buffer readback;
 	VkBufferImageCopy region;
 	const uint8_t *pixel;
+	const void *rows;
+	VkDeviceSize stride;
 	uint32_t hash;
 	uint32_t index;
+	uint32_t row;
 	uint32_t pixels;
 	uint8_t rgb[3];
 	int swapped;
@@ -1130,32 +1180,39 @@ mview_renderer_read(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* A mapped buffer of the image's bytes. */
+	/* The pixels' rows: where the linear image lies, or in a mapped buffer of the image's bytes copied from the optimal one. */
 	memset(&readback, 0, sizeof(readback));
 	pixels = renderer->extent.width * renderer->extent.height;
-	error = renderer_buffer(renderer, &readback, (VkDeviceSize)pixels * 4U, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1);
-	if (error != VK_SUCCESS)
-		return error;
+	if (renderer->offscreen_linear) {
+		rows = renderer->offscreen_images[renderer->offscreen_latest].mapping;
+		stride = renderer->offscreen_images[renderer->offscreen_latest].row_pitch;
+	} else {
+		error = renderer_buffer(renderer, &readback, (VkDeviceSize)pixels * 4U, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1);
+		if (error != VK_SUCCESS)
+			return error;
 
-	/* Copies the image, left in the general layout by the frame's pass, into the buffer. */
-	renderer->command = renderer->commands[0];
-	error = renderer_begin(renderer);
-	if (error != VK_SUCCESS) {
-		renderer_buffer_free(renderer, &readback);
-		return error;
-	}
-	memset(&region, 0, sizeof(region));
-	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	region.imageSubresource.layerCount = 1U;
-	region.imageExtent.width = renderer->extent.width;
-	region.imageExtent.height = renderer->extent.height;
-	region.imageExtent.depth = 1U;
-	vkCmdCopyImageToBuffer(renderer->command, renderer->offscreen_images[renderer->offscreen_latest].image,
-			       VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1U, &region);
-	error = renderer_finish(renderer);
-	if (error != VK_SUCCESS) {
-		renderer_buffer_free(renderer, &readback);
-		return error;
+		/* Copies the image, left in the general layout by the frame's pass, into the buffer. */
+		renderer->command = renderer->commands[0];
+		error = renderer_begin(renderer);
+		if (error != VK_SUCCESS) {
+			renderer_buffer_free(renderer, &readback);
+			return error;
+		}
+		memset(&region, 0, sizeof(region));
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.layerCount = 1U;
+		region.imageExtent.width = renderer->extent.width;
+		region.imageExtent.height = renderer->extent.height;
+		region.imageExtent.depth = 1U;
+		vkCmdCopyImageToBuffer(renderer->command, renderer->offscreen_images[renderer->offscreen_latest].image,
+				       VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1U, &region);
+		error = renderer_finish(renderer);
+		if (error != VK_SUCCESS) {
+			renderer_buffer_free(renderer, &readback);
+			return error;
+		}
+		rows = readback.mapping;
+		stride = (VkDeviceSize)renderer->extent.width * 4U;
 	}
 
 	/* Hashes the pixels as RGB and writes them out when asked. */
@@ -1170,25 +1227,27 @@ mview_renderer_read(
 		fprintf(file, "P6\n%u %u\n255\n", renderer->extent.width, renderer->extent.height);
 	}
 	hash = 2166136261U;
-	pixel = readback.mapping;
 
 	/* B8G8R8A8 holds blue first; R8G8B8A8 holds red first. */
 	swapped = renderer->format != VK_FORMAT_R8G8B8A8_UNORM;
-	for (index = 0U; index < pixels; index++, pixel += 4) {
-		if (swapped != 0) {
-			rgb[0] = pixel[2];
-			rgb[1] = pixel[1];
-			rgb[2] = pixel[0];
-		} else {
-			rgb[0] = pixel[0];
-			rgb[1] = pixel[1];
-			rgb[2] = pixel[2];
+	for (row = 0U; row < renderer->extent.height; row++) {
+		pixel = (const uint8_t *)rows + (VkDeviceSize)row * stride;
+		for (index = 0U; index < renderer->extent.width; index++, pixel += 4) {
+			if (swapped != 0) {
+				rgb[0] = pixel[2];
+				rgb[1] = pixel[1];
+				rgb[2] = pixel[0];
+			} else {
+				rgb[0] = pixel[0];
+				rgb[1] = pixel[1];
+				rgb[2] = pixel[2];
+			}
+			hash = (hash ^ rgb[0]) * 16777619U;
+			hash = (hash ^ rgb[1]) * 16777619U;
+			hash = (hash ^ rgb[2]) * 16777619U;
+			if (file != NULL)
+				fwrite(rgb, 1U, 3U, file);
 		}
-		hash = (hash ^ rgb[0]) * 16777619U;
-		hash = (hash ^ rgb[1]) * 16777619U;
-		hash = (hash ^ rgb[2]) * 16777619U;
-		if (file != NULL)
-			fwrite(rgb, 1U, 3U, file);
 	}
 	if (file != NULL && fclose(file) != 0) {
 		renderer->operation = "fclose";
@@ -2052,8 +2111,31 @@ renderer_image(
 	VkImageUsageFlags usage,
 	VkImageAspectFlags aspect)
 {
+	/* An image of the device's own layout, in device-local memory. */
+	return renderer_image_make(renderer, image, format, width, height, levels, usage, aspect, 0);
+}
+
+/*
+ * Creates one image with its memory and a full view: optimal-tiled in
+ * device-local memory, or (host nonzero) linear in host-visible coherent
+ * memory that stays mapped, with its row stride, for the host to read in place.
+ */
+static VkResult
+renderer_image_make(
+	struct mview_renderer *renderer,
+	struct mview_image *image,
+	VkFormat format,
+	uint32_t width,
+	uint32_t height,
+	uint32_t levels,
+	VkImageUsageFlags usage,
+	VkImageAspectFlags aspect,
+	int host)
+{
 	VkImageCreateInfo create;
 	VkImageViewCreateInfo view;
+	VkImageSubresource subresource;
+	VkSubresourceLayout layout;
 	VkMemoryRequirements requirements;
 	VkResult error;
 
@@ -2069,7 +2151,7 @@ renderer_image(
 	create.mipLevels = levels;
 	create.arrayLayers = 1U;
 	create.samples = VK_SAMPLE_COUNT_1_BIT;
-	create.tiling = VK_IMAGE_TILING_OPTIMAL;
+	create.tiling = host != 0 ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL;
 	create.usage = usage;
 	create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	create.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -2078,9 +2160,12 @@ renderer_image(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* Backs the image with device-local memory outside the host-visible window. */
+	/* Backs the image with device-local memory outside the host-visible window, or with memory the host maps. */
 	vkGetImageMemoryRequirements(renderer->device, image->image, &requirements);
-	error = renderer_memory(renderer, &requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &image->memory);
+	if (host != 0)
+		error = renderer_memory(renderer, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0U, &image->memory);
+	else
+		error = renderer_memory(renderer, &requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &image->memory);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -2089,6 +2174,20 @@ renderer_image(
 	error = vkBindImageMemory(renderer->device, image->image, image->memory, 0U);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* A host image stays mapped, and its row stride is the layout's. */
+	if (host != 0) {
+		renderer->operation = "vkMapMemory";
+		error = vkMapMemory(renderer->device, image->memory, 0U, VK_WHOLE_SIZE, 0U, &image->mapping);
+		if (error != VK_SUCCESS)
+			return error;
+		memset(&subresource, 0, sizeof(subresource));
+		subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		memset(&layout, 0, sizeof(layout));
+		vkGetImageSubresourceLayout(renderer->device, image->image, &subresource, &layout);
+		image->row_pitch = layout.rowPitch;
+		image->mapping = (uint8_t *)image->mapping + layout.offset;
+	}
 
 	/* Exposes every level of the one aspect. */
 	memset(&view, 0, sizeof(view));

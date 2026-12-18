@@ -71,6 +71,10 @@ struct mview_image {
 	VkDeviceMemory memory;
 	VkImageView view;
 	uint32_t levels;
+
+	/* Set for an image the host reads in place: its mapping and the byte stride of a row. */
+	void *mapping;
+	VkDeviceSize row_pitch;
 };
 
 /* One application-owned buffer with its bound allocation and optional mapping. */
@@ -208,6 +212,9 @@ struct mview_renderer {
 	 * latest one back.  offscreen_images has count entries.
 	 */
 	int offscreen;
+
+	/* Nonzero when the offscreen images are linear and host-visible, read in place instead of copied back. */
+	int offscreen_linear;
 	struct mview_image *offscreen_images;
 	uint32_t offscreen_latest;
 
