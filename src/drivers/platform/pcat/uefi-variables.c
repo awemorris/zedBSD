@@ -30,6 +30,7 @@
 #include "drivers/kapi/platform.h"
 #include "drivers/kapi/pmem.h"
 
+#include "uefi-runtime-reason.h"
 #include "uefi-variables.h"
 
 /*
@@ -227,14 +228,24 @@ drv_pcat_uefi_variables_init(
 	uint64_t *system_physical;
 	uint64_t *count;
 	uint64_t *entry_size;
+	uint64_t *status_word;
 	uint64_t system_address;
+	char reason[160];
 	int holds;
 	int error;
 
 	/* Stays off when the boot gave no runtime services, and says so: a legacy BIOS boot gives none either. */
 	system_physical = kern_boot_handoff("uefi.system-table");
 	if (system_physical == NULL) {
-		kern_logf("uefi: the boot handed over no runtime services; variables are off\n");
+		/* Says why, from the loader's status and the HAL's reason, when the boot has them. */
+		status_word = kern_boot_handoff("uefi.runtime-status");
+		reason[0] = '\0';
+		if (status_word != NULL)
+			(void)drv_pcat_uefi_runtime_reason(*status_word, reason, sizeof(reason));
+		if (reason[0] == '\0')
+			kern_logf("uefi: the boot handed over no runtime services; variables are off\n");
+		else
+			kern_logf("uefi: %s; variables are off\n", reason);
 		return ENODEV;
 	}
 

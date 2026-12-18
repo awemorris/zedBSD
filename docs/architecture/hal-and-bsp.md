@@ -102,6 +102,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   no screen) draw through the same routine without being recorded again.
   On the PC/AT, what the early console printed before the handover is kept in a
   copy that the kernel adds to the log once (`hal_get_arch_handoff("pcat.console-log")`).
+  On the PC/AT, `hal_get_arch_handoff("uefi.runtime-status")` is a 64-bit word that says why the kernel has no UEFI runtime services, and is returned whether or not it has them: the loader's status in the low 32 bits, why the HAL dropped runtime services the loader had moved in bits 32 to 39, and the top bit set when the boot carried a runtime part at all. The kernel turns it into a sentence in its log.
   The early console's grid itself (its cells, cursor and the framebuffer it draws on) is handed over as `pcat.early-screen`, a record that keeps changing while the early console prints and is read through its sequence; the kernel's text console goes on from it at the top left of the screen without clearing it.
 - **Boot messages**: the HAL's lines start with `hal: ` and read as short
   lower case English sentences, as the kernel's do (`hal: starting the HAL`,

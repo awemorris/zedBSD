@@ -69,8 +69,11 @@ static enum zbl_uefi_runtime_pages_result map_descriptor(struct zbl_page_pool *p
  * VirtualStart is their place in the window, and pool gives the pages the
  * table is made of.  On success new_cr3 is the value to load into CR3: the
  * copy of the firmware's top level with the firmware's cache and PCID bits.
- * The call refuses five-level paging, a firmware that already uses the
- * window's slot, a pool that runs out, and descriptors outside the window.
+ * The call refuses five-level paging, a pool that runs out, and descriptors
+ * outside the window.  A firmware that already maps the window's third-level
+ * slot (EDK2's identity map of 48 physical address bits fills every
+ * top-level slot) is not refused: the copy's slot is replaced by the
+ * window, and the firmware's own tables are never written.
  */
 enum zbl_uefi_runtime_pages_result
 zbl_uefi_runtime_pages_build(
@@ -132,16 +135,12 @@ zbl_uefi_runtime_pages_build(
 			pdpt[index] = firmware_pdpt[index];
 	}
 
-	/* Refuses a firmware that already maps something where the window goes. */
-	if ((pdpt[ZBL_PAGES_WINDOW_PDPT_INDEX] & ZBL_PAGES_PRESENT) != 0)
-		return ZBL_UEFI_RUNTIME_PAGES_SLOT;
-
 	/* Takes the page the window's second level goes in. */
 	page_directory = take_page(pool);
 	if (page_directory == 0)
 		return ZBL_UEFI_RUNTIME_PAGES_POOL;
 
-	/* Hooks the window into the copy of the top level through the new third level. */
+	/* Hooks the window into the copy of the top level through the new third level, over what the firmware mapped in that slot. */
 	pdpt[ZBL_PAGES_WINDOW_PDPT_INDEX] = (uint64_t)(uintptr_t)page_directory | ZBL_PAGES_PRESENT | ZBL_PAGES_WRITE;
 	pml4[ZBL_PAGES_WINDOW_PML4_INDEX] = (uint64_t)(uintptr_t)pdpt | ZBL_PAGES_PRESENT | ZBL_PAGES_WRITE;
 
