@@ -3068,6 +3068,9 @@ xe_video_batch_make(
 		}
 		video->cursor.cmds = video->batch->address;
 		video->cursor.capacity = bytes / 4U;
+
+		/* Writes the commands for the device's generation. */
+		video->cursor.gen = session->vk->gen;
 	}
 
 	/* The decode's commands go from the batch's start. */

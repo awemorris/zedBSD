@@ -84,6 +84,9 @@ drv_xe_gfx_session_get(
 	/* Starts with an empty batch over the batch object and the first generation of windows. */
 	work->cursor.cmds = work->batch->address;
 	work->cursor.capacity = XE_GFX_BATCH_BYTES / 4U;
+
+	/* Writes the batch for the device's generation. */
+	work->cursor.gen = session->vk->gen;
 	xe_gfx_batch_reset(work);
 	work->window_generation = 1U;
 
@@ -333,6 +336,9 @@ drv_xe_gfx_op_end(
 	if (error != 0) {
 		work->cursor.count = work->op_start;
 		work->cursor.overflow = 0;
+
+		/* The pipeline the batch is in is not known after the take-back; it is taken as 3D. */
+		work->cursor.gpgpu = 0;
 		return error;
 	}
 
@@ -500,6 +506,9 @@ xe_gfx_batch_reset(
 	/* The cursor starts over at the batch object's start. */
 	work->cursor.count = 0U;
 	work->cursor.overflow = 0;
+
+	/* A new batch starts in a pipeline that is not known, which is taken as 3D. */
+	work->cursor.gpgpu = 0;
 	work->slot_next = 0U;
 	work->ops_pending = 0U;
 	work->transfer_pending = 0;

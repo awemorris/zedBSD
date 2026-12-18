@@ -781,6 +781,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-fence.c \
 	src/drivers/gpu/xe/vk/vk-forget.c \
 	src/drivers/gpu/xe/vk/vk-format.c \
+	src/drivers/gpu/xe/vk/vk-gen.c \
 	src/drivers/gpu/xe/vk/vk-image.c \
 	src/drivers/gpu/xe/vk/vk-instance.c \
 	src/drivers/gpu/xe/vk/vk-math.c \

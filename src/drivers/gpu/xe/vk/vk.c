@@ -20,10 +20,12 @@
 
 #include "vk.h"
 #include "vk-internal.h"
+#include "vk-gen.h"
 #include "vk-gfx.h"
 #include "vk-genxml-3d.h"
 #include "vk-object.h"
 #include "vk-transport.h"
+#include "../compiler/compiler.h"
 #include "../xe.h"
 
 #include <kern/device-io.h>
@@ -81,6 +83,8 @@ drv_xe_vk_attach(
 	struct xe_vk_device **out)
 {
 	struct xe_vk_device *vk;
+	const struct xe_graphics_ip *graphics;
+	unsigned graphics_version;
 	int urb_error;
 	int error;
 
@@ -109,12 +113,48 @@ drv_xe_vk_attach(
 		return error;
 	}
 
+	/* Starts with no generation: a device the executor has no tables for keeps these. */
+	vk->gen = NULL;
+	vk->shader_target = NULL;
+	vk->mocs_internal = 0U;
+	vk->mocs_external = 0U;
+	vk->mocs_uncached = 0U;
+	graphics_version = 0U;
+
+	/* Takes the graphics IP the primary GT was found to have; a device without one has no generation. */
+	graphics = device->gts[XE_GT_PRIMARY].graphics;
+	if (graphics != NULL) {
+		graphics_version = graphics->version_x100;
+
+		/* Chooses the table of the generation, and the compiler's target for it. */
+		vk->gen = drv_xe_vk_gen(graphics_version);
+		if (vk->gen != NULL)
+			vk->shader_target = drv_xe_shader_target(graphics_version);
+
+		/* A generation with a table but no compiler target is not served. */
+		if (vk->shader_target == NULL)
+			vk->gen = NULL;
+
+		/* Takes the MOCS field values (the index shifted left by one) from the IP's description. */
+		vk->mocs_internal = (uint32_t)graphics->mocs_internal << 1;
+		vk->mocs_external = (uint32_t)graphics->mocs_external << 1;
+		vk->mocs_uncached = (uint32_t)graphics->mocs_executor_uncached << 1;
+	}
+
+	/* Says why a device has no Vulkan; the node still serves its display. */
+	if (vk->gen == NULL) {
+		kern_logf("xe: vk: graphics %u.%02u has no command tables; Vulkan is not offered\n",
+			  graphics_version / 100U, graphics_version % 100U);
+	}
+
 	/*
-	 * Offers video decode when the device has a media GT whose first video
-	 * decoder the fuses left; the capset says so, so this comes first.
+	 * Offers video decode when the generation writes video commands and
+	 * the device has a media GT whose first video decoder the fuses left;
+	 * the capset says so, so this comes first.
 	 */
 	vk->video = 0;
-	if (device->gts[XE_GT_MEDIA].present != 0U &&
+	if (vk->gen != NULL && vk->gen->video != 0 &&
+	    device->gts[XE_GT_MEDIA].present != 0U &&
 	    (device->gts[XE_GT_MEDIA].engine_mask & XE_ENGINE_BIT(XE_ENGINE_VIDEO0)) != 0U)
 		vk->video = 1;
 
@@ -216,7 +256,8 @@ drv_xe_vk_close(
  * stream that replies nowhere; reply_bytes gives its capacity and receives
  * how many reply bytes the commands wrote.  A refused command fails the
  * stream, and a reply that overflowed the region fails it with EMSGSIZE;
- * the reply length is only published on success.
+ * the reply length is only published on success.  Returns ENOTSUP when the
+ * device's generation has no command tables.
  */
 int
 drv_xe_vk_execute(
@@ -229,6 +270,10 @@ drv_xe_vk_execute(
 	struct i915_wire_reader reader;
 	struct i915_wire_writer writer;
 	int error;
+
+	/* Refuses a device whose generation has no command tables. */
+	if (session->vk->gen == NULL)
+		return ENOTSUP;
 
 	/* Bounds every decode against the submitted length. */
 	reader.base = wire;
@@ -272,13 +317,18 @@ drv_xe_vk_execute(
 /*
  * Copies the executor's capset into a capset request.
  *
- * Returns EINVAL when the capset does not fit the requested capacity.
+ * Returns EINVAL when the capset does not fit the requested capacity, and
+ * ENOTSUP when the device's generation has no command tables.
  */
 int
 drv_xe_vk_get_capset(
 	const struct xe_vk_device *vk,
 	struct gpu_capset *capset)
 {
+	/* Refuses a device whose generation has no executor: libvulkan does not take the node as a Vulkan backend. */
+	if (vk->gen == NULL)
+		return ENOTSUP;
+
 	/* The capset must fit the requested capacity. */
 	if (vk->capset_bytes > capset->capacity)
 		return EINVAL;

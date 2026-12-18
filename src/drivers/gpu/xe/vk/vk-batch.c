@@ -10,6 +10,7 @@
  */
 
 #include "vk-batch.h"
+#include "vk-gen.h"
 #include "vk-genxml.h"
 #include "vk-genxml-3d.h"
 
@@ -87,6 +88,31 @@ drv_xe_batch_pointer(
 	/* Writes the header and the pointer. */
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(opcode, XE2_POINTERS_DWORDS));
 	drv_xe_batch_emit(batch, value);
+}
+
+/*
+ * Appends a PIPELINE_SELECT of the 3D or the GPGPU pipeline, with the
+ * generation's own bits, and remembers which pipeline the batch is in.
+ */
+void
+drv_xe_batch_pipeline_select(
+	struct xe_gfx_batch *batch,
+	uint32_t pipeline)
+{
+	uint32_t selected;
+
+	/* Takes any value but the GPGPU pipeline as the 3D pipeline. */
+	selected = XE2_PIPELINE_3D;
+	if (pipeline == XE2_PIPELINE_GPGPU)
+		selected = XE2_PIPELINE_GPGPU;
+
+	/* Writes the command with the generation's bits ORed in. */
+	drv_xe_batch_emit(batch, XE2_PIPELINE_SELECT(selected) | batch->gen->pipeline_select_bits);
+
+	/* Remembers the pipeline, which decides which PIPE_CONTROL bits the batch may use. */
+	batch->gpgpu = 0;
+	if (selected == XE2_PIPELINE_GPGPU)
+		batch->gpgpu = 1;
 }
 
 /*
