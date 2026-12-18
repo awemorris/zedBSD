@@ -63,6 +63,17 @@ struct kwl_bridge_rect {
 int kwl_bridge_name_matches(const char *device_name, const char *wanted);
 
 /*
+ * Tells whether the options ask for the bridge's form: a scanout text that
+ * names a device other than the one the render text names.  The same text
+ * for both names one device, which draws and shows without a bridge, so it
+ * is no bridge's form.
+ *
+ * render_text and scanout_text may be NULL or empty (no text given).
+ * Returns 1 for the bridge's form, else 0.
+ */
+int kwl_bridge_form_wanted(const char *render_text, const char *scanout_text);
+
+/*
  * Tells whether the programs the compositor starts are told the device the
  * compositor draws on (so that their Vulkan instance lists that device
  * first): when the bridge draws on one device and shows on another, or

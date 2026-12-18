@@ -251,12 +251,16 @@ vulkan_external_fence_status_locked(
 	/* Kernel identity and generation remain authoritative across all imported aliases. */
 	descriptor = external_active(sync->external);
 	status = external_query(device, descriptor, &state);
-	if (status != VK_SUCCESS)
+	if (status != VK_SUCCESS) {
+		vulkan_lost_detail(device, "fence-query", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* A dead producer is terminal failure even if this local native fence is healthy. */
-	if (state.state == GPU_FENCE_ERROR)
+	if (state.state == GPU_FENCE_ERROR) {
+		vulkan_lost_detail(device, "fence-error", 0);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Pending shared work cannot inherit a stale local native signal. */
 	if (state.state != GPU_FENCE_SIGNALED)
@@ -283,8 +287,10 @@ vulkan_external_fence_wait(
 	/* External synchronization keeps this fence's active descriptor stable during waiting. */
 	descriptor = external_active(sync->external);
 	status = external_query(device, descriptor, &state);
-	if (status != VK_SUCCESS)
+	if (status != VK_SUCCESS) {
+		vulkan_lost_detail(device, "fence-query", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* QUERY output fields are not valid inputs to the following state operation. */
 	state.state = 0;
@@ -301,12 +307,15 @@ vulkan_external_fence_wait(
 			return VK_TIMEOUT;
 
 		/* Other kernel failures make this active payload unusable. */
+		vulkan_lost_detail(device, "fence-wait", errno);
 		return VK_ERROR_DEVICE_LOST;
 	}
 
 	/* Successful ioctl completion can still carry an explicit producer failure. */
-	if (state.state == GPU_FENCE_ERROR)
+	if (state.state == GPU_FENCE_ERROR) {
+		vulkan_lost_detail(device, "fence-error", 0);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Succeeded: the caller reobserves its all-or-any active payload condition. */
 	return VK_SUCCESS;
@@ -332,15 +341,19 @@ vulkan_external_fence_reset_locked(
 
 	/* Reset operates on the restored permanent payload, never on the temporary import. */
 	status = external_query(device, external->permanent, &state);
-	if (status != VK_SUCCESS)
+	if (status != VK_SUCCESS) {
+		vulkan_lost_detail(device, "fence-query", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Preserve only fd and generation; terminal observations are output-only ABI fields. */
 	state.state = 0;
 	state.error = 0;
 	error = ioctl(device->object.context->fd, GPU_FENCE_RESET, &state);
-	if (error != 0)
+	if (error != 0) {
+		vulkan_lost_detail(device, "fence-reset", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Temporary reference retirement cannot affect the restored shared generation. */
 	if (external->temporary >= 0) {
@@ -378,12 +391,16 @@ vulkan_external_fence_prepare_locked(
 	/* Samples the authoritative payload rather than a possibly stale local native fence. */
 	descriptor = external_active(sync->external);
 	status = external_query(device, descriptor, &state);
-	if (status != VK_SUCCESS)
+	if (status != VK_SUCCESS) {
+		vulkan_lost_detail(device, "fence-query", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Only an unsignaled generation may be associated with a new native submission. */
-	if (state.state != GPU_FENCE_PENDING)
+	if (state.state != GPU_FENCE_PENDING) {
+		vulkan_lost_detail(device, "fence-state", (int)state.state);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* A capacity retry keeps the already prepared native identity while revalidating its shared generation. */
 	if (prepare_native == VK_FALSE) {
@@ -443,12 +460,16 @@ vulkan_external_fence_acquire_locked(
 	/* Image availability was already verified; no future producer execution is required. */
 	descriptor = external_active(sync->external);
 	status = external_query(device, descriptor, &state);
-	if (status != VK_SUCCESS)
+	if (status != VK_SUCCESS) {
+		vulkan_lost_detail(device, "fence-query", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* An acquire cannot overwrite an earlier terminal shared payload without reset. */
-	if (state.state != GPU_FENCE_PENDING)
+	if (state.state != GPU_FENCE_PENDING) {
+		vulkan_lost_detail(device, "fence-state", (int)state.state);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Binds only this synchronous operation, which is ineligible for pending GPU dependency waits. */
 	memset(&bind, 0, sizeof(bind));
@@ -457,15 +478,19 @@ vulkan_external_fence_acquire_locked(
 	bind.fd = descriptor;
 	bind.generation = state.generation;
 	error = ioctl(device->object.context->fd, GPU_FENCE_BIND, &bind);
-	if (error != 0)
+	if (error != 0) {
+		vulkan_lost_detail(device, "fence-bind", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Signals the completed acquisition before returning image ownership to the application. */
 	state.state = 0;
 	state.error = 0;
 	error = ioctl(device->object.context->fd, GPU_FENCE_SIGNAL, &state);
-	if (error != 0)
+	if (error != 0) {
+		vulkan_lost_detail(device, "fence-signal", errno);
 		return VK_ERROR_DEVICE_LOST;
+	}
 
 	/* Succeeded: imported aliases can immediately observe that the image is available. */
 	return VK_SUCCESS;

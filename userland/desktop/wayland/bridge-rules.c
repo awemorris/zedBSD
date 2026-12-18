@@ -25,6 +25,26 @@ static unsigned bridge_largest(const struct kwl_bridge_mode *modes, unsigned cou
 static uint8_t bridge_over(uint8_t source, uint8_t destination, uint8_t alpha);
 
 /*
+ * Tells whether the options ask for the bridge's form (see bridge-rules.h).
+ */
+int
+kwl_bridge_form_wanted(
+	const char *render_text,
+	const char *scanout_text)
+{
+	/* Without a scanout text nothing shows on another device. */
+	if (scanout_text == NULL || scanout_text[0] == '\0')
+		return 0;
+
+	/* A render text that is the scanout text names the one device that does both. */
+	if (render_text != NULL && strcmp(render_text, scanout_text) == 0)
+		return 0;
+
+	/* Succeeded: the two devices differ or the render device is left to be found. */
+	return 1;
+}
+
+/*
  * Tells whether a device name contains a wanted text, ignoring the case of
  * ASCII letters.
  */

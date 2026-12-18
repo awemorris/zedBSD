@@ -1115,6 +1115,12 @@ bridge_options_check(
 	uint32_t width;
 	uint32_t height;
 
+	/* One device that draws and shows is the ordinary form, which a bridge between two devices is not. */
+	if (server->scanout_select[0] != '\0' && server->render_select[0] != '\0' && !kwl_bridge_form_wanted(server->render_select, server->scanout_select)) {
+		printf("KWL BRIDGE direct reason=same-device text=\"%s\"\n", server->scanout_select);
+		return 0;
+	}
+
 	/* A render device is for a compositor that draws offscreen. */
 	if (server->render_select[0] != '\0' && !server->headless && server->scanout_select[0] == '\0') {
 		fprintf(stderr, "wayland: --render-device needs --headless or --scanout-device\n");

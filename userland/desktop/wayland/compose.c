@@ -1647,6 +1647,7 @@ compose_physical_choose(
 	VkPhysicalDevice physicals[COMPOSE_PHYSICAL_MAX];
 	VkPhysicalDeviceProperties properties;
 	const char *lacks;
+	const char *wanted;
 	uint32_t count;
 	uint32_t family;
 	uint32_t index;
@@ -1665,10 +1666,19 @@ compose_physical_choose(
 
 	/* The first that can show the desktop; the others are named with what they lack. */
 	for (index = 0U; index < count; index++) {
-		/* A headless compositor asked for a device by name passes over the others. */
-		if (compose->headless != 0U && server->render_select[0] != '\0') {
+		/*
+		 * A compositor asked for a device by name passes over the others:
+		 * a headless one by the render text, one that shows by the scanout
+		 * text (the device that draws and shows, with no bridge between).
+		 */
+		wanted = NULL;
+		if (compose->headless != 0U && server->render_select[0] != '\0')
+			wanted = server->render_select;
+		if (compose->headless == 0U && server->scanout_select[0] != '\0')
+			wanted = server->scanout_select;
+		if (wanted != NULL) {
 			vkGetPhysicalDeviceProperties(physicals[index], &properties);
-			if (!kwl_bridge_name_matches(properties.deviceName, server->render_select)) {
+			if (!kwl_bridge_name_matches(properties.deviceName, wanted)) {
 				printf("KWL GPU skipped device=\"%s\" reason=not-selected\n", properties.deviceName);
 				continue;
 			}
