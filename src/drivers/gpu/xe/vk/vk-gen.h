@@ -132,6 +132,18 @@ struct xe_vk_gen {
 	uint32_t streamout_force_rendering;
 
 	/*
+	 * The extent of one 2D Tile64 tile, by the samples each texel holds
+	 * in it (one, two, four: the log2 indexes the first dimension) and the
+	 * bytes of a texel (1, 2, 4, 8, 16: the log2 indexes the second): the
+	 * log2 of the bytes across a row of the tile, then of its rows.  The
+	 * two generations differ only for two samples of a 16-byte texel.
+	 *
+	 * Values referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_tiling_get_info,
+	 * ISL_TILING_64 and ISL_TILING_64_XE2).
+	 */
+	const uint8_t (*tile64_shape)[5][2];
+
+	/*
 	 * Nonzero when the generation takes a command Xe2 has not:
 	 * - clear_params: a 3DSTATE_CLEAR_PARAMS of three dwords, zeros after
 	 *   the header, right after every 3DSTATE_HIER_DEPTH_BUFFER;

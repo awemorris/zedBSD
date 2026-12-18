@@ -303,6 +303,7 @@ xe_image_plane_surface(
 	surface->format = VK_FORMAT_S8_UINT;
 	surface->tiled = XE_GFX_SURFACE_TILE4;
 	surface->samples = 1U;
+	surface->gen = image->gen;
 	if (image->samples > 1U) {
 		surface->tiled = XE_GFX_SURFACE_TILE64;
 		surface->samples = image->samples;
@@ -363,6 +364,7 @@ xe_nv12_plane_surface(
 	if (image->linear != 0U)
 		surface->tiled = XE_GFX_SURFACE_LINEAR;
 	surface->samples = 1U;
+	surface->gen = image->gen;
 
 	/* Refuses a picture that is not bound to storage. */
 	if (surface->va == 0U)
@@ -907,6 +909,7 @@ xe_execute_buffer_image_copy(
 	buffer_surface.format = buffer_format;
 	buffer_surface.tiled = XE_GFX_SURFACE_LINEAR;
 	buffer_surface.samples = 1U;
+	buffer_surface.gen = NULL;
 	if (buffer_surface.va == 0U)
 		return EINVAL;
 
@@ -2394,7 +2397,7 @@ xe_plane_window(
 
 	/* The tile of the plane's texel: the pitch of a plane one texel wide is one row of a tile. */
 	texel_bytes = drv_xe_gfx_format_bytes(plane->format);
-	error = drv_xe_gfx_tile64_layout(texel_bytes, 1U, 0, 1U, 1U, &tile);
+	error = drv_xe_gfx_tile64_layout(plane->gen, texel_bytes, 1U, 0, 1U, 1U, &tile);
 	if (error != 0)
 		return EINVAL;
 	tile_width = tile.pitch / texel_bytes;

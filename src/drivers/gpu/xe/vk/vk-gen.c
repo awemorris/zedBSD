@@ -24,6 +24,38 @@ static void xe_vk_gen_xe2_pixel_shader(uint32_t *words, const struct xe2_pixel_s
 static void xe_vk_gen_xe2_vfg(uint32_t *words, uint32_t list_cut_index, uint32_t instance_granularity);
 
 /*
+ * The extent of one Tile64 tile of a 2D surface of Xe2, by the samples it
+ * holds of each texel (one, two, four) and the bytes of a texel (1, 2, 4, 8,
+ * 16): the log2 of the bytes across a row of the tile, and of its rows.
+ * The samples of a texel share the tile's 64 KiB, so a tile of more
+ * samples covers fewer texels.  A depth or stencil plane interleaves its
+ * samples, and its tile is the one of a single sample.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_tiling_get_info,
+ * ISL_TILING_64_XE2: the 2D table of each sample count, Cu the bytes and
+ * Cv the rows).
+ */
+static const uint8_t xe_vk_gen_xe2_tile64[3][5][2] = {
+	{ { 8U, 8U }, { 9U, 7U }, { 9U, 7U }, { 10U, 6U }, { 10U, 6U } },
+	{ { 7U, 8U }, { 8U, 7U }, { 8U, 7U }, { 9U, 6U }, { 10U, 5U } },
+	{ { 7U, 7U }, { 8U, 6U }, { 8U, 6U }, { 9U, 5U }, { 9U, 5U } },
+};
+
+/*
+ * The Tile64 tile of a 2D surface of Gen12.5, the same as Xe2's but for two
+ * samples of a 16-byte texel (512 bytes across, 64 rows).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_tiling_get_info,
+ * ISL_TILING_64: the 2D table of each sample count, Cu the bytes and Cv the
+ * rows).
+ */
+static const uint8_t xe_vk_gen_gen125_tile64[3][5][2] = {
+	{ { 8U, 8U }, { 9U, 7U }, { 9U, 7U }, { 10U, 6U }, { 10U, 6U } },
+	{ { 7U, 8U }, { 8U, 7U }, { 8U, 7U }, { 9U, 6U }, { 9U, 6U } },
+	{ { 7U, 7U }, { 8U, 6U }, { 8U, 6U }, { 9U, 5U }, { 9U, 5U } },
+};
+
+/*
  * The table of Xe2 (graphics 20.04).
  *
  * Every length and packer is the one the executor wrote before the tables
@@ -50,6 +82,7 @@ const struct xe_vk_gen xe_vk_gen_xe2 = {
 	0U,					/* pipe_control_gpgpu_drop */
 	0U,					/* ps_extra_attribute_enable */
 	0U,					/* streamout_force_rendering */
+	xe_vk_gen_xe2_tile64,			/* tile64_shape */
 	0,					/* clear_params */
 	0,					/* constant_all_after_alloc */
 	1,					/* video */
@@ -97,6 +130,7 @@ const struct xe_vk_gen xe_vk_gen_gen125 = {
 		(1U << 28),			/* pipe_control_gpgpu_drop */
 	1U << 8,				/* ps_extra_attribute_enable */
 	3U << 23,				/* streamout_force_rendering */
+	xe_vk_gen_gen125_tile64,		/* tile64_shape */
 	1,					/* clear_params */
 	1,					/* constant_all_after_alloc */
 	0,					/* video */

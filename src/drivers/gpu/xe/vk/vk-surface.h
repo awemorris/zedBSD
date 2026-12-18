@@ -30,6 +30,7 @@ struct xe_gfx_image;
 struct xe_gfx_sampler;
 struct xe_gfx_surface;
 struct xe_gfx_view;
+struct xe_vk_gen;
 
 /*
  * The part of an image one surface state shows: the view type, the levels
@@ -88,7 +89,7 @@ struct xe_tile4_layout {
 	uint32_t valign;
 };
 
-int drv_xe_gfx_tile64_layout(uint32_t texel_bytes, uint32_t samples, int interleaved, uint32_t width, uint32_t height, struct xe_tile64_layout *layout);
+int drv_xe_gfx_tile64_layout(const struct xe_vk_gen *gen, uint32_t texel_bytes, uint32_t samples, int interleaved, uint32_t width, uint32_t height, struct xe_tile64_layout *layout);
 int drv_xe_gfx_tile4_colour_layout(uint32_t texel_bytes, uint32_t width, uint32_t height, uint32_t levels, uint32_t layers, struct xe_tile4_layout *layout);
 int drv_xe_gfx_image_tile4_colour(const struct xe_gfx_image *image);
 int drv_xe_gfx_multisample_layout(struct xe_gfx_image *image, uint32_t texel_bytes);
