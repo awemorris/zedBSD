@@ -33,6 +33,7 @@
 #include "display/de-regs.h"
 #include "display/power-well.h"
 
+#include <kern/klog.h>
 #include <kern/lock.h>
 
 #include <uapi/errno.h>
@@ -132,6 +133,20 @@ kern_logf(const char *format, ...)
 	char text[256];
 	va_list list;
 
+	va_start(list, format);
+	vsnprintf(text, sizeof(text), format, list);
+	va_end(list);
+	if (__atomic_fetch_add(&log_count, 1U, __ATOMIC_RELAXED) == 0U)
+		memcpy(log_first, text, sizeof(log_first));
+}
+
+void
+kern_logf_debug(enum kern_log_class log_class, const char *format, ...)
+{
+	char text[256];
+	va_list list;
+
+	(void)log_class;
 	va_start(list, format);
 	vsnprintf(text, sizeof(text), format, list);
 	va_end(list);

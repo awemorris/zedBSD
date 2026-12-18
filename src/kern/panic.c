@@ -321,8 +321,8 @@ kernel_fatal_handler(
 	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
 	kern_text_fatal_draw_begin();
 
-	/* A screen that missed the HAL's text (a quiet boot, or a character skipped while this CPU drew) gets the ring's last lines again. */
-	if ((was_quiet || kern_text_try_dropped()) && kern_log_console_current() != NULL)
+	/* A screen that missed the HAL's text (a quiet boot, a character skipped while this CPU drew, or diagnostics kept off it) gets the ring's last lines again. */
+	if ((was_quiet || kern_text_try_dropped() || kern_log_debug_hidden()) && kern_log_console_current() != NULL)
 		(void)kern_log_replay_fatal(panic_putc, PANIC_REPLAY_LINES, PANIC_REPLAY_BYTES);
 
 	/* A CPU still to start, or one that opens its interrupts later, parks on the request. */

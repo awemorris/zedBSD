@@ -32,6 +32,7 @@
 #include "display/de-regs.h"
 #include "display/power-well.h"
 
+#include <kern/klog.h>
 #include <kern/lock.h>
 
 #include <uapi/errno.h>
@@ -78,6 +79,18 @@ kern_logf(const char *format, ...)
 {
 	va_list list;
 
+	log_lines++;
+	va_start(list, format);
+	vfprintf(stderr, format, list);
+	va_end(list);
+}
+
+void
+kern_logf_debug(enum kern_log_class log_class, const char *format, ...)
+{
+	va_list list;
+
+	(void)log_class;
 	log_lines++;
 	va_start(list, format);
 	vfprintf(stderr, format, list);

@@ -78,6 +78,28 @@ kern_logf(
 }
 
 /*
+ * Stands in for the kernel log's diagnostic records: counts the lines and
+ * shows them as kern_logf() does.
+ */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* The class does not matter to the host. */
+	(void)log_class;
+
+	/* One more line, shown. */
+	host_render_log_lines++;
+	va_start(arguments, format);
+	(void)vprintf(format, arguments);
+	va_end(arguments);
+}
+
+/*
  * Stands in for a mutex's setup: nothing to do on one thread.
  */
 int

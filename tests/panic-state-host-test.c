@@ -92,6 +92,7 @@ static int stage_seen_wait;		/* a stand-in was called with the stage at WAIT */
 static unsigned reveal_stage[4];	/* the stage at each reveal */
 static size_t reveal_out_length[4];	/* how much output there was at each reveal */
 static int text_dropped;		/* kern_text_try_dropped() answers this */
+static int debug_hidden;		/* kern_log_debug_hidden() answers this */
 static unsigned fatal_begins;		/* how many begins there were at hal_fatal() */
 static unsigned begin_calls;		/* kern_text_fatal_draw_begin() */
 static unsigned begin_reveals;		/* how many reveals there were at the first begin */
@@ -280,6 +281,12 @@ int
 kern_text_try_dropped(void)
 {
 	return text_dropped;
+}
+
+int
+kern_log_debug_hidden(void)
+{
+	return debug_hidden;
 }
 
 void
@@ -492,6 +499,7 @@ world_reset(void)
 	counter_hook_at = 0U;
 	reveal_hook = NULL;
 	text_dropped = 0;
+	debug_hidden = 0;
 	fatal_begins = 0U;
 	begin_calls = 0U;
 	begin_reveals = 0U;
@@ -1065,6 +1073,23 @@ test_handler(void)
 	expect(strcmp(out, REPLAY_TEXT HANDLER_COUNTDOWN) == 0,
 	       "handler dropped: the lines come out through the panic path, before the countdown");
 	expect(record_count == 0U, "handler dropped: the ring has the HAL's text already");
+
+	/* K3d: loud and nothing dropped, but diagnostics were kept off the screen: the ring's last lines are drawn again. */
+	world_reset();
+	console_published = 1;
+	debug_hidden = 1;
+	expect(run(call_handler) == EXIT_RESET, "handler hidden: resets");
+	expect(replay_calls == 1U, "handler hidden: the ring is drawn again once");
+	expect(replay_lines == 16U && replay_bytes == 2048U, "handler hidden: sixteen lines, two kilobytes");
+	expect(strcmp(out, REPLAY_TEXT HANDLER_COUNTDOWN) == 0,
+	       "handler hidden: the lines come out through the panic path, before the countdown");
+
+	/* K3e: diagnostics were kept off the screen but no console exists: nothing to draw on. */
+	world_reset();
+	console_published = 0;
+	debug_hidden = 1;
+	expect(run(call_handler) == EXIT_RESET, "handler hidden early: resets");
+	expect(replay_calls == 0U, "handler hidden early: no console, no drawing again");
 
 	/* K3c: not loud and not dropped is not drawn again before a console exists. */
 	world_reset();

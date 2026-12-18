@@ -90,7 +90,7 @@ mutate M17 's/if \(owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current\(
 # M18: the handler does not show the console the first time.
 mutate M18 's/\tkern_text_reveal_fatal\(\);\n(\n\t\/\* From here the HAL.s characters[^\n]*\n\tkern_text_fatal_draw_begin\(\);\n\n\t\/\* A screen that missed)/$1/'
 # M19: the handler draws the ring again even when the boot was loud and nothing was skipped.
-mutate M19 's/\(was_quiet \|\| kern_text_try_dropped\(\)\) && kern_log_console_current\(\) != NULL/kern_log_console_current() != NULL/'
+mutate M19 's/\(was_quiet \|\| kern_text_try_dropped\(\) \|\| kern_log_debug_hidden\(\)\) && kern_log_console_current\(\) != NULL/kern_log_console_current() != NULL/'
 # M20: the handler reads whether the boot was quiet after showing the console.
 mutate M20 's/\twas_quiet = kern_log_quiet\(\);\n\n(.*?)\tkern_text_reveal_fatal\(\);\n/$1\tkern_text_reveal_fatal();\n\twas_quiet = kern_log_quiet();\n/s'
 # M21: the handler does not mark the stop request.
@@ -110,7 +110,7 @@ mutate M27 's/(kernel_fatal_handler\(.*?)reason = "unknown";/$1reason = "";/s'
 # M28: the handler's reboot does not wait.
 mutate M28 's/(for a CPU that opened its interrupts after the first showing\. \*\/\n.*?)\tpanic_wait\(\);\n/$1/s'
 # M29: the handler draws the ring again before a console was published.
-mutate M29 's/\(was_quiet \|\| kern_text_try_dropped\(\)\) && kern_log_console_current\(\) != NULL/(was_quiet || kern_text_try_dropped())/'
+mutate M29 's/\(was_quiet \|\| kern_text_try_dropped\(\) \|\| kern_log_debug_hidden\(\)\) && kern_log_console_current\(\) != NULL/(was_quiet || kern_text_try_dropped())/'
 # M30: a CPU that took over does not wait the slack.
 mutate M30 's/#define PANIC_TAKEOVER_SLACK_SECONDS 5U/#define PANIC_TAKEOVER_SLACK_SECONDS 0U/'
 # M31: a CPU that took over resets without waiting.
@@ -151,9 +151,9 @@ mutate M47 's/if \(panic_policy.test_kind == KERN_PANIC_TEST_HAL\) \{/if (panic_
 mutate M48 's/return atomic_raw_load_acquire\(&panic_owner\) != 0U;/return 0;/'
 
 # M49: the handler draws again only for a quiet boot, not for a skipped character.
-mutate M49 's/\(was_quiet \|\| kern_text_try_dropped\(\)\)/was_quiet/'
+mutate M49 's/\(was_quiet \|\| kern_text_try_dropped\(\) \|\| kern_log_debug_hidden\(\)\)/was_quiet/'
 # M50: the handler draws again only for a skipped character, not for a quiet boot.
-mutate M50 's/\(was_quiet \|\| kern_text_try_dropped\(\)\)/kern_text_try_dropped()/'
+mutate M50 's/\(was_quiet \|\| kern_text_try_dropped\(\) \|\| kern_log_debug_hidden\(\)\)/kern_text_try_dropped()/'
 # M52: the handler asks for fifteen lines.
 mutate M52 's/kern_log_replay_fatal\(panic_putc, PANIC_REPLAY_LINES/kern_log_replay_fatal(panic_putc, PANIC_REPLAY_LINES - 1U/'
 # M53: the handler asks for fewer bytes.
@@ -193,6 +193,9 @@ mutate M68 's/\t\tif \(kern_log_console_current\(\) == NULL\) \{\n\t\t\tpanic_st
 mutate M69 's/owner != PANIC_ENTRY_TAKEN_BACK && kern_log_console_current/kern_log_console_current/'
 # M70: the HANDED stage has no step of its own.
 mutate M70 's/\tcase KERN_PANIC_STAGE_HANDED:\n\t\treturn KERN_PANIC_REENTRY_TAKE_BACK;\n//'
+
+# M71: diagnostics kept off the screen do not draw the ring's last lines again.
+mutate M71 's/ \|\| kern_log_debug_hidden\(\)//'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"

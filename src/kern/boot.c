@@ -973,9 +973,17 @@ parameter_class_list(
 	size_t position;
 	size_t name_length;
 	unsigned char byte;
+	int letter;
+	int digit;
 
-	/* The value is bounded and not empty. */
-	if (value == NULL || length == 0U || length > KMSG_DEBUG_LENGTH_MAX)
+	/* The value is there, and not empty. */
+	if (value == NULL)
+		return EINVAL;
+	if (length == 0U)
+		return EINVAL;
+
+	/* The value is bounded. */
+	if (length > KMSG_DEBUG_LENGTH_MAX)
 		return EINVAL;
 
 	/* Each byte is a name's, or a comma that ends a name that is not empty. */
@@ -988,8 +996,11 @@ parameter_class_list(
 			name_length = 0;
 			continue;
 		}
-		if (!((byte >= (unsigned char)'a' && byte <= (unsigned char)'z') ||
-		    (byte >= (unsigned char)'0' && byte <= (unsigned char)'9')))
+
+		/* A name has lower case letters and digits only. */
+		letter = byte >= (unsigned char)'a' && byte <= (unsigned char)'z';
+		digit = byte >= (unsigned char)'0' && byte <= (unsigned char)'9';
+		if (!letter && !digit)
 			return EINVAL;
 		name_length++;
 		if (name_length > KMSG_DEBUG_NAME_MAX)
