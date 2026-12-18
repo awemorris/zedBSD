@@ -250,6 +250,7 @@ mse_attach(
 {
 	struct media_mse *mse;
 	struct page_media *media;
+	struct page_media *entry;
 	struct page *page;
 	size_t index;
 	int error;
@@ -262,7 +263,8 @@ mse_attach(
 
 	/* The MediaSource's number is the place of its element in the table, from 1. */
 	for (index = 0; index < page->media.count; index++) {
-		if (*(struct page_media **)wb_vector_at(&page->media, index) == media)
+		entry = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (entry == media)
 			break;
 	}
 	if (index >= 0xfffffffeU)
