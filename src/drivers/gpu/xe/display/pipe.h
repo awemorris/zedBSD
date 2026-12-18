@@ -426,10 +426,9 @@ drv_xe_pipe_dbox_bw(
 	unsigned active);
 
 /*
- * Prepares a transcoder's chicken register for its enable on a display of
- * the given traits: on display 14 the stream's end-of-line workaround is
- * cleared and the FEC jitter workaround set; on another display nothing
- * is written.
+ * Prepares a transcoder's chicken register for its enable: the stream's
+ * end-of-line workaround is cleared on every display, and the FEC jitter
+ * workaround is set on a display with it (display 14).
  */
 void
 drv_xe_pipe_transcoder_chicken(
