@@ -426,6 +426,16 @@ struct xe_native_refresh_input {
  */
 
 /*
+ * Reports whether the device's display is to be driven natively: its
+ * display version is one the driver flips the plane of, and xe.native=off
+ * did not keep the copies.  Reads only the device's description and its
+ * boot setting.
+ */
+int
+drv_xe_native_wanted(
+	const struct xe_device *device);
+
+/*
  * Takes the firmware's display over when the display version is driven
  * natively: reads what the firmware left, starts the display engine's
  * power and its DMC, measures the refresh, and makes the two buffers.

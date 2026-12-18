@@ -460,8 +460,8 @@ drv_xe_bootfb_init(
 
 	mutex_unlock(&bootfb->lock);
 
-	/* The panel's light, where the display version's registers are known: a backlight device and the display's power. */
-	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
+	/* The panel's light, where the display is driven natively or would have been (a failed takeover keeps it): a backlight device and the display's power. */
+	if (drv_xe_native_wanted(device) && memory->plane_count >= 1U)
 		(void)drv_xe_backlight_init(device, memory->planes[0].pipe);
 
 	/* The external ports as further displays, where the display engine is driven natively. */

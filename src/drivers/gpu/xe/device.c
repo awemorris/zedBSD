@@ -89,6 +89,12 @@ struct xe_start_registry {
 	/* Nonzero when xe.debug=gt asks for the GTs' detail in the log; set with ready. */
 	unsigned debug_gt;
 
+	/* Nonzero when xe.native=off keeps every display's copies; set with ready. */
+	unsigned native_off;
+
+	/* Nonzero when xe.mtl=off leaves the Meteor Lake and Arrow Lake devices untouched; set with ready. */
+	unsigned mtl_off;
+
 	/* The registered devices whose worker has not been launched. */
 	struct xe_device *pending;
 
@@ -146,14 +152,18 @@ drv_xe_runtime_ready(void)
 	unsigned held;
 	int manual;
 	int debug;
+	int native_off;
+	int mtl_off;
 	unsigned long enabled;
 
 	/* Makes sure the registry lock exists before it is taken. */
 	xe_start_registry_init();
 
-	/* Reads whether root starts the devices and whether the GTs are logged in detail. */
+	/* Reads whether root starts the devices, whether the GTs are logged in detail, whether the displays are copied and whether Meteor Lake is left alone. */
 	manual = xe_boot_word(KERN_BOOT_PARAMETER_XE_START, "manual");
 	debug = xe_boot_word(KERN_BOOT_PARAMETER_XE_DEBUG, "gt");
+	native_off = xe_boot_word(KERN_BOOT_PARAMETER_XE_NATIVE, "off");
+	mtl_off = xe_boot_word(KERN_BOOT_PARAMETER_XE_MTL, "off");
 
 	/* Marks the kernel ready for every current and later device. */
 	enabled = spin_lock_irqsave(&xe_start_registry.lock);
@@ -177,6 +187,8 @@ drv_xe_runtime_ready(void)
 
 	/* Every device launched from now on logs its GTs in detail under xe.debug=gt. */
 	xe_start_registry.debug_gt = (unsigned)debug;
+	xe_start_registry.native_off = (unsigned)native_off;
+	xe_start_registry.mtl_off = (unsigned)mtl_off;
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
@@ -184,6 +196,11 @@ drv_xe_runtime_ready(void)
 	if (manual) {
 		kern_logf("xe: xe.start=manual: %u device(s) held; root starts them with: sysctl hw.gpu.start=1\n",
 		    held);
+	}
+
+	/* Tells root that the Meteor Lake and Arrow Lake devices will be left alone. */
+	if (mtl_off) {
+		kern_logf("xe: xe.mtl=off: Meteor Lake and Arrow Lake devices are left to the firmware's framebuffer\n");
 	}
 
 	/* Starts the devices that attached before readiness, unless they are held. */
@@ -589,6 +606,8 @@ xe_start_launch(void)
 			device->start_launched = 1U;
 			device->state = XE_DEVICE_STARTING;
 			device->debug_gt = xe_start_registry.debug_gt;
+			device->native_off = xe_start_registry.native_off;
+			device->mtl_off = xe_start_registry.mtl_off;
 		}
 
 		spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
@@ -732,6 +751,14 @@ xe_device_start(
 {
 	unsigned index;
 	int error;
+
+	/* Leaves a Meteor Lake or Arrow Lake device untouched under xe.mtl=off: no register, no PCI state. */
+	if (device->mtl_off != 0U && device->family == XE_FAMILY_METEOR_LAKE) {
+		device->stage = "disabled";
+		kern_logf("xe: device 8086:%04x is Meteor Lake or Arrow Lake graphics; disabled by xe.mtl=off, no GPU node\n",
+		    (unsigned)device->product);
+		return ENOTSUP;
+	}
 
 	/* Enables memory decoding and maps the register block. */
 	error = xe_start_registers(device);
