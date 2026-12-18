@@ -1084,18 +1084,25 @@ xe_start_memory_awake(
 		return error;
 
 	/*
-	 * Notes whether the firmware enabled flat compression.  The driver
+	 * Notes whether the firmware enabled flat compression, on an IP that
+	 * has it; the register does not exist on the others.  The driver
 	 * never uses a compressing page attribute, so compression metadata is
 	 * never read either way.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_device.c lines
+	 * 831 to 856 (probe_has_flat_ccs(): read only from graphics 20 on,
+	 * with has_flat_ccs).
 	 */
-	device->stage = "compression";
-	error = drv_xe_gt_steered_read32(&device->gts[XE_GT_PRIMARY], XE_REG_COMPRESSION_RANGE_LOW, &compression);
-	if (error != 0)
-		return error;
-
 	device->memory.compression_enabled = 0U;
-	if ((compression & XE_COMPRESSION_ENABLED) != 0U)
-		device->memory.compression_enabled = 1U;
+	if (device->gts[XE_GT_PRIMARY].graphics->has_flat_ccs != 0U) {
+		device->stage = "compression";
+		error = drv_xe_gt_steered_read32(&device->gts[XE_GT_PRIMARY], XE_REG_COMPRESSION_RANGE_LOW, &compression);
+		if (error != 0)
+			return error;
+
+		if ((compression & XE_COMPRESSION_ENABLED) != 0U)
+			device->memory.compression_enabled = 1U;
+	}
 
 	/* Programs the page attributes and object control states of each present GT. */
 	device->stage = "memory_attributes";
@@ -1165,12 +1172,13 @@ xe_start_guc(
 	return 0;
 }
 
-/* Logs the versions, engines and steering the bring-up found. */
+/* Logs the versions, engines and the steering targets, the L3 bank's included, the bring-up found. */
 static void
 xe_start_report(
 	const struct xe_device *device)
 {
 	const struct xe_gt *gt;
+	const char *compression_name;
 	const char *display_name;
 	unsigned index;
 
@@ -1180,6 +1188,14 @@ xe_start_report(
 		display_name = device->display->name;
 	} else if (device->display_version.present != 0U) {
 		display_name = "unknown";
+	}
+
+	/* Tells an IP without flat compression from a firmware that left it off. */
+	compression_name = "off";
+	if (device->gts[XE_GT_PRIMARY].graphics->has_flat_ccs == 0U) {
+		compression_name = "none on this IP";
+	} else if (device->memory.compression_enabled != 0U) {
+		compression_name = "enabled by the firmware (unused)";
 	}
 
 	kern_logf("xe: device 8086:%04x (%s): display IP %s %u.%02u\n",
@@ -1194,7 +1210,7 @@ xe_start_report(
 	    (unsigned)device->product,
 	    device->memory.dma_bits,
 	    (unsigned long long)(device->memory.stolen_bytes / (1024U * 1024U)),
-	    device->memory.compression_enabled != 0U ? "enabled by the firmware (unused)" : "off");
+	    compression_name);
 
 	/* Names each present GT's IP, its engines and, under xe.debug=gt, its DSS and steering. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {
@@ -1232,14 +1248,23 @@ xe_start_report(
 			    (unsigned)gt->compute_dss[0],
 			    (unsigned)gt->compute_dss[1],
 			    (unsigned)gt->compute_dss[2]);
-			kern_logf("xe: %s GT: steering dss %u/%u node %u/%u media-slice %u/%u\n",
+			kern_logf("xe: %s GT: steering dss %u/%u node %u/%u media-slice %u/%u l3-bank %u/%u\n",
 			    gt->name,
 			    gt->steering[XE_STEERING_DSS].group,
 			    gt->steering[XE_STEERING_DSS].instance,
 			    gt->steering[XE_STEERING_NODE].group,
 			    gt->steering[XE_STEERING_NODE].instance,
 			    gt->steering[XE_STEERING_MEDIA_SLICE].group,
-			    gt->steering[XE_STEERING_MEDIA_SLICE].instance);
+			    gt->steering[XE_STEERING_MEDIA_SLICE].instance,
+			    gt->steering[XE_STEERING_L3_BANK].group,
+			    gt->steering[XE_STEERING_L3_BANK].instance);
+
+			/* Only a GT with a graphics IP has compute engines to place. */
+			if (gt->graphics != NULL) {
+				kern_logf("xe: %s GT: compute engines %s\n",
+				    gt->name,
+				    gt->graphics->ccs_fixed != 0U ? "fixed by the IP" : "from the fuse");
+			}
 		}
 	}
 }
