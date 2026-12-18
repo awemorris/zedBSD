@@ -222,16 +222,19 @@
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/
  * intel_display_regs.h (_PIPE_MISC_A, _PIPE_MISC2_A, _PIPEA_CHICKEN,
- * _TRANS_HBLANK_A, _TRANS_MULT_A, _CHICKEN_TRANS_A, _TRANS_DDI_FUNC_CTL2_A,
+ * _TRANS_HBLANK_A, _TRANS_MULT_A, _TRANS_DDI_FUNC_CTL2_A,
  * DDI_BUF_CTL, DISP_ARB_CTL2, BW_BUDDY_CTL, BW_BUDDY_PAGE_MASK),
  * intel_color_regs.h (_GAMMA_MODE_A, _CSC_MODE_A), intel_cx0_phy_regs.h
  * (XELPDP_PORT_BUF_CTL1, XELPDP_PORT_CLOCK_CTL, XELPDP_PORT_REVERSAL,
- * XELPDP_SSC_ENABLE_PLLB, DDI_CLK_VALFREQ), intel_dmc_regs.h
- * (_PIPEDMC_CONTROL_A), intel_pps_regs.h (PCH_PPS_BASE, PP_STATUS,
- * PP_CONTROL, PP_ON_DELAYS, PP_OFF_DELAYS, PANEL_POWER_ON, the force VDD
- * bit), intel_psr_regs.h (_ALPM_CTL_A), skl_watermark_regs.h (_DBUF_CTL_S0
+ * XELPDP_SSC_ENABLE_PLLB, DDI_CLK_VALFREQ), intel_pps_regs.h (PCH_PPS_BASE,
+ * PP_STATUS, PP_CONTROL, PP_ON_DELAYS, PP_OFF_DELAYS, PANEL_POWER_ON, the
+ * force VDD bit), intel_psr_regs.h (_ALPM_CTL_A), skl_watermark_regs.h (_DBUF_CTL_S0
  * to _DBUF_CTL_S3, DBUF_POWER_STATE) and intel_display_regs.h
- * (HSW_PWR_WELL_CTL3 and CTL4: the KVMR's and the debug requests).
+ * (HSW_PWR_WELL_CTL3 and CTL4: the KVMR's and the debug requests); and
+ * Linux 7.2 drivers/gpu/drm/i915/display/intel_display_regs.h lines 1689
+ * to 1693 (_MTL_CHICKEN_TRANS_A, which XE_DE_CHICKEN_TRANS() names) and
+ * intel_dmc_regs.h lines 287 to 288 (MTL_PIPEDMC_CONTROL and
+ * PIPEDMC_ENABLE_MTL(): one control word with four bits for each pipe).
  */
 #define XE_NATIVE_DBOX			0x7003cU
 #define XE_NATIVE_CLOCK_SELECT		0x46140U
@@ -245,8 +248,6 @@
 #define XE_NATIVE_LINK_N		0x60044U
 #define XE_NATIVE_HBLANK		0x60004U
 #define XE_NATIVE_MULT			0x6002cU
-#define XE_NATIVE_CHICKEN_TRANS		0x420c0U
-#define XE_NATIVE_CHICKEN_TRANS_STRIDE	4U
 #define XE_NATIVE_PIPE_MISC		0x70030U
 #define XE_NATIVE_PIPE_MISC2		0x7002cU
 #define XE_NATIVE_PIPE_CHICKEN		0x70038U
@@ -260,7 +261,7 @@
 #define XE_NATIVE_VRR_VSYNC		0x60078U
 #define XE_NATIVE_EMP_SDP		0x60204U
 #define XE_NATIVE_PIPEDMC_CONTROL	0x45250U
-#define XE_NATIVE_PIPEDMC_STRIDE	4U
+#define XE_NATIVE_PIPEDMC_FIELD_BITS	4U
 #define XE_NATIVE_ALPM			0x60950U
 #define XE_NATIVE_PPS_BASE		0xc7200U
 #define XE_NATIVE_PPS_STRIDE		0x100U
@@ -273,7 +274,7 @@
 #define XE_NATIVE_PORT_BUFS		3U
 #define XE_NATIVE_PORT_REVERSAL		0x00010000U
 #define XE_NATIVE_PORT_WIDTH_SHIFT	1U
-#define XE_NATIVE_PORT_WIDTH_FOUR	3U
+#define XE_NATIVE_PORT_WIDTH_THREE	4U
 #define XE_NATIVE_PORT_SSC_PLLB		0x00000001U
 #define XE_NATIVE_DDI_BUF		0x64000U
 #define XE_NATIVE_DDI_VALFREQ		0x64030U
@@ -792,6 +793,8 @@ static void xe_native_off_well(struct xe_native *native);
 static void xe_native_off_phy(struct xe_native *native);
 static void xe_native_on_dbox(struct xe_native *native);
 static void xe_native_on_pipe_dmc(struct xe_native *native);
+static uint32_t xe_native_pipedmc_enable(unsigned pipe);
+static uint32_t xe_native_pipedmc_bit(const struct xe_native *native);
 static unsigned xe_native_pps_cycle_ms(uint32_t control);
 static uint32_t xe_native_pps_units(uint32_t units, unsigned fallback_ms);
 static int xe_native_on_pps(struct xe_native *native);
@@ -809,6 +812,7 @@ static void xe_native_on_buffers(struct xe_native *native);
 static void xe_native_on_vrr(struct xe_native *native);
 static int xe_native_on_transcoder(struct xe_native *native);
 static void xe_native_on_plane(struct xe_native *native);
+static void xe_native_dpt_on(struct xe_native *native);
 static void xe_native_on_state(struct xe_native *native);
 static void xe_native_on_undo_link(struct xe_native *native, unsigned running);
 static void xe_native_refresh_firmware(struct xe_native *native);
@@ -967,6 +971,9 @@ drv_xe_native_init(
 		kern_free(native);
 		return EIO;
 	}
+
+	/* The planes use the display page table from the first write the driver makes to them. */
+	xe_native_dpt_on(native);
 
 	/*
 	 * The CD clock's state, read while the DC states are held off: the
@@ -3930,7 +3937,7 @@ xe_native_read(
 	firmware->m_n[3] = drv_xe_de_read(de, XE_NATIVE_LINK_N + at);
 	firmware->hblank = drv_xe_de_read(de, XE_NATIVE_HBLANK + at);
 	firmware->mult = drv_xe_de_read(de, XE_NATIVE_MULT + at);
-	firmware->chicken_trans = drv_xe_de_read(de, XE_NATIVE_CHICKEN_TRANS + pipe * XE_NATIVE_CHICKEN_TRANS_STRIDE);
+	firmware->chicken_trans = drv_xe_de_read(de, XE_DE_CHICKEN_TRANS(pipe));
 	firmware->transconf = drv_xe_de_read(de, XE_DE_TRANSCODER_CONFIG + at);
 	firmware->pipe_misc = drv_xe_de_read(de, XE_NATIVE_PIPE_MISC + at);
 	firmware->pipe_misc2 = drv_xe_de_read(de, XE_NATIVE_PIPE_MISC2 + at);
@@ -4014,7 +4021,7 @@ xe_native_read_more(
 	    (unsigned)drv_xe_de_read(de, XE_NATIVE_WELL_DEBUG));
 
 	/* The pipe DMC's control, the port's clock, the PHY's buffer controls (the lane reversal and the width in the first), the DDI's buffer and clock valid frequency, and the transcoder's ALPM control. */
-	firmware->pipedmc = drv_xe_de_read(de, XE_NATIVE_PIPEDMC_CONTROL + firmware->pipe * XE_NATIVE_PIPEDMC_STRIDE);
+	firmware->pipedmc = drv_xe_de_read(de, XE_NATIVE_PIPEDMC_CONTROL);
 	firmware->port_clock = drv_xe_de_read(de, drv_xe_cx0_register(drv_xe_de_traits(de), XE_PORT_A, XE_CX0_REGISTER_CLOCK));
 	for (index = 0U; index < XE_NATIVE_PORT_BUFS; index++)
 		firmware->port_buf[index] = drv_xe_de_read(de, drv_xe_cx0_register(drv_xe_de_traits(de), XE_PORT_A, XE_CX0_REGISTER_BUF_CTL1 + index));
@@ -4202,6 +4209,15 @@ xe_native_core_start(
 		drv_xe_de_dc_off_put(&native->de, XE_DC_START);
 		return EIO;
 	}
+
+	/*
+	 * The PHYs are let go as the core's init does, in case the firmware
+	 * left them latched (display 14).
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_display_power.c lines 1685 to 1687.
+	 */
+	drv_xe_de_phy_hold(&native->de, 0);
 
 	/* Without a DMC file the DC states stay off. */
 	drv_xe_dmc_init(&native->dmc);
@@ -7919,6 +7935,50 @@ xe_native_off_pll(
 }
 
 /*
+ * Reports the bit of the pipe DMC's control word that enables a pipe's
+ * DMC: the pipes' fields are four bits apart.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_dmc_regs.h lines 287 to 288 (PIPEDMC_ENABLE_MTL()).
+ */
+static uint32_t
+xe_native_pipedmc_enable(
+	unsigned pipe)
+{
+	/* A pipe beyond the word has no field. */
+	if (pipe * XE_NATIVE_PIPEDMC_FIELD_BITS >= 32U)
+		return 0U;
+
+	/* Succeeded: the pipe's enable bit. */
+	return XE_NATIVE_PIPEDMC_ENABLE << (pipe * XE_NATIVE_PIPEDMC_FIELD_BITS);
+}
+
+/*
+ * Reports the enable bit the native display sets and clears for the
+ * pipe's DMC, or 0 when it leaves the DMC alone: the firmware did not
+ * have it enabled, or the pipe is not pipe A (the flip queue's and the
+ * interrupt's registers it writes with the enable are pipe A's).
+ */
+static uint32_t
+xe_native_pipedmc_bit(
+	const struct xe_native *native)
+{
+	uint32_t bit;
+
+	/* Only pipe A's DMC is handled. */
+	if (native->firmware.pipe != 0U)
+		return 0U;
+
+	/* A DMC the firmware did not run is not run. */
+	bit = xe_native_pipedmc_enable(native->firmware.pipe);
+	if ((native->firmware.pipedmc & bit) == 0U)
+		return 0U;
+
+	/* Succeeded: the bit. */
+	return bit;
+}
+
+/*
  * Takes the pipe's power away: the pipe's DMC when the takeover found it
  * enabled, the AUX channel's power and the pipe A well.  The second power
  * well stays, the display core's.
@@ -7930,9 +7990,12 @@ static void
 xe_native_off_well(
 	struct xe_native *native)
 {
+	uint32_t bit;
+
 	/* The pipe's DMC, when the firmware had it enabled. */
-	if ((native->firmware.pipedmc & XE_NATIVE_PIPEDMC_ENABLE) != 0U)
-		(void)drv_xe_de_rmw(&native->de, XE_NATIVE_PIPEDMC_CONTROL, XE_NATIVE_PIPEDMC_ENABLE, 0U);
+	bit = xe_native_pipedmc_bit(native);
+	if (bit != 0U)
+		(void)drv_xe_de_rmw(&native->de, XE_NATIVE_PIPEDMC_CONTROL, bit, 0U);
 
 	/* The AUX channel's power, then the pipe's well. */
 	drv_xe_aux_power(&native->aux, 0);
@@ -7973,6 +8036,7 @@ xe_native_on_dbox(
 	struct xe_native *native)
 {
 	uint32_t bus;
+	uint32_t word;
 	unsigned joined;
 
 	/* Whether the memory bus is joined. */
@@ -7982,27 +8046,43 @@ xe_native_on_dbox(
 		joined = 1U;
 
 	/* The pipe's box control for that bus. */
-	drv_xe_de_write(&native->de, XE_NATIVE_DBOX, drv_xe_pipe_dbox_word(joined, native->firmware.dbox));
+	word = drv_xe_pipe_dbox_word(joined, native->firmware.dbox);
+
+	/* A split bus gives pipe A a bank of its own: the credits a display with them adds (a joined bus keeps the firmware's word). */
+	if (joined == 0U)
+		word |= drv_xe_pipe_dbox_bw(drv_xe_de_traits(&native->de), 0U, 0x1U);
+	drv_xe_de_write(&native->de, XE_NATIVE_DBOX, word);
 }
 
 /*
  * Enables pipe A's DMC when the takeover found it enabled: its flip queues
  * and scanline compares in their reset state, its interrupts, then its
- * enable bit.
+ * enable bit.  A display whose DMCs have no flip queue has none of the
+ * first.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_dmc.c (intel_dmc_enable_pipe(),
- * pipedmc_interrupt_mask()), intel_flipq.c (intel_flipq_reset()).
+ * pipedmc_interrupt_mask()), intel_flipq.c (intel_flipq_reset());
+ * Linux 7.2 drivers/gpu/drm/i915/display/intel_dmc.c lines 804 to 841
+ * (the flip queue and the interrupts of a pipe DMC on display 20).
  */
 static void
 xe_native_on_pipe_dmc(
 	struct xe_native *native)
 {
+	uint32_t bit;
 	unsigned queue;
 
-	/* A pipe DMC the firmware did not run is not run. */
-	if ((native->firmware.pipedmc & XE_NATIVE_PIPEDMC_ENABLE) == 0U)
+	/* A pipe DMC the firmware did not run, or one that is not pipe A's, is left alone. */
+	bit = xe_native_pipedmc_bit(native);
+	if (bit == 0U)
 		return;
+
+	/* A DMC with no flip queue has no queue to reset and no interrupt to take: only its enable. */
+	if ((drv_xe_de_traits(&native->de) & XE_DISPLAY_NO_FLIPQ) != 0U) {
+		(void)drv_xe_de_rmw(&native->de, XE_NATIVE_PIPEDMC_CONTROL, 0U, bit);
+		return;
+	}
 
 	/* The flip queue's control and the scanline compares. */
 	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_FQ_CONTROL, 0U);
@@ -8025,7 +8105,7 @@ xe_native_on_pipe_dmc(
 	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_INT_MASK, ~XE_NATIVE_PIPEDMC_INT_BITS);
 
 	/* The DMC itself. */
-	(void)drv_xe_de_rmw(&native->de, XE_NATIVE_PIPEDMC_CONTROL, 0U, XE_NATIVE_PIPEDMC_ENABLE);
+	(void)drv_xe_de_rmw(&native->de, XE_NATIVE_PIPEDMC_CONTROL, 0U, bit);
 }
 
 /*
@@ -8093,6 +8173,7 @@ xe_native_on_pps(
 	uint32_t units;
 	unsigned index;
 	unsigned cycle_ms;
+	unsigned gated;
 	int error;
 
 	/* The sequencer that runs the panel and the words the takeover read of it. */
@@ -8125,12 +8206,27 @@ xe_native_on_pps(
 		return ETIMEDOUT;
 	}
 
+	/*
+	 * The DPLS unit's clock gating is held off around the power sequence
+	 * on a display that needs it.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_pps.c lines 988 to 1007.
+	 */
+	gated = (drv_xe_de_traits(&native->de) & XE_DISPLAY_DPLS_GATE) != 0U;
+	if (gated)
+		(void)drv_xe_de_rmw(&native->de, XE_DE_SOUTH_CLOCK_GATE, 0U, XE_DE_SOUTH_DPLS_GATE);
+
 	/* The power and the reset. */
 	(void)drv_xe_de_rmw(&native->de, base + XE_NATIVE_PPS_CONTROL, 0U, XE_NATIVE_PPS_POWER_ON | XE_NATIVE_PPS_RESET);
 
 	/* The panel's power is on when the sequencer reports power, no sequence and the on state. */
 	last = 0U;
 	error = drv_xe_de_wait(&native->de, base, XE_NATIVE_PPS_STATUS_ON | XE_NATIVE_PPS_STATUS_SEQUENCE | XE_NATIVE_PPS_STATUS_STATE, XE_NATIVE_PPS_STATUS_ON | XE_NATIVE_PPS_STATE_ON_IDLE, XE_NATIVE_PPS_STATUS_WAIT_US, &last);
+
+	/* The gating is let go whether the wait succeeded or not. */
+	if (gated)
+		(void)drv_xe_de_rmw(&native->de, XE_DE_SOUTH_CLOCK_GATE, XE_DE_SOUTH_DPLS_GATE, 0U);
 	if (error != 0) {
 		kern_logf("xe: display: the panel's power did not come on (status 0x%08x)\n", (unsigned)last);
 		return ETIMEDOUT;
@@ -8413,6 +8509,10 @@ xe_native_on_sink(
 	if (error != 0)
 		kern_logf("xe: display: the sink's ALPM setting could not be written (%d)\n", error);
 
+	/* Display 14's ALPM serves the panel self refresh, which is not used. */
+	if ((drv_xe_de_traits(&native->de) & XE_DISPLAY_NO_ALPM) != 0U)
+		return;
+
 	/* The transcoder's own ALPM control, only when the firmware had it enabled. */
 	if ((native->firmware.alpm & XE_NATIVE_ALPM_ENABLE) != 0U)
 		drv_xe_de_write(&native->de, XE_NATIVE_ALPM, native->firmware.alpm);
@@ -8420,14 +8520,16 @@ xe_native_on_sink(
 
 /*
  * Reports the word of port A's PHY buffer control for a link of a number
- * of lanes: the width field of the lanes (one 0, two 1, four 3) and the
- * lane reversal the firmware had.  The data width is the field's 0, 10
- * bits.  The word is made as drv_xe_pipe_buffer_on() makes it, not copied
- * from the firmware's, whose width the firmware may have set for another
- * lane count.
+ * of lanes: the width field of the lanes (one 0, two 1, three 4, four 3)
+ * and the lane reversal the firmware had.  The data width is the field's
+ * 0, 10 bits.  The word is made as drv_xe_pipe_buffer_on() makes it, not
+ * copied from the firmware's, whose width the firmware may have set for
+ * another lane count.
  *
  * Procedure referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_ddi.c (mtl_port_buf_ctl_program()).
+ * drivers/gpu/drm/i915/display/intel_ddi.c (mtl_port_buf_ctl_program());
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_cx0_phy_regs.h lines 114 to 115 (XELPDP_PORT_WIDTH()).
  */
 static uint32_t
 xe_native_port_buffer(
@@ -8437,10 +8539,10 @@ xe_native_port_buffer(
 	uint32_t width;
 	uint32_t word;
 
-	/* The lanes: one 0, two 1, four 3. */
+	/* The lanes: one 0, two 1, three 4, four 3. */
 	width = lanes - 1U;
-	if (lanes >= 3U)
-		width = XE_NATIVE_PORT_WIDTH_FOUR;
+	if (lanes == 3U)
+		width = XE_NATIVE_PORT_WIDTH_THREE;
 	word = width << XE_NATIVE_PORT_WIDTH_SHIFT;
 
 	/* The reversal as the takeover read it from the buffer control. */
@@ -8579,7 +8681,10 @@ xe_native_on_timing(
 	/* The context latency, the multiplier and the transcoder's chicken bits. */
 	drv_xe_de_write(&native->de, XE_DE_CONTEXT_LATENCY, native->firmware.context_latency);
 	drv_xe_de_write(&native->de, XE_NATIVE_MULT, native->firmware.mult);
-	drv_xe_de_write(&native->de, XE_NATIVE_CHICKEN_TRANS, native->firmware.chicken_trans);
+	drv_xe_de_write(&native->de, XE_DE_CHICKEN_TRANS(0U), native->firmware.chicken_trans);
+
+	/* The transcoder's chicken bits the display's enable sets, over the firmware's word. */
+	drv_xe_pipe_transcoder_chicken(&native->de, 0U);
 
 	/* The transcoder's configuration without its enable and its state. */
 	drv_xe_de_write(&native->de, XE_DE_TRANSCODER_CONFIG, native->firmware.transconf & ~(XE_DE_TRANSCODER_ENABLE | XE_NATIVE_TRANS_RUNNING));
@@ -8738,9 +8843,17 @@ xe_native_on_vrr(
 	/* The control: the flip line and the guardband, no enable and no other bit of the firmware's word. */
 	drv_xe_de_write(&native->de, XE_DE_VRR_CONTROL, XE_DE_VRR_FLIP_LINE_ENABLE | (native->firmware.vrr_control & XE_NATIVE_VRR_GUARDBAND_MASK));
 
-	/* The vertical sync and the EMP's transmission line. */
+	/* The vertical sync. */
 	drv_xe_de_write(&native->de, XE_NATIVE_VRR_VSYNC, native->firmware.vrr_vsync);
-	drv_xe_de_write(&native->de, XE_NATIVE_EMP_SDP, native->firmware.emp_sdp);
+
+	/*
+	 * The EMP's transmission line, on a display that has the line.
+	 *
+	 * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_vrr.c line 671.
+	 */
+	if ((drv_xe_de_traits(&native->de) & XE_DISPLAY_NO_EMP_SDP) == 0U)
+		drv_xe_de_write(&native->de, XE_NATIVE_EMP_SDP, native->firmware.emp_sdp);
 }
 
 /*
@@ -8774,6 +8887,34 @@ xe_native_on_transcoder(
 }
 
 /*
+ * Lets the pipe's universal planes use the display page table, on a
+ * display whose planes have it turned off by default: the chicken
+ * register of each plane but the cursor has its bit that turns the table
+ * off cleared.  The registers fall back to their defaults when the pipe's
+ * power goes, so this is written after the takeover and after every
+ * power on, before a plane is given a surface through the table.  A
+ * display whose planes use the table already is left alone.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_dpt.c lines 12 to 27 (intel_dpt_configure()) and intel_fb.c
+ * lines 898 to 904.
+ */
+static void
+xe_native_dpt_on(
+	struct xe_native *native)
+{
+	unsigned plane;
+
+	/* A display whose planes have the table on already has nothing to clear. */
+	if ((drv_xe_de_traits(&native->de) & XE_DISPLAY_DPT_CHICKEN) == 0U)
+		return;
+
+	/* Each universal plane of the pipe: the cursor has no table. */
+	for (plane = 1U; plane <= XE_NATIVE_UNIVERSAL_PLANES; plane++)
+		(void)drv_xe_de_rmw(&native->de, XE_DE_PLANE_CHICKEN + XE_DE_PLANE_AT(native->firmware.pipe, plane), XE_DE_PLANE_CHICKEN_NO_DPT, 0U);
+}
+
+/*
  * Turns the first plane on over the firmware's framebuffer: its position,
  * size, offset and color control, then the layout and the surface that
  * the end of a lease writes, and a wait for the surface to be scanned
@@ -8789,6 +8930,9 @@ xe_native_on_plane(
 	struct xe_native *native)
 {
 	int error;
+
+	/* The planes use the display page table again after the pipe's power loss. */
+	xe_native_dpt_on(native);
 
 	/* The plane's place, size, offset and color control. */
 	drv_xe_de_write(&native->de, XE_DE_PLANE_POSITION + native->plane_offset, native->firmware.position);
