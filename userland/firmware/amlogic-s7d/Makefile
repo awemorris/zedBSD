@@ -191,7 +191,7 @@ amlogic-s7d-bootloader-cache:
 	repository='$(AMLOGIC_S7D_BOOTLOADER_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(AMLOGIC_S7D_BOOTLOADER_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test "$$2" != by-hand; then \

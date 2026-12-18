@@ -101,9 +101,25 @@ if test "$mode" = accept; then
 	record_acceptance
 	exit 0
 fi
+# The repository answers 404 for a file it lacks and retrying cannot change
+# that, so its fetch is FETCH-COMMAND without --retry-all-errors.
+repository_fetch() {
+	out=$1
+	url=$2
+	shift 2
+	count=$#
+	while test "$count" -gt 0; do
+		arg=$1
+		shift
+		test "$arg" = --retry-all-errors || set -- "$@" "$arg"
+		count=$((count - 1))
+	done
+	"$@" --output "$out" "$url"
+}
+
 if ! valid "$text"; then
 	part=$text.part
-	if test -z "$repository" || ! "$@" --output "$part" "$repository/$name"; then
+	if test -z "$repository" || ! repository_fetch "$part" "$repository/$name" "$@"; then
 		if test -n "$repository"; then
 			echo "$package: could not fetch $name from the zedBSD firmware repository; fetching it from upstream" >&2
 		fi
