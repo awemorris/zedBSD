@@ -282,7 +282,7 @@
 
 /*
  * 3DSTATE_VFG: dword 1 bit 3 List Cut Index Enable, bit 4 the distribution
- * mode (0, round robin strict), bits 1:0 the granularity (0, the batch);
+ * mode (0, round robin strict), bits 1:0 the granularity (0, the batch; 1, whole instances);
  * dwords 2 and 3 the batch size scales of the lists of one, two, three and
  * more vertices (bits 2:0, 10:8, 18:16, 26:24 of dword 2), the strips and
  * the patches (bits 2:0 and 10:8 of dword 3) and the patch multiplier
@@ -293,6 +293,7 @@
  * (emit_3dstate_vfg: the scales 2, 1, 2, 0, 3 and 1 and the multiplier
  * 31).
  */
+#define XE2_VFG_INSTANCE_GRANULARITY		1U
 #define XE2_VFG_LIST_CUT_INDEX			(1U << 3)
 #define XE2_VFG_LIST_SCALES			((2U << 0) | (1U << 8) | (2U << 16) | (0U << 24))
 #define XE2_VFG_STRIP_PATCH_SCALES		((3U << 0) | (1U << 8) | (31U << 16))
@@ -791,7 +792,9 @@ xe2_pack_depth_surface(
 
 /*
  * Packs a 3DSTATE_VFG: round robin strict over batches of vertices, the
- * cut index of a list taken when primitive restart is on.
+ * cut index of a list taken when primitive restart is on.  The granularity
+ * stays at the batch; xe_vk_gen_xe2_vfg() (vk-gen.c) raises it to whole
+ * instances when the caller asks.
  */
 static inline void
 xe2_pack_vfg(

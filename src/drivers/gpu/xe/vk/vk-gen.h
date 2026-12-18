@@ -174,11 +174,12 @@ struct xe_vk_gen {
 	 *   last_thread_mask naming the channels of a group's last thread.
 	 * - pack_vfg: 3DSTATE_VFG; list_cut_index nonzero takes the cut index
 	 *   of a list; instance_granularity nonzero distributes whole
-	 *   instances, which Gen12.5 needs when the primitive's number reaches
-	 *   the pixel stage from the setup (the primitive ID override) or the
-	 *   geometry kernel reads it (Wa_14019166699); Xe2 ignores it.
-	 *   Gen12.5 distributes freely across the pipes, the executor having
-	 *   no tessellation stage.
+	 *   instances, which both generations need when the primitive's number
+	 *   reaches the pixel stage from the setup (the primitive ID override)
+	 *   or the geometry kernel reads it (Wa_14019166699, which Xe2 has as
+	 *   well as Gen12.5).  Gen12.5 distributes freely across the pipes,
+	 *   the executor having no tessellation stage; Xe2 keeps the strict
+	 *   round robin.
 	 * A table with a NULL packer is never returned by drv_xe_vk_gen().
 	 *
 	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c

@@ -28,7 +28,8 @@ static void xe_vk_gen_xe2_vfg(uint32_t *words, uint32_t list_cut_index, uint32_t
  *
  * Every length and packer is the one the executor wrote before the tables
  * existed, so a batch written through this table is the same bytes as one
- * written with the packers of vk-genxml.h and vk-genxml-3d.h directly.  It is
+ * written with the packers of vk-genxml.h and vk-genxml-3d.h directly, except
+ * the 3DSTATE_VFG asked for whole instances (xe_vk_gen_xe2_vfg()).  It is
  * constant, and a device and the batches written for it point to it.
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml (3DSTATE_HS 8
@@ -162,16 +163,27 @@ xe_vk_gen_xe2_pixel_shader(
 	xe2_pack_pixel_shader(words, stage);
 }
 
-/* Packs the 3DSTATE_VFG of Xe2, which has no distribution granularity to choose. */
+/*
+ * Packs the 3DSTATE_VFG of Xe2, whose distribution granularity is the batch
+ * unless the caller asks for whole instances.  Xe2 needs them as Gen12.5
+ * does, when the primitive's number reaches the pixel stage from the setup or
+ * the geometry kernel reads it (Wa_14019166699 applies to graphics 20.04 as
+ * well).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/dev/mesa_defs.json (the
+ * workaround 14019166699 on LNL) and src/intel/vulkan/genX_pipeline.c lines
+ * 1950 to 1985 (the instance level granularity when the workaround applies).
+ */
 static void
 xe_vk_gen_xe2_vfg(
 	uint32_t *words,
 	uint32_t list_cut_index,
 	uint32_t instance_granularity)
 {
-	/* Xe2 does not distribute whole instances. */
-	(void)instance_granularity;
-
-	/* Packs the command. */
+	/* Packs the command, at the batch granularity. */
 	xe2_pack_vfg(words, list_cut_index);
+
+	/* Whole instances distributed together, when the caller asks. */
+	if (instance_granularity != 0U)
+		words[1] |= XE2_VFG_INSTANCE_GRANULARITY;
 }
