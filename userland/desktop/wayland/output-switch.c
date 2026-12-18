@@ -442,6 +442,10 @@ kwl_output_follow_later(
 	if (compose == NULL || compose->follow_pending)
 		return;
 
+	/* A headless compositor has no displays to follow (and a device without any would read as a lost output). */
+	if (compose->headless != 0U)
+		return;
+
 	/* Succeeded: owed, and the next pass takes it. */
 	compose->follow_pending = 1U;
 	kwl_thread_wake(server->wake[1]);

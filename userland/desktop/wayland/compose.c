@@ -59,7 +59,7 @@ struct kwl_frame_region {
 
 static VkResult compose_device(struct kwl_compose *compose);
 static VkResult compose_physical_choose(struct kwl_compose *compose);
-static const char *compose_physical_lacks(VkPhysicalDevice physical, uint32_t *family);
+static const char *compose_physical_lacks(VkPhysicalDevice physical, uint32_t *family, int headless);
 static VkResult compose_display(struct kwl_server *server);
 static void compose_rotation_choose(struct kwl_server *server);
 static void compose_limits(struct kwl_server *server);
@@ -1584,9 +1584,10 @@ kwl_compose_forget(
 /*
  * Picks the first physical device that can show the desktop (one with a
  * graphics queue, a display, and a picture format the display takes that
- * it draws), and its first graphics queue family.  Every device passed
- * over is named with what it lacks, so that a GPU that cannot show a
- * picture is told apart from a missing one.
+ * it draws), and its first graphics queue family.  A headless compositor
+ * shows no display, so a device without one is taken too (and named, for
+ * the log).  Every device passed over is named with what it lacks, so that
+ * a GPU that cannot show a picture is told apart from a missing one.
  */
 static VkResult
 compose_physical_choose(
@@ -1608,10 +1609,22 @@ compose_physical_choose(
 
 	/* The first that can show the desktop; the others are named with what they lack. */
 	for (index = 0U; index < count; index++) {
-		lacks = compose_physical_lacks(physicals[index], &family);
+		lacks = compose_physical_lacks(physicals[index], &family, compose->headless != 0U);
 		if (lacks == NULL) {
 			compose->physical = physicals[index];
 			compose->family = family;
+
+			/* A headless desktop on a device without a display: named for the log. */
+			if (compose->headless != 0U) {
+				count = 0U;
+				result = VK_ERROR_EXTENSION_NOT_PRESENT;
+				if (compose->display_api != 0U)
+					result = vkGetPhysicalDeviceDisplayPropertiesKHR(physicals[index], &count, NULL);
+				if (result != VK_SUCCESS || count == 0U) {
+					vkGetPhysicalDeviceProperties(physicals[index], &properties);
+					printf("KWL GPU chosen device=\"%s\" display=none headless=1\n", properties.deviceName);
+				}
+			}
 			return VK_SUCCESS;
 		}
 
@@ -1628,15 +1641,17 @@ compose_physical_choose(
 
 /*
  * Tells what a physical device lacks to show the desktop: NULL when it has
- * a graphics queue family (its first is stored in family), a display, and
- * R8G8B8A8_UNORM or B8G8R8A8_UNORM as a colour attachment and both a
- * copy's source and destination (what the display's surface needs of a
- * format to list it); otherwise a word naming the first missing part.
+ * a graphics queue family (its first is stored in family), a display
+ * (unless headless, which shows none), and R8G8B8A8_UNORM or
+ * B8G8R8A8_UNORM as a colour attachment and both a copy's source and
+ * destination (what the display's surface needs of a format to list it);
+ * otherwise a word naming the first missing part.
  */
 static const char *
 compose_physical_lacks(
 	VkPhysicalDevice physical,
-	uint32_t *family)
+	uint32_t *family,
+	int headless)
 {
 	static const VkFormat candidates[2] = { VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM };
 	VkQueueFamilyProperties families[16];
@@ -1662,13 +1677,15 @@ compose_physical_lacks(
 	if (*family == UINT32_MAX)
 		return "no-graphics-queue";
 
-	/* A device without a display has nothing to show windows on. */
-	count = 0U;
-	result = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &count, NULL);
-	if (result != VK_SUCCESS)
-		return "no-display";
-	if (count == 0U)
-		return "no-display";
+	/* A device without a display has nothing to show windows on (a headless compositor draws to an image, not to a display). */
+	if (!headless) {
+		count = 0U;
+		result = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &count, NULL);
+		if (result != VK_SUCCESS)
+			return "no-display";
+		if (count == 0U)
+			return "no-display";
+	}
 
 	/* A picture format the display takes, drawn and copied by the device. */
 	usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1721,6 +1738,8 @@ compose_device(
 	uint32_t device_count;
 	uint32_t extra;
 	int surface_counter;
+	int has_surface;
+	int has_display;
 	int display_control;
 	int surface_maintenance;
 	int surface_caps2;
@@ -1741,9 +1760,15 @@ compose_device(
 	int match;
 	VkResult result;
 
-	/* Append the OS extensions to the existing instance extension list. */
+	/* The instance extensions the common code needs; the display's two follow when a headless compositor's library offers them. */
 	memcpy(instance_names, instance_extensions, sizeof(instance_extensions));
 	instance_count = 5U;
+	if (compose->headless != 0U) {
+		memcpy(instance_names, instance_extensions + 2, 3U * sizeof(instance_names[0]));
+		instance_count = 3U;
+	}
+	has_surface = 0;
+	has_display = 0;
 
 	/*
 	 * The surface counters, which the display control needs, and the
@@ -1760,6 +1785,12 @@ compose_device(
 		found = 0U;
 	for (index = 0; index < found; index++) {
 		/* The extension's name. */
+		match = strcmp(available[index].extensionName, VK_KHR_SURFACE_EXTENSION_NAME);
+		if (match == 0)
+			has_surface = 1;
+		match = strcmp(available[index].extensionName, VK_KHR_DISPLAY_EXTENSION_NAME);
+		if (match == 0)
+			has_display = 1;
 		match = strcmp(available[index].extensionName, VK_EXT_DISPLAY_SURFACE_COUNTER_EXTENSION_NAME);
 		if (match == 0)
 			surface_counter = 1;
@@ -1769,6 +1800,28 @@ compose_device(
 		match = strcmp(available[index].extensionName, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
 		if (match == 0)
 			surface_maintenance = 1;
+	}
+
+	/*
+	 * A headless compositor shows no display and has no swapchain: the
+	 * display's two extensions are enabled only when the library offers
+	 * both (to tell a device that has no display), and the extensions of
+	 * the surface's counters, capabilities and maintenance (which serve
+	 * the swapchain and the hotplug) are not enabled.
+	 */
+	compose->display_api = 1U;
+	if (compose->headless != 0U) {
+		surface_counter = 0;
+		surface_caps2 = 0;
+		surface_maintenance = 0;
+		if (has_surface && has_display) {
+			instance_names[instance_count] = VK_KHR_SURFACE_EXTENSION_NAME;
+			instance_count++;
+			instance_names[instance_count] = VK_KHR_DISPLAY_EXTENSION_NAME;
+			instance_count++;
+		} else {
+			compose->display_api = 0U;
+		}
 	}
 
 	/* Enabled when offered. */
@@ -1853,8 +1906,13 @@ compose_device(
 	if (compose->fence_fd)
 		device_count = 7U;
 
-	/* Appends the OS extensions after the selected common device extension list. */
-	memcpy(device_names, device_extensions, device_count * sizeof(device_names[0]));
+	/* Appends the OS extensions after the selected common device extension list (a headless compositor has no swapchain, the list's first). */
+	if (compose->headless != 0U) {
+		memcpy(device_names, device_extensions + 1, (device_count - 1U) * sizeof(device_names[0]));
+		device_count--;
+	} else {
+		memcpy(device_names, device_extensions, device_count * sizeof(device_names[0]));
+	}
 	extra = kl_backend_gpu_device_extensions(compose->physical, device_names + device_count, COMPOSE_EXTENSIONS_MAX - device_count);
 	if (extra > COMPOSE_EXTENSIONS_MAX - device_count)
 		return VK_ERROR_EXTENSION_NOT_PRESENT;

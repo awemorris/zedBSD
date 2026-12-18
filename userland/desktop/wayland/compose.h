@@ -1192,6 +1192,8 @@ struct kwl_compose {
 	uint32_t next_global;
 	unsigned mirror_unsupported_logged;
 	unsigned headless;
+	/* Whether the instance was made with the display's extensions (always, but for a headless compositor on a library that lacks them). */
+	unsigned display_api;
 	struct kwl_rdp *rdp;
 	/* The heads' windows of the frame being recorded (bottom to top; ws113-p007), and how many. */
 	struct kwl_object **frame_heads;
