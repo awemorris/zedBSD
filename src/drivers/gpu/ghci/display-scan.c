@@ -144,8 +144,13 @@
 #define ERROR_LIMIT			30U
 #define READ_ERROR_RUNS			3U
 
-/* The events the driver takes: the connection (when the display senses it) and the errors. */
-#define EVENTS_ERRORS			(GHCI_DISP_EVENT_MASK_UNDERFLOW | GHCI_DISP_EVENT_MASK_ERROR)
+/*
+ * The events the driver takes: the connection (when the display senses it)
+ * and the errors.  Underflows are left out: the display raises one for
+ * every pixel it is short of while it is turned off or on, which fills
+ * the ring; the state snapshot tells whether it underflowed.
+ */
+#define EVENTS_ERRORS			GHCI_DISP_EVENT_MASK_ERROR
 
 /* The dwords of the run that lights the display: two DISP_SETs, a mode, the image's flip and the cursor's. */
 #define LIGHT_DWORDS			(2U * GHCI_DW_DISP_SET + GHCI_DW_DISP_SET_MODE + 2U * GHCI_DW_FLIP)
@@ -238,7 +243,7 @@ static void resync_serve(struct ghci_device *device);
 static void resync_end(struct ghci_device *device);
 static void events_serve(struct ghci_device *device);
 static void events_setup(struct ghci_device *device, uint32_t mask);
-static int events_take(struct ghci_device *device, int *changed);
+static int events_take(struct ghci_device *device, uint64_t limit, int *changed);
 static void event_handle(struct ghci_device *device, uint32_t type, uint32_t payload, int *changed);
 static int events_stop(struct ghci_device *device);
 static void scan_release(struct ghci_device *device, struct ghci_allocation *memory);
@@ -658,7 +663,7 @@ ghci_display_service(
 	/* The events (the connection, the errors), the event ring's setup, and the errors of this second. */
 	changed = 0;
 	events_serve(device);
-	(void)events_take(device, &changed);
+	(void)events_take(device, 0U, &changed);
 	errors_serve(device);
 
 	/* The idle frame, the records and what waits; a flip that stays without its record is logged. */
@@ -1608,7 +1613,7 @@ start_log(
 
 /*
  * Sets the event ring up at the start and waits for it: the sink's
- * connection when the display senses it, the underflows and the errors.
+ * connection when the display senses it, the errors.
  * Returns 0, or the error of the command.
  */
 static int
@@ -3136,7 +3141,7 @@ events_serve(
 			return;
 		}
 		changed = 0;
-		(void)events_take(device, &changed);
+		(void)events_take(device, first, &changed);
 		if (changed)
 			topology_move(device);
 		display->events_state = EVENTS_RUNNING;
@@ -3187,8 +3192,12 @@ events_setup(
 /*
  * Reads the records of the event ring from the next sequence number on,
  * until one is not written yet: a record further on than the next says
- * that the ring went round and the events between were lost.  changed is
- * set when the output's connection changed.  Returns the records read.
+ * that the ring went round and the events between were lost (counted, and
+ * logged once a second).  A limit other than 0 is the first sequence
+ * number of a ring set up after this one, which writes the same page: a
+ * record of that number or beyond belongs to it, and ends the read.
+ * changed is set when the output's connection changed.  Returns the
+ * records read.
  *
  * Values referenced: lumiere-gpu 875e54b3 ghci.md (section 7.3, the
  * record of sequence seq at slot (seq - setup_next_seq) % capacity;
@@ -3198,6 +3207,7 @@ events_setup(
 static int
 events_take(
 	struct ghci_device *device,
+	uint64_t limit,
 	int *changed)
 {
 	struct ghci_display *display;
@@ -3220,10 +3230,12 @@ events_take(
 		seq = page_read64(device, EVENTS_OFFSET + GHCI_DISP_EVENT_RECORD_BYTES * (uint32_t)slot);
 		if (seq == 0U || seq < display->events_next)
 			break;
+		if (limit != 0U && seq >= limit)
+			break;
 
 		/* The ring went round: the events between are lost. */
 		if (seq > display->events_next) {
-			kern_logf("ghci: %s: %llu display events lost\n", device->name, (unsigned long long)(seq - display->events_next));
+			display->events_lost += seq - display->events_next;
 			display->events_next = seq;
 		}
 
@@ -3287,6 +3299,8 @@ event_handle(
 			kern_logf("ghci: %s: a flip's record was not written\n", device->name);
 		else if (payload == GHCI_DISP_ERROR_COMP_WRITE)
 			kern_logf("ghci: %s: a display command's completion was not written\n", device->name);
+		else if (payload == GHCI_DISP_ERROR_OUTPUT_WRITE)
+			kern_logf("ghci: %s: a display output was not written\n", device->name);
 		break;
 	default:
 		/* A vertical sync, or an event the driver does not know. */
@@ -3728,6 +3742,12 @@ errors_serve(
 		display->error_tick = now;
 		display->error_count = 0U;
 		display->error_masked = 0;
+
+		/* The events the ring lost this second, in one line. */
+		if (display->events_lost != 0U) {
+			kern_logf("ghci: %s: %llu display events lost this second\n", device->name, (unsigned long long)display->events_lost);
+			display->events_lost = 0U;
+		}
 	}
 
 	/*

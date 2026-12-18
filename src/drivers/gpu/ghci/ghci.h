@@ -769,6 +769,7 @@ struct ghci_display {
 	 * its missing record was reported.
 	 */
 	unsigned underflows_logged;
+	uint64_t events_lost;
 	uint32_t watch_value[2];
 	uint64_t watch_tick[2];
 	int watch_logged[2];
