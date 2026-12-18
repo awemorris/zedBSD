@@ -3,6 +3,24 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- URLSearchParams and URL
+  // The object URLs made by URL.createObjectURL: URL to the Blob or MediaSource it names (the media element's choice of a resource reads it).
+  var objectUrls = new Map();
+  // A version 4 UUID in text, from the crypto's random bytes when there are some.
+  function objectUuid() {
+    var bytes = new Array(16), i, text = '';
+    if (g.crypto && typeof g.crypto.getRandomValues === 'function') {
+      bytes = Array.from(g.crypto.getRandomValues(new Uint8Array(16)));
+    } else {
+      for (i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    for (i = 0; i < 16; i++) {
+      if (i === 4 || i === 6 || i === 8 || i === 10) text += '-';
+      text += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+    }
+    return text;
+  }
   function formEncode(s) {
     return encodeURIComponent(s).replace(/%20/g, '+').replace(/[!'()~]/g, function (c) {
       return '%' + c.charCodeAt(0).toString(16).toUpperCase();
@@ -101,8 +119,20 @@
     }
     static canParse(url, base) { return !!parseURL(String(url), base === undefined ? undefined : String(base)); }
     static parse(url, base) { try { return new URL(url, base); } catch (e) { return null; } }
-    static createObjectURL() { return 'blob:' + location.origin + '/' + Math.random().toString(16).slice(2); }
-    static revokeObjectURL() {}
+    static createObjectURL(object) {
+      var url;
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': 1 argument required, but only 0 present.");
+      if (!(g.Blob && object instanceof g.Blob) && !(g.MediaSource && object instanceof g.MediaSource)) {
+        throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+      }
+      url = 'blob:' + g.location.origin + '/' + objectUuid();
+      objectUrls.set(url, object);
+      return url;
+    }
+    static revokeObjectURL(url) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present.");
+      objectUrls.delete(String(url));
+    }
     _setSearch(s) {
       var h = this._r[0], i = h.indexOf('#'), hash = i < 0 ? '' : h.slice(i), rest = i < 0 ? h : h.slice(0, i), q = rest.indexOf('?');
       if (q >= 0) rest = rest.slice(0, q);

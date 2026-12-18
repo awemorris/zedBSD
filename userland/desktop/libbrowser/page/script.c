@@ -465,6 +465,7 @@ page_start_scripts(
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
+	host.mse = &page_mse_calls;
 	host.image = page_image_host;
 	host.vt_pseudo_style = page_vt_pseudo_style;
 	host.view_transition_active = page_view_transition_active;

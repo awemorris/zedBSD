@@ -128,7 +128,9 @@ media_element_load(
 
 	/* An element that had something loaded goes back to nothing. */
 	if (media->network_state != BIND_MEDIA_NETWORK_EMPTY) {
-		/* What was fetched and played is given up. */
+		/* What was fetched and played is given up, and the MediaSource attached lets go (its SourceBuffers and its close are told before emptied). */
+		if (media->mse != NULL)
+			media_mse_detach(media);
 		media_engine_stop(media);
 		media_fetch_clear(media);
 		media_element_queue(media, "emptied");
@@ -265,13 +267,15 @@ media_element_set_ready(
 	struct page_media *media,
 	int ready)
 {
-	/* One step toward the value until it is reached. */
+	/* One step toward the value until it is reached (a seek made by a step does not move the state on its own meanwhile). */
+	media->readying = 1;
 	while (media->ready_state != ready) {
 		if (media->ready_state < ready)
 			media_element_step_up(media);
 		else
 			media_element_step_down(media);
 	}
+	media->readying = 0;
 }
 
 /*
@@ -395,6 +399,10 @@ media_element_seek(
 	media->seeks_asked++;
 	if (media->status.state == MEDIA_ENDED)
 		media->status.state = MEDIA_PAUSED;
+
+	/* A MediaSource's data is where it was buffered: a time outside it takes the ready state down now (waiting), not at the next round. */
+	if (media->mse != NULL && !media->readying)
+		media_element_set_ready(media, media_mse_ready_target(media));
 }
 
 /*
@@ -465,6 +473,29 @@ media_element_fail(
 }
 
 /*
+ * Tells the element that the media's duration changed (a MediaSource's
+ * duration change): a new length is kept, durationchange is queued when it
+ * differs, and the position is brought within it.
+ */
+void
+media_element_duration(
+	struct page_media *media,
+	double duration)
+{
+	int same;
+
+	/* The length, told only when it changed. */
+	same = media_element_same_double(duration, media->duration);
+	media->duration = duration;
+	if (!same)
+		media_element_queue(media, "durationchange");
+
+	/* A position past the new end goes back to it (no timeupdate: the seek of the standard is left out). */
+	if (!isnan(duration) && media->current_time > duration)
+		media->current_time = duration;
+}
+
+/*
  * Follows the engine of an element for one round of the page: what it
  * opened to, the seek that was done, the position, the end and the
  * failure, and the ready state the engine's data allows; the engine is
@@ -477,6 +508,7 @@ media_element_follow(
 	unsigned before)
 {
 	struct media_status *status;
+	int target;
 
 	/* The engine opened. */
 	status = &media->status;
@@ -509,8 +541,9 @@ media_element_follow(
 			media_element_timeupdate(media);
 	}
 
-	/* The video's picture changed its size. */
-	if (media->ready_state != BIND_MEDIA_HAVE_NOTHING && media_element_is_video(media)) {
+	/* The video's picture changed its size (a MediaSource's engine knows it only after its first picture: a size of 0 is not a change). */
+	if (media->ready_state != BIND_MEDIA_HAVE_NOTHING && media_element_is_video(media) &&
+	    (media->mse == NULL || (status->width > 0 && status->height > 0))) {
 		if (status->width != media->told_width || status->height != media->told_height) {
 			media->told_width = status->width;
 			media->told_height = status->height;
@@ -540,9 +573,16 @@ media_element_follow(
 	if (media->engine == NULL)
 		return;
 
-	/* The ready state the data allows (a failed engine keeps what it had). */
-	if (status->state != MEDIA_FAILED && media->ready_state != BIND_MEDIA_HAVE_NOTHING)
-		media_element_set_ready(media, media_element_target(media));
+	/* The ready state the data allows (a failed engine keeps what it had); a MediaSource's is the buffered data's, the metadata while its engine opens. */
+	if (status->state != MEDIA_FAILED && media->ready_state != BIND_MEDIA_HAVE_NOTHING) {
+		if (media->mse == NULL)
+			target = media_element_target(media);
+		else if (status->state == MEDIA_OPENING)
+			target = BIND_MEDIA_HAVE_METADATA;
+		else
+			target = media_mse_ready_target(media);
+		media_element_set_ready(media, target);
+	}
 
 	/* The engine plays or pauses as the element is. */
 	media_element_engine_sync(media);
@@ -679,6 +719,7 @@ void
 media_element_engine_sync(
 	struct page_media *media)
 {
+	struct media_status fresh;
 	int wanted;
 
 	/* An engine that is open and has not failed. */
@@ -701,6 +742,13 @@ media_element_engine_sync(
 	/* An engine at its end plays again only after a seek. */
 	if (wanted && media->status.state == MEDIA_ENDED)
 		return;
+
+	/* One that came to its end after this round read its state is left to the next round (a play now would start it over). */
+	if (wanted) {
+		media_engine_status(media->engine, &fresh);
+		if (fresh.state == MEDIA_ENDED)
+			return;
+	}
 
 	/* The engine's call. */
 	if (wanted)
@@ -755,6 +803,14 @@ media_element_ranges(
 			if (error != 0)
 				return error;
 		}
+		return 0;
+	}
+
+	/* A MediaSource's are the ones its stores have. */
+	if (media->mse != NULL) {
+		error = media_mse_ranges(media, which, ranges);
+		if (error != 0)
+			return error;
 		return 0;
 	}
 
@@ -908,8 +964,16 @@ media_element_select_resource(
 		answer = 0;
 		if (media->page->window != NULL)
 			(void)bind_media_notify(media->page->window, media->element, BIND_MEDIA_NOTIFY_SELECT, wb_buffer_string(&location), &answer);
+		if (answer != 1) {
+			wb_buffer_release(&location);
+			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+			return;
+		}
+
+		/* The MediaSource was attached: the blob URL is the current source, and the element stays loading until the stream ends. */
+		media->current_src = strdup(wb_buffer_string(&location));
 		wb_buffer_release(&location);
-		if (answer != 1)
+		if (media->current_src == NULL)
 			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
 	}
@@ -1050,8 +1114,11 @@ media_element_step_up(
 	/* The step from the state it is at. */
 	switch (media->ready_state) {
 	case BIND_MEDIA_HAVE_NOTHING:
-		/* The length is known (told when it changed), and a video's size. */
-		length = media_element_engine_duration(media);
+		/* The length is known (told when it changed), and a video's size.  A MediaSource's length is its own. */
+		if (media->mse != NULL)
+			length = media->mse->duration;
+		else
+			length = media_element_engine_duration(media);
 		changed = !media_element_same_double(length, media->duration);
 		media->duration = length;
 		if (changed)
@@ -1140,6 +1207,12 @@ media_element_open(
 	/* The engine's speed for the element's rate, now that it is known whether there are pictures. */
 	media_engine_rate(media);
 
+	/* A MediaSource's engine starts where the element stands (its frames need not begin at 0); the ready state follows its buffered data. */
+	if (media->mse != NULL) {
+		media_element_seek(media, media->current_time, 1);
+		return;
+	}
+
 	/* The data it has. */
 	media_element_set_ready(media, media_element_target(media));
 }
@@ -1190,10 +1263,10 @@ media_element_limit(
 	if (seconds < 0.0)
 		seconds = 0.0;
 
-	/* A length bounds it; a stream of no end has only what is buffered (a MediaSource's, not this file's). */
+	/* A length bounds it; a MediaSource of no end bounds nothing (the data may come later), and another stream of no end holds the start. */
 	if (!isnan(media->duration) && !isinf(media->duration) && seconds > media->duration)
 		seconds = media->duration;
-	if (isinf(media->duration))
+	if (isinf(media->duration) && media->mse == NULL)
 		seconds = 0.0;
 	return seconds;
 }

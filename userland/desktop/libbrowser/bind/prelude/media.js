@@ -15,6 +15,9 @@
   var mediaSrcObjects = new WeakMap();
   var mediaErrors = new WeakMap();
   var mediaTextTracks = new WeakMap();
+  // While a native of a MediaSource runs, the events the host queues wait here (a list of functions), to be posted after the
+  // events of the script's side of the same step.
+  var mediaHeld = null;
   var mediaObjectSelect = null;
   var mediaDetach = null;
   var mediaRangesToken = {};
@@ -25,10 +28,12 @@
     NotSupportedError: 'The element has no supported sources.'
   };
   native.setMediaHook(function (what, element, text) {
-    var list;
+    var list, object;
     try {
       if (what === 1) {
-        mediaPost(function () { element.dispatchEvent(new mediaEvent(text)); });
+        list = function () { element.dispatchEvent(new mediaEvent(text)); };
+        if (mediaHeld !== null) mediaHeld.push(list);
+        else mediaPost(list);
         return 0;
       }
       if (what === 2) {
@@ -45,9 +50,9 @@
         return 0;
       }
       if (what === 3) {
-        if (text !== null) return 0;
-        if (!mediaSrcObjects.get(element)) return 0;
-        return mediaObjectSelect ? mediaObjectSelect(element, mediaSrcObjects.get(element)) : 2;
+        object = text === null ? mediaSrcObjects.get(element) : objectUrls.get(text);
+        if (!object) return 0;
+        return mediaObjectSelect ? mediaObjectSelect(element, object) : 2;
       }
       if (what === 4) {
         if (mediaDetach) mediaDetach(element);

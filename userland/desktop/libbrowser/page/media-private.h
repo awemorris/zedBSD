@@ -18,6 +18,7 @@
 
 #include "page/page.h"
 #include "page/media-range.h"
+#include "page/mse.h"
 #include "base/audio.h"
 #include "base/ranges.h"
 
@@ -51,6 +52,44 @@ struct media_fetch {
 	uint64_t first;
 	uint64_t last;
 	int busy;
+};
+
+/*
+ * One SourceBuffer of a MediaSource the host knows: the number the script
+ * has it by, its store, whether it had an initialization segment, and the
+ * kinds its type names (MEDIA_TYPE_VIDEO, MEDIA_TYPE_AUDIO).
+ */
+struct media_mse_buffer {
+	uint32_t id;
+	struct mse_buffer *buffer;
+	int has_init;
+	unsigned kinds;
+};
+
+/*
+ * The MediaSource attached to a media element: the number the script has
+ * it by, its store, its SourceBuffers (in the order added), the duration
+ * the MediaSource has (NaN until the first initialization segment or a
+ * script sets one), whether its stream was ended, and the engine over its
+ * stores: whether it is open, how many SourceBuffers it was opened over,
+ * and whether the warning of a SourceBuffer added after that was given.
+ * The video's size is that of the first initialization segment with one.
+ * The numbers of the SourceBuffers come from next_buffer (from 1, never
+ * used twice).  The element's script thread alone reads and changes it.
+ */
+struct media_mse {
+	uint32_t id;				/* the MediaSource's, from attach */
+	struct mse_source *source;
+	struct media_mse_buffer buffers[MSE_BUFFERS_MAX];
+	unsigned count;
+	uint32_t next_buffer;
+	double duration;			/* the MediaSource's: NaN until the first init */
+	int ended;
+	int engine_open;			/* the engine was opened over the buffers then present */
+	unsigned engine_buffers;		/* how many buffers the engine reads */
+	int warned_late;			/* the console warning of a buffer added after the engine opened */
+	int width;				/* the video's size, 0 for none yet */
+	int height;
 };
 
 /*
@@ -122,7 +161,8 @@ struct page_media {
 	char *current_src;		/* malloc'd, NULL for "" */
 	struct wb_audio_source *sound;
 	struct media_sound sink;
-	void *mse;			/* the MediaSource attached, NULL for none */
+	struct media_mse *mse;		/* the MediaSource attached, NULL for none */
+	int readying;			/* the ready state is being moved (set_ready is under way) */
 };
 
 /* The element's state (media-element.c). */
@@ -139,6 +179,7 @@ void media_element_seek(struct page_media *media, double seconds, int internal);
 void media_element_queue(struct page_media *media, const char *type);
 void media_element_settle(struct page_media *media, const char *exception);
 void media_element_fail(struct page_media *media, int code, const char *message);
+void media_element_duration(struct page_media *media, double duration);
 void media_element_follow(struct page_media *media, unsigned before);
 void media_element_network(struct page_media *media, int what);
 void media_element_volume(struct page_media *media, double volume);
@@ -148,7 +189,13 @@ void media_element_engine_sync(struct page_media *media);
 int media_element_ended(const struct page_media *media);
 int media_element_ranges(const struct page_media *media, int which, struct wb_vector *ranges);
 
-/* What media.c gives media-element.c. */
+/* The MediaSource attached to an element (media-mse.c). */
+void media_mse_release(struct page_media *media);
+void media_mse_detach(struct page_media *media);
+int media_mse_ready_target(const struct page_media *media);
+int media_mse_ranges(const struct page_media *media, int which, struct wb_vector *ranges);
+
+/* What media.c gives media-element.c and media-mse.c. */
 int media_attribute(struct page *page, const struct dom_element *element, const char *name, struct wb_buffer *value);
 int media_fetch_start(struct page_media *media, const char *location);
 void media_engine_stop(struct page_media *media);
@@ -156,5 +203,7 @@ void media_fetch_clear(struct page_media *media);
 int media_sound_open(struct page_media *media);
 void media_sound_gain(struct page_media *media);
 void media_engine_rate(struct page_media *media);
+struct page_media *media_find(const struct page *page, const struct dom_element *element);
+int media_open_feed(struct page_media *media, const struct media_feed *feed);
 
 #endif

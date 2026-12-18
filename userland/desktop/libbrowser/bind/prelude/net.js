@@ -225,14 +225,6 @@
   tag(File, 'File');
   if (!g.Blob) def(g, 'Blob', Blob);
   if (!g.File) def(g, 'File', File);
-  if (g.URL && !g.URL.createObjectURL) {
-    var objectUrls = {}, objectCount = 0;
-    def(g.URL, 'createObjectURL', function createObjectURL(blob) {
-      var u = 'blob:' + g.location.origin + '/zedbsd-' + (++objectCount);
-      objectUrls[u] = blob; return u;
-    });
-    def(g.URL, 'revokeObjectURL', function revokeObjectURL(u) { delete objectUrls[u]; });
-  }
 
   // ---- FormData
   class FormData {

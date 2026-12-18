@@ -2081,6 +2081,8 @@ bind_install_prelude(
 		status = js_builtin_value(realm, natives, "viewTransitionDuration", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_media_natives(realm, natives);
+	if (status == 0)
+		status = bind_mse_natives(realm, natives);
 	if (status != 0)
 		return status;
 	status = prelude_run(window, prelude_source, sizeof(prelude_source) - 1U, vm_value_cell(natives));

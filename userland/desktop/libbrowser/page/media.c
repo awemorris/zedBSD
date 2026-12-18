@@ -129,7 +129,6 @@ static int media_http_date(const char *text, size_t length, int64_t *seconds);
 static int media_equal_nocase(const char *text, size_t length, const char *lower);
 static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
-static struct page_media *media_find(const struct page *page, const struct dom_element *element);
 static int media_follow(struct page_media *media, unsigned before);
 static void media_log_line(void *context, const char *line);
 static void media_controls(struct page_media *media);
@@ -186,6 +185,7 @@ page_media_release(
 	 */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		media_mse_release(media);
 		media_engine_stop(media);
 		media_fetch_clear(media);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
@@ -970,6 +970,42 @@ media_open_engine(
 		media_sound_close(media);
 		return error;
 	}
+	return 0;
+}
+
+/*
+ * Opens the engine over a feed (a MediaSource's stores) with the element's
+ * sound as its sink (without one when the sound could not be made).  The
+ * seeks asked count from this open.  Returns 0, or the open's error.
+ */
+int
+media_open_feed(
+	struct page_media *media,
+	const struct media_feed *feed)
+{
+	const struct media_sound *sink;
+	int error;
+
+	/* The sound source; failing, the engine keeps time by itself. */
+	sink = NULL;
+	error = media_sound_open(media);
+	if (error == 0)
+		sink = &media->sink;
+
+	/* A new engine starts with no seeks asked, the normal rate, and nothing read. */
+	media->seeks_asked = 0U;
+	media->engine_rate = 1.0;
+	memset(&media->status, 0, sizeof(media->status));
+
+	/* The engine; the sound goes with it when it does not open. */
+	error = media_engine_open_feed(feed, sink, MEDIA_SOUND, &media_threads, media_waker(media), media, &media->engine);
+	if (error != 0) {
+		media->engine = NULL;
+		media_sound_close(media);
+		return error;
+	}
+
+	/* Succeeded: the engine plays what the feed hands over. */
 	return 0;
 }
 
@@ -1884,7 +1920,7 @@ media_read_at(
 }
 
 /* Finds an element's media in the table. */
-static struct page_media *
+struct page_media *
 media_find(
 	const struct page *page,
 	const struct dom_element *element)
