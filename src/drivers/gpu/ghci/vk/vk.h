@@ -211,9 +211,10 @@ struct ghci_vk_hold;
  * updates, buffer and image copies, single aspects of depth and
  * stencil), one that packs query results, and the vertex and fragment
  * programs of the draws that resolve (the average of 2 or 4 samples, or
- * sample 0 of an integer format) and blit (a texture sampled over the
+ * sample 0 of an integer format), blit (a texture sampled over the
  * destination's rectangle; of a 3D image, a level sampled at the depth of
- * each slice of the destination).
+ * each slice of the destination) and clear (a colour of the push
+ * constants written over the rectangle, for a device without the blitter).
  */
 enum ghci_vk_meta_kind {
 	GHCI_VK_META_COPY = 0,
@@ -223,6 +224,7 @@ enum ghci_vk_meta_kind {
 	GHCI_VK_META_RESOLVE_FIRST,
 	GHCI_VK_META_BLIT,
 	GHCI_VK_META_BLIT_3D,
+	GHCI_VK_META_CLEAR,
 	GHCI_VK_META_KINDS
 };
 
@@ -294,6 +296,13 @@ enum ghci_vk_meta_kind {
 #define GHCI_VK_META_BLIT_SLICE		18U
 #define GHCI_VK_META_BLIT_DEPTH		19U
 #define GHCI_VK_META_BLIT_3D_WORDS	20U
+
+/*
+ * A clear draw's push-constant words: the four components of the colour
+ * (the words of a VkClearColorValue, floats), written to colour 0 as they
+ * are.
+ */
+#define GHCI_VK_META_CLEAR_WORDS	4U
 
 /* The invocations of a transfer program's workgroup, and the most workgroups one dispatch of it runs. */
 #define GHCI_VK_META_GROUP		64U

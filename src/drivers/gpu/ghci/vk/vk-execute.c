@@ -420,12 +420,16 @@ static uint32_t pass_load(const struct ghci_vk_pass_attachment *attachment, uint
 static uint32_t pass_store(const struct ghci_vk_pass_attachment *attachment, uint32_t subpass, uint32_t store);
 static void clear_attachments(struct exec *exec, struct i915_wire_reader *reader);
 static int clear_rect_area(const uint32_t *render, const uint32_t *rect, uint32_t *area);
+static int clear_in_pass(struct exec *exec, const struct pass_clear *clear, struct i915_wire_reader *reader, size_t rects, uint64_t count);
 static void clear_image(struct exec *exec, uint32_t number, struct i915_wire_reader *reader);
 static void clear_slice(struct exec *exec, const struct slice_target *target, const uint32_t *value, uint32_t aspects, const uint32_t *area);
 static int image_of(struct exec *exec, uint64_t identity, const struct ghci_vk_image **image, uint64_t *va);
 static uint64_t image_slice(const struct ghci_vk_image *image, uint64_t base, uint32_t level, uint32_t layer, uint32_t z);
 static int transfer_allowed(struct exec *exec);
 static int has_blitter(struct exec *exec);
+static int clear_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
+static int clear_draw_alone(const struct ghci_vk_pass_references *references);
+static void clear_draw(struct exec *exec, const uint32_t *rect, const uint32_t *value);
 static int meta_run(struct exec *exec, const struct ghci_vk_meta_dispatch *dispatch);
 static int meta_copy(struct exec *exec, const struct ghci_vk_meta_copy *copy);
 static void subpass_resolve_depth(struct exec *exec, const struct ghci_vk_pass_references *references, int barrier_placed);
@@ -3076,7 +3080,14 @@ read_clear_value(
  * loaded or cleared by its operation in the first subpass that uses it
  * and loaded in the later ones; stored, unless the last subpass that uses
  * it does not store it.  clear (vkCmdClearAttachments) begins it again
- * loading everything but what it clears.
+ * loading everything but what it clears.  A device without the blitter
+ * does not give colour attachment 0's clear to the command processor
+ * (which writes it a pixel at a time): the attachment is loaded, and the
+ * driver's clear draw writes the colour over the render area right after
+ * the pass begins.  Depth and stencil still clear by their flags; a
+ * combined format whose depth is cleared and whose stencil is not
+ * loaded or stored clears both, so that the processor writes whole
+ * texels without reading the stencil.
  */
 static void
 subpass_begin(
@@ -3093,6 +3104,7 @@ subpass_begin(
 	uint32_t flags;
 	uint32_t depth_value;
 	uint32_t stencil_value;
+	uint32_t draw_value[4];
 	uint32_t load;
 	uint32_t store;
 	uint32_t index;
@@ -3102,6 +3114,8 @@ subpass_begin(
 	uint8_t *table;
 	uint8_t *view_bytes;
 	int stencil;
+	int depth_cleared;
+	int draw_cleared;
 	int error;
 
 	/* Layers 1 on of the attachments the subpass's operations clear, before it (a framebuffer of layers). */
@@ -3115,6 +3129,9 @@ subpass_begin(
 	flags = 0U;
 	depth_value = 0U;
 	stencil_value = 0U;
+	depth_cleared = 0;
+	draw_cleared = 0;
+	kern_memset(draw_value, 0, sizeof(draw_value));
 	error = temp_take(exec, CLEAR_TABLE_BYTES, 16U, &table_va, &table);
 	if (error != 0)
 		return;
@@ -3137,6 +3154,17 @@ subpass_begin(
 		store = pass_store(attachment, exec->pass.subpass, attachment->store);
 		if (index != 0U && references->resolve[index] != VK_ATTACHMENT_UNUSED)
 			store = (uint32_t)VK_ATTACHMENT_STORE_OP_STORE;
+
+		/* Colour 0 of a subpass of that one colour attachment, cleared by the driver's draw: loaded, and its colour kept for the draw. */
+		if (index == 0U && load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR && clear_draw_alone(references) &&
+		    clear_draw_wanted(exec, attachment->format, subpass->samples)) {
+			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
+			draw_cleared = 1;
+			if (clear != NULL)
+				kern_memcpy(draw_value, clear->color[index], 16U);
+			else if (at < exec->pass.clear_count)
+				kern_memcpy(draw_value, exec->pass.clear[at], 16U);
+		}
 		desc.colors[index].va = view->va + view_layer(exec, view);
 		desc.colors[index].row_pitch = view->row_pitch;
 		desc.colors[index].format = ghci_vk_format_hw(attachment->format);
@@ -3167,8 +3195,10 @@ subpass_begin(
 		    load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
 			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
 		desc.depth_stencil.ops = load | (pass_store(attachment, exec->pass.subpass, attachment->store) << 2);
-		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
+		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR) {
 			flags |= GHCI_CLEAR_DEPTH;
+			depth_cleared = 1;
+		}
 		load = pass_load(attachment, exec->pass.subpass, attachment->stencil_load);
 		if (clear != NULL)
 			load = clear->stencil ? (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR : (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -3178,6 +3208,10 @@ subpass_begin(
 		desc.depth_stencil.ops |= (load << 4) | (pass_store(attachment, exec->pass.subpass, attachment->stencil_store) << 6);
 		stencil = attachment->format >= (uint32_t)VK_FORMAT_S8_UINT && attachment->format <= (uint32_t)VK_FORMAT_D32_SFLOAT_S8_UINT;
 		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR && stencil)
+			flags |= GHCI_CLEAR_STENCIL;
+
+		/* A combined format's cleared depth with a stencil nobody loads: both clear, the stencil to its value. */
+		if (depth_cleared && stencil && load == (uint32_t)VK_ATTACHMENT_LOAD_OP_DONT_CARE)
 			flags |= GHCI_CLEAR_STENCIL;
 		if (clear != NULL) {
 			depth_value = clear->depth_value;
@@ -3221,6 +3255,10 @@ subpass_begin(
 	exec->pass.desc = desc;
 	exec->pass.desc_view = view_bytes;
 	put(exec, words, ghci_cmd_begin_render_pass(words, desc_va, exec->pass.area, 0U, depth_value, stencil_value, flags));
+
+	/* Colour 0's clear, drawn over the render area. */
+	if (draw_cleared)
+		clear_draw(exec, exec->pass.area, draw_value);
 }
 
 /*
@@ -3636,7 +3674,9 @@ layers_clear(
  * scissor) clears every layer each rectangle names, layer 0 too, with
  * render passes that only clear over the rectangle (within the render
  * area), and begins the subpass again loading everything.  A rectangle
- * of layers past the framebuffer's is skipped.
+ * of layers past the framebuffer's is skipped.  On a device without the
+ * blitter, a clear of colour attachment 0 alone is drawn in the pass as it
+ * is (clear_in_pass), without ending it.
  */
 static void
 clear_attachments(
@@ -3710,6 +3750,13 @@ clear_attachments(
 	}
 	if (!within) {
 		skip_command(exec, "a clear of attachments of layers past the framebuffer's");
+		return;
+	}
+
+	/* Colour 0 alone, where the driver clears with a draw: the draws go in the pass, which goes on. */
+	end_offset = reader->offset;
+	if (clear_in_pass(exec, &clear, reader, rects, count)) {
+		reader->offset = end_offset;
 		return;
 	}
 
@@ -3787,6 +3834,62 @@ clear_rect_area(
 	area[1] = (uint32_t)low[1];
 	area[2] = (uint32_t)(high[0] - low[0]);
 	area[3] = (uint32_t)(high[1] - low[1]);
+	return 1;
+}
+
+/*
+ * Clears colour attachment 0 of the current subpass with the driver's
+ * clear draw, without ending the pass: one draw over the part of the
+ * render area each of the count rectangles (from offset rects of the
+ * reader) names, the scissor cutting it.  Only when the clear names
+ * colour 0 and nothing else, the framebuffer has one layer, and the
+ * subpass is of colour attachment 0 alone, of one sample and a format the
+ * draw writes.  Returns 1 when the clear is made, or 0 when the pass
+ * goes the other way (it ends, and the command processor clears).
+ */
+static int
+clear_in_pass(
+	struct exec *exec,
+	const struct pass_clear *clear,
+	struct i915_wire_reader *reader,
+	size_t rects,
+	uint64_t count)
+{
+	const struct ghci_vk_pass_references *references;
+	const struct ghci_vk_subpass *subpass;
+	uint32_t rect[6];
+	uint32_t area[4];
+	uint64_t index;
+	uint32_t at;
+
+	/* Colour 0 alone, in a framebuffer of one layer and a render area that has pixels. */
+	if (clear->colors != 1U || clear->depth || clear->stencil)
+		return 0;
+	if (exec->pass.framebuffer->layers != 1U)
+		return 0;
+	if (exec->pass.area[2] == 0U || exec->pass.area[3] == 0U)
+		return 0;
+
+	/* A subpass of that one colour attachment, which the draw writes. */
+	subpass = &exec->pass.pass->subpasses[exec->pass.subpass];
+	references = &exec->pass.pass->references[exec->pass.subpass];
+	if (references->color_count == 0U || references->color[0] == VK_ATTACHMENT_UNUSED)
+		return 0;
+	if (!clear_draw_alone(references))
+		return 0;
+	if (!clear_draw_wanted(exec, exec->pass.pass->attachments[references->color[0]].format, subpass->samples))
+		return 0;
+
+	/* Each rectangle's part of the render area. */
+	reader->offset = rects;
+	for (index = 0U; index < count && reader->error == 0 && exec->error == 0; index++) {
+		for (at = 0U; at < 6U; at++)
+			rect[at] = read32(reader);
+		if (clear_rect_area(exec->pass.area, rect, area) != 0)
+			clear_draw(exec, area, clear->color[0]);
+	}
+
+	/* Succeeded: the pass goes on. */
 	return 1;
 }
 
@@ -3914,12 +4017,14 @@ clear_slice(
 	uint64_t table_va;
 	uint8_t *view;
 	uint8_t *table;
+	int drawn;
 	int error;
 
 	/* The description: one attachment, cleared where named and loaded elsewhere, stored. */
 	kern_memset(&desc, 0, sizeof(desc));
 	flags = 0U;
 	table_va = 0U;
+	drawn = !target->depth && clear_draw_wanted(exec, target->format, target->samples);
 	if (target->depth) {
 		desc.depth_stencil.va = target->va;
 		desc.depth_stencil.row_pitch = target->pitch;
@@ -3932,6 +4037,12 @@ clear_slice(
 			desc.depth_stencil.ops |= (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR << 4;
 			flags |= GHCI_CLEAR_STENCIL;
 		}
+	} else if (drawn) {
+		/* The driver's draw writes the colour: the slice is loaded, and stored. */
+		desc.colors[0].va = target->va;
+		desc.colors[0].row_pitch = target->pitch;
+		desc.colors[0].format = ghci_vk_format_hw(target->format);
+		desc.colors[0].ops = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
 	} else {
 		error = temp_take(exec, CLEAR_TABLE_BYTES, 16U, &table_va, &table);
 		if (error != 0)
@@ -3966,6 +4077,8 @@ clear_slice(
 	if (area[2] == 0U || area[3] == 0U)
 		return;
 	put(exec, words, ghci_cmd_begin_render_pass(words, desc_va, area, 0U, value[0], value[1], flags));
+	if (drawn)
+		clear_draw(exec, area, value);
 	put(exec, words, ghci_cmd_end_render_pass(words));
 }
 
@@ -4039,6 +4152,122 @@ has_blitter(
 
 	/* Succeeded: the blitter takes the transfers. */
 	return 1;
+}
+
+/*
+ * Reports whether a colour attachment of a format and samples is cleared
+ * by the driver's clear draw: on a device without the blitter (whose
+ * command processor would write each pixel itself) but with the polygon
+ * clipper, a single-sampled attachment of a format that holds floats or
+ * normalized values, the clear program placed.  An integer or
+ * multisampled attachment, a device without the clipper, or a program
+ * the compiler refuses goes the processor's way.
+ */
+static int
+clear_draw_wanted(
+	struct exec *exec,
+	uint32_t format,
+	uint32_t samples)
+{
+	const struct ghci_vk_meta_pipeline *pipeline;
+	uint32_t traits;
+	int error;
+
+	/* No blitter, one sample, and a clipper (the triangle reaches past the viewport's corners). */
+	if (has_blitter(exec))
+		return 0;
+	if (samples != 1U)
+		return 0;
+	if (!ghci_caps_has(&exec->session->device->caps, GHCI_HAS_CLIP_POLY))
+		return 0;
+
+	/* A colour format of floats or normalized values (the colour stage converts the draw's floats). */
+	if (ghci_vk_format_traits(format, &traits) == 0U)
+		return 0;
+	if ((traits & (GHCI_VK_FORMAT_INTEGER | GHCI_VK_FORMAT_DEPTH | GHCI_VK_FORMAT_BLOCK)) != 0U)
+		return 0;
+
+	/* The clear program, in the device's code heap; one the compiler refuses leaves the clear to the processor. */
+	error = ghci_vk_meta_pipeline(exec->session, exec->device, GHCI_VK_META_CLEAR, &pipeline);
+	if (error == ENOTSUP)
+		return 0;
+	if (error != 0) {
+		refuse(exec, meta_error(error), "no room for the driver's clear program");
+		return 0;
+	}
+
+	/* Succeeded: the draw clears it. */
+	return 1;
+}
+
+/* Reports whether a subpass has colour attachment 0 and no other colour attachment (the clear draw writes colour 0 only). */
+static int
+clear_draw_alone(
+	const struct ghci_vk_pass_references *references)
+{
+	uint32_t index;
+
+	/* Every other colour attachment is unused. */
+	for (index = 1U; index < references->color_count; index++) {
+		if (references->color[index] != VK_ATTACHMENT_UNUSED)
+			return 0;
+	}
+
+	/* Succeeded: colour 0 is the only one. */
+	return 1;
+}
+
+/*
+ * Places the clear draw of colour attachment 0 over rect ([x, y, width,
+ * height]) in the pass that is begun: the program (with independent
+ * blending, colour attachment 0's blend word of the program's record),
+ * the viewport and the scissor of rect, the colour in the push constants
+ * (the words of a VkClearColorValue) and one triangle.  The command
+ * buffer's own binds are placed again before its next draw or dispatch.
+ */
+static void
+clear_draw(
+	struct exec *exec,
+	const uint32_t *rect,
+	const uint32_t *value)
+{
+	const struct ghci_vk_meta_pipeline *pipeline;
+	uint32_t words[3U + GHCI_CONST_LOAD_MAX];
+	uint32_t payload[4];
+	uint32_t viewport[6];
+	int has;
+	int error;
+
+	/* The program (the pass's description was made after it was placed). */
+	error = ghci_vk_meta_pipeline(exec->session, exec->device, GHCI_VK_META_CLEAR, &pipeline);
+	if (error != 0) {
+		refuse(exec, meta_error(error), "no room for the driver's clear program");
+		return;
+	}
+
+	/* The program, its blend word of colour 0, and the viewport and scissor of the rectangle. */
+	put(exec, words, ghci_cmd_bind_pipeline(words, pipeline->pso_va));
+	has = ghci_caps_has(&exec->session->device->caps, GHCI_HAS_MRT_BLEND);
+	if (has) {
+		kern_memset(payload, 0, sizeof(payload));
+		payload[0] = pipeline->blend_word;
+		put(exec, words, ghci_cmd_set_dynamic_state(words, GHCI_DYNAMIC_BLEND_ATTACHMENT_0, payload));
+	}
+	viewport[0] = ghci_vk_float_ratio(rect[0], 1U);
+	viewport[1] = ghci_vk_float_ratio(rect[1], 1U);
+	viewport[2] = ghci_vk_float_ratio(rect[2], 1U);
+	viewport[3] = ghci_vk_float_ratio(rect[3], 1U);
+	viewport[4] = 0U;
+	viewport[5] = ghci_vk_float_ratio(1U, 1U);
+	put(exec, words, ghci_cmd_set_viewport(words, viewport));
+	put(exec, words, ghci_cmd_set_scissor(words, (int32_t)rect[0], (int32_t)rect[1], rect[2], rect[3]));
+
+	/* The colour, one triangle that covers the viewport. */
+	put(exec, words, ghci_cmd_load_const(words, GSI1_ABI_BANK_PUSH_LOW, GHCI_VK_META_CLEAR_WORDS, value));
+	put(exec, words, ghci_cmd_draw(words, 3U, 1U, 0U, 0U));
+
+	/* The command buffer's pipelines, tables, constants and state are placed again before they are used. */
+	buffer_state_dirty(exec->state);
 }
 
 /*
