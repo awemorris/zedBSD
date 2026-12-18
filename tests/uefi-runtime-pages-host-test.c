@@ -912,7 +912,7 @@ test_messages(void)
 					  ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE,
 					  text,
 					  sizeof(text));
-	expect(strcmp(text, "A64 UEFI RUNTIME PAGE TABLE NOT BUILT, reason 2\n") == 0, "the page table line names the reason");
+	expect(strcmp(text, "loader: UEFI runtime: the page table is not built, reason 2\n") == 0, "the page table line names the reason");
 	expect(length == strlen(text), "the page table line's length is returned");
 
 	/* The parameter that turns the move off is named. */

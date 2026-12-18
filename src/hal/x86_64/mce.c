@@ -28,6 +28,7 @@
 #include <hal/hal.h>
 #include "asm.h"
 #include "bsp.h"
+#include "debug-log.h"
 #include "mce.h"
 #include "../x86/mce-policy.h"
 
@@ -151,7 +152,7 @@ amd64_mce_report_boot(void)
 	/* A CPU without the architecture has nothing to read. */
 	edx = cpuid_edx();
 	if (!x86_mce_cpuid_has_mca(edx)) {
-		hal_printf("A64 MCE mce=%d mca=0 cr4=%08X:%08X\n",
+		amd64_hal_debugf("hal: MCE mce=%d mca=0 cr4=%08X:%08X\n",
 		    x86_mce_cpuid_has_mce(edx),
 		    (uint32_t)(cr4 >> 32),
 		    (uint32_t)cr4);
@@ -181,7 +182,7 @@ amd64_mce_report_boot(void)
 	}
 
 	/* Leaves the record in the boot log. */
-	hal_printf("A64 MCE mce=%d mca=1 cr4=%08X:%08X banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X val_mask=%08X\n",
+	amd64_hal_debugf("hal: MCE mce=%d mca=1 cr4=%08X:%08X banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X val_mask=%08X\n",
 	    x86_mce_cpuid_has_mce(edx),
 	    (uint32_t)(cr4 >> 32),
 	    (uint32_t)cr4,

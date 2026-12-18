@@ -202,40 +202,40 @@ zbl_uefi_runtime_message(
 
 	/* Starts with the reason. */
 	code = ZBL6_UEFI_RUNTIME_STATUS_CODE(status);
-	used = append_text(text, capacity, 0, "A64 UEFI RUNTIME ");
+	used = append_text(text, capacity, 0, "loader: UEFI runtime: ");
 	switch (code) {
 	case ZBL6_UEFI_RUNTIME_STATUS_DESCRIPTOR_SIZE:
-		used = append_text(text, capacity, used, "DESCRIPTOR SIZE NOT USABLE");
+		used = append_text(text, capacity, used, "the descriptor size is not usable");
 		break;
 	case ZBL6_UEFI_RUNTIME_STATUS_NO_SERVICES:
-		used = append_text(text, capacity, used, "SERVICES MISSING");
+		used = append_text(text, capacity, used, "services are missing");
 		break;
 	case ZBL6_UEFI_RUNTIME_STATUS_WINDOW:
-		used = append_text(text, capacity, used, "WINDOW TOO SMALL, needs ");
+		used = append_text(text, capacity, used, "the window is too small, needs ");
 		used = append_decimal(text, capacity, used, ZBL6_UEFI_RUNTIME_STATUS_DETAIL(status));
 		used = append_text(text, capacity, used, " MiB, window ");
 		used = append_decimal(text, capacity, used, window_size / ZBL_RUNTIME_MIB);
 		used = append_text(text, capacity, used, " MiB");
 		break;
 	case ZBL6_UEFI_RUNTIME_STATUS_COPY:
-		used = append_text(text, capacity, used, "DESCRIPTOR COPY TOO SMALL");
+		used = append_text(text, capacity, used, "the descriptor copy is too small");
 		break;
 	case ZBL6_UEFI_RUNTIME_STATUS_NO_RANGES:
-		used = append_text(text, capacity, used, "NO RANGES");
+		used = append_text(text, capacity, used, "there are no ranges");
 		break;
 	case ZBL6_UEFI_RUNTIME_STATUS_REFUSED:
-		used = append_text(text, capacity, used, "SetVirtualAddressMap REFUSED, status ");
+		used = append_text(text, capacity, used, "SetVirtualAddressMap was refused, status ");
 		used = append_decimal(text, capacity, used, ZBL6_UEFI_RUNTIME_STATUS_DETAIL(status));
 		break;
 	case ZBL6_UEFI_RUNTIME_STATUS_PAGE_TABLE:
-		used = append_text(text, capacity, used, "PAGE TABLE NOT BUILT, reason ");
+		used = append_text(text, capacity, used, "the page table is not built, reason ");
 		used = append_decimal(text, capacity, used, ZBL6_UEFI_RUNTIME_STATUS_DETAIL(status));
 		break;
 	case ZBL6_UEFI_RUNTIME_STATUS_DISABLED:
-		used = append_text(text, capacity, used, "OFF (uefi-runtime=off)");
+		used = append_text(text, capacity, used, "off (uefi-runtime=off)");
 		break;
 	default:
-		used = append_text(text, capacity, used, "NOT MOVED");
+		used = append_text(text, capacity, used, "services were not moved");
 		break;
 	}
 

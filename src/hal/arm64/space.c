@@ -497,7 +497,7 @@ arm64_space_init(
 	wx_valid = kernel_image_wx_valid(first_block, last_block);
 	if (!wx_valid)
 		HAL_FATAL("arm64 kernel W^X table validation failed");
-	hal_puts("ARM64 PAGING PASS\nARM64 W^X PASS\n");
+	hal_puts("hal: paging is ready\nhal: write-xor-execute check passed\n");
 }
 
 /*

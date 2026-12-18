@@ -180,7 +180,7 @@ riscv64_smp_configure(
 	}
 
 	/* Reports how many harts the kernel will use. */
-	hal_printf("RISCV64 SMP %u CPUs (device tree %u usable of %u, limit %u)\n",
+	hal_printf("hal: %u CPUs (device tree %u usable of %u, limit %u)\n",
 		   cpu_count,
 		   usable,
 		   info->cpu_count,
@@ -259,7 +259,7 @@ hal_cpu_start_others(
 	describe_bringup();
 
 	/* Reports that every hart is online. */
-	hal_printf("RISCV64 SMP %u ONLINE\n", cpu_count);
+	hal_printf("hal: %u CPUs started\n", cpu_count);
 
 	/* Succeeded: every hart the kernel was told about is up. */
 	return HAL_OK;
@@ -614,7 +614,7 @@ start_one(
 	block_phys = riscv64_virt_to_phys(block);
 	error = riscv64_sbi_hart_start((unsigned long)cpu_hart_id[cpu], (uintptr_t)entry_phys, (uintptr_t)block_phys);
 	if (error != HAL_OK) {
-		hal_printf("RISCV64 SMP hart %lu could not be started (%u)\n",
+		hal_printf("hal: hart %lu could not be started (%u)\n",
 			   cpu_hart_id[cpu],
 			   (uint32_t)error);
 
@@ -635,7 +635,7 @@ start_one(
 		/* A hart that does not come up within the wait is reported. */
 		now = riscv64_read_time();
 		if (now >= deadline) {
-			hal_printf("RISCV64 SMP cpu %u (hart %lu) did not come up; "
+			hal_printf("hal: CPU %u (hart %lu) did not come up; "
 				   "boot with cpus=1 to use one hart\n",
 				   (uint32_t)cpu,
 				   cpu_hart_id[cpu]);
@@ -647,9 +647,6 @@ start_one(
 		/* Waits a moment before looking again. */
 		hal_atomic_relax();
 	}
-
-	/* Reports that the hart is online. */
-	hal_printf("RISCV64 SMP cpu %u online (hart %lu)\n", (uint32_t)cpu, cpu_hart_id[cpu]);
 
 	/* Succeeded: the hart runs its initial task. */
 	return HAL_OK;
@@ -681,21 +678,21 @@ describe_bringup(
 	/* Words the result of the table check. */
 	checked = riscv64_space_checked();
 	if (checked) {
-		paging = "PASS";
+		paging = "passed";
 	} else {
-		paging = "FAIL";
+		paging = "failed";
 	}
 
 	/* Words whether the boot hart's tick has arrived, giving it a moment. */
 	ticked = riscv64_clock_ticked();
 	if (ticked) {
-		timer = "TICK";
+		timer = "ticks";
 	} else {
-		timer = "NO TICK";
+		timer = "does not tick";
 	}
 
 	/* Writes the line. */
-	hal_printf("RISCV64 HAL READY SBI v%lu.%lu PAGING %s TIMER %s\n",
+	hal_printf("hal: SBI v%lu.%lu; paging check %s; timer %s\n",
 		   (uint64_t)major,
 		   (uint64_t)minor,
 		   paging,

@@ -215,7 +215,7 @@ test_serr_fatal(void)
 	test_cpu = 1;
 	stopped = take_nmi(0x00123456U, 0x0008U);
 	CHECK(stopped == 1 && fatal_calls == 1);
-	CHECK(printed_has("i386 NMI cpu=1 reason=80 eip=00123456 cs=0008"));
+	CHECK(printed_has("hal: NMI cpu=1 reason=80 eip=00123456 cs=0008"));
 	CHECK(printed_has("FATAL: i386 NMI: chipset error"));
 	CHECK(clears == 1 && cleared_reason == X86_NMI_REASON_SERR);
 

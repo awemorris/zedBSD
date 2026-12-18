@@ -555,16 +555,16 @@ test_message(void)
 
 	/* A window too small names the need and the window. */
 	length = zbl_uefi_runtime_message(ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_WINDOW, 293U), WINDOW_64M, text, sizeof(text));
-	expect(strcmp(text, "A64 UEFI RUNTIME WINDOW TOO SMALL, needs 293 MiB, window 64 MiB\n") == 0, "window message names both sizes");
+	expect(strcmp(text, "loader: UEFI runtime: the window is too small, needs 293 MiB, window 64 MiB\n") == 0, "window message names both sizes");
 	expect(length == strlen(text), "the message length is returned");
 
 	/* The other reasons name themselves. */
 	zbl_uefi_runtime_message(ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_COPY, 0), WINDOW_1G, text, sizeof(text));
-	expect(strstr(text, "COPY TOO SMALL") != NULL, "copy message");
+	expect(strstr(text, "copy is too small") != NULL, "copy message");
 	zbl_uefi_runtime_message(ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_NO_RANGES, 0), WINDOW_1G, text, sizeof(text));
-	expect(strstr(text, "NO RANGES") != NULL, "no ranges message");
+	expect(strstr(text, "no ranges") != NULL, "no ranges message");
 	zbl_uefi_runtime_message(ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_REFUSED, 2U), WINDOW_1G, text, sizeof(text));
-	expect(strstr(text, "REFUSED, status 2") != NULL, "refused message carries the status");
+	expect(strstr(text, "was refused, status 2") != NULL, "refused message carries the status");
 
 	/* A buffer too small is truncated and terminated. */
 	length = zbl_uefi_runtime_message(ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_WINDOW, 293U), WINDOW_64M, small, sizeof(small));

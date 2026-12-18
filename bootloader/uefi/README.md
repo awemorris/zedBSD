@@ -50,7 +50,7 @@ the console and the screen is held for 10 s (`BootServices->Stall`) before
 stops the boot, as before, and shows `zedbsd.cfg rejected: REASON (line N)`.
 The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
 the machine is left by switching it off and on.  The loader prints
-`A64 CFG ONCE zedonce.cfg is booted this time`, or the reason it was not used,
+`loader: zedonce.cfg is booted this time`, or the reason it was not used,
 on its console.  From zedBSD, the volume with `zedbsd.cfg` is mounted at
 `/boot/boot0`: `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
 
@@ -70,7 +70,7 @@ appending (the kernel refuses a repeated known name), and an appended token
 that would pass 3071 bytes is left out.  The rewrite
 (`bootloader/common/boot-override.c`) runs before the logo and the video mode
 are chosen.  The loader then prints `Boot: kernel messages (Ctrl)`,
-`Boot: console login (Shift)` and `A64 PARAMS OVERRIDE <record>`; on screen
+`Boot: console login (Shift)` and `loader: parameter override <record>`; on screen
 they are best effort.  The way to press the keys is to hold the modifier and
 tap Space repeatedly after power-on: a modifier with Space is reported by
 every firmware with the extended input, a modifier alone only by firmware
@@ -96,7 +96,7 @@ A machine without a display may have no GOP, or a GOP whose mode the kernel
 cannot use (no active mode, a pixel layout other than 32-bit RGB or BGR, or a
 framebuffer the bootstrap tables cannot map), as a firmware does when no
 monitor is connected.  The loader then boots without a framebuffer: it prints
-`A64 GOP none: booting without a framebuffer`, chooses no mode (a `video=`
+`loader: no GOP; booting without a framebuffer`, chooses no mode (a `video=`
 token is ignored), draws no logo and no progress blocks, maps no framebuffer,
 and hands the kernel a version-eight handoff whose framebuffer flag is clear.
 The kernel's console then falls back to the VGA text memory, which a machine

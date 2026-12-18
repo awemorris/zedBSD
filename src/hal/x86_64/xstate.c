@@ -15,6 +15,7 @@
 #include "asm.h"
 #include "defs.h"
 #include <hal/hal.h>
+#include "debug-log.h"
 #include "xstate.h"
 
 /* Nonzero builds the extended state; zero keeps every CPU in FXSAVE mode. */
@@ -262,7 +263,7 @@ void
 amd64_xstate_report(void)
 {
 	/* Records the mode, XCR0, sizes and the reasons components were dropped. */
-	hal_printf("A64 XSTATE mode=%s xcr0=%llx size=%u alloc=%u dropped=%x\n",
+	amd64_hal_debugf("hal: XSTATE mode=%s xcr0=%llx size=%u alloc=%u dropped=%x\n",
 		   amd64_xstate_mode_name(boot_layout.mode),
 		   (unsigned long long)boot_layout.xcr0,
 		   boot_layout.size,
@@ -270,7 +271,7 @@ amd64_xstate_report(void)
 		   boot_layout.dropped);
 
 	/* Records whether restores clear the x87 pointers first. */
-	hal_printf("A64 XSTATE fxleak=%d\n", xstate_fx_pointer_leak);
+	amd64_hal_debugf("hal: XSTATE fxleak=%d\n", xstate_fx_pointer_leak);
 }
 
 /*

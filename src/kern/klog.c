@@ -130,7 +130,8 @@ struct klog_class_name {
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_XE) | \
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_NVRTX) | \
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_AMDRDNA))
-#define KLOG_CLASSES_ALL (KLOG_CLASSES_GPU | KLOG_CLASS_BIT(KERN_LOG_CLASS_BOOT))
+#define KLOG_CLASSES_ALL (KLOG_CLASSES_GPU | KLOG_CLASS_BIT(KERN_LOG_CLASS_BOOT) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_HAL))
 
 /*
  * The names kmsg.debug= knows.  Adding a class adds a line here, a line in
@@ -142,6 +143,7 @@ static const struct klog_class_name klog_class_names[] = {
 	{ "nvrtx", KLOG_CLASS_BIT(KERN_LOG_CLASS_NVRTX) },
 	{ "amdrdna", KLOG_CLASS_BIT(KERN_LOG_CLASS_AMDRDNA) },
 	{ "boot", KLOG_CLASS_BIT(KERN_LOG_CLASS_BOOT) },
+	{ "hal", KLOG_CLASS_BIT(KERN_LOG_CLASS_HAL) },
 	{ "gpu", KLOG_CLASSES_GPU },
 	{ "all", KLOG_CLASSES_ALL },
 	{ "off", 0U }
@@ -650,7 +652,7 @@ kern_log_console_report(
 	    "kmsg: %s: console drew %u records, %llu bytes in %llu us; "
 	    "waited %llu us; debug port %llu us; "
 	    "kept off the console %u records, %llu bytes "
-	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u); "
+	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u, hal %u); "
 	    "%u records not timed\n",
 	    step,
 	    cost.drawn_records,
@@ -665,6 +667,7 @@ kern_log_console_report(
 	    cost.hidden_records[KERN_LOG_CLASS_NVRTX],
 	    cost.hidden_records[KERN_LOG_CLASS_AMDRDNA],
 	    cost.hidden_records[KERN_LOG_CLASS_BOOT],
+	    cost.hidden_records[KERN_LOG_CLASS_HAL],
 	    untimed);
 #else
 	/* The cost without times, which this platform does not count. */
@@ -672,7 +675,7 @@ kern_log_console_report(
 	kern_logf_debug(KERN_LOG_CLASS_BOOT,
 	    "kmsg: %s: console drew %u records, %llu bytes; "
 	    "kept off the console %u records, %llu bytes "
-	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u)\n",
+	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u, hal %u)\n",
 	    step,
 	    cost.drawn_records,
 	    (unsigned long long)cost.drawn_bytes,
@@ -682,7 +685,8 @@ kern_log_console_report(
 	    cost.hidden_records[KERN_LOG_CLASS_XE],
 	    cost.hidden_records[KERN_LOG_CLASS_NVRTX],
 	    cost.hidden_records[KERN_LOG_CLASS_AMDRDNA],
-	    cost.hidden_records[KERN_LOG_CLASS_BOOT]);
+	    cost.hidden_records[KERN_LOG_CLASS_BOOT],
+	    cost.hidden_records[KERN_LOG_CLASS_HAL]);
 #endif
 }
 

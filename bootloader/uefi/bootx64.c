@@ -388,7 +388,7 @@ efi_main(
 	context.runtime_pool = 0;
 	context.runtime_pool_pages = 0;
 	boot = context.boot;
-	console_ascii(&context, "A64 UEFI ENTRY\n");
+	console_ascii(&context, "loader: starting the UEFI loader\n");
 
 	/*
 	 * Asks the firmware for the boot keys as early as possible and reads
@@ -409,7 +409,7 @@ efi_main(
 	 */
 	status = boot->LocateProtocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, 0, (void **)&gop);
 	if (EFI_ERROR(status)) {
-		console_status(&context, "A64 Locate GOP", status);
+		console_status(&context, "loader: Locate GOP", status);
 		gop = 0;
 	}
 
@@ -419,14 +419,14 @@ efi_main(
 		if (usable) {
 			framebuffer_present = 1;
 		} else {
-			console_ascii(&context, "A64 GOP unusable\n");
+			console_ascii(&context, "loader: the GOP is unusable\n");
 			gop = 0;
 		}
 	}
 
 	/* Tells that the boot goes on without a framebuffer, a video mode or a logo. */
 	if (!framebuffer_present)
-		console_ascii(&context, "A64 GOP none: booting without a framebuffer\n");
+		console_ascii(&context, "loader: no GOP; booting without a framebuffer\n");
 
 	/* Finds the loader's own image and the device it was loaded from. */
 	status = boot->HandleProtocol(image, &EFI_LOADED_IMAGE_PROTOCOL_GUID, (void **)&loaded);
@@ -439,7 +439,7 @@ efi_main(
 
 	/* The configuration comes from zedbsd.cfg, never from the load options. */
 	if (loaded->LoadOptionsSize != 0U)
-		console_ascii(&context, "A64 UEFI LoadOptions ignored\n");
+		console_ascii(&context, "loader: LoadOptions are ignored\n");
 
 	/* Finds the volume on the boot disk that holds zedbsd.cfg. */
 	status = discover_config_volume(&context, loaded, &discovered);
@@ -562,7 +562,7 @@ efi_main(
 
 	/* Reads the configured kernel into its physical home and closes the volume. */
 	load_kernel(&context, &discovered, &configuration, &plan, &kernel_address, &kernel_pages);
-	console_ascii(&context, "A64 UEFI ELF\n");
+	console_ascii(&context, "loader: the kernel is an ELF image\n");
 
 	/* Allocates the low block for the bootstrap page tables, the handoff and the transition. */
 	low_address = LOW_BLOCK_MAX;
@@ -628,13 +628,13 @@ efi_main(
 
 	/* Marks the RSDP in the handoff and reports the addresses the kernel will see. */
 	handoff_common->flags |= ZBL6_HANDOFF_FLAG_ACPI_RSDP;
-	console_hex64(&context, "A64 RSDP ", handoff_common->rsdp);
-	console_hex64(&context, "A64 GOP  ", framebuffer.physical_base);
-	console_hex64(&context, "A64 LOW  ", low_address);
+	console_hex64(&context, "loader: ACPI RSDP at ", handoff_common->rsdp);
+	console_hex64(&context, "loader: GOP framebuffer at ", framebuffer.physical_base);
+	console_hex64(&context, "loader: low memory at ", low_address);
 
 	/* Reports CR4 as the firmware left it. */
 	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
-	console_hex64(&context, "A64 CR4  ", cr4);
+	console_hex64(&context, "loader: CR4 is ", cr4);
 
 	/*
 	 * Takes the pages of the temporary page table SetVirtualAddressMap
@@ -815,12 +815,12 @@ efi_main(
 	report_runtime_plan(&context, (const uint8_t *)map, map_size, descriptor_size);
 
 	/* Reports the map and the meaning of the progress blocks. */
-	console_hex64(&context, "A64 MAPSZ ", map_size);
-	console_hex64(&context, "A64 DESCSZ ", descriptor_size);
-	console_hex64(&context, "A64 DESCVER ", descriptor_version);
-	console_hex64(&context, "A64 RANGES ", range_count);
-	console_ascii(&context, "A64 MARK 1=EBS 2=MAP 3=CR3 4=KERN\n");
-	console_ascii(&context, "A64 UEFI READY\n");
+	console_hex64(&context, "loader: memory map size ", map_size);
+	console_hex64(&context, "loader: descriptor size ", descriptor_size);
+	console_hex64(&context, "loader: descriptor version ", descriptor_version);
+	console_hex64(&context, "loader: memory ranges ", range_count);
+	console_ascii(&context, "loader: stage marks 1=EBS 2=MAP 3=CR3 4=KERN\n");
+	console_ascii(&context, "loader: ready to start the kernel\n");
 
 	/* Records the booted kernel path in volatile UEFI variable ZedbsdBootKernel. */
 	if (system->RuntimeServices != 0 && system->RuntimeServices->SetVariable != 0) {
@@ -900,7 +900,7 @@ efi_main(
 	if (!quiet_boot)
 		framebuffer_stage(&framebuffer, 1U);
 
-	debug_port("A64 UEFI BOOT SERVICES EXITED\n");
+	debug_port("loader: boot services exited\n");
 
 	/* Normalizes the final map; a refusal now can only be shown in the progress panel. */
 	map_result = zbl_uefi_normalize_memory_map_v6(map, map_size, descriptor_size, ranges, MAX_MEMORY_RANGES, &range_count);
@@ -909,7 +909,7 @@ efi_main(
 		if (framebuffer_present)
 			framebuffer_map_error(&framebuffer, map_result);
 
-		debug_port("A64 UEFI FINAL MAP REJECTED\n");
+		debug_port("loader: the final memory map is rejected\n");
 		halt();
 	}
 
@@ -935,7 +935,7 @@ efi_main(
 			       &table_pool,
 			       marks,
 			       runtime_off);
-	debug_port("A64 UEFI EXIT\n");
+	debug_port("loader: leaving the loader\n");
 
 	/* Chooses the transition: a quiet boot enters past the third progress block. */
 	entry_offset = LOW_TRAMPOLINE_OFFSET;
@@ -1742,7 +1742,7 @@ console_candidate_result(
 {
 	/* Writes the candidate's place in the order and the result's name. */
 	console_hex64(context, label, order);
-	console_ascii(context, "A64 CFG DETAIL ");
+	console_ascii(context, "loader: config detail: ");
 	console_ascii(context, result);
 	console_ascii(context, "\n");
 }
@@ -1815,54 +1815,54 @@ examine_candidate(
 	/* Reads the candidate's device path. */
 	status = boot->HandleProtocol(handle, &EFI_DEVICE_PATH_PROTOCOL_GUID, (void **)&device_path);
 	if (EFI_ERROR(status)) {
-		console_status(context, "A64 CFG DevicePath", status);
+		console_status(context, "loader: config DevicePath", status);
 		return EFI_SUCCESS;
 	}
 
 	/* Passes over a candidate whose path does not name one partition. */
 	path_result = zbl_uefi_partition_path_parse(device_path, ZBL_UEFI_DEVICE_PATH_MAX_BYTES, &path);
 	if (path_result != ZBL_UEFI_DEVICE_PATH_OK) {
-		console_candidate_result(context, "A64 CFG PATH ", order, zbl_uefi_device_path_result_name(path_result));
+		console_candidate_result(context, "loader: config path ", order, zbl_uefi_device_path_result_name(path_result));
 		return EFI_SUCCESS;
 	}
 
 	/* Passes over a partition of another disk. */
 	same_disk = zbl_uefi_partition_paths_same_disk(loaded_path, &path);
 	if (!same_disk) {
-		console_hex64(context, "A64 CFG OTHER DISK ", order);
+		console_hex64(context, "loader: config on another disk ", order);
 		return EFI_SUCCESS;
 	}
 
 	/* Finds the candidate's block device. */
 	status = boot->HandleProtocol(handle, &EFI_BLOCK_IO_PROTOCOL_GUID, (void **)&block);
 	if (EFI_ERROR(status)) {
-		console_status(context, "A64 CFG BlockIO", status);
+		console_status(context, "loader: config BlockIO", status);
 		return EFI_SUCCESS;
 	}
 
 	/* Passes over a block device without a medium or a read service. */
 	if (block == 0 || block->Media == 0 || block->ReadBlocks == 0) {
-		console_hex64(context, "A64 CFG INVALID BLOCK ", order);
+		console_hex64(context, "loader: config invalid block ", order);
 		return EFI_SUCCESS;
 	}
 
 	/* Passes over an empty drive. */
 	media = block->Media;
 	if (!media->MediaPresent) {
-		console_hex64(context, "A64 CFG NO MEDIA ", order);
+		console_hex64(context, "loader: config has no media ", order);
 		return EFI_SUCCESS;
 	}
 
 	/* Passes over a whole disk: only a partition holds the configuration. */
 	if (!media->LogicalPartition) {
-		console_hex64(context, "A64 CFG NOT PARTITION ", order);
+		console_hex64(context, "loader: config is not a partition ", order);
 		return EFI_SUCCESS;
 	}
 
 	/* Passes over a medium whose blocks the boot sector buffer cannot take. */
 	usable = block_media_usable(media);
 	if (!usable) {
-		console_hex64(context, "A64 CFG BLOCK BOUNDS ", order);
+		console_hex64(context, "loader: config block bounds ", order);
 		return EFI_SUCCESS;
 	}
 
@@ -1871,9 +1871,9 @@ examine_candidate(
 	if (EFI_ERROR(status)) {
 		/* A changed medium is told apart from a failed read. */
 		if (status == EFI_MEDIA_CHANGED)
-			operation = "A64 CFG media changed";
+			operation = "loader: config media changed";
 		else
-			operation = "A64 CFG read BPB";
+			operation = "loader: config read BPB";
 
 		console_status(context, operation, status);
 		return EFI_SUCCESS;
@@ -1882,7 +1882,7 @@ examine_candidate(
 	/* Passes over a volume that is not FAT16 or FAT32 with a serial. */
 	fat_result = zbl_uefi_fat_bpb_parse(boot_sector, media->BlockSize, media->BlockSize, media->LastBlock + 1U, &fat);
 	if (fat_result != ZBL_UEFI_FAT_OK) {
-		console_candidate_result(context, "A64 CFG FAT ", order, zbl_uefi_fat_result_name(fat_result));
+		console_candidate_result(context, "loader: config FAT ", order, zbl_uefi_fat_result_name(fat_result));
 		return EFI_SUCCESS;
 	}
 
@@ -1896,7 +1896,7 @@ examine_candidate(
 		if (EFI_ERROR(status))
 			reported = status;
 
-		console_status(context, "A64 CFG SimpleFS", reported);
+		console_status(context, "loader: config SimpleFS", reported);
 		return EFI_SUCCESS;
 	}
 
@@ -1918,7 +1918,7 @@ examine_candidate(
 		if (EFI_ERROR(status))
 			reported = status;
 
-		console_status(context, "A64 CFG OpenVolume", reported);
+		console_status(context, "loader: config OpenVolume", reported);
 		return EFI_SUCCESS;
 	}
 
@@ -1934,14 +1934,14 @@ examine_candidate(
 
 		/* A volume without the file is told apart from a failed open. */
 		if (status == EFI_NOT_FOUND) {
-			console_hex64(context, "A64 CFG MISSING ", order);
+			console_hex64(context, "loader: config is missing ", order);
 		} else {
 			/* Reports the firmware's error, or an open that gave no file. */
 			reported = EFI_INVALID_PARAMETER;
 			if (EFI_ERROR(status))
 				reported = status;
 
-			console_status(context, "A64 CFG open marker", reported);
+			console_status(context, "loader: config open marker", reported);
 		}
 
 		return EFI_SUCCESS;
@@ -1957,7 +1957,7 @@ examine_candidate(
 			return status;
 		}
 
-		console_status(context, "A64 CFG unreadable", status);
+		console_status(context, "loader: config is unreadable", status);
 		return EFI_SUCCESS;
 	}
 
@@ -1975,7 +1975,7 @@ examine_candidate(
 	}
 
 	/* The first match keeps its files open; a later one closes them. */
-	console_hex64(context, "A64 CFG MATCH ", order);
+	console_hex64(context, "loader: config matches ", order);
 	if (action == ZBL_UEFI_VOLUME_MATCH_KEEP) {
 		*selected_path = path;
 	} else {
@@ -2052,7 +2052,7 @@ discover_config_volume(
 	/* Refuses a loader that was not loaded from a partition. */
 	path_result = zbl_uefi_partition_path_parse(loaded_device_path, ZBL_UEFI_DEVICE_PATH_MAX_BYTES, &loaded_path);
 	if (path_result != ZBL_UEFI_DEVICE_PATH_OK) {
-		console_ascii(context, "A64 loaded device path rejected: ");
+		console_ascii(context, "loader: the loaded device path is rejected: ");
 		console_ascii(context, zbl_uefi_device_path_result_name(path_result));
 		console_ascii(context, "\n");
 		return EFI_UNSUPPORTED;
@@ -2140,7 +2140,7 @@ discover_config_volume(
 	/* Warns that the first of several files is used. */
 	if (selection_result == ZBL_UEFI_VOLUME_SELECTION_MULTIPLE) {
 		console_ascii(context, "WARNING: multiple zedbsd.cfg files on the boot disk; using the first\n");
-		console_hex64(context, "A64 CFG MATCHES ", selection.match_count);
+		console_hex64(context, "loader: config match count ", selection.match_count);
 	}
 
 	/* Records where the loader came from and where the configuration was found. */
@@ -2178,8 +2178,8 @@ discover_config_volume(
 		discovered->uuid[index] = selected.uuid[index];
 
 	/* Reports the selected volume. */
-	console_hex64(context, "A64 CFG SELECTED ", discovered->order);
-	console_ascii(context, "A64 CFG UUID ");
+	console_hex64(context, "loader: config selected ", discovered->order);
+	console_ascii(context, "loader: config UUID ");
 	console_ascii(context, discovered->uuid);
 	console_ascii(context, "\n");
 
@@ -2264,7 +2264,7 @@ take_once_configuration(
 	if (EFI_ERROR(status) || once == 0) {
 		if (!EFI_ERROR(status))
 			status = EFI_INVALID_PARAMETER;
-		console_status(context, "A64 CFG ONCE open", status);
+		console_status(context, "loader: one-time config open", status);
 		return 0;
 	}
 
@@ -2272,7 +2272,7 @@ take_once_configuration(
 	read_status = read_bounded_file(once, once_buffer, sizeof(once_buffer), size);
 	if (once->Delete == 0) {
 		(void)close_file(once);
-		console_status(context, "A64 CFG ONCE delete", EFI_UNSUPPORTED);
+		console_status(context, "loader: one-time config delete", EFI_UNSUPPORTED);
 		return 0;
 	}
 
@@ -2283,7 +2283,7 @@ take_once_configuration(
 	 */
 	status = once->Delete(once);
 	if (status != EFI_SUCCESS) {
-		console_status(context, "A64 CFG ONCE delete", status);
+		console_status(context, "loader: one-time config delete", status);
 		return 0;
 	}
 
@@ -2291,12 +2291,12 @@ take_once_configuration(
 	if (root->Flush != 0) {
 		status = root->Flush(root);
 		if (EFI_ERROR(status))
-			console_status(context, "A64 CFG ONCE flush", status);
+			console_status(context, "loader: one-time config flush", status);
 	}
 
 	/* A file that could not be read is gone and zedbsd.cfg is booted. */
 	if (EFI_ERROR(read_status)) {
-		console_status(context, "A64 CFG ONCE read", read_status);
+		console_status(context, "loader: one-time config read", read_status);
 		*size = 0U;
 		return 0;
 	}
@@ -2440,10 +2440,10 @@ load_selected_configuration(
 					     &hold_seconds);
 		if (EFI_ERROR(status)) {
 			/* Holds the reason on the screen before the next screen replaces it. */
-			console_ascii(context, "A64 CFG ONCE rejected; zedbsd.cfg is booted\n");
+			console_ascii(context, "loader: the one-time config is rejected; zedbsd.cfg is booted\n");
 			hold_screen(context, hold_seconds);
 		} else {
-			console_ascii(context, "A64 CFG ONCE zedonce.cfg is booted this time\n");
+			console_ascii(context, "loader: zedonce.cfg is booted this time\n");
 		}
 	}
 
@@ -2461,12 +2461,12 @@ load_selected_configuration(
 	}
 
 	/* Reports the kernel path, its volume and the parameters. */
-	console_ascii(context, "A64 KERNEL ");
+	console_ascii(context, "loader: kernel path ");
 	if (discovered->root_files.kernel_on_root)
 		console_ascii(context, "rootpart:/");
 	console_ascii(context, configuration->kernel_path);
 	console_ascii(context, "\n");
-	console_ascii(context, "A64 PARAMS ");
+	console_ascii(context, "loader: parameters ");
 	console_ascii(context, configuration->parameter_record.text);
 	console_ascii(context, "\n");
 
@@ -2819,7 +2819,7 @@ show_logo(
 			      path,
 			      sizeof(path));
 	if (found < 0)
-		console_ascii(context, "A64 LOGO rejected\n");
+		console_ascii(context, "loader: the logo is rejected\n");
 
 	/* There is no logo to draw. */
 	if (found <= 0)
@@ -2840,7 +2840,7 @@ show_logo(
 	}
 	failed = EFI_ERROR(status);
 	if (failed) {
-		console_ascii(context, "A64 LOGO missing\n");
+		console_ascii(context, "loader: the logo is missing\n");
 		return 0;
 	}
 
@@ -2874,9 +2874,9 @@ show_logo(
 	/* Notes a drawn logo on the debug port. */
 	if (drawn) {
 		if (is_vertical)
-			debug_port("A64 LOGO vertical shown\n");
+			debug_port("loader: the logo is shown (vertical)\n");
 		else
-			debug_port("A64 LOGO shown\n");
+			debug_port("loader: the logo is shown\n");
 	}
 
 	/* Reports whether the logo is on the screen. */
@@ -2923,7 +2923,7 @@ apply_boot_keys(
 		return EFI_SUCCESS;
 	rewritten = zbl_boot_override_apply(&configuration->parameter_record, held);
 	if (rewritten != 0) {
-		console_ascii(context, "A64 PARAMS OVERRIDE rejected\n");
+		console_ascii(context, "loader: the parameter override is rejected\n");
 		return EFI_INVALID_PARAMETER;
 	}
 
@@ -2954,8 +2954,8 @@ notice_boot_keys(
 	if ((held & ZBL_BOOT_OVERRIDE_ALT) != 0U)
 		console_ascii(context, "Boot: previous kernel (Alt)\n");
 
-	/* The rewritten parameters, beside the A64 PARAMS line of zedbsd.cfg's. */
-	console_ascii(context, "A64 PARAMS OVERRIDE ");
+	/* The rewritten parameters, beside the parameters line of zedbsd.cfg's. */
+	console_ascii(context, "loader: parameter override ");
 	console_ascii(context, configuration->parameter_record.text);
 	console_ascii(context, "\n");
 }
@@ -2968,7 +2968,7 @@ console_map_entry(
 {
 	/* The hexadecimal digits and the line's label. */
 	static const char digits[] = "0123456789abcdef";
-	static const char label[] = "A64 KERN MAP t=";
+	static const char label[] = "loader: kernel map t=";
 	char message[64];
 	UINTN used;
 	UINTN index;
@@ -3038,7 +3038,7 @@ console_kernel_map(
 
 		/* Stops at the limit, saying more were left out. */
 		if (printed == KERNEL_MAP_DUMP_LIMIT) {
-			console_ascii(context, "A64 KERN MAP ...\n");
+			console_ascii(context, "loader: kernel map ...\n");
 			break;
 		}
 
@@ -3092,7 +3092,7 @@ place_kernel_at(
 	}
 
 	/* Reports the kernel's home. */
-	console_hex64(context, "A64 KERN LOAD ", wanted);
+	console_hex64(context, "loader: kernel load ", wanted);
 
 	/* Succeeded: the plan is rebased onto the pages. */
 	return EFI_SUCCESS;
@@ -3137,8 +3137,8 @@ place_kernel(
 	boot = context->boot;
 	map = 0;
 	bytes = (uint64_t)pages * PAGE_SIZE;
-	console_hex64(context, "A64 KERN LINK ", plan->link_physical_start);
-	console_hex64(context, "A64 KERN SIZE ", plan->link_physical_end - plan->link_physical_start);
+	console_hex64(context, "loader: kernel link ", plan->link_physical_start);
+	console_hex64(context, "loader: kernel size ", plan->link_physical_end - plan->link_physical_start);
 
 	/* The linked address (or an explicit one) is tried first. */
 	if (policy->fixed != 0)
@@ -3257,18 +3257,18 @@ place_kernel(
 				return status;
 
 			*address = best;
-			console_ascii(context, "A64 KERN RELOCATED away from the linked address\n");
+			console_ascii(context, "loader: the kernel is relocated away from the linked address\n");
 			return EFI_SUCCESS;
 		}
 
 		/* Skips the refused run in the next attempt. */
-		console_hex64(context, "A64 KERN candidate refused ", best);
+		console_hex64(context, "loader: kernel candidate refused ", best);
 		skipped[skip_count] = best_offset;
 		skip_count++;
 	}
 
 	/* Reports that nothing fits, with the map below the window. */
-	console_ascii(context, "A64 KERN no free 2 MiB-aligned run below 1 GiB holds the image\n");
+	console_ascii(context, "loader: no free 2 MiB-aligned run below 1 GiB holds the kernel image\n");
 	console_kernel_map(context, map, map_size, descriptor_size);
 	(void)boot->FreePool(map);
 
@@ -3479,7 +3479,7 @@ give_runtime_addresses(
 	/* Leaves the services where they are when the boot parameters ask for it. */
 	if (runtime_off) {
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_DISABLED, 0);
-		debug_port("A64 UEFI RUNTIME OFF\n");
+		debug_port("loader: UEFI runtime services are off\n");
 		if (marks != 0)
 			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
@@ -3489,7 +3489,7 @@ give_runtime_addresses(
 	runtime = system->RuntimeServices;
 	if (runtime == 0 || runtime->SetVirtualAddressMap == 0) {
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_NO_SERVICES, 0);
-		debug_port("A64 UEFI RUNTIME SERVICES MISSING\n");
+		debug_port("loader: UEFI runtime services are missing\n");
 		if (marks != 0)
 			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
@@ -3785,7 +3785,7 @@ fail_root(
 	const char *reason)
 {
 	static char message[80];
-	static const char prefix[] = "A64 KERN UFS ";
+	static const char prefix[] = "loader: kernel UFS ";
 	UINTN index;
 
 	/* Copies the prefix of the message. */
@@ -3966,7 +3966,7 @@ open_root_volume(
 
 	/* Succeeded: the root partition is open for reads. */
 	root_partition.mounted = 1;
-	console_ascii(context, "A64 ROOT UFS\n");
+	console_ascii(context, "loader: the root is UFS\n");
 }
 
 /*

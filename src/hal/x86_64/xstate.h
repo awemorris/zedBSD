@@ -95,9 +95,9 @@ void amd64_xstate_boot_finish(void);
 
 /*
  * Prints the boot layout as one line,
- * "A64 XSTATE mode=%s xcr0=%llx size=%u alloc=%u dropped=%x", and then
+ * "hal: XSTATE mode=%s xcr0=%llx size=%u alloc=%u dropped=%x", and then
  * whether a restore starts by clearing the x87 pointers,
- * "A64 XSTATE fxleak=%d".  Boot CPU, after amd64_xstate_cpu_select(1); may
+ * "hal: XSTATE fxleak=%d".  Boot CPU, after amd64_xstate_cpu_select(1); may
  * be called more than once (each call prints both lines).
  */
 void amd64_xstate_report(void);

@@ -143,7 +143,7 @@ arm64_page_init(void)
 	/* An unpatched standalone DTB has a zero-sized memory node in QEMU. */
 	if (top == 0) {
 		top = 2ULL * 1024ULL * 1024ULL * 1024ULL;
-		hal_puts(ARM64_BOARD_TAG " FDT memory unavailable; QEMU 2 GiB fallback\n");
+		hal_puts("hal: the device tree has no memory; assuming 2 GiB (QEMU)\n");
 	}
 	if (top > ARM64_MAX_PHYS) top = ARM64_MAX_PHYS;
 	phys_pages = (uint32_t)(top / ARM64_PAGE_SIZE);
@@ -164,7 +164,7 @@ arm64_page_init(void)
 	/* The first allocation skips the reserved prefix once, after boot reservations. */
 	first_free_candidate = 1;
 	first_free_high_candidate = PMEM_HIGH_FIRST_PAGE;
-	hal_printf("ARM64 MEMORY MAP PASS total=%llu MiB free=%llu MiB\n",
+	hal_printf("hal: memory map is ready: %llu MiB total, %llu MiB free\n",
 	    (uint64_t)phys_pages * ARM64_PAGE_SIZE / (1024 * 1024),
 	    ((uint64_t)phys_pages - reserved_pages) * ARM64_PAGE_SIZE / (1024 * 1024));
 }

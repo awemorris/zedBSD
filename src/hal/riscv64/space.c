@@ -430,7 +430,7 @@ riscv64_space_init(
 
 	/* Records the passed checks for the closing line and reports them now. */
 	kernel_mapping_checked = 1;
-	hal_puts("RISCV64 PAGING PASS\nRISCV64 W^X PASS\n");
+	hal_puts("hal: paging is ready\nhal: write-xor-execute check passed\n");
 }
 
 /*

@@ -78,6 +78,15 @@ const char *
 pcat_cons_early_log(
 	const uint32_t **lost);
 
+/*
+ * Keeps one line of the HAL's diagnostics in the copy above and draws it
+ * only when the boot parameters name the class hal.
+ */
+void
+pcat_cons_early_debug(
+	const char *text,
+	unsigned length);
+
 uint64_t
 pcat_cons_output_begin(void);
 

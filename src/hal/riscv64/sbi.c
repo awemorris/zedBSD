@@ -161,7 +161,7 @@ riscv64_sbi_describe(
 	riscv64_sbi_version(&major, &minor);
 
 	/* One line names the version, the implementation and the optional extensions. */
-	hal_printf("RISCV64 SBI v%lu.%lu impl %lu version %lx srst %u dbcn %u\n",
+	hal_printf("hal: SBI v%lu.%lu impl %lu version %lx srst %u dbcn %u\n",
 		   (uint64_t)major,
 		   (uint64_t)minor,
 		   (uint64_t)sbi_impl_id,

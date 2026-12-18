@@ -23,6 +23,7 @@
 #include "percpu.h"
 #include "space.h"
 #include "xstate.h"
+#include "debug-log.h"
 
 /*
  * The task running on this CPU, read in one GS-relative load by
@@ -1133,7 +1134,7 @@ ymm_context_selftest(
 	hal_task_destroy(ymm_selftest_task);
 	ymm_selftest_task = NULL;
 	ymm_selftest_main = NULL;
-	hal_puts("A64 YMM CONTEXT PASS\n");
+	amd64_hal_debugf("hal: YMM context self-test passed\n");
 }
 
 /* Runs the child half of the XMM context-switch self-test. */
@@ -1202,7 +1203,7 @@ xmm_context_selftest(
 	hal_task_destroy(xmm_selftest_task);
 	xmm_selftest_task = NULL;
 	xmm_selftest_main = NULL;
-	hal_puts("A64 XMM CONTEXT PASS\n");
+	amd64_hal_debugf("hal: XMM context self-test passed\n");
 }
 
 /* Releases a task's save areas; an area never allocated is skipped. */

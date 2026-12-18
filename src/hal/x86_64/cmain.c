@@ -24,6 +24,7 @@
 #include "bsp-pcat/acpi.h"
 #include "bsp-pcat/lapic.h"
 #include "bsp-pcat/idle-suspend.h"
+#include "debug-log.h"
 
 /* The version, from VERSION: the Makefile defines it on the command line. */
 #ifndef ZEDBSD_VERSION
@@ -65,7 +66,7 @@ prekern_amd64_cmain(
 
 	hal_puts("\nzedBSD " ZEDBSD_VERSION "\n");
 	hal_puts("zedBSD amd64 HAL\n");
-	hal_puts("A64 ENTRY PASS\n");
+	hal_puts("hal: starting the HAL\n");
 
 	/* Fixes where the image is before anything converts its addresses. */
 	prekern_amd64_image_init();
@@ -75,7 +76,7 @@ prekern_amd64_cmain(
 	prekern_amd64_space_init();
 	prekern_amd64_range_page_init();
 
-	hal_puts("A64 PAGING PASS\n");
+	hal_puts("hal: paging is ready\n");
 
 	/* Makes the boot CPU's exception stacks, each above an unmapped guard. */
 	if (amd64_descriptor_prepare(hal_cpu_current()) != HAL_OK)
@@ -89,7 +90,7 @@ prekern_amd64_cmain(
 	/* Turns machine checks on now that their gate and stack are loaded. */
 	amd64_cpu_enable_mce();
 
-	hal_puts("A64 IDT READY\n");
+	hal_puts("hal: IDT is ready\n");
 
 	/* Records what the firmware left of the machine-check registers. */
 	amd64_mce_report_boot();
@@ -122,8 +123,11 @@ prekern_amd64_cmain(
 
 	prekern_pcat_cons_irq_init();
 
-	hal_puts("A64 CONSOLE IRQ READY\n");
-	hal_puts("A64 IRQ READY\n");
+	amd64_hal_debugf("hal: console interrupt is ready\n");
+	hal_puts("hal: interrupts are ready\n");
+
+	/* Says so before the boot log is handed to the kernel, so that the kernel's log has the line. */
+	hal_puts("hal: starting the kernel\n");
 
 	/* Converts the board handoff and transfers control to the kernel. */
 	handoff = prekern_bsp_kernel_handoff(raw_boot_info);

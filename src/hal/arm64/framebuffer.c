@@ -391,7 +391,7 @@ arm64_framebuffer_describe(
 	void)
 {
 	/* The size, the row length, the order and where it is. */
-	hal_printf(ARM64_BOARD_TAG " FRAMEBUFFER %ux%u pitch=%u order=%u phys=%llx size=%llx\n",
+	hal_printf("hal: framebuffer %ux%u pitch=%u order=%u phys=%llx size=%llx\n",
 		   width,
 		   height,
 		   pitch,

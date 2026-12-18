@@ -193,7 +193,7 @@ efi_main(
 	context.boot = system->BootServices;
 	context.root = 0;
 	context.volume_uuid[0] = 0;
-	console_ascii(&context, "RV64 UEFI ENTRY\n");
+	console_ascii(&context, "loader: starting the UEFI loader\n");
 
 	/*
 	 * Copies the firmware's device tree where it outlives boot services;
@@ -284,12 +284,12 @@ efi_main(
 	entry = plan.entry - RISCV64_KERNEL_LINK_VIRT_BASE + plan.physical_start;
 
 	/* Reports what the kernel will find; the hart was reported when it was found. */
-	console_hex64(&context, "RV64 KERNEL ", plan.physical_start);
-	console_hex64(&context, "RV64 ENTRY ", entry);
-	console_hex64(&context, "RV64 FDT ", fdt_run.base);
-	console_hex64(&context, "RV64 INITRD ", initrd_run.base);
-	console_hex64(&context, "RV64 INITRD SIZE ", initrd_size);
-	console_hex64(&context, "RV64 HANDOFF ", handoff_run.base);
+	console_hex64(&context, "loader: kernel image at ", plan.physical_start);
+	console_hex64(&context, "loader: kernel entry ", entry);
+	console_hex64(&context, "loader: device tree ", fdt_run.base);
+	console_hex64(&context, "loader: ramdisk ", initrd_run.base);
+	console_hex64(&context, "loader: ramdisk size ", initrd_size);
+	console_hex64(&context, "loader: handoff ", handoff_run.base);
 
 	/* Lists the firmware's RAM and leaves the firmware; nothing can be reported after this. */
 	status = exit_boot_services(&context, handoff, &screen);
@@ -507,10 +507,10 @@ report_failure(
 	EFI_STATUS status)
 {
 	/* Names the step and the firmware's status. */
-	console_ascii(context, "RV64 UEFI FAILED: ");
+	console_ascii(context, "loader: UEFI call failed: ");
 	console_ascii(context, operation);
 	console_ascii(context, "\n");
-	console_hex64(context, "RV64 STATUS ", status);
+	console_hex64(context, "loader: status ", status);
 
 	/* Hands the failure back to the caller, which returns it to the firmware. */
 	return status;
@@ -670,7 +670,7 @@ open_volume(
 		return status;
 
 	/* Succeeded: the volume is open. */
-	console_ascii(context, "RV64 VOLUME ");
+	console_ascii(context, "loader: volume ");
 	console_ascii(context, context->volume_uuid);
 	console_ascii(context, "\n");
 	return EFI_SUCCESS;
@@ -708,7 +708,7 @@ read_volume_serial(
 	/* Checks the boot sector and takes the serial out of it. */
 	fat_result = zbl_uefi_fat_bpb_parse(boot_sector, media->BlockSize, media->BlockSize, media->LastBlock + 1U, &fat);
 	if (fat_result != ZBL_UEFI_FAT_OK) {
-		console_ascii(context, "RV64 FAT ");
+		console_ascii(context, "loader: FAT check ");
 		console_ascii(context, zbl_uefi_fat_result_name(fat_result));
 		console_ascii(context, "\n");
 		return EFI_LOAD_ERROR;
@@ -768,10 +768,10 @@ load_configuration(
 	}
 
 	/* Succeeded: reports the kernel's path and the parameters. */
-	console_ascii(context, "RV64 KERNEL ");
+	console_ascii(context, "loader: kernel path ");
 	console_ascii(context, configuration.kernel_path);
 	console_ascii(context, "\n");
-	console_ascii(context, "RV64 PARAMS ");
+	console_ascii(context, "loader: parameters ");
 	console_ascii(context, configuration.parameter_record.text);
 	console_ascii(context, "\n");
 	return EFI_SUCCESS;
@@ -815,22 +815,22 @@ find_boot_hart(
 	/* Takes the protocol's id when it gave one, otherwise the tree's. */
 	if (!EFI_ERROR(status)) {
 		/* The protocol's id is used; a tree that disagrees is only recorded. */
-		console_hex64(context, "RV64 HART protocol ", protocol_hart);
+		console_hex64(context, "loader: boot hart from the protocol ", protocol_hart);
 		if (chosen == ZBL_FDT_HARTID_FOUND && chosen_hart != protocol_hart)
-			console_hex64(context, "RV64 HART chosen ", chosen_hart);
+			console_hex64(context, "loader: boot hart from the device tree ", chosen_hart);
 		*boot_hart = protocol_hart;
 	} else {
 		/* Without the protocol, refuses a tree that names no hart, saying why. */
 		if (chosen != ZBL_FDT_HARTID_FOUND) {
 			reason = zbl_fdt_hartid_result_name(chosen);
-			console_ascii(context, "RV64 HART chosen ");
+			console_ascii(context, "loader: boot hart from the device tree ");
 			console_ascii(context, reason);
 			console_ascii(context, "\n");
 			return status;
 		}
 
 		/* The tree's id is used. */
-		console_hex64(context, "RV64 HART chosen ", chosen_hart);
+		console_hex64(context, "loader: boot hart from the device tree ", chosen_hart);
 		*boot_hart = chosen_hart;
 	}
 
@@ -901,20 +901,20 @@ report_graphics(
 	graphics = 0;
 	status = context->boot->LocateProtocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, 0, (void **)&graphics);
 	if (EFI_ERROR(status) || graphics == 0) {
-		console_ascii(context, "RV64 GOP none\n");
+		console_ascii(context, "loader: no GOP\n");
 		return;
 	}
 
 	/* Refuses an output that describes no current mode. */
 	mode = graphics->Mode;
 	if (mode == 0 || mode->Info == 0) {
-		console_ascii(context, "RV64 GOP no mode\n");
+		console_ascii(context, "loader: the GOP has no mode\n");
 		return;
 	}
 
 	/* Reports the mode's number, resolution and pixel layout. */
 	info = mode->Info;
-	console_ascii(context, "RV64 GOP mode ");
+	console_ascii(context, "loader: GOP mode ");
 	console_decimal(context, mode->Mode);
 	console_ascii(context, " of ");
 	console_decimal(context, mode->MaxMode);
@@ -937,14 +937,14 @@ report_graphics(
 	/* Takes the screen for the handoff, or says why the kernel cannot draw on it. */
 	refusal = take_screen(mode, screen);
 	if (refusal != 0) {
-		console_ascii(context, "RV64 GOP not handed over: ");
+		console_ascii(context, "loader: the GOP is not handed over: ");
 		console_ascii(context, refusal);
 		console_ascii(context, "\n");
 		return;
 	}
 
 	/* Says that the kernel will draw on the screen. */
-	console_ascii(context, "RV64 GOP handed over\n");
+	console_ascii(context, "loader: the GOP is handed over\n");
 }
 
 /*
@@ -1311,7 +1311,7 @@ exit_boot_services(
 		return EFI_OUT_OF_RESOURCES;
 
 	/* Exits with the key of a fresh map, retrying a stale one. */
-	console_ascii(context, "RV64 UEFI EXIT\n");
+	console_ascii(context, "loader: leaving the UEFI boot services\n");
 	for (attempt = 0; attempt < EXIT_ATTEMPTS; attempt++) {
 		/* Takes the map whose key ExitBootServices consumes, and lists its firmware RAM. */
 		map_size = capacity;
@@ -1369,13 +1369,13 @@ report_reserved(
 
 	/* Says the firmware keeps more ranges than the handoff holds. */
 	if ((handoff->reserved_flags & ZBL6_RISCV64_RESERVED_OVERFLOW) != 0) {
-		console_ascii(context, "RV64 RESERVED too many firmware ranges\n");
+		console_ascii(context, "loader: too many firmware reserved ranges\n");
 		return;
 	}
 
 	/* Writes each range's start and size. */
 	for (index = 0; index < handoff->reserved_count; index++) {
-		console_ascii(context, "RV64 RESERVED ");
+		console_ascii(context, "loader: reserved ");
 		console_hex(context, handoff->reserved[index].phys);
 		console_ascii(context, " size ");
 		console_hex(context, handoff->reserved[index].size);

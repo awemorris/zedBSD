@@ -266,6 +266,7 @@ not a diagnostic record and is drawn as before.
 | `nvrtx` | the NVIDIA RTX GPU driver |
 | `amdrdna` | the AMD RDNA GPU driver |
 | `boot` | what the log measured of the boot (see below) |
+| `hal` | what the HAL read and measured while it brought the machine up (see below) |
 | `gpu` | the four GPU drivers above (not `boot`) |
 | `all` | every class |
 | `off` | no class (it adds nothing to a list) |
@@ -291,12 +292,24 @@ not a diagnostic record and is drawn as before.
   records at all; `kmsg.debug=` decides where they are shown. The detailed
   records are diagnostic records of the driver's class, so `kmsg.debug=i915
   i915.debug=display` is what draws them on the screen.
+- The HAL's lines start with `hal: ` and the loader's with `loader: `. Of the
+  HAL's lines, the start (`hal: starting the HAL`), the end (`hal: starting the
+  kernel`), a summary of each step, a failure and a feature given up are drawn
+  as before. What the HAL read of the hardware (the ACPI tables one by one, the
+  RAM probes, the timer calibration windows, one result for each CPU and the
+  exact values behind a summary) is a diagnostic record of the class `hal`: it
+  reaches `dmesg` and the debug port, and the screen only with
+  `kmsg.debug=hal`, `all` or `kmsg=console`. The HAL prints these before the
+  kernel's log runs; the early console keeps them in its copy, which the kernel
+  puts into `dmesg`, and reads the same parameter line to decide whether to
+  draw them. The loader's lines are not classified: the loader draws them as
+  before.
 - The kernel keeps what drawing the console has cost it. At `init is starting`
   and each time `a GPU device finished attaching` it logs one record of the
   class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
 
   ```text
-  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0); 0 records not timed
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0); 0 records not timed
   ```
 
   The counts are totals since the log started. The first two numbers are the
@@ -358,7 +371,7 @@ loaders do not read these keys.
   `login=` is `console`, so the meaning holds. `panic.action=halt` is
   appended before `kmsg=console`, so a record with little room keeps it first.
 - The loader prints `Boot: kernel messages (Ctrl)`, `Boot: console login
-  (Shift)` and `A64 PARAMS OVERRIDE <record>` to the firmware console and
+  (Shift)` and `loader: parameter override <record>` to the firmware console and
   debug port; on screen these are best effort. `dmesg` keeps the record the
   kernel received.
 - The keys need the firmware's extended text input (UEFI 2.1 and later);
@@ -421,7 +434,7 @@ the same PARTUUID on another disk also stops it. It reads native
 little-endian UFS read-only: direct and indirect blocks, holes as zeros and
 directories; symbolic links are not followed and no journal is replayed.
 Byte-swapped volumes and volumes larger than their partition are refused.
-Every failure prints `A64 KERN UFS <reason>` and stops; there is no fallback to
+Every failure prints `loader: kernel UFS <reason>` and stops; there is no fallback to
 a kernel on the FAT. The BIOS loaders do not read UFS and reject such a path.
 
 Older x86 handoff forms that carry no parameter record, or an empty i386

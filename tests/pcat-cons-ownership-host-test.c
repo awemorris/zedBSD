@@ -12,7 +12,7 @@
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
  * two CPUs (pcat_console_output_test_set_cpu).  One case per process:
  *
- *   pcat-cons-ownership-host-test T1 .. T8
+ *   pcat-cons-ownership-host-test T1 .. T10
  *
  * tests/pcat-cons-ownership-host-test.sh builds it, runs every case in a
  * process of its own under timeout, and runs the static checks of the call
@@ -37,6 +37,12 @@
  *       log, leaves the log as it was, and a second report does nothing
  *   T7  after the kernel published its console nothing is revealed
  *   T8  a log that lost characters is not drawn, the screen is still cleared
+ *
+ * The HAL's diagnostic lines (T9, T10):
+ *
+ *   T9  a line of the class hal is kept in the early log and not drawn when
+ *       the boot parameters do not name the class
+ *   T10 the same line is kept and drawn when they do
  *
  * The functions the fix adds are weak references, so the same test source
  * builds against a cons.c without them (the unfixed one): T1 and T2 then
@@ -63,6 +69,8 @@ extern uint64_t pcat_console_output_test_raw_state(uint32_t *, uint32_t *) __att
 
 extern void pcat_console_output_test_reset(uint32_t *, size_t) __attribute__((weak));
 extern void pcat_console_output_test_suspend(void) __attribute__((weak));
+extern void pcat_console_output_test_debug_shown(int) __attribute__((weak));
+void pcat_cons_early_debug(const char *text, unsigned length);
 extern int pcat_console_output_test_suspended(void) __attribute__((weak));
 extern uint16_t pcat_console_output_test_cell(unsigned, unsigned) __attribute__((weak));
 const char *pcat_cons_early_log(const uint32_t **lost);
@@ -554,13 +562,71 @@ t8(const char *name)
 			}
 }
 
+/* Sets up a loud console over the simulated framebuffer and returns the blank cell. */
+static int
+loud_setup(const char *name)
+{
+	if (pcat_console_output_test_reset == NULL ||
+	    pcat_console_output_test_debug_shown == NULL ||
+	    pcat_console_output_test_cell == NULL) {
+		printf("FAIL %s: cons.c has no early debug fixture\n", name);
+		return 0;
+	}
+	pcat_console_output_test_set_cpu(0);
+	pcat_console_output_test_reset(fb_pixels, FB_PIXELS);
+	return 1;
+}
+
+static void
+t9(const char *name)
+{
+	static const char line[] = "hal: hidden\n";
+	const uint32_t *lost;
+	const char *log;
+	uint16_t blank_cell;
+
+	if (!loud_setup(name)) {
+		failures++;
+		return;
+	}
+	blank_cell = pcat_console_output_test_cell(0, 0);
+
+	/* A diagnostic line of a loud console that the parameters do not ask for is kept, not drawn. */
+	pcat_console_output_test_debug_shown(0);
+	pcat_cons_early_debug(line, (unsigned)strlen(line));
+	log = pcat_cons_early_log(&lost);
+	CHECK(strcmp(log, line) == 0, "the early log has '%s'", log);
+	CHECK(pcat_console_output_test_cell(0, 0) == blank_cell, "a hidden line was drawn");
+}
+
+static void
+t10(const char *name)
+{
+	static const char line[] = "hal: shown\n";
+	const uint32_t *lost;
+	const char *log;
+
+	if (!loud_setup(name)) {
+		failures++;
+		return;
+	}
+
+	/* The same line is kept and drawn when the parameters name the class. */
+	pcat_console_output_test_debug_shown(1);
+	pcat_cons_early_debug(line, (unsigned)strlen(line));
+	log = pcat_cons_early_log(&lost);
+	CHECK(strcmp(log, line) == 0, "the early log has '%s'", log);
+	CHECK((pcat_console_output_test_cell(0, 0) & 0xffU) == 'h', "a shown line was not drawn");
+	CHECK((pcat_console_output_test_cell(0, 5) & 0xffU) == 's', "a shown line was drawn wrong");
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *name;
 
 	if (argc < 2) {
-		printf("usage: %s T1..T8\n", argv[0]);
+		printf("usage: %s T1..T10\n", argv[0]);
 		return 2;
 	}
 	name = argv[1];
@@ -580,6 +646,10 @@ main(int argc, char **argv)
 		t7(name);
 	else if (strcmp(name, "T8") == 0)
 		t8(name);
+	else if (strcmp(name, "T9") == 0)
+		t9(name);
+	else if (strcmp(name, "T10") == 0)
+		t10(name);
 	else {
 		printf("unknown case %s\n", name);
 		return 2;

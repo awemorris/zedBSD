@@ -91,7 +91,7 @@ i386_nmi_handle(
 
 		/* Bounds the console waits of the report. */
 		i386_bsp_cons_fatal();
-		hal_printf("i386 NMI cpu=%u reason=%02X eip=%08X cs=%04X\n",
+		hal_printf("hal: NMI cpu=%u reason=%02X eip=%08X cs=%04X\n",
 			   (uint32_t)cpu,
 			   (uint32_t)reason,
 			   fp->eip,

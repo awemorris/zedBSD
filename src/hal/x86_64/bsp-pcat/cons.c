@@ -59,6 +59,9 @@ static uint8_t current_attribute = 0x07U;
 static int cursor_visible = 1;
 static int console_suspended;
 
+/* Whether the boot parameters ask for the HAL's diagnostic lines on the screen (kmsg.debug=hal). */
+static int early_debug_shown;
+
 static const struct zbl6_framebuffer *framebuffer;
 static volatile uint32_t *framebuffer_pixels;
 /*
@@ -151,6 +154,8 @@ static void put_graphic_locked(int character);
 static void putc_locked(int character);
 static void write_n_locked(const char *string, unsigned length);
 static int quiet_boot(void);
+static int debug_hal_boot(void);
+static int text_has(const char *text, const char *word, unsigned length);
 static void quiet_panel_locked(void);
 static void reveal_fatal_locked(void);
 
@@ -278,6 +283,45 @@ hal_putc(
 	token = console_output_lock();
 	pcat_early_log_put(&early_log, character);
 	putc_locked(character);
+	console_output_unlock(token);
+}
+
+/*
+ * Keeps one line of the HAL's diagnostics in the copy of the early console,
+ * and draws it only when the boot parameters ask for the class hal (or the
+ * quiet boot's suspended console takes it as it takes every line).  The
+ * debug console gets every byte.
+ */
+void
+pcat_cons_early_debug(
+	const char *text,
+	unsigned length)
+{
+	struct console_output_token token;
+	unsigned index;
+	int character;
+
+	/* Ignores a missing line. */
+	if (text == NULL)
+		return;
+
+	/* Serializes the line with all console output. */
+	token = console_output_lock();
+	for (index = 0; index < length; index++) {
+		character = (unsigned char)text[index];
+		pcat_early_log_put(&early_log, character);
+
+		/* A shown line takes the whole console path, which also writes the debug console. */
+		if (early_debug_shown || console_suspended) {
+			putc_locked(character);
+			continue;
+		}
+
+		/* A hidden line reaches the copy and the debug console only. */
+#ifdef HAL_PCAT_DEBUGCON
+		asm_outb(0xe9U, (uint8_t)character);
+#endif
+	}
 	console_output_unlock(token);
 }
 
@@ -492,6 +536,18 @@ pcat_console_output_test_cell(
 }
 
 /*
+ * Sets whether the boot parameters ask for the HAL's diagnostic lines on
+ * the screen, as prekern_pcat_cons_init() reads it from the loader's line.
+ */
+void
+pcat_console_output_test_debug_shown(
+	int shown)
+{
+	/* Takes the answer the boot parameters would give. */
+	early_debug_shown = shown;
+}
+
+/*
  * Reports the simulated framebuffer cursor state.
  */
 int
@@ -555,6 +611,7 @@ prekern_pcat_cons_init(
 
 	/* Acquires output ownership before selecting the rendering backend. */
 	token = console_output_lock();
+	early_debug_shown = debug_hal_boot();
 	framebuffer = bsp_boot_framebuffer();
 	framebuffer_pixels = NULL;
 	framebuffer_cursor_drawn = 0;
@@ -707,6 +764,87 @@ quiet_boot(
 
 	/* Not a quiet boot. */
 	return 0;
+}
+
+/* Reports whether the text starts with the first length bytes of the word. */
+static int
+text_has(
+	const char *text,
+	const char *word,
+	unsigned length)
+{
+	unsigned index;
+
+	/* Compares byte by byte. */
+	for (index = 0; index < length; index++) {
+		if (text[index] != word[index])
+			return 0;
+	}
+
+	/* They are the same. */
+	return 1;
+}
+
+/*
+ * Reports whether the boot parameters ask for the HAL's diagnostic lines on
+ * the screen: kmsg=console, or a kmsg.debug= list that names hal or all.
+ */
+static int
+debug_hal_boot(
+	void)
+{
+	const char *text;
+	unsigned position;
+	unsigned start;
+	unsigned end;
+	unsigned name;
+	unsigned name_end;
+	unsigned length;
+	int shown;
+
+	/* The parameters the loader handed over. */
+	text = hal_get_arch_handoff("boot.command-line");
+	if (text == NULL)
+		return 0;
+
+	/* Each space-separated token. */
+	shown = 0;
+	position = 0;
+	while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0') {
+		/* A separator. */
+		if (text[position] == ' ' || text[position] == '\t' || text[position] == '\n' || text[position] == '\r') {
+			position++;
+			continue;
+		}
+
+		/* The token's extent. */
+		start = position;
+		while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0' && text[position] != ' ' && text[position] != '\t' && text[position] != '\n' && text[position] != '\r')
+			position++;
+		end = position;
+		length = end - start;
+
+		/* kmsg=console shows every class. */
+		if (length == 12U && text_has(text + start, "kmsg=console", 12U))
+			shown = 1;
+
+		/* A kmsg.debug= list shows the classes it names. */
+		if (length > 11U && text_has(text + start, "kmsg.debug=", 11U)) {
+			name = start + 11U;
+			while (name <= end) {
+				name_end = name;
+				while (name_end < end && text[name_end] != ',')
+					name_end++;
+				if ((name_end - name == 3U && text_has(text + name, "hal", 3U)) ||
+				    (name_end - name == 3U && text_has(text + name, "all", 3U)))
+					shown = 1;
+				name = name_end + 1U;
+			}
+		}
+	}
+
+	/* Whether any of them asked for it. */
+	return shown;
 }
 
 /*

@@ -16,6 +16,7 @@
 #include "../asm.h"
 #include "../defs.h"
 #include "../percpu.h"
+#include "../debug-log.h"
 
 #define CPUID_TSC                   (1U << 4)
 #define CPUID_TSC_ADJUST            (1U << 1)
@@ -174,9 +175,9 @@ amd64_timecounter_bsp_prepare(
 
 		candidate_source = AMD64_TIMECOUNTER_SOURCE_PIT;
 		result = AMD64_TSC_FREQUENCY_NEEDS_PIT;
-		hal_printf("A64 TIMECOUNTER KVM clock-features 0x40000001 eax=0x%x "
-		    "clocksource=%u clocksource2=%u stable_bit=%u -> PIT-calibrated TSC "
-		    "(pvclock backend TODO)\n", feat,
+		amd64_hal_debugf("hal: timecounter KVM clock features 0x40000001 eax=0x%x "
+		    "clocksource=%u clocksource2=%u stable_bit=%u; using the PIT-calibrated TSC, "
+		    "not the KVM clock\n", feat,
 		    (feat & 0x1U) ? 1U : 0U, (feat & 0x8U) ? 1U : 0U,
 		    (feat & 0x01000000U) ? 1U : 0U);
 	}
@@ -185,8 +186,8 @@ amd64_timecounter_bsp_prepare(
 	amd64_timecounter_cas_selftest();
 
 	/* Reports the complete architectural candidate metadata. */
-	hal_printf(
-		"A64 TIMECOUNTER CANDIDATE policy=%u max=%u ratio=%u/%u "
+	amd64_hal_debugf(
+		"hal: timecounter candidate policy=%u max=%u ratio=%u/%u "
 		"crystal=%u invariant=%u adjust=%u\n",
 		(unsigned)result,
 		bsp_metadata.frequency.max_basic_leaf,
@@ -227,7 +228,7 @@ amd64_timecounter_pit_complete(
 	if (candidate_source != AMD64_TIMECOUNTER_SOURCE_PIT || !measured) {
 		delta = end - start;
 		hal_printf(
-			"A64 TIMECOUNTER PIT FAIL delta=%u:%u\n",
+			"hal: timecounter PIT calibration failed: delta=%u:%u\n",
 			(uint32_t)(delta >> 32),
 			(uint32_t)delta);
 		candidate_source = AMD64_TIMECOUNTER_SOURCE_NONE;
@@ -239,8 +240,8 @@ amd64_timecounter_pit_complete(
 	/* Publishes the measured PIT-backed candidate. */
 	candidate_frequency_hz = frequency;
 	candidate_valid = 1;
-	hal_printf(
-		"A64 TIMECOUNTER PIT READY hz=%u:%u\n",
+	amd64_hal_debugf(
+		"hal: timecounter PIT calibration hz=%u:%u\n",
 		(uint32_t)(frequency >> 32),
 		(uint32_t)frequency);
 }
@@ -694,10 +695,18 @@ amd64_timecounter_complete_boot_validation(
 	/* Releases APs before printing their final stable results. */
 	__atomic_store_n(&runtime_release, 1U, __ATOMIC_RELEASE);
 	status_name = runtime_status_name(bsp_status);
-	hal_printf(
-		"A64 TIMECOUNTER READ cpu=0 status=%s reads=%u\n",
-		status_name,
-		bsp_reads);
+	if ((expected_available != 0U && bsp_status == TIMECOUNTER_RUNTIME_PASS) ||
+	    (expected_available == 0U && bsp_status == TIMECOUNTER_RUNTIME_UNAVAILABLE)) {
+		amd64_hal_debugf(
+			"hal: timecounter read on CPU 0: status=%s reads=%u\n",
+			status_name,
+			bsp_reads);
+	} else {
+		hal_printf(
+			"hal: timecounter read on CPU 0 failed: status=%s reads=%u\n",
+			status_name,
+			bsp_reads);
+	}
 
 	/* Reports the runtime result published by every admitted AP. */
 	for (cpu_index = 1U; cpu_index < cpu_count; cpu_index++) {
@@ -707,18 +716,34 @@ amd64_timecounter_complete_boot_validation(
 		if (cpu != NULL) {
 			status_name = runtime_status_name(
 				cpu->timecounter_runtime_status);
-			hal_printf(
-				"A64 TIMECOUNTER READ cpu=%u status=%s reads=%u\n",
-				cpu_index,
-				status_name,
-				cpu->timecounter_runtime_reads);
+			if ((expected_available != 0U &&
+			    cpu->timecounter_runtime_status == TIMECOUNTER_RUNTIME_PASS) ||
+			    (expected_available == 0U &&
+			    cpu->timecounter_runtime_status == TIMECOUNTER_RUNTIME_UNAVAILABLE)) {
+				amd64_hal_debugf(
+					"hal: timecounter read on CPU %u: status=%s reads=%u\n",
+					cpu_index,
+					status_name,
+					cpu->timecounter_runtime_reads);
+			} else {
+				hal_printf(
+					"hal: timecounter read on CPU %u failed: status=%s reads=%u\n",
+					cpu_index,
+					status_name,
+					cpu->timecounter_runtime_reads);
+			}
 		}
 	}
 
 	/* Publishes final ready or unavailable diagnostics. */
 	if (expected_available != 0U && runtime_valid) {
 		hal_printf(
-			"A64 TIMECOUNTER READY cpus=%u source=%s hz=%u:%u\n",
+			"hal: %u CPUs started, timestamps agree (%s, %u MHz)\n",
+			cpu_count,
+			source,
+			(uint32_t)(candidate_frequency_hz / 1000000U));
+		amd64_hal_debugf(
+			"hal: timecounter ready: cpus=%u source=%s hz=%u:%u\n",
 			cpu_count,
 			source,
 			(uint32_t)(candidate_frequency_hz >> 32),
@@ -726,7 +751,7 @@ amd64_timecounter_complete_boot_validation(
 	} else {
 		amd64_timecounter_read_state_disable(&read_state);
 		hal_printf(
-			"A64 TIMECOUNTER UNAVAILABLE cpus=%u source=%s reason=%s\n",
+			"hal: timecounter is unavailable: cpus=%u source=%s reason=%s\n",
 			cpu_count,
 			source,
 			failure_reason);
@@ -932,7 +957,6 @@ finish_ap_validation(
 	unsigned failed_generation,
 	int valid)
 {
-	const char *format;
 
 	/* Publishes the validation result before releasing the AP. */
 	cpu->timecounter_probe_valid = valid != 0;
@@ -943,20 +967,26 @@ finish_ap_validation(
 
 	/* Reports pass or failure with the best bracket evidence. */
 	if (valid) {
-		format = "A64 TIMECOUNTER AP PASS cpu=%u reason=%s generation=%u "
-		    "rounds=%u width=%u:%u\n";
+		amd64_hal_debugf(
+			"hal: timecounter AP passed: cpu=%u reason=%s generation=%u "
+			"rounds=%u width=%u:%u\n",
+			cpu->logical_id,
+			reason,
+			failed_generation,
+			probe->valid_rounds,
+			(uint32_t)(probe->width >> 32),
+			(uint32_t)probe->width);
 	} else {
-		format = "A64 TIMECOUNTER AP FAIL cpu=%u reason=%s generation=%u "
-		    "rounds=%u width=%u:%u\n";
+		hal_printf(
+			"hal: timecounter AP failed: cpu=%u reason=%s generation=%u "
+			"rounds=%u width=%u:%u\n",
+			cpu->logical_id,
+			reason,
+			failed_generation,
+			probe->valid_rounds,
+			(uint32_t)(probe->width >> 32),
+			(uint32_t)probe->width);
 	}
-	hal_printf(
-		format,
-		cpu->logical_id,
-		reason,
-		failed_generation,
-		probe->valid_rounds,
-		(uint32_t)(probe->width >> 32),
-		(uint32_t)probe->width);
 
 	/* Accepts the AP when every validation step succeeded. */
 	if (valid != 0)

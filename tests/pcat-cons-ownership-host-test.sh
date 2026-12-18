@@ -36,7 +36,7 @@ WORK=${1:-${TMPDIR:-$ROOT/build/tmp}/pcat-cons-ownership}
 CASE_TIMEOUT=${CASE_TIMEOUT:-20}
 mkdir -p "$WORK"
 CONS=${CONS_C:-$ROOT/src/hal/x86_64/bsp-pcat/cons.c}
-CASES="T1 T2 T3 T4 T5 T6 T7 T8"
+CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10"
 
 # build_cons CONS_C OUT: compiles the test against that cons.c.
 build_cons() {

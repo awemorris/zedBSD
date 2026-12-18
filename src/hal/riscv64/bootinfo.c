@@ -155,7 +155,7 @@ riscv64_boot_take_loader(
 
 	/* Describes what the second layout gave, for the boot log. */
 	if (boot_loader_extras.layout >= 2U) {
-		hal_printf("RISCV64 LOADER layout=2 reserved=%u kept=%u\n",
+		hal_printf("hal: loader layout=2 reserved=%u kept=%u\n",
 			   boot_loader_extras.reserved_given,
 			   boot_loader_extras.reserved_count);
 	}
@@ -163,7 +163,7 @@ riscv64_boot_take_loader(
 	/* Describes the screen, or why it was not taken. */
 	framebuffer = &boot_loader_extras.framebuffer;
 	if (boot_loader_extras.screen == RISCV64_LOADER_SCREEN_TAKEN) {
-		hal_printf("RISCV64 LOADER framebuffer %ux%u pitch=%u format=%u phys=%lx size=%lx\n",
+		hal_printf("hal: loader framebuffer %ux%u pitch=%u format=%u phys=%lx size=%lx\n",
 			   framebuffer->width,
 			   framebuffer->height,
 			   framebuffer->pitch,
@@ -171,7 +171,7 @@ riscv64_boot_take_loader(
 			   framebuffer->phys,
 			   framebuffer->size);
 	} else if (boot_loader_extras.screen == RISCV64_LOADER_SCREEN_REFUSED) {
-		hal_printf("RISCV64 LOADER framebuffer refused\n");
+		hal_printf("hal: the loader framebuffer is refused\n");
 	}
 
 	/* Reports why the firmware's RAM cannot all be kept. */

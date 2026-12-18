@@ -180,6 +180,17 @@ hal_memcpy(
 }
 
 /*
+ * Swallows a diagnostic line from the code under test.
+ */
+void
+amd64_hal_debugf(
+	const char *format,
+	...)
+{
+	(void)format;
+}
+
+/*
  * Swallows a log line from the code under test.
  */
 int

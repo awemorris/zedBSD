@@ -21,6 +21,7 @@
 #include "../asm.h"
 #include "../defs.h"
 #include "../space.h"
+#include "../debug-log.h"
 
 #define LAPIC_ID            0x020U
 #define LAPIC_VERSION       0x030U
@@ -229,7 +230,7 @@ prekern_amd64_lapic_init(
 	present = acpi_has_apic_id(acpi, apic_id);
 	if (!present) {
 		hal_printf(
-			"A64 APIC PREFLIGHT FAIL id=%u result=madt-id-missing\n",
+			"hal: APIC preflight failed: id=%u result=madt-id-missing\n",
 			apic_id);
 		return HAL_ERR_UNSUPPORTED;
 	}
@@ -238,7 +239,7 @@ prekern_amd64_lapic_init(
 	if (!lapic_x2apic) {
 		error = amd64_device_map(acpi->lapic_address, 4096, &mmio);
 		if (error != HAL_OK) {
-			hal_puts("A64 LAPIC MAP FAIL\n");
+			hal_puts("hal: the local APIC could not be mapped\n");
 			return HAL_ERR_UNSUPPORTED;
 		}
 
@@ -254,7 +255,7 @@ prekern_amd64_lapic_init(
 	if (mmio_id != apic_id) {
 		mmio_id = amd64_lapic_id();
 		hal_printf(
-			"A64 LAPIC ID FAIL cpuid=%u mmio=%u\n",
+			"hal: the local APIC id differs: cpuid=%u mmio=%u\n",
 			apic_id,
 			mmio_id);
 		return HAL_ERR_UNSUPPORTED;
@@ -264,10 +265,12 @@ prekern_amd64_lapic_init(
 	lapic_ready = true;
 	init_registers();
 	hal_printf(
-		"A64 LAPIC READY id=%u base=%08X mode=%s\n",
+		"hal: local APIC %u is ready in %s mode\n",
 		apic_id,
-		lapic_physical_address,
-		lapic_x2apic ? "x2apic" : "xapic");
+		lapic_x2apic ? "x2APIC" : "xAPIC");
+	amd64_hal_debugf("hal: local APIC %u base=%08X\n",
+		apic_id,
+		lapic_physical_address);
 
 	/* Reports successful BSP local APIC initialization. */
 	return HAL_OK;
@@ -321,7 +324,7 @@ amd64_lapic_init_secondary(
 	if (mmio_id != actual_apic_id) {
 		mmio_id = amd64_lapic_id();
 		hal_printf(
-			"A64 LAPIC AP ID FAIL expected=%u mmio=%u\n",
+			"hal: the local APIC id of an application CPU differs: expected=%u mmio=%u\n",
 			actual_apic_id,
 			mmio_id);
 		*failure_reason = AMD64_APIC_POLICY_ID_MISMATCH;
@@ -907,7 +910,6 @@ preflight_cpu(
 	uint32_t *actual_apic_id)
 {
 	struct amd64_apic_policy_input input;
-	const char *format;
 	const char *result_name;
 	uint64_t capabilities;
 	uint32_t max_leaf;
@@ -971,29 +973,35 @@ preflight_cpu(
 	input.expected_apic_id = expected_apic_id;
 	result = amd64_apic_policy_evaluate(&input, actual_apic_id);
 
-	/* Selects the stable diagnostic format and policy name. */
-	if (amd64_apic_policy_accepted(result)) {
-		format = "A64 APIC PREFLIGHT PASS id=%u base=%08X:%08X "
-		    "madt=%08X lock=%u result=%s\n";
-	} else {
-		format = "A64 APIC PREFLIGHT FAIL id=%u base=%08X:%08X "
-		    "madt=%08X lock=%u result=%s\n";
-	}
-
 	/* Selects the printable lock bit only when the MSR was valid. */
 	if (input.lock_status_valid)
 		lock_status = (unsigned)(input.xapic_disable_status & 1U);
 	else
 		lock_status = 0U;
 	result_name = amd64_apic_policy_result_name(result);
-	hal_printf(
-		format,
-		*actual_apic_id,
-		(uint32_t)(input.apic_base >> 32),
-		(uint32_t)input.apic_base,
-		physical_address,
-		lock_status,
-		result_name);
+
+	/* A pass is a diagnostic line; a failure is always shown. */
+	if (amd64_apic_policy_accepted(result)) {
+		amd64_hal_debugf(
+			"hal: APIC preflight passed: id=%u base=%08X:%08X "
+			"madt=%08X lock=%u result=%s\n",
+			*actual_apic_id,
+			(uint32_t)(input.apic_base >> 32),
+			(uint32_t)input.apic_base,
+			physical_address,
+			lock_status,
+			result_name);
+	} else {
+		hal_printf(
+			"hal: APIC preflight failed: id=%u base=%08X:%08X "
+			"madt=%08X lock=%u result=%s\n",
+			*actual_apic_id,
+			(uint32_t)(input.apic_base >> 32),
+			(uint32_t)input.apic_base,
+			physical_address,
+			lock_status,
+			result_name);
+	}
 
 	/* Returns the evaluated APIC policy result. */
 	return result;
@@ -1096,7 +1104,7 @@ calibrate_timer(
 	stage = "complete";
 	port61 = 0U;
 	polls = 0U;
-	hal_puts("A64 TIMER CAL BEGIN\n");
+	amd64_hal_debugf("hal: timer calibration starts\n");
 
 	/* Learns whether CPUID gave the TSC's rate or a PIT window must measure it. */
 	tsc_policy = amd64_timecounter_bsp_prepare();
@@ -1120,11 +1128,11 @@ calibrate_timer(
 	/* Reports which reference times the windows. */
 	if (tsc_reference) {
 		hal_printf(
-			"A64 TIMER CAL source=tsc hz=%llu window=%llu\n",
+			"hal: timer calibration source=tsc hz=%llu window=%llu\n",
 			(unsigned long long)tsc_frequency,
 			(unsigned long long)tsc_window);
 	} else {
-		hal_puts("A64 TIMER CAL source=pit\n");
+		amd64_hal_debugf("hal: timer calibration source=pit\n");
 	}
 
 	/*
@@ -1169,7 +1177,7 @@ calibrate_timer(
 			write_reg(LAPIC_TIMER_INITIAL, 0);
 			amd64_timecounter_bsp_abort();
 			hal_printf(
-				"A64 TIMER CAL TIMEOUT stage=%s port61=%02X "
+				"hal: timer calibration timed out: stage=%s port61=%02X "
 				"lapic-current=%08X polls=%u\n",
 				stage,
 				port61,
@@ -1180,7 +1188,7 @@ calibrate_timer(
 
 		/* The APIC counts down: the window is the difference of its two samples. */
 		window_elapsed[window] = lapic_start - lapic_end;
-		hal_printf("A64 TIMER CAL WINDOW %u elapsed=%u\n", window, window_elapsed[window]);
+		amd64_hal_debugf("hal: timer calibration window %u elapsed=%u\n", window, window_elapsed[window]);
 
 		/* Keeps the shortest window, which no delay has lengthened most. */
 		if (window_elapsed[window] < elapsed) {
@@ -1198,7 +1206,7 @@ calibrate_timer(
 		write_reg(LAPIC_LVT_TIMER, LAPIC_MASKED | INT_IRQ_BASE);
 		amd64_timecounter_bsp_abort();
 		hal_printf(
-			"A64 TIMER CAL INVALID elapsed=%u\n",
+			"hal: timer calibration is invalid: elapsed=%u\n",
 			elapsed);
 		return HAL_ERR_STATE;
 	}
@@ -1219,7 +1227,7 @@ calibrate_timer(
 	}
 
 	/* Reports the period the timers are calibrated to. */
-	hal_printf("A64 TIMER CAL READY ticks=%u\n", timer_base);
+	amd64_hal_debugf("hal: timer calibration is done: ticks=%u\n", timer_base);
 
 	/* Succeeded: timer_base holds the period every CPU's timer is a multiple of. */
 	return HAL_OK;
@@ -1244,7 +1252,7 @@ choose_tick_source(
 	/* Keeps the periodic timer when the build asks for it. */
 	tick_base_tsc = 0U;
 	if (LAPIC_TICK_TSC_DEADLINE == 0) {
-		hal_puts("A64 TIMER TICK source=periodic\n");
+		amd64_hal_debugf("hal: timer tick source=periodic\n");
 		return;
 	}
 
@@ -1262,14 +1270,14 @@ choose_tick_source(
 
 	/* Keeps the periodic timer when the period is unknown or this CPU lacks the mode. */
 	if (period == 0U || !has_mode) {
-		hal_puts("A64 TIMER TICK source=periodic\n");
+		amd64_hal_debugf("hal: timer tick source=periodic\n");
 		return;
 	}
 
 	/* Publishes the period every CPU's deadlines are multiples of. */
 	tick_base_tsc = period;
-	hal_printf(
-		"A64 TIMER TICK source=tsc-deadline period=%llu\n",
+	amd64_hal_debugf(
+		"hal: timer tick source=tsc-deadline period=%llu\n",
 		(unsigned long long)period);
 }
 

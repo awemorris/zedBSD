@@ -350,8 +350,9 @@ there (OVMF keeps its own data from 8 MiB, so a kernel image larger than about
 address when that is free and otherwise at the lowest 2 MiB-aligned run of
 conventional memory below 1 GiB that holds it; the HAL maps the fixed virtual
 range onto whichever physical range was used. The loader prints
-`A64 KERN LINK`, `A64 KERN SIZE` and `A64 KERN LOAD` (plus `A64 KERN
-RELOCATED` when moved), and the HAL prints `A64 KERNEL link=... load=...`.
+`loader: kernel link`, `loader: kernel size` and `loader: kernel load` (plus
+`loader: the kernel is relocated away from the linked address` when moved), and the
+HAL logs `hal: kernel image link=... load=...` (shown on the screen with `kmsg.debug=hal`).
 The optional `kernel_phys=` line in `zedbsd.cfg` controls the choice:
 
 | Value | Effect |
@@ -361,7 +362,7 @@ The optional `kernel_phys=` line in `zedbsd.cfg` controls the choice:
 | `0x...` | that 2 MiB-aligned physical address only, e.g. `kernel_phys=0x2000000` to exercise relocation |
 
 When placement fails the loader lists the firmware memory descriptors below
-1 GiB (`A64 KERN MAP t=<type> <start> +<pages>`). The BIOS loader always
+1 GiB (`loader: kernel map t=<type> <start> +<pages>`). The BIOS loader always
 loads at the linked address and ignores this setting.
 
 ## Failure diagnosis
@@ -376,7 +377,7 @@ loads at the linked address and ignores this setting.
   [kernel boot parameters](../specs/kernel-boot-parameters.md#8-boot-keys-amd64-uefi), section 8.
 - Configuration/kernel error before the kernel banner: inspect the selected
   FAT file, exact path, required directive and firmware path.
-- `A64 KERN UFS <reason>` before the kernel banner: the UEFI loader could not
+- `loader: kernel UFS <reason>` before the kernel banner: the UEFI loader could not
   read a `rootpart:` path. `duplicate PARTUUID` means another attached disk
   has a partition with the root's PARTUUID (for example a copy of the
   installed disk): detach it. Other reasons name a missing root partition, an

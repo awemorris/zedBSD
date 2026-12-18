@@ -169,7 +169,7 @@ arm64_smp_configure(
 		cpu_count++;
 	}
 
-	hal_printf("ARM64 SMP %u CPUs (device tree %u, limit %u)\n",
+	hal_printf("hal: %u CPUs (device tree %u, limit %u)\n",
 		   cpu_count, info->cpu_count, limit);
 }
 
@@ -257,6 +257,9 @@ hal_cpu_start_others(
 		if (error != HAL_OK)
 			return error;
 	}
+
+	/* Reports that every CPU is up in one line. */
+	hal_printf("hal: %u CPUs started\n", (uint32_t)cpu_count);
 
 	/* Succeeded: every CPU the kernel was told about is up. */
 	return HAL_OK;
@@ -590,7 +593,7 @@ start_one(
 	entry_phys = arm64_direct_to_phys((const void *)arm64_secondary_entry);
 	error = arm64_bsp_cpu_release(&cpu_entry[cpu], entry_phys);
 	if (error != HAL_OK) {
-		hal_printf("ARM64 SMP cpu %u (core %u) was not released (%d); "
+		hal_printf("hal: CPU %u (core %u) was not released (%d); "
 			   "add cpus=1 to cmdline.txt to boot on one CPU\n",
 			   (uint32_t)cpu,
 			   (uint32_t)core,
@@ -614,7 +617,7 @@ start_one(
 		/* A core that does not come up within the wait is reported. */
 		__asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(now) : : "memory");
 		if (now >= deadline) {
-			hal_printf("ARM64 SMP cpu %u (core %u) did not come up; "
+			hal_printf("hal: CPU %u (core %u) did not come up; "
 				   "add cpus=1 to cmdline.txt to boot on one CPU\n",
 				   (uint32_t)cpu,
 				   (uint32_t)core);
@@ -626,9 +629,6 @@ start_one(
 		/* Lets the other hardware thread run while the core starts. */
 		hal_atomic_relax();
 	}
-
-	/* Reports the core in the boot log. */
-	hal_printf("ARM64 SMP cpu %u online (core %u)\n", (uint32_t)cpu, (uint32_t)core);
 
 	/* Succeeded: the core runs its initial task. */
 	return HAL_OK;

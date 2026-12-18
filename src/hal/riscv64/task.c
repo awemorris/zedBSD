@@ -971,7 +971,7 @@ riscv64_context_selftest(
 		HAL_FATAL("riscv64 context selftest second switch");
 
 	/* Reports that both switches came back. */
-	hal_puts("RISCV64 CONTEXT PASS\n");
+	hal_puts("hal: context switch self-test passed\n");
 }
 
 /* Lists a new task and counts its kernel stack. */
