@@ -600,6 +600,40 @@ case_place(void)
 	check_int(x, INT32_MAX, "P2 extreme x clamps");
 	check_int(y, INT32_MAX, "P2 extreme y clamps");
 
+	/* With top 0 it is the old centring (half the difference, plus the step, not below 0) for every size. */
+	{
+		int32_t out_w;
+		int32_t out_h;
+		int32_t win_w;
+		int32_t win_h;
+		int32_t step;
+		int32_t want_x;
+		int32_t want_y;
+		unsigned mismatches;
+
+		mismatches = 0U;
+		for (out_w = 1; out_w <= 2001; out_w += 250) {
+			for (out_h = 1; out_h <= 1501; out_h += 250) {
+				for (win_w = 1; win_w <= 2400; win_w += 211) {
+					for (win_h = 1; win_h <= 1800; win_h += 173) {
+						for (step = 0; step <= 168; step += 24) {
+							want_x = (out_w - win_w) / 2 + step;
+							want_y = (out_h - win_h) / 2 + step;
+							if (want_x < 0)
+								want_x = 0;
+							if (want_y < 0)
+								want_y = 0;
+							kwl_plain_place(out_w, out_h, 0, win_w, win_h, step, &x, &y);
+							if (x != want_x || y != want_y)
+								mismatches++;
+						}
+					}
+				}
+			}
+		}
+		check_int(mismatches, 0, "P2 top 0 matches the old centring");
+	}
+
 	check_int(kwl_plain_clamp_top(44, 10), 44, "P2 clamp above");
 	check_int(kwl_plain_clamp_top(44, 50), 50, "P2 clamp below");
 	check_int(kwl_plain_clamp_top(44, 44), 44, "P2 clamp at");

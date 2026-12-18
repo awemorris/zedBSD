@@ -891,8 +891,8 @@ resize_anchor(
 
 /*
  * Tells the highest a window's image may be: under the glass look's system
- * bar and title bar on the anchor, under a title bar at a head's top
- * (ws113-p015), or the output's top.
+ * bar and title bar on the anchor, under a title bar at a head's top, under
+ * the plain look's bar on the anchor, or the output's top.
  */
 static int32_t
 window_lowest(
@@ -902,10 +902,6 @@ window_lowest(
 	struct kwl_plane_rect outputs[KWL_PLANE_SLOTS];
 	unsigned count;
 	unsigned slot;
-
-	/* The plain look puts windows anywhere. */
-	if (!server->glass)
-		return 0;
 
 	/* The window's output (the anchor when it is not shown). */
 	count = kwl_outputs(server, outputs);

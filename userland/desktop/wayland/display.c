@@ -23,6 +23,7 @@
 
 #include "desktop.h"
 #include "kwl.h"
+#include "plain-bar-layout.h"
 #include "popup.h"
 #include "toplevel.h"
 #include "extras.h"
@@ -557,7 +558,7 @@ kwl_output_top_window(
 /*
  * Centres a window at its current size: in the glass look in the space
  * under the system bar and a title bar (kept inside it), otherwise on the
- * output (ws035-p138).
+ * output (below the plain look's bar).
  */
 void
 kwl_window_centre(
@@ -584,13 +585,8 @@ kwl_window_centre(
 		return;
 	}
 
-	/* Otherwise the output's centre, not above or left of it. */
-	surface->x = ((int32_t)server->width - (int32_t)width) / 2;
-	surface->y = ((int32_t)server->height - (int32_t)height) / 2;
-	if (surface->x < 0)
-		surface->x = 0;
-	if (surface->y < 0)
-		surface->y = 0;
+	/* Otherwise the centre of the output below the plain look's bar (the whole output without one), not above or left of it. */
+	kwl_plain_place((int32_t)server->width, (int32_t)server->height, kwl_plain_bar_top(server), (int32_t)width, (int32_t)height, 0, &surface->x, &surface->y);
 }
 
 /*
@@ -750,13 +746,8 @@ place_window(
 		return;
 	}
 
-	/* Centred on the output. */
-	surface->x = ((int32_t)server->width - width) / 2 + step;
-	surface->y = ((int32_t)server->height - height) / 2 + step;
-	if (surface->x < 0)
-		surface->x = 0;
-	if (surface->y < 0)
-		surface->y = 0;
+	/* Centred on the output below the plain look's bar (the whole output without one). */
+	kwl_plain_place((int32_t)server->width, (int32_t)server->height, kwl_plain_bar_top(server), width, height, step, &surface->x, &surface->y);
 }
 
 /*

@@ -2925,7 +2925,7 @@ kwl_glass_output_resized(
 			height = 0U;
 			kwl_decoration_geometry(surface, &width, &height);
 
-			/* The space: the glass look's under the system bar, or the output. */
+			/* The space: the glass look's under the system bar, the plain look's under its bar's band, or the output. */
 			space_x = 0;
 			space_y = 0;
 			space_width = (int32_t)server->width;
@@ -2934,6 +2934,9 @@ kwl_glass_output_resized(
 				space_x = KWL_GLASS_MARGIN;
 				space_y = KWL_GLASS_TOP;
 				kwl_glass_space(server, &space_width, &space_height);
+			} else {
+				space_y = kwl_plain_bar_top(server);
+				space_height -= space_y;
 			}
 
 			/* The window's place. */
