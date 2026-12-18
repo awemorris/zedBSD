@@ -1875,7 +1875,7 @@ drv_xe_native_cdclk_raise(
 	wanted_khz = need_khz;
 	if (native->cdclk.base_khz > wanted_khz)
 		wanted_khz = native->cdclk.base_khz;
-	target_khz = drv_xe_cdclk_lowest(wanted_khz);
+	target_khz = drv_xe_cdclk_lowest(native->cdclk.traits, wanted_khz);
 	if (target_khz == 0U)
 		return ENOSPC;
 
