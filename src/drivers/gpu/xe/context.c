@@ -203,13 +203,14 @@ drv_xe_context_create(
 	}
 
 	/* The ring, empty, and the page tables the context runs in. */
-	drv_xe_lrc_set_ring(context->image,
+	drv_xe_lrc_set_ring(layout,
+			    context->image,
 			    (uint32_t)context->object.ggtt_address + image_bytes,
 			    XE_CONTEXT_RING_BYTES,
 			    0U,
 			    0U);
 	if (root != 0U) {
-		drv_xe_lrc_set_page_tables(context->image, root, address_space);
+		drv_xe_lrc_set_page_tables(layout, context->image, root, address_space);
 		context->page_tables = 1U;
 	}
 
@@ -440,6 +441,7 @@ drv_xe_context_submit(
 	struct drv_gpu_completion *completion,
 	uint32_t *seqno)
 {
+	const struct xe_graphics_ip *graphics;
 	struct xe_submission *submission;
 	struct xe_ring_job job;
 	struct xe_gt *gt;
@@ -487,8 +489,12 @@ drv_xe_context_submit(
 		job.batch_in_page_tables = context->page_tables;
 		job.seqno_address = (uint32_t)context->object.ggtt_address + XE_LRC_SEQNO_OFFSET;
 		job.seqno = context->next_seqno;
-		if (gt->device->gts[XE_GT_PRIMARY].version.version_x100 >= 2000U)
+
+		/* The closing flush's untyped cache and the depth-only flush before it, as the primary GT's IP asks. */
+		graphics = gt->device->gts[XE_GT_PRIMARY].graphics;
+		if (graphics->no_untyped_flush == 0U)
 			job.untyped_flush = 1U;
+		job.depth_flush_first = graphics->render_flush_depth_first;
 
 		count = drv_xe_ring_job(&job, submission->words, XE_SUBMIT_WORDS_MAX + XE_RING_JOB_WORDS_MAX);
 
