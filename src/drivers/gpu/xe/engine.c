@@ -50,6 +50,7 @@
 
 static unsigned xe_engine_guc_class(unsigned hw_class);
 static enum xe_wake_domain xe_engine_domain(const struct xe_engine_info *info);
+static int xe_engine_sets_default_control(const struct xe_gt *gt);
 static void xe_engine_list_registers(struct xe_engine *engine, unsigned unit_mode);
 static void xe_engine_list_settings(struct xe_engine *engine, enum xe_setting_place place, unsigned unit_mode);
 static void xe_engine_add_register(struct xe_engine *engine, uint32_t offset, uint32_t flags);
@@ -344,8 +345,28 @@ xe_engine_domain(
 }
 
 /*
+ * Reports whether a GT's engines take the default object control of
+ * commands that name none: the primary GT's always, the media GT's when
+ * the primary GT's IP writes it on every engine.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_hw_engine.c
+ * lines 411 to 419 (hw_engine_setup_default_state(): RING_CMD_CCTL on
+ * every engine).
+ */
+static int
+xe_engine_sets_default_control(
+	const struct xe_gt *gt)
+{
+	if (gt->graphics != NULL)
+		return 1;
+	if (gt->device->gts[XE_GT_PRIMARY].graphics->cmd_cctl_all_engines != 0U)
+		return 1;
+	return 0;
+}
+
+/*
  * Works out an engine's register list: the default controls the driver
- * sets on the primary GT's engines, then the mode, the status page and the
+ * sets on the engines that take them, then the mode, the status page and the
  * interrupt mask of every engine, the unit mode on the render reset
  * domain's engine, and the idle delay where the IP needs it.
  *
@@ -365,13 +386,12 @@ xe_engine_list_registers(
 	gt = engine->gt;
 	base = engine->info->mmio_base;
 
-	/* The controls the driver sets on the primary GT's engines. */
+	/* The controls the driver sets on the engines that take them. */
 	engine->register_count = 0U;
-	if (gt->graphics != NULL) {
+	if (xe_engine_sets_default_control(gt) != 0)
 		xe_engine_add_register(engine, base + XE_ENGINE_DEFAULT_CONTROL, XE_ADS_REGISTER_MASKED);
-		if (gt->graphics->priority_memory_read != 0U)
-			xe_engine_add_register(engine, base + XE_ENGINE_STREAMER_CHICKEN, XE_ADS_REGISTER_MASKED);
-	}
+	if (gt->graphics != NULL && gt->graphics->priority_memory_read != 0U)
+		xe_engine_add_register(engine, base + XE_ENGINE_STREAMER_CHICKEN, XE_ADS_REGISTER_MASKED);
 
 	/* The IP's settings of the engine, and of the render reset domain on its first engine. */
 	xe_engine_list_settings(engine, XE_SETTING_ENGINE, unit_mode);
@@ -577,8 +597,8 @@ xe_engine_apply_settings(
 /*
  * Programs one engine with its domain awake: the compute engines on (on
  * the render reset domain's engine), the status writes masked, the status
- * page, the mode, the ring not stopped, the defaults of the primary GT's
- * engines, the IP's settings of the engine (and of the render reset
+ * page, the mode, the ring not stopped, the defaults of the engines that
+ * take them, the IP's settings of the engine (and of the render reset
  * domain on its first engine), and the idle delay.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
@@ -619,9 +639,9 @@ xe_engine_program(
 	drv_xe_mmio_write32(&gt->mmio, base + XE_ENGINE_RING_MODE, XE_ENGINE_RING_STOP << XE_MASKED_SHIFT);
 	(void)drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_RING_MODE);
 
-	/* The primary GT's engines read and write uncached where a command names no object control. */
-	if (gt->graphics != NULL) {
-		uncached = gt->graphics->mocs_uncached;
+	/* The engines read and write uncached where a command names no object control: the primary GT's, and the media GT's where the IP asks. */
+	if (xe_engine_sets_default_control(gt) != 0) {
+		uncached = gt->device->gts[XE_GT_PRIMARY].graphics->mocs_uncached;
 		field = (XE_ENGINE_CONTROL_FIELD << XE_ENGINE_WRITE_CONTROL_SHIFT) |
 			(XE_ENGINE_CONTROL_FIELD << XE_ENGINE_READ_CONTROL_SHIFT);
 		drv_xe_mmio_write32(&gt->mmio,
@@ -629,13 +649,13 @@ xe_engine_program(
 				    (field << XE_MASKED_SHIFT) |
 				    (uncached << XE_ENGINE_WRITE_CONTROL_SHIFT) |
 				    (uncached << XE_ENGINE_READ_CONTROL_SHIFT));
-
-		/* Memory reads at the command streamer's priority, where the IP has it. */
-		if (gt->graphics->priority_memory_read != 0U)
-			drv_xe_mmio_write32(&gt->mmio,
-					    base + XE_ENGINE_STREAMER_CHICKEN,
-					    (XE_ENGINE_PRIORITY_READ << XE_MASKED_SHIFT) | XE_ENGINE_PRIORITY_READ);
 	}
+
+	/* Memory reads at the command streamer's priority, where the IP has it. */
+	if (gt->graphics != NULL && gt->graphics->priority_memory_read != 0U)
+		drv_xe_mmio_write32(&gt->mmio,
+				    base + XE_ENGINE_STREAMER_CHICKEN,
+				    (XE_ENGINE_PRIORITY_READ << XE_MASKED_SHIFT) | XE_ENGINE_PRIORITY_READ);
 
 	/* The IP's settings: the GT's on the engine's registers, the engine's own, and the reset domain's. */
 	error = xe_engine_apply_settings(engine, XE_SETTING_GT, unit_mode);
