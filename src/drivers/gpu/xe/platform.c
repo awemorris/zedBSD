@@ -1234,8 +1234,8 @@ static const struct xe_media_ip xe_media_ips[] = {
  * (intel_dmc_wl_sanitize_param()).
  */
 static const struct xe_display_ip xe_display_ips[] = {
-	{ 2000U, "Xe2_LPD", 4U, 1U, 0x8000U, 0x00000002U, 0U },
-	{ 1400U, "Xe_LPD+", 4U, 0U, 0x7000U, 0U, 0U }
+	{ 2000U, "Xe2_LPD", 4U, 1U, 0x8000U, 0x00000002U, 0U, 0U },
+	{ 1400U, "Xe_LPD+", 4U, 0U, 0x7000U, 0U, 0U, 0U }
 };
 
 /*
@@ -1583,6 +1583,42 @@ drv_xe_platform_product_traits(
 
 	/* The driver does not attach the product, so it has no traits. */
 	return 0U;
+}
+
+/*
+ * Reports the traits of a display version on a product.
+ *
+ * Touches no hardware: the traits are the version's, and the product
+ * decides only the HDMI miscellaneous control of a C20 PHY.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * lines 2341 to 2373 (is_arrowlake_s_by_host_bridge(),
+ * intel_c20_hdmi_tmds_tx_cgf_1()).
+ */
+uint32_t
+drv_xe_platform_display_traits(
+	const struct xe_display_ip *display,
+	uint16_t product)
+{
+	uint32_t traits;
+	unsigned product_traits;
+
+	/* A display the driver does not know has no differences. */
+	if (display == NULL)
+		return 0U;
+
+	/* The version's differences from display 20. */
+	traits = display->traits;
+
+	/* The U-series products of a version with the termination 2 take the miscellaneous control 3. */
+	product_traits = drv_xe_platform_product_traits(product);
+	if ((traits & XE_DISPLAY_C20_HDMI_TERM2) != 0U) {
+		if ((product_traits & XE_PRODUCT_U_SERIES) != 0U)
+			traits |= XE_DISPLAY_C20_HDMI_MISC3;
+	}
+
+	/* Succeeded: the version's traits on this product. */
+	return traits;
 }
 
 /*

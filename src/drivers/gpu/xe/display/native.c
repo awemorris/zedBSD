@@ -906,8 +906,12 @@ drv_xe_native_init(
 		return ENOENT;
 	}
 
-	/* Reads the firmware's pipe and plane, writing nothing. */
+	/*
+	 * Reads the firmware's pipe and plane, writing nothing.  The probe
+	 * reads registers only; it still needs the version's layout.
+	 */
 	drv_xe_de_init(&probe, &device->gts[XE_GT_PRIMARY].mmio, NULL);
+	drv_xe_de_traits_set(&probe, device->de_power.traits);
 	xe_native_read(&probe, memory->planes[0].pipe, &firmware);
 
 	/* Decides whether they can be taken over. */
@@ -4011,9 +4015,9 @@ xe_native_read_more(
 
 	/* The pipe DMC's control, the port's clock, the PHY's buffer controls (the lane reversal and the width in the first), the DDI's buffer and clock valid frequency, and the transcoder's ALPM control. */
 	firmware->pipedmc = drv_xe_de_read(de, XE_NATIVE_PIPEDMC_CONTROL + firmware->pipe * XE_NATIVE_PIPEDMC_STRIDE);
-	firmware->port_clock = drv_xe_de_read(de, drv_xe_cx0_register(XE_PORT_A, XE_CX0_REGISTER_CLOCK));
+	firmware->port_clock = drv_xe_de_read(de, drv_xe_cx0_register(drv_xe_de_traits(de), XE_PORT_A, XE_CX0_REGISTER_CLOCK));
 	for (index = 0U; index < XE_NATIVE_PORT_BUFS; index++)
-		firmware->port_buf[index] = drv_xe_de_read(de, drv_xe_cx0_register(XE_PORT_A, XE_CX0_REGISTER_BUF_CTL1 + index));
+		firmware->port_buf[index] = drv_xe_de_read(de, drv_xe_cx0_register(drv_xe_de_traits(de), XE_PORT_A, XE_CX0_REGISTER_BUF_CTL1 + index));
 	firmware->ddi_buf = drv_xe_de_read(de, XE_NATIVE_DDI_BUF);
 	firmware->ddi_valfreq = drv_xe_de_read(de, XE_NATIVE_DDI_VALFREQ);
 	firmware->alpm = drv_xe_de_read(de, XE_NATIVE_ALPM + firmware->pipe * XE_DE_PLANE_PIPE_STRIDE);

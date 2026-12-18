@@ -163,9 +163,10 @@ drv_xe_aux_unpack(
 	uint8_t *bytes,
 	unsigned count);
 
-/* Reports the control register of an AUX channel on display 20 (0 for a channel it lacks). */
+/* Reports the control register of an AUX channel on a display of the given traits (0 for a channel it lacks). */
 uint32_t
 drv_xe_aux_control(
+	uint32_t traits,
 	unsigned channel);
 
 #endif /* DRIVERS_GPU_XE_DISPLAY_AUX_H */

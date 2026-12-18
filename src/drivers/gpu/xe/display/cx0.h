@@ -227,25 +227,39 @@ drv_xe_c20_hdmi_pll(
 	uint32_t clock_khz,
 	struct xe_c20_pll *pll);
 
-/* Reports the port's register block in the PICA on display 20 (0 for a DDI it lacks). */
+/*
+ * Reports the start of a port's register block (0 for a DDI the display
+ * lacks).  On a display with XE_DISPLAY_LEGACY_AB the blocks of ports A
+ * and B are laid out apart from the Type-C ports' and their first buffer
+ * control is not at the start: take a register's offset from
+ * drv_xe_cx0_register().
+ */
 uint32_t
 drv_xe_cx0_base(
+	uint32_t traits,
 	unsigned ddi);
 
-/* The registers of a port's block drv_xe_cx0_register() reports: the three buffer controls and the clock control. */
+/*
+ * The registers of a port's block drv_xe_cx0_register() reports: the three
+ * buffer controls, the clock control, and lane 0's message bus control,
+ * status and timer (lane 1's are four bytes further).
+ */
 #define XE_CX0_REGISTER_BUF_CTL1	0U
 #define XE_CX0_REGISTER_BUF_CTL2	1U
 #define XE_CX0_REGISTER_BUF_CTL3	2U
 #define XE_CX0_REGISTER_CLOCK		3U
+#define XE_CX0_REGISTER_M2P		4U
+#define XE_CX0_REGISTER_P2M		5U
+#define XE_CX0_REGISTER_TIMER		6U
 
 /*
- * Reports the offset of one of a port's registers in the PICA on display 20
- * (XE_CX0_REGISTER_*; 0 for a DDI the display lacks or a register it has
- * not).  The takeover reads the firmware's words from these, not from the
- * addresses of display 14, which display 20 does not use.
+ * Reports the offset of one of a port's registers (XE_CX0_REGISTER_*; 0
+ * for a DDI the display lacks or a register it has not), on a display of
+ * the given traits.  The takeover reads the firmware's words from these.
  */
 uint32_t
 drv_xe_cx0_register(
+	uint32_t traits,
 	unsigned ddi,
 	unsigned which);
 

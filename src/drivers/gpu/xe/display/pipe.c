@@ -1604,7 +1604,7 @@ drv_xe_pipe_ddi_buffer_on(
 
 	/* The die-to-die link first. */
 	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
-	port = drv_xe_cx0_base(ddi);
+	port = drv_xe_cx0_base(drv_xe_de_traits(de), ddi);
 	(void)drv_xe_de_rmw(de, buffer, 0U, XE_DDI_D2D);
 	error = drv_xe_de_wait(de, buffer, XE_DDI_D2D_STATE, XE_DDI_D2D_STATE, XE_DDI_D2D_US, &last);
 	if (error != 0)
@@ -1648,7 +1648,7 @@ drv_xe_pipe_transcoder_buffer_off(
 	/* The buffer off, until the PHY is idle. */
 	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
 	(void)drv_xe_de_rmw(de, buffer, XE_DDI_BUFFER_ON, 0U);
-	error = drv_xe_de_wait(de, drv_xe_cx0_base(ddi), XE_PORT_BUF_IDLE, XE_PORT_BUF_IDLE, XE_DDI_BUFFER_US, &last);
+	error = drv_xe_de_wait(de, drv_xe_cx0_base(drv_xe_de_traits(de), ddi), XE_PORT_BUF_IDLE, XE_PORT_BUF_IDLE, XE_DDI_BUFFER_US, &last);
 	if (error != 0)
 		kern_logf("xe: pipe: DDI %u: the buffer did not go idle (0x%08x)\n", ddi, (unsigned)last);
 
