@@ -19,7 +19,12 @@
  * - mseAppend(source, buffer, data, offset, windowStart, windowEnd): the
  *   append's flags, or -1 for an append error (the stream's decode error).
  * - mseBuffered(source, buffer): an array of start and end numbers.
- * - mseDuration(source), mseSetDuration(source, value), mseEnd(source, error).
+ * - mseDuration(source), mseSetDuration(source, value), mseEnd(source, error)
+ *   (error -1: an ended stream goes on).
+ * - mseErase(source, buffer, start, end): remove().
+ * - mseReset(source, buffer, changeType): abort() or changeType().
+ * - mseLive(source, set, start, end): setLiveSeekableRange or
+ *   clearLiveSeekableRange.
  */
 
 #include "bind/internal.h"
@@ -46,6 +51,9 @@ static int mse_native_buffered(struct vm_realm *realm, vm_value this_value, cons
 static int mse_native_duration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mse_native_set_duration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mse_native_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mse_native_erase(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mse_native_reset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mse_native_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mse_calls(struct vm_realm *realm, const struct bind_mse_calls **calls);
 static int mse_number_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, double *number);
 static int mse_id_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, uint32_t *id);
@@ -65,6 +73,9 @@ static const struct mse_native mse_natives[] = {
 	{ "mseDuration", 1, mse_native_duration },
 	{ "mseSetDuration", 2, mse_native_set_duration },
 	{ "mseEnd", 2, mse_native_end },
+	{ "mseErase", 4, mse_native_erase },
+	{ "mseReset", 3, mse_native_reset },
+	{ "mseLive", 4, mse_native_live },
 };
 
 /*
@@ -579,5 +590,151 @@ mse_native_end(
 		return mse_throw(realm, error);
 
 	/* Succeeded: the stream is ended. */
+	return 0;
+}
+
+/* mseErase(source, buffer, start, end): removes the frames of a time range of a SourceBuffer (end may be +Infinity). */
+static int
+mse_native_erase(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_mse_calls *calls;
+	struct bind_window *window;
+	uint32_t source;
+	uint32_t buffer;
+	double start;
+	double end;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The host's store, the numbers and the range. */
+	*result = VM_VALUE_UNDEFINED;
+	error = mse_calls(realm, &calls);
+	if (error != 0)
+		return mse_throw(realm, error);
+	if (calls->erase == NULL)
+		return mse_throw(realm, EINVAL);
+	status = mse_id_argument(realm, args, count, 0, &source);
+	if (status != 0)
+		return status;
+	status = mse_id_argument(realm, args, count, 1, &buffer);
+	if (status != 0)
+		return status;
+	status = mse_number_argument(realm, args, count, 2, &start);
+	if (status != 0)
+		return status;
+	status = mse_number_argument(realm, args, count, 3, &end);
+	if (status != 0)
+		return status;
+
+	/* The host removes the frames, or refuses. */
+	window = bind_window_of(realm);
+	error = calls->erase(window->host.context, source, buffer, start, end);
+	if (error != 0)
+		return mse_throw(realm, error);
+
+	/* Succeeded: the frames are removed. */
+	return 0;
+}
+
+/* mseReset(source, buffer, changeType): resets a SourceBuffer's parser (abort() with 0, changeType() with 1). */
+static int
+mse_native_reset(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_mse_calls *calls;
+	struct bind_window *window;
+	uint32_t source;
+	uint32_t buffer;
+	double change;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The host's store, the numbers and whether the type changes. */
+	*result = VM_VALUE_UNDEFINED;
+	error = mse_calls(realm, &calls);
+	if (error != 0)
+		return mse_throw(realm, error);
+	if (calls->reset == NULL)
+		return mse_throw(realm, EINVAL);
+	status = mse_id_argument(realm, args, count, 0, &source);
+	if (status != 0)
+		return status;
+	status = mse_id_argument(realm, args, count, 1, &buffer);
+	if (status != 0)
+		return status;
+	status = mse_number_argument(realm, args, count, 2, &change);
+	if (status != 0)
+		return status;
+
+	/* The host resets the parser, or refuses. */
+	window = bind_window_of(realm);
+	error = calls->reset(window->host.context, source, buffer, change != 0.0);
+	if (error != 0)
+		return mse_throw(realm, error);
+
+	/* Succeeded: the parser is reset. */
+	return 0;
+}
+
+/* mseLive(source, set, start, end): sets (set 1) or clears (set 0) the MediaSource's live seekable range. */
+static int
+mse_native_live(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_mse_calls *calls;
+	struct bind_window *window;
+	uint32_t source;
+	double set;
+	double start;
+	double end;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The host's store, the MediaSource's number and the range. */
+	*result = VM_VALUE_UNDEFINED;
+	error = mse_calls(realm, &calls);
+	if (error != 0)
+		return mse_throw(realm, error);
+	if (calls->live == NULL)
+		return mse_throw(realm, EINVAL);
+	status = mse_id_argument(realm, args, count, 0, &source);
+	if (status != 0)
+		return status;
+	status = mse_number_argument(realm, args, count, 1, &set);
+	if (status != 0)
+		return status;
+	status = mse_number_argument(realm, args, count, 2, &start);
+	if (status != 0)
+		return status;
+	status = mse_number_argument(realm, args, count, 3, &end);
+	if (status != 0)
+		return status;
+
+	/* The host sets or clears the range, or refuses. */
+	window = bind_window_of(realm);
+	error = calls->live(window->host.context, source, set != 0.0, start, end);
+	if (error != 0)
+		return mse_throw(realm, error);
+
+	/* Succeeded: the range is set or cleared. */
 	return 0;
 }

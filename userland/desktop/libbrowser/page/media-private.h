@@ -75,7 +75,9 @@ struct media_mse_buffer {
  * and whether the warning of a SourceBuffer added after that was given.
  * The video's size is that of the first initialization segment with one.
  * The numbers of the SourceBuffers come from next_buffer (from 1, never
- * used twice).  The element's script thread alone reads and changes it.
+ * used twice).  The live range is what setLiveSeekableRange gave, when
+ * live_set; it widens the seekable range of a stream of no end.  The
+ * element's script thread alone reads and changes it.
  */
 struct media_mse {
 	uint32_t id;				/* the MediaSource's, from attach */
@@ -90,6 +92,9 @@ struct media_mse {
 	int warned_late;			/* the console warning of a buffer added after the engine opened */
 	int width;				/* the video's size, 0 for none yet */
 	int height;
+	int live_set;				/* setLiveSeekableRange was called and not cleared */
+	double live_start;			/* its range, seconds */
+	double live_end;
 };
 
 /*

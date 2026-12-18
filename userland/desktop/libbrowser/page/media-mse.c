@@ -33,6 +33,10 @@ static int mse_append(void *context, uint32_t source, uint32_t buffer, const uns
 static int mse_buffered(void *context, uint32_t source, uint32_t buffer, struct wb_vector *ranges);
 static int mse_duration(void *context, uint32_t source, int set, double *value);
 static int mse_end(void *context, uint32_t source, int error);
+static int mse_erase(void *context, uint32_t source, uint32_t buffer, double start, double end);
+static int mse_reset(void *context, uint32_t source, uint32_t buffer, int change_type);
+static int mse_live(void *context, uint32_t source, int set, double start, double end);
+static void media_mse_unend(struct media_mse *mse);
 static struct page_media *media_mse_find(const struct page *page, uint32_t source);
 static int media_mse_slot(const struct media_mse *mse, uint32_t buffer);
 static void media_mse_open(struct page_media *media);
@@ -53,6 +57,9 @@ const struct bind_mse_calls page_mse_calls = {
 	mse_buffered,
 	mse_duration,
 	mse_end,
+	mse_erase,
+	mse_reset,
+	mse_live,
 };
 
 /*
@@ -183,8 +190,9 @@ media_mse_ready_target(
  * Appends the buffered or the seekable ranges of an element with a
  * MediaSource to a vector of doubles (start and end pairs).  The buffered
  * ranges are the ones every SourceBuffer has; the seekable range is from 0
- * to the duration, or to the end of what is buffered while the duration is
- * not known.  Returns 0 or the error of making them.
+ * to the duration, or, while the duration is not known (+Infinity), from 0
+ * to the end of what is buffered, widened to the live range the script
+ * gave.  Returns 0 or the error of making them.
  */
 int
 media_mse_ranges(
@@ -195,6 +203,7 @@ media_mse_ranges(
 	struct wb_ranges buffered;
 	double start;
 	double end;
+	int found;
 	int error;
 
 	/* The buffered ranges are the stores'. */
@@ -213,18 +222,46 @@ media_mse_ranges(
 	if (media->ready_state < BIND_MEDIA_HAVE_METADATA || isnan(media->duration))
 		return 0;
 
-	/* A length that is known is the end; one that is not, the end of the data there is. */
+	/* A length that is known: from 0 to it. */
+	start = 0.0;
 	end = media->duration;
-	if (isinf(end)) {
-		end = mse_source_highest(media->mse->source);
-		if (isnan(end))
+	if (!isinf(end)) {
+		if (!(end > 0.0))
+			return 0;
+	} else {
+		/* A stream of no end: what is buffered, and the live range the script gave. */
+		wb_ranges_init(&buffered);
+		error = mse_source_ranges(media->mse->source, &buffered);
+		if (error != 0) {
+			wb_ranges_release(&buffered);
+			return error;
+		}
+		found = 0;
+		if (buffered.count > 0U) {
+			start = 0.0;
+			end = buffered.items[buffered.count * 2U - 1U];
+			found = 1;
+		}
+		if (media->mse->live_set) {
+			if (!found) {
+				start = media->mse->live_start;
+				end = media->mse->live_end;
+			} else {
+				if (media->mse->live_start < buffered.items[0])
+					start = media->mse->live_start;
+				else
+					start = buffered.items[0];
+				if (media->mse->live_end > end)
+					end = media->mse->live_end;
+			}
+			found = 1;
+		}
+		wb_ranges_release(&buffered);
+		if (!found)
 			return 0;
 	}
-	if (!(end > 0.0))
-		return 0;
 
-	/* From 0 to the end. */
-	start = 0.0;
+	/* The range. */
 	error = wb_vector_push(ranges, &start);
 	if (error != 0)
 		return error;
@@ -422,6 +459,7 @@ mse_append(
 	struct media_mse *mse;
 	struct page_media *media;
 	struct mse_append stored;
+	double highest;
 	int slot;
 	int ready;
 	int error;
@@ -437,10 +475,7 @@ mse_append(
 	entry = &mse->buffers[slot];
 
 	/* An append after the stream's end takes the stream up again. */
-	if (mse->ended) {
-		mse_source_end(mse->source, 0);
-		mse->ended = 0;
-	}
+	media_mse_unend(mse);
 
 	/* Room for the bytes, where the element stands; none leaves everything as it is. */
 	error = mse_buffer_evict(entry->buffer, length, media->current_time);
@@ -476,6 +511,15 @@ mse_append(
 	ready = mse_source_ready(mse->source);
 	if (!mse->engine_open && ready)
 		media_mse_open(media);
+
+	/* Frames past a known duration make it longer (the coded frame processing's last step). */
+	if ((stored.flags & MSE_APPEND_FRAMES) != 0U) {
+		if (isfinite(mse->duration)) {
+			highest = mse_source_highest(mse->source);
+			if (!isnan(highest) && highest > mse->duration)
+				media_mse_change_duration(media, highest);
+		}
+	}
 
 	/* Succeeded: what the append did. */
 	append->flags = stored.flags;
@@ -556,7 +600,8 @@ mse_duration(
 /*
  * Ends a MediaSource's stream: without an error the stores are told and
  * the duration becomes the end of what is buffered; with a network or a
- * decode error the element fails (a dedicated failure before its metadata).
+ * decode error the element fails (a dedicated failure before its metadata);
+ * with -1 an ended stream is taken up again, as an append does.
  */
 static int
 mse_end(
@@ -573,6 +618,12 @@ mse_end(
 	if (media == NULL)
 		return EINVAL;
 	mse = media->mse;
+
+	/* The script opened an ended stream again (the timestamp offset was set): the stores go on. */
+	if (error < 0) {
+		media_mse_unend(mse);
+		return 0;
+	}
 
 	/* An error of the network or of decoding. */
 	if (error == 1) {
@@ -594,6 +645,160 @@ mse_end(
 
 	/* Succeeded: the stream is ended. */
 	return 0;
+}
+
+/*
+ * Removes the frames of a time range from a SourceBuffer (the script's
+ * remove()).  An ended stream goes on first.  The engine's frames read
+ * ahead are dropped when the range reaches the position or beyond it, so
+ * a removed picture is not shown; the ready state follows what is left.
+ * Returns 0, or EINVAL for numbers the page does not know or times that
+ * are not so.
+ */
+static int
+mse_erase(
+	void *context,
+	uint32_t source,
+	uint32_t buffer,
+	double start,
+	double end)
+{
+	struct media_mse *mse;
+	struct page_media *media;
+	int slot;
+	int error;
+
+	/* The MediaSource and the SourceBuffer. */
+	media = media_mse_find(context, source);
+	if (media == NULL)
+		return EINVAL;
+	mse = media->mse;
+	slot = media_mse_slot(mse, buffer);
+	if (slot < 0)
+		return EINVAL;
+
+	/* A removal after the stream's end takes the stream up again. */
+	media_mse_unend(mse);
+
+	/* The frames go from the store. */
+	error = mse_buffer_erase(mse->buffers[slot].buffer, start, end, mse->duration);
+	if (error != 0)
+		return error;
+
+	/* Without an engine there is nothing else that holds the frames. */
+	if (!mse->engine_open)
+		return 0;
+	if (media->engine == NULL)
+		return 0;
+
+	/* The engine reads pictures ahead of the position: a range that reaches the position or beyond makes it read again from the position. */
+	if (end > media->current_time) {
+		if (!media->seeking)
+			media_element_seek(media, media->current_time, 1);
+	}
+
+	/* The ready state follows what is left where the element stands. */
+	if (!media->readying)
+		media_element_set_ready(media, media_mse_ready_target(media));
+
+	/* Succeeded: the frames are removed. */
+	return 0;
+}
+
+/*
+ * Resets a SourceBuffer's parser (the script's abort() with change_type 0,
+ * changeType() with 1; the latter takes an ended stream up again).
+ * Returns 0, or EINVAL for numbers the page does not know.
+ */
+static int
+mse_reset(
+	void *context,
+	uint32_t source,
+	uint32_t buffer,
+	int change_type)
+{
+	struct media_mse *mse;
+	struct page_media *media;
+	int slot;
+
+	/* The MediaSource and the SourceBuffer. */
+	media = media_mse_find(context, source);
+	if (media == NULL)
+		return EINVAL;
+	mse = media->mse;
+	slot = media_mse_slot(mse, buffer);
+	if (slot < 0)
+		return EINVAL;
+
+	/* A new type of the stream's frames takes an ended stream up again. */
+	if (change_type) {
+		media_mse_unend(mse);
+		mse_buffer_change_type(mse->buffers[slot].buffer);
+		return 0;
+	}
+
+	/* An abort only resets the parser. */
+	mse_buffer_reset(mse->buffers[slot].buffer);
+
+	/* Succeeded: the parser is reset. */
+	return 0;
+}
+
+/*
+ * Sets or clears the live seekable range of a MediaSource.  Returns 0, or
+ * EINVAL for a MediaSource the page does not have or a range that is not
+ * 0 <= start <= end.
+ */
+static int
+mse_live(
+	void *context,
+	uint32_t source,
+	int set,
+	double start,
+	double end)
+{
+	struct media_mse *mse;
+	struct page_media *media;
+
+	/* The MediaSource. */
+	media = media_mse_find(context, source);
+	if (media == NULL)
+		return EINVAL;
+	mse = media->mse;
+
+	/* Clearing. */
+	if (!set) {
+		mse->live_set = 0;
+		return 0;
+	}
+
+	/* Setting: a range that is a range. */
+	if (!(start >= 0.0))
+		return EINVAL;
+	if (!(end >= start))
+		return EINVAL;
+	mse->live_set = 1;
+	mse->live_start = start;
+	mse->live_end = end;
+
+	/* Succeeded: the range is set. */
+	return 0;
+}
+
+/*
+ * Takes an ended MediaSource's stream up again: the stores answer
+ * end-of-data no more.  A stream that did not end is left as it is.
+ */
+static void
+media_mse_unend(
+	struct media_mse *mse)
+{
+	/* Only a stream that ended. */
+	if (!mse->ended)
+		return;
+
+	mse_source_end(mse->source, 0);
+	mse->ended = 0;
 }
 
 /* Finds the media element whose MediaSource has a number. */

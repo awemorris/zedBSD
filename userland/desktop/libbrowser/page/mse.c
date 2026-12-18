@@ -144,6 +144,7 @@ struct mse_buffer {
 
 	/* The parse side. */
 	int has_init;
+	int pending_init;		/* the next segment must be an initialization segment (before the first one, and after changeType) */
 	unsigned first_video_count;
 	unsigned first_audio_count;
 	unsigned slot[2];		/* each kind's index among the init's tracks */
@@ -204,6 +205,7 @@ static int mse_track_rebuild(struct mse_track *track);
 static int mse_track_insert(struct mse_buffer *buffer, struct mse_track *track, struct mse_frame *frame);
 static void mse_track_remove_overlap(struct mse_buffer *buffer, struct mse_track *track, unsigned kind, int64_t pts, int64_t duration);
 static void mse_buffer_discontinuity(struct mse_buffer *buffer);
+static int mse_track_erase(struct mse_buffer *buffer, struct mse_track *track, int64_t start, int64_t end, int64_t duration, int *lost_last);
 static int mse_process_frame(struct mse_buffer *buffer, struct mse_frame *frame, const struct mse_limits *limits, int *inserted);
 static int mse_parse_init(void *context, const struct media_fragments_init *init);
 static int mse_parse_frame(void *context, const struct media_coded_frame *frame);
@@ -334,6 +336,7 @@ mse_buffer_add(
 	made->quota = quota;
 	made->next_generation = 1U;
 	made->next_serial = 1U;
+	made->pending_init = 1;
 	for (kind = 0; kind < MSE_KINDS; kind++) {
 		wb_ranges_init(&made->tracks[kind].ranges);
 		made->tracks[kind].need_rap = 1;
@@ -603,6 +606,107 @@ mse_buffer_reset(
 
 	/* The parser. */
 	media_fragments_reset(buffer->parser);
+}
+
+/*
+ * Removes coded frames from a SourceBuffer's store (the coded frame
+ * removal algorithm).
+ *
+ * In each track buffer the frames that start in [start, remove end) go,
+ * with the frames that depend on them.  The track buffers forget their
+ * state between frames only when one lost the frame its last decode time
+ * names: a removal that leaves those frames keeps the state, so an append
+ * that was cut in the middle of a media segment goes on after it.  (The
+ * specification forgets the state at any removal; a stream whose appends
+ * end inside a box would then lose the rest of its group of pictures.)
+ */
+int
+mse_buffer_erase(
+	struct mse_buffer *buffer,
+	double start,
+	double end,
+	double duration)
+{
+	struct mse_source *source;
+	struct mse_track *track;
+	int64_t start_us;
+	int64_t end_us;
+	int64_t duration_us;
+	unsigned kind;
+	int lost_last;
+	int track_lost;
+	int removed;
+	int gone;
+
+	/* Refuses a missing buffer and times that are not so. */
+	if (buffer == NULL)
+		return EINVAL;
+	if (!(start >= 0.0))
+		return EINVAL;
+	if (!(end > start))
+		return EINVAL;
+	if (!isnan(duration)) {
+		if (!(duration > 0.0))
+			return EINVAL;
+	}
+	source = buffer->source;
+
+	/* The times in microseconds; a duration that is not known reaches as far as any frame. */
+	start_us = mse_us(start);
+	end_us = mse_us(end);
+	if (isnan(duration) || isinf(duration))
+		duration_us = INT64_MAX;
+	else
+		duration_us = mse_us(duration);
+
+	wb_mutex_lock(&source->lock);
+
+	/* Each track buffer loses its frames; whether any went and whether the last decode time's frame did are kept. */
+	lost_last = 0;
+	removed = 0;
+	for (kind = 0; kind < MSE_KINDS; kind++) {
+		track = &buffer->tracks[kind];
+		track_lost = 0;
+		gone = mse_track_erase(buffer, track, start_us, end_us, duration_us, &track_lost);
+		if (gone > 0)
+			removed = 1;
+		if (track_lost)
+			lost_last = 1;
+	}
+
+	/* The state between frames goes when the last frame went. */
+	if (lost_last)
+		mse_buffer_discontinuity(buffer);
+
+	/* Tells the engine that frames went. */
+	if (removed && source->engine != NULL)
+		media_engine_kick(source->engine);
+
+	wb_mutex_unlock(&source->lock);
+
+	/* Succeeded: the frames are removed. */
+	return 0;
+}
+
+/*
+ * Resets a SourceBuffer's parser for changeType.
+ *
+ * It is the reset of the parser, and the next segment has to be an
+ * initialization segment.
+ */
+void
+mse_buffer_change_type(
+	struct mse_buffer *buffer)
+{
+	/* A missing buffer is nothing to reset. */
+	if (buffer == NULL)
+		return;
+
+	/* The parser's reset. */
+	mse_buffer_reset(buffer);
+
+	/* A media segment before the next initialization segment is the append error. */
+	buffer->pending_init = 1;
 }
 
 /*
@@ -1164,6 +1268,103 @@ mse_track_take(
 }
 
 /*
+ * Removes from one track buffer the frames of a range removal (the
+ * source's lock is held).  The remove end is the first key frame at or
+ * after end, or the duration when there is none; a frame that starts in
+ * [start, remove end) goes, and the frames after it up to the next key
+ * frame, which depend on it.  Two passes over the frames, the second one
+ * packing the frames that stay, so the cost is linear however many go.
+ *
+ * Returns how many frames went; *lost_last is set when one of them was
+ * the frame the track's last decode time names.
+ */
+static int
+mse_track_erase(
+	struct mse_buffer *buffer,
+	struct mse_track *track,
+	int64_t start,
+	int64_t end,
+	int64_t duration,
+	int *lost_last)
+{
+	struct mse_frame *frame;
+	int64_t remove_end;
+	size_t read;
+	size_t write;
+	int found;
+	int dropping;
+	int drop;
+	int gone;
+
+	/* A track buffer without frames loses none. */
+	if (track->count == 0U)
+		return 0;
+
+	/* The remove end: the earliest key frame time at or after end, else the duration. */
+	found = 0;
+	remove_end = duration;
+	for (read = 0; read < track->count; read++) {
+		frame = track->frames[read];
+		if (!frame->key)
+			continue;
+		if (frame->pts < end)
+			continue;
+		if (!found || frame->pts < remove_end) {
+			remove_end = frame->pts;
+			found = 1;
+		}
+	}
+
+	/* Takes each frame in decode order: the ones in range go, and the ones that depend on them. */
+	dropping = 0;
+	write = 0;
+	for (read = 0; read < track->count; read++) {
+		frame = track->frames[read];
+
+		/* Whether the frame goes. */
+		drop = 0;
+		if (frame->pts >= start && frame->pts < remove_end) {
+			drop = 1;
+			dropping = 1;
+		} else if (dropping) {
+			if (!frame->key)
+				drop = 1;
+			else
+				dropping = 0;
+		}
+
+		/* A frame that stays moves down over the gap. */
+		if (!drop) {
+			track->frames[write] = frame;
+			write++;
+			continue;
+		}
+
+		/* Whether it was the frame the last decode time names. */
+		if (track->last_dts_set) {
+			if (frame->dts == track->last_dts)
+				*lost_last = 1;
+		}
+
+		/* Gives back the frame's bytes; a frame the feed holds is freed at its release. */
+		buffer->bytes -= sizeof(struct mse_frame) + frame->size;
+		if (frame->refs == 0U)
+			free(frame);
+		else
+			frame->removed = 1;
+	}
+
+	/* The buffered ranges have to be made again when a frame went. */
+	gone = (int)(track->count - write);
+	track->count = write;
+	if (gone > 0)
+		track->dirty = 1;
+
+	/* How many went. */
+	return gone;
+}
+
+/*
  * Lets all the frames of a track buffer go (a buffer's end).
  */
 static void
@@ -1304,7 +1505,10 @@ mse_track_insert(
  * where a frame of the buffer starts, when the buffer has no last decode
  * time, replaces it; otherwise the frames starting from the highest end
  * (or from the incoming frame, when the buffer has none) up to the
- * incoming frame's end go.
+ * incoming frame's end go.  A sound frame that begins within a frame of the
+ * buffer, when the buffer has no last decode time, takes that frame's place:
+ * the frame it begins within goes (the splice; there is no crossfade and no
+ * silent frame is put in).
  *
  * A frame's presentation time lies within MSE_REORDER_US of its decode
  * time, so only the frames within that of the removal's span in decode
@@ -1324,6 +1528,7 @@ mse_track_remove_overlap(
 	int64_t scan_end;
 	int span;
 	int same_start;
+	int splice;
 	size_t i;
 	size_t end;
 	int hit;
@@ -1342,8 +1547,14 @@ mse_track_remove_overlap(
 	if (kind == MSE_KIND_VIDEO && !track->last_dts_set)
 		same_start = 1;
 
+
+	/* A sound frame that begins within a buffered one takes its place (the splice, without a crossfade). */
+	splice = 0;
+	if (kind == MSE_KIND_AUDIO && !track->last_dts_set)
+		splice = 1;
+
 	/* Nothing overlaps when no rule applies. */
-	if (!span && !same_start)
+	if (!span && !same_start && !splice)
 		return;
 
 	/* The decode times to look at. */
@@ -1361,6 +1572,8 @@ mse_track_remove_overlap(
 		if (span && frame->pts >= low && frame->pts < high)
 			hit = 1;
 		if (same_start && frame->duration > 0 && frame->pts == pts)
+			hit = 1;
+		if (splice && frame->pts < pts && frame->pts + frame->duration > pts)
 			hit = 1;
 		if (!hit) {
 			i++;
@@ -1563,6 +1776,9 @@ mse_parse_init(
 		parse->append->flags |= MSE_APPEND_FIRST_INIT;
 	}
 
+	/* The segments after it may be media segments. */
+	buffer->pending_init = 0;
+
 	/* Tells the append what the segment says. */
 	parse->append->flags |= MSE_APPEND_INIT;
 	parse->append->init_duration = duration;
@@ -1597,6 +1813,10 @@ mse_parse_frame(
 
 	parse = context;
 	buffer = parse->buffer;
+
+	/* A media segment before an initialization segment (the first one, or the one after changeType) is the append error. */
+	if (buffer->pending_init)
+		return EINVAL;
 
 	/* The kind of the frame's track: the first track of the video or of the sound. */
 	if (buffer->first_video_count > 0U && frame->track == buffer->slot[MSE_KIND_VIDEO])

@@ -99,6 +99,7 @@
       hidden(this, '_windowStart', 0);
       hidden(this, '_windowEnd', Infinity);
       hidden(this, '_inSegment', false);
+      hidden(this, '_removing', false);
       hidden(this, '_h', {});
     }
     get mode() { return 'segments'; }
@@ -124,6 +125,7 @@
       if (ms._state === 'ended') {
         ms._state = 'open';
         mseFire(ms, 'sourceopen');
+        native.mseEnd(ms._id, -1);
       }
       if (this._inSegment) throw mseDOM("Failed to set the 'timestampOffset' property on 'SourceBuffer': The timestamp offset may not be changed while the parser is within a media segment.", 'InvalidStateError');
       this._offset = offset;
@@ -201,18 +203,81 @@
         self.dispatchEvent(new mediaEvent('updateend'));
       });
     }
+    remove(start, end) {
+      var self = this, ms = this._parent, begin, finish, duration, operation, held, i;
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': 2 arguments required, but only " + arguments.length + ' present.');
+      begin = Number(start);
+      if (!isFinite(begin)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': The provided double value is non-finite.");
+      finish = Number(end);
+      if (this._id === 0 || ms === null) throw mseDOM("Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (this._updating) throw mseDOM("Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      duration = ms.duration;
+      if (isNaN(duration)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': The duration is not known.");
+      if (begin < 0 || begin > duration) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': The start (" + begin + ") is outside the duration.");
+      if (isNaN(finish) || finish <= begin) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': The end (" + finish + ') is not above the start.');
+      if (ms._state === 'ended') {
+        ms._state = 'open';
+        mseFire(ms, 'sourceopen');
+      }
+      mediaHeld = [];
+      try {
+        native.mseErase(ms._id, this._id, begin, finish);
+      } catch (e) {
+        held = mediaHeld;
+        mediaHeld = null;
+        for (i = 0; i < held.length; i++) mediaPost(held[i]);
+        throw e;
+      }
+      held = mediaHeld;
+      mediaHeld = null;
+      operation = { cancelled: false };
+      this._operation = operation;
+      this._updating = true;
+      this._removing = true;
+      mseFire(this, 'updatestart');
+      for (i = 0; i < held.length; i++) mediaPost(held[i]);
+      mediaPost(function () {
+        if (operation.cancelled) return;
+        self._updating = false;
+        self._removing = false;
+        self.dispatchEvent(new mediaEvent('update'));
+      });
+      mediaPost(function () {
+        if (operation.cancelled) return;
+        self.dispatchEvent(new mediaEvent('updateend'));
+      });
+    }
     abort() {
       var ms = this._parent;
       if (this._id === 0 || ms === null || ms._state !== 'open') {
         throw mseDOM("Failed to execute 'abort' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source, or the media source is not open.", 'InvalidStateError');
       }
-      this._inSegment = false;
+      if (this._removing) throw mseDOM("Failed to execute 'abort' on 'SourceBuffer': The range removal is still running.", 'InvalidStateError');
       if (this._updating) {
         this._operation.cancelled = true;
         this._updating = false;
         mseFire(this, 'abort');
         mseFire(this, 'updateend');
       }
+      native.mseReset(ms._id, this._id, 0);
+      this._inSegment = false;
+      this._windowStart = 0;
+      this._windowEnd = Infinity;
+    }
+    changeType(type) {
+      var ms = this._parent, text;
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'changeType' on 'SourceBuffer': 1 argument required, but only 0 present.");
+      text = String(type);
+      if (text === '') throw new TypeError("Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.");
+      if (this._id === 0 || ms === null) throw mseDOM("Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (this._updating) throw mseDOM("Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      if (native.mediaType(text, 1) !== 2) throw mseDOM("Failed to execute 'changeType' on 'SourceBuffer': The type provided ('" + text + "') is unsupported.", 'NotSupportedError');
+      if (ms._state === 'ended') {
+        ms._state = 'open';
+        mseFire(ms, 'sourceopen');
+      }
+      native.mseReset(ms._id, this._id, 1);
+      this._inSegment = false;
     }
   }
   mseHandlerAttributes(SourceBuffer, ['updatestart', 'update', 'updateend', 'error', 'abort']);
@@ -260,6 +325,7 @@
       if (sb._updating) {
         sb._operation.cancelled = true;
         sb._updating = false;
+        sb._removing = false;
         mseFire(sb, 'abort');
         mseFire(sb, 'updateend');
       }
@@ -276,6 +342,20 @@
       }
       if (this._state !== 'open' || mseUpdating(this)) throw mseDOM("Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's readyState is not 'open', or a SourceBuffer is updating.", 'InvalidStateError');
       mseEndSteps(this, error === 'network' ? 1 : error === 'decode' ? 2 : 0);
+    }
+    setLiveSeekableRange(start, end) {
+      var begin, finish;
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'setLiveSeekableRange' on 'MediaSource': 2 arguments required, but only " + arguments.length + ' present.');
+      begin = Number(start);
+      finish = Number(end);
+      if (!isFinite(begin) || !isFinite(finish)) throw new TypeError("Failed to execute 'setLiveSeekableRange' on 'MediaSource': The provided double value is non-finite.");
+      if (this._state !== 'open') throw mseDOM("Failed to execute 'setLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      if (begin < 0 || begin > finish) throw new TypeError("Failed to execute 'setLiveSeekableRange' on 'MediaSource': The start must be from 0 up to the end.");
+      native.mseLive(this._id, 1, begin, finish);
+    }
+    clearLiveSeekableRange() {
+      if (this._state !== 'open') throw mseDOM("Failed to execute 'clearLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      native.mseLive(this._id, 0, 0, 0);
     }
     static isTypeSupported(type) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'isTypeSupported' on 'MediaSource': 1 argument required, but only 0 present.");
@@ -313,6 +393,7 @@
     for (i = 0; i < buffers.length; i++) {
       buffers[i]._operation.cancelled = true;
       buffers[i]._updating = false;
+      buffers[i]._removing = false;
       buffers[i]._id = 0;
       buffers[i]._parent = null;
     }

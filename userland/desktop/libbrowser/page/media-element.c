@@ -475,7 +475,8 @@ media_element_fail(
 /*
  * Tells the element that the media's duration changed (a MediaSource's
  * duration change): a new length is kept, durationchange is queued when it
- * differs, and the position is brought within it.
+ * differs, and the position is brought within it.  An element that had
+ * played out and now has a length past its position is no longer ended.
  */
 void
 media_element_duration(
@@ -493,6 +494,21 @@ media_element_duration(
 	/* A position past the new end goes back to it (no timeupdate: the seek of the standard is left out). */
 	if (!isnan(duration) && media->current_time > duration)
 		media->current_time = duration;
+
+	/* A length that grew past the position of an element that had played out: it is no longer at the end, and play() goes on from here. */
+	if (!media->ended_seen)
+		return;
+	if (isnan(duration))
+		return;
+	if (!(duration > media->current_time))
+		return;
+	media->ended_seen = 0;
+
+	/* The engine stands at its end: it moves to the position again (no event), and waits paused for the next play(). */
+	if (media->engine != NULL && media->status.state == MEDIA_ENDED) {
+		media_element_seek(media, media->current_time, 1);
+		media->status.state = MEDIA_PAUSED;
+	}
 }
 
 /*
