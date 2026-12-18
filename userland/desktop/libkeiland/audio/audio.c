@@ -10,11 +10,11 @@
  *
  * A stream is made on its far side by a transport (audio-transport.h), whose
  * ready hands over the ring, a shared memory of a page of positions and the
- * frames, which is mapped here.  The frames are written into the ring and the write position
- * advanced; the device side advances the read position and reckons the
- * position heard.  The transport carries only the controls and what comes
- * of them.  A stream whose service went becomes a silent sink: its
- * positions advance by the monotonic clock while it runs.
+ * frames, which is mapped here.  The frames are written into the ring and
+ * the write position advanced; the device side advances the read position
+ * and reckons the position heard.  The transport carries only the controls
+ * and what comes of them.  A stream whose service went becomes a silent
+ * sink: its positions advance by the monotonic clock while it runs.
  */
 
 #include <keiland/keiland.h>
@@ -169,28 +169,49 @@ kl_audio_stream_open(
 	/* A format and a place for the stream. */
 	if (format == NULL || result == NULL)
 		return EINVAL;
+
+	/* The caller finds no stream where none is made. */
 	*result = NULL;
 
 	/* The record. */
 	stream = calloc(1, sizeof(*stream));
 	if (stream == NULL)
 		return ENOMEM;
+
+	/* Initializes the record: no ring handed over, the first request number. */
 	stream->ready_fd = -1;
 	stream->next_request = 1U;
+
+	/* The lock that orders the stream's transport and events. */
 	error = kl_mutex_init(&stream->lock);
 	if (error != 0) {
 		free(stream);
 		return error;
 	}
 
-	/* The stream asked for, made (ready or failed), and its ring mapped. */
+	/* The stream asked for on its far side. */
 	error = keiui_audio_transport_open(stream, format, &stream->transport);
-	if (error == 0)
-		error = audio_wait(stream, audio_ready_done);
-	if (error == 0 && stream->failed)
+	if (error != 0) {
+		kl_audio_stream_close(stream);
+		return error;
+	}
+
+	/* The far side's answer, ready or failed. */
+	error = audio_wait(stream, audio_ready_done);
+	if (error != 0) {
+		kl_audio_stream_close(stream);
+		return error;
+	}
+
+	/* A refusal: why the stream was not made. */
+	if (stream->failed) {
 		error = audio_errno(stream->failed_error);
-	if (error == 0)
-		error = audio_map(stream, format);
+		kl_audio_stream_close(stream);
+		return error;
+	}
+
+	/* The ring handed over is checked and mapped. */
+	error = audio_map(stream, format);
 	if (error != 0) {
 		kl_audio_stream_close(stream);
 		return error;
@@ -215,9 +236,11 @@ kl_audio_stream_close(
 	/* The far side (the transport lets it go; NULL when none was made). */
 	keiui_audio_transport_close(stream->transport);
 
-	/* A ring handed over and not mapped, and the mapping. */
+	/* A ring handed over and not mapped. */
 	if (stream->ready_fd >= 0)
 		(void)close(stream->ready_fd);
+
+	/* The mapping. */
 	if (stream->ring != NULL)
 		(void)munmap(stream->ring, stream->ring_bytes);
 
@@ -728,25 +751,35 @@ audio_control(
 	if (error == EPIPE) {
 		if (!stream->lost)
 			audio_lose(stream);
+
+		/* The sink carries out the control the far side cannot. */
 		audio_sink_control(stream, opcode, starts, stops);
 	}
 
-	/* A success: the running and draining as the stream's state moved (the design's section 3), and after a flush the floor of the position. */
+	/* A success: the running and draining as the stream's state moved, and after a flush the floor of the position. */
 	if (error == 0) {
 		if (opcode == KEIUI_AUDIO_CONTROL_FLUSH && stream->draining) {
 			stream->running = 0U;
 			stream->draining = 0U;
 		}
 
-		/* start and drain run the stream, stop stops it; either ends a drain, and a drain begins one. */
+		/* start and drain run the stream. */
 		if (starts)
 			stream->running = 1U;
+
+		/* stop stops it. */
 		if (stops)
 			stream->running = 0U;
+
+		/* Either ends a drain. */
 		if (starts || stops)
 			stream->draining = 0U;
+
+		/* A drain begins one. */
 		if (opcode == KEIUI_AUDIO_CONTROL_DRAIN)
 			stream->draining = 1U;
+
+		/* A flush moves the floor of the position to where the device had read. */
 		if (opcode == KEIUI_AUDIO_CONTROL_FLUSH) {
 			consumed = audio_ring_load(stream, KL_AUDIO_RING_READ_POSITION, KL_AUDIO_RING_READ_SEQUENCE);
 			__atomic_store_n(&stream->flush_floor, consumed, __ATOMIC_RELEASE);

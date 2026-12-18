@@ -122,6 +122,8 @@ keiui_audio_transport_open(
 	variable = getenv("WAYLAND_SOCKET");
 	if (variable != NULL)
 		return ENOTSUP;
+
+	/* The display must be named. */
 	variable = getenv("WAYLAND_DISPLAY");
 	if (variable == NULL || variable[0] == '\0')
 		return ENOTSUP;
@@ -130,6 +132,8 @@ keiui_audio_transport_open(
 	record = calloc(1, sizeof(*record));
 	if (record == NULL)
 		return ENOMEM;
+
+	/* Names the stream the record serves, and hands the record to the caller. */
 	record->owner = stream;
 	*transport = record;
 
@@ -138,14 +142,20 @@ keiui_audio_transport_open(
 	if (record->display == NULL)
 		return ENOTSUP;
 
-	/* The globals, and a round trip so that all are announced. */
+	/* The registry, which announces the globals. */
 	record->registry = wl_display_get_registry(record->display);
 	if (record->registry == NULL)
 		return ENOMEM;
+
+	/* Listens to the announcements. */
 	(void)wl_registry_add_listener(record->registry, &audio_wayland_registry_listener, record);
+
+	/* The round trip, whose end says that all the globals are announced. */
 	callback = wl_display_sync(record->display);
 	if (callback == NULL)
 		return ENOMEM;
+
+	/* Listens for the round trip's end, and waits for it. */
 	(void)wl_callback_add_listener(callback, &audio_wayland_sync_listener, record);
 	error = audio_wayland_round_trip(record);
 	if (error != 0)
@@ -159,15 +169,23 @@ keiui_audio_transport_open(
 	record->audio = wl_registry_bind(record->registry, record->audio_name, &kl_audio_v1_interface, KL_AUDIO_VERSION);
 	if (record->audio == NULL)
 		return ENOMEM;
-	record->stream = wl_proxy_marshal_flags(record->audio, KL_AUDIO_CREATE_STREAM, &kl_audio_stream_v1_interface, KL_AUDIO_VERSION, 0U,
-	    NULL,
-	    format->format,
-	    format->channels,
-	    format->rate,
-	    format->buffer_frames,
-	    format->period_frames);
+
+	/* The stream, asked for with the format the caller gave. */
+	record->stream = wl_proxy_marshal_flags(record->audio,
+						KL_AUDIO_CREATE_STREAM,
+						&kl_audio_stream_v1_interface,
+						KL_AUDIO_VERSION,
+						0U,
+						NULL,
+						format->format,
+						format->channels,
+						format->rate,
+						format->buffer_frames,
+						format->period_frames);
 	if (record->stream == NULL)
 		return ENOMEM;
+
+	/* Listens to the stream's events. */
 	(void)wl_proxy_add_listener(record->stream, (void (**)(void))&audio_wayland_stream_listener, record);
 
 	/* Succeeded: the request is under way (ready or failed comes with a later read). */
@@ -240,10 +258,16 @@ keiui_audio_transport_close(
 	/* The objects, then the connection (the compositor closes the stream's backend side with the object). */
 	if (transport->stream != NULL)
 		(void)wl_proxy_marshal_flags(transport->stream, KL_AUDIO_STREAM_DESTROY, NULL, KL_AUDIO_VERSION, WL_MARSHAL_FLAG_DESTROY);
+
+	/* kl_audio_v1's object. */
 	if (transport->audio != NULL)
 		(void)wl_proxy_marshal_flags(transport->audio, KL_AUDIO_DESTROY, NULL, KL_AUDIO_VERSION, WL_MARSHAL_FLAG_DESTROY);
+
+	/* The registry. */
 	if (transport->registry != NULL)
 		wl_registry_destroy(transport->registry);
+
+	/* The connection, once what waits is sent. */
 	if (transport->display != NULL) {
 		(void)wl_display_flush(transport->display);
 		wl_display_disconnect(transport->display);
@@ -314,6 +338,7 @@ audio_wayland_round_trip(
 	/* Until the callback, the time is up, or the connection ends. */
 	deadline = audio_wayland_now_ns() + (int64_t)KEIUI_AUDIO_WAIT_MS * 1000000LL;
 	for (;;) {
+		/* The callback came: every global is announced. */
 		if (transport->synced)
 			break;
 
