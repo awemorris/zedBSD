@@ -45,8 +45,12 @@
 #define RESOURCES_MAX			4096U
 #define RESOURCE_BYTES_MAX		(256ULL << 20)
 
-/* The blob flags the device takes: mapping and sharing within the device. */
-#define BLOB_FLAGS			(GPU_BLOB_MAPPABLE | GPU_BLOB_SHAREABLE)
+/*
+ * The blob flags the device takes: mapping and sharing.  A cross-device blob
+ * is shared like any other; another device's import is refused by the
+ * export, not here.
+ */
+#define BLOB_FLAGS			(GPU_BLOB_MAPPABLE | GPU_BLOB_SHAREABLE | GPU_BLOB_CROSS_DEVICE)
 
 static int identify(struct ghci_device *device);
 static int reset_device(struct ghci_device *device);
@@ -1017,7 +1021,7 @@ gpu_blob_create(
 	struct ghci_resource *resource;
 	int error;
 
-	/* Mapping and sharing within the device; another device cannot import this memory. */
+	/* Mapping and sharing; another device cannot import this memory. */
 	if ((request->flags & ~BLOB_FLAGS) != 0U)
 		return ENOTSUP;
 
