@@ -10,7 +10,7 @@
  *
  * Boot storage comes from the BIOS IDE units; PCI, USB, and the configured
  * network and graphics drivers are registered before the host bridge is
- * probed.  The debug console is the Bochs/QEMU port 0xe9 when enabled.
+ * probed.
  */
 
 #include "hal/hal.h"
@@ -535,23 +535,16 @@ kern_platform_block_device(
 }
 
 /*
- * Writes text to the debug console port.
+ * Discards debug text.
+ *
+ * The PC/AT has no debug output; every record stays in the log ring and on
+ * the console.
  */
 void
 kern_platform_debug_write(
 	const char *text)
 {
-	uint8_t c;
-
-	/* Emits every byte to port 0xe9 when the debug console is enabled. */
-	while (text != 0 && *text != '\0') {
-		c = (uint8_t)*text++;
-#ifdef HAL_PCAT_DEBUGCON
-		__asm__ volatile("outb %0,$0xe9" : : "a"(c));
-#else
-		(void)c;
-#endif
-	}
+	(void)text;
 }
 
 /*

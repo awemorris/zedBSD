@@ -171,12 +171,6 @@ read_one:
 	ret
 
 putc:
-	push ax
-	push dx
-	mov dx, 0x00e9
-	out dx, al
-	pop dx
-	pop ax
 	ret
 
 .balign 4

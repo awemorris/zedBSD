@@ -84,9 +84,6 @@ pbr_rebased:
 	.byte 0xcb
 
 fatal:
-	mov al, 'P'
-	mov dx, 0x00e9
-	out dx, al
 	cli
 1:	hlt
 	jmp 1b

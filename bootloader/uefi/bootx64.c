@@ -248,8 +248,6 @@ static void byte_zero(void *pointer, UINTN size);
 static void byte_copy(void *destination, const void *source, UINTN size);
 static int guid_equal(const EFI_GUID *left, const EFI_GUID *right);
 static uint64_t find_acpi_rsdp(const EFI_SYSTEM_TABLE *system);
-static void debug_byte(uint8_t byte);
-static void debug_port(const char *string);
 static void console_ascii(struct loader_context *context, const char *string);
 static void console_hex64(struct loader_context *context, const char *label, uint64_t value);
 static void framebuffer_stage(const struct zbl6_framebuffer *framebuffer, unsigned stage);
@@ -900,8 +898,6 @@ efi_main(
 	if (!quiet_boot)
 		framebuffer_stage(&framebuffer, 1U);
 
-	debug_port("loader: boot services exited\n");
-
 	/* Normalizes the final map; a refusal now can only be shown in the progress panel. */
 	map_result = zbl_uefi_normalize_memory_map_v6(map, map_size, descriptor_size, ranges, MAX_MEMORY_RANGES, &range_count);
 	if (map_result != ZBL_MEMORY_OK) {
@@ -909,7 +905,6 @@ efi_main(
 		if (framebuffer_present)
 			framebuffer_map_error(&framebuffer, map_result);
 
-		debug_port("loader: the final memory map is rejected\n");
 		halt();
 	}
 
@@ -935,7 +930,6 @@ efi_main(
 			       &table_pool,
 			       marks,
 			       runtime_off);
-	debug_port("loader: leaving the loader\n");
 
 	/* Chooses the transition: a quiet boot enters past the third progress block. */
 	entry_offset = LOW_TRAMPOLINE_OFFSET;
@@ -1044,28 +1038,7 @@ find_acpi_rsdp(
 	return (uint64_t)(uintptr_t)acpi10;
 }
 
-/* Writes one byte to I/O port E9, an emulator's debug console. */
-static void
-debug_byte(
-	uint8_t byte)
-{
-	/* Writes the byte to the port. */
-	__asm__ volatile("outb %0,%1" : : "a"(byte), "Nd"((uint16_t)0xe9));
-}
-
-/* Writes a string to I/O port E9. */
-static void
-debug_port(
-	const char *string)
-{
-	/* Writes the string one byte at a time. */
-	while (*string != 0) {
-		debug_byte((uint8_t)*string);
-		string++;
-	}
-}
-
-/* Writes an ASCII string to the debug port and, unless the console is quiet, to the firmware console. */
+/* Writes an ASCII string to the firmware console, unless the console is quiet. */
 static void
 console_ascii(
 	struct loader_context *context,
@@ -1074,9 +1047,7 @@ console_ascii(
 	CHAR16 buffer[128];
 	UINTN used;
 
-	/* The debug port gets every message. */
 	used = 0;
-	debug_port(string);
 
 	/* A quiet console keeps the progress text off the logo. */
 	if (context->quiet_console)
@@ -2871,14 +2842,6 @@ show_logo(
 	/* Gives the storage back. */
 	(void)context->boot->FreePool(buffer);
 
-	/* Notes a drawn logo on the debug port. */
-	if (drawn) {
-		if (is_vertical)
-			debug_port("loader: the logo is shown (vertical)\n");
-		else
-			debug_port("loader: the logo is shown\n");
-	}
-
 	/* Reports whether the logo is on the screen. */
 	return drawn;
 }
@@ -3474,12 +3437,10 @@ give_runtime_addresses(
 	uint32_t detail;
 	uint32_t code;
 	EFI_STATUS status;
-	char message[128];
 
 	/* Leaves the services where they are when the boot parameters ask for it. */
 	if (runtime_off) {
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_DISABLED, 0);
-		debug_port("loader: UEFI runtime services are off\n");
 		if (marks != 0)
 			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
@@ -3489,7 +3450,6 @@ give_runtime_addresses(
 	runtime = system->RuntimeServices;
 	if (runtime == 0 || runtime->SetVirtualAddressMap == 0) {
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_NO_SERVICES, 0);
-		debug_port("loader: UEFI runtime services are missing\n");
 		if (marks != 0)
 			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
@@ -3512,8 +3472,6 @@ give_runtime_addresses(
 		if (result == ZBL_UEFI_RUNTIME_WINDOW)
 			detail = zbl_uefi_runtime_mib(needed);
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE((uint32_t)result, detail);
-		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
-		debug_port(message);
 		if (marks != 0)
 			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
@@ -3537,8 +3495,6 @@ give_runtime_addresses(
 	}
 	if (pages_result != ZBL_UEFI_RUNTIME_PAGES_OK) {
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_PAGE_TABLE, (uint32_t)pages_result);
-		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
-		debug_port(message);
 		if (marks != 0)
 			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
@@ -3586,8 +3542,6 @@ give_runtime_addresses(
 	if (status != EFI_SUCCESS) {
 		code = ZBL6_UEFI_RUNTIME_STATUS_REFUSED;
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(code, (uint32_t)(status & 0xffffffU));
-		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
-		debug_port(message);
 		if (marks != 0)
 			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;

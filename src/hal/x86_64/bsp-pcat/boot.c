@@ -16,6 +16,7 @@
 #include "bootloader/include/amd64-handoff.h"
 #include "../../x86/boot-parameters.h"
 #include "../bsp.h"
+#include "../debug-log.h"
 #include "../defs.h"
 #include "acpi.h"
 #include "handoff-validation.h"
@@ -124,6 +125,13 @@ static uint64_t uefi_runtime_values[PCAT_UEFI_RUNTIME_VALUE_COUNT];
  */
 static uint8_t uefi_runtime_map[ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES] __attribute__((aligned(8)));
 
+/*
+ * Why the loader left the firmware's runtime services where they were, as
+ * the version-eight handoff states it; zero when they were moved or the
+ * handoff has no runtime part.
+ */
+static uint32_t uefi_runtime_status;
+
 static void accept_memory(const struct zbl6_memory_handoff *memory, uint32_t source);
 static void accept_uefi_runtime(const struct zbl6_uefi_runtime_handoff *runtime);
 static int handoff_name_is(const char *name, const char *expected);
@@ -182,6 +190,7 @@ prekern_bsp_boot_init(
 	hal_memset(&boot_framebuffer, 0, sizeof(boot_framebuffer));
 	hal_memset(framebuffer_values, 0, sizeof(framebuffer_values));
 	hal_memset(uefi_runtime_values, 0, sizeof(uefi_runtime_values));
+	uefi_runtime_status = 0;
 	hal_memset(boot_selector, 0, sizeof(boot_selector));
 	(void)kern_boot_provenance_set(NULL);
 	form = zbl6_handoff_classify_raw(raw_boot_info);
@@ -376,6 +385,10 @@ prekern_bsp_boot_init(
 			if (form == ZBL6_HANDOFF_FORM_V8_UEFI &&
 			    (raw_v2->flags & ZBL6_HANDOFF_FLAG_UEFI_RUNTIME) != 0)
 				accept_uefi_runtime(&((const struct zbl6_handoff_v8_uefi *)raw)->runtime);
+
+			/* Remembers the loader's reason when it did not move them. */
+			if (form == ZBL6_HANDOFF_FORM_V8_UEFI)
+				uefi_runtime_status = ((const struct zbl6_handoff_v8_uefi *)raw)->runtime.status;
 		} else {
 			/* Copies and validates the ordered UEFI memory map. */
 			source = (const void *)(uintptr_t)raw_v2->memory_ranges;
@@ -657,6 +670,21 @@ bsp_physical_range_mappable(
 
 	/* Rejects ranges outside permitted firmware memory. */
 	return 0;
+}
+
+/*
+ * Logs why the loader left the firmware's runtime services where they were.
+ */
+void
+prekern_bsp_boot_report(
+	void)
+{
+	/* Says nothing when the services were moved or the handoff has no such part. */
+	if (uefi_runtime_status == 0U)
+		return;
+
+	amd64_hal_debugf("hal: UEFI runtime services were not moved (status 0x%x)\n",
+	    (unsigned)uefi_runtime_status);
 }
 
 /*

@@ -17,7 +17,7 @@ Two tokens of the parameter lines are also the loader's.
 `logo=PATH` names a binary PPM (P6, maximum value 255, at most 4096 pixels a
 side, at most 16 MiB) on the same FAT; the loader fills the screen with the
 colour of its top-left pixel, draws it in the middle, and from then on writes
-its progress text only to the debug port (a failure is still shown).
+no progress text (a failure is still shown).
 `kmsg=quiet` makes the loader draw no progress blocks and enter the kernel
 through the transition's quiet entry, which draws none either, so the logo
 stays until the kernel takes the screen.  Both stay in the parameter record;

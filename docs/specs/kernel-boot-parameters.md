@@ -229,7 +229,9 @@ it never falls back to another init.
 when absent) also writes every message on the console, and the HAL's own
 lines too; the diagnostic records of a driver are an exception unless
 `kmsg=console` is given in so many words (see `kmsg.debug=` below). `quiet` keeps them in
-the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port;
+the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port
+(the serial line on the boards that have one; nothing on the PC/AT and the
+PC-98);
 the text console keeps what is written but does not draw it, so a boot logo
 stays on the screen. The console is shown again when a process first reads it
 (a login prompt) and on a kernel panic. `sysctl kern.boot.kmsg` returns the
@@ -316,7 +318,8 @@ not a diagnostic record and is drawn as before.
   records and bytes drawn on the console (the kernel's own records and the
   diagnostics of the named classes), with the time the drawing took;
   `waited` is the time records spent waiting for another CPU's record to
-  reach the consoles, and `debug port` the time spent writing the debug port.
+  reach the consoles, and `debug port` the time spent writing the debug port
+  (near 0 on the PC/AT, which has none).
   After `kept off the console` come the diagnostic records not drawn (all
   classes, then by class). `N records not timed` counts the records whose time
   could not be taken (written while the CPU held the consoles, or with the
@@ -371,8 +374,8 @@ loaders do not read these keys.
   `login=` is `console`, so the meaning holds. `panic.action=halt` is
   appended before `kmsg=console`, so a record with little room keeps it first.
 - The loader prints `Boot: kernel messages (Ctrl)`, `Boot: console login
-  (Shift)` and `loader: parameter override <record>` to the firmware console and
-  debug port; on screen these are best effort. `dmesg` keeps the record the
+  (Shift)` and `loader: parameter override <record>` to the firmware console;
+  on screen these are best effort. `dmesg` keeps the record the
   kernel received.
 - The keys need the firmware's extended text input (UEFI 2.1 and later);
   without it the boot proceeds as if no key were held. Requesting exposed

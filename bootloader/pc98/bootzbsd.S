@@ -2399,8 +2399,6 @@ putc:
 	push bx
 	push dx
 	push es
-	mov dx, 0x00e9
-	out dx, al
 	cmp al, 10
 	jne 1f
 	mov ax, word ptr [text_cursor]

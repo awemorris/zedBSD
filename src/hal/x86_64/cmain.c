@@ -67,6 +67,7 @@ prekern_amd64_cmain(
 	hal_puts("\nzedBSD " ZEDBSD_VERSION "\n");
 	hal_puts("zedBSD amd64 HAL\n");
 	hal_puts("hal: starting the HAL\n");
+	prekern_bsp_boot_report();
 
 	/* Fixes where the image is before anything converts its addresses. */
 	prekern_amd64_image_init();

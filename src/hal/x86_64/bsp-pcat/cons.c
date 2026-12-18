@@ -308,8 +308,7 @@ hal_putc(
 /*
  * Keeps one line of the HAL's diagnostics in the copy of the early console,
  * and draws it only when the boot parameters ask for the class hal (or the
- * quiet boot's suspended console takes it as it takes every line).  The
- * debug console gets every byte.
+ * quiet boot's suspended console takes it as it takes every line).
  */
 void
 pcat_cons_early_debug(
@@ -330,16 +329,9 @@ pcat_cons_early_debug(
 		character = (unsigned char)text[index];
 		pcat_early_log_put(&early_log, character);
 
-		/* A shown line takes the whole console path, which also writes the debug console. */
-		if (early_debug_shown || console_suspended) {
+		/* A shown line takes the whole console path; a hidden line stays in the copy. */
+		if (early_debug_shown || console_suspended)
 			putc_locked(character);
-			continue;
-		}
-
-		/* A hidden line reaches the copy and the debug console only. */
-#ifdef HAL_PCAT_DEBUGCON
-		asm_outb(0xe9U, (uint8_t)character);
-#endif
 	}
 	console_output_unlock(token);
 }
@@ -705,8 +697,8 @@ prekern_pcat_cons_init(
 
 		/*
 		 * A quiet boot (kmsg=quiet, ws035-p097) keeps the loader's logo:
-		 * the early console draws nothing (the debug port still has every
-		 * line), and the progress block the kernel's entry drew over the
+		 * the early console draws nothing (the copy of the early console
+		 * still has every line), and the progress block the kernel's entry drew over the
 		 * logo is painted over.  The boot splash's spinner starts, and each
 		 * line the early console does not show turns it (ws035-p107).  The
 		 * kernel's own console takes over from here, quiet as well.
@@ -1766,11 +1758,6 @@ putc_locked(
 	int character)
 {
 	int printable;
-
-	/* Mirrors early output to the QEMU debug console when configured. */
-#ifdef HAL_PCAT_DEBUGCON
-	asm_outb(0xe9U, (uint8_t)character);
-#endif
 
 	/* Handles a newline as a terminal row transition (on a quiet boot it turns the splash's spinner). */
 	if (character == '\n') {

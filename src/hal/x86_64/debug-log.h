@@ -12,12 +12,11 @@
  *
  * A line that tells how the HAL went about its work (a table it read, a
  * window it measured, one of many per-CPU results) is logged with
- * amd64_hal_debugf().  It is kept in the log and written to the debug port as
- * every line is, and is drawn on the screen only when the boot parameter
- * kmsg.debug= names the class hal (or all, or kmsg=console).  What a person
- * at the machine needs without asking for it -- the start and the end of the
- * HAL, a summary, a failure, a feature given up -- is printed with
- * hal_printf(), which always draws.
+ * amd64_hal_debugf().  It is kept in the log, and is drawn on the screen only
+ * when the boot parameter kmsg.debug= names the class hal (or all, or
+ * kmsg=console).  What a person at the machine needs without asking for it
+ * -- the start and the end of the HAL, a summary, a failure, a feature given
+ * up -- is printed with hal_printf(), which always draws.
  */
 
 #ifndef KERN_HAL_AMD64_DEBUG_LOG_H

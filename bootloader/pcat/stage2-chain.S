@@ -90,8 +90,6 @@ fatal:
 	jmp 1b
 
 putc:
-	mov dx, 0x00e9
-	out dx, al
 	ret
 
 .balign 4

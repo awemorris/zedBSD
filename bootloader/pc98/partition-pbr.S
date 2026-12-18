@@ -197,8 +197,6 @@ bios_read_volume:
 	ret
 
 boot_failure:
-	movb	$'P', %al
-	outb	%al, $0xe9
 	movb	$0x06, %al
 	outb	%al, $0x37
 1:

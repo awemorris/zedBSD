@@ -187,10 +187,6 @@ boot_failure:
 #if KERN_PC98_IPL_DIAGNOSTIC
 	call	diagnostic_checkpoint
 #else
-	movb	%dl, %al
-	outb	%al, $0xe9
-	movb	%dh, %al
-	outb	%al, $0xe9
 	movb	$0x06, %al
 	outb	%al, $0x37
 #endif
@@ -209,14 +205,6 @@ diagnostic_checkpoint:
 	pushw	%bx
 	pushw	%cx
 	pushw	%dx
-	movb	$'P', %al
-	outb	%al, $0xe9
-	movb	%dl, %al
-	outb	%al, $0xe9
-	movb	%dh, %al
-	outb	%al, $0xe9
-	movb	$'\n', %al
-	outb	%al, $0xe9
 	movb	%cl, %bl
 1:
 	movb	$0x06, %ah

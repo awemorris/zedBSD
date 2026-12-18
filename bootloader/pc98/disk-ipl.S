@@ -138,10 +138,6 @@ boot_failure:
 #if KERN_PC98_IPL_DIAGNOSTIC
 	call	diagnostic_checkpoint
 #else
-	movb	%dl, %al
-	outb	%al, $0xe9
-	movb	%dh, %al
-	outb	%al, $0xe9
 	movb	$0x06, %al
 	outb	%al, $0x37
 #endif
@@ -152,8 +148,7 @@ boot_failure:
 
 #if KERN_PC98_IPL_DIAGNOSTIC
 /*
- * Emit P<DX> to I/O port E9 (an emulator's debug console) and a finite
- * group of CX short tones.
+ * Sound a finite group of CX short tones.
  * IRQ0 supplies the delay, so the group remains countable across CPU speeds.
  * The caller has already established the private stack and enabled IRQs.
  */
@@ -162,14 +157,6 @@ diagnostic_checkpoint:
 	pushw	%bx
 	pushw	%cx
 	pushw	%dx
-	movb	$'P', %al
-	outb	%al, $0xe9
-	movb	%dl, %al
-	outb	%al, $0xe9
-	movb	%dh, %al
-	outb	%al, $0xe9
-	movb	$'\n', %al
-	outb	%al, $0xe9
 
 	movb	%cl, %bl
 1:

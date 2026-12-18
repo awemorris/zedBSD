@@ -430,8 +430,8 @@ hal_printf(
 /*
  * Logs one line of the HAL's own diagnostics.
  *
- * The line goes to the log and the debug port always, and to the screen
- * only when the boot parameter kmsg.debug= names the class hal.  Once the
+ * The line goes to the log always, and to the screen only when the boot
+ * parameter kmsg.debug= names the class hal.  Once the
  * kernel's log is running the line is a diagnostic record of that class;
  * before that the early console keeps it in its copy and draws it only when
  * the class is named.  The text is cut at 255 bytes.

@@ -96,7 +96,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   milliseconds), and wakes no observer, so the character is not drawn when this CPU
   was inside the console when the fault or NMI came in, or when another CPU kept the
   console for the whole wait. The ring always has the character; on the PC/AT the
-  serial line has it too, and a loud log does not send it to the debug port.
+  serial line has it too.
   The kernel's own records
   and text that is not the HAL's (a fatal stop's text, a terminal's output with
   no screen) draw through the same routine without being recorded again.
@@ -113,7 +113,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   windows, one result per CPU) are diagnostic records of the class `hal`: on the
   x86_64 HAL they are logged through `amd64_hal_debugf()` (declared in
   `src/hal/x86_64/debug-log.h`, not a part of the HAL interface), which keeps
-  them in the log and on the debug port and draws them only when
+  them in the log and draws them only when
   `kmsg.debug=hal` (or `all`, or `kmsg=console`) names the class. A CPU that
   fails and a step that fails are printed individually and always shown. The
   other architectures print their lines as they always did, without a class.
@@ -485,7 +485,8 @@ The HAL prints with `hal_putc()`. Before the kernel publishes its console
 character goes into a line of its CPU in the log (`kernel_putc` is
 `kern_log_hal_putc`), a complete line is moved to the ring when the ring's lock is
 free, and the screen draws it unless the log is quiet (`kmsg=quiet`), in which
-case it goes to the ring and the debug port only. The kernel prints with
+case it goes to the ring (and the platform debug output where there is one)
+only. The kernel prints with
 `kern_text_putc_fatal()`, which tries the console's lock for a bounded time and
 draws without it when it cannot have it.
 
@@ -497,7 +498,8 @@ holds), the report does not finish and neither the countdown nor the reset is
 reached, whatever the policy. On i386, arm64 and riscv64 a CPU that holds the
 console's lock and stops on its own while another CPU owns the stop halts with
 the lock held, with the same result. A quiet console is not affected, because the
-HAL's report then reaches only the ring and the debug port. An armed watchdog
+HAL's report then reaches only the ring (and the platform debug output where
+there is one). An armed watchdog
 still resets the machine.
 
 The kernel keeps a stop in the ring once, so that a debugger or `dmesg` shows it
