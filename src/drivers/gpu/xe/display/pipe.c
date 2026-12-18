@@ -34,6 +34,7 @@
 #include "de-regs.h"
 #include "planes.h"
 #include "power-well.h"
+#include "../platform.h"
 #include <kern/kcrt.h>
 
 #include <kern/clock.h>
@@ -232,6 +233,9 @@
 #define XE_MBUS_DBOX_A_JOINED		12U
 #define XE_MBUS_DBOX_A_SPLIT		8U
 
+/* The universal planes of a pipe, numbered from 1 (the cursor is not one). */
+#define XE_PIPE_UNIVERSAL_PLANES	5U
+
 /* The fewest blocks pipe A's first plane keeps in its half. */
 #define XE_DBUF_PLANE_MIN		32U
 
@@ -403,7 +407,7 @@ drv_xe_pipe_dbuf_begin(
 
 	/* The bus split: pipe A's credits when it is lit, the trackers' ratio halved, the 2x2 hashing. */
 	if (pipe_a_lit)
-		drv_xe_de_write(de, XE_PIPE_DBOX, drv_xe_pipe_dbox_word(0U, 0U));
+		drv_xe_de_write(de, XE_PIPE_DBOX, drv_xe_pipe_dbox_word(0U, 0U) | drv_xe_pipe_dbox_bw(drv_xe_de_traits(de), 0U, 0x1U));
 	tracker = (drv_xe_de_read(de, XE_DBUF_SLICE0) & XE_DBUF_TRACKER_MASK) >> XE_DBUF_TRACKER_SHIFT;
 	tracker = (tracker + 1U) / 2U;
 	if (tracker != 0U)
@@ -605,8 +609,15 @@ drv_xe_pipe_enable(
 {
 	int error;
 
-	/* The DDI function, then the transcoder. */
+	/*
+	 * The DDI function, the transcoder's chicken register, then the
+	 * transcoder.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_display.c lines 459 to 467 (intel_enable_transcoder()).
+	 */
 	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_DDI), ddi_function);
+	drv_xe_pipe_transcoder_chicken(de, XE_PIPE_EXTERNAL);
 	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_CONFIG), XE_TRANS_ON);
 
 	/* The pipe runs once its frame counter moves. */
@@ -901,8 +912,20 @@ drv_xe_pipe_plane(
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV), words[XE_WM_LEVELS + 1U]);
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV_TRANS), words[XE_WM_LEVELS + 2U]);
 
-	/* The memory bus credits of a split bus. */
-	drv_xe_de_write(de, xe_pipe_b(XE_PIPE_DBOX), XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT);
+	/* The memory bus credits of a split bus (pipe A is lit by the firmware). */
+	drv_xe_de_write(de, xe_pipe_b(XE_PIPE_DBOX), XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT | drv_xe_pipe_dbox_bw(drv_xe_de_traits(de), XE_PIPE_EXTERNAL, 0x3U));
+
+	/*
+	 * The planes' page-table setting, on a display that keeps it: every
+	 * universal plane of the pipe, not only the one used.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_dpt.c lines 12 to 27 (intel_dpt_configure()).
+	 */
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_DPT_CHICKEN) != 0U) {
+		for (index = 1U; index <= XE_PIPE_UNIVERSAL_PLANES; index++)
+			(void)drv_xe_de_rmw(de, XE_DE_PLANE_CHICKEN + XE_DE_PLANE_AT(XE_PIPE_EXTERNAL, index), XE_DE_PLANE_CHICKEN_NO_DPT, 0U);
+	}
 
 	/* The layout: stride in 64-byte units, at the top-left, the mode's size, no plane gamma. */
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_STRIDE), stride_bytes / XE_DE_PLANE_LINEAR_UNIT);
@@ -1541,7 +1564,14 @@ drv_xe_pipe_transcoder_enable(
 	uint32_t last;
 	int error;
 
-	/* The configuration as given, the enable set; the state runs once the transcoder does. */
+	/*
+	 * The chicken register, the configuration as given with the enable
+	 * set; the state runs once the transcoder does.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_display.c lines 459 to 467 (intel_enable_transcoder()).
+	 */
+	drv_xe_pipe_transcoder_chicken(de, transcoder);
 	config = xe_pipe_transcoder(XE_TRANS_CONFIG, transcoder);
 	drv_xe_de_write(de, config, configuration | XE_TRANS_ON);
 	error = drv_xe_de_wait(de, config, XE_TRANS_RUNNING, XE_TRANS_RUNNING, XE_PIPE_RUN_MS * 1000U, &last);
@@ -1680,6 +1710,58 @@ drv_xe_pipe_dbox_word(
 
 	/* Succeeded: a split bus gives pipe A the smaller credit. */
 	return XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT;
+}
+
+/*
+ * Reports the bandwidth credits of a pipe's memory bus box control.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * skl_watermark.c lines 3375 to 3437 (xelpdp_is_only_pipe_per_dbuf_bank(),
+ * pipe_mbus_dbox_ctl()) and skl_watermark_regs.h lines 20 to 23.
+ */
+uint32_t
+drv_xe_pipe_dbox_bw(
+	uint32_t traits,
+	unsigned pipe,
+	unsigned active)
+{
+	unsigned bank;
+
+	/* A display without the credits field has none. */
+	if ((traits & XE_DISPLAY_DBOX_BW) == 0U)
+		return 0U;
+
+	/* The pipes of the display buffer bank: A and D, B and C. */
+	if (pipe == 0U || pipe == 3U)
+		bank = 0x9U;
+	else if (pipe == 1U || pipe == 2U)
+		bank = 0x6U;
+	else
+		return 0U;
+
+	/* Succeeded: eight credits for the only active pipe of its bank, else four. */
+	if ((active & bank) == (1U << pipe))
+		return XE_DE_DBOX_BW_8;
+	return XE_DE_DBOX_BW_4;
+}
+
+/*
+ * Prepares a transcoder's chicken register for its enable.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display.c lines 459 to 467 (intel_enable_transcoder()).
+ */
+void
+drv_xe_pipe_transcoder_chicken(
+	struct xe_de *de,
+	unsigned transcoder)
+{
+	/* Only a display with the FEC jitter workaround has the register's bits to set. */
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_FEC_JITTER) == 0U)
+		return;
+
+	/* The end of line workaround cleared, the jitter workaround set. */
+	(void)drv_xe_de_rmw(de, XE_DE_CHICKEN_TRANS(transcoder), XE_DE_CHICKEN_TRANS_SF_EOL, XE_DE_CHICKEN_TRANS_FEC_JITTER);
 }
 
 /*
