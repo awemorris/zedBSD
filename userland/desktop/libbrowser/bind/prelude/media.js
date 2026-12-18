@@ -23,6 +23,9 @@
   var mediaRangesToken = {};
   var mediaErrorToken = {};
   var mediaTracksToken = {};
+  var mediaQualityToken = {};
+  var mediaCapabilitiesToken = {};
+  var mediaStart = Date.now();
   var mediaSettleMessages = {
     AbortError: 'The play() request was interrupted.',
     NotSupportedError: 'The element has no supported sources.'
@@ -128,6 +131,19 @@
   }
   tag(TextTrackList, 'TextTrackList');
   def(g, 'TextTrackList', TextTrackList);
+  // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).
+  function VideoPlaybackQuality(token, time, total, dropped) {
+    if (token !== mediaQualityToken) throw new TypeError('Illegal constructor');
+    hidden(this, '_time', time);
+    hidden(this, '_total', total);
+    hidden(this, '_dropped', dropped);
+  }
+  Object.defineProperty(VideoPlaybackQuality.prototype, 'creationTime', { get: function () { return this._time; }, enumerable: true, configurable: true });
+  Object.defineProperty(VideoPlaybackQuality.prototype, 'droppedVideoFrames', { get: function () { return this._dropped; }, enumerable: true, configurable: true });
+  Object.defineProperty(VideoPlaybackQuality.prototype, 'totalVideoFrames', { get: function () { return this._total; }, enumerable: true, configurable: true });
+  Object.defineProperty(VideoPlaybackQuality.prototype, 'corruptedVideoFrames', { get: function () { return 0; }, enumerable: true, configurable: true });
+  tag(VideoPlaybackQuality, 'VideoPlaybackQuality');
+  def(g, 'VideoPlaybackQuality', VideoPlaybackQuality);
   (function () {
     var P = g.HTMLMediaElement.prototype, V = g.HTMLVideoElement.prototype;
     mediaAccessor(P, 'src', function () { return mediaResolve(this, 'src'); }, function (value) { this.setAttribute('src', String(value)); });
@@ -233,8 +249,123 @@
     });
     mediaAccessor(V, 'videoWidth', function () { return mediaState(this)[14]; });
     mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });
+    mediaMethod(V, 'getVideoPlaybackQuality', function getVideoPlaybackQuality() {
+      var state = mediaState(this);
+      return new VideoPlaybackQuality(mediaQualityToken, g.performance ? g.performance.now() : Date.now() - mediaStart, state[16], state[17]);
+    });
     mediaAccessor(V, 'poster', function () { return mediaResolve(this, 'poster'); }, function (value) { this.setAttribute('poster', String(value)); });
     mediaReflectBool(V, 'playsInline', 'playsinline');
+  })();
+  // ---- MediaCapabilities (decodingInfo): the answer is the browser's type check (mediaDecoding) for each configuration given.
+  function mediaCapUnsigned(value, bits) {
+    var n = Number(value);
+    if (!isFinite(n)) return 0;
+    n = n < 0 ? Math.ceil(n) : Math.floor(n);
+    n = n % Math.pow(2, bits);
+    return n < 0 ? n + Math.pow(2, bits) : n;
+  }
+  function mediaCapRequired(dictionary, name, what) {
+    if (dictionary[name] === undefined) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': Failed to read the '" + name + "' property from '" + what + "': Required member is undefined.");
+    return dictionary[name];
+  }
+  // How many codecs the codecs parameter of a media type names (0 when it has none).
+  function mediaCapCodecs(text) {
+    var parts = text.split(';'), i, at, name, value, items, count;
+    for (i = 1; i < parts.length; i++) {
+      at = parts[i].indexOf('=');
+      if (at < 0) continue;
+      name = parts[i].slice(0, at).trim().toLowerCase();
+      if (name !== 'codecs') continue;
+      value = parts[i].slice(at + 1).trim();
+      if (value.charAt(0) === '"') value = value.slice(1, value.lastIndexOf('"') > 0 ? value.lastIndexOf('"') : value.length).replace(/\\(.)/g, '$1');
+      items = value.split(',');
+      count = 0;
+      for (at = 0; at < items.length; at++) if (items[at].trim() !== '') count++;
+      return count;
+    }
+    return 0;
+  }
+  function mediaCapType(text, majors, what) {
+    var match = /^\s*([^\/\s;]+)\s*\//.exec(text);
+    if (!match || majors.indexOf(match[1].toLowerCase()) < 0 || mediaCapCodecs(text) !== 1) {
+      throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': The " + what + " configuration dictionary has an invalid contentType.");
+    }
+  }
+  function mediaCapDictionary(value, what) {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+      throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': The " + what + " configuration dictionary is not an object.");
+    }
+    return value;
+  }
+  function mediaCapVideo(config) {
+    var video = mediaCapDictionary(config, 'video'), copy = {};
+    copy.contentType = String(mediaCapRequired(video, 'contentType', 'VideoConfiguration'));
+    copy.width = mediaCapUnsigned(mediaCapRequired(video, 'width', 'VideoConfiguration'), 32);
+    copy.height = mediaCapUnsigned(mediaCapRequired(video, 'height', 'VideoConfiguration'), 32);
+    copy.bitrate = mediaCapUnsigned(mediaCapRequired(video, 'bitrate', 'VideoConfiguration'), 64);
+    copy.framerate = Number(mediaCapRequired(video, 'framerate', 'VideoConfiguration'));
+    if (!isFinite(copy.framerate) || copy.framerate <= 0) {
+      throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': The framerate is not a finite number above 0.");
+    }
+    mediaCapType(copy.contentType, ['video', 'application'], 'video');
+    return copy;
+  }
+  function mediaCapAudio(config) {
+    var audio = mediaCapDictionary(config, 'audio'), copy = {};
+    copy.contentType = String(mediaCapRequired(audio, 'contentType', 'AudioConfiguration'));
+    if (audio.channels !== undefined) copy.channels = String(audio.channels);
+    if (audio.bitrate !== undefined) copy.bitrate = mediaCapUnsigned(audio.bitrate, 64);
+    if (audio.samplerate !== undefined) copy.samplerate = mediaCapUnsigned(audio.samplerate, 32);
+    mediaCapType(copy.contentType, ['audio', 'application'], 'audio');
+    return copy;
+  }
+  function mediaCapDecode(config) {
+    var type, video, audio, use, answer = 3, copy = {};
+    config = mediaCapDictionary(config, 'MediaDecodingConfiguration');
+    type = config.type;
+    if (type === undefined) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': Failed to read the 'type' property from 'MediaDecodingConfiguration': Required member is undefined.");
+    type = String(type);
+    if (type !== 'file' && type !== 'media-source' && type !== 'webrtc') {
+      throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': The provided value '" + type + "' is not a valid enum value of type MediaDecodingType.");
+    }
+    if (config.video === undefined && config.audio === undefined) {
+      throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': The configuration dictionary has neither 'video' nor 'audio' specified.");
+    }
+    copy.type = type;
+    if (config.video !== undefined) { video = mediaCapVideo(config.video); copy.video = video; }
+    if (config.audio !== undefined) { audio = mediaCapAudio(config.audio); copy.audio = audio; }
+    if (type === 'webrtc' || config.keySystemConfiguration !== undefined) answer = 0;
+    use = type === 'media-source' ? 1 : 0;
+    if (answer !== 0 && video) answer &= native.mediaDecoding(video.contentType, use, 1, video.width, video.height, video.framerate);
+    if (answer !== 0 && audio) answer &= native.mediaDecoding(audio.contentType, use, 2, 0, 0, 0);
+    return {
+      supported: (answer & 1) !== 0,
+      smooth: (answer & 2) !== 0,
+      powerEfficient: false,
+      keySystemAccess: null,
+      configuration: copy
+    };
+  }
+  class MediaCapabilities {
+    constructor(token) {
+      if (token !== mediaCapabilitiesToken) throw new TypeError('Illegal constructor');
+    }
+    decodingInfo(configuration) {
+      try {
+        if (!(this instanceof MediaCapabilities)) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': Illegal invocation");
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': 1 argument required, but only 0 present.");
+        return Promise.resolve(mediaCapDecode(configuration));
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
+  }
+  tag(MediaCapabilities, 'MediaCapabilities');
+  def(g, 'MediaCapabilities', MediaCapabilities);
+  (function () {
+    var capabilities = new MediaCapabilities(mediaCapabilitiesToken);
+    var N = g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator);
+    Object.defineProperty(N, 'mediaCapabilities', { get: function () { return capabilities; }, enumerable: true, configurable: true });
   })();
   function Audio(src) {
     var audio;

@@ -168,6 +168,8 @@ struct page_media {
 	struct media_sound sink;
 	struct media_mse *mse;		/* the MediaSource attached, NULL for none */
 	int readying;			/* the ready state is being moved (set_ready is under way) */
+	uint64_t quality_decoded;	/* the pictures decoded by the engines closed since the load */
+	uint64_t quality_dropped;	/* the pictures those engines dropped unseen */
 };
 
 /* The element's state (media-element.c). */

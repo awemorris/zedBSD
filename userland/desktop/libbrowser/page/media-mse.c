@@ -512,13 +512,18 @@ mse_append(
 	if (!mse->engine_open && ready)
 		media_mse_open(media);
 
-	/* Frames past a known duration make it longer (the coded frame processing's last step). */
+	/*
+	 * Frames went in: frames past a known duration make it longer (the coded
+	 * frame processing's last step), and the element tells that bytes came (a
+	 * progress event now and then).
+	 */
 	if ((stored.flags & MSE_APPEND_FRAMES) != 0U) {
 		if (isfinite(mse->duration)) {
 			highest = mse_source_highest(mse->source);
 			if (!isnan(highest) && highest > mse->duration)
 				media_mse_change_duration(media, highest);
 		}
+		media_element_network(media, MEDIA_NET_BYTES);
 	}
 
 	/* Succeeded: what the append did. */
