@@ -6,9 +6,9 @@
  */
 
 /*
- * The C10 and C20 PHYs of display 20 (cx0.c).
+ * The C10 and C20 PHYs of displays 14 and 20 (cx0.c).
  *
- * Every DDI of display 20 drives its lanes through a PHY of its own:
+ * Every DDI of the displays drives its lanes through a PHY of its own:
  * ports A and B through a C10 PHY, the Type-C ports through a C20 PHY.
  * A PHY has two lanes, each with two transmitters, so four in all.  Its
  * PLL makes the port clock; the driver programs it through the PHY's
@@ -83,6 +83,20 @@ struct xe_cx0_pll {
 };
 
 /*
+ * The registers of a port's block drv_xe_cx0_register() reports: the three
+ * buffer controls, the clock control, and lane 0's message bus control,
+ * status and timer (lane 1's are four bytes further).
+ */
+#define XE_CX0_REGISTER_BUF_CTL1	0U
+#define XE_CX0_REGISTER_BUF_CTL2	1U
+#define XE_CX0_REGISTER_BUF_CTL3	2U
+#define XE_CX0_REGISTER_CLOCK		3U
+#define XE_CX0_REGISTER_M2P		4U
+#define XE_CX0_REGISTER_P2M		5U
+#define XE_CX0_REGISTER_TIMER		6U
+#define XE_CX0_REGISTERS		7U
+
+/*
  * One port's PHY: the display's registers, the DDI, the port's register
  * block in the PICA, the kind of PHY, the lanes the display owns and
  * whether the lanes are wired reversed; the caller also says whether the
@@ -94,6 +108,8 @@ struct xe_cx0 {
 	struct xe_de *de;
 	unsigned ddi;
 	uint32_t base;
+	/* The PHY's registers (XE_CX0_REGISTER_*, lane 0's for the message bus), from drv_xe_cx0_register() at the init. */
+	uint32_t regs[XE_CX0_REGISTERS];
 	unsigned c10;
 	unsigned owned;
 	unsigned reversal;
@@ -110,7 +126,7 @@ struct xe_cx0 {
  * Prepares a port's PHY: the DDI (ports.h), which PHY lanes the display
  * owns (a Type-C port in DisplayPort alternate mode with pin assignment D
  * owns only lane 0) and the lane reversal.  Returns 0, or EINVAL for a
- * DDI display 20 lacks.
+ * DDI the display lacks.
  */
 int
 drv_xe_cx0_init(
@@ -228,6 +244,17 @@ drv_xe_c20_hdmi_pll(
 	struct xe_c20_pll *pll);
 
 /*
+ * Reports the C20 transmitter word 1 of an HDMI TMDS link on a display of
+ * the given traits: termination 4 and miscellaneous control 5 on display
+ * 20, termination 2 and control 7 on display 14, control 3 on its
+ * U-series parts.  drv_xe_c20_hdmi_pll() fills display 20's; the PHY's
+ * programming writes the display's.
+ */
+uint16_t
+drv_xe_c20_hdmi_tx1(
+	uint32_t traits);
+
+/*
  * Reports the start of a port's register block (0 for a DDI the display
  * lacks).  On a display with XE_DISPLAY_LEGACY_AB the blocks of ports A
  * and B are laid out apart from the Type-C ports' and their first buffer
@@ -238,19 +265,6 @@ uint32_t
 drv_xe_cx0_base(
 	uint32_t traits,
 	unsigned ddi);
-
-/*
- * The registers of a port's block drv_xe_cx0_register() reports: the three
- * buffer controls, the clock control, and lane 0's message bus control,
- * status and timer (lane 1's are four bytes further).
- */
-#define XE_CX0_REGISTER_BUF_CTL1	0U
-#define XE_CX0_REGISTER_BUF_CTL2	1U
-#define XE_CX0_REGISTER_BUF_CTL3	2U
-#define XE_CX0_REGISTER_CLOCK		3U
-#define XE_CX0_REGISTER_M2P		4U
-#define XE_CX0_REGISTER_P2M		5U
-#define XE_CX0_REGISTER_TIMER		6U
 
 /*
  * Reports the offset of one of a port's registers (XE_CX0_REGISTER_*; 0

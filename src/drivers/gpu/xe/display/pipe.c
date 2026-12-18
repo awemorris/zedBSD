@@ -164,7 +164,7 @@
 /*
  * The DDI buffer control: the enable, the die-to-die link's enable and
  * state (display 20), 10-bit data (0 in bits 19:18), the lane reversal,
- * the lanes (bits 3:1: one 0, two 1, four 3); and in the port's first
+ * the lanes (bits 3:1: one 0, two 1, three 4, four 3); and in the port's first
  * PHY buffer control, the PHY idle, the data width, the reversal and the
  * lanes.
  *
@@ -702,10 +702,10 @@ drv_xe_pipe_buffer_on(
 	uint32_t ddi_buffer;
 	uint32_t width;
 
-	/* The lanes: one 0, two 1, four 3. */
+	/* The lanes: one 0, two 1, three 4, four 3. */
 	width = lanes - 1U;
-	if (lanes >= 3U)
-		width = 3U;
+	if (lanes == 3U)
+		width = 4U;
 
 	/* The words of the PHY's buffer control and of the DDI buffer: the lanes and the reversal. */
 	port_buffer = width << 1;
@@ -1634,7 +1634,7 @@ drv_xe_pipe_ddi_buffer_on(
 
 	/* The die-to-die link first. */
 	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
-	port = drv_xe_cx0_base(drv_xe_de_traits(de), ddi);
+	port = drv_xe_cx0_register(drv_xe_de_traits(de), ddi, XE_CX0_REGISTER_BUF_CTL1);
 	(void)drv_xe_de_rmw(de, buffer, 0U, XE_DDI_D2D);
 	error = drv_xe_de_wait(de, buffer, XE_DDI_D2D_STATE, XE_DDI_D2D_STATE, XE_DDI_D2D_US, &last);
 	if (error != 0)
@@ -1678,7 +1678,7 @@ drv_xe_pipe_transcoder_buffer_off(
 	/* The buffer off, until the PHY is idle. */
 	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
 	(void)drv_xe_de_rmw(de, buffer, XE_DDI_BUFFER_ON, 0U);
-	error = drv_xe_de_wait(de, drv_xe_cx0_base(drv_xe_de_traits(de), ddi), XE_PORT_BUF_IDLE, XE_PORT_BUF_IDLE, XE_DDI_BUFFER_US, &last);
+	error = drv_xe_de_wait(de, drv_xe_cx0_register(drv_xe_de_traits(de), ddi, XE_CX0_REGISTER_BUF_CTL1), XE_PORT_BUF_IDLE, XE_PORT_BUF_IDLE, XE_DDI_BUFFER_US, &last);
 	if (error != 0)
 		kern_logf("xe: pipe: DDI %u: the buffer did not go idle (0x%08x)\n", ddi, (unsigned)last);
 
