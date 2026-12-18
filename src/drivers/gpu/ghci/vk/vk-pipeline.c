@@ -1392,6 +1392,7 @@ pipeline_compile_with(
 	options->dynamic_count = layout->dynamic_count;
 	kern_memcpy(options->dynamic, layout->dynamic, sizeof(options->dynamic));
 	options->dispatch_base = request->dispatch_base;
+	options->unit_lanes = session->device->caps.group_warps * GHCI_WARP_LANES;
 	options->multiview = subpass->view_mask != 0U ? 1U : 0U;
 
 	/* The attribute of each location: its format's components and whether it is an integer one. */
@@ -1700,9 +1701,9 @@ pipeline_pso(
 	vertex = programs->program[PIPELINE_VERTEX];
 	if (request->bind_point == PIPELINE_COMPUTE) {
 		pso->regs_cs = vertex->used_regs;
-		pso->local_size[0] = vertex->local_size[0];
-		pso->local_size[1] = vertex->local_size[1];
-		pso->local_size[2] = vertex->local_size[2];
+		pso->local_size[0] = vertex->hardware_size[0];
+		pso->local_size[1] = vertex->hardware_size[1];
+		pso->local_size[2] = vertex->hardware_size[2];
 		pso->lds_bytes = vertex->lds_bytes;
 		return;
 	}

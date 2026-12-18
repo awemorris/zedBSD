@@ -186,6 +186,15 @@ struct ghci_gsi1_options {
 	 */
 	uint32_t multiview;
 
+	/*
+	 * The lanes of one shader unit (its warps times the lanes of a warp; 0
+	 * when not known).  A compute program with shared memory whose
+	 * workgroup leaves a warp of the unit free is made to fill the unit
+	 * (ghci_gsi1_program.hardware_size), so that no second workgroup runs
+	 * beside it.
+	 */
+	uint32_t unit_lanes;
+
 	/* The pipeline layout's dynamic buffers, in the order of its dynamic offsets (bank word 40 + index). */
 	uint32_t dynamic_count;
 	struct ghci_gsi1_dynamic dynamic[GHCI_GSI1_DYNAMIC_OFFSETS];
@@ -217,6 +226,15 @@ struct ghci_gsi1_program {
 	/* A compute program: the shared memory's bytes and the workgroup's size. */
 	uint32_t lds_bytes;
 	uint32_t local_size[3];
+
+	/*
+	 * A compute program: the workgroup's size the pipeline state gives the
+	 * hardware.  It is local_size, except for a program with shared memory
+	 * that fills less than the shader unit: that one runs in a group of
+	 * unit_lanes - 31 invocations, and the program's first instructions
+	 * switch off those past local_size.
+	 */
+	uint32_t hardware_size[3];
 
 	/* A fragment program's GHCI_GSI1_FLAG_*. */
 	uint32_t flags;

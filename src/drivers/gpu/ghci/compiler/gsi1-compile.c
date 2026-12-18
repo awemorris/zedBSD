@@ -99,6 +99,9 @@
  */
 #define GSI1_RSQ_GUESS			0x5f375a86U
 
+/* The lanes of a warp: a padded compute group has one more than the warps of the unit but one. */
+#define GSI1_UNIT_WARP_LANES		32U
+
 /*
  * The iteration counts: the Newton steps of the reciprocal, and the
  * Goldschmidt steps of the square root (the last one is followed by one
@@ -116,9 +119,12 @@ static int compile_parsed(const struct drv_gpu_shader_ir *parsed, const struct g
 static int compile_sunk(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic);
 static int compile_once(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, int spill, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic, int *short_of_registers);
 static int prepare(struct gsi1_lowering *lowering);
+static int group_is_padded(const struct gsi1_lowering *lowering);
+static int compute_prologue(struct gsi1_lowering *lowering);
 static int allocate_tables(struct gsi1_lowering *lowering);
 static int check_instructions(struct gsi1_lowering *lowering);
 static void classify_values(struct gsi1_lowering *lowering);
+static uint32_t local_id_operand(const struct drv_gpu_shader_ir *ir, uint32_t component);
 static uint32_t special_operand(uint32_t bits);
 static int find_dead(struct gsi1_lowering *lowering);
 static void find_last_uses(struct gsi1_lowering *lowering);
@@ -128,6 +134,8 @@ static int lower_all(struct gsi1_lowering *lowering);
 static int define_destination(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t *dst);
 static int lower(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_system(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
+static int emit_divide_constant(struct gsi1_lowering *lowering, uint32_t dst, uint32_t value, uint32_t divisor, int remainder);
+static int lower_local_id(struct gsi1_lowering *lowering, uint32_t component, uint32_t dst);
 static int lower_float(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_float_unary(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_conversion(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
@@ -1534,6 +1542,10 @@ compile_once(
 	/* Checks the program and plans its values, inputs, outputs and uniforms. */
 	error = prepare(lowering);
 
+	/* A compute program whose workgroup is padded switches the extra invocations off first. */
+	if (error == 0)
+		error = compute_prologue(lowering);
+
 	/* Fills the inputs the start makes. */
 	if (error == 0)
 		error = gsi1_io_prologue(lowering);
@@ -1577,6 +1589,68 @@ compile_once(
 
 	/* Succeeded: the caller owns the program. */
 	*program = result;
+	return 0;
+}
+
+/*
+ * Reports whether a compute program runs in a group larger than its own
+ * workgroup: one with shared memory whose invocations leave a warp of the
+ * shader unit free (unit_lanes - 32 or fewer).  The shared memory is
+ * folded over the whole unit, which a second workgroup in the free warp
+ * would share.
+ */
+static int
+group_is_padded(
+	const struct gsi1_lowering *lowering)
+{
+	const struct drv_gpu_shader_ir *ir;
+	uint64_t invocations;
+	uint32_t unit;
+
+	/* Only a compute program with shared memory, on a unit whose size is known. */
+	ir = lowering->ir;
+	unit = lowering->options.unit_lanes;
+	if (ir->stage != DRV_GPU_STAGE_COMPUTE || ir->shared_bytes == 0U || unit <= GSI1_UNIT_WARP_LANES)
+		return 0;
+
+	/* The workgroup leaves a whole warp of the unit free. */
+	invocations = (uint64_t)ir->local_size[0] * ir->local_size[1] * ir->local_size[2];
+	if (invocations == 0U || invocations > (uint64_t)(unit - GSI1_UNIT_WARP_LANES))
+		return 0;
+
+	/* Padded. */
+	return 1;
+}
+
+/*
+ * Starts a padded compute program: the invocations past the workgroup's
+ * own size are switched off (sltu t, lidn, size; exec.and t).
+ */
+static int
+compute_prologue(
+	struct gsi1_lowering *lowering)
+{
+	const struct drv_gpu_shader_ir *ir;
+	uint32_t reg;
+	int padded;
+	int error;
+
+	/* Only a padded group. */
+	padded = group_is_padded(lowering);
+	if (padded == 0)
+		return 0;
+
+	/* The invocations of the workgroup stay on. */
+	ir = lowering->ir;
+	error = gsi1_take_register(lowering, &reg);
+	if (error != 0)
+		return error;
+	gsi1_emit_alu_immediate(lowering, GSI1_F3_SLTU, reg, GSI1_LIDN,
+	    (int32_t)(ir->local_size[0] * ir->local_size[1] * ir->local_size[2]));
+	gsi1_emit_exec(lowering, GSI1_EXEC_AND, reg);
+	gsi1_give_register(lowering, reg);
+
+	/* Succeeded: the extra invocations are off. */
 	return 0;
 }
 
@@ -1859,12 +1933,15 @@ classify_values(
 		/* A compute program's built-in value is a special operand. */
 		if (instruction->op == DRV_GPU_IR_LOAD_SYSTEM && ir->stage == DRV_GPU_STAGE_COMPUTE) {
 			special = GSI1_NO_OPERAND;
-			if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X) {
-				special = GSI1_LIDX;
-			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y) {
-				special = GSI1_LIDY;
-			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z) {
-				special = GSI1_LIDZ;
+			if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X ||
+			    instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y ||
+			    instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z) {
+				/*
+				 * The shader unit's per-axis operands (LIDX, LIDY, LIDZ) are not
+				 * used: an axis of size 1 is zero, the only axis wider than one is
+				 * the linear index, and any other is made from the linear index.
+				 */
+				special = local_id_operand(ir, instruction->component);
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_INDEX) {
 				special = GSI1_LIDN;
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_GROUP_ID_X) {
@@ -1953,6 +2030,45 @@ classify_values(
 		for (dst = 0U; dst < 4U; dst++)
 			lowering->kind[instruction->dst + dst] = GSI1_VALUE_REGISTER;
 	}
+}
+
+/*
+ * Reports the special operand a compute program's local invocation ID
+ * along one axis is read through: zero for an axis of size 1, the linear
+ * index for the one axis wider than 1, and GSI1_NO_OPERAND for an ID
+ * lower_system() makes from the linear index.
+ */
+static uint32_t
+local_id_operand(
+	const struct drv_gpu_shader_ir *ir,
+	uint32_t component)
+{
+	uint32_t axis;
+	uint32_t other;
+	uint32_t index;
+
+	/* The axis the component names. */
+	axis = 0U;
+	if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y)
+		axis = 1U;
+	else if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)
+		axis = 2U;
+
+	/* An axis of size 1 (or none declared) is always zero. */
+	if (ir->local_size[axis] <= 1U)
+		return GSI1_ZERO;
+
+	/* The one axis wider than 1 is the linear index itself. */
+	other = 0U;
+	for (index = 0U; index < 3U; index++) {
+		if (index != axis && ir->local_size[index] > 1U)
+			other++;
+	}
+	if (other == 0U)
+		return GSI1_LIDN;
+
+	/* Any other is made from the linear index. */
+	return GSI1_NO_OPERAND;
 }
 
 /* Reports the special operand whose value has these bits, or GSI1_NO_OPERAND. */
@@ -2476,6 +2592,105 @@ lower(
 }
 
 /*
+ * Emits dst = value / divisor of an unsigned value by a constant: a shift
+ * for a power of two, a division otherwise.  The divisor is more than 1.
+ */
+static int
+emit_divide_constant(
+	struct gsi1_lowering *lowering,
+	uint32_t dst,
+	uint32_t value,
+	uint32_t divisor,
+	int remainder)
+{
+	uint32_t reg;
+	uint32_t shift;
+	int error;
+
+	/* A power of two: a shift, or a mask for the remainder. */
+	if ((divisor & (divisor - 1U)) == 0U) {
+		if (remainder != 0) {
+			gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, dst, value, (int32_t)(divisor - 1U));
+			return 0;
+		}
+		shift = 0U;
+		while ((1U << shift) != divisor)
+			shift++;
+		gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, dst, value, shift));
+		return 0;
+	}
+
+	/* Any other divisor: the constant in a scratch register, and the division. */
+	error = gsi1_scratch(lowering, &reg);
+	if (error != 0)
+		return error;
+	gsi1_emit_constant(lowering, reg, divisor);
+	if (remainder != 0)
+		gsi1_emit_alu(lowering, GSI1_F3_REMU, GSI1_F7_MULDIV, dst, value, reg);
+	else
+		gsi1_emit_alu(lowering, GSI1_F3_DIVU, GSI1_F7_MULDIV, dst, value, reg);
+
+	/* Succeeded: dst holds the result. */
+	return 0;
+}
+
+/*
+ * Lowers a compute program's local invocation ID along one axis, from the
+ * linear index (operand 112) and the workgroup's size: x = n mod X,
+ * y = (n / X) mod Y and z = n / (X * Y).  The shader unit's own operands
+ * for the three axes are not read.
+ */
+static int
+lower_local_id(
+	struct gsi1_lowering *lowering,
+	uint32_t component,
+	uint32_t dst)
+{
+	const uint32_t *size;
+	uint32_t axis;
+	int error;
+
+	/* The workgroup's size and the axis. */
+	size = lowering->ir->local_size;
+	axis = 0U;
+	if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y)
+		axis = 1U;
+	else if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)
+		axis = 2U;
+
+	/* x: the remainder of the linear index by the width. */
+	if (axis == 0U) {
+		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 1);
+		return error;
+	}
+
+	/* The linear index over the width (the width is more than 1 when another axis is). */
+	if (size[0] > 1U) {
+		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 0);
+		if (error != 0)
+			return error;
+	} else {
+		gsi1_emit_move(lowering, dst, GSI1_LIDN);
+	}
+
+	/* y: the remainder by the height, when a depth follows (the quotient is below the height otherwise). */
+	if (axis == 1U) {
+		if (size[2] > 1U) {
+			error = emit_divide_constant(lowering, dst, dst, size[1], 1);
+			return error;
+		}
+		return 0;
+	}
+
+	/* z: the quotient by the height. */
+	if (size[1] > 1U) {
+		error = emit_divide_constant(lowering, dst, dst, size[1], 0);
+		return error;
+	}
+	return 0;
+}
+
+/*
  * Lowers a built-in value: one GSI1 has an operand for needs no
  * instruction, and gl_ViewIndex of a multiview subpass is the bank word
  * the executor loads before each view (lwc).
@@ -2491,6 +2706,15 @@ lower_system(
 	/* A built-in read through its special operand. */
 	if (dst == GSI1_NO_OPERAND)
 		return 0;
+
+	/* A local invocation ID along an axis, made from the linear index. */
+	if (lowering->ir->stage == DRV_GPU_STAGE_COMPUTE &&
+	    (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X ||
+	     instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y ||
+	     instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)) {
+		error = lower_local_id(lowering, instruction->component, dst);
+		return error;
+	}
 
 	/* The view, from its bank word. */
 	if (instruction->component == DRV_GPU_IR_SYSTEM_VIEW_INDEX && lowering->ir->stage != DRV_GPU_STAGE_COMPUTE) {
@@ -3458,6 +3682,16 @@ build_program(
 		program->local_size[0] = ir->local_size[0];
 		program->local_size[1] = ir->local_size[1];
 		program->local_size[2] = ir->local_size[2];
+
+		/* The hardware's group: the workgroup, or the whole unit but one lane less than its last warp's. */
+		program->hardware_size[0] = ir->local_size[0];
+		program->hardware_size[1] = ir->local_size[1];
+		program->hardware_size[2] = ir->local_size[2];
+		if (group_is_padded(lowering) != 0) {
+			program->hardware_size[0] = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
+			program->hardware_size[1] = 1U;
+			program->hardware_size[2] = 1U;
+		}
 	}
 
 	/* The constant bank's words, the scratch memory and the pipeline's tables for the executor. */
