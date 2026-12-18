@@ -94,7 +94,8 @@ struct xe_de_range {
  * bandwidth buddy's words (control and page mask of two buddies, 16 bytes
  * apart), and the DMCs whose event handlers the power down turns off: the
  * main one and the pipe DMCs of pipes A to C, which are the ones the
- * display 20 firmware package carries (pipe D has no DMC block to write).
+ * display 20 firmware package carries (display 14's carries pipe D's too,
+ * XE_DISPLAY_DMC_PIPE_D).
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_dp_aux_regs.h
@@ -131,6 +132,19 @@ struct xe_de_range {
 #define XE_DE_BUDDY_FIRST		0x45130U
 #define XE_DE_BUDDY_STRIDE		0x10U
 #define XE_DE_BUDDY_WORDS		4U
+
+/*
+ * Where the AUX channels of ports A and B are on a display with
+ * XE_DISPLAY_LEGACY_AB (the control of A, the distance of B's, and the
+ * index of A among the six channels, which follow the Type-C ports').
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_dp_aux_regs.h lines 21 to 45 (_DPA_AUX_CH_CTL, _DPB_AUX_CH_CTL,
+ * XELPDP_DP_AUX_CH_CTL).
+ */
+#define XE_DE_AUX_LEGACY		0x64010U
+#define XE_DE_AUX_LEGACY_STRIDE		0x100U
+#define XE_DE_AUX_CHANNEL_A		4U
 
 /*
  * How many times the DC enable word is written again when a read finds
@@ -201,6 +215,7 @@ static void xe_de_wake_take_locked(struct xe_de *de);
 static void xe_de_wake_release_locked(struct xe_de *de);
 static int xe_de_dc_write(struct xe_de *de, uint32_t state);
 static int xe_de_well_known(unsigned well);
+static uint32_t xe_de_aux_control(uint32_t traits, unsigned channel);
 
 /*
  * Prepares a device's display power state: the DC states as the firmware
@@ -1499,6 +1514,24 @@ drv_xe_de_phy_hold(
 		(void)drv_xe_de_rmw(de, XE_DE_DC_ENABLE, XE_DE_DC_HOLD_PHY | XE_DE_DC_HOLD_PHY_CLKREQ, 0U);
 }
 
+/* Reports the control register of an AUX channel (0 for a channel the display lacks): 0 to 3 the Type-C ports', 4 and 5 ports A and B. */
+static uint32_t
+xe_de_aux_control(
+	uint32_t traits,
+	unsigned channel)
+{
+	/* A channel beyond the six does not exist. */
+	if (channel >= XE_DE_AUX_CHANNELS)
+		return 0U;
+
+	/* Ports A and B have their channels apart from the Type-C ports' on a display with the legacy layout. */
+	if ((traits & XE_DISPLAY_LEGACY_AB) != 0U && channel >= XE_DE_AUX_CHANNEL_A)
+		return XE_DE_AUX_LEGACY + (channel - XE_DE_AUX_CHANNEL_A) * XE_DE_AUX_LEGACY_STRIDE;
+
+	/* The other channels follow each other. */
+	return XE_DE_AUX_CONTROL + channel * XE_DE_AUX_STRIDE;
+}
+
 /* Reports where a DMC's event handlers are: 0 the main DMC, 1 to 4 the pipe DMCs of pipes A to D. */
 static uint32_t
 xe_de_dmc_base(
@@ -1532,9 +1565,11 @@ drv_xe_de_core_down_a(
 	uint32_t base;
 	uint32_t off;
 	uint32_t driver;
+	uint32_t traits;
 	unsigned channel;
 	unsigned handler;
 	unsigned index;
+	unsigned dmcs;
 	unsigned slice;
 
 	/* A view without the power state has nothing to power down. */
@@ -1543,12 +1578,13 @@ drv_xe_de_core_down_a(
 		return 0;
 
 	/* D0: an AUX channel still requesting its power is let go, with a line. */
+	traits = drv_xe_de_traits(de);
 	for (channel = 0U; channel < XE_DE_AUX_CHANNELS; channel++) {
-		control = drv_xe_de_read(de, XE_DE_AUX_CONTROL + channel * XE_DE_AUX_STRIDE);
+		control = drv_xe_de_read(de, xe_de_aux_control(traits, channel));
 		if ((control & XE_DE_AUX_POWER_REQUEST) == 0U)
 			continue;
 		kern_logf("xe: display: AUX channel %u still requested its power\n", channel);
-		(void)drv_xe_de_rmw(de, XE_DE_AUX_CONTROL + channel * XE_DE_AUX_STRIDE, XE_DE_AUX_POWER_REQUEST, 0U);
+		(void)drv_xe_de_rmw(de, xe_de_aux_control(traits, channel), XE_DE_AUX_POWER_REQUEST, 0U);
 	}
 
 	/* D1: the wells the driver requests now are remembered, power well 2 and the pipes' wells A to D. */
@@ -1566,9 +1602,12 @@ drv_xe_de_core_down_a(
 		(void)drv_xe_de_well_off(de, lit[index]);
 	}
 
-	/* D3: the main DMC's and pipes A to C's event handlers are turned off, as the load does before it writes a program. */
+	/* D3: the main DMC's and pipes A to C's (and D's where the display has its program) event handlers are turned off, as the load does before it writes a program. */
 	off = (XE_DE_DMC_TRIGGER_RISING << XE_DE_DMC_TRIGGER_SHIFT) | (XE_DE_DMC_EVENT_NEVER << XE_DE_DMC_EVENT_SHIFT);
-	for (index = 0U; index < XE_DE_DMCS; index++) {
+	dmcs = XE_DE_DMCS;
+	if ((traits & XE_DISPLAY_DMC_PIPE_D) != 0U)
+		dmcs++;
+	for (index = 0U; index < dmcs; index++) {
 		base = xe_de_dmc_base(index);
 		for (handler = 0U; handler < XE_DE_DMC_HANDLERS; handler++) {
 			drv_xe_de_write(de, base + XE_DE_DMC_HANDLER_CONTROL + 4U * handler, off);
@@ -1628,6 +1667,10 @@ drv_xe_de_core_down_b(
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_power.c
  * (icl_display_core_init(), intel_pch_reset_handshake()).
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_display_power.c
+ * lines 1685 to 1687 (icl_display_core_init(): the PHY latch let go after
+ * power well 1).
  */
 int
 drv_xe_de_core_up_a(
@@ -1648,6 +1691,9 @@ drv_xe_de_core_up_a(
 	error = drv_xe_de_well_on(de, XE_DE_WELL_1);
 	if (error != 0)
 		return error;
+
+	/* U4: the PHYs latched for power well 1's going off are let go (display 14). */
+	drv_xe_de_phy_hold(de, 0);
 
 	/* Succeeded: power well 1 is on. */
 	return 0;

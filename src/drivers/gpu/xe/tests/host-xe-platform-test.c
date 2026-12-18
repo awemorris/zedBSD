@@ -246,11 +246,17 @@ test_display_traits(void)
 	uint32_t all;
 	unsigned index;
 
-	/* Display 20 and display 14 do nothing differently for now. */
+	/* Display 20 does nothing differently; display 14 has its word, DC6 at most, no wake lock, and keeps the firmware's framebuffer. */
 	display = drv_xe_platform_display_ip(2000U);
 	check(display != NULL && display->traits == 0U, "display 20 has no trait");
+	check(display != NULL && display->dc_allowed == 0x2U, "display 20 allows DC6 at most");
+	check(display != NULL && display->pipe_count == 4U && display->native == 1U, "display 20 has four pipes and is driven natively");
+	check(display != NULL && display->dmc_max_bytes == 0x8000U && display->wake_lock == 0U, "display 20's DMC room and wake lock are unchanged");
 	display = drv_xe_platform_display_ip(1400U);
-	check(display != NULL && display->traits == 0U, "display 14 has no trait yet");
+	check(display != NULL && display->traits == XE_DISPLAY_TRAITS_XE_LPDP, "display 14 has its word");
+	check(display != NULL && display->dc_allowed == 0x2U, "display 14 allows DC6 at most");
+	check(display != NULL && display->native == 0U, "display 14 is not driven natively");
+	check(display != NULL && display->wake_lock == 0U, "display 14 takes no wake lock");
 
 	/* A display the driver does not know has none. */
 	check(drv_xe_platform_display_traits(NULL, 0x7d45U) == 0U, "no display has no trait");

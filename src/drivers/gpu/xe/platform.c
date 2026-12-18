@@ -1232,10 +1232,17 @@ static const struct xe_media_ip xe_media_ips[] = {
  * (get_allowed_dc_mask(): max_dc 2 for display 20) and
  * drivers/gpu/drm/i915/display/intel_dmc_wl.c
  * (intel_dmc_wl_sanitize_param()).
+ *
+ * Display 14 enables DC6 at most, as display 20 does: its DC3CO state
+ * serves only the panel self refresh, which the driver does not use; its
+ * traits are platform.h's XE_DISPLAY_TRAITS_XE_LPDP.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display_power.c lines 950 to 966 (get_allowed_dc_mask()).
  */
 static const struct xe_display_ip xe_display_ips[] = {
 	{ 2000U, "Xe2_LPD", 4U, 1U, 0x8000U, 0x00000002U, 0U, 0U },
-	{ 1400U, "Xe_LPD+", 4U, 0U, 0x7000U, 0U, 0U, 0U }
+	{ 1400U, "Xe_LPD+", 4U, 0U, 0x7000U, 0x00000002U, 0U, XE_DISPLAY_TRAITS_XE_LPDP }
 };
 
 /*
