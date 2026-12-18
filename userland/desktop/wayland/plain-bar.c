@@ -129,6 +129,50 @@ kwl_plain_bar_shown(
 }
 
 /*
+ * Tells whether App Home shows in this frame on the plain look.
+ *
+ * The same ground as the bar's own (the band kept, the resources ready, the
+ * compose open, the window mode, no login, lock or dark screen), without
+ * the bar's fullscreen state, which Home itself decides.
+ */
+int
+kwl_plain_home_shown(
+	struct kwl_server *server)
+{
+	float progress;
+
+	/* Without the band the plain look has no Home, and the glass look has its own. */
+	if (kwl_plain_bar_top(server) == 0)
+		return 0;
+
+	/* Not drawn until the resources are ready. */
+	if (!server->plain_bar.ready)
+		return 0;
+
+	/* Not drawn without an open compose, or outside the window mode. */
+	if (server->compose == NULL)
+		return 0;
+	if (!server->windowed)
+		return 0;
+
+	/* The login screen, the lock screen and a screen that is off have their own faces. */
+	if (server->greeter)
+		return 0;
+	if (server->locked)
+		return 0;
+	if (server->screen_off)
+		return 0;
+
+	/* App Home, opening, open or closing. */
+	progress = kwl_home_progress(server);
+	if (progress > 0.0f || server->home_to > 0.0f)
+		return 1;
+
+	/* Closed. */
+	return 0;
+}
+
+/*
  * Draws the bar over the windows and their popups.
  *
  * The strip, the applications' icons on the left and the status and the

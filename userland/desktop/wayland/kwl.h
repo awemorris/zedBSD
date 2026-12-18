@@ -3122,6 +3122,10 @@ int kwl_home_launched(struct kwl_server *server, int32_t *rect);
 int kwl_home_open_app(struct kwl_server *server, const char *name, const char *via, int *running);
 void kwl_home_dismiss(struct kwl_server *server, const char *via);
 void kwl_home_toggle(struct kwl_server *server, const char *via);
+/* Draws App Home for the plain look: an opaque ground and the content, with no animation, floor, shadow, spotlight or reflection (home.c). */
+void kwl_home_draw_plain(struct kwl_server *server, struct kwl_list *command);
+/* Tells whether App Home shows on the plain look: the bar's band kept and ready, the session in window mode, no login, lock or dark screen, and Home open or opening (plain-bar.c). */
+int kwl_plain_home_shown(struct kwl_server *server);
 /* The programs the compositor starts, on the file I/O thread (spawn.c): then hears the process ID, or 0 and the errno. */
 typedef void kwl_spawn_fn(struct kwl_server *server, pid_t pid, int error, void *context);
 int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context);

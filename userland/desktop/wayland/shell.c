@@ -1797,7 +1797,12 @@ kwl_glass_overlay(
 	float progress;
 	int showing;
 
-	/* Only the glass look has the gestures. */
+	/* App Home, opening, open or closing: in either look, whose frames it covers. */
+	progress = kwl_home_progress(server);
+	if (progress > 0.0f || server->home_to > 0.0f)
+		return 1;
+
+	/* Only the glass look has the other gestures. */
 	if (!server->glass)
 		return 0;
 
@@ -1814,11 +1819,6 @@ kwl_glass_overlay(
 	/* A notification's board (an urgent one shows over a fullscreen window, notify-popup.c). */
 	showing = kwl_notify_popup_showing();
 	if (showing)
-		return 1;
-
-	/* App Home, opening, open or closing. */
-	progress = kwl_home_progress(server);
-	if (progress > 0.0f || server->home_to > 0.0f)
 		return 1;
 
 	/* Wiseview's gesture once it has moved (a click at the bottom edge shows nothing). */
