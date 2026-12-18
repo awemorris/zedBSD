@@ -459,6 +459,9 @@ kwl_compose_output_prepare(
 				 &compose->output.images[0]) != 0)
 			return EIO;
 		compose->rdp = server->rdp;
+
+		/* The offscreen image is made to be copied from (the encoder's copy and a test's capture), so the output can be read back. */
+		compose->readback = 1U;
 		compose->output_prepared = 1;
 		return 0;
 	}
