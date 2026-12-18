@@ -130,6 +130,22 @@ a titlebar must not fail to start. A client that already holds a glass when the
 compositor falls back from the glass look to the plain look (after the GPU is
 lost) keeps it, and its clear parts show what is under the window.
 
+**The solid look.** The solid look is the glass look drawn without its
+transparency, for a machine on which blurring is too much to ask. Everything
+the glass look has is there (the same windows, panels, title bars, bars, App
+Home and menus, and the same shadows), but nothing is blurred, nothing shows
+through, and the wallpaper is one plain colour: the compositor draws every glass
+shape as an opaque grey (a dark glass as a dark grey), draws no blur, makes the
+windows' opacity 1 and their panels opaque, and refuses a chosen wallpaper
+(the wallpaper already chosen stays in the settings for the glass look). A client sees
+no difference from the glass look: it binds `kl_glass_manager_v1` as before and
+draws its glass parts clear, and the compositor paints them opaque. It is chosen
+with `--solid` beside `--glass` (ignored without it), or with the `desktop.look`
+setting (0 glass, 1 solid; Settings, Appearance), which the compositor reads
+when a session starts, so a change takes effect at the next sign-in. The login
+screen is always the glass look, because the setting is not read before the
+user is known; the lock screen of a session is drawn in the session's look.
+
 ## libkeiland: the stable public API
 
 [libkeiland](../../userland/desktop/include/keiland/keiland.h) is the one interface an
