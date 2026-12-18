@@ -114,6 +114,9 @@
 /* The largest side, in output pixels, of a quad joined to others into one draw (batch.c). */
 #define GLASS_BATCH_SIDE	128.0f
 
+/* The least alpha of the solid colour a glass shape is drawn as on the plain look's text resources. */
+#define GLASS_LITE_ALPHA	0.92f
+
 /* The smallest inside of a shape drawn apart from its edges, in pixels (smaller ones are not worth the draws). */
 #define GLASS_SPLIT_AREA	4096.0f
 
@@ -456,6 +459,8 @@ struct kwl_glass {
 	struct glass_tiles sharp_tiles[GLASS_SHARP_SCALES];
 	struct glass_glyph mark[KL_MARK_LAYERS];
 	unsigned text;
+	/* 1 when the record is the plain look's text resources only (no wallpaper, no blurred copy, no blur thread); 0 for the glass look's. */
+	unsigned lite;
 	struct truetype_face *faces[GLASS_FACES];
 	void *font_data[GLASS_FACES];
 	unsigned face_count;
@@ -549,6 +554,8 @@ static void blur_free(struct glass_blur_job *job);
 static void blur_answer(unsigned answer, int error);
 static void blur_pass(float *pixels, float *scratch, uint32_t width, uint32_t height, int horizontal);
 static uint32_t pack_pixel(const float *rgb);
+static float glass_lite_mode(float mode, int lite);
+static int glass_lite_set(float mode, int lite, int own, int backdrop, int atlas, int tiles);
 static int atlas_create(struct kwl_server *server, struct kwl_glass *glass);
 static void atlas_setup(struct glass_atlas *atlas, unsigned scale);
 static int atlas_fill(struct kwl_glass *glass, struct glass_atlas *atlas, struct truetype_face *face);
@@ -730,6 +737,86 @@ kwl_glass_open(
 }
 
 /*
+ * Makes the plain look's text resources: the glyph atlas (and its glyph
+ * worker) and the applications' tiles, without the wallpaper, its blurred
+ * copy or the blur thread.
+ *
+ * The record is made, or kept when a glass look that failed to open part way
+ * left one; its wallpaper and blurred images are never freed here (a command
+ * of the start's host image batch may still name them), and kwl_glass_close
+ * frees them with the rest.  It is marked lite whatever the result.
+ */
+int
+kwl_glass_open_text(
+	struct kwl_server *server)
+{
+	struct kwl_glass *glass;
+	uint64_t started;
+	int atlas_error;
+	int tiles_error;
+
+	/* The record the look keeps: a new one, or the one a glass look left. */
+	glass = server->compose->glass;
+	if (glass == NULL) {
+		glass = calloc(1, sizeof(*glass));
+		if (glass == NULL) {
+			printf("KWL PLAIN text unavailable errno=%d\n", ENOMEM);
+			return ENOMEM;
+		}
+		server->compose->glass = glass;
+	}
+
+	/* From now on every use of the record is the plain look's. */
+	glass->lite = 1U;
+
+	/* The glyphs; the bar is drawn without text when the font cannot be read. */
+	started = kwl_milliseconds();
+	atlas_error = 0;
+	if (glass->text == 0U) {
+		atlas_error = atlas_create(server, glass);
+		if (atlas_error != 0)
+			printf("KWL GLASS no text: font=%s errno=%d\n", server->font_path, atlas_error);
+	}
+
+	/* The glyph worker renders the glyphs drawn from now on; without it the event loop renders them. */
+	if (glass->text != 0U && glass->worker_running == 0U)
+		glass_worker_start(server, glass);
+
+	/* The applications' tiles; without them the marks are drawn without pictures. */
+	tiles_error = 0;
+	if (glass->tiles.ready == 0U && glass->tiles.image.image == VK_NULL_HANDLE)
+		tiles_error = tiles_create(server, &glass->tiles, KWL_SCALE_ONE);
+	if (tiles_error != 0)
+		printf("KWL GLASS no tiles: errno=%d\n", tiles_error);
+	printf("KWL STARTUP step=plain-text ms=%llu\n", (unsigned long long)(kwl_milliseconds() - started));
+
+	/* Without an image to bind there is nothing to draw the bar's shapes with. */
+	if (glass->atlas.image.set == VK_NULL_HANDLE && glass->tiles.image.set == VK_NULL_HANDLE) {
+		printf("KWL PLAIN text unavailable errno=%d\n", EIO);
+		return EIO;
+	}
+
+	/* Succeeded. */
+	printf("KWL PLAIN text ready=%u tiles=%u lite=1\n", glass->text, glass->tiles.ready);
+	return 0;
+}
+
+/*
+ * Tells whether the look's record is the plain look's text only (1) or a
+ * glass look's (0).
+ */
+int
+kwl_glass_lite(
+	const struct kwl_server *server)
+{
+	/* Without a record there is no look. */
+	if (server->compose == NULL || server->compose->glass == NULL)
+		return 0;
+
+	return server->compose->glass->lite != 0U;
+}
+
+/*
  * Releases the look's images.
  */
 void
@@ -819,6 +906,10 @@ kwl_glass_landscape(
 	if (server->compose == NULL || server->compose->glass == NULL)
 		return ENODEV;
 
+	/* The plain look has no wallpaper. */
+	if (server->compose->glass->lite != 0U)
+		return ENODEV;
+
 	/*
 	 * The blur thread draws it (nothing is read), and
 	 * kwl_glass_wallpaper_poll tells it shown; without the thread the
@@ -884,6 +975,10 @@ kwl_glass_resize(
 		return 0;
 	glass = server->compose->glass;
 
+	/* The plain look has no wallpaper to make again. */
+	if (glass->lite != 0U)
+		return 0;
+
 	/*
 	 * With the blur thread the picture is read again and drawn there, and
 	 * the old images are shown (stretched) until it is (a picture being
@@ -940,6 +1035,10 @@ kwl_glass_wallpaper_begin(
 
 	/* Without the look there is no wallpaper. */
 	if (server->compose == NULL || server->compose->glass == NULL)
+		return ENODEV;
+
+	/* The plain look has no wallpaper. */
+	if (server->compose->glass->lite != 0U)
 		return ENODEV;
 
 	/* One picture at a time. */
@@ -1233,9 +1332,11 @@ blur_apply(
 	unsigned renewed;
 	int error;
 
-	/* The look went meanwhile. */
+	/* The look went meanwhile, or is the plain look's, which has no wallpaper to put it into. */
 	error = job->error;
 	if (server->compose == NULL || server->compose->glass == NULL)
+		error = ENODEV;
+	else if (server->compose->glass->lite != 0U)
 		error = ENODEV;
 	glass = NULL;
 	if (error == 0)
@@ -2637,6 +2738,79 @@ glass_shape_init(
 	shape->opacity = 1.0f;
 }
 
+/*
+ * Gives the mode a shape is drawn in: as asked on the glass look; on the
+ * plain look's text resources the glass (the dark glass, mode -1, too) as a
+ * solid, and a shadow or a blur not at all (-2).
+ */
+static float
+glass_lite_mode(
+	float mode,
+	int lite)
+{
+	/* The glass look draws what it is asked to. */
+	if (!lite)
+		return mode;
+
+	/* There is no wallpaper to frost: a solid colour. */
+	if (mode == MODE_GLASS)
+		return MODE_SOLID;
+	if (mode == -1.0f)
+		return MODE_SOLID;
+
+	/* There is no scene to shade or to blur. */
+	if (mode == MODE_SHADOW)
+		return -2.0f;
+	if (mode == MODE_BLUR)
+		return -2.0f;
+
+	return mode;
+}
+
+/*
+ * Chooses which descriptor set a shape binds: 0 its own, 1 the backdrop's, 2
+ * the blurred wallpaper's, 3 the atlas's, 4 the tiles', -1 none (the shape is
+ * not drawn).  own, backdrop, atlas and tiles say which sets exist.
+ *
+ * The glass look binds the blurred wallpaper's set to a shape that has no
+ * set of its own and no backdrop, as it always did.  The plain look has no
+ * wallpaper: a solid or an outline, which sample nothing, binds the atlas's
+ * set (else the tiles'), and a shape that would sample is not drawn.
+ */
+static int
+glass_lite_set(
+	float mode,
+	int lite,
+	int own,
+	int backdrop,
+	int atlas,
+	int tiles)
+{
+	/* The shape's own image. */
+	if (own)
+		return 0;
+
+	/* The blurred scene under the window being drawn. */
+	if (backdrop)
+		return 1;
+
+	/* The glass look's blurred wallpaper. */
+	if (!lite)
+		return 2;
+
+	/* Only a shape that samples nothing may be drawn without an image of its own. */
+	if (mode != MODE_SOLID && mode != MODE_RING)
+		return -1;
+
+	/* Any image will do: it is bound and not sampled. */
+	if (atlas)
+		return 3;
+	if (tiles)
+		return 4;
+
+	return -1;
+}
+
 /* Records one shape: its constants for both shader stages and the strip. */
 void
 glass_shape_draw(
@@ -2671,10 +2845,35 @@ glass_shape_draw(
 	int split;
 	int pictured;
 	int hollow;
+	int lite;
+	int chosen;
+	float lite_mode;
+	struct glass_shape lite_shape;
 
 	/* A shape of a layer faded out wholly is not drawn (the desktop behind App Home). */
 	if (server->layer_on && server->layer_opacity <= 0.0f)
 		return;
+
+	/*
+	 * On the plain look's text resources the glass is drawn as a solid colour
+	 * (nearly opaque, with no edge) and a shadow or a blur not at all: there
+	 * is no wallpaper to frost.
+	 */
+	lite = kwl_glass_lite(server);
+	if (lite) {
+		lite_mode = glass_lite_mode(shape->mode, lite);
+		if (lite_mode < 0.0f)
+			return;
+		if (lite_mode != shape->mode) {
+			lite_shape = *shape;
+			lite_shape.mode = lite_mode;
+			if (lite_shape.color[3] < GLASS_LITE_ALPHA)
+				lite_shape.color[3] = GLASS_LITE_ALPHA;
+			lite_shape.edge = 0.0f;
+			lite_shape.dark_glass = 0U;
+			shape = &lite_shape;
+		}
+	}
 
 	/*
 	 * A shadow's quad reaches past where it fades out wholly: it is drawn
@@ -2815,11 +3014,22 @@ glass_shape_draw(
 	 * the window being drawn when there is one (backdrop.c), else the
 	 * blurred wallpaper (only the glass samples it).
 	 */
+	chosen = glass_lite_set(shape->mode, lite,
+	    shape->set != VK_NULL_HANDLE,
+	    compose->backdrop_set != VK_NULL_HANDLE,
+	    compose->glass != NULL && compose->glass->atlas.image.set != VK_NULL_HANDLE,
+	    compose->glass != NULL && compose->glass->tiles.image.set != VK_NULL_HANDLE);
+	if (chosen < 0)
+		return;
 	set = shape->set;
-	if (set == VK_NULL_HANDLE)
+	if (chosen == 1)
 		set = compose->backdrop_set;
-	if (set == VK_NULL_HANDLE)
+	else if (chosen == 2)
 		set = compose->glass->blurred.set;
+	else if (chosen == 3)
+		set = compose->glass->atlas.image.set;
+	else if (chosen == 4)
+		set = compose->glass->tiles.image.set;
 
 	/* Known modes omit unused branches; other values keep the original shader. */
 	pipeline = compose->panel_pipeline;
@@ -4088,6 +4298,8 @@ kwl_glass_wallpaper(
 	if (server->compose == NULL || server->compose->glass == NULL)
 		return NULL;
 	glass = server->compose->glass;
+	if (glass->lite != 0U)
+		return NULL;
 	if (glass->wallpaper.image == VK_NULL_HANDLE)
 		return NULL;
 
@@ -4100,6 +4312,10 @@ VkDescriptorSet
 glass_wallpaper_set(
 	struct kwl_server *server)
 {
+	/* The plain look's record may hold a wallpaper a glass look left half made; it is not used. */
+	if (server->compose->glass->lite != 0U)
+		return VK_NULL_HANDLE;
+
 	/* The full-size image. */
 	return server->compose->glass->wallpaper.set;
 }
@@ -4111,6 +4327,10 @@ glass_blurred(
 {
 	/* No glass look yet, or no device (the GPU lost). */
 	if (server->compose == NULL || server->compose->glass == NULL)
+		return NULL;
+
+	/* The plain look has no blurred copy. */
+	if (server->compose->glass->lite != 0U)
 		return NULL;
 
 	/* The quarter-size image. */

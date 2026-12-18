@@ -4496,6 +4496,10 @@ static enum glass_hole
 mark_hole(
 	struct kwl_server *server)
 {
+	/* The plain look has no wallpaper and no blurred scene: its tiles show what was drawn under them. */
+	if (!server->glass)
+		return GLASS_HOLE_GROUND;
+
 	/* The system bar's tiles are holes through to the wallpaper, in both appearances (ws099-p034b, the 2026-10-06 user decision). */
 	if (server->keep_colours != 0U)
 		return GLASS_HOLE_WALLPAPER;
