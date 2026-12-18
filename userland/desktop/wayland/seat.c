@@ -681,6 +681,11 @@ kwl_seat_button_shell(
 		server->buttons_down &= ~bit;
 	}
 
+	/* The release of a press the plain look's bar took is the bar's, whatever takes the buttons after it. */
+	taken = kwl_plain_bar_release(server, button, state);
+	if (taken)
+		return 1;
+
 	/*
 	 * A matching physical release is retired after delivery (kwl_seat_button_deliver)
 	 * so that a release over the titlebar/bar still reaches the pressed surface.
@@ -756,6 +761,13 @@ kwl_seat_button_shell(
 	taken = kwl_popup_button(server, button, state);
 	if (taken)
 		return 1;
+
+	/* The plain look's bar takes the presses on it (not while a popup holds the grab). */
+	if (!server->glass && server->windowed && server->popup_grab == NULL) {
+		taken = kwl_plain_bar_button(server, button, state);
+		if (taken)
+			return 1;
+	}
 
 	/* The glass look takes the buttons it acts on (not while a popup holds the grab). */
 	if (server->glass && server->windowed && server->popup_grab == NULL) {
@@ -1175,6 +1187,13 @@ kwl_seat_key(
 		printf("KWL SUPER home\n");
 		kwl_home_toggle(server, "super");
 	}
+
+	/* On the plain look the tap shows the bar over a fullscreen window, or puts it away again. */
+	if (tapped &&
+	    !server->glass &&
+	    !server->locked &&
+	    !server->greeter)
+		kwl_plain_bar_super(server);
 
 	/*
 	 * The Windows key itself is the desktop's and reaches no client (the

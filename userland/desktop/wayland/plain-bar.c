@@ -38,6 +38,8 @@ static unsigned plain_bar_read_ahead_done;
 
 /* Forward declarations. */
 static void plain_bar_inputs(struct kwl_server *server, const char *clock, unsigned apps, struct kwl_plain_bar_inputs *inputs);
+static void plain_bar_measure(struct kwl_server *server, struct apps_view *view, struct kwl_plain_bar_layout *layout, struct kwl_plane_rect *output, char *clock, size_t size);
+static void plain_bar_press_app(struct kwl_server *server, const struct apps_view *view, const struct kwl_plain_bar_layout *layout, int slot);
 static void plain_bar_strip_colours(const struct kwl_server *server, float *strip, float *hairline);
 static void plain_bar_draw_apps(struct kwl_server *server, struct kwl_list *command, const struct kwl_plain_bar_layout *layout, const struct apps_view *view, const struct glass_bar_colours *colours);
 static void plain_bar_log(struct kwl_server *server, const struct kwl_plain_bar_layout *layout);
@@ -138,18 +140,13 @@ kwl_plain_bar_draw(
 	struct kwl_list *command)
 {
 	struct apps_view view;
-	struct kwl_plain_bar_inputs inputs;
 	struct kwl_plain_bar_layout layout;
 	struct glass_bar_colours colours;
 	struct kwl_plane_rect output;
-	struct tm local;
 	char clock[PLAIN_CLOCK_SIZE];
 	float strip[4];
 	float hairline[4];
-	unsigned apps;
 	unsigned flags;
-	time_t now;
-	int collected;
 	int shown;
 
 	/* Nothing while the bar is not shown. */
@@ -163,24 +160,8 @@ kwl_plain_bar_draw(
 	server->draw_section = KWL_SECTION_BAR;
 	server->keep_colours = 1U;
 
-	/* The anchor's width, and the applications that have windows. */
-	(void)kwl_output_rect(server, KWL_PLANE_ANCHOR, &output);
-	apps = 0U;
-	collected = kwl_apps_view_collect(server, &view);
-	if (collected)
-		apps = view.apps.count;
-
-	/* The date and time as the glass look's bar shows them. */
-	now = time(NULL);
-	memset(&local, 0, sizeof(local));
-	(void)localtime_r(&now, &local);
-	clock[0] = '\0';
-	kwl_language_date(&local, KWL_LANGUAGE_DATE_SHORT, clock, sizeof(clock));
-
 	/* Where each part is. */
-	plain_bar_inputs(server, clock, apps, &inputs);
-	inputs.width = (int32_t)output.width;
-	kwl_plain_bar_layout(&inputs, &layout);
+	plain_bar_measure(server, &view, &layout, &output, clock, sizeof(clock));
 	plain_bar_log(server, &layout);
 
 	/* The colours: the glass bar's ink and fill, and the strip's own opaque ground. */
@@ -210,6 +191,144 @@ kwl_plain_bar_draw(
 	/* The colours are the windows' again. */
 	server->keep_colours = 0U;
 	server->draw_section = KWL_SECTION_OTHER;
+}
+
+/*
+ * Takes the release of a press the bar took.
+ *
+ * It is asked before anything else looks at the buttons, so that a press
+ * the lock screen, a dialog or a drag takes after the bar's does not leave
+ * the bar waiting for a release.
+ */
+int
+kwl_plain_bar_release(
+	struct kwl_server *server,
+	uint32_t button,
+	uint32_t state)
+{
+	struct kwl_plain_bar *bar;
+
+	/* Only a release of the button the bar took, after the bar took one. */
+	bar = &server->plain_bar;
+	if (state != 0U)
+		return 0;
+	if (!bar->pressed)
+		return 0;
+	if (button != bar->press_button)
+		return 0;
+
+	/* Succeeded: the press is over, and the release is the bar's. */
+	bar->pressed = 0U;
+	return 1;
+}
+
+/*
+ * Takes a press that falls on the bar.
+ *
+ * What lies under the pointer comes from the layout of the same inputs the
+ * drawing used, so that the icon pressed is the icon seen.
+ */
+int
+kwl_plain_bar_button(
+	struct kwl_server *server,
+	uint32_t button,
+	uint32_t state)
+{
+	struct apps_view view;
+	struct kwl_plain_bar_layout layout;
+	struct kwl_plane_rect output;
+	struct kwl_plain_bar *bar;
+	enum kwl_plain_hit hit;
+	char clock[PLAIN_CLOCK_SIZE];
+	int32_t x;
+	int32_t y;
+	int slot;
+	int shown;
+	int running;
+	int error;
+
+	/* A release is the release's. */
+	if (state == 0U)
+		return 0;
+
+	/* Only while the bar is drawn, and on the anchor's bar alone. */
+	shown = kwl_plain_bar_shown(server);
+	if (!shown)
+		return 0;
+	if (server->pointer_output != KWL_PLANE_ANCHOR)
+		return 0;
+
+	/* Where the pointer is on the bar. */
+	plain_bar_measure(server, &view, &layout, &output, clock, sizeof(clock));
+	x = server->pointer_x - (int32_t)output.x;
+	y = server->pointer_y - (int32_t)output.y;
+	slot = -1;
+	hit = kwl_plain_bar_hit(&layout, x, y, &slot);
+
+	/* Outside the bar: a tap of Super that showed it is over, and the press is not the bar's. */
+	bar = &server->plain_bar;
+	if (hit == KWL_PLAIN_HIT_NONE) {
+		bar->peek = 0U;
+		return 0;
+	}
+
+	/* The bar takes the press, and its release. */
+	bar->pressed = 1U;
+	bar->press_button = button;
+
+	/* The other buttons are the bar's too, and do nothing. */
+	if (button != KWL_BUTTON_LEFT)
+		return 1;
+
+	/* The clock opens the calendar. */
+	if (hit == KWL_PLAIN_HIT_CLOCK) {
+		printf("KWL PLAIN press hit=clock\n");
+		running = 0;
+		error = kwl_home_open_app(server, "Calendar", "plain-clock", &running);
+		(void)error;
+		bar->peek = 0U;
+		return 1;
+	}
+
+	/* An application's icon, or the "+N" slot after them. */
+	if (hit == KWL_PLAIN_HIT_APP || hit == KWL_PLAIN_HIT_MORE) {
+		plain_bar_press_app(server, &view, &layout, hit == KWL_PLAIN_HIT_APP ? slot : -1);
+		bar->peek = 0U;
+		return 1;
+	}
+
+	/* The status and the strip act on nothing for now. */
+	if (hit == KWL_PLAIN_HIT_STATUS)
+		printf("KWL PLAIN press hit=status x=%d\n", x);
+	else
+		printf("KWL PLAIN press hit=strip x=%d\n", x);
+	bar->peek = 0U;
+	return 1;
+}
+
+/*
+ * A tap of Super: a fullscreen window keeps the bar away, and the tap shows
+ * it over the window, or puts it away again.  With no fullscreen window
+ * there is nothing to show or hide.
+ */
+void
+kwl_plain_bar_super(
+	struct kwl_server *server)
+{
+	struct kwl_plain_bar *bar;
+
+	/* Only while a fullscreen window keeps the bar away. */
+	bar = &server->plain_bar;
+	if (!bar->hidden)
+		return;
+
+	/* Shown, or put away. */
+	if (bar->peek)
+		bar->peek = 0U;
+	else
+		bar->peek = 1U;
+	server->dirty = 1;
+	printf("KWL PLAIN bar peek=%u\n", bar->peek);
 }
 
 /*
@@ -465,4 +584,113 @@ plain_bar_log(
 	bar->logged[2] = layout->status_width;
 	bar->logged[3] = (int32_t)layout->apps_shown;
 	printf("KWL PLAIN bar width=%d clock=%d,%d status=%d,%d apps=%d,%d shown=%u hidden=%u\n", layout->width, layout->clock_pill_x, layout->clock_pill_width, layout->status_x, layout->status_width, layout->apps_left, layout->apps_right, layout->apps_shown, layout->apps_hidden);
+}
+
+/*
+ * Gathers what the bar shows now and where each part is: the applications
+ * that have windows, the clock's text, and the layout of the output's
+ * width.  The drawing and the presses both ask this, so that they agree.
+ */
+static void
+plain_bar_measure(
+	struct kwl_server *server,
+	struct apps_view *view,
+	struct kwl_plain_bar_layout *layout,
+	struct kwl_plane_rect *output,
+	char *clock,
+	size_t size)
+{
+	struct kwl_plain_bar_inputs inputs;
+	struct tm local;
+	unsigned apps;
+	time_t now;
+	int collected;
+
+	/* The anchor's width, and the applications that have windows. */
+	(void)kwl_output_rect(server, KWL_PLANE_ANCHOR, output);
+	apps = 0U;
+	collected = kwl_apps_view_collect(server, view);
+	if (collected)
+		apps = view->apps.count;
+
+	/* The date and time as the glass look's bar shows them. */
+	now = time(NULL);
+	memset(&local, 0, sizeof(local));
+	(void)localtime_r(&now, &local);
+	clock[0] = '\0';
+	kwl_language_date(&local, KWL_LANGUAGE_DATE_SHORT, clock, size);
+
+	/* Where each part is. */
+	plain_bar_inputs(server, clock, apps, &inputs);
+	inputs.width = (int32_t)output->width;
+	kwl_plain_bar_layout(&inputs, layout);
+}
+
+/*
+ * Brings an application's window to the front for a press on its icon (slot
+ * is its index), or on the "+N" slot (slot is -1, for the application whose
+ * latest window is the oldest of those without room).
+ *
+ * An application with several windows is walked through: while one of its
+ * windows is on top, the press brings its lowest forward.
+ */
+static void
+plain_bar_press_app(
+	struct kwl_server *server,
+	const struct apps_view *view,
+	const struct kwl_plain_bar_layout *layout,
+	int slot)
+{
+	const struct kwl_app *app;
+	struct kwl_object *top;
+	struct kwl_object *parent;
+	struct kwl_object *surface;
+	uint64_t orders[KWL_APPS_MAX];
+	unsigned count;
+	unsigned index;
+	int chosen;
+	int top_index;
+
+	/* The "+N" slot picks the application of the oldest window among those that have no room. */
+	if (slot < 0) {
+		count = 0U;
+		for (index = layout->apps_shown; index < view->apps.count && count < KWL_APPS_MAX; index++)
+			orders[count++] = view->apps.apps[index].map_order;
+		chosen = kwl_plain_pick_more(orders, count);
+		if (chosen < 0)
+			return;
+		slot = (int)layout->apps_shown + chosen;
+		app = &view->apps.apps[slot];
+		surface = view->surfaces[app->windows[0]];
+		printf("KWL PLAIN press hit=more slot=%d app=%s windows=%u\n", slot, app->key, app->window_count);
+		kwl_glass_switch_to(server, surface, "plain-bar");
+		return;
+	}
+
+	/* An icon that is not there (the layout and the applications moved apart) takes nothing. */
+	if (slot >= (int)view->apps.count)
+		return;
+	app = &view->apps.apps[slot];
+	if (app->window_count == 0U)
+		return;
+
+	/* The window on top, if it is one of this application's (a sheet counts as its parent). */
+	top = kwl_top_window(server);
+	parent = kwl_sheet_parent(top);
+	if (parent != NULL)
+		top = parent;
+	top_index = -1;
+	for (index = 0U; index < app->window_count; index++) {
+		orders[index] = view->surfaces[app->windows[index]]->map_order;
+		if (view->surfaces[app->windows[index]] == top)
+			top_index = (int)index;
+	}
+
+	/* Which of its windows comes forward. */
+	chosen = kwl_plain_pick_window(orders, app->window_count, top_index);
+	if (chosen < 0)
+		return;
+	surface = view->surfaces[app->windows[chosen]];
+	printf("KWL PLAIN press hit=app slot=%d app=%s windows=%u\n", slot, app->key, app->window_count);
+	kwl_glass_switch_to(server, surface, "plain-bar");
 }

@@ -9492,6 +9492,10 @@ kwl_glass_switch_to(
 	server->dirty = 1;
 	printf("KWL APPS raise surface=%u via=%s at_ms=%llu client=%llu\n", surface->id, via, (unsigned long long)kwl_milliseconds(), (unsigned long long)surface->client->number);
 
+	/* The plain look has no dock: its windows float whatever the mode. */
+	if (!server->glass)
+		return;
+
 	/* Docked or floating as the mode is. */
 	layout_match(server, surface, via);
 }
@@ -9511,9 +9515,13 @@ kwl_glass_activate(
 	/* App Home, when it shows, closes the way its launcher closes it. */
 	kwl_home_dismiss(server, via);
 
-	/* A window on another desktop: that desktop slides in. */
-	if (surface->desktop != server->desktop)
-		desktop_turn(server, (int)surface->desktop, via);
+	/* A window on another desktop: that desktop slides in (the plain look has no slide: the window comes to this desktop). */
+	if (surface->desktop != server->desktop) {
+		if (server->glass)
+			desktop_turn(server, (int)surface->desktop, via);
+		else
+			surface->desktop = server->desktop;
+	}
 
 	/* Back, on top, with the focus, as the session's layout mode is. */
 	kwl_glass_switch_to(server, surface, via);
