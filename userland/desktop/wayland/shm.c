@@ -495,12 +495,15 @@ kwl_host_image_written_rows(
 /*
  * Gives every written host image to the list a drawing has just written,
  * whose frame copies its staging into its sampled image first; the
- * images' marks are cleared (ws213-p003, p001 4.4).
+ * images' marks are cleared (ws213-p003, p001 4.4).  A log_frame other than
+ * 0 (the number of the frame the copies belong to, with --log-frames) has
+ * each copy told with the bytes it moves (KWL COPY).
  */
 void
 kwl_host_images_take(
 	struct kwl_compose *compose,
-	struct kwl_list *list)
+	struct kwl_list *list,
+	uint64_t log_frame)
 {
 	struct kwl_list_copy copy;
 	struct kwl_import *import;
@@ -519,6 +522,10 @@ kwl_host_images_take(
 		copy.last = import->dirty_last;
 		kwl_list_add_copy(list, &copy);
 		import->written = 0U;
+
+		/* What the copy moves, told with --log-frames: its rows and the bytes of them (4 a pixel). */
+		if (log_frame != 0U)
+			printf("KWL COPY frame=%llu image=%ux%u rows=%u..%u bytes=%llu\n", (unsigned long long)log_frame, import->width, import->height, copy.first, copy.last, copy.first < copy.last ? (unsigned long long)(copy.last - copy.first) * (unsigned long long)import->width * 4ULL : 0ULL);
 
 		/* The drawing being written copies the staging: it is not written again until that drawing has completed. */
 		import->copy_drawing = compose->drawings_given + compose->drawing_open;

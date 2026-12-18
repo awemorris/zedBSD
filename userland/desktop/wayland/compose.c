@@ -4834,7 +4834,7 @@ compose_record(
 		kwl_hover_end(server);
 
 	/* The host images written up to now, the drawing's own included (a glyph first drawn), are copied first. */
-	kwl_host_images_take(compose, command);
+	kwl_host_images_take(compose, command, server->log_frames ? server->frame + 1U : 0U);
 
 	/* A list that could not grow is not replayed. */
 	if (command->failed)
@@ -5404,7 +5404,7 @@ kwl_compose_submit_quiet(
 
 	/* The host images the drawing wrote, given to the list. */
 	compose = server->compose;
-	kwl_host_images_take(compose, &compose->list);
+	kwl_host_images_take(compose, &compose->list, 0U);
 
 	/* A list that could not grow is not given (nor written any more). */
 	if (compose->list.failed) {
