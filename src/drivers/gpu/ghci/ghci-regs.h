@@ -242,6 +242,9 @@
 #define GHCI_CAP_GSI1			(1U << 7)
 #define GHCI_CAP_PHYS_LANES_SHIFT	8U
 #define GHCI_CAP_NUM_SU_SHIFT		16U
+
+/* The lanes of one warp: a warp of a workgroup holds this many invocations. */
+#define GHCI_WARP_LANES			32U
 #define GHCI_CAP_PROT			(1U << 24)
 #define GHCI_CAP_TEX_FFILT		(1U << 25)
 #define GHCI_CAP_ROP_PACK		(1U << 26)
@@ -536,6 +539,7 @@ struct ghci_caps {
 	uint32_t resident_warps;
 	uint32_t lane_registers;
 	uint32_t num_su;
+	uint32_t group_warps;
 	uint32_t max_mrt;
 	uint32_t max_color;
 	uint32_t fmt_limits;

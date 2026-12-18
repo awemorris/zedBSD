@@ -71,7 +71,9 @@
 /*
  * The invocations of one workgroup the shader frontend compiles: the
  * hardware takes 256, but the shared SPIR-V frontend refuses more than
- * 128, the least Vulkan 1.0 allows.
+ * 128, the least Vulkan 1.0 allows.  A workgroup runs on one shader
+ * unit, so a unit with fewer warps than four lowers the limit to the
+ * lanes of the warps it holds.
  */
 #define LIMIT_INVOCATIONS		DRV_GPU_SPIRV_MAX_GROUP_INVOCATIONS
 #define LIMIT_WORKGROUP_DEPTH		64U
@@ -239,6 +241,26 @@ ghci_vk_caps_features(
 }
 
 /*
+ * The invocations a workgroup may have: the frontend's limit, or the
+ * lanes of the warps of one shader unit where that is fewer.  A device
+ * that does not say how many warps a unit holds gets the frontend's
+ * limit.
+ */
+static uint32_t
+group_invocations(const struct ghci_caps *caps)
+{
+	uint32_t lanes;
+
+	/* A unit's warps times the lanes of a warp, capped at what the frontend compiles. */
+	if (caps->group_warps == 0U)
+		return LIMIT_INVOCATIONS;
+	lanes = caps->group_warps * GHCI_WARP_LANES;
+	if (lanes > LIMIT_INVOCATIONS)
+		lanes = LIMIT_INVOCATIONS;
+	return lanes;
+}
+
+/*
  * Fills the limits: the specification's table of Vulkan limits, the
  * capability block (the colour attachments, the shared memory, the
  * clock of the timestamps, the samples), and the driver's own choices.
@@ -250,6 +272,7 @@ ghci_vk_caps_limits(
 {
 	uint32_t attachments;
 	uint32_t shared;
+	uint32_t invocations;
 	uint32_t samples;
 	uint32_t clock;
 	int dual;
@@ -332,15 +355,16 @@ ghci_vk_caps_limits(
 		limits->maxFragmentDualSrcAttachments = 1U;
 	limits->maxFragmentCombinedOutputResources = attachments + LIMIT_STAGE_SLOTS + LIMIT_STAGE_STORAGE_IMAGES;
 
-	/* Compute: the shared memory of EXT_CAP_FEATURE, and a workgroup of the frontend's four warps. */
+	/* Compute: the shared memory of EXT_CAP_FEATURE, and a workgroup of the warps of one shader unit (four at most). */
 	limits->maxComputeSharedMemorySize = shared;
 	limits->maxComputeWorkGroupCount[0] = LIMIT_WORKGROUPS;
 	limits->maxComputeWorkGroupCount[1] = LIMIT_WORKGROUPS;
 	limits->maxComputeWorkGroupCount[2] = LIMIT_WORKGROUPS;
-	limits->maxComputeWorkGroupInvocations = LIMIT_INVOCATIONS;
-	limits->maxComputeWorkGroupSize[0] = LIMIT_INVOCATIONS;
-	limits->maxComputeWorkGroupSize[1] = LIMIT_INVOCATIONS;
-	limits->maxComputeWorkGroupSize[2] = LIMIT_WORKGROUP_DEPTH;
+	invocations = group_invocations(caps);
+	limits->maxComputeWorkGroupInvocations = invocations;
+	limits->maxComputeWorkGroupSize[0] = invocations;
+	limits->maxComputeWorkGroupSize[1] = invocations;
+	limits->maxComputeWorkGroupSize[2] = invocations < LIMIT_WORKGROUP_DEPTH ? invocations : LIMIT_WORKGROUP_DEPTH;
 
 	/* Precision, draws and sampling. */
 	limits->subPixelPrecisionBits = LIMIT_SUBPIXEL_BITS;
@@ -727,6 +751,10 @@ ghci_vk_caps_shortfalls(
 	}
 	if (caps->lds_bytes < LIMIT_SHARED_BYTES) {
 		found[count] = "maxComputeSharedMemorySize below 16384";
+		count++;
+	}
+	if (group_invocations(caps) < LIMIT_INVOCATIONS) {
+		found[count] = "maxComputeWorkGroupInvocations below 128: a workgroup runs on one shader unit's warps";
 		count++;
 	}
 	if (!msaa) {
