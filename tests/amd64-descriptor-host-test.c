@@ -113,11 +113,16 @@ asm_read_msr(uint32_t msr)
 	return 0;
 }
 
+static uint64_t star_value;
+static unsigned star_writes;
+
 void
 asm_write_msr(uint32_t msr, uint64_t value)
 {
-	(void)msr;
-	(void)value;
+	if (msr == AMD64_MSR_STAR) {
+		star_value = value;
+		star_writes++;
+	}
 }
 
 void
@@ -282,6 +287,31 @@ test_other_cpu(void)
 	model_cpu = 0;
 }
 
+/*
+ * T8: STAR[63:48] carries RPL 3, so SYSRET leaves SS with RPL 3 on a CPU that
+ * does not force it (AMD) as well as on one that does (Intel).
+ */
+static void
+test_syscall_star(void)
+{
+	uint64_t base;
+
+	star_writes = 0;
+	star_value = 0;
+	amd64_syscall_init();
+	CHECK(star_writes == 1);
+	base = star_value >> 48;
+	CHECK((base & 3U) == 3U);
+	/* AMD: SS = base + 8 with the RPL unchanged. */
+	CHECK(base + 8U == 0x1bU);
+	/* Both vendors: CS = (base + 16) | 3. */
+	CHECK(((base + 16U) | 3U) == 0x23U);
+	/* Intel: SS = (base + 8) | 3. */
+	CHECK(((base + 8U) | 3U) == 0x1bU);
+	/* SYSCALL loads the kernel code selector from STAR[47:32]. */
+	CHECK(((star_value >> 32) & 0xffffU) == 0x08U);
+}
+
 int
 main(void)
 {
@@ -292,6 +322,7 @@ main(void)
 	test_debug_bounds();
 	test_prepare_range();
 	test_other_cpu();
+	test_syscall_star();
 	if (failures != 0) {
 		fprintf(stderr, "FAILED: %lu check(s)\n", failures);
 		return 1;

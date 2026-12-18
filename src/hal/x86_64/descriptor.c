@@ -197,9 +197,14 @@ amd64_syscall_init(
 {
 	uint64_t efer;
 
-	/* Kernel CS/SS from 0x08; user SS/CS from 0x10 + 8 and 0x10 + 16. */
+	/*
+	 * Kernel CS/SS from 0x08; user SS/CS from STAR[63:48] + 8 and + 16.
+	 * AMD's SYSRET takes the RPL of SS from STAR as it is, where Intel's
+	 * forces it to 3, so the base carries RPL 3: SS is 0x13 + 8 = 0x1b
+	 * and CS is (0x13 + 16) | 3 = 0x23.
+	 */
 	asm_write_msr(AMD64_MSR_STAR,
-	    ((uint64_t)(SEG_USER_DATA - 8U) << 48) |
+	    ((uint64_t)((SEG_USER_DATA - 8U) | 3U) << 48) |
 	    ((uint64_t)SEG_KERNEL_CODE << 32));
 	asm_write_msr(AMD64_MSR_LSTAR, (uint64_t)(uintptr_t)amd64_syscall_fast_entry);
 
