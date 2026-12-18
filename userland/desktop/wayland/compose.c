@@ -65,6 +65,7 @@ static uint32_t compose_display_count(const struct kwl_compose *compose, VkPhysi
 static int compose_graphics_family(VkPhysicalDevice physical, uint32_t *family);
 static const char *compose_physical_lacks(VkPhysicalDevice physical, uint32_t *family, int headless);
 static VkResult compose_display(struct kwl_server *server);
+static void compose_headless_bridge(struct kwl_compose *compose);
 static void compose_rotation_choose(struct kwl_server *server);
 static void compose_limits(struct kwl_server *server);
 static VkResult compose_refresh(struct kwl_server *server, VkDisplayKHR display, uint32_t width, uint32_t height, uint32_t *refresh);
@@ -6467,6 +6468,32 @@ compose_op_acquire_head(
 }
 
 /*
+ * Reads the headless output's picture back and hands it to the bridge, for
+ * the render thread after a frame's fence signaled.  A picture that cannot
+ * be read back is counted as dropped by the bridge and not shown.
+ */
+static void
+compose_headless_bridge(
+	struct kwl_compose *compose)
+{
+	const void *pixels;
+	uint64_t started;
+	uint64_t spent;
+	int error;
+
+	/* The picture into host memory, timed for the bridge's statistics. */
+	started = kwl_microseconds();
+	error = kwl_rdp_read_back(compose->rdp, &compose->queue_lock, &compose->output.images[0], compose->output.width, compose->output.height, &pixels);
+	spent = kwl_microseconds() - started;
+	kwl_bridge_readback_done(compose->bridge, spent, error != 0);
+	if (error != 0)
+		return;
+
+	/* The bridge's thread shows it. */
+	kwl_bridge_frame(compose->bridge, pixels, compose->output.width, compose->output.height);
+}
+
+/*
  * Records the list into the command buffers, submits it and presents the
  * job's images, for the render thread: the host images'
  * copies first in the same submission; a frame waits for the acquired
@@ -6575,11 +6602,17 @@ compose_op_run(
 	if (compose->headless) {
 		if (vkWaitForFences(compose->device, 1U, &slot->fence, VK_TRUE,
 				    UINT64_MAX) == VK_SUCCESS) {
-			(void)kwl_rdp_encode_and_send(compose->rdp,
-						      &compose->output.images[0],
-						      compose->output.width,
-						      compose->output.height,
-						      kwl_log_us());
+			if (compose->bridge != NULL) {
+				/* The bridge's form: the picture is read back and handed to the bridge, which shows it on the other device's display. */
+				compose_headless_bridge(compose);
+			} else {
+				(void)kwl_rdp_encode_and_send(compose->rdp,
+							      &compose->queue_lock,
+							      &compose->output.images[0],
+							      compose->output.width,
+							      compose->output.height,
+							      kwl_log_us());
+			}
 		}
 		outcome->headless = 1U;
 		outcome->present_result = VK_SUCCESS;

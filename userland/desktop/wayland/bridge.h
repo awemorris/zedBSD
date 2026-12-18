@@ -37,7 +37,7 @@ struct kwl_bridge_shot {
 	/* Where the picture sits in the display's mode, and the scale it was enlarged by. */
 	struct kwl_bridge_rect rect;
 	uint32_t scale;
-	/* Where the cursor was laid, its top left (the pointer minus the hotspot). */
+	/* Where the cursor was laid, its top left (the pointer minus the hotspot); INT32_MIN for both when it was not laid. */
 	int32_t cursor_x;
 	int32_t cursor_y;
 };
@@ -70,6 +70,13 @@ int kwl_bridge_start(struct kwl_server *server);
  * waiting.  A frame of another size is only counted as dropped.
  */
 void kwl_bridge_frame(struct kwl_bridge *bridge, const void *pixels, uint32_t width, uint32_t height);
+
+/*
+ * Called by the render thread for each picture it read back: microseconds is how long the read back took (it is
+ * the window's longest that the statistics show) and failed is nonzero when the read back failed, in which case the
+ * picture is not handed on and is counted as dropped.
+ */
+void kwl_bridge_readback_done(struct kwl_bridge *bridge, uint64_t microseconds, int failed);
 
 /*
  * Called by the main thread once on each turn of the event loop: passes on

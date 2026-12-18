@@ -524,25 +524,137 @@ rdp_report_closed(
 	return 1;
 }
 
-/* Reads back the rendered offscreen image, encodes H.264 Annex-B AU, and sends it on rdp_fd. */
+/*
+ * Reads the rendered offscreen image back into the staging buffer.
+ *
+ * image points to the VkImage rendered into (it is in the presentation
+ * layout and is left in it).  On success *pixels is the staging buffer's
+ * mapping: width x height pixels of 4 bytes (BGRA), rows packed, valid until
+ * the next read back.  queue_lock (NULL for none) is the lock of the queue
+ * the copy is submitted on; it is held for the submission only, not for the
+ * wait.  Returns 0, EINVAL (the size is not the offscreen image's, or an
+ * argument is NULL) or EIO (Vulkan failed).
+ */
 int
-kwl_rdp_encode_and_send(
+kwl_rdp_read_back(
 	struct kwl_rdp *rdp,
+	pthread_mutex_t *queue_lock,
 	const void *image,
 	uint32_t width,
 	uint32_t height,
-	uint64_t pts_us)
+	const void **pixels)
 {
 	VkCommandBufferBeginInfo begin;
 	VkImageMemoryBarrier barrier;
 	VkBufferImageCopy region;
 	VkSubmitInfo submit;
+	VkResult result;
+
+	/* The image and the size must be the ones the staging buffer was made for. */
+	if (rdp == NULL || image == NULL || pixels == NULL)
+		return EINVAL;
+	if (width != rdp->width || height != rdp->height)
+		return EINVAL;
+
+	/* The copy's fence and command buffer are free again. */
+	vkResetFences(rdp->device, 1U, &rdp->copy_fence);
+	vkResetCommandBuffer(rdp->cmd_buf, 0U);
+
+	/* Starts recording the copy. */
+	memset(&begin, 0, sizeof(begin));
+	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	result = vkBeginCommandBuffer(rdp->cmd_buf, &begin);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* The image goes from presentation to a copy's source. */
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barrier.image = *(const VkImage *)image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1U;
+	barrier.subresourceRange.layerCount = 1U;
+	vkCmdPipelineBarrier(rdp->cmd_buf,
+			     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			     VK_PIPELINE_STAGE_TRANSFER_BIT,
+			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
+
+	/* The whole image into the staging buffer, rows packed. */
+	memset(&region, 0, sizeof(region));
+	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.imageSubresource.layerCount = 1U;
+	region.imageExtent.width = width;
+	region.imageExtent.height = height;
+	region.imageExtent.depth = 1U;
+	vkCmdCopyImageToBuffer(rdp->cmd_buf, *(const VkImage *)image,
+			       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			       rdp->staging, 1U, &region);
+
+	/* Restores PRESENT_SRC_KHR so subsequent partial-damage passes can load it. */
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.image = *(const VkImage *)image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1U;
+	barrier.subresourceRange.layerCount = 1U;
+	vkCmdPipelineBarrier(rdp->cmd_buf,
+			     VK_PIPELINE_STAGE_TRANSFER_BIT,
+			     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
+
+	/* Ends the recording. */
+	result = vkEndCommandBuffer(rdp->cmd_buf);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* Submits the copy while holding the queue's lock, which every other submission to that queue takes too. */
+	memset(&submit, 0, sizeof(submit));
+	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	submit.commandBufferCount = 1U;
+	submit.pCommandBuffers = &rdp->cmd_buf;
+	if (queue_lock != NULL)
+		pthread_mutex_lock(queue_lock);
+	result = vkQueueSubmit(rdp->queue, 1U, &submit, rdp->copy_fence);
+	if (queue_lock != NULL)
+		pthread_mutex_unlock(queue_lock);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* Waits for the copy to finish, so that the staging buffer holds the picture. */
+	result = vkWaitForFences(rdp->device, 1U, &rdp->copy_fence, VK_TRUE, UINT64_MAX);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* Succeeded: the mapping holds the picture. */
+	*pixels = rdp->mapped;
+	return 0;
+}
+
+/* Reads back the rendered offscreen image, encodes H.264 Annex-B AU, and sends it on rdp_fd. */
+int
+kwl_rdp_encode_and_send(
+	struct kwl_rdp *rdp,
+	pthread_mutex_t *queue_lock,
+	const void *image,
+	uint32_t width,
+	uint32_t height,
+	uint64_t pts_us)
+{
+	const void *pixels;
 	struct media_encoder_picture pic;
 	struct media_encoded pkt;
 	uint32_t send_flags;
 	uint32_t out_flags;
 	int err;
-	VkResult vres;
 	if (rdp == NULL || __atomic_load_n(&rdp->closed, __ATOMIC_ACQUIRE) != 0 || rdp->fd < 0)
 		return 0;
 	if (width != rdp->width || height != rdp->height)
@@ -590,68 +702,12 @@ kwl_rdp_encode_and_send(
 		}
 	}
 	__atomic_store_n(&rdp->pending_frame, 0U, __ATOMIC_RELEASE);
-	vkResetFences(rdp->device, 1U, &rdp->copy_fence);
-	vkResetCommandBuffer(rdp->cmd_buf, 0U);
-	memset(&begin, 0, sizeof(begin));
-	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vres = vkBeginCommandBuffer(rdp->cmd_buf, &begin);
-	if (vres != VK_SUCCESS)
-		return EIO;
-	memset(&barrier, 0, sizeof(barrier));
-	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	barrier.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-	barrier.image = *(const VkImage *)image;
-	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	barrier.subresourceRange.levelCount = 1U;
-	barrier.subresourceRange.layerCount = 1U;
-	vkCmdPipelineBarrier(rdp->cmd_buf,
-			     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-			     VK_PIPELINE_STAGE_TRANSFER_BIT,
-			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
-	memset(&region, 0, sizeof(region));
-	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	region.imageSubresource.layerCount = 1U;
-	region.imageExtent.width = width;
-	region.imageExtent.height = height;
-	region.imageExtent.depth = 1U;
-	vkCmdCopyImageToBuffer(rdp->cmd_buf, *(const VkImage *)image,
-			       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-			       rdp->staging, 1U, &region);
 
-	/* Restores PRESENT_SRC_KHR so subsequent partial-damage passes can load it. */
-	memset(&barrier, 0, sizeof(barrier));
-	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-	barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	barrier.image = *(const VkImage *)image;
-	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	barrier.subresourceRange.levelCount = 1U;
-	barrier.subresourceRange.layerCount = 1U;
-	vkCmdPipelineBarrier(rdp->cmd_buf,
-			     VK_PIPELINE_STAGE_TRANSFER_BIT,
-			     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
-	vres = vkEndCommandBuffer(rdp->cmd_buf);
-	if (vres != VK_SUCCESS)
-		return EIO;
-	memset(&submit, 0, sizeof(submit));
-	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-	submit.commandBufferCount = 1U;
-	submit.pCommandBuffers = &rdp->cmd_buf;
-	vres = vkQueueSubmit(rdp->queue, 1U, &submit, rdp->copy_fence);
-	if (vres != VK_SUCCESS)
-		return EIO;
-	vres = vkWaitForFences(rdp->device, 1U, &rdp->copy_fence, VK_TRUE,
-			       UINT64_MAX);
-	if (vres != VK_SUCCESS)
-		return EIO;
-	bgra_to_i420((const uint8_t *)rdp->mapped, width, height,
+	/* The frame is read back into the staging buffer, then converted for the encoder. */
+	err = kwl_rdp_read_back(rdp, queue_lock, image, width, height, &pixels);
+	if (err != 0)
+		return err;
+	bgra_to_i420((const uint8_t *)pixels, width, height,
 		     rdp->y_plane, rdp->u_plane, rdp->v_plane);
 	memset(&pic, 0, sizeof(pic));
 	pic.plane[0] = rdp->y_plane;

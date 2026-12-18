@@ -13,6 +13,7 @@
 #ifndef KWL_RDP_HEADLESS_H
 #define KWL_RDP_HEADLESS_H
 
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -69,8 +70,16 @@ int kwl_rdp_resize(struct kwl_server *server, uint32_t width, uint32_t height, v
 /* Recreates compositor targets and offscreen image for a dynamic resize. */
 void kwl_compose_headless_resize(struct kwl_server *server, uint32_t width, uint32_t height);
 
-/* Reads back the rendered offscreen image (image points to its VkImage), encodes H.264 Annex-B AU, and sends it on rdp_fd. */
-int kwl_rdp_encode_and_send(struct kwl_rdp *rdp, const void *image, uint32_t width, uint32_t height, uint64_t pts_us);
+/*
+ * Reads the rendered offscreen image back into the staging buffer (image points to its VkImage) and gives the
+ * mapped pixels (BGRA, rows packed; valid until the next read back) in *pixels.  queue_lock (NULL for none) is
+ * held for the submission only.  Returns 0, EINVAL (a size other than the offscreen image's, or a NULL argument)
+ * or EIO (Vulkan failed).
+ */
+int kwl_rdp_read_back(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, const void *image, uint32_t width, uint32_t height, const void **pixels);
+
+/* Reads back the rendered offscreen image (image points to its VkImage; queue_lock as in kwl_rdp_read_back), encodes H.264 Annex-B AU, and sends it on rdp_fd. */
+int kwl_rdp_encode_and_send(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, const void *image, uint32_t width, uint32_t height, uint64_t pts_us);
 
 /* Polls rdp_fd for RESIZE / FORCE_KEY control messages from rdpd. */
 void kwl_rdp_poll(struct kwl_server *server);

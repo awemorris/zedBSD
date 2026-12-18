@@ -21,6 +21,7 @@
 #include "data.h"
 #include "titlebar.h"
 #include "rdp-headless.h"
+#include "bridge.h"
 #include "netdisp.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -1500,9 +1501,12 @@ event_loop(
 			wake_drain(server);
 
 		/* Poll headless RDP control channel for dynamic resize or keyframe requests. */
-		if (server->headless)
+		if (server->headless) {
 			kwl_rdp_poll(server);
-		else {
+
+			/* The bridge's form passes on the cursor, reports its thread's failure and logs its statistics. */
+			kwl_bridge_tick(server);
+		} else {
 			kwl_netdisp_poll(server);
 			kwl_netdisp_tick(server, now);
 		}

@@ -206,6 +206,17 @@ void kwl_cursor_box_warp(struct kwl_cursor_box *box, const struct kwl_cursor_geo
 void kwl_cursor_box_outputs(struct kwl_cursor_box *box, const struct kwl_cursor_geometry *geometry, uint64_t *warp);
 void kwl_cursor_box_read(struct kwl_cursor_box *box, int32_t *x, int32_t *y, unsigned *output);
 void kwl_cursor_box_take_stats(struct kwl_cursor_box *box, struct kwl_cursor_stats *stats);
+
+/*
+ * Waits until the box's writes differ from seen, *stop or *pending is not 0, or timeout_ms has passed, whichever
+ * comes first (a condition true on entry returns at once).  stop and pending may be NULL; they are read atomically
+ * by the waiter and are set by their writers before the writer calls kwl_cursor_box_nudge.  Returns the box's writes
+ * and gives the pointer's place (x and y, not NULL) of the same moment.  Nothing is cleared.
+ */
+uint64_t kwl_cursor_box_wait(struct kwl_cursor_box *box, uint64_t seen, const unsigned *stop, const unsigned *pending, uint64_t timeout_ms, int32_t *x, int32_t *y);
+
+/* Wakes every waiter of kwl_cursor_box_wait so that it looks at its flags again (call it after setting one). */
+void kwl_cursor_box_nudge(struct kwl_cursor_box *box);
 int32_t kwl_cursor_clamp(int64_t position, uint32_t size);
 void kwl_cursor_geometry_place(const struct kwl_cursor_geometry *geometry, unsigned slot, unsigned direct, unsigned unit, const struct kwl_cursor_axis *across, const struct kwl_cursor_axis *down, int32_t *x, int32_t *y);
 
