@@ -412,8 +412,12 @@ drv_xe_bootfb_init(
 		bootfb->panel_user = 1;
 
 	/* The display power state every view of the display engine shares, made before any of them is. */
-	if (device->display != NULL)
+	if (device->display != NULL) {
 		drv_xe_de_power_init(&device->de_power, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+
+		/* The display version's differences from display 20, which every view copies. */
+		drv_xe_de_power_traits_set(&device->de_power, drv_xe_platform_display_traits(device->display, device->product));
+	}
 
 	/* Where the display version is driven natively, the firmware's plane is flipped instead, at the measured refresh. */
 	error = drv_xe_native_init(device, &layout);

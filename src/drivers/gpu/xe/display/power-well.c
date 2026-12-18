@@ -26,6 +26,7 @@
 #include "power-well.h"
 #include "de-regs.h"
 #include "../mmio.h"
+#include "../platform.h"
 
 #include <kern/klog.h>
 
@@ -237,6 +238,9 @@ drv_xe_de_power_init(
 
 	/* No display gate until the engine's owner names one. */
 	power->gate = NULL;
+
+	/* Display 20's layout until the engine's owner names the version's. */
+	power->traits = 0U;
 }
 
 /*
@@ -252,6 +256,47 @@ drv_xe_de_init(
 	/* The registers and the power state. */
 	de->mmio = mmio;
 	de->power = power;
+
+	/* The display version's differences, which the power state keeps; a view without one has none. */
+	de->traits = 0U;
+	if (power != NULL)
+		de->traits = power->traits;
+}
+
+/*
+ * Names the display version's differences from display 20 in the
+ * device's power state, for the views made after it.
+ */
+void
+drv_xe_de_power_traits_set(
+	struct xe_de_power *power,
+	uint32_t traits)
+{
+	/* The bits every later view copies. */
+	power->traits = traits;
+}
+
+/*
+ * Names the traits of a view made without a power state.
+ */
+void
+drv_xe_de_traits_set(
+	struct xe_de *de,
+	uint32_t traits)
+{
+	/* The bits this view reports. */
+	de->traits = traits;
+}
+
+/*
+ * Reports the view's traits.
+ */
+uint32_t
+drv_xe_de_traits(
+	const struct xe_de *de)
+{
+	/* Succeeded: the display version's differences from display 20. */
+	return de->traits;
 }
 
 /*
@@ -1421,6 +1466,37 @@ xe_de_dbuf_slice_set(
 	error = drv_xe_de_wait(de, controls[slice], XE_DE_DBUF_STATE, want, XE_DE_DBUF_TIMEOUT_US, &last);
 	if (error != 0)
 		kern_logf("xe: display: display buffer slice %u did not turn %s (0x%08x)\n", slice, on ? "on" : "off", (unsigned)last);
+}
+
+/*
+ * Latches the PHYs for power well 1's going off, or lets them go.
+ *
+ * Only a display with XE_DISPLAY_HOLD_PHY has the latch; on another
+ * display nothing is written.  The enable word's other bits are kept.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_display_power.c
+ * lines 1685 to 1687 and 1754 to 1756 (icl_display_core_init(),
+ * icl_display_core_uninit()).
+ */
+void
+drv_xe_de_phy_hold(
+	struct xe_de *de,
+	int hold)
+{
+	uint32_t traits;
+
+	/* Reads whether the display has the latch. */
+	traits = drv_xe_de_traits(de);
+
+	/* A display without the latch has nothing to write. */
+	if ((traits & XE_DISPLAY_HOLD_PHY) == 0U)
+		return;
+
+	/* The latch bits set to hold the PHYs, cleared to let them go. */
+	if (hold != 0)
+		(void)drv_xe_de_rmw(de, XE_DE_DC_ENABLE, 0U, XE_DE_DC_HOLD_PHY | XE_DE_DC_HOLD_PHY_CLKREQ);
+	else
+		(void)drv_xe_de_rmw(de, XE_DE_DC_ENABLE, XE_DE_DC_HOLD_PHY | XE_DE_DC_HOLD_PHY_CLKREQ, 0U);
 }
 
 /* Reports where a DMC's event handlers are: 0 the main DMC, 1 to 4 the pipe DMCs of pipes A to D. */

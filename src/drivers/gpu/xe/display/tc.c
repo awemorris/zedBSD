@@ -180,7 +180,7 @@ drv_xe_tc_init(
 	kern_memset(tc, 0, sizeof(*tc));
 	tc->de = de;
 	tc->pica = pica;
-	tc->buffer = drv_xe_cx0_base(port->ddi);
+	tc->buffer = drv_xe_cx0_base(drv_xe_de_traits(de), port->ddi);
 	tc->tc = port->tc;
 	tc->legacy_port = port->legacy;
 	tc->mode = XE_TC_DISCONNECTED;

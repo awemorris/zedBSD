@@ -148,6 +148,14 @@ struct xe_de_power {
 	 * spinlock.
 	 */
 	struct mutex *gate;
+
+	/*
+	 * The display version's differences from display 20 (platform.h's
+	 * XE_DISPLAY_* bits), which every view made from this state copies.
+	 * drv_xe_de_power_init() leaves it zero; the engine's owner names it
+	 * with drv_xe_de_power_traits_set() before it makes any view.
+	 */
+	uint32_t traits;
 };
 
 /*
@@ -160,6 +168,9 @@ struct xe_de {
 
 	/* The device's power state, or NULL for a view that only reads registers (no wake lock, no DC states). */
 	struct xe_de_power *power;
+
+	/* The display version's differences from display 20 (XE_DISPLAY_* bits), copied from the power state. */
+	uint32_t traits;
 };
 
 /*
@@ -178,13 +189,36 @@ drv_xe_de_power_init(
  * Prepares a view of the display engine; nothing is read or written.  The
  * caller holds the DC states off with drv_xe_de_dc_off_get() before it
  * changes the display.  power is the device's power state, or NULL for a
- * view that only reads registers.
+ * view that only reads registers.  The view takes the power state's
+ * traits; a view without one has none until drv_xe_de_traits_set() names
+ * them.
  */
 void
 drv_xe_de_init(
 	struct xe_de *de,
 	const struct xe_mmio *mmio,
 	struct xe_de_power *power);
+
+/*
+ * Names the display version's differences from display 20 (XE_DISPLAY_*
+ * bits) in the device's power state.  Call after drv_xe_de_power_init()
+ * and before any view is made: a view copies the bits when it is made.
+ */
+void
+drv_xe_de_power_traits_set(
+	struct xe_de_power *power,
+	uint32_t traits);
+
+/* Names the traits of a view made without a power state (one made with one has them already). */
+void
+drv_xe_de_traits_set(
+	struct xe_de *de,
+	uint32_t traits);
+
+/* Reports the view's traits (XE_DISPLAY_* bits): zero on display 20. */
+uint32_t
+drv_xe_de_traits(
+	const struct xe_de *de);
 
 /*
  * Names the device's display gate that the engine's AUX messages, GMBUS
@@ -248,6 +282,17 @@ int
 drv_xe_de_wells_take(
 	struct xe_de *de,
 	uint32_t *taken);
+
+/*
+ * Latches the PHYs for power well 1's going off (hold nonzero), or lets
+ * them go after it came on, on a display with XE_DISPLAY_HOLD_PHY; on
+ * another display nothing is written.  The DC states' bits of the enable
+ * word are kept.
+ */
+void
+drv_xe_de_phy_hold(
+	struct xe_de *de,
+	int hold);
 
 /*
  * ==== The display core's sleep (the display gate held, the "DC off"

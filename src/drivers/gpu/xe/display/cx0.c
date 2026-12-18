@@ -448,7 +448,7 @@ drv_xe_cx0_init(
 	uint32_t base;
 
 	/* A DDI display 20 lacks. */
-	base = drv_xe_cx0_base(ddi);
+	base = drv_xe_cx0_base(drv_xe_de_traits(de), ddi);
 	if (base == 0U)
 		return EINVAL;
 
@@ -921,9 +921,13 @@ drv_xe_c20_hdmi_pll(
 /* Reports a port's register block in the PICA. */
 uint32_t
 drv_xe_cx0_base(
+	uint32_t traits,
 	unsigned ddi)
 {
 	unsigned index;
+
+	/* Every display the driver knows lays the blocks out as display 20 does. */
+	(void)traits;
 
 	/* The Type-C ports keep their DDI index, A and B follow TC4. */
 	if (ddi >= XE_PORT_TC1 && ddi <= XE_PORT_TC4) {
@@ -941,13 +945,14 @@ drv_xe_cx0_base(
 /* Reports the offset of one of a port's registers in the PICA. */
 uint32_t
 drv_xe_cx0_register(
+	uint32_t traits,
 	unsigned ddi,
 	unsigned which)
 {
 	uint32_t base;
 
 	/* A DDI without a block has no registers. */
-	base = drv_xe_cx0_base(ddi);
+	base = drv_xe_cx0_base(traits, ddi);
 	if (base == 0U)
 		return 0U;
 
@@ -961,6 +966,12 @@ drv_xe_cx0_register(
 		return base + XE_CX0_BUF_CTL3;
 	case XE_CX0_REGISTER_CLOCK:
 		return base + XE_CX0_CLOCK;
+	case XE_CX0_REGISTER_M2P:
+		return base + XE_CX0_M2P;
+	case XE_CX0_REGISTER_P2M:
+		return base + XE_CX0_P2M;
+	case XE_CX0_REGISTER_TIMER:
+		return base + XE_CX0_TIMER;
 	default:
 		return 0U;
 	}

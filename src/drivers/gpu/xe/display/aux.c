@@ -133,7 +133,7 @@ drv_xe_aux_init(
 	uint32_t control;
 
 	/* A channel display 20 lacks. */
-	control = drv_xe_aux_control(channel);
+	control = drv_xe_aux_control(drv_xe_de_traits(de), channel);
 	if (control == 0U)
 		return EINVAL;
 
@@ -417,8 +417,12 @@ drv_xe_aux_unpack(
  */
 uint32_t
 drv_xe_aux_control(
+	uint32_t traits,
 	unsigned channel)
 {
+	/* Every display the driver knows places the channels as display 20 does. */
+	(void)traits;
+
 	/* A channel display 20 lacks. */
 	if (channel >= XE_AUX_CHANNELS)
 		return 0U;
