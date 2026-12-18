@@ -246,7 +246,7 @@ zbl_fdt_boot_hartid(
 /*
  * Names a reading's result for the console.
  *
- * The names are what the loader prints after "RV64 HART chosen".
+ * The names are what the loader prints after "loader: boot hart from the device tree".
  */
 const char *
 zbl_fdt_hartid_result_name(

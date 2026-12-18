@@ -26,6 +26,7 @@
 #include "smp.h"
 #include "space.h"
 #include "image.h"
+#include "debug-log.h"
 #include "../window-fault.h"
 
 /*
@@ -1053,7 +1054,7 @@ prekern_amd64_space_init(
 	ram_active = 1;
 	pcat_cons_paging_ready();
 	verify_ram_map();
-	hal_printf("A64 RAM MAP bytes=%llu tables=%llu large=%llu small=%llu\n",
+	amd64_hal_debugf("hal: RAM map bytes=%llu tables=%llu large=%llu small=%llu\n",
 	    (unsigned long long)ram_builder.mapped_bytes,
 	    (unsigned long long)ram_builder.table_pages,
 	    (unsigned long long)ram_builder.large_pages,
@@ -3069,7 +3070,7 @@ ram_allocate(void *context, uint64_t *physical, uint64_t **table)
 {
 	UNUSED_PARAMETER(context);
 	if (!amd64_early_table_page(physical, ram_active)) {
-		hal_printf("A64 RAM ARENA NEED bytes=%u tables=%llu mapped=%llu active=%u\n",
+		amd64_hal_debugf("hal: RAM arena needs a table page: bytes=%u tables=%llu mapped=%llu active=%u\n",
 		    PAGE_SIZE, (unsigned long long)ram_builder.table_pages,
 		    (unsigned long long)ram_builder.mapped_bytes, ram_active);
 		return 0;
@@ -3173,11 +3174,11 @@ build_ram_map(const struct zbl6_framebuffer *framebuffer)
 				asm_load_cr3(system_cr3);
 				ram_active = 1;
 				pcat_cons_paging_ready();
-				hal_puts("A64 RAM ARENA extending into mapped RAM\n");
+				amd64_hal_debugf("hal: RAM arena is extended into mapped RAM\n");
 				result = amd64_ram_map(&ram_builder, base, next - base, flags);
 			}
 			if (result != AMD64_RAM_OK) {
-				hal_printf("A64 RAM MAP FAIL result=%u base=%llu size=%llu tables=%llu\n",
+				hal_printf("hal: RAM map failed: result=%u base=%llu size=%llu tables=%llu\n",
 				    result, (unsigned long long)base, (unsigned long long)(next - base),
 				    (unsigned long long)ram_builder.table_pages);
 				HAL_FATAL("amd64 RAM map construction failed");
@@ -3259,7 +3260,7 @@ verify_ram_map(void)
 	}
 	if (low_bytes + high_bytes != ram_builder.table_pages * PAGE_SIZE)
 		HAL_FATAL("amd64 table arena accounting invariant failed");
-	hal_printf("A64 RAM ARENA low=%llu high=%llu runs=%u root=%llu\n",
+	amd64_hal_debugf("hal: RAM arena low=%llu high=%llu runs=%u root=%llu\n",
 	    (unsigned long long)low_bytes, (unsigned long long)high_bytes,
 	    index, (unsigned long long)system_cr3);
 	if (!arena_is_mapped() || amd64_phys_to_direct(0xb8000U) != NULL ||
@@ -3287,7 +3288,7 @@ verify_ram_map(void)
 				HAL_FATAL("amd64 high RAM round-trip failed");
 			observed = *pointer;
 			(void)observed;
-			hal_printf("A64 RAM PROBE boundary=%llu physical=%llu read=ok\n",
+			amd64_hal_debugf("hal: RAM probe boundary=%llu physical=%llu read=ok\n",
 			    (unsigned long long)boundary, (unsigned long long)probe);
 			break;
 		}

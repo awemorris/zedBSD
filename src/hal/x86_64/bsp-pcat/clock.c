@@ -21,6 +21,7 @@
 #ifdef AMD64_NMI_TEST
 #include "nmi-test.h"
 #endif
+#include "../debug-log.h"
 
 static int first_tick = 1;
 
@@ -44,7 +45,7 @@ prekern_bsp_timer_init(
 		return error;
 
 	/* Reports an operational scheduler timer. */
-	hal_puts("A64 TIMER READY\n");
+	hal_puts("hal: timer is ready\n");
 
 	/* Reports successful timer initialization. */
 	return HAL_OK;
@@ -74,7 +75,7 @@ clock_handler(
 
 	/* Publishes the first BSP tick exactly once. */
 	if (__atomic_exchange_n(&first_tick, 0, __ATOMIC_ACQ_REL) != 0)
-		hal_puts("A64 TIMER TICK\n");
+		amd64_hal_debugf("hal: first timer tick\n");
 }
 
 /*

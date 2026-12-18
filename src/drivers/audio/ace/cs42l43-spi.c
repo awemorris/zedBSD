@@ -25,7 +25,9 @@
 
 #include <uapi/errno.h>
 
+#include "ace-fn.h"
 #include "ace-internal.h"
+#include "cs42l43-fn.h"
 #include "cs42l43-regs.h"
 #include "cs42l43-spi.h"
 
@@ -41,6 +43,28 @@
 
 /* The chip selects the master drives. */
 #define SPI_CS_COUNT		2U
+
+/* The hooks of the control bus, which the table below names. */
+static void spi_ctrl_lock(void *context);
+static int spi_ctrl_trylock(void *context);
+static void spi_ctrl_unlock(void *context);
+static int spi_ctrl_transfer(void *context, unsigned select, const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len);
+static const struct drv_ace_io *spi_ctrl_io(void *context);
+
+/*
+ * The control bus the codec lends to the amplifiers beneath it.
+ *
+ * The hooks act on the codec that a copy of this record names as its context;
+ * the record itself is constant and has none.
+ */
+const struct ace_ctrl_bus cs42l43_spi_ctrl_bus = {
+	spi_ctrl_lock,
+	spi_ctrl_trylock,
+	spi_ctrl_unlock,
+	spi_ctrl_transfer,
+	spi_ctrl_io,
+	NULL
+};
 
 /* Forward declarations of the static functions. */
 static int spi_read(struct cs42l43 *codec, uint32_t address, uint32_t *value);
@@ -597,4 +621,88 @@ spi_read_phase(
 
 	/* Succeeded: every byte was received. */
 	return 0;
+}
+
+/*
+ * Takes the codec's SPI bus for a child of the codec.
+ */
+static void
+spi_ctrl_lock(
+	void *context)
+{
+	/* The context is the codec whose master the child reaches. */
+	cs42l43_spi_lock((struct cs42l43 *)context);
+}
+
+/*
+ * Tries to take the codec's SPI bus for a child without waiting.
+ */
+static int
+spi_ctrl_trylock(
+	void *context)
+{
+	int error;
+
+	/* The context is the codec whose master the child reaches. */
+	error = cs42l43_spi_trylock((struct cs42l43 *)context);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the child holds the bus. */
+	return 0;
+}
+
+/*
+ * Releases the codec's SPI bus for a child.
+ */
+static void
+spi_ctrl_unlock(
+	void *context)
+{
+	/* The context is the codec whose master the child reaches. */
+	cs42l43_spi_unlock((struct cs42l43 *)context);
+}
+
+/*
+ * Performs one transfer on the codec's SPI bus for a child.
+ */
+static int
+spi_ctrl_transfer(
+	void *context,
+	unsigned select,
+	const uint8_t *tx,
+	size_t tx_len,
+	uint8_t *rx,
+	size_t rx_len)
+{
+	int error;
+
+	/* The context is the codec whose master the child reaches. */
+	error = cs42l43_spi_transfer((struct cs42l43 *)context, select, tx, tx_len, rx, rx_len);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the transfer completed. */
+	return 0;
+}
+
+/*
+ * Gives the clock and sleep port of the bus the codec sits on.
+ *
+ * The port is read when a child needs it, because the codec is bound to its
+ * bus after the child was bound to the codec.
+ */
+static const struct drv_ace_io *
+spi_ctrl_io(
+	void *context)
+{
+	struct cs42l43 *codec;
+
+	/* The codec's bus holds the port; a codec not yet bound has none. */
+	codec = (struct cs42l43 *)context;
+	if (codec->bus == NULL)
+		return NULL;
+
+	/* The port the codec's bus uses. */
+	return codec->bus->io;
 }

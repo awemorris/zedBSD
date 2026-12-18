@@ -115,15 +115,6 @@ override MT792X_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override MT792X_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,mt792x-firmware,$(MT792X_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/mt792x/mt792x-firmware.notice,$(MT792X_FIRMWARE_LICENSE_PATH),$(MT792X_FIRMWARE_LICENSE_SIZE),$(MT792X_FIRMWARE_LICENSE_SHA256),$(MT792X_FIRMWARE_ZEDBSD_URL),$(MT792X_FIRMWARE_BASE_URL)/$(MT792X_FIRMWARE_LICENSE_PATH)$(MT792X_FIRMWARE_URL_SUFFIX),$(MT792X_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,mt792x-firmware,$(filter mt792x-firmware,$(ZEDBSD_USER_PROGRAMS)),$(MT792X_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(MT792X_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error mt792x-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter mt792x-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: mt792x-firmware-license
-firmware-licenses-pending: mt792x-firmware-license-pending
-endif
 .PHONY: mt792x-firmware-license mt792x-firmware-license-pending
 mt792x-firmware-license:
 	@if test ! -d '$(MT792X_FIRMWARE_CACHE_DIR)'; then $(MT792X_FIRMWARE_LICENSE_COMMAND); fi
@@ -231,7 +222,7 @@ mt792x-firmware-cache:
 	repository='$(MT792X_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(MT792X_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

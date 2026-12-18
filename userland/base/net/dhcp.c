@@ -368,13 +368,14 @@ dhcp_lease_same(
 }
 
 /*
- * Gives the path of an interface's lease record.  Returns 0, or -1 with
- * errno set for a name that does not fit.
+ * Gives the path of an interface's lease record under FORMAT.  Returns 0,
+ * or -1 with errno set for a name that does not fit.
  */
-int
-dhcp_record_path(
+static int
+record_path_in(
 	char *path,
 	size_t capacity,
+	const char *format,
 	const char *interface)
 {
 	const char *slash;
@@ -388,13 +389,71 @@ dhcp_record_path(
 	}
 
 	/* Names the file in the record directory. */
-	length = snprintf(path, capacity, DHCP_RECORD_FORMAT, interface);
+	length = snprintf(path, capacity, format, interface);
 	if (length < 0 || (size_t)length >= capacity) {
 		errno = ENAMETOOLONG;
 		return -1;
 	}
 
 	/* Succeeded: the path is in PATH. */
+	return 0;
+}
+
+/*
+ * Gives the path of an interface's lease record that outlives a restart.
+ * Returns 0, or -1 with errno set for a name that does not fit.
+ */
+int
+dhcp_record_path(
+	char *path,
+	size_t capacity,
+	const char *interface)
+{
+	/* The copy under the persistent directory. */
+	return record_path_in(path, capacity, DHCP_RECORD_FORMAT, interface);
+}
+
+/*
+ * Gives the path of an interface's runtime lease record, the one that is
+ * written even when the persistent file system is not.  Returns 0, or -1
+ * with errno set for a name that does not fit.
+ */
+int
+dhcp_record_runtime_path(
+	char *path,
+	size_t capacity,
+	const char *interface)
+{
+	/* The copy under the runtime directory. */
+	return record_path_in(path, capacity, DHCP_RUNTIME_FORMAT, interface);
+}
+
+/*
+ * Tells whether an interface has a lease record, in either place.  Returns
+ * 1 when it has one, 0 when it has none.
+ */
+int
+dhcp_record_exists(
+	const char *interface)
+{
+	char path[DHCP_RECORD_PATH_MAX];
+	int failed;
+
+	/* The runtime copy, which is the one written first. */
+	failed = dhcp_record_runtime_path(path, sizeof(path), interface);
+	if (failed == 0)
+		failed = access(path, F_OK);
+	if (failed == 0)
+		return 1;
+
+	/* The copy that outlives a restart. */
+	failed = dhcp_record_path(path, sizeof(path), interface);
+	if (failed == 0)
+		failed = access(path, F_OK);
+	if (failed == 0)
+		return 1;
+
+	/* Neither place holds one. */
 	return 0;
 }
 
@@ -506,19 +565,18 @@ dhcp_record_parse(
 }
 
 /*
- * Records an interface's lease, replacing the record before it whole (a
- * new file renamed over the old one), and makes the record directory when
- * it is missing.  Returns 0, or -1 with errno set.
+ * Puts TEXT in PATH whole (a new file renamed over the old one), after
+ * making PARENT and DIRECTORY when they are missing.  Returns 0, or -1 with
+ * errno set.
  */
-int
-dhcp_record_write(
-	const char *interface,
-	const struct dhcp_lease *lease,
-	uint64_t obtained)
+static int
+record_store(
+	const char *parent,
+	const char *directory,
+	const char *path,
+	const char *text)
 {
-	char path[DHCP_RECORD_PATH_MAX];
 	char temporary[DHCP_RECORD_PATH_MAX + 24U];
-	char text[DHCP_RECORD_TEXT_MAX];
 	ssize_t written;
 	size_t offset;
 	int descriptor;
@@ -527,19 +585,9 @@ dhcp_record_write(
 	int status;
 	int saved;
 
-	/* The record's path, and the text that goes in it. */
-	failed = dhcp_record_path(path, sizeof(path), interface);
-	if (failed != 0)
-		return -1;
-	length = dhcp_record_format(text, sizeof(text), lease, obtained);
-	if (length < 0) {
-		errno = EOVERFLOW;
-		return -1;
-	}
-
 	/* The directory, which a fresh image does not have. */
-	(void)mkdir(DHCP_RECORD_PARENT, 0755);
-	(void)mkdir(DHCP_RECORD_DIRECTORY, 0755);
+	(void)mkdir(parent, 0755);
+	(void)mkdir(directory, 0755);
 
 	/* A new file beside the record, named for this process. */
 	length = snprintf(temporary, sizeof(temporary), "%s.%ld", path,
@@ -590,21 +638,72 @@ dhcp_record_write(
 		return -1;
 	}
 
+	/* Succeeded: the text is in PATH. */
+	return 0;
+}
+
+/*
+ * Records an interface's lease, replacing the record before it whole, and
+ * makes the record directories when they are missing.  The runtime copy is
+ * always written and its outcome is the one returned: a root file system
+ * that refuses writes must not make a lease unrecorded.  The copy that
+ * outlives a restart is written as well, and is left when it cannot be.
+ * Returns 0, or -1 with errno set.
+ */
+int
+dhcp_record_write(
+	const char *interface,
+	const struct dhcp_lease *lease,
+	uint64_t obtained)
+{
+	char runtime_path[DHCP_RECORD_PATH_MAX];
+	char path[DHCP_RECORD_PATH_MAX];
+	char text[DHCP_RECORD_TEXT_MAX];
+	int length;
+	int failed;
+	int saved;
+
+	/* The record's paths, and the text that goes in them. */
+	failed = dhcp_record_runtime_path(runtime_path, sizeof(runtime_path), interface);
+	if (failed != 0)
+		return -1;
+	failed = dhcp_record_path(path, sizeof(path), interface);
+	if (failed != 0)
+		return -1;
+	length = dhcp_record_format(text, sizeof(text), lease, obtained);
+	if (length < 0) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+
+	/* The runtime copy, whose outcome is the record's. */
+	failed = record_store(DHCP_RUNTIME_PARENT, DHCP_RUNTIME_DIRECTORY,
+			      runtime_path, text);
+	saved = errno;
+
+	/* The copy that outlives a restart, as far as its file system lets. */
+	(void)record_store(DHCP_RECORD_PARENT, DHCP_RECORD_DIRECTORY, path, text);
+
+	/* Reports the runtime copy's outcome. */
+	if (failed != 0) {
+		errno = saved;
+		return -1;
+	}
+
 	/* Succeeded: the lease is recorded. */
 	return 0;
 }
 
 /*
- * Reads an interface's lease record.  Returns 0, or -1 with errno set:
- * ENOENT when there is none, EINVAL when it is not a whole record.
+ * Reads the lease record in PATH.  Returns 0, or -1 with errno set: ENOENT
+ * when there is none, EINVAL when it is not a whole record.
  */
-int
-dhcp_record_read(
-	const char *interface,
+static int
+record_read_file(
+	const char *path,
 	struct dhcp_lease *lease,
 	uint64_t *obtained)
 {
-	char path[DHCP_RECORD_PATH_MAX];
 	char text[DHCP_RECORD_TEXT_MAX];
 	ssize_t count;
 	size_t used;
@@ -612,9 +711,6 @@ dhcp_record_read(
 	int failed;
 
 	/* Opens the record. */
-	failed = dhcp_record_path(path, sizeof(path), interface);
-	if (failed != 0)
-		return -1;
 	descriptor = open(path, O_RDONLY | O_CLOEXEC);
 	if (descriptor < 0)
 		return -1;
@@ -655,8 +751,42 @@ dhcp_record_read(
 }
 
 /*
- * Forgets an interface's lease record.  Returns 0 when there is none now,
- * or -1 with errno set.
+ * Reads an interface's lease record: the runtime copy, and the copy that
+ * outlives a restart when there is no runtime one.  Returns 0, or -1 with
+ * errno set: ENOENT when there is none, EINVAL when it is not a whole
+ * record.
+ */
+int
+dhcp_record_read(
+	const char *interface,
+	struct dhcp_lease *lease,
+	uint64_t *obtained)
+{
+	char path[DHCP_RECORD_PATH_MAX];
+	int failed;
+
+	/* The runtime copy, which is the newest. */
+	failed = dhcp_record_runtime_path(path, sizeof(path), interface);
+	if (failed != 0)
+		return -1;
+	failed = record_read_file(path, lease, obtained);
+	if (failed == 0)
+		return 0;
+
+	/* A copy that is damaged or unreadable is the answer; one that is not there is not. */
+	if (errno != ENOENT && errno != ENOTDIR)
+		return -1;
+
+	/* None there: the copy kept across a restart. */
+	failed = dhcp_record_path(path, sizeof(path), interface);
+	if (failed != 0)
+		return -1;
+	return record_read_file(path, lease, obtained);
+}
+
+/*
+ * Forgets an interface's lease record, in both places.  Returns 0 when
+ * there is none now, or -1 with errno set.
  */
 int
 dhcp_record_forget(
@@ -664,16 +794,30 @@ dhcp_record_forget(
 {
 	char path[DHCP_RECORD_PATH_MAX];
 	int failed;
+	int saved;
 
-	/* The record's path. */
+	/* The runtime copy; one that is not there is forgotten already. */
+	saved = 0;
+	failed = dhcp_record_runtime_path(path, sizeof(path), interface);
+	if (failed != 0)
+		return -1;
+	failed = unlink(path);
+	if (failed != 0 && errno != ENOENT)
+		saved = errno;
+
+	/* The copy kept across a restart, whatever became of the first. */
 	failed = dhcp_record_path(path, sizeof(path), interface);
 	if (failed != 0)
 		return -1;
-
-	/* Removes it; one that is not there is forgotten already. */
 	failed = unlink(path);
-	if (failed != 0 && errno != ENOENT)
+	if (failed != 0 && errno != ENOENT && saved == 0)
+		saved = errno;
+
+	/* Reports the first removal that failed. */
+	if (saved != 0) {
+		errno = saved;
 		return -1;
+	}
 
 	/* Succeeded: no record is left. */
 	return 0;

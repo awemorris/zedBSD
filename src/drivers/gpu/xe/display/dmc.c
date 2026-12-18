@@ -17,10 +17,27 @@
 #include "dmc.h"
 #include "de-regs.h"
 #include "power-well.h"
+#include "../platform.h"
 
+#include <kern/klog.h>
 #include <kern/sched.h>
 
 #include <uapi/errno.h>
+
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
+/*
+ * The clock gate register whose bits 15 and 14 turn off the clock gating of
+ * the DMCs of pipes A and B.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_display_regs.h lines 442 to 445 (GEN9_CLKGATE_DIS_0, MTL_PIPEDMC_GATING_DIS()).
+ */
+#define XE_DMC_CLOCK_GATE0		0x46530U
+#define XE_DMC_CLOCK_GATE0_PIPE_A	0x00008000U
+#define XE_DMC_CLOCK_GATE0_PIPE_B	0x00004000U
 
 /*
  * Where the fields of a firmware file are, in bytes: the signature
@@ -299,6 +316,7 @@ drv_xe_dmc_has(
  * each program's registers, a pipe DMC's event handlers written as off.
  * The flip queue's second windows are given their pipes, the DC state
  * debug masks are set, and the main program's first dword is read back.
+ * The pipe DMCs of pipes A and B keep their clock gating off on display 14.
  * Without a main program nothing is written.
  *
  * Procedure referenced: Linux 6.18.67
@@ -306,8 +324,12 @@ drv_xe_dmc_has(
  * dmc_load_program(), disable_all_event_handlers(),
  * disable_event_handler(), dmc_load_mmio(), dmc_mmiodata(),
  * disable_dmc_evt(), assert_dmc_loaded(),
- * gen9_set_dc_state_debugmask(); the pipe DMCs' clock gating is touched
- * only on display 13 and 14, pipedmc_clock_gating_wa()).
+ * gen9_set_dc_state_debugmask()).
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/gpu/drm/i915/display/intel_dmc.c lines 486 to 503 and 916 to 944
+ * (mtl_pipedmc_clock_gating_wa(), pipedmc_clock_gating_wa(),
+ * intel_dmc_load_program()).
  */
 void
 drv_xe_dmc_load(
@@ -338,6 +360,10 @@ drv_xe_dmc_load(
 	has = drv_xe_dmc_has(dmc, XE_DMC_MAIN);
 	if (!has)
 		return;
+
+	/* Pipes A and B's DMCs keep their clock gating off from the first load on (display 14). */
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_PIPEDMC_GATE) != 0U)
+		(void)drv_xe_de_rmw(de, XE_DMC_CLOCK_GATE0, 0U, XE_DMC_CLOCK_GATE0_PIPE_A | XE_DMC_CLOCK_GATE0_PIPE_B);
 
 	/* Turns every event handler of each DMC with a program off: its control to a never-running event, its address to none. */
 	for (id = 0U; id < XE_DMC_COUNT; id++) {
@@ -390,8 +416,9 @@ drv_xe_dmc_load(
 		}
 	}
 
-	/* Gives each pipe's flip queue its second window's pipe. */
-	drv_xe_de_write(de, XE_DE_DMC_W2_SELECT, XE_DE_DMC_W2_PIPES);
+	/* The flip queue's W2 select, where the DMCs have a flip queue (display 20). */
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_NO_FLIPQ) == 0U)
+		drv_xe_de_write(de, XE_DE_DMC_W2_SELECT, XE_DE_DMC_W2_PIPES);
 
 	/* Sets the DC state debug masks, which are never cleared, and reads the word back to post the write. */
 	(void)drv_xe_de_rmw(de, XE_DE_DC_DEBUG, 0U, XE_DE_DC_DEBUG_CORES | XE_DE_DC_DEBUG_MEMORY_UP);
@@ -825,4 +852,47 @@ xe_dmc_register_value(
 
 	/* Succeeded: the pipe DMC's handler stays off. */
 	return drv_xe_dmc_handler_off();
+}
+
+/*
+ * Loads the programs into the DMCs again for the display core's power up
+ * and toggles the south display clock gate's workaround bit.  When the
+ * load does not read back, no DC state is allowed any more: the sleep's
+ * put then enables none.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc.c (intel_dmc_load_program()) and
+ * intel_display_power.c (icl_display_core_init(): the display 20
+ * workaround of the south display clock gate).
+ */
+int
+drv_xe_dmc_reload(
+	struct xe_dmc *dmc,
+	struct xe_de *de)
+{
+	int has;
+
+	/* Without a main program nothing is written. */
+	has = drv_xe_dmc_has(dmc, XE_DMC_MAIN);
+	if (!has)
+		return ENOENT;
+
+	/* The programs, the header registers, the flip queue's select where there is one and the debug masks, as at the start. */
+	drv_xe_dmc_load(dmc, de);
+
+	/* The south display clock gate's GMBUS bit is set and then cleared (display 20's workaround). */
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_NO_GMBUS_GATE) == 0U) {
+		(void)drv_xe_de_rmw(de, XE_DE_SOUTH_CLOCK_GATE, 0U, XE_DE_SOUTH_GMBUS_GATE);
+		(void)drv_xe_de_rmw(de, XE_DE_SOUTH_CLOCK_GATE, XE_DE_SOUTH_GMBUS_GATE, 0U);
+	}
+
+	/* A program that does not read back leaves the DC states not allowed. */
+	if (!dmc->loaded) {
+		drv_xe_de_dc_allow(de, 0U);
+		kern_logf("xe: display: the DMC program did not load again; no DC state is allowed\n");
+		return EIO;
+	}
+
+	/* Succeeded: the DMC runs its program again. */
+	return 0;
 }

@@ -35,6 +35,13 @@
  * are unmasked, the GT runs its first job and records its golden contexts
  * (engine.c), which are copied into the ADS, and the submission is turned
  * on.
+ *
+ * A GT that sleeps (its submission's asleep flag is set from the sleep's
+ * quiesce until the wake) must not be handed any work, for a context's
+ * reserve waits for that flag with no deadline and nothing wakes it before
+ * the GT's start returns.  So the start of a sleep's end, drv_xe_guc_restart(),
+ * runs no job: the golden contexts are recorded already and are only copied
+ * into the ADS again.
  */
 
 #include "xe.h"
@@ -166,16 +173,36 @@ drv_xe_guc_image_fini(
 }
 
 /*
- * Starts a GT's GuC.
- *
- * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc.c
- * (xe_uc_init(), xe_uc_init_post_hwconfig(), xe_uc_load_hw()) and
- * drivers/gpu/drm/xe/xe_guc.c (xe_guc_min_load_for_hwconfig(),
- * xe_guc_upload()).
+ * Reports whether every engine class of a GT has its golden image recorded.
  */
-int
-drv_xe_guc_start(
-	struct xe_gt *gt)
+static int
+xe_guc_golden_recorded(
+	const struct xe_gt *gt)
+{
+	unsigned index;
+
+	/* Looks through the GT's engines for a class with no image. */
+	for (index = 0U; index < gt->submission.engine_count; index++) {
+		if (gt->submission.golden[gt->submission.engines[index].info->hw_class] == NULL)
+			return 0;
+	}
+
+	/* Every class has its image. */
+	return 1;
+}
+
+/*
+ * Brings a GT's GuC up: the load, the command transport, the golden
+ * contexts, the submission, the power management and the HuC.  `first` is 1
+ * for the first start of a GT (and a start after a reset), which runs the
+ * first job and records the golden contexts, and 0 for a restart, which
+ * runs no job and copies the images recorded before into the ADS: no work
+ * may be handed to a GT that sleeps (see the header).
+ */
+static int
+xe_guc_bring_up(
+	struct xe_gt *gt,
+	unsigned first)
 {
 	int error;
 
@@ -235,11 +262,17 @@ drv_xe_guc_start(
 	if (error != 0)
 		return error;
 
-	/* Lets the engines raise their user interrupts, then runs the first job and records the golden contexts. */
+	/* Lets the engines raise their user interrupts. */
 	drv_xe_irq_engines_enable(gt);
-	error = drv_xe_engines_record_golden(gt);
-	if (error != 0)
-		return error;
+
+	/* The first start runs the first job and records the golden contexts; a restart copies the recorded images into the ADS again and runs no job. */
+	if (first != 0U) {
+		error = drv_xe_engines_record_golden(gt);
+		if (error != 0)
+			return error;
+	} else {
+		drv_xe_guc_golden_install(gt);
+	}
 
 	/* Turns the submission on. */
 	error = drv_xe_submission_enable(gt);
@@ -254,6 +287,50 @@ drv_xe_guc_start(
 
 	/* Succeeded: the GuC runs, answers through its transport and schedules the GT's work. */
 	return 0;
+}
+
+/*
+ * Starts a GT's GuC for the first time, or after a reset: the first job
+ * runs and the golden contexts are recorded.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc.c
+ * (xe_uc_init(), xe_uc_init_post_hwconfig(), xe_uc_load_hw()) and
+ * drivers/gpu/drm/xe/xe_guc.c (xe_guc_min_load_for_hwconfig(),
+ * xe_guc_upload()).
+ */
+int
+drv_xe_guc_start(
+	struct xe_gt *gt)
+{
+	/* The first start runs the first job. */
+	return xe_guc_bring_up(gt, 1U);
+}
+
+/*
+ * Starts a GT's GuC again after a sleep: the same load, transport,
+ * submission, power management and HuC, but no job.  The GT's submission
+ * sleeps until the resume wakes it, and a context's reserve waits for
+ * that with no deadline, so a job run here would never end; the golden
+ * contexts recorded at the first start are copied into the ADS again, as
+ * Linux's resume does (it records them at init only).
+ *
+ * Returns ENODEV, before anything is loaded, when a class has no golden
+ * image: the caller hands the GT to the recovery, whose reset runs the
+ * first start.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc.c
+ * (xe_uc_load_hw()) and drivers/gpu/drm/xe/xe_gt.c (xe_gt_resume()).
+ */
+int
+drv_xe_guc_restart(
+	struct xe_gt *gt)
+{
+	/* A GT whose golden images were never recorded cannot be restarted without a job. */
+	if (xe_guc_golden_recorded(gt) == 0)
+		return ENODEV;
+
+	/* Restarts without a job. */
+	return xe_guc_bring_up(gt, 0U);
 }
 
 /*
@@ -515,7 +592,8 @@ drv_xe_guc_message(
  * resume or a function reset may have unlocked it.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_wopcm.c
- * (xe_wopcm_init(), __wopcm_regs_locked(), __wopcm_init_regs()).
+ * (xe_wopcm_init(), __wopcm_regs_locked(), __wopcm_init_regs()); Linux 7.2
+ * drivers/gpu/drm/xe/xe_wopcm.c lines 233 to 247.
  */
 static int
 xe_guc_wopcm(
@@ -545,8 +623,8 @@ xe_guc_wopcm(
 		guc->wopcm_bytes = size_register & XE_WOPCM_GUC_SIZE_MASK;
 		guc->wopcm_was_locked = 1U;
 
-		/* The GuC must fit what was locked. */
-		error = drv_xe_wopcm_check(wopcm_bytes, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, 0U);
+		/* The GuC must fit what was locked; the split is checked against the largest WOPCM, as Linux does. */
+		error = drv_xe_wopcm_check(XE_WOPCM_LOCKED_MAX_BYTES, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, 0U);
 		if (error != 0) {
 			kern_logf("xe: %s GT: the locked WOPCM split (GuC at 0x%x, %u KiB) cannot hold the GuC\n",
 			    gt->name,
@@ -561,7 +639,7 @@ xe_guc_wopcm(
 		 * (a cold boot or a function reset unlocks the WOPCM).
 		 */
 		if (huc_bytes != 0U) {
-			error = drv_xe_wopcm_check(wopcm_bytes, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, huc_bytes);
+			error = drv_xe_wopcm_check(XE_WOPCM_LOCKED_MAX_BYTES, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, huc_bytes);
 			if (error == 0 && (base_register & XE_GUC_WOPCM_HUC_BY_GUC) != 0U)
 				gt->huc.room = 1U;
 			else
@@ -882,6 +960,8 @@ xe_guc_check_transport(
  * guc_ctl_log_params_flags(), guc_ctl_debug_flags(),
  * guc_ctl_feature_flags(), guc_ctl_wa_flags(), needs_wa_dual_queue(),
  * guc_ctl_ads_flags(), guc_ctl_devid()).
+ * Linux 7.2 drivers/gpu/drm/xe/xe_guc.c lines 188 to 227
+ * (guc_ctl_wa_flags()).
  */
 static void
 xe_guc_params(
@@ -919,6 +999,12 @@ xe_guc_params(
 	guc->params[XE_GUC_PARAM_FEATURES] = XE_GUC_FEATURE_LITE_RESTORE | XE_GUC_FEATURE_SLPC;
 	if ((gt->engine_mask & (((uint64_t)((1U << XE_ENGINE_COMPUTE_COUNT) - 1U)) << XE_ENGINE_COMPUTE0)) != 0U)
 		guc->params[XE_GUC_PARAM_WORKAROUNDS] |= XE_GUC_WA_DUAL_QUEUE;
+
+	/* The workarounds the GT's IP asks the GuC for besides the dual queue. */
+	if (gt->graphics != NULL)
+		guc->params[XE_GUC_PARAM_WORKAROUNDS] |= gt->graphics->guc_control_workarounds;
+	if (gt->media != NULL)
+		guc->params[XE_GUC_PARAM_WORKAROUNDS] |= gt->media->guc_control_workarounds;
 }
 
 /*
@@ -927,6 +1013,8 @@ xe_guc_params(
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc.c
  * (__xe_guc_upload(), guc_write_params(), guc_prepare_xfer(),
  * guc_xfer_rsa()).
+ * Linux 7.2 drivers/gpu/drm/xe/xe_guc.c lines 1004 to 1019
+ * (guc_prepare_xfer(): the index only from graphics 20 on).
  */
 static int
 xe_guc_load(
@@ -950,9 +1038,10 @@ xe_guc_load(
 	for (index = 0U; index < XE_GUC_PARAM_COUNT; index++)
 		drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_SCRATCH + (1U + index) * 4U, gt->guc.params[index]);
 
-	/* Sets the shim up before the DMA: read caches, clock gating, and the uncached control state. */
+	/* Sets the shim up before the DMA: read caches, clock gating, and, where the IP takes one, the uncached control state. */
 	shim = XE_GUC_SHIM_CACHE_LOGIC | XE_GUC_SHIM_CACHE_SRAM | XE_GUC_SHIM_CACHE_WOPCM | XE_GUC_SHIM_CLOCK_GATING;
-	shim |= gt->device->gts[XE_GT_PRIMARY].graphics->mocs_uncached << XE_GUC_SHIM_MOCS_SHIFT;
+	if (gt->device->gts[XE_GT_PRIMARY].graphics->no_guc_shim_mocs == 0U)
+		shim |= gt->device->gts[XE_GT_PRIMARY].graphics->mocs_uncached << XE_GUC_SHIM_MOCS_SHIFT;
 	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_SHIM, shim);
 
 	/* Enables the doorbells and lets the GuC's timer interrupt through. */
@@ -1253,4 +1342,46 @@ xe_guc_masked_write(
 		value |= bits;
 
 	drv_xe_mmio_write32(mmio, offset, value);
+}
+
+/*
+ * ==== The sleep ====
+ */
+
+/*
+ * Makes a GT's GuC drop what it keeps of the driver before a sleep.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc.c
+ * (xe_guc_suspend(), xe_guc_sanitize()).
+ */
+int
+drv_xe_guc_park_for_sleep(
+	struct xe_gt *gt)
+{
+	uint32_t request[1];
+	uint32_t data;
+	int error;
+
+	/* A GuC that is not loaded keeps nothing of the driver. */
+	if (gt->guc.loaded == 0U)
+		return 0;
+
+	/* Asks the GuC to drop the driver's state, through the message registers, as the transport may be about to stop. */
+	request[0] = (XE_HXG_TYPE_REQUEST << XE_HXG_TYPE_SHIFT) | XE_H2G_DROP_CLIENT_STATE;
+	data = 0U;
+	error = drv_xe_guc_message(gt, request, 1U, &data);
+	if (error != 0) {
+		kern_logf("xe: %s GT: the GuC did not drop its state for the sleep: %d\n", gt->name, error);
+		return error;
+	}
+
+	/* The GuC is let go as a halt does: the transport and the submission off, the GuC reset and not loaded. */
+	drv_xe_guc_halt(gt);
+	if (gt->guc.loaded != 0U) {
+		kern_logf("xe: %s GT: the GuC did not stop for the sleep\n", gt->name);
+		return EIO;
+	}
+
+	/* Succeeded: the GuC holds nothing of the driver. */
+	return 0;
 }

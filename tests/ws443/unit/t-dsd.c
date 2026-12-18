@@ -846,7 +846,12 @@ test_peripheral(void)
 	CHECK_EQ_U32(config.sidecar_count, 0);
 	CHECK_EQ_U32(fake_log_count("no SoundWire peripheral listed for link 0"), 1);
 
-	/* A second peripheral on link 0 is reported and the first one is used. */
+	/* It is the peripheral of link 1, which the platform disables but the list has. */
+	CHECK_EQ_U32(config.links[0].peripheral_count, 0);
+	CHECK_EQ_U32(config.links[1].peripheral_count, 1);
+	CHECK_EQ_U64(config.links[1].peripheral[0].adr, 0x13001FA424301ULL);
+
+	/* A second peripheral on link 0 is kept after the first, which stays the one the old fields describe. */
 	acpimodel_load_x9();
 	extra = acpimodel_add_path(MANAGER_PATH ".SWD7", DRV_ACPI_TYPE_DEVICE);
 	CHECK(extra != NULL);
@@ -854,7 +859,10 @@ test_peripheral(void)
 	fake_log_clear();
 	CHECK_EQ_INT(read_machine(&config), 0);
 	CHECK_EQ_U64(config.peripheral_adr, 0x3001FA424301ULL);
-	CHECK_EQ_U32(fake_log_count("more than one device matches"), 1);
+	CHECK_EQ_U32(config.links[0].peripheral_count, 2);
+	CHECK_EQ_U64(config.links[0].peripheral[0].adr, 0x3001FA424301ULL);
+	CHECK_EQ_U64(config.links[0].peripheral[1].adr, 0x3001FA424302ULL);
+	CHECK_EQ_U32(fake_log_count("more than one device matches"), 0);
 
 	/* A peripheral's properties of the wrong type or size are refused. */
 	acpimodel_load_x9();

@@ -1797,7 +1797,12 @@ kwl_glass_overlay(
 	float progress;
 	int showing;
 
-	/* Only the glass look has the gestures. */
+	/* App Home, opening, open or closing: in either look, whose frames it covers. */
+	progress = kwl_home_progress(server);
+	if (progress > 0.0f || server->home_to > 0.0f)
+		return 1;
+
+	/* Only the glass look has the other gestures. */
 	if (!server->glass)
 		return 0;
 
@@ -1814,11 +1819,6 @@ kwl_glass_overlay(
 	/* A notification's board (an urgent one shows over a fullscreen window, notify-popup.c). */
 	showing = kwl_notify_popup_showing();
 	if (showing)
-		return 1;
-
-	/* App Home, opening, open or closing. */
-	progress = kwl_home_progress(server);
-	if (progress > 0.0f || server->home_to > 0.0f)
 		return 1;
 
 	/* Wiseview's gesture once it has moved (a click at the bottom edge shows nothing). */
@@ -2925,7 +2925,7 @@ kwl_glass_output_resized(
 			height = 0U;
 			kwl_decoration_geometry(surface, &width, &height);
 
-			/* The space: the glass look's under the system bar, or the output. */
+			/* The space: the glass look's under the system bar, the plain look's under its bar's band, or the output. */
 			space_x = 0;
 			space_y = 0;
 			space_width = (int32_t)server->width;
@@ -2934,6 +2934,9 @@ kwl_glass_output_resized(
 				space_x = KWL_GLASS_MARGIN;
 				space_y = KWL_GLASS_TOP;
 				kwl_glass_space(server, &space_width, &space_height);
+			} else {
+				space_y = kwl_plain_bar_top(server);
+				space_height -= space_y;
 			}
 
 			/* The window's place. */
@@ -4496,6 +4499,10 @@ static enum glass_hole
 mark_hole(
 	struct kwl_server *server)
 {
+	/* The plain look has no wallpaper and no blurred scene: its tiles show what was drawn under them. */
+	if (!server->glass)
+		return GLASS_HOLE_GROUND;
+
 	/* The system bar's tiles are holes through to the wallpaper, in both appearances (ws099-p034b, the 2026-10-06 user decision). */
 	if (server->keep_colours != 0U)
 		return GLASS_HOLE_WALLPAPER;
@@ -5338,24 +5345,52 @@ draw_status(
 	/* The date and time. */
 	glass_draw_text(server, command, SIZE_BAR, bar->clock_x, bar->top + BAR_BASELINE, bar->clock, 400, ink);
 
+	/* Every status icon. */
+	kwl_shell_status_icons(server, command, bar->top, bar->ime_x, bar->media_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
+}
+
+/*
+ * Draws the status icons a bar shows in an ink, the ones the flags name,
+ * each at its x about the bar's middle (the glass look's bar and the plain
+ * look's both draw them here).
+ */
+void
+kwl_shell_status_icons(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t top,
+	int32_t ime_x,
+	int32_t media_x,
+	int32_t bluetooth_x,
+	int32_t signal_x,
+	int32_t volume_x,
+	int32_t battery_x,
+	unsigned flags,
+	const float *ink)
+{
 	/* The battery, when the machine has one (ws132-p003). */
-	if (server->power.percent >= 0)
-		draw_battery(server, command, bar->battery_x, bar->top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
+	if ((flags & KWL_STATUS_ICON_BATTERY) != 0U && server->power.percent >= 0)
+		draw_battery(server, command, battery_x, top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
 
 	/* The network: Wi-Fi's fan or the wired tree, which opens its menu (network.c). */
-	kwl_network_draw_icon(server, command, bar->signal_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_NETWORK) != 0U)
+		kwl_network_draw_icon(server, command, signal_x, top, ink);
 
 	/* Bluetooth's rune while there is a controller, which opens its menu (bluetooth-bar.c, ws143-p006). */
-	kwl_bluetooth_draw_icon(server, command, bar->bluetooth_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_BLUETOOTH) != 0U)
+		kwl_bluetooth_draw_icon(server, command, bluetooth_x, top, ink);
 
 	/* The volume's speaker, which opens its popup (volume.c, ws100-p004). */
-	kwl_volume_draw_icon(server, command, bar->volume_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_VOLUME) != 0U)
+		kwl_volume_draw_icon(server, command, volume_x, top, ink);
 
 	/* The removable media's stick, which starts Files (media.c). */
-	kwl_media_draw_icon(server, command, bar->media_x, ink);
+	if ((flags & KWL_STATUS_ICON_MEDIA) != 0U)
+		kwl_media_draw_icon(server, command, media_x, ink);
 
 	/* The input method's language (A, あ), which a click changes (input-method.c). */
-	kwl_ime_indicator_draw(server, command, bar->ime_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_IME) != 0U)
+		kwl_ime_indicator_draw(server, command, ime_x, top, ink);
 }
 
 /*
@@ -5445,6 +5480,17 @@ bar_battery_plugged(
 	if (server->power.source == KL_BACKEND_POWER_SOURCE_AC || server->power.charging != 0U)
 		return 1U;
 	return 0U;
+}
+
+/*
+ * Tells whether the battery's icon shows its "+": the machine is plugged in
+ * or charging (the plain look's bar sizes the battery's slot with it).
+ */
+unsigned
+kwl_shell_battery_plugged(
+	const struct kwl_server *server)
+{
+	return bar_battery_plugged(server);
 }
 
 /*
@@ -8024,6 +8070,17 @@ bar_cover(
 	return cover;
 }
 
+/*
+ * Gives the fullscreen window the system bar keeps away from, or NULL
+ * while the bar is drawn (the plain look's bar asks as the glass look's).
+ */
+struct kwl_object *
+kwl_glass_bar_cover(
+	struct kwl_server *server)
+{
+	return bar_cover(server);
+}
+
 /* Logs the system bar leaving or coming back for a fullscreen window, once per change (for the tests). */
 static void
 bar_cover_log(
@@ -9438,6 +9495,10 @@ kwl_glass_switch_to(
 	server->dirty = 1;
 	printf("KWL APPS raise surface=%u via=%s at_ms=%llu client=%llu\n", surface->id, via, (unsigned long long)kwl_milliseconds(), (unsigned long long)surface->client->number);
 
+	/* The plain look has no dock: its windows float whatever the mode. */
+	if (!server->glass)
+		return;
+
 	/* Docked or floating as the mode is. */
 	layout_match(server, surface, via);
 }
@@ -9457,9 +9518,13 @@ kwl_glass_activate(
 	/* App Home, when it shows, closes the way its launcher closes it. */
 	kwl_home_dismiss(server, via);
 
-	/* A window on another desktop: that desktop slides in. */
-	if (surface->desktop != server->desktop)
-		desktop_turn(server, (int)surface->desktop, via);
+	/* A window on another desktop: that desktop slides in (the plain look has no slide: the window comes to this desktop). */
+	if (surface->desktop != server->desktop) {
+		if (server->glass)
+			desktop_turn(server, (int)surface->desktop, via);
+		else
+			surface->desktop = server->desktop;
+	}
 
 	/* Back, on top, with the focus, as the session's layout mode is. */
 	kwl_glass_switch_to(server, surface, via);

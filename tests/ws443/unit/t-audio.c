@@ -42,6 +42,7 @@
 #include <kern/clock.h>
 
 #include "ace-internal.h"
+#include "ace-test.h"
 #include "ace-regs.h"
 #include "acpimodel.h"
 #include "ampmodel.h"
@@ -609,16 +610,16 @@ wait_jack(
 	unsigned ms)
 {
 	struct ace_controller *ctl;
-	enum cs42l43_jack jack;
+	enum ace_jack jack;
 	unsigned waited;
 
 	ctl = controller();
-	jack = CS42L43_PLUG_UNKNOWN;
+	jack = ACE_JACK_UNKNOWN;
 	for (waited = 0; waited < ms; waited++) {
 		mutex_lock(&ctl->ctl_mutex);
 		jack = ctl->jack;
 		mutex_unlock(&ctl->ctl_mutex);
-		if (jack != CS42L43_PLUG_UNKNOWN)
+		if (jack != ACE_JACK_UNKNOWN)
 			return 1;
 		usleep(1000);
 	}
@@ -673,13 +674,13 @@ snap(
 	mutex_lock(&ctl->ctl_mutex);
 	out->state = ctl->dir[0].state;
 	out->pll_held = ctl->dir[0].pll_held;
-	out->pll_refs = ctl->codec.pll_refs;
+	out->pll_refs = ctl->codec_fn.codec.pll_refs;
 	out->ring = ctl->dir[0].ring;
 	out->ctl_state = ctl->state;
 	mutex_unlock(&ctl->ctl_mutex);
-	mutex_lock(&ctl->bus.lock);
-	out->port_state = ctl->ports.state[0];
-	mutex_unlock(&ctl->bus.lock);
+	mutex_lock(&ace_test_bus(ctl)->lock);
+	out->port_state = ace_test_ports(ctl)->state[0];
+	mutex_unlock(&ace_test_bus(ctl)->lock);
 	flags = spin_lock_irqsave(&ctl->irq_lock);
 	out->irq_running = ctl->irq_running[0];
 	out->irq_frag_done = ctl->irq_frag_done[0];
@@ -1118,7 +1119,7 @@ test_lifecycle(void)
 	CHECK(sim.entry0 == fake_audio_ring_bus(0));
 	CHECK_EQ_U32(byte_codec_chen(), 3);
 	CHECK_EQ_U32(codec_word(0x14000) & 1U, 1);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 
 	/* Fragments complete: the handler counts them for the framework and the position follows. */
 	CHECK_EQ_U32(ace_stream_position(ctl->dir[0].hda), 0);
@@ -1142,8 +1143,8 @@ test_lifecycle(void)
 	CHECK_EQ_U32(got.left, 50);
 	CHECK_EQ_U32(got.right, 50);
 	CHECK_EQ_U32(got.muted, 0);
-	CHECK_EQ_U32(ctl->codec.volume_left, 0x1E2);
-	CHECK_EQ_U32(ctl->codec.volume_right, 0x1E2);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_left, 0x1E2);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_right, 0x1E2);
 
 	/* A value out of range is refused and changes nothing. */
 	volume.muted = 2;
@@ -1158,7 +1159,7 @@ test_lifecycle(void)
 	check_idle_hw();
 	CHECK_EQ_U32(ace_stream_position(ctl->dir[0].hda), 0);
 	CHECK_EQ_U32(sim.stale_reads, stale);
-	CHECK_EQ_U32(ctl->codec.muted, 1);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 1);
 	CHECK_EQ_U32(byte_codec_chen(), 0);
 
 	/* Opened again, it starts from the beginning of the ring. */
@@ -1513,9 +1514,9 @@ test_stalled_stop(void)
 
 	/* The data ports, as the mirror says idle, are not touched by calls that have nothing to do. */
 	commands = command_count();
-	CHECK_EQ_INT(sdw_port_enable(&ctl->ports, 0), EIO);
-	CHECK_EQ_INT(sdw_port_disable(&ctl->ports, 0), 0);
-	CHECK_EQ_INT(sdw_port_deprepare(&ctl->ports, 0), 0);
+	CHECK_EQ_INT(sdw_port_enable(ace_test_ports(ctl), 0), EIO);
+	CHECK_EQ_INT(sdw_port_disable(ace_test_ports(ctl), 0), 0);
+	CHECK_EQ_INT(sdw_port_deprepare(ace_test_ports(ctl), 0), 0);
 	CHECK_EQ_U32(command_count(), commands);
 	snap(&s);
 	CHECK_EQ_U32(s.port_state, PORT_IDLE);
@@ -1698,8 +1699,8 @@ test_volume_unusable(void)
 	volume.right = 25;
 	volume.muted = 0;
 	CHECK_EQ_INT(fake_audio_volume_set(&volume), 0);
-	CHECK_EQ_U32(ctl->codec.volume_left, 0x1C4);
-	CHECK_EQ_U32(ctl->codec.volume_right, 0x1C4);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_left, 0x1C4);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_right, 0x1C4);
 	down();
 }
 
@@ -1839,7 +1840,7 @@ test_shutdown(void)
 	CHECK_EQ_U32(reg32(ACE_REG_INTCTL) & (1U << PLAY_INDEX), 0);
 	CHECK_EQ_U32(reg32(ACE_REG_INTCTL) & (ACE_INT_GIE | ACE_INT_CIE), 0);
 	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
-	CHECK_EQ_U32(ctl->codec.muted, 1);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 1);
 	CHECK_EQ_U32(ace_pci_flags(ctl) & ACE_FLAG_LINK_ON, 0);
 	CHECK_EQ_U32(reg32(LCTL) & (LCTL_INTEN | SPA), 0);
 	CHECK_EQ_U32(byte_codec_chen(), 0);

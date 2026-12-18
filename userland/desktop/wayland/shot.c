@@ -26,6 +26,14 @@
  *          swapchain's, physical) and then
  *          width x height x 4 bytes of pixels, rows top to bottom, or
  *          "ERROR why"
+ *   BRIDGE   the picture the bridge (a compositor that draws on one device and
+ *          shows on another's display) showed last, as the bridge made it
+ *          (before the display's mode scales it, the cursor laid over it):
+ *          answered "OK width height format path=P scale=K rect=X,Y,W,H
+ *          cursor=X,Y" (the cursor's top left, or "none" when it was not
+ *          laid; P is the bridge's path, 1 exact, 2 scaled, 3 centered) and
+ *          then width x height x 4 bytes of pixels (B, G, R, A in memory),
+ *          or "ERROR why"
  *   DISPLAYS   the displays shown (ws113-p004b): "OK" and lines "mode=M",
  *          "output name=N width=W height=H x=X y=Y rotation=R scanout=S
  *          turn=T", "head ..." for each
@@ -53,6 +61,7 @@
 #include "kwl.h"
 #include "compose.h"
 #include "threads.h"
+#include "bridge.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -137,6 +146,7 @@ static void shot_displays(struct kwl_server *server, int connection, const char 
 static void shot_policy(struct kwl_server *server, int connection, const char *word);
 static void shot_rotate(struct kwl_server *server, int connection, const char *number);
 static void shot_pointer(struct kwl_server *server, int connection);
+static void shot_bridge(struct kwl_server *server, int connection);
 static void shot_finish(struct kwl_server *server, const char *error);
 static void shot_wait_fired(void *context, struct kwl_timer *timer);
 static int shot_buffer(struct kwl_compose *compose);
@@ -347,6 +357,14 @@ kwl_shot_tick(
 	match = strncmp(line, "POINTER", 7U);
 	if (match == 0) {
 		shot_pointer(server, connection);
+		(void)close(connection);
+		return;
+	}
+
+	/* BRIDGE: the picture the bridge showed last. */
+	match = strncmp(line, "BRIDGE", 6U);
+	if (match == 0) {
+		shot_bridge(server, connection);
 		(void)close(connection);
 		return;
 	}
@@ -864,6 +882,72 @@ shot_pointer(
 	/* Succeeded: the place. */
 	(void)snprintf(answer, sizeof(answer), "OK x=%d y=%d output=%u\n", x, y, output);
 	shot_answer(connection, answer);
+}
+
+/*
+ * Answers with the picture the bridge showed last: the description and then
+ * the pixels, written here (the send's time limit is set on the connection;
+ * a test image's request is one at a time).
+ */
+static void
+shot_bridge(
+	struct kwl_server *server,
+	int connection)
+{
+	struct kwl_bridge_shot info;
+	char header[160];
+	char cursor[48];
+	uint8_t *pixels;
+	size_t size;
+	size_t sent;
+	ssize_t count;
+	int error;
+
+	/* The picture's size is the compositor's output size, 4 bytes a pixel. */
+	if (server->compose == NULL) {
+		shot_answer(connection, "ERROR no-compositor\n");
+		return;
+	}
+	size = (size_t)server->compose->output.width * (size_t)server->compose->output.height * 4U;
+	pixels = malloc(size);
+	if (pixels == NULL) {
+		shot_answer(connection, "ERROR buffer\n");
+		return;
+	}
+
+	/* The bridge's copy, which it made when it last presented. */
+	memset(&info, 0, sizeof(info));
+	error = kwl_bridge_snapshot(server, pixels, size, &info);
+	if (error == ENOENT) {
+		free(pixels);
+		shot_answer(connection, "ERROR no-bridge-picture\n");
+		return;
+	}
+	if (error != 0) {
+		free(pixels);
+		shot_answer(connection, "ERROR bridge\n");
+		return;
+	}
+
+	/* The header: where the picture sat in the display's mode and where the cursor was laid. */
+	(void)snprintf(cursor, sizeof(cursor), "none");
+	if (info.cursor_x != INT32_MIN)
+		(void)snprintf(cursor, sizeof(cursor), "%d,%d", (int)info.cursor_x, (int)info.cursor_y);
+	(void)snprintf(header, sizeof(header), "OK %u %u %d path=%u scale=%u rect=%d,%d,%u,%u cursor=%s\n", (unsigned)server->compose->output.width,
+	    (unsigned)server->compose->output.height, (int)VK_FORMAT_B8G8R8A8_UNORM, info.path, (unsigned)info.scale, (int)info.rect.x,
+	    (int)info.rect.y, (unsigned)info.rect.width, (unsigned)info.rect.height, cursor);
+	shot_answer(connection, header);
+
+	/* The pixels, until the connection takes them all or its send limit passes. */
+	sent = 0U;
+	while (sent < size) {
+		count = write(connection, pixels + sent, size - sent);
+		if (count <= 0)
+			break;
+		sent += (size_t)count;
+	}
+	free(pixels);
+	printf("KWL SHOT bridge sent bytes=%llu of %llu\n", (unsigned long long)sent, (unsigned long long)size);
 }
 
 /*

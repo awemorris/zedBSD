@@ -449,6 +449,10 @@ kernel_entry(
 {
 	const struct kern_boot_handoff *h;
 	uint64_t timer_ms;
+	const char *command_line;
+	const char *debug_classes;
+	size_t debug_length;
+	int console;
 	int quiet;
 	int error;
 
@@ -464,13 +468,24 @@ kernel_entry(
 	/* Brings up the log, the heap, and the core subsystems. */
 	kern_log_init();
 
+	/* Reads the loader's line once; the parameters below come from it before it is parsed. */
+	command_line = hal_get_arch_handoff("boot.command-line");
+
 	/* kmsg=quiet keeps the kernel's messages off the console, for dmesg only. */
-	quiet = kern_boot_parameters_token_present(hal_get_arch_handoff("boot.command-line"), "kmsg=quiet");
+	quiet = kern_boot_parameters_token_present(command_line, "kmsg=quiet");
 	if (quiet)
 		kern_log_set_quiet(1);
 
+	/*
+	 * kmsg.debug= names the classes of diagnostic records the console draws.
+	 * kmsg=console asks for the console to show everything, so it names every class.
+	 */
+	debug_classes = kern_boot_parameters_token_value(command_line, "kmsg.debug", &debug_length);
+	console = kern_boot_parameters_token_present(command_line, "kmsg=console");
+	kern_log_debug_configure(debug_classes, debug_length, console);
+
 	/* Reads what a panic does, so that a panic from here on follows panic.action=. */
-	kern_panic_init(hal_get_arch_handoff("boot.command-line"));
+	kern_panic_init(command_line);
 	kern_logf("boot: kernel heap, process, and scheduler initialization\n");
 	kern_heap_init(&kernel_heap, kernel_heap_storage, KERNEL_HEAP_SIZE);
 #ifdef KERN_KERNEL_HEAP_TRACE

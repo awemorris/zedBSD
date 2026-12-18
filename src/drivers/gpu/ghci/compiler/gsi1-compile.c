@@ -68,13 +68,63 @@
 #define GSI1_FLOAT_TWO			0x40000000U
 #define GSI1_FLOAT_MINUS_ONE		0xbf800000U
 
+/*
+ * The constants of the reciprocal and square root sequences a GPU without
+ * the transcendental unit runs.
+ *
+ * GSI1_FLOAT_MIN_NORMAL is the smallest normal float, 2^-126.
+ * GSI1_FLOAT_RCP_LIMIT is 2^126, the largest magnitude whose reciprocal is
+ * a normal float; GSI1_FLOAT_MAX is the largest finite float.
+ *
+ * Values referenced: IEEE 754-2019 (the binary32 encodings of 2^-126, 2^126
+ * and the largest finite number).
+ */
+#define GSI1_FLOAT_MIN_NORMAL		0x00800000U
+#define GSI1_FLOAT_RCP_LIMIT		0x7e800000U
+#define GSI1_FLOAT_MAX			0x7f7fffffU
+
+/*
+ * The first guess of the reciprocal, an integer subtraction from the
+ * float's bits: within 10.1 % of the true value for every normal input
+ * (checked on the host over the whole range).
+ */
+#define GSI1_RCP_GUESS			0x7ef311c7U
+
+/*
+ * The first guess of the reciprocal square root, the magic constant of the
+ * integer shift and subtraction.
+ *
+ * Value referenced: C. Lomont, "Fast Inverse Square Root" (2003), the
+ * constant 0x5F375A86.
+ */
+#define GSI1_RSQ_GUESS			0x5f375a86U
+
+/* The lanes of a warp: a padded compute group has one more than the warps of the unit but one. */
+#define GSI1_UNIT_WARP_LANES		32U
+
+/*
+ * The iteration counts: the Newton steps of the reciprocal, and the
+ * Goldschmidt steps of the square root (the last one is followed by one
+ * Newton step).  Fewer steps leave an error above the accuracy Vulkan asks
+ * for.
+ *
+ * Procedure referenced: Newton-Raphson and Goldschmidt iterations,
+ * J.-M. Muller et al., Handbook of Floating-Point Arithmetic, 2nd ed.
+ * (2018).
+ */
+#define GSI1_RCP_STEPS			3U
+#define GSI1_ROOT_STEPS			2U
+
 static int compile_parsed(const struct drv_gpu_shader_ir *parsed, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic);
 static int compile_sunk(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic);
 static int compile_once(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, int spill, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic, int *short_of_registers);
 static int prepare(struct gsi1_lowering *lowering);
+static int group_is_padded(const struct gsi1_lowering *lowering);
+static int compute_prologue(struct gsi1_lowering *lowering);
 static int allocate_tables(struct gsi1_lowering *lowering);
 static int check_instructions(struct gsi1_lowering *lowering);
 static void classify_values(struct gsi1_lowering *lowering);
+static uint32_t local_id_operand(const struct drv_gpu_shader_ir *ir, uint32_t component);
 static uint32_t special_operand(uint32_t bits);
 static int find_dead(struct gsi1_lowering *lowering);
 static void find_last_uses(struct gsi1_lowering *lowering);
@@ -84,6 +134,8 @@ static int lower_all(struct gsi1_lowering *lowering);
 static int define_destination(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t *dst);
 static int lower(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_system(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
+static int emit_divide_constant(struct gsi1_lowering *lowering, uint32_t dst, uint32_t value, uint32_t divisor, int remainder);
+static int lower_local_id(struct gsi1_lowering *lowering, uint32_t component, uint32_t dst);
 static int lower_float(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_float_unary(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_conversion(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
@@ -1103,6 +1155,194 @@ gsi1_emit_transcendental(
 	gsi1_emit(lowering, gsi1_encode_r(GSI1_OP_CUSTOM3, GSI1_F3_XU, 0U, rd, rs1, 0U, &extra));
 }
 
+/*
+ * The arithmetic rules the next sequences rely on: denormals flushed to
+ * zero on input and output, the fused multiply-add family rounding once,
+ * fmin and fmax returning the other operand for a NaN, fsgnj copying bits
+ * without flushing.
+ *
+ * Values referenced: lumiere-gpu 15191482 docs/ghci.md (section 12.7,
+ * Arithmetic).
+ */
+/*
+ * Emits rd = 1 / rs.  With the transcendental unit that is its rcp; without
+ * it, FPU instructions: |rs| is clamped into [2^-126, 2^126], a first guess
+ * comes from an integer subtraction and three Newton steps refine it, and
+ * the sign of rs is put back.  A zero or denormal gives +-2^126 and an
+ * infinity or larger than 2^126 gives +-2^-126, not the IEEE values.
+ * rd may be rs.
+ */
+int
+gsi1_emit_reciprocal(
+	struct gsi1_lowering *lowering,
+	uint32_t rd,
+	uint32_t rs)
+{
+	uint32_t magnitude;
+	uint32_t bound;
+	uint32_t other;
+	uint32_t guess;
+	uint32_t mark;
+	uint32_t step;
+	int error;
+
+	/* The transcendental unit does it in one instruction. */
+	if (lowering->options.no_transcendental == 0U) {
+		gsi1_emit_transcendental(lowering, GSI1_XU_RCP, rd, rs);
+		return 0;
+	}
+
+	/* Takes the four registers the sequence works in, given back after it. */
+	mark = gsi1_scratch_mark(lowering);
+	error = gsi1_scratch(lowering, &magnitude);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &bound);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &other);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &guess);
+	if (error != 0)
+		return error;
+
+	/* The magnitude, raised to the smallest normal number (0, denormals and NaN become it) and cut to 2^126. */
+	gsi1_emit_float(lowering, GSI1_F7_FSGNJ, 0U, magnitude, rs, rs, GSI1_W1_A1 | GSI1_W1_A2);
+	gsi1_emit_constant(lowering, bound, GSI1_FLOAT_MIN_NORMAL);
+	gsi1_emit_float(lowering, GSI1_F7_FMINMAX, 1U, magnitude, magnitude, bound, 0U);
+	gsi1_emit_constant(lowering, other, GSI1_FLOAT_RCP_LIMIT);
+	gsi1_emit_float(lowering, GSI1_F7_FMINMAX, 0U, magnitude, magnitude, other, 0U);
+
+	/* The first guess, kept normal: a denormal one would flush to zero. */
+	gsi1_emit_constant(lowering, other, GSI1_RCP_GUESS);
+	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_ALT, guess, other, magnitude);
+	gsi1_emit_alu(lowering, GSI1_F3_MAX, GSI1_F7_MINMAX, guess, guess, bound);
+
+	/* Each Newton step: other = 1 - magnitude * guess, guess += guess * other. */
+	for (step = 0U; step < GSI1_RCP_STEPS; step++) {
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, other, magnitude, guess, GSI1_ONE, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, guess, guess, other, guess, 0U);
+	}
+
+	/* The result has the magnitude of the guess and the sign of the source. */
+	gsi1_emit_float(lowering, GSI1_F7_FSGNJ, 0U, rd, guess, rs, 0U);
+	gsi1_scratch_release(lowering, mark);
+
+	/* Succeeded: rd holds 1 / rs. */
+	return 0;
+}
+
+/*
+ * Emits rd = sqrt(rs), or 1 / sqrt(rs) when inverse is nonzero.  With the
+ * transcendental unit that is its rsq or the fsqrt.s instruction; without
+ * it, FPU instructions: rs is clamped to the largest finite number, an
+ * integer shift and subtraction give a first guess of 1 / sqrt, Goldschmidt
+ * steps and one Newton step refine it, and the square root is the product
+ * with rs corrected by one more step.  The square root of zero and of a
+ * denormal is zero; a negative source gives an unspecified value.
+ * rd may be rs.
+ */
+int
+gsi1_emit_root(
+	struct gsi1_lowering *lowering,
+	int inverse,
+	uint32_t rd,
+	uint32_t rs)
+{
+	uint32_t clamped;
+	uint32_t scratch;
+	uint32_t product;
+	uint32_t half;
+	uint32_t mark;
+	uint32_t step;
+	int error;
+
+	/* The transcendental unit does it in one instruction. */
+	if (lowering->options.no_transcendental == 0U) {
+		if (inverse != 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_RSQ, rd, rs);
+		else
+			gsi1_emit_float(lowering, GSI1_F7_FSQRT, GSI1_RM_RNE, rd, rs, 0U, 0U);
+		return 0;
+	}
+
+	/* Takes the four registers the sequence works in, given back after it. */
+	mark = gsi1_scratch_mark(lowering);
+	error = gsi1_scratch(lowering, &clamped);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &scratch);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &product);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &half);
+	if (error != 0)
+		return error;
+
+	/* The source with an infinity or NaN cut to the largest finite number. */
+	gsi1_emit_constant(lowering, scratch, GSI1_FLOAT_MAX);
+	gsi1_emit_float(lowering, GSI1_F7_FMINMAX, 0U, clamped, rs, scratch, 0U);
+
+	/* The first guess y0 of 1 / sqrt, and its product with the source and half of it. */
+	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, half, clamped, 1U));
+	gsi1_emit_constant(lowering, scratch, GSI1_RSQ_GUESS);
+	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_ALT, half, scratch, half);
+	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, product, clamped, half, 0U);
+	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, half, half, GSI1_HALF, 0U);
+
+	/*
+	 * The Goldschmidt steps: product is x * y and half is y / 2; each step
+	 * forms scratch = 0.5 - product * half and refines both (the last step
+	 * leaves the product alone).
+	 */
+	for (step = 0U; step < GSI1_ROOT_STEPS; step++) {
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, scratch, product, half, GSI1_HALF, 0U);
+		if (step + 1U < GSI1_ROOT_STEPS)
+			gsi1_emit_fused(lowering, GSI1_OP_MADD, product, product, scratch, product, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, half, half, scratch, half, 0U);
+	}
+
+	/* y = 2 * half, and its product with the source. */
+	gsi1_emit_float(lowering, GSI1_F7_FADD, GSI1_RM_RNE, product, half, half, 0U);
+	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, scratch, clamped, product, 0U);
+
+	/* The Newton step of the result. */
+	if (inverse != 0) {
+		/* y + half * (1 - x * y * y). */
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, scratch, scratch, product, GSI1_ONE, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, rd, half, scratch, product, 0U);
+	} else {
+		/* x * y + (x * half) * (1 - x * y * y). */
+		gsi1_emit_fused(lowering, GSI1_OP_NMSUB, product, scratch, product, GSI1_ONE, 0U);
+		gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, clamped, clamped, half, 0U);
+		gsi1_emit_fused(lowering, GSI1_OP_MADD, rd, clamped, product, scratch, 0U);
+	}
+	gsi1_scratch_release(lowering, mark);
+
+	/* Succeeded: rd holds the root. */
+	return 0;
+}
+
+/* Refuses the program when the GPU has no transcendental unit; reason names what needed it. */
+int
+gsi1_need_transcendental(
+	struct gsi1_lowering *lowering,
+	const char *reason)
+{
+	int error;
+
+	/* The unit is there: nothing to refuse. */
+	if (lowering->options.no_transcendental == 0U)
+		return 0;
+
+	/* Without it the instruction would never finish. */
+	error = gsi1_refuse(lowering, ENOTSUP, reason);
+	return error;
+}
+
 /* Emits an exec.* operation: exec.save writes its operand, the others read it. */
 void
 gsi1_emit_exec(
@@ -1302,6 +1542,10 @@ compile_once(
 	/* Checks the program and plans its values, inputs, outputs and uniforms. */
 	error = prepare(lowering);
 
+	/* A compute program whose workgroup is padded switches the extra invocations off first. */
+	if (error == 0)
+		error = compute_prologue(lowering);
+
 	/* Fills the inputs the start makes. */
 	if (error == 0)
 		error = gsi1_io_prologue(lowering);
@@ -1345,6 +1589,68 @@ compile_once(
 
 	/* Succeeded: the caller owns the program. */
 	*program = result;
+	return 0;
+}
+
+/*
+ * Reports whether a compute program runs in a group larger than its own
+ * workgroup: one with shared memory whose invocations leave a warp of the
+ * shader unit free (unit_lanes - 32 or fewer).  The shared memory is
+ * folded over the whole unit, which a second workgroup in the free warp
+ * would share.
+ */
+static int
+group_is_padded(
+	const struct gsi1_lowering *lowering)
+{
+	const struct drv_gpu_shader_ir *ir;
+	uint64_t invocations;
+	uint32_t unit;
+
+	/* Only a compute program with shared memory, on a unit whose size is known. */
+	ir = lowering->ir;
+	unit = lowering->options.unit_lanes;
+	if (ir->stage != DRV_GPU_STAGE_COMPUTE || ir->shared_bytes == 0U || unit <= GSI1_UNIT_WARP_LANES)
+		return 0;
+
+	/* The workgroup leaves a whole warp of the unit free. */
+	invocations = (uint64_t)ir->local_size[0] * ir->local_size[1] * ir->local_size[2];
+	if (invocations == 0U || invocations > (uint64_t)(unit - GSI1_UNIT_WARP_LANES))
+		return 0;
+
+	/* Padded. */
+	return 1;
+}
+
+/*
+ * Starts a padded compute program: the invocations past the workgroup's
+ * own size are switched off (sltu t, lidn, size; exec.and t).
+ */
+static int
+compute_prologue(
+	struct gsi1_lowering *lowering)
+{
+	const struct drv_gpu_shader_ir *ir;
+	uint32_t reg;
+	int padded;
+	int error;
+
+	/* Only a padded group. */
+	padded = group_is_padded(lowering);
+	if (padded == 0)
+		return 0;
+
+	/* The invocations of the workgroup stay on. */
+	ir = lowering->ir;
+	error = gsi1_take_register(lowering, &reg);
+	if (error != 0)
+		return error;
+	gsi1_emit_alu_immediate(lowering, GSI1_F3_SLTU, reg, GSI1_LIDN,
+	    (int32_t)(ir->local_size[0] * ir->local_size[1] * ir->local_size[2]));
+	gsi1_emit_exec(lowering, GSI1_EXEC_AND, reg);
+	gsi1_give_register(lowering, reg);
+
+	/* Succeeded: the extra invocations are off. */
 	return 0;
 }
 
@@ -1627,12 +1933,15 @@ classify_values(
 		/* A compute program's built-in value is a special operand. */
 		if (instruction->op == DRV_GPU_IR_LOAD_SYSTEM && ir->stage == DRV_GPU_STAGE_COMPUTE) {
 			special = GSI1_NO_OPERAND;
-			if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X) {
-				special = GSI1_LIDX;
-			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y) {
-				special = GSI1_LIDY;
-			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z) {
-				special = GSI1_LIDZ;
+			if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X ||
+			    instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y ||
+			    instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z) {
+				/*
+				 * The shader unit's per-axis operands (LIDX, LIDY, LIDZ) are not
+				 * used: an axis of size 1 is zero, the only axis wider than one is
+				 * the linear index, and any other is made from the linear index.
+				 */
+				special = local_id_operand(ir, instruction->component);
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_INDEX) {
 				special = GSI1_LIDN;
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_GROUP_ID_X) {
@@ -1721,6 +2030,45 @@ classify_values(
 		for (dst = 0U; dst < 4U; dst++)
 			lowering->kind[instruction->dst + dst] = GSI1_VALUE_REGISTER;
 	}
+}
+
+/*
+ * Reports the special operand a compute program's local invocation ID
+ * along one axis is read through: zero for an axis of size 1, the linear
+ * index for the one axis wider than 1, and GSI1_NO_OPERAND for an ID
+ * lower_system() makes from the linear index.
+ */
+static uint32_t
+local_id_operand(
+	const struct drv_gpu_shader_ir *ir,
+	uint32_t component)
+{
+	uint32_t axis;
+	uint32_t other;
+	uint32_t index;
+
+	/* The axis the component names. */
+	axis = 0U;
+	if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y)
+		axis = 1U;
+	else if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)
+		axis = 2U;
+
+	/* An axis of size 1 (or none declared) is always zero. */
+	if (ir->local_size[axis] <= 1U)
+		return GSI1_ZERO;
+
+	/* The one axis wider than 1 is the linear index itself. */
+	other = 0U;
+	for (index = 0U; index < 3U; index++) {
+		if (index != axis && ir->local_size[index] > 1U)
+			other++;
+	}
+	if (other == 0U)
+		return GSI1_LIDN;
+
+	/* Any other is made from the linear index. */
+	return GSI1_NO_OPERAND;
 }
 
 /* Reports the special operand whose value has these bits, or GSI1_NO_OPERAND. */
@@ -2244,6 +2592,105 @@ lower(
 }
 
 /*
+ * Emits dst = value / divisor of an unsigned value by a constant: a shift
+ * for a power of two, a division otherwise.  The divisor is more than 1.
+ */
+static int
+emit_divide_constant(
+	struct gsi1_lowering *lowering,
+	uint32_t dst,
+	uint32_t value,
+	uint32_t divisor,
+	int remainder)
+{
+	uint32_t reg;
+	uint32_t shift;
+	int error;
+
+	/* A power of two: a shift, or a mask for the remainder. */
+	if ((divisor & (divisor - 1U)) == 0U) {
+		if (remainder != 0) {
+			gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, dst, value, (int32_t)(divisor - 1U));
+			return 0;
+		}
+		shift = 0U;
+		while ((1U << shift) != divisor)
+			shift++;
+		gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, dst, value, shift));
+		return 0;
+	}
+
+	/* Any other divisor: the constant in a scratch register, and the division. */
+	error = gsi1_scratch(lowering, &reg);
+	if (error != 0)
+		return error;
+	gsi1_emit_constant(lowering, reg, divisor);
+	if (remainder != 0)
+		gsi1_emit_alu(lowering, GSI1_F3_REMU, GSI1_F7_MULDIV, dst, value, reg);
+	else
+		gsi1_emit_alu(lowering, GSI1_F3_DIVU, GSI1_F7_MULDIV, dst, value, reg);
+
+	/* Succeeded: dst holds the result. */
+	return 0;
+}
+
+/*
+ * Lowers a compute program's local invocation ID along one axis, from the
+ * linear index (operand 112) and the workgroup's size: x = n mod X,
+ * y = (n / X) mod Y and z = n / (X * Y).  The shader unit's own operands
+ * for the three axes are not read.
+ */
+static int
+lower_local_id(
+	struct gsi1_lowering *lowering,
+	uint32_t component,
+	uint32_t dst)
+{
+	const uint32_t *size;
+	uint32_t axis;
+	int error;
+
+	/* The workgroup's size and the axis. */
+	size = lowering->ir->local_size;
+	axis = 0U;
+	if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y)
+		axis = 1U;
+	else if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)
+		axis = 2U;
+
+	/* x: the remainder of the linear index by the width. */
+	if (axis == 0U) {
+		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 1);
+		return error;
+	}
+
+	/* The linear index over the width (the width is more than 1 when another axis is). */
+	if (size[0] > 1U) {
+		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 0);
+		if (error != 0)
+			return error;
+	} else {
+		gsi1_emit_move(lowering, dst, GSI1_LIDN);
+	}
+
+	/* y: the remainder by the height, when a depth follows (the quotient is below the height otherwise). */
+	if (axis == 1U) {
+		if (size[2] > 1U) {
+			error = emit_divide_constant(lowering, dst, dst, size[1], 1);
+			return error;
+		}
+		return 0;
+	}
+
+	/* z: the quotient by the height. */
+	if (size[1] > 1U) {
+		error = emit_divide_constant(lowering, dst, dst, size[1], 0);
+		return error;
+	}
+	return 0;
+}
+
+/*
  * Lowers a built-in value: one GSI1 has an operand for needs no
  * instruction, and gl_ViewIndex of a multiview subpass is the bank word
  * the executor loads before each view (lwc).
@@ -2259,6 +2706,15 @@ lower_system(
 	/* A built-in read through its special operand. */
 	if (dst == GSI1_NO_OPERAND)
 		return 0;
+
+	/* A local invocation ID along an axis, made from the linear index. */
+	if (lowering->ir->stage == DRV_GPU_STAGE_COMPUTE &&
+	    (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X ||
+	     instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y ||
+	     instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)) {
+		error = lower_local_id(lowering, instruction->component, dst);
+		return error;
+	}
 
 	/* The view, from its bank word. */
 	if (instruction->component == DRV_GPU_IR_SYSTEM_VIEW_INDEX && lowering->ir->stage != DRV_GPU_STAGE_COMPUTE) {
@@ -2341,7 +2797,8 @@ lower_float_unary(
 	if (error != 0)
 		return error;
 
-	/* The instruction of the operation. */
+	/* The instruction of the operation; those that need the transcendental unit can refuse. */
+	error = 0;
 	switch (instruction->op) {
 	case DRV_GPU_IR_FNEG:
 		/* The magnitude of -a with the sign of -a. */
@@ -2352,28 +2809,36 @@ lower_float_unary(
 		gsi1_emit_float(lowering, GSI1_F7_FSGNJ, 0U, dst, a, a, GSI1_W1_A1 | GSI1_W1_A2);
 		break;
 	case DRV_GPU_IR_RSQ:
-		gsi1_emit_transcendental(lowering, GSI1_XU_RSQ, dst, a);
+		error = gsi1_emit_root(lowering, 1, dst, a);
 		break;
 	case DRV_GPU_IR_RCP:
-		gsi1_emit_transcendental(lowering, GSI1_XU_RCP, dst, a);
+		error = gsi1_emit_reciprocal(lowering, dst, a);
 		break;
 	case DRV_GPU_IR_EXP2:
-		gsi1_emit_transcendental(lowering, GSI1_XU_EXP2, dst, a);
+		error = gsi1_need_transcendental(lowering, "exp2 needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_EXP2, dst, a);
 		break;
 	case DRV_GPU_IR_LOG2:
-		gsi1_emit_transcendental(lowering, GSI1_XU_LOG2, dst, a);
+		error = gsi1_need_transcendental(lowering, "log2 needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_LOG2, dst, a);
 		break;
 	case DRV_GPU_IR_SIN:
-		gsi1_emit_transcendental(lowering, GSI1_XU_SIN, dst, a);
+		error = gsi1_need_transcendental(lowering, "sin needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_SIN, dst, a);
 		break;
 	case DRV_GPU_IR_COS:
-		gsi1_emit_transcendental(lowering, GSI1_XU_COS, dst, a);
+		error = gsi1_need_transcendental(lowering, "cos needs the transcendental unit, which this GPU lacks");
+		if (error == 0)
+			gsi1_emit_transcendental(lowering, GSI1_XU_COS, dst, a);
 		break;
 	case DRV_GPU_IR_FRACT:
 		gsi1_emit_transcendental(lowering, GSI1_XU_FRACT, dst, a);
 		break;
 	case DRV_GPU_IR_SQRT:
-		gsi1_emit_float(lowering, GSI1_F7_FSQRT, GSI1_RM_RNE, dst, a, 0U, 0U);
+		error = gsi1_emit_root(lowering, 0, dst, a);
 		break;
 	case DRV_GPU_IR_FLOOR:
 		gsi1_emit_float(lowering, GSI1_F7_FROUND, GSI1_RM_RDN, dst, a, GSI1_RS2_FROUND, 0U);
@@ -2391,6 +2856,10 @@ lower_float_unary(
 		gsi1_emit(lowering, gsi1_encode_r(GSI1_OP_CUSTOM2, GSI1_F3_PACK, GSI1_F7_UNPACKH, dst, a, 0U, &extra));
 		break;
 	}
+
+	/* Refused. */
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the result is in dst. */
 	return 0;
@@ -3213,6 +3682,16 @@ build_program(
 		program->local_size[0] = ir->local_size[0];
 		program->local_size[1] = ir->local_size[1];
 		program->local_size[2] = ir->local_size[2];
+
+		/* The hardware's group: the workgroup, or the whole unit but one lane less than its last warp's. */
+		program->hardware_size[0] = ir->local_size[0];
+		program->hardware_size[1] = ir->local_size[1];
+		program->hardware_size[2] = ir->local_size[2];
+		if (group_is_padded(lowering) != 0) {
+			program->hardware_size[0] = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
+			program->hardware_size[1] = 1U;
+			program->hardware_size[2] = 1U;
+		}
 	}
 
 	/* The constant bank's words, the scratch memory and the pipeline's tables for the executor. */

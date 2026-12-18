@@ -111,7 +111,7 @@ arm64_timer_interrupt(
 
 	/* The boot CPU's first tick marks the timer working in the boot log. */
 	if (cpu->logical_id == 0 && cpu->timer_ticks == 1)
-		hal_puts("ARM64 TIMER TICK\n");
+		hal_puts("hal: first timer tick\n");
 
 	/* The kernel ends the interrupt and schedules on this CPU. */
 	kernel_timer_handler(cpu->logical_id, acknowledge);

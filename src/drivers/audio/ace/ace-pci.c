@@ -23,6 +23,7 @@
  *   ace-sdwshim   the platform's SoundWire block
  *   ace-acpi      ACPI properties (ace-dsd parses _DSD, ace-nhlt the table)
  *   ace-fw        firmware files
+ *   ace-fn        the tables of the codec and amplifier drivers
  *   sdw-cdns      the SoundWire manager
  *   sdw-bus       the SoundWire bus (sdw-cmd, sdw-alloc, sdw-port)
  *   cs42l43       the codec (cs42l43-seq, cs42l43-spi)
@@ -46,17 +47,27 @@
 #include <drivers/pci/pci.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/sched-priority.h>
 #include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
+#include "ace-fn.h"
 #include "ace-internal.h"
 #include "ace-regs.h"
 
-/* The function the driver binds to: Intel's audio controller of Lunar Lake. */
+/* The vendor of the controllers the driver binds to: Intel. */
 #define ACE_PCI_VENDOR		0x8086U
-#define ACE_PCI_DEVICE		0xA828U
+
+/*
+ * The class of a controller that has the DSP's interface: audio, other
+ * (base class 4, subclass 1, programming interface 0).  A controller in the
+ * class of a High Definition Audio function (0x0403xx) is left to that
+ * driver.
+ */
+#define ACE_PCI_CLASS		0x040100U
+#define ACE_PCI_CLASS_MASK	0xFFFFFFU
 
 /* How long suspend waits for the worker to go quiet, and detach for it to end. */
 #define ACE_QUIESCE_MS		2000U
@@ -85,17 +96,54 @@
 #define ACE_STREAM_BITS		30U
 
 /*
- * The functions the driver binds to.
+ * The functions the driver binds to, with the generation of each in the
+ * driver data.
  *
- * The table lives as long as the driver is registered.
+ * The table lives as long as the driver is registered.  The first row is the
+ * Lunar Lake controller.
  */
 static const struct drv_pci_id ace_ids[] = {
 	{
-		ACE_PCI_VENDOR, ACE_PCI_DEVICE,
+		ACE_PCI_VENDOR, 0xA828U,
 		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
-		0,
-		0,
-		0
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_2
+	},
+	{
+		ACE_PCI_VENDOR, 0xE428U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_3
+	},
+	{
+		ACE_PCI_VENDOR, 0xE328U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_3
+	},
+	{
+		ACE_PCI_VENDOR, 0x4D28U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_3
+	},
+	{
+		ACE_PCI_VENDOR, 0x7E28U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_1
+	},
+	{
+		ACE_PCI_VENDOR, 0x7728U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_1
+	},
+	{
+		ACE_PCI_VENDOR, 0x7F50U,
+		DRV_PCI_ANY_ID, DRV_PCI_ANY_ID,
+		ACE_PCI_CLASS, ACE_PCI_CLASS_MASK,
+		ACE_GEN_1
 	}
 };
 
@@ -130,6 +178,12 @@ static void ace_pci_controller_hold(struct ace_controller *ctl);
 static int ace_pci_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_map(struct ace_controller *ctl, const char **stage);
 static int ace_pci_discover(struct ace_controller *ctl, const char **stage);
+static int ace_pci_links_select(struct ace_controller *ctl, unsigned sublinks);
+static const struct ace_fn_codec_entry *ace_pci_codec_entry(uint64_t adr_value, struct sdw_adr *adr);
+static int ace_pci_fn_create(struct ace_controller *ctl);
+static int ace_pci_fn_create_one(struct ace_controller *ctl, unsigned link, unsigned index);
+static void ace_pci_fn_free(struct ace_controller *ctl);
+static void ace_pci_codec_power_off(struct ace_controller *ctl);
 static int ace_pci_irq_start(struct ace_controller *ctl, const char **stage);
 static int ace_pci_streams_init(struct ace_controller *ctl);
 static void ace_pci_streams_put(struct ace_controller *ctl);
@@ -256,6 +310,7 @@ ace_pci_detach(
 	if (error != 0)
 		return error;
 
+	ace_pci_fn_free(ctl);
 	kern_free(ctl);
 
 	/* Succeeded: the PCI core may clear the binding. */
@@ -272,7 +327,6 @@ ace_pci_suspend(
 {
 	struct ace_controller *ctl;
 	enum ace_ctl_state state;
-	unsigned count;
 	unsigned index;
 	unsigned flags;
 	int error;
@@ -339,16 +393,15 @@ ace_pci_suspend(
 	flags = ace_pci_flags(ctl);
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
 		/* The amplifiers settle before the codec's clock that feeds them goes. */
-		count = ctl->acpi.sidecar_count;
-		if (count > 2U)
-			count = 2U;
-
 		for (index = 0;
-		     index < count;
+		     index < ctl->amp_slots;
 		     index++) {
+			if (ctl->amps[index].ops == NULL)
+				continue;
+
 			mutex_lock(&ctl->amp_mutex);
 
-			error = cs35l56_suspend(&ctl->amp[index]);
+			error = ctl->amps[index].ops->suspend(ctl->amps[index].priv);
 
 			mutex_unlock(&ctl->amp_mutex);
 
@@ -356,7 +409,7 @@ ace_pci_suspend(
 				kern_logf("ace: amp %u suspend failed: %d\n", index, error);
 		}
 
-		cs42l43_power_off(&ctl->codec);
+		ace_pci_codec_power_off(ctl);
 	}
 
 	/* Stops the manager, the link and the controller. */
@@ -442,6 +495,7 @@ ace_pci_shutdown(
 {
 	struct ace_controller *ctl;
 	unsigned flags;
+	unsigned link;
 	int error;
 
 	/* A controller that is not bound has nothing to quiet. */
@@ -458,8 +512,8 @@ ace_pci_shutdown(
 		flags = ace_pci_flags(ctl);
 
 		/* The codec is muted first so the stop makes no click. */
-		if ((flags & ACE_FLAG_LINK_ON) != 0U)
-			(void)cs42l43_mute(&ctl->codec, 1);
+		if ((flags & ACE_FLAG_LINK_ON) != 0U && ctl->fn_count != 0U)
+			(void)ctl->fn[0].ops->mute(ctl->fn[0].priv, 1);
 
 		/* The streams stop: the data ports, the DMA and the clock. */
 		ace_audio_park(ctl, ACE_PARK_BROKEN);
@@ -480,16 +534,30 @@ ace_pci_shutdown(
 					ACE_LCTL_INTEN,
 					0);
 
-		/* The manager's interrupts are masked only when its lock is free. */
-		if (mutex_trylock(&ctl->bus.lock) != 0) {
-			sdw_cdns_stop(&ctl->cdns);
+		/* The managers' interrupts are masked only when their locks are free. */
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
 
-			mutex_unlock(&ctl->bus.lock);
+			if (mutex_trylock(&ctl->links[link].bus.lock) != 0) {
+				sdw_cdns_stop(&ctl->links[link].cdns);
+
+				mutex_unlock(&ctl->links[link].bus.lock);
+			}
 		}
 
-		error = ace_sdwshim_stop(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
-		if (error != 0)
-			kern_logf("ace: link power down failed: %d\n", error);
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
+
+			error = ace_sdwshim_stop(&ctl->io, &ctl->links[link].shim, &ctl->acpi.links[link].props);
+			if (error != 0)
+				kern_logf("ace: link power down failed: %d\n", error);
+		}
 	}
 }
 
@@ -653,7 +721,8 @@ ace_pci_trouble(
 }
 
 /*
- * Says whether the driver binds to a function.
+ * Says whether the driver binds to a function: an Intel audio controller of
+ * the table whose class is the DSP's, not the High Definition Audio one.
  */
 static int
 ace_pci_match(
@@ -662,20 +731,30 @@ ace_pci_match(
 {
 	uint16_t vendor;
 	uint16_t product;
+	size_t index;
 
 	/* The id table has already narrowed the candidates. */
 	(void)id;
 
-	/* Only the controller of the supported platform matches. */
 	vendor = drv_pci_device_vendor(device);
 	product = drv_pci_device_product(device);
 	if (vendor != ACE_PCI_VENDOR)
 		return DRV_PCI_MATCH_NONE;
-	if (product != ACE_PCI_DEVICE)
+
+	/* A controller of the High Definition Audio class belongs to its own driver. */
+	if (drv_pci_device_class(device) != ACE_PCI_CLASS)
 		return DRV_PCI_MATCH_NONE;
 
-	/* Succeeded: the vendor and the device id both match. */
-	return DRV_PCI_MATCH_EXACT;
+	/* Looks the product up in the table. */
+	for (index = 0;
+	     index < sizeof(ace_ids) / sizeof(ace_ids[0]);
+	     index++) {
+		if (ace_ids[index].device == product)
+			return DRV_PCI_MATCH_EXACT;
+	}
+
+	/* The product is not in the table. */
+	return DRV_PCI_MATCH_NONE;
 }
 
 /*
@@ -696,8 +775,18 @@ ace_pci_attach(
 	unsigned index;
 	int error;
 
-	/* The id table has already narrowed the candidates. */
-	(void)id;
+	/*
+	 * The first generation's SoundWire audio goes through the DSP, which
+	 * needs its firmware: the driver does not bind, before it allocates or
+	 * touches the hardware.
+	 */
+	if (id->driver_data == ACE_GEN_1) {
+		kern_logf("ace: %04x:%04x is an ACE 1.x controller; its SoundWire audio needs the DSP firmware, not binding\n",
+			  (unsigned)drv_pci_device_vendor(device),
+			  (unsigned)drv_pci_device_product(device));
+
+		return ENODEV;
+	}
 
 	/* Remembers when the attach began, for the log. */
 	started = clock_ticks();
@@ -708,6 +797,7 @@ ace_pci_attach(
 		return ENOMEM;
 
 	ctl->pci = device;
+	ctl->gen = (enum ace_gen)id->driver_data;
 
 	/* No stream owns a bit of the interrupt status yet. */
 	for (index = 0;
@@ -725,13 +815,6 @@ ace_pci_attach(
 	ACE_WAITQ_BIND(&ctl->worker_wq, &ctl->irq_lock);
 	ACE_WAITQ_BIND(&ctl->quiesce_wq, &ctl->irq_lock);
 	ACE_WAITQ_BIND(&ctl->ready_wq, &ctl->ctl_mutex);
-
-	/*
-	 * Binds the two speaker amplifiers to the codec's SPI master: the left
-	 * one is on chip select 0 and the right one on chip select 1.
-	 */
-	cs35l56_bind(&ctl->amp[0], &ctl->codec, 0, 0, &ctl->amp_mutex);
-	cs35l56_bind(&ctl->amp[1], &ctl->codec, 1, 1, &ctl->amp_mutex);
 
 	/* Gives the PCI core an owner before the first hardware acquisition. */
 	error = drv_pci_device_set_driver_data(device, ctl);
@@ -763,6 +846,7 @@ ace_pci_attach(
 
 		/* Removes the PCI core's pointer, then the controller. */
 		(void)drv_pci_device_set_driver_data(device, NULL);
+		ace_pci_fn_free(ctl);
 		kern_free(ctl);
 
 		return error;
@@ -1053,31 +1137,52 @@ ace_pci_link_start(
 	struct ace_controller *ctl,
 	const char **stage)
 {
+	unsigned link;
+	unsigned undo;
 	int error;
 
-	/* Marks the link on so the interrupt handler looks at it. */
+	/* Marks the links on so the interrupt handler looks at them. */
 	ace_pci_flags_update(ctl, ACE_FLAG_LINK_ON, 0);
 
-	/* Powers the link, synchronises it and enables its interrupt. */
-	*stage = "link-power";
-	error = ace_sdwshim_start(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
-	if (error != 0) {
-		/*
-		 * The start powered the link down again itself, so there is
-		 * nothing for the stop path to undo on the link.
-		 */
-		ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
+	/* The links come up in the order of their numbers, each one powered and then started. */
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
 
-		return error;
+		/* Powers the link, synchronises it and enables its interrupt. */
+		*stage = "link-power";
+		error = ace_sdwshim_start(&ctl->io, &ctl->links[link].shim, &ctl->acpi.links[link].props);
+		if (error != 0) {
+			/*
+			 * The start powered this link down again itself; the
+			 * links that came up before it are stopped, last first.
+			 */
+			for (undo = link;
+			     undo > 0U;
+			     undo--) {
+				if ((ctl->link_mask & (1U << (undo - 1U))) == 0U)
+					continue;
+
+				sdw_bus_stop(&ctl->links[undo - 1U].bus);
+				(void)ace_sdwshim_stop(&ctl->io, &ctl->links[undo - 1U].shim,
+						       &ctl->acpi.links[undo - 1U].props);
+			}
+
+			ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
+
+			return error;
+		}
+
+		/* Starts the manager with the frame of the link. */
+		*stage = "bus-start";
+		error = sdw_bus_start(&ctl->links[link].bus, &ctl->shape);
+		if (error != 0)
+			return error;
 	}
 
-	/* Starts the manager with the frame of the link. */
-	*stage = "bus-start";
-	error = sdw_bus_start(&ctl->bus, &ctl->shape);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the manager runs and the peripheral can attach. */
+	/* Succeeded: the managers run and the peripherals can attach. */
 	return 0;
 }
 
@@ -1090,23 +1195,40 @@ ace_pci_hw_down(
 	struct ace_controller *ctl)
 {
 	unsigned flags;
+	unsigned link;
 	int error;
 
 	flags = ace_pci_flags(ctl);
 
 	/*
-	 * Stops the manager first, then drops the marker before the link's
+	 * Stops the managers first, then drops the marker before the links'
 	 * power, so the interrupt handler never reads a link whose power is
-	 * going away.
+	 * going away.  A link that was not started is stopped all the same: the
+	 * power it never had is already gone.
 	 */
 	if ((flags & ACE_FLAG_LINK_ON) != 0U) {
-		sdw_bus_stop(&ctl->bus);
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
+
+			sdw_bus_stop(&ctl->links[link].bus);
+		}
+
 		ace_pci_flags_update(ctl, 0, ACE_FLAG_LINK_ON);
 
-		/* Powers the link down; a failure leaves it to the reset below. */
-		error = ace_sdwshim_stop(&ctl->io, &ctl->sdw_link, &ctl->acpi.link0);
-		if (error != 0)
-			kern_logf("ace: link power down failed: %d\n", error);
+		/* Powers the links down; a failure leaves it to the reset below. */
+		for (link = 0;
+		     link < ACE_LINKS_MAX;
+		     link++) {
+			if ((ctl->link_mask & (1U << link)) == 0U)
+				continue;
+
+			error = ace_sdwshim_stop(&ctl->io, &ctl->links[link].shim, &ctl->acpi.links[link].props);
+			if (error != 0)
+				kern_logf("ace: link power down failed: %d\n", error);
+		}
 	}
 
 	/* Masks the interrupt and keeps the controller in reset. */
@@ -1276,6 +1398,7 @@ ace_pci_start(
 {
 	struct sdw_bus_hooks hooks;
 	uint32_t cdns_base;
+	unsigned link;
 	int error;
 
 	/* Maps and claims the register window. */
@@ -1302,16 +1425,27 @@ ace_pci_start(
 
 	ace_pci_step(ctl, ACE_STATE_ACPI);
 
-	/* Makes the bus over the Cadence block of the link. */
-	cdns_base = ctl->sdw_link.ext_pointer + ACE_SDW_CDNS_OFFSET +
-	    ctl->sdw_link.sublink * ACE_SDW_INSTANCE_STRIDE;
+	/* Makes the bus over the Cadence block of each link in use. */
 	hooks.trouble = ace_pci_trouble;
 	hooks.context = ctl;
 
 	*stage = "bus-init";
-	error = sdw_bus_init(&ctl->bus, &ctl->cdns, &ctl->io, cdns_base, &hooks);
-	if (error != 0)
-		return error;
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		cdns_base = ctl->links[link].shim.ext_pointer + ACE_SDW_CDNS_OFFSET +
+		    ctl->links[link].shim.sublink * ACE_SDW_INSTANCE_STRIDE;
+		error = sdw_bus_init(&ctl->links[link].bus, &ctl->links[link].cdns, &ctl->io, cdns_base, &hooks);
+		if (error != 0)
+			return error;
+
+		/* The number the log lines name the link by. */
+		ctl->links[link].bus.link = link;
+		ctl->links[link].cdns.link = link;
+	}
 
 	/* Makes the stream pool and the fixed data port layout. */
 	*stage = "streams";
@@ -1456,7 +1590,9 @@ ace_pci_discover(
 	const char **stage)
 {
 	struct drv_pci_address address;
+	const struct ace_acpi_link *link;
 	unsigned found;
+	unsigned first;
 	unsigned index;
 	uint64_t window_end;
 	uint32_t pci_adr;
@@ -1514,27 +1650,396 @@ ace_pci_discover(
 	if (error != 0)
 		return error;
 
-	error = sdw_adr_decode(ctl->acpi.peripheral_adr, &ctl->codec_adr);
+	/* A machine whose links hold no peripheral the driver has a driver for is left alone. */
+	error = ace_pci_links_select(ctl, ctl->ml_links[found].sublinks);
 	if (error != 0)
 		return error;
 
-	/* The frame the manager runs, from the link's properties. */
+	/*
+	 * The place of each link in use: the sublinks of the one SoundWire block
+	 * follow each other, and the first link in use owns the synchronisation
+	 * period the links share.
+	 */
+	for (first = 0;
+	     (ctl->link_mask & ((unsigned)1U << first)) == 0U;
+	     first++)
+		;
+
+	for (index = 0;
+	     index < ACE_LINKS_MAX;
+	     index++) {
+		if ((ctl->link_mask & ((unsigned)1U << index)) == 0U)
+			continue;
+
+		ctl->links[index].shim.link_offset = ctl->sdw_link.link_offset;
+		ctl->links[index].shim.ext_pointer = ctl->sdw_link.ext_pointer;
+		ctl->links[index].shim.sublink = index;
+		ctl->links[index].shim.sync_owner = (index == first) ? 1U : 0U;
+	}
+
+	/* The frame the manager runs, from the properties of the first link in use. */
 	*stage = "shape";
-	if (ctl->acpi.link0.rows == 0U || ctl->acpi.link0.frame_rate == 0U)
+
+	link = &ctl->acpi.links[first].props;
+	if (link->rows == 0U || link->frame_rate == 0U)
 		return ENODEV;
 
-	ctl->shape.rows = ctl->acpi.link0.rows;
+	ctl->shape.rows = link->rows;
 	ctl->shape.columns = 8;
-	ctl->shape.frame_rate_hz = ctl->acpi.link0.frame_rate;
+	ctl->shape.frame_rate_hz = link->frame_rate;
 	ctl->shape.clock_hz = ctl->shape.rows * ctl->shape.columns * ctl->shape.frame_rate_hz;
 	ctl->shape.mclk_hz = 19200000U;
-	if (ctl->acpi.link0.ip_clock_hz != 0U)
-		ctl->shape.mclk_hz = ctl->acpi.link0.ip_clock_hz / 2U;
+	if (link->ip_clock_hz != 0U)
+		ctl->shape.mclk_hz = link->ip_clock_hz / 2U;
 
 	ace_pci_log_links(ctl);
 
+	/* The drivers of the codec and the amplifiers are made once the layout is settled. */
+	*stage = "fn";
+	error = ace_pci_fn_create(ctl);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the controller's layout is known. */
 	return 0;
+}
+
+/*
+ * Finds the table row of the codec a peripheral's address names.
+ *
+ * Returns the row, or NULL when the table does not know the manufacturer and
+ * part; adr receives the decoded address either way.  A row whose operations
+ * are NULL names a codec the driver knows but cannot drive.
+ */
+static const struct ace_fn_codec_entry *
+ace_pci_codec_entry(
+	uint64_t adr_value,
+	struct sdw_adr *adr)
+{
+	/* A value that cannot be decoded names no codec. */
+	if (sdw_adr_decode(adr_value, adr) != 0)
+		return NULL;
+
+	/* A manufacturer or part wider than the table's 16 bits cannot be in it. */
+	if (adr->manufacturer > 0xFFFFU || adr->part > 0xFFFFU)
+		return NULL;
+
+	/* The table is searched by the manufacturer and the part. */
+	return ace_fn_codec_find(ace_fn_codecs,
+				 ace_fn_codec_count,
+				 (uint16_t)adr->manufacturer,
+				 (uint16_t)adr->part);
+}
+
+/*
+ * Chooses the links the driver uses and sets link_mask.
+ *
+ * A link is used when the manager lists it, its quirk mask does not disable
+ * it, it lies within the sublinks the controller has and its registers within
+ * the controller's window, and it has a peripheral the driver has a driver
+ * for.  A peripheral without a driver is left out and logged.  Returns 0 when
+ * a link is used and ENODEV, after a log line saying why, when none is.
+ * Nothing of the hardware has been started when this runs.
+ */
+static int
+ace_pci_links_select(
+	struct ace_controller *ctl,
+	unsigned sublinks)
+{
+	const struct ace_acpi_link_info *info;
+	const struct ace_fn_codec_entry *entry;
+	struct sdw_adr adr;
+	uint64_t window_end;
+	unsigned drivers;
+	unsigned link;
+	unsigned index;
+
+	ctl->link_mask = 0;
+	for (link = 0;
+	     link < ACE_ACPI_LINKS_MAX;
+	     link++) {
+		info = &ctl->acpi.links[link];
+
+		/* The manager's list does not have the link. */
+		if (info->listed == 0U)
+			continue;
+
+		/* The platform's quirk mask, when it gives one, can disable the link. */
+		if ((info->props.present & ACE_ACPI_LINK_HAS_QUIRKS) != 0U &&
+		    (info->props.quirk_mask & ACE_ACPI_LINK_QUIRK_BUS_DISABLE) != 0U)
+			continue;
+
+		/* Counts the peripherals the driver has a driver for. */
+		drivers = 0;
+		for (index = 0;
+		     index < info->peripheral_count;
+		     index++) {
+			entry = ace_pci_codec_entry(info->peripheral[index].adr, &adr);
+			if (entry != NULL && entry->ops != NULL)
+				drivers++;
+		}
+
+		/* A link the controller has no sublink for cannot be used. */
+		if (link >= sublinks) {
+			if (drivers != 0U) {
+				kern_logf("ace: link %u is beyond the %u sublinks of the controller, not used\n",
+					  link, sublinks);
+			}
+
+			continue;
+		}
+
+		/* Reports the peripherals that are left out. */
+		for (index = 0;
+		     index < info->peripheral_count;
+		     index++) {
+			entry = ace_pci_codec_entry(info->peripheral[index].adr, &adr);
+			if (entry != NULL && entry->ops != NULL)
+				continue;
+
+			kern_logf("ace: link %u: SoundWire peripheral %04x:%04x has no driver, ignored\n",
+				  link, adr.manufacturer, adr.part);
+		}
+
+		/* A link with nothing to drive is not used. */
+		if (drivers == 0U)
+			continue;
+
+		/* The registers of the link's sublink must lie within the window. */
+		window_end = (uint64_t)ctl->sdw_link.ext_pointer + (uint64_t)ACE_SDW_INSTANCE_STRIDE * (link + 1U);
+		if (window_end > (uint64_t)ctl->bar_size) {
+			kern_logf("ace: link %u: the SoundWire registers lie beyond the controller's window, not used\n",
+				  link);
+
+			continue;
+		}
+
+		ctl->link_mask |= 1U << link;
+	}
+
+	/* No link left: nothing to drive. */
+	if (ctl->link_mask == 0U) {
+		kern_logf("ace: no SoundWire peripheral with a driver, not binding\n");
+		return ENODEV;
+	}
+
+	/* Succeeded: the links in use are known. */
+	return 0;
+}
+
+/*
+ * Makes the drivers of the codecs the firmware lists on the links in use and
+ * of the amplifiers under them.
+ *
+ * The peripherals are taken link by link, in the order of their addresses.
+ * Each one the table has a driver for is made by ace_pci_fn_create_one.
+ * Returns 0 when the drivers are made, an error when a codec's driver
+ * refuses the firmware's properties.
+ */
+static int
+ace_pci_fn_create(
+	struct ace_controller *ctl)
+{
+	unsigned link;
+	unsigned index;
+	int error;
+
+	for (link = 0;
+	     link < ACE_ACPI_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		for (index = 0;
+		     index < ctl->acpi.links[link].peripheral_count;
+		     index++) {
+			error = ace_pci_fn_create_one(ctl, link, index);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The selection of the links leaves at least one codec to make. */
+	if (ctl->fn_count == 0U)
+		return ENODEV;
+
+	/* Succeeded: the codecs and their amplifiers have their drivers. */
+	return 0;
+}
+
+/*
+ * Makes the driver of one peripheral and of the amplifiers under it.
+ *
+ * The codec's operations are found by the peripheral's manufacturer and part
+ * and the codec's data is created from the firmware's properties; it then
+ * lists its amplifiers, and each one that has a driver is bound to the codec's
+ * control bus.  The data lives in the controller until the driver allocates
+ * it, so the controller serves one codec and two amplifiers; what exceeds that
+ * is left out and logged.  A peripheral without a driver is left alone.
+ */
+static int
+ace_pci_fn_create_one(
+	struct ace_controller *ctl,
+	unsigned link,
+	unsigned index)
+{
+	const struct ace_acpi_link_info *info;
+	const struct ace_acpi_peripheral *peripheral;
+	const struct ace_fn_codec_entry *entry;
+	const struct ace_codec_ops *ops;
+	const struct ace_amp_ops *amp_ops;
+	const struct ace_fn_amp_entry *amp_entry;
+	const struct ace_ctrl_bus *bus;
+	struct ace_fn_inst *fn;
+	struct ace_fn_child child[ACE_FN_CHILDREN_MAX];
+	struct ace_fn_env env;
+	struct sdw_adr adr;
+	unsigned count;
+	unsigned slot;
+	unsigned child_index;
+	int error;
+
+	info = &ctl->acpi.links[link];
+	peripheral = &info->peripheral[index];
+
+	/* The tables are searched by the codec's address; one the table has no driver for is left alone. */
+	entry = ace_pci_codec_entry(peripheral->adr, &adr);
+	if (entry == NULL || entry->ops == NULL)
+		return 0;
+
+	ops = entry->ops;
+
+	/* A second codec has no storage until the driver allocates it. */
+	if (ctl->fn_count >= ACE_FNS_EMBEDDED) {
+		kern_logf("ace: link %u: peripheral %04x:%04x ignored, one codec only until the driver allocates\n",
+			  link, adr.manufacturer, adr.part);
+
+		return 0;
+	}
+
+	/* The storage the controller holds must be large enough for the driver's data. */
+	if (ops->size > sizeof(ctl->codec_fn))
+		return ENOMEM;
+
+	/* What the codec's driver may look at while it is made. */
+	kern_memset(&env, 0, sizeof(env));
+	env.link = link;
+	env.adr = peripheral->adr;
+	env.props = info->prop + peripheral->prop_first;
+	env.prop_count = peripheral->prop_count;
+	env.ssid_vendor = drv_pci_device_subvendor(ctl->pci);
+	env.ssid_device = drv_pci_device_subproduct(ctl->pci);
+
+	/* Makes the codec's data and asks it for its amplifiers. */
+	error = ops->create(&ctl->codec_fn, &env);
+	if (error != 0)
+		return error;
+
+	count = 0;
+	kern_memset(child, 0, sizeof(child));
+	error = ops->children(&ctl->codec_fn, child, ACE_FN_CHILDREN_MAX, &count);
+	if (error != 0)
+		return error;
+
+	fn = &ctl->fn[ctl->fn_count];
+	fn->ops = ops;
+	fn->priv = &ctl->codec_fn;
+	fn->link = link;
+	fn->acpi_index = index;
+	fn->adr = adr;
+	fn->dev_num = 0;
+	fn->present = 0;
+	fn->child_count = count;
+
+	/* Binds each amplifier that has a driver to the control bus the codec lends. */
+	bus = NULL;
+	if (ops->child_bus != NULL)
+		bus = ops->child_bus(fn->priv);
+
+	for (child_index = 0;
+	     child_index < count && bus != NULL;
+	     child_index++) {
+		slot = child[child_index].number;
+
+		/* An amplifier beyond the storage the controller holds is left out. */
+		if (slot >= ACE_AMPS_EMBEDDED) {
+			kern_logf("ace: sidecar %u ignored, two amplifiers only until the driver allocates\n", slot);
+
+			continue;
+		}
+
+		/* A type with no driver leaves its slot empty. */
+		amp_entry = ace_fn_amp_find(ace_fn_amps, ace_fn_amp_count, entry->mfg, child[child_index].type);
+		if (amp_entry == NULL || amp_entry->ops == NULL) {
+			kern_logf("ace: sidecar %u type %#x has no driver, ignored\n",
+				  slot, (unsigned)child[child_index].type);
+
+			continue;
+		}
+
+		amp_ops = amp_entry->ops;
+		if (amp_ops->size > sizeof(ctl->amp_fn[0]))
+			continue;
+
+		amp_ops->bind(&ctl->amp_fn[slot], bus, &child[child_index], &ctl->amp_mutex);
+
+		ctl->amps[slot].ops = amp_ops;
+		ctl->amps[slot].priv = &ctl->amp_fn[slot];
+		ctl->amps[slot].parent = ctl->fn_count;
+		if (ctl->amp_slots < slot + 1U)
+			ctl->amp_slots = slot + 1U;
+	}
+
+	ctl->fn_count++;
+
+	/* Succeeded: the codec and its amplifiers have their drivers. */
+	return 0;
+}
+
+/*
+ * Gives back the drivers of the codec and the amplifiers.
+ *
+ * The data is held by the controller until the driver allocates it, so there
+ * is nothing to free; the tables are emptied so no stale pointer is left.
+ */
+static void
+ace_pci_fn_free(
+	struct ace_controller *ctl)
+{
+	unsigned index;
+
+	/* Every slot is emptied, whether or not its driver was made. */
+	for (index = 0;
+	     index < ACE_AMPS_MAX;
+	     index++) {
+		ctl->amps[index].ops = NULL;
+		ctl->amps[index].priv = NULL;
+	}
+
+	for (index = 0;
+	     index < ACE_FNS_MAX;
+	     index++) {
+		ctl->fn[index].ops = NULL;
+		ctl->fn[index].priv = NULL;
+	}
+
+	ctl->fn_count = 0;
+	ctl->amp_slots = 0;
+}
+
+/*
+ * Powers the codec down when there is one: it stops its clock and the jack
+ * bias.
+ */
+static void
+ace_pci_codec_power_off(
+	struct ace_controller *ctl)
+{
+	/* A controller whose codec was never made has nothing to power down. */
+	if (ctl->fn_count == 0U)
+		return;
+
+	ctl->fn[0].ops->power_off(ctl->fn[0].priv);
 }
 
 /*
@@ -1550,6 +2055,7 @@ ace_pci_streams_init(
 	struct sdw_dp_layout play;
 	struct sdw_dp_layout capture;
 	uint16_t gcap;
+	unsigned link;
 	int error;
 
 	/* The number of streams of each direction is in the global capabilities. */
@@ -1563,9 +2069,16 @@ ace_pci_streams_init(
 	if (error != 0)
 		return error;
 
-	error = sdw_port_init(&ctl->ports, &ctl->bus, &play, &capture);
-	if (error != 0)
-		return error;
+	for (link = 0;
+	     link < ACE_LINKS_MAX;
+	     link++) {
+		if ((ctl->link_mask & (1U << link)) == 0U)
+			continue;
+
+		error = sdw_port_init(&ctl->links[link].ports, &ctl->links[link].bus, &play, &capture);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the streams and the ports are ready to be used. */
 	return 0;
@@ -1655,14 +2168,15 @@ ace_pci_log_identity(
 	if (error == 0 && bar.type != DRV_PCI_BAR_NONE)
 		bar4 = "yes";
 
-	kern_logf("ace: %04x:%02x:%02x.%x %04x:%04x class %06x bar0 %#llx size %#llx bar4 %s\n",
+	kern_logf("ace: %04x:%02x:%02x.%x %04x:%04x class %06x bar0 %#llx size %#llx bar4 %s%s\n",
 		  (unsigned)address.segment, (unsigned)address.bus,
 		  (unsigned)address.device, (unsigned)address.function,
 		  (unsigned)drv_pci_device_vendor(ctl->pci),
 		  (unsigned)drv_pci_device_product(ctl->pci),
 		  (unsigned)drv_pci_device_class(ctl->pci),
 		  (unsigned long long)ctl->bar0.physical_address,
-		  (unsigned long long)ctl->bar0.size, bar4);
+		  (unsigned long long)ctl->bar0.size, bar4,
+		  ctl->gen == ACE_GEN_3 ? " ace3" : "");
 }
 
 /*
@@ -1776,11 +2290,13 @@ ace_pci_log_links(
 {
 	unsigned link;
 
-	/* Links 1 to 3 are the ones the manager list names besides link 0. */
+	/* Links 1 to 3 that the manager lists and the driver does not use. */
 	for (link = 1;
 	     link <= 3U;
 	     link++) {
 		if ((ctl->acpi.manager_list & ((uint32_t)1U << link)) == 0U)
+			continue;
+		if ((ctl->link_mask & (1U << link)) != 0U)
 			continue;
 
 		kern_logf("sdw: link %u left off (quirk %#x)\n", link,
@@ -1876,7 +2392,7 @@ ace_pci_release(
 
 	flags = ace_pci_flags(ctl);
 	if ((flags & ACE_FLAG_LINK_ON) != 0U)
-		cs42l43_power_off(&ctl->codec);
+		ace_pci_codec_power_off(ctl);
 	if ((flags & ACE_FLAG_CTRL_UP) != 0U)
 		(void)ace_ctrl_irq_enable(&ctl->io, 0);
 

@@ -325,7 +325,7 @@ test_suspend_running(void)
 	CHECK_EQ_U32(sim.run_rises, runs + 1U);
 	CHECK(sim.entry0 == fake_audio_ring_bus(0) + 5U * FRAGMENT);
 	CHECK_EQ_U32(reg16(PCMSYCM), 0x0110);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	fake_audio_check_position(0);
 	hw_fragment();
 	CHECK_EQ_U32(fake_audio_interrupts(0), 6);
@@ -537,7 +537,7 @@ test_broken_and_rebuilt(void)
 
 	/* The volume reached the codec: 50 percent is step 0x1E2, and the mark is gone. */
 	CHECK(wait_clean(5000));
-	CHECK_EQ_U32(ctl->codec.volume_left, 0x1E2);
+	CHECK_EQ_U32(ctl->codec_fn.codec.volume_left, 0x1E2);
 	CHECK_EQ_U32(ctl->volume_dirty[0], 0);
 
 	fake_audio_close(0);

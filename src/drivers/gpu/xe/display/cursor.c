@@ -31,6 +31,7 @@
 
 #include "cursor.h"
 #include "de-regs.h"
+#include "native.h"
 #include "power-well.h"
 #include "../session.h"
 #include <kern/kcrt.h>
@@ -187,16 +188,24 @@ drv_xe_cursor_set(
 	uint32_t live;
 	uint32_t *back;
 	unsigned spare;
+	int held;
 	int same;
 
+	/* A held cursor is not read: its plane is off or its power is gone. */
+	held = drv_xe_display_held(cursor->device, XE_HOLD_CURSOR);
+
 	/* The base armed last must have latched, so the other buffer is no longer read. */
-	live = drv_xe_de_read(cursor->de, XE_DE_CURSOR_LIVE + cursor->at) & XE_DE_PLANE_SURFACE_MASK;
-	if (cursor->armed_base != 0U && live != cursor->armed_base)
-		return EBUSY;
+	if (!held) {
+		live = drv_xe_de_read(cursor->de, XE_DE_CURSOR_LIVE + cursor->at) & XE_DE_PLANE_SURFACE_MASK;
+		if (cursor->armed_base != 0U && live != cursor->armed_base)
+			return EBUSY;
+	}
 
 	/* The image in the plane's order. */
 	drv_xe_cursor_compose(cursor->image, rows, width, height, stride, rgba);
 	cursor->has_image = 1;
+	if (held)
+		cursor->held_changed = 1U;
 
 	/* The image shown already needs no copy. */
 	same = kern_memcmp(cursor->buffers[cursor->front].buffer.address, cursor->image, XE_CURSOR_BYTES);
@@ -210,8 +219,8 @@ drv_xe_cursor_set(
 	drv_xe_cpu_flush(back, XE_CURSOR_BYTES);
 	cursor->front = spare;
 
-	/* A shown cursor shows the new image from the next vertical blank. */
-	if (cursor->shown)
+	/* A shown cursor shows the new image from the next vertical blank; a held one is written when it is restored. */
+	if (cursor->shown && !held)
 		xe_cursor_program(cursor, 1);
 
 	/* Succeeded: the image is the cursor's. */
@@ -237,6 +246,12 @@ drv_xe_cursor_move(
 	cursor->x = x;
 	cursor->y = y;
 	cursor->shown = 1;
+
+	/* A held cursor only records the place; it is written when the cursor is restored. */
+	if (drv_xe_display_held(cursor->device, XE_HOLD_CURSOR)) {
+		cursor->held_changed = 1U;
+		return 0;
+	}
 	visible = drv_xe_cursor_visible(x, y, cursor->pipe_width, cursor->pipe_height);
 	xe_cursor_program(cursor, visible);
 
@@ -256,9 +271,12 @@ drv_xe_cursor_hide(
 	if (!cursor->made)
 		return;
 
-	/* Off from the next vertical blank. */
+	/* Off from the next vertical blank; a held cursor only records that, and is written when it is restored. */
 	cursor->shown = 0;
-	xe_cursor_program(cursor, 0);
+	if (drv_xe_display_held(cursor->device, XE_HOLD_CURSOR))
+		cursor->held_changed = 1U;
+	else
+		xe_cursor_program(cursor, 0);
 
 	/* A lease's end forgets the image too. */
 	if (forget)
@@ -310,14 +328,17 @@ drv_xe_cursor_fini(
 
 /*
  * Reads the levels' latencies: two levels a register.  A level above 0
- * with no latency turns off the levels above it; when level 0 reads 0
- * the memory's read latency is added to every level still on; level 0
- * gets one more microsecond for memories of 16 Gb parts, whose presence
- * the driver does not read.
+ * with no latency turns off the levels above it; a level above 0 that
+ * is on is at least the level below it; when level 0 reads 0 the
+ * memory's read latency is added to every level still on.  The extra
+ * microsecond for memories of 16 Gb parts is for older displays only
+ * and is not added.
  *
- * Procedure referenced: Linux 6.18.67
+ * Procedure referenced: Linux 7.2
  * drivers/gpu/drm/i915/display/skl_watermark.c (mtl_read_wm_latency(),
- * adjust_wm_latency()).
+ * adjust_wm_latency(), sanitize_wm_latency(),
+ * make_wm_latency_monotonic(), increase_wm_latency(),
+ * need_16gb_dimm_wa()).
  */
 void
 drv_xe_wm_latency(
@@ -350,14 +371,17 @@ drv_xe_wm_latency(
 	for (level = levels; level < XE_WM_LEVELS; level++)
 		latency_us[level] = 0U;
 
+	/* A level on is at least the level below it. */
+	for (level = 1U; level < levels; level++) {
+		if (latency_us[level] < latency_us[level - 1U])
+			latency_us[level] = latency_us[level - 1U];
+	}
+
 	/* Level 0 read as 0: the read latency on every level still on. */
 	if (latency_us[0] == 0U) {
 		for (level = 0U; level < levels; level++)
 			latency_us[level] = (uint16_t)(latency_us[level] + XE_WM_READ_LATENCY_US);
 	}
-
-	/* One more microsecond at level 0. */
-	latency_us[0] = (uint16_t)(latency_us[0] + 1U);
 }
 
 /*
@@ -383,11 +407,12 @@ drv_xe_wm_pixel_rate(
  * Computes one level of a linear 32-bit surface: the blocks the surface
  * must hold to ride out the latency, by the bytes fetched in it (method
  * 1) or the lines crossed in it (method 2) as the line time decides, at
- * least a line's blocks, and the smallest part that serves them.  A
- * latency of 0 or more lines than a level holds makes a level no part
- * can hold.
+ * least a line's blocks and at least the blocks and lines of the level
+ * below it (prev; NULL for level 0), and the smallest part that serves
+ * them.  A latency of 0 or more lines than a level holds makes a level
+ * no part can hold.  The level must not be prev.
  *
- * Procedure referenced: Linux 6.18.67
+ * Procedure referenced: Linux 7.2
  * drivers/gpu/drm/i915/display/skl_watermark.c (skl_compute_wm_params(),
  * skl_wm_method1(), skl_wm_method2(), skl_compute_plane_wm(), for a
  * linear surface on display 20).
@@ -397,6 +422,7 @@ drv_xe_wm_level(
 	const struct xe_wm_pipe *pipe,
 	uint32_t width,
 	unsigned latency_us,
+	const struct xe_wm_level *prev,
 	struct xe_wm_level *level)
 {
 	uint64_t bytes_per_line;
@@ -440,6 +466,14 @@ drv_xe_wm_level(
 	if (blocks < blocks_per_line)
 		blocks = blocks_per_line;
 	lines = xe_wm_div_up(selected, blocks_per_line << 16);
+
+	/* At least the level below's blocks and lines, which the part search relies on. */
+	if (prev != NULL) {
+		if (blocks < prev->blocks)
+			blocks = prev->blocks;
+		if (lines < prev->lines)
+			lines = prev->lines;
+	}
 
 	/* More lines than a level holds: no part can hold it. */
 	if (lines > XE_WM_MAX_LINES)
@@ -556,6 +590,8 @@ drv_xe_cursor_plan(
 	struct xe_cursor_plan *plan)
 {
 	struct xe_wm_level level;
+	struct xe_wm_level below;
+	const struct xe_wm_level *prev;
 	uint32_t plane_start;
 	uint32_t plane_end;
 	uint32_t size;
@@ -582,12 +618,15 @@ drv_xe_cursor_plan(
 	} else {
 		/* The blocks of the deepest level a 256-pixel cursor can have, at least the lone pipe's fewest. */
 		blocks = XE_WM_CURSOR_MIN_BLOCKS;
+		prev = NULL;
 		for (index = 0U; index < XE_WM_LEVELS; index++) {
-			drv_xe_wm_level(pipe, XE_WM_CURSOR_ALLOCATION_WIDTH, pipe->latency_us[index], &level);
+			drv_xe_wm_level(pipe, XE_WM_CURSOR_ALLOCATION_WIDTH, pipe->latency_us[index], prev, &level);
 			if (!level.enable)
 				break;
 			if (level.min_ddb > blocks)
 				blocks = level.min_ddb;
+			below = level;
+			prev = &below;
 		}
 
 		/* The first plane keeps at least as much as the cursor takes. */
@@ -605,8 +644,11 @@ drv_xe_cursor_plan(
 
 	/* The shown cursor's levels; the first its part cannot hold turns it and those above it off. */
 	off = 0U;
+	prev = NULL;
 	for (index = 0U; index < XE_WM_LEVELS; index++) {
-		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->latency_us[index], &plan->level[index]);
+		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->latency_us[index], prev, &plan->level[index]);
+		below = plan->level[index];
+		prev = &below;
 		if (!plan->level[index].enable || plan->level[index].min_ddb > size)
 			off = 1U;
 		if (off) {
@@ -624,7 +666,7 @@ drv_xe_cursor_plan(
 	if (plan->trans.min_ddb > size)
 		kern_memset(&plan->trans, 0, sizeof(plan->trans));
 	if (pipe->sagv_block_us != 0U)
-		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->sagv_block_us + pipe->latency_us[0], &plan->sagv);
+		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->sagv_block_us + pipe->latency_us[0], &plan->level[0], &plan->sagv);
 	if (!plan->sagv.enable || plan->sagv.min_ddb > size)
 		kern_memset(&plan->sagv, 0, sizeof(plan->sagv));
 	drv_xe_wm_transition(&plan->sagv, &plan->sagv_trans);
@@ -882,4 +924,30 @@ xe_cursor_buffer_word(
 {
 	/* Succeeded: the first and the last block. */
 	return (start & XE_DE_BUFFER_START_MASK) | (((end - 1U) << XE_DE_BUFFER_END_SHIFT) & XE_DE_BUFFER_END_MASK);
+}
+
+/*
+ * Writes the cursor plane again after the panel's power came back: the
+ * control and the position for the recorded image, place and visibility,
+ * then the base, whose write arms them; the base armed is the one written,
+ * so the next set waits for it to latch.
+ */
+void
+drv_xe_cursor_restore(
+	struct xe_cursor *cursor)
+{
+	int show;
+
+	/* A cursor that was not made has no plane to write. */
+	if (!cursor->made)
+		return;
+
+	/* Shown when the lease has an image, asked it shown and a part of it is on the pipe. */
+	show = 0;
+	if (cursor->shown && cursor->has_image)
+		show = drv_xe_cursor_visible(cursor->x, cursor->y, cursor->pipe_width, cursor->pipe_height);
+
+	/* The base last; the image's buffer is the one the base names. */
+	xe_cursor_program(cursor, show);
+	cursor->held_changed = 0U;
 }

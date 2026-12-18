@@ -19,8 +19,10 @@
  */
 
 #include "vk-instance.h"
+#include "drivers/gpu/compiler/ir.h"
 #include "../../i915/vk/vk-codec.h"
 #include "vk-format.h"
+#include "vk-gen.h"
 #include "vk-gfx.h"
 #include "vk-object.h"
 #include <kern/kcrt.h>
@@ -92,6 +94,7 @@ static int xe_instance_get_device_queue2(struct xe_vk_session *session, struct i
 static int xe_instance_destroy(struct xe_vk_session *session, enum xe_vk_object_kind kind, struct i915_wire_reader *reader);
 static int xe_instance_wait_idle(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static void xe_instance_set_float(float *destination, uint32_t bits);
+static uint32_t xe_instance_name_append(char *name, uint32_t size, uint32_t used, const char *text);
 
 /*
  * Executes an instance, physical-device, device or queue command.
@@ -412,7 +415,8 @@ xe_instance_identity_reply(
  *
  * Multiview renders each view of a subpass into its own layer of the
  * attachments, with kernels compiled for the view (vk-command.c:
- * xe_execute_views); there is no geometry or tessellation stage.  Instances are numbered as
+ * xe_execute_views); there is no tessellation stage, and multiviewGeometryShader
+ * stays false (the geometry kernel does not read the view).  Instances are numbered as
  * without multiview, so the instance index is the hardware's.  A set holds
  * XE_GFX_MAX_SET_DESCRIPTORS descriptors; an allocation is at most one
  * session object (XE_MAX_RESOURCE_BYTES).
@@ -453,8 +457,8 @@ xe_instance_describe(
 	struct xe_vk_session *session,
 	struct i915_wire_reader *reader)
 {
-	static const char name[] = "zedBSD xe (Xe2)";
 	VkPhysicalDeviceProperties *properties;
+	uint32_t used;
 	uint32_t hz;
 
 	/* Takes the zeroed record from the arena. */
@@ -467,7 +471,18 @@ xe_instance_describe(
 	properties->driverVersion = 1U;
 	properties->vendorID = 0x8086U;
 	properties->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-	kern_memcpy(properties->deviceName, name, sizeof(name));
+
+	/*
+	 * The name is the executor's and the generation's: "zedBSD xe (Xe2)".
+	 * The record is zeroed, so the name ends with a zero whatever its
+	 * length; a device without a generation is named by the executor alone.
+	 */
+	used = xe_instance_name_append(properties->deviceName, sizeof(properties->deviceName), 0U, "zedBSD xe");
+	if (session->vk->gen != NULL) {
+		used = xe_instance_name_append(properties->deviceName, sizeof(properties->deviceName), used, " (");
+		used = xe_instance_name_append(properties->deviceName, sizeof(properties->deviceName), used, session->vk->gen->name);
+		used = xe_instance_name_append(properties->deviceName, sizeof(properties->deviceName), used, ")");
+	}
 
 	/* Reports the PCI product. */
 	properties->deviceID = session->vk->xe->product;
@@ -488,6 +503,35 @@ xe_instance_describe(
 
 	/* Succeeded: the record is filled. */
 	return properties;
+}
+
+/*
+ * Appends text to the name of `size` bytes that holds `used` characters,
+ * keeping the last byte for the terminating zero: what does not fit is cut.
+ * Returns the characters the name holds afterwards.
+ */
+static uint32_t
+xe_instance_name_append(
+	char *name,
+	uint32_t size,
+	uint32_t used,
+	const char *text)
+{
+	uint32_t index;
+
+	/* Copies the characters of the text while the name has room for them and the zero. */
+	for (index = 0U; text[index] != '\0'; index++) {
+		if (used + 1U >= size)
+			break;
+		name[used] = text[index];
+		used++;
+	}
+
+	/* Ends the name where the text ended. */
+	name[used] = '\0';
+
+	/* Succeeded: the name holds the characters. */
+	return used;
 }
 
 /*
@@ -576,7 +620,15 @@ xe_instance_limits(
 	limits->maxVertexInputBindingStride = 2048U;
 	limits->maxVertexOutputComponents = 64U;
 
-	/* No geometry stage, so its limits stay zero. */
+	/*
+	 * The geometry stage: 32 invocations (3DSTATE_GS Instance Control), 16 vec4 in and out as the
+	 * vertex stage, 256 vertices, Vulkan's least total output.
+	 */
+	limits->maxGeometryShaderInvocations = DRV_GPU_IR_MAX_GEOMETRY_INVOCATIONS;
+	limits->maxGeometryInputComponents = 64U;
+	limits->maxGeometryOutputComponents = 64U;
+	limits->maxGeometryOutputVertices = 256U;
+	limits->maxGeometryTotalOutputComponents = 1024U;
 	limits->maxFragmentInputComponents = 64U;
 	limits->maxFragmentOutputAttachments = 4U;
 	limits->maxFragmentDualSrcAttachments = 1U;
@@ -667,7 +719,9 @@ xe_instance_limits(
  * fragmentStoresAndAtomics (a vertex or fragment shader stores to, loads
  * from and changes atomically words of storage buffers, with the same A64
  * messages as a compute shader), logicOp (the blend's logic operation),
- * shaderInt16 (16-bit integers carried in 32-bit values), largePoints
+ * shaderInt16 (16-bit integers carried in 32-bit values), geometryShader
+ * (the geometry stage) and shaderTessellationAndGeometryPointSize (its
+ * point size), largePoints
  * (points wider than one pixel, up to 255.875), independentBlend (an
  * equation for each colour attachment), dualSrcBlend (a fragment shader's
  * second colour), depthClamp and depthBiasClamp (3DSTATE_RASTER),
@@ -764,6 +818,8 @@ xe_instance_feature_record(
 	features->fragmentStoresAndAtomics = VK_TRUE;
 	features->logicOp = VK_TRUE;
 	features->shaderInt16 = VK_TRUE;
+	features->geometryShader = VK_TRUE;
+	features->shaderTessellationAndGeometryPointSize = VK_TRUE;
 	features->largePoints = VK_TRUE;
 	features->independentBlend = VK_TRUE;
 	features->dualSrcBlend = VK_TRUE;

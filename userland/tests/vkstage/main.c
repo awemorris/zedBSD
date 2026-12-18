@@ -12,6 +12,7 @@
  *   clear    vkCmdClearColorImage on an OPTIMAL image, copied to a buffer
  *   copy     buffer -> OPTIMAL image -> buffer, compared word by word
  *   draw     an offscreen render pass: clear and one triangle
+ *   geometry draw's pass with a geometry shader that turns one point into a 16 x 16 quad
  *   sample   a quad that samples a 4x4 texture in its four quadrants
  *   depth    two triangles in the wrong order, sorted by a D32 depth test
  *   present  one cleared frame on the first display (VK_KHR_display), held
@@ -28,7 +29,8 @@
  *   <stage>: no Vulkan device (<call> <VkResult>)
  *
  * The exit status is 0 only on PASS, and 3 on SKIP (the device does not
- * offer what the stage needs, such as depth's D32_SFLOAT attachment).
+ * offer what the stage needs, such as depth's D32_SFLOAT attachment or
+ * geometry's geometryShader feature).
  */
 
 #include <vulkan/vulkan.h>
@@ -79,10 +81,12 @@ struct texture_vertex {
 	float coordinate[2];
 };
 
-/* What a graphics pipeline is built from. */
+/* What a graphics pipeline is built from (geometry NULL for no geometry stage). */
 struct pipeline_shape {
 	const uint32_t *vertex;
 	size_t vertex_size;
+	const uint32_t *geometry;
+	size_t geometry_size;
 	const uint32_t *fragment;
 	size_t fragment_size;
 	const VkVertexInputAttributeDescription *attributes;
@@ -119,7 +123,7 @@ struct vkstage {
 	uint32_t image_count;
 	VkRenderPass render_pass;
 	VkFramebuffer framebuffer;
-	VkShaderModule modules[2];
+	VkShaderModule modules[3];
 	VkSampler sampler;
 	VkDescriptorSetLayout set_layout;
 	VkPipelineLayout pipeline_layout;
@@ -130,6 +134,7 @@ struct vkstage {
 	VkSwapchainKHR swapchain;
 	VkSemaphore acquired;
 	VkSemaphore rendered;
+	int geometry_shader;
 	char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
 	const char *failed_call;
 	char reason[VKSTAGE_REASON_MAX];
@@ -137,14 +142,15 @@ struct vkstage {
 	char skipped[VKSTAGE_REASON_MAX];
 };
 
-/* One stage: its name, whether it needs the display extensions, and its work. */
+/* One stage: its name, whether it needs the display extensions or the geometryShader feature, and its work. */
 struct stage {
 	const char *name;
 	int wsi;
+	int geometry;
 	VkResult (*run)(struct vkstage *run);
 };
 
-static VkResult vkstage_open_device(struct vkstage *run, int wsi);
+static VkResult vkstage_open_device(struct vkstage *run, int wsi, int geometry);
 static VkResult vkstage_find_memory(struct vkstage *run, uint32_t allowed, VkMemoryPropertyFlags wanted, uint32_t *type);
 static VkResult vkstage_create_buffer(struct vkstage *run, VkDeviceSize size, VkBufferUsageFlags usage, uint32_t *index);
 static VkResult vkstage_create_image(struct vkstage *run, VkFormat format, uint32_t side, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t *index);
@@ -161,6 +167,7 @@ static uint32_t vkstage_rgba(uint32_t red, uint32_t green, uint32_t blue, uint32
 static VkResult stage_clear(struct vkstage *run);
 static VkResult stage_copy(struct vkstage *run);
 static VkResult stage_draw(struct vkstage *run);
+static VkResult stage_geometry(struct vkstage *run);
 static VkResult stage_sample(struct vkstage *run);
 static VkResult stage_depth(struct vkstage *run);
 static VkResult stage_present(struct vkstage *run);
@@ -169,12 +176,13 @@ static void vkstage_destroy(struct vkstage *run);
 
 /* The stages, by name. */
 static const struct stage stages[] = {
-	{ "clear", 0, stage_clear },
-	{ "copy", 0, stage_copy },
-	{ "draw", 0, stage_draw },
-	{ "sample", 0, stage_sample },
-	{ "depth", 0, stage_depth },
-	{ "present", 1, stage_present },
+	{ "clear", 0, 0, stage_clear },
+	{ "copy", 0, 0, stage_copy },
+	{ "draw", 0, 0, stage_draw },
+	{ "geometry", 0, 1, stage_geometry },
+	{ "sample", 0, 0, stage_sample },
+	{ "depth", 0, 0, stage_depth },
+	{ "present", 1, 0, stage_present },
 };
 
 /* The clear colour of clear: 0.25, 0.5, 0.75, 1.0. */
@@ -207,7 +215,7 @@ main(
 
 	/* Refuses an unknown or missing stage. */
 	if (stage == NULL) {
-		fprintf(stderr, "usage: vkstage clear|copy|draw|sample|depth|present\n");
+		fprintf(stderr, "usage: vkstage clear|copy|draw|geometry|sample|depth|present\n");
 		return 2;
 	}
 
@@ -216,7 +224,7 @@ main(
 	run.stage = stage->name;
 
 	/* Opens the instance and the device; with none, nothing else can run. */
-	status = vkstage_open_device(&run, stage->wsi);
+	status = vkstage_open_device(&run, stage->wsi, stage->geometry);
 	if (status != VK_SUCCESS && run.name[0] == '\0') {
 		printf("%s: no Vulkan device (%s %d)\n", run.stage, run.failed_call, (int)status);
 		vkstage_destroy(&run);
@@ -257,7 +265,8 @@ main(
 static VkResult
 vkstage_open_device(
 	struct vkstage *run,
-	int wsi)
+	int wsi,
+	int geometry)
 {
 	static const char *const instance_extensions[] = {
 		VK_KHR_SURFACE_EXTENSION_NAME,
@@ -267,6 +276,8 @@ vkstage_open_device(
 	VkApplicationInfo application;
 	VkInstanceCreateInfo instance_info;
 	VkPhysicalDeviceProperties properties;
+	VkPhysicalDeviceFeatures supported;
+	VkPhysicalDeviceFeatures enabled;
 	VkQueueFamilyProperties families[8];
 	VkDeviceQueueCreateInfo queue_info;
 	VkDeviceCreateInfo device_info;
@@ -309,6 +320,10 @@ vkstage_open_device(
 	memcpy(run->name, properties.deviceName, sizeof(run->name));
 	run->name[sizeof(run->name) - 1] = '\0';
 
+	/* Asks whether the device has geometry shaders; a stage that needs them turns the feature on only when it does. */
+	vkGetPhysicalDeviceFeatures(run->physical, &supported);
+	run->geometry_shader = supported.geometryShader != VK_FALSE;
+
 	/* Finds the first family with graphics (which carries transfer too). */
 	count = sizeof(families) / sizeof(families[0]);
 	vkGetPhysicalDeviceQueueFamilyProperties(run->physical, &count, families);
@@ -334,6 +349,11 @@ vkstage_open_device(
 	device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	device_info.queueCreateInfoCount = 1;
 	device_info.pQueueCreateInfos = &queue_info;
+	memset(&enabled, 0, sizeof(enabled));
+	if (geometry && run->geometry_shader) {
+		enabled.geometryShader = VK_TRUE;
+		device_info.pEnabledFeatures = &enabled;
+	}
 	if (wsi) {
 		device_info.enabledExtensionCount = 1;
 		device_info.ppEnabledExtensionNames = device_extensions;
@@ -826,7 +846,8 @@ vkstage_create_pipeline(
 	VkDescriptorSetLayoutBinding binding;
 	VkDescriptorSetLayoutCreateInfo set_info;
 	VkPipelineLayoutCreateInfo layout_info;
-	VkPipelineShaderStageCreateInfo shader_stages[2];
+	VkPipelineShaderStageCreateInfo shader_stages[3];
+	uint32_t stage_count;
 	VkVertexInputBindingDescription vertex_binding;
 	VkPipelineVertexInputStateCreateInfo vertex_input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
@@ -841,7 +862,7 @@ vkstage_create_pipeline(
 	VkGraphicsPipelineCreateInfo pipeline_info;
 	VkResult status;
 
-	/* Creates the two modules from the embedded SPIR-V. */
+	/* Creates the modules from the embedded SPIR-V: the vertex, the fragment and, with one, the geometry. */
 	memset(&module_info, 0, sizeof(module_info));
 	module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
 	module_info.codeSize = shape->vertex_size;
@@ -855,6 +876,13 @@ vkstage_create_pipeline(
 	status = vkCreateShaderModule(run->device, &module_info, NULL, &run->modules[1]);
 	if (status != VK_SUCCESS)
 		return status;
+	if (shape->geometry != NULL) {
+		module_info.codeSize = shape->geometry_size;
+		module_info.pCode = shape->geometry;
+		status = vkCreateShaderModule(run->device, &module_info, NULL, &run->modules[2]);
+		if (status != VK_SUCCESS)
+			return status;
+	}
 
 	/* Describes set 0: the texture for sample, nothing otherwise. */
 	memset(&binding, 0, sizeof(binding));
@@ -881,7 +909,7 @@ vkstage_create_pipeline(
 	if (status != VK_SUCCESS)
 		return status;
 
-	/* The vertex and fragment stages from each module's main. */
+	/* The vertex and fragment stages (and the geometry stage, third) from each module's main. */
 	memset(shader_stages, 0, sizeof(shader_stages));
 	shader_stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 	shader_stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -891,6 +919,13 @@ vkstage_create_pipeline(
 	shader_stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
 	shader_stages[1].module = run->modules[1];
 	shader_stages[1].pName = "main";
+	stage_count = 2;
+	if (shape->geometry != NULL) {
+		shader_stages[2].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		shader_stages[2].stage = VK_SHADER_STAGE_GEOMETRY_BIT;
+		shader_stages[2].module = run->modules[2];
+		shader_stages[2].pName = "main";
+	}
 
 	/* One interleaved vertex buffer at binding 0. */
 	memset(&vertex_binding, 0, sizeof(vertex_binding));
@@ -954,7 +989,9 @@ vkstage_create_pipeline(
 	/* Creates the pipeline for subpass 0. */
 	memset(&pipeline_info, 0, sizeof(pipeline_info));
 	pipeline_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-	pipeline_info.stageCount = 2;
+	if (shape->geometry != NULL)
+		stage_count = 3;
+	pipeline_info.stageCount = stage_count;
 	pipeline_info.pStages = shader_stages;
 	pipeline_info.pVertexInputState = &vertex_input;
 	pipeline_info.pInputAssemblyState = &assembly;
@@ -1277,6 +1314,97 @@ stage_draw(
 
 	/* Succeeded: the triangle is where it was drawn and nowhere else. */
 	snprintf(run->seen, sizeof(run->seen), "triangle 0x%08x, background 0x%08x", pixels[(VKSTAGE_SIZE / 2U) * VKSTAGE_SIZE + VKSTAGE_SIZE / 2U], pixels[2 * VKSTAGE_SIZE + 2]);
+	return VK_SUCCESS;
+}
+
+/*
+ * geometry: draw's pass with a geometry shader; one green point at the middle
+ * becomes a 16 x 16 quad, so the pixels inside the quad are green, the ones
+ * outside blue.
+ */
+static VkResult
+stage_geometry(
+	struct vkstage *run)
+{
+	static const struct colour_vertex point[1] = {
+		{ { 0.0f, 0.0f, 0.5f }, { 0.0f, 1.0f, 0.0f, 1.0f } },
+	};
+	static const VkVertexInputAttributeDescription attributes[2] = {
+		{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
+		{ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 12 },
+	};
+	/* The quad covers pixels 24 to 39 on each axis; each pair is a pixel and whether the quad covers it. */
+	static const struct {
+		uint32_t x;
+		uint32_t y;
+		int inside;
+	} probes[] = {
+		{ 32, 32, 1 }, { 24, 24, 1 }, { 39, 39, 1 }, { 24, 39, 1 }, { 39, 24, 1 },
+		{ 22, 32, 0 }, { 42, 32, 0 }, { 32, 22, 0 }, { 32, 42, 0 }, { 2, 2, 0 }, { 61, 61, 0 },
+	};
+	struct pipeline_shape shape;
+	const uint32_t *pixels;
+	uint32_t readback;
+	uint32_t vertices;
+	uint32_t colour;
+	uint32_t wanted;
+	size_t i;
+	VkResult status;
+	int matches;
+
+	/* A device without geometry shaders skips the stage. */
+	if (!run->geometry_shader) {
+		snprintf(run->skipped, sizeof(run->skipped), "no geometryShader");
+		return VK_SUCCESS;
+	}
+
+	/* The readback, the vertex and the colour image. */
+	status = vkstage_create_buffer(run, VKSTAGE_PIXELS * 4U, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &readback);
+	if (status != VK_SUCCESS)
+		return status;
+	status = vkstage_create_buffer(run, sizeof(point), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vertices);
+	if (status != VK_SUCCESS)
+		return status;
+	memcpy(run->mapped[vertices], point, sizeof(point));
+	status = vkstage_create_image(run, VK_FORMAT_R8G8B8A8_UNORM, VKSTAGE_SIZE, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, &colour);
+	if (status != VK_SUCCESS)
+		return status;
+
+	/* The pass and the pipeline: points in, the geometry shader's strip out, draw's fragment shader. */
+	status = vkstage_create_render_pass(run, 0, colour, 0);
+	if (status != VK_SUCCESS)
+		return status;
+	memset(&shape, 0, sizeof(shape));
+	shape.vertex = vkstage_point_vert;
+	shape.vertex_size = sizeof(vkstage_point_vert);
+	shape.geometry = vkstage_quad_geom;
+	shape.geometry_size = sizeof(vkstage_quad_geom);
+	shape.fragment = vkstage_colour_frag;
+	shape.fragment_size = sizeof(vkstage_colour_frag);
+	shape.attributes = attributes;
+	shape.attribute_count = 2;
+	shape.stride = sizeof(struct colour_vertex);
+	shape.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+	status = vkstage_create_pipeline(run, &shape);
+	if (status != VK_SUCCESS)
+		return status;
+
+	/* Draws the one point. */
+	status = vkstage_draw(run, vertices, 1, 0, colour);
+	if (status != VK_SUCCESS)
+		return status;
+
+	/* Inside the quad is the point's green, outside the background. */
+	pixels = run->mapped[readback];
+	for (i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+		wanted = probes[i].inside ? vkstage_rgba(0, 255, 0, 255) : vkstage_rgba(0, 0, 255, 255);
+		matches = vkstage_check_pixel(run, pixels, probes[i].x, probes[i].y, wanted);
+		if (!matches)
+			return VK_ERROR_UNKNOWN;
+	}
+
+	/* Succeeded: the quad is where the geometry shader put it and nowhere else. */
+	snprintf(run->seen, sizeof(run->seen), "quad 0x%08x, background 0x%08x", pixels[(VKSTAGE_SIZE / 2U) * VKSTAGE_SIZE + VKSTAGE_SIZE / 2U], pixels[2 * VKSTAGE_SIZE + 2]);
 	return VK_SUCCESS;
 }
 
@@ -1850,6 +1978,7 @@ vkstage_destroy(
 		vkDestroyPipelineLayout(run->device, run->pipeline_layout, NULL);
 		vkDestroyDescriptorSetLayout(run->device, run->set_layout, NULL);
 		vkDestroySampler(run->device, run->sampler, NULL);
+		vkDestroyShaderModule(run->device, run->modules[2], NULL);
 		vkDestroyShaderModule(run->device, run->modules[1], NULL);
 		vkDestroyShaderModule(run->device, run->modules[0], NULL);
 		vkDestroyFramebuffer(run->device, run->framebuffer, NULL);

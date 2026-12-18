@@ -8,7 +8,7 @@ REPO_ROOT      ?= $(abspath $(WALLPAPERS_DIR)/../../..)
 BUILD          ?= $(REPO_ROOT)/build/$(if $(PLATFORM),$(PLATFORM),x86_64)
 PYTHON         ?= python3
 
-KEILAND_WALLPAPERS          ?= $(if $(filter wayland,$(CONFIG_USERLAND_PROGRAMS) $(USERLAND_PROGRAMS) $(ZEDBSD_USER_PROGRAMS)),y,n)
+KEILAND_WALLPAPERS          ?= $(if $(filter wayland,$(CONFIG_USERLAND_PROGRAMS)),y,n)
 KEILAND_WALLPAPER_DEFAULT   := Dawn
 KEILAND_WALLPAPER_GENERATED := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_WALLPAPER_NAMES     := $(filter-out $(KEILAND_WALLPAPER_DEFAULT),$(KEILAND_WALLPAPER_GENERATED))

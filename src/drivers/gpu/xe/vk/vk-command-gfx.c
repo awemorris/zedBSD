@@ -12,10 +12,11 @@
  * this file to drv_xe_gfx_command_graphics().  Every transfer of an image
  * -- a copy between a buffer and an image, between two images, a scaled
  * blit, a clear -- is made of GPU rectangles (vk-blit.c) over the surfaces
- * of the levels and slices it names: a colour image is linear, a depth or
- * stencil plane is in Tile4, a multisampled image in Tile64, and the
- * surface state says which, so no operation here walks a tiled layout on
- * the CPU.
+ * of the levels and slices it names: a colour image is linear rows, or in
+ * Tile4 when it has one level and one layer and no shader stores to it, a
+ * depth or stencil plane is in Tile4, a multisampled image in Tile64, and
+ * the surface state says which, so no operation here walks a tiled layout
+ * on the CPU.
  *
  * A multisampled colour image is filled on every sample at once, copied
  * sample by sample, and resolved (vkCmdResolveImage, a subpass's resolve
@@ -191,9 +192,9 @@ drv_xe_gfx_command_graphics(
 
 /*
  * Describes one mip level of one slice of an image (an array layer, or a
- * depth of a 3D image) as the linear surface it is, in its own format;
- * EINVAL for a level or a slice the image does not have or an image with
- * no storage, with the level and the slice named in the log.
+ * depth of a 3D image) as the surface it is (linear rows or Tile4), in its
+ * own format; EINVAL for a level or a slice the image does not have or an
+ * image with no storage, with the level and the slice named in the log.
  */
 static int
 xe_image_surface(
@@ -302,6 +303,8 @@ xe_image_plane_surface(
 	surface->format = VK_FORMAT_S8_UINT;
 	surface->tiled = XE_GFX_SURFACE_TILE4;
 	surface->samples = 1U;
+	surface->gen = image->gen;
+	surface->memory = image->memory;
 	if (image->samples > 1U) {
 		surface->tiled = XE_GFX_SURFACE_TILE64;
 		surface->samples = image->samples;
@@ -362,6 +365,8 @@ xe_nv12_plane_surface(
 	if (image->linear != 0U)
 		surface->tiled = XE_GFX_SURFACE_LINEAR;
 	surface->samples = 1U;
+	surface->gen = image->gen;
+	surface->memory = image->memory;
 
 	/* Refuses a picture that is not bound to storage. */
 	if (surface->va == 0U)
@@ -906,6 +911,8 @@ xe_execute_buffer_image_copy(
 	buffer_surface.format = buffer_format;
 	buffer_surface.tiled = XE_GFX_SURFACE_LINEAR;
 	buffer_surface.samples = 1U;
+	buffer_surface.gen = NULL;
+	buffer_surface.memory = buffer->memory;
 	if (buffer_surface.va == 0U)
 		return EINVAL;
 
@@ -2393,7 +2400,7 @@ xe_plane_window(
 
 	/* The tile of the plane's texel: the pitch of a plane one texel wide is one row of a tile. */
 	texel_bytes = drv_xe_gfx_format_bytes(plane->format);
-	error = drv_xe_gfx_tile64_layout(texel_bytes, 1U, 0, 1U, 1U, &tile);
+	error = drv_xe_gfx_tile64_layout(plane->gen, texel_bytes, 1U, 0, 1U, 1U, &tile);
 	if (error != 0)
 		return EINVAL;
 	tile_width = tile.pitch / texel_bytes;

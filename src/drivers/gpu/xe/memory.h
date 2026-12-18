@@ -102,6 +102,29 @@ struct xe_range {
 };
 
 /*
+ * What one used run of the GGTT maps, kept for drv_xe_ggtt_restore() to
+ * write the run's entries back after the table was lost (a sleep).
+ *
+ * The run starts at ggtt_address and is bytes long (whole pages); its
+ * pages map address onward, page after page: a bus address of system
+ * memory, or with device_memory the address a stolen page's entry names
+ * (counted from the start of BAR 2; a firmware plane's run of stolen
+ * pages), each with pat_index.  A GGTT
+ * range may hold several records (a firmware plane's range is kept as
+ * the runs its entries name).  The records hang from the device's memory
+ * in a list (next), allocated by the bind and freed by the unbind, under
+ * the GGTT lock.
+ */
+struct xe_ggtt_binding {
+	struct xe_ggtt_binding *next;
+	uint64_t ggtt_address;
+	uint64_t address;
+	uint64_t bytes;
+	unsigned pat_index;
+	unsigned device_memory;
+};
+
+/*
  * The used ranges of one address space (the GGTT, or the stolen memory),
  * kept sorted and apart.
  *
@@ -192,6 +215,43 @@ drv_xe_pt_page_entry(
 	uint64_t *entry);
 
 /*
+ * The tiles in a row of the display page table that maps a Tile4 frame
+ * (the display reads a tiled frame through the table with a row of the
+ * tiles' count rounded up to a power of two, at least 8): the frame's
+ * width in tiles of 32 pixels of 4 bytes rounded up like that.  The plane
+ * is given the frame's own stride in tiles, which the display rounds the
+ * same way, so 0 is returned for a frame whose stride would round
+ * differently, which the table cannot serve.
+ */
+uint32_t
+drv_xe_dpt_tile4_pitch(
+	uint32_t width,
+	uint32_t stride);
+
+/* The bytes of the display page table of a Tile4 frame of the given width and height, whole pages (0 for a stride it cannot serve). */
+uint64_t
+drv_xe_dpt_tile4_bytes(
+	uint32_t width,
+	uint32_t stride,
+	uint32_t height);
+
+/*
+ * Fills the display page table of a Tile4 frame whose first page is at a
+ * bus address: each row of the table has pitch entries, the first of
+ * them the frame's tiles of that row of tiles (GGTT-format entries) and the
+ * rest unused, left zero.  Returns 0, or EINVAL for a stride the table
+ * cannot serve or the encoding's.
+ */
+int
+drv_xe_dpt_tile4_fill(
+	uint64_t *table,
+	uint64_t bus_address,
+	uint32_t width,
+	uint32_t stride,
+	uint32_t height,
+	unsigned pat_index);
+
+/*
  * Encodes a page-table entry that points at a table one level down.
  * Returns 0, or EINVAL (a table entry names only indices 0 to 3).
  */
@@ -237,6 +297,20 @@ drv_xe_stolen_decode(
 	uint64_t reserved,
 	uint64_t *stolen_bytes,
 	uint64_t *reserved_bytes);
+
+/*
+ * Chooses where the data stolen memory lies in system memory: the PCI
+ * function's base of it (the two config words) where that is not 0, else
+ * the device's own register (all 64 bits read).  Returns the address with
+ * its low 20 bits dropped, or 0 when neither names one; *from_register is
+ * set to 1 when the register's value was used.
+ */
+uint64_t
+drv_xe_stolen_physical(
+	uint32_t bsm_low,
+	uint32_t bsm_high,
+	uint64_t dsm_register,
+	unsigned *from_register);
 
 /*
  * Works out how many bytes of GGTT a lit plane reads from its control,

@@ -16,6 +16,7 @@
 #include "early-init-policy.h"
 #include "../defs.h"
 #include "../space.h"
+#include "../debug-log.h"
 
 #define AMD64_IOAPIC_ROUTE_COUNT 64
 
@@ -67,8 +68,8 @@ amd64_ioapic_init(
 	/* Maps and validates each controller in firmware order. */
 	controller_count = 0;
 	for (index = 0; index < acpi->ioapic_count; index++) {
-		hal_printf(
-			"A64 IOAPIC BEGIN index=%u address=%08X gsi=%u\n",
+		amd64_hal_debugf(
+			"hal: I/O APIC %u at %08X, GSI base %u\n",
 			index,
 			acpi->ioapics[index].address,
 			acpi->ioapics[index].gsi_base);
@@ -79,7 +80,7 @@ amd64_ioapic_init(
 			4096,
 			&mmio);
 		if (error != HAL_OK) {
-			hal_printf("A64 IOAPIC MAP FAIL index=%u\n", index);
+			hal_printf("hal: I/O APIC %u could not be mapped\n", index);
 			return HAL_ERR_UNSUPPORTED;
 		}
 
@@ -112,7 +113,7 @@ amd64_ioapic_init(
 		if (policy != AMD64_IOAPIC_POLICY_OK) {
 			policy_name = amd64_ioapic_policy_result_name(policy);
 			hal_printf(
-				"A64 IOAPIC TOPOLOGY FAIL index=%u version=%08X "
+				"hal: I/O APIC %u topology is invalid: version=%08X "
 				"gsi=%u pins=%u result=%s\n",
 				index,
 				version,
@@ -125,8 +126,8 @@ amd64_ioapic_init(
 		/* Publishes this controller for subsequent overlap checks. */
 		ranges[index].gsi_base = controllers[index].gsi_base;
 		ranges[index].redirections = controllers[index].redirections;
-		hal_printf(
-			"A64 IOAPIC READY index=%u version=%08X pins=%u\n",
+		amd64_hal_debugf(
+			"hal: I/O APIC %u is ready: version=%08X pins=%u\n",
 			index,
 			version,
 			controllers[index].redirections);
@@ -143,7 +144,7 @@ amd64_ioapic_init(
 		error = write_route((int)index, bootstrap_apic_id, 1);
 		if (error != HAL_OK) {
 			hal_printf(
-				"A64 IOAPIC ROUTE FAIL irq=%u gsi=%u\n",
+				"hal: I/O APIC route failed: irq=%u gsi=%u\n",
 				index,
 				irq_gsi[index]);
 			return HAL_ERR_UNSUPPORTED;
@@ -165,7 +166,7 @@ amd64_ioapic_init(
 
 	/* Reports the completely routed controller set. */
 	hal_printf(
-		"A64 IOAPIC ROUTING READY controllers=%u destination=%u\n",
+		"hal: I/O APIC routing is ready; controllers: %u, destination APIC id: %u\n",
 		controller_count,
 		bootstrap_apic_id);
 

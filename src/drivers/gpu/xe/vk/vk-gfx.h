@@ -42,6 +42,7 @@
 
 struct xe_user_object;
 struct xe_vk_device;
+struct xe_vk_gen;
 struct xe_vk_session;
 struct xe_shader_binary;
 struct i915_wire_reader;
@@ -191,6 +192,17 @@ struct xe_gfx_memory {
 	unsigned write_combine;
 
 	/*
+	 * Nonzero for memory another process or the display also reads or
+	 * writes: an import of another open's resource, or an allocation
+	 * declared for export.  The executor's commands then name it with
+	 * external_mocs, the device's MOCS for shared memory (write-through
+	 * past the GPU's caches where the display needs it), instead of the
+	 * MOCS of its own state.
+	 */
+	unsigned external;
+	uint32_t external_mocs;
+
+	/*
 	 * The NV12 pictures bound to the allocation, and where the first one
 	 * lies: an export of the blob describes it when it is the only one
 	 * (drv_xe_render_describe_nv12).  The record outlives the image, as
@@ -234,6 +246,12 @@ struct xe_gfx_buffer {
  * drv_xe_gfx_image_layout()).  A 1D image is a 2D image one texel high.
  */
 struct xe_gfx_image {
+	/*
+	 * The generation's table of the device the image was created on: its
+	 * Tile64 tiles' shape lays out a multisampled image.
+	 */
+	const struct xe_vk_gen *gen;
+
 	/* The VkFormat, the extent and the usage the image was created with. */
 	uint32_t format;
 	uint32_t width;
@@ -586,8 +604,9 @@ struct xe_gfx_pipeline {
 	/* The bind point the pipeline is bound at: VK_PIPELINE_BIND_POINT_GRAPHICS (zero) or _COMPUTE. */
 	uint32_t bind_point;
 
-	/* The vertex and fragment shader modules; NULL when a stage is absent. */
+	/* The vertex, geometry and fragment shader modules; NULL when a stage is absent (a pipeline need not have a geometry stage). */
 	struct xe_gfx_shader *vertex;
+	struct xe_gfx_shader *geometry;
 	struct xe_gfx_shader *fragment;
 
 	/* The vertex buffer bindings: the binding number, the stride and the VkVertexInputRate. */
@@ -766,6 +785,7 @@ struct xe_gfx_pipeline {
 
 	/* The kernels the executor's compiler made; NULL until the pipeline is prepared. */
 	struct xe_shader_binary *vs_binary;
+	struct xe_shader_binary *gs_binary;
 	struct xe_shader_binary *fs_binary;
 
 	/*
@@ -835,6 +855,20 @@ struct xe_gfx_surface {
 	 * samples of a colour surface the sample mask lets through.
 	 */
 	uint32_t samples;
+
+	/*
+	 * The generation's table of the device whose image the surface
+	 * describes (the shape of its Tile64 tiles); NULL for a buffer's
+	 * surface, which is never in Tile64.
+	 */
+	const struct xe_vk_gen *gen;
+
+	/*
+	 * The allocation the surface lies in, for its MOCS: memory shared
+	 * with another device or process takes the device's external MOCS
+	 * (drv_xe_gfx_memory_mocs()); NULL reads as the executor's own.
+	 */
+	const struct xe_gfx_memory *memory;
 };
 
 /*
@@ -1219,6 +1253,30 @@ int drv_xe_gfx_rec_dispatch(struct xe_vk_session *session, uint32_t opcode, stru
 uint8_t *drv_xe_gfx_memory_cpu(struct xe_gfx_memory *memory, uint64_t offset, uint64_t bytes);
 void drv_xe_gfx_memory_release(struct xe_gfx_memory *memory);
 uint64_t drv_xe_gfx_memory_va(struct xe_gfx_memory *memory, uint64_t offset);
+
+/*
+ * Returns the MOCS the executor's commands name a resource of memory
+ * with: memory's external_mocs when it is shared with another process or
+ * the display (struct xe_gfx_memory's external), else mocs, the caller's
+ * MOCS for the executor's own.
+ *
+ * memory: NULL (a resource not bound) or an allocation.  Cannot fail.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_mocs: an
+ * external buffer object takes the device's external MOCS).
+ */
+static inline uint32_t
+drv_xe_gfx_memory_mocs(
+	const struct xe_gfx_memory *memory,
+	uint32_t mocs)
+{
+	/* Shared memory takes the device's external MOCS. */
+	if (memory != NULL && memory->external != 0U)
+		return memory->external_mocs;
+
+	/* Succeeded: the executor's own memory takes the caller's. */
+	return mocs;
+}
 void drv_xe_gfx_memory_flush(const struct xe_gfx_memory *memory, const void *address, uint64_t bytes);
 
 /*

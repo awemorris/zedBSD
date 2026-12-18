@@ -95,15 +95,6 @@ override INTELBT_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override INTELBT_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,intelbt-firmware,$(INTELBT_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/intelbt/intelbt-firmware.notice,LICENCE.ibt_firmware,$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.ibt_firmware,3,$(INTELBT_FIRMWARE_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.ibt_firmware,4,$(INTELBT_FIRMWARE_FILES)),$(INTELBT_FIRMWARE_ZEDBSD_URL),$(INTELBT_FIRMWARE_BASE_URL)/$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.ibt_firmware,2,$(INTELBT_FIRMWARE_FILES))$(INTELBT_FIRMWARE_URL_SUFFIX),$(INTELBT_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,intelbt-firmware,$(filter intelbt-firmware,$(ZEDBSD_USER_PROGRAMS)),$(INTELBT_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(INTELBT_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error intelbt-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter intelbt-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: intelbt-firmware-license
-firmware-licenses-pending: intelbt-firmware-license-pending
-endif
 .PHONY: intelbt-firmware-license intelbt-firmware-license-pending
 intelbt-firmware-license:
 	@if test ! -d '$(INTELBT_FIRMWARE_CACHE_DIR)'; then $(INTELBT_FIRMWARE_LICENSE_COMMAND); fi
@@ -193,7 +184,7 @@ intelbt-firmware-cache:
 	repository='$(INTELBT_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(INTELBT_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

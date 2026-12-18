@@ -585,6 +585,13 @@ kwl_seat_motion_shell(
 			return 1;
 	}
 
+	/* The plain look's open popups and App Home take the motion they follow (not while a popup holds the grab). */
+	if (!server->glass && server->windowed && server->popup_grab == NULL) {
+		taken = kwl_plain_shell_motion(server);
+		if (taken)
+			return 1;
+	}
+
 	/* Succeeded: nothing of the compositor's took the motion. */
 	return 0;
 }
@@ -681,6 +688,11 @@ kwl_seat_button_shell(
 		server->buttons_down &= ~bit;
 	}
 
+	/* The release of a press the plain look's bar took is the bar's, whatever takes the buttons after it. */
+	taken = kwl_plain_bar_release(server, button, state);
+	if (taken)
+		return 1;
+
 	/*
 	 * A matching physical release is retired after delivery (kwl_seat_button_deliver)
 	 * so that a release over the titlebar/bar still reaches the pressed surface.
@@ -756,6 +768,13 @@ kwl_seat_button_shell(
 	taken = kwl_popup_button(server, button, state);
 	if (taken)
 		return 1;
+
+	/* The plain look's bar, App Home and open popups take the buttons they act on (not while a popup holds the grab). */
+	if (!server->glass && server->windowed && server->popup_grab == NULL) {
+		taken = kwl_plain_shell_button(server, button, state);
+		if (taken)
+			return 1;
+	}
 
 	/* The glass look takes the buttons it acts on (not while a popup holds the grab). */
 	if (server->glass && server->windowed && server->popup_grab == NULL) {
@@ -1176,6 +1195,17 @@ kwl_seat_key(
 		kwl_home_toggle(server, "super");
 	}
 
+	/* The plain look's tap opens and closes Home too, once its bar is up (Home brings the bar over a fullscreen window). */
+	if (tapped &&
+	    !server->glass &&
+	    !server->locked &&
+	    !server->greeter &&
+	    kwl_plain_bar_top(server) != 0 &&
+	    server->plain_bar.ready) {
+		printf("KWL SUPER home\n");
+		kwl_home_toggle(server, "super");
+	}
+
 	/*
 	 * The Windows key itself is the desktop's and reaches no client (the
 	 * 2026-10-05 user decision D9, plan/ws142/phase001); the modifier mask
@@ -1274,6 +1304,11 @@ kwl_seat_key(
 		if (taken)
 			return;
 		taken = kwl_titlebar_tab_key(server, key, state);
+		if (taken)
+			return;
+	} else {
+		/* The plain look's open popups and App Home. */
+		taken = kwl_plain_shell_key(server, time, key, state);
 		if (taken)
 			return;
 	}

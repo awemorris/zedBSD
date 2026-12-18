@@ -904,7 +904,7 @@ for the name.
 .BR net.tcpstats " (structure, read-only)"
 The state of every TCP socket, IPv4 and IPv6, and what it has done since it was
 created, to follow a transfer over time.
-The value is a header (version 4) followed by one entry for each socket.
+The value is a header (version 5) followed by one entry for each socket.
 The tables of each field and of the values below are in
 .IR docs/specs/tcp.md .
 .IP \(bu 3
@@ -1092,7 +1092,18 @@ BBR's state
 up, 6 ProbeRTT), the bandwidth its model uses in bytes a second,
 .IR bbr_bandwidth ,
 and the least round trip it keeps in microseconds,
-.IR bbr_min_rtt_us .
+.IR bbr_min_rtt_us ;
+and, with the bit
+.BR TCP_STATS_HAVE_TSQ ,
+the bytes the network devices hold of the connection,
+.IR tsq_held ,
+the bound that a device's refusal set on them as it has grown since
+(0: none),
+.IR tsq_ceiling ,
+and the shift of the pacing rate that gives the share the connection may keep
+queued (0 before a counted segment, 8 through a wireless device, 10 through any
+other),
+.IR tsq_rate_shift .
 .PP
 A count of a part of TCP the kernel does not have stays 0.
 .I features

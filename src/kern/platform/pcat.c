@@ -10,7 +10,7 @@
  *
  * Boot storage comes from the BIOS IDE units; PCI, USB, and the configured
  * network and graphics drivers are registered before the host bridge is
- * probed.  The debug console is the Bochs/QEMU port 0xe9 when enabled.
+ * probed.
  */
 
 #include "hal/hal.h"
@@ -535,23 +535,16 @@ kern_platform_block_device(
 }
 
 /*
- * Writes text to the debug console port.
+ * Discards debug text.
+ *
+ * The PC/AT has no debug output; every record stays in the log ring and on
+ * the console.
  */
 void
 kern_platform_debug_write(
 	const char *text)
 {
-	uint8_t c;
-
-	/* Emits every byte to port 0xe9 when the debug console is enabled. */
-	while (text != 0 && *text != '\0') {
-		c = (uint8_t)*text++;
-#ifdef HAL_PCAT_DEBUGCON
-		__asm__ volatile("outb %0,$0xe9" : : "a"(c));
-#else
-		(void)c;
-#endif
-	}
+	(void)text;
 }
 
 /*
@@ -825,7 +818,7 @@ log_early_console(void)
 	length = kern_strlen(text);
 
 	/* The lines, between two lines that name them. */
-	kern_logf("hal: the early console's lines follow (%u bytes, %u not kept)\n",
+	kern_logf_debug(KERN_LOG_CLASS_HAL, "hal: the early console's lines follow (%u bytes, %u not kept)\n",
 	    (unsigned)length, lost != NULL ? (unsigned)*lost : 0U);
 	error = kern_log_write_unblocked(text, length);
 	if (error != 0)
@@ -834,7 +827,7 @@ log_early_console(void)
 	/* The closing line starts on a line of its own. */
 	if (error == 0 && text[length - 1U] != '\n')
 		(void)kern_log_write_unblocked("\n", 1U);
-	kern_logf("hal: end of the early console's lines\n");
+	kern_logf_debug(KERN_LOG_CLASS_HAL, "hal: end of the early console's lines\n");
 }
 
 /* Probes the NVMe namespaces and the SATA disks behind AHCI. */

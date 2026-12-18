@@ -412,6 +412,7 @@ UNUSED_STUB(bsp_memory_source);
 UNUSED_STUB(bsp_mem_range);
 UNUSED_STUB(bsp_mem_range_count);
 UNUSED_STUB(bsp_physical_range_mappable);
+UNUSED_STUB(amd64_hal_debugf);
 UNUSED_STUB(hal_irq_send_eoi);
 UNUSED_STUB(hal_printf);
 UNUSED_STUB(hal_puts);

@@ -190,6 +190,10 @@
 #define XE2_3DPRIM_TRILIST			4U
 #define XE2_3DPRIM_TRISTRIP			5U
 #define XE2_3DPRIM_TRIFAN			6U
+#define XE2_3DPRIM_LINELIST_ADJ			9U
+#define XE2_3DPRIM_LINESTRIP_ADJ		10U
+#define XE2_3DPRIM_TRILIST_ADJ			11U
+#define XE2_3DPRIM_TRISTRIP_ADJ			12U
 #define XE2_3DPRIM_RECTLIST			15U
 
 /*
@@ -278,7 +282,7 @@
 
 /*
  * 3DSTATE_VFG: dword 1 bit 3 List Cut Index Enable, bit 4 the distribution
- * mode (0, round robin strict), bits 1:0 the granularity (0, the batch);
+ * mode (0, round robin strict), bits 1:0 the granularity (0, the batch; 1, whole instances);
  * dwords 2 and 3 the batch size scales of the lists of one, two, three and
  * more vertices (bits 2:0, 10:8, 18:16, 26:24 of dword 2), the strips and
  * the patches (bits 2:0 and 10:8 of dword 3) and the patch multiplier
@@ -289,6 +293,7 @@
  * (emit_3dstate_vfg: the scales 2, 1, 2, 0, 3 and 1 and the multiplier
  * 31).
  */
+#define XE2_VFG_INSTANCE_GRANULARITY		1U
 #define XE2_VFG_LIST_CUT_INDEX			(1U << 3)
 #define XE2_VFG_LIST_SCALES			((2U << 0) | (1U << 8) | (2U << 16) | (0U << 24))
 #define XE2_VFG_STRIP_PATCH_SCALES		((3U << 0) | (1U << 8) | (31U << 16))
@@ -296,17 +301,23 @@
 /*
  * The URB: allocations in 8 KiB chunks, entries in 64-byte units.  The
  * push constant space is 32 KiB, the first four chunks; the vertex stage
- * takes the chunks after it, at most 3832 entries.
+ * takes the chunks after it, at least 64 and at most 3832 entries, and a
+ * geometry stage the chunks after the vertex stage's, at least 2 and at
+ * most 1548 entries.
  *
  * Values referenced: Mesa 25.0.7 src/intel/common/intel_urb_config.c
- * (intel_get_urb_config: 8 KiB chunks), src/intel/dev/intel_device_info.c
- * (GFX8_FEATURES max_constant_urb_size_kb 32; XEHP_URB_MIN_MAX_ENTRIES
- * vertex 3832, which XE2_FEATURES keeps).
+ * (intel_get_urb_config: 8 KiB chunks, the geometry stage's two entries
+ * at least), src/intel/dev/intel_device_info.c (GFX8_FEATURES
+ * max_constant_urb_size_kb 32; XEHP_URB_MIN_MAX_ENTRIES vertex 64 to 3832
+ * and geometry 1548, which XE2_FEATURES keeps).
  */
 #define XE2_URB_CHUNK_KB			8U
 #define XE2_URB_PUSH_CONSTANT_KB		32U
 #define XE2_URB_VS_START_CHUNK			(XE2_URB_PUSH_CONSTANT_KB / XE2_URB_CHUNK_KB)
+#define XE2_URB_VS_MIN_ENTRIES			64U
 #define XE2_URB_VS_MAX_ENTRIES			3832U
+#define XE2_URB_GS_MIN_ENTRIES			2U
+#define XE2_URB_GS_MAX_ENTRIES			1548U
 
 /*
  * The hardware configuration table's key of the URB's size in KiB (one
@@ -320,7 +331,8 @@
 
 /*
  * 3DSTATE_SF dword 2 bits 30:29, the URB dereference block size (0, 32
- * entries); dword 3: the point width in bits 10:0 (u8.3, 8 is 1.0), bit 11
+ * entries; 1, one primitive's, which a geometry stage as the last stage
+ * wants); dword 3: the point width in bits 10:0 (u8.3, 8 is 1.0), bit 11
  * the width from state rather than from the vertex, the triangle fan's
  * provoking vertex in bits 26:25.  3DSTATE_CLIP dword 2: bit 8 the
  * non-perspective barycentrics, the fan's provoking vertex in bits 1:0;
@@ -330,6 +342,7 @@
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml and the files
  * it imports (3DSTATE_SF, 3DSTATE_CLIP).
  */
+#define XE2_SF_DEREF_PER_POLY			(1U << 29)
 #define XE2_SF_POINT_WIDTH_ONE			8U
 #define XE2_SF_POINT_WIDTH_FROM_STATE		(1U << 11)
 #define XE2_SF_FAN_PROVOKING_SHIFT		25U
@@ -528,7 +541,7 @@
  * instruction base (64-byte aligned), its samplers and binding table
  * entries (zero for none), the first payload register and the attributes
  * the fetcher delivers (vec4 slots), and the most threads.  A vertex
- * thread runs sixteen vertices.
+ * thread runs as many vertices as its kernel's width (sixteen on Xe2).
  */
 struct xe2_vertex_stage {
 	uint32_t kernel_offset;
@@ -536,6 +549,32 @@ struct xe2_vertex_stage {
 	uint32_t binding_entries;
 	uint32_t grf_start;
 	uint32_t attributes;
+	uint32_t threads;
+};
+
+/*
+ * The geometry kernel in 3DSTATE_GS: the kernel's offset (64-byte aligned),
+ * the vertices of an input primitive, its samplers and binding table
+ * entries, the first payload register (six bits), the output topology, the
+ * output vertex in 32-byte units, the control data header in 32-byte
+ * units and its format (0 cut bits, 1 stream IDs), the times the shader
+ * runs for each primitive, nonzero when the payload carries the
+ * primitive's number, and the most threads.  A geometry thread runs one
+ * input primitive to a channel and takes its input vertices' URB handles in
+ * its payload (no vertex data is pushed).
+ */
+struct xe2_geometry_stage {
+	uint32_t kernel_offset;
+	uint32_t vertices_in;
+	uint32_t samplers;
+	uint32_t binding_entries;
+	uint32_t grf_start;
+	uint32_t topology;
+	uint32_t vertex_hwords;
+	uint32_t control_hwords;
+	uint32_t control_format;
+	uint32_t invocations;
+	uint32_t primitive_id;
 	uint32_t threads;
 };
 
@@ -603,6 +642,15 @@ struct xe2_depth_surface {
  */
 #define XE2_PS_POLY_PACK16_FIXED		3U
 
+/*
+ * 3DSTATE_GS dword 6 bit 10, Include Vertex Handles: the payload carries
+ * the input vertices' URB handles, from which the kernel pulls its inputs.
+ *
+ * Value referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml (3DSTATE_GS:
+ * Include Vertex Handles).
+ */
+#define XE2_GS_INCLUDE_VERTEX_HANDLES		(1U << 10)
+
 /* Packs a 3DSTATE_VS of an enabled vertex stage with statistics. */
 static inline void
 xe2_pack_vertex_shader(
@@ -629,6 +677,53 @@ xe2_pack_vertex_shader(
 	words[3] = (groups << 27) | ((stage->binding_entries & 0xffU) << 18);
 	words[6] = (stage->grf_start << 20) | (((stage->attributes + 1U) / 2U) << 11);
 	words[7] = ((stage->threads - 1U) << 22) | (1U << 10) | 1U;
+}
+
+/*
+ * Packs a 3DSTATE_GS of an enabled geometry stage with statistics.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
+ * (emit_3dstate_gs).
+ */
+static inline void
+xe2_pack_geometry_shader(
+	uint32_t words[XE2_GS_DWORDS],
+	const struct xe2_geometry_stage *stage)
+{
+	uint32_t groups;
+	uint32_t index;
+
+	/* Clears the words: the fields not set below stay zero. */
+	for (index = 0U; index < XE2_GS_DWORDS; index++)
+		words[index] = 0U;
+
+	/* The samplers in groups of four, none when the kernel samples nothing. */
+	groups = (stage->samplers + 3U) / 4U;
+
+	/*
+	 * The kernel; the vertices of an input primitive, the samplers and the
+	 * binding table entries; the first payload register (bits 3:0, and
+	 * bits 5:4 in bits 30:29), no vertex data read, the input vertices'
+	 * handles included, the output topology and the output vertex's size
+	 * in 16-byte units less one; the stage enabled, the primitive's number
+	 * when asked, statistics, the instances of a primitive less one and the
+	 * control data header's size; the threads less one and the control
+	 * data's format.
+	 */
+	words[0] = XE2_3D_HEADER(XE2_CMD_GS, XE2_GS_DWORDS);
+	words[1] = stage->kernel_offset & ~63U;
+	words[3] = (stage->vertices_in & 0x3fU) | ((stage->binding_entries & 0xffU) << 18) | (groups << 27);
+	words[6] = (stage->grf_start & 0xfU) |
+	    XE2_GS_INCLUDE_VERTEX_HANDLES |
+	    (stage->topology << 17) |
+	    ((stage->vertex_hwords * 2U - 1U) << 23) |
+	    (((stage->grf_start >> 4) & 0x3U) << 29);
+	words[7] = 1U |
+	    ((stage->primitive_id != 0U ? 1U : 0U) << 4) |
+	    (1U << 10) |
+	    ((stage->invocations - 1U) << 15) |
+	    (stage->control_hwords << 20);
+	words[8] = (stage->threads - 1U) | (stage->control_format << 31);
 }
 
 /* Packs a 3DSTATE_PS of a SIMD16 pixel kernel 0. */
@@ -697,7 +792,9 @@ xe2_pack_depth_surface(
 
 /*
  * Packs a 3DSTATE_VFG: round robin strict over batches of vertices, the
- * cut index of a list taken when primitive restart is on.
+ * cut index of a list taken when primitive restart is on.  The granularity
+ * stays at the batch; xe_vk_gen_xe2_vfg() (vk-gen.c) raises it to whole
+ * instances when the caller asks.
  */
 static inline void
 xe2_pack_vfg(

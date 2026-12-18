@@ -42,6 +42,13 @@ static uint8_t ascii_font[ASCII_GLYPHS][GLYPH_HEIGHT]
 	__attribute__((section(".vfs_bss")));
 static int font_valid __attribute__((section(".vfs_bss")));
 
+/*
+ * Whether ascii_font is the built-in VGA 8x16 font, as opposed to the BIOS
+ * font the boot loader handed over.  It is set with font_valid and lives in
+ * the same section for the same reason.
+ */
+static int font_builtin __attribute__((section(".vfs_bss")));
+
 static void plane2_access_begin(uint8_t saved[5], int writing);
 static uint8_t indexed_read(uint16_t index_port, uint16_t data_port, uint8_t index);
 static void out8(uint16_t port, uint8_t value);
@@ -66,6 +73,7 @@ drv_pcat_font_init(
 	boot_font = kern_boot_handoff("pcat.boot-font");
 	if (boot_font != NULL) {
 		kern_memcpy(ascii_font, boot_font, sizeof(ascii_font));
+		font_builtin = 0;
 		font_valid = 1;
 		kern_logf("graphics: BIOS 8x16 ASCII font handoff accepted\n");
 
@@ -75,8 +83,23 @@ drv_pcat_font_init(
 
 	/* UEFI has no VGA BIOS font handoff and may not expose VGA plane 2. */
 	kern_memcpy(ascii_font, drv_pcat_vgafont16, sizeof(ascii_font));
+	font_builtin = 1;
 	font_valid = 1;
 	kern_logf("graphics: built-in VGA 8x16 font selected\n");
+}
+
+/*
+ * Reports whether the font is the built-in VGA 8x16 font.
+ */
+int
+drv_pcat_font_builtin(
+	void)
+{
+	/* Selects the font first when nothing has yet. */
+	if (!font_valid)
+		drv_pcat_font_init();
+
+	return font_builtin;
 }
 
 /*

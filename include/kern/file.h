@@ -274,6 +274,12 @@ struct file {
 	struct readahead_state f_readahead;
 	volatile uint64_t f_write_error_cursor;
 	volatile uint64_t f_metadata_error_cursor;
+	/*
+	 * A number given when the description is taken, from a counter that
+	 * only goes up.  It is never zero and is not reused, so it tells two
+	 * open descriptions apart without showing where one lives.
+	 */
+	uint64_t f_serial;
 	struct path f_path;
 	struct inode *f_inode;
 	struct inode *f_vm_inode;

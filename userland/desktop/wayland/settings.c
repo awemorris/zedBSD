@@ -95,6 +95,9 @@ static void settings_apply(struct kwl_server *server, const char *name, int star
 static void settings_apply_all(struct kwl_server *server, int starting);
 static void settings_apply_wallpaper(struct kwl_server *server, int starting);
 static void settings_apply_opacity(struct kwl_server *server);
+static unsigned settings_look_solid(unsigned glass, unsigned greeter, int value);
+static void settings_look_default(struct kwl_settings_store *store, const struct kwl_server *server);
+static void settings_apply_look(struct kwl_server *server, int starting);
 static void settings_apply_number(struct kwl_server *server, const char *name, int32_t *target);
 static void settings_apply_repeat(struct kwl_server *server, int starting);
 static void settings_apply_appearance(struct kwl_server *server, int starting);
@@ -172,6 +175,9 @@ kwl_settings_open(
 	/* Makes the command line's wallpaper the wallpaper's default. */
 	if (server->wallpaper_path != NULL)
 		kwl_settings_store_default(store, "wallpaper", server->wallpaper_path);
+
+	/* Makes the command line's look (--solid) the look's default. */
+	settings_look_default(store, server);
 
 	/* Makes the command line's opacity, in whole percent, the opacity's default. */
 	percent = (int)(server->window_opacity * 100.0f + 0.5f);
@@ -577,6 +583,13 @@ settings_apply(
 		return;
 	}
 
+	/* Chooses the glass look or the solid look, at the start. */
+	differs = strcmp(name, "desktop.look");
+	if (differs == 0) {
+		settings_apply_look(server, starting);
+		return;
+	}
+
 	/* Sets a mouse's speed, acceleration and wheel's direction (ws089-p024). */
 	differs = strcmp(name, "mouse.speed");
 	if (differs == 0) {
@@ -896,7 +909,8 @@ settings_apply_wallpaper(
  * decision of 2026-10-06: the slider is the windows' contents' opacity
  * alone and a switch makes the panels solid; it replaced BUG-171's
  * decision B, where 100 chosen made them solid).  The title bars stay
- * glass either way.
+ * glass either way.  The solid look has them opaque, whatever the
+ * settings hold.
  */
 static void
 settings_apply_opacity(
@@ -930,6 +944,13 @@ settings_apply_opacity(
 			panels_opaque = 1U;
 	}
 
+	/* The solid look's windows are opaque, whatever was chosen (the settings keep the choice). */
+	if (server->glass_solid != 0U) {
+		opacity = 1.0f;
+		percent = 100;
+		panels_opaque = 1U;
+	}
+
 	/* The same opacity and panels change nothing. */
 	if (opacity == server->window_opacity && panels_opaque == server->panels_opaque)
 		return;
@@ -944,6 +965,74 @@ settings_apply_opacity(
 	if (panels_opaque != 0U)
 		panels = "opaque";
 	printf("KWL PREFERENCES key=window.opacity applied value=%d panels=%s\n", percent, panels);
+}
+
+/*
+ * Tells whether a session draws the solid look: only the glass look's
+ * session (not the login screen, which is always glass) and only the value 1
+ * of desktop.look.
+ */
+static unsigned
+settings_look_solid(
+	unsigned glass,
+	unsigned greeter,
+	int value)
+{
+	/* The login screen and the plain look have no solid look. */
+	if (glass == 0U || greeter != 0U)
+		return 0U;
+
+	return value == 1 ? 1U : 0U;
+}
+
+/* Makes the command line's look the look's default: --solid is desktop.look 1 while it is not chosen. */
+static void
+settings_look_default(
+	struct kwl_settings_store *store,
+	const struct kwl_server *server)
+{
+	const char *value;
+
+	/* The default is 1 when the command line asked for the solid look. */
+	value = "0";
+	if (server->glass_solid != 0U)
+		value = "1";
+	kwl_settings_store_default(store, "desktop.look", value);
+}
+
+/*
+ * Puts desktop.look into effect.  At the start the look is chosen by the
+ * value (the command line's, or the file's over it); afterwards the look the
+ * session draws stays, and the value is the next login's.
+ */
+static void
+settings_apply_look(
+	struct kwl_server *server,
+	int starting)
+{
+	struct kwl_settings_entry *entry;
+	int number;
+	int error;
+
+	/* Finds the setting; one the store does not hold changes nothing. */
+	entry = kwl_settings_store_find(server->settings, "desktop.look");
+	if (entry == NULL)
+		return;
+
+	/* Reads its value as a number; one that does not read changes nothing. */
+	error = kl_settings_key_number(entry->key, entry->value, &number);
+	if (error != 0)
+		return;
+
+	/* After the start the drawing stays as it is. */
+	if (!starting) {
+		printf("KWL PREFERENCES key=desktop.look applied=next-session value=%d\n", number);
+		return;
+	}
+
+	/* The look is chosen before it is made, and the windows' opacity follows it (it was put into effect before the look was known). */
+	server->glass_solid = settings_look_solid(server->glass, server->greeter, number);
+	settings_apply_opacity(server);
 }
 
 /* Sets a number the desktop uses to the setting's value when it differs, and logs it. */
@@ -1584,6 +1673,7 @@ settings_result_of(
 	case EPERM:
 		return KL_SYSTEM_RESULT_DENIED;
 	case ENOENT:
+	case ENOTSUP:
 		return KL_SYSTEM_RESULT_UNSUPPORTED;
 	case ENODEV:
 		return KL_SYSTEM_RESULT_UNAVAILABLE;

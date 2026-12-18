@@ -13,6 +13,7 @@
 
 #include <hal/hal.h>
 #include "timecounter-policy.h"
+#include "../debug-log.h"
 
 #define CPUID_TSC_RATIO_LEAF  0x00000015U
 #define TSC_FREQUENCY_MIN_HZ  1000000ULL
@@ -393,8 +394,13 @@ amd64_timecounter_cas_selftest(void)
 	r2 = amd64_timecounter_monotonic_max(&slot, 120U);
 	ok2 = (r2 == 120U && slot == 120U);
 
-	hal_printf("A64 TIMECOUNTER CAS-SELFTEST 120-then-110=%s 110-then-120=%s\n",
-	    ok1 ? "PASS" : "FAIL", ok2 ? "PASS" : "FAIL");
+	if (ok1 && ok2) {
+		amd64_hal_debugf("hal: timecounter CAS self-test: 120-then-110=%s 110-then-120=%s\n",
+		    "passed", "passed");
+	} else {
+		hal_printf("hal: timecounter CAS self-test failed: 120-then-110=%s 110-then-120=%s\n",
+		    ok1 ? "passed" : "failed", ok2 ? "passed" : "failed");
+	}
 }
 
 /*
@@ -461,7 +467,7 @@ amd64_timecounter_read_guarded(
 
 				if (__atomic_exchange_n(&regress_logged, 1U,
 				    __ATOMIC_RELAXED) == 0U)
-					hal_printf("A64 TIMECOUNTER REGRESS raw=%u:%u "
+					hal_printf("hal: timecounter went backward: raw=%u:%u "
 					    "last=%u:%u backstep=%u hz=%u:%u\n",
 					    (unsigned)(before >> 32), (unsigned)before,
 					    (unsigned)(raw >> 32), (unsigned)raw,

@@ -433,7 +433,12 @@ static VkResult present_native(struct wsi_present_job *job, const VkPresentInfoK
 static VkBool32 present_early(const struct wsi_present_job *job);
 static void present_finish(struct wsi_present_job *job, const VkPresentInfoKHR *info, VkResult error);
 static VkResult present_combine(VkResult first, VkResult second);
-static VkResult swapchain_device_lost(struct VkDevice_T *device);
+static VkResult swapchain_device_lost_at(struct VkDevice_T *device, int line);
+#define swapchain_device_lost(device) swapchain_device_lost_at((device), __LINE__)
+static void swapchain_chain_error_at(struct vulkan_swapchain *chain, VkResult error, int line);
+
+/* A chain's failure names the place that fixed it, as the core's device and context failures do. */
+#define swapchain_chain_error(chain, error) swapchain_chain_error_at((chain), (error), __LINE__)
 static VkResult present_worker_get(struct VkQueue_T *queue, enum wsi_lane lane, struct wsi_queue_worker **result);
 static struct wsi_queue_worker *present_worker_find(struct VkQueue_T *queue, enum wsi_lane lane);
 static void present_lane(struct wsi_present_job *job);
@@ -4228,18 +4233,42 @@ present_combine(
 
 /* Records failure when the library can no longer preserve ordinary resource state. */
 static VkResult
-swapchain_device_lost(
-	struct VkDevice_T *device)
+swapchain_device_lost_at(
+	struct VkDevice_T *device,
+	int line)
 {
 	/* The core's device error makes later queue and acquire operations fail consistently. */
-	vulkan_device_error(device, VK_ERROR_DEVICE_LOST);
+	vulkan_device_error_at(device, VK_ERROR_DEVICE_LOST, __FILE__, line);
 
 	/* Makes subsequent renderer commands observe the same terminal device loss. */
 	if (device->object.context != NULL)
-		vulkan_context_error(device->object.context, VK_ERROR_DEVICE_LOST);
+		vulkan_context_error_at(device->object.context, VK_ERROR_DEVICE_LOST, __FILE__, line);
 
 	/* A consumed transaction cannot be reported as an unchanged allocation failure. */
 	return VK_ERROR_DEVICE_LOST;
+}
+
+/*
+ * Keeps a failure on the chain for its later operations; the first one that
+ * is not a stale chain (one the surface outgrew) is named for the log.
+ */
+static void
+swapchain_chain_error_at(
+	struct vulkan_swapchain *chain,
+	VkResult error,
+	int line)
+{
+	VkResult previous;
+
+	/* The later failure replaces the earlier one, as a plain store did. */
+	previous = __atomic_exchange_n(&chain->error, error, __ATOMIC_ACQ_REL);
+
+	/* A resize makes a chain out of date in ordinary use, which is no loss to name. */
+	if (previous == VK_SUCCESS && error != VK_SUCCESS && error != VK_ERROR_OUT_OF_DATE_KHR)
+		vulkan_lost_report("chain", __FILE__, line, error);
+
+	/* Succeeded: the chain's later operations read the failure. */
+	return;
 }
 
 /* Copies a rendered optimal image into exportable linear GPU storage. */
@@ -4581,7 +4610,7 @@ present_worker_main(
 
 			/* Success does not clear an earlier terminal asynchronous error. */
 			if (native_error < VK_SUCCESS)
-				__atomic_store_n(&chain->error, native_error, __ATOMIC_RELEASE);
+				swapchain_chain_error(chain, native_error);
 		}
 
 		/* A logged cursor present reports its route and times before the job retires. */
@@ -5508,7 +5537,7 @@ present_fast(
 
 	/* A failure stays on the chain for its later operations, as a worker's would. */
 	if (error < VK_SUCCESS)
-		__atomic_store_n(&chain->error, error, __ATOMIC_RELEASE);
+		swapchain_chain_error(chain, error);
 	job->results[0] = error;
 
 	/* A logged cursor present reports itself now that every lock is released. */

@@ -66,14 +66,25 @@ xe_command(
 	const void *buffer,
 	uint32_t bytes)
 {
+	struct xe_device *device;
 	struct xe_session *session;
+	int error;
 
-	UNUSED_PARAMETER(opaque);
-
+	device = opaque;
 	session = private_session;
 
+	/* The stream's jobs reach the GPU, so the device is awake until the stream is through. */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0)
+		return error;
+
 	/* The executor decodes and runs the stream. */
-	return xe_command_render(session, buffer, bytes);
+	error = xe_command_render(session, buffer, bytes);
+
+	drv_xe_rpm_put(&device->rpm);
+
+	/* The stream's result. */
+	return error;
 }
 
 /* Accepts a stream or an empty marker with a completion. */
@@ -87,26 +98,40 @@ xe_command_submit(
 	uint32_t timeline,
 	struct drv_gpu_completion *completion)
 {
+	struct xe_device *device;
 	struct xe_session *session;
 	int error;
 
-	UNUSED_PARAMETER(opaque);
 	UNUSED_PARAMETER(flags);
 
+	device = opaque;
 	session = private_session;
 
 	/* Every accepted submission owes exactly one completion. */
 	if (completion == NULL)
 		return EINVAL;
 
-	/* An empty submission is a marker on the timeline. */
-	if (bytes == 0U)
-		return xe_submit_marker(session, timeline, completion);
-
-	/* A stream runs at once; a refused one keeps no completion. */
-	error = xe_command_render(session, buffer, bytes);
+	/* The marker's job and the stream's jobs reach the GPU, so the device is awake until the submission is through. */
+	error = drv_xe_rpm_get(&device->rpm);
 	if (error != 0)
 		return error;
+
+	/* An empty submission is a marker on the timeline; a stream runs at once. */
+	if (bytes == 0U) {
+		error = xe_submit_marker(session, timeline, completion);
+	} else {
+		error = xe_command_render(session, buffer, bytes);
+	}
+
+	drv_xe_rpm_put(&device->rpm);
+
+	/* A refused submission keeps no completion. */
+	if (error != 0)
+		return error;
+
+	/* A marker's completion comes with its job. */
+	if (bytes == 0U)
+		return 0;
 
 	/* Succeeded: the stream ran, and its completion is delivered now. */
 	drv_gpu_complete(completion, 0);

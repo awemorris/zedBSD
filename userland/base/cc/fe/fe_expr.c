@@ -460,6 +460,7 @@ parse_cast(
 {
 	struct fe_expr *node;
 	struct fe_expr *operand;
+	struct fe_expr *typeof_operand;
 	const struct fe_token *token;
 	const struct fe_type *type;
 	struct zc_loc loc;
@@ -499,7 +500,7 @@ parse_cast(
 
 	/* Reads the type name and the closing parenthesis. */
 	errors_before = ctx->diag->error_count;
-	type = fe_parse_type_name(ctx);
+	type = fe_parse_type_name(ctx, &typeof_operand);
 	expect_closing(ctx, FE_P_RPAREN, "the type name of a cast", errors_before);
 
 	/* A brace after the type name is a compound literal, which only the later standards have. */
@@ -514,6 +515,7 @@ parse_cast(
 
 	node = fe_expr_new(ctx, FE_E_CAST, &loc);
 	node->type_operand = type;
+	node->typeof_operand = typeof_operand;
 	node->left = operand;
 
 	/* Succeeded: the cast. */
@@ -533,6 +535,7 @@ parse_unary(
 {
 	struct fe_expr *node;
 	struct fe_expr *operand;
+	struct fe_expr *typeof_operand;
 	const struct fe_token *token;
 	const struct fe_type *type;
 	struct zc_loc loc;
@@ -631,7 +634,7 @@ parse_unary(
 		fe_advance(&ctx->lexer);
 
 		errors_before = ctx->diag->error_count;
-		type = fe_parse_type_name(ctx);
+		type = fe_parse_type_name(ctx, &typeof_operand);
 		expect_closing(ctx, FE_P_RPAREN, "the type name of sizeof", errors_before);
 
 		/* A brace after the type name makes the operand a compound literal (C99 6.5.3.4: the operand is a unary expression). */
@@ -647,6 +650,7 @@ parse_unary(
 
 		node = fe_expr_new(ctx, FE_E_SIZEOF_TYPE, &loc);
 		node->type_operand = type;
+		node->typeof_operand = typeof_operand;
 
 		/* Succeeded: the size of a type. */
 		return node;
@@ -1068,7 +1072,7 @@ parse_va_builtin(
 
 		starts_type = fe_is_type_name_start(ctx, 0);
 		if (starts_type != 0) {
-			node->type_operand = fe_parse_type_name(ctx);
+			node->type_operand = fe_parse_type_name(ctx, NULL);
 		} else {
 			token = fe_peek(&ctx->lexer, 0);
 			zc_error(ctx->diag, &token->loc, "expected a type name in __builtin_va_arg");
@@ -1165,7 +1169,7 @@ parse_offsetof(
 	/* Reads the type of the structure or union. */
 	starts_type = fe_is_type_name_start(ctx, 0);
 	if (starts_type != 0) {
-		node->type_operand = fe_parse_type_name(ctx);
+		node->type_operand = fe_parse_type_name(ctx, NULL);
 	} else {
 		token = fe_peek(&ctx->lexer, 0);
 		zc_error(ctx->diag, &token->loc, "expected a type name in __builtin_offsetof");
@@ -1812,7 +1816,7 @@ parse_storage_literal(
 	/* Reads the specifiers, the type name and the closing parenthesis. */
 	parse_literal_storage(ctx, &storage);
 	errors_before = ctx->diag->error_count;
-	type = fe_parse_type_name(ctx);
+	type = fe_parse_type_name(ctx, NULL);
 	expect_closing(ctx, FE_P_RPAREN, "the type name of a compound literal", errors_before);
 
 	/* The braces are what make it a literal. */
@@ -2024,7 +2028,7 @@ parse_generic(
 				return error_expression(ctx, &loc);
 			}
 
-			entry.type = fe_parse_type_name(ctx);
+			entry.type = fe_parse_type_name(ctx, NULL);
 		}
 
 		status = fe_expect_punct(&ctx->lexer, FE_P_COLON, "the type name of a _Generic association");
@@ -2099,7 +2103,7 @@ parse_alignof(
 
 	fe_advance(&ctx->lexer);
 	node = fe_expr_new(ctx, FE_E_ALIGNOF, &loc);
-	node->type_operand = fe_parse_type_name(ctx);
+	node->type_operand = fe_parse_type_name(ctx, NULL);
 	expect_closing(ctx, FE_P_RPAREN, "the type name of _Alignof", errors_before);
 
 	/* Succeeded: the alignment of a type. */

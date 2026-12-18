@@ -11,12 +11,14 @@
  * the host checks.
  *
  * The node names Intel's Tile4 (uapi/gpu.h, GPU_IMAGE_INTEL_TILE_4) for a
- * 32-bit RGB image it shares and its display scans out.  The executor
- * draws and samples colour images in linear rows only, so Tile4 is listed
- * only for a question that names neither drawing nor sampling; one that
- * names either gets linear rows alone, exactly the answer of a device
- * without layouts (gpu_layouts_linear), so a swapchain, which asks for
- * drawing, sampling and sharing, keeps linear rows.
+ * 32-bit RGB image it draws to, samples and shares, and its display scans
+ * out when the display can: the executor lays out an optimal colour image
+ * in Tile4 (vk/vk-surface.c).  Tile4 comes first, then linear rows, which
+ * every device has.  Tile4 is listed for scanout only while every display
+ * the node shows an image on can read it (a watermark that holds for both
+ * layouts); otherwise a question that names scanout gets linear rows
+ * alone, as the core answers a device without layouts
+ * (gpu_layouts_linear).
  *
  * An NV12 picture is laid out as the Vulkan executor lays out the video
  * decoder's pictures (vk/vk-image.c): an optimal one in Tile4 (pitch the
@@ -316,13 +318,11 @@ xe_image_layouts_add(
 
 /*
  * Answers GPU_IMAGE_LAYOUTS for the node, whose capabilities are given,
- * scanout_tile4 nonzero while its display scans Tile4 frames out, and
+ * scanout_tile4 nonzero while its displays scan Tile4 frames out, and
  * scanout_nv12 nonzero while the panel shows an overlay plane:
- * NV12 as xe_image_layouts_nv12() answers; linear rows alone, as the core
- * answers a device without layouts, for a question that names drawing or
- * sampling; else Tile4
- * (shared, shown when the display is asked about and scans it out), then
- * linear rows with the uses the node's operations give them.
+ * NV12 as xe_image_layouts_nv12() answers; else Tile4 (drawn to, sampled
+ * and shared, and shown when the display is asked about and scans it
+ * out), then linear rows with the uses the node's operations give them.
  */
 static inline void
 xe_image_layouts_answer(
@@ -340,14 +340,10 @@ xe_image_layouts_answer(
 		return;
 	}
 
-	/* Drawing and sampling: linear rows, the core's answer. */
-	if ((request->uses & (GPU_LAYOUT_RENDER | GPU_LAYOUT_SAMPLE)) != 0U) {
-		gpu_layouts_linear(capabilities, request);
-		return;
-	}
-
-	/* Tile4's uses: shared between the node's opens, shown by its display while it scans Tile4 out. */
+	/* Tile4's uses: drawn to and sampled by the executor, shared between the node's opens, shown by its display while it scans Tile4 out. */
 	tile4 = 0U;
+	if ((capabilities & GPU_CAP_COMMAND) != 0U)
+		tile4 |= GPU_LAYOUT_RENDER | GPU_LAYOUT_SAMPLE;
 	if ((capabilities & GPU_CAP_SHARE) != 0U)
 		tile4 |= GPU_LAYOUT_SHARE;
 	if (request->display_id != 0U && (capabilities & GPU_CAP_DISPLAY) != 0U && scanout_tile4)

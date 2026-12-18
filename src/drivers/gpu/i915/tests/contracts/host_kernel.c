@@ -386,3 +386,27 @@ kern_logf(
 	vprintf(format, arguments);
 	va_end(arguments);
 }
+
+/*
+ * Prints a diagnostic kernel log line on the host's standard output, as
+ * kern_logf() prints one.
+ */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* The class does not matter to the host. */
+	(void)log_class;
+
+	/* Marks the line as coming from the driver under test. */
+	printf("kern: ");
+
+	/* Prints the line as the kernel log would. */
+	va_start(arguments, format);
+	vprintf(format, arguments);
+	va_end(arguments);
+}

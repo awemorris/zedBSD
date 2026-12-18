@@ -37,7 +37,12 @@
  *     ran, after the child's own queued space was taken in their own
  *     context; a kill of the waiter ends the wait with the child reaped;
  *     a space destroyed by a synchronous put before the wait looks costs
- *     the wait nothing.
+ *     the wait nothing;
+ *   - a wait that was asked not to block (WNOHANG) reaps the child without
+ *     sleeping for the space and without destroying it in the caller;
+ *   - the wait for the teardown asks for its own space again at each wakeup
+ *     and each time its report interval runs out, so a space that came to
+ *     the reaper's queue late is destroyed by the waiter.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -212,6 +217,7 @@ void vmspace_borrow_begin(struct vmspace *vm) { (void)vm; }
 static unsigned reap_calls;
 static unsigned reap_at;
 static int reap_runs_hook;	/* the queue held the space, and it is destroyed here */
+static unsigned reap_runs_hook_at;	/* the call, counted from one, that finds it queued; zero for none */
 
 unsigned
 vmspace_reap_owned(void (*hook)(void *), void *argument)
@@ -221,7 +227,8 @@ vmspace_reap_owned(void (*hook)(void *), void *argument)
 	CHECK(!locks_held());
 	CHECK(hook == process_vm_teardown_done);
 	CHECK(argument == expected_owner);
-	if (reap_runs_hook && hook_function != NULL) {
+	if ((reap_runs_hook || reap_calls == reap_runs_hook_at) &&
+	    hook_function != NULL) {
 		hook_calls++;
 		hook_at = tick();
 		hook_function(hook_argument);
@@ -231,6 +238,20 @@ vmspace_reap_owned(void (*hook)(void *), void *argument)
 }
 
 unsigned vmspace_reap_pending(void) { return 0; }
+
+/* The state of the reaper's queue the report of a long wait shows. */
+static unsigned report_calls;
+
+void
+vmspace_reap_report(struct vmspace_reap_report *report)
+{
+	report_calls++;
+	CHECK(!locks_held());
+	report->queued = 1;
+	report->destroying = 2;
+	report->stage = 3;
+	report->region_start = 0x4000;
+}
 
 /* The log: counted, and never written with a lock held. */
 static unsigned log_count;
@@ -296,6 +317,7 @@ static int sleep_queue_ok[SLEEP_SLOTS];
 static unsigned sleep_runs_hook_at = 1;	/* the sleep, counted from one, that destroys the space */
 static unsigned sleep_killed_at;	/* the sleep that a kill ends, or zero */
 static unsigned sleep_timeout_at;	/* the sleep that its deadline ends, or zero */
+static unsigned sleep_timeouts;	/* how many sleeps, from the first, its deadline ends */
 
 int
 waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
@@ -319,7 +341,7 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
 		return EINTR;
 
 	/* The deadline passes with no wakeup. */
-	if (sleep_count == sleep_timeout_at) {
+	if (sleep_count == sleep_timeout_at || sleep_count <= sleep_timeouts) {
 		CHECK(deadline != 0);
 		return ETIMEDOUT;
 	}
@@ -463,6 +485,8 @@ UNUSED_STUB(vmspace_set_reaper_notify);
 UNUSED_STUB(vm_object_retire_pending);
 UNUSED_STUB(vm_object_set_retire_notify);
 UNUSED_STUB(sched_exit_current);
+UNUSED_STUB(sched_wait_task);
+UNUSED_STUB(signal_cred_may_send);
 UNUSED_STUB(spin_init);
 UNUSED_STUB(mutex_init);
 UNUSED_STUB(waitq_init);
@@ -565,6 +589,8 @@ world_init(void)
 	reap_calls = 0;
 	reap_at = 0;
 	reap_runs_hook = 0;
+	reap_runs_hook_at = 0;
+	report_calls = 0;
 	teardown_wakes = 0;
 	other_wakes = 0;
 	publish_wakes = 0;
@@ -587,6 +613,7 @@ world_init(void)
 	sleep_runs_hook_at = 1;
 	sleep_killed_at = 0;
 	sleep_timeout_at = 0;
+	sleep_timeouts = 0;
 	join_calls = 0;
 	free_count = 0;
 	current_thread = NULL;
@@ -729,6 +756,7 @@ test_wait_sleeps_until_hook(void)
 	CHECK(sleep_lock_held[0]);
 	CHECK(sleep_queue_ok[0]);
 	CHECK(hook_calls == 1);
+	CHECK(reap_calls == 0);
 	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
 	CHECK(log_count == 0);
 }
@@ -778,8 +806,8 @@ test_wait_ended_by_kill(void)
 }
 
 /*
- * The wait says so once after ten seconds, with no lock held, and then sleeps
- * with no deadline until the hook runs.
+ * The wait says so once after ten seconds, with no lock held, asks for its
+ * space once more, and then sleeps with a new deadline until the hook runs.
  */
 static void
 test_wait_reports_long_wait(void)
@@ -792,9 +820,11 @@ test_wait_reports_long_wait(void)
 	CHECK(!locks_held());
 	CHECK(sleep_count == 2);
 	CHECK(sleep_deadline[0] == 10000);
-	CHECK(sleep_deadline[1] == 0);
+	CHECK(sleep_deadline[1] == 10000);
 	CHECK(sleep_lock_held[1]);
 	CHECK(log_count == 1);
+	CHECK(report_calls == 1);
+	CHECK(reap_calls == 1);
 	CHECK(hook_calls == 1);
 	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
 }
@@ -931,6 +961,104 @@ test_commit_space_destroyed_by_sync_put(void)
 	current_thread = NULL;
 }
 
+/*
+ * Two waits out of time and a late-queued space: the wait is not given up,
+ * says so once, sets a new deadline each time, asks for its space after each
+ * and, when it finds the space queued, destroys it here.
+ */
+static void
+test_wait_retries_reap_at_timeout(void)
+{
+	static struct thread reaper_fx;
+
+	world_init();
+	retire_child();
+	kern_memset(&reaper_fx, 0, sizeof(reaper_fx));
+	reaper_fx.wait_pc = 0x1234;
+	reaper_thread = &reaper_fx;
+	sleep_timeouts = 2;
+	sleep_runs_hook_at = 99;
+	reap_runs_hook_at = 2;
+	process_wait_vm_teardown(&child_fx.process);
+	reaper_thread = NULL;
+	CHECK(!locks_held());
+	CHECK(sleep_count == 2);
+	CHECK(sleep_deadline[0] == 10000);
+	CHECK(sleep_deadline[1] == 10000);
+	CHECK(log_count == 1);
+	CHECK(report_calls == 1);
+	CHECK(reap_calls == 2);
+	CHECK(hook_calls == 1);
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
+}
+
+/*
+ * A wakeup that leaves the space pending, with the space queued by then: the
+ * wait takes it in its own context and returns, though the reaper never ran.
+ */
+static void
+test_wait_takes_late_queued_space(void)
+{
+	world_init();
+	retire_child();
+	sleep_runs_hook_at = 99;
+	reap_runs_hook_at = 1;
+	process_wait_vm_teardown(&child_fx.process);
+	CHECK(!locks_held());
+	CHECK(sleep_count == 1);
+	CHECK(reap_calls == 1);
+	CHECK(hook_calls == 1);
+	CHECK(log_count == 0);
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
+}
+
+/*
+ * A wait that was not to block (WNOHANG) reaps the child and reports it at
+ * once: it neither sleeps for the address space nor destroys it in the
+ * caller's context.  The reaper has the space still.
+ */
+static void
+test_commit_nohang_does_not_wait(void)
+{
+	struct process_wait_event event;
+
+	world_init();
+	retire_child();
+	reap_runs_hook = 1;
+	current_thread = &parent_fx.thread;
+	CHECK(process_wait_select(&parent_fx.process, 30, WNOHANG, &event) == 30);
+	CHECK(event.no_hang);
+	CHECK(process_wait_commit(&event) == 0);
+	CHECK(!locks_held());
+	CHECK(sleep_count == 0);
+	CHECK(reap_calls == 0);
+	CHECK(hook_calls == 0);
+	CHECK(log_count == 0);
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 1U);
+	CHECK(!has_child(&parent_fx.process, &child_fx.process));
+	CHECK(child_fx.process.state == PROCESS_DEAD);
+
+	/* The hook, when the reaper runs it, still lets the child's memory go. */
+	hook_function(hook_argument);
+	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
+	current_thread = NULL;
+}
+
+/* A wait that blocks keeps the guarantee, over the same child. */
+static void
+test_commit_blocking_flag_clear(void)
+{
+	struct process_wait_event event;
+
+	world_init();
+	retire_child();
+	current_thread = &parent_fx.thread;
+	CHECK(process_wait_select(&parent_fx.process, 30, 0, &event) == 30);
+	CHECK(!event.no_hang);
+	process_wait_abort(&event);
+	current_thread = NULL;
+}
+
 /* process_wait() gives the same guarantee. */
 static void
 test_process_wait_waits_for_teardown(void)
@@ -967,12 +1095,16 @@ main(void)
 	test_wait_sleeps_again();
 	test_wait_ended_by_kill();
 	test_wait_reports_long_wait();
+	test_wait_retries_reap_at_timeout();
+	test_wait_takes_late_queued_space();
 	test_commit_waits_for_teardown();
 	test_commit_no_sleep_when_done_here();
 	test_commit_vfork_child_no_wait();
 	test_commit_lent_space_no_wait();
 	test_commit_ended_by_kill_reaps();
 	test_commit_space_destroyed_by_sync_put();
+	test_commit_nohang_does_not_wait();
+	test_commit_blocking_flag_clear();
 	test_process_wait_waits_for_teardown();
 	printf("process-wait-vm-teardown-host-test: PASS\n");
 	return 0;

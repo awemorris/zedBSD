@@ -15,7 +15,6 @@ KERN_CPPFLAGS := \
 	-D__ZEDBSD__ \
 	-DHAL_ARCH_X86_64 \
 	-DHAL_BOARD_PCAT \
-	-DHAL_PCAT_DEBUGCON \
 	-DKERN_USER_ABI_LP64 \
 	-DKERN_UAPI_NATIVE \
 	-DZEDBSD_VERSION=\"$(VERSION)\" \
@@ -103,6 +102,7 @@ KERN_ASM += \
 KERN_SOURCES += \
 	src/kern/platform/pcat.c \
 	src/drivers/platform/pcat/uefi-variables.c \
+	src/drivers/platform/pcat/uefi-runtime-reason.c \
 	src/drivers/platform/pcat/pcat-ide.c \
 	src/drivers/platform/pcat/intel-tco.c \
 	src/drivers/platform/pcat/cpu-x86/cpu-x86.c \

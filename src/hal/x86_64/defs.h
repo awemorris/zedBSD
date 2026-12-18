@@ -24,7 +24,8 @@
 #define SEG_KERNEL_DATA        0x10
 /*
  * User data comes before user code: SYSRET loads SS from STAR[63:48] + 8
- * and CS from STAR[63:48] + 16.
+ * and CS from STAR[63:48] + 16. STAR[63:48] is SEG_USER_DATA - 8 with RPL 3
+ * added, because AMD's SYSRET does not force the RPL of SS to 3.
  */
 #define SEG_USER_DATA          0x18
 #define SEG_USER_CODE          0x20

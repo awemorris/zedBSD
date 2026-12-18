@@ -16,6 +16,7 @@
 #include "image.h"
 #include "pmem-range.h"
 #include "bsp.h"
+#include "debug-log.h"
 #include "bootloader/include/amd64-handoff.h"
 
 #define MAX_PHYS_PAGES (AMD64_BOOTSTRAP_LIMIT / PAGE_SIZE)
@@ -141,7 +142,7 @@ prekern_amd64_page_init(
 
 	/* Distinguishes legacy geometry from complete typed firmware reporting. */
 	if (bsp_memory_source() == 0)
-		hal_puts("A64 MEMORY legacy degraded: boot ownership/attributes unavailable\n");
+		hal_puts("hal: the memory map is a legacy one; boot ownership and attributes are unavailable\n");
 
 	/* Bounds the bootstrap allocator to its initial direct physical mapping. */
 	total = bsp_mem_probe();
@@ -200,7 +201,9 @@ prekern_amd64_page_init(
 		reserve_range((uintptr_t)framebuffer->physical_base, (size_t)framebuffer->size);
 
 	allocator_initial_bytes = (uint64_t)(phys_pages - reserved_pages) * PAGE_SIZE;
-	hal_printf("A64 MEMORY source=%u usable=%llu boot_reclaim=%llu highest_usable=%llu allocator=%llu\n",
+	hal_printf("hal: %llu MiB of RAM is usable\n",
+	    (unsigned long long)(boot_usable_bytes >> 20));
+	amd64_hal_debugf("hal: memory source=%u usable=%llu boot_reclaim=%llu highest_usable=%llu allocator=%llu\n",
 	    bsp_memory_source(), (unsigned long long)boot_usable_bytes,
 	    (unsigned long long)boot_reclaim_bytes,
 	    (unsigned long long)boot_usable_highest_end,
@@ -871,7 +874,7 @@ prekern_amd64_range_page_init(void)
 	allocator_initial_bytes = free_pages * PAGE_SIZE;
 	extents_direct_mapped = extents_in_direct_map();
 	range_ready = 1;
-	hal_printf("A64 RAM ALLOC extents=%u managed=%llu metadata=%llu free=%llu publication_limit=%llu\n",
+	amd64_hal_debugf("hal: RAM allocator extents=%u managed=%llu metadata=%llu free=%llu publication_limit=%llu\n",
 	    ram_extent_count, (unsigned long long)(managed_pages * PAGE_SIZE),
 	    (unsigned long long)metadata_bytes, (unsigned long long)allocator_initial_bytes,
 	    (unsigned long long)AMD64_ALLOCATOR_LIMIT);
@@ -1082,7 +1085,9 @@ prekern_amd64_boot_memory_release(void)
 	}
 	boot_memory_released = 1;
 	allocator_initial_bytes += released;
-	hal_printf("A64 BOOT RECLAIM released=%llu bytes ACPI/AP owners retained\n",
+	hal_printf("hal: %llu MiB of boot memory is reclaimed\n",
+	    (unsigned long long)(released >> 20));
+	amd64_hal_debugf("hal: boot reclaim released=%llu bytes; ACPI and AP owners are retained\n",
 	    (unsigned long long)released);
 }
 

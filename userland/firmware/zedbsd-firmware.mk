@@ -17,7 +17,7 @@
 # The revision is a full commit SHA of the repository.  While it is empty
 # no package consults the mirror and each one fetches from its upstream
 # alone, as before the repository existed.
-override ZEDBSD_FIRMWARE_REPOSITORY_REVISION := 2670dc1706748dc46df4ad7f5308499a7c305e8d
+override ZEDBSD_FIRMWARE_REPOSITORY_REVISION := a974cbd3295b7832aa70ccbd5245f9d3b8e52c83
 override ZEDBSD_FIRMWARE_REPOSITORY_BASE_URL := https://raw.githubusercontent.com/awemorris/zedBSD-firmware
 
 ifneq ($(ZEDBSD_FIRMWARE_REPOSITORY_REVISION),)
@@ -27,6 +27,12 @@ endif
 endif
 
 override ZEDBSD_FIRMWARE_REPOSITORY_URL := $(if $(ZEDBSD_FIRMWARE_REPOSITORY_REVISION),$(ZEDBSD_FIRMWARE_REPOSITORY_BASE_URL)/$(ZEDBSD_FIRMWARE_REPOSITORY_REVISION))
+
+# The command that fetches one file from the repository.  A file the repository
+# lacks answers 404, and the fetch then falls back to the upstream, so unlike
+# the upstream fetch it does not retry on every error: --retry alone repeats
+# only the transient ones (timeouts, 429, 5xx).
+override ZEDBSD_FIRMWARE_REPOSITORY_FETCH := curl --fail --location --silent --show-error --retry 3 --retry-delay 5
 
 # License acceptance.  The first
 # time a package's firmware is fetched, license-agree.sh shows what it is,

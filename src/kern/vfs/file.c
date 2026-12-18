@@ -167,6 +167,9 @@ struct file_pool_state {
 
 static struct file_pool_state file_pool;
 
+/* The last number given to a description; the next one is one more. */
+static volatile uint64_t file_serial_last;
+
 static struct spinlock file_pool_lock = {
 	{ 0 }, LOCK_RANK_FILE, "file pool", 0, 0
 };
@@ -3789,6 +3792,8 @@ file_alloc_as(
 		return NULL;
 	kern_memset(file, 0, sizeof(*file));
 	refcount_init(&file->f_refs, 1);
+	file->f_serial = atomic_u64_fetch_add_relaxed(&file_serial_last, 1U) +
+	    1U;
 	(void)mutex_init(&file->f_lock, LOCK_RANK_FILE, "open file");
 
 	/* Reports the new file. */

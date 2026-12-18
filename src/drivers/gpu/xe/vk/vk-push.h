@@ -8,7 +8,7 @@
 /*
  * The push data of one kernel, filled from the bound state.
  *
- * A kernel of the Xe2 compiler reads its push data from a buffer the draw
+ * A kernel of the xe compiler reads its push data from a buffer the draw
  * or the dispatch fills: the push constants first, then each uniform
  * block's range, and each storage buffer's (and pulled uniform block's)
  * GPU address and range, at the offsets the compiler chose
@@ -29,8 +29,11 @@ struct xe_shader_block;
  * compiled binary's list.
  */
 struct xe_gfx_push_layout {
-	/* The registers of push data the kernel reads, 64 bytes each. */
+	/* The registers of push data the kernel reads, grf_bytes each. */
 	uint32_t regs;
+
+	/* The bytes of one of the kernel's registers (its binary's grf_bytes). */
+	uint32_t grf_bytes;
 
 	/* The bytes of push constants at the start. */
 	uint32_t constant_bytes;

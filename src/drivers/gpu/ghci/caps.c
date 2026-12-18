@@ -343,6 +343,10 @@ ghci_caps_has(
 		if ((caps->shader_stages & ~caps->stages_dropped & GHCI_STAGE_GEOMETRY_SHADER) == 0U)
 			bit = 0U;
 		break;
+	case GHCI_HAS_TRANSCENDENTAL:
+		/* The transcendental unit is part of every GHCI shader unit. */
+		bit = caps->num_su;
+		break;
 	default:
 		bit = 0U;
 		break;
@@ -692,6 +696,18 @@ decode_words(
 
 	/* Reads the shader unit count from DEVICE_CAPS. */
 	caps->num_su = (caps->device_caps >> GHCI_CAP_NUM_SU_SHIFT) & 0xFFU;
+
+	/*
+	 * The warps one shader unit holds: RESIDENT_WARPS counts every unit's
+	 * warps and the units are alike, and a workgroup runs on a single unit.
+	 *
+	 * Values referenced: lumiere-gpu atg_top.v (CP_RESIDENT_WARPS is the
+	 * unit count times the warps of one unit), atg_su_sched.v (a workgroup
+	 * is scheduled to one unit).
+	 */
+	caps->group_warps = 0U;
+	if (caps->num_su != 0U)
+		caps->group_warps = caps->resident_warps / caps->num_su;
 
 	/* Colour attachment count (0 on compute-only GPUs). */
 	caps->max_mrt = (caps->feature >> GHCI_FEATURE_MAX_MRT_SHIFT) & 0xFU;

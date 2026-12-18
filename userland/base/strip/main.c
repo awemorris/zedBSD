@@ -460,6 +460,11 @@ is_index_member(
 	if (different == 0)
 		return 1;
 
+	/* The index of the System V form with 64-bit offsets. */
+	different = strcmp(member->name, "/SYM64");
+	if (different == 0)
+		return 1;
+
 	/* The index of the BSD form. */
 	different = strncmp(member->name, "__.SYMDEF", 9);
 	if (different == 0)

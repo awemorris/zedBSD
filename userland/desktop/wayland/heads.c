@@ -2345,17 +2345,20 @@ kwl_output_at(
 /*
  * Gives the least distance of a window's place (its body) below an
  * output's top: under its bar and a floating title bar (the system bar
- * on the anchor, a head's own bar on a head, ws113-p015; the glass look,
- * none otherwise).
+ * on the anchor, a head's own bar on a head, ws113-p015; the glass look; in
+ * the plain look the bar's band on the anchor).
  */
 int32_t
 kwl_output_top(
 	struct kwl_server *server,
 	unsigned slot)
 {
-	/* Only the glass look has title bars above the bodies. */
-	if (!server->glass)
-		return 0;
+	/* The plain look has only its bar's band above the bodies, on the anchor. */
+	if (!server->glass) {
+		if (slot != KWL_PLANE_ANCHOR)
+			return 0;
+		return kwl_plain_bar_top(server);
+	}
 
 	/* The anchor has the system bar, a head its own bar (ws113-p015). */
 	(void)slot;

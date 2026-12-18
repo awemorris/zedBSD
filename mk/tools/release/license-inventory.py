@@ -19,7 +19,7 @@ It writes the inventory as Markdown (--markdown) and as the plain index the imag
 The exit status is 0 when nothing is missing, 1 when a gap, an unlisted package, an uncovered source or an
 undecided GPL component remains, and 2 for a usage or make error.
 
-  mk/tools/release/license-inventory.py --config config/ci/config-amd64.mk \
+  mk/tools/release/license-inventory.py --config config.mk \
       [--config OTHER-config.mk] [--rootfs BUILD/rootfs] [--distfiles build/distfiles] \
       [--markdown OUT.md] [--index OUT.txt]
 """
@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -39,55 +40,98 @@ GPL_TEXT = re.compile(rb"GNU General Public License|GNU Lesser General Public|SP
 GPL_LICENSE = re.compile(r"\bL?GPL\b|GNU General|GNU Lesser")
 SOURCE_SUFFIXES = (".c", ".S", ".h", ".inc", ".cc", ".cpp")
 
-# The make fragment that prints what an image holds, one record a line, fields split by "|".
-DUMP = r"""
-zedbsd-license-dump:
-	@$(foreach p,$(ZEDBSD_USER_PROGRAMS),printf 'program|%s|%s\n' '$(p)' '$(USERLAND_$(p)_PACKAGE)';)
-	@$(foreach v,$(filter CONFIG_DRIVER_%,$(.VARIABLES)),$(if $(filter y,$($(v))),printf 'driver|%s\n' '$(v)';))
-	@$(foreach v,$(filter ZEDBSD_EXT_%_VERSION,$(.VARIABLES)),printf 'version|%s|%s\n' '$(patsubst ZEDBSD_EXT_%_VERSION,%,$(v))' '$($(v))';)
-	@$(foreach v,$(filter ZEDBSD_EXT_%_ARCHIVE,$(.VARIABLES)),printf 'archive|%s|%s\n' '$(patsubst ZEDBSD_EXT_%_ARCHIVE,%,$(v))' '$($(v))';)
-	@printf 'file|%s\n' $(ZEDBSD_PACKAGE_FILES) $(ZEDBSD_USERLAND_DATA_FILES)
-	@$(foreach p,$(ZEDBSD_USER_PROGRAMS),$(foreach s,$(USERLAND_$(p)_SOURCES),printf 'source|%s|%s\n' '$(p)' '$(s)';))
-	@printf 'kernel|%s\n' $(sort $(filter src/%,$(foreach v,$(filter %_SOURCES,$(.VARIABLES)),$($(v)))))
+# The make fragments that print what an image holds, one record a line, fields split by "|". The top Makefile gives the
+# platform and the variables its platform make needs, the platform make gives the packages, the kernel options and
+# sources and the variables a package make needs, and each package's own make gives its programs, sources and files.
+TOP_DUMP = r"""
+zedbsd-license-top:
+	@printf 'platform|%s\n' '$(PLATFORM)'
+	@printf 'export|%s\n' '$(EXPORT_LIST)'
 """
+
+PLATFORM_DUMP = r"""
+zedbsd-license-platform:
+	@$(foreach d,$(PROGRAM_DIRS),printf 'package|%s\n' '$(d)';)
+	@$(foreach v,$(filter CONFIG_DRIVER_%,$(.VARIABLES)),$(if $(filter y,$($(v))),printf 'driver|%s\n' '$(v)';))
+	@printf 'kernel|%s\n' $(sort $(filter src/%,$(KERN_SOURCES)))
+	@printf 'submake|%s\n' '$(SUBMAKE_CONFIG)'
+"""
+
+PACKAGE_DUMP = r"""
+zedbsd-license-package:
+	@$(foreach v,$(filter STANDALONE_SOURCES_%,$(.VARIABLES)),printf 'program|%s\n' '$(patsubst STANDALONE_SOURCES_%,%,$(v))';)
+	@$(foreach v,$(filter STANDALONE_SOURCES_%,$(.VARIABLES)),$(foreach s,$($(v)),printf 'source|%s|%s\n' '$(patsubst STANDALONE_SOURCES_%,%,$(v))' '$(s)';))
+	@$(foreach v,$(filter STANDALONE_DATA_OUTPUTS_%,$(.VARIABLES)),$(foreach f,$($(v)),printf 'file|%s|%s\n' '$(patsubst STANDALONE_DATA_OUTPUTS_%,%,$(v))' '$(patsubst $(STANDALONE_BUILD_DIR)%,%,$(f))';))
+	@$(foreach v,$(filter %_VERSION %_ARCHIVE,$(.VARIABLES)),$(if $(filter file,$(origin $(v))),printf 'var|%s|%s\n' '$(v)' '$($(v))';))
+"""
+
+
+def run_make(arguments, fragment, scratch, what):
+	"""Runs make with a fragment of the scratch directory; returns its output lines."""
+	path = os.path.join(scratch, fragment[0])
+	with open(path, "w") as output:
+		output.write(fragment[1])
+	command = ["make", "-s"] + [word.replace("@FRAGMENT@", path) for word in arguments]
+	result = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+	if result.returncode != 0:
+		raise SystemExit("license-inventory: make failed for %s:\n%s" % (what, result.stderr[-2000:]))
+	return result.stdout.splitlines()
 
 
 def make_dump(config, scratch):
 	"""Asks make what an image of a configuration holds; returns the records."""
-	with open(os.path.join(scratch, "dump.mk"), "w") as fragment:
-		fragment.write(DUMP)
-	command = ["make", "-s", "-C", ROOT, "-f", "Makefile", "-f", os.path.join(scratch, "dump.mk"),
-		   "ZEDBSD_CONFIG=" + config, "BUILD=" + os.path.join(scratch, "build"), "zedbsd-license-dump"]
-	result = subprocess.run(command, capture_output=True, text=True, timeout=300)
-	if result.returncode != 0:
-		raise SystemExit("license-inventory: make failed for %s:\n%s" % (config, result.stderr[-2000:]))
+	config = os.path.abspath(config)
+	build = os.path.join(scratch, "build")
+	top = dict(line.split("|", 1) for line in run_make(
+		["-C", ROOT, "-f", "Makefile", "-f", "@FRAGMENT@", "CONFIGMK=" + config, "BUILD=" + build, "zedbsd-license-top"],
+		("top.mk", TOP_DUMP), scratch, config) if "|" in line)
+	platform = top["platform"]
+	records = run_make(
+		["-C", ROOT, "-f", "mk/platform-%s/Makefile" % platform, "-f", "@FRAGMENT@", "PLATFORM=" + platform]
+		+ shlex.split(top.get("export", "")) + ["zedbsd-license-platform"],
+		("platform.mk", PLATFORM_DUMP), scratch, "%s (platform %s)" % (config, platform))
 	image = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set()}
-	words = []
-	for line in result.stdout.splitlines():
+	packages = []
+	submake = []
+	for line in records:
 		kind, _, rest = line.partition("|")
-		fields = rest.split("|")
-		if kind == "program":
-			image["programs"][fields[0]] = fields[1]
+		if kind == "package" and rest:
+			packages.append(rest)
 		elif kind == "driver":
-			image["drivers"].add(fields[0])
-		elif kind == "version":
-			image["versions"][fields[0]] = fields[1]
-		elif kind == "archive":
-			image["archives"][fields[0]] = fields[1]
-		elif kind == "file":
-			words.append(rest)
-		elif kind == "source":
-			image["sources"].setdefault(fields[0], set()).add(fields[1])
+			image["drivers"].add(rest)
 		elif kind == "kernel" and rest:
 			image["kernel"].add(rest)
-	# "--file DEST=SOURCE" pairs; "--mode" pairs are passed over.
-	for index, word in enumerate(words):
-		if word != "--file" or index + 1 >= len(words):
-			continue
-		destination, _, source = words[index + 1].partition("=")
-		if destination.startswith("/usr/share/licenses/"):
-			image["licenses"][destination] = source
+		elif kind == "submake":
+			submake = shlex.split(rest)
+	for package in packages:
+		folder = package.rstrip("/")
+		name = folder[len("userland/"):] if folder.startswith("userland/") else folder
+		found = False
+		for line in run_make(["-C", os.path.join(ROOT, folder), "-f", "Makefile", "-f", "@FRAGMENT@"] + submake + ["zedbsd-license-package"],
+				     ("package.mk", PACKAGE_DUMP), scratch, folder):
+			fields = line.split("|")
+			if fields[0] == "program":
+				image["programs"][fields[1]] = name
+				found = True
+			elif fields[0] == "source":
+				image["sources"].setdefault(fields[1], set()).add(fields[2])
+			elif fields[0] == "file" and fields[2].startswith("/usr/share/licenses/"):
+				image["licenses"][fields[2]] = fields[1]
+			elif fields[0] == "var":
+				# NAME_VERSION and NAME_ARCHIVE of an external package, keyed by NAME.
+				if fields[1].endswith("_VERSION"):
+					image["versions"][fields[1][:-len("_VERSION")]] = fields[2]
+				elif fields[1].endswith("_ARCHIVE"):
+					image["archives"][fields[1][:-len("_ARCHIVE")]] = fields[2]
+		if not found:
+			# A package that lists no program (data, fonts) is named by its folder.
+			image["programs"][os.path.basename(name)] = name
 	return image
+
+
+def external_key(name):
+	"""The make variable stem of an external package's name (libjpeg-turbo gives LIBJPEG_TURBO)."""
+	return name.upper().replace("-", "_")
 
 
 def merge(images):
@@ -200,10 +244,9 @@ def main():
 
 	# The project's own packages: their sources are Zlib (a package without sources is data or a program of the tree).
 	own = sorted(program for program in image["programs"] if program not in covered)
-	external_paths = ("packages/", "firmware/", "licenses/")
 	for program in own:
 		package = image["programs"][program]
-		if package.startswith(external_paths) or "/" in package and package.split("/")[0] in ("libs", "network", "security", "fonts", "editors", "lang", "devel", "desktop"):
+		if package.startswith("firmware/"):
 			if not image["sources"].get(program):
 				problems.append("unlisted external package: %s (%s)" % (program, package))
 
@@ -233,7 +276,7 @@ def main():
 	for component in chosen:
 		version = component["version"]
 		if version.startswith("ext:"):
-			version = image["versions"].get(version[4:], "?")
+			version = image["versions"].get(external_key(version[4:]), "?")
 		missing = [notice for notice in component["notices"] if notice not in image["licenses"]]
 		if arguments.rootfs:
 			missing += [notice for notice in component["notices"]
@@ -261,7 +304,7 @@ def main():
 		for component in chosen:
 			if not component["version"].startswith("ext:"):
 				continue
-			archive = image["archives"].get(component["version"][4:])
+			archive = image["archives"].get(external_key(component["version"][4:]))
 			if not archive or not re.search(r"\.tar(\.[a-z0-9]+)?$|\.tgz$", archive):
 				continue
 			path = os.path.join(arguments.distfiles, archive)

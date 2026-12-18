@@ -13,6 +13,7 @@
 #include "cr4-policy.h"
 #include "defs.h"
 #include <hal/hal.h>
+#include "debug-log.h"
 #include "mce.h"
 #include "xstate.h"
 
@@ -447,7 +448,7 @@ amd64_cpu_report_cr4(
 	void)
 {
 	/* Leaves a record that tells whether firmware bits were dropped. */
-	hal_printf("A64 CR4 firmware=%llx final=%llx\n",
+	amd64_hal_debugf("hal: CR4 firmware=%llx final=%llx\n",
 	    (unsigned long long)cr4_firmware,
 	    (unsigned long long)cr4_final);
 }

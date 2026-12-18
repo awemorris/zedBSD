@@ -89,6 +89,12 @@ struct xe_start_registry {
 	/* Nonzero when xe.debug=gt asks for the GTs' detail in the log; set with ready. */
 	unsigned debug_gt;
 
+	/* Nonzero when xe.native=off keeps every display's copies; set with ready. */
+	unsigned native_off;
+
+	/* Nonzero when xe.mtl=off leaves the Meteor Lake and Arrow Lake devices untouched; set with ready. */
+	unsigned mtl_off;
+
 	/* The registered devices whose worker has not been launched. */
 	struct xe_device *pending;
 
@@ -146,14 +152,18 @@ drv_xe_runtime_ready(void)
 	unsigned held;
 	int manual;
 	int debug;
+	int native_off;
+	int mtl_off;
 	unsigned long enabled;
 
 	/* Makes sure the registry lock exists before it is taken. */
 	xe_start_registry_init();
 
-	/* Reads whether root starts the devices and whether the GTs are logged in detail. */
+	/* Reads whether root starts the devices, whether the GTs are logged in detail, whether the displays are copied and whether Meteor Lake is left alone. */
 	manual = xe_boot_word(KERN_BOOT_PARAMETER_XE_START, "manual");
 	debug = xe_boot_word(KERN_BOOT_PARAMETER_XE_DEBUG, "gt");
+	native_off = xe_boot_word(KERN_BOOT_PARAMETER_XE_NATIVE, "off");
+	mtl_off = xe_boot_word(KERN_BOOT_PARAMETER_XE_MTL, "off");
 
 	/* Marks the kernel ready for every current and later device. */
 	enabled = spin_lock_irqsave(&xe_start_registry.lock);
@@ -177,6 +187,8 @@ drv_xe_runtime_ready(void)
 
 	/* Every device launched from now on logs its GTs in detail under xe.debug=gt. */
 	xe_start_registry.debug_gt = (unsigned)debug;
+	xe_start_registry.native_off = (unsigned)native_off;
+	xe_start_registry.mtl_off = (unsigned)mtl_off;
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
@@ -184,6 +196,11 @@ drv_xe_runtime_ready(void)
 	if (manual) {
 		kern_logf("xe: xe.start=manual: %u device(s) held; root starts them with: sysctl hw.gpu.start=1\n",
 		    held);
+	}
+
+	/* Tells root that the Meteor Lake and Arrow Lake devices will be left alone. */
+	if (mtl_off) {
+		kern_logf("xe: xe.mtl=off: Meteor Lake and Arrow Lake devices are left to the firmware's framebuffer\n");
 	}
 
 	/* Starts the devices that attached before readiness, unless they are held. */
@@ -312,6 +329,15 @@ drv_xe_device_stop(
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
+	/*
+	 * The runtime power management stops managing the device: a sleeping
+	 * device is woken and stays awake, since the steps below reach its
+	 * registers.  A device that cannot be woken is torn down as it is.
+	 */
+	error = drv_xe_rpm_disable(&device->rpm);
+	if (error != 0)
+		kern_logf("xe: device 8086:%04x could not be woken for the stop: %d\n", (unsigned)device->product, error);
+
 	/* Without a node nothing shows on the display any more: its view goes; the firmware's picture stays. */
 	drv_xe_bootfb_fini(device);
 
@@ -365,6 +391,9 @@ drv_xe_device_stop(
 		(void)drv_pci_device_restore_enable_state(device->pci, &device->enable_state);
 		device->enabled = 0U;
 	}
+
+	/* Stops the runtime power management's thread; nothing takes or drops a user of the device any more. */
+	drv_xe_rpm_fini(&device->rpm);
 
 	/* Succeeded: the device holds nothing. */
 	return 0;
@@ -577,6 +606,8 @@ xe_start_launch(void)
 			device->start_launched = 1U;
 			device->state = XE_DEVICE_STARTING;
 			device->debug_gt = xe_start_registry.debug_gt;
+			device->native_off = xe_start_registry.native_off;
+			device->mtl_off = xe_start_registry.mtl_off;
 		}
 
 		spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
@@ -721,6 +752,14 @@ xe_device_start(
 	unsigned index;
 	int error;
 
+	/* Leaves a Meteor Lake or Arrow Lake device untouched under xe.mtl=off: no register, no PCI state. */
+	if (device->mtl_off != 0U && device->family == XE_FAMILY_METEOR_LAKE) {
+		device->stage = "disabled";
+		kern_logf("xe: device 8086:%04x is Meteor Lake or Arrow Lake graphics; disabled by xe.mtl=off, no GPU node\n",
+		    (unsigned)device->product);
+		return ENOTSUP;
+	}
+
 	/* Enables memory decoding and maps the register block. */
 	error = xe_start_registers(device);
 	if (error != 0)
@@ -782,6 +821,15 @@ xe_device_start(
 	 */
 	device->stage = "display";
 	(void)drv_xe_bootfb_init(device);
+
+	/*
+	 * Lets the device sleep once nothing uses it.  A device that cannot
+	 * have the thread stays awake, which only costs power.
+	 */
+	device->stage = "runtime_pm";
+	error = drv_xe_rpm_enable(&device->rpm);
+	if (error != 0)
+		kern_logf("xe: device 8086:%04x: the runtime power management is not enabled: %d\n", (unsigned)device->product, error);
 
 	/* Succeeded: the device is up as far as the driver goes. */
 	device->stage = "up";
@@ -1063,18 +1111,25 @@ xe_start_memory_awake(
 		return error;
 
 	/*
-	 * Notes whether the firmware enabled flat compression.  The driver
+	 * Notes whether the firmware enabled flat compression, on an IP that
+	 * has it; the register does not exist on the others.  The driver
 	 * never uses a compressing page attribute, so compression metadata is
 	 * never read either way.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_device.c lines
+	 * 831 to 856 (probe_has_flat_ccs(): read only from graphics 20 on,
+	 * with has_flat_ccs).
 	 */
-	device->stage = "compression";
-	error = drv_xe_gt_steered_read32(&device->gts[XE_GT_PRIMARY], XE_REG_COMPRESSION_RANGE_LOW, &compression);
-	if (error != 0)
-		return error;
-
 	device->memory.compression_enabled = 0U;
-	if ((compression & XE_COMPRESSION_ENABLED) != 0U)
-		device->memory.compression_enabled = 1U;
+	if (device->gts[XE_GT_PRIMARY].graphics->has_flat_ccs != 0U) {
+		device->stage = "compression";
+		error = drv_xe_gt_steered_read32(&device->gts[XE_GT_PRIMARY], XE_REG_COMPRESSION_RANGE_LOW, &compression);
+		if (error != 0)
+			return error;
+
+		if ((compression & XE_COMPRESSION_ENABLED) != 0U)
+			device->memory.compression_enabled = 1U;
+	}
 
 	/* Programs the page attributes and object control states of each present GT. */
 	device->stage = "memory_attributes";
@@ -1144,12 +1199,13 @@ xe_start_guc(
 	return 0;
 }
 
-/* Logs the versions, engines and steering the bring-up found. */
+/* Logs the versions, engines and the steering targets, the L3 bank's included, the bring-up found. */
 static void
 xe_start_report(
 	const struct xe_device *device)
 {
 	const struct xe_gt *gt;
+	const char *compression_name;
 	const char *display_name;
 	unsigned index;
 
@@ -1159,6 +1215,14 @@ xe_start_report(
 		display_name = device->display->name;
 	} else if (device->display_version.present != 0U) {
 		display_name = "unknown";
+	}
+
+	/* Tells an IP without flat compression from a firmware that left it off. */
+	compression_name = "off";
+	if (device->gts[XE_GT_PRIMARY].graphics->has_flat_ccs == 0U) {
+		compression_name = "none on this IP";
+	} else if (device->memory.compression_enabled != 0U) {
+		compression_name = "enabled by the firmware (unused)";
 	}
 
 	kern_logf("xe: device 8086:%04x (%s): display IP %s %u.%02u\n",
@@ -1173,7 +1237,7 @@ xe_start_report(
 	    (unsigned)device->product,
 	    device->memory.dma_bits,
 	    (unsigned long long)(device->memory.stolen_bytes / (1024U * 1024U)),
-	    device->memory.compression_enabled != 0U ? "enabled by the firmware (unused)" : "off");
+	    compression_name);
 
 	/* Names each present GT's IP, its engines and, under xe.debug=gt, its DSS and steering. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {
@@ -1211,14 +1275,23 @@ xe_start_report(
 			    (unsigned)gt->compute_dss[0],
 			    (unsigned)gt->compute_dss[1],
 			    (unsigned)gt->compute_dss[2]);
-			kern_logf("xe: %s GT: steering dss %u/%u node %u/%u media-slice %u/%u\n",
+			kern_logf("xe: %s GT: steering dss %u/%u node %u/%u media-slice %u/%u l3-bank %u/%u\n",
 			    gt->name,
 			    gt->steering[XE_STEERING_DSS].group,
 			    gt->steering[XE_STEERING_DSS].instance,
 			    gt->steering[XE_STEERING_NODE].group,
 			    gt->steering[XE_STEERING_NODE].instance,
 			    gt->steering[XE_STEERING_MEDIA_SLICE].group,
-			    gt->steering[XE_STEERING_MEDIA_SLICE].instance);
+			    gt->steering[XE_STEERING_MEDIA_SLICE].instance,
+			    gt->steering[XE_STEERING_L3_BANK].group,
+			    gt->steering[XE_STEERING_L3_BANK].instance);
+
+			/* Only a GT with a graphics IP has compute engines to place. */
+			if (gt->graphics != NULL) {
+				kern_logf("xe: %s GT: compute engines %s\n",
+				    gt->name,
+				    gt->graphics->ccs_fixed != 0U ? "fixed by the IP" : "from the fuse");
+			}
 		}
 	}
 }

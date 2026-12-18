@@ -14,6 +14,7 @@
 #include <hal/hal.h>
 #include "acpi.h"
 #include "../space.h"
+#include "../debug-log.h"
 
 struct rsdp {
 	char signature[8];
@@ -165,11 +166,11 @@ prekern_amd64_acpi_discover(
 	/* Locates and validates the supplied or firmware-scanned RSDP. */
 	root_pointer = find_rsdp(rsdp_address, &rsdp_found);
 	if (root_pointer == NULL) {
-		hal_puts("A64 ACPI RSDP FAIL\n");
+		hal_puts("hal: the ACPI RSDP is missing or invalid\n");
 		return HAL_ERR_UNSUPPORTED;
 	}
-	hal_printf(
-		"A64 ACPI RSDP PASS rev=%u rsdt=%08X xsdt=%08X:%08X\n",
+	amd64_hal_debugf(
+		"hal: ACPI RSDP rev=%u rsdt=%08X xsdt=%08X:%08X\n",
 		root_pointer->revision,
 		root_pointer->rsdt,
 		(uint32_t)(root_pointer->xsdt >> 32),
@@ -185,21 +186,21 @@ prekern_amd64_acpi_discover(
 		sizeof(struct madt),
 		1);
 	if (madt == NULL) {
-		hal_puts("A64 ACPI MADT FAIL\n");
+		hal_puts("hal: the ACPI MADT is missing or invalid\n");
 		return HAL_ERR_UNSUPPORTED;
 	}
-	hal_printf(
-		"A64 ACPI MADT READY length=%u lapic=%08X\n",
+	amd64_hal_debugf(
+		"hal: ACPI MADT length=%u lapic=%08X\n",
 		madt->header.length,
 		madt->lapic_address);
 
 	/* Discovers optional PCI enhanced-configuration regions. */
 	error = discover_mcfg(result, root_pointer);
 	if (error != HAL_OK) {
-		hal_printf("A64 ACPI MCFG FAIL error=%d\n", error);
+		hal_printf("hal: ACPI MCFG failed (error %d)\n", error);
 		return error;
 	}
-	hal_printf("A64 ACPI MCFG READY regions=%u\n", result->ecam_count);
+	amd64_hal_debugf("hal: ACPI MCFG regions=%u\n", result->ecam_count);
 
 	/* Finds the low-power S0 idle state the optional LPIT names (ws052-p006). */
 	discover_lpit(result, root_pointer);
@@ -280,7 +281,7 @@ prekern_amd64_acpi_discover(
 	    result->ioapic_count == 0 ||
 	    result->lapic_address == 0) {
 		hal_printf(
-			"A64 ACPI TOPOLOGY FAIL cpus=%u ioapics=%u lapic=%08X\n",
+			"hal: the ACPI topology is invalid: cpus=%u ioapics=%u lapic=%08X\n",
 			result->cpu_count,
 			result->ioapic_count,
 			result->lapic_address);
@@ -301,7 +302,7 @@ prekern_amd64_acpi_discover(
 			(void **)&discovered_ecam_virtual[index]);
 		if (error != HAL_OK) {
 			hal_printf(
-				"A64 ACPI ECAM MAP FAIL region=%u\n",
+				"hal: ACPI ECAM region %u could not be mapped\n",
 				index);
 			return HAL_ERR_UNSUPPORTED;
 		}
@@ -309,11 +310,10 @@ prekern_amd64_acpi_discover(
 
 	/* Reports the completely validated and mapped topology. */
 	hal_printf(
-		"A64 ACPI READY cpus=%u ioapics=%u ecam=%u lapic=%08X\n",
+		"hal: ACPI is ready; CPUs: %u, I/O APICs: %u, PCI configuration regions: %u\n",
 		result->cpu_count,
 		result->ioapic_count,
-		result->ecam_count,
-		result->lapic_address);
+		result->ecam_count);
 
 	/* Reports successful ACPI discovery. */
 	return HAL_OK;
@@ -740,7 +740,7 @@ find_sdt(
 		width = 8;
 		if (root == NULL) {
 			hal_printf(
-				"A64 ACPI XSDT MAP FAIL %08X:%08X\n",
+				"hal: the ACPI XSDT at %08X:%08X could not be mapped\n",
 				(uint32_t)(root_pointer->xsdt >> 32),
 				(uint32_t)root_pointer->xsdt);
 			return NULL;
@@ -756,7 +756,7 @@ find_sdt(
 		width = 4;
 		if (root == NULL) {
 			hal_printf(
-				"A64 ACPI RSDT MAP FAIL %08X\n",
+				"hal: the ACPI RSDT at %08X could not be mapped\n",
 				root_pointer->rsdt);
 			return NULL;
 		}
@@ -779,8 +779,8 @@ find_sdt(
 			root_name = "XSDT";
 		else
 			root_name = "RSDT";
-		hal_printf(
-			"A64 ACPI ROOT READY kind=%s length=%u entries=%u\n",
+		amd64_hal_debugf(
+			"hal: ACPI root %s length=%u entries=%u\n",
 			root_name,
 			root->length,
 			count);
@@ -868,7 +868,7 @@ discover_lpit(
 		sizeof(struct sdt),
 		0);
 	if (lpit == NULL) {
-		hal_puts("A64 ACPI LPIT NONE\n");
+		amd64_hal_debugf("hal: ACPI has no usable LPIT\n");
 		return;
 	}
 
@@ -890,7 +890,7 @@ discover_lpit(
 		    state->trigger_space == ACPI_SPACE_FFIXEDHW) {
 			result->lpit_mwait_hint = (uint32_t)state->trigger_address;
 			result->lpit_found = 1U;
-			hal_printf("A64 ACPI LPIT READY hint=%02X\n", result->lpit_mwait_hint);
+			amd64_hal_debugf("hal: ACPI LPIT hint=%02X\n", result->lpit_mwait_hint);
 			return;
 		}
 
@@ -900,7 +900,7 @@ discover_lpit(
 	}
 
 	/* No usable state. */
-	hal_puts("A64 ACPI LPIT NONE\n");
+	amd64_hal_debugf("hal: ACPI has no usable LPIT\n");
 }
 
 /*
@@ -927,7 +927,7 @@ discover_dmar(
 		DMAR_STRUCTURES_OFFSET,
 		0);
 	if (dmar == NULL) {
-		hal_puts("A64 ACPI DMAR NONE\n");
+		amd64_hal_debugf("hal: ACPI has no DMAR\n");
 		return;
 	}
 
@@ -964,7 +964,7 @@ discover_dmar(
 	}
 
 	/* Tells how many units were found. */
-	hal_printf("A64 ACPI DMAR READY units=%u known=%u flags=%02X\n", discovered_dmar_total, discovered_dmar_count, flags);
+	amd64_hal_debugf("hal: ACPI DMAR units=%u known=%u flags=%02X\n", discovered_dmar_total, discovered_dmar_count, flags);
 }
 
 /* Adds one unique xAPIC-width processor identifier. */
@@ -977,7 +977,7 @@ add_cpu(
 
 	/* Rejects identifiers that xAPIC delivery cannot address. */
 	if (apic_id > 255U) {
-		hal_printf("A64 ACPI CPU ID FAIL id=%u limit=255\n", apic_id);
+		hal_printf("hal: ACPI CPU APIC id %u is beyond the xAPIC limit of 255\n", apic_id);
 		return HAL_ERR_UNSUPPORTED;
 	}
 

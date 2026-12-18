@@ -9,7 +9,7 @@
  * Host test of the xe driver's platform tables and register windows: the
  * attach table names only the families' products and none of the i915
  * driver's, the IP version registers decode, the known versions resolve
- * (and only the Lunar Lake ones are driven), the steering tables classify
+ * (the Lunar Lake, Meteor Lake and Arrow Lake ones driven), the steering tables classify
  * offsets, a media GT moves exactly its GT-relative offsets, the Meteor
  * Lake and Arrow Lake descriptions hold the values the hardware's
  * references give, and the products' traits, the TLB invalidation range,
@@ -31,6 +31,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Makes a list of the i915 driver's products from its id macros. */
 #define I915_PRODUCT(product)	(product)
@@ -73,6 +74,7 @@ static const unsigned test_xelpg_versions[TEST_XELPG_VERSIONS] = { 1270U, 1271U,
 
 static void check(int condition, const char *what);
 static void test_traits(void);
+static void test_display_traits(void);
 static void test_xelpg_steering(void);
 static void test_xelpmp_steering(void);
 static void test_xelpg_flags(void);
@@ -130,19 +132,19 @@ main(void)
 	drv_xe_platform_decode_version(0U, &version);
 	check(version.present == 0U && version.version_x100 == 0U, "zero is an absent IP");
 
-	/* The descriptions: Lunar Lake's are driven, Meteor Lake's known and not driven, others unknown. */
+	/* The descriptions: Lunar Lake's and Meteor Lake's are driven, others unknown. */
 	graphics = drv_xe_platform_graphics_ip(2004U);
 	check(graphics != NULL && graphics->driven == 1U && graphics->page_table_levels == 5U, "Xe2_LPG is driven with 5 page table levels");
 	check(graphics != NULL && (graphics->engine_mask & XE_ENGINE_BIT(XE_ENGINE_COPY8)) != 0U, "Xe2_LPG may have the second copy engine");
 	graphics = drv_xe_platform_graphics_ip(1270U);
-	check(graphics != NULL && graphics->driven == 0U, "Xe_LPG is known and not driven");
+	check(graphics != NULL && graphics->driven == 1U, "Xe_LPG is known and driven");
 	check(drv_xe_platform_graphics_ip(3000U) == NULL, "Xe3_LPG is unknown");
 	check(drv_xe_platform_graphics_ip(2001U) == NULL, "Xe2_HPG (discrete) is unknown");
 	media = drv_xe_platform_media_ip(2000U);
 	check(media != NULL && media->driven == 1U, "Xe2_LPM is driven");
 	check(media != NULL && (media->engine_mask & XE_ENGINE_BIT(XE_ENGINE_SECURITY0)) != 0U, "Xe2_LPM may have the security engine");
 	media = drv_xe_platform_media_ip(1300U);
-	check(media != NULL && media->driven == 0U, "Xe_LPM+ is known and not driven");
+	check(media != NULL && media->driven == 1U, "Xe_LPM+ is known and driven");
 	check(drv_xe_platform_display_ip(2000U) != NULL, "display 20 is known");
 	check(drv_xe_platform_display_ip(1401U) == NULL, "display 14.1 (discrete) is unknown");
 
@@ -176,6 +178,7 @@ main(void)
 
 	/* The new descriptions and the three pure functions. */
 	test_traits();
+	test_display_traits();
 	test_xelpg_steering();
 	test_xelpmp_steering();
 	test_xelpg_flags();
@@ -229,6 +232,56 @@ test_traits(void)
 
 	/* A product the table does not have has no trait. */
 	check(drv_xe_platform_product_traits(0x1234U) == 0U, "an unknown product has no trait");
+}
+
+/* Checks the traits of each display version, and what a product adds to them. */
+static void
+test_display_traits(void)
+{
+	static const uint16_t u_series[3] = { 0x7d40U, 0x7d45U, 0x7d41U };
+	static const uint16_t others[3] = { 0x7d55U, 0x7dd5U, 0x1234U };
+	struct xe_display_ip with_term2;
+	struct xe_display_ip without;
+	const struct xe_display_ip *display;
+	uint32_t all;
+	unsigned index;
+
+	/* Display 20 does nothing differently; display 14 has its word, DC6 at most, no wake lock, and keeps the firmware's framebuffer. */
+	display = drv_xe_platform_display_ip(2000U);
+	check(display != NULL && display->traits == 0U, "display 20 has no trait");
+	check(display != NULL && display->dc_allowed == 0x2U, "display 20 allows DC6 at most");
+	check(display != NULL && display->pipe_count == 4U && display->native == 1U, "display 20 has four pipes and is driven natively");
+	check(display != NULL && display->dmc_max_bytes == 0x8000U && display->wake_lock == 0U, "display 20's DMC room and wake lock are unchanged");
+	display = drv_xe_platform_display_ip(1400U);
+	check(display != NULL && display->traits == XE_DISPLAY_TRAITS_XE_LPDP, "display 14 has its word");
+	check(display != NULL && display->dc_allowed == 0x2U, "display 14 allows DC6 at most");
+	check(display != NULL && display->native == 1U, "display 14 is driven natively");
+	check(display != NULL && display->wake_lock == 0U, "display 14 takes no wake lock");
+
+	/* A display the driver does not know has none. */
+	check(drv_xe_platform_display_traits(NULL, 0x7d45U) == 0U, "no display has no trait");
+
+	/* A version with the termination 2 takes the control 3 on the U series only. */
+	memset(&with_term2, 0, sizeof(with_term2));
+	with_term2.traits = XE_DISPLAY_C20_HDMI_TERM2;
+	for (index = 0U; index < 3U; index++)
+		check(drv_xe_platform_display_traits(&with_term2, u_series[index]) == (XE_DISPLAY_C20_HDMI_TERM2 | XE_DISPLAY_C20_HDMI_MISC3), "a U-series product takes the miscellaneous control 3");
+	for (index = 0U; index < 3U; index++)
+		check(drv_xe_platform_display_traits(&with_term2, others[index]) == XE_DISPLAY_C20_HDMI_TERM2, "another product keeps the miscellaneous control 7");
+
+	/* A version without the termination 2 takes nothing from the product. */
+	memset(&without, 0, sizeof(without));
+	check(drv_xe_platform_display_traits(&without, 0x7d45U) == 0U, "display 20 on a U-series product has no trait");
+
+	/* Display 14's word is the eighteen version bits, without the product's. */
+	all = XE_DISPLAY_LEGACY_AB | XE_DISPLAY_D2D_PORT | XE_DISPLAY_NO_PICA | XE_DISPLAY_TC_FIA_PIN |
+	    XE_DISPLAY_HPD_FILTER | XE_DISPLAY_HOLD_PHY | XE_DISPLAY_DMC_PIPE_D | XE_DISPLAY_PIPEDMC_GATE |
+	    XE_DISPLAY_NO_FLIPQ | XE_DISPLAY_NO_GMBUS_GATE | XE_DISPLAY_CDCLK_MTL | XE_DISPLAY_DBOX_BW |
+	    XE_DISPLAY_FEC_JITTER | XE_DISPLAY_DPLS_GATE | XE_DISPLAY_DPT_CHICKEN | XE_DISPLAY_NO_ALPM |
+	    XE_DISPLAY_NO_EMP_SDP | XE_DISPLAY_C20_HDMI_TERM2;
+	check(XE_DISPLAY_TRAITS_XE_LPDP == all, "display 14's word is the OR of bits 0 to 17");
+	check((XE_DISPLAY_TRAITS_XE_LPDP & XE_DISPLAY_C20_HDMI_MISC3) == 0U, "display 14's word leaves the product's bit out");
+	check((XE_DISPLAY_TRAITS_XE_LPDP & XE_DISPLAY_C20_HDMI_TERM2) != 0U, "display 14's word has the termination 2");
 }
 
 /* Checks how the Xe_LPG and Xe_LPG+ steering tables classify offsets, and that Xe2_LPG's do not change. */
@@ -311,8 +364,8 @@ test_xelpg_flags(void)
 		if (ip == NULL)
 			continue;
 
-		/* Not driven, and the engines and geometry of the IP. */
-		check(ip->driven == 0U, "Xe_LPG is not driven");
+		/* Driven, and the engines and geometry of the IP. */
+		check(ip->driven == 1U, "Xe_LPG is driven");
 		check(ip->engine_mask == engines, "Xe_LPG has a render, a copy and a compute engine");
 		check(ip->page_table_levels == 4U, "Xe_LPG has 4 page table levels");
 		check(ip->has_flat_ccs == 0U, "Xe_LPG has no flat CCS");
@@ -394,7 +447,7 @@ test_xelpmp_flags(void)
 	if (media == NULL)
 		return;
 
-	check(media->driven == 0U && media->engine_mask == engines, "Xe_LPM+ is not driven and has the media engines");
+	check(media->driven == 1U && media->engine_mask == engines, "Xe_LPM+ is driven and has the media engines");
 	check(media->ggtt_write_flush == 0U, "Xe_LPM+ needs no write after GGTT writes");
 	check(media->security_memory_in_stolen == 1U, "Xe_LPM+ may have the security controller's memory in the stolen memory");
 	check(media->guc_workaround_count == 2U && media->guc_workarounds != NULL, "Xe_LPM+ has two GuC workarounds");

@@ -32,6 +32,17 @@
 /* How many values of the firmware's runtime services the kernel reads by name. */
 #define PCAT_UEFI_RUNTIME_VALUE_COUNT 4U
 
+/*
+ * The layout of the word the kernel reads as "uefi.runtime-status": the
+ * loader's status for the runtime services in the low 32 bits, why the HAL
+ * dropped a runtime part the loader said it had moved in bits 32 to 39, and
+ * a top bit that says the boot carried a runtime part at all.
+ */
+#define PCAT_UEFI_RUNTIME_STATUS_PRESENT	(1ULL << 63)
+#define PCAT_UEFI_RUNTIME_STATUS_HAL_SHIFT	32U
+#define PCAT_UEFI_RUNTIME_HAL_ENVELOPE		1U
+#define PCAT_UEFI_RUNTIME_HAL_DESCRIPTORS	2U
+
 struct vga_font_handoff {
 	uint32_t magic;
 	uint16_t version;
@@ -117,6 +128,14 @@ static const char *const uefi_runtime_value_names[PCAT_UEFI_RUNTIME_VALUE_COUNT]
 static uint64_t uefi_runtime_values[PCAT_UEFI_RUNTIME_VALUE_COUNT];
 
 /*
+ * Why the kernel has no runtime services, as the word described at
+ * PCAT_UEFI_RUNTIME_STATUS_PRESENT.  Zero while the boot carried no runtime
+ * part (a BIOS boot, an older loader).  Read as "uefi.runtime-status",
+ * whether or not the services were kept.
+ */
+static uint64_t uefi_runtime_status;
+
+/*
  * The firmware's runtime memory descriptors, copied out of the loader's
  * low block before it is reused, with each VirtualStart inside the runtime
  * window.  The kernel reads them as "uefi.runtime-map" while
@@ -125,7 +144,7 @@ static uint64_t uefi_runtime_values[PCAT_UEFI_RUNTIME_VALUE_COUNT];
 static uint8_t uefi_runtime_map[ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES] __attribute__((aligned(8)));
 
 static void accept_memory(const struct zbl6_memory_handoff *memory, uint32_t source);
-static void accept_uefi_runtime(const struct zbl6_uefi_runtime_handoff *runtime);
+static unsigned accept_uefi_runtime(const struct zbl6_uefi_runtime_handoff *runtime);
 static int handoff_name_is(const char *name, const char *expected);
 static char hex_digit(unsigned value);
 static void set_boot_uuid(uint32_t serial);
@@ -148,6 +167,7 @@ prekern_bsp_boot_init(
 	const struct vga_font_handoff *font;
 	const struct zbl6_memory_range *source;
 	const struct zbl6_memory_handoff *memory;
+	const struct zbl6_uefi_runtime_handoff *runtime_part;
 	uint64_t previous_end;
 	uint64_t highest;
 	uint64_t end;
@@ -182,6 +202,7 @@ prekern_bsp_boot_init(
 	hal_memset(&boot_framebuffer, 0, sizeof(boot_framebuffer));
 	hal_memset(framebuffer_values, 0, sizeof(framebuffer_values));
 	hal_memset(uefi_runtime_values, 0, sizeof(uefi_runtime_values));
+	uefi_runtime_status = 0;
 	hal_memset(boot_selector, 0, sizeof(boot_selector));
 	(void)kern_boot_provenance_set(NULL);
 	form = zbl6_handoff_classify_raw(raw_boot_info);
@@ -372,10 +393,13 @@ prekern_bsp_boot_init(
 				HAL_FATAL("inconsistent amd64 memory handoff");
 			accept_memory(memory, ZBL6_MEMORY_SOURCE_UEFI);
 
-			/* Keeps the firmware's runtime services when the loader moved them. */
-			if (form == ZBL6_HANDOFF_FORM_V8_UEFI &&
-			    (raw_v2->flags & ZBL6_HANDOFF_FLAG_UEFI_RUNTIME) != 0)
-				accept_uefi_runtime(&((const struct zbl6_handoff_v8_uefi *)raw)->runtime);
+			/* Keeps the firmware's runtime services when the loader moved them, and why not when they were not kept. */
+			if (form == ZBL6_HANDOFF_FORM_V8_UEFI) {
+				runtime_part = &((const struct zbl6_handoff_v8_uefi *)raw)->runtime;
+				uefi_runtime_status = PCAT_UEFI_RUNTIME_STATUS_PRESENT | runtime_part->status;
+				if ((raw_v2->flags & ZBL6_HANDOFF_FLAG_UEFI_RUNTIME) != 0)
+					uefi_runtime_status |= (uint64_t)accept_uefi_runtime(runtime_part) << PCAT_UEFI_RUNTIME_STATUS_HAL_SHIFT;
+			}
 		} else {
 			/* Copies and validates the ordered UEFI memory map. */
 			source = (const void *)(uintptr_t)raw_v2->memory_ranges;
@@ -489,6 +513,11 @@ hal_get_arch_handoff(
 		}
 	}
 
+	/* Exposes why the runtime services were or were not kept, even when there are none. */
+	match = handoff_name_is(name, "uefi.runtime-status");
+	if (match)
+		return &uefi_runtime_status;
+
 	/* Exposes the firmware's runtime services only when the loader moved them. */
 	if (uefi_runtime_values[0] != 0) {
 		/* Returns the copied runtime descriptors under their own name. */
@@ -513,6 +542,11 @@ hal_get_arch_handoff(
 		(void)pcat_cons_early_log(&early_lost);
 		return (void *)(uintptr_t)early_lost;
 	}
+
+	/* Exposes the early console's screen: its cells, cursor and framebuffer. */
+	match = handoff_name_is(name, "pcat.early-screen");
+	if (match)
+		return (void *)(uintptr_t)pcat_cons_early_screen();
 
 	/* Exposes the RSDP address that ACPI discovery accepted. */
 	match = handoff_name_is(name, "acpi.rsdp");
@@ -826,9 +860,11 @@ accept_memory(const struct zbl6_memory_handoff *memory, uint32_t source)
  *
  * The descriptors are copied before the loader's low block is reused.  A
  * runtime part that fails validation is dropped: the kernel then finds no
- * runtime services, and the boot goes on.
+ * runtime services, and the boot goes on.  Returns zero when the services
+ * were kept, and otherwise the PCAT_UEFI_RUNTIME_HAL_* reason they were
+ * dropped for.
  */
-static void
+static unsigned
 accept_uefi_runtime(
 	const struct zbl6_uefi_runtime_handoff *runtime)
 {
@@ -838,7 +874,7 @@ accept_uefi_runtime(
 	/* Drops a runtime part whose descriptors lie where the loader kept nothing. */
 	valid = zbl6_uefi_runtime_envelope_valid(runtime, &boot_memory, boot_allocations);
 	if (!valid)
-		return;
+		return PCAT_UEFI_RUNTIME_HAL_ENVELOPE;
 
 	/* Copies the descriptors out of the low block. */
 	bytes = (size_t)runtime->descriptor_count * runtime->descriptor_size;
@@ -849,7 +885,7 @@ accept_uefi_runtime(
 	valid = zbl6_uefi_runtime_descriptors_valid(runtime, uefi_runtime_map);
 	if (!valid) {
 		hal_memset(uefi_runtime_map, 0, sizeof(uefi_runtime_map));
-		return;
+		return PCAT_UEFI_RUNTIME_HAL_DESCRIPTORS;
 	}
 
 	/* Publishes the values under the kernel's names; the system table's address enables them. */
@@ -857,6 +893,7 @@ accept_uefi_runtime(
 	uefi_runtime_values[2] = runtime->descriptor_size;
 	uefi_runtime_values[3] = runtime->descriptor_version;
 	uefi_runtime_values[0] = runtime->system_table;
+	return 0;
 }
 
 /* Reports the loader's kernel placement; legacy forms carry none (linked). */

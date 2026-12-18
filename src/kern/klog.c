@@ -22,6 +22,11 @@
  * complete, so the ring holds what the HAL printed whether the log is quiet
  * or not.  The console is drawn directly by the log's own records, so a
  * character is recorded once.
+ *
+ * A diagnostic record (kern_logf_debug()) goes to the ring and the debug
+ * port as every record does, and to the console only when the boot parameter
+ * kmsg.debug= names its class.  The log counts what the console costs it, so
+ * that a boot can say how much of its time the drawing took.
  */
 
 #include "kern/klog.h"
@@ -67,6 +72,82 @@
  * holds.
  */
 #define KLOG_UNBLOCKED_SPIN_MAX 100000U
+
+/*
+ * The longest name of a class, in bytes, that the note of a name the log does
+ * not know holds.
+ */
+#define KLOG_DEBUG_NAME_MAX 15U
+
+/*
+ * Whether the log times what the consoles cost it.  The count is read from
+ * the HAL's monotonic counter, which x86_64 reads without a lock, so a
+ * record logged under any lock may read it; the other platforms are not
+ * checked and do not count time.  The host test turns it on.
+ */
+#if defined(HAL_ARCH_X86_64) || defined(KERN_TEST_KLOG_COST)
+#define KLOG_TIMED 1
+#else
+#define KLOG_TIMED 0
+#endif
+
+/*
+ * What the consoles have cost the log since it started.  Written only by
+ * the CPU that holds the consoles (klog_mirror_owner), so a record's
+ * counts go in whole.
+ */
+struct klog_cost {
+	/* The records drawn on the console, and their bytes. */
+	unsigned drawn_records;
+	uint64_t drawn_bytes;
+
+	/* The counter ticks spent drawing them, waiting for the consoles, and writing the debug port. */
+	uint64_t draw_ticks;
+	uint64_t wait_ticks;
+	uint64_t port_ticks;
+
+	/* The diagnostics not drawn, by class, those of no class, and their bytes. */
+	unsigned hidden_records[KERN_LOG_CLASS_COUNT];
+	unsigned hidden_other;
+	uint64_t hidden_bytes;
+
+	/* The counter's rate in hertz, 0 until it is first read. */
+	uint64_t frequency;
+};
+
+/*
+ * One class's name for the boot parameter kmsg.debug=, and the classes it
+ * adds (a bit for each class, by its number).  A name that adds nothing
+ * (off) is still a known name.
+ */
+struct klog_class_name {
+	const char *name;
+	unsigned bits;
+};
+
+#define KLOG_CLASS_BIT(class_number) (1U << (unsigned)(class_number))
+#define KLOG_CLASSES_GPU (KLOG_CLASS_BIT(KERN_LOG_CLASS_I915) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_XE) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_NVRTX) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_AMDRDNA))
+#define KLOG_CLASSES_ALL (KLOG_CLASSES_GPU | KLOG_CLASS_BIT(KERN_LOG_CLASS_BOOT) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_HAL))
+
+/*
+ * The names kmsg.debug= knows.  Adding a class adds a line here, a line in
+ * the table of docs/specs/kernel-boot-parameters.md.
+ */
+static const struct klog_class_name klog_class_names[] = {
+	{ "i915", KLOG_CLASS_BIT(KERN_LOG_CLASS_I915) },
+	{ "xe", KLOG_CLASS_BIT(KERN_LOG_CLASS_XE) },
+	{ "nvrtx", KLOG_CLASS_BIT(KERN_LOG_CLASS_NVRTX) },
+	{ "amdrdna", KLOG_CLASS_BIT(KERN_LOG_CLASS_AMDRDNA) },
+	{ "boot", KLOG_CLASS_BIT(KERN_LOG_CLASS_BOOT) },
+	{ "hal", KLOG_CLASS_BIT(KERN_LOG_CLASS_HAL) },
+	{ "gpu", KLOG_CLASSES_GPU },
+	{ "all", KLOG_CLASSES_ALL },
+	{ "off", 0U }
+};
 
 static struct spinlock klog_lock;
 static char klog_buffer[KLOG_CAPACITY];
@@ -114,6 +195,40 @@ static struct klog_hal_pool klog_hal_pool;
 static uint8_t klog_hal_open[KERN_CPU_MAX][2];
 static uint8_t klog_hal_depth[KERN_CPU_MAX];
 
+/*
+ * The classes whose diagnostic records are drawn on the console, a bit for
+ * each class.  Set by kern_log_debug_configure() on the boot CPU before
+ * another CPU starts, and only read after; 0 (no class) until then.
+ */
+static unsigned klog_debug_shown;
+
+/*
+ * What the consoles have cost so far.  Written only by the CPU that holds
+ * the consoles, and read by the report while it holds them too.
+ */
+static struct klog_cost klog_cost;
+
+/*
+ * How many records the log could not time: one logged while its CPU held
+ * the consoles already or past the wait's bound, or one whose counter could
+ * not be read.  Added to atomically, by any CPU.
+ */
+static unsigned klog_cost_untimed;
+
+/*
+ * Nonzero once a diagnostic record has been kept off a loud console.  The
+ * panic reads it to decide whether to draw the ring's last lines again.
+ */
+static int klog_debug_hidden_any;
+
+/*
+ * How many names the last kmsg.debug= held that the log does not know, and
+ * the first of them (cut at KLOG_DEBUG_NAME_MAX bytes).  Written by
+ * kern_log_debug_configure() only.
+ */
+static unsigned klog_debug_unknown;
+static char klog_debug_unknown_first[KLOG_DEBUG_NAME_MAX + 1U];
+
 static void append_locked(const char *bytes, size_t length);
 static void append_line(void *context, const char *bytes, size_t length);
 static void drain_locked(void);
@@ -123,6 +238,15 @@ static void try_drain(void);
 static int mirror_enter(void);
 static void mirror_leave(int owned);
 static int slot_before(uint32_t first, uint32_t second);
+static void log_write(const char *bytes, size_t length, int diagnostic, enum kern_log_class log_class);
+static int log_class_shown(enum kern_log_class log_class);
+static int log_class_bits(const char *name, size_t length, unsigned *bits);
+static int log_counter(uint64_t *ticks, uint64_t *frequency);
+static uint64_t log_ticks_between(uint64_t first, uint64_t second);
+#if KLOG_TIMED
+static uint64_t log_ticks_to_us(uint64_t ticks, uint64_t frequency);
+#endif
+static void log_render(enum kern_log_class log_class, int diagnostic, const char *format, va_list args);
 
 /*
  * Initializes an empty kernel log.
@@ -146,17 +270,48 @@ kern_log_write(
 	const char *bytes,
 	size_t length)
 {
+	/* A record of the kernel is drawn whenever the log is loud. */
+	log_write(bytes, length, 0, KERN_LOG_CLASS_COUNT);
+}
+
+/*
+ * Appends one record to the ring, draws it on the console when it is
+ * to be drawn, and writes it to the debug port.
+ *
+ * diagnostic: nonzero for a diagnostic record, which is drawn only when
+ * log_class is one kmsg.debug= named; a record of the kernel (zero) is drawn
+ * whenever the log is loud.  The order is the ring, the consoles whole, the
+ * console, the progress of a quiet log, the debug port.
+ */
+static void
+log_write(
+	const char *bytes,
+	size_t length,
+	int diagnostic,
+	enum kern_log_class log_class)
+{
 	char chunk[257];
 	unsigned long irq;
 	kern_log_console_fn console_output;
+	uint64_t ticks[6];
+	uint64_t frequency;
 	size_t at;
 	size_t n;
 	int owned;
 	int quiet;
+	int shown;
+	int draw;
+	int timed;
+	int read_ok;
 
 	/* Ignores an empty record. */
 	if (bytes == NULL || length == 0)
 		return;
+
+	/* A record of the kernel is always meant for the console; a diagnostic only when its class is named. */
+	shown = 1;
+	if (diagnostic)
+		shown = log_class_shown(log_class);
 
 	/* Appends the record to the ring buffer. */
 	irq = spin_lock_irqsave(&klog_lock);
@@ -167,8 +322,27 @@ kern_log_write(
 
 	spin_unlock_irqrestore(&klog_lock, irq);
 
+	/* Reads the counter before and after waiting for the consoles, where the log is timed. */
+	timed = KLOG_TIMED;
+	frequency = 0;
+	ticks[0] = 0;
+	ticks[1] = 0;
+	ticks[2] = 0;
+	ticks[3] = 0;
+	ticks[4] = 0;
+	ticks[5] = 0;
+	read_ok = 1;
+	if (timed) {
+		if (!log_counter(&ticks[0], &frequency))
+			read_ok = 0;
+	}
+
 	/* Writes the record to the consoles whole, apart from other CPUs' records. */
 	owned = mirror_enter();
+	if (timed) {
+		if (!log_counter(&ticks[1], &frequency))
+			read_ok = 0;
+	}
 
 	/*
 	 * Mirrors the record to the console the kernel has published, so a
@@ -177,9 +351,20 @@ kern_log_write(
 	 */
 	console_output = kern_log_console_current();
 	quiet = __atomic_load_n(&klog_quiet, __ATOMIC_ACQUIRE);
-	if (console_output != NULL && !quiet) {
+	draw = 0;
+	if (console_output != NULL && !quiet && shown)
+		draw = 1;
+	if (draw) {
+		if (timed) {
+			if (!log_counter(&ticks[2], &frequency))
+				read_ok = 0;
+		}
 		for (at = 0; at < length; at++)
 			console_output((unsigned char)bytes[at]);
+		if (timed) {
+			if (!log_counter(&ticks[3], &frequency))
+				read_ok = 0;
+		}
 	}
 
 	/* A quiet console shows only that the boot goes on. */
@@ -187,6 +372,10 @@ kern_log_write(
 		kern_text_progress();
 
 	/* Mirrors the record to the debug console in terminated chunks. */
+	if (timed) {
+		if (!log_counter(&ticks[4], &frequency))
+			read_ok = 0;
+	}
 	at = 0;
 	while (at < length) {
 		n = length - at;
@@ -197,6 +386,39 @@ kern_log_write(
 		kern_platform_debug_write(chunk);
 		at += n;
 	}
+	if (timed) {
+		if (!log_counter(&ticks[5], &frequency))
+			read_ok = 0;
+	}
+
+	/* Notes that a diagnostic was kept off a loud console, for a panic to draw again. */
+	if (diagnostic && !shown && !quiet)
+		__atomic_store_n(&klog_debug_hidden_any, 1, __ATOMIC_RELAXED);
+
+	/* Counts the record while the consoles are held, so that a record's counts go in whole. */
+	if (owned) {
+		if (draw) {
+			klog_cost.drawn_records++;
+			klog_cost.drawn_bytes += (uint64_t)length;
+		} else if (diagnostic && !shown) {
+			if ((unsigned)log_class < (unsigned)KERN_LOG_CLASS_COUNT)
+				klog_cost.hidden_records[log_class]++;
+			else
+				klog_cost.hidden_other++;
+			klog_cost.hidden_bytes += (uint64_t)length;
+		}
+		if (timed && read_ok) {
+			klog_cost.frequency = frequency;
+			klog_cost.wait_ticks += log_ticks_between(ticks[0], ticks[1]);
+			if (draw)
+				klog_cost.draw_ticks += log_ticks_between(ticks[2], ticks[3]);
+			klog_cost.port_ticks += log_ticks_between(ticks[4], ticks[5]);
+		}
+	}
+
+	/* A record that could not be timed is counted as such. */
+	if (timed && (!owned || !read_ok))
+		(void)__atomic_fetch_add(&klog_cost_untimed, 1U, __ATOMIC_RELAXED);
 
 	/* Lets another CPU's record reach the consoles. */
 	mirror_leave(owned);
@@ -238,19 +460,59 @@ kern_logf(
 	const char *format,
 	...)
 {
-	char text[512];
 	va_list args;
-	int rendered;
-	size_t used;
 
 	/* Ignores a missing format. */
 	if (format == NULL)
 		return;
 
-	/* Renders the record into the buffer. */
+	/* Renders and records the text; a record of the kernel is drawn whenever the log is loud. */
 	va_start(args, format);
-	rendered = kern_vsnprintf(text, sizeof(text), format, args);
+	log_render(KERN_LOG_CLASS_COUNT, 0, format, args);
 	va_end(args);
+}
+
+/*
+ * Formats one diagnostic record of a class with the kernel printf subset
+ * and logs it.
+ *
+ * The record is cut as kern_logf()'s is.  It is drawn on the console only
+ * when kmsg.debug= named its class.
+ */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list args;
+
+	/* Ignores a missing format. */
+	if (format == NULL)
+		return;
+
+	/* Renders and records the text as a diagnostic of its class. */
+	va_start(args, format);
+	log_render(log_class, 1, format, args);
+	va_end(args);
+}
+
+/*
+ * Renders a record into a buffer, cut as kern_logf() cuts it, and logs it.
+ */
+static void
+log_render(
+	enum kern_log_class log_class,
+	int diagnostic,
+	const char *format,
+	va_list args)
+{
+	char text[512];
+	int rendered;
+	size_t used;
+
+	/* Renders the record into the buffer. */
+	rendered = kern_vsnprintf(text, sizeof(text), format, args);
 
 	/* Keeps only the text that fits, and nothing for a failed rendering. */
 	used = 0;
@@ -260,7 +522,172 @@ kern_logf(
 		used = sizeof(text) - 1U;
 
 	/* Records the rendered text. */
-	kern_log_write(text, used);
+	log_write(text, used, diagnostic, log_class);
+}
+
+/*
+ * Takes the classes of the boot parameter kmsg.debug= from its value.
+ */
+void
+kern_log_debug_configure(
+	const char *value,
+	size_t length,
+	int all)
+{
+	char name[KLOG_DEBUG_NAME_MAX + 1U];
+	unsigned mask;
+	unsigned bits;
+	size_t position;
+	size_t start;
+	size_t name_length;
+	size_t copied;
+	int known;
+
+	/* Starts from no class, or from every class when the console is to show everything. */
+	mask = 0;
+	if (all)
+		mask = KLOG_CLASSES_ALL;
+	klog_debug_unknown = 0;
+	klog_debug_unknown_first[0] = '\0';
+
+	/* Takes each name between the commas; an empty one adds nothing. */
+	position = 0;
+	if (value == NULL)
+		length = 0;
+	while (position < length) {
+		start = position;
+		while (position < length && value[position] != ',')
+			position++;
+		name_length = position - start;
+
+		/* The comma ends the name. */
+		if (position < length)
+			position++;
+		if (name_length == 0U)
+			continue;
+
+		/* Adds the classes of a known name, and notes a name that is not known. */
+		bits = 0;
+		known = log_class_bits(value + start, name_length, &bits);
+		if (known) {
+			mask |= bits;
+			continue;
+		}
+		copied = name_length;
+		if (copied > KLOG_DEBUG_NAME_MAX)
+			copied = KLOG_DEBUG_NAME_MAX;
+		kern_memcpy(name, value + start, copied);
+		name[copied] = '\0';
+		if (klog_debug_unknown == 0U) {
+			kern_memcpy(klog_debug_unknown_first, name, copied + 1U);
+		}
+		klog_debug_unknown++;
+		kern_logf("kmsg: kmsg.debug= names no class %s; it is ignored\n", name);
+	}
+
+	/* The classes are in force for every record from here on. */
+	__atomic_store_n(&klog_debug_shown, mask, __ATOMIC_RELEASE);
+}
+
+/*
+ * Reports how many names the last kmsg.debug= held that the log does not
+ * know, and the first of them.
+ */
+unsigned
+kern_log_debug_unknown(
+	const char **first)
+{
+	/* The first name stays valid until the next configure. */
+	if (first != NULL)
+		*first = klog_debug_unknown_first;
+
+	/* Reports the count. */
+	return klog_debug_unknown;
+}
+
+/*
+ * Reports whether a diagnostic record has been kept off a loud console.
+ */
+int
+kern_log_debug_hidden(void)
+{
+	int hidden;
+
+	/* A flag the fatal path may read without a lock. */
+	hidden = __atomic_load_n(&klog_debug_hidden_any, __ATOMIC_RELAXED);
+	return hidden;
+}
+
+/*
+ * Logs what the consoles have cost the log, as one record of the boot class.
+ */
+void
+kern_log_console_report(
+	const char *step)
+{
+	struct klog_cost cost;
+	unsigned untimed;
+	unsigned hidden_records;
+	unsigned index;
+	int owned;
+
+	/* A step that is not named is written as a dash. */
+	if (step == NULL)
+		step = "-";
+
+	/* Copies the counts while the consoles are held, then gives them back before the record is written. */
+	owned = mirror_enter();
+	cost = klog_cost;
+	mirror_leave(owned);
+	untimed = __atomic_load_n(&klog_cost_untimed, __ATOMIC_RELAXED);
+
+	/* The records kept off the console, all classes together. */
+	hidden_records = cost.hidden_other;
+	for (index = 0; index < (unsigned)KERN_LOG_CLASS_COUNT; index++)
+		hidden_records += cost.hidden_records[index];
+
+#if KLOG_TIMED
+	/* The cost with its times. */
+	kern_logf_debug(KERN_LOG_CLASS_BOOT,
+	    "kmsg: %s: console drew %u records, %llu bytes in %llu us; "
+	    "waited %llu us; debug port %llu us; "
+	    "kept off the console %u records, %llu bytes "
+	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u, hal %u); "
+	    "%u records not timed\n",
+	    step,
+	    cost.drawn_records,
+	    (unsigned long long)cost.drawn_bytes,
+	    (unsigned long long)log_ticks_to_us(cost.draw_ticks, cost.frequency),
+	    (unsigned long long)log_ticks_to_us(cost.wait_ticks, cost.frequency),
+	    (unsigned long long)log_ticks_to_us(cost.port_ticks, cost.frequency),
+	    hidden_records,
+	    (unsigned long long)cost.hidden_bytes,
+	    cost.hidden_records[KERN_LOG_CLASS_I915],
+	    cost.hidden_records[KERN_LOG_CLASS_XE],
+	    cost.hidden_records[KERN_LOG_CLASS_NVRTX],
+	    cost.hidden_records[KERN_LOG_CLASS_AMDRDNA],
+	    cost.hidden_records[KERN_LOG_CLASS_BOOT],
+	    cost.hidden_records[KERN_LOG_CLASS_HAL],
+	    untimed);
+#else
+	/* The cost without times, which this platform does not count. */
+	(void)untimed;
+	kern_logf_debug(KERN_LOG_CLASS_BOOT,
+	    "kmsg: %s: console drew %u records, %llu bytes; "
+	    "kept off the console %u records, %llu bytes "
+	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u, hal %u)\n",
+	    step,
+	    cost.drawn_records,
+	    (unsigned long long)cost.drawn_bytes,
+	    hidden_records,
+	    (unsigned long long)cost.hidden_bytes,
+	    cost.hidden_records[KERN_LOG_CLASS_I915],
+	    cost.hidden_records[KERN_LOG_CLASS_XE],
+	    cost.hidden_records[KERN_LOG_CLASS_NVRTX],
+	    cost.hidden_records[KERN_LOG_CLASS_AMDRDNA],
+	    cost.hidden_records[KERN_LOG_CLASS_BOOT],
+	    cost.hidden_records[KERN_LOG_CLASS_HAL]);
+#endif
 }
 
 /*
@@ -922,6 +1349,149 @@ mirror_leave(
 		return;
 	atomic_raw_store_release(&klog_mirror_owner, 0);
 }
+
+/*
+ * Reports whether the console draws the diagnostics of a class.
+ *
+ * A value that names no class is never drawn.
+ */
+static int
+log_class_shown(
+	enum kern_log_class log_class)
+{
+	unsigned shown;
+
+	/* A value past the classes names none. */
+	if ((unsigned)log_class >= (unsigned)KERN_LOG_CLASS_COUNT)
+		return 0;
+
+	/* The classes kmsg.debug= named. */
+	shown = __atomic_load_n(&klog_debug_shown, __ATOMIC_ACQUIRE);
+	if ((shown & KLOG_CLASS_BIT(log_class)) != 0U)
+		return 1;
+
+	/* This class is not drawn. */
+	return 0;
+}
+
+/*
+ * Finds the classes a name of kmsg.debug= adds.
+ *
+ * Reports 1 with the bits (0 for off) when the log knows the name, or 0
+ * when it does not.
+ */
+static int
+log_class_bits(
+	const char *name,
+	size_t length,
+	unsigned *bits)
+{
+	size_t index;
+	size_t at;
+	const char *word;
+	int same;
+
+	/* Compares the name with each known name, whole. */
+	for (index = 0; index < sizeof(klog_class_names) / sizeof(klog_class_names[0]); index++) {
+		word = klog_class_names[index].name;
+		same = 1;
+		for (at = 0; at < length; at++) {
+			if (word[at] == '\0' || word[at] != name[at]) {
+				same = 0;
+				break;
+			}
+		}
+		if (same && word[length] != '\0')
+			same = 0;
+		if (same) {
+			*bits = klog_class_names[index].bits;
+			return 1;
+		}
+	}
+
+	/* The log does not know the name. */
+	return 0;
+}
+
+/*
+ * Reads the HAL's monotonic counter, where the log is timed.
+ *
+ * Reports 1 with the ticks and the rate, or 0 when the counter cannot be
+ * read (and always on a platform whose counter is not read here).
+ */
+static int
+log_counter(
+	uint64_t *ticks,
+	uint64_t *frequency)
+{
+#if KLOG_TIMED
+	uint64_t counter;
+	uint64_t rate;
+	bool read;
+
+	/* Reads the counter without a lock. */
+	counter = 0;
+	rate = 0;
+	read = hal_rtc_read_counter(&counter, &rate);
+	if (!read)
+		return 0;
+	if (rate == 0U)
+		return 0;
+
+	/* Succeeded: the ticks and the rate. */
+	*ticks = counter;
+	*frequency = rate;
+	return 1;
+#else
+	/* This platform's counter is not read by the log. */
+	(void)ticks;
+	(void)frequency;
+	return 0;
+#endif
+}
+
+/*
+ * Measures the ticks from one reading of the counter to a later one.
+ *
+ * A later reading below the earlier (the counter is monotonic, so it
+ * should not be) counts as no time.
+ */
+static uint64_t
+log_ticks_between(
+	uint64_t first,
+	uint64_t second)
+{
+	/* The counter went backwards: nothing is added. */
+	if (second < first)
+		return 0;
+
+	/* The ticks between the readings. */
+	return second - first;
+}
+
+#if KLOG_TIMED
+/*
+ * Converts ticks of the counter to whole microseconds, rounded down, without
+ * overflowing for a long boot.  A rate of 0 gives 0.
+ */
+static uint64_t
+log_ticks_to_us(
+	uint64_t ticks,
+	uint64_t frequency)
+{
+	uint64_t seconds;
+	uint64_t rest;
+
+	/* No rate, no time. */
+	if (frequency == 0U)
+		return 0;
+
+	/* Whole seconds first, then the part of a second, so that no product overflows. */
+	seconds = ticks / frequency;
+	rest = ticks % frequency;
+	return seconds * 1000000U + (rest * 1000000U) / frequency;
+}
+#endif
 
 /*
  * Puts one character into the line a CPU is building.

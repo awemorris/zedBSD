@@ -444,6 +444,17 @@ parse_number(
 	return 0;
 }
 
+/* Gives the stored length of an extended name, padded to an even length. */
+size_t
+archive_stored_name_length(
+	size_t name_length)
+{
+	/* An odd length gets one NUL byte, so the contents start on an even offset. */
+	if (name_length == SIZE_MAX)
+		return SIZE_MAX;
+	return name_length + (name_length & 1U);
+}
+
 /* Supports the copy name operation. */
 static char *
 copy_name(
@@ -453,7 +464,8 @@ copy_name(
 	char *result;
 
 	/* Process each remaining element. */
-	while (length && (name[length - 1] == ' ' || name[length - 1] == '/'))
+	while (length && (name[length - 1] == ' ' || name[length - 1] == '/' ||
+			  name[length - 1] == '\0'))
 		length--;
 	result = malloc(length + 1);
 
@@ -592,11 +604,13 @@ write_member(
 	char header[ARCHIVE_HEADER_SIZE];
 	size_t name_size;
 	size_t name_length;
+	size_t padded_length;
 	uint64_t stored_size;
 	int extended;
 	int extended_name_length;
 
 	name_size = 0;
+	padded_length = 0;
 	name_length = strlen(member->name);
 	stored_size = member->size;
 	extended = name_length > 15 || strchr(member->name, ' ');
@@ -607,11 +621,20 @@ write_member(
 	if (member->special && name_length <= 16) {
 		memcpy(header, member->name, name_length);
 	} else if (extended) {
-		extended_name_length = snprintf(header, 16, "#1/%zu", name_length);
+		padded_length = archive_stored_name_length(name_length);
+
+		/* Handles a name length that overflows once padded. */
+		if (padded_length < name_length) {
+			errno = EOVERFLOW;
+
+			/* Reports operation failure. */
+			return -1;
+		}
+		extended_name_length = snprintf(header, 16, "#1/%zu", padded_length);
 
 		/* Handles the extended name length condition. */
 		if (extended_name_length < 0 || extended_name_length > 15 ||
-		    stored_size > SIZE_MAX - name_length) {
+		    stored_size > SIZE_MAX - padded_length) {
 			errno = EOVERFLOW;
 
 			/* Reports operation failure. */
@@ -620,7 +643,7 @@ write_member(
 		memset(header + extended_name_length, ' ',
 		       16 - (size_t)extended_name_length);
 		name_size = name_length;
-		stored_size += name_length;
+		stored_size += padded_length;
 	} else {
 		memcpy(header, member->name, name_length);
 		header[name_length] = '/';
@@ -643,6 +666,7 @@ write_member(
 	/* Handles a failed write all operation. */
 	if (write_all(fd, header, sizeof(header)) ||
 	    (name_size && write_all(fd, member->name, name_size)) ||
+	    (padded_length > name_size && write_all(fd, "", 1)) ||
 	    (member->size && write_all(fd, member->data, member->size)) ||
 	    ((stored_size & 1) && write_all(fd, "\n", 1)))
 

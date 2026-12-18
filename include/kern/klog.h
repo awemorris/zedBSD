@@ -22,6 +22,65 @@ kern_logf(
 	...)
 __attribute__((format(printf, 1, 2)));
 
+/*
+ * The classes of diagnostic records.
+ *
+ * A diagnostic record tells how a driver or the kernel went about its
+ * work: the progress of a bring-up, what it read of the hardware, a dump,
+ * one event of many at run time.  It is kept in the ring (dmesg) and
+ * written to the platform debug port as every record is, and is drawn on
+ * the console only when the boot parameter kmsg.debug= names its class.
+ * What a person at the machine needs without asking for it -- an error, a
+ * warning, a device or a feature given up, an answer to a parameter the
+ * administrator set, the short summary of a device -- is logged with
+ * kern_logf() instead.
+ *
+ * kmsg.debug= takes the name given with each class, and also gpu (the
+ * classes of the GPU drivers: i915, xe, nvrtx and amdrdna), all (every
+ * class) and off (no class).
+ */
+enum kern_log_class {
+	/* "i915": the Intel i915 GPU driver. */
+	KERN_LOG_CLASS_I915,
+
+	/* "xe": the Intel xe GPU driver. */
+	KERN_LOG_CLASS_XE,
+
+	/* "nvrtx": the NVIDIA RTX GPU driver. */
+	KERN_LOG_CLASS_NVRTX,
+
+	/* "amdrdna": the AMD RDNA GPU driver. */
+	KERN_LOG_CLASS_AMDRDNA,
+
+	/* "boot": what the log measured of the boot (kern_log_console_report()). */
+	KERN_LOG_CLASS_BOOT,
+
+	/* "hal": what the HAL measured and found while it brought the machine up. */
+	KERN_LOG_CLASS_HAL,
+
+	/* The number of classes; names no class. */
+	KERN_LOG_CLASS_COUNT
+};
+
+/*
+ * Formats one diagnostic record of a class and logs it.
+ *
+ * log_class: the record's class.  A value that names no class
+ * (KERN_LOG_CLASS_COUNT or more) is logged as a class that is never drawn.
+ * format: as kern_logf(); NULL logs nothing.
+ *
+ * The record is rendered and cut as kern_logf() does (at most 511 bytes),
+ * appended to the ring and written to the debug port.  It is drawn on the
+ * console only when kmsg.debug= names its class and the log is not quiet.
+ * It may be called wherever kern_logf() may.
+ */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+__attribute__((format(printf, 2, 3)));
+
 /* Reports whether the log is quiet (the boot parameter kmsg=quiet). */
 int
 kern_log_quiet(void);
@@ -163,6 +222,67 @@ kern_log_hal_putc(
  */
 void
 kern_log_boot_step(
+	const char *step);
+
+/*
+ * Takes the classes kmsg.debug= names, from the loader's line before it
+ * is parsed.
+ *
+ * value: the text after "kmsg.debug=", up to the end of the token;
+ * length: its bytes.  It need not be terminated.  NULL or a length of 0
+ * names no class.  Names are separated by commas; i915, xe, nvrtx,
+ * amdrdna, boot, hal, gpu, all and off are known.  A name the log does not
+ * know is left out, and one record
+ * "kmsg: kmsg.debug= names no class NAME; it is ignored\n" is logged for
+ * it, NAME cut at 15 bytes.  Bytes that are not names or commas need no
+ * refusal here: the parse of the boot parameters refuses them later and
+ * the boot stops.  Never reads past length.
+ *
+ * Called on the boot CPU before another CPU starts and before a driver
+ * logs.  A later call replaces the classes and the count of unknown names
+ * (the host tests call it more than once).
+ *
+ * all: nonzero adds every class to what value names (the boot parameter
+ * kmsg=console asks for it).
+ */
+void
+kern_log_debug_configure(
+	const char *value,
+	size_t length,
+	int all);
+
+/*
+ * Reports how many names the last kern_log_debug_configure() did not know,
+ * and the first of them (cut at 15 bytes, terminated) through first, which
+ * may be NULL.  The storage stays valid until the next configure.
+ */
+unsigned
+kern_log_debug_unknown(
+	const char **first);
+
+/*
+ * Reports whether a diagnostic record has been kept off the console since
+ * the log started (a class kmsg.debug= does not name, while the log was
+ * loud).  A panic draws the ring's last lines again when it has, so what
+ * came just before the stop is on the screen.  Safe on the fatal path: it
+ * only loads a flag.
+ */
+int
+kern_log_debug_hidden(void);
+
+/*
+ * Logs what drawing the console has cost since the log started, as one
+ * diagnostic record of the boot class (the text is given with the boot
+ * parameter kmsg.debug= in docs/specs/kernel-boot-parameters.md).
+ *
+ * step: the point of the boot, written into the record; NULL is written
+ * as "-".  The counts are read while this CPU holds the consoles (the
+ * record lock of kern_log_write()), or without it when it cannot be taken
+ * within its bound.  May be called wherever kern_logf() may (i915 reaches
+ * it with a spin lock held and interrupts off).
+ */
+void
+kern_log_console_report(
 	const char *step);
 #endif
 

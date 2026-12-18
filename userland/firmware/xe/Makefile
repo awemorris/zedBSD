@@ -95,15 +95,6 @@ override XE_FIRMWARE_DATA := \
 # both must be accepted.  $(call XE_FIRMWARE_LICENSE_COMMAND,LICENSE-NAME)
 override XE_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,xe-firmware,$(XE_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/xe/xe-firmware.notice,$(1),$(call XE_FIRMWARE_ENTRY,$(1),3),$(call XE_FIRMWARE_ENTRY,$(1),4),$(XE_FIRMWARE_ZEDBSD_URL),$(XE_FIRMWARE_BASE_URL)/$(call XE_FIRMWARE_ENTRY,$(1),2)$(XE_FIRMWARE_URL_SUFFIX),$(XE_FIRMWARE_FETCH))
 override XE_FIRMWARE_LICENSE_COMMANDS = $(call XE_FIRMWARE_LICENSE_COMMAND,LICENSE.xe) && $(call XE_FIRMWARE_LICENSE_COMMAND,LICENSE.i915)
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,xe-firmware,$(filter xe-firmware,$(ZEDBSD_USER_PROGRAMS)),$(XE_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(XE_FIRMWARE_LICENSE_COMMANDS) && echo accepted),accepted)
-$(error xe-firmware: the firmware licenses were not accepted; see above)
-endif
-endif
-ifneq ($(filter xe-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: xe-firmware-license
-firmware-licenses-pending: xe-firmware-license-pending
-endif
 .PHONY: xe-firmware-license xe-firmware-license-pending
 xe-firmware-license:
 	@if test ! -d '$(XE_FIRMWARE_CACHE_DIR)'; then $(XE_FIRMWARE_LICENSE_COMMANDS); fi
@@ -199,7 +190,7 @@ xe-firmware-cache:
 	repository='$(XE_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(XE_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

@@ -965,6 +965,37 @@ kern_thread_sleep_until_locked(
 }
 
 /*
+ * Sleeps with a condition lock let go, recorded as open to a signal.
+ */
+void
+kern_thread_sleep_signal_locked(
+	uint64_t deadline,
+	struct spinlock *lock,
+	const char *name)
+{
+	struct thread *thread;
+	int recorded;
+
+	thread = curthread;
+	recorded = 0;
+
+	/* Records the caller's address, and that a signal can end the sleep. */
+	if (thread != NULL)
+		recorded = thread_wait_begin(
+			thread,
+			(uintptr_t)__builtin_return_address(0),
+			name,
+			1U);
+
+	/* Sleeps with the lock let go; a zero deadline means until woken. */
+	sched_sleep_locked(deadline, lock);
+
+	/* Forgets the record this call made. */
+	if (thread != NULL)
+		thread_wait_end(thread, recorded);
+}
+
+/*
  * Waits until a thread has ended, without a deadline.
  */
 void

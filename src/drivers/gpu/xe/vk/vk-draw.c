@@ -114,6 +114,7 @@ drv_xe_gfx_draw(
 	 */
 	if (work->transfer_pending != 0 &&
 	    (kernels.vs_push.block_count != 0U ||
+	     kernels.gs_push.block_count != 0U ||
 	     kernels.ps_push.block_count != 0U)) {
 		error = drv_xe_gfx_flush(session, work);
 		if (error != 0)
@@ -130,6 +131,8 @@ drv_xe_gfx_draw(
 				  kernels.vs_bytes,
 				  kernels.ps_code,
 				  kernels.ps_bytes,
+				  kernels.gs_code,
+				  kernels.gs_bytes,
 				  &space);
 	if (error != 0)
 		return error;
@@ -137,6 +140,7 @@ drv_xe_gfx_draw(
 	/* Points the stages at where the window has the kernels, from the instruction base. */
 	kernels.vs_offset = drv_xe_gfx_kernel_offset(&space, space.kernels.vs_offset);
 	kernels.ps_offset = drv_xe_gfx_kernel_offset(&space, space.kernels.ps_offset);
+	kernels.gs_offset = drv_xe_gfx_kernel_offset(&space, space.kernels.gs_offset);
 
 	/* Takes the draw's slot and its room in the batch. */
 	error = drv_xe_gfx_op_begin(session, work, &space);
@@ -144,7 +148,7 @@ drv_xe_gfx_draw(
 		return error;
 
 	/* Writes the slot, then appends the draw's commands. */
-	error = drv_xe_gfx_write_state(space.slot, state, &kernels, target, XE2_MOCS_CACHED);
+	error = drv_xe_gfx_write_state(space.slot, state, &kernels, target, session->vk->mocs_internal);
 	if (error == 0)
 		error = xe_draw_build_batch(session, &space, state, &kernels, target, depth, args);
 
@@ -263,6 +267,12 @@ xe_draw_writes_storage(
 			return 1;
 	}
 
+	/* The geometry stage's blocks. */
+	for (index = 0U; index < kernels->gs_push.block_count; index++) {
+		if (kernels->gs_push.blocks[index].address != 0U && kernels->gs_push.blocks[index].pulled == 0U)
+			return 1;
+	}
+
 	/* The pixel stage's blocks. */
 	for (index = 0U; index < kernels->ps_push.block_count; index++) {
 		if (kernels->ps_push.blocks[index].address != 0U && kernels->ps_push.blocks[index].pulled == 0U)
@@ -278,10 +288,10 @@ xe_draw_writes_storage(
  *
  * The order is vk-state.h's: the 3D pipeline with the slot's state bases,
  * the vertex fetch (and the index buffer of an indexed draw), the push
- * constants and the URB, the push data of the vertex and the pixel stage,
- * the fixed functions, the vertex kernel, the rasterizer, the pixel kernel
- * and its blend, depth and stencil, and the primitive with its closing
- * flush.  Returns the error of a part the draw cannot program.
+ * constants and the URB, the push data of the vertex, the geometry and the
+ * pixel stage, the fixed functions (with the geometry kernel), the vertex
+ * kernel, the rasterizer, the pixel kernel and its blend, depth and
+ * stencil, and the primitive with its closing flush.  Returns the error of a part the draw cannot program.
  */
 static int
 xe_draw_build_batch(
@@ -315,44 +325,47 @@ xe_draw_build_batch(
 	bases.instruction = space->instruction_va;
 	bases.dynamic_bytes = XE_GFX_DYNAMIC_BYTES;
 	bases.instruction_bytes = XE_GFX_KERNEL_BYTES;
-	bases.mocs = XE2_MOCS_CACHED;
+	bases.mocs = session->vk->mocs_internal;
 	bases.binding_table_pool = space->slot_va + XE_GFX_SURFACE_HEAP;
 	bases.binding_table_pool_bytes = XE_GFX_SLOT_BYTES;
 	drv_xe_gfx_emit_setup(batch, &bases);
 
 	/* Programs the vertex buffers and elements. */
-	error = drv_xe_gfx_emit_vertex_input(batch, state, kernels, XE2_MOCS_CACHED);
+	error = drv_xe_gfx_emit_vertex_input(batch, state, kernels, session->vk->mocs_internal);
 	if (error != 0)
 		return error;
 
 	/* Programs the index buffer an indexed draw reads its vertices through. */
 	if (args->indexed != 0) {
-		error = drv_xe_gfx_emit_index_buffer(batch, state, XE2_MOCS_CACHED);
+		error = drv_xe_gfx_emit_index_buffer(batch, state, session->vk->mocs_internal);
 		if (error != 0)
 			return error;
 	}
 
-	/* Splits the push constants and gives the vertex stage the URB, sized by the GuC. */
+	/* Splits the push constants and gives the vertex stage, and the geometry stage when there is one, the URB, sized by the GuC. */
 	entry_size = drv_xe_gfx_vue_entry_size(kernels);
-	error = drv_xe_gfx_emit_urb(batch, entry_size, session->vk->urb_kb);
+	error = drv_xe_gfx_emit_urb(batch, entry_size, kernels->gs_urb_entry_size, session->vk->urb_kb, session->vk->mocs_internal);
 	if (error != 0) {
-		kern_logf("xe: vk: draw refused: no URB entry of %u x 64 bytes fits\n", entry_size);
+		kern_logf("xe: vk: draw refused: no URB entries of %u x 64 bytes (%u for the geometry stage) fit\n", entry_size, kernels->gs_urb_entry_size);
 		return error;
 	}
 
-	/* Points the vertex and the pixel stage at their push data in the slot. */
+	/* Points the vertex, the geometry and the pixel stage at their push data in the slot. */
 	drv_xe_gfx_emit_constants(batch,
 				  space->slot_va + XE_GFX_PUSH_BUFFER,
 				  kernels->vs_push.regs,
+				  space->slot_va + XE_GFX_GS_PUSH_BUFFER,
+				  kernels->gs_push.regs,
 				  space->slot_va + XE_GFX_PS_PUSH_BUFFER,
 				  kernels->ps_push.regs,
-				  XE2_MOCS_CACHED);
+				  session->vk->mocs_internal);
 
 	/* Programs the fixed functions with the pipeline's samples and rasterizer discard. */
 	kern_memset(&fixed, 0, sizeof(fixed));
 	fixed.samples = state->pipeline->samples;
 	fixed.sample_mask = state->pipeline->sample_mask;
 	fixed.rasterizer_discard = state->pipeline->rasterizer_discard;
+	fixed.kernels = kernels;
 	drv_xe_gfx_emit_fixed(batch, &fixed);
 
 	/* Programs the vertex kernel, the rasterizer, the pixel kernel and its blend. */
@@ -366,7 +379,7 @@ xe_draw_build_batch(
 				      state,
 				      depth,
 				      space->slot_va + XE_GFX_DYNAMIC_HEAP + XE_GFX_DYN_SCRATCH,
-				      XE2_MOCS_CACHED);
+				      session->vk->mocs_internal);
 	if (error != 0)
 		return error;
 

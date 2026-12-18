@@ -47,7 +47,15 @@ It sets the interface's address, netmask and broadcast address, installs a
 default route, writes the name servers to
 .BR /etc/resolv.conf ,
 and records the lease in
+.BR /run/dhcpc/\fIinterface\fB.dhcp4
+and
 .BR /var/db/dhcpc/\fIinterface\fB.dhcp4 .
+If
+.B /etc/resolv.conf
+cannot be written, for example on a read-only root file system,
+.B dhcpc
+keeps the address and the route, prints a warning on the standard error and
+exits 0.
 If no
 .I interface
 is named, the one broadcast-capable interface is used; the command fails if
@@ -125,8 +133,14 @@ do not touch
 .BR /etc/resolv.conf .
 .SH FILES
 .TP
+.B /run/dhcpc/\fIinterface\fB.dhcp4
+The recorded IPv4 lease on the memory-backed
+.BR /run .
+It is written whatever state the root file system is in and is read first.
+.TP
 .B /var/db/dhcpc/\fIinterface\fB.dhcp4
-The recorded IPv4 lease.
+The recorded IPv4 lease that survives a restart, written as far as the file
+system lets it.
 .TP
 .B /var/db/dhcpc/\fIinterface\fB.dhcp6
 The recorded DHCPv6 lease.
@@ -135,11 +149,14 @@ The recorded DHCPv6 lease.
 The client's DHCPv6 identifier.
 .TP
 .B /etc/resolv.conf
-Name servers learned from the lease are written here.
+Name servers learned from the lease are written here, when the file system
+allows.
 .SH EXIT STATUS
 .TP
 .B 0
 A lease was obtained, or a refresh extended the lease as it was.
+A name server file that could not be written does not change this; it is
+only warned of on the standard error.
 .TP
 .B 1
 No server answered, or an error occurred; the interface is left as it was.

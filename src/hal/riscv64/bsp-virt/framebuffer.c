@@ -146,7 +146,7 @@ virt_framebuffer_describe(
 
 	/* Writes the screen's size and where its memory is. */
 	pixels_phys = riscv64_virt_to_phys(framebuffer_pixels);
-	hal_printf("RISCV64 FRAMEBUFFER %ux%u phys=%lx\n",
+	hal_printf("hal: framebuffer %ux%u phys=%lx\n",
 		   FRAMEBUFFER_WIDTH,
 		   FRAMEBUFFER_HEIGHT,
 		   pixels_phys);

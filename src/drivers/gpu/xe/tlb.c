@@ -38,12 +38,16 @@ static int xe_tlb_send(struct xe_gt *gt, unsigned ggtt, uint32_t address_space, 
  * Has a GT drop its GGTT translations.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_tlb_inval.c
- * (send_tlb_inval_ggtt()).
+ * (send_tlb_inval_ggtt()) and Linux 7.2
+ * drivers/gpu/drm/xe/xe_guc_tlb_inval.c lines 87 to 95
+ * (send_tlb_inval_ggtt(): the descriptor registers from graphics 20, the
+ * control register before).
  */
 void
 drv_xe_tlb_invalidate_ggtt(
 	struct xe_gt *gt)
 {
+	const struct xe_graphics_ip *ip;
 	int error;
 
 	/* Once the GuC schedules work, it does the invalidation and answers it. */
@@ -62,15 +66,27 @@ drv_xe_tlb_invalidate_ggtt(
 		return;
 	}
 
+	/* Both GTs follow the primary GT's description; without one, the older register. */
+	ip = gt->device->gts[XE_GT_PRIMARY].graphics;
+
 	/* Asks the GuC's hardware to invalidate the GGTT translations. */
-	drv_xe_mmio_write32(&gt->mmio, XE_REG_TLB_DESCRIPTOR1, XE_TLB_DESCRIPTOR1_INVALIDATE);
-	drv_xe_mmio_write32(&gt->mmio, XE_REG_TLB_DESCRIPTOR0, XE_TLB_DESCRIPTOR0_VALID);
+	if (ip != NULL && ip->ggtt_invalidation_descriptor != 0U) {
+		drv_xe_mmio_write32(&gt->mmio, XE_REG_TLB_DESCRIPTOR1, XE_TLB_DESCRIPTOR1_INVALIDATE);
+		drv_xe_mmio_write32(&gt->mmio, XE_REG_TLB_DESCRIPTOR0, XE_TLB_DESCRIPTOR0_VALID);
+	} else {
+		drv_xe_mmio_write32(&gt->mmio, XE_REG_TLB_CONTROL, XE_TLB_CONTROL_INVALIDATE);
+	}
 
 	drv_xe_gt_sleep(gt, XE_WAKE_GT);
 }
 
 /*
  * Has a GT drop the translations of a range of an address space.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/xe/xe_guc_tlb_inval.c
+ * lines 157 to 201 (send_tlb_inval_ppgtt(): lines 175 to 177 fall back to
+ * the full invalidation) and drivers/gpu/drm/xe/xe_vm.c line 1789 (address
+ * space IDs only where the device has them).
  */
 int
 drv_xe_tlb_invalidate_range(
@@ -79,11 +95,19 @@ drv_xe_tlb_invalidate_range(
 	uint64_t start,
 	uint64_t length)
 {
+	const struct xe_graphics_ip *ip;
 	int error;
 
 	/* Only the GuC invalidates per-process translations. */
 	if (gt->submission.enabled == 0U)
 		return ENODEV;
+
+	/* Both GTs follow the primary GT's description. */
+	ip = gt->device->gts[XE_GT_PRIMARY].graphics;
+
+	/* A device without range invalidations, or a range too long, drops every translation. */
+	length = drv_xe_platform_tlb_length(ip, start, length);
+	address_space = drv_xe_platform_tlb_address_space(ip, address_space);
 
 	error = xe_tlb_send(gt, 0U, address_space, start, length);
 	if (error != 0)

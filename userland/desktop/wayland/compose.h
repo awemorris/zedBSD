@@ -692,6 +692,8 @@ struct kwl_compose {
 	VkPhysicalDevice physical;
 	/* The enumeration returned no physical device at all (failed, no permission, or no GPU); zero devices is told apart from devices that cannot show the desktop. */
 	unsigned physical_none;
+	/* How many physical devices the instance listed (as many as are looked at), which tells whether a client could take another device. */
+	unsigned physical_count;
 	/* The display chosen before the OS acquires it for the swapchain, and its name (empty when it has none). */
 	VkDisplayKHR display;
 	char display_name[KWL_COMPOSE_NAME];
@@ -1192,7 +1194,14 @@ struct kwl_compose {
 	uint32_t next_global;
 	unsigned mirror_unsupported_logged;
 	unsigned headless;
+	/* Whether the instance was made with the display's extensions (always, but for a headless compositor on a library that lacks them). */
+	unsigned display_api;
 	struct kwl_rdp *rdp;
+	/* The bridge, while it is open (the compositor draws on physical and shows the picture on scanout_physical's display), else NULL. */
+	struct kwl_bridge *bridge;
+	/* The physical device whose display shows the picture and its graphics queue family (the bridge's form only). */
+	VkPhysicalDevice scanout_physical;
+	uint32_t scanout_family;
 	/* The heads' windows of the frame being recorded (bottom to top; ws113-p007), and how many. */
 	struct kwl_object **frame_heads;
 	unsigned frame_head_count;
@@ -1206,7 +1215,7 @@ void kwl_host_image_release(struct kwl_compose *compose, struct kwl_import *impo
 void kwl_host_image_move(struct kwl_compose *compose, struct kwl_import *from, struct kwl_import *to);
 void kwl_host_image_written(struct kwl_import *import);
 void kwl_host_image_written_rows(struct kwl_import *import, uint32_t first, uint32_t last);
-void kwl_host_images_take(struct kwl_compose *compose, struct kwl_list *list);
+void kwl_host_images_take(struct kwl_compose *compose, struct kwl_list *list, uint64_t log_frame);
 unsigned kwl_host_images_record(const struct kwl_list *list, VkCommandBuffer command);
 void kwl_host_image_batch_begin(struct kwl_compose *compose);
 VkResult kwl_host_image_batch_end(struct kwl_compose *compose);

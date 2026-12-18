@@ -51,6 +51,8 @@ static void test_states(void);
 static void test_ids(void);
 static void test_messages(void);
 static void test_tlb(void);
+static unsigned tlb_for_ip(const struct xe_graphics_ip *ip, uint32_t *message, uint32_t asid, uint64_t start, uint64_t length);
+static void test_tlb_ip(void);
 static void test_image(void);
 static void test_xelpg_image(void);
 static void test_xelpg_render_state(void);
@@ -73,6 +75,7 @@ main(
 	test_ids();
 	test_messages();
 	test_tlb();
+	test_tlb_ip();
 	test_image();
 	test_xelpg_image();
 	test_xelpg_render_state();
@@ -296,6 +299,87 @@ test_tlb(void)
 	check(message[4] == 0x0U && message[6] == 14U, "tlb: 64 MiB stays");
 }
 
+/* One TLB invalidation as the driver builds it for a graphics IP: the helpers, then the message. */
+static unsigned
+tlb_for_ip(
+	const struct xe_graphics_ip *ip,
+	uint32_t *message,
+	uint32_t asid,
+	uint64_t start,
+	uint64_t length)
+{
+	return drv_xe_guc_tlb_message(message, 21U, 0U,
+	    drv_xe_platform_tlb_address_space(ip, asid), start,
+	    drv_xe_platform_tlb_length(ip, start, length));
+}
+
+/* Checks the TLB invalidations of each graphics IP: full fallbacks, the address space word, the range. */
+static void
+test_tlb_ip(void)
+{
+	uint32_t message[XE_GUC_TLB_WORDS_MAX];
+	struct xe_graphics_ip no_range;
+	const struct xe_graphics_ip *lnl;
+	const struct xe_graphics_ip *mtl;
+	const struct xe_graphics_ip *arl;
+	unsigned words;
+
+	lnl = drv_xe_platform_graphics_ip(2004U);
+	mtl = drv_xe_platform_graphics_ip(1270U);
+	arl = drv_xe_platform_graphics_ip(1274U);
+	check(lnl != NULL && mtl != NULL && arl != NULL, "tlb ip: the descriptions exist");
+	if (lnl == NULL || mtl == NULL || arl == NULL)
+		return;
+
+	/* Lunar Lake keeps the address space and the range as before. */
+	words = tlb_for_ip(lnl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[0] == 0x7000U && message[1] == 21U && message[2] == 0x80000001U && message[3] == 7U,
+	      "tlb ip: 2004 range and address space");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 2004 12 KiB becomes 16 KiB");
+
+	/* Meteor Lake and Arrow Lake send the range with address space 0. */
+	words = tlb_for_ip(mtl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 0U, "tlb ip: 1270 range, address space 0");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 1270 12 KiB becomes 16 KiB");
+	words = tlb_for_ip(arl, message, 7U, 0x10000U, 0x3000U);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 0U, "tlb ip: 1274 range, address space 0");
+	check(message[4] == 0x10000U && message[5] == 0U && message[6] == 2U, "tlb ip: 1274 12 KiB becomes 16 KiB");
+
+	/* No length is everything. */
+	words = tlb_for_ip(mtl, message, 7U, 0x10000U, 0U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: length 0 is everything");
+
+	/* A range longer than 2^63 is everything; 2^63 itself is a range. */
+	words = tlb_for_ip(lnl, message, 7U, 0U, (1ULL << 63) + 1U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: longer than 2^63 is everything");
+	words = tlb_for_ip(lnl, message, 7U, 0U, 1ULL << 63);
+	check(words == 7U && message[2] == 0x80000001U && message[3] == 7U, "tlb ip: 2^63 is a range");
+	check(message[4] == 0U && message[5] == 0U && message[6] == 51U, "tlb ip: 2^63 is 51 page orders");
+
+	/* A range that ends past 2^63 is everything, and the widening of the others stops. */
+	words = tlb_for_ip(lnl, message, 7U, 1U, 1ULL << 63);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: ends past 2^63 is everything");
+
+	/* From 2 MiB on, 16 MiB, aligned to itself. */
+	words = tlb_for_ip(mtl, message, 7U, 0x200000U, 0x200000U);
+	check(words == 7U && message[4] == 0U && message[5] == 0U && message[6] == 12U, "tlb ip: 1270 2 MiB becomes 16 MiB");
+
+	/* A range astride a 128 KiB boundary grows to 256 KiB. */
+	words = tlb_for_ip(mtl, message, 7U, 0x1f000U, 0x2000U);
+	check(words == 7U && message[4] == 0U && message[5] == 0U && message[6] == 6U, "tlb ip: 1270 astride a boundary");
+
+	/* A high start with less than a page. */
+	words = tlb_for_ip(arl, message, 7U, 0x7fff00003000ULL, 0x10U);
+	check(words == 7U && message[3] == 0U && message[4] == 0x00003000U && message[5] == 0x7fffU && message[6] == 0U,
+	      "tlb ip: 1274 high start");
+
+	/* A device without range invalidations drops everything. */
+	no_range = *mtl;
+	no_range.has_range_tlb_invalidation = 0U;
+	words = tlb_for_ip(&no_range, message, 7U, 0x10000U, 0x3000U);
+	check(words == 3U && message[2] == 0x80000000U, "tlb ip: no range invalidation is everything");
+}
+
 /* Checks a new image's words the driver sets, and the descriptor. */
 static void
 test_image(void)
@@ -329,8 +413,11 @@ test_image(void)
 	check(state[XE_LRC_WORD_MODE] == 0x01000000U, "image: ring not stopped");
 	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_COPY, 0x22000U, image, 1024U) == E2BIG, "image: too small");
 
-	/* The ring's words. */
-	drv_xe_lrc_set_ring(image, 0x40000U, 16384U, 0x100U, 0x2008U);
+	/* The ring's words, and the timestamp's two halves that Xe2 zeroes. */
+	state[0x25U] = 0xdeadbeefU;
+	state[0x23U] = 0xdeadbeefU;
+	drv_xe_lrc_set_ring(layout, image, 0x40000U, 16384U, 0x100U, 0x2008U);
+	check(state[0x23U] == 0U && state[0x25U] == 0U, "image: Xe2 zeroes both halves of the timestamp");
 	check(state[XE_LRC_WORD_RING_START] == 0x40000U && state[XE_LRC_WORD_RING_HEAD] == 0x100U, "image: ring start and head");
 	check(state[XE_LRC_WORD_RING_TAIL] == 0x2008U && state[XE_LRC_WORD_RING_CONTROL] == 0x3001U, "image: ring tail and control");
 	drv_xe_lrc_set_tail(image, 0x3000U);
@@ -339,7 +426,7 @@ test_image(void)
 	check(drv_xe_lrc_head(image) == 0x2abcU, "image: head");
 
 	/* The page tables. */
-	drv_xe_lrc_set_page_tables(image, 0x123456789000ULL, 7U);
+	drv_xe_lrc_set_page_tables(layout, image, 0x123456789000ULL, 7U);
 	check(state[XE_LRC_WORD_TABLE_HIGH] == 0x1234U && state[XE_LRC_WORD_TABLE_LOW] == 0x56789000U && state[XE_LRC_WORD_ADDRESS_SPACE] == 7U,
 	      "image: page tables");
 
@@ -436,6 +523,19 @@ test_xelpg_image(void)
 		check(drv_xe_lrc_build_default(xe2, XE_HW_CLASS_COPY, 0x22000U, image, 2U * 1024U) == 0, "xelpg image: Xe2 copy builds");
 		check(state[0x2fU - 1U] == 0x22278U && state[0x25U - 1U] == 0x223acU, "xelpg image: Xe2's words follow its registers");
 	}
+
+	/* The ring and the page tables leave the words Xe2 sets as they are. */
+	check(drv_xe_lrc_build_default(layout, XE_HW_CLASS_COPY, 0x22000U, image, 2U * 1024U) == 0, "xelpg image: copy builds for the ring");
+	image[XE_LRC_STATUS_BYTES / 4U + 0x25U] = 0x11111111U;
+	image[XE_LRC_STATUS_BYTES / 4U + 0x2fU] = 0x22222222U;
+	image[XE_LRC_STATUS_BYTES / 4U + 0x23U] = 0x33333333U;
+	drv_xe_lrc_set_ring(layout, image, 0x40000U, 16384U, 0x100U, 0x2008U);
+	check(state[0x23U] == 0U && state[0x25U] == 0x11111111U, "xelpg image: ring zeroes the low timestamp only");
+	check(state[XE_LRC_WORD_RING_START] == 0x40000U && state[XE_LRC_WORD_RING_HEAD] == 0x100U, "xelpg image: ring start and head");
+	check(state[XE_LRC_WORD_RING_TAIL] == 0x2008U && state[XE_LRC_WORD_RING_CONTROL] == 0x3001U, "xelpg image: ring tail and control");
+	drv_xe_lrc_set_page_tables(layout, image, 0x123456789000ULL, 7U);
+	check(state[XE_LRC_WORD_TABLE_HIGH] == 0x1234U && state[XE_LRC_WORD_TABLE_LOW] == 0x56789000U, "xelpg image: page tables");
+	check(state[0x2fU] == 0x22222222U, "xelpg image: page tables leave the address space word");
 
 	free(image);
 }
@@ -546,7 +646,50 @@ test_jobs(void)
 	(void)drv_xe_ring_job(&job, words, sizeof(words) / sizeof(words[0]));
 	check(words[1] == 0x7a000004U && words[2] == 0x20304c0cU && words[10] == 0x001000a0U, "jobs: compute flags");
 
+	/* A render job of an IP that flushes the depth cache first and names no untyped cache. */
+	memset(&job, 0, sizeof(job));
+	job.hw_class = XE_HW_CLASS_RENDER;
+	job.seqno_address = 0x20200U;
+	job.seqno = 7U;
+	job.untyped_flush = 0U;
+	job.depth_flush_first = 1U;
+	count = drv_xe_ring_job(&job, words, sizeof(words) / sizeof(words[0]));
+	check(words[0] == 0x02800101U && words[1] == 0x7a000404U && words[2] == 0x20304c1cU && words[3] == 0xd0U, "jobs: depth render invalidate");
+	check(words[7] == 0x02800100U && words[8] == 0x04000000U, "jobs: depth render preparser on, arbitration off");
+	check(words[9] == 0x7a000004U && words[10] == 0x00000001U && words[11] == 0xd0U, "jobs: depth render depth flush");
+	check(words[12] == 0U && words[13] == 0U && words[14] == 0U, "jobs: depth render depth flush writes nothing");
+	check(words[15] == 0x7a000204U && words[16] == 0x101010a1U, "jobs: depth render closing flush without untyped");
+	check(words[21] == 0x7a000004U && words[22] == 0x01104080U && words[23] == 0x20200U && words[25] == 7U, "jobs: depth render seqno");
+	check(words[27] == 0x01000000U && words[28] == 0x04000001U && words[29] == 0x02800000U && count == 30U, "jobs: depth render interrupt");
+
+	/* The compute engine keeps the depth flush. */
+	job.hw_class = XE_HW_CLASS_COMPUTE;
+	count = drv_xe_ring_job(&job, words, sizeof(words) / sizeof(words[0]));
+	check(words[1] == 0x7a000004U && words[2] == 0x20304c0cU, "jobs: depth compute invalidate");
+	check(words[9] == 0x7a000004U && words[10] == 0x00000001U, "jobs: depth compute depth flush");
+	check(words[15] == 0x7a000204U && words[16] == 0x001000a0U && count == 30U, "jobs: depth compute closing flush");
+
+	/* A copy job does not look at it. */
+	job.hw_class = XE_HW_CLASS_COPY;
+	job.inline_words = inline_words;
+	job.inline_count = 2U;
+	job.seqno_address = 0x10200U;
+	job.seqno = 42U;
+	count = drv_xe_ring_job(&job, words, sizeof(words) / sizeof(words[0]));
+	check(count == 10U && words[3] == 0x13004002U, "jobs: copy ignores the depth flush");
+
+	/* Untyped alone is the Xe2 form. */
+	memset(&job, 0, sizeof(job));
+	job.hw_class = XE_HW_CLASS_RENDER;
+	job.seqno_address = 0x20200U;
+	job.seqno = 7U;
+	job.untyped_flush = 1U;
+	job.depth_flush_first = 0U;
+	count = drv_xe_ring_job(&job, words, sizeof(words) / sizeof(words[0]));
+	check(words[9] == (0x7a000004U | 0xa00U) && count == 24U, "jobs: untyped without depth flush");
+
 	/* The security engine takes no job; too small a buffer takes none. */
+	job.hw_class = XE_HW_CLASS_OTHER;
 	job.hw_class = XE_HW_CLASS_OTHER;
 	check(drv_xe_ring_job(&job, words, sizeof(words) / sizeof(words[0])) == 0U, "jobs: security engine");
 	job.hw_class = XE_HW_CLASS_COPY;

@@ -36,15 +36,6 @@
 struct xe_eu_target;
 
 /*
- * The bytes of one general register of an Xe2 thread, and the channels of
- * one Xe2 thread.  A binary carries its own (struct xe_shader_binary,
- * `grf_bytes` and `simd`), which a dispatch reads instead; these name
- * Xe2's values for the code that does not read a binary's yet.
- */
-#define XE_SHADER_GRF_BYTES		64U
-#define XE_SHADER_SIMD			16U
-
-/*
  * The most uniform blocks and storage buffers a kernel reads: the twelve
  * uniform blocks and four storage buffers a stage may use (the device's
  * limits), the texel buffer and the shape's block of each of the four
@@ -397,11 +388,10 @@ int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_b
  * EINVAL for inconsistent IR (a producer whose stage cannot come before
  * this one) or an encoder failure; ENOMEM.
  *
- * References: Vulkan 1.3 specification, chapter Geometry Shading
- * (Geometry Shader Input Primitives, Geometry Shader Output Primitives).
- * The layout of the output vertex and of the URB entry follows Mesa 25.0.7
- * src/intel/compiler/brw_compile_gs.cpp (Procedure referenced in the
- * lowering).
+ * Procedure referenced: Vulkan 1.3 specification, chapter Geometry
+ * Shading (Geometry Shader Input Primitives, Geometry Shader Output
+ * Primitives), and Mesa 25.0.7 src/intel/compiler/brw_compile_gs.cpp
+ * (the layout of the output vertex and of the URB entry).
  *
  * Untrusted input: the IR comes from a program's SPIR-V through the
  * front end; every index into it is checked and the lowering ends.
@@ -428,8 +418,11 @@ int drv_xe_shader_compile_stage(const struct drv_gpu_shader_ir *ir, const struct
  * a NULL target, a target that is neither of the two, or a producer of
  * another target (unequal `grf_bytes` or `simd`).
  *
- * References: Mesa 25.0.7 src/intel/compiler/brw_simd_selection.cpp (the
- * SIMD widths of the 12.5 and 20 families), brw_compile_vs.cpp,
+ * Values referenced: Mesa 25.0.7
+ * src/intel/compiler/brw_simd_selection.cpp (the SIMD widths of the 12.5
+ * and 20 families).
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_compile_vs.cpp,
  * brw_compile_fs.cpp, brw_compile_gs.cpp, brw_compile_cs.cpp,
  * brw_fs_thread_payload.cpp, brw_lower_logical_sends.cpp (the payloads and
  * messages below and from version 20).

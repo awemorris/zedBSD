@@ -29,6 +29,10 @@
 #define COMPAT_WSI_NONE 0U
 #define COMPAT_WSI_MODIFIER 1U
 #define COMPAT_WSI_LINEAR 2U
+#define COMPAT_WSI_SHM 3U
+#define COMPAT_WSI_CHOICE_AUTO 0U
+#define COMPAT_WSI_CHOICE_SHM 1U
+#define COMPAT_WSI_CHOICE_DMABUF 2U
 
 /* Backend entry points resolved directly by dlsym, never through an interposed procedure query. */
 struct compat_backend {
@@ -181,6 +185,7 @@ struct compat_surface {
 	struct wl_event_queue *queue;
 	struct wl_registry *registry;
 	struct zwp_linux_dmabuf_v1 *dmabuf;
+	struct wl_shm *shm;
 	struct wl_callback *frame;
 	struct compat_modifier *modifiers;
 	uint32_t modifier_count;
@@ -233,6 +238,11 @@ struct compat_swapchain {
 	unsigned front;
 	unsigned scanout;
 	unsigned master_owned;
+	/* Set when presentation copies rendered pixels out through the readback buffer (KMS or wl_shm). */
+	unsigned copy;
+	void *shm_mapping;
+	size_t shm_size;
+	uint32_t shm_stride;
 	struct compat_image images[8];
 };
 
@@ -259,6 +269,9 @@ unsigned compat_instance_extension(const char *name);
 int compat_extension_has(const VkExtensionProperties *properties, uint32_t count, const char *name);
 VkResult compat_backend_extensions(VkPhysicalDevice physical, const char *layer, uint32_t *count, VkExtensionProperties **properties);
 int compat_swapchain_available(VkPhysicalDevice physical);
+unsigned compat_wsi_choice(void);
+int compat_wsi_shm_capable(VkPhysicalDevice physical);
+int compat_surface_shm(struct compat_surface *surface, VkPhysicalDevice physical);
 void compat_physical_capabilities(VkPhysicalDevice physical, struct compat_capabilities *capabilities);
 VkBool32 compat_image_supported(VkPhysicalDevice physical, VkFormat format, unsigned path, uint64_t modifier);
 VkResult compat_extensions(VkPhysicalDevice physical, const char *layer, uint32_t *count, VkExtensionProperties *properties);

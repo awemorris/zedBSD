@@ -41,7 +41,8 @@ static uint32_t xe_push_dynamic_offset(const struct xe_gfx_draw_state *state, ui
  * reads as zero), and each storage buffer's address and range.  The
  * system buffer of a compute kernel (DRV_GPU_IR_SYSTEM_SET) is the
  * dispatch's to fill.  Returns EINVAL for a layout larger than the push
- * data or a block that is not bound to a buffer.
+ * data, registers without a size, or a block that is not bound to a
+ * buffer.
  */
 int
 drv_xe_gfx_write_push(
@@ -65,8 +66,10 @@ drv_xe_gfx_write_push(
 	uint32_t words[3];
 	int error;
 
-	/* Refuses push data larger than its buffer. */
-	if (layout->regs * XE_SHADER_GRF_BYTES > XE_SHADER_MAX_PUSH_BYTES)
+	/* Refuses push data larger than its buffer, or registers of no size. */
+	if (layout->regs != 0U && layout->grf_bytes == 0U)
+		return EINVAL;
+	if (layout->regs * layout->grf_bytes > XE_SHADER_MAX_PUSH_BYTES)
 		return EINVAL;
 
 	/* Copies the push constants, never more than the command buffer carries. */

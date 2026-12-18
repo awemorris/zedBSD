@@ -27,6 +27,7 @@
 #include "ports.h"
 #include "power-well.h"
 #include "vbt.h"
+#include "../platform.h"
 #include "../xe.h"
 #include <kern/kcrt.h>
 
@@ -219,6 +220,23 @@
 #define XE_SOUTH_HOTPLUG_ENABLE		0x8U
 #define XE_SOUTH_HOTPLUG_SHIFT		4U
 
+/*
+ * The south display's hotplug filter (the longest pulse it ignores, 250
+ * microseconds) and the inversion of the pins' sense in its first
+ * chicken register (the DDI ports' bits 15 to 17 and the Type-C ports'
+ * bits 23 to 28), which a display with XE_DISPLAY_HPD_FILTER needs before
+ * its live status follows the pin.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display_regs.h lines 1986 to 1988 (SHPD_FILTER_CNT) and 3108 to
+ * 3120 (SOUTH_CHICKEN1, the invert bits) and intel_hotplug_irq.c lines
+ * 1034 to 1073 (mtp_hpd_invert(), mtp_hpd_irq_setup()).
+ */
+#define XE_SOUTH_FILTER			0xc4038U
+#define XE_SOUTH_FILTER_250		0x000000f8U
+#define XE_SOUTH_CHICKEN1		0xc2000U
+#define XE_SOUTH_INVERT			0x1f838000U
+
 /* How many polls in a row must read a live status before it is the port's state. */
 #define XE_PORTS_DEBOUNCE_READS		2U
 
@@ -302,6 +320,12 @@ drv_xe_ports_detect_enable(
 	const struct xe_port *port;
 	uint32_t enable;
 	unsigned index;
+
+	/* The south display's 250 us hotplug filter and the inverted sense of every port (display 14). */
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_HPD_FILTER) != 0U) {
+		drv_xe_de_write(de, XE_SOUTH_FILTER, XE_SOUTH_FILTER_250);
+		(void)drv_xe_de_rmw(de, XE_SOUTH_CHICKEN1, 0U, XE_SOUTH_INVERT);
+	}
 
 	/* Each port's detection, where its live status is reported. */
 	for (index = 0U; index < ports->count; index++) {
@@ -397,7 +421,7 @@ drv_xe_ports_parse(
 		kern_memset(child, 0, sizeof(child));
 		kern_memcpy(child, block + XE_BDB_CHILDREN_AT + index * child_size, copied);
 
-		/* A child that is not an external port of display 20. */
+		/* A child that is not an external port of the display. */
 		error = xe_ports_child(child, version, &port);
 		if (error != 0)
 			continue;
@@ -501,7 +525,7 @@ drv_xe_ports_debounce(
 
 /*
  * Reads one child device as an external port: DisplayPort or TMDS
- * signalling, not inside the case, on a port of display 20.  Returns 0
+ * signalling, not inside the case, on a port of the display.  Returns 0
  * with the port, or ENOENT.
  */
 static int
@@ -598,7 +622,7 @@ xe_ports_ddi(
 		break;
 	}
 
-	/* A port display 20 does not have (C, D, E, the analog and MIPI ones). */
+	/* A port the display does not have (C, D, E, the analog and MIPI ones). */
 	return XE_PORT_NONE;
 }
 
@@ -617,7 +641,7 @@ xe_ports_aux(
 	if (code >= XE_VBT_AUX_F && code <= XE_VBT_AUX_I && (code & 0x0fU) == 0U)
 		return XE_AUX_USBC1 + ((code - XE_VBT_AUX_F) >> 4);
 
-	/* A channel display 20 does not have. */
+	/* A channel the display does not have. */
 	return XE_PORT_NO_AUX;
 }
 

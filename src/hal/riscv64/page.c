@@ -177,7 +177,7 @@ riscv64_page_init(
 	first_free_candidate = 0;
 
 	/* Reports the span and what of it is free. */
-	hal_printf("RISCV64 MEMORY base=%lx total=%lu MiB free=%lu MiB\n",
+	hal_printf("hal: memory base=%lx, %lu MiB total, %lu MiB free\n",
 		   ram_base,
 		   (uint64_t)ram_pages * RISCV64_PAGE_SIZE / (1024U * 1024U),
 		   ((uint64_t)ram_pages - reserved_pages) * RISCV64_PAGE_SIZE / (1024U * 1024U));

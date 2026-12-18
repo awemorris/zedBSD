@@ -29,10 +29,14 @@
  */
 
 #include "mmio.h"
+#include "platform.h"
 #include "display/de-regs.h"
 #include "display/power-well.h"
 
+#include <kern/klog.h>
 #include <kern/lock.h>
+
+#include <uapi/errno.h>
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -129,6 +133,20 @@ kern_logf(const char *format, ...)
 	char text[256];
 	va_list list;
 
+	va_start(list, format);
+	vsnprintf(text, sizeof(text), format, list);
+	va_end(list);
+	if (__atomic_fetch_add(&log_count, 1U, __ATOMIC_RELAXED) == 0U)
+		memcpy(log_first, text, sizeof(log_first));
+}
+
+void
+kern_logf_debug(enum kern_log_class log_class, const char *format, ...)
+{
+	char text[256];
+	va_list list;
+
+	(void)log_class;
 	va_start(list, format);
 	vsnprintf(text, sizeof(text), format, list);
 	va_end(list);
@@ -522,14 +540,107 @@ test_calls(
 	check(unowned_unlocks == 0U, "calls: every unlock is the owner's");
 }
 
+/* The sleep's DC9 on one thread: held by the sleep alone, refused with another holder, and the holders' calls while it is entered. */
+static void
+test_dc9(
+	unsigned wake_supported)
+{
+	unsigned writes;
+
+	device_start(wake_supported);
+
+	/* Another holder besides the sleep: DC9 is refused and nothing is written. */
+	drv_xe_de_dc_off_get(&test_de, XE_DC_SLEEP);
+	drv_xe_de_dc_off_get(&test_de, XE_DC_PROBE);
+	writes = model_dc_writes;
+	check(drv_xe_de_enter_dc9(&test_de) == EBUSY, "dc9: refused with another holder");
+	check(model_dc_writes == writes && test_power.dc9 == 0U, "dc9: a refusal writes nothing");
+	drv_xe_de_dc_off_put(&test_de, XE_DC_PROBE);
+
+	/* The sleep alone: DC9 is written, the allowed states are not. */
+	check(drv_xe_de_enter_dc9(&test_de) == 0, "dc9: entered by the sleep alone");
+	check((model_dc & XE_DE_DC_MASK) == XE_DE_DC_DC9 && test_power.dc9 == 1U, "dc9: only DC9 is enabled");
+
+	/* A holder's get and put while DC9 is entered are misuse and write nothing. */
+	writes = model_dc_writes;
+	drv_xe_de_dc_off_get(&test_de, XE_DC_CDCLK);
+	drv_xe_de_dc_off_put(&test_de, XE_DC_SLEEP);
+	check(test_power.dc_misuse == 2U && test_power.dc_holders == (1U << XE_DC_SLEEP), "dc9: a get and a put are misuse");
+	check(model_dc_writes == writes, "dc9: misuse writes nothing");
+
+	/* Leaving DC9 keeps the sleep; its put enables the allowed states. */
+	check(drv_xe_de_leave_dc9(&test_de) == 0 && test_power.dc9 == 0U, "dc9: left");
+	check((model_dc & XE_DE_DC_MASK) == 0U && test_power.dc_holders == (1U << XE_DC_SLEEP), "dc9: left with the sleep held");
+	drv_xe_de_dc_off_put(&test_de, XE_DC_SLEEP);
+	check((model_dc & XE_DE_DC_MASK) == XE_DE_DC_UPTO_DC6, "dc9: the put enables the allowed states");
+	check(unowned_unlocks == 0U, "dc9: every unlock is the owner's");
+}
+
+/* The traits of a view: the power state's at the time the view is made, and a view without a power state's own. */
+static void
+test_traits(void)
+{
+	struct xe_de view;
+	struct xe_de bare;
+
+	/* A power state starts with no trait, and so does a view made from it. */
+	device_start(0U);
+	check(test_power.traits == 0U, "traits: the power state starts with none");
+	check(drv_xe_de_traits(&test_de) == 0U, "traits: a view of a fresh power state has none");
+
+	/* The traits named in the power state reach the views made after it. */
+	drv_xe_de_power_traits_set(&test_power, 0x21U);
+	drv_xe_de_init(&view, &test_mmio, &test_power);
+	check(drv_xe_de_traits(&view) == 0x21U, "traits: a new view copies the power state's");
+
+	/* A view without a power state has none until it is named. */
+	drv_xe_de_init(&bare, &test_mmio, NULL);
+	check(drv_xe_de_traits(&bare) == 0U, "traits: a view without a power state has none");
+	drv_xe_de_traits_set(&bare, 0x5U);
+	check(drv_xe_de_traits(&bare) == 0x5U, "traits: a view without a power state takes the traits it is given");
+}
+
+/* The PHY latch: nothing is written without the trait, and the DC states' bits are kept either way. */
+static void
+test_phy_hold(void)
+{
+	uint32_t latch;
+	unsigned writes;
+
+	latch = XE_DE_DC_HOLD_PHY | XE_DE_DC_HOLD_PHY_CLKREQ;
+
+	/* Display 20 has no latch: nothing is written, hold or not. */
+	device_start(0U);
+	writes = model_dc_writes;
+	drv_xe_de_phy_hold(&test_de, 1);
+	check(model_dc_writes == writes && model_dc == XE_DE_DC_UPTO_DC6, "phy hold: display 20 writes nothing to hold");
+	drv_xe_de_phy_hold(&test_de, 0);
+	check(model_dc_writes == writes && model_dc == XE_DE_DC_UPTO_DC6, "phy hold: display 20 writes nothing to let go");
+
+	/* A display with the trait sets both bits to hold and clears them to let go, keeping the DC state bits. */
+	device_start(0U);
+	drv_xe_de_traits_set(&test_de, XE_DISPLAY_HOLD_PHY);
+	model_dc = 0x2U;
+	drv_xe_de_phy_hold(&test_de, 1);
+	check(model_dc == (0x2U | latch), "phy hold: the latch bits are set and the DC bits kept");
+	check((model_dc & (1U << 20)) != 0U && (model_dc & (1U << 21)) != 0U, "phy hold: bits 20 and 21 are the latch");
+	drv_xe_de_phy_hold(&test_de, 0);
+	check(model_dc == 0x2U, "phy hold: the latch bits are cleared and the DC bits kept");
+	check(unowned_unlocks == 0U, "phy hold: every unlock is the owner's");
+}
+
 int
 main(void)
 {
 	memset(&test_mmio, 0, sizeof(test_mmio));
 
 	test_decide();
+	test_traits();
+	test_phy_hold();
 	test_calls(0U);
 	test_calls(1U);
+	test_dc9(0U);
+	test_dc9(1U);
 	test_race(0U);
 	test_race(1U);
 

@@ -53,6 +53,22 @@ fake_pci_attach(
 	size_t id_index);
 
 /*
+ * Binds the registered driver to a function the way the PCI core does: picks
+ * the first row of the driver's table that the function matches (vendor,
+ * device, subsystem and class under the row's mask), asks the driver's match
+ * about it and, when the score is above zero, attaches with that row.
+ *
+ * Returns the score: DRV_PCI_MATCH_NONE when no row matches or the driver's
+ * match refuses.  *attach_error, when not NULL, gets the error of attach, or
+ * 0 when attach was not called.  EINVAL in *attach_error means no driver is
+ * registered.
+ */
+int
+fake_pci_probe(
+	struct drv_pci_device *device,
+	int *attach_error);
+
+/*
  * Detaches the function with the flags the kernel's detach uses.
  */
 int

@@ -11,6 +11,7 @@
 
 #include "desktop.h"
 #include "kwl.h"
+#include "plain-bar-layout.h"
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
 #include "userland/desktop/libkeiland/audio/kl-audio-protocol.h"
 #include "menu.h"
@@ -670,6 +671,11 @@ registry_events(
 		if (!visible)
 			continue;
 
+		/* The glass manager is shown on the glass look alone (panels.c). */
+		visible = kwl_panels_global_visible(registry->client, globals[index].kind);
+		if (!visible)
+			continue;
+
 		/* Resolve the OS-owned GPU global before encoding its registry event. */
 		global_identity(&globals[index], &interface, &version);
 		if (interface == NULL)
@@ -1099,6 +1105,11 @@ bind_global(
 
 		/* Nor the system extension, for a client that was not shown it (settings.c). */
 		visible = kwl_settings_global_visible(registry->client, globals[index].kind);
+		if (!visible)
+			return EPROTO;
+
+		/* Nor the glass manager, on the plain look (panels.c). */
+		visible = kwl_panels_global_visible(registry->client, globals[index].kind);
 		if (!visible)
 			return EPROTO;
 
@@ -1875,7 +1886,8 @@ shell_request(
 /*
  * Gives the space the look leaves for a window's body (xdg-shell's
  * configure_bounds): under the system bar and a floating title bar in the
- * glass look, the output otherwise.
+ * glass look, under the bar's band in the plain look with one, the output
+ * otherwise.
  */
 void
 kwl_window_bounds(
@@ -1888,8 +1900,13 @@ kwl_window_bounds(
 	*height = (int32_t)server->height;
 
 	/* Less the glass look's bars and margins (shell.c). */
-	if (server->glass)
+	if (server->glass) {
 		kwl_glass_space(server, width, height);
+		return;
+	}
+
+	/* The plain look's bar keeps its band of rows. */
+	*height -= kwl_plain_bar_top(server);
 }
 
 /*
@@ -2075,6 +2092,8 @@ kwl_window_leave_fullscreen(
 		surface->y = surface->window_y;
 		if (server->glass && surface->window_width != 0U)
 			kwl_glass_fit(server, (int32_t)surface->window_width, (int32_t)surface->window_height, &surface->x, &surface->y);
+		if (!server->glass)
+			surface->y = kwl_plain_clamp_top(kwl_plain_bar_top(server), surface->y);
 	} else {
 		kwl_window_centre(server, surface);
 		surface->place_pending = 1;

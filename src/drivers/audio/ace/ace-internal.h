@@ -49,6 +49,7 @@
 #include "ace-caps.h"
 #include "ace-ctrl.h"
 #include "ace-dsd.h"
+#include "ace-fn.h"
 #include "ace-fw.h"
 #include "ace-io.h"
 #include "ace-nhlt.h"
@@ -56,13 +57,16 @@
 #include "ace-setup.h"
 #include "ace-stream.h"
 #include "cs35l56-cal.h"
+#include "cs35l56-fn.h"
 #include "cs35l56-wmfw.h"
 #include "cs35l56.h"
+#include "cs42l43-fn.h"
 #include "cs42l43-seq.h"
 #include "cs42l43-spi.h"
 #include "cs42l43.h"
 #include "sdw-alloc.h"
 #include "sdw-bus.h"
+#include "sdw-bus-set.h"
 #include "sdw-cdns.h"
 #include "sdw-cmd.h"
 #include "sdw-port.h"
@@ -115,6 +119,84 @@ struct thread;
 #define ACE_DIRECTIONS 2U
 
 /*
+ * The generation of the audio controller, from the PCI id table's driver
+ * data.  The first generation's SoundWire audio needs the DSP's firmware, so
+ * the driver does not bind to it; the third is driven like the second.
+ */
+enum ace_gen {
+	ACE_GEN_1 = 1,
+	ACE_GEN_2 = 2,
+	ACE_GEN_3 = 3
+};
+
+/*
+ * The most functions, amplifiers and links the controller's tables hold, and
+ * how many codecs and amplifiers the controller's own storage can serve until
+ * the driver allocates them: one codec and two amplifiers.
+ */
+#define ACE_FNS_MAX		8U
+#define ACE_AMPS_MAX		4U
+#define ACE_FNS_EMBEDDED	1U
+#define ACE_AMPS_EMBEDDED	2U
+
+/*
+ * The most links the controller drives: the sublinks of the SoundWire block
+ * the platform's firmware can list.
+ */
+#define ACE_LINKS_MAX		4U
+
+/*
+ * One SoundWire link the controller drives: its place in the register window,
+ * its manager, its bus and its data ports.
+ *
+ * The array of the controller has one entry per link number; an entry whose
+ * bit in link_mask is clear is not used and is never initialised.  Everything
+ * here is set at attach and the structures are guarded by their own locks.
+ * The link number is the sublink number.
+ */
+struct ace_link {
+	/* fields: begin */
+	struct ace_sdw_link shim;
+	struct sdw_cdns cdns;
+	struct sdw_bus bus;
+	struct sdw_ports ports;
+	/* fields: end */
+};
+
+/*
+ * One codec the controller drives: the operations that serve it, its data,
+ * where it sits, the device number the bus gave it and whether it answered.
+ *
+ * ops and priv are set at attach and never changed; dev_num and present are
+ * set by the worker and protected by ctl_mutex.  child_count is the number of
+ * amplifiers the codec lists.
+ */
+struct ace_fn_inst {
+	/* fields: begin */
+	const struct ace_codec_ops *ops;
+	void *priv;
+	unsigned link;
+	unsigned acpi_index;
+	struct sdw_adr adr;
+	unsigned dev_num;
+	unsigned present;
+	unsigned child_count;
+	/* fields: end */
+};
+
+/*
+ * One amplifier under a codec: the operations that serve it, its data and
+ * the codec it sits under.  Set at attach and never changed.
+ */
+struct ace_amp_inst {
+	/* fields: begin */
+	const struct ace_amp_ops *ops;
+	void *priv;
+	unsigned parent;
+	/* fields: end */
+};
+
+/*
  * The counters the log reports.
  *
  * gis, cis, sdw and stream_errors are increased by the interrupt handler
@@ -161,6 +243,7 @@ struct ace_controller {
 	struct drv_pci_device *pci;
 	struct drv_ace_io io;
 	uint32_t bar_size;
+	enum ace_gen gen;
 	struct ace_acpi_config acpi;
 	struct ace_caps caps;
 	struct ace_sdw_link sdw_link;
@@ -228,9 +311,9 @@ struct ace_controller {
 	 * each direction, protected by ctl_mutex.  The volume is kept while
 	 * the hardware cannot take it.
 	 */
-	enum cs42l43_out route_out;
-	enum cs42l43_in route_in;
-	enum cs42l43_jack jack;
+	enum ace_out route_out;
+	enum ace_in route_in;
+	enum ace_jack jack;
 	unsigned amp_ready;
 
 	/*
@@ -282,6 +365,11 @@ struct ace_controller {
 	struct sdw_cdns cdns;
 	struct sdw_bus bus;
 	struct sdw_ports ports;
+	/*
+	 * The next two records are no longer used: the codec and the
+	 * amplifiers are the ones in codec_fn and amp_fn, which the drivers of
+	 * the codec tables serve.
+	 */
 	struct cs42l43 codec;
 	struct cs35l56 amp[2];
 	struct ace_stream_pool pool;
@@ -317,6 +405,37 @@ struct ace_controller {
 	struct sdw_adr codec_adr;
 	unsigned codec_dev;
 	struct sdw_bus_shape shape;
+
+	/*
+	 * The functions and amplifiers the drivers of the codec tables serve.
+	 * The data of the one codec and the two amplifiers is stored here until
+	 * the driver allocates it; fn[] and amps[] point into it.  The
+	 * vendor properties the drivers read are in acpi.  All are set at
+	 * attach and never changed, except the fields of fn[] that name the
+	 * worker as their writer.
+	 */
+	struct cs42l43_fn codec_fn;
+	struct cs35l56_fn amp_fn[ACE_AMPS_EMBEDDED];
+	struct ace_fn_inst fn[ACE_FNS_MAX];
+	unsigned fn_count;
+	struct ace_amp_inst amps[ACE_AMPS_MAX];
+	unsigned amp_slots;
+
+	/*
+	 * The links the controller uses, one bit per link number: those of the
+	 * manager's list that are not disabled, lie in the controller's
+	 * window and have a peripheral with a driver.  Set at attach and
+	 * never changed.
+	 */
+	unsigned link_mask;
+
+	/*
+	 * The links in use, indexed by link number.  They hold the manager, the
+	 * bus and the data ports of each link; the single cdns, bus, ports and
+	 * shape above are no longer used by the code, which reaches the bus of
+	 * a codec through its link.
+	 */
+	struct ace_link links[ACE_LINKS_MAX];
 };
 
 /*

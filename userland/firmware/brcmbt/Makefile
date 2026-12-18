@@ -79,15 +79,6 @@ override BRCMBT_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override BRCMBT_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,brcmbt-firmware,$(BRCMBT_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/brcmbt/brcmbt-firmware.notice,LICENCE.cypress,$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.cypress,4,$(BRCMBT_FIRMWARE_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.cypress,5,$(BRCMBT_FIRMWARE_FILES)),$(BRCMBT_FIRMWARE_ZEDBSD_URL),$(BRCMBT_FIRMWARE_LINUX_BASE_URL)/$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.cypress,3,$(BRCMBT_FIRMWARE_FILES))$(BRCMBT_FIRMWARE_LINUX_URL_SUFFIX),$(BRCMBT_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,brcmbt-firmware,$(filter brcmbt-firmware,$(ZEDBSD_USER_PROGRAMS)),$(BRCMBT_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(BRCMBT_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error brcmbt-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter brcmbt-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: brcmbt-firmware-license
-firmware-licenses-pending: brcmbt-firmware-license-pending
-endif
 .PHONY: brcmbt-firmware-license brcmbt-firmware-license-pending
 brcmbt-firmware-license:
 	@if test ! -d '$(BRCMBT_FIRMWARE_CACHE_DIR)'; then $(BRCMBT_FIRMWARE_LICENSE_COMMAND); fi
@@ -177,7 +168,7 @@ brcmbt-firmware-cache:
 	repository='$(BRCMBT_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(BRCMBT_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

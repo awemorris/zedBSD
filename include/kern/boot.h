@@ -105,6 +105,7 @@ enum kern_boot_parameter_key {
 	KERN_BOOT_PARAMETER_SWAP3,
 	KERN_BOOT_PARAMETER_INIT,
 	KERN_BOOT_PARAMETER_KMSG,
+	KERN_BOOT_PARAMETER_KMSG_DEBUG,
 	KERN_BOOT_PARAMETER_LOGIN,
 	KERN_BOOT_PARAMETER_DISPLAY,
 	KERN_BOOT_PARAMETER_DISPLAY_MODE,
@@ -113,6 +114,8 @@ enum kern_boot_parameter_key {
 	KERN_BOOT_PARAMETER_I915_GEN9,
 	KERN_BOOT_PARAMETER_XE_START,
 	KERN_BOOT_PARAMETER_XE_DEBUG,
+	KERN_BOOT_PARAMETER_XE_NATIVE,
+	KERN_BOOT_PARAMETER_XE_MTL,
 	KERN_BOOT_PARAMETER_DC8200_ZEROCOPY,
 	KERN_BOOT_PARAMETER_MAC0,
 	KERN_BOOT_PARAMETER_CPUPERF,
@@ -201,6 +204,26 @@ int
 kern_boot_parameters_token_present(
 	const char *text,
 	const char *token);
+
+/*
+ * Finds the value of a name=value token in a boot parameter string,
+ * before the string is parsed.
+ *
+ * text: the string, or NULL for none; read up to its terminator, and never
+ * past KERN_BOOT_PARAMETERS_STORAGE_SIZE bytes.  name: the parameter's
+ * name without '=' (for example "kmsg.debug"); not NULL.  length:
+ * receives the length of the value; not NULL; 0 when nothing is found.
+ *
+ * Returns the first byte of the value of the first token whose whole name
+ * (the bytes before its first '=') is name, or NULL when no token has that
+ * name.  A token with the name and no '=' is not one.  A token "name="
+ * returns the byte after '=' with a length of 0.
+ */
+const char *
+kern_boot_parameters_token_value(
+	const char *text,
+	const char *name,
+	size_t *length);
 
 /*
  * Reads a display mode written WxH or WxH@R (the display.mode= boot

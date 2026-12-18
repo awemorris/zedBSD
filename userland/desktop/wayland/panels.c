@@ -68,6 +68,28 @@ static void panels_gaps(struct kwl_server *server, struct kwl_list *command, con
 static uint32_t panels_word(const unsigned char *bytes, size_t offset);
 
 /*
+ * Tells whether a global is shown to a connection: kl_glass_manager_v1 is
+ * shown only while the glass look is on.  The plain look draws no glass, so
+ * a client that were offered it would leave its ground clear and show what
+ * is under the window; without it the client draws on an opaque ground.
+ */
+int
+kwl_panels_global_visible(
+	struct kwl_client *client,
+	enum kwl_kind kind)
+{
+	/* Only the glass manager is limited. */
+	if (kind != KWL_GLASS_MANAGER)
+		return 1;
+
+	/* The plain look has no glass to stand on. */
+	if (!client->server->glass)
+		return 0;
+
+	return 1;
+}
+
+/*
  * Carries out a request of kl_glass_manager_v1 or of a surface's
  * kl_glass_v1.
  */

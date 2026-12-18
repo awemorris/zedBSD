@@ -53,7 +53,6 @@ $(info PLATFORM is not set. Please specify the target platform, e.g., make PLATF
 $(info )
 $(info Platforms:)
 $(info   x86_64 (architecture: x86_64,  board: pcat))
-$(info   intelmid64 (architecture: x86_64, board: pcat; Intel MID on edk2-intel-mid))
 $(info   rpi5   (architecture: arm64,   board: rpi5))
 $(info   rpi4   (architecture: arm64,   board: rpi4))
 $(info   vf2    (architecture: riscv64, board: vf2))

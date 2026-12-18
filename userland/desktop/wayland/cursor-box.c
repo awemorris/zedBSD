@@ -377,6 +377,100 @@ kwl_cursor_box_take_stats(
 }
 
 /*
+ * Waits for the box to be written, or for a flag of the waiter's, or for a
+ * time.
+ *
+ * The flags are tested under the box's lock, and their writers call
+ * kwl_cursor_box_nudge after setting them, which takes the same lock: a
+ * flag set at any moment is either seen by the test or finds the waiter
+ * already waiting, so a wake-up is never lost.  The wait is on the monotonic
+ * clock, as the box's other timed waits.
+ */
+uint64_t
+kwl_cursor_box_wait(
+	struct kwl_cursor_box *box,
+	uint64_t seen,
+	const unsigned *stop,
+	const unsigned *pending,
+	uint64_t timeout_ms,
+	int32_t *x,
+	int32_t *y)
+{
+	struct timespec deadline;
+	uint64_t writes;
+	unsigned stopped;
+	unsigned waiting;
+	int error;
+
+	/* The deadline on the monotonic clock the box's signal counts on. */
+	clock_gettime(CLOCK_MONOTONIC, &deadline);
+	deadline.tv_sec += (time_t)(timeout_ms / 1000U);
+	deadline.tv_nsec += (long)(timeout_ms % 1000U) * 1000000L;
+	if (deadline.tv_nsec >= 1000000000L) {
+		deadline.tv_sec++;
+		deadline.tv_nsec -= 1000000000L;
+	}
+
+	/* Waits under the lock until one of the reasons holds, or the time has passed. */
+	error = 0;
+	pthread_mutex_lock(&box->lock);
+
+	for (;;) {
+		/* The pointer was written since the waiter last looked. */
+		if (box->writes != seen)
+			break;
+
+		/* The waiter's stop flag. */
+		stopped = 0U;
+		if (stop != NULL)
+			stopped = __atomic_load_n(stop, __ATOMIC_ACQUIRE);
+		if (stopped != 0U)
+			break;
+
+		/* The waiter's work flag (a picture waits). */
+		waiting = 0U;
+		if (pending != NULL)
+			waiting = __atomic_load_n(pending, __ATOMIC_ACQUIRE);
+		if (waiting != 0U)
+			break;
+
+		/* The time has passed (or the wait failed), and nothing else holds. */
+		if (error != 0)
+			break;
+
+		/* Sleeps until a write, a nudge or the deadline. */
+		error = pthread_cond_timedwait(&box->changed, &box->lock, &deadline);
+	}
+
+	/* The writes and the place, of the same moment. */
+	writes = box->writes;
+	*x = box->x;
+	*y = box->y;
+
+	pthread_mutex_unlock(&box->lock);
+
+	/* Succeeded: the writes the box has now. */
+	return writes;
+}
+
+/*
+ * Wakes the waiters of kwl_cursor_box_wait.  The lock is taken so that a
+ * waiter that tested its flags before the caller set one is already asleep
+ * when the signal comes.
+ */
+void
+kwl_cursor_box_nudge(
+	struct kwl_cursor_box *box)
+{
+	/* The signal, under the lock. */
+	pthread_mutex_lock(&box->lock);
+
+	pthread_cond_broadcast(&box->changed);
+
+	pthread_mutex_unlock(&box->lock);
+}
+
+/*
  * Keeps a pointer coordinate inside 0 .. size - 1.
  */
 int32_t

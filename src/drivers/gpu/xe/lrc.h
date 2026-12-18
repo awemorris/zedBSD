@@ -312,10 +312,14 @@ drv_xe_lrc_build_default(
 
 /*
  * Sets a context image's ring: its GGTT address, size (a power of two of
- * at least a page), head and tail, and zeroes the context timestamp.
+ * at least a page), head and tail, and zeroes the context timestamp.  The
+ * timestamp's high half, at the layout's timestamp_high_word, is zeroed
+ * too when the layout has that word; a layout without it (0) leaves the
+ * image's word as it is.
  */
 void
 drv_xe_lrc_set_ring(
+	const struct xe_context_layout *layout,
 	uint32_t *image,
 	uint32_t ring_address,
 	uint32_t ring_bytes,
@@ -338,11 +342,14 @@ drv_xe_lrc_head(
 	const uint32_t *image);
 
 /*
- * Sets the root of the page tables and the address space ID a context runs
- * in.
+ * Sets the root of the page tables a context runs in, and the address
+ * space ID at the layout's address_space_word when the layout has that
+ * word.  A layout without it (0) leaves the image's word as it is, and
+ * address_space is not used.
  */
 void
 drv_xe_lrc_set_page_tables(
+	const struct xe_context_layout *layout,
 	uint32_t *image,
 	uint64_t root,
 	uint32_t address_space);

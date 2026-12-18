@@ -1028,6 +1028,12 @@ show_tcpstats(
 			       (unsigned long long)entry->bbr_bandwidth, entry->bbr_min_rtt_us);
 		}
 
+		/* What the devices hold of the connection and the bound on it, from a kernel that keeps them (version 5). */
+		if ((entry->features & TCP_STATS_HAVE_TSQ) != 0) {
+			printf(" tsq_held=%u tsq_ceiling=%u tsq_rate_shift=%u", entry->tsq_held, entry->tsq_ceiling,
+			       entry->tsq_rate_shift);
+		}
+
 		/* The line ends. */
 		printf("\n");
 	}

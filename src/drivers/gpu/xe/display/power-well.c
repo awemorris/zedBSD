@@ -8,13 +8,16 @@
 /*
  * The display engine's register access and power (see power-well.h).
  *
- * The driver keeps the mode the firmware set, so it never powers a well
- * up or down: it only takes over the requests of the wells the firmware
- * left on.  The DC states are the DMC's; the driver tells the DMC which
- * it may enter, and holds them off while it has no DMC program loaded or
- * while a holder of the "DC off" reference needs every register powered.
- * A DC state's entry and exit are the hardware's own; disabling the
- * states completes before the enable word's write returns.
+ * The driver takes over the requests of the wells the firmware left on,
+ * and turns a well on or off through its own request alone (the firmware's,
+ * the KVMR's and the debug requests are never written; a well another
+ * requester keeps on stays on).  The DC states are the DMC's; the driver
+ * tells the DMC which it may enter, and holds them off while it has no DMC
+ * program loaded or while a holder of the "DC off" reference needs every
+ * register powered.  A DC state's entry and exit are the hardware's own;
+ * disabling the states completes before the enable word's write returns.
+ * DC9 is the one state the driver enters itself, with the display core down
+ * and only the sleep holding the DC states off.
  *
  * The wake lock is taken without sleeping, so a register access from any
  * context may need it; it is let go as soon as its last user ends.
@@ -23,11 +26,17 @@
 #include "power-well.h"
 #include "de-regs.h"
 #include "../mmio.h"
+#include "../platform.h"
 
 #include <kern/klog.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
+
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
 
 /* An inclusive range of display registers the wake lock covers. */
 struct xe_de_range {
@@ -48,6 +57,94 @@ struct xe_de_range {
  */
 #define XE_DE_WAKE_TIMEOUT_US		5000U
 #define XE_DE_WELL_TIMEOUT_US		1000U
+
+/*
+ * The last index of the wells the driver manages (power wells 1 and 2 and
+ * the pipes' wells A to D; the indices between 2 and 5 are not wells the
+ * driver turns on); power well 1's index is in de-regs.h.
+ */
+#define XE_DE_WELL_PIPE_B		6U
+#define XE_DE_WELL_PIPE_C		7U
+#define XE_DE_WELL_LAST			XE_DE_WELL_PIPE_D
+
+/*
+ * The KVMR's and the debug requests of the power wells (the firmware's and
+ * the driver's are in de-regs.h), the fuse status register and the bits
+ * that show the power gates' fuses distributed.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (HSW_PWR_WELL_CTL3,
+ * HSW_PWR_WELL_CTL4, SKL_FUSE_STATUS, SKL_FUSE_PG_DIST_STATUS).
+ */
+#define XE_DE_WELL_KVMR			0x45408U
+#define XE_DE_WELL_DEBUG		0x4540cU
+#define XE_DE_FUSE_STATUS		0x42000U
+#define XE_DE_FUSE_PG0			(1U << 27)
+#define XE_DE_FUSE_PG1			(1U << 26)
+
+/*
+ * The registers of the display core's power down and up: the AUX
+ * channels' controls (the first and the distance of the next, the
+ * channel count, the power request in bit 19), the display buffer
+ * slices' controls (the power request in bit 31 and its state in bit 30)
+ * and how long a slice's state may take, the power demand's two words
+ * (the slice count in bits 5:4 of the first; the request in bit 31 of the
+ * second) with the status word's in-flight bit and the PUnit's time to
+ * answer, the PCH and PICA reset handshake word (bit 4 and bit 6), the
+ * bandwidth buddy's words (control and page mask of two buddies, 16 bytes
+ * apart), and the DMCs whose event handlers the power down turns off: the
+ * main one and the pipe DMCs of pipes A to C, which are the ones the
+ * display 20 firmware package carries (display 14's carries pipe D's too,
+ * XE_DISPLAY_DMC_PIPE_D).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_aux_regs.h
+ * (_XELPDP_USBC1_AUX_CH_CTL, XELPDP_DP_AUX_CH_CTL_POWER_REQUEST),
+ * skl_watermark_regs.h (_DBUF_CTL_S0 to _DBUF_CTL_S3, DBUF_POWER_REQUEST,
+ * DBUF_POWER_STATE), intel_display_regs.h (XELPDP_INITIATE_PMDEMAND_REQUEST,
+ * XELPDP_PMDEMAND_DBUFS_MASK, XELPDP_PMDEMAND_REQ_ENABLE,
+ * HSW_NDE_RSTWRN_OPT, RESET_PCH_HANDSHAKE_ENABLE,
+ * MTL_RESET_PICA_HANDSHAKE_EN, _BW_BUDDY0_CTL, _BW_BUDDY0_PAGE_MASK,
+ * DISP_ARB_CTL2, DISP_IPC_ENABLE) and intel_display_power.c
+ * (gen9_dbuf_slice_set(): 10 us; intel_pmdemand_wait(): 10 ms).
+ */
+#define XE_DE_AUX_CONTROL		0x16f210U
+#define XE_DE_AUX_STRIDE		0x200U
+#define XE_DE_AUX_CHANNELS		6U
+#define XE_DE_AUX_POWER_REQUEST		0x00080000U
+#define XE_DE_DMC_PIPES			3U
+#define XE_DE_DMCS			(1U + XE_DE_DMC_PIPES)
+#define XE_DE_DBUF_SLICES		4U
+#define XE_DE_DBUF_REQUEST		0x80000000U
+#define XE_DE_DBUF_STATE		0x40000000U
+#define XE_DE_DBUF_TIMEOUT_US		10U
+#define XE_DE_DEMAND_WORD0		0x45230U
+#define XE_DE_DEMAND_WORD1		0x45234U
+#define XE_DE_DEMAND_DBUFS_MASK		0x00000030U
+#define XE_DE_DEMAND_DBUFS_SHIFT	4U
+#define XE_DE_DEMAND_DBUFS_MOST		3U
+#define XE_DE_DEMAND_ENABLE		0x80000000U
+#define XE_DE_DEMAND_STATUS		0x46440U
+#define XE_DE_DEMAND_INFLIGHT		0x04000000U
+#define XE_DE_DEMAND_TIMEOUT_US		10000U
+#define XE_DE_RESET_OPTION		0x46408U
+#define XE_DE_RESET_HANDSHAKES		0x00000050U
+#define XE_DE_BUDDY_FIRST		0x45130U
+#define XE_DE_BUDDY_STRIDE		0x10U
+#define XE_DE_BUDDY_WORDS		4U
+
+/*
+ * Where the AUX channels of ports A and B are on a display with
+ * XE_DISPLAY_LEGACY_AB (the control of A, the distance of B's, and the
+ * index of A among the six channels, which follow the Type-C ports').
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_dp_aux_regs.h lines 21 to 45 (_DPA_AUX_CH_CTL, _DPB_AUX_CH_CTL,
+ * XELPDP_DP_AUX_CH_CTL).
+ */
+#define XE_DE_AUX_LEGACY		0x64010U
+#define XE_DE_AUX_LEGACY_STRIDE		0x100U
+#define XE_DE_AUX_CHANNEL_A		4U
 
 /*
  * How many times the DC enable word is written again when a read finds
@@ -116,7 +213,9 @@ static int xe_de_wake_get(struct xe_de *de, uint32_t offset);
 static void xe_de_wake_put(struct xe_de *de, int held);
 static void xe_de_wake_take_locked(struct xe_de *de);
 static void xe_de_wake_release_locked(struct xe_de *de);
-static void xe_de_dc_write(struct xe_de *de, uint32_t state);
+static int xe_de_dc_write(struct xe_de *de, uint32_t state);
+static int xe_de_well_known(unsigned well);
+static uint32_t xe_de_aux_control(uint32_t traits, unsigned channel);
 
 /*
  * Prepares a device's display power state: the DC states as the firmware
@@ -147,11 +246,16 @@ drv_xe_de_power_init(
 	power->dc_holders = 0U;
 	power->dc_misuse = 0U;
 
-	/* No well taken over yet. */
+	/* No well taken over yet, no well lit again by a sleep, and no DC9. */
 	power->wells_taken = 0U;
+	power->wells_sleep = 0U;
+	power->dc9 = 0U;
 
 	/* No display gate until the engine's owner names one. */
 	power->gate = NULL;
+
+	/* Display 20's layout until the engine's owner names the version's. */
+	power->traits = 0U;
 }
 
 /*
@@ -167,6 +271,47 @@ drv_xe_de_init(
 	/* The registers and the power state. */
 	de->mmio = mmio;
 	de->power = power;
+
+	/* The display version's differences, which the power state keeps; a view without one has none. */
+	de->traits = 0U;
+	if (power != NULL)
+		de->traits = power->traits;
+}
+
+/*
+ * Names the display version's differences from display 20 in the
+ * device's power state, for the views made after it.
+ */
+void
+drv_xe_de_power_traits_set(
+	struct xe_de_power *power,
+	uint32_t traits)
+{
+	/* The bits every later view copies. */
+	power->traits = traits;
+}
+
+/*
+ * Names the traits of a view made without a power state.
+ */
+void
+drv_xe_de_traits_set(
+	struct xe_de *de,
+	uint32_t traits)
+{
+	/* The bits this view reports. */
+	de->traits = traits;
+}
+
+/*
+ * Reports the view's traits.
+ */
+uint32_t
+drv_xe_de_traits(
+	const struct xe_de *de)
+{
+	/* Succeeded: the display version's differences from display 20. */
+	return de->traits;
 }
 
 /*
@@ -311,14 +456,15 @@ drv_xe_de_wait(
 }
 
 /*
- * Takes over the request of every lit well among power well 2 and the
- * pipes' wells A to D.
+ * Takes over the request of every lit well among power well 1, power
+ * well 2 and the pipes' wells A to D.
  *
  * For each well the firmware requested: the driver's request is set,
  * the well's state is waited for (it was on, so it stays on), and the
  * firmware's request is cleared, so the well follows the driver's word
- * alone.  A well the firmware left off is not touched; power well 1 is
- * the DMC's own and is never touched.
+ * alone.  A well the firmware left off is not touched.  Power well 1 is
+ * taken too, so that the display core's power down can turn it off
+ * through the driver's request.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_power_well.c
@@ -343,10 +489,10 @@ drv_xe_de_wells_take(
 	if (power == NULL)
 		return EINVAL;
 
-	/* Power well 2 first, then the pipes' wells, which depend on it. */
-	for (index = XE_DE_WELL_2; index <= XE_DE_WELL_PIPE_D; index++) {
-		/* Only power well 2 and the pipes' wells A to D. */
-		if (index != XE_DE_WELL_2 && index < XE_DE_WELL_PIPE_A)
+	/* Power well 1 first, then power well 2 and the pipes' wells, which depend on it. */
+	for (index = XE_DE_WELL_1; index <= XE_DE_WELL_LAST; index++) {
+		/* Only power wells 1 and 2 and the pipes' wells A to D. */
+		if (!xe_de_well_known(index))
 			continue;
 
 		/* A well the firmware did not request is left as it is. */
@@ -434,6 +580,13 @@ drv_xe_de_dc_off_get(
 	/* The count, the wake lock and the enable word change together. */
 	mutex_lock(&power->dc_lock);
 
+	/* While DC9 is entered the DC states are not the holders' to change. */
+	if (power->dc9 != 0U) {
+		xe_de_dc_misuse(power, "get", holder);
+		mutex_unlock(&power->dc_lock);
+		return;
+	}
+
 	/* A holder that holds already, or one that is no holder, changes nothing. */
 	action = drv_xe_de_dc_decide(power->dc_holders, holder, 1, power->dc_allowed, &next);
 	if (action == XE_DC_MISUSE) {
@@ -503,6 +656,13 @@ drv_xe_de_dc_off_put(
 
 	/* The count, the wake lock and the enable word change together. */
 	mutex_lock(&power->dc_lock);
+
+	/* While DC9 is entered the DC states are not the holders' to change. */
+	if (power->dc9 != 0U) {
+		xe_de_dc_misuse(power, "put", holder);
+		mutex_unlock(&power->dc_lock);
+		return;
+	}
 
 	/* A holder that holds nothing, or one that is no holder, changes nothing. */
 	allowed = power->dc_allowed;
@@ -801,13 +961,15 @@ xe_de_wake_release_locked(
 /*
  * Writes the DC states into the enable word, keeping its other bits, and
  * writes it again until enough reads in a row agree (a DMC sometimes
- * keeps its old word for a while).
+ * keeps its old word for a while).  Reports ETIMEDOUT when the word never
+ * read back as written (the callers that only disable or enable the
+ * allowed states leave it at the line it logs), else 0.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_power_well.c
  * (gen9_set_dc_state(), gen9_write_dc_state()).
  */
-static void
+static int
 xe_de_dc_write(
 	struct xe_de *de,
 	uint32_t state)
@@ -863,4 +1025,737 @@ xe_de_dc_write(
 	power->dc_enabled = value & XE_DE_DC_MASK;
 
 	spin_unlock_irqrestore(&power->lock, enabled);
+
+	/* The word did not take. */
+	if (value != word)
+		return ETIMEDOUT;
+
+	/* Succeeded: the word reads back as written. */
+	return 0;
+}
+
+/*
+ * ==== The display core's sleep (power-well.h) ====
+ */
+
+/* Reports nonzero for the wells the driver turns on: power wells 1 and 2 and the pipes' wells A to D. */
+static int
+xe_de_well_known(
+	unsigned well)
+{
+	/* Power wells 1 and 2. */
+	if (well == XE_DE_WELL_1 || well == XE_DE_WELL_2)
+		return 1;
+
+	/* The pipes' wells A to D. */
+	if (well >= XE_DE_WELL_PIPE_A && well <= XE_DE_WELL_PIPE_D)
+		return 1;
+
+	/* Succeeded: not a well the driver turns on. */
+	return 0;
+}
+
+/*
+ * The request bits of every well index the driver's request word keeps
+ * (0 to the last of the pipes' wells).
+ */
+static uint32_t
+xe_de_well_requests(void)
+{
+	uint32_t requests;
+	unsigned index;
+
+	/* One request bit per index. */
+	requests = 0U;
+	for (index = 0U; index <= XE_DE_WELL_LAST; index++)
+		requests |= XE_DE_WELL_REQUEST(index);
+
+	/* Succeeded: the request bits of the whole range. */
+	return requests;
+}
+
+/*
+ * Reads the requests of one well that are not the driver's: bit 0 for
+ * the firmware's, bit 1 for the KVMR's and bit 2 for the debug request.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power_well.c
+ * (hsw_power_well_requesters()).
+ */
+static unsigned
+xe_de_well_others(
+	struct xe_de *de,
+	unsigned well)
+{
+	uint32_t request;
+	unsigned others;
+
+	/* The firmware's request, then the KVMR's and the debug request. */
+	request = XE_DE_WELL_REQUEST(well);
+	others = 0U;
+	if ((drv_xe_de_read(de, XE_DE_WELL_FIRMWARE) & request) != 0U)
+		others |= 1U;
+	if ((drv_xe_de_read(de, XE_DE_WELL_KVMR) & request) != 0U)
+		others |= 2U;
+	if ((drv_xe_de_read(de, XE_DE_WELL_DEBUG) & request) != 0U)
+		others |= 4U;
+
+	/* Succeeded: who else requests the well. */
+	return others;
+}
+
+/*
+ * Turns one power well on through the driver's request.  Power well 1
+ * waits for the fuse of power gate 0 before the request is written and
+ * for the fuse of power gate 1 after its state shows; a well that does
+ * not come on has its request put back as it was.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power_well.c
+ * (hsw_power_well_enable(), gen9_wait_for_power_well_fuses()).
+ */
+int
+drv_xe_de_well_on(
+	struct xe_de *de,
+	unsigned well)
+{
+	struct xe_de_power *power;
+	uint32_t request;
+	uint32_t before;
+	uint32_t last;
+	int error;
+
+	/* Only the wells the driver turns on, and only on a view with the power state. */
+	power = de->power;
+	if (power == NULL || !xe_de_well_known(well))
+		return EINVAL;
+
+	/* Power well 1 waits for the first power gate's fuse before it is requested. */
+	if (well == XE_DE_WELL_1) {
+		error = drv_xe_de_wait(de, XE_DE_FUSE_STATUS, XE_DE_FUSE_PG0, XE_DE_FUSE_PG0, XE_DE_WELL_TIMEOUT_US, &last);
+		if (error != 0) {
+			kern_logf("xe: display: power gate 0 is not distributed (fuse 0x%08x)\n", (unsigned)last);
+			return error;
+		}
+	}
+
+	/* The driver's request is set, and the well shows its state. */
+	request = XE_DE_WELL_REQUEST(well);
+	before = drv_xe_de_rmw(de, XE_DE_WELL_DRIVER, 0U, request);
+	error = drv_xe_de_wait(de, XE_DE_WELL_DRIVER, XE_DE_WELL_STATE(well), XE_DE_WELL_STATE(well), XE_DE_WELL_TIMEOUT_US, &last);
+
+	/* Power well 1 shows the second power gate's fuse after its state. */
+	if (error == 0 && well == XE_DE_WELL_1) {
+		error = drv_xe_de_wait(de, XE_DE_FUSE_STATUS, XE_DE_FUSE_PG1, XE_DE_FUSE_PG1, XE_DE_WELL_TIMEOUT_US, &last);
+		if (error != 0)
+			kern_logf("xe: display: power gate 1 is not distributed (fuse 0x%08x)\n", (unsigned)last);
+	} else if (error != 0) {
+		kern_logf("xe: display: power well %u did not come on (driver 0x%08x)\n", well, (unsigned)last);
+	}
+
+	/* A well that did not come on has its request put back as it was. */
+	if (error != 0) {
+		if ((before & request) == 0U)
+			(void)drv_xe_de_rmw(de, XE_DE_WELL_DRIVER, request, 0U);
+		return error;
+	}
+
+	/* Succeeded: the driver keeps the well on. */
+	power->wells_taken |= 1U << well;
+	return 0;
+}
+
+/*
+ * Turns one power well off through the driver's request alone.  When
+ * another requester keeps the well on, or its state does not clear in
+ * time, the well is left as it is and a line names the requesters.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power_well.c
+ * (hsw_power_well_disable(), hsw_wait_for_power_well_disable()).
+ */
+int
+drv_xe_de_well_off(
+	struct xe_de *de,
+	unsigned well)
+{
+	struct xe_de_power *power;
+	uint32_t last;
+	unsigned others;
+	int error;
+
+	/* An index outside the request word's wells is ignored. */
+	power = de->power;
+	if (power == NULL || well > XE_DE_WELL_LAST)
+		return 0;
+
+	/* The driver's request goes, and the well is no longer the driver's. */
+	(void)drv_xe_de_rmw(de, XE_DE_WELL_DRIVER, XE_DE_WELL_REQUEST(well), 0U);
+	power->wells_taken &= ~(1U << well);
+
+	/* Another requester keeps the well on: it is not waited for. */
+	others = xe_de_well_others(de, well);
+	if (others != 0U) {
+		kern_logf("xe: display: power well %u stays on (bios %u kvmr %u debug %u)\n",
+		    well,
+		    others & 1U,
+		    (others >> 1) & 1U,
+		    (others >> 2) & 1U);
+		return 0;
+	}
+
+	/* No one else requests it: its state is waited for. */
+	error = drv_xe_de_wait(de, XE_DE_WELL_DRIVER, XE_DE_WELL_STATE(well), 0U, XE_DE_WELL_TIMEOUT_US, &last);
+	if (error == 0)
+		return 0;
+
+	/* A requester may have come meanwhile; the well stays on either way. */
+	others = xe_de_well_others(de, well);
+	kern_logf("xe: display: power well %u stays on (bios %u kvmr %u debug %u)\n",
+	    well,
+	    others & 1U,
+	    (others >> 1) & 1U,
+	    (others >> 2) & 1U);
+	return 0;
+}
+
+/*
+ * Moves the requests the firmware holds on the wells the driver turns on
+ * to the driver's request, from the parent to the children.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power_well.c
+ * (hsw_power_well_sync_hw()) and intel_display_power.c
+ * (intel_power_domains_sync_hw()).
+ */
+void
+drv_xe_de_wells_sync(
+	struct xe_de *de)
+{
+	struct xe_de_power *power;
+	uint32_t request;
+	uint32_t last;
+	unsigned index;
+	int error;
+
+	/* A view without the power state has no well to move. */
+	power = de->power;
+	if (power == NULL)
+		return;
+
+	/* Nothing is written for a well the firmware does not request. */
+	for (index = XE_DE_WELL_1; index <= XE_DE_WELL_LAST; index++) {
+		if (!xe_de_well_known(index))
+			continue;
+		request = XE_DE_WELL_REQUEST(index);
+		if ((drv_xe_de_read(de, XE_DE_WELL_FIRMWARE) & request) == 0U)
+			continue;
+
+		/* The driver requests the well too, and the well shows its state. */
+		(void)drv_xe_de_rmw(de, XE_DE_WELL_DRIVER, 0U, request);
+		error = drv_xe_de_wait(de, XE_DE_WELL_DRIVER, XE_DE_WELL_STATE(index), XE_DE_WELL_STATE(index), XE_DE_WELL_TIMEOUT_US, &last);
+		if (error != 0)
+			kern_logf("xe: display: power well %u did not stay on (driver 0x%08x)\n", index, (unsigned)last);
+
+		/* The firmware's request goes, so the driver's alone keeps the well. */
+		(void)drv_xe_de_rmw(de, XE_DE_WELL_FIRMWARE, request, 0U);
+		power->wells_taken |= 1U << index;
+	}
+}
+
+/*
+ * Logs why DC9 is not entered, with the four requesters' words of the
+ * power wells.
+ */
+static void
+xe_de_dc9_refused(
+	struct xe_de *de,
+	const char *why)
+{
+	kern_logf("xe: display: DC9 is not entered: %s (bios 0x%08x driver 0x%08x kvmr 0x%08x debug 0x%08x)\n",
+	    why,
+	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_FIRMWARE),
+	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_DRIVER),
+	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_KVMR),
+	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_DEBUG));
+}
+
+/*
+ * Enters DC9 once the sleep alone holds the DC states off, the driver
+ * requests no power well and DC5 and DC6 are not enabled.  The other
+ * requesters' bits are not a condition: they are in the line that logs a
+ * refusal.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power_well.c
+ * (assert_can_enable_dc9(), bxt_enable_dc9(), gen9_set_dc_state()).
+ */
+int
+drv_xe_de_enter_dc9(
+	struct xe_de *de)
+{
+	struct xe_de_power *power;
+	const char *why;
+	int error;
+
+	/* A view without the power state enters nothing. */
+	power = de->power;
+	if (power == NULL)
+		return EINVAL;
+
+	/* The DC states and the DC9 mark change under the DC lock. */
+	mutex_lock(&power->dc_lock);
+
+	/* What stops DC9 from being entered: another holder, DC9 already, a well requested, DC5 or DC6. */
+	why = NULL;
+	if (power->dc_holders != (1U << XE_DC_SLEEP))
+		why = "the sleep is not the only holder";
+	else if (power->dc9 != 0U)
+		why = "DC9 is already entered";
+	else if ((drv_xe_de_read(de, XE_DE_WELL_DRIVER) & xe_de_well_requests()) != 0U)
+		why = "a power well is still requested";
+	else if ((drv_xe_de_read(de, XE_DE_DC_ENABLE) & (XE_DE_DC_UPTO_DC5 | XE_DE_DC_UPTO_DC6)) != 0U)
+		why = "DC5 or DC6 is enabled";
+	if (why != NULL) {
+		xe_de_dc9_refused(de, why);
+		mutex_unlock(&power->dc_lock);
+		return EBUSY;
+	}
+
+	/* DC9 is written; it counts as entered even when it did not read back, so that leaving writes it off. */
+	error = xe_de_dc_write(de, XE_DE_DC_DC9);
+	power->dc9 = 1U;
+
+	mutex_unlock(&power->dc_lock);
+
+	/* Succeeded or not: the write's result. */
+	return error;
+}
+
+/*
+ * Leaves DC9: the DC states are written off and the DC9 mark goes.  The
+ * sleep keeps holding the states off.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power_well.c
+ * (bxt_disable_dc9(), gen9_set_dc_state()).
+ */
+int
+drv_xe_de_leave_dc9(
+	struct xe_de *de)
+{
+	struct xe_de_power *power;
+
+	/* A view without the power state has not entered DC9. */
+	power = de->power;
+	if (power == NULL)
+		return 0;
+
+	/* DC9 not entered: nothing to write. */
+	mutex_lock(&power->dc_lock);
+	if (power->dc9 == 0U) {
+		mutex_unlock(&power->dc_lock);
+		return 0;
+	}
+
+	/* The enable word loses DC9 (a word that does not take is logged). */
+	(void)xe_de_dc_write(de, 0U);
+	power->dc9 = 0U;
+
+	mutex_unlock(&power->dc_lock);
+
+	/* Succeeded: DC9 is left. */
+	return 0;
+}
+
+/*
+ * Waits for the PUnit to have answered the last power demand and none to
+ * be in flight (the request bit of the second word, the in-flight bit of
+ * the status).  A wait that runs out is a line; nothing is written
+ * by the caller then.  Returns 0, or ETIMEDOUT.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_pmdemand.c
+ * (intel_pmdemand_check_prev_transaction()).
+ */
+static int
+xe_de_demand_idle(
+	struct xe_de *de)
+{
+	uint32_t last;
+	int error;
+
+	/* The request of the second word is answered. */
+	error = drv_xe_de_wait(de, XE_DE_DEMAND_WORD1, XE_DE_DEMAND_ENABLE, 0U, XE_DE_DEMAND_TIMEOUT_US, &last);
+	if (error != 0) {
+		kern_logf("xe: display: the previous power demand was not answered (0x%08x)\n", (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* No transaction is in flight. */
+	error = drv_xe_de_wait(de, XE_DE_DEMAND_STATUS, XE_DE_DEMAND_INFLIGHT, 0U, XE_DE_DEMAND_TIMEOUT_US, &last);
+	if (error != 0) {
+		kern_logf("xe: display: a power demand is still in flight (0x%08x)\n", (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: nothing is pending. */
+	return 0;
+}
+
+/*
+ * Tells the PUnit how many display buffer slices are powered: the
+ * previous request is waited for first (nothing is written when it was
+ * not answered), the slice count of the first word and the request bit of
+ * the second are written, and the answer is waited for.  Returns 0, or
+ * ETIMEDOUT with a line (the previous request, or this one, not answered).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_pmdemand.c
+ * (intel_pmdemand_program_dbuf(), intel_pmdemand_wait()).
+ */
+static int
+xe_de_demand_slices(
+	struct xe_de *de,
+	uint32_t slices)
+{
+	uint32_t count;
+	uint32_t last;
+	uint32_t bits;
+	int error;
+
+	/* The slice count the PUnit takes: the slices powered, at most three. */
+	count = 0U;
+	for (bits = slices; bits != 0U; bits &= bits - 1U)
+		count++;
+	if (count > XE_DE_DEMAND_DBUFS_MOST)
+		count = XE_DE_DEMAND_DBUFS_MOST;
+
+	/* The previous request is answered before this one is written. */
+	error = xe_de_demand_idle(de);
+	if (error != 0)
+		return error;
+
+	/* The slice count, then the request bit. */
+	(void)drv_xe_de_rmw(de, XE_DE_DEMAND_WORD0, XE_DE_DEMAND_DBUFS_MASK, count << XE_DE_DEMAND_DBUFS_SHIFT);
+	(void)drv_xe_de_rmw(de, XE_DE_DEMAND_WORD1, 0U, XE_DE_DEMAND_ENABLE);
+
+	/* The PUnit answers by clearing the request bit. */
+	error = drv_xe_de_wait(de, XE_DE_DEMAND_WORD1, XE_DE_DEMAND_ENABLE, 0U, XE_DE_DEMAND_TIMEOUT_US, &last);
+	if (error != 0) {
+		kern_logf("xe: display: the PUnit did not answer the power demand (slices %u, 0x%08x)\n", (unsigned)count, (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the PUnit took the slice count. */
+	return 0;
+}
+
+/*
+ * Powers one display buffer slice on or off by its control's request bit
+ * alone (the tracker's fields are kept) and reads its state after 10 us;
+ * a state that does not follow is a line.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power.c
+ * (gen9_dbuf_slice_set()).
+ */
+static void
+xe_de_dbuf_slice_set(
+	struct xe_de *de,
+	unsigned slice,
+	int on)
+{
+	static const uint32_t controls[XE_DE_DBUF_SLICES] = { 0x45008U, 0x44fe8U, 0x44300U, 0x44304U };
+	uint32_t want;
+	uint32_t last;
+	int error;
+
+	/* The request bit alone changes. */
+	want = 0U;
+	if (on)
+		want = XE_DE_DBUF_STATE;
+	(void)drv_xe_de_rmw(de, controls[slice], XE_DE_DBUF_REQUEST, on ? XE_DE_DBUF_REQUEST : 0U);
+
+	/* The state follows the request. */
+	error = drv_xe_de_wait(de, controls[slice], XE_DE_DBUF_STATE, want, XE_DE_DBUF_TIMEOUT_US, &last);
+	if (error != 0)
+		kern_logf("xe: display: display buffer slice %u did not turn %s (0x%08x)\n", slice, on ? "on" : "off", (unsigned)last);
+}
+
+/*
+ * Latches the PHYs for power well 1's going off, or lets them go.
+ *
+ * Only a display with XE_DISPLAY_HOLD_PHY has the latch; on another
+ * display nothing is written.  The enable word's other bits are kept.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_display_power.c
+ * lines 1685 to 1687 and 1754 to 1756 (icl_display_core_init(),
+ * icl_display_core_uninit()).
+ */
+void
+drv_xe_de_phy_hold(
+	struct xe_de *de,
+	int hold)
+{
+	uint32_t traits;
+
+	/* Reads whether the display has the latch. */
+	traits = drv_xe_de_traits(de);
+
+	/* A display without the latch has nothing to write. */
+	if ((traits & XE_DISPLAY_HOLD_PHY) == 0U)
+		return;
+
+	/* The latch bits set to hold the PHYs, cleared to let them go. */
+	if (hold != 0)
+		(void)drv_xe_de_rmw(de, XE_DE_DC_ENABLE, 0U, XE_DE_DC_HOLD_PHY | XE_DE_DC_HOLD_PHY_CLKREQ);
+	else
+		(void)drv_xe_de_rmw(de, XE_DE_DC_ENABLE, XE_DE_DC_HOLD_PHY | XE_DE_DC_HOLD_PHY_CLKREQ, 0U);
+}
+
+/* Reports the control register of an AUX channel (0 for a channel the display lacks): 0 to 3 the Type-C ports', 4 and 5 ports A and B. */
+static uint32_t
+xe_de_aux_control(
+	uint32_t traits,
+	unsigned channel)
+{
+	/* A channel beyond the six does not exist. */
+	if (channel >= XE_DE_AUX_CHANNELS)
+		return 0U;
+
+	/* Ports A and B have their channels apart from the Type-C ports' on a display with the legacy layout. */
+	if ((traits & XE_DISPLAY_LEGACY_AB) != 0U && channel >= XE_DE_AUX_CHANNEL_A)
+		return XE_DE_AUX_LEGACY + (channel - XE_DE_AUX_CHANNEL_A) * XE_DE_AUX_LEGACY_STRIDE;
+
+	/* The other channels follow each other. */
+	return XE_DE_AUX_CONTROL + channel * XE_DE_AUX_STRIDE;
+}
+
+/* Reports where a DMC's event handlers are: 0 the main DMC, 1 to 4 the pipe DMCs of pipes A to D. */
+static uint32_t
+xe_de_dmc_base(
+	unsigned index)
+{
+	/* The main DMC's block. */
+	if (index == 0U)
+		return XE_DE_DMC_MAIN_BASE;
+
+	/* The pipe DMCs' blocks follow each other. */
+	return XE_DE_DMC_PIPE_BASE + XE_DE_DMC_PIPE_STRIDE * (index - 1U);
+}
+
+/*
+ * The display core's power down before the CD clock stops.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power.c
+ * (icl_display_core_uninit(), gen9_dbuf_disable()),
+ * intel_display_power_well.c (hsw_power_well_disable()) and
+ * intel_dmc.c (intel_dmc_disable_program(),
+ * disable_all_event_handlers()).
+ */
+int
+drv_xe_de_core_down_a(
+	struct xe_de *de)
+{
+	static const unsigned lit[] = { XE_DE_WELL_PIPE_D, XE_DE_WELL_PIPE_C, XE_DE_WELL_PIPE_B, XE_DE_WELL_PIPE_A, XE_DE_WELL_2 };
+	struct xe_de_power *power;
+	uint32_t control;
+	uint32_t base;
+	uint32_t off;
+	uint32_t driver;
+	uint32_t traits;
+	unsigned channel;
+	unsigned handler;
+	unsigned index;
+	unsigned dmcs;
+	unsigned slice;
+
+	/* A view without the power state has nothing to power down. */
+	power = de->power;
+	if (power == NULL)
+		return 0;
+
+	/* D0: an AUX channel still requesting its power is let go, with a line. */
+	traits = drv_xe_de_traits(de);
+	for (channel = 0U; channel < XE_DE_AUX_CHANNELS; channel++) {
+		control = drv_xe_de_read(de, xe_de_aux_control(traits, channel));
+		if ((control & XE_DE_AUX_POWER_REQUEST) == 0U)
+			continue;
+		kern_logf("xe: display: AUX channel %u still requested its power\n", channel);
+		(void)drv_xe_de_rmw(de, xe_de_aux_control(traits, channel), XE_DE_AUX_POWER_REQUEST, 0U);
+	}
+
+	/* D1: the wells the driver requests now are remembered, power well 2 and the pipes' wells A to D. */
+	driver = drv_xe_de_read(de, XE_DE_WELL_DRIVER);
+	power->wells_sleep = 0U;
+	for (index = 0U; index < sizeof(lit) / sizeof(lit[0]); index++) {
+		if ((driver & XE_DE_WELL_REQUEST(lit[index])) != 0U)
+			power->wells_sleep |= 1U << lit[index];
+	}
+
+	/* D1: and turned off from the children to the parent. */
+	for (index = 0U; index < sizeof(lit) / sizeof(lit[0]); index++) {
+		if ((power->wells_sleep & (1U << lit[index])) == 0U)
+			continue;
+		(void)drv_xe_de_well_off(de, lit[index]);
+	}
+
+	/* D3: the main DMC's and pipes A to C's (and D's where the display has its program) event handlers are turned off, as the load does before it writes a program. */
+	off = (XE_DE_DMC_TRIGGER_RISING << XE_DE_DMC_TRIGGER_SHIFT) | (XE_DE_DMC_EVENT_NEVER << XE_DE_DMC_EVENT_SHIFT);
+	dmcs = XE_DE_DMCS;
+	if ((traits & XE_DISPLAY_DMC_PIPE_D) != 0U)
+		dmcs++;
+	for (index = 0U; index < dmcs; index++) {
+		base = xe_de_dmc_base(index);
+		for (handler = 0U; handler < XE_DE_DMC_HANDLERS; handler++) {
+			drv_xe_de_write(de, base + XE_DE_DMC_HANDLER_CONTROL + 4U * handler, off);
+			drv_xe_de_write(de, base + XE_DE_DMC_HANDLER_ADDRESS + 4U * handler, 0U);
+		}
+	}
+
+	/* D4: the display buffer slices are turned off, then the PUnit is told none is powered (a failure is a line only). */
+	for (slice = 0U; slice < XE_DE_DBUF_SLICES; slice++)
+		xe_de_dbuf_slice_set(de, slice, 0);
+	(void)xe_de_demand_slices(de, 0U);
+
+	/* Succeeded: the first half is down. */
+	return 0;
+}
+
+/*
+ * The display core's power down after the CD clock stopped: power well 1
+ * off through the driver's request when the driver holds it.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power.c
+ * (icl_display_core_uninit()).
+ */
+int
+drv_xe_de_core_down_b(
+	struct xe_de *de)
+{
+	struct xe_de_power *power;
+	unsigned others;
+
+	/* A view without the power state has nothing to power down. */
+	power = de->power;
+	if (power == NULL)
+		return 0;
+
+	/* D5: power well 1 goes through the driver's request. */
+	if ((power->wells_taken & (1U << XE_DE_WELL_1)) != 0U) {
+		(void)drv_xe_de_well_off(de, XE_DE_WELL_1);
+		return 0;
+	}
+
+	/* The driver does not request it: who does is a line. */
+	others = xe_de_well_others(de, XE_DE_WELL_1);
+	kern_logf("xe: display: power well 0 is not the driver's (bios %u kvmr %u debug %u)\n",
+	    others & 1U,
+	    (others >> 1) & 1U,
+	    (others >> 2) & 1U);
+
+	/* Succeeded: nothing of the driver's is left on. */
+	return 0;
+}
+
+/*
+ * The display core's power up before the CD clock starts.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power.c
+ * (icl_display_core_init(), intel_pch_reset_handshake()).
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_display_power.c
+ * lines 1685 to 1687 (icl_display_core_init(): the PHY latch let go after
+ * power well 1).
+ */
+int
+drv_xe_de_core_up_a(
+	struct xe_de *de)
+{
+	struct xe_de_power *power;
+	int error;
+
+	/* A view without the power state cannot be powered up. */
+	power = de->power;
+	if (power == NULL)
+		return EINVAL;
+
+	/* U2: the PCH's and the PICA's reset handshakes are asked for. */
+	(void)drv_xe_de_rmw(de, XE_DE_RESET_OPTION, XE_DE_RESET_HANDSHAKES, XE_DE_RESET_HANDSHAKES);
+
+	/* U4: power well 1 through the driver's request. */
+	error = drv_xe_de_well_on(de, XE_DE_WELL_1);
+	if (error != 0)
+		return error;
+
+	/* U4: the PHYs latched for power well 1's going off are let go (display 14). */
+	drv_xe_de_phy_hold(de, 0);
+
+	/* Succeeded: power well 1 is on. */
+	return 0;
+}
+
+/*
+ * The display core's power up after the CD clock started.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_power.c
+ * (icl_display_core_init(), gen9_dbuf_enable(), tgl_bw_buddy_init()) and
+ * skl_watermark.c (skl_watermark_ipc_update()).
+ */
+int
+drv_xe_de_core_up_b(
+	struct xe_de *de)
+{
+	static const unsigned lit[] = { XE_DE_WELL_2, XE_DE_WELL_PIPE_B, XE_DE_WELL_PIPE_C, XE_DE_WELL_PIPE_D };
+	struct xe_de_power *power;
+	uint32_t wells;
+	unsigned index;
+	unsigned slice;
+	int first;
+	int error;
+
+	/* A view without the power state cannot be powered up. */
+	power = de->power;
+	if (power == NULL)
+		return EINVAL;
+
+	/* U5: the PUnit is told the slices first; a failure is the first error, and the slices are powered anyway. */
+	first = xe_de_demand_slices(de, power->dbuf_slices);
+
+	/* U5: the slices of the takeover are powered, the others are not. */
+	for (slice = 0U; slice < XE_DE_DBUF_SLICES; slice++)
+		xe_de_dbuf_slice_set(de, slice, (power->dbuf_slices & (1U << slice)) != 0U);
+
+	/* U7: the wells found on when the core went down, but pipe A's, from the parent to the children. */
+	wells = power->wells_sleep;
+	power->wells_sleep = 0U;
+	for (index = 0U; index < sizeof(lit) / sizeof(lit[0]); index++) {
+		if ((wells & (1U << lit[index])) == 0U)
+			continue;
+		error = drv_xe_de_well_on(de, lit[index]);
+		if (error != 0 && first == 0)
+			first = error;
+	}
+
+	/* U7b: what the firmware requested while the core was down goes to the driver. */
+	drv_xe_de_wells_sync(de);
+
+	/* U8: the bandwidth buddy's words are what the takeover found. */
+	for (index = 0U; index < XE_DE_BUDDY_WORDS; index++)
+		drv_xe_de_write(de, XE_DE_BUDDY_FIRST + (index / 2U) * XE_DE_BUDDY_STRIDE + (index % 2U) * 4U, power->buddy[index]);
+
+	/* U12: the isochronous priority control is as the takeover found it. */
+	(void)drv_xe_de_rmw(de, XE_DE_ARB_CONTROL2, XE_DE_IPC_ENABLE, power->arb2 & XE_DE_IPC_ENABLE);
+
+	/* Reports the first failure. */
+	if (first != 0)
+		return first;
+
+	/* Succeeded: the second half is up. */
+	return 0;
 }

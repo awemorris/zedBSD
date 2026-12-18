@@ -332,6 +332,7 @@ kern_gpu_attach_end(
 
 	/* Notes when a GPU's node came (or its driver gave up), which the graphical login waits for. */
 	kern_log_boot_step("a GPU device finished attaching");
+	kern_log_console_report("a GPU device finished attaching");
 }
 
 /*

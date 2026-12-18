@@ -456,6 +456,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx-ring.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx.c
 KERN_MANPAGES += intel-wifi
+KERN_REQ_FIRMWARE += intel-wifi-firmware
 endif
 
 # [MediaTek MT792x PCIe Wi-Fi driver]
@@ -488,6 +489,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/mt792x/mt792x-txd.c \
 	src/drivers/wifi/mt792x/mt792x-txrx.c
 KERN_MANPAGES += mt792x
+KERN_REQ_FIRMWARE += mt792x-firmware
 endif
 
 # [Realtek RTL8822BU USB WiFi driver]
@@ -498,6 +500,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/rtl8822b/rtl8822b.c \
 	src/drivers/wifi/rtl8822b/rtl8822b-security.c
 KERN_MANPAGES += rtl8822bu
+KERN_REQ_FIRMWARE += rtl8822b-firmware
 endif
 
 # [RPi4 WiFi driver]
@@ -519,6 +522,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/bcm43455/bcm43455-sdpcm.c \
 	src/drivers/wifi/bcm43455/bcm43455-station.c
 KERN_MANPAGES += rpi4-wifi
+KERN_REQ_FIRMWARE += bcm43455-firmware
 endif
 
 # [RPi5 WiFi driver]
@@ -537,6 +541,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/bcm43455/bcm43455-sdpcm.c \
 	src/drivers/wifi/bcm43455/bcm43455-station.c
 KERN_MANPAGES += rpi5-wifi
+KERN_REQ_FIRMWARE += bcm43455-firmware
 endif
 
 # [GPU Core]
@@ -703,6 +708,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/vk/vk-video-hcp.c \
 	src/drivers/gpu/i915/vk/vk.c
 KERN_MANPAGES += i915
+KERN_REQ_FIRMWARE += i915-firmware
 endif
 
 # [Intel xe GPU Driver]
@@ -739,6 +745,8 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/resource.c \
 	src/drivers/gpu/xe/command.c \
 	src/drivers/gpu/xe/job.c \
+	src/drivers/gpu/xe/pm.c \
+	src/drivers/gpu/xe/rpm.c \
 	src/drivers/gpu/xe/display/bootfb.c \
 	src/drivers/gpu/xe/display/dmc.c \
 	src/drivers/gpu/xe/display/power-well.c \
@@ -773,6 +781,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-fence.c \
 	src/drivers/gpu/xe/vk/vk-forget.c \
 	src/drivers/gpu/xe/vk/vk-format.c \
+	src/drivers/gpu/xe/vk/vk-gen.c \
 	src/drivers/gpu/xe/vk/vk-image.c \
 	src/drivers/gpu/xe/vk/vk-instance.c \
 	src/drivers/gpu/xe/vk/vk-math.c \
@@ -800,6 +809,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-video-wire.c \
 	src/drivers/gpu/xe/vk/vk-video.c \
 	src/drivers/gpu/xe/vk/vk.c
+KERN_REQ_FIRMWARE += xe-firmware
 endif
 
 # [NVIDIA RTX GPU Driver]
@@ -890,6 +900,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/vk/vk-video-h264.c \
 	src/drivers/gpu/nvrtx/vk/vk-video-h265.c
 KERN_MANPAGES += nvrtx
+KERN_REQ_FIRMWARE += nvidia-gsp-firmware
 endif
 
 # [AMD RDNA GPU driver]
@@ -983,6 +994,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/amdrdna/vcn.c \
 	src/drivers/gpu/amdrdna/vcn-format.c
 KERN_MANPAGES += amdrdna
+KERN_REQ_FIRMWARE += amd-navi-firmware
 endif
 
 # [RPi4 VideoCore VI GPU driver]
@@ -1235,6 +1247,7 @@ KERN_SOURCES += \
 	src/drivers/vpu/vpu-h265-ps.c \
 	src/drivers/vpu/vpu-slots.c
 KERN_MANPAGES += vf2-gpu
+KERN_REQ_FIRMWARE += powervr-firmware wave511-firmware
 endif
 
 # [GHCI GPU driver]
@@ -1314,6 +1327,7 @@ KERN_SOURCES += \
 	src/drivers/platform/pcat/graphics/backend.c \
 	src/drivers/platform/pcat/graphics/font.c \
 	src/drivers/platform/pcat/graphics/text.c \
+	src/drivers/platform/pcat/graphics/early-screen.c \
 	src/drivers/platform/pcat/graphics/splash.c
 KERN_MANPAGES += graphics-pcat
 endif
@@ -1358,6 +1372,8 @@ KERN_SOURCES += \
 	src/drivers/audio/ace/ace-caps.c \
 	src/drivers/audio/ace/ace-ctrl.c \
 	src/drivers/audio/ace/ace-dsd.c \
+	src/drivers/audio/ace/ace-fn-table.c \
+	src/drivers/audio/ace/ace-fn.c \
 	src/drivers/audio/ace/ace-fw.c \
 	src/drivers/audio/ace/ace-io.c \
 	src/drivers/audio/ace/ace-nhlt.c \
@@ -1366,8 +1382,10 @@ KERN_SOURCES += \
 	src/drivers/audio/ace/ace-setup.c \
 	src/drivers/audio/ace/ace-stream.c \
 	src/drivers/audio/ace/cs35l56-cal.c \
+	src/drivers/audio/ace/cs35l56-fn.c \
 	src/drivers/audio/ace/cs35l56-wmfw.c \
 	src/drivers/audio/ace/cs35l56.c \
+	src/drivers/audio/ace/cs42l43-fn.c \
 	src/drivers/audio/ace/cs42l43-seq.c \
 	src/drivers/audio/ace/cs42l43-spi.c \
 	src/drivers/audio/ace/cs42l43.c \
@@ -1377,6 +1395,7 @@ KERN_SOURCES += \
 	src/drivers/audio/ace/sdw-cmd.c \
 	src/drivers/audio/ace/sdw-port.c
 KERN_MANPAGES += ace
+KERN_REQ_FIRMWARE += cirrus-audio-firmware
 endif
 
 # [RPi4 PWM Audio driver]
@@ -1521,6 +1540,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_BT=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-bt.c
 KERN_MANPAGES += usb-bt
+KERN_REQ_FIRMWARE += intelbt-firmware
 endif
 
 # [USB Video Class (UVC) driver]
@@ -1598,6 +1618,7 @@ KERN_SOURCES += \
 	src/drivers/platform/rpi4/rpi4-bt.c \
 	src/drivers/platform/rpi-common/rpi-bt-link.c
 KERN_MANPAGES += rpi4-bt
+KERN_REQ_FIRMWARE += brcmbt-firmware
 endif
 
 # [RPi5 Onboard Bluetooth]
@@ -1607,6 +1628,7 @@ KERN_SOURCES += \
 	src/drivers/platform/rpi5/rpi5-bt.c \
 	src/drivers/platform/rpi-common/rpi-bt-link.c
 KERN_MANPAGES += rpi5-bt
+KERN_REQ_FIRMWARE += brcmbt-firmware
 endif
 
 # [Kernel Thermal core]

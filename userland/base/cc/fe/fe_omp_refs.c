@@ -414,6 +414,9 @@ walk_expr(
 	for (index = 0; index < expr->arg_count; index++)
 		walk_expr(walk, expr->args[index], depth + 1);
 
+	/* The operand of a typeof in a type name is evaluated with the type name. */
+	walk_expr(walk, expr->typeof_operand, depth + 1);
+
 	/* A type written in the expression (cast, sizeof of a type, va_arg) evaluates its array lengths. */
 	walk_type(walk, expr->type_operand, NULL, depth + 1);
 

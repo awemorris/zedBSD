@@ -133,6 +133,30 @@ kern_logf(
 }
 
 /*
+ * Prints a diagnostic kernel log line as kern_logf() prints one.
+ */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* The class does not matter to the host. */
+	(void)log_class;
+
+	/* A quiet run prints nothing of the driver's log. */
+	if (!i915_host_verbose)
+		return;
+
+	/* Prints the line as the kernel log would. */
+	va_start(arguments, format);
+	vprintf(format, arguments);
+	va_end(arguments);
+}
+
+/*
  * Allocates zeroed memory from the host heap.
  */
 void *

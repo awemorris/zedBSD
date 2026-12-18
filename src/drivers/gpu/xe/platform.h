@@ -546,6 +546,9 @@ struct xe_display_ip {
 
 	/* Nonzero when the DMC runs in wake lock mode while DC states are enabled. */
 	unsigned wake_lock;
+
+	/* What the version does differently from display 20 (XE_DISPLAY_* bits); zero for display 20. */
+	uint32_t traits;
 };
 
 /*
@@ -609,6 +612,102 @@ drv_xe_platform_family(
  */
 unsigned
 drv_xe_platform_product_traits(
+	uint16_t product);
+
+/*
+ * What a display version does differently from display 20 (Xe2_LPD): one
+ * bit for each difference, so that a display without a bit does what
+ * display 20 does.  struct xe_display_ip's traits holds a version's bits,
+ * drv_xe_platform_display_traits() adds those that depend on the product,
+ * and every view of the display engine carries the result
+ * (display/power-well.h, drv_xe_de_traits()).  The code that drives the
+ * display reads the bits, never the version number.
+ *
+ * - XE_DISPLAY_LEGACY_AB: ports A and B have their PHY registers (at
+ *   0x64000 and 0x64100, laid out apart from the Type-C ports' blocks)
+ *   and their AUX channels (0x64010 and 0x64110) outside the PICA.
+ * - XE_DISPLAY_D2D_PORT: a port's die-to-die link is enabled in its PHY's
+ *   first buffer control, not in its DDI buffer control.
+ * - XE_DISPLAY_NO_PICA: the PICA has no power well of its own.
+ * - XE_DISPLAY_TC_FIA_PIN: a Type-C port's pin assignment is read from
+ *   its FIA, not from the TCSS status.
+ * - XE_DISPLAY_HPD_FILTER: the south display's hotplug takes the 250 us
+ *   filter and the inverted sense of every port.
+ * - XE_DISPLAY_HOLD_PHY: the PHYs are latched while power well 1 is off
+ *   (two bits of the DC state enable word).
+ * - XE_DISPLAY_DMC_PIPE_D: pipe D has a DMC program and event handlers.
+ * - XE_DISPLAY_PIPEDMC_GATE: the pipe DMCs of pipes A and B keep their
+ *   clock gating off from their first load.
+ * - XE_DISPLAY_NO_FLIPQ: the DMCs have no flip queue: no W2 select, no
+ *   pipe DMC flip queue control or interrupt.
+ * - XE_DISPLAY_NO_GMBUS_GATE: the GMBUS clock gate is not toggled when
+ *   the core comes up.
+ * - XE_DISPLAY_CDCLK_MTL: the CD clock takes the Meteor Lake table, its
+ *   control word carries the decimal clock, and the memory bus clock is
+ *   the CD2X clock (a fixed ratio of 2).
+ * - XE_DISPLAY_DBOX_BW: a pipe's memory bus box control carries the
+ *   bandwidth credits of its display buffer bank.
+ * - XE_DISPLAY_FEC_JITTER: a transcoder's chicken register takes the FEC
+ *   jitter workaround when the transcoder is enabled.
+ * - XE_DISPLAY_DPLS_GATE: the DPLS unit's clock gating is held off while
+ *   a panel powers on.
+ * - XE_DISPLAY_DPT_CHICKEN: each plane's chicken register keeps the DPT
+ *   enabled.
+ * - XE_DISPLAY_NO_ALPM: a transcoder's ALPM control is not restored.
+ * - XE_DISPLAY_NO_EMP_SDP: the transcoder has no EMP-as-SDP line.
+ * - XE_DISPLAY_C20_HDMI_TERM2: a C20 PHY driving HDMI takes the
+ *   termination 2 and the transmitter's miscellaneous control 7.
+ * - XE_DISPLAY_C20_HDMI_MISC3: with XE_DISPLAY_C20_HDMI_TERM2, the
+ *   miscellaneous control is 3 instead (the U-series parts).
+ *
+ * XE_DISPLAY_TRAITS_XE_LPDP is display 14's (Xe_LPD+) word in the table;
+ * XE_DISPLAY_C20_HDMI_MISC3 is not in it, as the product decides it.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_cx0_phy_regs.h lines 28 to 190 (__xe2lpd_port_idx and the PHY
+ * registers of ports A and B), intel_dp_aux_regs.h lines 21 to 45
+ * (__xe2lpd_aux_ch_idx, _DPA_AUX_CH_CTL), intel_ddi.c lines 2558 to 2585
+ * (mtl_ddi_enable_d2d()), intel_display_power_map.c lines 1467 to 1582
+ * and 1871 to 1875 (xelpdp_power_wells, xe2lpd_power_wells), intel_tc.c
+ * lines 296 to 316, intel_hotplug_irq.c lines 1034 to 1073
+ * (mtp_hpd_invert(), mtp_hpd_irq_setup()), intel_display_power.c lines
+ * 1654 to 1760 (icl_display_core_init(), icl_display_core_uninit()),
+ * intel_dmc.c lines 200 to 208, 486 to 503 and 916 to 944,
+ * intel_cdclk.c lines 1473 to 1481, 2059 to 2080 and 2185 to 2209,
+ * skl_watermark.c lines 3375 to 3437, intel_display.c lines 459 to 467,
+ * intel_pps.c lines 988 to 1007, intel_dpt.c lines 12 to 27,
+ * intel_vrr.c line 671 and intel_cx0_phy.c lines 2352 to 2373.
+ */
+#define XE_DISPLAY_LEGACY_AB		0x00000001U
+#define XE_DISPLAY_D2D_PORT		0x00000002U
+#define XE_DISPLAY_NO_PICA		0x00000004U
+#define XE_DISPLAY_TC_FIA_PIN		0x00000008U
+#define XE_DISPLAY_HPD_FILTER		0x00000010U
+#define XE_DISPLAY_HOLD_PHY		0x00000020U
+#define XE_DISPLAY_DMC_PIPE_D		0x00000040U
+#define XE_DISPLAY_PIPEDMC_GATE		0x00000080U
+#define XE_DISPLAY_NO_FLIPQ		0x00000100U
+#define XE_DISPLAY_NO_GMBUS_GATE	0x00000200U
+#define XE_DISPLAY_CDCLK_MTL		0x00000400U
+#define XE_DISPLAY_DBOX_BW		0x00000800U
+#define XE_DISPLAY_FEC_JITTER		0x00001000U
+#define XE_DISPLAY_DPLS_GATE		0x00002000U
+#define XE_DISPLAY_DPT_CHICKEN		0x00004000U
+#define XE_DISPLAY_NO_ALPM		0x00008000U
+#define XE_DISPLAY_NO_EMP_SDP		0x00010000U
+#define XE_DISPLAY_C20_HDMI_TERM2	0x00020000U
+#define XE_DISPLAY_C20_HDMI_MISC3	0x00040000U
+#define XE_DISPLAY_TRAITS_XE_LPDP	0x0003ffffU
+
+/*
+ * Reports the display's traits on a product (XE_DISPLAY_* bits): the
+ * version's, with XE_DISPLAY_C20_HDMI_MISC3 added on a U-series product
+ * when the version has XE_DISPLAY_C20_HDMI_TERM2.  0 for a NULL display.
+ * Touches no hardware.
+ */
+uint32_t
+drv_xe_platform_display_traits(
+	const struct xe_display_ip *display,
 	uint16_t product);
 
 /*

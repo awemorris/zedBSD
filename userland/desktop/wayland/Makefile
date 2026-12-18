@@ -167,6 +167,13 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/rdp-headless.c \
 	userland/desktop/wayland/rdp-headless-proto.c \
 	userland/desktop/wayland/rdp-headless-out.c \
+	userland/desktop/wayland/bridge.c \
+	userland/desktop/wayland/bridge-rules.c \
+	userland/desktop/wayland/plain-bar-layout.c \
+	userland/desktop/wayland/home-grid.c \
+	userland/desktop/wayland/plain-bar.c \
+	userland/desktop/wayland/plain-shell.c \
+	userland/desktop/wayland/host-read-rules.c \
 	userland/desktop/wayland/netdisp.c \
 	userland/desktop/wayland/netdisp-send.c \
 	apps/mikuterm-common/netdisp-proto.c \

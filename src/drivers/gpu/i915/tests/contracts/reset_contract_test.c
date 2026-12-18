@@ -38,6 +38,7 @@
 #include "../../worker.h"
 
 #include <drivers/gpu/gpu.h>
+#include <kern/klog.h>
 
 #include <errno.h>
 #include <stdarg.h>
@@ -614,6 +615,24 @@ kern_logf(
 	...)
 {
 	va_list arguments;
+
+	/* The log goes to the test's output. */
+	va_start(arguments, format);
+	vprintf(format, arguments);
+	va_end(arguments);
+}
+
+/* Prints a diagnostic kernel log line on the host's output, as kern_logf() does. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* The class does not matter to the host. */
+	(void)log_class;
 
 	/* The log goes to the test's output. */
 	va_start(arguments, format);

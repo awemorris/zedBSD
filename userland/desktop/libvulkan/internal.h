@@ -680,10 +680,16 @@ void vulkan_wake_notify(struct VkDevice_T *device, struct vulkan_context *contex
 void vulkan_wake_notify_fence(struct VkDevice_T *device, VkFence fence);
 void vulkan_wake_notify_swapchain(const void *swapchain);
 void vulkan_wake_drain(struct vulkan_wake *wake);
-void vulkan_context_error(struct vulkan_context *context, VkResult error);
+void vulkan_context_error_at(struct vulkan_context *context, VkResult error, const char *file, int line);
 void vulkan_sync_reap_locked(struct vulkan_context *context);
 void vulkan_sync_job_submitted_locked(struct vulkan_context *context, struct vulkan_queue_job *job);
-void vulkan_device_error(struct VkDevice_T *device, VkResult error);
+void vulkan_device_error_at(struct VkDevice_T *device, VkResult error, const char *file, int line);
+void vulkan_lost_report(const char *kind, const char *file, int line, VkResult error);
+void vulkan_lost_detail(struct VkDevice_T *device, const char *what, int error);
+
+/* The loss line names the call that fixed the failure, so the caller's place is passed down. */
+#define vulkan_context_error(context, error) vulkan_context_error_at((context), (error), __FILE__, __LINE__)
+#define vulkan_device_error(device, error) vulkan_device_error_at((device), (error), __FILE__, __LINE__)
 
 /* Serializes a single GPU session without serializing GPU completion waits. */
 struct vulkan_context {

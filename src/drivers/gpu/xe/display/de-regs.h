@@ -32,6 +32,7 @@
 #define XE_DE_WELL_DRIVER		0x45404U
 #define XE_DE_WELL_REQUEST(index)	(2U << ((index) * 2U))
 #define XE_DE_WELL_STATE(index)		(1U << ((index) * 2U))
+#define XE_DE_WELL_1			0U
 #define XE_DE_WELL_2			1U
 #define XE_DE_WELL_PIPE_A		5U
 #define XE_DE_WELL_PIPE_D		8U
@@ -48,6 +49,10 @@
  * DC_STATE_EN_DC3CO, DC_STATE_DEBUG, DC_STATE_DEBUG_MASK_CORES,
  * DC_STATE_DEBUG_MASK_MEMORY_UP) and
  * drivers/gpu/drm/i915/display/intel_display_power_well.c (gen9_dc_mask()).
+ *
+ * The PHY latch bits are display 14's (Values referenced: Linux 7.2
+ * drivers/gpu/drm/i915/display/intel_display_regs.h lines 3071 to 3079,
+ * HOLD_PHY_PG1_LATCH and HOLD_PHY_CLKREQ_PG1_LATCH).
  */
 #define XE_DE_DC_ENABLE			0x45504U
 #define XE_DE_DC_UPTO_DC5		0x00000001U
@@ -55,6 +60,8 @@
 #define XE_DE_DC_DC9			0x00000008U
 #define XE_DE_DC_DC3CO			0x40000000U
 #define XE_DE_DC_MASK			(XE_DE_DC_UPTO_DC5 | XE_DE_DC_UPTO_DC6 | XE_DE_DC_DC9 | XE_DE_DC_DC3CO)
+#define XE_DE_DC_HOLD_PHY		0x00100000U
+#define XE_DE_DC_HOLD_PHY_CLKREQ	0x00200000U
 #define XE_DE_DC_DEBUG			0x45520U
 #define XE_DE_DC_DEBUG_CORES		0x00000001U
 #define XE_DE_DC_DEBUG_MEMORY_UP	0x00000002U
@@ -580,5 +587,54 @@
 #define XE_DE_LATENCY_SAGV		0x4578cU
 #define XE_DE_LATENCY_MASK		0x00001fffU
 #define XE_DE_LATENCY_ODD_SHIFT		16U
+
+/*
+ * A transcoder's chicken register on display 14 and later (a transcoder's
+ * block is 0x1000 apart): the workaround bits the transcoder's enable
+ * clears (the stream's end of line) and sets (the FEC jitter, display 14).
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display_regs.h lines 1689 to 1709 (_MTL_CHICKEN_TRANS_A,
+ * _MTL_CHICKEN_TRANS_B, DP_FEC_BS_JITTER_WA, DP_DSC_INSERT_SF_AT_EOL_WA).
+ */
+#define XE_DE_CHICKEN_TRANS(trans)	(0x604e0U + (trans) * 0x1000U)
+#define XE_DE_CHICKEN_TRANS_FEC_JITTER	0x00008000U
+#define XE_DE_CHICKEN_TRANS_SF_EOL	0x00000010U
+
+/*
+ * The bandwidth credits field of a pipe's memory bus box control (bits
+ * 15:14), display 14: eight credits for the only pipe of its display
+ * buffer bank, four otherwise.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * skl_watermark_regs.h lines 20 to 23 (MBUS_DBOX_BW_CREDIT_MASK,
+ * MBUS_DBOX_BW_4CREDITS_MTL, MBUS_DBOX_BW_8CREDITS_MTL).
+ */
+#define XE_DE_DBOX_BW_MASK		0x0000c000U
+#define XE_DE_DBOX_BW_8			0x0000c000U
+#define XE_DE_DBOX_BW_4			0x00008000U
+
+/*
+ * A universal plane's chicken register (planes 0x100 apart, pipes 0x1000
+ * apart, as XE_DE_PLANE_AT()) and its bit that turns the DPT off.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * skl_universal_plane_regs.h lines 466 to 475 (_PLANE_CHICKEN_1_A,
+ * PLANE_CHICKEN_DISABLE_DPT).
+ */
+#define XE_DE_PLANE_CHICKEN		0x7026cU
+#define XE_DE_PLANE_CHICKEN_NO_DPT	0x00080000U
+
+/*
+ * The south display's clock gating: the GMBUS unit's and the DPLS unit's
+ * gating disables.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display_regs.h lines 3135 to 3138 (SOUTH_DSPCLK_GATE_D,
+ * PCH_GMBUSUNIT_CLOCK_GATE_DISABLE, PCH_DPLSUNIT_CLOCK_GATE_DISABLE).
+ */
+#define XE_DE_SOUTH_CLOCK_GATE		0xc2020U
+#define XE_DE_SOUTH_GMBUS_GATE		0x80000000U
+#define XE_DE_SOUTH_DPLS_GATE		0x20000000U
 
 #endif /* DRIVERS_GPU_XE_DISPLAY_DE_REGS_H */

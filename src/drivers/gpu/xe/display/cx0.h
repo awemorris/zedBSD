@@ -6,9 +6,9 @@
  */
 
 /*
- * The C10 and C20 PHYs of display 20 (cx0.c).
+ * The C10 and C20 PHYs of displays 14 and 20 (cx0.c).
  *
- * Every DDI of display 20 drives its lanes through a PHY of its own:
+ * Every DDI of the displays drives its lanes through a PHY of its own:
  * ports A and B through a C10 PHY, the Type-C ports through a C20 PHY.
  * A PHY has two lanes, each with two transmitters, so four in all.  Its
  * PLL makes the port clock; the driver programs it through the PHY's
@@ -67,14 +67,34 @@ struct xe_c20_pll {
 	uint16_t mpll[11];
 };
 
-/* A PHY's PLL settings for one link: C10 or C20. */
+/*
+ * A PHY's PLL settings for one link: C10 or C20, and whether the port's
+ * clock is spread (ssc nonzero: the enable sets the port clock control's
+ * spread spectrum bit of the PLL the link uses; drv_xe_cx0_pll_find()
+ * leaves it 0, the panel's cold light sets what the takeover read).
+ */
 struct xe_cx0_pll {
 	unsigned c10;
 	unsigned signal;
 	uint32_t clock_khz;
+	unsigned ssc;
 	struct xe_c10_pll c10_pll;
 	struct xe_c20_pll c20_pll;
 };
+
+/*
+ * The registers of a port's block drv_xe_cx0_register() reports: the three
+ * buffer controls, the clock control, and lane 0's message bus control,
+ * status and timer (lane 1's are four bytes further).
+ */
+#define XE_CX0_REGISTER_BUF_CTL1	0U
+#define XE_CX0_REGISTER_BUF_CTL2	1U
+#define XE_CX0_REGISTER_BUF_CTL3	2U
+#define XE_CX0_REGISTER_CLOCK		3U
+#define XE_CX0_REGISTER_M2P		4U
+#define XE_CX0_REGISTER_P2M		5U
+#define XE_CX0_REGISTER_TIMER		6U
+#define XE_CX0_REGISTERS		7U
 
 /*
  * One port's PHY: the display's registers, the DDI, the port's register
@@ -88,6 +108,8 @@ struct xe_cx0 {
 	struct xe_de *de;
 	unsigned ddi;
 	uint32_t base;
+	/* The PHY's registers (XE_CX0_REGISTER_*, lane 0's for the message bus), from drv_xe_cx0_register() at the init. */
+	uint32_t regs[XE_CX0_REGISTERS];
 	unsigned c10;
 	unsigned owned;
 	unsigned reversal;
@@ -104,7 +126,7 @@ struct xe_cx0 {
  * Prepares a port's PHY: the DDI (ports.h), which PHY lanes the display
  * owns (a Type-C port in DisplayPort alternate mode with pin assignment D
  * owns only lane 0) and the lane reversal.  Returns 0, or EINVAL for a
- * DDI display 20 lacks.
+ * DDI the display lacks.
  */
 int
 drv_xe_cx0_init(
@@ -178,6 +200,27 @@ drv_xe_cx0_levels(
 	unsigned lanes);
 
 /*
+ * Reads a C10 PHY's PLL as it runs (the takeover keeps it for the panel's
+ * cold light): the message bus access of lane 0 asked for in its
+ * VDR_CONTROL (a read-modify-write), then the twenty PLL bytes, the
+ * transmitter and the common byte read from lane 0 whatever the lane
+ * reversal.  Writes nothing else.  pll->clock_khz is left 0.
+ *
+ * Input: phy made by drv_xe_cx0_init() for a C10 port; pll not NULL.
+ *
+ * Returns 0, or the message bus's error (pll is then partly written and
+ * must not be used).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * (intel_c10pll_readout_hw_state()).
+ */
+int
+drv_xe_cx0_c10_readout(
+	struct xe_cx0 *phy,
+	struct xe_c10_pll *pll);
+
+/*
  * ==== The arithmetic (host-tested) ====
  */
 
@@ -200,10 +243,39 @@ drv_xe_c20_hdmi_pll(
 	uint32_t clock_khz,
 	struct xe_c20_pll *pll);
 
-/* Reports the port's register block in the PICA on display 20 (0 for a DDI it lacks). */
+/*
+ * Reports the C20 transmitter word 1 of an HDMI TMDS link on a display of
+ * the given traits: termination 4 and miscellaneous control 5 on display
+ * 20, termination 2 and control 7 on display 14, control 3 on its
+ * U-series parts.  drv_xe_c20_hdmi_pll() fills display 20's; the PHY's
+ * programming writes the display's.
+ */
+uint16_t
+drv_xe_c20_hdmi_tx1(
+	uint32_t traits);
+
+/*
+ * Reports the start of a port's register block (0 for a DDI the display
+ * lacks).  On a display with XE_DISPLAY_LEGACY_AB the blocks of ports A
+ * and B are laid out apart from the Type-C ports' and their first buffer
+ * control is not at the start: take a register's offset from
+ * drv_xe_cx0_register().
+ */
 uint32_t
 drv_xe_cx0_base(
+	uint32_t traits,
 	unsigned ddi);
+
+/*
+ * Reports the offset of one of a port's registers (XE_CX0_REGISTER_*; 0
+ * for a DDI the display lacks or a register it has not), on a display of
+ * the given traits.  The takeover reads the firmware's words from these.
+ */
+uint32_t
+drv_xe_cx0_register(
+	uint32_t traits,
+	unsigned ddi,
+	unsigned which);
 
 /*
  * Reports the entry of a swing and emphasis table for a DisplayPort

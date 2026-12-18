@@ -260,39 +260,39 @@ riscv64_board_describe(
 {
 	/* Names the board and its cache controller, or says there is none. */
 	if (board_flush64 != NULL) {
-		hal_printf("RISCV64 BOARD visionfive2 ccache=%lx\n", board_ccache_base);
+		hal_printf("hal: visionfive2 ccache=%lx\n", board_ccache_base);
 	} else {
-		hal_printf("RISCV64 BOARD visionfive2 ccache unavailable; no cache maintenance\n");
+		hal_printf("hal: visionfive2 ccache is unavailable; no cache maintenance\n");
 	}
 
 	/* Names how the console reaches the screen, or why there is none. */
 	switch (board_screen_window) {
 	case BOARD_SCREEN_RAM_DIRECT:
-		hal_printf("RISCV64 FRAMEBUFFER %lux%lu phys=%lx ram flush\n",
+		hal_printf("hal: framebuffer %lux%lu phys=%lx ram flush\n",
 			   board_framebuffer_width,
 			   board_framebuffer_height,
 			   board_framebuffer_phys);
 		break;
 	case BOARD_SCREEN_RAM_WINDOW:
-		hal_printf("RISCV64 FRAMEBUFFER %lux%lu phys=%lx ram-nomap flush\n",
+		hal_printf("hal: framebuffer %lux%lu phys=%lx ram-nomap flush\n",
 			   board_framebuffer_width,
 			   board_framebuffer_height,
 			   board_framebuffer_phys);
 		break;
 	case BOARD_SCREEN_RAM_UNFLUSHED:
-		hal_printf("RISCV64 FRAMEBUFFER %lux%lu phys=%lx ram nocache\n",
+		hal_printf("hal: framebuffer %lux%lu phys=%lx ram nocache\n",
 			   board_framebuffer_width,
 			   board_framebuffer_height,
 			   board_framebuffer_phys);
 		break;
 	case BOARD_SCREEN_DEVICE:
-		hal_printf("RISCV64 FRAMEBUFFER %lux%lu phys=%lx device\n",
+		hal_printf("hal: framebuffer %lux%lu phys=%lx device\n",
 			   board_framebuffer_width,
 			   board_framebuffer_height,
 			   board_framebuffer_phys);
 		break;
 	case BOARD_SCREEN_NONE:
-		hal_printf("RISCV64 FRAMEBUFFER unavailable (%u); firmware console only\n",
+		hal_printf("hal: framebuffer is unavailable (%u); firmware console only\n",
 			   (uint32_t)board_screen_error);
 		break;
 	}

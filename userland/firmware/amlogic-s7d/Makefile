@@ -94,15 +94,6 @@ override AMLOGIC_S7D_BOOTLOADER_DATA := \
 # license text.  The text has no upstream; without the firmware repository
 # it is read from the copy placed by hand.
 override AMLOGIC_S7D_BOOTLOADER_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,amlogic-s7d-bootloader,$(AMLOGIC_S7D_BOOTLOADER_CACHE_ROOT),$(AMLOGIC_S7D_BOOTLOADER_NOTICE),LICENSE.amlogic,$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.amlogic,3,$(AMLOGIC_S7D_BOOTLOADER_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.amlogic,4,$(AMLOGIC_S7D_BOOTLOADER_FILES)),$(AMLOGIC_S7D_BOOTLOADER_ZEDBSD_URL),file://$(abspath $(AMLOGIC_S7D_BOOTLOADER_BY_HAND_DIR))/LICENSE.amlogic,$(AMLOGIC_S7D_BOOTLOADER_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,amlogic-s7d-bootloader,$(filter amlogic-s7d-bootloader,$(ZEDBSD_USER_PROGRAMS)),$(AMLOGIC_S7D_BOOTLOADER_CACHE_DIR)),)
-ifneq ($(shell $(AMLOGIC_S7D_BOOTLOADER_LICENSE_COMMAND) && echo accepted),accepted)
-$(error amlogic-s7d-bootloader: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter amlogic-s7d-bootloader,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: amlogic-s7d-bootloader-license
-firmware-licenses-pending: amlogic-s7d-bootloader-license-pending
-endif
 .PHONY: amlogic-s7d-bootloader-license amlogic-s7d-bootloader-license-pending
 amlogic-s7d-bootloader-license:
 	@if test ! -d '$(AMLOGIC_S7D_BOOTLOADER_CACHE_DIR)'; then $(AMLOGIC_S7D_BOOTLOADER_LICENSE_COMMAND); fi
@@ -200,7 +191,7 @@ amlogic-s7d-bootloader-cache:
 	repository='$(AMLOGIC_S7D_BOOTLOADER_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(AMLOGIC_S7D_BOOTLOADER_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test "$$2" != by-hand; then \

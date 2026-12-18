@@ -204,16 +204,6 @@ override INTEL_WIFI_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override INTEL_WIFI_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,intel-wifi-firmware,$(INTEL_WIFI_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/intel-wifi/intel-wifi-firmware.notice,$(INTEL_WIFI_FIRMWARE_LICENSE_PATH),$(INTEL_WIFI_FIRMWARE_LICENSE_SIZE),$(INTEL_WIFI_FIRMWARE_LICENSE_SHA256),$(INTEL_WIFI_FIRMWARE_ZEDBSD_URL),$(INTEL_WIFI_FIRMWARE_BASE_URL)/$(INTEL_WIFI_FIRMWARE_LICENSE_PATH)$(INTEL_WIFI_FIRMWARE_URL_SUFFIX),$(INTEL_WIFI_FIRMWARE_FETCH))
-# The question is asked when either cache directory is missing.
-ifneq ($(or $(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,intel-wifi-firmware,$(filter intel-wifi-firmware,$(ZEDBSD_USER_PROGRAMS)),$(INTEL_WIFI_FIRMWARE_CACHE_DIR)),$(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,intel-wifi-firmware,$(filter intel-wifi-firmware,$(ZEDBSD_USER_PROGRAMS)),$(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR))),)
-ifneq ($(shell $(INTEL_WIFI_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error intel-wifi-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter intel-wifi-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: intel-wifi-firmware-license
-firmware-licenses-pending: intel-wifi-firmware-license-pending
-endif
 .PHONY: intel-wifi-firmware-license intel-wifi-firmware-license-pending
 intel-wifi-firmware-license:
 	@if test ! -d '$(INTEL_WIFI_FIRMWARE_CACHE_DIR)' || test ! -d '$(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)'; then $(INTEL_WIFI_FIRMWARE_LICENSE_COMMAND); fi
@@ -318,7 +308,7 @@ intel-wifi-firmware-cache:
 	}; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(INTEL_WIFI_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$${3:-$$1}"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$${3:-$$1}"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

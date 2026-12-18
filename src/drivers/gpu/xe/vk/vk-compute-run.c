@@ -46,7 +46,7 @@
 #define XE_VK_COMPUTE_COUNT_BYTES	12U
 #define XE_VK_COMPUTE_SYSTEM_BYTES	24U
 
-static int xe_compute_write_slot(const struct xe_gfx_op_space *space, const struct xe_gfx_draw_state *state, const struct xe_gfx_grid *grid, uint32_t *data_bytes);
+static int xe_compute_write_slot(const struct xe_gfx_op_space *space, const struct xe_gfx_draw_state *state, const struct xe_gfx_grid *grid, uint32_t mocs, uint32_t *data_bytes);
 static int xe_compute_reads_uniforms(const struct xe_shader_binary *binary);
 static int xe_compute_names_storage(const struct xe_shader_binary *binary);
 static uint32_t xe_compute_threads(const struct xe_vk_session *session);
@@ -110,6 +110,8 @@ drv_xe_gfx_dispatch(
 				  binary->code_bytes,
 				  NULL,
 				  0U,
+				  NULL,
+				  0U,
 				  &space);
 	if (error != 0)
 		return error;
@@ -120,7 +122,7 @@ drv_xe_gfx_dispatch(
 		return error;
 
 	/* Writes the group counts, the push data and the indirect data into the slot. */
-	error = xe_compute_write_slot(&space, state, grid, &data_bytes);
+	error = xe_compute_write_slot(&space, state, grid, session->vk->mocs_internal, &data_bytes);
 
 	/* Appends the dispatch's commands: the slot's state bases and the kernel's window. */
 	if (error == 0) {
@@ -133,7 +135,7 @@ drv_xe_gfx_dispatch(
 		job.bases.instruction = space.instruction_va;
 		job.bases.dynamic_bytes = XE_GFX_DYNAMIC_BYTES;
 		job.bases.instruction_bytes = XE_GFX_KERNEL_BYTES;
-		job.bases.mocs = XE2_MOCS_CACHED;
+		job.bases.mocs = session->vk->mocs_internal;
 		job.bases.binding_table_pool = space.slot_va + XE_GFX_SURFACE_HEAP;
 		job.bases.binding_table_pool_bytes = XE_GFX_SLOT_BYTES;
 		job.binding_table = XE_GFX_BINDING_TABLE;
@@ -182,7 +184,8 @@ drv_xe_gfx_dispatch(
  * thread's local IDs).
  *
  * The system storage buffer (DRV_GPU_IR_SYSTEM_SET) points at the group
- * counts: the slot's, or an indirect dispatch's in its buffer.  Returns
+ * counts: the slot's, or an indirect dispatch's in its buffer.  mocs is
+ * the MOCS field of the textures' surface states.  Returns
  * EINVAL when the sets do not give the kernel its buffers, or the error of
  * laying out the indirect data.
  */
@@ -191,6 +194,7 @@ xe_compute_write_slot(
 	const struct xe_gfx_op_space *space,
 	const struct xe_gfx_draw_state *state,
 	const struct xe_gfx_grid *grid,
+	uint32_t mocs,
 	uint32_t *data_bytes)
 {
 	const struct xe_gfx_pipeline *pipeline;
@@ -242,13 +246,14 @@ xe_compute_write_slot(
 	textures.sampler = XE_GFX_DYN_SAMPLER;
 	textures.border = XE_GFX_DYN_BORDER;
 	textures.stage = "compute";
-	error = drv_xe_gfx_write_textures(space->slot, state->compute_dset, &textures, XE2_MOCS_CACHED);
+	error = drv_xe_gfx_write_textures(space->slot, state->compute_dset, &textures, mocs);
 	if (error != 0)
 		return error;
 
 	/* Fills the cross-thread push data in the slot's push buffer. */
 	push = space->slot + XE_GFX_PS_PUSH_BUFFER;
 	layout.regs = binary->cross_thread_regs;
+	layout.grf_bytes = binary->grf_bytes;
 	layout.constant_bytes = binary->push_constant_bytes;
 	layout.block_count = binary->block_count;
 	layout.blocks = binary->blocks;
@@ -269,7 +274,7 @@ xe_compute_write_slot(
 	}
 
 	/* Lays the push data and each thread's IDs out as the indirect data. */
-	push_bytes = binary->cross_thread_regs * XE_SHADER_GRF_BYTES;
+	push_bytes = binary->cross_thread_regs * binary->grf_bytes;
 	error = drv_xe_compute_indirect_data(binary,
 					     push,
 					     push_bytes,

@@ -26,6 +26,7 @@
 #include "../defs.h"
 #include "../irq.h"
 #include "bootloader/include/amd64-handoff.h"
+#include "drivers/platform/pcat/graphics/early-screen.h"
 #include "drivers/platform/pcat/graphics/vgafont.h"
 #include "drivers/platform/pcat/graphics/splash.h"
 #include "early-log.h"
@@ -59,17 +60,30 @@ static uint8_t current_attribute = 0x07U;
 static int cursor_visible = 1;
 static int console_suspended;
 
+/* Whether the boot parameters ask for the HAL's diagnostic lines on the screen (kmsg.debug=hal). */
+static int early_debug_shown;
+
 static const struct zbl6_framebuffer *framebuffer;
 static volatile uint32_t *framebuffer_pixels;
 /*
- * Text console geometry. The 8x16 VGA font over the 640x480 firmware
- * framebuffer gives exactly 80 columns by 30 rows, so no centering band
- * remains above or below the text area.
+ * Text console geometry. The 8x16 VGA font gives 80 columns by 30 rows, a
+ * 640x480 text area that sits at the top left of the firmware framebuffer,
+ * where the kernel's own console starts, so that the screen does not jump
+ * when the kernel takes over.
  */
-#define PCAT_CONS_COLUMNS	80U
-#define PCAT_CONS_ROWS		30U
+#define PCAT_CONS_COLUMNS	PCAT_EARLY_SCREEN_COLUMNS
+#define PCAT_CONS_ROWS		PCAT_EARLY_SCREEN_ROWS
 
-static uint16_t framebuffer_cells[PCAT_CONS_ROWS * PCAT_CONS_COLUMNS];
+/*
+ * What the early console drew: the cells (the shadow of the screen), the
+ * cursor and the framebuffer it drew on.  The kernel's text console reads it
+ * once, through the handoff "pcat.early-screen", to go on from the same
+ * screen.  The cells, the cursor and drawn change only under the console's
+ * output ownership and only with sequence odd (early_screen_enter_locked()
+ * and early_screen_leave_locked()); the identity fields are written once,
+ * when the console is initialized.  It is zero until then.
+ */
+static struct pcat_early_screen early_screen;
 static unsigned framebuffer_x;
 static unsigned framebuffer_y;
 static unsigned drawn_cursor_row;
@@ -127,6 +141,9 @@ static const uint32_t vga_palette[16] = {
 
 #ifdef KERN_CONSOLE_OUTPUT_TEST
 static struct zbl6_framebuffer console_test_framebuffer;
+
+/* The simulated VGA text memory, so that the host test does not touch the real one. */
+static volatile uint16_t console_test_vga[PCAT_CONS_ROWS * PCAT_CONS_COLUMNS];
 #endif
 
 static int console_interrupt_disable(void);
@@ -145,14 +162,21 @@ static void update_cursor_locked(void);
 static void clear_row_locked(unsigned row);
 static void clear_locked(void);
 static void reset_locked(void);
+static void place_console_locked(void);
 static void scroll_locked(void);
 static void newline_locked(void);
 static void put_graphic_locked(int character);
 static void putc_locked(int character);
 static void write_n_locked(const char *string, unsigned length);
 static int quiet_boot(void);
+static int debug_hal_boot(void);
+static int text_has(const char *text, const char *word, unsigned length);
 static void quiet_panel_locked(void);
 static void reveal_fatal_locked(void);
+static int framebuffer_usable(const struct zbl6_framebuffer *candidate);
+static void early_screen_describe_locked(void);
+static void early_screen_enter_locked(void);
+static void early_screen_leave_locked(void);
 
 /*
  * Acquires recursive console-output ownership.
@@ -282,6 +306,37 @@ hal_putc(
 }
 
 /*
+ * Keeps one line of the HAL's diagnostics in the copy of the early console,
+ * and draws it only when the boot parameters ask for the class hal (or the
+ * quiet boot's suspended console takes it as it takes every line).
+ */
+void
+pcat_cons_early_debug(
+	const char *text,
+	unsigned length)
+{
+	struct console_output_token token;
+	unsigned index;
+	int character;
+
+	/* Ignores a missing line. */
+	if (text == NULL)
+		return;
+
+	/* Serializes the line with all console output. */
+	token = console_output_lock();
+	for (index = 0; index < length; index++) {
+		character = (unsigned char)text[index];
+		pcat_early_log_put(&early_log, character);
+
+		/* A shown line takes the whole console path; a hidden line stays in the copy. */
+		if (early_debug_shown || console_suspended)
+			putc_locked(character);
+	}
+	console_output_unlock(token);
+}
+
+/*
  * Reports the copy of what the early console printed: the text, ending in
  * a NUL, and the number of characters that did not fit.
  */
@@ -396,12 +451,14 @@ pcat_console_output_test_raw_state(
 }
 
 /*
- * Resets the framebuffer console output fixture.
+ * Installs a simulated framebuffer of the given size and resets the console
+ * over it, placed the way prekern_pcat_cons_init() places it.
  */
-void
-pcat_console_output_test_reset(
+static void
+console_test_install(
 	uint32_t *pixels,
-	size_t pixel_count)
+	unsigned width,
+	unsigned height)
 {
 	struct console_output_token token;
 
@@ -417,20 +474,53 @@ pcat_console_output_test_reset(
 		&console_test_framebuffer,
 		0,
 		sizeof(console_test_framebuffer));
-	console_test_framebuffer.size = pixel_count * sizeof(*pixels);
-	console_test_framebuffer.width = PCAT_CONS_COLUMNS * 8U;
-	console_test_framebuffer.height =
-	    PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT;
-	console_test_framebuffer.stride = console_test_framebuffer.width;
+	console_test_framebuffer.size = (uint64_t)width * height * sizeof(*pixels);
+	console_test_framebuffer.width = width;
+	console_test_framebuffer.height = height;
+	console_test_framebuffer.stride = width;
 	console_test_framebuffer.format = ZBL6_FRAMEBUFFER_BGRX8888;
 	framebuffer = &console_test_framebuffer;
-	framebuffer_pixels = pixels;
-	framebuffer_x = 0;
-	framebuffer_y = 0;
+	framebuffer_pixels = NULL;
+	if (framebuffer_usable(&console_test_framebuffer))
+		framebuffer_pixels = pixels;
+	vga_memory = console_test_vga;
+	early_screen.version = PCAT_EARLY_SCREEN_VERSION;
+	place_console_locked();
+	if (framebuffer_pixels != NULL)
+		early_screen_describe_locked();
 	framebuffer_cursor_drawn = 0;
 	console_suspended = 0;
 	reset_locked();
 	console_output_unlock(token);
+}
+
+/*
+ * Resets the framebuffer console output fixture.
+ */
+void
+pcat_console_output_test_reset(
+	uint32_t *pixels,
+	size_t pixel_count)
+{
+	/* The framebuffer is exactly the text area. */
+	(void)pixel_count;
+	console_test_install(
+	    pixels,
+	    PCAT_CONS_COLUMNS * 8U,
+	    PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT);
+}
+
+/*
+ * Resets the fixture over a simulated framebuffer larger than the text area.
+ */
+void
+pcat_console_output_test_reset_screen(
+	uint32_t *pixels,
+	unsigned width,
+	unsigned height)
+{
+	/* The text area is placed on the larger screen. */
+	console_test_install(pixels, width, height);
 }
 
 /*
@@ -488,7 +578,19 @@ pcat_console_output_test_cell(
 	/* Reports the shadow cell, or 0 outside the geometry. */
 	if (row >= PCAT_CONS_ROWS || column >= PCAT_CONS_COLUMNS)
 		return 0;
-	return framebuffer_cells[row * PCAT_CONS_COLUMNS + column];
+	return early_screen.cells[row * PCAT_CONS_COLUMNS + column];
+}
+
+/*
+ * Sets whether the boot parameters ask for the HAL's diagnostic lines on
+ * the screen, as prekern_pcat_cons_init() reads it from the loader's line.
+ */
+void
+pcat_console_output_test_debug_shown(
+	int shown)
+{
+	/* Takes the answer the boot parameters would give. */
+	early_debug_shown = shown;
 }
 
 /*
@@ -532,6 +634,29 @@ pcat_console_output_test_state(
 	/* Reports whether the captured fixture state is valid. */
 	return valid;
 }
+
+/*
+ * Reports the record the early console keeps of its screen.
+ */
+const struct pcat_early_screen *
+pcat_console_output_test_early_screen(
+	void)
+{
+	/* The record is the console's own; the test only reads it. */
+	return &early_screen;
+}
+
+/*
+ * Puts the record's sequence at the given value without the ownership's
+ * rules, to drive its odd and even cases.
+ */
+void
+pcat_console_output_test_set_sequence(
+	uint32_t value)
+{
+	/* Stores the value as the console's own writes do. */
+	__atomic_store_n(&early_screen.sequence, value, __ATOMIC_RELAXED);
+}
 #endif
 
 #ifdef KERN_INPUT_OWNERSHIP_TEST
@@ -555,30 +680,25 @@ prekern_pcat_cons_init(
 
 	/* Acquires output ownership before selecting the rendering backend. */
 	token = console_output_lock();
+	early_screen.version = PCAT_EARLY_SCREEN_VERSION;
+	early_debug_shown = debug_hal_boot();
 	framebuffer = bsp_boot_framebuffer();
 	framebuffer_pixels = NULL;
 	framebuffer_cursor_drawn = 0;
 
 	/* Selects a valid firmware framebuffer large enough for the console. */
-	if (framebuffer != NULL &&
-	    framebuffer->width >= PCAT_CONS_COLUMNS * 8U &&
-	    framebuffer->height >= PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT &&
-	    framebuffer->stride >= framebuffer->width &&
-	    (uint64_t)framebuffer->stride * framebuffer->height <=
-	    framebuffer->size / sizeof(*framebuffer_pixels)) {
+	if (framebuffer_usable(framebuffer)) {
 		aligned = framebuffer->physical_base & ~0x1fffffULL;
 		offset = framebuffer->physical_base - aligned;
 		framebuffer_pixels = (volatile uint32_t *)(uintptr_t)
 		    (ZBL6_FRAMEBUFFER_VIRTUAL_BASE + offset);
-		framebuffer_x =
-		    (framebuffer->width - PCAT_CONS_COLUMNS * 8U) / 2U;
-		framebuffer_y = (framebuffer->height - PCAT_CONS_ROWS *
-		    PCAT_VGAFONT_HEIGHT) / 2U;
+		place_console_locked();
+		early_screen_describe_locked();
 
 		/*
 		 * A quiet boot (kmsg=quiet, ws035-p097) keeps the loader's logo:
-		 * the early console draws nothing (the debug port still has every
-		 * line), and the progress block the kernel's entry drew over the
+		 * the early console draws nothing (the copy of the early console
+		 * still has every line), and the progress block the kernel's entry drew over the
 		 * logo is painted over.  The boot splash's spinner starts, and each
 		 * line the early console does not show turns it (ws035-p107).  The
 		 * kernel's own console takes over from here, quiet as well.
@@ -606,6 +726,148 @@ prekern_pcat_cons_init(
 	reset_locked();
 	console_output_unlock(token);
 
+}
+
+/*
+ * Puts the text area at the top left of the framebuffer.
+ */
+static void
+place_console_locked(
+	void)
+{
+	/* The kernel's console also starts at the top left corner. */
+	framebuffer_x = 0;
+	framebuffer_y = 0;
+}
+
+/*
+ * Reports whether the firmware framebuffer is one the console can draw on:
+ * at least as large as the text area, with a stride that holds a row, and
+ * mapped memory that holds every row.
+ */
+static int
+framebuffer_usable(
+	const struct zbl6_framebuffer *candidate)
+{
+	/* Refuses a missing framebuffer. */
+	if (candidate == NULL)
+		return 0;
+
+	/* Refuses one smaller than the text area. */
+	if (candidate->width < PCAT_CONS_COLUMNS * 8U)
+		return 0;
+	if (candidate->height < PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT)
+		return 0;
+
+	/* Refuses a stride shorter than a row. */
+	if (candidate->stride < candidate->width)
+		return 0;
+
+	/* Refuses one whose rows do not fit the memory it names. */
+	if ((uint64_t)candidate->stride * candidate->height >
+	    candidate->size / sizeof(uint32_t))
+		return 0;
+
+	return 1;
+}
+
+/*
+ * Writes into the record which framebuffer the early console draws on, or
+ * zeros when it draws on none.  The caller holds the output ownership.
+ */
+static void
+early_screen_describe_locked(
+	void)
+{
+	/* Describes the framebuffer the cells are drawn on. */
+	if (framebuffer != NULL && framebuffer_pixels != NULL) {
+		early_screen.origin_x = framebuffer_x;
+		early_screen.origin_y = framebuffer_y;
+		early_screen.physical = framebuffer->physical_base;
+		early_screen.width = framebuffer->width;
+		early_screen.height = framebuffer->height;
+		early_screen.stride = framebuffer->stride;
+		if (framebuffer->format == ZBL6_FRAMEBUFFER_RGBX8888) {
+			early_screen.rgbx = 1U;
+		} else {
+			early_screen.rgbx = 0U;
+		}
+		return;
+	}
+
+	/* Says that nothing is drawn. */
+	early_screen.origin_x = 0;
+	early_screen.origin_y = 0;
+	early_screen.physical = 0;
+	early_screen.width = 0;
+	early_screen.height = 0;
+	early_screen.stride = 0;
+	early_screen.rgbx = 0;
+}
+
+/*
+ * Marks the record as being written: makes its sequence odd when it is not
+ * already.  Called right after this CPU takes the output ownership, at any
+ * depth, so that a reader that sees an even sequence twice has seen no
+ * writer in between.  A sequence that is already odd (an outer level, or an
+ * ownership abandoned in the middle of a write) stays as it is.
+ */
+static void
+early_screen_enter_locked(
+	void)
+{
+	uint32_t sequence;
+
+	/* Makes the sequence odd unless it is. */
+	sequence = __atomic_load_n(&early_screen.sequence, __ATOMIC_RELAXED);
+	if ((sequence & 1U) == 0U) {
+		__atomic_store_n(&early_screen.sequence,
+		    sequence + 1U,
+		    __ATOMIC_RELAXED);
+	}
+
+	/* Orders the odd sequence before the writes it announces. */
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+/*
+ * Publishes the cursor and whether the cells are on the screen, and makes
+ * the sequence the next even value.  Called by the outermost release, before
+ * the ownership is given up.
+ */
+static void
+early_screen_leave_locked(
+	void)
+{
+	uint32_t sequence;
+	uint32_t drawn;
+
+	/* Publishes where the next character goes. */
+	__atomic_store_n(&early_screen.cursor_row, cursor_row, __ATOMIC_RELAXED);
+	__atomic_store_n(&early_screen.cursor_column, cursor_column, __ATOMIC_RELAXED);
+
+	/* Publishes whether the cells are drawn on the framebuffer. */
+	drawn = 0;
+	if (!console_suspended && framebuffer != NULL && framebuffer_pixels != NULL)
+		drawn = 1;
+	__atomic_store_n(&early_screen.drawn, drawn, __ATOMIC_RELAXED);
+
+	/* Makes the sequence even, after everything above. */
+	sequence = __atomic_load_n(&early_screen.sequence, __ATOMIC_RELAXED);
+	__atomic_store_n(&early_screen.sequence,
+	    (sequence | 1U) + 1U,
+	    __ATOMIC_RELEASE);
+}
+
+/*
+ * Reports the early console's screen to the kernel.
+ */
+const struct pcat_early_screen *
+pcat_cons_early_screen(
+	void)
+{
+	/* The record belongs to the console; the caller only reads it. */
+	return &early_screen;
 }
 
 /*
@@ -707,6 +969,87 @@ quiet_boot(
 
 	/* Not a quiet boot. */
 	return 0;
+}
+
+/* Reports whether the text starts with the first length bytes of the word. */
+static int
+text_has(
+	const char *text,
+	const char *word,
+	unsigned length)
+{
+	unsigned index;
+
+	/* Compares byte by byte. */
+	for (index = 0; index < length; index++) {
+		if (text[index] != word[index])
+			return 0;
+	}
+
+	/* They are the same. */
+	return 1;
+}
+
+/*
+ * Reports whether the boot parameters ask for the HAL's diagnostic lines on
+ * the screen: kmsg=console, or a kmsg.debug= list that names hal or all.
+ */
+static int
+debug_hal_boot(
+	void)
+{
+	const char *text;
+	unsigned position;
+	unsigned start;
+	unsigned end;
+	unsigned name;
+	unsigned name_end;
+	unsigned length;
+	int shown;
+
+	/* The parameters the loader handed over. */
+	text = hal_get_arch_handoff("boot.command-line");
+	if (text == NULL)
+		return 0;
+
+	/* Each space-separated token. */
+	shown = 0;
+	position = 0;
+	while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0') {
+		/* A separator. */
+		if (text[position] == ' ' || text[position] == '\t' || text[position] == '\n' || text[position] == '\r') {
+			position++;
+			continue;
+		}
+
+		/* The token's extent. */
+		start = position;
+		while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0' && text[position] != ' ' && text[position] != '\t' && text[position] != '\n' && text[position] != '\r')
+			position++;
+		end = position;
+		length = end - start;
+
+		/* kmsg=console shows every class. */
+		if (length == 12U && text_has(text + start, "kmsg=console", 12U))
+			shown = 1;
+
+		/* A kmsg.debug= list shows the classes it names. */
+		if (length > 11U && text_has(text + start, "kmsg.debug=", 11U)) {
+			name = start + 11U;
+			while (name <= end) {
+				name_end = name;
+				while (name_end < end && text[name_end] != ',')
+					name_end++;
+				if ((name_end - name == 3U && text_has(text + name, "hal", 3U)) ||
+				    (name_end - name == 3U && text_has(text + name, "all", 3U)))
+					shown = 1;
+				name = name_end + 1U;
+			}
+		}
+	}
+
+	/* Whether any of them asked for it. */
+	return shown;
 }
 
 /*
@@ -1006,8 +1349,11 @@ console_output_lock(
 			0,
 			__ATOMIC_ACQUIRE,
 			__ATOMIC_RELAXED);
-		if (acquired)
+		if (acquired) {
+			/* Marks the record as being written, at any depth. */
+			early_screen_enter_locked();
 			return token;
+		}
 	}
 }
 
@@ -1040,6 +1386,10 @@ console_output_unlock(
 		/* Rejects release by a CPU which does not own the console. */
 		if (depth == 0 || owner != token.cpu)
 			__builtin_trap();
+
+		/* The outermost release publishes the record before giving up the ownership. */
+		if (depth == 1U)
+			early_screen_leave_locked();
 
 		/* Selects and atomically publishes the reduced ownership depth. */
 		desired = depth == 1U ? 0 : observed - 1U;
@@ -1199,7 +1549,7 @@ write_cell_locked(
 	if (framebuffer != NULL && framebuffer_pixels != NULL) {
 		cell = (uint16_t)((uint8_t)character |
 		    ((uint16_t)attribute << 8));
-		framebuffer_cells[row * PCAT_CONS_COLUMNS + column] = cell;
+		early_screen.cells[row * PCAT_CONS_COLUMNS + column] = cell;
 		framebuffer_draw_cell_locked(row, column, cell, 0);
 
 		/* Completes the framebuffer-backed write. */
@@ -1234,7 +1584,7 @@ update_cursor_locked(
 			framebuffer_draw_cell_locked(
 				drawn_cursor_row,
 				drawn_cursor_column,
-				framebuffer_cells[drawn_cursor_row *
+				early_screen.cells[drawn_cursor_row *
 				PCAT_CONS_COLUMNS + drawn_cursor_column],
 				0);
 		}
@@ -1251,7 +1601,7 @@ update_cursor_locked(
 			framebuffer_draw_cell_locked(
 				cursor_row,
 				cursor_column,
-				framebuffer_cells[cursor_row * PCAT_CONS_COLUMNS +
+				early_screen.cells[cursor_row * PCAT_CONS_COLUMNS +
 				cursor_column],
 				1);
 		}
@@ -1332,9 +1682,9 @@ scroll_locked(
 			for (column = 0;
 			     column < PCAT_CONS_COLUMNS;
 			     column++) {
-				cell = framebuffer_cells[
+				cell = early_screen.cells[
 				    row * PCAT_CONS_COLUMNS + column];
-				framebuffer_cells[
+				early_screen.cells[
 				    (row - 1U) * PCAT_CONS_COLUMNS + column] =
 				    cell;
 				framebuffer_draw_cell_locked(
@@ -1408,11 +1758,6 @@ putc_locked(
 	int character)
 {
 	int printable;
-
-	/* Mirrors early output to the QEMU debug console when configured. */
-#ifdef HAL_PCAT_DEBUGCON
-	asm_outb(0xe9U, (uint8_t)character);
-#endif
 
 	/* Handles a newline as a terminal row transition (on a quiet boot it turns the splash's spinner). */
 	if (character == '\n') {

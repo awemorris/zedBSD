@@ -816,22 +816,42 @@ vulkan_free(
 
 /* A device error is counted as a failure: none is expected. */
 void
-vulkan_device_error(
+vulkan_device_error_at(
 	struct VkDevice_T *device,
-	VkResult error)
+	VkResult error,
+	const char *file,
+	int line)
 {
 	(void)device;
+	(void)file;
+	(void)line;
 	printf("FAIL device error %d\n", (int)error);
 	failures++;
 }
 
+/* The kernel answer behind a loss is not kept here. */
+void
+vulkan_lost_detail(
+	struct VkDevice_T *device,
+	const char *what,
+	int error)
+{
+	(void)device;
+	(void)what;
+	(void)error;
+}
+
 /* A context error is counted as a failure: none is expected. */
 void
-vulkan_context_error(
+vulkan_context_error_at(
 	struct vulkan_context *context,
-	VkResult error)
+	VkResult error,
+	const char *file,
+	int line)
 {
 	(void)context;
+	(void)file;
+	(void)line;
 	printf("FAIL context error %d\n", (int)error);
 	failures++;
 }

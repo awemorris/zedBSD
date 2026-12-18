@@ -30,6 +30,7 @@
  */
 
 #include "compose.h"
+#include "bridge.h"
 #include "cursor-thread.h"
 #include "extras.h"
 
@@ -363,6 +364,14 @@ kwl_cursor_plane_takes(
 	int32_t hotspot_x;
 	int32_t hotspot_y;
 	int state;
+
+	/*
+	 * The bridge lays the arrow over the picture it shows, so a pointer
+	 * move draws no frame; a drag's icon is in the frames and follows the
+	 * pointer, so that move does.
+	 */
+	if (kwl_bridge_cursor_takes(server))
+		return !server->dnd_active;
 
 	/* Only an open plane, for a pointer on the anchor. */
 	if (server->compose == NULL || !server->compose->cursor_plane.open)

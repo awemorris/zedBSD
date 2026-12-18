@@ -104,12 +104,16 @@ vulkan_sender_drain(
 
 /* The failure a request made is not kept here. */
 void
-vulkan_context_error(
+vulkan_context_error_at(
 	struct vulkan_context *context,
-	VkResult error)
+	VkResult error,
+	const char *file,
+	int line)
 {
 	(void)context;
 	(void)error;
+	(void)file;
+	(void)line;
 }
 
 /* Records one check. */

@@ -41,7 +41,7 @@
 #define SPAWN_ARGUMENTS		4U
 
 /* The environment's variables the compositor sets or removes for a program, at most. */
-#define SPAWN_CHANGES		4U
+#define SPAWN_CHANGES		5U
 
 /*
  * One start for the file I/O thread: the program's path, its arguments
@@ -107,6 +107,7 @@ kwl_spawn(
 	char token_variable[KWL_ACTIVATION_TOKEN_SIZE + 32];
 	char directory_variable[160];
 	char display_variable[160];
+	char device_variable[96];
 	const char *slash;
 	unsigned set_count;
 	unsigned remove_count;
@@ -136,6 +137,12 @@ kwl_spawn(
 		(void)snprintf(display_variable, sizeof(display_variable), "WAYLAND_DISPLAY=%s", slash + 1);
 	} else {
 		(void)snprintf(display_variable, sizeof(display_variable), "WAYLAND_DISPLAY=%s", server->socket_path);
+	}
+
+	/* The device the compositor draws on, which a Vulkan client is to draw on as well. */
+	if (server->client_device[0] != '\0') {
+		(void)snprintf(device_variable, sizeof(device_variable), "ZEDBSD_VULKAN_DEVICE=%s", server->client_device);
+		sets[set_count++] = device_variable;
 	}
 
 	/* Adds WAYLAND_DISPLAY and ends both lists with NULL. */
@@ -179,6 +186,8 @@ kwl_spawn_lent(
 	const char *sets[SPAWN_CHANGES];
 	const char *removes[SPAWN_CHANGES];
 	char lent_variable[64];
+	char device_variable[96];
+	unsigned set_count;
 	int lent_at;
 	int error;
 
@@ -187,8 +196,15 @@ kwl_spawn_lent(
 	if (descriptor == SPAWN_LENT_AT)
 		lent_at = SPAWN_LENT_AT + 1;
 	(void)snprintf(lent_variable, sizeof(lent_variable), "%s=%d", variable, lent_at);
-	sets[0] = lent_variable;
-	sets[1] = NULL;
+	set_count = 0U;
+	sets[set_count++] = lent_variable;
+
+	/* The device the compositor draws on, which a Vulkan program is to draw on as well. */
+	if (server->client_device[0] != '\0') {
+		(void)snprintf(device_variable, sizeof(device_variable), "ZEDBSD_VULKAN_DEVICE=%s", server->client_device);
+		sets[set_count++] = device_variable;
+	}
+	sets[set_count] = NULL;
 	removes[0] = "WAYLAND_DISPLAY";
 	removes[1] = NULL;
 

@@ -64,6 +64,10 @@ kwl_backdrop_begin(
 	struct kwl_backdrop *backdrop;
 	VkResult result;
 
+	/* The solid look has no blur: nothing is made or drawn. */
+	if (kwl_glass_solid(server))
+		return 0;
+
 	/* The images, made the first time (a failure is remembered). */
 	compose = server->compose;
 	backdrop = &compose->backdrop;

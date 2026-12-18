@@ -16,15 +16,19 @@
 #include <stdint.h>
 
 /*
- * The letter of a process's state: R running, S sleeping, T stopped,
- * X exiting, Z zombie, ? unknown.
+ * The letter of a process's state: R running, S sleeping, D sleeping where
+ * a signal does not end the wait, T stopped, X exiting, Z zombie, ? unknown.
  *
- * state is the number KERN_SYSTEM_GET_PROCESS reports.  A running process
- * shows S when it has threads and every one of them sleeps in the kernel
- * (sleeping_threads of threads); the kernel does not call such a process
- * anything but running, so the letter is worked out here.
+ * state is the number KERN_SYSTEM_GET_PROCESS reports.  threads counts the
+ * threads that can run or sleep (a thread that has ended is not counted),
+ * sleeping_threads those asleep in the kernel and uninterruptible_threads
+ * those whose sleep a signal does not end.  The kernel does not call a
+ * process anything but running, so the letter is worked out here: R when a
+ * thread can run, else D when a sleep is uninterruptible, else S.  kernel
+ * is nonzero for the kernel's own process, which is never shown as D.
  */
-char ps_state_letter(uint32_t state, uint32_t threads, uint32_t sleeping_threads);
+char ps_state_letter(uint32_t state, uint32_t threads, uint32_t sleeping_threads,
+    uint32_t uninterruptible_threads, int kernel);
 
 /*
  * Writes where a process waits: the kernel address the first sleeping

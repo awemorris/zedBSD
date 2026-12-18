@@ -13,6 +13,7 @@
  *               (ws179-p001), eight swatches; the windows'
  *               contents' opacity, a slider saved when let go, and
  *               whether their glass panels are frosted, a switch (BUG-214);
+ *               glass or solid for the next sign-in, a switch;
  *   Wallpaper   the pictures, the default first, one click to choose;
  *   Display     the screen's mode, read only (changing it comes later);
  *   Storage     each file system's use.
@@ -30,6 +31,7 @@
 #define LOOK_OPACITY		1
 #define LOOK_DARK		2
 #define LOOK_FROSTED		3
+#define LOOK_SOLID		4
 #define LOOK_ACCENT_FIRST	90
 #define LOOK_PICTURE_FIRST	100
 
@@ -53,6 +55,9 @@
 
 /* The card of the appearance: its height, and the switch's width and height. */
 #define LOOK_DARK_HEIGHT	76
+
+/* The card of the look (glass or solid): its height. */
+#define LOOK_SOLID_HEIGHT	76
 
 /* The card of the accent: its height, a swatch's diameter and the room between two. */
 #define LOOK_ACCENT_HEIGHT	112
@@ -127,6 +132,15 @@ se_appearance_draw(
 
 	/* The card of the accent colour (ws179-p001). */
 	card = look_accents(app, canvas, x, card, width, enabled);
+
+	/* The card of the look: solid or glass, chosen for the next sign-in. */
+	y = se_card_begin(app, canvas, x, card, width, LOOK_SOLID_HEIGHT, NULL, NULL);
+	kl_text_metrics(app->text, LOOK_TEXT_TITLE, &line);
+	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, kl_tr("Solid (no blur, no wallpaper)"), LOOK_TEXT_TITLE, 1, width - 2 * LOOK_PAD - LOOK_SWITCH_WIDTH - 16, SE_COLOR_TEXT);
+	kl_text_metrics(app->text, LOOK_TEXT_SMALL, &line);
+	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + 24 + line.ascent, kl_tr("Takes effect at the next sign-in."), LOOK_TEXT_SMALL, 0, width - 2 * LOOK_PAD - LOOK_SWITCH_WIDTH - 16, SE_COLOR_TEXT_SECONDARY);
+	se_toggle_draw(app, canvas, x + width - LOOK_PAD - LOOK_SWITCH_WIDTH, card + (LOOK_SOLID_HEIGHT - LOOK_SWITCH_HEIGHT) / 2, app->look.solid, enabled, LOOK_SOLID);
+	card += LOOK_SOLID_HEIGHT + LOOK_GAP;
 
 	/* The card of the windows: a title, a line, the slider with its value, and the frosted glass's switch (BUG-214). */
 	height = 150 + LOOK_FROSTED_HEIGHT;
@@ -284,6 +298,14 @@ se_look_press(
 	if (index == LOOK_FROSTED) {
 		app->look.frosted = !app->look.frosted;
 		se_look_set_number(app, "window.frosted", app->look.frosted, 1);
+		app->dirty = 1;
+		return;
+	}
+
+	/* The look's switch turns, and is saved; the compositor reads it at the next sign-in. */
+	if (index == LOOK_SOLID) {
+		app->look.solid = !app->look.solid;
+		se_look_set_number(app, "desktop.look", app->look.solid, 0);
 		app->dirty = 1;
 		return;
 	}

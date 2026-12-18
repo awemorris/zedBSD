@@ -28,6 +28,17 @@
 #define XE_PLANE_TILING_Y		4U
 #define XE_PLANE_TILING_4		5U
 
+/*
+ * A Tile4 tile is a page: 128 bytes (32 pixels of 4 bytes) wide, 32 rows
+ * high.  A row of the display page table has at least 8 entries.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/intel_fb.c
+ * (plane_view_dst_stride_tiles(): the least is 8 tiles).
+ */
+#define XE_DPT_TILE_ROW_BYTES		128U
+#define XE_DPT_TILE_ROWS		32U
+#define XE_DPT_ROW_MIN			8U
+
 static uint64_t xe_pt_pat_bits(unsigned pat_index, unsigned level);
 
 /*
@@ -204,6 +215,39 @@ drv_xe_pt_entry_span(
 }
 
 /*
+ * Chooses where the data stolen memory lies in system memory.
+ *
+ * Some devices give 0 in the PCI function's base and the address in the
+ * device's own register; the register is then the answer.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c
+ * (detect_bar2_integrated(), DSMBASE) and drivers/gpu/drm/i915/i915_gem_stolen.c
+ * (BSM).
+ */
+uint64_t
+drv_xe_stolen_physical(
+	uint32_t bsm_low,
+	uint32_t bsm_high,
+	uint64_t dsm_register,
+	unsigned *from_register)
+{
+	uint64_t base;
+
+	*from_register = 0U;
+
+	/* The PCI function's base, where it is given. */
+	base = (bsm_low & XE_PCI_BSM_MASK) | ((uint64_t)bsm_high << 32);
+	if (base != 0U)
+		return base;
+
+	/* Otherwise the device's own register. */
+	base = dsm_register & XE_DSMBASE_MASK;
+	if (base != 0U)
+		*from_register = 1U;
+	return base;
+}
+
+/*
  * Decodes the stolen memory's size and the microcontrollers' part of it.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c
@@ -354,4 +398,127 @@ xe_pt_pat_bits(
 
 	/* The bits. */
 	return bits;
+}
+
+/*
+ * Reports the tiles in a row of a Tile4 frame's display page table.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_fb.c (intel_fb_needs_pot_stride_remap(),
+ * plane_view_dst_stride_tiles(): a power of two, at least 8, from the
+ * frame's width in tiles; plane_view_scanout_stride(): the plane is given
+ * the frame's own stride in tiles).
+ */
+uint32_t
+drv_xe_dpt_tile4_pitch(
+	uint32_t width,
+	uint32_t stride)
+{
+	uint64_t width_tiles;
+	uint64_t src_tiles;
+	uint64_t pitch;
+
+	/* The frame's tiles across, and the stride's. */
+	width_tiles = ((uint64_t)width * 4U + XE_DPT_TILE_ROW_BYTES - 1U) / XE_DPT_TILE_ROW_BYTES;
+	src_tiles = stride / XE_DPT_TILE_ROW_BYTES;
+	if (width_tiles == 0U || (stride % XE_DPT_TILE_ROW_BYTES) != 0U || src_tiles < width_tiles)
+		return 0U;
+
+	/* The width's count rounded up to a power of two, at least 8. */
+	pitch = XE_DPT_ROW_MIN;
+	while (pitch < width_tiles)
+		pitch <<= 1;
+
+	/* The plane is given the stride, which the display rounds the same way: a stride that rounds higher is unserved. */
+	if (src_tiles > pitch)
+		return 0U;
+
+	/* Succeeded: the row of the table. */
+	return (uint32_t)pitch;
+}
+
+/*
+ * Reports the bytes of a Tile4 frame's display page table: an entry of
+ * 8 bytes for each of a row's tiles, for each row of tiles.
+ */
+uint64_t
+drv_xe_dpt_tile4_bytes(
+	uint32_t width,
+	uint32_t stride,
+	uint32_t height)
+{
+	uint64_t pitch;
+	uint64_t rows;
+	uint64_t bytes;
+
+	/* A stride the table cannot serve has no table. */
+	pitch = drv_xe_dpt_tile4_pitch(width, stride);
+	if (pitch == 0U)
+		return 0U;
+
+	/* The rows of tiles, the height rounded up to whole tiles. */
+	rows = ((uint64_t)height + XE_DPT_TILE_ROWS - 1U) / XE_DPT_TILE_ROWS;
+
+	/* Succeeded: the entries, in whole pages. */
+	bytes = pitch * rows * 8U;
+	return (bytes + XE_PAGE_BYTES - 1U) & ~((uint64_t)XE_PAGE_BYTES - 1U);
+}
+
+/*
+ * Fills a Tile4 frame's display page table.  The display reads the entry
+ * of the tile in column i of row of tiles t at t times the row's pitch
+ * plus i and ignores the entries past the width.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/display/xe_fb_pin.c (write_dpt_remapped(): the tiles
+ * of a row, then the row's padding skipped).
+ */
+int
+drv_xe_dpt_tile4_fill(
+	uint64_t *table,
+	uint64_t bus_address,
+	uint32_t width,
+	uint32_t stride,
+	uint32_t height,
+	unsigned pat_index)
+{
+	uint64_t pitch;
+	uint64_t rows;
+	uint64_t width_tiles;
+	uint64_t src_tiles;
+	uint64_t row;
+	uint64_t column;
+	uint64_t entry;
+	int error;
+
+	/* A stride the table cannot serve has no table. */
+	pitch = drv_xe_dpt_tile4_pitch(width, stride);
+	if (pitch == 0U)
+		return EINVAL;
+
+	/* The tiles of a row, those the frame's width needs, and the stride's. */
+	width_tiles = ((uint64_t)width * 4U + XE_DPT_TILE_ROW_BYTES - 1U) / XE_DPT_TILE_ROW_BYTES;
+	src_tiles = stride / XE_DPT_TILE_ROW_BYTES;
+	rows = ((uint64_t)height + XE_DPT_TILE_ROWS - 1U) / XE_DPT_TILE_ROWS;
+
+	/* Each row of tiles: its tiles' pages, then padding that the display ignores. */
+	for (row = 0U; row < rows; row++) {
+		for (column = 0U; column < pitch; column++) {
+			/* Past the width the entry is unused. */
+			if (column >= width_tiles) {
+				table[row * pitch + column] = 0U;
+				continue;
+			}
+
+			/* The page of the tile: a row of tiles is the stride's tiles in a run of pages. */
+			error = drv_xe_ggtt_entry(bus_address + (row * src_tiles + column) * XE_PAGE_BYTES, pat_index, 0U, &entry);
+			if (error != 0)
+				return error;
+
+			table[row * pitch + column] = entry;
+		}
+	}
+
+	/* Succeeded: the table maps every tile the plane reads. */
+	return 0;
 }

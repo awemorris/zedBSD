@@ -23,8 +23,10 @@
 #include "popup.h"
 #include "subsurface.h"
 #include "extras.h"
+#include "glass.h"
 #include "ime.h"
 #include "rdp-headless.h"
+#include "bridge.h"
 #include "netdisp.h"
 
 #include <errno.h>
@@ -57,10 +59,15 @@ struct kwl_frame_region {
 	unsigned present_count;
 };
 
-static VkResult compose_device(struct kwl_compose *compose);
-static VkResult compose_physical_choose(struct kwl_compose *compose);
-static const char *compose_physical_lacks(VkPhysicalDevice physical, uint32_t *family);
+static VkResult compose_device(struct kwl_compose *compose, const struct kwl_server *server);
+static VkResult compose_physical_choose(struct kwl_compose *compose, const struct kwl_server *server);
+static VkResult compose_physical_choose_bridge(struct kwl_compose *compose, const struct kwl_server *server);
+static void compose_client_device(const struct kwl_compose *compose, struct kwl_server *server);
+static uint32_t compose_display_count(const struct kwl_compose *compose, VkPhysicalDevice physical);
+static int compose_graphics_family(VkPhysicalDevice physical, uint32_t *family);
+static const char *compose_physical_lacks(VkPhysicalDevice physical, uint32_t *family, int headless);
 static VkResult compose_display(struct kwl_server *server);
+static void compose_headless_bridge(struct kwl_compose *compose);
 static void compose_rotation_choose(struct kwl_server *server);
 static void compose_limits(struct kwl_server *server);
 static VkResult compose_refresh(struct kwl_server *server, VkDisplayKHR display, uint32_t width, uint32_t height, uint32_t *refresh);
@@ -178,7 +185,7 @@ kwl_compose_open(
 
 	/* The instance, the device and its graphics queue. */
 	started = kwl_milliseconds();
-	result = compose_device(compose);
+	result = compose_device(compose, server);
 	if (result != VK_SUCCESS) {
 		printf("KWL VULKAN_ERROR operation=device result=%d\n", (int)result);
 
@@ -192,6 +199,12 @@ kwl_compose_open(
 		}
 		return EIO;
 	}
+
+	/* The programs started are told the device drawn on (the bridge always, else when a client could take another one), now that the instance is made. */
+	if (kwl_client_device_wanted(server->bridge_wanted, compose->physical_count) != 0)
+		compose_client_device(compose, server);
+	else
+		server->client_device[0] = '\0';
 
 	/* The display's size (unless --width and --height chose one) and refresh, before anything is drawn at that size. */
 	display_started = kwl_milliseconds();
@@ -251,6 +264,16 @@ kwl_compose_open(
 		}
 	}
 
+	/*
+	 * The plain look's system bar needs the text of the glass look's
+	 * resources (and its application tiles) alone; the bar's band is kept
+	 * whether they come or not.
+	 */
+	if (!server->glass && server->plain_bar.enabled) {
+		error = kwl_glass_open_text(server);
+		kwl_plain_bar_opened(server, error);
+	}
+
 	/* The start's images' layout moves, submitted and waited for once. */
 	started = kwl_milliseconds();
 	result = kwl_host_image_batch_end(compose);
@@ -289,6 +312,20 @@ kwl_compose_open(
 		error = kwl_compose_output_take(server, 0U, NULL, zero_extent, 0U);
 		if (error != 0)
 			return error;
+
+		/* The bridge's form shows the drawn picture on another device's display, made before the event loop. */
+		if (server->bridge_wanted != 0U) {
+			error = kwl_bridge_open(server);
+			if (error != 0) {
+				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				return EIO;
+			}
+			error = kwl_bridge_start(server);
+			if (error != 0) {
+				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				return EIO;
+			}
+		}
 		return 0;
 	}
 
@@ -453,12 +490,17 @@ kwl_compose_output_prepare(
 			}
 			kwl_batch_open(server);
 		}
+		/* The bridge's form (its own open comes after this one) may read the picture in place. */
 		if (kwl_rdp_open(server, compose->device, compose->physical,
 				 compose->queue, compose->family,
 				 compose->mode_width, compose->mode_height,
+				 server->bridge_wanted != 0U ? 1 : 0,
 				 &compose->output.images[0]) != 0)
 			return EIO;
 		compose->rdp = server->rdp;
+
+		/* The offscreen image is made to be copied from (the encoder's copy and a test's capture), so the output can be read back. */
+		compose->readback = 1U;
 		compose->output_prepared = 1;
 		return 0;
 	}
@@ -663,6 +705,9 @@ kwl_compose_output_take(
 	compose->output_open = 1;
 	server->dirty = 1;
 	printf("KWL OUTPUT open width=%u height=%u images=%u format=%d\n", server->width, server->height, compose->output.image_count, (int)compose->format);
+
+	/* A displays object bound before the output opened is told what the open shows. */
+	kwl_displays_tell(server);
 	return 0;
 }
 
@@ -1283,8 +1328,6 @@ kwl_compose_close(
 
 	/* The hotplug thread stops first: what it would tell is followed by nobody any more. */
 	kwl_output_hotplug_stop(server);
-	kwl_rdp_close(server);
-	kwl_rdp_close(server);
 
 	/* A change of the display running ends, and the display thread stops (the output's close runs here). */
 	kwl_display_stop(server);
@@ -1300,6 +1343,9 @@ kwl_compose_close(
 		kwl_render_destroy(&compose->render);
 		compose->render_started = 0U;
 	}
+
+	/* The bridge stops after the render thread, which feeds it, and before the instance it made its surface in goes. */
+	kwl_bridge_close(server);
 
 	/* The frames whose presents were never all told send their callbacks now; the buffers waiting for drawings go back. */
 	compose_told_flush(server);
@@ -1318,6 +1364,10 @@ kwl_compose_close(
 
 	/* The device's objects. */
 	if (compose->device != VK_NULL_HANDLE) {
+		/* The headless output's image, staging buffer and fence go while the device lives; nothing draws or reads back any more. */
+		kwl_rdp_close(server);
+		compose->rdp = NULL;
+
 		/* The pass's pipelines, including a partially constructed family. */
 		compose_pipelines_destroy(compose);
 
@@ -1584,34 +1634,71 @@ kwl_compose_forget(
 /*
  * Picks the first physical device that can show the desktop (one with a
  * graphics queue, a display, and a picture format the display takes that
- * it draws), and its first graphics queue family.  Every device passed
- * over is named with what it lacks, so that a GPU that cannot show a
- * picture is told apart from a missing one.
+ * it draws), and its first graphics queue family.  A headless compositor
+ * shows no display, so a device without one is taken too (and named, for
+ * the log).  Every device passed over is named with what it lacks, so that
+ * a GPU that cannot show a picture is told apart from a missing one.
  */
 static VkResult
 compose_physical_choose(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	const struct kwl_server *server)
 {
 	VkPhysicalDevice physicals[COMPOSE_PHYSICAL_MAX];
 	VkPhysicalDeviceProperties properties;
 	const char *lacks;
+	const char *wanted;
 	uint32_t count;
 	uint32_t family;
 	uint32_t index;
 	VkResult result;
+
+	/* The bridge's form draws on one device and shows on another. */
+	if (server->bridge_wanted != 0U)
+		return compose_physical_choose_bridge(compose, server);
 
 	/* The physical devices, as many as are looked at. */
 	count = COMPOSE_PHYSICAL_MAX;
 	result = vkEnumeratePhysicalDevices(compose->instance, &count, physicals);
 	if (result != VK_SUCCESS && result != VK_INCOMPLETE)
 		return VK_ERROR_INITIALIZATION_FAILED;
+	compose->physical_count = count;
 
 	/* The first that can show the desktop; the others are named with what they lack. */
 	for (index = 0U; index < count; index++) {
-		lacks = compose_physical_lacks(physicals[index], &family);
+		/*
+		 * A compositor asked for a device by name passes over the others:
+		 * a headless one by the render text, one that shows by the scanout
+		 * text (the device that draws and shows, with no bridge between).
+		 */
+		wanted = NULL;
+		if (compose->headless != 0U && server->render_select[0] != '\0')
+			wanted = server->render_select;
+		if (compose->headless == 0U && server->scanout_select[0] != '\0')
+			wanted = server->scanout_select;
+		if (wanted != NULL) {
+			vkGetPhysicalDeviceProperties(physicals[index], &properties);
+			if (!kwl_bridge_name_matches(properties.deviceName, wanted)) {
+				printf("KWL GPU skipped device=\"%s\" reason=not-selected\n", properties.deviceName);
+				continue;
+			}
+		}
+		lacks = compose_physical_lacks(physicals[index], &family, compose->headless != 0U);
 		if (lacks == NULL) {
 			compose->physical = physicals[index];
 			compose->family = family;
+
+			/* A headless desktop on a device without a display: named for the log. */
+			if (compose->headless != 0U) {
+				count = 0U;
+				result = VK_ERROR_EXTENSION_NOT_PRESENT;
+				if (compose->display_api != 0U)
+					result = vkGetPhysicalDeviceDisplayPropertiesKHR(physicals[index], &count, NULL);
+				if (result != VK_SUCCESS || count == 0U) {
+					vkGetPhysicalDeviceProperties(physicals[index], &properties);
+					printf("KWL GPU chosen device=\"%s\" display=none headless=1\n", properties.deviceName);
+				}
+			}
 			return VK_SUCCESS;
 		}
 
@@ -1627,16 +1714,208 @@ compose_physical_choose(
 }
 
 /*
+ * Picks the two devices of the bridge's form: the one whose display shows
+ * the picture (the first whose name contains the scanout text, with a
+ * display and a graphics queue family) and the one the desktop is drawn on
+ * (the first whose name contains the render text, or without a render text
+ * the first that can draw headless, and not the scanout device).  Every
+ * device is listed, with how many displays it has.
+ */
+static VkResult
+compose_physical_choose_bridge(
+	struct kwl_compose *compose,
+	const struct kwl_server *server)
+{
+	VkPhysicalDevice physicals[COMPOSE_PHYSICAL_MAX];
+	VkPhysicalDeviceProperties properties;
+	VkPhysicalDeviceProperties scanout_properties;
+	const char *lacks;
+	uint32_t displays[COMPOSE_PHYSICAL_MAX];
+	uint32_t count;
+	uint32_t family;
+	uint32_t scanout_family;
+	uint32_t scanout_index;
+	uint32_t index;
+	VkResult result;
+	int named;
+	int has_family;
+
+	/* Without the display's two instance extensions no device can show anything. */
+	if (compose->display_api == 0U) {
+		printf("KWL BRIDGE refused reason=no-display-api\n");
+		return VK_ERROR_EXTENSION_NOT_PRESENT;
+	}
+
+	/* The physical devices, as many as are looked at. */
+	count = COMPOSE_PHYSICAL_MAX;
+	result = vkEnumeratePhysicalDevices(compose->instance, &count, physicals);
+	if (result != VK_SUCCESS && result != VK_INCOMPLETE)
+		return VK_ERROR_INITIALIZATION_FAILED;
+	compose->physical_count = count;
+
+	/* Every device is named with how many displays it has, whatever is chosen. */
+	for (index = 0U; index < count; index++) {
+		vkGetPhysicalDeviceProperties(physicals[index], &properties);
+		displays[index] = compose_display_count(compose, physicals[index]);
+		printf("KWL GPU listed index=%u device=\"%s\" displays=%u\n", (unsigned)index, properties.deviceName, (unsigned)displays[index]);
+	}
+
+	/* The scanout device: named by the text, with a display and a graphics queue family. */
+	scanout_index = UINT32_MAX;
+	scanout_family = UINT32_MAX;
+	for (index = 0U; index < count; index++) {
+		vkGetPhysicalDeviceProperties(physicals[index], &properties);
+		named = kwl_bridge_name_matches(properties.deviceName, server->scanout_select);
+		if (!named)
+			continue;
+		if (displays[index] == 0U)
+			continue;
+		has_family = compose_graphics_family(physicals[index], &family);
+		if (!has_family)
+			continue;
+		scanout_index = index;
+		scanout_family = family;
+		break;
+	}
+
+	/* No device shows: the bridge cannot start. */
+	if (scanout_index == UINT32_MAX) {
+		printf("KWL BRIDGE none scanout=\"%s\"\n", server->scanout_select);
+		return VK_ERROR_INITIALIZATION_FAILED;
+	}
+	vkGetPhysicalDeviceProperties(physicals[scanout_index], &scanout_properties);
+
+	/* The render device: not the scanout device, and one that can draw headless. */
+	for (index = 0U; index < count; index++) {
+		vkGetPhysicalDeviceProperties(physicals[index], &properties);
+
+		/* A render text passes over the devices it does not name. */
+		if (server->render_select[0] != '\0') {
+			named = kwl_bridge_name_matches(properties.deviceName, server->render_select);
+			if (!named)
+				continue;
+		}
+
+		/* The device that shows cannot also be the one that draws. */
+		if (index == scanout_index) {
+			if (server->render_select[0] != '\0') {
+				printf("KWL BRIDGE refused reason=same-device device=\"%s\"\n", properties.deviceName);
+				return VK_ERROR_INITIALIZATION_FAILED;
+			}
+			continue;
+		}
+
+		/* A device that cannot draw headless is named with what it lacks. */
+		lacks = compose_physical_lacks(physicals[index], &family, 1);
+		if (lacks != NULL) {
+			printf("KWL GPU skipped device=\"%s\" reason=%s\n", properties.deviceName, lacks);
+			continue;
+		}
+
+		/* Both devices are chosen. */
+		compose->physical = physicals[index];
+		compose->family = family;
+		compose->scanout_physical = physicals[scanout_index];
+		compose->scanout_family = scanout_family;
+		printf("KWL BRIDGE render device=\"%s\" scanout device=\"%s\" displays=%u\n", properties.deviceName, scanout_properties.deviceName,
+		    (unsigned)displays[scanout_index]);
+		return VK_SUCCESS;
+	}
+
+	/* No device draws. */
+	printf("KWL BRIDGE refused reason=no-render-device\n");
+	return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+/*
+ * Records the text the programs the compositor starts are told, so that a
+ * Vulkan client draws on the device the compositor draws on (it cannot
+ * import a buffer drawn on another device): in the bridge's form the
+ * render text the command line gave, otherwise (and in the bridge's form
+ * without one) the chosen device's name.
+ */
+static void
+compose_client_device(
+	const struct kwl_compose *compose,
+	struct kwl_server *server)
+{
+	VkPhysicalDeviceProperties properties;
+	const char *text;
+
+	/* In the bridge's form the command line's text names the device as the choice read it. */
+	text = "";
+	if (server->bridge_wanted != 0U)
+		text = server->render_select;
+	if (text[0] == '\0') {
+		vkGetPhysicalDeviceProperties(compose->physical, &properties);
+		properties.deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1U] = '\0';
+		text = properties.deviceName;
+	}
+
+	/* Kept for every program started from now on (a long name is cut, which still names the device). */
+	(void)snprintf(server->client_device, sizeof(server->client_device), "%.*s", (int)sizeof(server->client_device) - 1, text);
+	printf("KWL BRIDGE client-device text=\"%s\"\n", server->client_device);
+	return;
+}
+
+/* Counts the displays a physical device has (0 when it has none or cannot tell). */
+static uint32_t
+compose_display_count(
+	const struct kwl_compose *compose,
+	VkPhysicalDevice physical)
+{
+	uint32_t count;
+	VkResult result;
+
+	/* Without the display's extensions no device is asked. */
+	if (compose->display_api == 0U)
+		return 0U;
+
+	/* The count the device tells. */
+	count = 0U;
+	result = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &count, NULL);
+	if (result != VK_SUCCESS)
+		return 0U;
+	return count;
+}
+
+/* Finds a physical device's first graphics queue family: 1 and *family, or 0 when it has none. */
+static int
+compose_graphics_family(
+	VkPhysicalDevice physical,
+	uint32_t *family)
+{
+	VkQueueFamilyProperties families[16];
+	uint32_t count;
+	uint32_t index;
+
+	/* The first family that draws. */
+	count = 16U;
+	vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families);
+	for (index = 0U; index < count; index++) {
+		if ((families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0U) {
+			*family = index;
+			return 1;
+		}
+	}
+
+	/* None draws. */
+	return 0;
+}
+
+/*
  * Tells what a physical device lacks to show the desktop: NULL when it has
- * a graphics queue family (its first is stored in family), a display, and
- * R8G8B8A8_UNORM or B8G8R8A8_UNORM as a colour attachment and both a
- * copy's source and destination (what the display's surface needs of a
- * format to list it); otherwise a word naming the first missing part.
+ * a graphics queue family (its first is stored in family), a display
+ * (unless headless, which shows none), and R8G8B8A8_UNORM or
+ * B8G8R8A8_UNORM as a colour attachment and both a copy's source and
+ * destination (what the display's surface needs of a format to list it);
+ * otherwise a word naming the first missing part.
  */
 static const char *
 compose_physical_lacks(
 	VkPhysicalDevice physical,
-	uint32_t *family)
+	uint32_t *family,
+	int headless)
 {
 	static const VkFormat candidates[2] = { VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM };
 	VkQueueFamilyProperties families[16];
@@ -1662,13 +1941,15 @@ compose_physical_lacks(
 	if (*family == UINT32_MAX)
 		return "no-graphics-queue";
 
-	/* A device without a display has nothing to show windows on. */
-	count = 0U;
-	result = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &count, NULL);
-	if (result != VK_SUCCESS)
-		return "no-display";
-	if (count == 0U)
-		return "no-display";
+	/* A device without a display has nothing to show windows on (a headless compositor draws to an image, not to a display). */
+	if (!headless) {
+		count = 0U;
+		result = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &count, NULL);
+		if (result != VK_SUCCESS)
+			return "no-display";
+		if (count == 0U)
+			return "no-display";
+	}
 
 	/* A picture format the display takes, drawn and copied by the device. */
 	usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1691,7 +1972,8 @@ compose_physical_lacks(
 /* Creates the instance, picks the first device that can show the desktop, and creates the device. */
 static VkResult
 compose_device(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	const struct kwl_server *server)
 {
 	static const char *const instance_extensions[] = {
 		VK_KHR_SURFACE_EXTENSION_NAME,
@@ -1721,6 +2003,8 @@ compose_device(
 	uint32_t device_count;
 	uint32_t extra;
 	int surface_counter;
+	int has_surface;
+	int has_display;
 	int display_control;
 	int surface_maintenance;
 	int surface_caps2;
@@ -1741,9 +2025,15 @@ compose_device(
 	int match;
 	VkResult result;
 
-	/* Append the OS extensions to the existing instance extension list. */
+	/* The instance extensions the common code needs; the display's two follow when a headless compositor's library offers them. */
 	memcpy(instance_names, instance_extensions, sizeof(instance_extensions));
 	instance_count = 5U;
+	if (compose->headless != 0U) {
+		memcpy(instance_names, instance_extensions + 2, 3U * sizeof(instance_names[0]));
+		instance_count = 3U;
+	}
+	has_surface = 0;
+	has_display = 0;
 
 	/*
 	 * The surface counters, which the display control needs, and the
@@ -1760,6 +2050,12 @@ compose_device(
 		found = 0U;
 	for (index = 0; index < found; index++) {
 		/* The extension's name. */
+		match = strcmp(available[index].extensionName, VK_KHR_SURFACE_EXTENSION_NAME);
+		if (match == 0)
+			has_surface = 1;
+		match = strcmp(available[index].extensionName, VK_KHR_DISPLAY_EXTENSION_NAME);
+		if (match == 0)
+			has_display = 1;
 		match = strcmp(available[index].extensionName, VK_EXT_DISPLAY_SURFACE_COUNTER_EXTENSION_NAME);
 		if (match == 0)
 			surface_counter = 1;
@@ -1769,6 +2065,28 @@ compose_device(
 		match = strcmp(available[index].extensionName, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
 		if (match == 0)
 			surface_maintenance = 1;
+	}
+
+	/*
+	 * A headless compositor shows no display and has no swapchain: the
+	 * display's two extensions are enabled only when the library offers
+	 * both (to tell a device that has no display), and the extensions of
+	 * the surface's counters, capabilities and maintenance (which serve
+	 * the swapchain and the hotplug) are not enabled.
+	 */
+	compose->display_api = 1U;
+	if (compose->headless != 0U) {
+		surface_counter = 0;
+		surface_caps2 = 0;
+		surface_maintenance = 0;
+		if (has_surface && has_display) {
+			instance_names[instance_count] = VK_KHR_SURFACE_EXTENSION_NAME;
+			instance_count++;
+			instance_names[instance_count] = VK_KHR_DISPLAY_EXTENSION_NAME;
+			instance_count++;
+		} else {
+			compose->display_api = 0U;
+		}
 	}
 
 	/* Enabled when offered. */
@@ -1810,7 +2128,7 @@ compose_device(
 		return result;
 
 	/* The first physical device that can show the desktop, and its graphics queue family. */
-	result = compose_physical_choose(compose);
+	result = compose_physical_choose(compose, server);
 	if (result != VK_SUCCESS)
 		return result;
 
@@ -1853,8 +2171,13 @@ compose_device(
 	if (compose->fence_fd)
 		device_count = 7U;
 
-	/* Appends the OS extensions after the selected common device extension list. */
-	memcpy(device_names, device_extensions, device_count * sizeof(device_names[0]));
+	/* Appends the OS extensions after the selected common device extension list (a headless compositor has no swapchain, the list's first). */
+	if (compose->headless != 0U) {
+		memcpy(device_names, device_extensions + 1, (device_count - 1U) * sizeof(device_names[0]));
+		device_count--;
+	} else {
+		memcpy(device_names, device_extensions, device_count * sizeof(device_names[0]));
+	}
 	extra = kl_backend_gpu_device_extensions(compose->physical, device_names + device_count, COMPOSE_EXTENSIONS_MAX - device_count);
 	if (extra > COMPOSE_EXTENSIONS_MAX - device_count)
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -4282,7 +4605,7 @@ compose_record(
 	 * closes is drawn whole.
 	 */
 	capture = 0U;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown)
+	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
 		capture = 1U;
 	if (!capture)
 		compose->scene.valid = 0U;
@@ -4440,37 +4763,48 @@ compose_record(
 		if (server->glass) {
 			kwl_glass_draw(server, command, windows, count);
 		} else {
-			/* The desktop's icons under the windows (desktop.c). */
-			kwl_desktop_draw(server, command);
+			/* App Home on the plain look shows in place of the windows: its ground hides them, and a client's popup is not drawn over it. */
+			if (kwl_plain_home_shown(server)) {
+				kwl_home_draw_plain(server, command);
+			} else {
+				/* The desktop's icons under the windows (desktop.c). */
+				kwl_desktop_draw(server, command);
 
-			/* Each window. */
-			for (index = 0; index < count; index++) {
-				/* A window between its sub-surfaces below and above it (subsurface.c). */
-				kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 0U);
-				if (!(server->overlay_active && server->overlay_surface == windows[index])) {
-					const struct kwl_import *win_img;
+				/* Each window. */
+				for (index = 0; index < count; index++) {
+					/* A window between its sub-surfaces below and above it (subsurface.c). */
+					kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 0U);
+					if (!(server->overlay_active && server->overlay_surface == windows[index])) {
+						const struct kwl_import *win_img;
 
-					win_img = surface_image(windows[index]);
-					kwl_compose_surface_quad(server, command, windows[index], win_img, windows[index]->x, windows[index]->y);
-					if (server->overlay_active && server->overlay_below && windows[index] == server->overlay_parent && win_img != NULL) {
-						uint32_t ww;
-						uint32_t wh;
-						float wuv[4];
+						win_img = surface_image(windows[index]);
+						kwl_compose_surface_quad(server, command, windows[index], win_img, windows[index]->x, windows[index]->y);
+						if (server->overlay_active && server->overlay_below && windows[index] == server->overlay_parent && win_img != NULL) {
+							uint32_t ww;
+							uint32_t wh;
+							float wuv[4];
 
-						kwl_surface_size(windows[index], &ww, &wh);
-						if (ww == 0U || wh == 0U) {
-							ww = win_img->width;
-							wh = win_img->height;
+							kwl_surface_size(windows[index], &ww, &wh);
+							if (ww == 0U || wh == 0U) {
+								ww = win_img->width;
+								wh = win_img->height;
+							}
+							kwl_viewport_source(windows[index], wuv);
+							kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv);
 						}
-						kwl_viewport_source(windows[index], wuv);
-						kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv);
 					}
+					kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 1U);
 				}
-				kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 1U);
+
+				/* The popups over the windows. */
+				kwl_popup_draw(server, command);
 			}
 
-			/* The popups over the windows. */
-			kwl_popup_draw(server, command);
+			/* The plain look's system bar over them, in the band the windows keep clear of (plain-bar.c). */
+			kwl_plain_bar_draw(server, command);
+
+			/* The open status popups over the bar and the windows (plain-shell.c). */
+			kwl_plain_shell_draw_popups(server, command);
 		}
 
 		/* The input method's candidate window over the windows and their popups, in both looks (input-method.c). */
@@ -4518,7 +4852,7 @@ compose_record(
 		kwl_hover_end(server);
 
 	/* The host images written up to now, the drawing's own included (a glyph first drawn), are copied first. */
-	kwl_host_images_take(compose, command);
+	kwl_host_images_take(compose, command, server->log_frames ? server->frame + 1U : 0U);
 
 	/* A list that could not grow is not replayed. */
 	if (command->failed)
@@ -4591,6 +4925,11 @@ compose_cursor(
 	 */
 	showing = kwl_admin_ask_showing();
 	if (showing) {
+		/* The bridge lays the arrow over the frame; the dialog's draws none of its own. */
+		if (kwl_bridge_cursor_takes(server)) {
+			compose_cursor_note(server, 9U, 0U);
+			return;
+		}
 		if (server->pointer_unmoved || server->compose->cursor_plane.shown) {
 			compose_cursor_note(server, 1U, 0U);
 			return;
@@ -4626,6 +4965,12 @@ compose_cursor(
 		/* The mark over it. */
 		if (server->glass)
 			kwl_glass_draw_drag_mark(server, command, server->dnd_state);
+	}
+
+	/* The bridge lays the arrow over the picture it shows: the frame has only the drag's icon and mark. */
+	if (kwl_bridge_cursor_takes(server)) {
+		compose_cursor_note(server, 9U, 0U);
+		return;
 	}
 
 	/* A cursor that has not moved since the start is not drawn. */
@@ -4714,7 +5059,7 @@ compose_cursor(
  * Writes a line when the reason the cursor is drawn or not (or whether it is) has changed (1 the
  * admin dialog's arrow, 2 not moved yet, 3 over a game, 4 the cursor plane
  * shows it, 5 the client hid it, 6 the client's surface has no image, 7 the
- * compositor's arrow or shape, 8 the client's cursor).
+ * compositor's arrow or shape, 8 the client's cursor, 9 the bridge lays it).
  */
 static void
 compose_cursor_note(
@@ -4722,7 +5067,7 @@ compose_cursor_note(
 	unsigned reason,
 	unsigned drawn)
 {
-	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client" };
+	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client", "bridge" };
 	unsigned key;
 	key = reason | (drawn << 8);
 	if (server->cursor_reason_logged == key)
@@ -5077,7 +5422,7 @@ kwl_compose_submit_quiet(
 
 	/* The host images the drawing wrote, given to the list. */
 	compose = server->compose;
-	kwl_host_images_take(compose, &compose->list);
+	kwl_host_images_take(compose, &compose->list, 0U);
 
 	/* A list that could not grow is not given (nor written any more). */
 	if (compose->list.failed) {
@@ -5212,7 +5557,7 @@ compose_may_draw(
 	}
 	if (compose->turn.image != VK_NULL_HANDLE)
 		return 0;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown)
+	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
 		return 0;
 
 	/* No test's screen capture waiting for a frame. */
@@ -6208,6 +6553,32 @@ compose_op_acquire_head(
 }
 
 /*
+ * Reads the headless output's picture back and hands it to the bridge, for
+ * the render thread after a frame's fence signaled.  A picture that cannot
+ * be read back is counted as dropped by the bridge and not shown.
+ */
+static void
+compose_headless_bridge(
+	struct kwl_compose *compose)
+{
+	const void *pixels;
+	uint64_t started;
+	uint64_t spent;
+	int error;
+
+	/* The picture into host memory, timed for the bridge's statistics. */
+	started = kwl_microseconds();
+	error = kwl_rdp_read_back(compose->rdp, &compose->queue_lock, &compose->output.images[0], compose->output.width, compose->output.height, &pixels);
+	spent = kwl_microseconds() - started;
+	kwl_bridge_readback_done(compose->bridge, spent, error != 0);
+	if (error != 0)
+		return;
+
+	/* The bridge's thread shows it. */
+	kwl_bridge_frame(compose->bridge, pixels, compose->output.width, compose->output.height);
+}
+
+/*
  * Records the list into the command buffers, submits it and presents the
  * job's images, for the render thread: the host images'
  * copies first in the same submission; a frame waits for the acquired
@@ -6235,6 +6606,7 @@ compose_op_run(
 	unsigned index;
 	uint64_t start;
 	uint64_t mark;
+	uint64_t submitted_us;
 	VkResult result;
 
 	/* The list into the command buffers of the job's slot. */
@@ -6297,6 +6669,7 @@ compose_op_run(
 
 	/* The submission, timed for KWL PERF rec, under the queue's lock. */
 	kwl_queue_lock(compose);
+	submitted_us = kwl_microseconds();
 	mark = kwl_cycles();
 	result = vkQueueSubmit(compose->queue, 1U, &submit, slot->fence);
 	outcome->submit_cycles = kwl_cycles() - mark;
@@ -6316,11 +6689,20 @@ compose_op_run(
 	if (compose->headless) {
 		if (vkWaitForFences(compose->device, 1U, &slot->fence, VK_TRUE,
 				    UINT64_MAX) == VK_SUCCESS) {
-			(void)kwl_rdp_encode_and_send(compose->rdp,
-						      &compose->output.images[0],
-						      compose->output.width,
-						      compose->output.height,
-						      kwl_log_us());
+			if (compose->bridge != NULL) {
+				/* How long the GPU took for the frame, from its submission to its fence, for the bridge's statistics. */
+				kwl_bridge_gpu_done(compose->bridge, kwl_microseconds() - submitted_us);
+
+				/* The bridge's form: the picture is read back and handed to the bridge, which shows it on the other device's display. */
+				compose_headless_bridge(compose);
+			} else {
+				(void)kwl_rdp_encode_and_send(compose->rdp,
+							      &compose->queue_lock,
+							      &compose->output.images[0],
+							      compose->output.width,
+							      compose->output.height,
+							      kwl_log_us());
+			}
 		}
 		outcome->headless = 1U;
 		outcome->present_result = VK_SUCCESS;

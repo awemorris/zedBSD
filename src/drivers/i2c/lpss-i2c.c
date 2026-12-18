@@ -13,8 +13,8 @@
  * out of reset, and the core is checked by its component type.  It is then
  * an I2C master in fast mode (400 kHz) or standard mode (100 kHz), whose
  * SCL counts come from the input clock, which the PCH generation sets
- * (the Alder Lake PCH's 133 MHz, the Tiger Lake-LP PCH's 120 MHz, the
- * Lunar Lake-M PCH's 100 MHz).  A
+ * (the Alder Lake and Meteor Lake-P PCHs' 133 MHz, the Tiger Lake-LP PCH's
+ * 120 MHz, the Lunar Lake-M PCH's 100 MHz).  A
  * transfer runs without the controller's interrupt: the commands go into
  * the transmit FIFO, the bytes read come out of the receive FIFO, and the
  * thread sleeps a tick whenever neither moved.  A 64-byte read at 400 kHz
@@ -65,6 +65,14 @@
 #define LPSS_LNL_I2C4		0xa850U
 #define LPSS_LNL_I2C5		0xa851U
 
+/* The Meteor Lake-P PCH's serial I/O I2C functions 0 to 5. */
+#define LPSS_MTL_P_I2C0		0x7e78U
+#define LPSS_MTL_P_I2C1		0x7e79U
+#define LPSS_MTL_P_I2C2		0x7e7aU
+#define LPSS_MTL_P_I2C3		0x7e7bU
+#define LPSS_MTL_P_I2C4		0x7e50U
+#define LPSS_MTL_P_I2C5		0x7e51U
+
 /* The least size of BAR0: the core's registers and the LPSS private ones after them. */
 #define LPSS_BAR_SIZE		0x1000U
 
@@ -89,7 +97,9 @@
  *
  * Values referenced: Linux v6.8.12 drivers/mfd/intel-lpss-pci.c
  * (bxt_i2c_info for the Alder Lake PCH, spt_i2c_info for the Tiger Lake-LP
- * PCH).  The Lunar Lake-M functions are listed under the "LNL-M" heading of
+ * PCH).  The Meteor Lake-P functions are listed under the "MTL-P" heading of
+ * the same file in later versions, where all six I2C functions use
+ * bxt_i2c_info, whose input clock is 133 MHz.  The Lunar Lake-M functions are listed under the "LNL-M" heading of
  * the same file in v6.8 (the heading first appears in v6.7), where all six
  * I2C functions use ehl_i2c_info, whose input clock is 100 MHz.
  */
@@ -97,6 +107,7 @@
 #define LPSS_ADL_CLOCK_KHZ	133000U
 #define LPSS_TGL_LP_CLOCK_KHZ	120000U
 #define LPSS_LNL_CLOCK_KHZ	100000U
+#define LPSS_MTL_P_CLOCK_KHZ	133000U
 
 /*
  * The SCL high and low times the counts are made for, in nanoseconds:
@@ -205,7 +216,7 @@ static void lpss_write(struct lpss_i2c *controller, unsigned offset, uint32_t va
 static void lpss_pause(void);
 
 /*
- * Registers the driver for the Alder Lake, Tiger Lake-LP and Lunar Lake-M PCHs' I2C controllers.
+ * Registers the driver for the Alder Lake, Tiger Lake-LP, Lunar Lake-M and Meteor Lake-P PCHs' I2C controllers.
  */
 int
 drv_pci_lpss_i2c_driver_register(void)
@@ -230,7 +241,13 @@ drv_pci_lpss_i2c_driver_register(void)
 		{ LPSS_VENDOR_INTEL, LPSS_LNL_I2C2, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_LNL_CLOCK_KHZ },
 		{ LPSS_VENDOR_INTEL, LPSS_LNL_I2C3, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_LNL_CLOCK_KHZ },
 		{ LPSS_VENDOR_INTEL, LPSS_LNL_I2C4, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_LNL_CLOCK_KHZ },
-		{ LPSS_VENDOR_INTEL, LPSS_LNL_I2C5, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_LNL_CLOCK_KHZ }
+		{ LPSS_VENDOR_INTEL, LPSS_LNL_I2C5, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_LNL_CLOCK_KHZ },
+		{ LPSS_VENDOR_INTEL, LPSS_MTL_P_I2C0, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_MTL_P_CLOCK_KHZ },
+		{ LPSS_VENDOR_INTEL, LPSS_MTL_P_I2C1, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_MTL_P_CLOCK_KHZ },
+		{ LPSS_VENDOR_INTEL, LPSS_MTL_P_I2C2, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_MTL_P_CLOCK_KHZ },
+		{ LPSS_VENDOR_INTEL, LPSS_MTL_P_I2C3, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_MTL_P_CLOCK_KHZ },
+		{ LPSS_VENDOR_INTEL, LPSS_MTL_P_I2C4, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_MTL_P_CLOCK_KHZ },
+		{ LPSS_VENDOR_INTEL, LPSS_MTL_P_I2C5, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, LPSS_MTL_P_CLOCK_KHZ }
 	};
 	static struct drv_pci_driver driver = {
 		"lpss-i2c", identifiers, sizeof(identifiers) / sizeof(identifiers[0]), NULL, lpss_attach, lpss_detach,

@@ -33,6 +33,14 @@ struct parameter_name {
 
 #define PARAMETER_NAME(value) { value, sizeof(value) - 1U }
 
+/*
+ * The most bytes the value of kmsg.debug= has, and the most bytes one of its
+ * names has.  The names of the log's classes are short; 63 bytes hold four
+ * names of the longest length with their commas.
+ */
+#define KMSG_DEBUG_LENGTH_MAX		63U
+#define KMSG_DEBUG_NAME_MAX		15U
+
 /* The largest width or height, and the largest refresh rate, display.mode= takes. */
 #define DISPLAY_MODE_SIZE_MAX		16384U
 #define DISPLAY_MODE_REFRESH_MAX	1000U
@@ -51,6 +59,7 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("swap3"),
 	PARAMETER_NAME("init"),
 	PARAMETER_NAME("kmsg"),
+	PARAMETER_NAME("kmsg.debug"),
 	PARAMETER_NAME("login"),
 	PARAMETER_NAME("display"),
 	PARAMETER_NAME("display.mode"),
@@ -59,6 +68,8 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("i915.gen9"),
 	PARAMETER_NAME("xe.start"),
 	PARAMETER_NAME("xe.debug"),
+	PARAMETER_NAME("xe.native"),
+	PARAMETER_NAME("xe.mtl"),
 	PARAMETER_NAME("dc8200.zerocopy"),
 	PARAMETER_NAME("mac0"),
 	PARAMETER_NAME("cpuperf"),
@@ -104,6 +115,7 @@ static void record_unknown(struct kern_boot_parameters *parameters, const char *
 static int parameter_separator(char character);
 static int parameter_word(enum kern_boot_parameter_key key, const char *value, size_t length);
 static int parameter_text_is(const char *value, size_t length, const char *word);
+static int parameter_class_list(const char *value, size_t length);
 static int parameter_seconds(enum kern_boot_parameter_key key, const char *value, size_t length);
 static int parameter_count(const char *value, size_t length);
 static int display_mode_number(const char *text, size_t length, size_t *position, uint32_t maximum, uint32_t *value);
@@ -337,8 +349,9 @@ kern_boot_parameters_parse(
 
 		/*
 		 * kmsg=, login=, display=, i915.start=, i915.debug=,
-		 * i915.gen9=, xe.start=, xe.debug=, dc8200.zerocopy=, cpuperf=,
-		 * cpuperf.hwp= and desktop_balancer= take one of their words.
+		 * i915.gen9=, xe.start=, xe.debug=, xe.native=, xe.mtl=,
+		 * dc8200.zerocopy=, cpuperf=, cpuperf.hwp= and desktop_balancer=
+		 * take one of their words.
 		 */
 		if (key == KERN_BOOT_PARAMETER_KMSG ||
 		    key == KERN_BOOT_PARAMETER_LOGIN ||
@@ -348,6 +361,8 @@ kern_boot_parameters_parse(
 		    key == KERN_BOOT_PARAMETER_I915_GEN9 ||
 		    key == KERN_BOOT_PARAMETER_XE_START ||
 		    key == KERN_BOOT_PARAMETER_XE_DEBUG ||
+		    key == KERN_BOOT_PARAMETER_XE_NATIVE ||
+		    key == KERN_BOOT_PARAMETER_XE_MTL ||
 		    key == KERN_BOOT_PARAMETER_DC8200_ZEROCOPY ||
 		    key == KERN_BOOT_PARAMETER_CPUPERF ||
 #if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
@@ -355,6 +370,15 @@ kern_boot_parameters_parse(
 #endif
 		    key == KERN_BOOT_PARAMETER_CPUPERF_HWP) {
 			error = parameter_word(key, parameters->storage + value_start, value_length);
+			if (error != 0) {
+				error = parse_error(parameters, error);
+				return error;
+			}
+		}
+
+		/* kmsg.debug= gives a list of the log's class names. */
+		if (key == KERN_BOOT_PARAMETER_KMSG_DEBUG) {
+			error = parameter_class_list(parameters->storage + value_start, value_length);
 			if (error != 0) {
 				error = parse_error(parameters, error);
 				return error;
@@ -430,7 +454,8 @@ kern_boot_parameters_parse(
  * Checks the word of kmsg= (quiet or console), login= (graphical or console),
  * display= (auto, hdmi, edp or panel), i915.start= (auto or manual),
  * i915.debug= (off or display), i915.gen9= (on or off), xe.start= (auto or
- * manual), xe.debug= (off or gt),
+ * manual), xe.debug= (off or gt), xe.native= (on or off), xe.mtl= (on or
+ * off),
  * dc8200.zerocopy= (off or test), cpuperf= (on or off), cpuperf.hwp=
  * (on or off) or, with the desktop thread balancer, desktop_balancer= (on
  * or off).
@@ -541,6 +566,39 @@ parameter_word(
 			return EINVAL;
 
 		/* Succeeded: one of xe.debug='s words. */
+		return 0;
+	}
+
+	/*
+	 * xe.native= lets the xe driver flip the panel's plane itself where it
+	 * drives the display version natively (on, the default when absent),
+	 * or keeps the copies to the firmware's framebuffer on every device
+	 * (off).
+	 */
+	if (key == KERN_BOOT_PARAMETER_XE_NATIVE) {
+		other = parameter_text_is(value, length, "on");
+		if (!other)
+			other = parameter_text_is(value, length, "off");
+		if (!other)
+			return EINVAL;
+
+		/* Succeeded: one of xe.native='s words. */
+		return 0;
+	}
+
+	/*
+	 * xe.mtl= lets the xe driver start the Meteor Lake and Arrow Lake
+	 * graphics (on, the default when absent), or leaves them untouched
+	 * with the firmware's framebuffer (off).
+	 */
+	if (key == KERN_BOOT_PARAMETER_XE_MTL) {
+		other = parameter_text_is(value, length, "on");
+		if (!other)
+			other = parameter_text_is(value, length, "off");
+		if (!other)
+			return EINVAL;
+
+		/* Succeeded: one of xe.mtl='s words. */
 		return 0;
 	}
 
@@ -898,6 +956,131 @@ kern_boot_parameters_unknown_name(
 
 	/* Reports the remembered name. */
 	return parameters->unknown_name;
+}
+
+/*
+ * Checks the form of the value of kmsg.debug=: 1 to 63 bytes, names
+ * separated by commas, each name 1 to 15 bytes of lower case letters and
+ * digits.  Whether the log knows a name is not looked at here: a name it does
+ * not know is left out when the log takes the classes, and the boot goes on.
+ * Reports 0, or EINVAL for a value of another form.
+ */
+static int
+parameter_class_list(
+	const char *value,
+	size_t length)
+{
+	size_t position;
+	size_t name_length;
+	unsigned char byte;
+	int letter;
+	int digit;
+
+	/* The value is there, and not empty. */
+	if (value == NULL)
+		return EINVAL;
+	if (length == 0U)
+		return EINVAL;
+
+	/* The value is bounded. */
+	if (length > KMSG_DEBUG_LENGTH_MAX)
+		return EINVAL;
+
+	/* Each byte is a name's, or a comma that ends a name that is not empty. */
+	name_length = 0;
+	for (position = 0; position < length; position++) {
+		byte = (unsigned char)value[position];
+		if (byte == (unsigned char)',') {
+			if (name_length == 0U)
+				return EINVAL;
+			name_length = 0;
+			continue;
+		}
+
+		/* A name has lower case letters and digits only. */
+		letter = byte >= (unsigned char)'a' && byte <= (unsigned char)'z';
+		digit = byte >= (unsigned char)'0' && byte <= (unsigned char)'9';
+		if (!letter && !digit)
+			return EINVAL;
+		name_length++;
+		if (name_length > KMSG_DEBUG_NAME_MAX)
+			return EINVAL;
+	}
+
+	/* The last name is not empty either. */
+	if (name_length == 0U)
+		return EINVAL;
+
+	/* The value has the form. */
+	return 0;
+}
+
+/*
+ * Finds the value of a name=value token in a boot parameter string.
+ *
+ * The string is read up to its terminator or the parameter storage size,
+ * whichever comes first; tokens are separated as the parser separates them.
+ * The name is matched whole: the bytes of a token before its first equals
+ * sign.  The first such token gives the value.
+ */
+const char *
+kern_boot_parameters_token_value(
+	const char *text,
+	const char *name,
+	size_t *length)
+{
+	size_t position;
+	size_t start;
+	size_t equal;
+	size_t end;
+	int separator;
+	int same;
+
+	/* Nothing is found until a token is. */
+	if (length != NULL)
+		*length = 0;
+	if (text == NULL || name == NULL || length == NULL)
+		return NULL;
+
+	/* Each token, its name compared whole. */
+	position = 0;
+	while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0') {
+		/* Steps over the separators. */
+		separator = parameter_separator(text[position]);
+		if (separator) {
+			position++;
+			continue;
+		}
+
+		/* The token's extent, and its first equals sign. */
+		start = position;
+		equal = KERN_BOOT_PARAMETERS_STORAGE_SIZE;
+		for (;;) {
+			if (position >= KERN_BOOT_PARAMETERS_STORAGE_SIZE || text[position] == '\0')
+				break;
+			separator = parameter_separator(text[position]);
+			if (separator)
+				break;
+			if (text[position] == '=' && equal == KERN_BOOT_PARAMETERS_STORAGE_SIZE)
+				equal = position;
+			position++;
+		}
+		end = position;
+
+		/* A token without an equals sign has no value. */
+		if (equal == KERN_BOOT_PARAMETERS_STORAGE_SIZE)
+			continue;
+
+		/* The same name, of the same length. */
+		same = parameter_text_is(text + start, equal - start, name);
+		if (same) {
+			*length = end - (equal + 1U);
+			return text + equal + 1U;
+		}
+	}
+
+	/* Not there. */
+	return NULL;
 }
 
 /*

@@ -32,7 +32,9 @@
 #include "cdclk.h"
 #include "cx0.h"
 #include "de-regs.h"
+#include "planes.h"
 #include "power-well.h"
+#include "../platform.h"
 #include <kern/kcrt.h>
 
 #include <kern/clock.h>
@@ -143,9 +145,10 @@
 #define XE_DP_TP_PATTERN_4		0x00000500U
 
 /*
- * The transcoder clock selection of transcoder B (the PHY plus one in
- * bits 31:28, 0 for none), and the PHYs of display 13 and later: A and B,
- * then F to I for the Type-C ports.
+ * The transcoder clock selection of transcoder A (a transcoder's is 4
+ * bytes after the one before; the PHY plus one in bits 31:28, 0 for
+ * none), and the PHYs of display 13 and later: A and B, then F to I for
+ * the Type-C ports.
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_regs.h (_TRANS_CLK_SEL_A,
@@ -153,14 +156,16 @@
  * intel_display.c (intel_port_to_phy()) and intel_ddi.c
  * (intel_ddi_enable_transcoder_clock(): the PHY on display 13 and later).
  */
-#define XE_TRANS_CLOCK_B		0x46144U
+#define XE_TRANS_CLOCK			0x46140U
+#define XE_TRANS_CLOCK_STRIDE		4U
 #define XE_TRANS_CLOCK_SHIFT		28U
 #define XE_PHY_TC1			5U
 
 /*
  * The DDI buffer control: the enable, the die-to-die link's enable and
- * state (display 20), 10-bit data (0 in bits 19:18), the lane reversal,
- * the lanes (bits 3:1: one 0, two 1, four 3); and in the port's first
+ * state (display 20; display 14 has the same two bits in the PHY's first
+ * buffer control), 10-bit data (0 in bits 19:18), the lane reversal,
+ * the lanes (bits 3:1: one 0, two 1, three 4, four 3); and in the port's first
  * PHY buffer control, the PHY idle, the data width, the reversal and the
  * lanes.
  *
@@ -229,6 +234,9 @@
 #define XE_MBUS_DBOX_A_JOINED		12U
 #define XE_MBUS_DBOX_A_SPLIT		8U
 
+/* The universal planes of a pipe, numbered from 1 (the cursor is not one). */
+#define XE_PIPE_UNIVERSAL_PLANES	5U
+
 /* The fewest blocks pipe A's first plane keeps in its half. */
 #define XE_DBUF_PLANE_MIN		32U
 
@@ -236,18 +244,20 @@
  * The power demand's request words: the first with the voltage index
  * (bits 14:12), the pipes (bits 7:6), the display buffer slices (bits
  * 5:4) and the PHYs (bits 2:0); the second with the request enable, the
- * DDI clock in MHz (bits 18:8) and the PLLs (bits 2:0).  The request is
- * done when the enable clears, within 10 ms.
+ * DDI clock in MHz (bits 18:8), the CD clock in MHz (bits 30:20) and the
+ * PLLs (bits 2:0).  The request is done when the enable clears, within
+ * 10 ms.
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_regs.h
  * (XELPDP_INITIATE_PMDEMAND_REQUEST(), XELPDP_PMDEMAND_VOLTAGE_INDEX_MASK,
  * XELPDP_PMDEMAND_PIPES_MASK, XELPDP_PMDEMAND_DBUFS_MASK,
  * XELPDP_PMDEMAND_PHYS_MASK, XELPDP_PMDEMAND_REQ_ENABLE,
- * XELPDP_PMDEMAND_DDICLK_FREQ_MASK, XELPDP_PMDEMAND_PLLS_MASK) and
- * intel_pmdemand.c (intel_pmdemand_update_params(): each field the
- * highest, intel_pmdemand_poll(): 10 ms; intel_pmdemand_program_dbuf():
- * at most 3 slices counted).
+ * XELPDP_PMDEMAND_DDICLK_FREQ_MASK, XELPDP_PMDEMAND_CDCLK_FREQ_MASK,
+ * XELPDP_PMDEMAND_PLLS_MASK) and intel_pmdemand.c
+ * (intel_pmdemand_update_params(): each field the highest,
+ * intel_pmdemand_poll(): 10 ms; intel_pmdemand_program_dbuf(): at most 3
+ * slices counted).
  */
 #define XE_PMDEMAND_WORD0		0x45230U
 #define XE_PMDEMAND_WORD1		0x45234U
@@ -261,6 +271,7 @@
 #define XE_PMDEMAND_ENABLE		0x80000000U
 #define XE_PMDEMAND_DDICLK_SHIFT	8U
 #define XE_PMDEMAND_DDICLK_MASK		0x0007ff00U
+#define XE_PMDEMAND_CDCLK_MASK		0x7ff00000U
 #define XE_PMDEMAND_PLLS_MASK		0x00000007U
 #define XE_PMDEMAND_US			10000U
 
@@ -307,8 +318,13 @@
 #define XE_PIPE_RUN_MS			100U
 
 static uint32_t xe_pipe_b(uint32_t offset);
+static uint32_t xe_pipe_a_wm(unsigned word);
+static uint32_t xe_pipe_transcoder(uint32_t offset, unsigned transcoder);
+static int xe_pipe_dbuf_move_planes(struct xe_de *de, struct xe_dbuf_split *split, const uint32_t *plane_words);
 static void xe_pipe_dbuf_slice(struct xe_de *de, uint32_t control, int on);
 static int xe_pipe_wait_frame(struct xe_de *de, uint32_t frame_register);
+static int xe_pipe_plane_wm_either(const struct xe_wm_pipe *pipe, int ipc, const struct gpu_display_timing *timing, uint32_t blocks, uint32_t *words);
+static void xe_pipe_plane_wm_linear(const struct xe_wm_pipe *pipe, const struct gpu_display_timing *timing, uint32_t blocks, uint32_t *words);
 
 /*
  * Turns pipe B's power well on or off.
@@ -364,15 +380,12 @@ drv_xe_pipe_power(
 int
 drv_xe_pipe_dbuf_begin(
 	struct xe_de *de,
-	struct xe_dbuf_split *split)
+	struct xe_dbuf_split *split,
+	int pipe_a_lit,
+	const uint32_t *plane_words)
 {
 	uint32_t mbus;
 	uint32_t tracker;
-	uint32_t surface;
-	uint32_t base;
-	uint32_t word;
-	uint32_t blocks;
-	unsigned level;
 	int error;
 
 	/* Slices 2 and 3 for pipe B. */
@@ -386,44 +399,16 @@ drv_xe_pipe_dbuf_begin(
 		return 0;
 	split->joined = 1U;
 
-	/* Pipe A's planes planned into slices 0 and 1. */
-	split->plane_before = drv_xe_de_read(de, XE_DE_PLANE_BUFFER);
-	split->cursor_before = drv_xe_de_read(de, XE_DE_CURSOR_BUFFER);
-	error = drv_xe_pipe_split_plan(split, 2U * XE_DBUF_SLICE_BLOCKS);
-	if (error != 0) {
-		kern_logf("xe: pipe: pipe A's planes do not fit half the display buffer (plane 0x%08x, cursor 0x%08x)\n",
-		    (unsigned)split->plane_before,
-		    (unsigned)split->cursor_before);
-		return error;
+	/* Pipe A's planes planned and moved into slices 0 and 1, when pipe A's power well is on. */
+	if (pipe_a_lit) {
+		error = xe_pipe_dbuf_move_planes(de, split, plane_words);
+		if (error != 0)
+			return error;
 	}
 
-	/* The first plane's levels that its smaller part cannot hold turned off. */
-	blocks = ((split->plane_after & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) + 1U - (split->plane_after & XE_DE_BUFFER_START_MASK);
-	for (level = 0U; level < XE_WM_LEVELS; level++) {
-		word = drv_xe_de_read(de, XE_DE_PLANE_WM + level * 4U);
-		drv_xe_de_write(de, XE_DE_PLANE_WM + level * 4U, drv_xe_wm_fit_word(word, blocks));
-	}
-
-	/* Its transition and SAGV levels too. */
-	word = drv_xe_de_read(de, XE_DE_PLANE_WM_TRANS);
-	drv_xe_de_write(de, XE_DE_PLANE_WM_TRANS, drv_xe_wm_fit_word(word, blocks));
-	word = drv_xe_de_read(de, XE_DE_PLANE_WM_SAGV);
-	drv_xe_de_write(de, XE_DE_PLANE_WM_SAGV, drv_xe_wm_fit_word(word, blocks));
-	word = drv_xe_de_read(de, XE_DE_PLANE_WM_SAGV_TRANS);
-	drv_xe_de_write(de, XE_DE_PLANE_WM_SAGV_TRANS, drv_xe_wm_fit_word(word, blocks));
-
-	/* Both ranges, armed by their surfaces. */
-	drv_xe_de_write(de, XE_DE_PLANE_BUFFER, split->plane_after);
-	drv_xe_de_write(de, XE_DE_CURSOR_BUFFER, split->cursor_after);
-	base = drv_xe_de_read(de, XE_DE_CURSOR_BASE);
-	drv_xe_de_write(de, XE_DE_CURSOR_BASE, base);
-	surface = drv_xe_de_read(de, XE_DE_PLANE_SURFACE);
-	drv_xe_de_write(de, XE_DE_PLANE_SURFACE, surface);
-	(void)xe_pipe_wait_frame(de, XE_DE_FRAME_COUNT);
-	(void)xe_pipe_wait_frame(de, XE_DE_FRAME_COUNT);
-
-	/* The bus split: the credits, the trackers' ratio halved, the 2x2 hashing, then a vertical blank. */
-	drv_xe_de_write(de, XE_PIPE_DBOX, XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT);
+	/* The bus split: pipe A's credits when it is lit, the trackers' ratio halved, the 2x2 hashing. */
+	if (pipe_a_lit)
+		drv_xe_de_write(de, XE_PIPE_DBOX, drv_xe_pipe_dbox_word(0U, 0U) | drv_xe_pipe_dbox_bw(drv_xe_de_traits(de), 0U, 0x1U));
 	tracker = (drv_xe_de_read(de, XE_DBUF_SLICE0) & XE_DBUF_TRACKER_MASK) >> XE_DBUF_TRACKER_SHIFT;
 	tracker = (tracker + 1U) / 2U;
 	if (tracker != 0U)
@@ -433,6 +418,12 @@ drv_xe_pipe_dbuf_begin(
 	(void)drv_xe_de_rmw(de, XE_DBUF_SLICE2, XE_DBUF_TRACKER_MASK, tracker << XE_DBUF_TRACKER_SHIFT);
 	(void)drv_xe_de_rmw(de, XE_DBUF_SLICE3, XE_DBUF_TRACKER_MASK, tracker << XE_DBUF_TRACKER_SHIFT);
 	(void)drv_xe_de_rmw(de, XE_MBUS_CONTROL, XE_MBUS_JOIN | XE_MBUS_HASH_1X4 | XE_MBUS_JOIN_PIPE_MASK, XE_MBUS_JOIN_PIPE_NONE);
+
+	/* A vertical blank of pipe A's, after the split; a dark pipe A has none. */
+	if (!pipe_a_lit) {
+		kern_logf("xe: pipe: the memory bus split for a second pipe (pipe A is dark)\n");
+		return 0;
+	}
 	(void)xe_pipe_wait_frame(de, XE_DE_FRAME_COUNT);
 
 	/* Succeeded: pipe A in its half, pipe B's half powered. */
@@ -557,19 +548,8 @@ drv_xe_pipe_clock(
 	unsigned ddi,
 	int on)
 {
-	unsigned phy;
-
-	/* Off. */
-	if (!on) {
-		drv_xe_de_write(de, XE_TRANS_CLOCK_B, 0U);
-		return;
-	}
-
-	/* The PHY: A and B, then the Type-C ports from F. */
-	phy = ddi;
-	if (ddi >= 3U)
-		phy = XE_PHY_TC1 + (ddi - 3U);
-	drv_xe_de_write(de, XE_TRANS_CLOCK_B, (phy + 1U) << XE_TRANS_CLOCK_SHIFT);
+	/* Transcoder B's selection. */
+	drv_xe_pipe_transcoder_clock(de, XE_PIPE_EXTERNAL, ddi, on);
 }
 
 /*
@@ -630,8 +610,15 @@ drv_xe_pipe_enable(
 {
 	int error;
 
-	/* The DDI function, then the transcoder. */
+	/*
+	 * The DDI function, the transcoder's chicken register, then the
+	 * transcoder.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_display.c lines 459 to 467 (intel_enable_transcoder()).
+	 */
 	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_DDI), ddi_function);
+	drv_xe_pipe_transcoder_chicken(de, XE_PIPE_EXTERNAL);
 	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_CONFIG), XE_TRANS_ON);
 
 	/* The pipe runs once its frame counter moves. */
@@ -660,8 +647,8 @@ drv_xe_pipe_ddi_select(
 	struct xe_de *de,
 	uint32_t ddi_function)
 {
-	/* The word, its enable bit clear. */
-	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_DDI), ddi_function & ~XE_DDI_FUNCTION_ON);
+	/* Transcoder B's word, its enable bit clear. */
+	drv_xe_pipe_transcoder_ddi_select(de, XE_PIPE_EXTERNAL, ddi_function);
 }
 
 /*
@@ -676,17 +663,8 @@ void
 drv_xe_pipe_disable(
 	struct xe_de *de)
 {
-	uint32_t last;
-	int error;
-
-	/* The transcoder off, until its state says it stopped. */
-	(void)drv_xe_de_rmw(de, xe_pipe_b(XE_TRANS_CONFIG), XE_TRANS_ON, 0U);
-	error = drv_xe_de_wait(de, xe_pipe_b(XE_TRANS_CONFIG), XE_TRANS_RUNNING, 0U, XE_PIPE_STOP_US, &last);
-	if (error != 0)
-		kern_logf("xe: pipe: transcoder B did not stop (0x%08x)\n", (unsigned)last);
-
-	/* The DDI function cleared. */
-	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_DDI), 0U);
+	/* Transcoder B off and its DDI function cleared. */
+	drv_xe_pipe_transcoder_disable(de, XE_PIPE_EXTERNAL);
 }
 
 /*
@@ -702,40 +680,8 @@ drv_xe_pipe_dp_pattern(
 	unsigned pattern,
 	unsigned enhanced_framing)
 {
-	uint32_t control;
-	uint32_t select;
-
-	/* The pattern's code. */
-	switch (pattern) {
-	case XE_DP_PATTERN_2:
-		select = XE_DP_TP_PATTERN_2;
-		break;
-	case XE_DP_PATTERN_3:
-		select = XE_DP_TP_PATTERN_3;
-		break;
-	case XE_DP_PATTERN_4:
-		select = XE_DP_TP_PATTERN_4;
-		break;
-	case XE_DP_PATTERN_IDLE:
-		select = XE_DP_TP_IDLE;
-		break;
-	case XE_DP_PATTERN_NORMAL:
-		select = XE_DP_TP_NORMAL;
-		break;
-	default:
-		select = XE_DP_TP_PATTERN_1;
-		break;
-	}
-
-	/* Pattern 1 enables the transport, single stream; the others change the pattern only. */
-	if (pattern == XE_DP_PATTERN_1) {
-		control = XE_DP_TP_ON | select;
-		if (enhanced_framing)
-			control |= XE_DP_TP_ENHANCED;
-		drv_xe_de_write(de, xe_pipe_b(XE_TRANS_DP_TP), control);
-		return;
-	}
-	(void)drv_xe_de_rmw(de, xe_pipe_b(XE_TRANS_DP_TP), XE_DP_TP_PATTERN_MASK, select);
+	/* Transcoder B's transport. */
+	drv_xe_pipe_transcoder_dp_pattern(de, XE_PIPE_EXTERNAL, pattern, enhanced_framing);
 }
 
 /*
@@ -753,45 +699,25 @@ drv_xe_pipe_buffer_on(
 	unsigned lanes,
 	unsigned reversal)
 {
-	uint32_t buffer;
-	uint32_t port;
+	uint32_t port_buffer;
+	uint32_t ddi_buffer;
 	uint32_t width;
-	uint32_t value;
-	uint32_t last;
-	int error;
 
-	/* The die-to-die link first. */
-	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
-	port = drv_xe_cx0_base(ddi);
-	(void)drv_xe_de_rmw(de, buffer, 0U, XE_DDI_D2D);
-	error = drv_xe_de_wait(de, buffer, XE_DDI_D2D_STATE, XE_DDI_D2D_STATE, XE_DDI_D2D_US, &last);
-	if (error != 0)
-		kern_logf("xe: pipe: DDI %u: the die-to-die link did not come up (0x%08x)\n", ddi, (unsigned)last);
-
-	/* The lanes: one 0, two 1, four 3. */
+	/* The lanes: one 0, two 1, three 4, four 3. */
 	width = lanes - 1U;
-	if (lanes >= 3U)
-		width = 3U;
+	if (lanes == 3U)
+		width = 4U;
 
-	/* The PHY's buffer control: the lanes, 10-bit data, the reversal. */
-	value = width << 1;
-	if (reversal)
-		value |= XE_PORT_BUF_REVERSAL;
-	(void)drv_xe_de_rmw(de, port, XE_PORT_BUF_WIDTH_MASK | XE_PORT_BUF_DATA_MASK | XE_PORT_BUF_REVERSAL, value);
-
-	/* The DDI buffer on, until the PHY leaves idle. */
-	value = XE_DDI_BUFFER_ON | XE_DDI_D2D | (width << 1);
-	if (reversal)
-		value |= XE_DDI_REVERSAL;
-	drv_xe_de_write(de, buffer, value);
-	error = drv_xe_de_wait(de, port, XE_PORT_BUF_IDLE, 0U, XE_DDI_BUFFER_US, &last);
-	if (error != 0) {
-		kern_logf("xe: pipe: DDI %u: the buffer did not leave idle (0x%08x)\n", ddi, (unsigned)last);
-		return ETIMEDOUT;
+	/* The words of the PHY's buffer control and of the DDI buffer: the lanes and the reversal. */
+	port_buffer = width << 1;
+	ddi_buffer = width << 1;
+	if (reversal) {
+		port_buffer |= XE_PORT_BUF_REVERSAL;
+		ddi_buffer |= XE_DDI_REVERSAL;
 	}
 
-	/* Succeeded: the buffer drives the lanes. */
-	return 0;
+	/* Succeeded or timed out: the buffer on. */
+	return drv_xe_pipe_ddi_buffer_on(de, ddi, port_buffer, ddi_buffer);
 }
 
 /*
@@ -806,34 +732,141 @@ drv_xe_pipe_buffer_off(
 	struct xe_de *de,
 	unsigned ddi)
 {
-	uint32_t buffer;
-	uint32_t last;
+	/* The buffer, the link and transcoder B's transport off. */
+	drv_xe_pipe_transcoder_buffer_off(de, XE_PIPE_EXTERNAL, ddi);
+}
+
+/*
+ * Works out the watermark words of pipe B's first plane for frames of
+ * either layout (linear rows or Tile4) at the mode's active size: each
+ * level, the transition, the SAGV level and its transition, from
+ * drv_xe_planes_wm() for a 4-byte surface in XE_PLANES_EITHER (field by
+ * field the larger of both layouts'), each turned off where its smallest
+ * part is more than the blocks of the plane's part.  The words are in the
+ * order of the levels 0 to XE_WM_LEVELS - 1, the transition, the SAGV level
+ * and its transition.  Returns 0 with the words, or ENOSPC when level 0 is
+ * not held, or the SAGV level is not while the pipe has a SAGV block time,
+ * or EINVAL for a mode the arithmetic refuses (the words are then left).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c (skl_compute_plane_wm(),
+ * skl_check_wm_level()).
+ */
+static int
+xe_pipe_plane_wm_either(
+	const struct xe_wm_pipe *pipe,
+	int ipc,
+	const struct gpu_display_timing *timing,
+	uint32_t blocks,
+	uint32_t *words)
+{
+	struct xe_planes_pipe plan;
+	struct xe_planes_surface surface;
+	struct xe_planes_wm wm;
+	const struct xe_wm_level *level[XE_WM_LEVELS + 3U];
+	uint32_t made[XE_WM_LEVELS + 3U];
+	unsigned index;
 	int error;
 
-	/* The buffer off, until the PHY is idle. */
-	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
-	(void)drv_xe_de_rmw(de, buffer, XE_DDI_BUFFER_ON, 0U);
-	error = drv_xe_de_wait(de, drv_xe_cx0_base(ddi), XE_PORT_BUF_IDLE, XE_PORT_BUF_IDLE, XE_DDI_BUFFER_US, &last);
-	if (error != 0)
-		kern_logf("xe: pipe: DDI %u: the buffer did not go idle (0x%08x)\n", ddi, (unsigned)last);
+	/* The pipe's facts: the watermark inputs and the mode's active size. */
+	kern_memset(&plan, 0, sizeof(plan));
+	plan.wm = *pipe;
+	plan.width = timing->h_active;
+	plan.height = timing->v_active;
+	plan.ddb_end = blocks;
+	plan.ipc = ipc;
 
-	/* The die-to-die link, and the DisplayPort transport. */
-	(void)drv_xe_de_rmw(de, buffer, XE_DDI_D2D, 0U);
-	(void)drv_xe_de_wait(de, buffer, XE_DDI_D2D_STATE, 0U, XE_DDI_D2D_US, &last);
-	(void)drv_xe_de_rmw(de, xe_pipe_b(XE_TRANS_DP_TP), XE_DP_TP_ON, 0U);
+	/* The desktop on the first plane, 4 bytes a pixel, in either layout. */
+	kern_memset(&surface, 0, sizeof(surface));
+	surface.role = XE_PLANES_DESKTOP;
+	surface.plane = 1U;
+	surface.src_width = timing->h_active;
+	surface.src_height = timing->v_active;
+	surface.dst_width = timing->h_active;
+	surface.dst_height = timing->v_active;
+	surface.cpp = 4U;
+	surface.layout = XE_PLANES_EITHER;
+	error = drv_xe_planes_wm(&plan, &surface, &wm);
+	if (error != 0)
+		return error;
+
+	/* The levels, then the transition, the SAGV level and its transition. */
+	for (index = 0U; index < XE_WM_LEVELS; index++)
+		level[index] = &wm.level[index];
+	level[XE_WM_LEVELS] = &wm.trans;
+	level[XE_WM_LEVELS + 1U] = &wm.sagv;
+	level[XE_WM_LEVELS + 2U] = &wm.sagv_trans;
+
+	/* Each word, off where the plane's part cannot hold the level. */
+	for (index = 0U; index < XE_WM_LEVELS + 3U; index++) {
+		made[index] = 0U;
+		if (level[index]->enable != 0U && level[index]->min_ddb <= blocks)
+			made[index] = drv_xe_wm_word(level[index]);
+	}
+
+	/* A part that holds no level 0, or no SAGV level where the pipe has one, cannot serve the plane. */
+	if (made[0] == 0U)
+		return ENOSPC;
+	if (pipe->sagv_block_us != 0U && made[XE_WM_LEVELS + 1U] == 0U)
+		return ENOSPC;
+
+	/* Succeeded: the words. */
+	for (index = 0U; index < XE_WM_LEVELS + 3U; index++)
+		words[index] = made[index];
+	return 0;
+}
+
+/*
+ * Works out the watermark words of pipe B's first plane for linear rows
+ * alone, in the order of xe_pipe_plane_wm_either(): each level, the
+ * transition and the SAGV levels off where the blocks of the plane's part
+ * cannot hold them.
+ */
+static void
+xe_pipe_plane_wm_linear(
+	const struct xe_wm_pipe *pipe,
+	const struct gpu_display_timing *timing,
+	uint32_t blocks,
+	uint32_t *words)
+{
+	struct xe_wm_level level[XE_WM_LEVELS];
+	struct xe_wm_level other;
+	unsigned index;
+
+	/* Each level, off without a latency. */
+	for (index = 0U; index < XE_WM_LEVELS; index++) {
+		kern_memset(&level[index], 0, sizeof(level[index]));
+		if (pipe->latency_us[index] != 0U)
+			drv_xe_wm_level(pipe, timing->h_active, pipe->latency_us[index], index != 0U ? &level[index - 1U] : NULL, &level[index]);
+		words[index] = drv_xe_wm_fit_word(drv_xe_wm_word(&level[index]), blocks);
+	}
+
+	/* The transition from level 0. */
+	drv_xe_wm_transition(&level[0], &other);
+	words[XE_WM_LEVELS] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
+
+	/* The SAGV level, and its transition. */
+	kern_memset(&other, 0, sizeof(other));
+	if (pipe->sagv_block_us != 0U)
+		drv_xe_wm_level(pipe, timing->h_active, pipe->sagv_block_us + pipe->latency_us[0], &level[0], &other);
+	words[XE_WM_LEVELS + 1U] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
+	drv_xe_wm_transition(&other, &other);
+	words[XE_WM_LEVELS + 2U] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
 }
 
 /*
  * Points pipe B's first plane at a frame: its part of the display buffer
  * (all of slices 2 and 3), its watermarks for the mode, its layout, and
- * its surface last (which arms it).
+ * its surface last (which arms it).  The watermarks are for either layout
+ * of a frame (linear rows or Tile4) when they fit the part; else for linear
+ * rows alone, and the plane must not be flipped to a Tile4 frame.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/skl_universal_plane.c
  * (icl_plane_update_noarm(), icl_plane_update_arm()), skl_watermark.c
  * (skl_write_plane_wm(), skl_ddb_entry_write()).
  */
-void
+int
 drv_xe_pipe_plane(
 	struct xe_de *de,
 	const struct gpu_display_timing *timing,
@@ -842,11 +875,12 @@ drv_xe_pipe_plane(
 	int rgbx)
 {
 	struct xe_wm_pipe pipe;
-	struct xe_wm_level level[XE_WM_LEVELS];
-	struct xe_wm_level other;
+	uint32_t words[XE_WM_LEVELS + 3U];
 	uint32_t blocks;
 	uint32_t control;
 	unsigned index;
+	int ipc;
+	int either;
 
 	/* What the watermarks are computed from. */
 	kern_memset(&pipe, 0, sizeof(pipe));
@@ -858,28 +892,41 @@ drv_xe_pipe_plane(
 	pipe.pixel_rate_khz = timing->pixel_khz;
 	pipe.htotal = timing->h_active + timing->h_front + timing->h_sync + timing->h_back;
 
+	/* Whether isochronous priority control is on, which decides whether the transition levels are computed. */
+	ipc = (drv_xe_de_read(de, XE_DE_ARB_CONTROL2) & XE_DE_IPC_ENABLE) != 0U;
+
 	/* The part: both slices of pipe B's half, counted from slice 2. */
 	blocks = 2U * XE_DBUF_SLICE_BLOCKS;
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_BUFFER), (blocks - 1U) << XE_DE_BUFFER_END_SHIFT);
 
-	/* Each level, the transition and the SAGV levels, off where the part cannot hold them. */
-	for (index = 0U; index < XE_WM_LEVELS; index++) {
-		kern_memset(&level[index], 0, sizeof(level[index]));
-		if (pipe.latency_us[index] != 0U)
-			drv_xe_wm_level(&pipe, timing->h_active, pipe.latency_us[index], &level[index]);
-		drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM + index * 4U), drv_xe_wm_fit_word(drv_xe_wm_word(&level[index]), blocks));
+	/* The words for either layout when they fit the part; else those for linear rows. */
+	either = 1;
+	if (xe_pipe_plane_wm_either(&pipe, ipc, timing, blocks, words) != 0) {
+		either = 0;
+		xe_pipe_plane_wm_linear(&pipe, timing, blocks, words);
 	}
-	drv_xe_wm_transition(&level[0], &other);
-	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_TRANS), drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks));
-	kern_memset(&other, 0, sizeof(other));
-	if (pipe.sagv_block_us != 0U)
-		drv_xe_wm_level(&pipe, timing->h_active, pipe.sagv_block_us + pipe.latency_us[0], &other);
-	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV), drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks));
-	drv_xe_wm_transition(&other, &other);
-	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV_TRANS), drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks));
 
-	/* The memory bus credits of a split bus. */
-	drv_xe_de_write(de, xe_pipe_b(XE_PIPE_DBOX), XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT);
+	/* Each level, the transition and the SAGV levels. */
+	for (index = 0U; index < XE_WM_LEVELS; index++)
+		drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM + index * 4U), words[index]);
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_TRANS), words[XE_WM_LEVELS]);
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV), words[XE_WM_LEVELS + 1U]);
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV_TRANS), words[XE_WM_LEVELS + 2U]);
+
+	/* The memory bus credits of a split bus (pipe A is lit by the firmware). */
+	drv_xe_de_write(de, xe_pipe_b(XE_PIPE_DBOX), XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT | drv_xe_pipe_dbox_bw(drv_xe_de_traits(de), XE_PIPE_EXTERNAL, 0x3U));
+
+	/*
+	 * The planes' page-table setting, on a display that keeps it: every
+	 * universal plane of the pipe, not only the one used.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_dpt.c lines 12 to 27 (intel_dpt_configure()).
+	 */
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_DPT_CHICKEN) != 0U) {
+		for (index = 1U; index <= XE_PIPE_UNIVERSAL_PLANES; index++)
+			(void)drv_xe_de_rmw(de, XE_DE_PLANE_CHICKEN + XE_DE_PLANE_AT(XE_PIPE_EXTERNAL, index), XE_DE_PLANE_CHICKEN_NO_DPT, 0U);
+	}
 
 	/* The layout: stride in 64-byte units, at the top-left, the mode's size, no plane gamma. */
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_STRIDE), stride_bytes / XE_DE_PLANE_LINEAR_UNIT);
@@ -894,6 +941,9 @@ drv_xe_pipe_plane(
 		control |= XE_DE_PLANE_RGB_ORDER;
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_CONTROL), control);
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_SURFACE), ggtt_address & XE_DE_PLANE_SURFACE_MASK);
+
+	/* Succeeded: whether the watermarks are for either layout. */
+	return either;
 }
 
 /* Flips pipe B's first plane: the order, then the surface (which arms it). */
@@ -1226,6 +1276,37 @@ xe_pipe_b(
 }
 
 /*
+ * Reports the register of pipe A's first plane's watermark word in the
+ * order of drv_xe_pipe_dbuf_begin()'s words: the levels, the transition,
+ * the SAGV level and its transition.
+ */
+static uint32_t
+xe_pipe_a_wm(
+	unsigned word)
+{
+	/* The transition and the SAGV levels have registers of their own. */
+	if (word == XE_WM_LEVELS)
+		return XE_DE_PLANE_WM_TRANS;
+	if (word == XE_WM_LEVELS + 1U)
+		return XE_DE_PLANE_WM_SAGV;
+	if (word == XE_WM_LEVELS + 2U)
+		return XE_DE_PLANE_WM_SAGV_TRANS;
+
+	/* Succeeded: a level's, a word each. */
+	return XE_DE_PLANE_WM + word * 4U;
+}
+
+/* Reports a register of a transcoder or its pipe from pipe A's. */
+static uint32_t
+xe_pipe_transcoder(
+	uint32_t offset,
+	unsigned transcoder)
+{
+	/* Succeeded: 4 KiB further for each. */
+	return offset + transcoder * XE_PIPE_STRIDE;
+}
+
+/*
  * Powers a display buffer slice on or off and waits for its state.
  *
  * Procedure referenced: Linux 6.18.67
@@ -1280,4 +1361,471 @@ xe_pipe_wait_frame(
 		/* Sleeps a millisecond before looking again. */
 		sched_sleep(now + kern_ms_to_ticks(1U));
 	}
+}
+
+/*
+ * Moves pipe A's planes into slices 0 and 1 of a joined bus: the ranges
+ * planned, the first plane's words the caller made for its smaller part
+ * written (without them, its levels the part cannot hold for linear rows
+ * turned off), both ranges written and armed by their surfaces, two
+ * vertical blanks waited for.  Returns 0, ENOSPC when the planes do not
+ * fit.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c
+ * (intel_dbuf_pre_plane_update(), skl_crtc_allocate_ddb()).
+ */
+static int
+xe_pipe_dbuf_move_planes(
+	struct xe_de *de,
+	struct xe_dbuf_split *split,
+	const uint32_t *plane_words)
+{
+	uint32_t surface;
+	uint32_t base;
+	uint32_t word;
+	uint32_t blocks;
+	unsigned level;
+	int error;
+
+	/* Pipe A's planes planned into slices 0 and 1. */
+	split->plane_before = drv_xe_de_read(de, XE_DE_PLANE_BUFFER);
+	split->cursor_before = drv_xe_de_read(de, XE_DE_CURSOR_BUFFER);
+	error = drv_xe_pipe_split_plan(split, 2U * XE_DBUF_SLICE_BLOCKS);
+	if (error != 0) {
+		kern_logf("xe: pipe: pipe A's planes do not fit half the display buffer (plane 0x%08x, cursor 0x%08x)\n",
+		    (unsigned)split->plane_before,
+		    (unsigned)split->cursor_before);
+		return error;
+	}
+
+	/* The first plane's words for its smaller part: the caller's, else its levels that the part cannot hold for linear rows turned off. */
+	blocks = ((split->plane_after & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) + 1U - (split->plane_after & XE_DE_BUFFER_START_MASK);
+	for (level = 0U; level < XE_WM_LEVELS + 3U; level++) {
+		if (plane_words != NULL) {
+			word = plane_words[level];
+		} else {
+			word = drv_xe_de_read(de, xe_pipe_a_wm(level));
+			word = drv_xe_wm_fit_word(word, blocks);
+		}
+		drv_xe_de_write(de, xe_pipe_a_wm(level), word);
+	}
+
+	/* Both ranges, armed by their surfaces. */
+	drv_xe_de_write(de, XE_DE_PLANE_BUFFER, split->plane_after);
+	drv_xe_de_write(de, XE_DE_CURSOR_BUFFER, split->cursor_after);
+	base = drv_xe_de_read(de, XE_DE_CURSOR_BASE);
+	drv_xe_de_write(de, XE_DE_CURSOR_BASE, base);
+	surface = drv_xe_de_read(de, XE_DE_PLANE_SURFACE);
+	drv_xe_de_write(de, XE_DE_PLANE_SURFACE, surface);
+	(void)xe_pipe_wait_frame(de, XE_DE_FRAME_COUNT);
+	(void)xe_pipe_wait_frame(de, XE_DE_FRAME_COUNT);
+
+	/* Succeeded: pipe A's planes are in their half. */
+	return 0;
+}
+
+/*
+ * ==== The pieces for a named transcoder and the power demand's words (pipe.h) ====
+ */
+
+/*
+ * Selects the port's clock for a transcoder.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c
+ * (intel_ddi_enable_transcoder_clock(),
+ * intel_ddi_disable_transcoder_clock()).
+ */
+void
+drv_xe_pipe_transcoder_clock(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned ddi,
+	int on)
+{
+	uint32_t select;
+	unsigned phy;
+
+	/* The transcoder's selection register: a word each. */
+	select = XE_TRANS_CLOCK + transcoder * XE_TRANS_CLOCK_STRIDE;
+
+	/* Off. */
+	if (!on) {
+		drv_xe_de_write(de, select, 0U);
+		return;
+	}
+
+	/* The PHY: A and B, then the Type-C ports from F. */
+	phy = ddi;
+	if (ddi >= 3U)
+		phy = XE_PHY_TC1 + (ddi - 3U);
+	drv_xe_de_write(de, select, (phy + 1U) << XE_TRANS_CLOCK_SHIFT);
+}
+
+/*
+ * Sets the DisplayPort pattern a transcoder sends.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c (mtl_ddi_prepare_link_retrain():
+ * the transport enabled with pattern 1, intel_ddi_set_link_train()).
+ */
+void
+drv_xe_pipe_transcoder_dp_pattern(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned pattern,
+	unsigned enhanced_framing)
+{
+	uint32_t control;
+	uint32_t select;
+
+	/* The pattern's code. */
+	switch (pattern) {
+	case XE_DP_PATTERN_2:
+		select = XE_DP_TP_PATTERN_2;
+		break;
+	case XE_DP_PATTERN_3:
+		select = XE_DP_TP_PATTERN_3;
+		break;
+	case XE_DP_PATTERN_4:
+		select = XE_DP_TP_PATTERN_4;
+		break;
+	case XE_DP_PATTERN_IDLE:
+		select = XE_DP_TP_IDLE;
+		break;
+	case XE_DP_PATTERN_NORMAL:
+		select = XE_DP_TP_NORMAL;
+		break;
+	default:
+		select = XE_DP_TP_PATTERN_1;
+		break;
+	}
+
+	/* Pattern 1 enables the transport, single stream; the others change the pattern only. */
+	if (pattern == XE_DP_PATTERN_1) {
+		control = XE_DP_TP_ON | select;
+		if (enhanced_framing)
+			control |= XE_DP_TP_ENHANCED;
+		drv_xe_de_write(de, xe_pipe_transcoder(XE_TRANS_DP_TP, transcoder), control);
+		return;
+	}
+	(void)drv_xe_de_rmw(de, xe_pipe_transcoder(XE_TRANS_DP_TP, transcoder), XE_DP_TP_PATTERN_MASK, select);
+}
+
+/*
+ * Points a transcoder's DDI function at its port and mode without
+ * enabling it.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c
+ * (intel_ddi_config_transcoder_func(): the word without its enable bit,
+ * before mtl_ddi_pre_enable_dp() trains the link).
+ */
+void
+drv_xe_pipe_transcoder_ddi_select(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t ddi_function)
+{
+	/* The word, its enable bit clear. */
+	drv_xe_de_write(de, xe_pipe_transcoder(XE_TRANS_DDI, transcoder), ddi_function & ~XE_DDI_FUNCTION_ON);
+}
+
+/*
+ * Writes a transcoder's DDI function with its enable.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c (intel_ddi_enable(),
+ * intel_ddi_enable_transcoder_func()).
+ */
+void
+drv_xe_pipe_transcoder_ddi_enable(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t ddi_function)
+{
+	/* The word, its enable bit set. */
+	drv_xe_de_write(de, xe_pipe_transcoder(XE_TRANS_DDI, transcoder), ddi_function | XE_DDI_FUNCTION_ON);
+}
+
+/*
+ * Enables a transcoder and waits for its state to say it runs.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c (intel_enable_transcoder()).
+ */
+int
+drv_xe_pipe_transcoder_enable(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t configuration)
+{
+	uint32_t config;
+	uint32_t last;
+	int error;
+
+	/*
+	 * The chicken register, the configuration as given with the enable
+	 * set; the state runs once the transcoder does.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+	 * intel_display.c lines 459 to 467 (intel_enable_transcoder()).
+	 */
+	drv_xe_pipe_transcoder_chicken(de, transcoder);
+	config = xe_pipe_transcoder(XE_TRANS_CONFIG, transcoder);
+	drv_xe_de_write(de, config, configuration | XE_TRANS_ON);
+	error = drv_xe_de_wait(de, config, XE_TRANS_RUNNING, XE_TRANS_RUNNING, XE_PIPE_RUN_MS * 1000U, &last);
+	if (error != 0) {
+		kern_logf("xe: pipe: transcoder %c does not run (0x%08x)\n", (int)('A' + transcoder), (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the transcoder runs. */
+	return 0;
+}
+
+/*
+ * Disables a transcoder and its DDI function.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c (intel_disable_transcoder():
+ * the state waited for) and intel_ddi.c
+ * (intel_ddi_disable_transcoder_func()).
+ */
+void
+drv_xe_pipe_transcoder_disable(
+	struct xe_de *de,
+	unsigned transcoder)
+{
+	uint32_t config;
+	uint32_t last;
+	int error;
+
+	/* The transcoder off, until its state says it stopped. */
+	config = xe_pipe_transcoder(XE_TRANS_CONFIG, transcoder);
+	(void)drv_xe_de_rmw(de, config, XE_TRANS_ON, 0U);
+	error = drv_xe_de_wait(de, config, XE_TRANS_RUNNING, 0U, XE_PIPE_STOP_US, &last);
+	if (error != 0)
+		kern_logf("xe: pipe: transcoder %c did not stop (0x%08x)\n", (int)('A' + transcoder), (unsigned)last);
+
+	/* The DDI function cleared: its enable, its port and the rest. */
+	drv_xe_de_write(de, xe_pipe_transcoder(XE_TRANS_DDI, transcoder), 0U);
+}
+
+/*
+ * Enables a port's DDI buffer from the caller's words.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c (mtl_ddi_enable_d2d(),
+ * mtl_port_buf_ctl_program(), intel_ddi_buf_enable(),
+ * intel_ddi_init_dp_buf_reg(), intel_ddi_enable_hdmi()).
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_ddi.c
+ * lines 2558 to 2585 and 3055 to 3082 (mtl_ddi_enable_d2d(),
+ * mtl_ddi_disable_d2d()).
+ */
+int
+drv_xe_pipe_ddi_buffer_on(
+	struct xe_de *de,
+	unsigned ddi,
+	uint32_t port_buffer,
+	uint32_t ddi_buffer)
+{
+	uint32_t buffer;
+	uint32_t port;
+	uint32_t d2d;
+	uint32_t kept;
+	uint32_t last;
+	int error;
+
+	/* The die-to-die link first: in the DDI buffer, or in the PHY's on display 14. */
+	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
+	port = drv_xe_cx0_register(drv_xe_de_traits(de), ddi, XE_CX0_REGISTER_BUF_CTL1);
+	d2d = buffer;
+	kept = XE_DDI_D2D;
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_D2D_PORT) != 0U) {
+		d2d = port;
+		kept = 0U;
+	}
+	(void)drv_xe_de_rmw(de, d2d, 0U, XE_DDI_D2D);
+	error = drv_xe_de_wait(de, d2d, XE_DDI_D2D_STATE, XE_DDI_D2D_STATE, XE_DDI_D2D_US, &last);
+	if (error != 0)
+		kern_logf("xe: pipe: DDI %u: the die-to-die link did not come up (0x%08x)\n", ddi, (unsigned)last);
+
+	/* The PHY's buffer control: the lanes, 10-bit data, the reversal. */
+	(void)drv_xe_de_rmw(de,
+	    port,
+	    XE_PORT_BUF_WIDTH_MASK | XE_PORT_BUF_DATA_MASK | XE_PORT_BUF_REVERSAL,
+	    port_buffer & (XE_PORT_BUF_WIDTH_MASK | XE_PORT_BUF_DATA_MASK | XE_PORT_BUF_REVERSAL));
+
+	/* The DDI buffer on with the link kept enabled (where it is the DDI buffer's), until the PHY leaves idle. */
+	drv_xe_de_write(de, buffer, ddi_buffer | XE_DDI_BUFFER_ON | kept);
+	error = drv_xe_de_wait(de, port, XE_PORT_BUF_IDLE, 0U, XE_DDI_BUFFER_US, &last);
+	if (error != 0) {
+		kern_logf("xe: pipe: DDI %u: the buffer did not leave idle (0x%08x)\n", ddi, (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the buffer drives the lanes. */
+	return 0;
+}
+
+/*
+ * Disables a port's DDI buffer and a transcoder's DP transport.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c (intel_ddi_buf_disable(),
+ * mtl_ddi_disable_d2d()).
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_ddi.c
+ * lines 2558 to 2585 and 3055 to 3082 (mtl_ddi_enable_d2d(),
+ * mtl_ddi_disable_d2d()).
+ */
+void
+drv_xe_pipe_transcoder_buffer_off(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned ddi)
+{
+	uint32_t buffer;
+	uint32_t d2d;
+	uint32_t last;
+	int error;
+
+	/* The buffer off, until the PHY is idle. */
+	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
+	(void)drv_xe_de_rmw(de, buffer, XE_DDI_BUFFER_ON, 0U);
+	error = drv_xe_de_wait(de, drv_xe_cx0_register(drv_xe_de_traits(de), ddi, XE_CX0_REGISTER_BUF_CTL1), XE_PORT_BUF_IDLE, XE_PORT_BUF_IDLE, XE_DDI_BUFFER_US, &last);
+	if (error != 0)
+		kern_logf("xe: pipe: DDI %u: the buffer did not go idle (0x%08x)\n", ddi, (unsigned)last);
+
+	/* The die-to-die link, until its state clears: in the DDI buffer, or in the PHY's on display 14. */
+	d2d = buffer;
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_D2D_PORT) != 0U)
+		d2d = drv_xe_cx0_register(drv_xe_de_traits(de), ddi, XE_CX0_REGISTER_BUF_CTL1);
+	(void)drv_xe_de_rmw(de, d2d, XE_DDI_D2D, 0U);
+	error = drv_xe_de_wait(de, d2d, XE_DDI_D2D_STATE, 0U, XE_DDI_D2D_US, &last);
+	if (error != 0)
+		kern_logf("xe: pipe: DDI %u: the die-to-die link did not go down (0x%08x)\n", ddi, (unsigned)last);
+
+	/* The transcoder's DisplayPort transport. */
+	(void)drv_xe_de_rmw(de, xe_pipe_transcoder(XE_TRANS_DP_TP, transcoder), XE_DP_TP_ON, 0U);
+}
+
+/*
+ * Reports pipe A's memory bus box control word.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c (pipe_mbus_dbox_ctl(),
+ * mbus_ctl_join_update()).
+ */
+uint32_t
+drv_xe_pipe_dbox_word(
+	unsigned joined,
+	uint32_t firmware)
+{
+	/* A joined bus keeps the firmware's word. */
+	if (joined)
+		return firmware;
+
+	/* Succeeded: a split bus gives pipe A the smaller credit. */
+	return XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT;
+}
+
+/*
+ * Reports the bandwidth credits of a pipe's memory bus box control.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * skl_watermark.c lines 3375 to 3437 (xelpdp_is_only_pipe_per_dbuf_bank(),
+ * pipe_mbus_dbox_ctl()) and skl_watermark_regs.h lines 20 to 23.
+ */
+uint32_t
+drv_xe_pipe_dbox_bw(
+	uint32_t traits,
+	unsigned pipe,
+	unsigned active)
+{
+	unsigned bank;
+
+	/* A display without the credits field has none. */
+	if ((traits & XE_DISPLAY_DBOX_BW) == 0U)
+		return 0U;
+
+	/* The pipes of the display buffer bank: A and D, B and C. */
+	if (pipe == 0U || pipe == 3U)
+		bank = 0x9U;
+	else if (pipe == 1U || pipe == 2U)
+		bank = 0x6U;
+	else
+		return 0U;
+
+	/* Succeeded: eight credits for the only active pipe of its bank, else four. */
+	if ((active & bank) == (1U << pipe))
+		return XE_DE_DBOX_BW_8;
+	return XE_DE_DBOX_BW_4;
+}
+
+/*
+ * Prepares a transcoder's chicken register for its enable: the end of
+ * line workaround bit is cleared on every display, and the FEC jitter
+ * workaround bit is set on a display with it.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display.c lines 459 to 467 (intel_enable_transcoder()).
+ */
+void
+drv_xe_pipe_transcoder_chicken(
+	struct xe_de *de,
+	unsigned transcoder)
+{
+	uint32_t set;
+
+	/* The jitter workaround set only on a display with it. */
+	set = 0U;
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_FEC_JITTER) != 0U)
+		set = XE_DE_CHICKEN_TRANS_FEC_JITTER;
+
+	/* The end of line workaround cleared. */
+	(void)drv_xe_de_rmw(de, XE_DE_CHICKEN_TRANS(transcoder), XE_DE_CHICKEN_TRANS_SF_EOL, set);
+}
+
+/*
+ * Copies the power demand's display fields: every bit but the voltage,
+ * the CD clock's MHz, the display buffer slices and the request bit.
+ */
+void
+drv_xe_pipe_pmdemand_display_words(
+	const uint32_t *from,
+	uint32_t *word0,
+	uint32_t *word1)
+{
+	uint32_t keep0;
+	uint32_t keep1;
+
+	/* The fields other users of the request words own. */
+	keep0 = XE_PMDEMAND_VOLTAGE_MASK | XE_PMDEMAND_DBUFS_MASK;
+	keep1 = XE_PMDEMAND_CDCLK_MASK | XE_PMDEMAND_ENABLE;
+
+	/* The words' own fields kept, the others taken from the demand. */
+	*word0 = (*word0 & keep0) | (from[0] & ~keep0);
+	*word1 = (*word1 & keep1) | (from[1] & ~keep1);
+}
+
+/*
+ * Sets the power demand's fields of a display with no pipe lit.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_pmdemand.c
+ * (intel_pmdemand_atomic_check(): no pipe, no PHY, no DDI clock, the PLL
+ * of the CD clock).
+ */
+void
+drv_xe_pipe_pmdemand_idle_words(
+	uint32_t *word0,
+	uint32_t *word1)
+{
+	/* No pipe and no PHY. */
+	*word0 &= ~(XE_PMDEMAND_PIPES_MASK | XE_PMDEMAND_PHYS_MASK);
+
+	/* No DDI clock; the one PLL that makes the CD clock. */
+	*word1 = (*word1 & ~(XE_PMDEMAND_DDICLK_MASK | XE_PMDEMAND_PLLS_MASK)) | 1U;
 }

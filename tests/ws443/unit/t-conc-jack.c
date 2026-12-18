@@ -91,7 +91,7 @@ test_conc_streams(void)
 
 	/* The last event is read, the microphone is off and every stream is idle. */
 	CHECK(wait_jack(20000));
-	CHECK(wait_route_in(CS42L43_IN_NONE, 20000));
+	CHECK(wait_route_in(ACE_IN_NONE, 20000));
 	check_cap_idle();
 	check_idle_hw();
 	CHECK_EQ_INT(fake_log_count("ace: assert"), 0);

@@ -63,6 +63,14 @@ int drv_pcat_graphics_backend_get_framebuffer(
 	int *rgbx);
 
 /*
+ * Report the physical base of the linear framebuffer this backend owns.
+ *
+ * Writes *physical and returns 1 when a linear framebuffer is available;
+ * returns 0, writing nothing, when none is or physical is NULL.
+ */
+int drv_pcat_graphics_backend_get_physical(uint64_t *physical);
+
+/*
  * Follow the boot framebuffer after its device moved the physical range
  * [from, from + length) to to (a PCI BAR given a new address): the kernel
  * maps the new place and the text console draws there.

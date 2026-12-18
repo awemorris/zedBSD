@@ -111,6 +111,36 @@ void
 acpimodel_load_x9(void);
 
 /*
+ * The machines the namespace can be loaded as.
+ *
+ * X9 is the machine of acpimodel_load_x9.  The others are built from it:
+ * l0_amps_l23 adds a SoundWire amplifier of the manufacturer on each of links
+ * 2 and 3 (which the platform no longer disables), the first with a function
+ * that has two vendor properties; unknown_only gives link 0 a peripheral of
+ * another manufacturer instead of the codec; second_unknown adds a peripheral
+ * of another manufacturer, with a function of three vendor properties, after
+ * the codec on link 0; pool_full gives the codec's functions more vendor
+ * properties than a link's pool keeps; l23_unreadable is l0_amps_l23 with the
+ * vendor properties of link 2's function not a package.
+ */
+enum acpimodel_fixture {
+	ACPIMODEL_FIXTURE_X9,
+	ACPIMODEL_FIXTURE_L0_AMPS_L23,
+	ACPIMODEL_FIXTURE_UNKNOWN_ONLY,
+	ACPIMODEL_FIXTURE_SECOND_UNKNOWN,
+	ACPIMODEL_FIXTURE_POOL_FULL,
+	ACPIMODEL_FIXTURE_L23_UNREADABLE
+};
+
+/*
+ * Fills the namespace with one of the machines above.  The namespace is
+ * reset first.
+ */
+void
+acpimodel_load_fixture(
+	enum acpimodel_fixture fixture);
+
+/*
  * Runs the function once, with the argument, when the next walk has ended.
  * A test uses it to change the namespace between a walk and the lookups
  * that follow it.

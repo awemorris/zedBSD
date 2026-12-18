@@ -572,7 +572,70 @@ compat_image_supported(
 }
 
 /*
- * Offers swapchains when either exported Wayland images or a portable KMS copy path is available.
+ * Reads the explicit presentation-path choice that tests use to override the automatic selection.
+ */
+unsigned
+compat_wsi_choice(void)
+{
+	const char *choice;
+	int evaluated;
+
+	/* No variable leaves the selection to the device and the compositor. */
+	choice = getenv("LIBVULKAN_COMPAT_WSI");
+	if (choice == NULL)
+		return COMPAT_WSI_CHOICE_AUTO;
+
+	/* Copying into wl_shm buffers is requested by name. */
+	evaluated = strcmp(choice, "shm");
+	if (evaluated == 0)
+		return COMPAT_WSI_CHOICE_SHM;
+
+	/* Exporting DMA-BUF images is requested by name. */
+	evaluated = strcmp(choice, "dmabuf");
+	if (evaluated == 0)
+		return COMPAT_WSI_CHOICE_DMABUF;
+
+	/* Any other value is ignored rather than guessed at. */
+	return COMPAT_WSI_CHOICE_AUTO;
+}
+
+/*
+ * Reports whether a Wayland surface of this device should be fed through wl_shm copies.
+ *
+ * A software (CPU) device renders into ordinary memory, so a compositor has nothing to gain from a DMA-BUF of it,
+ * and some compositors cannot read such a buffer at all.
+ */
+int
+compat_wsi_shm_capable(
+	VkPhysicalDevice physical)
+{
+	struct compat_instance *instance;
+	VkPhysicalDeviceProperties properties;
+	unsigned choice;
+
+	/* An explicit request decides before the device is examined. */
+	choice = compat_wsi_choice();
+	if (choice == COMPAT_WSI_CHOICE_SHM)
+		return 1;
+	if (choice == COMPAT_WSI_CHOICE_DMABUF)
+		return 0;
+
+	/* A physical device outside the chain has no dispatch table to query. */
+	instance = compat_instance_for_physical(physical);
+	if (instance == NULL)
+		return 0;
+
+	/* Only a CPU device selects shared-memory presentation on its own. */
+	instance->properties(physical, &properties);
+	if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+		return 1;
+
+	/* A GPU device keeps exporting its images. */
+	return 0;
+}
+
+/*
+ * Offers swapchains when either exported Wayland images, a shared-memory copy or a portable KMS copy path is available.
  */
 int
 compat_swapchain_available(
@@ -582,10 +645,16 @@ compat_swapchain_available(
 	struct compat_display *displays;
 	uint32_t count;
 	VkResult error;
+	int shm;
 
 	/* An actual DMA-BUF export path needs no display-card inquiry. */
 	compat_physical_capabilities(physical, &capabilities);
 	if (capabilities.path != COMPAT_WSI_NONE)
+		return 1;
+
+	/* A shared-memory copy needs only ordinary Vulkan images and a host-visible buffer. */
+	shm = compat_wsi_shm_capable(physical);
+	if (shm != 0)
 		return 1;
 
 	/* KMS copying uses ordinary Vulkan images even when external-memory export is absent. */

@@ -6,17 +6,19 @@
  */
 
 /*
- * The kernels of a pipeline: compiling a graphics pipeline's vertex and
- * fragment stages or a compute pipeline's one with the Xe2 compiler, and
- * checking that the draw or the dispatch can place what it made.
+ * The kernels of a pipeline: compiling a graphics pipeline's vertex,
+ * geometry (when it has one) and fragment stages or a compute pipeline's
+ * one with the xe compiler, and checking that the draw or the dispatch
+ * can place what it made.
  *
- * The vertex and the pixel kernel together must fit one instruction window
- * (vk-heap.h), the pixel kernel's inputs must be outputs of the vertex
- * kernel, and no stage may read more push constants than a command buffer
- * carries.  A compute kernel must fit a window and its indirect data a
+ * The kernels together must fit one instruction window (vk-heap.h), the
+ * pixel kernel's inputs must be outputs of the last stage before it (the
+ * geometry kernel when there is one, else the vertex kernel), and no stage
+ * may read more push constants than a command buffer carries.  A compute kernel must fit a window and its indirect data a
  * slot.
  */
 
+#include "vk-gen.h"
 #include "vk-gfx.h"
 #include "vk-heap.h"
 #include "vk-internal.h"
@@ -32,17 +34,19 @@
 
 #include "../../compiler/spirv.h"
 
-static int xe_pipeline_compile_stage(const struct xe_gfx_shader *shader, enum drv_gpu_shader_stage stage, uint32_t features, uint32_t view, uint32_t *reads_view, struct xe_shader_binary **result);
-static int xe_pipeline_prepare_view(struct xe_gfx_pipeline *pipeline, uint32_t view, uint32_t *reads_view);
+static int xe_pipeline_compile_stage(struct xe_vk_session *session, const struct xe_gfx_shader *shader, enum drv_gpu_shader_stage stage, const struct xe_shader_binary *producer, uint32_t features, uint32_t view, uint32_t *reads_view, struct xe_shader_binary **result);
+static int xe_pipeline_prepare_view(struct xe_vk_session *session, struct xe_gfx_pipeline *pipeline, uint32_t view, uint32_t *reads_view);
 static uint32_t xe_pipeline_first_view(uint32_t view_mask);
 static int xe_pipeline_kernels_fit(const struct xe_gfx_pipeline *pipeline);
 static int xe_pipeline_writes_location(const struct xe_shader_binary *writer, uint32_t location);
+static const struct xe_shader_binary *xe_pipeline_last_stage(const struct xe_gfx_pipeline *pipeline);
+static int xe_pipeline_geometry_fits(const struct xe_shader_binary *geometry);
 static const char *xe_pipeline_stage_name(enum drv_gpu_shader_stage stage);
 static int xe_pipeline_compute_fits(const struct xe_shader_binary *binary);
 
 /*
- * Compiles a pipeline's vertex and fragment kernels, for every view of its
- * subpass that reads gl_ViewIndex.
+ * Compiles a pipeline's vertex, geometry (when it has one) and fragment
+ * kernels, for every view of its subpass that reads gl_ViewIndex.
  *
  * Returns the parser's or the compiler's error, or ENOTSUP for kernels the
  * draw path cannot place or connect; the pipeline is then left without
@@ -60,11 +64,9 @@ drv_xe_gfx_pipeline_prepare(
 	uint32_t ignored;
 	int error;
 
-	UNUSED_PARAMETER(session);
-
 	/* The pipeline's own kernels render the subpass's first view (view 0 without multiview). */
 	first = xe_pipeline_first_view(pipeline->view_mask);
-	error = xe_pipeline_prepare_view(pipeline, first, &reads_view);
+	error = xe_pipeline_prepare_view(session, pipeline, first, &reads_view);
 	if (error != 0)
 		return error;
 
@@ -90,11 +92,12 @@ drv_xe_gfx_pipeline_prepare(
 		variant->kernel_window = 0U;
 		variant->kernel_generation = 0U;
 		variant->vs_binary = NULL;
+		variant->gs_binary = NULL;
 		variant->fs_binary = NULL;
 		variant->kernels_ready = 0;
 
 		/* Compiles the copy's kernels for the view. */
-		error = xe_pipeline_prepare_view(variant, view, &ignored);
+		error = xe_pipeline_prepare_view(session, variant, view, &ignored);
 		if (error != 0) {
 			kern_free(variant);
 			drv_xe_gfx_pipeline_release(pipeline);
@@ -124,8 +127,6 @@ drv_xe_gfx_compute_prepare(
 	int fits;
 	int error;
 
-	UNUSED_PARAMETER(session);
-
 	/* Refuses a pipeline without its compute stage. */
 	if (pipeline->compute == NULL)
 		return EINVAL;
@@ -136,7 +137,7 @@ drv_xe_gfx_compute_prepare(
 		features = DRV_GPU_SPIRV_FEATURE_DISPATCH_BASE;
 
 	/* Compiles the compute stage. */
-	error = xe_pipeline_compile_stage(pipeline->compute, DRV_GPU_STAGE_COMPUTE, features, 0U, &reads_view, &pipeline->cs_binary);
+	error = xe_pipeline_compile_stage(session, pipeline->compute, DRV_GPU_STAGE_COMPUTE, NULL, features, 0U, &reads_view, &pipeline->cs_binary);
 	if (error != 0) {
 		drv_xe_gfx_pipeline_release(pipeline);
 		return error;
@@ -193,11 +194,13 @@ drv_xe_gfx_pipeline_release(
 
 	/* Frees every binary; a stage never compiled has none. */
 	drv_xe_shader_binary_free(pipeline->vs_binary);
+	drv_xe_shader_binary_free(pipeline->gs_binary);
 	drv_xe_shader_binary_free(pipeline->fs_binary);
 	drv_xe_shader_binary_free(pipeline->cs_binary);
 
 	/* Forgets them, so the pipeline cannot be drawn or dispatched with. */
 	pipeline->vs_binary = NULL;
+	pipeline->gs_binary = NULL;
 	pipeline->fs_binary = NULL;
 	pipeline->cs_binary = NULL;
 	pipeline->kernels_ready = 0;
@@ -209,10 +212,12 @@ drv_xe_gfx_pipeline_release(
  */
 static int
 xe_pipeline_prepare_view(
+	struct xe_vk_session *session,
 	struct xe_gfx_pipeline *pipeline,
 	uint32_t view,
 	uint32_t *reads_view)
 {
+	const struct xe_shader_binary *geometry;
 	uint32_t stage_reads;
 	int fits;
 	int error;
@@ -229,15 +234,25 @@ xe_pipeline_prepare_view(
 		return EINVAL;
 
 	/* Compiles the vertex stage. */
-	error = xe_pipeline_compile_stage(pipeline->vertex, DRV_GPU_STAGE_VERTEX, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->vs_binary);
+	error = xe_pipeline_compile_stage(session, pipeline->vertex, DRV_GPU_STAGE_VERTEX, NULL, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->vs_binary);
 	if (error != 0) {
 		drv_xe_gfx_pipeline_release(pipeline);
 		return error;
 	}
 	*reads_view |= stage_reads;
 
-	/* Compiles the fragment stage. */
-	error = xe_pipeline_compile_stage(pipeline->fragment, DRV_GPU_STAGE_FRAGMENT, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->fs_binary);
+	/* Compiles the geometry stage, when there is one, against the vertex kernel's VUE. */
+	if (pipeline->geometry != NULL) {
+		error = xe_pipeline_compile_stage(session, pipeline->geometry, DRV_GPU_STAGE_GEOMETRY, pipeline->vs_binary, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->gs_binary);
+		if (error != 0) {
+			drv_xe_gfx_pipeline_release(pipeline);
+			return error;
+		}
+		*reads_view |= stage_reads;
+	}
+
+	/* Compiles the fragment stage, after the geometry kernel when there is one. */
+	error = xe_pipeline_compile_stage(session, pipeline->fragment, DRV_GPU_STAGE_FRAGMENT, pipeline->gs_binary, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->fs_binary);
 	if (error != 0) {
 		drv_xe_gfx_pipeline_release(pipeline);
 		return error;
@@ -256,6 +271,16 @@ xe_pipeline_prepare_view(
 			  pipeline->fs_binary->input_count,
 			  pipeline->fs_binary->push_regs,
 			  pipeline->fs_binary->sampler_count);
+
+		/* The geometry kernel's numbers, when there is one. */
+		geometry = pipeline->gs_binary;
+		if (geometry != NULL) {
+			kern_logf("xe: vk: pipeline refused: gs %u bytes / %u varyings / %u push registers (%u bytes of push constants)\n",
+				  geometry->code_bytes,
+				  geometry->varying_count,
+				  geometry->push_regs,
+				  geometry->push_constant_bytes);
+		}
 		drv_xe_gfx_pipeline_release(pipeline);
 		return ENOTSUP;
 	}
@@ -272,6 +297,21 @@ xe_pipeline_prepare_view(
 		  pipeline->fs_binary->push_regs,
 		  pipeline->fs_binary->sampler_count);
 
+	/* Says what it made of the geometry stage, when there is one. */
+	geometry = pipeline->gs_binary;
+	if (geometry != NULL) {
+		kern_logf("xe: vk: geometry stage compiled: gs %u bytes (%u inputs of %u vertices, %u push registers, "
+			  "%u varyings, topology %u, vertex %u x 32 bytes, URB entry %u x 64 bytes)\n",
+			  geometry->code_bytes,
+			  geometry->input_count,
+			  geometry->vertices_in,
+			  geometry->push_regs,
+			  geometry->varying_count,
+			  geometry->output_topology,
+			  geometry->output_vertex_hwords,
+			  geometry->urb_entry_size);
+	}
+
 	/* Keeps whether the fragment kernel writes dual source, which the blend reads. */
 	pipeline->dual_source = pipeline->fs_binary->dual_source;
 
@@ -284,14 +324,20 @@ xe_pipeline_prepare_view(
 
 /*
  * Compiles one shader module's stage: parses its SPIR-V with the features
- * the Xe2 compiler lowers, binds gl_ViewIndex to the view, and compiles the
- * IR.  A refusal is logged with the stage and, for the parser, the refused
- * instruction.
+ * the xe compiler lowers, binds gl_ViewIndex to the view, and compiles the
+ * IR for the device's instruction set (its graphics version's target)
+ * against the stage before it (`producer`: the vertex kernel for a
+ * geometry stage, the geometry kernel for a fragment stage that follows
+ * one; NULL for any other), and refuses a binary of another generation's
+ * registers or width.  A refusal is logged with the stage and, for
+ * the parser, the refused instruction.
  */
 static int
 xe_pipeline_compile_stage(
+	struct xe_vk_session *session,
 	const struct xe_gfx_shader *shader,
 	enum drv_gpu_shader_stage stage,
+	const struct xe_shader_binary *producer,
 	uint32_t features,
 	uint32_t view,
 	uint32_t *reads_view,
@@ -345,11 +391,32 @@ xe_pipeline_compile_stage(
 	*reads_view = ir->uses_view_index;
 	drv_gpu_shader_ir_bind_view(ir, view);
 
-	/* Compiles the IR to EU code; the IR is freed either way. */
-	error = drv_xe_shader_compile(ir, result);
-	drv_gpu_shader_ir_free(ir);
+	/* Compiles the IR for the device's instruction set, after the producer when there is one; the IR is freed either way. */
+	error = drv_xe_shader_compile_for(session->vk->shader_target, ir, producer, result);
 	if (error != 0) {
 		kern_logf("xe: vk: %s shader refused by the compiler: error %d\n", xe_pipeline_stage_name(stage), error);
+
+		/* A geometry shader's input primitive and output vertices, which size its output URB entry. */
+		if (stage == DRV_GPU_STAGE_GEOMETRY) {
+			kern_logf("xe: vk: the refused geometry shader: %u vertices in, at most %u vertices out (topology %u)\n",
+				  ir->vertices_in,
+				  ir->max_vertices,
+				  ir->output_topology);
+		}
+		drv_gpu_shader_ir_free(ir);
+		return error;
+	}
+	drv_gpu_shader_ir_free(ir);
+
+	/* Refuses a kernel whose registers and width are not the device's generation's. */
+	error = drv_xe_vk_gen_check_binary(session->vk->gen, *result);
+	if (error != 0) {
+		kern_logf("xe: vk: %s kernel not of the device's generation: %u-byte registers, SIMD%u\n",
+			  xe_pipeline_stage_name(stage),
+			  (*result)->grf_bytes,
+			  (*result)->simd);
+		drv_xe_shader_binary_free(*result);
+		*result = NULL;
 		return error;
 	}
 
@@ -360,24 +427,37 @@ xe_pipeline_compile_stage(
 /*
  * Reports whether a pipeline's compiled kernels fit the draw path.
  *
- * The vertex and the pixel kernel, one after the other, must fit one
- * instruction window; the vertex kernel must write every location the
- * fragment kernel reads (but gl_PointCoord and gl_PrimitiveID, which the
- * setup makes); no stage may read more push constants than a command
- * buffer carries, nor more textures than its binding table has room for.
+ * The vertex, the pixel and the geometry kernel (when there is one), one
+ * after the other, must fit one instruction window; the last stage before
+ * the pixel stage (the geometry kernel when there is one, else the vertex
+ * kernel) must write every location the fragment kernel reads (but
+ * gl_PointCoord and gl_PrimitiveID, which the setup makes); no stage may
+ * read more push constants than a command buffer carries, nor more
+ * textures than its binding table has room for.
  */
 static int
 xe_pipeline_kernels_fit(
 	const struct xe_gfx_pipeline *pipeline)
 {
 	struct xe_gfx_kernel_layout layout;
+	const struct xe_shader_binary *last;
+	uint32_t gs_bytes;
 	uint32_t location;
 	uint32_t index;
 	int fits;
 	int written;
 
-	/* Both kernels, one after the other, must fit one instruction window. */
-	fits = xe_gfx_kernel_layout(pipeline->vs_binary->code_bytes, pipeline->fs_binary->code_bytes, &layout);
+	/* The geometry kernel, when there is one, must fit its stage's limits. */
+	gs_bytes = 0U;
+	if (pipeline->gs_binary != NULL) {
+		fits = xe_pipeline_geometry_fits(pipeline->gs_binary);
+		if (fits == 0)
+			return 0;
+		gs_bytes = pipeline->gs_binary->code_bytes;
+	}
+
+	/* The kernels, one after the other, must fit one instruction window. */
+	fits = xe_gfx_kernel_layout(pipeline->vs_binary->code_bytes, pipeline->fs_binary->code_bytes, gs_bytes, &layout);
 	if (fits == 0)
 		return 0;
 
@@ -385,14 +465,17 @@ xe_pipeline_kernels_fit(
 	if (pipeline->fs_binary->input_count > XE_GFX_MAX_VARYINGS)
 		return 0;
 
-	/* Every location the fragment kernel reads is one the vertex kernel writes. */
+	/* Every location the fragment kernel reads is one the last stage before it writes. */
+	last = xe_pipeline_last_stage(pipeline);
 	for (index = 0U; index < pipeline->fs_binary->input_count; index++) {
 		location = pipeline->fs_binary->input_locations[index];
 		if (location == DRV_GPU_SHADER_LOCATION_POINT_COORD || location == DRV_GPU_SHADER_LOCATION_PRIMITIVE_ID)
 			continue;
-		written = xe_pipeline_writes_location(pipeline->vs_binary, location);
+		written = xe_pipeline_writes_location(last, location);
 		if (written == 0) {
-			kern_logf("xe: vk: the fragment shader reads location %u, which the vertex shader does not write\n", location);
+			kern_logf("xe: vk: the fragment shader reads location %u, which the %s shader does not write\n",
+				  location,
+				  xe_pipeline_stage_name(last->stage));
 			return 0;
 		}
 	}
@@ -404,9 +487,9 @@ xe_pipeline_kernels_fit(
 		return 0;
 
 	/* Each stage's push data must fit its buffer. */
-	if (pipeline->vs_binary->push_regs * XE_SHADER_GRF_BYTES > XE_GFX_PUSH_DATA_BYTES)
+	if (pipeline->vs_binary->push_regs * pipeline->vs_binary->grf_bytes > XE_GFX_PUSH_DATA_BYTES)
 		return 0;
-	if (pipeline->fs_binary->push_regs * XE_SHADER_GRF_BYTES > XE_GFX_PUSH_DATA_BYTES)
+	if (pipeline->fs_binary->push_regs * pipeline->fs_binary->grf_bytes > XE_GFX_PUSH_DATA_BYTES)
 		return 0;
 
 	/* Each kernel's textures must fit its binding table. */
@@ -419,7 +502,41 @@ xe_pipeline_kernels_fit(
 	return 1;
 }
 
-/* Reports whether a vertex kernel writes a location among its varyings. */
+/* Gives the last stage before a pipeline's fragment stage: its geometry kernel, or its vertex kernel. */
+static const struct xe_shader_binary *
+xe_pipeline_last_stage(
+	const struct xe_gfx_pipeline *pipeline)
+{
+	/* A geometry kernel comes after the vertex kernel. */
+	if (pipeline->gs_binary != NULL)
+		return pipeline->gs_binary;
+
+	/* Succeeded: the vertex kernel is the last. */
+	return pipeline->vs_binary;
+}
+
+/*
+ * Reports whether a geometry kernel fits the draw path: the push constants
+ * a command buffer carries, and the push data room of its stage (as the
+ * other stages').  The compiler gives it no sampled image.
+ */
+static int
+xe_pipeline_geometry_fits(
+	const struct xe_shader_binary *geometry)
+{
+	/* Its push constants come from the command buffer's block. */
+	if (geometry->push_constant_bytes > XE_GFX_PUSH_BYTES)
+		return 0;
+
+	/* Its push data must fit its buffer. */
+	if (geometry->push_regs * geometry->grf_bytes > XE_GFX_PUSH_DATA_BYTES)
+		return 0;
+
+	/* Succeeded: the draw path can place the geometry kernel. */
+	return 1;
+}
+
+/* Reports whether a vertex or geometry kernel writes a location among its varyings. */
 static int
 xe_pipeline_writes_location(
 	const struct xe_shader_binary *writer,
@@ -480,7 +597,7 @@ xe_pipeline_compute_fits(
 		return 0;
 
 	/* The indirect data fits the slot's room for it. */
-	data_bytes = (binary->cross_thread_regs + binary->group_threads * binary->per_thread_regs) * XE_SHADER_GRF_BYTES;
+	data_bytes = (binary->cross_thread_regs + binary->group_threads * binary->per_thread_regs) * binary->grf_bytes;
 	if (data_bytes > XE_GFX_COMPUTE_DATA_BYTES)
 		return 0;
 

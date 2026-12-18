@@ -52,6 +52,7 @@ static void test_ads(void);
 static void test_layout(void);
 static void test_engine_masks(void);
 static void test_full_ads(void);
+static void test_xelpg_workarounds(void);
 static void test_ring(void);
 static void test_messages(void);
 static void test_status(void);
@@ -74,6 +75,7 @@ main(
 	test_layout();
 	test_engine_masks();
 	test_full_ads();
+	test_xelpg_workarounds();
 	test_ring();
 	test_messages();
 	test_status();
@@ -486,6 +488,60 @@ test_full_ads(void)
 	check(drv_xe_ads_build_full(blob, layout.bytes, ads, &layout, &config) == E2BIG, "full: too many workarounds");
 	config.workaround_count = 0U;
 	check(drv_xe_ads_build_full(blob, layout.bytes - 1U, ads, &layout, &config) == EINVAL, "full: a blob too short");
+	free(blob);
+}
+
+/* Checks the workarounds of Xe_LPG's list for the releases around 70.44.0. */
+static void
+test_xelpg_workarounds(void)
+{
+	static const struct xe_guc_workaround workarounds[] = {
+		{ XE_GUC_WA_BLOCK_INTERRUPTS_MGSR, 0U, 0U, { 0U, 0U } },
+		{ XE_GUC_WA_STACK_RESET_SWITCH, 0x00462c00U, 0U, { 0U, 0U } }
+	};
+	static const uint32_t releases[3] = { 0x00463500U, 0x00462800U, 0x00462c00U };
+	static const uint32_t sizes[3] = { 8U, 4U, 8U };
+	static const char *const names[3] = {
+		"xelpg: 70.53.0 keeps both",
+		"xelpg: 70.40.0 drops the second",
+		"xelpg: 70.44.0 keeps both"
+	};
+	struct xe_ads_layout layout;
+	struct xe_ads_config config;
+	uint8_t *blob;
+	unsigned index;
+
+	/* The names, from the control register's bit 22 and the key 0x9002. */
+	check(XE_GUC_WA_TSC_CHECK_ON_RC6 == (1U << 22), "xelpg: the timestamp counter check is bit 22");
+	check(XE_GUC_WA_BLOCK_INTERRUPTS_MGSR == 0x9002U, "xelpg: the key blocking interrupts");
+	check((XE_GUC_WA_TSC_CHECK_ON_RC6 & XE_GUC_WA_DUAL_QUEUE) == 0U, "xelpg: the control bits are apart");
+
+	/* Render, copy and compute instance 0. */
+	check(drv_xe_ads_layout(3U, 8192U, &layout) == 0, "xelpg: lays out");
+	blob = malloc(layout.bytes);
+	if (blob == NULL) {
+		check(0, "xelpg: memory for the blob");
+		return;
+	}
+
+	memset(&config, 0, sizeof(config));
+	config.engine_masks[XE_GUC_CLASS_RENDER] = 0x1U;
+	config.engine_masks[XE_GUC_CLASS_COPY] = 0x1U;
+	config.engine_masks[XE_GUC_CLASS_COMPUTE] = 0x1U;
+	config.doorbells = 4U;
+	config.workarounds = workarounds;
+	config.workaround_count = 2U;
+
+	/* Key and length words, with a word per key: the second goes from 70.44.0 on. */
+	for (index = 0U; index < 3U; index++) {
+		config.release = releases[index];
+		check(drv_xe_ads_build_full(blob, layout.bytes, 0x00a00000U, &layout, &config) == 0, "xelpg: builds");
+		check(get32(blob, XE_ADS_WORKAROUNDS_SIZE) == sizes[index], names[index]);
+		check(get32(blob, layout.workarounds) == 0x90020000U, "xelpg: the first key and length");
+		check(get32(blob, layout.workarounds + 4U) == (sizes[index] == 8U ? 0x900b0000U : 0U), "xelpg: the second key and length, or nothing");
+		if (sizes[index] == 8U)
+			check(get32(blob, layout.workarounds + 8U) == 0U, "xelpg: nothing after the list");
+	}
 	free(blob);
 }
 

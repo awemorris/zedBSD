@@ -127,6 +127,29 @@ void glass_draw_icon(struct kwl_server *server, struct kwl_list *command, unsign
 void glass_draw_app_tile(struct kwl_server *server, struct kwl_list *command, unsigned icon, float x, float y, float pixels, float opacity, float lighten, enum glass_hole hole);
 void glass_draw_app_tile_reflection(struct kwl_server *server, struct kwl_list *command, unsigned icon, float x, float y, float pixels, float height, float opacity);
 void glass_draw_mark(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, unsigned pixels, enum glass_mark_look look, float opacity);
+
+/*
+ * Makes the plain look's text resources: the glyph atlas (and its glyph
+ * worker) and the applications' tiles, without the wallpaper, its blurred
+ * copy or the blur thread.  compose->glass is made (or, after a glass
+ * look that failed to open part way, kept) and marked lite.
+ * Input: server with compose open and the host image batch begun (called
+ *   from kwl_compose_open before kwl_host_image_batch_end).
+ * Output: 0 when the plain look has at least one descriptor set to draw its
+ *   shapes with (the atlas's, else the tiles'); glass->text says whether
+ *   text can be drawn.  ENOMEM when the record cannot be allocated; EIO
+ *   when neither the atlas nor the tiles could be made (compose->glass is
+ *   left for kwl_glass_close in every case).
+ * Precondition: server->glass == 0.
+ */
+int kwl_glass_open_text(struct kwl_server *server);
+
+/* Tells whether the look's record is the plain look's text only (1) or a glass look's (0); 0 without a record. */
+int kwl_glass_lite(const struct kwl_server *server);
+
+/* Tells whether the glass look is drawn solid (no blur, no wallpaper, no see-through panels): 1, else 0. */
+int kwl_glass_solid(const struct kwl_server *server);
+
 VkDescriptorSet glass_wallpaper_set(struct kwl_server *server);
 const struct kwl_import *glass_blurred(struct kwl_server *server);
 void glass_draw_halves(struct kwl_server *server, struct kwl_list *command, VkDescriptorSet left, VkDescriptorSet right);

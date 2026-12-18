@@ -344,8 +344,8 @@ static const struct xe_guc_workaround xe_guc_workarounds_xe2_media[] = {
  * The workarounds the GuC of Xe_LPG, Xe_LPG+ and Xe_LPM+ applies: it blocks
  * interrupts while the GuC waits for a memory sequence to go idle, and
  * resets the batch buffer stack pointer when it switches functions (from
- * release 70.44.0).  The first has no name yet in the ABI header: its key
- * is 0x9002.  Those that apply only to early steppings are not listed.
+ * release 70.44.0).  Those that apply only to early steppings are not
+ * listed.
  *
  * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_wa_oob.rules lines 38
  * to 39 (16021333562 for graphics 12.00 to 12.74 and media 13.00) and
@@ -356,7 +356,7 @@ static const struct xe_guc_workaround xe_guc_workarounds_xe2_media[] = {
  * GUC_WA_KLV_RESET_BB_STACK_PTR_ON_VF_SWITCH).
  */
 static const struct xe_guc_workaround xe_guc_workarounds_xelpg[] = {
-	{ 0x9002U, 0U, 0U, { 0U, 0U } },
+	{ XE_GUC_WA_BLOCK_INTERRUPTS_MGSR, 0U, 0U, { 0U, 0U } },
 	{ XE_GUC_WA_STACK_RESET_SWITCH, 0x00462c00U, 0U, { 0U, 0U } }
 };
 
@@ -968,9 +968,9 @@ static const struct xe_context_layout xe_contexts_xelpg = {
 };
 
 /*
- * The graphics IP versions.  Xe2_LPG (Lunar Lake) is driven; Xe_LPG and
- * Xe_LPG+ (Meteor Lake, Arrow Lake) have their tables but are not driven
- * yet.  Xe_LPG and Xe_LPG+ share one context layout.
+ * The graphics IP versions.  Xe2_LPG (Lunar Lake), Xe_LPG and Xe_LPG+
+ * (Meteor Lake, Arrow Lake) are driven.  Xe_LPG and Xe_LPG+ share one
+ * context layout.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c
  * (graphics_ips[], graphics_xelpg, XE2_GFX_FEATURES: the engines, the
@@ -1030,7 +1030,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		0U, 0U, 0U
 	},
 	{
-		1270U, "Xe_LPG", 0U,
+		1270U, "Xe_LPG", 1U,
 		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
@@ -1059,7 +1059,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 14U, 5U, 9U,
 
 		/* The GuC's timestamp counter check on leaving RC6, and a shim control without an object control state. */
-		0x00400000U, 1U,
+		XE_GUC_WA_TSC_CHECK_ON_RC6, 1U,
 
 		/* Xe_LPG has range invalidations, no address space IDs and no GGTT invalidation descriptors. */
 		1U, 0U, 0U,
@@ -1068,7 +1068,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 1U, 1U
 	},
 	{
-		1271U, "Xe_LPG", 0U,
+		1271U, "Xe_LPG", 1U,
 		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
@@ -1097,7 +1097,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 14U, 5U, 9U,
 
 		/* The GuC's timestamp counter check on leaving RC6, and a shim control without an object control state. */
-		0x00400000U, 1U,
+		XE_GUC_WA_TSC_CHECK_ON_RC6, 1U,
 
 		/* Xe_LPG has range invalidations, no address space IDs and no GGTT invalidation descriptors. */
 		1U, 0U, 0U,
@@ -1106,7 +1106,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 1U, 1U
 	},
 	{
-		1274U, "Xe_LPG+", 0U,
+		1274U, "Xe_LPG+", 1U,
 		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
@@ -1135,7 +1135,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 14U, 5U, 9U,
 
 		/* The GuC's timestamp counter check on leaving RC6, and a shim control without an object control state. */
-		0x00400000U, 1U,
+		XE_GUC_WA_TSC_CHECK_ON_RC6, 1U,
 
 		/* Xe_LPG has range invalidations, no address space IDs and no GGTT invalidation descriptors. */
 		1U, 0U, 0U,
@@ -1158,8 +1158,8 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 	 XE_ENGINE_BIT(XE_ENGINE_SECURITY0))
 
 /*
- * The media IP versions.  Xe2_LPM (Lunar Lake) is driven; Xe_LPM+ (Meteor
- * Lake, Arrow Lake) has its tables but is not driven yet.  Both may have
+ * The media IP versions.  Xe2_LPM (Lunar Lake) and Xe_LPM+ (Meteor Lake,
+ * Arrow Lake) are driven.  Both may have
  * the security controller's memory in the stolen memory; Xe2_LPM also needs
  * a write to its GT after every 63 GGTT entry writes.
  *
@@ -1195,7 +1195,7 @@ static const struct xe_media_ip xe_media_ips[] = {
 		0U, 0U
 	},
 	{
-		1300U, "Xe_LPM+", 0U,
+		1300U, "Xe_LPM+", 1U,
 		XE_MEDIA_ENGINES,
 		{
 			NULL,
@@ -1213,15 +1213,15 @@ static const struct xe_media_ip xe_media_ips[] = {
 
 		/* Xe_LPM+ writes its object control states as plain registers, and the GuC checks the timestamp counter on leaving RC6. */
 		1U,
-		0x00400000U
+		XE_GUC_WA_TSC_CHECK_ON_RC6
 	}
 };
 
 /*
- * The display IP versions.  Display 20's engine is driven natively: its
- * largest DMC program, DC6 as the deepest state (the DC6 enable bit), and
- * no wake lock, which the hardware has but Linux leaves off before
- * display 30.  Display 14 keeps the firmware's framebuffer for now.
+ * The display IP versions.  Display 20's and display 14's engines are
+ * driven natively: their largest DMC program, DC6 as the deepest state (the
+ * DC6 enable bit), and no wake lock, which the hardware has but Linux
+ * leaves off before display 30.
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_device.c (gmdid_display_map[],
@@ -1232,10 +1232,17 @@ static const struct xe_media_ip xe_media_ips[] = {
  * (get_allowed_dc_mask(): max_dc 2 for display 20) and
  * drivers/gpu/drm/i915/display/intel_dmc_wl.c
  * (intel_dmc_wl_sanitize_param()).
+ *
+ * Display 14 enables DC6 at most, as display 20 does: its DC3CO state
+ * serves only the panel self refresh, which the driver does not use; its
+ * traits are platform.h's XE_DISPLAY_TRAITS_XE_LPDP.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display_power.c lines 950 to 966 (get_allowed_dc_mask()).
  */
 static const struct xe_display_ip xe_display_ips[] = {
-	{ 2000U, "Xe2_LPD", 4U, 1U, 0x8000U, 0x00000002U, 0U },
-	{ 1400U, "Xe_LPD+", 4U, 0U, 0x7000U, 0U, 0U }
+	{ 2000U, "Xe2_LPD", 4U, 1U, 0x8000U, 0x00000002U, 0U, 0U },
+	{ 1400U, "Xe_LPD+", 4U, 1U, 0x7000U, 0x00000002U, 0U, XE_DISPLAY_TRAITS_XE_LPDP }
 };
 
 /*
@@ -1583,6 +1590,42 @@ drv_xe_platform_product_traits(
 
 	/* The driver does not attach the product, so it has no traits. */
 	return 0U;
+}
+
+/*
+ * Reports the traits of a display version on a product.
+ *
+ * Touches no hardware: the traits are the version's, and the product
+ * decides only the HDMI miscellaneous control of a C20 PHY.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * lines 2341 to 2373 (is_arrowlake_s_by_host_bridge(),
+ * intel_c20_hdmi_tmds_tx_cgf_1()).
+ */
+uint32_t
+drv_xe_platform_display_traits(
+	const struct xe_display_ip *display,
+	uint16_t product)
+{
+	uint32_t traits;
+	unsigned product_traits;
+
+	/* A display the driver does not know has no differences. */
+	if (display == NULL)
+		return 0U;
+
+	/* The version's differences from display 20. */
+	traits = display->traits;
+
+	/* The U-series products of a version with the termination 2 take the miscellaneous control 3. */
+	product_traits = drv_xe_platform_product_traits(product);
+	if ((traits & XE_DISPLAY_C20_HDMI_TERM2) != 0U) {
+		if ((product_traits & XE_PRODUCT_U_SERIES) != 0U)
+			traits |= XE_DISPLAY_C20_HDMI_MISC3;
+	}
+
+	/* Succeeded: the version's traits on this product. */
+	return traits;
 }
 
 /*

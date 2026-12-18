@@ -12,7 +12,7 @@
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
  * two CPUs (pcat_console_output_test_set_cpu).  One case per process:
  *
- *   pcat-cons-ownership-host-test T1 .. T8
+ *   pcat-cons-ownership-host-test T1 .. T17
  *
  * tests/pcat-cons-ownership-host-test.sh builds it, runs every case in a
  * process of its own under timeout, and runs the static checks of the call
@@ -38,6 +38,30 @@
  *   T7  after the kernel published its console nothing is revealed
  *   T8  a log that lost characters is not drawn, the screen is still cleared
  *
+ * The HAL's diagnostic lines (T9, T10):
+ *
+ *   T9  a line of the class hal is kept in the early log and not drawn when
+ *       the boot parameters do not name the class
+ *   T10 the same line is kept and drawn when they do
+ *
+ * The text area's place (T11):
+ *
+ *   T11 over a screen larger than the 640x480 text area the console draws
+ *       from the top left corner and leaves the rest of the screen alone
+ *
+ * The screen the early console hands to the kernel's console (T12..T17):
+ *
+ *   T12 after "AB\nCD\nEF\n" the record describes the framebuffer and holds
+ *       the cells and the cursor, with an even sequence
+ *   T13 the sequence is odd while the output is owned, at any depth, and
+ *       even again after the outermost release (also after an abandon, a
+ *       recursion that found it even, and a write that changed it)
+ *   T14 a suspended console is not drawn
+ *   T15 a released framebuffer is not drawn
+ *   T16 after 35 lines the cells hold the last 29 and an empty row
+ *   T17 a framebuffer too small for the console describes nothing and the
+ *       console goes on over VGA text memory
+ *
  * The functions the fix adds are weak references, so the same test source
  * builds against a cons.c without them (the unfixed one): T1 and T2 then
  * report FAIL because the second CPU never gets the console.
@@ -49,6 +73,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include "drivers/platform/pcat/graphics/early-screen.h"
 
 uint64_t pcat_cons_output_begin(void);
 void pcat_cons_output_end(uint64_t);
@@ -62,11 +88,17 @@ extern uint32_t pcat_console_output_test_clock_reads(void) __attribute__((weak))
 extern uint64_t pcat_console_output_test_raw_state(uint32_t *, uint32_t *) __attribute__((weak));
 
 extern void pcat_console_output_test_reset(uint32_t *, size_t) __attribute__((weak));
+extern void pcat_console_output_test_reset_screen(uint32_t *, unsigned, unsigned) __attribute__((weak));
 extern void pcat_console_output_test_suspend(void) __attribute__((weak));
+extern void pcat_console_output_test_debug_shown(int) __attribute__((weak));
+void pcat_cons_early_debug(const char *text, unsigned length);
 extern int pcat_console_output_test_suspended(void) __attribute__((weak));
 extern uint16_t pcat_console_output_test_cell(unsigned, unsigned) __attribute__((weak));
 const char *pcat_cons_early_log(const uint32_t **lost);
 void hal_putc(int character);
+extern const struct pcat_early_screen *pcat_console_output_test_early_screen(void) __attribute__((weak));
+extern void pcat_console_output_test_set_sequence(uint32_t) __attribute__((weak));
+void pcat_cons_framebuffer_release(void);
 
 /* Stubs for what cons.c calls outside itself. */
 const unsigned char drv_pcat_vgafont16[256 * 16];
@@ -554,13 +586,327 @@ t8(const char *name)
 			}
 }
 
+/* Sets up a loud console over the simulated framebuffer and returns the blank cell. */
+static int
+loud_setup(const char *name)
+{
+	if (pcat_console_output_test_reset == NULL ||
+	    pcat_console_output_test_debug_shown == NULL ||
+	    pcat_console_output_test_cell == NULL) {
+		printf("FAIL %s: cons.c has no early debug fixture\n", name);
+		return 0;
+	}
+	pcat_console_output_test_set_cpu(0);
+	pcat_console_output_test_reset(fb_pixels, FB_PIXELS);
+	return 1;
+}
+
+static void
+t9(const char *name)
+{
+	static const char line[] = "hal: hidden\n";
+	const uint32_t *lost;
+	const char *log;
+	uint16_t blank_cell;
+
+	if (!loud_setup(name)) {
+		failures++;
+		return;
+	}
+	blank_cell = pcat_console_output_test_cell(0, 0);
+
+	/* A diagnostic line of a loud console that the parameters do not ask for is kept, not drawn. */
+	pcat_console_output_test_debug_shown(0);
+	pcat_cons_early_debug(line, (unsigned)strlen(line));
+	log = pcat_cons_early_log(&lost);
+	CHECK(strcmp(log, line) == 0, "the early log has '%s'", log);
+	CHECK(pcat_console_output_test_cell(0, 0) == blank_cell, "a hidden line was drawn");
+}
+
+static void
+t10(const char *name)
+{
+	static const char line[] = "hal: shown\n";
+	const uint32_t *lost;
+	const char *log;
+
+	if (!loud_setup(name)) {
+		failures++;
+		return;
+	}
+
+	/* The same line is kept and drawn when the parameters name the class. */
+	pcat_console_output_test_debug_shown(1);
+	pcat_cons_early_debug(line, (unsigned)strlen(line));
+	log = pcat_cons_early_log(&lost);
+	CHECK(strcmp(log, line) == 0, "the early log has '%s'", log);
+	CHECK((pcat_console_output_test_cell(0, 0) & 0xffU) == 'h', "a shown line was not drawn");
+	CHECK((pcat_console_output_test_cell(0, 5) & 0xffU) == 's', "a shown line was drawn wrong");
+}
+
+#define SCREEN_WIDTH	800U
+#define SCREEN_HEIGHT	600U
+
+static uint32_t screen_pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+
+static void
+t11(const char *name)
+{
+	unsigned x;
+	unsigned y;
+	unsigned outside;
+	unsigned drawn_inside;
+
+	if (pcat_console_output_test_reset_screen == NULL) {
+		printf("FAIL %s: cons.c has no screen fixture\n", name);
+		failures++;
+		return;
+	}
+	pcat_console_output_test_set_cpu(0);
+	for (x = 0; x < SCREEN_WIDTH * SCREEN_HEIGHT; x++)
+		screen_pixels[x] = TEST_FILL;
+	pcat_console_output_test_reset_screen(screen_pixels, SCREEN_WIDTH, SCREEN_HEIGHT);
+	hal_putc('A');
+
+	/* The text area is the top left 640x480: cleared to black, the rest untouched. */
+	outside = 0;
+	drawn_inside = 0;
+	for (y = 0; y < SCREEN_HEIGHT; y++) {
+		for (x = 0; x < SCREEN_WIDTH; x++) {
+			if (x < FB_WIDTH && y < FB_HEIGHT) {
+				if (screen_pixels[y * SCREEN_WIDTH + x] != TEST_FILL)
+					drawn_inside++;
+			} else if (screen_pixels[y * SCREEN_WIDTH + x] != TEST_FILL) {
+				outside++;
+			}
+		}
+	}
+	CHECK(screen_pixels[0] != TEST_FILL, "the first pixel of the screen was not drawn");
+	CHECK(drawn_inside == FB_PIXELS, "%u of %u pixels of the text area were drawn", drawn_inside, FB_PIXELS);
+	CHECK(outside == 0, "%u pixels outside the text area were drawn", outside);
+	CHECK((pcat_console_output_test_cell(0, 0) & 0xffU) == 'A', "the character is not in the first cell");
+}
+
+#define BIG_WIDTH	1920U
+#define BIG_HEIGHT	1080U
+
+static uint32_t big_pixels[BIG_WIDTH * BIG_HEIGHT];
+
+/* Reports the record's sequence, read as the kernel's reader reads it. */
+static uint32_t
+record_sequence(const struct pcat_early_screen *record)
+{
+	return __atomic_load_n(&record->sequence, __ATOMIC_ACQUIRE);
+}
+
+/* Reports the cell the record holds, or 0xffff for a place outside it. */
+static uint16_t
+record_cell(const struct pcat_early_screen *record, unsigned row, unsigned column)
+{
+	if (row >= PCAT_EARLY_SCREEN_ROWS || column >= PCAT_EARLY_SCREEN_COLUMNS)
+		return 0xffffU;
+	return record->cells[row * PCAT_EARLY_SCREEN_COLUMNS + column];
+}
+
+/* Puts the console over a simulated framebuffer of the given size and returns the record. */
+static const struct pcat_early_screen *
+screen_setup(const char *name, uint32_t *pixels, unsigned width, unsigned height)
+{
+	if (pcat_console_output_test_reset_screen == NULL ||
+	    pcat_console_output_test_early_screen == NULL ||
+	    pcat_console_output_test_set_sequence == NULL) {
+		printf("FAIL %s: cons.c has no early screen fixture\n", name);
+		failures++;
+		return NULL;
+	}
+	pcat_console_output_test_set_cpu(0);
+	pcat_console_output_test_reset_screen(pixels, width, height);
+	return pcat_console_output_test_early_screen();
+}
+
+static void
+t12(const char *name)
+{
+	const struct pcat_early_screen *record;
+	const char *text;
+
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	for (text = "AB\nCD\nEF\n"; *text != '\0'; text++)
+		hal_putc(*text);
+
+	CHECK(record->version == PCAT_EARLY_SCREEN_VERSION, "version %u", record->version);
+	CHECK(record->drawn == 1U, "drawn %u", record->drawn);
+	CHECK((record_sequence(record) & 1U) == 0U, "sequence %u is odd", record_sequence(record));
+	CHECK(record->origin_x == 0U && record->origin_y == 0U, "origin %u,%u", record->origin_x, record->origin_y);
+	CHECK(record->width == BIG_WIDTH, "width %u", record->width);
+	CHECK(record->height == BIG_HEIGHT, "height %u", record->height);
+	CHECK(record->stride == BIG_WIDTH, "stride %u", record->stride);
+	CHECK(record->rgbx == 0U, "rgbx %u", record->rgbx);
+	CHECK(record_cell(record, 0, 0) == (0x0700U | 'A'), "cell 0,0 is 0x%04x", record_cell(record, 0, 0));
+	CHECK(record_cell(record, 0, 1) == (0x0700U | 'B'), "cell 0,1 is 0x%04x", record_cell(record, 0, 1));
+	CHECK(record_cell(record, 1, 0) == (0x0700U | 'C'), "cell 1,0 is 0x%04x", record_cell(record, 1, 0));
+	CHECK(record_cell(record, 2, 1) == (0x0700U | 'F'), "cell 2,1 is 0x%04x", record_cell(record, 2, 1));
+	CHECK(record_cell(record, 3, 0) == 0x0720U, "cell 3,0 is 0x%04x", record_cell(record, 3, 0));
+	CHECK(record->cursor_row == 3U, "cursor row %u", record->cursor_row);
+	CHECK(record->cursor_column == 0U, "cursor column %u", record->cursor_column);
+}
+
+static void
+t13(const char *name)
+{
+	const struct pcat_early_screen *record;
+	uint64_t outer;
+	uint64_t inner;
+	uint32_t start;
+
+	record = screen_setup(name, fb_pixels, FB_WIDTH, FB_HEIGHT);
+	if (record == NULL)
+		return;
+
+	/* 1: two levels; the sequence is odd until the outermost end, which makes it the start plus two. */
+	start = record_sequence(record);
+	CHECK((start & 1U) == 0U, "1: start %u is odd", start);
+	outer = pcat_cons_output_begin();
+	CHECK((record_sequence(record) & 1U) == 1U, "1: after begin %u", record_sequence(record));
+	inner = pcat_cons_output_begin();
+	CHECK((record_sequence(record) & 1U) == 1U, "1: after nested begin %u", record_sequence(record));
+	pcat_cons_output_end(inner);
+	CHECK((record_sequence(record) & 1U) == 1U, "1: after nested end %u", record_sequence(record));
+	pcat_cons_output_end(outer);
+	CHECK(record_sequence(record) == start + 2U, "1: after end %u, want %u", record_sequence(record), start + 2U);
+
+	/* 2: a recursion that finds the sequence even makes it odd again. */
+	outer = pcat_cons_output_begin();
+	pcat_console_output_test_set_sequence(100U);
+	inner = pcat_cons_output_begin();
+	CHECK(record_sequence(record) == 101U, "2: after nested begin %u", record_sequence(record));
+	pcat_cons_output_end(inner);
+	pcat_cons_output_end(outer);
+	CHECK(record_sequence(record) == 102U, "2: after both ends %u", record_sequence(record));
+
+	/* 3: an abandoned ownership leaves the sequence odd; the next owner does not turn it even at once. */
+	outer = pcat_cons_output_begin();
+	CHECK((record_sequence(record) & 1U) == 1U, "3: after begin %u", record_sequence(record));
+	abandon();
+	CHECK((record_sequence(record) & 1U) == 1U, "3: after abandon %u", record_sequence(record));
+	outer = pcat_cons_output_begin();
+	CHECK((record_sequence(record) & 1U) == 1U, "3: after the next begin %u", record_sequence(record));
+	pcat_cons_output_end(outer);
+	CHECK((record_sequence(record) & 1U) == 0U, "3: after the next end %u", record_sequence(record));
+
+	/* 4: a write that changed the sequence behind the owner's back; the end goes to the next even value. */
+	outer = pcat_cons_output_begin();
+	pcat_console_output_test_set_sequence(200U);
+	pcat_cons_output_end(outer);
+	CHECK(record_sequence(record) == 202U, "4: after end %u", record_sequence(record));
+}
+
+static void
+t14(const char *name)
+{
+	const struct pcat_early_screen *record;
+
+	record = screen_setup(name, fb_pixels, FB_WIDTH, FB_HEIGHT);
+	if (record == NULL)
+		return;
+	pcat_console_output_test_suspend();
+	hal_putc('x');
+	CHECK(record->drawn == 0U, "drawn %u", record->drawn);
+	CHECK((record_sequence(record) & 1U) == 0U, "sequence %u is odd", record_sequence(record));
+}
+
+static void
+t15(const char *name)
+{
+	const struct pcat_early_screen *record;
+
+	record = screen_setup(name, fb_pixels, FB_WIDTH, FB_HEIGHT);
+	if (record == NULL)
+		return;
+	hal_putc('x');
+	CHECK(record->drawn == 1U, "before the release: drawn %u", record->drawn);
+	pcat_cons_framebuffer_release();
+	CHECK(record->drawn == 0U, "drawn %u", record->drawn);
+	CHECK((record_sequence(record) & 1U) == 0U, "sequence %u is odd", record_sequence(record));
+}
+
+static void
+t16(const char *name)
+{
+	const struct pcat_early_screen *record;
+	char line[8];
+	unsigned number;
+	unsigned column;
+	unsigned blank;
+
+	record = screen_setup(name, fb_pixels, FB_WIDTH, FB_HEIGHT);
+	if (record == NULL)
+		return;
+
+	/* 35 lines "L00".."L34" scroll the 30-row grid by six rows. */
+	for (number = 0; number < 35U; number++) {
+		line[0] = 'L';
+		line[1] = (char)('0' + number / 10U);
+		line[2] = (char)('0' + number % 10U);
+		line[3] = '\n';
+		line[4] = '\0';
+		for (column = 0; line[column] != '\0'; column++)
+			hal_putc(line[column]);
+	}
+
+	CHECK(record_cell(record, 0, 0) == (0x0700U | 'L'), "cell 0,0 is 0x%04x", record_cell(record, 0, 0));
+	CHECK(record_cell(record, 0, 1) == (0x0700U | '0'), "cell 0,1 is 0x%04x", record_cell(record, 0, 1));
+	CHECK(record_cell(record, 0, 2) == (0x0700U | '6'), "cell 0,2 is 0x%04x", record_cell(record, 0, 2));
+	CHECK(record_cell(record, 28, 0) == (0x0700U | 'L'), "cell 28,0 is 0x%04x", record_cell(record, 28, 0));
+	CHECK(record_cell(record, 28, 1) == (0x0700U | '3'), "cell 28,1 is 0x%04x", record_cell(record, 28, 1));
+	CHECK(record_cell(record, 28, 2) == (0x0700U | '4'), "cell 28,2 is 0x%04x", record_cell(record, 28, 2));
+	blank = 0;
+	for (column = 0; column < PCAT_EARLY_SCREEN_COLUMNS; column++) {
+		if (record_cell(record, 29, column) != 0x0720U)
+			blank++;
+	}
+	CHECK(blank == 0U, "%u cells of the last row are not blank", blank);
+	CHECK(record->cursor_row == 29U, "cursor row %u", record->cursor_row);
+	CHECK(record->cursor_column == 0U, "cursor column %u", record->cursor_column);
+}
+
+static void
+t17(const char *name)
+{
+	const struct pcat_early_screen *record;
+
+	/* Too narrow and too short. */
+	record = screen_setup(name, fb_pixels, 320U, 200U);
+	if (record == NULL)
+		return;
+	hal_putc('Z');
+
+	CHECK(record->version == PCAT_EARLY_SCREEN_VERSION, "320x200: version %u", record->version);
+	CHECK(record->drawn == 0U, "320x200: drawn %u", record->drawn);
+	CHECK(record->physical == 0U, "320x200: physical %llu", (unsigned long long)record->physical);
+	CHECK(record->width == 0U, "320x200: width %u", record->width);
+	CHECK(record->height == 0U, "320x200: height %u", record->height);
+	CHECK(record->stride == 0U, "320x200: stride %u", record->stride);
+	CHECK((record_sequence(record) & 1U) == 0U, "320x200: sequence %u is odd", record_sequence(record));
+
+	/* Wide enough but too short: the height alone refuses it. */
+	record = screen_setup(name, fb_pixels, 640U, 400U);
+	hal_putc('Z');
+	CHECK(record->drawn == 0U, "640x400: drawn %u", record->drawn);
+	CHECK(record->width == 0U, "640x400: width %u", record->width);
+	CHECK(record->height == 0U, "640x400: height %u", record->height);
+	CHECK(record->stride == 0U, "640x400: stride %u", record->stride);
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *name;
 
 	if (argc < 2) {
-		printf("usage: %s T1..T8\n", argv[0]);
+		printf("usage: %s T1..T17\n", argv[0]);
 		return 2;
 	}
 	name = argv[1];
@@ -580,6 +926,24 @@ main(int argc, char **argv)
 		t7(name);
 	else if (strcmp(name, "T8") == 0)
 		t8(name);
+	else if (strcmp(name, "T9") == 0)
+		t9(name);
+	else if (strcmp(name, "T10") == 0)
+		t10(name);
+	else if (strcmp(name, "T11") == 0)
+		t11(name);
+	else if (strcmp(name, "T12") == 0)
+		t12(name);
+	else if (strcmp(name, "T13") == 0)
+		t13(name);
+	else if (strcmp(name, "T14") == 0)
+		t14(name);
+	else if (strcmp(name, "T15") == 0)
+		t15(name);
+	else if (strcmp(name, "T16") == 0)
+		t16(name);
+	else if (strcmp(name, "T17") == 0)
+		t17(name);
 	else {
 		printf("unknown case %s\n", name);
 		return 2;

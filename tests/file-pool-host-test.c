@@ -965,6 +965,70 @@ test_file_alloc(void)
 	CHECK(file_count() == 0U);
 }
 
+/*
+ * The number a description is given when it is taken tells it apart from
+ * every other, however its place is reused, and says nothing of its address.
+ */
+static void
+test_file_serial(void)
+{
+	static struct file *held[64];
+	uint64_t serial[64];
+	uint64_t first;
+	uint64_t previous;
+	unsigned i;
+	unsigned j;
+
+	pool_fresh(256U);
+
+	/* Every taken description has a number that is not zero and not shared. */
+	for (i = 0; i < 64U; i++) {
+		held[i] = file_alloc();
+		CHECK(held[i] != NULL);
+		serial[i] = held[i]->f_serial;
+		CHECK(serial[i] != 0U);
+	}
+	for (i = 0; i < 64U; i++) {
+		for (j = i + 1U; j < 64U; j++)
+			CHECK(serial[i] != serial[j]);
+	}
+
+	/* The numbers count up by one: they are not made from the address. */
+	CHECK(serial[0] == 1U);
+	for (i = 1; i < 64U; i++)
+		CHECK(serial[i] == serial[i - 1U] + 1U);
+	for (i = 0; i < 64U; i++) {
+		CHECK(serial[i] != (uint64_t)(uintptr_t)held[i]);
+		CHECK(serial[i] != (uint64_t)((uintptr_t)held[i] /
+		    sizeof(*held[i])));
+	}
+
+	/* A reference to the same description keeps its number. */
+	first = held[0]->f_serial;
+	file_ref(held[0]);
+	CHECK(held[0]->f_serial == first);
+	refcount_put(&held[0]->f_refs);
+	CHECK(held[0]->f_serial == first);
+
+	/* A place given back and taken again gets a new number. */
+	previous = held[63]->f_serial;
+	file_free(held[63]);
+	held[63] = file_alloc();
+	CHECK(held[63] != NULL);
+	CHECK(held[63]->f_serial > previous);
+
+	/* The privileged class counts on the same line. */
+	previous = held[63]->f_serial;
+	file_free(held[0]);
+	held[0] = file_alloc_privileged();
+	CHECK(held[0] != NULL);
+	CHECK(held[0]->f_serial == previous + 1U);
+
+	for (i = 0; i < 64U; i++)
+		file_free(held[i]);
+	CHECK(file_count() == 0U);
+}
+
 static void
 test_init(void)
 {
@@ -1328,6 +1392,8 @@ test_file_limit_parameter(void)
 int
 main(void)
 {
+	/* First, so that the first number ever given is the one it sees. */
+	test_file_serial();
 	test_limit_table();
 	test_reserve();
 	test_limit_and_reserve();

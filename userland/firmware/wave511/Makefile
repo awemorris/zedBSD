@@ -68,15 +68,6 @@ override WAVE511_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override WAVE511_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,wave511-firmware,$(WAVE511_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/wave511/wave511-firmware.notice,LICENSE.txt,$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.txt,3,$(WAVE511_FIRMWARE_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.txt,4,$(WAVE511_FIRMWARE_FILES)),$(WAVE511_FIRMWARE_ZEDBSD_URL),$(WAVE511_FIRMWARE_BASE_URL)/$(call ZEDBSD_FIRMWARE_FIELD,LICENSE.txt,2,$(WAVE511_FIRMWARE_FILES))$(WAVE511_FIRMWARE_URL_SUFFIX),$(WAVE511_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,wave511-firmware,$(filter wave511-firmware,$(ZEDBSD_USER_PROGRAMS)),$(WAVE511_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(WAVE511_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error wave511-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter wave511-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: wave511-firmware-license
-firmware-licenses-pending: wave511-firmware-license-pending
-endif
 .PHONY: wave511-firmware-license wave511-firmware-license-pending
 wave511-firmware-license:
 	@if test ! -d '$(WAVE511_FIRMWARE_CACHE_DIR)'; then $(WAVE511_FIRMWARE_LICENSE_COMMAND); fi
@@ -166,7 +157,7 @@ wave511-firmware-cache:
 	repository='$(WAVE511_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(WAVE511_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

@@ -24,9 +24,9 @@ computers with touch displays.
 
 ## Current Status
 
-- Under UAT for the production release `27.01`.
-- UAT images are publicly available.
-- Once installed, you can upgrade UAT rootfs via `Settings`.
+- Under UAT for the production release `27.01` (images are publicly available)
+- Contains 5.3 million lines of code in C (August 2026 to December 2026)
+- 452 design&implementation tickets, 995 bug tickets (August 2026 to December 2026)
 
 ---
 
@@ -67,11 +67,11 @@ Note that our retro and minor targets are for portability demonstration only.
 
 ---
 
-Intel GPU driver is tested on:
+Intel GPU drivers (i915 and xe) are tested on:
 
 | Model              | GPU                    | GPU GEN              |
 |--------------------|------------------------|----------------------|
-| Core Ultra 5 228V  | Intel Iris Xe Graphics | Xe2-LPG (Lunar Lake) |
+| Core Ultra 5 228V  | Intel Arc 130V         | Xe2-LPG (Lunar Lake) |
 | Core i5 1235U      | Intel Iris Xe Graphics | Gen12 Xe-LP ADL      |
 | Core i5 1135G7     | Intel Iris Xe Graphics | Gen12 Xe-LP TGL      |
 | Core i5 8265U      | Intel UHD 620          | Gen9.5               |

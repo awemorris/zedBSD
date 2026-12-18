@@ -47,6 +47,7 @@
 #define GHCI_REG_RING_RPTR		0x034U
 #define GHCI_REG_IRQ_STATUS		0x038U
 #define GHCI_REG_IRQ_ENABLE		0x03CU
+#define GHCI_REG_FENCE_LAST		0x070U
 #define GHCI_REG_WDT_CYCLES		0x048U
 #define GHCI_REG_SESSION_ACTIVE		0x058U
 #define GHCI_REG_FAULT_SESSION		0x05CU
@@ -63,6 +64,29 @@
 #define GHCI_REG_PROT_TABLE_HI		0x1DCU
 
 #define GHCI_PROT_TABLE_ENABLE		(1U << 0)
+
+/*
+ * The CPFW window, present when BOOT_CAPS[4] is set: the core that runs
+ * the command processor's firmware is held stopped after power-on and
+ * after every CTRL.RESET, and the driver starts it with RUN before it
+ * sets CTRL.RUN.  STATUS says whether an image is present (READY), whether
+ * the core faulted (FAULT), whether it is stopped (STOPPED) and, in
+ * [15:8], the firmware's state, which is 0 until the firmware has
+ * started.  VERSION is written by the firmware when it starts.
+ *
+ * Values referenced: lumiere-gpu 15191482 ghci.md (section 4.3, CPFW_CTRL
+ * 0x170 [1] RUN, CPFW_STATUS 0x174 [0] READY [1] FAULT [3] STOPPED [15:8]
+ * state, CPFW_VERSION 0x178; include/atg1_regs.vh, the same offsets).
+ */
+#define GHCI_REG_CPFW_CTRL		0x170U
+#define GHCI_REG_CPFW_STATUS		0x174U
+#define GHCI_REG_CPFW_VERSION		0x178U
+#define GHCI_CP_FW_CTRL_RUN		(1U << 1)
+#define GHCI_CP_FW_STATUS_READY		(1U << 0)
+#define GHCI_CP_FW_STATUS_FAULT		(1U << 1)
+#define GHCI_CP_FW_STATUS_STOPPED	(1U << 3)
+#define GHCI_CP_FW_STATUS_STATE_SHIFT	8U
+#define GHCI_CP_FW_STATUS_STATE_MASK	0xFFU
 
 /* MEM_WINDOW_CTRL[0]: the host-visible local window is open. */
 #define GHCI_MEM_WINDOW_ENABLE		(1U << 0)
@@ -219,6 +243,9 @@
 #define GHCI_CAP_GSI1			(1U << 7)
 #define GHCI_CAP_PHYS_LANES_SHIFT	8U
 #define GHCI_CAP_NUM_SU_SHIFT		16U
+
+/* The lanes of one warp: a warp of a workgroup holds this many invocations. */
+#define GHCI_WARP_LANES			32U
 #define GHCI_CAP_PROT			(1U << 24)
 #define GHCI_CAP_TEX_FFILT		(1U << 25)
 #define GHCI_CAP_ROP_PACK		(1U << 26)
@@ -513,6 +540,7 @@ struct ghci_caps {
 	uint32_t resident_warps;
 	uint32_t lane_registers;
 	uint32_t num_su;
+	uint32_t group_warps;
 	uint32_t max_mrt;
 	uint32_t max_color;
 	uint32_t fmt_limits;
@@ -582,7 +610,8 @@ enum ghci_caps_flag {
 	GHCI_HAS_TEX_TRILINEAR,
 	GHCI_HAS_GEOMETRY_SHADER,
 	GHCI_HAS_TESSELLATION,
-	GHCI_HAS_STREAM_OUT
+	GHCI_HAS_STREAM_OUT,
+	GHCI_HAS_TRANSCENDENTAL
 };
 
 int ghci_caps_identify(const uint32_t *window);

@@ -6,11 +6,12 @@
  */
 
 /*
- * The C10 and C20 PHYs of display 20 (see cx0.h).
+ * The C10 and C20 PHYs of displays 14 and 20 (see cx0.h).
  *
  * On display 20 every port's PHY registers sit in the PICA, one 0x200
- * block per port: the Type-C ports first, then A and B after them.  A
- * block holds the port's buffer controls, its AUX channel, the message
+ * block per port: the Type-C ports first, then A and B after them.  On
+ * display 14 ports A and B keep their registers apart, at 0x64000 and
+ * 0x64100.  A block holds the port's buffer controls, its AUX channel, the message
  * bus of each PHY lane, the message bus timers and the clock control.
  *
  * A message bus transaction waits for the lane's bus to be idle, writes
@@ -30,6 +31,7 @@
 #include "dp.h"
 #include "ports.h"
 #include "power-well.h"
+#include "../platform.h"
 #include <kern/kcrt.h>
 
 #include <kern/clock.h>
@@ -66,6 +68,27 @@
 #define XE_CX0_CLOCK			0x60U
 #define XE_CX0_VALFREQ			0x64030U
 #define XE_CX0_VALFREQ_STRIDE		0x100U
+
+/*
+ * Ports A and B's register blocks on a display with XE_DISPLAY_LEGACY_AB
+ * (display 14): 0x100 apart from 0x64000, each with the three buffer
+ * controls, the message bus control, status and timer, and the clock
+ * control at offsets of their own.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_cx0_phy_regs.h
+ * lines 35 to 190 (_XELPDP_PORT_BUF_CTL1_LN0_A, _XELPDP_PORT_M2P_MSGBUS_CTL_LN0_A,
+ * _XELPDP_PORT_MSGBUS_TIMER_LN0_A, _XELPDP_PORT_CLOCK_CTL_A and their B
+ * counterparts).
+ */
+#define XE_CX0_LEGACY_A			0x64000U
+#define XE_CX0_LEGACY_STRIDE		0x100U
+#define XE_CX0_LEGACY_BUF_CTL1		0x04U
+#define XE_CX0_LEGACY_BUF_CTL2		0x08U
+#define XE_CX0_LEGACY_BUF_CTL3		0x0cU
+#define XE_CX0_LEGACY_M2P		0x40U
+#define XE_CX0_LEGACY_P2M		0x48U
+#define XE_CX0_LEGACY_TIMER		0xd8U
+#define XE_CX0_LEGACY_CLOCK		0xe0U
 
 /*
  * The message bus: the command's pending flag, type (1 write
@@ -168,6 +191,8 @@
 #define XE_CX0_LANE1_CLOCK		0x00000100U
 #define XE_CX0_SSC_PLLA			0x00000002U
 #define XE_CX0_SSC_PLLB			0x00000001U
+#define XE_CX0_UHBR10_KHZ		1000000U
+#define XE_CX0_UHBR20_KHZ		2000000U
 
 /*
  * The waits, in microseconds: the message bus (its slow wait, 1 ms), the
@@ -175,22 +200,22 @@
  * reset start, a power-down update, the reset end (15 ms) and the
  * reference clock.
  *
- * Values referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_cx0_phy_regs.h
- * (XELPDP_MSGBUS_TIMEOUT_SLOW, XELPDP_PCLK_PLL_ENABLE_TIMEOUT_US,
+ * Values referenced: Linux 7.2
+ * drivers/gpu/drm/i915/display/intel_cx0_phy_regs.h lines 77 to 84
+ * (XELPDP_MSGBUS_TIMEOUT_MS, XELPDP_PCLK_PLL_ENABLE_TIMEOUT_US,
  * XELPDP_PCLK_PLL_DISABLE_TIMEOUT_US, XELPDP_PORT_BUF_SOC_READY_TIMEOUT_US,
  * XELPDP_PORT_RESET_START_TIMEOUT_US,
- * XELPDP_PORT_POWERDOWN_UPDATE_TIMEOUT_US, XELPDP_PORT_RESET_END_TIMEOUT,
+ * XELPDP_PORT_POWERDOWN_UPDATE_TIMEOUT_MS, XELPDP_PORT_RESET_END_TIMEOUT_MS,
  * XELPDP_REFCLK_ENABLE_TIMEOUT_US).
  */
 #define XE_CX0_BUS_US			1000U
 #define XE_CX0_PLL_ON_US		3200U
 #define XE_CX0_PLL_OFF_US		20U
 #define XE_CX0_SOC_READY_US		100U
-#define XE_CX0_RESET_START_US		5U
-#define XE_CX0_UPDATE_US		100U
+#define XE_CX0_RESET_START_US		10U
+#define XE_CX0_UPDATE_US		2000U
 #define XE_CX0_RESET_END_US		15000U
-#define XE_CX0_REFCLK_US		1U
+#define XE_CX0_REFCLK_US		10U
 
 /* How often a message bus transaction is tried. */
 #define XE_CX0_BUS_TRIES		3U
@@ -310,7 +335,7 @@
  * V2I 2 in bits 15:14, the gain-scaled proportional 30 and integral 28,
  * the fractional enable bit 13, up spread bit 9, the HDMI divider 1 in
  * bits 2:0); the transmitter words (display 20's TX_MISC 5, DCC range 8,
- * DCC bypass, termination 4).
+ * DCC bypass, termination 4; drv_xe_c20_hdmi_tx1() has the display's).
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_cx0_phy_regs.h (REFCLK_38_4_MHZ,
@@ -347,7 +372,10 @@
 #define XE_C20_UP_SPREAD		0x0200U
 #define XE_C20_HDMI_DIV_1		1U
 #define XE_C20_HDMI_TX0			0xbe88U
-#define XE_C20_HDMI_TX1			(5U | (8U << 8) | 0x1000U | (4U << 13))
+#define XE_C20_HDMI_TX1_DISPLAY20	(5U | (8U << 8) | 0x1000U | (4U << 13))
+#define XE_C20_HDMI_TX1_MISC7		7U
+#define XE_C20_HDMI_TX1_MISC3		3U
+#define XE_C20_HDMI_TX1_FIXED		((8U << 8) | 0x1000U | (2U << 13))
 #define XE_C20_HDMI_CMN0		0x0500U
 #define XE_C20_HDMI_CMN1		0x0005U
 #define XE_C20_HDMI_MIN_KHZ		25175U
@@ -416,14 +444,14 @@ static const struct xe_cx0_level xe_c20_hdmi_levels[XE_CX0_HDMI_LEVELS] = {
 	{ 48U, 0U, 0U }, { 38U, 4U, 6U }, { 36U, 4U, 8U }, { 34U, 4U, 10U }, { 32U, 4U, 12U }
 };
 
-static uint32_t xe_cx0_reg(const struct xe_cx0 *phy, uint32_t offset, unsigned lane);
+static uint32_t xe_cx0_reg(const struct xe_cx0 *phy, unsigned which, unsigned lane);
 static void xe_cx0_bus_timer(struct xe_cx0 *phy);
 static void xe_cx0_bus_reset(struct xe_cx0 *phy, unsigned lane);
 static int xe_cx0_wait_ack(struct xe_cx0 *phy, unsigned lane, unsigned type, uint32_t *answer);
 static int xe_cx0_read_once(struct xe_cx0 *phy, unsigned lane, uint16_t address, uint8_t *value);
 static int xe_cx0_write_once(struct xe_cx0 *phy, unsigned lane, uint16_t address, uint8_t value, int committed);
 static int xe_c20_sram_write(struct xe_cx0 *phy, uint16_t address, uint16_t value);
-static void xe_cx0_clock_mux(struct xe_cx0 *phy);
+static void xe_cx0_clock_mux(struct xe_cx0 *phy, unsigned ssc, uint32_t port_clock_khz);
 static void xe_cx0_lane_reset(struct xe_cx0 *phy);
 static void xe_cx0_powerdown(struct xe_cx0 *phy, unsigned lanes, unsigned state);
 static int xe_c10_program(struct xe_cx0 *phy, const struct xe_c10_pll *pll);
@@ -444,9 +472,10 @@ drv_xe_cx0_init(
 	unsigned reversal)
 {
 	uint32_t base;
+	unsigned which;
 
-	/* A DDI display 20 lacks. */
-	base = drv_xe_cx0_base(ddi);
+	/* A DDI the display lacks. */
+	base = drv_xe_cx0_base(drv_xe_de_traits(de), ddi);
 	if (base == 0U)
 		return EINVAL;
 
@@ -455,6 +484,8 @@ drv_xe_cx0_init(
 	phy->de = de;
 	phy->ddi = ddi;
 	phy->base = base;
+	for (which = 0U; which < XE_CX0_REGISTERS; which++)
+		phy->regs[which] = drv_xe_cx0_register(drv_xe_de_traits(de), ddi, which);
 	if (ddi == XE_PORT_A || ddi == XE_PORT_B)
 		phy->c10 = 1U;
 	phy->owned = owned & XE_CX0_BOTH_LANES;
@@ -603,8 +634,8 @@ drv_xe_cx0_enable(
 	/* The message bus timer, for the reads and writes that follow. */
 	xe_cx0_bus_timer(phy);
 
-	/* 1. The port's clock muxes and gating, no spread spectrum. */
-	xe_cx0_clock_mux(phy);
+	/* 1. The port's clock muxes and gating, the spread spectrum the PLL's settings say. */
+	xe_cx0_clock_mux(phy, pll->ssc, pll->clock_khz);
 
 	/* 2. The lanes out of reset. */
 	xe_cx0_lane_reset(phy);
@@ -635,11 +666,11 @@ drv_xe_cx0_enable(
 		maxpclk = XE_CX0_LANE1;
 	request = xe_cx0_lanes_bits(maxpclk, XE_CX0_PLL_REQUEST_LANE0, XE_CX0_LANE_CLOCK_SHIFT);
 	(void)drv_xe_de_rmw(phy->de,
-	    xe_cx0_reg(phy, XE_CX0_CLOCK, 0U),
+	    xe_cx0_reg(phy, XE_CX0_REGISTER_CLOCK, 0U),
 	    xe_cx0_lanes_bits(XE_CX0_BOTH_LANES, XE_CX0_PLL_REQUEST_LANE0, XE_CX0_LANE_CLOCK_SHIFT),
 	    request);
 	error = drv_xe_de_wait(phy->de,
-	    xe_cx0_reg(phy, XE_CX0_CLOCK, 0U),
+	    xe_cx0_reg(phy, XE_CX0_REGISTER_CLOCK, 0U),
 	    xe_cx0_lanes_bits(XE_CX0_BOTH_LANES, XE_CX0_PLL_ACK_LANE0, XE_CX0_LANE_CLOCK_SHIFT),
 	    xe_cx0_lanes_bits(maxpclk, XE_CX0_PLL_ACK_LANE0, XE_CX0_LANE_CLOCK_SHIFT),
 	    XE_CX0_PLL_ON_US,
@@ -647,6 +678,12 @@ drv_xe_cx0_enable(
 	if (error != 0) {
 		kern_logf("xe: phy: DDI %u: the PLL did not lock at %u kHz (clock control 0x%08x)\n", phy->ddi, (unsigned)pll->clock_khz, (unsigned)last);
 		return ETIMEDOUT;
+	}
+
+	/* 12. A C10 PHY driving HDMI: the lanes' power-down toggled P0, then P2, against their skew. */
+	if (phy->c10 && pll->signal == XE_CX0_HDMI) {
+		xe_cx0_powerdown(phy, XE_CX0_BOTH_LANES, XE_CX0_STATE_ACTIVE);
+		xe_cx0_powerdown(phy, XE_CX0_BOTH_LANES, XE_CX0_STATE_READY);
 	}
 
 	/* Succeeded: the port clock runs. */
@@ -680,7 +717,7 @@ drv_xe_cx0_disable(
 	xe_cx0_powerdown(phy, XE_CX0_BOTH_LANES, state);
 
 	/* 3. The PLL and reference clock requests off, 4. the frequency 0, 5. the acknowledgments gone. */
-	clock = xe_cx0_reg(phy, XE_CX0_CLOCK, 0U);
+	clock = xe_cx0_reg(phy, XE_CX0_REGISTER_CLOCK, 0U);
 	(void)drv_xe_de_rmw(phy->de,
 	    clock,
 	    xe_cx0_lanes_bits(XE_CX0_BOTH_LANES, XE_CX0_PLL_REQUEST_LANE0, XE_CX0_LANE_CLOCK_SHIFT) |
@@ -901,7 +938,7 @@ drv_xe_c20_hdmi_pll(
 	kern_memset(pll, 0, sizeof(*pll));
 	pll->clock_khz = clock_khz;
 	pll->tx[0] = XE_C20_HDMI_TX0;
-	pll->tx[1] = XE_C20_HDMI_TX1;
+	pll->tx[1] = drv_xe_c20_hdmi_tx1(0U);
 	pll->cmn[0] = XE_C20_HDMI_CMN0;
 	pll->cmn[1] = XE_C20_HDMI_CMN1;
 	pll->mpll[0] = (uint16_t)((tx_clk_div << XE_C20_TX_CLK_DIV_SHIFT) | ((2U * (unsigned)(multiplier >> 32)) & XE_C20_MULTIPLIER_MASK));
@@ -916,12 +953,46 @@ drv_xe_c20_hdmi_pll(
 	return 0;
 }
 
+/*
+ * Reports the C20 transmitter word 1 of an HDMI link: the miscellaneous
+ * control in bits 7:0 (5 on display 20, 7 on display 14, 3 on its
+ * U-series parts), DCC range 8 in bits 11:8, DCC bypass bit 12, and the
+ * termination in bits 15:13 (4 on display 20, 2 on display 14).
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * lines 2352 to 2373 (intel_c20_hdmi_tmds_tx_cgf_1()) and
+ * intel_cx0_phy_regs.h lines 342 to 349.
+ */
+uint16_t
+drv_xe_c20_hdmi_tx1(
+	uint32_t traits)
+{
+	uint32_t misc;
+
+	/* Display 20's. */
+	if ((traits & XE_DISPLAY_C20_HDMI_TERM2) == 0U)
+		return (uint16_t)XE_C20_HDMI_TX1_DISPLAY20;
+
+	/* Display 14's: control 7, or 3 on its U-series parts. */
+	misc = XE_C20_HDMI_TX1_MISC7;
+	if ((traits & XE_DISPLAY_C20_HDMI_MISC3) != 0U)
+		misc = XE_C20_HDMI_TX1_MISC3;
+
+	/* Succeeded: the word. */
+	return (uint16_t)(misc | XE_C20_HDMI_TX1_FIXED);
+}
+
 /* Reports a port's register block in the PICA. */
 uint32_t
 drv_xe_cx0_base(
+	uint32_t traits,
 	unsigned ddi)
 {
 	unsigned index;
+
+	/* Ports A and B of a display with their own registers: 0x100 apart. */
+	if ((traits & XE_DISPLAY_LEGACY_AB) != 0U && (ddi == XE_PORT_A || ddi == XE_PORT_B))
+		return XE_CX0_LEGACY_A + ddi * XE_CX0_LEGACY_STRIDE;
 
 	/* The Type-C ports keep their DDI index, A and B follow TC4. */
 	if (ddi >= XE_PORT_TC1 && ddi <= XE_PORT_TC4) {
@@ -934,6 +1005,65 @@ drv_xe_cx0_base(
 
 	/* Succeeded: the block. */
 	return XE_CX0_BLOCK_TC1 + (index - XE_PORT_TC1) * XE_CX0_BLOCK_STRIDE;
+}
+
+/* Reports the offset of one of a port's registers in the PICA. */
+uint32_t
+drv_xe_cx0_register(
+	uint32_t traits,
+	unsigned ddi,
+	unsigned which)
+{
+	uint32_t base;
+	int legacy;
+
+	/* A DDI without a block has no registers. */
+	base = drv_xe_cx0_base(traits, ddi);
+	if (base == 0U)
+		return 0U;
+
+	/* Ports A and B of a display with their own registers keep them at other offsets. */
+	legacy = (traits & XE_DISPLAY_LEGACY_AB) != 0U && (ddi == XE_PORT_A || ddi == XE_PORT_B);
+	if (legacy) {
+		switch (which) {
+		case XE_CX0_REGISTER_BUF_CTL1:
+			return base + XE_CX0_LEGACY_BUF_CTL1;
+		case XE_CX0_REGISTER_BUF_CTL2:
+			return base + XE_CX0_LEGACY_BUF_CTL2;
+		case XE_CX0_REGISTER_BUF_CTL3:
+			return base + XE_CX0_LEGACY_BUF_CTL3;
+		case XE_CX0_REGISTER_CLOCK:
+			return base + XE_CX0_LEGACY_CLOCK;
+		case XE_CX0_REGISTER_M2P:
+			return base + XE_CX0_LEGACY_M2P;
+		case XE_CX0_REGISTER_P2M:
+			return base + XE_CX0_LEGACY_P2M;
+		case XE_CX0_REGISTER_TIMER:
+			return base + XE_CX0_LEGACY_TIMER;
+		default:
+			return 0U;
+		}
+	}
+
+	/* Succeeded or not: the register's place in the block. */
+	switch (which) {
+	case XE_CX0_REGISTER_BUF_CTL1:
+		return base + XE_CX0_BUF_CTL1;
+	case XE_CX0_REGISTER_BUF_CTL2:
+		return base + XE_CX0_BUF_CTL2;
+	case XE_CX0_REGISTER_BUF_CTL3:
+		return base + XE_CX0_BUF_CTL3;
+	case XE_CX0_REGISTER_CLOCK:
+		return base + XE_CX0_CLOCK;
+	case XE_CX0_REGISTER_M2P:
+		return base + XE_CX0_M2P;
+	case XE_CX0_REGISTER_P2M:
+		return base + XE_CX0_P2M;
+	case XE_CX0_REGISTER_TIMER:
+		return base + XE_CX0_TIMER;
+	default:
+		return 0U;
+	}
 }
 
 /*
@@ -1004,11 +1134,11 @@ drv_xe_cx0_disabled_tx(
 static uint32_t
 xe_cx0_reg(
 	const struct xe_cx0 *phy,
-	uint32_t offset,
+	unsigned which,
 	unsigned lane)
 {
 	/* Succeeded: the register. */
-	return phy->base + offset + lane * 4U;
+	return phy->regs[which] + lane * 4U;
 }
 
 /*
@@ -1027,7 +1157,7 @@ xe_cx0_bus_timer(
 
 	/* Each lane's timer. */
 	for (lane = 0U; lane < 2U; lane++)
-		(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_TIMER, lane), XE_CX0_TIMER_MASK, XE_CX0_TIMER_VALUE);
+		(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_TIMER, lane), XE_CX0_TIMER_MASK, XE_CX0_TIMER_VALUE);
 }
 
 /*
@@ -1046,15 +1176,15 @@ xe_cx0_bus_reset(
 	int error;
 
 	/* The reset, until the bus is idle. */
-	drv_xe_de_write(phy->de, xe_cx0_reg(phy, XE_CX0_M2P, lane), XE_CX0_M2P_RESET);
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_M2P, lane), XE_CX0_M2P_RESET, 0U, XE_CX0_BUS_US, &last);
+	drv_xe_de_write(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane), XE_CX0_M2P_RESET);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane), XE_CX0_M2P_RESET, 0U, XE_CX0_BUS_US, &last);
 	if (error != 0) {
 		kern_logf("xe: phy: DDI %u lane %u: the message bus does not come out of reset\n", phy->ddi, lane);
 		return;
 	}
 
 	/* The answer's flags cleared (written back as ones). */
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_P2M, lane), 0U, XE_CX0_P2M_READY | XE_CX0_P2M_ERROR);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_P2M, lane), 0U, XE_CX0_P2M_READY | XE_CX0_P2M_ERROR);
 }
 
 /*
@@ -1074,7 +1204,7 @@ xe_cx0_wait_ack(
 	int error;
 
 	/* The answer, ready. */
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_P2M, lane), XE_CX0_P2M_READY, XE_CX0_P2M_READY, XE_CX0_BUS_US, answer);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_P2M, lane), XE_CX0_P2M_READY, XE_CX0_P2M_READY, XE_CX0_BUS_US, answer);
 	if (error != 0) {
 		xe_cx0_bus_reset(phy, lane);
 		return ETIMEDOUT;
@@ -1109,20 +1239,20 @@ xe_cx0_read_once(
 	int error;
 
 	/* The bus idle. */
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
 	if (error != 0) {
 		xe_cx0_bus_reset(phy, lane);
 		return ETIMEDOUT;
 	}
 
 	/* The read and its answer. */
-	drv_xe_de_write(phy->de, xe_cx0_reg(phy, XE_CX0_M2P, lane), XE_CX0_M2P_PENDING | XE_CX0_M2P_READ | (address & XE_CX0_M2P_ADDRESS_MASK));
+	drv_xe_de_write(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane), XE_CX0_M2P_PENDING | XE_CX0_M2P_READ | (address & XE_CX0_M2P_ADDRESS_MASK));
 	error = xe_cx0_wait_ack(phy, lane, XE_CX0_P2M_READ_ACK, &answer);
 	if (error != 0)
 		return error;
 
 	/* The answer taken, and the bus reset to a known state (display 20 needs it). */
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_P2M, lane), 0U, XE_CX0_P2M_READY | XE_CX0_P2M_ERROR);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_P2M, lane), 0U, XE_CX0_P2M_READY | XE_CX0_P2M_ERROR);
 	xe_cx0_bus_reset(phy, lane);
 
 	/* Succeeded: the byte. */
@@ -1152,7 +1282,7 @@ xe_cx0_write_once(
 	int error;
 
 	/* The bus idle. */
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
 	if (error != 0) {
 		xe_cx0_bus_reset(phy, lane);
 		return ETIMEDOUT;
@@ -1163,9 +1293,9 @@ xe_cx0_write_once(
 	if (committed)
 		command = XE_CX0_M2P_WRITE_COMMITTED;
 	drv_xe_de_write(phy->de,
-	    xe_cx0_reg(phy, XE_CX0_M2P, lane),
+	    xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane),
 	    XE_CX0_M2P_PENDING | command | ((uint32_t)value << XE_CX0_M2P_DATA_SHIFT) | (address & XE_CX0_M2P_ADDRESS_MASK));
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
 	if (error != 0) {
 		xe_cx0_bus_reset(phy, lane);
 		return ETIMEDOUT;
@@ -1176,13 +1306,13 @@ xe_cx0_write_once(
 		error = xe_cx0_wait_ack(phy, lane, XE_CX0_P2M_WRITE_ACK, &answer);
 		if (error != 0)
 			return error;
-	} else if ((drv_xe_de_read(phy->de, xe_cx0_reg(phy, XE_CX0_P2M, lane)) & XE_CX0_P2M_ERROR) != 0U) {
+	} else if ((drv_xe_de_read(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_P2M, lane)) & XE_CX0_P2M_ERROR) != 0U) {
 		xe_cx0_bus_reset(phy, lane);
 		return EIO;
 	}
 
 	/* The flag cleared, and the bus reset to a known state. */
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_P2M, lane), 0U, XE_CX0_P2M_READY | XE_CX0_P2M_ERROR);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_P2M, lane), 0U, XE_CX0_P2M_READY | XE_CX0_P2M_ERROR);
 	xe_cx0_bus_reset(phy, lane);
 
 	/* Succeeded: the byte is written. */
@@ -1221,7 +1351,9 @@ xe_c20_sram_write(
 
 /*
  * Sets the port's clock muxes: the lane reversal, the forward clock
- * ungated, the PHY's maximum PCLK as the DDI clock, no spread spectrum.
+ * ungated, the PHY's maximum PCLK as the DDI clock, and the spread
+ * spectrum of the PLL the link uses when ssc is nonzero (the second PLL,
+ * the first for the 10 and 20 Gbps rates).
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_cx0_phy.c
@@ -1229,7 +1361,9 @@ xe_c20_sram_write(
  */
 static void
 xe_cx0_clock_mux(
-	struct xe_cx0 *phy)
+	struct xe_cx0 *phy,
+	unsigned ssc,
+	uint32_t port_clock_khz)
 {
 	uint32_t value;
 
@@ -1237,14 +1371,23 @@ xe_cx0_clock_mux(
 	value = 0U;
 	if (phy->reversal)
 		value = XE_CX0_REVERSAL;
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL1, 0U), XE_CX0_REVERSAL, value);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL1, 0U), XE_CX0_REVERSAL, value);
 
 	/* The muxes. */
 	value = XE_CX0_FORWARD_UNGATE | XE_CX0_CLOCK_SELECT_MAXPCLK;
 	if (phy->reversal)
 		value |= XE_CX0_LANE1_CLOCK;
+
+	/* The spread spectrum of the PLL the rate uses. */
+	if (ssc != 0U) {
+		if (port_clock_khz == XE_CX0_UHBR10_KHZ || port_clock_khz == XE_CX0_UHBR20_KHZ) {
+			value |= XE_CX0_SSC_PLLA;
+		} else {
+			value |= XE_CX0_SSC_PLLB;
+		}
+	}
 	(void)drv_xe_de_rmw(phy->de,
-	    xe_cx0_reg(phy, XE_CX0_CLOCK, 0U),
+	    xe_cx0_reg(phy, XE_CX0_REGISTER_CLOCK, 0U),
 	    XE_CX0_LANE1_CLOCK | XE_CX0_FORWARD_UNGATE | XE_CX0_CLOCK_SELECT_MASK | XE_CX0_SSC_PLLA | XE_CX0_SSC_PLLB,
 	    value);
 }
@@ -1281,23 +1424,23 @@ xe_cx0_lane_reset(
 		lane = XE_CX0_LANE1;
 
 	/* The PHY ready after the SoC's reset. */
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL1, 0U), XE_CX0_SOC_READY, XE_CX0_SOC_READY, XE_CX0_SOC_READY_US, &last);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL1, 0U), XE_CX0_SOC_READY, XE_CX0_SOC_READY, XE_CX0_SOC_READY_US, &last);
 	if (error != 0)
 		kern_logf("xe: phy: DDI %u: the PHY is not ready after the SoC reset (0x%08x)\n", phy->ddi, (unsigned)last);
 
 	/* The pipes in reset. */
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL2, 0U), reset, reset);
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL2, 0U), status, status, XE_CX0_RESET_START_US, &last);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL2, 0U), reset, reset);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL2, 0U), status, status, XE_CX0_RESET_START_US, &last);
 	if (error != 0)
 		kern_logf("xe: phy: DDI %u: the lanes did not enter reset (0x%08x)\n", phy->ddi, (unsigned)last);
 
 	/* The reference clock on the clock's lane. */
 	(void)drv_xe_de_rmw(phy->de,
-	    xe_cx0_reg(phy, XE_CX0_CLOCK, 0U),
+	    xe_cx0_reg(phy, XE_CX0_REGISTER_CLOCK, 0U),
 	    xe_cx0_lanes_bits(phy->owned, XE_CX0_REFCLK_REQUEST_LANE0, XE_CX0_LANE_CLOCK_SHIFT),
 	    xe_cx0_lanes_bits(lane, XE_CX0_REFCLK_REQUEST_LANE0, XE_CX0_LANE_CLOCK_SHIFT));
 	error = drv_xe_de_wait(phy->de,
-	    xe_cx0_reg(phy, XE_CX0_CLOCK, 0U),
+	    xe_cx0_reg(phy, XE_CX0_REGISTER_CLOCK, 0U),
 	    xe_cx0_lanes_bits(phy->owned, XE_CX0_REFCLK_ACK_LANE0, XE_CX0_LANE_CLOCK_SHIFT),
 	    xe_cx0_lanes_bits(lane, XE_CX0_REFCLK_ACK_LANE0, XE_CX0_LANE_CLOCK_SHIFT),
 	    XE_CX0_REFCLK_US,
@@ -1307,12 +1450,12 @@ xe_cx0_lane_reset(
 
 	/* The reset power state, then the ready and active states. */
 	xe_cx0_powerdown(phy, XE_CX0_BOTH_LANES, XE_CX0_STATE_RESET);
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL2, 0U), XE_CX0_READY_STATE_MASK, XE_CX0_STATE_READY << XE_CX0_READY_STATE_SHIFT);
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL3, 0U), XE_CX0_ACTIVE_STATE_MASK | XE_CX0_STAGGER_MASK, XE_CX0_STATE_ACTIVE);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL2, 0U), XE_CX0_READY_STATE_MASK, XE_CX0_STATE_READY << XE_CX0_READY_STATE_SHIFT);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL3, 0U), XE_CX0_ACTIVE_STATE_MASK | XE_CX0_STAGGER_MASK, XE_CX0_STATE_ACTIVE);
 
 	/* The pipes out of reset. */
-	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL2, 0U), reset, 0U);
-	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_BUF_CTL2, 0U), status, 0U, XE_CX0_RESET_END_US, &last);
+	(void)drv_xe_de_rmw(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL2, 0U), reset, 0U);
+	error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL2, 0U), status, 0U, XE_CX0_RESET_END_US, &last);
 	if (error != 0)
 		kern_logf("xe: phy: DDI %u: the lanes did not leave reset (0x%08x)\n", phy->ddi, (unsigned)last);
 }
@@ -1339,7 +1482,7 @@ xe_cx0_powerdown(
 	int error;
 
 	/* The new state of the lanes, the others' cleared. */
-	control = xe_cx0_reg(phy, XE_CX0_BUF_CTL2, 0U);
+	control = xe_cx0_reg(phy, XE_CX0_REGISTER_BUF_CTL2, 0U);
 	states = 0U;
 	if ((lanes & XE_CX0_LANE0) != 0U)
 		states |= (state & XE_CX0_NEW_STATE_MASK) << XE_CX0_NEW_STATE_LANE0_SHIFT;
@@ -1354,7 +1497,7 @@ xe_cx0_powerdown(
 	for (lane = 0U; lane < 2U; lane++) {
 		if ((lanes & (1U << lane)) == 0U)
 			continue;
-		error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
+		error = drv_xe_de_wait(phy->de, xe_cx0_reg(phy, XE_CX0_REGISTER_M2P, lane), XE_CX0_M2P_PENDING, 0U, XE_CX0_BUS_US, &last);
 		if (error != 0)
 			xe_cx0_bus_reset(phy, lane);
 	}
@@ -1439,6 +1582,7 @@ xe_c20_program(
 	unsigned words;
 	unsigned rate;
 	unsigned index;
+	uint16_t word;
 	int context;
 	int error;
 
@@ -1476,8 +1620,14 @@ xe_c20_program(
 		if ((state->tx[0] & XE_C20_USE_MPLLB) != 0U)
 			mpll_base = XE_C20_B_MPLLB;
 	}
-	for (index = 0U; index < 3U && error == 0; index++)
-		error = xe_c20_sram_write(phy, (uint16_t)(tx_base - index), state->tx[index]);
+	for (index = 0U; index < 3U && error == 0; index++) {
+		word = state->tx[index];
+
+		/* An HDMI link's transmitter word 1 is the display's. */
+		if (pll->signal == XE_CX0_HDMI && index == 1U)
+			word = drv_xe_c20_hdmi_tx1(drv_xe_de_traits(phy->de));
+		error = xe_c20_sram_write(phy, (uint16_t)(tx_base - index), word);
+	}
 	for (index = 0U; index < 4U && error == 0; index++)
 		error = xe_c20_sram_write(phy, (uint16_t)(cmn_base - index), state->cmn[index]);
 	for (index = 0U; index < words && error == 0; index++)
@@ -1615,4 +1765,46 @@ xe_cx0_log2(
 
 	/* Succeeded: the logarithm. */
 	return bits;
+}
+
+/*
+ * Reads a C10 PHY's PLL as it runs.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * (intel_c10pll_readout_hw_state()).
+ */
+int
+drv_xe_cx0_c10_readout(
+	struct xe_cx0 *phy,
+	struct xe_c10_pll *pll)
+{
+	unsigned index;
+	int error;
+
+	/* The result starts empty; the clock is the caller's. */
+	kern_memset(pll, 0, sizeof(*pll));
+
+	/* The vendor registers reachable over the bus, on lane 0 only. */
+	error = drv_xe_cx0_rmw(phy, XE_CX0_LANE0, XE_C10_CONTROL, 0U, XE_C10_CONTROL_BUS, 1);
+	if (error != 0)
+		return error;
+
+	/* The twenty PLL registers, from lane 0 whatever the lane reversal. */
+	for (index = 0U; index < 20U; index++) {
+		error = drv_xe_cx0_read(phy, 0U, (uint16_t)(XE_C10_PLL + index), &pll->pll[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The common and transmitter registers. */
+	error = drv_xe_cx0_read(phy, 0U, XE_C10_CMN, &pll->cmn);
+	if (error != 0)
+		return error;
+	error = drv_xe_cx0_read(phy, 0U, XE_C10_TX, &pll->tx);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PLL's settings. */
+	return 0;
 }

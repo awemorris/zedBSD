@@ -124,6 +124,7 @@ sdw_cdns_bind(
 	cdns->io = io;
 	cdns->base = base;
 	cdns->bus_lock = bus_lock;
+	cdns->link = 0;
 
 	/* Starts every count at zero; the FIFO level is read at start-up. */
 	cdns->fifo_level = 0;
@@ -174,7 +175,7 @@ sdw_cdns_setup(
 	cdns_base_update(cdns, SDW_CDNS_B_CONTROL, 0, SDW_CDNS_B_CONTROL_SOFT_RST);
 	error = cdns_commit(cdns);
 	if (error != 0) {
-		kern_logf("sdw: link 0 soft reset not committed\n");
+		kern_logf("sdw: link %u soft reset not committed\n", cdns->link);
 		return error;
 	}
 
@@ -183,7 +184,7 @@ sdw_cdns_setup(
 			  0, 0, SDW_CDNS_UPDATE_INTERVAL_US, SDW_CDNS_UPDATE_TIMEOUT_US,
 			  &observed);
 	if (error != 0) {
-		kern_logf("sdw: link 0 soft reset did not finish\n");
+		kern_logf("sdw: link %u soft reset did not finish\n", cdns->link);
 		return error;
 	}
 
@@ -224,7 +225,7 @@ sdw_cdns_setup(
 	/* Step 9: commits the changes made so far. */
 	error = cdns_commit(cdns);
 	if (error != 0) {
-		kern_logf("sdw: link 0 configuration not committed\n");
+		kern_logf("sdw: link %u configuration not committed\n", cdns->link);
 		return error;
 	}
 
@@ -246,7 +247,7 @@ sdw_cdns_setup(
 	cdns_base_update(cdns, SDW_CDNS_B_CONTROL, 0, SDW_CDNS_B_CONTROL_HW_RST);
 	error = cdns_commit(cdns);
 	if (error != 0) {
-		kern_logf("sdw: link 0 reset release not committed\n");
+		kern_logf("sdw: link %u reset release not committed\n", cdns->link);
 		return error;
 	}
 
@@ -258,11 +259,11 @@ sdw_cdns_setup(
 			  0, 0, SDW_CDNS_RESET_INTERVAL_US, SDW_CDNS_RESET_TIMEOUT_US,
 			  &control);
 	if (error != 0)
-		kern_logf("sdw: link 0 reset bits %#x\n", (unsigned)control);
+		kern_logf("sdw: link %u reset bits %#x\n", cdns->link, (unsigned)control);
 
 	/* Reports the frame the link runs with. */
-	kern_logf("sdw: link 0 up mclk %u bus %u row %u col %u\n",
-		  shape->mclk_hz, shape->clock_hz, shape->rows, shape->columns);
+	kern_logf("sdw: link %u up mclk %u bus %u row %u col %u\n",
+		  cdns->link, shape->mclk_hz, shape->clock_hz, shape->rows, shape->columns);
 
 	/* Succeeded: the manager runs. */
 	return 0;
@@ -997,7 +998,7 @@ cdns_check_self_clearing(
 
 	/* Reports what stayed set. */
 	if (stuck != 0U)
-		kern_logf("sdw: link 0 reset bits %#x\n", (unsigned)stuck);
+		kern_logf("sdw: link %u reset bits %#x\n", cdns->link, (unsigned)stuck);
 }
 
 /*

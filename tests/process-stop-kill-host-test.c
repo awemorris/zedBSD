@@ -34,6 +34,10 @@
  *     for the threads that remain and completes without the retired one
  *     (H12), also when two threads leave one after the other and the
  *     third completes it (H13);
+ *   - a stop of a traced process that no thread took through
+ *     process_trace_stop() leaves the tracer's record (the thread that
+ *     completed it, the signal kind, the stop signal), and a stop a trace
+ *     stop joined keeps the record of the trace stop (H14, H14b, H15, H16);
  *   - no lock is held when a call returns, and the kill is read under the
  *     process lock (H8, checked in every case).
  *
@@ -311,6 +315,10 @@ void
 signal_discard_process(struct process *process, sigset_t set)
 { (void)process; (void)set; }
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
+int signal_cred_may_send(const struct ucred *sender_cred,
+    struct process *target)
+{ (void)sender_cred; (void)target; return 1; }
+void sched_wait_task(void) { CHECK(0); }
 void thread_ref(struct thread *thread) { (void)thread; }
 void thread_release(struct thread *thread) { (void)thread; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
@@ -355,6 +363,7 @@ UNUSED_STUB(thread_start);
 UNUSED_STUB(thread_wait);
 UNUSED_STUB(vmspace_fork);
 UNUSED_STUB(vmspace_reap_pending);
+UNUSED_STUB(vmspace_reap_report);
 UNUSED_STUB(vmspace_ref);
 UNUSED_STUB(kern_logf);
 UNUSED_STUB(vmspace_set_reaper_notify);
@@ -939,6 +948,129 @@ test_retire_three_threads(void)
 	CHECK(notify_sleeps == 1);
 }
 
+/*
+ * H14: a stop of a traced process that no thread took through
+ * process_trace_stop() leaves the record the tracer reads: the thread that
+ * completed it, the signal kind, and the stop signal.  Its record before the
+ * stop is a leftover of another stop, and none of it survives.
+ */
+static void
+set_trace_leftover(void)
+{
+	proc.traced = 1;
+	proc.trace_thread = 0;
+	proc.trace_stop_kind = PTRACE_STOP_EXEC;
+	proc.trace_signal = 7;
+	proc.trace_siginfo.si_signo = SIGTRAP;
+	proc.trace_siginfo.si_code = 5;
+	proc.trace_siginfo.si_pid = 99;
+}
+
+static void
+test_traced_plain_stop_records(void)
+{
+	world_init(1);
+	set_trace_leftover();
+	current_thread = &thread_b;
+	thread_a.stop_generation = 1;
+	proc.stop_requested = 1;
+	proc.stop_generation = 1;
+	proc.stop_signo = SIGSTOP;
+	proc.stop_target_count = 2;
+	proc.stop_ack_count = 1;
+	sleep_hook = hook_continue;
+
+	process_stop_current(0);
+
+	CHECK(!locks_held());
+	CHECK(stopped_reports == 1);
+	CHECK(proc.trace_thread == 301);
+	CHECK(proc.trace_stop_kind == PTRACE_STOP_SIGNAL);
+	CHECK(proc.trace_signal == -1);
+	CHECK(proc.trace_siginfo.si_signo == SIGSTOP);
+	CHECK(proc.trace_siginfo.si_code == 0);
+	CHECK(proc.trace_siginfo.si_pid == 0);
+	CHECK(proc.trace_stopped == 0);
+}
+
+/* H14b: the same for a stop the thread itself began. */
+static void
+test_traced_own_stop_records(void)
+{
+	world_init(0);
+	set_trace_leftover();
+	sleep_hook = hook_continue;
+
+	process_stop_current(SIGTSTP);
+
+	CHECK(!locks_held());
+	CHECK(stopped_reports == 1);
+	CHECK(proc.trace_thread == 300);
+	CHECK(proc.trace_stop_kind == PTRACE_STOP_SIGNAL);
+	CHECK(proc.trace_signal == -1);
+	CHECK(proc.trace_siginfo.si_signo == SIGTSTP);
+	CHECK(proc.trace_siginfo.si_code == 0);
+}
+
+/*
+ * H15: a stop that a trace stop joined keeps the record the trace stop wrote:
+ * the thread, the kind, the signal and the description are the ones of the
+ * trace stop, and the stop that completes it does not replace them.
+ */
+static void
+test_traced_joined_stop_keeps_record(void)
+{
+	world_init(1);
+	set_trace_leftover();
+	proc.trace_stopped = 1;
+	proc.trace_thread = 301;
+	proc.trace_stop_kind = PTRACE_STOP_EXEC;
+	proc.trace_signal = -1;
+	proc.trace_siginfo.si_code = 5;
+	proc.trace_siginfo.si_pid = 99;
+	current_thread = &thread_b;
+	thread_a.stop_generation = 1;
+	proc.stop_requested = 1;
+	proc.stop_generation = 1;
+	proc.stop_signo = SIGSTOP;
+	proc.stop_target_count = 2;
+	proc.stop_ack_count = 1;
+	sleep_hook = hook_continue;
+
+	process_stop_current(SIGTRAP);
+
+	CHECK(!locks_held());
+	CHECK(stopped_reports == 1);
+	CHECK(proc.trace_thread == 301);
+	CHECK(proc.trace_stop_kind == PTRACE_STOP_EXEC);
+	CHECK(proc.trace_signal == -1);
+	CHECK(proc.trace_siginfo.si_signo == SIGTRAP);
+	CHECK(proc.trace_siginfo.si_code == 5);
+	CHECK(proc.trace_siginfo.si_pid == 99);
+	CHECK(proc.trace_stopped == 1);
+}
+
+/* H16: a process nobody traces keeps its (unused) record as it was. */
+static void
+test_untraced_stop_leaves_record(void)
+{
+	world_init(0);
+	set_trace_leftover();
+	proc.traced = 0;
+	proc.trace_thread = 77;
+	sleep_hook = hook_continue;
+
+	process_stop_current(SIGSTOP);
+
+	CHECK(!locks_held());
+	CHECK(stopped_reports == 1);
+	CHECK(proc.trace_thread == 77);
+	CHECK(proc.trace_stop_kind == PTRACE_STOP_EXEC);
+	CHECK(proc.trace_signal == 7);
+	CHECK(proc.trace_siginfo.si_signo == SIGTRAP);
+	CHECK(proc.trace_siginfo.si_code == 5);
+}
+
 int
 main(void)
 {
@@ -957,6 +1089,10 @@ main(void)
 	test_retire_and_kill();
 	test_retire_then_exec_stops();
 	test_retire_three_threads();
+	test_traced_plain_stop_records();
+	test_traced_own_stop_records();
+	test_traced_joined_stop_keeps_record();
+	test_untraced_stop_leaves_record();
 	printf("process-stop-kill-host-test: PASS\n");
 	return 0;
 }

@@ -3361,7 +3361,7 @@ pseudo_file_getattr(
 
 	/* One link, a number that tells the files apart, and the caller as owner. */
 	status->st_nlink = 1;
-	status->st_ino = (ino_t)((uintptr_t)file / sizeof(*file));
+	status->st_ino = (ino_t)file->f_serial;
 	status->st_blksize = 4096;
 	cred = cred_current();
 	if (cred != NULL) {
@@ -5019,7 +5019,8 @@ sys_nanosleep_call(
 		}
 
 		if (!signal_pending_unblocked_locked(curthread)) {
-			sched_sleep_locked(deadline, &process->lock);
+			kern_thread_sleep_signal_locked(deadline,
+			    &process->lock, "nanosleep");
 			continue;
 		}
 
@@ -8841,7 +8842,8 @@ sys_sigsuspend_call(
 			break;
 		}
 
-		sched_sleep_locked(0, &process->lock);
+		kern_thread_sleep_signal_locked(0, &process->lock,
+		    "sigsuspend");
 	}
 
 	/*

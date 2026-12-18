@@ -131,6 +131,9 @@
 /* How often a waiter looks at the page when no interrupt comes. */
 #define FLIP_POLL_MS			10U
 
+/* How long a placed flip may stay without its record before the log says so. */
+#define RECORD_LATE_MS			2000U
+
 /*
  * The scan-out errors: past ERROR_LIMIT error events in a second the
  * error events are left out of the event ring for the rest of that
@@ -141,8 +144,13 @@
 #define ERROR_LIMIT			30U
 #define READ_ERROR_RUNS			3U
 
-/* The events the driver takes: the connection (when the display senses it) and the errors. */
-#define EVENTS_ERRORS			(GHCI_DISP_EVENT_MASK_UNDERFLOW | GHCI_DISP_EVENT_MASK_ERROR)
+/*
+ * The events the driver takes: the connection (when the display senses it)
+ * and the errors.  Underflows are left out: the display raises one for
+ * every pixel it is short of while it is turned off or on, which fills
+ * the ring; the state snapshot tells whether it underflowed.
+ */
+#define EVENTS_ERRORS			GHCI_DISP_EVENT_MASK_ERROR
 
 /* The dwords of the run that lights the display: two DISP_SETs, a mode, the image's flip and the cursor's. */
 #define LIGHT_DWORDS			(2U * GHCI_DW_DISP_SET + GHCI_DW_DISP_SET_MODE + 2U * GHCI_DW_FLIP)
@@ -194,6 +202,7 @@ static int comp_state(struct ghci_device *device, unsigned slot, uint32_t *statu
 static int command_wait(struct ghci_device *device, unsigned slot, uint32_t *status, uint64_t *value);
 static int command_run(struct ghci_device *device, const uint32_t *packets, uint32_t dwords, unsigned slot, uint32_t *status, uint64_t *value);
 static int page_take(struct ghci_device *device);
+static void start_log(struct ghci_device *device, const char *what, int error);
 static int events_start(struct ghci_device *device);
 static int state_read(struct ghci_device *device);
 static int modes_read(struct ghci_device *device);
@@ -234,7 +243,7 @@ static void resync_serve(struct ghci_device *device);
 static void resync_end(struct ghci_device *device);
 static void events_serve(struct ghci_device *device);
 static void events_setup(struct ghci_device *device, uint32_t mask);
-static int events_take(struct ghci_device *device, int *changed);
+static int events_take(struct ghci_device *device, uint64_t limit, int *changed);
 static void event_handle(struct ghci_device *device, uint32_t type, uint32_t payload, int *changed);
 static int events_stop(struct ghci_device *device);
 static void scan_release(struct ghci_device *device, struct ghci_allocation *memory);
@@ -246,6 +255,7 @@ static void detach_begin(struct ghci_device *device);
 static int detach_step(struct ghci_device *device, int *turned);
 static void buffers_give_back(struct ghci_device *device, int unsure);
 static void errors_serve(struct ghci_device *device);
+static void records_watch(struct ghci_device *device);
 static void topology_move(struct ghci_device *device);
 static unsigned idle_mode(const struct ghci_display *display);
 static void idle_serve(struct ghci_device *device);
@@ -338,12 +348,19 @@ ghci_display_start(
 		return 0;
 	}
 
-	/* The event ring, then the snapshot: the connection, and a boot display's mode. */
+	/* The event ring; a display whose first command does not finish does not answer. */
 	error = events_start(device);
-	if (error == 0)
-		error = state_read(device);
 	if (error != 0) {
-		kern_logf("ghci: %s: display does not answer (%d); no display\n", device->name, error);
+		start_log(device, "event setup", error);
+		scan_give_back(device, display->page, 1);
+		display->page = NULL;
+		return 0;
+	}
+
+	/* The snapshot: the connection, and a boot display's mode. */
+	error = state_read(device);
+	if (error != 0) {
+		start_log(device, "state query", error);
 		scan_give_back(device, display->page, 1);
 		display->page = NULL;
 		return 0;
@@ -352,7 +369,7 @@ ghci_display_start(
 	/* The modes. */
 	error = modes_read(device);
 	if (error != 0) {
-		kern_logf("ghci: %s: display names no usable mode; no display\n", device->name);
+		start_log(device, "mode query", error);
 		(void)events_stop(device);
 		scan_give_back(device, display->page, 0);
 		display->page = NULL;
@@ -361,7 +378,7 @@ ghci_display_start(
 
 	/* A boot display that kept running is in a mode of the table or the boot slot; a dark one has none. */
 	if (!display->boot_scanning) {
-		display->mode = ghci_scan_largest_mode(display);
+		display->mode = ghci_scan_default_mode(display);
 		display->format = GHCI_FORMAT_B8G8R8A8_UNORM;
 	}
 
@@ -534,6 +551,70 @@ ghci_display_session_close(
 }
 
 /*
+ * Turns the display dark before the machine restarts and waits a bounded
+ * time for it, so that the scan-out, which the reset of the command
+ * processor does not stop, reads no host memory any more when bus
+ * mastering goes and the link is reset.  Nothing is waited for but the
+ * command itself: the lock is only tried, and the ring is entered only
+ * when it is free and has room.  A display that cannot be turned (no
+ * page, a ring that does not run, a lock in use) keeps scanning.  What
+ * the driver knows of the display is left as it is, as nothing uses it
+ * after this.
+ *
+ * Procedure referenced: lumiere-gpu 875e54b3 ghci.md (section 13.2,
+ * ENABLE 1 to 0 stops the scan-out at the frame's end; the completion
+ * is written once it has).
+ */
+void
+ghci_display_quiet(
+	struct ghci_device *device)
+{
+	struct ghci_display *display;
+	uint32_t packet[GHCI_DW_DISP_SET];
+	struct ghci_disp_comp comp;
+	uint32_t status;
+	uint64_t value;
+	uint32_t dwords;
+	int locked;
+	int usable;
+	int placed;
+	int error;
+
+	/* A device without a display, or one whose page is gone, has nothing to turn. */
+	display = &device->display;
+	if (!display->present || display->page == NULL)
+		return;
+
+	/* The machine is going down: a lock somebody holds is not waited for. */
+	locked = mutex_trylock(&device->display_lock);
+	if (!locked)
+		return;
+
+	/* ENABLE off with its completion, into a free ring with room at once. */
+	placed = 0;
+	error = EIO;
+	usable = ghci_scan_ring_usable(device);
+	if (usable) {
+		display->service_placing = 1;
+		comp_arm(device, COMP_DARK, 0, &comp);
+		dwords = ghci_cmd_disp_set(packet, DISPLAY_INDEX, 0U, &comp);
+		error = ring_put(device, packet, dwords, &placed);
+		display->service_placing = 0;
+	}
+
+	mutex_unlock(&device->display_lock);
+
+	/* A command that was not placed is not waited for. */
+	if (error != 0)
+		return;
+
+	/* The scan-out stops at the frame's end; the completion says it has. */
+	error = command_wait(device, COMP_DARK, &status, &value);
+	if (error != 0)
+		kern_logf("ghci: %s: display still scans at the restart (%d)\n", device->name, error);
+}
+
+/*
  * Does the display's part of a round of the service thread: the records,
  * the snapshot after a reset, the end of a lease, the events, the
  * scan-out errors and the connection.  The caller holds no lock of the
@@ -582,12 +663,13 @@ ghci_display_service(
 	/* The events (the connection, the errors), the event ring's setup, and the errors of this second. */
 	changed = 0;
 	events_serve(device);
-	(void)events_take(device, &changed);
+	(void)events_take(device, 0U, &changed);
 	errors_serve(device);
 
-	/* The idle frame, the records and what waits. */
+	/* The idle frame, the records and what waits; a flip that stays without its record is logged. */
 	idle_serve(device);
 	ghci_scan_update(device);
+	records_watch(device);
 	if (display->adopted != adopted)
 		changed = 1;
 	display->service_placing = 0;
@@ -766,6 +848,32 @@ ghci_scan_largest_mode(
 
 	/* Succeeded: the largest mode. */
 	return largest;
+}
+
+/*
+ * Reports the index of the mode the display is in when nobody has chosen
+ * one, which is also the one a client is told to prefer.  A display that
+ * cannot read its sink's EDID only knows its own fixed modes, not which
+ * of them the sink takes: it starts in 640 x 480, the one mode every DVI
+ * and HDMI sink has to take and the least load on the link and on the
+ * scan-out's reads, when it has that mode.  Any other display starts in
+ * its largest mode.
+ */
+unsigned
+ghci_scan_default_mode(
+	const struct ghci_display *display)
+{
+	unsigned index;
+
+	/* Without the DDC bus, the mode every sink takes. */
+	for (index = 0U; index < display->mode_count && !display->i2c; index++) {
+		if (display->modes[index].width == 640U && display->modes[index].height == 480U)
+			return index;
+	}
+
+	/* Otherwise the largest. */
+	index = ghci_scan_largest_mode(display);
+	return index;
 }
 
 /*
@@ -1467,8 +1575,45 @@ page_take(
 }
 
 /*
+ * Logs the command of the display's start that failed, with what the
+ * command processor's registers say: whether it runs or faulted, where
+ * it is in the ring against where the driver wrote to, and the
+ * interrupts pending.  A command the processor passed (the read pointer
+ * at the write pointer, no fault) that still did not finish was queued
+ * and its completion never reached the page.
+ */
+static void
+start_log(
+	struct ghci_device *device,
+	const char *what,
+	int error)
+{
+	uint32_t status;
+	uint32_t fault_info;
+	uint32_t rptr;
+	uint32_t wptr;
+	uint32_t pending;
+
+	/* The state, the fault, the two ends of the ring and the interrupts. */
+	status = ghci_read(device, GHCI_REG_STATUS);
+	fault_info = ghci_read(device, GHCI_REG_FAULT_INFO);
+	rptr = ghci_read(device, GHCI_REG_RING_RPTR);
+	wptr = ghci_read(device, GHCI_REG_RING_WPTR);
+	pending = ghci_read(device, GHCI_REG_IRQ_STATUS);
+	kern_logf("ghci: %s: display %s failed (%d): status %08x, fault %08x, rptr %u, wptr %u, irq %08x; no display\n",
+	    device->name,
+	    what,
+	    error,
+	    (unsigned)status,
+	    (unsigned)fault_info,
+	    (unsigned)rptr,
+	    (unsigned)wptr,
+	    (unsigned)pending);
+}
+
+/*
  * Sets the event ring up at the start and waits for it: the sink's
- * connection when the display senses it, the underflows and the errors.
+ * connection when the display senses it, the errors.
  * Returns 0, or the error of the command.
  */
 static int
@@ -1496,6 +1641,10 @@ events_start(
 	error = command_run(device, packet, dwords, COMP_EVENTS, &status, &first);
 	if (error != 0)
 		return error;
+
+	/* A setup the display refused leaves it without events; its other commands still tell what it does. */
+	if (status != GHCI_DISP_COMP_OK)
+		kern_logf("ghci: %s: display event ring refused (status %u)\n", device->name, (unsigned)status);
 
 	/* Succeeded: the ring runs from its first sequence number. */
 	display->events_state = EVENTS_RUNNING;
@@ -1536,6 +1685,10 @@ state_read(
 	error = command_run(device, packet, dwords, COMP_STATE, &status, &value);
 	if (error != 0)
 		return error;
+
+	/* A snapshot the display refused reads as the cleared page: dark, and connected unless it senses the sink. */
+	if (status != GHCI_DISP_COMP_OK)
+		kern_logf("ghci: %s: display state query refused (status %u)\n", device->name, (unsigned)status);
 
 	/* The connection: what the display senses, or connected. */
 	state = page_view(device, STATE_OFFSET);
@@ -1640,6 +1793,10 @@ modes_fixed(
 	error = command_run(device, packet, dwords, COMP_MODES, &status, &value);
 	if (error != 0)
 		return error;
+
+	/* A table the display refused reads as the cleared page, which names no mode. */
+	if (status != GHCI_DISP_COMP_OK)
+		kern_logf("ghci: %s: display mode query refused (status %u)\n", device->name, (unsigned)status);
 
 	/* The descriptors written, at most the ones asked for. */
 	answer = page_view(device, MODES_OFFSET);
@@ -2349,8 +2506,17 @@ light_check(
 	if (display->page == NULL)
 		return;
 	state = comp_state(device, COMP_LIGHT, &status, &value);
-	if (state != COMP_DONE || status == GHCI_DISP_COMP_OK)
+	if (state != COMP_DONE || value == 0U)
 		return;
+
+	/* The display took the mode and scans: said once for each lighting. */
+	if (status == GHCI_DISP_COMP_OK) {
+		kern_logf("ghci: %s: display lit, %u x %u\n",
+		    device->name,
+		    (unsigned)display->modes[display->mode].width,
+		    (unsigned)display->modes[display->mode].height);
+		return;
+	}
 
 	/* The display stays dark: the mode was refused. */
 	desc = page_view(device, MODE_OFFSET);
@@ -2975,7 +3141,7 @@ events_serve(
 			return;
 		}
 		changed = 0;
-		(void)events_take(device, &changed);
+		(void)events_take(device, first, &changed);
 		if (changed)
 			topology_move(device);
 		display->events_state = EVENTS_RUNNING;
@@ -3026,8 +3192,12 @@ events_setup(
 /*
  * Reads the records of the event ring from the next sequence number on,
  * until one is not written yet: a record further on than the next says
- * that the ring went round and the events between were lost.  changed is
- * set when the output's connection changed.  Returns the records read.
+ * that the ring went round and the events between were lost (counted, and
+ * logged once a second).  A limit other than 0 is the first sequence
+ * number of a ring set up after this one, which writes the same page: a
+ * record of that number or beyond belongs to it, and ends the read.
+ * changed is set when the output's connection changed.  Returns the
+ * records read.
  *
  * Values referenced: lumiere-gpu 875e54b3 ghci.md (section 7.3, the
  * record of sequence seq at slot (seq - setup_next_seq) % capacity;
@@ -3037,6 +3207,7 @@ events_setup(
 static int
 events_take(
 	struct ghci_device *device,
+	uint64_t limit,
 	int *changed)
 {
 	struct ghci_display *display;
@@ -3059,10 +3230,12 @@ events_take(
 		seq = page_read64(device, EVENTS_OFFSET + GHCI_DISP_EVENT_RECORD_BYTES * (uint32_t)slot);
 		if (seq == 0U || seq < display->events_next)
 			break;
+		if (limit != 0U && seq >= limit)
+			break;
 
 		/* The ring went round: the events between are lost. */
 		if (seq > display->events_next) {
-			kern_logf("ghci: %s: %llu display events lost\n", device->name, (unsigned long long)(seq - display->events_next));
+			display->events_lost += seq - display->events_next;
 			display->events_next = seq;
 		}
 
@@ -3126,6 +3299,8 @@ event_handle(
 			kern_logf("ghci: %s: a flip's record was not written\n", device->name);
 		else if (payload == GHCI_DISP_ERROR_COMP_WRITE)
 			kern_logf("ghci: %s: a display command's completion was not written\n", device->name);
+		else if (payload == GHCI_DISP_ERROR_OUTPUT_WRITE)
+			kern_logf("ghci: %s: a display output was not written\n", device->name);
 		break;
 	default:
 		/* A vertical sync, or an event the driver does not know. */
@@ -3567,6 +3742,23 @@ errors_serve(
 		display->error_tick = now;
 		display->error_count = 0U;
 		display->error_masked = 0;
+
+		/* The events the ring lost this second, in one line. */
+		if (display->events_lost != 0U) {
+			kern_logf("ghci: %s: %llu display events lost this second\n", device->name, (unsigned long long)display->events_lost);
+			display->events_lost = 0U;
+		}
+	}
+
+	/*
+	 * Underflows (the scan-out's reads of host memory came too late, and
+	 * the screen showed black for them) are logged at the first, then
+	 * each time their count has doubled, so that a display that keeps
+	 * underflowing does not fill the log.
+	 */
+	if (display->underflows != 0U && display->underflows >= 2U * display->underflows_logged) {
+		kern_logf("ghci: %s: display underflows: %u\n", device->name, display->underflows);
+		display->underflows_logged = display->underflows;
 	}
 
 	/* Too many errors this second: the ring leaves them out until the next. */
@@ -3592,6 +3784,64 @@ errors_serve(
 	display->dark_placed = 0;
 }
 
+/*
+ * Logs, once for each flip, a placed flip that has stayed without its
+ * record for RECORD_LATE_MS: the plane takes no other flip until the
+ * record comes, so the log says where the processor is in the ring (a
+ * flip it has passed is in the display's queue) and what the record's
+ * word reads.  The lock is held.
+ */
+static void
+records_watch(
+	struct ghci_device *device)
+{
+	struct ghci_display *display;
+	struct ghci_display_flip *flip;
+	uint64_t now;
+	uint32_t rptr;
+	uint32_t wptr;
+	unsigned plane;
+
+	/* Records exist only once the page does. */
+	display = &device->display;
+	if (display->page == NULL)
+		return;
+
+	/* Each plane's placed flip, timed from the round that first saw it. */
+	now = clock_ticks();
+	for (plane = 0U; plane < 2U; plane++) {
+		flip = &display->flips[plane];
+		if (!flip->placed) {
+			display->watch_value[plane] = 0U;
+			continue;
+		}
+
+		if (display->watch_value[plane] != flip->value) {
+			display->watch_value[plane] = flip->value;
+			display->watch_tick[plane] = now;
+			display->watch_logged[plane] = 0;
+			continue;
+		}
+
+		if (display->watch_logged[plane] || now - display->watch_tick[plane] < kern_ms_to_ticks(RECORD_LATE_MS))
+			continue;
+
+		/* Late: said once. */
+		rptr = ghci_read(device, GHCI_REG_RING_RPTR);
+		wptr = ghci_read(device, GHCI_REG_RING_WPTR);
+		kern_logf("ghci: %s: display plane %u flip %u%s has no record after %u ms (record reads %08x, rptr %u, wptr %u)\n",
+		    device->name,
+		    plane,
+		    (unsigned)flip->value,
+		    flip->light ? " of a lighting" : "",
+		    (unsigned)RECORD_LATE_MS,
+		    (unsigned)*record_slot(device, plane),
+		    (unsigned)rptr,
+		    (unsigned)wptr);
+		display->watch_logged[plane] = 1;
+	}
+}
+
 /* Moves the output's event sequence, which the events operation reads under the interrupt's lock. */
 static void
 topology_move(
@@ -3607,12 +3857,22 @@ topology_move(
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 }
 
-/* Reports the mode the idle frame is scanned out in: 1280 x 720 when the display has it, else its largest. */
+/*
+ * Reports the mode the idle frame is scanned out in: the default mode of
+ * a display that cannot read its sink's EDID; for any other, 1280 x 720
+ * when the display has it, else its largest.
+ */
 static unsigned
 idle_mode(
 	const struct ghci_display *display)
 {
 	unsigned index;
+
+	/* A display that does not know its sink's modes stays in the one every sink takes. */
+	if (!display->i2c) {
+		index = ghci_scan_default_mode(display);
+		return index;
+	}
 
 	/* The HDMI mode every monitor takes. */
 	for (index = 0U; index < display->mode_count; index++) {

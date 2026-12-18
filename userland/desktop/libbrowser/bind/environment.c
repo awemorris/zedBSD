@@ -652,6 +652,17 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/* A media element whose source changed loads again (taking the attribute away does not). */
+	if (element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) &&
+	    window->host.media != NULL &&
+	    vm_string_equal_ascii(name, "src") &&
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
+		status = window->host.media(window->host.context, element, BIND_MEDIA_LOAD, -1.0, NULL);
+		if (status != 0)
+			return status;
+	}
+
 	/* The DOM commit lent these retired strings without any intervening VM allocation. */
 	heap = window->realm->heap;
 	roots[0] = &element->node.cell;

@@ -84,6 +84,9 @@ drv_xe_gfx_session_get(
 	/* Starts with an empty batch over the batch object and the first generation of windows. */
 	work->cursor.cmds = work->batch->address;
 	work->cursor.capacity = XE_GFX_BATCH_BYTES / 4U;
+
+	/* Writes the batch for the device's generation. */
+	work->cursor.gen = session->vk->gen;
 	xe_gfx_batch_reset(work);
 	work->window_generation = 1U;
 
@@ -174,8 +177,8 @@ drv_xe_gfx_submit_end(
 }
 
 /*
- * Finds the instruction window of a vertex and a pixel kernel, or of a
- * compute kernel alone (NULL for a kernel the window does not hold),
+ * Finds the instruction window of a vertex, a pixel and a geometry kernel,
+ * or of a compute kernel alone (NULL for a kernel the window does not hold),
  * placing them in a new window when they are not in one of the current
  * generation.
  *
@@ -196,6 +199,8 @@ drv_xe_gfx_window(
 	uint32_t vs_bytes,
 	const uint32_t *ps_code,
 	uint32_t ps_bytes,
+	const uint32_t *gs_code,
+	uint32_t gs_bytes,
 	struct xe_gfx_op_space *space)
 {
 	struct xe_gfx_kernel_layout layout;
@@ -208,7 +213,7 @@ drv_xe_gfx_window(
 	 * Lays the kernels out by their sizes; the same sizes give the same
 	 * offsets, so kernels placed earlier are found where this puts them.
 	 */
-	fits = xe_gfx_kernel_layout(vs_bytes, ps_bytes, &layout);
+	fits = xe_gfx_kernel_layout(vs_bytes, ps_bytes, gs_bytes, &layout);
 	if (!fits)
 		return E2BIG;
 
@@ -241,6 +246,8 @@ drv_xe_gfx_window(
 			kern_memcpy(address + layout.vs_offset, vs_code, vs_bytes);
 		if (ps_code != NULL)
 			kern_memcpy(address + layout.ps_offset, ps_code, ps_bytes);
+		if (gs_code != NULL)
+			kern_memcpy(address + layout.gs_offset, gs_code, gs_bytes);
 
 		/* Remembers where the kernels are, for every later operation that runs them. */
 		*window = work->window_next;
@@ -329,6 +336,9 @@ drv_xe_gfx_op_end(
 	if (error != 0) {
 		work->cursor.count = work->op_start;
 		work->cursor.overflow = 0;
+
+		/* The pipeline the batch is in is not known after the take-back; it is taken as 3D. */
+		work->cursor.gpgpu = 0;
 		return error;
 	}
 
@@ -496,6 +506,10 @@ xe_gfx_batch_reset(
 	/* The cursor starts over at the batch object's start. */
 	work->cursor.count = 0U;
 	work->cursor.overflow = 0;
+
+	/* A new batch starts in a pipeline that is not known, which is taken as 3D, with no flush put off. */
+	work->cursor.gpgpu = 0;
+	work->cursor.deferred_flush = 0U;
 	work->slot_next = 0U;
 	work->ops_pending = 0U;
 	work->transfer_pending = 0;

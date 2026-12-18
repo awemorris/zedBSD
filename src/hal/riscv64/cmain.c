@@ -129,9 +129,10 @@ riscv64_cmain(
 	check_firmware_reserved(loader_error);
 
 	/* Describes what was found. */
-	hal_printf("RISCV64 ENTRY hart=%lu image=%lx\n", hart_id, kernel_phys_start);
+	hal_puts("hal: starting the HAL\n");
+	hal_printf("hal: boot hart %lu, kernel image at %lx\n", hart_id, kernel_phys_start);
 	riscv64_sbi_describe();
-	hal_printf("RISCV64 FDT PASS phys=%lx size=%u timebase=%lu\n",
+	hal_printf("hal: device tree is valid: phys=%lx size=%u timebase=%lu\n",
 		   (uint64_t)fdt_phys,
 		   cmain_fdt.totalsize,
 		   cmain_fdt.timebase_frequency);
@@ -148,6 +149,7 @@ riscv64_cmain(
 	hal_irq_enable();
 
 	/* Enters the kernel, which never returns; a stop from here on is handed to it. */
+	hal_puts("hal: starting the kernel\n");
 	riscv64_fatal_kernel_entered();
 	kernel_entry(riscv64_kernel_handoff());
 	HAL_FATAL("kernel_entry returned");
@@ -194,7 +196,7 @@ take_loader_handoff(
 		HAL_FATAL("riscv64 loader ramdisk range overflows");
 
 	/* Succeeded: the loader's copy of the device tree. */
-	hal_printf("RISCV64 LOADER handoff=%lx fdt=%lx initrd=%lx+%lx\n",
+	hal_printf("hal: loader handoff=%lx fdt=%lx initrd=%lx+%lx\n",
 		   (uint64_t)handoff_phys,
 		   handoff->fdt_phys,
 		   handoff->initrd_phys,

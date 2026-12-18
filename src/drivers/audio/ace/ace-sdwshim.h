@@ -35,6 +35,12 @@ struct ace_sdw_link {
 	uint32_t link_offset;	/* offset of the link's block in the multiple-link capability */
 	uint32_t ext_pointer;	/* offset of the SoundWire registers (extended-link pointer) */
 	unsigned sublink;	/* the sublink number, 0 to 6 */
+
+	/*
+	 * Nonzero for the one link that programs the synchronisation period,
+	 * which all the links share.
+	 */
+	unsigned sync_owner;
 	/* fields: end */
 };
 

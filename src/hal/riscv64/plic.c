@@ -114,7 +114,7 @@ riscv64_plic_init(
 	open_context(plic_boot_context, PLIC_THRESHOLD_OPEN);
 
 	/* Reports the controller's size and the context that takes the sources. */
-	hal_printf("RISCV64 PLIC sources=%u context=%u\n", plic_sources, plic_boot_context);
+	hal_printf("hal: PLIC sources=%u context=%u\n", plic_sources, plic_boot_context);
 }
 
 /*

@@ -1693,6 +1693,8 @@ display_present_image_sync(
 			status = ioctl(image->connection->fd, GPU_FENCE_RESET, &reset);
 			if (status != 0) {
 				error = display_error(errno);
+				if (error == VK_ERROR_DEVICE_LOST)
+					vulkan_lost_detail(image->connection->device, "display-reset", errno);
 				pthread_mutex_unlock(&display_mutex);
 				return error;
 			}
@@ -1721,6 +1723,8 @@ display_present_image_sync(
 	/* A failed native selection keeps the previous front allocation retained. */
 	if (status != 0) {
 		error = display_error(errno);
+		if (error == VK_ERROR_DEVICE_LOST)
+			vulkan_lost_detail(image->connection->device, "display-present", errno);
 		pthread_mutex_unlock(&display_mutex);
 		return error;
 	}

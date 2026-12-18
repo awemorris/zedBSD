@@ -172,7 +172,9 @@ boot_start(
 	const char *boot_parameter_line;
 	const char *init_path;
 	const char *name;
+	const char *unknown_first;
 	unsigned count;
+	unsigned unknown_classes;
 	int truncated;
 	int error;
 	int init_error;
@@ -204,6 +206,13 @@ boot_start(
 		count = kern_boot_parameters_unknown_count(boot_parameters);
 		kern_logf("boot: ignored %u unknown parameter%s; first=%s%s\n",
 		    count, count == 1U ? "" : "s", name, truncated ? "..." : "");
+	}
+
+	/* Tells on the screen of the names kmsg.debug= held that the log does not know; the first note was made before a console existed. */
+	unknown_classes = kern_log_debug_unknown(&unknown_first);
+	if (unknown_classes != 0U) {
+		kern_logf("kmsg: kmsg.debug= named %u unknown class%s; first=%s\n",
+		    unknown_classes, unknown_classes == 1U ? "" : "es", unknown_first);
 	}
 
 	/* Mounts the root filesystem from the published boot devices. */
@@ -265,6 +274,7 @@ boot_start(
 
 	/* Starts init and reports a failure to do so. */
 	kern_log_boot_step("init is starting");
+	kern_log_console_report("init is starting");
 	kern_logf("boot: starting init %s\n\n", init_path);
 	init_error = kern_init_start(init_path);
 	if (init_error != 0) {

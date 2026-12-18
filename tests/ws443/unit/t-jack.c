@@ -85,13 +85,13 @@ snap_cap(
 	mutex_lock(&ctl->ctl_mutex);
 	out->state = ctl->dir[1].state;
 	out->pll_held = ctl->dir[1].pll_held;
-	out->pll_refs = ctl->codec.pll_refs;
+	out->pll_refs = ctl->codec_fn.codec.pll_refs;
 	out->ring = ctl->dir[1].ring;
 	out->ctl_state = ctl->state;
 	mutex_unlock(&ctl->ctl_mutex);
-	mutex_lock(&ctl->bus.lock);
-	out->port_state = ctl->ports.state[1];
-	mutex_unlock(&ctl->bus.lock);
+	mutex_lock(&ace_test_bus(ctl)->lock);
+	out->port_state = ace_test_ports(ctl)->state[1];
+	mutex_unlock(&ace_test_bus(ctl)->lock);
 	flags = spin_lock_irqsave(&ctl->irq_lock);
 	out->irq_running = ctl->irq_running[1];
 	out->irq_frag_done = ctl->irq_frag_done[1];
@@ -131,9 +131,9 @@ check_cap_idle(void)
 /* The route's choice the driver holds. */
 static void
 route_get(
-	enum cs42l43_out *out,
-	enum cs42l43_in *in,
-	enum cs42l43_jack *jack)
+	enum ace_out *out,
+	enum ace_in *in,
+	enum ace_jack *jack)
 {
 	struct ace_controller *ctl;
 
@@ -147,12 +147,12 @@ route_get(
 
 static int
 wait_route_in(
-	enum cs42l43_in want,
+	enum ace_in want,
 	unsigned ms)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned waited;
 
 	for (waited = 0; waited < ms; waited++) {
@@ -167,12 +167,12 @@ wait_route_in(
 
 static int
 wait_route_out(
-	enum cs42l43_out want,
+	enum ace_out want,
 	unsigned ms)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned waited;
 
 	for (waited = 0; waited < ms; waited++) {
@@ -187,12 +187,12 @@ wait_route_out(
 
 static int
 wait_jack_is(
-	enum cs42l43_jack want,
+	enum ace_jack want,
 	unsigned ms)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned waited;
 
 	for (waited = 0; waited < ms; waited++) {
@@ -282,9 +282,9 @@ test_capture_lifecycle(void)
 {
 	struct snapshot s;
 	struct ace_controller *ctl;
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	uint64_t bdl;
 	uint64_t entry;
 	unsigned index;
@@ -294,8 +294,8 @@ test_capture_lifecycle(void)
 
 	/* Nothing is plugged in and nothing records: the input is off. */
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(jack, CS42L43_PLUG_NONE);
-	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(jack, ACE_JACK_NONE);
+	CHECK_EQ_INT(in, ACE_IN_NONE);
 
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	snap_cap(&s);
@@ -324,7 +324,7 @@ test_capture_lifecycle(void)
 
 	/* The built-in microphone is on, on the second PDM input. */
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x12);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0x13);
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3), 0x30);
@@ -344,7 +344,7 @@ test_capture_lifecycle(void)
 	check_cap_idle();
 	check_idle_hw();
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(in, ACE_IN_NONE);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0);
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3), 0);
@@ -365,10 +365,10 @@ test_capture_with_playback(void)
 {
 	struct ace_controller *ctl;
 	struct snapshot s;
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
-	enum cs42l43_out out_before;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
+	enum ace_out out_before;
 
 	up();
 	ctl = controller();
@@ -376,12 +376,12 @@ test_capture_with_playback(void)
 	/* The playback first, then the recording. */
 	CHECK_EQ_INT(fake_audio_open(0), 0);
 	route_get(&out_before, &in, &jack);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	route_get(&out, &in, &jack);
 	CHECK_EQ_INT(out, out_before);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	snap(&s);
 	CHECK_EQ_INT(s.state, ACE_STREAM_RUNNING);
 	CHECK_EQ_U32(s.pll_refs, 2);
@@ -397,11 +397,11 @@ test_capture_with_playback(void)
 	CHECK_EQ_INT(s.state, ACE_STREAM_RUNNING);
 	CHECK_EQ_U32(s.pll_refs, 1);
 	CHECK_EQ_U32(s.port_state, PORT_ENABLED);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	CHECK_EQ_U32(reg8(STREAM_CTL) & CTL_RUN, CTL_RUN);
 	route_get(&out, &in, &jack);
 	CHECK_EQ_INT(out, out_before);
-	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(in, ACE_IN_NONE);
 	hw_fragment();
 	CHECK_EQ_U32(fake_audio_interrupts(0), 1);
 
@@ -413,18 +413,18 @@ test_capture_with_playback(void)
 	CHECK_EQ_U32(s.pll_refs, 1);
 	CHECK_EQ_U32(s.port_state, PORT_ENABLED);
 	CHECK_EQ_U32(reg8(CAP_CTL) & CTL_RUN, CTL_RUN);
-	CHECK_EQ_U32(ctl->codec.muted, 1);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 1);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x12);
 	cap_fragment();
 	CHECK_EQ_U32(fake_audio_interrupts(1), 1);
 
 	/* A playback starts beside the recording that runs. */
 	CHECK_EQ_INT(fake_audio_open(0), 0);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
 	fake_audio_close(0);
 	fake_audio_close(1);
 	check_cap_idle();
@@ -437,9 +437,9 @@ test_capture_with_playback(void)
 static void
 test_capture_start_failure(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned round;
 
 	up();
@@ -451,7 +451,7 @@ test_capture_start_failure(void)
 		sim.nak_after_cap_chen = 0;
 		check_cap_idle();
 		route_get(&out, &in, &jack);
-		CHECK_EQ_INT(in, CS42L43_IN_NONE);
+		CHECK_EQ_INT(in, ACE_IN_NONE);
 	}
 
 	/* A prepare that fails in its clock does the same. */
@@ -472,9 +472,9 @@ test_capture_start_failure(void)
 static void
 test_capture_park(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	struct snapshot s;
 	uint64_t bdl;
 	uint64_t entry;
@@ -497,7 +497,7 @@ test_capture_park(void)
 	CHECK_EQ_U32(reg8(CAP_CTL) & CTL_RUN, 0);
 	CHECK_EQ_U32(reg16(CAP_PCMSYCM), 0);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(in, ACE_IN_NONE);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0);
 
 	/* A failure to start again leaves it stalled, as it was. */
@@ -524,7 +524,7 @@ test_capture_park(void)
 	CHECK(entry == fake_audio_ring_bus(1) + 5U * FRAGMENT);
 	CHECK_EQ_U32(reg16(CAP_PCMSYCM), 0x8110);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x12);
 	fake_audio_check_position(1);
 	cap_fragment();
@@ -548,9 +548,9 @@ test_capture_park(void)
 static void
 test_jack_route(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	struct snapshot s;
 	unsigned amps;
 	struct ace_controller *ctl;
@@ -561,8 +561,8 @@ test_jack_route(void)
 	amps = ctl->amp_ready;
 	mutex_unlock(&ctl->ctl_mutex);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(jack, CS42L43_PLUG_NONE);
-	CHECK_EQ_INT(out, amps != 0U ? CS42L43_OUT_SPEAKER : CS42L43_OUT_HEADPHONE);
+	CHECK_EQ_INT(jack, ACE_JACK_NONE);
+	CHECK_EQ_INT(out, amps != 0U ? ACE_OUT_SPEAKER : ACE_OUT_HEADPHONE);
 
 	/* The recording runs on the built-in microphone with nothing plugged in. */
 	CHECK_EQ_INT(fake_audio_open(1), 0);
@@ -571,23 +571,23 @@ test_jack_route(void)
 
 	/* A headphone takes the output; the microphone stays the built-in one. */
 	jack_event(1, TYPE_HEADPHONE, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADPHONE, 20000));
-	CHECK(wait_route_out(CS42L43_OUT_HEADPHONE, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADPHONE, 20000));
+	CHECK(wait_route_out(ACE_OUT_HEADPHONE, 20000));
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
 	CHECK_EQ_INT(fake_log_count("cs42l43: jack headphone type 2\n"), 1);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x12);
 
 	/* Unplugged, the output goes back and the streams went on running. */
 	jack_event(0, 0, MSM_UNPLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_NONE, 20000));
-	CHECK(wait_route_out(amps != 0U ? CS42L43_OUT_SPEAKER : CS42L43_OUT_HEADPHONE, 20000));
+	CHECK(wait_jack_is(ACE_JACK_NONE, 20000));
+	CHECK(wait_route_out(amps != 0U ? ACE_OUT_SPEAKER : ACE_OUT_HEADPHONE, 20000));
 
 	/* A headset takes the output and the microphone changes to its own. */
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADSET, 20000));
-	CHECK(wait_route_out(CS42L43_OUT_HEADPHONE, 20000));
-	CHECK(wait_route_in(CS42L43_IN_HEADSET_MIC, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADSET, 20000));
+	CHECK(wait_route_out(ACE_OUT_HEADPHONE, 20000));
+	CHECK(wait_route_in(ACE_IN_HEADSET_MIC, 20000));
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x10);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0x10);
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3), 1);
@@ -595,8 +595,8 @@ test_jack_route(void)
 
 	/* Taken out, the built-in microphone returns while the recording runs. */
 	jack_event(0, 0, MSM_UNPLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_NONE, 20000));
-	CHECK(wait_route_in(CS42L43_IN_INTERNAL_MIC, 20000));
+	CHECK(wait_jack_is(ACE_JACK_NONE, 20000));
+	CHECK(wait_route_in(ACE_IN_INTERNAL_MIC, 20000));
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x12);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0x13);
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3), 0x30);
@@ -610,7 +610,7 @@ test_jack_route(void)
 	CHECK_EQ_INT(s.state, ACE_STREAM_RUNNING);
 	CHECK_EQ_U32(s.port_state, PORT_ENABLED);
 	CHECK_EQ_U32(reg8(CAP_CTL) & CTL_RUN, CTL_RUN);
-	CHECK_EQ_U32(ctl->codec.muted, 0);
+	CHECK_EQ_U32(ctl->codec_fn.codec.muted, 0);
 	hw_fragment();
 	cap_fragment();
 	CHECK_EQ_U32(fake_audio_interrupts(0), 1);
@@ -620,13 +620,13 @@ test_jack_route(void)
 	fake_audio_close(1);
 	check_cap_gone();
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADSET, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADSET, 20000));
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(in, ACE_IN_NONE);
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(out, CS42L43_OUT_HEADPHONE);
-	CHECK_EQ_INT(in, CS42L43_IN_HEADSET_MIC);
+	CHECK_EQ_INT(out, ACE_OUT_HEADPHONE);
+	CHECK_EQ_INT(in, ACE_IN_HEADSET_MIC);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x10);
 
 	fake_audio_close(1);
@@ -640,17 +640,17 @@ test_jack_route(void)
 static void
 test_jack_headphone_input(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 
 	up();
 	jack_event(1, TYPE_HEADPHONE, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADPHONE, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADPHONE, 20000));
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(out, CS42L43_OUT_HEADPHONE);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	CHECK_EQ_INT(out, ACE_OUT_HEADPHONE);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
 	fake_audio_close(1);
 	check_cap_idle();
 	down();
@@ -660,15 +660,15 @@ test_jack_headphone_input(void)
 static void
 test_jack_detect_done(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned commands;
 	unsigned waited;
 
 	up();
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADSET, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADSET, 20000));
 	CHECK_EQ_INT(fake_log_count("cs42l43: jack headset type 4\n"), 1);
 
 	/* The codec reports the end of the detect it was asked for: the report is read and acknowledged, nothing more. */
@@ -677,7 +677,7 @@ test_jack_detect_done(void)
 		usleep(1000);
 	CHECK_EQ_INT(fake_log_count("cs42l43: jack headset type 4\n"), 1);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(jack, CS42L43_PLUG_HEADSET);
+	CHECK_EQ_INT(jack, ACE_JACK_HEADSET);
 	CHECK_EQ_U32(byte_get(0x40), 0);
 
 	/* A cause that is no jack cause changes nothing either. */
@@ -692,9 +692,9 @@ test_jack_detect_done(void)
 static void
 test_jack_read_failure(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	unsigned waited;
 
 	up();
@@ -704,7 +704,7 @@ test_jack_read_failure(void)
 		usleep(1000);
 	CHECK_EQ_INT(fake_log_count("ace: jack read failed: "), 1);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(jack, CS42L43_PLUG_UNKNOWN);
+	CHECK_EQ_INT(jack, ACE_JACK_UNKNOWN);
 
 	/* No try is made again by itself. */
 	for (waited = 0; waited < 200; waited++)
@@ -714,7 +714,7 @@ test_jack_read_failure(void)
 	/* The next change is read, and works. */
 	sim.hs_silent = 0;
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADSET, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADSET, 20000));
 	CHECK_EQ_INT(fake_log_count("ace: jack read failed: "), 1);
 	down();
 }
@@ -723,15 +723,15 @@ test_jack_read_failure(void)
 static void
 test_jack_after_resume(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 
 	up();
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADSET, 20000));
-	CHECK(wait_route_in(CS42L43_IN_HEADSET_MIC, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADSET, 20000));
+	CHECK(wait_route_in(ACE_IN_HEADSET_MIC, 20000));
 
 	/* The plug is taken out while the controller sleeps: nobody hears of it. */
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
@@ -742,8 +742,8 @@ test_jack_after_resume(void)
 	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
 	CHECK(wait_log("ace: rebuild done in", 20000));
 	CHECK(wait_state(ACE_STATE_READY, 20000));
-	CHECK(wait_jack_is(CS42L43_PLUG_NONE, 20000));
-	CHECK(wait_route_in(CS42L43_IN_INTERNAL_MIC, 20000));
+	CHECK(wait_jack_is(ACE_JACK_NONE, 20000));
+	CHECK(wait_route_in(ACE_IN_INTERNAL_MIC, 20000));
 	route_get(&out, &in, &jack);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x12);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0x13);
@@ -761,9 +761,9 @@ test_jack_after_resume(void)
 static void
 test_pch_dmic(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	struct ace_controller *ctl;
 
 	nhlt_dmic = 1;
@@ -775,32 +775,32 @@ test_pch_dmic(void)
 	/* The recording runs and the codec's PDM input stays off. */
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(jack, CS42L43_PLUG_NONE);
-	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(jack, ACE_JACK_NONE);
+	CHECK_EQ_INT(in, ACE_IN_NONE);
 	CHECK_EQ_INT(fake_log_count("cs42l43: internal mic on pdm 2\n"), 0);
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3) & 0x30U, 0);
 
 	/* A headphone has no microphone: still no input. */
 	jack_event(1, TYPE_HEADPHONE, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADPHONE, 20000));
-	CHECK(wait_route_out(CS42L43_OUT_HEADPHONE, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADPHONE, 20000));
+	CHECK(wait_route_out(ACE_OUT_HEADPHONE, 20000));
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_NONE);
+	CHECK_EQ_INT(in, ACE_IN_NONE);
 
 	/* Unplugged, then a headset: its own microphone is routed. */
 	jack_event(0, 0, MSM_UNPLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_NONE, 20000));
+	CHECK(wait_jack_is(ACE_JACK_NONE, 20000));
 	jack_event(1, TYPE_HEADSET, MSM_PLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_HEADSET, 20000));
-	CHECK(wait_route_in(CS42L43_IN_HEADSET_MIC, 20000));
+	CHECK(wait_jack_is(ACE_JACK_HEADSET, 20000));
+	CHECK(wait_route_in(ACE_IN_HEADSET_MIC, 20000));
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH1), 0x10);
 	CHECK_EQ_U32(codec_word(CODEC_DP1_CH2), 0x10);
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3), 1);
 
 	/* Taken out, the input goes off again, not back to the PDM input. */
 	jack_event(0, 0, MSM_UNPLUG);
-	CHECK(wait_jack_is(CS42L43_PLUG_NONE, 20000));
-	CHECK(wait_route_in(CS42L43_IN_NONE, 20000));
+	CHECK(wait_jack_is(ACE_JACK_NONE, 20000));
+	CHECK(wait_route_in(ACE_IN_NONE, 20000));
 	CHECK_EQ_U32(codec_word(CODEC_BLOCK_EN3) & 0x30U, 0);
 	CHECK_EQ_INT(fake_log_count("cs42l43: internal mic on pdm 2\n"), 0);
 
@@ -814,9 +814,9 @@ test_pch_dmic(void)
 static void
 test_pch_dmic_render(void)
 {
-	enum cs42l43_out out;
-	enum cs42l43_in in;
-	enum cs42l43_jack jack;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
 	struct ace_controller *ctl;
 
 	nhlt_dmic = 2;
@@ -827,7 +827,7 @@ test_pch_dmic_render(void)
 	CHECK_EQ_INT(fake_log_count("ace: internal mic is a PCH DMIC; not supported without the DSP\n"), 0);
 	CHECK_EQ_INT(fake_audio_open(1), 0);
 	route_get(&out, &in, &jack);
-	CHECK_EQ_INT(in, CS42L43_IN_INTERNAL_MIC);
+	CHECK_EQ_INT(in, ACE_IN_INTERNAL_MIC);
 	fake_audio_close(1);
 	check_cap_idle();
 	down();

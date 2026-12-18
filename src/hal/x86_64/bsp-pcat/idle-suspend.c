@@ -41,6 +41,7 @@
 #include "lapic.h"
 #include "timecounter.h"
 #include "../defs.h"
+#include "../debug-log.h"
 
 /* CPUID: leaf 1's MONITOR/MWAIT and hypervisor bits, and leaf 5's extensions and break-on-interrupt bits. */
 #define CPUID_LEAF_FEATURES		1U
@@ -135,21 +136,21 @@ prekern_amd64_idle_suspend_init(
 	/* Without the LPIT's state there is nothing to enter. */
 	idle_cpu_ready = 0U;
 	if (acpi == NULL || !acpi->lpit_found) {
-		hal_puts("A64 IDLE SUSPEND NONE reason=lpit\n");
+		amd64_hal_debugf("hal: idle suspend is not used: no LPIT state\n");
 		return;
 	}
 
 	/* The CPU must reach the hint's state with MWAIT and break out of it on an interrupt. */
 	supported = idle_hint_supported(acpi->lpit_mwait_hint);
 	if (!supported) {
-		hal_printf("A64 IDLE SUSPEND NONE reason=cpu hint=%02X\n", acpi->lpit_mwait_hint);
+		amd64_hal_debugf("hal: idle suspend is not used: this CPU cannot reach LPIT state hint=%02X\n", acpi->lpit_mwait_hint);
 		return;
 	}
 
 	/* Succeeded: the state is kept for the probe and the idle. */
 	idle_hint = acpi->lpit_mwait_hint;
 	idle_cpu_ready = 1U;
-	hal_printf("A64 IDLE SUSPEND READY hint=%02X\n", idle_hint);
+	amd64_hal_debugf("hal: idle suspend is ready: hint=%02X\n", idle_hint);
 }
 
 /*
@@ -279,34 +280,34 @@ idle_wait_init(
 	/* Refuses a hypervisor, whose MWAIT may not reach the hardware's C-states. */
 	idle_cpuid(CPUID_LEAF_FEATURES, &eax, &ebx, &ecx, &edx);
 	if ((ecx & CPUID_FEATURE_HYPERVISOR) != 0U) {
-		hal_puts("A64 IDLE WAIT HLT reason=hypervisor\n");
+		hal_puts("hal: idle uses HLT because a hypervisor is present\n");
 		return;
 	}
 
 	/* Refuses a CPU without MONITOR/MWAIT. */
 	if ((ecx & CPUID_FEATURE_MONITOR) == 0U) {
-		hal_puts("A64 IDLE WAIT HLT reason=monitor\n");
+		hal_puts("hal: idle uses HLT because the CPU has no MONITOR/MWAIT\n");
 		return;
 	}
 
 	/* Refuses a CPU that has no power leaf. */
 	idle_cpuid(0U, &eax, &ebx, &ecx, &edx);
 	if (eax < CPUID_LEAF_POWER) {
-		hal_puts("A64 IDLE WAIT HLT reason=leaf\n");
+		hal_puts("hal: idle uses HLT because the CPU has no power leaf\n");
 		return;
 	}
 
 	/* Refuses a CPU that cannot break out of MWAIT on a masked interrupt. */
 	idle_cpuid(CPUID_LEAF_MWAIT, &eax, &ebx, &ecx, &edx);
 	if ((ecx & CPUID_MWAIT_EXTENSIONS) == 0U || (ecx & CPUID_MWAIT_BREAK_ON_IRQ) == 0U) {
-		hal_puts("A64 IDLE WAIT HLT reason=break\n");
+		hal_puts("hal: idle uses HLT because the CPU cannot leave MWAIT on a masked interrupt\n");
 		return;
 	}
 
 	/* Refuses a CPU whose local APIC timer stops in a C-state. */
 	idle_cpuid(CPUID_LEAF_POWER, &eax, &ebx, &ecx, &edx);
 	if ((eax & CPUID_POWER_ARAT) == 0U) {
-		hal_puts("A64 IDLE WAIT HLT reason=arat\n");
+		hal_puts("hal: idle uses HLT because the local APIC timer stops in a C-state\n");
 		return;
 	}
 
@@ -320,14 +321,14 @@ idle_wait_init(
 
 	/* Refuses a CPU with no sub-state in any C-state past C1. */
 	if (cstate < 2U) {
-		hal_puts("A64 IDLE WAIT HLT reason=cstates\n");
+		hal_puts("hal: idle uses HLT because the CPU has no sub-state past C1\n");
 		return;
 	}
 
 	/* Succeeded: that C-state's deepest sub-state. */
 	idle_wait_hint = ((cstate - 1U) << MWAIT_HINT_CSTATE_SHIFT) | (substates - 1U);
 	idle_wait_ready = 1U;
-	hal_printf("A64 IDLE WAIT MWAIT hint=%02X cstates=%08X\n", idle_wait_hint, edx);
+	amd64_hal_debugf("hal: idle uses MWAIT: hint=%02X cstates=%08X\n", idle_wait_hint, edx);
 }
 
 /* Executes CPUID for one leaf (sub-leaf 0). */

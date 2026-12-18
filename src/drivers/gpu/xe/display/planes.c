@@ -72,7 +72,7 @@ static void xe_planes_areas(const struct xe_planes_surface *surface, uint64_t *o
 /* Builds the watermark arithmetic's facts for one surface in one layout. */
 static void xe_planes_params_make(const struct xe_planes_pipe *pipe, const struct xe_planes_surface *surface, unsigned layout, struct xe_planes_params *params);
 /* Computes one watermark level at a latency. */
-static void xe_planes_level(const struct xe_planes_params *params, uint64_t latency_us, struct xe_wm_level *level);
+static void xe_planes_level(const struct xe_planes_params *params, uint64_t latency_us, const struct xe_wm_level *prev, struct xe_wm_level *level);
 /* Computes a transition level from the level it follows. */
 static void xe_planes_transition(const struct xe_planes_params *params, const struct xe_wm_level *base, struct xe_wm_level *trans);
 /* Computes all of one plane's watermarks in one layout. */
@@ -854,9 +854,11 @@ xe_planes_params_make(
  * Computes one watermark level at a latency in microseconds.
  *
  * A latency of 0, more lines than a level holds, or a result a 16-bit field
- * cannot hold leaves the level off with min_ddb XE_PLANES_TOO_BIG.
+ * cannot hold leaves the level off with min_ddb XE_PLANES_TOO_BIG.  The
+ * blocks and lines are at least those of the level below (prev; NULL for
+ * level 0).
  *
- * Procedure referenced: Linux 6.18.67
+ * Procedure referenced: Linux 7.2
  * drivers/gpu/drm/i915/display/skl_watermark.c (skl_wm_method1(),
  * skl_wm_method2(), skl_compute_plane_wm(), skl_wm_max_lines(): display
  * 20).
@@ -865,6 +867,7 @@ static void
 xe_planes_level(
 	const struct xe_planes_params *params,
 	uint64_t latency_us,
+	const struct xe_wm_level *prev,
 	struct xe_wm_level *level)
 {
 	uint64_t method1;
@@ -918,6 +921,12 @@ xe_planes_level(
 
 	/* The lines: the result over a line's blocks, rounded up. */
 	lines = xe_planes_div_up(selected, params->blocks_per_line);
+
+	/* At least the blocks and lines of the level below (none for level 0), which the part search relies on. */
+	if (prev != NULL) {
+		blocks = xe_planes_max(blocks, prev->blocks);
+		lines = xe_planes_max(lines, prev->lines);
+	}
 
 	/* More lines than a level holds: no part can hold it. */
 	if (lines > XE_PLANES_MAX_LINES)
@@ -1036,7 +1045,7 @@ xe_planes_wm_layout(
 		if (pipe->wm.latency_us[index] == 0U)
 			break;
 
-		xe_planes_level(&params, pipe->wm.latency_us[index], &wm->level[index]);
+		xe_planes_level(&params, pipe->wm.latency_us[index], index != 0U ? &wm->level[index - 1U] : NULL, &wm->level[index]);
 	}
 
 	/* The transition level follows level 0, when isochronous priority control is on. */
@@ -1046,7 +1055,7 @@ xe_planes_wm_layout(
 	/* The SAGV level is level 0 at the SAGV block time plus level 0's latency; no block time, no level. */
 	if (pipe->wm.sagv_block_us != 0U) {
 		latency = (uint64_t)pipe->wm.sagv_block_us + pipe->wm.latency_us[0];
-		xe_planes_level(&params, latency, &wm->sagv);
+		xe_planes_level(&params, latency, &wm->level[0], &wm->sagv);
 
 		/* Its transition follows it, under the same condition as level 0's. */
 		if (pipe->ipc != 0)

@@ -18,6 +18,8 @@
 #include "bsp.h"
 #include "smp.h"
 #include "../fatal-guard.h"
+#include "debug-log.h"
+#include <kern/klog.h>
 
 /* The most return addresses a fatal's line names (BUG-202). */
 #define FATAL_TRACE_MAX		12U
@@ -58,7 +60,11 @@ extern char __kernel_text_virt_end[];
  */
 static struct hal_fatal_guard fatal_guard;
 
-static void put_unsigned(uint64_t value, unsigned base, int upper, int width, int zero);
+struct format_out;
+static void put_unsigned(struct format_out *out, uint64_t value, unsigned base, int upper, int width, int zero);
+static void format_run(struct format_out *out, const char *format, __builtin_va_list arguments);
+static void out_console(struct format_out *out, int character);
+static void out_buffer(struct format_out *out, int character);
 static void fatal_trace(uintptr_t caller) __attribute__((noinline));
 static void fatal_halt_abandoned(void) __attribute__((noreturn));
 static void fatal_hand_over(const char *file, int line, const char *message) __attribute__((noreturn));
@@ -184,10 +190,45 @@ hal_memcpy(
 }
 
 /*
- * Writes a terminated string through the console character path.
+ * Where formatted text goes: one character at a time to the HAL console, or
+ * into a bounded buffer.
+ */
+struct format_out {
+	void (*put)(struct format_out *out, int character);
+	char *buffer;
+	size_t capacity;
+	size_t used;
+};
+
+/* Sends one character of a formatted record to the HAL console. */
+static void
+out_console(
+	struct format_out *out,
+	int character)
+{
+	/* The console takes every character. */
+	(void)out;
+	hal_putc(character);
+}
+
+/* Keeps one character of a formatted record in its buffer; what does not fit is dropped. */
+static void
+out_buffer(
+	struct format_out *out,
+	int character)
+{
+	/* Keeps room for the terminator. */
+	if (out->used + 1U >= out->capacity)
+		return;
+	out->buffer[out->used++] = (char)character;
+}
+
+/*
+ * Writes a terminated string through the character path of the output.
  */
 static void
 cons_puts(
+	struct format_out *out,
 	const char *string)
 {
 	/* Ignores a missing input string. */
@@ -196,7 +237,7 @@ cons_puts(
 
 	/* Emits every byte in order. */
 	while (*string != '\0')
-		hal_putc((unsigned char)*string++);
+		out->put(out, (unsigned char)*string++);
 }
 
 /*
@@ -220,35 +261,36 @@ int
 hal_puts(
 	const char *string)
 {
+	struct format_out out;
+
 	/* Writes the string without adding a terminator or newline. */
-	cons_puts(string);
+	out.put = out_console;
+	out.buffer = NULL;
+	out.capacity = 0;
+	out.used = 0;
+	cons_puts(&out, string);
 
 	/* Reports successful output. */
 	return 0;
 }
 
 /*
- * Formats the HAL-supported conversions on the BSP console.
+ * Formats the HAL-supported conversions into an output.
  */
-int
-hal_printf(
+static void
+format_run(
+	struct format_out *out,
 	const char *format,
-	...)
+	__builtin_va_list arguments)
 {
-	__builtin_va_list arguments;
 	const char *position;
 	const char *string;
-	uint64_t output_token;
 	uint64_t unsigned_value;
 	int64_t signed_value;
 	int character;
 	int longs;
 	int zero;
 	int width;
-
-	/* Serializes this complete formatted console record. */
-	output_token = pcat_cons_output_begin();
-	__builtin_va_start(arguments, format);
 
 	/* Emits every literal byte or conversion in format order. */
 	for (position = format; *position != '\0'; position++) {
@@ -258,7 +300,7 @@ hal_printf(
 
 		/* Emits literal bytes without conversion processing. */
 		if (*position != '%') {
-			hal_putc(*position);
+			out->put(out, *position);
 			continue;
 		}
 
@@ -285,7 +327,7 @@ hal_printf(
 		switch (*position) {
 		case 'c':
 			character = __builtin_va_arg(arguments, int);
-			hal_putc(character);
+			out->put(out, character);
 			break;
 		case 's':
 			string = __builtin_va_arg(arguments, const char *);
@@ -293,7 +335,7 @@ hal_printf(
 			/* Substitutes a readable value for a null string. */
 			if (string == NULL)
 				string = "(null)";
-			cons_puts(string);
+			cons_puts(out, string);
 			break;
 		case 'd':
 			/* Consumes the argument at its promoted width. */
@@ -308,10 +350,10 @@ hal_printf(
 			/* Emits the sign before formatting the magnitude. */
 			unsigned_value = (uint64_t)signed_value;
 			if (signed_value < 0) {
-				hal_putc('-');
+				out->put(out, '-');
 				unsigned_value = 0U - unsigned_value;
 			}
-			put_unsigned(unsigned_value, 10, 0, width, zero);
+			put_unsigned(out, unsigned_value, 10, 0, width, zero);
 			break;
 		case 'u':
 		case 'x':
@@ -327,6 +369,7 @@ hal_printf(
 				unsigned_value = __builtin_va_arg(arguments,
 				    unsigned long long);
 			put_unsigned(
+				out,
 				unsigned_value,
 				*position == 'u' ? 10 : 16,
 				*position == 'X',
@@ -334,23 +377,47 @@ hal_printf(
 				zero);
 			break;
 		case '%':
-			hal_putc('%');
+			out->put(out, '%');
 			break;
 		default:
-			hal_putc('%');
+			out->put(out, '%');
 
 			/* Restores any consumed length modifiers verbatim. */
 			while (longs-- > 0)
-				hal_putc('l');
+				out->put(out, 'l');
 
 			/* Preserves an unknown conversion or trailing marker. */
 			if (*position != '\0')
-				hal_putc(*position);
+				out->put(out, *position);
 			else
 				position--;
 			break;
 		}
 	}
+}
+
+/*
+ * Formats the HAL-supported conversions on the BSP console.
+ */
+int
+hal_printf(
+	const char *format,
+	...)
+{
+	__builtin_va_list arguments;
+	struct format_out out;
+	uint64_t output_token;
+
+	/* Serializes this complete formatted console record. */
+	output_token = pcat_cons_output_begin();
+	__builtin_va_start(arguments, format);
+
+	/* Emits every literal byte or conversion in format order. */
+	out.put = out_console;
+	out.buffer = NULL;
+	out.capacity = 0;
+	out.used = 0;
+	format_run(&out, format, arguments);
 
 	/* Releases the argument list and serialized output record. */
 	__builtin_va_end(arguments);
@@ -358,6 +425,46 @@ hal_printf(
 
 	/* Reports successful formatting. */
 	return 0;
+}
+
+/*
+ * Logs one line of the HAL's own diagnostics.
+ *
+ * The line goes to the log always, and to the screen only when the boot
+ * parameter kmsg.debug= names the class hal.  Once the
+ * kernel's log is running the line is a diagnostic record of that class;
+ * before that the early console keeps it in its copy and draws it only when
+ * the class is named.  The text is cut at 255 bytes.
+ */
+void
+amd64_hal_debugf(
+	const char *format,
+	...)
+{
+	__builtin_va_list arguments;
+	struct format_out out;
+	char text[256];
+	void (*kernel_output)(int c);
+
+	/* Renders the line into a buffer. */
+	out.put = out_buffer;
+	out.buffer = text;
+	out.capacity = sizeof(text);
+	out.used = 0;
+	__builtin_va_start(arguments, format);
+	format_run(&out, format, arguments);
+	__builtin_va_end(arguments);
+	text[out.used] = '\0';
+
+	/* The kernel's log decides by class once it is running. */
+	kernel_output = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	if (kernel_output != NULL) {
+		kern_logf_debug(KERN_LOG_CLASS_HAL, "%s", text);
+		return;
+	}
+
+	/* Before that the early console keeps the line and draws it by the boot parameters. */
+	pcat_cons_early_debug(text, (unsigned)out.used);
 }
 
 /*
@@ -677,6 +784,7 @@ fatal_hand_over(
 /* Emits an unsigned value with the requested base and padding. */
 static void
 put_unsigned(
+	struct format_out *out,
 	uint64_t value,
 	unsigned base,
 	int upper,
@@ -706,15 +814,15 @@ put_unsigned(
 	while (width > length) {
 		/* Selects zero or space padding for this output position. */
 		if (zero)
-			hal_putc('0');
+			out->put(out, '0');
 		else
-			hal_putc(' ');
+			out->put(out, ' ');
 		width--;
 	}
 
 	/* Emits the accumulated digits in display order. */
 	while (length > 0)
-		hal_putc(digits[--length]);
+		out->put(out, digits[--length]);
 }
 
 /*

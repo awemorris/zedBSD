@@ -32,8 +32,8 @@
  * Enter starts the selected (at first the first) one; the arrow keys and
  * Tab move the selection; Backspace and Esc clear the search.
  *
- * Without a search the icons are in pages of six columns and four rows
- * (ws035-p071): a sideways drag on Home follows the pointer and snaps to a
+ * Without a search the icons are in pages of as many columns and rows as
+ * the output has room for, up to six and four (home-grid.h): a sideways drag on Home follows the pointer and snaps to a
  * page, the wheel and PageUp/PageDown turn pages, the dots at the bottom
  * show where one is.  A started application's icon grows as Home closes,
  * and its first window grows out of the icon's place (shell.c).
@@ -56,6 +56,7 @@
 #include "activation.h"
 #include "ime.h"
 #include "language.h"
+#include "home-grid.h"
 
 #include "userland/desktop/paths.h"
 
@@ -73,18 +74,11 @@
 #include <unistd.h>
 
 /*
- * A page of icons: its columns and rows, how long a page turn takes, and how
- * far a press moves before it is a drag.  The first page has the clock over
- * HOME_FIRST_ROWS rows of icons (ws181-p006, the 2026-10-07 UAT: Home is
- * the place to rest, its weight at the bottom); the others have HOME_ROWS.
+ * A page of icons: how long a page turn takes, and how far a press moves
+ * before it is a drag.  The columns and rows a page has, and the first
+ * page's clock over its fewer rows (the 2026-10-07 UAT: Home is the place
+ * to rest, its weight at the bottom), are the grid's (home-grid.h).
  */
-#define HOME_ROWS		4
-#define HOME_FIRST_ROWS		2
-#define HOME_PAGE		(HOME_COLUMNS * HOME_ROWS)
-#define HOME_FIRST_PAGE		(HOME_COLUMNS * HOME_FIRST_ROWS)
-
-/* The icons' grid ends this far above the output's bottom (over the pages' dots). */
-#define HOME_GRID_BOTTOM	72
 #define HOME_PAGE_MS		200U
 #define HOME_PAGE_START		10
 
@@ -158,15 +152,16 @@
 #define HOME_PAD_FLICK		100000
 
 /*
- * The grid: columns, a cell's size, the icon's size and corner, the label's
+ * The grid: a cell's width, the icon's size and corner, the label's
  * baseline under the icon (under the floor and the reflection, ws099-p035b).
  */
-#define HOME_COLUMNS		6
-#define HOME_CELL_WIDTH		144
-#define HOME_CELL_HEIGHT	152
-#define HOME_ICON		72
+#define HOME_CELL_WIDTH		KWL_HOME_CELL_WIDTH
+#define HOME_ICON		KWL_HOME_ICON
 #define HOME_ICON_RADIUS	18.0f
 #define HOME_LABEL		49
+
+/* Where an icon without a place is put: far off the output, to the left and up, where nothing draws or hits it. */
+#define HOME_NO_PLACE		100000
 
 /*
  * The stage (ws099-p035b, BUG-236, the user's choice A of the p035a
@@ -347,8 +342,11 @@ static void home_draw_tile(struct kwl_server *server, struct kwl_list *command, 
 static void home_parse_line(struct home_list *list, char *line);
 static uint32_t home_hex(const char *text);
 static void home_layout(struct kwl_server *server);
-static unsigned home_page_of(unsigned slot);
-static unsigned home_page_first(unsigned page);
+static int32_t home_top(const struct kwl_server *server);
+static void home_grid_of(const struct kwl_server *server, struct kwl_home_grid *grid);
+static unsigned home_page_of(const struct kwl_server *server, unsigned slot);
+static unsigned home_page_first(const struct kwl_server *server, unsigned page);
+static void home_settled_log(struct kwl_server *server, int opened);
 static void home_draw_clock(struct kwl_server *server, struct kwl_list *command, float opacity);
 static void home_clock_texts(char *time_text, size_t time_size, char *date_text, size_t date_size);
 static uint64_t home_hash(uint64_t hash, const void *bytes, size_t length);
@@ -821,6 +819,52 @@ kwl_home_draw(
 }
 
 /*
+ * Draws App Home for the plain look: one frame with nothing that moves and
+ * nothing that costs more than a flat quad.  The ground is an opaque dark
+ * colour in the same dark as the glass look's stage, in its own colours
+ * whatever the appearance; the icons, the clock, the search and the dots
+ * are the content's, drawn without the stage, the layer, the floors, the
+ * spotlights and the reflections.  The plain look's bar draws over the band
+ * at the top afterwards.
+ */
+void
+kwl_home_draw_plain(
+	struct kwl_server *server,
+	struct kwl_list *command)
+{
+	static const float ground[4] = { 0.063f, 0.071f, 0.098f, 1.0f };
+
+	/* The applications and where they go. */
+	home_read_apps(server);
+	home_layout(server);
+
+	/* Home keeps its own colours, and nothing of the desktop's layer is in the way. */
+	server->keep_colours = 1U;
+	server->layer_on = 0;
+
+	/* The ground over the whole output (the bar draws over its band). */
+	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, ground);
+
+	/* The ground's first frame since Home was asked to open. */
+	if (!server->home_cover_logged && server->home_to > 0.0f) {
+		server->home_cover_logged = 1U;
+		printf("KWL HOME layer=cover after_ms=%llu\n", (unsigned long long)(kwl_milliseconds() - server->home_asked_ms));
+	}
+
+	/* The content, whole at once. */
+	kwl_home_draw_content(server, command, 1.0f, 0U);
+
+	/* The content's first frame. */
+	if (!server->home_content_logged && server->home_to > 0.0f) {
+		server->home_content_logged = 1U;
+		printf("KWL HOME layer=content after_ms=%llu\n", (unsigned long long)(kwl_milliseconds() - server->home_asked_ms));
+	}
+
+	/* The rest of the frame is drawn in the appearance's colours again. */
+	server->keep_colours = 0U;
+}
+
+/*
  * Gives the tile of the application a launch from Home started, while Home
  * closes after it (the pictures' frames grow it as kwl_home_draw does,
  * layer-cache.c): its square's place and size on the output, unplaced, and
@@ -865,10 +909,12 @@ void
 kwl_home_clock_damage(
 	struct kwl_server *server)
 {
+	struct kwl_home_grid grid;
 	int32_t grid_top;
 
 	/* The space above the first page's icons, where home_draw_clock centres the clock. */
-	grid_top = (int32_t)server->height - HOME_GRID_BOTTOM - HOME_FIRST_ROWS * HOME_CELL_HEIGHT;
+	home_grid_of(server, &grid);
+	grid_top = grid.grid_top;
 	if (grid_top < 0)
 		grid_top = 0;
 	kwl_damage_rect(server, 0, 0, (int32_t)server->width, grid_top);
@@ -926,7 +972,7 @@ kwl_home_draw_content(
 	 */
 	selected = server->home_selected;
 	if (neutral)
-		server->home_selected = (int)home_page_first(server->home_page);
+		server->home_selected = (int)home_page_first(server, server->home_page);
 	content = home_content(server, 0U, progress, &rise);
 	if (!neutral)
 		home_draw_clock(server, command, content);
@@ -1543,13 +1589,7 @@ kwl_home_tick(
 	/* Settled: opened or closed. */
 	server->home_moving = 0;
 	server->home = server->home_to;
-	if (server->home > 0.0f) {
-		home_layout(server);
-		printf("KWL HOME opened apps=%u pages=%u page=%u at_ms=%llu\n", home_shown_count, home_pages, server->home_page + 1U, (unsigned long long)kwl_milliseconds());
-		home_log_icons();
-	} else {
-		printf("KWL HOME closed at_ms=%llu\n", (unsigned long long)kwl_milliseconds());
-	}
+	home_settled_log(server, server->home > 0.0f);
 }
 
 /*
@@ -1965,36 +2005,45 @@ home_hex(
 
 /*
  * Works out which applications show and where their icons go: a centred
- * grid of up to six columns, its rows at the bottom of the output; without
- * a search, pages side by side (the first with HOME_FIRST_PAGE under the
- * clock, the others with HOME_PAGE), moved by where the pages are (dragged
- * or turning).
+ * grid of as many columns as the output has room for, its rows at the
+ * bottom of the output under the band; without a search, pages side by
+ * side (the first with fewer rows under the clock, home-grid.h), moved by
+ * where the pages are (dragged or turning).  The plain look has no Power
+ * Off and no Lock Screen (their dialogs are drawn by the glass look only),
+ * and a search shows no more icons than a page has room for.
  */
 static void
 home_layout(
 	struct kwl_server *server)
 {
+	struct kwl_home_grid grid;
 	unsigned index;
-	unsigned columns;
-	unsigned rows;
 	unsigned slot;
-	unsigned place;
-	unsigned page;
-	unsigned first;
-	unsigned in_page;
+	unsigned searching;
 	float position;
-	int32_t left;
-	int32_t bottom;
-	int32_t shift;
+	int32_t x;
+	int32_t y;
 	int found;
+	int placed;
 
 	/* The applications the search finds (all, without one). */
 	home_shown_count = 0U;
 	for (index = 0U; index < home_app_count; index++) {
+		/* The plain look has nowhere to show what the "@" commands open. */
+		if (!server->glass && home_apps[index].command[0] == '@')
+			continue;
 		found = home_matches(&home_apps[index], server->home_query);
 		if (found)
 			home_shown[home_shown_count++] = index;
 	}
+
+	/* The grid of the output, and a search's one page of it. */
+	home_grid_of(server, &grid);
+	searching = 0U;
+	if (server->home_query_length != 0U)
+		searching = 1U;
+	if (searching != 0U && home_shown_count > grid.page_count)
+		home_shown_count = grid.page_count;
 
 	/* The selection stays on something shown. */
 	if (server->home_selected >= (int)home_shown_count)
@@ -2003,9 +2052,7 @@ home_layout(
 		server->home_selected = 0;
 
 	/* The pages: one while searching, else the first and as many more as the icons fill; the page shown is one of them. */
-	home_pages = 1U;
-	if (server->home_query_length == 0U && home_shown_count > (unsigned)HOME_FIRST_PAGE)
-		home_pages = 1U + (home_shown_count - (unsigned)HOME_FIRST_PAGE + (unsigned)HOME_PAGE - 1U) / (unsigned)HOME_PAGE;
+	home_pages = kwl_home_grid_pages(&grid, home_shown_count, searching);
 	if (server->home_page >= home_pages)
 		server->home_page = home_pages - 1U;
 
@@ -2013,40 +2060,22 @@ home_layout(
 	if (home_shown_count == 0U)
 		return;
 
-	/* The grid's columns, centred across; its rows end at the bottom, over the pages' dots. */
-	columns = home_shown_count;
-	if (columns > HOME_COLUMNS)
-		columns = HOME_COLUMNS;
-	left = ((int32_t)server->width - (int32_t)columns * HOME_CELL_WIDTH) / 2;
-	bottom = (int32_t)server->height - HOME_GRID_BOTTOM;
-
 	/* Where the pages are: the page shown, or between two while dragged or turning. */
 	position = 0.0f;
 	if (home_pages > 1U)
 		position = home_page_position(server);
 
-	/* Each icon's top-left corner, centred in its cell, its page a screen's width from the next. */
+	/* Each icon's top-left corner; one without a place is put far off the output. */
 	for (slot = 0U; slot < home_shown_count; slot++) {
-		/* Its page, and its place among the icons of the page (one page while searching). */
-		page = 0U;
-		first = 0U;
-		in_page = home_shown_count;
-		if (home_pages > 1U) {
-			page = home_page_of(slot);
-			first = home_page_first(page);
-			in_page = home_page_first(page + 1U) - first;
-			if (first + in_page > home_shown_count)
-				in_page = home_shown_count - first;
+		x = 0;
+		y = 0;
+		placed = kwl_home_grid_place(&grid, home_shown_count, home_pages, searching, slot, position, &x, &y);
+		if (!placed) {
+			x = -HOME_NO_PLACE;
+			y = -HOME_NO_PLACE;
 		}
-		place = slot - first;
-
-		/* The page's rows, the last of them at the bottom. */
-		rows = (in_page + columns - 1U) / columns;
-
-		/* The page's shift, and the cell. */
-		shift = (int32_t)(((float)page - position) * (float)server->width);
-		home_icon_x[slot] = shift + left + (int32_t)(place % columns) * HOME_CELL_WIDTH + (HOME_CELL_WIDTH - HOME_ICON) / 2;
-		home_icon_y[slot] = bottom - (int32_t)(rows - place / columns) * HOME_CELL_HEIGHT + 20;
+		home_icon_x[slot] = x;
+		home_icon_y[slot] = y;
 	}
 }
 
@@ -2194,10 +2223,15 @@ home_draw_icon(
 			spot = HOME_SPOT_LIT;
 		}
 
-		/* Its spotlight on the floor behind it, the tile, its reflection under the floor. */
-		home_draw_spotlight(server, command, left + size * 0.5f, floor, spot * opacity);
-		glass_draw_app_tile(server, command, (unsigned)app->picture, left, top, size, opacity, lighten, GLASS_HOLE_WALLPAPER);
-		glass_draw_app_tile_reflection(server, command, (unsigned)app->picture, left, floor + 2.0f, size, size * HOME_REFLECTION_HEIGHT, HOME_REFLECTION * opacity);
+		if (kwl_glass_lite(server)) {
+			/* The lite look draws the tile alone, its picture cut out to the dark ground: no spotlight, no wallpaper, no reflection. */
+			glass_draw_app_tile(server, command, (unsigned)app->picture, left, top, size, opacity, lighten, GLASS_HOLE_GROUND);
+		} else {
+			/* Its spotlight on the floor behind it, the tile, its reflection under the floor. */
+			home_draw_spotlight(server, command, left + size * 0.5f, floor, spot * opacity);
+			glass_draw_app_tile(server, command, (unsigned)app->picture, left, top, size, opacity, lighten, GLASS_HOLE_WALLPAPER);
+			glass_draw_app_tile_reflection(server, command, (unsigned)app->picture, left, floor + 2.0f, size, size * HOME_REFLECTION_HEIGHT, HOME_REFLECTION * opacity);
+		}
 	} else {
 		home_draw_letter(server, command, app, x, y, left, top, size, over, opacity);
 	}
@@ -2365,6 +2399,10 @@ home_draw_floors(
 	unsigned row;
 	int32_t x;
 
+	/* The lite look draws no floors (their many pieces are the draws it saves). */
+	if (kwl_glass_lite(server))
+		return;
+
 	/* The rows of the icons on the output: their tops, and the leftmost and rightmost icon of each. */
 	count = 0U;
 	for (slot = 0U; slot < home_shown_count; slot++) {
@@ -2494,21 +2532,23 @@ home_draw_letter(
 	char letter[2];
 	int32_t width;
 
-	/* A soft shadow under the icon. */
-	glass_shape_init(&shape, left, top + 6.0f, size, size);
-	shape.quad[0] -= 24.0f;
-	shape.quad[1] -= 24.0f;
-	shape.quad[2] += 48.0f;
-	shape.quad[3] += 48.0f;
-	shape.mode = MODE_SHADOW;
-	shape.radius = HOME_ICON_RADIUS;
-	shape.soft = 14.0f;
-	shape.color[0] = 0.10f;
-	shape.color[1] = 0.18f;
-	shape.color[2] = 0.35f;
-	shape.color[3] = 0.22f;
-	shape.opacity = opacity;
-	glass_shape_draw(server, command, &shape);
+	/* A soft shadow under the icon, except in the lite look, which draws none. */
+	if (!kwl_glass_lite(server)) {
+		glass_shape_init(&shape, left, top + 6.0f, size, size);
+		shape.quad[0] -= 24.0f;
+		shape.quad[1] -= 24.0f;
+		shape.quad[2] += 48.0f;
+		shape.quad[3] += 48.0f;
+		shape.mode = MODE_SHADOW;
+		shape.radius = HOME_ICON_RADIUS;
+		shape.soft = 14.0f;
+		shape.color[0] = 0.10f;
+		shape.color[1] = 0.18f;
+		shape.color[2] = 0.35f;
+		shape.color[3] = 0.22f;
+		shape.opacity = opacity;
+		glass_shape_draw(server, command, &shape);
+	}
 
 	/* The icon's square in its colour, lighter under the pointer. */
 	memcpy(color, app->color, sizeof(color));
@@ -2518,9 +2558,12 @@ home_draw_letter(
 		color[2] = color[2] + (1.0f - color[2]) * HOME_LIT;
 	}
 
-	/* The square, shaded like lit glass and faded in with Home. */
+	/* The square, shaded like lit glass and faded in with Home; in the lite look one plain rounded square. */
 	color[3] = opacity;
-	home_draw_tile(server, command, left, top, size, color);
+	if (kwl_glass_lite(server))
+		glass_draw_solid(server, command, left, top, size, size, HOME_ICON_RADIUS * size / (float)HOME_ICON, color);
+	else
+		home_draw_tile(server, command, left, top, size, color);
 
 	/* The name's first letter, white and large, in the middle. */
 	memcpy(color, white, sizeof(color));
@@ -2643,7 +2686,7 @@ home_open(
 	server->home_query_length = 0U;
 	server->home_query[0] = '\0';
 	server->home_preedit[0] = '\0';
-	server->home_selected = (int)home_page_first(server->home_page);
+	server->home_selected = (int)home_page_first(server, server->home_page);
 	server->home_launch_app = -1;
 	server->home_page_press = 0;
 	server->drag = NULL;
@@ -2691,6 +2734,23 @@ home_settle(
 	float from,
 	float to)
 {
+	/*
+	 * The plain look has no animation (its frames are costly): Home is
+	 * where it goes at once, and the input method serves the search or the
+	 * application as it does for the glass look.
+	 */
+	if (!server->glass) {
+		server->home_from = from;
+		server->home_to = to;
+		server->home = to;
+		server->home_moving = 0;
+		server->home_start_pending = 0U;
+		server->dirty = 1;
+		kwl_ime_field_changed(server);
+		home_settled_log(server, to > 0.0f);
+		return;
+	}
+
 	/* The animation's ends and its start; the frames follow in kwl_home_tick. */
 	server->home_from = from;
 	server->home_to = to;
@@ -2938,6 +2998,28 @@ home_search_changed(
 	home_log_icons();
 }
 
+/*
+ * Logs that Home has opened (with where its icons are) or closed, where
+ * the animation of the glass look ends and where the plain look's change
+ * happens at once.
+ */
+static void
+home_settled_log(
+	struct kwl_server *server,
+	int opened)
+{
+	/* Opened: the layout is made again for the log, as the next frame has it. */
+	if (opened) {
+		home_layout(server);
+		printf("KWL HOME opened apps=%u pages=%u page=%u at_ms=%llu\n", home_shown_count, home_pages, server->home_page + 1U, (unsigned long long)kwl_milliseconds());
+		home_log_icons();
+		return;
+	}
+
+	/* Closed. */
+	printf("KWL HOME closed at_ms=%llu\n", (unsigned long long)kwl_milliseconds());
+}
+
 /* Says where each icon shown is (its centre), for whoever reads the log (the tests click there). */
 static void
 home_log_icons(void)
@@ -3011,6 +3093,16 @@ home_page_turn(
 	server->home_page_offset = 0;
 	server->dirty = 1;
 	printf("KWL HOME page page=%u pages=%u via=%s\n", server->home_page + 1U, home_pages, via);
+
+	/* The plain look has no slide: the page is where it goes at once, and the log says so as the tick does. */
+	if (!server->glass) {
+		server->home_page_moving = 0;
+		server->home_page_from = (float)target;
+		server->home_page_to = (float)target;
+		home_layout(server);
+		printf("KWL HOME page settled page=%u pages=%u\n", server->home_page + 1U, home_pages);
+		home_log_icons();
+	}
 }
 
 /*
@@ -3190,35 +3282,58 @@ home_select(
 	/* Its page, when there are pages. */
 	if (home_pages <= 1U)
 		return;
-	page = home_page_of((unsigned)selected);
+	page = home_page_of(server, (unsigned)selected);
 	if (page != server->home_page)
 		home_page_turn(server, (int)page, "select");
 }
 
-/* The page an icon's slot is on (the first page holds HOME_FIRST_PAGE, the others HOME_PAGE). */
+/* The top of the band over the grid: the plain look's bar, nothing for the glass look (which draws its own bar over Home). */
+static int32_t
+home_top(
+	const struct kwl_server *server)
+{
+	/* The glass look's Home takes the whole output. */
+	if (server->glass)
+		return 0;
+
+	/* The plain look's bar keeps its band, under which Home's grid goes. */
+	return kwl_plain_bar_top(server);
+}
+
+/* Makes the grid of the output's size under the band. */
+static void
+home_grid_of(
+	const struct kwl_server *server,
+	struct kwl_home_grid *grid)
+{
+	/* The grid is made again where it is wanted: it follows the output's size and the look, which change. */
+	kwl_home_grid_make((int32_t)server->width, (int32_t)server->height, home_top(server), grid);
+}
+
+/* The page an icon's slot is on. */
 static unsigned
 home_page_of(
+	const struct kwl_server *server,
 	unsigned slot)
 {
-	/* The first page's icons. */
-	if (slot < (unsigned)HOME_FIRST_PAGE)
-		return 0U;
+	struct kwl_home_grid grid;
 
-	/* Succeeded: one of the later pages. */
-	return 1U + (slot - (unsigned)HOME_FIRST_PAGE) / (unsigned)HOME_PAGE;
+	/* The grid's rule: the first page holds fewer icons than the others. */
+	home_grid_of(server, &grid);
+	return kwl_home_grid_page_of(&grid, slot);
 }
 
 /* The slot of a page's first icon. */
 static unsigned
 home_page_first(
+	const struct kwl_server *server,
 	unsigned page)
 {
-	/* The first page starts with the first icon. */
-	if (page == 0U)
-		return 0U;
+	struct kwl_home_grid grid;
 
-	/* Succeeded: after the first page and the full pages before it. */
-	return (unsigned)HOME_FIRST_PAGE + (page - 1U) * (unsigned)HOME_PAGE;
+	/* The grid's rule. */
+	home_grid_of(server, &grid);
+	return kwl_home_grid_page_first(&grid, page);
 }
 
 /*
@@ -3235,13 +3350,13 @@ home_draw_clock(
 {
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.96f };
 	static const float soft[4] = { 1.0f, 1.0f, 1.0f, 0.72f };
+	struct kwl_home_grid grid;
 	char text[64];
 	char date[64];
 	float position;
 	float colour[4];
 	int32_t shift;
 	int32_t middle;
-	int32_t grid_top;
 	int32_t baseline;
 	int32_t width;
 
@@ -3251,6 +3366,11 @@ home_draw_clock(
 	if (opacity <= 0.0f)
 		return;
 
+	/* An output with no room over the first page's icons has no clock either. */
+	home_grid_of(server, &grid);
+	if (!grid.clock_shown)
+		return;
+
 	/* The first page's place: off the output while another page is shown. */
 	position = 0.0f;
 	if (home_pages > 1U)
@@ -3258,9 +3378,8 @@ home_draw_clock(
 	shift = (int32_t)((0.0f - position) * (float)server->width);
 	middle = (int32_t)server->width / 2 + shift;
 
-	/* The middle of the space between the top and the first page's icons. */
-	grid_top = (int32_t)server->height - HOME_GRID_BOTTOM - HOME_FIRST_ROWS * HOME_CELL_HEIGHT;
-	baseline = grid_top / 2 + 16;
+	/* The middle of the space between the band and the first page's icons. */
+	baseline = grid.clock_baseline;
 
 	/* The time now, large, centred. */
 	home_clock_texts(text, sizeof(text), date, sizeof(date));
@@ -3360,7 +3479,7 @@ kwl_home_picture_key(
 	values[0] = home_shown_count;
 	values[1] = home_pages;
 	values[2] = server->home_page;
-	values[3] = home_page_first(server->home_page);
+	values[3] = home_page_first(server, server->home_page);
 	values[4] = (uint32_t)server->accent;
 	values[5] = glass_wallpaper_version(server);
 	values[6] = (server->width << 16) ^ server->height;

@@ -136,7 +136,7 @@ i386_mce_report_boot(void)
 	/* A CPU without the architecture has nothing to read. */
 	edx = cpuid_edx();
 	if (!x86_mce_cpuid_has_mca(edx)) {
-		hal_printf("i386 MCE mce=%d mca=0\n",
+		hal_printf("hal: MCE mce=%d mca=0\n",
 		    x86_mce_cpuid_has_mce(edx));
 		return;
 	}
@@ -164,7 +164,7 @@ i386_mce_report_boot(void)
 	}
 
 	/* Leaves the record in the boot log. */
-	hal_printf("i386 MCE mce=%d mca=1 banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X val_mask=%08X\n",
+	hal_printf("hal: MCE mce=%d mca=1 banks=%u cap=%08X:%08X mcg_ctl=%08X:%08X ctl_mask=%08X val_mask=%08X\n",
 	    x86_mce_cpuid_has_mce(edx),
 	    banks,
 	    (uint32_t)(mcg_cap >> 32),
@@ -208,7 +208,7 @@ i386_mce_handle(
 		mcg_cap = read_msr(X86_MSR_MCG_CAP);
 		mcg_status = read_msr(X86_MSR_MCG_STATUS);
 		banks = x86_mce_bank_count(mcg_cap);
-		hal_printf("i386 MCE: banks=%u mcg_status=%08X:%08X%s%s%s\n",
+		hal_printf("hal: machine check: banks=%u mcg_status=%08X:%08X%s%s%s\n",
 		    banks,
 		    (uint32_t)(mcg_status >> 32),
 		    (uint32_t)mcg_status,
@@ -222,7 +222,7 @@ i386_mce_handle(
 			if (!x86_mce_status_valid(status))
 				continue;
 			printed++;
-			hal_printf("i386 MCE: bank=%u", bank);
+			hal_printf("hal: machine check: bank=%u", bank);
 			print_u64("status", status);
 			hal_printf("%s%s%s",
 			    x86_mce_status_uncorrected(status) ? " UNCORRECTED" : " corrected",
@@ -241,7 +241,7 @@ i386_mce_handle(
 
 		/* Says so when no bank holds an error. */
 		if (printed == 0)
-			hal_printf("i386 MCE: no bank of this CPU holds an error\n");
+			hal_printf("hal: machine check: no bank of this CPU holds an error\n");
 	} else if (x86_mce_cpuid_has_mce(edx)) {
 		/*
 		 * The Pentium's two registers hold the address and the type of the
@@ -249,7 +249,7 @@ i386_mce_handle(
 		 * Pentium (see the head of this file); reading the type may clear
 		 * its check bit.
 		 */
-		hal_printf("i386 MCE: P5");
+		hal_printf("hal: machine check: P5");
 		print_u64("addr", read_msr(X86_MSR_P5_MC_ADDR));
 		print_u64("type", read_msr(X86_MSR_P5_MC_TYPE));
 		hal_printf("\n");

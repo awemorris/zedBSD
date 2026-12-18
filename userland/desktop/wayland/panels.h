@@ -58,6 +58,7 @@ struct kwl_panels {
 	unsigned blur;
 };
 
+int kwl_panels_global_visible(struct kwl_client *client, enum kwl_kind kind);
 int kwl_panels_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_panels_commit(struct kwl_object *surface);
 void kwl_panels_object_gone(struct kwl_object *object);

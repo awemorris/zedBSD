@@ -44,6 +44,14 @@ kern_logf(const char *format, ...)
 	log_lines++;
 }
 
+void
+kern_logf_debug(enum kern_log_class log_class, const char *format, ...)
+{
+	(void)log_class;
+	(void)format;
+	log_lines++;
+}
+
 size_t drv_xe_platform_products(uint16_t *products, size_t max) { (void)products; (void)max; return 0U; }
 enum xe_family drv_xe_platform_family(uint16_t product) { (void)product; return XE_FAMILY_NONE; }
 const struct xe_family_info *drv_xe_platform_family_info(enum xe_family family) { (void)family; return NULL; }

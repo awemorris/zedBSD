@@ -1257,6 +1257,16 @@ test_refs_forms(void)
 		fe_test_close(&scase.unit);
 	}
 
+	/* Expected from [C23] 6.7.3.6p4 and 6.5.3.4p2: the operand of a typeof in the type name of a sizeof of a variable length array is evaluated, so it is referred to, before the length of the array. */
+	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ use((int)sizeof(__typeof__(*(a++, (int (*)[n])0)))); }") == 0) {
+		omp = nth_omp(scase.body, 0);
+		CHECK(omp != NULL);
+		if (omp != NULL)
+			check_refs(omp, 2, local_symbol(scase.body, L_A), local_symbol(scase.body, L_N), NULL);
+
+		fe_test_close(&scase.unit);
+	}
+
 	/* Expected from [C17] 6.8.4.1, 6.8.5.2: the condition of a do statement is read after its body; an if statement reads the condition, the then and the else. */
 	if (open_with(&scase, REFS_PRELUDE, "#pragma omp parallel\n{ do { x++; } while (y); if (a) b = 1; else s = 2; }") == 0) {
 		omp = nth_omp(scase.body, 0);

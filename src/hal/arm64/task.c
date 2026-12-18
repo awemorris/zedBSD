@@ -958,7 +958,7 @@ arm64_context_selftest(
 	if (self_count != 2)
 		HAL_FATAL("context selftest second switch");
 
-	hal_puts("ARM64 CONTEXT PASS\n");
+	hal_puts("hal: context switch self-test passed\n");
 }
 
 /* Lists a new task and counts its kernel stack. */

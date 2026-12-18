@@ -109,7 +109,7 @@ riscv64_board_describe(
 	}
 
 	/* Says why there is no screen. */
-	hal_printf("RISCV64 FRAMEBUFFER unavailable (%u); firmware console only\n",
+	hal_printf("hal: framebuffer is unavailable (%u); firmware console only\n",
 		   (uint32_t)board_display_error);
 }
 

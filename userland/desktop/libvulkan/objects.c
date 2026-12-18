@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "internal.h"
@@ -793,15 +794,66 @@ vulkan_wake_drain(
 }
 
 /*
+ * Names, on standard error, the call that first fixed a failure on an
+ * object: once for each object's first failure, never on a later one, and
+ * nothing in a frame that does not lose.
+ */
+void
+vulkan_lost_report(
+	const char *kind,
+	const char *file,
+	int line,
+	VkResult error)
+{
+	const char *base;
+
+	/* The directory of the build tree says nothing about where the call is. */
+	base = strrchr(file, '/');
+	if (base != NULL)
+		file = base + 1;
+	fprintf(stderr, "VULKAN lost kind=%s site=%s:%d result=%d\n", kind, file, line, (int)error);
+
+	/* Succeeded: the line names the first failing call. */
+	return;
+}
+
+/*
+ * Names the kernel answer behind a loss, ahead of the loss line; only while
+ * the device has not been lost, so a device's life holds at most one such line.
+ */
+void
+vulkan_lost_detail(
+	struct VkDevice_T *device,
+	const char *what,
+	int error)
+{
+	/* A device that is already lost has its line. */
+	if (device == NULL || __atomic_load_n(&device->error, __ATOMIC_ACQUIRE) != VK_SUCCESS)
+		return;
+	fprintf(stderr, "VULKAN lost detail=%s errno=%d\n", what, error);
+
+	/* Succeeded: the next loss line has its reason. */
+	return;
+}
+
+/*
  * Publishes renderer failure before waking all devices that share its namespace.
  */
 void
-vulkan_context_error(
+vulkan_context_error_at(
 	struct vulkan_context *context,
-	VkResult error)
+	VkResult error,
+	const char *file,
+	int line)
 {
+	VkResult previous;
+
 	/* Release publication pairs with the waiter's post-drain error observation. */
-	__atomic_store_n(&context->error, error, __ATOMIC_RELEASE);
+	previous = __atomic_exchange_n(&context->error, error, __ATOMIC_ACQ_REL);
+
+	/* Only the failure that first fixes the context is named. */
+	if (previous == VK_SUCCESS && error != VK_SUCCESS)
+		vulkan_lost_report("context", file, line, error);
 	vulkan_wake_notify(NULL, context);
 
 	/* Succeeded: both existing and subsequently registered waiters observe failure. */
@@ -812,12 +864,20 @@ vulkan_context_error(
  * Publishes a logical-device error without broadening it to an unrelated context.
  */
 void
-vulkan_device_error(
+vulkan_device_error_at(
 	struct VkDevice_T *device,
-	VkResult error)
+	VkResult error,
+	const char *file,
+	int line)
 {
+	VkResult previous;
+
 	/* The original failure domain remains separate from renderer namespace loss. */
-	__atomic_store_n(&device->error, error, __ATOMIC_RELEASE);
+	previous = __atomic_exchange_n(&device->error, error, __ATOMIC_ACQ_REL);
+
+	/* Only the failure that first fixes the device is named. */
+	if (previous == VK_SUCCESS && error != VK_SUCCESS)
+		vulkan_lost_report("device", file, line, error);
 	vulkan_wake_notify(device, NULL);
 
 	/* Succeeded: every existing device waiter has an independently retained wake. */

@@ -21,6 +21,7 @@
 #include "data.h"
 #include "titlebar.h"
 #include "rdp-headless.h"
+#include "bridge.h"
 #include "netdisp.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -74,6 +75,8 @@ static int start_stopped(void);
 static void log_append(int descriptor);
 static int parse_options(struct kwl_server *server, int count, char **arguments);
 static int unsigned_option(const char *text, uint64_t maximum, uint64_t *number);
+static int device_text_option(const char *text, char *out, size_t size);
+static int bridge_options_check(struct kwl_server *server, int scanout_mode_given, unsigned greeter, unsigned control_fd);
 static int listen_socket(struct kwl_server *server);
 static void unlink_socket(struct kwl_server *server);
 static int accept_client(struct kwl_server *server);
@@ -184,7 +187,7 @@ main(
 	/* Reads the command line; a mistake ends the run with the usage. */
 	error = parse_options(&server, count, arguments);
 	if (error != 0) {
-		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--keyboard-blur] [--glass] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
+		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--keyboard-blur] [--glass [--solid]] [--bar|--no-bar] [--open-home] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
 		return 2;
 	}
 
@@ -235,12 +238,28 @@ main(
 	}
 
 	/*
+	 * The solid look is the glass look's: the login screen is always glass,
+	 * and without --glass the option is told and put aside.  The settings
+	 * (settings.c, desktop.look) may still change it before the look is made.
+	 */
+	if (server.greeter) {
+		server.glass_solid = 0;
+	} else if (server.glass_solid && !server.glass) {
+		printf("KWL LOOK solid ignored (no glass)\n");
+		server.glass_solid = 0;
+	}
+
+	/*
 	 * A desktop that is not the login screen holds the desktop's settings
 	 * (settings.c), read before the look draws its wallpaper so
 	 * that the picture is read once.
 	 */
 	if (!server.greeter)
 		kwl_settings_open(&server);
+
+	/* Which glass look the session draws, for the tests. */
+	if (server.glass)
+		printf("KWL LOOK glass solid=%u\n", server.glass_solid);
 
 	/* The login screen's text is in the system's language; a session's comes with its settings. */
 	if (server.greeter)
@@ -617,8 +636,12 @@ parse_options(
 	int error;
 	int differs;
 	int valid;
+	int scanout_mode_given;
+	int bar_option;
 
 	/* Each option is independent; the ones that bear on the role are only noted (role.c). */
+	scanout_mode_given = 0;
+	bar_option = 0;
 	memset(&request, 0, sizeof(request));
 	for (index = 1; index < count; index++) {
 		/* Endpoint selection is validated before copying it into bounded service storage. */
@@ -853,6 +876,34 @@ parse_options(
 			continue;
 		}
 
+		/* The solid look of the glass look (settings.c decides whether it holds). */
+		match = strcmp(argument, "--solid");
+		if (match == 0) {
+			server->glass_solid = 1;
+			continue;
+		}
+
+		/* The plain look's system bar, asked for. */
+		match = strcmp(argument, "--bar");
+		if (match == 0) {
+			bar_option = 1;
+			continue;
+		}
+
+		/* The plain look's system bar, asked against. */
+		match = strcmp(argument, "--no-bar");
+		if (match == 0) {
+			bar_option = 2;
+			continue;
+		}
+
+		/* App Home opened once after the first frame (for a machine without an input device to open it with). */
+		match = strcmp(argument, "--open-home");
+		if (match == 0) {
+			server->open_home = 1U;
+			continue;
+		}
+
 		/* The glass look's font. */
 		match = strncmp(argument, "--font=", 7);
 		if (match == 0) {
@@ -910,9 +961,47 @@ parse_options(
 			continue;
 		}
 
+		/* The device the desktop is drawn on, named by a part of its name. */
+		match = strncmp(argument, "--render-device=", 16);
+		if (match == 0) {
+			error = device_text_option(argument + 16, server->render_select, sizeof(server->render_select));
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* The device whose display shows the desktop; naming one makes the bridge's form. */
+		match = strncmp(argument, "--scanout-device=", 17);
+		if (match == 0) {
+			error = device_text_option(argument + 17, server->scanout_select, sizeof(server->scanout_select));
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* How the bridge fits the desktop to the display's mode. */
+		match = strncmp(argument, "--scanout-mode=", 15);
+		if (match == 0) {
+			scanout_mode_given = 1;
+			if (strcmp(argument + 15, "scaled") == 0) {
+				server->scanout_exact = 0U;
+			} else if (strcmp(argument + 15, "exact") == 0) {
+				server->scanout_exact = 1U;
+			} else {
+				fprintf(stderr, "wayland: --scanout-mode takes scaled or exact\n");
+				return EINVAL;
+			}
+			continue;
+		}
+
 		/* Unknown arguments cannot silently alter the test or service contract. */
 		return EINVAL;
 	}
+
+	/* The bridge's options are checked together, once every option is known. */
+	error = bridge_options_check(server, scanout_mode_given, request.greeter, request.control_fd);
+	if (error != 0)
+		return error;
 
 	/* The role, decided once whatever the options' order. */
 	error = kwl_role_resolve(&request, &role);
@@ -933,6 +1022,18 @@ parse_options(
 	/* Only the normal role is a login session (the test run and the login screen are not). */
 	if (role.role == KWL_ROLE_NORMAL)
 		server->session = 1;
+
+	/*
+	 * The plain look's system bar: by default on a user's desktop and off in
+	 * a test run (whose windows' places and presses it would change) and the
+	 * login screen; --bar and --no-bar decide.  The glass look has its own
+	 * bar, and the option does not touch it.
+	 */
+	server->plain_bar.enabled = 0U;
+	if (bar_option == 1)
+		server->plain_bar.enabled = 1U;
+	else if (bar_option == 0 && role.role == KWL_ROLE_NORMAL)
+		server->plain_bar.enabled = 1U;
 
 	/* Succeeded: every option is explicit, bounded and understood. */
 	return 0;
@@ -975,6 +1076,111 @@ unsigned_option(
 
 	/* Succeeded: the caller receives one positive representable setting. */
 	*number = parsed;
+	return 0;
+}
+
+/* Keeps the text of a device option: 1 to size - 1 characters, else EINVAL. */
+static int
+device_text_option(
+	const char *text,
+	char *out,
+	size_t size)
+{
+	size_t length;
+
+	/* An empty text names no device, and one too long for the bridge's storage cannot be kept. */
+	length = strlen(text);
+	if (length == 0U || length >= size) {
+		fprintf(stderr, "wayland: a device name text takes 1 to %u characters\n", (unsigned)(size - 1U));
+		return EINVAL;
+	}
+
+	/* Kept in the server for the choice of the devices. */
+	memcpy(out, text, length + 1U);
+	return 0;
+}
+
+/*
+ * Checks the options that give the bridge's form (--scanout-device) and
+ * those that only go with a headless or bridge form, and makes the
+ * bridge's form headless.  Returns 0 or EINVAL (after saying why).
+ */
+static int
+bridge_options_check(
+	struct kwl_server *server,
+	int scanout_mode_given,
+	unsigned greeter,
+	unsigned control_fd)
+{
+	uint32_t width;
+	uint32_t height;
+
+	/* One device that draws and shows is the ordinary form, which a bridge between two devices is not. */
+	if (server->scanout_select[0] != '\0' && server->render_select[0] != '\0' && !kwl_bridge_form_wanted(server->render_select, server->scanout_select)) {
+		printf("KWL BRIDGE direct reason=same-device text=\"%s\"\n", server->scanout_select);
+		return 0;
+	}
+
+	/* A render device is for a compositor that draws offscreen. */
+	if (server->render_select[0] != '\0' && !server->headless && server->scanout_select[0] == '\0') {
+		fprintf(stderr, "wayland: --render-device needs --headless or --scanout-device\n");
+		return EINVAL;
+	}
+
+	/* A scanout mode is for the bridge. */
+	if (scanout_mode_given && server->scanout_select[0] == '\0') {
+		fprintf(stderr, "wayland: --scanout-mode needs --scanout-device\n");
+		return EINVAL;
+	}
+
+	/* Without a scanout device nothing more is bridge's. */
+	if (server->scanout_select[0] == '\0')
+		return 0;
+
+	/* The bridge draws offscreen and shows the picture itself. */
+	server->bridge_wanted = 1U;
+	server->headless = 1U;
+
+	/* No channel to rdpd: the bridge reads the picture back for itself. */
+	if (server->rdp_fd >= 0) {
+		fprintf(stderr, "wayland: --scanout-device cannot be used with --rdp-fd\n");
+		return EINVAL;
+	}
+
+	/* The bridge is no login screen and no session under sessiond. */
+	if (greeter != 0U || control_fd != 0U) {
+		fprintf(stderr, "wayland: --scanout-device cannot be used with --greeter or --control-fd\n");
+		return EINVAL;
+	}
+
+	/* The picture is shown unrotated and at the scale of 100 %. */
+	if (server->rotate_given && server->rotate_option != 0U) {
+		fprintf(stderr, "wayland: --scanout-device cannot be used with --rotate other than 0\n");
+		return EINVAL;
+	}
+	if (server->scale_given && server->scale_wanted != KWL_SCALE_ONE) {
+		fprintf(stderr, "wayland: --scanout-device cannot be used with --scale other than 100\n");
+		return EINVAL;
+	}
+
+	/* The size of the picture: even, and within what the offscreen output takes. */
+	width = server->size_width;
+	height = server->size_height;
+	if (width == 0U)
+		width = 1280U;
+	if (height == 0U)
+		height = 720U;
+	if ((width & 1U) != 0U || (height & 1U) != 0U) {
+		fprintf(stderr, "wayland: --scanout-device needs an even --width and --height\n");
+		return EINVAL;
+	}
+	if (width < KWL_RDP_MIN_WIDTH || width > KWL_RDP_MAX_WIDTH || height < KWL_RDP_MIN_HEIGHT || height > KWL_RDP_MAX_HEIGHT) {
+		fprintf(stderr, "wayland: --scanout-device needs --width %u to %u and --height %u to %u\n", KWL_RDP_MIN_WIDTH, KWL_RDP_MAX_WIDTH, KWL_RDP_MIN_HEIGHT,
+		    KWL_RDP_MAX_HEIGHT);
+		return EINVAL;
+	}
+
+	/* Succeeded: the bridge's form. */
 	return 0;
 }
 
@@ -1359,9 +1565,12 @@ event_loop(
 			wake_drain(server);
 
 		/* Poll headless RDP control channel for dynamic resize or keyframe requests. */
-		if (server->headless)
+		if (server->headless) {
 			kwl_rdp_poll(server);
-		else {
+
+			/* The bridge's form passes on the cursor, reports its thread's failure and logs its statistics. */
+			kwl_bridge_tick(server);
+		} else {
 			kwl_netdisp_poll(server);
 			kwl_netdisp_tick(server, now);
 		}

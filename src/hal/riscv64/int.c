@@ -67,7 +67,7 @@ riscv64_int_init(
 	riscv64_clock_init();
 
 	/* Reports that traps are taken from here on. */
-	hal_puts("RISCV64 TRAP READY\n");
+	hal_puts("hal: trap vector is ready\n");
 }
 
 /*

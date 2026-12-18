@@ -558,6 +558,9 @@ verbose_name(
 	static const unsigned bits[] = {0400, 0200, 0100, 0040, 0020,
 					0010, 0004, 0002, 0001};
 	static const char chars[] = "rwxrwxrwx";
+	char date[32];
+	struct tm fields;
+	time_t when;
 
 	/* Process each remaining element. */
 	for (i_index_for = 0; i_index_for < 9; i_index_for++) {
@@ -565,8 +568,15 @@ verbose_name(
 		if (member->mode & bits[i_index_for])
 			modes[i_index_for] = chars[i_index_for];
 	}
-	printf("%s %u/%u %10zu %llu %s\n", modes, member->uid, member->gid,
-	       member->size, (unsigned long long)member->mtime, member->name);
+
+	/* Formats the modification time as month, day, time and year. */
+	when = (time_t)member->mtime;
+	if (localtime_r(&when, &fields) == NULL ||
+	    strftime(date, sizeof(date), "%b %e %H:%M %Y", &fields) == 0)
+		snprintf(date, sizeof(date), "%llu",
+			 (unsigned long long)member->mtime);
+	printf("%s %u/%u %10zu %s %s\n", modes, member->uid, member->gid,
+	       member->size, date, member->name);
 }
 
 /* Supports the print member operation. */

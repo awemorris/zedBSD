@@ -58,7 +58,7 @@ void arm64_int_init(void)
 	__asm__ volatile("msr daifclr, #4" ::: "memory");
 	arm64_gic_init();
 	arm64_timer_init();
-	hal_puts("ARM64 EXCEPTION PASS\nARM64 IRQ READY\n");
+	hal_puts("hal: exception vectors are ready\nhal: interrupts are ready\n");
 }
 
 /*
@@ -172,7 +172,7 @@ void arm64_sync_handler(struct arm64_exception_frame *f,uint64_t vector)
 	if (vector == 0 && ec == 0x25)
 		guard_hit = arm64_stack_guard_contains((uintptr_t)f->far);
 	if (guard_hit) {
-		hal_printf("ARM64 kernel stack overflow elr=%llx far=%llx\n",
+		hal_printf("hal: kernel stack overflow elr=%llx far=%llx\n",
 			   f->elr,
 			   f->far);
 		HAL_FATAL("arm64 kernel stack overflow");
@@ -196,7 +196,7 @@ void arm64_sync_handler(struct arm64_exception_frame *f,uint64_t vector)
 		arm64_task_leave_user_frame();
 		HAL_FATAL("AArch64 user fault handler returned");
 	}
-	hal_printf("ARM64 sync vector=%u ec=%x esr=%llx elr=%llx far=%llx\n",
+	hal_printf("hal: synchronous exception vector=%u ec=%x esr=%llx elr=%llx far=%llx\n",
 	    (uint32_t)vector,ec,f->esr,f->elr,f->far);
 
 	/* Keeps the syndrome and the addresses for the stall watch's screen, then stops. */
@@ -282,7 +282,7 @@ arm64_serror_handler(
 	/* Reports one taken on the way back to user mode now. */
 	if (from_user) {
 		if (report) {
-			hal_printf("ARM64 SError %u esr=%llx cpu %u on return to user pc %llx; "
+			hal_printf("hal: SError %u esr=%llx cpu %u on return to user pc %llx; "
 			    "a kernel device access raised it earlier\n",
 			    number, f->esr, serror_cpu(), f->elr);
 		}
@@ -315,7 +315,7 @@ arm64_fiq_handler(
 	struct arm64_exception_frame *f,
 	uint64_t slot)
 {
-	hal_printf("ARM64 FIQ slot %llu elr=%llx spsr=%llx\n", slot, f->elr, f->spsr);
+	hal_printf("hal: FIQ slot %llu elr=%llx spsr=%llx\n", slot, f->elr, f->spsr);
 	HAL_FATAL("unexpected AArch64 FIQ");
 }
 
@@ -369,7 +369,7 @@ serror_report_kernel(
 		return;
 
 	/* Prints where the kernel was; ELR is just after the access, or a little later. */
-	hal_printf("ARM64 SError %u esr=%llx cpu %u in the kernel at pc %llx lr %llx\n",
+	hal_printf("hal: SError %u esr=%llx cpu %u in the kernel at pc %llx lr %llx\n",
 	    serror_record.number, serror_record.esr, serror_record.cpu,
 	    serror_record.elr, serror_record.lr);
 

@@ -41,6 +41,8 @@
 #include "vk-batch.h"
 #include "vk-genxml.h"
 #include "vk-genxml-3d.h"
+#include "vk-gen.h"
+#include "vk-genxml-gen125.h"
 #include "vk-gfx.h"
 #include "vk-heap.h"
 #include "vk-internal.h"
@@ -107,7 +109,7 @@
 #define XE_VK_BLIT_BLEND_CLAMPS	(1U | (1U << 1) | (XE2_COLORCLAMP_RTFORMAT << 2))
 
 /*
- * One rectangle: its kernel and what the log calls it, the destination
+ * One rectangle: the device it is drawn on, its kernel and what the log calls it, the destination
  * surface and rectangle, the source and its rectangle (none for a fill),
  * the clear value of a fill, the filter and mirroring of a copy
  * (XE_GFX_RECT_*), nonzero when the attribute is the source coordinate in
@@ -115,6 +117,8 @@
  * the coordinate, and the samples of the destination it writes.
  */
 struct xe_blit_job {
+	/* The device the rectangle is drawn on: its MOCS and its URB. */
+	const struct xe_vk_device *vk;
 	const struct xe_shader_binary *kernel;
 	const char *what;
 	const struct xe_gfx_surface *dst;
@@ -132,8 +136,9 @@ struct xe_blit_job {
  * The fill, copy, resolve and fetch kernels.
  *
  * They are compiled by the first rectangle and kept for the life of the
- * kernel; every session and every device shares them, which holds because
- * the executor serves one kind of GPU.  A NULL kernel has not been
+ * kernel; every session and every device shares them, which holds while
+ * one generation of GPU is driven: a device of another generation is
+ * refused (drv_xe_gfx_rect_prepare()).  A NULL kernel has not been
  * compiled yet.
  * XXX: the kernels belong to the device and should be released with it.
  */
@@ -151,16 +156,16 @@ static struct xe_shader_binary *xe_blit_fetch_kernel;
  */
 static unsigned xe_blit_logged;
 
-static int xe_blit_compile(int copy, struct xe_shader_binary **result);
-static int xe_blit_compile_multisample(int resolve, struct xe_shader_binary **result);
+static int xe_blit_compile(const struct xe_eu_target *target, int copy, struct xe_shader_binary **result);
+static int xe_blit_compile_multisample(const struct xe_eu_target *target, int resolve, struct xe_shader_binary **result);
 static uint32_t xe_blit_fetch_sample(struct drv_gpu_shader_ir_inst *instructions, uint32_t *count, uint32_t run, uint32_t sample, uint32_t dst);
 static int xe_blit_run(struct xe_vk_session *session, const struct xe_blit_job *job);
 static int xe_blit_window(struct xe_vk_session *session, struct xe_gfx_session *work, const struct xe_shader_binary *kernel, struct xe_gfx_op_space *space);
-static int xe_blit_record(const struct xe_gfx_op_space *space, uint32_t urb_kb, const struct xe_blit_job *job);
+static int xe_blit_record(const struct xe_gfx_op_space *space, const struct xe_blit_job *job);
 static int xe_blit_check_rect(const struct xe_gfx_surface *surface, const struct xe_gfx_rect *rect);
 static int xe_blit_write_state(uint8_t *slot, const struct xe_blit_job *job);
 static void xe_blit_write_vertices(uint8_t *slot, const struct xe_blit_job *job);
-static void xe_blit_build_batch(const struct xe_gfx_op_space *space, const struct xe_blit_job *job, const struct xe_gfx_kernels *kernels, uint32_t urb_kb);
+static void xe_blit_build_batch(const struct xe_gfx_op_space *space, const struct xe_blit_job *job, const struct xe_gfx_kernels *kernels);
 static uint32_t xe_blit_samples(const struct xe_gfx_surface *surface);
 static void xe_blit_log(const struct xe_blit_job *job, int error);
 
@@ -180,7 +185,7 @@ drv_xe_gfx_rect_prepare(
 
 	/* Compiles the fill kernel the first time. */
 	if (xe_blit_fill_kernel == NULL) {
-		error = xe_blit_compile(0, &xe_blit_fill_kernel);
+		error = xe_blit_compile(session->vk->shader_target, 0, &xe_blit_fill_kernel);
 		if (error != 0) {
 			kern_logf("xe: vk: the fill kernel does not compile: %d\n", error);
 			return error;
@@ -189,7 +194,7 @@ drv_xe_gfx_rect_prepare(
 
 	/* Compiles the copy kernel the first time. */
 	if (xe_blit_copy_kernel == NULL) {
-		error = xe_blit_compile(1, &xe_blit_copy_kernel);
+		error = xe_blit_compile(session->vk->shader_target, 1, &xe_blit_copy_kernel);
 		if (error != 0) {
 			kern_logf("xe: vk: the copy kernel does not compile: %d\n", error);
 			return error;
@@ -198,7 +203,7 @@ drv_xe_gfx_rect_prepare(
 
 	/* Compiles the resolve kernel the first time. */
 	if (xe_blit_resolve_kernel == NULL) {
-		error = xe_blit_compile_multisample(1, &xe_blit_resolve_kernel);
+		error = xe_blit_compile_multisample(session->vk->shader_target, 1, &xe_blit_resolve_kernel);
 		if (error != 0) {
 			kern_logf("xe: vk: the resolve kernel does not compile: %d\n", error);
 			return error;
@@ -207,7 +212,7 @@ drv_xe_gfx_rect_prepare(
 
 	/* Compiles the fetch kernel the first time, and says what the four came to. */
 	if (xe_blit_fetch_kernel == NULL) {
-		error = xe_blit_compile_multisample(0, &xe_blit_fetch_kernel);
+		error = xe_blit_compile_multisample(session->vk->shader_target, 0, &xe_blit_fetch_kernel);
 		if (error != 0) {
 			kern_logf("xe: vk: the sample fetch kernel does not compile: %d\n", error);
 			return error;
@@ -218,6 +223,23 @@ drv_xe_gfx_rect_prepare(
 			  xe_blit_copy_kernel->code_bytes,
 			  xe_blit_resolve_kernel->code_bytes,
 			  xe_blit_fetch_kernel->code_bytes);
+	}
+
+	/*
+	 * Refuses a device of another generation than the one the shared
+	 * kernels were compiled for: their registers and width would not be
+	 * its.
+	 */
+	error = drv_xe_vk_gen_check_binary(session->vk->gen, xe_blit_fill_kernel);
+	if (error == 0)
+		error = drv_xe_vk_gen_check_binary(session->vk->gen, xe_blit_copy_kernel);
+	if (error == 0)
+		error = drv_xe_vk_gen_check_binary(session->vk->gen, xe_blit_resolve_kernel);
+	if (error == 0)
+		error = drv_xe_vk_gen_check_binary(session->vk->gen, xe_blit_fetch_kernel);
+	if (error != 0) {
+		kern_logf("xe: vk: the transfer kernels were compiled for another generation: %d\n", error);
+		return error;
 	}
 
 	/* Makes the session's objects. */
@@ -262,6 +284,7 @@ drv_xe_gfx_rect(
 
 	/* A copy runs the copy kernel and a fill the fill kernel, on every sample the destination has. */
 	kern_memset(&job, 0, sizeof(job));
+	job.vk = session->vk;
 	job.kernel = xe_blit_fill_kernel;
 	job.what = "fill";
 	if (src != NULL) {
@@ -318,6 +341,7 @@ drv_xe_gfx_resolve(
 
 	/* The resolve kernel, which masks its four sample numbers with the samples less one. */
 	kern_memset(&job, 0, sizeof(job));
+	job.vk = session->vk;
 	job.kernel = xe_blit_resolve_kernel;
 	job.what = "resolve";
 	job.dst = dst;
@@ -373,6 +397,7 @@ drv_xe_gfx_rect_sample(
 
 	/* The fetch kernel of the sample, into the same sample of a multisampled destination. */
 	kern_memset(&job, 0, sizeof(job));
+	job.vk = session->vk;
 	job.kernel = xe_blit_fetch_kernel;
 	job.what = "sample copy";
 	job.dst = dst;
@@ -395,7 +420,8 @@ drv_xe_gfx_rect_sample(
 }
 
 /*
- * Compiles the fill kernel (copy zero) or the copy kernel from IR.
+ * Compiles the fill kernel (copy zero) or the copy kernel from IR, for the
+ * instruction set of `target`.
  *
  * The fill kernel stores its four inputs (Flat) as the colour.  The copy
  * kernel loads its two inputs as a coordinate, samples set 0 binding 0 at
@@ -403,6 +429,7 @@ drv_xe_gfx_rect_sample(
  */
 static int
 xe_blit_compile(
+	const struct xe_eu_target *target,
 	int copy,
 	struct xe_shader_binary **result)
 {
@@ -483,7 +510,7 @@ xe_blit_compile(
 	ir.value_count = first + 4U;
 
 	/* Compiles it. */
-	error = drv_xe_shader_compile(&ir, result);
+	error = drv_xe_shader_compile_for(target, &ir, NULL, result);
 	if (error != 0)
 		return error;
 
@@ -492,8 +519,8 @@ xe_blit_compile(
 }
 
 /*
- * Compiles a multisample kernel from IR: the resolve kernel, or (resolve
- * zero) the fetch kernel.
+ * Compiles a multisample kernel from IR, for the instruction set of
+ * `target`: the resolve kernel, or (resolve zero) the fetch kernel.
  *
  * Both load their three inputs, the source texel's u and v and a third
  * value, and turn them into integers: u and v rounded toward zero (the
@@ -506,6 +533,7 @@ xe_blit_compile(
  */
 static int
 xe_blit_compile_multisample(
+	const struct xe_eu_target *target,
 	int resolve,
 	struct xe_shader_binary **result)
 {
@@ -641,7 +669,7 @@ xe_blit_compile_multisample(
 	ir.uniform_count = 1U;
 
 	/* Compiles it. */
-	error = drv_xe_shader_compile(&ir, result);
+	error = drv_xe_shader_compile_for(target, &ir, NULL, result);
 	if (error != 0)
 		return error;
 
@@ -726,7 +754,7 @@ xe_blit_run(
 	}
 
 	/* Writes the rectangle's state and commands. */
-	error = xe_blit_record(&space, session->vk->urb_kb, job);
+	error = xe_blit_record(&space, job);
 
 	/* A recorded rectangle may write a buffer that a later operation copies on the CPU as uniform data. */
 	if (error == 0)
@@ -787,6 +815,8 @@ xe_blit_window(
 				  0U,
 				  kernel->code,
 				  kernel->code_bytes,
+				  NULL,
+				  0U,
 				  space);
 	if (error != 0)
 		return error;
@@ -804,7 +834,6 @@ xe_blit_window(
 static int
 xe_blit_record(
 	const struct xe_gfx_op_space *space,
-	uint32_t urb_kb,
 	const struct xe_blit_job *job)
 {
 	struct xe_gfx_kernels kernels;
@@ -841,7 +870,7 @@ xe_blit_record(
 	kernels.ps_offset = drv_xe_gfx_kernel_offset(space, space->kernels.ps_offset);
 
 	/* Appends the rectangle's commands, with the URB the GuC gives. */
-	xe_blit_build_batch(space, job, &kernels, urb_kb);
+	xe_blit_build_batch(space, job, &kernels);
 
 	/* Succeeded: the rectangle is written. */
 	return 0;
@@ -902,13 +931,19 @@ xe_blit_write_state(
 	surface[XE_GFX_BINDING_TABLE / 4U + 1U] = XE_GFX_RSS_TEXTURE;
 
 	/* Describes the destination. */
-	error = drv_xe_gfx_surface_write(&surface[XE_GFX_RSS_TARGET / 4U], job->dst, XE2_MOCS_CACHED, 0);
+	error = drv_xe_gfx_surface_write(&surface[XE_GFX_RSS_TARGET / 4U],
+					 job->dst,
+					 drv_xe_gfx_memory_mocs(job->dst->memory, job->vk->mocs_internal),
+					 0);
 	if (error != 0)
 		return error;
 
 	/* Describes the source of a copy. */
 	if (job->src != NULL) {
-		error = drv_xe_gfx_surface_write(&surface[XE_GFX_RSS_TEXTURE / 4U], job->src, XE2_MOCS_CACHED, 1);
+		error = drv_xe_gfx_surface_write(&surface[XE_GFX_RSS_TEXTURE / 4U],
+						 job->src,
+						 drv_xe_gfx_memory_mocs(job->src->memory, job->vk->mocs_internal),
+						 1);
 		if (error != 0)
 			return error;
 	}
@@ -1062,7 +1097,8 @@ xe_blit_write_vertices(
  * rectangle rasterized at the pixel centres, each covered pixel covering
  * every sample); a screen-space rectangle with no clipping, perspective
  * divide or viewport transform; the pixel kernel with a writeable target;
- * no depth; the primitive with its closing flush.
+ * no depth (the null depth state with what the generation adds after it);
+ * the primitive with its closing flush.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/blorp/blorp_genX_exec_brw.h
  * (blorp_emit_vertex_elements(), blorp_emit_pipeline(), blorp_exec_3d():
@@ -1072,19 +1108,20 @@ static void
 xe_blit_build_batch(
 	const struct xe_gfx_op_space *space,
 	const struct xe_blit_job *job,
-	const struct xe_gfx_kernels *kernels,
-	uint32_t urb_kb)
+	const struct xe_gfx_kernels *kernels)
 {
 	struct xe2_base_addresses bases;
 	struct xe_gfx_primitive primitive;
 	struct xe_gfx_batch *batch;
+	const struct xe_vk_gen *gen;
 	uint64_t vertices_va;
-	uint32_t words[XE2_DEPTH_BUFFER_DWORDS];
+	uint32_t words[XE_VK_GEN_MAX_DEPTH_BUFFER_DWORDS];
 	struct xe2_depth_surface depth;
 	uint32_t index;
 	uint32_t vs_dword;
 
 	batch = space->batch;
+	gen = batch->gen;
 
 	/* Switches to 3D at the slot's bases, as a draw does. */
 	kern_memset(&bases, 0, sizeof(bases));
@@ -1093,7 +1130,7 @@ xe_blit_build_batch(
 	bases.instruction = space->instruction_va;
 	bases.dynamic_bytes = XE_GFX_DYNAMIC_BYTES;
 	bases.instruction_bytes = XE_GFX_KERNEL_BYTES;
-	bases.mocs = XE2_MOCS_CACHED;
+	bases.mocs = job->vk->mocs_internal;
 	bases.binding_table_pool = space->slot_va + XE_GFX_SURFACE_HEAP;
 	bases.binding_table_pool_bytes = XE_GFX_SLOT_BYTES;
 	drv_xe_gfx_emit_setup(batch, &bases);
@@ -1103,7 +1140,7 @@ xe_blit_build_batch(
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_VERTEX_BUFFERS, 1U + XE2_VERTEX_BUFFER_STATE_DWORDS));
 	drv_xe_batch_emit(batch,
 			  XE2_VERTEX_BUFFER_L3_BYPASS_DISABLE |
-			  (XE2_MOCS_CACHED << 16) |
+			  (job->vk->mocs_internal << 16) |
 			  XE2_VERTEX_BUFFER_MODIFY |
 			  XE_GFX_RECT_VERTEX_BYTES);
 	drv_xe_batch_emit(batch, (uint32_t)vertices_va);
@@ -1146,8 +1183,8 @@ xe_blit_build_batch(
 	 * Gives the vertex stage one-unit URB entries, which fit any URB, and
 	 * points no stage at push data.
 	 */
-	(void)drv_xe_gfx_emit_urb(batch, 1U, urb_kb);
-	drv_xe_gfx_emit_constants(batch, 0U, 0U, 0U, 0U, XE2_MOCS_CACHED);
+	(void)drv_xe_gfx_emit_urb(batch, 1U, 0U, job->vk->urb_kb, job->vk->mocs_internal);
+	drv_xe_gfx_emit_constants(batch, 0U, 0U, 0U, 0U, 0U, 0U, job->vk->mocs_internal);
 
 	/* Points the pipeline at the colour calculator, blend, viewport and coarse pixel state. */
 	drv_xe_batch_pointer(batch, XE2_CMD_CC_STATE_POINTERS, XE_GFX_DYN_COLOR_CALC | 1U);
@@ -1171,8 +1208,8 @@ xe_blit_build_batch(
 	}
 
 	/* Enables no other geometry stage, no stream output and no primitive replication. */
-	drv_xe_batch_zero(batch, XE2_CMD_HS, XE2_HS_DWORDS);
-	drv_xe_batch_zero(batch, XE2_CMD_TE, XE2_TE_DWORDS);
+	drv_xe_batch_zero(batch, XE2_CMD_HS, gen->hs_dwords);
+	drv_xe_batch_zero(batch, XE2_CMD_TE, gen->te_dwords);
 	drv_xe_batch_zero(batch, XE2_CMD_DS, XE2_DS_DWORDS);
 	drv_xe_batch_zero(batch, XE2_CMD_STREAMOUT, XE2_STREAMOUT_DWORDS);
 	drv_xe_batch_zero(batch, XE2_CMD_GS, XE2_GS_DWORDS);
@@ -1206,13 +1243,33 @@ xe_blit_build_batch(
 	kern_memset(&depth, 0, sizeof(depth));
 	depth.type = XE2_DEPTH_SURFTYPE_NULL;
 	depth.format = XE2_DEPTH_FORMAT_D32_FLOAT;
-	xe2_pack_depth_surface(words, XE2_CMD_DEPTH_BUFFER, &depth);
-	drv_xe_batch_words(batch, words, XE2_DEPTH_BUFFER_DWORDS);
+	gen->pack_depth_surface(words, XE2_CMD_DEPTH_BUFFER, &depth);
+	drv_xe_batch_words(batch, words, gen->depth_buffer_dwords);
 	kern_memset(&depth, 0, sizeof(depth));
 	depth.type = XE2_DEPTH_SURFTYPE_NULL;
-	xe2_pack_depth_surface(words, XE2_CMD_STENCIL_BUFFER, &depth);
+	gen->pack_depth_surface(words, XE2_CMD_STENCIL_BUFFER, &depth);
 	drv_xe_batch_words(batch, words, XE2_STENCIL_BUFFER_DWORDS);
 	drv_xe_batch_zero(batch, XE2_CMD_HIER_DEPTH_BUFFER, XE2_HIER_DEPTH_BUFFER_DWORDS);
+
+	/*
+	 * No depth clear value: the generation takes it after the hierarchical
+	 * depth buffer.
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl_emit_depth_stencil.c
+	 * lines 300 to 310 and 445 to 455 (the clear parameters before version
+	 * 20).
+	 */
+	if (gen->clear_params != 0)
+		drv_xe_batch_zero(batch, GEN125_CMD_CLEAR_PARAMS, GEN125_CLEAR_PARAMS_DWORDS);
+
+	/* Where the generation asks for it, a post-sync write after the depth state, to the slot's scratch quadword. */
+	if (gen->depth_state_post_sync != 0U) {
+		drv_xe_batch_pipe_control_write(batch,
+						0U,
+						XE2_PIPE_CONTROL_WRITE_IMMEDIATE,
+						space->slot_va + XE_GFX_DYNAMIC_HEAP + XE_GFX_DYN_SCRATCH,
+						0U);
+	}
 
 	/* Describes the one rectangle: three vertices in order, one instance. */
 	kern_memset(&primitive, 0, sizeof(primitive));

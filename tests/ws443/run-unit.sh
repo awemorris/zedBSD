@@ -11,8 +11,10 @@
 #
 # A test NAME is the file unit/NAME.c.  An optional unit/NAME.link lists the
 # driver sources (names relative to src/drivers/audio/ace, one per line, or
-# "all" for every .c) to link with it.  The shared test tools (fake kernel,
-# register and bus models, framework fake) are always linked.
+# "all" for every .c) to link with it.  A line "!NAME" takes a driver source
+# out of the list wherever it was added, and a line "@NAME" adds a source of
+# the tests (a name relative to this directory).  The shared test tools (fake
+# kernel, register and bus models, framework fake) are always linked.
 #
 # Every test is built with cc and clang, with -std=gnu89 -pedantic -Wall
 # -Wextra -Werror, under AddressSanitizer with UndefinedBehaviorSanitizer; a
@@ -63,7 +65,7 @@ build_run() {
 	local name=$1 cc=$2 san=$3
 	local out=$WORK/$name.$cc.$san
 	local log=$out.log
-	local sources=() link=()
+	local sources=() link=() removed=() extra=() kept=() skip r f
 	local flags="$CFLAGS_COMMON"
 	case $san in
 	asan) flags="$flags -fsanitize=address,undefined -fno-sanitize-recover=undefined" ;;
@@ -78,12 +80,29 @@ build_run() {
 	if [ -f "$DIR/unit/$name.link" ]; then
 		while read -r line; do
 			[ -z "$line" ] && continue
-			if [ "$line" = "all" ]; then
+			case $line in
+			"all")
 				for f in "$ROOT"/src/drivers/audio/ace/*.c; do sources+=("$f"); done
-			else
+				;;
+			"!"*)
+				removed+=("$ROOT/src/drivers/audio/ace/${line#!}")
+				;;
+			"@"*)
+				extra+=("$DIR/${line#@}")
+				;;
+			*)
 				sources+=("$ROOT/src/drivers/audio/ace/$line")
-			fi
+				;;
+			esac
 		done < "$DIR/unit/$name.link"
+		for f in "${sources[@]}"; do
+			skip=0
+			for r in "${removed[@]}"; do
+				[ "$f" = "$r" ] && skip=1
+			done
+			[ $skip -eq 0 ] && kept+=("$f")
+		done
+		sources=("${kept[@]}" "${extra[@]}")
 	fi
 	{
 		echo "== $cc $san $name"

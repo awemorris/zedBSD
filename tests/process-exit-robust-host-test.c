@@ -217,6 +217,9 @@ int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
 { (void)process; (void)signo; (void)info; return 0; }
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
+int signal_cred_may_send(const struct ucred *sender_cred,
+    struct process *target)
+{ (void)sender_cred; (void)target; return 1; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
 uint64_t sched_ticks(void) { return 0; }
 void sched_sleep(uint64_t deadline) { (void)deadline; CHECK(0); }
@@ -268,6 +271,7 @@ UNUSED_STUB(signal_fatal_pending);
 UNUSED_STUB(signal_fork);
 UNUSED_STUB(vmspace_fork);
 UNUSED_STUB(vmspace_reap_pending);
+UNUSED_STUB(vmspace_reap_report);
 UNUSED_STUB(vmspace_ref);
 UNUSED_STUB(kern_logf);
 UNUSED_STUB(vmspace_set_reaper_notify);

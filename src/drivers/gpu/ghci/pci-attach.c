@@ -287,6 +287,9 @@ ghci_pci_shutdown(
 	if (bus == NULL)
 		return;
 
+	/* The display stops scanning host memory first: the processor's reset does not stop it. */
+	ghci_display_quiet(&bus->device);
+
 	/* No interrupt, and the processor reset; its quiesce ends before bus mastering goes. */
 	ghci_write(&bus->device, GHCI_REG_IRQ_ENABLE, 0U);
 	ghci_write(&bus->device, GHCI_REG_CTRL, GHCI_CTRL_RESET);

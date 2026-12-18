@@ -772,7 +772,7 @@ desktop_string(
 	return 0;
 }
 
-/* Works out where the desktop is: the output under the system bar in the glass look, the whole output otherwise. */
+/* Works out where the desktop is: the output under the system bar in the glass look or the plain look's bar, the whole output otherwise. */
 static void
 desktop_place(
 	struct kwl_server *server,
@@ -791,8 +791,8 @@ desktop_place(
 	*x = 0;
 	*width = (int32_t)server->width - right;
 
-	/* Under the system bar in the glass look. */
-	*y = 0;
+	/* Under the system bar in the glass look, under the bar's band in the plain look that keeps one. */
+	*y = kwl_plain_bar_top(server);
 	if (server->glass)
 		*y = KWL_GLASS_BAR;
 

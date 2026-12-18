@@ -50,13 +50,13 @@ arm64_cmain(
 	prekern_bsp_cons_init();
 	arm64_led_init();
 	arm64_led_stage(1);
-	hal_puts(ARM64_BOARD_TAG " ENTRY\n");
+	hal_puts("hal: starting the HAL\n");
 
 	/* The kernel runs at EL1; locore.S has left EL2 if it entered there. */
 	level = arm64_current_el();
 	if (level != 1)
 		HAL_FATAL("AArch64 kernel did not enter EL1");
-	hal_puts(ARM64_BOARD_TAG " EL1 PASS\n");
+	hal_puts("hal: running at EL1\n");
 
 	/* Requires the firmware's device tree. */
 	if (fdt_phys == 0)
@@ -75,9 +75,9 @@ arm64_cmain(
 	}
 
 	/* Reports the tree and the peripherals it names, and counts the stage. */
-	hal_printf(ARM64_BOARD_TAG " FDT PASS phys=%p size=%u\n", (void *)fdt_phys, info.totalsize);
+	hal_printf("hal: device tree is valid: phys=%p size=%u\n", (void *)fdt_phys, info.totalsize);
 	arm64_led_stage(2);
-	hal_printf(ARM64_BOARD_TAG " MMIO uart=%llx gic=%llx/%llx sd=%llx\n",
+	hal_printf("hal: MMIO uart=%llx gic=%llx/%llx sd=%llx\n",
 		   info.uart_base,
 		   info.gic_dist_base,
 		   info.gic_cpu_base,
@@ -92,13 +92,13 @@ arm64_cmain(
 	/* Brings up the framebuffer console, or stays on the UART without one. */
 	framebuffer = arm64_bsp_framebuffer_init();
 	if (framebuffer == 0) {
-		hal_puts(ARM64_BOARD_TAG " FRAMEBUFFER PASS\n");
+		hal_puts("hal: framebuffer is ready\n");
 		arm64_framebuffer_describe();
 		arm64_led_stage(3);
 		arm64_framebuffer_test_pattern();
 		arm64_framebuffer_describe();
 	} else {
-		hal_puts(ARM64_BOARD_TAG " framebuffer unavailable; UART-only console\n");
+		hal_puts("hal: framebuffer is unavailable; using the UART-only console\n");
 		arm64_led_stage(6);
 	}
 
@@ -115,6 +115,7 @@ arm64_cmain(
 	/* The LED stays lit once the kernel proper starts. */
 	arm64_led_stage(4);
 	arm64_led_set(1);
+	hal_puts("hal: starting the kernel\n");
 	arm64_fatal_kernel_entered();
 	kernel_entry(arm64_kernel_handoff());
 

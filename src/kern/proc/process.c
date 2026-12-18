@@ -1988,6 +1988,7 @@ process_wait_select_mask(
 	    PROCESS_WAIT_EVENT_STOPPED | PROCESS_WAIT_EVENT_CONTINUED)) != 0)
 		return -EINVAL;
 	kern_memset(event, 0, sizeof(*event));
+	event->no_hang = (options & WNOHANG) != 0;
 
 	/* Scans the children, sleeping between scans unless WNOHANG. */
 	irq = spin_lock_irqsave(&process_tree_lock);
@@ -2162,8 +2163,15 @@ out:
 			 * child's memory already given back; when the reaper has
 			 * it already, or it is not queued yet, this waits until
 			 * its commit and pages are back.
+			 *
+			 * A wait that must not block (WNOHANG) does neither: the
+			 * parent may be a program that serves others from one
+			 * loop, and the destruction can take long (it closes the
+			 * devices the child mapped).  The reaper destroys the
+			 * space and gives the memory back in its own context.
 			 */
-			process_wait_vm_commit(child);
+			if (!event->no_hang)
+				process_wait_vm_commit(child);
 		}
 	}
 
@@ -2360,6 +2368,26 @@ process_stop_current(
 			process->wait_stopped = 1;
 			process->wait_continued = 0;
 			notify = 1;
+
+			/*
+			 * A traced process that stops without one of its
+			 * threads going through process_trace_stop() (a
+			 * stop signal taken at the return of an interrupted
+			 * call, for one) still has to tell its tracer which
+			 * thread to continue and why it stopped; without it
+			 * a request naming the stop finds no thread.  A stop
+			 * a trace stop joined already carries its own record
+			 * and keeps it.
+			 */
+			if (process->traced && !process->trace_stopped) {
+				process->trace_thread = curthread->tid;
+				process->trace_stop_kind = PTRACE_STOP_SIGNAL;
+				process->trace_signal = -1;
+				kern_memset(&process->trace_siginfo, 0,
+				    sizeof(process->trace_siginfo));
+				process->trace_siginfo.si_signo =
+				    process->stop_signo;
+			}
 		}
 
 		if (notify) {
@@ -2843,6 +2871,33 @@ process_vm_teardown_done(
 }
 
 /*
+ * Says that a wait for an address space has gone long, and where the reaper
+ * and the teardowns are.  The caller holds no lock.
+ */
+static void
+process_wait_vm_report(
+	struct process *process)
+{
+	struct vmspace_reap_report report;
+	uintptr_t reaper_pc;
+	const char *reaper_name;
+
+	kern_memset(&report, 0, sizeof(report));
+	vmspace_reap_report(&report);
+	reaper_pc = 0;
+	reaper_name = "";
+	if (reaper_thread != NULL) {
+		reaper_pc = reaper_thread->wait_pc;
+		reaper_name = reaper_thread->wait_name;
+	}
+	kern_logf("kern: wait: the address space of pid %ld is not yet destroyed after %u s; still waiting (reaper sleeps at %llx on \"%s\"; queued %u, destroying %u, stage %u, region %llx)\n",
+	    (long)process->pid, PROCESS_VM_TEARDOWN_REPORT_MS / 1000U,
+	    (unsigned long long)reaper_pc, reaper_name, report.queued,
+	    report.destroying, report.stage,
+	    (unsigned long long)report.region_start);
+}
+
+/*
  * Waits until the address space of an exited child is destroyed.  The
  * caller holds a reference to the child.
  *
@@ -2850,6 +2905,11 @@ process_vm_teardown_done(
  * reaped by then and its status is not to be lost, so the wait gives up the
  * guarantee and returns: the child's memory is given back all the same, a
  * little later.  A wait that has gone on for a long time says so once.
+ *
+ * The space may reach the reaper's queue after the wait began (its last
+ * holder let go late), and a reaper that is held up in another destruction
+ * does not take it.  So each wakeup, and each time the report interval runs
+ * out, the wait asks for its own child's space again and destroys it here.
  */
 static PROCESS_EXT void
 process_wait_vm_teardown(
@@ -2859,7 +2919,9 @@ process_wait_vm_teardown(
 	uint64_t deadline;
 	uint64_t sequence;
 	int error;
+	int reported;
 
+	reported = 0;
 	deadline = sched_ticks() + kern_ms_to_ticks(PROCESS_VM_TEARDOWN_REPORT_MS);
 
 	irq = spin_lock_irqsave(&process->vm_teardown_lock);
@@ -2872,16 +2934,23 @@ process_wait_vm_teardown(
 		/* Killed: the wait reports the child without the guarantee. */
 		if (error == EINTR)
 			break;
+		spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
 
-		/* Long: says so once, and goes on waiting. */
+		/* Long: says so once, and goes on waiting for another interval. */
 		if (error == ETIMEDOUT) {
-			deadline = 0;
-			spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
-			kern_logf("kern: wait: the address space of pid %ld is not yet destroyed after %u s; still waiting\n",
-			    (long)process->pid,
-			    PROCESS_VM_TEARDOWN_REPORT_MS / 1000U);
-			irq = spin_lock_irqsave(&process->vm_teardown_lock);
+			deadline = sched_ticks() +
+			    kern_ms_to_ticks(PROCESS_VM_TEARDOWN_REPORT_MS);
+			if (!reported) {
+				reported = 1;
+				process_wait_vm_report(process);
+			}
 		}
+
+		/* Takes the child's space off the queue when it came there late. */
+		if (atomic_load_acquire(&process->vm_teardown_pending) != 0U)
+			(void)vmspace_reap_owned(process_vm_teardown_done,
+			    process);
+		irq = spin_lock_irqsave(&process->vm_teardown_lock);
 	}
 	spin_unlock_irqrestore(&process->vm_teardown_lock, irq);
 }

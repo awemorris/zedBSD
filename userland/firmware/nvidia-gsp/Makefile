@@ -123,15 +123,6 @@ override NVIDIA_GSP_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override NVIDIA_GSP_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,nvidia-gsp-firmware,$(NVIDIA_GSP_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/nvidia-gsp/nvidia-gsp-firmware.notice,LICENCE.nvidia,$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.nvidia,3,$(NVIDIA_GSP_FIRMWARE_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.nvidia,4,$(NVIDIA_GSP_FIRMWARE_FILES)),$(NVIDIA_GSP_FIRMWARE_ZEDBSD_URL),$(NVIDIA_GSP_FIRMWARE_BASE_URL)/$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.nvidia,2,$(NVIDIA_GSP_FIRMWARE_FILES))$(NVIDIA_GSP_FIRMWARE_URL_SUFFIX),$(NVIDIA_GSP_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,nvidia-gsp-firmware,$(filter nvidia-gsp-firmware,$(ZEDBSD_USER_PROGRAMS)),$(NVIDIA_GSP_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(NVIDIA_GSP_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error nvidia-gsp-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter nvidia-gsp-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: nvidia-gsp-firmware-license
-firmware-licenses-pending: nvidia-gsp-firmware-license-pending
-endif
 .PHONY: nvidia-gsp-firmware-license nvidia-gsp-firmware-license-pending
 nvidia-gsp-firmware-license:
 	@if test ! -d '$(NVIDIA_GSP_FIRMWARE_CACHE_DIR)'; then $(NVIDIA_GSP_FIRMWARE_LICENSE_COMMAND); fi
@@ -221,7 +212,7 @@ nvidia-gsp-firmware-cache:
 	repository='$(NVIDIA_GSP_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(NVIDIA_GSP_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

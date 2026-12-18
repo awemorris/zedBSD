@@ -116,13 +116,17 @@
  * The WOPCM's fixed parts: 16 KiB kept above the HuC, 16 KiB at the start
  * of the GuC's part (8 KiB of it the stack), 36 KiB kept at the WOPCM's
  * end, and the 16 KiB alignment of the GuC's base.  The GuC's size is a
- * multiple of 4 KiB.
+ * multiple of 4 KiB.  A split found locked is checked against the largest
+ * WOPCM of the described devices, 8 MiB, as the firmware may have locked
+ * it for any of them.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_wopcm.c
  * (WOPCM_RESERVED_SIZE, GUC_WOPCM_RESERVED, GUC_WOPCM_STACK_RESERVED,
  * WOPCM_HW_CTX_RESERVED, GUC_WOPCM_OFFSET_ALIGNMENT) and
  * drivers/gpu/drm/xe/regs/xe_guc_regs.h (GUC_WOPCM_SIZE_MASK,
- * GUC_WOPCM_OFFSET_MASK).
+ * GUC_WOPCM_OFFSET_MASK); Linux 7.2 drivers/gpu/drm/xe/xe_wopcm.c
+ * lines 192 to 198 (max_wopcm_size()) and lines 233 to 247
+ * (xe_wopcm_init(): a locked split is checked against it).
  */
 #define XE_WOPCM_ABOVE_HUC_BYTES	(16U * 1024U)
 #define XE_WOPCM_GUC_HEAD_BYTES		(16U * 1024U)
@@ -131,13 +135,15 @@
 #define XE_WOPCM_GUC_BASE_ALIGNMENT	(16U * 1024U)
 #define XE_WOPCM_GUC_SIZE_MASK		0xfffff000U
 #define XE_WOPCM_GUC_BASE_MASK		0xffffc000U
+#define XE_WOPCM_LOCKED_MAX_BYTES	(8U * 1024U * 1024U)
 
 /*
  * The load parameters, one word each in the scratch registers 1 to 14 (0 is
  * cleared): the log buffer (valid, notify at half, capture in 1 MiB units,
  * the crash, debug and capture sizes less one, the address in 4 KiB pages
- * in bits 31:12), workarounds, features, debug, the ADS address in 4 KiB
- * pages in bits 21:1, and the device and revision.
+ * in bits 31:12), workarounds (the dual queue and the timestamp counter
+ * check on leaving RC6), features, debug, the ADS address in 4 KiB pages in
+ * bits 21:1, and the device and revision.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_fwif.h
  * (GUC_CTL_LOG_PARAMS, GUC_LOG_VALID, GUC_LOG_NOTIFY_ON_HALF_FULL,
@@ -146,6 +152,8 @@
  * GUC_CTL_FEATURE, GUC_CTL_ENABLE_SLPC, GUC_CTL_ENABLE_LITE_RESTORE,
  * GUC_CTL_DEBUG, GUC_LOG_DISABLED, GUC_CTL_ADS, GUC_ADS_ADDR,
  * GUC_CTL_DEVID, GUC_CTL_MAX_DWORDS).
+ * Linux 7.2 drivers/gpu/drm/xe/xe_guc_fwif.h line 61
+ * (GUC_WA_ENABLE_TSC_CHECK_ON_RC6).
  */
 #define XE_GUC_PARAM_LOG		0U
 #define XE_GUC_PARAM_WORKAROUNDS	1U
@@ -162,6 +170,7 @@
 #define XE_GUC_LOG_CAPTURE_SHIFT	10U
 #define XE_GUC_LOG_ADDRESS_SHIFT	12U
 #define XE_GUC_WA_DUAL_QUEUE		0x00000800U
+#define XE_GUC_WA_TSC_CHECK_ON_RC6	0x00400000U
 #define XE_GUC_FEATURE_SLPC		0x00000004U
 #define XE_GUC_FEATURE_LITE_RESTORE	0x00000010U
 #define XE_GUC_DEBUG_VERBOSE_OFF	0x00000040U
@@ -659,7 +668,10 @@ struct xe_ct_message {
  * GUC_WA_KLV_NP_RD_WRITE_TO_CLEAR_RCSM_AT_CGP_LATE_RESTORE,
  * GUC_WORKAROUND_KLV_ID_BACK_TO_BACK_RCS_ENGINE_RESET,
  * GUC_WA_KLV_RESET_BB_STACK_PTR_ON_VF_SWITCH).
+ * Linux 7.2 drivers/gpu/drm/xe/abi/guc_klvs_abi.h line 497
+ * (GUC_WORKAROUND_KLV_BLOCK_INTERRUPTS_WHEN_MGSR_BLOCKED).
  */
+#define XE_GUC_WA_BLOCK_INTERRUPTS_MGSR	0x9002U
 #define XE_GUC_WA_SHADOW_TAIL_POLLING	0x9005U
 #define XE_GUC_WA_NO_MTP_ASYNC_COMPUTE	0x9007U
 #define XE_GUC_WA_RCSM_LATE_RESTORE	0x9008U
@@ -1073,6 +1085,17 @@ drv_xe_guc_status_done(
  */
 #define XE_POWER_START_MS		5U
 #define XE_POWER_START_LONGEST_MS	1000U
+
+/*
+ * The host-to-GuC action that drops what the GuC keeps of the driver
+ * before a sleep.  It is sent over the register path as one word with no
+ * data; after the GuC answers, the driver treats the GuC as reset and
+ * loads it again on the wake.
+ *
+ * Value referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h (XE_GUC_ACTION_CLIENT_SOFT_RESET).
+ */
+#define XE_H2G_DROP_CLIENT_STATE	0x5507U
 
 /*
  * Builds the first word of a power management request: the event and the

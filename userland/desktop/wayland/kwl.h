@@ -57,6 +57,7 @@
 #include "sleep-rules.h"
 #include "super-tap.h"
 #include "plane.h"
+#include "plain-bar.h"
 #include "rotate.h"
 #include "scale.h"
 #include "title-tap.h"
@@ -1442,6 +1443,8 @@ struct kwl_server {
 	uint64_t max_frames;
 	/* Nonzero with --log-frames: every presentation and buffer release is printed (for the tests that read them). */
 	unsigned log_frames;
+	/* Nonzero with --open-home until the first tick after a frame was shown opens App Home (a way to see Home without an input device). */
+	unsigned open_home;
 	/*
 	 * The frame's draws (KWL DRAWS with --log-frames, ws211-p002), counted
 	 * while it is recorded, and the section the drawing is in now
@@ -1538,6 +1541,29 @@ struct kwl_server {
 	int rdp_fd;
 	unsigned headless;
 	struct kwl_rdp *rdp;
+	/*
+	 * The bridge's options: render_select and scanout_select are the texts
+	 * (--render-device, --scanout-device) a physical device's name must
+	 * contain, empty for none; bridge_wanted is set when a scanout device
+	 * was named (the compositor then draws headless and shows the picture on
+	 * that device's display); scanout_exact is --scanout-mode=exact.
+	 */
+	char render_select[64];
+	char scanout_select[64];
+
+	/*
+	 * The text the programs the compositor starts are told
+	 * (ZEDBSD_VULKAN_DEVICE) so that the Vulkan clients among them draw on
+	 * the device the compositor draws on: in the bridge's form, and on a
+	 * machine with two or more physical devices, the render text, or else
+	 * the chosen device's name.  Empty for none (one device).  It is not
+	 * put in the compositor's own environment, which its own Vulkan
+	 * instance is made under (the instance is made again after a GPU is
+	 * lost).
+	 */
+	char client_device[64];
+	unsigned bridge_wanted;
+	unsigned scanout_exact;
 	unsigned handed_over;
 	uint64_t logout_ms;
 	/*
@@ -1797,6 +1823,11 @@ struct kwl_server {
 	unsigned keyboard_blur;
 	/* The glass look: on, its font, the window being moved and where it was taken, the clock's minute. */
 	unsigned glass;
+	/*
+	 * The glass look is the solid look (no blur, no wallpaper, no see-through
+	 * panels): --solid and then desktop.look decide, at the start only.
+	 */
+	unsigned glass_solid;
 	const char *font_path;
 	const char *fallback_font_path;
 	const char *wallpaper_path;
@@ -2106,6 +2137,8 @@ struct kwl_server {
 	uint64_t desktop_start_ms;
 	/* The applications' icons in the system bar and their previews (apps-bar.c, ws142-p004). */
 	struct kwl_apps_bar apps_bar;
+	/* The plain look's system bar (plain-bar.c): its band, its resources, its press and its log. */
+	struct kwl_plain_bar plain_bar;
 	/* The application switcher (switcher-shell.c, ws142-p005), and a button whose press it took (its release is kept from the windows). */
 	struct kwl_switcher switcher;
 	uint32_t switch_swallow;
@@ -2797,6 +2830,7 @@ void kwl_cursor_plane_hold(struct kwl_server *server);
 void kwl_cursor_plane_forget(struct kwl_server *server);
 int kwl_arrow_create(struct kwl_server *server);
 int kwl_arrow_make(struct kwl_server *server, unsigned scale120, struct kwl_import **made);
+int kwl_arrow_pixels(unsigned scale120, uint32_t *pixels, uint32_t capacity, uint32_t *width, uint32_t *height);
 const struct kwl_import *kwl_cursor_scaled(struct kwl_server *server, const struct kwl_import *image, unsigned scale120);
 void kwl_arrow_destroy(struct kwl_server *server);
 struct kwl_object *kwl_top_window(struct kwl_server *server);
@@ -2836,6 +2870,24 @@ int kwl_glass_apps_room(struct kwl_server *server, unsigned slot, int32_t *left,
 void kwl_glass_switch_to(struct kwl_server *server, struct kwl_object *surface, const char *via);
 int kwl_glass_unfullscreen_docks(struct kwl_server *server, struct kwl_object *surface);
 void kwl_glass_activate(struct kwl_server *server, struct kwl_object *surface, const char *via);
+
+/* The fullscreen window the system bar keeps away from, or NULL while it is drawn (shell.c; the glass look's and the plain look's bar both ask). */
+struct kwl_object *kwl_glass_bar_cover(struct kwl_server *server);
+
+/* The status icons a bar can draw (the flags of kwl_shell_status_icons). */
+#define KWL_STATUS_ICON_IME		0x01U
+#define KWL_STATUS_ICON_MEDIA		0x02U
+#define KWL_STATUS_ICON_BLUETOOTH	0x04U
+#define KWL_STATUS_ICON_NETWORK		0x08U
+#define KWL_STATUS_ICON_VOLUME		0x10U
+#define KWL_STATUS_ICON_BATTERY		0x20U
+#define KWL_STATUS_ICON_ALL		0x3fU
+
+/* Draws the status icons the flags name, each at its x about a bar's top (shell.c; both looks' bars). */
+void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t ime_x, int32_t media_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
+
+/* Tells whether the battery shows plugged in or charging (shell.c). */
+unsigned kwl_shell_battery_plugged(const struct kwl_server *server);
 
 /* The desktop's appearance (theme.c, ws089-p017). */
 int kwl_theme_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
@@ -3076,6 +3128,23 @@ int kwl_home_launched(struct kwl_server *server, int32_t *rect);
 int kwl_home_open_app(struct kwl_server *server, const char *name, const char *via, int *running);
 void kwl_home_dismiss(struct kwl_server *server, const char *via);
 void kwl_home_toggle(struct kwl_server *server, const char *via);
+/* Draws App Home for the plain look: an opaque ground and the content, with no animation, floor, shadow, spotlight or reflection (home.c). */
+void kwl_home_draw_plain(struct kwl_server *server, struct kwl_list *command);
+/* Tells whether App Home shows on the plain look: the bar's band kept and ready, the session in window mode, no login, lock or dark screen, and Home open or opening (plain-bar.c). */
+int kwl_plain_home_shown(struct kwl_server *server);
+/*
+ * The plain look's input and status glue (plain-shell.c): where a pointer button, a motion and a key go while the bar, App Home and the status
+ * popups are the compositor's.  Each returns 1 when the event was taken.
+ */
+int kwl_plain_shell_button(struct kwl_server *server, uint32_t button, uint32_t state);
+int kwl_plain_shell_motion(struct kwl_server *server);
+int kwl_plain_shell_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state);
+/* Draws the open status popups over the windows (plain-shell.c). */
+void kwl_plain_shell_draw_popups(struct kwl_server *server, struct kwl_list *command);
+/* Keeps the status icons and the popups current from the scheduler's tick (plain-shell.c). */
+void kwl_plain_shell_tick(struct kwl_server *server);
+/* Tells whether a status popup or the pairing question is open (plain-shell.c). */
+int kwl_plain_shell_popup_open(void);
 /* The programs the compositor starts, on the file I/O thread (spawn.c): then hears the process ID, or 0 and the errno. */
 typedef void kwl_spawn_fn(struct kwl_server *server, pid_t pid, int error, void *context);
 int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context);

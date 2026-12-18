@@ -104,7 +104,6 @@ kern_platform_init(
 	network_error = drv_pc98_lgy98_init();
 	if (network_error == 0) {
 		kern_logf("net: LGY-98 registered as ne0\n");
-		kern_platform_debug_write("net: LGY-98 registered as ne0\n");
 	} else if (network_error != ENODEV) {
 		kern_logf("net: LGY-98 initialization failed (%d)\n", network_error);
 	}
@@ -188,20 +187,13 @@ kern_platform_block_device(
 }
 
 /*
- * Writes a debug string to the emulator debug port.
+ * Discards debug text; the PC-98 has no debug output.
  */
 void
 kern_platform_debug_write(
 	const char *text)
 {
-	uint8_t character;
-
-	/* Writes each byte to port 0xe9. */
-	while (*text) {
-		character = (uint8_t)*text++;
-
-		asm volatile("outb %0,$0xe9" : : "a"(character));
-	}
+	(void)text;
 }
 
 /*

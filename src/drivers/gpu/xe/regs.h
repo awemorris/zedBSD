@@ -297,6 +297,15 @@
 #define XE_REG_MOCS_BASE		0x04000U
 
 /*
+ * The L3 cache control table of a GT, one register per pair of object
+ * control states.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/regs/xe_gt_regs.h lines
+ * 405 to 407 (XELP_LNCFCMOCS(), XEHP_LNCFCMOCS()).
+ */
+#define XE_REG_MOCS_L3_BASE		0x0b020U
+
+/*
  * The GuC's TLB invalidation descriptors, written by the driver before the
  * GuC runs to drop a GT's cached GGTT translations: the second word with
  * its invalidate bit, then the first with its valid bit.
@@ -309,6 +318,17 @@
 #define XE_TLB_DESCRIPTOR0_VALID	0x00000001U
 #define XE_REG_TLB_DESCRIPTOR1		0x0cf80U
 #define XE_TLB_DESCRIPTOR1_INVALIDATE	0x00000040U
+
+/*
+ * The GuC's TLB invalidation control register, which drops a GT's cached
+ * GGTT translations on a device without the descriptors above, with its
+ * invalidate bit.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/xe/regs/xe_guc_regs.h lines
+ * 128 to 129 (GUC_TLB_INV_CR, GUC_TLB_INV_CR_INVALIDATE).
+ */
+#define XE_REG_TLB_CONTROL		0x0cee8U
+#define XE_TLB_CONTROL_INVALIDATE	0x00000001U
 
 /*
  * A device register whose read orders the GGTT writes before it ahead of
@@ -340,6 +360,23 @@
  */
 #define XE_STOLEN_BAR			2U
 #define XE_STOLEN_DATA_OFFSET		(8U * 1024U * 1024U)
+
+/*
+ * Where the data stolen memory lies in system memory, which the firmware's
+ * display, the loader and the CPU's view of it through BAR 2 all name
+ * differently: the PCI function's base of data stolen memory (config
+ * words 0xc0 and 0xc4, bits 63:20 the address), and the same address in
+ * the 64-bit register the device itself holds.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_regs.h
+ * (DSMBASE, BDSM_MASK) and drivers/gpu/drm/i915/i915_reg.h
+ * (INTEL_GEN11_BSM_DW0, INTEL_GEN11_BSM_DW1, INTEL_BSM_MASK).
+ */
+#define XE_PCI_BSM_LOW			0xc0U
+#define XE_PCI_BSM_HIGH			0xc4U
+#define XE_PCI_BSM_MASK			0xfff00000U
+#define XE_REG_DSMBASE			0x1080c0U
+#define XE_DSMBASE_MASK			0xfffffffffff00000ULL
 
 /*
  * The universal plane 1 of each pipe: control (enable in bit 31, tiling

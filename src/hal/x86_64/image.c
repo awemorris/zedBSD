@@ -14,6 +14,7 @@
 #include <hal/hal.h>
 #include "bsp.h"
 #include "image.h"
+#include "debug-log.h"
 #include "bsp-pcat/handoff-validation.h"
 #include "bootloader/include/amd64-handoff.h"
 #include "bootloader/include/amd64-kernel-image.h"
@@ -67,7 +68,7 @@ prekern_amd64_image_init(
 		start = image.link_phys_start;
 		end = image.link_phys_end;
 	}
-	hal_printf("A64 KERNEL link=%llx-%llx load=%llx-%llx (%s)\n",
+	amd64_hal_debugf("hal: kernel image link=%llx-%llx load=%llx-%llx (%s)\n",
 	    (unsigned long long)image.link_phys_start,
 	    (unsigned long long)image.link_phys_end,
 	    (unsigned long long)start, (unsigned long long)end,
@@ -76,7 +77,7 @@ prekern_amd64_image_init(
 
 	/* Explains a rejected placement before stopping. */
 	if (!zbl6_kernel_placement_valid(start, end)) {
-		hal_printf("A64 KERNEL placement rejected: need %llx-aligned start >= %llx, "
+		hal_printf("hal: kernel placement rejected: need %llx-aligned start >= %llx, "
 		    "end <= %llx, size <= %llx\n",
 		    (unsigned long long)AMD64_KERNEL_PHYS_ALIGN,
 		    (unsigned long long)AMD64_KERNEL_LINK_PHYS_START,
@@ -85,7 +86,7 @@ prekern_amd64_image_init(
 		HAL_FATAL("amd64 kernel placement invalid");
 	}
 	if (end - start != image.link_phys_end - image.link_phys_start) {
-		hal_printf("A64 KERNEL placement size %llx differs from the linked size %llx\n",
+		hal_printf("hal: kernel placement size %llx differs from the linked size %llx\n",
 		    (unsigned long long)(end - start),
 		    (unsigned long long)(image.link_phys_end - image.link_phys_start));
 		HAL_FATAL("amd64 kernel placement size mismatch");
@@ -127,7 +128,7 @@ prekern_amd64_image_init(
 				cursor = base + size;
 		}
 		if (cursor < end) {
-			hal_printf("A64 KERNEL %llx-%llx is not inside reported RAM (gap at %llx)\n",
+			hal_printf("hal: kernel image %llx-%llx is not inside reported RAM (gap at %llx)\n",
 			    (unsigned long long)start, (unsigned long long)end,
 			    (unsigned long long)cursor);
 			report_low_memory_map();
@@ -137,7 +138,7 @@ prekern_amd64_image_init(
 		HAL_FATAL("too little amd64 memory for the kernel image");
 	}
 	if (image.relocated)
-		hal_printf("A64 KERNEL shadow %llx-%llx reserved (linked slots behind the relocated image)\n",
+		amd64_hal_debugf("hal: kernel shadow %llx-%llx reserved (linked slots behind the relocated image)\n",
 		    (unsigned long long)image.shadow_start,
 		    (unsigned long long)image.shadow_end);
 	image_ready = 1;
@@ -184,7 +185,7 @@ report_low_memory_map(void)
 			break;
 		if (base >= AMD64_KERNEL_PHYS_LIMIT)
 			continue;
-		hal_printf("A64 KERNEL map[%u] %llx-%llx type=%u\n", index,
+		hal_printf("hal: kernel memory map[%u] %llx-%llx type=%u\n", index,
 		    (unsigned long long)base, (unsigned long long)(base + size), type);
 	}
 }

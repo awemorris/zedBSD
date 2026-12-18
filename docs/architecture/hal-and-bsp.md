@@ -96,12 +96,28 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   milliseconds), and wakes no observer, so the character is not drawn when this CPU
   was inside the console when the fault or NMI came in, or when another CPU kept the
   console for the whole wait. The ring always has the character; on the PC/AT the
-  serial line has it too, and a loud log does not send it to the debug port.
+  serial line has it too.
   The kernel's own records
   and text that is not the HAL's (a fatal stop's text, a terminal's output with
   no screen) draw through the same routine without being recorded again.
   On the PC/AT, what the early console printed before the handover is kept in a
   copy that the kernel adds to the log once (`hal_get_arch_handoff("pcat.console-log")`).
+  On the PC/AT, `hal_get_arch_handoff("uefi.runtime-status")` is a 64-bit word that says why the kernel has no UEFI runtime services, and is returned whether or not it has them: the loader's status in the low 32 bits, why the HAL dropped runtime services the loader had moved in bits 32 to 39, and the top bit set when the boot carried a runtime part at all. The kernel turns it into a sentence in its log.
+  The early console's grid itself (its cells, cursor and the framebuffer it draws on) is handed over as `pcat.early-screen`, a record that keeps changing while the early console prints and is read through its sequence; the kernel's text console goes on from it at the top left of the screen without clearing it.
+- **Boot messages**: the HAL's lines start with `hal: ` and read as short
+  lower case English sentences, as the kernel's do (`hal: starting the HAL`,
+  `hal: 32443 MiB of RAM is usable`, `hal: 16 CPUs started, timestamps agree
+  (cpuid15, 2496 MHz)`, `hal: starting the kernel`). The first and the last
+  line mark the start of the HAL and the hand-over to the kernel; every
+  architecture prints both. Numbers are in the units a person reads (MiB, MHz);
+  the exact values and the detail of each step (ACPI tables, RAM probes, timer
+  windows, one result per CPU) are diagnostic records of the class `hal`: on the
+  x86_64 HAL they are logged through `amd64_hal_debugf()` (declared in
+  `src/hal/x86_64/debug-log.h`, not a part of the HAL interface), which keeps
+  them in the log and draws them only when
+  `kmsg.debug=hal` (or `all`, or `kmsg=console`) names the class. A CPU that
+  fails and a step that fails are printed individually and always shown. The
+  other architectures print their lines as they always did, without a class.
 - **Diagnostics**: `HAL_ASSERT(expr)` and `HAL_FATAL(msg)` stop the machine with
   file and line diagnostics: the HAL prints its report, stops the other CPUs and,
   once the kernel is entered, hands the stop to the kernel
@@ -198,7 +214,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   always stops, and never tries to continue. The bank registers are not cleared, so
   the record survives a warm reset; a status left from before the reset is shown
   beside a new one in a later report, and the boot log tells which banks hold one:
-  its one line (`A64 MCE ...` or `i386 MCE ...`) has the number of banks, which
+  its one line (`hal: MCE ...`) has the number of banks, which
   banks the firmware enabled (`ctl_mask`) and which hold an error already
   (`val_mask`); on x86_64 it also has the CR4 the CPU runs with. This is read only.
   Writing `MCG_CTL` and `MCi_CTL`, and reporting corrected errors, are not done.
@@ -299,7 +315,7 @@ The HAL manages page tables and hardware address translations:
     decision; a CPU that does not fit stops itself, the boot CPU reports a
     failed start, and the kernel stops. A processor without XSAVE, or one whose
     reported layout is not usable, keeps FXSAVE with CR4.OSXSAVE clear. The
-    boot log line `A64 XSTATE` states the mode, XCR0, sizes and the reasons any
+    boot log line `hal: XSTATE` states the mode, XCR0, sizes and the reasons any
     component was dropped.
   - *Saving*: the state is saved eagerly at every context switch; CR0.TS is
     never set and no device-not-available fault is taken. The switch saves with
@@ -470,7 +486,8 @@ The HAL prints with `hal_putc()`. Before the kernel publishes its console
 character goes into a line of its CPU in the log (`kernel_putc` is
 `kern_log_hal_putc`), a complete line is moved to the ring when the ring's lock is
 free, and the screen draws it unless the log is quiet (`kmsg=quiet`), in which
-case it goes to the ring and the debug port only. The kernel prints with
+case it goes to the ring (and the platform debug output where there is one)
+only. The kernel prints with
 `kern_text_putc_fatal()`, which tries the console's lock for a bounded time and
 draws without it when it cannot have it.
 
@@ -482,7 +499,8 @@ holds), the report does not finish and neither the countdown nor the reset is
 reached, whatever the policy. On i386, arm64 and riscv64 a CPU that holds the
 console's lock and stops on its own while another CPU owns the stop halts with
 the lock held, with the same result. A quiet console is not affected, because the
-HAL's report then reaches only the ring and the debug port. An armed watchdog
+HAL's report then reaches only the ring (and the platform debug output where
+there is one). An armed watchdog
 still resets the machine.
 
 The kernel keeps a stop in the ring once, so that a debugger or `dmesg` shows it

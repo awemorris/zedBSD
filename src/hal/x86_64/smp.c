@@ -25,6 +25,7 @@
 #include "bsp-pcat/lapic.h"
 #include "bsp-pcat/timecounter.h"
 #include "../fatal-guard.h"
+#include "debug-log.h"
 
 /* The two names of "a CPU that cannot be named" must agree. */
 _Static_assert(X86_NMI_CPU_UNKNOWN == HAL_FATAL_GUARD_CPU_UNKNOWN,
@@ -266,7 +267,7 @@ amd64_ap_entry(
 
 	/* Stops a CPU whose extended state does not fit the boot CPU's. */
 	if (xstate_error != 0) {
-		hal_printf("A64 XSTATE AP HALT cpu=%u\n", cpu->logical_id);
+		hal_printf("hal: CPU %u halted: its extended state does not match the boot CPU's\n", cpu->logical_id);
 		__atomic_store_n(
 			&cpu->startup_error,
 			AMD64_STARTUP_ERROR_XSTATE,
@@ -290,7 +291,7 @@ amd64_ap_entry(
 	error = amd64_lapic_init_secondary(cpu->apic_id, &startup_error);
 	if (error != HAL_OK) {
 		hal_printf(
-			"A64 APIC AP HALT cpu=%u expected-id=%u\n",
+			"hal: CPU %u halted: its local APIC check failed (expected id %u)\n",
 			cpu->logical_id,
 			cpu->apic_id);
 
@@ -316,7 +317,7 @@ amd64_ap_entry(
 	/* Starts this CPU's local scheduler tick. */
 	error = amd64_lapic_timer_start();
 	if (error != HAL_OK) {
-		hal_printf("A64 TIMER AP HALT cpu=%u\n", cpu->logical_id);
+		hal_printf("hal: CPU %u halted: its local timer did not start\n", cpu->logical_id);
 		__atomic_store_n(
 			&cpu->startup_error,
 			AMD64_STARTUP_ERROR_TIMER,
@@ -698,7 +699,7 @@ start_one(
 					(enum amd64_apic_policy_result)startup_error);
 			}
 			hal_printf(
-				"A64 AP START FAIL cpu=%u apic-id=%u result=%s\n",
+				"hal: CPU %u (APIC id %u) failed to start: %s\n",
 				cpu->logical_id,
 				cpu->apic_id,
 				reason);

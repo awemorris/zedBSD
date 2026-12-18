@@ -138,6 +138,57 @@ check(deliver >= 0 and deliver < exit_at < close,
 check("curthread->terminate_requested" in body[deliver:exit_at],
       "kernel_user_return_handler: the exit is for a retired thread")
 
+# exec.c: a traced process finishes a stop left open before the exec stop
+# begins, so the exec stop does not join it and the trap is not lost.
+exec_src = open(root + "/src/kern/exec/exec.c").read()
+at = exec_src.index("process_trace_stop(PTRACE_STOP_EXEC")
+begin = exec_src.rfind("if (process->traced)", 0, at)
+check(begin >= 0, "exec.c: the exec stop is inside the test of traced")
+if begin >= 0:
+    body = exec_src[begin:at]
+    asked = body.find("process_stop_requested(curthread)")
+    done = body.find("process_stop_current(0);")
+    check(0 <= asked < done,
+          "exec.c: the open stop is finished before the exec stop")
+    lines = [line.strip() for line in body.split("\n")]
+    check("if (process_stop_requested(curthread))" in lines and
+          lines.index("if (process_stop_requested(curthread))") + 1 ==
+          lines.index("process_stop_current(0);"),
+          "exec.c: the open stop is finished only when one is requested")
+    check(exec_src.count("process_stop_current(") == 1,
+          "exec.c: only the traced branch finishes the open stop")
+
+# ptrace.c: a request that names no thread takes a live one when the thread
+# the stop was recorded for is gone.
+ptrace = open(root + "/src/kern/proc/ptrace.c").read()
+begin = ptrace.index("\ntrace_thread(\n")
+body = ptrace[begin:ptrace.index("\n}\n", begin)]
+first = body.find("thread->tid == tid")
+fallback = body.find("requested == 0", first)
+live = body.find("exit_committed", fallback)
+done = body.find("return NULL;", live)
+check(0 <= first < fallback < live < done,
+      "trace_thread: a request naming no thread falls back to a live thread "
+      "after the search by identifier")
+
+# process.c: a stop of a traced process that no trace stop joined records
+# what the tracer reads, in the block that completes the stop.
+process = open(root + "/src/kern/proc/process.c").read()
+begin = process.index("\nprocess_stop_current(\n")
+body = process[begin:process.index("\n}\n", begin)]
+done = body.find("process->state = PROCESS_STOPPED;")
+record = body.find("process->traced && !process->trace_stopped", done)
+check(0 <= done < record, "process_stop_current: the completion of a stop of "
+      "a traced process, not joined by a trace stop, writes the trace record")
+if record >= 0:
+    block = body[record:record + 600]
+    check("process->trace_thread = curthread->tid;" in block and
+          "process->trace_stop_kind = PTRACE_STOP_SIGNAL;" in block and
+          "process->trace_signal = -1;" in block and
+          "process->trace_siginfo.si_signo =" in block,
+          "process_stop_current: the record names the thread, the kind, the "
+          "signal and the stop signal")
+
 print("stop-kill-static-test: " + ("FAIL" if failed else "PASS"))
 sys.exit(failed)
 PY

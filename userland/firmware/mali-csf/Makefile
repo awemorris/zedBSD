@@ -74,15 +74,6 @@ override MALI_CSF_FIRMWARE_DATA := \
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
 override MALI_CSF_FIRMWARE_LICENSE_COMMAND = $(call ZEDBSD_FIRMWARE_LICENSE_COMMAND,mali-csf-firmware,$(MALI_CSF_FIRMWARE_CACHE_ROOT),$(ZEDBSD_FIRMWARE_TREE)/mali-csf/mali-csf-firmware.notice,LICENCE.mali_csffw,$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.mali_csffw,3,$(MALI_CSF_FIRMWARE_FILES)),$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.mali_csffw,4,$(MALI_CSF_FIRMWARE_FILES)),$(MALI_CSF_FIRMWARE_ZEDBSD_URL),$(MALI_CSF_FIRMWARE_BASE_URL)/$(call ZEDBSD_FIRMWARE_FIELD,LICENCE.mali_csffw,2,$(MALI_CSF_FIRMWARE_FILES))$(MALI_CSF_FIRMWARE_URL_SUFFIX),$(MALI_CSF_FIRMWARE_FETCH))
-ifneq ($(call ZEDBSD_FIRMWARE_ASK_AT_PARSE,mali-csf-firmware,$(filter mali-csf-firmware,$(ZEDBSD_USER_PROGRAMS)),$(MALI_CSF_FIRMWARE_CACHE_DIR)),)
-ifneq ($(shell $(MALI_CSF_FIRMWARE_LICENSE_COMMAND) && echo accepted),accepted)
-$(error mali-csf-firmware: the firmware license was not accepted; see above)
-endif
-endif
-ifneq ($(filter mali-csf-firmware,$(ZEDBSD_USER_PROGRAMS)),)
-firmware-licenses: mali-csf-firmware-license
-firmware-licenses-pending: mali-csf-firmware-license-pending
-endif
 .PHONY: mali-csf-firmware-license mali-csf-firmware-license-pending
 mali-csf-firmware-license:
 	@if test ! -d '$(MALI_CSF_FIRMWARE_CACHE_DIR)'; then $(MALI_CSF_FIRMWARE_LICENSE_COMMAND); fi
@@ -172,7 +163,7 @@ mali-csf-firmware-cache:
 	repository='$(MALI_CSF_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(MALI_CSF_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \

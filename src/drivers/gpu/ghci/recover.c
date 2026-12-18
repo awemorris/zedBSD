@@ -219,6 +219,9 @@ ghci_service_step(
 	/* Work that stopped moving closes the gate too. */
 	hang_check(device);
 
+	/* A fence the page holds and no interrupt reported is taken here. */
+	ghci_cp_fence_poll(device);
+
 	/* The recovery runs while the gate is closed, whatever woke the thread. */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
@@ -565,7 +568,9 @@ recover_once(
 	if (error != 0)
 		return check_failed(device, "PROT table arm failed");
 	placing(device, 1, fault_seen);
-	ghci_cp_run(device);
+	error = ghci_cp_run(device);
+	if (error != 0)
+		return check_failed(device, "CP firmware did not start");
 	error = fence_back(device);
 	if (error != 0)
 		return check_failed(device, "no fence after the reset");
@@ -1314,8 +1319,9 @@ core_reset(
 		return EIO;
 	}
 	placing(device, 1, fault_seen);
-	ghci_cp_run(device);
-	error = fence_back(device);
+	error = ghci_cp_run(device);
+	if (error == 0)
+		error = fence_back(device);
 	if (error == 0)
 		error = ghci_vm_replay(device);
 	if (error == 0)

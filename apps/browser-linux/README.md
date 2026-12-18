@@ -14,7 +14,8 @@ directory.
 - The Vulkan headers (`libvulkan-dev` on Debian).  Only the headers are needed
   to build; at run time the Vulkan layer of the build opens the host's
   `libvulkan.so.1` with `dlopen`.
-- A Wayland compositor to run the program on (weston, for example).
+- A Wayland compositor to run the program on (weston, for example).  It needs
+  `xdg-shell`; it does not need to be Keiland's own.
 - Sound is optional.  `libasound2` (alsa-lib) is opened at run time; the
   `pulse` route needs the `pulse` PCM of alsa-plugins.
 
@@ -53,6 +54,13 @@ fonts and pages, so the directory must not be moved after the build.
         [--no-gpu] [--width=N] [--height=N] \
         [--ca-file=/etc/ssl/certs/ca-certificates.crt] URL
 
+`--no-gpu` makes the browser draw its window with the CPU.  Without it the
+browser draws with Vulkan, and if Vulkan cannot show the window it says so on the
+standard error and falls back to the CPU.
+`KEILAND_APPEARANCE` (`light` or `dark`) and `KEILAND_ACCENT` (`blue`,
+`purple`, `pink`, `red`, `orange`, `yellow`, `green` or `graphite`) set the
+colours of the interface; they are read once, at the first use.
+
 The browser's default trusted roots come from `/etc/ssl/cert.pem` only, and
 Debian has no such file, so give the bundle of the host with `--ca-file` to
 open an `https` page.
@@ -87,9 +95,28 @@ Notes:
   so the last few milliseconds may be missing from a file.  The header of a WAV
   file is rewritten after every write, so the file is always valid.
 
+## Display
+
+The Vulkan layer of the build (`libvulkan.so.1` in the output directory, which
+loads the host's Vulkan) can show a frame to the compositor in two ways:
+
+- By DMA-BUF: the frame stays in GPU memory and the compositor reads it through
+  `zwp_linux_dmabuf_v1`.
+- By `wl_shm`: the frame is read back and copied into a shared-memory buffer.
+  It is slower, and it works with any compositor.
+
+It uses `wl_shm` by itself when the Vulkan device is a CPU device (a software
+renderer such as lavapipe) or when the compositor has no `zwp_linux_dmabuf_v1`
+(weston on an X11 backend has none), and DMA-BUF otherwise.  A compositor with
+neither leaves the browser to draw on the CPU.  To choose by hand, for a test,
+set `LIBVULKAN_COMPAT_WSI=shm` or `LIBVULKAN_COMPAT_WSI=dmabuf`; any other value
+is ignored.
+
 ## Limits
 
-The Keiland extensions that need a device service (Bluetooth, Wi-Fi, telephony
-and the system settings) answer that they are not supported.  Buffer sharing
-with the compositor depends on the host's Vulkan and on
-`zwp_linux_dmabuf_v1`.
+Keiland's own extensions do not exist on a plain compositor, so what they carry
+is not there: the title bar presentation, application menus, glass, the keyboard
+inset and the system settings answer that they are not supported, and so does
+every device service (Bluetooth, Wi-Fi, telephony, notifications, the system's
+volume and mute).  The list of what is stubbed and what works is in
+[apps/libkeiland/README.md](../libkeiland/README.md).

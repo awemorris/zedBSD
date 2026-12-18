@@ -616,6 +616,27 @@ drv_pcat_graphics_backend_get_framebuffer(
 	return 1;
 }
 
+/*
+ * Reports the physical base of the linear framebuffer for the text layer.
+ */
+int
+drv_pcat_graphics_backend_get_physical(
+	uint64_t *physical)
+{
+	/* Reports no framebuffer until the boot handoff supplied one. */
+	if (physical == NULL)
+		return 0;
+	if (linear_pixels == NULL)
+		return 0;
+	if (linear_framebuffer == NULL)
+		return 0;
+
+	/* Publishes where the framebuffer sits in physical memory. */
+	*physical = linear_physical;
+
+	return 1;
+}
+
 int
 drv_pcat_graphics_backend_ready(
 	void)

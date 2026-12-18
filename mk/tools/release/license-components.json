@@ -291,6 +291,21 @@
    "note": "The Lunar Lake GuC, HuC and GSC images are under LICENSE.xe; the Lunar Lake DMC and the Meteor Lake and Arrow Lake images under LICENSE.i915."
   },
   {
+   "id": "cirrus-audio-firmware",
+   "name": "Cirrus Logic audio firmware (CS42L43 codec patch, CS35L56 amplifier firmware and tuning)",
+   "when": "program:cirrus-audio-firmware",
+   "license": "LicenseRef-LICENSE.cirrus (redistribution allowed)",
+   "upstream": "linux-firmware",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/cirrus-audio-firmware/LICENSE.cirrus"
+   ],
+   "paths": [],
+   "note": "Unmodified binaries only, with a copy of the agreement, solely in connection with Cirrus Logic hardware; no reverse engineering. The agreement asks the licensee to keep records of its use (4g) and is not assignable or sub-licensable (8).",
+   "status": "decided",
+   "decision": "project owner: accepted the Cirrus Logic agreement, including record keeping (4g), export control (7) and no assignment or sub-licence (8), 2026-12-17"
+  },
+  {
    "id": "intel-wifi-firmware",
    "name": "Intel Wi-Fi firmware (8265, 9260, 9560, AX211)",
    "when": "program:intel-wifi-firmware",

@@ -39,7 +39,10 @@
  * stage encodes the destination's.  A blit of a 3D image (which the blit
  * engine does not make either) is one such draw for each slice of the
  * destination, the source level sampled as a 3D image at the depth the
- * vertex program makes of the slice.
+ * vertex program makes of the slice.  The same device clears a colour
+ * attachment with a draw too: the vertex program's triangle, and a
+ * fragment program that writes the four push-constant words to colour 0
+ * and reads no texture, sampler or buffer.
  */
 
 #include <stddef.h>
@@ -154,6 +157,7 @@ static void build_vertex(struct meta_builder *builder, uint32_t blit);
 static void build_resolve(struct meta_builder *builder, uint32_t samples);
 static void build_blit(struct meta_builder *builder);
 static void build_blit_3d(struct meta_builder *builder);
+static void build_clear(struct meta_builder *builder);
 static uint32_t build_blit_depth(struct meta_builder *builder);
 static uint32_t build_blit_axis(struct meta_builder *builder, uint32_t position, uint32_t first_word, uint32_t size_word);
 static uint32_t ir_texture(struct meta_builder *builder, uint32_t first, uint32_t count, uint32_t message, uint32_t shape);
@@ -173,8 +177,8 @@ static uint32_t ir_load(struct meta_builder *builder, uint32_t buffer, uint32_t 
 static void ir_store(struct meta_builder *builder, uint32_t buffer, uint32_t offset, uint32_t value, uint32_t predicate);
 static void ir_atomic(struct meta_builder *builder, uint32_t operation, uint32_t buffer, uint32_t offset, uint32_t value, uint32_t predicate);
 static void ir_fence(struct meta_builder *builder, uint32_t fences);
-static int meta_place(struct ghci_vk_session *session, struct ghci_vk_device *device, struct ghci_gsi1_program *const *programs, struct ghci_vk_meta_pipeline *placed);
-static int meta_entries(struct ghci_gsi1_program *const *programs, struct ghci_vk_meta_pipeline *placed);
+static int meta_place(struct ghci_vk_session *session, struct ghci_vk_device *device, enum ghci_vk_meta_kind kind, struct ghci_gsi1_program *const *programs, struct ghci_vk_meta_pipeline *placed);
+static int meta_entries(enum ghci_vk_meta_kind kind, struct ghci_gsi1_program *const *programs, struct ghci_vk_meta_pipeline *placed);
 static uint32_t meta_layout(struct ghci_gsi1_program *const *programs, uint32_t *code_at, uint32_t *fragment_at);
 static int meta_write(struct ghci_gsi1_program *const *programs, uint8_t *view, uint64_t base, uint32_t code_at, uint32_t fragment_at, struct ghci_vk_meta_pipeline *placed);
 static int rows_place(struct ghci_device *gpu, struct ghci_vk_rows *rows);
@@ -254,7 +258,7 @@ ghci_vk_meta_pipeline(
 		return error;
 
 	/* The programs' place in the device's code heap. */
-	error = meta_place(session, device, programs, &device->meta[kind]);
+	error = meta_place(session, device, kind, programs, &device->meta[kind]);
 	if (error == ENOTSUP)
 		meta_refuse(session->device, kind);
 	if (error != 0)
@@ -757,7 +761,7 @@ meta_build(
 		builder->uniforms[0].set = 0U;
 		builder->uniforms[0].binding = 0U;
 		builder->uniforms[0].kind = DRV_GPU_IR_UNIFORM_SAMPLED_IMAGE;
-		if (which == 1U)
+		if (which == 1U && kind != GHCI_VK_META_CLEAR)
 			ir->uniform_count = 1U;
 	}
 
@@ -797,6 +801,13 @@ meta_build(
 		else
 			build_blit_3d(builder);
 		ir->push_bytes = GHCI_VK_META_BLIT_3D_WORDS * 4U;
+		break;
+	case GHCI_VK_META_CLEAR:
+		if (which == 0U)
+			build_vertex(builder, META_VERTEX_PLAIN);
+		else
+			build_clear(builder);
+		ir->push_bytes = GHCI_VK_META_CLEAR_WORDS * 4U;
 		break;
 	default:
 		return ENOTSUP;
@@ -1272,6 +1283,28 @@ build_resolve(
 	builder->ir.output_count = 1U;
 }
 
+/*
+ * Writes a clear's fragment program: the four push-constant words, as
+ * floats, to colour 0.  It reads no texture, sampler or buffer, and
+ * nothing of the invocation but the push constants.
+ */
+static void
+build_clear(
+	struct meta_builder *builder)
+{
+	uint32_t channel;
+	uint32_t value;
+
+	/* Each component of the colour, from its word of the push constants. */
+	for (channel = 0U; channel < 4U; channel++) {
+		value = ir_push(builder, channel);
+		ir_output(builder, 0U, channel, value);
+	}
+	builder->outputs[0].location = 0U;
+	builder->outputs[0].components = 4U;
+	builder->ir.output_count = 1U;
+}
+
 /* Writes a blit's fragment program: the source sampled at level 0 at the coordinate of location 0, to colour 0. */
 static void
 build_blit(
@@ -1699,13 +1732,15 @@ ir_fence(
  * the pipeline state record (a compute pipeline, or a draw's), then the
  * compute or vertex program's code, then a draw's fragment program's.
  * Returns 0, ENOMEM, EIO, or ENOTSUP for a
- * compute program whose two buffers are not in its resource table, or a
- * draw that does not read texture and sampler slot 0.
+ * compute program whose two buffers are not in its resource table, a
+ * draw that does not read texture and sampler slot 0, or a clear that
+ * reads anything.
  */
 static int
 meta_place(
 	struct ghci_vk_session *session,
 	struct ghci_vk_device *device,
+	enum ghci_vk_meta_kind kind,
 	struct ghci_gsi1_program *const *programs,
 	struct ghci_vk_meta_pipeline *placed)
 {
@@ -1717,7 +1752,7 @@ meta_place(
 	int error;
 
 	/* What the programs read. */
-	error = meta_entries(programs, placed);
+	error = meta_entries(kind, programs, placed);
 	if (error != 0)
 		return error;
 
@@ -1745,15 +1780,27 @@ meta_place(
 /*
  * Finds what the programs of a transfer read: a compute program's two
  * buffers in its resource table (their offsets and the table's bytes go
- * into placed), or a draw's one texture and sampler.  Returns 0, or
- * ENOTSUP for programs that read something else.
+ * into placed), a draw's one texture and sampler, or a clear's nothing.
+ * Returns 0, or ENOTSUP for programs that read something else.
  */
 static int
 meta_entries(
+	enum ghci_vk_meta_kind kind,
 	struct ghci_gsi1_program *const *programs,
 	struct ghci_vk_meta_pipeline *placed)
 {
 	int error;
+
+	/* A clear reads nothing: no texture, sampler or buffer. */
+	if (kind == GHCI_VK_META_CLEAR) {
+		if (programs[1] == NULL)
+			return ENOTSUP;
+		if (programs[1]->bindings.texture_count != 0U || programs[1]->bindings.sampler_count != 0U)
+			return ENOTSUP;
+		if (programs[1]->bindings.resource_count != 0U)
+			return ENOTSUP;
+		return 0;
+	}
 
 	/* A draw reads texture and sampler slot 0, and no buffer. */
 	if (programs[1] != NULL) {
@@ -1886,7 +1933,7 @@ rows_place(
 	if (error != 0)
 		return error;
 	kern_memset(&pipeline, 0, sizeof(pipeline));
-	error = meta_entries(programs, &pipeline);
+	error = meta_entries(GHCI_VK_META_COPY, programs, &pipeline);
 	if (error != 0) {
 		meta_refuse(gpu, GHCI_VK_META_COPY);
 		return error;
