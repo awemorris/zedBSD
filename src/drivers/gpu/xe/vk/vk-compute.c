@@ -6,14 +6,14 @@
  */
 
 /*
- * A compute dispatch on Xe2 (see vk-compute.h).
+ * A compute dispatch (see vk-compute.h).
  *
  * The indirect data is the kernel's cross-thread registers (the push data
  * the caller laid out: the push constants, then the uniform blocks' ranges
  * and the storage buffers' addresses), then for each thread of a group its
- * per-thread registers: the x, y and z of each of its sixteen channels'
+ * per-thread registers: the x, y and z of each of its channels'
  * invocation in the group and the invocation's linear index.  Channel c of
- * thread t is invocation 16 t + c, in x-major order; a channel past the
+ * thread t is invocation simd t + c, in x-major order; a channel past the
  * group's last invocation is masked off and its IDs are zero.
  *
  * The general state base is 0, so the walker names the indirect data by
@@ -21,6 +21,7 @@
  */
 
 #include "vk-compute.h"
+#include "vk-gen.h"
 #include "../compiler/compiler.h"
 
 #include <uapi/errno.h>
@@ -34,7 +35,8 @@ static void xe_compute_put_word(uint8_t *data, uint32_t offset, uint32_t value);
 
 /*
  * Writes a dispatch's indirect data: the push data, then each thread's
- * local IDs.  Returns 0 with the bytes written, EINVAL for a kernel that
+ * local IDs.  The registers and the channels are the binary's (grf_bytes
+ * and simd).  Returns 0 with the bytes written, EINVAL for a kernel that
  * is not a compute kernel or push data larger than the kernel reads, and
  * ENOSPC when the data does not fit the capacity or a walker.
  */
@@ -47,6 +49,8 @@ drv_xe_compute_indirect_data(
 	uint32_t capacity,
 	uint32_t *bytes)
 {
+	uint32_t grf_bytes;
+	uint32_t simd;
 	uint32_t cross_bytes;
 	uint32_t total;
 	uint32_t invocations;
@@ -60,16 +64,19 @@ drv_xe_compute_indirect_data(
 	*bytes = 0U;
 
 	/* Only a compute kernel has a group. */
-	if (binary->stage != DRV_GPU_STAGE_COMPUTE || binary->group_threads == 0U)
+	if (binary->stage != DRV_GPU_STAGE_COMPUTE || binary->group_threads == 0U ||
+	    binary->grf_bytes == 0U || binary->simd == 0U)
 		return EINVAL;
+	grf_bytes = binary->grf_bytes;
+	simd = binary->simd;
 
 	/* The cross-thread registers hold the push data; more than they hold is refused. */
-	cross_bytes = binary->cross_thread_regs * XE_SHADER_GRF_BYTES;
+	cross_bytes = binary->cross_thread_regs * grf_bytes;
 	if (push_bytes > cross_bytes)
 		return EINVAL;
 
 	/* The whole data: the cross-thread registers and every thread's own. */
-	total = cross_bytes + binary->group_threads * binary->per_thread_regs * XE_SHADER_GRF_BYTES;
+	total = cross_bytes + binary->group_threads * binary->per_thread_regs * grf_bytes;
 	if (total > capacity || total > XE_COMPUTE_INDIRECT_MAX)
 		return ENOSPC;
 
@@ -80,25 +87,25 @@ drv_xe_compute_indirect_data(
 	/* Each thread's IDs, a register of each: x, y, z, then the linear index. */
 	invocations = xe_compute_group_invocations(binary);
 	for (thread = 0U; thread < binary->group_threads && binary->per_thread_regs != 0U; thread++) {
-		base = cross_bytes + thread * binary->per_thread_regs * XE_SHADER_GRF_BYTES;
+		base = cross_bytes + thread * binary->per_thread_regs * grf_bytes;
 
 		/* Every register of the thread, zero where no channel writes. */
-		for (index = 0U; index < binary->per_thread_regs * XE_SHADER_GRF_BYTES; index++)
+		for (index = 0U; index < binary->per_thread_regs * grf_bytes; index++)
 			data[base + index] = 0U;
 
 		/* Each channel's invocation, where it is one of the group's. */
-		for (channel = 0U; channel < XE_SHADER_SIMD; channel++) {
-			invocation = thread * XE_SHADER_SIMD + channel;
+		for (channel = 0U; channel < simd; channel++) {
+			invocation = thread * simd + channel;
 			if (invocation >= invocations)
 				break;
 
 			offset = base + channel * 4U;
 			xe_compute_put_word(data, offset, invocation % binary->local_size[0]);
-			xe_compute_put_word(data, offset + XE_SHADER_GRF_BYTES,
+			xe_compute_put_word(data, offset + grf_bytes,
 			    (invocation / binary->local_size[0]) % binary->local_size[1]);
-			xe_compute_put_word(data, offset + 2U * XE_SHADER_GRF_BYTES,
+			xe_compute_put_word(data, offset + 2U * grf_bytes,
 			    invocation / (binary->local_size[0] * binary->local_size[1]));
-			xe_compute_put_word(data, offset + 3U * XE_SHADER_GRF_BYTES, invocation);
+			xe_compute_put_word(data, offset + 3U * grf_bytes, invocation);
 		}
 	}
 
@@ -125,10 +132,11 @@ drv_xe_compute_emit(
 {
 	const struct xe_shader_binary *binary;
 	struct xe2_compute_dispatch dispatch;
-	uint32_t words[XE2_COMPUTE_WALKER_DWORDS];
+	uint32_t words[XE_VK_GEN_MAX_COMPUTE_WALKER_DWORDS];
 	uint32_t remainder;
 	uint32_t reg;
 	uint32_t index;
+	int error;
 
 	binary = job->binary;
 
@@ -138,6 +146,11 @@ drv_xe_compute_emit(
 	if ((job->indirect_data & 63U) != 0U || job->indirect_bytes > XE_COMPUTE_INDIRECT_MAX)
 		return EINVAL;
 
+	/* Refuses a kernel compiled for another generation than the batch's: its walker would dispatch it at the wrong width. */
+	error = drv_xe_vk_gen_check_binary(batch->gen, binary);
+	if (error != 0)
+		return error;
+
 	/* The earlier work's writes flushed, the caches it read invalidated, then the GPGPU pipeline. */
 	drv_xe_batch_pipe_control(batch,
 	    XE2_PIPE_CONTROL_HDC_PIPELINE_FLUSH | XE2_PIPE_CONTROL_UNTYPED_DATAPORT_FLUSH,
@@ -146,7 +159,7 @@ drv_xe_compute_emit(
 	    XE2_PIPE_CONTROL_CS_STALL | XE2_PIPE_CONTROL_STATE_CACHE_INVALIDATE |
 	    XE2_PIPE_CONTROL_CONSTANT_CACHE_INVALIDATE | XE2_PIPE_CONTROL_TEXTURE_CACHE_INVALIDATE |
 	    XE2_PIPE_CONTROL_INSTRUCTION_CACHE_INVALIDATE);
-	drv_xe_batch_emit(batch, XE2_PIPELINE_SELECT(XE2_PIPELINE_GPGPU));
+	drv_xe_batch_pipeline_select(batch, XE2_PIPELINE_GPGPU);
 
 	/* The state bases, then the state cache invalidated so no state of the old bases is used. */
 	xe2_pack_state_base_address(words, &job->bases);
@@ -180,8 +193,8 @@ drv_xe_compute_emit(
 	dispatch.sampler_state = job->sampler_state;
 	dispatch.samplers = binary->sampler_count;
 	dispatch.group_threads = binary->group_threads;
-	remainder = xe_compute_group_invocations(binary) % XE_SHADER_SIMD;
-	dispatch.last_thread_mask = remainder == 0U ? 0xffffU : (1U << remainder) - 1U;
+	remainder = xe_compute_group_invocations(binary) % binary->simd;
+	dispatch.last_thread_mask = remainder == 0U ? (1U << binary->simd) - 1U : (1U << remainder) - 1U;
 	dispatch.shared_bytes = binary->shared_bytes;
 	dispatch.barrier = binary->uses_barrier;
 	dispatch.indirect_data = job->indirect_data;
@@ -192,8 +205,8 @@ drv_xe_compute_emit(
 	dispatch.indirect = job->indirect_counts != 0U ? 1U : 0U;
 	dispatch.post_sync_address = 0U;
 	dispatch.mocs = job->bases.mocs;
-	xe2_pack_compute_walker(words, &dispatch);
-	drv_xe_batch_words(batch, words, XE2_COMPUTE_WALKER_DWORDS);
+	batch->gen->pack_compute_walker(words, &dispatch);
+	drv_xe_batch_words(batch, words, batch->gen->compute_walker_dwords);
 
 	/* The dispatch's writes flushed out of the data port before what follows reads them. */
 	drv_xe_batch_pipe_control(batch,
