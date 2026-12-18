@@ -16,6 +16,7 @@
  */
 
 #include "kwl.h"
+#include "glass.h"
 #include "ime.h"
 #include "plain-bar.h"
 #include "plain-bar-layout.h"
@@ -227,23 +228,77 @@ kwl_plain_shell_key(
 }
 
 /*
- * Draws the open status popups over the windows.
+ * Draws the open status popups over the bar and the windows.
+ *
+ * The same popups in the glass look's order.  Each draws only while it is
+ * open and on the output whose bar opened it; on this look their glass is
+ * an opaque solid.
  */
 void
 kwl_plain_shell_draw_popups(
 	struct kwl_server *server,
 	struct kwl_list *command)
 {
-	(void)server;
-	(void)command;
+	/* Nothing while no popup is open, or while the bar is not shown. */
+	if (!kwl_plain_shell_popup_open())
+		return;
+	if (!kwl_plain_bar_shown(server))
+		return;
+
+	/* Over the bar and its windows, in the colours the appearance maps. */
+	server->layer_on = 0U;
+	server->cover_count = 0U;
+	server->draw_section = KWL_SECTION_OTHER;
+	server->keep_colours = 0U;
+
+	/* The pairing's question, the network's and Bluetooth's menus, the power menu, the volume's popup and the control panel. */
+	kwl_bluetooth_ask_draw(server, command);
+	kwl_network_draw_menu(server, command);
+	kwl_bluetooth_draw_menu(server, command);
+	kwl_power_menu_draw(server, command);
+	kwl_volume_draw_popup(server, command);
+	kwl_status_panel_draw(server, command);
 }
 
 /*
  * Keeps the status icons and the popups current from the scheduler's tick.
+ *
+ * The status modules' ticks run here as they do in the glass look's, and
+ * what they change on their own (an icon, a level) damages the band alone
+ * unless a popup or App Home is drawn, which is drawn whole again.  The
+ * caller asks it while the plain look keeps the band.
  */
 void
 kwl_plain_shell_tick(
 	struct kwl_server *server)
 {
-	(void)server;
+	unsigned before;
+
+	/* The network watch's news, Bluetooth's menu answers, the power strategy and audiod's reports. */
+	before = server->dirty;
+	server->dirty = 0U;
+	kwl_network_tick(server);
+	kwl_bluetooth_bar_tick(server);
+	kwl_power_menu_tick(server);
+	kwl_volume_tick(server);
+
+	/* The daemons' connections, each with its thread, are open from the first tick on: the register is told once more. */
+	if (!server->threads_told) {
+		server->threads_told = 1U;
+		kwl_threads_report();
+	}
+
+	/* The bar's change alone is the band's damage, when no popup or Home is drawn under it. */
+	if (server->dirty != 0U && before == 0U && !kwl_plain_shell_popup_open() && !kwl_plain_home_shown(server)) {
+		server->dirty = 0U;
+		kwl_damage_rect(server, 0, 0, (int32_t)server->width, KWL_PLAIN_BAR_HEIGHT);
+		if (server->log_frames)
+			printf("KWL PLAIN status damage width=%u height=%d\n", (unsigned)server->width, KWL_PLAIN_BAR_HEIGHT);
+	} else {
+		server->dirty |= before;
+	}
+
+	/* A popup does not outlive the bar it hangs from (a fullscreen window took the bar away, the screen locked). */
+	if (kwl_plain_shell_popup_open() && !kwl_plain_bar_shown(server))
+		kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "plain-bar");
 }

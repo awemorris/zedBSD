@@ -4792,6 +4792,9 @@ compose_record(
 
 			/* The plain look's system bar over them, in the band the windows keep clear of (plain-bar.c). */
 			kwl_plain_bar_draw(server, command);
+
+			/* The open status popups over the bar and the windows (plain-shell.c). */
+			kwl_plain_shell_draw_popups(server, command);
 		}
 
 		/* The input method's candidate window over the windows and their popups, in both looks (input-method.c). */

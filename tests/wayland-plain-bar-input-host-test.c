@@ -84,6 +84,14 @@ static int home_button_result;
 static unsigned popup_dismisses;
 static unsigned popup_dismiss_order;
 
+/* The status modules' tick: whether it makes the frame dirty, and the band's damage and the register's reports it ended in. */
+static unsigned tick_dirties;
+static unsigned damages;
+static int32_t damage_top;
+static int32_t damage_right;
+static int32_t damage_bottom;
+static unsigned threads_reports;
+
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
@@ -102,6 +110,7 @@ static void case_launcher(struct kwl_server *server);
 static void case_home_dismiss(struct kwl_server *server);
 static void case_home_cover(struct kwl_server *server);
 static void case_route_status(struct kwl_server *server);
+static void case_tick(struct kwl_server *server);
 static void case_route_popups(struct kwl_server *server);
 static void case_route_home(struct kwl_server *server);
 static void case_motion(struct kwl_server *server);
@@ -130,6 +139,7 @@ main(void)
 	case_home_dismiss(server);
 	case_home_cover(server);
 	case_route_status(server);
+	case_tick(server);
 	case_route_popups(server);
 	case_route_home(server);
 	case_motion(server);
@@ -651,6 +661,70 @@ kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state)
 	return takes("homekey");
 }
 
+/* Stub: a controller is not there. */
+int
+kwl_bluetooth_bar_width(void)
+{
+	return 0;
+}
+
+/* Stub: where the status pill is is not asked of the drawing, which this test does not run. */
+void
+kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right)
+{
+	(void)server;
+	(void)slot;
+	(void)x;
+	(void)top;
+	(void)width;
+	(void)right;
+}
+
+/* Stubs: the status modules' ticks; the volume's makes the frame dirty when tick_dirties says. */
+void
+kwl_network_tick(struct kwl_server *server)
+{
+	(void)server;
+}
+
+void
+kwl_bluetooth_bar_tick(struct kwl_server *server)
+{
+	(void)server;
+}
+
+void
+kwl_power_menu_tick(struct kwl_server *server)
+{
+	(void)server;
+}
+
+void
+kwl_volume_tick(struct kwl_server *server)
+{
+	if (tick_dirties)
+		server->dirty = 1U;
+}
+
+/* Stub: the daemons' register. */
+void
+kwl_threads_report(void)
+{
+	threads_reports++;
+}
+
+/* Stub: records the band's damage. */
+void
+kwl_damage_rect(struct kwl_server *server, int32_t left, int32_t top, int32_t right, int32_t bottom)
+{
+	(void)server;
+	(void)left;
+	damages++;
+	damage_top = top;
+	damage_right = right;
+	damage_bottom = bottom;
+}
+
 /* Stub: records that the open popups were closed, and its place in the order. */
 void
 kwl_bar_popups_dismiss(struct kwl_server *server, unsigned keep, const char *via)
@@ -870,8 +944,9 @@ case_apps(
 }
 
 /*
- * The "+N" slot.  At width 292 with a clock text 100 wide the clock's pill is
- * [152, 284), the icons' room [58, 136): two slots (78 / 34 is 2.3), so one
+ * The "+N" slot.  At width 386 with a clock text 100 wide the clock's pill is
+ * [246, 378), the status pill (network and volume) [152, 236), the icons'
+ * room [58, 136) (the pill's left less 16): two slots (78 / 34 is 2.3), so one
  * icon ([58, 92)) and "+2" in slot 1 ([92, 126)), for applications 1 and 2.  The one whose latest
  * window is the older (application 2, map order 5 against 20) is brought
  * forward, with its window 3.
@@ -882,7 +957,7 @@ case_more(
 {
 	int taken;
 
-	output_width = 292U;
+	output_width = 386U;
 	app_count = 3U;
 
 	/* The "+N" slot's first and last pixels. */
@@ -1052,8 +1127,8 @@ case_home_dismiss(
 	check(dismiss_order < calendar_order, "dismiss: Home is dismissed before the calendar opens");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* The "+N" slot (width 292: one icon and the slot [92, 126)). */
-	output_width = 292U;
+	/* The "+N" slot (width 386: one icon and the slot [92, 126)). */
+	output_width = 386U;
 	home_open_amount = 1.0f;
 	server->home_to = 1.0f;
 	press_at(server, 100, 10, &taken);
@@ -1183,10 +1258,11 @@ shell_press(
 }
 
 /*
- * The status pill: with a battery and no other status icon it is the slot of
- * 34 and two pads of 8 wide, 50, ending 10 before the clock's pill at 1140,
- * so [1080, 1130).  A press on it goes to the status panel and is the bar's
- * (its release is consumed); the gap after it is the strip.
+ * The status pill: the network's and the volume's slots always show, and with
+ * a battery that is three slots of 34 and two pads of 8 wide, 118, ending 10
+ * before the clock's pill at 1140, so [1012, 1130).  A press on it goes to
+ * the status panel and is the bar's (its release is consumed); the pixel
+ * before it and the gap after it are the strip.
  */
 static void
 case_route_status(
@@ -1197,7 +1273,7 @@ case_route_status(
 	reset_route(server);
 	server->power.percent = 50;
 
-	taken = shell_press(server, 1080, 20);
+	taken = shell_press(server, 1012, 20);
 	check_int(taken, 1, "status: the pill's first pixel is taken");
 	check(strcmp(call_log, "status ") == 0, "status: the panel's button is asked once");
 	check_int(server->plain_bar.pressed, 1, "status: the press is the bar's");
@@ -1209,12 +1285,92 @@ case_route_status(
 	check(strcmp(call_log, "status ") == 0, "status: the last pixel asks the panel");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
+	taken = shell_press(server, 1011, 20);
+	check_int(taken, 1, "status: the pixel before the pill is the strip's");
+	check(strcmp(call_log, "") == 0, "status: the pixel before the pill asks no popup");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
 	taken = shell_press(server, 1130, 20);
 	check_int(taken, 1, "status: the gap after the pill is the strip's");
 	check(strcmp(call_log, "") == 0, "status: the gap asks no popup");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	server->power.percent = -1;
+}
+
+/*
+ * The tick: what the status modules change on their own damages the band
+ * alone while no popup and no Home is drawn, and is left a whole frame's
+ * dirty otherwise; the daemons' register is told once; a popup does not
+ * outlive a bar that is not shown.
+ */
+static void
+case_tick(
+	struct kwl_server *server)
+{
+	reset_route(server);
+	server->width = 1280U;
+	damages = 0U;
+	threads_reports = 0U;
+	server->threads_told = 0U;
+
+	/* Nothing changed: no dirty, no damage, and the register is told once. */
+	tick_dirties = 0U;
+	server->dirty = 0U;
+	kwl_plain_shell_tick(server);
+	check_int(server->dirty, 0, "tick: a quiet tick leaves nothing dirty");
+	check_int(damages, 0, "tick: a quiet tick damages nothing");
+	check_int(threads_reports, 1, "tick: the register is told on the first tick");
+	kwl_plain_shell_tick(server);
+	check_int(threads_reports, 1, "tick: and only once");
+
+	/* A change, nothing drawn under it: the band alone. */
+	tick_dirties = 1U;
+	server->dirty = 0U;
+	kwl_plain_shell_tick(server);
+	check_int(server->dirty, 0, "tick: the band's change is not a whole frame's");
+	check_int(damages, 1, "tick: the band is damaged once");
+	check_int(damage_right, 1280, "tick: the band's width");
+	check_int(damage_bottom, KWL_PLAIN_BAR_HEIGHT, "tick: the band's height");
+	check_int(damage_top, 0, "tick: from the top");
+
+	/* The frame was already dirty: it stays so, with no band's damage. */
+	damages = 0U;
+	server->dirty = 1U;
+	kwl_plain_shell_tick(server);
+	check_int(server->dirty, 1, "tick: an already dirty frame stays dirty");
+	check_int(damages, 0, "tick: and takes no band's damage");
+
+	/* A popup is open: the whole frame is drawn again. */
+	status_open = 1U;
+	server->dirty = 0U;
+	kwl_plain_shell_tick(server);
+	check_int(server->dirty, 1, "tick: an open popup's change is a whole frame's");
+	check_int(damages, 0, "tick: with no band's damage");
+	check_int(popup_dismisses, 0, "tick: the popup stays while the bar shows");
+
+	/* App Home shows: the same. */
+	status_open = 0U;
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	server->dirty = 0U;
+	kwl_plain_shell_tick(server);
+	check_int(server->dirty, 1, "tick: Home's frame is whole too");
+	check_int(damages, 0, "tick: Home's frame takes no band's damage");
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
+
+	/* A popup open while a fullscreen window took the bar away is closed. */
+	tick_dirties = 0U;
+	status_open = 1U;
+	cover = &cover_object;
+	popup_dismisses = 0U;
+	server->dirty = 0U;
+	kwl_plain_shell_tick(server);
+	check_int(popup_dismisses, 1, "tick: a popup does not outlive the bar");
+	cover = NULL;
+	(void)kwl_plain_bar_shown(server);
+	status_open = 0U;
 }
 
 /*

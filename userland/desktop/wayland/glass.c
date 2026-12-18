@@ -115,7 +115,7 @@
 #define GLASS_BATCH_SIDE	128.0f
 
 /* The least alpha of the solid colour a glass shape is drawn as on the plain look's text resources. */
-#define GLASS_LITE_ALPHA	0.92f
+#define GLASS_LITE_ALPHA	1.0f
 
 /* The smallest inside of a shape drawn apart from its edges, in pixels (smaller ones are not worth the draws). */
 #define GLASS_SPLIT_AREA	4096.0f

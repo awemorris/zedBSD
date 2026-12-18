@@ -225,7 +225,9 @@ kwl_plain_bar_draw(
 	/* The status pill and the icons in it. */
 	if (layout.status_shown) {
 		glass_draw_solid(server, command, (float)layout.status_x, (float)(KWL_PLAIN_BAR_MIDDLE - KWL_PLAIN_GROUP_HEIGHT / 2), (float)layout.status_width, (float)KWL_PLAIN_GROUP_HEIGHT, (float)(KWL_PLAIN_GROUP_HEIGHT / 2), colours.fill);
-		flags = KWL_STATUS_ICON_IME | KWL_STATUS_ICON_MEDIA | KWL_STATUS_ICON_BATTERY;
+		/* Where the pill is, which a press opens the control panel from, and the island a press on the bar's other parts closes the panel by (status-panel.c). */
+		kwl_status_panel_place(server, KWL_PLANE_ANCHOR, layout.status_x, 0, layout.status_width, layout.clock_pill_x + layout.clock_pill_width);
+		flags = KWL_STATUS_ICON_ALL;
 		kwl_shell_status_icons(server, command, 0, layout.ime_x, layout.media_x, layout.bluetooth_x, layout.signal_x, layout.volume_x, layout.battery_x, flags, colours.ink);
 	}
 
@@ -389,6 +391,9 @@ kwl_plain_bar_tick(
 	/* App Home's own tick: the applications' list read ahead, the names' glyphs, a page turn's end. */
 	kwl_home_tick(server);
 
+	/* The status icons' tick and the popups' (plain-shell.c). */
+	kwl_plain_shell_tick(server);
+
 	/* The plain look does not slide desktops: a slide left over from before the glass look gave way is ended. */
 	if (server->desktop_moving)
 		server->desktop_moving = 0;
@@ -501,6 +506,12 @@ plain_bar_inputs(
 	media_width = kwl_media_width();
 	if (media_width > 0)
 		inputs->media = 1U;
+
+	/* The network and the volume always, Bluetooth while a controller is there (the glass look's bar shows the same). */
+	inputs->network = 1U;
+	inputs->volume = 1U;
+	if (kwl_bluetooth_bar_width() > 0)
+		inputs->bluetooth = 1U;
 
 	/* The battery on a machine that has one, wider while plugged in. */
 	if (server->power.percent >= 0) {
