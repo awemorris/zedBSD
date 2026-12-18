@@ -36,6 +36,7 @@ init=
 kmsg= login=
 mac0=
 display= display.mode= i915.start= i915.debug= i915.gen9= xe.start= xe.debug=
+xe.native= xe.mtl=
 dc8200.zerocopy=
 cpuperf= cpuperf.hwp= watchdog= watchdog.stop=
 panic.action= panic.wait= panic.test=
@@ -447,6 +448,20 @@ until that write.
 
 **`xe.debug=off|gt`.** `gt` logs what the bring-up reads of each GT: its DSS
 fuses and the targets its replicated registers are read from.
+
+**`xe.native=on|off`.** Default `on`: where the xe driver drives the display
+version natively (Lunar Lake, and Meteor Lake and Arrow Lake), it takes the
+firmware's display over and flips its plane. `off` leaves the display engine
+alone on every xe device: the driver copies the frames into the firmware's
+framebuffer. The desktop still runs, with the rendering and the video engines,
+but without a hardware cursor, an overlay plane, other refresh rates, control
+of the panel's light, external outputs or system sleep (a sleep is refused).
+
+**`xe.mtl=on|off`.** Default `on`: the xe driver starts Meteor Lake and Arrow
+Lake graphics. `off` leaves those devices untouched: no GPU node is published,
+so the graphical login falls back to the text console on the firmware's
+framebuffer, and the GPU's power is not managed. It is a way to log in and
+repair a system whose graphics driver fails. Lunar Lake is not affected.
 
 **`xe.safe=1`.** For development only: temporary, and removed without notice.
 The xe driver lists only the firmware's refresh for the built-in panel, so that

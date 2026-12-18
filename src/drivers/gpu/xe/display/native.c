@@ -838,6 +838,27 @@ static const struct xe_dp_train_ops xe_native_link_ops = {
 };
 
 /*
+ * Reports whether the device's display is to be driven natively: its
+ * display version is one the driver flips the plane of, and xe.native=off
+ * did not keep the copies.
+ */
+int
+drv_xe_native_wanted(
+	const struct xe_device *device)
+{
+	/* A display version the driver does not drive keeps the copies. */
+	if (device->display == NULL || device->display->native == 0U)
+		return 0;
+
+	/* xe.native=off keeps the copies on every device. */
+	if (device->native_off != 0U)
+		return 0;
+
+	/* Succeeded: the display is driven natively. */
+	return 1;
+}
+
+/*
  * Takes the firmware's display over when the display version is driven
  * natively.
  *
@@ -845,7 +866,8 @@ static const struct xe_dp_train_ops xe_native_link_ops = {
  * anything written: the DC states are held off, the lit power wells taken
  * over, the DMC loaded, the refresh measured and the buffers made; the DC
  * states the version allows are let in at the end.  Returns 0 with the
- * native display ready, ENOTSUP for a display version driven by copies,
+ * native display ready, ENOTSUP for a display version driven by copies or
+ * under xe.native=off,
  * ENOENT without exactly one lit plane, EBUSY for a firmware's display
  * that cannot be taken over, EIO when the power, the refresh or the
  * buffers fail, or ENOMEM.
@@ -871,9 +893,12 @@ drv_xe_native_init(
 	if (device->native != NULL)
 		return 0;
 
-	/* A display version the driver does not drive keeps the copies. */
-	if (device->display == NULL || device->display->native == 0U)
+	/* A display version the driver does not drive, or xe.native=off, keeps the copies. */
+	if (!drv_xe_native_wanted(device)) {
+		if (device->native_off != 0U)
+			kern_logf("xe: display: xe.native=off: the firmware's framebuffer is copied to, not flipped\n");
 		return ENOTSUP;
+	}
 
 	/* Exactly one lit plane is the panel the firmware lit. */
 	if (memory->plane_count != 1U) {

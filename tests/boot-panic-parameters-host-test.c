@@ -11,6 +11,7 @@
  * the form kern_panic_value_check() accepts or the whole line fails with
  * EINVAL, a second one fails with EEXIST, and the range of a value is not
  * looked at (the panic policy brings it into range).
+ * B6 covers the xe driver's xe.native= and xe.mtl=, which take on or off.
  *
  * src/kern/boot.c and src/kern/panic.c are linked as they are built, with
  * --gc-sections so that only what the parser reaches stays and no stub is
@@ -45,6 +46,7 @@ static void test_mapping(void);
 static void test_twice(void);
 static void test_range(void);
 static void test_unknown(void);
+static void test_xe_words(void);
 
 int
 main(void)
@@ -55,6 +57,7 @@ main(void)
 	test_twice();
 	test_range();
 	test_unknown();
+	test_xe_words();
 	printf("%d checks, %d failed\n", checks, failures);
 	printf("%s\n", failures == 0 ? "PASS" : "FAIL");
 	return failures == 0 ? 0 : 1;
@@ -255,4 +258,43 @@ test_unknown(void)
 	expect_value(&parameters, KERN_BOOT_PARAMETER_PANIC_ACTION, NULL, "B5 lookalike is not action");
 	expect_value(&parameters, KERN_BOOT_PARAMETER_PANIC_WAIT, NULL, "B5 lookalike is not wait");
 	expect_value(&parameters, KERN_BOOT_PARAMETER_PANIC_TEST, NULL, "B5 lookalike is not test");
+}
+
+/* B6: the xe driver's xe.native= and xe.mtl= take on or off, and nothing else. */
+static void
+test_xe_words(void)
+{
+	static struct kern_boot_parameters parameters;
+	int error;
+
+	error = parse_line(&parameters, "xe.native=off xe.mtl=off");
+	expect(error == 0, "B6 both off parse");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_NATIVE, "off", "B6 native off value");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_MTL, "off", "B6 mtl off value");
+
+	error = parse_line(&parameters, "xe.native=on");
+	expect(error == 0, "B6 native on parses");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_NATIVE, "on", "B6 native on value");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_MTL, NULL, "B6 mtl absent");
+
+	error = parse_line(&parameters, "xe.mtl=on xe.start=manual");
+	expect(error == 0, "B6 mtl on beside xe.start parses");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_MTL, "on", "B6 mtl on value");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_START, "manual", "B6 xe.start kept");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_NATIVE, NULL, "B6 native absent");
+
+	expect_error("xe.native=Off", EINVAL);
+	expect_error("xe.native=", EINVAL);
+	expect_error("xe.native=no", EINVAL);
+	expect_error("xe.mtl=no", EINVAL);
+	expect_error("xe.mtl=1", EINVAL);
+	expect_error("xe.mtl=", EINVAL);
+	expect_error("xe.mtl=off xe.mtl=on", EEXIST);
+	expect_error("xe.native=on xe.native=off", EEXIST);
+
+	error = parse_line(&parameters, "xe.mtlx=off xe.nativ=off");
+	expect(error == 0, "B6 lookalike names parse");
+	expect(parameters.unknown_count == 2U, "B6 two unknown names");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_NATIVE, NULL, "B6 lookalike is not native");
+	expect_value(&parameters, KERN_BOOT_PARAMETER_XE_MTL, NULL, "B6 lookalike is not mtl");
 }

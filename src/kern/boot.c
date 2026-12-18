@@ -59,6 +59,8 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("i915.gen9"),
 	PARAMETER_NAME("xe.start"),
 	PARAMETER_NAME("xe.debug"),
+	PARAMETER_NAME("xe.native"),
+	PARAMETER_NAME("xe.mtl"),
 	PARAMETER_NAME("dc8200.zerocopy"),
 	PARAMETER_NAME("mac0"),
 	PARAMETER_NAME("cpuperf"),
@@ -337,8 +339,9 @@ kern_boot_parameters_parse(
 
 		/*
 		 * kmsg=, login=, display=, i915.start=, i915.debug=,
-		 * i915.gen9=, xe.start=, xe.debug=, dc8200.zerocopy=, cpuperf=,
-		 * cpuperf.hwp= and desktop_balancer= take one of their words.
+		 * i915.gen9=, xe.start=, xe.debug=, xe.native=, xe.mtl=,
+		 * dc8200.zerocopy=, cpuperf=, cpuperf.hwp= and desktop_balancer=
+		 * take one of their words.
 		 */
 		if (key == KERN_BOOT_PARAMETER_KMSG ||
 		    key == KERN_BOOT_PARAMETER_LOGIN ||
@@ -348,6 +351,8 @@ kern_boot_parameters_parse(
 		    key == KERN_BOOT_PARAMETER_I915_GEN9 ||
 		    key == KERN_BOOT_PARAMETER_XE_START ||
 		    key == KERN_BOOT_PARAMETER_XE_DEBUG ||
+		    key == KERN_BOOT_PARAMETER_XE_NATIVE ||
+		    key == KERN_BOOT_PARAMETER_XE_MTL ||
 		    key == KERN_BOOT_PARAMETER_DC8200_ZEROCOPY ||
 		    key == KERN_BOOT_PARAMETER_CPUPERF ||
 #if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
@@ -430,7 +435,8 @@ kern_boot_parameters_parse(
  * Checks the word of kmsg= (quiet or console), login= (graphical or console),
  * display= (auto, hdmi, edp or panel), i915.start= (auto or manual),
  * i915.debug= (off or display), i915.gen9= (on or off), xe.start= (auto or
- * manual), xe.debug= (off or gt),
+ * manual), xe.debug= (off or gt), xe.native= (on or off), xe.mtl= (on or
+ * off),
  * dc8200.zerocopy= (off or test), cpuperf= (on or off), cpuperf.hwp=
  * (on or off) or, with the desktop thread balancer, desktop_balancer= (on
  * or off).
@@ -541,6 +547,39 @@ parameter_word(
 			return EINVAL;
 
 		/* Succeeded: one of xe.debug='s words. */
+		return 0;
+	}
+
+	/*
+	 * xe.native= lets the xe driver flip the panel's plane itself where it
+	 * drives the display version natively (on, the default when absent),
+	 * or keeps the copies to the firmware's framebuffer on every device
+	 * (off).
+	 */
+	if (key == KERN_BOOT_PARAMETER_XE_NATIVE) {
+		other = parameter_text_is(value, length, "on");
+		if (!other)
+			other = parameter_text_is(value, length, "off");
+		if (!other)
+			return EINVAL;
+
+		/* Succeeded: one of xe.native='s words. */
+		return 0;
+	}
+
+	/*
+	 * xe.mtl= lets the xe driver start the Meteor Lake and Arrow Lake
+	 * graphics (on, the default when absent), or leaves them untouched
+	 * with the firmware's framebuffer (off).
+	 */
+	if (key == KERN_BOOT_PARAMETER_XE_MTL) {
+		other = parameter_text_is(value, length, "on");
+		if (!other)
+			other = parameter_text_is(value, length, "off");
+		if (!other)
+			return EINVAL;
+
+		/* Succeeded: one of xe.mtl='s words. */
 		return 0;
 	}
 

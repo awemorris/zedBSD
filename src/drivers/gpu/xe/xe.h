@@ -753,6 +753,12 @@ struct xe_device {
 	unsigned attach_counted;
 	unsigned debug_gt;
 
+	/* Nonzero when xe.native=off keeps the display's copies; set at the launch, read by the display. */
+	unsigned native_off;
+
+	/* Nonzero when xe.mtl=off leaves a Meteor Lake or Arrow Lake device untouched; set at the launch. */
+	unsigned mtl_off;
+
 	/* The recovery from a GuC's failure, and the device's failure. */
 	struct xe_recovery recovery;
 
