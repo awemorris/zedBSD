@@ -663,6 +663,9 @@ kwl_compose_output_take(
 	compose->output_open = 1;
 	server->dirty = 1;
 	printf("KWL OUTPUT open width=%u height=%u images=%u format=%d\n", server->width, server->height, compose->output.image_count, (int)compose->format);
+
+	/* A displays object bound before the output opened is told what the open shows. */
+	kwl_displays_tell(server);
 	return 0;
 }
 
