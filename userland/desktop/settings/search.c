@@ -76,6 +76,7 @@ static const struct search_setting search_settings[] = {
 	{ SE_PAGE_NETWORK, "Connection status", "status internet online offline connected" },
 	{ SE_PAGE_NETWORK, "DNS servers", "dns name server resolver" },
 	{ SE_PAGE_NETWORK, "Network activity", "activity usage traffic graph bandwidth" },
+	{ SE_PAGE_APPEARANCE, "Solid look", "look solid glass blur opaque wallpaper plain" },
 	{ SE_PAGE_APPEARANCE, "Window opacity", "transparency opacity see-through windows glass" },
 	{ SE_PAGE_WALLPAPER, "Desktop picture", "wallpaper background picture image" },
 	{ SE_PAGE_DISPLAY, "Resolution", "resolution mode size refresh rate hz" },

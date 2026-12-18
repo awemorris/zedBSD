@@ -485,6 +485,7 @@ case_refusals(void)
 	check_int(kwl_glass_solid(server), 1, "S2 solid look is solid");
 	error = kwl_glass_wallpaper_begin(server, "/nonexistent/solid-test.ppm");
 	check_int(error, ENOTSUP, "S2 solid look refuses a wallpaper");
+	check_int((int)settings_result_of(error), (int)KL_SYSTEM_RESULT_UNSUPPORTED, "S3 the refusal reaches Settings as unsupported");
 	error = kwl_backdrop_begin(server, NULL);
 	check_int(error, 0, "S2 solid look has no backdrop");
 	check_int(compose->backdrop.state, BACKDROP_UNTRIED, "S2 solid look does not try the backdrop's images");

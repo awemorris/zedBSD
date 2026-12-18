@@ -1269,6 +1269,8 @@ struct se_look {
 	 */
 	int accent_focus;
 	int frosted;
+	/* The look chosen for the next sign-in: 0 glass, 1 solid. */
+	int solid;
 	/* The minutes without input before a sleep, on the adapter and on battery (0 never; ws052-p013). */
 	int sleep_ac;
 	int sleep_battery;

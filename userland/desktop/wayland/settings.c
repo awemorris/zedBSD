@@ -1673,6 +1673,7 @@ settings_result_of(
 	case EPERM:
 		return KL_SYSTEM_RESULT_DENIED;
 	case ENOENT:
+	case ENOTSUP:
 		return KL_SYSTEM_RESULT_UNSUPPORTED;
 	case ENODEV:
 		return KL_SYSTEM_RESULT_UNAVAILABLE;

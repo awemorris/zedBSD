@@ -122,6 +122,7 @@ se_look_open(
 	look = &app->look;
 	look->opacity = LOOK_OPACITY_MAX;
 	look->frosted = 1;
+	look->solid = 0;
 	look->mouse_speed = LOOK_MOUSE_SPEED;
 	look->mouse_acceleration = LOOK_MOUSE_ACCEL;
 	look->mouse_natural = 0;
@@ -495,6 +496,9 @@ look_read(
 
 	/* The windows' glass panels, frosted unless chosen solid (BUG-214). */
 	look->frosted = kl_settings_get_int(look->settings, "window.frosted", 1);
+
+	/* The look chosen for the next sign-in, glass unless solid is chosen. */
+	look->solid = kl_settings_get_int(look->settings, "desktop.look", 0);
 
 	/* The minutes without input before a sleep (ws052-p013; 30 on the adapter, 15 on battery). */
 	look->sleep_ac = kl_settings_get_int(look->settings, "power.sleep.ac", LOOK_SLEEP_AC);

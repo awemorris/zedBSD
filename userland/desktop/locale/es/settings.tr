@@ -325,33 +325,35 @@ msg	Cancel	Cancelar
 msg	Close	Cerrar
 # userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
 msg	Back	Atrás
-# userland/desktop/settings/network.c:381, userland/desktop/settings/network.c:431, userland/desktop/settings/page-network.c:1400
+# userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Conectando a {1}...
-# userland/desktop/settings/network.c:405, userland/desktop/settings/network.c:708
+# userland/desktop/settings/network.c:407, userland/desktop/settings/network.c:723
 msg	The key of {1} must be 8 to 63 characters.	La clave de {1} debe tener entre 8 y 63 caracteres.
-# userland/desktop/settings/network.c:650, userland/desktop/settings/network.c:848
+# userland/desktop/settings/network.c:652, userland/desktop/settings/network.c:881
 msg	The network could not do that ({1}).	La red no pudo realizar esa acción ({1}).
-# userland/desktop/settings/network.c:705
+# userland/desktop/settings/network.c:719
 msg	Connected to {1}.	Conectado a {1}.
-# userland/desktop/settings/network.c:711
-msg	The Wi-Fi device failed while joining {1}. The key was not checked, and no key was saved.	El dispositivo Wi-Fi falló al unirse a {1}. No se comprobó la clave ni se guardó.
-msg	The key of {1} could not be saved.	No se pudo guardar la clave de {1}.
-# userland/desktop/settings/network.c:714
+# userland/desktop/settings/network.c:727
 msg	{1} has no saved key.	{1} no tiene clave guardada.
-# userland/desktop/settings/network.c:718
+# userland/desktop/settings/network.c:733
 msg	{1} did not accept the key. Check the key and try again.	{1} no aceptó la clave. Compruébela e inténtelo de nuevo.
+# userland/desktop/settings/network.c:735
 msg	{1} did not accept the key. The saved key was removed; enter the key again.	{1} no aceptó la clave. Se eliminó la clave guardada; introdúzcala de nuevo.
-# userland/desktop/settings/network.c:722
+# userland/desktop/settings/network.c:741
 msg	{1} is not in reach.	{1} está fuera de alcance.
-# userland/desktop/settings/network.c:726
+# userland/desktop/settings/network.c:746
 msg	Wi-Fi is off. Turn it on to join {1}.	El Wi-Fi está desactivado. Actívelo para unirse a {1}.
-# userland/desktop/settings/network.c:730
+# userland/desktop/settings/network.c:751
 msg	This account may not control Wi-Fi, so it cannot join {1}. Ask an administrator to add it to the network group.	Esta cuenta no puede controlar el Wi-Fi, por lo que no puede unirse a {1}. Pida a un administrador que la añada al grupo network.
-# userland/desktop/settings/network.c:734
+# userland/desktop/settings/network.c:756
+msg	The Wi-Fi device failed while joining {1}. The key was not checked, and no key was saved.	El dispositivo Wi-Fi falló al unirse a {1}. No se comprobó la clave ni se guardó.
+# userland/desktop/settings/network.c:761
+msg	The key of {1} could not be saved.	No se pudo guardar la clave de {1}.
+# userland/desktop/settings/network.c:766
 msg	Could not join {1} ({2}).	No se pudo unir a {1} ({2}).
-# userland/desktop/settings/network.c:757
+# userland/desktop/settings/network.c:790
 msg	Network settings are not available on this desktop.	La configuración de red no está disponible en este escritorio.
-# userland/desktop/settings/network.c:831
+# userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	Espere a que responda la red e inténtelo de nuevo.
 # userland/desktop/settings/page-about.c:88
 msg	Computer name	Nombre del equipo
@@ -733,7 +735,7 @@ msg	{1} a second	{1} por segundo
 msg	{1} ms	{1} ms
 # userland/desktop/settings/page-input.c:711
 msg	Natural scrolling	Desplazamiento natural
-# userland/desktop/settings/page-input.c:759, userland/desktop/settings/page-look.c:449
+# userland/desktop/settings/page-input.c:759, userland/desktop/settings/page-look.c:471
 msg	These settings cannot be changed on this desktop.	Estos ajustes no se pueden cambiar en este escritorio.
 # userland/desktop/settings/page-languages.c:113
 msg	Input method	Método de entrada
@@ -759,33 +761,37 @@ msg	Only an administrator can change the login screen's language.	Solo un admini
 msg	Your password is wrong.	Su contraseña es incorrecta.
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	Hay otro cambio en curso. Inténtelo en un momento.
-# userland/desktop/settings/page-look.c:122
+# userland/desktop/settings/page-look.c:127
 msg	Dark appearance	Apariencia oscura
-# userland/desktop/settings/page-look.c:124
+# userland/desktop/settings/page-look.c:129
 msg	Dark windows and desktop, easier on the eyes at night.	Ventanas y escritorio oscuros, más cómodos de noche.
-# userland/desktop/settings/page-look.c:133
+# userland/desktop/settings/page-look.c:139
+msg	Solid (no blur, no wallpaper)	Sólido (sin desenfoque ni fondo de pantalla)
+# userland/desktop/settings/page-look.c:141
+msg	Takes effect at the next sign-in.	Se aplica en el próximo inicio de sesión.
+# userland/desktop/settings/page-look.c:147
 msg	Windows	Ventanas
-# userland/desktop/settings/page-look.c:133
+# userland/desktop/settings/page-look.c:147
 msg	How much of the desktop shows through the windows.	Cuánto del escritorio se transparenta a través de las ventanas.
-# userland/desktop/settings/page-look.c:135
+# userland/desktop/settings/page-look.c:149
 msg	Window opacity	Opacidad de ventanas
-# userland/desktop/settings/page-look.c:151
+# userland/desktop/settings/page-look.c:165
 msg	See-through	Transparente
-# userland/desktop/settings/page-look.c:152
+# userland/desktop/settings/page-look.c:166
 msg	Opaque	Opaco
-# userland/desktop/settings/page-look.c:161
+# userland/desktop/settings/page-look.c:175
 msg	Frosted glass	Cristal esmerilado
-# userland/desktop/settings/page-look.c:163
+# userland/desktop/settings/page-look.c:177
 msg	The windows' panels show the desktop blurred behind them. Off makes them solid.	Los paneles muestran el escritorio difuminado detrás. Desactivado los hace sólidos.
-# userland/desktop/settings/page-look.c:244
+# userland/desktop/settings/page-look.c:258
 msg	Reading the disks...	Leyendo los discos...
-# userland/desktop/settings/page-look.c:251
+# userland/desktop/settings/page-look.c:265
 msg	No disk could be read.	No se pudo leer ningún disco.
-# userland/desktop/settings/page-look.c:554
+# userland/desktop/settings/page-look.c:576
 msg	Disk at {1}	Disco en {1}
-# userland/desktop/settings/page-look.c:573
+# userland/desktop/settings/page-look.c:595
 msg	{1} used of {2}  ·  {3} available	{1} usados de {2}  ·  {3} disponibles
-# userland/desktop/settings/page-look.c:609
+# userland/desktop/settings/page-look.c:631
 msg	Accent color	Color de énfasis
 # userland/desktop/settings/page-network.c:184
 msg	Keys are kept in your account and used again when a network is in reach.	Las claves se guardan en su cuenta y se reutilizan cuando una red está al alcance.
@@ -1271,9 +1277,9 @@ msg	IPv6 link-local	IPv6 enlace local
 msg	Static address	Dirección estática
 # userland/desktop/settings/page-wired.c:443
 msg	Not known	Desconocido
-# userland/desktop/settings/search.c:285
+# userland/desktop/settings/search.c:286
 msg	Nothing matches "{1}".	Nada coincide con "{1}".
-# userland/desktop/settings/search.c:529
+# userland/desktop/settings/search.c:530
 msg	Coming in a later version	Disponible en una versión posterior
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	No hay carpeta personal que analizar.
