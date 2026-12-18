@@ -429,7 +429,8 @@ static int transfer_allowed(struct exec *exec);
 static int has_blitter(struct exec *exec);
 static int clear_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
 static int clear_draw_alone(const struct ghci_vk_pass_references *references);
-static void clear_draw(struct exec *exec, const uint32_t *rect, const uint32_t *value);
+static void clear_draw(struct exec *exec, enum ghci_vk_meta_kind kind, const uint32_t *rect, const uint32_t *value);
+static int depth_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
 static int meta_run(struct exec *exec, const struct ghci_vk_meta_dispatch *dispatch);
 static int meta_copy(struct exec *exec, const struct ghci_vk_meta_copy *copy);
 static void subpass_resolve_depth(struct exec *exec, const struct ghci_vk_pass_references *references, int barrier_placed);
@@ -3116,6 +3117,7 @@ subpass_begin(
 	int stencil;
 	int depth_cleared;
 	int draw_cleared;
+	int depth_drawn;
 	int error;
 
 	/* Layers 1 on of the attachments the subpass's operations clear, before it (a framebuffer of layers). */
@@ -3131,6 +3133,7 @@ subpass_begin(
 	stencil_value = 0U;
 	depth_cleared = 0;
 	draw_cleared = 0;
+	depth_drawn = 0;
 	kern_memset(draw_value, 0, sizeof(draw_value));
 	error = temp_take(exec, CLEAR_TABLE_BYTES, 16U, &table_va, &table);
 	if (error != 0)
@@ -3210,6 +3213,16 @@ subpass_begin(
 		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR && stencil)
 			flags |= GHCI_CLEAR_STENCIL;
 
+		/* A cleared depth with a stencil that is not cleared, in a subpass with colour 0 (the draw's colour goes nowhere), on a device the draw serves: the driver's draw writes the depth (the stencil keeps its bits), and the attachment loads. */
+		if (depth_cleared && (flags & GHCI_CLEAR_STENCIL) == 0U &&
+		    references->color_count != 0U && references->color[0] != VK_ATTACHMENT_UNUSED &&
+		    depth_draw_wanted(exec, attachment->format, subpass->samples)) {
+			flags &= ~GHCI_CLEAR_DEPTH;
+			desc.depth_stencil.ops = (desc.depth_stencil.ops & ~3U) | (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
+			depth_cleared = 0;
+			depth_drawn = 1;
+		}
+
 		/* A combined format's cleared depth with a stencil nobody loads: both clear, the stencil to its value. */
 		if (depth_cleared && stencil && load == (uint32_t)VK_ATTACHMENT_LOAD_OP_DONT_CARE)
 			flags |= GHCI_CLEAR_STENCIL;
@@ -3258,7 +3271,14 @@ subpass_begin(
 
 	/* Colour 0's clear, drawn over the render area. */
 	if (draw_cleared)
-		clear_draw(exec, exec->pass.area, draw_value);
+		clear_draw(exec, GHCI_VK_META_CLEAR, exec->pass.area, draw_value);
+
+	/* The depth's clear, drawn over it: the depth in the first word. */
+	if (depth_drawn) {
+		kern_memset(draw_value, 0, sizeof(draw_value));
+		draw_value[GHCI_VK_META_CLEAR_DEPTH_Z] = depth_value;
+		clear_draw(exec, GHCI_VK_META_CLEAR_DEPTH, exec->pass.area, draw_value);
+	}
 }
 
 /*
@@ -3886,7 +3906,7 @@ clear_in_pass(
 		for (at = 0U; at < 6U; at++)
 			rect[at] = read32(reader);
 		if (clear_rect_area(exec->pass.area, rect, area) != 0)
-			clear_draw(exec, area, clear->color[0]);
+			clear_draw(exec, GHCI_VK_META_CLEAR, area, clear->color[0]);
 	}
 
 	/* Succeeded: the pass goes on. */
@@ -4078,7 +4098,7 @@ clear_slice(
 		return;
 	put(exec, words, ghci_cmd_begin_render_pass(words, desc_va, area, 0U, value[0], value[1], flags));
 	if (drawn)
-		clear_draw(exec, area, value);
+		clear_draw(exec, GHCI_VK_META_CLEAR, area, value);
 	put(exec, words, ghci_cmd_end_render_pass(words));
 }
 
@@ -4200,6 +4220,50 @@ clear_draw_wanted(
 	return 1;
 }
 
+/*
+ * Reports whether a depth attachment of a format and samples is cleared
+ * by the driver's depth clear draw: on a device without the blitter, a
+ * single-sampled attachment of a format with a depth aspect, the draw's
+ * program placed.  The draw writes the depth bytes alone, so it serves
+ * when the stencil is not cleared with it.  A format with no depth, a
+ * multisampled attachment, or a program the compiler refuses goes the
+ * processor's way.
+ */
+static int
+depth_draw_wanted(
+	struct exec *exec,
+	uint32_t format,
+	uint32_t samples)
+{
+	const struct ghci_vk_meta_pipeline *pipeline;
+	uint32_t traits;
+	int error;
+
+	/* No blitter and one sample. */
+	if (has_blitter(exec))
+		return 0;
+	if (samples != 1U)
+		return 0;
+
+	/* A format with a depth aspect. */
+	if (ghci_vk_format_traits(format, &traits) == 0U)
+		return 0;
+	if ((traits & GHCI_VK_FORMAT_DEPTH) == 0U)
+		return 0;
+
+	/* The depth clear program, in the device's code heap; one the compiler refuses leaves the clear to the processor. */
+	error = ghci_vk_meta_pipeline(exec->session, exec->device, GHCI_VK_META_CLEAR_DEPTH, &pipeline);
+	if (error == ENOTSUP)
+		return 0;
+	if (error != 0) {
+		refuse(exec, meta_error(error), "no room for the driver's depth clear program");
+		return 0;
+	}
+
+	/* Succeeded: the draw clears it. */
+	return 1;
+}
+
 /* Reports whether a subpass has colour attachment 0 and no other colour attachment (the clear draw writes colour 0 only). */
 static int
 clear_draw_alone(
@@ -4218,16 +4282,19 @@ clear_draw_alone(
 }
 
 /*
- * Places the clear draw of colour attachment 0 over rect ([x, y, width,
+ * Places the clear draw of colour attachment 0 (kind GHCI_VK_META_CLEAR)
+ * or of the depth (GHCI_VK_META_CLEAR_DEPTH) over rect ([x, y, width,
  * height]) in the pass that is begun: the program (with independent
  * blending, colour attachment 0's blend word of the program's record),
  * the viewport and the scissor of rect, the colour in the push constants
- * (the words of a VkClearColorValue) and one triangle.  The command
+ * (the words of a VkClearColorValue; for the depth clear the depth, a
+ * float, in the first word) and one triangle.  The command
  * buffer's own binds are placed again before its next draw or dispatch.
  */
 static void
 clear_draw(
 	struct exec *exec,
+	enum ghci_vk_meta_kind kind,
 	const uint32_t *rect,
 	const uint32_t *value)
 {
@@ -4239,7 +4306,7 @@ clear_draw(
 	int error;
 
 	/* The program (the pass's description was made after it was placed). */
-	error = ghci_vk_meta_pipeline(exec->session, exec->device, GHCI_VK_META_CLEAR, &pipeline);
+	error = ghci_vk_meta_pipeline(exec->session, exec->device, kind, &pipeline);
 	if (error != 0) {
 		refuse(exec, meta_error(error), "no room for the driver's clear program");
 		return;
