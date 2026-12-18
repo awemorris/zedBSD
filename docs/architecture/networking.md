@@ -1682,7 +1682,12 @@ network configuration without manual user intervention.
   of each client admission stays on the standard error it was started with.
 - **Dynamic DNS Resolver**:
   Consolidates nameservers received via DHCPv4 option 6 and IPv6 RDNSS options,
-  atomically publishing them to `/etc/resolv.conf`.
+  atomically publishing them to `/etc/resolv.conf`.  A root file system that
+  refuses the write (read-only, or full) does not undo the lease: `dhcpc`
+  keeps the address and the default route, says on its standard error that
+  `/etc/resolv.conf` could not be written, and exits 0; `networkd` logs that
+  line as a warning (`networkd: <interface>: DHCP: ...`) in `/var/log/messages`.
+  Name resolution then uses whatever the file already holds.
 
 ### 2.2 The Default Route Between Interfaces
 
@@ -1725,6 +1730,13 @@ default of an interface that did not carry it was withdrawn, or another
 lease wrote the file since), they are made from the lease `dhcpc` recorded
 for the interface, so that an interface that takes the default over later
 brings its own router and name servers with it.
+
+The lease `dhcpc` records is kept in two places: `/run/dhcpc/<interface>.dhcp4`
+(the memory-backed `/run`, written whatever state the root file system is in,
+and read first) and `/var/db/dhcpc/<interface>.dhcp4` (written as far as that
+file system lets it, and the one that survives a restart).  `networkd` times
+a lease's renewal and expiry from this record, so a root that refuses writes
+does not leave a lease unrefreshed.  Forgetting a lease removes both copies.
 
 ### 2.3 Daemon IPC (`/run/networkd.sock`)
 

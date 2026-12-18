@@ -652,6 +652,7 @@ static void lease4_changed(const char *name);
 static void lease4_resumed(void);
 static int lan_verify_lease(const struct networkd_lan_work *work, uint64_t deadline, char diagnostic[CHILD_OUTPUT_MAX], int *keep_l3);
 static const char *lan_mode_name(enum networkd_lan_mode);
+static void log_dhcp_warning(const char *interface, int result, const char *diagnostic);
 static void lan_raise(const char *);
 static void run_lan_work(void);
 static void lan_note_configured(const char *);
@@ -1898,6 +1899,7 @@ lan_configure_steps(
 	int obtained;
 	int verified;
 	int keep_l3;
+	int result;
 	int ran;
 
 	verified = 0;
@@ -1988,8 +1990,9 @@ lan_configure_steps(
 		arguments[3] = (char *)work->interface;
 		arguments[4] = NULL;
 		started = netutil_monotonic_us();
-		(void)run_command_until(arguments,
+		result = run_command_until(arguments,
 		    work->policy.dhcp_timeout + 5U, deadline, diagnostic);
+		log_dhcp_warning(work->interface, result, diagnostic);
 	}
 
 	/* What is run from here on is not stopped; a request waits for it. */
@@ -2357,6 +2360,30 @@ lan_release(
 	/* Says in the system log that the interface is managed again. */
 	syslog(LOG_NOTICE, "networkd: %s: brought up by request; managed again",
 	       name);
+}
+
+/*
+ * Says in the system log what dhcpc printed when it still obtained the
+ * lease.  dhcpc prints to its standard error only what went wrong, so text
+ * from a run that exited 0 is a warning (a resolver file it could not
+ * write, for one) that the interface's owner would otherwise never see.
+ */
+static void
+log_dhcp_warning(
+	const char *interface,
+	int result,
+	const char *diagnostic)
+{
+	/* A failed run is reported by its caller with the failure. */
+	if (result != 0)
+		return;
+
+	/* A run that printed nothing has nothing to say. */
+	if (diagnostic[0] == '\0')
+		return;
+
+	/* The lease was obtained; the warning is logged. */
+	syslog(LOG_WARNING, "networkd: %s: DHCP: %s", interface, diagnostic);
 }
 
 /* Names a wired configuration mode in the words net.conf uses. */
@@ -3235,7 +3262,6 @@ lan_verify_lease(
 	int *keep_l3)
 {
 	struct networkd_lease4 *lease;
-	char path[DHCP_RECORD_PATH_MAX];
 	char left_text[16];
 	char seconds[16];
 	char *arguments[9];
@@ -3244,7 +3270,6 @@ lan_verify_lease(
 	unsigned count;
 	int recorded;
 	int usable;
-	int failed;
 	int code;
 
 	*keep_l3 = 0;
@@ -3261,12 +3286,7 @@ lan_verify_lease(
 	}
 
 	/* Or the lease recorded, which dhcpc times by the wall clock. */
-	recorded = 0;
-	failed = dhcp_record_path(path, sizeof(path), work->interface);
-	if (failed == 0)
-		failed = access(path, F_OK);
-	if (failed == 0)
-		recorded = 1;
+	recorded = dhcp_record_exists(work->interface);
 	if (lease == NULL && !recorded)
 		return 0;
 
@@ -5621,6 +5641,9 @@ execute_wired_request(
 		/* The lease had is kept refreshed. */
 		if (result == 0)
 			lease4_bound(request->interface, started);
+
+		/* A lease had with a warning (a resolver not written) says so. */
+		log_dhcp_warning(request->interface, result, diagnostic);
 
 		/*
 		 * A lease that was not obtained is logged with the stage dhcpc
@@ -10276,6 +10299,7 @@ acquire_managed_l3(
 		lease4_stop_children();
 		started = netutil_monotonic_us();
 		result = run_command_until(arguments, timeout, deadline, diagnostic);
+		log_dhcp_warning(interface, result, diagnostic);
 	}
 	if (result == 0)
 		result = snapshot_managed_l3(&managed_wlan, &after);
@@ -11739,6 +11763,7 @@ lan_configure_apply(
 		/* The lease had is kept refreshed. */
 		if (result == 0)
 			lease4_bound(request->interface, started);
+		log_dhcp_warning(request->interface, result, diagnostic);
 	}
 
 	/* An address that could not be given fails the rest. */

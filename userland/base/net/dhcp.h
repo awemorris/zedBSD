@@ -34,10 +34,31 @@
 /* A lease, T1 or T2 of 0xffffffff never runs out (RFC 2132 section 9.2). */
 #define DHCP_INFINITE 0xffffffffU
 
-/* Where dhcpc keeps each interface's IPv4 lease, the directory made when missing. */
+/*
+ * Where dhcpc keeps each interface's IPv4 lease.  The runtime copy is in
+ * the memory-backed /run, which is writable whatever state the root file
+ * system is in, and is the one read first.  The copy under /var/db
+ * outlives a restart and is kept as far as that file system lets it.  Each
+ * directory is made when missing.  A host test points them elsewhere.
+ */
+#ifndef DHCP_RUNTIME_PARENT
+#define DHCP_RUNTIME_PARENT "/run"
+#endif
+#ifndef DHCP_RUNTIME_DIRECTORY
+#define DHCP_RUNTIME_DIRECTORY "/run/dhcpc"
+#endif
+#ifndef DHCP_RUNTIME_FORMAT
+#define DHCP_RUNTIME_FORMAT "/run/dhcpc/%s.dhcp4"
+#endif
+#ifndef DHCP_RECORD_PARENT
 #define DHCP_RECORD_PARENT "/var/db"
+#endif
+#ifndef DHCP_RECORD_DIRECTORY
 #define DHCP_RECORD_DIRECTORY "/var/db/dhcpc"
+#endif
+#ifndef DHCP_RECORD_FORMAT
 #define DHCP_RECORD_FORMAT "/var/db/dhcpc/%s.dhcp4"
+#endif
 #define DHCP_RECORD_PATH_MAX 64U
 
 /*
@@ -124,6 +145,8 @@ int dhcp_parse(const uint8_t *, size_t, uint32_t, const uint8_t[6],
 void dhcp_lease_times(const struct dhcp_lease *, uint32_t *, uint32_t *);
 int dhcp_lease_same(const struct dhcp_lease *, const struct dhcp_lease *);
 int dhcp_record_path(char *, size_t, const char *);
+int dhcp_record_runtime_path(char *, size_t, const char *);
+int dhcp_record_exists(const char *);
 int dhcp_record_format(char *, size_t, const struct dhcp_lease *, uint64_t);
 int dhcp_record_parse(const char *, struct dhcp_lease *, uint64_t *);
 int dhcp_record_write(const char *, const struct dhcp_lease *, uint64_t);

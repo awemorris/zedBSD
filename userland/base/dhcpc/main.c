@@ -611,15 +611,16 @@ obtain_lease(
 
 		/*
 		 * A resolver file that cannot be written is not a DHCP
-		 * failure: the server answered.  The stage says so, so that a
-		 * root that refuses writes (BUG-294) is not read as a network
-		 * that does not answer (BUG-293).
+		 * failure: the server answered and the address, the route and
+		 * the lease record are what the interface needs.  The
+		 * address is kept and the failure is only said, on the
+		 * console and on the standard error for whoever ran dhcpc.
 		 */
-		failure_stage = "lease obtained, but /etc/resolv.conf could not be written";
-
-		/* Handles a failed write resolver operation. */
-		if (write_resolver(interface, &lease) != 0)
-			goto socket_fail;
+		if (write_resolver(interface, &lease) != 0) {
+			report_failure(
+			    "dhcpc: %s: warning: /etc/resolv.conf could not be written: %s; the lease is kept\n",
+			    interface, strerror(errno));
+		}
 	}
 	report_event("dhcpc: %s: lease %u seconds\n", interface, lease.lease_time);
 
@@ -1161,8 +1162,12 @@ apply_lease(
 	/* Writes the new ones, or takes off this lease's file when there are none. */
 	if (dns_changed && after->dns_count != 0U) {
 		failed = write_resolver(interface, after);
-		if (failed != 0)
-			return -1;
+		if (failed != 0) {
+			/* The lease is applied; only the resolver file is not. */
+			report_failure(
+			    "dhcpc: %s: warning: /etc/resolv.conf could not be written: %s; the lease is kept\n",
+			    interface, strerror(errno));
+		}
 	} else if (dns_changed) {
 		ours = resolver_is_ours(interface);
 		if (ours)
