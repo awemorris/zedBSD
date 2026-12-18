@@ -147,6 +147,9 @@ int kwl_glass_open_text(struct kwl_server *server);
 /* Tells whether the look's record is the plain look's text only (1) or a glass look's (0); 0 without a record. */
 int kwl_glass_lite(const struct kwl_server *server);
 
+/* Tells whether the glass look is drawn solid (no blur, no wallpaper, no see-through panels): 1, else 0. */
+int kwl_glass_solid(const struct kwl_server *server);
+
 VkDescriptorSet glass_wallpaper_set(struct kwl_server *server);
 const struct kwl_import *glass_blurred(struct kwl_server *server);
 void glass_draw_halves(struct kwl_server *server, struct kwl_list *command, VkDescriptorSet left, VkDescriptorSet right);

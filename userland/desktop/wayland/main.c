@@ -187,7 +187,7 @@ main(
 	/* Reads the command line; a mistake ends the run with the usage. */
 	error = parse_options(&server, count, arguments);
 	if (error != 0) {
-		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--keyboard-blur] [--glass] [--bar|--no-bar] [--open-home] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
+		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--keyboard-blur] [--glass [--solid]] [--bar|--no-bar] [--open-home] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
 		return 2;
 	}
 
@@ -238,12 +238,28 @@ main(
 	}
 
 	/*
+	 * The solid look is the glass look's: the login screen is always glass,
+	 * and without --glass the option is told and put aside.  The settings
+	 * (settings.c, desktop.look) may still change it before the look is made.
+	 */
+	if (server.greeter) {
+		server.glass_solid = 0;
+	} else if (server.glass_solid && !server.glass) {
+		printf("KWL LOOK solid ignored (no glass)\n");
+		server.glass_solid = 0;
+	}
+
+	/*
 	 * A desktop that is not the login screen holds the desktop's settings
 	 * (settings.c), read before the look draws its wallpaper so
 	 * that the picture is read once.
 	 */
 	if (!server.greeter)
 		kwl_settings_open(&server);
+
+	/* Which glass look the session draws, for the tests. */
+	if (server.glass)
+		printf("KWL LOOK glass solid=%u\n", server.glass_solid);
 
 	/* The login screen's text is in the system's language; a session's comes with its settings. */
 	if (server.greeter)
@@ -857,6 +873,13 @@ parse_options(
 		match = strcmp(argument, "--glass");
 		if (match == 0) {
 			server->glass = 1;
+			continue;
+		}
+
+		/* The solid look of the glass look (settings.c decides whether it holds). */
+		match = strcmp(argument, "--solid");
+		if (match == 0) {
+			server->glass_solid = 1;
 			continue;
 		}
 

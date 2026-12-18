@@ -1823,6 +1823,11 @@ struct kwl_server {
 	unsigned keyboard_blur;
 	/* The glass look: on, its font, the window being moved and where it was taken, the clock's minute. */
 	unsigned glass;
+	/*
+	 * The glass look is the solid look (no blur, no wallpaper, no see-through
+	 * panels): --solid and then desktop.look decide, at the start only.
+	 */
+	unsigned glass_solid;
 	const char *font_path;
 	const char *fallback_font_path;
 	const char *wallpaper_path;

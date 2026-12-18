@@ -817,6 +817,21 @@ kwl_glass_lite(
 }
 
 /*
+ * Tells whether the glass look is drawn solid (1) or not (0): only a glass
+ * look is, and only when --solid or desktop.look chose it.
+ */
+int
+kwl_glass_solid(
+	const struct kwl_server *server)
+{
+	/* The plain look is not the glass look. */
+	if (server->glass == 0U)
+		return 0;
+
+	return server->glass_solid != 0U;
+}
+
+/*
  * Releases the look's images.
  */
 void

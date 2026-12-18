@@ -44,6 +44,8 @@
  * which they are unless chosen); the screen goes out at half that time.
  * power.lock is the minutes without input before a login session locks
  * its screen (0 never, which it is unless chosen).
+ * desktop.look is the look the next login draws: 0 the glass look, 1 the
+ * solid look (glass without blur, wallpaper or see-through panels).
  * terminal.font and terminal.fallback-font are the font files the
  * terminal draws with (empty: its own), terminal.columns and
  * terminal.rows the grid its window opens with, and terminal.term the
@@ -53,6 +55,7 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "wallpaper", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_PATH, 0, 0, 0, KL_SETTINGS_KEY_KEPT },
 	{ "window.opacity", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 85, 100, 100, KL_SETTINGS_KEY_KEPT },
 	{ "window.frosted", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
+	{ "desktop.look", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 1, 0, KL_SETTINGS_KEY_KEPT },
 	{ "appearance.dark", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, KL_SETTINGS_KEY_KEPT },
 	{ "appearance.accent", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 7, 0, KL_SETTINGS_KEY_KEPT },
 	{ "mouse.speed", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 25, 300, 150, KL_SETTINGS_KEY_KEPT },
