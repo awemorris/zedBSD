@@ -170,6 +170,10 @@ media_element_load(
 	media->play_from = NAN;
 	media->seeks_asked = 0;
 
+	/* The count of the pictures starts again (the engines it came from are closed above). */
+	media->quality_decoded = 0U;
+	media->quality_dropped = 0U;
+
 	/* The resource is chosen at the stable state. */
 	media_element_select_begin(media);
 	return 0;

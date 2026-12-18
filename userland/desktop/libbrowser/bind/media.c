@@ -14,7 +14,8 @@
  * - mediaState reads the element's state from the host (the page's media),
  *   mediaCall asks the host for a play, a seek, a load, a rate and so on,
  *   mediaRanges, mediaCurrentSrc and mediaErrorMessage read what is more
- *   than a number, and mediaType answers a media type.
+ *   than a number, mediaType answers a media type and mediaDecoding a
+ *   configuration of Media Capabilities.
  * - setMediaHook gives the one function the host's news comes to
  *   (bind_media_notify): an event to queue at the element, play() promises
  *   to settle, a MediaSource to attach.
@@ -26,14 +27,28 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 /* How many numbers mediaState gives (struct bind_media's, in its order). */
 #define MEDIA_STATE_COUNT	18
 
+/*
+ * The largest picture and frame rate decodingInfo calls smooth: what the
+ * software decoder keeps up with on the smallest memory profile with no
+ * hardware decoding (720p at 60 frames a second).
+ */
+#define DECODING_SMOOTH_PIXELS	(1280U * 720U)
+#define DECODING_SMOOTH_RATE	60.0
+
+/* What mediaDecoding answers: the bits of its number. */
+#define DECODING_SUPPORTED	1
+#define DECODING_SMOOTH		2
+
 static int media_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int media_element_argument(struct vm_realm *realm, const vm_value *args, unsigned count, struct dom_element **element);
 static int media_text_result(struct vm_realm *realm, const char *text, size_t length, vm_value *result);
+static int media_type_check(struct vm_realm *realm, vm_value text, unsigned use, unsigned *answer, unsigned *kinds);
 static int media_type_answer(struct vm_realm *realm, vm_value text, unsigned use, unsigned *answer);
 static int media_native_text(struct vm_realm *realm, const vm_value *args, unsigned count, int which, vm_value *result);
 static int media_native_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -43,6 +58,7 @@ static int media_native_current_src(struct vm_realm *realm, vm_value this_value,
 static int media_native_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_native_set_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_native_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_decoding(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_can_play_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The operations of HTMLMediaElement: the rest is the prelude's. */
@@ -82,7 +98,7 @@ const struct bind_interface bind_html_audio_element_interface = {
 
 /*
  * Adds the media natives (mediaState, mediaCall, mediaRanges,
- * mediaCurrentSrc, mediaErrorMessage, setMediaHook, mediaType) to the
+ * mediaCurrentSrc, mediaErrorMessage, setMediaHook, mediaType, mediaDecoding) to the
  * object the prelude is given.  Returns 0, or the error of making one.
  */
 int
@@ -131,6 +147,12 @@ bind_media_natives(
 		status = js_builtin_function(realm, "mediaType", 2, media_native_type, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "mediaType", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* mediaDecoding(type, use, kind, width, height, framerate): whether a configuration can be decoded, and smoothly. */
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaDecoding", 6, media_native_decoding, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaDecoding", vm_value_cell(function), JS_BUILTIN_METHOD);
 	return status;
 }
 
@@ -256,21 +278,22 @@ media_text_result(
 	return 0;
 }
 
-/* Asks the browser about a type given as a script value (a string, or what turns into one) for a use; *answer is MEDIA_TYPE_*. */
+/* Asks the browser about a type given as a script value (a string, or what turns into one) for a use; *answer is MEDIA_TYPE_*, *kinds the kinds the type says. */
 static int
-media_type_answer(
+media_type_check(
 	struct vm_realm *realm,
 	vm_value text,
 	unsigned use,
-	unsigned *answer)
+	unsigned *answer,
+	unsigned *kinds)
 {
 	struct vm_string *type;
 	struct wb_buffer bytes;
-	unsigned kinds;
 	int status;
 
 	/* The type's bytes. */
 	*answer = MEDIA_TYPE_NO;
+	*kinds = 0U;
 	status = vm_to_string(realm, text, &type);
 	if (status != 0)
 		return status;
@@ -282,11 +305,27 @@ media_type_answer(
 	}
 
 	/* The answer; a type the check refuses is not playable. */
-	status = wb_media_type_check(wb_buffer_string(&bytes), bytes.length, use, answer, &kinds);
+	status = wb_media_type_check(wb_buffer_string(&bytes), bytes.length, use, answer, kinds);
 	wb_buffer_release(&bytes);
-	if (status != 0)
+	if (status != 0) {
 		*answer = MEDIA_TYPE_NO;
+		*kinds = 0U;
+	}
 	return 0;
+}
+
+/* Asks the browser about a type given as a script value for a use; *answer is MEDIA_TYPE_*. */
+static int
+media_type_answer(
+	struct vm_realm *realm,
+	vm_value text,
+	unsigned use,
+	unsigned *answer)
+{
+	unsigned kinds;
+
+	/* The answer; the kinds are not asked. */
+	return media_type_check(realm, text, use, answer, &kinds);
 }
 
 /* mediaState(element): the element's state as an array of numbers (struct bind_media's fields in order). */
@@ -569,6 +608,70 @@ media_native_type(
 	if (status != 0)
 		return status;
 	*result = vm_value_int32((int32_t)answer);
+	return 0;
+}
+
+/*
+ * mediaDecoding(type, use, kind, width, height, framerate): 0 for a
+ * configuration that cannot be decoded, 1 for one that can, 3 for one that
+ * can and decodes smoothly.  use is 1 for Media Source Extensions, else 0
+ * (a file); kind is 1 for a video and 2 for an audio.
+ */
+static int
+media_native_decoding(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double numbers[5];
+	unsigned answer;
+	unsigned kinds;
+	unsigned kind;
+	unsigned use;
+	uint64_t pixels;
+	int index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The numbers: the use, the kind, the size and the rate. */
+	for (index = 0; index < 5; index++) {
+		status = vm_to_number(realm, js_argument(args, count, (unsigned)index + 1U), &numbers[index]);
+		if (status != 0)
+			return status;
+	}
+	use = numbers[0] == 1.0 ? MEDIA_TYPE_MSE : MEDIA_TYPE_PLAY;
+	kind = numbers[1] == 2.0 ? MEDIA_TYPE_AUDIO : MEDIA_TYPE_VIDEO;
+
+	/* The type's answer; only a probable type of the kind asked is decoded. */
+	status = media_type_check(realm, js_argument(args, count, 0), use, &answer, &kinds);
+	if (status != 0)
+		return status;
+	*result = vm_value_int32(0);
+	if (answer != MEDIA_TYPE_PROBABLY)
+		return 0;
+	if (kinds != kind)
+		return 0;
+	*result = vm_value_int32(DECODING_SUPPORTED);
+
+	/* An audio decodes smoothly. */
+	if (kind == MEDIA_TYPE_AUDIO) {
+		*result = vm_value_int32(DECODING_SUPPORTED | DECODING_SMOOTH);
+		return 0;
+	}
+
+	/* A video, when its size is a number a size can be and no larger and no faster than the limits. */
+	if (!(numbers[2] >= 0.0 && numbers[2] <= 4294967295.0))
+		return 0;
+	if (!(numbers[3] >= 0.0 && numbers[3] <= 4294967295.0))
+		return 0;
+	pixels = (uint64_t)numbers[2] * (uint64_t)numbers[3];
+	if (pixels <= DECODING_SMOOTH_PIXELS && numbers[4] <= DECODING_SMOOTH_RATE)
+		*result = vm_value_int32(DECODING_SUPPORTED | DECODING_SMOOTH);
+
+	/* Succeeded: the answer is in the result. */
 	return 0;
 }
 

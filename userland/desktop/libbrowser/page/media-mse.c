@@ -477,6 +477,10 @@ mse_append(
 	if (!mse->engine_open && ready)
 		media_mse_open(media);
 
+	/* Frames went in: the element tells that bytes came (a progress event now and then). */
+	if ((stored.flags & MSE_APPEND_FRAMES) != 0U)
+		media_element_network(media, MEDIA_NET_BYTES);
+
 	/* Succeeded: what the append did. */
 	append->flags = stored.flags;
 	return 0;

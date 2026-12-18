@@ -754,7 +754,17 @@ void
 media_engine_stop(
 	struct page_media *media)
 {
+	struct media_status last;
 	int slot;
+
+	/* The pictures the engine counted are kept for the element's quality (the count of a closed engine is not added twice). */
+	if (media->engine != NULL) {
+		media_engine_status(media->engine, &last);
+		media->quality_decoded += last.decoded;
+		media->quality_dropped += last.dropped;
+	}
+	media->status.decoded = 0U;
+	media->status.dropped = 0U;
 
 	/* The cache stops, and the engine that read through it ends. */
 	media_range_stop(media->range);
@@ -2041,8 +2051,8 @@ media_state_fill(
 		state->width = media->status.width;
 		state->height = media->status.height;
 	}
-	state->decoded = media->status.decoded;
-	state->dropped = media->status.dropped;
+	state->decoded = media->quality_decoded + media->status.decoded;
+	state->dropped = media->quality_dropped + media->status.dropped;
 }
 
 /* The height of the controls' bar for a video of a height (pixels of the video). */
