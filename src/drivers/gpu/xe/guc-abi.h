@@ -116,13 +116,17 @@
  * The WOPCM's fixed parts: 16 KiB kept above the HuC, 16 KiB at the start
  * of the GuC's part (8 KiB of it the stack), 36 KiB kept at the WOPCM's
  * end, and the 16 KiB alignment of the GuC's base.  The GuC's size is a
- * multiple of 4 KiB.
+ * multiple of 4 KiB.  A split found locked is checked against the largest
+ * WOPCM of the described devices, 8 MiB, as the firmware may have locked
+ * it for any of them.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_wopcm.c
  * (WOPCM_RESERVED_SIZE, GUC_WOPCM_RESERVED, GUC_WOPCM_STACK_RESERVED,
  * WOPCM_HW_CTX_RESERVED, GUC_WOPCM_OFFSET_ALIGNMENT) and
  * drivers/gpu/drm/xe/regs/xe_guc_regs.h (GUC_WOPCM_SIZE_MASK,
- * GUC_WOPCM_OFFSET_MASK).
+ * GUC_WOPCM_OFFSET_MASK); Linux 7.2 drivers/gpu/drm/xe/xe_wopcm.c
+ * lines 192 to 198 (max_wopcm_size()) and lines 233 to 247
+ * (xe_wopcm_init(): a locked split is checked against it).
  */
 #define XE_WOPCM_ABOVE_HUC_BYTES	(16U * 1024U)
 #define XE_WOPCM_GUC_HEAD_BYTES		(16U * 1024U)
@@ -131,6 +135,7 @@
 #define XE_WOPCM_GUC_BASE_ALIGNMENT	(16U * 1024U)
 #define XE_WOPCM_GUC_SIZE_MASK		0xfffff000U
 #define XE_WOPCM_GUC_BASE_MASK		0xffffc000U
+#define XE_WOPCM_LOCKED_MAX_BYTES	(8U * 1024U * 1024U)
 
 /*
  * The load parameters, one word each in the scratch registers 1 to 14 (0 is

@@ -52,6 +52,7 @@ static void test_cpd(void);
 static void test_bare(void);
 static void test_broken(void);
 static void test_wopcm(void);
+static void test_wopcm_mtl(void);
 static int print_real(const char *path);
 
 /* Runs every check, prints the real files' parses, and reports PASS or FAIL. */
@@ -67,6 +68,7 @@ main(
 	test_bare();
 	test_broken();
 	test_wopcm();
+	test_wopcm_mtl();
 
 	/* The real files given. */
 	for (index = 1; index < argc; index++) {
@@ -290,6 +292,42 @@ test_wopcm(void)
 	check(error == E2BIG, "WOPCM: a HuC as large as the WOPCM does not fit");
 }
 
+/*
+ * MTL's 4 MiB WOPCM with the real sizes of its firmware (a GuC upload of
+ * 128 + 319808 bytes, a HuC upload of 128 + 558656 bytes), and the check
+ * of a split found locked against the largest WOPCM.  The expected values
+ * follow Linux 7.2 xe_wopcm.c lines 254 to 266: the GuC's base is
+ * align16K(558784 + 16K) = 0x90000, its size (4 MiB - 36 KiB - 0x90000)
+ * rounded down to 4 KiB = 0x367000, and it needs 319936 + 16K + 8K = 344512
+ * bytes, which fits.
+ */
+static void
+test_wopcm_mtl(void)
+{
+	const uint32_t mib = 1024U * 1024U;
+	const uint32_t guc_upload = 319936U;
+	const uint32_t huc_upload = 558784U;
+	uint32_t base;
+	uint32_t bytes;
+
+	/* The split of 4 MiB. */
+	check(drv_xe_wopcm_partition(4U * mib, guc_upload, huc_upload, &base, &bytes) == 0, "MTL WOPCM: the HuC and the GuC fit 4 MiB");
+	check(base == 0x90000U, "MTL WOPCM: the GuC's base");
+	check(bytes == 0x367000U, "MTL WOPCM: the GuC's size");
+	check(drv_xe_wopcm_check(4U * mib, 0x90000U, 0x367000U, guc_upload, huc_upload) == 0, "MTL WOPCM: the split passes its check");
+
+	/* A base 16 KiB lower leaves the HuC no room: 558784 + 16 KiB = 575168 > 0x8c000 = 573440. */
+	check(drv_xe_wopcm_check(4U * mib, 0x8c000U, 0x367000U, guc_upload, huc_upload) == E2BIG, "MTL WOPCM: a base below the HuC's room");
+
+	/* A split of 8 MiB, locked by an earlier system: base 0x90000, size 8 MiB - 36 KiB - 0x90000 = 0x767000. */
+	check(XE_WOPCM_LOCKED_MAX_BYTES == 8U * mib, "MTL WOPCM: the largest WOPCM is 8 MiB");
+	check(drv_xe_wopcm_check(XE_WOPCM_LOCKED_MAX_BYTES, 0x90000U, 0x767000U, guc_upload, huc_upload) == 0, "MTL WOPCM: a locked 8 MiB split passes the largest WOPCM's check");
+	check(drv_xe_wopcm_check(4U * mib, 0x90000U, 0x767000U, guc_upload, huc_upload) == E2BIG, "MTL WOPCM: a locked 8 MiB split fails the 4 MiB check");
+
+	/* The 4 MiB split is also inside the largest WOPCM. */
+	check(drv_xe_wopcm_check(XE_WOPCM_LOCKED_MAX_BYTES, 0x90000U, 0x367000U, guc_upload, huc_upload) == 0, "MTL WOPCM: the 4 MiB split passes the largest WOPCM's check");
+}
+
 /* Parses a real HuC file and prints what it found. */
 static int
 print_real(
@@ -328,9 +366,20 @@ print_real(
 		return 1;
 	}
 
-	/* One line: the name, the layout and what the headers say. */
+	/*
+	 * One line: the name, the layout and what the headers say.  The MTL
+	 * file's values were read separately from its headers: the CSS at
+	 * 0x5c0, 558656 bytes of code, a 384-byte key, version 8.5.4.
+	 */
 	name = strrchr(path, '/');
 	name = name != NULL ? name + 1 : path;
+	if (strcmp(name, "mtl_huc_gsc.bin") == 0) {
+		check(info.cpd == 1U, "mtl_huc_gsc.bin: a CPD file");
+		check(info.css_offset == 0x5c0U, "mtl_huc_gsc.bin: the CSS offset");
+		check(info.code_bytes == 558656U, "mtl_huc_gsc.bin: the code's size");
+		check(info.rsa_bytes == 384U, "mtl_huc_gsc.bin: the key's size");
+		check(info.major == 8U && info.minor == 5U && info.patch == 4U, "mtl_huc_gsc.bin: the version");
+	}
 	printf("%s %u %u %u %u %u.%u.%u\n",
 	    name,
 	    info.cpd,

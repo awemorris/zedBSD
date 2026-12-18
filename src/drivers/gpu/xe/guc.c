@@ -592,7 +592,8 @@ drv_xe_guc_message(
  * resume or a function reset may have unlocked it.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_wopcm.c
- * (xe_wopcm_init(), __wopcm_regs_locked(), __wopcm_init_regs()).
+ * (xe_wopcm_init(), __wopcm_regs_locked(), __wopcm_init_regs()); Linux 7.2
+ * drivers/gpu/drm/xe/xe_wopcm.c lines 233 to 247.
  */
 static int
 xe_guc_wopcm(
@@ -622,8 +623,8 @@ xe_guc_wopcm(
 		guc->wopcm_bytes = size_register & XE_WOPCM_GUC_SIZE_MASK;
 		guc->wopcm_was_locked = 1U;
 
-		/* The GuC must fit what was locked. */
-		error = drv_xe_wopcm_check(wopcm_bytes, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, 0U);
+		/* The GuC must fit what was locked; the split is checked against the largest WOPCM, as Linux does. */
+		error = drv_xe_wopcm_check(XE_WOPCM_LOCKED_MAX_BYTES, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, 0U);
 		if (error != 0) {
 			kern_logf("xe: %s GT: the locked WOPCM split (GuC at 0x%x, %u KiB) cannot hold the GuC\n",
 			    gt->name,
@@ -638,7 +639,7 @@ xe_guc_wopcm(
 		 * (a cold boot or a function reset unlocks the WOPCM).
 		 */
 		if (huc_bytes != 0U) {
-			error = drv_xe_wopcm_check(wopcm_bytes, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, huc_bytes);
+			error = drv_xe_wopcm_check(XE_WOPCM_LOCKED_MAX_BYTES, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, huc_bytes);
 			if (error == 0 && (base_register & XE_GUC_WOPCM_HUC_BY_GUC) != 0U)
 				gt->huc.room = 1U;
 			else
