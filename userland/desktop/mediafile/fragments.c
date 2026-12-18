@@ -157,8 +157,8 @@ static int fragments_keep(struct media_fragments *parser, const unsigned char **
 static int fragments_kept(struct media_fragments *parser, const unsigned char *payload, size_t size, const struct media_fragments_callbacks *callbacks);
 static int fragments_reserve(struct media_fragments *parser, size_t size);
 static int fragments_init(struct media_fragments *parser, const unsigned char *payload, size_t size, const struct media_fragments_callbacks *callbacks);
-static int fragments_movie_length(const struct mf_box *moov, int64_t *duration_us);
-static int fragments_track(const struct mf_box *trak, struct media_fragments_track *track);
+static int fragments_movie_length(const struct mf_box *moov, int64_t *duration_us, uint32_t *movie_timescale);
+static int fragments_track(const struct mf_box *trak, uint32_t movie_timescale, struct media_fragments_track *track);
 static int fragments_no_samples(const struct mf_box *stbl);
 static void fragments_free_tracks(struct media_fragments_track *tracks, unsigned count);
 static int fragments_moof(struct media_fragments *parser, const unsigned char *payload, size_t size, uint64_t moof_start);
@@ -727,6 +727,7 @@ fragments_init(
 	uint32_t trex_duration;
 	uint32_t trex_size;
 	uint32_t trex_flags;
+	uint32_t movie_timescale;
 	unsigned count;
 	unsigned i;
 	unsigned slot;
@@ -788,7 +789,7 @@ fragments_init(
 		return ENOTSUP;
 
 	/* The movie's length, from its extends header or its movie header. */
-	error = fragments_movie_length(&moov, &duration_us);
+	error = fragments_movie_length(&moov, &duration_us, &movie_timescale);
 	if (error != 0)
 		return error;
 
@@ -814,7 +815,7 @@ fragments_init(
 
 		/* The track's media and sample description. */
 		count++;
-		error = fragments_track(&trak, &tracks[count - 1U]);
+		error = fragments_track(&trak, movie_timescale, &tracks[count - 1U]);
 		if (error != 0) {
 			fragments_free_tracks(tracks, count);
 			return error;
@@ -887,12 +888,14 @@ fragments_init(
  * Reads the movie's length: the extends header's fragment_duration (mehd)
  * when it says one, else the movie header's duration (mvhd), in
  * microseconds; 0 when neither says.  A moov without a movie header is
- * damaged (EINVAL).
+ * damaged (EINVAL).  The movie header's timescale (the unit of an edit
+ * list's segment lengths) is written too.
  */
 static int
 fragments_movie_length(
 	const struct mf_box *moov,
-	int64_t *duration_us)
+	int64_t *duration_us,
+	uint32_t *movie_timescale)
 {
 	struct mf_box mvhd;
 	struct mf_box mvex;
@@ -933,6 +936,9 @@ fragments_movie_length(
 			duration = fragment_duration;
 	}
 
+	/* The movie's timescale, which the tracks' edit lists are in. */
+	*movie_timescale = timescale;
+
 	/* The length in microseconds (an unknown length is all ones, a length of 0 is unknown). */
 	*duration_us = 0;
 	if (duration != 0U && duration != UINT64_MAX && duration != UINT32_MAX && duration <= (uint64_t)INT64_MAX)
@@ -945,17 +951,21 @@ fragments_movie_length(
 /*
  * Reads one trak of an initialization segment into a track: the media
  * header (timescale, length, kind), the sample description, and the track
- * ID.  A track that is neither picture nor sound, one with samples in its
- * sample table, or an encrypted one is refused.
+ * ID, and the edit list's shift.  A track that is neither picture nor sound,
+ * one with samples in its sample table, or an encrypted one is refused.
  */
 static int
 fragments_track(
 	const struct mf_box *trak,
+	uint32_t movie_timescale,
 	struct media_fragments_track *track)
 {
 	struct mf_box mdia;
 	struct mf_box minf;
 	struct mf_box stbl;
+	int64_t shift;
+	int64_t end_us;
+	int found;
 	int compared;
 	int error;
 
@@ -998,6 +1008,12 @@ fragments_track(
 
 	/* The track ID the fragments name the track by (a track without one is named by none). */
 	mf_mp4_track_id(trak, &track->id);
+
+	/* The edit list's shift in microseconds (0 without a list); the caller subtracts it from the frames' times. */
+	track->shift_us = 0;
+	found = mf_mp4_edit_shift(trak, movie_timescale, track->timescale, &shift, &end_us);
+	if (found != 0)
+		track->shift_us = mf_scale_us(shift, track->timescale);
 
 	/* Succeeded: the track is read. */
 	return 0;

@@ -202,9 +202,10 @@ struct media_sound {
  *   until the hold is released.
  * - release: lets a hold go.  Every hold read is released exactly once,
  *   also when the engine closes.
- * - seek: moves the reading of both kinds to the random access point at
- *   or before time_us of each kind (the video's for both when there are
- *   pictures) and writes in *start_us the time the reading starts at.
+ * - seek: moves the reading of each kind to time_us (the video to the
+ *   random access point at or before it, the sound to the frame that holds
+ *   it) and writes in *start_us the time the video's reading starts at (the
+ *   sound's when there are no pictures).
  *   Returns 0, EAGAIN when the time is not appended yet (the engine asks
  *   again after a kick), or another errno value.
  */

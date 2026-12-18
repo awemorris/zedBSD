@@ -90,10 +90,10 @@ int mse_buffer_append(struct mse_buffer *buffer, const unsigned char *bytes, siz
 	/* 0; EINVAL, ENOTSUP, EFBIG, ENOBUFS: the append error; ENOMEM. After any error the caller resets (the parser stays in its error state) */
 void mse_buffer_reset(struct mse_buffer *buffer);			/* the parser's reset (MSE REC 3.5.2) */
 int mse_buffer_has_init(const struct mse_buffer *buffer);
-int mse_buffer_ranges(struct mse_buffer *buffer, struct wb_ranges *ranges);	/* 0, ENOMEM */
+int mse_buffer_ranges(struct mse_buffer *buffer, struct wb_ranges *ranges);	/* 0; EINVAL, ENOMEM, ENOBUFS (more ranges than a set holds) */
 size_t mse_buffer_bytes(struct mse_buffer *buffer);
 int mse_source_ready(struct mse_source *source);			/* 1: at least one buffer, every one with an init */
-int mse_source_ranges(struct mse_source *source, struct wb_ranges *ranges);	/* the element's buffered */
+int mse_source_ranges(struct mse_source *source, struct wb_ranges *ranges);	/* the element's buffered: 0; EINVAL, ENOMEM, ENOBUFS */
 double mse_source_highest(struct mse_source *source);		/* the highest frame end (seconds), NaN for none */
 double mse_source_highest_start(struct mse_source *source);	/* the highest frame start (pts, seconds), NaN for none: the duration setter's check */
 void mse_source_end(struct mse_source *source, int ended);		/* endOfStream (1) or an append after it (0); kicks */
