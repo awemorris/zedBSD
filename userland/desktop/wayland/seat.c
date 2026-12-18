@@ -585,6 +585,13 @@ kwl_seat_motion_shell(
 			return 1;
 	}
 
+	/* The plain look's open popups and App Home take the motion they follow (not while a popup holds the grab). */
+	if (!server->glass && server->windowed && server->popup_grab == NULL) {
+		taken = kwl_plain_shell_motion(server);
+		if (taken)
+			return 1;
+	}
+
 	/* Succeeded: nothing of the compositor's took the motion. */
 	return 0;
 }
@@ -762,9 +769,9 @@ kwl_seat_button_shell(
 	if (taken)
 		return 1;
 
-	/* The plain look's bar takes the presses on it (not while a popup holds the grab). */
+	/* The plain look's bar, App Home and open popups take the buttons they act on (not while a popup holds the grab). */
 	if (!server->glass && server->windowed && server->popup_grab == NULL) {
-		taken = kwl_plain_bar_button(server, button, state);
+		taken = kwl_plain_shell_button(server, button, state);
 		if (taken)
 			return 1;
 	}
@@ -1297,6 +1304,11 @@ kwl_seat_key(
 		if (taken)
 			return;
 		taken = kwl_titlebar_tab_key(server, key, state);
+		if (taken)
+			return;
+	} else {
+		/* The plain look's open popups and App Home. */
+		taken = kwl_plain_shell_key(server, time, key, state);
 		if (taken)
 			return;
 	}

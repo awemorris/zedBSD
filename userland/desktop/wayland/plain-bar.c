@@ -270,66 +270,66 @@ kwl_plain_bar_release(
 }
 
 /*
- * Takes a press that falls on the bar.
+ * Tells where the pointer is on the bar now.
  *
  * What lies under the pointer comes from the layout of the same inputs the
  * drawing used, so that the icon pressed is the icon seen.
  */
-int
-kwl_plain_bar_button(
+enum kwl_plain_hit
+kwl_plain_bar_hit_now(
 	struct kwl_server *server,
-	uint32_t button,
-	uint32_t state)
+	int *slot)
 {
 	struct apps_view view;
 	struct kwl_plain_bar_layout layout;
 	struct kwl_plane_rect output;
-	struct kwl_plain_bar *bar;
-	enum kwl_plain_hit hit;
 	char clock[PLAIN_CLOCK_SIZE];
 	int32_t x;
 	int32_t y;
-	int slot;
-	int shown;
-	int running;
-	int error;
 
-	/* A release is the release's. */
-	if (state == 0U)
-		return 0;
-
-	/* Only while the bar is drawn, and on the anchor's bar alone. */
-	shown = kwl_plain_bar_shown(server);
-	if (!shown)
-		return 0;
+	/* The anchor's bar alone. */
 	if (server->pointer_output != KWL_PLANE_ANCHOR)
-		return 0;
+		return KWL_PLAIN_HIT_NONE;
 
 	/* Where the pointer is on the bar. */
 	plain_bar_measure(server, &view, &layout, &output, clock, sizeof(clock));
 	x = server->pointer_x - (int32_t)output.x;
 	y = server->pointer_y - (int32_t)output.y;
-	slot = -1;
-	hit = kwl_plain_bar_hit(&layout, x, y, &slot);
+	return kwl_plain_bar_hit(&layout, x, y, slot);
+}
 
-	/* Outside the bar: the press is not the bar's. */
-	bar = &server->plain_bar;
-	if (hit == KWL_PLAIN_HIT_NONE)
-		return 0;
+/*
+ * Acts on a press that fell on the bar.
+ */
+void
+kwl_plain_bar_press(
+	struct kwl_server *server,
+	uint32_t button,
+	enum kwl_plain_hit hit,
+	int slot)
+{
+	struct apps_view view;
+	struct kwl_plain_bar_layout layout;
+	struct kwl_plane_rect output;
+	struct kwl_plain_bar *bar;
+	char clock[PLAIN_CLOCK_SIZE];
+	int running;
+	int error;
 
 	/* The bar takes the press, and its release. */
+	bar = &server->plain_bar;
 	bar->pressed = 1U;
 	bar->press_button = button;
 
 	/* The other buttons are the bar's too, and do nothing. */
 	if (button != KWL_BUTTON_LEFT)
-		return 1;
+		return;
 
 	/* The launcher opens App Home, or closes it when it shows. */
 	if (hit == KWL_PLAIN_HIT_LAUNCHER) {
 		kwl_home_toggle(server, "plain-launcher");
 		printf("KWL PLAIN press hit=launcher home=%u\n", kwl_plain_home_shown(server) ? 1U : 0U);
-		return 1;
+		return;
 	}
 
 	/* The clock opens the calendar, and App Home gives way to it. */
@@ -339,22 +339,26 @@ kwl_plain_bar_button(
 		running = 0;
 		error = kwl_home_open_app(server, "Calendar", "plain-clock", &running);
 		(void)error;
-		return 1;
+		return;
 	}
 
 	/* An application's icon, or the "+N" slot after them; App Home gives way to the window. */
 	if (hit == KWL_PLAIN_HIT_APP || hit == KWL_PLAIN_HIT_MORE) {
+		plain_bar_measure(server, &view, &layout, &output, clock, sizeof(clock));
 		kwl_home_dismiss(server, "plain-bar");
 		plain_bar_press_app(server, &view, &layout, hit == KWL_PLAIN_HIT_APP ? slot : -1);
-		return 1;
+		return;
 	}
 
-	/* The status and the strip act on nothing for now. */
-	if (hit == KWL_PLAIN_HIT_STATUS)
-		printf("KWL PLAIN press hit=status x=%d\n", x);
-	else
-		printf("KWL PLAIN press hit=strip x=%d\n", x);
-	return 1;
+	/* The status pill opens the status panel (anywhere on it). */
+	if (hit == KWL_PLAIN_HIT_STATUS) {
+		printf("KWL PLAIN press hit=status\n");
+		(void)kwl_status_panel_button(server, button, 1U);
+		return;
+	}
+
+	/* The strip acts on nothing. */
+	printf("KWL PLAIN press hit=strip\n");
 }
 
 /*

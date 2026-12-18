@@ -3127,6 +3127,19 @@ void kwl_home_toggle(struct kwl_server *server, const char *via);
 void kwl_home_draw_plain(struct kwl_server *server, struct kwl_list *command);
 /* Tells whether App Home shows on the plain look: the bar's band kept and ready, the session in window mode, no login, lock or dark screen, and Home open or opening (plain-bar.c). */
 int kwl_plain_home_shown(struct kwl_server *server);
+/*
+ * The plain look's input and status glue (plain-shell.c): where a pointer button, a motion and a key go while the bar, App Home and the status
+ * popups are the compositor's.  Each returns 1 when the event was taken.
+ */
+int kwl_plain_shell_button(struct kwl_server *server, uint32_t button, uint32_t state);
+int kwl_plain_shell_motion(struct kwl_server *server);
+int kwl_plain_shell_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state);
+/* Draws the open status popups over the windows (plain-shell.c). */
+void kwl_plain_shell_draw_popups(struct kwl_server *server, struct kwl_list *command);
+/* Keeps the status icons and the popups current from the scheduler's tick (plain-shell.c). */
+void kwl_plain_shell_tick(struct kwl_server *server);
+/* Tells whether a status popup or the pairing question is open (plain-shell.c). */
+int kwl_plain_shell_popup_open(void);
 /* The programs the compositor starts, on the file I/O thread (spawn.c): then hears the process ID, or 0 and the errno. */
 typedef void kwl_spawn_fn(struct kwl_server *server, pid_t pid, int error, void *context);
 int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context);

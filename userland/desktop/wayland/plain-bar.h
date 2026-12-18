@@ -20,6 +20,8 @@
 #ifndef KWL_PLAIN_BAR_H
 #define KWL_PLAIN_BAR_H
 
+#include "plain-bar-layout.h"
+
 #include <stdint.h>
 
 struct kwl_server;
@@ -88,13 +90,24 @@ void kwl_plain_bar_draw(struct kwl_server *server, struct kwl_list *command);
 int kwl_plain_bar_release(struct kwl_server *server, uint32_t button, uint32_t state);
 
 /*
- * Takes a press when it falls on the bar: the launcher opens App Home or
- * closes it, the clock opens the calendar, an application's icon brings one
- * of its windows to the front, the "+N" slot the one of the first
- * application without room.  The clock, an icon and the "+N" slot close
- * App Home first.  Returns 1 when the bar took the press.
+ * Tells where the pointer is on the bar now: the hit of plain-bar-layout.h
+ * (KWL_PLAIN_HIT_NONE when it is on another output than the anchor's or
+ * outside the bar's parts), and for an application's icon its index in
+ * *slot (left alone otherwise).  The same layout the drawing used, so that
+ * the icon pressed is the icon seen.  Asked while the bar is shown.
  */
-int kwl_plain_bar_button(struct kwl_server *server, uint32_t button, uint32_t state);
+enum kwl_plain_hit kwl_plain_bar_hit_now(struct kwl_server *server, int *slot);
+
+/*
+ * Acts on a press that fell on the bar (hit and slot are what
+ * kwl_plain_bar_hit_now gave): it notes the press for its release, then the
+ * launcher opens App Home or closes it, the clock opens the calendar, an
+ * application's icon brings one of its windows to the front, the "+N" slot
+ * the one of the first application without room, and the status pill opens
+ * the status panel.  The clock, an icon and the "+N" slot close App Home
+ * first.  Buttons other than the left do nothing, and are the bar's too.
+ */
+void kwl_plain_bar_press(struct kwl_server *server, uint32_t button, enum kwl_plain_hit hit, int slot);
 
 /*
  * Keeps the bar's clock and its band current from the scheduler's tick: the

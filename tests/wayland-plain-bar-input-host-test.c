@@ -7,9 +7,11 @@
 
 /*
  * The host check of the plain look's bar taking presses (the input part of
- * userland/desktop/wayland/plain-bar.c): which press the bar takes and what
- * it does with it, the release it consumes, and App Home bringing the bar
- * over a fullscreen window.
+ * userland/desktop/wayland/plain-bar.c, reached through plain-shell.c): which
+ * press the bar takes and what it does with it, the release it consumes, App
+ * Home bringing the bar over a fullscreen window, and where a button, a
+ * motion and a key go between the bar, the open popups, App Home and the
+ * clients.
  *
  * The compositor's other parts are stubbed: the applications' list, the
  * output, the text's width, App Home's state and the calls a press ends in
@@ -29,6 +31,7 @@
 
 #include "userland/desktop/wayland/plain-bar-layout.c"
 #include "userland/desktop/wayland/plain-bar.c"
+#include "userland/desktop/wayland/plain-shell.c"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +68,22 @@ static unsigned dismiss_order;
 static unsigned switch_order;
 static unsigned calendar_order;
 
+/* The popups' stubbed state: whether the status panel is open, whether the pairing's question shows, and the stub that takes the event. */
+static unsigned status_open;
+static unsigned ask_open;
+static const char *taker;
+
+/* The calls the popups' and Home's stubs heard, in order (names with a space after each). */
+static char call_log[512];
+
+/* App Home's button stub: how often it was called, with what, and what it gives. */
+static unsigned home_buttons;
+static uint32_t home_button_value;
+static uint32_t home_button_state;
+static int home_button_result;
+static unsigned popup_dismisses;
+static unsigned popup_dismiss_order;
+
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
@@ -82,6 +101,13 @@ static void case_release(struct kwl_server *server);
 static void case_launcher(struct kwl_server *server);
 static void case_home_dismiss(struct kwl_server *server);
 static void case_home_cover(struct kwl_server *server);
+static void case_route_status(struct kwl_server *server);
+static void case_route_popups(struct kwl_server *server);
+static void case_route_home(struct kwl_server *server);
+static void case_motion(struct kwl_server *server);
+static void case_key(struct kwl_server *server);
+static void reset_route(struct kwl_server *server);
+static int shell_press(struct kwl_server *server, int32_t x, int32_t y);
 
 int
 main(void)
@@ -103,6 +129,11 @@ main(void)
 	case_launcher(server);
 	case_home_dismiss(server);
 	case_home_cover(server);
+	case_route_status(server);
+	case_route_popups(server);
+	case_route_home(server);
+	case_motion(server);
+	case_key(server);
 
 	free(server);
 	printf("plain-bar input host test: %u checks, %u failures\n", checks, failures);
@@ -365,6 +396,285 @@ kwl_home_open_app(
 	return 0;
 }
 
+/* Records that a stub was called. */
+static void
+note(
+	const char *name)
+{
+	size_t length;
+
+	length = strlen(call_log);
+	snprintf(call_log + length, sizeof(call_log) - length, "%s ", name);
+}
+
+/* Tells whether the named stub takes the event: it is the one that was chosen. */
+static int
+takes(
+	const char *name)
+{
+	if (taker != NULL && strcmp(taker, name) == 0)
+		return 1;
+	return 0;
+}
+
+/* Stubs: the status popups, whether they are open (only the panel and the question are made to be), and their buttons, motions and keys. */
+int
+kwl_status_panel_is_open(void)
+{
+	return (int)status_open;
+}
+
+int
+kwl_volume_is_open(void)
+{
+	return 0;
+}
+
+int
+kwl_network_is_open(void)
+{
+	return 0;
+}
+
+int
+kwl_bluetooth_is_open(void)
+{
+	return 0;
+}
+
+int
+kwl_power_menu_is_open(void)
+{
+	return 0;
+}
+
+int
+kwl_bluetooth_ask_showing(void)
+{
+	return (int)ask_open;
+}
+
+int
+kwl_bluetooth_ask_button(struct kwl_server *server, uint32_t button, uint32_t state)
+{
+	(void)server;
+	(void)button;
+	(void)state;
+	note("ask");
+	return takes("ask");
+}
+
+int
+kwl_status_panel_button(struct kwl_server *server, uint32_t button, uint32_t state)
+{
+	(void)server;
+	(void)button;
+	note(state != 0U ? "status" : "status-release");
+	return takes("status");
+}
+
+int
+kwl_volume_button(struct kwl_server *server, uint32_t button, uint32_t state)
+{
+	(void)server;
+	(void)button;
+	(void)state;
+	note("volume");
+	return takes("volume");
+}
+
+int
+kwl_network_button(struct kwl_server *server, uint32_t button, uint32_t state)
+{
+	(void)server;
+	(void)button;
+	(void)state;
+	note("network");
+	return takes("network");
+}
+
+int
+kwl_bluetooth_button(struct kwl_server *server, uint32_t button, uint32_t state)
+{
+	(void)server;
+	(void)button;
+	(void)state;
+	note("bluetooth");
+	return takes("bluetooth");
+}
+
+int
+kwl_power_menu_button(struct kwl_server *server, uint32_t button, uint32_t state)
+{
+	(void)server;
+	(void)button;
+	(void)state;
+	note("power");
+	return takes("power");
+}
+
+int
+kwl_bluetooth_ask_motion(struct kwl_server *server)
+{
+	(void)server;
+	note("ask");
+	return takes("ask");
+}
+
+int
+kwl_status_panel_motion(struct kwl_server *server)
+{
+	(void)server;
+	note("status");
+	return takes("status");
+}
+
+int
+kwl_network_motion(struct kwl_server *server)
+{
+	(void)server;
+	note("network");
+	return takes("network");
+}
+
+int
+kwl_bluetooth_motion(struct kwl_server *server)
+{
+	(void)server;
+	note("bluetooth");
+	return takes("bluetooth");
+}
+
+int
+kwl_volume_motion(struct kwl_server *server)
+{
+	(void)server;
+	note("volume");
+	return takes("volume");
+}
+
+int
+kwl_home_motion(struct kwl_server *server)
+{
+	(void)server;
+	note("home");
+	return takes("home");
+}
+
+int
+kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state)
+{
+	(void)key;
+	(void)state;
+	note("esc");
+	return takes("esc");
+}
+
+int
+kwl_bluetooth_ask_key(struct kwl_server *server, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)key;
+	(void)state;
+	note("ask");
+	return takes("ask");
+}
+
+int
+kwl_status_panel_key(struct kwl_server *server, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)key;
+	(void)state;
+	note("status");
+	return takes("status");
+}
+
+int
+kwl_volume_key(struct kwl_server *server, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)key;
+	(void)state;
+	note("volume");
+	return takes("volume");
+}
+
+int
+kwl_network_key(struct kwl_server *server, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)key;
+	(void)state;
+	note("network");
+	return takes("network");
+}
+
+int
+kwl_bluetooth_key(struct kwl_server *server, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)key;
+	(void)state;
+	note("bluetooth");
+	return takes("bluetooth");
+}
+
+int
+kwl_power_menu_key(struct kwl_server *server, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)key;
+	(void)state;
+	note("power");
+	return takes("power");
+}
+
+int
+kwl_ime_home_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)time;
+	(void)key;
+	(void)state;
+	note("ime");
+	return takes("ime");
+}
+
+int
+kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state)
+{
+	(void)server;
+	(void)key;
+	(void)state;
+	note("homekey");
+	return takes("homekey");
+}
+
+/* Stub: records that the open popups were closed, and its place in the order. */
+void
+kwl_bar_popups_dismiss(struct kwl_server *server, unsigned keep, const char *via)
+{
+	(void)server;
+	(void)keep;
+	(void)via;
+	popup_dismisses++;
+	popup_dismiss_order = ++order;
+	note("dismiss");
+}
+
+/* Stub: App Home's button; records what it was given and says what home_button_result says. */
+int
+kwl_home_button(struct kwl_server *server, uint32_t button, uint32_t state)
+{
+	(void)server;
+	home_buttons++;
+	home_button_value = button;
+	home_button_state = state;
+	note("homebutton");
+	return home_button_result;
+}
+
 /*
  * Sets the server up as a window-mode session in the plain look with the bar
  * kept and ready, the pointer on the anchor.
@@ -414,7 +724,7 @@ press_at(
 	toggles = 0U;
 	dismisses = 0U;
 	toggle_via[0] = '\0';
-	*taken = kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U);
+	*taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 1U);
 }
 
 /*
@@ -431,7 +741,7 @@ case_guards(
 	/* A release is not a press. */
 	server->pointer_x = 1200;
 	server->pointer_y = 10;
-	taken = kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 0U);
+	taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 0U);
 	check_int(taken, 0, "guard: a release is not taken as a press");
 	check_int(server->plain_bar.pressed, 0, "guard: a release marks no press");
 
@@ -501,7 +811,7 @@ case_clock(
 	server->pointer_x = 1200;
 	server->pointer_y = 10;
 	calendar_opens = 0U;
-	taken = kwl_plain_bar_button(server, 0x111U, 1U);
+	taken = kwl_plain_shell_button(server, 0x111U, 1U);
 	check_int(taken, 1, "clock: a right button is taken");
 	check_int(calendar_opens, 0, "clock: a right button opens nothing");
 	check_int(server->plain_bar.press_button, 0x111U, "clock: its button is kept");
@@ -650,8 +960,8 @@ case_release(
 	/* A second press overwrites the first press's button. */
 	server->pointer_x = 700;
 	server->pointer_y = 20;
-	(void)kwl_plain_bar_button(server, 0x111U, 1U);
-	(void)kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U);
+	(void)kwl_plain_shell_button(server, 0x111U, 1U);
+	(void)kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 1U);
 	check_int(server->plain_bar.press_button, KWL_BUTTON_LEFT, "release: a later press's button wins");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 }
@@ -697,7 +1007,7 @@ case_launcher(
 	server->pointer_x = 20;
 	server->pointer_y = 20;
 	toggles = 0U;
-	taken = kwl_plain_bar_button(server, 0x111U, 1U);
+	taken = kwl_plain_shell_button(server, 0x111U, 1U);
 	check_int(taken, 1, "launcher: a right button is taken");
 	check_int(toggles, 0, "launcher: a right button toggles nothing");
 	(void)kwl_plain_bar_release(server, 0x111U, 0U);
@@ -789,7 +1099,7 @@ case_home_cover(
 	/* A press on the hidden bar's place is not the bar's. */
 	server->pointer_x = 1200;
 	server->pointer_y = 10;
-	check_int(kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U), 0, "cover: a press on the hidden bar is not taken");
+	check_int(kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 1U), 0, "cover: a press on the hidden bar is not taken");
 
 	/* App Home opens: the bar is over the fullscreen window and takes presses. */
 	home_open_amount = 1.0f;
@@ -798,7 +1108,7 @@ case_home_cover(
 	check_int(shown, 1, "cover: the bar shows while Home does");
 	check_int(server->plain_bar.hidden, 0, "cover: hidden is over while Home shows");
 	check_int(server->bar_hidden, 0, "cover: bar_hidden is back while Home shows");
-	check_int(kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U), 1, "cover: a press on the bar over Home is taken");
+	check_int(kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 1U), 1, "cover: a press on the bar over Home is taken");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* Home closes: the fullscreen window takes the bar away again. */
@@ -830,4 +1140,353 @@ case_home_cover(
 	check_int(kwl_plain_home_shown(server), 1, "cover: Home shows with all of them");
 	home_open_amount = 0.0f;
 	server->home_to = 0.0f;
+}
+
+/*
+ * Puts the popups, App Home and the call log back to their quiet state.
+ */
+static void
+reset_route(
+	struct kwl_server *server)
+{
+	status_open = 0U;
+	ask_open = 0U;
+	taker = NULL;
+	call_log[0] = '\0';
+	home_buttons = 0U;
+	home_button_result = 0;
+	popup_dismisses = 0U;
+	toggles = 0U;
+	switches = 0U;
+	calendar_opens = 0U;
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
+	server->home_press = 0U;
+	server->home_page_press = 0U;
+	server->plain_bar.pressed = 0U;
+	server->pointer_output = KWL_PLANE_ANCHOR;
+}
+
+/*
+ * Presses the left button at a place and gives back what the shell took.
+ */
+static int
+shell_press(
+	struct kwl_server *server,
+	int32_t x,
+	int32_t y)
+{
+	server->pointer_x = x;
+	server->pointer_y = y;
+	call_log[0] = '\0';
+	return kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 1U);
+}
+
+/*
+ * The status pill: with a battery and no other status icon it is the slot of
+ * 34 and two pads of 8 wide, 50, ending 10 before the clock's pill at 1140,
+ * so [1080, 1130).  A press on it goes to the status panel and is the bar's
+ * (its release is consumed); the gap after it is the strip.
+ */
+static void
+case_route_status(
+	struct kwl_server *server)
+{
+	int taken;
+
+	reset_route(server);
+	server->power.percent = 50;
+
+	taken = shell_press(server, 1080, 20);
+	check_int(taken, 1, "status: the pill's first pixel is taken");
+	check(strcmp(call_log, "status ") == 0, "status: the panel's button is asked once");
+	check_int(server->plain_bar.pressed, 1, "status: the press is the bar's");
+	check_int(toggles, 0, "status: Home is left alone");
+	check_int(kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U), 1, "status: its release is consumed");
+
+	taken = shell_press(server, 1129, 20);
+	check_int(taken, 1, "status: the pill's last pixel is taken");
+	check(strcmp(call_log, "status ") == 0, "status: the last pixel asks the panel");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	taken = shell_press(server, 1130, 20);
+	check_int(taken, 1, "status: the gap after the pill is the strip's");
+	check(strcmp(call_log, "") == 0, "status: the gap asks no popup");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	server->power.percent = -1;
+}
+
+/*
+ * While a popup is open it takes every button in the glass look's order:
+ * the pairing's question, the panel, volume, network, Bluetooth, the power
+ * menu; a press on the launcher, the clock or an icon closes the popups
+ * first and is then the bar's.
+ */
+static void
+case_route_popups(
+	struct kwl_server *server)
+{
+	int taken;
+
+	/* A press on the strip with the panel open goes to each popup in turn. */
+	reset_route(server);
+	status_open = 1U;
+	taken = shell_press(server, 700, 20);
+	check_int(taken, 1, "popups: a press on the strip is taken");
+	check(strcmp(call_log, "ask status volume network bluetooth power ") == 0, "popups: the order of the glass look");
+	check_int(server->plain_bar.pressed, 0, "popups: the bar took no press");
+	check_int(popup_dismisses, 0, "popups: nothing was closed");
+
+	/* The first that takes it ends the walk. */
+	taker = "volume";
+	taken = shell_press(server, 700, 20);
+	check_int(taken, 1, "popups: volume takes it");
+	check(strcmp(call_log, "ask status volume ") == 0, "popups: the walk ends at the one that took it");
+
+	/* The pairing's question counts as a popup. */
+	reset_route(server);
+	ask_open = 1U;
+	taken = shell_press(server, 700, 20);
+	check_int(taken, 1, "popups: the question's press is taken");
+	check(strcmp(call_log, "ask status volume network bluetooth power ") == 0, "popups: the question opens the walk");
+
+	/* A press below the bar is the popups' too, and a release. */
+	reset_route(server);
+	status_open = 1U;
+	taken = shell_press(server, 500, 300);
+	check_int(taken, 1, "popups: a press below the bar is taken");
+	check(strcmp(call_log, "ask status volume network bluetooth power ") == 0, "popups: below the bar the walk is the same");
+	call_log[0] = '\0';
+	taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 0U);
+	check_int(taken, 1, "popups: a release is taken");
+	check(strcmp(call_log, "ask status-release volume network bluetooth power ") == 0, "popups: a release walks too");
+
+	/* A press on the status pill is the popups' (they close or move on). */
+	server->power.percent = 50;
+	taken = shell_press(server, 1100, 20);
+	check_int(taken, 1, "popups: the status pill is taken");
+	check(strcmp(call_log, "ask status volume network bluetooth power ") == 0, "popups: the status pill is the popups'");
+	check_int(server->plain_bar.pressed, 0, "popups: the pill's press is not the bar's");
+	server->power.percent = -1;
+
+	/* The launcher: the popups close, then Home toggles. */
+	reset_route(server);
+	status_open = 1U;
+	taken = shell_press(server, 20, 20);
+	check_int(taken, 1, "popups: the launcher is taken");
+	check(strcmp(call_log, "dismiss ") == 0, "popups: the launcher asks no popup");
+	check_int(popup_dismisses, 1, "popups: the launcher closes the popups");
+	check_int(toggles, 1, "popups: the launcher then toggles Home");
+	check_int(server->plain_bar.pressed, 1, "popups: the launcher's press is the bar's");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* The clock: the popups close before the calendar opens. */
+	reset_route(server);
+	status_open = 1U;
+	order = 0U;
+	taken = shell_press(server, 1200, 20);
+	check_int(taken, 1, "popups: the clock is taken");
+	check_int(popup_dismisses, 1, "popups: the clock closes the popups");
+	check_int(calendar_opens, 1, "popups: the clock opens the calendar");
+	check(popup_dismiss_order < calendar_order, "popups: closed before the calendar opens");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* An icon: the popups close before the window comes forward. */
+	reset_route(server);
+	status_open = 1U;
+	top_window = NULL;
+	order = 0U;
+	taken = shell_press(server, 92, 20);
+	check_int(taken, 1, "popups: an icon is taken");
+	check_int(popup_dismisses, 1, "popups: an icon closes the popups");
+	check_int(switches, 1, "popups: an icon brings its window forward");
+	check(popup_dismiss_order < switch_order, "popups: closed before the window comes forward");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	reset_route(server);
+}
+
+/*
+ * App Home takes the presses below the bar and every release while it shows
+ * (the bar's parts stay the bar's), and a release of a press it started
+ * even after it is gone; with Home away a press below the bar is the client's.
+ */
+static void
+case_route_home(
+	struct kwl_server *server)
+{
+	int taken;
+
+	/* Home shows: a press below the bar is Home's, whatever Home says. */
+	reset_route(server);
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	home_button_result = 1;
+	taken = shell_press(server, 500, 300);
+	check_int(taken, 1, "home: a press below the bar is taken");
+	check_int(home_buttons, 1, "home: Home's button is asked once");
+	check_int(home_button_value, KWL_BUTTON_LEFT, "home: with the button pressed");
+	check_int(home_button_state, 1, "home: as a press");
+	check(strcmp(call_log, "homebutton ") == 0, "home: and nothing else is asked");
+
+	/* Home not taking it still keeps it from the client while it shows. */
+	home_button_result = 0;
+	taken = shell_press(server, 500, 300);
+	check_int(taken, 1, "home: a press Home did not take is still not the client's");
+
+	/* A release is Home's while it shows. */
+	call_log[0] = '\0';
+	home_buttons = 0U;
+	taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 0U);
+	check_int(taken, 1, "home: a release is taken");
+	check_int(home_buttons, 1, "home: a release is asked of Home");
+	check_int(home_button_state, 0, "home: as a release");
+
+	/* A press on the bar is the bar's, not Home's. */
+	home_buttons = 0U;
+	taken = shell_press(server, 700, 20);
+	check_int(taken, 1, "home: a press on the strip is taken");
+	check_int(home_buttons, 0, "home: the strip is not asked of Home");
+	check_int(server->plain_bar.pressed, 1, "home: the strip's press is the bar's");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* A press Home started is Home's even over the bar. */
+	server->home_page_press = 1U;
+	home_buttons = 0U;
+	taken = shell_press(server, 20, 20);
+	check_int(taken, 1, "home: a held press over the launcher is taken");
+	check_int(home_buttons, 1, "home: a held press goes to Home");
+	check_int(toggles, 0, "home: and does not toggle it");
+	server->home_page_press = 0U;
+
+	/* Home away: a press below the bar is the client's, and Home hears nothing. */
+	reset_route(server);
+	taken = shell_press(server, 500, 300);
+	check_int(taken, 0, "home: with Home away a press below the bar is the client's");
+	check_int(home_buttons, 0, "home: with Home away it is not asked");
+	check(strcmp(call_log, "") == 0, "home: with Home away no popup is asked");
+	call_log[0] = '\0';
+	taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 0U);
+	check_int(taken, 0, "home: with Home away a release is the client's");
+
+	/* A press Home started is released to it after Home is gone, and its answer stands. */
+	server->home_press = 1U;
+	home_button_result = 0;
+	taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 0U);
+	check_int(home_buttons, 1, "home: a held press's release is asked of Home");
+	check_int(taken, 0, "home: and Home's answer stands");
+	home_button_result = 1;
+	taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 0U);
+	check_int(taken, 1, "home: Home's answer stands when it takes it");
+
+	/* No bar, no shell: a hidden bar takes nothing, Home or not. */
+	reset_route(server);
+	server->plain_bar.enabled = 0U;
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	taken = shell_press(server, 500, 300);
+	check_int(taken, 0, "home: without the bar the shell takes nothing");
+	server->plain_bar.enabled = 1U;
+	reset_route(server);
+}
+
+/*
+ * A motion goes to the open popups in the glass look's order (the pairing's
+ * question, the panel, network, Bluetooth, volume), then to Home while a
+ * press of its is held; while Home shows the clients hear none.
+ */
+static void
+case_motion(
+	struct kwl_server *server)
+{
+	reset_route(server);
+
+	/* Nothing open, Home away: the client's. */
+	check_int(kwl_plain_shell_motion(server), 0, "motion: nothing open, Home away is the client's");
+	check(strcmp(call_log, "ask status network bluetooth volume ") == 0, "motion: the popups are asked in the glass look's order");
+
+	/* A popup that takes it ends the walk. */
+	call_log[0] = '\0';
+	taker = "network";
+	check_int(kwl_plain_shell_motion(server), 1, "motion: a popup takes it");
+	check(strcmp(call_log, "ask status network ") == 0, "motion: the walk ends there");
+	taker = NULL;
+
+	/* Home shows and no press is held: taken, Home is not asked (no redraw for a hover). */
+	call_log[0] = '\0';
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	check_int(kwl_plain_shell_motion(server), 1, "motion: Home shows, the client hears none");
+	check(strcmp(call_log, "ask status network bluetooth volume ") == 0, "motion: Home is not asked for a hover");
+
+	/* A press of Home's is held: Home is asked and follows it. */
+	call_log[0] = '\0';
+	server->home_press = 1U;
+	taker = "home";
+	check_int(kwl_plain_shell_motion(server), 1, "motion: a held press is followed");
+	check(strcmp(call_log, "ask status network bluetooth volume home ") == 0, "motion: Home is asked after the popups");
+	taker = NULL;
+
+	/* Held, Home not taking it, still shown: still not the client's. */
+	call_log[0] = '\0';
+	check_int(kwl_plain_shell_motion(server), 1, "motion: a held press Home leaves is still not the client's");
+	server->home_press = 0U;
+
+	/* A page press held with Home gone: Home is asked, and nothing takes it. */
+	reset_route(server);
+	server->home_page_press = 1U;
+	check_int(kwl_plain_shell_motion(server), 0, "motion: a held page press with Home gone is the client's");
+	check(strcmp(call_log, "ask status network bluetooth volume home ") == 0, "motion: Home is asked for the held page press");
+	reset_route(server);
+}
+
+/*
+ * A key goes to the popups in the glass look's order (the Escape release,
+ * the question, the panel, volume, network, Bluetooth, the power menu), and
+ * while Home shows to the input method serving its search and then Home,
+ * which takes every key.
+ */
+static void
+case_key(
+	struct kwl_server *server)
+{
+	reset_route(server);
+
+	/* Nothing open, Home away: the client's. */
+	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 0, "key: nothing open, Home away is the client's");
+	check(strcmp(call_log, "esc ask status volume network bluetooth power ") == 0, "key: the order of the glass look");
+
+	/* The Escape release a closed popup left. */
+	call_log[0] = '\0';
+	taker = "esc";
+	check_int(kwl_plain_shell_key(server, 0U, 1U, 0U), 1, "key: the Escape release is taken");
+	check(strcmp(call_log, "esc ") == 0, "key: nothing else is asked");
+
+	/* The last popup in the order. */
+	call_log[0] = '\0';
+	taker = "power";
+	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: the power menu takes it");
+	check(strcmp(call_log, "esc ask status volume network bluetooth power ") == 0, "key: the walk reached the power menu");
+
+	/* Home shows: the input method first, then Home, and every key is taken. */
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	taker = NULL;
+	call_log[0] = '\0';
+	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: Home takes every key");
+	check(strcmp(call_log, "esc ask status volume network bluetooth power ime homekey ") == 0, "key: the input method then Home");
+
+	/* The input method serving the search takes it before Home. */
+	call_log[0] = '\0';
+	taker = "ime";
+	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: the input method takes it");
+	check(strcmp(call_log, "esc ask status volume network bluetooth power ime ") == 0, "key: Home is not asked after it");
+
+	/* A popup takes a key before Home does. */
+	call_log[0] = '\0';
+	taker = "status";
+	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: a popup takes it before Home");
+	check(strcmp(call_log, "esc ask status ") == 0, "key: Home is not asked");
+	reset_route(server);
 }
