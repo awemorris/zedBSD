@@ -328,14 +328,17 @@ drv_xe_cursor_fini(
 
 /*
  * Reads the levels' latencies: two levels a register.  A level above 0
- * with no latency turns off the levels above it; when level 0 reads 0
- * the memory's read latency is added to every level still on; level 0
- * gets one more microsecond for memories of 16 Gb parts, whose presence
- * the driver does not read.
+ * with no latency turns off the levels above it; a level above 0 that
+ * is on is at least the level below it; when level 0 reads 0 the
+ * memory's read latency is added to every level still on.  The extra
+ * microsecond for memories of 16 Gb parts is for older displays only
+ * and is not added.
  *
- * Procedure referenced: Linux 6.18.67
+ * Procedure referenced: Linux 7.2
  * drivers/gpu/drm/i915/display/skl_watermark.c (mtl_read_wm_latency(),
- * adjust_wm_latency()).
+ * adjust_wm_latency(), sanitize_wm_latency(),
+ * make_wm_latency_monotonic(), increase_wm_latency(),
+ * need_16gb_dimm_wa()).
  */
 void
 drv_xe_wm_latency(
@@ -368,14 +371,17 @@ drv_xe_wm_latency(
 	for (level = levels; level < XE_WM_LEVELS; level++)
 		latency_us[level] = 0U;
 
+	/* A level on is at least the level below it. */
+	for (level = 1U; level < levels; level++) {
+		if (latency_us[level] < latency_us[level - 1U])
+			latency_us[level] = latency_us[level - 1U];
+	}
+
 	/* Level 0 read as 0: the read latency on every level still on. */
 	if (latency_us[0] == 0U) {
 		for (level = 0U; level < levels; level++)
 			latency_us[level] = (uint16_t)(latency_us[level] + XE_WM_READ_LATENCY_US);
 	}
-
-	/* One more microsecond at level 0. */
-	latency_us[0] = (uint16_t)(latency_us[0] + 1U);
 }
 
 /*
@@ -401,11 +407,12 @@ drv_xe_wm_pixel_rate(
  * Computes one level of a linear 32-bit surface: the blocks the surface
  * must hold to ride out the latency, by the bytes fetched in it (method
  * 1) or the lines crossed in it (method 2) as the line time decides, at
- * least a line's blocks, and the smallest part that serves them.  A
- * latency of 0 or more lines than a level holds makes a level no part
- * can hold.
+ * least a line's blocks and at least the blocks and lines of the level
+ * below it (prev; NULL for level 0), and the smallest part that serves
+ * them.  A latency of 0 or more lines than a level holds makes a level
+ * no part can hold.  The level must not be prev.
  *
- * Procedure referenced: Linux 6.18.67
+ * Procedure referenced: Linux 7.2
  * drivers/gpu/drm/i915/display/skl_watermark.c (skl_compute_wm_params(),
  * skl_wm_method1(), skl_wm_method2(), skl_compute_plane_wm(), for a
  * linear surface on display 20).
@@ -415,6 +422,7 @@ drv_xe_wm_level(
 	const struct xe_wm_pipe *pipe,
 	uint32_t width,
 	unsigned latency_us,
+	const struct xe_wm_level *prev,
 	struct xe_wm_level *level)
 {
 	uint64_t bytes_per_line;
@@ -458,6 +466,14 @@ drv_xe_wm_level(
 	if (blocks < blocks_per_line)
 		blocks = blocks_per_line;
 	lines = xe_wm_div_up(selected, blocks_per_line << 16);
+
+	/* At least the level below's blocks and lines, which the part search relies on. */
+	if (prev != NULL) {
+		if (blocks < prev->blocks)
+			blocks = prev->blocks;
+		if (lines < prev->lines)
+			lines = prev->lines;
+	}
 
 	/* More lines than a level holds: no part can hold it. */
 	if (lines > XE_WM_MAX_LINES)
@@ -574,6 +590,8 @@ drv_xe_cursor_plan(
 	struct xe_cursor_plan *plan)
 {
 	struct xe_wm_level level;
+	struct xe_wm_level below;
+	const struct xe_wm_level *prev;
 	uint32_t plane_start;
 	uint32_t plane_end;
 	uint32_t size;
@@ -600,12 +618,15 @@ drv_xe_cursor_plan(
 	} else {
 		/* The blocks of the deepest level a 256-pixel cursor can have, at least the lone pipe's fewest. */
 		blocks = XE_WM_CURSOR_MIN_BLOCKS;
+		prev = NULL;
 		for (index = 0U; index < XE_WM_LEVELS; index++) {
-			drv_xe_wm_level(pipe, XE_WM_CURSOR_ALLOCATION_WIDTH, pipe->latency_us[index], &level);
+			drv_xe_wm_level(pipe, XE_WM_CURSOR_ALLOCATION_WIDTH, pipe->latency_us[index], prev, &level);
 			if (!level.enable)
 				break;
 			if (level.min_ddb > blocks)
 				blocks = level.min_ddb;
+			below = level;
+			prev = &below;
 		}
 
 		/* The first plane keeps at least as much as the cursor takes. */
@@ -623,8 +644,11 @@ drv_xe_cursor_plan(
 
 	/* The shown cursor's levels; the first its part cannot hold turns it and those above it off. */
 	off = 0U;
+	prev = NULL;
 	for (index = 0U; index < XE_WM_LEVELS; index++) {
-		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->latency_us[index], &plan->level[index]);
+		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->latency_us[index], prev, &plan->level[index]);
+		below = plan->level[index];
+		prev = &below;
 		if (!plan->level[index].enable || plan->level[index].min_ddb > size)
 			off = 1U;
 		if (off) {
@@ -642,7 +666,7 @@ drv_xe_cursor_plan(
 	if (plan->trans.min_ddb > size)
 		kern_memset(&plan->trans, 0, sizeof(plan->trans));
 	if (pipe->sagv_block_us != 0U)
-		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->sagv_block_us + pipe->latency_us[0], &plan->sagv);
+		drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->sagv_block_us + pipe->latency_us[0], &plan->level[0], &plan->sagv);
 	if (!plan->sagv.enable || plan->sagv.min_ddb > size)
 		kern_memset(&plan->sagv, 0, sizeof(plan->sagv));
 	drv_xe_wm_transition(&plan->sagv, &plan->sagv_trans);

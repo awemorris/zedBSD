@@ -2815,7 +2815,7 @@ drv_xe_native_panel_wm(
 	for (index = 0U; index < XE_WM_LEVELS; index++) {
 		kern_memset(&level[index], 0, sizeof(level[index]));
 		if (pipe->latency_us[index] != 0U)
-			drv_xe_wm_level(pipe, width, pipe->latency_us[index], &level[index]);
+			drv_xe_wm_level(pipe, width, pipe->latency_us[index], index != 0U ? &level[index - 1U] : NULL, &level[index]);
 		words[index] = drv_xe_wm_fit_word(drv_xe_wm_word(&level[index]), plane_blocks);
 	}
 
@@ -2826,7 +2826,7 @@ drv_xe_native_panel_wm(
 	/* The SAGV level, and its transition. */
 	kern_memset(&sagv, 0, sizeof(sagv));
 	if (pipe->sagv_block_us != 0U)
-		drv_xe_wm_level(pipe, width, pipe->sagv_block_us + pipe->latency_us[0], &sagv);
+		drv_xe_wm_level(pipe, width, pipe->sagv_block_us + pipe->latency_us[0], &level[0], &sagv);
 	words[XE_NATIVE_WM_SAGV] = drv_xe_wm_fit_word(drv_xe_wm_word(&sagv), plane_blocks);
 	drv_xe_wm_transition(&sagv, &other);
 	words[XE_NATIVE_WM_SAGV_TRANS] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), plane_blocks);
@@ -3311,8 +3311,8 @@ drv_xe_native_vblank_fits(
 		top = XE_WM_LEVELS - 1U;
 
 	/* The lines level 0 of the plane and of the cursor need, the larger. */
-	drv_xe_wm_level(pipe, width, pipe->latency_us[0], &plane);
-	drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->latency_us[0], &cursor);
+	drv_xe_wm_level(pipe, width, pipe->latency_us[0], NULL, &plane);
+	drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->latency_us[0], NULL, &cursor);
 	wm0 = plane.lines;
 	if (cursor.lines > wm0)
 		wm0 = cursor.lines;

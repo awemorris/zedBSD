@@ -208,12 +208,13 @@ drv_xe_wm_pixel_rate(
 	uint32_t htotal,
 	uint32_t vtotal);
 
-/* Computes one level of a linear 32-bit surface of the given width for a latency in microseconds. */
+/* Computes one level of a linear 32-bit surface of the given width for a latency in microseconds, at least as large as the level below it (NULL for level 0). */
 void
 drv_xe_wm_level(
 	const struct xe_wm_pipe *pipe,
 	uint32_t width,
 	unsigned latency_us,
+	const struct xe_wm_level *prev,
 	struct xe_wm_level *level);
 
 /* Computes the transition level from level 0. */

@@ -837,7 +837,7 @@ xe_pipe_plane_wm_linear(
 	for (index = 0U; index < XE_WM_LEVELS; index++) {
 		kern_memset(&level[index], 0, sizeof(level[index]));
 		if (pipe->latency_us[index] != 0U)
-			drv_xe_wm_level(pipe, timing->h_active, pipe->latency_us[index], &level[index]);
+			drv_xe_wm_level(pipe, timing->h_active, pipe->latency_us[index], index != 0U ? &level[index - 1U] : NULL, &level[index]);
 		words[index] = drv_xe_wm_fit_word(drv_xe_wm_word(&level[index]), blocks);
 	}
 
@@ -848,7 +848,7 @@ xe_pipe_plane_wm_linear(
 	/* The SAGV level, and its transition. */
 	kern_memset(&other, 0, sizeof(other));
 	if (pipe->sagv_block_us != 0U)
-		drv_xe_wm_level(pipe, timing->h_active, pipe->sagv_block_us + pipe->latency_us[0], &other);
+		drv_xe_wm_level(pipe, timing->h_active, pipe->sagv_block_us + pipe->latency_us[0], &level[0], &other);
 	words[XE_WM_LEVELS + 1U] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
 	drv_xe_wm_transition(&other, &other);
 	words[XE_WM_LEVELS + 2U] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
@@ -1765,7 +1765,9 @@ drv_xe_pipe_dbox_bw(
 }
 
 /*
- * Prepares a transcoder's chicken register for its enable.
+ * Prepares a transcoder's chicken register for its enable: the end of
+ * line workaround bit is cleared on every display, and the FEC jitter
+ * workaround bit is set on a display with it.
  *
  * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/
  * intel_display.c lines 459 to 467 (intel_enable_transcoder()).
@@ -1775,12 +1777,15 @@ drv_xe_pipe_transcoder_chicken(
 	struct xe_de *de,
 	unsigned transcoder)
 {
-	/* Only a display with the FEC jitter workaround has the register's bits to set. */
-	if ((drv_xe_de_traits(de) & XE_DISPLAY_FEC_JITTER) == 0U)
-		return;
+	uint32_t set;
 
-	/* The end of line workaround cleared, the jitter workaround set. */
-	(void)drv_xe_de_rmw(de, XE_DE_CHICKEN_TRANS(transcoder), XE_DE_CHICKEN_TRANS_SF_EOL, XE_DE_CHICKEN_TRANS_FEC_JITTER);
+	/* The jitter workaround set only on a display with it. */
+	set = 0U;
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_FEC_JITTER) != 0U)
+		set = XE_DE_CHICKEN_TRANS_FEC_JITTER;
+
+	/* The end of line workaround cleared. */
+	(void)drv_xe_de_rmw(de, XE_DE_CHICKEN_TRANS(transcoder), XE_DE_CHICKEN_TRANS_SF_EOL, set);
 }
 
 /*
