@@ -44,6 +44,7 @@
 #define BIT_WRITE	0x002ULL
 #define BIT_PWT		0x008ULL
 #define BIT_PCD		0x010ULL
+#define BIT_LARGE	0x080ULL
 #define BIT_GLOBAL	0x100ULL
 #define BIT_NX		(1ULL << 63)
 
@@ -92,6 +93,7 @@ static void test_firmware_untouched(void);
 static void test_entry_flags(void);
 static void test_no_forbidden_bits(void);
 static void test_window_slot(void);
+static void test_edk2_identity_map(void);
 static void test_pool_size(void);
 static void test_la57(void);
 static void test_cr3_bits(void);
@@ -115,6 +117,7 @@ main(
 	test_entry_flags();
 	test_no_forbidden_bits();
 	test_window_slot();
+	test_edk2_identity_map();
 	test_pool_size();
 	test_la57();
 	test_cr3_bits();
@@ -326,6 +329,13 @@ walk(
 		/* An entry that is not present ends the walk. */
 		if ((entry & BIT_PRESENT) == 0)
 			return 0;
+
+		/* A 1 GiB or 2 MiB page ends the walk early. */
+		if ((shift == 30U || shift == 21U) && (entry & BIT_LARGE) != 0) {
+			*physical = (entry & 0x000ffffffffff000ULL & ~((1ULL << shift) - 1U)) | (virtual_address & ((1ULL << shift) - 1U));
+			*leaf = entry;
+			return 1;
+		}
 
 		/* The last level holds the page. */
 		if (shift == 12U) {
@@ -611,7 +621,10 @@ test_no_forbidden_bits(void)
 	free(pool.base);
 }
 
-/* Checks the window's slot: a firmware third level without it is kept, one that uses it is refused. */
+/*
+ * Checks the window's slot: a firmware third level that leaves it free is
+ * kept, and one that uses it is overwritten in the copy only.
+ */
 static void
 test_window_slot(void)
 {
@@ -620,16 +633,38 @@ test_window_slot(void)
 	struct firmware firmware;
 	struct zbl_page_pool pool;
 	enum zbl_uefi_runtime_pages_result result;
+	const uint64_t *new_pml4;
+	const uint64_t *new_pdpt;
 	uint64_t new_cr3;
+	uint64_t wrong;
+	uint64_t used_entry;
+	uint64_t pdpt_before[512];
+	int bad;
 
-	/* A firmware that already maps the window's third-level slot is refused. */
+	/* A firmware that already maps the window's third-level slot is accepted. */
 	build_ovmf(&map, 48U);
 	make_plan(&plan, &map);
 	firmware_make(&firmware, 1);
-	firmware.pdpt[506] = 0x777000ULL | BIT_PRESENT | BIT_WRITE;
+	used_entry = 0x777000ULL | BIT_PRESENT | BIT_WRITE;
+	firmware.pdpt[506] = used_entry;
+	memcpy(pdpt_before, firmware.pdpt, sizeof(pdpt_before));
 	pool_make(&pool, ZBL_UEFI_RUNTIME_PAGES_MAX);
 	result = zbl_uefi_runtime_pages_build((uint64_t)(uintptr_t)firmware.pml4, 0, plan.copies, plan.copied, plan.stride, &pool, &new_cr3);
-	expect(result == ZBL_UEFI_RUNTIME_PAGES_SLOT, "a firmware that uses the window's slot is refused");
+	expect(result == ZBL_UEFI_RUNTIME_PAGES_OK, "a firmware that uses the window's slot is accepted");
+	if (result == ZBL_UEFI_RUNTIME_PAGES_OK) {
+		/* The copy's slot reaches the window, and the other slots are the firmware's. */
+		new_pml4 = (const uint64_t *)(uintptr_t)(new_cr3 & 0x000ffffffffff000ULL);
+		new_pdpt = (const uint64_t *)(uintptr_t)(new_pml4[511] & 0x000ffffffffff000ULL);
+		expect(new_pdpt != firmware.pdpt, "the copy has its own third level");
+		expect(new_pdpt[506] != used_entry, "the copy's slot is not the firmware's entry");
+		expect(new_pdpt[0] == pdpt_before[0] && new_pdpt[505] == pdpt_before[505] && new_pdpt[511] == pdpt_before[511], "the copy keeps the firmware's other slots");
+		bad = walk_all(new_cr3, &plan, &wrong);
+		expect(bad == 0, "every window page reaches its physical page when the slot was in use");
+
+		/* The firmware's own tables are not written. */
+		expect(memcmp(firmware.pml4, firmware.pml4_before, 4096U) == 0, "the firmware's top level is untouched when the slot was in use");
+		expect(memcmp(firmware.pdpt, pdpt_before, sizeof(pdpt_before)) == 0, "the firmware's third level is untouched when the slot was in use");
+	}
 	free(firmware.pdpt);
 	free(firmware.pml4);
 	free(pool.base);
@@ -641,6 +676,76 @@ test_window_slot(void)
 	expect(result == ZBL_UEFI_RUNTIME_PAGES_OK, "a firmware third level that leaves the slot free is accepted");
 	free(firmware.pdpt);
 	free(firmware.pml4);
+	free(pool.base);
+}
+
+/*
+ * Checks a firmware that maps every physical address like EDK2's page table
+ * code does on a processor with 48 physical address bits: all 512 top-level
+ * slots hold a third level of 1 GiB pages, so the window's slot is in use.
+ */
+static void
+test_edk2_identity_map(void)
+{
+	static struct map map;
+	static struct plan plan;
+	struct zbl_page_pool pool;
+	enum zbl_uefi_runtime_pages_result result;
+	uint64_t *pml4;
+	uint64_t *pdpt[512];
+	uint64_t pdpt_506_before;
+	uint64_t pml4_before[512];
+	uint64_t new_cr3;
+	uint64_t wrong;
+	uint64_t physical;
+	uint64_t leaf;
+	uint64_t address;
+	const uint64_t *new_pml4;
+	unsigned slot;
+	unsigned index;
+	int mapped;
+	int bad;
+
+	/* Builds the identity map of 2^48 bytes out of 1 GiB pages. */
+	pml4 = page_alloc(1U);
+	memset(pml4, 0, 4096U);
+	address = 0;
+	for (slot = 0; slot < 512U; slot++) {
+		pdpt[slot] = page_alloc(1U);
+		for (index = 0; index < 512U; index++) {
+			pdpt[slot][index] = address | BIT_PRESENT | BIT_WRITE | BIT_LARGE;
+			address += 0x40000000ULL;
+		}
+		pml4[slot] = (uint64_t)(uintptr_t)pdpt[slot] | BIT_PRESENT | BIT_WRITE;
+	}
+	memcpy(pml4_before, pml4, sizeof(pml4_before));
+	pdpt_506_before = pdpt[511][506];
+
+	/* Plans and builds the temporary table on it. */
+	build_intel(&map, 48U);
+	make_plan(&plan, &map);
+	pool_make(&pool, ZBL_UEFI_RUNTIME_PAGES_MAX);
+	result = zbl_uefi_runtime_pages_build((uint64_t)(uintptr_t)pml4, 0, plan.copies, plan.copied, plan.stride, &pool, &new_cr3);
+	expect(result == ZBL_UEFI_RUNTIME_PAGES_OK, "a 48-bit identity map that fills the window's slot is accepted");
+
+	/* Checks the window, the firmware's memory and the firmware's tables. */
+	if (result == ZBL_UEFI_RUNTIME_PAGES_OK) {
+		bad = walk_all(new_cr3, &plan, &wrong);
+		expect(bad == 0, "every window page reaches its physical page on a 48-bit map");
+		mapped = walk(new_cr3, 0x100000000ULL, &physical, &leaf);
+		expect(mapped && physical == 0x100000000ULL, "low memory still reads on a 48-bit map");
+		mapped = walk(new_cr3, 0x7fff00000000ULL, &physical, &leaf);
+		expect(mapped && physical == 0x7fff00000000ULL, "memory high in the lower half still reads on a 48-bit map");
+		new_pml4 = (const uint64_t *)(uintptr_t)(new_cr3 & 0x000ffffffffff000ULL);
+		expect(memcmp(new_pml4, pml4_before, 511U * sizeof(uint64_t)) == 0, "the copy keeps the firmware's other top-level slots");
+		expect(memcmp(pml4, pml4_before, sizeof(pml4_before)) == 0, "the firmware's top level is untouched on a 48-bit map");
+		expect(pdpt[511][506] == pdpt_506_before, "the firmware's slot is untouched on a 48-bit map");
+	}
+
+	/* Frees the tables. */
+	for (slot = 0; slot < 512U; slot++)
+		free(pdpt[slot]);
+	free(pml4);
 	free(pool.base);
 }
 

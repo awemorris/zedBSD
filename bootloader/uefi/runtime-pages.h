@@ -30,13 +30,13 @@
  *
  * Every value other than ZBL_UEFI_RUNTIME_PAGES_OK is a reason the table
  * could not be built, and is what the loader leaves as the detail of its
- * page table status.
+ * page table status.  The value 3 was a firmware that used the window's
+ * slot; that is no longer a reason, and the number is not reused.
  */
 enum zbl_uefi_runtime_pages_result {
 	ZBL_UEFI_RUNTIME_PAGES_OK = 0,
 	ZBL_UEFI_RUNTIME_PAGES_LA57 = 1,
 	ZBL_UEFI_RUNTIME_PAGES_POOL = 2,
-	ZBL_UEFI_RUNTIME_PAGES_SLOT = 3,
 	ZBL_UEFI_RUNTIME_PAGES_ARGUMENT = 4,
 };
 
