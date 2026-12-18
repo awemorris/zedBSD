@@ -117,6 +117,22 @@
 /* The least alpha of the solid colour a glass shape is drawn as on the plain look's text resources. */
 #define GLASS_LITE_ALPHA	1.0f
 
+/*
+ * The solid look's colours: the ground the wallpaper is (one colour, in
+ * either appearance, for the wallpaper is not given the dark appearance's
+ * colours), and the light and the dark grey glass is drawn as (the dark
+ * appearance turns the light grey over, glass_dark_color).
+ */
+#define GLASS_SOLID_GROUND_RED		0.31f
+#define GLASS_SOLID_GROUND_GREEN	0.36f
+#define GLASS_SOLID_GROUND_BLUE		0.43f
+#define GLASS_SOLID_BASE_RED		0.93f
+#define GLASS_SOLID_BASE_GREEN		0.94f
+#define GLASS_SOLID_BASE_BLUE		0.96f
+#define GLASS_SOLID_DARK_RED		0.15f
+#define GLASS_SOLID_DARK_GREEN		0.16f
+#define GLASS_SOLID_DARK_BLUE		0.18f
+
 /* The smallest inside of a shape drawn apart from its edges, in pixels (smaller ones are not worth the draws). */
 #define GLASS_SPLIT_AREA	4096.0f
 
@@ -535,6 +551,7 @@ static int glass_image_renew(struct kwl_server *server, struct kwl_import *place
 static int wallpaper_fill(struct kwl_glass *glass, const char *path, uint32_t width, uint32_t height, uint32_t block);
 static int wallpaper_draw(struct kwl_glass *glass, struct wallpaper_picture *given, uint32_t width, uint32_t height, uint32_t block);
 static void wallpaper_pixel(uint32_t x, uint32_t y, uint32_t width, uint32_t height, float *rgb);
+static int glass_solid_shape(const struct glass_shape *in, struct glass_shape *out);
 static float ridge(float x, float base, float amplitude, float phase);
 static int blur_create(struct kwl_server *server, struct kwl_glass *glass, uint32_t width, uint32_t height, uint32_t block);
 static void wallpaper_row(const struct wallpaper_picture *picture, const uint32_t *columns, uint32_t source_y, uint32_t *line, uint32_t width);
@@ -605,6 +622,13 @@ static void glass_dark_color(const float *color, float *dark);
 static void glass_shape_glass_constants(float *constants);
 static void glass_blur_hold_fired(void *context, struct kwl_timer *timer);
 
+/*
+ * Set once, before the look makes its wallpaper (kwl_glass_open): the
+ * wallpaper is the solid look's one colour, in the first drawing and in
+ * every drawing after it (a resize, a landscape).  The blur thread reads it.
+ */
+static unsigned glass_ground_solid;
+
 /* The wallpaper read ahead, when kwl_glass_prefetch started it (only the main thread starts and takes it). */
 static struct glass_prefetch glass_prefetch;
 
@@ -655,8 +679,10 @@ kwl_glass_prefetch(
 	sigset_t signals_before;
 	int error;
 
-	/* Only the glass look with a picture reads one. */
+	/* Only the glass look with a picture reads one; the solid look has none. */
 	if (!server->glass || server->wallpaper_path == NULL)
+		return;
+	if (kwl_glass_solid(server))
 		return;
 
 	/* The thread; without it the file is read when the wallpaper is drawn. */
@@ -694,6 +720,9 @@ kwl_glass_open(
 	if (glass == NULL)
 		return ENOMEM;
 	server->compose->glass = glass;
+
+	/* The solid look's wallpaper is one colour, made the same way; this is before any drawing of it. */
+	glass_ground_solid = kwl_glass_solid(server) ? 1U : 0U;
 
 	/* The wallpaper and the frosted glass made from it. */
 	started = kwl_milliseconds();
@@ -1002,7 +1031,7 @@ kwl_glass_resize(
 	if (glass_blur_running) {
 		if (glass_loader.started)
 			return 0;
-		error = loader_start(server, server->wallpaper_path, 0U, 1U);
+		error = loader_start(server, kwl_glass_solid(server) ? NULL : server->wallpaper_path, 0U, 1U);
 		if (error == 0)
 			return 0;
 		printf("KWL GLASS resize loader errno=%d the picture is drawn in the event loop\n", error);
@@ -1055,6 +1084,10 @@ kwl_glass_wallpaper_begin(
 	/* The plain look has no wallpaper. */
 	if (server->compose->glass->lite != 0U)
 		return ENODEV;
+
+	/* The solid look shows one colour, whatever picture is chosen. */
+	if (kwl_glass_solid(server))
+		return ENOTSUP;
 
 	/* One picture at a time. */
 	if (glass_loader.started || glass_answer.waiting)
@@ -1470,7 +1503,7 @@ wallpaper_create(
 	printf("KWL GLASS wallpaper size width=%u height=%u block=%u\n", width, height, block);
 
 	/* The picture in both. */
-	error = wallpaper_fill(glass, server->wallpaper_path, width, height, block);
+	error = wallpaper_fill(glass, kwl_glass_solid(server) ? NULL : server->wallpaper_path, width, height, block);
 	if (error != 0)
 		return error;
 
@@ -1860,6 +1893,14 @@ wallpaper_pixel(
 	float dx;
 	float dy;
 	unsigned index;
+
+	/* The solid look's ground is one colour. */
+	if (glass_ground_solid != 0U) {
+		rgb[0] = GLASS_SOLID_GROUND_RED;
+		rgb[1] = GLASS_SOLID_GROUND_GREEN;
+		rgb[2] = GLASS_SOLID_GROUND_BLUE;
+		return;
+	}
 
 	/* The place, as fractions of the output. */
 	u = (float)x / (float)width;
@@ -2783,6 +2824,53 @@ glass_lite_mode(
 }
 
 /*
+ * Gives the shape the solid look draws for a shape asked for: glass is an
+ * opaque light grey (the colour as the glass's alpha mixes it with the
+ * grey), the dark glass (mode -1, or glass asked to be dark) an opaque dark
+ * grey drawn light so that the dark appearance leaves it, and the blur is
+ * not drawn.  Every other shape is as asked (shadows stay).  Returns 0 for
+ * a shape not drawn, else 1 with *out the shape to draw.
+ */
+static int
+glass_solid_shape(
+	const struct glass_shape *in,
+	struct glass_shape *out)
+{
+	static const float light[3] = { GLASS_SOLID_BASE_RED, GLASS_SOLID_BASE_GREEN, GLASS_SOLID_BASE_BLUE };
+	static const float dark[3] = { GLASS_SOLID_DARK_RED, GLASS_SOLID_DARK_GREEN, GLASS_SOLID_DARK_BLUE };
+	const float *base;
+	float alpha;
+	unsigned index;
+	int is_dark;
+
+	/* There is no scene to blur. */
+	if (in->mode == MODE_BLUR)
+		return 0;
+
+	/* The others are drawn as asked, but the glass. */
+	*out = *in;
+	is_dark = in->mode == -1.0f || (in->mode == MODE_GLASS && in->dark_glass != 0U);
+	if (in->mode != MODE_GLASS && !is_dark)
+		return 1;
+
+	/* An opaque grey the glass's colour tints by its alpha. */
+	base = light;
+	if (is_dark)
+		base = dark;
+	alpha = in->color[3];
+	for (index = 0; index < 3U; index++)
+		out->color[index] = base[index] + (in->color[index] - base[index]) * alpha;
+	out->color[3] = 1.0f;
+	out->mode = MODE_SOLID;
+	out->edge = 0.0f;
+	out->dark_glass = 0U;
+	if (is_dark)
+		out->light = 1U;
+
+	return 1;
+}
+
+/*
  * Chooses which descriptor set a shape binds: 0 its own, 1 the backdrop's, 2
  * the blurred wallpaper's, 3 the atlas's, 4 the tiles', -1 none (the shape is
  * not drawn).  own, backdrop, atlas and tiles say which sets exist.
@@ -2864,6 +2952,7 @@ glass_shape_draw(
 	int chosen;
 	float lite_mode;
 	struct glass_shape lite_shape;
+	struct glass_shape solid_shape;
 
 	/* A shape of a layer faded out wholly is not drawn (the desktop behind App Home). */
 	if (server->layer_on && server->layer_opacity <= 0.0f)
@@ -2888,6 +2977,11 @@ glass_shape_draw(
 			lite_shape.dark_glass = 0U;
 			shape = &lite_shape;
 		}
+	} else if (kwl_glass_solid(server)) {
+		/* The solid look draws the glass as an opaque grey, and the blur not at all. */
+		if (!glass_solid_shape(shape, &solid_shape))
+			return;
+		shape = &solid_shape;
 	}
 
 	/*

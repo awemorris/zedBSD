@@ -909,7 +909,8 @@ settings_apply_wallpaper(
  * decision of 2026-10-06: the slider is the windows' contents' opacity
  * alone and a switch makes the panels solid; it replaced BUG-171's
  * decision B, where 100 chosen made them solid).  The title bars stay
- * glass either way.
+ * glass either way.  The solid look has them opaque, whatever the
+ * settings hold.
  */
 static void
 settings_apply_opacity(
@@ -941,6 +942,13 @@ settings_apply_opacity(
 		error = kl_settings_key_number(entry->key, entry->value, &frosted);
 		if (error == 0 && frosted == 0)
 			panels_opaque = 1U;
+	}
+
+	/* The solid look's windows are opaque, whatever was chosen (the settings keep the choice). */
+	if (server->glass_solid != 0U) {
+		opacity = 1.0f;
+		percent = 100;
+		panels_opaque = 1U;
 	}
 
 	/* The same opacity and panels change nothing. */
@@ -1022,8 +1030,9 @@ settings_apply_look(
 		return;
 	}
 
-	/* The look is chosen before it is made. */
+	/* The look is chosen before it is made, and the windows' opacity follows it (it was put into effect before the look was known). */
 	server->glass_solid = settings_look_solid(server->glass, server->greeter, number);
+	settings_apply_opacity(server);
 }
 
 /* Sets a number the desktop uses to the setting's value when it differs, and logs it. */
