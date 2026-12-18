@@ -66,8 +66,13 @@
 /* The longest a display wait waits, in nanoseconds: one second. */
 #define WAIT_MAX_NS			1000000000ULL
 
-/* How long a copied present waits for the GPU's copy. */
-#define COPY_WAIT_MS			1000U
+/*
+ * How long a copied present waits for the GPU's copy: as long as its other
+ * waits.  The copy shares the ring with the clients' work, which on a slow
+ * GPU takes longer than a second; a GPU that stops is ended by the hang
+ * check, which fails the copy with EIO before this limit.
+ */
+#define COPY_WAIT_MS			GHCI_DISPLAY_ADOPTION_MS
 
 /* The cursor's image: 64 x 64 pixels of 4 bytes, rows 256 bytes apart. */
 #define CURSOR_STRIDE			(GHCI_CURSOR_SIZE * GHCI_DISPLAY_PIXEL_BYTES)
@@ -1386,7 +1391,8 @@ present_copied(
  * mapped into session 0 for the copy, CMD_COPY_BUFFER copies the rows
  * (one copy when the strides agree), and the copy's fence is waited for
  * with no lock held.  Returns 0, EIO when a reset or the loss of the
- * device ended the copy, ETIMEDOUT, or the mapping's error.
+ * device ended the copy, ETIMEDOUT when the copy did not end within
+ * COPY_WAIT_MS, or the mapping's error.
  *
  * Procedure referenced: amaterrace-gpu d9252e4 docs/ghci.md (section
  * 6.0, N12: transfers between host memory and local memory by
@@ -1464,7 +1470,8 @@ copy_by_blitter(
  * program's dispatch, and its fence is waited for with no lock held.
  * Returns 0, ENOTSUP when the program cannot make the copy (nothing was
  * placed), EIO when a reset or the loss of the device ended the copy,
- * ETIMEDOUT, or the mapping's error.
+ * ETIMEDOUT when the copy did not end within COPY_WAIT_MS, or the
+ * mapping's error.
  */
 static int
 copy_by_program(
