@@ -111,10 +111,12 @@ drv_xe_lrc_build_default(
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_lrc.c
  * (xe_lrc_init(): the ring's start, head, tail and control, and the
- * timestamps).
+ * timestamps); Linux 7.2 drivers/gpu/drm/xe/xe_lrc.c lines 1571 to 1574
+ * (the timestamp's high half only with has_64bit_timestamp).
  */
 void
 drv_xe_lrc_set_ring(
+	const struct xe_context_layout *layout,
 	uint32_t *image,
 	uint32_t ring_address,
 	uint32_t ring_bytes,
@@ -131,9 +133,10 @@ drv_xe_lrc_set_ring(
 	state[XE_LRC_WORD_RING_TAIL] = tail & XE_LRC_RING_OFFSET_MASK;
 	state[XE_LRC_WORD_RING_CONTROL] = (ring_bytes - XE_LRC_STATUS_BYTES) | XE_LRC_RING_VALID;
 
-	/* The context has run for no time yet. */
+	/* The context has run for no time yet; its high half is there only for an IP with a 64-bit timestamp. */
 	state[XE_LRC_WORD_TIMESTAMP] = 0U;
-	state[XE_LRC_WORD_TIMESTAMP_HIGH] = 0U;
+	if (layout->timestamp_high_word != 0U)
+		state[layout->timestamp_high_word] = 0U;
 }
 
 /*
@@ -168,10 +171,13 @@ drv_xe_lrc_head(
  * Sets the page tables a context runs in.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_lrc.c
- * (xe_lrc_set_ppgtt(), xe_lrc_init(): the address space ID).
+ * (xe_lrc_set_ppgtt(), xe_lrc_init(): the address space ID); Linux 7.2
+ * drivers/gpu/drm/xe/xe_lrc.c lines 1589 and 1590 (the address space ID
+ * only with has_asid).
  */
 void
 drv_xe_lrc_set_page_tables(
+	const struct xe_context_layout *layout,
 	uint32_t *image,
 	uint64_t root,
 	uint32_t address_space)
@@ -180,10 +186,11 @@ drv_xe_lrc_set_page_tables(
 
 	state = image + XE_LRC_STATUS_WORDS;
 
-	/* The root table's address, high word first, and the address space's ID. */
+	/* The root table's address, high word first, and the address space's ID where the IP has one. */
 	state[XE_LRC_WORD_TABLE_HIGH] = (uint32_t)(root >> 32);
 	state[XE_LRC_WORD_TABLE_LOW] = (uint32_t)root;
-	state[XE_LRC_WORD_ADDRESS_SPACE] = address_space;
+	if (layout->address_space_word != 0U)
+		state[layout->address_space_word] = address_space;
 }
 
 /*
@@ -393,11 +400,14 @@ xe_ring_pipe_control(
  * Writes a render or compute job: the preparser held while the caches are
  * invalidated, the work, then the caches flushed and the seqno written
  * once the pipe is idle.  A compute engine has no 3D pipeline, so the 3D
- * bits are left out.
+ * bits are left out.  A depth-only flush comes before the closing flush
+ * where the IP needs it.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ring_ops.c
  * (__emit_job_gen12_render_compute(), emit_pipe_invalidate(),
- * emit_render_cache_flush(), emit_pipe_imm_ggtt(), emit_user_interrupt()).
+ * emit_render_cache_flush(), emit_pipe_imm_ggtt(), emit_user_interrupt());
+ * Linux 7.2 drivers/gpu/drm/xe/xe_ring_ops.c lines 211 to 243
+ * (emit_render_cache_flush(): lines 218 to 220).
  */
 static unsigned
 xe_ring_render_job(
@@ -434,6 +444,10 @@ xe_ring_render_job(
 	/* The work, which is not preempted once done until its seqno is written. */
 	index = xe_ring_work(job, words, index);
 	words[index++] = XE_MI_ARB_ON_OFF;
+
+	/* A depth-only flush before the closing one, where the IP needs it. */
+	if (job->depth_flush_first != 0U)
+		index = xe_ring_pipe_control(words, index, 0U, XE_PIPE_DEPTH_FLUSH, XE_LRC_SCRATCH_OFFSET, 0U);
 
 	/* Flushes the caches the work wrote through. */
 	flags0 = XE_PIPE0_HDC_FLUSH;
