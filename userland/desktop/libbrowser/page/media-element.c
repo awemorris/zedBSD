@@ -767,8 +767,15 @@ media_element_ranges(
 	error = wb_vector_push(ranges, &edge);
 	if (error != 0)
 		return error;
+
+	/* The end of the one range. */
 	edge = media->duration;
-	return wb_vector_push(ranges, &edge);
+	error = wb_vector_push(ranges, &edge);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the start and the end are in the vector. */
+	return 0;
 }
 
 /* Tells whether the element has an attribute. */
