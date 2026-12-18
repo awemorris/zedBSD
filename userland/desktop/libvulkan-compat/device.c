@@ -617,6 +617,8 @@ compat_wsi_shm_capable(
 	choice = compat_wsi_choice();
 	if (choice == COMPAT_WSI_CHOICE_SHM)
 		return 1;
+
+	/* A request to export images keeps the device out of the copy path. */
 	if (choice == COMPAT_WSI_CHOICE_DMABUF)
 		return 0;
 

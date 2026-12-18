@@ -819,6 +819,8 @@ chain_shm_buffers(
 	/* Release callbacks own no buffer storage and stay valid until the retired chain is collected. */
 	static const struct wl_buffer_listener chain_buffer_listener = {
 	    chain_release};
+
+	/* Numbers the shared-memory objects of this process, so that no two chains share a name. */
 	static unsigned serial;
 	struct compat_surface *surface;
 	struct wl_shm_pool *pool;
@@ -844,6 +846,8 @@ chain_shm_buffers(
 	descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
 	if (descriptor < 0)
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* The name is no longer needed: the object lives as long as its descriptor and mappings. */
 	(void)shm_unlink(name);
 
 	/* Sizes the object before mapping or handing it to the compositor. */
@@ -908,14 +912,20 @@ chain_shm_copy(
 	struct compat_swapchain *chain,
 	uint32_t index)
 {
+	const unsigned char *source;
 	unsigned char *frame;
+	size_t row_bytes;
 	uint32_t row;
 
-	/* Readback completion was established by the caller's fence wait. */
+	/* Locates the readback rows and this image's frame; readback completion was established by the caller's fence wait. */
+	source = chain->readback_mapping;
 	frame = (unsigned char *)chain->shm_mapping + (size_t)chain->shm_stride * chain->extent.height * index;
+	row_bytes = (size_t)chain->extent.width * 4;
+
+	/* Copies the rows into the frame. */
 	for (row = 0; row < chain->extent.height; row++) {
 		/* Both sides are tightly packed, but a row is copied at a time to keep the stride explicit. */
-		memcpy(frame + (size_t)row * chain->shm_stride, (unsigned char *)chain->readback_mapping + (size_t)row * chain->extent.width * 4, (size_t)chain->extent.width * 4);
+		memcpy(frame + (size_t)row * chain->shm_stride, source + (size_t)row * row_bytes, row_bytes);
 	}
 }
 

@@ -492,6 +492,8 @@ compat_surface_shm(
 	choice = compat_wsi_choice();
 	if (choice == COMPAT_WSI_CHOICE_SHM)
 		return 1;
+
+	/* A request to export images keeps the surface out of the copy path. */
 	if (choice == COMPAT_WSI_CHOICE_DMABUF)
 		return 0;
 
@@ -927,6 +929,8 @@ surface_global(
 		error = wl_shm_add_listener(surface->shm, &surface_shm_listener, surface);
 		if (error != 0)
 			surface->lost = 1;
+
+		/* The shared-memory global needs nothing more. */
 		return;
 	}
 
