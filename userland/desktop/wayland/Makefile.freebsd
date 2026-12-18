@@ -155,6 +155,7 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/bridge.c \
 	userland/desktop/wayland/bridge-rules.c \
 	userland/desktop/wayland/plain-bar-layout.c \
+	userland/desktop/wayland/home-grid.c \
 	userland/desktop/wayland/plain-bar.c \
 	userland/desktop/wayland/host-read-rules.c \
 	userland/desktop/wayland/netdisp.c \
