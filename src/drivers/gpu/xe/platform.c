@@ -344,8 +344,8 @@ static const struct xe_guc_workaround xe_guc_workarounds_xe2_media[] = {
  * The workarounds the GuC of Xe_LPG, Xe_LPG+ and Xe_LPM+ applies: it blocks
  * interrupts while the GuC waits for a memory sequence to go idle, and
  * resets the batch buffer stack pointer when it switches functions (from
- * release 70.44.0).  The first has no name yet in the ABI header: its key
- * is 0x9002.  Those that apply only to early steppings are not listed.
+ * release 70.44.0).  Those that apply only to early steppings are not
+ * listed.
  *
  * Values referenced: Linux 7.2 drivers/gpu/drm/xe/xe_wa_oob.rules lines 38
  * to 39 (16021333562 for graphics 12.00 to 12.74 and media 13.00) and
@@ -356,7 +356,7 @@ static const struct xe_guc_workaround xe_guc_workarounds_xe2_media[] = {
  * GUC_WA_KLV_RESET_BB_STACK_PTR_ON_VF_SWITCH).
  */
 static const struct xe_guc_workaround xe_guc_workarounds_xelpg[] = {
-	{ 0x9002U, 0U, 0U, { 0U, 0U } },
+	{ XE_GUC_WA_BLOCK_INTERRUPTS_MGSR, 0U, 0U, { 0U, 0U } },
 	{ XE_GUC_WA_STACK_RESET_SWITCH, 0x00462c00U, 0U, { 0U, 0U } }
 };
 
@@ -1059,7 +1059,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 14U, 5U, 9U,
 
 		/* The GuC's timestamp counter check on leaving RC6, and a shim control without an object control state. */
-		0x00400000U, 1U,
+		XE_GUC_WA_TSC_CHECK_ON_RC6, 1U,
 
 		/* Xe_LPG has range invalidations, no address space IDs and no GGTT invalidation descriptors. */
 		1U, 0U, 0U,
@@ -1097,7 +1097,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 14U, 5U, 9U,
 
 		/* The GuC's timestamp counter check on leaving RC6, and a shim control without an object control state. */
-		0x00400000U, 1U,
+		XE_GUC_WA_TSC_CHECK_ON_RC6, 1U,
 
 		/* Xe_LPG has range invalidations, no address space IDs and no GGTT invalidation descriptors. */
 		1U, 0U, 0U,
@@ -1135,7 +1135,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 14U, 5U, 9U,
 
 		/* The GuC's timestamp counter check on leaving RC6, and a shim control without an object control state. */
-		0x00400000U, 1U,
+		XE_GUC_WA_TSC_CHECK_ON_RC6, 1U,
 
 		/* Xe_LPG has range invalidations, no address space IDs and no GGTT invalidation descriptors. */
 		1U, 0U, 0U,
@@ -1213,7 +1213,7 @@ static const struct xe_media_ip xe_media_ips[] = {
 
 		/* Xe_LPM+ writes its object control states as plain registers, and the GuC checks the timestamp counter on leaving RC6. */
 		1U,
-		0x00400000U
+		XE_GUC_WA_TSC_CHECK_ON_RC6
 	}
 };
 

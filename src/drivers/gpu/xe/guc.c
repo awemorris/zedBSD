@@ -959,6 +959,8 @@ xe_guc_check_transport(
  * guc_ctl_log_params_flags(), guc_ctl_debug_flags(),
  * guc_ctl_feature_flags(), guc_ctl_wa_flags(), needs_wa_dual_queue(),
  * guc_ctl_ads_flags(), guc_ctl_devid()).
+ * Linux 7.2 drivers/gpu/drm/xe/xe_guc.c lines 188 to 227
+ * (guc_ctl_wa_flags()).
  */
 static void
 xe_guc_params(
@@ -996,6 +998,12 @@ xe_guc_params(
 	guc->params[XE_GUC_PARAM_FEATURES] = XE_GUC_FEATURE_LITE_RESTORE | XE_GUC_FEATURE_SLPC;
 	if ((gt->engine_mask & (((uint64_t)((1U << XE_ENGINE_COMPUTE_COUNT) - 1U)) << XE_ENGINE_COMPUTE0)) != 0U)
 		guc->params[XE_GUC_PARAM_WORKAROUNDS] |= XE_GUC_WA_DUAL_QUEUE;
+
+	/* The workarounds the GT's IP asks the GuC for besides the dual queue. */
+	if (gt->graphics != NULL)
+		guc->params[XE_GUC_PARAM_WORKAROUNDS] |= gt->graphics->guc_control_workarounds;
+	if (gt->media != NULL)
+		guc->params[XE_GUC_PARAM_WORKAROUNDS] |= gt->media->guc_control_workarounds;
 }
 
 /*
@@ -1004,6 +1012,8 @@ xe_guc_params(
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc.c
  * (__xe_guc_upload(), guc_write_params(), guc_prepare_xfer(),
  * guc_xfer_rsa()).
+ * Linux 7.2 drivers/gpu/drm/xe/xe_guc.c lines 1004 to 1019
+ * (guc_prepare_xfer(): the index only from graphics 20 on).
  */
 static int
 xe_guc_load(
@@ -1027,9 +1037,10 @@ xe_guc_load(
 	for (index = 0U; index < XE_GUC_PARAM_COUNT; index++)
 		drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_SCRATCH + (1U + index) * 4U, gt->guc.params[index]);
 
-	/* Sets the shim up before the DMA: read caches, clock gating, and the uncached control state. */
+	/* Sets the shim up before the DMA: read caches, clock gating, and, where the IP takes one, the uncached control state. */
 	shim = XE_GUC_SHIM_CACHE_LOGIC | XE_GUC_SHIM_CACHE_SRAM | XE_GUC_SHIM_CACHE_WOPCM | XE_GUC_SHIM_CLOCK_GATING;
-	shim |= gt->device->gts[XE_GT_PRIMARY].graphics->mocs_uncached << XE_GUC_SHIM_MOCS_SHIFT;
+	if (gt->device->gts[XE_GT_PRIMARY].graphics->no_guc_shim_mocs == 0U)
+		shim |= gt->device->gts[XE_GT_PRIMARY].graphics->mocs_uncached << XE_GUC_SHIM_MOCS_SHIFT;
 	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_SHIM, shim);
 
 	/* Enables the doorbells and lets the GuC's timer interrupt through. */

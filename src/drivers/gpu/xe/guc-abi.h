@@ -136,8 +136,9 @@
  * The load parameters, one word each in the scratch registers 1 to 14 (0 is
  * cleared): the log buffer (valid, notify at half, capture in 1 MiB units,
  * the crash, debug and capture sizes less one, the address in 4 KiB pages
- * in bits 31:12), workarounds, features, debug, the ADS address in 4 KiB
- * pages in bits 21:1, and the device and revision.
+ * in bits 31:12), workarounds (the dual queue and the timestamp counter
+ * check on leaving RC6), features, debug, the ADS address in 4 KiB pages in
+ * bits 21:1, and the device and revision.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_fwif.h
  * (GUC_CTL_LOG_PARAMS, GUC_LOG_VALID, GUC_LOG_NOTIFY_ON_HALF_FULL,
@@ -146,6 +147,8 @@
  * GUC_CTL_FEATURE, GUC_CTL_ENABLE_SLPC, GUC_CTL_ENABLE_LITE_RESTORE,
  * GUC_CTL_DEBUG, GUC_LOG_DISABLED, GUC_CTL_ADS, GUC_ADS_ADDR,
  * GUC_CTL_DEVID, GUC_CTL_MAX_DWORDS).
+ * Linux 7.2 drivers/gpu/drm/xe/xe_guc_fwif.h line 61
+ * (GUC_WA_ENABLE_TSC_CHECK_ON_RC6).
  */
 #define XE_GUC_PARAM_LOG		0U
 #define XE_GUC_PARAM_WORKAROUNDS	1U
@@ -162,6 +165,7 @@
 #define XE_GUC_LOG_CAPTURE_SHIFT	10U
 #define XE_GUC_LOG_ADDRESS_SHIFT	12U
 #define XE_GUC_WA_DUAL_QUEUE		0x00000800U
+#define XE_GUC_WA_TSC_CHECK_ON_RC6	0x00400000U
 #define XE_GUC_FEATURE_SLPC		0x00000004U
 #define XE_GUC_FEATURE_LITE_RESTORE	0x00000010U
 #define XE_GUC_DEBUG_VERBOSE_OFF	0x00000040U
@@ -659,7 +663,10 @@ struct xe_ct_message {
  * GUC_WA_KLV_NP_RD_WRITE_TO_CLEAR_RCSM_AT_CGP_LATE_RESTORE,
  * GUC_WORKAROUND_KLV_ID_BACK_TO_BACK_RCS_ENGINE_RESET,
  * GUC_WA_KLV_RESET_BB_STACK_PTR_ON_VF_SWITCH).
+ * Linux 7.2 drivers/gpu/drm/xe/abi/guc_klvs_abi.h line 497
+ * (GUC_WORKAROUND_KLV_BLOCK_INTERRUPTS_WHEN_MGSR_BLOCKED).
  */
+#define XE_GUC_WA_BLOCK_INTERRUPTS_MGSR	0x9002U
 #define XE_GUC_WA_SHADOW_TAIL_POLLING	0x9005U
 #define XE_GUC_WA_NO_MTP_ASYNC_COMPUTE	0x9007U
 #define XE_GUC_WA_RCSM_LATE_RESTORE	0x9008U
