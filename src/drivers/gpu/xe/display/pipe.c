@@ -163,7 +163,8 @@
 
 /*
  * The DDI buffer control: the enable, the die-to-die link's enable and
- * state (display 20), 10-bit data (0 in bits 19:18), the lane reversal,
+ * state (display 20; display 14 has the same two bits in the PHY's first
+ * buffer control), 10-bit data (0 in bits 19:18), the lane reversal,
  * the lanes (bits 3:1: one 0, two 1, three 4, four 3); and in the port's first
  * PHY buffer control, the PHY idle, the data width, the reversal and the
  * lanes.
@@ -1619,6 +1620,9 @@ drv_xe_pipe_transcoder_disable(
  * drivers/gpu/drm/i915/display/intel_ddi.c (mtl_ddi_enable_d2d(),
  * mtl_port_buf_ctl_program(), intel_ddi_buf_enable(),
  * intel_ddi_init_dp_buf_reg(), intel_ddi_enable_hdmi()).
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_ddi.c
+ * lines 2558 to 2585 and 3055 to 3082 (mtl_ddi_enable_d2d(),
+ * mtl_ddi_disable_d2d()).
  */
 int
 drv_xe_pipe_ddi_buffer_on(
@@ -1629,14 +1633,22 @@ drv_xe_pipe_ddi_buffer_on(
 {
 	uint32_t buffer;
 	uint32_t port;
+	uint32_t d2d;
+	uint32_t kept;
 	uint32_t last;
 	int error;
 
-	/* The die-to-die link first. */
+	/* The die-to-die link first: in the DDI buffer, or in the PHY's on display 14. */
 	buffer = XE_DDI_BUFFER + ddi * XE_DDI_BUFFER_STRIDE;
 	port = drv_xe_cx0_register(drv_xe_de_traits(de), ddi, XE_CX0_REGISTER_BUF_CTL1);
-	(void)drv_xe_de_rmw(de, buffer, 0U, XE_DDI_D2D);
-	error = drv_xe_de_wait(de, buffer, XE_DDI_D2D_STATE, XE_DDI_D2D_STATE, XE_DDI_D2D_US, &last);
+	d2d = buffer;
+	kept = XE_DDI_D2D;
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_D2D_PORT) != 0U) {
+		d2d = port;
+		kept = 0U;
+	}
+	(void)drv_xe_de_rmw(de, d2d, 0U, XE_DDI_D2D);
+	error = drv_xe_de_wait(de, d2d, XE_DDI_D2D_STATE, XE_DDI_D2D_STATE, XE_DDI_D2D_US, &last);
 	if (error != 0)
 		kern_logf("xe: pipe: DDI %u: the die-to-die link did not come up (0x%08x)\n", ddi, (unsigned)last);
 
@@ -1646,8 +1658,8 @@ drv_xe_pipe_ddi_buffer_on(
 	    XE_PORT_BUF_WIDTH_MASK | XE_PORT_BUF_DATA_MASK | XE_PORT_BUF_REVERSAL,
 	    port_buffer & (XE_PORT_BUF_WIDTH_MASK | XE_PORT_BUF_DATA_MASK | XE_PORT_BUF_REVERSAL));
 
-	/* The DDI buffer on with the link kept enabled, until the PHY leaves idle. */
-	drv_xe_de_write(de, buffer, ddi_buffer | XE_DDI_BUFFER_ON | XE_DDI_D2D);
+	/* The DDI buffer on with the link kept enabled (where it is the DDI buffer's), until the PHY leaves idle. */
+	drv_xe_de_write(de, buffer, ddi_buffer | XE_DDI_BUFFER_ON | kept);
 	error = drv_xe_de_wait(de, port, XE_PORT_BUF_IDLE, 0U, XE_DDI_BUFFER_US, &last);
 	if (error != 0) {
 		kern_logf("xe: pipe: DDI %u: the buffer did not leave idle (0x%08x)\n", ddi, (unsigned)last);
@@ -1664,6 +1676,9 @@ drv_xe_pipe_ddi_buffer_on(
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_ddi.c (intel_ddi_buf_disable(),
  * mtl_ddi_disable_d2d()).
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_ddi.c
+ * lines 2558 to 2585 and 3055 to 3082 (mtl_ddi_enable_d2d(),
+ * mtl_ddi_disable_d2d()).
  */
 void
 drv_xe_pipe_transcoder_buffer_off(
@@ -1672,6 +1687,7 @@ drv_xe_pipe_transcoder_buffer_off(
 	unsigned ddi)
 {
 	uint32_t buffer;
+	uint32_t d2d;
 	uint32_t last;
 	int error;
 
@@ -1682,9 +1698,12 @@ drv_xe_pipe_transcoder_buffer_off(
 	if (error != 0)
 		kern_logf("xe: pipe: DDI %u: the buffer did not go idle (0x%08x)\n", ddi, (unsigned)last);
 
-	/* The die-to-die link, until its state clears. */
-	(void)drv_xe_de_rmw(de, buffer, XE_DDI_D2D, 0U);
-	error = drv_xe_de_wait(de, buffer, XE_DDI_D2D_STATE, 0U, XE_DDI_D2D_US, &last);
+	/* The die-to-die link, until its state clears: in the DDI buffer, or in the PHY's on display 14. */
+	d2d = buffer;
+	if ((drv_xe_de_traits(de) & XE_DISPLAY_D2D_PORT) != 0U)
+		d2d = drv_xe_cx0_register(drv_xe_de_traits(de), ddi, XE_CX0_REGISTER_BUF_CTL1);
+	(void)drv_xe_de_rmw(de, d2d, XE_DDI_D2D, 0U);
+	error = drv_xe_de_wait(de, d2d, XE_DDI_D2D_STATE, 0U, XE_DDI_D2D_US, &last);
 	if (error != 0)
 		kern_logf("xe: pipe: DDI %u: the die-to-die link did not go down (0x%08x)\n", ddi, (unsigned)last);
 

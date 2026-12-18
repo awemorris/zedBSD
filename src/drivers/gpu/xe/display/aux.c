@@ -24,6 +24,7 @@
 
 #include "aux.h"
 #include "power-well.h"
+#include "../platform.h"
 #include <kern/kcrt.h>
 
 #include <kern/clock.h>
@@ -64,6 +65,19 @@
 #define XE_AUX_POWER_REQUEST		0x00080000U
 #define XE_AUX_FAST_SYNC		((18U - 1U) << 5)
 #define XE_AUX_SYNC			(32U - 1U)
+
+/*
+ * A display with its own registers for A and B (XE_DISPLAY_LEGACY_AB):
+ * the control of A at 0x64010 and of B 0x100 after it, the Type-C
+ * channels unchanged.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_dp_aux_regs.h lines 21 to 45 (_DPA_AUX_CH_CTL, _DPB_AUX_CH_CTL,
+ * XELPDP_DP_AUX_CH_CTL).
+ */
+#define XE_AUX_LEGACY			0x64010U
+#define XE_AUX_LEGACY_STRIDE		0x100U
+#define XE_AUX_CHANNEL_A		4U
 
 /*
  * How long the channel's power takes: display 20's AUX power has no
@@ -132,7 +146,7 @@ drv_xe_aux_init(
 {
 	uint32_t control;
 
-	/* A channel display 20 lacks. */
+	/* A channel the display lacks. */
 	control = drv_xe_aux_control(drv_xe_de_traits(de), channel);
 	if (control == 0U)
 		return EINVAL;
@@ -413,19 +427,21 @@ drv_xe_aux_unpack(
 
 /*
  * Reports a channel's control register: the Type-C channels 0 to 3, then
- * A (4) and B (5), 0x200 apart.
+ * A (4) and B (5), 0x200 apart, or at their own registers on a display
+ * with XE_DISPLAY_LEGACY_AB.
  */
 uint32_t
 drv_xe_aux_control(
 	uint32_t traits,
 	unsigned channel)
 {
-	/* Every display the driver knows places the channels as display 20 does. */
-	(void)traits;
-
-	/* A channel display 20 lacks. */
+	/* A channel the display lacks. */
 	if (channel >= XE_AUX_CHANNELS)
 		return 0U;
+
+	/* A and B of a display with registers of their own. */
+	if ((traits & XE_DISPLAY_LEGACY_AB) != 0U && channel >= XE_AUX_CHANNEL_A)
+		return XE_AUX_LEGACY + (channel - XE_AUX_CHANNEL_A) * XE_AUX_LEGACY_STRIDE;
 
 	/* Succeeded: the channel's control. */
 	return XE_AUX_REGISTERS + channel * XE_AUX_CHANNEL_STRIDE;

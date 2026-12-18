@@ -23,6 +23,7 @@
 #include "outputs.h"
 #include "ports.h"
 #include "power-well.h"
+#include "../platform.h"
 #include "../xe.h"
 #include <kern/kcrt.h>
 
@@ -92,6 +93,24 @@
 #define XE_TC_PIN_E			5U
 
 /*
+ * The pin assignment of a display whose Type-C ports have no TCSS status
+ * for it (XE_DISPLAY_TC_FIA_PIN): it is in the pin configuration of a
+ * Type-C connection's FIA, which holds two ports (the first FIA's 0x163000
+ * for TC1 and TC2, the second's 0x16e000 for TC3 and TC4), four bits per
+ * port.
+ *
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_tc.c
+ * lines 290 to 318 (get_pin_assignment()) and 489 to 503
+ * (tc_phy_load_fia_params()), intel_mg_phy_regs.h lines 140 to 149 and
+ * intel_display_regs.h lines 3195 to 3200 (PORT_TX_DFLEXPA1).
+ */
+#define XE_TC_FIA1			0x163000U
+#define XE_TC_FIA2			0x16e000U
+#define XE_TC_FIA_PIN			0x880U
+#define XE_TC_FIA_PIN_BITS		4U
+#define XE_TC_FIA_PIN_FIELD		0xfU
+
+/*
  * The waits: the PHY ready (polled each millisecond, up to 500 ms) and
  * the TCSS power state (up to 5 ms).
  *
@@ -104,6 +123,7 @@
 static int xe_tc_power(struct xe_tc *tc, int on);
 static int xe_tc_wait_ready(struct xe_tc *tc);
 static const char *xe_tc_mode_name(unsigned mode);
+static unsigned xe_tc_pin(struct xe_tc *tc);
 
 /*
  * Takes the PICA's power well for one more port.
@@ -111,6 +131,9 @@ static const char *xe_tc_mode_name(unsigned mode);
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_power_well.c
  * (xe2lpd_pica_power_well_enable()).
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display_power_map.c lines 1467 to 1582 (xelpdp_power_wells
+ * without the PICA's well, xe2lpd_power_wells with it).
  */
 int
 drv_xe_pica_get(
@@ -118,6 +141,12 @@ drv_xe_pica_get(
 {
 	uint32_t last;
 	int error;
+
+	/* A display without the well: counted, nothing written. */
+	if (pica->de != NULL && (drv_xe_de_traits(pica->de) & XE_DISPLAY_NO_PICA) != 0U) {
+		pica->users++;
+		return 0;
+	}
 
 	/* Held already. */
 	if (pica->users != 0U) {
@@ -145,6 +174,9 @@ drv_xe_pica_get(
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_power_well.c
  * (xe2lpd_pica_power_well_disable()).
+ * Values referenced: Linux 7.2 drivers/gpu/drm/i915/display/
+ * intel_display_power_map.c lines 1467 to 1582 (xelpdp_power_wells
+ * without the PICA's well, xe2lpd_power_wells with it).
  */
 void
 drv_xe_pica_put(
@@ -158,6 +190,10 @@ drv_xe_pica_put(
 		return;
 	pica->users--;
 	if (pica->users != 0U)
+		return;
+
+	/* A display without the well: nothing to turn off. */
+	if (pica->de != NULL && (drv_xe_de_traits(pica->de) & XE_DISPLAY_NO_PICA) != 0U)
 		return;
 
 	/* The last: off, and waited for. */
@@ -180,7 +216,7 @@ drv_xe_tc_init(
 	kern_memset(tc, 0, sizeof(*tc));
 	tc->de = de;
 	tc->pica = pica;
-	tc->buffer = drv_xe_cx0_base(drv_xe_de_traits(de), port->ddi);
+	tc->buffer = drv_xe_cx0_register(drv_xe_de_traits(de), port->ddi, XE_CX0_REGISTER_BUF_CTL1);
 	tc->tc = port->tc;
 	tc->legacy_port = port->legacy;
 	tc->mode = XE_TC_DISCONNECTED;
@@ -202,7 +238,6 @@ drv_xe_tc_connect(
 	unsigned live,
 	unsigned required_lanes)
 {
-	uint32_t status;
 	unsigned mode;
 	int error;
 
@@ -233,8 +268,7 @@ drv_xe_tc_connect(
 	(void)drv_xe_de_rmw(tc->de, tc->buffer, XE_TC_IO_TBT, XE_TC_OWNERSHIP);
 
 	/* The pin assignment and the lanes: a fixed connector has four. */
-	status = drv_xe_de_read(tc->de, XE_TC_STATUS + tc->tc * XE_TC_STATUS_STRIDE);
-	tc->pin = (status & XE_TC_PIN_MASK) >> XE_TC_PIN_SHIFT;
+	tc->pin = xe_tc_pin(tc);
 	tc->max_lanes = 4U;
 	if (mode == XE_TC_DP_ALT)
 		tc->max_lanes = drv_xe_tc_pin_lanes(tc->pin);
@@ -336,7 +370,7 @@ unsigned
 drv_xe_tc_pin_lanes(
 	unsigned pin)
 {
-	/* Each assignment display 20 sees. */
+	/* Each assignment the display sees. */
 	switch (pin) {
 	case XE_TC_PIN_NONE:
 		return 0U;
@@ -347,8 +381,41 @@ drv_xe_tc_pin_lanes(
 		break;
 	}
 
-	/* D, and those display 20 should not see, are two. */
+	/* D, and those the display should not see, are two. */
 	return 2U;
+}
+
+/*
+ * Reads a port's pin assignment: from the TCSS's DDI status, or on a
+ * display with XE_DISPLAY_TC_FIA_PIN from its FIA's pin configuration.
+ *
+ * Procedure referenced: Linux 7.2 drivers/gpu/drm/i915/display/intel_tc.c
+ * lines 290 to 318 (get_pin_assignment()) and 489 to 503
+ * (tc_phy_load_fia_params()).
+ */
+static unsigned
+xe_tc_pin(
+	struct xe_tc *tc)
+{
+	uint32_t status;
+	uint32_t base;
+	unsigned fia;
+	unsigned index;
+
+	/* The TCSS's DDI status. */
+	if ((drv_xe_de_traits(tc->de) & XE_DISPLAY_TC_FIA_PIN) == 0U) {
+		status = drv_xe_de_read(tc->de, XE_TC_STATUS + tc->tc * XE_TC_STATUS_STRIDE);
+		return (unsigned)((status & XE_TC_PIN_MASK) >> XE_TC_PIN_SHIFT);
+	}
+
+	/* The FIA that holds the port, two ports each. */
+	fia = tc->tc / 2U;
+	index = tc->tc % 2U;
+	base = fia == 0U ? XE_TC_FIA1 : XE_TC_FIA2;
+	status = drv_xe_de_read(tc->de, base + XE_TC_FIA_PIN);
+
+	/* Succeeded: the port's four bits. */
+	return (unsigned)((status >> (index * XE_TC_FIA_PIN_BITS)) & XE_TC_FIA_PIN_FIELD);
 }
 
 /*

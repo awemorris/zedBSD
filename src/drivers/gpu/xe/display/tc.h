@@ -40,7 +40,9 @@ struct xe_port;
 /*
  * The PICA's power well, which the Type-C ports' AUX channels and lanes
  * need, shared by every port of the display: the number of ports that
- * hold it.  Kept by the outputs, used under their lock.
+ * hold it.  Kept by the outputs, used under their lock.  On a display
+ * without the PICA's own power well (XE_DISPLAY_NO_PICA) the users are
+ * counted and nothing is written.
  */
 struct xe_pica {
 	struct xe_de *de;
