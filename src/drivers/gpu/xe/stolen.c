@@ -44,6 +44,9 @@ drv_xe_stolen_init(
 	uint64_t total;
 	uint64_t security_base;
 	uint64_t security_offset;
+	uint64_t dsm_register;
+	uint32_t bsm_low;
+	uint32_t bsm_high;
 	int error;
 
 	memory = &device->memory;
@@ -92,12 +95,28 @@ drv_xe_stolen_init(
 		}
 	}
 
+	/*
+	 * Where the data stolen memory lies in system memory: the PCI
+	 * function's base, which the loader's framebuffer may be named by
+	 * instead of BAR 2.  A base the device does not give stays 0.  The
+	 * device's own register is read to be shown beside it.
+	 */
+	memory->stolen_physical_base = 0U;
+	bsm_low = 0U;
+	bsm_high = 0U;
+	if (drv_pci_device_config_read32(device->pci, XE_PCI_BSM_LOW, &bsm_low) == 0 &&
+	    drv_pci_device_config_read32(device->pci, XE_PCI_BSM_HIGH, &bsm_high) == 0)
+		memory->stolen_physical_base = (bsm_low & XE_PCI_BSM_MASK) | ((uint64_t)bsm_high << 32);
+	dsm_register = xe_stolen_read64(&primary->mmio, XE_REG_DSMBASE) & XE_DSMBASE_MASK;
+
 	/* Starts the stolen memory with nothing used. */
 	drv_xe_range_set_init(&memory->stolen, 0U, memory->stolen_bytes);
 
-	kern_logf("xe: stolen memory: %llu MiB at bus 0x%llx, %llu MiB of it the microcontrollers'\n",
+	kern_logf("xe: stolen memory: %llu MiB at bus 0x%llx (DSM at 0x%llx in memory, the device's register 0x%llx), %llu MiB of it the microcontrollers'\n",
 	    (unsigned long long)(total / (1024U * 1024U)),
 	    (unsigned long long)memory->stolen_bus_base,
+	    (unsigned long long)memory->stolen_physical_base,
+	    (unsigned long long)dsm_register,
 	    (unsigned long long)(memory->stolen_reserved_bytes / (1024U * 1024U)));
 
 	/* Succeeded: the stolen memory is known. */

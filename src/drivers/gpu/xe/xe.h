@@ -116,6 +116,14 @@ struct xe_firmware_plane {
 	unsigned pipe;
 	uint64_t ggtt_address;
 	uint64_t bytes;
+
+	/*
+	 * The offset into the data stolen memory the plane's first GGTT entry
+	 * names, where the entry is present and marked device memory
+	 * (stolen_known is then 1).
+	 */
+	uint64_t stolen_offset;
+	unsigned stolen_known;
 };
 
 /*
@@ -171,6 +179,9 @@ struct xe_memory {
 	uint64_t stolen_bus_base;
 	uint64_t stolen_bytes;
 	uint64_t stolen_reserved_bytes;
+
+	/* Where the data stolen memory lies in system memory (0 when the device does not say). */
+	uint64_t stolen_physical_base;
 	struct xe_range_set stolen;
 
 	/* The mapped GGTT table, its used ranges and the lock over both. */

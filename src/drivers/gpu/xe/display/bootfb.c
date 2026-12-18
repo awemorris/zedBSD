@@ -302,6 +302,7 @@ static void xe_bootfb_user_follow(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_clock_locked(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_adopted_locked(struct xe_device *device, struct xe_bootfb *bootfb);
+static int xe_bootfb_locate(const struct xe_memory *memory, struct xe_bootfb_layout *layout);
 
 /*
  * Prepares the display on the firmware's framebuffer while the device is
@@ -325,7 +326,7 @@ drv_xe_bootfb_init(
 	struct xe_panel_sink *sink;
 	struct xe_bootfb *bootfb;
 	uint32_t refreshes[XE_NATIVE_REFRESHES];
-	int inside;
+	uint64_t loader_physical;
 	int overlay_error;
 	int error;
 
@@ -363,18 +364,13 @@ drv_xe_bootfb_init(
 
 	/*
 	 * The framebuffer is this device's when it lies in the usable stolen
-	 * memory BAR 2 shows; one elsewhere is another device's picture.  The
-	 * bus and the CPU see BAR 2 at the same address on this platform.
+	 * memory, which the loader names by BAR 2's address or by the memory's
+	 * own; the layout is then moved to the address the CPU reaches it at.
 	 */
-	inside = drv_xe_bootfb_inside(&layout, memory->stolen_bus_base, memory->stolen_bytes);
-	if (!inside) {
-		kern_logf("xe: bootfb: the framebuffer at 0x%llx (%llu bytes) is not in the stolen memory at 0x%llx (%llu bytes); no display\n",
-		    (unsigned long long)layout.fb_physical,
-		    (unsigned long long)layout.fb_bytes,
-		    (unsigned long long)memory->stolen_bus_base,
-		    (unsigned long long)memory->stolen_bytes);
-		return ENXIO;
-	}
+	loader_physical = layout.fb_physical;
+	error = xe_bootfb_locate(memory, &layout);
+	if (error != 0)
+		return error;
 
 	/* Allocates the display. */
 	bootfb = kern_calloc(1U, sizeof(*bootfb));
@@ -472,16 +468,68 @@ drv_xe_bootfb_init(
 	if (error == 0)
 		(void)drv_xe_outputs_init(device);
 
-	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
+	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (loader's 0x%llx, stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
 	    layout.width,
 	    layout.height,
 	    (unsigned long long)layout.fb_physical,
+	    (unsigned long long)loader_physical,
 	    (unsigned long long)(layout.fb_physical - memory->stolen_bus_base),
 	    layout.fb_stride_bytes,
 	    (layout.rgbx != 0) ? "RGBX" : "BGRX");
 
 	/* Succeeded: the node can show the desktop. */
 	return 0;
+}
+
+/*
+ * Finds the framebuffer the loader named in the stolen memory, and moves
+ * the layout to the address the CPU reaches it at (BAR 2's view).
+ *
+ * The loader names it by BAR 2's address where the firmware reports the
+ * device's aperture, and by the memory's own address where it reports the
+ * memory the stolen range is made of.  Returns 0, or ENXIO when the
+ * framebuffer is in neither or the first plane's pages disagree with where
+ * the memory's own address puts it.
+ */
+static int
+xe_bootfb_locate(
+	const struct xe_memory *memory,
+	struct xe_bootfb_layout *layout)
+{
+	uint64_t offset;
+
+	/* The loader named the stolen memory through BAR 2: the layout is already the CPU's. */
+	if (drv_xe_bootfb_inside(layout, memory->stolen_bus_base, memory->stolen_bytes))
+		return 0;
+
+	/* The loader named the memory itself: the same offset into the stolen memory, seen through BAR 2. */
+	if (memory->stolen_physical_base != 0U &&
+	    drv_xe_bootfb_inside(layout, memory->stolen_physical_base, memory->stolen_bytes)) {
+		offset = layout->fb_physical - memory->stolen_physical_base;
+
+		/* The plane that scans it out must name the same pages. */
+		if (memory->plane_count != 0U &&
+		    memory->planes[0].stolen_known != 0U &&
+		    (memory->planes[0].stolen_offset & ~((uint64_t)XE_PAGE_BYTES - 1U)) != (offset & ~((uint64_t)XE_PAGE_BYTES - 1U))) {
+			kern_logf("xe: bootfb: the framebuffer at 0x%llx is at offset 0x%llx of the stolen memory, but the firmware's plane names offset 0x%llx; no display\n",
+			    (unsigned long long)layout->fb_physical,
+			    (unsigned long long)offset,
+			    (unsigned long long)memory->planes[0].stolen_offset);
+			return ENXIO;
+		}
+
+		layout->fb_physical = memory->stolen_bus_base + offset;
+		return 0;
+	}
+
+	/* Anywhere else is another device's picture. */
+	kern_logf("xe: bootfb: the framebuffer at 0x%llx (%llu bytes) is not in the stolen memory at 0x%llx (in memory 0x%llx, %llu bytes); no display\n",
+	    (unsigned long long)layout->fb_physical,
+	    (unsigned long long)layout->fb_bytes,
+	    (unsigned long long)memory->stolen_bus_base,
+	    (unsigned long long)memory->stolen_physical_base,
+	    (unsigned long long)memory->stolen_bytes);
+	return ENXIO;
 }
 
 /*
