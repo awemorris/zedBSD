@@ -130,6 +130,7 @@ xe_texture_write_one(
 	uint32_t rss_offset;
 	uint32_t state_offset;
 	uint32_t border_offset;
+	uint32_t resource_mocs;
 	uint64_t va;
 	int error;
 
@@ -143,9 +144,12 @@ xe_texture_write_one(
 	if (descriptor->view == NULL) {
 		texel = descriptor->texel;
 		va = 0U;
-		if (texel->buffer != NULL)
+		resource_mocs = mocs;
+		if (texel->buffer != NULL) {
 			va = drv_xe_gfx_memory_va(texel->buffer->memory, texel->buffer->offset + texel->offset);
-		error = drv_xe_gfx_buffer_surface_write(rss, texel, va, mocs);
+			resource_mocs = drv_xe_gfx_memory_mocs(texel->buffer->memory, mocs);
+		}
+		error = drv_xe_gfx_buffer_surface_write(rss, texel, va, resource_mocs);
 		if (error != 0) {
 			kern_logf("xe: vk: %s shader: texel buffer %u cannot be read (error %d)\n", textures->stage, texture, error);
 			return error;
@@ -158,7 +162,8 @@ xe_texture_write_one(
 	/* The levels and layers the view shows, at the image's address. */
 	drv_xe_gfx_view_range(descriptor->view, &range);
 	va = drv_xe_gfx_memory_va(descriptor->view->image->memory, descriptor->view->image->offset);
-	error = drv_xe_gfx_image_surface_write(rss, descriptor->view->image, va, &range, mocs);
+	resource_mocs = drv_xe_gfx_memory_mocs(descriptor->view->image->memory, mocs);
+	error = drv_xe_gfx_image_surface_write(rss, descriptor->view->image, va, &range, resource_mocs);
 	if (error != 0) {
 		kern_logf("xe: vk: %s shader: image %u cannot be sampled (error %d)\n", textures->stage, texture, error);
 		return error;

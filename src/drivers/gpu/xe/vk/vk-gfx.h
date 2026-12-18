@@ -191,6 +191,17 @@ struct xe_gfx_memory {
 	unsigned write_combine;
 
 	/*
+	 * Nonzero for memory another process or the display also reads or
+	 * writes: an import of another open's resource, or an allocation
+	 * declared for export.  The executor's commands then name it with
+	 * external_mocs, the device's MOCS for shared memory (write-through
+	 * past the GPU's caches where the display needs it), instead of the
+	 * MOCS of its own state.
+	 */
+	unsigned external;
+	uint32_t external_mocs;
+
+	/*
 	 * The NV12 pictures bound to the allocation, and where the first one
 	 * lies: an export of the blob describes it when it is the only one
 	 * (drv_xe_render_describe_nv12).  The record outlives the image, as
@@ -1221,6 +1232,30 @@ int drv_xe_gfx_rec_dispatch(struct xe_vk_session *session, uint32_t opcode, stru
 uint8_t *drv_xe_gfx_memory_cpu(struct xe_gfx_memory *memory, uint64_t offset, uint64_t bytes);
 void drv_xe_gfx_memory_release(struct xe_gfx_memory *memory);
 uint64_t drv_xe_gfx_memory_va(struct xe_gfx_memory *memory, uint64_t offset);
+
+/*
+ * Returns the MOCS the executor's commands name a resource of memory
+ * with: memory's external_mocs when it is shared with another process or
+ * the display (struct xe_gfx_memory's external), else mocs, the caller's
+ * MOCS for the executor's own.
+ *
+ * memory: NULL (a resource not bound) or an allocation.  Cannot fail.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_mocs: an
+ * external buffer object takes the device's external MOCS).
+ */
+static inline uint32_t
+drv_xe_gfx_memory_mocs(
+	const struct xe_gfx_memory *memory,
+	uint32_t mocs)
+{
+	/* Shared memory takes the device's external MOCS. */
+	if (memory != NULL && memory->external != 0U)
+		return memory->external_mocs;
+
+	/* Succeeded: the executor's own memory takes the caller's. */
+	return mocs;
+}
 void drv_xe_gfx_memory_flush(const struct xe_gfx_memory *memory, const void *address, uint64_t bytes);
 
 /*
