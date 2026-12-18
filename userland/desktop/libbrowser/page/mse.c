@@ -494,13 +494,16 @@ mse_buffer_append(
 	int inserted;
 	int any;
 	int in_segment;
+	int offset_finite;
+	int window_open;
 
 	/* Refuses missing arguments and ones that are not times. */
 	if (buffer == NULL || append == NULL)
 		return EINVAL;
 	if (bytes == NULL && length > 0U)
 		return EINVAL;
-	if (!isfinite(append->timestamp_offset))
+	offset_finite = isfinite(append->timestamp_offset);
+	if (!offset_finite)
 		return EINVAL;
 	if (!(append->window_start >= 0.0))
 		return EINVAL;
@@ -517,7 +520,8 @@ mse_buffer_append(
 	/* The times the frames get: the offset and the append window in microseconds. */
 	limits.offset = mse_us(append->timestamp_offset);
 	limits.window_start = mse_us(append->window_start);
-	if (isinf(append->window_end))
+	window_open = isinf(append->window_end);
+	if (window_open)
 		limits.window_end = INT64_MAX;
 	else
 		limits.window_end = mse_us(append->window_end);
@@ -1707,6 +1711,7 @@ mse_generation_find(
 	size_t i;
 	unsigned kind;
 	int same;
+	int equal;
 
 	/* Each entry of the table. */
 	for (i = 0; i < buffer->generation_count; i++) {
@@ -1719,7 +1724,10 @@ mse_generation_find(
 				same = 0;
 				break;
 			}
-			if (has[kind] && !mse_tracks_equal(&entry->tracks[kind], tracks[kind])) {
+			if (!has[kind])
+				continue;
+			equal = mse_tracks_equal(&entry->tracks[kind], tracks[kind]);
+			if (!equal) {
 				same = 0;
 				break;
 			}
@@ -1924,6 +1932,7 @@ mse_evict_front(
 	int played;
 	int read_already;
 	int outside;
+	int fits;
 	int error;
 
 	/* The position in microseconds (a position past the limit counts as the limit). */
@@ -1931,10 +1940,15 @@ mse_evict_front(
 
 	/* The buffered ranges, which tell whether a group lies where the position is. */
 	error = mse_track_rebuild(track);
-	ranges_ok = error == 0;
+	ranges_ok = 0;
+	if (error == 0)
+		ranges_ok = 1;
 
 	/* Takes the front groups while room is wanted. */
-	while (track->count > 0U && !mse_fits(buffer, incoming)) {
+	while (track->count > 0U) {
+		fits = mse_fits(buffer, incoming);
+		if (fits)
+			break;
 		end = mse_track_gop_end(track, 0);
 
 		/* The group must be over: every frame ends at or before the position. */
@@ -2005,10 +2019,14 @@ mse_evict_back(
 	int have_position;
 	int have_chosen;
 	int found_in_range;
+	int fits;
 	int error;
 
 	/* Goes on while room is wanted and a range can give some. */
-	while (!mse_fits(buffer, incoming)) {
+	for (;;) {
+		fits = mse_fits(buffer, incoming);
+		if (fits)
+			break;
 		before = track->count;
 
 		/* The ranges as they are now. */
@@ -2051,7 +2069,11 @@ mse_evict_back(
 		range_end = track->ranges.items[2U * chosen + 1U];
 
 		/* Takes the range's last groups while room is wanted. */
-		while (!mse_fits(buffer, incoming)) {
+		for (;;) {
+			fits = mse_fits(buffer, incoming);
+			if (fits)
+				break;
+
 			/* The first and the last frame of the range in decode order. */
 			found_in_range = 0;
 			first_index = 0;
