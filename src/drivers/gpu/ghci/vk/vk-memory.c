@@ -618,7 +618,11 @@ local_clear(
 	if (error != 0)
 		return (uint32_t)VK_ERROR_OUT_OF_DEVICE_MEMORY;
 
-	/* The zeroes are in memory before the client has it: the ticket passes, or a reset ends it. */
+	/*
+	 * The zeroes are in memory before the client has it: the ticket
+	 * passes (the service thread takes a fence whose interrupt was lost),
+	 * or a reset ends it (the hang check, for a fence never written).
+	 */
 	for (;;) {
 		error = ghci_cp_wait(session->device, &ticket, CLEAR_WAIT_MS);
 		if (error != ETIMEDOUT)

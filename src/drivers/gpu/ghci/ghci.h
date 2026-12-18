@@ -769,6 +769,7 @@ struct ghci_display {
 	 * its missing record was reported.
 	 */
 	unsigned underflows_logged;
+	uint64_t events_lost;
 	uint32_t watch_value[2];
 	uint64_t watch_tick[2];
 	int watch_logged[2];
@@ -952,7 +953,8 @@ struct ghci_device {
 	 * the gate; recovery_generation stamps the fault records and
 	 * gate_generation wakes the gate when a recovery ends.  fault_count
 	 * counts every fault and watchdog the handler saw, fence_interrupts
-	 * every fence interrupt.  The records are the faults the service
+	 * every fence interrupt, and fence_polled every completion the
+	 * service thread took from the fence page without its interrupt.  The records are the faults the service
 	 * thread has not taken yet.
 	 */
 	enum ghci_device_state state;
@@ -965,6 +967,7 @@ struct ghci_device {
 	uint64_t gate_generation;
 	unsigned fault_count;
 	unsigned fence_interrupts;
+	unsigned fence_polled;
 	struct ghci_fault_record faults[GHCI_FAULT_RECORDS];
 	unsigned fault_records;
 	unsigned faults_dropped;
@@ -1041,6 +1044,8 @@ int ghci_cp_fw_start(struct ghci_device *device);
 int ghci_cp_run(struct ghci_device *device);
 void ghci_cp_ctrl_write(struct ghci_device *device);
 void ghci_cp_irq_enable(struct ghci_device *device);
+void ghci_cp_fence_poll(struct ghci_device *device);
+void ghci_cp_log_isolate(struct ghci_device *device, unsigned slot, const struct ghci_ticket *last);
 int ghci_cp_interrupt(void *argument);
 
 int ghci_service_start(struct ghci_device *device);

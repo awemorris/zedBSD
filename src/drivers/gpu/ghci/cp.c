@@ -1192,6 +1192,13 @@ ghci_cp_interrupt(
 	if (!device->polled)
 		ghci_write(device, GHCI_REG_IRQ_ENABLE, mask);
 
+	/*
+	 * Reads IRQ_STATUS back: the writes above are posted, and a read
+	 * does not return before they reached the device, so that the fence
+	 * page read after it is read with the acknowledgement done.
+	 */
+	(void)ghci_read(device, GHCI_REG_IRQ_STATUS);
+
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* Nothing of the GPU's to serve: another device's interrupt on a shared line, or a quiet poll. */
@@ -1680,6 +1687,126 @@ take_fence(
 	}
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
+}
+
+/*
+ * Takes a fence the fence page holds and no interrupt reported, so that
+ * a completion whose interrupt was lost does not wait for the next one.
+ * The service thread calls it every round.  The page is read first, then
+ * FAULT and WATCHDOG (not cleared): with either latched the fence is left
+ * to the recovery.  The completed fence moves only on while no recovery
+ * runs and the device is not lost, and only on a newer value.
+ */
+void
+ghci_cp_fence_poll(
+	struct ghci_device *device)
+{
+	unsigned long irq;
+	uint64_t word;
+	uint64_t completed;
+	uint32_t status;
+	uint32_t enable;
+	uint32_t last;
+	unsigned count;
+	unsigned interrupts;
+	int taken;
+
+	/* The fence the device wrote, then the faults that latched since. */
+	word = ghci_fence_read(device);
+	status = ghci_read(device, GHCI_REG_IRQ_STATUS);
+	if ((status & IRQ_RECOVER) != 0U)
+		return;
+
+	/* Moves the completed fence on, unless a recovery runs or the device is lost. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	taken = 0;
+	count = 0U;
+	completed = device->completed;
+	interrupts = device->fence_interrupts;
+	if (!device->recovering &&
+	    device->state != GHCI_STATE_LOST &&
+	    word != completed &&
+	    ghci_fence64_passed(word, completed)) {
+		device->completed = word;
+		device->service_work |= GHCI_WORK_RECLAIM;
+		device->fence_polled++;
+		count = device->fence_polled;
+		taken = 1;
+	}
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* Nothing the interrupt missed. */
+	if (!taken)
+		return;
+
+	/* The first ten times, and then one in a hundred, say what the registers held. */
+	if (count <= 10U || count % 100U == 0U) {
+		enable = ghci_read(device, GHCI_REG_IRQ_ENABLE);
+		last = ghci_read(device, GHCI_REG_FENCE_LAST);
+		kern_logf("ghci: %s: fence %llu passed without its interrupt (completed %llu, irq status %08x, enable %08x, fence_last %08x, interrupts %u, taken %u)\n",
+		    device->name,
+		    (unsigned long long)word,
+		    (unsigned long long)completed,
+		    (unsigned)status,
+		    (unsigned)enable,
+		    (unsigned)last,
+		    interrupts,
+		    count);
+	}
+
+	/* Wakes whoever waits for a ticket or for the ring's room. */
+	waitq_wake_all(&device->fence_wake);
+	waitq_wake_all(&device->ring_wake);
+}
+
+/*
+ * Logs what the device and the driver hold when a session is isolated:
+ * the session's last submission, the completed and issued fences, the
+ * fence page, the interrupt registers, the ring's indices and the
+ * interrupts counted.
+ */
+void
+ghci_cp_log_isolate(
+	struct ghci_device *device,
+	unsigned slot,
+	const struct ghci_ticket *last)
+{
+	unsigned long irq;
+	uint64_t completed;
+	uint64_t issued;
+	uint64_t word;
+	unsigned interrupts;
+	unsigned polled;
+
+	/* The driver's side, under the interrupt's lock. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	completed = device->completed;
+	issued = device->issued;
+	interrupts = device->fence_interrupts;
+	polled = device->fence_polled;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* The device's side. */
+	word = ghci_fence_read(device);
+	kern_logf("ghci: %s: isolating session %u: last seq %llu gen %llu, completed %llu, page %llu, issued %llu, irq status %08x enable %08x, rptr %u wptr %u, fence_last %08x, interrupts %u, polled %u\n",
+	    device->name,
+	    slot,
+	    (unsigned long long)last->seq,
+	    (unsigned long long)last->generation,
+	    (unsigned long long)completed,
+	    (unsigned long long)word,
+	    (unsigned long long)issued,
+	    (unsigned)ghci_read(device, GHCI_REG_IRQ_STATUS),
+	    (unsigned)ghci_read(device, GHCI_REG_IRQ_ENABLE),
+	    (unsigned)ghci_read(device, GHCI_REG_RING_RPTR),
+	    (unsigned)ghci_read(device, GHCI_REG_RING_WPTR),
+	    (unsigned)ghci_read(device, GHCI_REG_FENCE_LAST),
+	    interrupts,
+	    polled);
 }
 
 /* Logs the registers that say where the processor stopped. */

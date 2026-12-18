@@ -2029,10 +2029,11 @@ record_clear(
 }
 
 /*
- * Waits for a map's fence, again while it is not answered (the hang
- * check ends a fence that never comes).  The caller holds no lock of the
- * device.  Returns 0 once it passed, or EIO when a reset or the loss of
- * the device ended it.
+ * Waits for a map's fence, again while it is not answered (the service
+ * thread takes a fence the page holds whose interrupt was lost, and its
+ * hang check ends a fence the device never writes).  The caller holds
+ * no lock of the device.  Returns 0 once it passed, or EIO when a reset
+ * or the loss of the device ended it.
  */
 static int
 map_wait(
