@@ -1327,6 +1327,7 @@ KERN_SOURCES += \
 	src/drivers/platform/pcat/graphics/backend.c \
 	src/drivers/platform/pcat/graphics/font.c \
 	src/drivers/platform/pcat/graphics/text.c \
+	src/drivers/platform/pcat/graphics/early-screen.c \
 	src/drivers/platform/pcat/graphics/splash.c
 KERN_MANPAGES += graphics-pcat
 endif

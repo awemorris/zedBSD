@@ -825,7 +825,7 @@ log_early_console(void)
 	length = kern_strlen(text);
 
 	/* The lines, between two lines that name them. */
-	kern_logf("hal: the early console's lines follow (%u bytes, %u not kept)\n",
+	kern_logf_debug(KERN_LOG_CLASS_HAL, "hal: the early console's lines follow (%u bytes, %u not kept)\n",
 	    (unsigned)length, lost != NULL ? (unsigned)*lost : 0U);
 	error = kern_log_write_unblocked(text, length);
 	if (error != 0)
@@ -834,7 +834,7 @@ log_early_console(void)
 	/* The closing line starts on a line of its own. */
 	if (error == 0 && text[length - 1U] != '\n')
 		(void)kern_log_write_unblocked("\n", 1U);
-	kern_logf("hal: end of the early console's lines\n");
+	kern_logf_debug(KERN_LOG_CLASS_HAL, "hal: end of the early console's lines\n");
 }
 
 /* Probes the NVMe namespaces and the SATA disks behind AHCI. */

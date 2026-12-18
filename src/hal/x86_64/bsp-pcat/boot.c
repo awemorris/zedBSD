@@ -514,6 +514,11 @@ hal_get_arch_handoff(
 		return (void *)(uintptr_t)early_lost;
 	}
 
+	/* Exposes the early console's screen: its cells, cursor and framebuffer. */
+	match = handoff_name_is(name, "pcat.early-screen");
+	if (match)
+		return (void *)(uintptr_t)pcat_cons_early_screen();
+
 	/* Exposes the RSDP address that ACPI discovery accepted. */
 	match = handoff_name_is(name, "acpi.rsdp");
 	if (match) {

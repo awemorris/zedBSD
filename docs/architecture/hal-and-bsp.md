@@ -102,6 +102,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   no screen) draw through the same routine without being recorded again.
   On the PC/AT, what the early console printed before the handover is kept in a
   copy that the kernel adds to the log once (`hal_get_arch_handoff("pcat.console-log")`).
+  The early console's grid itself (its cells, cursor and the framebuffer it draws on) is handed over as `pcat.early-screen`, a record that keeps changing while the early console prints and is read through its sequence; the kernel's text console goes on from it at the top left of the screen without clearing it.
 - **Boot messages**: the HAL's lines start with `hal: ` and read as short
   lower case English sentences, as the kernel's do (`hal: starting the HAL`,
   `hal: 32443 MiB of RAM is usable`, `hal: 16 CPUs started, timestamps agree

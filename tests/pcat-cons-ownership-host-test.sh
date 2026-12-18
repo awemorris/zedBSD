@@ -7,7 +7,7 @@
 #
 # Builds tests/pcat-cons-ownership-host-test.c with the real
 # src/hal/x86_64/bsp-pcat/cons.c (-DKERN_CONSOLE_OUTPUT_TEST) and runs the
-# cases T1..T11 one process each under timeout, then checks that the stopping
+# cases T1..T17 one process each under timeout, then checks that the stopping
 # paths call pcat_cons_output_abandon() and the fatal reports call
 # pcat_cons_output_fatal() (S1).  The last line is "pcat-cons-ownership: PASS"
 # or "pcat-cons-ownership: FAIL (n)"; the exit status is 1 on any failure.
@@ -36,7 +36,7 @@ WORK=${1:-${TMPDIR:-$ROOT/build/tmp}/pcat-cons-ownership}
 CASE_TIMEOUT=${CASE_TIMEOUT:-20}
 mkdir -p "$WORK"
 CONS=${CONS_C:-$ROOT/src/hal/x86_64/bsp-pcat/cons.c}
-CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11"
+CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17"
 
 # build_cons CONS_C OUT: compiles the test against that cons.c.
 build_cons() {
@@ -170,6 +170,18 @@ mutate M9 's/while \(start < early_log\.used\)\n\t\tputc_locked\(\(unsigned char
 mutate M10 's/\tdrv_pcat_splash_stop\(\);\n//'
 # M11: the console stays suspended after the reveal (T6, T8).
 mutate M11 's/__atomic_store_n\(&console_suspended, 0, __ATOMIC_RELEASE\);/(void)0;/'
+
+
+# M12: a recursion does not make the sequence odd (T13).
+mutate M12 's/\t\t\tearly_screen_enter_locked\(\);\n\t\t\treturn token;/\t\t\tif (depth == 0)\n\t\t\t\tearly_screen_enter_locked();\n\t\t\treturn token;/'
+# M13: the release does not publish the cursor (T12, T16).
+mutate M13 's/\t__atomic_store_n\(&early_screen\.cursor_row, cursor_row, __ATOMIC_RELAXED\);\n\t__atomic_store_n\(&early_screen\.cursor_column, cursor_column, __ATOMIC_RELAXED\);\n//'
+# M14: the release makes the sequence the next value, not the next even one (T13).
+mutate M14 's/\(sequence \| 1U\) \+ 1U,/sequence + 1U,/'
+# M15: the entry always adds one, also to an odd sequence (T13).
+mutate M15 's/if \(\(sequence & 1U\) == 0U\) \{\n\t\t__atomic_store_n\(&early_screen\.sequence,/if (1) {\n\t\t__atomic_store_n(&early_screen.sequence,/'
+# M16: the height of the framebuffer is not compared (T17).
+mutate M16 's/\tif \(candidate->height < PCAT_CONS_ROWS \* PCAT_VGAFONT_HEIGHT\)\n\t\treturn 0;\n//'
 
 echo "mutations: $n run, $survived survived"
 [ "$survived" = 0 ]

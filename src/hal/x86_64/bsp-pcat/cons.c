@@ -26,6 +26,7 @@
 #include "../defs.h"
 #include "../irq.h"
 #include "bootloader/include/amd64-handoff.h"
+#include "drivers/platform/pcat/graphics/early-screen.h"
 #include "drivers/platform/pcat/graphics/vgafont.h"
 #include "drivers/platform/pcat/graphics/splash.h"
 #include "early-log.h"
@@ -70,10 +71,19 @@ static volatile uint32_t *framebuffer_pixels;
  * where the kernel's own console starts, so that the screen does not jump
  * when the kernel takes over.
  */
-#define PCAT_CONS_COLUMNS	80U
-#define PCAT_CONS_ROWS		30U
+#define PCAT_CONS_COLUMNS	PCAT_EARLY_SCREEN_COLUMNS
+#define PCAT_CONS_ROWS		PCAT_EARLY_SCREEN_ROWS
 
-static uint16_t framebuffer_cells[PCAT_CONS_ROWS * PCAT_CONS_COLUMNS];
+/*
+ * What the early console drew: the cells (the shadow of the screen), the
+ * cursor and the framebuffer it drew on.  The kernel's text console reads it
+ * once, through the handoff "pcat.early-screen", to go on from the same
+ * screen.  The cells, the cursor and drawn change only under the console's
+ * output ownership and only with sequence odd (early_screen_enter_locked()
+ * and early_screen_leave_locked()); the identity fields are written once,
+ * when the console is initialized.  It is zero until then.
+ */
+static struct pcat_early_screen early_screen;
 static unsigned framebuffer_x;
 static unsigned framebuffer_y;
 static unsigned drawn_cursor_row;
@@ -131,6 +141,9 @@ static const uint32_t vga_palette[16] = {
 
 #ifdef KERN_CONSOLE_OUTPUT_TEST
 static struct zbl6_framebuffer console_test_framebuffer;
+
+/* The simulated VGA text memory, so that the host test does not touch the real one. */
+static volatile uint16_t console_test_vga[PCAT_CONS_ROWS * PCAT_CONS_COLUMNS];
 #endif
 
 static int console_interrupt_disable(void);
@@ -160,6 +173,10 @@ static int debug_hal_boot(void);
 static int text_has(const char *text, const char *word, unsigned length);
 static void quiet_panel_locked(void);
 static void reveal_fatal_locked(void);
+static int framebuffer_usable(const struct zbl6_framebuffer *candidate);
+static void early_screen_describe_locked(void);
+static void early_screen_enter_locked(void);
+static void early_screen_leave_locked(void);
 
 /*
  * Acquires recursive console-output ownership.
@@ -471,8 +488,14 @@ console_test_install(
 	console_test_framebuffer.stride = width;
 	console_test_framebuffer.format = ZBL6_FRAMEBUFFER_BGRX8888;
 	framebuffer = &console_test_framebuffer;
-	framebuffer_pixels = pixels;
+	framebuffer_pixels = NULL;
+	if (framebuffer_usable(&console_test_framebuffer))
+		framebuffer_pixels = pixels;
+	vga_memory = console_test_vga;
+	early_screen.version = PCAT_EARLY_SCREEN_VERSION;
 	place_console_locked();
+	if (framebuffer_pixels != NULL)
+		early_screen_describe_locked();
 	framebuffer_cursor_drawn = 0;
 	console_suspended = 0;
 	reset_locked();
@@ -563,7 +586,7 @@ pcat_console_output_test_cell(
 	/* Reports the shadow cell, or 0 outside the geometry. */
 	if (row >= PCAT_CONS_ROWS || column >= PCAT_CONS_COLUMNS)
 		return 0;
-	return framebuffer_cells[row * PCAT_CONS_COLUMNS + column];
+	return early_screen.cells[row * PCAT_CONS_COLUMNS + column];
 }
 
 /*
@@ -619,6 +642,29 @@ pcat_console_output_test_state(
 	/* Reports whether the captured fixture state is valid. */
 	return valid;
 }
+
+/*
+ * Reports the record the early console keeps of its screen.
+ */
+const struct pcat_early_screen *
+pcat_console_output_test_early_screen(
+	void)
+{
+	/* The record is the console's own; the test only reads it. */
+	return &early_screen;
+}
+
+/*
+ * Puts the record's sequence at the given value without the ownership's
+ * rules, to drive its odd and even cases.
+ */
+void
+pcat_console_output_test_set_sequence(
+	uint32_t value)
+{
+	/* Stores the value as the console's own writes do. */
+	__atomic_store_n(&early_screen.sequence, value, __ATOMIC_RELAXED);
+}
 #endif
 
 #ifdef KERN_INPUT_OWNERSHIP_TEST
@@ -642,23 +688,20 @@ prekern_pcat_cons_init(
 
 	/* Acquires output ownership before selecting the rendering backend. */
 	token = console_output_lock();
+	early_screen.version = PCAT_EARLY_SCREEN_VERSION;
 	early_debug_shown = debug_hal_boot();
 	framebuffer = bsp_boot_framebuffer();
 	framebuffer_pixels = NULL;
 	framebuffer_cursor_drawn = 0;
 
 	/* Selects a valid firmware framebuffer large enough for the console. */
-	if (framebuffer != NULL &&
-	    framebuffer->width >= PCAT_CONS_COLUMNS * 8U &&
-	    framebuffer->height >= PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT &&
-	    framebuffer->stride >= framebuffer->width &&
-	    (uint64_t)framebuffer->stride * framebuffer->height <=
-	    framebuffer->size / sizeof(*framebuffer_pixels)) {
+	if (framebuffer_usable(framebuffer)) {
 		aligned = framebuffer->physical_base & ~0x1fffffULL;
 		offset = framebuffer->physical_base - aligned;
 		framebuffer_pixels = (volatile uint32_t *)(uintptr_t)
 		    (ZBL6_FRAMEBUFFER_VIRTUAL_BASE + offset);
 		place_console_locked();
+		early_screen_describe_locked();
 
 		/*
 		 * A quiet boot (kmsg=quiet, ws035-p097) keeps the loader's logo:
@@ -703,6 +746,136 @@ place_console_locked(
 	/* The kernel's console also starts at the top left corner. */
 	framebuffer_x = 0;
 	framebuffer_y = 0;
+}
+
+/*
+ * Reports whether the firmware framebuffer is one the console can draw on:
+ * at least as large as the text area, with a stride that holds a row, and
+ * mapped memory that holds every row.
+ */
+static int
+framebuffer_usable(
+	const struct zbl6_framebuffer *candidate)
+{
+	/* Refuses a missing framebuffer. */
+	if (candidate == NULL)
+		return 0;
+
+	/* Refuses one smaller than the text area. */
+	if (candidate->width < PCAT_CONS_COLUMNS * 8U)
+		return 0;
+	if (candidate->height < PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT)
+		return 0;
+
+	/* Refuses a stride shorter than a row. */
+	if (candidate->stride < candidate->width)
+		return 0;
+
+	/* Refuses one whose rows do not fit the memory it names. */
+	if ((uint64_t)candidate->stride * candidate->height >
+	    candidate->size / sizeof(uint32_t))
+		return 0;
+
+	return 1;
+}
+
+/*
+ * Writes into the record which framebuffer the early console draws on, or
+ * zeros when it draws on none.  The caller holds the output ownership.
+ */
+static void
+early_screen_describe_locked(
+	void)
+{
+	/* Describes the framebuffer the cells are drawn on. */
+	if (framebuffer != NULL && framebuffer_pixels != NULL) {
+		early_screen.origin_x = framebuffer_x;
+		early_screen.origin_y = framebuffer_y;
+		early_screen.physical = framebuffer->physical_base;
+		early_screen.width = framebuffer->width;
+		early_screen.height = framebuffer->height;
+		early_screen.stride = framebuffer->stride;
+		if (framebuffer->format == ZBL6_FRAMEBUFFER_RGBX8888) {
+			early_screen.rgbx = 1U;
+		} else {
+			early_screen.rgbx = 0U;
+		}
+		return;
+	}
+
+	/* Says that nothing is drawn. */
+	early_screen.origin_x = 0;
+	early_screen.origin_y = 0;
+	early_screen.physical = 0;
+	early_screen.width = 0;
+	early_screen.height = 0;
+	early_screen.stride = 0;
+	early_screen.rgbx = 0;
+}
+
+/*
+ * Marks the record as being written: makes its sequence odd when it is not
+ * already.  Called right after this CPU takes the output ownership, at any
+ * depth, so that a reader that sees an even sequence twice has seen no
+ * writer in between.  A sequence that is already odd (an outer level, or an
+ * ownership abandoned in the middle of a write) stays as it is.
+ */
+static void
+early_screen_enter_locked(
+	void)
+{
+	uint32_t sequence;
+
+	/* Makes the sequence odd unless it is. */
+	sequence = __atomic_load_n(&early_screen.sequence, __ATOMIC_RELAXED);
+	if ((sequence & 1U) == 0U) {
+		__atomic_store_n(&early_screen.sequence,
+		    sequence + 1U,
+		    __ATOMIC_RELAXED);
+	}
+
+	/* Orders the odd sequence before the writes it announces. */
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+/*
+ * Publishes the cursor and whether the cells are on the screen, and makes
+ * the sequence the next even value.  Called by the outermost release, before
+ * the ownership is given up.
+ */
+static void
+early_screen_leave_locked(
+	void)
+{
+	uint32_t sequence;
+	uint32_t drawn;
+
+	/* Publishes where the next character goes. */
+	__atomic_store_n(&early_screen.cursor_row, cursor_row, __ATOMIC_RELAXED);
+	__atomic_store_n(&early_screen.cursor_column, cursor_column, __ATOMIC_RELAXED);
+
+	/* Publishes whether the cells are drawn on the framebuffer. */
+	drawn = 0;
+	if (!console_suspended && framebuffer != NULL && framebuffer_pixels != NULL)
+		drawn = 1;
+	__atomic_store_n(&early_screen.drawn, drawn, __ATOMIC_RELAXED);
+
+	/* Makes the sequence even, after everything above. */
+	sequence = __atomic_load_n(&early_screen.sequence, __ATOMIC_RELAXED);
+	__atomic_store_n(&early_screen.sequence,
+	    (sequence | 1U) + 1U,
+	    __ATOMIC_RELEASE);
+}
+
+/*
+ * Reports the early console's screen to the kernel.
+ */
+const struct pcat_early_screen *
+pcat_cons_early_screen(
+	void)
+{
+	/* The record belongs to the console; the caller only reads it. */
+	return &early_screen;
 }
 
 /*
@@ -1184,8 +1357,11 @@ console_output_lock(
 			0,
 			__ATOMIC_ACQUIRE,
 			__ATOMIC_RELAXED);
-		if (acquired)
+		if (acquired) {
+			/* Marks the record as being written, at any depth. */
+			early_screen_enter_locked();
 			return token;
+		}
 	}
 }
 
@@ -1218,6 +1394,10 @@ console_output_unlock(
 		/* Rejects release by a CPU which does not own the console. */
 		if (depth == 0 || owner != token.cpu)
 			__builtin_trap();
+
+		/* The outermost release publishes the record before giving up the ownership. */
+		if (depth == 1U)
+			early_screen_leave_locked();
 
 		/* Selects and atomically publishes the reduced ownership depth. */
 		desired = depth == 1U ? 0 : observed - 1U;
@@ -1377,7 +1557,7 @@ write_cell_locked(
 	if (framebuffer != NULL && framebuffer_pixels != NULL) {
 		cell = (uint16_t)((uint8_t)character |
 		    ((uint16_t)attribute << 8));
-		framebuffer_cells[row * PCAT_CONS_COLUMNS + column] = cell;
+		early_screen.cells[row * PCAT_CONS_COLUMNS + column] = cell;
 		framebuffer_draw_cell_locked(row, column, cell, 0);
 
 		/* Completes the framebuffer-backed write. */
@@ -1412,7 +1592,7 @@ update_cursor_locked(
 			framebuffer_draw_cell_locked(
 				drawn_cursor_row,
 				drawn_cursor_column,
-				framebuffer_cells[drawn_cursor_row *
+				early_screen.cells[drawn_cursor_row *
 				PCAT_CONS_COLUMNS + drawn_cursor_column],
 				0);
 		}
@@ -1429,7 +1609,7 @@ update_cursor_locked(
 			framebuffer_draw_cell_locked(
 				cursor_row,
 				cursor_column,
-				framebuffer_cells[cursor_row * PCAT_CONS_COLUMNS +
+				early_screen.cells[cursor_row * PCAT_CONS_COLUMNS +
 				cursor_column],
 				1);
 		}
@@ -1510,9 +1690,9 @@ scroll_locked(
 			for (column = 0;
 			     column < PCAT_CONS_COLUMNS;
 			     column++) {
-				cell = framebuffer_cells[
+				cell = early_screen.cells[
 				    row * PCAT_CONS_COLUMNS + column];
-				framebuffer_cells[
+				early_screen.cells[
 				    (row - 1U) * PCAT_CONS_COLUMNS + column] =
 				    cell;
 				framebuffer_draw_cell_locked(

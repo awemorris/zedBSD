@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "backend.h"
+#include "early-screen.h"
 #include "font.h"
 #include "splash.h"
 #include "text.h"
@@ -95,6 +96,14 @@ enum text_surface {
 
 /* One VGA text cell: character in the low byte, attribute in the high byte. */
 static uint16_t text_cells[TEXT_MAX_ROWS * TEXT_MAX_COLUMNS];
+
+/*
+ * The scratch the early console's cells are copied into before they are
+ * written to text_cells, so that a copy that fails leaves the grid alone.
+ * It is too large for a kernel stack.  Used only by drv_pcat_text_init(),
+ * under text_lock, on the boot CPU, once.
+ */
+static struct pcat_early_screen_copy text_early_copy;
 
 static struct spinlock text_lock;
 static volatile uint32_t *text_pixels;
@@ -581,10 +590,17 @@ void
 drv_pcat_text_init(
 	void)
 {
+	struct pcat_early_screen_target target;
+	enum pcat_early_screen_result result;
+	const char *early_reason;
+	uint64_t physical;
 	unsigned width;
 	unsigned height;
 	unsigned index;
+	unsigned row;
+	unsigned column;
 	unsigned long irq;
+	int early_kept;
 
 	/* Publishes the lock before any writer can reach this layer. */
 	spin_init(&text_lock, LOCK_RANK_CONSOLE_TEXT, "pcat text console");
@@ -594,6 +610,10 @@ drv_pcat_text_init(
 	 * pixels and can share the screen with graphics. Without one the
 	 * machine is old enough that text memory is the only surface.
 	 */
+	early_reason = "absent";
+	early_kept = 0;
+	row = 0;
+	column = 0;
 	if (drv_pcat_graphics_backend_get_framebuffer(&text_pixels, &width,
 						      &height, &text_stride,
 						      &text_rgbx)) {
@@ -609,11 +629,13 @@ drv_pcat_text_init(
 		if (text_rows > TEXT_MAX_ROWS)
 			text_rows = TEXT_MAX_ROWS;
 
-		/* Centres a grid that does not fill the framebuffer. */
-		text_origin_x =
-		    (width - text_columns * TEXT_GLYPH_WIDTH) / 2U;
-		text_origin_y =
-		    (height - text_rows * TEXT_GLYPH_HEIGHT) / 2U;
+		/*
+		 * The grid starts at the top left, where the early console drew,
+		 * so that the screen goes on without a jump; what does not fill a
+		 * whole cell stays black at the right and the bottom.
+		 */
+		text_origin_x = 0U;
+		text_origin_y = 0U;
 	} else {
 		irq = spin_lock_irqsave(&text_lock);
 
@@ -634,15 +656,60 @@ drv_pcat_text_init(
 
 	/*
 	 * A quiet boot leaves the screen (the boot logo) as it is, and the
-	 * splash's spinner is drawn through this layer's mapping from now on;
-	 * otherwise the empty grid is drawn.
+	 * splash's spinner is drawn through this layer's mapping from now on.
 	 */
 	text_hidden = kern_log_quiet();
 	if (text_hidden && text_surface == TEXT_SURFACE_FRAMEBUFFER)
 		drv_pcat_splash_retarget(text_pixels);
-	redraw_locked();
+
+	/*
+	 * A loud boot goes on from what the early console drew: its cells and
+	 * its cursor come over, and the screen is not drawn again.  Any other
+	 * case, a VGA text surface included, keeps the empty grid.
+	 */
+	if (text_surface != TEXT_SURFACE_FRAMEBUFFER) {
+		early_reason = NULL;
+	} else if (text_hidden) {
+		early_reason = "quiet";
+	} else if (drv_pcat_graphics_backend_get_physical(&physical) == 0) {
+		early_reason = "absent";
+	} else {
+		target.physical = physical;
+		target.width = width;
+		target.height = height;
+		target.stride = text_stride;
+		target.rgbx = text_rgbx;
+		target.builtin_font = drv_pcat_font_builtin();
+		target.columns = text_columns;
+		target.rows = text_rows;
+		target.cells = text_cells;
+		result = drv_pcat_early_screen_take(
+		    kern_boot_handoff("pcat.early-screen"),
+		    &target,
+		    &text_early_copy,
+		    &row,
+		    &column);
+		if (result == PCAT_EARLY_SCREEN_KEPT) {
+			text_cursor_row = row;
+			text_cursor_column = column;
+			early_kept = 1;
+		} else {
+			early_reason = drv_pcat_early_screen_result_name(result);
+		}
+	}
+
+	/* Draws the empty grid unless the early console's screen was kept. */
+	if (!early_kept)
+		redraw_locked();
 	vga_cursor_locked();
 	spin_unlock_irqrestore(&text_lock, irq);
+
+	/* Says, outside the lock, what became of the early console's screen. */
+	if (early_kept) {
+		kern_logf("graphics: the early console's screen is kept (cursor at row %u)\n", row);
+	} else if (early_reason != NULL) {
+		kern_logf("graphics: the early console's screen is not kept: %s\n", early_reason);
+	}
 
 	/* Publishes this board's character output to the kernel. */
 	kern_text_register(&pcat_text_ops);

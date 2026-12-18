@@ -78,6 +78,16 @@ const char *
 pcat_cons_early_log(
 	const uint32_t **lost);
 
+struct pcat_early_screen;
+
+/*
+ * Reports the early console's screen (struct pcat_early_screen, defined in
+ * drivers/platform/pcat/graphics/early-screen.h): its cells, cursor and the
+ * framebuffer it draws on.  Owned by the console; never NULL.
+ */
+const struct pcat_early_screen *
+pcat_cons_early_screen(void);
+
 /*
  * Keeps one line of the HAL's diagnostics in the copy above and draws it
  * only when the boot parameters name the class hal.
