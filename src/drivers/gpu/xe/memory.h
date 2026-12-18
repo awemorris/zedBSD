@@ -299,6 +299,20 @@ drv_xe_stolen_decode(
 	uint64_t *reserved_bytes);
 
 /*
+ * Chooses where the data stolen memory lies in system memory: the PCI
+ * function's base of it (the two config words) where that is not 0, else
+ * the device's own register (all 64 bits read).  Returns the address with
+ * its low 20 bits dropped, or 0 when neither names one; *from_register is
+ * set to 1 when the register's value was used.
+ */
+uint64_t
+drv_xe_stolen_physical(
+	uint32_t bsm_low,
+	uint32_t bsm_high,
+	uint64_t dsm_register,
+	unsigned *from_register);
+
+/*
  * Works out how many bytes of GGTT a lit plane reads from its control,
  * stride and size registers.  Returns 0, or EINVAL for a plane that is not
  * enabled or whose tiling the driver does not know.
