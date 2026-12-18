@@ -143,9 +143,11 @@ kwl_schedule(
 	/* The light a session keeps once its first frame is up (displays-shell.c). */
 	kwl_displays_tick(server);
 
-	/* The glass look's clock turns over. */
+	/* The glass look's clock turns over; the plain look's bar has its own (plain-bar.c). */
 	if (server->glass)
 		kwl_glass_tick(server);
+	else
+		kwl_plain_bar_tick(server);
 
 	/* The desktop surface's program and place (desktop.c). */
 	kwl_desktop_tick(server);

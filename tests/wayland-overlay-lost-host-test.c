@@ -430,6 +430,17 @@ kwl_glass_body_rect(
 	*height = 1080U;
 }
 
+/* The plain look keeps no band for a system bar. */
+int32_t
+kwl_plain_bar_top(
+	const struct kwl_server *owner)
+{
+	(void)owner;
+
+	/* No band. */
+	return 0;
+}
+
 /* Nothing covers the video. */
 int
 kwl_glass_overlay(

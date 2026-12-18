@@ -574,6 +574,7 @@ kwl_overlay_pass(
 	int fast_path;
 	int keep_partial;
 	unsigned below;
+	int32_t bar_band;
 
 	overlay_reap_waiting(server);
 
@@ -632,7 +633,14 @@ kwl_overlay_pass(
 		overlay_disable(server, "no-below");
 		return 0;
 	}
-	if (!below && server->glass && !server->bar_hidden && !top->fullscreen && logical_rect.y < KWL_GLASS_TOP) {
+
+	/* The height of the system bar's band that an overlay may not go under: the glass look's, or the plain look's while it keeps one. */
+	bar_band = kwl_plain_bar_top(server);
+	if (server->glass)
+		bar_band = KWL_GLASS_TOP;
+
+	/* An overlay is a plane above the bar: a video that reaches into the band stays composed. */
+	if (!below && bar_band > 0 && !server->bar_hidden && !top->fullscreen && logical_rect.y < bar_band) {
 		overlay_disable(server, "top-bar");
 		return 0;
 	}

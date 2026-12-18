@@ -23,6 +23,7 @@
 #include "popup.h"
 #include "subsurface.h"
 #include "extras.h"
+#include "glass.h"
 #include "ime.h"
 #include "rdp-headless.h"
 #include "bridge.h"
@@ -261,6 +262,16 @@ kwl_compose_open(
 			printf("KWL GLASS unavailable errno=%d\n", error);
 			server->glass = 0;
 		}
+	}
+
+	/*
+	 * The plain look's system bar needs the text of the glass look's
+	 * resources (and its application tiles) alone; the bar's band is kept
+	 * whether they come or not.
+	 */
+	if (!server->glass && server->plain_bar.enabled) {
+		error = kwl_glass_open_text(server);
+		kwl_plain_bar_opened(server, error);
 	}
 
 	/* The start's images' layout moves, submitted and waited for once. */
@@ -4773,6 +4784,9 @@ compose_record(
 
 			/* The popups over the windows. */
 			kwl_popup_draw(server, command);
+
+			/* The plain look's system bar over them, in the band the windows keep clear of (plain-bar.c). */
+			kwl_plain_bar_draw(server, command);
 		}
 
 		/* The input method's candidate window over the windows and their popups, in both looks (input-method.c). */

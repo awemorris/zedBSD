@@ -187,7 +187,7 @@ main(
 	/* Reads the command line; a mistake ends the run with the usage. */
 	error = parse_options(&server, count, arguments);
 	if (error != 0) {
-		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--keyboard-blur] [--glass] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
+		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--keyboard-blur] [--glass] [--bar|--no-bar] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
 		return 2;
 	}
 
@@ -621,9 +621,11 @@ parse_options(
 	int differs;
 	int valid;
 	int scanout_mode_given;
+	int bar_option;
 
 	/* Each option is independent; the ones that bear on the role are only noted (role.c). */
 	scanout_mode_given = 0;
+	bar_option = 0;
 	memset(&request, 0, sizeof(request));
 	for (index = 1; index < count; index++) {
 		/* Endpoint selection is validated before copying it into bounded service storage. */
@@ -858,6 +860,20 @@ parse_options(
 			continue;
 		}
 
+		/* The plain look's system bar, asked for. */
+		match = strcmp(argument, "--bar");
+		if (match == 0) {
+			bar_option = 1;
+			continue;
+		}
+
+		/* The plain look's system bar, asked against. */
+		match = strcmp(argument, "--no-bar");
+		if (match == 0) {
+			bar_option = 2;
+			continue;
+		}
+
 		/* The glass look's font. */
 		match = strncmp(argument, "--font=", 7);
 		if (match == 0) {
@@ -976,6 +992,18 @@ parse_options(
 	/* Only the normal role is a login session (the test run and the login screen are not). */
 	if (role.role == KWL_ROLE_NORMAL)
 		server->session = 1;
+
+	/*
+	 * The plain look's system bar: by default on a user's desktop and off in
+	 * a test run (whose windows' places and presses it would change) and the
+	 * login screen; --bar and --no-bar decide.  The glass look has its own
+	 * bar, and the option does not touch it.
+	 */
+	server->plain_bar.enabled = 0U;
+	if (bar_option == 1)
+		server->plain_bar.enabled = 1U;
+	else if (bar_option == 0 && role.role == KWL_ROLE_NORMAL)
+		server->plain_bar.enabled = 1U;
 
 	/* Succeeded: every option is explicit, bounded and understood. */
 	return 0;

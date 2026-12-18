@@ -5342,24 +5342,52 @@ draw_status(
 	/* The date and time. */
 	glass_draw_text(server, command, SIZE_BAR, bar->clock_x, bar->top + BAR_BASELINE, bar->clock, 400, ink);
 
+	/* Every status icon. */
+	kwl_shell_status_icons(server, command, bar->top, bar->ime_x, bar->media_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
+}
+
+/*
+ * Draws the status icons a bar shows in an ink, the ones the flags name,
+ * each at its x about the bar's middle (the glass look's bar and the plain
+ * look's both draw them here).
+ */
+void
+kwl_shell_status_icons(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t top,
+	int32_t ime_x,
+	int32_t media_x,
+	int32_t bluetooth_x,
+	int32_t signal_x,
+	int32_t volume_x,
+	int32_t battery_x,
+	unsigned flags,
+	const float *ink)
+{
 	/* The battery, when the machine has one (ws132-p003). */
-	if (server->power.percent >= 0)
-		draw_battery(server, command, bar->battery_x, bar->top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
+	if ((flags & KWL_STATUS_ICON_BATTERY) != 0U && server->power.percent >= 0)
+		draw_battery(server, command, battery_x, top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
 
 	/* The network: Wi-Fi's fan or the wired tree, which opens its menu (network.c). */
-	kwl_network_draw_icon(server, command, bar->signal_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_NETWORK) != 0U)
+		kwl_network_draw_icon(server, command, signal_x, top, ink);
 
 	/* Bluetooth's rune while there is a controller, which opens its menu (bluetooth-bar.c, ws143-p006). */
-	kwl_bluetooth_draw_icon(server, command, bar->bluetooth_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_BLUETOOTH) != 0U)
+		kwl_bluetooth_draw_icon(server, command, bluetooth_x, top, ink);
 
 	/* The volume's speaker, which opens its popup (volume.c, ws100-p004). */
-	kwl_volume_draw_icon(server, command, bar->volume_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_VOLUME) != 0U)
+		kwl_volume_draw_icon(server, command, volume_x, top, ink);
 
 	/* The removable media's stick, which starts Files (media.c). */
-	kwl_media_draw_icon(server, command, bar->media_x, ink);
+	if ((flags & KWL_STATUS_ICON_MEDIA) != 0U)
+		kwl_media_draw_icon(server, command, media_x, ink);
 
 	/* The input method's language (A, あ), which a click changes (input-method.c). */
-	kwl_ime_indicator_draw(server, command, bar->ime_x, bar->top, ink);
+	if ((flags & KWL_STATUS_ICON_IME) != 0U)
+		kwl_ime_indicator_draw(server, command, ime_x, top, ink);
 }
 
 /*
@@ -5449,6 +5477,17 @@ bar_battery_plugged(
 	if (server->power.source == KL_BACKEND_POWER_SOURCE_AC || server->power.charging != 0U)
 		return 1U;
 	return 0U;
+}
+
+/*
+ * Tells whether the battery's icon shows its "+": the machine is plugged in
+ * or charging (the plain look's bar sizes the battery's slot with it).
+ */
+unsigned
+kwl_shell_battery_plugged(
+	const struct kwl_server *server)
+{
+	return bar_battery_plugged(server);
 }
 
 /*
@@ -8026,6 +8065,17 @@ bar_cover(
 
 	/* Succeeded: the fullscreen window the bar keeps away from. */
 	return cover;
+}
+
+/*
+ * Gives the fullscreen window the system bar keeps away from, or NULL
+ * while the bar is drawn (the plain look's bar asks as the glass look's).
+ */
+struct kwl_object *
+kwl_glass_bar_cover(
+	struct kwl_server *server)
+{
+	return bar_cover(server);
 }
 
 /* Logs the system bar leaving or coming back for a fullscreen window, once per change (for the tests). */

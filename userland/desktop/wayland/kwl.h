@@ -57,6 +57,7 @@
 #include "sleep-rules.h"
 #include "super-tap.h"
 #include "plane.h"
+#include "plain-bar.h"
 #include "rotate.h"
 #include "scale.h"
 #include "title-tap.h"
@@ -2129,6 +2130,8 @@ struct kwl_server {
 	uint64_t desktop_start_ms;
 	/* The applications' icons in the system bar and their previews (apps-bar.c, ws142-p004). */
 	struct kwl_apps_bar apps_bar;
+	/* The plain look's system bar (plain-bar.c): its band, its resources, its press and its log. */
+	struct kwl_plain_bar plain_bar;
 	/* The application switcher (switcher-shell.c, ws142-p005), and a button whose press it took (its release is kept from the windows). */
 	struct kwl_switcher switcher;
 	uint32_t switch_swallow;
@@ -2861,6 +2864,24 @@ void kwl_glass_switch_to(struct kwl_server *server, struct kwl_object *surface, 
 int kwl_glass_unfullscreen_docks(struct kwl_server *server, struct kwl_object *surface);
 void kwl_glass_activate(struct kwl_server *server, struct kwl_object *surface, const char *via);
 
+/* The fullscreen window the system bar keeps away from, or NULL while it is drawn (shell.c; the glass look's and the plain look's bar both ask). */
+struct kwl_object *kwl_glass_bar_cover(struct kwl_server *server);
+
+/* The status icons a bar can draw (the flags of kwl_shell_status_icons). */
+#define KWL_STATUS_ICON_IME		0x01U
+#define KWL_STATUS_ICON_MEDIA		0x02U
+#define KWL_STATUS_ICON_BLUETOOTH	0x04U
+#define KWL_STATUS_ICON_NETWORK		0x08U
+#define KWL_STATUS_ICON_VOLUME		0x10U
+#define KWL_STATUS_ICON_BATTERY		0x20U
+#define KWL_STATUS_ICON_ALL		0x3fU
+
+/* Draws the status icons the flags name, each at its x about a bar's top (shell.c; both looks' bars). */
+void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t ime_x, int32_t media_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
+
+/* Tells whether the battery shows plugged in or charging (shell.c). */
+unsigned kwl_shell_battery_plugged(const struct kwl_server *server);
+
 /* The desktop's appearance (theme.c, ws089-p017). */
 int kwl_theme_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 int kwl_theme_bind(struct kwl_object *theme);
@@ -3095,6 +3116,7 @@ int kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_home_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle);
 void kwl_home_field_input(struct kwl_server *server, const char *preedit, const char *commit, uint32_t before);
 void kwl_home_tick(struct kwl_server *server);
+void kwl_home_read_ahead(struct kwl_server *server);
 int kwl_home_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_home_launched(struct kwl_server *server, int32_t *rect);
 int kwl_home_open_app(struct kwl_server *server, const char *name, const char *via, int *running);
