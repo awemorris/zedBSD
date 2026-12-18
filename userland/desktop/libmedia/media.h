@@ -271,6 +271,12 @@ void media_set_log(void (*log)(void *context, const char *line), void *context);
  * media_engine_set_rate: plays at rate times the normal speed, from now
  * (the clock's anchor is taken again).  Returns 0, or EINVAL for a rate
  * outside MEDIA_RATE_MIN to MEDIA_RATE_MAX (nothing changes).
+ *
+ * media_engine_play: plays from where the engine stands; only a paused
+ * engine plays (an opening, ended or failed one is left as it is: an
+ * engine at its end stays there until a seek, which takes it out of the
+ * end at once, so a seek and a play play again from the time sought).
+ * media_engine_pause: holds a playing engine where it is.
  */
 int media_engine_open(const char *path, const struct media_source *source, const struct media_sound *sound, unsigned flags, const struct media_threads *threads, media_wake_function wake, void *wake_context, struct media_engine **engine);
 int media_engine_open_feed(const struct media_feed *feed, const struct media_sound *sound, unsigned flags, const struct media_threads *threads, media_wake_function wake, void *wake_context, struct media_engine **engine);

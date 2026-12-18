@@ -631,27 +631,16 @@ media_engine_status(
 }
 
 /*
- * Plays from where it is (from the start again after the end).
+ * Plays from where it is.  Only a paused engine plays: one at its end
+ * stays there until a seek takes it out (media_engine_seek).
  */
 void
 media_engine_play(
 	struct media_engine *engine)
 {
-	unsigned state;
 	long long position;
 
-	/* Only an open file. */
-	media_os_mutex_lock(&engine->lock);
-	state = engine->state;
-	media_os_mutex_unlock(&engine->lock);
-
-	/* The end is played again from the start. */
-	if (state == MEDIA_ENDED)
-		media_engine_seek(engine, 0.0);
-	if (state != MEDIA_PAUSED && state != MEDIA_ENDED)
-		return;
-
-	/* The clock goes on from where it stood: its anchor is taken at the sink's frames now, and the sink plays. */
+	/* Only a paused engine, judged and changed under one lock: the clock goes on from where it stood (its anchor is taken at the sink's frames now) and the sink plays. */
 	media_os_mutex_lock(&engine->lock);
 	if (engine->state != MEDIA_PAUSED) {
 		media_os_mutex_unlock(&engine->lock);
