@@ -46,6 +46,7 @@ kwl_plain_bar_layout(
 
 	/* Starts from nothing shown, so that every part not laid out stays 0. */
 	out->width = 0;
+	out->launcher_shown = 0;
 	out->clock_shown = 0;
 	out->clock_pill_x = 0;
 	out->clock_pill_width = 0;
@@ -72,6 +73,10 @@ kwl_plain_bar_layout(
 	if (text_width < 0)
 		text_width = 0;
 	out->width = (int32_t)width;
+
+	/* The launcher is drawn where it has room. */
+	if (width >= KWL_PLAIN_LAUNCHER_END)
+		out->launcher_shown = 1U;
 
 	/* Places the clock's pill at the right edge. */
 	plain_layout_clock(width, text_width, out, &right);
@@ -105,6 +110,10 @@ kwl_plain_bar_hit(
 		return KWL_PLAIN_HIT_NONE;
 	if (y >= KWL_PLAIN_BAR_HEIGHT)
 		return KWL_PLAIN_HIT_NONE;
+
+	/* The launcher, the line after it included. */
+	if (layout->launcher_shown != 0U && x >= 0 && x < KWL_PLAIN_LAUNCHER_END)
+		return KWL_PLAIN_HIT_LAUNCHER;
 
 	/* The clock's pill. */
 	if (layout->clock_shown != 0) {
@@ -140,6 +149,41 @@ kwl_plain_bar_hit(
 
 	/* The bar, on nothing that acts. */
 	return KWL_PLAIN_HIT_STRIP;
+}
+
+/*
+ * Tells where a pointer button goes.
+ *
+ * See the header for the order.
+ */
+enum kwl_plain_route
+kwl_plain_route(
+	unsigned press,
+	unsigned popup_open,
+	unsigned home_shown,
+	unsigned home_held,
+	enum kwl_plain_hit hit)
+{
+	/* An open popup takes every button; a press on a bar part closes it first. */
+	if (popup_open != 0U) {
+		if (press != 0U && (hit == KWL_PLAIN_HIT_LAUNCHER || hit == KWL_PLAIN_HIT_CLOCK || hit == KWL_PLAIN_HIT_APP || hit == KWL_PLAIN_HIT_MORE))
+			return KWL_PLAIN_ROUTE_DISMISS_BAR;
+		return KWL_PLAIN_ROUTE_POPUPS;
+	}
+
+	/* A press App Home started is released to it. */
+	if (home_held != 0U)
+		return KWL_PLAIN_ROUTE_HOME;
+
+	/* A press on the bar is the bar's. */
+	if (press != 0U && hit != KWL_PLAIN_HIT_NONE)
+		return KWL_PLAIN_ROUTE_BAR;
+
+	/* Below the bar, App Home takes the presses and the releases while it shows. */
+	if (home_shown != 0U)
+		return KWL_PLAIN_ROUTE_HOME;
+
+	return KWL_PLAIN_ROUTE_CLIENT;
 }
 
 /*
@@ -297,8 +341,8 @@ plain_layout_clock(
 	pill_width = text_width + 2 * KWL_PLAIN_CLOCK_PAD;
 	pill_x = width - KWL_PLAIN_EDGE - pill_width;
 
-	/* With no text, or no room for the pill, the clock is not shown and the status pill takes its place at the edge. */
-	if (text_width == 0 || pill_x < KWL_PLAIN_EDGE) {
+	/* With no text, or no room for the pill before the applications' icons, the clock is not shown and the status pill takes its place at the edge. */
+	if (text_width == 0 || pill_x < KWL_PLAIN_APPS_LEFT) {
 		*right = width - KWL_PLAIN_EDGE + KWL_PLAIN_PILL_GAP;
 		return;
 	}

@@ -41,7 +41,9 @@ static void case_layout_apps_overflow(void);
 static void case_layout_narrow(void);
 static void case_layout_ime_battery(void);
 static void case_layout_no_status(void);
+static void case_layout_bridge(void);
 static void case_hit(void);
+static void case_route(void);
 static void case_pick(void);
 static void case_place(void);
 static void case_random(void);
@@ -57,7 +59,9 @@ main(void)
 	case_layout_narrow();
 	case_layout_ime_battery();
 	case_layout_no_status();
+	case_layout_bridge();
 	case_hit();
+	case_route();
 	case_pick();
 	case_place();
 	case_random();
@@ -141,8 +145,9 @@ make_inputs(
  * 1140 + 16 = 1156.  Status: slots 34 * 5 + (34 + 10) = 214, width 214 + 16 =
  * 230, x 1140 - 10 - 230 = 900.  Icons: place 900 + 8 = 908; ime 912, place
  * 942; media 949, place 976; bluetooth 983, place 1010; signal 1017, place
- * 1044; volume 1051, place 1078; battery 1082.  Applications: right 900 - 16
- * = 884, room (884 - 16) / 34 = 25 (868 / 34 is 25.5), 3 fit.
+ * 1044; volume 1051, place 1078; battery 1082.  Applications: left 58, right
+ * 900 - 16 = 884, room (884 - 58) / 34 = 24 (826 / 34 is 24.3), 3 fit.  The
+ * launcher is shown (1280 is at least 46).
  */
 static void
 case_layout_full(void)
@@ -154,6 +159,7 @@ case_layout_full(void)
 	kwl_plain_bar_layout(&in, &layout);
 
 	check_int(layout.width, 1280, "L1 width");
+	check_int(layout.launcher_shown, 1, "L1 launcher shown");
 	check_int(layout.clock_shown, 1, "L1 clock shown");
 	check_int(layout.clock_pill_width, 132, "L1 clock pill width");
 	check_int(layout.clock_pill_x, 1140, "L1 clock pill x");
@@ -167,7 +173,7 @@ case_layout_full(void)
 	check_int(layout.signal_x, 1017, "L1 signal x");
 	check_int(layout.volume_x, 1051, "L1 volume x");
 	check_int(layout.battery_x, 1082, "L1 battery x");
-	check_int(layout.apps_left, 16, "L1 apps left");
+	check_int(layout.apps_left, 58, "L1 apps left");
 	check_int(layout.apps_right, 884, "L1 apps right");
 	check_int(layout.apps_shown, 3, "L1 apps shown");
 	check_int(layout.apps_hidden, 0, "L1 apps hidden");
@@ -179,7 +185,7 @@ case_layout_full(void)
  * Slots 34 * 2 = 68, width 68 + 16 = 84, x 1140 - 10 - 84 = 1046.  place
  * 1054; ime (not shown, no room) 1058, media 1054 + 7 = 1061, bluetooth 1061,
  * signal 1061, network advances to 1088, volume 1088 + 7 = 1095, volume
- * advances to 1122, battery 1126.
+ * advances to 1122, battery 1126.  Applications' room ends 1046 - 16 = 1030.
  */
 static void
 case_layout_network_volume(void)
@@ -198,6 +204,7 @@ case_layout_network_volume(void)
 	check_int(layout.signal_x, 1061, "L2 signal x");
 	check_int(layout.volume_x, 1095, "L2 volume x");
 	check_int(layout.battery_x, 1126, "L2 battery x");
+	check_int(layout.apps_right, 1030, "L2 apps right");
 }
 
 /*
@@ -236,9 +243,9 @@ case_layout_no_clock_text(void)
  * L4: applications that do not all fit.
  *
  * Width 400, clock text 100: pill x 400 - 8 - 132 = 260, status (network and
- * volume) x 260 - 10 - 84 = 166, apps right 166 - 16 = 150, room (150 - 16) /
- * 34 = 3 (134 / 34 is 3.9).  5 applications: 3 - 1 = 2 icons and the "+N"
- * slot for 5 - 2 = 3.
+ * volume) x 260 - 10 - 84 = 166, apps right 166 - 16 = 150, room (150 - 58) /
+ * 34 = 2 (92 / 34 is 2.7).  5 applications: 2 - 1 = 1 icon and the "+N"
+ * slot for 5 - 1 = 4.
  */
 static void
 case_layout_apps_overflow(void)
@@ -252,32 +259,33 @@ case_layout_apps_overflow(void)
 	check_int(layout.clock_pill_x, 260, "L4 clock pill x");
 	check_int(layout.status_x, 166, "L4 status x");
 	check_int(layout.apps_right, 150, "L4 apps right");
-	check_int(layout.apps_shown, 2, "L4 apps shown");
-	check_int(layout.apps_hidden, 3, "L4 apps hidden");
+	check_int(layout.apps_shown, 1, "L4 apps shown");
+	check_int(layout.apps_hidden, 4, "L4 apps hidden");
 
 	/* Exactly as many applications as the room holds: all shown. */
-	make_inputs(&in, 400, 100, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 3U);
+	make_inputs(&in, 400, 100, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 2U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(layout.apps_shown, 3, "L4 full room shown");
+	check_int(layout.apps_shown, 2, "L4 full room shown");
 	check_int(layout.apps_hidden, 0, "L4 full room hidden");
 
-	/* One more than the room holds: two icons and "+2". */
-	make_inputs(&in, 400, 100, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 4U);
+	/* One more than the room holds: one icon and "+2". */
+	make_inputs(&in, 400, 100, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 3U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(layout.apps_shown, 2, "L4 one over shown");
+	check_int(layout.apps_shown, 1, "L4 one over shown");
 	check_int(layout.apps_hidden, 2, "L4 one over hidden");
 }
 
 /*
  * L5: narrow outputs, network and volume only, 5 applications.
  *
- * Width 200: clock pill x 200 - 8 - 132 = 60 (at least 8: shown), status x 60
- * - 10 - 84 = -34 (below 16: not shown), apps right 60 - 16 = 44, room (44 -
- * 16) / 34 = 0: no icon and no "+N".
+ * Width 200: clock pill x 200 - 8 - 132 = 60 (at least 58: shown), status x 60
+ * - 10 - 84 = -34 (below 58: not shown), apps right 60 - 16 = 44, room 0 (44
+ * is not above 58): no icon and no "+N".
  *
- * Width 100: clock pill x 100 - 8 - 132 = -40 (below 8: not shown), the end
- * at the right 100 - 8 + 10 = 102, status x 102 - 10 - 84 = 8 (below 16: not
- * shown), apps right 100 - 8 = 92, room (92 - 16) / 34 = 2: 1 icon and "+4".
+ * Width 100: clock pill x 100 - 8 - 132 = -40 (below 58: not shown), the end
+ * at the right 100 - 8 + 10 = 102, status x 102 - 10 - 84 = 8 (below 58: not
+ * shown), apps right 100 - 8 = 92, room (92 - 58) / 34 = 1: 5 applications
+ * do not fit in 1 slot, so no icon and "+5" in slot 0.
  *
  * Width 0 and below: nothing is shown and nothing breaks.
  */
@@ -306,36 +314,37 @@ case_layout_narrow(void)
 	check_int(layout.clock_pill_x, 0, "L5 w100 clock pill x");
 	check_int(layout.status_shown, 0, "L5 w100 status hidden");
 	check_int(layout.apps_right, 92, "L5 w100 apps right");
-	check_int(layout.apps_shown, 1, "L5 w100 apps shown");
-	check_int(layout.apps_hidden, 4, "L5 w100 apps hidden");
+	check_int(layout.apps_shown, 0, "L5 w100 apps shown");
+	check_int(layout.apps_hidden, 5, "L5 w100 apps hidden");
+	check_int(layout.launcher_shown, 1, "L5 w100 launcher shown");
 
 	/*
-	 * The edges of "fits".  The clock's pill is shown from x 8: width 148 gives
-	 * 148 - 8 - 132 = 8, width 147 gives 7.  The status pill (84 wide, no
-	 * clock text, so x is width + 2 - 10 - 84 = width - 92) is shown from x 16:
-	 * width 108 gives 16, width 107 gives 15.
+	 * The edges of "fits".  The clock's pill is shown from x 58: width 198 gives
+	 * 198 - 8 - 132 = 58, width 197 gives 57.  The status pill (84 wide, no
+	 * clock text, so x is width + 2 - 10 - 84 = width - 92) is shown from x 58:
+	 * width 150 gives 58, width 149 gives 57.
 	 */
-	make_inputs(&in, 148, 100, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
+	make_inputs(&in, 198, 100, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(layout.clock_shown, 1, "L5 clock at x 8 shown");
-	check_int(layout.clock_pill_x, 8, "L5 clock at x 8");
-	make_inputs(&in, 147, 100, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
+	check_int(layout.clock_shown, 1, "L5 clock at x 58 shown");
+	check_int(layout.clock_pill_x, 58, "L5 clock at x 58");
+	make_inputs(&in, 197, 100, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(layout.clock_shown, 0, "L5 clock at x 7 hidden");
-	make_inputs(&in, 108, 0, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 0U);
+	check_int(layout.clock_shown, 0, "L5 clock at x 57 hidden");
+	make_inputs(&in, 150, 0, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 0U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(layout.status_shown, 1, "L5 status at x 16 shown");
-	check_int(layout.status_x, 16, "L5 status at x 16");
-	make_inputs(&in, 107, 0, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 0U);
+	check_int(layout.status_shown, 1, "L5 status at x 58 shown");
+	check_int(layout.status_x, 58, "L5 status at x 58");
+	make_inputs(&in, 149, 0, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 0U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(layout.status_shown, 0, "L5 status at x 15 hidden");
+	check_int(layout.status_shown, 0, "L5 status at x 57 hidden");
 
-	/* The room's edges: apps right 16 + 34 = 50 holds one icon, 49 none. */
-	make_inputs(&in, 58, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 1U);
+	/* The room's edges: apps right 58 + 34 = 92 holds one icon, 91 none. */
+	make_inputs(&in, 100, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 1U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(layout.apps_right, 50, "L5 room edge apps right");
+	check_int(layout.apps_right, 92, "L5 room edge apps right");
 	check_int(layout.apps_shown, 1, "L5 room edge one icon");
-	make_inputs(&in, 57, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 1U);
+	make_inputs(&in, 99, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 1U);
 	kwl_plain_bar_layout(&in, &layout);
 	check_int(layout.apps_shown, 0, "L5 room edge below one icon");
 	make_inputs(&in, 24, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 1U);
@@ -343,9 +352,18 @@ case_layout_narrow(void)
 	check_int(layout.apps_right, 16, "L5 room zero apps right");
 	check_int(layout.apps_shown, 0, "L5 room zero no icon");
 
+	/* The launcher's edge: shown from width 46. */
+	make_inputs(&in, 46, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.launcher_shown, 1, "L5 launcher at width 46");
+	make_inputs(&in, 45, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.launcher_shown, 0, "L5 no launcher at width 45");
+
 	make_inputs(&in, 0, 100, 1U, 1U, 1U, 1U, 1U, 1U, 1U, 5U);
 	kwl_plain_bar_layout(&in, &layout);
 	check_int(layout.width, 0, "L5 w0 width");
+	check_int(layout.launcher_shown, 0, "L5 w0 launcher hidden");
 	check_int(layout.clock_shown, 0, "L5 w0 clock hidden");
 	check_int(layout.status_shown, 0, "L5 w0 status hidden");
 	check_int(layout.apps_shown, 0, "L5 w0 apps shown");
@@ -354,6 +372,7 @@ case_layout_narrow(void)
 	make_inputs(&in, -50, 100, 1U, 1U, 1U, 1U, 1U, 1U, 1U, 5U);
 	kwl_plain_bar_layout(&in, &layout);
 	check_int(layout.width, 0, "L5 negative width");
+	check_int(layout.launcher_shown, 0, "L5 negative launcher hidden");
 	check_int(layout.clock_shown, 0, "L5 negative clock hidden");
 	check_int(layout.status_shown, 0, "L5 negative status hidden");
 	check_int(layout.apps_shown, 0, "L5 negative apps shown");
@@ -420,10 +439,66 @@ case_layout_no_status(void)
 }
 
 /*
+ * L8: the bridge's 640 wide output, a clock text 114 wide (the clock's pill
+ * is at 486, as the log of a real run says), no applications.
+ *
+ * Clock: pill width 114 + 32 = 146, x 640 - 8 - 146 = 486, text x 486 + 16 =
+ * 502.  Input method, network and volume: slots 34 * 3 = 102, width 118, x
+ * 486 - 10 - 118 = 358.  place 358 + 8 = 366; ime 366 + 4 = 370, place 400;
+ * media and bluetooth 400 + 7 = 407 (neither advances); signal 407, place
+ * 434; volume 434 + 7 = 441, place 468; battery 468 + 4 = 472.  The room for
+ * the applications ends 358 - 16 = 342, so (342 - 58) / 34 = 8 slots (284 /
+ * 34 is 8.4).
+ *
+ * With Bluetooth too: slots 34 * 4 = 136, width 152, x 486 - 10 - 152 = 324.
+ * place 332; ime 336, place 366; media 366 + 7 = 373 (does not advance);
+ * bluetooth 373, place 400; signal 407, place 434; volume 441, place 468;
+ * battery 472.  The room ends 324 - 16 = 308, (308 - 58) / 34 = 7 slots (250
+ * / 34 is 7.4).
+ */
+static void
+case_layout_bridge(void)
+{
+	struct kwl_plain_bar_inputs in;
+	struct kwl_plain_bar_layout layout;
+
+	make_inputs(&in, 640, 114, 1U, 0U, 0U, 1U, 1U, 0U, 0U, 0U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.launcher_shown, 1, "L8 launcher shown");
+	check_int(layout.clock_pill_width, 146, "L8 clock pill width");
+	check_int(layout.clock_pill_x, 486, "L8 clock pill x");
+	check_int(layout.clock_x, 502, "L8 clock x");
+	check_int(layout.status_width, 118, "L8 status width");
+	check_int(layout.status_x, 358, "L8 status x");
+	check_int(layout.ime_x, 370, "L8 ime x");
+	check_int(layout.media_x, 407, "L8 media x");
+	check_int(layout.bluetooth_x, 407, "L8 bluetooth x");
+	check_int(layout.signal_x, 407, "L8 signal x");
+	check_int(layout.volume_x, 441, "L8 volume x");
+	check_int(layout.battery_x, 472, "L8 battery x");
+	check_int(layout.apps_right, 342, "L8 apps right");
+	check_int((layout.apps_right - layout.apps_left) / KWL_PLAIN_ICON, 8, "L8 room");
+
+	make_inputs(&in, 640, 114, 1U, 0U, 1U, 1U, 1U, 0U, 0U, 0U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 152, "L8 bluetooth status width");
+	check_int(layout.status_x, 324, "L8 bluetooth status x");
+	check_int(layout.ime_x, 336, "L8 bluetooth ime x");
+	check_int(layout.media_x, 373, "L8 bluetooth media x");
+	check_int(layout.bluetooth_x, 373, "L8 bluetooth bluetooth x");
+	check_int(layout.signal_x, 407, "L8 bluetooth signal x");
+	check_int(layout.volume_x, 441, "L8 bluetooth volume x");
+	check_int(layout.battery_x, 472, "L8 bluetooth battery x");
+	check_int(layout.apps_right, 308, "L8 bluetooth apps right");
+	check_int((layout.apps_right - layout.apps_left) / KWL_PLAIN_ICON, 7, "L8 bluetooth room");
+}
+
+/*
  * H1: hits.  Each point is checked against the layouts worked out above.
  *
- * L1: the clock's pill is [1140, 1272), the status pill [900, 1130), and the
- * three icons' slots [16, 50), [50, 84), [84, 118).
+ * L1: the launcher is [0, 46), the clock's pill [1140, 1272), the status
+ * pill [900, 1130), and the three icons' slots [58, 92), [92, 126), [126,
+ * 160).
  */
 static void
 case_hit(void)
@@ -436,56 +511,111 @@ case_hit(void)
 	kwl_plain_bar_layout(&in, &layout);
 
 	slot = -1;
-	check_int(kwl_plain_bar_hit(&layout, 1140, 0, &slot), KWL_PLAIN_HIT_CLOCK, "H1 clock left top");
-	check_int(kwl_plain_bar_hit(&layout, 1271, 43, &slot), KWL_PLAIN_HIT_CLOCK, "H1 clock right bottom");
+	check_int(kwl_plain_bar_hit(&layout, 0, 0, &slot), KWL_PLAIN_HIT_LAUNCHER, "H1 launcher left top");
+	check_int(kwl_plain_bar_hit(&layout, 45, 43, &slot), KWL_PLAIN_HIT_LAUNCHER, "H1 launcher right bottom");
+	check_int(slot, -1, "H1 slot untouched on the launcher");
+	check_int(kwl_plain_bar_hit(&layout, 46, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 after the launcher");
+	check_int(kwl_plain_bar_hit(&layout, 57, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 before the first app");
+	check_int(kwl_plain_bar_hit(&layout, 160, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 after the last app");
 	check_int(kwl_plain_bar_hit(&layout, 1272, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 right of the clock");
 	check_int(kwl_plain_bar_hit(&layout, 1139, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 left of the clock");
+	check_int(kwl_plain_bar_hit(&layout, 1130, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 between the pills");
+	check_int(kwl_plain_bar_hit(&layout, 1140, 0, &slot), KWL_PLAIN_HIT_CLOCK, "H1 clock left top");
+	check_int(kwl_plain_bar_hit(&layout, 1271, 43, &slot), KWL_PLAIN_HIT_CLOCK, "H1 clock right bottom");
 	check_int(kwl_plain_bar_hit(&layout, 900, 10, &slot), KWL_PLAIN_HIT_STATUS, "H1 status left");
 	check_int(kwl_plain_bar_hit(&layout, 1129, 10, &slot), KWL_PLAIN_HIT_STATUS, "H1 status right");
-	check_int(kwl_plain_bar_hit(&layout, 1130, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 between the pills");
 	check_int(slot, -1, "H1 slot untouched off an application");
 
-	check_int(kwl_plain_bar_hit(&layout, 16, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 0 left");
+	check_int(kwl_plain_bar_hit(&layout, 58, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 0 left");
 	check_int(slot, 0, "H1 app 0 slot");
-	check_int(kwl_plain_bar_hit(&layout, 49, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 0 right");
+	check_int(kwl_plain_bar_hit(&layout, 91, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 0 right");
 	check_int(slot, 0, "H1 app 0 right slot");
-	check_int(kwl_plain_bar_hit(&layout, 50, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 1 left");
+	check_int(kwl_plain_bar_hit(&layout, 92, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 1 left");
 	check_int(slot, 1, "H1 app 1 slot");
-	check_int(kwl_plain_bar_hit(&layout, 117, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 2 right");
+	check_int(kwl_plain_bar_hit(&layout, 159, 10, &slot), KWL_PLAIN_HIT_APP, "H1 app 2 right");
 	check_int(slot, 2, "H1 app 2 slot");
-	check_int(kwl_plain_bar_hit(&layout, 118, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 after the last app");
-	check_int(kwl_plain_bar_hit(&layout, 15, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 before the first app");
 
 	check_int(kwl_plain_bar_hit(&layout, 1150, 44, &slot), KWL_PLAIN_HIT_NONE, "H1 y 44");
 	check_int(kwl_plain_bar_hit(&layout, 1150, -1, &slot), KWL_PLAIN_HIT_NONE, "H1 y -1");
 	check_int(kwl_plain_bar_hit(&layout, 20, 100, NULL), KWL_PLAIN_HIT_NONE, "H1 far below");
-	check_int(kwl_plain_bar_hit(&layout, 20, 10, NULL), KWL_PLAIN_HIT_APP, "H1 NULL slot");
+	check_int(kwl_plain_bar_hit(&layout, 20, 44, NULL), KWL_PLAIN_HIT_NONE, "H1 launcher below the bar");
+	check_int(kwl_plain_bar_hit(&layout, 60, 10, NULL), KWL_PLAIN_HIT_APP, "H1 NULL slot");
 	check_int(kwl_plain_bar_hit(&layout, -5, 10, NULL), KWL_PLAIN_HIT_STRIP, "H1 negative x");
 	check_int(kwl_plain_bar_hit(&layout, INT32_MAX, 10, NULL), KWL_PLAIN_HIT_STRIP, "H1 huge x");
 
-	/* L4: 2 icons then the "+N" slot [84, 118). */
+	/* L4: 1 icon [58, 92) then the "+N" slot [92, 126). */
 	make_inputs(&in, 400, 100, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 5U);
 	kwl_plain_bar_layout(&in, &layout);
 	slot = -1;
-	check_int(kwl_plain_bar_hit(&layout, 83, 10, &slot), KWL_PLAIN_HIT_APP, "H1 L4 last icon");
-	check_int(slot, 1, "H1 L4 last icon slot");
+	check_int(kwl_plain_bar_hit(&layout, 60, 10, &slot), KWL_PLAIN_HIT_APP, "H1 L4 the icon");
+	check_int(slot, 0, "H1 L4 the icon slot");
 	slot = -1;
-	check_int(kwl_plain_bar_hit(&layout, 84, 10, &slot), KWL_PLAIN_HIT_MORE, "H1 L4 more");
+	check_int(kwl_plain_bar_hit(&layout, 100, 10, &slot), KWL_PLAIN_HIT_MORE, "H1 L4 more");
 	check_int(slot, -1, "H1 L4 more leaves the slot");
-	check_int(kwl_plain_bar_hit(&layout, 117, 10, &slot), KWL_PLAIN_HIT_MORE, "H1 L4 more right");
-	check_int(kwl_plain_bar_hit(&layout, 118, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 L4 after more");
+	check_int(kwl_plain_bar_hit(&layout, 125, 10, &slot), KWL_PLAIN_HIT_MORE, "H1 L4 more right");
+	check_int(kwl_plain_bar_hit(&layout, 126, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 L4 after more");
 
-	/* L5, width 100: one icon [16, 50) and "+4" [50, 84). */
+	/* L5, width 100: the launcher, and "+5" alone in slot 0 [58, 92). */
 	make_inputs(&in, 100, 100, 0U, 0U, 0U, 1U, 1U, 0U, 0U, 5U);
 	kwl_plain_bar_layout(&in, &layout);
-	check_int(kwl_plain_bar_hit(&layout, 50, 10, &slot), KWL_PLAIN_HIT_MORE, "H1 L5 more");
-	check_int(kwl_plain_bar_hit(&layout, 16, 10, &slot), KWL_PLAIN_HIT_APP, "H1 L5 app 0");
-	check_int(slot, 0, "H1 L5 app 0 slot");
+	check_int(kwl_plain_bar_hit(&layout, 20, 10, &slot), KWL_PLAIN_HIT_LAUNCHER, "H1 L5 launcher");
+	check_int(kwl_plain_bar_hit(&layout, 58, 10, &slot), KWL_PLAIN_HIT_MORE, "H1 L5 more left");
+	check_int(kwl_plain_bar_hit(&layout, 91, 10, &slot), KWL_PLAIN_HIT_MORE, "H1 L5 more right");
+	check_int(kwl_plain_bar_hit(&layout, 92, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 L5 after more");
 
-	/* Nothing shown: only the strip (or nothing, off the bar). */
+	/* Nothing shown: only the strip (or nothing, off the bar), and no launcher. */
 	make_inputs(&in, 0, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
 	kwl_plain_bar_layout(&in, &layout);
 	check_int(kwl_plain_bar_hit(&layout, 20, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 empty layout");
+
+	/* A width of 45 has no launcher, so the same point is the strip. */
+	make_inputs(&in, 45, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(kwl_plain_bar_hit(&layout, 20, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 no launcher at width 45");
+}
+
+/*
+ * R1: the route, every case the rule distinguishes (popup_open, home_shown,
+ * home_held, hit; press 1 or 0), read from the rule's order: a popup first,
+ * then a held press, then a press on the bar, then App Home, else the
+ * client.
+ */
+static void
+case_route(void)
+{
+	/* A popup is open: a press on a bar part closes it and acts. */
+	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_APP), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, app");
+	check_int(kwl_plain_route(1U, 1U, 1U, 1U, KWL_PLAIN_HIT_APP), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, home held, app");
+	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_MORE), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, more");
+	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_CLOCK), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, clock");
+	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_LAUNCHER), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, launcher");
+
+	/* A popup is open: the status, the strip, off the bar and every release are the popups'. */
+	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_STATUS), KWL_PLAIN_ROUTE_POPUPS, "R1 popup, status");
+	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_STRIP), KWL_PLAIN_ROUTE_POPUPS, "R1 popup, strip");
+	check_int(kwl_plain_route(1U, 1U, 1U, 0U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_POPUPS, "R1 popup, off the bar");
+	check_int(kwl_plain_route(0U, 1U, 0U, 0U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_POPUPS, "R1 popup, release");
+	check_int(kwl_plain_route(0U, 1U, 1U, 1U, KWL_PLAIN_HIT_APP), KWL_PLAIN_ROUTE_POPUPS, "R1 popup, release over an app");
+
+	/* No popup: a held press is released to App Home, whatever is under it. */
+	check_int(kwl_plain_route(0U, 0U, 1U, 1U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_HOME, "R1 held release");
+	check_int(kwl_plain_route(1U, 0U, 1U, 1U, KWL_PLAIN_HIT_CLOCK), KWL_PLAIN_ROUTE_HOME, "R1 held, press on the clock");
+	check_int(kwl_plain_route(0U, 0U, 0U, 1U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_HOME, "R1 held while home not shown");
+
+	/* No popup, nothing held: a press on the bar is the bar's, Home shown or not. */
+	check_int(kwl_plain_route(1U, 0U, 1U, 0U, KWL_PLAIN_HIT_LAUNCHER), KWL_PLAIN_ROUTE_BAR, "R1 launcher, home shown");
+	check_int(kwl_plain_route(1U, 0U, 0U, 0U, KWL_PLAIN_HIT_STRIP), KWL_PLAIN_ROUTE_BAR, "R1 strip");
+	check_int(kwl_plain_route(1U, 0U, 0U, 0U, KWL_PLAIN_HIT_STATUS), KWL_PLAIN_ROUTE_BAR, "R1 status");
+	check_int(kwl_plain_route(1U, 0U, 0U, 0U, KWL_PLAIN_HIT_APP), KWL_PLAIN_ROUTE_BAR, "R1 app");
+
+	/* Below the bar: Home's while shown, else the client's. */
+	check_int(kwl_plain_route(1U, 0U, 1U, 0U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_HOME, "R1 press below the bar, home shown");
+	check_int(kwl_plain_route(0U, 0U, 1U, 0U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_HOME, "R1 release, home shown");
+	check_int(kwl_plain_route(1U, 0U, 0U, 0U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_CLIENT, "R1 press below the bar, home not shown");
+	check_int(kwl_plain_route(0U, 0U, 0U, 0U, KWL_PLAIN_HIT_NONE), KWL_PLAIN_ROUTE_CLIENT, "R1 release, home not shown");
+
+	/* Any flag other than 0 counts as 1. */
+	check_int(kwl_plain_route(7U, 5U, 0U, 0U, KWL_PLAIN_HIT_APP), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 flags count as 1");
 }
 
 /*
@@ -684,8 +814,12 @@ case_random(void)
 		kwl_plain_bar_layout(&in, &layout);
 
 		/* A part shown stays on the output. */
+		if (layout.launcher_shown != 0U && KWL_PLAIN_LAUNCHER_END > layout.apps_left)
+			bad++;
+		if (layout.launcher_shown != (layout.width >= KWL_PLAIN_LAUNCHER_END ? 1U : 0U))
+			bad++;
 		if (layout.clock_shown != 0U) {
-			if (layout.clock_pill_x < KWL_PLAIN_EDGE)
+			if (layout.clock_pill_x < layout.apps_left)
 				bad++;
 			if (layout.clock_pill_x + layout.clock_pill_width > layout.width - KWL_PLAIN_EDGE)
 				bad++;
@@ -693,7 +827,7 @@ case_random(void)
 				bad++;
 		}
 		if (layout.status_shown != 0U) {
-			if (layout.status_x < KWL_PLAIN_APPS_LEFT)
+			if (layout.status_x < layout.apps_left)
 				bad++;
 			if (layout.status_x + layout.status_width > layout.width)
 				bad++;
@@ -743,6 +877,8 @@ case_random(void)
 		if (hit == KWL_PLAIN_HIT_STATUS && layout.status_shown == 0U)
 			bad++;
 		if (hit == KWL_PLAIN_HIT_MORE && layout.apps_hidden == 0U)
+			bad++;
+		if (hit == KWL_PLAIN_HIT_LAUNCHER && (layout.launcher_shown == 0U || x < 0 || x >= KWL_PLAIN_LAUNCHER_END))
 			bad++;
 	}
 	check_int(bad, 0, "R1 random layouts keep their invariants");

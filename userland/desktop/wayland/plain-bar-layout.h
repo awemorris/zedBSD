@@ -7,10 +7,10 @@
 
 /*
  * The pure rules of the plain look's system bar: where its parts sit (the
- * clock's pill on the right, the status pill to its left, the applications'
- * icons from the left), which part a point on it falls on, which window an
- * application's icon brings to the front, and where a new window is put
- * below the bar.  Nothing here touches the compositor's state, Vulkan or
+ * clock's pill on the right, the status pill to its left, the launcher and
+ * the applications' icons from the left), which part a point on it falls on,
+ * where a button goes, which window an application's icon brings to the
+ * front, and where a new window is put below the bar.  Nothing here touches the compositor's state, Vulkan or
  * the clock, so a host test can run every rule.
  *
  * All lengths are in logical units (the output's size in points).  No
@@ -60,8 +60,21 @@ extern "C" {
 /* How much wider the battery's slot is while the machine is plugged in. */
 #define KWL_PLAIN_PLUGGED	10
 
-/* Where the first application icon's slot starts (the plain bar has no launcher). */
-#define KWL_PLAIN_APPS_LEFT	16
+/* The launcher's mark: its left edge, its side and its top (the middle line less half the side). */
+#define KWL_PLAIN_LAUNCHER_X	10
+#define KWL_PLAIN_LAUNCHER_SIZE	26
+#define KWL_PLAIN_LAUNCHER_Y	9
+
+/* The line after the launcher: its left edge (the mark's right edge and 10), its top (the middle line less 8) and its length. */
+#define KWL_PLAIN_LINE_X	46
+#define KWL_PLAIN_LINE_TOP	14
+#define KWL_PLAIN_LINE_LENGTH	16
+
+/* A press left of this on the bar is the launcher's (the line included). */
+#define KWL_PLAIN_LAUNCHER_END	46
+
+/* Where the first application icon's slot starts: 12 after the line. */
+#define KWL_PLAIN_APPS_LEFT	58
 
 /* From the last application icon's slot to the next pill. */
 #define KWL_PLAIN_APPS_GAP	16
@@ -123,6 +136,9 @@ struct kwl_plain_bar_layout {
 	/* The output's width the layout was made for (0 when it was 0 or less). */
 	int32_t width;
 
+	/* 1 when the launcher is drawn and takes presses. */
+	unsigned launcher_shown;
+
 	/* 1 when the clock's pill is drawn. */
 	unsigned clock_shown;
 
@@ -175,12 +191,33 @@ enum kwl_plain_hit {
 	KWL_PLAIN_HIT_APP,
 
 	/* On the "+N" slot. */
-	KWL_PLAIN_HIT_MORE
+	KWL_PLAIN_HIT_MORE,
+
+	/* On the launcher (its mark and the line after it). */
+	KWL_PLAIN_HIT_LAUNCHER
+};
+
+/* Where a pointer button goes on the plain look, in this order of who asks. */
+enum kwl_plain_route {
+	/* Nothing of the compositor's: the client's. */
+	KWL_PLAIN_ROUTE_CLIENT = 0,
+
+	/* The open status popups (each takes every button while open). */
+	KWL_PLAIN_ROUTE_POPUPS,
+
+	/* The open popups close, then the bar acts on the press. */
+	KWL_PLAIN_ROUTE_DISMISS_BAR,
+
+	/* The bar. */
+	KWL_PLAIN_ROUTE_BAR,
+
+	/* App Home. */
+	KWL_PLAIN_ROUTE_HOME
 };
 
 /*
  * Lays the bar out: the clock's pill at the right edge, the status pill to
- * its left, the applications' icons from the left.
+ * its left, the launcher and the applications' icons from the left.
  *
  * in and out must not be NULL.  A width or a clock text width below 0 counts
  * as 0.  Any width is accepted (the arithmetic is done in 64 bits and a
@@ -188,10 +225,13 @@ enum kwl_plain_hit {
  * always fully written, and the call always ends.
  *
  * Rules, in order:
+ *   0. The launcher: launcher_shown is 1 when width is at least
+ *      KWL_PLAIN_LAUNCHER_END, else 0.
  *   1. The clock: clock_pill_width is clock_text_width + 2 * KWL_PLAIN_CLOCK_PAD,
  *      clock_pill_x is width - KWL_PLAIN_EDGE - clock_pill_width and clock_x
  *      is clock_pill_x + KWL_PLAIN_CLOCK_PAD.  With no text, or with
- *      clock_pill_x below KWL_PLAIN_EDGE, clock_shown is 0 and every clock
+ *      clock_pill_x below KWL_PLAIN_APPS_LEFT (the clock keeps off the
+ *      launcher), clock_shown is 0 and every clock
  *      value is 0.  The right end of what is to the left of the status pill
  *      is clock_pill_x when the clock is shown, and
  *      width - KWL_PLAIN_EDGE + KWL_PLAIN_PILL_GAP when not (so the status
@@ -229,7 +269,8 @@ void kwl_plain_bar_layout(const struct kwl_plain_bar_inputs *in, struct kwl_plai
  * layout must not be NULL and is one kwl_plain_bar_layout made.  Returns
  * KWL_PLAIN_HIT_NONE when y is below 0 or at KWL_PLAIN_BAR_HEIGHT or more
  * (whatever x is).  Otherwise the first that holds, in this order: the
- * clock (shown, x in [clock_pill_x, clock_pill_x + clock_pill_width)), the
+ * launcher (shown, x in [0, KWL_PLAIN_LAUNCHER_END)), the clock (shown, x
+ * in [clock_pill_x, clock_pill_x + clock_pill_width)), the
  * status pill (shown, x in [status_x, status_x + status_width)), an
  * application slot i (i below apps_shown, plus one when apps_hidden is not
  * 0; x in [apps_left + KWL_PLAIN_ICON * i, apps_left + KWL_PLAIN_ICON * (i + 1))),
@@ -240,6 +281,28 @@ void kwl_plain_bar_layout(const struct kwl_plain_bar_inputs *in, struct kwl_plai
  * application's index) and is left alone otherwise.
  */
 enum kwl_plain_hit kwl_plain_bar_hit(const struct kwl_plain_bar_layout *layout, int32_t x, int32_t y, int *slot);
+
+/*
+ * Tells where a pointer button goes, in this order (the first that holds):
+ *   1. popup_open: a press on the launcher, the clock, an application's icon
+ *      or the "+N" slot is KWL_PLAIN_ROUTE_DISMISS_BAR; everything else
+ *      (the status pill, the strip, off the bar, a release) is
+ *      KWL_PLAIN_ROUTE_POPUPS.
+ *   2. home_held: KWL_PLAIN_ROUTE_HOME (a press App Home started is
+ *      released to it).
+ *   3. a press with hit other than KWL_PLAIN_HIT_NONE: KWL_PLAIN_ROUTE_BAR.
+ *   4. home_shown: KWL_PLAIN_ROUTE_HOME (a press below the bar and every
+ *      release).
+ *   5. else KWL_PLAIN_ROUTE_CLIENT.
+ *
+ * press is 1 for a press and 0 for a release (a release the bar took never
+ * comes here).  popup_open is 1 while a status popup or the pairing question
+ * is open, home_shown while App Home shows, and home_held while a press App
+ * Home started has not been released.  hit is where the press is on the bar
+ * (KWL_PLAIN_HIT_NONE for a release or off the bar).  Any flag other than 0
+ * counts as 1.
+ */
+enum kwl_plain_route kwl_plain_route(unsigned press, unsigned popup_open, unsigned home_shown, unsigned home_held, enum kwl_plain_hit hit);
 
 /*
  * Picks which window of an application a click on its icon brings to the

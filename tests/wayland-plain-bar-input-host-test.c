@@ -16,8 +16,9 @@
  * brought forward and the calendar opened), which record what they are
  * given.  The expected values are worked out from the rules of
  * plain-bar-layout.h (width 1280, a clock text 100 wide, no status, three
- * applications: the clock's pill is [1140, 1272), the icons' slots are
- * [16, 50), [50, 84), [84, 118)), not from the code's output.
+ * applications: the launcher is [0, 46), the clock's pill is [1140, 1272),
+ * the icons' slots are [58, 92), [92, 126), [126, 160)), not from the
+ * code's output.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iuserland/desktop/include -no-pie -Wl,--unresolved-symbols=ignore-all \
@@ -445,48 +446,48 @@ case_apps(
 {
 	int taken;
 
-	/* Slot 1 (x 50..83): one window, brought forward though it is on top already. */
+	/* Slot 1 (x 92..125): one window, brought forward though it is on top already. */
 	top_window = &windows[2];
-	press_at(server, 50, 10, &taken);
+	press_at(server, 92, 10, &taken);
 	check_int(taken, 1, "app: slot 1 is taken");
 	check(switched == &windows[2], "app: slot 1's only window");
 	check_int(switches, 1, "app: slot 1 once");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* Slot 0 (x 16..49): two windows, none on top: the most recent (map order 30). */
+	/* Slot 0 (x 58..91): two windows, none on top: the most recent (map order 30). */
 	top_window = &windows[2];
-	press_at(server, 16, 10, &taken);
+	press_at(server, 58, 10, &taken);
 	check(switched == &windows[1], "app: slot 0, none on top: the most recent window");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* Slot 0 with its most recent window on top: its lowest (map order 10). */
 	top_window = &windows[1];
-	press_at(server, 49, 43, &taken);
+	press_at(server, 91, 43, &taken);
 	check(switched == &windows[0], "app: slot 0, one on top: the lowest window");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* And again with the lowest on top: it walks to the lowest still (the pick's rule). */
 	top_window = &windows[0];
-	press_at(server, 30, 10, &taken);
+	press_at(server, 70, 10, &taken);
 	check(switched == &windows[0], "app: slot 0, the lowest on top: it stays");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* Slot 2 (x 84..117) is the third application. */
-	press_at(server, 84, 10, &taken);
+	/* Slot 2 (x 126..159) is the third application. */
+	press_at(server, 126, 10, &taken);
 	check(switched == &windows[3], "app: slot 2's window");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* After the last icon (x 118) is the strip. */
-	press_at(server, 118, 10, &taken);
+	/* After the last icon (x 160) is the strip. */
+	press_at(server, 160, 10, &taken);
 	check_int(taken, 1, "app: after the last slot the strip takes it");
 	check_int(switches, 0, "app: after the last slot brings nothing forward");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 }
 
 /*
- * The "+N" slot.  At width 250 with a clock text 100 wide the clock's pill is
- * [110, 242), the icons' room [16, 94): two slots, so one icon ([16, 50)) and
- * "+2" in slot 1 ([50, 84)), for applications 1 and 2.  The one whose latest
+ * The "+N" slot.  At width 292 with a clock text 100 wide the clock's pill is
+ * [152, 284), the icons' room [58, 136): two slots (78 / 34 is 2.3), so one
+ * icon ([58, 92)) and "+2" in slot 1 ([92, 126)), for applications 1 and 2.  The one whose latest
  * window is the older (application 2, map order 5 against 20) is brought
  * forward, with its window 3.
  */
@@ -496,27 +497,27 @@ case_more(
 {
 	int taken;
 
-	output_width = 250U;
+	output_width = 292U;
 	app_count = 3U;
 
 	/* The "+N" slot's first and last pixels. */
-	press_at(server, 50, 10, &taken);
+	press_at(server, 92, 10, &taken);
 	check_int(taken, 1, "more: the slot is taken");
 	check(switched == &windows[3], "more: the oldest hidden application's window");
 	check_int(switches, 1, "more: one window forward");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
-	press_at(server, 83, 40, &taken);
+	press_at(server, 125, 40, &taken);
 	check(switched == &windows[3], "more: the slot's last pixel");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* The one icon shown is still application 0's. */
 	top_window = &windows[2];
-	press_at(server, 16, 10, &taken);
+	press_at(server, 58, 10, &taken);
 	check(switched == &windows[1], "more: the icon before the slot");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* Past the slot is the strip. */
-	press_at(server, 84, 10, &taken);
+	press_at(server, 126, 10, &taken);
 	check_int(taken, 1, "more: past the slot the strip takes it");
 	check_int(switches, 0, "more: past the slot brings nothing forward");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
