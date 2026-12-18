@@ -6,10 +6,10 @@
  */
 
 /*
- * A compute dispatch on Xe2: the indirect data its threads read and the
+ * A compute dispatch: the indirect data its threads read and the
  * commands that run it.
  *
- * A compute thread of the Xe2 compiler reads its push data from the start
+ * A compute thread of the compiler reads its push data from the start
  * of the dispatch's indirect data, whose address its header gives, and its
  * own local invocation IDs after that (compiler/compiler.h, struct
  * xe_shader_binary): drv_xe_compute_indirect_data() writes both.
