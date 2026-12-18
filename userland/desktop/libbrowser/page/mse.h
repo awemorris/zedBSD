@@ -11,7 +11,8 @@
  * parses the bytes of a fragmented MP4 stream (ISO BMFF Byte Stream
  * Format), runs the coded frame processing of the segments mode over its
  * frames (the edit list's shift, the timestamp offset, the append window,
- * the removal of the frames they overlap) and keeps them in a track
+ * the removal of the frames they overlap; a sound frame that begins within
+ * one buffered takes its place, the splice without a crossfade) and keeps them in a track
  * buffer of each kind (video, audio) in decode order.  The source hands
  * its frames to a media engine as the engine's feed (struct media_feed of
  * libmedia) and kicks the engine when frames come.
@@ -89,6 +90,33 @@ int mse_buffer_evict(struct mse_buffer *buffer, size_t incoming, double position
 int mse_buffer_append(struct mse_buffer *buffer, const unsigned char *bytes, size_t length, struct mse_append *append);
 	/* 0; EINVAL, ENOTSUP, EFBIG, ENOBUFS: the append error; ENOMEM. After any error the caller resets (the parser stays in its error state) */
 void mse_buffer_reset(struct mse_buffer *buffer);			/* the parser's reset (MSE REC 3.5.2) */
+/*
+ * Removes coded frames from a SourceBuffer's store (the coded frame
+ * removal algorithm, MSE REC 3.5.9): in each track buffer, the frames whose
+ * presentation time is at or after start and before the remove end (the
+ * earliest key frame time at or after end; with none, duration), and after
+ * each of them in decode order the frames up to the next key frame (they
+ * depend on it).  A track buffer that loses the frame its last decode
+ * time names makes every track buffer of the SourceBuffer forget its last
+ * decode time, last frame duration and highest end and wait for a random
+ * access point; a removal that leaves those frames keeps the state, so an
+ * append cut in the middle of a media segment goes on after it (the
+ * specification forgets the state at any removal).  The engine is kicked
+ * when a frame was removed.  One pass over each track buffer.
+ * start: seconds, >= 0; end: seconds, > start, +inf allowed; duration:
+ * the MediaSource's, > 0 or +inf (NaN is taken as +inf).  Returns 0, or
+ * EINVAL for a missing buffer or times that are not so (nothing changes).
+ * A frame the feed holds is freed at its release.
+ */
+int mse_buffer_erase(struct mse_buffer *buffer, double start, double end, double duration);
+
+/*
+ * The parser's reset for changeType (MSE 2 SourceBuffer.changeType): as
+ * mse_buffer_reset, and the next segment must be an initialization
+ * segment.  A coded frame before one, as before a buffer's first one, is
+ * the append error (EINVAL from mse_buffer_append; nothing of it is kept).
+ */
+void mse_buffer_change_type(struct mse_buffer *buffer);
 int mse_buffer_has_init(const struct mse_buffer *buffer);
 int mse_buffer_ranges(struct mse_buffer *buffer, struct wb_ranges *ranges);	/* 0; EINVAL, ENOMEM, ENOBUFS (more ranges than a set holds) */
 size_t mse_buffer_bytes(struct mse_buffer *buffer);
