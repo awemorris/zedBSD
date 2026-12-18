@@ -719,7 +719,6 @@ void
 media_element_engine_sync(
 	struct page_media *media)
 {
-	struct media_status fresh;
 	int wanted;
 
 	/* An engine that is open and has not failed. */
@@ -739,16 +738,9 @@ media_element_engine_sync(
 	if (media->playback_rate == 0.0)
 		wanted = 0;
 
-	/* An engine at its end plays again only after a seek. */
+	/* An engine at its end stays there until a seek (the element's play steps seek first): nothing to ask. */
 	if (wanted && media->status.state == MEDIA_ENDED)
 		return;
-
-	/* One that came to its end after this round read its state is left to the next round (a play now would start it over). */
-	if (wanted) {
-		media_engine_status(media->engine, &fresh);
-		if (fresh.state == MEDIA_ENDED)
-			return;
-	}
 
 	/* The engine's call. */
 	if (wanted)
