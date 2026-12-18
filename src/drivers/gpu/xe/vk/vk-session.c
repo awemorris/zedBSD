@@ -507,8 +507,9 @@ xe_gfx_batch_reset(
 	work->cursor.count = 0U;
 	work->cursor.overflow = 0;
 
-	/* A new batch starts in a pipeline that is not known, which is taken as 3D. */
+	/* A new batch starts in a pipeline that is not known, which is taken as 3D, with no flush put off. */
 	work->cursor.gpgpu = 0;
+	work->cursor.deferred_flush = 0U;
 	work->slot_next = 0U;
 	work->ops_pending = 0U;
 	work->transfer_pending = 0;

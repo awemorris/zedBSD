@@ -1148,7 +1148,7 @@ xe_blit_build_batch(
 	 * Gives the vertex stage one-unit URB entries, which fit any URB, and
 	 * points no stage at push data.
 	 */
-	(void)drv_xe_gfx_emit_urb(batch, 1U, 0U, urb_kb);
+	(void)drv_xe_gfx_emit_urb(batch, 1U, 0U, urb_kb, XE2_MOCS_CACHED);
 	drv_xe_gfx_emit_constants(batch, 0U, 0U, 0U, 0U, 0U, 0U, XE2_MOCS_CACHED);
 
 	/* Points the pipeline at the colour calculator, blend, viewport and coarse pixel state. */

@@ -20,8 +20,10 @@
 #include "vk-state.h"
 #include "vk-batch.h"
 #include "vk-format.h"
+#include "vk-gen.h"
 #include "vk-genxml.h"
 #include "vk-genxml-3d.h"
+#include "vk-genxml-gen125.h"
 #include "vk-gfx.h"
 #include "vk-heap.h"
 #include "vk-math.h"
@@ -226,7 +228,7 @@ static uint32_t xe_blend_write_disables(uint32_t disable);
 static void xe_state_stencil(const struct xe_gfx_draw_state *state, uint32_t *depth_state, uint32_t *masks, uint32_t *references);
 static int xe_state_depth_surface(const struct xe_gfx_draw_state *state, const struct xe_gfx_image *image, int stencil, uint32_t mocs, struct xe2_depth_surface *surface);
 static void xe_state_depth_layers(const struct xe_gfx_draw_state *state, uint32_t *layer, uint32_t *layers);
-static void xe_state_push_alloc(struct xe_gfx_batch *batch, int geometry);
+static void xe_state_push_alloc(struct xe_gfx_batch *batch, int geometry, uint32_t mocs);
 static uint32_t xe_state_round_share(uint32_t wants, uint32_t remaining, uint32_t total);
 static void xe_state_emit_urb_stage(struct xe_gfx_batch *batch, uint32_t opcode, const struct xe_gfx_urb_stage *stage);
 static int xe_state_viewport_source(const struct xe_gfx_draw_state *state, const uint32_t **viewport, const VkRect2D **scissor);
@@ -500,7 +502,7 @@ drv_xe_gfx_emit_setup(
 				  XE2_PIPE_CONTROL_DEPTH_CACHE_FLUSH |
 				  XE2_PIPE_CONTROL_DC_FLUSH |
 				  XE2_PIPE_CONTROL_FLUSH_ENABLE);
-	drv_xe_batch_emit(batch, XE2_PIPELINE_SELECT(XE2_PIPELINE_3D));
+	drv_xe_batch_pipeline_select(batch, XE2_PIPELINE_3D);
 
 	/* Sets the slot's state bases and its binding table pool. */
 	xe2_pack_state_base_address(words, bases);
@@ -630,6 +632,7 @@ drv_xe_gfx_emit_vertex_input(
 	struct xe_gfx_buffer *buffer;
 	uint32_t order[XE_GFX_MAX_VERTEX_ATTRIBUTES];
 	uint32_t words[XE2_VFG_DWORDS];
+	uint32_t granularity;
 	uint32_t index;
 	uint32_t other;
 	uint32_t count;
@@ -779,7 +782,19 @@ drv_xe_gfx_emit_vertex_input(
 	drv_xe_batch_emit(batch, (XE2_CMD_VF_STATISTICS << 16) | 1U);
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_VF, XE2_VF_DWORDS) | XE2_VF_GEOMETRY_DISTRIBUTION);
 	drv_xe_batch_emit(batch, 0U);
-	xe2_pack_vfg(words, 0U);
+
+	/*
+	 * Distributes whole instances when the primitive's number reaches the
+	 * pixel stage from the setup or the geometry kernel reads it, which the
+	 * generation's packer may need (Wa_14019166699).
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
+	 * lines 1950 to 1985 (needs_instance_granularity).
+	 */
+	granularity = 0U;
+	if (xe_state_primitive_id_override(kernels) != 0U || (kernels->gs_code != NULL && kernels->gs_primitive_id != 0U))
+		granularity = 1U;
+	batch->gen->pack_vfg(words, 0U, granularity);
 	drv_xe_batch_words(batch, words, XE2_VFG_DWORDS);
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_VF_SGVS, XE2_VF_SGVS_DWORDS));
 	drv_xe_batch_emit(batch, sgvs);
@@ -1088,8 +1103,11 @@ xe_state_emit_urb_stage(
  * stage's, as drv_xe_gfx_urb_split() splits it: entries of vs_entry_size
  * and gs_entry_size 64-byte units (the geometry stage's zero for none), as
  * many as fit in urb_kb (the GuC's figure, or XE_GFX_URB_FALLBACK_KB when
- * it gave none).  The hull and domain stages get none.  Returns ENOSPC when
- * the fewest entries do not fit; nothing is emitted then.
+ * it gave none).  The hull and domain stages get none.  mocs is the MOCS of
+ * the empty constant command a generation writes after the push constant
+ * allocation (struct xe_vk_gen's constant_all_after_alloc); Xe2 does not use
+ * it.  Returns ENOSPC when the fewest entries do not fit; nothing is emitted
+ * then.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/common/intel_urb_config.c
  * (intel_get_urb_config).
@@ -1099,7 +1117,8 @@ drv_xe_gfx_emit_urb(
 	struct xe_gfx_batch *batch,
 	uint32_t vs_entry_size,
 	uint32_t gs_entry_size,
-	uint32_t urb_kb)
+	uint32_t urb_kb,
+	uint32_t mocs)
 {
 	struct xe_gfx_urb urb;
 	struct xe_gfx_urb_stage none;
@@ -1114,7 +1133,7 @@ drv_xe_gfx_emit_urb(
 		return error;
 
 	/* Splits the push constant space between the stages. */
-	xe_state_push_alloc(batch, gs_entry_size != 0U);
+	xe_state_push_alloc(batch, gs_entry_size != 0U, mocs);
 
 	/* Gives the vertex stage its URB past the push constants. */
 	xe_state_emit_urb_stage(batch, XE2_CMD_URB_ALLOC_VS, &urb.vs);
@@ -1180,11 +1199,12 @@ drv_xe_gfx_emit_constants(
 
 		/*
 		 * A stage with push data reads it from buffer 3; the read length
-		 * counts 32-byte units, two to each 64-byte register of Xe2.
+		 * counts 32-byte units, as many to each register as its bytes hold
+		 * (two on Xe2, one on Gen12.5).
 		 */
 		if (push_regs != 0U) {
 			drv_xe_batch_emit(batch, 0U);
-			drv_xe_batch_emit(batch, (push_regs * (XE_SHADER_GRF_BYTES / XE_GFX_CONSTANT_UNIT_BYTES)) << 16);
+			drv_xe_batch_emit(batch, (push_regs * (batch->gen->grf_bytes / XE_GFX_CONSTANT_UNIT_BYTES)) << 16);
 			for (index = 3U; index < 9U; index++)
 				drv_xe_batch_emit(batch, 0U);
 			drv_xe_batch_emit(batch, (uint32_t)push_va);
@@ -1224,16 +1244,24 @@ drv_xe_gfx_emit_fixed(
 	drv_xe_batch_pointer(batch, XE2_CMD_CPS_POINTERS, XE_GFX_DYN_CPS);
 
 	/* Turns the stages the executor does not use off, and the geometry stage on or off as the draw has it. */
-	drv_xe_batch_zero(batch, XE2_CMD_HS, XE2_HS_DWORDS);
-	drv_xe_batch_zero(batch, XE2_CMD_TE, XE2_TE_DWORDS);
+	drv_xe_batch_zero(batch, XE2_CMD_HS, batch->gen->hs_dwords);
+	drv_xe_batch_zero(batch, XE2_CMD_TE, batch->gen->te_dwords);
 	drv_xe_batch_zero(batch, XE2_CMD_DS, XE2_DS_DWORDS);
 	drv_xe_gfx_emit_geometry_shader(batch, fixed->kernels);
 	drv_xe_batch_zero(batch, XE2_CMD_PRIMITIVE_REPLICATION, XE2_PRIMITIVE_REPLICATION_DWORDS);
 
 	/* Stops the primitives before the rasterizer when the pipeline discards them. */
 	streamout = 0U;
-	if (fixed->rasterizer_discard != 0U)
+	if (fixed->rasterizer_discard != 0U) {
 		streamout = XE2_STREAMOUT_RENDERING_DISABLE;
+	} else if (fixed->kernels != NULL && fixed->kernels->ps_has_uav != 0U) {
+		/*
+		 * While an occlusion query counts (ps_has_uav), the generation may
+		 * need the stream output stage forced to pass the primitives on
+		 * (Wa_18022508906).
+		 */
+		streamout = batch->gen->streamout_force_rendering;
+	}
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_STREAMOUT, XE2_STREAMOUT_DWORDS));
 	drv_xe_batch_emit(batch, streamout);
 	drv_xe_batch_emit(batch, 0U);
@@ -1282,7 +1310,7 @@ drv_xe_gfx_emit_vertex_shader(
 	stage.threads = XE_GFX_VS_THREADS;
 
 	/* Packs the command and appends it. */
-	xe2_pack_vertex_shader(words, &stage);
+	batch->gen->pack_vertex_shader(words, &stage);
 	drv_xe_batch_words(batch, words, XE2_VS_DWORDS);
 }
 
@@ -1330,7 +1358,7 @@ drv_xe_gfx_emit_geometry_shader(
 	stage.threads = XE_GFX_GS_THREADS;
 
 	/* Packs the command and appends it. */
-	xe2_pack_geometry_shader(words, &stage);
+	batch->gen->pack_geometry_shader(words, &stage);
 	drv_xe_batch_words(batch, words, XE2_GS_DWORDS);
 }
 
@@ -1598,7 +1626,7 @@ drv_xe_gfx_emit_pixel_shader(
 	stage.grf_start = kernels->ps_grf_start;
 	stage.threads_per_psd = XE_GFX_PS_THREADS_PER_PSD;
 	stage.vector_mask = 1U;
-	xe2_pack_pixel_shader(words, &stage);
+	batch->gen->pack_pixel_shader(words, &stage, kernels->ps_push.regs);
 	drv_xe_batch_words(batch, words, XE2_PS_DWORDS);
 
 	/* Says whether the kernel discards, and what its payload and its writes carry. */
@@ -1622,6 +1650,17 @@ drv_xe_gfx_emit_pixel_shader(
 	 */
 	if (kernels->ps_has_uav != 0U || kernels->ps_writes_memory != 0U)
 		extra |= XE2_PS_EXTRA_HAS_UAV;
+
+	/*
+	 * The pixel kernel reads attributes: a generation may need it said
+	 * (Gen12.5 Attribute Enable).
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
+	 * lines 1630 to 1640 (3DSTATE_PS_EXTRA's attribute enable before
+	 * version 20).
+	 */
+	if (inputs != 0U)
+		extra |= batch->gen->ps_extra_attribute_enable;
 
 	/* Programs PS_EXTRA. */
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_PS_EXTRA, XE2_PS_EXTRA_DWORDS));
@@ -1694,7 +1733,7 @@ drv_xe_gfx_emit_depth(
 {
 	const struct xe_gfx_pipeline *pipeline;
 	struct xe2_depth_surface surface;
-	uint32_t words[XE2_DEPTH_BUFFER_DWORDS];
+	uint32_t words[XE_VK_GEN_MAX_DEPTH_BUFFER_DWORDS];
 	uint32_t depth_state;
 	uint32_t stencil_masks;
 	uint32_t stencil_references;
@@ -1740,8 +1779,8 @@ drv_xe_gfx_emit_depth(
 		if (error != 0)
 			return error;
 	}
-	xe2_pack_depth_surface(words, XE2_CMD_DEPTH_BUFFER, &surface);
-	drv_xe_batch_words(batch, words, XE2_DEPTH_BUFFER_DWORDS);
+	batch->gen->pack_depth_surface(words, XE2_CMD_DEPTH_BUFFER, &surface);
+	drv_xe_batch_words(batch, words, batch->gen->depth_buffer_dwords);
 
 	/* Describes the stencil plane of an attachment with stencil, or a null one. */
 	kern_memset(&surface, 0, sizeof(surface));
@@ -1751,15 +1790,25 @@ drv_xe_gfx_emit_depth(
 		if (error != 0)
 			return error;
 	}
-	xe2_pack_depth_surface(words, XE2_CMD_STENCIL_BUFFER, &surface);
+	batch->gen->pack_depth_surface(words, XE2_CMD_STENCIL_BUFFER, &surface);
 	drv_xe_batch_words(batch, words, XE2_STENCIL_BUFFER_DWORDS);
 
 	/* No hierarchical depth. */
 	drv_xe_batch_zero(batch, XE2_CMD_HIER_DEPTH_BUFFER, XE2_HIER_DEPTH_BUFFER_DWORDS);
 
+	/*
+	 * No depth clear value: the generation takes it after the hierarchical
+	 * depth buffer.
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl_emit_depth_stencil.c
+	 * lines 300 to 310 and 445 to 455 (the clear parameters before version
+	 * 20).
+	 */
+	if (batch->gen->clear_params != 0)
+		drv_xe_batch_zero(batch, GEN125_CMD_CLEAR_PARAMS, GEN125_CLEAR_PARAMS_DWORDS);
+
 	/* Makes a post-sync write after the depth state. */
-	xe2_pack_pipe_control(words, 0U, XE2_PIPE_CONTROL_WRITE_IMMEDIATE, scratch_va, 0U);
-	drv_xe_batch_words(batch, words, XE2_PIPE_CONTROL_DWORDS);
+	drv_xe_batch_pipe_control_write(batch, 0U, XE2_PIPE_CONTROL_WRITE_IMMEDIATE, scratch_va, 0U);
 
 	/* Succeeded: the depth state is programmed. */
 	return 0;
@@ -2150,12 +2199,14 @@ xe_state_depth_surface(
  * Splits the 32 KiB of push constants between the stages: 8 KiB to the
  * vertex stage, none to the hull and domain stages, 8 KiB from 8 KiB to
  * the geometry stage when the draw has one (none otherwise), and 16 KiB to
- * the pixel stage from 16 KiB.
+ * the pixel stage from 16 KiB.  mocs is the MOCS of the empty constant
+ * command a generation writes after the allocation.
  */
 static void
 xe_state_push_alloc(
 	struct xe_gfx_batch *batch,
-	int geometry)
+	int geometry,
+	uint32_t mocs)
 {
 	uint32_t opcode;
 
@@ -2178,6 +2229,20 @@ xe_state_push_alloc(
 	/* Gives the pixel stage the last 16 KiB. */
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_PUSH_CONSTANT_ALLOC_PS, XE2_PUSH_CONSTANT_ALLOC_DWORDS));
 	drv_xe_batch_emit(batch, ((XE_GFX_PUSH_ALLOC_VS_KB + XE_GFX_PUSH_ALLOC_GS_KB) << 16) | XE_GFX_PUSH_ALLOC_PS_KB);
+
+	/*
+	 * Gives all five stages an empty constant command right after, with
+	 * nothing between the two, where the generation needs one
+	 * (Wa_18022330953).
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_draw.c
+	 * lines 88 to 106 (an empty constant command for all five stages right
+	 * after the pixel stage's push constant allocation).
+	 */
+	if (batch->gen->constant_all_after_alloc != 0) {
+		drv_xe_batch_emit(batch, XE2_3D_HEADER(GEN125_CMD_CONSTANT_ALL, GEN125_CONSTANT_ALL_DWORDS) | GEN125_CONSTANT_ALL_UPDATE_ALL);
+		drv_xe_batch_emit(batch, mocs);
+	}
 }
 
 /* Emits an MI_LOAD_REGISTER_MEM of one register from a word at a GPU address. */

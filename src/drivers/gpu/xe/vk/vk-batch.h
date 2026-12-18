@@ -56,6 +56,16 @@ struct xe_gfx_batch {
 	 * nonzero.
 	 */
 	int gpgpu;
+
+	/*
+	 * The flushes of the 3D pipeline that PIPE_CONTROLs written in the
+	 * GPGPU pipeline left out (the render target, depth and tile cache
+	 * flushes among the generation's pipe_control_gpgpu_drop); the next
+	 * PIPELINE_SELECT of the 3D pipeline writes them in a PIPE_CONTROL
+	 * of their own and clears this.  Zero when the batch starts, and
+	 * always on Xe2.
+	 */
+	uint32_t deferred_flush;
 };
 
 void drv_xe_batch_emit(struct xe_gfx_batch *batch, uint32_t dword);
@@ -72,13 +82,45 @@ void drv_xe_batch_pointer(struct xe_gfx_batch *batch, uint32_t opcode, uint32_t 
  * XE2_PIPELINE_GPGPU; any other value is taken as 3D.  Writes one dword
  * (or counts it past the capacity, as drv_xe_batch_emit()); cannot fail.
  *
+ * Choosing the 3D pipeline writes, right after it, a PIPE_CONTROL with a
+ * command streamer stall and the flushes deferred in the GPGPU pipeline,
+ * when there are any.
+ *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen125.xml and
  * gen200.xml (PIPELINE_SELECT: Pipeline Selection in bits 1:0, the media
  * sampler DOP clock gate enable in bit 4 of Gen12.5, the mask in bits
  * 15:8).
  */
 void drv_xe_batch_pipeline_select(struct xe_gfx_batch *batch, uint32_t pipeline);
+
+/*
+ * Appends a PIPE_CONTROL with header flags (the bits of its first dword
+ * past the header: the HDC pipeline and untyped data port flushes) and
+ * flags (its second dword), and no post-sync write.
+ *
+ * The flags are first fitted to the batch's generation and pipeline: in
+ * the GPGPU pipeline (gpgpu nonzero) the generation's 3D-only bits
+ * (struct xe_vk_gen's pipe_control_gpgpu_drop) are taken out, and those of
+ * them that flush are kept in deferred_flush until the batch returns to
+ * the 3D pipeline; otherwise a render target or depth cache flush also
+ * flushes the tile cache (pipe_control_tile_flush).  Both are zero on
+ * Xe2, whose commands are written as given.
+ *
+ * batch: not NULL, its gen set.  Writes six dwords (or counts them past
+ * the capacity, as drv_xe_batch_emit()); cannot fail.
+ */
 void drv_xe_batch_pipe_control(struct xe_gfx_batch *batch, uint32_t header_flags, uint32_t flags);
+
+/*
+ * Appends a PIPE_CONTROL as drv_xe_batch_pipe_control() does, with the
+ * post-sync write its flags ask for (an immediate, the depth count or the
+ * timestamp) to address, of data for an immediate.
+ *
+ * batch: not NULL, its gen set.  address: a GPU address, eight-byte
+ * aligned, or 0 when the flags ask for no write.  Writes six dwords (or
+ * counts them past the capacity); cannot fail.
+ */
+void drv_xe_batch_pipe_control_write(struct xe_gfx_batch *batch, uint32_t header_flags, uint32_t flags, uint64_t address, uint64_t data);
 void drv_xe_batch_end(struct xe_gfx_batch *batch);
 
 /*

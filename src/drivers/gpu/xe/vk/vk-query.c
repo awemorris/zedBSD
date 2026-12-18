@@ -780,11 +780,8 @@ xe_query_emit(
 	uint64_t address,
 	uint64_t data)
 {
-	uint32_t words[XE2_PIPE_CONTROL_DWORDS];
-
-	/* Packs the command and appends it. */
-	xe2_pack_pipe_control(words, 0U, flags, address, data);
-	drv_xe_batch_words(batch, words, XE2_PIPE_CONTROL_DWORDS);
+	/* Packs the command, fitted to the generation and the pipeline, and appends it. */
+	drv_xe_batch_pipe_control_write(batch, 0U, flags, address, data);
 }
 
 /* Writes `bytes` zero bytes to a reply, a block of `zeros` at a time. */

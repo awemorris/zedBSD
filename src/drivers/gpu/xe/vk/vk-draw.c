@@ -344,7 +344,7 @@ xe_draw_build_batch(
 
 	/* Splits the push constants and gives the vertex stage, and the geometry stage when there is one, the URB, sized by the GuC. */
 	entry_size = drv_xe_gfx_vue_entry_size(kernels);
-	error = drv_xe_gfx_emit_urb(batch, entry_size, kernels->gs_urb_entry_size, session->vk->urb_kb);
+	error = drv_xe_gfx_emit_urb(batch, entry_size, kernels->gs_urb_entry_size, session->vk->urb_kb, XE2_MOCS_CACHED);
 	if (error != 0) {
 		kern_logf("xe: vk: draw refused: no URB entries of %u x 64 bytes (%u for the geometry stage) fit\n", entry_size, kernels->gs_urb_entry_size);
 		return error;
