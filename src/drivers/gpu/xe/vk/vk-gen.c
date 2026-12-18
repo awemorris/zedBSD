@@ -13,6 +13,7 @@
 #include "vk-gen.h"
 #include "vk-genxml.h"
 #include "vk-genxml-3d.h"
+#include "vk-genxml-gen125.h"
 #include "../compiler/compiler.h"
 
 #include <uapi/errno.h>
@@ -61,9 +62,8 @@ const struct xe_vk_gen xe_vk_gen_xe2 = {
 /*
  * The table of Gen12.5 (graphics 12.70, 12.71 and 12.74).
  *
- * Its packers are NULL until the packers of Gen12.5 exist, and
- * drv_xe_vk_gen() does not return it, so no batch is written through it.
- * It is constant.
+ * Its packers write the commands of Gen12.5, but drv_xe_vk_gen() does not
+ * return it yet, so no batch is written through it.  It is constant.
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen125.xml, with the
  * gen120.xml it imports: 3DSTATE_HS 9 dwords, 3DSTATE_TE 4,
@@ -95,12 +95,12 @@ const struct xe_vk_gen xe_vk_gen_gen125 = {
 	1,					/* clear_params */
 	1,					/* constant_all_after_alloc */
 	0,					/* video */
-	NULL,					/* pack_vertex_shader */
-	NULL,					/* pack_geometry_shader */
-	NULL,					/* pack_pixel_shader */
-	NULL,					/* pack_depth_surface */
-	NULL,					/* pack_compute_walker */
-	NULL					/* pack_vfg */
+	gen125_pack_vertex_shader,		/* pack_vertex_shader */
+	gen125_pack_geometry_shader,		/* pack_geometry_shader */
+	gen125_pack_pixel_shader,		/* pack_pixel_shader */
+	gen125_pack_depth_surface,		/* pack_depth_surface */
+	gen125_pack_compute_walker,		/* pack_compute_walker */
+	gen125_pack_vfg				/* pack_vfg */
 };
 
 /*
