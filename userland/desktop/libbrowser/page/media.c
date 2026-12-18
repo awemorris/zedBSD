@@ -470,7 +470,13 @@ page_media_host(
 	/* The state as the element has it: the defaults for an element without media. */
 	if (state != NULL)
 		media_state_fill(media, state);
-	return error;
+
+	/* The request failed: the caller reports it. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is carried out and the state is filled. */
+	return 0;
 }
 
 /*
@@ -485,12 +491,20 @@ page_media_ranges(
 	struct wb_vector *ranges)
 {
 	struct page_media *media;
+	int error;
 
 	/* The element's media. */
 	media = media_find(context, element);
 	if (media == NULL)
 		return 0;
-	return media_element_ranges(media, which, ranges);
+
+	/* The ranges of the element. */
+	error = media_element_ranges(media, which, ranges);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the ranges are in the vector. */
+	return 0;
 }
 
 /*
