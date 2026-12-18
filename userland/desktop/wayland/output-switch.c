@@ -1482,7 +1482,11 @@ output_list_remap_marks(
 
 /*
  * Takes in the displays read (kwl_display_list_read) and logs them; an
- * unreadable list keeps the one read before.  Returns the read's result.
+ * unreadable list keeps the one read before.  A list that differs from the
+ * one kept (count, handle or name) is told to the displays objects, so a
+ * client that bound before the first list gets the displays at once; the
+ * same list tells nothing (a told snapshot would void a layout edit in
+ * progress).  Returns the read's result.
  */
 static VkResult
 output_list_apply(
@@ -1493,12 +1497,21 @@ output_list_apply(
 	unsigned index;
 	int internal;
 	int shown;
+	int changed;
 
 	/* Unreadable. */
 	compose = server->compose;
 	if (list->result != VK_SUCCESS) {
 		printf("KWL OUTPUT displays unreadable result=%d\n", (int)list->result);
 		return list->result;
+	}
+
+	/* Whether the list differs from the one kept (before it is replaced). */
+	changed = (compose->display_count != list->count);
+	for (index = 0U; !changed && index < list->count; index++) {
+		if (compose->displays[index] != list->displays[index] ||
+		    strcmp(compose->display_names[index], list->names[index]) != 0)
+			changed = 1;
 	}
 
 	/* Remap per-display marks before replacing the list, then store each handle and name. */
@@ -1521,6 +1534,10 @@ output_list_apply(
 
 	/* The count, which the tests read. */
 	printf("KWL OUTPUT displays count=%u\n", list->count);
+
+	/* A new list is told to the displays objects bound before it. */
+	if (changed)
+		kwl_displays_tell(server);
 
 	/* Succeeded: the list is the displays connected now. */
 	return VK_SUCCESS;
