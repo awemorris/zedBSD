@@ -219,6 +219,9 @@ ghci_service_step(
 	/* Work that stopped moving closes the gate too. */
 	hang_check(device);
 
+	/* A fence the page holds and no interrupt reported is taken here. */
+	ghci_cp_fence_poll(device);
+
 	/* The recovery runs while the gate is closed, whatever woke the thread. */
 	irq = spin_lock_irqsave(&device->irq_lock);
 

@@ -598,6 +598,7 @@ node_isolate(
 	struct ghci_vk_session *session;
 	struct ghci_vk_device *each;
 	struct ghci_vm *vms[GHCI_SESSIONS];
+	struct ghci_ticket last;
 	unsigned long irq;
 	unsigned count;
 	unsigned index;
@@ -614,7 +615,12 @@ node_isolate(
 		count++;
 	}
 
+	last = session->last;
+
 	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* What the device and the driver hold, to tell a lost completion from a stuck GPU. */
+	ghci_cp_log_isolate(device, count != 0U ? vms[0]->slot : 0U, &last);
 
 	/* The failed completions end now, with any the service thread is still reporting. */
 	ghci_vk_settle(device, session);
