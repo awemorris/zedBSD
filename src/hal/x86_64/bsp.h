@@ -18,9 +18,6 @@ void
 prekern_bsp_boot_init(
 	const void *raw_boot_info);
 
-void
-prekern_bsp_boot_report(void);
-
 const void *
 prekern_bsp_kernel_handoff(
 	const void *raw_boot_info);
