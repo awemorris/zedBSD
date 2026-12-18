@@ -9,7 +9,7 @@
  * Host test of the xe driver's platform tables and register windows: the
  * attach table names only the families' products and none of the i915
  * driver's, the IP version registers decode, the known versions resolve
- * (and only the Lunar Lake ones are driven), the steering tables classify
+ * (the Lunar Lake, Meteor Lake and Arrow Lake ones driven), the steering tables classify
  * offsets, a media GT moves exactly its GT-relative offsets, the Meteor
  * Lake and Arrow Lake descriptions hold the values the hardware's
  * references give, and the products' traits, the TLB invalidation range,
@@ -132,19 +132,19 @@ main(void)
 	drv_xe_platform_decode_version(0U, &version);
 	check(version.present == 0U && version.version_x100 == 0U, "zero is an absent IP");
 
-	/* The descriptions: Lunar Lake's are driven, Meteor Lake's known and not driven, others unknown. */
+	/* The descriptions: Lunar Lake's and Meteor Lake's are driven, others unknown. */
 	graphics = drv_xe_platform_graphics_ip(2004U);
 	check(graphics != NULL && graphics->driven == 1U && graphics->page_table_levels == 5U, "Xe2_LPG is driven with 5 page table levels");
 	check(graphics != NULL && (graphics->engine_mask & XE_ENGINE_BIT(XE_ENGINE_COPY8)) != 0U, "Xe2_LPG may have the second copy engine");
 	graphics = drv_xe_platform_graphics_ip(1270U);
-	check(graphics != NULL && graphics->driven == 0U, "Xe_LPG is known and not driven");
+	check(graphics != NULL && graphics->driven == 1U, "Xe_LPG is known and driven");
 	check(drv_xe_platform_graphics_ip(3000U) == NULL, "Xe3_LPG is unknown");
 	check(drv_xe_platform_graphics_ip(2001U) == NULL, "Xe2_HPG (discrete) is unknown");
 	media = drv_xe_platform_media_ip(2000U);
 	check(media != NULL && media->driven == 1U, "Xe2_LPM is driven");
 	check(media != NULL && (media->engine_mask & XE_ENGINE_BIT(XE_ENGINE_SECURITY0)) != 0U, "Xe2_LPM may have the security engine");
 	media = drv_xe_platform_media_ip(1300U);
-	check(media != NULL && media->driven == 0U, "Xe_LPM+ is known and not driven");
+	check(media != NULL && media->driven == 1U, "Xe_LPM+ is known and driven");
 	check(drv_xe_platform_display_ip(2000U) != NULL, "display 20 is known");
 	check(drv_xe_platform_display_ip(1401U) == NULL, "display 14.1 (discrete) is unknown");
 
@@ -255,7 +255,7 @@ test_display_traits(void)
 	display = drv_xe_platform_display_ip(1400U);
 	check(display != NULL && display->traits == XE_DISPLAY_TRAITS_XE_LPDP, "display 14 has its word");
 	check(display != NULL && display->dc_allowed == 0x2U, "display 14 allows DC6 at most");
-	check(display != NULL && display->native == 0U, "display 14 is not driven natively");
+	check(display != NULL && display->native == 1U, "display 14 is driven natively");
 	check(display != NULL && display->wake_lock == 0U, "display 14 takes no wake lock");
 
 	/* A display the driver does not know has none. */
@@ -364,8 +364,8 @@ test_xelpg_flags(void)
 		if (ip == NULL)
 			continue;
 
-		/* Not driven, and the engines and geometry of the IP. */
-		check(ip->driven == 0U, "Xe_LPG is not driven");
+		/* Driven, and the engines and geometry of the IP. */
+		check(ip->driven == 1U, "Xe_LPG is driven");
 		check(ip->engine_mask == engines, "Xe_LPG has a render, a copy and a compute engine");
 		check(ip->page_table_levels == 4U, "Xe_LPG has 4 page table levels");
 		check(ip->has_flat_ccs == 0U, "Xe_LPG has no flat CCS");
@@ -447,7 +447,7 @@ test_xelpmp_flags(void)
 	if (media == NULL)
 		return;
 
-	check(media->driven == 0U && media->engine_mask == engines, "Xe_LPM+ is not driven and has the media engines");
+	check(media->driven == 1U && media->engine_mask == engines, "Xe_LPM+ is driven and has the media engines");
 	check(media->ggtt_write_flush == 0U, "Xe_LPM+ needs no write after GGTT writes");
 	check(media->security_memory_in_stolen == 1U, "Xe_LPM+ may have the security controller's memory in the stolen memory");
 	check(media->guc_workaround_count == 2U && media->guc_workarounds != NULL, "Xe_LPM+ has two GuC workarounds");

@@ -362,6 +362,23 @@
 #define XE_STOLEN_DATA_OFFSET		(8U * 1024U * 1024U)
 
 /*
+ * Where the data stolen memory lies in system memory, which the firmware's
+ * display, the loader and the CPU's view of it through BAR 2 all name
+ * differently: the PCI function's base of data stolen memory (config
+ * words 0xc0 and 0xc4, bits 63:20 the address), and the same address in
+ * the 64-bit register the device itself holds.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_regs.h
+ * (DSMBASE, BDSM_MASK) and drivers/gpu/drm/i915/i915_reg.h
+ * (INTEL_GEN11_BSM_DW0, INTEL_GEN11_BSM_DW1, INTEL_BSM_MASK).
+ */
+#define XE_PCI_BSM_LOW			0xc0U
+#define XE_PCI_BSM_HIGH			0xc4U
+#define XE_PCI_BSM_MASK			0xfff00000U
+#define XE_REG_DSMBASE			0x1080c0U
+#define XE_DSMBASE_MASK			0xfffffffffff00000ULL
+
+/*
  * The universal plane 1 of each pipe: control (enable in bit 31, tiling
  * in bits 12:10), stride (bits 11:0, in units the tiling sets), size
  * (height less one in bits 31:16) and surface (the GGTT address in bits

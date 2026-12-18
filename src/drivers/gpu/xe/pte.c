@@ -215,6 +215,39 @@ drv_xe_pt_entry_span(
 }
 
 /*
+ * Chooses where the data stolen memory lies in system memory.
+ *
+ * Some devices give 0 in the PCI function's base and the address in the
+ * device's own register; the register is then the answer.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c
+ * (detect_bar2_integrated(), DSMBASE) and drivers/gpu/drm/i915/i915_gem_stolen.c
+ * (BSM).
+ */
+uint64_t
+drv_xe_stolen_physical(
+	uint32_t bsm_low,
+	uint32_t bsm_high,
+	uint64_t dsm_register,
+	unsigned *from_register)
+{
+	uint64_t base;
+
+	*from_register = 0U;
+
+	/* The PCI function's base, where it is given. */
+	base = (bsm_low & XE_PCI_BSM_MASK) | ((uint64_t)bsm_high << 32);
+	if (base != 0U)
+		return base;
+
+	/* Otherwise the device's own register. */
+	base = dsm_register & XE_DSMBASE_MASK;
+	if (base != 0U)
+		*from_register = 1U;
+	return base;
+}
+
+/*
  * Decodes the stolen memory's size and the microcontrollers' part of it.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c

@@ -968,9 +968,9 @@ static const struct xe_context_layout xe_contexts_xelpg = {
 };
 
 /*
- * The graphics IP versions.  Xe2_LPG (Lunar Lake) is driven; Xe_LPG and
- * Xe_LPG+ (Meteor Lake, Arrow Lake) have their tables but are not driven
- * yet.  Xe_LPG and Xe_LPG+ share one context layout.
+ * The graphics IP versions.  Xe2_LPG (Lunar Lake), Xe_LPG and Xe_LPG+
+ * (Meteor Lake, Arrow Lake) are driven.  Xe_LPG and Xe_LPG+ share one
+ * context layout.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c
  * (graphics_ips[], graphics_xelpg, XE2_GFX_FEATURES: the engines, the
@@ -1030,7 +1030,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		0U, 0U, 0U
 	},
 	{
-		1270U, "Xe_LPG", 0U,
+		1270U, "Xe_LPG", 1U,
 		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
@@ -1068,7 +1068,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 1U, 1U
 	},
 	{
-		1271U, "Xe_LPG", 0U,
+		1271U, "Xe_LPG", 1U,
 		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
@@ -1106,7 +1106,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		1U, 1U, 1U
 	},
 	{
-		1274U, "Xe_LPG+", 0U,
+		1274U, "Xe_LPG+", 1U,
 		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
@@ -1158,8 +1158,8 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 	 XE_ENGINE_BIT(XE_ENGINE_SECURITY0))
 
 /*
- * The media IP versions.  Xe2_LPM (Lunar Lake) is driven; Xe_LPM+ (Meteor
- * Lake, Arrow Lake) has its tables but is not driven yet.  Both may have
+ * The media IP versions.  Xe2_LPM (Lunar Lake) and Xe_LPM+ (Meteor Lake,
+ * Arrow Lake) are driven.  Both may have
  * the security controller's memory in the stolen memory; Xe2_LPM also needs
  * a write to its GT after every 63 GGTT entry writes.
  *
@@ -1195,7 +1195,7 @@ static const struct xe_media_ip xe_media_ips[] = {
 		0U, 0U
 	},
 	{
-		1300U, "Xe_LPM+", 0U,
+		1300U, "Xe_LPM+", 1U,
 		XE_MEDIA_ENGINES,
 		{
 			NULL,
@@ -1218,10 +1218,10 @@ static const struct xe_media_ip xe_media_ips[] = {
 };
 
 /*
- * The display IP versions.  Display 20's engine is driven natively: its
- * largest DMC program, DC6 as the deepest state (the DC6 enable bit), and
- * no wake lock, which the hardware has but Linux leaves off before
- * display 30.  Display 14 keeps the firmware's framebuffer for now.
+ * The display IP versions.  Display 20's and display 14's engines are
+ * driven natively: their largest DMC program, DC6 as the deepest state (the
+ * DC6 enable bit), and no wake lock, which the hardware has but Linux
+ * leaves off before display 30.
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_device.c (gmdid_display_map[],
@@ -1242,7 +1242,7 @@ static const struct xe_media_ip xe_media_ips[] = {
  */
 static const struct xe_display_ip xe_display_ips[] = {
 	{ 2000U, "Xe2_LPD", 4U, 1U, 0x8000U, 0x00000002U, 0U, 0U },
-	{ 1400U, "Xe_LPD+", 4U, 0U, 0x7000U, 0x00000002U, 0U, XE_DISPLAY_TRAITS_XE_LPDP }
+	{ 1400U, "Xe_LPD+", 4U, 1U, 0x7000U, 0x00000002U, 0U, XE_DISPLAY_TRAITS_XE_LPDP }
 };
 
 /*

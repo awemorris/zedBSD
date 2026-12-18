@@ -436,6 +436,22 @@ test_stolen_and_plane(void)
 	check(drv_xe_stolen_decode((0x04U << 8) | (3U << 6), 4ULL << 7, &stolen, &reserved) == ENODEV, "stolen: reserved code 4 is unknown");
 	check(drv_xe_stolen_decode((0xf0U << 8) | (3U << 6), 3ULL << 7, &stolen, &reserved) == ENODEV, "stolen: 8 MiB reserved of 4 MiB is refused");
 
+	/* Where the stolen memory lies in memory: the PCI base where given, else the register (Meteor Lake gives 0 in the PCI base). */
+	{
+		unsigned from_register;
+
+		check(drv_xe_stolen_physical(0x60800000U, 0U, 0x60800000ULL, &from_register) == 0x60800000ULL && from_register == 0U,
+		      "stolen base: the PCI base is used where given");
+		check(drv_xe_stolen_physical(0U, 0U, 0x60800000ULL, &from_register) == 0x60800000ULL && from_register == 1U,
+		      "stolen base: PCI 0 and register 0x60800000 gives the register's");
+		check(drv_xe_stolen_physical(0U, 0U, 0x4000000000ULL | 0xfffffULL, &from_register) == 0x4000000000ULL && from_register == 1U,
+		      "stolen base: the register's low 20 bits are dropped");
+		check(drv_xe_stolen_physical(0x000fffffU, 0U, 0ULL, &from_register) == 0U && from_register == 0U,
+		      "stolen base: both 0 gives 0");
+		check(drv_xe_stolen_physical(0x00100000U, 0x2U, 0ULL, &from_register) == 0x200100000ULL && from_register == 0U,
+		      "stolen base: the PCI base's high word is used");
+	}
+
 	/* A linear 2880x1800 plane with a 11520-byte stride: 180 units of 64 bytes, 1800 rows. */
 	check(drv_xe_plane_bytes(0x80000000U, 180U, (1799U << 16) | 2879U, &bytes) == 0 && bytes == 11520ULL * 1800ULL,
 	      "plane: linear 2880x1800");

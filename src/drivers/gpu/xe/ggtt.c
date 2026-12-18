@@ -438,6 +438,7 @@ xe_ggtt_find_planes(
 	uint32_t size;
 	uint32_t surface;
 	uint64_t bytes;
+	uint64_t entry;
 	unsigned pipe;
 	int error;
 
@@ -472,13 +473,30 @@ xe_ggtt_find_planes(
 		plane->pipe = pipe;
 		plane->ggtt_address = surface & XE_PLANE_SURFACE_MASK;
 		plane->bytes = (bytes + XE_PAGE_BYTES - 1U) & ~((uint64_t)XE_PAGE_BYTES - 1U);
+		plane->stolen_offset = 0U;
+		plane->stolen_known = 0U;
 		memory->plane_count++;
 
-		kern_logf("xe: firmware plane on pipe %c: GGTT 0x%llx, %llu KiB (control 0x%08x)\n",
+		/*
+		 * The stolen memory the plane's first entry names: where it is
+		 * present and marked device memory, the data stolen memory's
+		 * offset of the plane's first page.
+		 */
+		entry = xe_ggtt_read_entry(memory, plane->ggtt_address);
+		if ((entry & XE_GGTT_PRESENT) != 0U && (entry & XE_GGTT_DEVICE_MEMORY) != 0U &&
+		    (entry & XE_GGTT_ADDRESS_MASK) >= XE_STOLEN_DATA_OFFSET) {
+			plane->stolen_offset = (entry & XE_GGTT_ADDRESS_MASK) - XE_STOLEN_DATA_OFFSET;
+			plane->stolen_known = 1U;
+		}
+
+		kern_logf("xe: firmware plane on pipe %c: GGTT 0x%llx, %llu KiB (control 0x%08x), first entry %s, %s, stolen offset 0x%llx\n",
 		    'A' + (int)pipe,
 		    (unsigned long long)plane->ggtt_address,
 		    (unsigned long long)(plane->bytes / 1024U),
-		    (unsigned)control);
+		    (unsigned)control,
+		    ((entry & XE_GGTT_PRESENT) != 0U) ? "present" : "absent",
+		    ((entry & XE_GGTT_DEVICE_MEMORY) != 0U) ? "device memory" : "system memory",
+		    (unsigned long long)plane->stolen_offset);
 	}
 }
 
