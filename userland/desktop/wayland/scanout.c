@@ -726,7 +726,7 @@ scanout_overlay(
 
 	/* The plain look's system bar, while it is drawn (kept away by a fullscreen window unless a tap of Super shows it), is over the windows too. */
 	bar_top = kwl_plain_bar_top(server);
-	if (bar_top != 0 && (!server->bar_hidden || server->plain_bar.peek))
+	if (bar_top != 0 && !server->bar_hidden)
 		return 1;
 
 	/* Any client's popup or sub-surface with an image (a menu of its own, an input method's candidates). */

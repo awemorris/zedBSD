@@ -29,13 +29,6 @@
 /* The longest clock text (a short date and time). */
 #define PLAIN_CLOCK_SIZE	64
 
-/*
- * Whether the scheduler's tick has asked for the application list to be read
- * ahead.  The read is made once; this keeps the tick from asking again after
- * a read that failed.  Zero until the first tick that keeps the band.
- */
-static unsigned plain_bar_read_ahead_done;
-
 /* Forward declarations. */
 static void plain_bar_inputs(struct kwl_server *server, const char *clock, unsigned apps, struct kwl_plain_bar_inputs *inputs);
 static void plain_bar_measure(struct kwl_server *server, struct apps_view *view, struct kwl_plain_bar_layout *layout, struct kwl_plane_rect *output, char *clock, size_t size);
@@ -84,8 +77,10 @@ kwl_plain_bar_shown(
 	if (top == 0)
 		return 0;
 
-	/* The fullscreen window the bar keeps away from, if any. */
-	cover = kwl_glass_bar_cover(server);
+	/* The fullscreen window the bar keeps away from, if any; App Home brings the bar over it. */
+	cover = NULL;
+	if (!kwl_plain_home_shown(server))
+		cover = kwl_glass_bar_cover(server);
 
 	/* A fullscreen window took the bar away. */
 	if (cover != NULL && !server->plain_bar.hidden) {
@@ -94,10 +89,9 @@ kwl_plain_bar_shown(
 		printf("KWL PLAIN bar hidden fullscreen=%u\n", cover->id);
 	}
 
-	/* The bar comes back, and a tap of Super that showed it is over. */
+	/* The bar comes back. */
 	if (cover == NULL && server->plain_bar.hidden) {
 		server->plain_bar.hidden = 0U;
-		server->plain_bar.peek = 0U;
 		server->bar_hidden = 0U;
 		printf("KWL PLAIN bar back\n");
 	}
@@ -120,8 +114,8 @@ kwl_plain_bar_shown(
 	if (server->screen_off)
 		return 0;
 
-	/* A fullscreen window keeps the bar away unless a tap of Super showed it. */
-	if (server->plain_bar.hidden && !server->plain_bar.peek)
+	/* A fullscreen window keeps the bar away. */
+	if (server->plain_bar.hidden)
 		return 0;
 
 	/* Succeeded: the bar is drawn. */
@@ -175,8 +169,9 @@ kwl_plain_home_shown(
 /*
  * Draws the bar over the windows and their popups.
  *
- * The strip, the applications' icons on the left and the status and the
- * clock pills on the right, all solid and all inside the band.
+ * The strip, the launcher and the applications' icons on the left and the
+ * status and the clock pills on the right, all solid and all inside the
+ * band.
  */
 void
 kwl_plain_bar_draw(
@@ -215,6 +210,14 @@ kwl_plain_bar_draw(
 	/* The strip and its hairline along the band's foot. */
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)layout.width, (float)KWL_PLAIN_BAR_HEIGHT, 0.0f, strip);
 	glass_draw_solid(server, command, 0.0f, (float)(KWL_PLAIN_BAR_HEIGHT - 1), (float)layout.width, 1.0f, 0.0f, hairline);
+
+	/* The launcher: App Home's mark and the line after it, over a ground while Home shows. */
+	if (layout.launcher_shown) {
+		if (kwl_plain_home_shown(server))
+			glass_draw_solid(server, command, 4.0f, 5.0f, 38.0f, 34.0f, 17.0f, colours.fill);
+		glass_draw_mark(server, command, KWL_PLAIN_LAUNCHER_X, KWL_PLAIN_LAUNCHER_Y, KWL_PLAIN_LAUNCHER_SIZE, GLASS_MARK_BAR, 1.0f);
+		glass_draw_solid(server, command, (float)KWL_PLAIN_LINE_X, (float)KWL_PLAIN_LINE_TOP, 1.0f, (float)KWL_PLAIN_LINE_LENGTH, 0.0f, colours.line);
+	}
 
 	/* The applications' icons. */
 	plain_bar_draw_apps(server, command, &layout, &view, &colours);
@@ -309,12 +312,10 @@ kwl_plain_bar_button(
 	slot = -1;
 	hit = kwl_plain_bar_hit(&layout, x, y, &slot);
 
-	/* Outside the bar: a tap of Super that showed it is over, and the press is not the bar's. */
+	/* Outside the bar: the press is not the bar's. */
 	bar = &server->plain_bar;
-	if (hit == KWL_PLAIN_HIT_NONE) {
-		bar->peek = 0U;
+	if (hit == KWL_PLAIN_HIT_NONE)
 		return 0;
-	}
 
 	/* The bar takes the press, and its release. */
 	bar->pressed = 1U;
@@ -324,20 +325,27 @@ kwl_plain_bar_button(
 	if (button != KWL_BUTTON_LEFT)
 		return 1;
 
-	/* The clock opens the calendar. */
-	if (hit == KWL_PLAIN_HIT_CLOCK) {
-		printf("KWL PLAIN press hit=clock\n");
-		running = 0;
-		error = kwl_home_open_app(server, "Calendar", "plain-clock", &running);
-		(void)error;
-		bar->peek = 0U;
+	/* The launcher opens App Home, or closes it when it shows. */
+	if (hit == KWL_PLAIN_HIT_LAUNCHER) {
+		kwl_home_toggle(server, "plain-launcher");
+		printf("KWL PLAIN press hit=launcher home=%u\n", kwl_plain_home_shown(server) ? 1U : 0U);
 		return 1;
 	}
 
-	/* An application's icon, or the "+N" slot after them. */
+	/* The clock opens the calendar, and App Home gives way to it. */
+	if (hit == KWL_PLAIN_HIT_CLOCK) {
+		printf("KWL PLAIN press hit=clock\n");
+		kwl_home_dismiss(server, "plain-bar");
+		running = 0;
+		error = kwl_home_open_app(server, "Calendar", "plain-clock", &running);
+		(void)error;
+		return 1;
+	}
+
+	/* An application's icon, or the "+N" slot after them; App Home gives way to the window. */
 	if (hit == KWL_PLAIN_HIT_APP || hit == KWL_PLAIN_HIT_MORE) {
+		kwl_home_dismiss(server, "plain-bar");
 		plain_bar_press_app(server, &view, &layout, hit == KWL_PLAIN_HIT_APP ? slot : -1);
-		bar->peek = 0U;
 		return 1;
 	}
 
@@ -346,40 +354,16 @@ kwl_plain_bar_button(
 		printf("KWL PLAIN press hit=status x=%d\n", x);
 	else
 		printf("KWL PLAIN press hit=strip x=%d\n", x);
-	bar->peek = 0U;
 	return 1;
-}
-
-/*
- * A tap of Super: a fullscreen window keeps the bar away, and the tap shows
- * it over the window, or puts it away again.  With no fullscreen window
- * there is nothing to show or hide.
- */
-void
-kwl_plain_bar_super(
-	struct kwl_server *server)
-{
-	struct kwl_plain_bar *bar;
-
-	/* Only while a fullscreen window keeps the bar away. */
-	bar = &server->plain_bar;
-	if (!bar->hidden)
-		return;
-
-	/* Shown, or put away. */
-	if (bar->peek)
-		bar->peek = 0U;
-	else
-		bar->peek = 1U;
-	server->dirty = 1;
-	printf("KWL PLAIN bar peek=%u\n", bar->peek);
 }
 
 /*
  * Keeps the bar's clock current.
  *
- * A new minute damages the band alone.  The first call also starts the
- * reading of the applications' list that the clock's press needs.
+ * A new minute damages the band alone, and App Home's clock too while Home
+ * shows.  Each call also runs App Home's tick, which reads the
+ * applications' list ahead (the clock's press needs it) and ends Home's
+ * page turns.
  */
 void
 kwl_plain_bar_tick(
@@ -389,6 +373,7 @@ kwl_plain_bar_tick(
 	int32_t top;
 	int shown;
 	int clock_on;
+	int home;
 
 	/* Without the band nothing waits for the minute. */
 	top = kwl_plain_bar_top(server);
@@ -397,11 +382,8 @@ kwl_plain_bar_tick(
 		return;
 	}
 
-	/* The applications' list is read ahead once, so that the clock's press finds it read. */
-	if (!plain_bar_read_ahead_done) {
-		plain_bar_read_ahead_done = 1U;
-		kwl_home_read_ahead(server);
-	}
+	/* App Home's own tick: the applications' list read ahead, the names' glyphs, a page turn's end. */
+	kwl_home_tick(server);
 
 	/* The plain look does not slide desktops: a slide left over from before the glass look gave way is ended. */
 	if (server->desktop_moving)
@@ -424,10 +406,13 @@ kwl_plain_bar_tick(
 	if (!shown)
 		return;
 
-	/* Only the band is drawn again. */
+	/* Only the band is drawn again, and App Home's clock above its first page's icons while Home shows. */
 	kwl_damage_rect(server, 0, 0, (int32_t)server->width, KWL_PLAIN_BAR_HEIGHT);
+	home = kwl_plain_home_shown(server);
+	if (home)
+		kwl_home_clock_damage(server);
 	if (server->log_frames)
-		printf("KWL PLAIN clock damage width=%u height=%d\n", (unsigned)server->width, KWL_PLAIN_BAR_HEIGHT);
+		printf("KWL PLAIN clock damage width=%u height=%d home=%d\n", (unsigned)server->width, KWL_PLAIN_BAR_HEIGHT, home);
 }
 
 /*
@@ -627,7 +612,7 @@ plain_bar_log(
 	bar->logged[1] = layout->status_x;
 	bar->logged[2] = layout->status_width;
 	bar->logged[3] = (int32_t)layout->apps_shown;
-	printf("KWL PLAIN bar width=%d clock=%d,%d status=%d,%d apps=%d,%d shown=%u hidden=%u\n", layout->width, layout->clock_pill_x, layout->clock_pill_width, layout->status_x, layout->status_width, layout->apps_left, layout->apps_right, layout->apps_shown, layout->apps_hidden);
+	printf("KWL PLAIN bar width=%d clock=%d,%d status=%d,%d apps=%d,%d shown=%u hidden=%u launcher=%u\n", layout->width, layout->clock_pill_x, layout->clock_pill_width, layout->status_x, layout->status_width, layout->apps_left, layout->apps_right, layout->apps_shown, layout->apps_hidden, layout->launcher_shown);
 }
 
 /*

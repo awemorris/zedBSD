@@ -4753,37 +4753,42 @@ compose_record(
 		if (server->glass) {
 			kwl_glass_draw(server, command, windows, count);
 		} else {
-			/* The desktop's icons under the windows (desktop.c). */
-			kwl_desktop_draw(server, command);
+			/* App Home on the plain look shows in place of the windows: its ground hides them, and a client's popup is not drawn over it. */
+			if (kwl_plain_home_shown(server)) {
+				kwl_home_draw_plain(server, command);
+			} else {
+				/* The desktop's icons under the windows (desktop.c). */
+				kwl_desktop_draw(server, command);
 
-			/* Each window. */
-			for (index = 0; index < count; index++) {
-				/* A window between its sub-surfaces below and above it (subsurface.c). */
-				kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 0U);
-				if (!(server->overlay_active && server->overlay_surface == windows[index])) {
-					const struct kwl_import *win_img;
+				/* Each window. */
+				for (index = 0; index < count; index++) {
+					/* A window between its sub-surfaces below and above it (subsurface.c). */
+					kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 0U);
+					if (!(server->overlay_active && server->overlay_surface == windows[index])) {
+						const struct kwl_import *win_img;
 
-					win_img = surface_image(windows[index]);
-					kwl_compose_surface_quad(server, command, windows[index], win_img, windows[index]->x, windows[index]->y);
-					if (server->overlay_active && server->overlay_below && windows[index] == server->overlay_parent && win_img != NULL) {
-						uint32_t ww;
-						uint32_t wh;
-						float wuv[4];
+						win_img = surface_image(windows[index]);
+						kwl_compose_surface_quad(server, command, windows[index], win_img, windows[index]->x, windows[index]->y);
+						if (server->overlay_active && server->overlay_below && windows[index] == server->overlay_parent && win_img != NULL) {
+							uint32_t ww;
+							uint32_t wh;
+							float wuv[4];
 
-						kwl_surface_size(windows[index], &ww, &wh);
-						if (ww == 0U || wh == 0U) {
-							ww = win_img->width;
-							wh = win_img->height;
+							kwl_surface_size(windows[index], &ww, &wh);
+							if (ww == 0U || wh == 0U) {
+								ww = win_img->width;
+								wh = win_img->height;
+							}
+							kwl_viewport_source(windows[index], wuv);
+							kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv);
 						}
-						kwl_viewport_source(windows[index], wuv);
-						kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv);
 					}
+					kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 1U);
 				}
-				kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 1U);
-			}
 
-			/* The popups over the windows. */
-			kwl_popup_draw(server, command);
+				/* The popups over the windows. */
+				kwl_popup_draw(server, command);
+			}
 
 			/* The plain look's system bar over them, in the band the windows keep clear of (plain-bar.c). */
 			kwl_plain_bar_draw(server, command);

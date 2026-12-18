@@ -1443,6 +1443,8 @@ struct kwl_server {
 	uint64_t max_frames;
 	/* Nonzero with --log-frames: every presentation and buffer release is printed (for the tests that read them). */
 	unsigned log_frames;
+	/* Nonzero with --open-home until the first tick after a frame was shown opens App Home (a way to see Home without an input device). */
+	unsigned open_home;
 	/*
 	 * The frame's draws (KWL DRAWS with --log-frames, ws211-p002), counted
 	 * while it is recorded, and the section the drawing is in now
@@ -3116,7 +3118,6 @@ int kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_home_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle);
 void kwl_home_field_input(struct kwl_server *server, const char *preedit, const char *commit, uint32_t before);
 void kwl_home_tick(struct kwl_server *server);
-void kwl_home_read_ahead(struct kwl_server *server);
 int kwl_home_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_home_launched(struct kwl_server *server, int32_t *rect);
 int kwl_home_open_app(struct kwl_server *server, const char *name, const char *via, int *running);

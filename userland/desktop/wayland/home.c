@@ -1710,19 +1710,6 @@ kwl_home_dismiss(
 }
 
 /*
- * Starts reading the applications' list ahead of App Home, for a look that
- * has no Home tick (the plain look's bar, whose clock opens an application
- * from the list).  It reads once.
- */
-void
-kwl_home_read_ahead(
-	struct kwl_server *server)
-{
-	/* The same read App Home starts. */
-	home_read_apps(server);
-}
-
-/*
  * Reads the applications' list once: on the file I/O thread, whose list
  * a later pass takes (Home shows no icons meanwhile), or here without it.
  */

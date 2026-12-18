@@ -42,9 +42,6 @@ struct kwl_plain_bar {
 	/* The button of that press. */
 	uint32_t press_button;
 
-	/* 1 while a tap of Super shows the bar over a fullscreen window. */
-	unsigned peek;
-
 	/* 1 while a fullscreen window keeps the bar away (mirrors server->bar_hidden; the change is logged). */
 	unsigned hidden;
 
@@ -69,9 +66,10 @@ int32_t kwl_plain_bar_top(const struct kwl_server *server);
  * is kept, the resources are ready, the compose is open, the session is in
  * window mode and neither the login screen, the lock screen nor a screen
  * that is off is shown, and either no fullscreen window keeps the bar away
- * or a tap of Super shows it.  It first looks whether a fullscreen window
- * covers the bar and brings server->bar_hidden and its own hidden flag with
- * that (the change is logged).  Returns 1 when shown, else 0.
+ * or App Home shows (Home brings the bar over a fullscreen window).  It
+ * first looks whether a fullscreen window covers the bar and brings
+ * server->bar_hidden and its own hidden flag with that (the change is
+ * logged).  Returns 1 when shown, else 0.
  */
 int kwl_plain_bar_shown(struct kwl_server *server);
 
@@ -90,20 +88,19 @@ void kwl_plain_bar_draw(struct kwl_server *server, struct kwl_list *command);
 int kwl_plain_bar_release(struct kwl_server *server, uint32_t button, uint32_t state);
 
 /*
- * Takes a press when it falls on the bar: the clock opens the calendar, an
- * application's icon brings one of its windows to the front, the "+N" slot
- * the one of the first application without room.  Returns 1 when the bar
- * took the press.
+ * Takes a press when it falls on the bar: the launcher opens App Home or
+ * closes it, the clock opens the calendar, an application's icon brings one
+ * of its windows to the front, the "+N" slot the one of the first
+ * application without room.  The clock, an icon and the "+N" slot close
+ * App Home first.  Returns 1 when the bar took the press.
  */
 int kwl_plain_bar_button(struct kwl_server *server, uint32_t button, uint32_t state);
 
-/* A tap of Super: shows the bar over a fullscreen window, or puts it away again. */
-void kwl_plain_bar_super(struct kwl_server *server);
-
 /*
  * Keeps the bar's clock and its band current from the scheduler's tick: the
- * minute's change damages the band only.  The first call reads the
- * applications' list ahead, for the clock's press.
+ * minute's change damages the band only (and App Home's clock while it
+ * shows).  It also runs App Home's tick: the applications' list is read
+ * ahead (for the clock's press and for Home) and Home's pages are kept.
  */
 void kwl_plain_bar_tick(struct kwl_server *server);
 

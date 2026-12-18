@@ -150,6 +150,12 @@ kwl_schedule(
 	else
 		kwl_plain_bar_tick(server);
 
+	/* --open-home: App Home opens at the first tick after a frame was shown. */
+	if (server->open_home && server->perf.compose_frames != 0U) {
+		server->open_home = 0U;
+		kwl_home_toggle(server, "start");
+	}
+
 	/* The desktop surface's program and place (desktop.c). */
 	kwl_desktop_tick(server);
 	server->perf.schedule_tick_cycles += kwl_cycles() - part;

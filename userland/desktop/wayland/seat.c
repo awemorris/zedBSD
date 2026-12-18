@@ -1188,12 +1188,16 @@ kwl_seat_key(
 		kwl_home_toggle(server, "super");
 	}
 
-	/* On the plain look the tap shows the bar over a fullscreen window, or puts it away again. */
+	/* The plain look's tap opens and closes Home too, once its bar is up (Home brings the bar over a fullscreen window). */
 	if (tapped &&
 	    !server->glass &&
 	    !server->locked &&
-	    !server->greeter)
-		kwl_plain_bar_super(server);
+	    !server->greeter &&
+	    kwl_plain_bar_top(server) != 0 &&
+	    server->plain_bar.ready) {
+		printf("KWL SUPER home\n");
+		kwl_home_toggle(server, "super");
+	}
 
 	/*
 	 * The Windows key itself is the desktop's and reaches no client (the

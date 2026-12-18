@@ -8,17 +8,18 @@
 /*
  * The host check of the plain look's bar taking presses (the input part of
  * userland/desktop/wayland/plain-bar.c): which press the bar takes and what
- * it does with it, the release it consumes, and the tap of Super over a
- * fullscreen window.
+ * it does with it, the release it consumes, and App Home bringing the bar
+ * over a fullscreen window.
  *
  * The compositor's other parts are stubbed: the applications' list, the
- * output, the text's width and the two calls a press ends in (the window
- * brought forward and the calendar opened), which record what they are
- * given.  The expected values are worked out from the rules of
+ * output, the text's width, App Home's state and the calls a press ends in
+ * (the window brought forward, the calendar opened, App Home toggled or
+ * dismissed), which record what they are given and in which order.  The expected values are worked out from the rules of
  * plain-bar-layout.h (width 1280, a clock text 100 wide, no status, three
  * applications: the launcher is [0, 46), the clock's pill is [1140, 1272),
  * the icons' slots are [58, 92), [92, 126), [126, 160)), not from the
- * code's output.
+ * code's output.  The tap of Super that toggles App Home is in seat.c, which
+ * this test does not link.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iuserland/desktop/include -no-pie -Wl,--unresolved-symbols=ignore-all \
@@ -52,6 +53,18 @@ static struct kwl_object *switched;
 static unsigned switches;
 static unsigned calendar_opens;
 
+/* App Home's stubbed state (what kwl_home_progress gives and kwl_home_toggle flips) and what was asked of it. */
+static float home_open_amount;
+static unsigned toggles;
+static unsigned dismisses;
+static char toggle_via[32];
+
+/* The order the calls came in: each call takes the next number, and these keep the last one's. */
+static unsigned order;
+static unsigned dismiss_order;
+static unsigned switch_order;
+static unsigned calendar_order;
+
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
@@ -66,7 +79,9 @@ static void case_apps(struct kwl_server *server);
 static void case_more(struct kwl_server *server);
 static void case_strip(struct kwl_server *server);
 static void case_release(struct kwl_server *server);
-static void case_super(struct kwl_server *server);
+static void case_launcher(struct kwl_server *server);
+static void case_home_dismiss(struct kwl_server *server);
+static void case_home_cover(struct kwl_server *server);
 
 int
 main(void)
@@ -85,7 +100,9 @@ main(void)
 	case_more(server);
 	case_strip(server);
 	case_release(server);
-	case_super(server);
+	case_launcher(server);
+	case_home_dismiss(server);
+	case_home_cover(server);
 
 	free(server);
 	printf("plain-bar input host test: %u checks, %u failures\n", checks, failures);
@@ -275,6 +292,60 @@ kwl_glass_switch_to(
 	(void)via;
 	switched = surface;
 	switches++;
+	switch_order = ++order;
+}
+
+/* Stub: App Home is open by the amount home_open_amount says. */
+float
+kwl_home_progress(
+	struct kwl_server *server)
+{
+	(void)server;
+	return home_open_amount;
+}
+
+/* Stub: opens Home, or closes it when it is open; records the reason. */
+void
+kwl_home_toggle(
+	struct kwl_server *server,
+	const char *via)
+{
+	snprintf(toggle_via, sizeof(toggle_via), "%s", via);
+	toggles++;
+	if (home_open_amount > 0.0f)
+		home_open_amount = 0.0f;
+	else
+		home_open_amount = 1.0f;
+	server->home_to = home_open_amount;
+}
+
+/* Stub: records the closing and its place in the order; Home is closed after it. */
+void
+kwl_home_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	(void)via;
+	dismisses++;
+	dismiss_order = ++order;
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
+}
+
+/* Stub: App Home's own tick. */
+void
+kwl_home_tick(
+	struct kwl_server *server)
+{
+	(void)server;
+}
+
+/* Stub: the damage of App Home's clock. */
+void
+kwl_home_clock_damage(
+	struct kwl_server *server)
+{
+	(void)server;
 }
 
 /* Stub: records the calendar's opening. */
@@ -290,6 +361,7 @@ kwl_home_open_app(
 	check(strcmp(name, "Calendar") == 0, "the clock opens the Calendar");
 	*running = 0;
 	calendar_opens++;
+	calendar_order = ++order;
 	return 0;
 }
 
@@ -339,6 +411,9 @@ press_at(
 	switched = NULL;
 	switches = 0U;
 	calendar_opens = 0U;
+	toggles = 0U;
+	dismisses = 0U;
+	toggle_via[0] = '\0';
 	*taken = kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U);
 }
 
@@ -540,17 +615,14 @@ case_strip(
 	check_int(switches + calendar_opens, 0, "strip: does nothing");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* A press on the strip while Super's peek shows the bar ends the peek only when it is outside the bar. */
-	server->plain_bar.peek = 1U;
-	press_at(server, 700, 20, &taken);
-	check_int(server->plain_bar.peek, 0, "strip: an acting press ends the peek");
-	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
-	server->plain_bar.peek = 1U;
+	/* The strip acts on neither App Home nor a window. */
+	check_int(toggles + dismisses, 0, "strip: leaves App Home alone");
+
+	/* Below the bar the press is not the bar's, with the bar hidden too. */
 	server->plain_bar.hidden = 1U;
 	cover = &cover_object;
 	press_at(server, 700, 300, &taken);
 	check_int(taken, 0, "strip: outside the bar is not taken");
-	check_int(server->plain_bar.peek, 0, "strip: outside the bar ends the peek");
 	cover = NULL;
 	server->plain_bar.hidden = 0U;
 }
@@ -585,52 +657,177 @@ case_release(
 }
 
 /*
- * A tap of Super shows the bar over a fullscreen window and puts it away
- * again; without a fullscreen window it does nothing.
+ * The launcher: its mark and the line after it ([0, 46)) toggle App Home on
+ * the left button and nothing else; the first pixel past the line is the
+ * strip.
  */
 static void
-case_super(
+case_launcher(
+	struct kwl_server *server)
+{
+	int taken;
+
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
+
+	/* The first pixel opens Home. */
+	press_at(server, 0, 0, &taken);
+	check_int(taken, 1, "launcher: the first pixel is taken");
+	check_int(toggles, 1, "launcher: the first pixel toggles Home");
+	check(strcmp(toggle_via, "plain-launcher") == 0, "launcher: the reason is named");
+	check_int(kwl_plain_home_shown(server), 1, "launcher: Home shows after it");
+	check_int(server->plain_bar.pressed, 1, "launcher: the press is marked");
+	check_int(dismisses, 0, "launcher: it does not dismiss");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* The last pixel closes it again. */
+	press_at(server, 45, 43, &taken);
+	check_int(taken, 1, "launcher: the last pixel is taken");
+	check_int(toggles, 1, "launcher: the last pixel toggles Home");
+	check_int(kwl_plain_home_shown(server), 0, "launcher: Home is away after it");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* The pixel past the line is the strip's. */
+	press_at(server, 46, 10, &taken);
+	check_int(taken, 1, "launcher: past the line the strip takes it");
+	check_int(toggles, 0, "launcher: past the line toggles nothing");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* A right button is the bar's and toggles nothing. */
+	server->pointer_x = 20;
+	server->pointer_y = 20;
+	toggles = 0U;
+	taken = kwl_plain_bar_button(server, 0x111U, 1U);
+	check_int(taken, 1, "launcher: a right button is taken");
+	check_int(toggles, 0, "launcher: a right button toggles nothing");
+	(void)kwl_plain_bar_release(server, 0x111U, 0U);
+
+	/* A bar too narrow for the launcher has none (the layout says so). */
+	output_width = 40U;
+	press_at(server, 20, 10, &taken);
+	check_int(toggles, 0, "launcher: a bar of width 40 has no launcher");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+	output_width = 1280U;
+}
+
+/*
+ * While App Home shows, a press on an application's icon, the "+N" slot or
+ * the clock closes it before the window comes forward or the calendar opens;
+ * a press on the strip leaves it open.
+ */
+static void
+case_home_dismiss(
+	struct kwl_server *server)
+{
+	int taken;
+
+	/* An icon. */
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	top_window = NULL;
+	press_at(server, 92, 10, &taken);
+	check_int(taken, 1, "dismiss: an icon is taken");
+	check_int(dismisses, 1, "dismiss: an icon dismisses Home");
+	check_int(switches, 1, "dismiss: an icon brings its window forward");
+	check(dismiss_order < switch_order, "dismiss: Home is dismissed before the window comes forward");
+	check_int(kwl_plain_home_shown(server), 0, "dismiss: Home is away after an icon");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* The clock. */
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	press_at(server, 1200, 10, &taken);
+	check_int(dismisses, 1, "dismiss: the clock dismisses Home");
+	check_int(calendar_opens, 1, "dismiss: the clock opens the calendar");
+	check(dismiss_order < calendar_order, "dismiss: Home is dismissed before the calendar opens");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	/* The "+N" slot (width 292: one icon and the slot [92, 126)). */
+	output_width = 292U;
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	press_at(server, 100, 10, &taken);
+	check_int(dismisses, 1, "dismiss: the +N slot dismisses Home");
+	check_int(switches, 1, "dismiss: the +N slot brings a window forward");
+	check(dismiss_order < switch_order, "dismiss: Home is dismissed before the +N window comes forward");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+	output_width = 1280U;
+
+	/* The strip leaves Home open. */
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	press_at(server, 700, 20, &taken);
+	check_int(taken, 1, "dismiss: the strip is taken");
+	check_int(dismisses, 0, "dismiss: the strip leaves Home open");
+	check_int(kwl_plain_home_shown(server), 1, "dismiss: Home still shows after the strip");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
+}
+
+/*
+ * A fullscreen window keeps the bar away, and App Home brings it back over
+ * the window until Home closes.
+ */
+static void
+case_home_cover(
 	struct kwl_server *server)
 {
 	int shown;
 
-	/* No fullscreen window: nothing to show. */
-	kwl_plain_bar_super(server);
-	check_int(server->plain_bar.peek, 0, "super: nothing hidden, nothing peeked");
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
 
 	/* A fullscreen window takes the bar away; the bar is not shown. */
 	cover = &cover_object;
 	shown = kwl_plain_bar_shown(server);
-	check_int(shown, 0, "super: hidden under a fullscreen window");
-	check_int(server->plain_bar.hidden, 1, "super: hidden is noted");
-	check_int(server->bar_hidden, 1, "super: bar_hidden follows");
+	check_int(shown, 0, "cover: hidden under a fullscreen window");
+	check_int(server->plain_bar.hidden, 1, "cover: hidden is noted");
+	check_int(server->bar_hidden, 1, "cover: bar_hidden follows");
 
 	/* A press on the hidden bar's place is not the bar's. */
 	server->pointer_x = 1200;
 	server->pointer_y = 10;
-	check_int(kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U), 0, "super: a press on the hidden bar is not taken");
+	check_int(kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U), 0, "cover: a press on the hidden bar is not taken");
 
-	/* The tap shows it; a press on it works. */
-	server->dirty = 0;
-	kwl_plain_bar_super(server);
-	check_int(server->plain_bar.peek, 1, "super: the tap peeks");
-	check_int(server->dirty, 1, "super: the tap redraws");
+	/* App Home opens: the bar is over the fullscreen window and takes presses. */
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
 	shown = kwl_plain_bar_shown(server);
-	check_int(shown, 1, "super: the peeked bar is shown");
-	check_int(kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U), 1, "super: a press on the peeked bar is taken");
-	check_int(server->plain_bar.peek, 0, "super: the acting press ends the peek");
+	check_int(shown, 1, "cover: the bar shows while Home does");
+	check_int(server->plain_bar.hidden, 0, "cover: hidden is over while Home shows");
+	check_int(server->bar_hidden, 0, "cover: bar_hidden is back while Home shows");
+	check_int(kwl_plain_bar_button(server, KWL_BUTTON_LEFT, 1U), 1, "cover: a press on the bar over Home is taken");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* Tapped twice: shown, then away. */
-	kwl_plain_bar_super(server);
-	kwl_plain_bar_super(server);
-	check_int(server->plain_bar.peek, 0, "super: the second tap puts it away");
+	/* Home closes: the fullscreen window takes the bar away again. */
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
+	shown = kwl_plain_bar_shown(server);
+	check_int(shown, 0, "cover: hidden again when Home closes");
+	check_int(server->plain_bar.hidden, 1, "cover: hidden is noted again");
+	check_int(server->bar_hidden, 1, "cover: bar_hidden follows again");
 
-	/* The fullscreen window leaves: the bar is back and the peek is over. */
-	kwl_plain_bar_super(server);
+	/* The fullscreen window leaves: the bar is back. */
 	cover = NULL;
 	shown = kwl_plain_bar_shown(server);
-	check_int(shown, 1, "super: back after the fullscreen window leaves");
-	check_int(server->plain_bar.peek, 0, "super: the peek ended with the cover");
-	check_int(server->bar_hidden, 0, "super: bar_hidden is back");
+	check_int(shown, 1, "cover: back after the fullscreen window leaves");
+	check_int(server->bar_hidden, 0, "cover: bar_hidden is back");
+
+	/* No Home without the resources, the window mode or a quiet screen. */
+	home_open_amount = 1.0f;
+	server->home_to = 1.0f;
+	server->plain_bar.ready = 0U;
+	check_int(kwl_plain_home_shown(server), 0, "cover: no Home before the resources are ready");
+	server->plain_bar.ready = 1U;
+	server->locked = 1;
+	check_int(kwl_plain_home_shown(server), 0, "cover: no Home while locked");
+	server->locked = 0;
+	server->plain_bar.enabled = 0U;
+	check_int(kwl_plain_home_shown(server), 0, "cover: no Home without the band");
+	server->plain_bar.enabled = 1U;
+	check_int(kwl_plain_home_shown(server), 1, "cover: Home shows with all of them");
+	home_open_amount = 0.0f;
+	server->home_to = 0.0f;
 }
