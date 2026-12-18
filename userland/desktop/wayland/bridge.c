@@ -478,16 +478,19 @@ kwl_bridge_tick(
 }
 
 /*
- * Tells whether the bridge lays the cursor itself (not yet: 0).
+ * Tells whether the bridge lays the cursor itself: it does for as long as it
+ * is open, a drag included (the frames then carry no arrow).
  */
 int
 kwl_bridge_cursor_takes(
 	const struct kwl_server *server)
 {
-	(void)server;
+	/* Without a compositor or an open bridge the frames carry the cursor. */
+	if (server->compose == NULL || server->compose->bridge == NULL)
+		return 0;
 
-	/* The compositor keeps drawing the cursor. */
-	return 0;
+	/* The bridge lays it over each picture it shows. */
+	return 1;
 }
 
 /*

@@ -4542,7 +4542,7 @@ compose_record(
 	 * closes is drawn whole.
 	 */
 	capture = 0U;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown)
+	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
 		capture = 1U;
 	if (!capture)
 		compose->scene.valid = 0U;
@@ -4851,6 +4851,11 @@ compose_cursor(
 	 */
 	showing = kwl_admin_ask_showing();
 	if (showing) {
+		/* The bridge lays the arrow over the frame; the dialog's draws none of its own. */
+		if (kwl_bridge_cursor_takes(server)) {
+			compose_cursor_note(server, 9U, 0U);
+			return;
+		}
 		if (server->pointer_unmoved || server->compose->cursor_plane.shown) {
 			compose_cursor_note(server, 1U, 0U);
 			return;
@@ -4886,6 +4891,12 @@ compose_cursor(
 		/* The mark over it. */
 		if (server->glass)
 			kwl_glass_draw_drag_mark(server, command, server->dnd_state);
+	}
+
+	/* The bridge lays the arrow over the picture it shows: the frame has only the drag's icon and mark. */
+	if (kwl_bridge_cursor_takes(server)) {
+		compose_cursor_note(server, 9U, 0U);
+		return;
 	}
 
 	/* A cursor that has not moved since the start is not drawn. */
@@ -4974,7 +4985,7 @@ compose_cursor(
  * Writes a line when the reason the cursor is drawn or not (or whether it is) has changed (1 the
  * admin dialog's arrow, 2 not moved yet, 3 over a game, 4 the cursor plane
  * shows it, 5 the client hid it, 6 the client's surface has no image, 7 the
- * compositor's arrow or shape, 8 the client's cursor).
+ * compositor's arrow or shape, 8 the client's cursor, 9 the bridge lays it).
  */
 static void
 compose_cursor_note(
@@ -4982,7 +4993,7 @@ compose_cursor_note(
 	unsigned reason,
 	unsigned drawn)
 {
-	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client" };
+	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client", "bridge" };
 	unsigned key;
 	key = reason | (drawn << 8);
 	if (server->cursor_reason_logged == key)
@@ -5472,7 +5483,7 @@ compose_may_draw(
 	}
 	if (compose->turn.image != VK_NULL_HANDLE)
 		return 0;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown)
+	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
 		return 0;
 
 	/* No test's screen capture waiting for a frame. */
