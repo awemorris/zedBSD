@@ -42,6 +42,7 @@
 
 struct xe_user_object;
 struct xe_vk_device;
+struct xe_vk_gen;
 struct xe_vk_session;
 struct xe_shader_binary;
 struct i915_wire_reader;
@@ -234,6 +235,12 @@ struct xe_gfx_buffer {
  * drv_xe_gfx_image_layout()).  A 1D image is a 2D image one texel high.
  */
 struct xe_gfx_image {
+	/*
+	 * The generation's table of the device the image was created on: its
+	 * Tile64 tiles' shape lays out a multisampled image.
+	 */
+	const struct xe_vk_gen *gen;
+
 	/* The VkFormat, the extent and the usage the image was created with. */
 	uint32_t format;
 	uint32_t width;
@@ -837,6 +844,13 @@ struct xe_gfx_surface {
 	 * samples of a colour surface the sample mask lets through.
 	 */
 	uint32_t samples;
+
+	/*
+	 * The generation's table of the device whose image the surface
+	 * describes (the shape of its Tile64 tiles); NULL for a buffer's
+	 * surface, which is never in Tile64.
+	 */
+	const struct xe_vk_gen *gen;
 };
 
 /*

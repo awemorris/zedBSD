@@ -170,6 +170,7 @@ drv_xe_gfx_create_image(
 
 	/* Lays the image out from its format, extent and levels; the check above makes the layout succeed. */
 	if (image != NULL) {
+		image->gen = session->vk->gen;
 		image->format = info.format;
 		image->width = info.extent.width;
 		image->height = info.extent.height;
@@ -740,6 +741,7 @@ drv_xe_gfx_image_slice(
 	surface->format = image->format;
 	surface->tiled = XE_GFX_SURFACE_LINEAR;
 	surface->samples = 1U;
+	surface->gen = image->gen;
 	if (image->samples > 1U) {
 		surface->tiled = XE_GFX_SURFACE_TILE64;
 		surface->samples = image->samples;

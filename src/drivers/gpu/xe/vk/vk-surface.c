@@ -17,6 +17,7 @@
 
 #include "vk-surface.h"
 #include "vk-format.h"
+#include "vk-gen.h"
 #include "vk-genxml.h"
 #include "vk-gfx.h"
 #include "vk-math.h"
@@ -115,29 +116,11 @@ static const uint32_t xe_sampler_shadow_functions[8] = {
 	1U,
 };
 
-/*
- * The extent of one Tile64 tile of a 2D surface, by the samples it holds
- * of each texel (one, two, four) and the bytes of a texel (1, 2, 4, 8,
- * 16): the log2 of the bytes across a row of the tile, and of its rows.
- * The samples of a texel share the tile's 64 KiB, so a tile of more
- * samples covers fewer texels.  A depth or stencil plane interleaves its
- * samples, and its tile is the one of a single sample.
- *
- * Values referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_tiling_get_info,
- * ISL_TILING_64_XE2: the 2D table of each sample count, Cu the bytes and
- * Cv the rows).
- */
-static const uint8_t xe_surface_tile64_shape[3][5][2] = {
-	{ { 8U, 8U }, { 9U, 7U }, { 9U, 7U }, { 10U, 6U }, { 10U, 6U } },
-	{ { 7U, 8U }, { 8U, 7U }, { 8U, 7U }, { 9U, 6U }, { 10U, 5U } },
-	{ { 7U, 7U }, { 8U, 6U }, { 8U, 6U }, { 9U, 5U }, { 9U, 5U } },
-};
-
 static int xe_surface_depth_plane(uint32_t format, int sampled, struct xe_surface_plane *plane);
 static int xe_surface_planar_write(uint32_t *rss, const struct xe_gfx_image *image, uint64_t va, const struct xe_image_range *range, uint32_t mocs);
 static uint32_t xe_surface_slices(const struct xe_gfx_image *image);
 static uint32_t xe_sampler_address_mode(uint32_t mode);
-static int xe_surface_tile64_rows(uint32_t texel_bytes, uint32_t samples, uint32_t height, uint32_t *rows);
+static int xe_surface_tile64_rows(const uint8_t (*shape)[5][2], uint32_t texel_bytes, uint32_t samples, uint32_t height, uint32_t *rows);
 static uint32_t xe_surface_log2(uint32_t value);
 static uint32_t xe_surface_present_channels(uint32_t channels, uint32_t format);
 
@@ -151,17 +134,22 @@ static uint32_t xe_surface_present_channels(uint32_t channels, uint32_t format);
  * is a whole number of tile rows' bytes, the rows (the QPitch) a whole
  * number of tiles' rows, and the bytes the tiles.
  *
- * Returns EINVAL for an empty plane, a texel size that is not a power of
- * two up to 16 bytes, or samples other than one, two and four.
+ * The tile's extent is the generation's: its tile64_shape.
+ *
+ * Returns EINVAL for no generation, an empty plane, a texel size that is
+ * not a power of two up to 16 bytes, or samples other than one, two and
+ * four.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_surf_init_s:
  * the physical extent of an interleaved plane,
  * isl_msaa_interleaved_scale_px_to_sa; the row pitch and the size in whole
- * tiles) and isl_gfx20.c (isl_gfx20_choose_image_alignment_el: a Tile64
- * surface aligned to whole tiles).
+ * tiles) and isl_gfx20.c (isl_gfx20_choose_image_alignment_el) and
+ * isl_gfx12.c (isl_gfx125_choose_image_alignment_el), alike: a Tile64
+ * surface aligned to whole tiles.
  */
 int
 drv_xe_gfx_tile64_layout(
+	const struct xe_vk_gen *gen,
 	uint32_t texel_bytes,
 	uint32_t samples,
 	int interleaved,
@@ -178,7 +166,11 @@ drv_xe_gfx_tile64_layout(
 	uint32_t tiles_down;
 	int error;
 
-	/* Refuses an empty plane, and samples Xe2 has no Tile64 layout of here. */
+	/* Refuses a layout without the generation's tiles. */
+	if (gen == NULL || gen->tile64_shape == NULL)
+		return EINVAL;
+
+	/* Refuses an empty plane, and samples the executor has no Tile64 layout of here. */
 	if (width == 0U || height == 0U)
 		return EINVAL;
 	if (samples != 1U && samples != 2U && samples != 4U)
@@ -197,12 +189,12 @@ drv_xe_gfx_tile64_layout(
 	}
 
 	/* The plane's rows in whole tiles; refuses a texel size without a tile. */
-	error = xe_surface_tile64_rows(texel_bytes, tile_samples, layout->sample_height, &layout->rows);
+	error = xe_surface_tile64_rows(gen->tile64_shape, texel_bytes, tile_samples, layout->sample_height, &layout->rows);
 	if (error != 0)
 		return error;
 
 	/* The tile's shape (the table's row is the log2 of its samples, its column the log2 of the texel's bytes). */
-	shape = xe_surface_tile64_shape[xe_surface_log2(tile_samples)][xe_surface_log2(texel_bytes)];
+	shape = gen->tile64_shape[xe_surface_log2(tile_samples)][xe_surface_log2(texel_bytes)];
 	row_bytes = 1U << shape[0];
 	tile_rows = 1U << shape[1];
 	tile_width = row_bytes / texel_bytes;
@@ -456,7 +448,7 @@ drv_xe_gfx_multisample_layout(
 	error = xe_surface_depth_plane(image->format, 0, &depth);
 	if (error == 0)
 		interleaved = 1;
-	error = drv_xe_gfx_tile64_layout(texel_bytes, image->samples, interleaved, image->width, image->height, &plane);
+	error = drv_xe_gfx_tile64_layout(image->gen, texel_bytes, image->samples, interleaved, image->width, image->height, &plane);
 	if (error != 0)
 		return error;
 	image->pitch = plane.pitch;
@@ -471,7 +463,7 @@ drv_xe_gfx_multisample_layout(
 		return 0;
 
 	/* The stencil plane: its bytes interleaved alike, after the depth plane (at the start of a stencil-only image). */
-	error = drv_xe_gfx_tile64_layout(1U, image->samples, 1, image->width, image->height, &stencil);
+	error = drv_xe_gfx_tile64_layout(image->gen, 1U, image->samples, 1, image->width, image->height, &stencil);
 	if (error != 0)
 		return error;
 	image->stencil = 1U;
@@ -600,7 +592,7 @@ drv_xe_gfx_surface_write(
 	if (samples == 0U)
 		samples = 1U;
 	if (samples > 1U || surface->tiled == XE_GFX_SURFACE_TILE64) {
-		error = drv_xe_gfx_tile64_layout(texel_bytes, samples, depth == 0, surface->width, surface->height, &layout);
+		error = drv_xe_gfx_tile64_layout(surface->gen, texel_bytes, samples, depth == 0, surface->width, surface->height, &layout);
 		if (error != 0)
 			return EINVAL;
 		state.tile = XE2_TILE_TILE64;
@@ -1303,12 +1295,14 @@ xe_sampler_address_mode(
 
 /*
  * Reports the rows of a Tile64 plane `height` rows high: whole tiles of a
- * texel of `texel_bytes` bytes holding `samples` samples.  Returns EINVAL
+ * texel of `texel_bytes` bytes holding `samples` samples, in the tile `shape`
+ * of a generation (struct xe_vk_gen's tile64_shape).  Returns EINVAL
  * for a texel size that is not a power of two up to 16 bytes, or samples
  * other than one, two and four.
  */
 static int
 xe_surface_tile64_rows(
+	const uint8_t (*shape)[5][2],
 	uint32_t texel_bytes,
 	uint32_t samples,
 	uint32_t height,
@@ -1323,7 +1317,7 @@ xe_surface_tile64_rows(
 		return EINVAL;
 
 	/* Rounds the height up to whole tiles. */
-	tile_rows = 1U << xe_surface_tile64_shape[xe_surface_log2(samples)][xe_surface_log2(texel_bytes)][1];
+	tile_rows = 1U << shape[xe_surface_log2(samples)][xe_surface_log2(texel_bytes)][1];
 	*rows = (height + tile_rows - 1U) & ~(tile_rows - 1U);
 
 	/* Succeeded: the rows are whole tiles. */
