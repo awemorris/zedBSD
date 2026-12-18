@@ -12,7 +12,7 @@
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
  * two CPUs (pcat_console_output_test_set_cpu).  One case per process:
  *
- *   pcat-cons-ownership-host-test T1 .. T10
+ *   pcat-cons-ownership-host-test T1 .. T11
  *
  * tests/pcat-cons-ownership-host-test.sh builds it, runs every case in a
  * process of its own under timeout, and runs the static checks of the call
@@ -44,6 +44,11 @@
  *       the boot parameters do not name the class
  *   T10 the same line is kept and drawn when they do
  *
+ * The text area's place (T11):
+ *
+ *   T11 over a screen larger than the 640x480 text area the console draws
+ *       from the top left corner and leaves the rest of the screen alone
+ *
  * The functions the fix adds are weak references, so the same test source
  * builds against a cons.c without them (the unfixed one): T1 and T2 then
  * report FAIL because the second CPU never gets the console.
@@ -68,6 +73,7 @@ extern uint32_t pcat_console_output_test_clock_reads(void) __attribute__((weak))
 extern uint64_t pcat_console_output_test_raw_state(uint32_t *, uint32_t *) __attribute__((weak));
 
 extern void pcat_console_output_test_reset(uint32_t *, size_t) __attribute__((weak));
+extern void pcat_console_output_test_reset_screen(uint32_t *, unsigned, unsigned) __attribute__((weak));
 extern void pcat_console_output_test_suspend(void) __attribute__((weak));
 extern void pcat_console_output_test_debug_shown(int) __attribute__((weak));
 void pcat_cons_early_debug(const char *text, unsigned length);
@@ -620,13 +626,56 @@ t10(const char *name)
 	CHECK((pcat_console_output_test_cell(0, 5) & 0xffU) == 's', "a shown line was drawn wrong");
 }
 
+#define SCREEN_WIDTH	800U
+#define SCREEN_HEIGHT	600U
+
+static uint32_t screen_pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+
+static void
+t11(const char *name)
+{
+	unsigned x;
+	unsigned y;
+	unsigned outside;
+	unsigned drawn_inside;
+
+	if (pcat_console_output_test_reset_screen == NULL) {
+		printf("FAIL %s: cons.c has no screen fixture\n", name);
+		failures++;
+		return;
+	}
+	pcat_console_output_test_set_cpu(0);
+	for (x = 0; x < SCREEN_WIDTH * SCREEN_HEIGHT; x++)
+		screen_pixels[x] = TEST_FILL;
+	pcat_console_output_test_reset_screen(screen_pixels, SCREEN_WIDTH, SCREEN_HEIGHT);
+	hal_putc('A');
+
+	/* The text area is the top left 640x480: cleared to black, the rest untouched. */
+	outside = 0;
+	drawn_inside = 0;
+	for (y = 0; y < SCREEN_HEIGHT; y++) {
+		for (x = 0; x < SCREEN_WIDTH; x++) {
+			if (x < FB_WIDTH && y < FB_HEIGHT) {
+				if (screen_pixels[y * SCREEN_WIDTH + x] != TEST_FILL)
+					drawn_inside++;
+			} else if (screen_pixels[y * SCREEN_WIDTH + x] != TEST_FILL) {
+				outside++;
+			}
+		}
+	}
+	CHECK(screen_pixels[0] != TEST_FILL, "the first pixel of the screen was not drawn");
+	CHECK(drawn_inside == FB_PIXELS, "%u of %u pixels of the text area were drawn", drawn_inside, FB_PIXELS);
+	CHECK(outside == 0, "%u pixels outside the text area were drawn", outside);
+	CHECK((pcat_console_output_test_cell(0, 0) & 0xffU) == 'A', "the character is not in the first cell");
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *name;
 
 	if (argc < 2) {
-		printf("usage: %s T1..T10\n", argv[0]);
+		printf("usage: %s T1..T11\n", argv[0]);
 		return 2;
 	}
 	name = argv[1];
@@ -650,6 +699,8 @@ main(int argc, char **argv)
 		t9(name);
 	else if (strcmp(name, "T10") == 0)
 		t10(name);
+	else if (strcmp(name, "T11") == 0)
+		t11(name);
 	else {
 		printf("unknown case %s\n", name);
 		return 2;

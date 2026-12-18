@@ -65,9 +65,10 @@ static int early_debug_shown;
 static const struct zbl6_framebuffer *framebuffer;
 static volatile uint32_t *framebuffer_pixels;
 /*
- * Text console geometry. The 8x16 VGA font over the 640x480 firmware
- * framebuffer gives exactly 80 columns by 30 rows, so no centering band
- * remains above or below the text area.
+ * Text console geometry. The 8x16 VGA font gives 80 columns by 30 rows, a
+ * 640x480 text area that sits at the top left of the firmware framebuffer,
+ * where the kernel's own console starts, so that the screen does not jump
+ * when the kernel takes over.
  */
 #define PCAT_CONS_COLUMNS	80U
 #define PCAT_CONS_ROWS		30U
@@ -148,6 +149,7 @@ static void update_cursor_locked(void);
 static void clear_row_locked(unsigned row);
 static void clear_locked(void);
 static void reset_locked(void);
+static void place_console_locked(void);
 static void scroll_locked(void);
 static void newline_locked(void);
 static void put_graphic_locked(int character);
@@ -440,12 +442,14 @@ pcat_console_output_test_raw_state(
 }
 
 /*
- * Resets the framebuffer console output fixture.
+ * Installs a simulated framebuffer of the given size and resets the console
+ * over it, placed the way prekern_pcat_cons_init() places it.
  */
-void
-pcat_console_output_test_reset(
+static void
+console_test_install(
 	uint32_t *pixels,
-	size_t pixel_count)
+	unsigned width,
+	unsigned height)
 {
 	struct console_output_token token;
 
@@ -461,20 +465,47 @@ pcat_console_output_test_reset(
 		&console_test_framebuffer,
 		0,
 		sizeof(console_test_framebuffer));
-	console_test_framebuffer.size = pixel_count * sizeof(*pixels);
-	console_test_framebuffer.width = PCAT_CONS_COLUMNS * 8U;
-	console_test_framebuffer.height =
-	    PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT;
-	console_test_framebuffer.stride = console_test_framebuffer.width;
+	console_test_framebuffer.size = (uint64_t)width * height * sizeof(*pixels);
+	console_test_framebuffer.width = width;
+	console_test_framebuffer.height = height;
+	console_test_framebuffer.stride = width;
 	console_test_framebuffer.format = ZBL6_FRAMEBUFFER_BGRX8888;
 	framebuffer = &console_test_framebuffer;
 	framebuffer_pixels = pixels;
-	framebuffer_x = 0;
-	framebuffer_y = 0;
+	place_console_locked();
 	framebuffer_cursor_drawn = 0;
 	console_suspended = 0;
 	reset_locked();
 	console_output_unlock(token);
+}
+
+/*
+ * Resets the framebuffer console output fixture.
+ */
+void
+pcat_console_output_test_reset(
+	uint32_t *pixels,
+	size_t pixel_count)
+{
+	/* The framebuffer is exactly the text area. */
+	(void)pixel_count;
+	console_test_install(
+	    pixels,
+	    PCAT_CONS_COLUMNS * 8U,
+	    PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT);
+}
+
+/*
+ * Resets the fixture over a simulated framebuffer larger than the text area.
+ */
+void
+pcat_console_output_test_reset_screen(
+	uint32_t *pixels,
+	unsigned width,
+	unsigned height)
+{
+	/* The text area is placed on the larger screen. */
+	console_test_install(pixels, width, height);
 }
 
 /*
@@ -627,10 +658,7 @@ prekern_pcat_cons_init(
 		offset = framebuffer->physical_base - aligned;
 		framebuffer_pixels = (volatile uint32_t *)(uintptr_t)
 		    (ZBL6_FRAMEBUFFER_VIRTUAL_BASE + offset);
-		framebuffer_x =
-		    (framebuffer->width - PCAT_CONS_COLUMNS * 8U) / 2U;
-		framebuffer_y = (framebuffer->height - PCAT_CONS_ROWS *
-		    PCAT_VGAFONT_HEIGHT) / 2U;
+		place_console_locked();
 
 		/*
 		 * A quiet boot (kmsg=quiet, ws035-p097) keeps the loader's logo:
@@ -663,6 +691,18 @@ prekern_pcat_cons_init(
 	reset_locked();
 	console_output_unlock(token);
 
+}
+
+/*
+ * Puts the text area at the top left of the framebuffer.
+ */
+static void
+place_console_locked(
+	void)
+{
+	/* The kernel's console also starts at the top left corner. */
+	framebuffer_x = 0;
+	framebuffer_y = 0;
 }
 
 /*

@@ -7,7 +7,7 @@
 #
 # Builds tests/pcat-cons-ownership-host-test.c with the real
 # src/hal/x86_64/bsp-pcat/cons.c (-DKERN_CONSOLE_OUTPUT_TEST) and runs the
-# cases T1..T5 one process each under timeout, then checks that the stopping
+# cases T1..T11 one process each under timeout, then checks that the stopping
 # paths call pcat_cons_output_abandon() and the fatal reports call
 # pcat_cons_output_fatal() (S1).  The last line is "pcat-cons-ownership: PASS"
 # or "pcat-cons-ownership: FAIL (n)"; the exit status is 1 on any failure.
@@ -36,7 +36,7 @@ WORK=${1:-${TMPDIR:-$ROOT/build/tmp}/pcat-cons-ownership}
 CASE_TIMEOUT=${CASE_TIMEOUT:-20}
 mkdir -p "$WORK"
 CONS=${CONS_C:-$ROOT/src/hal/x86_64/bsp-pcat/cons.c}
-CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10"
+CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11"
 
 # build_cons CONS_C OUT: compiles the test against that cons.c.
 build_cons() {
