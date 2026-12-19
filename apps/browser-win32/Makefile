@@ -306,6 +306,10 @@ $(LIBMEDIA_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS) $(WIN32_MEDIA_HEADER_COPIES)
 # Windows has no <sys/ioctl.h>, so the uapi headers use their own ioctl macros.
 $(LIBMEDIA_CORE_OBJECTS): WIN32_CFLAGS += -DKERN_UAPI_NATIVE
 
+# libbrowser's video layer names a GPU image's descriptor, so it reads the same <uapi/gpu.h> as libmedia.
+$(BROWSER_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: | $(WIN32_MEDIA_HEADER_COPIES)
+$(BROWSER_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: WIN32_CFLAGS += -DKERN_UAPI_NATIVE
+
 $(WIN32_TLS_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES)
 
 $(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(LIBKEILAND_WIN32_STUB_SOURCES)): | \
