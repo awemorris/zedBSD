@@ -224,4 +224,147 @@
     Object.keys(methods).forEach(function (name) {
       Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, { value: methods[name], writable: true, configurable: true, enumerable: true });
     });
+
+    // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.
+    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16 };
+    function argumentsRequired(method, required, given) {
+      return new TypeError("Failed to execute '" + method + "' on '" + O + "': " + required + (required === 1 ? ' argument' : ' arguments') + " required, but only " + given + " present.");
+    }
+    function numbers(args, count) {
+      var list = [], i, finite = true;
+      for (i = 0; i < count; i++) {
+        list[i] = Number(args[i]);
+        if (!isFinite(list[i])) finite = false;
+      }
+      return finite ? list : null;
+    }
+    // A method of numbers only: all its arguments are required, and the call is ignored when one is infinite or not a number.
+    function numeric(name, count, run) {
+      var f = {
+        [name]: function () {
+          native.canvasAttributes(this);
+          if (arguments.length < count) throw argumentsRequired(name, count, arguments.length);
+          var list = numbers(arguments, count);
+          if (list !== null) run(this, list);
+        }
+      }[name];
+      Object.defineProperty(f, 'length', { value: count, configurable: true });
+      return f;
+    }
+    function call(self, code, list) { native.canvasOp.apply(null, [self, code].concat(list)); }
+    function rule(value, method) {
+      if (value === undefined) return 0;
+      var text = String(value);
+      if (text === 'nonzero') return 0;
+      if (text === 'evenodd') return 1;
+      throw new TypeError("Failed to execute '" + method + "' on '" + O + "': The provided value '" + text + "' is not a valid enum value of type CanvasFillRule.");
+    }
+    // A DOMMatrix2DInit's six numbers (a to f, or their m11 to m42 names; the pairs have to agree), or null when one is not finite.
+    function matrixInit(init) {
+      var names = [['a', 'm11', 1], ['b', 'm12', 0], ['c', 'm21', 0], ['d', 'm22', 1], ['e', 'm41', 0], ['f', 'm42', 0]];
+      var list = [], i, first, second;
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new TypeError("Failed to execute 'setTransform' on '" + O + "': The provided value is not of type 'DOMMatrix2DInit'.");
+      for (i = 0; i < 6; i++) {
+        first = init === undefined || init === null ? undefined : init[names[i][0]];
+        second = init === undefined || init === null ? undefined : init[names[i][1]];
+        if (first !== undefined) first = Number(first);
+        if (second !== undefined) second = Number(second);
+        if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError("Failed to execute 'setTransform' on '" + O + "': The " + names[i][0] + " and " + names[i][1] + " members are both present and not the same.");
+        list[i] = first !== undefined ? first : second !== undefined ? second : names[i][2];
+        if (!isFinite(list[i])) return null;
+      }
+      return list;
+    }
+    var drawing = {
+      save() { native.canvasAttributes(this); call(this, OP.save, []); },
+      restore() { native.canvasAttributes(this); call(this, OP.restore, []); },
+      scale: numeric('scale', 2, function (self, v) { call(self, OP.transform, [v[0], 0, 0, v[1], 0, 0]); }),
+      rotate: numeric('rotate', 1, function (self, v) { var c = Math.cos(v[0]), s = Math.sin(v[0]); call(self, OP.transform, [c, s, -s, c, 0, 0]); }),
+      translate: numeric('translate', 2, function (self, v) { call(self, OP.transform, [1, 0, 0, 1, v[0], v[1]]); }),
+      transform: numeric('transform', 6, function (self, v) { call(self, OP.transform, v); }),
+      setTransform() {
+        var n = arguments.length, list;
+        native.canvasAttributes(this);
+        if (n >= 2 && n < 6) throw argumentsRequired('setTransform', 6, n);
+        if (n >= 6) list = numbers(arguments, 6);
+        else list = matrixInit(arguments[0]);
+        if (list !== null) call(this, OP.setTransform, list);
+      },
+      resetTransform() { native.canvasAttributes(this); call(this, OP.setTransform, [1, 0, 0, 1, 0, 0]); },
+      beginPath() { native.canvasAttributes(this); call(this, OP.beginPath, []); },
+      closePath() { native.canvasAttributes(this); call(this, OP.closePath, []); },
+      moveTo: numeric('moveTo', 2, function (self, v) { call(self, OP.moveTo, v); }),
+      lineTo: numeric('lineTo', 2, function (self, v) { call(self, OP.lineTo, v); }),
+      quadraticCurveTo: numeric('quadraticCurveTo', 4, function (self, v) { call(self, OP.quadraticCurveTo, v); }),
+      bezierCurveTo: numeric('bezierCurveTo', 6, function (self, v) { call(self, OP.bezierCurveTo, v); }),
+      arcTo: numeric('arcTo', 5, function (self, v) {
+        if (v[4] < 0) throw canvasDOM("Failed to execute 'arcTo' on '" + O + "': The radius provided (" + v[4] + ") is negative.", 'IndexSizeError');
+        call(self, OP.arcTo, v);
+      }),
+      rect: numeric('rect', 4, function (self, v) { call(self, OP.rect, v); }),
+      arc(x, y, radius, startAngle, endAngle, counterclockwise = false) {
+        native.canvasAttributes(this);
+        if (arguments.length < 5) throw argumentsRequired('arc', 5, arguments.length);
+        var v = numbers(arguments, 5);
+        if (v === null) return;
+        if (v[2] < 0) throw canvasDOM("Failed to execute 'arc' on '" + O + "': The radius provided (" + v[2] + ") is negative.", 'IndexSizeError');
+        call(this, OP.ellipse, [v[0], v[1], v[2], v[2], 0, v[3], v[4], counterclockwise ? 1 : 0]);
+      },
+      ellipse(x, y, radiusX, radiusY, rotation, startAngle, endAngle, counterclockwise = false) {
+        native.canvasAttributes(this);
+        if (arguments.length < 7) throw argumentsRequired('ellipse', 7, arguments.length);
+        var v = numbers(arguments, 7);
+        if (v === null) return;
+        if (v[2] < 0) throw canvasDOM("Failed to execute 'ellipse' on '" + O + "': The major-axis radius provided (" + v[2] + ") is negative.", 'IndexSizeError');
+        if (v[3] < 0) throw canvasDOM("Failed to execute 'ellipse' on '" + O + "': The minor-axis radius provided (" + v[3] + ") is negative.", 'IndexSizeError');
+        call(this, OP.ellipse, v.concat([counterclockwise ? 1 : 0]));
+      },
+      roundRect(x, y, w, h, radii = 0) {
+        native.canvasAttributes(this);
+        if (arguments.length < 4) throw argumentsRequired('roundRect', 4, arguments.length);
+        var v = numbers(arguments, 4), list, r = [], i, item, rx, ry;
+        // One radius or a list of one to four, each a number or a {x, y} point.
+        if (radii !== null && typeof radii === 'object' && typeof radii[Symbol.iterator] === 'function' && typeof radii !== 'string') list = Array.from(radii);
+        else list = [radii];
+        for (i = 0; i < list.length; i++) {
+          item = list[i];
+          if (item !== null && typeof item === 'object') { rx = item.x === undefined ? 0 : Number(item.x); ry = item.y === undefined ? 0 : Number(item.y); }
+          else { rx = Number(item); ry = rx; }
+          r.push([rx, ry]);
+        }
+        if (r.length < 1 || r.length > 4) throw new RangeError("Failed to execute 'roundRect' on '" + O + "': " + r.length + ' radii provided. Between one and four radii are necessary.');
+        if (v === null) return;
+        for (i = 0; i < r.length; i++) {
+          if (!isFinite(r[i][0]) || !isFinite(r[i][1])) return;
+        }
+        for (i = 0; i < r.length; i++) {
+          if (r[i][0] < 0 || r[i][1] < 0) throw new RangeError("Failed to execute 'roundRect' on '" + O + "': Radius value " + (r[i][0] < 0 ? r[i][0] : r[i][1]) + ' is negative.');
+        }
+        // The corners from the upper left clockwise: [all]; [upper left and lower right, upper right and lower left]; [upper left, upper right and lower left, lower right]; [each].
+        var corners;
+        if (r.length === 1) corners = [r[0], r[0], r[0], r[0]];
+        else if (r.length === 2) corners = [r[0], r[1], r[0], r[1]];
+        else if (r.length === 3) corners = [r[0], r[1], r[2], r[1]];
+        else corners = r;
+        call(this, OP.roundRect, v.concat(corners[0], corners[1], corners[2], corners[3]));
+      },
+      fill() {
+        native.canvasAttributes(this);
+        call(this, OP.fill, [rule(arguments[0], 'fill')]);
+      },
+      clip() {
+        native.canvasAttributes(this);
+        call(this, OP.clip, [rule(arguments[0], 'clip')]);
+      },
+      isPointInPath(x, y) {
+        native.canvasAttributes(this);
+        if (arguments.length < 2) throw argumentsRequired('isPointInPath', 2, arguments.length);
+        var v = numbers(arguments, 2), kind = rule(arguments[2], 'isPointInPath');
+        if (v === null) return false;
+        return native.canvasOp(this, OP.isPointInPath, v[0], v[1], kind);
+      }
+    };
+    Object.keys(drawing).forEach(function (name) {
+      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, { value: drawing[name], writable: true, configurable: true, enumerable: true });
+    });
   })();

@@ -7,9 +7,11 @@
 
 /*
  * HTMLCanvasElement's getContext and the 2D context (CanvasRenderingContext2D)
- * a canvas gives: its state (fillStyle, strokeStyle, font, textAlign,
- * textBaseline, direction), its rectangles (fillRect, clearRect,
- * strokeRect) and drawImage.  The picture and the drawing are the canvas
+ * a canvas gives: its state (fillStyle, strokeStyle, globalAlpha, font,
+ * textAlign, textBaseline, direction), its rectangles (fillRect,
+ * clearRect, strokeRect) and drawImage.  The transform, save and
+ * restore, the path and what is done with it (fill, clip) are the
+ * prelude's methods over one native.  The picture and the drawing are the canvas
  * module's (canvas/); this file turns a script's values into its
  * arguments and tells the page when the picture changed.
  *
@@ -38,6 +40,9 @@
  * - canvasEncode(canvas, kind): the canvas's picture as a PNG, a data: URL
  *   (kind 0) or an ArrayBuffer (kind 1); undefined when the canvas has no
  *   area.  A canvas that may not be read throws a SecurityError.
+ * - canvasOp(context, operation, numbers...): one of the drawing state's
+ *   and path's operations (the CANVAS_OP_ values), with the numbers the
+ *   prelude has already converted and checked.
  */
 
 #include "bind/internal.h"
@@ -83,6 +88,30 @@ enum canvas_word_kind {
 	CANVAS_WORD_DIRECTION
 };
 
+/* The operations of the canvasOp native: the prelude uses the same numbers. */
+enum canvas_op {
+	CANVAS_OP_SAVE,
+	CANVAS_OP_RESTORE,
+	CANVAS_OP_TRANSFORM,
+	CANVAS_OP_SET_TRANSFORM,
+	CANVAS_OP_BEGIN_PATH,
+	CANVAS_OP_CLOSE_PATH,
+	CANVAS_OP_MOVE_TO,
+	CANVAS_OP_LINE_TO,
+	CANVAS_OP_QUAD_TO,
+	CANVAS_OP_BEZIER_TO,
+	CANVAS_OP_ARC_TO,
+	CANVAS_OP_ELLIPSE,
+	CANVAS_OP_RECT,
+	CANVAS_OP_ROUND_RECT,
+	CANVAS_OP_FILL,
+	CANVAS_OP_CLIP,
+	CANVAS_OP_IS_POINT_IN_PATH
+};
+
+/* How many numbers the canvasOp native reads after the operation. */
+#define CANVAS_OP_NUMBERS 12U
+
 /* Which rectangle operation a native does. */
 enum canvas_rect_kind {
 	CANVAS_RECT_FILL,
@@ -107,6 +136,9 @@ static int canvas_native_write(struct vm_realm *realm, vm_value this_value, cons
 static int canvas_native_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_measure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_encode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_op(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_global_alpha_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_global_alpha_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_draw_image_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_font_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_font_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -146,7 +178,8 @@ static const struct canvas_native canvas_natives[] = {
 	{ "canvasWrite", 10, canvas_native_write },
 	{ "canvasAttributes", 1, canvas_native_attributes },
 	{ "canvasMeasure", 3, canvas_native_measure },
-	{ "canvasEncode", 2, canvas_native_encode }
+	{ "canvasEncode", 2, canvas_native_encode },
+	{ "canvasOp", 14, canvas_native_op }
 };
 
 /*
@@ -168,6 +201,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "canvas", canvas_context_canvas_get, NULL },
 	{ "fillStyle", canvas_fill_style_get, canvas_fill_style_set },
 	{ "strokeStyle", canvas_stroke_style_get, canvas_stroke_style_set },
+	{ "globalAlpha", canvas_global_alpha_get, canvas_global_alpha_set },
 	{ "font", canvas_font_get, canvas_font_set },
 	{ "textAlign", canvas_text_align_get, canvas_text_align_set },
 	{ "textBaseline", canvas_text_baseline_get, canvas_text_baseline_set },
@@ -689,6 +723,178 @@ canvas_rect_method(
 
 	/* The page, told what changed. */
 	canvas_notify(realm, context, note);
+	return 0;
+}
+
+/* Reports the global alpha, the number each drawing's alpha is scaled by (globalAlpha). */
+static int
+canvas_global_alpha_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	int note;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The context's, after its attributes' size is the picture's (a reset puts it back to 1). */
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	*result = vm_value_number(context->surface.state.global_alpha);
+	return 0;
+}
+
+/* Sets the global alpha; a value that is not a number from 0 to 1 changes nothing (globalAlpha). */
+static int
+canvas_global_alpha_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	double number;
+	int note;
+	int status;
+
+	/* The context, and the value as a number. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to set the 'globalAlpha' property on 'CanvasRenderingContext2D': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = vm_to_number(realm, args[0], &number);
+	if (status != 0)
+		return status;
+
+	/* A canvas whose attributes changed starts again first. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+
+	/* Only a number from 0 to 1 (a NaN is none). */
+	if (number >= 0.0 && number <= 1.0)
+		context->surface.state.global_alpha = number;
+	return 0;
+}
+
+/*
+ * Does one of the transform's, state's and path's operations (canvasOp):
+ * the numbers the prelude converted are the operation's arguments, in the
+ * order of the method that asked.  Only fill draws, and tells the page.
+ * isPointInPath gives a boolean, the others undefined.
+ */
+static int
+canvas_native_op(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct canvas_surface *surface;
+	double n[CANVAS_OP_NUMBERS];
+	double operation;
+	unsigned index;
+	int note;
+	int inside;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The context, the operation and the numbers (those not given are 0). */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, js_argument(args, count, 0), &context);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 1), &operation);
+	if (status != 0)
+		return status;
+	for (index = 0; index < CANVAS_OP_NUMBERS; index++) {
+		n[index] = 0.0;
+		if (index + 2U < count) {
+			status = vm_to_number(realm, args[index + 2U], &n[index]);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* A canvas whose attributes changed starts again first. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	surface = &context->surface;
+
+	/* The operation. */
+	note = CANVAS_NOTE_NONE;
+	switch ((int)operation) {
+	case CANVAS_OP_SAVE:
+		canvas_save(surface);
+		break;
+	case CANVAS_OP_RESTORE:
+		canvas_restore(surface);
+		break;
+	case CANVAS_OP_TRANSFORM:
+		canvas_transform_multiply(surface, n[0], n[1], n[2], n[3], n[4], n[5]);
+		break;
+	case CANVAS_OP_SET_TRANSFORM:
+		canvas_transform_set(surface, n[0], n[1], n[2], n[3], n[4], n[5]);
+		break;
+	case CANVAS_OP_BEGIN_PATH:
+		canvas_path_begin(surface);
+		break;
+	case CANVAS_OP_CLOSE_PATH:
+		canvas_path_close(surface);
+		break;
+	case CANVAS_OP_MOVE_TO:
+		canvas_path_move_to(surface, n[0], n[1]);
+		break;
+	case CANVAS_OP_LINE_TO:
+		canvas_path_line_to(surface, n[0], n[1]);
+		break;
+	case CANVAS_OP_QUAD_TO:
+		canvas_path_quad_to(surface, n[0], n[1], n[2], n[3]);
+		break;
+	case CANVAS_OP_BEZIER_TO:
+		canvas_path_bezier_to(surface, n[0], n[1], n[2], n[3], n[4], n[5]);
+		break;
+	case CANVAS_OP_ARC_TO:
+		canvas_path_arc_to(surface, n[0], n[1], n[2], n[3], n[4]);
+		break;
+	case CANVAS_OP_ELLIPSE:
+		canvas_path_ellipse(surface, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7] != 0.0);
+		break;
+	case CANVAS_OP_RECT:
+		canvas_path_rect(surface, n[0], n[1], n[2], n[3]);
+		break;
+	case CANVAS_OP_ROUND_RECT:
+		canvas_path_round_rect(surface, n[0], n[1], n[2], n[3], &n[4]);
+		break;
+	case CANVAS_OP_FILL:
+		canvas_path_fill(surface, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO, &note);
+		canvas_notify(realm, context, note);
+		break;
+	case CANVAS_OP_CLIP:
+		canvas_path_clip(surface, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
+		break;
+	case CANVAS_OP_IS_POINT_IN_PATH:
+		inside = canvas_path_contains(surface, n[0], n[1], n[2] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
+		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	default:
+		break;
+	}
 	return 0;
 }
 

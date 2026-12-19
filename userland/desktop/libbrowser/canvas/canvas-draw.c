@@ -18,18 +18,18 @@
  * source-over on straight-alpha pixels (clearRect takes the coverage
  * away), pixel by pixel: where the source is opaque and covers the pixel
  * the color is written as it is.
+ *
+ * That holds while the drawing is not turned: when the transform has no
+ * rotation or skew, and there is no clip, the rectangle is mapped to the
+ * canvas and drawn as it is.  Otherwise it is a shape of the path
+ * (canvas-path.c) and its coverage is composited here too, cut by the
+ * clip, with the global alpha.
  */
 
 #include "canvas/canvas.h"
 
 #include <math.h>
 #include <stdint.h>
-
-/* How a shape's coverage changes the pixels: painted over them, or taken away from them. */
-enum canvas_operation {
-	CANVAS_OPERATION_PAINT,
-	CANVAS_OPERATION_CLEAR
-};
 
 /* A rectangle by its edges, in canvas pixels (left <= right, top <= bottom). */
 struct canvas_edges {
@@ -48,6 +48,9 @@ static uint32_t canvas_clear_pixel(uint32_t destination, unsigned coverage);
 static double canvas_overlap(double low, double high, int pixel);
 static double canvas_clamp(double value, double low, double high);
 static int canvas_rect_normalize(double *x, double *y, double *width, double *height);
+static uint32_t canvas_fade(uint32_t color, double alpha);
+static void canvas_map_edges(const struct vec_matrix *matrix, const double rect[4], struct canvas_edges *edges);
+static void canvas_composite_pixels(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
 
 /*
  * Fills a rectangle with the fill color (fillRect).  A rectangle with a
@@ -63,6 +66,7 @@ canvas_fill_rect(
 	int *note)
 {
 	struct canvas_edges outer;
+	double rect[4];
 	int usable;
 
 	/* The rectangle's edges, when it has any area. */
@@ -70,13 +74,20 @@ canvas_fill_rect(
 	usable = canvas_rect_normalize(&x, &y, &width, &height);
 	if (!usable)
 		return;
-	outer.left = x;
-	outer.top = y;
-	outer.right = x + width;
-	outer.bottom = y + height;
+	rect[0] = x;
+	rect[1] = y;
+	rect[2] = x + width;
+	rect[3] = y + height;
+
+	/* A turned or clipped drawing is a shape of the path. */
+	if (!canvas_is_axis_aligned(&surface->state)) {
+		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, surface->state.fill.color, rect, NULL, note);
+		return;
+	}
 
 	/* The paint, over the pixels. */
-	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, surface->state.fill.color, &outer, NULL, note);
+	canvas_map_edges(&surface->state.matrix, rect, &outer);
+	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, canvas_fade(surface->state.fill.color, surface->state.global_alpha), &outer, NULL, note);
 }
 
 /*
@@ -93,6 +104,7 @@ canvas_clear_rect(
 	int *note)
 {
 	struct canvas_edges outer;
+	double rect[4];
 	int usable;
 
 	/* The rectangle's edges, when it has any area. */
@@ -100,10 +112,17 @@ canvas_clear_rect(
 	usable = canvas_rect_normalize(&x, &y, &width, &height);
 	if (!usable)
 		return;
-	outer.left = x;
-	outer.top = y;
-	outer.right = x + width;
-	outer.bottom = y + height;
+	rect[0] = x;
+	rect[1] = y;
+	rect[2] = x + width;
+	rect[3] = y + height;
+
+	/* A turned or clipped drawing is a shape of the path (an opaque canvas paints black over, as below). */
+	if (!canvas_is_axis_aligned(&surface->state)) {
+		canvas_paint_rects(surface, CANVAS_OPERATION_CLEAR, 0, rect, NULL, note);
+		return;
+	}
+	canvas_map_edges(&surface->state.matrix, rect, &outer);
 
 	/* An opaque canvas has no transparency to clear to: it paints black over. */
 	if (surface->opaque) {
@@ -133,6 +152,10 @@ canvas_stroke_rect(
 {
 	struct canvas_edges outer;
 	struct canvas_edges inner;
+	struct canvas_edges mapped_outer;
+	struct canvas_edges mapped_inner;
+	double user_outer[4];
+	double user_inner[4];
 	double half;
 	int has_inner;
 	int finite;
@@ -156,6 +179,10 @@ canvas_stroke_rect(
 	/* Half the line's width lies on each side of the path. */
 	half = (double)surface->state.line_width / 2.0;
 	has_inner = 0;
+	inner.left = 0.0;
+	inner.top = 0.0;
+	inner.right = 0.0;
+	inner.bottom = 0.0;
 	if (width == 0.0) {
 		/* A vertical line. */
 		outer.left = x - half;
@@ -182,8 +209,25 @@ canvas_stroke_rect(
 			has_inner = 1;
 	}
 
+	/* A turned or clipped drawing is a shape of the path: the outer rectangle with the inner one taken out. */
+	user_outer[0] = outer.left;
+	user_outer[1] = outer.top;
+	user_outer[2] = outer.right;
+	user_outer[3] = outer.bottom;
+	user_inner[0] = inner.left;
+	user_inner[1] = inner.top;
+	user_inner[2] = inner.right;
+	user_inner[3] = inner.bottom;
+	if (!canvas_is_axis_aligned(&surface->state)) {
+		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, surface->state.stroke.color, user_outer, has_inner ? user_inner : NULL, note);
+		return;
+	}
+
 	/* The paint, over the pixels. */
-	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, surface->state.stroke.color, &outer, has_inner ? &inner : NULL, note);
+	canvas_map_edges(&surface->state.matrix, user_outer, &mapped_outer);
+	if (has_inner)
+		canvas_map_edges(&surface->state.matrix, user_inner, &mapped_inner);
+	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, canvas_fade(surface->state.stroke.color, surface->state.global_alpha), &mapped_outer, has_inner ? &mapped_inner : NULL, note);
 }
 
 /*
@@ -531,4 +575,191 @@ canvas_composite_pixel(
 	unsigned coverage)
 {
 	return canvas_paint_pixel(destination, color, coverage);
+}
+
+/* Tells whether a drawing maps a rectangle to a rectangle on the canvas's axes with nothing to cut it: no rotation or skew, no clip. */
+int
+canvas_is_axis_aligned(
+	const struct canvas_state *state)
+{
+	return state->clip == NULL && state->matrix.b == 0.0f && state->matrix.c == 0.0f;
+}
+
+/* Gives a color whose alpha is scaled by a number from 0 to 1 (the global alpha). */
+static uint32_t
+canvas_fade(
+	uint32_t color,
+	double alpha)
+{
+	unsigned scaled;
+
+	/* Whole as it is. */
+	if (alpha >= 1.0)
+		return color;
+
+	/* The alpha, scaled and rounded. */
+	scaled = (unsigned)((double)(color >> 24) * alpha + 0.5);
+	if (scaled > 255U)
+		scaled = 255U;
+	return (scaled << 24) | (color & 0x00ffffffU);
+}
+
+/* Maps the rectangle left, top, right, bottom (an axis-aligned transform) to its edges on the canvas, the smaller first. */
+static void
+canvas_map_edges(
+	const struct vec_matrix *matrix,
+	const double rect[4],
+	struct canvas_edges *edges)
+{
+	double first;
+	double second;
+
+	/* The columns, a stretch and a move; a negative stretch turns the sides round. */
+	first = (double)matrix->a * rect[0] + (double)matrix->e;
+	second = (double)matrix->a * rect[2] + (double)matrix->e;
+	edges->left = first < second ? first : second;
+	edges->right = first < second ? second : first;
+
+	/* The rows. */
+	first = (double)matrix->d * rect[1] + (double)matrix->f;
+	second = (double)matrix->d * rect[3] + (double)matrix->f;
+	edges->top = first < second ? first : second;
+	edges->bottom = first < second ? second : first;
+}
+
+/*
+ * Composites a shape's coverage onto the pixels: painted with a color (or
+ * the colors a shader gives for each pixel), scaled by the global alpha
+ * and cut by the clip, or taken away from them.  An opaque canvas has
+ * nothing to take away: clearing paints black.  *note says what the page
+ * must be told.
+ */
+void
+canvas_composite_coverage(
+	struct canvas_surface *surface,
+	enum canvas_operation operation,
+	uint32_t color,
+	canvas_shader shader,
+	void *shader_context,
+	const struct vec_coverage *coverage,
+	int *note)
+{
+	const struct vec_coverage *shape;
+	size_t index;
+	int32_t row;
+	int32_t column;
+	int32_t first;
+	int32_t last;
+	int error;
+
+	/* A shape that covers nothing changes nothing. */
+	*note = CANVAS_NOTE_NONE;
+	if (coverage->bounds.right <= coverage->bounds.left || coverage->bounds.bottom <= coverage->bounds.top)
+		return;
+
+	/* The clip leaves of the shape what it covers too. */
+	shape = coverage;
+	if (surface->state.clip != NULL) {
+		error = vec_coverage_intersect(&surface->scratch, coverage, &surface->state.clip->cover);
+		if (error != 0)
+			return;
+		shape = &surface->scratch;
+		if (shape->bounds.right <= shape->bounds.left || shape->bounds.bottom <= shape->bounds.top)
+			return;
+	}
+
+	/* An opaque canvas paints black where a clear would take the color away. */
+	if (operation == CANVAS_OPERATION_CLEAR && surface->opaque) {
+		operation = CANVAS_OPERATION_PAINT;
+		color = 0xff000000U;
+	} else if (operation == CANVAS_OPERATION_PAINT && shader == NULL) {
+		color = canvas_fade(color, surface->state.global_alpha);
+		if ((color >> 24) == 0U)
+			return;
+	}
+
+	/* The pixels, the canvas's own. */
+	error = canvas_touch(surface, note);
+	if (error != 0) {
+		*note = CANVAS_NOTE_NONE;
+		return;
+	}
+
+	/* The full tiles, each as a block of its own pixels at the full coverage. */
+	for (index = 0; index < shape->run_count; index++) {
+		first = shape->runs[index].tx * VEC_TILE_SIZE;
+		last = (shape->runs[index].tx + shape->runs[index].count) * VEC_TILE_SIZE;
+		row = shape->runs[index].ty * VEC_TILE_SIZE;
+		canvas_composite_pixels(surface, operation, color, shader, shader_context, first, row, last, row + VEC_TILE_SIZE, NULL, 0);
+	}
+
+	/* The tiles that are partly covered, by their alphas. */
+	for (index = 0; index < shape->tile_count; index++) {
+		column = shape->tiles[index].tx * VEC_TILE_SIZE;
+		row = shape->tiles[index].ty * VEC_TILE_SIZE;
+		canvas_composite_pixels(surface, operation, color, shader, shader_context, column, row, column + VEC_TILE_SIZE, row + VEC_TILE_SIZE, shape->tiles[index].alpha, VEC_TILE_SIZE);
+	}
+}
+
+/*
+ * Composites the pixels of the block left..right, top..bottom (the part on
+ * the canvas): by the alphas, stride to a row, of a partly covered tile,
+ * or wholly (alpha NULL).
+ */
+static void
+canvas_composite_pixels(
+	struct canvas_surface *surface,
+	enum canvas_operation operation,
+	uint32_t color,
+	canvas_shader shader,
+	void *shader_context,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	const unsigned char *alpha,
+	int stride)
+{
+	uint32_t *pixels;
+	uint32_t source;
+	unsigned level;
+	int origin_left;
+	int origin_top;
+	int row;
+	int column;
+
+	/* The block, cut to the canvas; its alphas are indexed from its own corner. */
+	origin_left = left;
+	origin_top = top;
+	if (left < 0)
+		left = 0;
+	if (top < 0)
+		top = 0;
+	if (right > surface->width)
+		right = surface->width;
+	if (bottom > surface->height)
+		bottom = surface->height;
+
+	/* Each pixel, painted or cleared by its coverage. */
+	for (row = top; row < bottom; row++) {
+		pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+		for (column = left; column < right; column++) {
+			level = 255U;
+			if (alpha != NULL)
+				level = alpha[(row - origin_top) * stride + (column - origin_left)];
+			if (level == 0U)
+				continue;
+			if (operation == CANVAS_OPERATION_CLEAR) {
+				pixels[column] = canvas_clear_pixel(pixels[column], level);
+				continue;
+			}
+			source = color;
+			if (shader != NULL) {
+				source = canvas_fade(shader(shader_context, column, row), surface->state.global_alpha);
+				if ((source >> 24) == 0U)
+					continue;
+			}
+			pixels[column] = canvas_paint_pixel(pixels[column], source, level);
+		}
+	}
 }

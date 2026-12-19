@@ -14,24 +14,33 @@
 #include "canvas/canvas.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The color a canvas starts with and an opaque canvas clears to: opaque black. */
 #define CANVAS_BLACK 0xff000000U
 
 static void canvas_fill_black(struct canvas_surface *surface);
+static void canvas_state_clear(struct canvas_surface *surface);
 static int canvas_make_pixels(struct canvas_surface *surface);
 
 /*
- * Puts a drawing state back to what a new canvas has: black fills and
- * strokes, a line one pixel wide, and the text state of ten pixel sans-serif
- * placed from the start at the alphabetic baseline.
+ * Puts a drawing state back to what a new canvas has: no transform and no
+ * clip, black fills and strokes, a line one pixel wide, and the text state
+ * of ten pixel sans-serif placed from the start at the alphabetic
+ * baseline.  A clip the state had is not let go of (the caller does that
+ * first).
  */
 void
 canvas_state_reset(
 	struct canvas_state *state)
 {
 	size_t index;
+
+	/* Drawn as it is, whole and opaque. */
+	vec_matrix_identity(&state->matrix);
+	state->clip = NULL;
+	state->global_alpha = 1.0;
 
 	/* The paints are opaque black, the width one pixel. */
 	state->fill.color = CANVAS_BLACK;
@@ -68,15 +77,123 @@ canvas_surface_init(
 	canvas_state_reset(&surface->state);
 }
 
-/* Frees a surface's pixels (a frame that still holds them keeps them until it lets go). */
+/* Frees a surface's pixels, its states and its memory for drawing (a frame that still holds the pixels keeps them until it lets go). */
 void
 canvas_surface_release(
 	struct canvas_surface *surface)
 {
+	/* The states put away and the one in use, then the memory the drawing reused. */
+	canvas_state_clear(surface);
+	free(surface->stack);
+	surface->stack = NULL;
+	surface->capacity = 0;
+	vec_path_release(&surface->path);
+	vec_lines_release(&surface->lines);
+	vec_coverage_release(&surface->cover);
+	vec_coverage_release(&surface->scratch);
+
 	/* The bitmap lets go of its pixels. */
 	img_bitmap_release(&surface->bitmap);
 	surface->width = 0;
 	surface->height = 0;
+}
+
+/* Lets go of a clip a state had: the region goes with the last that holds it. */
+void
+canvas_clip_release(
+	struct canvas_clip *clip)
+{
+	/* Held by others still. */
+	if (clip == NULL)
+		return;
+	if (clip->refs > 1U) {
+		clip->refs--;
+		return;
+	}
+
+	/* The last. */
+	vec_coverage_release(&clip->cover);
+	free(clip);
+}
+
+/*
+ * Puts the drawing state back to its start: the saved states and the clips
+ * are let go of, the current path is emptied.
+ */
+static void
+canvas_state_clear(
+	struct canvas_surface *surface)
+{
+	size_t index;
+
+	/* The clips of the states put away, and of the one in use. */
+	for (index = 0; index < surface->depth; index++)
+		canvas_clip_release(surface->stack[index].clip);
+	surface->depth = 0;
+	surface->overflow = 0;
+	canvas_clip_release(surface->state.clip);
+	surface->state.clip = NULL;
+
+	/* No path. */
+	vec_path_reset(&surface->path);
+}
+
+/*
+ * Puts the state of the drawing on the stack (save): a clip is shared, not
+ * copied.  Past the limit the state is not kept, and the restore that
+ * pairs with the save does nothing.
+ */
+void
+canvas_save(
+	struct canvas_surface *surface)
+{
+	struct canvas_state *grown;
+	size_t capacity;
+
+	/* Past the limit: counted, so that restores pair with the saves they belong to. */
+	if (surface->depth >= CANVAS_STACK_MAX) {
+		surface->overflow++;
+		return;
+	}
+
+	/* Room for one more. */
+	if (surface->depth == surface->capacity) {
+		capacity = surface->capacity == 0U ? 8U : surface->capacity * 2U;
+		if (capacity > CANVAS_STACK_MAX)
+			capacity = CANVAS_STACK_MAX;
+		grown = realloc(surface->stack, capacity * sizeof(*grown));
+		if (grown == NULL) {
+			surface->overflow++;
+			return;
+		}
+		surface->stack = grown;
+		surface->capacity = capacity;
+	}
+
+	/* The state, its clip shared. */
+	surface->stack[surface->depth] = surface->state;
+	if (surface->state.clip != NULL)
+		surface->state.clip->refs++;
+	surface->depth++;
+}
+
+/* Takes the state put away last back (restore); with none put away, nothing changes. */
+void
+canvas_restore(
+	struct canvas_surface *surface)
+{
+	/* A save that was not kept. */
+	if (surface->overflow > 0U) {
+		surface->overflow--;
+		return;
+	}
+	if (surface->depth == 0U)
+		return;
+
+	/* The state in use goes, the one put away returns. */
+	canvas_clip_release(surface->state.clip);
+	surface->depth--;
+	surface->state = surface->stack[surface->depth];
 }
 
 /*
@@ -103,6 +220,7 @@ canvas_surface_reset(
 	same = had && surface->bitmap.width == width && surface->bitmap.height == height;
 
 	/* The state starts again, whatever the pixels do, and nothing foreign is on the new picture. */
+	canvas_state_clear(surface);
 	canvas_state_reset(&surface->state);
 	surface->origin_clean = 1;
 	surface->width = width;

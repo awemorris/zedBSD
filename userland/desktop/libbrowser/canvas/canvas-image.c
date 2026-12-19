@@ -17,10 +17,17 @@
  * does not reach are never read: the sampling is held inside it.  The
  * pixel is painted over the canvas's with the exact area of the
  * destination rectangle it covers, as a rectangle fill is.
+ *
+ * When the transform is more than a move, or a clip cuts the drawing, the
+ * destination rectangle is a shape of the path instead: its coverage is
+ * composited and each pixel takes the color of the picture at the point
+ * its center maps back to by the inverse transform.  The global alpha
+ * scales the picture's colors in both.
  */
 
 #include "canvas/canvas.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,8 +42,26 @@ struct canvas_samples {
 	int bottom;
 };
 
+/* What a pixel of a transformed drawing needs to find its color in the picture. */
+struct canvas_image_shade {
+	const struct canvas_samples *samples;
+	struct vec_matrix inverse;
+	double sx;
+	double sy;
+	double dx;
+	double dy;
+	double scale_x;
+	double scale_y;
+	double left;
+	double top;
+	double right;
+	double bottom;
+};
+
 static uint32_t canvas_sample(const struct canvas_samples *samples, double x, double y);
 static double canvas_overlap_span(double low, double high, int pixel);
+static int canvas_samples_prepare(const struct canvas_surface *surface, const struct img_bitmap *source, double low_x, double high_x, double low_y, double high_y, struct canvas_samples *samples, uint32_t **copy);
+static uint32_t canvas_image_shade_pixel(void *context, int x, int y);
 
 /*
  * Draws the rectangle (sx, sy, sw, sh) of a picture into the rectangle
@@ -83,13 +108,15 @@ canvas_draw_image(
 	double span_high;
 	unsigned level;
 	uint32_t color;
+	struct canvas_image_shade shade;
+	double outer[4];
 	int first_row;
 	int last_row;
 	int first_column;
 	int last_column;
 	int row;
 	int column;
-	int index;
+	int general;
 	int error;
 
 	/* A rectangle with no area or no number, or a picture without pixels, draws nothing. */
@@ -119,6 +146,13 @@ canvas_draw_image(
 		dh = -dh;
 	}
 
+	/* A move of the drawing is made first; a turn or a stretch, or a clip, is another way of drawing. */
+	general = !canvas_is_axis_aligned(&surface->state) || surface->state.matrix.a != 1.0f || surface->state.matrix.d != 1.0f;
+	if (!general) {
+		dx += (double)surface->state.matrix.e;
+		dy += (double)surface->state.matrix.f;
+	}
+
 	/* How a point of the source maps to the destination: d = origin + (s - source origin) * scale. */
 	scale_x = dw / sw;
 	scale_y = dh / sh;
@@ -145,6 +179,35 @@ canvas_draw_image(
 	top = dy + (source_low_y - sy) * scale_y;
 	bottom = dy + (source_high_y - sy) * scale_y;
 
+	/* A transformed or clipped drawing: the destination is a shape, whose pixels find their colors by the inverse transform. */
+	if (general) {
+		error = vec_matrix_invert(&shade.inverse, &surface->state.matrix);
+		if (error != 0)
+			return;
+		error = canvas_samples_prepare(surface, source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);
+		if (error != 0)
+			return;
+		shade.samples = &samples;
+		shade.sx = sx;
+		shade.sy = sy;
+		shade.dx = dx;
+		shade.dy = dy;
+		shade.scale_x = scale_x;
+		shade.scale_y = scale_y;
+		shade.left = left;
+		shade.top = top;
+		shade.right = right;
+		shade.bottom = bottom;
+		outer[0] = left;
+		outer[1] = top;
+		outer[2] = right;
+		outer[3] = bottom;
+		if (canvas_rects_coverage(surface, outer, NULL))
+			canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0, canvas_image_shade_pixel, &shade, &surface->cover, note);
+		free(copy);
+		return;
+	}
+
 	/* Only what lies on the canvas is drawn. */
 	if (left < 0.0)
 		first_column = 0;
@@ -167,27 +230,10 @@ canvas_draw_image(
 	if (right <= 0.0 || bottom <= 0.0 || left >= (double)surface->width || top >= (double)surface->height)
 		return;
 
-	/* The pixels the sampling may read: those of the source rectangle (a pixel the rectangle only touches is in it). */
-	samples.left = (int)floor(source_low_x);
-	samples.top = (int)floor(source_low_y);
-	samples.right = (int)ceil(source_high_x);
-	samples.bottom = (int)ceil(source_high_y);
-	samples.stride = (size_t)source->width;
-	samples.pixels = source->pixels;
-
-	/* A picture that is the canvas's own pixels is copied (the drawing changes them, and a frame's hold may be swapped). */
-	copy = NULL;
-	if (source->pixels == surface->bitmap.pixels) {
-		samples.stride = (size_t)(samples.right - samples.left);
-		copy = malloc(samples.stride * (size_t)(samples.bottom - samples.top) * sizeof(*copy));
-		if (copy == NULL)
-			return;
-		for (index = samples.top; index < samples.bottom; index++)
-			memcpy(copy + (size_t)(index - samples.top) * samples.stride, source->pixels + (size_t)index * (size_t)source->width + (size_t)samples.left, samples.stride * sizeof(*copy));
-		samples.pixels = copy;
-	} else {
-		samples.pixels = source->pixels + (size_t)samples.top * (size_t)source->width + (size_t)samples.left;
-	}
+	/* The pixels the sampling may read, and a copy of them when they are the canvas's own (the drawing changes them, and a frame's hold may be swapped). */
+	error = canvas_samples_prepare(surface, source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);
+	if (error != 0)
+		return;
 
 	/* The pixels, the canvas's own. */
 	error = canvas_touch(surface, note);
@@ -211,7 +257,7 @@ canvas_draw_image(
 			cover_x = canvas_overlap_span(left, right, column);
 			if (cover_x <= 0.0)
 				continue;
-			level = (unsigned)(cover_x * cover_y * 255.0 + 0.5);
+			level = (unsigned)(cover_x * cover_y * surface->state.global_alpha * 255.0 + 0.5);
 			if (level == 0U)
 				continue;
 			if (level > 255U)
@@ -325,4 +371,83 @@ canvas_overlap_span(
 	if (end <= start)
 		return 0.0;
 	return end - start;
+}
+
+/*
+ * Finds the pixels of the picture the sampling of a source rectangle may
+ * read (those of the rectangle: a pixel it only touches is in it).  A
+ * picture that is the canvas's own pixels is copied (*copy, to be freed),
+ * for the drawing changes them.  Returns 0, or ENOMEM.
+ */
+static int
+canvas_samples_prepare(
+	const struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	double low_x,
+	double high_x,
+	double low_y,
+	double high_y,
+	struct canvas_samples *samples,
+	uint32_t **copy)
+{
+	int index;
+
+	/* The rectangle of pixels. */
+	*copy = NULL;
+	samples->left = (int)floor(low_x);
+	samples->top = (int)floor(low_y);
+	samples->right = (int)ceil(high_x);
+	samples->bottom = (int)ceil(high_y);
+	samples->stride = (size_t)source->width;
+	if (source->pixels != surface->bitmap.pixels) {
+		samples->pixels = source->pixels + (size_t)samples->top * (size_t)source->width + (size_t)samples->left;
+		return 0;
+	}
+
+	/* The canvas's own, copied. */
+	samples->stride = (size_t)(samples->right - samples->left);
+	*copy = malloc(samples->stride * (size_t)(samples->bottom - samples->top) * sizeof(**copy));
+	if (*copy == NULL)
+		return ENOMEM;
+	for (index = samples->top; index < samples->bottom; index++)
+		memcpy(*copy + (size_t)(index - samples->top) * samples->stride, source->pixels + (size_t)index * (size_t)source->width + (size_t)samples->left, samples->stride * sizeof(**copy));
+	samples->pixels = *copy;
+	return 0;
+}
+
+/*
+ * Gives the color of the picture for a pixel of the canvas: the point of
+ * the pixel's center, held inside the destination rectangle, mapped back
+ * through the inverse transform and the rectangle to the source.
+ */
+static uint32_t
+canvas_image_shade_pixel(
+	void *context,
+	int x,
+	int y)
+{
+	const struct canvas_image_shade *shade;
+	struct vec_point point;
+	struct vec_point center;
+	double ux;
+	double uy;
+
+	/* The pixel's center in the user's space, kept on the rectangle. */
+	shade = context;
+	center.x = (float)x + 0.5f;
+	center.y = (float)y + 0.5f;
+	point = vec_matrix_apply(&shade->inverse, center);
+	ux = (double)point.x;
+	uy = (double)point.y;
+	if (ux < shade->left)
+		ux = shade->left;
+	if (ux > shade->right)
+		ux = shade->right;
+	if (uy < shade->top)
+		uy = shade->top;
+	if (uy > shade->bottom)
+		uy = shade->bottom;
+
+	/* The picture's color there. */
+	return canvas_sample(shade->samples, shade->sx + (ux - shade->dx) / shade->scale_x, shade->sy + (uy - shade->dy) / shade->scale_y);
 }

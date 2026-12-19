@@ -1,0 +1,838 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The canvas's transform and path: the matrix the drawing is mapped by,
+ * the path a script builds (moveTo, lineTo, curves, arcs, rectangles), and
+ * what is done with it (fill, clip, isPointInPath).
+ *
+ * Each point of the path is mapped by the transform at the moment it is
+ * added and kept in canvas pixels, so that a transform changed afterwards
+ * does not move what was already drawn into the path (the way the
+ * specification has it).  An arc or an ellipse is cut into curves of at
+ * most a quarter turn, in the user's space, and mapped point by point; an
+ * arcTo needs the current point back in the user's space, which the
+ * inverse of the transform gives.
+ *
+ * A path is filled by flattening it into polylines, rasterizing their
+ * coverage under the fill rule over the canvas, and compositing that
+ * coverage (canvas-draw.c).  A clip is such a coverage kept in the state,
+ * met with the one the state had.
+ */
+
+#include "canvas/canvas.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The ratio of a circle's circumference to its diameter. */
+#define CANVAS_PI 3.14159265358979323846
+
+static struct vec_point canvas_map(const struct vec_matrix *matrix, double x, double y);
+static double canvas_clamp_coordinate(double value);
+static void canvas_ensure_subpath(struct canvas_surface *surface, double x, double y);
+static void canvas_arc_segments(struct canvas_surface *surface, double x, double y, double radius_x, double radius_y, double rotation, double start, double sweep);
+static void canvas_arc_point(double x, double y, double radius_x, double radius_y, double sine, double cosine, double angle, double *out_x, double *out_y);
+static int canvas_flatten(struct canvas_surface *surface);
+static int canvas_rasterize(struct canvas_surface *surface, enum vec_fill_rule rule);
+static void canvas_push_rect(struct canvas_surface *surface, const double rect[4]);
+
+/*
+ * Multiplies the transform by another one (transform, scale, rotate,
+ * translate): the new one maps by the given matrix first and then by the
+ * old.  A result that is not a number the matrix can hold leaves the
+ * transform as it was.
+ */
+void
+canvas_transform_multiply(
+	struct canvas_surface *surface,
+	double a,
+	double b,
+	double c,
+	double d,
+	double e,
+	double f)
+{
+	const struct vec_matrix *old;
+	double product[6];
+	size_t index;
+
+	/* The product, in double precision. */
+	old = &surface->state.matrix;
+	product[0] = (double)old->a * a + (double)old->c * b;
+	product[1] = (double)old->b * a + (double)old->d * b;
+	product[2] = (double)old->a * c + (double)old->c * d;
+	product[3] = (double)old->b * c + (double)old->d * d;
+	product[4] = (double)old->a * e + (double)old->c * f + (double)old->e;
+	product[5] = (double)old->b * e + (double)old->d * f + (double)old->f;
+	for (index = 0; index < 6U; index++) {
+		if (!isfinite(product[index]) || fabs(product[index]) > 1.0e30)
+			return;
+	}
+
+	/* Kept as the matrix the vector code reads. */
+	surface->state.matrix.a = (float)product[0];
+	surface->state.matrix.b = (float)product[1];
+	surface->state.matrix.c = (float)product[2];
+	surface->state.matrix.d = (float)product[3];
+	surface->state.matrix.e = (float)product[4];
+	surface->state.matrix.f = (float)product[5];
+}
+
+/* Makes the transform the given matrix (setTransform, resetTransform). */
+void
+canvas_transform_set(
+	struct canvas_surface *surface,
+	double a,
+	double b,
+	double c,
+	double d,
+	double e,
+	double f)
+{
+	struct vec_matrix matrix;
+
+	/* Numbers a matrix can hold. */
+	if (fabs(a) > 1.0e30 || fabs(b) > 1.0e30 || fabs(c) > 1.0e30 || fabs(d) > 1.0e30 || fabs(e) > 1.0e30 || fabs(f) > 1.0e30)
+		return;
+	matrix.a = (float)a;
+	matrix.b = (float)b;
+	matrix.c = (float)c;
+	matrix.d = (float)d;
+	matrix.e = (float)e;
+	matrix.f = (float)f;
+	surface->state.matrix = matrix;
+}
+
+/* Empties the path (beginPath). */
+void
+canvas_path_begin(
+	struct canvas_surface *surface)
+{
+	vec_path_reset(&surface->path);
+}
+
+/* Closes the last subpath of the path (closePath); a path with none stays as it is. */
+void
+canvas_path_close(
+	struct canvas_surface *surface)
+{
+	if (surface->path.has_current)
+		vec_path_close(&surface->path);
+}
+
+/* Starts a subpath at a point of the user's space (moveTo). */
+void
+canvas_path_move_to(
+	struct canvas_surface *surface,
+	double x,
+	double y)
+{
+	struct vec_point point;
+
+	point = canvas_map(&surface->state.matrix, x, y);
+	vec_path_move_to(&surface->path, point.x, point.y);
+}
+
+/* Adds a straight line to a point (lineTo); a path with no subpath starts one there. */
+void
+canvas_path_line_to(
+	struct canvas_surface *surface,
+	double x,
+	double y)
+{
+	struct vec_point point;
+
+	point = canvas_map(&surface->state.matrix, x, y);
+	if (!surface->path.has_current)
+		vec_path_move_to(&surface->path, point.x, point.y);
+	else
+		vec_path_line_to(&surface->path, point.x, point.y);
+}
+
+/* Adds a quadratic curve (quadraticCurveTo); a path with no subpath starts one at the control point. */
+void
+canvas_path_quad_to(
+	struct canvas_surface *surface,
+	double cx,
+	double cy,
+	double x,
+	double y)
+{
+	struct vec_point control;
+	struct vec_point point;
+
+	canvas_ensure_subpath(surface, cx, cy);
+	control = canvas_map(&surface->state.matrix, cx, cy);
+	point = canvas_map(&surface->state.matrix, x, y);
+	vec_path_quad_to(&surface->path, control.x, control.y, point.x, point.y);
+}
+
+/* Adds a cubic curve (bezierCurveTo); a path with no subpath starts one at the first control point. */
+void
+canvas_path_bezier_to(
+	struct canvas_surface *surface,
+	double c1x,
+	double c1y,
+	double c2x,
+	double c2y,
+	double x,
+	double y)
+{
+	struct vec_point first;
+	struct vec_point second;
+	struct vec_point point;
+
+	canvas_ensure_subpath(surface, c1x, c1y);
+	first = canvas_map(&surface->state.matrix, c1x, c1y);
+	second = canvas_map(&surface->state.matrix, c2x, c2y);
+	point = canvas_map(&surface->state.matrix, x, y);
+	vec_path_cubic_to(&surface->path, first.x, first.y, second.x, second.y, point.x, point.y);
+}
+
+/*
+ * Adds an arc of the circle of a radius that touches the line from the
+ * current point to (x1, y1) and the line from there to (x2, y2) (arcTo),
+ * with the line to its first tangent point.  Points on one line, or a
+ * radius of 0, give only the line to (x1, y1).
+ */
+void
+canvas_path_arc_to(
+	struct canvas_surface *surface,
+	double x1,
+	double y1,
+	double x2,
+	double y2,
+	double radius)
+{
+	struct vec_matrix inverse;
+	struct vec_point current;
+	double x0;
+	double y0;
+	double v1x;
+	double v1y;
+	double v2x;
+	double v2y;
+	double length1;
+	double length2;
+	double cross;
+	double dot;
+	double half;
+	double distance;
+	double bisector_x;
+	double bisector_y;
+	double bisector_length;
+	double center_x;
+	double center_y;
+	double start;
+	double end;
+	double sweep;
+	int error;
+
+	/* A path with no subpath starts at the first point, which makes the arc a line to it. */
+	canvas_ensure_subpath(surface, x1, y1);
+
+	/* The current point in the user's space; a transform that does not invert has none. */
+	error = vec_matrix_invert(&inverse, &surface->state.matrix);
+	if (error != 0)
+		return;
+	current = vec_matrix_apply(&inverse, surface->path.current);
+	x0 = (double)current.x;
+	y0 = (double)current.y;
+
+	/* The two sides from the corner. */
+	v1x = x0 - x1;
+	v1y = y0 - y1;
+	v2x = x2 - x1;
+	v2y = y2 - y1;
+	length1 = sqrt(v1x * v1x + v1y * v1y);
+	length2 = sqrt(v2x * v2x + v2y * v2y);
+	if (length1 == 0.0 || length2 == 0.0 || radius == 0.0) {
+		canvas_path_line_to(surface, x1, y1);
+		return;
+	}
+	v1x /= length1;
+	v1y /= length1;
+	v2x /= length2;
+	v2y /= length2;
+
+	/* The sides on one line: no corner to round. */
+	cross = v1x * v2y - v1y * v2x;
+	dot = v1x * v2x + v1y * v2y;
+	if (fabs(cross) < 1.0e-12) {
+		canvas_path_line_to(surface, x1, y1);
+		return;
+	}
+
+	/* The circle's center is on the bisector of the corner, the tangent points at the same distance from it. */
+	if (dot > 1.0)
+		dot = 1.0;
+	if (dot < -1.0)
+		dot = -1.0;
+	half = acos(dot) / 2.0;
+	distance = radius / tan(half);
+	bisector_x = v1x + v2x;
+	bisector_y = v1y + v2y;
+	bisector_length = sqrt(bisector_x * bisector_x + bisector_y * bisector_y);
+	if (bisector_length == 0.0) {
+		canvas_path_line_to(surface, x1, y1);
+		return;
+	}
+	center_x = x1 + bisector_x / bisector_length * (radius / sin(half));
+	center_y = y1 + bisector_y / bisector_length * (radius / sin(half));
+
+	/* The line to the first tangent point, then the short way round to the second. */
+	canvas_path_line_to(surface, x1 + v1x * distance, y1 + v1y * distance);
+	start = atan2(y1 + v1y * distance - center_y, x1 + v1x * distance - center_x);
+	end = atan2(y1 + v2y * distance - center_y, x1 + v2x * distance - center_x);
+	sweep = end - start;
+	while (sweep > CANVAS_PI)
+		sweep -= 2.0 * CANVAS_PI;
+	while (sweep <= -CANVAS_PI)
+		sweep += 2.0 * CANVAS_PI;
+	canvas_arc_segments(surface, center_x, center_y, radius, radius, 0.0, start, sweep);
+}
+
+/*
+ * Adds an arc of an ellipse (arc is the case of equal radii and no
+ * rotation): a line from the current point to the arc's start, then the
+ * arc to its end, clockwise on the screen unless anticlockwise.  A sweep
+ * of a whole turn or more is the whole ellipse.
+ */
+void
+canvas_path_ellipse(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double radius_x,
+	double radius_y,
+	double rotation,
+	double start,
+	double end,
+	int anticlockwise)
+{
+	double sweep;
+	double first_x;
+	double first_y;
+	double turn;
+
+	/* How far round the arc goes, from its start. */
+	turn = 2.0 * CANVAS_PI;
+	if (!anticlockwise) {
+		if (end - start >= turn) {
+			sweep = turn;
+		} else {
+			sweep = fmod(end - start, turn);
+			if (sweep < 0.0)
+				sweep += turn;
+		}
+	} else {
+		if (start - end >= turn) {
+			sweep = -turn;
+		} else {
+			sweep = fmod(end - start, turn);
+			if (sweep > 0.0)
+				sweep -= turn;
+		}
+	}
+
+	/* The line to where the arc starts. */
+	canvas_arc_point(x, y, radius_x, radius_y, sin(rotation), cos(rotation), start, &first_x, &first_y);
+	canvas_path_line_to(surface, first_x, first_y);
+
+	/* The arc. */
+	canvas_arc_segments(surface, x, y, radius_x, radius_y, rotation, start, sweep);
+}
+
+/* Adds a closed rectangle as a subpath of its own, and starts a new subpath at its corner (rect). */
+void
+canvas_path_rect(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double width,
+	double height)
+{
+	canvas_path_move_to(surface, x, y);
+	canvas_path_line_to(surface, x + width, y);
+	canvas_path_line_to(surface, x + width, y + height);
+	canvas_path_line_to(surface, x, y + height);
+	canvas_path_close(surface);
+	canvas_path_move_to(surface, x, y);
+}
+
+/*
+ * Adds a closed rectangle with rounded corners and starts a new subpath at
+ * its corner (roundRect).  The radii are the horizontal and vertical radius
+ * of the upper left, upper right, lower right and lower left corners; a
+ * rectangle with a negative side is the same one the other way round, its
+ * corners keeping their places on the screen.  Radii too large for a side
+ * are all reduced by the same factor.
+ */
+void
+canvas_path_round_rect(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double width,
+	double height,
+	const double radii[8])
+{
+	double r[8];
+	double scale;
+	double ratio;
+	double swap;
+	size_t index;
+
+	/* A negative side moves the origin and turns the corners round with it. */
+	memcpy(r, radii, sizeof(r));
+	if (width < 0.0) {
+		x += width;
+		width = -width;
+		for (index = 0; index < 2U; index++) {
+			swap = r[index];
+			r[index] = r[2U + index];
+			r[2U + index] = swap;
+			swap = r[6U + index];
+			r[6U + index] = r[4U + index];
+			r[4U + index] = swap;
+		}
+	}
+	if (height < 0.0) {
+		y += height;
+		height = -height;
+		for (index = 0; index < 2U; index++) {
+			swap = r[index];
+			r[index] = r[6U + index];
+			r[6U + index] = swap;
+			swap = r[2U + index];
+			r[2U + index] = r[4U + index];
+			r[4U + index] = swap;
+		}
+	}
+
+	/* The radii along a side may take the whole of it and no more. */
+	scale = 1.0;
+	if (r[0] + r[2] > 0.0) {
+		ratio = width / (r[0] + r[2]);
+		if (ratio < scale)
+			scale = ratio;
+	}
+	if (r[6] + r[4] > 0.0) {
+		ratio = width / (r[6] + r[4]);
+		if (ratio < scale)
+			scale = ratio;
+	}
+	if (r[1] + r[7] > 0.0) {
+		ratio = height / (r[1] + r[7]);
+		if (ratio < scale)
+			scale = ratio;
+	}
+	if (r[3] + r[5] > 0.0) {
+		ratio = height / (r[3] + r[5]);
+		if (ratio < scale)
+			scale = ratio;
+	}
+	if (scale < 1.0) {
+		for (index = 0; index < 8U; index++)
+			r[index] *= scale;
+	}
+
+	/* Clockwise from the top side: the side, the corner, the next side. */
+	canvas_path_move_to(surface, x + r[0], y);
+	canvas_path_line_to(surface, x + width - r[2], y);
+	if (r[2] > 0.0 && r[3] > 0.0)
+		canvas_arc_segments(surface, x + width - r[2], y + r[3], r[2], r[3], 0.0, -CANVAS_PI / 2.0, CANVAS_PI / 2.0);
+	canvas_path_line_to(surface, x + width, y + height - r[5]);
+	if (r[4] > 0.0 && r[5] > 0.0)
+		canvas_arc_segments(surface, x + width - r[4], y + height - r[5], r[4], r[5], 0.0, 0.0, CANVAS_PI / 2.0);
+	canvas_path_line_to(surface, x + r[6], y + height);
+	if (r[6] > 0.0 && r[7] > 0.0)
+		canvas_arc_segments(surface, x + r[6], y + height - r[7], r[6], r[7], 0.0, CANVAS_PI / 2.0, CANVAS_PI / 2.0);
+	canvas_path_line_to(surface, x, y + r[1]);
+	if (r[0] > 0.0 && r[1] > 0.0)
+		canvas_arc_segments(surface, x + r[0], y + r[1], r[0], r[1], 0.0, CANVAS_PI, CANVAS_PI / 2.0);
+	canvas_path_close(surface);
+	canvas_path_move_to(surface, x, y);
+}
+
+/* Fills the path with the fill color (fill): its coverage under the rule, composited. */
+void
+canvas_path_fill(
+	struct canvas_surface *surface,
+	enum vec_fill_rule rule,
+	int *note)
+{
+	int usable;
+
+	/* A path with no area, or one that cannot be drawn, paints nothing. */
+	*note = CANVAS_NOTE_NONE;
+	usable = canvas_flatten(surface);
+	if (!usable)
+		return;
+	usable = canvas_rasterize(surface, rule);
+	if (!usable)
+		return;
+
+	/* The paint. */
+	canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, surface->state.fill.color, NULL, NULL, &surface->cover, note);
+}
+
+/*
+ * Cuts the clip down to the path (clip): the region the path covers under
+ * the rule, met with the clip the state had.  An empty path clips away
+ * everything.
+ */
+void
+canvas_path_clip(
+	struct canvas_surface *surface,
+	enum vec_fill_rule rule)
+{
+	struct canvas_clip *clip;
+	struct vec_coverage *region;
+	int usable;
+	int error;
+
+	/* The region the path covers; none when the path has no area. */
+	vec_coverage_reset(&surface->cover);
+	if (surface->path.verb_count != 0U && surface->path.error == 0) {
+		usable = canvas_flatten(surface);
+		if (usable) {
+			usable = canvas_rasterize(surface, rule);
+			if (!usable)
+				return;
+		}
+	}
+	region = &surface->cover;
+
+	/* Met with the clip there was. */
+	if (surface->state.clip != NULL) {
+		error = vec_coverage_intersect(&surface->scratch, region, &surface->state.clip->cover);
+		if (error != 0)
+			return;
+		region = &surface->scratch;
+	}
+
+	/* The new clip takes the region's memory. */
+	clip = malloc(sizeof(*clip));
+	if (clip == NULL)
+		return;
+	clip->refs = 1U;
+	clip->cover = *region;
+	vec_coverage_init(region);
+	canvas_clip_release(surface->state.clip);
+	surface->state.clip = clip;
+}
+
+/*
+ * Tells whether a point of the canvas (not mapped by the transform) is
+ * inside the path under the rule (isPointInPath); a point on the edge is.
+ */
+int
+canvas_path_contains(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	enum vec_fill_rule rule)
+{
+	const struct vec_contour *contour;
+	const struct vec_vertex *vertices;
+	double ax;
+	double ay;
+	double bx;
+	double by;
+	double dx;
+	double dy;
+	double along;
+	double across;
+	double length_squared;
+	int winding;
+	size_t index;
+	size_t step;
+	int usable;
+
+	/* A path with no area contains nothing. */
+	usable = canvas_flatten(surface);
+	if (!usable)
+		return 0;
+
+	/* Each contour, taken as closed: a point on a side is inside, otherwise the sides it is level with are counted. */
+	winding = 0;
+	for (index = 0; index < surface->lines.contour_count; index++) {
+		contour = &surface->lines.contours[index];
+		vertices = surface->lines.vertices + contour->first;
+		for (step = 0; step < contour->count; step++) {
+			ax = (double)vertices[step].x;
+			ay = (double)vertices[step].y;
+			bx = (double)vertices[(step + 1U) % contour->count].x;
+			by = (double)vertices[(step + 1U) % contour->count].y;
+			dx = bx - ax;
+			dy = by - ay;
+			length_squared = dx * dx + dy * dy;
+			if (length_squared > 0.0) {
+				along = ((x - ax) * dx + (y - ay) * dy) / length_squared;
+				across = (x - ax) * dy - (y - ay) * dx;
+				if (along >= 0.0 && along <= 1.0 && across * across <= 1.0e-12 * length_squared)
+					return 1;
+			} else if (x == ax && y == ay) {
+				return 1;
+			}
+			if (ay <= y) {
+				if (by > y && (bx - ax) * (y - ay) - (x - ax) * (by - ay) > 0.0)
+					winding++;
+			} else {
+				if (by <= y && (bx - ax) * (y - ay) - (x - ax) * (by - ay) < 0.0)
+					winding--;
+			}
+		}
+	}
+
+	/* Inside by the rule. */
+	if (rule == VEC_FILL_EVENODD)
+		return (winding & 1) != 0;
+	return winding != 0;
+}
+
+/*
+ * Makes the coverage of the rectangle outer (left, top, right, bottom in
+ * the user's space) less the rectangle inner (NULL for none), mapped by
+ * the transform, into the surface's coverage.  Returns 0 when there is
+ * nothing to draw.
+ */
+int
+canvas_rects_coverage(
+	struct canvas_surface *surface,
+	const double outer[4],
+	const double inner[4])
+{
+	/* The two as polygons, the inner one a hole by the even-odd rule. */
+	vec_lines_reset(&surface->lines);
+	canvas_push_rect(surface, outer);
+	if (inner != NULL)
+		canvas_push_rect(surface, inner);
+	return canvas_rasterize(surface, VEC_FILL_EVENODD);
+}
+
+/*
+ * Paints the rectangle outer less the rectangle inner (NULL for none),
+ * mapped by the transform: a rectangle fill, a clear, or a rectangle's
+ * outline.  Its coverage is composited, cut by the clip.
+ */
+void
+canvas_paint_rects(
+	struct canvas_surface *surface,
+	enum canvas_operation operation,
+	uint32_t color,
+	const double outer[4],
+	const double inner[4],
+	int *note)
+{
+	int usable;
+
+	/* The shape; none, nothing to paint. */
+	*note = CANVAS_NOTE_NONE;
+	usable = canvas_rects_coverage(surface, outer, inner);
+	if (!usable)
+		return;
+
+	/* The paint or the clear. */
+	canvas_composite_coverage(surface, operation, color, NULL, NULL, &surface->cover, note);
+}
+
+/* Adds the rectangle left, top, right, bottom of the user's space, mapped by the transform, as a contour of the lines. */
+static void
+canvas_push_rect(
+	struct canvas_surface *surface,
+	const double rect[4])
+{
+	struct vec_point point;
+	unsigned corner;
+
+	/* The corners, clockwise. */
+	for (corner = 0; corner < 4U; corner++) {
+		point = canvas_map(&surface->state.matrix, rect[(corner == 1U || corner == 2U) ? 2 : 0], rect[(corner >= 2U) ? 3 : 1]);
+		if (corner == 0U)
+			vec_lines_begin(&surface->lines, point.x, point.y, VEC_VERTEX_CORNER);
+		else
+			vec_lines_add(&surface->lines, point.x, point.y, VEC_VERTEX_CORNER);
+	}
+	vec_lines_close(&surface->lines);
+}
+
+/* Maps a point of the user's space to the canvas; a value too large for the vector code is held at its limit. */
+static struct vec_point
+canvas_map(
+	const struct vec_matrix *matrix,
+	double x,
+	double y)
+{
+	struct vec_point point;
+
+	point.x = (float)canvas_clamp_coordinate((double)matrix->a * x + (double)matrix->c * y + (double)matrix->e);
+	point.y = (float)canvas_clamp_coordinate((double)matrix->b * x + (double)matrix->d * y + (double)matrix->f);
+	return point;
+}
+
+/* Holds a coordinate within what a path takes; one that is not a number is 0. */
+static double
+canvas_clamp_coordinate(
+	double value)
+{
+	if (value != value)
+		return 0.0;
+	if (value > (double)VEC_COORD_MAX)
+		return (double)VEC_COORD_MAX;
+	if (value < -(double)VEC_COORD_MAX)
+		return -(double)VEC_COORD_MAX;
+	return value;
+}
+
+/* Starts a subpath at a point of the user's space when the path has none. */
+static void
+canvas_ensure_subpath(
+	struct canvas_surface *surface,
+	double x,
+	double y)
+{
+	if (!surface->path.has_current)
+		canvas_path_move_to(surface, x, y);
+}
+
+/*
+ * Gives the point of an ellipse at an angle: its center, radii, the
+ * rotation's sine and cosine.
+ */
+static void
+canvas_arc_point(
+	double x,
+	double y,
+	double radius_x,
+	double radius_y,
+	double sine,
+	double cosine,
+	double angle,
+	double *out_x,
+	double *out_y)
+{
+	double px;
+	double py;
+
+	px = radius_x * cos(angle);
+	py = radius_y * sin(angle);
+	*out_x = x + px * cosine - py * sine;
+	*out_y = y + px * sine + py * cosine;
+}
+
+/*
+ * Adds the curves of an arc of an ellipse from the angle start through
+ * sweep (negative for anticlockwise), each curve of at most a quarter
+ * turn, to the current point's subpath.  The arc starts where the path is.
+ */
+static void
+canvas_arc_segments(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double radius_x,
+	double radius_y,
+	double rotation,
+	double start,
+	double sweep)
+{
+	double sine;
+	double cosine;
+	double step;
+	double handle;
+	double from;
+	double to;
+	double p0x;
+	double p0y;
+	double p3x;
+	double p3y;
+	double c1x;
+	double c1y;
+	double c2x;
+	double c2y;
+	unsigned count;
+	unsigned index;
+
+	/* No sweep: no curve. */
+	if (sweep == 0.0)
+		return;
+
+	/* The pieces of a quarter turn at most, each by the same angle. */
+	count = (unsigned)ceil(fabs(sweep) / (CANVAS_PI / 2.0) - 1.0e-9);
+	if (count < 1U)
+		count = 1U;
+	step = sweep / (double)count;
+	handle = 4.0 / 3.0 * tan(step / 4.0);
+	sine = sin(rotation);
+	cosine = cos(rotation);
+
+	/* Each piece is a cubic curve whose handles lie along the tangents at its ends. */
+	for (index = 0; index < count; index++) {
+		from = start + step * (double)index;
+		to = start + step * (double)(index + 1U);
+		canvas_arc_point(x, y, radius_x, radius_y, sine, cosine, from, &p0x, &p0y);
+		canvas_arc_point(x, y, radius_x, radius_y, sine, cosine, to, &p3x, &p3y);
+		canvas_arc_point(x, y, radius_x, radius_y, sine, cosine, from + CANVAS_PI / 2.0, &c1x, &c1y);
+		canvas_arc_point(x, y, radius_x, radius_y, sine, cosine, to + CANVAS_PI / 2.0, &c2x, &c2y);
+		c1x = p0x + (c1x - x) * handle;
+		c1y = p0y + (c1y - y) * handle;
+		c2x = p3x - (c2x - x) * handle;
+		c2y = p3y - (c2y - y) * handle;
+		canvas_path_bezier_to(surface, c1x, c1y, c2x, c2y, p3x, p3y);
+	}
+}
+
+/*
+ * Flattens the path into the surface's polylines.  Returns 0 for a path
+ * with nothing to draw (no commands, an error, no contour).
+ */
+static int
+canvas_flatten(
+	struct canvas_surface *surface)
+{
+	struct vec_path_view view;
+	int error;
+
+	/* A path with no commands, or one that failed, is nothing. */
+	if (surface->path.verb_count == 0U || surface->path.error != 0)
+		return 0;
+	vec_path_view_of(&surface->path, &view);
+	vec_lines_reset(&surface->lines);
+	error = vec_flatten(&view, NULL, VEC_TOLERANCE_DEFAULT, &surface->lines);
+	if (error != 0)
+		return 0;
+	return surface->lines.contour_count != 0U;
+}
+
+/*
+ * Rasterizes the surface's polylines over the canvas into its coverage.
+ * Returns 0 when the canvas has no pixels to draw on, or the shape could
+ * not be rasterized.
+ */
+static int
+canvas_rasterize(
+	struct canvas_surface *surface,
+	enum vec_fill_rule rule)
+{
+	struct vec_irect area;
+	int error;
+
+	/* The canvas, when it has an area the rasterizer takes. */
+	if (surface->width <= 0 || surface->height <= 0 || surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
+		return 0;
+	area.left = 0;
+	area.top = 0;
+	area.right = surface->width;
+	area.bottom = surface->height;
+	error = vec_rasterize(&surface->lines, rule, 0.0f, 0.0f, &area, &surface->cover);
+	return error == 0;
+}
