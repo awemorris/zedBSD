@@ -634,16 +634,17 @@ struct layout_tree {
 	int vertical_seen;
 	size_t stats_bytes;
 	/*
-	 * Whether the flex containers remember the layouts of their items (during the layout of the root only), the
-	 * number of the pass (a record of another is no record), how many items hold a record, and how often a
-	 * layout was left out because the item was as the same layout leaves it (the same call again, or its
-	 * measured height).
+	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
+	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record), how many
+	 * items hold a record, and how often a layout was left out because the item was as the same layout leaves it
+	 * (the same call again, or its measured height, or its stretch to the height it already has).
 	 */
 	int memo_on;
 	uint64_t memo_epoch;
 	size_t memo_live;
 	uint64_t memo_same;
 	uint64_t memo_measured;
+	uint64_t memo_stretch;
 };
 
 /*

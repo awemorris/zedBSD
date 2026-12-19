@@ -165,8 +165,10 @@ box_build_tree(
 	tree->memo_on = 0;
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
+	tree->memo_stretch = 0;
 	if (error != 0)
 		return error;
 	root->x = root->margin[CSS_LEFT];
@@ -190,8 +192,10 @@ box_build_tree(
 	tree->memo_on = 0;
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
+	tree->memo_stretch = 0;
 	if (error != 0)
 		return error;
 
