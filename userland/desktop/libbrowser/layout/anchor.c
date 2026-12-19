@@ -26,6 +26,7 @@
 
 #include "layout/layout.h"
 
+#include <errno.h>
 #include <string.h>
 
 /* What an anchor sum comes to without any anchor found: its percentage and its pixels, when every anchor function fell back to a fixed value (pure). */
@@ -53,10 +54,10 @@ static const struct layout_box *anchor_up(const struct layout_box *box);
 static int anchor_outside(const struct layout_box *scroller, const struct layout_rect *rect);
 static int anchor_scrolls(const struct layout_box *box);
 static int anchor_has_name(const struct layout_box *box, const struct vm_string *name);
-static void anchor_flip(struct layout_tree *tree, struct layout_box *box, int how);
+static void anchor_flip(struct layout_tree *tree, struct layout_box *box, struct css_style *style, int how);
 static const struct css_anchor_expr *anchor_turn(struct layout_tree *tree, const struct css_anchor_expr *expr, int how);
 static layout_unit anchor_inset(const struct css_length *length, layout_unit size);
-static void anchor_area_align(struct layout_box *box, int across, int align, int first, int last, layout_unit start, layout_unit end, layout_unit anchor_start, layout_unit anchor_size);
+static void anchor_area_align(struct layout_box *box, struct css_style *style, int across, int align, int first, int last, layout_unit start, layout_unit end, layout_unit anchor_start, layout_unit anchor_size);
 static int anchor_area_aligned(int align);
 static int anchor_start_diagonal(const struct css_style *cb_style, int mode);
 
@@ -66,15 +67,16 @@ static int anchor_start_diagonal(const struct css_style *cb_style, int mode);
  * document's top left): each becomes pixels, or auto (none for a maximum)
  * when it is invalid.
  */
-void
+int
 layout_anchor_resolve(
-	const struct layout_tree *tree,
+	struct layout_tree *tree,
 	struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
 	layout_unit width,
 	layout_unit height)
 {
+	struct css_style *style;
 	struct css_length *length;
 	layout_unit start;
 	layout_unit size;
@@ -83,36 +85,41 @@ layout_anchor_resolve(
 	int valid;
 	int slot;
 
+	/* The box's own copy of the style, which the lengths finish in. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+
 	/* Only a box out of the flow has valid anchor queries; another box's take their fallbacks. */
 	for (slot = 0; slot < CSS_ANCHOR_SLOTS; slot++) {
 		/* The length of the slot. */
 		switch (slot) {
 		case CSS_ANCHOR_SLOT_WIDTH:
-			length = &box->style->width;
+			length = &style->width;
 			break;
 		case CSS_ANCHOR_SLOT_HEIGHT:
-			length = &box->style->height;
+			length = &style->height;
 			break;
 		case CSS_ANCHOR_SLOT_MIN_WIDTH:
-			length = &box->style->min_width;
+			length = &style->min_width;
 			break;
 		case CSS_ANCHOR_SLOT_MIN_HEIGHT:
-			length = &box->style->min_height;
+			length = &style->min_height;
 			break;
 		case CSS_ANCHOR_SLOT_MAX_WIDTH:
-			length = &box->style->max_width;
+			length = &style->max_width;
 			break;
 		case CSS_ANCHOR_SLOT_MAX_HEIGHT:
-			length = &box->style->max_height;
+			length = &style->max_height;
 			break;
 		case CSS_ANCHOR_SLOT_MARGIN_TOP:
 		case CSS_ANCHOR_SLOT_MARGIN_RIGHT:
 		case CSS_ANCHOR_SLOT_MARGIN_BOTTOM:
 		case CSS_ANCHOR_SLOT_MARGIN_LEFT:
-			length = &box->style->margin[slot - CSS_ANCHOR_SLOT_MARGIN_TOP];
+			length = &style->margin[slot - CSS_ANCHOR_SLOT_MARGIN_TOP];
 			break;
 		default:
-			length = &box->style->offset[slot];
+			length = &style->offset[slot];
 			break;
 		}
 		if (length->unit != CSS_UNIT_ANCHOR)
@@ -153,6 +160,7 @@ layout_anchor_resolve(
 			length->value = 0.0f;
 		}
 	}
+	return 0;
 }
 
 /* Tells whether a box has a length that holds anchor functions. */
@@ -798,9 +806,9 @@ layout_containing_box(
  * on it across span-all).  x, y, width and height are the containing
  * block's.
  */
-void
+int
 layout_anchor_area(
-	const struct layout_tree *tree,
+	struct layout_tree *tree,
 	struct layout_box *box,
 	int cb_mode,
 	int cb_direction,
@@ -809,6 +817,7 @@ layout_anchor_area(
 	layout_unit width,
 	layout_unit height)
 {
+	struct css_style *style;
 	struct layout_rect rect;
 	layout_unit across[4];
 	layout_unit down[4];
@@ -842,10 +851,10 @@ layout_anchor_area(
 
 	/* The area's regions, and the anchor. */
 	if (!css_position_area_regions(box->style->position_area, cb_mode, cb_direction, position_area_mode(box->physical_style != NULL ? box->physical_style : box->style), (box->physical_style != NULL ? box->physical_style : box->style)->direction, &x0, &x1, &y0, &y1))
-		return;
+		return 0;
 	found = anchor_find(tree, box, box->style->position_anchor, &rect);
 	if (!found)
-		return;
+		return 0;
 
 	/* As a fallback turned it: over the diagonal, then down and across. */
 	if ((box->anchor_flip & 4) != 0) {
@@ -901,37 +910,43 @@ layout_anchor_area(
 	box->cb_top_auto = 0;
 	box->cb_bottom_auto = 0;
 
+	/* The box's own copy of the style, which the insets are finished in. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+
 	/* Insets of zero against the area leave the box its alignment there, as auto ones do. */
-	if (box->style->width.unit != CSS_UNIT_AUTO && box->style->offset[CSS_LEFT].unit == CSS_UNIT_PX && box->style->offset[CSS_LEFT].value == 0.0f &&
-	    box->style->offset[CSS_RIGHT].unit == CSS_UNIT_PX && box->style->offset[CSS_RIGHT].value == 0.0f) {
-		box->style->offset[CSS_LEFT].unit = CSS_UNIT_AUTO;
-		box->style->offset[CSS_RIGHT].unit = CSS_UNIT_AUTO;
+	if (style->width.unit != CSS_UNIT_AUTO && style->offset[CSS_LEFT].unit == CSS_UNIT_PX && style->offset[CSS_LEFT].value == 0.0f &&
+	    style->offset[CSS_RIGHT].unit == CSS_UNIT_PX && style->offset[CSS_RIGHT].value == 0.0f) {
+		style->offset[CSS_LEFT].unit = CSS_UNIT_AUTO;
+		style->offset[CSS_RIGHT].unit = CSS_UNIT_AUTO;
 	}
-	if (box->style->height.unit != CSS_UNIT_AUTO && box->style->offset[CSS_TOP].unit == CSS_UNIT_PX && box->style->offset[CSS_TOP].value == 0.0f &&
-	    box->style->offset[CSS_BOTTOM].unit == CSS_UNIT_PX && box->style->offset[CSS_BOTTOM].value == 0.0f) {
-		box->style->offset[CSS_TOP].unit = CSS_UNIT_AUTO;
-		box->style->offset[CSS_BOTTOM].unit = CSS_UNIT_AUTO;
+	if (style->height.unit != CSS_UNIT_AUTO && style->offset[CSS_TOP].unit == CSS_UNIT_PX && style->offset[CSS_TOP].value == 0.0f &&
+	    style->offset[CSS_BOTTOM].unit == CSS_UNIT_PX && style->offset[CSS_BOTTOM].value == 0.0f) {
+		style->offset[CSS_TOP].unit = CSS_UNIT_AUTO;
+		style->offset[CSS_BOTTOM].unit = CSS_UNIT_AUTO;
 	}
 
 	/* Each axis with auto insets is aligned in it. */
-	if (box->style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO && box->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO)
-		anchor_area_align(box, 1, box->style->justify_self, x0, x1, left, right, rect.x, rect.width);
-	if (box->style->offset[CSS_TOP].unit == CSS_UNIT_AUTO && box->style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
-		anchor_area_align(box, 0, box->style->align_self, y0, y1, top, bottom, rect.y, rect.height);
+	if (style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO && style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		anchor_area_align(box, style, 1, style->justify_self, x0, x1, left, right, rect.x, rect.width);
+	if (style->offset[CSS_TOP].unit == CSS_UNIT_AUTO && style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		anchor_area_align(box, style, 0, style->align_self, y0, y1, top, bottom, rect.y, rect.height);
 
 	/* Insets on both sides of a box that has a size align it between them, in the area the insets leave. */
-	if (box->style->width.unit != CSS_UNIT_AUTO && box->style->offset[CSS_LEFT].unit == CSS_UNIT_PX &&
-	    box->style->offset[CSS_RIGHT].unit == CSS_UNIT_PX && anchor_area_aligned(box->style->justify_self)) {
+	if (style->width.unit != CSS_UNIT_AUTO && style->offset[CSS_LEFT].unit == CSS_UNIT_PX &&
+	    style->offset[CSS_RIGHT].unit == CSS_UNIT_PX && anchor_area_aligned(style->justify_self)) {
 		box->area_inset_x = 1;
-		anchor_area_align(box, 1, box->style->justify_self, x0, x1, left + layout_from_px(box->style->offset[CSS_LEFT].value),
-		    right - layout_from_px(box->style->offset[CSS_RIGHT].value), rect.x, rect.width);
+		anchor_area_align(box, style, 1, style->justify_self, x0, x1, left + layout_from_px(style->offset[CSS_LEFT].value),
+		    right - layout_from_px(style->offset[CSS_RIGHT].value), rect.x, rect.width);
 	}
-	if (box->style->height.unit != CSS_UNIT_AUTO && box->style->offset[CSS_TOP].unit == CSS_UNIT_PX &&
-	    box->style->offset[CSS_BOTTOM].unit == CSS_UNIT_PX && anchor_area_aligned(box->style->align_self)) {
+	if (style->height.unit != CSS_UNIT_AUTO && style->offset[CSS_TOP].unit == CSS_UNIT_PX &&
+	    style->offset[CSS_BOTTOM].unit == CSS_UNIT_PX && anchor_area_aligned(style->align_self)) {
 		box->area_inset_y = 1;
-		anchor_area_align(box, 0, box->style->align_self, y0, y1, top + layout_from_px(box->style->offset[CSS_TOP].value),
-		    bottom - layout_from_px(box->style->offset[CSS_BOTTOM].value), rect.y, rect.height);
+		anchor_area_align(box, style, 0, style->align_self, y0, y1, top + layout_from_px(style->offset[CSS_TOP].value),
+		    bottom - layout_from_px(style->offset[CSS_BOTTOM].value), rect.y, rect.height);
 	}
+	return 0;
 }
 
 /* Tells whether a self-alignment is the area's own (normal, auto or one of the plain places, not stretch). */
@@ -949,6 +964,7 @@ anchor_area_aligned(
 static void
 anchor_area_align(
 	struct layout_box *box,
+	struct css_style *style,
 	int across,
 	int align,
 	int first,
@@ -965,13 +981,13 @@ anchor_area_align(
 	/* stretch fills the area: zero insets from it. */
 	if (align == CSS_ALIGN_STRETCH) {
 		if (across) {
-			box->style->offset[CSS_LEFT].unit = CSS_UNIT_PX;
-			box->style->offset[CSS_LEFT].value = 0;
-			box->style->offset[CSS_RIGHT] = box->style->offset[CSS_LEFT];
+			style->offset[CSS_LEFT].unit = CSS_UNIT_PX;
+			style->offset[CSS_LEFT].value = 0;
+			style->offset[CSS_RIGHT] = style->offset[CSS_LEFT];
 		} else {
-			box->style->offset[CSS_TOP].unit = CSS_UNIT_PX;
-			box->style->offset[CSS_TOP].value = 0;
-			box->style->offset[CSS_BOTTOM] = box->style->offset[CSS_TOP];
+			style->offset[CSS_TOP].unit = CSS_UNIT_PX;
+			style->offset[CSS_TOP].value = 0;
+			style->offset[CSS_BOTTOM] = style->offset[CSS_TOP];
 		}
 		return;
 	}
@@ -1080,7 +1096,11 @@ layout_anchor_try(
 	int mode;
 
 	/* The entry. */
-	style = box->style;
+	style = layout_style_w(tree, box);
+
+	/* No memory for a copy of its own: the entry is not tried. */
+	if (style == NULL)
+		return 0;
 	item = &style->position_try->entries[entry];
 	if (item->name != NULL) {
 		rule = style->try_styles[entry];
@@ -1111,25 +1131,25 @@ layout_anchor_try(
 	for (tactic = 0; tactic < item->tactic_count; tactic++) {
 		switch (item->tactics[tactic]) {
 		case 0:
-			anchor_flip(tree, box, mode == CSS_WRITING_HORIZONTAL_TB ? 0 : 1);
+			anchor_flip(tree, box, style, mode == CSS_WRITING_HORIZONTAL_TB ? 0 : 1);
 			break;
 		case 1:
-			anchor_flip(tree, box, mode == CSS_WRITING_HORIZONTAL_TB ? 1 : 0);
+			anchor_flip(tree, box, style, mode == CSS_WRITING_HORIZONTAL_TB ? 1 : 0);
 			break;
 		case 4:
-			anchor_flip(tree, box, 0);
+			anchor_flip(tree, box, style, 0);
 			break;
 		case 3:
-			anchor_flip(tree, box, 1);
+			anchor_flip(tree, box, style, 1);
 			break;
 		default:
 			/* The block-start side with the inline-start side: over the diagonal that joins them. */
 			if (anchor_start_diagonal(cb_style, mode)) {
-				anchor_flip(tree, box, 2);
+				anchor_flip(tree, box, style, 2);
 			} else {
-				anchor_flip(tree, box, 2);
-				anchor_flip(tree, box, 5);
-				anchor_flip(tree, box, 6);
+				anchor_flip(tree, box, style, 2);
+				anchor_flip(tree, box, style, 5);
+				anchor_flip(tree, box, style, 6);
 			}
 			break;
 		}
@@ -1144,9 +1164,9 @@ static void
 anchor_flip(
 	struct layout_tree *tree,
 	struct layout_box *box,
+	struct css_style *style,
 	int how)
 {
-	struct css_style *style;
 	struct css_length length;
 	const struct css_anchor_expr *expr;
 	int pairs[6][2];
@@ -1161,7 +1181,6 @@ anchor_flip(
 		how -= 5;
 
 	/* The sides and sizes that change places. */
-	style = box->style;
 	if (how == 0) {
 		pairs[0][0] = CSS_TOP;
 		pairs[0][1] = CSS_BOTTOM;
@@ -1321,15 +1340,16 @@ anchor_turn(
  * sized and kept, and its static place is centered on the anchor's center
  * (x, y, width and height are the containing block's).
  */
-void
+int
 layout_anchor_center(
-	const struct layout_tree *tree,
+	struct layout_tree *tree,
 	struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
 	layout_unit width,
 	layout_unit height)
 {
+	struct css_style *style;
 	struct layout_rect rect;
 	layout_unit room;
 	layout_unit start;
@@ -1343,9 +1363,14 @@ layout_anchor_center(
 	across = box->style->justify_self == CSS_ALIGN_ANCHOR_CENTER;
 	down = box->style->align_self == CSS_ALIGN_ANCHOR_CENTER;
 	if ((!across && !down) || box->style->position_area >= 0)
-		return;
+		return 0;
 	if (!anchor_find(tree, box, box->style->position_anchor, &rect))
-		return;
+		return 0;
+
+	/* The box's own copy of the style, which the insets are finished in. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
 	room = (width > height ? width : height) * 4 + LAYOUT_UNIT * 1024;
 	if (!box->cb_set) {
 		box->cb_set = 1;
@@ -1357,14 +1382,14 @@ layout_anchor_center(
 
 	/* Across: the room between the insets, and a wide area centered on the anchor. */
 	if (across) {
-		start = x + anchor_inset(&box->style->offset[CSS_LEFT], width);
-		end = x + width - anchor_inset(&box->style->offset[CSS_RIGHT], width);
+		start = x + anchor_inset(&style->offset[CSS_LEFT], width);
+		end = x + width - anchor_inset(&style->offset[CSS_RIGHT], width);
 		box->cb_left = start;
 		box->cb_right = end;
 		box->cb_left_auto = 0;
 		box->cb_right_auto = 0;
-		box->style->offset[CSS_LEFT].unit = CSS_UNIT_AUTO;
-		box->style->offset[CSS_RIGHT].unit = CSS_UNIT_AUTO;
+		style->offset[CSS_LEFT].unit = CSS_UNIT_AUTO;
+		style->offset[CSS_RIGHT].unit = CSS_UNIT_AUTO;
 		box->static_x = rect.x + rect.width / 2 - room / 2;
 		box->static_x_area_width = room;
 		box->static_x_from_right = 0;
@@ -1377,14 +1402,14 @@ layout_anchor_center(
 
 	/* Down, the same. */
 	if (down) {
-		start = y + anchor_inset(&box->style->offset[CSS_TOP], height);
-		end = y + height - anchor_inset(&box->style->offset[CSS_BOTTOM], height);
+		start = y + anchor_inset(&style->offset[CSS_TOP], height);
+		end = y + height - anchor_inset(&style->offset[CSS_BOTTOM], height);
 		box->cb_top = start;
 		box->cb_bottom = end;
 		box->cb_top_auto = 0;
 		box->cb_bottom_auto = 0;
-		box->style->offset[CSS_TOP].unit = CSS_UNIT_AUTO;
-		box->style->offset[CSS_BOTTOM].unit = CSS_UNIT_AUTO;
+		style->offset[CSS_TOP].unit = CSS_UNIT_AUTO;
+		style->offset[CSS_BOTTOM].unit = CSS_UNIT_AUTO;
 		box->static_y = rect.y + rect.height / 2 - room / 2;
 		box->static_y_area_height = room;
 		box->static_y_align = CSS_ALIGN_CENTER;
@@ -1392,6 +1417,7 @@ layout_anchor_center(
 		box->anchor_clamp[2] = start;
 		box->anchor_clamp[3] = end;
 	}
+	return 0;
 }
 
 /* An inset in layout units (a percentage of a size; auto is zero). */

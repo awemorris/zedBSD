@@ -56,7 +56,7 @@ static void logical_unflip(struct layout_box *box, int mode, layout_unit parent_
 static void logical_box_to_physical(struct layout_box *box, int mode, layout_unit parent_width, layout_unit parent_height, int place);
 static void logical_box_to_logical(struct layout_box *box, int mode);
 static void logical_static_to_physical(struct layout_box *child, int mode, layout_unit width);
-static void logical_restore(struct layout_box *box);
+static int logical_restore(struct layout_tree *tree, struct layout_box *box);
 
 /* Reports the mode a style lays its box out in (sideways-lr is its own). */
 static int
@@ -191,6 +191,7 @@ layout_logical(
 	int outer;
 	int own;
 	int fit;
+	int restored;
 	int error;
 
 	/* The two systems: the parent's and the box's. */
@@ -255,7 +256,9 @@ layout_logical(
 	/* The domain back to physical coordinates, and its styles back. */
 	if (logical_vertical(own)) {
 		logical_unflip(box, own, 0, 0, 1);
-		logical_restore(box);
+		restored = logical_restore(tree, box);
+		if (error == 0)
+			error = restored;
 	}
 	if (error != 0)
 		return error;
@@ -374,6 +377,7 @@ logical_convert(
 {
 	struct layout_box *child;
 	struct css_style *kept;
+	struct css_style *style;
 	int error;
 	int own;
 	int column;
@@ -391,7 +395,10 @@ logical_convert(
 	box->physical_style = kept;
 
 	/* The logical one in its place (a max-content or min-content width measured in physical coordinates no longer holds). */
-	logical_style(box->style, mode);
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	logical_style(style, mode);
 	box->max_content_known = 0;
 	box->min_content_known = 0;
 
@@ -404,10 +411,10 @@ logical_convert(
 	    (box->parent->style->display == CSS_DISPLAY_FLEX || box->parent->style->display == CSS_DISPLAY_INLINE_FLEX) &&
 	    (box->parent->style->flex_direction == CSS_FLEX_COLUMN || box->parent->style->flex_direction == CSS_FLEX_COLUMN_REVERSE);
 	if (logical_mode_of(kept) != mode && !column) {
-		if (box->style->align_self == CSS_ALIGN_SELF_START)
-			box->style->align_self = CSS_ALIGN_SELF_END;
-		else if (box->style->align_self == CSS_ALIGN_SELF_END)
-			box->style->align_self = CSS_ALIGN_SELF_START;
+		if (style->align_self == CSS_ALIGN_SELF_START)
+			style->align_self = CSS_ALIGN_SELF_END;
+		else if (style->align_self == CSS_ALIGN_SELF_END)
+			style->align_self = CSS_ALIGN_SELF_START;
 	}
 
 	/*
@@ -856,25 +863,37 @@ logical_box_to_logical(
 	logical_units_to_logical(box->padding, mode);
 }
 
-/* Gives a domain its physical styles back. */
-static void
+/* Gives a domain its physical styles back.  Returns 0 or ENOMEM. */
+static int
 logical_restore(
+	struct layout_tree *tree,
 	struct layout_box *box)
 {
 	struct layout_box *child;
+	struct css_style *style;
+	int error;
 
 	/* The box's own style. */
 	if (box->physical_style == NULL)
-		return;
-	*box->style = *box->physical_style;
+		return 0;
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	*style = *box->physical_style;
 
 	/* The box's tracks are its own copies again, with what the kept style had in them. */
-	layout_box_put_tracks(box, box->physical_style);
+	error = layout_box_put_tracks(tree, box, box->physical_style);
+	if (error != 0)
+		return error;
 	box->physical_style = NULL;
 	box->max_content_known = 0;
 	box->min_content_known = 0;
 
 	/* The children of the domain. */
-	for (child = box->first_child; child != NULL; child = child->next)
-		logical_restore(child);
+	for (child = box->first_child; child != NULL; child = child->next) {
+		error = logical_restore(tree, child);
+		if (error != 0)
+			return error;
+	}
+	return 0;
 }

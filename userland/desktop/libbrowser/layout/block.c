@@ -15,6 +15,8 @@
 
 #include "layout/layout.h"
 
+#include <errno.h>
+
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
 static void block_width(struct layout_box *box, layout_unit containing_width);
 static void block_fieldset_legend(struct layout_box *box);
@@ -52,6 +54,8 @@ layout_block(
 	layout_unit content_height;
 	layout_unit saved_containing_height;
 	struct css_length saved_style_height;
+	struct css_style *style;
+	struct css_style *written;
 	layout_unit ratio_height;
 	int ratio_floor;
 	int own_context;
@@ -101,9 +105,12 @@ layout_block(
 	if (tree->measuring == 0 && box->style->width.unit == CSS_UNIT_AUTO && !box->replaced && !box->out_of_flow && block_is_button(box) &&
 	    box->parent != NULL && box->parent->kind == LAYOUT_BLOCK && !box->parent->children_inline &&
 	    (box->parent->style->display == CSS_DISPLAY_BLOCK || box->parent->style->display == CSS_DISPLAY_INLINE_BLOCK)) {
-		box->style->width.unit = CSS_UNIT_FIT_CONTENT;
+		style = layout_style_w(tree, box);
+		if (style == NULL)
+			return ENOMEM;
+		style->width.unit = CSS_UNIT_FIT_CONTENT;
 		error = block_intrinsic(tree, box, containing_width);
-		box->style->width.unit = CSS_UNIT_AUTO;
+		style->width.unit = CSS_UNIT_AUTO;
 		return error;
 	}
 
@@ -194,6 +201,12 @@ layout_block(
 	 * grid item that started inline is blockified by its container and does
 	 * establish one.
 	 */
+	written = NULL;
+	if (box->style->height.unit == CSS_UNIT_PERCENT) {
+		written = layout_style_w(tree, box);
+		if (written == NULL)
+			return ENOMEM;
+	}
 	saved_containing_height = tree->containing_height;
 	saved_height_definite = tree->containing_height_definite;
 	if (!height_definite && box->kind == LAYOUT_BLOCK && box->style->display == CSS_DISPLAY_INLINE &&
@@ -211,13 +224,13 @@ layout_block(
 	/* Descendants see a resolved percentage as pixels, or an indefinite percentage as auto. */
 	saved_style_height = box->style->height;
 	if (height_definite && saved_style_height.unit == CSS_UNIT_PERCENT) {
-		box->style->height.unit = CSS_UNIT_PX;
-		box->style->height.value = layout_to_px(specified_height + sizing);
-		box->style->height.offset = 0;
+		written->height.unit = CSS_UNIT_PX;
+		written->height.value = layout_to_px(specified_height + sizing);
+		written->height.offset = 0;
 	} else if (!height_definite && saved_style_height.unit == CSS_UNIT_PERCENT) {
-		box->style->height.unit = CSS_UNIT_AUTO;
-		box->style->height.value = 0;
-		box->style->height.offset = 0;
+		written->height.unit = CSS_UNIT_AUTO;
+		written->height.value = 0;
+		written->height.offset = 0;
 	}
 
 	/* A box that starts a formatting context lays its content out in it; another moves the origin to its content box. */
@@ -246,7 +259,8 @@ layout_block(
 	tree->origin_y = saved_y;
 	tree->containing_height = saved_containing_height;
 	tree->containing_height_definite = saved_height_definite;
-	box->style->height = saved_style_height;
+	if (written != NULL)
+		written->height = saved_style_height;
 
 	/* Propagates a content that could not be laid out. */
 	if (error != 0)
@@ -424,6 +438,7 @@ block_intrinsic(
 	struct layout_box *box,
 	layout_unit containing_width)
 {
+	struct css_style *style;
 	struct css_length width;
 	layout_unit most;
 	layout_unit least;
@@ -431,12 +446,15 @@ block_intrinsic(
 	layout_unit used;
 	int error;
 
-	/* The content measured with an auto width. */
-	width = box->style->width;
-	box->style->width.unit = CSS_UNIT_AUTO;
+	/* The content measured with an auto width, in the box's own copy of the style. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	width = style->width;
+	style->width.unit = CSS_UNIT_AUTO;
 	error = layout_max_content(tree, box, &most);
 	if (error != 0) {
-		box->style->width = width;
+		style->width = width;
 		return error;
 	}
 
@@ -445,7 +463,7 @@ block_intrinsic(
 	if (width.unit != CSS_UNIT_MAX_CONTENT) {
 		error = layout_min_content(tree, box, &least);
 		if (error != 0) {
-			box->style->width = width;
+			style->width = width;
 			return error;
 		}
 	}
@@ -466,18 +484,18 @@ block_intrinsic(
 	}
 
 	/* The box at that content width (its borders and paddings outside it). */
-	box->style->width.unit = CSS_UNIT_PX;
-	box->style->width.value = layout_to_px(used);
-	box->style->width.offset = 0;
+	style->width.unit = CSS_UNIT_PX;
+	style->width.value = layout_to_px(used);
+	style->width.offset = 0;
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
 		layout_box_model(box, containing_width);
-		box->style->width.value = layout_to_px(used + box->border[CSS_LEFT] + box->padding[CSS_LEFT] +
+		style->width.value = layout_to_px(used + box->border[CSS_LEFT] + box->padding[CSS_LEFT] +
 		    box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
 	}
 
 	/* The layout at that width, the style's keyword put back after it. */
 	error = layout_block(tree, box, containing_width);
-	box->style->width = width;
+	style->width = width;
 	if (error != 0)
 		return error;
 
@@ -492,6 +510,7 @@ block_min_intrinsic(
 	struct layout_box *box,
 	layout_unit containing_width)
 {
+	struct css_style *style;
 	struct css_length minimum;
 	struct css_length width;
 	layout_unit most;
@@ -500,27 +519,30 @@ block_min_intrinsic(
 	layout_unit used;
 	int error;
 
-	/* The content measured without the minimum. */
-	minimum = box->style->min_width;
-	width = box->style->width;
-	box->style->min_width.unit = CSS_UNIT_AUTO;
-	box->style->width.unit = CSS_UNIT_AUTO;
+	/* The content measured without the minimum, in the box's own copy of the style. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	minimum = style->min_width;
+	width = style->width;
+	style->min_width.unit = CSS_UNIT_AUTO;
+	style->width.unit = CSS_UNIT_AUTO;
 	error = layout_max_content(tree, box, &most);
 	if (error != 0) {
-		box->style->min_width = minimum;
-		box->style->width = width;
+		style->min_width = minimum;
+		style->width = width;
 		return error;
 	}
 	least = most;
 	if (minimum.unit != CSS_UNIT_MAX_CONTENT) {
 		error = layout_min_content(tree, box, &least);
 		if (error != 0) {
-			box->style->min_width = minimum;
-			box->style->width = width;
+			style->min_width = minimum;
+			style->width = width;
 			return error;
 		}
 	}
-	box->style->width = width;
+	style->width = width;
 
 	/* The width the keyword stands for. */
 	used = most;
@@ -540,11 +562,11 @@ block_min_intrinsic(
 		used += box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 
 	/* The layout with that minimum, the keyword put back after it. */
-	box->style->min_width.unit = CSS_UNIT_PX;
-	box->style->min_width.value = layout_to_px(used);
-	box->style->min_width.offset = 0;
+	style->min_width.unit = CSS_UNIT_PX;
+	style->min_width.value = layout_to_px(used);
+	style->min_width.offset = 0;
 	error = layout_block(tree, box, containing_width);
-	box->style->min_width = minimum;
+	style->min_width = minimum;
 	return error;
 }
 

@@ -1291,6 +1291,7 @@ inline_finish_line(
 	struct text_font font;
 	struct text_glyph glyph;
 	struct css_length saved_line_height;
+	struct css_style *written;
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
@@ -1397,10 +1398,15 @@ inline_finish_line(
 		if (first_line && box->first_line_style != NULL &&
 		    pieces[index].box->style->line_height.unit == box->style->line_height.unit &&
 		    pieces[index].box->style->line_height.value == box->style->line_height.value) {
-			saved_line_height = pieces[index].box->style->line_height;
-			pieces[index].box->style->line_height = box->first_line_style->line_height;
+			written = layout_style_w(tree, pieces[index].box);
+			if (written == NULL) {
+				free(reach);
+				return ENOMEM;
+			}
+			saved_line_height = written->line_height;
+			written->line_height = box->first_line_style->line_height;
 			inline_piece_extent(tree, &pieces[index], &reach[line.fragment_count - 1U].above, &reach[line.fragment_count - 1U].below);
-			pieces[index].box->style->line_height = saved_line_height;
+			written->line_height = saved_line_height;
 		} else {
 			inline_piece_extent(tree, &pieces[index], &reach[line.fragment_count - 1U].above, &reach[line.fragment_count - 1U].below);
 		}
