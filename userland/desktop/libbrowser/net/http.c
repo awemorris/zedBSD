@@ -17,11 +17,12 @@
  * connection and each read (a read waits NET_HTTP_TIMEOUT at most).  The
  * asynchronous loader (loader.c) makes the same requests and reads the
  * same responses without blocking, through net_http_request_text and
- * net_http_parse_response; persistent connections and the cache come
- * with ws074-p058.
+ * net_http_parse_response; persistent connections and the cache are the
+ * loader's.  The exchanges can be recorded and replayed (record.h).
  */
 
 #include "net/net.h"
+#include "net/record.h"
 #include "base/os-net.h"
 #include "base/os-time.h"
 
@@ -47,36 +48,11 @@
  * not read as a comment) last; Japanese, then English; and the content
  * codings are added by the request's text.
  * A server may answer "any type" with nothing a page can use: AWS WAF's
- * challenge (Amazon, BUG-227) sends its page, which gets the token, only
+ * challenge (Amazon) sends its page, which gets the token, only
  * to a client that accepts HTML, and an empty 202 otherwise.
  */
 #define NET_HTTP_HEADERS	"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*" "/" "*;q=0.8\r\n" \
 				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
-
-/* Writes a response's body into the directory BROWSER_NET_DUMP names, and lists it on the standard error. */
-static void
-http_dump(
-	const char *url_text,
-	const struct net_response *response)
-{
-	static unsigned counter;
-	unsigned number;
-	char path[512];
-	const char *directory;
-	FILE *file;
-
-	directory = getenv("BROWSER_NET_DUMP");
-	if (directory == NULL || directory[0] == '\0')
-		return;
-	number = __atomic_fetch_add(&counter, 1U, __ATOMIC_RELAXED);
-	snprintf(path, sizeof(path), "%s/%04u.bin", directory, number);
-	file = fopen(path, "wb");
-	if (file != NULL) {
-		fwrite(response->body.data, 1U, response->body.length, file);
-		fclose(file);
-	}
-	fprintf(stderr, "net: %s %d %s %s\n", path, response->status, response->content_type.data == NULL ? "" : wb_buffer_string(&response->content_type), url_text);
-}
 
 /* The fixed headers of an image's request: only the formats the decoders read. */
 #define NET_HTTP_IMAGE_HEADERS	"Accept: image/webp,image/png,image/jpeg,image/gif\r\n" \
@@ -232,9 +208,6 @@ net_http_fetch_send(
 		net_response_release(response);
 		return error;
 	}
-
-	/* A developer's trace: BROWSER_NET_DUMP names a directory that receives every response body. */
-	http_dump(url_text, response);
 
 	/* Succeeded: the response is there. */
 	return 0;
@@ -613,7 +586,12 @@ net_http_framing_update(
 	}
 }
 
-/* Sends one GET and reads its response; a redirect's Location goes to location. */
+/*
+ * Sends one GET and reads its response; a redirect's Location goes to
+ * location.  When the engine records its exchanges the response's bytes
+ * and its body are written (record.h), and when it replays them the bytes
+ * of the recording are the response, with nothing sent.
+ */
 static int
 http_request(
 	struct net_cookie_jar *jar,
@@ -625,31 +603,65 @@ http_request(
 	struct http_connection connection;
 	struct wb_buffer request;
 	struct wb_buffer raw;
+	struct wb_buffer url_text;
+	const char *method;
+	const unsigned char *body;
+	size_t body_length;
+	long number;
+	int recording;
+	int replaying;
 	int is_https;
 	int error;
 
 	/* The request's text. */
 	wb_buffer_init(&request);
 	wb_buffer_init(&raw);
+	wb_buffer_init(&url_text);
 	error = net_http_request_text_send(jar, url, &request, 0, NULL, send != NULL ? NET_FETCH_SCRIPT_API : http_fetch_kind, send);
 	if (error != 0) {
 		wb_buffer_release(&request);
 		return error;
 	}
 
+	/* What is recorded or replayed of the request: its method, URL and body. */
+	method = NULL;
+	body = NULL;
+	body_length = 0;
+	if (send != NULL) {
+		method = send->method;
+		body = send->body;
+		body_length = send->body_length;
+	}
+	number = -1;
+	recording = net_record_recording();
+	replaying = net_record_replaying();
+	if (recording || replaying) {
+		error = net_url_serialize(url, 0, &url_text);
+		if (error != 0) {
+			wb_buffer_release(&request);
+			wb_buffer_release(&url_text);
+			return error;
+		}
+	}
+
 	/* The connection, and TLS over it for https. */
 	connection.tls = NULL;
 	connection.socket = WB_OS_SOCKET_NONE;
-	error = http_connect(url, &connection.socket);
-	is_https = !strcmp(url->scheme, "https");
-	if (error == 0 && is_https)
-		error = net_tls_open(connection.socket, url->host, response->reason, &connection.tls);
+	if (replaying) {
+		/* The recording answers: nothing is connected or sent. */
+		error = net_record_replay(method, wb_buffer_string(&url_text), body, body_length, &raw);
+	} else {
+		error = http_connect(url, &connection.socket);
+		is_https = !strcmp(url->scheme, "https");
+		if (error == 0 && is_https)
+			error = net_tls_open(connection.socket, url->host, response->reason, &connection.tls);
 
-	/* The request and everything the server sends until it closes. */
-	if (error == 0)
-		error = http_send_all(&connection, request.data, request.length);
-	if (error == 0)
-		error = http_receive_all(&connection, &raw);
+		/* The request and everything the server sends until it closes. */
+		if (error == 0)
+			error = http_send_all(&connection, request.data, request.length);
+		if (error == 0)
+			error = http_receive_all(&connection, &raw);
+	}
 
 	/* Why the connection failed, kept before it closes. */
 	if (error != 0 && connection.tls != NULL)
@@ -660,12 +672,23 @@ http_request(
 	/* The request was sent. */
 	wb_buffer_release(&request);
 
+	/* The bytes of the response, kept before they are parsed. */
+	if (error == 0 && recording)
+		number = net_record_exchange(method, wb_buffer_string(&url_text), body, body_length, &raw);
+
 	/* The response. */
 	if (error == 0)
 		error = net_http_parse_response(jar, url, &raw, response, location);
 	wb_buffer_release(&raw);
-	if (error != 0)
+	if (error != 0) {
+		wb_buffer_release(&url_text);
 		return error;
+	}
+
+	/* The decoded body of a recorded response. */
+	if (recording)
+		net_record_body(number, wb_buffer_string(&url_text), response);
+	wb_buffer_release(&url_text);
 
 	/* Succeeded: the response is read. */
 	return 0;

@@ -173,6 +173,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/net/cookie.c \
 	$(LIBBROWSER_DIR)/net/cache.c \
 	$(LIBBROWSER_DIR)/net/loader.c \
+	$(LIBBROWSER_DIR)/net/record.c \
 	$(LIBBROWSER_DIR)/storage/records.c \
 	$(LIBBROWSER_DIR)/storage/files.c \
 	$(LIBBROWSER_DIR)/storage/queue.c \

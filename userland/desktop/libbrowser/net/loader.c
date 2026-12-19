@@ -74,12 +74,20 @@
  * in): an abort only marks the request; the network thread closes its
  * connection and hands it back, and the client's thread lets it go as it
  * lets a cancelled one go.
+ *
+ * The steps of a request are timed (net_request_timing).  When the engine
+ * records its exchanges (record.h) the raw response of each is written
+ * before it is parsed; when it replays them, a request is answered from the
+ * recording at once, with no lookup or connection, and finished as a
+ * response read from a connection is.
  */
 
 #include "net/net.h"
+#include "net/record.h"
 #include "base/os-net.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "base/thread.h"
 #include "storage/records.h"
 
@@ -211,6 +219,8 @@ struct loader_entry {
  * client's list of live requests (live_prev, live_next) and finished (it
  * ended, for a waited one) are under the loader's lock; aborted is the
  * client's thread's (what asked_cancel said when the request came back).
+ * timing is when its steps happened (the network thread writes it; it is
+ * read once the request has ended).
  */
 struct net_request {
 	struct net_loader *loader;
@@ -260,6 +270,7 @@ struct net_request {
 	size_t body_length;
 	int has_body;
 	int plain;
+	struct net_timing timing;
 };
 
 /*
@@ -375,6 +386,8 @@ static void loader_publish(struct net_loader *loader);
 static size_t loader_gather(struct net_loader *loader, int *timeout);
 static int loader_timeout(const struct net_loader *loader);
 static int loader_begin(struct net_request *request);
+static int loader_replay(struct net_request *request);
+static struct net_cache *loader_disk(const struct net_loader *loader);
 static void loader_answers(struct net_loader *loader);
 static void loader_step(struct net_request *request);
 static int loader_connect(struct net_request *request);
@@ -773,6 +786,22 @@ net_request_error(
 {
 	/* The request's outcome. */
 	return request->error;
+}
+
+/*
+ * Copies when the steps of a request happened.
+ *
+ * The times are the network thread's, written as the request goes on; a
+ * request that has ended (in its callback, or after it was waited for) has
+ * all it will have.
+ */
+void
+net_request_timing(
+	const struct net_request *request,
+	struct net_timing *timing)
+{
+	/* The request's times, all at once. */
+	*timing = request->timing;
 }
 
 /* Gives a request's response (its final URL, status, Content-Type and body), valid in its callback. */
@@ -1946,12 +1975,15 @@ loader_begin(
 	uint64_t now;
 	int fresh;
 	int active;
+	int replaying;
 	int error;
 	int port;
 
-	/* The place the request goes to. */
+	/* The place the request goes to, and when the request began (the first time only: a retry or a wait for a place keeps it). */
 	loader = request->loader;
 	now = loader_clock();
+	if (request->timing.begun_us == 0)
+		request->timing.begun_us = wb_stats_now_us();
 	port = net_url_default_port(request->url.scheme);
 	if (request->url.port >= 0)
 		port = request->url.port;
@@ -1991,6 +2023,17 @@ loader_begin(
 	if (entry != NULL && entry->etag.length != 0)
 		request->validating = entry;
 
+	/* A replay answers from the recording: no lookup, no connection and no place among the host's. */
+	replaying = net_record_replaying();
+	if (replaying) {
+		error = loader_replay(request);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the recording answered (the request has ended, or went on to its redirect's answer). */
+		return 0;
+	}
+
 	/* No more connections than one wait takes, its two wakers aside: the request fails. */
 	running = loader_connections(loader, request);
 	if (running >= WB_OS_POLL_MAX - 2U)
@@ -2026,6 +2069,7 @@ loader_begin(
 	request->reused = 0;
 	active = loader_active(loader, request->key);
 	if (active >= LOADER_PER_HOST) {
+		request->timing.waited_for_host = 1;
 		request->state = LOADER_WAITING;
 		request->wants = 0;
 		request->deadline = LOADER_NEVER;
@@ -2068,6 +2112,50 @@ loader_begin(
 	wb_mutex_unlock(&loader->resolver_lock);
 
 	/* Succeeded: the lookup is under way. */
+	return 0;
+}
+
+/*
+ * Answers a request from the recording of the replay: the recorded raw
+ * response is read as if the connection had delivered it (its first byte
+ * comes at once), and the request goes on as after any response, to its
+ * end or to the answer of its redirect.  Returns 0, or why the recording
+ * could not answer (the caller ends the request with it).
+ */
+static int
+loader_replay(
+	struct net_request *request)
+{
+	struct wb_buffer url;
+	int error;
+
+	/* The request's URL, as the recording lists it. */
+	wb_buffer_init(&url);
+	error = net_url_serialize(&request->url, 0, &url);
+	if (error != 0) {
+		wb_buffer_release(&url);
+		return error;
+	}
+
+	/* The recorded response, as the raw bytes of a connection. */
+	wb_buffer_clear(&request->raw);
+	error = net_record_replay(request->method, wb_buffer_string(&url), request->body, request->body_length, &request->raw);
+	wb_buffer_release(&url);
+	if (error != 0)
+		return error;
+
+	/* The request has no connection of its own, and the response is whole. */
+	net_http_framing_init(&request->framing);
+	request->timing.first_byte_us = request->timing.begun_us;
+
+	/* The response is finished as one read from a connection; a redirect has been answered by its own replay. */
+	error = loader_finish(request);
+	if (error == EAGAIN)
+		error = 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request has ended or has been taken on by its redirect. */
 	return 0;
 }
 
@@ -2116,7 +2204,8 @@ loader_answers(
 			continue;
 		}
 
-		/* The addresses, tried in turn from the first. */
+		/* The addresses, tried in turn from the first, and when the lookup answered. */
+		request->timing.resolved_us = wb_stats_now_us();
 		request->addresses = job->addresses;
 		request->address_index = 0;
 		request->address_count = wb_os_addresses_count(job->addresses);
@@ -2225,7 +2314,8 @@ loader_connected(
 		return EAGAIN;
 	}
 
-	/* The addresses are no longer needed. */
+	/* The addresses are no longer needed, and the connection is made. */
+	request->timing.connected_us = wb_stats_now_us();
 	wb_os_addresses_free(request->addresses);
 	request->addresses = NULL;
 	request->address_index = 0;
@@ -2265,6 +2355,7 @@ loader_handshake(
 		return error;
 
 	/* Succeeded: the connection is secure, and the request can be sent. */
+	request->timing.secured_us = wb_stats_now_us();
 	request->state = LOADER_SENDING;
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
 	return 0;
@@ -2315,6 +2406,7 @@ loader_send(
 		return 0;
 
 	/* Succeeded: the request is sent, and the response is read. */
+	request->timing.sent_us = wb_stats_now_us();
 	request->state = LOADER_RECEIVING;
 	request->wants = WB_OS_POLL_READABLE;
 	return 0;
@@ -2359,6 +2451,10 @@ loader_receive(
 		return error;
 	}
 
+	/* The first bytes of the response give the time of its first byte. */
+	if (request->timing.first_byte_us == 0)
+		request->timing.first_byte_us = wb_stats_now_us();
+
 	/* The bytes, within the largest response. */
 	if (request->raw.length + received > LOADER_MAX_RESPONSE)
 		return EFBIG;
@@ -2387,7 +2483,10 @@ loader_finish(
 	struct net_request *request)
 {
 	struct wb_buffer location;
+	struct wb_buffer url_text;
 	struct net_url next;
+	long number;
+	int recording;
 	int redirected;
 	int is_web;
 	int post;
@@ -2407,12 +2506,29 @@ loader_finish(
 	request->response.no_store = 0;
 	request->response.no_cache = 0;
 	wb_buffer_init(&location);
+
+	/* When the engine records, the response's bytes are written before they are parsed (the parse clears them). */
+	number = -1;
+	wb_buffer_init(&url_text);
+	recording = net_record_recording();
+	if (recording) {
+		error = net_url_serialize(&request->url, 0, &url_text);
+		if (error == 0)
+			number = net_record_exchange(request->method, wb_buffer_string(&url_text), request->body, request->body_length, &request->raw);
+	}
+
+	/* The response, parsed from its bytes. */
 	error = net_http_parse_response(request->loader->cookies, &request->url, &request->raw, &request->response, &location);
 	wb_buffer_clear(&request->raw);
 	if (error != 0) {
+		wb_buffer_release(&url_text);
 		wb_buffer_release(&location);
 		return error;
 	}
+
+	/* The decoded body of a recorded response. */
+	net_record_body(number, wb_buffer_string(&url_text), &request->response);
+	wb_buffer_release(&url_text);
 
 	/* A 304 to a revalidation is the kept body, fresh again. */
 	if (request->response.status == 304 && request->validating != NULL) {
@@ -2475,10 +2591,11 @@ loader_finish(
 		request->has_body = 0;
 	}
 
-	/* The request starts again there. */
+	/* The request starts again there, its times from the start. */
 	net_url_release(&request->url);
 	request->url = next;
 	request->redirects++;
+	memset(&request->timing, 0, sizeof(request->timing));
 	error = loader_begin(request);
 	if (error != 0)
 		return error;
@@ -2522,6 +2639,9 @@ loader_end(
 	/* Ended once. */
 	if (request->state == LOADER_ENDED || request->cancelled)
 		return;
+
+	/* When the request ended. */
+	request->timing.finished_us = wb_stats_now_us();
 
 	/* The reason an https request's connection failed, kept before the connection closes (a failure of its start is kept already). */
 	if (error != 0 && request->tls != NULL) {
@@ -2968,6 +3088,7 @@ loader_cache_store(
 	struct wb_storage_cache_entry record;
 	struct net_loader *loader;
 	struct loader_entry *entry;
+	struct net_cache *disk;
 	struct wb_buffer url;
 	int keep;
 	int error;
@@ -3005,8 +3126,9 @@ loader_cache_store(
 
 	/* One that may not be kept leaves the URL out of the persistent cache too. */
 	if (!keep) {
-		if (loader->disk != NULL)
-			net_cache_remove(loader->disk, wb_buffer_string(&url), url.length);
+		disk = loader_disk(loader);
+		if (disk != NULL)
+			net_cache_remove(disk, wb_buffer_string(&url), url.length);
 		wb_buffer_release(&url);
 		return;
 	}
@@ -3118,18 +3240,20 @@ loader_cache_load(
 {
 	struct wb_storage_cache_entry record;
 	struct loader_entry *entry;
+	struct net_cache *disk;
 	struct wb_buffer bytes;
 	int found;
 	int error;
 
-	/* No persistent cache. */
-	if (loader->disk == NULL)
+	/* No persistent cache (or one that is left alone). */
+	disk = loader_disk(loader);
+	if (disk == NULL)
 		return NULL;
 
 	/* The URL's record, checked to be the URL's. */
 	wb_buffer_init(&bytes);
 	found = 0;
-	error = net_cache_read(loader->disk, url, strlen(url), &bytes, &found);
+	error = net_cache_read(disk, url, strlen(url), &bytes, &found);
 	if (error != 0 || !found) {
 		wb_buffer_release(&bytes);
 		return NULL;
@@ -3164,9 +3288,11 @@ loader_cache_persist(
 	const struct loader_entry *entry)
 {
 	struct wb_storage_cache_entry record;
+	struct net_cache *disk;
 
-	/* No persistent cache. */
-	if (loader->disk == NULL)
+	/* No persistent cache (or one that is left alone). */
+	disk = loader_disk(loader);
+	if (disk == NULL)
 		return;
 
 	/* The entry as a record. */
@@ -3186,7 +3312,32 @@ loader_cache_persist(
 	record.body_length = entry->body.length;
 
 	/* The cache queues the write; an error leaves the response in memory only. */
-	(void)net_cache_store(loader->disk, &record);
+	(void)net_cache_store(disk, &record);
+}
+
+/*
+ * Gives the persistent cache the loader may use now: the one it was given,
+ * or NULL for none, and while the engine records or replays its exchanges
+ * (a response the disk answered would be missing from the recording, and a
+ * replay must not depend on what an earlier run kept).
+ */
+static struct net_cache *
+loader_disk(
+	const struct net_loader *loader)
+{
+	int recording;
+	int replaying;
+
+	/* A recording or a replay leaves the persistent cache alone. */
+	recording = net_record_recording();
+	if (recording)
+		return NULL;
+	replaying = net_record_replaying();
+	if (replaying)
+		return NULL;
+
+	/* Succeeded: the cache the loader was given. */
+	return loader->disk;
 }
 
 /* Reads the wall clock, in milliseconds since 1970 UTC. */
