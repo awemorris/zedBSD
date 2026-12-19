@@ -674,6 +674,7 @@ interpreter_step(
 		return status;
 	case VM_OP_SUSPEND:
 	case VM_OP_SUSPEND_RESULT:
+	case VM_OP_AWAIT:
 		status = interpreter_suspend(run, words, registers, next);
 		return status;
 	default:
@@ -1853,6 +1854,11 @@ interpreter_suspend(
 	generator->direct_result = 0;
 	if (words[0] == VM_OP_SUSPEND_RESULT)
 		generator->direct_result = 1;
+
+	/* What the run waits for: an await, or a yield. */
+	generator->suspend_kind = VM_SUSPEND_YIELD;
+	if (words[0] == VM_OP_AWAIT)
+		generator->suspend_kind = VM_SUSPEND_AWAIT;
 
 	/* The frame is popped, and the run ends with the value. */
 	run->result = registers[words[1]];

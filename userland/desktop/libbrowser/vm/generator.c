@@ -34,7 +34,17 @@ struct generator_delegate {
 	vm_value next;
 };
 
+/* A request waiting at an async generator: how it resumes the generator, with what, and the promise its result settles. */
+struct vm_async_request {
+	struct vm_cell cell;
+	struct vm_async_request *next;
+	vm_value value;
+	vm_value promise;
+	int how;
+};
+
 static void generator_delegate_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void async_request_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void generator_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void generator_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
@@ -48,6 +58,15 @@ static const struct vm_cell_type generator_delegate_type = {
 	"generator delegate", generator_delegate_trace, NULL
 };
 
+/* The cell type of an async generator's request. */
+static const struct vm_cell_type async_request_type = {
+	"async generator request", async_request_trace, NULL
+};
+
+static int async_generator_drain(struct vm_realm *realm, struct vm_generator *generator);
+static int async_generator_settle(struct vm_realm *realm, struct vm_generator *generator, int status, vm_value value, int suspended);
+static int async_generator_complete(struct vm_realm *realm, struct vm_generator *generator, int reject, vm_value value, int done);
+static int async_generator_await_return(struct vm_realm *realm, struct vm_generator *generator);
 static struct vm_generator *generator_create(struct vm_realm *realm, struct vm_function *function);
 static int generator_object(struct vm_realm *realm, struct vm_function *function, struct vm_generator *generator, vm_value *result);
 static int generator_settle(struct vm_realm *realm, struct vm_generator *generator, int status, vm_value value, int suspended);
@@ -105,7 +124,7 @@ vm_generator_call(
 		return ENOMEM;
 
 	/* An async function: its promise, then its code up to the first await (whatever it throws rejects the promise). */
-	if ((function->code->flags & VM_CODE_ASYNC) != 0U) {
+	if ((function->code->flags & VM_CODE_ASYNC) != 0U && (function->code->flags & VM_CODE_GENERATOR) == 0U) {
 		status = vm_promise_create(realm, NULL, &generator->promise);
 		if (status != 0)
 			return status;
@@ -119,7 +138,7 @@ vm_generator_call(
 		return 0;
 	}
 
-	/* A generator function: its parameters, up to the suspend at the start of its body. */
+	/* A generator function (an async one too): its parameters, up to the suspend at the start of its body. */
 	status = vm_interpret_start(realm, function, this_value, args, count, generator, &value, &suspended);
 	if (status != 0)
 		return status;
@@ -244,6 +263,15 @@ vm_generator_continue(
 	/* The run from the await. */
 	generator->state = VM_GENERATOR_RUNNING;
 	status = vm_interpret_resume(realm, generator, value, how, &result, &suspended);
+
+	/* An async generator's step settles the request it serves, then goes on with the ones waiting. */
+	if ((generator->function->code->flags & VM_CODE_GENERATOR) != 0U) {
+		status = async_generator_settle(realm, generator, status, result, suspended);
+		if (status != 0)
+			return status;
+		status = async_generator_drain(realm, generator);
+		return status;
+	}
 
 	/* What it came to: another await, the end, or an exception. */
 	status = generator_settle(realm, generator, status, result, suspended);
@@ -564,6 +592,10 @@ generator_trace(
 	vm_heap_mark_value(heap, generator->new_target);
 	vm_heap_mark_value(heap, generator->promise);
 
+	/* An async generator's waiting requests (each marks the next). */
+	if (generator->queue_first != NULL)
+		vm_heap_mark(heap, &generator->queue_first->cell);
+
 	/* The registers kept while it is suspended. */
 	if (generator->registers == NULL)
 		return;
@@ -608,6 +640,9 @@ generator_create(
 	generator->promise = VM_VALUE_UNDEFINED;
 	generator->state = VM_GENERATOR_RUNNING;
 	generator->direct_result = 0;
+	generator->suspend_kind = VM_SUSPEND_YIELD;
+	generator->queue_first = NULL;
+	generator->queue_last = NULL;
 
 	/* Succeeded: the cell. */
 	return generator;
@@ -644,7 +679,9 @@ generator_object(
 	is_object = vm_value_is_object(value);
 	if (is_object) {
 		prototype = (struct vm_object *)vm_value_as_cell(value);
-	} else if (realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL) {
+	} else if ((function->code->flags & VM_CODE_ASYNC) != 0U && realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] != NULL) {
+		prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE];
+	} else if ((function->code->flags & VM_CODE_ASYNC) == 0U && realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL) {
 		prototype = realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE];
 	} else {
 		prototype = realm->object_prototype;
@@ -655,6 +692,8 @@ generator_object(
 	if (object == NULL)
 		return ENOMEM;
 	object->kind = VM_KIND_GENERATOR;
+	if ((function->code->flags & VM_CODE_ASYNC) != 0U)
+		object->kind = VM_KIND_ASYNC_GENERATOR;
 	object->internal = vm_value_cell(generator);
 
 	/* Succeeded: the generator object. */
@@ -709,7 +748,7 @@ generator_settle(
 
 		/* An await: the function waits for the value's promise. */
 		generator->state = VM_GENERATOR_SUSPENDED;
-		status = vm_promise_await(realm, value, generator);
+		status = vm_promise_await(realm, value, generator, VM_JOB_AWAIT);
 		if (status != VM_THROWN)
 			break;
 
@@ -754,4 +793,378 @@ generator_delegate_trace(
 	state = (struct generator_delegate *)cell;
 	vm_heap_mark_value(heap, state->iterator);
 	vm_heap_mark_value(heap, state->next);
+}
+
+/* Marks what a request waiting at an async generator refers to. */
+static void
+async_request_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_async_request *request;
+
+	/* The next request, the value it brings and the promise of its result. */
+	request = (struct vm_async_request *)cell;
+	if (request->next != NULL)
+		vm_heap_mark(heap, &request->next->cell);
+	vm_heap_mark_value(heap, request->value);
+	vm_heap_mark_value(heap, request->promise);
+}
+
+/*
+ * Queues a resumption of an async generator (next, return or throw, by
+ * how) and gives the promise of its iterator result.  A receiver that is
+ * no async generator gives a promise rejected with a TypeError, and does
+ * not throw.  Returns 0 or an errno value.
+ */
+int
+vm_async_generator_enqueue(
+	struct vm_realm *realm,
+	vm_value generator_value,
+	int how,
+	vm_value value,
+	vm_value *promise)
+{
+	struct vm_async_request *request;
+	struct vm_generator *generator;
+	struct vm_object *object;
+	struct vm_cell *root;
+	vm_value reason;
+	vm_value made;
+	int is_object;
+	int status;
+
+	/* The promise the caller gets, kept alive while the request is made. */
+	*promise = VM_VALUE_UNDEFINED;
+	status = vm_promise_create(realm, NULL, &made);
+	if (status != 0)
+		return status;
+	root = vm_value_as_cell(made);
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Only an async generator object can be resumed; anything else rejects the promise. */
+	generator = NULL;
+	is_object = vm_value_is_object(generator_value);
+	if (is_object) {
+		object = (struct vm_object *)vm_value_as_cell(generator_value);
+		if (object->kind == VM_KIND_ASYNC_GENERATOR)
+			generator = (struct vm_generator *)vm_value_as_cell(object->internal);
+	}
+	if (generator == NULL) {
+		status = vm_throw_type_error(realm, "next method called on incompatible receiver");
+		if (status != VM_THROWN)
+			goto cleanup;
+		reason = realm->exception;
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = vm_promise_reject(realm, made, reason);
+		goto done;
+	}
+
+	/* The request, at the end of the queue. */
+	request = vm_heap_alloc(realm->heap, &async_request_type, sizeof(*request));
+	if (request == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	request->how = how;
+	request->value = value;
+	request->promise = made;
+	if (generator->queue_last != NULL) {
+		generator->queue_last->next = request;
+	} else {
+		generator->queue_first = request;
+	}
+	generator->queue_last = request;
+
+	/* A generator that is not running goes on with the queue now. */
+	if (generator->state != VM_GENERATOR_RUNNING && generator->state != VM_GENERATOR_AWAITING_RETURN) {
+		status = async_generator_drain(realm, generator);
+		if (status != 0)
+			goto cleanup;
+	}
+
+done:
+	/* The promise is handed over once nothing failed. */
+	if (status == 0)
+		*promise = made;
+
+cleanup:
+	/* The promise is no longer held by this frame alone. */
+	vm_heap_remove_root(realm->heap, &root);
+
+	/* Any failed native operation preserves its original error status. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the promise of the result. */
+	return 0;
+}
+
+/*
+ * Goes on with the requests waiting at an async generator for as long as
+ * it can: each is served from the state it finds (done: next ends, throw
+ * rejects, return awaits its value; otherwise the run is resumed).  It
+ * stops when the queue is empty or the run waits for a promise.
+ */
+static int
+async_generator_drain(
+	struct vm_realm *realm,
+	struct vm_generator *generator)
+{
+	struct vm_async_request *request;
+	vm_value result;
+	int suspended;
+	int status;
+
+	/* Each request, from the first. */
+	for (;;) {
+		request = generator->queue_first;
+		if (request == NULL)
+			return 0;
+
+		/* A run in progress (awaiting a promise or a return value) settles its request itself. */
+		if (generator->state == VM_GENERATOR_RUNNING || generator->state == VM_GENERATOR_AWAITING_RETURN)
+			return 0;
+
+		/* A generator not started that is told to throw or return is done without running. */
+		if (generator->state == VM_GENERATOR_START && request->how != VM_RESUME_NEXT)
+			generator_end(generator);
+
+		/* A generator done: next ends, throw rejects, and return waits for its value to settle. */
+		if (generator->state == VM_GENERATOR_DONE) {
+			if (request->how == VM_RESUME_RETURN) {
+				generator->state = VM_GENERATOR_AWAITING_RETURN;
+				status = async_generator_await_return(realm, generator);
+				return status;
+			}
+			if (request->how == VM_RESUME_THROW) {
+				status = async_generator_complete(realm, generator, 1, request->value, 1);
+			} else {
+				status = async_generator_complete(realm, generator, 0, VM_VALUE_UNDEFINED, 1);
+			}
+			if (status != 0)
+				return status;
+			continue;
+		}
+
+		/* Otherwise the run goes on from where it suspended. */
+		generator->state = VM_GENERATOR_RUNNING;
+		status = vm_interpret_resume(realm, generator, request->value, request->how, &result, &suspended);
+		status = async_generator_settle(realm, generator, status, result, suspended);
+		if (status != 0)
+			return status;
+	}
+}
+
+/*
+ * Takes an async generator's run where a step of it left it: an await
+ * waits on its promise (the run stays running), a yield completes the first
+ * request, the end completes it as done, an exception rejects it.  An
+ * await whose value cannot become a promise throws into the run at once.
+ */
+static int
+async_generator_settle(
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	int status,
+	vm_value value,
+	int suspended)
+{
+	vm_value reason;
+
+	/* Each step, until the run waits, yields or ends. */
+	for (;;) {
+		/* An exception out of the body rejects the request, and the generator is done. */
+		if (status == VM_THROWN) {
+			reason = realm->exception;
+			realm->exception = VM_VALUE_UNDEFINED;
+			generator_end(generator);
+			status = async_generator_complete(realm, generator, 1, reason, 1);
+			return status;
+		}
+
+		/* Any other failure ends everything. */
+		if (status != 0) {
+			generator_end(generator);
+			return status;
+		}
+
+		/* The end resolves the request with the value returned. */
+		if (!suspended) {
+			generator_end(generator);
+			status = async_generator_complete(realm, generator, 0, value, 1);
+			return status;
+		}
+
+		/* A yield: the request is answered, and the generator waits for the next one. */
+		if (generator->suspend_kind != VM_SUSPEND_AWAIT) {
+			generator->state = VM_GENERATOR_SUSPENDED;
+			status = async_generator_complete(realm, generator, 0, value, 0);
+			return status;
+		}
+
+		/* An await: the run waits for the value's promise. */
+		status = vm_promise_await(realm, value, generator, VM_JOB_AWAIT);
+		if (status != VM_THROWN)
+			return status;
+
+		/* The value's promise could not be had: the exception goes into the run at the await. */
+		reason = realm->exception;
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = vm_interpret_resume(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
+	}
+}
+
+/*
+ * Answers the first request of an async generator with { value, done } (or
+ * rejects its promise).  The request leaves the queue first: settling its
+ * promise can run script that queues another.
+ */
+static int
+async_generator_complete(
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	int reject,
+	vm_value value,
+	int done)
+{
+	struct vm_async_request *request;
+	struct vm_object *object;
+	struct vm_cell *roots[3];
+	vm_value promise;
+	vm_value key;
+	unsigned registered;
+	unsigned index;
+	int is_cell;
+	int status;
+
+	/* The request off the queue. */
+	request = generator->queue_first;
+	if (request == NULL)
+		return 0;
+	generator->queue_first = request->next;
+	if (generator->queue_first == NULL)
+		generator->queue_last = NULL;
+	request->next = NULL;
+	promise = request->promise;
+
+	/* The promise, the value and the result object stay alive until the promise is settled. */
+	roots[0] = vm_value_as_cell(promise);
+	roots[1] = NULL;
+	is_cell = vm_value_is_cell(value);
+	if (is_cell)
+		roots[1] = vm_value_as_cell(value);
+	roots[2] = NULL;
+	registered = 0;
+	for (index = 0; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+
+		/* Cleanup owns this slot only after the heap registry has acquired it. */
+		registered++;
+	}
+
+	/* A rejection settles the promise with the reason. */
+	if (reject) {
+		status = vm_promise_reject(realm, promise, value);
+		goto cleanup;
+	}
+
+	/* The iterator result object. */
+	object = vm_object_create(realm->heap, realm->object_prototype);
+	if (object == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[2] = &object->cell;
+	key = vm_key_from_ascii(realm->heap, "value");
+	if (key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, object, key, value, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	key = vm_key_from_ascii(realm->heap, "done");
+	if (key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, object, key, vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+
+	/* The promise resolved with it. */
+	status = vm_promise_resolve(realm, promise, vm_value_cell(object));
+
+cleanup:
+	/* The registrations go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Any failed native operation preserves its original error status. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the request is answered. */
+	return 0;
+}
+
+/*
+ * A return waiting at a generator that is done (state awaiting return):
+ * its value is made a promise (PromiseResolve) and awaited, and the
+ * request is answered when that settles.  A value that cannot become a
+ * promise rejects the request at once.
+ */
+static int
+async_generator_await_return(
+	struct vm_realm *realm,
+	struct vm_generator *generator)
+{
+	vm_value reason;
+	int status;
+
+	/* The first request's value, awaited as a job that answers the request. */
+	status = vm_promise_await(realm, generator->queue_first->value, generator, VM_JOB_ASYNC_GEN_RETURN);
+	if (status != VM_THROWN)
+		return status;
+
+	/* Reading the promise's constructor threw: the request is rejected with it, and the queue goes on. */
+	reason = realm->exception;
+	realm->exception = VM_VALUE_UNDEFINED;
+	generator->state = VM_GENERATOR_DONE;
+	status = async_generator_complete(realm, generator, 1, reason, 1);
+	if (status != 0)
+		return status;
+	status = async_generator_drain(realm, generator);
+	return status;
+}
+
+/*
+ * Answers the request of a return after its value settled (fulfilled, or
+ * rejected when rejected is set), and goes on with the queue.
+ */
+int
+vm_async_generator_return(
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	vm_value value,
+	int rejected)
+{
+	int status;
+
+	/* The generator is done again. */
+	generator->state = VM_GENERATOR_DONE;
+	status = async_generator_complete(realm, generator, rejected, value, 1);
+	if (status != 0)
+		return status;
+
+	/* The requests that waited behind it. */
+	status = async_generator_drain(realm, generator);
+	return status;
 }
