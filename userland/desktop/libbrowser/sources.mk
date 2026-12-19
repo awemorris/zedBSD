@@ -213,6 +213,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/fonts.c \
 	$(LIBBROWSER_DIR)/page/network.c \
 	$(LIBBROWSER_DIR)/page/input.c \
+	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/view/view.c \
 	$(LIBBROWSER_DIR)/view/frames.c \

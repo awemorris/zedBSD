@@ -762,7 +762,7 @@ bind_fire_mouse_event(
 /*
  * Fires a trusted mouse event at a node with the flags asked for (the
  * boundary events mouseenter and mouseleave neither bubble nor can be
- * canceled) and the other target of a crossing, or VM_VALUE_NULL.
+ * canceled) and the other target of a crossing, or NULL.
  */
 int
 bind_fire_mouse_event_ex(
@@ -771,13 +771,22 @@ bind_fire_mouse_event_ex(
 	const char *type,
 	unsigned flags,
 	const struct bind_mouse *mouse,
-	vm_value related,
+	struct dom_node *related,
 	int *canceled)
 {
+	vm_value related_value;
 	int status;
 
+	/* The other target's object, when there is one. */
+	related_value = VM_VALUE_NULL;
+	if (related != NULL) {
+		status = bind_wrap(window, related, &related_value);
+		if (status != 0)
+			return status;
+	}
+
 	/* A MouseEvent at the pointer's place. */
-	status = event_fire(window, target, BIND_MOUSE_EVENT, type, flags, mouse, related, canceled);
+	status = event_fire(window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);
 	if (status != 0)
 		return status;
 

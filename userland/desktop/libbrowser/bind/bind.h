@@ -420,6 +420,11 @@ struct bind_remote_calls {
 	void (*port_forget)(void *context, struct bind_window *window);
 };
 
+/* What an element asks of a pointer's capture (bind_host.pointer_capture). */
+#define BIND_CAPTURE_SET 0
+#define BIND_CAPTURE_RELEASE 1
+#define BIND_CAPTURE_HAS 2
+
 /*
  * The host's authenticators for WebAuthn (the embedder's; NULL in bind_host: none, and the page has no WebAuthn).
  * available tells whether the program can ask one.  start hands a request to the program, which gives it its number
@@ -489,6 +494,11 @@ struct bind_host {
 	struct dom_node *(*element_at)(void *context, double x, double y);
 	/* The same for a frame's document: the top element of that window's own layout (NULL when it has none). */
 	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
+	/*
+	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
+	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
+	 */
+	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
 	int (*document_write)(void *context, const uint16_t *units, size_t length);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
@@ -673,7 +683,7 @@ int bind_frames_waiting(const struct bind_window *window);
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
-int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
+int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
@@ -681,7 +691,7 @@ int bind_fire_key_event(struct bind_window *window, struct dom_node *target, con
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles);
 
-/* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or VM_VALUE_NULL. */
-int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, vm_value related, int *canceled);
+/* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */
+int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);
 
 #endif

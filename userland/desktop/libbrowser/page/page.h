@@ -187,6 +187,29 @@ struct page_frame_calls {
 	const struct bind_remote_calls *remote;
 };
 
+/*
+ * The pointers a page has seen (pointer.c): slot 0 is the mouse, the others are fingers.  The element fields are roots
+ * of the page's heap.
+ */
+#define PAGE_POINTERS_MAX 11U
+struct page_pointer_state {
+	/* Whether the slot is a pointer now. */
+	int used;
+	/* The DOM's pointerId: 1 for the mouse, 2 and on for the fingers. */
+	int32_t id;
+	/* BIND_POINTER_*, and whether it is the primary pointer of its kind. */
+	int type;
+	int primary;
+	/* The buttons held (the DOM's bit for each). */
+	unsigned buttons;
+	/* A canceled pointerdown keeps the mouse's own events (mousedown, mousemove, mouseup) from being fired until every button is let go. */
+	int prevent_mouse;
+	/* The element the pointer is over (where its boundary events stand), the one that captures it, and the one asked to. */
+	struct dom_element *over;
+	struct dom_element *capture;
+	struct dom_element *pending;
+};
+
 /* A link element whose stylesheet arrived (or failed), waiting for its load or error event. */
 struct page_link_event {
 	struct dom_element *element;
@@ -313,6 +336,8 @@ struct page {
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_element *focused;
+	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
+	int32_t next_pointer_id;
 	int focus_visible;
 	int window_focused;
 	uint32_t focus_generation;
@@ -373,6 +398,12 @@ struct page_pointer {
 	double delta_x;
 	double delta_y;
 };
+
+/* What a pointer did, for page_pointer_mouse. */
+#define PAGE_POINTER_MOVE 0
+#define PAGE_POINTER_PRESS 1
+#define PAGE_POINTER_RELEASE 2
+#define PAGE_POINTER_LEAVE 3
 
 /* Pages (page.c). */
 enum page_cache_mode page_cache_mode(void);
@@ -462,6 +493,11 @@ int page_needs_layout(struct page *page);
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int *canceled);
+int page_pointer_mouse(struct page *page, int what, const struct page_pointer *pointer, int *canceled);
+int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
+struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
+struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
+void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
 int page_focus_move(struct page *page, int backward);

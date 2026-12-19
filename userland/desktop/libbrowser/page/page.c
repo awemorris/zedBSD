@@ -130,6 +130,7 @@ page_create(
 	const void *stack_base)
 {
 	struct page *created;
+	size_t index;
 	int error;
 
 	/* Allocates the page and its heap. */
@@ -180,6 +181,25 @@ page_create(
 		free(created);
 		return error;
 	}
+
+	/* Keeps the pointers' elements alive as roots (none yet), and the mouse is the first pointer. */
+	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].over);
+		if (error == 0)
+			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].capture);
+		if (error == 0)
+			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pending);
+		if (error != 0) {
+			vm_heap_destroy(created->heap);
+			free(created);
+			return error;
+		}
+	}
+	created->pointers[0].used = 1;
+	created->pointers[0].id = 1;
+	created->pointers[0].type = BIND_POINTER_MOUSE;
+	created->pointers[0].primary = 1;
+	created->next_pointer_id = 2;
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;

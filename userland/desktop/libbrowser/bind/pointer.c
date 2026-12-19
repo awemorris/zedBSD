@@ -74,8 +74,7 @@ const struct bind_interface bind_pointer_event_interface = {
 /*
  * Fires a trusted pointer event at a node with the flags asked for
  * (bubbles, cancelable, composed), the place and button of the pointer,
- * the pointer itself and the other target of a crossing (VM_VALUE_NULL for
- * none).
+ * the pointer itself and the other target of a crossing (NULL for none).
  */
 int
 bind_fire_pointer_event(
@@ -85,23 +84,32 @@ bind_fire_pointer_event(
 	unsigned flags,
 	const struct bind_mouse *mouse,
 	const struct bind_pointer *pointer,
-	vm_value related,
+	struct dom_node *related,
 	int *canceled)
 {
 	struct bind_event *event;
+	vm_value related_value;
 	vm_value event_value;
 	vm_value target_value;
 	int status;
 
-	/* The event and its target. */
+	/* The other target's object, when there is one. */
 	*canceled = 0;
+	related_value = VM_VALUE_NULL;
+	if (related != NULL) {
+		status = bind_wrap(window, related, &related_value);
+		if (status != 0)
+			return status;
+	}
+
+	/* The event and its target. */
 	status = bind_event_prepare(window, target, BIND_POINTER_EVENT, type, flags, &event_value, &target_value, &event);
 	if (status != 0)
 		return status;
 
 	/* The place, the pointer and the other target. */
 	event->mouse = *mouse;
-	event->related = related;
+	event->related = related_value;
 	event->pointer_id = pointer->id;
 	event->pointer_type = pointer->type;
 	event->is_primary = pointer->primary;
