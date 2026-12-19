@@ -2631,6 +2631,8 @@ box_anonymous_style(
 	style->writing_sideways = parent->writing_sideways;
 	style->text_orientation = parent->text_orientation;
 	style->white_space = parent->white_space;
+	style->word_break = parent->word_break;
+	style->overflow_wrap = parent->overflow_wrap;
 	style->visibility = parent->visibility;
 	style->underline = parent->underline;
 }

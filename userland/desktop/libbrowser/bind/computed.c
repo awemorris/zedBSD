@@ -181,6 +181,9 @@ enum computed_property {
 	COMPUTED_ZOOM,
 	COMPUTED_CONTENT,
 	COMPUTED_TEXT_STROKE_WIDTH,
+	COMPUTED_TEXT_OVERFLOW,
+	COMPUTED_WORD_BREAK,
+	COMPUTED_OVERFLOW_WRAP,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -293,10 +296,6 @@ struct computed_fallback {
 static const struct computed_fallback computed_fallbacks[] = {
 	{ "letter-spacing", "normal" },
 	{ "word-spacing", "0px" },
-	{ "text-overflow", "clip" },
-	{ "word-break", "normal" },
-	{ "overflow-wrap", "normal" },
-	{ "word-wrap", "normal" },
 	{ "line-break", "auto" },
 	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
@@ -456,6 +455,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
 	{ "white-space", COMPUTED_WHITE_SPACE },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
+	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
+	{ "word-break", COMPUTED_WORD_BREAK },
+	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
@@ -630,6 +632,11 @@ static const char *const computed_cursors[] = {
 
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
 static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
+
+/* The names of text-overflow, word-break and overflow-wrap, by their enums in css.h. */
+static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
+static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
+static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
 
 /* The text decoration keyword names follow their computed enums. */
 static const char *const computed_decoration_styles[] = { "solid", "double", "dotted", "dashed", "wavy" };
@@ -1198,6 +1205,12 @@ computed_find(
 	/* Shorthands can be read but do not appear in the longhand item() list. */
 	if (vm_string_equal_ascii(name, "text-decoration")) {
 		*property = COMPUTED_TEXT_DECORATION;
+		return 1;
+	}
+
+	/* word-wrap is the legacy name of overflow-wrap and reads the same value without a member of its own. */
+	if (vm_string_equal_ascii(name, "word-wrap")) {
+		*property = COMPUTED_OVERFLOW_WRAP;
 		return 1;
 	}
 
@@ -2158,6 +2171,15 @@ computed_write_keyword(
 	case COMPUTED_TEXT_TRANSFORM:
 		/* Serialize the actual cascaded keyword in CSS and camel-case accessors alike. */
 		error = computed_name(computed_text_transforms, 4, style->text_transform, out);
+		break;
+	case COMPUTED_TEXT_OVERFLOW:
+		error = computed_name(computed_text_overflows, 2, style->text_overflow, out);
+		break;
+	case COMPUTED_WORD_BREAK:
+		error = computed_name(computed_word_breaks, 5, style->word_break, out);
+		break;
+	case COMPUTED_OVERFLOW_WRAP:
+		error = computed_name(computed_overflow_wraps, 3, style->overflow_wrap, out);
 		break;
 	case COMPUTED_TEXT_DECORATION:
 		error = computed_decoration(style, out);
