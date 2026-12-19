@@ -1,0 +1,364 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The canvas surface: making and ending its pixels, getting them ready to
+ * be drawn into, and copying them to and from the 8-bit RGBA bytes of an
+ * ImageData.
+ */
+
+#include "canvas/canvas.h"
+
+#include <errno.h>
+#include <string.h>
+
+/* The color a canvas starts with and an opaque canvas clears to: opaque black. */
+#define CANVAS_BLACK 0xff000000U
+
+static void canvas_fill_black(struct canvas_surface *surface);
+static int canvas_make_pixels(struct canvas_surface *surface);
+
+/*
+ * Puts a drawing state back to what a new canvas has: black fills and
+ * strokes, and a line one pixel wide.
+ */
+void
+canvas_state_reset(
+	struct canvas_state *state)
+{
+	/* The paints are opaque black, the width one pixel. */
+	state->fill.color = CANVAS_BLACK;
+	state->stroke.color = CANVAS_BLACK;
+	state->line_width = 1.0f;
+}
+
+/*
+ * Makes an empty surface without a size or pixels.  An opaque surface
+ * keeps its alpha at 255.
+ */
+void
+canvas_surface_init(
+	struct canvas_surface *surface,
+	int opaque)
+{
+	/* Nothing yet: no size, no pixels, the starting state. */
+	memset(surface, 0, sizeof(*surface));
+	surface->opaque = opaque;
+	canvas_state_reset(&surface->state);
+}
+
+/* Frees a surface's pixels (a frame that still holds them keeps them until it lets go). */
+void
+canvas_surface_release(
+	struct canvas_surface *surface)
+{
+	/* The bitmap lets go of its pixels. */
+	img_bitmap_release(&surface->bitmap);
+	surface->width = 0;
+	surface->height = 0;
+}
+
+/*
+ * Gives a surface a size and clears it (the canvas's width or height was
+ * set): the drawing state returns to its start, the pixels are
+ * transparent black (opaque black for an opaque surface; an ordinary
+ * surface has no pixels until it is drawn into).
+ *
+ * Returns what the page must be told: layout when the bitmap came, went or
+ * changed size, paint when it only became blank, otherwise nothing.
+ */
+int
+canvas_surface_reset(
+	struct canvas_surface *surface,
+	int width,
+	int height)
+{
+	int had;
+	int same;
+	int error;
+
+	/* Whether pixels exist now and whether the new size is the old. */
+	had = surface->bitmap.pixels != NULL;
+	same = had && surface->bitmap.width == width && surface->bitmap.height == height;
+
+	/* The state starts again, whatever the pixels do. */
+	canvas_state_reset(&surface->state);
+	surface->width = width;
+	surface->height = height;
+
+	/* Pixels of the same size are cleared in place (the frame that holds them keeps the old). */
+	if (same) {
+		error = canvas_make_pixels(surface);
+		if (error != 0)
+			return CANVAS_NOTE_LAYOUT;
+		return CANVAS_NOTE_PAINT;
+	}
+
+	/* Other pixels go. */
+	if (had)
+		img_bitmap_release(&surface->bitmap);
+
+	/* An opaque canvas is black from the start; it has pixels at once. */
+	if (surface->opaque && width > 0 && height > 0 && width <= CANVAS_SIDE_MAX && height <= CANVAS_SIDE_MAX) {
+		error = canvas_make_pixels(surface);
+		if (error == 0)
+			return CANVAS_NOTE_LAYOUT;
+	}
+
+	/* An ordinary canvas that had pixels is laid out without them; one that had none is as it was. */
+	if (had)
+		return CANVAS_NOTE_LAYOUT;
+	return CANVAS_NOTE_NONE;
+}
+
+/*
+ * Gets a surface ready to be drawn into: pixels exist (made now when the
+ * canvas had none), the canvas's own and not a committed frame's, and with
+ * a serial a GPU takes them anew by.
+ *
+ * Returns 0 with *note CANVAS_NOTE_LAYOUT when the pixels were made now or
+ * CANVAS_NOTE_PAINT when they were drawn on before, or ENOENT when the
+ * canvas has no bitmap (its size is empty or too large, or memory is
+ * short): the drawing is then dropped.
+ */
+int
+canvas_touch(
+	struct canvas_surface *surface,
+	int *note)
+{
+	int error;
+
+	/* A canvas that has no size has no picture. */
+	*note = CANVAS_NOTE_NONE;
+	if (surface->width <= 0 || surface->height <= 0)
+		return ENOENT;
+	if (surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
+		return ENOENT;
+
+	/* The first drawing makes the pixels, transparent (an opaque canvas has them already). */
+	if (surface->bitmap.pixels == NULL) {
+		error = canvas_make_pixels(surface);
+		if (error != 0)
+			return ENOENT;
+		*note = CANVAS_NOTE_LAYOUT;
+		return 0;
+	}
+
+	/* Pixels a frame holds are copied first, so the frame keeps the picture it has. */
+	error = img_bitmap_writable(&surface->bitmap);
+	if (error != 0)
+		return ENOENT;
+
+	/* A new serial: the pixels are another picture to a GPU. */
+	img_bitmap_renew(&surface->bitmap);
+	*note = CANVAS_NOTE_PAINT;
+	return 0;
+}
+
+/*
+ * Reads a rectangle of the picture as RGBA bytes (straight alpha), four a
+ * pixel, rows top to bottom.  What is outside the canvas, or all of it
+ * when the canvas has no pixels, is transparent black.  rgba holds
+ * width * height * 4 bytes.
+ */
+void
+canvas_read(
+	const struct canvas_surface *surface,
+	int64_t x,
+	int64_t y,
+	int64_t width,
+	int64_t height,
+	uint8_t *rgba)
+{
+	const uint32_t *source;
+	uint8_t *out;
+	int64_t row;
+	int64_t column;
+	int64_t source_y;
+	int64_t first;
+	int64_t last;
+	uint32_t pixel;
+
+	/* Everything starts transparent black. */
+	memset(rgba, 0, (size_t)width * (size_t)height * 4U);
+	if (surface->bitmap.pixels == NULL)
+		return;
+
+	/* The columns of the rectangle that are on the canvas. */
+	first = 0;
+	if (x < 0)
+		first = -x;
+	last = width;
+	if (x + width > (int64_t)surface->bitmap.width)
+		last = (int64_t)surface->bitmap.width - x;
+	if (last <= first)
+		return;
+
+	/* Each row on the canvas, its pixels into bytes. */
+	for (row = 0; row < height; row++) {
+		source_y = y + row;
+		if (source_y < 0 || source_y >= (int64_t)surface->bitmap.height)
+			continue;
+		source = surface->bitmap.pixels + (size_t)source_y * (size_t)surface->bitmap.width;
+		for (column = first; column < last; column++) {
+			pixel = source[x + column];
+			out = rgba + ((size_t)row * (size_t)width + (size_t)column) * 4U;
+			out[0] = (uint8_t)((pixel >> 16) & 0xffU);
+			out[1] = (uint8_t)((pixel >> 8) & 0xffU);
+			out[2] = (uint8_t)(pixel & 0xffU);
+			out[3] = (uint8_t)(pixel >> 24);
+		}
+	}
+}
+
+/*
+ * Writes the dirty rectangle of an image of RGBA bytes (straight alpha)
+ * onto the picture with its origin at (x, y), replacing the pixels (no
+ * blending, whatever the drawing state is).  The dirty rectangle is cut to
+ * the image and to the canvas.  A pixel of an opaque canvas takes the
+ * color the byte pixel has over black.
+ *
+ * *note says what the page must be told (nothing when no pixel changed).
+ */
+void
+canvas_write(
+	struct canvas_surface *surface,
+	const uint8_t *rgba,
+	int64_t image_width,
+	int64_t image_height,
+	int64_t x,
+	int64_t y,
+	int64_t dirty_x,
+	int64_t dirty_y,
+	int64_t dirty_width,
+	int64_t dirty_height,
+	int *note)
+{
+	const uint8_t *in;
+	uint32_t *out;
+	int64_t left;
+	int64_t top;
+	int64_t right;
+	int64_t bottom;
+	int64_t row;
+	int64_t column;
+	unsigned red;
+	unsigned green;
+	unsigned blue;
+	unsigned alpha;
+	int error;
+
+	/* The dirty rectangle cut to the image. */
+	*note = CANVAS_NOTE_NONE;
+	left = dirty_x;
+	if (left < 0)
+		left = 0;
+	top = dirty_y;
+	if (top < 0)
+		top = 0;
+	right = dirty_x + dirty_width;
+	if (right > image_width)
+		right = image_width;
+	bottom = dirty_y + dirty_height;
+	if (bottom > image_height)
+		bottom = image_height;
+
+	/* Cut to the canvas, once placed at (x, y). */
+	if (left + x < 0)
+		left = -x;
+	if (top + y < 0)
+		top = -y;
+	if (right + x > (int64_t)surface->width)
+		right = (int64_t)surface->width - x;
+	if (bottom + y > (int64_t)surface->height)
+		bottom = (int64_t)surface->height - y;
+
+	/* Nothing of it is on the canvas. */
+	if (right <= left || bottom <= top)
+		return;
+
+	/* The pixels, the canvas's own. */
+	error = canvas_touch(surface, note);
+	if (error != 0) {
+		*note = CANVAS_NOTE_NONE;
+		return;
+	}
+
+	/* Each pixel of the rectangle, bytes into a pixel (a transparent one is transparent black). */
+	for (row = top; row < bottom; row++) {
+		in = rgba + ((size_t)row * (size_t)image_width + (size_t)left) * 4U;
+		out = surface->bitmap.pixels + (size_t)(row + y) * (size_t)surface->bitmap.width + (size_t)(left + x);
+		for (column = left; column < right; column++) {
+			red = in[0];
+			green = in[1];
+			blue = in[2];
+			alpha = in[3];
+			in += 4;
+			if (surface->opaque) {
+				/* Over black: the color scaled by its alpha, fully opaque. */
+				red = (red * alpha + 127U) / 255U;
+				green = (green * alpha + 127U) / 255U;
+				blue = (blue * alpha + 127U) / 255U;
+				alpha = 255U;
+			}
+			if (alpha == 0U) {
+				*out++ = 0;
+				continue;
+			}
+			*out++ = (alpha << 24) | (red << 16) | (green << 8) | blue;
+		}
+	}
+}
+
+/* Fills every pixel of a surface with opaque black. */
+static void
+canvas_fill_black(
+	struct canvas_surface *surface)
+{
+	size_t count;
+	size_t index;
+
+	/* Each pixel. */
+	count = (size_t)surface->bitmap.width * (size_t)surface->bitmap.height;
+	for (index = 0; index < count; index++)
+		surface->bitmap.pixels[index] = CANVAS_BLACK;
+}
+
+/*
+ * Makes a surface's pixels the clear ones its size gives, in place when it
+ * has them (a frame holding the old keeps them): transparent, or opaque
+ * black for an opaque surface.  Returns 0, or an error when there is no
+ * memory or no size.
+ */
+static int
+canvas_make_pixels(
+	struct canvas_surface *surface)
+{
+	size_t count;
+	int error;
+
+	/* Pixels that exist are the canvas's own first, and then cleared. */
+	if (surface->bitmap.pixels != NULL) {
+		error = img_bitmap_writable(&surface->bitmap);
+		if (error != 0)
+			return error;
+		count = (size_t)surface->bitmap.width * (size_t)surface->bitmap.height;
+		memset(surface->bitmap.pixels, 0, count * sizeof(uint32_t));
+		if (surface->opaque)
+			canvas_fill_black(surface);
+		img_bitmap_renew(&surface->bitmap);
+		return 0;
+	}
+
+	/* New pixels of the canvas's size. */
+	error = img_bitmap_create(&surface->bitmap, surface->width, surface->height);
+	if (error != 0)
+		return error;
+	if (surface->opaque)
+		canvas_fill_black(surface);
+	return 0;
+}

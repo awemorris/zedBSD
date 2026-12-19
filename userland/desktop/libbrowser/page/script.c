@@ -475,6 +475,7 @@ page_start_scripts(
 	host.mse = &page_mse_calls;
 	host.authenticator = &page_authenticator_calls;
 	host.image = page_image_host;
+	host.canvas_changed = page_canvas_changed;
 	host.vt_pseudo_style = page_vt_pseudo_style;
 	host.view_transition_active = page_view_transition_active;
 	host.view_transition = page_view_transition;

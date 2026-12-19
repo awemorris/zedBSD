@@ -656,6 +656,10 @@ page_needs_paint(
 	if (page->painted_media != page->media_generation)
 		return 1;
 
+	/* A canvas drawn on since. */
+	if (page->painted_canvas != page->canvas_generation)
+		return 1;
+
 	/* The display list is up to date. */
 	return 0;
 }

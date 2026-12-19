@@ -208,11 +208,6 @@ const struct bind_interface bind_html_dialog_element_interface = {
 	"HTMLDialogElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
-/* A canvas element has its own interface (its members are made by the prelude) and inherits all HTMLElement members. */
-const struct bind_interface bind_html_canvas_element_interface = {
-	"HTMLCanvasElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
-};
-
 /* The a and area elements have their own interfaces (their members, the hyperlink utilities, are made by the prelude). */
 static const struct bind_attribute anchor_attributes[] = {
 	{ "relList", bind_anchor_rel_list_get, bind_anchor_rel_list_set },

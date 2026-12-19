@@ -313,6 +313,9 @@ struct page {
 	struct wb_vector media;
 	uint32_t media_generation;
 	uint32_t painted_media;
+	/* The canvases drawn on since the page was laid out (a count), and the count when the display list was last made. */
+	uint32_t canvas_generation;
+	uint32_t painted_canvas;
 	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame). */
 	struct view_video *video;
 	struct css_engine *query_css;
@@ -577,6 +580,7 @@ const struct img_bitmap *page_image_variant(void *context, const struct img_bitm
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 void page_images_release(struct page *page);
 int page_image_host(void *context, struct dom_element *element, int restart, struct bind_image *state);
+void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 int page_images_pending(const struct page *page);

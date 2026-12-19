@@ -111,6 +111,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/parser.c \
 	$(LIBBROWSER_DIR)/css/rule-model.c \
 	$(LIBBROWSER_DIR)/css/values.c \
+	$(LIBBROWSER_DIR)/css/canvas-values.c \
 	$(LIBBROWSER_DIR)/css/grid-text.c \
 	$(LIBBROWSER_DIR)/css/flex-text.c \
 	$(LIBBROWSER_DIR)/css/anchor.c \
@@ -166,6 +167,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/traversal.c \
 	$(LIBBROWSER_DIR)/bind/iterator.c \
 	$(LIBBROWSER_DIR)/bind/collection.c \
+	$(LIBBROWSER_DIR)/bind/canvas.c \
 	$(LIBBROWSER_DIR)/bind/table.c \
 	$(LIBBROWSER_DIR)/bind/table-row.c \
 	$(LIBBROWSER_DIR)/bind/select.c \
@@ -221,6 +223,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/video.c \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-draw.c \
 	$(LIBBROWSER_DIR)/image/jpeg.c \
 	$(LIBBROWSER_DIR)/image/png.c \
 	$(LIBBROWSER_DIR)/image/gif.c \
