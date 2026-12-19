@@ -1788,5 +1788,5 @@ node_attribute_changed(
 	}
 
 	/* Every other change makes the document's generation grow and is recorded. */
-	dom_note_change(&element->node, DOM_CHANGE_ATTRIBUTE, NULL, name);
+	dom_note_attribute_change(element, ns, name);
 }

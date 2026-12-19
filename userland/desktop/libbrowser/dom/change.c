@@ -37,6 +37,10 @@
 /* How deep the search for style and link elements goes before it says there may be one. */
 #define CHANGE_SCAN_DEPTH	512U
 
+static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns);
+static int change_attribute_direct(const struct dom_element *element, int ns, const struct vm_string *name);
+static int change_name_is(const struct vm_string *name, const char *ascii);
+static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static int change_is_sheet(const struct dom_node *node);
@@ -54,6 +58,13 @@ static void change_clear_subtree(struct dom_node *root);
  * restyles is the document's change_scope hook's answer (the style engine
  * knows which attributes and states its selectors look at), and everything
  * below the element without one.
+ *
+ * A change of an attribute leaves the layout bit alone unless the layout (or
+ * the paint) itself reads the attribute or the style engine says the box is
+ * made of it (change_attribute_direct): the style of the element is computed
+ * again for the other attributes, and a style that comes out different marks
+ * the layout of its box then (dom_changes_mark_layout).  Whoever makes the
+ * layout or the paint read a new attribute must add it to that function.
  */
 void
 dom_note_change(
@@ -61,6 +72,29 @@ dom_note_change(
 	enum dom_change_kind kind,
 	struct dom_node *child,
 	const struct vm_string *attribute)
+{
+	/* The namespace of a changed attribute is not known here: it counts as one the layout reads. */
+	change_note(node, kind, child, attribute, -1);
+}
+
+/* Records the change of an element's attribute with its namespace (DOM_NS_*), which tells whether the layout can read it. */
+void
+dom_note_attribute_change(
+	struct dom_element *element,
+	int ns,
+	const struct vm_string *name)
+{
+	change_note(&element->node, DOM_CHANGE_ATTRIBUTE, NULL, name, ns);
+}
+
+/* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
+static void
+change_note(
+	struct dom_node *node,
+	enum dom_change_kind kind,
+	struct dom_node *child,
+	const struct vm_string *attribute,
+	int ns)
 {
 	struct dom_document *document;
 	struct dom_node *anchor;
@@ -189,7 +223,7 @@ dom_note_change(
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
 			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, attribute);
-		bits = DOM_CHANGED_LAYOUT;
+		bits = 0U;
 		if ((scope & DOM_RESTYLE_ALL) != 0U) {
 			document->change_full_style = 1;
 		} else {
@@ -198,6 +232,12 @@ dom_note_change(
 			if ((scope & DOM_RESTYLE_SIBLINGS) != 0U)
 				bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		}
+
+		/* The layout bit: a state, an attribute the box is made of, or any change when no engine tells what is read. */
+		if (kind == DOM_CHANGE_STATE || document->change_scope == NULL || node->type != DOM_ELEMENT || (scope & DOM_RESTYLE_LAYOUT) != 0U)
+			bits |= DOM_CHANGED_LAYOUT;
+		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))
+			bits |= DOM_CHANGED_LAYOUT;
 		change_mark(node, bits);
 		break;
 
@@ -332,6 +372,131 @@ dom_changes_mark_layout(
 	anchor = change_anchor(node, &connected);
 	if (connected)
 		change_mark(anchor, DOM_CHANGED_LAYOUT);
+}
+
+/* Tells whether a name is the ASCII word, in any case. */
+static int
+change_name_is(
+	const struct vm_string *name,
+	const char *ascii)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = 0; ascii[index] != '\0'; index++) {
+		if (index >= name->length)
+			return 0;
+		unit = vm_string_at(name, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (uint16_t)ascii[index])
+			return 0;
+	}
+	return index == name->length;
+}
+
+/* Tells whether a name starts with the ASCII word (in any case) and has more after it. */
+static int
+change_name_has_prefix(
+	const struct vm_string *name,
+	const char *ascii)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = 0; ascii[index] != '\0'; index++) {
+		if (index >= name->length)
+			return 0;
+		unit = vm_string_at(name, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (uint16_t)ascii[index])
+			return 0;
+	}
+	return name->length > index;
+}
+
+/*
+ * Tells whether the layout or the paint reads an attribute of an element
+ * itself (not by the element's style): the box is made of it, so its change
+ * is one of the layout whatever the style comes out as.  An attribute of a
+ * namespace and any attribute of an element that is not HTML are, as are
+ * the attributes of the elements whose boxes are made of them (images,
+ * media, controls, tables' columns and so on) and the ones that other
+ * elements' layout reads by name.  The ones that only style can see (class,
+ * style, id, aria-*, data-*, role, title, tabindex and anything a page of
+ * its own makes up) are not; their change reaches the layout through a
+ * style that came out different.
+ *
+ * A layout or a paint that reads an attribute of its own must have it in the
+ * names below (or the element in the tags).
+ */
+static int
+change_attribute_direct(
+	const struct dom_element *element,
+	int ns,
+	const struct vm_string *name)
+{
+	static const char *const names[] = {
+		"src", "srcset", "sizes", "width", "height", "colspan", "rowspan", "span",
+		"cols", "rows", "size", "start", "reversed", "value", "type", "open", "slot",
+		"dir", "lang", "alt", "poster", "data", "placeholder", "controls", "checked",
+		"selected", "multiple", "disabled", "contenteditable", "inert", "popover"
+	};
+	size_t index;
+
+	/* A namespaced attribute, or any of an element of SVG or MathML (whose boxes read them as they like). */
+	if (ns != DOM_NS_NONE || element->ns != DOM_NS_HTML)
+		return 1;
+
+	/* An attribute of the names the layout and the paint read. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (change_name_is(name, names[index]))
+			return 1;
+	}
+
+	/* What only the style (and the scripts) can see, of any element. */
+	if (change_name_is(name, "class") || change_name_is(name, "style") || change_name_is(name, "id") ||
+	    change_name_is(name, "role") || change_name_is(name, "title") || change_name_is(name, "tabindex") ||
+	    change_name_has_prefix(name, "aria-") || change_name_has_prefix(name, "data-"))
+		return 0;
+
+	/* Any other attribute of an element made of its attributes. */
+	switch (element->tag) {
+	case DOM_TAG_IMG:
+	case DOM_TAG_PICTURE:
+	case DOM_TAG_SOURCE:
+	case DOM_TAG_VIDEO:
+	case DOM_TAG_AUDIO:
+	case DOM_TAG_TRACK:
+	case DOM_TAG_CANVAS:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_OBJECT:
+	case DOM_TAG_IFRAME:
+	case DOM_TAG_FRAME:
+	case DOM_TAG_INPUT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_OPTION:
+	case DOM_TAG_OPTGROUP:
+	case DOM_TAG_DATALIST:
+	case DOM_TAG_METER:
+	case DOM_TAG_PROGRESS:
+	case DOM_TAG_SLOT:
+	case DOM_TAG_TEMPLATE:
+	case DOM_TAG_LINK:
+	case DOM_TAG_STYLE:
+	case DOM_TAG_META:
+	case DOM_TAG_BASE:
+	case DOM_TAG_SCRIPT:
+	case DOM_TAG_COL:
+	case DOM_TAG_COLGROUP:
+	case DOM_TAG_PARAM:
+		return 1;
+	default:
+		break;
+	}
+	return 0;
 }
 
 /*

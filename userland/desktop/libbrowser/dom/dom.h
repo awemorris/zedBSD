@@ -660,6 +660,8 @@ typedef int (*dom_change_visit)(void *context, struct dom_node *node, unsigned b
 
 /* The record of the changes of a document's tree (change.c). */
 void dom_note_change(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute);
+/* The change of an element's attribute, with the attribute's namespace (DOM_NS_*): the layout bit is set only for one the layout reads (change.c). */
+void dom_note_attribute_change(struct dom_element *element, int ns, const struct vm_string *name);
 int dom_change_needs_sheets(const struct dom_document *document);
 int dom_changes_take_style(struct dom_document *document, dom_change_visit visit, void *context);
 void dom_changes_clear_layout(struct dom_document *document);
