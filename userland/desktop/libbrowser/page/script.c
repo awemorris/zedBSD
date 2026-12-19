@@ -1584,6 +1584,22 @@ page_set_time(
 }
 
 /*
+ * Moves the page's clock and its frames' to now (milliseconds since the
+ * page began) without running a timer: what runs before the timers
+ * (an input, a response, a message) reads the time as it is.
+ */
+void
+page_advance_time(
+	struct page *page,
+	double now)
+{
+	/* The clock only moves forward. */
+	if (now > page->now)
+		page->now = now;
+	bind_window_advance_time(page->window, page->now);
+}
+
+/*
  * Reports when the page's next timer is due; zero when it has none.
  */
 int
