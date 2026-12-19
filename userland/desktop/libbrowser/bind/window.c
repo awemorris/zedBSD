@@ -445,8 +445,8 @@ bind_window_set_viewport(
 	int width,
 	int height)
 {
-	/* The first size given is the one the page starts with, which no resize event reports. */
-	if (!window->viewport_reported) {
+	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
+	if (!window->viewport_reported || !window->load_ended) {
 		window->viewport_reported = 1;
 		window->reported_width = width;
 		window->reported_height = height;

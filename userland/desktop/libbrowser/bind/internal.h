@@ -310,7 +310,7 @@ struct bind_window {
 	double now;
 	int viewport_width;
 	int viewport_height;
-	/* The size the window's resize event last reported (valid once viewport_reported is set by the first size given). */
+	/* The size the window's resize event last reported (valid once viewport_reported is set; it follows the size until the load event has ended). */
 	int viewport_reported;
 	int reported_width;
 	int reported_height;
