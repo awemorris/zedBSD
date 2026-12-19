@@ -7,8 +7,9 @@
 #   html/entities-table.c        the WHATWG HTML Standard's named character references (CC BY 4.0)
 #   base/unicode-case-table.c    the Unicode Character Database 16.0.0's case mappings (Unicode License V3)
 #   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
+#   net/psl-table.c              Mozilla's Public Suffix List, at a pinned revision of its repository (MPL-2.0)
 #
-# The notices of both licences are installed with the program (userland/base/licenses/browser/).
+# The notices of the licences are installed with the program (userland/base/licenses/browser/).
 # Changing a list means changing its URL and SHA-256 here and committing the regenerated table.
 #
 #   sh userland/desktop/libbrowser/tools/regenerate.sh
@@ -59,6 +60,13 @@ fetch $ucd/ScriptExtensions.txt \
 fetch $ucd/PropertyValueAliases.txt \
 	64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a PropertyValueAliases-17.0.0.txt
 
+# The Public Suffix List: the file of a revision of https://github.com/publicsuffix/list (2026-12-18).
+psl=https://raw.githubusercontent.com/publicsuffix/list/12c041cdee5e0c1f58bbb79e9b5bb8866d556023
+fetch $psl/public_suffix_list.dat \
+	4354ae7182c0999108c563b45831db34692a7deb5c1721cff458be0be115eb0e public_suffix_list.dat
+fetch $psl/LICENSE \
+	66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172 public_suffix_list-LICENSE
+
 python3 "$src/tools/gen-entities.py" "$lists/entities.json" "$src/html/entities-table.c"
 python3 "$src/tools/gen-unicode-case.py" "$lists/UnicodeData-16.0.0.txt" "$lists/SpecialCasing-16.0.0.txt" \
 	"$src/base/unicode-case-table.c"
@@ -67,4 +75,5 @@ python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$list
 	"$lists/DerivedBinaryProperties-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" "$lists/Scripts-17.0.0.txt" \
 	"$lists/ScriptExtensions-17.0.0.txt" "$lists/PropertyValueAliases-17.0.0.txt" \
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
-echo "regenerate: $src/html/entities-table.c, $src/base/unicode-case-table.c and $src/js/unicode-props-table.c"
+python3 "$src/tools/gen-psl.py" "$lists/public_suffix_list.dat" "$src/net/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c and $src/net/psl-table.c"

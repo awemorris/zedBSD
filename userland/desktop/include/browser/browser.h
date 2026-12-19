@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		5
+#define BROWSER_API_VERSION		6
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -360,6 +360,219 @@ struct browser_fonts {
 };
 
 /*
+ * WebAuthn: a page's navigator.credentials.get and .create for a public
+ * key credential, which the engine checks (the origin, the relying party's
+ * ID, the frames' permissions, the client data) and the program carries
+ * out on an authenticator (a security key, a platform's).  The engine
+ * calls the authenticate callback with a request; the program answers with
+ * browser_view_authenticator_answer, from inside the callback or later.
+ * A program whose callback is NULL has no WebAuthn: the page sees no
+ * PublicKeyCredential.  The environment variable BROWSER_WEBAUTHN_VIRTUAL=1
+ * (for the tests) makes the engine answer every request itself, with a
+ * software authenticator, and no callback is called.
+ */
+
+/* What a request asks (struct browser_authenticator_request's operation). */
+enum browser_authenticator_operation {
+	/* An assertion for a credential of the relying party (navigator.credentials.get). */
+	BROWSER_AUTHENTICATOR_GET,
+	/* A new credential (navigator.credentials.create). */
+	BROWSER_AUTHENTICATOR_CREATE,
+	/* The page ended the request of this id (abort, timeout, the page went): drop it; only id is set and no answer is wanted. */
+	BROWSER_AUTHENTICATOR_CANCEL
+};
+
+/*
+ * An option of CTAP2 the request sends or leaves out (the same values as
+ * libpasskey's PK_REQ_*): unset (the option is not sent), true, false.
+ */
+enum browser_authenticator_option {
+	BROWSER_AUTHENTICATOR_OPTION_FALSE = -1,
+	BROWSER_AUTHENTICATOR_OPTION_UNSET = 0,
+	BROWSER_AUTHENTICATOR_OPTION_TRUE = 1
+};
+
+/* What WebAuthn asks of user verification and of a resident key. */
+enum browser_authenticator_requirement {
+	BROWSER_AUTHENTICATOR_DISCOURAGED,
+	BROWSER_AUTHENTICATOR_PREFERRED,
+	BROWSER_AUTHENTICATOR_REQUIRED
+};
+
+/* The kind of authenticator the page asks for. */
+enum browser_authenticator_attachment {
+	BROWSER_AUTHENTICATOR_ATTACHMENT_ANY,
+	BROWSER_AUTHENTICATOR_ATTACHMENT_PLATFORM,
+	BROWSER_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM
+};
+
+/* The attestation the page asks for. */
+enum browser_authenticator_attestation {
+	BROWSER_AUTHENTICATOR_ATTESTATION_NONE,
+	BROWSER_AUTHENTICATOR_ATTESTATION_INDIRECT,
+	BROWSER_AUTHENTICATOR_ATTESTATION_DIRECT,
+	BROWSER_AUTHENTICATOR_ATTESTATION_ENTERPRISE
+};
+
+/* The transports of a credential descriptor or of an authenticator (bits). */
+#define BROWSER_AUTHENTICATOR_TRANSPORT_USB		0x01U
+#define BROWSER_AUTHENTICATOR_TRANSPORT_NFC		0x02U
+#define BROWSER_AUTHENTICATOR_TRANSPORT_BLE		0x04U
+#define BROWSER_AUTHENTICATOR_TRANSPORT_HYBRID		0x08U
+#define BROWSER_AUTHENTICATOR_TRANSPORT_INTERNAL	0x10U
+
+/* A credential the page names: its ID and the transports it was said to have (0: not said). */
+struct browser_authenticator_credential {
+	const unsigned char *id;
+	size_t id_length;
+	unsigned transports;
+};
+
+/*
+ * A request for an authenticator.  Every pointer is valid during the call
+ * only (a program that keeps the request copies it).
+ *
+ * - id: the request's number, which the answer and a cancel name.
+ * - operation: get or create (or cancel, when only id is set).
+ * - rp_id: the relying party's ID, an ASCII domain the engine checked
+ *   against the page's origin; rp_name (create) its name or NULL.
+ * - origin: the serialized origin of the page; top_origin the top-level
+ *   page's origin when the page is in a frame of another origin, else NULL.
+ * - client_data_json (client_data_json_length bytes) is the client data
+ *   the engine made, and client_data_hash its SHA-256: the challenge of
+ *   CTAP.
+ * - credentials: get: the page's allowCredentials (none: any credential
+ *   the authenticator keeps for the relying party); create:
+ *   excludeCredentials.
+ * - user_verification and resident_key are the page's requirements;
+ *   user_verification_option and resident_key_option are the CTAP2
+ *   options to send (user verification: required is true, discouraged is
+ *   false, preferred is unset, which the program decides by the
+ *   authenticator; resident key: required is true, discouraged is
+ *   false, preferred is unset; for a get the resident key is unset).
+ * - attachment, attestation: as asked.
+ * - algorithms (create): the COSE algorithms in the page's order (-7, -8
+ *   and -257 are always accepted; the list is never empty).
+ * - user_id, user_name, user_display_name (create): the account.
+ * - appid (get): the page's appid extension (a URL), or NULL.  An
+ *   authenticator of U2F only (and an authenticator of CTAP2 that does not
+ *   know the credential for rp_id) is asked for it with SHA-256(appid)
+ *   as the application parameter.
+ * - timeout_ms: the page's timeout, rounded as the engine does.
+ * - credential_properties (create): the page asked for the credProps
+ *   extension.
+ */
+struct browser_authenticator_request {
+	uint64_t id;
+	enum browser_authenticator_operation operation;
+	const char *rp_id;
+	const char *rp_name;
+	const char *origin;
+	const char *top_origin;
+	int cross_origin;
+	const unsigned char *client_data_json;
+	size_t client_data_json_length;
+	unsigned char client_data_hash[32];
+	const struct browser_authenticator_credential *credentials;
+	size_t credential_count;
+	enum browser_authenticator_requirement user_verification;
+	enum browser_authenticator_requirement resident_key;
+	int user_verification_option;
+	int resident_key_option;
+	enum browser_authenticator_attachment attachment;
+	enum browser_authenticator_attestation attestation;
+	const int32_t *algorithms;
+	size_t algorithm_count;
+	const unsigned char *user_id;
+	size_t user_id_length;
+	const char *user_name;
+	const char *user_display_name;
+	const char *appid;
+	uint32_t timeout_ms;
+	int credential_properties;
+};
+
+/*
+ * How a request ended (struct browser_authenticator_result's status), the
+ * DOMException the page gets for each but the first.
+ */
+enum browser_authenticator_status {
+	BROWSER_AUTHENTICATOR_OK,
+	/* NotAllowedError: the user declined, the time ran out, no credential matched, or there was no authenticator. */
+	BROWSER_AUTHENTICATOR_NOT_ALLOWED,
+	/* InvalidStateError: create: an authenticator holds a credential of excludeCredentials. */
+	BROWSER_AUTHENTICATOR_INVALID_STATE,
+	/* NotSupportedError: no authenticator does what was asked (no algorithm of the page's list, no user verification). */
+	BROWSER_AUTHENTICATOR_NOT_SUPPORTED,
+	/* ConstraintError: a requirement (a resident key, user verification) no authenticator meets. */
+	BROWSER_AUTHENTICATOR_CONSTRAINT,
+	/* UnknownError: anything else. */
+	BROWSER_AUTHENTICATOR_UNKNOWN
+};
+
+/* The form of a successful answer. */
+enum browser_authenticator_form {
+	/* CTAP2: the authenticator data, the signature and the rest as the authenticator gave them. */
+	BROWSER_AUTHENTICATOR_FORM_CTAP2,
+	/* CTAP1 (U2F): the engine builds the authenticator data from the U2F response (the u2f_* members). */
+	BROWSER_AUTHENTICATOR_FORM_U2F
+};
+
+/*
+ * An answer to a request.  Every pointer is valid during the call only
+ * (the engine copies what it keeps).  On a status other than OK only
+ * status counts.  The members a form and an operation use:
+ *
+ * - get, CTAP2: credential_id (the credential used; for a request with one
+ *   allowed credential the engine takes that one when it is NULL),
+ *   authenticator_data, signature (as CTAP2 gives them), user_handle
+ *   (NULL: none).
+ * - get, U2F: credential_id, u2f_presence (bit 0: user present),
+ *   u2f_counter, u2f_signature (DER).  The engine makes the authenticator
+ *   data: SHA-256 of rp_id (or of the request's appid when appid_used is
+ *   set), the flags, the counter.
+ * - create, CTAP2: credential_id (NULL: the engine reads it from the
+ *   authenticator data), authenticator_data, attestation_format (the
+ *   fmt's text, "none" for none), attestation_statement (the attStmt as
+ *   CBOR; NULL for none), transports.
+ * - create, U2F: u2f_public_key (65 bytes), credential_id (the key
+ *   handle), u2f_certificate (X.509 DER), u2f_signature (DER).  The engine
+ *   makes the "fido-u2f" attestation.
+ * - attachment: the authenticator's (platform or cross-platform), for
+ *   PublicKeyCredential.authenticatorAttachment (ANY: not known).
+ * - appid_used: get: the credential was found with the appid, not the
+ *   relying party's ID.
+ * - resident_key: create: whether the credential is resident (credProps:
+ *   BROWSER_AUTHENTICATOR_OPTION_UNSET when not known).
+ */
+struct browser_authenticator_result {
+	enum browser_authenticator_status status;
+	enum browser_authenticator_form form;
+	const unsigned char *credential_id;
+	size_t credential_id_length;
+	const unsigned char *authenticator_data;
+	size_t authenticator_data_length;
+	const unsigned char *signature;
+	size_t signature_length;
+	const unsigned char *user_handle;
+	size_t user_handle_length;
+	const char *attestation_format;
+	const unsigned char *attestation_statement;
+	size_t attestation_statement_length;
+	unsigned transports;
+	enum browser_authenticator_attachment attachment;
+	int appid_used;
+	int resident_key;
+	uint8_t u2f_presence;
+	uint32_t u2f_counter;
+	const unsigned char *u2f_signature;
+	size_t u2f_signature_length;
+	const unsigned char *u2f_public_key;
+	const unsigned char *u2f_certificate;
+	size_t u2f_certificate_length;
+};
+
+/*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
  * - redraw: the content or the scroll changed; draw it again.
@@ -383,6 +596,11 @@ struct browser_fonts {
  *   threads: 0 with the caret's rectangle of the field that took the focus
  *   (x, y, width, height in the view's pixels), or an errno value (ENOENT
  *   when there was none) with NULL.
+ * - authenticate: a page asks for an authenticator (WebAuthn; see struct
+ *   browser_authenticator_request): the program answers with
+ *   browser_view_authenticator_answer, from inside the callback or later,
+ *   from the thread that calls the view; a request with the operation
+ *   CANCEL ends one it has not answered.  NULL: the page sees no WebAuthn.
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -401,6 +619,7 @@ struct browser_callbacks {
 	void *context;
 	void (*image)(void *context, struct browser_view *view, int error, struct browser_image *image);
 	void (*field)(void *context, struct browser_view *view, int error, const float *caret);
+	void (*authenticate)(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 };
 
 /*
@@ -715,6 +934,16 @@ int browser_view_stats(const struct browser_view *view, struct browser_stats *st
  * this returns).  Reports 0, or ENOMEM.
  */
 int browser_view_request_image(struct browser_view *view, float x, float y);
+
+/*
+ * Answers a request of the authenticate callback: id is the request's
+ * number.  The answer is copied; a page that no longer waits (the request
+ * was cancelled, the page went away) drops it.  In a view of its own
+ * threads the answer is queued and returns at once.  Reports 0, ENOENT
+ * for a number the view does not wait for, or ENOMEM.  The view's options
+ * are unchanged but for the callbacks' new member (BROWSER_API_VERSION 6).
+ */
+int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
 
 /*
  * A page that does not respond (the program's question "this page isn't

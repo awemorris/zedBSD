@@ -261,6 +261,7 @@ bind_frame_install(
 		host.child_element_at = parent->host.child_element_at;
 		host.frame_count = parent->host.frame_count;
 		host.frame = element;
+		host.authenticator = parent->host.authenticator;
 
 		/* Where frames have threads of their own, a frame makes its own requests on its thread, and its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {

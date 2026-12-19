@@ -300,6 +300,8 @@ struct page {
 	uint32_t styling;
 	page_console console;
 	void *console_context;
+	const struct bind_authenticator_calls *authenticator;
+	void *authenticator_context;
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_element *focused;
@@ -562,6 +564,10 @@ struct dom_node *page_child_element_at(void *context, struct bind_window *window
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
 void page_set_console(struct page *page, page_console console, void *context);
+
+/* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */
+void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);
+extern const struct bind_authenticator_calls page_authenticator_calls;
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
 const struct img_bitmap *page_image_of(void *context, const struct dom_element *element);

@@ -738,6 +738,17 @@ page_set_console(
 	page->console_context = context;
 }
 
+/* Gives the page the program's authenticators (the calls and what they get back); NULL calls: none. */
+void
+page_set_authenticator(
+	struct page *page,
+	const struct bind_authenticator_calls *calls,
+	void *context)
+{
+	page->authenticator = calls;
+	page->authenticator_context = context;
+}
+
 /*
  * Sends the time each of the page's classic scripts took to a function of
  * the caller's.

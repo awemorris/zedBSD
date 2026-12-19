@@ -3,7 +3,7 @@
 LIBBROWSER_DIR := userland/desktop/libbrowser
 
 # The tables made from published lists (the HTML named character references, the Unicode case
-# mappings) are committed: tools/regenerate.sh downloads the lists at their pinned SHA-256 and runs the
+# mappings, Mozilla's Public Suffix List) are committed: tools/regenerate.sh downloads the lists at their pinned SHA-256 and runs the
 # generators, and the licences' notices are installed with the library (plan/ws074/design.md §17 D4).
 # The script core (the base library, the virtual machine and the JavaScript language), then the engine
 # over it (HTML, the DOM, CSS, the bindings, the network, the pages, the layout and the painting).
@@ -142,6 +142,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/shadow.c \
 	$(LIBBROWSER_DIR)/bind/media.c \
 	$(LIBBROWSER_DIR)/bind/mse.c \
+	$(LIBBROWSER_DIR)/bind/webauthn.c \
+	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
+	$(LIBBROWSER_DIR)/bind/webauthn-virtual.c \
 	$(LIBBROWSER_DIR)/bind/html-elements.c \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
@@ -173,6 +176,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/input.c \
 	$(LIBBROWSER_DIR)/net/url.c \
 	$(LIBBROWSER_DIR)/net/host.c \
+	$(LIBBROWSER_DIR)/net/psl.c \
+	$(LIBBROWSER_DIR)/net/psl-table.c \
 	$(LIBBROWSER_DIR)/net/data.c \
 	$(LIBBROWSER_DIR)/net/http.c \
 	$(LIBBROWSER_DIR)/net/tls.c \
@@ -211,6 +216,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/remote.c \
 	$(LIBBROWSER_DIR)/view/ports.c \
 	$(LIBBROWSER_DIR)/view/front.c \
+	$(LIBBROWSER_DIR)/view/authenticate.c \
 	$(LIBBROWSER_DIR)/view/stats.c \
 	$(LIBBROWSER_DIR)/view/video.c \
 	$(LIBBROWSER_DIR)/view/style.c \

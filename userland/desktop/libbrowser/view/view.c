@@ -46,6 +46,7 @@
 #include "paint/gpu.h"
 #include "storage/instance.h"
 #include "storage/queue.h"
+#include "view/authenticate.h"
 #include "view/front.h"
 #include "view/remote.h"
 #include "view/frames.h"
@@ -234,6 +235,13 @@ struct view_prefetch_script {
  * which with the document's compose_session makes the text input's
  * session (browser_view_text_session).
  */
+/* A request for an authenticator the program has not answered: its number and the window that asked. */
+struct view_authentication {
+	struct view_authentication *next;
+	uint64_t id;
+	struct bind_window *window;
+};
+
 struct browser_view {
 	struct page *page;
 	char *path;
@@ -322,6 +330,9 @@ struct browser_view {
 	uint64_t finishing_since;
 	/* The front of a view of its own threads (NULL for a view of the caller's), set once before the program has the view. */
 	struct view_front *front;
+	/* The requests for an authenticator the program has not answered (on the thread that runs the page), and the last number. */
+	struct view_authentication *authentications;
+	uint64_t next_authentication;
 	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
@@ -411,6 +422,16 @@ static void view_scroll(struct browser_view *view, layout_unit distance);
 static void view_redraw(struct browser_view *view);
 static void view_failed(struct browser_view *view, const char *url, int error, const char *reason);
 static void view_console(void *context, int level, const char *text, size_t length);
+static int view_authenticator_available(void *context);
+static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
+static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
+
+/* The page's calls to the program's authenticators. */
+static const struct bind_authenticator_calls view_authenticator_calls = {
+	view_authenticator_available,
+	view_authenticator_start,
+	view_authenticator_cancel
+};
 static void view_script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static void view_storage_failed(struct browser_view *view, int error);
 static int view_gpu_ready(struct browser_view *view, const struct browser_target *target);
@@ -613,11 +634,21 @@ browser_view_destroy(
 	/* The scene made last. */
 	paint_scene_release(view->scene);
 
+	/* The program is tearing the view down: it is not told of the requests the pages end now. */
+	view->callbacks.authenticate = NULL;
+
 	/* A load under way, the pages kept for Back and Forward, then the page and its path (its image requests go with it). */
 	view_stop_load(view, 0);
 	while (view->kept_count != 0)
 		view_kept_remove(view, view->kept_count - 1U, 1);
 	page_destroy(view->page);
+	while (view->authentications != NULL) {
+		struct view_authentication *left;
+
+		left = view->authentications;
+		view->authentications = left->next;
+		free(left);
+	}
 	free(view->path);
 
 	/* The pages' media are gone, so no picture is posted any more: the board's pictures go back to the engines. */
@@ -4144,6 +4175,7 @@ view_make_page(
 	page_set_font_companions(made, &view->companions);
 	page_set_console(made, view_console, view);
 	page_set_script_time(made, view_script_time, view);
+	page_set_authenticator(made, &view_authenticator_calls, view);
 	view->open_epoch = view_clock();
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage. */
@@ -5238,6 +5270,118 @@ view_failed(
 	/* The callback, when there is one. */
 	if (view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_FAILED, url, error, reason);
+}
+
+/* Whether the program has authenticators: its callback (the view's own, or the front's for a view of its own threads). */
+static int
+view_authenticator_available(
+	void *context)
+{
+	struct browser_view *view;
+
+	view = context;
+	return view->callbacks.authenticate != NULL;
+}
+
+/*
+ * Hands a request of a window to the program: the view gives it its number and keeps who asked, then the callback gets
+ * it (it may answer from inside the call).
+ */
+static int
+view_authenticator_start(
+	void *context,
+	struct bind_window *window,
+	struct browser_authenticator_request *request)
+{
+	struct browser_view *view;
+	struct view_authentication *entry;
+
+	view = context;
+	if (view->callbacks.authenticate == NULL)
+		return ENOTSUP;
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	entry->id = ++view->next_authentication;
+	entry->window = window;
+	entry->next = view->authentications;
+	view->authentications = entry;
+	request->id = entry->id;
+
+	/* The program's callback; an answer from inside it finds the entry. */
+	view->callbacks.authenticate(view->callbacks.context, view, request);
+	return 0;
+}
+
+/* Takes an entry out of the view's list (NULL when there is none of that number). */
+static struct view_authentication *
+view_authenticator_take(
+	struct browser_view *view,
+	uint64_t id)
+{
+	struct view_authentication **link;
+	struct view_authentication *entry;
+
+	link = &view->authentications;
+	while (*link != NULL && (*link)->id != id)
+		link = &(*link)->next;
+	entry = *link;
+	if (entry != NULL)
+		*link = entry->next;
+	return entry;
+}
+
+/* A request of a window is over without an answer (it was aborted, timed out or the window went): the program is told. */
+static void
+view_authenticator_cancel(
+	void *context,
+	struct bind_window *window,
+	uint64_t id)
+{
+	struct browser_authenticator_request request;
+	struct browser_view *view;
+	struct view_authentication *entry;
+
+	UNUSED_PARAMETER(window);
+	view = context;
+	entry = view_authenticator_take(view, id);
+	if (entry == NULL)
+		return;
+	free(entry);
+	if (view->callbacks.authenticate == NULL)
+		return;
+	memset(&request, 0, sizeof(request));
+	request.id = id;
+	request.operation = BROWSER_AUTHENTICATOR_CANCEL;
+	view->callbacks.authenticate(view->callbacks.context, view, &request);
+}
+
+/*
+ * Answers a request for an authenticator: the page's promise settles, with the answer or the error its status stands
+ * for.  In a view of its own threads the answer is queued for the view's thread.
+ */
+int
+browser_view_authenticator_answer(
+	struct browser_view *view,
+	uint64_t id,
+	const struct browser_authenticator_result *result)
+{
+	struct view_authentication *entry;
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread only queues the answer. */
+	windowed = view_front_window(view);
+	if (windowed)
+		return view_front_authenticator_answer(view, id, result);
+
+	/* The window that asked, whose script gets the answer. */
+	entry = view_authenticator_take(view, id);
+	if (entry == NULL)
+		return ENOENT;
+	error = bind_webauthn_complete(entry->window, id, result);
+	free(entry);
+	return error;
 }
 
 /* Passes a page's console line to the caller. */

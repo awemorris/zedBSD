@@ -253,6 +253,7 @@ struct bind_style_context;
 struct html_parser;
 
 struct bind_request_pending;
+struct bind_webauthn_pending;
 
 /*
  * The window of a page: the realm whose global object it is, the
@@ -336,6 +337,9 @@ struct bind_window {
 	struct vm_object *session_storage;
 	struct bind_request_pending *requests;
 	unsigned long next_request;
+	/* The WebAuthn requests under way (webauthn.c) and the number the next one the engine answers itself has. */
+	struct bind_webauthn_pending *webauthn;
+	uint64_t next_webauthn;
 	/*
 	 * The MutationObservers that hold records or transient registrations to settle at the next checkpoint
 	 * (cells of this window's observers, traced), and the count that gives each new observer its creation order.
@@ -894,6 +898,11 @@ int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds the WebAuthn natives (webauthnAvailable, webauthnBegin, webauthnCancel) to the object the prelude is given (webauthn.c). */
+int bind_webauthn_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Ends a window's WebAuthn requests: tells the program they are over (cancel) when asked, and lets the records go. */
+void bind_webauthn_end(struct bind_window *window, int cancel);
+
 /* Adds the native that tells the prelude what navigator.userAgentData is made of (environment.c). */
 int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);

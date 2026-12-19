@@ -418,6 +418,21 @@ struct bind_remote_calls {
 	void (*port_forget)(void *context, struct bind_window *window);
 };
 
+/*
+ * The host's authenticators for WebAuthn (the embedder's; NULL in bind_host: none, and the page has no WebAuthn).
+ * available tells whether the program can ask one.  start hands a request to the program, which gives it its number
+ * (request->id) and answers later through bind_webauthn_complete (or, before it returns, through the same call); the
+ * request's pointers are valid during the call only.  cancel tells the program a request of this window is over (the
+ * page aborted it, it timed out, the window went); it is not called for one answered.
+ */
+struct browser_authenticator_request;
+struct browser_authenticator_result;
+struct bind_authenticator_calls {
+	int (*available)(void *context);
+	int (*start)(void *context, struct bind_window *window, struct browser_authenticator_request *request);
+	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
+};
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -514,9 +529,18 @@ struct bind_host {
 	/* How the window reaches windows of other agents (NULL: none are), with its context. */
 	const struct bind_remote_calls *remote;
 	void *remote_context;
+	/* The authenticators WebAuthn asks (NULL: none; the page then has no PublicKeyCredential). */
+	const struct bind_authenticator_calls *authenticator;
 	/* Tells that a classic script (named name; known_inline when it is inline) took microseconds to compile and run (may be NULL). */
 	void (*script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
 };
+
+/*
+ * Gives a window the answer of the program to a WebAuthn request of the number id (the page's promise settles).
+ * The answer is copied; one for a request the window no longer has is dropped.  Returns 0, ENOENT (no such
+ * request) or ENOMEM.
+ */
+int bind_webauthn_complete(struct bind_window *window, uint64_t id, const struct browser_authenticator_result *result);
 
 /*
  * A pointer event's place and button, for bind_fire_mouse_event and
