@@ -43,6 +43,7 @@
 #define PRESENT_EXTENSIONS_MAX	32U
 
 
+static void present_fail_parse(struct shell_present *present);
 static VkResult present_device(struct shell_present *present);
 static VkResult present_swapchain(struct shell_present *present, uint32_t width, uint32_t height, VkSwapchainKHR old);
 static VkResult present_targets(struct shell_present *present);
@@ -84,6 +85,7 @@ shell_present_open(
 
 	/* Nothing is owned yet. */
 	memset(present, 0, sizeof(*present));
+	present_fail_parse(present);
 
 	/* The instance, with the surface extensions the window needs. */
 	failed = kl_window_vulkan_extensions(&extensions, &extension_count);
@@ -171,8 +173,27 @@ shell_present_open(
 }
 
 /*
+ * Whether a result says the memory ran out (the device's, the host's or
+ * the pool's): a swapchain that could not be made for that is made again
+ * later, once memory is back, and the window is not given up for it.
+ */
+int
+shell_present_memory_error(
+	VkResult result)
+{
+	/* The memory kinds of failure. */
+	if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_FRAGMENTED_POOL)
+		return 1;
+
+	/* Any other failure is not one that waiting mends. */
+	return 0;
+}
+
+/*
  * Replaces the swapchain with one of a new size (the view forgets the
- * framebuffers it made over the old images).
+ * framebuffers it made over the old images).  A failure leaves no
+ * swapchain (swapchain NULL, extent 0 by 0, no targets) and the next call
+ * makes one without an old chain.
  */
 VkResult
 shell_present_resize(
@@ -182,6 +203,7 @@ shell_present_resize(
 	uint32_t height)
 {
 	VkSwapchainKHR old;
+	VkSemaphoreCreateInfo semaphore;
 	VkResult error;
 
 	/* Nothing may still use the old images. */
@@ -190,6 +212,22 @@ shell_present_resize(
 	if (error != VK_SUCCESS)
 		return error;
 	present->in_flight = 0;
+
+	/* A frame that failed after its acquire left the semaphore signaled: a new one replaces it. */
+	if (present->acquire_stale) {
+		if (present->acquired != VK_NULL_HANDLE)
+			vkDestroySemaphore(present->device, present->acquired, NULL);
+		present->acquired = VK_NULL_HANDLE;
+		memset(&semaphore, 0, sizeof(semaphore));
+		semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		present->operation = "vkCreateSemaphore";
+		error = vkCreateSemaphore(present->device, &semaphore, NULL, &present->acquired);
+		if (error != VK_SUCCESS) {
+			shell_present_drop(present, view);
+			return error;
+		}
+		present->acquire_stale = 0;
+	}
 
 	/* The view's framebuffers over the old images go, then the images' views, and the new chain replaces the old one. */
 	browser_view_release_targets(view);
@@ -201,16 +239,46 @@ shell_present_resize(
 
 	/* The old chain's presents have signaled their fences by now, or were never made: the fences are free. */
 	present_fences_clear(present);
-	if (error != VK_SUCCESS)
-		return error;
 
 	/* Views and semaphores for the new images. */
-	error = present_targets(present);
-	if (error != VK_SUCCESS)
+	if (error == VK_SUCCESS)
+		error = present_targets(present);
+
+	/* A failure leaves no swapchain, with the call that failed still named. */
+	if (error != VK_SUCCESS) {
+		shell_present_drop(present, view);
 		return error;
+	}
 
 	/* Succeeded: the next frame is shown at the new size. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Lets the swapchain go, with its images' objects, and leaves the state
+ * of no swapchain (swapchain NULL, extent 0 by 0): the memory of its images
+ * is given back, and the next shell_present_resize makes one.
+ */
+void
+shell_present_drop(
+	struct shell_present *present,
+	struct browser_view *view)
+{
+	/* Nothing may still use the images. */
+	(void)vkDeviceWaitIdle(present->device);
+	present->in_flight = 0;
+
+	/* The view's framebuffers, the images' objects and the chain. */
+	browser_view_release_targets(view);
+	present_targets_free(present);
+	if (present->swapchain != VK_NULL_HANDLE)
+		vkDestroySwapchainKHR(present->device, present->swapchain, NULL);
+	present->swapchain = VK_NULL_HANDLE;
+	present_fences_clear(present);
+
+	/* No extent: the next round makes a swapchain, whatever the window's size. */
+	present->extent.width = 0U;
+	present->extent.height = 0U;
 }
 
 /*
@@ -258,6 +326,9 @@ shell_present_frame(
 	error = vkAcquireNextImageKHR(present->device, present->swapchain, PRESENT_ACQUIRE_TIMEOUT, present->acquired, VK_NULL_HANDLE, &image);
 	if (error != VK_SUCCESS && error != VK_SUBOPTIMAL_KHR)
 		return error;
+
+	/* The semaphore is signaled until the submission below waits for it. */
+	present->acquire_stale = 1;
 
 	/* The frame's command buffer, started over. */
 	present->operation = "vkResetCommandBuffer";
@@ -329,8 +400,9 @@ shell_present_frame(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The frame runs; the next one waits for its fence first. */
+	/* The frame runs; the next one waits for its fence first, and the acquire semaphore is its to wait for. */
 	present->in_flight = 1;
+	present->acquire_stale = 0;
 
 	/* Presents the image to the window. */
 	memset(&info, 0, sizeof(info));
@@ -408,6 +480,38 @@ shell_present_close(
 
 	/* Nothing is owned any more. */
 	memset(present, 0, sizeof(*present));
+}
+
+/*
+ * Reads BROWSER_FAIL_SWAPCHAIN (a diagnostic): "N" makes the Nth creation of
+ * a swapchain (the first is the window's own) fail as if the device's memory
+ * ran out, "N:K" makes K creations from the Nth fail.
+ */
+static void
+present_fail_parse(
+	struct shell_present *present)
+{
+	const char *asked;
+	char *end;
+	unsigned long at;
+	unsigned long count;
+
+	/* Nothing fails unless asked for. */
+	asked = getenv("BROWSER_FAIL_SWAPCHAIN");
+	if (asked == NULL || asked[0] == '\0')
+		return;
+	at = strtoul(asked, &end, 10);
+	if (at == 0UL)
+		return;
+	count = 1UL;
+	if (*end == ':')
+		count = strtoul(end + 1, NULL, 10);
+	if (count == 0UL)
+		return;
+
+	/* The creations that fail. */
+	present->fail_at = (unsigned)at;
+	present->fail_count = (unsigned)count;
 }
 
 /* Chooses a physical device and a queue family that draws and presents to the surface, and makes the device. */
@@ -614,11 +718,18 @@ present_swapchain(
 		create.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
 	}
 
-	/* The chain. */
+	/* The chain (a diagnostic failure takes the place of a creation it is asked for). */
 	present->operation = "vkCreateSwapchainKHR";
-	error = vkCreateSwapchainKHR(present->device, &create, NULL, &present->swapchain);
-	if (error != VK_SUCCESS)
+	present->creations++;
+	if (present->fail_count != 0U && present->creations >= present->fail_at && present->creations - present->fail_at < present->fail_count) {
+		error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	} else {
+		error = vkCreateSwapchainKHR(present->device, &create, NULL, &present->swapchain);
+	}
+	if (error != VK_SUCCESS) {
+		present->swapchain = VK_NULL_HANDLE;
 		return error;
+	}
 
 	/* Succeeded: the chain at the window's size. */
 	return VK_SUCCESS;
@@ -1042,6 +1153,12 @@ shell_present_premultiply(
 	if (on && !present->premultiply_ok) {
 		present->operation = "finding premultiplied alpha";
 		return VK_ERROR_FEATURE_NOT_PRESENT;
+	}
+
+	/* No chain now: the one made next takes it. */
+	if (present->swapchain == VK_NULL_HANDLE) {
+		present->premultiplied = on != 0;
+		return VK_SUCCESS;
 	}
 
 	/* The chain made again at its size; a failure leaves the way it was. */

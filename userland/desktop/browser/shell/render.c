@@ -44,6 +44,10 @@
 /* How long a wait for the window's thread lasts before the stop is looked at again, in milliseconds. */
 #define RENDER_WAIT_MS		100U
 
+/* How long after a swapchain could not be made the next try is, at first and at most, in milliseconds (doubled in between). */
+#define RENDER_GPU_RETRY_MIN_MS	100U
+#define RENDER_GPU_RETRY_MAX_MS	2000U
+
 /* How long the window's thread waits for the drawing thread's end between takings of the window's events, in milliseconds. */
 #define RENDER_STOP_MS		10U
 
@@ -78,6 +82,8 @@ static void render_run(void *argument);
 static void render_wait(struct shell_render *render, int retry, struct render_round *round);
 static int render_gpu(struct shell_render *render, const struct render_round *round, int *retry);
 static int render_video(struct shell_render *render, int *retry);
+static void render_gpu_lost(struct shell_render *render, const struct shell_present *present, const struct render_round *round, VkResult result);
+static void render_gpu_found(struct shell_render *render);
 static int render_cpu(struct shell_render *render, const struct render_round *round);
 static int render_ask_ack(struct shell_render *render, uint32_t serial);
 static void render_requeue(struct shell_render *render, uint32_t serial);
@@ -603,8 +609,10 @@ render_wait(
 	int retry,
 	struct render_round *round)
 {
+	uint64_t now;
 	int frame;
 	int wait;
+	int left;
 	int due;
 
 	/* The state, once there is work. */
@@ -624,6 +632,18 @@ render_wait(
 			due = 1;
 		frame = due;
 
+		/* A swapchain that could not be made is tried again once its time is up (the page keeps running meanwhile). */
+		left = -1;
+		if (render->gpu_retry_us != 0U) {
+			now = kl_clock_us();
+			if (now >= render->gpu_retry_us) {
+				due = 1;
+				frame = 1;
+			} else {
+				left = (int)((render->gpu_retry_us - now + 999U) / 1000U);
+			}
+		}
+
 		/* The video under the window: news from the view. */
 		if (render->video_pending && render->has_commit)
 			due = 1;
@@ -634,6 +654,8 @@ render_wait(
 		wait = -1;
 		if (render->present != NULL && render->video != NULL)
 			wait = shell_video_gpu_deadline(render->video);
+		if (left >= 0 && (wait < 0 || left < wait))
+			wait = left;
 		if (wait < 0) {
 			kl_cond_wait(&render->changed, &render->lock);
 			continue;
@@ -666,8 +688,10 @@ render_wait(
  * One round with the GPU: the swapchain at the size, the configure
  * acknowledged, and the latest committed frame drawn and presented.
  * *retry asks for another round at once (the compositor gave no image in
- * time, or the swapchain went out of date).  Returns 0, or 1 after saying
- * why the drawing failed.
+ * time, or the swapchain went out of date).  A swapchain that cannot be
+ * made for lack of memory is not the end: the window keeps its last frame,
+ * the page runs on, and the swapchain is tried again later (render_wait).
+ * Returns 0, or 1 after saying why the drawing failed.
  */
 static int
 render_gpu(
@@ -678,20 +702,35 @@ render_gpu(
 	struct shell_present *present;
 	uint64_t serial;
 	VkResult result;
+	int remade;
+	int need;
+	int frame;
 	int error;
 
-	/* A window minimized is not drawn; its configure needs no frame. */
+	/* A window minimized is not drawn; its configure needs no frame, and no swapchain is waited for. */
 	present = render->present;
 	if (round->width == 0U || round->height == 0U) {
+		render->gpu_retry_us = 0U;
 		if (round->configure)
 			(void)render_ask_ack(render, round->serial);
 		return 0;
 	}
 
-	/* The swapchain at the size. */
-	if (round->width != present->extent.width || round->height != present->extent.height) {
+	/* A swapchain at the size: made when there is none (not before its time is up, unless the window's size changed) or when its size is not the window's. */
+	need = present->swapchain == VK_NULL_HANDLE
+	    || round->width != present->extent.width || round->height != present->extent.height;
+	if (present->swapchain == VK_NULL_HANDLE && round->width == render->gpu_lost_width && round->height == render->gpu_lost_height
+	    && kl_clock_us() < render->gpu_retry_us)
+		need = 0;
+	remade = 0;
+	if (need) {
 		result = shell_present_resize(present, render->view, round->width, round->height);
-		if (result != VK_SUCCESS) {
+		if (result == VK_SUCCESS) {
+			render_gpu_found(render);
+			remade = 1;
+		} else if (shell_present_memory_error(result)) {
+			render_gpu_lost(render, present, round, result);
+		} else {
 			fprintf(stderr, "browser: cannot resize: %s failed (%d)\n", present->operation, (int)result);
 			return 1;
 		}
@@ -709,12 +748,17 @@ render_gpu(
 		}
 	}
 
+	/* No swapchain: the window keeps its last frame, and the next try is at its time. */
+	if (present->swapchain == VK_NULL_HANDLE)
+		return 0;
+
 	/* Nothing to draw before the page committed a frame. */
 	if (!round->has_commit)
 		return 0;
 
-	/* News of the video alone draws no frame. */
-	if (render->video != NULL && !round->frame) {
+	/* News of the video alone draws no frame (a swapchain just made is drawn into). */
+	frame = round->frame || remade;
+	if (render->video != NULL && !frame) {
 		error = render_video(render, retry);
 		return error;
 	}
@@ -731,6 +775,10 @@ render_gpu(
 	/* A swapchain that no longer fits the window is replaced, and the frame drawn in the next round. */
 	if (result == VK_ERROR_OUT_OF_DATE_KHR) {
 		result = shell_present_resize(present, render->view, round->width, round->height);
+		if (result != VK_SUCCESS && shell_present_memory_error(result)) {
+			render_gpu_lost(render, present, round, result);
+			return 0;
+		}
 		if (result != VK_SUCCESS) {
 			fprintf(stderr, "browser: cannot resize: %s failed (%d)\n", present->operation, (int)result);
 			return 1;
@@ -738,6 +786,13 @@ render_gpu(
 
 		/* Asks for the frame to be drawn again at the new size. */
 		*retry = 1;
+		return 0;
+	}
+
+	/* A frame that ran out of memory: the swapchain's memory goes back and the swapchain is made again later. */
+	if (shell_present_memory_error(result)) {
+		shell_present_drop(present, render->view);
+		render_gpu_lost(render, present, round, result);
 		return 0;
 	}
 
@@ -770,6 +825,55 @@ render_gpu(
 
 	/* Succeeded: the frame is in the window. */
 	return 0;
+}
+
+/*
+ * The swapchain could not be made (or was let go) for lack of memory: says
+ * why once, and sets when to try again, 100 ms after, doubled each time up
+ * to 2 s.  The size it was tried for is kept, so that only a window of
+ * another size tries before that time.
+ */
+static void
+render_gpu_lost(
+	struct shell_render *render,
+	const struct shell_present *present,
+	const struct render_round *round,
+	VkResult result)
+{
+	/* The wait before the next try. */
+	if (render->gpu_wait_ms == 0U) {
+		render->gpu_wait_ms = RENDER_GPU_RETRY_MIN_MS;
+	} else {
+		render->gpu_wait_ms *= 2U;
+		if (render->gpu_wait_ms > RENDER_GPU_RETRY_MAX_MS)
+			render->gpu_wait_ms = RENDER_GPU_RETRY_MAX_MS;
+	}
+	render->gpu_retry_us = kl_clock_us() + (uint64_t)render->gpu_wait_ms * 1000U;
+	render->gpu_lost_width = round->width;
+	render->gpu_lost_height = round->height;
+
+	/* Why, once until a swapchain is made again. */
+	if (!render->gpu_said) {
+		render->gpu_said = 1;
+		fprintf(stderr, "browser: no swapchain for lack of memory: %s failed (%d): the window keeps its last frame and the swapchain is tried again\n",
+		    present->operation, (int)result);
+	}
+}
+
+/* A swapchain was made: the wait and the one line start over. */
+static void
+render_gpu_found(
+	struct shell_render *render)
+{
+	/* Nothing waits any more. */
+	render->gpu_wait_ms = 0U;
+	render->gpu_retry_us = 0U;
+
+	/* The line that said why, answered once. */
+	if (render->gpu_said) {
+		render->gpu_said = 0;
+		fprintf(stderr, "browser: the swapchain is made again\n");
+	}
 }
 
 /*
