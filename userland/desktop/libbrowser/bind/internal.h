@@ -172,6 +172,8 @@ enum bind_interface_index {
 	BIND_HTML_TRACK_ELEMENT,
 	BIND_HTML_ULIST_ELEMENT,
 	BIND_HTML_UNKNOWN_ELEMENT,
+	BIND_ATTR,
+	BIND_NAMED_NODE_MAP,
 	BIND_INTERFACES
 };
 
@@ -511,6 +513,8 @@ extern const struct bind_interface bind_html_title_element_interface;
 extern const struct bind_interface bind_html_track_element_interface;
 extern const struct bind_interface bind_html_ulist_element_interface;
 extern const struct bind_interface bind_html_unknown_element_interface;
+extern const struct bind_interface bind_attr_interface;
+extern const struct bind_interface bind_named_node_map_interface;
 extern const struct bind_interface bind_html_canvas_element_interface;
 extern const struct bind_interface bind_html_label_element_interface;
 extern const struct bind_interface bind_html_meta_element_interface;
@@ -686,7 +690,7 @@ void bind_environment_release(struct bind_window *window);
 void bind_environment_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_environment_disconnect(struct bind_window *window);
 int bind_environment_checkpoint(struct bind_window *window, int *queued);
-int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, struct vm_string *old_value);
+int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_empty_node_list(struct bind_window *window, vm_value *result);
 int bind_environment_children_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
 int bind_environment_child_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *added, struct dom_node *removed);
@@ -789,12 +793,29 @@ int bind_create_tree_walker(struct vm_realm *realm, vm_value this_value, const v
 
 /* Script-created documents share checked namespace creation and binding snapshots. */
 int bind_create_element_ns(struct vm_realm *realm, struct dom_document *document, struct vm_string *uri, struct vm_string *qualified, struct dom_element **created);
+int bind_validate_and_extract(struct vm_realm *realm, struct vm_string *uri, struct vm_string *qualified, int attribute, struct vm_string **prefix, struct vm_string **local);
+
+/* Attr, NamedNodeMap and the Element methods that take or give attributes (attr.c). */
+int bind_named_node_map(struct vm_realm *realm, struct dom_element *element, vm_value *result);
+int bind_attribute_qualified(struct vm_realm *realm, const struct dom_attribute *attribute, struct vm_string **qualified);
+int bind_attribute_local_name_valid(const struct vm_string *name);
+int bind_get_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_get_attribute_node_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_remove_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* A legacy platform object's indices and names (collection.c). */
+int bind_legacy_index_key(vm_value key, uint32_t *index);
+int bind_legacy_name_visible(struct vm_object *object, vm_value key);
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Nodes (node.c). */
 int bind_wrap(struct bind_window *window, struct dom_node *node, vm_value *value);
 int bind_wrap_or_null(struct bind_window *window, struct dom_node *node, vm_value *value);
 struct dom_node *bind_node_of(vm_value value);
+int bind_interface_prototype(struct bind_window *window, struct dom_document *document, int index, struct vm_object **prototype);
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
 int bind_argument_node(struct vm_realm *realm, vm_value value, struct dom_node **node);
 int bind_text_content(const struct dom_node *node, struct wb_units *units);

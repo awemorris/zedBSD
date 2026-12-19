@@ -147,6 +147,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/insertion.c \
 	$(LIBBROWSER_DIR)/bind/mixin.c \
 	$(LIBBROWSER_DIR)/bind/element.c \
+	$(LIBBROWSER_DIR)/bind/attr.c \
 	$(LIBBROWSER_DIR)/bind/click.c \
 	$(LIBBROWSER_DIR)/bind/submit.c \
 	$(LIBBROWSER_DIR)/bind/html-reflection.c \

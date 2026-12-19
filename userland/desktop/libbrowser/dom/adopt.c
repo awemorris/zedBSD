@@ -105,6 +105,7 @@ adopt_tree(
 {
 	struct dom_node *child;
 	struct dom_element *element;
+	size_t index;
 	int status;
 
 	/* Native wrappers and cache identities remain intact while their current owner changes. */
@@ -129,6 +130,12 @@ adopt_tree(
 	/* Nested template content fragments follow their existing owner model without entering tree order. */
 	if (node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)node;
+
+		/* An Attr a script saw for an attribute belongs to the element's Document. */
+		for (index = 0; index < element->attribute_count; index++) {
+			if (element->attributes[index].attr != NULL)
+				element->attributes[index].attr->node.document = document;
+		}
 
 		/* Transfer template storage even though ordinary child traversal cannot reach it. */
 		if (element->content != NULL) {

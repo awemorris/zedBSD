@@ -504,7 +504,7 @@ static int environment_root(struct bind_window *window, struct vm_cell **slot);
 static int environment_mutation_options(struct vm_realm *realm, vm_value options, struct environment_mutation_settings *settings, struct vm_cell **filter);
 static int environment_mutation_boolean(struct vm_realm *realm, vm_value options, const char *name, int *present, int *enabled);
 static int environment_mutation_filter(struct vm_realm *realm, vm_value source, struct vm_cell **filter);
-static int environment_attribute_record(struct bind_window *window, struct environment_mutation_observer *observer, struct dom_element *element, struct vm_string *name, struct vm_string *old_value);
+static int environment_attribute_record(struct bind_window *window, struct environment_mutation_observer *observer, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static int environment_mutation_record(struct bind_window *window, struct environment_mutation_observer *observer, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
 static int environment_node_list(struct bind_window *window, struct dom_node *const *nodes, size_t count, vm_value *result);
 static int environment_base64_value(uint16_t unit);
@@ -619,6 +619,8 @@ bind_environment_attribute_mutation(
 	struct dom_document *document,
 	struct dom_element *element,
 	struct vm_string *name,
+	int ns,
+	struct vm_string *namespace_uri,
 	struct vm_string *old_value)
 {
 	struct bind_window *window;
@@ -628,7 +630,7 @@ bind_environment_attribute_mutation(
 	struct vm_string *wanted;
 	struct dom_node *target;
 	struct dom_node *ancestor;
-	struct vm_cell *roots[3];
+	struct vm_cell *roots[4];
 	size_t position;
 	unsigned index;
 	unsigned registered;
@@ -643,7 +645,8 @@ bind_environment_attribute_mutation(
 		return 0;
 
 	/* An image whose source changed loads it again, its load or error event to follow. */
-	if (element->ns == DOM_NS_HTML &&
+	if (ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
 	    vm_string_equal_ascii(name, "src")) {
@@ -653,7 +656,8 @@ bind_environment_attribute_mutation(
 	}
 
 	/* A media element whose source changed loads again (taking the attribute away does not). */
-	if (element->ns == DOM_NS_HTML &&
+	if (ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) &&
 	    window->host.media != NULL &&
 	    vm_string_equal_ascii(name, "src") &&
@@ -670,9 +674,12 @@ bind_environment_attribute_mutation(
 	roots[2] = NULL;
 	if (old_value != NULL)
 		roots[2] = &old_value->cell;
+	roots[3] = NULL;
+	if (namespace_uri != NULL)
+		roots[3] = &namespace_uri->cell;
 	registered = 0;
 	status = 0;
-	for (index = 0; index < 3U; index++) {
+	for (index = 0; index < 4U; index++) {
 		status = vm_heap_add_root(heap, &roots[index]);
 		if (status != 0)
 			break;
@@ -709,6 +716,10 @@ bind_environment_attribute_mutation(
 			if (!matched)
 				continue;
 
+			/* A filter names attributes of no namespace only. */
+			if (observer->attribute_filter != NULL && ns != DOM_NS_NONE)
+				continue;
+
 			/* A copied filter uses exact names; an empty list intentionally observes none. */
 			if (observer->attribute_filter != NULL) {
 				filter = (struct vm_object *)observer->attribute_filter;
@@ -728,7 +739,7 @@ bind_environment_attribute_mutation(
 			}
 
 			/* Only a complete payload enters the already owned microtask record array. */
-			status = environment_attribute_record(window, observer, element, name, old_value);
+			status = environment_attribute_record(window, observer, element, name, ns, namespace_uri, old_value);
 			if (status != 0)
 				break;
 		}
@@ -3943,12 +3954,15 @@ environment_attribute_record(
 	struct environment_mutation_observer *observer,
 	struct dom_element *element,
 	struct vm_string *name,
+	int ns,
+	struct vm_string *namespace_uri,
 	struct vm_string *old_value)
 {
 	struct vm_realm *realm;
 	struct vm_object *record;
 	struct vm_object *array;
-	struct vm_cell *roots[5];
+	struct vm_cell *roots[6];
+	const char *builtin;
 	vm_value target;
 	vm_value added;
 	vm_value removed;
@@ -3966,7 +3980,7 @@ environment_attribute_record(
 	registered = 0;
 	new_pending = 0;
 	status = 0;
-	for (index = 0; index < 5U; index++) {
+	for (index = 0; index < 6U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			break;
@@ -4044,8 +4058,20 @@ environment_attribute_record(
 			if (status != 0)
 				break;
 
-			/* The ordinary mutation path has no attribute namespace. */
-			status = js_builtin_value(realm, record, "attributeNamespace", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
+			/* The attribute's namespace: its own URI, the one its class implies, or none. */
+			value = VM_VALUE_NULL;
+			if (namespace_uri != NULL) {
+				value = vm_value_cell(namespace_uri);
+			} else {
+				builtin = dom_namespace_uri_ascii(ns);
+				if (builtin != NULL) {
+					status = bind_string(realm, builtin, &value);
+					if (status != 0)
+						break;
+					roots[5] = vm_value_as_cell(value);
+				}
+			}
+			status = js_builtin_value(realm, record, "attributeNamespace", value, VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				break;
 

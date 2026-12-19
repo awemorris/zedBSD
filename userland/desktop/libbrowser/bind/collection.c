@@ -208,11 +208,9 @@ const struct bind_interface bind_html_table_row_element_interface = {
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
 static int collection_this(struct vm_realm *realm, vm_value receiver, int list, struct collection_state **out);
 static struct dom_node *collection_next(struct collection_state *state, struct dom_node *node);
-static int collection_key_index(vm_value key, uint32_t *index);
 static int collection_matches(struct collection_state *state, struct dom_node *node);
 static struct dom_node *collection_index(struct collection_state *state, uint32_t index);
 static struct dom_node *collection_named(struct collection_state *state, struct vm_string *name);
-static int collection_visible(struct vm_object *object, vm_value key);
 static int collection_name_key(struct vm_heap *heap, struct vm_object *object, struct vm_string *name, struct wb_vector *keys);
 static struct dom_node *collection_root(struct collection_state *state);
 static int collection_name_matches(struct dom_node *node, struct vm_string *name);
@@ -856,8 +854,8 @@ collection_next(
 }
 
 /* Classifies all canonical uint32 indices even when the VM stores larger ones as strings. */
-static int
-collection_key_index(
+int
+bind_legacy_index_key(
 	vm_value key,
 	uint32_t *index)
 {
@@ -1106,8 +1104,8 @@ collection_named(
 }
 
 /* Real own expandos and prototype properties hide legacy names without invoking getters. */
-static int
-collection_visible(
+int
+bind_legacy_name_visible(
 	struct vm_object *object,
 	vm_value key)
 {
@@ -1153,7 +1151,7 @@ collection_get_own(
 
 	/* Supported indices take precedence; missing numeric indices never fall through to names. */
 	state = (struct collection_state *)vm_value_as_cell(object->internal);
-	is_index = collection_key_index(key, &index);
+	is_index = bind_legacy_index_key(key, &index);
 	attributes = VM_PROPERTY_CONFIGURABLE;
 	if (is_index) {
 		node = collection_index(state, index);
@@ -1170,7 +1168,7 @@ collection_get_own(
 		node = collection_named(state, (struct vm_string *)vm_value_as_cell(key));
 		if (node == NULL)
 			return 0;
-		visible = collection_visible(object, key);
+		visible = bind_legacy_name_visible(object, key);
 		if (visible <= 0)
 			return visible;
 	}
@@ -1215,7 +1213,7 @@ collection_name_key(
 	status = vm_key_from_string(heap, name, &key);
 	if (status != 0)
 		return status;
-	visible = collection_visible(object, key);
+	visible = bind_legacy_name_visible(object, key);
 	if (visible < 0)
 		return -visible;
 	if (!visible)
@@ -1337,7 +1335,7 @@ collection_define(
 	/* Every canonical numeric index refuses definition, even beyond the current list. */
 	*handled = 0;
 	*done = 0;
-	is_index = collection_key_index(key, &index);
+	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		*handled = 1;
 		return 0;
@@ -1387,7 +1385,7 @@ collection_delete(
 	*handled = 1;
 	*deleted = 1;
 	state = (struct collection_state *)vm_value_as_cell(object->internal);
-	is_index = collection_key_index(key, &index);
+	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		node = collection_index(state, index);
 		if (node != NULL)

@@ -238,7 +238,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_html_title_element_interface,
 	&bind_html_track_element_interface,
 	&bind_html_ulist_element_interface,
-	&bind_html_unknown_element_interface
+	&bind_html_unknown_element_interface,
+	&bind_attr_interface,
+	&bind_named_node_map_interface
 };
 
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax);

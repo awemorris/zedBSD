@@ -28,7 +28,6 @@ static int element_id_set(struct vm_realm *realm, vm_value this_value, const vm_
 static int element_class_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_class_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_attributes_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int element_attributes_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int element_title_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_title_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_lang_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -46,8 +45,6 @@ static int element_has_attribute(struct vm_realm *realm, vm_value this_value, co
 static int element_has_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_get_attribute_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_toggle_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int element_attribute_qualified(struct vm_realm *realm, const struct dom_attribute *attribute, struct vm_string **qualified);
-static int element_attribute_name_valid(const struct vm_string *name);
 static int element_get_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_has_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_find_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, struct dom_attribute **attribute);
@@ -75,11 +72,6 @@ static int script_async_get(struct vm_realm *realm, vm_value this_value, const v
 static int script_async_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_reflect_get(struct vm_realm *realm, vm_value this_value, const char *name, vm_value *result);
 static int element_reflect_set(struct vm_realm *realm, vm_value this_value, const char *name, const vm_value *args, unsigned count);
-
-/* Current attribute indices are virtual; the owning Element retains the map. */
-static const struct vm_native_operations element_attributes_native = {
-	element_attributes_get_own, NULL, NULL, NULL, NULL
-};
 
 /*
  * The attributes of Element, with the members of its mixins.  The table
@@ -129,6 +121,13 @@ static const struct bind_operation element_operations[] = {
 	{ "toggleAttribute", 1, element_toggle_attribute },
 	{ "getAttributeNS", 2, element_get_attribute_ns },
 	{ "hasAttributeNS", 2, element_has_attribute_ns },
+	{ "setAttributeNS", 3, bind_set_attribute_ns },
+	{ "removeAttributeNS", 2, bind_remove_attribute_ns },
+	{ "getAttributeNode", 1, bind_get_attribute_node },
+	{ "getAttributeNodeNS", 2, bind_get_attribute_node_ns },
+	{ "setAttributeNode", 1, bind_set_attribute_node },
+	{ "setAttributeNodeNS", 1, bind_set_attribute_node },
+	{ "removeAttributeNode", 1, bind_remove_attribute_node },
 	{ "getElementsByTagName", 1, bind_get_elements_by_tag_name },
 	{ "getElementsByClassName", 1, bind_get_elements_by_class_name },
 	{ "append", 0, bind_append },
@@ -358,7 +357,7 @@ element_this(
 	return 0;
 }
 
-/* Returns one saved wrapper whose indexed content follows current attributes. */
+/* Returns the element's NamedNodeMap, the same object each time. */
 static int
 element_attributes_get(
 	struct vm_realm *realm,
@@ -368,92 +367,23 @@ element_attributes_get(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct vm_object *wrapper;
-	struct vm_object *prototype;
-	struct vm_cell *root;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* The element. */
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	if (element->attributes_collection == NULL) {
-		root = &element->node.cell;
-		status = vm_heap_add_root(element->node.document->heap, &root);
-		if (status != 0)
-			return status;
-		prototype = realm->object_prototype;
-		if (element->node.document->view != NULL)
-			prototype = ((struct bind_window *)element->node.document->view)->realm->object_prototype;
-		wrapper = vm_object_create(element->node.document->heap, prototype);
-		if (wrapper != NULL) {
-			wrapper->kind = VM_KIND_PLATFORM;
-			wrapper->internal = vm_value_cell(element);
-			wrapper->native_operations = &element_attributes_native;
-			element->attributes_collection = wrapper;
-		}
-		vm_heap_remove_root(element->node.document->heap, &root);
-		if (wrapper == NULL)
-			return ENOMEM;
-	}
-	*result = vm_value_cell(element->attributes_collection);
+
+	/* Its map. */
+	status = bind_named_node_map(realm, element, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the map is reported. */
 	return 0;
-}
-
-/* Materializes one read-only indexed attribute view for the WPT read surface. */
-static int
-element_attributes_get_own(
-	struct vm_object *object,
-	vm_value key,
-	struct vm_property *property)
-{
-	struct dom_element *element;
-	struct dom_attribute *attribute;
-	struct vm_realm *realm;
-	struct vm_object *item;
-	struct vm_cell *root;
-	struct vm_string *name;
-	uint32_t index;
-	int status;
-
-	element = (struct dom_element *)vm_value_as_cell(object->internal);
-	if (!vm_value_is_array_index(key, &index)) {
-		if (!vm_value_is_string(key))
-			return 0;
-		name = (struct vm_string *)vm_value_as_cell(key);
-		if (!vm_string_equal_ascii(name, "length"))
-			return 0;
-		property->temporary = vm_value_number((double)element->attribute_count);
-		property->holder = object;
-		property->value = &property->temporary;
-		property->attributes = VM_PROPERTY_CONFIGURABLE;
-		return 1;
-	}
-	if ((size_t)index >= element->attribute_count)
-		return 0;
-	if (element->node.document->view == NULL)
-		return -EINVAL;
-	realm = ((struct bind_window *)element->node.document->view)->realm;
-	attribute = &element->attributes[index];
-	item = vm_object_create(element->node.document->heap, realm->object_prototype);
-	if (item == NULL)
-		return -ENOMEM;
-	root = &item->cell;
-	status = vm_heap_add_root(element->node.document->heap, &root);
-	if (status != 0)
-		return -status;
-	status = js_builtin_value(realm, item, "name", vm_value_cell(attribute->name), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, item, "value", vm_value_cell(attribute->value), VM_PROPERTY_DEFAULT);
-	vm_heap_remove_root(element->node.document->heap, &root);
-	if (status != 0)
-		return -status;
-	property->temporary = vm_value_cell(item);
-	property->holder = object;
-	property->value = &property->temporary;
-	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-	return 1;
 }
 
 /* Reports a qualified name, uppercasing HTML elements only within HTML Documents. */
@@ -1088,8 +1018,8 @@ element_get_attribute(
 	if (status != 0)
 		return status;
 
-	/* The attribute, if the element has it. */
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	/* The attribute whose qualified name this is, if the element has it. */
+	attribute = dom_element_find_attribute_qualified(element, name, 0);
 	if (attribute == NULL) {
 		*result = VM_VALUE_NULL;
 		return 0;
@@ -1110,6 +1040,7 @@ element_set_attribute(
 	vm_value *result)
 {
 	struct dom_element *element;
+	struct dom_attribute *attribute;
 	struct vm_string *name;
 	struct vm_string *value;
 	int status;
@@ -1132,6 +1063,15 @@ element_set_attribute(
 		return status;
 	}
 
+	/* An attribute of a namespace that this qualified name names takes the value in place. */
+	attribute = dom_element_find_attribute_qualified(element, name, 0);
+	if (attribute != NULL && attribute->ns != DOM_NS_NONE) {
+		status = dom_element_change_attribute(element, attribute, value);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
 	/* The element's attribute takes the value. */
 	status = dom_element_set_attribute(element, name, value);
 	if (status != 0)
@@ -1151,6 +1091,7 @@ element_remove_attribute(
 	vm_value *result)
 {
 	struct dom_element *element;
+	struct dom_attribute *attribute;
 	struct vm_string *name;
 	int status;
 
@@ -1163,10 +1104,13 @@ element_remove_attribute(
 	if (status != 0)
 		return status;
 
-	/* The attribute goes, if the element has it. */
-	status = dom_element_remove_attribute(element, name);
-	if (status != 0)
-		return status;
+	/* The attribute whose qualified name this is goes, if the element has it. */
+	attribute = dom_element_find_attribute_qualified(element, name, 0);
+	if (attribute != NULL) {
+		status = dom_element_remove_attribute_record(element, attribute);
+		if (status != 0)
+			return status;
+	}
 
 	/* Succeeded: the element does not have the attribute. */
 	return 0;
@@ -1195,7 +1139,7 @@ element_has_attribute(
 		return status;
 
 	/* Whether the element has it. */
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	attribute = dom_element_find_attribute_qualified(element, name, 0);
 	*result = VM_VALUE_FALSE;
 	if (attribute != NULL)
 		*result = VM_VALUE_TRUE;
@@ -1263,7 +1207,7 @@ element_get_attribute_names(
 
 	/* Each attribute's qualified name is appended in order. */
 	for (index = 0; index < element->attribute_count; index++) {
-		status = element_attribute_qualified(realm, &element->attributes[index], &qualified);
+		status = bind_attribute_qualified(realm, &element->attributes[index], &qualified);
 		if (status != 0)
 			break;
 		name_root = &qualified->cell;
@@ -1282,85 +1226,6 @@ element_get_attribute_names(
 	/* Succeeded: the list is reported. */
 	*result = vm_value_cell(array);
 	return 0;
-}
-
-/* Makes the qualified name of an attribute, with the prefix its serialization would give. */
-static int
-element_attribute_qualified(
-	struct vm_realm *realm,
-	const struct dom_attribute *attribute,
-	struct vm_string **qualified)
-{
-	struct vm_string *prefix;
-	struct vm_string *colon;
-	struct vm_string *joined;
-	struct vm_cell *roots[2];
-	const char *fixed;
-	unsigned registered;
-	int status;
-
-	/* The prefix a namespace implies, or the attribute's own. */
-	fixed = NULL;
-	prefix = NULL;
-	if (attribute->ns == DOM_NS_XML) {
-		fixed = "xml";
-	} else if (attribute->ns == DOM_NS_XLINK) {
-		fixed = "xlink";
-	} else if (attribute->ns == DOM_NS_XMLNS) {
-		if (!vm_string_equal_ascii(attribute->name, "xmlns"))
-			fixed = "xmlns";
-	} else if (attribute->ns != DOM_NS_NONE) {
-		prefix = attribute->prefix;
-	}
-
-	/* Without a prefix the local name is the qualified name. */
-	if (fixed == NULL && (prefix == NULL || prefix->length == 0)) {
-		*qualified = attribute->name;
-		return 0;
-	}
-
-	/* The prefix, the colon and the local name are joined. */
-	registered = 0U;
-	if (fixed != NULL) {
-		prefix = vm_string_from_utf8(realm->heap, fixed, strlen(fixed));
-		if (prefix == NULL)
-			return ENOMEM;
-	}
-	roots[0] = &prefix->cell;
-	status = vm_heap_add_root(realm->heap, &roots[0]);
-	if (status != 0)
-		return status;
-	registered++;
-	colon = vm_string_from_utf8(realm->heap, ":", 1U);
-	if (colon == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[1] = &colon->cell;
-	status = vm_heap_add_root(realm->heap, &roots[1]);
-	if (status != 0)
-		goto cleanup;
-	registered++;
-	joined = vm_string_concat(realm->heap, prefix, colon);
-	if (joined == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[0] = &joined->cell;
-	joined = vm_string_concat(realm->heap, joined, attribute->name);
-	if (joined == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	*qualified = joined;
-	status = 0;
-
-cleanup:
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-	return status;
 }
 
 /* Toggles an attribute, or forces its presence or absence, and reports whether it is present (toggleAttribute). */
@@ -1393,7 +1258,7 @@ element_toggle_attribute(
 	status = element_attribute_name(realm, element, js_argument(args, count, 0), &name);
 	if (status != 0)
 		return status;
-	if (!element_attribute_name_valid(name)) {
+	if (!bind_attribute_local_name_valid(name)) {
 		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
 		return status;
 	}
@@ -1401,7 +1266,7 @@ element_toggle_attribute(
 	/* An absent or undefined force leaves the choice to the attribute's presence. */
 	force = js_argument(args, count, 1);
 	forced = force != VM_VALUE_UNDEFINED;
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	attribute = dom_element_find_attribute_qualified(element, name, 0);
 
 	/* A present attribute goes unless force asks for it to stay. */
 	if (attribute != NULL) {
@@ -1449,37 +1314,6 @@ cleanup:
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 	return status;
-}
-
-/* Tells whether a string is a valid attribute local name: not empty, and none of ASCII white space, NUL, slash, equals or greater-than. */
-static int
-element_attribute_name_valid(
-	const struct vm_string *name)
-{
-	size_t index;
-	uint16_t unit;
-
-	/* A name has at least one character. */
-	if (name->length == 0)
-		return 0;
-
-	/* None of the characters the HTML syntax gives another meaning. */
-	for (index = 0; index < name->length; index++) {
-		unit = vm_string_at(name, index);
-		if (unit == 0 ||
-		    unit == '\t' ||
-		    unit == '\n' ||
-		    unit == '\f' ||
-		    unit == '\r' ||
-		    unit == ' ' ||
-		    unit == '/' ||
-		    unit == '=' ||
-		    unit == '>')
-			return 0;
-	}
-
-	/* Succeeded: the name is valid. */
-	return 1;
 }
 
 /* Reports the value of the attribute of a namespace and a local name, or null (getAttributeNS). */

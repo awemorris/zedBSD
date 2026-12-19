@@ -38,6 +38,7 @@
  */
 enum dom_node_type {
 	DOM_ELEMENT = 1,
+	DOM_ATTRIBUTE = 2,
 	DOM_TEXT = 3,
 	DOM_CDATA_SECTION = 4,
 	DOM_PROCESSING_INSTRUCTION = 7,
@@ -299,6 +300,20 @@ struct dom_attribute {
 	struct vm_string *value;
 	struct vm_string *namespace_uri;
 	int ns;
+	/* The Attr a script has seen for this record, or NULL (it lives as long as the element). */
+	struct dom_attr *attr;
+};
+
+/*
+ * An Attr node.  It has neither a parent nor children.  While owner is set,
+ * the owner's record holds the value; once the attribute is taken off its
+ * element (or before it is put on one), self does.  The name, prefix and
+ * namespaces of self never change during the Attr's life.
+ */
+struct dom_attr {
+	struct dom_node node;
+	struct dom_element *owner;
+	struct dom_attribute self;
 };
 
 /*
@@ -546,7 +561,7 @@ struct dom_document {
 	void *attribute_styled_context;
 	uint32_t compose_session;
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
-	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, struct vm_string *old_value);
+	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 };
 
 /* Separately allocated weak subscriptions own a token, never their GC context. */
@@ -672,6 +687,22 @@ int dom_is_node(const struct vm_cell *cell);
 int dom_element_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value);
 int dom_element_set_style_attribute(struct dom_element *element, struct vm_string *source, struct vm_string *value);
 int dom_element_remove_attribute(struct dom_element *element, struct vm_string *name);
+
+/* Attr nodes, and attributes of any namespace (node.c, attribute.c). */
+struct dom_attr *dom_attr_create(struct dom_document *document, int ns, struct vm_string *namespace_uri, struct vm_string *prefix, struct vm_string *name, struct vm_string *value);
+int dom_element_change_attribute(struct dom_element *element, struct dom_attribute *record, struct vm_string *value);
+int dom_element_remove_attribute_record(struct dom_element *element, struct dom_attribute *record);
+int dom_element_attach_attr(struct dom_element *element, struct dom_attr *attr, struct dom_attr **replaced);
+int dom_element_set_attribute_uri(struct dom_element *element, struct vm_string *uri, struct vm_string *prefix, struct vm_string *name, struct vm_string *value);
+int dom_element_remove_attribute_uri(struct dom_element *element, struct vm_string *uri, struct vm_string *name);
+int dom_namespace_id(const struct vm_string *uri);
+const char *dom_namespace_uri_ascii(int ns);
+struct dom_attribute *dom_attr_record(struct dom_attr *attr);
+int dom_attr_of(struct dom_element *element, struct dom_attribute *record, struct dom_attr **attr);
+int dom_attr_set_value(struct dom_attr *attr, struct vm_string *value);
+int dom_attribute_prefix(const struct dom_attribute *attribute, struct vm_string **prefix, const char **fixed);
+struct dom_attribute *dom_element_find_attribute_qualified(const struct dom_element *element, const struct vm_string *qualified, int fold);
+struct dom_attribute *dom_element_find_attribute_same(const struct dom_element *element, const struct dom_attribute *identity);
 int dom_text_set(struct dom_node *node, const uint16_t *units, size_t length);
 int dom_text_truncate(struct dom_node *node, size_t length);
 int dom_text_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);

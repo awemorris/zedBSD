@@ -24,6 +24,7 @@ static void element_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void character_data_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void character_data_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void doctype_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void attr_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A document, which refers to its children like any node. */
 static const struct vm_cell_type document_type = { "document", node_trace, document_finalize };
@@ -44,12 +45,15 @@ static const struct vm_cell_type character_data_type = { "character-data", chara
 /* A DOCTYPE node, which also refers to its strings. */
 static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL };
 
+/* An Attr, which also refers to its owner element and its names and value. */
+static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL };
+
 static void node_style_reset(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
 static struct dom_node *node_alloc(struct dom_document *document, const struct vm_cell_type *type, size_t size, int node_type);
 static struct dom_node *character_data_create(struct dom_document *document, int node_type, const uint16_t *units, size_t length);
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
-static int node_attribute_notify(struct dom_element *element, struct vm_string *name, struct vm_string *old_value);
+static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
 
 /*
@@ -248,6 +252,69 @@ dom_fragment_create(
 }
 
 /*
+ * Makes an Attr that is on no element: the name (an atom), prefix, namespace
+ * and value are those the attribute will have.
+ */
+struct dom_attr *
+dom_attr_create(
+	struct dom_document *document,
+	int ns,
+	struct vm_string *namespace_uri,
+	struct vm_string *prefix,
+	struct vm_string *name,
+	struct vm_string *value)
+{
+	struct dom_attr *attr;
+	struct vm_cell *roots[4];
+	unsigned index;
+	unsigned registered;
+	int error;
+
+	/* A collector during the allocation must retain every string the Attr will hold. */
+	roots[0] = &name->cell;
+	roots[1] = &value->cell;
+	roots[2] = NULL;
+	roots[3] = NULL;
+	if (prefix != NULL)
+		roots[2] = &prefix->cell;
+	if (namespace_uri != NULL)
+		roots[3] = &namespace_uri->cell;
+	registered = 0;
+	error = 0;
+	for (index = 0; index < 4U; index++) {
+		error = vm_heap_add_root(document->heap, &roots[index]);
+		if (error != 0)
+			break;
+		registered++;
+	}
+
+	/* Allocates the node's cell. */
+	attr = NULL;
+	if (error == 0)
+		attr = (struct dom_attr *)node_alloc(document, &attr_type, sizeof(*attr), DOM_ATTRIBUTE);
+
+	/* Records what the attribute is, while it belongs to no element. */
+	if (attr != NULL) {
+		attr->owner = NULL;
+		attr->self.name = name;
+		attr->self.prefix = prefix;
+		attr->self.value = value;
+		attr->self.namespace_uri = namespace_uri;
+		attr->self.ns = ns;
+		attr->self.attr = NULL;
+	}
+
+	/* The completed node traces the strings after these temporary roots leave. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(document->heap, &roots[registered]);
+	}
+
+	/* Succeeded (or failed to allocate: NULL). */
+	return attr;
+}
+
+/*
  * Appends a node as the last child of parent, taking it from where it was.
  */
 void
@@ -432,6 +499,7 @@ dom_element_add_attribute(
 	attribute->value = value;
 	attribute->namespace_uri = NULL;
 	attribute->ns = ns;
+	attribute->attr = NULL;
 	element->attribute_count++;
 
 	/* No-namespace additions outside a CSSOM update replace any prior precise inline model. */
@@ -523,6 +591,8 @@ dom_is_node(
 	if (cell->type == &character_data_type)
 		return 1;
 	if (cell->type == &doctype_type)
+		return 1;
+	if (cell->type == &attr_type)
 		return 1;
 
 	/* Another kind of cell. */
@@ -635,10 +705,6 @@ dom_element_remove_attribute(
 	struct vm_string *name)
 {
 	struct dom_attribute *attribute;
-	struct vm_string *old_name;
-	struct vm_string *old_value;
-	size_t index;
-	size_t after;
 	int error;
 
 	/* Removing an absent attribute has no mutation to report. */
@@ -646,22 +712,221 @@ dom_element_remove_attribute(
 	if (attribute == NULL)
 		return 0;
 
-	/* Array compaction and select-state updates allocate no VM cells before the hook roots these snapshots. */
-	old_name = attribute->name;
-	old_value = attribute->value;
-	index = (size_t)(attribute - element->attributes);
-	after = element->attribute_count - index - 1U;
-	memmove(&element->attributes[index], &element->attributes[index + 1U], after * sizeof(*attribute));
-	element->attribute_count--;
-	dom_select_attribute_changed(element, old_name, 1, 0);
-	node_attribute_changed(element, DOM_NS_NONE, old_name);
-
-	/* The retired strings are borrowed only until the hook establishes its temporary roots. */
-	error = node_attribute_notify(element, old_name, old_value);
+	/* The record goes, and an Attr a script saw for it takes its value. */
+	error = dom_element_remove_attribute_record(element, attribute);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the attribute is absent and its prior value was reported. */
+	return 0;
+}
+
+/*
+ * Takes one record (of any namespace) off an element.  An Attr a script
+ * saw for it becomes a free one that keeps the value.
+ */
+int
+dom_element_remove_attribute_record(
+	struct dom_element *element,
+	struct dom_attribute *record)
+{
+	struct dom_attr *attr;
+	struct vm_string *old_name;
+	struct vm_string *old_value;
+	struct vm_string *old_uri;
+	size_t index;
+	size_t after;
+	int old_ns;
+	int error;
+
+	/* The retired strings are borrowed only until the hook establishes its temporary roots. */
+	old_name = record->name;
+	old_value = record->value;
+	old_uri = record->namespace_uri;
+	old_ns = record->ns;
+
+	/* A saved Attr stops belonging to the element and keeps what the record held. */
+	attr = record->attr;
+	if (attr != NULL) {
+		attr->self = *record;
+		attr->self.attr = NULL;
+		attr->owner = NULL;
+	}
+
+	/* Array compaction and select-state updates allocate no VM cells before the hook roots these snapshots. */
+	index = (size_t)(record - element->attributes);
+	after = element->attribute_count - index - 1U;
+	memmove(&element->attributes[index], &element->attributes[index + 1U], after * sizeof(*record));
+	element->attribute_count--;
+	if (old_ns == DOM_NS_NONE)
+		dom_select_attribute_changed(element, old_name, 1, 0);
+	node_attribute_changed(element, old_ns, old_name);
+
+	/* The retired strings are borrowed only until the hook establishes its temporary roots. */
+	error = node_attribute_notify(element, old_name, old_ns, old_uri, old_value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute is absent and its prior value was reported. */
+	return 0;
+}
+
+/*
+ * Gives an existing record a new value, and reports the change.
+ */
+int
+dom_element_change_attribute(
+	struct dom_element *element,
+	struct dom_attribute *record,
+	struct vm_string *value)
+{
+	struct vm_string *name;
+	struct vm_string *uri;
+	struct vm_string *old_value;
+	int ns;
+	int error;
+
+	/* These native value, select-state and generation updates allocate no VM cells. */
+	name = record->name;
+	uri = record->namespace_uri;
+	ns = record->ns;
+	old_value = record->value;
+	record->value = value;
+	if (ns == DOM_NS_NONE)
+		dom_select_attribute_changed(element, name, 1, 1);
+	node_attribute_changed(element, ns, name);
+
+	/* The retired value is borrowed only until the hook establishes its temporary roots. */
+	error = node_attribute_notify(element, name, ns, uri, old_value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record holds the value and every observer heard of it. */
+	return 0;
+}
+
+/*
+ * Puts an Attr on an element (DOM's "set an attribute"): the attribute of the
+ * same name that the element has leaves it, and that one's Attr is reported
+ * through replaced (NULL when the element had none).
+ */
+int
+dom_element_attach_attr(
+	struct dom_element *element,
+	struct dom_attr *attr,
+	struct dom_attr **replaced)
+{
+	struct dom_attribute *existing;
+	struct dom_attribute *record;
+	struct dom_attr *old;
+	struct vm_string *old_value;
+	size_t index;
+	int error;
+
+	/* An Attr that is on another element cannot also be on this one. */
+	*replaced = NULL;
+	if (attr->owner != NULL) {
+		if (attr->owner != element)
+			return EBUSY;
+
+		/* Setting it on its own element is no change. */
+		*replaced = attr;
+		return 0;
+	}
+
+	/* The element follows the Document the Attr is made in. */
+	attr->node.document = element->node.document;
+
+	/* The attribute that has the same expanded name is the one that leaves. */
+	existing = dom_element_find_attribute_same(element, &attr->self);
+	if (existing != NULL) {
+		/* The Attr for the leaving record is made first, since that can fail. */
+		index = (size_t)(existing - element->attributes);
+		error = dom_attr_of(element, existing, &old);
+		if (error != 0)
+			return error;
+
+		/* The record is taken again, since the allocation may have come between. */
+		existing = &element->attributes[index];
+		old_value = existing->value;
+		old->self = *existing;
+		old->self.attr = NULL;
+		old->owner = NULL;
+
+		/* The record becomes the new Attr's. */
+		*existing = attr->self;
+		existing->attr = attr;
+		attr->owner = element;
+		if (existing->ns == DOM_NS_NONE)
+			dom_select_attribute_changed(element, existing->name, 1, 1);
+		node_attribute_changed(element, existing->ns, existing->name);
+		*replaced = old;
+		error = node_attribute_notify(element, existing->name, existing->ns, existing->namespace_uri, old_value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the new Attr is on the element. */
+		return 0;
+	}
+
+	/* A new attribute is the element's last. */
+	error = dom_element_add_attribute(element, attr->self.ns, attr->self.prefix, attr->self.name, attr->self.value);
+	if (error != 0)
+		return error;
+	record = &element->attributes[element->attribute_count - 1U];
+	record->namespace_uri = attr->self.namespace_uri;
+	record->attr = attr;
+	attr->owner = element;
+
+	/* The addition is reported, with no earlier value. */
+	error = node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new Attr is on the element. */
+	return 0;
+}
+
+/*
+ * Sets the attribute of a namespace (NULL or empty for none) and a local
+ * name (an atom), adding it with the prefix when the element does not have it.
+ */
+int
+dom_element_set_attribute_uri(
+	struct dom_element *element,
+	struct vm_string *uri,
+	struct vm_string *prefix,
+	struct vm_string *name,
+	struct vm_string *value)
+{
+	struct dom_attribute *record;
+	int error;
+
+	/* Namespace absence and the empty URI are the same expanded-name identity. */
+	if (uri != NULL) {
+		if (uri->length == 0)
+			uri = NULL;
+	}
+
+	/* An existing attribute keeps its prefix and takes only the value. */
+	record = dom_element_find_attribute_uri(element, uri, name);
+	if (record != NULL) {
+		error = dom_element_change_attribute(element, record, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Otherwise the attribute is added, and the addition reported. */
+	error = dom_element_add_attribute_uri(element, uri, prefix, name, value);
+	if (error != 0)
+		return error;
+	record = &element->attributes[element->attribute_count - 1U];
+	error = node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute is set. */
 	return 0;
 }
 
@@ -1107,7 +1372,38 @@ element_trace(
 			vm_heap_mark(heap, &element->attributes[index].prefix->cell);
 		if (element->attributes[index].namespace_uri != NULL)
 			vm_heap_mark(heap, &element->attributes[index].namespace_uri->cell);
+
+		/* An Attr a script has seen lives as long as the element does. */
+		if (element->attributes[index].attr != NULL)
+			vm_heap_mark(heap, &element->attributes[index].attr->node.cell);
 	}
+}
+
+/* Marks what an Attr refers to: its owner and the strings of its own record. */
+static void
+attr_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct dom_attr *attr;
+
+	/* Marks the links every node has. */
+	node_trace(heap, cell);
+
+	/* The owner element, while the Attr is on one. */
+	attr = (struct dom_attr *)cell;
+	if (attr->owner != NULL)
+		vm_heap_mark(heap, &attr->owner->node.cell);
+
+	/* The strings of the Attr's own record. */
+	if (attr->self.name != NULL)
+		vm_heap_mark(heap, &attr->self.name->cell);
+	if (attr->self.value != NULL)
+		vm_heap_mark(heap, &attr->self.value->cell);
+	if (attr->self.prefix != NULL)
+		vm_heap_mark(heap, &attr->self.prefix->cell);
+	if (attr->self.namespace_uri != NULL)
+		vm_heap_mark(heap, &attr->self.namespace_uri->cell);
 }
 
 /* Frees the attribute array of a dead element. */
@@ -1390,7 +1686,7 @@ node_set_attribute(
 	*committed = 1;
 
 	/* The ordinary commit is complete, including a same-value assignment. */
-	error = node_attribute_notify(element, name, old_value);
+	error = node_attribute_notify(element, name, DOM_NS_NONE, NULL, old_value);
 	if (error != 0)
 		return error;
 
@@ -1403,6 +1699,8 @@ static int
 node_attribute_notify(
 	struct dom_element *element,
 	struct vm_string *name,
+	int ns,
+	struct vm_string *namespace_uri,
 	struct vm_string *old_value)
 {
 	struct dom_document *document;
@@ -1410,7 +1708,9 @@ node_attribute_notify(
 	int is_style;
 
 	/* External style changes reparse even when the exact serialized string object is assigned again. */
-	is_style = vm_string_equal_ascii(name, "style");
+	is_style = 0;
+	if (ns == DOM_NS_NONE)
+		is_style = vm_string_equal_ascii(name, "style");
 	if (is_style &&
 	    !element->inline_style_updating)
 		element->inline_style_source = NULL;
@@ -1421,7 +1721,7 @@ node_attribute_notify(
 		return 0;
 
 	/* The hook must root every borrowed snapshot before performing a VM allocation. */
-	error = document->attribute_changed(document, element, name, old_value);
+	error = document->attribute_changed(document, element, name, ns, namespace_uri, old_value);
 	if (error != 0)
 		return error;
 

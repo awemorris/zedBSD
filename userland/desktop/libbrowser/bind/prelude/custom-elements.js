@@ -67,7 +67,7 @@
         attributes = element.attributes;
         for (i = 0; i < attributes.length; i++) {
           a = attributes[i];
-          if (definition.observedAttributes.indexOf(a.name) >= 0) callback(element, 'attributeChangedCallback', [a.name, null, a.value, null]);
+          if (definition.observedAttributes.indexOf(a.localName) >= 0) callback(element, 'attributeChangedCallback', [a.localName, null, a.value, a.namespaceURI]);
         }
       }
       if (element.isConnected) callback(element, 'connectedCallback', []);
@@ -97,7 +97,7 @@
         if (r.type === 'attributes') {
           n = r.target;
           if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
-            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, n.getAttribute(r.attributeName), null]);
+            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);
           continue;
         }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1 && !r.removedNodes[j].isConnected) disconnectedTree(r.removedNodes[j]);

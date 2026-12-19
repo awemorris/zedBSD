@@ -41,6 +41,8 @@ static int document_default_view(struct vm_realm *realm, vm_value this_value, co
 static int document_get_element_by_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_element_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_create_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_create_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_import_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_adopt_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_element_name_valid(const struct vm_string *name);
@@ -118,6 +120,8 @@ static const struct bind_operation document_operations[] = {
 	{ "getElementsByClassName", 1, bind_get_elements_by_class_name },
 	{ "createElement", 1, document_create_element },
 	{ "createElementNS", 2, document_create_element_ns },
+	{ "createAttribute", 1, document_create_attribute },
+	{ "createAttributeNS", 2, document_create_attribute_ns },
 	{ "importNode", 1, document_import_node },
 	{ "adoptNode", 1, document_adopt_node },
 	{ "createTextNode", 1, document_create_text_node },
@@ -140,6 +144,152 @@ static const struct bind_operation document_operations[] = {
 };
 
 /*
+ * Checks a namespace and a qualified name, and splits the name (DOM's "validate and extract").
+ *
+ * The prefix is what precedes the first colon (NULL without one) and the local name what lies
+ * between that colon and the next one (or the end).  Both come back as atoms nothing holds yet:
+ * the caller roots them before its next allocation.  The caller roots uri and qualified.
+ */
+int
+bind_validate_and_extract(
+	struct vm_realm *realm,
+	struct vm_string *uri,
+	struct vm_string *qualified,
+	int attribute,
+	struct vm_string **prefix_out,
+	struct vm_string **local_out)
+{
+	struct vm_string *prefix;
+	struct vm_string *local;
+	struct vm_cell *prefix_root;
+	struct wb_units units;
+	size_t colon;
+	size_t end;
+	int ns;
+	int valid;
+	int xml_prefix;
+	int xmlns_name;
+	int status;
+
+	/* Copies both string representations into checked UTF-16 slice storage. */
+	*prefix_out = NULL;
+	*local_out = NULL;
+	wb_units_init(&units);
+	status = vm_string_append_units(qualified, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The first colon separates the prefix from the remaining local name. */
+	prefix = NULL;
+	for (colon = 0; colon < units.length; colon++) {
+		if (units.data[colon] == ':')
+			break;
+	}
+
+	/* The local name runs to the next colon, or to the end. */
+	end = units.length;
+	if (colon < units.length) {
+		for (end = colon + 1U; end < units.length; end++) {
+			if (units.data[end] == ':')
+				break;
+		}
+	}
+
+	/* Allocates and checks each name slice before consuming its contents. */
+	prefix_root = NULL;
+	if (colon < units.length) {
+		prefix = vm_atom_from_units(realm->heap, units.data, colon);
+		if (prefix == NULL) {
+			wb_units_release(&units);
+			return ENOMEM;
+		}
+
+		/* The prefix survives allocation of the local-name atom. */
+		prefix_root = &prefix->cell;
+		status = vm_heap_add_root(realm->heap, &prefix_root);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		local = vm_atom_from_units(realm->heap, units.data + colon + 1U, end - colon - 1U);
+	} else {
+		local = vm_atom_from_units(realm->heap, units.data, units.length);
+	}
+
+	/* Name atoms now own their data independently of temporary slice storage. */
+	wb_units_release(&units);
+	if (prefix_root != NULL)
+		vm_heap_remove_root(realm->heap, &prefix_root);
+	if (local == NULL)
+		return ENOMEM;
+
+	/* Prefix syntax errors precede local-name and namespace-binding errors. */
+	if (prefix != NULL) {
+		valid = document_prefix_valid(prefix);
+		if (!valid) {
+			status = bind_throw_dom(realm, "InvalidCharacterError", "The namespace prefix is not valid.");
+			return status;
+		}
+	}
+
+	/* Rejects malformed local names before checking reserved namespace bindings. */
+	if (attribute) {
+		valid = bind_attribute_local_name_valid(local);
+	} else {
+		valid = document_element_name_valid(local);
+	}
+	if (!valid) {
+		status = bind_throw_dom(realm, "InvalidCharacterError", "The local name is not valid.");
+		return status;
+	}
+
+	/* A nonempty prefix cannot be bound to a missing namespace. */
+	ns = document_namespace_id(uri);
+	if (prefix != NULL && ns == DOM_NS_NONE) {
+		status = bind_throw_dom(realm, "NamespaceError", "A prefix requires a namespace.");
+		return status;
+	}
+
+	/* The xml prefix is reserved for the exact XML namespace URI. */
+	xml_prefix = 0;
+	if (prefix != NULL)
+		xml_prefix = vm_string_equal_ascii(prefix, "xml");
+
+	/* A reserved XML prefix cannot name any unrelated namespace. */
+	if (xml_prefix && ns != DOM_NS_XML) {
+		status = bind_throw_dom(realm, "NamespaceError", "The xml prefix requires the XML namespace.");
+		return status;
+	}
+
+	/* The xmlns name or prefix is reserved for the XMLNS namespace URI. */
+	xmlns_name = vm_string_equal_ascii(qualified, "xmlns");
+	if (prefix != NULL) {
+		valid = vm_string_equal_ascii(prefix, "xmlns");
+		if (valid)
+			xmlns_name = 1;
+	}
+
+	/* Namespace declarations cannot be represented in an unrelated namespace. */
+	if (xmlns_name && ns != DOM_NS_XMLNS) {
+		status = bind_throw_dom(realm, "NamespaceError", "The xmlns name requires the XMLNS namespace.");
+		return status;
+	}
+
+	/* The XMLNS namespace is reserved exclusively for xmlns names. */
+	if (ns == DOM_NS_XMLNS && !xmlns_name) {
+		status = bind_throw_dom(realm, "NamespaceError", "The XMLNS namespace requires the xmlns name.");
+		return status;
+	}
+
+	/* Succeeded: the checked names are reported. */
+	*prefix_out = prefix;
+	*local_out = local;
+	return 0;
+}
+
+/*
  * Creates a namespaced element from already-converted namespace and name strings.
  *
  * Both Document creation APIs use the same validation before exposing any node.
@@ -156,13 +306,8 @@ bind_create_element_ns(
 	struct vm_string *prefix;
 	struct vm_string *local;
 	struct vm_cell *roots[4];
-	struct wb_units units;
-	size_t colon;
 	unsigned registered;
 	int ns;
-	int valid;
-	int xml_prefix;
-	int xmlns_name;
 	int status;
 
 	/* Retains caller strings and the new name slices until the element owns them. */
@@ -180,104 +325,17 @@ bind_create_element_ns(
 		registered++;
 	}
 
-	/* Copies both string representations into checked UTF-16 slice storage. */
-	wb_units_init(&units);
-	status = vm_string_append_units(qualified, &units);
-	if (status != 0) {
-		wb_units_release(&units);
+	/* The names are checked and split exactly as an attribute's are, except for the local name's syntax. */
+	status = bind_validate_and_extract(realm, uri, qualified, 0, &prefix, &local);
+	if (status != 0)
 		goto cleanup;
-	}
-
-	/* The first colon separates the prefix from the remaining local name. */
-	prefix = NULL;
-	local = qualified;
-	for (colon = 0; colon < units.length; colon++) {
-		if (units.data[colon] == ':')
-			break;
-	}
-
-	/* Allocates and checks each name slice before consuming its contents. */
-	if (colon < units.length) {
-		prefix = vm_atom_from_units(realm->heap, units.data, colon);
-		if (prefix == NULL) {
-			wb_units_release(&units);
-			status = ENOMEM;
-			goto cleanup;
-		}
-
-		/* The prefix survives allocation of the local-name atom. */
-		roots[2] = &prefix->cell;
-
-		/* The local name excludes the separator but preserves all later code units. */
-		local = vm_atom_from_units(realm->heap, units.data + colon + 1U, units.length - colon - 1U);
-		if (local == NULL) {
-			wb_units_release(&units);
-			status = ENOMEM;
-			goto cleanup;
-		}
-
-		/* The local name survives validation and native element allocation. */
-		roots[3] = &local->cell;
-	}
-
-	/* Name atoms now own their data independently of temporary slice storage. */
-	wb_units_release(&units);
-
-	/* Prefix syntax errors precede local-name and namespace-binding errors. */
-	if (prefix != NULL) {
-		valid = document_prefix_valid(prefix);
-		if (!valid) {
-			status = bind_throw_dom(realm, "InvalidCharacterError", "The namespace prefix is not valid.");
-			goto cleanup;
-		}
-	}
-
-	/* Rejects malformed local names before checking reserved namespace bindings. */
-	valid = document_element_name_valid(local);
-	if (!valid) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "The local name is not valid.");
-		goto cleanup;
-	}
-
-	/* A nonempty prefix cannot be bound to a missing namespace. */
-	ns = document_namespace_id(uri);
-	if (prefix != NULL && ns == DOM_NS_NONE) {
-		status = bind_throw_dom(realm, "NamespaceError", "A prefix requires a namespace.");
-		goto cleanup;
-	}
-
-	/* The xml prefix is reserved for the exact XML namespace URI. */
-	xml_prefix = 0;
+	roots[2] = NULL;
 	if (prefix != NULL)
-		xml_prefix = vm_string_equal_ascii(prefix, "xml");
-
-	/* A reserved XML prefix cannot name any unrelated namespace. */
-	if (xml_prefix && ns != DOM_NS_XML) {
-		status = bind_throw_dom(realm, "NamespaceError", "The xml prefix requires the XML namespace.");
-		goto cleanup;
-	}
-
-	/* The xmlns name or prefix is reserved for the XMLNS namespace URI. */
-	xmlns_name = vm_string_equal_ascii(qualified, "xmlns");
-	if (prefix != NULL) {
-		valid = vm_string_equal_ascii(prefix, "xmlns");
-		if (valid)
-			xmlns_name = 1;
-	}
-
-	/* Namespace declarations cannot be represented in an unrelated namespace. */
-	if (xmlns_name && ns != DOM_NS_XMLNS) {
-		status = bind_throw_dom(realm, "NamespaceError", "The xmlns name requires the XMLNS namespace.");
-		goto cleanup;
-	}
-
-	/* The XMLNS namespace is reserved exclusively for xmlns names. */
-	if (ns == DOM_NS_XMLNS && !xmlns_name) {
-		status = bind_throw_dom(realm, "NamespaceError", "The XMLNS namespace requires the xmlns name.");
-		goto cleanup;
-	}
+		roots[2] = &prefix->cell;
+	roots[3] = &local->cell;
 
 	/* Records the complete namespace identity before allocating its wrapper. */
+	ns = document_namespace_id(uri);
 	element = dom_element_create(document, ns, local, prefix);
 	if (element == NULL) {
 		status = ENOMEM;
@@ -1965,6 +2023,7 @@ document_adopt_node(
 	struct dom_document *document;
 	struct dom_node *node;
 	struct dom_node *parent;
+	struct dom_attr *attr;
 	struct vm_cell *node_root;
 	int status;
 
@@ -1999,7 +2058,14 @@ document_adopt_node(
 	status = vm_heap_add_root(realm->heap, &node_root);
 	if (status != 0)
 		return status;
-	status = dom_adopt(document, node);
+	status = 0;
+	if (node->type == DOM_ATTRIBUTE && ((struct dom_attr *)node)->owner != NULL) {
+		/* An Attr on an element leaves it first, as the removal of any attribute is reported. */
+		attr = (struct dom_attr *)node;
+		status = dom_element_remove_attribute_record(attr->owner, dom_attr_record(attr));
+	}
+	if (status == 0)
+		status = dom_adopt(document, node);
 	if (status == 0 && parent != NULL)
 		status = bind_environment_child_mutation(window, parent, NULL, node);
 	vm_heap_remove_root(realm->heap, &node_root);
@@ -2081,6 +2147,184 @@ document_create_element_ns(
 		return status;
 
 	/* Succeeded: the owner Document's namespaced element is available. */
+	return 0;
+}
+
+/* Makes an Attr on no element (createAttribute); an HTML document folds the name to lower case. */
+static int
+document_create_attribute(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_attr *attr;
+	struct vm_string *name;
+	struct vm_string *value;
+	struct vm_cell *name_root;
+	struct vm_cell *attr_root;
+	vm_value empty;
+	int lower;
+	int valid;
+	int status;
+
+	/* The document and the name, which the DOM requires. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "createAttribute requires an argument.");
+		return status;
+	}
+
+	/* Only HTML documents fold their local names. */
+	lower = 0;
+	if (document->content == DOM_CONTENT_HTML)
+		lower = 1;
+	status = bind_to_atom(realm, args[0], lower, &name);
+	if (status != 0)
+		return status;
+
+	/* A name the syntax cannot carry makes no attribute. */
+	valid = bind_attribute_local_name_valid(name);
+	if (!valid) {
+		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
+		return status;
+	}
+
+	/* The new Attr starts with the empty value. */
+	name_root = &name->cell;
+	status = vm_heap_add_root(document->heap, &name_root);
+	if (status != 0)
+		return status;
+	status = bind_string(realm, "", &empty);
+	if (status != 0) {
+		vm_heap_remove_root(document->heap, &name_root);
+		return status;
+	}
+	value = (struct vm_string *)vm_value_as_cell(empty);
+	attr = dom_attr_create(document, DOM_NS_NONE, NULL, NULL, name, value);
+	vm_heap_remove_root(document->heap, &name_root);
+	if (attr == NULL)
+		return ENOMEM;
+
+	/* Its object. */
+	attr_root = &attr->node.cell;
+	status = vm_heap_add_root(document->heap, &attr_root);
+	if (status != 0)
+		return status;
+	status = bind_wrap(bind_window_of(realm), &attr->node, result);
+	vm_heap_remove_root(document->heap, &attr_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Attr is made. */
+	return 0;
+}
+
+/* Makes an Attr of an exact namespace, prefix and case-preserving local name (createAttributeNS). */
+static int
+document_create_attribute_ns(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_attr *attr;
+	struct vm_string *uri;
+	struct vm_string *qualified;
+	struct vm_string *prefix;
+	struct vm_string *local;
+	struct vm_string *value;
+	struct vm_cell *roots[5];
+	vm_value given;
+	vm_value empty;
+	unsigned registered;
+	int ns;
+	int status;
+
+	/* Receiver branding precedes argument conversion or creation side effects. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	if (count < 2U) {
+		status = vm_throw_type_error(realm, "createAttributeNS requires two arguments.");
+		return status;
+	}
+
+	/* Nullable namespace conversion runs before qualified-name conversion. */
+	uri = NULL;
+	given = args[0];
+	if (given != VM_VALUE_NULL && given != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, given, &uri);
+		if (status != 0)
+			return status;
+		if (uri->length == 0)
+			uri = NULL;
+	}
+
+	/* Every value the creation needs is retained until the Attr holds it. */
+	roots[0] = NULL;
+	if (uri != NULL)
+		roots[0] = &uri->cell;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	roots[3] = NULL;
+	roots[4] = NULL;
+	registered = 0;
+	while (registered < 5U) {
+		status = vm_heap_add_root(document->heap, &roots[registered]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* Namespaced names retain their case instead of applying HTML ASCII folding. */
+	status = bind_to_string(realm, args[1], &qualified);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &qualified->cell;
+
+	/* The names are checked and split. */
+	status = bind_validate_and_extract(realm, uri, qualified, 1, &prefix, &local);
+	if (status != 0)
+		goto cleanup;
+	roots[2] = NULL;
+	if (prefix != NULL)
+		roots[2] = &prefix->cell;
+	roots[3] = &local->cell;
+
+	/* The new Attr starts with the empty value. */
+	status = bind_string(realm, "", &empty);
+	if (status != 0)
+		goto cleanup;
+	value = (struct vm_string *)vm_value_as_cell(empty);
+	roots[4] = &value->cell;
+	ns = document_namespace_id(uri);
+	attr = dom_attr_create(document, ns, uri, prefix, local, value);
+	if (attr == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Its object. */
+	roots[4] = &attr->node.cell;
+	status = bind_wrap(bind_window_of(realm), &attr->node, result);
+
+cleanup:
+	/* No temporary root outlives this call. */
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(document->heap, &roots[registered]);
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Attr is made. */
 	return 0;
 }
 
