@@ -347,6 +347,8 @@ vm_heap_collect(
 	heap->threshold = heap->live_bytes;
 	if (heap->threshold < HEAP_MIN_THRESHOLD)
 		heap->threshold = HEAP_MIN_THRESHOLD;
+	if (heap->stress)
+		heap->threshold = 0;
 	heap->allocated_since = 0;
 	heap->collections++;
 
@@ -581,6 +583,28 @@ vm_heap_find_cell(
 }
 
 /*
+ * Makes every allocation collect first (on), or goes back to the usual
+ * thresholds (off); a test uses it to meet the collector at every point.
+ */
+void
+vm_heap_set_stress(
+	struct vm_heap *heap,
+	int on)
+{
+	/* The threshold of zero makes the next allocation collect, and each collection keeps it there. */
+	heap->stress = on != 0;
+	if (heap->stress) {
+		heap->threshold = 0;
+		return;
+	}
+
+	/* Back to the usual threshold. */
+	heap->threshold = heap->live_bytes;
+	if (heap->threshold < HEAP_MIN_THRESHOLD)
+		heap->threshold = HEAP_MIN_THRESHOLD;
+}
+
+/*
  * Reports the heap's counts.
  */
 void
@@ -594,6 +618,7 @@ vm_heap_stats(
 	stats->heap_bytes = heap->block_count * (size_t)VM_BLOCK_SIZE;
 	stats->collections = heap->collections;
 	stats->freed_cells = heap->freed_cells;
+	stats->large_cells = heap->large_count;
 }
 
 /*

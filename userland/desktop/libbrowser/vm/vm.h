@@ -371,6 +371,7 @@ struct vm_heap_stats {
 	size_t heap_bytes;
 	size_t collections;
 	size_t freed_cells;
+	size_t large_cells;
 };
 
 /*
@@ -641,6 +642,7 @@ void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
+void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
 int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
@@ -696,6 +698,7 @@ int vm_string_append_units(const struct vm_string *string, struct wb_units *unit
 /* Atoms (atom.c). */
 struct vm_string *vm_atom(struct vm_heap *heap, struct vm_string *string);
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
+struct vm_string *vm_string_from_unit(struct vm_heap *heap, uint16_t unit);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 

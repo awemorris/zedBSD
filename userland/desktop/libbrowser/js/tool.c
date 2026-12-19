@@ -34,6 +34,10 @@ static void tool_report_job(struct vm_realm *realm, vm_value exception, void *co
 static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, struct js_syntax_error *error);
 static int tool_dump_unit(const struct vm_code *code, struct wb_buffer *out);
 static int tool_read(const char *path, struct wb_units *units);
+static int tool_define_hooks(struct vm_realm *realm);
+static int tool_hook_gc(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_stress(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_stats(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Runs a JavaScript file, or writes its syntax tree or its code, as the
@@ -185,6 +189,8 @@ tool_run(
 	status = js_install_builtins(realm);
 	if (status == 0)
 		status = js_define_print(realm);
+	if (status == 0)
+		status = tool_define_hooks(realm);
 	if (status != 0) {
 		fprintf(stderr, "browser: cannot make a realm: %s\n", wb_os_error_text(status));
 		vm_realm_destroy(realm);
@@ -214,6 +220,140 @@ tool_run(
 		return exit_status;
 
 	/* Succeeded: the script ran to its end. */
+	return 0;
+}
+
+/* Defines one native function as a global of the realm (not enumerable, like the built-ins). */
+static int
+tool_define_hook(
+	struct vm_realm *realm,
+	const char *name,
+	unsigned arity,
+	vm_native native)
+{
+	struct vm_function *function;
+	vm_value key;
+	int error;
+
+	/* The native function and its key. */
+	function = vm_function_create_native(realm, name, arity, native);
+	if (function == NULL)
+		return ENOMEM;
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+
+	/* The global property. */
+	error = vm_object_define(realm->heap, realm->global, key, vm_value_cell(function),
+	    VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	return error;
+}
+
+/*
+ * Defines the functions a heap test script uses: gc() collects, gcstress(on)
+ * makes every allocation collect first, and heapstats() reports the heap.
+ */
+static int
+tool_define_hooks(
+	struct vm_realm *realm)
+{
+	int error;
+
+	/* Each hook is a global function. */
+	error = tool_define_hook(realm, "gc", 0, tool_hook_gc);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcstress", 1, tool_hook_stress);
+	if (error == 0)
+		error = tool_define_hook(realm, "heapstats", 0, tool_hook_stats);
+	return error;
+}
+
+/* gc(): collects the heap. */
+static int
+tool_hook_gc(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A full collection. */
+	vm_heap_collect(realm->heap);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* gcstress(on): every allocation collects first while on is true. */
+static int
+tool_hook_stress(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+
+	/* The switch. */
+	vm_heap_set_stress(realm->heap, count > 0 && vm_to_boolean(args[0]));
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* heapstats(): an object with the heap's live_bytes, live_cells, collections and large_cells. */
+static int
+tool_hook_stats(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	static const char *const names[4] = { "live_bytes", "live_cells", "collections", "large_cells" };
+	struct vm_heap_stats stats;
+	struct vm_object *object;
+	struct vm_cell *root;
+	vm_value key;
+	double values[4];
+	int error;
+	int index;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The counts, before the object's own cells change them. */
+	vm_heap_stats(realm->heap, &stats);
+	values[0] = (double)stats.live_bytes;
+	values[1] = (double)stats.live_cells;
+	values[2] = (double)stats.collections;
+	values[3] = (double)stats.large_cells;
+
+	/* The object, kept while its keys are made. */
+	object = vm_object_create(realm->heap, realm->object_prototype);
+	if (object == NULL)
+		return ENOMEM;
+	root = &object->cell;
+	if (vm_heap_add_root(realm->heap, &root) != 0)
+		return ENOMEM;
+	error = 0;
+	for (index = 0; error == 0 && index < 4; index++) {
+		key = vm_key_from_ascii(realm->heap, names[index]);
+		if (key == VM_VALUE_EMPTY)
+			error = ENOMEM;
+		else
+			error = vm_object_define(realm->heap, object, key, vm_value_double(values[index]), VM_PROPERTY_DEFAULT);
+	}
+	vm_heap_remove_root(realm->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the counts are the object's properties. */
+	*result = vm_value_cell(object);
 	return 0;
 }
 

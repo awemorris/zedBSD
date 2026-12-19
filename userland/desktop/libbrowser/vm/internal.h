@@ -29,6 +29,9 @@
 /* How many size classes of small cells there are. */
 #define VM_SIZE_CLASSES		29U
 
+/* The one-unit strings below this unit are cached as atoms in the heap. */
+#define VM_CHAR_ATOMS		256U
+
 /* The largest small cell; anything larger gets an allocation of its own. */
 #define VM_SMALL_MAX		4096U
 
@@ -126,6 +129,9 @@ struct vm_heap {
 	/* Whether a collection is running (allocation is refused inside one). */
 	int collecting;
 
+	/* Whether every allocation collects first (a test's way to meet the collector at each point). */
+	int stress;
+
 	/* How deep the heap is lent to another thread (vm_heap_lend): no collection while it is. */
 	unsigned lent;
 
@@ -138,6 +144,9 @@ struct vm_heap {
 
 	/* The heap's atoms. */
 	struct vm_atom_table atoms;
+
+	/* The atoms of the one-unit strings below VM_CHAR_ATOMS, made when first asked for (the atom table keeps them alive). */
+	struct vm_string *char_atoms[VM_CHAR_ATOMS];
 
 	/*
 	 * The root of the shape tree (no properties), made by the first
