@@ -63,6 +63,15 @@
   }
   // The body of a Request or a Response is its "source": null (none), a string, or a Uint8Array nobody writes to.
   function bodyText(src) { return src === null ? '' : typeof src === 'string' ? src : native.decode(src); }
+  // The charset parameter of a media type, in lower case, or null when there is none.
+  function mimeCharset(type) {
+    var parts = String(type === null || type === undefined ? '' : type).split(';'), i, m;
+    for (i = 1; i < parts.length; i++) {
+      m = /^\s*charset\s*=\s*(.*?)\s*$/i.exec(parts[i]);
+      if (m) return m[1].replace(/^"(.*)"$/, '$1').replace(/^\s+|\s+$/g, '').toLowerCase();
+    }
+    return null;
+  }
   function bodyBytes(src) { return src === null ? new Uint8Array(0) : typeof src === 'string' ? utf8Encode(src) : copyBytes(src); }
   function concatBytes(list) {
     var total = 0, out, at = 0;
@@ -692,7 +701,13 @@
     }
     // The response as text, read from the bytes the first time it is asked for.
     _textOf() {
-      if (this._textCache === null) this._textCache = bodyText(this._body);
+      var label;
+      if (this._textCache === null) {
+        label = this._mime !== '' ? mimeCharset(this._mime) : null;
+        if (label === null) label = mimeCharset(this._responseHeaders.get('content-type'));
+        if (label === 'x-user-defined' && this._body !== null && typeof this._body !== 'string') this._textCache = native.decodeUserDefined(this._body);
+        else this._textCache = bodyText(this._body);
+      }
       return this._textCache;
     }
     // Forgets the response (a new open, an abort, a timeout, an error).
@@ -742,7 +757,10 @@
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
       this._headers.append(name, value);
     }
-    overrideMimeType(mime) { this._mime = String(mime); }
+    overrideMimeType(mime) {
+      if (this._state >= 3) throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.", 'InvalidStateError');
+      this._mime = String(mime);
+    }
     getResponseHeader(name) { return this._state >= 2 ? this._responseHeaders.get(name) : null; }
     getAllResponseHeaders() {
       var out = '';

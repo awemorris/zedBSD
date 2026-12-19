@@ -79,6 +79,7 @@ static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, con
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_decode_user_defined(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
 /* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse. */
@@ -1982,6 +1983,57 @@ prelude_decode(
 }
 
 /*
+ * decodeUserDefined(buffer): the text of an ArrayBuffer, typed array or DataView read as x-user-defined: a byte below
+ * 0x80 is the code unit of the same value, and any other byte is the code unit 0xF780 + (byte - 0x80).  Another value
+ * throws a TypeError.
+ */
+static int
+prelude_decode_user_defined(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	unsigned char *bytes;
+	uint16_t *units;
+	size_t length;
+	size_t index;
+	int typed;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only bytes are text to decode. */
+	bytes = NULL;
+	length = 0;
+	typed = js_typed_bytes(js_argument(args, count, 0), &bytes, &length);
+	if (!typed)
+		return vm_throw_type_error(realm, "Only bytes can be decoded.");
+
+	/* Each byte is one code unit. */
+	units = malloc((length == 0 ? 1U : length) * sizeof(*units));
+	if (units == NULL)
+		return ENOMEM;
+	for (index = 0; index < length; index++) {
+		if (bytes[index] < 0x80U)
+			units[index] = (uint16_t)bytes[index];
+		else
+			units[index] = (uint16_t)(0xF780U + (bytes[index] - 0x80U));
+	}
+
+	/* The text. */
+	string = vm_string_from_units(realm->heap, units, length);
+	free(units);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the string. */
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/*
  * Follows a hyperlink a script clicked (an a or area element, or SVG's a).
  *
  * The prelude's function navigates to the link's URL; an exception it throws
@@ -2309,6 +2361,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "decode", 1, prelude_decode, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "decode", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "decodeUserDefined", 1, prelude_decode_user_defined, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "decodeUserDefined", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));
