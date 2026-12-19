@@ -151,6 +151,7 @@ struct shell_state {
 	uint32_t height;
 	int ready;
 	struct shell_render render;
+	struct shell_video video;
 	unsigned long frames_seen;
 	int cpu_waiting;
 	struct shell_latency latency;
@@ -364,6 +365,10 @@ shell_run(
 		shell_release(&state);
 		return 1;
 	}
+
+	/* The video under the window, where the compositor can show one and the program was not told not to. */
+	if (!options->no_video_layer)
+		shell_video_open(&state.video, &state.window, state.view, state.use_cpu ? NULL : &state.present, &state.render, shell_wake, &state);
 
 	/* The page at the window's size, and the drawing thread that draws it. */
 	status = shell_resize_view(&state);
@@ -1102,6 +1107,10 @@ shell_frames(
 		status = shell_cpu_frame(state);
 		if (status != 0)
 			return status;
+
+		/* The video's pictures that came since, shown under the window; a layer that waits for its hole asks for the frame to be drawn again. */
+		if (shell_video_cpu_step(&state->video))
+			shell_render_redraw(&state->render);
 		return 0;
 	}
 
@@ -1124,7 +1133,7 @@ static int
 shell_cpu_frame(
 	struct shell_state *state)
 {
-	const struct shell_cpu_frame *frame;
+	struct shell_cpu_frame *frame;
 	int dropped;
 	int fresh;
 	int error;
@@ -1137,7 +1146,7 @@ shell_cpu_frame(
 		return 0;
 
 	/* Shown; an old size's is dropped (the drawing thread draws the new size). */
-	error = shell_cpu_show(&state->cpu, &state->window, frame, &dropped);
+	error = shell_cpu_show(&state->cpu, &state->window, &state->video, frame, &dropped);
 	if (error == EAGAIN || error == EBUSY)
 		return 2;
 	state->cpu_waiting = 0;
@@ -1206,7 +1215,7 @@ shell_surface_open(
 
 	/* The Vulkan presenter in the window. */
 	if (!options->no_gpu) {
-		result = shell_present_open(&state->present, &state->window, state->view);
+		result = shell_present_open(&state->present, &state->window, state->view, !options->no_video_layer);
 		if (result == VK_SUCCESS) {
 			state->width = state->present.extent.width;
 			state->height = state->present.extent.height;
@@ -1421,6 +1430,11 @@ shell_release(
 	shell_render_stop(&state->render, &state->window);
 	state->window.render = NULL;
 	shell_prompt_close(&state->prompt);
+
+	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
+	shell_render_video_release(&state->render);
+	state->window.video = NULL;
+	shell_video_close(&state->video);
 
 	/* The presenter before the window whose surface it draws. */
 	shell_present_close(&state->present, state->view);

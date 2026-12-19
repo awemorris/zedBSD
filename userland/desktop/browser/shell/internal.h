@@ -126,6 +126,22 @@ struct shell_key_names {
 struct shell_titlebar;
 struct shell_render;
 struct shell_latency;
+struct shell_video;
+
+/* How many layers one frame of the page tells of (the view keeps this many). */
+#define SHELL_VIDEO_LAYERS	8U
+
+/*
+ * What a frame of the CPU's way tells of the video under the window: the
+ * layers the view reported after the frame was drawn (their pictures are
+ * references the frame holds until the window's thread gives them to the
+ * video), and whether the window's thread already placed them.
+ */
+struct shell_video_frame {
+	struct browser_video_layer layers[SHELL_VIDEO_LAYERS];
+	size_t count;
+	int placed;
+};
 
 /*
  * The window: libkeiland's application and its one window (shown with
@@ -166,6 +182,9 @@ struct shell_window {
 
 	/* The drawing thread whose acknowledgements the window carries out (NULL until it starts). */
 	struct shell_render *render;
+
+	/* The video under the window, whose caps the compositor's news changes (NULL when there is none). */
+	struct shell_video *video;
 
 	/* The diagnostic clock whose ticks the window times (NULL when it is not running). */
 	struct shell_latency *latency;
@@ -224,6 +243,18 @@ struct shell_present {
 	VkFence fence;
 	int in_flight;
 
+	/*
+	 * Whether the device has present fences (swapchain maintenance), whether
+	 * the surface takes premultiplied alpha, whether the swapchain is made
+	 * with it, and the two fences a present that places the video signals
+	 * (busy: one is attached to a present that has not been seen done).
+	 */
+	int fences_ok;
+	int premultiply_ok;
+	int premultiplied;
+	VkFence video_fence[2];
+	int video_busy[2];
+
 	/* Whether the swapchain's images take copies (the question's card, copied over the page), and the card's host memory. */
 	int copy;
 	VkBuffer overlay;
@@ -269,6 +300,7 @@ struct shell_cpu_frame {
 	uint32_t *pixels;
 	uint32_t width;
 	uint32_t height;
+	struct shell_video_frame video;
 };
 
 /* How many frames the CPU's way keeps: one being drawn, one drawn last, one being shown. */
@@ -312,6 +344,10 @@ struct shell_cpu_frame {
  * told is set (atomically) when the drawing thread woke the window's
  * thread and cleared by the window's thread before it reads the state, so
  * that a run of frames wakes it once.
+ *
+ * video is the video under the window (NULL when there is none) and
+ * video_pending says the view told (the view's video wake) that a picture
+ * came or a layer ended, so that the drawing thread looks at them.
  *
  * The counters of the statistics (stats.c), under lock like the state above:
  *
@@ -362,6 +398,8 @@ struct shell_render {
 	int overlay_changed;
 	struct shell_overlay drawn_overlay;
 	int told;
+	struct shell_video *video;
+	int video_pending;
 	uint64_t presents;
 	uint64_t wake_us;
 	uint64_t late;
@@ -450,6 +488,50 @@ struct shell_stats {
 	int64_t marks_nav;
 	int marks_written[8];
 	struct browser_stats read;
+};
+
+/*
+ * The video under the window (video.c): the window's video of libkeiland's
+ * (NULL when the compositor shows none, the program was told not to, or
+ * the GPU's way has no present fences), the window and the view, the
+ * presenter of the GPU's way (NULL for the CPU's), the drawing thread, and
+ * the window's thread's wake the CPU's way is told news with.
+ *
+ * seen and lost are the window's thread's and the compositor's news: it
+ * once told a format, and then told none (lost, atomically; a picture
+ * the compositor refused may then need the video made again).
+ *
+ * The rest is the thread's that places the video: the drawing thread in
+ * the GPU's way, the window's thread in the CPU's.  allowed says holes are
+ * drawn (the page's allowance, which the GPU's way gives only once the
+ * swapchain is made with premultiplied alpha); sync that the video still
+ * waits for the window's commit; await is the fence (of the presenter's two)
+ * whose signal says that commit was sent (-1 for none); used says a place
+ * was made since the video was made; shown and place are what was placed last; identity and area those of the picture and the
+ * hole then; seen_us when a layer was last shown (the allowance is taken
+ * back after a while without one); told how many errors were said.
+ */
+struct shell_video {
+	struct kl_video *kl;
+	struct kl_window *kui;
+	struct browser_view *view;
+	struct shell_present *present;
+	struct shell_render *render;
+	void (*wake)(void *context);
+	void *wake_context;
+	int seen;
+	int lost;
+	int allowed;
+	int sync;
+	int await;
+	int used;
+	int shown;
+	struct kl_video_place place;
+	int have_identity;
+	uint64_t identity;
+	uint64_t area;
+	uint64_t seen_us;
+	unsigned told;
 };
 
 /* The script of the window's input for the tests (autopilot.c): its state is private to it. */
@@ -555,13 +637,18 @@ void shell_mail_close(struct shell_mail *mail, struct shell_titlebar *titlebar);
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);
 int shell_cpu_resize(struct shell_cpu *cpu, struct shell_window *window);
-int shell_cpu_show(struct shell_cpu *cpu, struct shell_window *window, const struct shell_cpu_frame *frame, int *dropped);
+int shell_cpu_show(struct shell_cpu *cpu, struct shell_window *window, struct shell_video *video, struct shell_cpu_frame *frame, int *dropped);
 void shell_cpu_close(struct shell_cpu *cpu);
 
 /* The presenter (present.c). */
-VkResult shell_present_open(struct shell_present *present, struct shell_window *window, struct browser_view *view);
+VkResult shell_present_open(struct shell_present *present, struct shell_window *window, struct browser_view *view, int fences);
 VkResult shell_present_resize(struct shell_present *present, struct browser_view *view, uint32_t width, uint32_t height);
-VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *overlay, uint64_t *serial);
+VkResult shell_present_premultiply(struct shell_present *present, struct browser_view *view, int on);
+VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *overlay,
+    struct shell_video *video, uint64_t *serial);
+int shell_present_fence_take(struct shell_present *present);
+int shell_present_fence_signaled(struct shell_present *present, int index);
+int shell_present_fence_wait(struct shell_present *present, int index, uint64_t nanoseconds);
 void shell_present_close(struct shell_present *present, struct browser_view *view);
 
 /* The drawing thread (render.c). */
@@ -571,13 +658,32 @@ int shell_render_start(struct shell_render *render, struct browser_view *view, s
     void (*wake)(void *context), void *wake_context);
 void shell_render_resize(struct shell_render *render, uint32_t width, uint32_t height, int configure, uint32_t serial);
 void shell_render_ack(struct shell_render *render);
-const struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int *fresh);
+struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int *fresh);
 int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height);
 void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_stop(struct shell_render *render, struct shell_window *window);
 void shell_render_close(struct shell_render *render);
 void shell_render_presented(struct shell_render *render, uint64_t copied_bytes);
+void shell_render_redraw(struct shell_render *render);
+void shell_render_video_release(struct shell_render *render);
+
+/* The video under the window (video.c). */
+void shell_video_open(struct shell_video *video, struct shell_window *window, struct browser_view *view, struct shell_present *present,
+    struct shell_render *render, void (*wake)(void *context), void *wake_context);
+void shell_video_caps(struct shell_video *video);
+void shell_video_close(struct shell_video *video);
+void shell_video_wake(void *context);
+int shell_video_gpu_layers(struct shell_video *video);
+void shell_video_gpu_sent(struct shell_video *video, int fence, int presented);
+int shell_video_gpu_step(struct shell_video *video, int *redraw);
+int shell_video_gpu_deadline(const struct shell_video *video);
+void shell_video_cpu_layers(struct shell_video *video, struct shell_video_frame *frame);
+void shell_video_cpu_merge(struct shell_video_frame *from, struct shell_video_frame *to);
+void shell_video_cpu_place(struct shell_video *video, struct shell_video_frame *frame);
+void shell_video_cpu_placed(struct shell_video *video);
+int shell_video_cpu_step(struct shell_video *video);
+void shell_video_frame_release(struct shell_video_frame *frame);
 
 /* The question about a page that does not respond (prompt.c). */
 void shell_prompt_open(struct shell_prompt *prompt, const struct browser_fonts *fonts, const char *language);
