@@ -504,7 +504,7 @@ range_extract_interval(
 		status = range_clone_slice(realm, start.node, start.offset, end.offset, output, &roots[5]);
 		if (status != 0)
 			return status;
-		status = dom_text_replace(start.node, start.offset, end.offset - start.offset, NULL, 0);
+		status = bind_character_data_replace(start.node, start.offset, end.offset - start.offset, NULL, 0);
 		if (status != 0)
 			return status;
 
@@ -577,7 +577,7 @@ range_extract_interval(
 				}
 
 				/* The native original retains only unselected code units after the copied slice exists. */
-				status = dom_text_replace(child, child_start.offset, child_end.offset - child_start.offset, NULL, 0);
+				status = bind_character_data_replace(child, child_start.offset, child_end.offset - child_start.offset, NULL, 0);
 				if (status != 0) {
 					wb_vector_release(&frames);
 					return status;
@@ -855,7 +855,7 @@ range_delete_apply(
 	        start.node->type == DOM_CDATA_SECTION ||
 	        start.node->type == DOM_PROCESSING_INSTRUCTION ||
 	        start.node->type == DOM_COMMENT)) {
-		status = dom_text_replace(start.node, start.offset, end.offset - start.offset, NULL, 0);
+		status = bind_character_data_replace(start.node, start.offset, end.offset - start.offset, NULL, 0);
 		if (status != 0)
 			return status;
 
@@ -924,7 +924,7 @@ range_delete_apply(
 	    start.node->type == DOM_CDATA_SECTION ||
 	    start.node->type == DOM_PROCESSING_INSTRUCTION ||
 	    start.node->type == DOM_COMMENT) {
-		status = dom_text_replace(start.node, start.offset, start_length - start.offset, NULL, 0);
+		status = bind_character_data_replace(start.node, start.offset, start_length - start.offset, NULL, 0);
 		if (status != 0) {
 			wb_vector_release(&nodes);
 			return status;
@@ -962,7 +962,7 @@ range_delete_apply(
 	    end.node->type == DOM_CDATA_SECTION ||
 	    end.node->type == DOM_PROCESSING_INSTRUCTION ||
 	    end.node->type == DOM_COMMENT) {
-		status = dom_text_replace(end.node, 0, end.offset, NULL, 0);
+		status = bind_character_data_replace(end.node, 0, end.offset, NULL, 0);
 		if (status != 0) {
 			wb_vector_release(&nodes);
 			return status;

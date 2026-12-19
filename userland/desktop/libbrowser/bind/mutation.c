@@ -58,7 +58,8 @@
 /* What a record reports. */
 enum mutation_record_kind {
 	MUTATION_RECORD_ATTRIBUTES,
-	MUTATION_RECORD_CHILD_LIST
+	MUTATION_RECORD_CHILD_LIST,
+	MUTATION_RECORD_CHARACTER_DATA
 };
 
 /* Which registrations of one observer a purge removes from a list. */
@@ -275,6 +276,7 @@ static int mutation_pending_add(struct bind_window *window, struct mutation_obse
 static int mutation_matches_add(struct mutation_matches *matches, struct mutation_observer *observer, int old_value);
 static void mutation_matches_release(struct mutation_matches *matches);
 static int mutation_observed(struct dom_node *node);
+static int mutation_character_matches(struct dom_node *node, struct mutation_matches *matches);
 static int mutation_transient_add(struct dom_node *node, const struct mutation_registration *source);
 static int mutation_record_create(struct vm_heap *heap, int kind, struct dom_node *target, struct mutation_record **record);
 static int mutation_nodes_set(struct mutation_nodes *nodes, struct dom_node *const *source, size_t count);
@@ -473,6 +475,176 @@ bind_mutation_attribute(
 		record->ns = ns;
 		record->name = name;
 		record->namespace_uri = namespace_uri;
+		record->old_value = old_value;
+		record->old_wanted = matches.items[index].old_value;
+		status = mutation_record_publish(observer, owner, record);
+	}
+
+	/* The temporary roots end after the last record owns what it reports. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	mutation_matches_release(&matches);
+
+	/* A failure keeps its precise status; the change itself is already committed. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every interested observer holds a record of the change. */
+	return 0;
+}
+
+/*
+ * Meets the observers that watch the character data of a node: those registered
+ * on it and on the ancestors that watch their subtree.
+ *
+ * The caller releases the matches.
+ */
+static int
+mutation_character_matches(
+	struct dom_node *node,
+	struct mutation_matches *matches)
+{
+	struct mutation_registration *registrations;
+	struct mutation_observer *observer;
+	struct mutation_list *list;
+	struct dom_node *ancestor;
+	size_t index;
+	int status;
+
+	/* No registration is met until the walk finds one. */
+	matches->items = matches->small;
+	matches->count = 0;
+	matches->capacity = MUTATION_STACK_MATCHES;
+	status = 0;
+	for (ancestor = node;
+	     ancestor != NULL && status == 0;
+	     ancestor = ancestor->parent) {
+		list = (struct mutation_list *)ancestor->observers;
+		if (list == NULL)
+			continue;
+		registrations = list->entries.items;
+		for (index = 0; index < list->entries.count && status == 0; index++) {
+			/* Only registrations of character data changes see this change. */
+			if ((registrations[index].options & MUTATION_CHARACTER_DATA) == 0U)
+				continue;
+
+			/* An ancestor's registration needs the subtree option. */
+			if (ancestor != node &&
+			    (registrations[index].options & MUTATION_SUBTREE) == 0U)
+				continue;
+
+			/* The observer of a live registration is alive; the same observer is met once. */
+			observer = registrations[index].core->observer;
+			if (observer == NULL)
+				continue;
+			status = mutation_matches_add(matches, observer, (registrations[index].options & MUTATION_CHARACTER_OLD) != 0U);
+		}
+	}
+
+	/* A failure keeps its precise status. */
+	return status;
+}
+
+/*
+ * Tells what the observers of a node's character data need to know before it changes.
+ *
+ * Returns 0 when nobody watches it, 1 when somebody does and none of them asks for
+ * the old data, and 2 when at least one of them does.  Nothing is allocated for the
+ * common case of a node nobody watches.
+ */
+int
+bind_mutation_character_interest(
+	struct dom_node *node)
+{
+	struct mutation_matches matches;
+	size_t index;
+	int interest;
+	int status;
+
+	/* The common case watches nothing: no ancestor has a list. */
+	status = mutation_observed(node);
+	if (!status)
+		return 0;
+
+	/* Meet the observers; an allocation failure reports the stronger answer, so the old data is kept. */
+	status = mutation_character_matches(node, &matches);
+	interest = 0;
+	if (status != 0)
+		interest = 2;
+	if (matches.count != 0 && interest == 0)
+		interest = 1;
+	for (index = 0; index < matches.count; index++) {
+		if (matches.items[index].old_value)
+			interest = 2;
+	}
+	mutation_matches_release(&matches);
+
+	/* Succeeded: the interest is reported. */
+	return interest;
+}
+
+/*
+ * Queues the records of one character data change for the observers that watch the node.
+ *
+ * The old data is lent by the caller, which has not allocated since it made it.
+ */
+int
+bind_mutation_character_data(
+	struct dom_document *document,
+	struct dom_node *node,
+	struct vm_string *old_value)
+{
+	struct mutation_matches matches;
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct bind_window *owner;
+	struct vm_heap *heap;
+	struct vm_cell *roots[2];
+	size_t index;
+	unsigned registered;
+	unsigned slot;
+	int status;
+
+	/* The common case watches nothing: no ancestor has a list, and nothing is allocated. */
+	status = mutation_observed(node);
+	if (!status)
+		return 0;
+
+	/* Meet the registrations of the node and of the ancestors that watch their subtree. */
+	status = mutation_character_matches(node, &matches);
+
+	/* Nobody asked for this change: nothing to build. */
+	if (status != 0 || matches.count == 0) {
+		mutation_matches_release(&matches);
+		return status;
+	}
+
+	/* The node and the lent data stay alive while the records are allocated. */
+	heap = document->heap;
+	roots[0] = &node->cell;
+	roots[1] = NULL;
+	if (old_value != NULL)
+		roots[1] = &old_value->cell;
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 2U; slot++) {
+		status = vm_heap_add_root(heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* One record per observer, each with its own wish for the old data. */
+	for (index = 0; index < matches.count && status == 0; index++) {
+		observer = matches.items[index].observer;
+		owner = mutation_owner_window(observer);
+		if (owner == NULL)
+			continue;
+		status = mutation_record_create(owner->realm->heap, MUTATION_RECORD_CHARACTER_DATA, node, &record);
+		if (status != 0)
+			break;
 		record->old_value = old_value;
 		record->old_wanted = matches.items[index].old_value;
 		status = mutation_record_publish(observer, owner, record);
@@ -1550,8 +1722,8 @@ mutation_record_list(
 	if (window == NULL)
 		return EINVAL;
 
-	/* An attribute change has an empty NodeList; a child-list change has a snapshot of its nodes. */
-	if (record->kind == MUTATION_RECORD_ATTRIBUTES) {
+	/* An attribute or character data change has an empty NodeList; a child-list change has a snapshot of its nodes. */
+	if (record->kind != MUTATION_RECORD_CHILD_LIST) {
 		status = bind_empty_node_list(window, &made);
 	} else {
 		status = mutation_node_list(window, mutation_nodes_array(nodes), nodes->count, &made);
@@ -1664,7 +1836,7 @@ mutation_node_list(
 	return 0;
 }
 
-/* Reports a record's type: "attributes" or "childList". */
+/* Reports a record's type: "attributes", "characterData" or "childList". */
 static int
 mutation_record_type_get(
 	struct vm_realm *realm,
@@ -1684,9 +1856,11 @@ mutation_record_type_get(
 	if (status != 0)
 		return status;
 
-	/* The two kinds have their own names. */
+	/* The three kinds have their own names. */
 	if (record->kind == MUTATION_RECORD_ATTRIBUTES) {
 		status = bind_string(realm, "attributes", result);
+	} else if (record->kind == MUTATION_RECORD_CHARACTER_DATA) {
+		status = bind_string(realm, "characterData", result);
 	} else {
 		status = bind_string(realm, "childList", result);
 	}
@@ -2302,7 +2476,7 @@ mutation_options(
 	if (status != 0)
 		return status;
 
-	/* Character data is registered, but no record of it is made. */
+	/* Character data is registered, and its changes make records. */
 	status = mutation_boolean(realm, options, "characterData", &character_present, &character_data);
 	if (status != 0)
 		return status;

@@ -659,6 +659,32 @@ bind_environment_attribute_mutation(
 }
 
 /*
+ * Queues the records of one character data change for the active Document's native observer registrations.
+ */
+int
+bind_environment_character_mutation(
+	struct dom_document *document,
+	struct dom_node *node,
+	struct vm_string *old_value)
+{
+	struct bind_window *window;
+	int status;
+
+	/* Detached or standalone Documents have no active native callback owner. */
+	window = document->view;
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The observers registered on the node and on the ancestors that watch its subtree get their records. */
+	status = bind_mutation_character_data(document, node, old_value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: all matching registrations own their records. */
+	return 0;
+}
+
+/*
  * Reads the real-time clock in milliseconds since 1970 (a whole number;
  * 0 when there is no clock).
  */

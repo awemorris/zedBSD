@@ -719,8 +719,8 @@ node_value_set(
 		}
 	}
 
-	/* The node takes it. */
-	status = dom_text_set(node, units.data, units.length);
+	/* The node takes it, and its observers hear of it. */
+	status = bind_character_data_replace(node, 0, ((struct dom_character_data *)node)->data.length, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
