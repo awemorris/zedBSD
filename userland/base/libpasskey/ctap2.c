@@ -9,7 +9,7 @@
  * libpasskey's CTAP2 (ctap2.h; ws161-p004; FIDO CTAP 2.1 sections 6.1 to
  * 6.5): GetInfo, ClientPIN (retries, setPIN, changePIN, the PIN token by
  * getPinToken or getPinUvAuthTokenUsingPinWithPermissions),
- * MakeCredential, GetAssertion and Selection.
+ * MakeCredential, GetAssertion, GetNextAssertion and Selection.
  *
  * Requests are maps with integer keys written in canonical order.  Answers
  * are read field by field: unknown keys are skipped, the known ones must
@@ -58,6 +58,10 @@ static int ctap2_key(struct pk_cbor_reader *reader, uint64_t *key);
 static int ctap2_text_is(const struct pk_cbor_item *item, const char *text);
 static int ctap2_read_info_options(struct pk_cbor_reader *reader, struct pk_info *info);
 static void ctap2_put_descriptor(struct pk_cbor_writer *writer, const uint8_t *id, size_t size);
+static void ctap2_put_algorithm(struct pk_cbor_writer *writer, int32_t algorithm);
+static int ctap2_read_made(const char *rp_id, const uint8_t *data, size_t size, struct pk_made_credential *credential,
+    int lax);
+static int ctap2_read_assertion(struct pk_cbor_reader *answer, struct pk_assertion_reply *reply);
 static size_t ctap2_hmac_key_size(const struct pk_pin_shared *shared);
 
 /* Starts a device on a transport, with the time a command may take. */
@@ -522,8 +526,11 @@ pk_ctap2_pin_token(
 }
 
 /*
- * Makes a new credential (authenticatorMakeCredential): ES256 only, not
- * resident, verified with the PIN token when one is given.
+ * Makes a new credential (authenticatorMakeCredential): over the algorithms
+ * the request names (ES256 only when it names none), resident or not and
+ * with user verification as its options say, with credProtect when asked,
+ * verified with the PIN token when one is given.  The format and statement
+ * of the attestation are kept as the key gave them.
  */
 int
 pk_ctap2_make_credential(
@@ -540,11 +547,19 @@ pk_ctap2_make_credential(
 	size_t mac_size;
 	size_t pairs;
 	size_t index;
+	size_t start;
+	size_t options;
 	uint64_t count;
 	uint64_t key;
 	uint64_t field;
+	int lax;
 	int found;
 	int error;
+
+	/* The algorithms: the request's, or ES256; a key may answer a COSE key that is not ES256 when others are named. */
+	if (request->alg_count != 0U && request->algs == NULL)
+		return EINVAL;
+	lax = request->alg_count > 1U || (request->alg_count == 1U && request->algs[0] != PK_COSE_ES256);
 
 	/* The MAC of the client data hash under the PIN token. */
 	mac_size = 0U;
@@ -555,9 +570,21 @@ pk_ctap2_make_credential(
 			return error;
 	}
 
-	/* {1: clientDataHash, 2: rp, 3: user, 4: pubKeyCredParams[, 5: excludeList][, 8: pinUvAuthParam, 9: protocol]}. */
+	/*
+	 * {1: clientDataHash, 2: rp, 3: user, 4: pubKeyCredParams[, 5: excludeList][, 6: extensions][, 7: options]
+	 * [, 8: pinUvAuthParam, 9: protocol]}.
+	 */
+	options = 0U;
+	if (request->rk != PK_REQ_UNSET)
+		options++;
+	if (request->uv != PK_REQ_UNSET)
+		options++;
 	pairs = 4U;
 	if (request->exclude_count != 0U)
+		pairs++;
+	if (request->cred_protect != 0U)
+		pairs++;
+	if (options != 0U)
 		pairs++;
 	if (request->pin_token != NULL)
 		pairs += 2U;
@@ -569,24 +596,52 @@ pk_ctap2_make_credential(
 	pk_cbor_put_map(&writer, 1U);
 	pk_cbor_put_text(&writer, "id", 2U);
 	pk_cbor_put_text(&writer, request->rp_id, strlen(request->rp_id));
+
+	/* The user: "id", "name" and, when given, "displayName" (canonical order: shorter keys first). */
 	pk_cbor_put_unsigned(&writer, 0x03U);
-	pk_cbor_put_map(&writer, 2U);
+	pk_cbor_put_map(&writer, request->user_display_name != NULL ? 3U : 2U);
 	pk_cbor_put_text(&writer, "id", 2U);
 	pk_cbor_put_bytes(&writer, request->user_id, request->user_id_size);
 	pk_cbor_put_text(&writer, "name", 4U);
 	pk_cbor_put_text(&writer, request->user_name, strlen(request->user_name));
+	if (request->user_display_name != NULL) {
+		pk_cbor_put_text(&writer, "displayName", 11U);
+		pk_cbor_put_text(&writer, request->user_display_name, strlen(request->user_display_name));
+	}
+
+	/* The algorithms, each {"alg", "type"}. */
 	pk_cbor_put_unsigned(&writer, 0x04U);
-	pk_cbor_put_array(&writer, 1U);
-	pk_cbor_put_map(&writer, 2U);
-	pk_cbor_put_text(&writer, "alg", 3U);
-	pk_cbor_put_integer(&writer, -7);
-	pk_cbor_put_text(&writer, "type", 4U);
-	pk_cbor_put_text(&writer, "public-key", 10U);
+	if (request->alg_count == 0U) {
+		pk_cbor_put_array(&writer, 1U);
+		ctap2_put_algorithm(&writer, PK_COSE_ES256);
+	} else {
+		pk_cbor_put_array(&writer, request->alg_count);
+		for (index = 0U; index < request->alg_count; index++)
+			ctap2_put_algorithm(&writer, request->algs[index]);
+	}
 	if (request->exclude_count != 0U) {
 		pk_cbor_put_unsigned(&writer, 0x05U);
 		pk_cbor_put_array(&writer, request->exclude_count);
 		for (index = 0U; index < request->exclude_count; index++)
 			ctap2_put_descriptor(&writer, request->exclude_ids[index], request->exclude_sizes[index]);
+	}
+	if (request->cred_protect != 0U) {
+		pk_cbor_put_unsigned(&writer, 0x06U);
+		pk_cbor_put_map(&writer, 1U);
+		pk_cbor_put_text(&writer, "credProtect", 11U);
+		pk_cbor_put_unsigned(&writer, request->cred_protect);
+	}
+	if (options != 0U) {
+		pk_cbor_put_unsigned(&writer, 0x07U);
+		pk_cbor_put_map(&writer, options);
+		if (request->rk != PK_REQ_UNSET) {
+			pk_cbor_put_text(&writer, "rk", 2U);
+			pk_cbor_put_bool(&writer, request->rk == PK_REQ_TRUE);
+		}
+		if (request->uv != PK_REQ_UNSET) {
+			pk_cbor_put_text(&writer, "uv", 2U);
+			pk_cbor_put_bool(&writer, request->uv == PK_REQ_TRUE);
+		}
 	}
 	if (request->pin_token != NULL) {
 		pk_cbor_put_unsigned(&writer, 0x08U);
@@ -601,25 +656,41 @@ pk_ctap2_make_credential(
 	if (error != 0)
 		return error;
 
-	/* {2: authData}; the format and the statement are not checked (no attestation, ws172). */
+	/* {1: fmt, 2: authData, 3: attStmt}; the authenticator data is read here, the format and the statement are kept. */
 	found = 0;
+	memset(credential, 0, sizeof(*credential));
 	for (field = 0U; field < count; field++) {
 		error = ctap2_key(&answer, &key);
 		if (error != 0)
 			return error;
-		if (key != 0x02U) {
+		if (key == 0x01U) {
+			error = pk_cbor_read(&answer, &item);
+			if (error != 0 || item.kind != PK_CBOR_TEXT || item.value >= sizeof(credential->fmt))
+				return EBADMSG;
+			memcpy(credential->fmt, item.bytes, (size_t)item.value);
+			credential->fmt[item.value] = '\0';
+		} else if (key == 0x02U) {
+			error = pk_cbor_read(&answer, &item);
+			if (error != 0 || item.kind != PK_CBOR_BYTES)
+				return EBADMSG;
+			error = ctap2_read_made(request->rp_id, item.bytes, (size_t)item.value, credential, lax);
+			if (error != 0)
+				return error;
+			found = 1;
+		} else if (key == 0x03U) {
+			start = answer.offset;
 			error = pk_cbor_skip(&answer);
 			if (error != 0)
 				return EBADMSG;
-			continue;
+			if (answer.offset - start > sizeof(credential->att_stmt))
+				return EMSGSIZE;
+			memcpy(credential->att_stmt, answer.data + start, answer.offset - start);
+			credential->att_stmt_size = answer.offset - start;
+		} else {
+			error = pk_cbor_skip(&answer);
+			if (error != 0)
+				return EBADMSG;
 		}
-		error = pk_cbor_read(&answer, &item);
-		if (error != 0 || item.kind != PK_CBOR_BYTES)
-			return EBADMSG;
-		error = pk_ctap2_read_made(request->rp_id, item.bytes, (size_t)item.value, credential);
-		if (error != 0)
-			return error;
-		found = 1;
 	}
 	if (!found)
 		return EBADMSG;
@@ -630,7 +701,8 @@ pk_ctap2_make_credential(
 
 /*
  * Asks for an assertion (authenticatorGetAssertion) over the credentials
- * allowed: with the user present (presence), and verified with the PIN
+ * allowed (none: the key chooses among its resident credentials): with the
+ * user present (presence), and verified with the key's own UV (uv), or the PIN
  * token when one is given.  The credential used comes from the answer, or
  * is the only one allowed.
  */
@@ -642,17 +714,13 @@ pk_ctap2_get_assertion(
 {
 	struct pk_cbor_writer writer;
 	struct pk_cbor_reader answer;
-	struct pk_cbor_item item;
 	uint8_t buffer[CTAP2_REQUEST_MAX];
 	uint8_t message[PK_MESSAGE_MAX];
 	uint8_t mac[PK_SHA256_SIZE];
 	size_t mac_size;
 	size_t pairs;
+	size_t options;
 	size_t index;
-	uint64_t count;
-	uint64_t inner;
-	uint64_t key;
-	uint64_t field;
 	int error;
 
 	/* The MAC of the client data hash under the PIN token. */
@@ -665,9 +733,16 @@ pk_ctap2_get_assertion(
 			return error;
 	}
 
-	/* {1: rpId, 2: clientDataHash, 3: allowList[, 5: {"up": false}][, 6: pinUvAuthParam, 7: protocol]}. */
-	pairs = 3U;
+	/* {1: rpId, 2: clientDataHash[, 3: allowList][, 5: {"up": false, "uv": bool}][, 6: pinUvAuthParam, 7: protocol]}. */
+	options = 0U;
 	if (!request->presence)
+		options++;
+	if (request->uv != PK_REQ_UNSET)
+		options++;
+	pairs = 2U;
+	if (request->allow_count != 0U)
+		pairs++;
+	if (options != 0U)
 		pairs++;
 	if (request->pin_token != NULL)
 		pairs += 2U;
@@ -677,15 +752,25 @@ pk_ctap2_get_assertion(
 	pk_cbor_put_text(&writer, request->rp_id, strlen(request->rp_id));
 	pk_cbor_put_unsigned(&writer, 0x02U);
 	pk_cbor_put_bytes(&writer, request->client_data_hash, sizeof(request->client_data_hash));
-	pk_cbor_put_unsigned(&writer, 0x03U);
-	pk_cbor_put_array(&writer, request->allow_count);
-	for (index = 0U; index < request->allow_count; index++)
-		ctap2_put_descriptor(&writer, request->allow_ids[index], request->allow_sizes[index]);
-	if (!request->presence) {
+
+	/* No list (resident credentials: the key chooses among its own) when none is allowed by ID. */
+	if (request->allow_count != 0U) {
+		pk_cbor_put_unsigned(&writer, 0x03U);
+		pk_cbor_put_array(&writer, request->allow_count);
+		for (index = 0U; index < request->allow_count; index++)
+			ctap2_put_descriptor(&writer, request->allow_ids[index], request->allow_sizes[index]);
+	}
+	if (options != 0U) {
 		pk_cbor_put_unsigned(&writer, 0x05U);
-		pk_cbor_put_map(&writer, 1U);
-		pk_cbor_put_text(&writer, "up", 2U);
-		pk_cbor_put_bool(&writer, 0);
+		pk_cbor_put_map(&writer, options);
+		if (!request->presence) {
+			pk_cbor_put_text(&writer, "up", 2U);
+			pk_cbor_put_bool(&writer, 0);
+		}
+		if (request->uv != PK_REQ_UNSET) {
+			pk_cbor_put_text(&writer, "uv", 2U);
+			pk_cbor_put_bool(&writer, request->uv == PK_REQ_TRUE);
+		}
 	}
 	if (request->pin_token != NULL) {
 		pk_cbor_put_unsigned(&writer, 0x06U);
@@ -696,58 +781,9 @@ pk_ctap2_get_assertion(
 	error = ctap2_call(device, PK_CTAP2_GET_ASSERTION, &writer, message, sizeof(message), &answer);
 	if (error != 0)
 		return error;
-	error = ctap2_map(&answer, &count);
+	error = ctap2_read_assertion(&answer, reply);
 	if (error != 0)
 		return error;
-
-	/* {1: credential {"id", "type"}, 2: authData, 3: signature}; the others are skipped. */
-	for (field = 0U; field < count; field++) {
-		error = ctap2_key(&answer, &key);
-		if (error != 0)
-			return error;
-		if (key == 0x01U) {
-			/* The credential's descriptor: its "id". */
-			error = ctap2_map(&answer, &inner);
-			if (error != 0)
-				return error;
-			for (; inner > 0U; inner--) {
-				error = pk_cbor_read(&answer, &item);
-				if (error != 0 || item.kind != PK_CBOR_TEXT)
-					return EBADMSG;
-				if (!ctap2_text_is(&item, "id")) {
-					error = pk_cbor_skip(&answer);
-					if (error != 0)
-						return EBADMSG;
-					continue;
-				}
-				error = pk_cbor_read(&answer, &item);
-				if (error != 0 || item.kind != PK_CBOR_BYTES || item.value > sizeof(reply->credential_id))
-					return EBADMSG;
-				memcpy(reply->credential_id, item.bytes, (size_t)item.value);
-				reply->credential_id_size = (size_t)item.value;
-			}
-		} else if (key == 0x02U || key == 0x03U) {
-			/* The authenticator data, or the signature. */
-			error = pk_cbor_read(&answer, &item);
-			if (error != 0 || item.kind != PK_CBOR_BYTES)
-				return EBADMSG;
-			if (key == 0x02U) {
-				if (item.value > sizeof(reply->auth_data))
-					return EBADMSG;
-				memcpy(reply->auth_data, item.bytes, (size_t)item.value);
-				reply->auth_data_size = (size_t)item.value;
-			} else {
-				if (item.value > sizeof(reply->signature))
-					return EBADMSG;
-				memcpy(reply->signature, item.bytes, (size_t)item.value);
-				reply->signature_size = (size_t)item.value;
-			}
-		} else {
-			error = pk_cbor_skip(&answer);
-			if (error != 0)
-				return EBADMSG;
-		}
-	}
 
 	/* The credential is the only one allowed when the answer does not name it. */
 	if (reply->credential_id_size == 0U && request->allow_count == 1U &&
@@ -762,6 +798,140 @@ pk_ctap2_get_assertion(
 		return EBADMSG;
 
 	/* Succeeded: the assertion. */
+	return 0;
+}
+
+/*
+ * Asks for the next of the assertions a key holds (authenticatorGetNextAssertion,
+ * CTAP 2.1): after pk_ctap2_get_assertion answered with number_of_credentials
+ * above 1, each call gives one more, with its credential, user handle and
+ * signature (the key says which credential it used).  The key forgets the
+ * rest after a time or another command.
+ */
+int
+pk_ctap2_get_next_assertion(
+	struct pk_device *device,
+	struct pk_assertion_reply *reply)
+{
+	struct pk_cbor_reader answer;
+	uint8_t message[PK_MESSAGE_MAX];
+	int error;
+
+	/* The command, with no request. */
+	memset(reply, 0, sizeof(*reply));
+	error = ctap2_call(device, PK_CTAP2_GET_NEXT_ASSERTION, NULL, message, sizeof(message), &answer);
+	if (error != 0)
+		return error;
+	error = ctap2_read_assertion(&answer, reply);
+	if (error != 0)
+		return error;
+
+	/* Each answer names its credential and signs. */
+	if (reply->credential_id_size == 0U || reply->auth_data_size == 0U || reply->signature_size == 0U)
+		return EBADMSG;
+
+	/* Succeeded: the next assertion. */
+	return 0;
+}
+
+/*
+ * Reads a GetAssertion or GetNextAssertion answer into a cleared reply:
+ * {1: credential {"id", "type"}, 2: authData, 3: signature, 4: user {"id"},
+ * 5: numberOfCredentials}; the others, and the user's other fields, are
+ * skipped.  Returns 0 or EBADMSG.
+ */
+static int
+ctap2_read_assertion(
+	struct pk_cbor_reader *answer,
+	struct pk_assertion_reply *reply)
+{
+	struct pk_cbor_item item;
+	uint64_t count;
+	uint64_t inner;
+	uint64_t key;
+	uint64_t field;
+	int error;
+
+	/* A map of fields. */
+	error = ctap2_map(answer, &count);
+	if (error != 0)
+		return error;
+	for (field = 0U; field < count; field++) {
+		error = ctap2_key(answer, &key);
+		if (error != 0)
+			return error;
+		if (key == 0x01U) {
+			/* The credential's descriptor: its "id". */
+			error = ctap2_map(answer, &inner);
+			if (error != 0)
+				return error;
+			for (; inner > 0U; inner--) {
+				error = pk_cbor_read(answer, &item);
+				if (error != 0 || item.kind != PK_CBOR_TEXT)
+					return EBADMSG;
+				if (!ctap2_text_is(&item, "id")) {
+					error = pk_cbor_skip(answer);
+					if (error != 0)
+						return EBADMSG;
+					continue;
+				}
+				error = pk_cbor_read(answer, &item);
+				if (error != 0 || item.kind != PK_CBOR_BYTES || item.value > sizeof(reply->credential_id))
+					return EBADMSG;
+				memcpy(reply->credential_id, item.bytes, (size_t)item.value);
+				reply->credential_id_size = (size_t)item.value;
+			}
+		} else if (key == 0x02U || key == 0x03U) {
+			/* The authenticator data, or the signature. */
+			error = pk_cbor_read(answer, &item);
+			if (error != 0 || item.kind != PK_CBOR_BYTES)
+				return EBADMSG;
+			if (key == 0x02U) {
+				if (item.value > sizeof(reply->auth_data))
+					return EBADMSG;
+				memcpy(reply->auth_data, item.bytes, (size_t)item.value);
+				reply->auth_data_size = (size_t)item.value;
+			} else {
+				if (item.value > sizeof(reply->signature))
+					return EBADMSG;
+				memcpy(reply->signature, item.bytes, (size_t)item.value);
+				reply->signature_size = (size_t)item.value;
+			}
+		} else if (key == 0x04U) {
+			/* The user: its "id" is the user handle. */
+			error = ctap2_map(answer, &inner);
+			if (error != 0)
+				return error;
+			for (; inner > 0U; inner--) {
+				error = pk_cbor_read(answer, &item);
+				if (error != 0 || item.kind != PK_CBOR_TEXT)
+					return EBADMSG;
+				if (!ctap2_text_is(&item, "id")) {
+					error = pk_cbor_skip(answer);
+					if (error != 0)
+						return EBADMSG;
+					continue;
+				}
+				error = pk_cbor_read(answer, &item);
+				if (error != 0 || item.kind != PK_CBOR_BYTES || item.value > sizeof(reply->user_handle))
+					return EBADMSG;
+				memcpy(reply->user_handle, item.bytes, (size_t)item.value);
+				reply->user_handle_size = (size_t)item.value;
+			}
+		} else if (key == 0x05U) {
+			/* How many assertions the key holds. */
+			error = pk_cbor_read(answer, &item);
+			if (error != 0 || item.kind != PK_CBOR_UNSIGNED || item.value > UINT32_MAX)
+				return EBADMSG;
+			reply->number_of_credentials = (uint32_t)item.value;
+		} else {
+			error = pk_cbor_skip(answer);
+			if (error != 0)
+				return EBADMSG;
+		}
+	}
+
+	/* Succeeded: what the answer said. */
 	return 0;
 }
 
@@ -1147,6 +1317,32 @@ pk_ctap2_read_made(
 	size_t size,
 	struct pk_made_credential *credential)
 {
+	int error;
+
+	/* A credential of nothing else, whose key must be ES256. */
+	memset(credential, 0, sizeof(*credential));
+	error = ctap2_read_made(rp_id, data, size, credential, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the credential. */
+	return 0;
+}
+
+/*
+ * The reading of pk_ctap2_read_made() into a credential the caller has
+ * cleared.  With lax, a COSE key that is not ES256 is taken as any
+ * well-formed COSE key (the credential was asked for with other algorithms);
+ * an ES256 one is still checked to be on the curve.
+ */
+static int
+ctap2_read_made(
+	const char *rp_id,
+	const uint8_t *data,
+	size_t size,
+	struct pk_made_credential *credential,
+	int lax)
+{
 	struct pk_crypto_part party;
 	uint8_t party_hash[PK_SHA256_SIZE];
 	uint8_t x[PK_P256_SIZE];
@@ -1160,7 +1356,6 @@ pk_ctap2_read_made(
 	int error;
 
 	/* The fixed part, the AAGUID and the ID's length; the data kept. */
-	memset(credential, 0, sizeof(*credential));
 	if (size < PK_AUTH_DATA_MIN + 18U || size > sizeof(credential->auth_data))
 		return EBADMSG;
 	memcpy(credential->auth_data, data, size);
@@ -1194,15 +1389,18 @@ pk_ctap2_read_made(
 	offset += id_size;
 
 	/* The COSE key: one CBOR item, ES256 on P-256, a point on the curve. */
-	error = pk_cbor_check(data + offset, size - offset, PK_CBOR_STRICT_MAPS, &key_size);
+	error = pk_cbor_check(data + offset, size - offset, lax ? 0U : PK_CBOR_STRICT_MAPS, &key_size);
 	if (error != 0 || key_size > sizeof(credential->cose_key))
 		return EBADMSG;
 	error = pk_cose_p256(data + offset, key_size, x, y);
-	if (error != 0)
+	if (error == 0) {
+		valid = pk_crypto_p256_valid(x, y);
+		if (!valid)
+			return EBADMSG;
+	} else if (!lax || data[offset] >> 5U != 5U) {
+		/* Not ES256, and not a map of another algorithm's key. */
 		return EBADMSG;
-	valid = pk_crypto_p256_valid(x, y);
-	if (!valid)
-		return EBADMSG;
+	}
 	memcpy(credential->cose_key, data + offset, key_size);
 	credential->cose_key_size = key_size;
 	offset += key_size;
@@ -1233,6 +1431,20 @@ ctap2_put_descriptor(
 	pk_cbor_put_map(writer, 2U);
 	pk_cbor_put_text(writer, "id", 2U);
 	pk_cbor_put_bytes(writer, id, size);
+	pk_cbor_put_text(writer, "type", 4U);
+	pk_cbor_put_text(writer, "public-key", 10U);
+}
+
+/* Writes a public key credential parameter: {"alg": algorithm, "type": "public-key"}. */
+static void
+ctap2_put_algorithm(
+	struct pk_cbor_writer *writer,
+	int32_t algorithm)
+{
+	/* The two fields in canonical order. */
+	pk_cbor_put_map(writer, 2U);
+	pk_cbor_put_text(writer, "alg", 3U);
+	pk_cbor_put_integer(writer, algorithm);
 	pk_cbor_put_text(writer, "type", 4U);
 	pk_cbor_put_text(writer, "public-key", 10U);
 }
