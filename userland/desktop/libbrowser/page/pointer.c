@@ -16,6 +16,11 @@
  * comes.  A capture an element asks for becomes the pointer's before the
  * next pointer event, with gotpointercapture and lostpointercapture to
  * tell the elements.
+ *
+ * A finger is a pointer of its own: it goes down on the element under it, which captures it from then on (an
+ * implicit capture that its listeners can give up), and its events are pointer events only.  The mouse events of a
+ * tap follow when the tap itself comes (page_pointer_compat), as a mouse that moved there and pressed; a canceled
+ * pointerdown of the finger keeps those from being fired, as it does for the mouse.
  */
 
 #include "page/page.h"
@@ -31,9 +36,12 @@
 #define POINTER_PRESSURE_HELD 0.5
 #define POINTER_CONTACT_SIZE 1.0
 
-/* The kinds of event a boundary event is fired as. */
+/* The kinds of event a boundary event is fired as, and which of them a crossing or a leaving fires. */
 #define POINTER_KIND_POINTER 0
 #define POINTER_KIND_MOUSE 1
+#define POINTER_KINDS_BOTH 0
+#define POINTER_KINDS_POINTER 1
+#define POINTER_KINDS_MOUSE 2
 
 static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
 static int pointer_connected(const struct dom_node *node);
@@ -46,11 +54,18 @@ static int pointer_process_capture(struct page *page, struct page_pointer_state 
 static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static int pointer_boundary_event(struct page *page, struct page_pointer_state *state, int kind, const char *name, struct dom_node *target, struct dom_node *related, const struct page_pointer *input, int button);
-static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button);
+static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
+static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
 static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
 static int pointer_press(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_release(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_leave(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
+static struct page_pointer_state *pointer_touch_find(struct page *page, uint32_t contact);
+static int pointer_touch_down(struct page *page, uint32_t contact, const struct page_pointer *input);
+static int pointer_touch_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
+static int pointer_touch_up(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int cancel);
+static void pointer_touch_free(struct page_pointer_state *state);
+static int pointer_touch_prevented(const struct page *page, uint32_t contact);
 
 /*
  * The mouse does a thing (PAGE_POINTER_*) at the place of an input: the
@@ -444,7 +459,8 @@ pointer_cross(
 	struct dom_node *old,
 	struct dom_node *target,
 	const struct page_pointer *input,
-	int button)
+	int button,
+	int kinds)
 {
 	struct dom_node *old_chain[POINTER_CHAIN_MAX];
 	struct dom_node *new_chain[POINTER_CHAIN_MAX];
@@ -468,8 +484,11 @@ pointer_cross(
 		entered--;
 	}
 
-	/* The pointer events, then the mouse events. */
+	/* The pointer events, then the mouse events (the ones that kinds asks for). */
 	for (kind = POINTER_KIND_POINTER; kind <= POINTER_KIND_MOUSE; kind++) {
+		if ((kind == POINTER_KIND_POINTER && kinds == POINTER_KINDS_MOUSE) || (kind == POINTER_KIND_MOUSE && kinds == POINTER_KINDS_POINTER))
+			continue;
+
 		/* The element it leaves, then the ones that hold it no more (innermost first). */
 		if (old != NULL) {
 			error = pointer_boundary_event(page, state, kind, "out", old, target, input, button);
@@ -524,7 +543,7 @@ pointer_move(
 		old = &state->over->node;
 	if (old != target) {
 		state->over = (struct dom_element *)target;
-		error = pointer_cross(page, state, old, target, input, -1);
+		error = pointer_cross(page, state, old, target, input, -1, POINTER_KINDS_BOTH);
 		if (error != 0)
 			return error;
 	}
@@ -573,7 +592,7 @@ pointer_press(
 		old = &state->over->node;
 	if (old != target) {
 		state->over = (struct dom_element *)target;
-		error = pointer_cross(page, state, old, target, input, input->button);
+		error = pointer_cross(page, state, old, target, input, input->button, POINTER_KINDS_BOTH);
 		if (error != 0)
 			return error;
 	}
@@ -636,7 +655,7 @@ pointer_release(
 		old = &state->over->node;
 	if (old != target) {
 		state->over = (struct dom_element *)target;
-		error = pointer_cross(page, state, old, target, input, input->button);
+		error = pointer_cross(page, state, old, target, input, input->button, POINTER_KINDS_BOTH);
 		if (error != 0)
 			return error;
 	}
@@ -673,7 +692,7 @@ pointer_release(
 				old = &state->over->node;
 			if (target != NULL && old != target) {
 				state->over = (struct dom_element *)target;
-				error = pointer_cross(page, state, old, target, input, input->button);
+				error = pointer_cross(page, state, old, target, input, input->button, POINTER_KINDS_BOTH);
 				if (error != 0)
 					return error;
 			}
@@ -691,11 +710,6 @@ pointer_leave(
 	struct page_pointer_state *state,
 	const struct page_pointer *input)
 {
-	struct dom_node *old_chain[POINTER_CHAIN_MAX];
-	struct dom_node *old;
-	size_t count;
-	size_t index;
-	int kind;
 	int error;
 
 	/* The view lets the buttons go with the pointer. */
@@ -705,22 +719,401 @@ pointer_leave(
 	/* Nothing is left that was not entered, and a capture keeps the pointer where it is. */
 	if (state->over == NULL || state->capture != NULL)
 		return 0;
+
+	/* The element it was over is left. */
+	error = pointer_exit(page, state, input, -1, POINTER_KINDS_BOTH);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the leaving is told. */
+	return 0;
+}
+
+/* The pointer is over nothing any more: out for the element it was over and leave for it and the ones that held it (innermost first). */
+static int
+pointer_exit(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input,
+	int button,
+	int kinds)
+{
+	struct dom_node *old_chain[POINTER_CHAIN_MAX];
+	struct dom_node *old;
+	size_t count;
+	size_t index;
+	int kind;
+	int error;
+
+	/* The element it was over, and what holds it. */
+	if (state->over == NULL)
+		return 0;
 	old = &state->over->node;
 	state->over = NULL;
 	count = pointer_chain(old, old_chain);
 
-	/* The pointer events, then the mouse events. */
+	/* The pointer events, then the mouse events (the ones that kinds asks for). */
 	for (kind = POINTER_KIND_POINTER; kind <= POINTER_KIND_MOUSE; kind++) {
-		error = pointer_boundary_event(page, state, kind, "out", old, NULL, input, -1);
+		if ((kind == POINTER_KIND_POINTER && kinds == POINTER_KINDS_MOUSE) || (kind == POINTER_KIND_MOUSE && kinds == POINTER_KINDS_POINTER))
+			continue;
+		error = pointer_boundary_event(page, state, kind, "out", old, NULL, input, button);
 		if (error != 0)
 			return error;
 		for (index = 0; index < count; index++) {
-			error = pointer_boundary_event(page, state, kind, "leave", old_chain[index], NULL, input, -1);
+			error = pointer_boundary_event(page, state, kind, "leave", old_chain[index], NULL, input, button);
 			if (error != 0)
 				return error;
 		}
 	}
 
 	/* Succeeded: the leaving is told. */
+	return 0;
+}
+
+/*
+ * A finger does a thing (PAGE_TOUCH_*) at the place of an input: the pointer events of it are fired.  A finger that
+ * goes down is given the pointer the page keeps for it (contact is the view's number for it) and *actions says what
+ * the touch-action of the elements under it leaves to the browser (CSS_TOUCH_ALLOW_*, as the page reads it when the
+ * finger goes down).  A finger the page does not know of is ignored.
+ */
+int
+page_pointer_touch(
+	struct page *page,
+	int what,
+	uint32_t contact,
+	const struct page_pointer *pointer,
+	unsigned *actions)
+{
+	struct page_pointer_state *state;
+	int error;
+
+	/* What the browser may do with the finger is read before any listener runs. */
+	*actions = CSS_TOUCH_ALLOW_ALL | PAGE_TOUCH_DOUBLE_TAP;
+	if (what == PAGE_TOUCH_DOWN) {
+		*actions = page_touch_action(page, pointer->x, pointer->y);
+		error = pointer_touch_down(page, contact, pointer);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* The other things are the finger's that is down. */
+	state = pointer_touch_find(page, contact);
+	if (state == NULL)
+		return 0;
+	switch (what) {
+	case PAGE_TOUCH_MOVE:
+		error = pointer_touch_move(page, state, pointer);
+		break;
+	case PAGE_TOUCH_UP:
+		error = pointer_touch_up(page, state, pointer, 0);
+		break;
+	case PAGE_TOUCH_CANCEL:
+		error = pointer_touch_up(page, state, pointer, 1);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the events are dispatched. */
+	return 0;
+}
+
+/*
+ * A tap does what a mouse does that moves to the place, presses and lets go (PAGE_POINTER_PRESS, then
+ * PAGE_POINTER_RELEASE): the mouse events only, for the mouse the page keeps.  The finger it is of (contact) is
+ * the one whose pointerdown may have been canceled, which keeps mousemove, mousedown and mouseup away; the mouse
+ * boundary events and the click still come.  *canceled says whether a listener canceled mousedown or mouseup, and
+ * is set for a press that was kept away, so that it moves no focus.
+ */
+int
+page_pointer_compat(
+	struct page *page,
+	int what,
+	uint32_t contact,
+	const struct page_pointer *pointer,
+	int *canceled)
+{
+	struct page_pointer_state *state;
+	struct dom_node *target;
+	struct dom_node *old;
+	int prevented;
+	int ignored;
+	int error;
+
+	/* The mouse is where the tap is. */
+	*canceled = 0;
+	state = &page->pointers[0];
+	prevented = pointer_touch_prevented(page, contact);
+	target = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (target == NULL)
+		return 0;
+
+	/* The press: the boundary events with no button down, mousemove, then mousedown with the button. */
+	if (what == PAGE_POINTER_PRESS) {
+		state->buttons = 0U;
+		old = NULL;
+		if (state->over != NULL)
+			old = &state->over->node;
+		if (old != target) {
+			state->over = (struct dom_element *)target;
+			error = pointer_cross(page, state, old, target, pointer, 0, POINTER_KINDS_MOUSE);
+			if (error != 0)
+				return error;
+		}
+		if (prevented) {
+			*canceled = 1;
+			state->buttons = pointer->buttons;
+			return 0;
+		}
+		error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, 0, 0U, NULL, &ignored);
+		if (error != 0)
+			return error;
+		state->buttons = pointer->buttons;
+		error = pointer_mouse_event(page, target, "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, pointer->button, state->buttons, NULL, canceled);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* The release: mouseup. */
+	state->buttons = pointer->buttons;
+	if (!prevented) {
+		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, pointer->button, state->buttons, NULL, canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the tap's mouse events are told. */
+	return 0;
+}
+
+/* Finds the pointer of a finger that is down, or NULL. */
+static struct page_pointer_state *
+pointer_touch_find(
+	struct page *page,
+	uint32_t contact)
+{
+	size_t index;
+
+	/* Each pointer a finger has. */
+	for (index = 1; index < PAGE_POINTERS_MAX; index++) {
+		if (page->pointers[index].used && page->pointers[index].type == BIND_POINTER_TOUCH && page->pointers[index].contact == contact)
+			return &page->pointers[index];
+	}
+
+	/* No finger of the number is down. */
+	return NULL;
+}
+
+/* A finger goes down: its pointer is made, it is over the element under it, which captures it, and pointerdown. */
+static int
+pointer_touch_down(
+	struct page *page,
+	uint32_t contact,
+	const struct page_pointer *input)
+{
+	struct page_pointer_state *state;
+	struct dom_node *target;
+	int canceled;
+	int primary;
+	size_t index;
+	int error;
+
+	/* A finger that is down already is not made again. */
+	if (pointer_touch_find(page, contact) != NULL)
+		return 0;
+
+	/* A free pointer; the first finger down is the primary one. */
+	state = NULL;
+	primary = 1;
+	for (index = 1; index < PAGE_POINTERS_MAX; index++) {
+		if (!page->pointers[index].used) {
+			if (state == NULL)
+				state = &page->pointers[index];
+		} else if (page->pointers[index].type == BIND_POINTER_TOUCH) {
+			primary = 0;
+		}
+	}
+	if (state == NULL)
+		return 0;
+
+	/* The element under the finger. */
+	target = page_input_element_at(page, input->x, input->y, 1);
+	if (target == NULL)
+		return 0;
+
+	/* The pointer: a finger is down with the main button's bit, and is over the target. */
+	state->used = 1;
+	state->id = page->next_pointer_id++;
+	state->contact = contact;
+	state->type = BIND_POINTER_TOUCH;
+	state->primary = primary;
+	state->buttons = 1U;
+	state->prevent_mouse = 0;
+	state->over = (struct dom_element *)target;
+	state->capture = NULL;
+	state->pending = NULL;
+	error = pointer_cross(page, state, NULL, target, input, 0, POINTER_KINDS_POINTER);
+	if (error != 0)
+		return error;
+
+	/* The element captures the finger from the start (its listeners may give it up), which takes hold with the next event. */
+	state->pending = (struct dom_element *)target;
+	canceled = 0;
+	error = pointer_send(page, state, target, "pointerdown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, 0, 1U, NULL, &canceled);
+	if (error != 0)
+		return error;
+	if (canceled)
+		state->prevent_mouse = 1;
+
+	/* Succeeded: the finger is down. */
+	return 0;
+}
+
+/* A finger moves: a pointermove, where the capture has it or the element under it; the boundary events when it is over another. */
+static int
+pointer_touch_move(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input)
+{
+	struct dom_node *target;
+	struct dom_node *old;
+	int canceled;
+	int error;
+
+	/* A capture asked for takes hold first, and decides where the events go. */
+	state->buttons = 1U;
+	error = pointer_process_capture(page, state, input, -1);
+	if (error != 0)
+		return error;
+	target = pointer_target(page, state, input);
+	if (target == NULL)
+		return 0;
+
+	/* The element it is over changed. */
+	old = NULL;
+	if (state->over != NULL)
+		old = &state->over->node;
+	if (old != target) {
+		state->over = (struct dom_element *)target;
+		error = pointer_cross(page, state, old, target, input, -1, POINTER_KINDS_POINTER);
+		if (error != 0)
+			return error;
+	}
+
+	/* The move. */
+	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, 1U, NULL, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is told. */
+	return 0;
+}
+
+/* A finger is lifted, or taken away (cancel): pointerup or pointercancel, the capture given up, the finger leaves what it was over, and its pointer goes. */
+static int
+pointer_touch_up(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input,
+	int cancel)
+{
+	struct dom_node *target;
+	struct dom_node *old;
+	int button;
+	int canceled;
+	int error;
+
+	/* The finger holds nothing now; a capture asked for takes hold first, and decides where the event goes. */
+	button = 0;
+	if (cancel)
+		button = -1;
+	state->buttons = 0U;
+	error = pointer_process_capture(page, state, input, button);
+	if (error != 0)
+		return error;
+	target = pointer_target(page, state, input);
+	if (target == NULL) {
+		pointer_touch_free(state);
+		return 0;
+	}
+
+	/* The element it is over changed (an up with no move before it). */
+	old = NULL;
+	if (state->over != NULL)
+		old = &state->over->node;
+	if (old != target && !cancel) {
+		state->over = (struct dom_element *)target;
+		error = pointer_cross(page, state, old, target, input, button, POINTER_KINDS_POINTER);
+		if (error != 0)
+			return error;
+	}
+
+	/* The event: a cancelation cannot be canceled, and the tap that follows an up asks whether pointerdown was. */
+	if (cancel) {
+		error = pointer_event(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
+	} else {
+		error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
+		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].contact = state->contact;
+		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].prevent = state->prevent_mouse;
+		page->touch_prevent_next++;
+	}
+	if (error != 0)
+		return error;
+
+	/* The capture is given up, and the finger leaves the element it was over. */
+	error = pointer_release_capture(page, state, input, button);
+	if (error != 0)
+		return error;
+	error = pointer_exit(page, state, input, button, POINTER_KINDS_POINTER);
+	if (error != 0)
+		return error;
+
+	/* The pointer is free for another finger. */
+	pointer_touch_free(state);
+
+	/* Succeeded: the finger is gone. */
+	return 0;
+}
+
+/* Frees the pointer of a finger that is gone. */
+static void
+pointer_touch_free(
+	struct page_pointer_state *state)
+{
+	/* The elements are let go of (they are roots of the page's heap). */
+	state->used = 0;
+	state->contact = 0;
+	state->buttons = 0U;
+	state->prevent_mouse = 0;
+	state->over = NULL;
+	state->capture = NULL;
+	state->pending = NULL;
+}
+
+/* Tells whether the pointerdown of the finger that was lifted last with this number was canceled. */
+static int
+pointer_touch_prevented(
+	const struct page *page,
+	uint32_t contact)
+{
+	unsigned index;
+	unsigned count;
+
+	/* The newest first. */
+	count = page->touch_prevent_next;
+	if (count > PAGE_TOUCH_PREVENTS)
+		count = PAGE_TOUCH_PREVENTS;
+	for (index = 1; index <= count; index++) {
+		if (page->touch_prevents[(page->touch_prevent_next - index) % PAGE_TOUCH_PREVENTS].contact == contact)
+			return page->touch_prevents[(page->touch_prevent_next - index) % PAGE_TOUCH_PREVENTS].prevent;
+	}
+
+	/* A finger the page did not see lifted. */
 	return 0;
 }

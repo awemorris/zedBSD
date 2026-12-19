@@ -86,6 +86,7 @@ struct page_sticky_args {
 
 static int page_gather_styles(struct page *page);
 static int page_layout_work(void *argument);
+static void page_touch_actions_scan(struct page *page);
 static int page_layout_verify(struct page *page, const struct page_layout_args *args);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
@@ -1178,11 +1179,50 @@ page_layout_work(
 			return error;
 	}
 
+	/* Whether a box of the tree has a touch-action. */
+	page_touch_actions_scan(page);
+
 	/* The loaded frames' windows have their iframes' sizes. */
 	page_frames_size(page);
 
 	/* Succeeded: the tree is built. */
 	return 0;
+}
+
+/*
+ * Tells whether the boxes of the page's layout have a touch-action other than auto (page->touch_actions_used), which
+ * the shell that moves the page for the finger asks to know whether it must wait for the page's answer.  The walk
+ * goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a stack of that size.
+ * The documents of iframes are not in it.
+ */
+static void
+page_touch_actions_scan(
+	struct page *page)
+{
+	const struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
+	const struct layout_box *box;
+	unsigned depth;
+	int used;
+
+	/* Each box, children first, then the next of its parent's. */
+	used = 0;
+	depth = 0;
+	box = page->layout.root;
+	while (box != NULL && !used) {
+		if (box->style != NULL && box->style->touch_action != 0U) {
+			used = 1;
+			break;
+		}
+		if (box->first_child != NULL && depth < LAYOUT_DEPTH_MAX) {
+			pending[depth++] = box->next;
+			box = box->first_child;
+			continue;
+		}
+		box = box->next;
+		while (box == NULL && depth > 0)
+			box = pending[--depth];
+	}
+	page->touch_actions_used = used;
 }
 
 /*

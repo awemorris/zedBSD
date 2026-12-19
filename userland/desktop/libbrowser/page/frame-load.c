@@ -2139,16 +2139,17 @@ page_frames_generation_count(
 
 /*
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
- * it is in: the node (text too) and how far the point's document is from the page's top left (a frame's content box).
- * NULL when the page has no box there.
+ * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
+ * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.
  */
 struct dom_node *
-page_hit_node(
+page_hit_node_in(
 	struct page *page,
 	int x,
 	int y,
 	int *offset_x,
-	int *offset_y)
+	int *offset_y,
+	const struct layout_tree **found)
 {
 	const struct layout_tree *tree;
 	const struct layout_box *box;
@@ -2164,6 +2165,7 @@ page_hit_node(
 
 	*offset_x = 0;
 	*offset_y = 0;
+	*found = NULL;
 	if (!page->laid_out)
 		return NULL;
 	tree = &page->layout;
@@ -2196,7 +2198,22 @@ page_hit_node(
 	}
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
+	*found = tree;
 	return node;
+}
+
+/* Finds the node under a point of the page, going into the documents of its iframes (page_hit_node_in without the layout). */
+struct dom_node *
+page_hit_node(
+	struct page *page,
+	int x,
+	int y,
+	int *offset_x,
+	int *offset_y)
+{
+	const struct layout_tree *tree;
+
+	return page_hit_node_in(page, x, y, offset_x, offset_y, &tree);
 }
 
 /* The view transition of a frame's document, as the page's is (page_view_transition): steps 1 (capture the old state), 2 (the new state, shown), 0 (end). */

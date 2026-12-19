@@ -197,6 +197,8 @@ struct page_pointer_state {
 	int used;
 	/* The DOM's pointerId: 1 for the mouse, 2 and on for the fingers. */
 	int32_t id;
+	/* The number the view gave the finger (0 for the mouse). */
+	uint32_t contact;
 	/* BIND_POINTER_*, and whether it is the primary pointer of its kind. */
 	int type;
 	int primary;
@@ -208,6 +210,13 @@ struct page_pointer_state {
 	struct dom_element *over;
 	struct dom_element *capture;
 	struct dom_element *pending;
+};
+
+/* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */
+#define PAGE_TOUCH_PREVENTS 8U
+struct page_touch_prevent {
+	uint32_t contact;
+	int prevent;
 };
 
 /* A link element whose stylesheet arrived (or failed), waiting for its load or error event. */
@@ -338,6 +347,10 @@ struct page {
 	struct dom_element *focused;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	int32_t next_pointer_id;
+	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
+	unsigned touch_prevent_next;
+	/* Whether a box of the page's layout has a touch-action other than auto (set when the layout is built). */
+	int touch_actions_used;
 	int focus_visible;
 	int window_focused;
 	uint32_t focus_generation;
@@ -404,6 +417,15 @@ struct page_pointer {
 #define PAGE_POINTER_PRESS 1
 #define PAGE_POINTER_RELEASE 2
 #define PAGE_POINTER_LEAVE 3
+
+/* What a finger did, for page_pointer_touch (the numbers of BROWSER_TOUCH_*, which the view passes on). */
+#define PAGE_TOUCH_DOWN 0
+#define PAGE_TOUCH_MOVE 1
+#define PAGE_TOUCH_UP 2
+#define PAGE_TOUCH_CANCEL 3
+
+/* The double tap's bit of a touch-action answer, above the CSS_TOUCH_ALLOW_* bits (it is allowed only where touch-action is auto); the CSS_TOUCH_ALLOW_* bits and this one are the bits of BROWSER_TOUCH_*, which the view passes on. */
+#define PAGE_TOUCH_DOUBLE_TAP 0x20U
 
 /* Pages (page.c). */
 enum page_cache_mode page_cache_mode(void);
@@ -497,6 +519,9 @@ int page_mouse_event(struct page *page, const char *type, const struct page_poin
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_pointer_mouse(struct page *page, int what, const struct page_pointer *pointer, int *canceled);
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
+int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
+int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
+unsigned page_touch_action(struct page *page, int x, int y);
 struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
@@ -585,6 +610,7 @@ int page_grid_tracks(void *context, struct dom_node *node, int columns, struct w
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
+struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);

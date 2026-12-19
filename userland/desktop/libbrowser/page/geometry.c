@@ -1501,3 +1501,58 @@ geometry_root_flow(
 	free(child_style);
 	return 0;
 }
+
+/*
+ * Tells what a finger that goes down at a point of the page (document pixels) leaves to the browser besides the
+ * page's events: the directions of a pan and the pinch, and the double tap (CSS_TOUCH_ALLOW_* and
+ * PAGE_TOUCH_DOUBLE_TAP).  They are what every element from the one under the point up to the root allows, by
+ * its touch-action; an element whose touch-action does not apply (no box, a box that is a non-replaced inline, a
+ * table row, a row group or a column) allows everything.  A point in an iframe of the page's agent is read by its
+ * document's elements alone.
+ */
+unsigned
+page_touch_action(
+	struct page *page,
+	int x,
+	int y)
+{
+	const struct layout_tree *tree;
+	const struct layout_box *box;
+	const struct dom_node *node;
+	unsigned actions;
+	unsigned allowed;
+	int offset_x;
+	int offset_y;
+
+	/* Everything, unless an element says otherwise. */
+	actions = CSS_TOUCH_ALLOW_ALL | PAGE_TOUCH_DOUBLE_TAP;
+	if (!page->laid_out)
+		return actions;
+	node = page_hit_node_in(page, x, y, &offset_x, &offset_y, &tree);
+	if (node == NULL || tree == NULL)
+		return actions;
+
+	/* Each element from the one under the point to the root of its document. */
+	for (; node != NULL; node = node->parent) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		box = NULL;
+		if (tree == &page->layout)
+			box = geometry_first_box(page, node);
+		else
+			box = layout_box_of(tree, node);
+		if (box == NULL || box->style == NULL || box->kind == LAYOUT_INLINE)
+			continue;
+		if (box->style->display == CSS_DISPLAY_TABLE_ROW || box->style->display == CSS_DISPLAY_TABLE_ROW_GROUP || box->style->display == CSS_DISPLAY_TABLE_COLUMN)
+			continue;
+
+		/* What this one allows; the double tap only where the touch-action is auto. */
+		allowed = css_touch_action_allowed(box->style->touch_action);
+		if (box->style->touch_action == 0U)
+			allowed |= PAGE_TOUCH_DOUBLE_TAP;
+		actions &= allowed;
+	}
+
+	/* Succeeded: the actions the browser keeps. */
+	return actions;
+}

@@ -16,10 +16,11 @@
  * pushes, the script thread takes everything there is at once and runs
  * each entry, in order, as a task of the view's agent, then the view's own
  * round (the network's news, the timers, the images), then publishes.  A
- * pointer move right after a move replaces it, a wheel turn after a turn
+ * pointer move right after a move replaces it, a finger's move after a move
+ * of the same finger replaces it, a wheel turn after a turn
  * adds to it, a size or a color scheme after the same replaces it;
  * nothing else is merged, dropped or moved.  At most FRONT_PRESSES_MAX
- * presses (a button or a key pressed, text) wait at once; a release, the
+ * presses (a button or a key pressed, a finger down, text) wait at once; a release, the
  * focus and the commands are always taken, so that nothing stays held.
  *
  * A navigation (a load, a link, the history) and the view's end ask the
@@ -79,6 +80,8 @@ enum front_kind {
 	FRONT_BUTTON,
 	FRONT_LEAVE,
 	FRONT_WHEEL,
+	FRONT_TOUCH,
+	FRONT_TOUCH_TAP,
 	FRONT_KEY,
 	FRONT_FOCUS,
 	FRONT_FOCUS_FIELD,
@@ -303,7 +306,7 @@ static int front_commit_allowed(struct view_front *front, const struct view_snap
 static void front_commit_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
 static int front_input_kind(int kind);
-static int front_input_demand(int kind);
+static int front_input_demand(const struct front_item *item);
 static void front_input_settle(struct view_front *front, const struct wb_vector *taken, size_t index);
 static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
@@ -745,6 +748,64 @@ view_front_pointer_leave(
 		return error;
 
 	/* Succeeded: the leave is queued. */
+	return 0;
+}
+
+/* Queues a finger's going down, moving, lifting or being taken away (BROWSER_TOUCH_*, the number of the finger in sequence). */
+int
+view_front_touch(
+	struct browser_view *view,
+	int kind,
+	uint32_t contact,
+	float x,
+	float y,
+	uint32_t modifiers)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_TOUCH;
+	item.number = kind;
+	item.sequence = contact;
+	item.x = x;
+	item.y = y;
+	item.modifiers = modifiers;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the finger is queued. */
+	return 0;
+}
+
+/* Queues a tap of a finger that was lifted (the button the tap presses and lets go). */
+int
+view_front_touch_tap(
+	struct browser_view *view,
+	uint32_t contact,
+	float x,
+	float y,
+	int button,
+	uint32_t modifiers)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_TOUCH_TAP;
+	item.number = button;
+	item.sequence = contact;
+	item.x = x;
+	item.y = y;
+	item.modifiers = modifiers;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tap is queued. */
 	return 0;
 }
 
@@ -1820,7 +1881,7 @@ front_loop(
 			}
 
 			/* The entry is answered: an input of the person it was no longer waits, whatever came of it. */
-			if (front_input_demand(item->kind))
+			if (front_input_demand(item))
 				front_input_settle(front, &taken, index);
 
 			/* Frees the entry. */
@@ -1945,6 +2006,12 @@ front_execute(
 		break;
 	case FRONT_WHEEL:
 		error = browser_view_wheel(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
+		break;
+	case FRONT_TOUCH:
+		error = browser_view_touch(view, item->number, (uint32_t)item->sequence, (float)item->x, (float)item->y, item->modifiers);
+		break;
+	case FRONT_TOUCH_TAP:
+		error = browser_view_touch_tap(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, item->number, item->modifiers);
 		break;
 	case FRONT_KEY:
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
@@ -2453,6 +2520,8 @@ front_push(
 	press = 0;
 	if ((item->kind == FRONT_BUTTON || item->kind == FRONT_KEY) && item->pressed)
 		press = 1;
+	if (item->kind == FRONT_TOUCH && item->number == BROWSER_TOUCH_DOWN)
+		press = 1;
 	if (item->kind == FRONT_COMPOSE || item->kind == FRONT_COMMIT)
 		press = 1;
 
@@ -2467,6 +2536,14 @@ front_push(
 	if (last != NULL && last->kind == item->kind) {
 		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME) {
 			/* The newer move, size or scheme stands for both, with the older times (the wait of the first). */
+			older_pushed_us = last->pushed_us;
+			older_stamp_us = last->stamp_us;
+			*last = *item;
+			last->pushed_us = older_pushed_us;
+			last->stamp_us = older_stamp_us;
+			merged = 1;
+		} else if (item->kind == FRONT_TOUCH && item->number == BROWSER_TOUCH_MOVE && last->number == BROWSER_TOUCH_MOVE && last->sequence == item->sequence) {
+			/* The newer move of the same finger stands for both, with the older times. */
 			older_pushed_us = last->pushed_us;
 			older_stamp_us = last->stamp_us;
 			*last = *item;
@@ -2492,7 +2569,7 @@ front_push(
 		front->presses++;
 
 	/* An input that asks for an answer waits from now (the oldest one's moment stays). */
-	if (error == 0 && front_input_demand(item->kind) && portable_atomic_load(&front->input_wait_ns, PORTABLE_RELAXED) == 0U)
+	if (error == 0 && front_input_demand(item) && portable_atomic_load(&front->input_wait_ns, PORTABLE_RELAXED) == 0U)
 		portable_atomic_store(&front->input_wait_ns, (uint64_t)now * 1000U, PORTABLE_RELEASE);
 	if (error == 0)
 		wb_cond_signal(&front->changed);
@@ -2573,6 +2650,8 @@ front_input_kind(
 	case FRONT_BUTTON:
 	case FRONT_LEAVE:
 	case FRONT_WHEEL:
+	case FRONT_TOUCH:
+	case FRONT_TOUCH_TAP:
 	case FRONT_KEY:
 	case FRONT_FOCUS:
 	case FRONT_COMPOSE:
@@ -2588,17 +2667,17 @@ front_input_kind(
 
 /*
  * Tells whether an entry of the mailbox is an input of the person that
- * asks the page for an answer (a click or touch, a key, a wheel turn or a
- * scroll, a text from the input method): one that waits for the script
+ * asks the page for an answer (a click or touch, a finger's going down or
+ * lifting, a key, a wheel turn or a scroll, a text from the input method): one that waits for the script
  * thread longer than a person bears makes the page look as if it did not
  * respond.  The pointer's move and leave and the focus ask for none.
  */
 static int
 front_input_demand(
-	int kind)
+	const struct front_item *item)
 {
 	/* By the kind of the entry. */
-	switch (kind) {
+	switch (item->kind) {
 	case FRONT_SCROLL_TO:
 	case FRONT_OVERSCROLL:
 	case FRONT_BUTTON:
@@ -2606,7 +2685,11 @@ front_input_demand(
 	case FRONT_KEY:
 	case FRONT_COMPOSE:
 	case FRONT_COMMIT:
+	case FRONT_TOUCH_TAP:
 		return 1;
+	case FRONT_TOUCH:
+		/* A finger's going down and its lifting ask for an answer; its moves and its being taken away do not. */
+		return item->number == BROWSER_TOUCH_DOWN || item->number == BROWSER_TOUCH_UP;
 	default:
 		break;
 	}
@@ -2635,7 +2718,7 @@ front_input_settle(
 	oldest_ns = 0;
 	for (next = index + 1; next < taken->count && oldest_ns == 0; next++) {
 		item = wb_vector_at(taken, next);
-		if (front_input_demand(item->kind))
+		if (front_input_demand(item))
 			oldest_ns = (uint64_t)item->pushed_us * 1000U;
 	}
 
@@ -2643,7 +2726,7 @@ front_input_settle(
 
 	for (next = 0; next < front->items.count && oldest_ns == 0; next++) {
 		item = wb_vector_at(&front->items, next);
-		if (front_input_demand(item->kind))
+		if (front_input_demand(item))
 			oldest_ns = (uint64_t)item->pushed_us * 1000U;
 	}
 	portable_atomic_store(&front->input_wait_ns, oldest_ns, PORTABLE_RELEASE);
@@ -2838,6 +2921,7 @@ front_snapshot_same(
 	const struct view_snapshot *left,
 	const struct view_snapshot *right)
 {
+	size_t index;
 	int order;
 	int same;
 
@@ -2874,6 +2958,12 @@ front_snapshot_same(
 		return 0;
 	if (left->scroll_done != right->scroll_done)
 		return 0;
+	if (left->touch_actions_used != right->touch_actions_used || left->touch_answer_next != right->touch_answer_next)
+		return 0;
+	for (index = 0; index < VIEW_TOUCH_ANSWERS; index++) {
+		if (left->touch_answers[index].contact != right->touch_answers[index].contact || left->touch_answers[index].actions != right->touch_answers[index].actions)
+			return 0;
+	}
 
 	/* The same. */
 	return 1;
