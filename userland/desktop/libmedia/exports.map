@@ -9,6 +9,7 @@
 {
 	global:
 		media_set_log;
+		media_counters;
 		media_engine_*;
 		media_file_*;
 		media_fragments_*;
