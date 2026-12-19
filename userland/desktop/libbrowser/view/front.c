@@ -27,6 +27,7 @@
  * script thread out of a request it waits for, before they are queued.
  */
 
+#include "view/authenticate.h"
 #include "view/front.h"
 #include "view/frames.h"
 #include "view/remote.h"
@@ -83,7 +84,8 @@ enum front_kind {
 	FRONT_IMAGE,
 	FRONT_SETTLE,
 	FRONT_DUMP,
-	FRONT_FRAME
+	FRONT_FRAME,
+	FRONT_AUTHENTICATE
 };
 
 /* What a notification tells the program. */
@@ -95,7 +97,8 @@ enum front_note_kind {
 	FRONT_NOTE_CONSOLE,
 	FRONT_NOTE_SCRIPT_ERROR,
 	FRONT_NOTE_IMAGE,
-	FRONT_NOTE_FIELD
+	FRONT_NOTE_FIELD,
+	FRONT_NOTE_AUTHENTICATE
 };
 
 /*
@@ -148,6 +151,7 @@ struct front_item {
 	char *code;
 	char *typed;
 	struct front_call *call;
+	struct browser_authenticator_result *answer;
 	int64_t pushed_us;
 	int64_t stamp_us;
 };
@@ -174,6 +178,7 @@ struct front_note {
 	size_t length;
 	char *reason;
 	struct browser_image *image;
+	struct browser_authenticator_request *authentication;
 	float caret[4];
 };
 
@@ -306,6 +311,7 @@ static void front_load(void *context, struct browser_view *view, enum browser_lo
 static enum browser_policy front_link(void *context, struct browser_view *view, const char *href);
 static void front_console(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void front_script_error(void *context, struct browser_view *view, int error);
+static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
 static void front_answer(struct view_front *front, struct front_call *call, int error);
@@ -351,6 +357,8 @@ view_front_create(
 	front->inner.link = front_link;
 	front->inner.console = front_console;
 	front->inner.script_error = front_script_error;
+	if (front->program.authenticate != NULL)
+		front->inner.authenticate = front_authenticate;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -914,6 +922,31 @@ view_front_request_image(
 		return error;
 
 	/* Succeeded: the request is queued. */
+	return 0;
+}
+
+/* Queues the program's answer to a request for an authenticator, for the script thread (which copies nothing: the answer is the entry's). */
+int
+view_front_authenticator_answer(
+	struct browser_view *view,
+	uint64_t id,
+	const struct browser_authenticator_result *result)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the answer. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_AUTHENTICATE;
+	item.sequence = id;
+	item.answer = view_authenticator_result_copy(result);
+	if (item.answer == NULL)
+		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is queued. */
 	return 0;
 }
 
@@ -1855,6 +1888,10 @@ front_execute(
 		/* The page as it is now, committed for the drawing. */
 		item->call->error = front_commit_now(front);
 		break;
+	case FRONT_AUTHENTICATE:
+		/* The answer to a request of the page, which the script takes (the request may be over by now: nothing to tell). */
+		(void)browser_view_authenticator_answer(view, item->sequence, item->answer);
+		break;
 	case FRONT_IMAGE:
 		/* The image, copied for the program, or why there is none. */
 		note.kind = FRONT_NOTE_IMAGE;
@@ -2539,6 +2576,8 @@ front_note_free(
 	/* What it owns. */
 	free(note->text);
 	free(note->reason);
+	free(note->authentication);
+	note->authentication = NULL;
 	if (note->image != NULL) {
 		browser_view_image_release(note->image);
 		free(note->image);
@@ -2559,6 +2598,8 @@ front_item_free(
 	free(item->text);
 	free(item->code);
 	free(item->typed);
+	free(item->answer);
+	item->answer = NULL;
 	item->text = NULL;
 	item->code = NULL;
 	item->typed = NULL;
@@ -2882,6 +2923,26 @@ front_console(
 	(void)front_note(context, &note);
 }
 
+/* A page asks for an authenticator (on the script thread): the program gets a copy of the request on its thread. */
+static void
+front_authenticate(
+	void *context,
+	struct browser_view *view,
+	const struct browser_authenticator_request *request)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The request, copied. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_AUTHENTICATE;
+	note.authentication = view_authenticator_request_copy(request);
+	if (note.authentication == NULL)
+		return;
+	(void)front_note(context, &note);
+}
+
 /* A timer's script failed (on the script thread); a stopped one is no failure. */
 static void
 front_script_error(
@@ -2947,6 +3008,10 @@ front_tell(
 		/* The image is lent for the call (the program takes its pixels by clearing them). */
 		if (calls->image != NULL)
 			calls->image(calls->context, view, note->error, note->image);
+		break;
+	case FRONT_NOTE_AUTHENTICATE:
+		if (calls->authenticate != NULL)
+			calls->authenticate(calls->context, view, note->authentication);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

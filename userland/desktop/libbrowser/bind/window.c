@@ -396,6 +396,7 @@ bind_window_detach(
 	/* This context no longer delivers its own queued tasks, nor its requests' callbacks. */
 	if (window->realm->managed)
 		bind_requests_cancel(window);
+	bind_webauthn_end(window, 1);
 	window->timers.count = 0;
 	window->realm->jobs.count = 0;
 	window->mutation_notify_queued = 0;

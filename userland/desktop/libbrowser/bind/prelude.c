@@ -2244,6 +2244,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_mse_natives(realm, natives);
 	if (status == 0)
+		status = bind_webauthn_natives(realm, natives);
+	if (status == 0)
 		status = bind_port_natives(realm, natives);
 	if (status == 0)
 		status = bind_navigator_natives(realm, natives);

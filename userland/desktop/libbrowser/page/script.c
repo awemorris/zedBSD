@@ -111,6 +111,9 @@ static int script_settle_rounds(struct page *page, double budget);
 static int page_fire_load_events(struct page *page);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
+static int script_authenticator_available(void *context);
+static int script_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
+static void script_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
 static int script_location(void *context, int part, struct wb_buffer *out);
 static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_get(void *context, struct wb_buffer *out);
@@ -470,6 +473,7 @@ page_start_scripts(
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
 	host.mse = &page_mse_calls;
+	host.authenticator = &page_authenticator_calls;
 	host.image = page_image_host;
 	host.vt_pseudo_style = page_vt_pseudo_style;
 	host.view_transition_active = page_view_transition_active;
@@ -1785,6 +1789,54 @@ script_time(
 	page = context;
 	if (page->script_time != NULL)
 		page->script_time(page->script_time_context, name, known_inline, microseconds);
+}
+
+/* The window's calls to the program's authenticators (context is the page): the page's own, or none. */
+const struct bind_authenticator_calls page_authenticator_calls = {
+	script_authenticator_available,
+	script_authenticator_start,
+	script_authenticator_cancel
+};
+
+/* Whether the program has authenticators for this page. */
+static int
+script_authenticator_available(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	return page->authenticator != NULL && page->authenticator->available != NULL &&
+	    page->authenticator->available(page->authenticator_context);
+}
+
+/* Hands a window's request to the program's authenticators. */
+static int
+script_authenticator_start(
+	void *context,
+	struct bind_window *window,
+	struct browser_authenticator_request *request)
+{
+	struct page *page;
+
+	page = context;
+	if (page->authenticator == NULL || page->authenticator->start == NULL)
+		return ENOTSUP;
+	return page->authenticator->start(page->authenticator_context, window, request);
+}
+
+/* Tells the program a window's request is over. */
+static void
+script_authenticator_cancel(
+	void *context,
+	struct bind_window *window,
+	uint64_t id)
+{
+	struct page *page;
+
+	page = context;
+	if (page->authenticator != NULL && page->authenticator->cancel != NULL)
+		page->authenticator->cancel(page->authenticator_context, window, id);
 }
 
 /*
