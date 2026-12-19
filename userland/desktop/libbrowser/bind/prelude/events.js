@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // Event interfaces a page constructs for events of its own; an interface whose events the engine never fires (pointer, touch, input) is left out, since a page that finds it waits for those events alone.
+  // Event interfaces a page constructs for events of its own; the pointer's is native, and an interface whose events the engine never fires (touch, input) is left out, since a page that finds it waits for those events alone.
   [['ErrorEvent', 'error'], ['ProgressEvent', 'progress'], ['HashChangeEvent', 'hashchange'], ['PopStateEvent', 'popstate'],
     ['StorageEvent', 'storage']].forEach(function (p) {
     if (g[p[0]]) return;

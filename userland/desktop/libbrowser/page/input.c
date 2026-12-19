@@ -54,9 +54,6 @@ struct input_stop {
 	size_t position;
 };
 
-static struct dom_node *input_element_at(struct page *page, int x, int y, int deep);
-static struct bind_window *input_window_of(struct page *page, const struct dom_node *node);
-static void input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
@@ -90,7 +87,7 @@ page_mouse_event(
 
 	/* The element under the point, or the document's root element. */
 	*canceled = 0;
-	target = input_element_at(page, pointer->x, pointer->y, 1);
+	target = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (target == NULL)
 		return 0;
 
@@ -103,8 +100,8 @@ page_mouse_event(
 	mouse.button = pointer->button;
 	mouse.buttons = pointer->buttons;
 	mouse.modifiers = pointer->modifiers;
-	input_frame_point(page, target, pointer->x, pointer->y, &mouse);
-	error = bind_fire_mouse_event(input_window_of(page, target), target, type, &mouse, canceled);
+	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
+	error = bind_fire_mouse_event(page_input_window(page, target), target, type, &mouse, canceled);
 	if (error != 0)
 		return error;
 
@@ -128,7 +125,7 @@ page_wheel_event(
 
 	/* The element under the point, or the document's root element. */
 	*canceled = 0;
-	target = input_element_at(page, pointer->x, pointer->y, 1);
+	target = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (target == NULL)
 		return 0;
 
@@ -142,8 +139,8 @@ page_wheel_event(
 	mouse.modifiers = pointer->modifiers;
 	mouse.delta_x = pointer->delta_x;
 	mouse.delta_y = pointer->delta_y;
-	input_frame_point(page, target, pointer->x, pointer->y, &mouse);
-	error = bind_fire_wheel_event(input_window_of(page, target), target, &mouse, canceled);
+	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
+	error = bind_fire_wheel_event(page_input_window(page, target), target, &mouse, canceled);
 	if (error != 0)
 		return error;
 
@@ -200,7 +197,7 @@ page_focus_at(
 	int error;
 
 	/* The element under the point, then its ancestors. */
-	node = input_element_at(page, x, y, 0);
+	node = page_input_element_at(page, x, y, 0);
 	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
 		/* The first element that can be focused takes the focus. */
 		if (node->type == DOM_ELEMENT) {
@@ -540,7 +537,7 @@ page_click_control(
 
 	/* The element under the point. */
 	*found = 0;
-	node = input_element_at(page, x, y, 0);
+	node = page_input_element_at(page, x, y, 0);
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 
@@ -570,13 +567,13 @@ page_click_follow(
 	struct dom_node *target;
 
 	*handled = 0;
-	target = input_element_at(page, x, y, 1);
+	target = page_input_element_at(page, x, y, 1);
 	if (target == NULL || target->type != DOM_ELEMENT)
 		return 0;
 	if (frames_only && target->document == page->document)
 		return 0;
 	*handled = 1;
-	return bind_click_follow(input_window_of(page, target), (struct dom_element *)target, 1);
+	return bind_click_follow(page_input_window(page, target), (struct dom_element *)target, 1);
 }
 
 /*
@@ -776,8 +773,8 @@ input_activate_control(
 }
 
 /* Tells the window a node's events are fired in: its document's (an iframe's), or the page's. */
-static struct bind_window *
-input_window_of(
+struct bind_window *
+page_input_window(
 	struct page *page,
 	const struct dom_node *node)
 {
@@ -787,8 +784,8 @@ input_window_of(
 }
 
 /* For a target in an iframe's document: the point's place in that document. */
-static void
-input_frame_point(
+void
+page_input_frame_point(
 	struct page *page,
 	const struct dom_node *target,
 	int x,
@@ -811,8 +808,8 @@ input_frame_point(
 }
 
 /* Finds the element under a point of the document, or the root element when no box is there. */
-static struct dom_node *
-input_element_at(
+struct dom_node *
+page_input_element_at(
 	struct page *page,
 	int x,
 	int y,

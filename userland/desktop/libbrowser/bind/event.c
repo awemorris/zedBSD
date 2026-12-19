@@ -74,6 +74,7 @@ static int event_offset_y(struct vm_realm *realm, vm_value this_value, const vm_
 static int event_buttons(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_page_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_page_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_related_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_button(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_init_ui(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -194,6 +195,7 @@ static const struct bind_attribute mouse_event_attributes[] = {
 	{ "offsetX", event_offset_x, NULL },
 	{ "offsetY", event_offset_y, NULL },
 	{ "button", event_button, NULL },
+	{ "relatedTarget", event_related_target, NULL },
 	{ "buttons", event_buttons, NULL },
 	{ "shiftKey", bind_event_shift_key, NULL },
 	{ "ctrlKey", bind_event_ctrl_key, NULL },
@@ -296,7 +298,7 @@ static int event_build_path(struct bind_window *window, vm_value target, const s
 static int event_invoke(struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
 static int event_call_listener(struct bind_window *window, vm_value callback, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
-static int event_fire(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, int *canceled);
+static int event_fire(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
 
 /*
  * Reports the state of the event an Event object stands for, or NULL
@@ -364,6 +366,7 @@ bind_event_create(
 	/* Initialize the remaining native references before publishing the wrapper. */
 	state->view = VM_VALUE_NULL;
 	state->submitter = VM_VALUE_NULL;
+	state->related = VM_VALUE_NULL;
 	state->interface = interface;
 	state->initialized = 1;
 
@@ -372,7 +375,8 @@ bind_event_create(
 	    interface == BIND_MOUSE_EVENT ||
 	    interface == BIND_KEYBOARD_EVENT ||
 	    interface == BIND_FOCUS_EVENT ||
-	    interface == BIND_WHEEL_EVENT)
+	    interface == BIND_WHEEL_EVENT ||
+	    interface == BIND_POINTER_EVENT)
 		state->detail = vm_value_int32(0);
 
 	/* Other message and dispatch references begin empty. */
@@ -691,7 +695,7 @@ bind_fire_event(
 	int status;
 
 	/* A plain Event. */
-	status = event_fire(window, target, BIND_EVENT, type, flags, NULL, canceled);
+	status = event_fire(window, target, BIND_EVENT, type, flags, NULL, VM_VALUE_NULL, canceled);
 	if (status != 0)
 		return status;
 
@@ -747,11 +751,65 @@ bind_fire_mouse_event(
 	int status;
 
 	/* A MouseEvent at the pointer's place. */
-	status = event_fire(window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, mouse, canceled);
+	status = event_fire(window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, mouse, VM_VALUE_NULL, canceled);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/*
+ * Fires a trusted mouse event at a node with the flags asked for (the
+ * boundary events mouseenter and mouseleave neither bubble nor can be
+ * canceled) and the other target of a crossing, or NULL.
+ */
+int
+bind_fire_mouse_event_ex(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type,
+	unsigned flags,
+	const struct bind_mouse *mouse,
+	struct dom_node *related,
+	int *canceled)
+{
+	vm_value related_value;
+	int status;
+
+	/* The other target's object, when there is one. */
+	related_value = VM_VALUE_NULL;
+	if (related != NULL) {
+		status = bind_wrap(window, related, &related_value);
+		if (status != 0)
+			return status;
+	}
+
+	/* A MouseEvent at the pointer's place. */
+	status = event_fire(window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Reports whether an interface is a MouseEvent or derives from it. */
+int
+bind_event_is_mouse(
+	int interface)
+{
+	/* The interfaces that carry a pointer's place and button. */
+	switch (interface) {
+	case BIND_MOUSE_EVENT:
+	case BIND_WHEEL_EVENT:
+	case BIND_POINTER_EVENT:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Any other interface does not. */
 	return 0;
 }
 
@@ -836,6 +894,7 @@ bind_event_init_mouse(
 	vm_value init,
 	struct bind_event *event)
 {
+	struct bind_listeners *listeners;
 	vm_value value;
 	double number;
 	int present;
@@ -874,6 +933,21 @@ bind_event_init_mouse(
 		if (status != 0)
 			return status;
 		event->mouse.button = (int)number;
+	}
+
+	/* The other target of a crossing: an event target or nothing. */
+	status = bind_get_option(realm, init, "relatedTarget", &present, &value);
+	if (status != 0)
+		return status;
+	if (present && value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
+		status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
+		if (status == EINVAL) {
+			status = vm_throw_type_error(realm, "Failed to construct the event: relatedTarget is not of type EventTarget.");
+			return status;
+		}
+		if (status != 0)
+			return status;
+		event->related = value;
 	}
 
 	/* The modifiers. */
@@ -936,6 +1010,8 @@ bind_event_prepare(
 		(*event)->bubbles = 1;
 	if ((flags & BIND_EVENT_CANCELABLE) != 0)
 		(*event)->cancelable = 1;
+	if ((flags & BIND_EVENT_COMPOSED) != 0)
+		(*event)->composed = 1;
 
 	/* The target: the node's object, or the window. */
 	if (target != NULL) {
@@ -1084,6 +1160,7 @@ event_trace(
 	vm_heap_mark_value(heap, event->source);
 	vm_heap_mark_value(heap, event->ports);
 	vm_heap_mark_value(heap, event->target_override);
+	vm_heap_mark_value(heap, event->related);
 	if (event->origin != NULL)
 		vm_heap_mark(heap, &event->origin->cell);
 	if (event->last_event_id != NULL)
@@ -1380,7 +1457,7 @@ event_dispatch_method(
 
 	/* A click nobody canceled activates the link it landed in. */
 	node = bind_node_of(target);
-	if (!canceled && event->interface == BIND_MOUSE_EVENT && node != NULL && node->type == DOM_ELEMENT &&
+	if (!canceled && bind_event_is_mouse(event->interface) && node != NULL && node->type == DOM_ELEMENT &&
 	    vm_string_equal_ascii(event->type, "click")) {
 		status = bind_click_follow(window, (struct dom_element *)node, 0);
 		if (status != 0)
@@ -2585,6 +2662,31 @@ event_button(
 	return 0;
 }
 
+/* Reports the other target of an enter, leave, over or out (relatedTarget), or null. */
+static int
+event_related_target(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the other target is reported. */
+	*result = event->related;
+	return 0;
+}
+
 /* Initializes base Event fields after all argument conversions have succeeded. */
 static int
 event_init(
@@ -2761,8 +2863,10 @@ event_init_mouse(
 	vm_value *result)
 {
 	struct bind_event *event;
+	struct bind_listeners *listeners;
 	struct vm_string *type;
 	vm_value view;
+	vm_value related;
 	double client_x;
 	double client_y;
 	int32_t detail;
@@ -2782,7 +2886,7 @@ event_init_mouse(
 	error = event_this(realm, this_value, &event);
 	if (error != 0)
 		return error;
-	if (event->interface != BIND_MOUSE_EVENT && event->interface != BIND_WHEEL_EVENT) {
+	if (!bind_event_is_mouse(event->interface)) {
 		error = bind_throw_illegal(realm);
 		if (error != 0)
 			return error;
@@ -2834,6 +2938,18 @@ event_init_mouse(
 	error = vm_to_int32(realm, js_argument(args, count, 13), &button);
 	if (error != 0)
 		return error;
+	related = js_argument(args, count, 14);
+	if (related != VM_VALUE_NULL && related != VM_VALUE_UNDEFINED) {
+		error = bind_listeners_of(bind_window_of(realm), related, 0, &listeners);
+		if (error == EINVAL) {
+			error = vm_throw_type_error(realm, "Failed to execute 'initMouseEvent': relatedTarget is not of type EventTarget.");
+			return error;
+		}
+		if (error != 0)
+			return error;
+	} else {
+		related = VM_VALUE_NULL;
+	}
 
 	/* An event being dispatched keeps its state. */
 	if (event->dispatching)
@@ -2848,6 +2964,7 @@ event_init_mouse(
 	event->mouse.page_x = client_x;
 	event->mouse.page_y = client_y;
 	event->mouse.button = button;
+	event->related = related;
 	event->mouse.modifiers = 0;
 	if (shift)
 		event->mouse.modifiers |= BIND_MOD_SHIFT;
@@ -2924,6 +3041,7 @@ event_is_ui(
 	case BIND_KEYBOARD_EVENT:
 	case BIND_FOCUS_EVENT:
 	case BIND_WHEEL_EVENT:
+	case BIND_POINTER_EVENT:
 		return 1;
 	default:
 		break;
@@ -3506,6 +3624,7 @@ event_fire(
 	const char *type,
 	unsigned flags,
 	const struct bind_mouse *mouse,
+	vm_value related,
 	int *canceled)
 {
 	struct bind_event *event;
@@ -3522,6 +3641,7 @@ event_fire(
 	/* The pointer, for a mouse event. */
 	if (mouse != NULL)
 		event->mouse = *mouse;
+	event->related = related;
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);

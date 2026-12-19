@@ -259,6 +259,7 @@ bind_frame_install(
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;
 		host.child_element_at = parent->host.child_element_at;
+		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 		host.frame = element;
 		host.authenticator = parent->host.authenticator;

@@ -1,0 +1,726 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The pointers of a page: the mouse's presses, moves and releases become
+ * pointer events and the mouse events that go with them, the boundary
+ * events (over, out, enter, leave) follow the element the pointer is over,
+ * and an element can capture a pointer so that its events keep going there.
+ *
+ * A canceled pointerdown keeps the mouse events (mousedown, mousemove and
+ * mouseup) from being fired until the buttons are let go; the click still
+ * comes.  A capture an element asks for becomes the pointer's before the
+ * next pointer event, with gotpointercapture and lostpointercapture to
+ * tell the elements.
+ */
+
+#include "page/page.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The most ancestors a boundary event walks. */
+#define POINTER_CHAIN_MAX 256U
+
+/* The pressure of a pointer with a button held, and the width and height of the mouse's contact. */
+#define POINTER_PRESSURE_HELD 0.5
+#define POINTER_CONTACT_SIZE 1.0
+
+/* The kinds of event a boundary event is fired as. */
+#define POINTER_KIND_POINTER 0
+#define POINTER_KIND_MOUSE 1
+
+static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
+static int pointer_connected(const struct dom_node *node);
+static struct dom_node *pointer_target(struct page *page, const struct page_pointer_state *state, const struct page_pointer *input);
+static double pointer_pressure(unsigned buttons);
+static int pointer_send(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
+static int pointer_event(struct page *page, struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
+static int pointer_mouse_event(struct page *page, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
+static int pointer_process_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
+static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
+static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
+static int pointer_boundary_event(struct page *page, struct page_pointer_state *state, int kind, const char *name, struct dom_node *target, struct dom_node *related, const struct page_pointer *input, int button);
+static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button);
+static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
+static int pointer_press(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
+static int pointer_release(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
+static int pointer_leave(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
+
+/*
+ * The mouse does a thing (PAGE_POINTER_*) at the place of an input: the
+ * pointer events and the mouse events of it are fired.  *canceled says
+ * whether a listener canceled the mouse event of a press or a release
+ * (mousedown, mouseup).
+ */
+int
+page_pointer_mouse(
+	struct page *page,
+	int what,
+	const struct page_pointer *pointer,
+	int *canceled)
+{
+	struct page_pointer_state *state;
+	int error;
+
+	/* The mouse is the first pointer. */
+	*canceled = 0;
+	state = &page->pointers[0];
+	switch (what) {
+	case PAGE_POINTER_MOVE:
+		error = pointer_move(page, state, pointer);
+		break;
+	case PAGE_POINTER_PRESS:
+		error = pointer_press(page, state, pointer, canceled);
+		break;
+	case PAGE_POINTER_RELEASE:
+		error = pointer_release(page, state, pointer, canceled);
+		break;
+	case PAGE_POINTER_LEAVE:
+		error = pointer_leave(page, state, pointer);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the events are dispatched. */
+	return 0;
+}
+
+/*
+ * A script asks for the capture of a pointer by an element (BIND_CAPTURE_SET), to give it up (BIND_CAPTURE_RELEASE) or to
+ * know whether it has it (BIND_CAPTURE_HAS, in *answer): ENOENT says the pointer is not active, EINVAL that the element
+ * is not in a document.  A capture takes hold with the next pointer event.
+ */
+int
+page_pointer_capture(
+	void *context,
+	struct dom_element *element,
+	int32_t id,
+	int op,
+	int *answer)
+{
+	struct page_pointer_state *state;
+	struct page *page;
+
+	/* The pointer must be one that is down or moving now. */
+	page = context;
+	*answer = 0;
+	state = pointer_find(page, id);
+	if (state == NULL)
+		return ENOENT;
+
+	/* Asking whether the element has it. */
+	if (op == BIND_CAPTURE_HAS) {
+		if (state->pending == element)
+			*answer = 1;
+		return 0;
+	}
+
+	/* Giving it up is only for the one that has it. */
+	if (op == BIND_CAPTURE_RELEASE) {
+		if (state->pending == element)
+			state->pending = NULL;
+		return 0;
+	}
+
+	/* Taking it needs an element in a document, and a mouse with a button held. */
+	if (!pointer_connected(&element->node))
+		return EINVAL;
+	if (state->type == BIND_POINTER_MOUSE && state->buttons == 0U)
+		return 0;
+	state->pending = element;
+
+	/* Succeeded: the element is asked to capture the pointer. */
+	return 0;
+}
+
+/* Finds the pointer of a number, or NULL. */
+static struct page_pointer_state *
+pointer_find(
+	struct page *page,
+	int32_t id)
+{
+	size_t index;
+
+	/* Each pointer in use. */
+	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
+		if (page->pointers[index].used && page->pointers[index].id == id)
+			return &page->pointers[index];
+	}
+
+	/* No pointer has the number. */
+	return NULL;
+}
+
+/* Tells whether a node is in its document. */
+static int
+pointer_connected(
+	const struct dom_node *node)
+{
+	/* A node without a document is in none. */
+	if (node->document == NULL)
+		return 0;
+	return dom_is_inclusive_ancestor(&node->document->node, node);
+}
+
+/* Finds the element a pointer's events go to: the one that captures it, or the one under the place. */
+static struct dom_node *
+pointer_target(
+	struct page *page,
+	const struct page_pointer_state *state,
+	const struct page_pointer *input)
+{
+	/* The capturing element, while it is in a document. */
+	if (state->capture != NULL && pointer_connected(&state->capture->node))
+		return &state->capture->node;
+
+	/* The element under the place. */
+	return page_input_element_at(page, input->x, input->y, 1);
+}
+
+/* Tells the pressure of a pointer with the buttons held. */
+static double
+pointer_pressure(
+	unsigned buttons)
+{
+	/* A mouse button down presses half way. */
+	if (buttons != 0U)
+		return POINTER_PRESSURE_HELD;
+	return 0.0;
+}
+
+/* Fires one pointer event at a target, whatever capture is pending. */
+static int
+pointer_send(
+	struct page *page,
+	const struct page_pointer_state *state,
+	struct dom_node *target,
+	const char *type,
+	unsigned flags,
+	const struct page_pointer *input,
+	int button,
+	unsigned buttons,
+	struct dom_node *related,
+	int *canceled)
+{
+	struct bind_pointer pointer;
+	struct bind_mouse mouse;
+	int error;
+
+	/* The place, the button and the pointer. */
+	memset(&mouse, 0, sizeof(mouse));
+	mouse.client_x = (double)input->client_x;
+	mouse.client_y = (double)input->client_y;
+	mouse.page_x = (double)input->x;
+	mouse.page_y = (double)input->y;
+	mouse.button = button;
+	mouse.buttons = buttons;
+	mouse.modifiers = input->modifiers;
+	page_input_frame_point(page, target, input->x, input->y, &mouse);
+	memset(&pointer, 0, sizeof(pointer));
+	pointer.id = state->id;
+	pointer.type = state->type;
+	pointer.primary = state->primary;
+	pointer.width = POINTER_CONTACT_SIZE;
+	pointer.height = POINTER_CONTACT_SIZE;
+	pointer.pressure = pointer_pressure(buttons);
+	error = bind_fire_pointer_event(page_input_window(page, target), target, type, flags, &mouse, &pointer, related, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Fires a pointer event of the pointer (the capture it asked for takes hold first). */
+static int
+pointer_event(
+	struct page *page,
+	struct page_pointer_state *state,
+	struct dom_node *target,
+	const char *type,
+	unsigned flags,
+	const struct page_pointer *input,
+	int button,
+	unsigned buttons,
+	struct dom_node *related,
+	int *canceled)
+{
+	int error;
+
+	/* A capture that was asked for becomes the pointer's before its next event. */
+	error = pointer_process_capture(page, state, input, button);
+	if (error != 0)
+		return error;
+
+	/* The event. */
+	error = pointer_send(page, state, target, type, flags, input, button, buttons, related, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Fires a mouse event of the mouse pointer at a target. */
+static int
+pointer_mouse_event(
+	struct page *page,
+	struct dom_node *target,
+	const char *type,
+	unsigned flags,
+	const struct page_pointer *input,
+	int button,
+	unsigned buttons,
+	struct dom_node *related,
+	int *canceled)
+{
+	struct bind_mouse mouse;
+	int error;
+
+	/* The place, the button and the modifiers. */
+	memset(&mouse, 0, sizeof(mouse));
+	mouse.client_x = (double)input->client_x;
+	mouse.client_y = (double)input->client_y;
+	mouse.page_x = (double)input->x;
+	mouse.page_y = (double)input->y;
+	mouse.button = button;
+	mouse.buttons = buttons;
+	mouse.modifiers = input->modifiers;
+	page_input_frame_point(page, target, input->x, input->y, &mouse);
+	error = bind_fire_mouse_event_ex(page_input_window(page, target), target, type, flags, &mouse, related, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/*
+ * Makes the capture a pointer asked for its own: the element that held it is told with lostpointercapture (the
+ * document when the element left it), the new one with gotpointercapture; both carry the button of the input that
+ * brings them.
+ */
+static int
+pointer_process_capture(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input,
+	int button)
+{
+	struct dom_element *old;
+	struct dom_node *target;
+	int canceled;
+	int error;
+
+	/* An element that left the document cannot be asked for. */
+	if (state->pending != NULL && !pointer_connected(&state->pending->node))
+		state->pending = NULL;
+
+	/* Nothing changes. */
+	if (state->capture == state->pending)
+		return 0;
+
+	/* The new capture is the pointer's from now on. */
+	old = state->capture;
+	state->capture = state->pending;
+
+	/* The one that held it is told. */
+	if (old != NULL) {
+		target = &old->node;
+		if (!pointer_connected(target) && target->document != NULL)
+			target = &target->document->node;
+		error = pointer_send(page, state, target, "lostpointercapture", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, state->buttons, NULL, &canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* The one that holds it now is told. */
+	if (state->capture != NULL) {
+		error = pointer_send(page, state, &state->capture->node, "gotpointercapture", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, state->buttons, NULL, &canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the capture is the pointer's. */
+	return 0;
+}
+
+/* Gives up the capture of a pointer that is up or cancelled, and tells the element at once. */
+static int
+pointer_release_capture(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input,
+	int button)
+{
+	int error;
+
+	/* Nothing is asked for any more. */
+	state->pending = NULL;
+	error = pointer_process_capture(page, state, input, button);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pointer is free. */
+	return 0;
+}
+
+/* Lists a node's ancestors that take boundary events, the elements and the document (itself first) up to the root, at most POINTER_CHAIN_MAX of them. */
+static size_t
+pointer_chain(
+	struct dom_node *node,
+	struct dom_node **chain)
+{
+	size_t count;
+
+	/* Each one, from the node outward. */
+	count = 0;
+	for (; node != NULL && count < POINTER_CHAIN_MAX; node = node->parent) {
+		if (node->type == DOM_ELEMENT || node->type == DOM_DOCUMENT) {
+			chain[count] = node;
+			count++;
+		}
+	}
+
+	/* The chain. */
+	return count;
+}
+
+/* Fires one boundary event (over, out, enter or leave) as a pointer event or a mouse event. */
+static int
+pointer_boundary_event(
+	struct page *page,
+	struct page_pointer_state *state,
+	int kind,
+	const char *name,
+	struct dom_node *target,
+	struct dom_node *related,
+	const struct page_pointer *input,
+	int button)
+{
+	char type[24];
+	unsigned flags;
+	int canceled;
+	int error;
+
+	/* Over and out bubble and can be canceled; enter and leave do neither. */
+	flags = 0U;
+	if (strcmp(name, "over") == 0 || strcmp(name, "out") == 0)
+		flags = BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED;
+
+	/* A pointer event has the button of the input that brings it (none: -1); a mouse event's is the main button's number. */
+	if (kind == POINTER_KIND_POINTER) {
+		snprintf(type, sizeof(type), "pointer%s", name);
+		error = pointer_event(page, state, target, type, flags, input, button, state->buttons, related, &canceled);
+	} else {
+		snprintf(type, sizeof(type), "mouse%s", name);
+		error = pointer_mouse_event(page, target, type, flags, input, 0, state->buttons, related, &canceled);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/*
+ * The pointer goes from one element (NULL for none) to another: out and leave for the ones it leaves, over and enter
+ * for the ones it enters, as pointer events and then as mouse events.
+ */
+static int
+pointer_cross(
+	struct page *page,
+	struct page_pointer_state *state,
+	struct dom_node *old,
+	struct dom_node *target,
+	const struct page_pointer *input,
+	int button)
+{
+	struct dom_node *old_chain[POINTER_CHAIN_MAX];
+	struct dom_node *new_chain[POINTER_CHAIN_MAX];
+	size_t old_count;
+	size_t new_count;
+	size_t left;
+	size_t entered;
+	size_t index;
+	int kind;
+	int error;
+
+	/* The elements either side, and what they share at the root. */
+	old_count = 0;
+	if (old != NULL)
+		old_count = pointer_chain(old, old_chain);
+	new_count = pointer_chain(target, new_chain);
+	left = old_count;
+	entered = new_count;
+	while (left > 0 && entered > 0 && old_chain[left - 1U] == new_chain[entered - 1U]) {
+		left--;
+		entered--;
+	}
+
+	/* The pointer events, then the mouse events. */
+	for (kind = POINTER_KIND_POINTER; kind <= POINTER_KIND_MOUSE; kind++) {
+		/* The element it leaves, then the ones that hold it no more (innermost first). */
+		if (old != NULL) {
+			error = pointer_boundary_event(page, state, kind, "out", old, target, input, button);
+			if (error != 0)
+				return error;
+			for (index = 0; index < left; index++) {
+				error = pointer_boundary_event(page, state, kind, "leave", old_chain[index], target, input, button);
+				if (error != 0)
+					return error;
+			}
+		}
+
+		/* The element it enters, then the ones that hold it now (outermost first). */
+		error = pointer_boundary_event(page, state, kind, "over", target, old, input, button);
+		if (error != 0)
+			return error;
+		for (index = entered; index > 0; index--) {
+			error = pointer_boundary_event(page, state, kind, "enter", new_chain[index - 1U], old, input, button);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the crossing is told. */
+	return 0;
+}
+
+/* The mouse moves: the boundary events of the element it is over, pointermove, and mousemove. */
+static int
+pointer_move(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input)
+{
+	struct dom_node *target;
+	struct dom_node *old;
+	int canceled;
+	int error;
+
+	/* A capture asked for takes hold first, and decides where the events go. */
+	state->buttons = input->buttons;
+	error = pointer_process_capture(page, state, input, -1);
+	if (error != 0)
+		return error;
+	target = pointer_target(page, state, input);
+	if (target == NULL)
+		return 0;
+
+	/* The element it is over changed. */
+	old = NULL;
+	if (state->over != NULL)
+		old = &state->over->node;
+	if (old != target) {
+		state->over = (struct dom_element *)target;
+		error = pointer_cross(page, state, old, target, input, -1);
+		if (error != 0)
+			return error;
+	}
+
+	/* The move. */
+	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &canceled);
+	if (error != 0)
+		return error;
+	if (state->prevent_mouse)
+		return 0;
+	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, 0, state->buttons, NULL, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is told. */
+	return 0;
+}
+
+/* A mouse button goes down: pointerdown for the first, a move with the button's number for the next, and mousedown. */
+static int
+pointer_press(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input,
+	int *canceled)
+{
+	struct dom_node *target;
+	struct dom_node *old;
+	unsigned before;
+	int pointer_canceled;
+	int error;
+
+	/* The buttons held now; a capture asked for takes hold first. */
+	before = state->buttons;
+	state->buttons = input->buttons;
+	error = pointer_process_capture(page, state, input, input->button);
+	if (error != 0)
+		return error;
+	target = pointer_target(page, state, input);
+	if (target == NULL)
+		return 0;
+
+	/* The element it is over changed (a press with no move before it). */
+	old = NULL;
+	if (state->over != NULL)
+		old = &state->over->node;
+	if (old != target) {
+		state->over = (struct dom_element *)target;
+		error = pointer_cross(page, state, old, target, input, input->button);
+		if (error != 0)
+			return error;
+	}
+
+	/* The first button down is the pointer's pointerdown; a canceled one keeps the mouse events away. */
+	if (before == 0U) {
+		state->prevent_mouse = 0;
+		pointer_canceled = 0;
+		error = pointer_event(page, state, target, "pointerdown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
+		if (error != 0)
+			return error;
+		if (pointer_canceled)
+			state->prevent_mouse = 1;
+	} else {
+		/* A button down with another held is a move that changes the buttons. */
+		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* A canceled pointerdown cancels what a press does too (the focus), and the mouse events stay away. */
+	if (state->prevent_mouse) {
+		*canceled = 1;
+		return 0;
+	}
+	error = pointer_mouse_event(page, pointer_target(page, state, input), "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is told. */
+	return 0;
+}
+
+/* A mouse button goes up: pointerup for the last, a move with the button's number for the others, and mouseup. */
+static int
+pointer_release(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input,
+	int *canceled)
+{
+	struct dom_node *target;
+	struct dom_node *old;
+	int pointer_canceled;
+	int held;
+	int error;
+
+	/* The buttons held now; a capture asked for takes hold first. */
+	state->buttons = input->buttons;
+	error = pointer_process_capture(page, state, input, input->button);
+	if (error != 0)
+		return error;
+	target = pointer_target(page, state, input);
+	if (target == NULL)
+		return 0;
+
+	/* The element it is over changed (a release with no move before it). */
+	old = NULL;
+	if (state->over != NULL)
+		old = &state->over->node;
+	if (old != target) {
+		state->over = (struct dom_element *)target;
+		error = pointer_cross(page, state, old, target, input, input->button);
+		if (error != 0)
+			return error;
+	}
+
+	/* The last button up is pointerup; another is a move that changes the buttons. */
+	if (state->buttons == 0U) {
+		error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, 0U, NULL, &pointer_canceled);
+	} else {
+		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
+	}
+	if (error != 0)
+		return error;
+
+	/* The mouse event, to the element that had the pointer when it went up. */
+	if (!state->prevent_mouse) {
+		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* The last button up ends the press: the mouse events come again, and the capture is given up. */
+	if (state->buttons == 0U) {
+		state->prevent_mouse = 0;
+		held = state->capture != NULL;
+		error = pointer_release_capture(page, state, input, input->button);
+		if (error != 0)
+			return error;
+
+		/* The pointer is then over what is under it, which the capture kept from it. */
+		if (held) {
+			target = page_input_element_at(page, input->x, input->y, 1);
+			old = NULL;
+			if (state->over != NULL)
+				old = &state->over->node;
+			if (target != NULL && old != target) {
+				state->over = (struct dom_element *)target;
+				error = pointer_cross(page, state, old, target, input, input->button);
+				if (error != 0)
+					return error;
+			}
+		}
+	}
+
+	/* Succeeded: the release is told. */
+	return 0;
+}
+
+/* The pointer leaves the page: out and leave for the element it was over (the pointer's captured one is not left). */
+static int
+pointer_leave(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input)
+{
+	struct dom_node *old_chain[POINTER_CHAIN_MAX];
+	struct dom_node *old;
+	size_t count;
+	size_t index;
+	int kind;
+	int error;
+
+	/* The view lets the buttons go with the pointer. */
+	state->buttons = 0U;
+	state->prevent_mouse = 0;
+
+	/* Nothing is left that was not entered, and a capture keeps the pointer where it is. */
+	if (state->over == NULL || state->capture != NULL)
+		return 0;
+	old = &state->over->node;
+	state->over = NULL;
+	count = pointer_chain(old, old_chain);
+
+	/* The pointer events, then the mouse events. */
+	for (kind = POINTER_KIND_POINTER; kind <= POINTER_KIND_MOUSE; kind++) {
+		error = pointer_boundary_event(page, state, kind, "out", old, NULL, input, -1);
+		if (error != 0)
+			return error;
+		for (index = 0; index < count; index++) {
+			error = pointer_boundary_event(page, state, kind, "leave", old_chain[index], NULL, input, -1);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the leaving is told. */
+	return 0;
+}

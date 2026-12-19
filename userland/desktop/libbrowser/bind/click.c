@@ -379,7 +379,7 @@ click_event(
 	*root = vm_value_as_cell(value);
 
 	/* Script click is untrusted; activation-generated input/change retain trusted defaults. */
-	if (interface == BIND_MOUSE_EVENT) {
+	if (bind_event_is_mouse(interface)) {
 		event->trusted = 0;
 		event->view = vm_value_cell(window->realm->global);
 	}

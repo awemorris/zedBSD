@@ -49,6 +49,10 @@ static int element_get_attribute_ns(struct vm_realm *realm, vm_value this_value,
 static int element_has_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_find_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, struct dom_attribute **attribute);
 static int element_click(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_set_pointer_capture(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_release_pointer_capture(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_has_pointer_capture(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_capture(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int op, int *answer);
 static int element_attribute_name(struct vm_realm *realm, const struct dom_element *element, vm_value value, struct vm_string **name);
 static int image_src_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_src_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -148,6 +152,9 @@ static const struct bind_operation element_operations[] = {
 	{ "scrollTo", 0, bind_element_scroll_to },
 	{ "scroll", 0, bind_element_scroll_to },
 	{ "scrollBy", 0, bind_element_scroll_by },
+	{ "setPointerCapture", 1, element_set_pointer_capture },
+	{ "releasePointerCapture", 1, element_release_pointer_capture },
+	{ "hasPointerCapture", 1, element_has_pointer_capture },
 	{ NULL, 0, NULL }
 };
 
@@ -1429,6 +1436,131 @@ element_click(
 		return status;
 
 	/* Succeeded: the click is dispatched. */
+	return 0;
+}
+
+/* Makes the element the target of a pointer's events until it is released (setPointerCapture). */
+static int
+element_set_pointer_capture(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int answer;
+	int status;
+
+	/* The host takes the capture, or says why it cannot. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_capture(realm, this_value, args, count, BIND_CAPTURE_SET, &answer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the capture is asked for. */
+	return 0;
+}
+
+/* Gives up the element's capture of a pointer (releasePointerCapture). */
+static int
+element_release_pointer_capture(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int answer;
+	int status;
+
+	/* The host lets go, or says why it cannot. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_capture(realm, this_value, args, count, BIND_CAPTURE_RELEASE, &answer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the capture is given up. */
+	return 0;
+}
+
+/* Tells whether the element has a pointer's capture (hasPointerCapture). */
+static int
+element_has_pointer_capture(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int answer;
+	int status;
+
+	/* The host's answer; a pointer that is not active is not captured. */
+	answer = 0;
+	status = element_capture(realm, this_value, args, count, BIND_CAPTURE_HAS, &answer);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_FALSE;
+	if (answer)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is given. */
+	return 0;
+}
+
+/*
+ * Asks the host for a capture operation on the element for the pointer a call names: a pointer that is not
+ * active throws NotFoundError, an element out of the document InvalidStateError.  A has asks without throwing.
+ */
+static int
+element_capture(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	int op,
+	int *answer)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int32_t id;
+	int status;
+
+	/* The element and the pointer's number (a call without one is a TypeError). */
+	*answer = 0;
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	if (count < 1U)
+		return vm_throw_type_error(realm, "Failed to execute a pointer capture call: 1 argument required, but only 0 present.");
+	status = vm_to_int32(realm, js_argument(args, count, 0), &id);
+	if (status != 0)
+		return status;
+
+	/* The window of the element's document asks (a borrowed method keeps the element's own). */
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+
+	/* No host, no active pointer. */
+	if (window->host.pointer_capture == NULL) {
+		if (op == BIND_CAPTURE_HAS)
+			return 0;
+		return bind_throw_dom(realm, "NotFoundError", "No active pointer is found with the given id.");
+	}
+	status = window->host.pointer_capture(window->host.context, element, id, op, answer);
+	if (status == ENOENT) {
+		*answer = 0;
+		if (op == BIND_CAPTURE_HAS)
+			return 0;
+		return bind_throw_dom(realm, "NotFoundError", "No active pointer is found with the given id.");
+	}
+	if (status == EINVAL)
+		return bind_throw_dom(realm, "InvalidStateError", "The element is not connected to a document.");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the host did it. */
 	return 0;
 }
 

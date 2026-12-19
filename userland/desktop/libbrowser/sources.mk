@@ -177,6 +177,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/handler.c \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \
+	$(LIBBROWSER_DIR)/bind/pointer.c \
 	$(LIBBROWSER_DIR)/net/url.c \
 	$(LIBBROWSER_DIR)/net/host.c \
 	$(LIBBROWSER_DIR)/net/psl.c \
@@ -213,6 +214,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/fonts.c \
 	$(LIBBROWSER_DIR)/page/network.c \
 	$(LIBBROWSER_DIR)/page/input.c \
+	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/view/view.c \
 	$(LIBBROWSER_DIR)/view/frames.c \

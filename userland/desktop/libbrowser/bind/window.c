@@ -127,6 +127,7 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_keyboard_event_interface,
 	&bind_focus_event_interface,
 	&bind_wheel_event_interface,
+	&bind_pointer_event_interface,
 	&bind_navigator_interface,
 	&bind_screen_interface,
 	&bind_performance_interface,

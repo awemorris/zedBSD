@@ -1511,7 +1511,7 @@ browser_view_pointer_move(
 	if (error != 0)
 		return error;
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
-	error = page_mouse_event(view->page, "mousemove", &pointer, &canceled);
+	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
 	if (error != 0)
 		return error;
 
@@ -1642,9 +1642,9 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		if (pressed)
-			error = page_mouse_event(view->page, "mousedown", &pointer, &canceled);
+			error = page_pointer_mouse(view->page, PAGE_POINTER_PRESS, &pointer, &canceled);
 		else
-			error = page_mouse_event(view->page, "mouseup", &pointer, &canceled);
+			error = page_pointer_mouse(view->page, PAGE_POINTER_RELEASE, &pointer, &canceled);
 		if (error != 0)
 			return error;
 	}
@@ -1689,6 +1689,8 @@ int
 browser_view_pointer_leave(
 	struct browser_view *view)
 {
+	struct page_pointer pointer;
+	int canceled;
 	int windowed;
 	int error;
 
@@ -1703,6 +1705,18 @@ browser_view_pointer_leave(
 	view->pointer_inside = 0;
 	view->press_button = -1;
 	view->buttons_down = 0U;
+
+	/* The page's pointer leaves the element it was over. */
+	if (view->page != NULL) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, view->pointer_x, view->pointer_y, 0, 0U, &pointer);
+		error = page_pointer_mouse(view->page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		if (error != 0)
+			return error;
+		view_changed(view);
+	}
 
 	/* Succeeded: the pointer is gone. */
 	return 0;

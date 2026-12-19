@@ -29,11 +29,12 @@
 /*
  * The flags of bind_fire_event: the event bubbles; it can be canceled; its
  * target is the document although it is dispatched at the window (the
- * window's load event).
+ * window's load event); it is composed (it crosses a shadow root's edge).
  */
 #define BIND_EVENT_BUBBLES 0x1U
 #define BIND_EVENT_CANCELABLE 0x2U
 #define BIND_EVENT_DOCUMENT 0x4U
+#define BIND_EVENT_COMPOSED 0x8U
 
 /*
  * The modifier keys an input event says were held (shiftKey, ctrlKey,
@@ -424,6 +425,11 @@ struct bind_remote_calls {
 	void (*port_forget)(void *context, struct bind_window *window);
 };
 
+/* What an element asks of a pointer's capture (bind_host.pointer_capture). */
+#define BIND_CAPTURE_SET 0
+#define BIND_CAPTURE_RELEASE 1
+#define BIND_CAPTURE_HAS 2
+
 /*
  * The host's authenticators for WebAuthn (the embedder's; NULL in bind_host: none, and the page has no WebAuthn).
  * available tells whether the program can ask one.  start hands a request to the program, which gives it its number
@@ -493,6 +499,11 @@ struct bind_host {
 	struct dom_node *(*element_at)(void *context, double x, double y);
 	/* The same for a frame's document: the top element of that window's own layout (NULL when it has none). */
 	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
+	/*
+	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
+	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
+	 */
+	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
 	int (*document_write)(void *context, const uint16_t *units, size_t length);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
@@ -590,6 +601,27 @@ struct bind_key {
 	unsigned modifiers;
 };
 
+/* The kinds of a pointer (PointerEvent.pointerType); a constructed event starts with none, whose name is empty. */
+#define BIND_POINTER_MOUSE 0
+#define BIND_POINTER_TOUCH 1
+#define BIND_POINTER_PEN 2
+#define BIND_POINTER_NONE 3
+
+/*
+ * The pointer a PointerEvent says it comes from, for bind_fire_pointer_event:
+ * its number, its kind (BIND_POINTER_MOUSE, BIND_POINTER_TOUCH or
+ * BIND_POINTER_PEN), whether it is the primary pointer of its kind, the
+ * size of its contact in CSS pixels, and its pressure from 0 to 1.
+ */
+struct bind_pointer {
+	int32_t id;
+	int type;
+	int primary;
+	double width;
+	double height;
+	double pressure;
+};
+
 struct bind_window;
 
 /* Windows of other agents (remote.c). */
@@ -664,11 +696,15 @@ int bind_frames_waiting(const struct bind_window *window);
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
+int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles);
+
+/* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */
+int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);
 
 #endif
