@@ -1205,6 +1205,17 @@ browser_view_scroll_y(
 	return (double)layout_to_px(view->scroll_y);
 }
 
+/* Tells whether a scroll the program placed has not yet reached the scroll browser_view_scroll_y reports. */
+int
+browser_view_scroll_pending(
+	const struct browser_view *view)
+{
+	/* Only a view of its own threads runs the program's scroll later. */
+	if (!view_front_window(view))
+		return 0;
+	return view_front_scroll_pending(view);
+}
+
 /*
  * Places the scroll at a point of the document, in pixels, kept inside the
  * document (the page does not scroll sideways yet: x is not used).  The

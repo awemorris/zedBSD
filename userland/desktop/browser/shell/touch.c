@@ -92,7 +92,9 @@ shell_touch_close(
  * another number), its scroll, how far it scrolls and the view's height
  * (pixels).  A scroll other than the one the fingers last set, or another
  * page, is taken over: a glide and a stretch stop there, and a finger down
- * drags on from it.
+ * drags on from it.  While a scroll the fingers set has not reached the
+ * scroll reported (pending), that one is older than the fingers' own and
+ * says nothing of the page: only another page is taken over then.
  */
 void
 shell_touch_layout(
@@ -100,7 +102,8 @@ shell_touch_layout(
 	unsigned long token,
 	double scroll,
 	double largest,
-	double height)
+	double height,
+	int pending)
 {
 	double apart;
 	int elsewhere;
@@ -110,7 +113,7 @@ shell_touch_layout(
 	apart = fabs(scroll - touch->scroll);
 	if (token != touch->token) {
 		elsewhere = 1;
-	} else if (apart > TOUCH_SCROLL_SLACK) {
+	} else if (!pending && apart > TOUCH_SCROLL_SLACK) {
 		elsewhere = 1;
 	}
 
