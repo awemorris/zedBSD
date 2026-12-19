@@ -314,6 +314,43 @@ wb_stats_now_us(
 }
 
 /*
+ * How deep the calling thread is in the interpreter's entries from C, and
+ * when its outermost entry began (the time of js.exec.us).
+ */
+static _Thread_local unsigned stats_js_depth;
+static _Thread_local int64_t stats_js_began;
+
+/*
+ * Notes that the calling thread enters the interpreter from C; only the
+ * outermost entry reads the clock.
+ */
+void
+wb_stats_js_enter(
+	void)
+{
+	/* A nested entry is part of the outermost one's time. */
+	if (stats_js_depth++ == 0)
+		stats_js_began = wb_stats_now_us();
+}
+
+/*
+ * Notes that the calling thread leaves the interpreter; the outermost
+ * leaving adds the time since it entered.
+ */
+void
+wb_stats_js_leave(
+	void)
+{
+	/* A leaving with no entry (unpaired) is ignored. */
+	if (stats_js_depth == 0)
+		return;
+
+	/* The outermost leaving counts the time. */
+	if (--stats_js_depth == 0)
+		wb_stats_add(WB_STAT_JS_EXEC_US, wb_stats_now_us() - stats_js_began);
+}
+
+/*
  * Adds delta to a slot and keeps it from going below zero (a missed
  * addition must not wrap: the next reading shows it low).  Returns the value
  * the slot holds after the addition.

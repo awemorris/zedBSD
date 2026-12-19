@@ -400,6 +400,7 @@ static void view_scroll(struct browser_view *view, layout_unit distance);
 static void view_redraw(struct browser_view *view);
 static void view_failed(struct browser_view *view, const char *url, int error, const char *reason);
 static void view_console(void *context, int level, const char *text, size_t length);
+static void view_script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static void view_storage_failed(struct browser_view *view, int error);
 static int view_gpu_ready(struct browser_view *view, const struct browser_target *target);
 static void view_framebuffers_release(struct browser_view *view);
@@ -427,6 +428,8 @@ static void view_scroll_to(struct browser_view *view, int place);
 static layout_unit view_drawn_scroll(const struct browser_view *view);
 static void view_process_round(struct browser_view *view);
 static void view_stats_poll(struct browser_view *view);
+static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap);
+static void view_stats_gauges(struct browser_view *view);
 static uint32_t view_document_generation(const struct browser_view *view);
 static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 
@@ -2204,7 +2207,7 @@ browser_view_draw_pixels(
 		bitmap.pixels = pixels;
 		bitmap.width = (int)width;
 		bitmap.height = (int)height;
-		error = paint_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap);
+		error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap);
 		if (error != 0)
 			return error;
 
@@ -2216,7 +2219,7 @@ browser_view_draw_pixels(
 	error = paint_bitmap_create(&bitmap, (int)width, (int)height);
 	if (error != 0)
 		return error;
-	error = paint_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap);
+	error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap);
 	if (error != 0) {
 		paint_bitmap_release(&bitmap);
 		return error;
@@ -2809,7 +2812,7 @@ view_render_cpu(
 
 	/* Draws the scene's display list into the bitmap. */
 	list = paint_drawing_list(commit->scene, &drawing);
-	error = paint_software(list, &view->render_text, commit->scroll_y, &bitmap);
+	error = view_draw_software(list, &view->render_text, commit->scroll_y, &bitmap);
 
 	/* A packed bitmap is copied into the caller's rows and goes. */
 	if (bitmap.pixels != pixels) {
@@ -3853,6 +3856,7 @@ view_make_page(
 	page_set_fonts(made, &view->fonts);
 	page_set_font_companions(made, &view->companions);
 	page_set_console(made, view_console, view);
+	page_set_script_time(made, view_script_time, view);
 	view->open_epoch = view_clock();
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage. */
@@ -3895,6 +3899,7 @@ view_make_remote_page(
 	page_set_fonts(made, &view->fonts);
 	page_set_font_companions(made, &view->companions);
 	page_set_console(made, view_console, view);
+	page_set_script_time(made, view_script_time, view);
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
 
@@ -4111,12 +4116,14 @@ view_document_arrived(
 {
 	struct browser_view *view;
 	const struct net_response *response;
+	struct net_timing timing;
 	const unsigned char *bytes;
 	const char *url;
 	const char *mime;
 	char *path;
 	size_t length;
 	size_t mime_length;
+	int64_t first_byte_us;
 	enum dom_document_content content;
 	int error;
 
@@ -4134,8 +4141,12 @@ view_document_arrived(
 		return;
 	}
 
-	/* The document's response is in (the time its request ended stands for its first bytes). */
-	view_stats_mark(&view->stats, VIEW_MARK_FIRST_BYTE, wb_stats_now_us());
+	/* The document's response is in; the loader noted when its first bytes came (the time the request ended stands for it when it did not). */
+	net_request_timing(request, &timing);
+	first_byte_us = timing.first_byte_us;
+	if (first_byte_us == 0)
+		first_byte_us = wb_stats_now_us();
+	view_stats_mark(&view->stats, VIEW_MARK_FIRST_BYTE, first_byte_us);
 	response = net_request_response(request);
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
@@ -4911,6 +4922,102 @@ view_console(
 		view->callbacks.console(view->callbacks.context, view, level, text, length);
 }
 
+/*
+ * Notes the time a script took in the table of the scripts that ran longest
+ * (the longest 8, longest first; a script already in it gains the time).  A
+ * script's key is its URL, or its document's URL and "#inline" for an
+ * inline one, cut to its last bytes when too long.
+ */
+static void
+view_script_time(
+	void *context,
+	const char *name,
+	int known_inline,
+	int64_t microseconds)
+{
+	static const char suffix[] = "#inline";
+	struct browser_stat_script *table;
+	struct browser_stat_script entry;
+	struct browser_view *view;
+	struct wb_mutex *lock;
+	size_t name_length;
+	size_t suffix_length;
+	size_t total;
+	size_t skip;
+	size_t index;
+	size_t lowest;
+	size_t out;
+	unsigned count;
+
+	/* The key of the script. */
+	view = context;
+	if (name == NULL)
+		name = "";
+	name_length = strlen(name);
+	suffix_length = 0;
+	if (known_inline)
+		suffix_length = sizeof(suffix) - 1U;
+	total = name_length + suffix_length;
+	skip = 0;
+	if (total > BROWSER_STATS_URL - 1U)
+		skip = total - (BROWSER_STATS_URL - 1U);
+	out = 0;
+	for (index = skip; index < total; index++) {
+		if (index < name_length) {
+			entry.url[out] = name[index];
+		} else {
+			entry.url[out] = suffix[index - name_length];
+		}
+		out++;
+	}
+	entry.url[out] = '\0';
+	entry.microseconds = microseconds;
+
+	/* The table, under the lock browser_view_stats copies it with. */
+	lock = &view->stats_lock;
+	wb_mutex_lock(lock);
+	table = view->stats.scripts;
+	count = view->stats.script_count;
+
+	/* A script already in it gains the time. */
+	for (index = 0; index < count; index++) {
+		if (strcmp(table[index].url, entry.url) == 0) {
+			table[index].microseconds += microseconds;
+			break;
+		}
+	}
+
+	/* A new one takes a free place, or the place of the shortest when it ran longer. */
+	if (index == count) {
+		if (count < VIEW_STATS_SCRIPTS) {
+			table[count] = entry;
+			view->stats.script_count = count + 1U;
+			index = count;
+		} else {
+			lowest = 0;
+			for (index = 1; index < count; index++) {
+				if (table[index].microseconds < table[lowest].microseconds)
+					lowest = index;
+			}
+			if (microseconds <= table[lowest].microseconds) {
+				wb_mutex_unlock(lock);
+				return;
+			}
+			table[lowest] = entry;
+			index = lowest;
+		}
+	}
+
+	/* Keeps the longest first: the changed one moves up past the shorter. */
+	while (index > 0 && table[index].microseconds > table[index - 1U].microseconds) {
+		entry = table[index];
+		table[index] = table[index - 1U];
+		table[index - 1U] = entry;
+		index--;
+	}
+	wb_mutex_unlock(lock);
+}
+
 /* Tells the view's console, as a warning, that the instance's storage could not save. */
 static void
 view_storage_failed(
@@ -5612,6 +5719,24 @@ view_stats_put(
 	stats->count++;
 }
 
+/* Draws a display list into a bitmap on the CPU, counting the time it took. */
+static int
+view_draw_software(
+	const struct paint_list *list,
+	struct text_system *text,
+	layout_unit scroll_y,
+	struct paint_bitmap *bitmap)
+{
+	int64_t started;
+	int error;
+
+	/* The drawing, and its time. */
+	started = wb_stats_now_us();
+	error = paint_software(list, text, scroll_y, bitmap);
+	wb_stats_add(WB_STAT_CPU_DRAW_US, wb_stats_now_us() - started);
+	return error;
+}
+
 /*
  * Records the marks the page shown reached since the navigation began (the
  * times its parser, its DOMContentLoaded and its load wrote); a time of the
@@ -5637,6 +5762,50 @@ view_stats_poll(
 		view_stats_mark(&view->stats, VIEW_MARK_DCL, page->dcl_us);
 	if (page->load_us != 0)
 		view_stats_mark(&view->stats, VIEW_MARK_LOAD, page->load_us);
+
+	/* The gauges of what the page holds. */
+	view_stats_gauges(view);
+}
+
+/*
+ * Sets the process's gauges (the styles the engine keeps and the detached
+ * ones among them, the boxes of the tree, the items of the list), at most
+ * once a second and only for a page that is laid out and painted (the
+ * first time it is, at once).
+ */
+static void
+view_stats_gauges(
+	struct browser_view *view)
+{
+	const struct page *page;
+	int64_t now;
+	int64_t last;
+
+	/* Nothing to say of a page that is not laid out and painted. */
+	page = view->page;
+	if (page == NULL || !page->laid_out || page->css == NULL)
+		return;
+	if (!page->painted && view->scene == NULL)
+		return;
+
+	/* A second between the sets. */
+	now = wb_stats_now_us();
+	last = __atomic_load_n(&view->stats.gauge_us, __ATOMIC_RELAXED);
+	if (last != 0 && now - last < 1000000)
+		return;
+	__atomic_store_n(&view->stats.gauge_us, now, __ATOMIC_RELAXED);
+
+	/* The engine's kept styles and the boxes of the tree. */
+	wb_stats_set(WB_STAT_STYLE_CACHE_ENTRIES_COUNT, (int64_t)css_engine_kept_styles(page->css));
+	wb_stats_set(WB_STAT_STYLE_CACHE_DETACHED_COUNT, (int64_t)css_engine_detached_styles(page->css));
+	wb_stats_set(WB_STAT_LAYOUT_BOXES_COUNT, (int64_t)layout_box_count(&page->layout));
+
+	/* The list: the committed scene's when the page's own was taken into it. */
+	if (page->painted && !page->paint_taken) {
+		wb_stats_set(WB_STAT_LIST_ITEMS_COUNT, (int64_t)page->paint.items.count);
+	} else if (view->scene != NULL) {
+		wb_stats_set(WB_STAT_LIST_ITEMS_COUNT, (int64_t)view->scene->list.items.count);
+	}
 }
 
 /* Reports the generation of the document shown (0 without a page): it grows with every change to a tree of the document. */

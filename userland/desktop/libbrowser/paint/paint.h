@@ -6,7 +6,7 @@
  */
 
 /*
- * Painting (plan/ws074/design.md §8): the display list made from a laid
+ * Painting: the display list made from a laid
  * out page, and the CPU reference renderer that draws it into memory.
  *
  * The display list is the one definition of what a page looks like: the
@@ -111,6 +111,8 @@ struct paint_list {
 	int canvas_set;
 	/* The documents of <iframe> elements painted into the items: each laid out tree and its list, which the items point into (struct paint_frame *). */
 	struct wb_vector frames;
+	/* The bytes of the arena and the item vector counted as the process's list memory when the list was built (paint_release gives them back). */
+	size_t stats_bytes;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */

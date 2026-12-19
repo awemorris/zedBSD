@@ -21,6 +21,7 @@
 #include "vm/internal.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -163,6 +164,7 @@ vm_heap_destroy(
 
 		/* Returns the block to the system. */
 		wb_os_aligned_free(block);
+		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)VM_BLOCK_SIZE);
 		block = next;
 	}
 
@@ -173,8 +175,12 @@ vm_heap_destroy(
 			cell->type->finalize(heap, cell);
 
 		/* Returns the cell's allocation to the system. */
+		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)(HEAP_LARGE_HEADER + heap->large[item]->size));
 		wb_os_aligned_free(heap->large[item]);
 	}
+
+	/* The heap's last live bytes leave the process's sum. */
+	wb_stats_add(WB_STAT_JS_LIVE_BYTES, -(int64_t)heap->stats_live_bytes);
 
 	/* Frees the tables and the record. */
 	vm_atom_table_release(heap);
@@ -304,6 +310,9 @@ void
 vm_heap_collect(
 	struct vm_heap *heap)
 {
+	int64_t started;
+	int64_t elapsed;
+
 	/* A collection never nests (a finalizer or tracer cannot start one). */
 	if (heap->collecting)
 		return;
@@ -320,6 +329,7 @@ vm_heap_collect(
 		return;
 	}
 	heap->collecting = 1;
+	started = wb_stats_now_us();
 
 	/*
 	 * Spills the callee-saved registers into this frame, so a cell held only
@@ -339,6 +349,14 @@ vm_heap_collect(
 		heap->threshold = HEAP_MIN_THRESHOLD;
 	heap->allocated_since = 0;
 	heap->collections++;
+
+	/* Counts the collection, and the live bytes it left against the last ones. */
+	elapsed = wb_stats_now_us() - started;
+	wb_stats_add(WB_STAT_JS_GC_COUNT, 1);
+	wb_stats_add(WB_STAT_JS_GC_US, elapsed);
+	wb_stats_max(WB_STAT_JS_GC_MAX_US, elapsed);
+	wb_stats_add(WB_STAT_JS_LIVE_BYTES, (int64_t)heap->live_bytes - (int64_t)heap->stats_live_bytes);
+	heap->stats_live_bytes = heap->live_bytes;
 
 	/* The heap may allocate again. */
 	heap->collecting = 0;
@@ -1051,6 +1069,7 @@ heap_add_block(
 	heap->blocks = block;
 	heap->block_count++;
 	heap_note_range(heap, (uintptr_t)block, (uintptr_t)block + VM_BLOCK_SIZE);
+	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)VM_BLOCK_SIZE);
 
 	/* Chains the cells onto the free list, the lowest address first. */
 	index = block->cell_count;
@@ -1223,6 +1242,7 @@ heap_alloc_large(
 	large = memory;
 	memset(large, 0, HEAP_LARGE_HEADER + size);
 	large->size = size;
+	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)(HEAP_LARGE_HEADER + size));
 	cell = heap_large_cell(large);
 
 	/* Inserts the cell in address order. */
@@ -1480,6 +1500,7 @@ heap_sweep_blocks(
 			*link = block->next;
 			heap->block_count--;
 			wb_os_aligned_free(block);
+			wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)VM_BLOCK_SIZE);
 			freed_block = 1;
 			continue;
 		}
@@ -1541,6 +1562,7 @@ heap_sweep_large(
 		cell = heap_large_cell(large);
 		if (cell->type != NULL && cell->type->finalize != NULL)
 			cell->type->finalize(heap, cell);
+		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)(HEAP_LARGE_HEADER + large->size));
 		wb_os_aligned_free(large);
 		heap->freed_cells++;
 	}

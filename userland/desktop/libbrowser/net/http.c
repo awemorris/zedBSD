@@ -25,6 +25,7 @@
 #include "net/record.h"
 #include "base/os-net.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 
 #include <compat/zlib/zlib.h>
 
@@ -623,6 +624,9 @@ http_request(
 		return error;
 	}
 
+	/* The request is counted (a synchronous one has no timing of its steps). */
+	wb_stats_add(WB_STAT_NET_REQUESTS_COUNT, 1);
+
 	/* What is recorded or replayed of the request: its method, URL and body. */
 	method = NULL;
 	body = NULL;
@@ -661,6 +665,8 @@ http_request(
 			error = http_send_all(&connection, request.data, request.length);
 		if (error == 0)
 			error = http_receive_all(&connection, &raw);
+		if (error == 0)
+			wb_stats_add(WB_STAT_NET_RAW_BYTES, (int64_t)raw.length);
 	}
 
 	/* Why the connection failed, kept before it closes. */
@@ -689,6 +695,7 @@ http_request(
 	if (recording)
 		net_record_body(number, wb_buffer_string(&url_text), response);
 	wb_buffer_release(&url_text);
+	wb_stats_add(WB_STAT_NET_BODY_BYTES, (int64_t)response->body.length);
 
 	/* Succeeded: the response is read. */
 	return 0;

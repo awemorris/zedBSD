@@ -12,6 +12,7 @@
  */
 
 #include "image/image.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -42,6 +43,7 @@ static uint64_t img_next_serial = 1;
 struct img_hold {
 	unsigned refs;
 	uint32_t *pixels;
+	size_t bytes;
 };
 
 /*
@@ -107,6 +109,7 @@ img_decode(
 	int error;
 
 	/* The kind decides the decoder. */
+	wb_stats_add(WB_STAT_IMAGE_DECODES_COUNT, 1);
 	memset(bitmap, 0, sizeof(*bitmap));
 	kind = img_sniff(bytes, length);
 
@@ -184,6 +187,9 @@ img_bitmap_create(
 	}
 	bitmap->hold->refs = 1U;
 	bitmap->hold->pixels = bitmap->pixels;
+	bitmap->hold->bytes = count * sizeof(uint32_t);
+	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)bitmap->hold->bytes);
+	wb_stats_add(WB_STAT_IMAGE_COUNT, 1);
 
 	/* Succeeded: the bitmap is transparent, with a serial no other bitmap has. */
 	bitmap->width = width;
@@ -194,7 +200,7 @@ img_bitmap_create(
 
 /*
  * Gives a bitmap whose pixels were drawn again a new serial (a video's
- * picture, ws121-p004), so that a GPU takes its pixels anew.
+ * picture), so that a GPU takes its pixels anew.
  */
 void
 img_bitmap_renew(
@@ -237,6 +243,9 @@ img_bitmap_writable(
 	memcpy(pixels, bitmap->pixels, count * sizeof(uint32_t));
 	hold->refs = 1U;
 	hold->pixels = pixels;
+	hold->bytes = count * sizeof(uint32_t);
+	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)hold->bytes);
+	wb_stats_add(WB_STAT_IMAGE_COUNT, 1);
 
 	/* The bitmap's hold on the old pixels ends. */
 	img_hold_release(bitmap->hold);
@@ -278,6 +287,8 @@ img_hold_release(
 		return;
 
 	/* The last: the pixels go. */
+	wb_stats_memory_add(WB_MEMORY_IMAGE, -(int64_t)hold->bytes);
+	wb_stats_add(WB_STAT_IMAGE_COUNT, -1);
 	free(hold->pixels);
 	free(hold);
 }

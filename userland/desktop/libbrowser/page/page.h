@@ -33,6 +33,13 @@
  */
 typedef void (*page_console)(void *context, int level, const char *text, size_t length);
 
+/*
+ * Where the time a classic script took goes: a function of the embedder's
+ * (name is the script's URL, or the document's for an inline script, which
+ * known_inline says).
+ */
+typedef void (*page_script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
+
 /* The network's loader and its requests (net/net.h), which the embedder runs through page_net_*. */
 struct net_loader;
 struct net_request;
@@ -292,6 +299,8 @@ struct page {
 	uint32_t styling;
 	page_console console;
 	void *console_context;
+	page_script_time script_time;
+	void *script_time_context;
 	struct dom_element *focused;
 	int focus_visible;
 	int window_focused;
@@ -543,6 +552,7 @@ struct dom_node *page_child_element_at(void *context, struct bind_window *window
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
 void page_set_console(struct page *page, page_console console, void *context);
+void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
 const struct img_bitmap *page_image_of(void *context, const struct dom_element *element);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height);

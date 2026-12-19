@@ -109,6 +109,7 @@ static const char *const script_types[] = {
 static int script_settle_network(struct page *page, double wait, double *elapsed);
 static int page_fire_load_events(struct page *page);
 static void script_console(void *context, int level, const char *text, size_t length);
+static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_location(void *context, int part, struct wb_buffer *out);
 static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_get(void *context, struct wb_buffer *out);
@@ -455,6 +456,7 @@ page_start_scripts(
 	host.frame_count = page_frame_count;
 	host.node_inserted = script_node_inserted;
 	host.checkpoint = script_checkpoint;
+	host.script_time = script_time;
 	host.request = script_request;
 	host.request_cancel = script_request_cancel;
 	host.fetch_sync = script_fetch_sync;
@@ -1727,6 +1729,22 @@ script_console(
 
 	/* Otherwise the line goes to standard error. */
 	fprintf(stderr, "console: %.*s\n", (int)length, text);
+}
+
+/* Passes the time a classic script took to the embedder (the window's host callback; context is the page). */
+static void
+script_time(
+	void *context,
+	const char *name,
+	int known_inline,
+	int64_t microseconds)
+{
+	struct page *page;
+
+	/* The embedder's function, when it has one. */
+	page = context;
+	if (page->script_time != NULL)
+		page->script_time(page->script_time_context, name, known_inline, microseconds);
 }
 
 /*

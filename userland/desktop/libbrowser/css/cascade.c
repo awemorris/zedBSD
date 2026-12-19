@@ -12,6 +12,7 @@
  */
 
 #include "css/internal.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -919,6 +920,27 @@ css_engine_kept_styles(
 	return engine->style_count;
 }
 
+/* Tells how many of the styles the engine keeps are of elements that are not connected to a document (removed, and not yet dropped). */
+uint64_t
+css_engine_detached_styles(
+	const struct css_engine *engine)
+{
+	uint64_t detached;
+	size_t index;
+
+	/* Looks at each kept style's element. */
+	detached = 0;
+	for (index = 0; index < engine->style_capacity; index++) {
+		if (engine->style_table[index].element == NULL)
+			continue;
+		if (!dom_is_connected(&engine->style_table[index].element->node))
+			detached++;
+	}
+
+	/* Succeeded: the count. */
+	return detached;
+}
+
 /* Tells how many bytes of its arena the styles computed with custom properties took since the engine was made. */
 uint64_t
 css_engine_arena_bytes(
@@ -1022,6 +1044,7 @@ css_engine_compute(
 		cached = cascade_style_slot(engine, element);
 		if (cached->element != NULL && !cached->stale) {
 			*style = *cached->style;
+			wb_stats_add(WB_STAT_COPY_STYLE_BYTES, (int64_t)sizeof(*style));
 			engine->compute_contained = cached->contained;
 			engine->stat_hits++;
 			return 0;
@@ -4554,6 +4577,7 @@ cascade_style_drop(
 	}
 
 	/* Its copy goes. */
+	wb_stats_memory_add(WB_MEMORY_STYLE, -(int64_t)sizeof(struct css_style));
 	free(table[hole].style);
 	table[hole].style = NULL;
 	table[hole].element = NULL;
@@ -4929,6 +4953,7 @@ cascade_style_keep(
 	slot->style = copy;
 	slot->contained = contained;
 	engine->style_count++;
+	wb_stats_memory_add(WB_MEMORY_STYLE, (int64_t)sizeof(*copy));
 }
 
 /* Doubles the style table and moves every entry. */
@@ -4978,6 +5003,8 @@ cascade_style_forget(
 
 	/* Frees each copy and empties its slot. */
 	for (index = 0; index < engine->style_capacity; index++) {
+		if (engine->style_table[index].style != NULL)
+			wb_stats_memory_add(WB_MEMORY_STYLE, -(int64_t)sizeof(struct css_style));
 		free(engine->style_table[index].style);
 		engine->style_table[index].element = NULL;
 		engine->style_table[index].style = NULL;

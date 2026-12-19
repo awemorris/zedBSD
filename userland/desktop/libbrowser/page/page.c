@@ -711,6 +711,21 @@ page_set_console(
 }
 
 /*
+ * Sends the time each of the page's classic scripts took to a function of
+ * the caller's.
+ */
+void
+page_set_script_time(
+	struct page *page,
+	page_script_time script_time,
+	void *context)
+{
+	/* The function and what it gets back. */
+	page->script_time = script_time;
+	page->script_time_context = context;
+}
+
+/*
  * Describes why the page's last load of a location failed beyond its error
  * number (the TLS verification's reason, for an https page); empty when
  * there is nothing more to say.
@@ -808,6 +823,8 @@ page_layout(
 	int height)
 {
 	struct page_layout_args args;
+	int64_t started;
+	int64_t mark;
 	int error;
 	uint32_t old_laid_out_images;
 
@@ -833,7 +850,10 @@ page_layout(
 	}
 
 	/* The style sheets again when the document or its sheets changed since they were gathered. */
+	started = wb_stats_now_us();
 	error = page_update_styles(page);
+	mark = wb_stats_now_us();
+	wb_stats_add(WB_STAT_STYLE_US, mark - started);
 	if (error != 0)
 		goto cleanup;
 
@@ -856,7 +876,10 @@ page_layout(
 	args.page = page;
 	args.width = width;
 	args.height = height;
+	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
+	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
+	wb_stats_add(WB_STAT_LAYOUT_COUNT, 1);
 	if (error != 0)
 		goto cleanup;
 
@@ -1394,6 +1417,7 @@ int
 page_paint(
 	struct page *page)
 {
+	int64_t started;
 	int error;
 
 	/* A page that is not laid out has nothing to paint. */
@@ -1407,7 +1431,9 @@ page_paint(
 	}
 
 	/* The new one, made on the style thread. */
+	started = wb_stats_now_us();
 	error = page_lend(page, page_paint_work, page);
+	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
 	if (error != 0)
 		return error;
 

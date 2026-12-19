@@ -6,10 +6,9 @@
  */
 
 /*
- * The JavaScript compiler's entry, its functions and its statements
- * (plan/ws074/design.md §12.2): a parsed program becomes a function of the
- * shared bytecode, one code unit for the program and one for each function
- * in it.
+ * The JavaScript compiler's entry, its functions and its statements: a
+ * parsed program becomes a function of the shared bytecode, one code unit
+ * for the program and one for each function in it.
  *
  * A function's frame holds its parameters first, then its other bindings
  * that no nested function captures, then the register of its environment
@@ -29,6 +28,7 @@
  */
 
 #include "js/compile.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -134,7 +134,16 @@ js_compile(
 	struct vm_function **function,
 	struct js_syntax_error *error)
 {
-	return compile_program(realm, program, function, NULL, error);
+	int64_t started;
+	int status;
+
+	/* Compiles, and counts what it took. */
+	started = wb_stats_now_us();
+	status = compile_program(realm, program, function, NULL, error);
+	wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+
+	/* Succeeded or not: the compile's own result. */
+	return status;
 }
 
 /* Compiles either a classic program or a module with a retained environment. */
@@ -906,7 +915,7 @@ js_compile_function(
 	/* The registers and the environment, the prologue, then the body. */
 	compile_prepare(fc);
 
-	/* A generator's call ends here, after its parameters; the first next goes on from here (ws074-p086). */
+	/* A generator's call ends here, after its parameters; the first next goes on from here. */
 	if ((node->flags & JS_FLAG_GENERATOR) != 0U) {
 		result = js_temp(fc);
 		how = js_temp(fc);
@@ -1363,7 +1372,7 @@ compile_flags(
 	if (!info->program && (info->node->flags & (JS_FLAG_METHOD | JS_FLAG_ARROW | JS_FLAG_GENERATOR | JS_FLAG_ASYNC)) == 0U)
 		flags |= VM_CODE_CONSTRUCTOR;
 
-	/* A generator function, or an async function (ws074-p086). */
+	/* A generator function, or an async function. */
 	if (!info->program && (info->node->flags & JS_FLAG_GENERATOR) != 0U)
 		flags |= VM_CODE_GENERATOR;
 	if ((info->node->flags & JS_FLAG_ASYNC) != 0U)
@@ -1785,7 +1794,7 @@ compile_for_in(
 }
 
 /*
- * Compiles a for-of statement (ws074-p087): the body runs once for each
+ * Compiles a for-of statement: the body runs once for each
  * value of the iteration, assigned to the left side.  A way out of the
  * loop before the iteration ends (break, a return, a jump further out, an
  * exception) closes the iteration first: the body is protected like a try

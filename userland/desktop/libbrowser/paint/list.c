@@ -23,7 +23,7 @@
  * a block one as a block does, an inline one where its fragment is.  An
  * inline block is painted as a block in its place among its line's text.
  *
- * The decoration (ws074-p062) is made of the same rectangles, so that both
+ * The decoration is made of the same rectangles, so that both
  * renderers draw it alike: a box with rounded corners fills and borders
  * each pixel row of its corners with a rectangle as wide as the curve at
  * the row's middle (the straight part between them is one rectangle); a
@@ -37,6 +37,7 @@
  */
 
 #include "paint/paint.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <math.h>
@@ -145,6 +146,7 @@ struct list_area {
 };
 
 static const struct layout_box *list_canvas(const struct layout_tree *tree, uint32_t *color);
+static int paint_build_items(struct paint_list *list, const struct layout_tree *tree);
 static void list_box(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_box_part(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_box_own(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
@@ -240,10 +242,30 @@ paint_frame_release(
 }
 
 /*
- * Builds the display list of a laid out page.
+ * Builds the display list of a laid out page, and counts what it holds as
+ * the process's list memory (paint_release gives it back).
  */
 int
 paint_build(
+	struct paint_list *list,
+	const struct layout_tree *tree)
+{
+	int error;
+
+	/* The list. */
+	error = paint_build_items(list, tree);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its arena and its items are counted. */
+	list->stats_bytes = wb_arena_bytes(&list->arena) + list->items.capacity * list->items.item_size;
+	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)list->stats_bytes);
+	return 0;
+}
+
+/* Builds the display list of a laid out page (paint_build without the counting). */
+static int
+paint_build_items(
 	struct paint_list *list,
 	const struct layout_tree *tree)
 {
@@ -390,7 +412,9 @@ paint_release(
 	}
 	wb_vector_release(&list->frames);
 
-	/* The items and the glyphs they point at. */
+	/* The items and the glyphs they point at, and the bytes counted for them. */
+	wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)list->stats_bytes);
+	list->stats_bytes = 0;
 	wb_vector_release(&list->items);
 	wb_arena_release(&list->arena);
 	memset(list, 0, sizeof(*list));
@@ -411,7 +435,7 @@ paint_list_init(
 /*
  * Adds a ring around a rectangle on top of everything painted so far: four
  * filled rectangles of a thickness just outside it (the focus ring of the
- * focused element, ws074-p056).
+ * focused element).
  */
 int
 paint_add_ring(
@@ -471,7 +495,7 @@ paint_add_ring(
 
 /*
  * Adds a filled rectangle on top of everything painted so far (the caret
- * of a focused text control, ws074-p032).
+ * of a focused text control).
  */
 int
 paint_add_rect(
@@ -1826,7 +1850,7 @@ list_frame(
 }
 
 /*
- * Paints a form control whose border box is placed (ws074-p032): its
+ * Paints a form control whose border box is placed: its
  * frame, then its text, and it records where it drew its text and where
  * the caret goes in the control's state for the page.
  *
@@ -2551,7 +2575,7 @@ list_preedit_underline(
 	/* The line under it. */
 	list_rect(walk, caret_x - into, baseline + LAYOUT_UNIT, width, LAYOUT_UNIT, color);
 
-	/* The chosen part (an input method's clause), under a line three times as thick (ws177-p019). */
+	/* The chosen part (an input method's clause), under a line three times as thick. */
 	if (control->preedit_begin >= control->preedit_cursor)
 		return;
 	error = layout_units_width(walk->text, font, control->preedit.data, control->preedit_begin, &start);
@@ -3251,7 +3275,7 @@ list_fade(
 
 /*
  * Scales the items added since an index about the box's transform-origin by
- * its transform scale (ws074-p235): positions and sizes, the glyphs'
+ * its transform scale: positions and sizes, the glyphs'
  * advances and the font's size.  A positioned box inside is painted in its
  * own turn and is not scaled with it.
  */

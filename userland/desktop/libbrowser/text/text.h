@@ -6,7 +6,7 @@
  */
 
 /*
- * Text (plan/ws074/design.md §7): the fonts, the glyphs of a code point at
+ * Text: the fonts, the glyphs of a code point at
  * a size, their advances and coverage bitmaps, and where a line may break.
  *
  * The first pass uses the fonts of the compositor image through libtruetype
@@ -16,7 +16,7 @@
  * a serif font.  Bold is the regular glyph widened by a pixel; there is no
  * kerning or shaping yet.
  *
- * A page adds the faces its @font-face rules load (ws074-p070) after
+ * A page adds the faces its @font-face rules load after
  * those: each under its family, weights and style, which a style's
  * font-family finds before the sans font.
  */
@@ -72,6 +72,8 @@ struct text_font_companions {
 struct text_bytes {
 	unsigned refs;
 	struct wb_buffer data;
+	/* The bytes of the file counted as the process's font memory (given back when the last hold lets go). */
+	size_t counted;
 };
 
 /*
@@ -84,7 +86,7 @@ struct text_face {
 };
 
 /*
- * A web font's face in its family (ws074-p070): the family's key (an
+ * A web font's face in its family: the family's key (an
  * opaque pointer the caller matches by identity, the page's atom of the
  * name), the weights the face covers, whether it is italic, and the face.
  */

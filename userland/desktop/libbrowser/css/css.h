@@ -1378,6 +1378,7 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *context, struct dom_element *element), void *context);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
+uint64_t css_engine_detached_styles(const struct css_engine *engine);
 /* How many styles the engine computed, how many it gave from the ones it kept and how many it dropped, since it was made. */
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);

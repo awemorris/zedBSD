@@ -1982,8 +1982,10 @@ loader_begin(
 	/* The place the request goes to, and when the request began (the first time only: a retry or a wait for a place keeps it). */
 	loader = request->loader;
 	now = loader_clock();
-	if (request->timing.begun_us == 0)
+	if (request->timing.begun_us == 0) {
 		request->timing.begun_us = wb_stats_now_us();
+		wb_stats_add(WB_STAT_NET_REQUESTS_COUNT, 1);
+	}
 	port = net_url_default_port(request->url.scheme);
 	if (request->url.port >= 0)
 		port = request->url.port;
@@ -2069,6 +2071,8 @@ loader_begin(
 	request->reused = 0;
 	active = loader_active(loader, request->key);
 	if (active >= LOADER_PER_HOST) {
+		if (!request->timing.waited_for_host)
+			wb_stats_add(WB_STAT_NET_HOST_WAITS_COUNT, 1);
 		request->timing.waited_for_host = 1;
 		request->state = LOADER_WAITING;
 		request->wants = 0;
@@ -2461,6 +2465,7 @@ loader_receive(
 	error = wb_buffer_append(&request->raw, chunk, received);
 	if (error != 0)
 		return error;
+	wb_stats_add(WB_STAT_NET_RAW_BYTES, (int64_t)received);
 
 	/* A response its framing says is complete ends here, its connection kept when it may be. */
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
@@ -2525,6 +2530,7 @@ loader_finish(
 		wb_buffer_release(&location);
 		return error;
 	}
+	wb_stats_add(WB_STAT_NET_BODY_BYTES, (int64_t)request->response.body.length);
 
 	/* The decoded body of a recorded response. */
 	net_record_body(number, wb_buffer_string(&url_text), &request->response);
@@ -2625,6 +2631,42 @@ loader_close(
 }
 
 /*
+ * Adds the time of each step of a request that ended to the process's
+ * counters: the lookup (from its beginning), the connection (from the
+ * lookup's answer), the TLS handshake (from the connection) and the wait
+ * for the first byte (from the end of the sending).  A step that did not
+ * happen (a kept connection, plain http, a cache's answer) adds nothing.
+ */
+static void
+loader_count_timing(
+	const struct net_timing *timing)
+{
+	/* The lookup. */
+	if (timing->begun_us != 0 && timing->resolved_us >= timing->begun_us && timing->resolved_us != 0) {
+		wb_stats_add(WB_STAT_NET_DNS_US, timing->resolved_us - timing->begun_us);
+		wb_stats_max(WB_STAT_NET_DNS_MAX_US, timing->resolved_us - timing->begun_us);
+	}
+
+	/* The connection. */
+	if (timing->resolved_us != 0 && timing->connected_us >= timing->resolved_us) {
+		wb_stats_add(WB_STAT_NET_CONNECT_US, timing->connected_us - timing->resolved_us);
+		wb_stats_max(WB_STAT_NET_CONNECT_MAX_US, timing->connected_us - timing->resolved_us);
+	}
+
+	/* The handshake. */
+	if (timing->connected_us != 0 && timing->secured_us >= timing->connected_us) {
+		wb_stats_add(WB_STAT_NET_TLS_US, timing->secured_us - timing->connected_us);
+		wb_stats_max(WB_STAT_NET_TLS_MAX_US, timing->secured_us - timing->connected_us);
+	}
+
+	/* The wait for the response. */
+	if (timing->sent_us != 0 && timing->first_byte_us >= timing->sent_us) {
+		wb_stats_add(WB_STAT_NET_TTFB_US, timing->first_byte_us - timing->sent_us);
+		wb_stats_max(WB_STAT_NET_TTFB_MAX_US, timing->first_byte_us - timing->sent_us);
+	}
+}
+
+/*
  * Ends a request with an outcome: its connection closed, the TLS reason of
  * an https failure kept, its place given up, and the request goes back to
  * the caller (whose thread calls its callback).
@@ -2640,8 +2682,9 @@ loader_end(
 	if (request->state == LOADER_ENDED || request->cancelled)
 		return;
 
-	/* When the request ended. */
+	/* When the request ended, and how long its steps took. */
 	request->timing.finished_us = wb_stats_now_us();
+	loader_count_timing(&request->timing);
 
 	/* The reason an https request's connection failed, kept before the connection closes (a failure of its start is kept already). */
 	if (error != 0 && request->tls != NULL) {
@@ -3207,6 +3250,7 @@ loader_cache_insert(
 	entry->next = loader->cache;
 	loader->cache = entry;
 	loader->cache_bytes += entry->body.length;
+	wb_stats_memory_add(WB_MEMORY_NET, (int64_t)entry->body.length);
 	if (error != 0) {
 		loader_cache_free(loader, entry);
 		return NULL;
@@ -3373,6 +3417,7 @@ loader_cache_free(
 
 	/* Its bytes, then it. */
 	loader->cache_bytes -= entry->body.length;
+	wb_stats_memory_add(WB_MEMORY_NET, -(int64_t)entry->body.length);
 	free(entry->url);
 	wb_buffer_release(&entry->content_type);
 	wb_buffer_release(&entry->body);

@@ -133,6 +133,9 @@ struct vm_heap {
 	size_t collections;
 	size_t freed_cells;
 
+	/* The live bytes the last collection left, as added to the process's counter. */
+	size_t stats_live_bytes;
+
 	/* The heap's atoms. */
 	struct vm_atom_table atoms;
 

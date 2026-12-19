@@ -15,6 +15,7 @@
 #include "bind/internal.h"
 #include "html/html.h"
 #include "base/os-error.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -486,11 +487,15 @@ bind_run_script_source(
 	struct wb_buffer line;
 	vm_value completion;
 	const char *reason;
+	int64_t started;
 	int format_error;
 	int status;
 
-	/* Runs the script. */
+	/* Runs the script, and tells the host how long that took. */
+	started = wb_stats_now_us();
 	status = window_run_source(window, source, length, known_inline, &completion, &syntax);
+	if (!window->detached && window->host.script_time != NULL)
+		window->host.script_time(window->host.context, name, known_inline, wb_stats_now_us() - started);
 
 	/* A script that does not parse, or uses what the engine does not support yet, is reported. */
 	if (status == EINVAL) {
@@ -1571,7 +1576,7 @@ window_make_interface(
 	if (table->parent != BIND_NO_PARENT)
 		parent = window->prototypes[table->parent];
 
-	/* DOMException's inherits from Error.prototype (ws074-p083), when the realm has it. */
+	/* DOMException's inherits from Error.prototype, when the realm has it. */
 	if (index == BIND_DOM_EXCEPTION && realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE] != NULL)
 		parent = realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE];
 
@@ -1690,7 +1695,7 @@ window_define_globals(
 	if (error != 0)
 		return error;
 
-	/* DOMRect's members (ws074-p031). */
+	/* DOMRect's members. */
 	error = bind_geometry_install(window);
 	if (error != 0)
 		return error;
@@ -1700,7 +1705,7 @@ window_define_globals(
 	if (error != 0)
 		return error;
 
-	/* The inline style's accessors (ws074-p031). */
+	/* The inline style's accessors. */
 	error = bind_style_install(window);
 	if (error != 0)
 		return error;
@@ -2311,7 +2316,7 @@ window_trace(
 		vm_heap_mark(heap, window->listeners);
 	bind_timers_trace(heap, window);
 
-	/* The storage objects made so far (ws074-p080). */
+	/* The storage objects made so far. */
 	if (window->local_storage != NULL)
 		vm_heap_mark(heap, &window->local_storage->cell);
 	if (window->session_storage != NULL)

@@ -18,6 +18,7 @@
  */
 
 #include "js/internal.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -30,13 +31,37 @@
 #define PARSER_ARENA_BLOCK	(64U * 1024U)
 
 static struct js_node *parser_program(struct js_parser *parser);
+static int parser_run(const uint16_t *source, size_t length, unsigned how, struct js_program *program, struct js_syntax_error *error);
 
 /*
  * Parses a script (or a module, with JS_PARSE_MODULE) into a tree.
  * Returns 0, EINVAL with *error describing the syntax error, or ENOMEM.
+ * The time and the size of every parse are counted.
  */
 int
 js_parse(
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
+	int64_t started;
+	int status;
+
+	/* Parses, and counts what it took (the source's size in bytes of its UTF-16 units). */
+	started = wb_stats_now_us();
+	status = parser_run(source, length, how, program, error);
+	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
+	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
+
+	/* Succeeded or not: the parse's own result. */
+	return status;
+}
+
+/* Parses a source into a program (js_parse without the counting). */
+static int
+parser_run(
 	const uint16_t *source,
 	size_t length,
 	unsigned how,

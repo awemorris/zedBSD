@@ -14,6 +14,7 @@
 
 #include "text/text.h"
 #include "base/os-system.h"
+#include "base/stats.h"
 #include "base/thread.h"
 #include "base/os.h"
 
@@ -43,6 +44,8 @@ struct text_glyph_entry {
 	uint8_t *pixels;
 	int drawn;
 	int bold_face;
+	/* The bytes of the bitmap counted as the process's font memory. */
+	size_t pixel_bytes;
 };
 
 /*
@@ -70,6 +73,8 @@ static void font_defaults_make(void *argument);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key);
 static int font_grow(struct text_system *system);
+static void font_entry_free(struct text_glyph_entry *entry);
+static void font_bytes_count(struct text_bytes *bytes);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
 static int font_open_face(struct text_face *face, const char *path);
@@ -182,8 +187,7 @@ text_system_close(
 			continue;
 
 		/* The bitmap and the entry. */
-		free(system->cache[index]->pixels);
-		free(system->cache[index]);
+		font_entry_free(system->cache[index]);
 	}
 
 	/* Then the table. */
@@ -291,6 +295,7 @@ text_add_face(
 	face->bytes->refs = 1U;
 	face->bytes->data = *data;
 	wb_buffer_init(data);
+	font_bytes_count(face->bytes);
 	error = truetype_open(face->bytes->data.data, face->bytes->data.length, 0, &face->face);
 	if (error != 0) {
 		text_bytes_release(face->bytes);
@@ -425,6 +430,7 @@ text_bytes_release(
 		return;
 
 	/* The last: the file goes. */
+	wb_stats_memory_add(WB_MEMORY_FONT, -(int64_t)bytes->counted);
 	wb_buffer_release(&bytes->data);
 	free(bytes);
 }
@@ -464,8 +470,7 @@ text_system_use_face(
 	for (index = 0; index < system->cache_capacity; index++) {
 		if (system->cache[index] == NULL)
 			continue;
-		free(system->cache[index]->pixels);
-		free(system->cache[index]);
+		font_entry_free(system->cache[index]);
 		system->cache[index] = NULL;
 	}
 	system->cache_count = 0;
@@ -655,6 +660,8 @@ text_glyph(
 		/* The cache owns this glyph until system close; its count preserves the load bound. */
 		*slot = entry;
 		system->cache_count++;
+		wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)sizeof(*entry));
+		wb_stats_add(WB_STAT_FONT_GLYPHS_COUNT, 1);
 	}
 
 	/* Draws requested coverage once; empty logical glyphs already returned above. */
@@ -770,6 +777,28 @@ font_grow(
 
 	/* Succeeded: the table has room. */
 	return 0;
+}
+
+/* Frees a cached glyph (its bitmap and the record) and gives back what was counted for it. */
+static void
+font_entry_free(
+	struct text_glyph_entry *entry)
+{
+	/* The record and its bitmap leave the font memory and the glyph count. */
+	wb_stats_memory_add(WB_MEMORY_FONT, -(int64_t)(sizeof(*entry) + entry->pixel_bytes));
+	wb_stats_add(WB_STAT_FONT_GLYPHS_COUNT, -1);
+	free(entry->pixels);
+	free(entry);
+}
+
+/* Counts a font file's bytes as the process's font memory (text_bytes_release gives them back). */
+static void
+font_bytes_count(
+	struct text_bytes *bytes)
+{
+	/* What the buffer holds now. */
+	bytes->counted = bytes->data.length;
+	wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)bytes->counted);
 }
 
 /* Finds the face and index of a code point's glyph and measures its advance and box. */
@@ -908,6 +937,8 @@ font_draw(
 
 	/* Publishes the bitmap: the stride is the width plus one, which the glyph's width now is. */
 	entry->pixels = pixels;
+	entry->pixel_bytes = size;
+	wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)size);
 	entry->glyph.width = width + 1;
 	entry->glyph.bitmap = pixels;
 
@@ -986,6 +1017,7 @@ font_open_face(
 		face->bytes = NULL;
 		return error;
 	}
+	font_bytes_count(face->bytes);
 
 	/* Opens the face; the data stays with it. */
 	error = truetype_open(face->bytes->data.data, face->bytes->data.length, 0, &face->face);

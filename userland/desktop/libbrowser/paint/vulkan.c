@@ -22,6 +22,7 @@
 #include "paint/shaders.h"
 
 #include "base/os-system.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <math.h>
@@ -109,6 +110,7 @@ static void gpu_vertices(struct paint_gpu *gpu);
 static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
+static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent);
 static VkResult gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 static VkResult gpu_commands(struct paint_gpu *gpu);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent);
@@ -145,6 +147,7 @@ paint_gpu_open(
 	VkImageLayout final_layout)
 {
 	VkResult error;
+	int64_t started;
 
 	/* Nothing is owned yet but the device's handles the caller lends. */
 	memset(gpu, 0, sizeof(*gpu));
@@ -177,8 +180,10 @@ paint_gpu_open(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The pipeline. */
+	/* The pipeline, and the time it took is counted. */
+	started = wb_stats_now_us();
 	error = gpu_pipeline(gpu);
+	wb_stats_add(WB_STAT_GPU_PIPELINE_US, wb_stats_now_us() - started);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -199,6 +204,25 @@ paint_gpu_open(
  */
 VkResult
 paint_gpu_prepare(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	struct text_system *text,
+	layout_unit scroll_y,
+	VkExtent2D extent)
+{
+	VkResult error;
+	int64_t started;
+
+	/* The frame is made ready, and the time it took is counted. */
+	started = wb_stats_now_us();
+	error = gpu_prepare(gpu, list, text, scroll_y, extent);
+	wb_stats_add(WB_STAT_GPU_PREPARE_US, wb_stats_now_us() - started);
+	return error;
+}
+
+/* Makes a frame ready to record (paint_gpu_prepare without the counting). */
+static VkResult
+gpu_prepare(
 	struct paint_gpu *gpu,
 	const struct paint_list *list,
 	struct text_system *text,
@@ -248,10 +272,18 @@ paint_gpu_record(
 	VkExtent2D extent)
 {
 	uint32_t canvas;
+	int64_t started;
 
 	/* The pass over the canvas color, with the frame's instances. */
+	started = wb_stats_now_us();
 	canvas = paint_canvas_pixel(list->canvas_color);
 	gpu_record(gpu, commands, framebuffer, extent, canvas);
+
+	/* The frame, with the items it drew, is counted. */
+	wb_stats_add(WB_STAT_GPU_RECORD_US, wb_stats_now_us() - started);
+	wb_stats_add(WB_STAT_GPU_FRAMES_COUNT, 1);
+	wb_stats_set(WB_STAT_GPU_ITEMS_COUNT, (int64_t)gpu->staged.count);
+	wb_stats_set(WB_STAT_GPU_VERTEX_BYTES, (int64_t)(gpu->staged.count * GPU_CORNERS * sizeof(struct gpu_vertex)));
 }
 
 /*
@@ -354,8 +386,11 @@ paint_gpu_close(
 			vkDestroyImageView(gpu->device, gpu->atlas_view, NULL);
 		if (gpu->atlas != VK_NULL_HANDLE)
 			vkDestroyImage(gpu->device, gpu->atlas, NULL);
-		if (gpu->atlas_memory != VK_NULL_HANDLE)
+		if (gpu->atlas_memory != VK_NULL_HANDLE) {
 			vkFreeMemory(gpu->device, gpu->atlas_memory, NULL);
+			wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)gpu->atlas_memory_bytes);
+			gpu->atlas_memory_bytes = 0;
+		}
 
 		/* The commands and the fence. */
 		if (gpu->pool != VK_NULL_HANDLE)
@@ -430,6 +465,7 @@ paint_offscreen_read(
 	VkBufferMemoryBarrier barrier;
 	VkBuffer buffer;
 	VkDeviceMemory memory;
+	size_t memory_bytes;
 	const unsigned char *texel;
 	uint32_t *row_start;
 	uint32_t row;
@@ -440,6 +476,7 @@ paint_offscreen_read(
 	/* The buffer the image is copied into: four bytes a pixel, rows packed. */
 	buffer = VK_NULL_HANDLE;
 	memory = VK_NULL_HANDLE;
+	memory_bytes = 0;
 	memset(&buffer_info, 0, sizeof(buffer_info));
 	buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	buffer_info.size = (VkDeviceSize)offscreen->extent.width * (VkDeviceSize)offscreen->extent.height * 4U;
@@ -458,6 +495,8 @@ paint_offscreen_read(
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 			&memory,
 			&offscreen->operation);
+		if (error == VK_SUCCESS)
+			memory_bytes = (size_t)requirements.size;
 	}
 
 	/* Binds the memory to the buffer. */
@@ -538,8 +577,10 @@ paint_offscreen_read(
 	/* The buffer and its memory go. */
 	if (buffer != VK_NULL_HANDLE)
 		vkDestroyBuffer(offscreen->device, buffer, NULL);
-	if (memory != VK_NULL_HANDLE)
+	if (memory != VK_NULL_HANDLE) {
 		vkFreeMemory(offscreen->device, memory, NULL);
+		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)memory_bytes);
+	}
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -570,8 +611,11 @@ paint_offscreen_close(
 			vkDestroyImageView(offscreen->device, offscreen->view, NULL);
 		if (offscreen->image != VK_NULL_HANDLE)
 			vkDestroyImage(offscreen->device, offscreen->image, NULL);
-		if (offscreen->memory != VK_NULL_HANDLE)
+		if (offscreen->memory != VK_NULL_HANDLE) {
 			vkFreeMemory(offscreen->device, offscreen->memory, NULL);
+			wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)offscreen->memory_bytes);
+			offscreen->memory_bytes = 0;
+		}
 
 		/* The device. */
 		vkDestroyDevice(offscreen->device, NULL);
@@ -627,6 +671,7 @@ gpu_memory(
 	error = vkAllocateMemory(device, &allocate, NULL, memory);
 	if (error != VK_SUCCESS)
 		return error;
+	wb_stats_memory_add(WB_MEMORY_GPU, (int64_t)requirements->size);
 
 	/* Succeeded: the memory. */
 	return VK_SUCCESS;
@@ -803,6 +848,7 @@ gpu_atlas(
 	error = gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->atlas_memory, &gpu->operation);
 	if (error != VK_SUCCESS)
 		return error;
+	gpu->atlas_memory_bytes = (size_t)requirements.size;
 
 	/* Binds the memory to the image. */
 	gpu->operation = "vkBindImageMemory";
@@ -923,6 +969,7 @@ gpu_instances(
 	error = gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->instance_memory, &gpu->operation);
 	if (error != VK_SUCCESS)
 		return error;
+	gpu->instance_memory_bytes = (size_t)requirements.size;
 
 	/* Binds the memory to the buffer. */
 	gpu->operation = "vkBindBufferMemory";
@@ -949,8 +996,11 @@ gpu_instances_free(
 	/* The buffer and the memory, where made. */
 	if (gpu->instances != VK_NULL_HANDLE)
 		vkDestroyBuffer(gpu->device, gpu->instances, NULL);
-	if (gpu->instance_memory != VK_NULL_HANDLE)
+	if (gpu->instance_memory != VK_NULL_HANDLE) {
 		vkFreeMemory(gpu->device, gpu->instance_memory, NULL);
+		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)gpu->instance_memory_bytes);
+		gpu->instance_memory_bytes = 0;
+	}
 
 	/* Nothing of it is left. */
 	gpu->instances = VK_NULL_HANDLE;
@@ -1450,6 +1500,7 @@ gpu_place(
 		return 0;
 
 	/* Copies the coverage into every channel of the texels. */
+	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)width * (int64_t)height * 4);
 	for (row = 0U; row < height; row++) {
 		source = glyph->bitmap + (size_t)row * width;
 		target = gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U;
@@ -1654,6 +1705,7 @@ gpu_place_part(
 		return 0;
 
 	/* Its texels, every step-th of the image's from its first. */
+	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)part->crop_width * (int64_t)part->crop_height * 4);
 	for (row = 0U; row < part->crop_height; row++) {
 		row_pixels = image->pixels + (size_t)(part->crop_y + row * part->step) * (size_t)image->width;
 		out = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(*y + row) * gpu->atlas_pitch + (size_t)*x * 4U);
@@ -1717,6 +1769,7 @@ gpu_place_image(
 		return 0;
 
 	/* Its pixels, 0xAARRGGBB, are the atlas's B8G8R8A8 texels as they lie in a little-endian memory (amd64). */
+	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)width * (int64_t)height * 4);
 	for (row = 0U; row < height; row++)
 		memcpy(gpu->atlas_map + (size_t)(place.y + row) * gpu->atlas_pitch + (size_t)place.x * 4U, image->pixels + (size_t)row * width, (size_t)width * 4U);
 
@@ -1852,6 +1905,7 @@ gpu_atlas_reset(
 	gpu->shelf_y = 0U;
 	gpu->shelf_height = 0U;
 	gpu->full = 0;
+	wb_stats_add(WB_STAT_GPU_ATLAS_RESETS_COUNT, 1);
 }
 
 /* Converts a 0xAARRGGBB color to red, green, blue and alpha from 0 to 1. */
@@ -2142,6 +2196,7 @@ offscreen_image(
 	error = gpu_memory(offscreen->physical, offscreen->device, &requirements, 0U, &offscreen->memory, &offscreen->operation);
 	if (error != VK_SUCCESS)
 		return error;
+	offscreen->memory_bytes = (size_t)requirements.size;
 
 	/* Binds the memory to the image. */
 	offscreen->operation = "vkBindImageMemory";

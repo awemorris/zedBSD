@@ -14,6 +14,7 @@
  */
 
 #include "layout/layout.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -213,6 +214,10 @@ layout_build_reusing(
 	/* The boxes taken are the tree's own now. */
 	if (error == 0 && previous != NULL)
 		(void)layout_reuse_adopt(tree, previous);
+
+	/* What the tree holds is counted (for a tree built and released, as for one that failed: layout_release gives it back). */
+	tree->stats_bytes = wb_arena_bytes(&tree->arena);
+	wb_stats_memory_add(WB_MEMORY_LAYOUT, (int64_t)tree->stats_bytes);
 	return error;
 }
 
@@ -239,13 +244,45 @@ layout_build(
 }
 
 /*
+ * Counts the boxes of a tree (walked from the root without recursion).
+ */
+size_t
+layout_box_count(
+	const struct layout_tree *tree)
+{
+	const struct layout_box *box;
+	size_t count;
+
+	/* Walks each box, down first, then across, then up to the next of an ancestor. */
+	count = 0;
+	box = tree->root;
+	while (box != NULL) {
+		count++;
+		if (box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != tree->root && box->next == NULL)
+			box = box->parent;
+		if (box == tree->root)
+			break;
+		box = box->next;
+	}
+
+	/* Succeeded: the boxes counted. */
+	return count;
+}
+
+/*
  * Frees a layout tree.
  */
 void
 layout_release(
 	struct layout_tree *tree)
 {
-	/* Everything lives in the arena. */
+	/* Everything lives in the arena, and the bytes counted for it go. */
+	wb_stats_memory_add(WB_MEMORY_LAYOUT, -(int64_t)tree->stats_bytes);
+	tree->stats_bytes = 0;
 	wb_arena_release(&tree->arena);
 	tree->root = NULL;
 }
@@ -483,7 +520,7 @@ layout_font_of(
 		monospace = 1;
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 
-	/* The first family of the list the page's web fonts have (ws074-p070) takes its place. */
+	/* The first family of the list the page's web fonts have takes its place. */
 	if (tree->text->family_count == 0)
 		return;
 	for (index = 0; index < style->family_count; index++) {
@@ -597,7 +634,7 @@ box_build_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
 		kind = LAYOUT_LINE_BREAK;
 
-	/* An <img>, a <video> (ws121-p004), or an <object> whose data decoded as an image, is a replaced box. */
+	/* An <img>, a <video>, or an <object> whose data decoded as an image, is a replaced box. */
 	replaced = 0;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
 		replaced = 1;
@@ -641,7 +678,7 @@ box_build_element(
 	if (parent == NULL)
 		kind = LAYOUT_BLOCK;
 
-	/* An inline block that is not replaced is a block placed as one piece of its line (ws074-p060). */
+	/* An inline block that is not replaced is a block placed as one piece of its line. */
 	atomic = 0;
 	if (parent != NULL && kind == LAYOUT_BLOCK && !replaced && style->display == CSS_DISPLAY_INLINE_BLOCK)
 		atomic = 1;
@@ -991,7 +1028,7 @@ box_details_content(
 }
 
 /*
- * Builds an element's ::before or ::after box (ws074-p069) as the first or
+ * Builds an element's ::before or ::after box as the first or
  * last child of the element's box: a box of its display with its content
  * as text, when some rule gives it content.  The boxes belong to no node.
  */
@@ -1511,7 +1548,7 @@ box_append(
 }
 
 /*
- * Makes a flex container's children its items (ws074-p035): each element
+ * Makes a flex container's children its items: each element
  * child a block-level box (an inline one, or an inline image, becomes a
  * block; a float stops floating), each run of text an anonymous block,
  * and whitespace alone dropped.
@@ -1675,7 +1712,7 @@ box_fix_children(
 			has_inline = 1;
 	}
 
-	/* The parts of tables, and the anonymous table boxes they need (ws074-p037). */
+	/* The parts of tables, and the anonymous table boxes they need. */
 	error = box_table_fix(tree, box);
 	if (error != 0)
 		return error;
@@ -1694,7 +1731,7 @@ box_fix_children(
 			has_inline = 1;
 	}
 
-	/* A flex or grid container's children are its items (ws074-p035, ws074-p072). */
+	/* A flex or grid container's children are its items. */
 	if (box->kind != LAYOUT_INLINE && (box->style.display == CSS_DISPLAY_FLEX ||
 	    box->style.display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID)) {
@@ -1770,7 +1807,7 @@ box_fix_children(
 }
 
 /*
- * Fixes the parts of tables in a box's children (ws074-p037): a table
+ * Fixes the parts of tables in a box's children: a table
  * takes its row groups' rows as its own (the groups themselves are left
  * out), a table, a row group and a row wrap what is not theirs in
  * anonymous rows and cells, and another box wraps its runs of rows and

@@ -487,6 +487,8 @@ struct bind_host {
 	/* How the window reaches windows of other agents (NULL: none are), with its context. */
 	const struct bind_remote_calls *remote;
 	void *remote_context;
+	/* Tells that a classic script (named name; known_inline when it is inline) took microseconds to compile and run (may be NULL). */
+	void (*script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
 };
 
 /*

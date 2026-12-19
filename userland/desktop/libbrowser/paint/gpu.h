@@ -6,7 +6,7 @@
  */
 
 /*
- * The GPU renderer (plan/ws074/design.md §8.2): a display list drawn with
+ * The GPU renderer: a display list drawn with
  * Vulkan, one instanced quad per rectangle or glyph, into a framebuffer of
  * the caller's image (the view's target, <browser/browser.h>).  It either submits
  * the drawing itself and waits for it (paint_gpu_draw), or records it into
@@ -62,6 +62,8 @@ struct paint_gpu {
 	/* The frame's items, six vertices each, host-visible and mapped, with room for capacity of them. */
 	VkBuffer instances;
 	VkDeviceMemory instance_memory;
+	/* The bytes of each memory counted as the process's GPU memory (given back when it is freed). */
+	size_t instance_memory_bytes;
 	void *instance_map;
 	size_t instance_capacity;
 	struct wb_vector staged;
@@ -69,6 +71,7 @@ struct paint_gpu {
 	/* The atlas: a linear, host-written image, mapped for good, and whether it left its first layout. */
 	VkImage atlas;
 	VkDeviceMemory atlas_memory;
+	size_t atlas_memory_bytes;
 	VkImageView atlas_view;
 	unsigned char *atlas_map;
 	size_t atlas_pitch;
@@ -116,6 +119,7 @@ struct paint_offscreen {
 	VkFormat format;
 	VkImage image;
 	VkDeviceMemory memory;
+	size_t memory_bytes;
 	VkImageView view;
 	VkExtent2D extent;
 	VkCommandPool pool;

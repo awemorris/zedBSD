@@ -11,6 +11,7 @@
  */
 
 #include "dom/dom.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -100,6 +101,7 @@ dom_element_create(
 	element = (struct dom_element *)node_alloc(document, &element_type, sizeof(*element), DOM_ELEMENT);
 	if (element == NULL)
 		return NULL;
+	wb_stats_memory_add(WB_MEMORY_DOM, (int64_t)sizeof(*element));
 
 	/* Records the names, and when the element was made. */
 	element->local_name = local_name;
@@ -1122,6 +1124,7 @@ element_finalize(
 	element = (struct dom_element *)cell;
 	free(element->attributes);
 	dom_control_free(element);
+	wb_stats_memory_add(WB_MEMORY_DOM, -(int64_t)sizeof(*element));
 }
 
 /* Marks actual character-node ownership and the optional ProcessingInstruction target. */
@@ -1155,6 +1158,7 @@ character_data_finalize(
 	/* Frees the buffer. */
 	text = (struct dom_character_data *)cell;
 	wb_units_release(&text->data);
+	wb_stats_memory_add(WB_MEMORY_DOM, -(int64_t)sizeof(*text));
 }
 
 /* Marks what a shadow root refers to: its links and its host. */
@@ -1340,6 +1344,7 @@ character_data_create(
 	text = (struct dom_character_data *)node_alloc(document, &character_data_type, sizeof(*text), node_type);
 	if (text == NULL)
 		return NULL;
+	wb_stats_memory_add(WB_MEMORY_DOM, (int64_t)sizeof(*text));
 
 	/* Copies the characters into the node's buffer (an empty node owns no buffer). */
 	wb_units_init(&text->data);

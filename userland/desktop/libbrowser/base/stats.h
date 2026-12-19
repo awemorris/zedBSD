@@ -120,6 +120,14 @@ int64_t wb_stats_get(enum wb_stat stat);
  */
 size_t wb_stats_items(struct wb_stats_item *items, size_t count);
 
+/*
+ * Bracket an entry of the calling thread into the interpreter from C; the
+ * outermost pair adds its time to js.exec.us (nested pairs only count the
+ * depth, so the time is not counted twice).
+ */
+void wb_stats_js_enter(void);
+void wb_stats_js_leave(void);
+
 /* The microseconds of the engine's monotonic clock (wb_os_monotonic_ns / 1000), the time base of every .us and mark. */
 int64_t wb_stats_now_us(void);
 

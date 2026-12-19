@@ -6,7 +6,7 @@
  */
 
 /*
- * Layout (plan/ws074/design.md §6): the box tree built from the DOM and its
+ * Layout: the box tree built from the DOM and its
  * computed styles, block and inline formatting, and the positions the
  * painting reads.
  *
@@ -21,7 +21,7 @@
  * without content; either sized by its image and its width and height.
  * A form control (<input>, <textarea>, <select>) is a replaced box too,
  * sized by its text and attributes and standing on its text's baseline
- * (control.c).  An inline block (ws074-p060) is a block laid out on its
+ * (control.c).  An inline block is a block laid out on its
  * own and placed as one atomic piece of its line, standing on its last
  * line's baseline; vertical-align moves the pieces of a line up and down.
  */
@@ -529,6 +529,8 @@ struct layout_tree {
 	uint64_t reuse_roots;
 	uint64_t reuse_grafts;
 	uint64_t reuse_boxes;
+	/* The bytes of the arena counted as the process's layout memory when the tree was built (layout_release gives them back). */
+	size_t stats_bytes;
 };
 
 /*
@@ -627,6 +629,7 @@ int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_
 int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxes, size_t *flow_index);
 void layout_release(struct layout_tree *tree);
+size_t layout_box_count(const struct layout_tree *tree);
 int layout_block(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
 int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous);
