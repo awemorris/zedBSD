@@ -169,51 +169,51 @@ layout_flex(
 
 	/* The axes: the main size available (a column's only with a height of its own), and the gaps. */
 	row = 0;
-	if (box->style.flex_direction == CSS_FLEX_ROW || box->style.flex_direction == CSS_FLEX_ROW_REVERSE)
+	if (box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE)
 		row = 1;
-	if (box->style.writing_mode == CSS_WRITING_VERTICAL_LR)
+	if (box->style->writing_mode == CSS_WRITING_VERTICAL_LR)
 		row = !row;
 	wrap = 0;
-	if (box->style.flex_wrap != CSS_FLEX_NOWRAP)
+	if (box->style->flex_wrap != CSS_FLEX_NOWRAP)
 		wrap = 1;
 	available = box->width;
 	/* A percentage row gap is of the definite height; an indefinite one counts as zero. */
 	row_basis = 0;
-	if (box->style.height.unit == CSS_UNIT_PX) {
-		row_basis = layout_from_px(box->style.height.value);
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (box->style->height.unit == CSS_UNIT_PX) {
+		row_basis = layout_from_px(box->style->height.value);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			row_basis -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		if (row_basis < 0)
 			row_basis = 0;
 	}
-	gap_main = flex_length(&box->style.column_gap, box->width);
-	gap_cross = flex_length(&box->style.row_gap, row_basis);
+	gap_main = flex_length(&box->style->column_gap, box->width);
+	gap_cross = flex_length(&box->style->row_gap, row_basis);
 	if (!row) {
 		available = -1;
-		if (box->style.height.unit == CSS_UNIT_PX) {
+		if (box->style->height.unit == CSS_UNIT_PX) {
 			sizing = 0;
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-			available = layout_from_px(box->style.height.value) - sizing;
+			available = layout_from_px(box->style->height.value) - sizing;
 
 			/* The height held within its minimum and maximum, which the containing height of the box's own content already is. */
 			if (tree->containing_height_definite && available < tree->containing_height)
 				available = tree->containing_height;
 			if (available < 0)
 				available = 0;
-		} else if (wrap && box->style.max_height.unit == CSS_UNIT_PX) {
+		} else if (wrap && box->style->max_height.unit == CSS_UNIT_PX) {
 			/* A wrapping column breaks its lines at its maximum height. */
 			sizing = 0;
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-			available = layout_from_px(box->style.max_height.value) - sizing;
+			available = layout_from_px(box->style->max_height.value) - sizing;
 			if (available < 0)
 				available = 0;
 		}
 
 		/* A column's main axis is vertical: the gaps swap. */
-		gap_main = flex_length(&box->style.row_gap, row_basis);
-		gap_cross = flex_length(&box->style.column_gap, box->width);
+		gap_main = flex_length(&box->style->row_gap, row_basis);
+		gap_cross = flex_length(&box->style->column_gap, box->width);
 	}
 
 	/* Each item's hypothetical main size. */
@@ -225,12 +225,12 @@ layout_flex(
 		}
 	}
 	/* An auto-height, unwrapped column uses its minimum height for free-space placement. */
-	if (!row && !wrap && box->style.height.unit == CSS_UNIT_AUTO &&
-	    box->style.min_height.unit == CSS_UNIT_PX && box->style.max_height.unit == CSS_UNIT_NONE) {
+	if (!row && !wrap && box->style->height.unit == CSS_UNIT_AUTO &&
+	    box->style->min_height.unit == CSS_UNIT_PX && box->style->max_height.unit == CSS_UNIT_NONE) {
 		sizing = 0;
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		available = layout_from_px(box->style.min_height.value) - sizing;
+		available = layout_from_px(box->style->min_height.value) - sizing;
 		if (available < 0)
 			available = 0;
 		used = 0;
@@ -243,17 +243,17 @@ layout_flex(
 	}
 
 	/* An auto-height, unwrapped column taller than its maximum height is flexed in the maximum. */
-	if (!row && !wrap && box->style.height.unit == CSS_UNIT_AUTO && box->style.max_height.unit == CSS_UNIT_PX) {
+	if (!row && !wrap && box->style->height.unit == CSS_UNIT_AUTO && box->style->max_height.unit == CSS_UNIT_PX) {
 		sizing = 0;
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		used = 0;
 		for (index = 0; index < count; index++)
 			used += items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
 		if (count > 1)
 			used += gap_main * (layout_unit)(count - 1U);
-		if (used > layout_from_px(box->style.max_height.value) - sizing) {
-			available = layout_from_px(box->style.max_height.value) - sizing;
+		if (used > layout_from_px(box->style->max_height.value) - sizing) {
+			available = layout_from_px(box->style->max_height.value) - sizing;
 			if (available < 0)
 				available = 0;
 		}
@@ -349,22 +349,22 @@ layout_flex(
 		}
 
 		/* A single line of a row fills a container of a height of its own; a column's line fills its width. */
-		if (!wrap && row && box->style.height.unit == CSS_UNIT_PX) {
+		if (!wrap && row && box->style->height.unit == CSS_UNIT_PX) {
 			sizing = 0;
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-			line_cross = layout_from_px(box->style.height.value) - sizing;
+			line_cross = layout_from_px(box->style->height.value) - sizing;
 		}
 
 		/* A single line of a row in a container with a minimum or maximum height is held within it. */
-		if (!wrap && row && box->style.height.unit != CSS_UNIT_PX) {
+		if (!wrap && row && box->style->height.unit != CSS_UNIT_PX) {
 			sizing = 0;
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-			if (box->style.max_height.unit == CSS_UNIT_PX && line_cross > layout_from_px(box->style.max_height.value) - sizing)
-				line_cross = layout_from_px(box->style.max_height.value) - sizing;
-			if (box->style.min_height.unit == CSS_UNIT_PX && line_cross < layout_from_px(box->style.min_height.value) - sizing)
-				line_cross = layout_from_px(box->style.min_height.value) - sizing;
+			if (box->style->max_height.unit == CSS_UNIT_PX && line_cross > layout_from_px(box->style->max_height.value) - sizing)
+				line_cross = layout_from_px(box->style->max_height.value) - sizing;
+			if (box->style->min_height.unit == CSS_UNIT_PX && line_cross < layout_from_px(box->style->min_height.value) - sizing)
+				line_cross = layout_from_px(box->style->min_height.value) - sizing;
 			if (line_cross < 0)
 				line_cross = 0;
 		}
@@ -382,11 +382,11 @@ layout_flex(
 
 	/* A wrapping container with a definite cross size shares its free space among the lines (align-content). */
 	cross_size = -1;
-	if (row && box->style.height.unit == CSS_UNIT_PX) {
+	if (row && box->style->height.unit == CSS_UNIT_PX) {
 		sizing = 0;
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		cross_size = layout_from_px(box->style.height.value) - sizing;
+		cross_size = layout_from_px(box->style->height.value) - sizing;
 	}
 	if (!row)
 		cross_size = box->width;
@@ -397,9 +397,9 @@ layout_flex(
 		for (index = 0; index < line_count; index++)
 			used += lines[index].cross;
 		free_space = cross_size - used;
-		value = box->style.align_content;
-		flex = (box->style.flex_keywords & 2u) != 0;
-		if (box->style.flex_wrap == CSS_FLEX_WRAP_REVERSE && !flex) {
+		value = box->style->align_content;
+		flex = (box->style->flex_keywords & 2u) != 0;
+		if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE && !flex) {
 			/* start and end follow the writing mode, which wrap-reverse turns around. */
 			if (value == CSS_ALIGN_START)
 				value = CSS_ALIGN_END;
@@ -413,7 +413,7 @@ layout_flex(
 			value = CSS_ALIGN_START;
 
 		/* A safe align-content that would overflow falls back to the start. */
-		if (free_space < 0 && (box->style.flex_keywords & 32u) != 0 && (value == CSS_ALIGN_END || value == CSS_ALIGN_CENTER))
+		if (free_space < 0 && (box->style->flex_keywords & 32u) != 0 && (value == CSS_ALIGN_END || value == CSS_ALIGN_CENTER))
 			value = CSS_ALIGN_START;
 		switch (value) {
 		case CSS_ALIGN_STRETCH:
@@ -450,7 +450,7 @@ layout_flex(
 	for (index = 0; index < line_count; index++) {
 		line_cross = lines[index].cross;
 		percentage_basis = -1;
-		if (!wrap && row && box->style.height.unit == CSS_UNIT_PX)
+		if (!wrap && row && box->style->height.unit == CSS_UNIT_PX)
 			percentage_basis = line_cross;
 		error = flex_relay_cross(tree, box, items + lines[index].start, lines[index].end - lines[index].start,
 		    row, line_cross, percentage_basis);
@@ -477,9 +477,9 @@ layout_flex(
 	}
 
 	/* wrap-reverse stacks the lines from the far cross edge: mirrors every item across the container's cross extent. */
-	mirror = (box->style.flex_wrap == CSS_FLEX_WRAP_REVERSE) !=
-	    (!row && box->style.direction == CSS_DIRECTION_RTL &&
-	    box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB);
+	mirror = (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE) !=
+	    (!row && box->style->direction == CSS_DIRECTION_RTL &&
+	    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB);
 	if (mirror && line_count != 0) {
 		layout_unit extent;
 
@@ -510,9 +510,9 @@ layout_flex(
 
 	/* The items are placed; the absolute children take the place a sole item would. */
 	sizing = box->height;
-	if (box->style.height.unit == CSS_UNIT_PX) {
-		sizing = layout_from_px(box->style.height.value);
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (box->style->height.unit == CSS_UNIT_PX) {
+		sizing = layout_from_px(box->style->height.value);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			sizing -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	}
 	flex_static_positions(box, row, sizing);
@@ -578,17 +578,17 @@ flex_static_positions(
 	int physical_vertical;
 	int physical_rl;
 
-	if ((box->style.direction != CSS_DIRECTION_LTR && box->style.direction != CSS_DIRECTION_RTL))
+	if ((box->style->direction != CSS_DIRECTION_LTR && box->style->direction != CSS_DIRECTION_RTL))
 		return;
-	rtl = box->style.direction == CSS_DIRECTION_RTL;
-	reverse = box->style.flex_direction == CSS_FLEX_ROW_REVERSE ||
-	    box->style.flex_direction == CSS_FLEX_COLUMN_REVERSE;
-	wrap_reverse = box->style.flex_wrap == CSS_FLEX_WRAP_REVERSE;
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	reverse = box->style->flex_direction == CSS_FLEX_ROW_REVERSE ||
+	    box->style->flex_direction == CSS_FLEX_COLUMN_REVERSE;
+	wrap_reverse = box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE;
 
 	/* The physical sides where the inline axis and the block axis start. */
-	inline_horizontal = box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB;
+	inline_horizontal = box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
 	inline_start = rtl ? FLEX_SIDE_END : FLEX_SIDE_START;
-	block_start = box->style.writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
+	block_start = box->style->writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
 
 	/* A row's main axis is the inline axis. */
 	main_axis_start = row ? inline_start : block_start;
@@ -602,16 +602,16 @@ flex_static_positions(
 	 * here) runs between, from the right in vertical-rl.
 	 */
 	physical = layout_physical_mode(box);
-	physical_vertical = physical != box->style.writing_mode;
+	physical_vertical = physical != box->style->writing_mode;
 	physical_rl = physical == CSS_WRITING_VERTICAL_RL;
 	cross_start = wrap_reverse ? flex_side_flip(cross_axis_start) : cross_axis_start;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!child->out_of_flow || child->style.position != CSS_POSITION_ABSOLUTE)
+		if (!child->out_of_flow || child->style->position != CSS_POSITION_ABSOLUTE)
 			continue;
 
 		/* justify-content decides the side along the main axis. */
-		value = box->style.justify_content;
-		flex = (box->style.flex_keywords & 1u) != 0;
+		value = box->style->justify_content;
+		flex = (box->style->flex_keywords & 1u) != 0;
 		main_side = main_start;
 		switch (value) {
 		case CSS_ALIGN_CENTER:
@@ -641,14 +641,14 @@ flex_static_positions(
 		}
 
 		/* align-self decides the side across it. */
-		value = child->style.align_self;
-		flex = (child->style.flex_keywords & 8u) != 0;
+		value = child->style->align_self;
+		flex = (child->style->flex_keywords & 8u) != 0;
 		if (value == CSS_ALIGN_AUTO) {
-			value = box->style.align_items;
-			flex = (box->style.flex_keywords & 4u) != 0;
+			value = box->style->align_items;
+			flex = (box->style->flex_keywords & 4u) != 0;
 		}
-		child_inline_start = child->style.direction == CSS_DIRECTION_RTL ? FLEX_SIDE_END : FLEX_SIDE_START;
-		child_block_start = child->style.writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
+		child_inline_start = child->style->direction == CSS_DIRECTION_RTL ? FLEX_SIDE_END : FLEX_SIDE_START;
+		child_block_start = child->style->writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
 		switch (value) {
 		case CSS_ALIGN_CENTER:
 			cross_side = FLEX_SIDE_CENTER;
@@ -687,8 +687,8 @@ flex_static_positions(
 		child->static_unsafe = 1;
 		child->static_x_safe = 0;
 		child->static_y_safe = 0;
-		safe_main = (box->style.flex_keywords & 16u) != 0;
-		safe_cross = (child->style.align_self != CSS_ALIGN_AUTO) ? (child->style.flex_keywords & 128u) != 0 : (box->style.flex_keywords & 64u) != 0;
+		safe_main = (box->style->flex_keywords & 16u) != 0;
+		safe_cross = (child->style->align_self != CSS_ALIGN_AUTO) ? (child->style->flex_keywords & 128u) != 0 : (box->style->flex_keywords & 64u) != 0;
 		child->static_x_safe = main_horizontal ? safe_main : safe_cross;
 		child->static_y_safe = main_horizontal ? safe_cross : safe_main;
 		/* A safe overflow falls back to the start edge of the axis: 2 when that is the right or bottom one. */
@@ -733,12 +733,12 @@ layout_flex_content_width(
 	}
 
 	/* The gaps between them. */
-	gap = flex_length(&box->style.column_gap, 0);
+	gap = flex_length(&box->style->column_gap, 0);
 	if (items > 1)
 		width += gap * (items - 1);
 
 	/* A wrapping container laid out narrower than its items side by side has a line at every opportunity: its widest item. */
-	if (box->style.flex_wrap != CSS_FLEX_NOWRAP && box->width < width) {
+	if (box->style->flex_wrap != CSS_FLEX_NOWRAP && box->width < width) {
 		width = 0;
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (!child->out_of_flow && child->flex_hypothetical > width)
@@ -783,7 +783,7 @@ flex_collect(
 			continue;
 		list[made].box = child;
 		place = made;
-		while (place > 0 && list[place - 1U].box->style.order > child->style.order) {
+		while (place > 0 && list[place - 1U].box->style->order > child->style->order) {
 			moving = list[place - 1U];
 			list[place] = moving;
 			place--;
@@ -828,25 +828,25 @@ flex_content_basis(
 	/* Saves the preferred size, main limits, and cache owned by ordinary layout. */
 	cached_width = child->max_content;
 	cached_known = child->max_content_known;
-	preferred = child->style.width;
-	minimum = child->style.min_width;
-	maximum = child->style.max_width;
+	preferred = child->style->width;
+	minimum = child->style->min_width;
+	maximum = child->style->max_width;
 	if (!row) {
-		preferred = child->style.height;
-		minimum = child->style.min_height;
-		maximum = child->style.max_height;
+		preferred = child->style->height;
+		minimum = child->style->min_height;
+		maximum = child->style->max_height;
 	}
 
 	/* Content is measured before main-axis limits or preferred sizes apply. */
 	child->max_content_known = 0;
 	if (row) {
-		child->style.width.unit = CSS_UNIT_AUTO;
-		child->style.min_width.unit = CSS_UNIT_AUTO;
-		child->style.max_width.unit = CSS_UNIT_NONE;
+		child->style->width.unit = CSS_UNIT_AUTO;
+		child->style->min_width.unit = CSS_UNIT_AUTO;
+		child->style->max_width.unit = CSS_UNIT_NONE;
 	} else {
-		child->style.height.unit = CSS_UNIT_AUTO;
-		child->style.min_height.unit = CSS_UNIT_AUTO;
-		child->style.max_height.unit = CSS_UNIT_NONE;
+		child->style->height.unit = CSS_UNIT_AUTO;
+		child->style->min_height.unit = CSS_UNIT_AUTO;
+		child->style->max_height.unit = CSS_UNIT_NONE;
 	}
 
 	/* Isolates intrinsic width or natural height from the surrounding float context. */
@@ -857,9 +857,9 @@ flex_content_basis(
 		layout_context_begin(tree, &context, &floats);
 
 		/* An item that does not stretch across is as wide as its content (its height depends on that width). */
-		if (child->style.width.unit == CSS_UNIT_AUTO && !child->replaced &&
+		if (child->style->width.unit == CSS_UNIT_AUTO && !child->replaced &&
 		    (flex_align_of(container, child) != CSS_ALIGN_STRETCH ||
-		    child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO))
+		    child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO))
 			error = layout_shrink_to_fit(tree, child, container->width);
 		else
 			error = layout_block(tree, child, container->width);
@@ -875,13 +875,13 @@ flex_content_basis(
 	child->max_content = cached_width;
 	child->max_content_known = cached_known;
 	if (row) {
-		child->style.width = preferred;
-		child->style.min_width = minimum;
-		child->style.max_width = maximum;
+		child->style->width = preferred;
+		child->style->min_width = minimum;
+		child->style->max_width = maximum;
 	} else {
-		child->style.height = preferred;
-		child->style.min_height = minimum;
-		child->style.max_height = maximum;
+		child->style->height = preferred;
+		child->style->min_height = minimum;
+		child->style->max_height = maximum;
 	}
 
 	/* Propagates a failed intrinsic measurement after restoring borrowed state. */
@@ -919,7 +919,7 @@ flex_base_size(
 	child = item->box;
 
 	/* Percentages of the container's width are cyclic while its width is being measured: they count as none. */
-	layout_box_model(child, tree->measuring != 0 && box->style.width.unit != CSS_UNIT_PX ? 0 : box->width);
+	layout_box_model(child, tree->measuring != 0 && box->style->width.unit != CSS_UNIT_PX ? 0 : box->width);
 
 	/* The sides the main axis starts and ends at: left and right for a row, top and bottom for a column. */
 	start_side = CSS_TOP;
@@ -936,27 +936,27 @@ flex_base_size(
 
 	/* An auto margin at the start takes a share of the free space later. */
 	item->auto_start = 0;
-	if (child->style.margin[start_side].unit == CSS_UNIT_AUTO)
+	if (child->style->margin[start_side].unit == CSS_UNIT_AUTO)
 		item->auto_start = 1;
 
 	/* So does one at the end. */
 	item->auto_end = 0;
-	if (child->style.margin[end_side].unit == CSS_UNIT_AUTO)
+	if (child->style->margin[end_side].unit == CSS_UNIT_AUTO)
 		item->auto_end = 1;
 
 	/* Under border-box sizing the given sizes include the frame. */
 	sizing = 0;
-	if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		sizing = item->frame;
 
 	/* The basis: flex-basis, or the width or height when it is auto. */
-	basis = &child->style.flex_basis;
+	basis = &child->style->flex_basis;
 	if (basis->unit == CSS_UNIT_AUTO) {
-		basis = &child->style.width;
+		basis = &child->style->width;
 
 		/* A column borrows its preferred height instead of its width. */
 		if (!row)
-			basis = &child->style.height;
+			basis = &child->style->height;
 	}
 
 	/*
@@ -988,7 +988,7 @@ flex_base_size(
 		/* Replaced content keeps its separate intrinsic sizing path. */
 		if (!child->replaced) {
 			/* A preferred ratio can transfer a definite cross size. */
-			if (child->style.aspect_ratio > 0.0f) {
+			if (child->style->aspect_ratio > 0.0f) {
 				/* Include single-line stretch before any flexing takes place. */
 				cross = flex_ratio_cross_size(tree, box, child, row);
 				if (cross >= 0)
@@ -998,15 +998,15 @@ flex_base_size(
 	}
 
 	/* An image's natural ratio transfers a stretched cross size too (a size of its own goes through its layout). */
-	if (item->base < 0 && child->replaced && child->style.aspect_ratio <= 0.0f &&
-	    (row ? child->style.height.unit : child->style.width.unit) == CSS_UNIT_AUTO &&
+	if (item->base < 0 && child->replaced && child->style->aspect_ratio <= 0.0f &&
+	    (row ? child->style->height.unit : child->style->width.unit) == CSS_UNIT_AUTO &&
 	    ((child->image != NULL && child->image->width > 0 && child->image->height > 0) || layout_replaced_is_canvas(child))) {
 		cross = flex_ratio_cross_size(tree, box, child, row);
 		if (cross >= 0) {
-			if (child->style.box_sizing == CSS_BOX_SIZING_BORDER && row)
+			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER && row)
 				cross -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] +
 				    child->border[CSS_BOTTOM];
-			else if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			else if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				cross -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] +
 				    child->border[CSS_RIGHT];
 			if (cross < 0)
@@ -1025,7 +1025,7 @@ flex_base_size(
 	/* An intrinsic keyword basis of a row: the narrowest, the widest or the fit-content width of the item's content. */
 	if (item->base < 0 && row && !child->replaced &&
 	    (basis->unit == CSS_UNIT_MIN_CONTENT || basis->unit == CSS_UNIT_MAX_CONTENT || basis->unit == CSS_UNIT_FIT_CONTENT) &&
-	    child->style.writing_mode == box->style.writing_mode) {
+	    child->style->writing_mode == box->style->writing_mode) {
 		layout_unit least;
 		layout_unit most;
 
@@ -1050,7 +1050,7 @@ flex_base_size(
 
 	/* An explicit content basis ignores the non-replaced preferred main size. */
 	if (item->base < 0 &&
-	    (basis->unit == CSS_UNIT_CONTENT || (basis == &child->style.flex_basis && basis->unit == CSS_UNIT_PERCENT)) &&
+	    (basis->unit == CSS_UNIT_CONTENT || (basis == &child->style->flex_basis && basis->unit == CSS_UNIT_PERCENT)) &&
 	    (!child->replaced || layout_replaced_is_canvas(child))) {
 		error = flex_content_basis(tree, box, child, row, &item->base);
 		if (error != 0)
@@ -1068,11 +1068,11 @@ flex_base_size(
 			 * the box model above): the container's width is only the measuring
 			 * width, and the item is as wide as it naturally is.
 			 */
-			given = child->style.width;
-			if (tree->measuring != 0 && box->style.width.unit != CSS_UNIT_PX && given.unit == CSS_UNIT_PERCENT)
-				child->style.width.unit = CSS_UNIT_AUTO;
+			given = child->style->width;
+			if (tree->measuring != 0 && box->style->width.unit != CSS_UNIT_PX && given.unit == CSS_UNIT_PERCENT)
+				child->style->width.unit = CSS_UNIT_AUTO;
 			error = layout_block(tree, child, box->width);
-			child->style.width = given;
+			child->style->width = given;
 			if (error != 0)
 				return error;
 
@@ -1083,37 +1083,37 @@ flex_base_size(
 			int orthogonal;
 
 			/* A stretched item of a container with a height of its own has that height, for the percentages inside it. */
-			saved_height = child->style.height;
-			if (box->style.height.unit == CSS_UNIT_PX && box->style.flex_wrap == CSS_FLEX_NOWRAP &&
-			    box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB && child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-			    child->style.height.unit == CSS_UNIT_AUTO && flex_align_of(box, child) == CSS_ALIGN_STRETCH &&
-			    child->style.margin[CSS_TOP].unit != CSS_UNIT_AUTO && child->style.margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
+			saved_height = child->style->height;
+			if (box->style->height.unit == CSS_UNIT_PX && box->style->flex_wrap == CSS_FLEX_NOWRAP &&
+			    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+			    child->style->height.unit == CSS_UNIT_AUTO && flex_align_of(box, child) == CSS_ALIGN_STRETCH &&
+			    child->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO && child->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
 			    !child->max_content_known) {
 				layout_unit inner;
 
-				inner = layout_from_px(box->style.height.value);
-				if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+				inner = layout_from_px(box->style->height.value);
+				if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					inner -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 				inner -= child->margin[CSS_TOP] + child->margin[CSS_BOTTOM];
-				if (child->style.box_sizing != CSS_BOX_SIZING_BORDER)
+				if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
 					inner -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 				if (inner < 0)
 					inner = 0;
-				child->style.height.unit = CSS_UNIT_PX;
-				child->style.height.value = layout_to_px(inner);
-				child->style.height.offset = 0;
+				child->style->height.unit = CSS_UNIT_PX;
+				child->style->height.value = layout_to_px(inner);
+				child->style->height.offset = 0;
 			}
 
 			/*
 			 * An item of another writing mode is as wide as its block size: it is laid out in its own coordinates, along the
 			 * height it is given.
 			 */
-			orthogonal = box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB && child->style.writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-			    !child->atomic && !child->out_of_flow && child->style.display != CSS_DISPLAY_TABLE &&
-			    child->style.display != CSS_DISPLAY_INLINE_TABLE && !child->max_content_known;
+			orthogonal = box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+			    !child->atomic && !child->out_of_flow && child->style->display != CSS_DISPLAY_TABLE &&
+			    child->style->display != CSS_DISPLAY_INLINE_TABLE && !child->max_content_known;
 			if (orthogonal) {
 				child->grid_orthogonal = 1;
-				child->grid_room = child->style.height.unit == CSS_UNIT_PX ? layout_from_px(child->style.height.value) : -1;
+				child->grid_room = child->style->height.unit == CSS_UNIT_PX ? layout_from_px(child->style->height.value) : -1;
 			}
 
 			/* The content's width without a limit (measured once, its percentages indefinite). */
@@ -1122,7 +1122,7 @@ flex_base_size(
 				child->grid_orthogonal = 0;
 				child->grid_room = -1;
 			}
-			child->style.height = saved_height;
+			child->style->height = saved_height;
 			if (error != 0)
 				return error;
 		}
@@ -1130,18 +1130,18 @@ flex_base_size(
 		struct css_length saved_min_height;
 
 		/* The content's height is measured without the item's own minimum height, which only clamps the result. */
-		saved_min_height = child->style.min_height;
-		if (!child->replaced && child->style.min_height.unit == CSS_UNIT_PX) {
-			child->style.min_height.unit = CSS_UNIT_AUTO;
-			child->style.min_height.value = 0.0f;
+		saved_min_height = child->style->min_height;
+		if (!child->replaced && child->style->min_height.unit == CSS_UNIT_PX) {
+			child->style->min_height.unit = CSS_UNIT_AUTO;
+			child->style->min_height.value = 0.0f;
 		}
-		if (child->style.width.unit == CSS_UNIT_AUTO && !child->replaced && child->style.writing_mode == box->style.writing_mode &&
+		if (child->style->width.unit == CSS_UNIT_AUTO && !child->replaced && child->style->writing_mode == box->style->writing_mode &&
 		    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
-		    child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO))
+		    child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO))
 			error = layout_shrink_to_fit(tree, child, box->width);
 		else
 			error = layout_block(tree, child, box->width);
-		child->style.min_height = saved_min_height;
+		child->style->min_height = saved_min_height;
 		if (error != 0)
 			return error;
 
@@ -1159,35 +1159,35 @@ flex_base_size(
 	item->auto_minimum = 0;
 	/* An axis that is visible computes to auto when the other one scrolls or clips, so both must be visible (or clip). */
 	if (row &&
-	    child->style.min_width.unit == CSS_UNIT_AUTO &&
-	    (child->style.overflow_x == CSS_OVERFLOW_VISIBLE || child->style.overflow_x == CSS_OVERFLOW_CLIP) &&
-	    (child->style.overflow_y == CSS_OVERFLOW_VISIBLE || child->style.overflow_y == CSS_OVERFLOW_CLIP))
+	    child->style->min_width.unit == CSS_UNIT_AUTO &&
+	    (child->style->overflow_x == CSS_OVERFLOW_VISIBLE || child->style->overflow_x == CSS_OVERFLOW_CLIP) &&
+	    (child->style->overflow_y == CSS_OVERFLOW_VISIBLE || child->style->overflow_y == CSS_OVERFLOW_CLIP))
 		item->auto_minimum = 1;
-	if (!row && child->style.aspect_ratio <= 0.0f && child->style.writing_mode == box->style.writing_mode &&
-	    child->style.min_height.unit == CSS_UNIT_AUTO &&
-	    (child->style.overflow_y == CSS_OVERFLOW_VISIBLE || child->style.overflow_y == CSS_OVERFLOW_CLIP) &&
-	    (child->style.overflow_x == CSS_OVERFLOW_VISIBLE || child->style.overflow_x == CSS_OVERFLOW_CLIP))
+	if (!row && child->style->aspect_ratio <= 0.0f && child->style->writing_mode == box->style->writing_mode &&
+	    child->style->min_height.unit == CSS_UNIT_AUTO &&
+	    (child->style->overflow_y == CSS_OVERFLOW_VISIBLE || child->style->overflow_y == CSS_OVERFLOW_CLIP) &&
+	    (child->style->overflow_x == CSS_OVERFLOW_VISIBLE || child->style->overflow_x == CSS_OVERFLOW_CLIP))
 		item->auto_minimum = 1;
 
 	/* Resolves the main-axis limits after the unconstrained base is measured. */
 	if (row) {
 		/* An explicit width minimum limits the eventual hypothetical size. */
-		if (child->style.min_width.unit == CSS_UNIT_PX || child->style.min_width.unit == CSS_UNIT_PERCENT)
-			item->minimum = flex_length(&child->style.min_width, box->width) - sizing;
+		if (child->style->min_width.unit == CSS_UNIT_PX || child->style->min_width.unit == CSS_UNIT_PERCENT)
+			item->minimum = flex_length(&child->style->min_width, box->width) - sizing;
 
 		/* A finite width maximum limits the eventual hypothetical size. */
-		if (child->style.max_width.unit == CSS_UNIT_PX || child->style.max_width.unit == CSS_UNIT_PERCENT)
-			item->maximum = flex_length(&child->style.max_width, box->width) - sizing;
+		if (child->style->max_width.unit == CSS_UNIT_PX || child->style->max_width.unit == CSS_UNIT_PERCENT)
+			item->maximum = flex_length(&child->style->max_width, box->width) - sizing;
 	} else {
 		/* Explicit height limits apply on a column main axis (percentages of a definite height). */
-		if (child->style.min_height.unit == CSS_UNIT_PX ||
-		    (child->style.min_height.unit == CSS_UNIT_PERCENT && available >= 0))
-			item->minimum = flex_length(&child->style.min_height, available) - sizing;
+		if (child->style->min_height.unit == CSS_UNIT_PX ||
+		    (child->style->min_height.unit == CSS_UNIT_PERCENT && available >= 0))
+			item->minimum = flex_length(&child->style->min_height, available) - sizing;
 
 		/* A finite height maximum is independent of the measured base. */
-		if (child->style.max_height.unit == CSS_UNIT_PX ||
-		    (child->style.max_height.unit == CSS_UNIT_PERCENT && available >= 0))
-			item->maximum = flex_length(&child->style.max_height, available) - sizing;
+		if (child->style->max_height.unit == CSS_UNIT_PX ||
+		    (child->style->max_height.unit == CSS_UNIT_PERCENT && available >= 0))
+			item->maximum = flex_length(&child->style->max_height, available) - sizing;
 	}
 
 	/* Ratio items need their content floor before line breaking or flex growth. */
@@ -1200,8 +1200,8 @@ flex_base_size(
 		item->minimum = 0;
 
 	/* A table in a row is never narrower than its columns' least width, whatever minimum it is given. */
-	if (row && (child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE) &&
-	    child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	if (row && (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    !child->replaced) {
 		struct layout_context table_context;
 		struct wb_vector table_floats;
@@ -1209,33 +1209,33 @@ flex_base_size(
 		layout_unit least;
 
 		/* Laid out in no room, its width is the least. */
-		table_width = child->style.width;
-		child->style.width.unit = CSS_UNIT_AUTO;
+		table_width = child->style->width;
+		child->style->width.unit = CSS_UNIT_AUTO;
 		tree->measuring++;
 		layout_context_begin(tree, &table_context, &table_floats);
 		error = layout_block(tree, child, 0);
 		layout_context_end(tree, &table_context);
 		tree->measuring--;
-		child->style.width = table_width;
+		child->style->width = table_width;
 		if (error != 0)
 			return error;
 		least = child->width;
-		if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			least += item->frame;
-		if (item->minimum < least - (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? item->frame : 0))
-			item->minimum = least - (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? item->frame : 0);
+		if (item->minimum < least - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? item->frame : 0))
+			item->minimum = least - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? item->frame : 0);
 	}
 
 	/* A table never gets narrower than its content: an orthogonal one's width is its block size, which its rows give. */
-	if (row && (child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE) &&
-	    child->style.writing_mode != CSS_WRITING_HORIZONTAL_TB && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	if (row && (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    item->minimum < item->base)
 		item->minimum = item->base;
 
 	/* An intrinsic keyword minimum height is the content's height: in the block axis it is the automatic size. */
-	if (!row && child->style.writing_mode == box->style.writing_mode &&
-	    (child->style.min_height.unit == CSS_UNIT_MIN_CONTENT || child->style.min_height.unit == CSS_UNIT_MAX_CONTENT ||
-	    child->style.min_height.unit == CSS_UNIT_FIT_CONTENT)) {
+	if (!row && child->style->writing_mode == box->style->writing_mode &&
+	    (child->style->min_height.unit == CSS_UNIT_MIN_CONTENT || child->style->min_height.unit == CSS_UNIT_MAX_CONTENT ||
+	    child->style->min_height.unit == CSS_UNIT_FIT_CONTENT)) {
 		layout_unit content_height;
 		layout_unit cross;
 
@@ -1244,7 +1244,7 @@ flex_base_size(
 			/* A picture's height through its ratio from the stretched width. */
 			cross = flex_ratio_cross_size(tree, box, child, row);
 			if (child->image != NULL && child->image->width > 0 && child->image->height > 0 && cross >= 0) {
-				if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					cross -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 				content_height = (layout_unit)((double)(cross < 0 ? 0 : cross) * child->image->height / child->image->width);
 			}
@@ -1258,22 +1258,22 @@ flex_base_size(
 	}
 
 	/* A table of a column is no shorter than its rows, whatever minimum it is given. */
-	if (!row && (child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE) &&
-	    child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	if (!row && (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    !child->replaced) {
 		struct layout_context table_context;
 		struct wb_vector table_floats;
 		struct css_length table_height;
 
 		/* Laid out with its height auto, its height is what its rows and captions need. */
-		table_height = child->style.height;
-		child->style.height.unit = CSS_UNIT_AUTO;
+		table_height = child->style->height;
+		child->style->height.unit = CSS_UNIT_AUTO;
 		tree->measuring++;
 		layout_context_begin(tree, &table_context, &table_floats);
 		error = layout_block(tree, child, box->width);
 		layout_context_end(tree, &table_context);
 		tree->measuring--;
-		child->style.height = table_height;
+		child->style->height = table_height;
 		if (error != 0)
 			return error;
 		if (item->minimum < child->height)
@@ -1321,7 +1321,7 @@ flex_grow(
 
 	/* Inflexible items and bases already above a maximum keep their hypothetical size. */
 	for (index = 0; index < count; index++) {
-		items[index].frozen = items[index].box->style.flex_grow <= 0 ||
+		items[index].frozen = items[index].box->style->flex_grow <= 0 ||
 		    items[index].base > items[index].size;
 	}
 
@@ -1336,7 +1336,7 @@ flex_grow(
 				used += items[index].size;
 			} else {
 				used += items[index].base;
-				total += items[index].box->style.flex_grow;
+				total += items[index].box->style->flex_grow;
 			}
 		}
 		if (count > 1)
@@ -1365,7 +1365,7 @@ flex_grow(
 		for (index = 0; index < count; index++) {
 			if (items[index].frozen)
 				continue;
-			share = (layout_unit)((float)remaining * items[index].box->style.flex_grow / weight);
+			share = (layout_unit)((float)remaining * items[index].box->style->flex_grow / weight);
 			target = items[index].base + share;
 			items[index].size = target;
 			items[index].violation = 0;
@@ -1419,7 +1419,7 @@ flex_shrink(
 	/* Inflexible items and bases below a minimum keep their hypothetical size. */
 	initial = 0;
 	for (index = 0; index < count; index++) {
-		items[index].frozen = items[index].box->style.flex_shrink <= 0 ||
+		items[index].frozen = items[index].box->style->flex_shrink <= 0 ||
 		    items[index].base < items[index].size;
 	}
 
@@ -1434,7 +1434,7 @@ flex_shrink(
 				used += items[index].size;
 			} else {
 				used += items[index].base;
-				total += items[index].box->style.flex_shrink * (float)items[index].base;
+				total += items[index].box->style->flex_shrink * (float)items[index].base;
 			}
 		}
 
@@ -1465,7 +1465,7 @@ flex_shrink(
 		factor = 0;
 		for (index = 0; index < count; index++) {
 			if (!items[index].frozen)
-				factor += items[index].box->style.flex_shrink;
+				factor += items[index].box->style->flex_shrink;
 		}
 		if (factor < 1.0f && (layout_unit)((float)initial * factor) < missing)
 			missing = (layout_unit)((float)initial * factor);
@@ -1475,7 +1475,7 @@ flex_shrink(
 		for (index = 0; index < count; index++) {
 			if (items[index].frozen)
 				continue;
-			weight = items[index].box->style.flex_shrink * (float)items[index].base;
+			weight = items[index].box->style->flex_shrink * (float)items[index].base;
 			share = (layout_unit)((float)missing * weight / total);
 			items[index].size = items[index].base - share;
 			if (items[index].size < items[index].minimum) {
@@ -1543,9 +1543,9 @@ flex_ratio_cross_size(
 	int align;
 
 	/* A row's cross percentages need the container's definite height. */
-	length = &child->style.height;
-	minimum = &child->style.min_height;
-	maximum = &child->style.max_height;
+	length = &child->style->height;
+	minimum = &child->style->min_height;
+	maximum = &child->style->max_height;
 	first = CSS_TOP;
 	last = CSS_BOTTOM;
 	basis = -1;
@@ -1554,9 +1554,9 @@ flex_ratio_cross_size(
 			basis = tree->containing_height;
 	} else {
 		/* A column's cross size uses the container's content width. */
-		length = &child->style.width;
-		minimum = &child->style.min_width;
-		maximum = &child->style.max_width;
+		length = &child->style->width;
+		minimum = &child->style->min_width;
+		maximum = &child->style->max_width;
 		first = CSS_LEFT;
 		last = CSS_RIGHT;
 		basis = container->width;
@@ -1565,9 +1565,9 @@ flex_ratio_cross_size(
 	/* Intrinsic measurement does not establish a percentage or stretch basis, but a row's own definite height is one. */
 	if (tree->measuring != 0) {
 		basis = -1;
-		if (row && container->style.height.unit == CSS_UNIT_PX) {
-			basis = layout_from_px(container->style.height.value);
-			if (container->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (row && container->style->height.unit == CSS_UNIT_PX) {
+			basis = layout_from_px(container->style->height.value);
+			if (container->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				basis -= container->border[CSS_TOP] + container->padding[CSS_TOP] + container->padding[CSS_BOTTOM] +
 				    container->border[CSS_BOTTOM];
 			if (basis < 0)
@@ -1584,7 +1584,7 @@ flex_ratio_cross_size(
 			return -1;
 
 		/* Multiple lines determine their cross sizes after main sizing. */
-		if (container->style.flex_wrap != CSS_FLEX_NOWRAP)
+		if (container->style->flex_wrap != CSS_FLEX_NOWRAP)
 			return -1;
 
 		/* An indefinite container does not determine the item's cross size. */
@@ -1597,16 +1597,16 @@ flex_ratio_cross_size(
 			return -1;
 
 		/* Auto cross margins consume the line's space instead of stretching. */
-		if (child->style.margin[first].unit == CSS_UNIT_AUTO)
+		if (child->style->margin[first].unit == CSS_UNIT_AUTO)
 			return -1;
 
 		/* Either cross margin can prevent stretch. */
-		if (child->style.margin[last].unit == CSS_UNIT_AUTO)
+		if (child->style->margin[last].unit == CSS_UNIT_AUTO)
 			return -1;
 
 		/* Fit the margin box to the container, then express the sizing box. */
 		cross = basis - child->margin[first] - child->margin[last];
-		if (child->style.box_sizing == CSS_BOX_SIZING_CONTENT)
+		if (child->style->box_sizing == CSS_BOX_SIZING_CONTENT)
 			cross -= frame;
 	}
 
@@ -1625,7 +1625,7 @@ flex_ratio_cross_size(
 	}
 
 	/* Border-box sizing cannot make the content inside the frame negative. */
-	if (child->style.box_sizing == CSS_BOX_SIZING_BORDER) {
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER) {
 		if (cross < frame)
 			cross = frame;
 	}
@@ -1650,13 +1650,13 @@ flex_ratio_main_size(
 
 	/* Apply the preferred width-to-height ratio in the main-axis direction. */
 	if (row) {
-		main = (layout_unit)((float)cross * box->style.aspect_ratio);
+		main = (layout_unit)((float)cross * box->style->aspect_ratio);
 	} else {
-		main = (layout_unit)((float)cross / box->style.aspect_ratio);
+		main = (layout_unit)((float)cross / box->style->aspect_ratio);
 	}
 
 	/* Border-box ratios include the main-axis frame in the converted size. */
-	if (box->style.box_sizing == CSS_BOX_SIZING_BORDER) {
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
 		if (row) {
 			frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 		} else {
@@ -1711,28 +1711,28 @@ flex_ratio_minimum(
 		return 0;
 
 	/* A box without a preferred ratio has no transferred size suggestion. */
-	if (child->style.aspect_ratio <= 0.0f)
+	if (child->style->aspect_ratio <= 0.0f)
 		return 0;
 
 	/* Select the physical dimensions used by this flex axis. */
-	main_size = &child->style.width;
-	cross_minimum = &child->style.min_height;
-	cross_maximum = &child->style.max_height;
-	overflow = child->style.overflow_x;
+	main_size = &child->style->width;
+	cross_minimum = &child->style->min_height;
+	cross_maximum = &child->style->max_height;
+	overflow = child->style->overflow_x;
 	if (row) {
 		/* An explicit main-axis minimum replaces the automatic minimum. */
-		if (child->style.min_width.unit != CSS_UNIT_AUTO)
+		if (child->style->min_width.unit != CSS_UNIT_AUTO)
 			return 0;
 	} else {
 		/* A column uses height as its main dimension. */
-		if (child->style.min_height.unit != CSS_UNIT_AUTO)
+		if (child->style->min_height.unit != CSS_UNIT_AUTO)
 			return 0;
 
 		/* Read the column's width constraints as cross-axis constraints. */
-		main_size = &child->style.height;
-		cross_minimum = &child->style.min_width;
-		cross_maximum = &child->style.max_width;
-		overflow = child->style.overflow_y;
+		main_size = &child->style->height;
+		cross_minimum = &child->style->min_width;
+		cross_maximum = &child->style->max_width;
+		overflow = child->style->overflow_y;
 	}
 
 	/* Scrollable overflow keeps the automatic minimum at zero. */
@@ -1765,30 +1765,30 @@ flex_ratio_minimum(
 	preferred_main = flex_ratio_definite_length(main_size, main_basis);
 
 	/* Measure actual content without letting the ratio manufacture content. */
-	saved_ratio = child->style.aspect_ratio;
-	child->style.aspect_ratio = 0.0f;
+	saved_ratio = child->style->aspect_ratio;
+	child->style->aspect_ratio = 0.0f;
 	if (row) {
 		/* Find the narrowest line the contents can occupy. */
 		error = flex_min_content(tree, child, &least);
 	} else {
 		/* Keep the cross width while measuring the contents' natural height. */
-		saved_height = child->style.height;
-		saved_minimum = child->style.min_height;
-		saved_maximum = child->style.max_height;
-		child->style.height.unit = CSS_UNIT_AUTO;
-		child->style.min_height.unit = CSS_UNIT_AUTO;
-		child->style.max_height.unit = CSS_UNIT_NONE;
+		saved_height = child->style->height;
+		saved_minimum = child->style->min_height;
+		saved_maximum = child->style->max_height;
+		child->style->height.unit = CSS_UNIT_AUTO;
+		child->style->min_height.unit = CSS_UNIT_AUTO;
+		child->style->max_height.unit = CSS_UNIT_NONE;
 
 		/* Lay out the content with no preferred or constrained main size. */
 		error = layout_block(tree, child, container->width);
 		least = child->height;
-		child->style.height = saved_height;
-		child->style.min_height = saved_minimum;
-		child->style.max_height = saved_maximum;
+		child->style->height = saved_height;
+		child->style->min_height = saved_minimum;
+		child->style->max_height = saved_maximum;
 	}
 
 	/* Restore author style even when the measurement failed. */
-	child->style.aspect_ratio = saved_ratio;
+	child->style->aspect_ratio = saved_ratio;
 	if (error != 0)
 		return error;
 
@@ -1837,7 +1837,7 @@ flex_ratio_minimum(
 		given = preferred_main;
 
 		/* Preferred main sizes include the frame under border-box sizing. */
-		if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			given -= item->frame;
 
 		/* Honor the author's smaller preferred size. */
@@ -1903,7 +1903,7 @@ flex_auto_minimums(
 		child = items[index].box;
 
 		/* With no room to flex in, only an item whose basis is its own gets its size raised to its content's narrowest. */
-		if (measuring_only && (child->style.flex_basis.unit == CSS_UNIT_AUTO || child->style.flex_basis.unit == CSS_UNIT_CONTENT))
+		if (measuring_only && (child->style->flex_basis.unit == CSS_UNIT_AUTO || child->style->flex_basis.unit == CSS_UNIT_CONTENT))
 			continue;
 
 		/* The content's narrowest width, or a column item's content height at the container's width. */
@@ -1915,14 +1915,14 @@ flex_auto_minimums(
 			return error;
 
 		/* An image's content size suggestion is its natural ratio applied to a definite cross size. */
-		if (child->replaced && child->style.aspect_ratio <= 0.0f &&
+		if (child->replaced && child->style->aspect_ratio <= 0.0f &&
 		    child->image != NULL && child->image->width > 0 && child->image->height > 0 &&
 		    (row || !child->image->no_ratio)) {
 			layout_unit cross;
 
 			cross = flex_ratio_cross_size(tree, box, child, row);
 			if (cross >= 0) {
-				if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					cross -= row ?
 					    child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM] :
 					    child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
@@ -1932,17 +1932,17 @@ flex_auto_minimums(
 					least = (layout_unit)((double)cross * child->image->width / child->image->height);
 				else
 					least = (layout_unit)((double)cross * child->image->height / child->image->width);
-			} else if (row && child->style.width.unit == CSS_UNIT_PX && child->style.height.unit == CSS_UNIT_AUTO &&
-			    child->style.max_height.unit == CSS_UNIT_NONE && child->style.min_height.unit != CSS_UNIT_PX) {
+			} else if (row && child->style->width.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
+			    child->style->max_height.unit == CSS_UNIT_NONE && child->style->min_height.unit != CSS_UNIT_PX) {
 				/* Without a definite cross size the picture's own width is its content size. */
 				least = (layout_unit)child->image->width * LAYOUT_UNIT;
-			} else if (row && child->style.min_height.unit == CSS_UNIT_PX && child->style.height.unit == CSS_UNIT_AUTO &&
-			    child->style.max_height.unit == CSS_UNIT_NONE) {
+			} else if (row && child->style->min_height.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
+			    child->style->max_height.unit == CSS_UNIT_NONE) {
 				layout_unit minimum_height;
 
 				/* A minimum height carries over to the width through the ratio. */
-				minimum_height = layout_from_px(child->style.min_height.value);
-				if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+				minimum_height = layout_from_px(child->style->min_height.value);
+				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					minimum_height -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] +
 					    child->border[CSS_BOTTOM];
 				if (minimum_height < 0)
@@ -1952,7 +1952,7 @@ flex_auto_minimums(
 		}
 
 		/* A size in pixels that is smaller is the minimum instead. */
-		size = row ? &child->style.width : &child->style.height;
+		size = row ? &child->style->width : &child->style->height;
 		if (size->unit == CSS_UNIT_PX || (size->unit == CSS_UNIT_PERCENT && available >= 0)) {
 			given = layout_from_px(size->value);
 			if (size->unit == CSS_UNIT_PERCENT) {
@@ -1963,7 +1963,7 @@ flex_auto_minimums(
 				    child->control != DOM_CONTROL_SUBMIT && child->control != DOM_CONTROL_RESET)
 					given = layout_from_px(size->offset);
 			}
-			if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				given -= items[index].frame;
 			if (given < least)
 				least = given;
@@ -2004,22 +2004,22 @@ flex_content_height(
 	int error;
 
 	/* The height left to the content. */
-	saved_height = child->style.height;
-	saved_minimum = child->style.min_height;
-	saved_maximum = child->style.max_height;
-	child->style.height.unit = CSS_UNIT_AUTO;
-	child->style.min_height.unit = CSS_UNIT_AUTO;
-	child->style.max_height.unit = CSS_UNIT_NONE;
-	if (child->style.width.unit == CSS_UNIT_AUTO && !child->replaced && child->style.writing_mode == box->style.writing_mode &&
+	saved_height = child->style->height;
+	saved_minimum = child->style->min_height;
+	saved_maximum = child->style->max_height;
+	child->style->height.unit = CSS_UNIT_AUTO;
+	child->style->min_height.unit = CSS_UNIT_AUTO;
+	child->style->max_height.unit = CSS_UNIT_NONE;
+	if (child->style->width.unit == CSS_UNIT_AUTO && !child->replaced && child->style->writing_mode == box->style->writing_mode &&
 	    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
-	    child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO))
+	    child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO))
 		error = layout_shrink_to_fit(tree, child, box->width);
 	else
 		error = layout_block(tree, child, box->width);
 	*height = child->height;
-	child->style.height = saved_height;
-	child->style.min_height = saved_minimum;
-	child->style.max_height = saved_maximum;
+	child->style->height = saved_height;
+	child->style->min_height = saved_minimum;
+	child->style->max_height = saved_maximum;
 	return error;
 }
 
@@ -2039,7 +2039,7 @@ flex_min_content(
 	*width = 0;
 	if (box->replaced) {
 		*width = box->width;
-		if (box->control != DOM_CONTROL_NONE && box->style.width.unit == CSS_UNIT_PERCENT && box->natural_width > 0)
+		if (box->control != DOM_CONTROL_NONE && box->style->width.unit == CSS_UNIT_PERCENT && box->natural_width > 0)
 			*width = box->natural_width;
 		return 0;
 	}
@@ -2134,31 +2134,31 @@ flex_lay_item(
 
 	/* Keeps the style's sizes and margins, which the layout at the flexed size overrides. */
 	child = item->box;
-	saved.box_sizing = child->style.box_sizing;
-	saved.width = child->style.width;
-	saved.min_width = child->style.min_width;
-	saved.max_width = child->style.max_width;
-	saved.height = child->style.height;
-	saved.min_height = child->style.min_height;
-	saved.max_height = child->style.max_height;
-	memcpy(saved.margin, child->style.margin, sizeof(saved.margin));
+	saved.box_sizing = child->style->box_sizing;
+	saved.width = child->style->width;
+	saved.min_width = child->style->min_width;
+	saved.max_width = child->style->max_width;
+	saved.height = child->style->height;
+	saved.min_height = child->style->min_height;
+	saved.max_height = child->style->max_height;
+	memcpy(saved.margin, child->style->margin, sizeof(saved.margin));
 
 	/* The layout at the flexed size (the height a flex container gives a table is the whole table's). */
 	child->table_wrapper_height = !row && item->size != item->base &&
-	    (child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE);
+	    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE);
 	error = flex_lay_sized(tree, box, item, row);
 	child->table_wrapper_height = 0;
 	child->height_indefinite = 0;
 
 	/* The style is the item's own again, whatever the layout reported. */
-	child->style.box_sizing = saved.box_sizing;
-	child->style.width = saved.width;
-	child->style.min_width = saved.min_width;
-	child->style.max_width = saved.max_width;
-	child->style.height = saved.height;
-	child->style.min_height = saved.min_height;
-	child->style.max_height = saved.max_height;
-	memcpy(child->style.margin, saved.margin, sizeof(saved.margin));
+	child->style->box_sizing = saved.box_sizing;
+	child->style->width = saved.width;
+	child->style->min_width = saved.min_width;
+	child->style->max_width = saved.max_width;
+	child->style->height = saved.height;
+	child->style->min_height = saved.min_height;
+	child->style->max_height = saved.max_height;
+	memcpy(child->style->margin, saved.margin, sizeof(saved.margin));
 
 	/* Reports an item that could not be laid out. */
 	if (error != 0)
@@ -2193,88 +2193,88 @@ flex_lay_sized(
 	 */
 	child = item->box;
 	size = item->size;
-	if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		size += item->frame;
 
 	/* A row's item: its width and its horizontal margins. */
 	if (row) {
-		child->style.width.unit = CSS_UNIT_PX;
-		child->style.width.value = layout_to_px(size);
-		child->style.width.offset = 0;
-		child->style.min_width.unit = CSS_UNIT_PX;
-		child->style.min_width.value = 0;
-		child->style.max_width.unit = CSS_UNIT_NONE;
-		child->style.margin[CSS_LEFT].unit = CSS_UNIT_PX;
-		child->style.margin[CSS_LEFT].value = layout_to_px(item->margin_start);
-		child->style.margin[CSS_LEFT].offset = 0;
-		child->style.margin[CSS_RIGHT].unit = CSS_UNIT_PX;
-		child->style.margin[CSS_RIGHT].value = layout_to_px(item->margin_end);
-		child->style.margin[CSS_RIGHT].offset = 0;
+		child->style->width.unit = CSS_UNIT_PX;
+		child->style->width.value = layout_to_px(size);
+		child->style->width.offset = 0;
+		child->style->min_width.unit = CSS_UNIT_PX;
+		child->style->min_width.value = 0;
+		child->style->max_width.unit = CSS_UNIT_NONE;
+		child->style->margin[CSS_LEFT].unit = CSS_UNIT_PX;
+		child->style->margin[CSS_LEFT].value = layout_to_px(item->margin_start);
+		child->style->margin[CSS_LEFT].offset = 0;
+		child->style->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
+		child->style->margin[CSS_RIGHT].value = layout_to_px(item->margin_end);
+		child->style->margin[CSS_RIGHT].offset = 0;
 		error = layout_block(tree, child, box->width);
 		return error;
 	}
 
 	/* A column's item: its height, its vertical margins, and its width by its alignment. */
 	/* The item's main size is definite in an auto-height container only when its basis is a length (its height when the basis is auto). */
-	child->height_indefinite = box->style.height.unit != CSS_UNIT_PX &&
-	    !(child->style.flex_basis.unit == CSS_UNIT_PX ||
-	    (child->style.flex_basis.unit == CSS_UNIT_AUTO && child->style.height.unit == CSS_UNIT_PX));
-	child->style.height.unit = CSS_UNIT_PX;
-	child->style.height.value = layout_to_px(size);
-	child->style.min_height.unit = CSS_UNIT_PX;
-	child->style.min_height.value = 0;
-	child->style.max_height.unit = CSS_UNIT_NONE;
-	child->style.margin[CSS_TOP].unit = CSS_UNIT_PX;
-	child->style.margin[CSS_TOP].value = layout_to_px(item->margin_start);
-	child->style.margin[CSS_TOP].offset = 0;
-	child->style.margin[CSS_BOTTOM].unit = CSS_UNIT_PX;
-	child->style.margin[CSS_BOTTOM].value = layout_to_px(item->margin_end);
-	child->style.margin[CSS_BOTTOM].offset = 0;
+	child->height_indefinite = box->style->height.unit != CSS_UNIT_PX &&
+	    !(child->style->flex_basis.unit == CSS_UNIT_PX ||
+	    (child->style->flex_basis.unit == CSS_UNIT_AUTO && child->style->height.unit == CSS_UNIT_PX));
+	child->style->height.unit = CSS_UNIT_PX;
+	child->style->height.value = layout_to_px(size);
+	child->style->min_height.unit = CSS_UNIT_PX;
+	child->style->min_height.value = 0;
+	child->style->max_height.unit = CSS_UNIT_NONE;
+	child->style->margin[CSS_TOP].unit = CSS_UNIT_PX;
+	child->style->margin[CSS_TOP].value = layout_to_px(item->margin_start);
+	child->style->margin[CSS_TOP].offset = 0;
+	child->style->margin[CSS_BOTTOM].unit = CSS_UNIT_PX;
+	child->style->margin[CSS_BOTTOM].value = layout_to_px(item->margin_end);
+	child->style->margin[CSS_BOTTOM].offset = 0;
 	align = flex_align_of(box, child);
 
 	/* An orthogonal item's physical width is its block size: a stretch makes it as wide as the container. */
-	if (align == CSS_ALIGN_STRETCH && box->style.flex_wrap == CSS_FLEX_NOWRAP && child->style.width.unit == CSS_UNIT_AUTO &&
-	    !child->replaced && (child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) !=
-	    (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) &&
-	    child->style.margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style.margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
+	if (align == CSS_ALIGN_STRETCH && box->style->flex_wrap == CSS_FLEX_NOWRAP && child->style->width.unit == CSS_UNIT_AUTO &&
+	    !child->replaced && (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) !=
+	    (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) &&
+	    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
 		layout_unit room;
 
-		room = box->width - flex_length(&child->style.margin[CSS_LEFT], box->width) -
-		    flex_length(&child->style.margin[CSS_RIGHT], box->width);
-		if (child->style.box_sizing != CSS_BOX_SIZING_BORDER)
+		room = box->width - flex_length(&child->style->margin[CSS_LEFT], box->width) -
+		    flex_length(&child->style->margin[CSS_RIGHT], box->width);
+		if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
 			room -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 		if (room < 0)
 			room = 0;
-		child->style.width.unit = CSS_UNIT_PX;
-		child->style.width.value = layout_to_px(room);
-		child->style.width.offset = 0;
+		child->style->width.unit = CSS_UNIT_PX;
+		child->style->width.value = layout_to_px(room);
+		child->style->width.offset = 0;
 	}
 	/* An auto margin across takes the free room instead of a stretch: the item is as wide as its content (and placed by its margins). */
-	if ((align == CSS_ALIGN_STRETCH && box->style.flex_wrap == CSS_FLEX_NOWRAP &&
-	    child->style.margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style.margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) ||
-	    child->style.width.unit != CSS_UNIT_AUTO) {
+	if ((align == CSS_ALIGN_STRETCH && box->style->flex_wrap == CSS_FLEX_NOWRAP &&
+	    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) ||
+	    child->style->width.unit != CSS_UNIT_AUTO) {
 		/* A table stretched across is as wide as the room (an auto-width table would be as wide as its content). */
-		if (align == CSS_ALIGN_STRETCH && child->style.width.unit == CSS_UNIT_AUTO &&
-		    (child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE) &&
-		    child->style.margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style.margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
+		if (align == CSS_ALIGN_STRETCH && child->style->width.unit == CSS_UNIT_AUTO &&
+		    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
 			layout_unit room;
 
-			room = box->width - flex_length(&child->style.margin[CSS_LEFT], box->width) -
-			    flex_length(&child->style.margin[CSS_RIGHT], box->width);
-			if (child->style.box_sizing != CSS_BOX_SIZING_BORDER)
+			room = box->width - flex_length(&child->style->margin[CSS_LEFT], box->width) -
+			    flex_length(&child->style->margin[CSS_RIGHT], box->width);
+			if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
 				room -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 			if (room < 0)
 				room = 0;
-			child->style.width.unit = CSS_UNIT_PX;
-			child->style.width.value = layout_to_px(room);
-			child->style.width.offset = 0;
+			child->style->width.unit = CSS_UNIT_PX;
+			child->style->width.value = layout_to_px(room);
+			child->style->width.offset = 0;
 		}
 		error = layout_block(tree, child, box->width);
 
 		/* Its auto margins across are shared out when the line places it, not by the width it was laid out in. */
-		if (error == 0 && child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO)
+		if (error == 0 && child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO)
 			child->margin[CSS_LEFT] = 0;
-		if (error == 0 && child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		if (error == 0 && child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 			child->margin[CSS_RIGHT] = 0;
 		return error;
 	}
@@ -2285,9 +2285,9 @@ flex_lay_sized(
 		return error;
 
 	/* Its auto margins across are shared out when the line places it, not by the width it was laid out in. */
-	if (child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO)
+	if (child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO)
 		child->margin[CSS_LEFT] = 0;
-	if (child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+	if (child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		child->margin[CSS_RIGHT] = 0;
 
 	/* Succeeded: the item is laid out. */
@@ -2312,11 +2312,11 @@ flex_relay_column(
 
 	for (index = 0; index < count; index++) {
 		child = items[index].box;
-		if (flex_align_of(box, child) != CSS_ALIGN_STRETCH || child->style.width.unit != CSS_UNIT_AUTO)
+		if (flex_align_of(box, child) != CSS_ALIGN_STRETCH || child->style->width.unit != CSS_UNIT_AUTO)
 			continue;
 
 		/* An auto margin across takes the free room: the item is not stretched. */
-		if (child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		if (child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 			continue;
 		frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 		width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
@@ -2324,42 +2324,42 @@ flex_relay_column(
 			width = 0;
 
 		/* The flexed height stays; the width is the line's. */
-		saved.box_sizing = child->style.box_sizing;
-		saved.width = child->style.width;
-		saved.min_width = child->style.min_width;
-		saved.max_width = child->style.max_width;
-		saved.height = child->style.height;
-		saved.min_height = child->style.min_height;
-		saved.max_height = child->style.max_height;
-		memcpy(saved.margin, child->style.margin, sizeof(saved.margin));
-		child->style.box_sizing = CSS_BOX_SIZING_CONTENT;
-		child->style.width.unit = CSS_UNIT_PX;
-		child->style.width.value = layout_to_px(width);
-		child->style.width.offset = 0;
-		child->style.min_width.unit = CSS_UNIT_PX;
-		child->style.min_width.value = 0;
-		child->style.max_width.unit = CSS_UNIT_NONE;
-		child->style.height.unit = CSS_UNIT_PX;
-		child->style.height.value = layout_to_px(child->height);
-		child->style.height.offset = 0;
-		child->style.min_height.unit = CSS_UNIT_PX;
-		child->style.min_height.value = 0;
-		child->style.max_height.unit = CSS_UNIT_NONE;
-		child->style.margin[CSS_TOP].unit = CSS_UNIT_PX;
-		child->style.margin[CSS_TOP].value = layout_to_px(items[index].margin_start);
-		child->style.margin[CSS_TOP].offset = 0;
-		child->style.margin[CSS_BOTTOM].unit = CSS_UNIT_PX;
-		child->style.margin[CSS_BOTTOM].value = layout_to_px(items[index].margin_end);
-		child->style.margin[CSS_BOTTOM].offset = 0;
+		saved.box_sizing = child->style->box_sizing;
+		saved.width = child->style->width;
+		saved.min_width = child->style->min_width;
+		saved.max_width = child->style->max_width;
+		saved.height = child->style->height;
+		saved.min_height = child->style->min_height;
+		saved.max_height = child->style->max_height;
+		memcpy(saved.margin, child->style->margin, sizeof(saved.margin));
+		child->style->box_sizing = CSS_BOX_SIZING_CONTENT;
+		child->style->width.unit = CSS_UNIT_PX;
+		child->style->width.value = layout_to_px(width);
+		child->style->width.offset = 0;
+		child->style->min_width.unit = CSS_UNIT_PX;
+		child->style->min_width.value = 0;
+		child->style->max_width.unit = CSS_UNIT_NONE;
+		child->style->height.unit = CSS_UNIT_PX;
+		child->style->height.value = layout_to_px(child->height);
+		child->style->height.offset = 0;
+		child->style->min_height.unit = CSS_UNIT_PX;
+		child->style->min_height.value = 0;
+		child->style->max_height.unit = CSS_UNIT_NONE;
+		child->style->margin[CSS_TOP].unit = CSS_UNIT_PX;
+		child->style->margin[CSS_TOP].value = layout_to_px(items[index].margin_start);
+		child->style->margin[CSS_TOP].offset = 0;
+		child->style->margin[CSS_BOTTOM].unit = CSS_UNIT_PX;
+		child->style->margin[CSS_BOTTOM].value = layout_to_px(items[index].margin_end);
+		child->style->margin[CSS_BOTTOM].offset = 0;
 		error = layout_block(tree, child, box->width);
-		child->style.box_sizing = saved.box_sizing;
-		child->style.width = saved.width;
-		child->style.min_width = saved.min_width;
-		child->style.max_width = saved.max_width;
-		child->style.height = saved.height;
-		child->style.min_height = saved.min_height;
-		child->style.max_height = saved.max_height;
-		memcpy(child->style.margin, saved.margin, sizeof(saved.margin));
+		child->style->box_sizing = saved.box_sizing;
+		child->style->width = saved.width;
+		child->style->min_width = saved.min_width;
+		child->style->max_width = saved.max_width;
+		child->style->height = saved.height;
+		child->style->min_height = saved.min_height;
+		child->style->max_height = saved.max_height;
+		memcpy(child->style->margin, saved.margin, sizeof(saved.margin));
 		if (error != 0)
 			return error;
 	}
@@ -2395,7 +2395,7 @@ flex_relay_cross(
 	int error;
 
 	/* A single-line column's cross axis is width, which the normal width layout already resolves. */
-	if (!row && box->style.flex_wrap == CSS_FLEX_NOWRAP)
+	if (!row && box->style->flex_wrap == CSS_FLEX_NOWRAP)
 		return 0;
 	if (!row)
 		return flex_relay_column(tree, box, items, count, line_cross);
@@ -2408,24 +2408,24 @@ flex_relay_cross(
 		    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
 		/* A definite percentage, or an automatic cross size stretched to the line. */
-		if (child->style.height.unit == CSS_UNIT_PERCENT && percentage_basis >= 0) {
-			height = flex_length(&child->style.height, percentage_basis);
-			if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (child->style->height.unit == CSS_UNIT_PERCENT && percentage_basis >= 0) {
+			height = flex_length(&child->style->height, percentage_basis);
+			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				height -= frame;
-		} else if (child->style.height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
+		} else if (child->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 			/* An auto margin across takes the free space instead: the item is not stretched. */
-			if (child->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO || child->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+			if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 				continue;
 
 			/* Ratio items with auto cross margins keep their intrinsic height. */
 			if (!child->replaced) {
-				if (child->style.aspect_ratio > 0.0f) {
+				if (child->style->aspect_ratio > 0.0f) {
 					/* An auto margin on either side prevents stretch. */
-					if (child->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO)
+					if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO)
 						continue;
 
 					/* The bottom margin has the same ownership of free space. */
-					if (child->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+					if (child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 						continue;
 				}
 			}
@@ -2434,9 +2434,9 @@ flex_relay_cross(
 			height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 
 			/* A percentage limit of the container's definite height holds the stretch. */
-			if (percentage_basis >= 0 && child->style.max_height.unit == CSS_UNIT_PERCENT) {
-				limit = flex_length(&child->style.max_height, percentage_basis);
-				if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (percentage_basis >= 0 && child->style->max_height.unit == CSS_UNIT_PERCENT) {
+				limit = flex_length(&child->style->max_height, percentage_basis);
+				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					limit -= frame;
 				if (height > limit)
 					height = limit;
@@ -2444,14 +2444,14 @@ flex_relay_cross(
 
 			/* Preserve the ratio calculation's constrained definite cross size. */
 			if (!child->replaced) {
-				if (child->style.aspect_ratio > 0.0f) {
+				if (child->style->aspect_ratio > 0.0f) {
 					/* The shared helper applies cross min/max and box sizing. */
 					ratio_cross = flex_ratio_cross_size(tree, box, child, row);
 					if (ratio_cross >= 0) {
 						height = ratio_cross;
 
 						/* layout_block receives a content-box height below. */
-						if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+						if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 							height -= frame;
 					}
 				}
@@ -2465,45 +2465,45 @@ flex_relay_cross(
 			height = 0;
 
 		/* Keep the flexed content width while giving layout_block a definite content height. */
-		saved.box_sizing = child->style.box_sizing;
-		saved.width = child->style.width;
-		saved.min_width = child->style.min_width;
-		saved.max_width = child->style.max_width;
-		saved.height = child->style.height;
-		saved.min_height = child->style.min_height;
-		saved.max_height = child->style.max_height;
-		memcpy(saved.margin, child->style.margin, sizeof(saved.margin));
-		child->style.box_sizing = CSS_BOX_SIZING_CONTENT;
-		child->style.width.unit = CSS_UNIT_PX;
-		child->style.width.value = layout_to_px(child->width);
-		child->style.width.offset = 0;
-		child->style.min_width.unit = CSS_UNIT_PX;
-		child->style.min_width.value = 0;
-		child->style.max_width.unit = CSS_UNIT_NONE;
-		child->style.margin[CSS_LEFT].unit = CSS_UNIT_PX;
-		child->style.margin[CSS_LEFT].value = layout_to_px(items[index].margin_start);
-		child->style.margin[CSS_LEFT].offset = 0;
-		child->style.margin[CSS_RIGHT].unit = CSS_UNIT_PX;
-		child->style.margin[CSS_RIGHT].value = layout_to_px(items[index].margin_end);
-		child->style.margin[CSS_RIGHT].offset = 0;
-		child->style.height.unit = CSS_UNIT_PX;
-		child->style.height.value = layout_to_px(height);
-		child->style.height.offset = 0;
-		child->style.min_height.unit = CSS_UNIT_PX;
-		child->style.min_height.value = 0;
-		child->style.max_height.unit = CSS_UNIT_NONE;
+		saved.box_sizing = child->style->box_sizing;
+		saved.width = child->style->width;
+		saved.min_width = child->style->min_width;
+		saved.max_width = child->style->max_width;
+		saved.height = child->style->height;
+		saved.min_height = child->style->min_height;
+		saved.max_height = child->style->max_height;
+		memcpy(saved.margin, child->style->margin, sizeof(saved.margin));
+		child->style->box_sizing = CSS_BOX_SIZING_CONTENT;
+		child->style->width.unit = CSS_UNIT_PX;
+		child->style->width.value = layout_to_px(child->width);
+		child->style->width.offset = 0;
+		child->style->min_width.unit = CSS_UNIT_PX;
+		child->style->min_width.value = 0;
+		child->style->max_width.unit = CSS_UNIT_NONE;
+		child->style->margin[CSS_LEFT].unit = CSS_UNIT_PX;
+		child->style->margin[CSS_LEFT].value = layout_to_px(items[index].margin_start);
+		child->style->margin[CSS_LEFT].offset = 0;
+		child->style->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
+		child->style->margin[CSS_RIGHT].value = layout_to_px(items[index].margin_end);
+		child->style->margin[CSS_RIGHT].offset = 0;
+		child->style->height.unit = CSS_UNIT_PX;
+		child->style->height.value = layout_to_px(height);
+		child->style->height.offset = 0;
+		child->style->min_height.unit = CSS_UNIT_PX;
+		child->style->min_height.value = 0;
+		child->style->max_height.unit = CSS_UNIT_NONE;
 		child->table_wrapper_height = saved.height.unit == CSS_UNIT_AUTO &&
-		    (child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE);
+		    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE);
 		error = layout_block(tree, child, box->width);
 		child->table_wrapper_height = 0;
-		child->style.box_sizing = saved.box_sizing;
-		child->style.width = saved.width;
-		child->style.min_width = saved.min_width;
-		child->style.max_width = saved.max_width;
-		child->style.height = saved.height;
-		child->style.min_height = saved.min_height;
-		child->style.max_height = saved.max_height;
-		memcpy(child->style.margin, saved.margin, sizeof(saved.margin));
+		child->style->box_sizing = saved.box_sizing;
+		child->style->width = saved.width;
+		child->style->min_width = saved.min_width;
+		child->style->max_width = saved.max_width;
+		child->style->height = saved.height;
+		child->style->min_height = saved.min_height;
+		child->style->max_height = saved.max_height;
+		memcpy(child->style->margin, saved.margin, sizeof(saved.margin));
 		if (error != 0)
 			return error;
 	}
@@ -2616,13 +2616,13 @@ flex_place_line(
 	 * horizontal container (reversed when it is right-to-left), top and bottom
 	 * for a column.
 	 */
-	justify = box->style.justify_content;
+	justify = box->style->justify_content;
 	physical_edge = 0;
-	if ((justify == CSS_ALIGN_START || justify == CSS_ALIGN_END) && (box->style.flex_keywords & 1u) == 0 &&
-	    box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	if ((justify == CSS_ALIGN_START || justify == CSS_ALIGN_END) && (box->style->flex_keywords & 1u) == 0 &&
+	    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		physical_edge = 1;
 		start_edge = justify == CSS_ALIGN_START;
-		if (row && box->style.direction == CSS_DIRECTION_RTL)
+		if (row && box->style->direction == CSS_DIRECTION_RTL)
 			start_edge = !start_edge;
 		justify = start_edge ? CSS_ALIGN_LEFT : CSS_ALIGN_RIGHT;
 	}
@@ -2639,7 +2639,7 @@ flex_place_line(
 	}
 
 	/* A safe justify-content that would overflow falls back to the start. */
-	if ((box->style.flex_keywords & 16u) != 0 && free_space < 0 &&
+	if ((box->style->flex_keywords & 16u) != 0 && free_space < 0 &&
 	    (justify == CSS_ALIGN_END || justify == CSS_ALIGN_CENTER || justify == CSS_ALIGN_LEFT || justify == CSS_ALIGN_RIGHT)) {
 		justify = CSS_ALIGN_NORMAL;
 		physical_edge = 0;
@@ -2677,24 +2677,24 @@ flex_place_line(
 
 	/* A reverse direction runs from the far end; so does a row of a right-to-left container (ws074-p073), the other way. */
 	reverse = 0;
-	if (box->style.flex_direction == CSS_FLEX_ROW_REVERSE || box->style.flex_direction == CSS_FLEX_COLUMN_REVERSE)
+	if (box->style->flex_direction == CSS_FLEX_ROW_REVERSE || box->style->flex_direction == CSS_FLEX_COLUMN_REVERSE)
 		reverse = 1;
-	if ((box->style.flex_direction == CSS_FLEX_ROW ||
-	    box->style.flex_direction == CSS_FLEX_ROW_REVERSE) &&
-	    box->style.direction == CSS_DIRECTION_RTL)
+	if ((box->style->flex_direction == CSS_FLEX_ROW ||
+	    box->style->flex_direction == CSS_FLEX_ROW_REVERSE) &&
+	    box->style->direction == CSS_DIRECTION_RTL)
 		reverse = !reverse;
 	/* Give reverse lines the residual end gap after rounded distributed gaps. */
 	if (reverse && free_space > 0 && count > 1 &&
-	    (box->style.justify_content == CSS_ALIGN_SPACE_BETWEEN ||
-	    box->style.justify_content == CSS_ALIGN_SPACE_AROUND ||
-	    box->style.justify_content == CSS_ALIGN_SPACE_EVENLY))
+	    (box->style->justify_content == CSS_ALIGN_SPACE_BETWEEN ||
+	    box->style->justify_content == CSS_ALIGN_SPACE_AROUND ||
+	    box->style->justify_content == CSS_ALIGN_SPACE_EVENLY))
 		cursor = free_space - cursor - (layout_unit)(count - 1U) * (between - gap);
 
 	/* Column axes fall back to start; row axes use physical or line left/right. */
-	if (!physical_edge && (box->style.flex_direction == CSS_FLEX_COLUMN ||
-	    box->style.flex_direction == CSS_FLEX_COLUMN_REVERSE) &&
-	    (box->style.justify_content == CSS_ALIGN_LEFT ||
-	    box->style.justify_content == CSS_ALIGN_RIGHT)) {
+	if (!physical_edge && (box->style->flex_direction == CSS_FLEX_COLUMN ||
+	    box->style->flex_direction == CSS_FLEX_COLUMN_REVERSE) &&
+	    (box->style->justify_content == CSS_ALIGN_LEFT ||
+	    box->style->justify_content == CSS_ALIGN_RIGHT)) {
 		cursor = 0;
 		if (reverse)
 			cursor = free_space;
@@ -2720,32 +2720,32 @@ flex_place_line(
 		items[index].table_height = child->height;
 		align = flex_align_of(box, child);
 		cross_outer = flex_cross_outer(child, row);
-		if (row && align == CSS_ALIGN_STRETCH && child->style.height.unit == CSS_UNIT_AUTO) {
+		if (row && align == CSS_ALIGN_STRETCH && child->style->height.unit == CSS_UNIT_AUTO) {
 			/* Ratio items already have their constrained size from cross relayout. */
-			if (child->style.aspect_ratio <= 0.0f || child->replaced) {
+			if (child->style->aspect_ratio <= 0.0f || child->replaced) {
 				frame = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 				child->height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 
 				/* The stretched height stays within the item's pixel maximum and minimum. */
-				sizing = child->style.box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
-				if (child->style.max_height.unit == CSS_UNIT_PX &&
-				    child->height > layout_from_px(child->style.max_height.value) - sizing)
-					child->height = layout_from_px(child->style.max_height.value) - sizing;
-				if (child->style.min_height.unit == CSS_UNIT_PX &&
-				    child->height < layout_from_px(child->style.min_height.value) - sizing)
-					child->height = layout_from_px(child->style.min_height.value) - sizing;
+				sizing = child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
+				if (child->style->max_height.unit == CSS_UNIT_PX &&
+				    child->height > layout_from_px(child->style->max_height.value) - sizing)
+					child->height = layout_from_px(child->style->max_height.value) - sizing;
+				if (child->style->min_height.unit == CSS_UNIT_PX &&
+				    child->height < layout_from_px(child->style->min_height.value) - sizing)
+					child->height = layout_from_px(child->style->min_height.value) - sizing;
 
 				/* A percentage limit is of the container's height when that is a length of its own. */
-				if (box->style.height.unit == CSS_UNIT_PX && box->style.box_sizing != CSS_BOX_SIZING_BORDER) {
-					if (child->style.max_height.unit == CSS_UNIT_PERCENT) {
-						limit = (layout_unit)((float)layout_from_px(box->style.height.value) * child->style.max_height.value / 100.0f) +
-						    layout_from_px(child->style.max_height.offset) - sizing;
+				if (box->style->height.unit == CSS_UNIT_PX && box->style->box_sizing != CSS_BOX_SIZING_BORDER) {
+					if (child->style->max_height.unit == CSS_UNIT_PERCENT) {
+						limit = (layout_unit)((float)layout_from_px(box->style->height.value) * child->style->max_height.value / 100.0f) +
+						    layout_from_px(child->style->max_height.offset) - sizing;
 						if (child->height > limit)
 							child->height = limit;
 					}
-					if (child->style.min_height.unit == CSS_UNIT_PERCENT) {
-						limit = (layout_unit)((float)layout_from_px(box->style.height.value) * child->style.min_height.value / 100.0f) +
-						    layout_from_px(child->style.min_height.offset) - sizing;
+					if (child->style->min_height.unit == CSS_UNIT_PERCENT) {
+						limit = (layout_unit)((float)layout_from_px(box->style->height.value) * child->style->min_height.value / 100.0f) +
+						    layout_from_px(child->style->min_height.offset) - sizing;
 						if (child->height < limit)
 							child->height = limit;
 					}
@@ -2756,25 +2756,25 @@ flex_place_line(
 					child->height = 0;
 
 				/* A table stretched is no shorter than its rows and captions. */
-				if ((child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE) &&
+				if ((child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE) &&
 				    items[index].table_height > child->height)
 					child->height = items[index].table_height;
 			}
 
 			/* Placement sees the actual cross size, including any cross constraints. */
 			cross_outer = flex_cross_outer(child, row);
-		} else if (!row && align == CSS_ALIGN_STRETCH && child->replaced && child->style.width.unit == CSS_UNIT_AUTO &&
-		    child->style.margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style.margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
+		} else if (!row && align == CSS_ALIGN_STRETCH && child->replaced && child->style->width.unit == CSS_UNIT_AUTO &&
+		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
 			/* A replaced item of a column stretches across too, whatever its ratio, within its pixel limits. */
 			frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 			child->width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
-			sizing = child->style.box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
-			if (child->style.max_width.unit == CSS_UNIT_PX &&
-			    child->width > layout_from_px(child->style.max_width.value) - sizing)
-				child->width = layout_from_px(child->style.max_width.value) - sizing;
-			if (child->style.min_width.unit == CSS_UNIT_PX &&
-			    child->width < layout_from_px(child->style.min_width.value) - sizing)
-				child->width = layout_from_px(child->style.min_width.value) - sizing;
+			sizing = child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
+			if (child->style->max_width.unit == CSS_UNIT_PX &&
+			    child->width > layout_from_px(child->style->max_width.value) - sizing)
+				child->width = layout_from_px(child->style->max_width.value) - sizing;
+			if (child->style->min_width.unit == CSS_UNIT_PX &&
+			    child->width < layout_from_px(child->style->min_width.value) - sizing)
+				child->width = layout_from_px(child->style->min_width.value) - sizing;
 			if (child->width < 0)
 				child->width = 0;
 			cross_outer = flex_cross_outer(child, row);
@@ -2790,8 +2790,8 @@ flex_place_line(
 		}
 
 		/* Auto margins across take the room the line leaves (shared when both are auto), before any alignment. */
-		auto_first = child->style.margin[row ? CSS_TOP : CSS_LEFT].unit == CSS_UNIT_AUTO;
-		auto_last = child->style.margin[row ? CSS_BOTTOM : CSS_RIGHT].unit == CSS_UNIT_AUTO;
+		auto_first = child->style->margin[row ? CSS_TOP : CSS_LEFT].unit == CSS_UNIT_AUTO;
+		auto_last = child->style->margin[row ? CSS_BOTTOM : CSS_RIGHT].unit == CSS_UNIT_AUTO;
 		if (auto_first || auto_last) {
 			frame = line_cross - cross_outer;
 			if (frame < 0)
@@ -2828,7 +2828,7 @@ flex_place_line(
 				frame = line_cross - column_after[1] - above;
 			else
 				frame = column_before[0] - above;
-			if (box->style.flex_wrap == CSS_FLEX_WRAP_REVERSE)
+			if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
 				frame = line_cross - frame - cross_outer;
 			child->x += frame;
 		} else if ((group = flex_baseline_above(box, child, row, &above)) != 0) {
@@ -2837,12 +2837,12 @@ flex_place_line(
 				frame = max_above - above;
 			else
 				frame = line_cross - max_below - above;
-			if (box->style.flex_wrap == CSS_FLEX_WRAP_REVERSE)
+			if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
 				frame = line_cross - frame - cross_outer;
 			child->y += frame;
 		} else if ((align == CSS_ALIGN_END || align == CSS_ALIGN_CENTER) &&
 		    !(line_cross < cross_outer &&
-		    ((child->style.align_self != CSS_ALIGN_AUTO ? child->style.flex_keywords & 128u : box->style.flex_keywords & 64u) != 0))) {
+		    ((child->style->align_self != CSS_ALIGN_AUTO ? child->style->flex_keywords & 128u : box->style->flex_keywords & 64u) != 0))) {
 			/* At the end or the center, the item moves by the room the line leaves (half of it); a safe alignment that would overflow stays at the start. */
 			frame = line_cross - cross_outer;
 			if (align == CSS_ALIGN_CENTER)
@@ -2884,9 +2884,9 @@ flex_align_of(
 	int align;
 
 	/* auto defers to the container. */
-	align = item->style.align_self;
+	align = item->style->align_self;
 	if (align == CSS_ALIGN_AUTO)
-		align = box->style.align_items;
+		align = box->style->align_items;
 	if (align == CSS_ALIGN_SELF_START || align == CSS_ALIGN_SELF_END) {
 		int reverse;
 
@@ -2896,16 +2896,16 @@ flex_align_of(
 		 * column has its block axis across it (from the right in vertical-rl).
 		 */
 		reverse = 0;
-		if (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    item->style.writing_mode != CSS_WRITING_HORIZONTAL_TB) {
-			if (box->style.flex_direction == CSS_FLEX_ROW || box->style.flex_direction == CSS_FLEX_ROW_REVERSE)
-				reverse = item->style.direction == CSS_DIRECTION_RTL;
+		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    item->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+			if (box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE)
+				reverse = item->style->direction == CSS_DIRECTION_RTL;
 			else
-				reverse = item->style.writing_mode == CSS_WRITING_VERTICAL_RL;
-		} else if (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB && item->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    box->style.flex_direction != CSS_FLEX_ROW && box->style.flex_direction != CSS_FLEX_ROW_REVERSE) {
+				reverse = item->style->writing_mode == CSS_WRITING_VERTICAL_RL;
+		} else if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    box->style->flex_direction != CSS_FLEX_ROW && box->style->flex_direction != CSS_FLEX_ROW_REVERSE) {
 			/* A column's cross axis is the inline one: it starts where the item's direction does. */
-			reverse = (item->style.direction == CSS_DIRECTION_RTL) != (box->style.direction == CSS_DIRECTION_RTL);
+			reverse = (item->style->direction == CSS_DIRECTION_RTL) != (box->style->direction == CSS_DIRECTION_RTL);
 		}
 		if ((align == CSS_ALIGN_SELF_START) != (reverse != 0))
 			align = CSS_ALIGN_START;
@@ -2920,11 +2920,11 @@ flex_align_of(
 		align = CSS_ALIGN_CENTER;
 
 	/* An item with an auto margin across is not stretched: the margin takes the room (css-flexbox-1 8.1). */
-	if (align == CSS_ALIGN_STRETCH && item->style.writing_mode == box->style.writing_mode) {
-		if (box->style.flex_direction == CSS_FLEX_ROW || box->style.flex_direction == CSS_FLEX_ROW_REVERSE) {
-			if (item->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO || item->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+	if (align == CSS_ALIGN_STRETCH && item->style->writing_mode == box->style->writing_mode) {
+		if (box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE) {
+			if (item->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || item->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 				align = CSS_ALIGN_START;
-		} else if (item->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO) {
+		} else if (item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO) {
 			align = CSS_ALIGN_START;
 		}
 	}
@@ -2964,39 +2964,39 @@ flex_baseline_above(
 	 */
 	vertical = layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB;
 	opposite = 0;
-	if (!row || box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (!row || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	if (vertical && layout_physical_mode(item) != layout_physical_mode(box)) {
-		if (layout_physical_mode(item) == CSS_WRITING_HORIZONTAL_TB || item->style.writing_sideways != box->style.writing_sideways ||
+		if (layout_physical_mode(item) == CSS_WRITING_HORIZONTAL_TB || item->style->writing_sideways != box->style->writing_sideways ||
 		    item->physical_style == NULL || item->physical_style->writing_sideways != 0)
 			return 0;
 		opposite = 1;
 	}
-	if (vertical && item->style.text_orientation == CSS_TEXT_ORIENTATION_SIDEWAYS)
+	if (vertical && item->style->text_orientation == CSS_TEXT_ORIENTATION_SIDEWAYS)
 		return 0;
-	align = item->style.align_self;
-	last = (item->style.last_baselines & 8u) != 0;
+	align = item->style->align_self;
+	last = (item->style->last_baselines & 8u) != 0;
 	if (align == CSS_ALIGN_AUTO) {
-		align = box->style.align_items;
-		last = (box->style.last_baselines & 4u) != 0;
+		align = box->style->align_items;
+		last = (box->style->last_baselines & 4u) != 0;
 	}
 	if (align != CSS_ALIGN_BASELINE && !last)
 		return 0;
-	if (item->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO || item->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+	if (item->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || item->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 		return 0;
 
 	/* Its first (or last) baseline (a vertical mode's, the central one), or its border box's bottom. */
 	found = 0;
-	if (vertical && item->style.text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+	if (vertical && item->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
 		found = layout_logical_central_baseline(item, last, &baseline);
-	else if (item->style.writing_mode == CSS_WRITING_HORIZONTAL_TB)
+	else if (item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		found = last ? layout_last_baseline(item, &baseline) : layout_first_baseline(item, &baseline);
 	if (!found) {
 		baseline = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] +
 		    item->border[CSS_BOTTOM];
 
 		/* The central baseline of a vertical item is synthesized in the middle of its border box. */
-		if (vertical && item->style.text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		if (vertical && item->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
 			baseline /= 2;
 	}
 
@@ -3036,42 +3036,42 @@ flex_column_baseline(
 	int found;
 
 	/* Only an item of a column of a horizontal container, with no auto margin across (a horizontal item only when a vertical one shares the line). */
-	if (row || box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	if (row || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 	    layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB || item->replaced || item->out_of_flow)
 		return 0;
-	if (item->style.writing_mode == CSS_WRITING_HORIZONTAL_TB && !horizontal && box->style.direction != CSS_DIRECTION_RTL)
+	if (item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && !horizontal && box->style->direction != CSS_DIRECTION_RTL)
 		return 0;
-	if (item->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+	if (item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		return 0;
 
 	/* A baseline preference. */
-	align = item->style.align_self;
-	last = (item->style.last_baselines & 8u) != 0;
+	align = item->style->align_self;
+	last = (item->style->last_baselines & 8u) != 0;
 	if (align == CSS_ALIGN_AUTO) {
-		align = box->style.align_items;
-		last = (box->style.last_baselines & 4u) != 0;
+		align = box->style->align_items;
+		last = (box->style->last_baselines & 4u) != 0;
 	}
 	if (align != CSS_ALIGN_BASELINE && !last)
 		return 0;
 
 	/* The central baseline of its first (or last) line, or its border box's left edge (a horizontal item's, whose last baseline is its right edge). */
 	found = 0;
-	if (item->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (item->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		found = layout_vertical_baseline(item, last, &baseline);
 	if (!found)
 		baseline = 0;
 	/* A horizontal item's baseline across is its border box's line-left edge (first) or line-right edge (last); an rtl column is laid out left-to-right and mirrored, so there they swap. */
-	if (!found && item->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    (last != 0) != (box->style.direction == CSS_DIRECTION_RTL))
+	if (!found && item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    (last != 0) != (box->style->direction == CSS_DIRECTION_RTL))
 		baseline = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
 	*before = item->margin[CSS_LEFT] + baseline;
 	*after = flex_cross_outer(item, 0) - *before;
-	*flush_right = (item->style.writing_mode == CSS_WRITING_VERTICAL_RL) != (last != 0);
-	if (item->style.writing_mode == CSS_WRITING_HORIZONTAL_TB)
+	*flush_right = (item->style->writing_mode == CSS_WRITING_VERTICAL_RL) != (last != 0);
+	if (item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		*flush_right = last != 0;
 
 	/* wrap-reverse runs the cross axis the other way, which turns every group round. */
-	if (box->style.flex_wrap == CSS_FLEX_WRAP_REVERSE)
+	if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
 		*flush_right = !*flush_right;
 	return 1;
 }
@@ -3090,7 +3090,7 @@ flex_column_has_vertical(
 	int right;
 
 	for (index = 0; index < count; index++) {
-		if (items[index].box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		if (items[index].box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 			continue;
 		if (flex_column_baseline(box, items[index].box, row, 0, &before, &after, &right))
 			return 1;

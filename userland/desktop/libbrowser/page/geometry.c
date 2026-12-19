@@ -275,12 +275,12 @@ page_grid_tracks(
 	tracks = box->grid_used_rows;
 	count = box->grid_used_row_count;
 	*leading = box->grid_leading_rows;
-	*repeats = box->style.row_repeat.count;
+	*repeats = box->style->row_repeat.count;
 	if (columns) {
 		tracks = box->grid_used_columns;
 		count = box->grid_used_column_count;
 		*leading = box->grid_leading_columns;
-		*repeats = box->style.column_repeat.count;
+		*repeats = box->style->column_repeat.count;
 	}
 
 	/* A subgrid axis reports how many tracks of its parent it spans. */
@@ -489,7 +489,7 @@ page_computed_style(
 	if (laid_out && !css_animation_is_off())
 		box = geometry_first_box(page, &element->node);
 	if (box != NULL) {
-		*style = box->style;
+		*style = *box->style;
 		return 0;
 	}
 
@@ -644,7 +644,7 @@ page_scroll_to(
 	/* A box an anchor places in the viewport chooses its position by what the viewport shows: the page is laid out again. */
 	if (moved && laid_out) {
 		for (index = 0; index < page->layout.sticky_count; index++) {
-			if (page->layout.sticky[index]->style.position == CSS_POSITION_FIXED && page->layout.sticky[index]->anchored) {
+			if (page->layout.sticky[index]->style->position == CSS_POSITION_FIXED && page->layout.sticky[index]->anchored) {
 				dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 				break;
 			}
@@ -734,7 +734,7 @@ geometry_tree_box(
 		box->padding_right = layout_to_px(first->padding[1]);
 		box->padding_bottom = layout_to_px(first->padding[2]);
 		box->padding_left = layout_to_px(first->padding[3]);
-		box->zoom = first->style.zoom_eff;
+		box->zoom = first->style->zoom_eff;
 		box->inset_known = first->used_inset_known;
 		box->inset[0] = layout_to_px(first->used_inset[0]);
 		box->inset[1] = layout_to_px(first->used_inset[1]);
@@ -745,10 +745,10 @@ geometry_tree_box(
 	/* What a block scrolls over. */
 	if (first != NULL && block && first->kind == LAYOUT_BLOCK) {
 		geometry_scroll_size(first, box);
-		box->scrolls = first->parent != NULL && (first->style.overflow_x == CSS_OVERFLOW_HIDDEN ||
-		    first->style.overflow_x == CSS_OVERFLOW_SCROLL || first->style.overflow_x == CSS_OVERFLOW_AUTO ||
-		    first->style.overflow_y == CSS_OVERFLOW_HIDDEN || first->style.overflow_y == CSS_OVERFLOW_SCROLL ||
-		    first->style.overflow_y == CSS_OVERFLOW_AUTO);
+		box->scrolls = first->parent != NULL && (first->style->overflow_x == CSS_OVERFLOW_HIDDEN ||
+		    first->style->overflow_x == CSS_OVERFLOW_SCROLL || first->style->overflow_x == CSS_OVERFLOW_AUTO ||
+		    first->style->overflow_y == CSS_OVERFLOW_HIDDEN || first->style->overflow_y == CSS_OVERFLOW_SCROLL ||
+		    first->style->overflow_y == CSS_OVERFLOW_AUTO);
 	}
 
 	/* Succeeded: the node has a box. */
@@ -861,12 +861,12 @@ geometry_overflow(
 		geometry_lines_overflow(box, left, top, right, bottom);
 		return;
 	}
-	items = box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID;
+	items = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		/* A box out of the flow counts when this box (being positioned) is where it is placed. */
 		if (child->out_of_flow &&
-		    (child->style.position != CSS_POSITION_ABSOLUTE || box->style.position == CSS_POSITION_STATIC))
+		    (child->style->position != CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_STATIC))
 			continue;
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK && child->kind != LAYOUT_REPLACED)
 			continue;
@@ -883,7 +883,7 @@ geometry_overflow(
 			y1 += child->margin[CSS_BOTTOM] > 0 ? child->margin[CSS_BOTTOM] : 0;
 		} else if (!child->out_of_flow && child->kind == LAYOUT_BLOCK) {
 			/* A block child's margin at the end sides is scrollable too. */
-			geometry_flows(&box->style, &flip_x, &flip_y);
+			geometry_flows(box->style, &flip_x, &flip_y);
 			if (flip_x)
 				x0 -= child->margin[CSS_LEFT] > 0 ? child->margin[CSS_LEFT] : 0;
 			else
@@ -966,13 +966,13 @@ geometry_scroll_size(
 	 * its main and cross axes (reversed ones scroll toward their starts
 	 * instead); a vertical flex container's overflow all counts.
 	 */
-	flex = first->style.display == CSS_DISPLAY_FLEX || first->style.display == CSS_DISPLAY_INLINE_FLEX;
+	flex = first->style->display == CSS_DISPLAY_FLEX || first->style->display == CSS_DISPLAY_INLINE_FLEX;
 	box->scroll_flip_x = 0;
 	box->scroll_flip_y = 0;
-	box->scroll_vertical = first->style.writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	box->scroll_vertical = first->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	if (!flex) {
 		/* The inline axis runs backward for rtl (and for sideways-lr, which is vertical-lr with its lines flowing upward). */
-		geometry_flows(&first->style, &box->scroll_flip_x, &box->scroll_flip_y);
+		geometry_flows(first->style, &box->scroll_flip_x, &box->scroll_flip_y);
 		if (box->scroll_flip_x)
 			right = pad_right;
 		else
@@ -981,15 +981,15 @@ geometry_scroll_size(
 			bottom = pad_bottom;
 		else
 			top = pad_top;
-	} else if (flex && first->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-		rtl = first->style.direction == CSS_DIRECTION_RTL;
-		wrap_reverse = first->style.flex_wrap == CSS_FLEX_WRAP_REVERSE;
-		if (first->style.flex_direction == CSS_FLEX_ROW || first->style.flex_direction == CSS_FLEX_ROW_REVERSE) {
-			reversed_x = rtl != (first->style.flex_direction == CSS_FLEX_ROW_REVERSE);
+	} else if (flex && first->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		rtl = first->style->direction == CSS_DIRECTION_RTL;
+		wrap_reverse = first->style->flex_wrap == CSS_FLEX_WRAP_REVERSE;
+		if (first->style->flex_direction == CSS_FLEX_ROW || first->style->flex_direction == CSS_FLEX_ROW_REVERSE) {
+			reversed_x = rtl != (first->style->flex_direction == CSS_FLEX_ROW_REVERSE);
 			reversed_y = wrap_reverse;
 		} else {
 			reversed_x = rtl != wrap_reverse;
-			reversed_y = first->style.flex_direction == CSS_FLEX_COLUMN_REVERSE;
+			reversed_y = first->style->flex_direction == CSS_FLEX_COLUMN_REVERSE;
 		}
 		box->scroll_flip_x = reversed_x;
 		box->scroll_flip_y = reversed_y;

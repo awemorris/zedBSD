@@ -90,7 +90,7 @@ layout_physical_mode(
 		return box->physical_style->writing_mode;
 
 	/* Succeeded: the box's own style is physical. */
-	return box->style.writing_mode;
+	return box->style->writing_mode;
 }
 
 /*
@@ -111,7 +111,7 @@ layout_logical_wanted(
 		return 0;
 
 	/* Otherwise its writing mode against the system it is laid out in. */
-	mode = logical_mode_of(&box->style);
+	mode = logical_mode_of(box->style);
 	if (mode == tree->logical_mode)
 		return 0;
 
@@ -120,14 +120,14 @@ layout_logical_wanted(
 	 * horizontal (orthogonal) items places its items in physical
 	 * coordinates.
 	 */
-	display = box->style.display;
+	display = box->style->display;
 	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID ||
 	    display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX)) {
 		/* A grid places its absolute children by its logical lines, so only its items count. */
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-			    !(child->style.position == CSS_POSITION_ABSOLUTE &&
+			if (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+			    !(child->style->position == CSS_POSITION_ABSOLUTE &&
 			    (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)))
 				return 0;
 		}
@@ -138,7 +138,7 @@ layout_logical_wanted(
 	 * own handling of their writing modes.
 	 */
 	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && box->parent != NULL && !box->out_of_flow) {
-		display = box->parent->style.display;
+		display = box->parent->style->display;
 		if ((display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID) && !logical_grid_orthogonal(box))
 			return 0;
 
@@ -161,8 +161,8 @@ logical_grid_orthogonal(
 	const struct layout_box *box)
 {
 	/* Only a vertical item of a horizontal grid is orthogonal to it. */
-	if (box->parent->style.writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-	    box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB)
+	if (box->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
 	/* Replaced and atomic items keep the grid's own handling. */
@@ -195,7 +195,7 @@ layout_logical(
 
 	/* The two systems: the parent's and the box's. */
 	outer = tree->logical_mode;
-	own = logical_mode_of(&box->style);
+	own = logical_mode_of(box->style);
 
 	/* A vertical box's domain gets its logical styles. */
 	if (logical_vertical(own)) {
@@ -286,7 +286,7 @@ logical_fits_content(
 	int align;
 
 	/* An inline size of its own is kept. */
-	if (box->style.width.unit != CSS_UNIT_AUTO)
+	if (box->style->width.unit != CSS_UNIT_AUTO)
 		return 0;
 
 	/* A replaced box has its own size. */
@@ -298,12 +298,12 @@ logical_fits_content(
 		return 1;
 
 	/* Grid items are sized by their containers (a flex item's inline size is its content's until the line stretches it). */
-	display = box->parent->style.display;
+	display = box->parent->style->display;
 	if (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID) {
 		/* A grid item stretches across its row when the row's size is known (its align-self is stretch, its physical height auto). */
-		align = box->style.align_self;
+		align = box->style->align_self;
 		if (align == CSS_ALIGN_AUTO || align == CSS_ALIGN_NORMAL)
-			align = box->parent->style.align_items;
+			align = box->parent->style->align_items;
 		if (align == CSS_ALIGN_NORMAL || align == CSS_ALIGN_AUTO || align == CSS_ALIGN_STRETCH)
 			return !room_definite;
 		return 1;
@@ -382,7 +382,7 @@ logical_convert(
 	kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
 	if (kept == NULL)
 		return ENOMEM;
-	memcpy(kept, &box->style, sizeof(*kept));
+	memcpy(kept, box->style, sizeof(*kept));
 
 	/* The kept style has tracks of its own, which the layout of the box does not write. */
 	error = layout_style_keep_tracks(tree, kept, box);
@@ -391,7 +391,7 @@ logical_convert(
 	box->physical_style = kept;
 
 	/* The logical one in its place (a max-content or min-content width measured in physical coordinates no longer holds). */
-	logical_style(&box->style, mode);
+	logical_style(box->style, mode);
 	box->max_content_known = 0;
 	box->min_content_known = 0;
 
@@ -401,13 +401,13 @@ logical_convert(
 	 * flex container (a column one aligns it along the inline axis).
 	 */
 	column = box->parent != NULL &&
-	    (box->parent->style.display == CSS_DISPLAY_FLEX || box->parent->style.display == CSS_DISPLAY_INLINE_FLEX) &&
-	    (box->parent->style.flex_direction == CSS_FLEX_COLUMN || box->parent->style.flex_direction == CSS_FLEX_COLUMN_REVERSE);
+	    (box->parent->style->display == CSS_DISPLAY_FLEX || box->parent->style->display == CSS_DISPLAY_INLINE_FLEX) &&
+	    (box->parent->style->flex_direction == CSS_FLEX_COLUMN || box->parent->style->flex_direction == CSS_FLEX_COLUMN_REVERSE);
 	if (logical_mode_of(kept) != mode && !column) {
-		if (box->style.align_self == CSS_ALIGN_SELF_START)
-			box->style.align_self = CSS_ALIGN_SELF_END;
-		else if (box->style.align_self == CSS_ALIGN_SELF_END)
-			box->style.align_self = CSS_ALIGN_SELF_START;
+		if (box->style->align_self == CSS_ALIGN_SELF_START)
+			box->style->align_self = CSS_ALIGN_SELF_END;
+		else if (box->style->align_self == CSS_ALIGN_SELF_END)
+			box->style->align_self = CSS_ALIGN_SELF_START;
 	}
 
 	/*
@@ -419,8 +419,8 @@ logical_convert(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->physical_style != NULL)
 			continue;
-		if (logical_mode_of(&child->style) != own &&
-		    (!logical_vertical(child->style.writing_mode) || !logical_vertical(own)))
+		if (logical_mode_of(child->style) != own &&
+		    (!logical_vertical(child->style->writing_mode) || !logical_vertical(own)))
 			continue;
 		error = logical_convert(tree, child, own);
 		if (error != 0)
@@ -866,7 +866,7 @@ logical_restore(
 	/* The box's own style. */
 	if (box->physical_style == NULL)
 		return;
-	memcpy(&box->style, box->physical_style, sizeof(box->style));
+	*box->style = *box->physical_style;
 
 	/* The box's tracks are its own copies again, with what the kept style had in them. */
 	layout_box_put_tracks(box, box->physical_style);

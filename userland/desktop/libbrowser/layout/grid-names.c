@@ -66,14 +66,14 @@ layout_grid_names(
 	column_first = 1;
 	row_first = 1;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		first = grid_names_axis(&box->style, 1, &child->style.grid_column);
+		first = grid_names_axis(box->style, 1, &child->style->grid_column);
 		if (box->subgrid_column_span > 0)
-			grid_names_clamp(&child->style.grid_column, box->subgrid_column_span + 1, child->out_of_flow);
+			grid_names_clamp(&child->style->grid_column, box->subgrid_column_span + 1, child->out_of_flow);
 		else if (!child->out_of_flow && first < column_first)
 			column_first = first;
-		first = grid_names_axis(&box->style, 0, &child->style.grid_row);
+		first = grid_names_axis(box->style, 0, &child->style->grid_row);
 		if (box->subgrid_row_span > 0)
-			grid_names_clamp(&child->style.grid_row, box->subgrid_row_span + 1, child->out_of_flow);
+			grid_names_clamp(&child->style->grid_row, box->subgrid_row_span + 1, child->out_of_flow);
 		else if (!child->out_of_flow && first < row_first)
 			row_first = first;
 	}
@@ -86,8 +86,8 @@ layout_grid_names(
 
 	/* What is still at or before line 0 is out of the grid: auto. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		grid_names_settle(&child->style.grid_column);
-		grid_names_settle(&child->style.grid_row);
+		grid_names_settle(&child->style->grid_column);
+		grid_names_settle(&child->style->grid_row);
 	}
 }
 
@@ -217,7 +217,7 @@ grid_names_prepend(
 	int index;
 
 	/* The axis. */
-	style = &box->style;
+	style = box->style;
 	tracks = box->own_rows;
 	track_count = &style->row_count;
 	repeat = &style->row_repeat;
@@ -260,9 +260,9 @@ grid_names_prepend(
 
 	/* Every definite line moves on as far. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		place = &child->style.grid_row;
+		place = &child->style->grid_row;
 		if (columns)
-			place = &child->style.grid_column;
+			place = &child->style->grid_column;
 		if (place->start != GRID_NAMES_AUTO)
 			place->start += count;
 		if (place->end != GRID_NAMES_AUTO)

@@ -21,6 +21,21 @@
 /* The alignment of every piece, enough for any scalar and a pointer. */
 #define ARENA_ALIGN		16U
 
+/*
+ * Under the address sanitizer every piece is a block of its own, exactly its
+ * size, so that a read or a write past its end is reported.
+ */
+#if defined(__SANITIZE_ADDRESS__)
+#define ARENA_EXACT	1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ARENA_EXACT	1
+#endif
+#endif
+#ifndef ARENA_EXACT
+#define ARENA_EXACT	0
+#endif
+
 static size_t arena_round(size_t size);
 static struct wb_arena_block *arena_add_block(struct wb_arena *arena, size_t size);
 
@@ -59,6 +74,13 @@ wb_arena_alloc(
 	/* Refuses a size whose rounding would overflow. */
 	if (size > (size_t)-1 - ARENA_ALIGN)
 		return NULL;
+#if ARENA_EXACT
+	/* A block of exactly the piece's size, which the piece fills. */
+	rounded = size;
+	block = arena_add_block(arena, size);
+	if (block == NULL)
+		return NULL;
+#else
 	rounded = arena_round(size);
 
 	/* Takes a new block when the newest one has no room left. */
@@ -68,6 +90,7 @@ wb_arena_alloc(
 		if (block == NULL)
 			return NULL;
 	}
+#endif
 
 	/* Carves the piece from the free end of the block. */
 	piece = (unsigned char *)block + arena_round(sizeof(*block)) + block->used;
@@ -207,10 +230,15 @@ arena_add_block(
 	size_t capacity;
 	size_t header;
 
+#if ARENA_EXACT
+	/* Under the sanitizer a block holds one piece and nothing beyond it. */
+	capacity = size;
+#else
 	/* A piece larger than a block gets a block of exactly its size. */
 	capacity = arena->block_size;
 	if (size > capacity)
 		capacity = size;
+#endif
 	header = arena_round(sizeof(*block));
 
 	/* Takes the block from the C library. */

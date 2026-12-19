@@ -380,7 +380,7 @@ page_place_caret(
 
 	/* The point from the text's start, as the text was scrolled. */
 	target = (layout_unit)x * LAYOUT_UNIT - control->content_x + control->scroll_x;
-	layout_font_of(&page->layout, &box->style, &font);
+	layout_font_of(&page->layout, box->style, &font);
 
 	/* The value, whose characters are measured one by one (a password's as bullets). */
 	wb_units_init(&value);

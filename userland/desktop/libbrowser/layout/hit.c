@@ -257,8 +257,8 @@ static int
 hit_is_items(
 	const struct layout_box *box)
 {
-	return box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID;
+	return box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
 }
 
 /* Finds the deepest block holding a point among a container's items, searching them from the last in order painting (order, then document order). */
@@ -286,11 +286,11 @@ hit_items(
 		best = NULL;
 		order = 0;
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (limit_set && (child == limit_child || child->style.order > limit_order || (child->style.order == limit_order && !hit_before(box, child, limit_child))))
+			if (limit_set && (child == limit_child || child->style->order > limit_order || (child->style->order == limit_order && !hit_before(box, child, limit_child))))
 				continue;
-			if (best == NULL || child->style.order > order || (child->style.order == order && hit_before(box, best, child))) {
+			if (best == NULL || child->style->order > order || (child->style->order == order && hit_before(box, best, child))) {
 				best = child;
-				order = child->style.order;
+				order = child->style->order;
 			}
 		}
 		if (best == NULL)
@@ -305,7 +305,7 @@ hit_items(
 			return NULL;
 		limit_set = 1;
 		limit_child = best;
-		limit_order = best->style.order;
+		limit_order = best->style->order;
 	}
 }
 
@@ -467,5 +467,5 @@ static int
 hit_target(
 	const struct layout_box *box)
 {
-	return box->style.pointer_events == 0 && box->style.visibility == 0;
+	return box->style->pointer_events == 0 && box->style->visibility == 0;
 }

@@ -63,6 +63,7 @@ static int position_walk(struct layout_tree *tree, struct layout_box *box, const
 static int position_place(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_place_once(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_place_fallbacks(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
+static void position_restore(struct layout_box *box, const struct layout_box *saved);
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
 static int position_aligned(int alignment);
 static int position_physical(int alignment, int rtl);
@@ -136,14 +137,14 @@ layout_position_box(
 		return 0;
 
 	/* The nearest ancestor that contains it, else the viewport's rectangle. */
-	containing.x = box->style.position == CSS_POSITION_FIXED ? tree->scroll_x : 0;
-	containing.y = box->style.position == CSS_POSITION_FIXED ? tree->scroll_y : 0;
+	containing.x = box->style->position == CSS_POSITION_FIXED ? tree->scroll_x : 0;
+	containing.y = box->style->position == CSS_POSITION_FIXED ? tree->scroll_y : 0;
 	containing.width = tree->viewport_width;
 	containing.height = tree->viewport_height;
 	containing.mode = CSS_WRITING_HORIZONTAL_TB;
 	containing.direction = CSS_DIRECTION_LTR;
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
-		if (box->style.position == CSS_POSITION_FIXED ? layout_contains_fixed(ancestor) : layout_contains_absolute(ancestor)) {
+		if (box->style->position == CSS_POSITION_FIXED ? layout_contains_fixed(ancestor) : layout_contains_absolute(ancestor)) {
 			position_padding_box(ancestor, &containing);
 			break;
 		}
@@ -238,13 +239,13 @@ layout_shrink_to_fit(
 
 	/* A box of the other orientation fits its content along its own inline axis when it is laid out. */
 	if (layout_logical_wanted(tree, box) &&
-	    (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)) {
+	    (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)) {
 		error = layout_block(tree, box, room);
 		return error;
 	}
 
 	/* A percentage is indefinite while an ancestor's intrinsic width is being measured. */
-	width = box->style.width;
+	width = box->style->width;
 	indefinite_percentage = tree->measuring != 0 && width.unit == CSS_UNIT_PERCENT;
 	if (width.unit != CSS_UNIT_AUTO && !indefinite_percentage) {
 		error = layout_block(tree, box, room);
@@ -252,16 +253,16 @@ layout_shrink_to_fit(
 	}
 
 	/* An aspect-ratio and a pixel height give an auto width (the height is the box-sizing box's, as the width would be). */
-	if (width.unit == CSS_UNIT_AUTO && !box->replaced && box->style.aspect_ratio > 0.0f && box->style.height.unit == CSS_UNIT_PX) {
+	if (width.unit == CSS_UNIT_AUTO && !box->replaced && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
 		layout_unit target;
 
 		/* The width the ratio gives, though a box that shows its overflow is no narrower than its content's least width. */
-		target = layout_from_px(box->style.height.value * box->style.aspect_ratio);
-		if (box->style.overflow_x == CSS_OVERFLOW_VISIBLE && box->style.overflow_y == CSS_OVERFLOW_VISIBLE) {
+		target = layout_from_px(box->style->height.value * box->style->aspect_ratio);
+		if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
 			layout_unit frame;
 
 			frame = 0;
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER) {
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
 				layout_box_model(box, room);
 				frame = position_frame(box);
 			}
@@ -271,29 +272,29 @@ layout_shrink_to_fit(
 			if (target - frame < minimum)
 				target = minimum + frame;
 		}
-		box->style.width.unit = CSS_UNIT_PX;
-		box->style.width.value = layout_to_px(target);
-		box->style.width.offset = 0;
+		box->style->width.unit = CSS_UNIT_PX;
+		box->style->width.value = layout_to_px(target);
+		box->style->width.offset = 0;
 		error = layout_block(tree, box, room);
-		box->style.width = width;
+		box->style->width = width;
 		return error;
 	}
 
 	/* An indefinite percentage behaves as auto only for this measurement. */
 	if (indefinite_percentage)
-		box->style.width.unit = CSS_UNIT_AUTO;
+		box->style->width.unit = CSS_UNIT_AUTO;
 
 	/* The content's width without a limit (the box's own max-width limits the result, not the content). */
-	maximum = box->style.max_width;
+	maximum = box->style->max_width;
 	if (maximum.unit == CSS_UNIT_PX) {
-		box->style.max_width.unit = CSS_UNIT_NONE;
+		box->style->max_width.unit = CSS_UNIT_NONE;
 		box->max_width_hidden = 1;
 	}
 	error = layout_max_content(tree, box, &content);
 	box->max_width_hidden = 0;
-	box->style.max_width = maximum;
+	box->style->max_width = maximum;
 	if (error != 0) {
-		box->style.width = width;
+		box->style->width = width;
 		return error;
 	}
 
@@ -308,7 +309,7 @@ layout_shrink_to_fit(
 	if (content > available) {
 		error = layout_min_content(tree, box, &minimum);
 		if (error != 0) {
-			box->style.width = width;
+			box->style->width = width;
 			return error;
 		}
 		content = available;
@@ -319,35 +320,35 @@ layout_shrink_to_fit(
 	}
 
 	/* An aspect-ratio carries a pixel minimum (or maximum) height over to the width. */
-	if (!box->replaced && box->style.aspect_ratio > 0.0f && box->style.height.unit == CSS_UNIT_AUTO) {
+	if (!box->replaced && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_AUTO) {
 		layout_unit transferred;
 		layout_unit frame_y;
 
 		frame_y = 0;
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		if (box->style.min_height.unit == CSS_UNIT_PX) {
-			transferred = (layout_unit)((float)(layout_from_px(box->style.min_height.value) - frame_y) * box->style.aspect_ratio);
+		if (box->style->min_height.unit == CSS_UNIT_PX) {
+			transferred = (layout_unit)((float)(layout_from_px(box->style->min_height.value) - frame_y) * box->style->aspect_ratio);
 			if (content < transferred)
 				content = transferred;
 		}
-		if (box->style.max_height.unit == CSS_UNIT_PX) {
-			transferred = (layout_unit)((float)(layout_from_px(box->style.max_height.value) - frame_y) * box->style.aspect_ratio);
+		if (box->style->max_height.unit == CSS_UNIT_PX) {
+			transferred = (layout_unit)((float)(layout_from_px(box->style->max_height.value) - frame_y) * box->style->aspect_ratio);
 			if (content > transferred)
 				content = transferred;
 		}
 	}
 
 	/* Under box-sizing: border-box the width given is the border box's. */
-	if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		content += position_frame(box);
 
 	/* The box is laid out at that width, given for this layout only. */
-	box->style.width.unit = CSS_UNIT_PX;
-	box->style.width.value = layout_to_px(content);
-	box->style.width.offset = 0;
+	box->style->width.unit = CSS_UNIT_PX;
+	box->style->width.value = layout_to_px(content);
+	box->style->width.offset = 0;
 	error = layout_block(tree, box, room);
-	box->style.width = width;
+	box->style->width = width;
 	if (error != 0)
 		return error;
 
@@ -473,9 +474,9 @@ layout_min_content(
 		return error;
 
 	/* A single-line row of flex items is as narrow as its items' min-content contributions side by side, whatever they would shrink to. */
-	if ((box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX) &&
-	    box->style.flex_wrap == CSS_FLEX_NOWRAP && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    (box->style.flex_direction == CSS_FLEX_ROW || box->style.flex_direction == CSS_FLEX_ROW_REVERSE)) {
+	if ((box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
+	    box->style->flex_wrap == CSS_FLEX_NOWRAP && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    (box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE)) {
 		struct layout_box *item;
 		layout_unit sum;
 		layout_unit least;
@@ -487,14 +488,14 @@ layout_min_content(
 		for (item = box->first_child; item != NULL; item = item->next) {
 			if (item->out_of_flow)
 				continue;
-			if (item->style.writing_mode != CSS_WRITING_HORIZONTAL_TB || item->grid_orthogonal)
+			if (item->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || item->grid_orthogonal)
 				return 0;
 			frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-			if (item->style.width.unit == CSS_UNIT_PX) {
-				least = layout_from_px(item->style.width.value);
-				if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (item->style->width.unit == CSS_UNIT_PX) {
+				least = layout_from_px(item->style->width.value);
+				if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					least -= frame;
-			} else if (item->style.width.unit == CSS_UNIT_AUTO) {
+			} else if (item->style->width.unit == CSS_UNIT_AUTO) {
 				error = layout_min_content(tree, item, &least);
 				if (error != 0)
 					return error;
@@ -504,8 +505,8 @@ layout_min_content(
 			sum += least + frame + item->margin[CSS_LEFT] + item->margin[CSS_RIGHT];
 			items++;
 		}
-		if (items > 1 && box->style.column_gap.unit == CSS_UNIT_PX)
-			sum += (layout_unit)(items - 1) * layout_from_px(box->style.column_gap.value);
+		if (items > 1 && box->style->column_gap.unit == CSS_UNIT_PX)
+			sum += (layout_unit)(items - 1) * layout_from_px(box->style->column_gap.value);
 		if (sum < *width)
 			*width = sum;
 	}
@@ -541,22 +542,22 @@ layout_narrowest(
 
 	/* What the measurement is made under, kept with its width. */
 	position_min_content_sizes(box, box->min_content_sizes);
-	box->min_content_sizing = box->style.box_sizing;
-	box->min_content_ratio = box->style.aspect_ratio;
+	box->min_content_sizing = box->style->box_sizing;
+	box->min_content_ratio = box->style->aspect_ratio;
 	box->min_content_containing = tree->containing_height;
 	box->min_content_definite = tree->containing_height_definite;
 	box->min_content_indefinite = box->height_indefinite;
 
 	/* Lay it out in zero room to take every allowed line break. */
 	box->min_content_known = 0;
-	given = box->style.width;
-	box->style.width.unit = CSS_UNIT_AUTO;
+	given = box->style->width;
+	box->style->width.unit = CSS_UNIT_AUTO;
 	tree->measuring++;
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, box, 0);
 	layout_context_end(tree, &context);
 	tree->measuring--;
-	box->style.width = given;
+	box->style->width = given;
 	if (error != 0)
 		return error;
 
@@ -580,11 +581,11 @@ position_min_content_sizes(
 	struct css_length *sizes)
 {
 	/* The five lengths, in a fixed order. */
-	sizes[0] = box->style.min_width;
-	sizes[1] = box->style.max_width;
-	sizes[2] = box->style.height;
-	sizes[3] = box->style.min_height;
-	sizes[4] = box->style.max_height;
+	sizes[0] = box->style->min_width;
+	sizes[1] = box->style->max_width;
+	sizes[2] = box->style->height;
+	sizes[3] = box->style->min_height;
+	sizes[4] = box->style->max_height;
 }
 
 /*
@@ -613,11 +614,11 @@ position_min_content_kept(
 
 	/* Whether the box's own height is indefinite, which matters only to a height it is given (by a length or a ratio). */
 	if (box->min_content_indefinite != box->height_indefinite &&
-	    (box->style.height.unit != CSS_UNIT_AUTO || box->style.aspect_ratio > 0.0f))
+	    (box->style->height.unit != CSS_UNIT_AUTO || box->style->aspect_ratio > 0.0f))
 		return 0;
-	if (box->min_content_sizing != box->style.box_sizing)
+	if (box->min_content_sizing != box->style->box_sizing)
 		return 0;
-	if (box->min_content_ratio != box->style.aspect_ratio)
+	if (box->min_content_ratio != box->style->aspect_ratio)
 		return 0;
 
 	/* Each of the sizes the measurement keeps. */
@@ -682,7 +683,7 @@ layout_content_width(
 	 * percentage of the width being measured is as wide as its image (a
 	 * control as its natural width), since that width is indefinite.
 	 */
-	if (box->replaced && box->style.width.unit == CSS_UNIT_PERCENT) {
+	if (box->replaced && box->style->width.unit == CSS_UNIT_PERCENT) {
 		if (box->image != NULL)
 			return (layout_unit)box->image->width * LAYOUT_UNIT;
 		return box->natural_width;
@@ -693,15 +694,15 @@ layout_content_width(
 		return box->width;
 
 	/* A grid or a table is as wide as its columns at their content's sizes (ws074-p072, ws074-p037). */
-	if (box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID)
+	if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)
 		return box->grid_content;
-	if (box->style.display == CSS_DISPLAY_TABLE || box->style.display == CSS_DISPLAY_INLINE_TABLE)
+	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE)
 		return box->grid_content;
 
 	/* A physical horizontal flex main axis is as wide as its items before they flexed. */
-	if ((box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX) &&
-	    ((box->style.flex_direction == CSS_FLEX_ROW || box->style.flex_direction == CSS_FLEX_ROW_REVERSE) !=
-	    (box->style.writing_mode == CSS_WRITING_VERTICAL_LR))) {
+	if ((box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
+	    ((box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE) !=
+	    (box->style->writing_mode == CSS_WRITING_VERTICAL_LR))) {
 		width = layout_flex_content_width(box);
 		return width;
 	}
@@ -749,9 +750,9 @@ layout_content_width(
 		if (child->out_of_flow)
 			continue;
 		width = child->width;
-		if (child->style.width.unit == CSS_UNIT_AUTO) {
+		if (child->style->width.unit == CSS_UNIT_AUTO) {
 			width = layout_content_width(child, depth + 1);
-		} else if (child->style.width.unit == CSS_UNIT_PERCENT) {
+		} else if (child->style->width.unit == CSS_UNIT_PERCENT) {
 			width = layout_content_width(child, depth + 1);
 		}
 
@@ -760,17 +761,17 @@ layout_content_width(
 		 * margin contributes zero to an intrinsic size; its resolved value
 		 * only places the child in the deliberately very wide measuring box.
 		 */
-		if (child->style.margin[CSS_LEFT].unit != CSS_UNIT_AUTO) {
+		if (child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO) {
 			/* In a right-to-left box the left margin took the room the box left over: its own value counts. */
-			if (box->style.direction == CSS_DIRECTION_RTL && child->floating == CSS_FLOAT_NONE && !child->atomic &&
-			    box->style.display != CSS_DISPLAY_FLEX && box->style.display != CSS_DISPLAY_INLINE_FLEX &&
-			    box->style.display != CSS_DISPLAY_GRID && box->style.display != CSS_DISPLAY_INLINE_GRID)
-				width += child->style.margin[CSS_LEFT].unit == CSS_UNIT_PX ? layout_from_px(child->style.margin[CSS_LEFT].value) : 0;
+			if (box->style->direction == CSS_DIRECTION_RTL && child->floating == CSS_FLOAT_NONE && !child->atomic &&
+			    box->style->display != CSS_DISPLAY_FLEX && box->style->display != CSS_DISPLAY_INLINE_FLEX &&
+			    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID)
+				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PX ? layout_from_px(child->style->margin[CSS_LEFT].value) : 0;
 			else
 				width += child->margin[CSS_LEFT];
 		}
 		width += position_frame(child);
-		if (child->style.margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
+		if (child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
 			width += child->margin[CSS_RIGHT];
 
 		/*
@@ -836,7 +837,7 @@ position_walk(
 		if (child->out_of_flow && child->placed_pass == tree->position_pass) {
 			/* An anchor of a box before it was placed for that box. */
 			error = 0;
-		} else if (child->out_of_flow && child->style.position == CSS_POSITION_FIXED) {
+		} else if (child->out_of_flow && child->style->position == CSS_POSITION_FIXED) {
 			error = position_place(tree, child, viewport);
 		} else if (child->out_of_flow) {
 			error = position_place(tree, child, inner);
@@ -875,7 +876,7 @@ position_place(
 	int error;
 
 	/* A fixed box without insets sits where the flow would put it in the viewport: at the scroll the tree was built for. */
-	if (box->style.position == CSS_POSITION_FIXED && !box->static_scrolled) {
+	if (box->style->position == CSS_POSITION_FIXED && !box->static_scrolled) {
 		box->static_x += tree->scroll_x;
 		box->static_y += tree->scroll_y;
 		box->static_scrolled = 1;
@@ -886,7 +887,7 @@ position_place(
 	if (error != 0)
 		return error;
 	box->anchor_hidden = layout_anchor_hides(tree, box) ||
-	    ((box->style.position_visibility & 4) != 0 && !position_fits(box, containing));
+	    ((box->style->position_visibility & 4) != 0 && !position_fits(box, containing));
 	return 0;
 }
 
@@ -935,7 +936,7 @@ position_place_fallbacks(
 	/* The box as it is, placed in this pass. */
 	box->placed_pass = tree->position_pass;
 	box->anchor_flip = 0;
-	if (box->style.position_try == NULL)
+	if (box->style->position_try == NULL)
 		return position_place_once(tree, box, containing);
 
 	/* Each pass starts from the style the box had before a fallback changed it. */
@@ -943,14 +944,14 @@ position_place_fallbacks(
 		box->try_base = wb_arena_alloc(&tree->arena, sizeof(*box->try_base));
 		if (box->try_base == NULL)
 			return ENOMEM;
-		*box->try_base = box->style;
+		*box->try_base = *box->style;
 
 		/* The base keeps tracks of its own: the layout writes the box's, and each pass starts from these. */
 		error = layout_style_keep_tracks(tree, box->try_base, box);
 		if (error != 0)
 			return error;
 	} else {
-		box->style = *box->try_base;
+		*box->style = *box->try_base;
 		layout_box_put_tracks(box, box->try_base);
 	}
 	saved = wb_arena_alloc(&tree->arena, sizeof(*saved));
@@ -958,8 +959,14 @@ position_place_fallbacks(
 		return ENOMEM;
 	*saved = *box;
 
+	/* The saved box has a copy of the style of its own, which the passes do not write. */
+	saved->style = wb_arena_alloc(&tree->arena, sizeof(*saved->style));
+	if (saved->style == NULL)
+		return ENOMEM;
+	*saved->style = *box->style;
+
 	/* The saved box keeps tracks of its own too, for the box to be put back from. */
-	error = layout_style_keep_tracks(tree, &saved->style, box);
+	error = layout_style_keep_tracks(tree, saved->style, box);
 	if (error != 0)
 		return error;
 	if (!position_remember)
@@ -969,15 +976,14 @@ position_place_fallbacks(
 	element = NULL;
 	if (box->node != NULL && box->node->type == DOM_ELEMENT)
 		element = (struct dom_element *)box->node;
-	key = position_try_key(&saved->style) ^ position_style_key(&saved->style);
+	key = position_try_key(saved->style) ^ position_style_key(saved->style);
 	if (element != NULL && element->anchor_last > 0 && element->anchor_last_key == key &&
-	    element->anchor_last <= saved->style.position_try->count && layout_anchor_try(tree, box, element->anchor_last - 1)) {
+	    element->anchor_last <= saved->style->position_try->count && layout_anchor_try(tree, box, element->anchor_last - 1)) {
 		error = position_place_once(tree, box, containing);
 		if (error != 0 || position_fits(box, containing))
 			return error;
 	}
-	*box = *saved;
-	layout_box_put_tracks(box, &saved->style);
+	position_restore(box, saved);
 	error = position_place_once(tree, box, containing);
 	if (error != 0 || position_fits(box, containing)) {
 		/* The base position fits: nothing is remembered. */
@@ -993,10 +999,9 @@ position_place_fallbacks(
 		order[entry] = entry;
 		metric[entry] = 0;
 	}
-	if (saved->style.position_try_order != 0) {
-		for (entry = 0; entry < saved->style.position_try->count; entry++) {
-			*box = *saved;
-			layout_box_put_tracks(box, &saved->style);
+	if (saved->style->position_try_order != 0) {
+		for (entry = 0; entry < saved->style->position_try->count; entry++) {
+			position_restore(box, saved);
 			metric[entry] = -1;
 			if (!layout_anchor_try(tree, box, entry))
 				continue;
@@ -1005,7 +1010,7 @@ position_place_fallbacks(
 				return error;
 			wide = box->imcb[1] - box->imcb[0];
 			high = box->imcb[3] - box->imcb[2];
-			switch (saved->style.position_try_order) {
+			switch (saved->style->position_try_order) {
 			case 1:
 				metric[entry] = wide;
 				break;
@@ -1022,17 +1027,16 @@ position_place_fallbacks(
 		}
 
 		/* A stable insertion sort, the largest first. */
-		for (entry = 1; entry < saved->style.position_try->count; entry++) {
+		for (entry = 1; entry < saved->style->position_try->count; entry++) {
 			item = order[entry];
 			for (other = entry; other > 0 && metric[order[other - 1]] < metric[item]; other--)
 				order[other] = order[other - 1];
 			order[other] = item;
 		}
 	}
-	for (index = 0; index < saved->style.position_try->count; index++) {
+	for (index = 0; index < saved->style->position_try->count; index++) {
 		entry = order[index];
-		*box = *saved;
-		layout_box_put_tracks(box, &saved->style);
+		position_restore(box, saved);
 		if (!layout_anchor_try(tree, box, entry))
 			continue;
 		error = position_place_once(tree, box, containing);
@@ -1047,15 +1051,31 @@ position_place_fallbacks(
 	}
 
 	/* None fits: the last that did when the list is the same, else the box as it was. */
-	*box = *saved;
-	layout_box_put_tracks(box, &saved->style);
+	position_restore(box, saved);
 	if (element != NULL && element->anchor_last > 0 && element->anchor_last_key == key &&
-	    element->anchor_last <= saved->style.position_try->count && layout_anchor_try(tree, box, element->anchor_last - 1))
+	    element->anchor_last <= saved->style->position_try->count && layout_anchor_try(tree, box, element->anchor_last - 1))
 		return position_place_once(tree, box, containing);
-	*box = *saved;
-	layout_box_put_tracks(box, &saved->style);
+	position_restore(box, saved);
 	box->anchor_flip = 0;
 	return position_place_once(tree, box, containing);
+}
+
+/* Puts a box back as it was saved: its fields, and its own copy of the style with the saved one's contents. */
+static void
+position_restore(
+	struct layout_box *box,
+	const struct layout_box *saved)
+{
+	struct css_style *own;
+
+	/* The box keeps the copy it owns; only the contents come back. */
+	own = box->style;
+	*box = *saved;
+	box->style = own;
+	*box->style = *saved->style;
+
+	/* The box's tracks are its own copies again, with what the saved style had in them. */
+	layout_box_put_tracks(box, saved->style);
 }
 
 /* Tells whether a scroll container is among a box's ancestors (its containing block then reaches its scrollable overflow). */
@@ -1068,7 +1088,7 @@ position_in_scroller(
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if (ancestor->parent == NULL)
 			break;
-		if (ancestor->style.overflow_x != CSS_OVERFLOW_VISIBLE || ancestor->style.overflow_y != CSS_OVERFLOW_VISIBLE)
+		if (ancestor->style->overflow_x != CSS_OVERFLOW_VISIBLE || ancestor->style->overflow_y != CSS_OVERFLOW_VISIBLE)
 			return 1;
 	}
 	return 0;
@@ -1270,7 +1290,7 @@ position_place_once(
 	}
 
 	/* A position-area makes an area of the grid around the anchor the containing block; anchor-center centers on the anchor. */
-	if (box->style.position_area >= 0)
+	if (box->style->position_area >= 0)
 		layout_anchor_area(tree, box, containing->mode, containing->direction,
 		    containing->x, containing->y, containing->width, containing->height);
 	layout_anchor_center(tree, box, containing->x, containing->y, containing->width, containing->height);
@@ -1298,15 +1318,15 @@ position_place_once(
 	}
 
 	/* The offsets that are not auto, against their containing block's size. */
-	offset = box->style.offset;
+	offset = box->style->offset;
 	has_left = position_offset(&offset[CSS_LEFT], area_width, &left);
 	has_right = position_offset(&offset[CSS_RIGHT], area_width, &right);
 	has_top = position_offset(&offset[CSS_TOP], area_height, &top);
 	has_bottom = position_offset(&offset[CSS_BOTTOM], area_height, &bottom);
 
 	/* Under a position-area an inset that is auto is zero when the size is auto: the box fills the area's edges. */
-	if (box->style.position_area >= 0 && box->cb_set) {
-		if (box->style.width.unit == CSS_UNIT_AUTO) {
+	if (box->style->position_area >= 0 && box->cb_set) {
+		if (box->style->width.unit == CSS_UNIT_AUTO) {
 			if (!has_left) {
 				has_left = 1;
 				left = 0;
@@ -1316,7 +1336,7 @@ position_place_once(
 				right = 0;
 			}
 		}
-		if (box->style.height.unit == CSS_UNIT_AUTO) {
+		if (box->style->height.unit == CSS_UNIT_AUTO) {
 			if (!has_top) {
 				has_top = 1;
 				top = 0;
@@ -1343,7 +1363,7 @@ position_place_once(
 
 	/* Both sides auto in a grid area: the box starts at its static position and has the area's end side of it. */
 	if (box->cb_set && !has_left && !has_right && !box->cb_left_auto && !box->cb_right_auto &&
-	    box->style.width.unit == CSS_UNIT_AUTO && box->static_x_align == CSS_ALIGN_AUTO) {
+	    box->style->width.unit == CSS_UNIT_AUTO && box->static_x_align == CSS_ALIGN_AUTO) {
 		if (box->static_x_from_right)
 			room = box->static_x - area_left;
 		else if (containing->direction == CSS_DIRECTION_LTR)
@@ -1354,15 +1374,15 @@ position_place_once(
 
 	/* Auto margins are zero unless both sides are set (they then center a box of a set width). */
 	if (!has_left || !has_right) {
-		if (box->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO) {
-			box->style.margin[CSS_LEFT].unit = CSS_UNIT_PX;
-			box->style.margin[CSS_LEFT].value = 0.0f;
+		if (box->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO) {
+			box->style->margin[CSS_LEFT].unit = CSS_UNIT_PX;
+			box->style->margin[CSS_LEFT].value = 0.0f;
 		}
 
 		/* The same on the right. */
-		if (box->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO) {
-			box->style.margin[CSS_RIGHT].unit = CSS_UNIT_PX;
-			box->style.margin[CSS_RIGHT].value = 0.0f;
+		if (box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO) {
+			box->style->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
+			box->style->margin[CSS_RIGHT].value = 0.0f;
 		}
 	}
 
@@ -1373,90 +1393,90 @@ position_place_once(
 	tree->containing_height_definite = 1;
 
 	/* A flex or grid container of an auto height between a top and a bottom lays its items out in that definite height. */
-	saved_style_height = box->style.height;
-	saved_sizing = box->style.box_sizing;
+	saved_style_height = box->style->height;
+	saved_sizing = box->style->box_sizing;
 	width_converted = 0;
-	if (box->style.height.unit == CSS_UNIT_AUTO && has_top && has_bottom &&
-	    (box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID)) {
+	if (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom &&
+	    (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)) {
 		layout_box_model(box, area_width);
 		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
 		    box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
 		if (height < 0)
 			height = 0;
-		box->style.height.unit = CSS_UNIT_PX;
-		box->style.height.value = layout_to_px(height);
-		box->style.height.offset = 0;
+		box->style->height.unit = CSS_UNIT_PX;
+		box->style->height.value = layout_to_px(height);
+		box->style->height.offset = 0;
 
 		/* The box now sizes its content: a border-box width is the content width less the frame. */
 		if (saved_sizing == CSS_BOX_SIZING_BORDER) {
 			frame_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-			saved_box_width = box->style.width;
-			saved_box_min_width = box->style.min_width;
-			saved_box_min_height = box->style.min_height;
+			saved_box_width = box->style->width;
+			saved_box_min_width = box->style->min_width;
+			saved_box_min_height = box->style->min_height;
 			width_converted = 1;
-			if (box->style.width.unit == CSS_UNIT_PX)
-				box->style.width.value -= layout_to_px(frame_width);
-			if (box->style.width.unit == CSS_UNIT_PX && box->style.width.value < 0)
-				box->style.width.value = 0;
-			if (box->style.min_width.unit == CSS_UNIT_PX)
-				box->style.min_width.value -= layout_to_px(frame_width);
-			if (box->style.min_height.unit == CSS_UNIT_PX)
-				box->style.min_height.value -= layout_to_px(frame_height);
+			if (box->style->width.unit == CSS_UNIT_PX)
+				box->style->width.value -= layout_to_px(frame_width);
+			if (box->style->width.unit == CSS_UNIT_PX && box->style->width.value < 0)
+				box->style->width.value = 0;
+			if (box->style->min_width.unit == CSS_UNIT_PX)
+				box->style->min_width.value -= layout_to_px(frame_width);
+			if (box->style->min_height.unit == CSS_UNIT_PX)
+				box->style->min_height.value -= layout_to_px(frame_height);
 		}
-		box->style.box_sizing = CSS_BOX_SIZING_CONTENT;
+		box->style->box_sizing = CSS_BOX_SIZING_CONTENT;
 	}
 
 	/* An orthogonal box between a left and a right (or a top and a bottom) fills the room with its block (inline) size. */
-	saved_width = width_converted ? saved_box_width : box->style.width;
-	saved_orthogonal_height = box->style.height;
+	saved_width = width_converted ? saved_box_width : box->style->width;
+	saved_orthogonal_height = box->style->height;
 	saved_width_sizing = -1;
-	if (!box->replaced && (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) &&
-	    ((box->style.width.unit == CSS_UNIT_AUTO && has_left && has_right) ||
-	    (box->style.height.unit == CSS_UNIT_AUTO && has_top && has_bottom)) &&
+	if (!box->replaced && (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) &&
+	    ((box->style->width.unit == CSS_UNIT_AUTO && has_left && has_right) ||
+	    (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom)) &&
 	    layout_logical_wanted(tree, box)) {
 		layout_box_model(box, area_width);
-		saved_width_sizing = box->style.box_sizing;
-		box->style.box_sizing = CSS_BOX_SIZING_CONTENT;
-		if (box->style.width.unit == CSS_UNIT_AUTO && has_left && has_right) {
+		saved_width_sizing = box->style->box_sizing;
+		box->style->box_sizing = CSS_BOX_SIZING_CONTENT;
+		if (box->style->width.unit == CSS_UNIT_AUTO && has_left && has_right) {
 			content = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
 			    box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
 			if (content < 0)
 				content = 0;
-			box->style.width.unit = CSS_UNIT_PX;
-			box->style.width.value = layout_to_px(content);
-			box->style.width.offset = 0;
+			box->style->width.unit = CSS_UNIT_PX;
+			box->style->width.value = layout_to_px(content);
+			box->style->width.offset = 0;
 		}
-		if (box->style.height.unit == CSS_UNIT_AUTO && has_top && has_bottom) {
+		if (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom) {
 			content = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] - box->border[CSS_TOP] -
 			    box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
 			if (content < 0)
 				content = 0;
-			box->style.height.unit = CSS_UNIT_PX;
-			box->style.height.value = layout_to_px(content);
-			box->style.height.offset = 0;
+			box->style->height.unit = CSS_UNIT_PX;
+			box->style->height.value = layout_to_px(content);
+			box->style->height.offset = 0;
 		}
 	}
 
 	/* A width set, or both sides set, lays the box out in that room; otherwise it shrinks to fit. */
-	if (box->style.width.unit != CSS_UNIT_AUTO || (has_left && has_right)) {
+	if (box->style->width.unit != CSS_UNIT_AUTO || (has_left && has_right)) {
 		/* A percentage width is of the containing block, not of the room between the offsets. */
 		error = layout_block(tree, box,
-		    box->style.width.unit == CSS_UNIT_PERCENT ? area_width : room);
+		    box->style->width.unit == CSS_UNIT_PERCENT ? area_width : room);
 	} else {
 		error = layout_shrink_to_fit(tree, box, room);
 	}
-	box->style.height = saved_style_height;
-	box->style.box_sizing = saved_sizing;
-	box->style.width = saved_width;
+	box->style->height = saved_style_height;
+	box->style->box_sizing = saved_sizing;
+	box->style->width = saved_width;
 	if (width_converted) {
-		box->style.min_width = saved_box_min_width;
-		box->style.min_height = saved_box_min_height;
+		box->style->min_width = saved_box_min_width;
+		box->style->min_height = saved_box_min_height;
 	}
-	box->style.height = saved_orthogonal_height;
+	box->style->height = saved_orthogonal_height;
 	if (saved_width_sizing >= 0)
-		box->style.box_sizing = saved_width_sizing;
+		box->style->box_sizing = saved_width_sizing;
 	tree->containing_height = saved_height;
 	tree->containing_height_definite = saved_definite;
 
@@ -1465,7 +1485,7 @@ position_place_once(
 		return error;
 
 	/* A height left auto between a top and a bottom fills the room between them. */
-	if (box->style.height.unit == CSS_UNIT_AUTO && has_top && has_bottom) {
+	if (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom) {
 		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
 		    box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
 		if (height < 0)
@@ -1477,13 +1497,13 @@ position_place_once(
 
 	/* Horizontally: from the left, from the right, or where it would have been. */
 	frame = position_frame(box);
-	if (has_left && has_right && box->style.width.unit != CSS_UNIT_AUTO &&
-	    position_aligned(position_physical(box->style.justify_self, box->style.direction == CSS_DIRECTION_RTL))) {
+	if (has_left && has_right && box->style->width.unit != CSS_UNIT_AUTO &&
+	    position_aligned(position_physical(box->style->justify_self, box->style->direction == CSS_DIRECTION_RTL))) {
 		/* Both insets set and a width that does not stretch: justify-self aligns the box between them. */
-		x = position_align(position_physical(box->style.justify_self, box->style.direction == CSS_DIRECTION_RTL),
+		x = position_align(position_physical(box->style->justify_self, box->style->direction == CSS_DIRECTION_RTL),
 		    area_left + left, area_left + area_width - right,
 		    box->margin[CSS_LEFT], box->margin[CSS_RIGHT], box->width + frame);
-	} else if (has_left && has_right && box->style.width.unit != CSS_UNIT_AUTO && containing->direction == CSS_DIRECTION_RTL &&
+	} else if (has_left && has_right && box->style->width.unit != CSS_UNIT_AUTO && containing->direction == CSS_DIRECTION_RTL &&
 	    !box->area_inset_x) {
 		/* Over-constrained in a right-to-left containing block: the left inset is ignored. */
 		x = area_left + area_width - right - box->margin[CSS_RIGHT] - (box->width + frame);
@@ -1552,14 +1572,14 @@ placed_x:
 	}
 
 	/* Auto margins down take the room between both insets for a box of a height (centering it when both are auto). */
-	if (has_top && has_bottom && box->style.height.unit != CSS_UNIT_AUTO && !position_aligned(box->style.align_self) &&
-	    (box->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO || box->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)) {
+	if (has_top && has_bottom && box->style->height.unit != CSS_UNIT_AUTO && !position_aligned(box->style->align_self) &&
+	    (box->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || box->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)) {
 		layout_unit free_room;
 		int auto_top;
 		int auto_bottom;
 
-		auto_top = box->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO;
-		auto_bottom = box->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
+		auto_top = box->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO;
+		auto_bottom = box->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
 		free_room = area_height - top - bottom - position_outer_height(box) - (auto_top ? 0 : box->margin[CSS_TOP]) -
 		    (auto_bottom ? 0 : box->margin[CSS_BOTTOM]);
 		if (free_room < 0)
@@ -1575,8 +1595,8 @@ placed_x:
 	}
 
 	/* Vertically: from the top, from the bottom, or where it would have been. */
-	if (has_top && has_bottom && box->style.height.unit != CSS_UNIT_AUTO && position_aligned(box->style.align_self)) {
-		y = position_align(box->style.align_self, area_top + top, area_top + area_height - bottom,
+	if (has_top && has_bottom && box->style->height.unit != CSS_UNIT_AUTO && position_aligned(box->style->align_self)) {
+		y = position_align(box->style->align_self, area_top + top, area_top + area_height - bottom,
 		    box->margin[CSS_TOP], box->margin[CSS_BOTTOM], position_outer_height(box));
 	} else if (has_top && !box->area_inset_y) {
 		y = area_top + top + box->margin[CSS_TOP];
@@ -1636,7 +1656,7 @@ placed_x:
 
 	/* A box that scrolls with the document makes it tall enough to hold it. */
 	bottom_edge = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
-	if (box->style.position != CSS_POSITION_FIXED && bottom_edge > tree->document_height)
+	if (box->style->position != CSS_POSITION_FIXED && bottom_edge > tree->document_height)
 		tree->document_height = bottom_edge;
 
 	/* Succeeded: the box is placed. */
@@ -1698,7 +1718,7 @@ position_padding_box(
 	block->y = box->y + box->border[CSS_TOP];
 	block->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	block->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	style = box->physical_style != NULL ? box->physical_style : &box->style;
+	style = box->physical_style != NULL ? box->physical_style : box->style;
 	block->mode = position_area_mode(style);
 	block->direction = style->direction;
 }
@@ -1778,10 +1798,10 @@ position_collect(
 	/* The items of a flex or grid container stack in their order-modified document order. */
 	ordered = NULL;
 	count = 0;
-	if (box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID) {
+	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->style.order != 0 && !child->out_of_flow)
+			if (child->style->order != 0 && !child->out_of_flow)
 				break;
 		}
 		if (child != NULL) {
@@ -1795,7 +1815,7 @@ position_collect(
 				for (child = box->first_child; child != NULL; child = child->next) {
 					/* A box out of the flow is no item: its order does not count. */
 					for (place = count; place > 0 &&
-					    (ordered[place - 1U]->out_of_flow ? 0 : ordered[place - 1U]->style.order) > (child->out_of_flow ? 0 : child->style.order); place--)
+					    (ordered[place - 1U]->out_of_flow ? 0 : ordered[place - 1U]->style->order) > (child->out_of_flow ? 0 : child->style->order); place--)
 						ordered[place] = ordered[place - 1U];
 					ordered[place] = child;
 					count++;
@@ -1814,8 +1834,8 @@ position_collect(
 		if (child->anchor_hidden)
 			continue;
 		positioned = layout_is_layered(child);
-		child_z = child->style.z_index;
-		if (child->style.z_index_auto)
+		child_z = child->style->z_index;
+		if (child->style->z_index_auto)
 			child_z = 0;
 		child_constrained = constrained;
 		child_outer_z = outer_z;
@@ -1831,7 +1851,7 @@ position_collect(
 			}
 
 			/* The first explicit z-index contains all the levels below it. */
-			if (!constrained && !child->style.z_index_auto) {
+			if (!constrained && !child->style->z_index_auto) {
 				child_constrained = 1;
 				child_outer_z = child_z;
 			}

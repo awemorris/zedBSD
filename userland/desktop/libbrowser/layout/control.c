@@ -78,15 +78,15 @@ layout_control_measure(
 
 	/* A checkbox or a radio button is a small square that stands on the baseline. */
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
-		box->natural_width = layout_from_px((float)CONTROL_CHECK_SIZE * box->style.zoom_eff);
-		box->natural_height = layout_from_px((float)CONTROL_CHECK_SIZE * box->style.zoom_eff);
+		box->natural_width = layout_from_px((float)CONTROL_CHECK_SIZE * box->style->zoom_eff);
+		box->natural_height = layout_from_px((float)CONTROL_CHECK_SIZE * box->style->zoom_eff);
 		box->has_baseline = 0;
 		return 0;
 	}
 
 	/* The text's font, its line and where its baseline is in the line. */
-	layout_font_of(tree, &box->style, &font);
-	error = layout_control_line(tree->text, &box->style, &line, &ascent);
+	layout_font_of(tree, box->style, &font);
+	error = layout_control_line(tree->text, box->style, &line, &ascent);
 	if (error != 0)
 		return error;
 

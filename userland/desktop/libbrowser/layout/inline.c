@@ -144,37 +144,37 @@ layout_inline(
 	int error;
 
 	/* Bounded text-only vertical blocks map logical lines to physical axes. */
-	rl_non_grid = box->style.width.unit == CSS_UNIT_PX &&
-	    box->style.height.unit == CSS_UNIT_PX &&
-	    box->style.box_sizing == CSS_BOX_SIZING_CONTENT &&
+	rl_non_grid = box->style->width.unit == CSS_UNIT_PX &&
+	    box->style->height.unit == CSS_UNIT_PX &&
+	    box->style->box_sizing == CSS_BOX_SIZING_CONTENT &&
 	    (box->parent == NULL ||
-	    (box->parent->style.display != CSS_DISPLAY_GRID &&
-	    box->parent->style.display != CSS_DISPLAY_INLINE_GRID));
+	    (box->parent->style->display != CSS_DISPLAY_GRID &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID));
 	rl_fixed_grid = box->parent != NULL &&
-	    box->parent->style.display == CSS_DISPLAY_INLINE_GRID &&
-	    (box->parent->style.writing_mode == CSS_WRITING_VERTICAL_RL ||
-	    ((box->parent->style.writing_mode == CSS_WRITING_VERTICAL_LR ||
-	    box->parent->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) &&
+	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID &&
+	    (box->parent->style->writing_mode == CSS_WRITING_VERTICAL_RL ||
+	    ((box->parent->style->writing_mode == CSS_WRITING_VERTICAL_LR ||
+	    box->parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) &&
 	    box->out_of_flow && inline_vertical_absolute_grid(box))) &&
-	    box->parent->style.column_count != 0 &&
-	    box->parent->style.row_count != 0;
+	    box->parent->style->column_count != 0 &&
+	    box->parent->style->row_count != 0;
 	rl_orthogonal = box->grid_orthogonal && !box->out_of_flow;
 	rl_auto_grid = box->parent != NULL &&
-	    box->parent->style.display == CSS_DISPLAY_INLINE_GRID &&
-	    box->parent->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-	    box->parent->style.column_count == 0 &&
-	    box->parent->style.row_count == 0 &&
-	    box->parent->style.width.unit == CSS_UNIT_PX &&
-	    box->parent->style.height.unit == CSS_UNIT_PX &&
-	    box->style.height.unit == CSS_UNIT_PX;
-	vertical = (box->style.writing_mode == CSS_WRITING_VERTICAL_LR ||
-	    (box->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
+	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID &&
+	    box->parent->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+	    box->parent->style->column_count == 0 &&
+	    box->parent->style->row_count == 0 &&
+	    box->parent->style->width.unit == CSS_UNIT_PX &&
+	    box->parent->style->height.unit == CSS_UNIT_PX &&
+	    box->style->height.unit == CSS_UNIT_PX;
+	vertical = (box->style->writing_mode == CSS_WRITING_VERTICAL_LR ||
+	    (box->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
 	    (rl_non_grid || rl_fixed_grid || rl_auto_grid || rl_orthogonal))) &&
-	    (box->style.direction == CSS_DIRECTION_LTR ||
-	    (box->style.direction == CSS_DIRECTION_RTL && box->out_of_flow &&
+	    (box->style->direction == CSS_DIRECTION_LTR ||
+	    (box->style->direction == CSS_DIRECTION_RTL && box->out_of_flow &&
 	    inline_vertical_absolute_grid(box))) &&
-	    (box->style.text_align == CSS_TEXT_ALIGN_START || box->style.text_align == CSS_TEXT_ALIGN_LEFT) &&
-	    inline_vertical_simple(box, 0, box->style.writing_mode, box->style.direction);
+	    (box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_LEFT) &&
+	    inline_vertical_simple(box, 0, box->style->writing_mode, box->style->direction);
 
 	/* The floats among the content go to their sides first. */
 	floor = 0;
@@ -223,7 +223,7 @@ layout_inline(
 	wb_vector_release(&cutter.pieces);
 	if (error != 0)
 		return error;
-	if (vertical && box->style.writing_mode == CSS_WRITING_VERTICAL_RL) {
+	if (vertical && box->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
 		/* The first block-axis line starts at the physical right edge. */
 		for (index = 0; index < box->line_count; index++)
 			box->lines[index].y = box->width - box->lines[index].y - box->lines[index].height;
@@ -257,66 +257,66 @@ inline_vertical_absolute_grid(
 	horizontal_auto_rl = 0;
 	framed_child = 0;
 	framed_parent = 0;
-	if (parent == NULL || box->style.position != CSS_POSITION_ABSOLUTE ||
-	    (box->style.width.unit != CSS_UNIT_AUTO &&
-	    box->style.width.unit != CSS_UNIT_PX) ||
-	    box->style.height.unit != CSS_UNIT_AUTO ||
-	    box->style.box_sizing != CSS_BOX_SIZING_CONTENT ||
-	    parent->style.position != CSS_POSITION_RELATIVE ||
-	    parent->style.display != CSS_DISPLAY_INLINE_GRID ||
-	    (parent->style.direction != CSS_DIRECTION_LTR &&
-	    !(parent->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    parent->style.direction == CSS_DIRECTION_RTL)) ||
-	    parent->style.column_count == 0 || parent->style.row_count == 0 ||
-	    parent->style.column_gap.value != 0 || parent->style.row_gap.value != 0)
+	if (parent == NULL || box->style->position != CSS_POSITION_ABSOLUTE ||
+	    (box->style->width.unit != CSS_UNIT_AUTO &&
+	    box->style->width.unit != CSS_UNIT_PX) ||
+	    box->style->height.unit != CSS_UNIT_AUTO ||
+	    box->style->box_sizing != CSS_BOX_SIZING_CONTENT ||
+	    parent->style->position != CSS_POSITION_RELATIVE ||
+	    parent->style->display != CSS_DISPLAY_INLINE_GRID ||
+	    (parent->style->direction != CSS_DIRECTION_LTR &&
+	    !(parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    parent->style->direction == CSS_DIRECTION_RTL)) ||
+	    parent->style->column_count == 0 || parent->style->row_count == 0 ||
+	    parent->style->column_gap.value != 0 || parent->style->row_gap.value != 0)
 		return 0;
-	if (parent->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	if (parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		/* A definite horizontal Grid row can bound one vertical absolute run. */
-		horizontal_lr = box->style.writing_mode == CSS_WRITING_VERTICAL_LR &&
-		    box->style.grid_column.start == 1 &&
-		    box->style.grid_column.end == 2 &&
-		    box->style.offset[CSS_LEFT].unit == CSS_UNIT_PX &&
-		    box->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO;
-		horizontal_rl = box->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-		    box->style.grid_column.start == 2 &&
-		    box->style.grid_column.end == 3 &&
-		    box->style.offset[CSS_RIGHT].unit == CSS_UNIT_PX &&
-		    box->style.offset[CSS_LEFT].unit == CSS_UNIT_AUTO;
-		horizontal_rtl = box->style.writing_mode ==
-		    (parent->style.direction == CSS_DIRECTION_RTL ?
+		horizontal_lr = box->style->writing_mode == CSS_WRITING_VERTICAL_LR &&
+		    box->style->grid_column.start == 1 &&
+		    box->style->grid_column.end == 2 &&
+		    box->style->offset[CSS_LEFT].unit == CSS_UNIT_PX &&
+		    box->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+		horizontal_rl = box->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+		    box->style->grid_column.start == 2 &&
+		    box->style->grid_column.end == 3 &&
+		    box->style->offset[CSS_RIGHT].unit == CSS_UNIT_PX &&
+		    box->style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO;
+		horizontal_rtl = box->style->writing_mode ==
+		    (parent->style->direction == CSS_DIRECTION_RTL ?
 		    CSS_WRITING_VERTICAL_RL : CSS_WRITING_VERTICAL_LR) &&
-		    box->style.direction == CSS_DIRECTION_RTL &&
-		    box->style.grid_column.start == 2 &&
-		    box->style.grid_column.end == 3 &&
-		    box->style.grid_row.start == 2 && box->style.grid_row.end == 3 &&
-		    box->style.offset[CSS_LEFT].unit == CSS_UNIT_PX &&
-		    box->style.offset[CSS_TOP].unit == CSS_UNIT_PX &&
-		    box->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO;
-		horizontal_auto = box->style.writing_mode == CSS_WRITING_VERTICAL_LR &&
-		    box->style.grid_column.start == 1 &&
-		    box->style.grid_column.end == 2 &&
-		    box->style.grid_row.start == 1 &&
-		    box->style.grid_row.end == 2 &&
-		    box->style.offset[CSS_LEFT].unit == CSS_UNIT_AUTO &&
-		    box->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO &&
-		    box->style.offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
-		    box->style.offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
-		horizontal_auto_rl = box->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-		    box->style.grid_column.start == 2 &&
-		    box->style.grid_column.end == 3 &&
-		    box->style.grid_row.start == 1 &&
-		    box->style.grid_row.end == 2 &&
-		    box->style.offset[CSS_LEFT].unit == CSS_UNIT_AUTO &&
-		    box->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO &&
-		    box->style.offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
-		    box->style.offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
+		    box->style->direction == CSS_DIRECTION_RTL &&
+		    box->style->grid_column.start == 2 &&
+		    box->style->grid_column.end == 3 &&
+		    box->style->grid_row.start == 2 && box->style->grid_row.end == 3 &&
+		    box->style->offset[CSS_LEFT].unit == CSS_UNIT_PX &&
+		    box->style->offset[CSS_TOP].unit == CSS_UNIT_PX &&
+		    box->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+		horizontal_auto = box->style->writing_mode == CSS_WRITING_VERTICAL_LR &&
+		    box->style->grid_column.start == 1 &&
+		    box->style->grid_column.end == 2 &&
+		    box->style->grid_row.start == 1 &&
+		    box->style->grid_row.end == 2 &&
+		    box->style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO &&
+		    box->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO &&
+		    box->style->offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
+		    box->style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
+		horizontal_auto_rl = box->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+		    box->style->grid_column.start == 2 &&
+		    box->style->grid_column.end == 3 &&
+		    box->style->grid_row.start == 1 &&
+		    box->style->grid_row.end == 2 &&
+		    box->style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO &&
+		    box->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO &&
+		    box->style->offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
+		    box->style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
 		if ((!horizontal_lr && !horizontal_rl && !horizontal_rtl &&
 		    !horizontal_auto && !horizontal_auto_rl) ||
-		    parent->style.column_count != 2 || parent->style.row_count != 2 ||
-		    (!horizontal_rtl && (box->style.direction != parent->style.direction ||
-		    box->style.grid_row.start != 1 || box->style.grid_row.end != 2 ||
-		    box->style.offset[CSS_TOP].unit != CSS_UNIT_AUTO)) ||
-		    box->style.offset[CSS_BOTTOM].unit != CSS_UNIT_AUTO)
+		    parent->style->column_count != 2 || parent->style->row_count != 2 ||
+		    (!horizontal_rtl && (box->style->direction != parent->style->direction ||
+		    box->style->grid_row.start != 1 || box->style->grid_row.end != 2 ||
+		    box->style->offset[CSS_TOP].unit != CSS_UNIT_AUTO)) ||
+		    box->style->offset[CSS_BOTTOM].unit != CSS_UNIT_AUTO)
 			return 0;
 
 		/* A framed vertical child can still use the row's inline room. */
@@ -336,36 +336,36 @@ inline_vertical_absolute_grid(
 			    !horizontal_auto && !horizontal_auto_rl)
 				return 0;
 		}
-	} else if (parent->style.writing_mode != box->style.writing_mode &&
-	    !((parent->style.writing_mode == CSS_WRITING_VERTICAL_LR &&
-	    box->style.writing_mode == CSS_WRITING_VERTICAL_RL) ||
-	    (parent->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-	    box->style.writing_mode == CSS_WRITING_VERTICAL_LR))) {
+	} else if (parent->style->writing_mode != box->style->writing_mode &&
+	    !((parent->style->writing_mode == CSS_WRITING_VERTICAL_LR &&
+	    box->style->writing_mode == CSS_WRITING_VERTICAL_RL) ||
+	    (parent->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+	    box->style->writing_mode == CSS_WRITING_VERTICAL_LR))) {
 		return 0;
 	}
-	if (parent->style.writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-	    parent->style.writing_mode != box->style.writing_mode &&
-	    (parent->style.column_count != 2 || parent->style.row_count != 2 ||
-	    box->style.direction != CSS_DIRECTION_LTR))
+	if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    parent->style->writing_mode != box->style->writing_mode &&
+	    (parent->style->column_count != 2 || parent->style->row_count != 2 ||
+	    box->style->direction != CSS_DIRECTION_LTR))
 		return 0;
-	if (box->style.direction == CSS_DIRECTION_RTL &&
-	    !(parent->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    (horizontal_rtl || (parent->style.direction == CSS_DIRECTION_RTL &&
+	if (box->style->direction == CSS_DIRECTION_RTL &&
+	    !(parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    (horizontal_rtl || (parent->style->direction == CSS_DIRECTION_RTL &&
 	    (horizontal_lr || horizontal_rl || horizontal_auto ||
 	    horizontal_auto_rl)))) &&
-	    (parent->style.writing_mode != box->style.writing_mode ||
-	    parent->style.column_count != 2 || parent->style.row_count != 2))
+	    (parent->style->writing_mode != box->style->writing_mode ||
+	    parent->style->column_count != 2 || parent->style->row_count != 2))
 		return 0;
 
 	/* No percentage or flexible track can provide a definite inline room. */
-	for (index = 0; index < parent->style.column_count; index++) {
-		if (parent->style.columns[index].kind != CSS_TRACK_LENGTH ||
-		    parent->style.columns[index].size.unit != CSS_UNIT_PX)
+	for (index = 0; index < parent->style->column_count; index++) {
+		if (parent->style->columns[index].kind != CSS_TRACK_LENGTH ||
+		    parent->style->columns[index].size.unit != CSS_UNIT_PX)
 			return 0;
 	}
-	for (index = 0; index < parent->style.row_count; index++) {
-		if (parent->style.rows[index].kind != CSS_TRACK_LENGTH ||
-		    parent->style.rows[index].size.unit != CSS_UNIT_PX)
+	for (index = 0; index < parent->style->row_count; index++) {
+		if (parent->style->rows[index].kind != CSS_TRACK_LENGTH ||
+		    parent->style->rows[index].size.unit != CSS_UNIT_PX)
 			return 0;
 	}
 
@@ -392,7 +392,7 @@ inline_vertical_simple(
 		return 0;
 
 	/* Upright orientation and non-Latin shaping need a different glyph path. */
-	if (box->style.text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
+	if (box->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
 		return 0;
 	if (box->kind == LAYOUT_TEXT) {
 		for (index = 0; index < box->text_length; index++) {
@@ -411,8 +411,8 @@ inline_vertical_simple(
 		return 0;
 
 	/* Every descendant must share the root's bounded vertical mapping. */
-	if (box->style.writing_mode != mode ||
-	    box->style.direction != direction)
+	if (box->style->writing_mode != mode ||
+	    box->style->direction != direction)
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (!inline_vertical_simple(child, depth + 1, mode, direction))
@@ -434,7 +434,7 @@ inline_vertical_room(
 	int column;
 
 	/* A grid item's inline room is its row's height; an auto row leaves it unbounded. */
-	if (box->grid_orthogonal && box->style.height.unit != CSS_UNIT_PX) {
+	if (box->grid_orthogonal && box->style->height.unit != CSS_UNIT_PX) {
 		if (box->grid_room < 0)
 			return LAYOUT_UNIT * 100000;
 		room = box->grid_room - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
@@ -445,11 +445,11 @@ inline_vertical_room(
 
 	/* A physical pixel height gives a non-Grid block its inline room. */
 	room = 0;
-	if (box->style.height.unit == CSS_UNIT_PX) {
-		room = layout_from_px(box->style.height.value);
+	if (box->style->height.unit == CSS_UNIT_PX) {
+		room = layout_from_px(box->style->height.value);
 
 		/* Border sizing leaves less content room than its declared height. */
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			room -= box->border[CSS_TOP] + box->padding[CSS_TOP] +
 			    box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
@@ -461,25 +461,25 @@ inline_vertical_room(
 
 	/* A fixed Grid track bounds the child's logical inline axis. */
 	parent = box->parent;
-	if (parent != NULL && parent->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	if (parent != NULL && parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    inline_vertical_absolute_grid(box)) {
 		/* The child's logical inline axis is the row's physical height. */
-		room = layout_from_px(parent->style.rows[box->style.grid_row.start - 1].size.value);
+		room = layout_from_px(parent->style->rows[box->style->grid_row.start - 1].size.value);
 	} else {
-		if (parent == NULL || parent->style.display != CSS_DISPLAY_INLINE_GRID ||
-		    (parent->style.writing_mode != CSS_WRITING_VERTICAL_LR &&
-		    parent->style.writing_mode != CSS_WRITING_VERTICAL_RL) ||
-		    parent->style.direction != CSS_DIRECTION_LTR ||
-		    parent->style.column_count == 0 || parent->style.column_gap.value != 0)
+		if (parent == NULL || parent->style->display != CSS_DISPLAY_INLINE_GRID ||
+		    (parent->style->writing_mode != CSS_WRITING_VERTICAL_LR &&
+		    parent->style->writing_mode != CSS_WRITING_VERTICAL_RL) ||
+		    parent->style->direction != CSS_DIRECTION_LTR ||
+		    parent->style->column_count == 0 || parent->style->column_gap.value != 0)
 			return 0;
-		for (column = 0; column < parent->style.column_count; column++) {
+		for (column = 0; column < parent->style->column_count; column++) {
 			/* A non-fixed column cannot guarantee that every child fits. */
-			if (parent->style.columns[column].kind != CSS_TRACK_LENGTH ||
-			    parent->style.columns[column].size.unit != CSS_UNIT_PX)
+			if (parent->style->columns[column].kind != CSS_TRACK_LENGTH ||
+			    parent->style->columns[column].size.unit != CSS_UNIT_PX)
 				return 0;
 
 			/* The shortest fixed column bounds every simple grid item. */
-			track = layout_from_px(parent->style.columns[column].size.value);
+			track = layout_from_px(parent->style->columns[column].size.value);
 			if (column == 0 || track < room)
 				room = track;
 		}
@@ -570,7 +570,7 @@ inline_add_edge(
 	piece.box = box;
 	piece.width = width;
 	piece.edge = edge;
-	layout_font_of(cutter->tree, &box->style, &piece.font);
+	layout_font_of(cutter->tree, box->style, &piece.font);
 	error = wb_vector_push(&cutter->pieces, &piece);
 	if (error != 0)
 		cutter->error = error;
@@ -594,12 +594,12 @@ inline_cut_text(
 	int tab;
 
 	/* The font and the white-space behaviour of the text. */
-	layout_font_of(cutter->tree, &box->style, &font);
+	layout_font_of(cutter->tree, box->style, &font);
 	preserve = 0;
-	if (box->style.white_space == CSS_WHITE_SPACE_PRE || box->style.white_space == CSS_WHITE_SPACE_PRE_WRAP)
+	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
 		preserve = 1;
 	wrap_lines = 1;
-	if (box->style.white_space == CSS_WHITE_SPACE_PRE || box->style.white_space == CSS_WHITE_SPACE_NOWRAP)
+	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
 		wrap_lines = 0;
 
 	/* A new box or font ends the word before it (pieces have one font). */
@@ -625,7 +625,7 @@ inline_cut_text(
 		space = text_is_space(code_point);
 
 		/* A line feed is a forced break where line breaks are kept. */
-		if (code_point == 0x0aU && (preserve || box->style.white_space == CSS_WHITE_SPACE_PRE_LINE)) {
+		if (code_point == 0x0aU && (preserve || box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)) {
 			inline_flush_word(cutter);
 			inline_add_piece(cutter, NULL, 0, 0, 0, 1);
 			cutter->after_space = 1;
@@ -744,11 +744,11 @@ inline_add_atomic(
 	box->control_baseline = 0;
 	clips = layout_clips(box);
 	/* An orthogonal inline block has no baseline along the line: its bottom margin edge stands on it. */
-	if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
 		/* An inline flex or grid container stands on its first baseline instead. */
-		if (box->style.display == CSS_DISPLAY_INLINE_FLEX || box->style.display == CSS_DISPLAY_INLINE_GRID)
+		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID)
 			found = inline_first_baseline(box, &baseline, 0);
 		else
 			found = inline_last_baseline(box, &baseline, 0);
@@ -785,8 +785,8 @@ inline_is_legend(
 	const struct dom_element *element;
 
 	/* A table's captions are outside its rows: its baselines are its rows'. */
-	if ((box->style.display == CSS_DISPLAY_TABLE || box->style.display == CSS_DISPLAY_INLINE_TABLE) &&
-	    child->style.display == CSS_DISPLAY_TABLE_CAPTION)
+	if ((box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    child->style->display == CSS_DISPLAY_TABLE_CAPTION)
 		return 1;
 	if (box->node == NULL || box->node->type != DOM_ELEMENT || child->node == NULL || child->node->type != DOM_ELEMENT)
 		return 0;
@@ -819,15 +819,15 @@ inline_last_baseline(
 		return 0;
 
 	/* A flex or grid container's: its last row's or line's (when its items know where they were put). */
-	if (box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID) {
+	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		found = inline_items_baseline(box, baseline, 1, 0);
 		if (found >= 0)
 			return found;
 	}
 
 	/* A table row's baseline is the one its cells are aligned on: their first lines'. */
-	if (box->style.display == CSS_DISPLAY_TABLE_ROW) {
+	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
 				continue;
@@ -1001,7 +1001,7 @@ inline_wraps(
 	const struct layout_box *box)
 {
 	/* pre and nowrap keep a line whole. */
-	if (box->style.white_space == CSS_WHITE_SPACE_PRE || box->style.white_space == CSS_WHITE_SPACE_NOWRAP)
+	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
 		return 0;
 
 	/* The others wrap. */
@@ -1111,8 +1111,8 @@ inline_build_lines(
 
 			/* A break that clears floats starts the next line below them. */
 			if (pieces[index].box != NULL && pieces[index].box->kind == LAYOUT_LINE_BREAK &&
-			    pieces[index].box->style.clear != CSS_FLOAT_NONE) {
-				below = layout_clearance(tree, pieces[index].box->style.clear);
+			    pieces[index].box->style->clear != CSS_FLOAT_NONE) {
+				below = layout_clearance(tree, pieces[index].box->style->clear);
 				if (below > cursor)
 					cursor = below;
 			}
@@ -1244,7 +1244,7 @@ inline_finish_line(
 		end--;
 
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
-	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : &box->style, &above, &below);
+	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
 
 	/* Counts the fragments: every piece but the forced breaks. */
 	memset(&line, 0, sizeof(line));
@@ -1285,10 +1285,10 @@ inline_finish_line(
 		fragment->text = pieces[index].text;
 		fragment->length = pieces[index].length;
 		fragment->font = pieces[index].font;
-		fragment->color = pieces[index].box->style.paint_color;
-		if (first_line && box->first_line_style != NULL && pieces[index].box->style.paint_color == box->style.paint_color)
+		fragment->color = pieces[index].box->style->paint_color;
+		if (first_line && box->first_line_style != NULL && pieces[index].box->style->paint_color == box->style->paint_color)
 			fragment->color = box->first_line_style->paint_color;
-		fragment->underline = pieces[index].box->style.underline && pieces[index].edge == 0;
+		fragment->underline = pieces[index].box->style->underline && pieces[index].edge == 0;
 		fragment->edge = pieces[index].edge;
 		fragment->x = x;
 		fragment->width = pieces[index].width;
@@ -1333,12 +1333,12 @@ inline_finish_line(
 
 		/* The piece's line reaches above and below its baseline (the first line's inherited line height is the ::first-line's). */
 		if (first_line && box->first_line_style != NULL &&
-		    pieces[index].box->style.line_height.unit == box->style.line_height.unit &&
-		    pieces[index].box->style.line_height.value == box->style.line_height.value) {
-			saved_line_height = pieces[index].box->style.line_height;
-			pieces[index].box->style.line_height = box->first_line_style->line_height;
+		    pieces[index].box->style->line_height.unit == box->style->line_height.unit &&
+		    pieces[index].box->style->line_height.value == box->style->line_height.value) {
+			saved_line_height = pieces[index].box->style->line_height;
+			pieces[index].box->style->line_height = box->first_line_style->line_height;
 			inline_piece_extent(tree, &pieces[index], &reach[line.fragment_count - 1U].above, &reach[line.fragment_count - 1U].below);
-			pieces[index].box->style.line_height = saved_line_height;
+			pieces[index].box->style->line_height = saved_line_height;
 		} else {
 			inline_piece_extent(tree, &pieces[index], &reach[line.fragment_count - 1U].above, &reach[line.fragment_count - 1U].below);
 		}
@@ -1354,12 +1354,12 @@ inline_finish_line(
 	if (first_line && box->marker_length != 0) {
 		fragment = &line.fragments[line.fragment_count];
 		line.fragment_count++;
-		layout_font_of(tree, &box->style, &font);
+		layout_font_of(tree, box->style, &font);
 		fragment->box = box;
 		fragment->text = box->marker;
 		fragment->length = box->marker_length;
 		fragment->font = font;
-		fragment->color = box->style.paint_color;
+		fragment->color = box->style->paint_color;
 		fragment->width = 0;
 
 		/* The marker is as wide as its characters. */
@@ -1385,7 +1385,7 @@ inline_finish_line(
 		fragment->x = -(fragment->width + glyph.advance_units);
 
 		/* An inside marker starts the line, and the content follows it. */
-		if (box->style.list_style_inside) {
+		if (box->style->list_style_inside) {
 			layout_unit inside_shift;
 
 			inside_shift = fragment->width + glyph.advance_units;
@@ -1412,7 +1412,7 @@ inline_finish_line(
 	free(reach);
 
 	/* The pieces of a right-to-left line stand in the order the bidirectional algorithm gives them. */
-	if (box->style.direction == CSS_DIRECTION_RTL && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB)
+	if (box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		inline_reorder(&line, piece_count);
 
 	/* The inline boxes with a background, borders or padding take their share of the line. */
@@ -1423,14 +1423,14 @@ inline_finish_line(
 	/* Aligns the line in the room the floats leave it: start and end are the right and the left in a right-to-left block. */
 	room = line_width - x;
 	line.left = line_left;
-	align = box->style.text_align;
+	align = box->style->text_align;
 	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY) {
 		align = CSS_TEXT_ALIGN_LEFT;
-		if (box->style.direction == CSS_DIRECTION_RTL)
+		if (box->style->direction == CSS_DIRECTION_RTL)
 			align = CSS_TEXT_ALIGN_RIGHT;
 	} else if (align == CSS_TEXT_ALIGN_END) {
 		align = CSS_TEXT_ALIGN_RIGHT;
-		if (box->style.direction == CSS_DIRECTION_RTL)
+		if (box->style->direction == CSS_DIRECTION_RTL)
 			align = CSS_TEXT_ALIGN_LEFT;
 	}
 
@@ -1704,17 +1704,17 @@ inline_align_style(
 
 	/* A replaced box or an inline block is aligned by its own style. */
 	if (fragment->box->kind != LAYOUT_TEXT) {
-		if (fragment->box->style.vertical_align == CSS_VALIGN_BASELINE)
+		if (fragment->box->style->vertical_align == CSS_VALIGN_BASELINE)
 			return NULL;
-		return &fragment->box->style;
+		return fragment->box->style;
 	}
 
 	/* Text: the inline boxes around it, up to the block. */
 	for (ancestor = fragment->box->parent; ancestor != NULL && ancestor != block; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
-		if (ancestor->style.vertical_align != CSS_VALIGN_BASELINE)
-			return &ancestor->style;
+		if (ancestor->style->vertical_align != CSS_VALIGN_BASELINE)
+			return ancestor->style;
 	}
 
 	/* No inline box around the text leaves the baseline. */
@@ -1746,13 +1746,13 @@ inline_shift(
 	switch (style->vertical_align) {
 	case CSS_VALIGN_MIDDLE:
 		/* The piece's middle goes to half the parent's x-height above the baseline. */
-		x_height = inline_x_height(tree, &box->style);
+		x_height = inline_x_height(tree, box->style);
 		shift = (reach->above - reach->below) / 2 - x_height / 2;
 		break;
 	case CSS_VALIGN_TEXT_TOP:
 	case CSS_VALIGN_TEXT_BOTTOM:
 		/* The parent's font's ascent and descent are its text's top and bottom. */
-		layout_font_of(tree, &box->style, &font);
+		layout_font_of(tree, box->style, &font);
 		error = text_font_metrics(tree->text, &font, &metrics);
 		if (error != 0)
 			break;
@@ -1768,11 +1768,11 @@ inline_shift(
 		break;
 	case CSS_VALIGN_SUB:
 		/* Lowered by a fifth of the parent's font size, as Chromium does. */
-		shift = layout_from_px(box->style.font_size / 5.0f + 1.0f);
+		shift = layout_from_px(box->style->font_size / 5.0f + 1.0f);
 		break;
 	case CSS_VALIGN_SUPER:
 		/* Raised by a third of the parent's font size, as Chromium does. */
-		shift = -layout_from_px(box->style.font_size / 3.0f + 1.0f);
+		shift = -layout_from_px(box->style->font_size / 3.0f + 1.0f);
 		break;
 	case CSS_VALIGN_LENGTH:
 		/* Raised by a length, or by a percentage of the piece's own line height. */
@@ -1873,10 +1873,10 @@ inline_piece_extent(
 	layout_unit fallback_below;
 
 	/* The line of the piece's own style. */
-	inline_line_height(tree, &piece->box->style, above, below);
+	inline_line_height(tree, piece->box->style, above, below);
 
 	/* A given line height is not raised by the fonts used. */
-	if (piece->box->style.line_height.unit != CSS_UNIT_NORMAL)
+	if (piece->box->style->line_height.unit != CSS_UNIT_NORMAL)
 		return;
 
 	/* A piece in its own face alone needs nothing more. */
@@ -1886,7 +1886,7 @@ inline_piece_extent(
 	/* The fallback face at the piece's size raises the extent where it reaches further. */
 	fallback = piece->font;
 	fallback.face = TEXT_FACE_FALLBACK;
-	inline_font_extent(tree, &fallback, &piece->box->style, &fallback_above, &fallback_below);
+	inline_font_extent(tree, &fallback, piece->box->style, &fallback_above, &fallback_below);
 	if (fallback_above > *above)
 		*above = fallback_above;
 	if (fallback_below > *below)
@@ -1967,8 +1967,8 @@ inline_place_floats(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || child->atomic)
 			continue;
-		if (child->kind == LAYOUT_LINE_BREAK && child->style.clear != CSS_FLOAT_NONE) {
-			clearance = layout_clearance(tree, child->style.clear);
+		if (child->kind == LAYOUT_LINE_BREAK && child->style->clear != CSS_FLOAT_NONE) {
+			clearance = layout_clearance(tree, child->style->clear);
 			if (clearance > *floor)
 				*floor = clearance;
 			continue;
@@ -2041,7 +2041,7 @@ inline_room(
 	layout_unit right;
 
 	/* The band of a line of the block's own font, or of the height a line was found to have. */
-	inline_line_height(tree, &box->style, &above, &below);
+	inline_line_height(tree, box->style, &above, &below);
 	if (band < above + below)
 		band = above + below;
 	layout_line_room(tree, cursor, cursor + band, box->width, left, &right);
@@ -2059,7 +2059,7 @@ inline_decorated(
 {
 	int side;
 
-	if ((box->style.background_color >> 24) != 0 || box->background != NULL)
+	if ((box->style->background_color >> 24) != 0 || box->background != NULL)
 		return 1;
 	for (side = 0; side < 4; side++) {
 		if (box->border[side] != 0 || box->padding[side] != 0)
@@ -2237,16 +2237,16 @@ inline_items_baseline(
 	 * left row, or a wrapped column's lines) is reversed.  The first baseline is the one of the line at the physical
 	 * start and the item at its start; the last baseline the one at the other ends.
 	 */
-	flex = box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX;
+	flex = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX;
 	reversed = 0;
 	reversed_lines = 0;
 	if (flex) {
-		row = box->style.flex_direction == CSS_FLEX_ROW || box->style.flex_direction == CSS_FLEX_ROW_REVERSE;
-		reversed = box->style.flex_direction == CSS_FLEX_ROW_REVERSE || box->style.flex_direction == CSS_FLEX_COLUMN_REVERSE;
-		reversed_lines = box->style.flex_wrap == CSS_FLEX_WRAP_REVERSE;
-		if (row && box->style.direction == CSS_DIRECTION_RTL)
+		row = box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE;
+		reversed = box->style->flex_direction == CSS_FLEX_ROW_REVERSE || box->style->flex_direction == CSS_FLEX_COLUMN_REVERSE;
+		reversed_lines = box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE;
+		if (row && box->style->direction == CSS_DIRECTION_RTL)
 			reversed = !reversed;
-		if (!row && box->style.direction == CSS_DIRECTION_RTL)
+		if (!row && box->style->direction == CSS_DIRECTION_RTL)
 			reversed_lines = !reversed_lines;
 	}
 	last_line = last != reversed_lines;
@@ -2270,11 +2270,11 @@ inline_items_baseline(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || wanted_row == 0 || child->item_row != wanted_row)
 			continue;
-		align = child->style.align_self;
-		item_last = (child->style.last_baselines & 8u) != 0;
+		align = child->style->align_self;
+		item_last = (child->style->last_baselines & 8u) != 0;
 		if (align == CSS_ALIGN_AUTO) {
-			align = box->style.align_items;
-			item_last = (box->style.last_baselines & 4u) != 0;
+			align = box->style->align_items;
+			item_last = (box->style->last_baselines & 4u) != 0;
 		}
 		/* A last baseline is stored as the end alignment with its flag. */
 		aligned = 0;
@@ -2303,7 +2303,7 @@ inline_items_baseline(
 
 	/* In a vertical container the central baseline is a distance right of the content box's left edge. */
 	if (vertical) {
-		if (best->style.writing_mode != box->style.writing_mode || !layout_vertical_baseline(best, best_last, &inner))
+		if (best->style->writing_mode != box->style->writing_mode || !layout_vertical_baseline(best, best_last, &inner))
 			inner = best->border[CSS_LEFT] + best->padding[CSS_LEFT] + best->width + best->padding[CSS_RIGHT] +
 			    best->border[CSS_RIGHT];
 		*baseline = best->x + inner;
@@ -2311,7 +2311,7 @@ inline_items_baseline(
 	}
 
 	/* Its baseline, or its border box's bottom (an orthogonal item's always), below the container's content box's top. */
-	if (best->style.writing_mode != box->style.writing_mode ||
+	if (best->style->writing_mode != box->style->writing_mode ||
 	    !(best_last ? layout_last_baseline(best, &inner) : layout_first_baseline(best, &inner)))
 		inner = best->border[CSS_TOP] + best->padding[CSS_TOP] + best->height + best->padding[CSS_BOTTOM] +
 		    best->border[CSS_BOTTOM];
@@ -2360,15 +2360,15 @@ inline_first_baseline(
 	}
 
 	/* A flex or grid container's: its first row's or line's (when its items know where they were put). */
-	if (box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID) {
+	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		found = inline_items_baseline(box, baseline, 0, 0);
 		if (found >= 0)
 			return found;
 	}
 
 	/* A table row's baseline is its cells' first lines' (a row of cells without lines stands on its first cell's padding box's bottom). */
-	if (box->style.display == CSS_DISPLAY_TABLE_ROW) {
+	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
 				continue;
@@ -2483,8 +2483,8 @@ inline_vertical_baseline(
 		return 0;
 
 	/* A flex or grid container's: its items' (when they know where they were put). */
-	if (box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID) {
+	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		found = inline_items_baseline(box, &inner, last, 1);
 		if (found > 0) {
 			*offset = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + inner;
@@ -2562,8 +2562,8 @@ inline_logical_central(
 		return 0;
 
 	/* A flex or grid container's: its items'. */
-	if (box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID) {
+	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		found = inline_items_baseline(box, &inner, last, 2);
 		if (found > 0) {
 			*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + inner;

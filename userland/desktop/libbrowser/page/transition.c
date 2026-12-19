@@ -152,11 +152,11 @@ page_transition_longest(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0.0;
 	longest = 0.0;
-	if (box->vt_tree && box->style.animation_name != NULL) {
-		if (box->style.animation_paused)
+	if (box->vt_tree && box->style->animation_name != NULL) {
+		if (box->style->animation_paused)
 			longest = 1.0e9;
 		else
-			longest = (double)box->style.animation_duration + (box->style.animation_delay > 0 ? (double)box->style.animation_delay : 0.0);
+			longest = (double)box->style->animation_duration + (box->style->animation_delay > 0 ? (double)box->style->animation_delay : 0.0);
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		length = page_transition_longest(child, depth + 1);

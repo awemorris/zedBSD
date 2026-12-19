@@ -87,10 +87,10 @@ layout_multicol_wanted(
 {
 	if (box->kind != LAYOUT_BLOCK || box->replaced || box->parent == NULL)
 		return 0;
-	if (box->style.multicol_count <= 0 && box->style.multicol_width <= 0.0f)
+	if (box->style->multicol_count <= 0 && box->style->multicol_width <= 0.0f)
 		return 0;
-	return box->style.display == CSS_DISPLAY_BLOCK || box->style.display == CSS_DISPLAY_INLINE_BLOCK ||
-	    box->style.display == CSS_DISPLAY_LIST_ITEM;
+	return box->style->display == CSS_DISPLAY_BLOCK || box->style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	    box->style->display == CSS_DISPLAY_LIST_ITEM;
 }
 
 /*
@@ -110,19 +110,19 @@ layout_multicol_geometry(
 	int wanted;
 	int fit;
 
-	if (box->style.column_gap.unit == CSS_UNIT_PX)
-		*gap = layout_from_px(box->style.column_gap.value);
-	else if (box->style.column_gap.unit == CSS_UNIT_PERCENT)
-		*gap = (layout_unit)((float)width * box->style.column_gap.value / 100.0f);
+	if (box->style->column_gap.unit == CSS_UNIT_PX)
+		*gap = layout_from_px(box->style->column_gap.value);
+	else if (box->style->column_gap.unit == CSS_UNIT_PERCENT)
+		*gap = (layout_unit)((float)width * box->style->column_gap.value / 100.0f);
 	else
-		*gap = layout_from_px(box->style.font_size);
+		*gap = layout_from_px(box->style->font_size);
 	if (*gap < 0)
 		*gap = 0;
 
 	/* column-width asks for as many columns that wide as fit, up to column-count when it is given. */
-	wanted = box->style.multicol_count;
-	if (box->style.multicol_width > 0.0f) {
-		span = layout_from_px(box->style.multicol_width);
+	wanted = box->style->multicol_count;
+	if (box->style->multicol_width > 0.0f) {
+		span = layout_from_px(box->style->multicol_width);
 		if (span < 1)
 			span = 1;
 		fit = (int)((width + *gap) / (span + *gap));
@@ -149,9 +149,9 @@ multicol_leaf_block(
 
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 1;
-	if (box->replaced || box->atomic || multicol_avoids(box->style.break_inside))
+	if (box->replaced || box->atomic || multicol_avoids(box->style->break_inside))
 		return 1;
-	switch (box->style.display) {
+	switch (box->style->display) {
 	case CSS_DISPLAY_TABLE:
 	case CSS_DISPLAY_INLINE_TABLE:
 	case CSS_DISPLAY_FLEX:
@@ -180,7 +180,7 @@ multicol_splittable(
 	const struct layout_box *box)
 {
 	return (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK) && !box->replaced && !box->atomic &&
-	    !multicol_avoids(box->style.break_inside) && box->control == 0 && box->style.display == CSS_DISPLAY_BLOCK &&
+	    !multicol_avoids(box->style->break_inside) && box->control == 0 && box->style->display == CSS_DISPLAY_BLOCK &&
 	    box->first_child == NULL && box->line_count == 0;
 }
 
@@ -251,9 +251,9 @@ multicol_collect_child(
 		return 0;
 
 	/* A break asked for before the box is before its first piece, one after it after its last. */
-	if (multicol_forced(child->style.break_before))
+	if (multicol_forced(child->style->break_before))
 		((struct multicol_leaf *)wb_vector_at(leaves, first))->forced_before = 1;
-	if (multicol_forced(child->style.break_after))
+	if (multicol_forced(child->style->break_after))
 		((struct multicol_leaf *)wb_vector_at(leaves, first + count - 1U))->forced_after = 1;
 	return 0;
 }
@@ -527,6 +527,12 @@ multicol_cut_block(
 				return;
 			*clone = *box;
 
+			/* A cut part has a copy of the style of its own: the layout writes the part's, not the box's. */
+			clone->style = wb_arena_alloc(&tree->arena, sizeof(*clone->style));
+			if (clone->style == NULL)
+				return;
+			*clone->style = *box->style;
+
 			/* A cut part has tracks of its own: the layout writes them, so they are not shared with the box. */
 			if (box->own_columns != NULL) {
 				clone->own_columns = NULL;
@@ -611,7 +617,7 @@ multicol_apply(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (!multicol_in_flow(child))
 			continue;
-		if (container && child->style.multicol_span == 1)
+		if (container && child->style->multicol_span == 1)
 			continue;
 		first = *next;
 		if (first >= count)
@@ -712,7 +718,7 @@ layout_multicol_cut(
 	wb_vector_init(&segments, sizeof(struct multicol_segment));
 	wb_vector_init(&pieces, sizeof(struct multicol_piece));
 	pitch = column + gap;
-	mirror = box->style.direction == CSS_DIRECTION_RTL;
+	mirror = box->style->direction == CSS_DIRECTION_RTL;
 	definite = tree->containing_height_definite ? tree->containing_height : -1;
 	error = 0;
 
@@ -727,7 +733,7 @@ layout_multicol_cut(
 		for (child = box->first_child; child != NULL && error == 0; child = child->next) {
 			if (!multicol_in_flow(child))
 				continue;
-			if (child->style.multicol_span == 1) {
+			if (child->style->multicol_span == 1) {
 				error = wb_vector_push(&segments, &segment);
 				segment.first = leaves.count;
 				segment.count = 0;
@@ -761,7 +767,7 @@ layout_multicol_cut(
 		start_gap = made->count > 0 ? list[made->first].top - made->flow_top : 0;
 		if (start_gap < 0)
 			start_gap = 0;
-		balance = box->style.multicol_fill != 1 || index + 1U < segments.count;
+		balance = box->style->multicol_fill != 1 || index + 1U < segments.count;
 		limit = multicol_limit(list + made->first, made->count, start_gap, columns,
 		    index + 1U == segments.count && definite >= 0 ? definite - cursor : -1, balance);
 		error = multicol_pack(list + made->first, made->count, made->first, limit, start_gap, &pieces, &used, &made->height);
@@ -788,7 +794,7 @@ layout_multicol_cut(
 		if (index + 1U < segments.count) {
 			next = 0;
 			for (child = box->first_child; child != NULL; child = child->next) {
-				if (!multicol_in_flow(child) || child->style.multicol_span != 1)
+				if (!multicol_in_flow(child) || child->style->multicol_span != 1)
 					continue;
 				if (next++ != (size_t)spanned)
 					continue;

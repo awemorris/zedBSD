@@ -118,7 +118,7 @@ layout_place_float(
 
 	/* No higher than asked, nor above an earlier float, nor above what it clears. */
 	top = y_min;
-	clear = layout_clearance(tree, box->style.clear);
+	clear = layout_clearance(tree, box->style->clear);
 	if (clear > top)
 		top = clear;
 	if (tree->floats != NULL) {

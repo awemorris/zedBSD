@@ -137,9 +137,9 @@ layout_table(
 
 	/* The spacing between the cells and at the edges. */
 	memset(&state, 0, sizeof(state));
-	state.across = layout_from_px(box->style.border_spacing[0]);
-	state.down = layout_from_px(box->style.border_spacing[1]);
-	state.rtl = box->style.direction == CSS_DIRECTION_RTL;
+	state.across = layout_from_px(box->style->border_spacing[0]);
+	state.down = layout_from_px(box->style->border_spacing[1]);
+	state.rtl = box->style->direction == CSS_DIRECTION_RTL;
 
 	/* The rows and cells (collapsed borders overlap instead of the spacing), and each column's narrowest and widest. */
 	wb_vector_init(&state.rows, sizeof(struct layout_box *));
@@ -147,7 +147,7 @@ layout_table(
 	error = table_collect(box, &state);
 	state.edge_x = state.across;
 	state.edge_y = state.down;
-	if (box->style.border_collapse)
+	if (box->style->border_collapse)
 		table_collapse(&state);
 	if (error == 0) {
 		state.least = calloc((size_t)state.columns + 1U, sizeof(*state.least));
@@ -181,7 +181,7 @@ layout_table(
 	/* The widest caption's narrowest width: the table is at least as wide. */
 	caption_least = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->style.display != CSS_DISPLAY_TABLE_CAPTION)
+		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
 			continue;
 		error = layout_min_content(tree, child, &least);
 		if (error != 0) {
@@ -198,11 +198,11 @@ layout_table(
 	if (box->grid_content < caption_least)
 		box->grid_content = caption_least;
 	used = box->width;
-	if (box->style.width.unit == CSS_UNIT_AUTO && used > box->grid_content)
+	if (box->style->width.unit == CSS_UNIT_AUTO && used > box->grid_content)
 		used = box->grid_content;
 	if (used < sum_least)
 		used = sum_least;
-	if (box->style.width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
+	if (box->style->width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
 		used = caption_least;
 
 	/* A narrower (or wider) table takes its auto margins again in the same containing block. */
@@ -219,13 +219,13 @@ layout_table(
 	cursor = 0;
 	captions = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->style.display != CSS_DISPLAY_TABLE_CAPTION)
+		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
 			continue;
 		error = layout_block(tree, child, used);
 		if (error != 0)
 			break;
 		captions += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
-		if (child->style.caption_side != 0) {
+		if (child->style->caption_side != 0) {
 			continue;
 		}
 		child->x = child->margin[CSS_LEFT];
@@ -236,13 +236,13 @@ layout_table(
 	/* A height of the table is the least its rows fill: the rows share what the captions leave. */
 	total = -1;
 	sizing = 0;
-	if (box->style.box_sizing != CSS_BOX_SIZING_BORDER)
+	if (box->style->box_sizing != CSS_BOX_SIZING_BORDER)
 		sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (box->style.height.unit == CSS_UNIT_PX)
-		total = layout_from_px(box->style.height.value) - table_frame_down(box) + sizing - (box->table_wrapper_height ? captions : 0);
-	if (box->style.min_height.unit == CSS_UNIT_PX &&
-	    layout_from_px(box->style.min_height.value) - table_frame_down(box) + sizing > total)
-		total = layout_from_px(box->style.min_height.value) - table_frame_down(box) + sizing;
+	if (box->style->height.unit == CSS_UNIT_PX)
+		total = layout_from_px(box->style->height.value) - table_frame_down(box) + sizing - (box->table_wrapper_height ? captions : 0);
+	if (box->style->min_height.unit == CSS_UNIT_PX &&
+	    layout_from_px(box->style->min_height.value) - table_frame_down(box) + sizing > total)
+		total = layout_from_px(box->style->min_height.value) - table_frame_down(box) + sizing;
 
 	/* The rows, then the row groups around them. */
 	rows_start = cursor;
@@ -259,7 +259,7 @@ layout_table(
 
 	/* The captions below the rows. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->style.display != CSS_DISPLAY_TABLE_CAPTION || child->style.caption_side == 0)
+		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION || child->style->caption_side == 0)
 			continue;
 		child->x = child->margin[CSS_LEFT];
 		child->y = cursor + child->margin[CSS_TOP];
@@ -287,7 +287,7 @@ table_collect(
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow)
 				continue;
-			if (child->style.display == CSS_DISPLAY_TABLE_ROW) {
+			if (child->style->display == CSS_DISPLAY_TABLE_ROW) {
 				if (pass != 1)
 					continue;
 				error = table_collect_row(child, state);
@@ -297,12 +297,12 @@ table_collect(
 			}
 
 			/* A row group's rows. */
-			if (child->style.display != CSS_DISPLAY_TABLE_ROW_GROUP)
+			if (child->style->display != CSS_DISPLAY_TABLE_ROW_GROUP)
 				continue;
 			if (table_group_pass(child) != pass)
 				continue;
 			for (row = child->first_child; row != NULL; row = row->next) {
-				if (row->out_of_flow || row->style.display != CSS_DISPLAY_TABLE_ROW)
+				if (row->out_of_flow || row->style->display != CSS_DISPLAY_TABLE_ROW)
 					continue;
 				error = table_collect_row(row, state);
 				if (error != 0)
@@ -553,11 +553,11 @@ table_cell_widths(
 	/* The widest: its content without a limit (measured with an auto width). */
 	*fixed = 0;
 	*percent = 0.0f;
-	width = cell->style.width;
-	cell->style.width.unit = CSS_UNIT_AUTO;
+	width = cell->style->width;
+	cell->style->width.unit = CSS_UNIT_AUTO;
 	error = layout_max_content(tree, cell, &content);
 	if (error != 0) {
-		cell->style.width = width;
+		cell->style->width = width;
 		return error;
 	}
 
@@ -572,7 +572,7 @@ table_cell_widths(
 	error = layout_block(tree, cell, 0);
 	layout_context_end(tree, &context);
 	tree->measuring--;
-	cell->style.width = width;
+	cell->style->width = width;
 	if (error != 0)
 		return error;
 	*least = layout_content_width(cell, 0) + frame;
@@ -580,7 +580,7 @@ table_cell_widths(
 	/* A width of its own in pixels is both (at least the narrowest). */
 	if (width.unit == CSS_UNIT_PX) {
 		content = layout_from_px(width.value);
-		if (cell->style.box_sizing != CSS_BOX_SIZING_BORDER)
+		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
 			content += frame;
 		if (content > *least)
 			*least = content;
@@ -833,8 +833,8 @@ table_lay_rows(
 		return ENOMEM;
 	for (number = 0; number < state->rows.count; number++) {
 		row = *(struct layout_box **)wb_vector_at(&state->rows, number);
-		if (row->style.height.unit == CSS_UNIT_PX)
-			heights[number] = layout_from_px(row->style.height.value);
+		if (row->style->height.unit == CSS_UNIT_PX)
+			heights[number] = layout_from_px(row->style->height.value);
 	}
 
 	/* Lay every cell out at its width, and let one-row cells size their row. */
@@ -909,11 +909,11 @@ table_lay_rows(
 			}
 			for (number = 0; number < state->rows.count; number++) {
 				row = *(struct layout_box **)wb_vector_at(&state->rows, number);
-				takes[number] = row->style.height.unit == CSS_UNIT_AUTO;
+				takes[number] = row->style->height.unit == CSS_UNIT_AUTO;
 			}
 			for (index = 0; index < state->cells.count; index++) {
 				cell = wb_vector_at(&state->cells, index);
-				if (cell->box->style.height.unit != CSS_UNIT_AUTO)
+				if (cell->box->style->height.unit != CSS_UNIT_AUTO)
 					takes[cell->row] = 0;
 			}
 			auto_count = 0;
@@ -991,7 +991,7 @@ table_lay_rows(
 	}
 	for (index = 0; index < state->cells.count; index++) {
 		cell = wb_vector_at(&state->cells, index);
-		if (cell->box->style.vertical_align != CSS_VALIGN_BASELINE || cell->row_span != 1 || cell->row >= state->rows.count)
+		if (cell->box->style->vertical_align != CSS_VALIGN_BASELINE || cell->row_span != 1 || cell->row >= state->rows.count)
 			continue;
 		if (layout_first_baseline(cell->box, &offset) && offset > row_baselines[cell->row])
 			row_baselines[cell->row] = offset;
@@ -1010,7 +1010,7 @@ table_lay_rows(
 		if (target < 0)
 			target = 0;
 		offset = 0;
-		align = cell->box->style.vertical_align;
+		align = cell->box->style->vertical_align;
 		if (align == CSS_VALIGN_MIDDLE)
 			offset = (target - cell->box->height) / 2;
 		if (align == CSS_VALIGN_BOTTOM)
@@ -1051,7 +1051,7 @@ table_place_groups(
 
 	/* Each row group. */
 	for (group = box->first_child; group != NULL; group = group->next) {
-		if (group->out_of_flow || group->style.display != CSS_DISPLAY_TABLE_ROW_GROUP)
+		if (group->out_of_flow || group->style->display != CSS_DISPLAY_TABLE_ROW_GROUP)
 			continue;
 
 		/* The extent of its rows. */
@@ -1059,7 +1059,7 @@ table_place_groups(
 		top = cursor;
 		bottom = cursor;
 		for (row = group->first_child; row != NULL; row = row->next) {
-			if (row->out_of_flow || row->style.display != CSS_DISPLAY_TABLE_ROW)
+			if (row->out_of_flow || row->style->display != CSS_DISPLAY_TABLE_ROW)
 				continue;
 			if (!any || row->y < top)
 				top = row->y;
@@ -1083,7 +1083,7 @@ table_place_groups(
 
 		/* Its rows, relative to it. */
 		for (row = group->first_child; row != NULL; row = row->next) {
-			if (row->out_of_flow || row->style.display != CSS_DISPLAY_TABLE_ROW)
+			if (row->out_of_flow || row->style->display != CSS_DISPLAY_TABLE_ROW)
 				continue;
 			row->x -= edge;
 			row->y -= top;
@@ -1113,7 +1113,7 @@ table_collapse(
 
 	/* The first cell's borders. */
 	cell = wb_vector_at(&state->cells, 0);
-	style = &cell->box->style;
+	style = cell->box->style;
 	if (style->border_style[CSS_RIGHT] != CSS_BORDER_NONE)
 		state->across = -layout_from_px(style->border_width[CSS_RIGHT]);
 	if (style->border_style[CSS_BOTTOM] != CSS_BORDER_NONE)
@@ -1139,49 +1139,49 @@ table_lay_cell(
 	int error;
 
 	/* Keeps the style's sizes and margins, which the layout in the column overrides. */
-	saved.box_sizing = cell->style.box_sizing;
-	saved.width = cell->style.width;
-	saved.min_width = cell->style.min_width;
-	saved.max_width = cell->style.max_width;
-	saved.height = cell->style.height;
-	saved.min_height = cell->style.min_height;
-	saved.max_height = cell->style.max_height;
-	memcpy(saved.margin, cell->style.margin, sizeof(saved.margin));
+	saved.box_sizing = cell->style->box_sizing;
+	saved.width = cell->style->width;
+	saved.min_width = cell->style->min_width;
+	saved.max_width = cell->style->max_width;
+	saved.height = cell->style->height;
+	saved.min_height = cell->style->min_height;
+	saved.max_height = cell->style->max_height;
+	memcpy(saved.margin, cell->style->margin, sizeof(saved.margin));
 
 	/* The content width the border box leaves; a cell has no margins, and its content's height (the row's is set later). */
 	layout_box_model(cell, width);
 	content = width - table_frame(cell);
 	if (content < 0)
 		content = 0;
-	cell->style.box_sizing = CSS_BOX_SIZING_CONTENT;
-	cell->style.width.unit = CSS_UNIT_PX;
-	cell->style.width.value = layout_to_px(content);
-	cell->style.width.offset = 0;
-	cell->style.min_width.unit = CSS_UNIT_PX;
-	cell->style.min_width.value = 0;
-	cell->style.max_width.unit = CSS_UNIT_NONE;
-	cell->style.height.unit = CSS_UNIT_AUTO;
-	cell->style.min_height.unit = CSS_UNIT_PX;
-	cell->style.min_height.value = 0;
-	cell->style.max_height.unit = CSS_UNIT_NONE;
+	cell->style->box_sizing = CSS_BOX_SIZING_CONTENT;
+	cell->style->width.unit = CSS_UNIT_PX;
+	cell->style->width.value = layout_to_px(content);
+	cell->style->width.offset = 0;
+	cell->style->min_width.unit = CSS_UNIT_PX;
+	cell->style->min_width.value = 0;
+	cell->style->max_width.unit = CSS_UNIT_NONE;
+	cell->style->height.unit = CSS_UNIT_AUTO;
+	cell->style->min_height.unit = CSS_UNIT_PX;
+	cell->style->min_height.value = 0;
+	cell->style->max_height.unit = CSS_UNIT_NONE;
 	for (side = 0; side < 4; side++) {
-		cell->style.margin[side].unit = CSS_UNIT_PX;
-		cell->style.margin[side].value = 0;
-		cell->style.margin[side].offset = 0;
+		cell->style->margin[side].unit = CSS_UNIT_PX;
+		cell->style->margin[side].value = 0;
+		cell->style->margin[side].offset = 0;
 	}
 
 	/* The layout in the column. */
 	error = layout_block(tree, cell, width);
 
 	/* The style is the cell's own again. */
-	cell->style.box_sizing = saved.box_sizing;
-	cell->style.width = saved.width;
-	cell->style.min_width = saved.min_width;
-	cell->style.max_width = saved.max_width;
-	cell->style.height = saved.height;
-	cell->style.min_height = saved.min_height;
-	cell->style.max_height = saved.max_height;
-	memcpy(cell->style.margin, saved.margin, sizeof(saved.margin));
+	cell->style->box_sizing = saved.box_sizing;
+	cell->style->width = saved.width;
+	cell->style->min_width = saved.min_width;
+	cell->style->max_width = saved.max_width;
+	cell->style->height = saved.height;
+	cell->style->min_height = saved.min_height;
+	cell->style->max_height = saved.max_height;
+	memcpy(cell->style->margin, saved.margin, sizeof(saved.margin));
 
 	/* Reports a cell that could not be laid out. */
 	if (error != 0)

@@ -151,7 +151,7 @@ box_build_tree(
 	root->y = root->margin[CSS_TOP];
 
 	/* A vertical-rl root starts its blocks at the viewport's right edge. */
-	if (root->style.writing_mode == CSS_WRITING_VERTICAL_RL)
+	if (root->style->writing_mode == CSS_WRITING_VERTICAL_RL)
 		root->x = tree->viewport_width - root->margin[CSS_RIGHT] - root->border[CSS_RIGHT] -
 		    root->padding[CSS_RIGHT] - root->width - root->padding[CSS_LEFT] - root->border[CSS_LEFT];
 	layout_absolute(root, 0, 0);
@@ -369,7 +369,7 @@ layout_absolute(
 	box->abs_y = content_y;
 
 	/* The lines are relative to the block; boxes out of the flow among them start at its content's top. */
-	if (box->children_inline && !(box->line_count == 0 && box->physical_style == NULL && box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)) {
+	if (box->children_inline && !(box->line_count == 0 && box->physical_style == NULL && box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)) {
 		box_inline_relative(box);
 		breaks = 0;
 		box_static_inline(box, box, content_x, content_y, &breaks);
@@ -406,13 +406,13 @@ layout_is_positioned(
 		return 0;
 
 	/* The three positioned schemes. */
-	if (box->style.position == CSS_POSITION_RELATIVE)
+	if (box->style->position == CSS_POSITION_RELATIVE)
 		return 1;
-	if (box->style.position == CSS_POSITION_ABSOLUTE)
+	if (box->style->position == CSS_POSITION_ABSOLUTE)
 		return 1;
-	if (box->style.position == CSS_POSITION_FIXED)
+	if (box->style->position == CSS_POSITION_FIXED)
 		return 1;
-	if (box->style.position == CSS_POSITION_STICKY)
+	if (box->style->position == CSS_POSITION_STICKY)
 		return 1;
 
 	/* Static boxes. */
@@ -435,7 +435,7 @@ layout_contains_fixed(
 {
 	/* A transformed block, or one with a backdrop filter or a will-change that makes one. */
 	return box->kind == LAYOUT_BLOCK &&
-	    (box->style.transform_set || box->style.backdrop_filter_count != 0 || (box->style.will_change_contains & 1) ||
+	    (box->style->transform_set || box->style->backdrop_filter_count != 0 || (box->style->will_change_contains & 1) ||
 	    (layout_containment(box) & 6U) != 0);
 }
 
@@ -457,9 +457,9 @@ layout_is_layered(
 		return 1;
 
 	/* An in-flow flex or grid item with an integer z-index. */
-	if (box->kind != LAYOUT_BLOCK || box->style.z_index_auto || box->out_of_flow || box->parent == NULL)
+	if (box->kind != LAYOUT_BLOCK || box->style->z_index_auto || box->out_of_flow || box->parent == NULL)
 		return 0;
-	display = box->parent->style.display;
+	display = box->parent->style->display;
 	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
 	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)
 		return 1;
@@ -481,7 +481,7 @@ layout_clips(
 	int is_body;
 
 	/* Visible on both axes clips nothing. */
-	if (box->style.overflow_x == CSS_OVERFLOW_VISIBLE && box->style.overflow_y == CSS_OVERFLOW_VISIBLE)
+	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
 
 	/* The root's overflow is the viewport's. */
@@ -497,8 +497,8 @@ layout_clips(
 
 	/* The body gives its overflow to the viewport when the root keeps visible. */
 	if (is_body &&
-	    box->parent->style.overflow_x == CSS_OVERFLOW_VISIBLE &&
-	    box->parent->style.overflow_y == CSS_OVERFLOW_VISIBLE)
+	    box->parent->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
+	    box->parent->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
 
 	/* Any other box clips. */
@@ -557,23 +557,23 @@ layout_box_own_tracks(
 		return 0;
 
 	/* The templates' tracks, with room for the repeats the layout puts in. */
-	columns = box_copy_tracks(tree, box->style.columns, box->style.column_count, CSS_TRACKS);
+	columns = box_copy_tracks(tree, box->style->columns, box->style->column_count, CSS_TRACKS);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, box->style.rows, box->style.row_count, CSS_TRACKS);
+	rows = box_copy_tracks(tree, box->style->rows, box->style->row_count, CSS_TRACKS);
 	if (rows == NULL)
 		return ENOMEM;
 
 	/* The implicit tracks, as many as there are (the initial value is the static one, which no one writes). */
-	auto_columns = box->style.auto_columns;
-	if (box->style.auto_column_count > 0 && box->style.auto_columns != NULL && box->style.auto_columns != &css_intern_auto_track) {
-		auto_columns = box_copy_tracks(tree, box->style.auto_columns, box->style.auto_column_count, box->style.auto_column_count);
+	auto_columns = box->style->auto_columns;
+	if (box->style->auto_column_count > 0 && box->style->auto_columns != NULL && box->style->auto_columns != &css_intern_auto_track) {
+		auto_columns = box_copy_tracks(tree, box->style->auto_columns, box->style->auto_column_count, box->style->auto_column_count);
 		if (auto_columns == NULL)
 			return ENOMEM;
 	}
-	auto_rows = box->style.auto_rows;
-	if (box->style.auto_row_count > 0 && box->style.auto_rows != NULL && box->style.auto_rows != &css_intern_auto_track) {
-		auto_rows = box_copy_tracks(tree, box->style.auto_rows, box->style.auto_row_count, box->style.auto_row_count);
+	auto_rows = box->style->auto_rows;
+	if (box->style->auto_row_count > 0 && box->style->auto_rows != NULL && box->style->auto_rows != &css_intern_auto_track) {
+		auto_rows = box_copy_tracks(tree, box->style->auto_rows, box->style->auto_row_count, box->style->auto_row_count);
 		if (auto_rows == NULL)
 			return ENOMEM;
 	}
@@ -581,10 +581,10 @@ layout_box_own_tracks(
 	/* The box and its style point at the copies. */
 	box->own_columns = columns;
 	box->own_rows = rows;
-	box->style.columns = columns;
-	box->style.rows = rows;
-	box->style.auto_columns = auto_columns;
-	box->style.auto_rows = auto_rows;
+	box->style->columns = columns;
+	box->style->rows = rows;
+	box->style->auto_columns = auto_columns;
+	box->style->auto_rows = auto_rows;
 
 	/* Succeeded: no tree box's style points at a shared value any more. */
 	return 0;
@@ -646,8 +646,8 @@ layout_box_put_tracks(
 		memcpy(box->own_rows, kept->rows, (size_t)CSS_TRACKS * sizeof(*box->own_rows));
 
 	/* The style points at the box's copies. */
-	box->style.columns = box->own_columns;
-	box->style.rows = box->own_rows;
+	box->style->columns = box->own_columns;
+	box->style->rows = box->own_rows;
 }
 
 /*
@@ -673,9 +673,9 @@ box_root_flow(
 			continue;
 
 		/* Its flow is the root's. */
-		root->style.writing_mode = child->style.writing_mode;
-		root->style.writing_sideways = child->style.writing_sideways;
-		root->style.direction = child->style.direction;
+		root->style->writing_mode = child->style->writing_mode;
+		root->style->writing_sideways = child->style->writing_sideways;
+		root->style->direction = child->style->direction;
 		return;
 	}
 }
@@ -852,8 +852,8 @@ box_build_element(
 
 	if (is_iframe && replaced && !is_control) {
 		box->replaced = 1;
-		box->natural_width = layout_from_px(300.0f * box->style.zoom_eff);
-		box->natural_height = layout_from_px(150.0f * box->style.zoom_eff);
+		box->natural_width = layout_from_px(300.0f * box->style->zoom_eff);
+		box->natural_height = layout_from_px(150.0f * box->style->zoom_eff);
 		box->has_baseline = 0;
 	}
 
@@ -869,14 +869,14 @@ box_build_element(
 		return 0;
 
 	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
-	if (box->style.content_visibility == 2 && parent != NULL)
+	if (box->style->content_visibility == 2 && parent != NULL)
 		return 0;
 
 	/* The ::before box, the children, the ::after box, then the fix-ups a block needs. */
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE);
 	if (error != 0)
 		return error;
-	error = box_build_children(tree, css, &element->node, &box->style, box, depth + 1);
+	error = box_build_children(tree, css, &element->node, box->style, box, depth + 1);
 	if (error != 0)
 		return error;
 	error = box_details_content(tree, css, element, box);
@@ -923,14 +923,14 @@ box_first_letter(
 	int error;
 
 	/* Only a block container some rule gives a ::first-letter. */
-	if ((box->style.pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER)) == 0 || box->kind != LAYOUT_BLOCK ||
-	    box->replaced || box->atomic != 0 || box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID)
+	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER)) == 0 || box->kind != LAYOUT_BLOCK ||
+	    box->replaced || box->atomic != 0 || box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)
 		return 0;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_FIRST_LETTER, &box->style, style);
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_FIRST_LETTER, box->style, style);
 	if (error != 0 || style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
 	    style->position == CSS_POSITION_FIXED) {
 		free(style);
@@ -955,12 +955,12 @@ box_first_line(
 	struct css_style *kept;
 	int error;
 
-	if ((box->style.pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE)) == 0 || box->kind != LAYOUT_BLOCK || box->replaced)
+	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE)) == 0 || box->kind != LAYOUT_BLOCK || box->replaced)
 		return 0;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_FIRST_LINE, &box->style, style);
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_FIRST_LINE, box->style, style);
 	if (error == 0) {
 		kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
 		if (kept == NULL) {
@@ -1032,9 +1032,9 @@ box_first_letter_in(
 				*done = 1;
 				return 0;
 			}
-			if (child->style.display == CSS_DISPLAY_FLEX || child->style.display == CSS_DISPLAY_GRID ||
-			    child->style.display == CSS_DISPLAY_INLINE_FLEX || child->style.display == CSS_DISPLAY_INLINE_GRID ||
-			    child->style.display == CSS_DISPLAY_TABLE || child->style.display == CSS_DISPLAY_INLINE_TABLE) {
+			if (child->style->display == CSS_DISPLAY_FLEX || child->style->display == CSS_DISPLAY_GRID ||
+			    child->style->display == CSS_DISPLAY_INLINE_FLEX || child->style->display == CSS_DISPLAY_INLINE_GRID ||
+			    child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE) {
 				*done = 1;
 				return 0;
 			}
@@ -1114,12 +1114,12 @@ box_details_content(
 	/* Only a details element some rule gives a ::details-content. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS)
 		return 0;
-	if ((box->style.pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
+	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
 		return 0;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, &box->style, style);
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, box->style, style);
 	if (error != 0) {
 		free(style);
 		return error;
@@ -1191,14 +1191,14 @@ box_build_pseudo(
 	int error;
 
 	/* Only a pseudo-element some rule names is styled. */
-	if ((box->style.pseudo_elements & (1 << pseudo)) == 0)
+	if ((box->style->pseudo_elements & (1 << pseudo)) == 0)
 		return 0;
 
 	/* Its style, inherited from the element's. */
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, pseudo, &box->style, style);
+	error = css_engine_compute_pseudo(css, element, pseudo, box->style, style);
 	if (error != 0) {
 		free(style);
 		return error;
@@ -1419,7 +1419,7 @@ box_build_transition(
 	pair_style = root_style + 2;
 	image_style = root_style + 3;
 	error = 0;
-	top = box_transition_pseudo(tree, css, element, root, &root->style, CSS_PSEUDO_ELEMENT_VT_ROOT, NULL, CSS_VT_FIRST | CSS_VT_LAST, root_style, &error);
+	top = box_transition_pseudo(tree, css, element, root, root->style, CSS_PSEUDO_ELEMENT_VT_ROOT, NULL, CSS_VT_FIRST | CSS_VT_LAST, root_style, &error);
 	for (index = 0; top != NULL && error == 0 && index < transition->count; index++) {
 		name = &transition->names[index];
 		if (!name->has_old && !name->has_new)
@@ -1437,21 +1437,21 @@ box_build_transition(
 		if (group == NULL)
 			continue;
 		memset(&rect, 0, sizeof(rect));
-		layout_transition_group_rect(name, &group->style, layout_transition_elapsed(transition, name, 0), &rect);
-		if (group->style.width.unit == CSS_UNIT_AUTO)
-			box_transition_px(&group->style.width, rect.width);
-		if (group->style.height.unit == CSS_UNIT_AUTO)
-			box_transition_px(&group->style.height, rect.height);
+		layout_transition_group_rect(name, group->style, layout_transition_elapsed(transition, name, 0), &rect);
+		if (group->style->width.unit == CSS_UNIT_AUTO)
+			box_transition_px(&group->style->width, rect.width);
+		if (group->style->height.unit == CSS_UNIT_AUTO)
+			box_transition_px(&group->style->height, rect.height);
 		/* The UA moves the group to its rectangle by a transform, which the author's rules replace. */
-		if (group->style.transform_translate[0].value == CSS_VT_TRANSLATE_PENDING)
-			group->style.transform_translate[0].value = layout_to_px(rect.x);
-		if (group->style.transform_translate[1].value == CSS_VT_TRANSLATE_PENDING)
-			group->style.transform_translate[1].value = layout_to_px(rect.y);
-		group_width = group->style.width.unit == CSS_UNIT_PX ? group->style.width.value : layout_to_px(rect.width);
-		group_height = group->style.height.unit == CSS_UNIT_PX ? group->style.height.value : layout_to_px(rect.height);
+		if (group->style->transform_translate[0].value == CSS_VT_TRANSLATE_PENDING)
+			group->style->transform_translate[0].value = layout_to_px(rect.x);
+		if (group->style->transform_translate[1].value == CSS_VT_TRANSLATE_PENDING)
+			group->style->transform_translate[1].value = layout_to_px(rect.y);
+		group_width = group->style->width.unit == CSS_UNIT_PX ? group->style->width.value : layout_to_px(rect.width);
+		group_height = group->style->height.unit == CSS_UNIT_PX ? group->style->height.value : layout_to_px(rect.height);
 
 		/* The pair holds the two images. */
-		pair = box_transition_pseudo(tree, css, element, group, &group->style, CSS_PSEUDO_ELEMENT_VT_PAIR, name, CSS_VT_FIRST | CSS_VT_LAST, pair_style, &error);
+		pair = box_transition_pseudo(tree, css, element, group, group->style, CSS_PSEUDO_ELEMENT_VT_PAIR, name, CSS_VT_FIRST | CSS_VT_LAST, pair_style, &error);
 		if (pair == NULL)
 			continue;
 		for (which = 0; which < 2 && error == 0; which++) {
@@ -1459,7 +1459,7 @@ box_build_transition(
 				continue;
 			if (which == 1 && !name->has_new)
 				continue;
-			image = box_transition_pseudo(tree, css, element, pair, &pair->style,
+			image = box_transition_pseudo(tree, css, element, pair, pair->style,
 			    which == 0 ? CSS_PSEUDO_ELEMENT_VT_OLD : CSS_PSEUDO_ELEMENT_VT_NEW, name,
 			    (name->has_old && name->has_new) ? (which == 0 ? CSS_VT_FIRST : CSS_VT_LAST) : (CSS_VT_FIRST | CSS_VT_LAST),
 			    image_style, &error);
@@ -1473,32 +1473,32 @@ box_build_transition(
 			/* The picture's shape gives the height, from the width. */
 			picture_width = layout_to_px(which == 0 ? name->old_rect.width : name->new_rect.width);
 			picture_height = layout_to_px(which == 0 ? name->old_rect.height : name->new_rect.height);
-			if (image->style.height.unit == CSS_UNIT_AUTO && picture_width > 0.0f) {
+			if (image->style->height.unit == CSS_UNIT_AUTO && picture_width > 0.0f) {
 				float width_px;
 
-				width_px = image->style.width.unit == CSS_UNIT_PERCENT ? group_width * image->style.width.value / 100.0f :
-				    image->style.width.unit == CSS_UNIT_PX ? image->style.width.value : picture_width;
-				image->style.height.unit = CSS_UNIT_PX;
-				image->style.height.value = width_px * picture_height / picture_width;
-				image->style.height.offset = 0.0f;
+				width_px = image->style->width.unit == CSS_UNIT_PERCENT ? group_width * image->style->width.value / 100.0f :
+				    image->style->width.unit == CSS_UNIT_PX ? image->style->width.value : picture_width;
+				image->style->height.unit = CSS_UNIT_PX;
+				image->style->height.value = width_px * picture_height / picture_width;
+				image->style->height.offset = 0.0f;
 			}
 
 			/* In a vertical writing mode the height is the inline size, given: the picture's shape gives the width from it. */
-			if (image->style.width.unit == CSS_UNIT_AUTO && picture_height > 0.0f) {
+			if (image->style->width.unit == CSS_UNIT_AUTO && picture_height > 0.0f) {
 				float height_px;
 
-				height_px = image->style.height.unit == CSS_UNIT_PERCENT ? group_height * image->style.height.value / 100.0f :
-				    image->style.height.unit == CSS_UNIT_PX ? image->style.height.value : picture_height;
-				image->style.width.unit = CSS_UNIT_PX;
-				image->style.width.value = height_px * picture_width / picture_height;
-				image->style.width.offset = 0.0f;
+				height_px = image->style->height.unit == CSS_UNIT_PERCENT ? group_height * image->style->height.value / 100.0f :
+				    image->style->height.unit == CSS_UNIT_PX ? image->style->height.value : picture_height;
+				image->style->width.unit = CSS_UNIT_PX;
+				image->style->width.value = height_px * picture_width / picture_height;
+				image->style->width.offset = 0.0f;
 			}
 
 			/* The UA's animations fade the old image out and the new one in. */
-			if (image->style.animation_name != NULL &&
-			    vm_string_equal_ascii(image->style.animation_name, which == 0 ? "-ua-view-transition-fade-out" : "-ua-view-transition-fade-in")) {
-				progress = layout_transition_progress(&image->style, layout_transition_elapsed(transition, name, which == 0 ? 2 : 3));
-				image->style.opacity = which == 0 ? 1.0f - progress : progress;
+			if (image->style->animation_name != NULL &&
+			    vm_string_equal_ascii(image->style->animation_name, which == 0 ? "-ua-view-transition-fade-out" : "-ua-view-transition-fade-in")) {
+				progress = layout_transition_progress(image->style, layout_transition_elapsed(transition, name, which == 0 ? 2 : 3));
+				image->style->opacity = which == 0 ? 1.0f - progress : progress;
 			}
 		}
 	}
@@ -1531,7 +1531,7 @@ box_build_child(
 		error = box_build_element(tree, css, (struct dom_element *)child, style, box, depth);
 		if (error != 0)
 			return error;
-		if (box->last_child != NULL && box->last_child->node == child && box->last_child->style.display == CSS_DISPLAY_LIST_ITEM) {
+		if (box->last_child != NULL && box->last_child->node == child && box->last_child->style->display == CSS_DISPLAY_LIST_ITEM) {
 			(*ordinal)++;
 			taken = box->last_child->born != tree->serial;
 			target = box->last_child;
@@ -1648,10 +1648,13 @@ box_new(
 	if (box == NULL)
 		return NULL;
 
-	/* Records its kind, node and style, and the tree it is made for. */
+	/* Records its kind, node and its own copy of the style, and the tree it is made for. */
 	box->kind = kind;
 	box->node = node;
-	box->style = *style;
+	box->style = wb_arena_alloc(&tree->arena, sizeof(*box->style));
+	if (box->style == NULL)
+		return NULL;
+	*box->style = *style;
 	box->born = tree->serial;
 
 	/*
@@ -1671,7 +1674,7 @@ box_new(
 		return NULL;
 
 	/* Anchor functions are only for boxes out of the flow; the others' are invalid. */
-	if (box->style.position != CSS_POSITION_ABSOLUTE && box->style.position != CSS_POSITION_FIXED &&
+	if (box->style->position != CSS_POSITION_ABSOLUTE && box->style->position != CSS_POSITION_FIXED &&
 	    layout_anchor_wanted(box))
 		layout_anchor_resolve(tree, box, 0, 0, 0, 0);
 
@@ -1693,30 +1696,30 @@ box_own_effects(
 	struct css_shadow *shadows;
 
 	/* The filters. */
-	if (box->style.filters != NULL && box->style.filter_count > 0) {
-		filters = wb_arena_alloc(&tree->arena, (size_t)box->style.filter_count * sizeof(*filters));
+	if (box->style->filters != NULL && box->style->filter_count > 0) {
+		filters = wb_arena_alloc(&tree->arena, (size_t)box->style->filter_count * sizeof(*filters));
 		if (filters == NULL)
 			return ENOMEM;
-		memcpy(filters, box->style.filters, (size_t)box->style.filter_count * sizeof(*filters));
-		box->style.filters = filters;
+		memcpy(filters, box->style->filters, (size_t)box->style->filter_count * sizeof(*filters));
+		box->style->filters = filters;
 	}
 
 	/* The backdrop filters. */
-	if (box->style.backdrop_filters != NULL && box->style.backdrop_filter_count > 0) {
-		filters = wb_arena_alloc(&tree->arena, (size_t)box->style.backdrop_filter_count * sizeof(*filters));
+	if (box->style->backdrop_filters != NULL && box->style->backdrop_filter_count > 0) {
+		filters = wb_arena_alloc(&tree->arena, (size_t)box->style->backdrop_filter_count * sizeof(*filters));
 		if (filters == NULL)
 			return ENOMEM;
-		memcpy(filters, box->style.backdrop_filters, (size_t)box->style.backdrop_filter_count * sizeof(*filters));
-		box->style.backdrop_filters = filters;
+		memcpy(filters, box->style->backdrop_filters, (size_t)box->style->backdrop_filter_count * sizeof(*filters));
+		box->style->backdrop_filters = filters;
 	}
 
 	/* The box shadows. */
-	if (box->style.shadows != NULL && box->style.shadow_count > 0) {
-		shadows = wb_arena_alloc(&tree->arena, (size_t)box->style.shadow_count * sizeof(*shadows));
+	if (box->style->shadows != NULL && box->style->shadow_count > 0) {
+		shadows = wb_arena_alloc(&tree->arena, (size_t)box->style->shadow_count * sizeof(*shadows));
 		if (shadows == NULL)
 			return ENOMEM;
-		memcpy(shadows, box->style.shadows, (size_t)box->style.shadow_count * sizeof(*shadows));
-		box->style.shadows = shadows;
+		memcpy(shadows, box->style->shadows, (size_t)box->style->shadow_count * sizeof(*shadows));
+		box->style->shadows = shadows;
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
@@ -1807,7 +1810,7 @@ box_flex_items(
 
 	/* The children are laid out by the flex layout, not in lines. */
 	box->children_inline = 0;
-	box_anonymous_style(&box->style, &style);
+	box_anonymous_style(box->style, &style);
 	child = box->first_child;
 	box->first_child = NULL;
 	box->last_child = NULL;
@@ -1905,7 +1908,7 @@ box_is_whitespace(
 	/* Only text can be whitespace, and only where whitespace collapses. */
 	if (box->kind != LAYOUT_TEXT)
 		return 0;
-	if (box->style.white_space == CSS_WHITE_SPACE_PRE || box->style.white_space == CSS_WHITE_SPACE_PRE_WRAP)
+	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
 		return 0;
 
 	/* Every character must be a space, tab or line feed. */
@@ -1973,9 +1976,9 @@ box_fix_children(
 	}
 
 	/* A flex or grid container's children are its items. */
-	if (box->kind != LAYOUT_INLINE && (box->style.display == CSS_DISPLAY_FLEX ||
-	    box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID)) {
+	if (box->kind != LAYOUT_INLINE && (box->style->display == CSS_DISPLAY_FLEX ||
+	    box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)) {
 		error = box_flex_items(tree, box);
 		return error;
 	}
@@ -1991,7 +1994,7 @@ box_fix_children(
 	}
 
 	/* Only block children (and whitespace between them): the whitespace goes. */
-	box_anonymous_style(&box->style, &style);
+	box_anonymous_style(box->style, &style);
 	child = box->first_child;
 	box->first_child = NULL;
 	box->last_child = NULL;
@@ -2064,7 +2067,7 @@ box_table_fix(
 	int error;
 
 	/* What the box is. */
-	display = box->style.display;
+	display = box->style->display;
 	if (box->kind == LAYOUT_INLINE)
 		return 0;
 
@@ -2107,7 +2110,7 @@ box_table_children(
 
 	/* Takes the children off, and puts each back where it belongs. */
 	is_row = 0;
-	if (box->style.display == CSS_DISPLAY_TABLE_ROW)
+	if (box->style->display == CSS_DISPLAY_TABLE_ROW)
 		is_row = 1;
 	child = box->first_child;
 	box->first_child = NULL;
@@ -2117,7 +2120,7 @@ box_table_children(
 	while (child != NULL) {
 		next = child->next;
 		child->next = NULL;
-		display = child->style.display;
+		display = child->style->display;
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 			display = CSS_DISPLAY_INLINE;
 
@@ -2262,7 +2265,7 @@ box_wrap_tables(
 
 	/* The anonymous tables need their own fix-ups. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->node != NULL || child->style.display != CSS_DISPLAY_TABLE)
+		if (child->node != NULL || child->style->display != CSS_DISPLAY_TABLE)
 			continue;
 		error = box_fix_children(tree, child);
 		if (error != 0)
@@ -2285,13 +2288,13 @@ box_is_table_part(
 		return 0;
 
 	/* The three displays. */
-	if (box->style.display == CSS_DISPLAY_TABLE_ROW)
+	if (box->style->display == CSS_DISPLAY_TABLE_ROW)
 		return 1;
-	if (box->style.display == CSS_DISPLAY_TABLE_ROW_GROUP)
+	if (box->style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
 		return 1;
-	if (box->style.display == CSS_DISPLAY_TABLE_CELL)
+	if (box->style->display == CSS_DISPLAY_TABLE_CELL)
 		return 1;
-	if (box->style.display == CSS_DISPLAY_TABLE_CAPTION)
+	if (box->style->display == CSS_DISPLAY_TABLE_CAPTION)
 		return 1;
 
 	/* Anything else. */
@@ -2308,9 +2311,9 @@ box_anonymous_of(
 	struct css_style style;
 
 	/* The anonymous style, of the display. */
-	box_anonymous_style(&parent->style, &style);
+	box_anonymous_style(parent->style, &style);
 	style.display = display;
-	style.vertical_align = parent->style.vertical_align;
+	style.vertical_align = parent->style->vertical_align;
 
 	/* The box. */
 	return box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style);
@@ -2363,7 +2366,7 @@ box_marker_target(
 		child = box->first_child;
 
 		/* A nested list item keeps its own marker. */
-		if (child->style.display == CSS_DISPLAY_LIST_ITEM)
+		if (child->style->display == CSS_DISPLAY_LIST_ITEM)
 			break;
 
 		/* The marker moves one block down. */
@@ -2392,7 +2395,7 @@ box_marker(
 
 	/* The bullets are one character. */
 	box->marker_length = 0;
-	switch (item->style.list_style) {
+	switch (item->style->list_style) {
 	case CSS_LIST_DISC:
 		box->marker[0] = BOX_BULLET_DISC;
 		box->marker_length = 1;
@@ -2461,7 +2464,7 @@ box_apply_scale(
 		if (!layout_reuse_frozen(tree, child))
 			box_apply_scale(tree, child);
 	}
-	scale = box->style.transform_scale;
+	scale = box->style->transform_scale;
 	if (box->first_child != NULL || box->lines != NULL)
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
@@ -2472,7 +2475,7 @@ box_apply_scale(
 		return;
 	if (scale[0].value < 0 || scale[1].value < 0)
 		return;
-	origin = box->style.transform_origin;
+	origin = box->style->transform_origin;
 	frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	border_width = frame_x + box->width;
@@ -2528,7 +2531,7 @@ box_transform_offset(
 	/* Only a block-level box or an atomic one is transformed. */
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
-	translate = box->style.transform_translate;
+	translate = box->style->transform_translate;
 	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	if (translate[0].unit == CSS_UNIT_PX)
@@ -2618,7 +2621,7 @@ box_relative_within(
 	/* Only a relative box moves. */
 	*dx = 0;
 	*dy = 0;
-	if (box->style.position != CSS_POSITION_RELATIVE)
+	if (box->style->position != CSS_POSITION_RELATIVE)
 		return;
 
 	/*
@@ -2632,17 +2635,17 @@ box_relative_within(
 	if (parent != NULL) {
 		width = parent->width;
 		height = parent->height;
-		definite = parent->style.height.unit == CSS_UNIT_PX || parent->style.height.unit == CSS_UNIT_PERCENT;
+		definite = parent->style->height.unit == CSS_UNIT_PX || parent->style->height.unit == CSS_UNIT_PERCENT;
 		if (parent->parent != NULL && !parent->out_of_flow &&
-		    (parent->parent->style.display == CSS_DISPLAY_FLEX || parent->parent->style.display == CSS_DISPLAY_INLINE_FLEX ||
-		    parent->parent->style.display == CSS_DISPLAY_GRID || parent->parent->style.display == CSS_DISPLAY_INLINE_GRID))
+		    (parent->parent->style->display == CSS_DISPLAY_FLEX || parent->parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    parent->parent->style->display == CSS_DISPLAY_GRID || parent->parent->style->display == CSS_DISPLAY_INLINE_GRID))
 			definite = 1;
 	}
-	offset = box->style.offset;
+	offset = box->style->offset;
 
 	/* A grid item's containing block is its grid area. */
 	if (box->grid_area_set && !box->out_of_flow && box->parent != NULL && box->parent == containing &&
-	    (containing->style.display == CSS_DISPLAY_GRID || containing->style.display == CSS_DISPLAY_INLINE_GRID)) {
+	    (containing->style->display == CSS_DISPLAY_GRID || containing->style->display == CSS_DISPLAY_INLINE_GRID)) {
 		width = box->grid_area_width;
 		height = box->grid_area_height;
 		definite = 1;
@@ -2695,7 +2698,7 @@ box_static_inline(
 			child->static_y = y;
 			child->static_x_from_right = 0;
 			child->static_x_align = CSS_ALIGN_AUTO;
-			if (block->style.direction == CSS_DIRECTION_RTL && block->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+			if (block->style->direction == CSS_DIRECTION_RTL && block->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 				/* In a right to left block it would have started at the right edge. */
 				child->static_x = x + block->width;
 				child->static_x_from_right = 1;

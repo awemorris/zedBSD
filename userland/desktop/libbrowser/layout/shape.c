@@ -478,7 +478,7 @@ layout_shape_build(
 	int side;
 
 	*result = NULL;
-	style = box->physical_style != NULL ? box->physical_style : &box->style;
+	style = box->physical_style != NULL ? box->physical_style : box->style;
 	spec = style->shape_outside;
 	if (spec == NULL)
 		return 0;
