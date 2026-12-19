@@ -1,0 +1,119 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The bytes behind an object URL, for the host: an <img> whose source is a
+ * blob: URL made by URL.createObjectURL.  The table of object URLs is the
+ * prelude's (prelude/url.js); it gives, with setObjectUrlReader, the one
+ * function that answers a URL with the bytes of the Blob it names (null for
+ * anything else: a MediaSource, a URL revoked, one never made).
+ * bind_object_url_bytes calls it and copies the bytes out.
+ */
+
+#include "bind/internal.h"
+#include "js/builtin.h"
+
+#include <errno.h>
+#include <string.h>
+
+static int object_url_native_set_reader(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/*
+ * Adds the object URL natives (setObjectUrlReader) to the object the prelude
+ * is given.  Returns 0, or the error of making one.
+ */
+int
+bind_object_url_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	int status;
+
+	/* setObjectUrlReader(function): the function the host asks for a Blob's bytes. */
+	status = js_builtin_function(realm, "setObjectUrlReader", 1, object_url_native_set_reader, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setObjectUrlReader", vm_value_cell(function), JS_BUILTIN_METHOD);
+	return status;
+}
+
+/*
+ * Copies the bytes of the Blob an object URL names into *out (which the
+ * caller releases).  Returns 0; ENOENT when the URL names no Blob (a
+ * MediaSource, a URL revoked, one the page never made, or no reader yet);
+ * ENOMEM; or EIO when the reader threw (the exception is reported).
+ */
+int
+bind_object_url_bytes(
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct vm_realm *realm;
+	struct vm_string *string;
+	vm_value argument;
+	vm_value returned;
+	unsigned char *bytes;
+	size_t length;
+	int status;
+
+	/* No reader, no bytes; a window that is gone has none either. */
+	realm = window->realm;
+	if (window->object_url_reader == NULL || window->detached)
+		return ENOENT;
+
+	/* The URL as a string for the call. */
+	string = vm_string_from_utf8(realm->heap, url, strlen(url));
+	if (string == NULL)
+		return ENOMEM;
+	argument = vm_value_cell((struct vm_cell *)string);
+
+	/* The call; a reader that throws is reported and has no bytes. */
+	status = vm_call(realm, vm_value_cell(window->object_url_reader), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		return EIO;
+	}
+	if (status != 0)
+		return status;
+
+	/* A typed array of bytes answers; anything else (null) is no Blob. */
+	bytes = NULL;
+	length = 0;
+	if (!js_typed_bytes(returned, &bytes, &length))
+		return ENOENT;
+
+	/* Copied before anything else can run in the heap. */
+	return wb_buffer_append(out, bytes, length);
+}
+
+/* setObjectUrlReader(function): the function bind_object_url_bytes calls (url). */
+static int
+object_url_native_set_reader(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value reader;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A function. */
+	*result = VM_VALUE_UNDEFINED;
+	reader = js_argument(args, count, 0);
+	if (!vm_value_is_callable(reader))
+		return vm_throw_type_error(realm, "setObjectUrlReader: parameter 1 is not a function.");
+
+	/* The window keeps it (and marks it). */
+	window = bind_window_of(realm);
+	window->object_url_reader = vm_value_as_cell(reader);
+	return 0;
+}

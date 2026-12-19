@@ -5,6 +5,11 @@
   // ---- URLSearchParams and URL
   // The object URLs made by URL.createObjectURL: URL to the Blob or MediaSource it names (the media element's choice of a resource reads it).
   var objectUrls = new Map();
+  // What the host asks for an <img> whose source is an object URL: the bytes of the Blob it names, or null (a MediaSource, a URL revoked or never made).
+  native.setObjectUrlReader(function (url) {
+    var object = objectUrls.get(url);
+    return g.Blob && object instanceof g.Blob ? object._bytes : null;
+  });
   // A version 4 UUID in text, from the crypto's random bytes when there are some.
   function objectUuid() {
     var bytes = new Array(16), i, text = '';
