@@ -634,7 +634,7 @@ page_frame(FILE *file)
 	next = 0;
 	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:30px;background:#ffaa00\"></div>");
 	bands(file, &next, 9);
-	fprintf(file, "<iframe src=\"frame.html\" style=\"width:600px;height:200px;border:0;vertical-align:top\"></iframe>");
+	fprintf(file, "<iframe src=\"frame.html\" style=\"display:block;width:600px;height:200px;border:0\"></iframe>");
 	bands(file, &next, 100);
 }
 
