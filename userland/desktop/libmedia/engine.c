@@ -929,9 +929,9 @@ media_engine_close(
  * (NULL when none is due), counting the pictures it passes over as
  * dropped, and notes in *next the time until the next one is due (-1 when
  * none waits).  The first picture is due at once when the caller has
- * nothing of it yet (it has shown none: shown is empty and, for a caller
- * that keeps the pictures itself, none was taken: mark).  Returns 0, or
- * a negative errno value.
+ * none yet: nothing was shown (media_engine_picture) and none was taken
+ * (media_engine_take, which sets mark so that only the first is at once).
+ * Returns 0, or a negative errno value.
  */
 static int
 engine_pick(
