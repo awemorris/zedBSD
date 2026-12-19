@@ -2076,7 +2076,7 @@ compile_await_value(
 	/* The suspension, then a throw for a rejection. */
 	mark = fc->temp_top;
 	how = js_temp(fc);
-	js_emit3(fc, VM_OP_SUSPEND, value, value, how);
+	js_emit3(fc, VM_OP_AWAIT, value, value, how);
 	goes_on = js_label_new(fc);
 	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, how, goes_on);
 	js_emit1(fc, VM_OP_THROW, value);

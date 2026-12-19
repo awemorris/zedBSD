@@ -2661,7 +2661,7 @@ expr_await(
 	js_compile_expression(fc, node->first, value);
 
 	/* The suspension; resumed, target has the value or the reason. */
-	js_emit3(fc, VM_OP_SUSPEND, value, target, how);
+	js_emit3(fc, VM_OP_AWAIT, value, target, how);
 
 	/* A fulfilled promise goes on with its value; a rejected one throws its reason. */
 	goes_on = js_label_new(fc);

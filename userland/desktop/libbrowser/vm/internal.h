@@ -168,6 +168,13 @@ struct vm_heap {
 #define VM_GENERATOR_SUSPENDED		1U
 #define VM_GENERATOR_RUNNING		2U
 #define VM_GENERATOR_DONE		3U
+#define VM_GENERATOR_AWAITING_RETURN	4U
+
+/* What a suspended run waits for: a yield (the value goes to the caller) or an await (a promise's settlement resumes it). */
+#define VM_SUSPEND_YIELD		0U
+#define VM_SUSPEND_AWAIT		1U
+
+struct vm_async_request;
 
 /* A managed Proxy keeps its target and handler alive until revocation clears both edges. */
 struct vm_proxy {
@@ -207,6 +214,9 @@ struct vm_generator {
 	uint32_t value_register;
 	uint32_t how_register;
 	uint32_t direct_result; /* The suspension already supplied an iterator result, so the caller must preserve its identity. */
+	uint32_t suspend_kind; /* VM_SUSPEND_*: what the last suspend instruction was. */
+	struct vm_async_request *queue_first; /* An async generator's waiting requests, in the order they came. */
+	struct vm_async_request *queue_last;
 };
 
 /*
