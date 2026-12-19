@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 /* The rules of the list (psl-table.c): the text of them, the offset of each in it, and how many there are. */
-extern const char net_psl_text[];
+extern const char *const net_psl_text;
 extern const uint32_t net_psl_offsets[];
 extern const size_t net_psl_count;
 

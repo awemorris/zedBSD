@@ -21,6 +21,7 @@
 #include "net/record.h"
 #include "base/stats.h"
 #include "base/thread.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -720,7 +721,7 @@ record_report_write(
 	int said;
 
 	/* Only the first failure speaks. */
-	said = __atomic_exchange_n(&record_write_said, 1, __ATOMIC_ACQ_REL);
+	said = portable_atomic_exchange(&record_write_said, 1, PORTABLE_ACQ_REL);
 	if (said != 0)
 		return;
 

@@ -21,6 +21,7 @@
 
 #include "paint/paint.h"
 #include "base/base.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -99,7 +100,7 @@ paint_scene_retain(
 	struct paint_scene *scene)
 {
 	/* One hold more. */
-	__atomic_fetch_add(&scene->refs, 1U, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&scene->refs, 1U, PORTABLE_RELAXED);
 }
 
 /* Lets go of a hold on a scene, from any thread (NULL is nothing); the last frees it. */
@@ -115,7 +116,7 @@ paint_scene_release(
 	/* Nothing held, or held by others still. */
 	if (scene == NULL)
 		return;
-	refs = __atomic_sub_fetch(&scene->refs, 1U, __ATOMIC_ACQ_REL);
+	refs = portable_atomic_sub_fetch(&scene->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
 

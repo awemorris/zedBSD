@@ -27,6 +27,7 @@
  */
 
 #include "shell/internal.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -152,9 +153,9 @@ shell_video_caps(
 	/* A format once told and told no more: a picture the compositor refused may need the video made again. */
 	if (caps.formats != 0U) {
 		video->seen = 1;
-		__atomic_store_n(&video->lost, 0, __ATOMIC_RELEASE);
+		portable_atomic_store(&video->lost, 0, PORTABLE_RELEASE);
 	} else if (video->seen) {
-		__atomic_store_n(&video->lost, 1, __ATOMIC_RELEASE);
+		portable_atomic_store(&video->lost, 1, PORTABLE_RELEASE);
 	}
 
 	/* The view takes them from any thread. */
@@ -646,7 +647,7 @@ video_place(
 
 	/* A compositor that told no format since it refused a picture: a hole of another size, or another decoder's pictures, ask for a surface made again. */
 	area = (uint64_t)place.width * (uint64_t)place.height;
-	if (video->used && video->area != 0U && __atomic_load_n(&video->lost, __ATOMIC_ACQUIRE)) {
+	if (video->used && video->area != 0U && portable_atomic_load(&video->lost, PORTABLE_ACQUIRE)) {
 		if ((have && video->have_identity && identity != video->identity) ||
 		    area * VIDEO_RESET_DENOMINATOR >= video->area * VIDEO_RESET_NUMERATOR ||
 		    video->area * VIDEO_RESET_DENOMINATOR >= area * VIDEO_RESET_NUMERATOR) {

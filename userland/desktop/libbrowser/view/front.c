@@ -39,6 +39,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -190,7 +191,7 @@ struct front_note {
  * The program's thread made it and ends it; the script thread (thread)
  * runs the view.  Under lock: the mailbox (items, presses waiting), rung
  * (the loader has news), ending (the view is being destroyed; read with
- * __atomic outside the lock), the creation's outcome (created, error), the
+ * portable_atomic outside the lock), the creation's outcome (created, error), the
  * state published last, the notifications waiting (notes, with the console
  * lines dropped and whether a redraw waits), whether the program's wake is
  * owed, the latest committed frame, whether a present came since the
@@ -290,7 +291,7 @@ struct view_front {
  * thread): set by the script thread itself when it starts, so that it
  * knows itself without reading the handle the program's thread stores.
  */
-static _Thread_local struct view_front *front_current;
+static PORTABLE_THREAD_LOCAL struct view_front *front_current;
 
 static void front_run(void *argument);
 static void front_enter(void *context);
@@ -448,7 +449,7 @@ view_front_destroy(
 	/* The end, which the script thread sees before any entry left. */
 	wb_mutex_lock(&front->lock);
 
-	__atomic_store_n(&front->ending, 1, __ATOMIC_RELEASE);
+	portable_atomic_store(&front->ending, 1, PORTABLE_RELEASE);
 	wb_cond_signal(&front->changed);
 
 	wb_mutex_unlock(&front->lock);
@@ -1294,7 +1295,7 @@ view_front_commit(
 
 	commit = front->latest;
 	if (commit != NULL)
-		__atomic_fetch_add(&commit->refs, 1U, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&commit->refs, 1U, PORTABLE_RELAXED);
 
 	wb_mutex_unlock(&front->lock);
 
@@ -1322,7 +1323,7 @@ view_front_commit_draw(
 
 	commit = front->latest;
 	if (commit != NULL)
-		__atomic_fetch_add(&commit->refs, 1U, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&commit->refs, 1U, PORTABLE_RELAXED);
 	*draw = front->draw;
 
 	wb_mutex_unlock(&front->lock);
@@ -1341,7 +1342,7 @@ view_commit_release(
 	/* Nothing held, or held by others still. */
 	if (commit == NULL)
 		return;
-	refs = __atomic_sub_fetch(&commit->refs, 1U, __ATOMIC_ACQ_REL);
+	refs = portable_atomic_sub_fetch(&commit->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
 
@@ -1371,17 +1372,17 @@ view_front_drawn(
 		return;
 
 	/* The scroll drawn, also when the frame is drawn again at another (the drawing of a placement the view's thread has not run). */
-	__atomic_store_n(&front->drawn_scroll, drawn_scroll, __ATOMIC_RELAXED);
+	portable_atomic_store(&front->drawn_scroll, drawn_scroll, PORTABLE_RELAXED);
 
 	/* A frame drawn again is not a new one. */
-	drawn = __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE);
+	drawn = portable_atomic_load(&front->drawn_serial, PORTABLE_ACQUIRE);
 	if (drawn == commit->serial)
 		return;
 
 	/* The frame's input and navigation first, then its number, which a present reads before them. */
-	__atomic_store_n(&front->drawn_input_us, commit->input_us, __ATOMIC_RELAXED);
-	__atomic_store_n(&front->drawn_nav, commit->nav, __ATOMIC_RELAXED);
-	__atomic_store_n(&front->drawn_serial, commit->serial, __ATOMIC_RELEASE);
+	portable_atomic_store(&front->drawn_input_us, commit->input_us, PORTABLE_RELAXED);
+	portable_atomic_store(&front->drawn_nav, commit->nav, PORTABLE_RELAXED);
+	portable_atomic_store(&front->drawn_serial, commit->serial, PORTABLE_RELEASE);
 }
 
 /* Reports the scroll the drawing thread drew last, from any thread (0 before the first drawing). */
@@ -1393,7 +1394,7 @@ view_front_drawn_scroll(
 
 	/* The scroll of the last drawing. */
 	front = view_front_of(view);
-	return __atomic_load_n(&front->drawn_scroll, __ATOMIC_RELAXED);
+	return portable_atomic_load(&front->drawn_scroll, PORTABLE_RELAXED);
 }
 
 /*
@@ -1417,22 +1418,22 @@ view_front_presented(
 
 	/* The drawing thread tells of presents: a frame owed may wait for the next. */
 	front = view_front_of(view);
-	__atomic_store_n(&front->presents, 1, __ATOMIC_RELEASE);
+	portable_atomic_store(&front->presents, 1, PORTABLE_RELEASE);
 
 	/* The frame drawn last, which a number of 0 stands for. */
 	stats = view_stats_of(view);
-	drawn = __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE);
+	drawn = portable_atomic_load(&front->drawn_serial, PORTABLE_ACQUIRE);
 	if (serial == 0)
 		serial = drawn;
 
 	/* The present of the frame drawn last: its input's wait ends, once, and the navigation's first present is marked. */
 	if (serial != 0 && serial == drawn) {
 		now = wb_stats_now_us();
-		input_us = __atomic_exchange_n(&front->drawn_input_us, 0, __ATOMIC_RELAXED);
+		input_us = portable_atomic_exchange(&front->drawn_input_us, 0, PORTABLE_RELAXED);
 		if (input_us != 0)
 			view_stats_input_presented(stats, now - input_us);
-		nav = __atomic_load_n(&front->drawn_nav, __ATOMIC_RELAXED);
-		if (nav == __atomic_load_n(&stats->nav_count, __ATOMIC_ACQUIRE))
+		nav = portable_atomic_load(&front->drawn_nav, PORTABLE_RELAXED);
+		if (nav == portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE))
 			view_stats_mark(stats, VIEW_MARK_PRESENT_FIRST, now);
 	}
 
@@ -1556,7 +1557,7 @@ view_front_input_waiting(
 	/* The moment the oldest was queued. */
 	front = view_front_of(view);
 	*milliseconds = 0U;
-	since_ns = __atomic_load_n(&front->input_wait_ns, __ATOMIC_ACQUIRE);
+	since_ns = portable_atomic_load(&front->input_wait_ns, PORTABLE_ACQUIRE);
 	if (since_ns == 0U)
 		return 0;
 
@@ -1651,7 +1652,7 @@ front_run(
 	/* The view, of this thread. */
 	options = front->options;
 	options.threading = BROWSER_THREADING_CALLER;
-	options.stack_base = __builtin_frame_address(0);
+	options.stack_base = PORTABLE_FRAME_ADDRESS();
 	options.callbacks = &front->inner;
 	options.wake = front_ring;
 	options.wake_context = front;
@@ -1787,7 +1788,7 @@ front_loop(
 			waited = now - item->pushed_us;
 			if (waited < 0)
 				waited = 0;
-			__atomic_fetch_add(&stats->mailbox_wait_us, waited, __ATOMIC_RELAXED);
+			portable_atomic_fetch_add(&stats->mailbox_wait_us, waited, PORTABLE_RELAXED);
 			view_stats_raise(&stats->mailbox_wait_max_us, waited);
 		}
 
@@ -1795,7 +1796,7 @@ front_loop(
 		view_frames_enter(front->frames);
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
-			ending = __atomic_load_n(&front->ending, __ATOMIC_ACQUIRE);
+			ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);
 			if (!ending && front_scroll_superseded(&taken, index)) {
 				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order. */
 				front->scroll_done = item->sequence;
@@ -1825,7 +1826,7 @@ front_loop(
 		}
 
 		/* The end, with the settle that waited. */
-		ending = __atomic_load_n(&front->ending, __ATOMIC_ACQUIRE);
+		ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);
 		if (ending) {
 			for (index = 0; index < taken.count; index++) {
 				item = wb_vector_at(&taken, index);
@@ -2074,7 +2075,7 @@ front_publish(
 
 	/* Inputs that no frame took, and none will (no frame is owed), are counted as such: the page did not change for them. */
 	if (!painted && !deferred) {
-		__atomic_fetch_add(&stats->input_unpainted, front->input_pending, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&stats->input_unpainted, front->input_pending, PORTABLE_RELAXED);
 		front->input_oldest_us = 0;
 		front->input_pending = 0;
 	}
@@ -2128,8 +2129,8 @@ front_publish(
 	length = wb_stats_now_us() - started;
 	if (length < 0)
 		length = 0;
-	__atomic_fetch_add(&stats->update_count, 1, __ATOMIC_RELAXED);
-	__atomic_fetch_add(&stats->update_us, length, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&stats->update_count, 1, PORTABLE_RELAXED);
+	portable_atomic_fetch_add(&stats->update_us, length, PORTABLE_RELAXED);
 	view_stats_raise(&stats->update_max_us, length);
 }
 
@@ -2185,11 +2186,11 @@ front_commit(
 	/* The inputs the frame shows for the first time, and the navigation it is of. */
 	stats = view_stats_of(front->view);
 	commit->input_us = front->input_oldest_us;
-	commit->nav = __atomic_load_n(&stats->nav_count, __ATOMIC_ACQUIRE);
+	commit->nav = portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE);
 
 	/* The frame before, when nobody drew it, is replaced by this one: the input it showed first is shown by this frame, and waited since then. */
 	old = front->latest;
-	if (old != NULL && old->input_us != 0 && old->serial != __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE)) {
+	if (old != NULL && old->input_us != 0 && old->serial != portable_atomic_load(&front->drawn_serial, PORTABLE_ACQUIRE)) {
 		if (commit->input_us == 0 || old->input_us < commit->input_us)
 			commit->input_us = old->input_us;
 	}
@@ -2210,7 +2211,7 @@ front_commit(
 	front->input_pending = 0;
 	front->commit_us = wb_stats_now_us();
 	front->present_seen = 0;
-	__atomic_fetch_add(&stats->commit_count, 1, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&stats->commit_count, 1, PORTABLE_RELAXED);
 	view_stats_note_list(stats, &scene->list, place.scroll_y, height);
 
 	/* Succeeded: the drawing thread draws this one next. */
@@ -2241,12 +2242,12 @@ front_commit_allowed(
 
 	/* The navigation's first frame (its marks are not delayed). */
 	stats = view_stats_of(front->view);
-	navigation = __atomic_load_n(&stats->nav_count, __ATOMIC_ACQUIRE);
+	navigation = portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE);
 	if (front->latest->nav != navigation)
 		return 1;
 
 	/* A drawing thread that does not tell of presents gets a frame at every round, as it always did. */
-	if (__atomic_load_n(&front->presents, __ATOMIC_ACQUIRE) == 0)
+	if (portable_atomic_load(&front->presents, PORTABLE_ACQUIRE) == 0)
 		return 1;
 
 	/* The drawing thread presented since the latest frame, or none came for two frames. */
@@ -2271,7 +2272,7 @@ front_commit_deadline(
 	/* Only a frame that waits for a present has a deadline. */
 	if (!front->dirty || front->present_seen || front->latest == NULL)
 		return;
-	if (__atomic_load_n(&front->presents, __ATOMIC_ACQUIRE) == 0)
+	if (portable_atomic_load(&front->presents, PORTABLE_ACQUIRE) == 0)
 		return;
 
 	/* The milliseconds left of the wait, rounded up, and the sooner of it and the bound there is. */
@@ -2481,8 +2482,8 @@ front_push(
 		front->presses++;
 
 	/* An input that asks for an answer waits from now (the oldest one's moment stays). */
-	if (error == 0 && front_input_demand(item->kind) && __atomic_load_n(&front->input_wait_ns, __ATOMIC_RELAXED) == 0U)
-		__atomic_store_n(&front->input_wait_ns, (uint64_t)now * 1000U, __ATOMIC_RELEASE);
+	if (error == 0 && front_input_demand(item->kind) && portable_atomic_load(&front->input_wait_ns, PORTABLE_RELAXED) == 0U)
+		portable_atomic_store(&front->input_wait_ns, (uint64_t)now * 1000U, PORTABLE_RELEASE);
 	if (error == 0)
 		wb_cond_signal(&front->changed);
 
@@ -2513,7 +2514,7 @@ front_push(
 
 	/* An input queued is counted. */
 	if (input)
-		__atomic_fetch_add(&view_stats_of(view)->input_count, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&view_stats_of(view)->input_count, 1, PORTABLE_RELAXED);
 
 	/* Succeeded: the entry waits for the script thread. */
 	return 0;
@@ -2635,7 +2636,7 @@ front_input_settle(
 		if (front_input_demand(item->kind))
 			oldest_ns = (uint64_t)item->pushed_us * 1000U;
 	}
-	__atomic_store_n(&front->input_wait_ns, oldest_ns, __ATOMIC_RELEASE);
+	portable_atomic_store(&front->input_wait_ns, oldest_ns, PORTABLE_RELEASE);
 
 	wb_mutex_unlock(&front->lock);
 }
@@ -2663,10 +2664,10 @@ front_unit_noted(
 
 	/* The count, the longest, and the ones past the threshold of a long task. */
 	if (counted)
-		__atomic_fetch_add(&stats->task_count, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&stats->task_count, 1, PORTABLE_RELAXED);
 	view_stats_raise(&stats->task_max_us, length_us);
 	if (length_us > FRONT_LONG_TASK_US)
-		__atomic_fetch_add(&stats->task_long, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&stats->task_long, 1, PORTABLE_RELAXED);
 }
 
 /*

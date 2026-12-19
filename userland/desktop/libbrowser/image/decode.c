@@ -13,12 +13,13 @@
 
 #include "image/image.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes the image serials under a lock.  Clang notes that such an
@@ -194,7 +195,7 @@ img_bitmap_create(
 	/* Succeeded: the bitmap is transparent, with a serial no other bitmap has. */
 	bitmap->width = width;
 	bitmap->height = height;
-	bitmap->serial = __atomic_fetch_add(&img_next_serial, 1U, __ATOMIC_RELAXED);
+	bitmap->serial = portable_atomic_fetch_add(&img_next_serial, 1U, PORTABLE_RELAXED);
 	return 0;
 }
 
@@ -207,7 +208,7 @@ img_bitmap_renew(
 	struct img_bitmap *bitmap)
 {
 	/* A serial no other bitmap has. */
-	bitmap->serial = __atomic_fetch_add(&img_next_serial, 1U, __ATOMIC_RELAXED);
+	bitmap->serial = portable_atomic_fetch_add(&img_next_serial, 1U, PORTABLE_RELAXED);
 }
 
 /*
@@ -227,7 +228,7 @@ img_bitmap_writable(
 	/* Pixels nobody else holds are the bitmap's already. */
 	if (bitmap->hold == NULL)
 		return 0;
-	refs = __atomic_load_n(&bitmap->hold->refs, __ATOMIC_ACQUIRE);
+	refs = portable_atomic_load(&bitmap->hold->refs, PORTABLE_ACQUIRE);
 	if (refs == 1U)
 		return 0;
 
@@ -266,7 +267,7 @@ img_hold_retain(
 		return NULL;
 
 	/* One hold more. */
-	__atomic_fetch_add(&bitmap->hold->refs, 1U, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&bitmap->hold->refs, 1U, PORTABLE_RELAXED);
 	return bitmap->hold;
 }
 
@@ -282,7 +283,7 @@ img_hold_release(
 		return;
 
 	/* One hold less; others still hold them. */
-	refs = __atomic_sub_fetch(&hold->refs, 1U, __ATOMIC_ACQ_REL);
+	refs = portable_atomic_sub_fetch(&hold->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
 

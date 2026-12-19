@@ -16,6 +16,7 @@
  */
 
 #include "internal.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <fcntl.h>

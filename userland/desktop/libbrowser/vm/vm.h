@@ -109,9 +109,9 @@ typedef int (*vm_lender)(void *context, vm_lend_work work, void *argument);
 /*
  * The tasks of the heaps that run on one thread at a time (an agent): the
  * number of the task that runs, 0 between tasks (written by the thread that
- * runs the tasks, read by any through __atomic; the numbers are counted for
+ * runs the tasks, read by any through portable_atomic; the numbers are counted for
  * the process, so no two agents' tasks share one), the task another thread
- * asked to end, 0 for none (written by any thread through __atomic, put
+ * asked to end, 0 for none (written by any thread through portable_atomic, put
  * back to 0 by the running thread when a task begins and ends, so that a
  * request never outlives its task; VM_AGENT_DEADLINE while a deadline is
  * set), and the
@@ -121,7 +121,7 @@ typedef int (*vm_lender)(void *context, vm_lend_work work, void *argument);
  * task), and the running task's number with the moment it began (since: the
  * monotonic clock's milliseconds, cut to 32 bits, in the high half and the
  * number in the low half, 0 between tasks; written by the running thread,
- * read by any through __atomic, one word so that a reader never pairs a
+ * read by any through portable_atomic, one word so that a reader never pairs a
  * number with another task's moment).  It must outlive the heaps that use
  * it.
  *

@@ -27,6 +27,9 @@ import sys
 
 HEADER = "// zedBSD\n// Copyright (C) 2026 Awe Morris\n// SPDX-License-Identifier: Zlib\n\n"
 
+# The most bytes of text one piece of a C string is cut at (below the 16380 of Microsoft's compiler) (a line that is longer is a piece alone).
+PIECE_MAX = 16000
+
 # The order matters: the files are joined as they are listed.
 PARTS = [
     "head", "abort", "url", "language", "intl", "messaging", "media-query", "history", "window-misc", "hyperlink",
@@ -69,14 +72,41 @@ def read_body(path):
 
 
 def make_inc(variable, header_line, text):
-    """Returns the text of an .inc file for the C string of text (which is empty or ends with a newline)."""
-    out = [header_line + "\n", "static const char %s[] =\n" % variable]
+    """Returns the text of an .inc file for the C strings of text (which is empty or ends with a newline).
+
+    The text is cut into pieces of whole lines, none more than PIECE_MAX bytes (one piece holds a line
+    longer than that by itself): a C compiler takes no string longer than a limit (Microsoft's: 16380
+    bytes for one and 65535 joined), so the text is not one string.  Each piece is a string of its own, and VARIABLE is the
+    array of the pieces (struct prelude_piece, which bind/prelude.c declares), in order.
+    """
     lines = text.split("\n")[:-1]
+    pieces = []
+    current = []
+    size = 0
     for line in lines:
-        out.append('\t"%s\\n"\n' % line.replace("\\", "\\\\").replace('"', '\\"'))
-    if not lines:
-        out.append('\t""\n')
-    out[-1] = out[-1][:-1] + ";\n"
+        # A line with its newline, as the C string holds it (the lines are ASCII or UTF-8: the bytes count).
+        length = len(line.encode("utf-8")) + 1
+        if current and size + length > PIECE_MAX:
+            pieces.append(current)
+            current = []
+            size = 0
+        current.append(line)
+        size += length
+    if current or not pieces:
+        pieces.append(current)
+
+    out = [header_line + "\n"]
+    for index, piece in enumerate(pieces):
+        out.append("static const char %s_%d[] =\n" % (variable, index))
+        for line in piece:
+            out.append('\t"%s\\n"\n' % line.replace("\\", "\\\\").replace('"', '\\"'))
+        if not piece:
+            out.append('\t""\n')
+        out[-1] = out[-1][:-1] + ";\n"
+    out.append("static const struct prelude_piece %s[] = {\n" % variable)
+    for index in range(len(pieces)):
+        out.append("\t{ %s_%d, sizeof(%s_%d) - 1U },\n" % (variable, index, variable, index))
+    out.append("};\n")
     return "".join(out)
 
 

@@ -54,6 +54,7 @@
 #include "view/video.h"
 #include "userland/desktop/libmedia/media.h"
 #include "base/os-error.h"
+#include "userland/desktop/portable.h"
 
 #include <browser/browser.h>
 
@@ -1531,7 +1532,7 @@ browser_view_pointer_button(
 
 	/* What a release can change (the document, or the page shown) is read before the button is carried out. */
 	generation = view_document_generation(view);
-	navigations = __atomic_load_n(&view->stats.nav_count, __ATOMIC_ACQUIRE);
+	navigations = portable_atomic_load(&view->stats.nav_count, PORTABLE_ACQUIRE);
 
 	/* The button, as a view of this thread carries it out. */
 	error = view_pointer_button_run(view, x, y, button, pressed, modifiers);
@@ -1539,10 +1540,10 @@ browser_view_pointer_button(
 	/* A release that changed the document or began a navigation was a click with an effect. */
 	if (!pressed) {
 		if (generation != view_document_generation(view) ||
-		    navigations != __atomic_load_n(&view->stats.nav_count, __ATOMIC_ACQUIRE)) {
+		    navigations != portable_atomic_load(&view->stats.nav_count, PORTABLE_ACQUIRE)) {
 			now = wb_stats_now_us();
-			__atomic_fetch_add(&view->stats.input_effect_count, 1, __ATOMIC_RELAXED);
-			__atomic_store_n(&view->stats.input_effect_last_us, now, __ATOMIC_RELAXED);
+			portable_atomic_fetch_add(&view->stats.input_effect_count, 1, PORTABLE_RELAXED);
+			portable_atomic_store(&view->stats.input_effect_last_us, now, PORTABLE_RELAXED);
 		}
 	}
 
@@ -2784,68 +2785,68 @@ browser_view_stats(
 	/* The clock the view's absolute times are read against, and the navigation's start. */
 	now = wb_stats_now_us();
 	view_stats_put(stats, "clock.now.us", now);
-	value = __atomic_load_n(&view->stats.nav_count, __ATOMIC_ACQUIRE);
+	value = portable_atomic_load(&view->stats.nav_count, PORTABLE_ACQUIRE);
 	view_stats_put(stats, "nav.count", value);
-	value = __atomic_load_n(&view->stats.nav_start_us, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.nav_start_us, PORTABLE_RELAXED);
 	view_stats_put(stats, "nav.start.us", value);
 
 	/* The marks the navigation reached, in the order they are named. */
 	for (mark = 0; mark < (size_t)VIEW_MARKS; mark++) {
-		value = __atomic_load_n(&view->stats.marks[mark], __ATOMIC_RELAXED);
+		value = portable_atomic_load(&view->stats.marks[mark], PORTABLE_RELAXED);
 		if (value >= 0)
 			view_stats_put(stats, view_mark_names[mark], value);
 	}
 
 	/* The inputs: how many were queued, and how long the shown ones waited for the frame that shows them (no sample, no wait to report). */
-	value = __atomic_load_n(&view->stats.input_count, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.input_count, PORTABLE_RELAXED);
 	view_stats_put(stats, "input.count", value);
-	samples = __atomic_load_n(&view->stats.input_present_count, __ATOMIC_ACQUIRE);
+	samples = portable_atomic_load(&view->stats.input_present_count, PORTABLE_ACQUIRE);
 	if (samples > 0) {
 		view_stats_put(stats, "input.present.count", samples);
 		value = view_stats_p95_us(&view->stats);
 		view_stats_put(stats, "input.present.p95.us", value);
-		value = __atomic_load_n(&view->stats.input_present_max_us, __ATOMIC_RELAXED);
+		value = portable_atomic_load(&view->stats.input_present_max_us, PORTABLE_RELAXED);
 		view_stats_put(stats, "input.present.max.us", value);
 	}
-	value = __atomic_load_n(&view->stats.input_unpainted, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.input_unpainted, PORTABLE_RELAXED);
 	view_stats_put(stats, "input.unpainted.count", value);
 
 	/* The clicks that changed the page, and when the last did (none, no time). */
-	effects = __atomic_load_n(&view->stats.input_effect_count, __ATOMIC_RELAXED);
+	effects = portable_atomic_load(&view->stats.input_effect_count, PORTABLE_RELAXED);
 	view_stats_put(stats, "input.effect.count", effects);
 	if (effects > 0) {
-		value = __atomic_load_n(&view->stats.input_effect_last_us, __ATOMIC_RELAXED);
+		value = portable_atomic_load(&view->stats.input_effect_last_us, PORTABLE_RELAXED);
 		view_stats_put(stats, "input.effect.last.us", value);
 	}
 
 	/* The script thread's tasks and how long the inputs waited in the mailbox. */
-	value = __atomic_load_n(&view->stats.task_count, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.task_count, PORTABLE_RELAXED);
 	view_stats_put(stats, "task.count", value);
-	value = __atomic_load_n(&view->stats.task_max_us, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.task_max_us, PORTABLE_RELAXED);
 	view_stats_put(stats, "task.max.us", value);
-	value = __atomic_load_n(&view->stats.task_long, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.task_long, PORTABLE_RELAXED);
 	view_stats_put(stats, "task.long.count", value);
-	value = __atomic_load_n(&view->stats.mailbox_wait_max_us, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.mailbox_wait_max_us, PORTABLE_RELAXED);
 	view_stats_put(stats, "mailbox.wait.max.us", value);
-	value = __atomic_load_n(&view->stats.mailbox_wait_us, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.mailbox_wait_us, PORTABLE_RELAXED);
 	view_stats_put(stats, "mailbox.wait.us", value);
 
 	/* The rendering updates and the frames they committed. */
-	value = __atomic_load_n(&view->stats.update_count, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.update_count, PORTABLE_RELAXED);
 	view_stats_put(stats, "render.update.count", value);
-	value = __atomic_load_n(&view->stats.update_us, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.update_us, PORTABLE_RELAXED);
 	view_stats_put(stats, "render.update.us", value);
-	value = __atomic_load_n(&view->stats.update_max_us, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.update_max_us, PORTABLE_RELAXED);
 	view_stats_put(stats, "render.update.max.us", value);
-	value = __atomic_load_n(&view->stats.commit_count, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.commit_count, PORTABLE_RELAXED);
 	view_stats_put(stats, "commit.count", value);
 
 	/* The drawings at a scroll the program placed before the view's thread ran it. */
-	value = __atomic_load_n(&view->stats.scroll_async, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.scroll_async, PORTABLE_RELAXED);
 	view_stats_put(stats, "scroll.async.count", value);
-	value = __atomic_load_n(&view->stats.scroll_async_refused, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.scroll_async_refused, PORTABLE_RELAXED);
 	view_stats_put(stats, "scroll.async.refused.count", value);
-	value = __atomic_load_n(&view->stats.scroll_async_flags, __ATOMIC_RELAXED);
+	value = portable_atomic_load(&view->stats.scroll_async_flags, PORTABLE_RELAXED);
 	view_stats_put(stats, "scroll.async.flags", value);
 
 	/* The video layers: the frames that had a hole, the pictures posted and replaced unseen, the layers asked for and given up, and the engine's GPU pictures. */
@@ -2955,10 +2956,10 @@ view_render_counted(
 {
 	/* A drawing at the frame's own scroll is not counted. */
 	if (placed > 0)
-		__atomic_fetch_add(&view->stats.scroll_async, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&view->stats.scroll_async, 1, PORTABLE_RELAXED);
 	if (placed < 0) {
-		__atomic_fetch_add(&view->stats.scroll_async_refused, 1, __ATOMIC_RELAXED);
-		__atomic_store_n(&view->stats.scroll_async_flags, (int64_t)commit->scene->list.pin_flags, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&view->stats.scroll_async_refused, 1, PORTABLE_RELAXED);
+		portable_atomic_store(&view->stats.scroll_async_flags, (int64_t)commit->scene->list.pin_flags, PORTABLE_RELAXED);
 	}
 }
 
@@ -6375,10 +6376,10 @@ view_stats_gauges(
 
 	/* A second between the sets. */
 	now = wb_stats_now_us();
-	last = __atomic_load_n(&view->stats.gauge_us, __ATOMIC_RELAXED);
+	last = portable_atomic_load(&view->stats.gauge_us, PORTABLE_RELAXED);
 	if (last != 0 && now - last < 1000000)
 		return;
-	__atomic_store_n(&view->stats.gauge_us, now, __ATOMIC_RELAXED);
+	portable_atomic_store(&view->stats.gauge_us, now, PORTABLE_RELAXED);
 
 	/* The engine's kept styles and the boxes of the tree. */
 	wb_stats_set(WB_STAT_STYLE_CACHE_ENTRIES_COUNT, (int64_t)css_engine_kept_styles(page->css));

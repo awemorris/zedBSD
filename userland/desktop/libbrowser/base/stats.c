@@ -14,11 +14,12 @@
 #include "base/stats.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
+#include "userland/desktop/portable.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes the counters under a lock.  Clang notes that such an operation
@@ -181,7 +182,7 @@ wb_stats_add(
 		return;
 
 	/* The counter only grows with the additions, so a plain add serves. */
-	__atomic_fetch_add(&stats_counters[stat], delta, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&stats_counters[stat], delta, PORTABLE_RELAXED);
 }
 
 /*
@@ -197,7 +198,7 @@ wb_stats_set(
 		return;
 
 	/* The gauge now holds the value. */
-	__atomic_store_n(&stats_counters[stat], value, __ATOMIC_RELAXED);
+	portable_atomic_store(&stats_counters[stat], value, PORTABLE_RELAXED);
 }
 
 /*
@@ -230,7 +231,7 @@ wb_stats_get(
 		return 0;
 
 	/* The counter, as it is at this moment. */
-	value = __atomic_load_n(&stats_counters[stat], __ATOMIC_RELAXED);
+	value = portable_atomic_load(&stats_counters[stat], PORTABLE_RELAXED);
 
 	/* Succeeded: the value. */
 	return value;
@@ -246,10 +247,10 @@ wb_stats_mse_note(
 	int64_t rate_milli)
 {
 	/* The values, then the time they were noted at (which marks them as there). */
-	__atomic_store_n(&stats_mse_end_ms, end_ms, __ATOMIC_RELAXED);
-	__atomic_store_n(&stats_mse_position_ms, position_ms, __ATOMIC_RELAXED);
-	__atomic_store_n(&stats_mse_rate_milli, rate_milli, __ATOMIC_RELAXED);
-	__atomic_store_n(&stats_mse_at_us, wb_stats_now_us(), __ATOMIC_RELEASE);
+	portable_atomic_store(&stats_mse_end_ms, end_ms, PORTABLE_RELAXED);
+	portable_atomic_store(&stats_mse_position_ms, position_ms, PORTABLE_RELAXED);
+	portable_atomic_store(&stats_mse_rate_milli, rate_milli, PORTABLE_RELAXED);
+	portable_atomic_store(&stats_mse_at_us, wb_stats_now_us(), PORTABLE_RELEASE);
 }
 
 /*
@@ -280,10 +281,10 @@ wb_stats_items(
 		if (written + 2U > count)
 			return written;
 		items[written].name = stats_memory_names[index];
-		items[written].value = __atomic_load_n(&stats_memory_now[index], __ATOMIC_RELAXED);
+		items[written].value = portable_atomic_load(&stats_memory_now[index], PORTABLE_RELAXED);
 		written++;
 		items[written].name = stats_memory_peak_names[index];
-		items[written].value = __atomic_load_n(&stats_memory_peak[index], __ATOMIC_RELAXED);
+		items[written].value = portable_atomic_load(&stats_memory_peak[index], PORTABLE_RELAXED);
 		written++;
 	}
 
@@ -291,10 +292,10 @@ wb_stats_items(
 	if (written + 2U > count)
 		return written;
 	items[written].name = "mem.total.bytes";
-	items[written].value = __atomic_load_n(&stats_total_now, __ATOMIC_RELAXED);
+	items[written].value = portable_atomic_load(&stats_total_now, PORTABLE_RELAXED);
 	written++;
 	items[written].name = "mem.total.bytes.peak";
-	items[written].value = __atomic_load_n(&stats_total_peak, __ATOMIC_RELAXED);
+	items[written].value = portable_atomic_load(&stats_total_peak, PORTABLE_RELAXED);
 	written++;
 
 	/* The allocator's heap in use, when the system's C library tells it. */
@@ -310,21 +311,21 @@ wb_stats_items(
 	}
 
 	/* How far the media source's frames reach ahead of the position, carried to this moment. */
-	noted = __atomic_load_n(&stats_mse_at_us, __ATOMIC_ACQUIRE);
+	noted = portable_atomic_load(&stats_mse_at_us, PORTABLE_ACQUIRE);
 	if (noted != 0) {
 		/* Stops at the room's end. */
 		if (written + 1U > count)
 			return written;
-		value = __atomic_load_n(&stats_mse_position_ms, __ATOMIC_RELAXED);
-		value += (wb_stats_now_us() - noted) / 1000 * __atomic_load_n(&stats_mse_rate_milli, __ATOMIC_RELAXED) / 1000;
+		value = portable_atomic_load(&stats_mse_position_ms, PORTABLE_RELAXED);
+		value += (wb_stats_now_us() - noted) / 1000 * portable_atomic_load(&stats_mse_rate_milli, PORTABLE_RELAXED) / 1000;
 		items[written].name = "mse.ahead.ms";
-		items[written].value = __atomic_load_n(&stats_mse_end_ms, __ATOMIC_RELAXED) - value;
+		items[written].value = portable_atomic_load(&stats_mse_end_ms, PORTABLE_RELAXED) - value;
 		written++;
 	}
 
 	/* Each counter that is not zero, in the order of its enum. */
 	for (index = 0; index < (size_t)WB_STAT_COUNT; index++) {
-		value = __atomic_load_n(&stats_counters[index], __ATOMIC_RELAXED);
+		value = portable_atomic_load(&stats_counters[index], PORTABLE_RELAXED);
 		/* A counter nothing has touched is left out. */
 		if (value == 0)
 			continue;
@@ -361,8 +362,8 @@ wb_stats_now_us(
  * How deep the calling thread is in the interpreter's entries from C, and
  * when its outermost entry began (the time of js.exec.us).
  */
-static _Thread_local unsigned stats_js_depth;
-static _Thread_local int64_t stats_js_began;
+static PORTABLE_THREAD_LOCAL unsigned stats_js_depth;
+static PORTABLE_THREAD_LOCAL int64_t stats_js_began;
 
 /*
  * Notes that the calling thread enters the interpreter from C; only the
@@ -409,12 +410,12 @@ stats_add_floor(
 	int swapped;
 
 	/* Retries the swap until no other thread changed the slot in between. */
-	old_value = __atomic_load_n(slot, __ATOMIC_RELAXED);
+	old_value = portable_atomic_load(slot, PORTABLE_RELAXED);
 	do {
 		new_value = old_value + delta;
 		if (new_value < 0)
 			new_value = 0;
-		swapped = __atomic_compare_exchange_n(slot, &old_value, new_value, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+		swapped = portable_atomic_compare_exchange(slot, &old_value, new_value, 1, PORTABLE_RELAXED, PORTABLE_RELAXED);
 	} while (!swapped);
 
 	/* Succeeded: the value the slot was given. */
@@ -433,9 +434,9 @@ stats_raise(
 	int swapped;
 
 	/* Retries until the slot holds a value at least as large, or this thread's swap won. */
-	old_value = __atomic_load_n(slot, __ATOMIC_RELAXED);
+	old_value = portable_atomic_load(slot, PORTABLE_RELAXED);
 	while (old_value < value) {
-		swapped = __atomic_compare_exchange_n(slot, &old_value, value, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+		swapped = portable_atomic_compare_exchange(slot, &old_value, value, 1, PORTABLE_RELAXED, PORTABLE_RELAXED);
 		if (swapped)
 			break;
 	}

@@ -23,12 +23,13 @@
  */
 
 #include "shell/internal.h"
+#include "userland/desktop/portable.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes the probe's sending time under a lock.  Clang notes that such an
@@ -102,7 +103,7 @@ shell_latency_take(
 
 	/* How long the tick waited. */
 	now = kl_clock_us();
-	sent = __atomic_load_n(&latency->sent_us, __ATOMIC_ACQUIRE);
+	sent = portable_atomic_load(&latency->sent_us, PORTABLE_ACQUIRE);
 	waited = 0;
 	if (now > sent)
 		waited = now - sent;
@@ -125,7 +126,7 @@ shell_latency_take(
 	}
 
 	/* The clock may post the next tick. */
-	__atomic_store_n(&latency->waiting, 0, __ATOMIC_RELEASE);
+	portable_atomic_store(&latency->waiting, 0, PORTABLE_RELEASE);
 }
 
 /*
@@ -141,7 +142,7 @@ shell_latency_stop(
 		return;
 
 	/* The thread, ended. */
-	__atomic_store_n(&latency->stop, 1, __ATOMIC_RELEASE);
+	portable_atomic_store(&latency->stop, 1, PORTABLE_RELEASE);
 	(void)kl_thread_join(latency->thread);
 	latency->thread = NULL;
 
@@ -165,19 +166,19 @@ latency_run(
 	/* Looks every few milliseconds. */
 	latency = argument;
 	for (;;) {
-		stop = __atomic_load_n(&latency->stop, __ATOMIC_ACQUIRE);
+		stop = portable_atomic_load(&latency->stop, PORTABLE_ACQUIRE);
 		if (stop)
 			break;
 
 		/* A tick, when the last was taken: its time first, then the post. */
-		waiting = __atomic_load_n(&latency->waiting, __ATOMIC_ACQUIRE);
+		waiting = portable_atomic_load(&latency->waiting, PORTABLE_ACQUIRE);
 		if (!waiting) {
 			now = kl_clock_us();
-			__atomic_store_n(&latency->sent_us, now, __ATOMIC_RELEASE);
-			__atomic_store_n(&latency->waiting, 1, __ATOMIC_RELEASE);
+			portable_atomic_store(&latency->sent_us, now, PORTABLE_RELEASE);
+			portable_atomic_store(&latency->waiting, 1, PORTABLE_RELEASE);
 			error = kl_app_post(latency->app, SHELL_POST_TICK, NULL);
 			if (error != 0)
-				__atomic_store_n(&latency->waiting, 0, __ATOMIC_RELEASE);
+				portable_atomic_store(&latency->waiting, 0, PORTABLE_RELEASE);
 		}
 
 		/* Until the next look. */

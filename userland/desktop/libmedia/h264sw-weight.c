@@ -11,6 +11,7 @@
  */
 
 #include "h264sw-weight.h"
+#include "userland/desktop/portable.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -537,7 +538,7 @@ weight_fits_fast(
  * Both bounds are compared as values, so the clip is a pair of selections that a compiler turns into a
  * minimum and a maximum on a whole row of samples.
  */
-static __inline __attribute__((always_inline)) int
+static PORTABLE_ALWAYS_INLINE int
 weight_clip_fast(
 	int value)
 {
@@ -559,7 +560,7 @@ weight_clip_fast(
  * The destination does not overlap the source.  width is a constant where the function is expanded, so that
  * the row copy is a fixed number of bytes.
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 weight_copy_rows(
 	const uint8_t *source,
 	size_t source_stride,
@@ -610,7 +611,7 @@ weight_copy_fast(
  *
  * The destination may be a source.  width is a constant where the function is expanded.
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 weight_average_rows(
 	const uint8_t *p0,
 	const uint8_t *p1,
@@ -681,7 +682,7 @@ weight_average_fast(
  * whole, so the value is the product plus the offset, as 8-274 says.  width is a constant where the function
  * is expanded.
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 weight_single_rows(
 	const uint8_t *source,
 	size_t source_stride,
@@ -761,7 +762,7 @@ weight_single_fast(
  * offsets.  The sum of the products, the rounding and the bias is positive, so it is shifted directly, and the
  * shifted bias is taken off.  width is a constant where the function is expanded.
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 weight_bipred_rows(
 	const uint8_t *p0,
 	const uint8_t *p1,

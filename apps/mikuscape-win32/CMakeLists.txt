@@ -11,20 +11,23 @@
 # This build makes the same program as apps/mikuscape-win32/Makefile (the same files, defines,
 # resources and libraries) and exists so that it can be built and debugged in Visual Studio.  It
 # reads no Makefile of the tree but the source lists the libraries keep (sources.mk), and names
-# the rest here.  The program uses GNU C extensions, so the compiler of a Visual Studio build is
-# clang-cl (the "C++ Clang tools for Windows" component, the ClangCL toolset); cl.exe is not
-# supported, and the configuration stops with a message when it is chosen.
+# the rest here.  The compilers are Visual Studio's own cl.exe (the MSVC toolset), clang-cl (the
+# "C++ Clang tools for Windows" component; it takes MSVC's command line), and llvm-mingw's clang
+# (a cross build).  The sources are written for all three: what cl.exe does not spell the way clang
+# does is behind userland/desktop/portable.h.
 #
 # Three ways to build it, from the root of the tree:
 #
-#   Visual Studio, from a Developer PowerShell or Command Prompt (x64; -A ARM64 for ARM64):
-#     cmake -S apps/mikuscape-win32 -B build/mikuscape-vs -A x64 -T ClangCL
+#   Visual Studio, "Open Folder": open the folder apps/mikuscape-win32 (File > Open > Folder).
+#     CMakePresets.json offers "x64 Debug (MSVC)", "x64 Release (MSVC)" and the ARM64 ones (cl.exe,
+#     with Ninja; Visual Studio sets up the compiler's environment, rc.exe included, itself).
+#     Pick one in the configuration list, let CMake configure, pick "Mikuscape.exe" as the
+#     startup item and press F5.  The "(clang-cl)" presets are the same with clang-cl.
+#   Visual Studio's solution, from a Developer PowerShell or Command Prompt (x64; -A ARM64 for ARM64):
+#     cmake -S apps/mikuscape-win32 -B build/mikuscape-vs -A x64
 #     cmake --build build/mikuscape-vs --config Debug
 #     build\mikuscape-vs\bin\Debug\Mikuscape.exe, or open build\mikuscape-vs\Mikuscape.sln
-#     (the startup project is Mikuscape; F5 debugs it)
-#   Visual Studio, "Open Folder": open the folder apps/mikuscape-win32 (File > Open > Folder);
-#     CMakePresets.json offers x64 and ARM64, Debug and Release, with clang-cl and Ninja.  Pick
-#     "Mikuscape.exe" as the startup item and press F5.
+#     (the startup project is Mikuscape; F5 debugs it).  Add -T ClangCL for clang-cl.
 #   llvm-mingw (cross, x64 or arm64, on any host):
 #     cmake -S apps/mikuscape-win32 -B <build> -G Ninja \
 #       -DCMAKE_TOOLCHAIN_FILE=$PWD/apps/mikuscape-win32/cmake/llvm-mingw-x86_64.cmake -DLLVM_MINGW=<root>
@@ -32,8 +35,8 @@
 #
 # The program is built to <build>/bin/<config>/Mikuscape.exe with the folder share\ beside it
 # (the program reads its fonts, pages and certificates from there), so it runs and is debugged
-# where it is built.  Every configuration has debug information: a .pdb with clang-cl, DWARF with
-# llvm-mingw.  Targets besides the program:
+# where it is built.  Every configuration has debug information: a .pdb with cl.exe and clang-cl,
+# DWARF with llvm-mingw.  The C runtime is linked static (/MT, /MTd in Debug).  Targets besides the program:
 #   dist  <build>/Mikuscape, the folder the zip holds (with llvm-mingw the program in it has
 #         its debug information in <build>/Mikuscape.dbg)
 #   zip   <build>/Mikuscape-<version>-win64.zip (winarm64 on ARM64), the same files in the same
@@ -66,7 +69,9 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${MIKUSCAPE_DIR}/
 # redistributable); llvm-mingw's build links the UCRT's import library.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(Mikuscape VERSION ${MIKUSCAPE_VERSION} LANGUAGES C RC)
+# The resource compiler is enabled below, once the C compiler is known (a Visual Studio build
+# finds rc.exe with the Windows SDK's tools, which the compiler's environment names).
+project(Mikuscape VERSION ${MIKUSCAPE_VERSION} LANGUAGES C)
 
 if(NOT WIN32)
 	message(FATAL_ERROR "Mikuscape for Windows builds for Windows: use Visual Studio, or llvm-mingw "
@@ -76,23 +81,42 @@ endif()
 set(MIKUSCAPE_VULKAN_INCLUDE "" CACHE PATH "A directory holding vulkan/vulkan.h (empty: fetch the headers)")
 set(MIKUSCAPE_DISTFILES "${MIKUSCAPE_ROOT}/build/distfiles" CACHE PATH "Where downloaded files may already be")
 
-# Visual Studio's compilers: clang-cl takes MSVC's command line; cl.exe cannot compile the tree.  The
-# warnings are errors with a GNU-style compiler (llvm-mingw's clang); Visual Studio's headers and C
-# runtime differ from llvm-mingw's, so its warnings stay warnings unless MIKUSCAPE_WERROR is set.
+# Visual Studio's compilers take MSVC's command line: cl.exe (the compiler ID is MSVC) and clang-cl.
+# MIKUSCAPE_MSVC_STYLE is either of them, MIKUSCAPE_CL cl.exe alone.  The warnings are errors with a
+# GNU-style compiler (llvm-mingw's clang); Visual Studio's headers and C runtime differ from
+# llvm-mingw's, so its warnings stay warnings unless MIKUSCAPE_WERROR is set.
 if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
 	set(MIKUSCAPE_MSVC_STYLE ON)
 	set(MIKUSCAPE_WERROR_DEFAULT OFF)
-	if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-		message(FATAL_ERROR "Mikuscape cannot be built with cl.exe: it uses GNU C extensions (attributes, "
-			"statement expressions).  Use clang-cl: cmake -S apps/mikuscape-win32 -B <build> -A x64 -T ClangCL "
-			"(install \"C++ Clang tools for Windows\" with Visual Studio), or open the folder in Visual Studio "
-			"and pick a clang-cl preset.")
-	endif()
 else()
 	set(MIKUSCAPE_MSVC_STYLE OFF)
 	set(MIKUSCAPE_WERROR_DEFAULT ON)
 endif()
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+	set(MIKUSCAPE_CL ON)
+else()
+	set(MIKUSCAPE_CL OFF)
+endif()
 option(MIKUSCAPE_WERROR "Make every warning an error" ${MIKUSCAPE_WERROR_DEFAULT})
+
+# The resource compiler (the manifest, the icon and the version are resources).  With Visual
+# Studio's compilers and Ninja it is rc.exe, which the compiler's environment puts on the PATH with
+# the Windows SDK (Visual Studio's "Open Folder" makes the environment from the preset; a Developer
+# prompt has it); it is looked for beside the compiler and in the SDK's directory too, so that a
+# configuration with none stops here with a message.  Visual Studio's own generators find it
+# themselves, and llvm-mingw's toolchain file names its own.
+if(MIKUSCAPE_MSVC_STYLE AND NOT CMAKE_GENERATOR MATCHES "^Visual Studio")
+	get_filename_component(MIKUSCAPE_COMPILER_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+	find_program(MIKUSCAPE_RC_TOOL NAMES rc HINTS "${MIKUSCAPE_COMPILER_DIR}" "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkBinPath}/x64")
+	if(NOT MIKUSCAPE_RC_TOOL)
+		message(FATAL_ERROR "rc.exe (the Windows SDK's resource compiler) is not found.  Install the "
+			"\"Windows 10/11 SDK\" component with Visual Studio's \"Desktop development with C++\" workload, and "
+			"configure from Visual Studio (File > Open > Folder, a preset named \"(MSVC)\") or from a Developer "
+			"PowerShell or Command Prompt.")
+	endif()
+	set(CMAKE_RC_COMPILER "${MIKUSCAPE_RC_TOOL}")
+endif()
+enable_language(RC)
 
 # The architecture: x64 or ARM64.
 set(MIKUSCAPE_ARCH_ID "${CMAKE_C_COMPILER_ARCHITECTURE_ID}")
@@ -125,6 +149,7 @@ if(NOT MIKUSCAPE_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
 	set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "The build type" FORCE)
 endif()
 if(MIKUSCAPE_MSVC_STYLE)
+	# (Debug keeps CMake's own: /Zi /Ob0 /Od /RTC1.)
 	set(CMAKE_C_FLAGS_RELEASE "/Zi /O2 /Ob2")
 	set(CMAKE_C_FLAGS_RELWITHDEBINFO "/Zi /O2 /Ob1")
 	set(CMAKE_C_FLAGS_MINSIZEREL "/Zi /O1 /Ob1")
@@ -233,9 +258,10 @@ file(CONFIGURE OUTPUT ${MIKUSCAPE_RC_INCLUDE}/mikuscape-version.h @ONLY CONTENT
 
 #
 # The flags every C file of the build is compiled with: Windows 10's API in UTF-16, the tree's
-# paths from its top, the copied headers and Vulkan's; C11 with GNU's extensions.  The libraries
-# of the tree also make a warning an error (MIKUSCAPE_WERROR); the compat libraries, which
-# are other projects' code, do not.
+# paths from its top, the copied headers and Vulkan's; C17 (with GNU's extensions where the compiler
+# is a GNU-style one, and none with cl.exe, which the sources are written for: they are checked
+# against strict C17).  The libraries of the tree also make a warning an error (MIKUSCAPE_WERROR);
+# the compat libraries, which are other projects' code, do not.
 #
 add_library(mikuscape_flags INTERFACE)
 target_include_directories(mikuscape_flags INTERFACE
@@ -250,10 +276,19 @@ target_compile_definitions(mikuscape_flags INTERFACE
 add_library(mikuscape_strict INTERFACE)
 target_link_libraries(mikuscape_strict INTERFACE mikuscape_flags)
 if(MIKUSCAPE_MSVC_STYLE)
+	# The C runtime's POSIX names (strdup, open, read ...) and <math.h>'s constants (M_PI).
 	target_compile_definitions(mikuscape_flags INTERFACE
-		$<$<COMPILE_LANGUAGE:C>:_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS>)
-	target_compile_options(mikuscape_flags INTERFACE
-		$<$<COMPILE_LANGUAGE:C>:/clang:-std=gnu11 /W3 /utf-8 -Wno-unknown-warning-option -Wno-maybe-uninitialized>)
+		$<$<COMPILE_LANGUAGE:C>:_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _USE_MATH_DEFINES>)
+	if(MIKUSCAPE_CL)
+		# C17, UTF-8 source and execution character sets, the conforming preprocessor (a macro
+		# that forwards __VA_ARGS__ works), and /FS (one compiler's .pdb is written by several
+		# compilers at once).
+		target_compile_options(mikuscape_flags INTERFACE
+			$<$<COMPILE_LANGUAGE:C>:/std:c17 /W3 /utf-8 /Zc:preprocessor /FS>)
+	else()
+		target_compile_options(mikuscape_flags INTERFACE
+			$<$<COMPILE_LANGUAGE:C>:/clang:-std=gnu11 /W3 /utf-8 -Wno-unknown-warning-option -Wno-maybe-uninitialized>)
+	endif()
 	if(MIKUSCAPE_WERROR)
 		target_compile_options(mikuscape_strict INTERFACE $<$<COMPILE_LANGUAGE:C>:/WX>)
 	endif()
@@ -344,10 +379,13 @@ endforeach()
 # start), made from the export list of the loader's release.
 #
 if(MIKUSCAPE_MSVC_STYLE)
+	# lib.exe is beside the compiler and the linker of the Visual Studio that was chosen.
+	get_filename_component(MIKUSCAPE_COMPILER_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
 	get_filename_component(MIKUSCAPE_LINKER_DIR "${CMAKE_LINKER}" DIRECTORY)
-	find_program(MIKUSCAPE_LIB_TOOL NAMES lib llvm-lib HINTS "${MIKUSCAPE_LINKER_DIR}")
+	find_program(MIKUSCAPE_LIB_TOOL NAMES lib llvm-lib HINTS "${MIKUSCAPE_LINKER_DIR}" "${MIKUSCAPE_COMPILER_DIR}")
 	if(NOT MIKUSCAPE_LIB_TOOL)
-		message(FATAL_ERROR "lib.exe is not found: run cmake from a Visual Studio Developer prompt")
+		message(FATAL_ERROR "lib.exe is not found: run cmake from a Visual Studio Developer prompt, "
+			"or open the folder in Visual Studio")
 	endif()
 	set(MIKUSCAPE_VULKAN_LIBRARY ${MIKUSCAPE_BIN}/lib/vulkan-1.lib)
 	add_custom_command(OUTPUT ${MIKUSCAPE_VULKAN_LIBRARY}

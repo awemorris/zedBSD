@@ -1027,7 +1027,7 @@ engine_pick(
 	if (taken != NULL) {
 		/* One taken more than ENGINE_LATE_COUNT_MS past its time is counted late. */
 		if ((clock - taken_time) * 1000.0 > (double)ENGINE_LATE_COUNT_MS)
-			(void)__atomic_fetch_add(&engine_count_late, 1U, __ATOMIC_RELAXED);
+			(void)portable_atomic_fetch_add(&engine_count_late, 1U, PORTABLE_RELAXED);
 		engine->taken++;
 		if (mark)
 			engine->took = 1;
@@ -2544,9 +2544,9 @@ engine_wait_note_begin(
 {
 	/* A wait for a seek is the seek's. */
 	if (reason == ENGINE_WAIT_VIDEO)
-		(void)__atomic_fetch_add(&engine_count_wait_video, 1U, __ATOMIC_RELAXED);
+		(void)portable_atomic_fetch_add(&engine_count_wait_video, 1U, PORTABLE_RELAXED);
 	else if (reason == ENGINE_WAIT_SOUND)
-		(void)__atomic_fetch_add(&engine_count_wait_sound, 1U, __ATOMIC_RELAXED);
+		(void)portable_atomic_fetch_add(&engine_count_wait_sound, 1U, PORTABLE_RELAXED);
 	else
 		return;
 	engine->wait_began_ns = media_os_clock_ns();
@@ -2570,7 +2570,7 @@ engine_wait_note_end(
 	/* Its time, from its beginning to now. */
 	now = media_os_clock_ns();
 	if (now > engine->wait_began_ns)
-		(void)__atomic_fetch_add(&engine_count_wait_ms, (uint32_t)((now - engine->wait_began_ns) / 1000000ULL), __ATOMIC_RELAXED);
+		(void)portable_atomic_fetch_add(&engine_count_wait_ms, (uint32_t)((now - engine->wait_began_ns) / 1000000ULL), PORTABLE_RELAXED);
 	engine->wait_began_ns = 0U;
 }
 
@@ -2582,10 +2582,10 @@ media_counters(
 	struct media_counters *counters)
 {
 	/* Each counter at this moment. */
-	counters->late = __atomic_load_n(&engine_count_late, __ATOMIC_RELAXED);
-	counters->wait_sound = __atomic_load_n(&engine_count_wait_sound, __ATOMIC_RELAXED);
-	counters->wait_video = __atomic_load_n(&engine_count_wait_video, __ATOMIC_RELAXED);
-	counters->wait_ms = __atomic_load_n(&engine_count_wait_ms, __ATOMIC_RELAXED);
+	counters->late = portable_atomic_load(&engine_count_late, PORTABLE_RELAXED);
+	counters->wait_sound = portable_atomic_load(&engine_count_wait_sound, PORTABLE_RELAXED);
+	counters->wait_video = portable_atomic_load(&engine_count_wait_video, PORTABLE_RELAXED);
+	counters->wait_ms = portable_atomic_load(&engine_count_wait_ms, PORTABLE_RELAXED);
 }
 
 /*

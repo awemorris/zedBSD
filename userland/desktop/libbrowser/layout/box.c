@@ -16,13 +16,14 @@
 #include "layout/layout.h"
 #include "css/intern.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes the box serials under a lock.  Clang notes that such an
@@ -125,7 +126,7 @@ box_build_tree(
 	tree->scroll_y = scroll_y;
 	tree->containing_height = tree->viewport_height;
 	tree->containing_height_definite = 1;
-	tree->serial = __atomic_add_fetch(&box_serial, 1, __ATOMIC_RELAXED);
+	tree->serial = portable_atomic_add_fetch(&box_serial, 1, PORTABLE_RELAXED);
 	tree->cached = cached || previous != NULL;
 	if (previous != NULL)
 		(void)layout_reuse_open(tree, previous);

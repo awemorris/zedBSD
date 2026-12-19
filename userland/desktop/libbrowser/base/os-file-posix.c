@@ -261,7 +261,7 @@ wb_os_file_replace(
 	     attempt < OS_TEMPORARY_ATTEMPTS;
 	     attempt++) {
 		/* Takes the next number of this process and names the file after the path, the number and the process. */
-		number = __atomic_add_fetch(&os_temporary_counter, 1U, __ATOMIC_RELAXED);
+		number = portable_atomic_add_fetch(&os_temporary_counter, 1U, PORTABLE_RELAXED);
 		snprintf(temporary, capacity, "%s.tmp%u.%ld", path, number, (long)getpid());
 
 		/* Creates the file only if the name is unused. */

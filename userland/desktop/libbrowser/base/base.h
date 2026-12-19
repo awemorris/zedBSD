@@ -19,6 +19,8 @@
 #ifndef KEILAND_BROWSER_BASE_H
 #define KEILAND_BROWSER_BASE_H
 
+#include "userland/desktop/portable.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -109,7 +111,7 @@ int wb_buffer_append(struct wb_buffer *buffer, const void *bytes, size_t length)
 int wb_buffer_append_byte(struct wb_buffer *buffer, unsigned char byte);
 int wb_buffer_append_string(struct wb_buffer *buffer, const char *string);
 int wb_buffer_append_utf8(struct wb_buffer *buffer, uint32_t code_point);
-int wb_buffer_printf(struct wb_buffer *buffer, const char *format, ...) __attribute__((format(printf, 2, 3)));
+int wb_buffer_printf(struct wb_buffer *buffer, const char *format, ...) PORTABLE_PRINTF(2, 3);
 void wb_buffer_clear(struct wb_buffer *buffer);
 void wb_buffer_release(struct wb_buffer *buffer);
 const char *wb_buffer_string(const struct wb_buffer *buffer);

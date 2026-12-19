@@ -1,5 +1,5 @@
 /* Made by tools/gen-prelude.py from bind/prelude/net.js; edit that and run the script. */
-static const char prelude_net_source[] =
+static const char prelude_net_source_0[] =
 	"// The network objects of the web platform written in the page's own language: fetch, Headers,\n"
 	"// Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.\n"
 	"// bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode) starts a\n"
@@ -303,7 +303,8 @@ static const char prelude_net_source[] =
 	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n"
 	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
 	"    if (body instanceof FormData) {\n"
-	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
+	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n";
+static const char prelude_net_source_1[] =
 	"      return { src: multipart(body, boundary), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"    }\n"
 	"    if (body instanceof Blob) return { src: body._bytes, type: body.type || null };\n"
@@ -598,7 +599,8 @@ static const char prelude_net_source[] =
 	"    get result() { return this._result; }\n"
 	"    get error() { return this._error; }\n"
 	"    _read(blob, kind, label) {\n"
-	"      var self = this, run;\n"
+	"      var self = this, run;\n";
+static const char prelude_net_source_2[] =
 	"      if (!(blob instanceof Blob)) throw new TypeError(\"Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.\");\n"
 	"      if (this._state === 1) throw new DOMException(\"Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.\", 'InvalidStateError');\n"
 	"      this._state = 1; this._result = null; this._error = null;\n"
@@ -841,3 +843,8 @@ static const char prelude_net_source[] =
 	"  def(g, 'XMLHttpRequest', XMLHttpRequest);\n"
 	"})\n"
 	"\n";
+static const struct prelude_piece prelude_net_source[] = {
+	{ prelude_net_source_0, sizeof(prelude_net_source_0) - 1U },
+	{ prelude_net_source_1, sizeof(prelude_net_source_1) - 1U },
+	{ prelude_net_source_2, sizeof(prelude_net_source_2) - 1U },
+};
