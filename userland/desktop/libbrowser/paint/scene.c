@@ -165,7 +165,9 @@ scene_images(
 	error = 0;
 	for (index = 0; index < scene->list.items.count; index++) {
 		item = wb_vector_at(&scene->list.items, index);
-		if (item->image == NULL || item->image->hold == NULL)
+
+		/* A video item has no image: the picture it stands for is not the scene's. */
+		if (item->kind == PAINT_VIDEO || item->image == NULL || item->image->hold == NULL)
 			continue;
 
 		/* One copied before. */
@@ -351,6 +353,10 @@ scene_resolve(
 		item = *source;
 		item.x += dx;
 		item.y += dy;
+
+		/* A video inside a frame's document is not shown by a layer. */
+		if (depth != 0)
+			item.layer_ok = 0;
 
 		/* An item of the list itself (a text run's face as the drawing has it). */
 		if (item.kind != PAINT_FRAME) {

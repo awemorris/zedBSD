@@ -15,7 +15,10 @@
  * and the fragment shader weighs each pixel by the CPU renderer's coverage
  * rule, so the blend (straight alpha, over the canvas color the pass clears
  * to) gives the CPU renderer's picture.  The instances are drawn in the
- * list's order in one call, and Vulkan blends them in that order.
+ * list's order in one call, and Vulkan blends them in that order.  The
+ * hole of a video layer is an instance too, drawn by a second pipeline
+ * (the same without blending), so the instances around it are drawn in
+ * calls of their own.
  */
 
 #include "paint/gpu.h"
@@ -110,12 +113,13 @@ static void gpu_vertices(struct paint_gpu *gpu);
 static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
-static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent);
+static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
 static VkResult gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 static VkResult gpu_commands(struct paint_gpu *gpu);
-static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent);
+static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
+static int gpu_stage_video(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip, struct paint_video_state *video);
 static int gpu_stage_image(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_place(struct paint_gpu *gpu, const struct text_glyph *glyph, uint32_t *x, uint32_t *y);
 static int gpu_place_image(struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t *x, uint32_t *y);
@@ -161,6 +165,7 @@ paint_gpu_open(
 	gpu->format = format;
 	vkGetDeviceQueue(device, family, 0U, &gpu->queue);
 	wb_vector_init(&gpu->staged, sizeof(struct gpu_instance));
+	wb_vector_init(&gpu->holes, sizeof(size_t));
 	wb_vector_init(&gpu->images, sizeof(struct paint_gpu_image));
 
 	/* The pass that draws into the caller's images. */
@@ -211,14 +216,15 @@ paint_gpu_prepare(
 	const struct paint_list *list,
 	struct text_system *text,
 	layout_unit scroll_y,
-	VkExtent2D extent)
+	VkExtent2D extent,
+	struct paint_video_state *video)
 {
 	VkResult error;
 	int64_t started;
 
 	/* The frame is made ready, and the time it took is counted. */
 	started = wb_stats_now_us();
-	error = gpu_prepare(gpu, list, text, scroll_y, extent);
+	error = gpu_prepare(gpu, list, text, scroll_y, extent, video);
 	wb_stats_add(WB_STAT_GPU_PREPARE_US, wb_stats_now_us() - started);
 	return error;
 }
@@ -230,7 +236,8 @@ gpu_prepare(
 	const struct paint_list *list,
 	struct text_system *text,
 	layout_unit scroll_y,
-	VkExtent2D extent)
+	VkExtent2D extent,
+	struct paint_video_state *video)
 {
 	int status;
 	int fresh;
@@ -242,12 +249,12 @@ gpu_prepare(
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
 	fresh = gpu_atlas_empty(gpu);
-	status = gpu_stage(gpu, list, text, scroll_y, extent);
+	status = gpu_stage(gpu, list, text, scroll_y, extent, video);
 
 	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas. */
 	if (status == 0 && gpu->full && !fresh) {
 		gpu_atlas_reset(gpu);
-		status = gpu_stage(gpu, list, text, scroll_y, extent);
+		status = gpu_stage(gpu, list, text, scroll_y, extent, video);
 	}
 
 	/* Still full: the frame alone needs more than the atlas; what did not fit is left out, and the next frame starts over. */
@@ -301,7 +308,9 @@ paint_gpu_record(
 
 /*
  * Draws a display list, scrolled up by scroll_y, into a framebuffer of an
- * extent made for the renderer's pass, and waits for it to finish.
+ * extent made for the renderer's pass, and waits for it to finish.  video
+ * (or NULL) says which video layers have a picture and takes the holes
+ * made for them (see paint_video_state).
  *
  * wait (or VK_NULL_HANDLE) is waited for before drawing and signal (or
  * VK_NULL_HANDLE) is signalled after, as a swapchain's acquire and present
@@ -316,13 +325,14 @@ paint_gpu_draw(
 	VkFramebuffer framebuffer,
 	VkExtent2D extent,
 	VkSemaphore wait,
-	VkSemaphore signal)
+	VkSemaphore signal,
+	struct paint_video_state *video)
 {
 	VkCommandBufferBeginInfo begin;
 	VkResult error;
 
 	/* The frame's instances and atlas. */
-	error = paint_gpu_prepare(gpu, list, text, scroll_y, extent);
+	error = paint_gpu_prepare(gpu, list, text, scroll_y, extent, video);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -383,6 +393,8 @@ paint_gpu_close(
 		/* The drawing objects. */
 		if (gpu->pipeline != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, gpu->pipeline, NULL);
+		if (gpu->hole_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->hole_pipeline, NULL);
 		if (gpu->layout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(gpu->device, gpu->layout, NULL);
 		if (gpu->descriptor_pool != VK_NULL_HANDLE)
@@ -414,6 +426,7 @@ paint_gpu_close(
 
 	/* The host's tables. */
 	wb_vector_release(&gpu->staged);
+	wb_vector_release(&gpu->holes);
 	wb_vector_release(&gpu->images);
 	free(gpu->slots);
 	memset(gpu, 0, sizeof(*gpu));
@@ -1165,6 +1178,12 @@ gpu_pipeline(
 		pipeline.renderPass = gpu->pass;
 		gpu->operation = "vkCreateGraphicsPipelines";
 		error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->pipeline);
+
+		/* The holes of video layers are the same pipeline without blending: a hole's color replaces the target's. */
+		if (error == VK_SUCCESS) {
+			blend_attachment.blendEnable = VK_FALSE;
+			error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->hole_pipeline);
+		}
 	}
 
 	/* The modules are not needed once the pipeline is made. */
@@ -1252,15 +1271,19 @@ gpu_stage(
 	const struct paint_list *list,
 	struct text_system *text,
 	layout_unit scroll_y,
-	VkExtent2D extent)
+	VkExtent2D extent,
+	struct paint_video_state *video)
 {
 	const struct paint_item *item;
 	struct paint_clips clips;
 	size_t index;
 	int status;
 
-	/* Starts the frame's instances empty. */
+	/* Starts the frame's instances empty, and no hole is made yet. */
 	wb_vector_clear(&gpu->staged);
+	wb_vector_clear(&gpu->holes);
+	if (video != NULL)
+		video->count = 0;
 
 	/* Each item in painting order, cut to the clips the list starts and ends. */
 	paint_clips_init(&clips, (int)extent.width, (int)extent.height);
@@ -1295,6 +1318,14 @@ gpu_stage(
 			continue;
 		}
 
+		/* A video is one instance: a hole or a black rectangle. */
+		if (item->kind == PAINT_VIDEO) {
+			status = gpu_stage_video(gpu, item, scroll_y, extent, paint_clips_top(&clips), video);
+			if (status != 0)
+				return status;
+			continue;
+		}
+
 		/* An image is one instance. */
 		if (item->kind == PAINT_IMAGE) {
 			status = gpu_stage_image(gpu, item, scroll_y, extent, paint_clips_top(&clips));
@@ -1310,6 +1341,52 @@ gpu_stage(
 	}
 
 	/* Succeeded: the instances are staged. */
+	return 0;
+}
+
+/* Stages a video: a hole where a layer shows it, a black rectangle where none does. */
+static int
+gpu_stage_video(
+	struct paint_gpu *gpu,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	VkExtent2D extent,
+	const struct paint_clip *clip,
+	struct paint_video_state *video)
+{
+	struct gpu_instance instance;
+	struct paint_item black;
+	size_t index;
+	int first_x;
+	int first_y;
+	int last_x;
+	int last_y;
+	int error;
+
+	/* No layer: the video's rectangle in black. */
+	if (!paint_video_hole(item, scroll_y, clip, video, &first_x, &first_y, &last_x, &last_y)) {
+		black = *item;
+		black.kind = PAINT_RECT;
+		black.color = 0xff000000U;
+		return gpu_stage_rect(gpu, &black, scroll_y, extent, clip);
+	}
+
+	/* The hole: its whole pixels, transparent, written without blending. */
+	memset(&instance, 0, sizeof(instance));
+	instance.rect[0] = (float)first_x;
+	instance.rect[1] = (float)first_y;
+	instance.rect[2] = (float)last_x;
+	instance.rect[3] = (float)last_y;
+	instance.atlas[2] = GPU_KIND_RECT;
+	index = gpu->staged.count;
+	error = wb_vector_push(&gpu->staged, &instance);
+	if (error != 0)
+		return error;
+	error = wb_vector_push(&gpu->holes, &index);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the hole is staged. */
 	return 0;
 }
 
@@ -1557,6 +1634,10 @@ gpu_stage_image(
 	uint32_t atlas_y;
 	int placed;
 	int error;
+
+	/* The stand-in of a video has no pixels for the atlas. */
+	if (item->image->pixels == NULL)
+		return 0;
 
 	/* The rectangle in pixels, scrolled, as the CPU renderer measures it. */
 	memset(&instance, 0, sizeof(instance));
@@ -1964,6 +2045,9 @@ gpu_record(
 	VkBuffer buffers[1];
 	VkDeviceSize offsets[1];
 	float size[4];
+	size_t first;
+	size_t hole;
+	size_t index;
 
 	/* The host's writes to the atlas before the shader reads it (the first frame also leaves the preinitialized layout). */
 	memset(&barrier, 0, sizeof(barrier));
@@ -2020,7 +2104,20 @@ gpu_record(
 		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
 		vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
 		vkCmdPushConstants(commands, gpu->layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(size), size);
-		vkCmdDraw(commands, (uint32_t)(gpu->staged.count * GPU_CORNERS), 1U, 0U, 0U);
+
+		/* The instances between the holes are blended; each hole is written as it is. */
+		first = 0;
+		for (index = 0; index < gpu->holes.count; index++) {
+			hole = *(const size_t *)wb_vector_at(&gpu->holes, index);
+			if (hole > first)
+				vkCmdDraw(commands, (uint32_t)((hole - first) * GPU_CORNERS), 1U, (uint32_t)(first * GPU_CORNERS), 0U);
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->hole_pipeline);
+			vkCmdDraw(commands, GPU_CORNERS, 1U, (uint32_t)(hole * GPU_CORNERS), 0U);
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+			first = hole + 1U;
+		}
+		if (gpu->staged.count > first)
+			vkCmdDraw(commands, (uint32_t)((gpu->staged.count - first) * GPU_CORNERS), 1U, (uint32_t)(first * GPU_CORNERS), 0U);
 	}
 
 	/* The pass ends with the image in the final layout. */

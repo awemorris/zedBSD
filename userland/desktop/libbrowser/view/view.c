@@ -2472,7 +2472,7 @@ browser_view_draw(
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_draw(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal);
+	result = paint_gpu_draw(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -2537,7 +2537,7 @@ browser_view_record(
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_prepare(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), extent);
+	result = paint_gpu_prepare(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -2780,7 +2780,7 @@ view_render_gpu(
 	extent.height = target->height;
 	list = paint_drawing_list(scene, &drawing);
 	view_gpu_glyphs(view, &view->render_text);
-	result = paint_gpu_prepare(&view->gpu, list, &view->render_text, commit->scroll_y, extent);
+	result = paint_gpu_prepare(&view->gpu, list, &view->render_text, commit->scroll_y, extent, NULL);
 	if (result != VK_SUCCESS) {
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -5818,7 +5818,7 @@ view_draw_software(
 
 	/* The drawing, and its time. */
 	started = wb_stats_now_us();
-	error = paint_software(list, text, scroll_y, bitmap);
+	error = paint_software(list, text, scroll_y, bitmap, NULL);
 	wb_stats_add(WB_STAT_CPU_DRAW_US, wb_stats_now_us() - started);
 	return error;
 }

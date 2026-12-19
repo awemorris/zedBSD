@@ -96,6 +96,10 @@ static const float list_shadow_quantiles[LIST_SHADOW_LAYERS] = {
 	1.645f, 1.036f, 0.674f, 0.385f, 0.126f, -0.126f, -0.385f, -0.674f, -1.036f, -1.645f
 };
 
+/* The smallest video, in pixels, that a layer below the window shows. */
+#define LIST_VIDEO_WIDTH_MIN	160.0f
+#define LIST_VIDEO_HEIGHT_MIN	90.0f
+
 /*
  * What a walk of the box tree carries: the list being filled, the text
  * system that measures the glyphs, the box whose background went to the
@@ -197,7 +201,10 @@ static int list_insert_preedit(const struct dom_control *control, struct wb_unit
 static void list_preedit_underline(struct list_walk *walk, const struct text_font *font, const struct dom_control *control, layout_unit caret_x, layout_unit baseline, uint32_t color);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
-static void list_image_item(struct list_walk *walk, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_video_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static int list_video_eligible(const struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_video_backdrops(struct paint_list *list);
 static void list_box_background(struct list_walk *walk, const struct layout_box *box);
 static void list_canvas_background(struct list_walk *walk, const struct layout_tree *tree);
 static int list_vt_left_out(const struct list_walk *walk, const struct layout_box *box);
@@ -354,6 +361,7 @@ paint_build_items(
 			paint_release(list);
 			return walk.error;
 		}
+		list_video_backdrops(list);
 		return 0;
 	}
 
@@ -390,6 +398,9 @@ paint_build_items(
 		paint_release(list);
 		return walk.error;
 	}
+
+	/* The videos a backdrop filter reaches are not left to a layer. */
+	list_video_backdrops(list);
 
 	/* Succeeded: the list holds the page's painting. */
 	return 0;
@@ -600,6 +611,14 @@ paint_dump(
 		if (item->kind == PAINT_IMAGE) {
 			wb_buffer_printf(out, "image %.2f %.2f %.2f %.2f %dx%d\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), item->image->width, item->image->height);
+			continue;
+		}
+
+		/* A video: its rectangle, its layer, whether the layer may show it and the video's size. */
+		if (item->kind == PAINT_VIDEO) {
+			wb_buffer_printf(out, "video %.2f %.2f %.2f %.2f layer %u ok %d %dx%d\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
+			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), (unsigned)item->layer, item->layer_ok,
+			    item->video_width, item->video_height);
 			continue;
 		}
 
@@ -1842,6 +1861,7 @@ list_frame(
 		item = *source;
 		item.x += x;
 		item.y += y;
+		item.layer_ok = 0;
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
 			walk->error = error;
@@ -2695,7 +2715,7 @@ list_image(
 	fit = box->style.object_fit;
 	if (box->image == NULL || fit == CSS_OBJECT_FIT_FILL || box->width <= 0 || box->height <= 0 ||
 	    box->image->width <= 0 || box->image->height <= 0) {
-		list_image_item(walk, box->image, x, y, box->width, box->height);
+		list_image_item(walk, box, box->image, x, y, box->width, box->height);
 		return;
 	}
 
@@ -2735,17 +2755,18 @@ list_image(
 	if (width > box->width || height > box->height || left < 0 || top < 0 ||
 	    left + width > box->width || top + height > box->height) {
 		list_clip_rect(walk, &area);
-		list_image_item(walk, box->image, x + left, y + top, width, height);
+		list_image_item(walk, box, box->image, x + left, y + top, width, height);
 		list_unclip(walk);
 		return;
 	}
-	list_image_item(walk, box->image, x + left, y + top, width, height);
+	list_image_item(walk, box, box->image, x + left, y + top, width, height);
 }
 
 /* Adds an image item: an image stretched over a rectangle. */
 static void
 list_image_item(
 	struct list_walk *walk,
+	const struct layout_box *box,
 	const struct img_bitmap *image,
 	layout_unit x,
 	layout_unit y,
@@ -2760,6 +2781,12 @@ list_image_item(
 		return;
 	if (width <= 0 || height <= 0)
 		return;
+
+	/* The stand-in of a video that a layer may show is a video item. */
+	if (image->layer != 0) {
+		list_video_item(walk, box, image, x, y, width, height);
+		return;
+	}
 
 	/* A vector picture is drawn at the size it is shown at. */
 	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL)
@@ -2777,6 +2804,111 @@ list_image_item(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/* Adds a video item: the rectangle a video fills, which a layer below the window may show. */
+static void
+list_video_item(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct img_bitmap *image,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height)
+{
+	struct paint_item item;
+	int error;
+
+	/* The item: where the layer shows, which layer, and the video's size. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_VIDEO;
+	item.x = x;
+	item.y = y;
+	item.width = width;
+	item.height = height;
+	item.layer = image->layer;
+	item.layer_ok = list_video_eligible(walk, box, width, height);
+	item.video_width = image->width;
+	item.video_height = image->height;
+	error = wb_vector_push(&walk->list->items, &item);
+	if (error != 0)
+		walk->error = error;
+}
+
+/*
+ * Tells whether a video of a size may be shown by a layer below the window:
+ * not in a view transition, not inside a filter group (the group is painted
+ * apart and cannot be a hole), not with controls (they are drawn over the
+ * picture), and not smaller than 160 by 90 pixels.  A backdrop filter over
+ * it is looked for when the list is whole (list_video_backdrops).
+ */
+static int
+list_video_eligible(
+	const struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit width,
+	layout_unit height)
+{
+	const struct paint_item *item;
+	const struct dom_element *element;
+	size_t depth;
+	size_t index;
+
+	/* A transition paints the box by images of its own. */
+	if (walk->transition != NULL || walk->vt_hide || walk->vt_capturing)
+		return 0;
+
+	/* Too small to be worth a layer. */
+	if (layout_to_px(width) < LIST_VIDEO_WIDTH_MIN || layout_to_px(height) < LIST_VIDEO_HEIGHT_MIN)
+		return 0;
+
+	/* Inside a group that is open. */
+	depth = 0;
+	for (index = 0; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		if (item->kind == PAINT_GROUP)
+			depth++;
+		else if (item->kind == PAINT_GROUP_END && depth > 0)
+			depth--;
+	}
+	if (depth != 0)
+		return 0;
+
+	/* With controls the page draws them over the picture. */
+	if (box != NULL && box->node != NULL && box->node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)box->node;
+		if (dom_attribute_ascii(element, "controls") != NULL)
+			return 0;
+	}
+	return 1;
+}
+
+/* Takes the layer away from the videos a backdrop filter reaches: the filter works on pixels, and a layer's picture is not among them. */
+static void
+list_video_backdrops(
+	struct paint_list *list)
+{
+	struct paint_item *video;
+	const struct paint_item *backdrop;
+	size_t index;
+	size_t other;
+
+	for (index = 0; index < list->items.count; index++) {
+		video = wb_vector_at(&list->items, index);
+		if (video->kind != PAINT_VIDEO || !video->layer_ok)
+			continue;
+		for (other = 0; other < list->items.count; other++) {
+			backdrop = wb_vector_at(&list->items, other);
+			if (backdrop->kind != PAINT_BACKDROP)
+				continue;
+			if (backdrop->x < video->x + video->width && video->x < backdrop->x + backdrop->width &&
+			    backdrop->y < video->y + video->height && video->y < backdrop->y + backdrop->height) {
+				video->layer_ok = 0;
+				break;
+			}
+		}
+	}
 }
 
 /* Paints a box's background image in its padding box, over its border box. */
@@ -2944,7 +3076,7 @@ list_background_image(
 	tiles = 0;
 	for (y = start_y; y < end_y && tiles < LIST_TILES_MAX; y += tile_height) {
 		for (x = start_x; x < end_x && tiles < LIST_TILES_MAX; x += tile_width) {
-			list_image_item(walk, image, x, y, tile_width, tile_height);
+			list_image_item(walk, NULL, image, x, y, tile_width, tile_height);
 			tiles++;
 		}
 	}

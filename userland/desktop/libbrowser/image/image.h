@@ -57,6 +57,12 @@ struct img_bitmap {
 	int natural_height;
 	/* Set for a picture drawn from vector markup, which the page can draw again at the size it is shown. */
 	int vector;
+	/*
+	 * Not 0 for the stand-in of a video that a layer below the window shows: the bitmap keeps the video's size (width and
+	 * height), has no pixels (NULL), and the display list paints a hole for it in place of the image.  The number tells
+	 * the layer apart in the view.  An ordinary image has 0.
+	 */
+	uint32_t layer;
 };
 
 /* The size layout gives a picture: its natural size when it has one apart from its bitmap's. */

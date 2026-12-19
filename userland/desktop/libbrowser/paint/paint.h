@@ -47,7 +47,14 @@ enum paint_kind {
 	 * when the list is drawn (paint_frames_resolve); a renderer given the
 	 * item itself draws nothing for it.
 	 */
-	PAINT_FRAME
+	PAINT_FRAME,
+	/*
+	 * A video that a layer below the window may show: its rectangle (after
+	 * the element's fit), the layer's number, the size of the video and
+	 * whether the page lets a layer show it (layer_ok).  A renderer paints
+	 * a hole (transparent) where a layer shows, and black where it does not.
+	 */
+	PAINT_VIDEO
 };
 
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
@@ -95,6 +102,11 @@ struct paint_item {
 	layout_unit radius[4][2];
 	/* A frame item's frame number (PAINT_FRAME). */
 	uint64_t frame;
+	/* A video item's layer number, whether a layer may show it, and the video's size in pixels (PAINT_VIDEO). */
+	uint32_t layer;
+	int layer_ok;
+	int video_width;
+	int video_height;
 };
 
 /*
@@ -167,8 +179,44 @@ struct paint_drawing {
 };
 
 /*
+ * The hole a renderer made for a layer in one drawing, in the target's
+ * pixels (x, y, width, height), and the part of the video it shows as the
+ * share of the video's rectangle (src_x and src_y from its top left, and
+ * src_width and src_height, each from 0 to 1).
+ */
+struct paint_video_layer {
+	uint32_t id;
+	int x;
+	int y;
+	int width;
+	int height;
+	double src_x;
+	double src_y;
+	double src_width;
+	double src_height;
+};
+
+/*
+ * What a renderer is told about the layers of a drawing and what it tells
+ * back.  ready lists the numbers of the layers that have a picture and may
+ * be shown (a video item of a layer not in it is painted black); each
+ * hole painted is added to layers, up to capacity of them (an item that
+ * does not fit is painted black), and count is how many were.  A drawing
+ * given no state paints every video black.
+ */
+struct paint_video_state {
+	const uint32_t *ready;
+	size_t ready_count;
+	struct paint_video_layer *layers;
+	size_t capacity;
+	size_t count;
+};
+
+/*
  * A bitmap the CPU renderer draws into: width by height pixels, each
- * 0xAARRGGBB with the alpha always opaque, rows top to bottom.
+ * 0xAARRGGBB, rows top to bottom.  The alpha is opaque except in the holes
+ * of the video layers (PAINT_VIDEO), where it is 0 with the colors
+ * premultiplied by it.
  */
 struct paint_bitmap {
 	uint32_t *pixels;
@@ -244,7 +292,8 @@ const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
 /* The CPU reference renderer (software.c). */
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
-int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap);
+int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
+int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);
 
