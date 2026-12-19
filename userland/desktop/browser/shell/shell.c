@@ -159,6 +159,7 @@ struct shell_state {
 	int touch_due;
 	unsigned long page_number;
 	struct shell_mail mail;
+	struct shell_keys keys;
 	struct shell_prompt prompt;
 	int drag_armed;
 	int drag_press_x;
@@ -226,6 +227,7 @@ static void shell_console(void *context, struct browser_view *view, int level, c
 static void shell_wake(void *context);
 static void shell_script_error(void *context, struct browser_view *view, int error);
 static void shell_field(void *context, struct browser_view *view, int error, const float *caret);
+static void shell_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static void shell_touch_round(struct shell_state *state);
 static void shell_touch_pointer(struct shell_state *state, const struct shell_touch_pointer *made);
 static int shell_open_failure(struct shell_state *state, const char *location, int failure);
@@ -315,6 +317,10 @@ shell_run(
 	callbacks.image = shell_image;
 	callbacks.field = shell_field;
 	callbacks.context = &state;
+
+	/* A page sees WebAuthn only where the system has security keys to offer. */
+	if ((kl_security_key_capabilities() & KL_SECURITY_KEY_USB) != 0U)
+		callbacks.authenticate = shell_authenticate;
 	memset(&view_options, 0, sizeof(view_options));
 	view_options.version = BROWSER_API_VERSION;
 	view_options.fonts = options->fonts;
@@ -533,6 +539,9 @@ shell_run(
 		/* What the view published since: its state, and its callbacks; then how far a load has come, in the location's box. */
 		browser_view_process(state.view);
 		shell_titlebar_progress(&state.titlebar, browser_view_load_progress(state.view));
+
+		/* What the security keys asked for by the page's requests have to tell, and the end of one. */
+		shell_keys_round(&state.keys);
 
 		/* The marks the page reached and the counters' line, when asked for (and when the next line is due). */
 		stats_due = shell_stats_round(&state.stats, state.view, &state.render, kl_clock_us());
@@ -1220,6 +1229,9 @@ shell_surface_open(
 	/* The arrivals of mail with their sign-in codes (a compositor without them leaves the browser without codes). */
 	shell_mail_open(&state->mail, state->window.app);
 
+	/* The requests for a security key post their wakes to the application too. */
+	shell_keys_open(&state->keys, state->window.app);
+
 	/* The view's wakes go to the application from now on; what came before is taken at once. */
 	__atomic_store_n(&state->wake_app, state->window.app, __ATOMIC_RELEASE);
 	browser_view_process(state->view);
@@ -1454,6 +1466,9 @@ shell_release(
 	/* The titlebar before the window it belongs to. */
 	shell_titlebar_close(&state->titlebar);
 
+	/* The requests for a security key, which stop before the application goes. */
+	shell_keys_close(&state->keys);
+
 	/* The offer of a sign-in code, before the application's system goes with the window. */
 	if (state->window.app != NULL)
 		shell_mail_close(&state->mail, &state->titlebar);
@@ -1679,6 +1694,20 @@ shell_field(
 	state = context;
 	shell_mail_field(&state->mail, view, &state->titlebar, error);
 	shell_show_state(state);
+}
+
+/* The view's callback: a page asks for a security key; the request is carried out by libkeiland and answered in the main loop. */
+static void
+shell_authenticate(
+	void *context,
+	struct browser_view *view,
+	const struct browser_authenticator_request *request)
+{
+	struct shell_state *state;
+
+	/* The request, or the end of one. */
+	state = context;
+	shell_keys_start(&state->keys, view, request);
 }
 
 /* Reports a string the view published, or "" before it published one. */

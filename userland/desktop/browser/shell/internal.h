@@ -30,6 +30,12 @@
 /* The code of the diagnostic clock's tick (KL_APP_POST, latency.c): how long the window's thread took to take it. */
 #define SHELL_POST_TICK		2U
 
+/* The code of the event a security key's operation posts to the application (KL_APP_POST): it has an event to take. */
+#define SHELL_POST_KEY		3U
+
+/* How many requests for a security key wait at once. */
+#define SHELL_KEYS_MAX		8U
+
 /*
  * The code of the window's input (KL_WINDOW_POST) by which the drawing
  * thread asks the window's thread to acknowledge the configure it is about
@@ -618,6 +624,27 @@ struct shell_mail {
 	int asked;
 };
 
+/*
+ * A page's request for a security key that waits: its number (the answer
+ * and a cancel name it), the view that asked, and libkeiland's operation
+ * that carries it out.
+ */
+struct shell_key_request {
+	int used;
+	uint64_t id;
+	struct browser_view *view;
+	struct kl_security_key *operation;
+};
+
+/*
+ * The requests for a security key (security-key.c): the application the
+ * operations' wakes are posted to, and the requests that wait.
+ */
+struct shell_keys {
+	struct kl_app *app;
+	struct shell_key_request requests[SHELL_KEYS_MAX];
+};
+
 /* The window (window.c). */
 int shell_window_connect(struct shell_window *window, const char *display);
 int shell_window_open(struct shell_window *window, uint32_t width, uint32_t height, const char *title, unsigned present);
@@ -650,6 +677,13 @@ int shell_mail_timeout(const struct shell_mail *mail, uint64_t now_ms);
 void shell_mail_fill(struct shell_mail *mail, struct browser_view *view, struct shell_titlebar *titlebar);
 void shell_mail_field(struct shell_mail *mail, struct browser_view *view, struct shell_titlebar *titlebar, int error);
 void shell_mail_close(struct shell_mail *mail, struct shell_titlebar *titlebar);
+
+/* The requests for a security key (security-key.c). */
+void shell_keys_open(struct shell_keys *keys, struct kl_app *app);
+void shell_keys_start(struct shell_keys *keys, struct browser_view *view, const struct browser_authenticator_request *request);
+void shell_keys_round(struct shell_keys *keys);
+void shell_keys_close(struct shell_keys *keys);
+enum browser_authenticator_status shell_keys_status(unsigned error);
 
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);

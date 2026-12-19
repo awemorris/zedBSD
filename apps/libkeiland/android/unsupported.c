@@ -1354,6 +1354,84 @@ kl_recent_stamp(
 
 /* Not on Android. */
 void
+kl_security_key_cancel(
+	struct kl_security_key *operation)
+{
+	(void)operation;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
+unsigned
+kl_security_key_capabilities(void)
+{
+	/* Not on Android. */
+	return 0;
+}
+
+/* Not on Android. */
+void
+kl_security_key_destroy(
+	struct kl_security_key *operation)
+{
+	(void)operation;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
+int
+kl_security_key_pin(
+	struct kl_security_key *operation,
+	const char *pin)
+{
+	(void)operation;
+	(void)pin;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+const struct kl_security_key_result *
+kl_security_key_result(
+	const struct kl_security_key *operation)
+{
+	(void)operation;
+
+	/* Not on Android. */
+	return NULL;
+}
+
+/* Not on Android. */
+int
+kl_security_key_start(
+	const struct kl_security_key_request *request,
+	struct kl_security_key **operation)
+{
+	(void)request;
+	(void)operation;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_security_key_take(
+	struct kl_security_key *operation,
+	struct kl_security_key_event *event)
+{
+	(void)operation;
+	(void)event;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+void
 kl_settings_close(
 	struct kl_settings *settings)
 {

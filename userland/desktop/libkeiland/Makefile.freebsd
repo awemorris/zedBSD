@@ -3,6 +3,9 @@
 #
 # SPDX-License-Identifier: Zlib
 
+include userland/desktop/libkeiland/sources.mk
+include userland/base/libcrypto-compat/sources.mk
+
 KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/libkeiland/process.c \
@@ -79,6 +82,10 @@ KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/libkeiland/ui/picker.c \
 	userland/desktop/libkeiland/ui/picker-model.c \
 	userland/desktop/libkeiland/ui/picker-view.c \
-	userland/desktop/picture/color-glyph.c
+	userland/desktop/picture/color-glyph.c \
+	$(LIBKEILAND_SECURITY_KEY_SOURCES) \
+	$(LIBKEILAND_SECURITY_KEY_LINUX_SOURCES) \
+	$(LIBCRYPTO_COMPAT_SOURCES) \
+	$(LIBCRYPTO_COMPAT_POSIX_SOURCES)
 
 $(eval $(call KEILAND_FREEBSD_LIBRARY,keiland,libkeiland.so,$(KEILAND_FREEBSD_KEILAND_SOURCES),libwayland-client.so libtruetype.so libpng-compat.so libvulkan.so.1,-lm -pthread -lutil,userland/desktop/libkeiland/exports.map))

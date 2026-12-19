@@ -12,6 +12,7 @@ KEILAND_BROWSER_SOURCES := $(KEILAND_BROWSER_DIR)/main.c \
 	$(KEILAND_BROWSER_DIR)/shell/keys.c \
 	$(KEILAND_BROWSER_DIR)/shell/touch.c \
 	$(KEILAND_BROWSER_DIR)/shell/mail.c \
+	$(KEILAND_BROWSER_DIR)/shell/security-key.c \
 	$(KEILAND_BROWSER_DIR)/shell/threads.c \
 	$(KEILAND_BROWSER_DIR)/shell/audio.c \
 	$(KEILAND_BROWSER_DIR)/shell/render.c \

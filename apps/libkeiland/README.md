@@ -89,6 +89,11 @@ What works is what the standard protocols carry:
 - Text input (`zwp_text_input_v3`) and tablets (`zwp_tablet_manager_v2`).
 - Sound (below).
 
+The security keys (`kl_security_key_*`) are not stubbed on Linux: libkeiland talks to the
+keys on `/dev/hidrawN` in its own process (libpasskey's CTAP2 and U2F, with libcrypto-compat
+built into libkeiland.so).  The Windows and Android layers stub them and
+`kl_security_key_capabilities` answers 0 there.
+
 Everything that is done by a Keiland extension, or by a device service of the Keiland
 compositor, is a stub.  The stub of a function that returns `int` returns `ENOTSUP`, a
 function that returns a pointer returns `NULL`, any other value returns 0, and a `void`

@@ -20,7 +20,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#if defined(__FreeBSD__)
+#include <dev/hid/hidraw.h>
+#else
 #include <linux/hidraw.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>

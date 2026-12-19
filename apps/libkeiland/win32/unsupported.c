@@ -1340,6 +1340,84 @@ kl_recent_stamp(
 
 /* Not on Windows. */
 void
+kl_security_key_cancel(
+	struct kl_security_key *operation)
+{
+	(void)operation;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+unsigned
+kl_security_key_capabilities(void)
+{
+	/* Not on Windows. */
+	return 0;
+}
+
+/* Not on Windows. */
+void
+kl_security_key_destroy(
+	struct kl_security_key *operation)
+{
+	(void)operation;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+int
+kl_security_key_pin(
+	struct kl_security_key *operation,
+	const char *pin)
+{
+	(void)operation;
+	(void)pin;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+const struct kl_security_key_result *
+kl_security_key_result(
+	const struct kl_security_key *operation)
+{
+	(void)operation;
+
+	/* Not on Windows. */
+	return NULL;
+}
+
+/* Not on Windows. */
+int
+kl_security_key_start(
+	const struct kl_security_key_request *request,
+	struct kl_security_key **operation)
+{
+	(void)request;
+	(void)operation;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_security_key_take(
+	struct kl_security_key *operation,
+	struct kl_security_key_event *event)
+{
+	(void)operation;
+	(void)event;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+void
 kl_settings_close(
 	struct kl_settings *settings)
 {
