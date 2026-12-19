@@ -1979,10 +1979,11 @@ prelude_decode(
 int
 bind_follow_hyperlink(
 	struct bind_window *window,
-	struct dom_element *element)
+	struct dom_element *element,
+	int user)
 {
 	struct vm_realm *realm;
-	vm_value argument;
+	vm_value arguments[2];
 	vm_value returned;
 	int status;
 
@@ -1992,12 +1993,13 @@ bind_follow_hyperlink(
 		return 0;
 
 	/* The element's object. */
-	status = bind_wrap(window, &element->node, &argument);
+	status = bind_wrap(window, &element->node, &arguments[0]);
 	if (status != 0)
 		return status;
+	arguments[1] = vm_value_boolean(user);
 
 	/* The function navigates. */
-	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, arguments, 2, &returned);
 	if (status == VM_THROWN) {
 		bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;

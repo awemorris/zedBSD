@@ -452,6 +452,7 @@ int page_page_transition(struct page *page, const char *type, int persisted);
 int page_unload(struct page *page);
 int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
+int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
