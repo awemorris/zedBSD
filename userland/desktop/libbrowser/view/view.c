@@ -2339,6 +2339,36 @@ browser_view_set_gpu(
 }
 
 /*
+ * Makes the renderer ready for targets of a format left in a layout, before
+ * the first frame is drawn: the pipelines and the atlas are made now, and a
+ * GPU that cannot draw is known before a window is shown.
+ */
+int
+browser_view_prepare_gpu(
+	struct browser_view *view,
+	VkFormat format,
+	VkImageLayout new_layout)
+{
+	struct browser_target target;
+	int error;
+
+	/* A target has a format. */
+	if (format == VK_FORMAT_UNDEFINED)
+		return EINVAL;
+
+	/* The two things the renderer is made for; the rest of a target is not read. */
+	memset(&target, 0, sizeof(target));
+	target.format = format;
+	target.new_layout = new_layout;
+
+	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
+	wb_mutex_lock(&view->render_lock);
+	error = view_gpu_ready(view, &target);
+	wb_mutex_unlock(&view->render_lock);
+	return error;
+}
+
+/*
  * Forgets the framebuffers the view made for the caller's image views; the
  * caller calls it before it destroys those views, once the drawing into
  * them has finished.

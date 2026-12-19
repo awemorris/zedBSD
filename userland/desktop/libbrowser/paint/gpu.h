@@ -80,8 +80,10 @@ struct paint_gpu {
 	/*
 	 * The atlas's packing: glyphs go left to right on shelves as tall as
 	 * their tallest glyph.  The table maps a glyph's bitmap (which the text
-	 * system keeps for its life) to its place; full says a glyph did not fit
-	 * and the atlas starts over before the next frame.  Images go on the same
+	 * system keeps for its life) to its place; full says a glyph did not fit:
+	 * the frame is staged again over an empty atlas, unless it started from
+	 * one (then what did not fit is left out and the atlas starts over before
+	 * the next frame).  Images go on the same
 	 * shelves; their places are a list by the image's serial (an image's
 	 * pixels may be freed and their memory used again, a serial never).
 	 */
