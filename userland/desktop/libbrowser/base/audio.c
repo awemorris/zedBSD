@@ -43,6 +43,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -181,6 +182,10 @@ struct wb_audio_mixer {
 	/* The last tick's heard position of the output (G) and the time it holds at; atomic. */
 	uint64_t tick_heard_g;
 	int64_t tick_time_ns;
+
+	/* The diagnostic line of BROWSER_AUDIO_TRACE: whether it is on, and when it was last written (ns). */
+	int trace;
+	uint64_t trace_last_ns;
 };
 
 /*
@@ -213,6 +218,7 @@ static int mixer_call(struct wb_audio_mixer *mixer, int action, const struct aud
 static void mixer_sum(struct wb_audio_mixer *mixer, const struct audio_position *position);
 static void mixer_write(struct wb_audio_mixer *mixer);
 static void mixer_publish(struct wb_audio_mixer *mixer, const struct audio_position *position);
+static void mixer_trace(struct wb_audio_mixer *mixer, uint64_t now_ns, const struct audio_position *position);
 static void mixer_close_stream(struct wb_audio_mixer *mixer);
 static void mixer_run(void *argument);
 
@@ -319,6 +325,10 @@ wb_audio_mixer_create(
 	made->flags = flags;
 	made->stream_state = STREAM_CLOSED;
 
+	/* A developer's trace: BROWSER_AUDIO_TRACE makes the pump write one line of the output's positions a second. */
+	if (getenv("BROWSER_AUDIO_TRACE") != NULL)
+		made->trace = 1;
+
 	/* Succeeded: the mixer is the caller's. */
 	*mixer = made;
 	return 0;
@@ -421,6 +431,10 @@ wb_audio_mixer_pump(
 	mixer_sum(mixer, &position);
 	mixer_write(mixer);
 	mixer_publish(mixer, &position);
+
+	/* Writes the diagnostic line, when it is wanted and a second has passed. */
+	if (mixer->trace)
+		mixer_trace(mixer, now_ns, &position);
 
 	/* Reports the open's failure of this tick, if any. */
 	return open_error;
@@ -1496,6 +1510,49 @@ mixer_publish(
 	}
 
 	wb_mutex_unlock(&mixer->lock);
+}
+
+/*
+ * Writes the diagnostic line of BROWSER_AUDIO_TRACE to the standard error, at most once a second: which output plays
+ * (the device, the virtual one, or none after a failed open), the stream's state, and the positions in frames.
+ */
+static void
+mixer_trace(
+	struct wb_audio_mixer *mixer,
+	uint64_t now_ns,
+	const struct audio_position *position)
+{
+	const char *output_name;
+	const char *state_name;
+
+	/* One line a second; the first pump writes one too. */
+	if (mixer->trace_last_ns != 0 && now_ns - mixer->trace_last_ns < 1000000000ULL)
+		return;
+	mixer->trace_last_ns = now_ns;
+
+	/* Which output the positions come from. */
+	if (mixer->stream_state == STREAM_RUNNING || mixer->stream_state == STREAM_STOPPING)
+		output_name = "device";
+	else if (mixer->stream_state == STREAM_CLOSED && mixer->open_failed)
+		output_name = "failed";
+	else
+		output_name = "virtual";
+
+	/* The name of the stream's state. */
+	if (mixer->stream_state == STREAM_STOPPED)
+		state_name = "stopped";
+	else if (mixer->stream_state == STREAM_RUNNING)
+		state_name = "running";
+	else if (mixer->stream_state == STREAM_STOPPING)
+		state_name = "stopping";
+	else
+		state_name = "closed";
+
+	/* One call, so that the line stays whole beside the lines of other threads. */
+	fprintf(stderr, "WB AUDIO t_ms=%llu out=%s state=%s mixed=%llu consumed=%llu heard=%llu written=%llu\n",
+	    (unsigned long long)(now_ns / 1000000ULL), output_name, state_name,
+	    (unsigned long long)mixer->mixed_g, (unsigned long long)position->consumed_g,
+	    (unsigned long long)position->heard_g, (unsigned long long)mixer->device_written);
 }
 
 /* Stops and closes the output's stream on the calling thread, if it is open. */

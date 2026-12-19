@@ -295,6 +295,17 @@ struct media_engine {
 	uint64_t decoded;
 	uint64_t dropped;
 	uint64_t taken;
+
+	/*
+	 * The diagnostic line of MEDIA_AV_TRACE: whether it is on, when it was last written (ns), and what the
+	 * pictures taken since then were late by (ms): how many, their sum, the least and the most.
+	 */
+	int av_trace;
+	uint64_t av_last_ns;
+	uint64_t av_count;
+	double av_sum_ms;
+	double av_min_ms;
+	double av_max_ms;
 };
 
 /* The library's log: the caller's function and its context (media_set_log). */
@@ -732,11 +743,31 @@ media_engine_picture(
 	int drawn;
 	int taken_width;
 	int taken_height;
+	double taken_time;
+	double late_ms;
+	int write_line;
+	uint64_t line_count;
+	double line_mean_ms;
+	double line_min_ms;
+	double line_max_ms;
+	double line_clock;
+	uint64_t line_decoded;
+	uint64_t line_dropped;
+	uint64_t now_ns;
 
 	/* The latest due: it replaces the ones before it. */
 	taken = NULL;
 	taken_width = 0;
 	taken_height = 0;
+	taken_time = 0.0;
+	write_line = 0;
+	line_count = 0U;
+	line_mean_ms = 0.0;
+	line_min_ms = 0.0;
+	line_max_ms = 0.0;
+	line_clock = 0.0;
+	line_decoded = 0U;
+	line_dropped = 0U;
 	*next = -1.0;
 	media_os_mutex_lock(&engine->lock);
 	clock = engine_clock(engine);
@@ -755,6 +786,7 @@ media_engine_picture(
 		taken = engine->pictures[slot];
 		taken_width = engine->picture_widths[slot];
 		taken_height = engine->picture_heights[slot];
+		taken_time = engine->picture_times[slot];
 		engine->pictures[slot] = NULL;
 		engine->picture_first = (slot + 1U) % ENGINE_PICTURES;
 		engine->picture_count--;
@@ -768,8 +800,50 @@ media_engine_picture(
 			engine->height = taken_height;
 		}
 	}
+
+	/*
+	 * The diagnostic line: how late the picture was taken, by the clock, is added to the second's tally; the tally
+	 * is copied out once a second and cleared, to be written after the lock is let go.
+	 */
+	if (engine->av_trace) {
+		if (taken != NULL) {
+			late_ms = (clock - taken_time) * 1000.0;
+			if (engine->av_count == 0U) {
+				engine->av_min_ms = late_ms;
+				engine->av_max_ms = late_ms;
+			}
+			if (late_ms < engine->av_min_ms)
+				engine->av_min_ms = late_ms;
+			if (late_ms > engine->av_max_ms)
+				engine->av_max_ms = late_ms;
+			engine->av_sum_ms += late_ms;
+			engine->av_count++;
+		}
+		now_ns = media_os_clock_ns();
+		if (engine->av_count > 0U && now_ns - engine->av_last_ns >= 1000000000ULL) {
+			write_line = 1;
+			line_count = engine->av_count;
+			line_mean_ms = engine->av_sum_ms / (double)engine->av_count;
+			line_min_ms = engine->av_min_ms;
+			line_max_ms = engine->av_max_ms;
+			line_clock = clock;
+			line_decoded = engine->decoded;
+			line_dropped = engine->dropped;
+			engine->av_last_ns = now_ns;
+			engine->av_count = 0U;
+			engine->av_sum_ms = 0.0;
+			engine->av_min_ms = 0.0;
+			engine->av_max_ms = 0.0;
+		}
+	}
 	media_os_cond_broadcast(&engine->ready);
 	media_os_mutex_unlock(&engine->lock);
+
+	/* Writes the diagnostic line, outside the lock, as one call. */
+	if (write_line)
+		fprintf(stderr, "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu\n",
+		    (unsigned long long)(now_ns / 1000000ULL), (unsigned long long)line_count, line_min_ms, line_mean_ms,
+		    line_max_ms, line_clock, (unsigned long long)line_decoded, (unsigned long long)line_dropped);
 
 	/* A new picture is kept for drawing again. */
 	if (taken != NULL) {
@@ -1287,6 +1361,10 @@ engine_create(
 	made->calm_needed = ENGINE_CALM_SECONDS;
 	made->stepped_back = -1.0;
 	(void)media_os_mutex_init(&made->lock);
+
+	/* A developer's trace: MEDIA_AV_TRACE makes the taking of pictures write one line a second of how late they were. */
+	if (getenv("MEDIA_AV_TRACE") != NULL)
+		made->av_trace = 1;
 	(void)media_os_cond_init(&made->ready);
 
 	/* The caller's sink is copied; the inner sink is made, and keeps the clock until the sound is written. */
