@@ -6,7 +6,7 @@
  */
 
 /*
- * The DisplayPort AUX channels of display 20 (see aux.h).
+ * The DisplayPort AUX channels of display 20 (see dp-aux.h).
  *
  * A request writes its bytes into the channel's data registers (the first
  * byte in a register's high byte), then the control with the request's
@@ -22,7 +22,7 @@
  * answers with fewer bytes than asked is continued from where it ended.
  */
 
-#include "aux.h"
+#include "dp-aux.h"
 #include "power-well.h"
 #include "../platform.h"
 #include <kern/kcrt.h>

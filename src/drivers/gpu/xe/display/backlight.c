@@ -48,7 +48,7 @@
  */
 
 #include "backlight.h"
-#include "aux.h"
+#include "dp-aux.h"
 #include "de-regs.h"
 #include "native.h"
 #include "ports.h"

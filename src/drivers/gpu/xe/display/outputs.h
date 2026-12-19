@@ -37,7 +37,7 @@
 #include <stdint.h>
 
 #include "connector.h"
-#include "aux.h"
+#include "dp-aux.h"
 #include "cx0.h"
 #include "dp.h"
 #include "native.h"

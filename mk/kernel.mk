@@ -755,7 +755,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/display/backlight.c \
 	src/drivers/gpu/xe/display/vbt.c \
 	src/drivers/gpu/xe/display/ports.c \
-	src/drivers/gpu/xe/display/aux.c \
+	src/drivers/gpu/xe/display/dp-aux.c \
 	src/drivers/gpu/xe/display/dp.c \
 	src/drivers/gpu/xe/display/cx0.c \
 	src/drivers/gpu/xe/display/tc.c \

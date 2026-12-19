@@ -90,7 +90,7 @@
  */
 
 #include "native.h"
-#include "aux.h"
+#include "dp-aux.h"
 #include "backlight.h"
 #include "bootfb.h"
 #include "cdclk.h"

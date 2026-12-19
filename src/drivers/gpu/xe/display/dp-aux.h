@@ -6,7 +6,7 @@
  */
 
 /*
- * The DisplayPort AUX channels of display 20 (aux.c).
+ * The DisplayPort AUX channels of display 20 (dp-aux.c).
  *
  * A DisplayPort sink is reached over its port's AUX channel: native
  * requests read and write its DPCD registers, and I2C requests carried
@@ -20,8 +20,8 @@
  * time per channel: the caller serializes the users of a channel.
  */
 
-#ifndef DRIVERS_GPU_XE_DISPLAY_AUX_H
-#define DRIVERS_GPU_XE_DISPLAY_AUX_H
+#ifndef DRIVERS_GPU_XE_DISPLAY_DP_AUX_H
+#define DRIVERS_GPU_XE_DISPLAY_DP_AUX_H
 
 #include <stdint.h>
 
@@ -169,4 +169,4 @@ drv_xe_aux_control(
 	uint32_t traits,
 	unsigned channel);
 
-#endif /* DRIVERS_GPU_XE_DISPLAY_AUX_H */
+#endif /* DRIVERS_GPU_XE_DISPLAY_DP_AUX_H */
