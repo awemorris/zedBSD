@@ -1,0 +1,57 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The shared, unchanging values of computed styles that are large and
+ * mostly absent (a grid template's tracks): a style points at one, and
+ * equal values are one value (the same pointer), so that copying a style
+ * copies the pointer and comparing two styles' bytes still tells whether
+ * they are equal.  NULL is the empty value.
+ *
+ * A table belongs to one style engine and is used on the thread that holds
+ * the engine (the script thread, or the style thread while it is lent).  A
+ * value lives until a sweep finds no owner of it: the owners are the styles
+ * the engine keeps; a layout box keeps a copy of its own (layout_box_own_tracks).
+ */
+
+#ifndef KEILAND_BROWSER_CSS_INTERN_H
+#define KEILAND_BROWSER_CSS_INTERN_H
+
+#include "css/css.h"
+
+#include <stddef.h>
+
+struct css_intern;
+
+/* The initial value of grid-auto-columns and grid-auto-rows (one auto track): static, in no table, never freed. */
+extern const struct css_track css_intern_auto_track;
+
+int css_intern_create(struct css_intern **table);
+void css_intern_destroy(struct css_intern *table);
+
+/*
+ * Finds or adds the value of count tracks (copied: the caller's array is
+ * not kept) and gives the first of its tracks.  count 0 gives NULL; one
+ * track equal to css_intern_auto_track gives css_intern_auto_track.
+ * Equality is byte equality of the tracks, which the caller zeroes before
+ * it fills them (no padding left unset).  Returns 0, or ENOMEM (*items is
+ * then NULL and the caller keeps its style as it was).
+ */
+int css_intern_tracks(struct css_intern *table, const struct css_track *tracks, int count, const struct css_track **items);
+
+/* The sweep: every value starts unmarked, the owners mark theirs, and the unmarked are freed (returns how many). */
+void css_intern_mark_begin(struct css_intern *table);
+void css_intern_mark_style(struct css_intern *table, const struct css_style *style);
+size_t css_intern_sweep(struct css_intern *table);
+
+/* Whether a sweep is due (the table grew by max(1024, the live values / 2) since the last). */
+int css_intern_sweep_due(const struct css_intern *table);
+
+/* The number of values (intern.entries.count counts them for the whole process). */
+size_t css_intern_count(const struct css_intern *table);
+
+#endif
