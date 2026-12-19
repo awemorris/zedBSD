@@ -13,5 +13,6 @@
       }
     };
     Object.defineProperty(C, 'name', { value: p[0] });
+    tag(C, p[0]);
     def(g, p[0], C);
   });

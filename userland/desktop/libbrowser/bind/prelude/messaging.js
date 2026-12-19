@@ -62,6 +62,8 @@
       this.port1 = a; this.port2 = b;
     }
   }
+  tag(MessagePort, 'MessagePort');
+  tag(MessageChannel, 'MessageChannel');
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
     def(g, 'requestIdleCallback', function requestIdleCallback(f) {

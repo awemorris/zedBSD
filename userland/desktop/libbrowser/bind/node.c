@@ -1693,8 +1693,8 @@ node_prototype_index(
 		if (node->document->content != DOM_CONTENT_HTML)
 			return BIND_XML_DOCUMENT;
 
-		/* Parser-created HTML documents retain their existing interface. */
-		return BIND_DOCUMENT;
+		/* HTML documents are HTMLDocument objects. */
+		return BIND_HTML_DOCUMENT;
 	case DOM_DOCUMENT_TYPE:
 		return BIND_DOCUMENT_TYPE;
 	default:

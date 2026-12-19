@@ -239,13 +239,14 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_html_track_element_interface,
 	&bind_html_ulist_element_interface,
 	&bind_html_unknown_element_interface,
-	&bind_page_transition_event_interface
+	&bind_page_transition_event_interface,
+	&bind_html_document_interface
 };
 
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
-static int window_error_event_tag(struct vm_realm *realm, struct vm_object *prototype);
+static int window_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
 static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
 static int window_enumerate_dom_member(struct vm_realm *realm, struct vm_object *prototype, const char *name);
 static int window_define_globals(struct bind_window *window);
@@ -1250,6 +1251,7 @@ bind_window_install(
 	struct bind_window *window)
 {
 	struct vm_function *constructors[BIND_INTERFACES];
+	struct vm_object *properties;
 	int index;
 	int error;
 
@@ -1260,7 +1262,14 @@ bind_window_install(
 			return error;
 	}
 
-	/* The global object is a Window. */
+	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
+	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
+	if (properties == NULL)
+		return ENOMEM;
+	window->prototypes[BIND_WINDOW]->prototype = properties;
+	error = window_define_tag(window->realm, properties, "WindowProperties");
+	if (error != 0)
+		return error;
 	window->realm->global->prototype = window->prototypes[BIND_WINDOW];
 
 	/* Its own properties: window, self, document and the console. */
@@ -1560,11 +1569,12 @@ window_enumerate_dom_member(
 	return 0;
 }
 
-/* Publishes the native ErrorEvent brand label while retaining the newborn string through allocation. */
+/* Publishes an object's Symbol.toStringTag label while retaining the newborn string through allocation. */
 static int
-window_error_event_tag(
+window_define_tag(
 	struct vm_realm *realm,
-	struct vm_object *prototype)
+	struct vm_object *object,
+	const char *name)
 {
 	struct vm_cell *root;
 	vm_value label;
@@ -1578,11 +1588,11 @@ window_error_event_tag(
 		return status;
 
 	/* The native interface label is descriptive and supplies no receiver branding. */
-	status = bind_string(realm, "ErrorEvent", &label);
+	status = bind_string(realm, name, &label);
 	if (status == 0) {
 		root = vm_value_as_cell(label);
 		key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
-		status = vm_object_define(realm->heap, prototype, key, label, VM_PROPERTY_CONFIGURABLE);
+		status = vm_object_define(realm->heap, object, key, label, VM_PROPERTY_CONFIGURABLE);
 	}
 
 	/* Both publication and failure release the same temporary root. */
@@ -1645,12 +1655,10 @@ window_make_interface(
 		}
 	}
 
-	/* ErrorEvent supplies its WebIDL class label on the actual native prototype. */
-	if (index == BIND_ERROR_EVENT) {
-		error = window_error_event_tag(realm, prototype);
-		if (error != 0)
-			return error;
-	}
+	/* Every interface prototype supplies its WebIDL class label. */
+	error = window_define_tag(realm, prototype, table->name);
+	if (error != 0)
+		return error;
 
 	/* The operations, methods on the prototype. */
 	for (operation = table->operations; operation != NULL && operation->name != NULL; operation++) {
@@ -1783,6 +1791,11 @@ window_make_console(
 		error = js_builtin_method(realm, console, "error", 0, window_console_error);
 	if (error == 0)
 		error = js_builtin_method(realm, console, "debug", 0, window_console_debug);
+	if (error != 0)
+		return error;
+
+	/* Its tag names the namespace. */
+	error = window_define_tag(realm, console, "console");
 	if (error != 0)
 		return error;
 

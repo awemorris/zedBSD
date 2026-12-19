@@ -21,6 +21,8 @@
       get z() { return this._z; } set z(v) { this._z = Number(v) || 0; }
       get w() { return this._w; } set w(v) { this._w = Number(v) || 0; }
     }
+    tag(DOMPointReadOnly, 'DOMPointReadOnly');
+    tag(DOMPoint, 'DOMPoint');
     def(g, 'DOMPointReadOnly', DOMPointReadOnly);
     def(g, 'DOMPoint', DOMPoint);
   }
@@ -37,5 +39,6 @@
       get promise() { return this._promise; }
       get reason() { return this._reason; }
     }
+    tag(PromiseRejectionEvent, 'PromiseRejectionEvent');
     def(g, 'PromiseRejectionEvent', PromiseRejectionEvent);
   }
