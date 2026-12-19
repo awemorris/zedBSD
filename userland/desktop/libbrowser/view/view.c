@@ -1177,6 +1177,9 @@ view_process_round(
 		view->storage_told = 1;
 	}
 
+	/* The page's clock first: the loader's callbacks read it. */
+	view_page_time_sync(view);
+
 	/* The loader's news: the callbacks of the requests that ended, for a while (the rest at the next call). */
 	view->dispatch_left = 0;
 	if (view->loader != NULL) {
@@ -1276,6 +1279,19 @@ view_page_yield(
 {
 	/* The view's script thread knows. */
 	return view_front_yield_wanted(context);
+}
+
+/* Moves the clock of the page shown to the view's clock now, for what runs before the timers (no timer runs). */
+void
+view_page_time_sync(
+	struct browser_view *view)
+{
+	/* No page, no clock. */
+	if (view->page == NULL)
+		return;
+
+	/* The view's clock less the page's start. */
+	page_advance_time(view->page, (double)(view_clock() - view->page_epoch));
 }
 
 /* Reports the clock of the page shown, in milliseconds since it began (its timers' time), for the iframes' threads. */
@@ -1492,6 +1508,9 @@ browser_view_pointer_move(
 		return error;
 	}
 
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
 	/* The place, and the pointer is over the view. */
 	view->pointer_x = x;
 	view->pointer_y = y;
@@ -1551,6 +1570,9 @@ browser_view_pointer_button(
 		error = view_front_pointer_button(view, x, y, button, pressed, modifiers);
 		return error;
 	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
 
 	/* What a release can change (the document, or the page shown) is read before the button is carried out. */
 	generation = view_document_generation(view);
@@ -1701,6 +1723,9 @@ browser_view_pointer_leave(
 		return error;
 	}
 
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
 	/* Nothing is pressed or pointed at any more. */
 	view->pointer_inside = 0;
 	view->press_button = -1;
@@ -1748,6 +1773,9 @@ browser_view_wheel(
 		error = view_front_wheel(view, x, y, delta_x, delta_y, modifiers);
 		return error;
 	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
 	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y);
@@ -1819,6 +1847,9 @@ browser_view_key(
 		error = view_front_key(view, key, code, text, pressed, repeat, modifiers);
 		return error;
 	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
 
 	/* A frame of another agent pressed last takes the keys while it lasts. */
 	if (view->input_frame != 0 && view->front != NULL) {
@@ -1914,6 +1945,9 @@ browser_view_focus(
 		error = view_front_focus(view, focused);
 		return error;
 	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
 
 	/* The view's own record, which a new page starts from. */
 	view->has_focus = focused;
@@ -2169,6 +2203,9 @@ browser_view_compose(
 		return error;
 	}
 
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
 	/* No page has nothing to compose in. */
 	if (view->page == NULL)
 		return 0;
@@ -2216,6 +2253,9 @@ browser_view_commit_text(
 		error = view_front_commit_text(view, 0, 0, text, delete_before, delete_after);
 		return error;
 	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
 
 	/* No page has nothing to commit to. */
 	if (view->page == NULL)

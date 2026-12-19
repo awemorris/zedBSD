@@ -1930,6 +1930,9 @@ remote_round(
 			continue;
 		}
 
+		/* The frame's clock first: the entry's events and callbacks read it. */
+		page_advance_time(remote->own, remote_time(remote));
+
 		/* Runs the entry as one task of the frame's agent. */
 		agent = vm_heap_agent(remote->own->heap);
 		vm_agent_task_begin(agent);
@@ -1950,6 +1953,7 @@ remote_round(
 	/* The network's news, the timers and the images, as one task. */
 	agent = vm_heap_agent(remote->own->heap);
 	vm_agent_task_begin(agent);
+	page_advance_time(remote->own, remote_time(remote));
 	now = wb_os_monotonic_ns();
 	reached = net_loader_client_dispatch_until(remote->client, now + REMOTE_DISPATCH_NS);
 	if (reached) {

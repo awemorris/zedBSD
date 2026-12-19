@@ -1847,6 +1847,7 @@ front_loop(
 
 		/* What the frames of other agents asked of the page's documents, a task. */
 		unit = vm_agent_unit_begin(&front->agent, 0);
+		view_page_time_sync(front->view);
 		view_frames_deliver(front->frames);
 		vm_agent_unit_end(unit);
 
@@ -1899,6 +1900,9 @@ front_execute(
 	view = front->view;
 	error = 0;
 	memset(&note, 0, sizeof(note));
+
+	/* The page's clock first: the entry's events read it. */
+	view_page_time_sync(view);
 
 	/* By what the entry asks. */
 	switch (item->kind) {

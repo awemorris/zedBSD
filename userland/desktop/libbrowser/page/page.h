@@ -486,6 +486,8 @@ int page_run_script_element(void *context, struct dom_element *script);
 int page_fire_load(struct page *page);
 int page_fire_load_resume(struct page *page);
 int page_set_time(struct page *page, double now);
+/* Moves the page's clock, and its frames', to now without running a timer. */
+void page_advance_time(struct page *page, double now);
 int page_next_timer(const struct page *page, double *due);
 int page_settle(struct page *page, double budget);
 int page_needs_layout(struct page *page);

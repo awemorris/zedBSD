@@ -671,6 +671,14 @@ frames_round(
 	vm_heap_set_stack_base(heap, frame->stack_base);
 	vm_agent_task_begin(frames->agent);
 
+	/* The frame's clock first: the callbacks and the messages read it. */
+	window = NULL;
+	ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
+	if (!ending)
+		window = bind_frame_child(&frame->element->node);
+	if (window != NULL && !window->detached)
+		bind_window_advance_time(window, view_page_time(frames->view));
+
 	/* The callbacks of its requests that ended, and what the frames of other agents ask of its documents. */
 	now = wb_os_monotonic_ns();
 	left = net_loader_client_dispatch_until(frame->client, now + FRAMES_DISPATCH_NS);

@@ -220,6 +220,34 @@ timer_run_children(
 }
 
 /*
+ * Moves the window's time, and the time of the frames nested in its
+ * document, to now.  No timer runs and no script is called, so the work
+ * that comes before the timers sees the time as it is.
+ */
+void
+bind_window_advance_time(
+	struct bind_window *window,
+	double now)
+{
+	struct dom_node *walk;
+	struct bind_window *child;
+
+	/* The window's own time; it only moves forward. */
+	bind_window_set_time(window, now);
+
+	/* The frames' documents, to the depth the timers go to. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	walk = window->document->node.first_child;
+	while (walk != NULL) {
+		child = bind_frame_child(walk);
+		if (child != NULL && !child->detached)
+			bind_window_advance_time(child, window->now);
+		walk = bind_following(walk, &window->document->node);
+	}
+}
+
+/*
  * Runs the timers due at the window's time, earliest first, each
  * followed by a microtask checkpoint.  Returns 0, or ENOMEM.
  */
