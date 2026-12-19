@@ -26,6 +26,7 @@
 
 #include "js/internal.h"
 #include "vm/bytecode.h"
+#include "userland/desktop/portable.h"
 
 #include <setjmp.h>
 
@@ -311,9 +312,9 @@ struct js_compiler {
 };
 
 /* Failing (compile.c). */
-void js_compile_fail(struct js_compiler *compiler, const struct js_node *node, const char *message) __attribute__((noreturn));
-void js_compile_unsupported(struct js_compiler *compiler, const struct js_node *node, const char *what) __attribute__((noreturn));
-void js_compile_out_of_memory(struct js_compiler *compiler) __attribute__((noreturn));
+PORTABLE_NORETURN void js_compile_fail(struct js_compiler *compiler, const struct js_node *node, const char *message);
+PORTABLE_NORETURN void js_compile_unsupported(struct js_compiler *compiler, const struct js_node *node, const char *what);
+PORTABLE_NORETURN void js_compile_out_of_memory(struct js_compiler *compiler);
 
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);

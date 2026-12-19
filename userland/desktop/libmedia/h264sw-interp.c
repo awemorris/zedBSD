@@ -23,6 +23,7 @@
  */
 
 #include "h264sw-interp.h"
+#include "userland/desktop/portable.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -223,7 +224,7 @@ interp_clamp_coordinate(
  * which is twice as many samples to an operation on a row as 32 bits are.  A negative sum clips to 0 whatever its
  * magnitude, so no negative value is shifted.
  */
-static __inline __attribute__((always_inline)) int16_t
+static PORTABLE_ALWAYS_INLINE int16_t
 interp_clip_half(
 	int16_t value,
 	int16_t add,
@@ -252,7 +253,7 @@ interp_clip_half(
  * The value is the filter of six values of the first stage, which needs 32 bits.  A negative sum clips to 0 whatever
  * its magnitude, so no negative value is shifted.
  */
-static __inline __attribute__((always_inline)) int
+static PORTABLE_ALWAYS_INLINE int
 interp_clip_centre(
 	int value)
 {
@@ -277,7 +278,7 @@ interp_clip_centre(
  * Applies the six-tap filter with the taps ( 1, -5, 20, 20, -5, 1 ) of 8.4.2.2.1 (8-241, 8-242) to the six values
  * of a line, two before g to three after it, the values step apart.
  */
-static __inline __attribute__((always_inline)) int16_t
+static PORTABLE_ALWAYS_INLINE int16_t
 interp_filter_line(
 	const uint8_t *g,
 	ptrdiff_t step)
@@ -295,7 +296,7 @@ interp_filter_line(
  * Applies the six-tap filter to the six values of an intermediate array: the values of a column of the array of
  * raw horizontal filter values, row_step entries apart.
  */
-static __inline __attribute__((always_inline)) int
+static PORTABLE_ALWAYS_INLINE int
 interp_filter_raw(
 	const int16_t *first,
 	unsigned row_step)
@@ -393,7 +394,7 @@ interp_fetch_window(
 }
 
 /* Copies the full samples G of a block (Table 8-12, xFracL and yFracL 0). */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 interp_block_full(
 	const uint8_t *src,
 	size_t src_stride,
@@ -415,7 +416,7 @@ interp_block_full(
  * (the quarter positions a, c, d and n, 8-250 to 8-253).  Called one row lower in the plane it makes the
  * samples s (8-248), and one column to the right the samples m (8-249).
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 interp_block_half(
 	const uint8_t *src,
 	size_t src_stride,
@@ -461,7 +462,7 @@ interp_block_half(
  * The horizontal half sample b is taken in the row down_rows below the block's row (0 for b, 1 for s) and the
  * vertical half sample h in the column right_columns to the right of the block's column (0 for h, 1 for m).
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 interp_block_diagonal(
 	const uint8_t *src,
 	size_t src_stride,
@@ -513,7 +514,7 @@ interp_block_diagonal(
  * hold already; h and m, the vertical half samples at the position and one column to its right, are made from
  * the reference samples.  A raw value lies between -2550 and 10710, so 16 bits hold it.
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 interp_block_centre(
 	const uint8_t *src,
 	size_t src_stride,
@@ -592,7 +593,7 @@ interp_block_centre(
  * to the right.  width is a constant where the function is expanded, so
  * that each loop in it has a fixed trip count.
  */
-static __inline __attribute__((always_inline)) void
+static PORTABLE_ALWAYS_INLINE void
 interp_luma_block(
 	const uint8_t *src,
 	size_t src_stride,

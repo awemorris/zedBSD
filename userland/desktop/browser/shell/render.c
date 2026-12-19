@@ -32,6 +32,7 @@
  */
 
 #include "shell/internal.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -352,7 +353,7 @@ shell_render_cpu_frame(
 	unsigned shown;
 
 	/* The window's thread reads the state from here on: a later frame wakes it again. */
-	__atomic_store_n(&render->told, 0, __ATOMIC_RELEASE);
+	portable_atomic_store(&render->told, 0, PORTABLE_RELEASE);
 
 	/* The frame drawn last, swapped with the one shown. */
 	kl_mutex_lock(&render->lock);
@@ -392,7 +393,7 @@ shell_render_status(
 	int failed;
 
 	/* The window's thread reads the state from here on: a later frame wakes it again. */
-	__atomic_store_n(&render->told, 0, __ATOMIC_RELEASE);
+	portable_atomic_store(&render->told, 0, PORTABLE_RELEASE);
 
 	/* The counts. */
 	kl_mutex_lock(&render->lock);
@@ -1072,7 +1073,7 @@ render_tell(
 	int told;
 
 	/* Already told and not yet read. */
-	told = __atomic_exchange_n(&render->told, 1, __ATOMIC_ACQ_REL);
+	told = portable_atomic_exchange(&render->told, 1, PORTABLE_ACQ_REL);
 	if (told)
 		return;
 

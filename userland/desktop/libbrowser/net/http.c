@@ -27,6 +27,7 @@
 #include "base/os-net.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <compat/zlib/zlib.h>
 
@@ -61,7 +62,7 @@
 				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
 
 /* The kind of the blocking fetches that follow (NET_FETCH_*); each thread has its own, for the fetches it makes. */
-static _Thread_local int http_fetch_kind = NET_FETCH_DOCUMENT;
+static PORTABLE_THREAD_LOCAL int http_fetch_kind = NET_FETCH_DOCUMENT;
 
 /* Sets what the blocking fetches that follow are for, so the Accept header follows. */
 void

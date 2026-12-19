@@ -17,13 +17,14 @@
 #include "bind/internal.h"
 #include "net/net.h"
 #include "xml/dom.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes the paint generations under a lock.  Clang notes that such an
@@ -1507,7 +1508,7 @@ page_paint_work(
 	if (error != 0)
 		return error;
 	page->painted = 1;
-	page->paint_generation = __atomic_add_fetch(&page_paint_next, 1U, __ATOMIC_RELAXED);
+	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->painted_media = page->media_generation;
 
@@ -1717,7 +1718,7 @@ page_cache_mode(
 	int made;
 
 	/* Read once (a race writes the same value). */
-	made = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+	made = portable_atomic_load(&mode, PORTABLE_RELAXED);
 	if (made >= 0)
 		return (enum page_cache_mode)made;
 	made = PAGE_CACHE_ON;
@@ -1726,7 +1727,7 @@ page_cache_mode(
 		made = PAGE_CACHE_OFF;
 	else if (value != NULL && strcmp(value, "verify") == 0)
 		made = PAGE_CACHE_VERIFY;
-	__atomic_store_n(&mode, made, __ATOMIC_RELAXED);
+	portable_atomic_store(&mode, made, PORTABLE_RELAXED);
 	return (enum page_cache_mode)made;
 }
 

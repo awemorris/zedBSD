@@ -29,6 +29,7 @@
 #include "internal.h"
 #include "../../picture/color-glyph.h"
 #include "userland/desktop/paths.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <fcntl.h>

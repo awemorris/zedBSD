@@ -23,6 +23,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "base/os.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -444,7 +445,7 @@ text_face_bytes(
 		return NULL;
 
 	/* One hold more. */
-	__atomic_fetch_add(&bytes->refs, 1U, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	return bytes;
 }
 
@@ -460,7 +461,7 @@ text_bytes_release(
 		return;
 
 	/* One hold less; others still hold them. */
-	refs = __atomic_sub_fetch(&bytes->refs, 1U, __ATOMIC_ACQ_REL);
+	refs = portable_atomic_sub_fetch(&bytes->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
 
@@ -511,7 +512,7 @@ text_system_use_face(
 	error = truetype_open(bytes->data.data, bytes->data.length, 0, &slot->face);
 	if (error != 0)
 		return error;
-	__atomic_fetch_add(&bytes->refs, 1U, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	slot->bytes = bytes;
 	slot->open = 1;
 
@@ -1122,7 +1123,7 @@ font_file_get(
 				continue;
 
 			/* One hold more for the caller; the table keeps its own. */
-			__atomic_fetch_add(&font_files[index].bytes->refs, 1U, __ATOMIC_RELAXED);
+			portable_atomic_fetch_add(&font_files[index].bytes->refs, 1U, PORTABLE_RELAXED);
 			*bytes = font_files[index].bytes;
 			wb_static_mutex_unlock(&font_files_lock);
 
@@ -1150,7 +1151,7 @@ font_file_get(
 			font_files[font_file_count].path = copy;
 			font_files[font_file_count].bytes = made;
 			font_file_count++;
-			__atomic_fetch_add(&made->refs, 1U, __ATOMIC_RELAXED);
+			portable_atomic_fetch_add(&made->refs, 1U, PORTABLE_RELAXED);
 		}
 	}
 	if (locked)
@@ -1257,7 +1258,7 @@ font_generation_next(void)
 	uint64_t generation;
 
 	/* One more than the last, atomically. */
-	generation = __atomic_add_fetch(&font_generations, 1U, __ATOMIC_RELAXED);
+	generation = portable_atomic_add_fetch(&font_generations, 1U, PORTABLE_RELAXED);
 
 	/* Succeeded: the system's own number. */
 	return generation;

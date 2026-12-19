@@ -13,6 +13,7 @@
 
 #include "h264sw-gpu.h"
 #include "media-private.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -234,7 +235,7 @@ h264sw_gpu_set(
 	}
 
 	/* The record's description of the images. */
-	slots->identity = (1ULL << 63) | (uint64_t)__atomic_add_fetch(&h264sw_gpu_identity, 1U, __ATOMIC_RELAXED);
+	slots->identity = (1ULL << 63) | (uint64_t)portable_atomic_add_fetch(&h264sw_gpu_identity, 1U, PORTABLE_RELAXED);
 	slots->memory_bytes = images.memory_bytes;
 	slots->memory_type = images.memory_type;
 	slots->image_width = images.width;

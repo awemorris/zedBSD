@@ -13,6 +13,7 @@
 #define KEILAND_BROWSER_VM_INTERNAL_H
 
 #include "vm/vm.h"
+#include "userland/desktop/portable.h"
 
 /* How many steps of long native functions go between two looks at the request to end the task (a power of two, less one). */
 #define VM_STEPS_MASK		0xFFFU
@@ -277,7 +278,7 @@ vm_termination_poll(
 
 	/* Nobody asked: the task goes on. */
 	agent = heap->agent;
-	asked = __atomic_load_n(&agent->terminate, __ATOMIC_RELAXED);
+	asked = portable_atomic_load(&agent->terminate, PORTABLE_RELAXED);
 	if (asked == 0U)
 		return 0;
 
@@ -289,7 +290,7 @@ vm_termination_poll(
 	}
 
 	/* A request for another task (one that ended already) does not end this one. */
-	task = __atomic_load_n(&agent->task, __ATOMIC_RELAXED);
+	task = portable_atomic_load(&agent->task, PORTABLE_RELAXED);
 	if (asked != task)
 		return 0;
 

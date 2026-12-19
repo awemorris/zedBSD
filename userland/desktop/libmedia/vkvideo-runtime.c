@@ -21,6 +21,7 @@
 #include "vkvideo-runtime.h"
 #include "media-private.h"
 #include "media-os.h"
+#include "userland/desktop/portable.h"
 
 #include <vulkan/vulkan_zedbsd.h>
 
@@ -1124,7 +1125,7 @@ vkvideo_resources(
 		video->gpu_slots = media_gpu_slots_create(video->slots);
 		if (video->gpu_slots == NULL)
 			return ENOMEM;
-		video->gpu_slots->identity = (uint64_t)__atomic_add_fetch(&vkvideo_gpu_identity, 1U, __ATOMIC_RELAXED);
+		video->gpu_slots->identity = (uint64_t)portable_atomic_add_fetch(&vkvideo_gpu_identity, 1U, PORTABLE_RELAXED);
 		video->gpu_slots->image_width = video->image_extent.width;
 		video->gpu_slots->image_height = video->image_extent.height;
 	}

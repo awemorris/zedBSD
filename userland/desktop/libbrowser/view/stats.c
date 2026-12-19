@@ -15,10 +15,11 @@
 
 #include "view/stats.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <string.h>
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes the counters under a lock.  Clang notes that such an operation
@@ -76,14 +77,14 @@ view_stats_navigation(
 
 	/* The start, which the marks of this navigation are counted from. */
 	now = wb_stats_now_us();
-	__atomic_store_n(&stats->nav_start_us, now, __ATOMIC_RELAXED);
+	portable_atomic_store(&stats->nav_start_us, now, PORTABLE_RELAXED);
 
 	/* The marks of the navigation before are no longer reached. */
 	for (mark = 0; mark < (size_t)VIEW_MARKS; mark++)
-		__atomic_store_n(&stats->marks[mark], -1, __ATOMIC_RELAXED);
+		portable_atomic_store(&stats->marks[mark], -1, PORTABLE_RELAXED);
 
 	/* A reader that sees the new count sees the marks cleared. */
-	__atomic_fetch_add(&stats->nav_count, 1, __ATOMIC_RELEASE);
+	portable_atomic_fetch_add(&stats->nav_count, 1, PORTABLE_RELEASE);
 }
 
 /*
@@ -103,13 +104,13 @@ view_stats_mark(
 		return;
 
 	/* A time before the navigation began is a leftover of the one before. */
-	start = __atomic_load_n(&stats->nav_start_us, __ATOMIC_RELAXED);
+	start = portable_atomic_load(&stats->nav_start_us, PORTABLE_RELAXED);
 	if (at_us < start)
 		return;
 
 	/* Only the first time counts: the mark stays when it is already reached. */
 	expected = -1;
-	__atomic_compare_exchange_n(&stats->marks[mark], &expected, at_us - start, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+	portable_atomic_compare_exchange(&stats->marks[mark], &expected, at_us - start, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
 }
 
 /*
@@ -143,8 +144,8 @@ view_stats_note_list(
 	view_stats_mark(stats, VIEW_MARK_COMMIT_FIRST, now);
 
 	/* Both content marks reached: there is nothing more to look for. */
-	text_reached = __atomic_load_n(&stats->marks[VIEW_MARK_COMMIT_TEXT], __ATOMIC_RELAXED) >= 0;
-	contentful_reached = __atomic_load_n(&stats->marks[VIEW_MARK_COMMIT_CONTENTFUL], __ATOMIC_RELAXED) >= 0;
+	text_reached = portable_atomic_load(&stats->marks[VIEW_MARK_COMMIT_TEXT], PORTABLE_RELAXED) >= 0;
+	contentful_reached = portable_atomic_load(&stats->marks[VIEW_MARK_COMMIT_CONTENTFUL], PORTABLE_RELAXED) >= 0;
 	if (text_reached && contentful_reached)
 		return;
 
@@ -196,11 +197,11 @@ view_stats_input_presented(
 
 	/* The sample, counted in its bucket and against the longest. */
 	bucket = view_stats_bucket(waited_us);
-	__atomic_fetch_add(&stats->input_present_buckets[bucket], 1U, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&stats->input_present_buckets[bucket], 1U, PORTABLE_RELAXED);
 	view_stats_raise(&stats->input_present_max_us, waited_us);
 
 	/* The count comes last, so a reader that sees a sample counted finds its bucket. */
-	__atomic_fetch_add(&stats->input_present_count, 1, __ATOMIC_RELEASE);
+	portable_atomic_fetch_add(&stats->input_present_count, 1, PORTABLE_RELEASE);
 }
 
 /*
@@ -250,7 +251,7 @@ view_stats_p95_us(
 	size_t bucket;
 
 	/* No sample has no percentile. */
-	samples = __atomic_load_n(&stats->input_present_count, __ATOMIC_ACQUIRE);
+	samples = portable_atomic_load(&stats->input_present_count, PORTABLE_ACQUIRE);
 	if (samples <= 0)
 		return -1;
 
@@ -260,7 +261,7 @@ view_stats_p95_us(
 	/* Counts the buckets from the shortest wait until the target is reached. */
 	seen = 0;
 	for (bucket = 0; bucket <= (size_t)STATS_LAST_BUCKET; bucket++) {
-		seen += (int64_t)__atomic_load_n(&stats->input_present_buckets[bucket], __ATOMIC_RELAXED);
+		seen += (int64_t)portable_atomic_load(&stats->input_present_buckets[bucket], PORTABLE_RELAXED);
 		if (seen >= target)
 			break;
 	}
@@ -271,7 +272,7 @@ view_stats_p95_us(
 
 	/* The last bucket has no upper edge; the longest wait stands for it. */
 	if (bucket == (size_t)STATS_LAST_BUCKET)
-		return __atomic_load_n(&stats->input_present_max_us, __ATOMIC_RELAXED);
+		return portable_atomic_load(&stats->input_present_max_us, PORTABLE_RELAXED);
 
 	/* The bucket's upper edge, by the step of its range. */
 	if (bucket < (size_t)STATS_TENS_FIRST) {
@@ -298,9 +299,9 @@ view_stats_raise(
 	int swapped;
 
 	/* Retries until the field holds a value at least as large, or this thread's swap won. */
-	old_value = __atomic_load_n(slot, __ATOMIC_RELAXED);
+	old_value = portable_atomic_load(slot, PORTABLE_RELAXED);
 	while (old_value < value) {
-		swapped = __atomic_compare_exchange_n(slot, &old_value, value, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+		swapped = portable_atomic_compare_exchange(slot, &old_value, value, 1, PORTABLE_RELAXED, PORTABLE_RELAXED);
 		if (swapped)
 			break;
 	}

@@ -37,6 +37,7 @@
 #include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -63,7 +64,7 @@
  * Under lock: rung (news, or work left for it), orphan (its thread ended:
  * its client's news are the holders'), and deadline_ns (when its next
  * timer is due on the monotonic clock).  ending is set once, under lock
- * and through __atomic, read through __atomic.  The rest is the holder's
+ * and through portable_atomic, read through __atomic.  The rest is the holder's
  * of the agent, but stack_base, the thread's own.
  */
 struct view_frame {
@@ -108,7 +109,7 @@ struct view_frames {
 };
 
 /* The frame whose thread the calling thread is (NULL on every other thread). */
-static _Thread_local struct view_frame *frames_current;
+static PORTABLE_THREAD_LOCAL struct view_frame *frames_current;
 
 static int frames_attach(void *context, struct page *page, struct dom_element *element);
 static void frames_detach(void *context, struct dom_element *element);
@@ -201,7 +202,7 @@ view_frames_close(
 	for (index = 0; index < frames->live.count; index++) {
 		frame = *(struct view_frame **)wb_vector_at(&frames->live, index);
 		wb_mutex_lock(&frame->lock);
-		__atomic_store_n(&frame->ending, 1, __ATOMIC_RELEASE);
+		portable_atomic_store(&frame->ending, 1, PORTABLE_RELEASE);
 		wb_cond_signal(&frame->changed);
 		wb_mutex_unlock(&frame->lock);
 		(void)wb_vector_push(&frames->dead, &frame);
@@ -500,7 +501,7 @@ frames_detach(
 	/* The end, which the thread sees in its wait for news or for the agent. */
 	wb_mutex_lock(&frame->lock);
 
-	__atomic_store_n(&frame->ending, 1, __ATOMIC_RELEASE);
+	portable_atomic_store(&frame->ending, 1, PORTABLE_RELEASE);
 	wb_cond_signal(&frame->changed);
 
 	wb_mutex_unlock(&frame->lock);
@@ -595,20 +596,20 @@ frames_run(
 	frames_current = frame;
 	bind_set_thread_runner(frame);
 	page_set_thread_client(frame->client);
-	frame->stack_base = __builtin_frame_address(0);
+	frame->stack_base = PORTABLE_FRAME_ADDRESS();
 
 	/* Round after round. */
 	for (;;) {
 		/* The wait: for news or the end, at most until the next timer. */
 		wb_mutex_lock(&frame->lock);
 
-		ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+		ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 		while (!frame->rung && !ending) {
 			if (frame->deadline_ns == FRAMES_NO_DEADLINE) {
 				wb_cond_wait(&frame->changed, &frame->lock);
 
 				/* Looks again at whether the frame was told to end while this thread waited. */
-				ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+				ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 				continue;
 			}
 
@@ -622,12 +623,12 @@ frames_run(
 			(void)wb_cond_wait_for(&frame->changed, &frame->lock, (uint32_t)wait);
 
 			/* Looks again at whether the frame was told to end while this thread waited. */
-			ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+			ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 		}
 
 		/* Takes the news, and whether the frame was told to end. */
 		frame->rung = 0;
-		ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+		ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 
 		wb_mutex_unlock(&frame->lock);
 
@@ -673,14 +674,14 @@ frames_round(
 	/* The callbacks of its requests that ended, and what the frames of other agents ask of its documents. */
 	now = wb_os_monotonic_ns();
 	left = net_loader_client_dispatch_until(frame->client, now + FRAMES_DISPATCH_NS);
-	ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+	ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 	if (!ending)
 		view_remotes_deliver(frames->remotes, frame);
 
 	/* Its timers due, at the page's time, and the checkpoint after them (its documents' loads are activated there). */
 	status = 0;
 	window = NULL;
-	ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+	ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 	if (!ending)
 		window = bind_frame_child(&frame->element->node);
 	if (window != NULL && !window->detached) {
@@ -690,7 +691,7 @@ frames_round(
 			status = bind_checkpoint(window);
 	} else {
 		/* A frame without a window runs its page's checkpoint, unless it was told to end meanwhile. */
-		ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+		ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 		if (!ending)
 			status = page_frames_checkpoint(frame->page);
 	}
@@ -727,7 +728,7 @@ frames_acquire(
 		frames->top_waiting++;
 	for (;;) {
 		if (frame != NULL)
-			ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+			ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 		if (ending || (!frames->held && (frame == NULL || frames->top_waiting == 0)))
 			break;
 		wb_cond_wait(&frames->freed, &frames->lock);
@@ -816,7 +817,7 @@ frames_deadline(
 	int timer;
 
 	/* The frame's window, when it has one. */
-	ending = __atomic_load_n(&frame->ending, __ATOMIC_ACQUIRE);
+	ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
 	if (ending)
 		return FRAMES_NO_DEADLINE;
 	window = bind_frame_child(&frame->element->node);

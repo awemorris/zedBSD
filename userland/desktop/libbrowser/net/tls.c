@@ -29,6 +29,7 @@
  */
 
 #include "net/net.h"
+#include "userland/desktop/portable.h"
 #include "base/thread.h"
 #include "base/os-system.h"
 
@@ -90,7 +91,7 @@ static int tls_load(char *reason);
 static int tls_load_once(void);
 static int tls_add_roots(void);
 static void tls_add_bundle(void);
-static void tls_set_reason(char *buffer, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static void tls_set_reason(char *buffer, const char *format, ...) PORTABLE_PRINTF(2, 3);
 static int tls_attach(SSL *ssl, wb_os_socket socket, char *reason);
 static int tls_make_context(void);
 static int tls_set_host(SSL *ssl, const char *host);

@@ -47,6 +47,7 @@
 #include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -143,7 +144,7 @@ struct remote_up {
  * lock: inbox, rung, ending.  The frame's thread's: own (its page), told
  * (its load was told), epoch_ns, laid (the size it was laid out at).
  * agent is its page's agent, published for the question of a page that
- * does not answer (through __atomic).  refs counts the frame's holders
+ * does not answer (through portable_atomic).  refs counts the frame's holders
  * (the list, the queue's entries) and is changed atomically.
  */
 struct view_remote {
@@ -617,7 +618,7 @@ remote_end(
 	/* Its end: the mark, its task, its waited requests. */
 	wb_mutex_lock(&remote->lock);
 
-	__atomic_store_n(&remote->ending, 1, __ATOMIC_RELEASE);
+	portable_atomic_store(&remote->ending, 1, PORTABLE_RELEASE);
 	wb_cond_signal(&remote->changed);
 
 	wb_mutex_unlock(&remote->lock);
@@ -1713,10 +1714,10 @@ remote_up(
 		up->runner = NULL;
 		if (up->target != BIND_REMOTE_TOP)
 			up->runner = remote->runner;
-		__atomic_fetch_add(&remote->refs, 1U, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&remote->refs, 1U, PORTABLE_RELAXED);
 		error = wb_vector_push(&remotes->up, up);
 		if (error != 0)
-			__atomic_fetch_sub(&remote->refs, 1U, __ATOMIC_RELAXED);
+			portable_atomic_fetch_sub(&remote->refs, 1U, PORTABLE_RELAXED);
 		else
 			view_frames_ring(remotes->frames, up->runner);
 	}
@@ -1845,7 +1846,7 @@ remote_run(
 		/* The wait: for the inbox, news or the end, at most until the next timer. */
 		wb_mutex_lock(&remote->lock);
 
-		reaching = __atomic_load_n(&remote->ending, __ATOMIC_ACQUIRE);
+		reaching = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
 		while (!remote->rung && remote->inbox.count == 0 && !reaching) {
 			now = wb_os_monotonic_ns();
 			if (deadline != UINT64_MAX && now >= deadline)
@@ -1856,14 +1857,14 @@ remote_run(
 			(void)wb_cond_wait_for(&remote->changed, &remote->lock, (uint32_t)wait);
 
 			/* Looks again at whether the frame was told to end while this thread waited. */
-			reaching = __atomic_load_n(&remote->ending, __ATOMIC_ACQUIRE);
+			reaching = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
 		}
 
 		/* Takes the entries queued for this round. */
 		remote->rung = 0;
 		taken = remote->inbox;
 		wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
-		ending = __atomic_load_n(&remote->ending, __ATOMIC_ACQUIRE);
+		ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
 
 		wb_mutex_unlock(&remote->lock);
 
@@ -1918,7 +1919,7 @@ remote_round(
 		entry = wb_vector_at(taken, index);
 		if (entry->kind == REMOTE_ENTRY_LOAD) {
 			/* Shows the response unless the frame was told to end. */
-			ending = __atomic_load_n(&remote->ending, __ATOMIC_ACQUIRE);
+			ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
 			if (!ending)
 				remote_show(remote, entry);
 		}
@@ -2011,7 +2012,7 @@ remote_show(
 	wb_mutex_unlock(&remotes->lock);
 
 	/* The new page, its heap's stack this thread's. */
-	error = view_make_remote_page(remotes->view, __builtin_frame_address(0), width, height, remote->dark, &made);
+	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, &made);
 	if (error != 0)
 		return;
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
@@ -2354,7 +2355,7 @@ remote_release(
 	size_t index;
 
 	/* Held by others still. */
-	refs = __atomic_sub_fetch(&remote->refs, 1U, __ATOMIC_ACQ_REL);
+	refs = portable_atomic_sub_fetch(&remote->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
 

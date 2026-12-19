@@ -13,7 +13,11 @@ the output (net/psl-table.c) is committed.  Both its sections (ICANN's and
 the private domains') are used.
 
 The output holds every rule once, as one text of the rules each ended by a
-NUL byte and the offset of each rule in it, sorted in byte order.  A rule is
+NUL byte and the offset of each rule in it, sorted in byte order.  The text
+is laid out as a structure of strings (a C compiler takes only a string of so
+many bytes: Microsoft's, 16380 for one and 65535 joined), each string a piece of whole rules of at most
+PIECE_MAX bytes followed by a NUL of its own; the offsets count that NUL, and
+net_psl_text points at the first piece.  A rule is
 a kind character and its domain in ASCII (the labels of an internationalized
 name as Punycode, in lower case): ' ' for a plain rule ("co.uk"), '*' for a
 wildcard rule ("*.ck" is "*ck": the domain of the rule without its "*."), '!'
@@ -41,6 +45,10 @@ HEADER = """/*
 #include "net/psl.h"
 
 """
+
+
+# The most bytes of rules one piece of the text holds.
+PIECE_MAX = 16000
 
 
 def label_ascii(label):
@@ -81,14 +89,39 @@ def main():
             raise SystemExit("gen-psl: a rule longer than the table reads: %r" % rule)
 
     out = [HEADER % {"count": len(ordered)}]
-    out.append("const char net_psl_text[] =\n")
+
+    # The pieces: each is whole rules up to PIECE_MAX bytes.
+    pieces = []
+    current = []
+    size = 0
+    for rule in ordered:
+        if current and size + len(rule) + 1 > PIECE_MAX:
+            pieces.append(current)
+            current = []
+            size = 0
+        current.append(rule)
+        size += len(rule) + 1
+    pieces.append(current)
+
+    # The offsets: each piece is followed by the NUL of its string, which the offsets of the next count.
     offsets = []
     position = 0
-    for rule in ordered:
-        offsets.append(position)
-        position += len(rule) + 1
-        out.append('\t"%s\\0"\n' % rule)
-    out[-1] = out[-1][:-1] + ";\n\n"
+    for piece in pieces:
+        for rule in piece:
+            offsets.append(position)
+            position += len(rule) + 1
+        position += 1
+
+    out.append("static const struct {\n")
+    for index, piece in enumerate(pieces):
+        out.append("\tchar piece%d[%d];\n" % (index, sum(len(rule) + 1 for rule in piece) + 1))
+    out.append("} net_psl_pieces = {\n")
+    for piece in pieces:
+        for rule in piece:
+            out.append('\t"%s\\0"\n' % rule)
+        out[-1] = out[-1][:-1] + ",\n"
+    out.append("};\n\n")
+    out.append("const char *const net_psl_text = (const char *)&net_psl_pieces;\n\n")
     out.append("const uint32_t net_psl_offsets[] = {\n")
     for start in range(0, len(offsets), 8):
         out.append("\t" + ", ".join("%d" % value for value in offsets[start:start + 8]) + ",\n")

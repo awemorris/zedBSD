@@ -16,6 +16,7 @@
  */
 
 #include "base/thread.h"
+#include "userland/desktop/portable.h"
 
 #include <browser/browser.h>
 
@@ -67,13 +68,13 @@ browser_threads_set(
 
 	/* Claims the right to keep this table: the first table given is the one kept. */
 	expected = THREAD_TABLE_NONE;
-	claimed = __atomic_compare_exchange_n(&thread_state, &expected, THREAD_TABLE_COPYING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	claimed = portable_atomic_compare_exchange(&thread_state, &expected, THREAD_TABLE_COPYING, 0, PORTABLE_ACQ_REL, PORTABLE_ACQUIRE);
 	if (!claimed)
 		return EBUSY;
 
 	/* The copy, then published to every thread. */
 	thread_table = *threads;
-	__atomic_store_n(&thread_state, THREAD_TABLE_READY, __ATOMIC_RELEASE);
+	portable_atomic_store(&thread_state, THREAD_TABLE_READY, PORTABLE_RELEASE);
 
 	/* Succeeded: the engine has the program's threads. */
 	return 0;
@@ -88,7 +89,7 @@ wb_threads_ready(void)
 	int state;
 
 	/* The state, as published by browser_threads_set. */
-	state = __atomic_load_n(&thread_state, __ATOMIC_ACQUIRE);
+	state = portable_atomic_load(&thread_state, PORTABLE_ACQUIRE);
 	if (state != THREAD_TABLE_READY)
 		return 0;
 

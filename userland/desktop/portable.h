@@ -1,0 +1,373 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the C compilers do not spell alike.  The desktop's libraries are built
+ * by clang and gcc (zedBSD, Linux, llvm-mingw) and by Microsoft's cl.exe
+ * (Visual Studio); this header gives each thing the program needs one name.
+ * The first compilers get their own attributes and builtins unchanged; cl.exe
+ * gets the matching __declspec, the intrinsics of <intrin.h> or nothing where
+ * the thing only helps a diagnostic.
+ *
+ * PORTABLE_MSVC is defined when the compiler is cl.exe itself.  clang-cl takes
+ * the GNU spellings (it is clang), and a test may define PORTABLE_MSVC on the
+ * command line to compile the cl.exe spellings with another compiler.
+ *
+ * The atomic operations act on ordinary variables, as the GNU __atomic_*_n
+ * builtins do (cl.exe has no such builtins, and its <stdatomic.h> wants
+ * _Atomic variables).  They take any integer type of 4 or 8 bytes, _Bool, or
+ * an object pointer: the type of the result is the type the pointer points
+ * to.  The order is one of PORTABLE_RELAXED, PORTABLE_ACQUIRE,
+ * PORTABLE_RELEASE, PORTABLE_ACQ_REL and PORTABLE_SEQ_CST.  With cl.exe a
+ * read-modify-write operation is always a full barrier, whatever order is
+ * given.
+ */
+
+#ifndef KEILAND_PORTABLE_H
+#define KEILAND_PORTABLE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if !defined(PORTABLE_MSVC) && defined(_MSC_VER) && !defined(__clang__)
+#define PORTABLE_MSVC 1
+#endif
+
+/*
+ * Microsoft's C library (with cl.exe and with clang-cl) has no ssize_t, the
+ * size of a count that may be negative (what read and write return).
+ */
+#ifdef _MSC_VER
+#include <basetsd.h>
+typedef SSIZE_T ssize_t;
+#endif
+
+#ifdef PORTABLE_MSVC
+
+#include <intrin.h>
+#include <setjmp.h>
+
+/* A function that takes printf's format (the diagnostic only). */
+#define PORTABLE_PRINTF(string, first)
+
+/* A function that does not return; written before the declaration. */
+#define PORTABLE_NORETURN	__declspec(noreturn)
+
+/* A function that is not inlined, and one that always is; written before the declaration. */
+#define PORTABLE_NOINLINE	__declspec(noinline)
+#define PORTABLE_ALWAYS_INLINE	__forceinline
+
+/* A function that reads other frames' words, which a sanitizer would call out of bounds. */
+#define PORTABLE_NO_SANITIZE_SCAN
+
+/* A variable each thread has its own of. */
+#define PORTABLE_THREAD_LOCAL	__declspec(thread)
+
+/* The address of the running function's frame (a marker of the stack, not a pointer to read through). */
+#define PORTABLE_FRAME_ADDRESS()	_AddressOfReturnAddress()
+
+/*
+ * Writes the callee-saved registers into the running function's frame, so that
+ * a value held only in a register is in memory a scan of the stack reads.  It
+ * declares a variable of the frame: it is written as a statement of the
+ * function's outermost block.
+ */
+#define PORTABLE_SPILL_REGISTERS()	jmp_buf portable_spilled_registers; (void)setjmp(portable_spilled_registers)
+
+#else
+
+/* A function that takes printf's format (the diagnostic only). */
+#define PORTABLE_PRINTF(string, first)	__attribute__((__format__(__printf__, string, first)))
+
+/* A function that does not return; written before the declaration. */
+#define PORTABLE_NORETURN	__attribute__((noreturn))
+
+/* A function that is not inlined, and one that always is; written before the declaration. */
+#define PORTABLE_NOINLINE	__attribute__((noinline))
+#define PORTABLE_ALWAYS_INLINE	__inline __attribute__((always_inline))
+
+/* A function that reads other frames' words, which a sanitizer would call out of bounds. */
+#define PORTABLE_NO_SANITIZE_SCAN	__attribute__((no_sanitize_address)) __attribute__((no_sanitize("thread")))
+
+/* A variable each thread has its own of. */
+#define PORTABLE_THREAD_LOCAL	_Thread_local
+
+/* The address of the running function's frame (a marker of the stack, not a pointer to read through). */
+#define PORTABLE_FRAME_ADDRESS()	__builtin_frame_address(0)
+
+/*
+ * Writes the callee-saved registers into the running function's frame, so that
+ * a value held only in a register is in memory a scan of the stack reads.
+ */
+#define PORTABLE_SPILL_REGISTERS()	__builtin_unwind_init()
+
+#endif
+
+#ifndef PORTABLE_MSVC
+
+/* The memory orders. */
+#define PORTABLE_RELAXED	__ATOMIC_RELAXED
+#define PORTABLE_ACQUIRE	__ATOMIC_ACQUIRE
+#define PORTABLE_RELEASE	__ATOMIC_RELEASE
+#define PORTABLE_ACQ_REL	__ATOMIC_ACQ_REL
+#define PORTABLE_SEQ_CST	__ATOMIC_SEQ_CST
+
+#define portable_atomic_load(pointer, order)	__atomic_load_n(pointer, order)
+#define portable_atomic_store(pointer, value, order)	__atomic_store_n(pointer, value, order)
+#define portable_atomic_exchange(pointer, value, order)	__atomic_exchange_n(pointer, value, order)
+#define portable_atomic_fetch_add(pointer, value, order)	__atomic_fetch_add(pointer, value, order)
+#define portable_atomic_fetch_sub(pointer, value, order)	__atomic_fetch_sub(pointer, value, order)
+#define portable_atomic_add_fetch(pointer, value, order)	__atomic_add_fetch(pointer, value, order)
+#define portable_atomic_sub_fetch(pointer, value, order)	__atomic_sub_fetch(pointer, value, order)
+#define portable_atomic_compare_exchange(pointer, expected, desired, weak, success, failure) \
+	__atomic_compare_exchange_n(pointer, expected, desired, weak, success, failure)
+
+#else
+
+/* The memory orders (the numbers of the C11 standard's memory_order). */
+#define PORTABLE_RELAXED	0
+#define PORTABLE_ACQUIRE	2
+#define PORTABLE_RELEASE	3
+#define PORTABLE_ACQ_REL	4
+#define PORTABLE_SEQ_CST	5
+
+#ifndef _WIN64
+#error the atomic operations of cl.exe are written for a 64-bit target
+#endif
+
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+/* ARM64 reorders loads and stores: a barrier of the inner shareable domain (_ARM64_BARRIER_ISH). */
+#define PORTABLE_BARRIER()	__dmb(0xB)
+#else
+/* x64 keeps the order of loads and of stores: only the compiler must not move them. */
+#define PORTABLE_BARRIER()	_ReadWriteBarrier()
+#endif
+
+/*
+ * The operations on a 4-byte word (long) and on an 8-byte word (__int64).  A
+ * load or a store of an aligned word is atomic on both architectures; the
+ * read-modify-write operations are the interlocked intrinsics, which are full
+ * barriers.
+ */
+static __forceinline long
+portable_load32(const volatile void *pointer, int order)
+{
+	long value;
+
+	value = (long)__iso_volatile_load32((const volatile int *)pointer);
+	if (order != PORTABLE_RELAXED)
+		PORTABLE_BARRIER();
+	return value;
+}
+
+static __forceinline __int64
+portable_load64(const volatile void *pointer, int order)
+{
+	__int64 value;
+
+	value = __iso_volatile_load64((const volatile __int64 *)pointer);
+	if (order != PORTABLE_RELAXED)
+		PORTABLE_BARRIER();
+	return value;
+}
+
+static __forceinline void
+portable_store32(volatile void *pointer, long value, int order)
+{
+	if (order == PORTABLE_SEQ_CST) {
+		(void)_InterlockedExchange((volatile long *)pointer, value);
+		return;
+	}
+	if (order != PORTABLE_RELAXED)
+		PORTABLE_BARRIER();
+	__iso_volatile_store32((volatile int *)pointer, (int)value);
+}
+
+static __forceinline void
+portable_store64(volatile void *pointer, __int64 value, int order)
+{
+	if (order == PORTABLE_SEQ_CST) {
+		(void)_InterlockedExchange64((volatile __int64 *)pointer, value);
+		return;
+	}
+	if (order != PORTABLE_RELAXED)
+		PORTABLE_BARRIER();
+	__iso_volatile_store64((volatile __int64 *)pointer, value);
+}
+
+static __forceinline long
+portable_exchange32(volatile void *pointer, long value)
+{
+	return _InterlockedExchange((volatile long *)pointer, value);
+}
+
+static __forceinline __int64
+portable_exchange64(volatile void *pointer, __int64 value)
+{
+	return _InterlockedExchange64((volatile __int64 *)pointer, value);
+}
+
+static __forceinline long
+portable_add32(volatile void *pointer, long value)
+{
+	return _InterlockedExchangeAdd((volatile long *)pointer, value);
+}
+
+static __forceinline __int64
+portable_add64(volatile void *pointer, __int64 value)
+{
+	return _InterlockedExchangeAdd64((volatile __int64 *)pointer, value);
+}
+
+/* Replaces what pointer points to by desired if it is *expected; otherwise puts what it is in *expected.  Returns whether it replaced. */
+static __forceinline int
+portable_swap32(volatile void *pointer, void *expected, long desired)
+{
+	long wanted;
+	long found;
+
+	wanted = *(long *)expected;
+	found = _InterlockedCompareExchange((volatile long *)pointer, desired, wanted);
+	if (found == wanted)
+		return 1;
+	*(long *)expected = found;
+	return 0;
+}
+
+static __forceinline int
+portable_swap64(volatile void *pointer, void *expected, __int64 desired)
+{
+	__int64 wanted;
+	__int64 found;
+
+	wanted = *(__int64 *)expected;
+	found = _InterlockedCompareExchange64((volatile __int64 *)pointer, desired, wanted);
+	if (found == wanted)
+		return 1;
+	*(__int64 *)expected = found;
+	return 0;
+}
+
+/*
+ * A value of any of the types below goes to the word of its size and back
+ * through uintptr_t, which keeps the bits whatever the type's sign.
+ */
+#define PORTABLE_TO_WORD(word, value)	((word)(uintptr_t)(value))
+#define PORTABLE_FROM_WORD(type, value)	((type)(uintptr_t)(value))
+
+/*
+ * The seven operations for one type: name is the suffix of the functions,
+ * type the C type, bits the width of the word (32 or 64) and word its type.
+ */
+#define PORTABLE_ATOMIC_TYPE(name, type, bits, word) \
+	static __forceinline type \
+	portable_load_##name(const volatile void *pointer, int order) \
+	{ \
+		return PORTABLE_FROM_WORD(type, portable_load##bits(pointer, order)); \
+	} \
+	static __forceinline void \
+	portable_store_##name(volatile void *pointer, type value, int order) \
+	{ \
+		portable_store##bits(pointer, PORTABLE_TO_WORD(word, value), order); \
+	} \
+	static __forceinline type \
+	portable_exchange_##name(volatile void *pointer, type value, int order) \
+	{ \
+		(void)order; \
+		return PORTABLE_FROM_WORD(type, portable_exchange##bits(pointer, PORTABLE_TO_WORD(word, value))); \
+	} \
+	static __forceinline type \
+	portable_fetch_add_##name(volatile void *pointer, type value, int order) \
+	{ \
+		(void)order; \
+		return PORTABLE_FROM_WORD(type, portable_add##bits(pointer, PORTABLE_TO_WORD(word, value))); \
+	} \
+	static __forceinline type \
+	portable_fetch_sub_##name(volatile void *pointer, type value, int order) \
+	{ \
+		(void)order; \
+		return PORTABLE_FROM_WORD(type, portable_add##bits(pointer, PORTABLE_TO_WORD(word, 0U - (uintptr_t)value))); \
+	} \
+	static __forceinline type \
+	portable_add_fetch_##name(volatile void *pointer, type value, int order) \
+	{ \
+		word before; \
+		(void)order; \
+		before = portable_add##bits(pointer, PORTABLE_TO_WORD(word, value)); \
+		return PORTABLE_FROM_WORD(type, (uintptr_t)before + (uintptr_t)value); \
+	} \
+	static __forceinline type \
+	portable_sub_fetch_##name(volatile void *pointer, type value, int order) \
+	{ \
+		word before; \
+		(void)order; \
+		before = portable_add##bits(pointer, PORTABLE_TO_WORD(word, 0U - (uintptr_t)value)); \
+		return PORTABLE_FROM_WORD(type, (uintptr_t)before - (uintptr_t)value); \
+	} \
+	static __forceinline int \
+	portable_swap_##name(volatile void *pointer, void *expected, type desired, int weak, int success, int failure) \
+	{ \
+		(void)weak; \
+		(void)success; \
+		(void)failure; \
+		return portable_swap##bits(pointer, expected, PORTABLE_TO_WORD(word, desired)); \
+	}
+
+PORTABLE_ATOMIC_TYPE(int, int, 32, long)
+PORTABLE_ATOMIC_TYPE(uint, unsigned int, 32, long)
+PORTABLE_ATOMIC_TYPE(long, long, 32, long)
+PORTABLE_ATOMIC_TYPE(ulong, unsigned long, 32, long)
+PORTABLE_ATOMIC_TYPE(llong, long long, 64, __int64)
+PORTABLE_ATOMIC_TYPE(ullong, unsigned long long, 64, __int64)
+PORTABLE_ATOMIC_TYPE(pointer, void *, 64, __int64)
+
+#undef PORTABLE_ATOMIC_TYPE
+
+/*
+ * What is called for a type the operations are not written for (one of 1 or 2
+ * bytes, or a floating one): it is declared, never defined, and takes no
+ * arguments, so a use fails to compile.
+ */
+extern void portable_atomic_type_unsupported(void);
+
+/*
+ * _Generic picks the function by the type the pointer points to (the
+ * comma makes it a value, so that a const or a volatile object is chosen as
+ * its plain type), and the call follows.  A pointer to any other object type
+ * is the default.
+ */
+#define PORTABLE_SELECT(pointer, kind) \
+	_Generic(((void)0, *(pointer)), \
+		int: portable_##kind##_int, \
+		unsigned int: portable_##kind##_uint, \
+		long: portable_##kind##_long, \
+		unsigned long: portable_##kind##_ulong, \
+		long long: portable_##kind##_llong, \
+		unsigned long long: portable_##kind##_ullong, \
+		_Bool: portable_atomic_type_unsupported, \
+		char: portable_atomic_type_unsupported, \
+		signed char: portable_atomic_type_unsupported, \
+		unsigned char: portable_atomic_type_unsupported, \
+		short: portable_atomic_type_unsupported, \
+		unsigned short: portable_atomic_type_unsupported, \
+		float: portable_atomic_type_unsupported, \
+		double: portable_atomic_type_unsupported, \
+		default: portable_##kind##_pointer)
+
+#define portable_atomic_load(pointer, order)	PORTABLE_SELECT(pointer, load)(pointer, order)
+#define portable_atomic_store(pointer, value, order)	PORTABLE_SELECT(pointer, store)(pointer, value, order)
+#define portable_atomic_exchange(pointer, value, order)	PORTABLE_SELECT(pointer, exchange)(pointer, value, order)
+#define portable_atomic_fetch_add(pointer, value, order)	PORTABLE_SELECT(pointer, fetch_add)(pointer, value, order)
+#define portable_atomic_fetch_sub(pointer, value, order)	PORTABLE_SELECT(pointer, fetch_sub)(pointer, value, order)
+#define portable_atomic_add_fetch(pointer, value, order)	PORTABLE_SELECT(pointer, add_fetch)(pointer, value, order)
+#define portable_atomic_sub_fetch(pointer, value, order)	PORTABLE_SELECT(pointer, sub_fetch)(pointer, value, order)
+#define portable_atomic_compare_exchange(pointer, expected, desired, weak, success, failure) \
+	PORTABLE_SELECT(pointer, swap)(pointer, expected, desired, weak, success, failure)
+
+#endif
+
+#endif

@@ -29,12 +29,17 @@
  */
 
 #include "internal.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#ifdef _MSC_VER
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 /* The largest companion file read, in bytes. */
 #define COMPANION_FILE_MAX	(64U * 1024U * 1024U)

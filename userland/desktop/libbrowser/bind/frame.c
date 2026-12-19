@@ -13,6 +13,7 @@
 
 #include "bind/internal.h"
 #include "net/net.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -22,7 +23,7 @@
 #define FRAME_MAX_DEPTH 64U
 
 /* The calling thread's runner (bind_set_thread_runner): NULL on a page's own thread. */
-static _Thread_local void *frame_runner;
+static PORTABLE_THREAD_LOCAL void *frame_runner;
 
 static int frame_src_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int frame_src_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);

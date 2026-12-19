@@ -15,6 +15,7 @@
  */
 
 #include "base/thread.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -41,22 +42,22 @@ wb_once_run(
 	int state;
 
 	/* A call made before. */
-	state = __atomic_load_n(&once->state, __ATOMIC_ACQUIRE);
+	state = portable_atomic_load(&once->state, PORTABLE_ACQUIRE);
 	if (state == ONCE_MADE)
 		return;
 
 	/* Tries to become the first thread here, which makes the call and then says it is made. */
 	expected = ONCE_NOT_MADE;
-	claimed = __atomic_compare_exchange_n(&once->state, &expected, ONCE_MAKING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	claimed = portable_atomic_compare_exchange(&once->state, &expected, ONCE_MAKING, 0, PORTABLE_ACQ_REL, PORTABLE_ACQUIRE);
 	if (claimed) {
 		run(argument);
-		__atomic_store_n(&once->state, ONCE_MADE, __ATOMIC_RELEASE);
+		portable_atomic_store(&once->state, ONCE_MADE, PORTABLE_RELEASE);
 		return;
 	}
 
 	/* Another thread makes it: the wait until it is made. */
 	for (;;) {
-		state = __atomic_load_n(&once->state, __ATOMIC_ACQUIRE);
+		state = portable_atomic_load(&once->state, PORTABLE_ACQUIRE);
 		if (state == ONCE_MADE)
 			break;
 	}

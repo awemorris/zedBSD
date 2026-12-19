@@ -21,11 +21,22 @@
 #include "js/builtin.h"
 #include "net/net.h"
 #include "base/os-error.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/*
+ * A part of the source of a prelude: the text of a prelude is a list of them
+ * in order (the generated files hold it so, each part a C string of its own,
+ * because a C compiler takes only a string of so many bytes).
+ */
+struct prelude_piece {
+	const char *text;
+	size_t size;
+};
 
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
@@ -1327,7 +1338,7 @@ prelude_set_popover(
 		static int top_layer_order;
 		int order;
 
-		order = __atomic_add_fetch(&top_layer_order, 1, __ATOMIC_RELAXED);
+		order = portable_atomic_add_fetch(&top_layer_order, 1, PORTABLE_RELAXED);
 		element->popover_open = open ? order : 0;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 	}
@@ -2047,12 +2058,12 @@ bind_requests_release(
 	window->requests = NULL;
 }
 
-/* Runs a prelude source with its natives (the first argument) and the global object. */
+/* Runs a prelude source (its pieces, in order) with its natives (the first argument) and the global object. */
 static int
 prelude_run(
 	struct bind_window *window,
-	const char *text,
-	size_t size,
+	const struct prelude_piece *pieces,
+	size_t count,
 	vm_value first)
 {
 	struct vm_realm *realm;
@@ -2060,11 +2071,28 @@ prelude_run(
 	vm_value function;
 	vm_value arguments[2];
 	vm_value ignored;
+	char *text;
+	size_t size;
+	size_t index;
 	int status;
+
+	/* The pieces joined, for the engine reads the source as one text. */
+	size = 0;
+	for (index = 0; index < count; index++)
+		size += pieces[index].size;
+	text = malloc(size + 1U);
+	if (text == NULL)
+		return ENOMEM;
+	size = 0;
+	for (index = 0; index < count; index++) {
+		memcpy(text + size, pieces[index].text, pieces[index].size);
+		size += pieces[index].size;
+	}
 
 	/* The source is a function of the natives and the global object. */
 	realm = window->realm;
 	source = vm_string_from_utf8(realm->heap, text, size);
+	free(text);
 	if (source == NULL)
 		return ENOMEM;
 	status = js_builtin_evaluate(realm, source, 0, &function);
@@ -2251,7 +2279,7 @@ bind_install_prelude(
 		status = bind_navigator_natives(realm, natives);
 	if (status != 0)
 		return status;
-	status = prelude_run(window, prelude_source, sizeof(prelude_source) - 1U, vm_value_cell(natives));
+	status = prelude_run(window, prelude_source, sizeof(prelude_source) / sizeof(prelude_source[0]), vm_value_cell(natives));
 	if (status != 0)
 		return status;
 
@@ -2281,5 +2309,5 @@ bind_install_prelude(
 		status = js_builtin_value(realm, natives, "decode", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return status;
-	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) - 1U, vm_value_cell(natives));
+	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));
 }

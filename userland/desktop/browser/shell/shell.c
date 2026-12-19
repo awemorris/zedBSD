@@ -39,6 +39,7 @@
 #include "shell/location.h"
 #include "../../picture/png-write.h"
 #include "../../libbrowser/base/os-error.h"
+#include "userland/desktop/portable.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -319,7 +320,7 @@ shell_run(
 	view_options.version = BROWSER_API_VERSION;
 	view_options.fonts = options->fonts;
 	view_options.callbacks = &callbacks;
-	view_options.stack_base = __builtin_frame_address(0);
+	view_options.stack_base = PORTABLE_FRAME_ADDRESS();
 	view_options.width = options->width;
 	view_options.height = options->height;
 	view_options.wake = shell_wake;
@@ -495,7 +496,7 @@ shell_run(
 			timeout = SHELL_RETRY_MS;
 
 		/* A wake that could not be posted is not waited for. */
-		missed = __atomic_exchange_n(&state.wake_missed, 0, __ATOMIC_ACQ_REL);
+		missed = portable_atomic_exchange(&state.wake_missed, 0, PORTABLE_ACQ_REL);
 		if (missed)
 			timeout = 0;
 
@@ -1221,7 +1222,7 @@ shell_surface_open(
 	shell_mail_open(&state->mail, state->window.app);
 
 	/* The view's wakes go to the application from now on; what came before is taken at once. */
-	__atomic_store_n(&state->wake_app, state->window.app, __ATOMIC_RELEASE);
+	portable_atomic_store(&state->wake_app, state->window.app, PORTABLE_RELEASE);
 	browser_view_process(state->view);
 
 	/* The Vulkan presenter in the window. */
@@ -1638,16 +1639,16 @@ shell_wake(
 
 	/* The application, once the window is up. */
 	state = context;
-	app = __atomic_load_n(&state->wake_app, __ATOMIC_ACQUIRE);
+	app = portable_atomic_load(&state->wake_app, PORTABLE_ACQUIRE);
 	if (app == NULL) {
-		__atomic_store_n(&state->wake_missed, 1, __ATOMIC_RELEASE);
+		portable_atomic_store(&state->wake_missed, 1, PORTABLE_RELEASE);
 		return;
 	}
 
 	/* The post that wakes the main loop. */
 	error = kl_app_post(app, SHELL_POST_VIEW, NULL);
 	if (error != 0)
-		__atomic_store_n(&state->wake_missed, 1, __ATOMIC_RELEASE);
+		portable_atomic_store(&state->wake_missed, 1, PORTABLE_RELEASE);
 }
 
 /* The view's callback: a timer's script failed. */

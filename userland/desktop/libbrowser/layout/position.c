@@ -28,6 +28,7 @@
  */
 
 #include "layout/layout.h"
+#include "userland/desktop/portable.h"
 
 #include <stdlib.h>
 
@@ -959,7 +960,7 @@ position_place(
  * update does; a layout a script forces does not).  Each thread has its
  * own: it belongs to the layout the thread runs.
  */
-static _Thread_local int position_remember = 1;
+static PORTABLE_THREAD_LOCAL int position_remember = 1;
 
 /* Tells the layouts that follow whether they update the last successful position options. */
 void

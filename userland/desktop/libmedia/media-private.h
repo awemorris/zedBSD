@@ -17,6 +17,7 @@
 
 #include "media-decoder.h"
 #include "media-encoder.h"
+#include "userland/desktop/portable.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -235,6 +236,6 @@ void media_encoding_software(const struct media_encoder_config *config, struct m
 int media_encoding_software_answer(int answer, int drained);
 
 /* A line of the library's log, to the caller's function (media_set_log). */
-void media_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void media_log(const char *format, ...) PORTABLE_PRINTF(1, 2);
 
 #endif

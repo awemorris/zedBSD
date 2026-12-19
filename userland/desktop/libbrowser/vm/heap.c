@@ -22,6 +22,7 @@
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -29,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes an agent's task word (since) under a lock.  Clang notes that
@@ -60,7 +61,7 @@ static const uint32_t heap_class_sizes[VM_SIZE_CLASSES] = {
 };
 
 /* Whether the calling thread is one heaps are lent to (vm_thread_set_borrower): each thread's own. */
-static _Thread_local int heap_borrower;
+static PORTABLE_THREAD_LOCAL int heap_borrower;
 
 /* How many times a borrower entered a script or would have collected, in the process (atomic). */
 static unsigned long heap_borrower_slips;
@@ -83,7 +84,7 @@ static struct vm_large *heap_large_of(const struct vm_heap *heap, uintptr_t word
 static struct vm_cell *heap_large_cell(struct vm_large *large);
 static void heap_note_range(struct vm_heap *heap, uintptr_t start, uintptr_t end);
 static void heap_mark_roots(struct vm_heap *heap);
-static void heap_scan_stack(struct vm_heap *heap) __attribute__((noinline));
+PORTABLE_NOINLINE static void heap_scan_stack(struct vm_heap *heap);
 static void heap_scan_range(struct vm_heap *heap, const unsigned char *low, const unsigned char *high);
 static void heap_drain(struct vm_heap *heap);
 static void heap_sweep(struct vm_heap *heap);
@@ -195,7 +196,7 @@ vm_heap_destroy(
 /*
  * Records where the C stack the collector scans ends.
  *
- * base is the frame address (__builtin_frame_address(0)) of the outermost
+ * base is the frame address (PORTABLE_FRAME_ADDRESS()) of the outermost
  * function below which cells are held: main, or a thread's start function.  The
  * address of one of that function's variables is not enough, because the
  * compiler may place its other variables above it.  The frame address
@@ -325,7 +326,7 @@ vm_heap_collect(
 	if (heap->lent != 0U)
 		return;
 	if (heap_borrower) {
-		__atomic_fetch_add(&heap_borrower_slips, 1UL, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&heap_borrower_slips, 1UL, PORTABLE_RELAXED);
 		return;
 	}
 	heap->collecting = 1;
@@ -335,7 +336,7 @@ vm_heap_collect(
 	 * Spills the callee-saved registers into this frame, so a cell held only
 	 * in a register is on the stack the scan below walks.
 	 */
-	__builtin_unwind_init();
+	PORTABLE_SPILL_REGISTERS();
 
 	/* Marks from the roots, the tracers and the stack, and follows the cells marked. */
 	heap_mark_roots(heap);
@@ -712,7 +713,7 @@ vm_borrower_entry(void)
 {
 	/* Only a borrower's entry counts. */
 	if (heap_borrower)
-		__atomic_fetch_add(&heap_borrower_slips, 1UL, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&heap_borrower_slips, 1UL, PORTABLE_RELAXED);
 }
 
 /*
@@ -723,7 +724,7 @@ unsigned long
 vm_borrower_slips(void)
 {
 	/* The count. */
-	return __atomic_load_n(&heap_borrower_slips, __ATOMIC_RELAXED);
+	return portable_atomic_load(&heap_borrower_slips, PORTABLE_RELAXED);
 }
 
 /*
@@ -753,21 +754,21 @@ vm_agent_task_begin(
 
 	/* The process's next number; 0 means no task and the deadline's mark is no task's, so the count skips them when it wraps. */
 	do {
-		task = __atomic_add_fetch(&heap_task_last, 1U, __ATOMIC_RELAXED);
+		task = portable_atomic_add_fetch(&heap_task_last, 1U, PORTABLE_RELAXED);
 	} while (task == 0U || task == VM_AGENT_DEADLINE);
 	agent->deadline_ns = 0;
 
 	/* When it began, with its number, for the threads that ask how long it runs (vm_agent_task_since). */
 	since = ((uint64_t)(uint32_t)(wb_os_monotonic_ns() / 1000000U) << 32) | (uint64_t)task;
-	__atomic_store_n(&agent->since, since, __ATOMIC_RELEASE);
+	portable_atomic_store(&agent->since, since, PORTABLE_RELEASE);
 
 	/*
 	 * The old request goes before the new number is seen: a thread that
 	 * reads the new number (acquire) and asks for it stores after this
 	 * clearing, so its request stays.
 	 */
-	__atomic_store_n(&agent->terminate, 0U, __ATOMIC_RELAXED);
-	__atomic_store_n(&agent->task, task, __ATOMIC_RELEASE);
+	portable_atomic_store(&agent->terminate, 0U, PORTABLE_RELAXED);
+	portable_atomic_store(&agent->task, task, PORTABLE_RELEASE);
 
 	/* Succeeded: the task runs under its number. */
 	return task;
@@ -783,9 +784,9 @@ vm_agent_task_end(
 	struct vm_agent *agent)
 {
 	/* No task runs, and nothing is asked of one (a late request names a task that is gone). */
-	__atomic_store_n(&agent->since, 0U, __ATOMIC_RELEASE);
-	__atomic_store_n(&agent->task, 0U, __ATOMIC_RELEASE);
-	__atomic_store_n(&agent->terminate, 0U, __ATOMIC_RELAXED);
+	portable_atomic_store(&agent->since, 0U, PORTABLE_RELEASE);
+	portable_atomic_store(&agent->task, 0U, PORTABLE_RELEASE);
+	portable_atomic_store(&agent->terminate, 0U, PORTABLE_RELAXED);
 	agent->deadline_ns = 0;
 }
 
@@ -801,7 +802,7 @@ vm_agent_task_current(
 	uint32_t task;
 
 	/* The number the agent's thread published. */
-	task = __atomic_load_n(&agent->task, __ATOMIC_ACQUIRE);
+	task = portable_atomic_load(&agent->task, PORTABLE_ACQUIRE);
 
 	/* Succeeded: the task that runs now, or 0. */
 	return task;
@@ -823,7 +824,7 @@ vm_agent_task_since(
 	uint32_t now;
 
 	/* The number and the moment, as one word. */
-	since = __atomic_load_n(&agent->since, __ATOMIC_ACQUIRE);
+	since = portable_atomic_load(&agent->since, PORTABLE_ACQUIRE);
 	*task = (uint32_t)since;
 	*milliseconds = 0U;
 	if (since == 0U)
@@ -853,7 +854,7 @@ vm_agent_request_termination(
 		return;
 
 	/* The request, which the agent's thread reads at its next look. */
-	__atomic_store_n(&agent->terminate, task, __ATOMIC_RELAXED);
+	portable_atomic_store(&agent->terminate, task, PORTABLE_RELAXED);
 }
 
 /*
@@ -872,8 +873,8 @@ vm_agent_set_deadline(
 	/* The moment, and the mark that sends the engine's looks to it (unless a request is there already). */
 	agent->deadline_ns = wb_os_monotonic_ns() + (uint64_t)milliseconds * 1000000U;
 	expected = 0U;
-	(void)__atomic_compare_exchange_n(&agent->terminate, &expected, VM_AGENT_DEADLINE, 0, __ATOMIC_RELAXED,
-	    __ATOMIC_RELAXED);
+	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, VM_AGENT_DEADLINE, 0, PORTABLE_RELAXED,
+	    PORTABLE_RELAXED);
 }
 
 /*
@@ -889,7 +890,7 @@ vm_agent_clear_deadline(
 	/* No deadline, and the mark goes unless a request replaced it. */
 	agent->deadline_ns = 0;
 	expected = VM_AGENT_DEADLINE;
-	(void)__atomic_compare_exchange_n(&agent->terminate, &expected, 0U, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, 0U, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
 }
 
 /*
@@ -1403,7 +1404,7 @@ heap_mark_roots(
 }
 
 /* Marks every cell a word of the C stack points into, from this frame to the stack base. */
-static void
+PORTABLE_NOINLINE static void
 heap_scan_stack(
 	struct vm_heap *heap)
 {
@@ -1420,7 +1421,7 @@ heap_scan_stack(
 	 * The frame address is taken rather than a local's, which a sanitizer may
 	 * move to a stack of its own.
 	 */
-	here = __builtin_frame_address(0);
+	here = PORTABLE_FRAME_ADDRESS();
 	low = here;
 	high = heap->stack_base;
 	if (low > high) {
@@ -1439,8 +1440,7 @@ heap_scan_stack(
  * would call out of bounds and the thread sanitizer would watch for no
  * use (they are the scanning thread's own); the scan is exempt from both.
  */
-__attribute__((no_sanitize_address))
-__attribute__((no_sanitize("thread")))
+PORTABLE_NO_SANITIZE_SCAN
 static void
 heap_scan_range(
 	struct vm_heap *heap,

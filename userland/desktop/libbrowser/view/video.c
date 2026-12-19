@@ -34,6 +34,7 @@
 #include "base/thread.h"
 
 #include "userland/desktop/libmedia/media.h"
+#include "userland/desktop/portable.h"
 
 #include <uapi/gpu.h>
 
@@ -328,10 +329,10 @@ view_video_post(
 		/* The picture before it that nobody took is replaced. */
 		if (found->pending != NULL) {
 			video_discard(&garbage, found->pending);
-			__atomic_fetch_add(&video->counts.replaced, 1, __ATOMIC_RELAXED);
+			portable_atomic_fetch_add(&video->counts.replaced, 1, PORTABLE_RELAXED);
 		}
 		found->pending = picture;
-		__atomic_fetch_add(&video->counts.posted, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&video->counts.posted, 1, PORTABLE_RELAXED);
 	}
 
 	wb_mutex_unlock(&video->lock);
@@ -389,9 +390,9 @@ view_video_gauges(
 	int readback)
 {
 	/* The latest values, read without a lock. */
-	__atomic_store_n(&video->counts.gpu_hold, (int64_t)hold, __ATOMIC_RELAXED);
-	__atomic_store_n(&video->counts.gpu_waits, (int64_t)waits, __ATOMIC_RELAXED);
-	__atomic_store_n(&video->counts.gpu_readback, (int64_t)readback, __ATOMIC_RELAXED);
+	portable_atomic_store(&video->counts.gpu_hold, (int64_t)hold, PORTABLE_RELAXED);
+	portable_atomic_store(&video->counts.gpu_waits, (int64_t)waits, PORTABLE_RELAXED);
+	portable_atomic_store(&video->counts.gpu_readback, (int64_t)readback, PORTABLE_RELAXED);
 }
 
 /*
@@ -404,11 +405,11 @@ view_video_count(
 {
 	/* The counter of the event. */
 	if (what == VIEW_VIDEO_COUNT_PROMOTION)
-		__atomic_fetch_add(&video->counts.promotions, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&video->counts.promotions, 1, PORTABLE_RELAXED);
 	else if (what == VIEW_VIDEO_COUNT_DEMOTION)
-		__atomic_fetch_add(&video->counts.demotions, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&video->counts.demotions, 1, PORTABLE_RELAXED);
 	else if (what == VIEW_VIDEO_COUNT_REFUSED)
-		__atomic_fetch_add(&video->counts.refused, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&video->counts.refused, 1, PORTABLE_RELAXED);
 }
 
 /*
@@ -420,15 +421,15 @@ view_video_counts(
 	struct view_video_counts *counts)
 {
 	/* Each is read on its own, without a lock. */
-	counts->layer_frames = __atomic_load_n(&video->counts.layer_frames, __ATOMIC_RELAXED);
-	counts->posted = __atomic_load_n(&video->counts.posted, __ATOMIC_RELAXED);
-	counts->replaced = __atomic_load_n(&video->counts.replaced, __ATOMIC_RELAXED);
-	counts->promotions = __atomic_load_n(&video->counts.promotions, __ATOMIC_RELAXED);
-	counts->demotions = __atomic_load_n(&video->counts.demotions, __ATOMIC_RELAXED);
-	counts->refused = __atomic_load_n(&video->counts.refused, __ATOMIC_RELAXED);
-	counts->gpu_hold = __atomic_load_n(&video->counts.gpu_hold, __ATOMIC_RELAXED);
-	counts->gpu_waits = __atomic_load_n(&video->counts.gpu_waits, __ATOMIC_RELAXED);
-	counts->gpu_readback = __atomic_load_n(&video->counts.gpu_readback, __ATOMIC_RELAXED);
+	counts->layer_frames = portable_atomic_load(&video->counts.layer_frames, PORTABLE_RELAXED);
+	counts->posted = portable_atomic_load(&video->counts.posted, PORTABLE_RELAXED);
+	counts->replaced = portable_atomic_load(&video->counts.replaced, PORTABLE_RELAXED);
+	counts->promotions = portable_atomic_load(&video->counts.promotions, PORTABLE_RELAXED);
+	counts->demotions = portable_atomic_load(&video->counts.demotions, PORTABLE_RELAXED);
+	counts->refused = portable_atomic_load(&video->counts.refused, PORTABLE_RELAXED);
+	counts->gpu_hold = portable_atomic_load(&video->counts.gpu_hold, PORTABLE_RELAXED);
+	counts->gpu_waits = portable_atomic_load(&video->counts.gpu_waits, PORTABLE_RELAXED);
+	counts->gpu_readback = portable_atomic_load(&video->counts.gpu_readback, PORTABLE_RELAXED);
 }
 
 /*
@@ -491,7 +492,7 @@ view_video_state_close(
 	video->hole_count = state->count;
 	video->holes_valid = drawn != 0;
 	if (drawn && state->count != 0)
-		__atomic_fetch_add(&video->counts.layer_frames, 1, __ATOMIC_RELAXED);
+		portable_atomic_fetch_add(&video->counts.layer_frames, 1, PORTABLE_RELAXED);
 }
 
 /*
@@ -810,7 +811,7 @@ browser_video_picture_retain(
 	/* One more holder. */
 	if (picture == NULL)
 		return;
-	__atomic_fetch_add(&picture->refs, 1U, __ATOMIC_RELAXED);
+	portable_atomic_fetch_add(&picture->refs, 1U, PORTABLE_RELAXED);
 }
 
 /*
@@ -827,7 +828,7 @@ browser_video_picture_release(
 		return;
 
 	/* One holder less; others still hold it. */
-	refs = __atomic_sub_fetch(&picture->refs, 1U, __ATOMIC_ACQ_REL);
+	refs = portable_atomic_sub_fetch(&picture->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
 

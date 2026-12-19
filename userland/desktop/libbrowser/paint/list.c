@@ -38,6 +38,7 @@
 
 #include "paint/paint.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <math.h>
@@ -248,7 +249,7 @@ paint_frame_release(
 	/* Nothing held, or held by others still. */
 	if (frame == NULL)
 		return;
-	refs = __atomic_sub_fetch(&frame->refs, 1U, __ATOMIC_ACQ_REL);
+	refs = portable_atomic_sub_fetch(&frame->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
 

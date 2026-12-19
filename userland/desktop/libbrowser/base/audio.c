@@ -37,6 +37,7 @@
 
 #include "base/os-time.h"
 #include "base/thread.h"
+#include "userland/desktop/portable.h"
 
 #include <browser/browser.h>
 
@@ -387,7 +388,7 @@ wb_audio_mixer_pump(
 	int open_error;
 
 	/* The clock of a mixer without a thread is the time it was pumped at. */
-	__atomic_store_n(&mixer->last_now_ns, now_ns, __ATOMIC_RELEASE);
+	portable_atomic_store(&mixer->last_now_ns, now_ns, PORTABLE_RELEASE);
 	now = now_ns;
 	open_error = 0;
 
@@ -589,8 +590,8 @@ wb_audio_source_write(
 	size_t first;
 
 	/* The writer's own count, and the position below which the ring may be reused. */
-	written = __atomic_load_n(&source->written, __ATOMIC_RELAXED);
-	floor = __atomic_load_n(&source->floor, __ATOMIC_ACQUIRE);
+	written = portable_atomic_load(&source->written, PORTABLE_RELAXED);
+	floor = portable_atomic_load(&source->floor, PORTABLE_ACQUIRE);
 
 	/* The room: the ring less the frames not yet heard. */
 	room = 0;
@@ -612,7 +613,7 @@ wb_audio_source_write(
 		memcpy(&source->ring[0], frames + first * WB_AUDIO_CHANNELS, (take - first) * WB_AUDIO_CHANNELS * sizeof(int16_t));
 
 	/* Publishes the frames to the mixer. */
-	__atomic_store_n(&source->written, written + take, __ATOMIC_RELEASE);
+	portable_atomic_store(&source->written, written + take, PORTABLE_RELEASE);
 
 	/* Succeeded: the frames taken. */
 	return take;
@@ -653,8 +654,8 @@ wb_audio_source_flush(
 	/* Only the source's own lock: the mixer's output calls are not waited for. */
 	wb_mutex_lock(&source->lock);
 
-	__atomic_store_n(&source->written, 0, __ATOMIC_RELEASE);
-	__atomic_store_n(&source->floor, 0, __ATOMIC_RELEASE);
+	portable_atomic_store(&source->written, 0, PORTABLE_RELEASE);
+	portable_atomic_store(&source->floor, 0, PORTABLE_RELEASE);
 	source->mixed = 0;
 	source->anchor_first = 0;
 	source->anchor_count = 0;
@@ -687,12 +688,12 @@ wb_audio_source_play(
 
 	wb_mutex_lock(&source->lock);
 
-	now_playing = __atomic_load_n(&source->playing, __ATOMIC_RELAXED);
+	now_playing = portable_atomic_load(&source->playing, PORTABLE_RELAXED);
 	if (playing != 0 && !now_playing) {
 		/* Plays: the next sum reads from the held position; a call that waits runs it on from now. */
 		if (source->call_on)
 			source->call_t0_ns = mixer_clock(mixer);
-		__atomic_store_n(&source->playing, 1, __ATOMIC_RELEASE);
+		portable_atomic_store(&source->playing, 1, PORTABLE_RELEASE);
 	} else if (playing == 0 && now_playing) {
 		/* Holds: heard stands still at its value now, and what was mixed and not heard is mixed again. */
 		value = source_value(source, position);
@@ -700,7 +701,7 @@ wb_audio_source_play(
 		source->call_h0 = value;
 		source->mixed = value;
 		source_cut(source, value);
-		__atomic_store_n(&source->playing, 0, __ATOMIC_RELEASE);
+		portable_atomic_store(&source->playing, 0, PORTABLE_RELEASE);
 	}
 
 	wb_mutex_unlock(&source->lock);
@@ -726,7 +727,7 @@ wb_audio_source_set_gain(
 
 	/* The mixer reads it with the next sum. */
 	memcpy(&bits, &gain, sizeof(bits));
-	__atomic_store_n(&source->gain_bits, bits, __ATOMIC_RELAXED);
+	portable_atomic_store(&source->gain_bits, bits, PORTABLE_RELAXED);
 }
 
 /*
@@ -800,7 +801,7 @@ mixer_clock(
 	}
 
 	/* The owner's clock. */
-	now = __atomic_load_n(&mixer->last_now_ns, __ATOMIC_ACQUIRE);
+	now = portable_atomic_load(&mixer->last_now_ns, PORTABLE_ACQUIRE);
 	return now;
 }
 
@@ -831,7 +832,7 @@ gain_value(
 	float gain;
 
 	/* The float is kept as its bits so that it can be read atomically. */
-	bits = __atomic_load_n(&source->gain_bits, __ATOMIC_RELAXED);
+	bits = portable_atomic_load(&source->gain_bits, PORTABLE_RELAXED);
 	memcpy(&gain, &bits, sizeof(gain));
 
 	/* Succeeded: the gain. */
@@ -853,10 +854,10 @@ source_position(
 	uint64_t position;
 
 	/* The last tick's values. */
-	heard_g = __atomic_load_n(&mixer->tick_heard_g, __ATOMIC_ACQUIRE);
+	heard_g = portable_atomic_load(&mixer->tick_heard_g, PORTABLE_ACQUIRE);
 	if ((mixer->flags & WB_AUDIO_THREADED) == 0)
 		return heard_g;
-	time_ns = __atomic_load_n(&mixer->tick_time_ns, __ATOMIC_ACQUIRE);
+	time_ns = portable_atomic_load(&mixer->tick_time_ns, PORTABLE_ACQUIRE);
 
 	/* Run on from the time the position was reckoned at. */
 	now = wb_os_monotonic_ns();
@@ -889,8 +890,8 @@ source_value(
 	int found;
 
 	mixer = source->mixer;
-	written = __atomic_load_n(&source->written, __ATOMIC_ACQUIRE);
-	playing = __atomic_load_n(&source->playing, __ATOMIC_ACQUIRE);
+	written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
+	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
 
 	if (!playing) {
 		/* A hold stands still. */
@@ -902,7 +903,7 @@ source_value(
 			value = written;
 		if (value > source->heard_last) {
 			/* Its writer may reuse the ring below what was so heard, so that it can write on. */
-			__atomic_store_n(&source->floor, value, __ATOMIC_RELEASE);
+			portable_atomic_store(&source->floor, value, PORTABLE_RELEASE);
 		}
 	} else {
 		/* The latest anchor at or before the output's position. */
@@ -1056,8 +1057,8 @@ source_finish_call(
 
 	wb_mutex_lock(&source->lock);
 
-	written = __atomic_load_n(&source->written, __ATOMIC_ACQUIRE);
-	playing = __atomic_load_n(&source->playing, __ATOMIC_ACQUIRE);
+	written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
+	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
 	if (playing) {
 		reached = source->call_h0 + audio_frames_between(source->call_t0_ns, now_ns);
 		if (reached > written)
@@ -1082,7 +1083,7 @@ source_audible(
 	int playing;
 
 	/* A held source is silent. */
-	playing = __atomic_load_n(&source->playing, __ATOMIC_ACQUIRE);
+	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
 	if (!playing)
 		return 0;
 
@@ -1092,7 +1093,7 @@ source_audible(
 		return 0;
 
 	/* It sounds while it has frames to read, or read some in the last tick. */
-	written = __atomic_load_n(&source->written, __ATOMIC_ACQUIRE);
+	written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
 	if (written > source->mixed)
 		return 1;
 	if (source->read_last_tick)
@@ -1403,8 +1404,8 @@ mixer_sum(
 		wb_mutex_lock(&source->lock);
 
 		source->read_last_tick = 0;
-		playing = __atomic_load_n(&source->playing, __ATOMIC_ACQUIRE);
-		written = __atomic_load_n(&source->written, __ATOMIC_ACQUIRE);
+		playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
+		written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
 		available = 0;
 		if (playing && written > source->mixed)
 			available = written - source->mixed;
@@ -1491,8 +1492,8 @@ mixer_publish(
 	uint64_t value;
 
 	/* The position the sources reckon from between ticks. */
-	__atomic_store_n(&mixer->tick_time_ns, position->time_ns, __ATOMIC_RELEASE);
-	__atomic_store_n(&mixer->tick_heard_g, position->heard_g, __ATOMIC_RELEASE);
+	portable_atomic_store(&mixer->tick_time_ns, position->time_ns, PORTABLE_RELEASE);
+	portable_atomic_store(&mixer->tick_heard_g, position->heard_g, PORTABLE_RELEASE);
 
 	wb_mutex_lock(&mixer->lock);
 
@@ -1504,7 +1505,7 @@ mixer_publish(
 
 		value = source_value(source, position->heard_g);
 		source_trim(source, position->heard_g);
-		__atomic_store_n(&source->floor, value, __ATOMIC_RELEASE);
+		portable_atomic_store(&source->floor, value, PORTABLE_RELEASE);
 
 		wb_mutex_unlock(&source->lock);
 	}

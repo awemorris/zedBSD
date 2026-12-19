@@ -14,6 +14,7 @@
 #include "css/internal.h"
 #include "css/intern.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -423,7 +424,7 @@ static void cascade_animation(struct css_engine *engine, struct css_style *style
  * (the styles the engine kept are not used or kept then).  Each thread has
  * its own: it belongs to the read the thread makes.
  */
-static _Thread_local int cascade_animation_suppressed;
+static PORTABLE_THREAD_LOCAL int cascade_animation_suppressed;
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);

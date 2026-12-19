@@ -68,6 +68,7 @@
 #include <browser/browser.h>
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -265,13 +266,13 @@ browser_main(
 		status = main_render(&options);
 		return status;
 	case MAIN_MODE_DUMP_AST:
-		status = browser_script_tool(BROWSER_SCRIPT_DUMP_AST, options.shell.start, options.parse, __builtin_frame_address(0));
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_AST, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
 		return status;
 	case MAIN_MODE_RUN_JS:
-		status = browser_script_tool(BROWSER_SCRIPT_RUN, options.shell.start, options.parse, __builtin_frame_address(0));
+		status = browser_script_tool(BROWSER_SCRIPT_RUN, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
 		return status;
 	case MAIN_MODE_DUMP_CODE:
-		status = browser_script_tool(BROWSER_SCRIPT_DUMP_CODE, options.shell.start, options.parse, __builtin_frame_address(0));
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_CODE, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
 		return status;
 	case MAIN_MODE_RUN_PAGE:
 		status = main_run_page(&options);
@@ -323,7 +324,7 @@ main_dump(
 	}
 
 	/* Loads the page and lets it settle. */
-	status = main_open(options, __builtin_frame_address(0), flags, &page);
+	status = main_open(options, PORTABLE_FRAME_ADDRESS(), flags, &page);
 	if (status != 0)
 		return status;
 
@@ -369,7 +370,7 @@ main_render(
 	}
 
 	/* Loads the page and lets it settle, laid out with its images. */
-	status = main_open(options, __builtin_frame_address(0), BROWSER_SETTLE_LAYOUT, &page);
+	status = main_open(options, PORTABLE_FRAME_ADDRESS(), BROWSER_SETTLE_LAYOUT, &page);
 	if (status != 0)
 		return status;
 
@@ -420,7 +421,7 @@ main_run_page(
 	int status;
 
 	/* The page, loaded and settled with its console on standard output. */
-	status = main_open(options, __builtin_frame_address(0), 0, &page);
+	status = main_open(options, PORTABLE_FRAME_ADDRESS(), 0, &page);
 	if (status != 0)
 		return status;
 
@@ -589,7 +590,7 @@ main_settle(
 	for (followed = 0; error == 0 && followed < options->follow; followed++) {
 		/* A view of its own threads followed it already: a page that came since the last settle is settled again. */
 		if (options->threads) {
-			allowed = __atomic_load_n(&page->allowed, __ATOMIC_ACQUIRE);
+			allowed = portable_atomic_load(&page->allowed, PORTABLE_ACQUIRE);
 			if (allowed == page->settled)
 				break;
 			page->settled = allowed;
@@ -837,10 +838,10 @@ main_link(
 
 	/* One more, while --follow allows. */
 	page = context;
-	allowed = __atomic_load_n(&page->allowed, __ATOMIC_ACQUIRE);
+	allowed = portable_atomic_load(&page->allowed, PORTABLE_ACQUIRE);
 	if (allowed >= page->options->follow)
 		return BROWSER_POLICY_DENY;
-	__atomic_store_n(&page->allowed, allowed + 1U, __ATOMIC_RELEASE);
+	portable_atomic_store(&page->allowed, allowed + 1U, PORTABLE_RELEASE);
 
 	/* Followed. */
 	return BROWSER_POLICY_ALLOW;

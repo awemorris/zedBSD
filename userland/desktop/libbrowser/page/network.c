@@ -16,13 +16,14 @@
 #include "page/page.h"
 #include "net/net.h"
 #include "storage/instance.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 /* The loader's client of the calling thread when it is not the loader's own (page_set_thread_client): NULL on the thread that made the loader. */
-static _Thread_local struct net_loader_client *network_thread_client;
+static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
 
 /*
  * Fetches a resource a page needs at once (a parser-blocking script the

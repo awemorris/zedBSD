@@ -21,6 +21,7 @@
  */
 
 #include "page/page.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <math.h>
@@ -94,8 +95,8 @@ struct svg_shape {
  * lengths of the picture being drawn are of.  Each thread has its own: it
  * belongs to the picture the thread draws.
  */
-static _Thread_local float svg_view_width;
-static _Thread_local float svg_view_height;
+static PORTABLE_THREAD_LOCAL float svg_view_width;
+static PORTABLE_THREAD_LOCAL float svg_view_height;
 
 /* The bitmap being drawn: premultiplied float RGBA, and a row's coverage. */
 struct svg_canvas {
