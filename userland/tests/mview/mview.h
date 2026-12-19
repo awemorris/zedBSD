@@ -213,6 +213,13 @@ struct mview_renderer {
 	 */
 	int offscreen;
 
+	/*
+	 * Nonzero when the viewer draws straight to a display of the device
+	 * (--direct): the surface is a display plane's, with no window and
+	 * no compositor, and the swapchain presents to it as usual.
+	 */
+	int direct;
+
 	/* Nonzero when the offscreen images are linear and host-visible, read in place instead of copied back. */
 	int offscreen_linear;
 	struct mview_image *offscreen_images;
@@ -241,7 +248,7 @@ int mview_window_dispatch(struct mview_window *window, int timeout);
 void mview_window_close(struct mview_window *window);
 
 /* Renderer cleanup releases Vulkan ownership before the native window closes. */
-VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images, int plain, const char *device);
+VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images, int plain, const char *device, int direct);
 VkResult mview_renderer_load(struct mview_renderer *renderer, const struct mview_model *model);
 VkResult mview_renderer_draw(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera);
 VkResult mview_renderer_recreate(struct mview_renderer *renderer, uint32_t width, uint32_t height);

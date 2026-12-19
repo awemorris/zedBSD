@@ -22,6 +22,8 @@
 #include "mview.h"
 #include "shaders.h"
 
+#include "userland/tests/vkdemo/display.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +59,7 @@
 #define RENDERER_PASS_LAST		3U
 
 static VkResult renderer_device(struct mview_renderer *renderer);
+static VkResult renderer_display_surface(struct mview_renderer *renderer, VkPhysicalDevice physical);
 static VkResult renderer_formats(struct mview_renderer *renderer);
 static VkResult renderer_swapchain(struct mview_renderer *renderer, VkSwapchainKHR old);
 static VkResult renderer_pass(struct mview_renderer *renderer);
@@ -98,8 +101,11 @@ static void renderer_buffer_free(struct mview_renderer *renderer, struct mview_b
  * Creates the device, swapchain, pass, depth image, pipelines and commands.
  *
  * Without a window (window NULL) the viewer draws offscreen at width by
- * height into images of its own, with no surface or swapchain.  Model
- * resources are created separately by mview_renderer_load.
+ * height into images of its own, with no surface or swapchain.  A nonzero
+ * direct draws to a display of the physical device instead (no window, no
+ * compositor): width and height name the mode wanted, and 0 by 0 takes the
+ * first mode of the display.  Model resources are created separately by
+ * mview_renderer_load.
  *
  * A nonzero plain colours the model without sampling any texture (see
  * mview_model_plain).  A device that is not NULL restricts the choice of
@@ -120,7 +126,8 @@ mview_renderer_open(
 	int cull_all,
 	uint32_t images,
 	int plain,
-	const char *device)
+	const char *device,
+	int direct)
 {
 	VkApplicationInfo application;
 	VkInstanceCreateInfo instance;
@@ -130,7 +137,8 @@ mview_renderer_open(
 
 	/* Initializes renderer ownership, the configured native image extent and the shading. */
 	memset(renderer, 0, sizeof(*renderer));
-	renderer->offscreen = window == NULL;
+	renderer->direct = direct;
+	renderer->offscreen = window == NULL && direct == 0;
 	renderer->extent.width = width;
 	renderer->extent.height = height;
 	if (window != NULL) {
@@ -151,7 +159,7 @@ mview_renderer_open(
 
 	/* The application requests only standard instance extensions. */
 	extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
-	extensions[1] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+	extensions[1] = direct != 0 ? VK_KHR_DISPLAY_EXTENSION_NAME : VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
 
 	/* Declares the application and its standard Vulkan version. */
 	memset(&application, 0, sizeof(application));
@@ -159,7 +167,7 @@ mview_renderer_open(
 	application.pApplicationName = "mview";
 	application.apiVersion = VK_API_VERSION_1_0;
 
-	/* Requests the standard surface and Wayland instance extensions. */
+	/* Requests the standard surface and Wayland (or display) instance extensions. */
 	memset(&instance, 0, sizeof(instance));
 	instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance.pApplicationInfo = &application;
@@ -172,8 +180,8 @@ mview_renderer_open(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* This is the only native-window description supplied to Vulkan. */
-	if (!renderer->offscreen) {
+	/* This is the only native-window description supplied to Vulkan; a direct run's surface is made with the device chosen. */
+	if (!renderer->offscreen && !renderer->direct) {
 		memset(&surface, 0, sizeof(surface));
 		surface.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
 		surface.display = window->display;
@@ -184,7 +192,7 @@ mview_renderer_open(
 			return error;
 	}
 
-	/* Selects a graphics queue with presentation support for this surface (any graphics queue offscreen). */
+	/* Selects a graphics queue with presentation support for this surface (any graphics queue offscreen; a direct run takes a display of the device too). */
 	error = renderer_device(renderer);
 	if (error != VK_SUCCESS)
 		return error;
@@ -739,6 +747,13 @@ renderer_device(
 				continue;
 		}
 
+		/* A direct run needs a display on the device; one without is passed over. */
+		if (renderer->direct) {
+			error = renderer_display_surface(renderer, devices[index]);
+			if (error != VK_SUCCESS)
+				continue;
+		}
+
 		/* Enumerates this device's queue families before allocating their descriptions. */
 		family_count = 0U;
 		vkGetPhysicalDeviceQueueFamilyProperties(devices[index], &family_count, NULL);
@@ -779,6 +794,12 @@ renderer_device(
 		free(families);
 		if (renderer->physical != VK_NULL_HANDLE)
 			break;
+
+		/* A display surface of a device with no usable queue goes with the device. */
+		if (renderer->direct && renderer->surface != VK_NULL_HANDLE) {
+			vkDestroySurfaceKHR(renderer->instance, renderer->surface, NULL);
+			renderer->surface = VK_NULL_HANDLE;
+		}
 	}
 
 	/* Enumeration storage is no longer needed after selecting or exhausting the inventory. */
@@ -826,6 +847,93 @@ renderer_device(
 	vkGetDeviceQueue(renderer->device, renderer->family, 0U, &renderer->queue);
 
 	/* Succeeded: the renderer has one graphics queue for this surface. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Makes the surface of the first display of the physical device that takes
+ * one, at the mode of the extent asked for (the display's first mode when
+ * the extent is 0 by 0), and takes the surface's size as the extent.
+ */
+static VkResult
+renderer_display_surface(
+	struct mview_renderer *renderer,
+	VkPhysicalDevice physical)
+{
+	VkDisplayPropertiesKHR *displays;
+	VkDisplayModePropertiesKHR mode;
+	struct vkdemo_display opened;
+	uint32_t display_count;
+	uint32_t mode_count;
+	uint32_t index;
+	uint32_t width;
+	uint32_t height;
+	VkResult error;
+
+	/* Sizes the display list of this device. */
+	renderer->operation = "vkGetPhysicalDeviceDisplayPropertiesKHR";
+	display_count = 0U;
+	error = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &display_count, NULL);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* A device with no display cannot show a direct run. */
+	if (display_count == 0U)
+		return VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Holds the displays while one is tried. */
+	displays = calloc(display_count, sizeof(*displays));
+	if (displays == NULL)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* A changed list is not read past its allocation. */
+	error = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &display_count, displays);
+	if (error != VK_SUCCESS) {
+		free(displays);
+		return error;
+	}
+
+	/* Tries each display in turn; the first that takes a surface is the one. */
+	error = VK_ERROR_INITIALIZATION_FAILED;
+	for (index = 0U; index < display_count; index++) {
+		/* The viewer draws an unrotated full-plane image. */
+		if ((displays[index].supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) == 0U)
+			continue;
+
+		/* The size asked for, or else the display's first mode. */
+		width = renderer->extent.width;
+		height = renderer->extent.height;
+		if (width == 0U || height == 0U) {
+			/* One entry is enough: the first mode is the display's own. */
+			mode_count = 1U;
+			error = vkGetDisplayModePropertiesKHR(physical, displays[index].display, &mode_count, &mode);
+			if (error != VK_SUCCESS && error != VK_INCOMPLETE)
+				continue;
+			if (mode_count == 0U)
+				continue;
+			width = mode.parameters.visibleRegion.width;
+			height = mode.parameters.visibleRegion.height;
+		}
+
+		/* The surface of that size on the display. */
+		renderer->operation = "vkCreateDisplayPlaneSurfaceKHR";
+		error = vkdemo_display_open_on(renderer->instance, physical, displays[index].display, width, height, &opened);
+		if (error != VK_SUCCESS)
+			continue;
+
+		/* The chain is made by the viewer itself, so only the surface is kept. */
+		renderer->surface = opened.surface;
+		renderer->extent.width = width;
+		renderer->extent.height = height;
+		break;
+	}
+
+	/* The display handles are owned by Vulkan; only their list goes. */
+	free(displays);
+	if (renderer->surface == VK_NULL_HANDLE)
+		return error != VK_SUCCESS ? error : VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Succeeded: the renderer holds a display surface. */
 	return VK_SUCCESS;
 }
 
@@ -3234,8 +3342,8 @@ static uint64_t
 renderer_timeout(
 	const struct mview_renderer *renderer)
 {
-	/* An offscreen run draws on a device that may be slow to clear. */
-	if (renderer->offscreen)
+	/* An offscreen or direct run draws on a device that may be slow to clear. */
+	if (renderer->offscreen || renderer->direct)
 		return RENDERER_OFFSCREEN_TIMEOUT;
 
 	/* A window waits as long as it always has. */

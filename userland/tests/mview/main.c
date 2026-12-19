@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,9 @@
 #define MAIN_HITCH_MS		33.0
 #define MAIN_HITCH_LINES	20U
 
+/* Set by a signal that asks a direct run to end, so the display is given back. */
+static volatile sig_atomic_t main_stop;
+
 /* One invocation's display, model, log token and run bounds. */
 struct main_options {
 	const char *display;
@@ -65,6 +69,12 @@ struct main_options {
 	int windowed;
 	uint32_t width;
 	uint32_t height;
+
+	/* Nonzero when --size was given (a direct run takes the display's own mode otherwise). */
+	int size_set;
+
+	/* Nonzero to draw straight to a display of the GPU, with no compositor (--direct). */
+	int direct;
 
 	/* The content the window says it shows (--content, a wp_content_type_v1 type; none by default). */
 	uint32_t content;
@@ -167,6 +177,8 @@ static void main_spin_turn(struct main_spin *spin, struct mview_camera *camera);
 static int main_spin_presented(struct main_spin *spin, const char *token, uint32_t duration);
 static void main_device_log(const char *token, const struct mview_renderer *renderer);
 static VkResult main_offscreen(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed);
+static VkResult main_direct(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed, const char **reason);
+static void main_stop_signal(int number);
 
 /*
  * Loads the model, opens the window and renderer, and runs until quit.
@@ -206,7 +218,7 @@ main(
 	/* Argument failure starts no connection or GPU namespace. */
 	status = options_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N]]\n");
+		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--direct] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N]]\n");
 		return 2;
 	}
 
@@ -244,7 +256,7 @@ main(
 	if (options.offscreen) {
 		result = mview_renderer_open(&renderer, NULL, options.width, options.height, options.pixel_shading, options.present,
 					     options.copies, options.each_draw, options.submits, options.inflight, options.cull_all, options.images,
-					     options.plain, options.device);
+					     options.plain, options.device, 0);
 		operation = renderer.operation;
 		if (result == VK_SUCCESS) {
 			main_device_log(options.token, &renderer);
@@ -261,6 +273,38 @@ main(
 		goto cleanup;
 	}
 
+	/* Direct: no window or compositor; the frames go to a display of the GPU. */
+	if (options.direct) {
+		result = mview_renderer_open(&renderer, NULL, options.size_set ? options.width : 0U, options.size_set ? options.height : 0U,
+					     options.pixel_shading, options.present, options.copies, options.each_draw, options.submits, options.inflight,
+					     options.cull_all, options.images, options.plain, options.device, 1);
+		operation = renderer.operation;
+		if (result == VK_SUCCESS) {
+			main_device_log(options.token, &renderer);
+			printf("MVIEW DISPLAY run=%s width=%u height=%u\n", options.token, renderer.extent.width, renderer.extent.height);
+			printf("MVIEW PRESENT run=%s asked=%s mode=%s format=%u images=%u copies=%u draws=%s submits=%u inflight=%u\n",
+			    options.token,
+			    main_present_name(options.present),
+			    main_present_name(renderer.present_mode),
+			    (unsigned)renderer.format,
+			    renderer.count,
+			    options.copies,
+			    options.each_draw != 0 ? "each" : "instanced",
+			    options.submits,
+			    options.inflight);
+			fflush(stdout);
+			result = mview_renderer_load(&renderer, &model);
+			operation = renderer.operation;
+		}
+		if (result == VK_SUCCESS) {
+			result = main_direct(&options, &model, &camera, &renderer, &completed, &reason);
+			operation = renderer.operation;
+		}
+		if (result != VK_SUCCESS)
+			status = -1;
+		goto cleanup;
+	}
+
 	/* Creates the configured fullscreen window and binds the seat if there is one. */
 	operation = "mview_window_open";
 	status = mview_window_open(&window, options.display, &input, options.width, options.height, !options.windowed, options.content);
@@ -273,7 +317,7 @@ main(
 
 	/* Creates renderer ownership only after the native surface is configured. */
 	result = mview_renderer_open(&renderer, &window, 0U, 0U, options.pixel_shading, options.present, options.copies, options.each_draw, options.submits,
-				     options.inflight, options.cull_all, options.images, options.plain, options.device);
+				     options.inflight, options.cull_all, options.images, options.plain, options.device, 0);
 	operation = renderer.operation;
 	if (result != VK_SUCCESS) {
 		status = -1;
@@ -486,6 +530,10 @@ cleanup:
 			(int)cleanup,
 			errno,
 			completed);
+
+		/* A display another process holds (the compositor, usually) cannot be taken. */
+		if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR)
+			fprintf(stderr, "mview: display held by another process (compositor?)\n");
 		return 1;
 	}
 
@@ -591,6 +639,13 @@ options_parse(
 			if (match != 0)
 				return -1;
 			options->pixel_shading = 0;
+			continue;
+		}
+
+		/* Straight to a display of the GPU, with no compositor. */
+		match = strcmp(argv[index], "--direct");
+		if (match == 0) {
+			options->direct = 1;
 			continue;
 		}
 
@@ -703,6 +758,7 @@ options_parse(
 			status = option_size(argv[index] + 7U, &options->width, &options->height);
 			if (status != 0)
 				return -1;
+			options->size_set = 1;
 			continue;
 		}
 
@@ -808,6 +864,10 @@ options_parse(
 
 	/* A frame's file name has four digits. */
 	if (options->shots != NULL && options->frames > 9999U)
+		return -1;
+
+	/* A direct run has no Wayland connection, window or offscreen image. */
+	if (options->direct != 0 && (options->offscreen != 0 || options->display != NULL || options->windowed != 0 || options->content != WP_CONTENT_TYPE_V1_TYPE_NONE))
 		return -1;
 
 	/* Skipped frames are an offscreen run's, and fewer than it draws. */
@@ -1331,5 +1391,144 @@ main_offscreen(
 	fflush(stdout);
 
 	/* Succeeded: the frames were drawn and the last one read. */
+	return VK_SUCCESS;
+}
+
+/* Notes that the run was asked to end. */
+static void
+main_stop_signal(
+	int number)
+{
+	/* The loop looks at the flag between frames. */
+	(void)number;
+	main_stop = 1;
+
+	/* Succeeded: the flag is set. */
+	return;
+}
+
+/*
+ * Draws a direct run: the model turns about the vertical axis by the clock
+ * (there is no input) and each frame is presented to the display, until
+ * --frames frames, --timeout-s seconds or --spin seconds have passed, or a
+ * signal ends the run.  Prints the frame times past the first frame (which
+ * pays for first-use costs) and the stages, as an offscreen run does.
+ */
+static VkResult
+main_direct(
+	const struct main_options *options,
+	const struct mview_model *model,
+	struct mview_camera *camera,
+	struct mview_renderer *renderer,
+	uint32_t *completed,
+	const char **reason)
+{
+	struct main_spin spin;
+	struct timespec start;
+	struct timespec first;
+	struct timespec previous;
+	struct timespec now;
+	double gap;
+	double shortest;
+	double longest;
+	uint32_t stale;
+	int done;
+	VkResult result;
+
+	/* The first view frames the whole model from the front, as the window of the display's size. */
+	mview_camera_fit(camera, model->minimum, model->maximum, renderer->extent.width, renderer->extent.height);
+
+	/* A signal asks the run to end between frames, so the display is given back. */
+	main_stop = 0;
+	signal(SIGINT, main_stop_signal);
+	signal(SIGTERM, main_stop_signal);
+
+	/* Draws until a bound is reached. */
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	memset(&spin, 0, sizeof(spin));
+	memset(&first, 0, sizeof(first));
+	memset(&previous, 0, sizeof(previous));
+	shortest = 0.0;
+	longest = 0.0;
+	stale = 0U;
+	done = 0;
+	*completed = 0U;
+	*reason = "quit";
+	while (done == 0) {
+		/* A signal or the deadline ends the run normally. */
+		if (main_stop != 0) {
+			*reason = "signal";
+			break;
+		}
+		if (main_expired(&start, options->timeout) != 0) {
+			*reason = "timeout";
+			break;
+		}
+
+		/* The stages count from the second frame on. */
+		if (*completed == 1U) {
+			memset(renderer->stage_cycles, 0, sizeof(renderer->stage_cycles));
+			renderer->stage_frames = 0U;
+			mview_renderer_span(renderer, 0);
+		}
+
+		/* The model turns to where the clock puts it, then the frame is drawn and presented. */
+		main_spin_turn(&spin, camera);
+		result = mview_renderer_draw(renderer, model, camera);
+
+		/* A chain the display no longer takes is replaced, a bounded number of times. */
+		if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+			stale++;
+			if (stale > MAIN_RECREATE_LIMIT)
+				return result;
+			result = mview_renderer_recreate(renderer, renderer->extent.width, renderer->extent.height);
+			if (result != VK_SUCCESS)
+				return result;
+			continue;
+		}
+		if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+			return result;
+		stale = 0U;
+
+		/* The time between frame ends, past the first. */
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (*completed == 0U) {
+			first = now;
+			main_frame_log(options->token, 1U, camera);
+		} else {
+			gap = 1000.0 * main_seconds(&previous, &now);
+			if (*completed == 1U || gap < shortest)
+				shortest = gap;
+			if (gap > longest)
+				longest = gap;
+		}
+		previous = now;
+		(*completed)++;
+
+		/* A frame count ends the run once reached. */
+		if (options->frames != 0U && *completed >= options->frames) {
+			*reason = "frames";
+			done = 1;
+		}
+
+		/* The spin counts the frame, reports the rate each second and ends once its time is up. */
+		if (options->spin != 0U && main_spin_presented(&spin, options->token, options->spin) != 0) {
+			*reason = "spin";
+			done = 1;
+		}
+	}
+
+	/* The rate over the frames after the first. */
+	if (*completed > 1U) {
+		mview_renderer_span(renderer, 1);
+		printf("MVIEW DIRECT run=%s size=%ux%u copies=%u frames=%u fps=%.2f ms=%.2f min=%.2f max=%.2f\n",
+		    options->token, renderer->extent.width, renderer->extent.height, options->copies, *completed - 1U,
+		    (double)(*completed - 1U) / main_seconds(&first, &previous),
+		    1000.0 * main_seconds(&first, &previous) / (double)(*completed - 1U), shortest, longest);
+		mview_renderer_report_stages(renderer, options->token, main_seconds(&first, &previous));
+		fflush(stdout);
+	}
+
+	/* Succeeded: the frames were drawn and presented. */
 	return VK_SUCCESS;
 }

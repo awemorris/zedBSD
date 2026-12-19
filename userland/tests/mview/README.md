@@ -14,6 +14,7 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 /usr/bin/wayland --socket=/tmp/wayland-0 --width=640 --height=480 &
 /bin/mview --display=/tmp/wayland-0
 /bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --token=run1 --timeout-s=300
+/bin/mview --direct --model=/usr/share/mview/qs40 --frames=600
 ```
 
 ## Options
@@ -36,6 +37,7 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | `--submits=N` | splits each frame into N command buffers submitted one by one (1–4096; the first clears, the last presents), the copies shared out among them |
 | `--inflight=N` | how many frames may be in flight (1–2, default 1): with 1 a frame waits for its own fence before the next is recorded; with 2 each frame has its own command buffers, fence and acquire semaphore and waits only for the frame two before it |
 | `--images=N` | the swapchain's image count (2–8, at least the surface's minimum); by default the surface's minimum, at least three.  Linux's RADV gives a Wayland mailbox swapchain four, so the measurements ask four on both systems |
+| `--direct` | no Wayland and no compositor: draws straight to the first display of the GPU through `VK_KHR_display`, at the display's first mode (or the mode `--size` names), the model turning about the vertical axis by the clock (36 degrees a second; there is no input).  Ends after `--frames` frames, `--timeout-s` or `--spin` seconds, or on SIGINT or SIGTERM, and gives the display back.  `--frames`, `--timeout-s`, `--spin`, `--shading`, `--present` and the measuring options apply; `--display`, `--windowed`, `--content` and `--offscreen` do not.  When another process (the compositor) holds the display it prints `mview: display held by another process (compositor?)` and exits with 1 |
 | `--offscreen` | no window: draws `--frames` frames (one when none is asked) of the first view at `--size` into images of its own and reads the last one back |
 | `--shot=FILE.ppm` | with `--offscreen`, writes the last frame as a binary PPM |
 | `--zoom=N` | with `--offscreen`, looks N times nearer than the framed view (1–64, default 1) |
@@ -76,8 +78,10 @@ MVIEW DEVICE run=<t> name=<deviceName> format=<VkFormat> depth=<VkFormat>
 MVIEW PRESENT run=<t> asked=<mode> mode=<mode> format=<VkFormat> images=<n> copies=<n> draws=instanced|each submits=<n> inflight=<n> content=<type> content_manager=0|1
 MVIEW INPUT run=<t> kind=motion|button|axis|key <event fields> yaw=<deg> pitch=<deg> distance=<d> pan=<x>,<y>
 MVIEW FRAME run=<t> frame=<n> yaw=<deg> pitch=<deg> distance=<d> pan=<x>,<y>
+MVIEW DISPLAY run=<t> width=<w> height=<h>
+MVIEW DIRECT run=<t> size=<w>x<h> copies=<n> frames=<n> fps=<f> ms=<avg> min=<ms> max=<ms>
 MVIEW SHOTS run=<t> frame=<n> yaw=<deg> checksum=<hex> file=<path>
-MVIEW DONE run=<t> frames=<n> reason=quit|closed|timeout|frames
+MVIEW DONE run=<t> frames=<n> reason=quit|closed|timeout|frames|spin|signal
 MVIEW FAILED run=<t> api=<operation> result=<VkResult> cleanup=<VkResult> errno=<e> frames=<n>
 ```
 
@@ -92,6 +96,11 @@ is printed for every frame an offscreen run writes (`--shots`), with the yaw
 the frame was drawn at and the checksum of its RGB bytes.  With `--shots` the
 time `MVIEW OFFSCREEN` reports for a frame includes reading it back and
 writing the file.
+
+A `--direct` run prints `MVIEW DISPLAY` (the display mode's size) after the
+device, and `MVIEW DIRECT` at the end: the rate over the frames after the first
+in the same fields as `MVIEW OFFSCREEN`, followed by the stage times (the fence
+among them) that a spin reports.
 
 The first frame is deterministic (no time-based animation), and `R` restores
 every view parameter exactly, so the frame after `R` equals the first frame
