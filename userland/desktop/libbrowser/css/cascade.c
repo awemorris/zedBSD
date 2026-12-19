@@ -1471,6 +1471,8 @@ cascade_compute(
 		style->caption_side = parent->caption_side;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
+		style->word_break = parent->word_break;
+		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
 		style->visibility = parent->visibility;
@@ -1799,6 +1801,9 @@ css_initial_style(
 	style->text_align = CSS_TEXT_ALIGN_START;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
+	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
+	style->word_break = CSS_WORD_BREAK_NORMAL;
+	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
 	style->list_style = CSS_LIST_DISC;
 	style->z_index_auto = 1;
@@ -5573,6 +5578,8 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_INDENT ||
 		    property == CSS_PROP_WHITE_SPACE ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
+		    property == CSS_PROP_WORD_BREAK ||
+		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_CURSOR ||
@@ -6046,6 +6053,15 @@ cascade_apply(
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Retain the specified keyword without changing the underlying DOM text. */
 		style->text_transform = value->keyword;
+		break;
+	case CSS_PROP_TEXT_OVERFLOW:
+		style->text_overflow = value->keyword;
+		break;
+	case CSS_PROP_WORD_BREAK:
+		style->word_break = value->keyword;
+		break;
+	case CSS_PROP_OVERFLOW_WRAP:
+		style->overflow_wrap = value->keyword;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
@@ -6760,6 +6776,15 @@ cascade_inherit(
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Explicit inheritance and initial/unset use the same native computed field. */
 		style->text_transform = parent->text_transform;
+		break;
+	case CSS_PROP_TEXT_OVERFLOW:
+		style->text_overflow = parent->text_overflow;
+		break;
+	case CSS_PROP_WORD_BREAK:
+		style->word_break = parent->word_break;
+		break;
+	case CSS_PROP_OVERFLOW_WRAP:
+		style->overflow_wrap = parent->overflow_wrap;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
