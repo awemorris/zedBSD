@@ -234,8 +234,9 @@ struct shell_present {
 	struct shell_target *targets;
 	uint32_t count;
 
-	/* The semaphore the acquire signals. */
+	/* The semaphore the acquire signals, and whether a frame that failed after the acquire left it signaled (made again with the next swapchain). */
 	VkSemaphore acquired;
+	int acquire_stale;
 
 	/* The frame's command buffer and its fence, and whether a submitted frame may still run. */
 	VkCommandPool pool;
@@ -264,6 +265,11 @@ struct shell_present {
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
+
+	/* The diagnostic failure of swapchains (BROWSER_FAIL_SWAPCHAIN): the creation it starts at, how many fail, and how many were asked for. */
+	unsigned fail_at;
+	unsigned fail_count;
+	unsigned creations;
 
 	/* How long the frames waited for the last frame's fence, in microseconds in all (the drawing thread's; render.c copies it for the statistics). */
 	uint64_t fence_wait_us;
@@ -400,6 +406,11 @@ struct shell_render {
 	int told;
 	struct shell_video *video;
 	int video_pending;
+	uint64_t gpu_retry_us;
+	unsigned gpu_wait_ms;
+	uint32_t gpu_lost_width;
+	uint32_t gpu_lost_height;
+	int gpu_said;
 	uint64_t presents;
 	uint64_t wake_us;
 	uint64_t late;
@@ -643,6 +654,8 @@ void shell_cpu_close(struct shell_cpu *cpu);
 /* The presenter (present.c). */
 VkResult shell_present_open(struct shell_present *present, struct shell_window *window, struct browser_view *view, int fences);
 VkResult shell_present_resize(struct shell_present *present, struct browser_view *view, uint32_t width, uint32_t height);
+void shell_present_drop(struct shell_present *present, struct browser_view *view);
+int shell_present_memory_error(VkResult result);
 VkResult shell_present_premultiply(struct shell_present *present, struct browser_view *view, int on);
 VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *overlay,
     struct shell_video *video, uint64_t *serial);

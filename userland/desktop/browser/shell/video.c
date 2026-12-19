@@ -302,7 +302,9 @@ shell_video_gpu_step(
 		/* A layer that has a picture and no hole: holes are allowed from a swapchain with alpha, and the frame is drawn again. */
 		if (!video->allowed) {
 			result = shell_present_premultiply(video->present, video->view, 1);
-			if (result != VK_SUCCESS) {
+
+			/* A swapchain that lacked memory is made again by the drawing thread (the allowance is given all the same). */
+			if (result != VK_SUCCESS && !shell_present_memory_error(result)) {
 				fprintf(stderr, "browser: cannot make the swapchain for the video: %s failed (%d)\n", video->present->operation, (int)result);
 				return 1;
 			}
@@ -320,7 +322,9 @@ shell_video_gpu_step(
 			video->allowed = 0;
 			browser_view_video_allow(video->view, 0);
 			result = shell_present_premultiply(video->present, video->view, 0);
-			if (result != VK_SUCCESS) {
+
+			/* A swapchain that lacked memory is made again by the drawing thread. */
+			if (result != VK_SUCCESS && !shell_present_memory_error(result)) {
 				fprintf(stderr, "browser: cannot make the swapchain after the video: %s failed (%d)\n", video->present->operation, (int)result);
 				return 1;
 			}
