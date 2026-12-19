@@ -41,7 +41,7 @@ layout_transition_name_of(
 	size_t index;
 	int length;
 
-	name = box->style.view_transition_name;
+	name = box->style->view_transition_name;
 	if (name == NULL || transition->heap == NULL || !vm_string_equal_ascii(name, "match-element"))
 		return name;
 	length = snprintf(text, sizeof(text), "-ua-match-%llx", (unsigned long long)(uintptr_t)box->node);
@@ -80,7 +80,7 @@ layout_transition_box(
 
 	if (depth > LAYOUT_DEPTH_MAX || box->vt_tree)
 		return NULL;
-	if (box->node != NULL && box->parent != NULL && box->style.view_transition_name != NULL &&
+	if (box->node != NULL && box->parent != NULL && box->style->view_transition_name != NULL &&
 	    (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE) &&
 	    vm_string_equal(layout_transition_name_of(transition, box), name))
 		return box;
@@ -286,7 +286,7 @@ transition_collect(
 	if (box->vt_tree)
 		return 0;
 	if ((box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE) && box->node != NULL &&
-	    box->style.view_transition_name != NULL && box->style.display != CSS_DISPLAY_NONE && !box->fragmented &&
+	    box->style->view_transition_name != NULL && box->style->display != CSS_DISPLAY_NONE && !box->fragmented &&
 	    layout_transition_box_rect(box, &rect)) {
 		name = layout_transition_name_of(transition, box);
 		entry = layout_transition_find(transition, name);
@@ -306,7 +306,7 @@ transition_collect(
 			entry->has_old = 1;
 			entry->is_root = box->parent == NULL;
 			entry->old_rect = rect;
-			entry->classes = box->style.view_transition_class;
+			entry->classes = box->style->view_transition_class;
 		} else {
 			if (entry != NULL && entry->has_new)
 				return EEXIST;
@@ -317,7 +317,7 @@ transition_collect(
 			}
 			entry->has_new = 1;
 			entry->new_rect = rect;
-			entry->classes = box->style.view_transition_class;
+			entry->classes = box->style->view_transition_class;
 		}
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {

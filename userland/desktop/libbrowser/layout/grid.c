@@ -271,36 +271,36 @@ grid_expand_repeats(
 
 	/* The columns: a block-level grid fills its container; others need a width of their own. */
 	gap = 0;
-	if (box->style.column_gap.unit == CSS_UNIT_PX)
-		gap = layout_from_px(box->style.column_gap.value);
-	if (box->style.column_gap.unit == CSS_UNIT_PERCENT)
-		gap = (layout_unit)((float)box->width * box->style.column_gap.value / 100.0f) +
-		    layout_from_px(box->style.column_gap.offset);
+	if (box->style->column_gap.unit == CSS_UNIT_PX)
+		gap = layout_from_px(box->style->column_gap.value);
+	if (box->style->column_gap.unit == CSS_UNIT_PERCENT)
+		gap = (layout_unit)((float)box->width * box->style->column_gap.value / 100.0f) +
+		    layout_from_px(box->style->column_gap.offset);
 	available = -1;
-	definite = box->style.width.unit != CSS_UNIT_AUTO ||
-	    (box->style.display == CSS_DISPLAY_GRID && box->floating == CSS_FLOAT_NONE &&
+	definite = box->style->width.unit != CSS_UNIT_AUTO ||
+	    (box->style->display == CSS_DISPLAY_GRID && box->floating == CSS_FLOAT_NONE &&
 	    !box->out_of_flow);
 	if (definite && !measuring)
 		available = box->width;
 	definite_width = available >= 0;
-	if (available < 0 && box->style.max_width.unit == CSS_UNIT_PX)
-		available = layout_from_px(box->style.max_width.value);
-	if (available < 0 && box->style.max_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
-		available = (layout_unit)((float)box->parent->width * box->style.max_width.value / 100.0f);
+	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
+		available = layout_from_px(box->style->max_width.value);
+	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
+		available = (layout_unit)((float)box->parent->width * box->style->max_width.value / 100.0f);
 
 	/* A minimum larger than the maximum (or alone) is the size the repeats fill. */
 	minimum = -1;
-	if (box->style.min_width.unit == CSS_UNIT_PX)
-		minimum = layout_from_px(box->style.min_width.value);
-	if (box->style.min_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
-		minimum = (layout_unit)((float)box->parent->width * box->style.min_width.value / 100.0f);
+	if (box->style->min_width.unit == CSS_UNIT_PX)
+		minimum = layout_from_px(box->style->min_width.value);
+	if (box->style->min_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
+		minimum = (layout_unit)((float)box->parent->width * box->style->min_width.value / 100.0f);
 
 	/* An aspect-ratio carries a pixel minimum height over to a minimum width. */
-	if (!definite_width && box->style.aspect_ratio > 0.0f && box->style.height.unit == CSS_UNIT_AUTO &&
-	    box->style.min_height.unit == CSS_UNIT_PX) {
+	if (!definite_width && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_AUTO &&
+	    box->style->min_height.unit == CSS_UNIT_PX) {
 		layout_unit transferred;
 
-		transferred = (layout_unit)((float)layout_from_px(box->style.min_height.value) * box->style.aspect_ratio);
+		transferred = (layout_unit)((float)layout_from_px(box->style->min_height.value) * box->style->aspect_ratio);
 		if (transferred > minimum)
 			minimum = transferred;
 	}
@@ -310,33 +310,33 @@ grid_expand_repeats(
 		at_least = available < 0 && !box->max_width_hidden;
 		available = minimum;
 	}
-	grid_expand_axis(box->own_columns, &box->style.column_count, &box->style.column_repeat,
+	grid_expand_axis(box->own_columns, &box->style->column_count, &box->style->column_repeat,
 	    available, gap, at_least);
 
 	/* The rows need a definite height. */
 	gap = 0;
 	available = -1;
 	at_least = 0;
-	if (box->style.row_gap.unit == CSS_UNIT_PX)
-		gap = layout_from_px(box->style.row_gap.value);
+	if (box->style->row_gap.unit == CSS_UNIT_PX)
+		gap = layout_from_px(box->style->row_gap.value);
 	frame = 0;
-	if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	/* The maximum and the minimum height, in pixels or a percentage of a height that is known (-1: none). */
 	maximum = -1;
-	if (box->style.max_height.unit == CSS_UNIT_PX)
-		maximum = layout_from_px(box->style.max_height.value);
-	else if (box->style.max_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		maximum = (layout_unit)((float)basis * box->style.max_height.value / 100.0f);
+	if (box->style->max_height.unit == CSS_UNIT_PX)
+		maximum = layout_from_px(box->style->max_height.value);
+	else if (box->style->max_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
+		maximum = (layout_unit)((float)basis * box->style->max_height.value / 100.0f);
 	minimum = -1;
-	if (box->style.min_height.unit == CSS_UNIT_PX)
-		minimum = layout_from_px(box->style.min_height.value);
-	else if (box->style.min_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		minimum = (layout_unit)((float)basis * box->style.min_height.value / 100.0f);
+	if (box->style->min_height.unit == CSS_UNIT_PX)
+		minimum = layout_from_px(box->style->min_height.value);
+	else if (box->style->min_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
+		minimum = (layout_unit)((float)basis * box->style->min_height.value / 100.0f);
 
 	/* A pixel height is held within them; without one the maximum, or the minimum when it is larger or alone, is the room. */
-	if (box->style.height.unit == CSS_UNIT_PX) {
-		available = layout_from_px(box->style.height.value);
+	if (box->style->height.unit == CSS_UNIT_PX) {
+		available = layout_from_px(box->style->height.value);
 		if (maximum >= 0 && available > maximum)
 			available = maximum;
 		if (minimum >= 0 && available < minimum)
@@ -352,7 +352,7 @@ grid_expand_repeats(
 			available = minimum;
 		}
 	}
-	grid_expand_axis(box->own_rows, &box->style.row_count, &box->style.row_repeat,
+	grid_expand_axis(box->own_rows, &box->style->row_count, &box->style->row_repeat,
 	    available, gap, at_least);
 }
 
@@ -368,11 +368,11 @@ grid_parent_height(
 
 	/* A parent with a height in pixels. */
 	parent = box->parent;
-	if (parent != NULL && parent->style.height.unit == CSS_UNIT_PX) {
+	if (parent != NULL && parent->style->height.unit == CSS_UNIT_PX) {
 		frame = 0;
-		if (parent->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (parent->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			frame = parent->border[CSS_TOP] + parent->padding[CSS_TOP] + parent->padding[CSS_BOTTOM] + parent->border[CSS_BOTTOM];
-		*basis = layout_from_px(parent->style.height.value) - frame;
+		*basis = layout_from_px(parent->style->height.value) - frame;
 		if (*basis < 0)
 			*basis = 0;
 		return 1;
@@ -398,13 +398,13 @@ grid_collapse_tracks(
 	int last;
 
 	/* Columns. */
-	if (box->style.column_repeat.fit && box->style.column_repeat.count > 0) {
+	if (box->style->column_repeat.fit && box->style->column_repeat.count > 0) {
 		grid->column_collapsed = calloc((size_t)grid->column_count + 1U, 1U);
 		if (grid->column_collapsed == NULL)
 			return ENOMEM;
-		last = box->style.column_repeat.at +
-		    box->style.column_repeat.length * box->style.column_repeat.count;
-		for (track = box->style.column_repeat.at; track < last && track < grid->column_count; track++)
+		last = box->style->column_repeat.at +
+		    box->style->column_repeat.length * box->style->column_repeat.count;
+		for (track = box->style->column_repeat.at; track < last && track < grid->column_count; track++)
 			grid->column_collapsed[track] = 1;
 		for (index = 0; index < grid->item_count; index++) {
 			item = &grid->items[index];
@@ -415,13 +415,13 @@ grid_collapse_tracks(
 	}
 
 	/* Rows. */
-	if (box->style.row_repeat.fit && box->style.row_repeat.count > 0) {
+	if (box->style->row_repeat.fit && box->style->row_repeat.count > 0) {
 		grid->row_collapsed = calloc((size_t)grid->row_count + 1U, 1U);
 		if (grid->row_collapsed == NULL)
 			return ENOMEM;
-		last = box->style.row_repeat.at +
-		    box->style.row_repeat.length * box->style.row_repeat.count;
-		for (track = box->style.row_repeat.at; track < last && track < grid->row_count; track++)
+		last = box->style->row_repeat.at +
+		    box->style->row_repeat.length * box->style->row_repeat.count;
+		for (track = box->style->row_repeat.at; track < last && track < grid->row_count; track++)
 			grid->row_collapsed[track] = 1;
 		for (index = 0; index < grid->item_count; index++) {
 			item = &grid->items[index];
@@ -658,7 +658,7 @@ layout_grid(
 	memset(&grid, 0, sizeof(grid));
 	error = grid_collect(box, &grid);
 	if (error == 0)
-		error = grid_place(&grid, box->style.grid_auto_flow);
+		error = grid_place(&grid, box->style->grid_auto_flow);
 	if (error == 0)
 		error = grid_collapse_tracks(box, &grid);
 	if (error != 0) {
@@ -689,29 +689,29 @@ layout_grid(
 
 	/* The gaps between the tracks. */
 	column_gap = 0;
-	if (box->style.column_gap.unit == CSS_UNIT_PX)
-		column_gap = layout_from_px(box->style.column_gap.value);
-	if (box->style.column_gap.unit == CSS_UNIT_PERCENT && tree->measuring)
-		column_gap = layout_from_px(box->style.column_gap.offset);
-	else if (box->style.column_gap.unit == CSS_UNIT_PERCENT)
-		column_gap = (layout_unit)((float)box->width * box->style.column_gap.value / 100.0f) +
-		    layout_from_px(box->style.column_gap.offset);
+	if (box->style->column_gap.unit == CSS_UNIT_PX)
+		column_gap = layout_from_px(box->style->column_gap.value);
+	if (box->style->column_gap.unit == CSS_UNIT_PERCENT && tree->measuring)
+		column_gap = layout_from_px(box->style->column_gap.offset);
+	else if (box->style->column_gap.unit == CSS_UNIT_PERCENT)
+		column_gap = (layout_unit)((float)box->width * box->style->column_gap.value / 100.0f) +
+		    layout_from_px(box->style->column_gap.offset);
 	row_gap = 0;
-	if (box->style.row_gap.unit == CSS_UNIT_PX)
-		row_gap = layout_from_px(box->style.row_gap.value);
-	if (box->style.row_gap.unit == CSS_UNIT_PERCENT && box->style.height.unit == CSS_UNIT_PX) {
+	if (box->style->row_gap.unit == CSS_UNIT_PX)
+		row_gap = layout_from_px(box->style->row_gap.value);
+	if (box->style->row_gap.unit == CSS_UNIT_PERCENT && box->style->height.unit == CSS_UNIT_PX) {
 		/* A percentage row gap is of the definite content height. */
-		row_gap = layout_from_px(box->style.height.value);
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		row_gap = layout_from_px(box->style->height.value);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			row_gap -= box->border[CSS_TOP] + box->padding[CSS_TOP] +
 			    box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		if (row_gap < 0)
 			row_gap = 0;
-		row_gap = (layout_unit)((float)row_gap * box->style.row_gap.value / 100.0f) +
-		    layout_from_px(box->style.row_gap.offset);
-	} else if (box->style.row_gap.unit == CSS_UNIT_PERCENT) {
+		row_gap = (layout_unit)((float)row_gap * box->style->row_gap.value / 100.0f) +
+		    layout_from_px(box->style->row_gap.offset);
+	} else if (box->style->row_gap.unit == CSS_UNIT_PERCENT) {
 		/* An indefinite height sizes the rows with the fixed part of the gap alone. */
-		row_gap = layout_from_px(box->style.row_gap.offset);
+		row_gap = layout_from_px(box->style->row_gap.offset);
 	}
 
 	/* An item with a vertical writing mode lays its lines along the row's height. */
@@ -724,20 +724,20 @@ layout_grid(
 		child->item_column_span = item->column_span;
 		child->grid_orthogonal = 0;
 		child->grid_room = -1;
-		if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-		    child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB ||
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+		    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB ||
 		    child->replaced || child->atomic)
 			continue;
 		child->grid_orthogonal = 1;
 		if (item->row_span == 1 &&
-		    grid_row_track(&box->style, item->row)->kind == CSS_TRACK_LENGTH &&
-		    grid_row_track(&box->style, item->row)->size.unit == CSS_UNIT_PX)
-			child->grid_room = layout_from_px(grid_row_track(&box->style, item->row)->size.value);
-		else if (item->row_span == 1 && grid.row_count == 1 && box->style.height.unit == CSS_UNIT_PX &&
-		    grid_row_track(&box->style, item->row)->kind == CSS_TRACK_AUTO) {
+		    grid_row_track(box->style, item->row)->kind == CSS_TRACK_LENGTH &&
+		    grid_row_track(box->style, item->row)->size.unit == CSS_UNIT_PX)
+			child->grid_room = layout_from_px(grid_row_track(box->style, item->row)->size.value);
+		else if (item->row_span == 1 && grid.row_count == 1 && box->style->height.unit == CSS_UNIT_PX &&
+		    grid_row_track(box->style, item->row)->kind == CSS_TRACK_AUTO) {
 			/* The only row, left to stretch in a grid with a height of its own, is as tall as that. */
-			child->grid_room = layout_from_px(box->style.height.value);
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			child->grid_room = layout_from_px(box->style->height.value);
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				child->grid_room -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] +
 				    box->border[CSS_BOTTOM];
 			if (child->grid_room < 0)
@@ -774,9 +774,9 @@ layout_grid(
 	box->grid_content = used;
 	room = box->width - used;
 	/* A safe alignment that would overflow falls back to the start. */
-	grid_distribute((box->style.flex_keywords & 16u) != 0 && room < 0 ? CSS_ALIGN_START : box->style.justify_content,
-	    box->style.direction == CSS_DIRECTION_RTL &&
-	    box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB,
+	grid_distribute((box->style->flex_keywords & 16u) != 0 && room < 0 ? CSS_ALIGN_START : box->style->justify_content,
+	    box->style->direction == CSS_DIRECTION_RTL &&
+	    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB,
 	    room, grid_live_tracks(grid.column_collapsed, grid.column_count), &shift, &distribution);
 	column_gap += distribution;
 
@@ -792,21 +792,21 @@ layout_grid(
 		area_width = column_gap * (layout_unit)(item->column_span - 1);
 		for (position = item->column; position < item->column + item->column_span; position++)
 			area_width += grid.columns[position];
-		justify = item->box->style.justify_self;
+		justify = item->box->style->justify_self;
 		if (justify == CSS_ALIGN_AUTO)
-			justify = box->style.justify_items;
+			justify = box->style->justify_items;
 		if (justify == CSS_ALIGN_NORMAL)
 			justify = grid_normal_starts(item->box) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
-		if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-		    (item->box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+		    (item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
 		    !item->box->grid_orthogonal) ||
-		    item->box->style.min_width.unit == CSS_UNIT_PERCENT ||
-		    item->box->style.max_width.unit == CSS_UNIT_PERCENT ||
-		    (item->box->replaced && (item->box->style.min_width.unit != CSS_UNIT_AUTO ||
-		    item->box->style.max_width.unit != CSS_UNIT_NONE)))
+		    item->box->style->min_width.unit == CSS_UNIT_PERCENT ||
+		    item->box->style->max_width.unit == CSS_UNIT_PERCENT ||
+		    (item->box->replaced && (item->box->style->min_width.unit != CSS_UNIT_AUTO ||
+		    item->box->style->max_width.unit != CSS_UNIT_NONE)))
 			justify = CSS_ALIGN_STRETCH;
-		if (item->box->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO ||
-		    item->box->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		if (item->box->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO ||
+		    item->box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 			justify = CSS_ALIGN_START;
 
 		/* A subgrid in columns is given the columns it spans. */
@@ -821,7 +821,7 @@ layout_grid(
 		/* Percentage heights are of the grid area: its fixed rows' height, or indefinite while the rows are sized. */
 		saved_height = tree->containing_height;
 		saved_definite = tree->containing_height_definite;
-		if (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 			tree->containing_height_definite = grid_fixed_area_height(box, item, row_gap, &tree->containing_height);
 			if (!tree->containing_height_definite && item->box->grid_orthogonal && item->box->grid_room >= 0) {
 				/* An orthogonal item's lines run along the row, which a grid with a height of its own stretches to. */
@@ -833,19 +833,19 @@ layout_grid(
 		}
 
 		/* A subgrid in columns fills the area it spans whatever its width says. */
-		subgrid_width = item->box->style.width;
-		subgrid_min = item->box->style.min_width;
-		subgrid_max = item->box->style.max_width;
+		subgrid_width = item->box->style->width;
+		subgrid_min = item->box->style->min_width;
+		subgrid_max = item->box->style->max_width;
 		if (item->box->subgrid_column_span > 0) {
-			item->box->style.width.unit = CSS_UNIT_AUTO;
-			item->box->style.min_width.unit = CSS_UNIT_AUTO;
-			item->box->style.max_width.unit = CSS_UNIT_NONE;
+			item->box->style->width.unit = CSS_UNIT_AUTO;
+			item->box->style->min_width.unit = CSS_UNIT_AUTO;
+			item->box->style->max_width.unit = CSS_UNIT_NONE;
 			justify = CSS_ALIGN_STRETCH;
 		}
 		error = grid_lay_item(tree, item->box, area_width, justify);
-		item->box->style.width = subgrid_width;
-		item->box->style.min_width = subgrid_min;
-		item->box->style.max_width = subgrid_max;
+		item->box->style->width = subgrid_width;
+		item->box->style->min_width = subgrid_min;
+		item->box->style->max_width = subgrid_max;
 		tree->containing_height = saved_height;
 		tree->containing_height_definite = saved_definite;
 		if (error != 0) {
@@ -858,14 +858,14 @@ layout_grid(
 	grid_size_rows(tree, box, &grid, row_gap);
 
 	/* An item whose height is a percentage of rows that were not fixed contributes to the columns by that height: the columns are resolved once more with the rows the first pass gave. */
-	if (box->grid_row_hint == NULL && tree->measuring == 0 && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	if (box->grid_row_hint == NULL && tree->measuring == 0 && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		size_t again;
 
 		for (again = 0; again < grid.item_count; again++) {
 			item = &grid.items[again];
-			if (item->box->style.width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
-			    (item->box->style.height.unit == CSS_UNIT_PERCENT ||
-			    (item->box->style.height.unit == CSS_UNIT_AUTO && grid_percent_below(item->box, 0))))
+			if (item->box->style->width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
+			    (item->box->style->height.unit == CSS_UNIT_PERCENT ||
+			    (item->box->style->height.unit == CSS_UNIT_AUTO && grid_percent_below(item->box, 0))))
 				break;
 		}
 		if (again < grid.item_count && grid.row_count > 0) {
@@ -889,10 +889,10 @@ layout_grid(
 			grid.rows[position] = -row_gap;
 	}
 	row_shift = 0;
-	if (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    (box->style.height.unit == CSS_UNIT_PX ||
-	    (box->style.height.unit == CSS_UNIT_AUTO &&
-	    (box->style.min_height.unit == CSS_UNIT_PX || box->style.max_height.unit == CSS_UNIT_PX)))) {
+	if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    (box->style->height.unit == CSS_UNIT_PX ||
+	    (box->style->height.unit == CSS_UNIT_AUTO &&
+	    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)))) {
 		frame_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		used = 0;
 		if (grid.row_count > 0)
@@ -901,23 +901,23 @@ layout_grid(
 			used += grid.rows[position];
 		if (grid.row_collapsed != NULL && grid_live_tracks(grid.row_collapsed, grid.row_count) == 0)
 			used = 0;
-		if (box->style.height.unit == CSS_UNIT_PX) {
-			available_height = layout_from_px(box->style.height.value);
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (box->style->height.unit == CSS_UNIT_PX) {
+			available_height = layout_from_px(box->style->height.value);
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				available_height -= frame_height;
 		} else {
 			/* An automatic height is the rows' extent held between the minimum and the maximum. */
 			available_height = used;
-			if (box->style.min_height.unit == CSS_UNIT_PX) {
-				minimum = layout_from_px(box->style.min_height.value);
-				if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (box->style->min_height.unit == CSS_UNIT_PX) {
+				minimum = layout_from_px(box->style->min_height.value);
+				if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					minimum -= frame_height;
 				if (available_height < minimum)
 					available_height = minimum;
 			}
-			if (box->style.max_height.unit == CSS_UNIT_PX) {
-				maximum = layout_from_px(box->style.max_height.value);
-				if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (box->style->max_height.unit == CSS_UNIT_PX) {
+				maximum = layout_from_px(box->style->max_height.value);
+				if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					maximum -= frame_height;
 				if (available_height > maximum)
 					available_height = maximum;
@@ -925,8 +925,8 @@ layout_grid(
 		}
 		if (available_height < 0)
 			available_height = 0;
-		grid_distribute((box->style.flex_keywords & 32u) != 0 && available_height < used ? CSS_ALIGN_START :
-		    box->style.align_content, 0, available_height - used,
+		grid_distribute((box->style->flex_keywords & 32u) != 0 && available_height < used ? CSS_ALIGN_START :
+		    box->style->align_content, 0, available_height - used,
 		    grid_live_tracks(grid.row_collapsed, grid.row_count), &row_shift, &distribution);
 		row_gap += distribution;
 		for (position = 0; grid.row_collapsed != NULL && position < grid.row_count; position++) {
@@ -939,24 +939,24 @@ layout_grid(
 	 * A percentage row gap of an indefinite height sized the rows as zero;
 	 * the items are placed with it resolved against the height that gave.
 	 */
-	if (box->style.row_gap.unit == CSS_UNIT_PERCENT && box->style.height.unit != CSS_UNIT_PX && grid.row_count > 1) {
+	if (box->style->row_gap.unit == CSS_UNIT_PERCENT && box->style->height.unit != CSS_UNIT_PX && grid.row_count > 1) {
 		used = row_gap * (layout_unit)(grid.row_count - 1);
 		for (position = 0; position < grid.row_count; position++)
 			used += grid.rows[position];
 
 		/* A minimum height holds the container taller, and the gap is of that height. */
-		if (box->style.min_height.unit == CSS_UNIT_PX) {
+		if (box->style->min_height.unit == CSS_UNIT_PX) {
 			layout_unit minimum_content;
 
-			minimum_content = layout_from_px(box->style.min_height.value);
-			if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			minimum_content = layout_from_px(box->style->min_height.value);
+			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				minimum_content -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] +
 				    box->border[CSS_BOTTOM];
 			if (used < minimum_content)
 				used = minimum_content;
 		}
-		row_gap = (layout_unit)((float)used * box->style.row_gap.value / 100.0f) +
-		    layout_from_px(box->style.row_gap.offset);
+		row_gap = (layout_unit)((float)used * box->style->row_gap.value / 100.0f) +
+		    layout_from_px(box->style->row_gap.offset);
 		if (row_gap < 0)
 			row_gap = 0;
 	}
@@ -975,8 +975,8 @@ layout_grid(
 		for (position = item->column; position < item->column + item->column_span; position++)
 			area_width += grid.columns[position];
 		x = shift;
-		if (box->style.direction == CSS_DIRECTION_RTL &&
-		    box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		if (box->style->direction == CSS_DIRECTION_RTL &&
+		    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 			for (position = item->column + item->column_span;
 			     position < grid.column_count; position++)
 				x += grid.columns[position] + column_gap;
@@ -991,33 +991,33 @@ layout_grid(
 		for (position = item->row; position < item->row + item->row_span; position++)
 			area_height += grid.rows[position];
 		/* The item's alignment: its align-self, or the container's align-items. */
-		align = grid_in_flow_align(child->style.align_self);
-		if (child->grid_orthogonal && child->style.direction == CSS_DIRECTION_RTL) {
+		align = grid_in_flow_align(child->style->align_self);
+		if (child->grid_orthogonal && child->style->direction == CSS_DIRECTION_RTL) {
 			/* The item's inline axis is vertical and runs from the bottom. */
-			if (child->style.align_self == CSS_ALIGN_SELF_START)
+			if (child->style->align_self == CSS_ALIGN_SELF_START)
 				align = CSS_ALIGN_END;
-			else if (child->style.align_self == CSS_ALIGN_SELF_END)
+			else if (child->style->align_self == CSS_ALIGN_SELF_END)
 				align = CSS_ALIGN_START;
 		}
 		if (align == CSS_ALIGN_AUTO)
-			align = box->style.align_items;
+			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = grid_normal_starts(child) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		/* Definite horizontal rows distribute block-axis auto margins after sizing. */
-		auto_top = child->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO;
-		auto_bottom = child->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
+		auto_top = child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO;
+		auto_bottom = child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
 		auto_block_margin = 0;
-		if ((auto_top || auto_bottom) && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    item->row_span == 1 && item->row < box->style.row_count &&
-		    box->style.rows[item->row].kind == CSS_TRACK_LENGTH) {
-			if (box->style.rows[item->row].size.unit == CSS_UNIT_PX ||
-			    (box->style.rows[item->row].size.unit == CSS_UNIT_PERCENT &&
-			    box->style.height.unit == CSS_UNIT_PX))
+		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    item->row_span == 1 && item->row < box->style->row_count &&
+		    box->style->rows[item->row].kind == CSS_TRACK_LENGTH) {
+			if (box->style->rows[item->row].size.unit == CSS_UNIT_PX ||
+			    (box->style->rows[item->row].size.unit == CSS_UNIT_PERCENT &&
+			    box->style->height.unit == CSS_UNIT_PX))
 				auto_block_margin = 1;
 		}
 		/* Any other row of one item has its final height by now too. */
-		if ((auto_top || auto_bottom) && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB && item->row_span == 1)
+		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && item->row_span == 1)
 			auto_block_margin = 1;
 		if (auto_block_margin)
 			align = CSS_ALIGN_START;
@@ -1063,7 +1063,7 @@ layout_grid(
 
 		/* A stretching item without a height of its own fills the area's height. */
 		frame = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
-		if (align == CSS_ALIGN_STRETCH && child->style.height.unit == CSS_UNIT_AUTO) {
+		if (align == CSS_ALIGN_STRETCH && child->style->height.unit == CSS_UNIT_AUTO) {
 			child->height = area_height - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 			if (child->height < 0)
 				child->height = 0;
@@ -1073,41 +1073,41 @@ layout_grid(
 
 		/* Its place, moved down by the room it leaves when it is at the end or the center. */
 		child->x = x + child->margin[CSS_LEFT];
-		if (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    (child->style.width.unit != CSS_UNIT_AUTO ||
-		    ((child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
-		    child->style.min_width.unit != CSS_UNIT_PERCENT &&
-		    child->style.max_width.unit != CSS_UNIT_PERCENT &&
-		    (!child->replaced || (child->style.min_width.unit == CSS_UNIT_AUTO && child->style.max_width.unit == CSS_UNIT_NONE)) &&
-		    child->style.margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
-		    child->style.margin[CSS_RIGHT].unit != CSS_UNIT_AUTO))) {
-			justify = child->style.justify_self;
+		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    (child->style->width.unit != CSS_UNIT_AUTO ||
+		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
+		    child->style->min_width.unit != CSS_UNIT_PERCENT &&
+		    child->style->max_width.unit != CSS_UNIT_PERCENT &&
+		    (!child->replaced || (child->style->min_width.unit == CSS_UNIT_AUTO && child->style->max_width.unit == CSS_UNIT_NONE)) &&
+		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
+		    child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO))) {
+			justify = child->style->justify_self;
 			if (justify == CSS_ALIGN_AUTO)
-				justify = box->style.justify_items;
+				justify = box->style->justify_items;
 			if (justify == CSS_ALIGN_NORMAL)
 				justify = grid_normal_starts(child) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 			if (justify == CSS_ALIGN_STRETCH)
 				justify = CSS_ALIGN_START;
 			if (justify == CSS_ALIGN_SELF_START && child->grid_orthogonal)
-				justify = child->style.writing_mode == CSS_WRITING_VERTICAL_RL ?
+				justify = child->style->writing_mode == CSS_WRITING_VERTICAL_RL ?
 				    CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
 			else if (justify == CSS_ALIGN_SELF_END && child->grid_orthogonal)
-				justify = child->style.writing_mode == CSS_WRITING_VERTICAL_RL ?
+				justify = child->style->writing_mode == CSS_WRITING_VERTICAL_RL ?
 				    CSS_ALIGN_LEFT : CSS_ALIGN_RIGHT;
 			if (justify == CSS_ALIGN_SELF_START)
-				justify = child->style.direction == CSS_DIRECTION_RTL ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
+				justify = child->style->direction == CSS_DIRECTION_RTL ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
 			if (justify == CSS_ALIGN_SELF_END)
-				justify = child->style.direction == CSS_DIRECTION_RTL ? CSS_ALIGN_LEFT : CSS_ALIGN_RIGHT;
+				justify = child->style->direction == CSS_DIRECTION_RTL ? CSS_ALIGN_LEFT : CSS_ALIGN_RIGHT;
 			outer_width = child->margin[CSS_LEFT] + child->border[CSS_LEFT] +
 			    child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
 			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT];
 			/* An item wider than its area is aligned truly (it overflows on the end side) unless safe is asked for. */
-			justify_safe = (child->style.justify_self != CSS_ALIGN_AUTO ?
-			    (child->style.flex_keywords & 0x1000u) : (box->style.flex_keywords & 0x2000u)) != 0;
+			justify_safe = (child->style->justify_self != CSS_ALIGN_AUTO ?
+			    (child->style->flex_keywords & 0x1000u) : (box->style->flex_keywords & 0x2000u)) != 0;
 			if ((area_width > outer_width || !justify_safe) &&
 			    (justify == CSS_ALIGN_RIGHT ||
-			    (justify == CSS_ALIGN_END && box->style.direction == CSS_DIRECTION_LTR) ||
-			    (justify == CSS_ALIGN_START && box->style.direction == CSS_DIRECTION_RTL)))
+			    (justify == CSS_ALIGN_END && box->style->direction == CSS_DIRECTION_LTR) ||
+			    (justify == CSS_ALIGN_START && box->style->direction == CSS_DIRECTION_RTL)))
 				child->x += area_width - outer_width;
 			if ((area_width > outer_width || !justify_safe) && justify == CSS_ALIGN_CENTER)
 				child->x += (area_width - outer_width) / 2;
@@ -1150,8 +1150,8 @@ layout_grid(
 				child->y += area_height - last_below - baseline;
 		}
 		outer = grid_outer_height(child);
-		align_safe = (child->style.align_self != CSS_ALIGN_AUTO ?
-		    (child->style.flex_keywords & 128u) : (box->style.flex_keywords & 64u)) != 0;
+		align_safe = (child->style->align_self != CSS_ALIGN_AUTO ?
+		    (child->style->flex_keywords & 128u) : (box->style->flex_keywords & 64u)) != 0;
 		if (align == CSS_ALIGN_END && (area_height > outer || !align_safe))
 			child->y += area_height - outer;
 		if (align == CSS_ALIGN_CENTER && (area_height > outer || !align_safe))
@@ -1159,8 +1159,8 @@ layout_grid(
 	}
 
 	/* The boxes out of the flow deeper in the grid items that the grid contains are placed in their areas too (the items have their places now). */
-	if (box->style.position != CSS_POSITION_STATIC && box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    (box->style.direction == CSS_DIRECTION_LTR || box->style.direction == CSS_DIRECTION_RTL))
+	if (box->style->position != CSS_POSITION_STATIC && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    (box->style->direction == CSS_DIRECTION_LTR || box->style->direction == CSS_DIRECTION_RTL))
 		grid_abspos_deeper(box, box, &grid, column_gap, row_gap, shift, row_shift, 0, 0, 0);
 
 	/* The container's content height: its rows and the gaps between them. */
@@ -1205,7 +1205,7 @@ grid_save_used_tracks(
 		return 0;
 
 	/* Vertical resolved values require their own logical-axis snapshot in a later partial scope. */
-	if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
 	/* Empty-grid algorithm placeholders are not real implicit tracks. */
@@ -1213,11 +1213,11 @@ grid_save_used_tracks(
 	row_count = grid->row_count;
 	if (grid->item_count == 0) {
 		/* Explicit tracks remain real even when no item occupies them. */
-		if (box->style.column_count == 0)
+		if (box->style->column_count == 0)
 			column_count = 0;
 
 		/* The independent row axis can also have no explicit or implicit track. */
-		if (box->style.row_count == 0)
+		if (box->style->row_count == 0)
 			row_count = 0;
 	}
 
@@ -1325,15 +1325,15 @@ grid_vertical_auto(
 
 	/* Leaves other Grid forms to the existing layout path. */
 	*handled = 0;
-	if (box->style.display != CSS_DISPLAY_INLINE_GRID ||
-	    (box->style.writing_mode != CSS_WRITING_VERTICAL_LR &&
-	    box->style.writing_mode != CSS_WRITING_VERTICAL_RL) ||
-	    box->style.direction != CSS_DIRECTION_LTR ||
-	    box->style.width.unit != CSS_UNIT_PX ||
-	    box->style.height.unit != CSS_UNIT_PX ||
-	    box->style.box_sizing != CSS_BOX_SIZING_CONTENT ||
-	    box->style.column_count != 0 || box->style.row_count != 0 ||
-	    box->style.column_gap.value != 0 || box->style.row_gap.value != 0)
+	if (box->style->display != CSS_DISPLAY_INLINE_GRID ||
+	    (box->style->writing_mode != CSS_WRITING_VERTICAL_LR &&
+	    box->style->writing_mode != CSS_WRITING_VERTICAL_RL) ||
+	    box->style->direction != CSS_DIRECTION_LTR ||
+	    box->style->width.unit != CSS_UNIT_PX ||
+	    box->style->height.unit != CSS_UNIT_PX ||
+	    box->style->box_sizing != CSS_BOX_SIZING_CONTENT ||
+	    box->style->column_count != 0 || box->style->row_count != 0 ||
+	    box->style->column_gap.value != 0 || box->style->row_gap.value != 0)
 		return 0;
 
 	/* Padding and borders require a separate content-box mapping. */
@@ -1345,18 +1345,18 @@ grid_vertical_auto(
 	/* Every item must use the bounded text and box model. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || child->replaced ||
-		    (child->style.writing_mode != box->style.writing_mode &&
-		    child->style.writing_mode != CSS_WRITING_HORIZONTAL_TB) ||
-		    child->style.width.unit != CSS_UNIT_AUTO ||
-		    child->style.height.unit != CSS_UNIT_AUTO)
+		    (child->style->writing_mode != box->style->writing_mode &&
+		    child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) ||
+		    child->style->width.unit != CSS_UNIT_AUTO ||
+		    child->style->height.unit != CSS_UNIT_AUTO)
 			return 0;
 
 		/* The measured path uses one unwrapped sideways Latin text run. */
 		text_box = child->first_child;
 		if (text_box == NULL || text_box->kind != LAYOUT_TEXT ||
 		    text_box->next != NULL ||
-		    (child->style.writing_mode == box->style.writing_mode &&
-		    child->style.text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT))
+		    (child->style->writing_mode == box->style->writing_mode &&
+		    child->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT))
 			return 0;
 
 		/* Other scripts need upright glyph metrics and shaping. */
@@ -1367,11 +1367,11 @@ grid_vertical_auto(
 
 		/* The physical frame and margins must have definite nonnegative sizes. */
 		layout_box_model(child, 0);
-		if (child->style.box_sizing != CSS_BOX_SIZING_CONTENT)
+		if (child->style->box_sizing != CSS_BOX_SIZING_CONTENT)
 			return 0;
 		for (side = 0; side < 4; side++) {
-			if (child->style.margin[side].unit != CSS_UNIT_PX ||
-			    child->style.padding[side].unit != CSS_UNIT_PX ||
+			if (child->style->margin[side].unit != CSS_UNIT_PX ||
+			    child->style->padding[side].unit != CSS_UNIT_PX ||
 			    child->margin[side] < 0 || child->border[side] < 0 ||
 			    child->padding[side] < 0)
 				return 0;
@@ -1387,7 +1387,7 @@ grid_vertical_auto(
 	}
 
 	/* Resolves each explicit line against the two implicit auto tracks. */
-	error = grid_place(&grid, box->style.grid_auto_flow);
+	error = grid_place(&grid, box->style->grid_auto_flow);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
@@ -1401,12 +1401,12 @@ grid_vertical_auto(
 
 	/* Every implicit track must have the default auto sizing function. */
 	for (cell = 0; cell < 2; cell++) {
-		track = grid_column_track(&box->style, cell);
+		track = grid_column_track(box->style, cell);
 		if (track->kind != CSS_TRACK_AUTO) {
 			grid_release(&grid);
 			return 0;
 		}
-		track = grid_row_track(&box->style, cell);
+		track = grid_row_track(box->style, cell);
 		if (track->kind != CSS_TRACK_AUTO) {
 			grid_release(&grid);
 			return 0;
@@ -1432,14 +1432,14 @@ grid_vertical_auto(
 
 		/* The bounded painter and placement handle only start and stretch. */
 		child = placed->box;
-		align = grid_in_flow_align(child->style.align_self);
+		align = grid_in_flow_align(child->style->align_self);
 		if (align == CSS_ALIGN_AUTO)
-			align = box->style.align_items;
+			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = CSS_ALIGN_STRETCH;
-		justify = child->style.justify_self;
+		justify = child->style->justify_self;
 		if (justify == CSS_ALIGN_AUTO)
-			justify = box->style.justify_items;
+			justify = box->style->justify_items;
 		if (justify == CSS_ALIGN_NORMAL)
 			justify = CSS_ALIGN_STRETCH;
 		if ((align != CSS_ALIGN_START && align != CSS_ALIGN_STRETCH) ||
@@ -1457,29 +1457,29 @@ grid_vertical_auto(
 	for (index = 0; index < grid.item_count; index++) {
 		placed = &grid.items[index];
 		child = placed->box;
-		saved_height = child->style.height;
+		saved_height = child->style->height;
 
 		/* A definite inline room gives a vertical text run its physical line width. */
-		if (child->style.writing_mode == box->style.writing_mode) {
-			child->style.height.unit = CSS_UNIT_PX;
-			content_height = layout_from_px(box->style.height.value) -
+		if (child->style->writing_mode == box->style->writing_mode) {
+			child->style->height.unit = CSS_UNIT_PX;
+			content_height = layout_from_px(box->style->height.value) -
 			    child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] -
 			    child->border[CSS_TOP] - child->border[CSS_BOTTOM] -
 			    child->padding[CSS_TOP] - child->padding[CSS_BOTTOM];
 			if (content_height < 0)
 				content_height = 0;
-			child->style.height.value = layout_to_px(content_height);
-			child->style.height.offset = 0;
+			child->style->height.value = layout_to_px(content_height);
+			child->style->height.offset = 0;
 			child->max_content_known = 0;
 		}
 		error = layout_max_content(tree, child, &width);
-		child->style.height = saved_height;
+		child->style->height = saved_height;
 		if (error != 0) {
 			grid_release(&grid);
 			return error;
 		}
 		height = child->height;
-		if (child->style.writing_mode == box->style.writing_mode) {
+		if (child->style->writing_mode == box->style->writing_mode) {
 			height = 0;
 
 			/* The last glyph of each line gives its natural inline advance. */
@@ -1511,12 +1511,12 @@ grid_vertical_auto(
 		rows[0] += remaining / 2;
 		rows[1] += remaining - remaining / 2;
 	}
-	remaining = layout_from_px(box->style.height.value) - columns[0] - columns[1];
+	remaining = layout_from_px(box->style->height.value) - columns[0] - columns[1];
 	if (remaining > 0) {
 		columns[0] += remaining / 2;
 		columns[1] += remaining - remaining / 2;
 	}
-	box->height = layout_from_px(box->style.height.value);
+	box->height = layout_from_px(box->style->height.value);
 	box->grid_content = rows[0] + rows[1];
 
 	/* Lay each item out in its physical row width and column height. */
@@ -1525,39 +1525,39 @@ grid_vertical_auto(
 		child = placed->box;
 		area_width = rows[placed->row];
 		area_height = columns[placed->column];
-		align = grid_in_flow_align(child->style.align_self);
+		align = grid_in_flow_align(child->style->align_self);
 		if (align == CSS_ALIGN_AUTO)
-			align = box->style.align_items;
+			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = CSS_ALIGN_STRETCH;
-		justify = child->style.justify_self;
+		justify = child->style->justify_self;
 		if (justify == CSS_ALIGN_AUTO)
-			justify = box->style.justify_items;
+			justify = box->style->justify_items;
 		if (justify == CSS_ALIGN_NORMAL)
 			justify = CSS_ALIGN_STRETCH;
-		saved_height = child->style.height;
-		if (child->style.writing_mode == box->style.writing_mode) {
-			child->style.height.unit = CSS_UNIT_PX;
+		saved_height = child->style->height;
+		if (child->style->writing_mode == box->style->writing_mode) {
+			child->style->height.unit = CSS_UNIT_PX;
 			content_height = area_height - child->margin[CSS_TOP] -
 			    child->margin[CSS_BOTTOM] - child->border[CSS_TOP] -
 			    child->border[CSS_BOTTOM] - child->padding[CSS_TOP] -
 			    child->padding[CSS_BOTTOM];
 			if (content_height < 0)
 				content_height = 0;
-			child->style.height.value = layout_to_px(content_height);
-			child->style.height.offset = 0;
+			child->style->height.value = layout_to_px(content_height);
+			child->style->height.offset = 0;
 		}
 		error = grid_lay_item(tree, child, area_width, align);
-		if (error == 0 && child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		if (error == 0 && child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 			error = grid_relay_item(tree, child, area_width, area_height, justify);
-		child->style.height = saved_height;
+		child->style->height = saved_height;
 		if (error != 0) {
 			grid_release(&grid);
 			return error;
 		}
-		if (child->style.writing_mode == box->style.writing_mode && justify == CSS_ALIGN_START)
+		if (child->style->writing_mode == box->style->writing_mode && justify == CSS_ALIGN_START)
 			child->height = natural_height[index];
-		if (box->style.writing_mode == CSS_WRITING_VERTICAL_RL) {
+		if (box->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
 			/* The row's block-start edge is on the physical right. */
 			child->x = box->width - (placed->row == 0 ? 0 : rows[0]) -
 			    child->margin[CSS_RIGHT] - child->border[CSS_LEFT] -
@@ -1601,46 +1601,46 @@ grid_vertical_fixed(
 
 	/* Other writing modes and Grid forms retain their existing layout path. */
 	*handled = 0;
-	if ((box->style.writing_mode != CSS_WRITING_VERTICAL_LR &&
-	    box->style.writing_mode != CSS_WRITING_VERTICAL_RL) ||
-	    box->style.direction != CSS_DIRECTION_LTR ||
-	    box->style.display != CSS_DISPLAY_INLINE_GRID ||
-	    box->style.height.unit != CSS_UNIT_AUTO ||
-	    box->style.column_count == 0 || box->style.row_count == 0 ||
-	    box->style.column_gap.value != 0 || box->style.row_gap.value != 0)
+	if ((box->style->writing_mode != CSS_WRITING_VERTICAL_LR &&
+	    box->style->writing_mode != CSS_WRITING_VERTICAL_RL) ||
+	    box->style->direction != CSS_DIRECTION_LTR ||
+	    box->style->display != CSS_DISPLAY_INLINE_GRID ||
+	    box->style->height.unit != CSS_UNIT_AUTO ||
+	    box->style->column_count == 0 || box->style->row_count == 0 ||
+	    box->style->column_gap.value != 0 || box->style->row_gap.value != 0)
 		return 0;
 
 	/* The explicit tracks must have definite pixel sizes. */
-	for (column = 0; column < box->style.column_count; column++) {
-		if (box->style.columns[column].kind != CSS_TRACK_LENGTH ||
-		    box->style.columns[column].size.unit != CSS_UNIT_PX)
+	for (column = 0; column < box->style->column_count; column++) {
+		if (box->style->columns[column].kind != CSS_TRACK_LENGTH ||
+		    box->style->columns[column].size.unit != CSS_UNIT_PX)
 			return 0;
 	}
-	for (row = 0; row < box->style.row_count; row++) {
-		if (box->style.rows[row].kind != CSS_TRACK_LENGTH ||
-		    box->style.rows[row].size.unit != CSS_UNIT_PX)
+	for (row = 0; row < box->style->row_count; row++) {
+		if (box->style->rows[row].kind != CSS_TRACK_LENGTH ||
+		    box->style->rows[row].size.unit != CSS_UNIT_PX)
 			return 0;
 	}
 
 	/* An inline grid can be laid out again at its shrink-to-fit physical width. */
 	area_width = 0;
-	for (row = 0; row < box->style.row_count; row++)
-		area_width += layout_from_px(box->style.rows[row].size.value);
-	if (box->style.width.unit != CSS_UNIT_AUTO &&
-	    (box->style.width.unit != CSS_UNIT_PX ||
-	    layout_from_px(box->style.width.value) != area_width))
+	for (row = 0; row < box->style->row_count; row++)
+		area_width += layout_from_px(box->style->rows[row].size.value);
+	if (box->style->width.unit != CSS_UNIT_AUTO &&
+	    (box->style->width.unit != CSS_UNIT_PX ||
+	    layout_from_px(box->style->width.value) != area_width))
 		return 0;
 
 	/* Out-of-flow or separately sized children still use the established path. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || child->replaced ||
-		    (child->style.writing_mode != box->style.writing_mode &&
-		    child->style.writing_mode != CSS_WRITING_HORIZONTAL_TB) ||
-		    child->style.width.unit != CSS_UNIT_AUTO ||
-		    child->style.height.unit != CSS_UNIT_AUTO)
+		    (child->style->writing_mode != box->style->writing_mode &&
+		    child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) ||
+		    child->style->width.unit != CSS_UNIT_AUTO ||
+		    child->style->height.unit != CSS_UNIT_AUTO)
 			return 0;
 		for (side = 0; side < 4; side++) {
-			if (child->style.margin[side].unit == CSS_UNIT_AUTO)
+			if (child->style->margin[side].unit == CSS_UNIT_AUTO)
 				return 0;
 		}
 	}
@@ -1649,13 +1649,13 @@ grid_vertical_fixed(
 	memset(&grid, 0, sizeof(grid));
 	error = grid_collect(box, &grid);
 	if (error == 0)
-		error = grid_place(&grid, box->style.grid_auto_flow);
+		error = grid_place(&grid, box->style->grid_auto_flow);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
 	}
-	if (grid.column_count != box->style.column_count ||
-	    grid.row_count != box->style.row_count) {
+	if (grid.column_count != box->style->column_count ||
+	    grid.row_count != box->style->row_count) {
 		grid_release(&grid);
 		return 0;
 	}
@@ -1668,14 +1668,14 @@ grid_vertical_fixed(
 			return 0;
 		}
 		child = placed->box;
-		align = grid_in_flow_align(child->style.align_self);
+		align = grid_in_flow_align(child->style->align_self);
 		if (align == CSS_ALIGN_AUTO)
-			align = box->style.align_items;
+			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = CSS_ALIGN_STRETCH;
-		justify = child->style.justify_self;
+		justify = child->style->justify_self;
 		if (justify == CSS_ALIGN_AUTO)
-			justify = box->style.justify_items;
+			justify = box->style->justify_items;
 		if (justify == CSS_ALIGN_NORMAL)
 			justify = CSS_ALIGN_STRETCH;
 		if ((align != CSS_ALIGN_START && align != CSS_ALIGN_STRETCH) ||
@@ -1688,10 +1688,10 @@ grid_vertical_fixed(
 	/* Columns advance downwards; rows advance in the writing mode's block direction. */
 	columns[0] = 0;
 	for (column = 0; column < grid.column_count; column++)
-		columns[column + 1] = columns[column] + layout_from_px(box->style.columns[column].size.value);
+		columns[column + 1] = columns[column] + layout_from_px(box->style->columns[column].size.value);
 	rows[0] = 0;
 	for (row = 0; row < grid.row_count; row++)
-		rows[row + 1] = rows[row] + layout_from_px(box->style.rows[row].size.value);
+		rows[row + 1] = rows[row] + layout_from_px(box->style->rows[row].size.value);
 	box->width = rows[grid.row_count];
 	box->height = columns[grid.column_count];
 	box->grid_content = box->width;
@@ -1702,14 +1702,14 @@ grid_vertical_fixed(
 		child = placed->box;
 		area_width = rows[placed->row + 1] - rows[placed->row];
 		area_height = columns[placed->column + 1] - columns[placed->column];
-		align = grid_in_flow_align(child->style.align_self);
+		align = grid_in_flow_align(child->style->align_self);
 		if (align == CSS_ALIGN_AUTO)
-			align = box->style.align_items;
+			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = CSS_ALIGN_STRETCH;
-		justify = child->style.justify_self;
+		justify = child->style->justify_self;
 		if (justify == CSS_ALIGN_AUTO)
-			justify = box->style.justify_items;
+			justify = box->style->justify_items;
 		if (justify == CSS_ALIGN_NORMAL)
 			justify = CSS_ALIGN_STRETCH;
 		error = grid_lay_item(tree, child, area_width, align);
@@ -1722,7 +1722,7 @@ grid_vertical_fixed(
 			grid_release(&grid);
 			return error;
 		}
-		if (box->style.writing_mode == CSS_WRITING_VERTICAL_RL) {
+		if (box->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
 			/* The row's block-start edge is on the physical right. */
 			child->x = box->width - rows[placed->row] - child->margin[CSS_RIGHT] -
 			    child->border[CSS_LEFT] - child->padding[CSS_LEFT] - child->width -
@@ -1763,12 +1763,12 @@ grid_collect(
 		return ENOMEM;
 
 	/* The columns and rows of the explicit grid: the templates', or the areas' when they have more. */
-	grid->column_count = box->style.column_count;
-	grid->row_count = box->style.row_count;
-	if (box->style.areas != NULL && box->style.areas->columns > grid->column_count)
-		grid->column_count = box->style.areas->columns;
-	if (box->style.areas != NULL && box->style.areas->rows > grid->row_count)
-		grid->row_count = box->style.areas->rows;
+	grid->column_count = box->style->column_count;
+	grid->row_count = box->style->row_count;
+	if (box->style->areas != NULL && box->style->areas->columns > grid->column_count)
+		grid->column_count = box->style->areas->columns;
+	if (box->style->areas != NULL && box->style->areas->rows > grid->row_count)
+		grid->row_count = box->style->areas->rows;
 
 	/* Each child, its places resolved against the explicit grid. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -1776,8 +1776,8 @@ grid_collect(
 			continue;
 		item = &grid->items[grid->item_count];
 		item->box = child;
-		grid_resolve(&child->style.grid_column, grid->column_count, &item->column, &item->column_span);
-		grid_resolve(&child->style.grid_row, grid->row_count, &item->row, &item->row_span);
+		grid_resolve(&child->style->grid_column, grid->column_count, &item->column, &item->column_span);
+		grid_resolve(&child->style->grid_row, grid->row_count, &item->row, &item->row_span);
 		grid->item_count++;
 	}
 
@@ -1788,7 +1788,7 @@ grid_collect(
 
 		moving = grid->items[index];
 		place = index;
-		while (place > 0 && grid->items[place - 1U].box->style.order > moving.box->style.order) {
+		while (place > 0 && grid->items[place - 1U].box->style->order > moving.box->style->order) {
 			grid->items[place] = grid->items[place - 1U];
 			place--;
 		}
@@ -1876,17 +1876,17 @@ grid_static_vertical_start(
 	int horizontal_child;
 
 	/* Only fixed two-by-two LTR tracks have this definite physical mapping. */
-	if (box->style.position != CSS_POSITION_RELATIVE ||
-	    box->style.display != CSS_DISPLAY_INLINE_GRID ||
-	    box->style.direction != CSS_DIRECTION_LTR ||
-	    box->style.column_count != 2 || box->style.row_count != 2 ||
-	    box->style.column_gap.value != 0 || box->style.row_gap.value != 0)
+	if (box->style->position != CSS_POSITION_RELATIVE ||
+	    box->style->display != CSS_DISPLAY_INLINE_GRID ||
+	    box->style->direction != CSS_DIRECTION_LTR ||
+	    box->style->column_count != 2 || box->style->row_count != 2 ||
+	    box->style->column_gap.value != 0 || box->style->row_gap.value != 0)
 		return;
 	for (index = 0; index < 2; index++) {
-		if (box->style.columns[index].kind != CSS_TRACK_LENGTH ||
-		    box->style.columns[index].size.unit != CSS_UNIT_PX ||
-		    box->style.rows[index].kind != CSS_TRACK_LENGTH ||
-		    box->style.rows[index].size.unit != CSS_UNIT_PX)
+		if (box->style->columns[index].kind != CSS_TRACK_LENGTH ||
+		    box->style->columns[index].size.unit != CSS_UNIT_PX ||
+		    box->style->rows[index].kind != CSS_TRACK_LENGTH ||
+		    box->style->rows[index].size.unit != CSS_UNIT_PX)
 			return;
 	}
 	framed = 0;
@@ -1894,85 +1894,85 @@ grid_static_vertical_start(
 		if (box->border[index] != 0 || box->padding[index] != 0)
 			framed = 1;
 	}
-	width = layout_from_px(box->style.rows[0].size.value + box->style.rows[1].size.value);
+	width = layout_from_px(box->style->rows[0].size.value + box->style->rows[1].size.value);
 	if (box->width != width)
 		return;
 
 	/* Absolute children keep their sizing and are positioned after Grid layout. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style.position != CSS_POSITION_ABSOLUTE ||
-		    child->style.width.unit != CSS_UNIT_AUTO ||
-		    child->style.height.unit != CSS_UNIT_AUTO)
+		if (child->style->position != CSS_POSITION_ABSOLUTE ||
+		    child->style->width.unit != CSS_UNIT_AUTO ||
+		    child->style->height.unit != CSS_UNIT_AUTO)
 			continue;
 		horizontal_child = !framed &&
-		    child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    ((child->style.direction == CSS_DIRECTION_LTR &&
-		    child->style.grid_row.start == 1 &&
-		    child->style.grid_row.end == 2 &&
-		    child->style.offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
-		    child->style.offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO &&
-		    ((child->style.grid_column.start == 1 &&
-		    child->style.grid_column.end == 2 &&
-		    child->style.offset[CSS_LEFT].unit == CSS_UNIT_PX &&
-		    child->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO) ||
-		    (child->style.grid_column.start == 2 &&
-		    child->style.grid_column.end == 3 &&
-		    child->style.offset[CSS_LEFT].unit == CSS_UNIT_AUTO &&
-		    child->style.offset[CSS_RIGHT].unit == CSS_UNIT_PX))) ||
-		    (child->style.direction == CSS_DIRECTION_RTL &&
-		    child->style.grid_row.start == 2 &&
-		    child->style.grid_row.end == 3 &&
-		    child->style.offset[CSS_TOP].unit == CSS_UNIT_PX &&
-		    child->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO &&
-		    child->style.offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO &&
-		    ((box->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-		    child->style.grid_column.start == 1 &&
-		    child->style.grid_column.end == 2 &&
-		    child->style.offset[CSS_LEFT].unit == CSS_UNIT_AUTO) ||
-		    (box->style.writing_mode == CSS_WRITING_VERTICAL_LR &&
-		    child->style.grid_column.start == 2 &&
-		    child->style.grid_column.end == 3 &&
-		    child->style.offset[CSS_LEFT].unit == CSS_UNIT_PX))));
+		    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    ((child->style->direction == CSS_DIRECTION_LTR &&
+		    child->style->grid_row.start == 1 &&
+		    child->style->grid_row.end == 2 &&
+		    child->style->offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
+		    child->style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO &&
+		    ((child->style->grid_column.start == 1 &&
+		    child->style->grid_column.end == 2 &&
+		    child->style->offset[CSS_LEFT].unit == CSS_UNIT_PX &&
+		    child->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO) ||
+		    (child->style->grid_column.start == 2 &&
+		    child->style->grid_column.end == 3 &&
+		    child->style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO &&
+		    child->style->offset[CSS_RIGHT].unit == CSS_UNIT_PX))) ||
+		    (child->style->direction == CSS_DIRECTION_RTL &&
+		    child->style->grid_row.start == 2 &&
+		    child->style->grid_row.end == 3 &&
+		    child->style->offset[CSS_TOP].unit == CSS_UNIT_PX &&
+		    child->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO &&
+		    child->style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO &&
+		    ((box->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+		    child->style->grid_column.start == 1 &&
+		    child->style->grid_column.end == 2 &&
+		    child->style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO) ||
+		    (box->style->writing_mode == CSS_WRITING_VERTICAL_LR &&
+		    child->style->grid_column.start == 2 &&
+		    child->style->grid_column.end == 3 &&
+		    child->style->offset[CSS_LEFT].unit == CSS_UNIT_PX))));
 		/* These horizontal children have no frame in this bounded mapping. */
 		for (index = 0; horizontal_child && index < 4; index++) {
 			if (child->border[index] != 0 || child->padding[index] != 0)
 				horizontal_child = 0;
 		}
-		if (child->style.writing_mode != box->style.writing_mode &&
+		if (child->style->writing_mode != box->style->writing_mode &&
 		    !horizontal_child &&
-		    !(((box->style.writing_mode == CSS_WRITING_VERTICAL_LR &&
-		    child->style.writing_mode == CSS_WRITING_VERTICAL_RL) ||
-		    (box->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-		    child->style.writing_mode == CSS_WRITING_VERTICAL_LR)) &&
-		    child->style.direction == CSS_DIRECTION_LTR))
+		    !(((box->style->writing_mode == CSS_WRITING_VERTICAL_LR &&
+		    child->style->writing_mode == CSS_WRITING_VERTICAL_RL) ||
+		    (box->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+		    child->style->writing_mode == CSS_WRITING_VERTICAL_LR)) &&
+		    child->style->direction == CSS_DIRECTION_LTR))
 			continue;
 		/* Explicit insets still use the same definite Grid area. */
-		grid_resolve(&child->style.grid_column, 2, &column, &column_span);
-		grid_resolve(&child->style.grid_row, 2, &row, &row_span);
+		grid_resolve(&child->style->grid_column, 2, &column, &column_span);
+		grid_resolve(&child->style->grid_row, 2, &row, &row_span);
 		if (column < 0 || column >= 2 || row < 0 || row >= 2 ||
 		    column_span != 1 || row_span != 1)
 			continue;
 		for (index = 0; index < 4; index++) {
-			if (child->style.offset[index].unit != CSS_UNIT_AUTO)
+			if (child->style->offset[index].unit != CSS_UNIT_AUTO)
 				break;
 		}
-		if (index != 4 && child->style.grid_column.start > 0 &&
-		    child->style.grid_column.end > 0 &&
-		    child->style.grid_row.start > 0 &&
-		    child->style.grid_row.end > 0)
+		if (index != 4 && child->style->grid_column.start > 0 &&
+		    child->style->grid_column.end > 0 &&
+		    child->style->grid_row.start > 0 &&
+		    child->style->grid_row.end > 0)
 			child->static_grid_area = 1;
 		if (framed && index == 4 &&
-		    (child->style.writing_mode != box->style.writing_mode ||
-		    child->style.direction != CSS_DIRECTION_LTR))
+		    (child->style->writing_mode != box->style->writing_mode ||
+		    child->style->direction != CSS_DIRECTION_LTR))
 			continue;
 		if (framed && index != 4 && !child->static_grid_area)
 			continue;
-		align = child->style.align_self;
+		align = child->style->align_self;
 		if (align == CSS_ALIGN_AUTO)
-			align = box->style.align_items;
-		justify = child->style.justify_self;
+			align = box->style->align_items;
+		justify = child->style->justify_self;
 		if (justify == CSS_ALIGN_AUTO)
-			justify = box->style.justify_items;
+			justify = box->style->justify_items;
 		/* Invalid align-self:left/right falls back to normal, the static start edge. */
 		if (align == CSS_ALIGN_NORMAL)
 			align = CSS_ALIGN_START;
@@ -1989,9 +1989,9 @@ grid_static_vertical_start(
 			continue;
 
 		/* Logical columns descend; logical rows go right or left. */
-		y = column == 0 ? 0 : layout_from_px(box->style.columns[0].size.value);
-		x = row == 0 ? 0 : layout_from_px(box->style.rows[0].size.value);
-		if (box->style.writing_mode == CSS_WRITING_VERTICAL_RL) {
+		y = column == 0 ? 0 : layout_from_px(box->style->columns[0].size.value);
+		x = row == 0 ? 0 : layout_from_px(box->style->rows[0].size.value);
+		if (box->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
 			child->static_x = box->width - x;
 			child->static_x_from_right = 1;
 		} else {
@@ -1999,27 +1999,27 @@ grid_static_vertical_start(
 		}
 		child->static_y = y;
 		if (align == CSS_ALIGN_SELF_START)
-			child->static_x_align = child->style.writing_mode ==
+			child->static_x_align = child->style->writing_mode ==
 			    CSS_WRITING_VERTICAL_RL ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
 		else if (align == CSS_ALIGN_SELF_END)
-			child->static_x_align = child->style.writing_mode ==
+			child->static_x_align = child->style->writing_mode ==
 			    CSS_WRITING_VERTICAL_RL ? CSS_ALIGN_LEFT : CSS_ALIGN_RIGHT;
 		else
 			child->static_x_align = align;
-		child->static_x_area_width = layout_from_px(box->style.rows[row].size.value);
+		child->static_x_area_width = layout_from_px(box->style->rows[row].size.value);
 		child->static_x_align_from_right =
 		    child->static_x_align == CSS_ALIGN_RIGHT ||
 		    (child->static_x_align == CSS_ALIGN_END &&
-		    box->style.writing_mode == CSS_WRITING_VERTICAL_LR);
+		    box->style->writing_mode == CSS_WRITING_VERTICAL_LR);
 		child->static_y_align =
-		    (child->style.direction == CSS_DIRECTION_RTL &&
+		    (child->style->direction == CSS_DIRECTION_RTL &&
 		    justify == CSS_ALIGN_SELF_START) ? CSS_ALIGN_END :
-		    (child->style.direction == CSS_DIRECTION_RTL &&
+		    (child->style->direction == CSS_DIRECTION_RTL &&
 		    justify == CSS_ALIGN_SELF_END) ? CSS_ALIGN_START :
 		    justify == CSS_ALIGN_RIGHT ? CSS_ALIGN_END :
 		    justify == CSS_ALIGN_LEFT ? CSS_ALIGN_START : justify;
 		child->static_y_area_height =
-		    layout_from_px(box->style.columns[column].size.value);
+		    layout_from_px(box->style->columns[column].size.value);
 	}
 }
 
@@ -2055,40 +2055,40 @@ grid_static_child(
 	int child_frame;
 	layout_unit available_height;
 
-	explicit_inset = child->style.offset[CSS_LEFT].unit != CSS_UNIT_AUTO ||
-	    child->style.offset[CSS_RIGHT].unit != CSS_UNIT_AUTO ||
-	    child->style.offset[CSS_TOP].unit != CSS_UNIT_AUTO ||
-	    child->style.offset[CSS_BOTTOM].unit != CSS_UNIT_AUTO;
+	explicit_inset = child->style->offset[CSS_LEFT].unit != CSS_UNIT_AUTO ||
+	    child->style->offset[CSS_RIGHT].unit != CSS_UNIT_AUTO ||
+	    child->style->offset[CSS_TOP].unit != CSS_UNIT_AUTO ||
+	    child->style->offset[CSS_BOTTOM].unit != CSS_UNIT_AUTO;
 	if (explicit_inset &&
-	    (child->style.grid_column.start <= 0 ||
-	    child->style.grid_column.end <= 0 ||
-	    child->style.grid_row.start <= 0 ||
-	    child->style.grid_row.end <= 0))
+	    (child->style->grid_column.start <= 0 ||
+	    child->style->grid_column.end <= 0 ||
+	    child->style->grid_row.start <= 0 ||
+	    child->style->grid_row.end <= 0))
 		return;
 
 	/* An absolute box never creates a track or enters auto-placement. */
-	grid_resolve(&child->style.grid_column, box->style.column_count,
+	grid_resolve(&child->style->grid_column, box->style->column_count,
 	    &column, &column_span);
-	grid_resolve(&child->style.grid_row, box->style.row_count,
+	grid_resolve(&child->style->grid_row, box->style->row_count,
 	    &row, &row_span);
 	available_height = 0;
-	if (box->style.align_content == CSS_ALIGN_CENTER &&
-	    box->style.height.unit == CSS_UNIT_PX &&
+	if (box->style->align_content == CSS_ALIGN_CENTER &&
+	    box->style->height.unit == CSS_UNIT_PX &&
 	    box->padding[CSS_TOP] == 0 && box->padding[CSS_BOTTOM] == 0 &&
 	    box->border[CSS_TOP] == 0 && box->border[CSS_BOTTOM] == 0)
-		available_height = layout_from_px(box->style.height.value);
-	full_block = available_height > 0 && child->style.grid_row.start == 0 &&
-	    child->style.grid_row.end == 0 &&
-	    child->style.grid_row.start_span == 0 &&
-	    child->style.grid_row.end_span == 0;
-	auto_start_row = available_height > 0 && child->style.grid_row.start == 0 &&
-	    child->style.grid_row.end == 1;
-	auto_end_row = available_height > 0 && child->style.grid_row.start == 2 &&
-	    child->style.grid_row.end == 0;
-	full_inline = child->style.grid_column.start == 0 &&
-	    child->style.grid_column.end == 0 &&
-	    child->style.grid_column.start_span == 0 &&
-	    child->style.grid_column.end_span == 0;
+		available_height = layout_from_px(box->style->height.value);
+	full_block = available_height > 0 && child->style->grid_row.start == 0 &&
+	    child->style->grid_row.end == 0 &&
+	    child->style->grid_row.start_span == 0 &&
+	    child->style->grid_row.end_span == 0;
+	auto_start_row = available_height > 0 && child->style->grid_row.start == 0 &&
+	    child->style->grid_row.end == 1;
+	auto_end_row = available_height > 0 && child->style->grid_row.start == 2 &&
+	    child->style->grid_row.end == 0;
+	full_inline = child->style->grid_column.start == 0 &&
+	    child->style->grid_column.end == 0 &&
+	    child->style->grid_column.start_span == 0 &&
+	    child->style->grid_column.end_span == 0;
 	if (full_inline && (box->padding[CSS_LEFT] != 0 ||
 	    box->padding[CSS_RIGHT] != 0 || box->border[CSS_LEFT] != 0 ||
 	    box->border[CSS_RIGHT] != 0))
@@ -2101,84 +2101,84 @@ grid_static_child(
 		return;
 	if (row_span < 1)
 		return;
-	if (!full_inline && column + column_span > box->style.column_count)
+	if (!full_inline && column + column_span > box->style->column_count)
 		return;
-	if (!full_block && row + row_span > box->style.row_count)
+	if (!full_block && row + row_span > box->style->row_count)
 		return;
-	justify = child->style.justify_self;
+	justify = child->style->justify_self;
 	if (justify == CSS_ALIGN_AUTO)
-		justify = box->style.justify_items;
+		justify = box->style->justify_items;
 	parent_frame = 0;
 	child_frame = 0;
-	orthogonal_frame_auto = box->style.display == CSS_DISPLAY_INLINE_GRID &&
-	    (box->style.direction == CSS_DIRECTION_LTR ||
-	    box->style.direction == CSS_DIRECTION_RTL) &&
-	    box->style.column_count == 2 && box->style.row_count == 2 &&
-	    box->style.column_gap.value == 0 && box->style.row_gap.value == 0 &&
+	orthogonal_frame_auto = box->style->display == CSS_DISPLAY_INLINE_GRID &&
+	    (box->style->direction == CSS_DIRECTION_LTR ||
+	    box->style->direction == CSS_DIRECTION_RTL) &&
+	    box->style->column_count == 2 && box->style->row_count == 2 &&
+	    box->style->column_gap.value == 0 && box->style->row_gap.value == 0 &&
 	    column_span == 1 && row == 0 && row_span == 1 &&
-	    child->style.grid_column.start == column + 1 &&
-	    child->style.grid_column.end == column + 2 &&
-	    child->style.grid_row.start == 1 && child->style.grid_row.end == 2 &&
+	    child->style->grid_column.start == column + 1 &&
+	    child->style->grid_column.end == column + 2 &&
+	    child->style->grid_row.start == 1 && child->style->grid_row.end == 2 &&
 	    ((column == 0 &&
-	    child->style.writing_mode == CSS_WRITING_VERTICAL_LR &&
+	    child->style->writing_mode == CSS_WRITING_VERTICAL_LR &&
 	    justify == CSS_ALIGN_RIGHT) ||
 	    (column == 1 &&
-	    child->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
+	    child->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
 	    justify == CSS_ALIGN_CENTER)) &&
-	    child->style.direction == box->style.direction &&
-	    (child->style.width.unit == CSS_UNIT_AUTO ||
-	    child->style.width.unit == CSS_UNIT_PX) &&
-	    child->style.height.unit == CSS_UNIT_AUTO &&
+	    child->style->direction == box->style->direction &&
+	    (child->style->width.unit == CSS_UNIT_AUTO ||
+	    child->style->width.unit == CSS_UNIT_PX) &&
+	    child->style->height.unit == CSS_UNIT_AUTO &&
 	    !explicit_inset;
 	for (index = 0; orthogonal_frame_auto && index < 2; index++) {
-		if (box->style.columns[index].kind != CSS_TRACK_LENGTH ||
-		    box->style.columns[index].size.unit != CSS_UNIT_PX ||
-		    box->style.rows[index].kind != CSS_TRACK_LENGTH ||
-		    box->style.rows[index].size.unit != CSS_UNIT_PX)
+		if (box->style->columns[index].kind != CSS_TRACK_LENGTH ||
+		    box->style->columns[index].size.unit != CSS_UNIT_PX ||
+		    box->style->rows[index].kind != CSS_TRACK_LENGTH ||
+		    box->style->rows[index].size.unit != CSS_UNIT_PX)
 			orthogonal_frame_auto = 0;
 	}
 	if (orthogonal_frame_auto) {
 		for (index = 0; index < 4; index++) {
 			if (box->border[index] != 0 || box->padding[index] != 0)
 				parent_frame = 1;
-			if ((child->style.border_style[index] != CSS_BORDER_NONE &&
-			    child->style.border_width[index] > 0) ||
-			    (child->style.padding[index].unit == CSS_UNIT_PX &&
-			    child->style.padding[index].value != 0))
+			if ((child->style->border_style[index] != CSS_BORDER_NONE &&
+			    child->style->border_width[index] > 0) ||
+			    (child->style->padding[index].unit == CSS_UNIT_PX &&
+			    child->style->padding[index].value != 0))
 				child_frame = 1;
 		}
 		orthogonal_frame_auto = parent_frame && child_frame;
 	}
-	orthogonal_rtl_inset = box->style.display == CSS_DISPLAY_INLINE_GRID &&
-	    box->style.direction == CSS_DIRECTION_RTL &&
-	    box->style.column_count == 2 && box->style.row_count == 2 &&
-	    box->style.column_gap.value == 0 && box->style.row_gap.value == 0 &&
+	orthogonal_rtl_inset = box->style->display == CSS_DISPLAY_INLINE_GRID &&
+	    box->style->direction == CSS_DIRECTION_RTL &&
+	    box->style->column_count == 2 && box->style->row_count == 2 &&
+	    box->style->column_gap.value == 0 && box->style->row_gap.value == 0 &&
 	    column_span == 1 && row_span == 1 &&
-	    child->style.direction == CSS_DIRECTION_RTL &&
-	    child->style.width.unit == CSS_UNIT_AUTO &&
-	    child->style.height.unit == CSS_UNIT_AUTO &&
-	    child->style.offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO &&
+	    child->style->direction == CSS_DIRECTION_RTL &&
+	    child->style->width.unit == CSS_UNIT_AUTO &&
+	    child->style->height.unit == CSS_UNIT_AUTO &&
+	    child->style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO &&
 	    ((row == 0 && column == 0 &&
-	    child->style.writing_mode == CSS_WRITING_VERTICAL_LR &&
-	    child->style.offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
-	    child->style.offset[CSS_LEFT].unit == CSS_UNIT_PX &&
-	    child->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO) ||
+	    child->style->writing_mode == CSS_WRITING_VERTICAL_LR &&
+	    child->style->offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
+	    child->style->offset[CSS_LEFT].unit == CSS_UNIT_PX &&
+	    child->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO) ||
 	    (row == 0 && column == 1 &&
-	    child->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-	    child->style.offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
-	    child->style.offset[CSS_RIGHT].unit == CSS_UNIT_PX &&
-	    child->style.offset[CSS_LEFT].unit == CSS_UNIT_AUTO) ||
+	    child->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+	    child->style->offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
+	    child->style->offset[CSS_RIGHT].unit == CSS_UNIT_PX &&
+	    child->style->offset[CSS_LEFT].unit == CSS_UNIT_AUTO) ||
 	    (row == 1 && column == 1 &&
-	    child->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-	    child->style.offset[CSS_LEFT].unit == CSS_UNIT_PX &&
-	    child->style.offset[CSS_TOP].unit == CSS_UNIT_PX &&
-	    child->style.offset[CSS_RIGHT].unit == CSS_UNIT_AUTO));
+	    child->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+	    child->style->offset[CSS_LEFT].unit == CSS_UNIT_PX &&
+	    child->style->offset[CSS_TOP].unit == CSS_UNIT_PX &&
+	    child->style->offset[CSS_RIGHT].unit == CSS_UNIT_AUTO));
 	/* Only definite pixel tracks supply this orthogonal area. */
 	for (index = 0; orthogonal_rtl_inset && index < 2; index++) {
-		if (box->style.columns[index].kind != CSS_TRACK_LENGTH ||
-		    box->style.columns[index].size.unit != CSS_UNIT_PX ||
-		    box->style.rows[index].kind != CSS_TRACK_LENGTH ||
-		    box->style.rows[index].size.unit != CSS_UNIT_PX)
+		if (box->style->columns[index].kind != CSS_TRACK_LENGTH ||
+		    box->style->columns[index].size.unit != CSS_UNIT_PX ||
+		    box->style->rows[index].kind != CSS_TRACK_LENGTH ||
+		    box->style->rows[index].size.unit != CSS_UNIT_PX)
 			orthogonal_rtl_inset = 0;
 	}
 	/* A framed area stays on its established RTL path. */
@@ -2187,7 +2187,7 @@ grid_static_child(
 		    child->border[index] != 0 || child->padding[index] != 0)
 			orthogonal_rtl_inset = 0;
 	}
-	if (box->style.direction == CSS_DIRECTION_RTL &&
+	if (box->style->direction == CSS_DIRECTION_RTL &&
 	    justify != CSS_ALIGN_START && justify != CSS_ALIGN_END &&
 	    justify != CSS_ALIGN_SELF_END && justify != CSS_ALIGN_CENTER &&
 	    justify != CSS_ALIGN_LEFT && justify != CSS_ALIGN_RIGHT &&
@@ -2198,9 +2198,9 @@ grid_static_child(
 	/* Track offsets include the container's content distribution and gaps. */
 	x = shift;
 	if (full_inline) {
-		x = box->style.direction == CSS_DIRECTION_RTL ? box->width : 0;
-		child->static_x_from_right = box->style.direction == CSS_DIRECTION_RTL;
-	} else if (box->style.direction == CSS_DIRECTION_RTL) {
+		x = box->style->direction == CSS_DIRECTION_RTL ? box->width : 0;
+		child->static_x_from_right = box->style->direction == CSS_DIRECTION_RTL;
+	} else if (box->style->direction == CSS_DIRECTION_RTL) {
 		/* The right edge includes the current column and every track after it. */
 		for (index = column; index < grid->column_count; index++) {
 			x += grid->columns[index];
@@ -2213,32 +2213,32 @@ grid_static_child(
 			x += grid->columns[index] + column_gap;
 	}
 	/* An auto start line reaches the padding edge, before content distribution. */
-	if (child->style.grid_column.start == 0 &&
-	    child->style.grid_column.end == 1)
-		x = box->style.direction == CSS_DIRECTION_RTL ? box->width : 0;
-	y = child->style.grid_row.start > 0 ? row_shift : 0;
+	if (child->style->grid_column.start == 0 &&
+	    child->style->grid_column.end == 1)
+		x = box->style->direction == CSS_DIRECTION_RTL ? box->width : 0;
+	y = child->style->grid_row.start > 0 ? row_shift : 0;
 	for (index = 0; !full_block && index < row; index++)
 		y += grid->rows[index] + row_gap;
 	child->static_x = x;
 	child->static_y = y;
-	if ((child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB ||
+	if ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB ||
 	    orthogonal_frame_auto) &&
 	    (justify == CSS_ALIGN_END || justify == CSS_ALIGN_SELF_END ||
 	    justify == CSS_ALIGN_CENTER || justify == CSS_ALIGN_LEFT ||
 	    justify == CSS_ALIGN_RIGHT || justify == CSS_ALIGN_SELF_START)) {
 		child->static_x_align = justify;
-		child->static_x_safe = (child->style.justify_self != CSS_ALIGN_AUTO ?
-		    (child->style.flex_keywords & 0x1000u) : (box->style.flex_keywords & 0x2000u)) != 0;
+		child->static_x_safe = (child->style->justify_self != CSS_ALIGN_AUTO ?
+		    (child->style->flex_keywords & 0x1000u) : (box->style->flex_keywords & 0x2000u)) != 0;
 		if (justify == CSS_ALIGN_SELF_END)
 			child->static_x_align_from_right =
-			    child->style.direction == CSS_DIRECTION_LTR;
+			    child->style->direction == CSS_DIRECTION_LTR;
 		else if (justify == CSS_ALIGN_SELF_START)
 			child->static_x_align_from_right =
-			    child->style.direction == CSS_DIRECTION_RTL;
+			    child->style->direction == CSS_DIRECTION_RTL;
 		else
 			child->static_x_align_from_right =
 			    justify == CSS_ALIGN_RIGHT ||
-			    (justify == CSS_ALIGN_END && box->style.direction == CSS_DIRECTION_LTR);
+			    (justify == CSS_ALIGN_END && box->style->direction == CSS_DIRECTION_LTR);
 		if (full_inline) {
 			child->static_x_area_width = box->width;
 		} else {
@@ -2249,50 +2249,50 @@ grid_static_child(
 			}
 		}
 		/* An auto end line reaches the opposite padding edge. */
-		if (child->style.grid_column.start == 2 &&
-		    child->style.grid_column.end == 0)
-			child->static_x_area_width = box->style.direction == CSS_DIRECTION_RTL ?
+		if (child->style->grid_column.start == 2 &&
+		    child->style->grid_column.end == 0)
+			child->static_x_area_width = box->style->direction == CSS_DIRECTION_RTL ?
 			    x : box->width - x;
 		if (child->static_x_area_width < 0)
 			child->static_x_area_width = 0;
 	}
-	align = grid_in_flow_align(child->style.align_self);
+	align = grid_in_flow_align(child->style->align_self);
 	if (align == CSS_ALIGN_AUTO)
-		align = box->style.align_items;
-	orthogonal_y_align = box->style.display == CSS_DISPLAY_INLINE_GRID &&
-	    (box->style.direction == CSS_DIRECTION_LTR ||
-	    box->style.direction == CSS_DIRECTION_RTL) &&
-	    box->style.column_count == 2 && box->style.row_count == 2 &&
-	    box->style.column_gap.value == 0 && box->style.row_gap.value == 0 &&
-	    box->style.columns[0].kind == CSS_TRACK_LENGTH &&
-	    box->style.columns[1].kind == CSS_TRACK_LENGTH &&
-	    box->style.rows[0].kind == CSS_TRACK_LENGTH &&
-	    box->style.rows[1].kind == CSS_TRACK_LENGTH &&
-	    box->style.columns[0].size.unit == CSS_UNIT_PX &&
-	    box->style.columns[1].size.unit == CSS_UNIT_PX &&
-	    box->style.rows[0].size.unit == CSS_UNIT_PX &&
-	    box->style.rows[1].size.unit == CSS_UNIT_PX &&
+		align = box->style->align_items;
+	orthogonal_y_align = box->style->display == CSS_DISPLAY_INLINE_GRID &&
+	    (box->style->direction == CSS_DIRECTION_LTR ||
+	    box->style->direction == CSS_DIRECTION_RTL) &&
+	    box->style->column_count == 2 && box->style->row_count == 2 &&
+	    box->style->column_gap.value == 0 && box->style->row_gap.value == 0 &&
+	    box->style->columns[0].kind == CSS_TRACK_LENGTH &&
+	    box->style->columns[1].kind == CSS_TRACK_LENGTH &&
+	    box->style->rows[0].kind == CSS_TRACK_LENGTH &&
+	    box->style->rows[1].kind == CSS_TRACK_LENGTH &&
+	    box->style->columns[0].size.unit == CSS_UNIT_PX &&
+	    box->style->columns[1].size.unit == CSS_UNIT_PX &&
+	    box->style->rows[0].size.unit == CSS_UNIT_PX &&
+	    box->style->rows[1].size.unit == CSS_UNIT_PX &&
 	    column == 1 && column_span == 1 && row == 0 && row_span == 1 &&
-	    child->style.writing_mode == CSS_WRITING_VERTICAL_RL &&
-	    child->style.direction == box->style.direction &&
-	    child->style.width.unit == CSS_UNIT_AUTO &&
-	    child->style.height.unit == CSS_UNIT_AUTO &&
-	    child->style.offset[CSS_RIGHT].unit == CSS_UNIT_PX &&
-	    child->style.offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
-	    child->style.offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
+	    child->style->writing_mode == CSS_WRITING_VERTICAL_RL &&
+	    child->style->direction == box->style->direction &&
+	    child->style->width.unit == CSS_UNIT_AUTO &&
+	    child->style->height.unit == CSS_UNIT_AUTO &&
+	    child->style->offset[CSS_RIGHT].unit == CSS_UNIT_PX &&
+	    child->style->offset[CSS_TOP].unit == CSS_UNIT_AUTO &&
+	    child->style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
 	/* The orthogonal Y alignment applies to this frameless fixed area only. */
 	for (index = 0; orthogonal_y_align && index < 4; index++) {
 		if (box->border[index] != 0 || box->padding[index] != 0 ||
 		    child->border[index] != 0 || child->padding[index] != 0)
 			orthogonal_y_align = 0;
 	}
-	if ((child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB ||
+	if ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB ||
 	    orthogonal_y_align || (orthogonal_frame_auto && column == 1)) &&
 	    (align == CSS_ALIGN_END || align == CSS_ALIGN_SELF_END ||
 	    align == CSS_ALIGN_CENTER)) {
 		child->static_y_align = align;
-		child->static_y_safe = (child->style.align_self != CSS_ALIGN_AUTO ?
-		    (child->style.flex_keywords & 128u) : (box->style.flex_keywords & 64u)) != 0;
+		child->static_y_safe = (child->style->align_self != CSS_ALIGN_AUTO ?
+		    (child->style->flex_keywords & 128u) : (box->style->flex_keywords & 64u)) != 0;
 		if (full_block) {
 			child->static_y_area_height = available_height;
 		} else if (auto_start_row) {
@@ -2343,40 +2343,40 @@ grid_static_alignment(
 	int inline_start_top;
 	int item_left;
 
-	rtl = box->style.direction == CSS_DIRECTION_RTL;
-	justify = child->style.justify_self;
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	justify = child->style->justify_self;
 	if (justify == CSS_ALIGN_AUTO)
-		justify = box->style.justify_items;
-	align = grid_in_flow_align(child->style.align_self);
+		justify = box->style->justify_items;
+	align = grid_in_flow_align(child->style->align_self);
 	if (align == CSS_ALIGN_AUTO)
-		align = box->style.align_items;
+		align = box->style->align_items;
 	align = grid_in_flow_align(align);
 
 	/* An item whose writing mode is orthogonal has its inline axis along the column axis: self-start and self-end follow its direction there. */
-	orthogonal = child->style.writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-	    box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB;
-	raw_align = child->style.align_self;
+	orthogonal = child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+	raw_align = child->style->align_self;
 	if (raw_align == CSS_ALIGN_AUTO)
-		raw_align = box->style.align_items;
+		raw_align = box->style->align_items;
 	if (orthogonal && raw_align == CSS_ALIGN_SELF_END)
-		align = child->style.direction == CSS_DIRECTION_RTL ? CSS_ALIGN_START : CSS_ALIGN_END;
+		align = child->style->direction == CSS_DIRECTION_RTL ? CSS_ALIGN_START : CSS_ALIGN_END;
 	else if (orthogonal && raw_align == CSS_ALIGN_SELF_START)
-		align = child->style.direction == CSS_DIRECTION_RTL ? CSS_ALIGN_END : CSS_ALIGN_START;
+		align = child->style->direction == CSS_DIRECTION_RTL ? CSS_ALIGN_END : CSS_ALIGN_START;
 
 	/*
 	 * A horizontal item of a vertical grid has its inline axis along the grid's block axis and its block axis
 	 * (top to bottom) along the grid's inline axis: self-start and self-end name the item's edges there.
 	 */
 	if (box->physical_style != NULL && layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB &&
-	    child->physical_style == NULL && child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	    child->physical_style == NULL && child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		box_mode = layout_physical_mode(box);
 		block_start_left = box_mode != CSS_WRITING_VERTICAL_RL;
-		inline_start_top = (box->style.direction == CSS_DIRECTION_LTR) !=
+		inline_start_top = (box->style->direction == CSS_DIRECTION_LTR) !=
 		    (box->physical_style->writing_mode == CSS_WRITING_VERTICAL_LR && box->physical_style->writing_sideways == 1);
-		item_left = child->style.direction == CSS_DIRECTION_LTR;
-		raw_align = child->style.align_self;
+		item_left = child->style->direction == CSS_DIRECTION_LTR;
+		raw_align = child->style->align_self;
 		if (raw_align == CSS_ALIGN_AUTO)
-			raw_align = box->style.align_items;
+			raw_align = box->style->align_items;
 		if (raw_align == CSS_ALIGN_SELF_START)
 			align = item_left == block_start_left ? CSS_ALIGN_START : CSS_ALIGN_END;
 		else if (raw_align == CSS_ALIGN_SELF_END)
@@ -2392,24 +2392,24 @@ grid_static_alignment(
 	    justify == CSS_ALIGN_CENTER || justify == CSS_ALIGN_LEFT ||
 	    justify == CSS_ALIGN_RIGHT || justify == CSS_ALIGN_SELF_START) {
 		child->static_x_align = justify;
-		child->static_x_safe = (child->style.justify_self != CSS_ALIGN_AUTO ?
-		    (child->style.flex_keywords & 0x1000u) : (box->style.flex_keywords & 0x2000u)) != 0;
+		child->static_x_safe = (child->style->justify_self != CSS_ALIGN_AUTO ?
+		    (child->style->flex_keywords & 0x1000u) : (box->style->flex_keywords & 0x2000u)) != 0;
 		if (justify == CSS_ALIGN_SELF_END && orthogonal)
-			child->static_x_align_from_right = child->style.writing_mode == CSS_WRITING_VERTICAL_LR;
+			child->static_x_align_from_right = child->style->writing_mode == CSS_WRITING_VERTICAL_LR;
 		else if (justify == CSS_ALIGN_SELF_START && orthogonal)
-			child->static_x_align_from_right = child->style.writing_mode == CSS_WRITING_VERTICAL_RL;
+			child->static_x_align_from_right = child->style->writing_mode == CSS_WRITING_VERTICAL_RL;
 		else if (justify == CSS_ALIGN_SELF_END)
-			child->static_x_align_from_right = child->style.direction == CSS_DIRECTION_LTR;
+			child->static_x_align_from_right = child->style->direction == CSS_DIRECTION_LTR;
 		else if (justify == CSS_ALIGN_SELF_START)
-			child->static_x_align_from_right = child->style.direction == CSS_DIRECTION_RTL;
+			child->static_x_align_from_right = child->style->direction == CSS_DIRECTION_RTL;
 		else
 			child->static_x_align_from_right = justify == CSS_ALIGN_RIGHT ||
 			    (justify == CSS_ALIGN_END && !rtl);
 	}
 	if (align == CSS_ALIGN_END || align == CSS_ALIGN_CENTER) {
 		child->static_y_align = align;
-		child->static_y_safe = (child->style.align_self != CSS_ALIGN_AUTO ?
-		    (child->style.flex_keywords & 128u) : (box->style.flex_keywords & 64u)) != 0;
+		child->static_y_safe = (child->style->align_self != CSS_ALIGN_AUTO ?
+		    (child->style->flex_keywords & 128u) : (box->style->flex_keywords & 64u)) != 0;
 	}
 }
 
@@ -2426,7 +2426,7 @@ grid_static_content_box(
 {
 	int rtl;
 
-	rtl = box->style.direction == CSS_DIRECTION_RTL;
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	child->static_x = rtl ? box->width : 0;
 	child->static_y = 0;
 	child->static_x_from_right = rtl;
@@ -2451,29 +2451,29 @@ grid_static_position(
 	int index;
 
 	/* Other writing directions retain their existing static-position path. */
-	if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB) {
-		if (box->style.position == CSS_POSITION_RELATIVE)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		if (box->style->position == CSS_POSITION_RELATIVE)
 			grid_static_vertical_start(box);
 		return;
 	}
-	if (box->style.direction != CSS_DIRECTION_LTR &&
-	    box->style.direction != CSS_DIRECTION_RTL)
+	if (box->style->direction != CSS_DIRECTION_LTR &&
+	    box->style->direction != CSS_DIRECTION_RTL)
 		return;
 
 	/* A direct absolute child can use a definite explicit area without becoming a grid item. */
 	/* A container that is not a containing block does not use the child's grid area. */
-	own_block = box->style.position != CSS_POSITION_STATIC;
-	content_height = box->style.height.unit == CSS_UNIT_PX ?
-	    layout_from_px(box->style.height.value) : 0;
-	if (box->style.height.unit != CSS_UNIT_PX) {
+	own_block = box->style->position != CSS_POSITION_STATIC;
+	content_height = box->style->height.unit == CSS_UNIT_PX ?
+	    layout_from_px(box->style->height.value) : 0;
+	if (box->style->height.unit != CSS_UNIT_PX) {
 		for (index = 0; index < grid->row_count; index++)
 			content_height += grid->rows[index];
 		if (grid->row_count > 1)
 			content_height += row_gap * (layout_unit)(grid->row_count - 1);
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style.position != CSS_POSITION_ABSOLUTE &&
-		    !(child->style.position == CSS_POSITION_FIXED && layout_containing_box(child) == box))
+		if (child->style->position != CSS_POSITION_ABSOLUTE &&
+		    !(child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) == box))
 			continue;
 		if (!own_block)
 			grid_static_content_box(box, child, content_height);
@@ -2545,9 +2545,9 @@ grid_abspos_areas(
 	struct layout_box *child;
 
 	/* The grid is the containing block only when positioned; other flows keep their paths. */
-	if (box->style.position == CSS_POSITION_STATIC ||
-	    box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-	    (box->style.direction != CSS_DIRECTION_LTR && box->style.direction != CSS_DIRECTION_RTL))
+	if (box->style->position == CSS_POSITION_STATIC ||
+	    box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    (box->style->direction != CSS_DIRECTION_LTR && box->style->direction != CSS_DIRECTION_RTL))
 		return;
 	for (child = box->first_child; child != NULL; child = child->next)
 		grid_abspos_one(box, child, grid, column_gap, row_gap, shift, row_shift, 0, 0, 1);
@@ -2576,7 +2576,7 @@ grid_abspos_deeper(
 		return;
 	for (child = walk->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
-			if (walk != box && child->style.position == CSS_POSITION_ABSOLUTE && layout_containing_box(child) == box)
+			if (walk != box && child->style->position == CSS_POSITION_ABSOLUTE && layout_containing_box(child) == box)
 				grid_abspos_one(box, child, grid, column_gap, row_gap, shift, row_shift, off_x, off_y, 0);
 			continue;
 		}
@@ -2584,8 +2584,8 @@ grid_abspos_deeper(
 			continue;
 
 		/* A grid inside lays its own items out; what its lines name (a subgrid's) is not the outer grid's. */
-		if (child->style.display == CSS_DISPLAY_GRID || child->style.display == CSS_DISPLAY_INLINE_GRID ||
-		    child->style.column_subgrid != NULL || child->style.row_subgrid != NULL)
+		if (child->style->display == CSS_DISPLAY_GRID || child->style->display == CSS_DISPLAY_INLINE_GRID ||
+		    child->style->column_subgrid != NULL || child->style->row_subgrid != NULL)
 			continue;
 		grid_abspos_deeper(box, child, grid, column_gap, row_gap, shift, row_shift,
 		    off_x + child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + (walk == box ? 0 : 0),
@@ -2625,25 +2625,25 @@ grid_abspos_one(
 	int index;
 	int rtl;
 
-	rtl = box->style.direction == CSS_DIRECTION_RTL;
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	{
-		if ((child->style.position != CSS_POSITION_ABSOLUTE &&
-		    !(child->style.position == CSS_POSITION_FIXED && layout_containing_box(child) == box)) ||
+		if ((child->style->position != CSS_POSITION_ABSOLUTE &&
+		    !(child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) == box)) ||
 		    child->static_grid_area)
 			return;
-		if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 			return;
 		/* A grid without items has no implicit tracks: a line beyond the explicit ones is auto. */
-		grid_abspos_lines(&child->style.grid_column, box->style.column_count,
-		    grid->item_count == 0 ? box->style.column_count : grid->column_count, &first_column, &last_column);
-		grid_abspos_lines(&child->style.grid_row, box->style.row_count,
-		    grid->item_count == 0 ? box->style.row_count : grid->row_count, &first_row, &last_row);
+		grid_abspos_lines(&child->style->grid_column, box->style->column_count,
+		    grid->item_count == 0 ? box->style->column_count : grid->column_count, &first_column, &last_column);
+		grid_abspos_lines(&child->style->grid_row, box->style->row_count,
+		    grid->item_count == 0 ? box->style->row_count : grid->row_count, &first_row, &last_row);
 
 		/* A deeper box that names no line keeps the grid's padding box, and one that names lines by name leaves them to a subgrid. */
 		if (!direct && first_column == 0 && last_column == 0 && first_row == 0 && last_row == 0)
 			return;
-		if (!direct && (child->style.grid_column.start_name != NULL || child->style.grid_column.end_name != NULL ||
-		    child->style.grid_row.start_name != NULL || child->style.grid_row.end_name != NULL))
+		if (!direct && (child->style->grid_column.start_name != NULL || child->style->grid_column.end_name != NULL ||
+		    child->style->grid_row.start_name != NULL || child->style->grid_row.end_name != NULL))
 			return;
 
 		/* The columns: logical offsets from the start of the track strip. */
@@ -2736,8 +2736,8 @@ grid_abspos_one(
 			}
 			if (child->cb_bottom_auto) {
 				/* The content height is not final yet: the definite height, or the rows. */
-				content_height = box->style.height.unit == CSS_UNIT_PX ? layout_from_px(box->style.height.value) : 0;
-				if (box->style.height.unit != CSS_UNIT_PX) {
+				content_height = box->style->height.unit == CSS_UNIT_PX ? layout_from_px(box->style->height.value) : 0;
+				if (box->style->height.unit != CSS_UNIT_PX) {
 					for (index = 0; index < grid->row_count; index++)
 						content_height += grid->rows[index];
 					if (grid->row_count > 1)
@@ -3057,7 +3057,7 @@ grid_subgrid_axis(
 	/* Only an in-flow grid container. */
 	if (box->out_of_flow || box->replaced)
 		return 0;
-	if (box->style.display != CSS_DISPLAY_GRID && box->style.display != CSS_DISPLAY_INLINE_GRID)
+	if (box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID)
 		return 0;
 
 	/* A box with layout or paint containment is an independent formatting context, which is no subgrid. */
@@ -3066,14 +3066,14 @@ grid_subgrid_axis(
 
 	/* A subgrid whose writing mode is orthogonal to its parent's keeps tracks of its own. */
 	if (box->parent != NULL &&
-	    (box->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) !=
-	    (box->parent->style.writing_mode == CSS_WRITING_HORIZONTAL_TB))
+	    (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) !=
+	    (box->parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB))
 		return 0;
 
 	/* The axis declared as a subgrid. */
 	if (columns)
-		return box->style.column_subgrid != NULL;
-	return box->style.row_subgrid != NULL;
+		return box->style->column_subgrid != NULL;
+	return box->style->row_subgrid != NULL;
 }
 
 /* Tells whether a subgrid's columns run the other way round to its parent's (the two directions differ). */
@@ -3085,9 +3085,9 @@ grid_subgrid_flipped(
 	/* Only the inline axis of a horizontal grid has a direction. */
 	if (!columns || sub->parent == NULL)
 		return 0;
-	if (sub->style.writing_mode != CSS_WRITING_HORIZONTAL_TB || sub->parent->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (sub->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || sub->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
-	return sub->style.direction != sub->parent->style.direction;
+	return sub->style->direction != sub->parent->style->direction;
 }
 
 /* Finds how much margin, border and padding a box has on the start (or end) side of an axis. */
@@ -3102,7 +3102,7 @@ grid_edge(
 	/* The side: the left or top for the start, the right or bottom for the end (a right to left grid starts at the right). */
 	if (columns) {
 		side = start ? CSS_LEFT : CSS_RIGHT;
-		if (box->style.direction == CSS_DIRECTION_RTL)
+		if (box->style->direction == CSS_DIRECTION_RTL)
 			side = start ? CSS_RIGHT : CSS_LEFT;
 	} else {
 		side = start ? CSS_TOP : CSS_BOTTOM;
@@ -3120,7 +3120,7 @@ grid_gap_of(
 	const struct css_length *gap;
 
 	/* A gap in pixels. */
-	gap = columns ? &box->style.column_gap : &box->style.row_gap;
+	gap = columns ? &box->style->column_gap : &box->style->row_gap;
 	if (gap->unit == CSS_UNIT_PX)
 		return layout_from_px(gap->value);
 	return parent_gap;
@@ -3352,11 +3352,11 @@ grid_subgrid_line_names(
 		return ENOMEM;
 
 	/* The declared names over the lines. */
-	declared = columns ? sub->style.column_subgrid_names : sub->style.row_subgrid_names;
+	declared = columns ? sub->style->column_subgrid_names : sub->style->row_subgrid_names;
 	css_subgrid_lines(declared, count, lines);
 
 	/* The parent's names of the same lines. */
-	outer = columns ? parent->style.column_names : parent->style.row_names;
+	outer = columns ? parent->style->column_names : parent->style->row_names;
 	for (line = 0; outer != NULL && line < count && first + line <= CSS_TRACKS; line++) {
 		if (grid_subgrid_flipped(sub, columns))
 			grid_names_merge(&lines[line], &outer[first + count - 1 - line]);
@@ -3366,9 +3366,9 @@ grid_subgrid_line_names(
 
 	/* Kept for the placement of its items. */
 	if (columns)
-		sub->style.column_names = lines;
+		sub->style->column_names = lines;
 	else
-		sub->style.row_names = lines;
+		sub->style->row_names = lines;
 	return 0;
 }
 
@@ -3403,8 +3403,8 @@ grid_subgrid_prepare(
 		count = sub->subgrid_column_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
-		sub->style.column_count = count;
-		memset(&sub->style.column_repeat, 0, sizeof(sub->style.column_repeat));
+		sub->style->column_count = count;
+		memset(&sub->style->column_repeat, 0, sizeof(sub->style->column_repeat));
 		for (track = 0; track < count; track++) {
 			memset(&sub->own_columns[track], 0, sizeof(sub->own_columns[track]));
 			sub->own_columns[track].kind = CSS_TRACK_AUTO;
@@ -3415,8 +3415,8 @@ grid_subgrid_prepare(
 		count = sub->subgrid_row_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
-		sub->style.row_count = count;
-		memset(&sub->style.row_repeat, 0, sizeof(sub->style.row_repeat));
+		sub->style->row_count = count;
+		memset(&sub->style->row_repeat, 0, sizeof(sub->style->row_repeat));
 		for (track = 0; track < count; track++) {
 			memset(&sub->own_rows[track], 0, sizeof(sub->own_rows[track]));
 			sub->own_rows[track].kind = CSS_TRACK_AUTO;
@@ -3426,12 +3426,12 @@ grid_subgrid_prepare(
 
 	/* The areas of the grid it sits in (or those that grid inherits) name lines it shares. */
 	if (!grid_subgrid_flipped(sub, 1) && sub->subgrid_column_span > 0) {
-		sub->style.outer_areas = parent->style.areas != NULL ? parent->style.areas : parent->style.outer_areas;
-		sub->style.outer_area_columns = column_first + (parent->style.areas != NULL ? 0 : parent->style.outer_area_columns);
+		sub->style->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
+		sub->style->outer_area_columns = column_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_columns);
 	}
 	if (sub->subgrid_row_span > 0) {
-		sub->style.outer_areas = parent->style.areas != NULL ? parent->style.areas : parent->style.outer_areas;
-		sub->style.outer_area_rows = row_first + (parent->style.areas != NULL ? 0 : parent->style.outer_area_rows);
+		sub->style->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
+		sub->style->outer_area_rows = row_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_rows);
 	}
 
 	/* The line names of the axes it shares: its own list, and the parent's lines it spans. */
@@ -3451,7 +3451,7 @@ grid_subgrid_prepare(
 	memset(&grid, 0, sizeof(grid));
 	error = grid_collect(sub, &grid);
 	if (error == 0)
-		error = grid_place(&grid, sub->style.grid_auto_flow);
+		error = grid_place(&grid, sub->style->grid_auto_flow);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
@@ -3670,20 +3670,20 @@ grid_column_item_contribution(
 	}
 
 	/* A replaced item with a percentage width or maximum width is compressible: its minimum contribution is nothing. */
-	if (kind == GRID_CONTRIBUTION_MINIMUM && item->replaced && item->style.min_width.unit == CSS_UNIT_AUTO &&
-	    (item->style.width.unit == CSS_UNIT_PERCENT || item->style.max_width.unit == CSS_UNIT_PERCENT)) {
+	if (kind == GRID_CONTRIBUTION_MINIMUM && item->replaced && item->style->min_width.unit == CSS_UNIT_AUTO &&
+	    (item->style->width.unit == CSS_UNIT_PERCENT || item->style->max_width.unit == CSS_UNIT_PERCENT)) {
 		*outer = frame + margins;
 		return 0;
 	}
 
 	/* The preferred width, when it is a length. */
-	definite = item->style.width.unit == CSS_UNIT_PX;
+	definite = item->style->width.unit == CSS_UNIT_PX;
 
 	/* The minimum contribution of an item with an auto width is its minimum width, when that is a length. */
 	if (kind == GRID_CONTRIBUTION_MINIMUM && !definite) {
-		bound = grid_item_bound(&item->style.min_width, basis);
+		bound = grid_item_bound(&item->style->min_width, basis);
 		if (bound >= 0) {
-			if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				bound -= frame;
 			if (bound < 0)
 				bound = 0;
@@ -3692,11 +3692,11 @@ grid_column_item_contribution(
 		}
 
 		/* An intrinsic minimum width is the content's width of that kind. */
-		if (item->style.min_width.unit == CSS_UNIT_MIN_CONTENT) {
+		if (item->style->min_width.unit == CSS_UNIT_MIN_CONTENT) {
 			kind = GRID_CONTRIBUTION_MIN_CONTENT;
-		} else if (item->style.min_width.unit == CSS_UNIT_MAX_CONTENT || item->style.min_width.unit == CSS_UNIT_FIT_CONTENT) {
+		} else if (item->style->min_width.unit == CSS_UNIT_MAX_CONTENT || item->style->min_width.unit == CSS_UNIT_FIT_CONTENT) {
 			kind = GRID_CONTRIBUTION_MAX_CONTENT;
-		} else if (!automatic || item->style.overflow_x != CSS_OVERFLOW_VISIBLE || item->style.min_width.unit != CSS_UNIT_AUTO) {
+		} else if (!automatic || item->style->overflow_x != CSS_OVERFLOW_VISIBLE || item->style->min_width.unit != CSS_UNIT_AUTO) {
 			/* No automatic minimum: a scroll container, or an item that does not span an auto minimum. */
 			*outer = 0;
 			return 0;
@@ -3712,22 +3712,22 @@ grid_column_item_contribution(
 	}
 
 	/* A percentage height resolves against the fixed rows the item spans, which are known before the columns are. */
-	saved_height = item->style.height;
-	if (item->style.height.unit == CSS_UNIT_PERCENT && grid_fixed_rows_height(item->parent, grid_item, grid_fixed_row_gap(item->parent), &rows)) {
-		item->style.height.value = layout_to_px((layout_unit)((float)rows * item->style.height.value / 100.0f) + layout_from_px(item->style.height.offset));
-		item->style.height.offset = 0;
-		item->style.height.unit = CSS_UNIT_PX;
+	saved_height = item->style->height;
+	if (item->style->height.unit == CSS_UNIT_PERCENT && grid_fixed_rows_height(item->parent, grid_item, grid_fixed_row_gap(item->parent), &rows)) {
+		item->style->height.value = layout_to_px((layout_unit)((float)rows * item->style->height.value / 100.0f) + layout_from_px(item->style->height.offset));
+		item->style->height.offset = 0;
+		item->style->height.unit = CSS_UNIT_PX;
 	}
 
 	/* An item that stretches to rows the first pass sized has their height, which its percentages resolve against. */
-	if (item->style.height.unit == CSS_UNIT_AUTO && item->parent != NULL && item->parent->grid_row_hint != NULL &&
-	    item->style.margin[CSS_TOP].unit != CSS_UNIT_AUTO && item->style.margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
+	if (item->style->height.unit == CSS_UNIT_AUTO && item->parent != NULL && item->parent->grid_row_hint != NULL &&
+	    item->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO && item->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
 	    grid_hint_rows_height(item->parent, grid_item, grid_fixed_row_gap(item->parent), &rows)) {
 		int align;
 
-		align = grid_in_flow_align(item->style.align_self);
+		align = grid_in_flow_align(item->style->align_self);
 		if (align == CSS_ALIGN_AUTO)
-			align = item->parent->style.align_items;
+			align = item->parent->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = grid_normal_starts(item) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		if (align == CSS_ALIGN_STRETCH) {
@@ -3735,17 +3735,17 @@ grid_column_item_contribution(
 			    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 			if (rows < 0)
 				rows = 0;
-			item->style.height.value = layout_to_px(rows);
-			item->style.height.offset = 0;
-			item->style.height.unit = CSS_UNIT_PX;
+			item->style->height.value = layout_to_px(rows);
+			item->style->height.offset = 0;
+			item->style->height.unit = CSS_UNIT_PX;
 		}
 	}
 
 	/* The content's width. */
 	error = 0;
 	if (definite) {
-		content = layout_from_px(item->style.width.value);
-		if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		content = layout_from_px(item->style->width.value);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
 	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT) {
 		error = layout_max_content(tree, item, &content);
@@ -3756,21 +3756,21 @@ grid_column_item_contribution(
 		if (error == 0)
 			layout_box_model(item, 0);
 	}
-	item->style.height = saved_height;
+	item->style->height = saved_height;
 	if (error != 0)
 		return error;
 
 	/* Held within the maximum and minimum widths. */
-	bound = grid_item_bound(&item->style.max_width, basis);
+	bound = grid_item_bound(&item->style->max_width, basis);
 	if (bound >= 0) {
-		if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
 		if (content > bound)
 			content = bound;
 	}
-	bound = grid_item_bound(&item->style.min_width, basis);
+	bound = grid_item_bound(&item->style->min_width, basis);
 	if (bound >= 0) {
-		if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
 		if (content < bound)
 			content = bound;
@@ -3882,7 +3882,7 @@ grid_size_columns(
 	}
 
 	/* An empty implicit grid has no track for its auto-column size to occupy. */
-	if (grid->column_count == 0 || (grid->item_count == 0 && box->style.column_count == 0))
+	if (grid->column_count == 0 || (grid->item_count == 0 && box->style->column_count == 0))
 		return 0;
 
 	/* The constraint: the box's width, or the content's size while the tree measures it. */
@@ -3922,7 +3922,7 @@ grid_size_columns(
 		return error != 0 ? error : ENOMEM;
 	}
 	for (column = 0; column < grid->column_count; column++) {
-		grid_track_spec_of(grid_column_track(&box->style, column), whole, &tracks[column]);
+		grid_track_spec_of(grid_column_track(box->style, column), whole, &tracks[column]);
 		if (grid->column_collapsed != NULL && grid->column_collapsed[column])
 			tracks[column].collapsed = 1;
 	}
@@ -3946,7 +3946,7 @@ grid_size_columns(
 	input.available = whole;
 	input.container_minimum = -1;
 	input.container_maximum = -1;
-	input.stretch_auto = grid_content_stretches(box->style.justify_content);
+	input.stretch_auto = grid_content_stretches(box->style->justify_content);
 	input.contribution = grid_column_answer;
 	input.context = &context;
 	error = grid_track_size(&input, grid->columns);
@@ -3966,8 +3966,8 @@ grid_fixed_row_gap(
 	const struct layout_box *box)
 {
 	/* A pixel gap. */
-	if (box->style.row_gap.unit == CSS_UNIT_PX)
-		return layout_from_px(box->style.row_gap.value);
+	if (box->style->row_gap.unit == CSS_UNIT_PX)
+		return layout_from_px(box->style->row_gap.value);
 	return 0;
 }
 
@@ -3995,21 +3995,21 @@ grid_ratio_width(
 
 	/* An auto width and a ratio: the style's for a box that is not replaced, the picture's for one that is. */
 	child = item->box;
-	ratio = child->style.aspect_ratio;
+	ratio = child->style->aspect_ratio;
 	if (child->replaced) {
-		if (child->style.aspect_ratio > 0.0f || !layout_replaced_ratio(child, &ratio))
+		if (child->style->aspect_ratio > 0.0f || !layout_replaced_ratio(child, &ratio))
 			return 0;
 	}
-	if (child->style.width.unit != CSS_UNIT_AUTO || ratio <= 0.0f)
+	if (child->style->width.unit != CSS_UNIT_AUTO || ratio <= 0.0f)
 		return 0;
 
 	/* The height: a length, or a percentage of the fixed rows the item spans. */
-	if (child->style.height.unit == CSS_UNIT_PX) {
-		height = layout_from_px(child->style.height.value);
-	} else if (child->style.height.unit == CSS_UNIT_PERCENT) {
+	if (child->style->height.unit == CSS_UNIT_PX) {
+		height = layout_from_px(child->style->height.value);
+	} else if (child->style->height.unit == CSS_UNIT_PERCENT) {
 		rows = gap * (layout_unit)(item->row_span - 1);
 		for (row = item->row; row < item->row + item->row_span; row++) {
-			track = grid_row_track(&box->style, row);
+			track = grid_row_track(box->style, row);
 			if (track->kind != CSS_TRACK_LENGTH || track->size.unit != CSS_UNIT_PX) {
 				if (!grid_hint_rows_height(box, item, gap, &rows))
 					return 0;
@@ -4017,22 +4017,22 @@ grid_ratio_width(
 			}
 			rows += layout_from_px(track->size.value);
 		}
-		height = (layout_unit)((float)rows * child->style.height.value / 100.0f) + layout_from_px(child->style.height.offset);
-	} else if (child->style.height.unit == CSS_UNIT_AUTO && child->style.margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
-	    child->style.margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO) {
+		height = (layout_unit)((float)rows * child->style->height.value / 100.0f) + layout_from_px(child->style->height.offset);
+	} else if (child->style->height.unit == CSS_UNIT_AUTO && child->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
+	    child->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO) {
 		int align;
 
 		/* An item stretched in fixed rows is as tall as they are (less its margins). */
-		align = child->style.align_self;
+		align = child->style->align_self;
 		if (align == CSS_ALIGN_AUTO)
-			align = box->style.align_items;
+			align = box->style->align_items;
 		if (align != CSS_ALIGN_STRETCH)
 			return 0;
 		if (!grid_fixed_rows_height(box, item, gap, &rows))
 			return 0;
 		layout_box_model(child, 0);
 		height = rows - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM];
-		if (child->style.box_sizing != CSS_BOX_SIZING_BORDER)
+		if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
 			height -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 		if (height < 0)
 			height = 0;
@@ -4046,22 +4046,22 @@ grid_ratio_width(
 	frame_y = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
 	/* The height keeps within its pixel limits first, and the width within its own after. */
-	if (child->replaced && child->style.max_height.unit == CSS_UNIT_PX &&
-	    height > layout_from_px(child->style.max_height.value) - (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
-		height = layout_from_px(child->style.max_height.value) - (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
-	if (child->replaced && child->style.min_height.unit == CSS_UNIT_PX &&
-	    height < layout_from_px(child->style.min_height.value) - (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
-		height = layout_from_px(child->style.min_height.value) - (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
-	if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (child->replaced && child->style->max_height.unit == CSS_UNIT_PX &&
+	    height > layout_from_px(child->style->max_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
+		height = layout_from_px(child->style->max_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
+	if (child->replaced && child->style->min_height.unit == CSS_UNIT_PX &&
+	    height < layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
+		height = layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		*width = (layout_unit)((float)height * ratio);
 	else
 		*width = (layout_unit)((float)height * ratio) + frame_x;
-	if (child->replaced && child->style.max_width.unit == CSS_UNIT_PX &&
-	    *width > layout_from_px(child->style.max_width.value) + (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
-		*width = layout_from_px(child->style.max_width.value) + (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
-	if (child->replaced && child->style.min_width.unit == CSS_UNIT_PX &&
-	    *width < layout_from_px(child->style.min_width.value) + (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
-		*width = layout_from_px(child->style.min_width.value) + (child->style.box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
+	if (child->replaced && child->style->max_width.unit == CSS_UNIT_PX &&
+	    *width > layout_from_px(child->style->max_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
+		*width = layout_from_px(child->style->max_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
+	if (child->replaced && child->style->min_width.unit == CSS_UNIT_PX &&
+	    *width < layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
+		*width = layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
 	(void)frame_y;
 	*width += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT];
 
@@ -4095,7 +4095,7 @@ grid_lay_item(
 	int error;
 
 	/* An item with a width of its own is laid out in the area as a block is. */
-	if (item->style.width.unit != CSS_UNIT_AUTO) {
+	if (item->style->width.unit != CSS_UNIT_AUTO) {
 		error = layout_block(tree, item, width);
 		return error;
 	}
@@ -4111,21 +4111,21 @@ grid_lay_item(
 	}
 
 	/* Keeps the style's sizes and margins, which the layout at the area's width overrides. */
-	saved.box_sizing = item->style.box_sizing;
-	saved.width = item->style.width;
-	saved.min_width = item->style.min_width;
-	saved.max_width = item->style.max_width;
-	memcpy(saved.margin, item->style.margin, sizeof(saved.margin));
-	left_auto = item->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
-	right_auto = item->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+	saved.box_sizing = item->style->box_sizing;
+	saved.width = item->style->width;
+	saved.min_width = item->style->min_width;
+	saved.max_width = item->style->max_width;
+	memcpy(saved.margin, item->style->margin, sizeof(saved.margin));
+	left_auto = item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
+	right_auto = item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
 
 	/* The content width that fills the area: the area less the margins (auto ones are none), borders and paddings. */
 	layout_box_model(item, width);
 	for (side = CSS_RIGHT; side <= CSS_LEFT; side += 2) {
-		if (item->style.margin[side].unit == CSS_UNIT_AUTO) {
-			item->style.margin[side].unit = CSS_UNIT_PX;
-			item->style.margin[side].value = 0;
-			item->style.margin[side].offset = 0;
+		if (item->style->margin[side].unit == CSS_UNIT_AUTO) {
+			item->style->margin[side].unit = CSS_UNIT_PX;
+			item->style->margin[side].value = 0;
+			item->style->margin[side].offset = 0;
 			item->margin[side] = 0;
 		}
 	}
@@ -4160,11 +4160,11 @@ grid_lay_item(
 		/* A line that cannot break may be wider than its grid area. */
 		error = layout_min_content(tree, item, &minimum);
 		if (error != 0) {
-			item->style.box_sizing = saved.box_sizing;
-			item->style.width = saved.width;
-			item->style.min_width = saved.min_width;
-			item->style.max_width = saved.max_width;
-			memcpy(item->style.margin, saved.margin, sizeof(saved.margin));
+			item->style->box_sizing = saved.box_sizing;
+			item->style->width = saved.width;
+			item->style->min_width = saved.min_width;
+			item->style->max_width = saved.max_width;
+			memcpy(item->style->margin, saved.margin, sizeof(saved.margin));
 			return error;
 		}
 		if (content < minimum)
@@ -4186,17 +4186,17 @@ grid_lay_item(
 	}
 
 	/* The layout at that width. */
-	item->style.box_sizing = CSS_BOX_SIZING_CONTENT;
-	item->style.width.unit = CSS_UNIT_PX;
-	item->style.width.value = layout_to_px(content);
-	item->style.width.offset = 0;
-	item->style.min_width.unit = CSS_UNIT_PX;
-	item->style.min_width.value = 0;
-	item->style.max_width.unit = CSS_UNIT_NONE;
+	item->style->box_sizing = CSS_BOX_SIZING_CONTENT;
+	item->style->width.unit = CSS_UNIT_PX;
+	item->style->width.value = layout_to_px(content);
+	item->style->width.offset = 0;
+	item->style->min_width.unit = CSS_UNIT_PX;
+	item->style->min_width.value = 0;
+	item->style->max_width.unit = CSS_UNIT_NONE;
 
 	/* A picture stretched across takes its height from its ratio. */
-	saved_height = item->style.height;
-	if (item->replaced && justify == CSS_ALIGN_STRETCH && item->style.height.unit == CSS_UNIT_AUTO) {
+	saved_height = item->style->height;
+	if (item->replaced && justify == CSS_ALIGN_STRETCH && item->style->height.unit == CSS_UNIT_AUTO) {
 		layout_unit ratio_width;
 		layout_unit ratio_height;
 
@@ -4207,13 +4207,13 @@ grid_lay_item(
 			ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
 		}
 		if (ratio_width > 0 && ratio_height > 0) {
-			item->style.height.unit = CSS_UNIT_PX;
-			item->style.height.value = layout_to_px((layout_unit)((float)content * (float)ratio_height / (float)ratio_width));
-			item->style.height.offset = 0;
+			item->style->height.unit = CSS_UNIT_PX;
+			item->style->height.value = layout_to_px((layout_unit)((float)content * (float)ratio_height / (float)ratio_width));
+			item->style->height.offset = 0;
 		}
 	}
 	error = layout_block(tree, item, width);
-	item->style.height = saved_height;
+	item->style->height = saved_height;
 	if (error == 0 && (left_auto || right_auto)) {
 		/* Auto margins absorb only the area left after the item's content-sized box. */
 		remaining = width - item->margin[CSS_LEFT] - item->border[CSS_LEFT] -
@@ -4232,11 +4232,11 @@ grid_lay_item(
 	}
 
 	/* The style is the item's own again. */
-	item->style.box_sizing = saved.box_sizing;
-	item->style.width = saved.width;
-	item->style.min_width = saved.min_width;
-	item->style.max_width = saved.max_width;
-	memcpy(item->style.margin, saved.margin, sizeof(saved.margin));
+	item->style->box_sizing = saved.box_sizing;
+	item->style->width = saved.width;
+	item->style->min_width = saved.min_width;
+	item->style->max_width = saved.max_width;
+	memcpy(item->style->margin, saved.margin, sizeof(saved.margin));
 
 	/* Reports an item that could not be laid out. */
 	if (error != 0)
@@ -4288,14 +4288,14 @@ grid_row_answer(
 		return outer;
 
 	/* A height that is a length is the least the item can be. */
-	if (item->style.height.unit == CSS_UNIT_PX)
+	if (item->style->height.unit == CSS_UNIT_PX)
 		return outer;
 
 	/* A minimum height that is a length is the least. */
-	if (item->style.min_height.unit == CSS_UNIT_PX) {
+	if (item->style->min_height.unit == CSS_UNIT_PX) {
 		frame = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
-		bound = layout_from_px(item->style.min_height.value);
-		if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+		bound = layout_from_px(item->style->min_height.value);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
 		if (bound < 0)
 			bound = 0;
@@ -4303,7 +4303,7 @@ grid_row_answer(
 	}
 
 	/* A scroll container, or an item with another kind of minimum, has none from its content. */
-	if (!automatic || item->style.overflow_y != CSS_OVERFLOW_VISIBLE || item->style.min_height.unit != CSS_UNIT_AUTO)
+	if (!automatic || item->style->overflow_y != CSS_OVERFLOW_VISIBLE || item->style->min_height.unit != CSS_UNIT_AUTO)
 		return 0;
 
 	/* Otherwise the automatic minimum is its content's height, which a fixed maximum caps. */
@@ -4331,20 +4331,20 @@ grid_row_space(
 
 	/* The frame a border-box size includes. */
 	frame = 0;
-	if (box->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
 	/* The minimum and the maximum, in pixels or a percentage of a height that is known. */
 	*maximum = -1;
-	if (box->style.max_height.unit == CSS_UNIT_PX)
-		*maximum = layout_from_px(box->style.max_height.value) - frame;
-	else if (box->style.max_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		*maximum = (layout_unit)((float)basis * box->style.max_height.value / 100.0f) - frame;
+	if (box->style->max_height.unit == CSS_UNIT_PX)
+		*maximum = layout_from_px(box->style->max_height.value) - frame;
+	else if (box->style->max_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
+		*maximum = (layout_unit)((float)basis * box->style->max_height.value / 100.0f) - frame;
 	*minimum = -1;
-	if (box->style.min_height.unit == CSS_UNIT_PX)
-		*minimum = layout_from_px(box->style.min_height.value) - frame;
-	else if (box->style.min_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		*minimum = (layout_unit)((float)basis * box->style.min_height.value / 100.0f) - frame;
+	if (box->style->min_height.unit == CSS_UNIT_PX)
+		*minimum = layout_from_px(box->style->min_height.value) - frame;
+	else if (box->style->min_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
+		*minimum = (layout_unit)((float)basis * box->style->min_height.value / 100.0f) - frame;
 	if (*maximum >= 0 && *maximum < *minimum)
 		*maximum = *minimum;
 	if (*maximum < -1)
@@ -4352,8 +4352,8 @@ grid_row_space(
 
 	/* A height in pixels is the definite size, held within them. */
 	available = -1;
-	if (box->style.height.unit == CSS_UNIT_PX) {
-		available = layout_from_px(box->style.height.value) - frame;
+	if (box->style->height.unit == CSS_UNIT_PX) {
+		available = layout_from_px(box->style->height.value) - frame;
 		if (*maximum >= 0 && available > *maximum)
 			available = *maximum;
 		if (*minimum >= 0 && available < *minimum)
@@ -4423,7 +4423,7 @@ grid_size_rows(
 	error = grid_flat_build(&list, grid, 0, gap);
 	percentages = 0;
 	for (row = 0; row < grid->row_count && error == 0; row++) {
-		track = grid_row_track(&box->style, row);
+		track = grid_row_track(box->style, row);
 		if (track->size.unit == CSS_UNIT_PERCENT || track->minimum.unit == CSS_UNIT_PERCENT || track->kind == CSS_TRACK_FR)
 			percentages = 1;
 		grid_row_baselines(box, grid, row, &first_above, &first_below, &last_above, &last_below);
@@ -4450,7 +4450,7 @@ grid_size_rows(
 	again = 0;
 	for (;;) {
 		for (row = 0; row < grid->row_count; row++) {
-			grid_track_spec_of(grid_row_track(&box->style, row), available, &tracks[row]);
+			grid_track_spec_of(grid_row_track(box->style, row), available, &tracks[row]);
 			if (grid->row_collapsed != NULL && grid->row_collapsed[row])
 				tracks[row].collapsed = 1;
 		}
@@ -4466,7 +4466,7 @@ grid_size_rows(
 		input.available = available;
 		input.container_minimum = minimum;
 		input.container_maximum = maximum;
-		input.stretch_auto = grid_content_stretches(box->style.align_content);
+		input.stretch_auto = grid_content_stretches(box->style->align_content);
 		input.contribution = grid_row_answer;
 		input.context = &context;
 		error = grid_track_size(&input, grid->rows);
@@ -4525,12 +4525,12 @@ grid_relay_item(
 	    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 	if (item->subgrid_row_span > 0) {
 		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
-	} else if (item->style.height.unit == CSS_UNIT_PERCENT) {
-		content = (layout_unit)((float)height * item->style.height.value / 100.0f) +
-		    layout_from_px(item->style.height.offset);
-		if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+	} else if (item->style->height.unit == CSS_UNIT_PERCENT) {
+		content = (layout_unit)((float)height * item->style->height.value / 100.0f) +
+		    layout_from_px(item->style->height.offset);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
-	} else if (item->style.height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
+	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
 	} else {
 		return 0;
@@ -4545,62 +4545,62 @@ grid_relay_item(
 		content = grid_clamp_height(item, content, height, frame);
 
 	/* Keep the item's style while the definite content box is laid out. */
-	saved.box_sizing = item->style.box_sizing;
-	saved.width = item->style.width;
-	saved.min_width = item->style.min_width;
-	saved.max_width = item->style.max_width;
-	saved.height = item->style.height;
-	saved.min_height = item->style.min_height;
-	saved.max_height = item->style.max_height;
-	memcpy(saved.margin, item->style.margin, sizeof(saved.margin));
-	item->style.box_sizing = CSS_BOX_SIZING_CONTENT;
-	item->style.width.unit = CSS_UNIT_PX;
-	item->style.width.value = layout_to_px(item->width);
+	saved.box_sizing = item->style->box_sizing;
+	saved.width = item->style->width;
+	saved.min_width = item->style->min_width;
+	saved.max_width = item->style->max_width;
+	saved.height = item->style->height;
+	saved.min_height = item->style->min_height;
+	saved.max_height = item->style->max_height;
+	memcpy(saved.margin, item->style->margin, sizeof(saved.margin));
+	item->style->box_sizing = CSS_BOX_SIZING_CONTENT;
+	item->style->width.unit = CSS_UNIT_PX;
+	item->style->width.value = layout_to_px(item->width);
 	ratio_width = item->natural_width;
 	ratio_height = item->natural_height;
 	if (item->image != NULL) {
 		ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
 		ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
 	}
-	justify = item->style.justify_self;
+	justify = item->style->justify_self;
 	if (justify == CSS_ALIGN_AUTO && item->parent != NULL)
-		justify = item->parent->style.justify_items;
+		justify = item->parent->style->justify_items;
 	if (justify == CSS_ALIGN_NORMAL || justify == CSS_ALIGN_AUTO)
 		justify = grid_normal_starts(item) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
-	if (item->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+	if (item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO && ratio_width > 0 &&
 	    ratio_height > 0 && align == CSS_ALIGN_STRETCH && justify != CSS_ALIGN_STRETCH &&
-	    item->style.height.unit == CSS_UNIT_AUTO) {
+	    item->style->height.unit == CSS_UNIT_AUTO) {
 		/* A stretched replaced item keeps its aspect ratio in the other axis. */
-		item->style.width.value = layout_to_px(
+		item->style->width.value = layout_to_px(
 		    (layout_unit)((float)content * (float)ratio_width / (float)ratio_height));
 	}
-	item->style.width.offset = 0;
-	item->style.min_width.unit = CSS_UNIT_PX;
-	item->style.min_width.value = 0;
-	item->style.max_width.unit = CSS_UNIT_NONE;
-	item->style.height.unit = CSS_UNIT_PX;
-	item->style.height.value = layout_to_px(content);
-	item->style.height.offset = 0;
-	item->style.min_height.unit = CSS_UNIT_PX;
-	item->style.min_height.value = 0;
-	item->style.max_height.unit = CSS_UNIT_NONE;
-	item->style.margin[CSS_LEFT].unit = CSS_UNIT_PX;
-	item->style.margin[CSS_LEFT].value = layout_to_px(item->margin[CSS_LEFT]);
-	item->style.margin[CSS_LEFT].offset = 0;
-	item->style.margin[CSS_RIGHT].unit = CSS_UNIT_PX;
-	item->style.margin[CSS_RIGHT].value = layout_to_px(item->margin[CSS_RIGHT]);
-	item->style.margin[CSS_RIGHT].offset = 0;
+	item->style->width.offset = 0;
+	item->style->min_width.unit = CSS_UNIT_PX;
+	item->style->min_width.value = 0;
+	item->style->max_width.unit = CSS_UNIT_NONE;
+	item->style->height.unit = CSS_UNIT_PX;
+	item->style->height.value = layout_to_px(content);
+	item->style->height.offset = 0;
+	item->style->min_height.unit = CSS_UNIT_PX;
+	item->style->min_height.value = 0;
+	item->style->max_height.unit = CSS_UNIT_NONE;
+	item->style->margin[CSS_LEFT].unit = CSS_UNIT_PX;
+	item->style->margin[CSS_LEFT].value = layout_to_px(item->margin[CSS_LEFT]);
+	item->style->margin[CSS_LEFT].offset = 0;
+	item->style->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
+	item->style->margin[CSS_RIGHT].value = layout_to_px(item->margin[CSS_RIGHT]);
+	item->style->margin[CSS_RIGHT].offset = 0;
 	error = layout_block(tree, item, width);
-	item->style.box_sizing = saved.box_sizing;
-	item->style.width = saved.width;
-	item->style.min_width = saved.min_width;
-	item->style.max_width = saved.max_width;
-	item->style.height = saved.height;
-	item->style.min_height = saved.min_height;
-	item->style.max_height = saved.max_height;
-	memcpy(item->style.margin, saved.margin, sizeof(saved.margin));
+	item->style->box_sizing = saved.box_sizing;
+	item->style->width = saved.width;
+	item->style->min_width = saved.min_width;
+	item->style->max_width = saved.max_width;
+	item->style->height = saved.height;
+	item->style->min_height = saved.min_height;
+	item->style->max_height = saved.max_height;
+	memcpy(item->style->margin, saved.margin, sizeof(saved.margin));
 	return error;
 }
 
@@ -4615,13 +4615,13 @@ grid_clamp_height(
 	layout_unit limit;
 
 	/* The maximum, a length or a percentage of the area. */
-	if (item->style.max_height.unit == CSS_UNIT_PX || item->style.max_height.unit == CSS_UNIT_PERCENT) {
-		if (item->style.max_height.unit == CSS_UNIT_PX)
-			limit = layout_from_px(item->style.max_height.value);
+	if (item->style->max_height.unit == CSS_UNIT_PX || item->style->max_height.unit == CSS_UNIT_PERCENT) {
+		if (item->style->max_height.unit == CSS_UNIT_PX)
+			limit = layout_from_px(item->style->max_height.value);
 		else
-			limit = (layout_unit)((float)area * item->style.max_height.value / 100.0f);
-		limit += layout_from_px(item->style.max_height.offset);
-		if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			limit = (layout_unit)((float)area * item->style->max_height.value / 100.0f);
+		limit += layout_from_px(item->style->max_height.offset);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
 		if (limit < 0)
 			limit = 0;
@@ -4630,13 +4630,13 @@ grid_clamp_height(
 	}
 
 	/* The minimum. */
-	if (item->style.min_height.unit == CSS_UNIT_PX || item->style.min_height.unit == CSS_UNIT_PERCENT) {
-		if (item->style.min_height.unit == CSS_UNIT_PX)
-			limit = layout_from_px(item->style.min_height.value);
+	if (item->style->min_height.unit == CSS_UNIT_PX || item->style->min_height.unit == CSS_UNIT_PERCENT) {
+		if (item->style->min_height.unit == CSS_UNIT_PX)
+			limit = layout_from_px(item->style->min_height.value);
 		else
-			limit = (layout_unit)((float)area * item->style.min_height.value / 100.0f);
-		limit += layout_from_px(item->style.min_height.offset);
-		if (item->style.box_sizing == CSS_BOX_SIZING_BORDER)
+			limit = (layout_unit)((float)area * item->style->min_height.value / 100.0f);
+		limit += layout_from_px(item->style->min_height.offset);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
 		if (limit > content)
 			content = limit;
@@ -4679,26 +4679,26 @@ grid_row_baseline(
 		return 0;
 
 	/* The current group shares a horizontal block axis (a vertical grid's, in its logical layout). */
-	if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
 	/* Without an auto margin across. */
-	if (child->style.margin[CSS_TOP].unit == CSS_UNIT_AUTO ||
-	    child->style.margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+	if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO ||
+	    child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 		return 0;
 
 	/* A percentage height in an intrinsic row would depend on the row its alignment sizes. */
-	if ((child->style.height.unit == CSS_UNIT_PERCENT || child->style.min_height.unit == CSS_UNIT_PERCENT ||
-	    child->style.max_height.unit == CSS_UNIT_PERCENT) &&
-	    grid_row_track(&box->style, item->row)->kind != CSS_TRACK_LENGTH)
+	if ((child->style->height.unit == CSS_UNIT_PERCENT || child->style->min_height.unit == CSS_UNIT_PERCENT ||
+	    child->style->max_height.unit == CSS_UNIT_PERCENT) &&
+	    grid_row_track(box->style, item->row)->kind != CSS_TRACK_LENGTH)
 		return 0;
 
 	/* Only members with a baseline preference join the row's group. */
-	align = grid_in_flow_align(child->style.align_self);
-	last = (child->style.last_baselines & 8u) != 0;
+	align = grid_in_flow_align(child->style->align_self);
+	last = (child->style->last_baselines & 8u) != 0;
 	if (align == CSS_ALIGN_AUTO) {
-		align = box->style.align_items;
-		last = (box->style.last_baselines & 4u) != 0;
+		align = box->style->align_items;
+		last = (box->style->last_baselines & 4u) != 0;
 	}
 	if (align != CSS_ALIGN_BASELINE && !last)
 		return 0;
@@ -4707,13 +4707,13 @@ grid_row_baseline(
 	found = 0;
 	opposite = layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB &&
 	    layout_physical_mode(child) != CSS_WRITING_HORIZONTAL_TB && layout_physical_mode(child) != layout_physical_mode(box) &&
-	    child->physical_style != NULL && child->physical_style->writing_sideways == 0 && box->style.writing_sideways == 0 &&
-	    child->style.text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+	    child->physical_style != NULL && child->physical_style->writing_sideways == 0 && box->style->writing_sideways == 0 &&
+	    child->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
 	if (layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB && (layout_physical_mode(child) == layout_physical_mode(box) || opposite) &&
-	    child->style.text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS) {
+	    child->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS) {
 		/* A parallel item of a vertical grid, laid out in the grid's logical frame, stands on its central baseline. */
 		found = layout_logical_central_baseline(child, last, &baseline);
-	} else if (child->style.writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	} else if (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		found = last ? layout_last_baseline(child, &baseline) : layout_first_baseline(child, &baseline);
 	}
 	if (!found) {
@@ -4721,7 +4721,7 @@ grid_row_baseline(
 
 		/* The central baseline of a vertical item is synthesized in the middle of its border box. */
 		if (layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB && (layout_physical_mode(child) == layout_physical_mode(box) || opposite) &&
-		    child->style.text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		    child->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
 			baseline /= 2;
 	}
 
@@ -4947,17 +4947,17 @@ grid_column_baseline(
 
 	/* Only a vertical item of a horizontal grid, in one column. */
 	child = item->box;
-	if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB || !child->grid_orthogonal || item->column_span != 1)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || !child->grid_orthogonal || item->column_span != 1)
 		return 0;
-	if (child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+	if (child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		return 0;
 
 	/* A baseline preference along the row. */
-	justify = child->style.justify_self;
-	last = (child->style.last_baselines & 0x100u) != 0;
+	justify = child->style->justify_self;
+	last = (child->style->last_baselines & 0x100u) != 0;
 	if (justify == CSS_ALIGN_AUTO) {
-		justify = box->style.justify_items;
-		last = (box->style.last_baselines & 0x200u) != 0;
+		justify = box->style->justify_items;
+		last = (box->style->last_baselines & 0x200u) != 0;
 	}
 	if (justify != CSS_ALIGN_BASELINE && !last)
 		return 0;
@@ -4971,7 +4971,7 @@ grid_column_baseline(
 	    child->padding[CSS_RIGHT] + child->border[CSS_RIGHT] + child->margin[CSS_RIGHT] - *before;
 
 	/* The first baseline's group is flush to the item's block-start side, the last's to its block-end side. */
-	*flush_right = (child->style.writing_mode == CSS_WRITING_VERTICAL_RL) != (last != 0);
+	*flush_right = (child->style->writing_mode == CSS_WRITING_VERTICAL_RL) != (last != 0);
 	return 1;
 }
 
@@ -5022,22 +5022,22 @@ grid_fixed_column_baseline(
 	int justify;
 
 	child = item->box;
-	if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-	    child->style.writing_mode != CSS_WRITING_VERTICAL_RL)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    child->style->writing_mode != CSS_WRITING_VERTICAL_RL)
 		return 0;
-	if (box->style.column_count != 1 || item->column != 0 || item->column_span != 1 ||
-	    box->style.columns[0].kind != CSS_TRACK_LENGTH ||
-	    box->style.columns[0].size.unit != CSS_UNIT_PX)
+	if (box->style->column_count != 1 || item->column != 0 || item->column_span != 1 ||
+	    box->style->columns[0].kind != CSS_TRACK_LENGTH ||
+	    box->style->columns[0].size.unit != CSS_UNIT_PX)
 		return 0;
 	if (child->first_child != NULL || child->line_count != 0 ||
-	    child->style.width.unit != CSS_UNIT_PX ||
-	    child->style.margin[CSS_LEFT].unit == CSS_UNIT_AUTO ||
-	    child->style.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+	    child->style->width.unit != CSS_UNIT_PX ||
+	    child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO ||
+	    child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		return 0;
 
-	justify = child->style.justify_self;
+	justify = child->style->justify_self;
 	if (justify == CSS_ALIGN_AUTO)
-		justify = box->style.justify_items;
+		justify = box->style->justify_items;
 	if (justify != CSS_ALIGN_BASELINE)
 		return 0;
 
@@ -5061,7 +5061,7 @@ grid_fixed_area_height(
 	/* Each row the item spans. */
 	*height = gap * (layout_unit)(item->row_span - 1);
 	for (row = item->row; row < item->row + item->row_span; row++) {
-		track = grid_row_track(&box->style, row);
+		track = grid_row_track(box->style, row);
 		if (track->kind != CSS_TRACK_LENGTH || track->size.unit != CSS_UNIT_PX ||
 		    track->minimum_rule != CSS_TRACK_MINIMUM_NONE)
 			return grid_hint_rows_height(box, item, gap, height);
@@ -5135,7 +5135,7 @@ grid_percent_below(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow)
 			continue;
-		if (child->style.height.unit == CSS_UNIT_PERCENT || grid_percent_below(child, depth + 1))
+		if (child->style->height.unit == CSS_UNIT_PERCENT || grid_percent_below(child, depth + 1))
 			return 1;
 	}
 	return 0;
@@ -5176,7 +5176,7 @@ grid_fixed_rows_height(
 
 	rows = gap * (layout_unit)(item->row_span - 1);
 	for (row = item->row; row < item->row + item->row_span; row++) {
-		track = grid_row_track(&box->style, row);
+		track = grid_row_track(box->style, row);
 		if (track->kind != CSS_TRACK_LENGTH || track->size.unit != CSS_UNIT_PX)
 			return grid_hint_rows_height(box, item, gap, height);
 		rows += layout_from_px(track->size.value);

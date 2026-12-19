@@ -161,7 +161,8 @@ struct layout_transition_name;
 struct layout_box {
 	int kind;
 	struct dom_node *node;
-	struct css_style style;
+	/* The computed style the box was built with, which the layout may change for this box: the box's own copy in the tree's arena. */
+	struct css_style *style;
 	/* The box's own copies of its style's template tracks, room for CSS_TRACKS each (layout writes the repeats into them), or NULL. */
 	struct css_track *own_columns;
 	struct css_track *own_rows;
@@ -584,10 +585,10 @@ layout_containment(
 {
 	unsigned bits;
 
-	bits = box->style.contain;
-	if (box->style.container_type == CSS_CONTAINER_SIZE)
+	bits = box->style->contain;
+	if (box->style->container_type == CSS_CONTAINER_SIZE)
 		bits |= 1U | 2U | 8U;
-	else if (box->style.container_type == CSS_CONTAINER_INLINE_SIZE)
+	else if (box->style->container_type == CSS_CONTAINER_INLINE_SIZE)
 		bits |= 16U | 2U | 8U;
 	return bits;
 }

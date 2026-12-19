@@ -267,13 +267,13 @@ reuse_local_ok(
 	default:
 		return 0;
 	}
-	if (box->out_of_flow || box->style.position != CSS_POSITION_STATIC)
+	if (box->out_of_flow || box->style->position != CSS_POSITION_STATIC)
 		return 0;
 
 	/* The displays whose layout is the block and inline one. */
 	if (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK || box->kind == LAYOUT_INLINE) {
-		if (box->style.display != CSS_DISPLAY_BLOCK && box->style.display != CSS_DISPLAY_INLINE &&
-		    box->style.display != CSS_DISPLAY_INLINE_BLOCK && box->style.display != CSS_DISPLAY_LIST_ITEM)
+		if (box->style->display != CSS_DISPLAY_BLOCK && box->style->display != CSS_DISPLAY_INLINE &&
+		    box->style->display != CSS_DISPLAY_INLINE_BLOCK && box->style->display != CSS_DISPLAY_LIST_ITEM)
 			return 0;
 	}
 
@@ -288,9 +288,9 @@ reuse_local_ok(
 		return 0;
 	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0 || box->cb_set != 0)
 		return 0;
-	if (box->style.writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style.transform_set != 0 || box->style.shape_outside != NULL)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->transform_set != 0 || box->style->shape_outside != NULL)
 		return 0;
-	if (box->style.content_visibility != 0 || box->style.container_type != 0 || box->style.contain != 0U || box->style.column_count != 0)
+	if (box->style->content_visibility != 0 || box->style->container_type != 0 || box->style->contain != 0U || box->style->column_count != 0)
 		return 0;
 	if (layout_multicol_wanted(box))
 		return 0;
@@ -431,8 +431,8 @@ reuse_allowed(
 	parent = box->parent;
 	if (parent->kind != LAYOUT_BLOCK && parent->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
-	if (parent->style.display != CSS_DISPLAY_BLOCK && parent->style.display != CSS_DISPLAY_LIST_ITEM &&
-	    parent->style.display != CSS_DISPLAY_INLINE_BLOCK)
+	if (parent->style->display != CSS_DISPLAY_BLOCK && parent->style->display != CSS_DISPLAY_LIST_ITEM &&
+	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK)
 		return 0;
 	if (box->flex_hypothetical != 0 || box->item_row != 0 || box->item_column != 0 || box->grid_room != 0)
 		return 0;
@@ -469,8 +469,8 @@ layout_reuse_take(
 		return NULL;
 	if (parent->kind != LAYOUT_BLOCK || parent->replaced)
 		return NULL;
-	if (parent->style.display != CSS_DISPLAY_BLOCK && parent->style.display != CSS_DISPLAY_LIST_ITEM &&
-	    parent->style.display != CSS_DISPLAY_INLINE_BLOCK)
+	if (parent->style->display != CSS_DISPLAY_BLOCK && parent->style->display != CSS_DISPLAY_LIST_ITEM &&
+	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK)
 		return NULL;
 
 	/* Nothing changed under the element, and nothing asks for everything. */
@@ -485,7 +485,7 @@ layout_reuse_take(
 	box = entry->box;
 	if (!box->reuse_recorded || !box->reuse_plain || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return NULL;
-	if (box->style.animation_name != NULL)
+	if (box->style->animation_name != NULL)
 		return NULL;
 
 	/* The style is as it was when the box was made. */

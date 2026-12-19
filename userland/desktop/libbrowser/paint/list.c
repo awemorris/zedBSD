@@ -334,7 +334,7 @@ paint_build_items(
 			/* The boxes of the tree are layers of their own, so their parents' opacity is applied here. */
 			fade = 1.0f;
 			for (up = layer->parent; up != NULL && up->vt_tree; up = up->parent)
-				fade *= up->style.opacity;
+				fade *= up->style->opacity;
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_layer_clips(&walk, layer, 1);
@@ -342,7 +342,7 @@ paint_build_items(
 
 			/* A layer's filter covers the layers of its descendants that follow it. */
 			list_groups_close(&walk, layer);
-			if (layer->style.filter_count != 0 && layer->style.backdrop_filter_count == 0 && walk.group_depth < 16 && walk.error == 0) {
+			if (layer->style->filter_count != 0 && layer->style->backdrop_filter_count == 0 && walk.group_depth < 16 && walk.error == 0) {
 				list_group_begin(&walk, layer);
 				walk.groups[walk.group_depth++] = layer;
 				first = list->items.count;
@@ -758,8 +758,8 @@ list_canvas(
 		return NULL;
 
 	/* The root's own background (a color or an image) wins. */
-	if ((tree->root->style.background_color >> 24) != 0 || tree->root->background != NULL) {
-		*color = tree->root->style.background_color;
+	if ((tree->root->style->background_color >> 24) != 0 || tree->root->background != NULL) {
+		*color = tree->root->style->background_color;
 		if ((*color >> 24) == 0)
 			*color = LIST_CANVAS_DEFAULT;
 		return tree->root;
@@ -779,11 +779,11 @@ list_canvas(
 		return NULL;
 
 	/* A body without a background leaves the canvas white. */
-	if ((body->style.background_color >> 24) == 0 && body->background == NULL && body->style.background_gradient == NULL)
+	if ((body->style->background_color >> 24) == 0 && body->background == NULL && body->style->background_gradient == NULL)
 		return NULL;
 
 	/* The body's background is the canvas's. */
-	*color = body->style.background_color;
+	*color = body->style->background_color;
 	if ((*color >> 24) == 0)
 		*color = LIST_CANVAS_DEFAULT;
 	return body;
@@ -841,7 +841,7 @@ list_box_part(
 		return;
 
 	/* A box of no opacity paints nothing, nor does its content. */
-	if (box->style.opacity <= LIST_OPACITY_NONE)
+	if (box->style->opacity <= LIST_OPACITY_NONE)
 		return;
 
 	/* The box's filter works on its painting apart from the page: the group starts here and ends after it. */
@@ -853,7 +853,7 @@ list_box_part(
 	first = walk->list->items.count;
 	clipped = list_clip_path(walk, box);
 	list_box_own(walk, box, layer, depth, part);
-	if (part != LIST_BOX_DECORATION && box->style.visibility != LIST_VISIBILITY_HIDDEN)
+	if (part != LIST_BOX_DECORATION && box->style->visibility != LIST_VISIBILITY_HIDDEN)
 		list_outline(walk, box);
 	if (clipped)
 		list_unclip(walk);
@@ -863,14 +863,14 @@ list_box_part(
 		list_scale(walk, first, box);
 
 	/* A translucent box fades what was painted for it. */
-	if (box->style.opacity < 1.0f)
-		list_fade(walk, first, box->style.opacity);
+	if (box->style->opacity < 1.0f)
+		list_fade(walk, first, box->style->opacity);
 
 	/* The box's filter group ends with its painting. */
 	if (grouped)
 		list_group_end(walk);
-	else if (part != LIST_BOX_DECORATION && box->style.filter_count != 0 && box->parent != NULL && box->style.backdrop_filter_count != 0)
-		list_filter_items(walk, box, box->style.filters, box->style.filter_count, PAINT_BACKDROP);
+	else if (part != LIST_BOX_DECORATION && box->style->filter_count != 0 && box->parent != NULL && box->style->backdrop_filter_count != 0)
+		list_filter_items(walk, box, box->style->filters, box->style->filter_count, PAINT_BACKDROP);
 }
 
 /* Tells whether a box's painting is its own filter group (a layer's is the loop's when the loop makes the groups). */
@@ -881,10 +881,10 @@ list_box_grouped(
 	const struct layout_box *layer,
 	int part)
 {
-	if (part == LIST_BOX_DECORATION || box->style.filter_count == 0 || box->parent == NULL)
+	if (part == LIST_BOX_DECORATION || box->style->filter_count == 0 || box->parent == NULL)
 		return 0;
 	/* A box with a backdrop filter filters its backdrop and itself together: over what is painted so far. */
-	if (box->style.backdrop_filter_count != 0)
+	if (box->style->backdrop_filter_count != 0)
 		return 0;
 	if (walk->loop_groups && box == layer)
 		return 0;
@@ -897,7 +897,7 @@ list_group_begin(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
-	list_filter_items(walk, box, box->style.filters, box->style.filter_count, PAINT_GROUP);
+	list_filter_items(walk, box, box->style->filters, box->style->filter_count, PAINT_GROUP);
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -946,17 +946,17 @@ list_clip_path(
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
 	/* clip: rect() of a positioned box: edges from the border box's top left, an auto edge being the box's own. */
-	if (box->style.clip_rect && (box->style.position == CSS_POSITION_ABSOLUTE || box->style.position == CSS_POSITION_FIXED)) {
+	if (box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED)) {
 		layout_unit edge[4];
 
 		for (side = 0; side < 4; side++) {
 			edge[side] = 0;
-			if (box->style.clip_edges[side].unit == CSS_UNIT_PX)
-				edge[side] = layout_from_px(box->style.clip_edges[side].value);
+			if (box->style->clip_edges[side].unit == CSS_UNIT_PX)
+				edge[side] = layout_from_px(box->style->clip_edges[side].value);
 		}
-		if (box->style.clip_edges[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		if (box->style->clip_edges[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 			edge[CSS_RIGHT] = width;
-		if (box->style.clip_edges[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		if (box->style->clip_edges[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 			edge[CSS_BOTTOM] = height;
 		area.x = box->x + edge[CSS_LEFT];
 		area.y = box->y + edge[CSS_TOP];
@@ -971,7 +971,7 @@ list_clip_path(
 	}
 
 	/* A box without an inset is not clipped. */
-	if (!box->style.clip_inset)
+	if (!box->style->clip_inset)
 		return 0;
 
 	/* Each side's inset: pixels, or a percentage of the height (top, bottom) or the width (left, right). */
@@ -980,10 +980,10 @@ list_clip_path(
 		if (side == CSS_TOP || side == CSS_BOTTOM)
 			whole = height;
 		inset[side] = 0;
-		if (box->style.clip[side].unit == CSS_UNIT_PX)
-			inset[side] = layout_from_px(box->style.clip[side].value);
-		if (box->style.clip[side].unit == CSS_UNIT_PERCENT)
-			inset[side] = (layout_unit)((float)whole * box->style.clip[side].value / 100.0f) + layout_from_px(box->style.clip[side].offset);
+		if (box->style->clip[side].unit == CSS_UNIT_PX)
+			inset[side] = layout_from_px(box->style->clip[side].value);
+		if (box->style->clip[side].unit == CSS_UNIT_PERCENT)
+			inset[side] = (layout_unit)((float)whole * box->style->clip[side].value / 100.0f) + layout_from_px(box->style->clip[side].offset);
 	}
 
 	/* The clip's rectangle. */
@@ -1023,7 +1023,7 @@ list_box_own(
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
 	visible = 1;
-	if (box->style.visibility == LIST_VISIBILITY_HIDDEN)
+	if (box->style->visibility == LIST_VISIBILITY_HIDDEN)
 		visible = 0;
 
 	/* A form control standing as a block draws itself from its state. */
@@ -1037,18 +1037,18 @@ list_box_own(
 		list_shadows(walk, box);
 
 	/* The backdrop filter works on what is drawn so far, under the box's own background. */
-	if (part != LIST_BOX_INLINE && visible && box->style.backdrop_filter_count != 0 && box->parent != NULL)
+	if (part != LIST_BOX_INLINE && visible && box->style->backdrop_filter_count != 0 && box->parent != NULL)
 		list_backdrop(walk, box);
 
 	/* The background fills the border box, rounded as its corners are, unless it went to the canvas. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	rounded = list_border_shape(box, &shape);
-	if (part != LIST_BOX_INLINE && visible && box != walk->canvas_box && (box->style.background_color >> 24) != 0) {
+	if (part != LIST_BOX_INLINE && visible && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
 		if (rounded) {
-			list_round_fill(walk, &shape, box->style.background_color);
-		} else if (box->style.background_clip == 0) {
-			list_rect(walk, box->x, box->y, width, height, box->style.background_color);
+			list_round_fill(walk, &shape, box->style->background_color);
+		} else if (box->style->background_clip == 0) {
+			list_rect(walk, box->x, box->y, width, height, box->style->background_color);
 		} else {
 			layout_unit inset_x;
 			layout_unit inset_y;
@@ -1058,14 +1058,14 @@ list_box_own(
 			inset_y = box->border[CSS_TOP];
 			width -= box->border[CSS_LEFT] + box->border[CSS_RIGHT];
 			height -= box->border[CSS_TOP] + box->border[CSS_BOTTOM];
-			if (box->style.background_clip == 2) {
+			if (box->style->background_clip == 2) {
 				inset_x += box->padding[CSS_LEFT];
 				inset_y += box->padding[CSS_TOP];
 				width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
 				height -= box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 			}
 			if (width > 0 && height > 0)
-				list_rect(walk, box->x + inset_x, box->y + inset_y, width, height, box->style.background_color);
+				list_rect(walk, box->x + inset_x, box->y + inset_y, width, height, box->style->background_color);
 			width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		}
@@ -1112,8 +1112,8 @@ list_box_own(
 		ordered = list_children_ordered(box);
 
 		/* The items of a flex or grid container paint each as a whole, as inline blocks do (no phases across items). */
-		if (box->style.display == CSS_DISPLAY_FLEX || box->style.display == CSS_DISPLAY_INLINE_FLEX ||
-		    box->style.display == CSS_DISPLAY_GRID || box->style.display == CSS_DISPLAY_INLINE_GRID) {
+		if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 			for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index))
 				list_box(walk, child, layer, depth + 1);
 			free(ordered);
@@ -1127,7 +1127,7 @@ list_box_own(
 			if (child->floating != CSS_FLOAT_NONE)
 				continue;
 			positioned = layout_is_layered(child);
-			if (child->children_inline && !positioned && child->style.opacity >= 1.0f) {
+			if (child->children_inline && !positioned && child->style->opacity >= 1.0f) {
 				list_box_part(walk, child, layer, depth + 1, LIST_BOX_DECORATION);
 			} else {
 				list_box(walk, child, layer, depth + 1);
@@ -1143,7 +1143,7 @@ list_box_own(
 		/* Inline contents of the in-flow blocks paint over those floats. */
 		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index)) {
 			positioned = layout_is_layered(child);
-			if (child->floating == CSS_FLOAT_NONE && child->children_inline && !positioned && child->style.opacity >= 1.0f)
+			if (child->floating == CSS_FLOAT_NONE && child->children_inline && !positioned && child->style->opacity >= 1.0f)
 				list_box_part(walk, child, layer, depth + 1, LIST_BOX_INLINE);
 		}
 		free(ordered);
@@ -1174,14 +1174,14 @@ list_children_ordered(
 	int reordered;
 
 	/* Only a flex or grid container whose children change places. */
-	display = box->style.display;
+	display = box->style->display;
 	if (display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX &&
 	    display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
 		return NULL;
 	count = 0;
 	reordered = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style.order != 0)
+		if (child->style->order != 0)
 			reordered = 1;
 		count++;
 	}
@@ -1196,7 +1196,7 @@ list_children_ordered(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		moving = child;
 		place = index;
-		while (place > 0 && ordered[place - 1U]->style.order > moving->style.order) {
+		while (place > 0 && ordered[place - 1U]->style->order > moving->style->order) {
 			ordered[place] = ordered[place - 1U];
 			place--;
 		}
@@ -1286,7 +1286,7 @@ list_borders(
 
 	/* The top border. */
 	if (box->border[CSS_TOP] > 0)
-		list_rect(walk, box->x, box->y, width, box->border[CSS_TOP], box->style.border_color[CSS_TOP]);
+		list_rect(walk, box->x, box->y, width, box->border[CSS_TOP], box->style->border_color[CSS_TOP]);
 
 	/* The bottom border. */
 	if (box->border[CSS_BOTTOM] > 0) {
@@ -1296,12 +1296,12 @@ list_borders(
 			box->y + height - box->border[CSS_BOTTOM],
 			width,
 			box->border[CSS_BOTTOM],
-			box->style.border_color[CSS_BOTTOM]);
+			box->style->border_color[CSS_BOTTOM]);
 	}
 
 	/* The left border. */
 	if (box->border[CSS_LEFT] > 0 && inner > 0)
-		list_rect(walk, box->x, box->y + box->border[CSS_TOP], box->border[CSS_LEFT], inner, box->style.border_color[CSS_LEFT]);
+		list_rect(walk, box->x, box->y + box->border[CSS_TOP], box->border[CSS_LEFT], inner, box->style->border_color[CSS_LEFT]);
 
 	/* The right border. */
 	if (box->border[CSS_RIGHT] > 0 && inner > 0) {
@@ -1311,7 +1311,7 @@ list_borders(
 			box->y + box->border[CSS_TOP],
 			box->border[CSS_RIGHT],
 			inner,
-			box->style.border_color[CSS_RIGHT]);
+			box->style->border_color[CSS_RIGHT]);
 	}
 }
 
@@ -1360,19 +1360,19 @@ list_point_borders(
 			span = box->border[CSS_TOP];
 			left = (layout_unit)((int64_t)box->border[CSS_LEFT] * distance / span);
 			right = width - (layout_unit)((int64_t)box->border[CSS_RIGHT] * distance / span);
-			middle = box->style.border_color[CSS_TOP];
+			middle = box->style->border_color[CSS_TOP];
 		} else {
 			distance = row - box->border[CSS_TOP];
 			span = box->border[CSS_BOTTOM];
 			left = box->border[CSS_LEFT] - (layout_unit)((int64_t)box->border[CSS_LEFT] * distance / span);
 			right = box->border[CSS_LEFT] + (layout_unit)((int64_t)box->border[CSS_RIGHT] * distance / span);
-			middle = box->style.border_color[CSS_BOTTOM];
+			middle = box->style->border_color[CSS_BOTTOM];
 		}
 
 		/* The left, vertical, and right triangles partition the row without overlap. */
-		list_rect(walk, box->x, box->y + row, left, row_height, box->style.border_color[CSS_LEFT]);
+		list_rect(walk, box->x, box->y + row, left, row_height, box->style->border_color[CSS_LEFT]);
 		list_rect(walk, box->x + left, box->y + row, right - left, row_height, middle);
-		list_rect(walk, box->x + right, box->y + row, width - right, row_height, box->style.border_color[CSS_RIGHT]);
+		list_rect(walk, box->x + right, box->y + row, width - right, row_height, box->style->border_color[CSS_RIGHT]);
 	}
 
 	/* The point-border path painted the box. */
@@ -1456,7 +1456,7 @@ list_inline_decoration(
 	int visible;
 
 	/* A hidden box paints nothing of its own. */
-	visible = decoration->box->style.visibility != LIST_VISIBILITY_HIDDEN;
+	visible = decoration->box->style->visibility != LIST_VISIBILITY_HIDDEN;
 	if (!visible)
 		return;
 
@@ -1488,11 +1488,11 @@ list_inline_decoration(
 	placed.margin[CSS_RIGHT] = 0;
 
 	/* The background color, the image over it, then the borders. */
-	if ((placed.style.background_color >> 24) != 0)
+	if ((placed.style->background_color >> 24) != 0)
 		list_rect(walk, placed.x, placed.y,
 		    placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT],
 		    placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM],
-		    placed.style.background_color);
+		    placed.style->background_color);
 	list_box_background(walk, &placed);
 	list_borders(walk, &placed);
 }
@@ -1521,7 +1521,7 @@ list_inline_decoration_vertical(
 	int end_side;
 
 	/* A hidden box paints nothing of its own. */
-	if (decoration->box->style.visibility == LIST_VISIBILITY_HIDDEN)
+	if (decoration->box->style->visibility == LIST_VISIBILITY_HIDDEN)
 		return;
 
 	/* The span along the line, from the content box's top (or up from its bottom), and the physical sides of its start and end. */
@@ -1575,11 +1575,11 @@ list_inline_decoration_vertical(
 	placed.margin[CSS_RIGHT] = 0;
 
 	/* The background color, the image over it, then the borders. */
-	if ((placed.style.background_color >> 24) != 0)
+	if ((placed.style->background_color >> 24) != 0)
 		list_rect(walk, placed.x, placed.y,
 		    placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT],
 		    placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM],
-		    placed.style.background_color);
+		    placed.style->background_color);
 	list_box_background(walk, &placed);
 	list_borders(walk, &placed);
 }
@@ -1608,7 +1608,7 @@ list_fragment(
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
-	if (fragment->box->style.visibility == LIST_VISIBILITY_HIDDEN)
+	if (fragment->box->style->visibility == LIST_VISIBILITY_HIDDEN)
 		return;
 
 	/* An inline replaced box's margin box stands on the baseline (in a vertical line, its block-start side to the right). */
@@ -1685,11 +1685,11 @@ list_fragment(
 	item.font = fragment->font;
 	item.glyphs = glyphs;
 	item.glyph_count = count;
-	if (fragment->box->style.text_shadow_set) {
+	if (fragment->box->style->text_shadow_set) {
 		shadow = item;
-		shadow.x += layout_from_px(fragment->box->style.text_shadow.x);
-		shadow.y += layout_from_px(fragment->box->style.text_shadow.y);
-		shadow.color = fragment->box->style.text_shadow.color;
+		shadow.x += layout_from_px(fragment->box->style->text_shadow.x);
+		shadow.y += layout_from_px(fragment->box->style->text_shadow.y);
+		shadow.color = fragment->box->style->text_shadow.color;
 		if (opacity < 1.0f)
 			shadow.color = (shadow.color & 0x00ffffffU) |
 			    ((uint32_t)((float)(shadow.color >> 24) * opacity + 0.5f) << 24);
@@ -1770,8 +1770,8 @@ list_replaced(
 	/* The background under the border box. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if ((box->style.background_color >> 24) != 0)
-		list_rect(walk, placed.x, placed.y, width, height, box->style.background_color);
+	if ((box->style->background_color >> 24) != 0)
+		list_rect(walk, placed.x, placed.y, width, height, box->style->background_color);
 
 	/* The background image and borders, then the replaced image in the content box. */
 	list_box_background(walk, &placed);
@@ -1812,7 +1812,7 @@ list_frame(
 
 	/* A frame that commits apart is one item, found by its number when the list is drawn. */
 	if (walk->source->frame_remote != NULL) {
-		number = walk->source->frame_remote(walk->source->image_context, element, box->width, box->height, box->style.zoom_eff);
+		number = walk->source->frame_remote(walk->source->image_context, element, box->width, box->height, box->style->zoom_eff);
 		if (number != 0) {
 			area.x = x;
 			area.y = y;
@@ -1834,7 +1834,7 @@ list_frame(
 		}
 	}
 	frame = NULL;
-	error = walk->source->frame_paint(walk->source->image_context, element, box->width, box->height, box->style.zoom_eff, &frame);
+	error = walk->source->frame_paint(walk->source->image_context, element, box->width, box->height, box->style->zoom_eff, &frame);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -1929,11 +1929,11 @@ list_control(
 
 	/* The background color under the border box, rounded as its corners are. */
 	rounded = list_border_shape(box, &shape);
-	if ((box->style.background_color >> 24) != 0) {
+	if ((box->style->background_color >> 24) != 0) {
 		if (rounded) {
-			list_round_fill(walk, &shape, box->style.background_color);
+			list_round_fill(walk, &shape, box->style->background_color);
 		} else {
-			list_rect(walk, box->x, box->y, width, height, box->style.background_color);
+			list_rect(walk, box->x, box->y, width, height, box->style->background_color);
 		}
 	}
 
@@ -1954,10 +1954,10 @@ list_control(
 		list_round_borders(walk, box, &shape);
 	} else if (native) {
 		pixel = LAYOUT_UNIT;
-		list_rect(walk, box->x, box->y, width, pixel, box->style.border_color[CSS_TOP]);
-		list_rect(walk, box->x, box->y + height - pixel, width, pixel, box->style.border_color[CSS_BOTTOM]);
-		list_rect(walk, box->x, box->y + pixel, pixel, height - 2 * pixel, box->style.border_color[CSS_LEFT]);
-		list_rect(walk, box->x + width - pixel, box->y + pixel, pixel, height - 2 * pixel, box->style.border_color[CSS_RIGHT]);
+		list_rect(walk, box->x, box->y, width, pixel, box->style->border_color[CSS_TOP]);
+		list_rect(walk, box->x, box->y + height - pixel, width, pixel, box->style->border_color[CSS_BOTTOM]);
+		list_rect(walk, box->x, box->y + pixel, pixel, height - 2 * pixel, box->style->border_color[CSS_LEFT]);
+		list_rect(walk, box->x + width - pixel, box->y + pixel, pixel, height - 2 * pixel, box->style->border_color[CSS_RIGHT]);
 	} else {
 		list_borders(walk, box);
 	}
@@ -1976,7 +1976,7 @@ list_control_native(
 
 	/* Every side must be inset or outset. */
 	for (side = 0; side < 4; side++) {
-		style = box->style.border_style[side];
+		style = box->style->border_style[side];
 		if (style != CSS_BORDER_INSET && style != CSS_BORDER_OUTSET)
 			return 0;
 	}
@@ -2063,15 +2063,15 @@ list_control_text(
 	content.y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	content.width = box->width;
 	content.height = box->height;
-	indent = layout_from_px(box->style.text_indent.value);
-	if (box->style.text_indent.unit == CSS_UNIT_PERCENT) {
-		indent = (layout_unit)((float)content.width * box->style.text_indent.value / 100.0f) +
-		    layout_from_px(box->style.text_indent.offset);
+	indent = layout_from_px(box->style->text_indent.value);
+	if (box->style->text_indent.unit == CSS_UNIT_PERCENT) {
+		indent = (layout_unit)((float)content.width * box->style->text_indent.value / 100.0f) +
+		    layout_from_px(box->style->text_indent.offset);
 	}
 
 	/* The font and the line the text is set in. */
-	list_style_font(walk, &box->style, &font);
-	error = layout_control_line(walk->text, &box->style, &line, &ascent);
+	list_style_font(walk, box->style, &font);
+	error = layout_control_line(walk->text, box->style, &line, &ascent);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -2104,7 +2104,7 @@ list_control_text(
 
 	/* The text shown, and its color. */
 	wb_units_init(&shown);
-	color = box->style.color;
+	color = box->style->color;
 	error = list_control_shown(box, element, control, &shown, &color);
 	if (error == 0)
 		error = layout_units_width(walk->text, &font, shown.data, shown.length, &width);
@@ -2120,9 +2120,9 @@ list_control_text(
 	/* A button's label is placed by text-align (centered by the user agent's sheet). */
 	if (!editable) {
 		left = content.x + indent;
-		if (box->style.text_align == CSS_TEXT_ALIGN_CENTER)
+		if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
 			left = content.x + indent + (content.width - indent - width) / 2;
-		if (box->style.text_align == CSS_TEXT_ALIGN_RIGHT)
+		if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
 			left = content.x + content.width - width;
 		list_text_run(walk, &font, color, shown.data, shown.length, left, top + ascent);
 		wb_units_release(&shown);
@@ -2397,11 +2397,11 @@ list_textarea(
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_text_run(walk, font, box->style.color, value.data + start, index - start, content->x, y + ascent);
+		list_text_run(walk, font, box->style->color, value.data + start, index - start, content->x, y + ascent);
 		if (composing &&
 		    caret >= start &&
 		    caret <= index)
-			list_preedit_underline(walk, font, control, caret_x, y + ascent, box->style.color);
+			list_preedit_underline(walk, font, control, caret_x, y + ascent, box->style->color);
 
 		/* The next line below it. */
 		y += line;
@@ -2455,7 +2455,7 @@ list_select(
 	/* The label on the line, clipped to the room left of the arrow. */
 	top = content->y + (content->height - line) / 2;
 	list_clip_rect(walk, content);
-	list_text_run(walk, font, box->style.color, label.data, label.length, content->x, top + ascent);
+	list_text_run(walk, font, box->style->color, label.data, label.length, content->x, top + ascent);
 	list_unclip(walk);
 	wb_units_release(&label);
 
@@ -2470,7 +2470,7 @@ list_select(
 			arrow_y + (layout_unit)step * row,
 			(layout_unit)(LIST_ARROW_WIDTH - 2 * step) * row,
 			row,
-			box->style.color);
+			box->style->color);
 	}
 }
 
@@ -2513,7 +2513,7 @@ list_control_record(
 	control->caret_x = caret_x;
 	control->caret_top = line_top + ascent - (layout_unit)metrics.ascent * LAYOUT_UNIT;
 	control->caret_height = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
-	control->caret_color = box->style.color;
+	control->caret_color = box->style->color;
 }
 
 /* Tells whether a field or a textarea shows text an input method is composing (a password field never does). */
@@ -2712,7 +2712,7 @@ list_image(
 	int fit;
 
 	/* Without a picture, or with fill (the default), the image is stretched over the content box. */
-	fit = box->style.object_fit;
+	fit = box->style->object_fit;
 	if (box->image == NULL || fit == CSS_OBJECT_FIT_FILL || box->width <= 0 || box->height <= 0 ||
 	    box->image->width <= 0 || box->image->height <= 0) {
 		list_image_item(walk, box, box->image, x, y, box->width, box->height);
@@ -2739,7 +2739,7 @@ list_image(
 	height = (layout_unit)((float)image_height * scale);
 
 	/* object-position places it in the content box: a percentage of the free room, or a length from the edge. */
-	position = box->style.object_position;
+	position = box->style->object_position;
 	left = (layout_unit)((float)(box->width - width) * position[0].value / 100.0f);
 	top = (layout_unit)((float)(box->height - height) * position[1].value / 100.0f);
 	if (position[0].unit == CSS_UNIT_PX)
@@ -2929,7 +2929,7 @@ list_box_background(
 	struct list_area painting;
 
 	/* A box without an image or a gradient paints none. */
-	if (box->background == NULL && box->style.background_gradient == NULL)
+	if (box->background == NULL && box->style->background_gradient == NULL)
 		return;
 
 	/* The border box paints it (background-clip narrows that); the padding box places it. */
@@ -2937,12 +2937,12 @@ list_box_background(
 	painting.y = box->y;
 	painting.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	painting.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (box->style.background_clip != 0) {
+	if (box->style->background_clip != 0) {
 		painting.x += box->border[CSS_LEFT];
 		painting.y += box->border[CSS_TOP];
 		painting.width -= box->border[CSS_LEFT] + box->border[CSS_RIGHT];
 		painting.height -= box->border[CSS_TOP] + box->border[CSS_BOTTOM];
-		if (box->style.background_clip == 2) {
+		if (box->style->background_clip == 2) {
 			painting.x += box->padding[CSS_LEFT];
 			painting.y += box->padding[CSS_TOP];
 			painting.width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
@@ -2972,7 +2972,7 @@ list_canvas_background(
 	/* A canvas without an image or a gradient paints none. */
 	if (walk->canvas_box == NULL)
 		return;
-	if (walk->canvas_box->background == NULL && walk->canvas_box->style.background_gradient == NULL)
+	if (walk->canvas_box->background == NULL && walk->canvas_box->style->background_gradient == NULL)
 		return;
 
 	/* The whole canvas paints it; the root's padding box places it. */
@@ -3021,7 +3021,7 @@ list_background_image(
 	image = box->background;
 	if (walk->error != 0)
 		return;
-	if (image == NULL && box->style.background_gradient == NULL)
+	if (image == NULL && box->style->background_gradient == NULL)
 		return;
 	if (painting->width <= 0)
 		return;
@@ -3030,7 +3030,7 @@ list_background_image(
 
 	/* A fixed image is sized and positioned against the viewport at the document origin. */
 	positioning = area;
-	if (box->style.background_attachment == CSS_BACKGROUND_FIXED) {
+	if (box->style->background_attachment == CSS_BACKGROUND_FIXED) {
 		fixed.x = 0;
 		fixed.y = 0;
 		fixed.width = walk->viewport_width;
@@ -3054,18 +3054,18 @@ list_background_image(
 
 	/* The gradient is drawn at the tile's size. */
 	if (image == &gradient_size) {
-		image = list_gradient(walk, box->style.background_gradient, tile_width, tile_height);
+		image = list_gradient(walk, box->style->background_gradient, tile_width, tile_height);
 		if (image == NULL)
 			return;
 	}
 
 	/* The first tile's place, from the position in the room the area leaves. */
-	start_x = positioning->x + list_background_offset(&box->style.background_position[0], positioning->width - tile_width);
-	start_y = positioning->y + list_background_offset(&box->style.background_position[1], positioning->height - tile_height);
+	start_x = positioning->x + list_background_offset(&box->style->background_position[0], positioning->width - tile_width);
+	start_y = positioning->y + list_background_offset(&box->style->background_position[1], positioning->height - tile_height);
 
 	/* A repeating axis starts at the tile before the painting area and ends past it; another has one tile. */
-	repeat_x = box->style.background_repeat == CSS_REPEAT_BOTH || box->style.background_repeat == CSS_REPEAT_X;
-	repeat_y = box->style.background_repeat == CSS_REPEAT_BOTH || box->style.background_repeat == CSS_REPEAT_Y;
+	repeat_x = box->style->background_repeat == CSS_REPEAT_BOTH || box->style->background_repeat == CSS_REPEAT_X;
+	repeat_y = box->style->background_repeat == CSS_REPEAT_BOTH || box->style->background_repeat == CSS_REPEAT_Y;
 	end_x = start_x + tile_width;
 	end_y = start_y + tile_height;
 	if (repeat_x) {
@@ -3162,21 +3162,21 @@ list_background_size(
 	int height_auto;
 
 	/* The image's own size (its resolution and the zoom change what a CSS pixel of it is). */
-	scale = box->style.zoom_eff > 0.0f ? box->style.zoom_eff : 1.0f;
+	scale = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
 	if (image != box->background)
 		scale = 1.0f;
-	else if (box->style.background_density > 0.0f)
-		scale /= box->style.background_density;
+	else if (box->style->background_density > 0.0f)
+		scale /= box->style->background_density;
 	natural_width = (float)image->width * LAYOUT_UNIT * scale;
 	natural_height = (float)image->height * LAYOUT_UNIT * scale;
 
 	/* contain: the largest size that fits; cover: the smallest that covers. */
-	if (box->style.background_size_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
+	if (box->style->background_size_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
 		scale = (float)area->width / natural_width;
 		scale_height = (float)area->height / natural_height;
-		if (box->style.background_size_keyword == CSS_BACKGROUND_SIZE_CONTAIN && scale_height < scale)
+		if (box->style->background_size_keyword == CSS_BACKGROUND_SIZE_CONTAIN && scale_height < scale)
 			scale = scale_height;
-		if (box->style.background_size_keyword == CSS_BACKGROUND_SIZE_COVER && scale_height > scale)
+		if (box->style->background_size_keyword == CSS_BACKGROUND_SIZE_COVER && scale_height > scale)
 			scale = scale_height;
 		*width = (layout_unit)(natural_width * scale + 0.5f);
 		*height = (layout_unit)(natural_height * scale + 0.5f);
@@ -3184,7 +3184,7 @@ list_background_size(
 	}
 
 	/* Each side given, or auto. */
-	sizes = box->style.background_size;
+	sizes = box->style->background_size;
 	width_auto = sizes[0].unit != CSS_UNIT_PX && sizes[0].unit != CSS_UNIT_PERCENT;
 	height_auto = sizes[1].unit != CSS_UNIT_PX && sizes[1].unit != CSS_UNIT_PERCENT;
 	*width = (layout_unit)natural_width;
@@ -3308,13 +3308,13 @@ list_backdrop(
 
 	/* Inside a backdrop root the backdrop is only what the root painted: none is drawn before this box here. */
 	for (ancestor = box->parent; ancestor != NULL && ancestor->parent != NULL; ancestor = ancestor->parent) {
-		if (ancestor->style.backdrop_filter_count != 0 || ancestor->style.filter_count != 0 ||
-		    ancestor->style.opacity < 1.0f || ancestor->style.mix_blend_mode != 0 ||
-		    ancestor->style.clip_inset != 0 || ancestor->style.clip_rect != 0 ||
-		    ancestor->style.will_change_contains != 0 || ancestor->style.view_transition_name != NULL)
+		if (ancestor->style->backdrop_filter_count != 0 || ancestor->style->filter_count != 0 ||
+		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
+		    ancestor->style->clip_inset != 0 || ancestor->style->clip_rect != 0 ||
+		    ancestor->style->will_change_contains != 0 || ancestor->style->view_transition_name != NULL)
 			return;
 	}
-	list_filter_items(walk, box, box->style.backdrop_filters, box->style.backdrop_filter_count, PAINT_BACKDROP);
+	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);
 }
 
 /* Ends the filter group of a box. */
@@ -3439,7 +3439,7 @@ list_scale(
 	size_t glyph;
 
 	/* Only a plain scale. */
-	scale = box->style.transform_scale;
+	scale = box->style->transform_scale;
 	if (scale[0].unit != CSS_UNIT_PX || scale[1].unit != CSS_UNIT_PX)
 		return;
 	scale_x = scale[0].value;
@@ -3450,7 +3450,7 @@ list_scale(
 	/* The origin in the document. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	origin = box->style.transform_origin;
+	origin = box->style->transform_origin;
 	origin_x = 0;
 	origin_y = 0;
 	if (origin[0].unit == CSS_UNIT_PX)
@@ -3510,7 +3510,7 @@ list_inline_opacity(
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
-		opacity *= ancestor->style.opacity;
+		opacity *= ancestor->style->opacity;
 	}
 
 	/* The product. */
@@ -3545,7 +3545,7 @@ list_border_shape(
 	round = 0;
 	for (corner = 0; corner < 4; corner++) {
 		for (axis = 0; axis < 2; axis++) {
-			length = &box->style.radius[corner][axis];
+			length = &box->style->radius[corner][axis];
 			whole = shape->width;
 			if (axis == 1)
 				whole = shape->height;
@@ -3805,9 +3805,9 @@ list_round_borders(
 		/* A row above or below the padding box is the top or bottom border. */
 		if (middle < inner.y || middle >= inner.y + inner.height || inner.width <= 0) {
 			if (middle < inner.y) {
-				list_rect(walk, outer_left, row, outer_right - outer_left, next - row, box->style.border_color[CSS_TOP]);
+				list_rect(walk, outer_left, row, outer_right - outer_left, next - row, box->style->border_color[CSS_TOP]);
 			} else {
-				list_rect(walk, outer_left, row, outer_right - outer_left, next - row, box->style.border_color[CSS_BOTTOM]);
+				list_rect(walk, outer_left, row, outer_right - outer_left, next - row, box->style->border_color[CSS_BOTTOM]);
 			}
 
 			/* On to the next row. */
@@ -3817,8 +3817,8 @@ list_round_borders(
 
 		/* A row beside the padding box is the left and right borders. */
 		list_round_span(&inner, middle, &inner_left, &inner_right);
-		list_rect(walk, outer_left, row, inner_left - outer_left, next - row, box->style.border_color[CSS_LEFT]);
-		list_rect(walk, inner_right, row, outer_right - inner_right, next - row, box->style.border_color[CSS_RIGHT]);
+		list_rect(walk, outer_left, row, inner_left - outer_left, next - row, box->style->border_color[CSS_LEFT]);
+		list_rect(walk, inner_right, row, outer_right - inner_right, next - row, box->style->border_color[CSS_RIGHT]);
 		row = next;
 	}
 }
@@ -3833,17 +3833,17 @@ list_shadows(
 	int index;
 
 	/* A box without shadows paints none. */
-	if (box->style.shadow_count == 0)
+	if (box->style->shadow_count == 0)
 		return;
 
 	/* The border box's shape, which the shadows follow. */
 	list_border_shape(box, &border);
 
 	/* The shadows from the last to the first. */
-	for (index = box->style.shadow_count - 1; index >= 0; index--) {
-		if (box->style.shadows[index].inset)
+	for (index = box->style->shadow_count - 1; index >= 0; index--) {
+		if (box->style->shadows[index].inset)
 			continue;
-		list_shadow(walk, &border, &box->style.shadows[index]);
+		list_shadow(walk, &border, &box->style->shadows[index]);
 	}
 }
 
@@ -3939,18 +3939,18 @@ list_outline(
 	uint32_t color;
 
 	/* A box without an outline paints none. */
-	thickness = layout_from_px(box->style.outline_width);
+	thickness = layout_from_px(box->style->outline_width);
 	if (thickness <= 0)
 		return;
 
 	/* The rectangle the outline goes around. */
-	x = box->x - layout_from_px(box->style.outline_offset);
-	y = box->y - layout_from_px(box->style.outline_offset);
+	x = box->x - layout_from_px(box->style->outline_offset);
+	y = box->y - layout_from_px(box->style->outline_offset);
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT] +
-	    2 * layout_from_px(box->style.outline_offset);
+	    2 * layout_from_px(box->style->outline_offset);
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] +
-	    2 * layout_from_px(box->style.outline_offset);
-	color = box->style.outline_color;
+	    2 * layout_from_px(box->style->outline_offset);
+	color = box->style->outline_color;
 
 	/* The top and bottom across the corners, the left and right between them. */
 	list_rect(walk, x - thickness, y - thickness, width + 2 * thickness, thickness, color);
@@ -4035,10 +4035,10 @@ list_layer_clips(
 
 	/* A fixed box escapes every clip; an absolute one those between it and its containing block. */
 	count = 0;
-	if (layer->style.position == CSS_POSITION_FIXED)
+	if (layer->style->position == CSS_POSITION_FIXED)
 		return 0;
 	reached = 1;
-	if (layer->style.position == CSS_POSITION_ABSOLUTE)
+	if (layer->style->position == CSS_POSITION_ABSOLUTE)
 		reached = 0;
 
 	/* The clipping ancestors, nearest first, from the containing block up for an absolute box. */
@@ -4077,7 +4077,7 @@ list_vt_named(
 		return 0;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED && box->kind != LAYOUT_INLINE)
 		return 0;
-	if (box->style.view_transition_name == NULL)
+	if (box->style->view_transition_name == NULL)
 		return 0;
 	return layout_transition_find(walk->transition, layout_transition_name_of(walk->transition, box)) != NULL;
 }
@@ -4271,7 +4271,7 @@ list_vt_fit(
 	float scale_height;
 	int fit;
 
-	fit = box->style.object_fit;
+	fit = box->style->object_fit;
 	*left = 0;
 	*top = 0;
 	*width = box->width;
@@ -4293,7 +4293,7 @@ list_vt_fit(
 	}
 	*width = (layout_unit)((float)picture->width * scale);
 	*height = (layout_unit)((float)picture->height * scale);
-	position = box->style.object_position;
+	position = box->style->object_position;
 	*left = (layout_unit)((float)(box->width - *width) * position[0].value / 100.0f);
 	*top = (layout_unit)((float)(box->height - *height) * position[1].value / 100.0f);
 	if (position[0].unit == CSS_UNIT_PX)

@@ -113,7 +113,7 @@ layout_scroll_offset(
 		return 0;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
-	if (box->style.overflow_x == CSS_OVERFLOW_VISIBLE && box->style.overflow_y == CSS_OVERFLOW_VISIBLE)
+	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
 	element = (const struct dom_element *)box->node;
 	if (element->scroll_x == 0.0 && element->scroll_y == 0.0)
@@ -228,7 +228,7 @@ scroll_shift(
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
-			if (child->style.position == CSS_POSITION_FIXED)
+			if (child->style->position == CSS_POSITION_FIXED)
 				continue;
 			containing = layout_containing_box(child);
 			if (containing == NULL || !scroll_inside(containing, root))

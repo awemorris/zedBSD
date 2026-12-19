@@ -118,7 +118,7 @@ layout_sticky_apply(
 		box = tree->sticky[index];
 
 		/* A fixed box was placed in the viewport at the scroll the tree was built for; it moves with any further scroll so that it stays there (one an anchor places scrolls with the anchor). */
-		if (box->style.position == CSS_POSITION_FIXED) {
+		if (box->style->position == CSS_POSITION_FIXED) {
 			dx = box->anchored ? 0 : scroll_x - tree->scroll_x;
 			dy = box->anchored ? 0 : scroll_y - tree->scroll_y;
 			if (dx == box->sticky_dx && dy == box->sticky_dy)
@@ -162,10 +162,10 @@ layout_sticky_apply(
 		dy = 0;
 		sticky_axis(natural_x - box->margin[CSS_LEFT],
 		    natural_x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT] + box->margin[CSS_RIGHT],
-		    port_left, port_right, &box->style.offset[CSS_LEFT], &box->style.offset[CSS_RIGHT], left, right, &dx);
+		    port_left, port_right, &box->style->offset[CSS_LEFT], &box->style->offset[CSS_RIGHT], left, right, &dx);
 		sticky_axis(natural_y - box->margin[CSS_TOP],
 		    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + box->margin[CSS_BOTTOM],
-		    port_top, port_bottom, &box->style.offset[CSS_TOP], &box->style.offset[CSS_BOTTOM], top, bottom, &dy);
+		    port_top, port_bottom, &box->style->offset[CSS_TOP], &box->style->offset[CSS_BOTTOM], top, bottom, &dy);
 		if (dx == box->sticky_dx && dy == box->sticky_dy)
 			continue;
 
@@ -228,8 +228,8 @@ sticky_collect(
 		return 0;
 
 	/* A block or an inline block with the position (the lines of an inline box are not boxes to move); a fixed box stays where the viewport is. */
-	if (((box->style.position == CSS_POSITION_STICKY && !box->out_of_flow) ||
-	    (box->style.position == CSS_POSITION_FIXED && box->out_of_flow)) &&
+	if (((box->style->position == CSS_POSITION_STICKY && !box->out_of_flow) ||
+	    (box->style->position == CSS_POSITION_FIXED && box->out_of_flow)) &&
 	    (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK)) {
 		box->sticky_dx = 0;
 		box->sticky_dy = 0;
@@ -274,7 +274,7 @@ sticky_shift(
 		box->cb_bottom += dy;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow && child->style.position == CSS_POSITION_FIXED)
+		if (child->out_of_flow && child->style->position == CSS_POSITION_FIXED)
 			continue;
 		sticky_shift(child, dx, dy, depth + 1);
 	}

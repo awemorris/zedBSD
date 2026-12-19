@@ -65,8 +65,8 @@ layout_replaced_size(
 	natural_height = 0;
 	has_ratio = 0;
 	if (box->image != NULL) {
-		natural_width = layout_from_px((float)img_natural_width(box->image) * box->style.zoom_eff);
-		natural_height = layout_from_px((float)img_natural_height(box->image) * box->style.zoom_eff);
+		natural_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
+		natural_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
 		has_ratio = !box->image->no_ratio;
 	}
 
@@ -83,8 +83,8 @@ layout_replaced_size(
 		natural_height = (layout_unit)REPLACED_VIDEO_HEIGHT * LAYOUT_UNIT;
 		replaced_attribute(box, "width", &natural_width);
 		replaced_attribute(box, "height", &natural_height);
-		natural_width = (layout_unit)((float)natural_width * box->style.zoom_eff);
-		natural_height = (layout_unit)((float)natural_height * box->style.zoom_eff);
+		natural_width = (layout_unit)((float)natural_width * box->style->zoom_eff);
+		natural_height = (layout_unit)((float)natural_height * box->style->zoom_eff);
 		box->natural_width = natural_width;
 		box->natural_height = natural_height;
 		has_ratio = 1;
@@ -113,7 +113,7 @@ layout_replaced_size(
 
 	/* The width: the style's (less the frame when it sizes the border box), or the attribute's. */
 	width = 0;
-	width_given = replaced_length(&box->style.width, containing_width, &width);
+	width_given = replaced_length(&box->style->width, containing_width, &width);
 	if (width_given)
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
 
@@ -124,9 +124,9 @@ layout_replaced_size(
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
 	height = 0;
 	height_given = 0;
-	if (box->style.height.unit == CSS_UNIT_PX ||
-	    (box->style.height.unit == CSS_UNIT_PERCENT && height_definite))
-		height_given = replaced_length(&box->style.height, containing_height, &height);
+	if (box->style->height.unit == CSS_UNIT_PX ||
+	    (box->style->height.unit == CSS_UNIT_PERCENT && height_definite))
+		height_given = replaced_length(&box->style->height, containing_height, &height);
 	if (height_given)
 		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
 
@@ -142,9 +142,9 @@ layout_replaced_size(
 	ratio_override = 0;
 	frame_x = 0;
 	frame_y = 0;
-	if (box->style.aspect_ratio > 0.0f && (!box->style.aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
+	if (box->style->aspect_ratio > 0.0f && (!box->style->aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
 		ratio_override = 1;
-		if (box->style.box_sizing == CSS_BOX_SIZING_BORDER) {
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		}
@@ -156,14 +156,14 @@ layout_replaced_size(
 	if (width_given && !height_given) {
 		height = natural_height;
 		if (ratio_override) {
-			height = (layout_unit)((float)(width + frame_x) / box->style.aspect_ratio) - frame_y;
+			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		}
 	} else if (height_given && !width_given) {
 		width = natural_width;
 		if (ratio_override) {
-			width = (layout_unit)((float)(height + frame_y) * box->style.aspect_ratio) - frame_x;
+			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		}
@@ -174,10 +174,10 @@ layout_replaced_size(
 			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
 			if (natural_height <= 0)
 				height = 150 * LAYOUT_UNIT;
-			width = (layout_unit)((float)(height + frame_y) * box->style.aspect_ratio) - frame_x;
-			if (box->image != NULL && !box->style.aspect_auto && frame_x == 0 && frame_y == 0) {
+			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+			if (box->image != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
 				width = natural_width;
-				height = (layout_unit)((float)width / box->style.aspect_ratio);
+				height = (layout_unit)((float)width / box->style->aspect_ratio);
 			}
 		}
 
@@ -195,31 +195,31 @@ layout_replaced_size(
 	max_width = -1;
 	min_height = 0;
 	max_height = -1;
-	if (!replaced_length(&box->style.min_width, containing_width, &min_width))
+	if (!replaced_length(&box->style->min_width, containing_width, &min_width))
 		min_width = 0;
-	if (!replaced_length(&box->style.max_width, containing_width, &max_width))
+	if (!replaced_length(&box->style->max_width, containing_width, &max_width))
 		max_width = -1;
 
 	/* A percentage width limit has no basis while the content is measured in a very wide room: it is no limit. */
 	if (containing_width >= ((layout_unit)1 << 24)) {
-		if (box->style.min_width.unit == CSS_UNIT_PERCENT)
+		if (box->style->min_width.unit == CSS_UNIT_PERCENT)
 			min_width = 0;
-		if (box->style.max_width.unit == CSS_UNIT_PERCENT)
+		if (box->style->max_width.unit == CSS_UNIT_PERCENT)
 			max_width = -1;
 	}
-	if (box->style.min_height.unit == CSS_UNIT_PX ||
-	    (box->style.min_height.unit == CSS_UNIT_PERCENT && height_definite)) {
-		if (!replaced_length(&box->style.min_height, containing_height, &min_height))
+	if (box->style->min_height.unit == CSS_UNIT_PX ||
+	    (box->style->min_height.unit == CSS_UNIT_PERCENT && height_definite)) {
+		if (!replaced_length(&box->style->min_height, containing_height, &min_height))
 			min_height = 0;
 	}
-	if (box->style.max_height.unit == CSS_UNIT_PX ||
-	    (box->style.max_height.unit == CSS_UNIT_PERCENT && height_definite)) {
-		if (!replaced_length(&box->style.max_height, containing_height, &max_height))
+	if (box->style->max_height.unit == CSS_UNIT_PX ||
+	    (box->style->max_height.unit == CSS_UNIT_PERCENT && height_definite)) {
+		if (!replaced_length(&box->style->max_height, containing_height, &max_height))
 			max_height = -1;
 	}
 
 	/* A border-box height limit includes the frame that the content height does not. */
-	if (box->style.box_sizing == CSS_BOX_SIZING_BORDER) {
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
 		limit_frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		if (min_height > 0) {
 			min_height -= limit_frame;
@@ -232,7 +232,7 @@ layout_replaced_size(
 				max_height = 0;
 		}
 	}
-	if (box->style.box_sizing == CSS_BOX_SIZING_BORDER) {
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
 		limit_frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 		if (min_width > 0) {
 			min_width -= limit_frame;
@@ -414,7 +414,7 @@ replaced_content_size(
 	layout_unit frame;
 
 	/* A content-box size is the content's already. */
-	if (box->style.box_sizing != CSS_BOX_SIZING_BORDER)
+	if (box->style->box_sizing != CSS_BOX_SIZING_BORDER)
 		return size;
 
 	/* The frame of the two sides comes off. */
@@ -617,12 +617,12 @@ replaced_flex_main(
 	/* A child of a flex container. */
 	parent = box->parent;
 	if (parent == NULL || box->out_of_flow ||
-	    (parent->style.display != CSS_DISPLAY_FLEX && parent->style.display != CSS_DISPLAY_INLINE_FLEX))
+	    (parent->style->display != CSS_DISPLAY_FLEX && parent->style->display != CSS_DISPLAY_INLINE_FLEX))
 		return 0;
 
 	/* Its direction against the writing mode. */
-	column = parent->style.flex_direction == CSS_FLEX_COLUMN || parent->style.flex_direction == CSS_FLEX_COLUMN_REVERSE;
-	if (parent->style.writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	column = parent->style->flex_direction == CSS_FLEX_COLUMN || parent->style->flex_direction == CSS_FLEX_COLUMN_REVERSE;
+	if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		column = !column;
 	return column ? 2 : 1;
 }

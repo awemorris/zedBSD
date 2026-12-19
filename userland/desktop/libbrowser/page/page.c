@@ -1341,12 +1341,12 @@ page_animations_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
-		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style.animation_name != NULL &&
-		    child->continuation == 0 && child->style.animation_duration > 0.0f &&
-		    css_engine_has_keyframes(page->css, child->style.animation_name))
-			bind_animation_sync(page->window, 1, (struct dom_element *)child->node, child->style.animation_name,
-			    (double)child->style.animation_delay * 1000.0, (double)child->style.animation_duration * 1000.0,
-			    (double)child->style.animation_iterations);
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style->animation_name != NULL &&
+		    child->continuation == 0 && child->style->animation_duration > 0.0f &&
+		    css_engine_has_keyframes(page->css, child->style->animation_name))
+			bind_animation_sync(page->window, 1, (struct dom_element *)child->node, child->style->animation_name,
+			    (double)child->style->animation_delay * 1000.0, (double)child->style->animation_duration * 1000.0,
+			    (double)child->style->animation_iterations);
 		page_animations_walk(page, child->first_child, depth + 1);
 	}
 }

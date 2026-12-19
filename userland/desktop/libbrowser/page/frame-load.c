@@ -1723,7 +1723,7 @@ frame_size_walk(
 				child = (const struct vm_realm *)element->child_context;
 				window = child->host;
 				if (window != NULL && !window->detached)
-					bind_window_set_viewport(window, (int)(layout_to_px(box->width) / (box->style.zoom_eff > 0.0f ? box->style.zoom_eff : 1.0f)), (int)(layout_to_px(box->height) / (box->style.zoom_eff > 0.0f ? box->style.zoom_eff : 1.0f)));
+					bind_window_set_viewport(window, (int)(layout_to_px(box->width) / (box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f)), (int)(layout_to_px(box->height) / (box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f)));
 			}
 		}
 
@@ -1931,7 +1931,7 @@ page_frame_capture(
 	box = layout_box_of(&page->layout, &element->node);
 	if (box == NULL)
 		return 0;
-	error = frame_make(page, element, box->width, box->height, box->style.zoom_eff, &frame);
+	error = frame_make(page, element, box->width, box->height, box->style->zoom_eff, &frame);
 	if (error == 0 && frame != NULL)
 		paint_frame_release(frame);
 	return error;
