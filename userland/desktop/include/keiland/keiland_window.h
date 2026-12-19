@@ -655,6 +655,15 @@ int kl_window_set_glass_blur(struct kl_window *window, int enabled);
  */
 #define KL_WINDOW_SCALE	36U
 
+/*
+ * KL_VERSION 119: what the compositor can show of a video under the window
+ * changed (told for the first time, or again); code is the formats now
+ * shown (KL_VIDEO_*, 0 for none), and kl_window_video_caps tells the rest.
+ * What the compositor tells while the window is made is not an event: a
+ * program asks kl_window_video_caps once the window is open.
+ */
+#define KL_WINDOW_VIDEO_CAPS	37U
+
 /* The actions of drag and drop (bits, as wl_data_device_manager's). */
 #define KL_DND_COPY		1U
 #define KL_DND_MOVE		2U
