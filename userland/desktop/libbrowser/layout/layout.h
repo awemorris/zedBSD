@@ -157,12 +157,26 @@ struct layout_line_store {
  * is a block among its parent's inline content: the line it is on places
  * it (x and y relative to that block's content box, like a float).
  */
+/* What was found of whether the layout writes a box's style (layout_box.writable). */
+#define LAYOUT_WRITABLE_NO	0	/* not found to be written when it was made */
+#define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
+#define LAYOUT_WRITABLE_LATE	2	/* not found, and written by the layout (counted once) */
+
 struct layout_transition_name;
 struct layout_box {
 	int kind;
+	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
+	unsigned char writable;
 	struct dom_node *node;
-	/* The computed style the box was built with, which the layout may change for this box: the box's own copy in the tree's arena. */
-	struct css_style *style;
+	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
+	const struct css_style *style;
+	/*
+	 * The box's own copy of its style, which the layout of the box writes through layout_style_w (style points at it).
+	 * style == own_style: every box has a copy of its own.
+	 * Only a pointer layout_style_w returned writes own_style; ->own_style is written only in layout_style_w, box_new and layout_style_clone.
+	 * A whole copy of a box (the saved box of a placement, a paint's placed and snapped boxes) keeps pointing at the original's own_style, and nothing writes through it.
+	 */
+	struct css_style *own_style;
 	/* The box's own copies of its style's template tracks, room for CSS_TRACKS each (layout writes the repeats into them), or NULL. */
 	struct css_track *own_columns;
 	struct css_track *own_rows;
@@ -547,6 +561,8 @@ struct layout_tree {
 	uint64_t reuse_grafts;
 	uint64_t reuse_boxes;
 	/* The bytes of the arena counted as the process's layout memory when the tree was built (layout_release gives them back). */
+	/* Whether a box of a vertical writing mode was made in this build (box_new): the build marks the boxes in one. */
+	int vertical_seen;
 	size_t stats_bytes;
 };
 
@@ -595,6 +611,32 @@ layout_containment(
 
 int layout_contains_fixed(const struct layout_box *box);
 
+/*
+ * Records a write to the style of a box that was not found to be written when it was made (box.c): counted
+ * once a box (layout.styles.late.count), and the process stops when BROWSER_LAYOUT_LATE_ABORT is 1 in the
+ * environment.
+ */
+void layout_style_late(struct layout_box *box);
+
+/*
+ * Gives the style of a box for the layout to write: the box's own copy.  A box not found to be written when it
+ * was made is recorded (layout_style_late).  NULL when there is no memory for a copy (never while every box
+ * has one).
+ */
+static inline struct css_style *
+layout_style_w(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	(void)tree;
+	if (box->writable == LAYOUT_WRITABLE_NO)
+		layout_style_late(box);
+	return box->own_style;
+}
+
+/* Gives a copy of a box (made with *clone = *box) a copy of the box's style of its own, and own tracks where the box has them.  0 or ENOMEM. */
+int layout_style_clone(struct layout_tree *tree, struct layout_box *clone, const struct layout_box *box);
+
 /* View transitions (transition.c). */
 struct layout_transition_name *layout_transition_find(const struct layout_transition *transition, const struct vm_string *name);
 int layout_transition_measure(const struct layout_tree *tree, struct layout_transition *transition, int old_state);
@@ -617,16 +659,16 @@ int layout_box_own_tracks(struct layout_tree *tree, struct layout_box *box);
 /* Makes a copy of a box's style that keeps its own tracks (a copy that is later put back with layout_box_put_tracks). */
 int layout_style_keep_tracks(struct layout_tree *tree, struct css_style *copy, const struct layout_box *box);
 
-/* Puts a kept copy's tracks back in the box's own copies and points its style at them. */
-void layout_box_put_tracks(struct layout_box *box, const struct css_style *kept);
+/* Puts a kept copy's tracks back in the box's own copies and points its style at them.  0 or ENOMEM. */
+int layout_box_put_tracks(struct layout_tree *tree, struct layout_box *box, const struct css_style *kept);
 
 /* Anchor positioning (anchor.c). */
 int layout_anchor_hides(const struct layout_tree *tree, const struct layout_box *box);
 int layout_anchor_wanted(const struct layout_box *box);
 int layout_anchor_try(struct layout_tree *tree, struct layout_box *box, int entry);
-void layout_anchor_center(const struct layout_tree *tree, struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
-void layout_anchor_area(const struct layout_tree *tree, struct layout_box *box, int cb_mode, int cb_direction, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
-void layout_anchor_resolve(const struct layout_tree *tree, struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+int layout_anchor_center(struct layout_tree *tree, struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+int layout_anchor_area(struct layout_tree *tree, struct layout_box *box, int cb_mode, int cb_direction, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+int layout_anchor_resolve(struct layout_tree *tree, struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 int layout_clips(const struct layout_box *box);
 int layout_position(struct layout_tree *tree);
 int layout_position_box(struct layout_tree *tree, struct layout_box *box);
@@ -682,7 +724,7 @@ int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
 int layout_grid(struct layout_tree *tree, struct layout_box *box);
-void layout_grid_names(struct layout_box *box);
+int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
 int layout_physical_mode(const struct layout_box *box);
 /* Reorders four sides (top, right, bottom, left) of a box laid out in a writing mode's coordinates into physical ones. */
 void layout_sides_physical(const layout_unit logical[4], int mode, layout_unit physical[4]);

@@ -18,6 +18,7 @@
 #include "base/stats.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,14 +39,21 @@
 #define BOX_DISCLOSURE_CLOSED	0x25b8U
 #define BOX_DISCLOSURE_OPEN	0x25beU
 
-static void box_root_flow(struct layout_box *root);
+static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
-static int box_own_effects(struct layout_tree *tree, struct layout_box *box);
+static int box_own_effects(struct layout_tree *tree, struct css_style *style);
+static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
+static int box_intrinsic_unit(int unit);
+static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
+static void box_mark_writable(struct layout_box *box);
+static void box_mark_first_line(struct layout_box *box);
+static void box_mark_vertical(struct layout_tree *tree);
+static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
-static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style);
+static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
@@ -141,7 +149,13 @@ box_build_tree(
 		return 0;
 
 	/* An HTML root uses its body's writing mode and direction (its own computed ones still pass to its children). */
-	box_root_flow(root);
+	error = box_root_flow(tree, root);
+	if (error != 0)
+		return error;
+
+	/* The boxes of a vertical writing mode, and every box in one, have their styles made logical (logical.c). */
+	if (tree->vertical_seen || root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		box_mark_vertical(tree);
 
 	/* Lays the root out in the viewport and makes every position absolute. */
 	error = layout_block(tree, root, tree->viewport_width);
@@ -289,6 +303,25 @@ layout_release(
 	tree->stats_bytes = 0;
 	wb_arena_release(&tree->arena);
 	tree->root = NULL;
+}
+
+/*
+ * Records a write to the style of a box that was not found to be written when it was made: counted once a box,
+ * and the process stops when BROWSER_LAYOUT_LATE_ABORT is 1 in the environment.
+ */
+void
+layout_style_late(
+	struct layout_box *box)
+{
+	const char *value;
+
+	box->writable = LAYOUT_WRITABLE_LATE;
+	wb_stats_add(WB_STAT_LAYOUT_STYLES_LATE_COUNT, 1);
+	value = getenv("BROWSER_LAYOUT_LATE_ABORT");
+	if (value != NULL && strcmp(value, "1") == 0) {
+		fprintf(stderr, "layout: a box's style is written that was not found to be written (kind %d)\n", box->kind);
+		abort();
+	}
 }
 
 /*
@@ -547,33 +580,49 @@ layout_box_own_tracks(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
-	struct css_track *columns;
-	struct css_track *rows;
-	const struct css_track *auto_columns;
-	const struct css_track *auto_rows;
+	struct css_style *style;
 
 	/* A box that was given its copies keeps them. */
 	if (box->own_columns != NULL)
 		return 0;
 
+	/* The copies are made for the style the layout writes. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	return box_own_rooms(tree, box, style);
+}
+
+/* Gives a box and the style it was given its own copies of the style's tracks (layout_box_own_tracks).  Returns 0 or ENOMEM. */
+static int
+box_own_rooms(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct css_style *style)
+{
+	struct css_track *columns;
+	struct css_track *rows;
+	const struct css_track *auto_columns;
+	const struct css_track *auto_rows;
+
 	/* The templates' tracks, with room for the repeats the layout puts in. */
-	columns = box_copy_tracks(tree, box->style->columns, box->style->column_count, CSS_TRACKS);
+	columns = box_copy_tracks(tree, style->columns, style->column_count, CSS_TRACKS);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, box->style->rows, box->style->row_count, CSS_TRACKS);
+	rows = box_copy_tracks(tree, style->rows, style->row_count, CSS_TRACKS);
 	if (rows == NULL)
 		return ENOMEM;
 
 	/* The implicit tracks, as many as there are (the initial value is the static one, which no one writes). */
-	auto_columns = box->style->auto_columns;
-	if (box->style->auto_column_count > 0 && box->style->auto_columns != NULL && box->style->auto_columns != &css_intern_auto_track) {
-		auto_columns = box_copy_tracks(tree, box->style->auto_columns, box->style->auto_column_count, box->style->auto_column_count);
+	auto_columns = style->auto_columns;
+	if (style->auto_column_count > 0 && style->auto_columns != NULL && style->auto_columns != &css_intern_auto_track) {
+		auto_columns = box_copy_tracks(tree, style->auto_columns, style->auto_column_count, style->auto_column_count);
 		if (auto_columns == NULL)
 			return ENOMEM;
 	}
-	auto_rows = box->style->auto_rows;
-	if (box->style->auto_row_count > 0 && box->style->auto_rows != NULL && box->style->auto_rows != &css_intern_auto_track) {
-		auto_rows = box_copy_tracks(tree, box->style->auto_rows, box->style->auto_row_count, box->style->auto_row_count);
+	auto_rows = style->auto_rows;
+	if (style->auto_row_count > 0 && style->auto_rows != NULL && style->auto_rows != &css_intern_auto_track) {
+		auto_rows = box_copy_tracks(tree, style->auto_rows, style->auto_row_count, style->auto_row_count);
 		if (auto_rows == NULL)
 			return ENOMEM;
 	}
@@ -581,10 +630,10 @@ layout_box_own_tracks(
 	/* The box and its style point at the copies. */
 	box->own_columns = columns;
 	box->own_rows = rows;
-	box->style->columns = columns;
-	box->style->rows = rows;
-	box->style->auto_columns = auto_columns;
-	box->style->auto_rows = auto_rows;
+	style->columns = columns;
+	style->rows = rows;
+	style->auto_columns = auto_columns;
+	style->auto_rows = auto_rows;
 
 	/* Succeeded: no tree box's style points at a shared value any more. */
 	return 0;
@@ -630,14 +679,20 @@ layout_style_keep_tracks(
  * The box's style was copied over from the kept one, so it points at the
  * kept tracks; it points at the box's own copies again afterwards.
  */
-void
+int
 layout_box_put_tracks(
+	struct layout_tree *tree,
 	struct layout_box *box,
 	const struct css_style *kept)
 {
+	struct css_style *style;
+
 	/* A box with no copies of its own has nothing to put back. */
 	if (box->own_columns == NULL)
-		return;
+		return 0;
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
 
 	/* The kept tracks go into the box's copies (a kept copy that is the box's own is already there). */
 	if (kept->columns != box->own_columns && kept->columns != NULL)
@@ -646,8 +701,38 @@ layout_box_put_tracks(
 		memcpy(box->own_rows, kept->rows, (size_t)CSS_TRACKS * sizeof(*box->own_rows));
 
 	/* The style points at the box's copies. */
-	box->style->columns = box->own_columns;
-	box->style->rows = box->own_rows;
+	style->columns = box->own_columns;
+	style->rows = box->own_rows;
+	return 0;
+}
+
+/*
+ * Gives a copy of a box (made with *clone = *box) a copy of the box's style of its own, and own tracks where the
+ * box has them: the layout writes the copy's, not the box's.  Returns 0 or ENOMEM.
+ */
+int
+layout_style_clone(
+	struct layout_tree *tree,
+	struct layout_box *clone,
+	const struct layout_box *box)
+{
+	struct css_style *copy;
+
+	/* The style. */
+	copy = wb_arena_alloc(&tree->arena, sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	*copy = *box->style;
+	clone->own_style = copy;
+	clone->style = copy;
+	wb_stats_add(WB_STAT_LAYOUT_STYLES_OWNED_COUNT, 1);
+
+	/* Tracks of its own when the box has them (the copy points at the box's until then). */
+	if (box->own_columns == NULL)
+		return 0;
+	clone->own_columns = NULL;
+	clone->own_rows = NULL;
+	return box_own_rooms(tree, clone, copy);
 }
 
 /*
@@ -655,11 +740,13 @@ layout_box_put_tracks(
  * body child, as HTML documents use them.
  * https://drafts.csswg.org/css-writing-modes-4/#principal-flow
  */
-static void
+static int
 box_root_flow(
+	struct layout_tree *tree,
 	struct layout_box *root)
 {
 	const struct dom_element *element;
+	struct css_style *style;
 	struct layout_box *child;
 	int is_body;
 
@@ -673,11 +760,15 @@ box_root_flow(
 			continue;
 
 		/* Its flow is the root's. */
-		root->style->writing_mode = child->style->writing_mode;
-		root->style->writing_sideways = child->style->writing_sideways;
-		root->style->direction = child->style->direction;
-		return;
+		style = layout_style_w(tree, root);
+		if (style == NULL)
+			return ENOMEM;
+		style->writing_mode = child->style->writing_mode;
+		style->writing_sideways = child->style->writing_sideways;
+		style->direction = child->style->direction;
+		return 0;
 	}
+	return 0;
 }
 
 /* Builds the box of an element (none for display: none) and of its children. */
@@ -826,7 +917,7 @@ box_build_element(
 	}
 
 	/* Makes the box and places it in the tree. */
-	box = box_new(tree, kind, &element->node, style);
+	box = box_new(tree, kind, &element->node, style, box_writable(style, &element->node, parent, replaced, out_of_flow, floating, atomic));
 	free(style);
 	if (box == NULL)
 		return ENOMEM;
@@ -984,6 +1075,7 @@ box_first_line(
 			kept->shadows = NULL;
 			kept->shadow_count = 0;
 			box->first_line_style = kept;
+			box_mark_first_line(box);
 		}
 	}
 	free(style);
@@ -1069,7 +1161,7 @@ box_first_letter_in(
 			end++;
 
 		/* The letter's text box before the rest, which keeps the text box it was. */
-		letter = box_new(tree, LAYOUT_TEXT, child->node, style);
+		letter = box_new(tree, LAYOUT_TEXT, child->node, style, LAYOUT_WRITABLE_NO);
 		if (letter == NULL)
 			return ENOMEM;
 		letter->text = child->text;
@@ -1132,7 +1224,7 @@ box_details_content(
 		free(style);
 		return 0;
 	}
-	wrapper = box_new(tree, LAYOUT_BLOCK, NULL, style);
+	wrapper = box_new(tree, LAYOUT_BLOCK, NULL, style, box_writable(style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
 	free(style);
 	if (wrapper == NULL)
 		return ENOMEM;
@@ -1187,6 +1279,9 @@ box_build_pseudo(
 	uint16_t unit;
 	size_t index;
 	size_t position;
+	int out_of_flow;
+	int floating;
+	int atomic;
 	int kind;
 	int error;
 
@@ -1243,7 +1338,10 @@ box_build_pseudo(
 	kind = LAYOUT_BLOCK;
 	if (style->display == CSS_DISPLAY_INLINE)
 		kind = LAYOUT_INLINE;
-	generated = box_new(tree, kind, NULL, style);
+	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
+	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
+	atomic = !out_of_flow && floating == CSS_FLOAT_NONE && style->display == CSS_DISPLAY_INLINE_BLOCK;
+	generated = box_new(tree, kind, NULL, style, box_writable(style, NULL, box, 0, out_of_flow, floating, atomic));
 	if (generated == NULL) {
 		wb_units_release(&text);
 		free(style);
@@ -1278,7 +1376,7 @@ box_build_pseudo(
 		memcpy(units, text.data, text.length * sizeof(uint16_t));
 
 		/* The text box takes the pseudo-element's style. */
-		text_box = box_new(tree, LAYOUT_TEXT, NULL, style);
+		text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
 		if (text_box == NULL) {
 			wb_units_release(&text);
 			free(style);
@@ -1355,7 +1453,7 @@ box_transition_pseudo(
 	}
 	if (style->display == CSS_DISPLAY_NONE)
 		return NULL;
-	box = box_new(tree, LAYOUT_BLOCK, NULL, style);
+	box = box_new(tree, LAYOUT_BLOCK, NULL, style, LAYOUT_WRITABLE_YES);
 	if (box == NULL) {
 		*error = ENOMEM;
 		return NULL;
@@ -1385,6 +1483,8 @@ box_build_transition(
 	struct css_style *group_style;
 	struct css_style *pair_style;
 	struct css_style *image_style;
+	struct css_style *group_own;
+	struct css_style *image_own;
 	struct layout_box *top;
 	struct layout_box *group;
 	struct layout_box *pair;
@@ -1438,17 +1538,22 @@ box_build_transition(
 			continue;
 		memset(&rect, 0, sizeof(rect));
 		layout_transition_group_rect(name, group->style, layout_transition_elapsed(transition, name, 0), &rect);
-		if (group->style->width.unit == CSS_UNIT_AUTO)
-			box_transition_px(&group->style->width, rect.width);
-		if (group->style->height.unit == CSS_UNIT_AUTO)
-			box_transition_px(&group->style->height, rect.height);
+		group_own = layout_style_w(tree, group);
+		if (group_own == NULL) {
+			free(root_style);
+			return ENOMEM;
+		}
+		if (group_own->width.unit == CSS_UNIT_AUTO)
+			box_transition_px(&group_own->width, rect.width);
+		if (group_own->height.unit == CSS_UNIT_AUTO)
+			box_transition_px(&group_own->height, rect.height);
 		/* The UA moves the group to its rectangle by a transform, which the author's rules replace. */
-		if (group->style->transform_translate[0].value == CSS_VT_TRANSLATE_PENDING)
-			group->style->transform_translate[0].value = layout_to_px(rect.x);
-		if (group->style->transform_translate[1].value == CSS_VT_TRANSLATE_PENDING)
-			group->style->transform_translate[1].value = layout_to_px(rect.y);
-		group_width = group->style->width.unit == CSS_UNIT_PX ? group->style->width.value : layout_to_px(rect.width);
-		group_height = group->style->height.unit == CSS_UNIT_PX ? group->style->height.value : layout_to_px(rect.height);
+		if (group_own->transform_translate[0].value == CSS_VT_TRANSLATE_PENDING)
+			group_own->transform_translate[0].value = layout_to_px(rect.x);
+		if (group_own->transform_translate[1].value == CSS_VT_TRANSLATE_PENDING)
+			group_own->transform_translate[1].value = layout_to_px(rect.y);
+		group_width = group_own->width.unit == CSS_UNIT_PX ? group_own->width.value : layout_to_px(rect.width);
+		group_height = group_own->height.unit == CSS_UNIT_PX ? group_own->height.value : layout_to_px(rect.height);
 
 		/* The pair holds the two images. */
 		pair = box_transition_pseudo(tree, css, element, group, group->style, CSS_PSEUDO_ELEMENT_VT_PAIR, name, CSS_VT_FIRST | CSS_VT_LAST, pair_style, &error);
@@ -1470,35 +1575,41 @@ box_build_transition(
 			else
 				image->vt_new = name;
 
+			image_own = layout_style_w(tree, image);
+			if (image_own == NULL) {
+				free(root_style);
+				return ENOMEM;
+			}
+
 			/* The picture's shape gives the height, from the width. */
 			picture_width = layout_to_px(which == 0 ? name->old_rect.width : name->new_rect.width);
 			picture_height = layout_to_px(which == 0 ? name->old_rect.height : name->new_rect.height);
-			if (image->style->height.unit == CSS_UNIT_AUTO && picture_width > 0.0f) {
+			if (image_own->height.unit == CSS_UNIT_AUTO && picture_width > 0.0f) {
 				float width_px;
 
-				width_px = image->style->width.unit == CSS_UNIT_PERCENT ? group_width * image->style->width.value / 100.0f :
-				    image->style->width.unit == CSS_UNIT_PX ? image->style->width.value : picture_width;
-				image->style->height.unit = CSS_UNIT_PX;
-				image->style->height.value = width_px * picture_height / picture_width;
-				image->style->height.offset = 0.0f;
+				width_px = image_own->width.unit == CSS_UNIT_PERCENT ? group_width * image_own->width.value / 100.0f :
+				    image_own->width.unit == CSS_UNIT_PX ? image_own->width.value : picture_width;
+				image_own->height.unit = CSS_UNIT_PX;
+				image_own->height.value = width_px * picture_height / picture_width;
+				image_own->height.offset = 0.0f;
 			}
 
 			/* In a vertical writing mode the height is the inline size, given: the picture's shape gives the width from it. */
-			if (image->style->width.unit == CSS_UNIT_AUTO && picture_height > 0.0f) {
+			if (image_own->width.unit == CSS_UNIT_AUTO && picture_height > 0.0f) {
 				float height_px;
 
-				height_px = image->style->height.unit == CSS_UNIT_PERCENT ? group_height * image->style->height.value / 100.0f :
-				    image->style->height.unit == CSS_UNIT_PX ? image->style->height.value : picture_height;
-				image->style->width.unit = CSS_UNIT_PX;
-				image->style->width.value = height_px * picture_width / picture_height;
-				image->style->width.offset = 0.0f;
+				height_px = image_own->height.unit == CSS_UNIT_PERCENT ? group_height * image_own->height.value / 100.0f :
+				    image_own->height.unit == CSS_UNIT_PX ? image_own->height.value : picture_height;
+				image_own->width.unit = CSS_UNIT_PX;
+				image_own->width.value = height_px * picture_width / picture_height;
+				image_own->width.offset = 0.0f;
 			}
 
 			/* The UA's animations fade the old image out and the new one in. */
 			if (image->style->animation_name != NULL &&
 			    vm_string_equal_ascii(image->style->animation_name, which == 0 ? "-ua-view-transition-fade-out" : "-ua-view-transition-fade-in")) {
 				progress = layout_transition_progress(image->style, layout_transition_elapsed(transition, name, which == 0 ? 2 : 3));
-				image->style->opacity = which == 0 ? 1.0f - progress : progress;
+				image_own->opacity = which == 0 ? 1.0f - progress : progress;
 			}
 		}
 	}
@@ -1562,7 +1673,7 @@ box_build_child(
 		return 0;
 
 	/* A text box takes its element's style. */
-	text_box = box_new(tree, LAYOUT_TEXT, child, style);
+	text_box = box_new(tree, LAYOUT_TEXT, child, style, LAYOUT_WRITABLE_NO);
 	if (text_box == NULL)
 		return ENOMEM;
 	text_box->text = text->data.data;
@@ -1631,15 +1742,18 @@ box_build_children(
 	return 0;
 }
 
-/* Allocates a box in the tree's arena. */
+/* Allocates a box in the tree's arena, noting whether the layout writes its style (LAYOUT_WRITABLE_NO or _YES). */
 static struct layout_box *
 box_new(
 	struct layout_tree *tree,
 	int kind,
 	struct dom_node *node,
-	const struct css_style *style)
+	const struct css_style *style,
+	int writable)
 {
 	struct layout_box *box;
+	struct css_style *own;
+	int anchored;
 	int wants;
 	int error;
 
@@ -1651,11 +1765,16 @@ box_new(
 	/* Records its kind, node and its own copy of the style, and the tree it is made for. */
 	box->kind = kind;
 	box->node = node;
-	box->style = wb_arena_alloc(&tree->arena, sizeof(*box->style));
-	if (box->style == NULL)
+	own = wb_arena_alloc(&tree->arena, sizeof(*own));
+	if (own == NULL)
 		return NULL;
-	*box->style = *style;
+	*own = *style;
+	box->own_style = own;
+	box->style = own;
+	box->writable = (unsigned char)writable;
 	box->born = tree->serial;
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		tree->vertical_seen = 1;
 
 	/*
 	 * A grid container, and a box whose style points at shared tracks, has copies of them of its own: the layout
@@ -1663,67 +1782,234 @@ box_new(
 	 */
 	wants = box_wants_own_tracks(style);
 	if (wants) {
-		error = layout_box_own_tracks(tree, box);
+		error = box_own_rooms(tree, box, own);
 		if (error != 0)
 			return NULL;
 	}
 
 	/* Its filters, backdrop filters and box shadows are the tree's own copies too. */
-	error = box_own_effects(tree, box);
+	error = box_own_effects(tree, own);
 	if (error != 0)
 		return NULL;
 
+	/* A box with anchor functions has them finished in its style: one the layout writes, whatever it is. */
+	anchored = layout_anchor_wanted(box);
+	if (anchored)
+		box->writable = LAYOUT_WRITABLE_YES;
+
 	/* Anchor functions are only for boxes out of the flow; the others' are invalid. */
-	if (box->style->position != CSS_POSITION_ABSOLUTE && box->style->position != CSS_POSITION_FIXED &&
-	    layout_anchor_wanted(box))
-		layout_anchor_resolve(tree, box, 0, 0, 0, 0);
+	if (box->style->position != CSS_POSITION_ABSOLUTE && box->style->position != CSS_POSITION_FIXED && anchored) {
+		error = layout_anchor_resolve(tree, box, 0, 0, 0, 0);
+		if (error != 0)
+			return NULL;
+	}
 
 	/* An element's box finds the background image its style names (text shares its element's style, not its box). */
 	if (kind != LAYOUT_TEXT && style->background_image != NULL && tree->url_lookup != NULL)
 		box->background = tree->url_lookup(tree->image_context, style->background_image);
 
+	/* What the box is, counted. */
+	wb_stats_add(WB_STAT_LAYOUT_BOXES_MADE_COUNT, 1);
+	wb_stats_add(WB_STAT_LAYOUT_STYLES_OWNED_COUNT, 1);
+	if (kind == LAYOUT_TEXT)
+		wb_stats_add(WB_STAT_LAYOUT_BOXES_TEXT_COUNT, 1);
+	if (box->writable == LAYOUT_WRITABLE_YES)
+		wb_stats_add(WB_STAT_LAYOUT_BOXES_WRITABLE_COUNT, 1);
+
 	/* Succeeded: the box is detached. */
 	return box;
 }
 
-/* Gives a box its own copies of its style's filters, backdrop filters and box shadows in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters and box shadows in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
-	struct layout_box *box)
+	struct css_style *style)
 {
 	struct css_filter *filters;
 	struct css_shadow *shadows;
 
 	/* The filters. */
-	if (box->style->filters != NULL && box->style->filter_count > 0) {
-		filters = wb_arena_alloc(&tree->arena, (size_t)box->style->filter_count * sizeof(*filters));
+	if (style->filters != NULL && style->filter_count > 0) {
+		filters = wb_arena_alloc(&tree->arena, (size_t)style->filter_count * sizeof(*filters));
 		if (filters == NULL)
 			return ENOMEM;
-		memcpy(filters, box->style->filters, (size_t)box->style->filter_count * sizeof(*filters));
-		box->style->filters = filters;
+		memcpy(filters, style->filters, (size_t)style->filter_count * sizeof(*filters));
+		style->filters = filters;
 	}
 
 	/* The backdrop filters. */
-	if (box->style->backdrop_filters != NULL && box->style->backdrop_filter_count > 0) {
-		filters = wb_arena_alloc(&tree->arena, (size_t)box->style->backdrop_filter_count * sizeof(*filters));
+	if (style->backdrop_filters != NULL && style->backdrop_filter_count > 0) {
+		filters = wb_arena_alloc(&tree->arena, (size_t)style->backdrop_filter_count * sizeof(*filters));
 		if (filters == NULL)
 			return ENOMEM;
-		memcpy(filters, box->style->backdrop_filters, (size_t)box->style->backdrop_filter_count * sizeof(*filters));
-		box->style->backdrop_filters = filters;
+		memcpy(filters, style->backdrop_filters, (size_t)style->backdrop_filter_count * sizeof(*filters));
+		style->backdrop_filters = filters;
 	}
 
 	/* The box shadows. */
-	if (box->style->shadows != NULL && box->style->shadow_count > 0) {
-		shadows = wb_arena_alloc(&tree->arena, (size_t)box->style->shadow_count * sizeof(*shadows));
+	if (style->shadows != NULL && style->shadow_count > 0) {
+		shadows = wb_arena_alloc(&tree->arena, (size_t)style->shadow_count * sizeof(*shadows));
 		if (shadows == NULL)
 			return ENOMEM;
-		memcpy(shadows, box->style->shadows, (size_t)box->style->shadow_count * sizeof(*shadows));
-		box->style->shadows = shadows;
+		memcpy(shadows, style->shadows, (size_t)style->shadow_count * sizeof(*shadows));
+		style->shadows = shadows;
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
 	return 0;
+}
+
+/* Tells whether a length is max-content, min-content or fit-content. */
+static int
+box_intrinsic_unit(
+	int unit)
+{
+	return unit == CSS_UNIT_MAX_CONTENT || unit == CSS_UNIT_MIN_CONTENT || unit == CSS_UNIT_FIT_CONTENT;
+}
+
+/*
+ * Tells whether the layout writes the style of an element's box or an anonymous one: from its style, its element
+ * (NULL for an anonymous box), the box it goes in (NULL for the root) and what was found of it (replaced, out of
+ * the flow, floating (CSS_FLOAT_NONE when not) and atomic).
+ */
+static int
+box_writable(
+	const struct css_style *style,
+	const struct dom_node *node,
+	const struct layout_box *parent,
+	int replaced,
+	int out_of_flow,
+	int floating,
+	int atomic)
+{
+	const struct dom_element *element;
+
+	/* The root takes its body's flow. */
+	if (parent == NULL)
+		return LAYOUT_WRITABLE_YES;
+
+	/* A grid container has its repeats, its implicit tracks and its lines written. */
+	if (style->display == CSS_DISPLAY_GRID || style->display == CSS_DISPLAY_INLINE_GRID)
+		return LAYOUT_WRITABLE_YES;
+
+	/* An item of a flex or grid container (in the flow or out of it) is laid out at the sizes the container gives, and has its lines resolved. */
+	if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
+		return LAYOUT_WRITABLE_YES;
+
+	/* A table cell is laid out at the width of its column; a caption is measured. */
+	if (style->display == CSS_DISPLAY_TABLE_CELL || style->display == CSS_DISPLAY_TABLE_CAPTION)
+		return LAYOUT_WRITABLE_YES;
+
+	/* A box out of the flow, floating, atomic or replaced shrinks to fit or is placed by its insets. */
+	if (out_of_flow || floating != CSS_FLOAT_NONE || atomic || replaced)
+		return LAYOUT_WRITABLE_YES;
+
+	/* A width or a minimum width of the content is measured with the width written. */
+	if (box_intrinsic_unit(style->width.unit) || box_intrinsic_unit(style->min_width.unit))
+		return LAYOUT_WRITABLE_YES;
+
+	/* A percentage height is written as pixels or auto for the descendants. */
+	if (style->height.unit == CSS_UNIT_PERCENT)
+		return LAYOUT_WRITABLE_YES;
+
+	/* A block-level button fits its content. */
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON)
+			return LAYOUT_WRITABLE_YES;
+	}
+
+	/* Anything else is only read. */
+	return LAYOUT_WRITABLE_NO;
+}
+
+/* Marks a box as one the layout writes the style of (counted when it was not). */
+static void
+box_mark_writable(
+	struct layout_box *box)
+{
+	if (box->writable != LAYOUT_WRITABLE_NO)
+		return;
+	box->writable = LAYOUT_WRITABLE_YES;
+	wb_stats_add(WB_STAT_LAYOUT_BOXES_WRITABLE_COUNT, 1);
+}
+
+/*
+ * Marks the boxes of a block's inline content (not those inside a block in it) as ones the layout writes: the
+ * pieces of its first line take the ::first-line's line height for a while (inline.c).
+ */
+static void
+box_mark_first_line(
+	struct layout_box *box)
+{
+	struct layout_box *child;
+
+	/* Each child, down into an inline box but not into a block. */
+	child = box->first_child;
+	while (child != NULL) {
+		box_mark_writable(child);
+		if (child->kind == LAYOUT_INLINE && child->first_child != NULL) {
+			child = child->first_child;
+			continue;
+		}
+
+		/* Across, or up to the next of an inline box it is in. */
+		while (child->next == NULL && child->parent != box)
+			child = child->parent;
+		child = child->next;
+	}
+}
+
+/* Marks every box of a vertical writing mode, and every box under one, as ones the layout writes the style of. */
+static void
+box_mark_vertical(
+	struct layout_tree *tree)
+{
+	struct layout_box *box;
+	int below;
+
+	/* Each box, down first; a vertical one is marked with all under it, which the walk then passes over. */
+	box = tree->root;
+	while (box != NULL) {
+		below = 1;
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+			box_mark_below(box);
+			below = 0;
+		}
+		if (below && box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != tree->root && box->next == NULL)
+			box = box->parent;
+		if (box == tree->root)
+			break;
+		box = box->next;
+	}
+}
+
+/* Marks a box and every box under it (walked without recursion). */
+static void
+box_mark_below(
+	struct layout_box *top)
+{
+	struct layout_box *box;
+
+	box = top;
+	while (box != NULL) {
+		box_mark_writable(box);
+		if (box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != top && box->next == NULL)
+			box = box->parent;
+		if (box == top)
+			break;
+		box = box->next;
+	}
 }
 
 /* Tells whether a style needs a box to have tracks of its own: a grid container, or one with a template or implicit tracks of an engine's. */
@@ -1848,7 +2134,7 @@ box_flex_items(
 
 		/* Text starts, or goes on in, an anonymous item. */
 		if (anonymous == NULL) {
-			anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style);
+			anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
 			if (anonymous == NULL)
 				return ENOMEM;
 			anonymous->children_inline = 1;
@@ -2034,7 +2320,7 @@ box_fix_children(
 
 		/* Inline content after a block starts a new anonymous block. */
 		if (anonymous == NULL) {
-			anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style);
+			anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
 			if (anonymous == NULL)
 				return ENOMEM;
 			anonymous->children_inline = 1;
@@ -2316,7 +2602,7 @@ box_anonymous_of(
 	style.vertical_align = parent->style->vertical_align;
 
 	/* The box. */
-	return box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style);
+	return box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, parent, 0, 0, CSS_FLOAT_NONE, 0));
 }
 
 /* Makes the style of an anonymous block: the parent's inherited properties, initial values otherwise. */

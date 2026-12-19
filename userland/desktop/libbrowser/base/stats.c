@@ -107,7 +107,12 @@ static const char *const stats_names[] = {
 	"image.decodes.count",
 	"font.glyphs.count",
 	"font.flushes.count",
-	"intern.entries.count"
+	"intern.entries.count",
+	"layout.boxes.made.count",
+	"layout.boxes.text.count",
+	"layout.boxes.writable.count",
+	"layout.styles.owned.count",
+	"layout.styles.late.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

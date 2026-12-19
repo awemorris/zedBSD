@@ -529,20 +529,10 @@ multicol_cut_block(
 				return;
 			*clone = *box;
 
-			/* A cut part has a copy of the style of its own: the layout writes the part's, not the box's. */
-			clone->style = wb_arena_alloc(&tree->arena, sizeof(*clone->style));
-			if (clone->style == NULL)
+			/* A cut part has a copy of the style of its own, and tracks of its own: the layout writes the part's, not the box's. */
+			error = layout_style_clone(tree, clone, box);
+			if (error != 0)
 				return;
-			*clone->style = *box->style;
-
-			/* A cut part has tracks of its own: the layout writes them, so they are not shared with the box. */
-			if (box->own_columns != NULL) {
-				clone->own_columns = NULL;
-				clone->own_rows = NULL;
-				error = layout_box_own_tracks(tree, clone);
-				if (error != 0)
-					return;
-			}
 			clone->continuation = 1;
 			clone->first_child = NULL;
 			clone->last_child = NULL;

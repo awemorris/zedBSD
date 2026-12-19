@@ -545,19 +545,23 @@ table_cell_widths(
 {
 	struct layout_context context;
 	struct wb_vector floats;
+	struct css_style *style;
 	struct css_length width;
 	layout_unit frame;
 	layout_unit content;
 	int error;
 
-	/* The widest: its content without a limit (measured with an auto width). */
+	/* The widest: its content without a limit (measured with an auto width, in the cell's own copy of the style). */
+	style = layout_style_w(tree, cell);
+	if (style == NULL)
+		return ENOMEM;
 	*fixed = 0;
 	*percent = 0.0f;
-	width = cell->style->width;
-	cell->style->width.unit = CSS_UNIT_AUTO;
+	width = style->width;
+	style->width.unit = CSS_UNIT_AUTO;
 	error = layout_max_content(tree, cell, &content);
 	if (error != 0) {
-		cell->style->width = width;
+		style->width = width;
 		return error;
 	}
 
@@ -572,7 +576,7 @@ table_cell_widths(
 	error = layout_block(tree, cell, 0);
 	layout_context_end(tree, &context);
 	tree->measuring--;
-	cell->style->width = width;
+	style->width = width;
 	if (error != 0)
 		return error;
 	*least = layout_content_width(cell, 0) + frame;
@@ -1134,54 +1138,58 @@ table_lay_cell(
 	layout_unit *wanted)
 {
 	struct table_sizes saved;
+	struct css_style *style;
 	layout_unit content;
 	int side;
 	int error;
 
 	/* Keeps the style's sizes and margins, which the layout in the column overrides. */
-	saved.box_sizing = cell->style->box_sizing;
-	saved.width = cell->style->width;
-	saved.min_width = cell->style->min_width;
-	saved.max_width = cell->style->max_width;
-	saved.height = cell->style->height;
-	saved.min_height = cell->style->min_height;
-	saved.max_height = cell->style->max_height;
-	memcpy(saved.margin, cell->style->margin, sizeof(saved.margin));
+	style = layout_style_w(tree, cell);
+	if (style == NULL)
+		return ENOMEM;
+	saved.box_sizing = style->box_sizing;
+	saved.width = style->width;
+	saved.min_width = style->min_width;
+	saved.max_width = style->max_width;
+	saved.height = style->height;
+	saved.min_height = style->min_height;
+	saved.max_height = style->max_height;
+	memcpy(saved.margin, style->margin, sizeof(saved.margin));
 
 	/* The content width the border box leaves; a cell has no margins, and its content's height (the row's is set later). */
 	layout_box_model(cell, width);
 	content = width - table_frame(cell);
 	if (content < 0)
 		content = 0;
-	cell->style->box_sizing = CSS_BOX_SIZING_CONTENT;
-	cell->style->width.unit = CSS_UNIT_PX;
-	cell->style->width.value = layout_to_px(content);
-	cell->style->width.offset = 0;
-	cell->style->min_width.unit = CSS_UNIT_PX;
-	cell->style->min_width.value = 0;
-	cell->style->max_width.unit = CSS_UNIT_NONE;
-	cell->style->height.unit = CSS_UNIT_AUTO;
-	cell->style->min_height.unit = CSS_UNIT_PX;
-	cell->style->min_height.value = 0;
-	cell->style->max_height.unit = CSS_UNIT_NONE;
+	style->box_sizing = CSS_BOX_SIZING_CONTENT;
+	style->width.unit = CSS_UNIT_PX;
+	style->width.value = layout_to_px(content);
+	style->width.offset = 0;
+	style->min_width.unit = CSS_UNIT_PX;
+	style->min_width.value = 0;
+	style->max_width.unit = CSS_UNIT_NONE;
+	style->height.unit = CSS_UNIT_AUTO;
+	style->min_height.unit = CSS_UNIT_PX;
+	style->min_height.value = 0;
+	style->max_height.unit = CSS_UNIT_NONE;
 	for (side = 0; side < 4; side++) {
-		cell->style->margin[side].unit = CSS_UNIT_PX;
-		cell->style->margin[side].value = 0;
-		cell->style->margin[side].offset = 0;
+		style->margin[side].unit = CSS_UNIT_PX;
+		style->margin[side].value = 0;
+		style->margin[side].offset = 0;
 	}
 
 	/* The layout in the column. */
 	error = layout_block(tree, cell, width);
 
 	/* The style is the cell's own again. */
-	cell->style->box_sizing = saved.box_sizing;
-	cell->style->width = saved.width;
-	cell->style->min_width = saved.min_width;
-	cell->style->max_width = saved.max_width;
-	cell->style->height = saved.height;
-	cell->style->min_height = saved.min_height;
-	cell->style->max_height = saved.max_height;
-	memcpy(cell->style->margin, saved.margin, sizeof(saved.margin));
+	style->box_sizing = saved.box_sizing;
+	style->width = saved.width;
+	style->min_width = saved.min_width;
+	style->max_width = saved.max_width;
+	style->height = saved.height;
+	style->min_height = saved.min_height;
+	style->max_height = saved.max_height;
+	memcpy(style->margin, saved.margin, sizeof(saved.margin));
 
 	/* Reports a cell that could not be laid out. */
 	if (error != 0)

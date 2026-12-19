@@ -127,7 +127,7 @@ static int grid_column_baseline(const struct layout_box *box, const struct grid_
 static void grid_column_baselines(const struct layout_box *box, const struct grid_state *grid, int column, layout_unit *left_before, layout_unit *left_after, layout_unit *right_before, layout_unit *right_after);
 static layout_unit grid_track_length(const struct css_length *length, layout_unit whole, int measuring);
 static void grid_release(struct grid_state *grid);
-static void grid_expand_repeats(struct layout_tree *tree, struct layout_box *box);
+static int grid_expand_repeats(struct layout_tree *tree, struct layout_box *box);
 static int grid_collapse_tracks(struct layout_box *box, struct grid_state *grid);
 static void grid_distribute(int value, int reversed, layout_unit free_space, int tracks, layout_unit *offset, layout_unit *extra);
 static int grid_live_tracks(const unsigned char *collapsed, int count);
@@ -244,12 +244,13 @@ grid_expand_axis(
 	repeat->count = times;
 }
 
-/* Expands the auto-fill and auto-fit repeats of a horizontal grid against its definite sizes. */
-static void
+/* Expands the auto-fill and auto-fit repeats of a horizontal grid against its definite sizes.  Returns 0 or ENOMEM. */
+static int
 grid_expand_repeats(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
+	struct css_style *style;
 	int measuring;
 
 	layout_unit available;
@@ -266,7 +267,10 @@ grid_expand_repeats(
 	/* The repeats are written into the box's own copies of the tracks, which an engine's shared value cannot take. */
 	error = layout_box_own_tracks(tree, box);
 	if (error != 0)
-		return;
+		return error;
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
 	measuring = tree->measuring;
 
 	/* The columns: a block-level grid fills its container; others need a width of their own. */
@@ -310,7 +314,7 @@ grid_expand_repeats(
 		at_least = available < 0 && !box->max_width_hidden;
 		available = minimum;
 	}
-	grid_expand_axis(box->own_columns, &box->style->column_count, &box->style->column_repeat,
+	grid_expand_axis(box->own_columns, &style->column_count, &style->column_repeat,
 	    available, gap, at_least);
 
 	/* The rows need a definite height. */
@@ -352,8 +356,9 @@ grid_expand_repeats(
 			available = minimum;
 		}
 	}
-	grid_expand_axis(box->own_rows, &box->style->row_count, &box->style->row_repeat,
+	grid_expand_axis(box->own_rows, &style->row_count, &style->row_repeat,
 	    available, gap, at_least);
+	return 0;
 }
 
 /* Finds the height a percentage height of a grid is of: its parent's, when that is a length (the tree's when the parent's is not one). */
@@ -588,6 +593,7 @@ layout_grid(
 	layout_unit right_after;
 	int col_right;
 	layout_unit shared_right_extent;
+	struct css_style *item_style;
 	struct css_length subgrid_width;
 	struct css_length subgrid_min;
 	struct css_length subgrid_max;
@@ -649,10 +655,14 @@ layout_grid(
 		return 0;
 
 	/* Automatic repeats take their track counts from the definite size. */
-	grid_expand_repeats(tree, box);
+	error = grid_expand_repeats(tree, box);
+	if (error != 0)
+		return error;
 
 	/* Named lines and spans become line numbers once the repeats have their counts. */
-	layout_grid_names(box);
+	error = layout_grid_names(tree, box);
+	if (error != 0)
+		return error;
 
 	/* The items, placed in their cells. */
 	memset(&grid, 0, sizeof(grid));
@@ -833,19 +843,24 @@ layout_grid(
 		}
 
 		/* A subgrid in columns fills the area it spans whatever its width says. */
-		subgrid_width = item->box->style->width;
-		subgrid_min = item->box->style->min_width;
-		subgrid_max = item->box->style->max_width;
+		item_style = layout_style_w(tree, item->box);
+		if (item_style == NULL) {
+			grid_release(&grid);
+			return ENOMEM;
+		}
+		subgrid_width = item_style->width;
+		subgrid_min = item_style->min_width;
+		subgrid_max = item_style->max_width;
 		if (item->box->subgrid_column_span > 0) {
-			item->box->style->width.unit = CSS_UNIT_AUTO;
-			item->box->style->min_width.unit = CSS_UNIT_AUTO;
-			item->box->style->max_width.unit = CSS_UNIT_NONE;
+			item_style->width.unit = CSS_UNIT_AUTO;
+			item_style->min_width.unit = CSS_UNIT_AUTO;
+			item_style->max_width.unit = CSS_UNIT_NONE;
 			justify = CSS_ALIGN_STRETCH;
 		}
 		error = grid_lay_item(tree, item->box, area_width, justify);
-		item->box->style->width = subgrid_width;
-		item->box->style->min_width = subgrid_min;
-		item->box->style->max_width = subgrid_max;
+		item_style->width = subgrid_width;
+		item_style->min_width = subgrid_min;
+		item_style->max_width = subgrid_max;
 		tree->containing_height = saved_height;
 		tree->containing_height_definite = saved_definite;
 		if (error != 0) {
@@ -1298,6 +1313,7 @@ grid_vertical_auto(
 	struct grid_item *placed;
 	struct layout_box *child;
 	struct layout_box *text_box;
+	struct css_style *own;
 	struct css_length saved_height;
 	const struct css_track *track;
 	const struct layout_line *line;
@@ -1457,23 +1473,28 @@ grid_vertical_auto(
 	for (index = 0; index < grid.item_count; index++) {
 		placed = &grid.items[index];
 		child = placed->box;
-		saved_height = child->style->height;
+		own = layout_style_w(tree, child);
+		if (own == NULL) {
+			grid_release(&grid);
+			return ENOMEM;
+		}
+		saved_height = own->height;
 
 		/* A definite inline room gives a vertical text run its physical line width. */
 		if (child->style->writing_mode == box->style->writing_mode) {
-			child->style->height.unit = CSS_UNIT_PX;
+			own->height.unit = CSS_UNIT_PX;
 			content_height = layout_from_px(box->style->height.value) -
 			    child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] -
 			    child->border[CSS_TOP] - child->border[CSS_BOTTOM] -
 			    child->padding[CSS_TOP] - child->padding[CSS_BOTTOM];
 			if (content_height < 0)
 				content_height = 0;
-			child->style->height.value = layout_to_px(content_height);
-			child->style->height.offset = 0;
+			own->height.value = layout_to_px(content_height);
+			own->height.offset = 0;
 			child->max_content_known = 0;
 		}
 		error = layout_max_content(tree, child, &width);
-		child->style->height = saved_height;
+		own->height = saved_height;
 		if (error != 0) {
 			grid_release(&grid);
 			return error;
@@ -1535,22 +1556,27 @@ grid_vertical_auto(
 			justify = box->style->justify_items;
 		if (justify == CSS_ALIGN_NORMAL)
 			justify = CSS_ALIGN_STRETCH;
-		saved_height = child->style->height;
+		own = layout_style_w(tree, child);
+		if (own == NULL) {
+			grid_release(&grid);
+			return ENOMEM;
+		}
+		saved_height = own->height;
 		if (child->style->writing_mode == box->style->writing_mode) {
-			child->style->height.unit = CSS_UNIT_PX;
+			own->height.unit = CSS_UNIT_PX;
 			content_height = area_height - child->margin[CSS_TOP] -
 			    child->margin[CSS_BOTTOM] - child->border[CSS_TOP] -
 			    child->border[CSS_BOTTOM] - child->padding[CSS_TOP] -
 			    child->padding[CSS_BOTTOM];
 			if (content_height < 0)
 				content_height = 0;
-			child->style->height.value = layout_to_px(content_height);
-			child->style->height.offset = 0;
+			own->height.value = layout_to_px(content_height);
+			own->height.offset = 0;
 		}
 		error = grid_lay_item(tree, child, area_width, align);
 		if (error == 0 && child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 			error = grid_relay_item(tree, child, area_width, area_height, justify);
-		child->style->height = saved_height;
+		own->height = saved_height;
 		if (error != 0) {
 			grid_release(&grid);
 			return error;
@@ -3336,6 +3362,7 @@ grid_subgrid_line_names(
 	const struct layout_box *parent,
 	int first)
 {
+	struct css_style *own;
 	const struct css_subgrid_names *declared;
 	const struct css_line_names *outer;
 	struct css_line_names *lines;
@@ -3364,11 +3391,15 @@ grid_subgrid_line_names(
 			grid_names_merge(&lines[line], &outer[first + line]);
 	}
 
+	own = layout_style_w(tree, sub);
+	if (own == NULL)
+		return ENOMEM;
+
 	/* Kept for the placement of its items. */
 	if (columns)
-		sub->style->column_names = lines;
+		own->column_names = lines;
 	else
-		sub->style->row_names = lines;
+		own->row_names = lines;
 	return 0;
 }
 
@@ -3385,6 +3416,7 @@ grid_subgrid_prepare(
 	int column_first,
 	int row_first)
 {
+	struct css_style *own;
 	struct grid_state grid;
 	struct grid_item *item;
 	struct layout_box *child;
@@ -3398,13 +3430,17 @@ grid_subgrid_prepare(
 	if (error != 0)
 		return error;
 
+	own = layout_style_w(tree, sub);
+	if (own == NULL)
+		return ENOMEM;
+
 	/* The tracks it spans are its explicit grid: one auto track each. */
 	if (sub->subgrid_column_span > 0) {
 		count = sub->subgrid_column_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
-		sub->style->column_count = count;
-		memset(&sub->style->column_repeat, 0, sizeof(sub->style->column_repeat));
+		own->column_count = count;
+		memset(&own->column_repeat, 0, sizeof(own->column_repeat));
 		for (track = 0; track < count; track++) {
 			memset(&sub->own_columns[track], 0, sizeof(sub->own_columns[track]));
 			sub->own_columns[track].kind = CSS_TRACK_AUTO;
@@ -3415,8 +3451,8 @@ grid_subgrid_prepare(
 		count = sub->subgrid_row_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
-		sub->style->row_count = count;
-		memset(&sub->style->row_repeat, 0, sizeof(sub->style->row_repeat));
+		own->row_count = count;
+		memset(&own->row_repeat, 0, sizeof(own->row_repeat));
 		for (track = 0; track < count; track++) {
 			memset(&sub->own_rows[track], 0, sizeof(sub->own_rows[track]));
 			sub->own_rows[track].kind = CSS_TRACK_AUTO;
@@ -3426,12 +3462,12 @@ grid_subgrid_prepare(
 
 	/* The areas of the grid it sits in (or those that grid inherits) name lines it shares. */
 	if (!grid_subgrid_flipped(sub, 1) && sub->subgrid_column_span > 0) {
-		sub->style->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
-		sub->style->outer_area_columns = column_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_columns);
+		own->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
+		own->outer_area_columns = column_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_columns);
 	}
 	if (sub->subgrid_row_span > 0) {
-		sub->style->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
-		sub->style->outer_area_rows = row_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_rows);
+		own->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
+		own->outer_area_rows = row_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_rows);
 	}
 
 	/* The line names of the axes it shares: its own list, and the parent's lines it spans. */
@@ -3447,11 +3483,13 @@ grid_subgrid_prepare(
 	}
 
 	/* The items placed. */
-	layout_grid_names(sub);
+	error = layout_grid_names(tree, sub);
+	if (error != 0)
+		return error;
 	memset(&grid, 0, sizeof(grid));
 	error = grid_collect(sub, &grid);
 	if (error == 0)
-		error = grid_place(&grid, sub->style->grid_auto_flow);
+		error = grid_place(&grid, own->grid_auto_flow);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
@@ -3640,6 +3678,7 @@ grid_column_item_contribution(
 	layout_unit *fixed,
 	layout_unit *outer)
 {
+	struct css_style *own;
 	struct layout_box *item;
 	layout_unit content;
 	layout_unit frame;
@@ -3711,21 +3750,25 @@ grid_column_item_contribution(
 		}
 	}
 
+	own = layout_style_w(tree, item);
+	if (own == NULL)
+		return ENOMEM;
+
 	/* A percentage height resolves against the fixed rows the item spans, which are known before the columns are. */
-	saved_height = item->style->height;
-	if (item->style->height.unit == CSS_UNIT_PERCENT && grid_fixed_rows_height(item->parent, grid_item, grid_fixed_row_gap(item->parent), &rows)) {
-		item->style->height.value = layout_to_px((layout_unit)((float)rows * item->style->height.value / 100.0f) + layout_from_px(item->style->height.offset));
-		item->style->height.offset = 0;
-		item->style->height.unit = CSS_UNIT_PX;
+	saved_height = own->height;
+	if (own->height.unit == CSS_UNIT_PERCENT && grid_fixed_rows_height(item->parent, grid_item, grid_fixed_row_gap(item->parent), &rows)) {
+		own->height.value = layout_to_px((layout_unit)((float)rows * own->height.value / 100.0f) + layout_from_px(own->height.offset));
+		own->height.offset = 0;
+		own->height.unit = CSS_UNIT_PX;
 	}
 
 	/* An item that stretches to rows the first pass sized has their height, which its percentages resolve against. */
-	if (item->style->height.unit == CSS_UNIT_AUTO && item->parent != NULL && item->parent->grid_row_hint != NULL &&
-	    item->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO && item->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
+	if (own->height.unit == CSS_UNIT_AUTO && item->parent != NULL && item->parent->grid_row_hint != NULL &&
+	    own->margin[CSS_TOP].unit != CSS_UNIT_AUTO && own->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
 	    grid_hint_rows_height(item->parent, grid_item, grid_fixed_row_gap(item->parent), &rows)) {
 		int align;
 
-		align = grid_in_flow_align(item->style->align_self);
+		align = grid_in_flow_align(own->align_self);
 		if (align == CSS_ALIGN_AUTO)
 			align = item->parent->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
@@ -3735,17 +3778,17 @@ grid_column_item_contribution(
 			    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 			if (rows < 0)
 				rows = 0;
-			item->style->height.value = layout_to_px(rows);
-			item->style->height.offset = 0;
-			item->style->height.unit = CSS_UNIT_PX;
+			own->height.value = layout_to_px(rows);
+			own->height.offset = 0;
+			own->height.unit = CSS_UNIT_PX;
 		}
 	}
 
 	/* The content's width. */
 	error = 0;
 	if (definite) {
-		content = layout_from_px(item->style->width.value);
-		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		content = layout_from_px(own->width.value);
+		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
 	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT) {
 		error = layout_max_content(tree, item, &content);
@@ -3756,21 +3799,21 @@ grid_column_item_contribution(
 		if (error == 0)
 			layout_box_model(item, 0);
 	}
-	item->style->height = saved_height;
+	own->height = saved_height;
 	if (error != 0)
 		return error;
 
 	/* Held within the maximum and minimum widths. */
-	bound = grid_item_bound(&item->style->max_width, basis);
+	bound = grid_item_bound(&own->max_width, basis);
 	if (bound >= 0) {
-		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
 		if (content > bound)
 			content = bound;
 	}
-	bound = grid_item_bound(&item->style->min_width, basis);
+	bound = grid_item_bound(&own->min_width, basis);
 	if (bound >= 0) {
-		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
 		if (content < bound)
 			content = bound;
@@ -4081,6 +4124,7 @@ grid_lay_item(
 	layout_unit width,
 	int justify)
 {
+	struct css_style *own;
 	struct grid_sizes saved;
 	layout_unit content;
 	layout_unit intrinsic;
@@ -4110,22 +4154,26 @@ grid_lay_item(
 			return error;
 	}
 
+	own = layout_style_w(tree, item);
+	if (own == NULL)
+		return ENOMEM;
+
 	/* Keeps the style's sizes and margins, which the layout at the area's width overrides. */
-	saved.box_sizing = item->style->box_sizing;
-	saved.width = item->style->width;
-	saved.min_width = item->style->min_width;
-	saved.max_width = item->style->max_width;
-	memcpy(saved.margin, item->style->margin, sizeof(saved.margin));
-	left_auto = item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
-	right_auto = item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+	saved.box_sizing = own->box_sizing;
+	saved.width = own->width;
+	saved.min_width = own->min_width;
+	saved.max_width = own->max_width;
+	memcpy(saved.margin, own->margin, sizeof(saved.margin));
+	left_auto = own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
+	right_auto = own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
 
 	/* The content width that fills the area: the area less the margins (auto ones are none), borders and paddings. */
 	layout_box_model(item, width);
 	for (side = CSS_RIGHT; side <= CSS_LEFT; side += 2) {
-		if (item->style->margin[side].unit == CSS_UNIT_AUTO) {
-			item->style->margin[side].unit = CSS_UNIT_PX;
-			item->style->margin[side].value = 0;
-			item->style->margin[side].offset = 0;
+		if (own->margin[side].unit == CSS_UNIT_AUTO) {
+			own->margin[side].unit = CSS_UNIT_PX;
+			own->margin[side].value = 0;
+			own->margin[side].offset = 0;
 			item->margin[side] = 0;
 		}
 	}
@@ -4160,11 +4208,11 @@ grid_lay_item(
 		/* A line that cannot break may be wider than its grid area. */
 		error = layout_min_content(tree, item, &minimum);
 		if (error != 0) {
-			item->style->box_sizing = saved.box_sizing;
-			item->style->width = saved.width;
-			item->style->min_width = saved.min_width;
-			item->style->max_width = saved.max_width;
-			memcpy(item->style->margin, saved.margin, sizeof(saved.margin));
+			own->box_sizing = saved.box_sizing;
+			own->width = saved.width;
+			own->min_width = saved.min_width;
+			own->max_width = saved.max_width;
+			memcpy(own->margin, saved.margin, sizeof(saved.margin));
 			return error;
 		}
 		if (content < minimum)
@@ -4186,17 +4234,17 @@ grid_lay_item(
 	}
 
 	/* The layout at that width. */
-	item->style->box_sizing = CSS_BOX_SIZING_CONTENT;
-	item->style->width.unit = CSS_UNIT_PX;
-	item->style->width.value = layout_to_px(content);
-	item->style->width.offset = 0;
-	item->style->min_width.unit = CSS_UNIT_PX;
-	item->style->min_width.value = 0;
-	item->style->max_width.unit = CSS_UNIT_NONE;
+	own->box_sizing = CSS_BOX_SIZING_CONTENT;
+	own->width.unit = CSS_UNIT_PX;
+	own->width.value = layout_to_px(content);
+	own->width.offset = 0;
+	own->min_width.unit = CSS_UNIT_PX;
+	own->min_width.value = 0;
+	own->max_width.unit = CSS_UNIT_NONE;
 
 	/* A picture stretched across takes its height from its ratio. */
-	saved_height = item->style->height;
-	if (item->replaced && justify == CSS_ALIGN_STRETCH && item->style->height.unit == CSS_UNIT_AUTO) {
+	saved_height = own->height;
+	if (item->replaced && justify == CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) {
 		layout_unit ratio_width;
 		layout_unit ratio_height;
 
@@ -4207,13 +4255,13 @@ grid_lay_item(
 			ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
 		}
 		if (ratio_width > 0 && ratio_height > 0) {
-			item->style->height.unit = CSS_UNIT_PX;
-			item->style->height.value = layout_to_px((layout_unit)((float)content * (float)ratio_height / (float)ratio_width));
-			item->style->height.offset = 0;
+			own->height.unit = CSS_UNIT_PX;
+			own->height.value = layout_to_px((layout_unit)((float)content * (float)ratio_height / (float)ratio_width));
+			own->height.offset = 0;
 		}
 	}
 	error = layout_block(tree, item, width);
-	item->style->height = saved_height;
+	own->height = saved_height;
 	if (error == 0 && (left_auto || right_auto)) {
 		/* Auto margins absorb only the area left after the item's content-sized box. */
 		remaining = width - item->margin[CSS_LEFT] - item->border[CSS_LEFT] -
@@ -4232,11 +4280,11 @@ grid_lay_item(
 	}
 
 	/* The style is the item's own again. */
-	item->style->box_sizing = saved.box_sizing;
-	item->style->width = saved.width;
-	item->style->min_width = saved.min_width;
-	item->style->max_width = saved.max_width;
-	memcpy(item->style->margin, saved.margin, sizeof(saved.margin));
+	own->box_sizing = saved.box_sizing;
+	own->width = saved.width;
+	own->min_width = saved.min_width;
+	own->max_width = saved.max_width;
+	memcpy(own->margin, saved.margin, sizeof(saved.margin));
 
 	/* Reports an item that could not be laid out. */
 	if (error != 0)
@@ -4512,6 +4560,7 @@ grid_relay_item(
 	layout_unit height,
 	int align)
 {
+	struct css_style *own;
 	struct grid_sizes saved;
 	layout_unit frame;
 	layout_unit content;
@@ -4544,63 +4593,67 @@ grid_relay_item(
 	if (item->subgrid_row_span == 0)
 		content = grid_clamp_height(item, content, height, frame);
 
+	own = layout_style_w(tree, item);
+	if (own == NULL)
+		return ENOMEM;
+
 	/* Keep the item's style while the definite content box is laid out. */
-	saved.box_sizing = item->style->box_sizing;
-	saved.width = item->style->width;
-	saved.min_width = item->style->min_width;
-	saved.max_width = item->style->max_width;
-	saved.height = item->style->height;
-	saved.min_height = item->style->min_height;
-	saved.max_height = item->style->max_height;
-	memcpy(saved.margin, item->style->margin, sizeof(saved.margin));
-	item->style->box_sizing = CSS_BOX_SIZING_CONTENT;
-	item->style->width.unit = CSS_UNIT_PX;
-	item->style->width.value = layout_to_px(item->width);
+	saved.box_sizing = own->box_sizing;
+	saved.width = own->width;
+	saved.min_width = own->min_width;
+	saved.max_width = own->max_width;
+	saved.height = own->height;
+	saved.min_height = own->min_height;
+	saved.max_height = own->max_height;
+	memcpy(saved.margin, own->margin, sizeof(saved.margin));
+	own->box_sizing = CSS_BOX_SIZING_CONTENT;
+	own->width.unit = CSS_UNIT_PX;
+	own->width.value = layout_to_px(item->width);
 	ratio_width = item->natural_width;
 	ratio_height = item->natural_height;
 	if (item->image != NULL) {
 		ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
 		ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
 	}
-	justify = item->style->justify_self;
+	justify = own->justify_self;
 	if (justify == CSS_ALIGN_AUTO && item->parent != NULL)
 		justify = item->parent->style->justify_items;
 	if (justify == CSS_ALIGN_NORMAL || justify == CSS_ALIGN_AUTO)
 		justify = grid_normal_starts(item) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
-	if (item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+	if (own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO && ratio_width > 0 &&
 	    ratio_height > 0 && align == CSS_ALIGN_STRETCH && justify != CSS_ALIGN_STRETCH &&
-	    item->style->height.unit == CSS_UNIT_AUTO) {
+	    own->height.unit == CSS_UNIT_AUTO) {
 		/* A stretched replaced item keeps its aspect ratio in the other axis. */
-		item->style->width.value = layout_to_px(
+		own->width.value = layout_to_px(
 		    (layout_unit)((float)content * (float)ratio_width / (float)ratio_height));
 	}
-	item->style->width.offset = 0;
-	item->style->min_width.unit = CSS_UNIT_PX;
-	item->style->min_width.value = 0;
-	item->style->max_width.unit = CSS_UNIT_NONE;
-	item->style->height.unit = CSS_UNIT_PX;
-	item->style->height.value = layout_to_px(content);
-	item->style->height.offset = 0;
-	item->style->min_height.unit = CSS_UNIT_PX;
-	item->style->min_height.value = 0;
-	item->style->max_height.unit = CSS_UNIT_NONE;
-	item->style->margin[CSS_LEFT].unit = CSS_UNIT_PX;
-	item->style->margin[CSS_LEFT].value = layout_to_px(item->margin[CSS_LEFT]);
-	item->style->margin[CSS_LEFT].offset = 0;
-	item->style->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
-	item->style->margin[CSS_RIGHT].value = layout_to_px(item->margin[CSS_RIGHT]);
-	item->style->margin[CSS_RIGHT].offset = 0;
+	own->width.offset = 0;
+	own->min_width.unit = CSS_UNIT_PX;
+	own->min_width.value = 0;
+	own->max_width.unit = CSS_UNIT_NONE;
+	own->height.unit = CSS_UNIT_PX;
+	own->height.value = layout_to_px(content);
+	own->height.offset = 0;
+	own->min_height.unit = CSS_UNIT_PX;
+	own->min_height.value = 0;
+	own->max_height.unit = CSS_UNIT_NONE;
+	own->margin[CSS_LEFT].unit = CSS_UNIT_PX;
+	own->margin[CSS_LEFT].value = layout_to_px(item->margin[CSS_LEFT]);
+	own->margin[CSS_LEFT].offset = 0;
+	own->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
+	own->margin[CSS_RIGHT].value = layout_to_px(item->margin[CSS_RIGHT]);
+	own->margin[CSS_RIGHT].offset = 0;
 	error = layout_block(tree, item, width);
-	item->style->box_sizing = saved.box_sizing;
-	item->style->width = saved.width;
-	item->style->min_width = saved.min_width;
-	item->style->max_width = saved.max_width;
-	item->style->height = saved.height;
-	item->style->min_height = saved.min_height;
-	item->style->max_height = saved.max_height;
-	memcpy(item->style->margin, saved.margin, sizeof(saved.margin));
+	own->box_sizing = saved.box_sizing;
+	own->width = saved.width;
+	own->min_width = saved.min_width;
+	own->max_width = saved.max_width;
+	own->height = saved.height;
+	own->min_height = saved.min_height;
+	own->max_height = saved.max_height;
+	memcpy(own->margin, saved.margin, sizeof(saved.margin));
 	return error;
 }
 
