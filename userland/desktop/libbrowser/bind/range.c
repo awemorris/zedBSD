@@ -2724,7 +2724,7 @@ range_insert_native(
 	}
 
 	/* Checked adoption prepares destination ownership before original removal, then detaches exactly once. */
-	status = dom_adopt(parent->document, node);
+	status = bind_adopt_with_removal(realm, parent, node);
 	if (status != 0)
 		return status;
 

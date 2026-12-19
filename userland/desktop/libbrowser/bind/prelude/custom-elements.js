@@ -7,7 +7,7 @@
   // (the last three from a MutationObserver, so a little after the change).
   if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
-    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakSet();
+    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakSet(), live = new WeakSet(), touched = null;
     var createElement = document.createElement, createElementNS = document.createElementNS;
     function validName(name) {
       return /^[a-z][-.0-9_a-z]*-[-.0-9_a-z]*$/.test(name) &&
@@ -49,6 +49,16 @@
       if (typeof f !== 'function') return;
       try { f.apply(element, args); } catch (e) { report(e); }
     }
+    function connect(element) {
+      if (live.has(element)) return;
+      live.add(element);
+      callback(element, 'connectedCallback', []);
+    }
+    function disconnect(element) {
+      if (!live.has(element)) return;
+      live.delete(element);
+      callback(element, 'disconnectedCallback', []);
+    }
     function upgrade(element) {
       var definition = byName.get(element.localName), attributes, i, a;
       if (!definition || element._ce || element.namespaceURI !== NS) return;
@@ -70,7 +80,7 @@
           if (definition.observedAttributes.indexOf(a.localName) >= 0) callback(element, 'attributeChangedCallback', [a.localName, null, a.value, a.namespaceURI]);
         }
       }
-      if (element.isConnected) callback(element, 'connectedCallback', []);
+      if (element.isConnected) connect(element);
     }
     function walk(root, visit) {
       var list, i, e;
@@ -88,10 +98,11 @@
       if (root.nodeType === 1 && root.shadowRoot) { watch(root.shadowRoot); walk(root.shadowRoot, visit); }
     }
     function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }
-    function connectedTree(root) { walk(root, function (e) { if (e._ce) callback(e, 'connectedCallback', []); else if (byName.has(e.localName)) upgrade(e); }); }
-    function disconnectedTree(root) { walk(root, function (e) { if (e._ce) callback(e, 'disconnectedCallback', []); }); }
+    function connectedTree(root) { walk(root, function (e) { if (!e._ce && byName.has(e.localName)) upgrade(e); if (e._ce) { touched.push(e); if (e.isConnected) connect(e); } }); }
+    function disconnectedTree(root) { walk(root, function (e) { if (e._ce) { touched.push(e); disconnect(e); } }); }
     function handle(records) {
-      var i, j, r, n;
+      var i, j, r, n, e;
+      touched = [];
       for (i = 0; i < records.length; i++) {
         r = records[i];
         if (r.type === 'attributes') {
@@ -100,9 +111,14 @@
             callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);
           continue;
         }
-        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1 && !r.removedNodes[j].isConnected) disconnectedTree(r.removedNodes[j]);
+        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
         for (j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1 && r.addedNodes[j].isConnected) connectedTree(r.addedNodes[j]);
       }
+      for (i = 0; i < touched.length; i++) {
+        e = touched[i];
+        if (e.isConnected) connect(e); else disconnect(e);
+      }
+      touched = null;
     }
     // The trees are watched from the first definition on: until then there is nothing to upgrade or call, and the records an observer
     // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.

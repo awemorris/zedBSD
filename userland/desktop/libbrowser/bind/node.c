@@ -380,8 +380,8 @@ bind_insert(
 	if (reference == node)
 		reference = node->next;
 
-	/* Checked adoption preserves original removal notifications and updates all current owners first. */
-	status = dom_adopt(parent->document, node);
+	/* Checked adoption preserves original removal notifications and updates all current owners first; moving a node records its removal from the old parent. */
+	status = bind_adopt_with_removal(realm, parent, node);
 	if (status != 0)
 		return status;
 
