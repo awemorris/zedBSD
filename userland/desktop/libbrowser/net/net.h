@@ -236,6 +236,10 @@ size_t net_loader_pending(const struct net_loader *loader);
 void net_loader_wait(struct net_loader *loader, int timeout);
 void net_loader_dispatch(struct net_loader *loader);
 int net_loader_dispatch_until(struct net_loader *loader, uint64_t deadline);
+/* Begins a unit of the caller's work around a callback (returns what the end takes), and ends it. */
+typedef void *(*net_loader_unit_begin)(void *context);
+typedef void (*net_loader_unit_end)(void *context, void *unit);
+int net_loader_dispatch_until_units(struct net_loader *loader, uint64_t deadline, net_loader_unit_begin begin, net_loader_unit_end end, void *context);
 /* Called from a media engine's thread too: sets a mark and wakes the network thread, nothing more. */
 void net_loader_ring(struct net_loader *loader);
 int net_loader_takes(const char *location);

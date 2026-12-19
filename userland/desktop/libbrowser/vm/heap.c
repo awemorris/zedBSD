@@ -74,6 +74,7 @@ static unsigned long heap_borrower_slips;
 static uint32_t heap_task_last;
 
 static int heap_size_class(size_t size, unsigned *size_class);
+static void heap_unit_noted(struct vm_agent *agent);
 static int heap_add_block(struct vm_heap *heap, unsigned size_class);
 static int heap_block_set_insert(struct vm_heap *heap, struct vm_block *block);
 static struct vm_block *heap_block_of(const struct vm_heap *heap, uintptr_t word);
@@ -835,6 +836,93 @@ vm_agent_task_since(
 
 	/* Succeeded: a task runs. */
 	return 1;
+}
+
+/*
+ * Has the agent run its units of work (vm_agent_unit_begin) and tell each
+ * one's length to a hook when it ends, or none again (NULL).  Set before
+ * the agent's first task.
+ */
+void
+vm_agent_set_unit_hook(
+	struct vm_agent *agent,
+	vm_unit_hook hook,
+	void *context)
+{
+	/* The hook, and what it is given. */
+	agent->unit_hook = hook;
+	agent->unit_context = context;
+}
+
+/*
+ * Begins a unit of work of the agent's thread (a timer's callback, a
+ * network callback, an event's dispatch, a microtask checkpoint, or with
+ * weak a phase of the round that runs the units: the layout, the parse):
+ * a task of its own, numbered and timed, so that the long one is told from
+ * the many.  A unit begun inside a task (another unit, or one the caller
+ * began with vm_agent_task_begin) is part of it and is no task of its own,
+ * but for a phase, which ends where a unit begins in it (what it ran so
+ * far is told) and goes on, as a new task, when that unit ends.  An agent
+ * with no hook runs no units.
+ * Returns the agent when the unit began (vm_agent_unit_end takes it), else
+ * NULL.
+ */
+struct vm_agent *
+vm_agent_unit_begin(
+	struct vm_agent *agent,
+	int weak)
+{
+	/* An agent that counts no units. */
+	if (agent->unit_hook == NULL)
+		return NULL;
+
+	/* Inside a task: part of it, unless a phase gives way to a unit. */
+	if (vm_agent_task_current(agent) != 0U) {
+		if (agent->unit_weak == 0U || weak)
+			return NULL;
+		heap_unit_noted(agent);
+		vm_agent_task_end(agent);
+		agent->unit_resume = 1U;
+		agent->unit_weak = 0U;
+	} else {
+		agent->unit_weak = 0U;
+		agent->unit_resume = 0U;
+		if (weak)
+			agent->unit_weak = 1U;
+	}
+
+	/* The unit's task, timed. */
+	agent->unit_started_ns = wb_os_monotonic_ns();
+	vm_agent_task_begin(agent);
+
+	/* Succeeded: the unit runs. */
+	return agent;
+}
+
+/*
+ * Ends the unit vm_agent_unit_begin began (NULL: none began, nothing
+ * ends): its length is told, and the phase it interrupted goes on.
+ */
+void
+vm_agent_unit_end(
+	struct vm_agent *began)
+{
+	/* A unit that did not begin. */
+	if (began == NULL)
+		return;
+
+	/* The length, and the task goes. */
+	heap_unit_noted(began);
+	vm_agent_task_end(began);
+	began->unit_weak = 0U;
+
+	/* The phase this unit interrupted goes on as a task of its own. */
+	if (began->unit_resume != 0U) {
+		began->unit_resume = 0U;
+		began->unit_weak = 1U;
+		began->unit_started_ns = wb_os_monotonic_ns();
+		vm_agent_task_begin(began);
+	}
 }
 
 /*
@@ -1657,4 +1745,22 @@ heap_block_cell(
 {
 	/* Reports the cell's address. */
 	return (unsigned char *)block + block->first_offset + (size_t)index * block->cell_size;
+}
+
+/* Tells the unit's hook how long the running unit ran (a phase's is not counted as a task of its own). */
+static void
+heap_unit_noted(
+	struct vm_agent *agent)
+{
+	uint64_t now;
+	int64_t length;
+
+	/* The length, in microseconds. */
+	now = wb_os_monotonic_ns();
+	length = 0;
+	if (now > agent->unit_started_ns)
+		length = (int64_t)((now - agent->unit_started_ns) / 1000U);
+
+	/* The hook counts it. */
+	agent->unit_hook(agent->unit_context, length, agent->unit_weak == 0U);
 }

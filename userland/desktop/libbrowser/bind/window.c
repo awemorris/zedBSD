@@ -249,6 +249,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_resize_observer_interface
 };
 
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
+static int window_checkpoint_run(struct bind_window *window);
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
@@ -585,6 +587,31 @@ bind_run_script_source(
 	const char *name,
 	int known_inline)
 {
+	void *unit;
+	int status;
+
+	/* The script is a unit of work of its own, unless it runs inside one. */
+	unit = bind_unit_begin(window, 0);
+	status = window_script_run(window, source, length, name, known_inline);
+	bind_unit_end(unit);
+
+	/* Reports how the script ended. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran, or its error was reported. */
+	return 0;
+}
+
+/* Runs a classic script's source text and its checkpoint (bind_run_script_source), inside its unit. */
+static int
+window_script_run(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline)
+{
 	struct js_syntax_error syntax;
 	struct wb_buffer line;
 	vm_value completion;
@@ -700,6 +727,57 @@ window_find_jobs(
  */
 int
 bind_checkpoint(
+	struct bind_window *window)
+{
+	void *unit;
+	int status;
+
+	/* The checkpoint is a unit of work of its own, unless it runs inside one. */
+	unit = bind_unit_begin(window, 0);
+	status = window_checkpoint_run(window);
+	bind_unit_end(unit);
+
+	/* Reports how the checkpoint ended. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the microtasks ran. */
+	return 0;
+}
+
+/*
+ * Begins a unit of the window's thread's work (vm_agent_unit_begin; weak
+ * for a phase of the round) in the agent of the window's heap.  Returns
+ * what bind_unit_end takes (NULL when no unit began).
+ */
+void *
+bind_unit_begin(
+	struct bind_window *window,
+	int weak)
+{
+	struct vm_agent *agent;
+	struct vm_agent *began;
+
+	/* The agent the window's scripts run in. */
+	agent = vm_heap_agent(window->realm->heap);
+	began = vm_agent_unit_begin(agent, weak);
+
+	/* Succeeded: the unit, or none. */
+	return began;
+}
+
+/* Ends a unit bind_unit_begin began (NULL: none began). */
+void
+bind_unit_end(
+	void *unit)
+{
+	/* The agent's unit. */
+	vm_agent_unit_end(unit);
+}
+
+/* Runs a microtask checkpoint (bind_checkpoint), inside its unit. */
+static int
+window_checkpoint_run(
 	struct bind_window *window)
 {
 	struct vm_cell *realm_root;

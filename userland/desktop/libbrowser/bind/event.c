@@ -36,6 +36,7 @@
 static void event_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void listeners_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static int event_dispatch_run(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_add_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_remove_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -400,6 +401,30 @@ bind_event_create(
  */
 int
 bind_dispatch(
+	struct bind_window *window,
+	vm_value target,
+	vm_value event_value,
+	int *canceled)
+{
+	void *unit;
+	int status;
+
+	/* The dispatch is a unit of work of its own, unless it runs inside one. */
+	unit = bind_unit_begin(window, 0);
+	status = event_dispatch_run(window, target, event_value, canceled);
+	bind_unit_end(unit);
+
+	/* Reports how the dispatch ended. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Dispatches an event (bind_dispatch), inside its unit. */
+static int
+event_dispatch_run(
 	struct bind_window *window,
 	vm_value target,
 	vm_value event_value,

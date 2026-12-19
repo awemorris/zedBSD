@@ -34,6 +34,7 @@
 #include "view/stats.h"
 #include "view/style.h"
 #include "base/base.h"
+#include "base/os-time.h"
 #include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
@@ -225,7 +226,12 @@ struct front_note {
  * shows for the first time (drawn_input_us, taken by its first present) and
  * the navigation it is of (drawn_nav), and whether it ever told of a
  * present (presents: one that does not is not waited for), and the scroll
- * it drew last (drawn_scroll, which the program's getter reads).
+ * it drew last (drawn_scroll, which the program's getter reads).  Also
+ * input_wait_ns: the moment (the monotonic clock, nanoseconds) the oldest
+ * input the person made that waits for an answer was queued, 0 for none;
+ * written under the lock, read by any thread through __atomic
+ * (view_front_input_waiting).  An input waits from its queuing until the
+ * script thread has run it (or passed it over).
  */
 struct view_front {
 	struct browser_view *view;
@@ -265,6 +271,7 @@ struct view_front {
 	struct front_call *settling;
 	int64_t input_oldest_us;
 	int64_t input_pending;
+	uint64_t input_wait_ns;
 	int64_t commit_us;
 	int present_seen;
 	uint64_t drawn_serial;
@@ -291,8 +298,10 @@ static int front_commit_allowed(struct view_front *front, const struct view_snap
 static void front_commit_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
 static int front_input_kind(int kind);
+static int front_input_demand(int kind);
+static void front_input_settle(struct view_front *front, const struct wb_vector *taken, size_t index);
+static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
-static void front_task_noted(struct view_stats *stats, int64_t started_us);
 static void front_navigation(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
 static void front_note_free(struct front_note *note);
@@ -1526,6 +1535,77 @@ view_front_agent(
 }
 
 /*
+ * Reports whether an input of the person waits for the page, from any
+ * thread: 1 with how long the oldest has waited, in milliseconds, or 0
+ * (and 0 in *milliseconds) when none waits.
+ */
+int
+view_front_input_waiting(
+	const struct browser_view *view,
+	uint32_t *milliseconds)
+{
+	struct view_front *front;
+	uint64_t since_ns;
+	uint64_t now_ns;
+	uint64_t waited;
+
+	/* The moment the oldest was queued. */
+	front = view_front_of(view);
+	*milliseconds = 0U;
+	since_ns = __atomic_load_n(&front->input_wait_ns, __ATOMIC_ACQUIRE);
+	if (since_ns == 0U)
+		return 0;
+
+	/* How long ago, on the same clock (an input queued after the load reads as no wait yet). */
+	now_ns = wb_os_monotonic_ns();
+	waited = 0;
+	if (now_ns > since_ns)
+		waited = (now_ns - since_ns) / 1000000U;
+	if (waited > UINT32_MAX)
+		waited = UINT32_MAX;
+	*milliseconds = (uint32_t)waited;
+
+	/* Succeeded: an input waits. */
+	return 1;
+}
+
+/*
+ * Begins a unit of work of the view's script thread (vm_agent_unit_begin;
+ * weak for a phase of the round) in the view's agent, for the callers that
+ * know the view but not its agent (the loader's callbacks).  Returns what
+ * view_front_unit_end takes (NULL: none began, nor in a view of the
+ * caller's own thread).
+ */
+void *
+view_front_unit_begin(
+	struct browser_view *view,
+	int weak)
+{
+	struct view_front *front;
+	struct vm_agent *unit;
+
+	/* Only a view of its own threads has an agent that counts units. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return NULL;
+
+	/* The agent's unit. */
+	unit = vm_agent_unit_begin(&front->agent, weak);
+
+	/* Succeeded: the unit, or none. */
+	return unit;
+}
+
+/* Ends the unit view_front_unit_begin began. */
+void
+view_front_unit_end(
+	void *unit)
+{
+	/* The agent's unit. */
+	vm_agent_unit_end(unit);
+}
+
+/*
  * Wakes the drawing for a new scene of a frame of another agent (from
  * its thread): the latest committed frame is drawn again with it.
  */
@@ -1609,7 +1689,9 @@ front_run(
 	}
 
 	/* The view runs until its end, then goes (its iframes' threads with its pages), then the style thread that served its pages. */
+	vm_agent_set_unit_hook(&front->agent, front_unit_noted, front);
 	front_loop(front);
+	vm_agent_set_unit_hook(&front->agent, NULL, NULL);
 	view_frames_enter(front->frames);
 	browser_view_destroy(view);
 	view_frames_leave(front->frames);
@@ -1632,9 +1714,12 @@ front_enter(
 /*
  * The script thread's loop: waits for an entry, the loader's news or the
  * view's next timer, takes the agent from the iframes' threads, runs the
- * entries that came (each a task), the view's round (a task), publishes,
- * answers the calls the program waits in (a settle once the page is at
- * rest), and gives the agent back, until the view's end.
+ * entries that came (each a task), the view's round (whose timer
+ * callbacks, network callbacks, event dispatches and microtask checkpoints
+ * are each a task, and whose layout, parse and the like are tasks of their
+ * own between them), publishes, answers the calls the program waits in (a
+ * settle once the page is at rest), and gives the agent back, until the
+ * view's end.
  */
 static void
 front_loop(
@@ -1643,9 +1728,9 @@ front_loop(
 	struct wb_vector taken;
 	struct front_item *item;
 	struct view_stats *stats;
+	struct vm_agent *unit;
 	size_t index;
 	int64_t now;
-	int64_t started;
 	int64_t waited;
 	int opportunity;
 	int changed;
@@ -1704,11 +1789,9 @@ front_loop(
 				front->scroll_done = item->sequence;
 				front->place_done = item->place;
 			} else if (!ending) {
-				started = wb_stats_now_us();
-				vm_agent_task_begin(&front->agent);
+				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
-				vm_agent_task_end(&front->agent);
-				front_task_noted(stats, started);
+				vm_agent_unit_end(unit);
 
 				/* An input run waits for the next committed frame; the oldest of them is the one the frame's wait is measured from. */
 				if (front_input_kind(item->kind)) {
@@ -1720,6 +1803,10 @@ front_loop(
 				front_answer(front, item->call, ECANCELED);
 				item->call = NULL;
 			}
+
+			/* The entry is answered: an input of the person it was no longer waits, whatever came of it. */
+			if (front_input_demand(item->kind))
+				front_input_settle(front, &taken, index);
 
 			/* Frees the entry. */
 			front_item_free(item);
@@ -1744,11 +1831,9 @@ front_loop(
 		}
 
 		/* What the frames of other agents asked of the page's documents, a task. */
-		started = wb_stats_now_us();
-		vm_agent_task_begin(&front->agent);
+		unit = vm_agent_unit_begin(&front->agent, 0);
 		view_frames_deliver(front->frames);
-		vm_agent_task_end(&front->agent);
-		front_task_noted(stats, started);
+		vm_agent_unit_end(unit);
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
 		if (opportunity) {
@@ -1756,20 +1841,12 @@ front_loop(
 			view_frame_opportunity(front->view);
 		}
 
-		/* The view's round (the news, the timers, the images), a task too. */
-		started = wb_stats_now_us();
-		vm_agent_task_begin(&front->agent);
+		/* The view's round (the news, the timers, the images): no task as a whole, its units of work are the tasks. */
 		browser_view_process(front->view);
-		vm_agent_task_end(&front->agent);
-		front_task_noted(stats, started);
 
 		/* What the program sees, with what the microtasks the rendering update left changed, and the calls of the round answered with it (a settle when the page is at rest). */
 		front_publish(front);
-		started = wb_stats_now_us();
-		vm_agent_task_begin(&front->agent);
 		changed = view_rendering_checkpoint(front->view);
-		vm_agent_task_end(&front->agent);
-		front_task_noted(stats, started);
 		if (changed)
 			front_publish(front);
 		for (index = 0; index < taken.count; index++) {
@@ -2390,6 +2467,10 @@ front_push(
 		error = wb_vector_push(&front->items, item);
 	if (!merged && error == 0 && press)
 		front->presses++;
+
+	/* An input that asks for an answer waits from now (the oldest one's moment stays). */
+	if (error == 0 && front_input_demand(item->kind) && __atomic_load_n(&front->input_wait_ns, __ATOMIC_RELAXED) == 0U)
+		__atomic_store_n(&front->input_wait_ns, (uint64_t)now * 1000U, __ATOMIC_RELEASE);
 	if (error == 0)
 		wb_cond_signal(&front->changed);
 
@@ -2482,23 +2563,97 @@ front_input_kind(
 	return 0;
 }
 
-/* Counts a task of the script thread that began at a time: its length for the longest and the long ones. */
-static void
-front_task_noted(
-	struct view_stats *stats,
-	int64_t started_us)
+/*
+ * Tells whether an entry of the mailbox is an input of the person that
+ * asks the page for an answer (a click or touch, a key, a wheel turn or a
+ * scroll, a text from the input method): one that waits for the script
+ * thread longer than a person bears makes the page look as if it did not
+ * respond.  The pointer's move and leave and the focus ask for none.
+ */
+static int
+front_input_demand(
+	int kind)
 {
-	int64_t length;
+	/* By the kind of the entry. */
+	switch (kind) {
+	case FRONT_SCROLL_TO:
+	case FRONT_OVERSCROLL:
+	case FRONT_BUTTON:
+	case FRONT_WHEEL:
+	case FRONT_KEY:
+	case FRONT_COMPOSE:
+	case FRONT_COMMIT:
+		return 1;
+	default:
+		break;
+	}
 
-	/* How long the task ran. */
-	length = wb_stats_now_us() - started_us;
-	if (length < 0)
-		length = 0;
+	/* Every other entry asks for no answer. */
+	return 0;
+}
+
+/*
+ * Takes the answered input at an index of the round's entries off the
+ * wait: the oldest input still waiting is the next of the round's entries
+ * after it, else the first of those the program queued since (the mailbox
+ * is in the order of queuing), else none.
+ */
+static void
+front_input_settle(
+	struct view_front *front,
+	const struct wb_vector *taken,
+	size_t index)
+{
+	const struct front_item *item;
+	uint64_t oldest_ns;
+	size_t next;
+
+	/* The entries of the round after it, then the mailbox's. */
+	oldest_ns = 0;
+	for (next = index + 1; next < taken->count && oldest_ns == 0; next++) {
+		item = wb_vector_at(taken, next);
+		if (front_input_demand(item->kind))
+			oldest_ns = (uint64_t)item->pushed_us * 1000U;
+	}
+
+	wb_mutex_lock(&front->lock);
+
+	for (next = 0; next < front->items.count && oldest_ns == 0; next++) {
+		item = wb_vector_at(&front->items, next);
+		if (front_input_demand(item->kind))
+			oldest_ns = (uint64_t)item->pushed_us * 1000U;
+	}
+	__atomic_store_n(&front->input_wait_ns, oldest_ns, __ATOMIC_RELEASE);
+
+	wb_mutex_unlock(&front->lock);
+}
+
+/*
+ * Counts a task of the script thread that ended (the agent's unit hook):
+ * its length for the longest and the long ones, and for the count unless
+ * it was a phase of the round (the layout, the parse), which is no unit
+ * of the page's scripts.
+ */
+static void
+front_unit_noted(
+	void *context,
+	int64_t length_us,
+	int counted)
+{
+	struct view_front *front;
+	struct view_stats *stats;
+
+	/* The view's counters. */
+	front = context;
+	stats = view_stats_of(front->view);
+	if (length_us < 0)
+		length_us = 0;
 
 	/* The count, the longest, and the ones past the threshold of a long task. */
-	__atomic_fetch_add(&stats->task_count, 1, __ATOMIC_RELAXED);
-	view_stats_raise(&stats->task_max_us, length);
-	if (length > FRONT_LONG_TASK_US)
+	if (counted)
+		__atomic_fetch_add(&stats->task_count, 1, __ATOMIC_RELAXED);
+	view_stats_raise(&stats->task_max_us, length_us);
+	if (length_us > FRONT_LONG_TASK_US)
 		__atomic_fetch_add(&stats->task_long, 1, __ATOMIC_RELAXED);
 }
 

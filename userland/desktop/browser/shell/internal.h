@@ -443,6 +443,7 @@ struct shell_prompt {
 	int shown;
 	uint32_t task;
 	uint32_t seconds;
+	uint32_t input_ms;
 	char name[128];
 	char title[256];
 	char body[1024];

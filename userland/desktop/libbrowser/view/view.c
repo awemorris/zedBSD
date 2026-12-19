@@ -463,6 +463,8 @@ static void view_scroll_pages(struct browser_view *view, int pages);
 static void view_scroll_to(struct browser_view *view, int place);
 static layout_unit view_drawn_scroll(const struct browser_view *view);
 static void view_process_round(struct browser_view *view);
+static void *view_net_unit_begin(void *context);
+static void view_net_unit_end(void *context, void *unit);
 static int view_page_yield(void *context);
 static void view_stats_poll(struct browser_view *view);
 static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
@@ -1158,6 +1160,7 @@ static void
 view_process_round(
 	struct browser_view *view)
 {
+	void *phase;
 	uint64_t budget;
 	int changed;
 	int error;
@@ -1175,16 +1178,21 @@ view_process_round(
 		budget = VIEW_DISPATCH_NS;
 		if (view_front_yield_wanted(view))
 			budget = VIEW_DISPATCH_BUSY_NS;
-		view->dispatch_left = net_loader_dispatch_until(view->loader, wb_os_monotonic_ns() + budget);
+		view->dispatch_left = net_loader_dispatch_until_units(view->loader, wb_os_monotonic_ns() + budget, view_net_unit_begin,
+		    view_net_unit_end, view);
 	}
 
-	/* A parsed document whose sheets came is shown. */
+	/* A parsed document whose sheets came is shown (a phase of the round, which the units of its scripts break). */
+	phase = view_front_unit_begin(view, 1);
 	view_finish_check(view);
+	view_front_unit_end(phase);
 	if (view->page == NULL)
 		return;
 
-	/* The timers due by now, in the page's own time. */
+	/* The timers due by now, in the page's own time (each callback a unit of its own). */
+	phase = view_front_unit_begin(view, 1);
 	error = page_set_time(view->page, (double)(view_clock() - view->page_epoch));
+	view_front_unit_end(phase);
 
 	/* A script whose task was asked to end is no error of the page (the console said so). */
 	if (error == VM_TERMINATED)
@@ -1193,10 +1201,14 @@ view_process_round(
 		view->callbacks.script_error(view->callbacks.context, view, error);
 
 	/* The media's engines: their states and the pictures due. */
+	phase = view_front_unit_begin(view, 1);
 	page_media_process(view->page);
+	view_front_unit_end(phase);
 
-	/* The images that came fire their elements' events. */
+	/* The images that came fire their elements' events (each a unit of its own). */
+	phase = view_front_unit_begin(view, 1);
 	error = page_images_checkpoint(view->page);
+	view_front_unit_end(phase);
 
 	/* A script whose task was asked to end is no error of the page (the console said so). */
 	if (error == VM_TERMINATED)
@@ -1207,7 +1219,9 @@ view_process_round(
 		return;
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link. */
+	phase = view_front_unit_begin(view, 1);
 	view_script_navigation(view);
+	view_front_unit_end(phase);
 	if (view->page == NULL)
 		return;
 
@@ -1219,8 +1233,35 @@ view_process_round(
 		return;
 
 	/* The redraw, which lays the page out again, and the title the scripts may have set. */
+	phase = view_front_unit_begin(view, 1);
 	view_redraw(view);
 	view_update_title(view);
+	view_front_unit_end(phase);
+}
+
+/* Starts a unit of the script thread's work for a callback of the loader (the view is the context); NULL in a view of the caller's own thread. */
+static void *
+view_net_unit_begin(
+	void *context)
+{
+	void *unit;
+
+	/* The view's agent's unit. */
+	unit = view_front_unit_begin(context, 0);
+
+	/* Succeeded: the unit, or none. */
+	return unit;
+}
+
+/* Ends the unit of a callback of the loader. */
+static void
+view_net_unit_end(
+	void *context,
+	void *unit)
+{
+	/* The view's agent's unit. */
+	(void)context;
+	view_front_unit_end(unit);
 }
 
 /* Tells the page's timers (a view of its own threads) whether to end their round early: an input or a frame owed waits. */
@@ -3388,6 +3429,7 @@ int
 view_rendering_checkpoint(
 	struct browser_view *view)
 {
+	void *phase;
 	int changed;
 	int error;
 
@@ -3411,9 +3453,11 @@ view_rendering_checkpoint(
 	if (!changed)
 		return 0;
 
-	/* The redraw, and the title they may have set. */
+	/* The redraw, and the title they may have set (a phase of its own). */
+	phase = view_front_unit_begin(view, 1);
 	view_redraw(view);
 	view_update_title(view);
+	view_front_unit_end(phase);
 	return 1;
 }
 
@@ -3712,6 +3756,30 @@ browser_view_script_busy(
 	/* The longest task of the view's agents. */
 	busy = view_front_script_busy(view, task, milliseconds);
 	return busy;
+}
+
+/*
+ * Reports whether an input of the person (a click or touch, a key, a
+ * wheel turn or a scroll, a text) waits for the page's script thread, from
+ * any thread: 1 with how long the oldest has waited, in milliseconds, or
+ * 0 (and 0 in *milliseconds) when none waits, and always in a view of the
+ * caller's thread.
+ */
+int
+browser_view_input_waiting(
+	const struct browser_view *view,
+	uint32_t *milliseconds)
+{
+	int waiting;
+
+	/* Nothing waits in a view of the caller's own thread. */
+	*milliseconds = 0U;
+	if (view->front == NULL)
+		return 0;
+
+	/* The oldest input of the view's mailbox. */
+	waiting = view_front_input_waiting(view, milliseconds);
+	return waiting;
 }
 
 /*

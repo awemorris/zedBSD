@@ -124,7 +124,16 @@ typedef int (*vm_lender)(void *context, vm_lend_work work, void *argument);
  * read by any through __atomic, one word so that a reader never pairs a
  * number with another task's moment).  It must outlive the heaps that use
  * it.
+ *
+ * The units of work an agent whose user wants them counted runs
+ * (vm_agent_unit_begin) are tasks of their own, each with its length told
+ * to unit_hook when it ends (the running thread's alone: unit_started_ns
+ * when the running unit began, unit_weak whether it is a phase that gives
+ * way to a unit begun in it, unit_resume whether the phase goes on after
+ * that unit).  An agent with no hook runs no units.
  */
+typedef void (*vm_unit_hook)(void *context, int64_t length_us, int counted);
+
 struct vm_agent {
 	uint32_t task;
 	uint32_t terminate;
@@ -133,6 +142,11 @@ struct vm_agent {
 	vm_lender lend;
 	void *lend_context;
 	_Alignas(8) uint64_t since;
+	vm_unit_hook unit_hook;
+	void *unit_context;
+	uint64_t unit_started_ns;
+	uint32_t unit_weak;
+	uint32_t unit_resume;
 };
 
 /* What terminate holds while the running task has a deadline and nobody asked it to end: no task has this number. */
@@ -698,6 +712,9 @@ uint32_t vm_agent_task_begin(struct vm_agent *agent);
 void vm_agent_task_end(struct vm_agent *agent);
 uint32_t vm_agent_task_current(struct vm_agent *agent);
 int vm_agent_task_since(struct vm_agent *agent, uint32_t *task, uint32_t *milliseconds);
+void vm_agent_set_unit_hook(struct vm_agent *agent, vm_unit_hook hook, void *context);
+struct vm_agent *vm_agent_unit_begin(struct vm_agent *agent, int weak);
+void vm_agent_unit_end(struct vm_agent *began);
 void vm_agent_request_termination(struct vm_agent *agent, uint32_t task);
 void vm_agent_set_deadline(struct vm_agent *agent, uint32_t milliseconds);
 void vm_agent_clear_deadline(struct vm_agent *agent);

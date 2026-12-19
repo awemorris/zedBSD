@@ -949,9 +949,11 @@ int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, co
  * A page that does not respond (the program's question "this page isn't
  * responding: wait or stop"): browser_view_script_busy reports, from any
  * thread and reading only, whether a task of the page's scripts runs now
- * (a script, a timer's callback, an event's listeners, the page's round
- * with its loads; the iframes' too, and of the iframes of other origins,
- * which run beside the page, the one that has run longest): 1 with its
+ * (a script, a timer's callback, a callback of the network, an event's
+ * listeners, a microtask checkpoint, the round's layout or parse between
+ * them; each of these is a task, not the round as a whole; the iframes'
+ * too, and of the iframes of other origins, which run beside the page, the
+ * one that has run longest): 1 with its
  * number in *task and how long it has run, in milliseconds, or 0 (both 0)
  * between tasks and in a view of the caller's thread.
  * browser_view_stop_script, on the program's thread, ends the task of that
@@ -964,6 +966,24 @@ int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, co
  */
 int browser_view_script_busy(const struct browser_view *view, uint32_t *task, uint32_t *milliseconds);
 int browser_view_stop_script(struct browser_view *view, uint32_t task);
+
+/*
+ * Whether an input of the person waits for the page's scripts
+ * (browser_view_input_waiting), from any thread and reading only: 1 with
+ * how long the oldest has waited, in milliseconds, or 0 (and 0) when none
+ * waits, and always in a view of the caller's thread.  An input waits from
+ * the call that gave it to the view (a button, a key, a wheel turn, a
+ * scroll, a text) until the script thread ran it; the pointer's move and
+ * leave and the focus do not wait.  A program that asks about a page that
+ * does not respond asks when a task has run long and an input waits for the
+ * answer all the while.
+ *
+ * A task is a unit of the page's work: a timer's callback, a callback of
+ * the network, the dispatch of an event, a microtask checkpoint, or the
+ * round's own layout or parse between them (browser_view_script_busy tells
+ * the one that runs).
+ */
+int browser_view_input_waiting(const struct browser_view *view, uint32_t *milliseconds);
 
 /*
  * Commits text as browser_view_commit_text does, for the text input's

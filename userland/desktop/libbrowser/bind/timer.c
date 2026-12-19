@@ -564,6 +564,7 @@ timer_run_due(
 	struct bind_timer timer;
 	uint64_t limit;
 	int64_t started;
+	void *unit;
 	size_t index;
 	int rendered;
 	int found;
@@ -599,15 +600,20 @@ timer_run_due(
 			wb_vector_pop(&window->timers);
 		}
 
-		/* The rendering update comes once in the round, before its first animation frame's callback. */
+		/* The rendering update comes once in the round, before its first animation frame's callback; a unit of work of its own. */
 		if (timer.animation && !rendered) {
 			rendered = 1;
-			if (window->host.rendering != NULL)
+			if (window->host.rendering != NULL) {
+				unit = bind_unit_begin(window, 0);
 				window->host.rendering(window->host.context);
+				bind_unit_end(unit);
+			}
 		}
 
-		/* The callback. */
+		/* The callback, with its checkpoint: a unit of work of its own (a task of the event loop). */
+		unit = bind_unit_begin(window, 0);
 		status = timer_run(window, &timer);
+		bind_unit_end(unit);
 		if (status != 0)
 			return status;
 
