@@ -401,7 +401,9 @@ static struct css_length cascade_flex_basis(struct css_engine *engine, const str
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
-static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, struct css_filter *out, int *count);
+static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
+static void cascade_filters_copy(struct css_filter *copy, const struct css_filter *filters, int count);
+static void cascade_effects_color(struct css_engine *engine, struct css_style *style);
 static const char *cascade_subgrid(struct css_engine *engine, const struct css_value *value);
 static const struct css_subgrid_names *cascade_subgrid_names(struct css_engine *engine, const struct css_value *value);
 static const char *cascade_declared(struct css_engine *engine, const struct css_style *style, const struct css_value *value);
@@ -1613,21 +1615,8 @@ cascade_compute(
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
 
-	/* And in the drop shadows of the filters. */
-	for (side = 0; side < style->filter_count; side++) {
-		if (style->filters[side].kind == CSS_FILTER_DROP_SHADOW && style->filters[side].color == CSS_CURRENT_COLOR)
-			style->filters[side].color = style->color;
-	}
-	for (side = 0; side < style->backdrop_filter_count; side++) {
-		if (style->backdrop_filters[side].kind == CSS_FILTER_DROP_SHADOW && style->backdrop_filters[side].color == CSS_CURRENT_COLOR)
-			style->backdrop_filters[side].color = style->color;
-	}
-
-	/* And in the shadows' colors. */
-	for (side = 0; side < style->shadow_count; side++) {
-		if (style->shadows[side].color == CSS_CURRENT_COLOR)
-			style->shadows[side].color = style->color;
-	}
+	/* And in the drop shadows of the filters and in the box shadows' colors. */
+	cascade_effects_color(engine, style);
 	if (style->text_shadow_set && style->text_shadow.color == CSS_CURRENT_COLOR)
 		style->text_shadow.color = style->color;
 
@@ -6159,10 +6148,10 @@ cascade_apply(
 		style->opacity = value->number;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
-		cascade_filters(engine, style, value, style->backdrop_filters, &style->backdrop_filter_count);
+		cascade_filters(engine, style, value, &style->backdrop_filters, &style->backdrop_filter_count);
 		break;
 	case CSS_PROP_FILTER:
-		cascade_filters(engine, style, value, style->filters, &style->filter_count);
+		cascade_filters(engine, style, value, &style->filters, &style->filter_count);
 		break;
 	case CSS_PROP_WILL_CHANGE:
 		style->will_change_contains = value->kind == CSS_VALUE_KEYWORD ? value->keyword : 0;
@@ -6259,6 +6248,8 @@ cascade_inherit(
 	int property)
 {
 	const struct css_track *items;
+	const struct css_filter *filters;
+	const struct css_shadow *shadows;
 	int error;
 
 	/* The property's field or fields. */
@@ -6368,8 +6359,12 @@ cascade_inherit(
 		style->opacity = parent->opacity;
 		break;
 	case CSS_PROP_BOX_SHADOW:
-		memcpy(style->shadows, parent->shadows, sizeof(style->shadows));
-		style->shadow_count = parent->shadow_count;
+		/* The parent's value through the table: a parent that is a layout box's style has its own copy. */
+		error = css_intern_shadows(engine->intern, parent->shadows, parent->shadow_count, &shadows);
+		if (error == 0) {
+			style->shadows = shadows;
+			style->shadow_count = parent->shadow_count;
+		}
 		break;
 	case CSS_PROP_TEXT_SHADOW:
 		style->text_shadow = parent->text_shadow;
@@ -6513,12 +6508,18 @@ cascade_inherit(
 		style->isolation = parent->isolation;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
-		memcpy(style->backdrop_filters, parent->backdrop_filters, sizeof(style->backdrop_filters));
-		style->backdrop_filter_count = parent->backdrop_filter_count;
+		error = css_intern_filters(engine->intern, parent->backdrop_filters, parent->backdrop_filter_count, &filters);
+		if (error == 0) {
+			style->backdrop_filters = filters;
+			style->backdrop_filter_count = parent->backdrop_filter_count;
+		}
 		break;
 	case CSS_PROP_FILTER:
-		memcpy(style->filters, parent->filters, sizeof(style->filters));
-		style->filter_count = parent->filter_count;
+		error = css_intern_filters(engine->intern, parent->filters, parent->filter_count, &filters);
+		if (error == 0) {
+			style->filters = filters;
+			style->filter_count = parent->filter_count;
+		}
 		break;
 	case CSS_PROP_TRANSITION_PROPERTY:
 		style->transition_property = parent->transition_property;
@@ -7155,7 +7156,8 @@ cascade_animation(
 	const struct css_keyframes_rule *rule;
 	const struct css_keyframe *frame;
 	struct css_style *scratch;
-	struct css_filter *own;
+	const struct css_filter *own;
+	const struct css_filter *filter_items;
 	struct css_filter from[CSS_FILTERS];
 	struct css_filter to[CSS_FILTERS];
 	struct css_filter mixed[CSS_FILTERS];
@@ -7221,8 +7223,8 @@ cascade_animation(
 		found_to = 0;
 		from_count = pass == 0 ? style->backdrop_filter_count : style->filter_count;
 		to_count = from_count;
-		memcpy(from, own, sizeof(from));
-		memcpy(to, own, sizeof(to));
+		cascade_filters_copy(from, own, from_count);
+		cascade_filters_copy(to, own, to_count);
 
 		/* The nearest keyframes before and after the progress that set the property. */
 		for (index = 0; index < rule->frame_count; index++) {
@@ -7236,13 +7238,13 @@ cascade_animation(
 					from_offset = frame->offset;
 					found_from = 1;
 					from_count = pass == 0 ? scratch->backdrop_filter_count : scratch->filter_count;
-					memcpy(from, pass == 0 ? scratch->backdrop_filters : scratch->filters, sizeof(from));
+					cascade_filters_copy(from, pass == 0 ? scratch->backdrop_filters : scratch->filters, from_count);
 				}
 				if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
 					to_offset = frame->offset;
 					found_to = 1;
 					to_count = pass == 0 ? scratch->backdrop_filter_count : scratch->filter_count;
-					memcpy(to, pass == 0 ? scratch->backdrop_filters : scratch->filters, sizeof(to));
+					cascade_filters_copy(to, pass == 0 ? scratch->backdrop_filters : scratch->filters, to_count);
 				}
 			}
 		}
@@ -7253,12 +7255,20 @@ cascade_animation(
 			share = 0.0f;
 		if (share > 1.0f)
 			share = 1.0f;
+		memset(mixed, 0, sizeof(mixed));
 		cascade_filter_mix(from, from_count, to, to_count, share, mixed, &count);
-		memcpy(own, mixed, sizeof(struct css_filter) * (size_t)count);
-		if (pass == 0)
+
+		/* The mixed functions as the engine's shared value; with no memory for it the style keeps its own. */
+		error = css_intern_filters(engine->intern, mixed, count, &filter_items);
+		if (error != 0)
+			continue;
+		if (pass == 0) {
+			style->backdrop_filters = filter_items;
 			style->backdrop_filter_count = count;
-		else
+		} else {
+			style->filters = filter_items;
 			style->filter_count = count;
+		}
 	}
 	/* grid-template-columns and -rows: tracks of the same kind blend, the others change at the halfway point. */
 	for (pass = 0; pass < 2; pass++) {
@@ -7375,6 +7385,94 @@ cascade_tracks_copy(
 	if (count > CSS_TRACKS)
 		count = CSS_TRACKS;
 	memcpy(copy, tracks, (size_t)count * sizeof(*copy));
+}
+
+/* Fills a full array of filter functions with zeros and then the first count functions of a list (a NULL list or a count that is too large is none or CSS_FILTERS). */
+static void
+cascade_filters_copy(
+	struct css_filter *copy,
+	const struct css_filter *filters,
+	int count)
+{
+	/* The array starts as zeros so that it is as a zeroed array that was then filled. */
+	memset(copy, 0, (size_t)CSS_FILTERS * sizeof(*copy));
+
+	/* Only a list that exists, and no more than the array holds. */
+	if (filters == NULL || count <= 0)
+		return;
+	if (count > CSS_FILTERS)
+		count = CSS_FILTERS;
+	memcpy(copy, filters, (size_t)count * sizeof(*copy));
+}
+
+/* Puts the color in for currentcolor in the drop shadows of the filters and in the box shadows (each list that has one becomes a new shared value). */
+static void
+cascade_effects_color(
+	struct css_engine *engine,
+	struct css_style *style)
+{
+	struct css_filter fixed[CSS_FILTERS];
+	struct css_shadow fixed_shadows[CSS_SHADOWS];
+	const struct css_filter *list;
+	const struct css_filter *filters;
+	const struct css_shadow *shadows;
+	int count;
+	int index;
+	int pass;
+	int wants;
+	int error;
+
+	/* The filters, then the backdrop filters. */
+	for (pass = 0; pass < 2; pass++) {
+		list = pass == 0 ? style->filters : style->backdrop_filters;
+		count = pass == 0 ? style->filter_count : style->backdrop_filter_count;
+		if (count > CSS_FILTERS)
+			count = CSS_FILTERS;
+
+		/* A list with no drop shadow of currentcolor stays the value it is. */
+		wants = 0;
+		for (index = 0; list != NULL && index < count; index++) {
+			if (list[index].kind == CSS_FILTER_DROP_SHADOW && list[index].color == CSS_CURRENT_COLOR)
+				wants = 1;
+		}
+		if (!wants)
+			continue;
+
+		/* The color in, and the list as a shared value; with no memory for it the style keeps the mark. */
+		cascade_filters_copy(fixed, list, count);
+		for (index = 0; index < count; index++) {
+			if (fixed[index].kind == CSS_FILTER_DROP_SHADOW && fixed[index].color == CSS_CURRENT_COLOR)
+				fixed[index].color = style->color;
+		}
+		error = css_intern_filters(engine->intern, fixed, count, &filters);
+		if (error != 0)
+			continue;
+		if (pass == 0)
+			style->filters = filters;
+		else
+			style->backdrop_filters = filters;
+	}
+
+	/* The box shadows, the same way. */
+	count = style->shadow_count;
+	if (count > CSS_SHADOWS)
+		count = CSS_SHADOWS;
+	wants = 0;
+	for (index = 0; style->shadows != NULL && index < count; index++) {
+		if (style->shadows[index].color == CSS_CURRENT_COLOR)
+			wants = 1;
+	}
+	if (!wants)
+		return;
+	memset(fixed_shadows, 0, sizeof(fixed_shadows));
+	memcpy(fixed_shadows, style->shadows, (size_t)count * sizeof(fixed_shadows[0]));
+	for (index = 0; index < count; index++) {
+		if (fixed_shadows[index].color == CSS_CURRENT_COLOR)
+			fixed_shadows[index].color = style->color;
+	}
+	error = css_intern_shadows(engine->intern, fixed_shadows, count, &shadows);
+	if (error == 0)
+		style->shadows = shadows;
 }
 
 /* Finds the @position-try rule of a name that comes last in the sheets (NULL when there is none). */
@@ -7810,19 +7908,22 @@ cascade_shadows(
 	const struct css_value *value)
 {
 	const struct css_declared_shadow *declared;
+	const struct css_shadow *items;
+	struct css_shadow built[CSS_SHADOWS];
 	struct css_shadow *shadow;
 	struct css_length length;
 	float lengths[4];
 	size_t index;
 	size_t part;
+	int count;
+	int error;
 
-	/* Anything but a list is no shadow. */
-	style->shadow_count = 0;
-	if (value->kind != CSS_VALUE_SHADOWS || value->shadows == NULL)
-		return;
+	/* The shadows are built zeroed, and become the engine's shared value when they are done. */
+	memset(built, 0, sizeof(built));
+	count = 0;
 
-	/* Each shadow's lengths in pixels, its color and whether it is inset. */
-	for (index = 0; index < value->shadows->count && index < CSS_SHADOWS; index++) {
+	/* Each shadow's lengths in pixels, its color and whether it is inset (anything but a list is no shadow). */
+	for (index = 0; value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL && index < value->shadows->count && index < CSS_SHADOWS; index++) {
 		declared = &value->shadows->shadows[index];
 		for (part = 0; part < 4U; part++) {
 			length = cascade_length(engine, &declared->lengths[part], style->font_size);
@@ -7832,15 +7933,22 @@ cascade_shadows(
 		}
 
 		/* The shadow. */
-		shadow = &style->shadows[index];
+		shadow = &built[index];
 		shadow->x = lengths[0];
 		shadow->y = lengths[1];
 		shadow->blur = lengths[2];
 		shadow->spread = lengths[3];
 		shadow->color = declared->color;
 		shadow->inset = declared->inset;
-		style->shadow_count++;
+		count++;
 	}
+
+	/* With no memory for the shared value the style keeps what it had. */
+	error = css_intern_shadows(engine->intern, built, count, &items);
+	if (error != 0)
+		return;
+	style->shadows = items;
+	style->shadow_count = count;
 }
 
 /* Computes backdrop-filter: the functions with blur in pixels, hue-rotate in degrees and the others as numbers (at most one for the four that saturate). */
@@ -7849,41 +7957,53 @@ cascade_filters(
 	struct css_engine *engine,
 	struct css_style *style,
 	const struct css_value *value,
-	struct css_filter *out,
+	const struct css_filter **filters,
 	int *count)
 {
 	const struct css_declared_filter *declared;
+	const struct css_filter *items;
+	struct css_filter built[CSS_FILTERS];
 	struct css_length length;
 	size_t index;
+	int made;
+	int error;
+
+	/* The functions are built zeroed, and become the engine's shared value when they are done. */
+	memset(built, 0, sizeof(built));
+	made = 0;
 
 	/* Anything but a list is no filter. */
-	*count = 0;
-	if (value->kind != CSS_VALUE_FILTERS || value->filters == NULL)
-		return;
-	for (index = 0; index < value->filters->count && index < CSS_FILTERS; index++) {
+	for (index = 0; value->kind == CSS_VALUE_FILTERS && value->filters != NULL && index < value->filters->count && index < CSS_FILTERS; index++) {
 		declared = &value->filters->filters[index];
-		out[index].kind = declared->kind;
-		out[index].amount = declared->amount.number;
-		out[index].dx = 0.0f;
-		out[index].dy = 0.0f;
-		out[index].blur = 0.0f;
-		out[index].color = 0;
-		out[index].url = declared->url;
+		built[index].kind = declared->kind;
+		built[index].amount = declared->amount.number;
+		built[index].dx = 0.0f;
+		built[index].dy = 0.0f;
+		built[index].blur = 0.0f;
+		built[index].color = 0;
+		built[index].url = declared->url;
 		if (declared->kind == CSS_FILTER_DROP_SHADOW) {
 			length = cascade_length(engine, &declared->shadow.lengths[0], style->font_size);
-			out[index].dx = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].dx = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			length = cascade_length(engine, &declared->shadow.lengths[1], style->font_size);
-			out[index].dy = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].dy = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			length = cascade_length(engine, &declared->shadow.lengths[2], style->font_size);
-			out[index].blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-			out[index].color = declared->shadow.color;
+			built[index].blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].color = declared->shadow.color;
 		}
 		if (declared->kind == CSS_FILTER_BLUR) {
 			length = cascade_length(engine, &declared->amount, style->font_size);
-			out[index].amount = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].amount = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		}
-		(*count)++;
+		made++;
 	}
+
+	/* With no memory for the shared value the style keeps what it had. */
+	error = css_intern_filters(engine->intern, built, made, &items);
+	if (error != 0)
+		return;
+	*filters = items;
+	*count = made;
 }
 
 /* Computes the single sharp text shadow supported by this pass. */

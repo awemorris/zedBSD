@@ -1015,13 +1015,14 @@ struct css_style {
 	 */
 	struct css_length radius[4][2];
 	float opacity;
-	struct css_shadow shadows[CSS_SHADOWS];
+	/* box-shadow: the shadows, the engine's shared values (css/intern.h; NULL for none) or a layout box's own copy. */
+	const struct css_shadow *shadows;
 	int shadow_count;
-	/* backdrop-filter: the functions applied to what is painted behind the box. */
-	struct css_filter backdrop_filters[CSS_FILTERS];
+	/* backdrop-filter: the functions applied to what is painted behind the box (shared or the box's own, as the shadows). */
+	const struct css_filter *backdrop_filters;
 	int backdrop_filter_count;
-	/* filter: the functions applied to the box's own painting (its border box, over what was painted). */
-	struct css_filter filters[CSS_FILTERS];
+	/* filter: the functions applied to the box's own painting (its border box, over what was painted; shared or the box's own). */
+	const struct css_filter *filters;
 	int filter_count;
 	/* will-change names a property that makes the box a containing block of fixed and absolute boxes (bit 0: transform, filter...) or a backdrop root (bit 1: those and opacity, clip-path, mask, mix-blend-mode). */
 	int will_change_contains;

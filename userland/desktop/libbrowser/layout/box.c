@@ -41,6 +41,7 @@
 static void box_root_flow(struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
+static int box_own_effects(struct layout_tree *tree, struct layout_box *box);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -967,7 +968,7 @@ box_first_line(
 		} else {
 			memcpy(kept, style, sizeof(*kept));
 
-			/* The tracks of a ::first-line style are never read, and the tree must not point at the engine's shared values. */
+			/* The tracks, filters and shadows of a ::first-line style are never read, and the tree must not point at the engine's shared values. */
 			kept->columns = NULL;
 			kept->column_count = 0;
 			kept->rows = NULL;
@@ -976,6 +977,12 @@ box_first_line(
 			kept->auto_column_count = 0;
 			kept->auto_rows = NULL;
 			kept->auto_row_count = 0;
+			kept->filters = NULL;
+			kept->filter_count = 0;
+			kept->backdrop_filters = NULL;
+			kept->backdrop_filter_count = 0;
+			kept->shadows = NULL;
+			kept->shadow_count = 0;
 			box->first_line_style = kept;
 		}
 	}
@@ -1658,6 +1665,11 @@ box_new(
 			return NULL;
 	}
 
+	/* Its filters, backdrop filters and box shadows are the tree's own copies too. */
+	error = box_own_effects(tree, box);
+	if (error != 0)
+		return NULL;
+
 	/* Anchor functions are only for boxes out of the flow; the others' are invalid. */
 	if (box->style.position != CSS_POSITION_ABSOLUTE && box->style.position != CSS_POSITION_FIXED &&
 	    layout_anchor_wanted(box))
@@ -1669,6 +1681,46 @@ box_new(
 
 	/* Succeeded: the box is detached. */
 	return box;
+}
+
+/* Gives a box its own copies of its style's filters, backdrop filters and box shadows in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+static int
+box_own_effects(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct css_filter *filters;
+	struct css_shadow *shadows;
+
+	/* The filters. */
+	if (box->style.filters != NULL && box->style.filter_count > 0) {
+		filters = wb_arena_alloc(&tree->arena, (size_t)box->style.filter_count * sizeof(*filters));
+		if (filters == NULL)
+			return ENOMEM;
+		memcpy(filters, box->style.filters, (size_t)box->style.filter_count * sizeof(*filters));
+		box->style.filters = filters;
+	}
+
+	/* The backdrop filters. */
+	if (box->style.backdrop_filters != NULL && box->style.backdrop_filter_count > 0) {
+		filters = wb_arena_alloc(&tree->arena, (size_t)box->style.backdrop_filter_count * sizeof(*filters));
+		if (filters == NULL)
+			return ENOMEM;
+		memcpy(filters, box->style.backdrop_filters, (size_t)box->style.backdrop_filter_count * sizeof(*filters));
+		box->style.backdrop_filters = filters;
+	}
+
+	/* The box shadows. */
+	if (box->style.shadows != NULL && box->style.shadow_count > 0) {
+		shadows = wb_arena_alloc(&tree->arena, (size_t)box->style.shadow_count * sizeof(*shadows));
+		if (shadows == NULL)
+			return ENOMEM;
+		memcpy(shadows, box->style.shadows, (size_t)box->style.shadow_count * sizeof(*shadows));
+		box->style.shadows = shadows;
+	}
+
+	/* Succeeded: the box points at nothing of the engine's. */
+	return 0;
 }
 
 /* Tells whether a style needs a box to have tracks of its own: a grid container, or one with a template or implicit tracks of an engine's. */

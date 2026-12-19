@@ -7,7 +7,7 @@
 
 /*
  * The shared, unchanging values of computed styles that are large and
- * mostly absent (a grid template's tracks): a style points at one, and
+ * mostly absent (a grid template's tracks, filter lists and box shadows): a style points at one, and
  * equal values are one value (the same pointer), so that copying a style
  * copies the pointer and comparing two styles' bytes still tells whether
  * they are equal.  NULL is the empty value.
@@ -42,6 +42,18 @@ void css_intern_destroy(struct css_intern *table);
  * then NULL and the caller keeps its style as it was).
  */
 int css_intern_tracks(struct css_intern *table, const struct css_track *tracks, int count, const struct css_track **items);
+
+/*
+ * Finds or adds the value of count filter functions (copied) and gives the
+ * first of them; count 0 gives NULL.  Equality is the kind of value and byte
+ * equality, as for tracks (the caller zeroes the functions before it fills
+ * them).  Returns 0, or ENOMEM (*items is then NULL and the caller keeps its
+ * style as it was).
+ */
+int css_intern_filters(struct css_intern *table, const struct css_filter *filters, int count, const struct css_filter **items);
+
+/* Finds or adds the value of count box shadows, as css_intern_filters does. */
+int css_intern_shadows(struct css_intern *table, const struct css_shadow *shadows, int count, const struct css_shadow **items);
 
 /* The sweep: every value starts unmarked, the owners mark theirs, and the unmarked are freed (returns how many). */
 void css_intern_mark_begin(struct css_intern *table);

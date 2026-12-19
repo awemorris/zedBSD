@@ -7,8 +7,9 @@
 
 /*
  * The table of the shared values of a style engine's computed styles (see
- * css/intern.h): a hash table of the values, found by the bytes of their
- * tracks, with a mark-and-sweep that frees the values no style holds.
+ * css/intern.h): a hash table of the values, found by their kind and the bytes
+ * of their items (grid tracks, filter functions or box shadows), with a
+ * mark-and-sweep that frees the values no style holds.
  */
 
 #include "css/intern.h"
@@ -29,18 +30,33 @@
 #define INTERN_HASH_BASIS	0xcbf29ce484222325ULL
 #define INTERN_HASH_PRIME	0x100000001b3ULL
 
+/* What a value is a run of: the kind is part of what makes two values the same. */
+enum intern_kind {
+	INTERN_TRACKS,
+	INTERN_FILTERS,
+	INTERN_SHADOWS
+};
+
+/* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
+union intern_item {
+	struct css_track track;
+	struct css_filter filter;
+	struct css_shadow shadow;
+};
+
 /*
- * One shared run of tracks: what a style's pointer points into.
+ * One shared run of items: what a style's pointer points into.
  *
- * It is found by the hash and the bytes of its tracks, kept until a sweep
- * finds that no style marked it, and freed as one allocation.  The mark is
- * only set between css_intern_mark_begin and css_intern_sweep.
+ * It is found by the hash, the kind and the bytes of its items, kept until a
+ * sweep finds that no style marked it, and freed as one allocation.  The mark
+ * is only set between css_intern_mark_begin and css_intern_sweep.
  */
 struct intern_value {
 	uint64_t hash;
 	int count;
-	int marked;
-	struct css_track items[];
+	unsigned char kind;
+	unsigned char marked;
+	union intern_item items[];
 };
 
 /*
@@ -66,12 +82,14 @@ struct css_intern {
  */
 const struct css_track css_intern_auto_track = { CSS_TRACK_AUTO, { 0.0f, 0, 0.0f }, 0.0f, { 0.0f, 0, 0.0f }, 0, 0, { 0.0f, 0, 0.0f } };
 
-static uint64_t intern_hash(const struct css_track *tracks, int count);
-static size_t intern_value_bytes(int count);
+static size_t intern_item_bytes(int kind);
+static uint64_t intern_hash(int kind, const void *items, int count);
+static size_t intern_value_bytes(int kind, int count);
 static void intern_insert(struct css_intern *table, struct intern_value *value);
 static int intern_grow(struct css_intern *table);
-static struct intern_value *intern_find(const struct css_intern *table, uint64_t hash, const struct css_track *tracks, int count);
-static void intern_mark_tracks(struct css_intern *table, const struct css_track *items, int count);
+static struct intern_value *intern_find(const struct css_intern *table, uint64_t hash, int kind, const void *items, int count);
+static int intern_add(struct css_intern *table, int kind, const void *items, int count, const void **found);
+static void intern_mark(struct css_intern *table, int kind, const void *items, int count);
 static void intern_release_value(struct intern_value *value);
 
 /*
@@ -133,9 +151,7 @@ css_intern_tracks(
 	int count,
 	const struct css_track **items)
 {
-	struct intern_value *found;
-	struct intern_value *added;
-	uint64_t hash;
+	const void *found;
 	int error;
 
 	/* No track is the empty value. */
@@ -149,38 +165,69 @@ css_intern_tracks(
 		return 0;
 	}
 
-	/* A value with the same bytes added before is the one to share. */
-	hash = intern_hash(tracks, count);
-	found = intern_find(table, hash, tracks, count);
-	if (found != NULL) {
-		*items = found->items;
-		return 0;
-	}
-
-	/* Makes room for one more value before adding it. */
-	if ((table->used + 1U) * 2U > table->capacity) {
-		error = intern_grow(table);
-		if (error != 0)
-			return error;
-	}
-
-	/* Copies the tracks into a value of their own. */
-	added = malloc(intern_value_bytes(count));
-	if (added == NULL)
-		return ENOMEM;
-	added->hash = hash;
-	added->count = count;
-	added->marked = 0;
-	memcpy(added->items, tracks, (size_t)count * sizeof(*tracks));
-
-	/* Puts it in the table and counts it. */
-	intern_insert(table, added);
-	table->added_since_sweep++;
-	wb_stats_memory_add(WB_MEMORY_STYLE, (int64_t)intern_value_bytes(count));
-	wb_stats_add(WB_STAT_INTERN_ENTRIES_COUNT, 1);
+	/* Any other run is a value of the table. */
+	error = intern_add(table, INTERN_TRACKS, tracks, count, &found);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the value is in the table. */
-	*items = added->items;
+	*items = found;
+	return 0;
+}
+
+/*
+ * Finds or adds the value of count filter functions and gives the first of them.
+ */
+int
+css_intern_filters(
+	struct css_intern *table,
+	const struct css_filter *filters,
+	int count,
+	const struct css_filter **items)
+{
+	const void *found;
+	int error;
+
+	/* No function is the empty value. */
+	*items = NULL;
+	if (count <= 0)
+		return 0;
+
+	/* Any other run is a value of the table. */
+	error = intern_add(table, INTERN_FILTERS, filters, count, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is in the table. */
+	*items = found;
+	return 0;
+}
+
+/*
+ * Finds or adds the value of count box shadows and gives the first of them.
+ */
+int
+css_intern_shadows(
+	struct css_intern *table,
+	const struct css_shadow *shadows,
+	int count,
+	const struct css_shadow **items)
+{
+	const void *found;
+	int error;
+
+	/* No shadow is the empty value. */
+	*items = NULL;
+	if (count <= 0)
+		return 0;
+
+	/* Any other run is a value of the table. */
+	error = intern_add(table, INTERN_SHADOWS, shadows, count, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is in the table. */
+	*items = found;
 	return 0;
 }
 
@@ -209,10 +256,15 @@ css_intern_mark_style(
 	const struct css_style *style)
 {
 	/* The templates' tracks, then the implicit tracks. */
-	intern_mark_tracks(table, style->columns, style->column_count);
-	intern_mark_tracks(table, style->rows, style->row_count);
-	intern_mark_tracks(table, style->auto_columns, style->auto_column_count);
-	intern_mark_tracks(table, style->auto_rows, style->auto_row_count);
+	intern_mark(table, INTERN_TRACKS, style->columns, style->column_count);
+	intern_mark(table, INTERN_TRACKS, style->rows, style->row_count);
+	intern_mark(table, INTERN_TRACKS, style->auto_columns, style->auto_column_count);
+	intern_mark(table, INTERN_TRACKS, style->auto_rows, style->auto_row_count);
+
+	/* The filters, the backdrop filters and the box shadows. */
+	intern_mark(table, INTERN_FILTERS, style->filters, style->filter_count);
+	intern_mark(table, INTERN_FILTERS, style->backdrop_filters, style->backdrop_filter_count);
+	intern_mark(table, INTERN_SHADOWS, style->shadows, style->shadow_count);
 }
 
 /*
@@ -311,10 +363,27 @@ css_intern_count(
 	return table->used;
 }
 
-/* Hashes the bytes of count tracks (FNV-1a, 64 bits). */
+/* The size of one item of a kind. */
+static size_t
+intern_item_bytes(
+	int kind)
+{
+	/* The kinds' items differ in size. */
+	switch (kind) {
+	case INTERN_FILTERS:
+		return sizeof(struct css_filter);
+	case INTERN_SHADOWS:
+		return sizeof(struct css_shadow);
+	default:
+		return sizeof(struct css_track);
+	}
+}
+
+/* Hashes the kind and the bytes of count items of it (FNV-1a, 64 bits). */
 static uint64_t
 intern_hash(
-	const struct css_track *tracks,
+	int kind,
+	const void *items,
 	int count)
 {
 	const unsigned char *bytes;
@@ -322,26 +391,29 @@ intern_hash(
 	size_t length;
 	size_t index;
 
-	/* Mixes every byte of the tracks in. */
-	bytes = (const unsigned char *)tracks;
-	length = (size_t)count * sizeof(*tracks);
+	/* The kind first, then every byte of the items. */
 	hash = INTERN_HASH_BASIS;
+	hash ^= (unsigned char)kind;
+	hash *= INTERN_HASH_PRIME;
+	bytes = items;
+	length = (size_t)count * intern_item_bytes(kind);
 	for (index = 0; index < length; index++) {
 		hash ^= bytes[index];
 		hash *= INTERN_HASH_PRIME;
 	}
 
-	/* Succeeded: the hash of the bytes. */
+	/* Succeeded: the hash of the value. */
 	return hash;
 }
 
-/* The size of the allocation of a value of count tracks. */
+/* The size of the allocation of a value of count items of a kind. */
 static size_t
 intern_value_bytes(
+	int kind,
 	int count)
 {
-	/* The header, then the tracks. */
-	return offsetof(struct intern_value, items) + (size_t)count * sizeof(struct css_track);
+	/* The header, then the items. */
+	return offsetof(struct intern_value, items) + (size_t)count * intern_item_bytes(kind);
 }
 
 /* Puts a value in its place in the slots (the table has room: no more than half is used). */
@@ -397,12 +469,13 @@ intern_grow(
 	return 0;
 }
 
-/* Finds the value with the same hash, count and bytes (NULL when there is none). */
+/* Finds the value with the same hash, kind, count and bytes (NULL when there is none). */
 static struct intern_value *
 intern_find(
 	const struct css_intern *table,
 	uint64_t hash,
-	const struct css_track *tracks,
+	int kind,
+	const void *items,
 	int count)
 {
 	struct intern_value *value;
@@ -414,38 +487,89 @@ intern_find(
 		value = table->slots[at];
 		if (value == NULL)
 			return NULL;
-		if (value->hash == hash && value->count == count &&
-		    memcmp(value->items, tracks, (size_t)count * sizeof(*tracks)) == 0)
+		if (value->hash == hash && value->kind == kind && value->count == count &&
+		    memcmp((const void *)value->items, items, (size_t)count * intern_item_bytes(kind)) == 0)
 			return value;
 		at = (at + 1U) & (table->capacity - 1U);
 	}
 }
 
-/* Marks the value a run of tracks is the first of, when the table has it (a pointer to anything else is skipped). */
-static void
-intern_mark_tracks(
+/* Finds or adds the value of count items of a kind and gives its first item (ENOMEM leaves the table as it was). */
+static int
+intern_add(
 	struct css_intern *table,
-	const struct css_track *items,
+	int kind,
+	const void *items,
+	int count,
+	const void **found)
+{
+	struct intern_value *existing;
+	struct intern_value *added;
+	uint64_t hash;
+	int error;
+
+	/* A value with the same bytes added before is the one to share. */
+	hash = intern_hash(kind, items, count);
+	existing = intern_find(table, hash, kind, items, count);
+	if (existing != NULL) {
+		*found = (const void *)existing->items;
+		return 0;
+	}
+
+	/* Makes room for one more value before adding it. */
+	if ((table->used + 1U) * 2U > table->capacity) {
+		error = intern_grow(table);
+		if (error != 0)
+			return error;
+	}
+
+	/* Copies the items into a value of their own. */
+	added = malloc(intern_value_bytes(kind, count));
+	if (added == NULL)
+		return ENOMEM;
+	added->hash = hash;
+	added->count = count;
+	added->kind = (unsigned char)kind;
+	added->marked = 0;
+	memcpy((void *)added->items, items, (size_t)count * intern_item_bytes(kind));
+
+	/* Puts it in the table and counts it. */
+	intern_insert(table, added);
+	table->added_since_sweep++;
+	wb_stats_memory_add(WB_MEMORY_STYLE, (int64_t)intern_value_bytes(kind, count));
+	wb_stats_add(WB_STAT_INTERN_ENTRIES_COUNT, 1);
+
+	/* Succeeded: the value is in the table. */
+	*found = (const void *)added->items;
+	return 0;
+}
+
+/* Marks the value a run of items is the first of, when the table has it (a pointer to anything else is skipped). */
+static void
+intern_mark(
+	struct css_intern *table,
+	int kind,
+	const void *items,
 	int count)
 {
 	struct intern_value *value;
 	uint64_t hash;
 	size_t at;
 
-	/* No tracks, and the static initial value, are in no table. */
+	/* No items, and the static initial value, are in no table. */
 	if (items == NULL || count <= 0)
 		return;
-	if (items == &css_intern_auto_track)
+	if (kind == INTERN_TRACKS && items == &css_intern_auto_track)
 		return;
 
 	/* Probes from the hash of the bytes for the value that starts at this very address. */
-	hash = intern_hash(items, count);
+	hash = intern_hash(kind, items, count);
 	at = (size_t)hash & (table->capacity - 1U);
 	for (;;) {
 		value = table->slots[at];
 		if (value == NULL)
 			return;
-		if (value->items == items) {
+		if ((const void *)value->items == items) {
 			value->marked = 1;
 			return;
 		}
@@ -459,7 +583,7 @@ intern_release_value(
 	struct intern_value *value)
 {
 	/* The counters hold what intern_value_bytes gave when it was added. */
-	wb_stats_memory_add(WB_MEMORY_STYLE, -(int64_t)intern_value_bytes(value->count));
+	wb_stats_memory_add(WB_MEMORY_STYLE, -(int64_t)intern_value_bytes(value->kind, value->count));
 	wb_stats_add(WB_STAT_INTERN_ENTRIES_COUNT, -1);
 	free(value);
 }
