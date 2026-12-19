@@ -78,6 +78,7 @@
 #define META_VERTEX_PLAIN		0U
 #define META_VERTEX_BLIT		1U
 #define META_VERTEX_BLIT_3D		2U
+#define META_VERTEX_DEPTH		3U
 
 /*
  * A draw's pipeline state: a triangle list, the line width 1.0 (4.4
@@ -89,6 +90,7 @@
 #define META_TOPOLOGY_TRIANGLES		3U
 #define META_LINE_WIDTH_ONE		16U
 #define META_WRITE_ALL			0xfU
+#define META_COMPARE_ALWAYS		7U
 #define META_SAMPLE_MASK_ALL		0xfU
 
 /* The uniforms of a program: the source buffer (set 0, binding 0) and the destination (binding 1). */
@@ -180,9 +182,9 @@ static void ir_fence(struct meta_builder *builder, uint32_t fences);
 static int meta_place(struct ghci_vk_session *session, struct ghci_vk_device *device, enum ghci_vk_meta_kind kind, struct ghci_gsi1_program *const *programs, struct ghci_vk_meta_pipeline *placed);
 static int meta_entries(enum ghci_vk_meta_kind kind, struct ghci_gsi1_program *const *programs, struct ghci_vk_meta_pipeline *placed);
 static uint32_t meta_layout(struct ghci_gsi1_program *const *programs, uint32_t *code_at, uint32_t *fragment_at);
-static int meta_write(struct ghci_gsi1_program *const *programs, uint8_t *view, uint64_t base, uint32_t code_at, uint32_t fragment_at, struct ghci_vk_meta_pipeline *placed);
+static int meta_write(enum ghci_vk_meta_kind kind, struct ghci_gsi1_program *const *programs, uint8_t *view, uint64_t base, uint32_t code_at, uint32_t fragment_at, struct ghci_vk_meta_pipeline *placed);
 static int rows_place(struct ghci_device *gpu, struct ghci_vk_rows *rows);
-static void meta_pso(struct ghci_gsi1_program *const *programs, uint64_t code, uint64_t fragment, struct ghci_pso *pso);
+static void meta_pso(enum ghci_vk_meta_kind kind, struct ghci_gsi1_program *const *programs, uint64_t code, uint64_t fragment, struct ghci_pso *pso);
 static int meta_entry(const struct ghci_gsi1_program *program, uint32_t binding, uint32_t *offset);
 static int meta_span(uint64_t address, uint64_t bytes, uint64_t *base, uint32_t *size);
 static int meta_programs(struct ghci_device *gpu, enum ghci_vk_meta_kind kind, struct ghci_gsi1_program **programs);
@@ -761,7 +763,7 @@ meta_build(
 		builder->uniforms[0].set = 0U;
 		builder->uniforms[0].binding = 0U;
 		builder->uniforms[0].kind = DRV_GPU_IR_UNIFORM_SAMPLED_IMAGE;
-		if (which == 1U && kind != GHCI_VK_META_CLEAR)
+		if (which == 1U && kind != GHCI_VK_META_CLEAR && kind != GHCI_VK_META_CLEAR_DEPTH)
 			ir->uniform_count = 1U;
 	}
 
@@ -805,6 +807,13 @@ meta_build(
 	case GHCI_VK_META_CLEAR:
 		if (which == 0U)
 			build_vertex(builder, META_VERTEX_PLAIN);
+		else
+			build_clear(builder);
+		ir->push_bytes = GHCI_VK_META_CLEAR_WORDS * 4U;
+		break;
+	case GHCI_VK_META_CLEAR_DEPTH:
+		if (which == 0U)
+			build_vertex(builder, META_VERTEX_DEPTH);
 		else
 			build_clear(builder);
 		ir->push_bytes = GHCI_VK_META_CLEAR_WORDS * 4U;
@@ -1095,12 +1104,15 @@ build_vertex(
 		position[axis] = ir_value(builder, DRV_GPU_IR_FSUB, position[axis], one);
 		ir_output(builder, DRV_GPU_IR_LOCATION_POSITION, axis, position[axis]);
 	}
-	operand = ir_float(builder, META_FLOAT_ZERO);
+	if (blit == META_VERTEX_DEPTH)
+		operand = ir_push(builder, GHCI_VK_META_CLEAR_DEPTH_Z);
+	else
+		operand = ir_float(builder, META_FLOAT_ZERO);
 	ir_output(builder, DRV_GPU_IR_LOCATION_POSITION, 2U, operand);
 	ir_output(builder, DRV_GPU_IR_LOCATION_POSITION, 3U, one);
 
 	/* A blit's coordinate in the source. */
-	if (blit == META_VERTEX_PLAIN)
+	if (blit == META_VERTEX_PLAIN || blit == META_VERTEX_DEPTH)
 		return;
 	operand = build_blit_axis(builder, position[0], GHCI_VK_META_BLIT_X, GHCI_VK_META_BLIT_SIZE);
 	ir_output(builder, 0U, 0U, operand);
@@ -1765,7 +1777,7 @@ meta_place(
 		return EIO;
 
 	/* The record and the code, written at the run's place in the device's session. */
-	error = meta_write(programs, block->allocation->view + offset, block->mapping->va + offset, code_at, fragment_at, placed);
+	error = meta_write(kind, programs, block->allocation->view + offset, block->mapping->va + offset, code_at, fragment_at, placed);
 	if (error != 0) {
 		ghci_vk_heap_give(block, offset);
 		return error;
@@ -1792,7 +1804,7 @@ meta_entries(
 	int error;
 
 	/* A clear reads nothing: no texture, sampler or buffer. */
-	if (kind == GHCI_VK_META_CLEAR) {
+	if (kind == GHCI_VK_META_CLEAR || kind == GHCI_VK_META_CLEAR_DEPTH) {
 		if (programs[1] == NULL)
 			return ENOTSUP;
 		if (programs[1]->bindings.texture_count != 0U || programs[1]->bindings.sampler_count != 0U)
@@ -1863,6 +1875,7 @@ meta_layout(
  */
 static int
 meta_write(
+	enum ghci_vk_meta_kind kind,
 	struct ghci_gsi1_program *const *programs,
 	uint8_t *view,
 	uint64_t base,
@@ -1884,7 +1897,7 @@ meta_write(
 		kern_memcpy(view + fragment_at, programs[1]->words, programs[1]->word_count * 4U);
 
 	/* The pipeline state, and its blend word of colour attachment 0 (little endian). */
-	meta_pso(programs, base + code_at, base + fragment_at, &pso);
+	meta_pso(kind, programs, base + code_at, base + fragment_at, &pso);
 	error = ghci_pso_encode(view, &pso);
 	if (error != 0)
 		return ENOTSUP;
@@ -1967,7 +1980,7 @@ rows_place(
 
 	/* The record and the code at the mapping's address, which the pipeline state may refuse. */
 	kern_memset(memory->view, 0, bytes);
-	error = meta_write(programs, memory->view, mapping->va, code_at, fragment_at, &pipeline);
+	error = meta_write(GHCI_VK_META_COPY, programs, memory->view, mapping->va, code_at, fragment_at, &pipeline);
 	if (error == ENOTSUP)
 		meta_refuse(gpu, GHCI_VK_META_COPY);
 	if (error != 0) {
@@ -1993,10 +2006,13 @@ rows_place(
  * of the program's registers, workgroup and shared memory; or a draw of
  * a triangle list with no culling, depth, stencil or blending, every
  * component of colour 0 written, one sample, the programs' registers,
- * varyings and fragment flags, and no vertex attribute.
+ * varyings and fragment flags, and no vertex attribute.  The depth clear
+ * is a draw that tests nothing (always passes), writes the depth, and
+ * writes no component of colour.
  */
 static void
 meta_pso(
+	enum ghci_vk_meta_kind kind,
 	struct ghci_gsi1_program *const *programs,
 	uint64_t code,
 	uint64_t fragment,
@@ -2021,6 +2037,12 @@ meta_pso(
 	pso->sample_mask = META_SAMPLE_MASK_ALL;
 	pso->line_width_fx4 = META_LINE_WIDTH_ONE;
 	pso->write_mask = META_WRITE_ALL;
+	if (kind == GHCI_VK_META_CLEAR_DEPTH) {
+		pso->write_mask = 0U;
+		pso->depth_test = 1U;
+		pso->depth_write = 1U;
+		pso->depth_op = META_COMPARE_ALWAYS;
+	}
 	pso->regs_vs = programs[0]->used_regs;
 	pso->regs_fs = programs[1]->used_regs;
 	pso->varyings = programs[0]->varying_count;
