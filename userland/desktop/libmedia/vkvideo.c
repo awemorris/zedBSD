@@ -58,6 +58,7 @@ struct vkvideo_decoder {
 	struct h264_dpb dpb;
 	struct vkvideo_runtime *runtime;
 	struct media_picture_pool *pool;
+	unsigned gpu_hold;
 	StdVideoH264SequenceParameterSet sequence;
 	int32_t sequence_offsets[256];
 	struct vkvideo_output pending[VKVIDEO_PENDING];
@@ -99,6 +100,9 @@ static void vkvideo_dpb_reset(struct vkvideo_decoder *decoder, unsigned max_refe
 static int vkvideo_errno(int problem);
 static int vkvideo_problem(int error);
 static int vkvideo_h265(const void *state);
+static int vkvideo_gpu_hold(void *state, unsigned hold);
+static int vkvideo_room(const void *state);
+static void vkvideo_gpu_info(const void *state, unsigned *hold, int *gpu);
 
 /* The native library's video operation table owns no software-codec loader or vendor-specific pixel layout. */
 const struct media_decoder_ops media_vkvideo_ops = {
@@ -106,7 +110,7 @@ const struct media_decoder_ops media_vkvideo_ops = {
 	vkvideo_send, vkvideo_receive, vkvideo_picture, vkvideo_sound,
 	vkvideo_flush, vkvideo_close, media_picture_unref, media_picture_size,
 	media_picture_scale, media_picture_scaler_free, NULL, NULL, media_picture_aspect,
-	media_picture_gpu, NULL};
+	media_picture_gpu, NULL, vkvideo_gpu_hold, vkvideo_room, vkvideo_gpu_info};
 
 /* Built-in dispatch is available; device/profile admission belongs to opening the selected track. */
 static int
@@ -146,6 +150,7 @@ vkvideo_open(
 	if (decoder == NULL)
 		return ENOMEM;
 	decoder->codec = MEDIA_CODEC_H264;
+	decoder->gpu_hold = media_decoder_gpu_hold();
 	decoder->decode_order_times = track->decode_order_times;
 	decoder->aspect_num = track->aspect_num;
 	decoder->aspect_den = track->aspect_den;
@@ -200,7 +205,7 @@ vkvideo_open(
 		probe.pic_width_in_mbs_minus1 = 7U;
 		probe.pic_height_in_map_units_minus1 = 7U;
 		probe.max_num_ref_frames = 1U;
-		error = media_vkvideo_runtime_open(&probe, 0U, &runtime);
+		error = media_vkvideo_runtime_open(&probe, 0U, 0U, &runtime);
 		if (error != 0) {
 			error = vkvideo_problem(error);
 			vkvideo_close(decoder);
@@ -512,7 +517,7 @@ vkvideo_configure(
 		if (decoder->count != 0U)
 			return EAGAIN;
 		reorder = h264_reorder_depth(&decoder->stream, sps_id);
-		error = media_vkvideo_runtime_open(sps, reorder, &runtime);
+		error = media_vkvideo_runtime_open(sps, reorder, decoder->gpu_hold, &runtime);
 		if (error != 0) {
 			error = vkvideo_errno(error);
 			return error;
@@ -854,6 +859,113 @@ vkvideo_problem(
 
 	/* Any other open or probe failure falls back to the next decoder backend. */
 	return MEDIA_PROBLEM_DEVICE;
+}
+
+/*
+ * Gives the decoder the pictures the program keeps at once (media-private.h).
+ * A context already made for another number is made again for this one
+ * (nothing was sent yet, so no picture or reference is lost); one that
+ * cannot be made leaves the old context.
+ */
+static int
+vkvideo_gpu_hold(
+	void *state,
+	unsigned hold)
+{
+	struct vkvideo_decoder *decoder;
+	int error;
+
+	/* An H.265 decoder's own. */
+	if (vkvideo_h265(state))
+		return media_vkvideo_h265_ops.gpu_hold(state, hold);
+
+	/* The same number: nothing to remake. */
+	decoder = state;
+	if (hold == decoder->gpu_hold)
+		return 0;
+	decoder->gpu_hold = hold;
+
+	/* No context yet: the first sequence makes it with the new number. */
+	if (!decoder->configured)
+		return 0;
+
+	/* The context of the sequence again, as the first packet's sequence would make it. */
+	decoder->configured = 0;
+	error = vkvideo_configure(decoder, decoder->sequence.seq_parameter_set_id);
+	if (error != 0) {
+		decoder->configured = 1;
+		return vkvideo_problem(error);
+	}
+
+	/* Succeeded: the context holds the new number. */
+	return 0;
+}
+
+/*
+ * Tells whether the next picture has a slot to be decoded into: one that no
+ * reference and no picture in flight or taken and not freed uses.  A
+ * context that reads its pictures back, or none yet, has room always.
+ */
+static int
+vkvideo_room(
+	const void *state)
+{
+	const struct vkvideo_decoder *decoder;
+	uint32_t busy;
+	unsigned slot;
+	unsigned index;
+	int used;
+
+	/* An H.265 decoder's own. */
+	if (vkvideo_h265(state))
+		return media_vkvideo_h265_ops.room(state);
+
+	/* A decoder without a context that holds pictures has no slot to run out of. */
+	decoder = state;
+	if (decoder->runtime == NULL || !media_vkvideo_runtime_gpu(decoder->runtime) || decoder->dpb.slots == 0U)
+		return 1;
+
+	/* A slot no reference holds and no picture uses. */
+	busy = media_vkvideo_runtime_busy(decoder->runtime);
+	for (slot = 0U; slot < decoder->dpb.slots && slot < 32U; slot++) {
+		if ((busy & (1U << slot)) != 0U)
+			continue;
+		used = 0;
+		for (index = 0U; index < H264_DPB_SLOTS; index++) {
+			if (decoder->dpb.entry[index].reference != H264_DPB_UNUSED && decoder->dpb.entry[index].slot == (int)slot)
+				used = 1;
+		}
+		if (!used)
+			return 1;
+	}
+
+	/* Every slot is in use: the caller waits for a picture to be freed. */
+	return 0;
+}
+
+/* Reports the pictures the GPU holds of the decoder (media-private.h). */
+static void
+vkvideo_gpu_info(
+	const void *state,
+	unsigned *hold,
+	int *gpu)
+{
+	const struct vkvideo_decoder *decoder;
+
+	/* An H.265 decoder's own. */
+	if (vkvideo_h265(state)) {
+		media_vkvideo_h265_ops.gpu_info(state, hold, gpu);
+		return;
+	}
+
+	/* The context's, when there is one. */
+	decoder = state;
+	*hold = 0U;
+	*gpu = 0;
+	if (decoder->runtime == NULL)
+		return;
+	*gpu = media_vkvideo_runtime_gpu(decoder->runtime);
+	*hold = media_vkvideo_runtime_hold(decoder->runtime);
 }
 
 /* Reports whether a decoder is vkvideo-h265.c's (its first member names its codec). */

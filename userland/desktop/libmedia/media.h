@@ -65,6 +65,7 @@
 
 /* What an engine is asked to play (media_engine_open). */
 #define MEDIA_SOUND		1U	/* its sound is decoded and written to the sink (without: the inner sink, silent) */
+#define MEDIA_GPU_PICTURES	2U	/* its video decoder is asked for pictures the GPU holds (media_engine_set_gpu changes it later) */
 
 /*
  * The sound a sink takes: 16-bit signed samples, two channels interleaved
@@ -103,6 +104,15 @@
  * their time had passed (both from the open; a seek does not reset them),
  * and how many of the calls of media_engine_seek since the open the engine
  * has done (seeked).
+ *
+ * The pictures the GPU holds: gpu is 1 while the video decoder was opened
+ * to give them (MEDIA_GPU_PICTURES, media_engine_set_gpu), gpu_hold the
+ * number of pictures the caller keeps at once it was made for (the
+ * decoder lowers the number it was asked for to fit its slots; 0 while
+ * it has not told or reads its pictures back), gpu_readback 1 when it was
+ * asked for them and gives pictures in the CPU's memory instead, and
+ * gpu_waits how many times the decoding had to wait for the caller to
+ * free a picture because every slot of the decoder was in use.
  */
 struct media_status {
 	unsigned state;
@@ -119,6 +129,10 @@ struct media_status {
 	uint64_t decoded;
 	uint64_t dropped;
 	uint64_t seeked;
+	int gpu;
+	unsigned gpu_hold;
+	int gpu_readback;
+	uint64_t gpu_waits;
 };
 
 struct media_engine;
@@ -272,6 +286,24 @@ void media_set_log(void (*log)(void *context, const char *line), void *context);
  * (the clock's anchor is taken again).  Returns 0, or EINVAL for a rate
  * outside MEDIA_RATE_MIN to MEDIA_RATE_MAX (nothing changes).
  *
+ * media_engine_take: takes the picture media_engine_picture would take
+ * (the latest one whose time has come, and the first of all at once),
+ * and gives it to the caller as it is (struct media_frame, media-decoder.h):
+ * the caller frees it with media_frame_free, after the work that reads it
+ * is done, and the decoder does not decode into a slot of the picture
+ * before then.  Returns 1 with *frame, or 0 with *frame NULL and in *next
+ * the time in seconds until the next picture is due (-1 when none waits),
+ * or a negative errno value (-EINVAL for no engine).  A caller uses either
+ * this or media_engine_picture and media_engine_redraw on one engine, as
+ * what media_engine_picture shows is what it kept of its own takes.
+ *
+ * media_engine_set_gpu: asks the video decoder for pictures the GPU holds
+ * (on) or in the CPU's memory (zero), from the next key frame on: the
+ * decoder is drained (its pictures still play), closed and opened again
+ * for the other kind of pictures, and the key frame is its first.  Any
+ * thread; it does nothing before the open that did not ask, and returns 0.
+ * An engine opened with MEDIA_GPU_PICTURES starts asking for them.
+ *
  * media_engine_play: plays from where the engine stands; only a paused
  * engine plays (an opening, ended or failed one is left as it is: an
  * engine at its end stays there until a seek, which takes it out of the
@@ -289,6 +321,8 @@ void media_engine_pause(struct media_engine *engine);
 void media_engine_seek(struct media_engine *engine, double seconds);
 int media_engine_picture(struct media_engine *engine, uint32_t *pixels, size_t stride, int width, int height, double *next);
 int media_engine_redraw(struct media_engine *engine, uint32_t *pixels, size_t stride, int width, int height);
+int media_engine_take(struct media_engine *engine, struct media_frame **frame, double *next);
+int media_engine_set_gpu(struct media_engine *engine, unsigned on);
 void media_engine_close(struct media_engine *engine);
 
 #endif

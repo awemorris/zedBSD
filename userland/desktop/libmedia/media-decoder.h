@@ -122,8 +122,58 @@ const char *media_codec_reason(void);
  */
 void media_decoder_gpu_pictures(unsigned hold);
 
+/*
+ * The pictures a decoder keeps at once that the program holds, as the
+ * engine asks for them (MEDIA_GPU_HOLD), and the fewest a decoder that
+ * has to make room for them goes down to before it reads its pictures
+ * back instead (MEDIA_GPU_HOLD_MIN).  A decoder gives pictures the GPU
+ * holds only up to what its slots take, so a larger request is lowered
+ * (the pictures in flight first, then the hold), and only below the
+ * fewest are the pictures read back.
+ */
+#define MEDIA_GPU_HOLD		8U
+#define MEDIA_GPU_HOLD_MIN	5U
+
+/*
+ * The options of opening one decoder (media_decoder_open_options): the
+ * threads its back end decodes with (NULL: the system's), and the pictures
+ * the program keeps at once, which this decoder alone is asked to hold on
+ * the GPU when flags has MEDIA_DECODER_GPU_HOLD (gpu_hold zero then asks
+ * for pictures in the CPU's memory).  Without the flag the decoder is
+ * asked what media_decoder_gpu_pictures says, as before.
+ */
+#define MEDIA_DECODER_GPU_HOLD	1U
+
+struct media_threads;
+
+struct media_decoder_options {
+	const struct media_threads *threads;
+	unsigned gpu_hold;
+	unsigned flags;
+};
+
 /* A track's decoder. */
 int media_decoder_open(const struct media_track *track, struct media_decoder **decoder);
+
+/* A track's decoder, opened with options (media_decoder_open and media_decoder_open_threads are this with none). */
+int media_decoder_open_options(const struct media_track *track, const struct media_decoder_options *options, struct media_decoder **decoder);
+
+/*
+ * Tells whether the next picture can be decoded now: 1, or 0 while every
+ * slot the decoder decodes into is a reference or a picture still in use
+ * (in flight, or taken and not yet freed), in which case a packet sent
+ * now would fail.  Always 1 for a decoder whose pictures are in the CPU's
+ * memory.  The pictures the program frees make room again.
+ */
+int media_decoder_room(struct media_decoder *decoder);
+
+/*
+ * Reports the pictures the GPU holds of a decoder: the number the program
+ * keeps at once the decoder was made for (after any lowering, zero when
+ * its pictures are read back or in the CPU's memory) and whether it gives
+ * pictures the GPU holds at all.
+ */
+void media_decoder_gpu_status(const struct media_decoder *decoder, unsigned *hold, int *gpu);
 const char *media_decoder_name(const struct media_decoder *decoder);
 int media_decoder_send(struct media_decoder *decoder, const struct media_packet *packet);
 int media_decoder_receive(struct media_decoder *decoder, int64_t *time_us);
