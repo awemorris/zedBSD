@@ -29,6 +29,7 @@
 #include "image/image.h"
 #include "text/text.h"
 #include "vector/vec-raster.h"
+#include "vector/vec-stroke.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -116,6 +117,13 @@ struct canvas_state {
 	struct canvas_paint fill;
 	struct canvas_paint stroke;
 	float line_width;
+	enum vec_cap line_cap;
+	enum vec_join line_join;
+	float miter_limit;
+	/* The dash lengths as setLineDash keeps them (an odd list already repeated), and where the pattern starts. */
+	float dashes[VEC_DASHES_MAX];
+	size_t dash_count;
+	float dash_offset;
 	struct canvas_font font;
 	int align;
 	int baseline;
@@ -144,6 +152,7 @@ struct canvas_surface {
 	/* The current path, in canvas pixels (each point was mapped by the transform when it was added), and the memory the drawing reuses. */
 	struct vec_path path;
 	struct vec_lines lines;
+	struct vec_lines outline;
 	struct vec_coverage cover;
 	struct vec_coverage scratch;
 };
@@ -193,6 +202,10 @@ void canvas_path_round_rect(struct canvas_surface *surface, double x, double y, 
 void canvas_path_fill(struct canvas_surface *surface, enum vec_fill_rule rule, int *note);
 void canvas_path_clip(struct canvas_surface *surface, enum vec_fill_rule rule);
 int canvas_path_contains(struct canvas_surface *surface, double x, double y, enum vec_fill_rule rule);
+void canvas_path_stroke(struct canvas_surface *surface, int *note);
+int canvas_path_stroke_contains(struct canvas_surface *surface, double x, double y);
+void canvas_stroke_rect_shape(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+int canvas_stroke_is_plain(const struct canvas_state *state);
 int canvas_rects_coverage(struct canvas_surface *surface, const double outer[4], const double inner[4]);
 void canvas_paint_rects(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, const double outer[4], const double inner[4], int *note);
 

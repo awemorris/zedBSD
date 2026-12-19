@@ -135,11 +135,12 @@ canvas_clear_rect(
 }
 
 /*
- * Strokes the outline of a rectangle with the stroke color and the line
- * width (strokeRect).  The corners are mitered (the corners are right
- * angles, so the miter is never cut).  A rectangle with one side of no
- * length is a line of the line's width, which has the other side's
- * length; one with both draws nothing.
+ * Strokes the outline of a rectangle with the stroke color and the line's
+ * style (strokeRect).  The plain style (mitered corners, no dashes) is a
+ * rectangle less a smaller one, painted at once; another is the
+ * stroker's shape.  A rectangle with one side of no length is a line
+ * of the line's width, which has the other side's length; one with both
+ * draws nothing.
  */
 void
 canvas_stroke_rect(
@@ -165,6 +166,14 @@ canvas_stroke_rect(
 	finite = isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height);
 	if (!finite)
 		return;
+	if (width == 0.0 && height == 0.0)
+		return;
+
+	/* A style with corners that are not mitered, or with dashes, is the stroker's shape of the outline. */
+	if (!canvas_stroke_is_plain(&surface->state)) {
+		canvas_stroke_rect_shape(surface, x, y, width, height, note);
+		return;
+	}
 	if (width < 0.0) {
 		x += width;
 		width = -width;
@@ -173,8 +182,6 @@ canvas_stroke_rect(
 		y += height;
 		height = -height;
 	}
-	if (width == 0.0 && height == 0.0)
-		return;
 
 	/* Half the line's width lies on each side of the path. */
 	half = (double)surface->state.line_width / 2.0;

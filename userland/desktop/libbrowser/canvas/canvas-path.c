@@ -41,6 +41,11 @@ static void canvas_arc_segments(struct canvas_surface *surface, double x, double
 static void canvas_arc_point(double x, double y, double radius_x, double radius_y, double sine, double cosine, double angle, double *out_x, double *out_y);
 static int canvas_flatten(struct canvas_surface *surface);
 static int canvas_rasterize(struct canvas_surface *surface, enum vec_fill_rule rule);
+static int canvas_rasterize_lines(struct canvas_surface *surface, const struct vec_lines *lines, enum vec_fill_rule rule);
+static int canvas_lines_contain(const struct vec_lines *lines, double x, double y, enum vec_fill_rule rule);
+static int canvas_stroke_outline(struct canvas_surface *surface);
+static void canvas_stroke_paint(struct canvas_surface *surface, int *note);
+static void canvas_prune_lines(struct vec_lines *lines);
 static void canvas_push_rect(struct canvas_surface *surface, const double rect[4]);
 
 /*
@@ -485,6 +490,180 @@ canvas_path_fill(
 }
 
 /*
+ * Strokes the path with the stroke color and the line's style (stroke): the
+ * outline of the stroke, composited under the nonzero rule.
+ */
+void
+canvas_path_stroke(
+	struct canvas_surface *surface,
+	int *note)
+{
+	int usable;
+
+	/* A path with no length, or one that cannot be drawn, paints nothing. */
+	*note = CANVAS_NOTE_NONE;
+	usable = canvas_flatten(surface);
+	if (!usable)
+		return;
+	canvas_stroke_paint(surface, note);
+}
+
+/*
+ * Strokes the outline of the rectangle at (x, y) with the line's style
+ * (strokeRect): from the corner (x, y) clockwise (when the width and
+ * height are positive), a closed rectangle.  A rectangle with one side of
+ * no length is the line between its corners as a closed outline that goes
+ * there and back, so that the ends are the line's joins (a round join
+ * makes them round, the caps do not apply); both of no length draws
+ * nothing.  The current path is not touched.
+ */
+void
+canvas_stroke_rect_shape(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double width,
+	double height,
+	int *note)
+{
+	struct vec_point point;
+
+	/* The corners of the rectangle, mapped by the transform, as the polylines. */
+	*note = CANVAS_NOTE_NONE;
+	if (width == 0.0 && height == 0.0)
+		return;
+	vec_lines_reset(&surface->lines);
+	point = canvas_map(&surface->state.matrix, x, y);
+	vec_lines_begin(&surface->lines, point.x, point.y, VEC_VERTEX_CORNER);
+	if (width == 0.0 || height == 0.0) {
+		point = canvas_map(&surface->state.matrix, x + width, y + height);
+		vec_lines_add(&surface->lines, point.x, point.y, VEC_VERTEX_CORNER);
+		vec_lines_close(&surface->lines);
+	} else {
+		point = canvas_map(&surface->state.matrix, x + width, y);
+		vec_lines_add(&surface->lines, point.x, point.y, VEC_VERTEX_CORNER);
+		point = canvas_map(&surface->state.matrix, x + width, y + height);
+		vec_lines_add(&surface->lines, point.x, point.y, VEC_VERTEX_CORNER);
+		point = canvas_map(&surface->state.matrix, x, y + height);
+		vec_lines_add(&surface->lines, point.x, point.y, VEC_VERTEX_CORNER);
+		vec_lines_close(&surface->lines);
+	}
+	canvas_stroke_paint(surface, note);
+}
+
+/*
+ * Tells whether the line's style leaves a rectangle's outline as the plain
+ * one of mitered corners and no dashes (a right angle is mitered while the
+ * limit is at least the square root of two), which is a rectangle less a
+ * smaller one.
+ */
+int
+canvas_stroke_is_plain(
+	const struct canvas_state *state)
+{
+	return state->line_join == VEC_JOIN_MITER && state->miter_limit >= 1.5f && state->dash_count == 0U;
+}
+
+/*
+ * Strokes the polylines in the surface's lines (in canvas pixels): the
+ * outline of the stroke is composited with the stroke color.
+ */
+static void
+canvas_stroke_paint(
+	struct canvas_surface *surface,
+	int *note)
+{
+	int usable;
+
+	usable = canvas_stroke_outline(surface);
+	if (!usable)
+		return;
+	usable = canvas_rasterize_lines(surface, &surface->outline, VEC_FILL_NONZERO);
+	if (!usable)
+		return;
+	canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, surface->state.stroke.color, NULL, NULL, &surface->cover, note);
+}
+
+/*
+ * Takes out of polylines the contours whose points are all one point: a
+ * subpath of no length draws nothing, not even the dot a round or a square
+ * cap would make.
+ */
+static void
+canvas_prune_lines(
+	struct vec_lines *lines)
+{
+	const struct vec_vertex *vertices;
+	size_t kept;
+	size_t index;
+	size_t step;
+	int whole;
+
+	kept = 0;
+	for (index = 0; index < lines->contour_count; index++) {
+		vertices = lines->vertices + lines->contours[index].first;
+		whole = 0;
+		for (step = 1; step < lines->contours[index].count; step++) {
+			if (vertices[step].x != vertices[0].x || vertices[step].y != vertices[0].y) {
+				whole = 1;
+				break;
+			}
+		}
+		if (whole) {
+			lines->contours[kept] = lines->contours[index];
+			kept++;
+		}
+	}
+	lines->contour_count = kept;
+}
+
+/*
+ * Makes the outline of the stroke of the polylines in the surface's lines
+ * (in canvas pixels), in canvas pixels: the lines are taken back into the
+ * user's space by the inverse of the transform, where the width and the
+ * dashes are measured, and the outline is mapped out again.  A transform
+ * that cannot be inverted draws nothing.  Returns 0 when there is no
+ * outline.  The lines are left in the user's space.
+ */
+static int
+canvas_stroke_outline(
+	struct canvas_surface *surface)
+{
+	const struct canvas_state *state;
+	struct vec_matrix inverse;
+	struct vec_stroke_style style;
+	int error;
+
+	/* The polylines without the subpaths of no length (none is drawn), then in the user's space by the inverse. */
+	state = &surface->state;
+	canvas_prune_lines(&surface->lines);
+	if (!(state->line_width > 0.0f))
+		return 0;
+	error = vec_matrix_invert(&inverse, &state->matrix);
+	if (error != 0)
+		return 0;
+	error = vec_lines_transform(&surface->lines, &inverse);
+	if (error != 0)
+		return 0;
+
+	/* The style, and the outline mapped to the canvas. */
+	style.width = state->line_width;
+	style.cap = state->line_cap;
+	style.join = state->line_join;
+	style.miter_limit = state->miter_limit < 1.0f ? 1.0f : state->miter_limit;
+	style.dashes = state->dash_count != 0U ? state->dashes : NULL;
+	style.dash_count = state->dash_count;
+	style.dash_offset = state->dash_offset;
+	style.dash_scale = 1.0f;
+	style.tolerance = VEC_TOLERANCE_DEFAULT;
+	vec_lines_reset(&surface->outline);
+	error = vec_stroke(&surface->lines, &style, &state->matrix, &surface->outline);
+	if (error != 0)
+		return 0;
+	return surface->outline.contour_count != 0U;
+}
+
+/*
  * Cuts the clip down to the path (clip): the region the path covers under
  * the rule, met with the clip the state had.  An empty path clips away
  * everything.
@@ -541,6 +720,49 @@ canvas_path_contains(
 	double y,
 	enum vec_fill_rule rule)
 {
+	int usable;
+
+	/* A path with no area contains nothing. */
+	usable = canvas_flatten(surface);
+	if (!usable)
+		return 0;
+	return canvas_lines_contain(&surface->lines, x, y, rule);
+}
+
+/*
+ * Tells whether a point of the canvas (not mapped by the transform) is
+ * inside the stroke of the path, drawn with the line's style
+ * (isPointInStroke); a point on the edge is.
+ */
+int
+canvas_path_stroke_contains(
+	struct canvas_surface *surface,
+	double x,
+	double y)
+{
+	int usable;
+
+	/* A path with no stroke contains nothing. */
+	usable = canvas_flatten(surface);
+	if (!usable)
+		return 0;
+	usable = canvas_stroke_outline(surface);
+	if (!usable)
+		return 0;
+	return canvas_lines_contain(&surface->outline, x, y, VEC_FILL_NONZERO);
+}
+
+/*
+ * Tells whether a point is inside the contours of polylines, each taken as
+ * closed, under the rule; a point on a side is.
+ */
+static int
+canvas_lines_contain(
+	const struct vec_lines *lines,
+	double x,
+	double y,
+	enum vec_fill_rule rule)
+{
 	const struct vec_contour *contour;
 	const struct vec_vertex *vertices;
 	double ax;
@@ -555,18 +777,12 @@ canvas_path_contains(
 	int winding;
 	size_t index;
 	size_t step;
-	int usable;
-
-	/* A path with no area contains nothing. */
-	usable = canvas_flatten(surface);
-	if (!usable)
-		return 0;
 
 	/* Each contour, taken as closed: a point on a side is inside, otherwise the sides it is level with are counted. */
 	winding = 0;
-	for (index = 0; index < surface->lines.contour_count; index++) {
-		contour = &surface->lines.contours[index];
-		vertices = surface->lines.vertices + contour->first;
+	for (index = 0; index < lines->contour_count; index++) {
+		contour = &lines->contours[index];
+		vertices = lines->vertices + contour->first;
 		for (step = 0; step < contour->count; step++) {
 			ax = (double)vertices[step].x;
 			ay = (double)vertices[step].y;
@@ -823,6 +1039,16 @@ canvas_rasterize(
 	struct canvas_surface *surface,
 	enum vec_fill_rule rule)
 {
+	return canvas_rasterize_lines(surface, &surface->lines, rule);
+}
+
+/* Rasterizes given polylines the same way. */
+static int
+canvas_rasterize_lines(
+	struct canvas_surface *surface,
+	const struct vec_lines *lines,
+	enum vec_fill_rule rule)
+{
 	struct vec_irect area;
 	int error;
 
@@ -833,6 +1059,6 @@ canvas_rasterize(
 	area.top = 0;
 	area.right = surface->width;
 	area.bottom = surface->height;
-	error = vec_rasterize(&surface->lines, rule, 0.0f, 0.0f, &area, &surface->cover);
+	error = vec_rasterize(lines, rule, 0.0f, 0.0f, &area, &surface->cover);
 	return error == 0;
 }

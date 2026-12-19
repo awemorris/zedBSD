@@ -226,7 +226,7 @@
     });
 
     // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.
-    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16 };
+    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23 };
     function argumentsRequired(method, required, given) {
       return new TypeError("Failed to execute '" + method + "' on '" + O + "': " + required + (required === 1 ? ' argument' : ' arguments') + " required, but only " + given + " present.");
     }
@@ -362,9 +362,63 @@
         var v = numbers(arguments, 2), kind = rule(arguments[2], 'isPointInPath');
         if (v === null) return false;
         return native.canvasOp(this, OP.isPointInPath, v[0], v[1], kind);
+      },
+      stroke() { native.canvasAttributes(this); call(this, OP.stroke, []); },
+      isPointInStroke(x, y) {
+        native.canvasAttributes(this);
+        if (arguments.length < 2) throw argumentsRequired('isPointInStroke', 2, arguments.length);
+        var v = numbers(arguments, 2);
+        if (v === null) return false;
+        return native.canvasOp(this, OP.isPointInStroke, v[0], v[1]);
+      },
+      setLineDash(segments) {
+        var list, i;
+        native.canvasAttributes(this);
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'setLineDash' on '" + O + "': 1 argument required, but only 0 present.");
+        if (segments === null || (typeof segments !== 'object' && typeof segments !== 'function') || typeof segments[Symbol.iterator] !== 'function') throw new TypeError("Failed to execute 'setLineDash' on '" + O + "': The provided value cannot be converted to a sequence.");
+        list = Array.from(segments, Number);
+        // A value that is not finite, or is negative, leaves the dashes as they were.
+        for (i = 0; i < list.length; i++) {
+          if (!isFinite(list[i]) || list[i] < 0) return;
+        }
+        // A list of an odd length is the list twice.
+        if (list.length % 2 === 1) list = list.concat(list);
+        call(this, OP.dashClear, []);
+        for (i = 0; i < list.length; i++) call(this, OP.dashPush, [list[i]]);
+      },
+      getLineDash() {
+        var count, list = [], i;
+        native.canvasAttributes(this);
+        count = native.canvasOp(this, OP.dashGet, -1);
+        for (i = 0; i < count; i++) list.push(native.canvasOp(this, OP.dashGet, i));
+        return list;
       }
     };
     Object.keys(drawing).forEach(function (name) {
       Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, { value: drawing[name], writable: true, configurable: true, enumerable: true });
+    });
+
+    // The line's style: the width, the shapes of the ends and of the corners, the miter limit and where the dashes start.  A value the attribute cannot take is ignored.
+    var LINE = { width: 0, cap: 1, join: 2, miterLimit: 3, dashOffset: 4 };
+    var CAPS = ['butt', 'round', 'square'], JOINS = ['miter', 'round', 'bevel'];
+    function lineGet(self, member) { native.canvasAttributes(self); return native.canvasOp(self, OP.lineGet, member); }
+    function lineSet(self, member, value) { native.canvasAttributes(self); call(self, OP.lineSet, [member, value]); }
+    var lineAttributes = {
+      get lineWidth() { return lineGet(this, LINE.width); },
+      set lineWidth(value) { value = Number(value); if (isFinite(value) && value > 0) lineSet(this, LINE.width, value); else native.canvasAttributes(this); },
+      get lineCap() { return CAPS[lineGet(this, LINE.cap)]; },
+      set lineCap(value) { var i = CAPS.indexOf(String(value)); if (i >= 0) lineSet(this, LINE.cap, i); else native.canvasAttributes(this); },
+      get lineJoin() { return JOINS[lineGet(this, LINE.join)]; },
+      set lineJoin(value) { var i = JOINS.indexOf(String(value)); if (i >= 0) lineSet(this, LINE.join, i); else native.canvasAttributes(this); },
+      get miterLimit() { return lineGet(this, LINE.miterLimit); },
+      set miterLimit(value) { value = Number(value); if (isFinite(value) && value > 0) lineSet(this, LINE.miterLimit, value); else native.canvasAttributes(this); },
+      get lineDashOffset() { return lineGet(this, LINE.dashOffset); },
+      set lineDashOffset(value) { value = Number(value); if (isFinite(value)) lineSet(this, LINE.dashOffset, value); else native.canvasAttributes(this); }
+    };
+    Object.keys(lineAttributes).forEach(function (name) {
+      var d = Object.getOwnPropertyDescriptor(lineAttributes, name);
+      d.enumerable = true;
+      d.configurable = true;
+      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, d);
     });
   })();
