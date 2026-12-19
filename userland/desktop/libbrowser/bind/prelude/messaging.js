@@ -2,22 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- matchMedia, MessageChannel
-  if (!g.matchMedia) {
-    def(g, 'matchMedia', function matchMedia(q) {
-      q = String(q);
-      var m = {
-        media: q, matches: false, onchange: null,
-        addListener: function () {}, removeListener: function () {},
-        addEventListener: function () {}, removeEventListener: function () {}, dispatchEvent: function () { return false; }
-      };
-      if (/^\(\s*prefers-color-scheme\s*:\s*light\s*\)$/.test(q)) m.matches = native.colorScheme() === 'light';
-      if (/^\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/.test(q)) m.matches = native.colorScheme() === 'dark';
-      if (/^\(\s*(any-)?hover\s*:\s*hover\s*\)$/.test(q)) m.matches = true;
-      if (/^\(\s*(any-)?pointer\s*:\s*fine\s*\)$/.test(q)) m.matches = true;
-      return m;
-    });
-  }
+  // ---- MessageChannel
   // The ports of this heap that stand for an end of a pair that crosses agents (the number of the end -> the port).
   var remotePorts = new Map();
   // A port's messages wait in its queue until the port is started (start(), or an onmessage handler set), then

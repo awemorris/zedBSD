@@ -453,6 +453,17 @@ bind_window_set_viewport(
 	int width,
 	int height)
 {
+	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
+	if (!window->viewport_reported || !window->load_ended) {
+		window->viewport_reported = 1;
+		window->reported_width = width;
+		window->reported_height = height;
+	}
+
+	/* The media query lists are asked again when the size changes. */
+	if (width != window->viewport_width || height != window->viewport_height)
+		window->media_changed = 1;
+
 	/* The two sizes. */
 	window->viewport_width = width;
 	window->viewport_height = height;
@@ -467,6 +478,10 @@ bind_window_set_color_scheme(
 	struct bind_window *window,
 	int dark)
 {
+	/* The media query lists are asked again when the scheme changes. */
+	if ((dark != 0) != (window->dark != 0))
+		window->media_changed = 1;
+
 	/* The scheme as 0 or 1. */
 	window->dark = 0;
 	if (dark)
@@ -2400,6 +2415,8 @@ window_trace(
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->media_hook != NULL)
 		vm_heap_mark(heap, window->media_hook);
+	if (window->media_query_hook != NULL)
+		vm_heap_mark(heap, window->media_query_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

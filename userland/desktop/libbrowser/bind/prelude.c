@@ -52,6 +52,8 @@ static int prelude_frame_opaque(struct vm_realm *realm, vm_value this_value, con
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -738,6 +740,154 @@ prelude_set_animation_hook(
 		return vm_throw_type_error(realm, "setAnimationHook: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->animation_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * mediaMatches(text): whether a media query list holds at the window's
+ * viewport and color scheme (what matchMedia reports).
+ */
+static int
+prelude_media_matches(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *text;
+	struct wb_units units;
+	vm_value argument;
+	size_t index;
+	int matches;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A frame's viewport is its element's content box now. */
+	window = bind_window_of(realm);
+	status = bind_frame_viewport(window);
+	if (status != 0)
+		return status;
+
+	/* The text as UTF-16 units. */
+	argument = js_argument(args, count, 0);
+	if (!vm_value_is_string(argument))
+		return vm_throw_type_error(realm, "mediaMatches: parameter 1 is not a string.");
+	text = (struct vm_string *)vm_value_as_cell(argument);
+	wb_units_init(&units);
+	for (index = 0; index < text->length; index++) {
+		status = wb_units_append_code_point(&units, vm_string_at(text, index));
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+	}
+
+	/* The list tested at the viewport. */
+	matches = 0;
+	status = css_media_text_matches(units.data, units.length, (float)window->viewport_width, (float)window->viewport_height, window->dark, &matches);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer. */
+	*result = vm_value_boolean(matches);
+	return 0;
+}
+
+/* setMediaQueryHook(function): the function the window calls when its viewport or color scheme changed. */
+static int
+prelude_set_media_query_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setMediaQueryHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->media_query_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * Tells whether the steps of a rendering update that follow a change of
+ * the viewport are waiting: a resize event not yet fired, or media query
+ * lists to ask again.
+ */
+int
+bind_viewport_steps_pending(
+	const struct bind_window *window)
+{
+	/* A window that is gone or has no size yet has none. */
+	if (window->detached || !window->viewport_reported)
+		return 0;
+
+	/* The size differs from the one a resize event reported. */
+	if (window->viewport_width != window->reported_width || window->viewport_height != window->reported_height)
+		return 1;
+
+	/* The media query lists, when the prelude has the hook to ask them. */
+	if (window->media_changed && window->media_query_hook != NULL)
+		return 1;
+	return 0;
+}
+
+/*
+ * Runs the steps of a rendering update that follow a change of the
+ * viewport: the window's resize event, then the media query lists whose
+ * result changed fire their change events (in the order they were made).
+ */
+int
+bind_viewport_steps(
+	struct bind_window *window)
+{
+	vm_value returned;
+	int canceled;
+	int status;
+
+	/* Nothing waits. */
+	if (!bind_viewport_steps_pending(window))
+		return 0;
+
+	/* The resize event, when the size is not the one last reported. */
+	if (window->viewport_width != window->reported_width || window->viewport_height != window->reported_height) {
+		window->reported_width = window->viewport_width;
+		window->reported_height = window->viewport_height;
+		status = bind_fire_event(window, NULL, "resize", 0, &canceled);
+		if (status != 0)
+			return status;
+		status = bind_checkpoint(window);
+		if (status != 0)
+			return status;
+	}
+
+	/* The media query lists, after the resize. */
+	if (window->media_changed && window->media_query_hook != NULL) {
+		window->media_changed = 0;
+		status = vm_call(window->realm, vm_value_cell(window->media_query_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		if (status == VM_THROWN) {
+			bind_report_exception(window, window->realm->exception);
+			window->realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
+		}
+		if (status != 0)
+			return status;
+		status = bind_checkpoint(window);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the steps are done. */
 	return 0;
 }
 
@@ -2067,6 +2217,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaMatches", 1, prelude_media_matches, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaMatches", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setMediaQueryHook", 1, prelude_set_media_query_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameHold", 1, prelude_frame_hold, NULL, &function);
 	if (status == 0)
