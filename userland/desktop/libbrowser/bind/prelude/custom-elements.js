@@ -36,6 +36,13 @@
     Object.setPrototypeOf(HTMLElementCtor, Object.getPrototypeOf(Native));
     Object.defineProperty(HTMLElementCtor, 'name', { value: 'HTMLElement', configurable: true });
     def(g, 'HTMLElement', HTMLElementCtor);
+    // The element interfaces made from the native HTMLElement inherit from the one just defined (HTMLAnchorElement's parent is HTMLElement).
+    Object.getOwnPropertyNames(g).forEach(function (key) {
+      var C;
+      if (!/^HTML.*Element$/.test(key) || key === 'HTMLElement') return;
+      C = g[key];
+      if (typeof C === 'function' && Object.getPrototypeOf(C) === Native) Object.setPrototypeOf(C, HTMLElementCtor);
+    });
 
     function callback(element, name, args) {
       var f = element._ce && element._ce.callbacks[name];
