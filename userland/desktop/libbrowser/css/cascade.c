@@ -427,6 +427,7 @@ static _Thread_local int cascade_animation_suppressed;
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
+static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static void cascade_families(struct css_style *style, const struct css_value *value);
@@ -6228,8 +6229,10 @@ cascade_apply(
 		style->content_kind = CSS_CONTENT_NONE;
 		style->content = NULL;
 		if (value->kind == CSS_VALUE_CONTENT) {
-			style->content_kind = CSS_CONTENT_LIST;
-			style->content = value->content;
+			/* Kept in the engine's arena: the declaration's own arena may end with this cascade. */
+			style->content = cascade_keep_content(engine, value->content);
+			if (style->content != NULL)
+				style->content_kind = CSS_CONTENT_LIST;
 		}
 
 		/* The content is set. */
@@ -7864,6 +7867,41 @@ cascade_anchor(
 	length->offset = 0;
 	if (style->anchor[slot] == NULL)
 		length->unit = CSS_UNIT_AUTO;
+}
+
+/* Keeps a content value in the engine's arena (one copy of each distinct value); NULL when there is no memory. */
+static const struct css_content *
+cascade_keep_content(
+	struct css_engine *engine,
+	const struct css_content *content)
+{
+	struct css_content_item items[VALUES_CONTENT_ITEMS];
+	struct css_content made;
+	const struct css_content_item *kept_items;
+	size_t index;
+
+	/* The items are rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(items, 0, sizeof(items));
+	memset(&made, 0, sizeof(made));
+	if (content->count > VALUES_CONTENT_ITEMS)
+		return NULL;
+	for (index = 0; index < content->count; index++) {
+		items[index].is_attribute = content->items[index].is_attribute;
+		items[index].text = content->items[index].text;
+	}
+
+	/* A value without items (url()) keeps only its list. */
+	kept_items = NULL;
+	if (content->count > 0) {
+		kept_items = cascade_keep(engine, items, content->count * sizeof(items[0]));
+		if (kept_items == NULL)
+			return NULL;
+	}
+	made.items = kept_items;
+	made.count = content->count;
+
+	/* Succeeded: the list lives as long as the engine. */
+	return cascade_keep(engine, &made, sizeof(made));
 }
 
 /* Keeps a grid-template-areas value in the engine's arena (one copy of each distinct value); NULL when there is no memory. */

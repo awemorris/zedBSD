@@ -25,6 +25,9 @@
 /* The most arguments a min(), max() or clamp() keeps. */
 #define CSS_CALC_ARGUMENTS 3
 
+/* The most items a content value keeps. */
+#define VALUES_CONTENT_ITEMS	8
+
 /*
  * The property of a custom property's declaration (--name: tokens): its
  * name is custom_name and its value the tokens raw.

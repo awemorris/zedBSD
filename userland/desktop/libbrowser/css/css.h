@@ -918,7 +918,8 @@ struct css_content_item {
 
 /*
  * The generated content of a ::before or ::after: its items in order, in
- * the arena of the sheet that declared it.
+ * the engine's arena (copied from the declaration, which may be parsed
+ * in an arena that ends before the style does).
  */
 struct css_content {
 	const struct css_content_item *items;
@@ -1164,8 +1165,8 @@ struct css_style {
 
 	/*
 	 * Generated content: what content gives a ::before or
-	 * ::after (content_kind, and the list of its items, in the declaring
-	 * sheet's arena), and for an element, which of its pseudo-elements some rule
+	 * ::after (content_kind, and the list of its items, in the
+	 * engine's arena), and for an element, which of its pseudo-elements some rule
 	 * matches (1 << CSS_PSEUDO_ELEMENT_*), so the layout asks for their
 	 * styles only then.
 	 */
