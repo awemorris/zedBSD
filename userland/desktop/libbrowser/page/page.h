@@ -100,6 +100,8 @@ struct page_cache_counts {
 	/* The layouts that made the styles current first, and the styles that were already (not in style_hits). */
 	uint64_t restyles;
 	uint64_t restyle_hits;
+	/* The layouts the last tree stood for (nothing the boxes are made of had changed). */
+	uint64_t gated;
 };
 
 /*

@@ -60,6 +60,8 @@ struct page_layout_args {
 	struct page *page;
 	int width;
 	int height;
+	/* Where a verification of the tree the layout stood for tells that a whole one took its place (NULL: nobody asks). */
+	int *replaced;
 };
 
 struct page_tree_args {
@@ -88,7 +90,9 @@ static int page_gather_styles(struct page *page);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static void page_touch_actions_scan(struct page *page);
-static int page_layout_verify(struct page *page, const struct page_layout_args *args);
+static int page_layout_verify(struct page *page, const struct page_layout_args *args, struct layout_tree *ours, int paint, int *replaced);
+static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
+static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute);
@@ -887,21 +891,14 @@ page_layout(
 	struct page_layout_args args;
 	int64_t started;
 	int64_t mark;
+	uint64_t frames;
+	size_t iframes;
+	int replaced;
 	int error;
 	uint32_t old_laid_out_images;
 
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
-
-	/* Throws the old display list and layout away. */
-	if (page->painted) {
-		paint_release(&page->paint);
-		page->painted = 0;
-	}
-
-	/* The glyphs the page cached go when they hold too much (none of them is held between layouts). */
-	if (page->text_open)
-		(void)text_system_trim(&page->text, TEXT_GLYPH_CACHE_BYTES);
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
@@ -946,10 +943,69 @@ page_layout(
 			goto cleanup;
 	}
 
-	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
+	/*
+	 * Nothing the boxes are made of changed since the last layout: the
+	 * tree it made is the one this layout would make, so it stays (with
+	 * the display list made of it).
+	 */
 	args.page = page;
 	args.width = width;
 	args.height = height;
+	args.replaced = NULL;
+	if (page_layout_gate(page, width, height, &frames, &iframes)) {
+		/* With the cache being verified, the tree is compared with one made whole (and the display lists made of them). */
+		replaced = 0;
+		if (page_cache_mode() == PAGE_CACHE_VERIFY) {
+			args.replaced = &replaced;
+			error = page_lend(page, page_gate_verify_work, &args);
+			if (error != 0)
+				goto cleanup;
+		}
+
+		/* The ready promise may allocate; retain the prior layout if it fails. */
+		if (!page_sheets_pending(page) && !page_fonts_pending(page)) {
+			error = bind_document_fonts_settle(page->document);
+			if (error != 0)
+				goto cleanup;
+		}
+
+		/* The last layout is this one again. */
+		page->layout = page->previous_layout;
+		page->laid_out = 1;
+		page->previous_laid_out = 0;
+		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
+
+		/* The display list was made of the tree that went, when a whole one took its place. */
+		if (replaced && page->painted) {
+			paint_release(&page->paint);
+			page->painted = 0;
+		}
+
+		/* What the layout was made with is what it was before. */
+		page->laid_out_images = page->images_generation;
+		page->laid_out_gathered = page->gathered;
+		page->laid_out_generation = page_generation(page);
+		page->laid_out_frames = frames;
+		page->laid_out_iframes = iframes;
+		page->laid_out_transition = page->transition_generation;
+		page->laid_out_visits = page->visits_generation;
+		dom_changes_clear_layout(page->document);
+		page->cache.gated++;
+		wb_stats_add(WB_STAT_LAYOUT_GATED_COUNT, 1);
+		return 0;
+	}
+
+	/* The old display list goes: the new layout is not the one it was made of. */
+	if (page->painted) {
+		paint_release(&page->paint);
+		page->painted = 0;
+	}
+
+	/* The glyphs the page cached go when they hold too much (none of them is held between layouts: the display list that could is gone). */
+	if (page->text_open)
+		(void)text_system_trim(&page->text, TEXT_GLYPH_CACHE_BYTES);
+
+	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
@@ -994,6 +1050,12 @@ page_layout(
 	return 0;
 
 cleanup:
+	/* The display list was made of a tree that may go (and goes with a failed layout, as it always did). */
+	if (page->painted) {
+		paint_release(&page->paint);
+		page->painted = 0;
+	}
+
 	/* A layout that took boxes of the last one leaves neither of them whole: both go. */
 	if (page->laid_out && page->layout.reuse_boxes != 0) {
 		layout_release(&page->layout);
@@ -1183,7 +1245,7 @@ page_layout_work(
 
 	/* With the cache being verified, the tree is compared with one made whole, and the whole one is used. */
 	if (page_cache_mode() == PAGE_CACHE_VERIFY) {
-		error = page_layout_verify(page, args);
+		error = page_layout_verify(page, args, &page->layout, 0, NULL);
 		if (error != 0)
 			return error;
 	}
@@ -1259,6 +1321,79 @@ page_touch_actions_scan(
 }
 
 /*
+ * Tells whether the layout being made would make the tree the last one is:
+ * the last complete layout (moved aside as previous) was made with the same
+ * engine, sheets, fonts, images, links, view transition, viewport and
+ * scroll; the styles of every element are current (page_restyle_work) and
+ * none came out different, and no change of the document since reaches what
+ * a box is made of (its layout bits are all clear; a style that came out
+ * different set one).  Then nothing a box is made of can be different: they
+ * are the style, the element's attributes the layout reads, its state, its
+ * children and text, the resources and the sizes, and each of them leaves a
+ * mark (a pseudo-element's rules are told by the element's style).  The
+ * frames' generation and the number of their elements are given back for
+ * the page to keep, when the answer is yes.
+ */
+static int
+page_layout_gate(
+	struct page *page,
+	int width,
+	int height,
+	uint64_t *frames,
+	size_t *iframes)
+{
+	const struct layout_tree *previous;
+	const struct dom_document *document;
+
+	/* Only with the cache on and the styles made current for this layout. */
+	if (page_cache_mode() == PAGE_CACHE_OFF || !page->restyled)
+		return 0;
+
+	/* The last complete layout, made as this one would be. */
+	if (!page->previous_laid_out || !page->reuse_valid || page->transition_on)
+		return 0;
+	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
+		return 0;
+	if (page->images_generation != page->reuse_images || page->fonts_generation != page->reuse_fonts)
+		return 0;
+	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
+		return 0;
+
+	/* The viewport and the scroll it was made for. */
+	previous = &page->previous_layout;
+	if (previous->viewport_width != (layout_unit)width * LAYOUT_UNIT || previous->viewport_height != (layout_unit)height * LAYOUT_UNIT)
+		return 0;
+	if (previous->scroll_x != layout_from_px((float)page->scroll_x) || previous->scroll_y != layout_from_px((float)page->scroll_y))
+		return 0;
+
+	/* No change of the document that reaches a box (a style that came out different set its bit), and no style that asked for a container's size that was not known. */
+	document = page->document;
+	if (document->change_full_layout != 0U || (document->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+		return 0;
+	if (css_engine_container_missed(page->css))
+		return 0;
+
+	/* The documents of the frames are the ones the layout was made with. */
+	*frames = page_frames_generation_count(page, iframes);
+	if (*frames != page->laid_out_frames || *iframes != page->laid_out_iframes)
+		return 0;
+	return 1;
+}
+
+/* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout). */
+static int
+page_gate_verify_work(
+	void *argument)
+{
+	struct page_layout_args *args;
+	struct page *page;
+
+	args = argument;
+	page = args->page;
+	return page_layout_verify(page, args, &page->previous_layout, 1, args->replaced);
+}
+
+/*
  * Gives the tree a layout may take the boxes of its blocks from: the last
  * complete one, when it was laid out for the style engine, sheets, fonts,
  * images, links and view transition the page has now, and the cache is on;
@@ -1328,26 +1463,73 @@ page_engine_fresh(
 }
 
 /*
- * Lays the document out again whole, with an engine that kept nothing, into a
- * tree of its own, and compares its dump with the page's tree; a difference
- * is told on standard error (the first line that differs, and the two
- * lines), counted, and the whole tree (with its engine) becomes the page's.
+ * Compares two dumps and tells, on standard error, the first line that
+ * differs (the two lines), counting it; reports whether they differ.
  */
 static int
-page_layout_verify(
+page_verify_compare(
 	struct page *page,
-	const struct page_layout_args *args)
+	const char *what,
+	struct wb_buffer *ours,
+	struct wb_buffer *theirs)
 {
-	struct layout_tree whole;
-	struct css_engine *fresh;
-	struct css_engine *live;
-	struct wb_buffer ours;
-	struct wb_buffer theirs;
 	const char *a;
 	const char *b;
 	const char *a_end;
 	const char *b_end;
 	unsigned line;
+	int differs;
+
+	/* The first line that differs. */
+	a = ours->data == NULL ? "" : wb_buffer_string(ours);
+	b = theirs->data == NULL ? "" : wb_buffer_string(theirs);
+	differs = 0;
+	for (line = 1; ; line++) {
+		a_end = strchr(a, '\n');
+		b_end = strchr(b, '\n');
+		if (a_end == NULL)
+			a_end = a + strlen(a);
+		if (b_end == NULL)
+			b_end = b + strlen(b);
+		if (a_end - a != b_end - b || memcmp(a, b, (size_t)(a_end - a)) != 0) {
+			differs = 1;
+			break;
+		}
+		if (*a_end == '\0')
+			break;
+		a = a_end + 1;
+		b = b_end + 1;
+	}
+	if (differs) {
+		page->cache.mismatches++;
+		fprintf(stderr, "layout-cache: %s mismatch line=%u\n  cached: %.*s\n  whole:  %.*s\n", what, line, (int)(a_end - a), a, (int)(b_end - b), b);
+	}
+	return differs;
+}
+
+/*
+ * Lays the document out again whole, with an engine that kept nothing, into a
+ * tree of its own, and compares its dump with the one of the tree given (the
+ * page's, or the one a gated layout stood for; with paint, the dumps of the
+ * display lists made of them too); a difference is told on standard error
+ * (the first line that differs, and the two lines), counted, and the whole
+ * tree (with its engine) takes the place of the given one (*replaced says so).
+ */
+static int
+page_layout_verify(
+	struct page *page,
+	const struct page_layout_args *args,
+	struct layout_tree *ours,
+	int paint,
+	int *replaced)
+{
+	struct layout_tree whole;
+	struct paint_list our_list;
+	struct paint_list their_list;
+	struct css_engine *fresh;
+	struct css_engine *live;
+	struct wb_buffer our_dump;
+	struct wb_buffer their_dump;
 	int differs;
 	int error;
 
@@ -1369,64 +1551,68 @@ page_layout_verify(
 		css_engine_destroy(fresh);
 		return error;
 	}
+	whole.image_variant = page_image_variant;
+	whole.frame_paint = page_frame_paint;
+	whole.frame_remote = page_frame_remote;
 
 	/* The two dumps. */
-	wb_buffer_init(&ours);
-	wb_buffer_init(&theirs);
-	error = layout_dump(&page->layout, &ours);
+	wb_buffer_init(&our_dump);
+	wb_buffer_init(&their_dump);
+	error = layout_dump(ours, &our_dump);
 	if (error == 0)
-		error = layout_dump(&whole, &theirs);
+		error = layout_dump(&whole, &their_dump);
 	if (error != 0) {
-		wb_buffer_release(&ours);
-		wb_buffer_release(&theirs);
+		wb_buffer_release(&our_dump);
+		wb_buffer_release(&their_dump);
 		layout_release(&whole);
 		css_engine_destroy(fresh);
 		return error;
 	}
+	differs = page_verify_compare(page, "layout", &our_dump, &their_dump);
+	wb_buffer_release(&our_dump);
+	wb_buffer_release(&their_dump);
 
-	/* The first line that differs. */
-	a = ours.data == NULL ? "" : wb_buffer_string(&ours);
-	b = theirs.data == NULL ? "" : wb_buffer_string(&theirs);
-	differs = 0;
-	for (line = 1; ; line++) {
-		a_end = strchr(a, '\n');
-		b_end = strchr(b, '\n');
-		if (a_end == NULL)
-			a_end = a + strlen(a);
-		if (b_end == NULL)
-			b_end = b + strlen(b);
-		if (a_end - a != b_end - b || memcmp(a, b, (size_t)(a_end - a)) != 0) {
-			differs = 1;
-			break;
+	/* The display lists made of the two (a layout that stood for the last tree must paint the same). */
+	if (paint && !differs) {
+		memset(&our_list, 0, sizeof(our_list));
+		memset(&their_list, 0, sizeof(their_list));
+		wb_buffer_init(&our_dump);
+		wb_buffer_init(&their_dump);
+		error = paint_build(&our_list, ours);
+		if (error == 0)
+			error = paint_build(&their_list, &whole);
+		if (error == 0)
+			error = paint_dump(&our_list, &our_dump);
+		if (error == 0)
+			error = paint_dump(&their_list, &their_dump);
+		if (error == 0)
+			differs = page_verify_compare(page, "paint", &our_dump, &their_dump);
+		wb_buffer_release(&our_dump);
+		wb_buffer_release(&their_dump);
+		paint_release(&our_list);
+		paint_release(&their_list);
+		if (error != 0) {
+			layout_release(&whole);
+			css_engine_destroy(fresh);
+			return error;
 		}
-		if (*a_end == '\0')
-			break;
-		a = a_end + 1;
-		b = b_end + 1;
 	}
-	if (differs) {
-		page->cache.mismatches++;
-		fprintf(stderr, "layout-cache: layout mismatch line=%u\n  cached: %.*s\n  whole:  %.*s\n", line, (int)(a_end - a), a, (int)(b_end - b), b);
-	}
-	wb_buffer_release(&ours);
-	wb_buffer_release(&theirs);
 
 	/* The whole tree and its engine are the page's from now on (a difference), or go (the same). */
 	if (differs) {
 		page_cache_fold(page);
-		layout_release(&page->layout);
-		page->layout = whole;
-		page->layout.image_variant = page_image_variant;
-		page->layout.frame_paint = page_frame_paint;
-		page->layout.frame_remote = page_frame_remote;
+		layout_release(ours);
+		*ours = whole;
 		css_engine_destroy(page->css);
 		page->css = fresh;
+		if (replaced != NULL)
+			*replaced = 1;
 	} else {
 		layout_release(&whole);
 		css_engine_destroy(fresh);
 	}
 
-	/* Succeeded: the page's tree is the whole one's equal. */
+	/* Succeeded: the tree is the whole one's equal. */
 	return 0;
 }
 
@@ -1864,12 +2050,12 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
-	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits);
+	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated);
 }
 
 /*
