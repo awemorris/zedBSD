@@ -1388,10 +1388,20 @@ string_substring_value(
 	uint32_t end,
 	vm_value *result)
 {
+	struct vm_string *character;
 	struct wb_units units;
 	uint32_t index;
 	uint16_t unit;
 	int status;
+
+	/* One unit is the heap's cached string (nothing to allocate for a unit below 256). */
+	if (end == start + 1U) {
+		character = vm_string_from_unit(realm->heap, vm_string_at(string, start));
+		if (character == NULL)
+			return ENOMEM;
+		*result = vm_value_cell(character);
+		return 0;
+	}
 
 	/* The units of the range. */
 	wb_units_init(&units);

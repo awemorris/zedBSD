@@ -52,6 +52,9 @@
 /* The hash field holds the string's hash. */
 #define VM_STRING_HASHED 0x4U
 
+/* The characters are the first length units of a separate buffer cell (struct vm_string_buffered). */
+#define VM_STRING_BUFFERED 0x8U
+
 /* The small constants. */
 #define VM_VALUE_EMPTY 0x00ULL
 #define VM_VALUE_NULL 0x02ULL
@@ -344,10 +347,17 @@ struct vm_cell {
 /*
  * A string in the heap: Latin-1 (one byte per unit) or UTF-16.
  *
- * The characters follow the header; vm_string_latin1 and vm_string_units
- * find them.  Strings never change after they are made.  An atom is a
- * string interned in its heap's atom table: two atoms with the same
- * characters are the same cell, so atoms compare by pointer.
+ * Usually the characters follow the header in the same cell; vm_string_latin1
+ * and vm_string_units find them wherever they are.  Strings never change after
+ * they are made.  An atom is a string interned in its heap's atom table: two
+ * atoms with the same characters are the same cell, so atoms compare by
+ * pointer.
+ *
+ * A string with VM_STRING_BUFFERED is a struct vm_string_buffered instead:
+ * its characters are the first length units of a buffer cell that other
+ * strings share.  Only the strings made by concatenation are like this, so
+ * that appending to a string again and again copies the characters once
+ * rather than every time (see vm_string_concat).
  */
 struct vm_string {
 	struct vm_cell cell;
@@ -355,6 +365,32 @@ struct vm_string {
 	uint32_t hash;
 	uint32_t flags;
 	uint32_t reserved;
+};
+
+/*
+ * The characters a growing string shares: capacity units of room, the
+ * first used of them written.  The units follow the structure, in the
+ * form (narrow or wide) of every string that points here.
+ *
+ * Units below used never change, so a string that points here keeps its
+ * characters whatever is appended later; only the string whose length is
+ * used (the last one made from this buffer) may add to it.  A buffer
+ * refers to no other cell.
+ */
+struct vm_string_buffer {
+	struct vm_cell cell;
+	uint32_t capacity;
+	uint32_t used;
+};
+
+/*
+ * The header of a string with VM_STRING_BUFFERED: the string, and the
+ * buffer that holds its first length units.  The string is wide exactly
+ * when the buffer is, and its length is at most the buffer's used.
+ */
+struct vm_string_buffered {
+	struct vm_string string;
+	struct vm_string_buffer *buffer;
 };
 
 /*
@@ -371,6 +407,7 @@ struct vm_heap_stats {
 	size_t heap_bytes;
 	size_t collections;
 	size_t freed_cells;
+	size_t large_cells;
 };
 
 /*
@@ -641,6 +678,7 @@ void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
+void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
 int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
@@ -696,6 +734,7 @@ int vm_string_append_units(const struct vm_string *string, struct wb_units *unit
 /* Atoms (atom.c). */
 struct vm_string *vm_atom(struct vm_heap *heap, struct vm_string *string);
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
+struct vm_string *vm_string_from_unit(struct vm_heap *heap, uint16_t unit);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 

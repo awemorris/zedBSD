@@ -77,26 +77,92 @@ vm_atom(
 
 /*
  * Finds or makes the atom for an ASCII name.
+ *
+ * An existing atom is found without allocating: only a name the table
+ * does not have yet makes a string.  Bytes at or above 0x80 count as
+ * Latin-1.
  */
 struct vm_string *
 vm_atom_from_ascii(
 	struct vm_heap *heap,
 	const char *ascii)
 {
+	struct vm_atom_table *table;
+	struct vm_string *candidate;
 	struct vm_string *string;
 	struct vm_string *atom;
+	uint32_t hash;
+	size_t length;
+	size_t index;
+	size_t slot;
+	int same;
+
+	/* Probes the table from the name's hash for an atom with its characters. */
+	table = &heap->atoms;
+	length = strlen(ascii);
+	if (table->capacity != 0) {
+		hash = wb_hash_bytes(ascii, length);
+		slot = hash & (table->capacity - 1U);
+		while (table->slots[slot] != NULL) {
+			candidate = table->slots[slot];
+
+			/* An atom with the same hash, length and characters is the one. */
+			if (candidate->hash == hash && candidate->length == length) {
+				same = 1;
+				for (index = 0; same && index < length; index++) {
+					if (vm_string_at(candidate, index) != (unsigned char)ascii[index])
+						same = 0;
+				}
+				if (same)
+					return candidate;
+			}
+
+			/* Moves to the next slot of the probe. */
+			slot = (slot + 1U) & (table->capacity - 1U);
+		}
+	}
 
 	/* Makes a string of the name and interns it. */
-	string = vm_string_from_latin1(heap, (const unsigned char *)ascii, strlen(ascii));
+	string = vm_string_from_latin1(heap, (const unsigned char *)ascii, length);
 	if (string == NULL)
 		return NULL;
-
-	/* Interns it, or finds the atom that already has the name. */
 	atom = vm_atom(heap, string);
 	if (atom == NULL)
 		return NULL;
 
 	/* Succeeded: the atom holds the name. */
+	return atom;
+}
+
+/*
+ * Finds or makes the one-unit string of unit.
+ *
+ * A unit below 256 is an atom kept in the heap's cache, so asking again
+ * allocates nothing; a larger unit makes a new string each time.
+ */
+struct vm_string *
+vm_string_from_unit(
+	struct vm_heap *heap,
+	uint16_t unit)
+{
+	struct vm_string *atom;
+
+	/* A unit above the cache's range is a plain string. */
+	if (unit >= VM_CHAR_ATOMS)
+		return vm_string_from_units(heap, &unit, 1);
+
+	/* A unit seen before has its atom (the atom table keeps it alive). */
+	atom = heap->char_atoms[unit];
+	if (atom != NULL)
+		return atom;
+
+	/* Makes the atom and remembers it. */
+	atom = vm_atom_from_units(heap, &unit, 1);
+	if (atom == NULL)
+		return NULL;
+	heap->char_atoms[unit] = atom;
+
+	/* Succeeded: the atom is the unit's string. */
 	return atom;
 }
 

@@ -2265,7 +2265,7 @@ access_string_property(
 	uint16_t unit;
 	int is_index;
 
-	/* The length. */
+	/* The length (its atom is found without allocating once it exists). */
 	*found = 0;
 	*result = VM_VALUE_UNDEFINED;
 	length_key = vm_key_from_ascii(realm->heap, "length");
@@ -2281,7 +2281,7 @@ access_string_property(
 	is_index = vm_value_is_array_index(key, &index);
 	if (is_index && index < string->length) {
 		unit = vm_string_at(string, index);
-		character = vm_string_from_units(realm->heap, &unit, 1);
+		character = vm_string_from_unit(realm->heap, unit);
 		if (character == NULL)
 			return ENOMEM;
 		*result = vm_value_cell(character);
@@ -2506,7 +2506,7 @@ access_wrap_string(
 	/* Each character as an index property. */
 	for (index = 0; index < string->length; index++) {
 		unit = vm_string_at(string, index);
-		character = vm_string_from_units(realm->heap, &unit, 1);
+		character = vm_string_from_unit(realm->heap, unit);
 		if (character == NULL)
 			return ENOMEM;
 		status = vm_object_define(realm->heap, wrapper, vm_value_int32((int32_t)index), vm_value_cell(character),
