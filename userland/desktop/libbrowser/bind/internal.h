@@ -577,7 +577,6 @@ extern const struct bind_interface bind_custom_event_interface;
 extern const struct bind_interface bind_message_event_interface;
 extern const struct bind_interface bind_error_event_interface;
 extern const struct bind_interface bind_page_transition_event_interface;
-extern const struct bind_interface bind_page_transition_event_interface;
 extern const struct bind_interface bind_keyboard_event_interface;
 extern const struct bind_interface bind_focus_event_interface;
 extern const struct bind_interface bind_wheel_event_interface;
