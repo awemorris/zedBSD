@@ -664,6 +664,11 @@ struct layout_context {
  * and layout inputs are the same.  The tree is what layout_build makes; previous is only read.
  */
 int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+/* Brings the style of every element a tree would be made of up to date (css_engine_restyle), before the tree is made; ENOENT when the engine keeps no styles (nothing was done). */
+int layout_restyle(struct css_engine *css, struct dom_document *document);
+/* Whether an element is a loaded <object>, and whether it has no boxes of its children's (contents: its display is contents). */
+int layout_element_loaded_object(const struct dom_element *element);
+int layout_element_childless(const struct dom_element *element, int contents);
 int layout_build(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);

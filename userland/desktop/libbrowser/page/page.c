@@ -86,6 +86,7 @@ struct page_sticky_args {
 
 static int page_gather_styles(struct page *page);
 static int page_layout_work(void *argument);
+static int page_restyle_work(void *argument);
 static int page_layout_verify(struct page *page, const struct page_layout_args *args);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
@@ -936,6 +937,14 @@ page_layout(
 	if (error != 0)
 		goto cleanup;
 
+	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
+	page->restyled = 0;
+	if (page_cache_mode() != PAGE_CACHE_OFF) {
+		error = page_lend(page, page_restyle_work, page);
+		if (error != 0)
+			goto cleanup;
+	}
+
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	args.page = page;
 	args.width = width;
@@ -1186,6 +1195,30 @@ page_layout_work(
 }
 
 /*
+ * Makes the styles of the page's document current, on the style thread (a work
+ * lent by page_layout): each element's style the layout makes boxes of is
+ * computed again when it was invalidated, and the page is told of the ones that
+ * came out different (page_style_changed), before any box is made.  Only a
+ * walk that reached every element counts (page->restyled); an engine that keeps
+ * no styles, or a computation that failed, leaves the layout as it was without
+ * this (the layout meets the error again, if there is one).
+ */
+static int
+page_restyle_work(
+	void *argument)
+{
+	struct page *page;
+
+	page = argument;
+	css_engine_set_container_lookup(page->css, page_container_size, page);
+	if (layout_restyle(page->css, page->document) == 0) {
+		page->restyled = 1;
+		page->cache.restyles++;
+	}
+	return 0;
+}
+
+/*
  * Gives the tree a layout may take the boxes of its blocks from: the last
  * complete one, when it was laid out for the style engine, sheets, fonts,
  * images, links and view transition the page has now, and the cache is on;
@@ -1196,6 +1229,10 @@ page_layout_previous(
 	struct page *page)
 {
 	if (page_cache_mode() == PAGE_CACHE_OFF || !page->reuse_valid || !page->previous_laid_out)
+		return NULL;
+
+	/* Boxes are taken only when the styles were made current first (the marks of what changed are then all there). */
+	if (!page->restyled)
 		return NULL;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return NULL;
@@ -1769,6 +1806,7 @@ page_cache_fold(
 	page->cache.styles += computed;
 	page->cache.style_hits += hits;
 	page->cache.invalidated += dropped;
+	page->cache.restyle_hits += css_engine_restyle_hits(page->css);
 }
 
 /* Tells on standard error what the cache did for the page, in one line, when BROWSER_LAYOUT_CACHE_STATS is 1. */
@@ -1786,11 +1824,12 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
-	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches);
+	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
+	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits);
 }
 
 /*

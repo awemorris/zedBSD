@@ -173,6 +173,8 @@ struct css_engine {
 	uint64_t stat_computed;
 	uint64_t stat_hits;
 	uint64_t stat_dropped;
+	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
+	uint64_t stat_restyle_hits;
 	/* The bytes of the engine's arena that the computed styles of custom properties took (they stay until the engine goes: css_engine_arena_bytes). */
 	uint64_t stat_arena;
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
@@ -1231,6 +1233,59 @@ css_engine_style_current(
 		return 0;
 	cached = cascade_style_slot(engine, element);
 	return cached->element != NULL && !cached->stale;
+}
+
+/*
+ * Brings the style the engine keeps for an element up to date, for the pass
+ * that makes the styles of a document current before its boxes are made, and
+ * gives the kept style itself (it stays where it is as the table grows, and is
+ * the parent's style of the elements below).  A style that is current is given
+ * as it is; one that is stale, or not kept yet, is computed into scratch by
+ * css_engine_compute (which compares it with the kept one and tells the
+ * changed function), and the style kept for it is given.  ENOENT means that
+ * the engine keeps no style for the element (it keeps none at all, or has no
+ * room): the pass is of no use then.
+ */
+int
+css_engine_restyle(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct css_style *scratch,
+	const struct css_style **style)
+{
+	const struct cascade_cached *cached;
+	int error;
+
+	/* Nothing is kept without a table, or while the animations' values are left out. */
+	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+		return ENOENT;
+
+	/* A current style is the one to give. */
+	cached = cascade_style_slot(engine, element);
+	if (cached->element != NULL && !cached->stale) {
+		engine->stat_restyle_hits++;
+		*style = cached->style;
+		return 0;
+	}
+
+	/* Otherwise it is computed now (and kept, when the engine can). */
+	error = css_engine_compute(engine, element, parent, scratch);
+	if (error != 0)
+		return error;
+	cached = cascade_style_slot(engine, element);
+	if (cached->element == NULL)
+		return ENOENT;
+	*style = cached->style;
+	return 0;
+}
+
+/* Tells how many styles css_engine_restyle found current since the engine was made. */
+uint64_t
+css_engine_restyle_hits(
+	const struct css_engine *engine)
+{
+	return engine->stat_restyle_hits;
 }
 
 /*

@@ -777,6 +777,41 @@ box_root_flow(
 	return 0;
 }
 
+/* Tells whether an element is an <object> whose content loaded: its children stay in the document only. */
+int
+layout_element_loaded_object(
+	const struct dom_element *element)
+{
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT &&
+	    element->child_context != NULL && element->child_load_seen &&
+	    element->child_loaded_epoch == element->child_epoch;
+}
+
+/*
+ * Tells whether the box of an element has no boxes of its children's: an
+ * <img>, <video>, <canvas>, <input>, <textarea>, <select>, <iframe> and a
+ * loaded <object> (box_build_element makes them replaced; a replaced <svg> or
+ * <object> is not told here, it is only known with the images).  An element
+ * with display: contents makes no box of its own, so only an <iframe> and a
+ * loaded <object> keep their children from it (contents is then not 0).
+ */
+int
+layout_element_childless(
+	const struct dom_element *element,
+	int contents)
+{
+	if (layout_element_loaded_object(element))
+		return 1;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_IFRAME)
+		return 1;
+	if (contents)
+		return 0;
+	return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_CANVAS ||
+	    element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT;
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -824,9 +859,7 @@ box_build_element(
 
 	/* Keep iframe descendants in the DOM without making parent-page boxes for them. */
 	is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	is_loaded_object = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT &&
-	    element->child_context != NULL && element->child_load_seen &&
-	    element->child_loaded_epoch == element->child_epoch;
+	is_loaded_object = layout_element_loaded_object(element);
 
 	/* display: none makes no box, for the element or its children (a table column neither, in this pass). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {

@@ -97,6 +97,9 @@ struct page_cache_counts {
 	uint64_t intrinsic;
 	/* The differences a comparison found. */
 	uint64_t mismatches;
+	/* The layouts that made the styles current first, and the styles that were already (not in style_hits). */
+	uint64_t restyles;
+	uint64_t restyle_hits;
 };
 
 /*
@@ -292,6 +295,8 @@ struct page {
 	uint32_t reuse_visits;
 	uint32_t reuse_transition;
 	int reuse_valid;
+	/* Whether the styles of the whole document were made current for the layout being made (page_restyle_work): only then may it take boxes of the previous one. */
+	int restyled;
 	struct wb_vector scripts;
 	/* Parser-inserted inline module scripts and their retained URL graph. */
 	struct wb_vector module_scripts;

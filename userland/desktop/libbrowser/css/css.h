@@ -1436,6 +1436,10 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
+/* Brings an element's kept style up to date (computing it into scratch when stale or new) and gives the kept one: 0, ENOENT when the engine keeps none for it, or the error of the computation. */
+int css_engine_restyle(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *scratch, const struct css_style **style);
+/* How many styles css_engine_restyle found current. */
+uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 /* The bytes of its arena the computed styles of custom properties took since the engine was made (the arena is freed with the engine). */
 uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
