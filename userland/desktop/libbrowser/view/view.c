@@ -599,7 +599,6 @@ browser_view_destroy(
 	if (view->render_text_open)
 		text_system_close(&view->render_text);
 	wb_mutex_destroy(&view->render_lock);
-	wb_mutex_destroy(&view->stats_lock);
 
 	/* The scene made last. */
 	paint_scene_release(view->scene);
@@ -626,6 +625,13 @@ browser_view_destroy(
 	wb_buffer_release(&view->title);
 	wb_buffer_release(&view->arrived);
 	view_prefetch_free(&view->prefetches);
+
+	/*
+	 * The statistics lock goes last: the threads of other agents' frames take
+	 * it to record their script time until the pages, the kept pages and the
+	 * frames above have joined them.
+	 */
+	wb_mutex_destroy(&view->stats_lock);
 
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
