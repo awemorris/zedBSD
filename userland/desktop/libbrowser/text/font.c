@@ -657,6 +657,11 @@ text_font_char_widths(
  * Finds the glyph of a code point in a font (or, when the font lacks it,
  * in the fallback), with its advance and, when asked, its bitmap.
  *
+ * The glyph's box (width, height, left and top) is the same whether or not
+ * the bitmap is asked for: a glyph with ink has a positive width and height
+ * (the width a pixel wider than the outline) and one without has neither,
+ * so a caller can place the box before it asks for the bitmap.
+ *
  * The glyph's bitmap stays valid until the text system is closed or trimmed
  * (text_system_trim) or one of its faces changes (text_system_use_face).
  */
@@ -928,11 +933,13 @@ font_measure(
 		widened = 1;
 	entry->glyph.advance_units += widened * 64;
 
-	/* Records it; a widened bold glyph is a pixel wider. */
+	/* Records it; a widened bold glyph's advance is a pixel wider, and the box of a glyph with ink is a pixel wider than its outline (the room of that widening, which the drawn bitmap keeps). */
 	entry->glyph.face = face_index;
 	entry->glyph.index = index;
 	entry->glyph.advance = measured.advance + widened;
-	entry->glyph.width = (int)measured.width;
+	entry->glyph.width = 0;
+	if (measured.width > 0 && measured.height > 0)
+		entry->glyph.width = (int)measured.width + 1;
 	entry->glyph.height = (int)measured.height;
 	entry->glyph.left = measured.left;
 	entry->glyph.top = measured.top;
@@ -942,7 +949,7 @@ font_measure(
 	return 0;
 }
 
-/* Draws a measured glyph's coverage bitmap, widened by a pixel when bold. */
+/* Draws a measured glyph's coverage bitmap into the box its measure gave, widened by a pixel when bold. */
 static int
 font_draw(
 	struct text_system *system,
@@ -961,7 +968,7 @@ font_draw(
 
 	/* An empty glyph (a space) has no pixels. */
 	entry->drawn = 1;
-	width = entry->glyph.width;
+	width = entry->glyph.width - 1;
 	height = entry->glyph.height;
 	if (width <= 0 || height <= 0)
 		return 0;
@@ -992,12 +999,11 @@ font_draw(
 		}
 	}
 
-	/* Publishes the bitmap: the stride is the width plus one, which the glyph's width now is. */
+	/* Publishes the bitmap: its stride is the glyph's width, which the measure already made one pixel wider than the outline. */
 	entry->pixels = pixels;
 	entry->pixel_bytes = size;
 	system->cache_bytes += size;
 	wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)size);
-	entry->glyph.width = width + 1;
 	entry->glyph.bitmap = pixels;
 
 	/* Succeeded: the glyph has its bitmap. */

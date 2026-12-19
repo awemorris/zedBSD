@@ -1400,20 +1400,15 @@ gpu_stage_text(
 	gpu_color(item->color, instance.color);
 	instance.atlas[2] = item->vertical == 2 ? GPU_KIND_UP_GLYPH : item->vertical ? GPU_KIND_VERTICAL_GLYPH : GPU_KIND_GLYPH;
 	for (index = 0; index < item->glyph_count; index++) {
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0)
 			return error;
 
 		/* A glyph without ink (a space) draws nothing. */
-		if (glyph.bitmap == NULL)
+		if (glyph.width <= 0 || glyph.height <= 0)
 			continue;
 
-		/* Its place in the atlas; a glyph the full atlas cannot take is left out of this frame. */
-		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
-		if (!placed)
-			continue;
-
-		/* The bitmap's top left, from the pen and the baseline, on whole pixels. */
+		/* The box's top left, from the pen and the baseline, on whole pixels. */
 		if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
 			origin_y = baseline -
@@ -1441,6 +1436,16 @@ gpu_stage_text(
 		if (bottom > clip->pixel_bottom)
 			bottom = clip->pixel_bottom;
 		if (right <= left || bottom <= top)
+			continue;
+
+		/* Its bitmap and its place in the atlas, only for a glyph inside the clip; a glyph the full atlas cannot take is left out of this frame. */
+		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		if (error != 0)
+			return error;
+		if (glyph.bitmap == NULL)
+			continue;
+		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
+		if (!placed)
 			continue;
 
 		/* The cut rectangle; sideways glyphs retain the uncut origin for rotation. */

@@ -861,6 +861,8 @@ software_text(
 	int baseline;
 	int origin_x;
 	int origin_y;
+	int box_right;
+	int box_bottom;
 	int column;
 	int row;
 	int pixel_x;
@@ -871,17 +873,17 @@ software_text(
 	/* The baseline, on a whole pixel. */
 	baseline = (int)floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 
-	/* Each glyph's coverage bitmap. */
+	/* Each glyph's box first; the coverage bitmap is drawn only for a glyph that reaches the clip. */
 	for (index = 0; index < item->glyph_count; index++) {
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0)
 			return error;
 
 		/* A glyph without ink (a space) draws nothing. */
-		if (glyph.bitmap == NULL)
+		if (glyph.width <= 0 || glyph.height <= 0)
 			continue;
 
-		/* The bitmap's top left, from the pen and the baseline. */
+		/* The box's top left, from the pen and the baseline. */
 		if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y - item->glyphs[index].x) + 0.5f) - glyph.left - glyph.width;
@@ -893,6 +895,25 @@ software_text(
 			origin_x = (int)floorf(layout_to_px(item->x + item->glyphs[index].x) + 0.5f) + glyph.left;
 			origin_y = baseline - glyph.top;
 		}
+
+		/* A glyph whose box lies outside the clip draws nothing, and its bitmap is not drawn. */
+		if (item->vertical) {
+			box_right = origin_x + glyph.height;
+			box_bottom = origin_y + glyph.width;
+		} else {
+			box_right = origin_x + glyph.width;
+			box_bottom = origin_y + glyph.height;
+		}
+		if (box_right <= clip->pixel_left || origin_x >= clip->pixel_right ||
+		    box_bottom <= clip->pixel_top || origin_y >= clip->pixel_bottom)
+			continue;
+
+		/* The glyph reaches the clip: its coverage bitmap. */
+		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		if (error != 0)
+			return error;
+		if (glyph.bitmap == NULL)
+			continue;
 
 		/* Each covered pixel inside the clip (on whole pixels) takes the text color by its coverage. */
 		for (row = 0; row < glyph.height; row++) {
