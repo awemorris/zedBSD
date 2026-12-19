@@ -30,7 +30,8 @@
  * the end of the connection) says it is complete.  The response is parsed
  * as the synchronous fetch parses it (http.c); a redirect starts the
  * request again at its Location.  A request that makes no progress for
- * LOADER_TIMEOUT fails with ETIMEDOUT.
+ * LOADER_TIMEOUT fails with ETIMEDOUT; a connection that stays silent for
+ * LOADER_CONNECT_STEP gives way to the next address, if there is one.
  *
  * Connections are kept: a response that leaves its
  * connection open puts it in the loader's pool of idle connections, by
@@ -99,6 +100,9 @@
 
 /* How long a request may make no progress, in milliseconds. */
 #define LOADER_TIMEOUT		30000U
+
+/* How long a connection to an address that has a successor may stay silent, in milliseconds. */
+#define LOADER_CONNECT_STEP	2000U
 
 /* The most redirects a request follows. */
 #define LOADER_REDIRECTS	20
@@ -268,6 +272,7 @@ struct net_request {
 	struct loader_entry *validating;
 	int revalidated;
 	uint64_t deadline;
+	uint64_t connect_deadline;
 	net_request_done done;
 	void *context;
 	int error;
@@ -410,6 +415,7 @@ static struct net_cache *loader_disk(const struct net_loader *loader);
 static void loader_answers(struct net_loader *loader);
 static void loader_step(struct net_request *request);
 static int loader_connect(struct net_request *request);
+static int loader_connect_next(struct net_request *request);
 static int loader_connected(struct net_request *request);
 static int loader_handshake(struct net_request *request);
 static int loader_send(struct net_request *request);
@@ -1711,6 +1717,7 @@ loader_tick(
 {
 	struct net_request *request;
 	uint64_t now;
+	int error;
 
 	/* The requests the cache answered. */
 	now = loader_clock();
@@ -1726,8 +1733,18 @@ loader_tick(
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->cancelled || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
 			continue;
-		if (now >= request->deadline)
-			loader_end(request, ETIMEDOUT);
+		if (now < request->deadline)
+			continue;
+
+		/* A silent connection gives way to the next address; the last one's silence, or all together, ends the request. */
+		if (request->state == LOADER_CONNECTING && now < request->connect_deadline &&
+		    request->address_index + 1U < request->address_count) {
+			error = loader_connect_next(request);
+			if (error != 0)
+				loader_end(request, error);
+			continue;
+		}
+		loader_end(request, ETIMEDOUT);
 	}
 }
 
@@ -2216,6 +2233,7 @@ loader_answers(
 		request->addresses = job->addresses;
 		request->address_index = 0;
 		request->address_count = wb_os_addresses_count(job->addresses);
+		request->connect_deadline = loader_clock() + LOADER_TIMEOUT;
 		free(job);
 		request->state = LOADER_CONNECTING;
 		error = loader_connect(request);
@@ -2280,6 +2298,7 @@ static int
 loader_connect(
 	struct net_request *request)
 {
+	uint64_t now;
 	int status;
 	int error;
 
@@ -2289,7 +2308,14 @@ loader_connect(
 		status = wb_os_socket_connect(request->addresses, request->address_index, 0, &request->socket);
 		if (status == 0 || status == EINPROGRESS) {
 			request->wants = WB_OS_POLL_WRITABLE;
-			request->deadline = loader_clock() + LOADER_TIMEOUT;
+
+			/* An address that has a successor may stay silent for a step; the last one, and all together, for the connect's own deadline. */
+			request->deadline = request->connect_deadline;
+			if (request->address_index + 1U < request->address_count) {
+				now = loader_clock();
+				if (now + LOADER_CONNECT_STEP < request->connect_deadline)
+					request->deadline = now + LOADER_CONNECT_STEP;
+			}
 			return 0;
 		}
 
@@ -2300,6 +2326,21 @@ loader_connect(
 
 	/* No address could be tried. */
 	return error;
+}
+
+/* Gives up the connection under way and starts the one to the next address. */
+static int
+loader_connect_next(
+	struct net_request *request)
+{
+	/* The silent or failed socket is closed. */
+	wb_os_socket_close(request->socket);
+	request->socket = WB_OS_SOCKET_NONE;
+	request->wants = 0;
+
+	/* The next address, from the next index. */
+	request->address_index++;
+	return loader_connect(request);
 }
 
 /*
@@ -2321,18 +2362,22 @@ loader_connected(
 
 	/* A refused or failed connection moves to the next address. */
 	if (failure != 0) {
-		wb_os_socket_close(request->socket);
-		request->socket = WB_OS_SOCKET_NONE;
-		request->address_index++;
-		if (request->address_index >= request->address_count)
+		if (request->address_index + 1U >= request->address_count) {
+			wb_os_socket_close(request->socket);
+			request->socket = WB_OS_SOCKET_NONE;
+			request->address_index++;
 			return failure;
-		error = loader_connect(request);
+		}
+		error = loader_connect_next(request);
 		if (error != 0)
 			return error;
 		return EAGAIN;
 	}
 
-	/* The addresses are no longer needed, and the connection is made. */
+	/* The connection is made: the later steps have the whole time, not what was left of the connect's step. */
+	request->deadline = loader_clock() + LOADER_TIMEOUT;
+
+	/* The addresses are no longer needed. */
 	request->timing.connected_us = wb_stats_now_us();
 	wb_os_addresses_free(request->addresses);
 	request->addresses = NULL;

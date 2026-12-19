@@ -85,7 +85,9 @@ struct wb_os_waker;
  * port:      the port as decimal text ("443"); not NULL.
  * addresses: receives the list, or NULL on failure.
  * Hints: any family (AF_UNSPEC), SOCK_STREAM, no flags, as the engine asks
- * today.
+ * today.  The list's families alternate (the first entry's family, then
+ * another, ...), each family keeping the resolver's order, so that trying the
+ * addresses in turn does not spend all its time on one family.
  * Returns 0 (with at least one address), EINVAL (an argument NULL or
  * empty), ENOENT (the name has no address: EAI_NONAME, EAI_NODATA,
  * WSAHOST_NOT_FOUND, WSANO_DATA), EAGAIN (a temporary failure: EAI_AGAIN,
