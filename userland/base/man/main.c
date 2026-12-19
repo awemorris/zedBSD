@@ -95,6 +95,8 @@ static int read_man_path(struct man_path *path);
 static int look_up(const struct man_path *path, char **operands, int count, int paths);
 static int is_section(const char *text);
 static int find_page(const struct man_path *path, const char *section, const char *name, char *page, size_t page_size, char *root, size_t root_size);
+static int find_page_folded(const struct man_path *path, const char *section, const char *name, char *page, size_t page_size, char *root, size_t root_size);
+static int names_equal_folded(const char *left, const char *right);
 static int page_root(const char *page, char *root, size_t root_size);
 static FILE *open_page(const char *page, const char *root);
 static int read_link(FILE *stream, char *target, size_t target_size);
@@ -301,8 +303,10 @@ is_section(
  *
  * A name with a slash is the path of a page file itself.  Otherwise the
  * sections are tried in turn, each in every directory of MANPATH, and the
- * first page that can be read is the one found.  Returns 0 when the page
- * is found and -1 when it is not.
+ * first page that can be read is the one found.  When no file has exactly
+ * the name, the same sections and directories are tried again with the
+ * case of ASCII letters ignored.  Returns 0 when the page is found and -1
+ * when it is not.
  */
 static int
 find_page(
@@ -365,8 +369,124 @@ find_page(
 		}
 	}
 
+	/* No file has exactly the name; tries again without regard to case. */
+	return find_page_folded(path, section, name, page, page_size, root, root_size);
+}
+
+/*
+ * Finds the file of a page whose name differs from the one asked for only
+ * in the case of ASCII letters.  Page names are stored in lower case so
+ * that the tree holds no two files whose names differ only in case, which
+ * a file system that ignores case cannot hold; this lets a name written
+ * in capitals, such as the name of a macro, still find its page.  The
+ * sections and directories are tried in the same order as for the exact
+ * name, and the first match is the one found.  Returns 0 when the page is
+ * found and -1 when it is not.
+ */
+static int
+find_page_folded(
+	const struct man_path *path,
+	const char *section,
+	const char *name,
+	char *page,
+	size_t page_size,
+	char *root,
+	size_t root_size)
+{
+	const char *only[2];
+	const char *const *sections;
+	size_t section_index;
+	size_t directory_index;
+	DIR *stream;
+	struct dirent *entry;
+	char directory[MAN_PATH_LENGTH];
+	char wanted[MAN_PATH_LENGTH];
+	int length;
+	int readable;
+
+	/* The section given, or every section in order. */
+	sections = man_default_sections;
+	if (section != NULL) {
+		only[0] = section;
+		only[1] = NULL;
+		sections = only;
+	}
+
+	/* Tries each section in each directory. */
+	for (section_index = 0; sections[section_index] != NULL; section_index++) {
+		/* The name of the page's file in this section. */
+		length = snprintf(wanted, sizeof(wanted), "%s.%s", name, sections[section_index]);
+		if (length < 0 || (size_t)length >= sizeof(wanted))
+			continue;
+
+		for (directory_index = 0; directory_index < path->count; directory_index++) {
+			/* The directory of the section, if the path fits. */
+			length = snprintf(directory,
+					  sizeof(directory),
+					  "%s/man%s",
+					  path->directories[directory_index],
+					  sections[section_index]);
+			if (length < 0 || (size_t)length >= sizeof(directory))
+				continue;
+			stream = opendir(directory);
+			if (stream == NULL)
+				continue;
+
+			/* Looks for an entry that is the wanted name but for its case. */
+			for (;;) {
+				entry = readdir(stream);
+				if (entry == NULL)
+					break;
+				if (!names_equal_folded(entry->d_name, wanted))
+					continue;
+
+				/* The first page that can be read is the one found. */
+				length = snprintf(page, page_size, "%s/%s", directory, entry->d_name);
+				if (length < 0 || (size_t)length >= page_size)
+					continue;
+				readable = access(page, R_OK);
+				if (readable == 0) {
+					closedir(stream);
+					snprintf(root, root_size, "%s", path->directories[directory_index]);
+					return 0;
+				}
+			}
+			closedir(stream);
+		}
+	}
+
 	/* No directory holds the page. */
 	return -1;
+}
+
+/*
+ * Tells whether two names are the same, ignoring the case of ASCII
+ * letters.  Returns 1 or 0.
+ */
+static int
+names_equal_folded(
+	const char *left,
+	const char *right)
+{
+	size_t index;
+	unsigned char left_byte;
+	unsigned char right_byte;
+
+	for (index = 0;; index++) {
+		/* Compares the bytes with ASCII letters folded to lower case. */
+		left_byte = (unsigned char)left[index];
+		right_byte = (unsigned char)right[index];
+		if (left_byte >= 'A' && left_byte <= 'Z')
+			left_byte = (unsigned char)(left_byte - 'A' + 'a');
+		if (right_byte >= 'A' && right_byte <= 'Z')
+			right_byte = (unsigned char)(right_byte - 'A' + 'a');
+		if (left_byte != right_byte)
+			return 0;
+
+		/* Both names ended together. */
+		if (left_byte == '\0')
+			return 1;
+	}
 }
 
 /*
