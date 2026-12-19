@@ -162,6 +162,31 @@ struct layout_line_store {
 #define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
 #define LAYOUT_WRITABLE_LATE	2	/* not found, and written by the layout (counted once) */
 
+/*
+ * What a flex container remembers of the last layout of one of its items (flex.c), so that measuring the item
+ * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
+ * did instead of laying out all below it again.  Valid for one pass of one tree: a layout of any box at or below
+ * the item ends it (layout_memo_touch), and so does the item being changed by anything but the layout.
+ */
+struct layout_memo {
+	/* The pass it was made in (layout_tree.memo_epoch), and whether nothing has touched the item or what is below it since. */
+	uint64_t epoch;
+	int valid;
+	/* What the layout was given: the call, and everything of the tree and the box it can read (key), the part of that not the item's style or its flag (context). */
+	uint64_t key;
+	uint64_t context;
+	/* The item's style with the sizes a flex container gives it left out; and the item as the layout left it. */
+	uint64_t core;
+	uint64_t state;
+	/* The item's content height and vertical margins then, and whether it was measured with its height left to the content. */
+	layout_unit height;
+	layout_unit margin_top;
+	layout_unit margin_bottom;
+	int measured;
+	/* Whether laying the item out at its measured height is the same layout (0: not found out, 1: it is, 2: it is not). */
+	int neutral;
+};
+
 struct layout_transition_name;
 struct layout_box {
 	int kind;
@@ -443,6 +468,8 @@ struct layout_box {
 	uint64_t born;
 	layout_unit abs_x;
 	layout_unit abs_y;
+	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
+	struct layout_memo *memo;
 };
 
 /*
@@ -606,6 +633,17 @@ struct layout_tree {
 	/* Whether a box of a vertical writing mode was made in this build (box_new): the build marks the boxes in one. */
 	int vertical_seen;
 	size_t stats_bytes;
+	/*
+	 * Whether the flex containers remember the layouts of their items (during the layout of the root only), the
+	 * number of the pass (a record of another is no record), how many items hold a record, and how often a
+	 * layout was left out because the item was as the same layout leaves it (the same call again, or its
+	 * measured height).
+	 */
+	int memo_on;
+	uint64_t memo_epoch;
+	size_t memo_live;
+	uint64_t memo_same;
+	uint64_t memo_measured;
 };
 
 /*
@@ -674,6 +712,23 @@ layout_style_w(
 	if (box->writable == LAYOUT_WRITABLE_NO)
 		layout_style_late(box);
 	return box->own_style;
+}
+
+/*
+ * Ends what the flex containers remember of the boxes a layout of box changes: the box's own and its
+ * ancestors' (flex.c holds the records; one is kept only while nothing at or below its item is laid out).
+ */
+static inline void
+layout_memo_touch(
+	const struct layout_tree *tree,
+	struct layout_box *box)
+{
+	if (tree->memo_live == 0 || !tree->memo_on)
+		return;
+	for (; box != NULL; box = box->parent) {
+		if (box->memo != NULL)
+			box->memo->valid = 0;
+	}
 }
 
 /* Gives a copy of a box (made with *clone = *box) a copy of the box's style of its own, and own tracks where the box has them.  0 or ENOMEM. */
