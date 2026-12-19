@@ -1078,14 +1078,24 @@ environment_install_image(
 	return 0;
 }
 
-/* structuredClone (the clone of the plain data a page keeps): written in the page's own language. */
+/*
+ * structuredClone (the clone of the plain data a page keeps): written in the page's own language.  It is a function of
+ * the natives that detach an ArrayBuffer and tell whether one is detached.
+ */
 static const char environment_structured_clone[] =
-	"(function () {\n"
+	"(function (detach, detached) {\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
-	"  return function structuredClone(value) {\n"
-	"    var seen = new Map();\n"
+	"  var AB = ArrayBuffer, DV = DataView, pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
+	"  var VIEWS = { Int8Array: typeof Int8Array === 'function' ? Int8Array : null, Uint8Array: typeof Uint8Array === 'function' ? Uint8Array : null,\n"
+	"    Uint8ClampedArray: typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : null, Int16Array: typeof Int16Array === 'function' ? Int16Array : null,\n"
+	"    Uint16Array: typeof Uint16Array === 'function' ? Uint16Array : null, Int32Array: typeof Int32Array === 'function' ? Int32Array : null,\n"
+	"    Uint32Array: typeof Uint32Array === 'function' ? Uint32Array : null, Float32Array: typeof Float32Array === 'function' ? Float32Array : null,\n"
+	"    Float64Array: typeof Float64Array === 'function' ? Float64Array : null, BigInt64Array: typeof BigInt64Array === 'function' ? BigInt64Array : null,\n"
+	"    BigUint64Array: typeof BigUint64Array === 'function' ? BigUint64Array : null };\n"
+	"  return function structuredClone(value, options) {\n"
+	"    var seen = new Map(), list = [], i, t;\n"
 	"    function copy(x) {\n"
-	"      var r, tag, i, keys;\n"
+	"      var r, tag, i, keys, C;\n"
 	"      if (typeof x === 'function') throw fail(String(x));\n"
 	"      if (typeof x === 'symbol') throw fail('Symbol()');\n"
 	"      if (x === null || typeof x !== 'object') return x;\n"
@@ -1100,6 +1110,16 @@ static const char environment_structured_clone[] =
 	"      if (tag === '[object RegExp]') { r = new RegExp(x.source, x.flags); seen.set(x, r); return r; }\n"
 	"      if (tag === '[object Boolean]' || tag === '[object Number]' || tag === '[object String]') {\n"
 	"        r = Object(x.valueOf()); seen.set(x, r); return r;\n"
+	"      }\n"
+	"      if (x instanceof AB) {\n"
+	"        if (detached(x)) throw new DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        r = x.slice(0); seen.set(x, r); return r;\n"
+	"      }\n"
+	"      if (AB.isView(x)) {\n"
+	"        if (x instanceof DV) { r = new DV(copy(x.buffer), x.byteOffset, x.byteLength); seen.set(x, r); return r; }\n"
+	"        C = VIEWS[tag.slice(8, -1)];\n"
+	"        if (!C) throw fail('#<' + tag.slice(8, -1) + '>');\n"
+	"        r = new C(copy(x.buffer), x.byteOffset, x.length); seen.set(x, r); return r;\n"
 	"      }\n"
 	"      if (x instanceof Map) {\n"
 	"        r = new Map(); seen.set(x, r);\n"
@@ -1129,9 +1149,56 @@ static const char environment_structured_clone[] =
 	"      return r;\n"
 	"    }\n"
 	"    if (arguments.length === 0) throw new TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
-	"    return copy(value);\n"
+	"    if (options !== undefined && options !== null) {\n"
+	"      if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(pre + \"The provided value is not of type 'StructuredSerializeOptions'.\");\n"
+	"      t = options.transfer;\n"
+	"      if (t !== undefined) {\n"
+	"        if (t === null || (typeof t !== 'object' && typeof t !== 'function') || typeof t[Symbol.iterator] !== 'function') throw new TypeError(pre + \"The provided value cannot be converted to a sequence.\");\n"
+	"        list = Array.from(t);\n"
+	"      }\n"
+	"    }\n"
+	"    for (i = 0; i < list.length; i++) {\n"
+	"      t = list[i];\n"
+	"      if (!(t instanceof AB)) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
+	"      if (list.indexOf(t) !== i) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
+	"      if (detached(t)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"    }\n"
+	"    t = copy(value);\n"
+	"    for (i = 0; i < list.length; i++) detach(list[i]);\n"
+	"    return t;\n"
 	"  };\n"
-	"})()";
+	"})";
+
+/* detach(buffer): an ArrayBuffer that was transferred keeps no bytes. */
+static int
+environment_clone_detach(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	js_typed_detach(js_argument(args, count, 0));
+	return 0;
+}
+
+/* detached(buffer): whether an ArrayBuffer was transferred already. */
+static int
+environment_clone_detached(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
 
 /* crypto.getRandomValues(typedArray): fills the array with random bytes and returns it. */
 static int
@@ -1218,19 +1285,41 @@ environment_install_structured_clone(
 	struct vm_realm *realm)
 {
 	struct vm_string *source;
+	struct vm_function *detach;
+	struct vm_function *detached;
+	vm_value maker;
+	vm_value arguments[2];
 	vm_value function;
 	int status;
 
-	/* The function made by running its source. */
+	/* The maker made by running its source. */
 	source = vm_string_from_utf8(realm->heap, environment_structured_clone, sizeof(environment_structured_clone) - 1U);
 	if (source == NULL)
 		return ENOMEM;
-	status = js_builtin_evaluate(realm, source, 0, &function);
+	status = js_builtin_evaluate(realm, source, 0, &maker);
 	if (status != 0) {
 		/* A failure to build it leaves the global without it. */
 		realm->exception = VM_VALUE_UNDEFINED;
 		return 0;
 	}
+
+	/* The natives it uses. */
+	status = js_builtin_function(realm, "detach", 1, environment_clone_detach, NULL, &detach);
+	if (status == 0)
+		status = js_builtin_function(realm, "detached", 1, environment_clone_detached, NULL, &detached);
+	if (status != 0)
+		return status;
+	arguments[0] = vm_value_cell(detach);
+	arguments[1] = vm_value_cell(detached);
+
+	/* The function the maker returns. */
+	status = vm_call(realm, maker, VM_VALUE_UNDEFINED, arguments, 2, &function);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status != 0)
+		return status;
 	status = js_builtin_value(realm, realm->global, "structuredClone", function, VM_PROPERTY_DEFAULT);
 	return status;
 }
