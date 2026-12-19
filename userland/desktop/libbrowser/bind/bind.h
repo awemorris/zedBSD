@@ -29,11 +29,12 @@
 /*
  * The flags of bind_fire_event: the event bubbles; it can be canceled; its
  * target is the document although it is dispatched at the window (the
- * window's load event).
+ * window's load event); it is composed (it crosses a shadow root's edge).
  */
 #define BIND_EVENT_BUBBLES 0x1U
 #define BIND_EVENT_CANCELABLE 0x2U
 #define BIND_EVENT_DOCUMENT 0x4U
+#define BIND_EVENT_COMPOSED 0x8U
 
 /*
  * The modifier keys an input event says were held (shiftKey, ctrlKey,
@@ -575,6 +576,27 @@ struct bind_key {
 	unsigned modifiers;
 };
 
+/* The kinds of a pointer (PointerEvent.pointerType); a constructed event starts with none, whose name is empty. */
+#define BIND_POINTER_MOUSE 0
+#define BIND_POINTER_TOUCH 1
+#define BIND_POINTER_PEN 2
+#define BIND_POINTER_NONE 3
+
+/*
+ * The pointer a PointerEvent says it comes from, for bind_fire_pointer_event:
+ * its number, its kind (BIND_POINTER_MOUSE, BIND_POINTER_TOUCH or
+ * BIND_POINTER_PEN), whether it is the primary pointer of its kind, the
+ * size of its contact in CSS pixels, and its pressure from 0 to 1.
+ */
+struct bind_pointer {
+	int32_t id;
+	int type;
+	int primary;
+	double width;
+	double height;
+	double pressure;
+};
+
 struct bind_window;
 
 /* Windows of other agents (remote.c). */
@@ -649,11 +671,15 @@ int bind_frames_waiting(const struct bind_window *window);
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
+int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles);
+
+/* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or VM_VALUE_NULL. */
+int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, vm_value related, int *canceled);
 
 #endif

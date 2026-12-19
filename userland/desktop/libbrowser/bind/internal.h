@@ -60,6 +60,7 @@ enum bind_interface_index {
 	BIND_KEYBOARD_EVENT,
 	BIND_FOCUS_EVENT,
 	BIND_WHEEL_EVENT,
+	BIND_POINTER_EVENT,
 	BIND_NAVIGATOR,
 	BIND_SCREEN,
 	BIND_PERFORMANCE,
@@ -479,6 +480,15 @@ struct bind_event {
 	int repeat;
 	/* PageTransitionEvent.persisted. */
 	int persisted;
+	/* MouseEvent.relatedTarget: the other target of an enter or leave, or null. */
+	vm_value related;
+	/* PointerEvent: the pointer's number, its kind (BIND_POINTER_*), whether it is the primary one, its contact size and pressure. */
+	int32_t pointer_id;
+	int pointer_type;
+	int is_primary;
+	double pointer_width;
+	double pointer_height;
+	double pressure;
 };
 
 /* Native canonical SVG node classification and text-content interfaces. */
@@ -613,6 +623,7 @@ extern const struct bind_interface bind_page_transition_event_interface;
 extern const struct bind_interface bind_keyboard_event_interface;
 extern const struct bind_interface bind_focus_event_interface;
 extern const struct bind_interface bind_wheel_event_interface;
+extern const struct bind_interface bind_pointer_event_interface;
 extern const struct bind_interface bind_navigator_interface;
 extern const struct bind_interface bind_screen_interface;
 extern const struct bind_interface bind_performance_interface;
@@ -942,6 +953,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
+int bind_event_is_mouse(int interface);
 
 /* The modifiers' getters of MouseEvent and KeyboardEvent, and the modifiers of an event's init (input.c). */
 int bind_event_shift_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

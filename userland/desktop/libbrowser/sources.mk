@@ -176,6 +176,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/handler.c \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \
+	$(LIBBROWSER_DIR)/bind/pointer.c \
 	$(LIBBROWSER_DIR)/net/url.c \
 	$(LIBBROWSER_DIR)/net/host.c \
 	$(LIBBROWSER_DIR)/net/psl.c \

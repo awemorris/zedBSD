@@ -28,10 +28,10 @@
 /*
  * The event types whose handlers the interfaces have (the common part of
  * GlobalEventHandlers and WindowEventHandlers).  The table is constant for
- * the life of the program and ends with NULL.  The pointer and touch
- * handlers are left out until the engine fires those events, so that a page
- * which picks its input path by testing for them (such as 'ontouchstart' in
- * window) does not wait for events that never come.
+ * the life of the program and ends with NULL.  The touch handlers are left
+ * out until the engine fires a TouchEvent, so that a page which picks its
+ * input path by testing for them (such as 'ontouchstart' in window) does
+ * not wait for events that never come.
  */
 static const char *const handler_types[] = {
 	"abort", "blur", "change", "click", "contextmenu", "dblclick", "error", "focus", "input", "keydown",
@@ -48,6 +48,8 @@ static const char *const handler_types[] = {
 	"transitioncancel", "transitionend", "transitionrun", "transitionstart", "animationcancel", "animationend",
 	"animationiteration", "animationstart", "volumechange", "waiting", "languagechange", "offline", "online",
 	"rejectionhandled", "unhandledrejection", "afterprint", "beforeprint",
+	"pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerout", "pointerenter",
+	"pointerleave", "gotpointercapture", "lostpointercapture",
 	NULL
 };
 
