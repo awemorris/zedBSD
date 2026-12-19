@@ -28,6 +28,7 @@
 
 #include "image/image.h"
 #include "text/text.h"
+#include "vector/vec-raster.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -40,6 +41,9 @@
 #define CANVAS_NOTE_NONE	0
 #define CANVAS_NOTE_PAINT	1
 #define CANVAS_NOTE_LAYOUT	2
+
+/* The deepest nesting of save the state stack keeps; a save past it is not kept (its restore then does nothing). */
+#define CANVAS_STACK_MAX	1024
 
 /* The longest side of a canvas, in pixels. */
 #define CANVAS_SIDE_MAX		16384
@@ -95,8 +99,20 @@ struct canvas_paint {
 	uint32_t color;
 };
 
-/* The state the drawing operations read: how fills and strokes are painted, and how text is measured. */
+/*
+ * A clipping region: the coverage the drawing is cut by, shared by the
+ * saved states that have it (refs counts them).
+ */
+struct canvas_clip {
+	unsigned refs;
+	struct vec_coverage cover;
+};
+
+/* The state the drawing operations read: where and how fills and strokes are painted, and how text is measured. */
 struct canvas_state {
+	struct vec_matrix matrix;
+	struct canvas_clip *clip;
+	double global_alpha;
 	struct canvas_paint fill;
 	struct canvas_paint stroke;
 	float line_width;
@@ -120,7 +136,26 @@ struct canvas_surface {
 	/* Cleared when something of another origin was drawn on the canvas: its pixels may then not be read out of the page. */
 	int origin_clean;
 	struct canvas_state state;
+	/* The states save has put away, the deepest last, and the saves past the limit that were not kept. */
+	struct canvas_state *stack;
+	size_t depth;
+	size_t capacity;
+	size_t overflow;
+	/* The current path, in canvas pixels (each point was mapped by the transform when it was added), and the memory the drawing reuses. */
+	struct vec_path path;
+	struct vec_lines lines;
+	struct vec_coverage cover;
+	struct vec_coverage scratch;
 };
+
+/* How a shape's coverage changes the pixels: painted over them, or taken away from them. */
+enum canvas_operation {
+	CANVAS_OPERATION_PAINT,
+	CANVAS_OPERATION_CLEAR
+};
+
+/* Gives the color a pixel of a shape is painted with (0xAARRGGBB; none for an alpha of 0): the pixel's column and row. */
+typedef uint32_t (*canvas_shader)(void *context, int x, int y);
 
 /* The surface (canvas-surface.c). */
 void canvas_state_reset(struct canvas_state *state);
@@ -128,6 +163,9 @@ void canvas_surface_init(struct canvas_surface *surface, int opaque);
 void canvas_surface_release(struct canvas_surface *surface);
 int canvas_surface_reset(struct canvas_surface *surface, int width, int height);
 int canvas_touch(struct canvas_surface *surface, int *note);
+void canvas_clip_release(struct canvas_clip *clip);
+void canvas_save(struct canvas_surface *surface);
+void canvas_restore(struct canvas_surface *surface);
 void canvas_read(const struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
 void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t image_width, int64_t image_height, int64_t x, int64_t y, int64_t dirty_x, int64_t dirty_y, int64_t dirty_width, int64_t dirty_height, int *note);
 
@@ -136,6 +174,27 @@ void canvas_fill_rect(struct canvas_surface *surface, double x, double y, double
 void canvas_clear_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_stroke_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned coverage);
+int canvas_is_axis_aligned(const struct canvas_state *state);
+void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
+
+/* The transform and the path (canvas-path.c); the numbers are in the user's space, the arguments finite. */
+void canvas_transform_multiply(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
+void canvas_transform_set(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
+void canvas_path_begin(struct canvas_surface *surface);
+void canvas_path_close(struct canvas_surface *surface);
+void canvas_path_move_to(struct canvas_surface *surface, double x, double y);
+void canvas_path_line_to(struct canvas_surface *surface, double x, double y);
+void canvas_path_quad_to(struct canvas_surface *surface, double cx, double cy, double x, double y);
+void canvas_path_bezier_to(struct canvas_surface *surface, double c1x, double c1y, double c2x, double c2y, double x, double y);
+void canvas_path_arc_to(struct canvas_surface *surface, double x1, double y1, double x2, double y2, double radius);
+void canvas_path_ellipse(struct canvas_surface *surface, double x, double y, double radius_x, double radius_y, double rotation, double start, double end, int anticlockwise);
+void canvas_path_rect(struct canvas_surface *surface, double x, double y, double width, double height);
+void canvas_path_round_rect(struct canvas_surface *surface, double x, double y, double width, double height, const double radii[8]);
+void canvas_path_fill(struct canvas_surface *surface, enum vec_fill_rule rule, int *note);
+void canvas_path_clip(struct canvas_surface *surface, enum vec_fill_rule rule);
+int canvas_path_contains(struct canvas_surface *surface, double x, double y, enum vec_fill_rule rule);
+int canvas_rects_coverage(struct canvas_surface *surface, const double outer[4], const double inner[4]);
+void canvas_paint_rects(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, const double outer[4], const double inner[4], int *note);
 
 /* A picture drawn onto the canvas (canvas-image.c). */
 void canvas_draw_image(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);
