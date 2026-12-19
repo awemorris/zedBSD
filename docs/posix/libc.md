@@ -551,7 +551,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `mkdtemp` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/openbsd.c:139`) |
 | `mkostemp` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/tempnam.c:65`) |
 | `mkstemp` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/tempnam.c:71`) |
-| `mktime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7082`) |
+| `mktime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7082`); a time the clock skipped is read with the offset from before the change, a time that happened twice takes the earlier instant unless `tm_isdst` asks for the other |
 | `modf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:820`) |
 | `modff` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:854`) |
 | `modfl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:122`) |
@@ -720,7 +720,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `strerror_r` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:598`) |
 | `strfmon` | monetary.h | Base | supported | H | `src/libc/strfmon.c:192`: the conversions `%i` and `%n` with the flags `=f`, `^`, `+`, `(`, `!`, `-`, the field width, the left precision `#n` and the right precision `.p`; the values of `LC_MONETARY` are read with `nl_langinfo`, not `localeconv`. A fraction-digits value that the locale leaves unset is 2; a conversion that does not fit fails with `E2BIG`. Checked in a host test with a table of locales |
 | `strfmon_l` | monetary.h | Base | supported | H | `src/libc/strfmon.c:217`: as `strfmon`, with the `LC_MONETARY` of the given locale (read with `nl_langinfo_l`) |
-| `strftime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7620`) |
+| `strftime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7620`); `%z` and `%Z` use `tm_gmtoff` and `tm_zone` when the broken-down time has a `tm_zone`, and the current zone when it has none |
 | `strftime_l` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7227`) |
 | `strlcat` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:225`) |
 | `strlcpy` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:214`) |
@@ -794,7 +794,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `ttyname_r` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4706`) |
 | `twalk` | search.h | XSI | supported | H | same test as `tsearch()` |
 | `tzname` | time.h | XSI | supported | R | set by `tzset()` |
-| `tzset` | time.h | XSI | supported | R | src/libc/posix.c: parses a POSIX `TZ` string with the `Mm.w.d`, `Jn` and `n` rules and a US default rule; there is no time zone database yet, but the 30 zones Settings offers and `Etc/UTC` are in a table (`src/libc/timezone-table.c`, the footer rule of tzdata 2026f), so `TZ=Asia/Tokyo` and `TZ=:Asia/Tokyo` give the zone of that name and any other name is UTC; when `TZ` is not set the zone is the name on the first line of `/etc/timezone` (UTC when the file is missing or holds a name the table does not know), looked at again at most once a second and at every `tzset()`, and `TZ=""` is UTC; checked in a host test (`tests/timezone-system-host-test.sh`) against the host's own zones |
+| `tzset` | time.h | XSI | supported | R | src/libc/posix.c: parses a POSIX `TZ` string with the `Mm.w.d`, `Jn` and `n` rules and a US default rule; the 30 zones Settings offers, `Etc/UTC`, `Etc/GMT` and some old names are in a generated table (`src/libc/timezone-data.c`, written by `src/libc/timezone/gen-zones.py` from the text in `src/libc/timezone/zones/`, see [zone-data.md](zone-data.md)) that has each zone's changes of offset, daylight flag and name since 1970 and its rule from then on, so `TZ=Asia/Tokyo` and `TZ=:Asia/Tokyo` give the zone of that name and any other name is UTC; no file of a zone database is read, and before 1970 a zone has what it had at the start of 1970; when `TZ` is not set the zone is the name on the first line of `/etc/timezone` (UTC when the file is missing or holds a name the table does not know), looked at again at most once a second and at every `tzset()`, and `TZ=""` is UTC; checked in host tests (`tests/timezone-system-host-test.sh` against the host's own zones from 1970 to 2100, `tests/timezone-gen-host-test.sh` for the tool) |
 | `ungetc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6115`) |
 | `ungetwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `unsetenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/environment.c:233`) |

@@ -1,0 +1,85 @@
+ZEDZONE 1
+version 2026.12
+# Zones whose names begin with Europe/.  Times are UTC instants.
+
+zone Europe/London
+	# British Standard Time, one hour ahead of Greenwich all year.
+	fixed 1970-01-01T00:00Z +01:00 BST
+	rule  1971-10-31T02:00Z GMT0BST,M3.3.0/2,M10.5.0/3
+	rule  1976-01-01T00:00Z GMT0BST,M3.3.0/2,M10.4.0/3
+	rule  1978-01-01T00:00Z GMT0BST,M3.3.0/2,M10.5.0/3
+	rule  1981-01-01T00:00Z GMT0BST,M3.5.0/1,M10.4.0/2
+	rule  1989-01-01T00:00Z GMT0BST,M3.5.0/1,M10.5.0/2
+	rule  1990-01-01T00:00Z GMT0BST,M3.5.0/1,M10.4.0/2
+	rule  1996-01-01T00:00Z GMT0BST,M3.5.0/1,M10.5.0/2
+
+zone Europe/Paris
+	rule  1970-01-01T00:00Z CET-1
+	rule  1976-01-01T00:00Z CET-1CEST,M3.5.0/1,M9.5.0/1
+	rule  1977-01-01T00:00Z CET-1CEST,M4.1.0,M9.5.0/3
+	rule  1978-01-01T00:00Z CET-1CEST,M4.1.0,M10.1.0/3
+	rule  1979-01-01T00:00Z CET-1CEST,M4.1.0,M9.5.0/3
+	rule  1981-01-01T00:00Z CET-1CEST,M3.5.0,M9.5.0/3
+	rule  1996-01-01T00:00Z CET-1CEST,M3.5.0,M10.5.0/3
+
+zone Europe/Berlin
+	rule  1970-01-01T00:00Z CET-1
+	rule  1980-01-01T00:00Z CET-1CEST,M4.1.0,M9.5.0/3
+	rule  1981-01-01T00:00Z CET-1CEST,M3.5.0,M9.5.0/3
+	rule  1996-01-01T00:00Z CET-1CEST,M3.5.0,M10.5.0/3
+
+zone Europe/Madrid
+	rule  1970-01-01T00:00Z CET-1
+	rule  1974-01-01T00:00Z CET-1CEST,M4.2.6/23,M10.1.0/1
+	rule  1976-01-01T00:00Z CET-1CEST,M3.5.6/23,M9.5.0/1
+	rule  1977-01-01T00:00Z CET-1CEST,M4.1.6/23,M9.5.0/1
+	rule  1978-01-01T00:00Z CET-1CEST,M4.1.0,M10.1.0/3
+	rule  1979-01-01T00:00Z CET-1CEST,M4.1.0,M9.5.0/3
+	rule  1981-01-01T00:00Z CET-1CEST,M3.5.0,M9.5.0/3
+	rule  1996-01-01T00:00Z CET-1CEST,M3.5.0,M10.5.0/3
+
+zone Europe/Rome
+	rule  1970-01-01T00:00Z CET-1
+	# Daylight saving time of 1970 to 1979 began and ended on days that
+	# were set each year.
+	fixed 1970-05-30T23:00Z +02:00 CEST dst
+	fixed 1970-09-26T23:00Z +01:00 CET
+	fixed 1971-05-22T23:00Z +02:00 CEST dst
+	fixed 1971-09-25T23:00Z +01:00 CET
+	fixed 1972-05-27T23:00Z +02:00 CEST dst
+	fixed 1972-09-30T23:00Z +01:00 CET
+	fixed 1973-06-02T23:00Z +02:00 CEST dst
+	fixed 1973-09-29T23:00Z +01:00 CET
+	fixed 1974-05-25T23:00Z +02:00 CEST dst
+	fixed 1974-09-28T23:00Z +01:00 CET
+	fixed 1975-05-31T23:00Z +02:00 CEST dst
+	fixed 1975-09-27T23:00Z +01:00 CET
+	fixed 1976-05-29T23:00Z +02:00 CEST dst
+	fixed 1976-09-25T23:00Z +01:00 CET
+	fixed 1977-05-21T23:00Z +02:00 CEST dst
+	fixed 1977-09-24T23:00Z +01:00 CET
+	fixed 1978-05-27T23:00Z +02:00 CEST dst
+	fixed 1978-09-30T23:00Z +01:00 CET
+	fixed 1979-05-26T23:00Z +02:00 CEST dst
+	fixed 1979-09-29T23:00Z +01:00 CET
+	rule  1980-01-01T00:00Z CET-1CEST,M4.1.0,M9.5.0/3
+	rule  1981-01-01T00:00Z CET-1CEST,M3.5.0,M9.5.0/3
+	rule  1996-01-01T00:00Z CET-1CEST,M3.5.0,M10.5.0/3
+
+zone Europe/Moscow
+	rule  1970-01-01T00:00Z MSK-3
+	# Daylight saving time began on April 1 and ended on October 1.
+	rule  1981-01-01T00:00Z MSK-3MSD,J91/0,J274/0
+	rule  1984-01-01T00:00Z MSK-3MSD,J91/0,M9.5.0/3
+	rule  1985-01-01T00:00Z MSK-3MSD,M3.5.0,M9.5.0/3
+	# Eastern European time for a few months of 1991.
+	fixed 1991-03-30T23:00Z +03:00 EEST dst
+	fixed 1991-09-29T00:00Z +02:00 EET
+	rule  1992-01-19T00:00Z MSK-3MSD,M3.5.0,M9.5.0/3
+	rule  1996-01-01T00:00Z MSK-3MSD,M3.5.0,M10.5.0/3
+	# Permanent summer time from March 2011 to October 2014.
+	fixed 2011-03-26T23:00Z +04:00 MSK
+	rule  2014-10-25T22:00Z MSK-3
+
+alias GB Europe/London
+alias GB-Eire Europe/London

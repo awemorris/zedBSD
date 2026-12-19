@@ -375,7 +375,7 @@ and
 read it.
 When it is not set or is empty, or its standard part cannot be read, the zone
 is UTC; a daylight part that cannot be read is left out.
-The C library reads no time zone database.
+The C library reads no time zone database file; the zones it knows by name are in a table of its own.
 .BR date (1)
 with
 .B \-u

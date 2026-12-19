@@ -1,0 +1,19 @@
+ZEDZONE 1
+version 2026.12
+# Zones whose names begin with Pacific/.  Times are UTC instants.
+
+zone Pacific/Honolulu
+	rule  1970-01-01T00:00Z HST10
+
+zone Pacific/Auckland
+	rule  1970-01-01T00:00Z NZST-12
+	fixed 1974-11-02T14:00Z +13:00 NZDT dst
+	rule  1975-01-01T00:00Z NZST-12NZDT,M10.5.0,M2.5.0/3
+	rule  1976-01-01T00:00Z NZST-12NZDT,M10.5.0,M3.1.0/3
+	rule  1989-01-01T00:00Z NZST-12NZDT,M10.2.0,M3.1.0/3
+	rule  1990-01-01T00:00Z NZST-12NZDT,M10.1.0,M3.3.0/3
+	rule  2007-01-01T00:00Z NZST-12NZDT,M9.5.0,M3.3.0/3
+	rule  2008-01-01T00:00Z NZST-12NZDT,M9.5.0,M4.1.0/3
+
+alias NZ Pacific/Auckland
+alias US/Hawaii Pacific/Honolulu
