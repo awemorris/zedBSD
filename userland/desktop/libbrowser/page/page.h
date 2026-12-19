@@ -281,6 +281,14 @@ struct page {
 	struct wb_vector frame_loads;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
+	/*
+	 * The iframe elements of the page's own document and how deep each is (struct frame_element), found by walking it when
+	 * its generation was frame_elements_generation: kept for as long as the document's generation stays, so that asking
+	 * whether the frames changed does not walk the whole tree each time.
+	 */
+	struct wb_vector frame_elements;
+	uint32_t frame_elements_generation;
+	int frame_elements_valid;
 	/* Defer nested child-response checkpoints while the outer snapshot drains. */
 	int frames_running;
 	/* The window's load event waits for the frames the document embeds (those of other agents too: how many have not loaded). */
@@ -447,7 +455,7 @@ int page_fire_load_resume(struct page *page);
 int page_set_time(struct page *page, double now);
 int page_next_timer(const struct page *page, double *due);
 int page_settle(struct page *page, double budget);
-int page_needs_layout(const struct page *page);
+int page_needs_layout(struct page *page);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
@@ -541,8 +549,8 @@ int page_frame_view_transition(void *context, struct dom_element *element, int s
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);
 int page_frame_capture(void *context, struct dom_element *element);
-uint64_t page_frames_generation(const struct page *page);
-uint64_t page_frames_generation_count(const struct page *page, size_t *iframes);
+uint64_t page_frames_generation(struct page *page);
+uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);

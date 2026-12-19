@@ -50,6 +50,8 @@ static int index_table_make(struct wb_arena *arena, struct css_index_table *tabl
 static void index_table_insert(struct css_index_table *table, struct vm_string *key, uint32_t start, uint32_t count);
 static size_t index_slot(const struct css_index_table *table, const struct vm_string *key);
 static size_t index_count_keys(const struct index_item *items, size_t count, int kind);
+static void index_features_selector(const struct css_selector *selector, unsigned *features);
+static unsigned index_features(const struct css_sheet *sheet);
 
 /*
  * Builds the rule index of a parsed sheet in its arena.
@@ -71,6 +73,9 @@ css_index_build(
 	size_t class_keys;
 	size_t tag_keys;
 	int error;
+
+	/* What the selectors look at, once for the sheet (an engine adds it up for the sheets it has). */
+	sheet->features = index_features(sheet);
 
 	/* Files every selector of every rule under its key. */
 	index = &sheet->index;
@@ -411,4 +416,90 @@ index_count_keys(
 
 	/* Reports the number of keys. */
 	return keys;
+}
+
+/* Adds to the features what a selector (and the selectors it holds) looks at. */
+static void
+index_features_selector(
+	const struct css_selector *selector,
+	unsigned *features)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t index;
+	size_t at;
+	size_t argument;
+
+	/* Each compound, with the combinator that joins it to the one before. */
+	for (index = 0; index < selector->count; index++) {
+		compound = &selector->compounds[index];
+		if (compound->combinator == CSS_COMBINATOR_NEXT || compound->combinator == CSS_COMBINATOR_SUBSEQUENT)
+			*features |= CASCADE_FEATURE_SIBLING;
+
+		/* Each simple selector of it. */
+		for (at = 0; at < compound->count; at++) {
+			simple = &compound->simples[at];
+			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
+				switch (simple->pseudo) {
+				case CSS_PSEUDO_HAS:
+					*features |= CASCADE_FEATURE_HAS;
+					break;
+				case CSS_PSEUDO_NTH_CHILD:
+				case CSS_PSEUDO_NTH_LAST_CHILD:
+				case CSS_PSEUDO_NTH_OF_TYPE:
+				case CSS_PSEUDO_NTH_LAST_OF_TYPE:
+					/* An "of S" counts the siblings that match S, before and after the element. */
+					if (simple->argument_count != 0)
+						*features |= CASCADE_FEATURE_NTH_OF;
+					*features |= CASCADE_FEATURE_STRUCTURE;
+					break;
+				case CSS_PSEUDO_FIRST_CHILD:
+				case CSS_PSEUDO_LAST_CHILD:
+				case CSS_PSEUDO_ONLY_CHILD:
+				case CSS_PSEUDO_FIRST_OF_TYPE:
+				case CSS_PSEUDO_LAST_OF_TYPE:
+				case CSS_PSEUDO_ONLY_OF_TYPE:
+				case CSS_PSEUDO_EMPTY:
+					/* The number of children, and whether there are any, decide it. */
+					*features |= CASCADE_FEATURE_STRUCTURE;
+					break;
+				default:
+					break;
+				}
+			}
+
+			/* The selectors it holds (:is, :not, :has, :nth-child(of S), ::slotted). */
+			for (argument = 0; argument < simple->argument_count; argument++)
+				index_features_selector(&simple->arguments[argument], features);
+		}
+	}
+}
+
+/* Tells what the selectors of a sheet (and the @scope roots and limits of its rules) look at. */
+static unsigned
+index_features(
+	const struct css_sheet *sheet)
+{
+	const struct css_rule *rule;
+	const struct css_scope *scope;
+	unsigned features;
+	size_t index;
+	size_t at;
+
+	/* Every selector of every rule. */
+	features = 0U;
+	for (index = 0; index < sheet->rule_count; index++) {
+		rule = &sheet->rules[index];
+		for (at = 0; at < rule->selector_count; at++)
+			index_features_selector(&rule->selectors[at], &features);
+		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
+			for (at = 0; at < scope->root_count; at++)
+				index_features_selector(&scope->roots[at], &features);
+			for (at = 0; at < scope->limit_count; at++)
+				index_features_selector(&scope->limits[at], &features);
+		}
+	}
+
+	/* Succeeded: what the sheet's selectors look at. */
+	return features;
 }

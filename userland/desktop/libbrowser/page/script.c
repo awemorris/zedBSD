@@ -1706,7 +1706,7 @@ script_settle_rounds(
  */
 int
 page_needs_layout(
-	const struct page *page)
+	struct page *page)
 {
 	uint64_t frames;
 	int pending;
