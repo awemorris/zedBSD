@@ -298,6 +298,7 @@ static const struct values_name values_names[] = {
 	{ "backdrop-filter", CSS_PROP_BACKDROP_FILTER },
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
+	{ "touch-action", CSS_PROP_TOUCH_ACTION },
 	{ "filter", CSS_PROP_FILTER },
 	{ "-webkit-filter", CSS_PROP_FILTER },
 	{ "-webkit-backdrop-filter", CSS_PROP_BACKDROP_FILTER },
@@ -2707,6 +2708,80 @@ values_single(
 			}
 		}
 		return count == 0 ? EINVAL : 0;
+	}
+
+	/* touch-action takes auto, none or manipulation alone, or at most one keyword each of the pan-x, pan-y and pinch-zoom groups. */
+	if (property == CSS_PROP_TOUCH_ACTION) {
+		size_t at;
+		size_t words_seen;
+		unsigned bit;
+		unsigned group;
+		unsigned seen;
+		unsigned alone;
+
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = 0;
+		seen = 0U;
+		alone = 0U;
+		words_seen = 0U;
+		for (at = 0; at < count; at++) {
+			if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (tokens[at].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			words_seen++;
+
+			/* The keywords that stand alone: auto is no bit, the others are checked once every word is counted. */
+			if (css_ident_equal(&tokens[at], "auto")) {
+				alone = 1U;
+				continue;
+			}
+			if (css_ident_equal(&tokens[at], "none")) {
+				alone = 1U;
+				value->keyword = (int)CSS_TOUCH_ACTION_NONE;
+				continue;
+			}
+			if (css_ident_equal(&tokens[at], "manipulation")) {
+				alone = 1U;
+				value->keyword = (int)CSS_TOUCH_ACTION_MANIPULATION;
+				continue;
+			}
+
+			/* The combinable keywords, each group once. */
+			if (css_ident_equal(&tokens[at], "pan-x")) {
+				bit = CSS_TOUCH_ACTION_PAN_X;
+				group = 1U;
+			} else if (css_ident_equal(&tokens[at], "pan-left")) {
+				bit = CSS_TOUCH_ACTION_PAN_LEFT;
+				group = 1U;
+			} else if (css_ident_equal(&tokens[at], "pan-right")) {
+				bit = CSS_TOUCH_ACTION_PAN_RIGHT;
+				group = 1U;
+			} else if (css_ident_equal(&tokens[at], "pan-y")) {
+				bit = CSS_TOUCH_ACTION_PAN_Y;
+				group = 2U;
+			} else if (css_ident_equal(&tokens[at], "pan-up")) {
+				bit = CSS_TOUCH_ACTION_PAN_UP;
+				group = 2U;
+			} else if (css_ident_equal(&tokens[at], "pan-down")) {
+				bit = CSS_TOUCH_ACTION_PAN_DOWN;
+				group = 2U;
+			} else if (css_ident_equal(&tokens[at], "pinch-zoom")) {
+				bit = CSS_TOUCH_ACTION_PINCH_ZOOM;
+				group = 4U;
+			} else {
+				return EINVAL;
+			}
+			if ((seen & group) != 0U)
+				return EINVAL;
+			seen |= group;
+			value->keyword |= (int)bit;
+		}
+
+		/* A keyword that stands alone takes no company. */
+		if (words_seen == 0U || (alone != 0U && words_seen != 1U))
+			return EINVAL;
+		return 0;
 	}
 
 	/* will-change takes auto or a comma-separated list of property names; only whether one makes a containing block is kept. */

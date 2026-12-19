@@ -1726,6 +1726,43 @@ css_engine_query_matches(
 }
 
 /*
+ * Maps the specified touch-action keyword bits to the movements they leave
+ * to the browser; auto (0) allows all of them and none allows none.
+ */
+unsigned
+css_touch_action_allowed(
+	unsigned specified)
+{
+	unsigned allowed;
+
+	/* auto leaves everything, none leaves nothing, manipulation leaves panning and pinch zoom. */
+	if (specified == 0U || (specified & CSS_TOUCH_ACTION_MANIPULATION) != 0U)
+		return CSS_TOUCH_ALLOW_ALL;
+	if ((specified & CSS_TOUCH_ACTION_NONE) != 0U)
+		return 0U;
+
+	/* Each pan keyword names its directions; a group that is not named allows none of its directions. */
+	allowed = 0U;
+	if ((specified & CSS_TOUCH_ACTION_PAN_X) != 0U)
+		allowed |= CSS_TOUCH_ALLOW_PAN_LEFT | CSS_TOUCH_ALLOW_PAN_RIGHT;
+	if ((specified & CSS_TOUCH_ACTION_PAN_LEFT) != 0U)
+		allowed |= CSS_TOUCH_ALLOW_PAN_LEFT;
+	if ((specified & CSS_TOUCH_ACTION_PAN_RIGHT) != 0U)
+		allowed |= CSS_TOUCH_ALLOW_PAN_RIGHT;
+	if ((specified & CSS_TOUCH_ACTION_PAN_Y) != 0U)
+		allowed |= CSS_TOUCH_ALLOW_PAN_UP | CSS_TOUCH_ALLOW_PAN_DOWN;
+	if ((specified & CSS_TOUCH_ACTION_PAN_UP) != 0U)
+		allowed |= CSS_TOUCH_ALLOW_PAN_UP;
+	if ((specified & CSS_TOUCH_ACTION_PAN_DOWN) != 0U)
+		allowed |= CSS_TOUCH_ALLOW_PAN_DOWN;
+	if ((specified & CSS_TOUCH_ACTION_PINCH_ZOOM) != 0U)
+		allowed |= CSS_TOUCH_ALLOW_PINCH_ZOOM;
+
+	/* Succeeded: the movements the keywords allow. */
+	return allowed;
+}
+
+/*
  * Fills a style with the initial values of every property.
  */
 void
@@ -6161,6 +6198,9 @@ cascade_apply(
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
 		break;
+	case CSS_PROP_TOUCH_ACTION:
+		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
+		break;
 	case CSS_PROP_BOX_SHADOW:
 		cascade_shadows(engine, style, value);
 		break;
@@ -6790,6 +6830,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = parent->contain;
+		break;
+	case CSS_PROP_TOUCH_ACTION:
+		style->touch_action = parent->touch_action;
 		break;
 	default:
 		break;
