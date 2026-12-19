@@ -44,7 +44,7 @@ struct scene_image {
 
 static int scene_images(struct paint_scene *scene);
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
-    const int *faces, layout_unit dx, layout_unit dy, unsigned depth);
+    const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin);
 static int scene_face(struct paint_drawing *drawing, const struct paint_scene *scene, int face);
 static struct scene_image *scene_slot(struct scene_image *table, size_t capacity, const struct img_bitmap *bitmap);
 
@@ -277,7 +277,7 @@ paint_frames_resolve(
 	drawing->list.canvas_set = scene->list.canvas_set;
 	drawing->list.width = scene->list.width;
 	drawing->list.height = scene->list.height;
-	error = scene_resolve(&scene->list, lookup, context, drawing, faces, 0, 0, 0);
+	error = scene_resolve(&scene->list, lookup, context, drawing, faces, 0, 0, 0, 0U);
 	if (error != 0) {
 		paint_drawing_release(drawing);
 		paint_drawing_init(drawing);
@@ -325,7 +325,9 @@ paint_drawing_release(
 /*
  * Copies a list's items into the drawing's, moved by dx and dy, with its
  * faces as faces maps them, each frame item replaced by its frame's scene
- * (no deeper than SCENE_FRAME_DEPTH).
+ * (no deeper than SCENE_FRAME_DEPTH).  The items of a frame take the pin of
+ * the frame's item in the list of the page (pin; the page's own items keep
+ * theirs): a frame's boxes are placed in the frame, which moves as one.
  */
 static int
 scene_resolve(
@@ -336,7 +338,8 @@ scene_resolve(
 	const int *faces,
 	layout_unit dx,
 	layout_unit dy,
-	unsigned depth)
+	unsigned depth,
+	uint32_t pin)
 {
 	const struct paint_item *source;
 	struct paint_scene *frame;
@@ -354,9 +357,11 @@ scene_resolve(
 		item.x += dx;
 		item.y += dy;
 
-		/* A video inside a frame's document is not shown by a layer. */
-		if (depth != 0)
+		/* A video inside a frame's document is not shown by a layer, and its box moves as the frame's item does. */
+		if (depth != 0) {
 			item.layer_ok = 0;
+			item.pin = pin;
+		}
 
 		/* An item of the list itself (a text run's face as the drawing has it). */
 		if (item.kind != PAINT_FRAME) {
@@ -391,13 +396,14 @@ scene_resolve(
 			item.width = source->width;
 			item.height = source->height;
 			item.color = frame->list.canvas_color;
+			item.pin = depth == 0 ? source->pin : pin;
 			error = wb_vector_push(&drawing->list.items, &item);
 			if (error != 0)
 				return error;
 		}
 		for (face = 0; face < TEXT_FACES; face++)
 			inner[face] = scene_face(drawing, frame, face);
-		error = scene_resolve(&frame->list, lookup, context, drawing, inner, source->x + dx - scroll_x, source->y + dy - scroll_y, depth + 1U);
+		error = scene_resolve(&frame->list, lookup, context, drawing, inner, source->x + dx - scroll_x, source->y + dy - scroll_y, depth + 1U, depth == 0 ? source->pin : pin);
 		if (error != 0)
 			return error;
 	}

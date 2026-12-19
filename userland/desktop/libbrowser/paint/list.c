@@ -124,6 +124,16 @@ struct list_walk {
 	/* The layers whose filter groups are open in that loop. */
 	const struct layout_box *groups[16];
 	int group_depth;
+	/* Whether the walk gives the items the pins of their boxes (only the normal pass of paint_build_items; a copy of the walk and a walk without a source tree never do), the runs of items that have one pin, and the pin of the run now. */
+	int pinning;
+	struct wb_vector pin_runs;
+	uint32_t pin_now;
+};
+
+/* Where in the list the items of one pin start (list_walk.pin_runs). */
+struct list_pin_run {
+	size_t first;
+	uint32_t pin;
 };
 
 /*
@@ -221,6 +231,9 @@ static void list_frame(struct list_walk *walk, const struct layout_box *box, lay
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
 static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, int push);
+static void list_pin_set(struct list_walk *walk, uint32_t pin);
+static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
+static void list_pin_finish(struct list_walk *walk);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
 /*
@@ -277,6 +290,7 @@ paint_build_items(
 	const struct layout_tree *tree)
 {
 	struct list_walk walk;
+	struct layout_pin *pins;
 	struct wb_vector order;
 	struct wb_vector order_vt;
 	const struct layout_box *layer;
@@ -295,14 +309,26 @@ paint_build_items(
 	if (list->height < tree->viewport_height)
 		list->height = tree->viewport_height;
 
-	/* The drawing may move the items with another scroll only when nothing in the page stays with the viewport (pins come later) and no view transition is shown. */
-	if (tree->sticky_count != 0)
-		list->pin_flags |= PAINT_PIN_UNPINNED;
+	/* The drawing may move the items with another scroll by their pins, unless a box has none that says so or a view transition is shown. */
+	list->pin_flags = tree->pin_flags;
 	if (tree->transition != NULL && tree->transition->show)
 		list->pin_flags |= PAINT_PIN_TRANSITION;
 
+	/* The pins of the boxes that stay with the viewport, which the drawing reads. */
+	if (tree->pin_count != 0) {
+		pins = wb_arena_alloc(&list->arena, tree->pin_count * sizeof(struct layout_pin));
+		if (pins == NULL) {
+			paint_release(list);
+			return ENOMEM;
+		}
+		memcpy(pins, tree->pins, tree->pin_count * sizeof(struct layout_pin));
+		list->pins = pins;
+		list->pin_count = tree->pin_count;
+	}
+
 	/* The canvas takes the root's background, or the body's. */
 	memset(&walk, 0, sizeof(walk));
+	wb_vector_init(&walk.pin_runs, sizeof(struct list_pin_run));
 	walk.list = list;
 	walk.text = tree->text;
 	walk.source = tree;
@@ -312,8 +338,10 @@ paint_build_items(
 	walk.viewport_height = tree->viewport_height;
 
 	/* An empty document paints only the canvas. */
-	if (tree->root == NULL)
+	if (tree->root == NULL) {
+		wb_vector_release(&walk.pin_runs);
 		return 0;
+	}
 	wb_vector_init(&order_vt, sizeof(const struct layout_box *));
 
 	/* While a view transition is shown the boxes it names are painted by its images; with the root named, only its tree is painted (over the white page). */
@@ -329,6 +357,7 @@ paint_build_items(
 		error = layout_stacking_order(tree, &order_vt, &flow_index);
 		if (error != 0) {
 			wb_vector_release(&order_vt);
+			wb_vector_release(&walk.pin_runs);
 			paint_release(list);
 			return error;
 		}
@@ -364,12 +393,17 @@ paint_build_items(
 		list_groups_close(&walk, NULL);
 		wb_vector_release(&order_vt);
 		if (walk.error != 0) {
+			wb_vector_release(&walk.pin_runs);
 			paint_release(list);
 			return walk.error;
 		}
+		list_pin_finish(&walk);
 		list_video_backdrops(list);
 		return 0;
 	}
+
+	/* The items of a page that shows no view transition carry the pins of their boxes (one that is shown is drawn at its own scroll, which its flag says). */
+	walk.pinning = tree->transition == NULL || !tree->transition->show;
 
 	/* The canvas's background image, under everything. */
 	list_canvas_background(&walk, tree);
@@ -379,16 +413,20 @@ paint_build_items(
 	error = layout_stacking_order(tree, &order, &flow_index);
 	if (error != 0) {
 		wb_vector_release(&order);
+		wb_vector_release(&walk.pin_runs);
 		paint_release(list);
 		return error;
 	}
 
 	/* The positioned boxes below the flow, the flow from the root, then the ones above it. */
 	for (index = 0; index < order.count; index++) {
-		if (index == flow_index)
+		if (index == flow_index) {
+			list_pin_set(&walk, 0);
 			list_box(&walk, tree->root, NULL, 0);
+		}
 		layer = *(const struct layout_box **)wb_vector_at(&order, index);
 		clips = list_layer_clips(&walk, layer, 1);
+		list_pin_box(&walk, layer);
 		list_box(&walk, layer, layer, 0);
 		while (clips > 0) {
 			list_unclip(&walk);
@@ -397,13 +435,19 @@ paint_build_items(
 	}
 
 	/* The flow is last when no box is above it. */
-	if (flow_index == order.count)
+	if (flow_index == order.count) {
+		list_pin_set(&walk, 0);
 		list_box(&walk, tree->root, NULL, 0);
+	}
 	wb_vector_release(&order);
 	if (walk.error != 0) {
+		wb_vector_release(&walk.pin_runs);
 		paint_release(list);
 		return walk.error;
 	}
+
+	/* The items of each run of boxes get the pin of the run. */
+	list_pin_finish(&walk);
 
 	/* The videos a backdrop filter reaches are not left to a layer. */
 	list_video_backdrops(list);
@@ -668,18 +712,49 @@ paint_clips_init(
 }
 
 /*
- * Gives the scroll one item of a list is drawn at: the drawing's scroll
- * for the whole list (a list without pins moves every item alike).
+ * Gives the scroll one item of a list is drawn at: the drawing's scroll,
+ * less how far the item's pin moves its box at the pin scroll beyond what
+ * the list was painted with (an item without a pin is at the drawing's
+ * scroll).
  */
 layout_unit
 paint_item_scroll(
 	const struct paint_scroll *scroll,
 	const struct paint_item *item)
 {
-	UNUSED_PARAMETER(item);
+	const struct layout_pin *pin;
+	layout_unit shift;
 
-	/* Every item is at the one scroll. */
-	return scroll->scroll_y;
+	/* An item no pin holds is at the drawing's scroll. */
+	if (scroll->pins == NULL || item->pin == 0 || item->pin >= scroll->pin_count)
+		return scroll->scroll_y;
+	pin = &scroll->pins[item->pin];
+	if (pin->kind == LAYOUT_PIN_NONE)
+		return scroll->scroll_y;
+
+	/* The box's move at this scroll less the move it was painted with. */
+	shift = layout_pin_shift(pin, scroll->pin_scroll);
+	return scroll->scroll_y - (shift - pin->baked);
+}
+
+/*
+ * Gives the items of a list from an index on the pin of a box (0: none), for
+ * the items added to a painted list (a focus ring, a caret).
+ */
+void
+paint_pin_items(
+	struct paint_list *list,
+	size_t first,
+	uint32_t pin)
+{
+	struct paint_item *item;
+	size_t index;
+
+	/* Every item added since the index. */
+	for (index = first; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		item->pin = pin;
+	}
 }
 
 /*
@@ -1810,6 +1885,8 @@ list_replaced(
  * the content box, over the canvas color the frame's document gave.  An
  * inline or inline-block <iframe> comes here from list_replaced, any other
  * display (block, float, positioned, a flex or grid item) from list_box_own.
+ * The items copied in carry the pins of the frame's own boxes, which mean
+ * nothing here: the walk gives them the pin of the box that holds the frame.
  */
 static void
 list_frame(
@@ -4077,12 +4154,109 @@ list_layer_clips(
 			around[count++] = walk_up;
 	}
 
-	/* The clips, the outermost first. */
-	for (clips = count; push && clips > 0; clips--)
+	/* The clips, the outermost first, each moved as the box of the clip is. */
+	for (clips = count; push && clips > 0; clips--) {
+		list_pin_box(walk, around[clips - 1]);
 		list_clip(walk, around[clips - 1]);
+	}
 
 	/* Reports how many there are. */
 	return count;
+}
+
+/*
+ * Starts a run of items that have one pin: the items added from now on,
+ * until the next run, are painted for the boxes that pin holds.  Only a
+ * walk that gives pins does (the runs are told to the items when it ends).
+ */
+static void
+list_pin_set(
+	struct list_walk *walk,
+	uint32_t pin)
+{
+	struct list_pin_run run;
+	int error;
+
+	/* A walk that gives no pins, or the pin the run has already. */
+	if (!walk->pinning || walk->source == NULL || pin == walk->pin_now)
+		return;
+
+	/* The run starts at the next item. */
+	run.first = walk->list->items.count;
+	run.pin = pin;
+	error = wb_vector_push(&walk->pin_runs, &run);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	walk->pin_now = pin;
+}
+
+/* Starts the run of the pin that moves a box (list_pin_set), for a walk that has the tree the box is in. */
+static void
+list_pin_box(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	uint32_t pin;
+
+	/* The tree is read only for a walk that gives pins. */
+	if (!walk->pinning || walk->source == NULL)
+		return;
+	pin = layout_pin_of(walk->source, box);
+	list_pin_set(walk, pin);
+}
+
+/*
+ * Ends a walk's pins: each item gets the pin of the run it is in (the items
+ * before the first run, none), and the runs are let go.  A walk that gives no
+ * pins leaves its items without any (those a frame's list carried in, which
+ * name the frame's own boxes, are cleared).
+ */
+static void
+list_pin_finish(
+	struct list_walk *walk)
+{
+	struct list_pin_run *run;
+	struct paint_item *item;
+	size_t end;
+	size_t index;
+	size_t item_index;
+	size_t at;
+
+	/* Without pins every item has none. */
+	if (!walk->pinning) {
+		paint_pin_items(walk->list, 0, 0);
+		wb_vector_release(&walk->pin_runs);
+		return;
+	}
+
+	/* The items before the first run have none. */
+	end = walk->list->items.count;
+	at = end;
+	if (walk->pin_runs.count != 0) {
+		run = wb_vector_at(&walk->pin_runs, 0);
+		at = run->first;
+	}
+	for (index = 0; index < at && index < end; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		item->pin = 0;
+	}
+
+	/* Each run, up to the start of the next. */
+	for (index = 0; index < walk->pin_runs.count; index++) {
+		run = wb_vector_at(&walk->pin_runs, index);
+		at = end;
+		if (index + 1U < walk->pin_runs.count)
+			at = ((const struct list_pin_run *)wb_vector_at(&walk->pin_runs, index + 1U))->first;
+		if (at > end)
+			at = end;
+		for (item_index = run->first; item_index < at; item_index++) {
+			item = wb_vector_at(&walk->list->items, item_index);
+			item->pin = run->pin;
+		}
+	}
+	wb_vector_release(&walk->pin_runs);
 }
 
 /*
@@ -4176,6 +4350,9 @@ list_vt_paint(
 	int error;
 
 	sub = *walk;
+
+	/* The copy shares the walk's runs; it gives no pins (its items are in the viewport's coordinates while a transition is shown). */
+	sub.pinning = 0;
 	sub.vt_hide = 1;
 	sub.vt_capturing = 1;
 	sub.vt_capture = capture;
