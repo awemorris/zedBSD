@@ -173,6 +173,13 @@ int view_front_frame(struct browser_view *view);
 int view_front_script_busy(const struct browser_view *view, uint32_t *task, uint32_t *milliseconds);
 int view_front_stop_script(struct browser_view *view, uint32_t task);
 
+/* Whether an input of the person waits for the page, and how long the oldest has waited, from any thread (front.c). */
+int view_front_input_waiting(const struct browser_view *view, uint32_t *milliseconds);
+
+/* A unit of work of the view's script thread (a task of its own, in its agent), for the callers that know the view only (front.c). */
+void *view_front_unit_begin(struct browser_view *view, int weak);
+void view_front_unit_end(void *unit);
+
 /* The program's getters, from the published state (front.c). */
 const struct view_snapshot *view_front_snapshot(const struct browser_view *view);
 

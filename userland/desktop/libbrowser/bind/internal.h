@@ -933,6 +933,8 @@ int bind_event_create(struct bind_window *window, int interface, struct vm_strin
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_click(struct bind_window *window, struct dom_element *element);
 int bind_dispatch(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
+void *bind_unit_begin(struct bind_window *window, int weak);
+void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);

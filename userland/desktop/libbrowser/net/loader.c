@@ -386,6 +386,7 @@ struct net_loader {
 };
 
 static uint64_t loader_clock(void);
+static int loader_client_dispatch(struct net_loader_client *client, uint64_t deadline, net_loader_unit_begin begin, net_loader_unit_end end, void *context);
 static void loader_poke(struct net_loader *loader);
 static void loader_release(struct net_loader *loader);
 static void loader_free_queue(struct net_request *queue);
@@ -1239,6 +1240,26 @@ net_loader_dispatch_until(
 }
 
 /*
+ * Does what net_loader_dispatch_until does, with each callback between a
+ * call of begin and a call of end (the caller's unit of work; the pointer
+ * begin returned is what end takes).
+ */
+int
+net_loader_dispatch_until_units(
+	struct net_loader *loader,
+	uint64_t deadline,
+	net_loader_unit_begin begin,
+	net_loader_unit_end end,
+	void *context)
+{
+	int left;
+
+	/* The own client's dispatch, with the units. */
+	left = loader_client_dispatch(&loader->own, deadline, begin, end, context);
+	return left;
+}
+
+/*
  * Does a client's dispatch, from its thread, until a deadline, as
  * net_loader_dispatch_until does.  A request aborted (by any thread) is
  * let go without its callback.
@@ -1248,64 +1269,11 @@ net_loader_client_dispatch_until(
 	struct net_loader_client *client,
 	uint64_t deadline)
 {
-	struct net_loader *loader;
-	struct net_request *taken;
-	struct net_request *request;
-	struct net_request *last;
-	uint64_t now;
+	int left;
 
-	/* The ended requests, all of them, each with whether it was aborted, and the client is told of the next news again. */
-	loader = client->loader;
-	wb_mutex_lock(&loader->lock);
-
-	taken = client->completed;
-	client->completed = NULL;
-	client->completed_last = NULL;
-	client->notified = 0;
-	for (request = taken; request != NULL; request = request->queue_next)
-		request->aborted = request->asked_cancel;
-
-	wb_mutex_unlock(&loader->lock);
-
-	/* Each request in turn: its callback, then it goes. */
-	while (taken != NULL) {
-		request = taken;
-		taken = request->queue_next;
-
-		/* One cancelled or aborted meanwhile, even by an earlier callback, only goes (an abort still counted). */
-		if (!request->dropped && !request->aborted) {
-			request->delivered = 1;
-			client->pending--;
-			if (request->done != NULL)
-				request->done(request->context, request);
-		} else if (!request->dropped) {
-			client->pending--;
-		}
-
-		/* The request is freed. */
-		loader_forget(request);
-		loader_free(request);
-
-		/* Past the deadline the rest wait. */
-		now = wb_os_monotonic_ns();
-		if (taken != NULL && now >= deadline)
-			break;
-	}
-
-	/* Nothing left. */
-	if (taken == NULL)
-		return 0;
-
-	/* The rest go back before any that ended meanwhile. */
-	for (last = taken; last->queue_next != NULL; last = last->queue_next)
-		;
-	wb_mutex_lock(&loader->lock);
-	last->queue_next = client->completed;
-	if (client->completed == NULL)
-		client->completed_last = last;
-	client->completed = taken;
-	wb_mutex_unlock(&loader->lock);
-	return 1;
+	/* No units. */
+	left = loader_client_dispatch(client, deadline, NULL, NULL, NULL);
+	return left;
 }
 
 /*
@@ -3509,4 +3477,79 @@ loader_cache_free(
 	wb_buffer_release(&entry->body);
 	wb_buffer_release(&entry->etag);
 	free(entry);
+}
+
+/* Does a client's dispatch (net_loader_client_dispatch_until), each callback between the units begin and end make, when given. */
+static int
+loader_client_dispatch(
+	struct net_loader_client *client,
+	uint64_t deadline,
+	net_loader_unit_begin begin,
+	net_loader_unit_end end,
+	void *context)
+{
+	struct net_loader *loader;
+	struct net_request *taken;
+	struct net_request *request;
+	struct net_request *last;
+	void *unit;
+	uint64_t now;
+
+	/* The ended requests, all of them, each with whether it was aborted, and the client is told of the next news again. */
+	loader = client->loader;
+	wb_mutex_lock(&loader->lock);
+
+	taken = client->completed;
+	client->completed = NULL;
+	client->completed_last = NULL;
+	client->notified = 0;
+	for (request = taken; request != NULL; request = request->queue_next)
+		request->aborted = request->asked_cancel;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* Each request in turn: its callback, then it goes. */
+	while (taken != NULL) {
+		request = taken;
+		taken = request->queue_next;
+
+		/* One cancelled or aborted meanwhile, even by an earlier callback, only goes (an abort still counted). */
+		if (!request->dropped && !request->aborted) {
+			request->delivered = 1;
+			client->pending--;
+			unit = NULL;
+			if (begin != NULL)
+				unit = begin(context);
+			if (request->done != NULL)
+				request->done(request->context, request);
+			if (end != NULL)
+				end(context, unit);
+		} else if (!request->dropped) {
+			client->pending--;
+		}
+
+		/* The request is freed. */
+		loader_forget(request);
+		loader_free(request);
+
+		/* Past the deadline the rest wait. */
+		now = wb_os_monotonic_ns();
+		if (taken != NULL && now >= deadline)
+			break;
+	}
+
+	/* Nothing left. */
+	if (taken == NULL)
+		return 0;
+
+	/* The rest go back before any that ended meanwhile. */
+	for (last = taken; last->queue_next != NULL; last = last->queue_next)
+		;
+	wb_mutex_lock(&loader->lock);
+	last->queue_next = client->completed;
+	if (client->completed == NULL)
+		client->completed_last = last;
+	client->completed = taken;
+	wb_mutex_unlock(&loader->lock);
+	return 1;
 }

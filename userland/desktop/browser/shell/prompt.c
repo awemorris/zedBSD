@@ -90,7 +90,7 @@ enum prompt_choice {
 };
 
 static void prompt_show(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, uint32_t milliseconds,
-    uint64_t now_ms);
+    uint32_t waited, uint64_t now_ms);
 static void prompt_hide(struct shell_prompt *prompt, struct shell_render *render, const char *reason);
 static void prompt_answer(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, enum prompt_choice choice);
 static void prompt_compose(struct shell_prompt *prompt);
@@ -166,10 +166,11 @@ shell_prompt_open(
 }
 
 /*
- * Looks at the page's running task, on the window's thread: shows the
- * question when the task has run long enough, takes it away when the task
- * ended, and draws a card whose buttons still move.  Returns in how many
- * milliseconds to look again (-1: no need).
+ * Looks at the page's running task and at the input that waits for it, on
+ * the window's thread: shows the question when the task has run long
+ * enough while an input waits unanswered, takes it away when the task
+ * ended or the input was answered, and draws a card whose buttons still
+ * move.  Returns in how many milliseconds to look again (-1: no need).
  */
 int
 shell_prompt_round(
@@ -181,24 +182,29 @@ shell_prompt_round(
 	enum shell_unresponsive_change change;
 	enum prompt_choice choice;
 	uint32_t milliseconds;
+	uint32_t waited;
 	uint32_t task;
 	int timeout;
+	int waiting;
 	int busy;
 
 	/* A question that cannot be drawn is never asked. */
 	if (prompt->ui == NULL)
 		return -1;
 
-	/* The task that runs now, and what the rule makes of it. */
+	/* The task that runs now and the input that waits for the page, and what the rule makes of them. */
 	busy = browser_view_script_busy(view, &task, &milliseconds);
-	change = shell_unresponsive_step(&prompt->rule, busy, task, milliseconds, &timeout);
+	waiting = browser_view_input_waiting(view, &waited);
+	change = shell_unresponsive_step(&prompt->rule, busy, task, milliseconds, waiting, &timeout);
 	if (change == SHELL_UNRESPONSIVE_HIDE)
 		prompt_hide(prompt, render, "ended");
+	if (change == SHELL_UNRESPONSIVE_HIDE_INPUT)
+		prompt_hide(prompt, render, "input-answered");
 	if (change == SHELL_UNRESPONSIVE_SHOW) {
 		if (prompt->shown)
 			prompt_hide(prompt, render, "ended");
 		prompt->task = task;
-		prompt_show(prompt, view, render, milliseconds, now_ms);
+		prompt_show(prompt, view, render, milliseconds, waited, now_ms);
 	}
 
 	/* A card whose buttons still move (their light), drawn again soon. */
@@ -387,10 +393,12 @@ prompt_show(
 	struct browser_view *view,
 	struct shell_render *render,
 	uint32_t milliseconds,
+	uint32_t waited,
 	uint64_t now_ms)
 {
 	/* The page's name and the seconds, worded, and the card laid out. */
 	prompt->seconds = milliseconds / 1000U;
+	prompt->input_ms = waited;
 	prompt_name(view, prompt->name, sizeof(prompt->name));
 	prompt_compose(prompt);
 	prompt_layout(prompt);
@@ -401,8 +409,8 @@ prompt_show(
 	(void)prompt_draw(prompt, render, now_ms);
 
 	/* The line the tests read: the card and its buttons in the window. */
-	printf("ZBROWSER PROMPT shown task=%u seconds=%u x=%d y=%d width=%d height=%d wait=%d,%d,%d,%d stop=%d,%d,%d,%d\n",
-	    (unsigned)prompt->task, (unsigned)prompt->seconds, prompt->x, prompt->y, prompt->width, prompt->height,
+	printf("ZBROWSER PROMPT shown task=%u seconds=%u input_ms=%u x=%d y=%d width=%d height=%d wait=%d,%d,%d,%d stop=%d,%d,%d,%d\n",
+	    (unsigned)prompt->task, (unsigned)prompt->seconds, (unsigned)prompt->input_ms, prompt->x, prompt->y, prompt->width, prompt->height,
 	    prompt->x + prompt->wait.x, prompt->y + prompt->wait.y, prompt->wait.width, prompt->wait.height,
 	    prompt->x + prompt->stop.x, prompt->y + prompt->stop.y, prompt->stop.width, prompt->stop.height);
 	fflush(stdout);

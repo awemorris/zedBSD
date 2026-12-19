@@ -8,13 +8,17 @@
 /*
  * When to ask about a page that does not respond (unresponsive.c): the
  * rule alone, over what the view tells of its running task
- * (browser_view_script_busy), with nothing of the window, so that a host
+ * (browser_view_script_busy) and of the input that waits for the page
+ * (browser_view_input_waiting), with nothing of the window, so that a host
  * test runs it on a clock of its own.
  *
- * A task that runs SHELL_UNRESPONSIVE_MS is asked about once; after the
- * user waits (or stops it and it goes on), the same task is asked about
- * again when it ran SHELL_UNRESPONSIVE_MS more; a task that ends takes its
- * question away; another task starts the count again.
+ * A task that has run SHELL_UNRESPONSIVE_MS is asked about once, but only
+ * while an input of the person waits for the page unanswered (a long task
+ * nobody waits for is no unresponsive page); the question goes when the
+ * input has been answered, and comes back when another waits and the task
+ * still runs.  After the user waits (or stops it and it goes on), the same
+ * task is asked about again when it ran SHELL_UNRESPONSIVE_MS more; a task
+ * that ends takes its question away; another task starts the count again.
  */
 
 #ifndef KEILAND_BROWSER_SHELL_UNRESPONSIVE_H
@@ -28,11 +32,16 @@
 /* How often a question shown looks whether its task ended, in milliseconds. */
 #define SHELL_UNRESPONSIVE_POLL_MS	250U
 
-/* What a step changed: nothing, the question to show (again, for another task), or to take away. */
+/*
+ * What a step changed: nothing, the question to show (again, for another
+ * task), or to take away (because its task ended, or because the input it
+ * was asked for has been answered).
+ */
 enum shell_unresponsive_change {
 	SHELL_UNRESPONSIVE_NONE,
 	SHELL_UNRESPONSIVE_SHOW,
-	SHELL_UNRESPONSIVE_HIDE
+	SHELL_UNRESPONSIVE_HIDE,
+	SHELL_UNRESPONSIVE_HIDE_INPUT
 };
 
 /*
@@ -47,7 +56,7 @@ struct shell_unresponsive {
 
 void shell_unresponsive_init(struct shell_unresponsive *rule);
 enum shell_unresponsive_change shell_unresponsive_step(struct shell_unresponsive *rule, int busy, uint32_t task,
-    uint32_t milliseconds, int *timeout);
+    uint32_t milliseconds, int waiting, int *timeout);
 void shell_unresponsive_answer(struct shell_unresponsive *rule, uint32_t milliseconds);
 
 #endif

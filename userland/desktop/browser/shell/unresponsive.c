@@ -27,11 +27,13 @@ shell_unresponsive_init(
 
 /*
  * Takes what the view tells now: whether a task runs (busy), its number
- * and how long it has run.  Reports what the question does, and gives in
- * *timeout when to look again, in milliseconds: when the task watched is
- * due, soon while a question shows (its task may end), and otherwise a
- * whole SHELL_UNRESPONSIVE_MS (a task that begins after this look is due
- * no sooner).
+ * and how long it has run, and whether an input of the person waits for
+ * the page unanswered (waiting).  Reports what the question does, and
+ * gives in *timeout when to look again, in milliseconds: when the task
+ * watched is due, soon while a question shows (its task may end, its input
+ * may be answered) or while a task that is due waits for an input, and
+ * otherwise a whole SHELL_UNRESPONSIVE_MS (a task that begins after this
+ * look is due no sooner).
  */
 enum shell_unresponsive_change
 shell_unresponsive_step(
@@ -39,6 +41,7 @@ shell_unresponsive_step(
 	int busy,
 	uint32_t task,
 	uint32_t milliseconds,
+	int waiting,
 	int *timeout)
 {
 	enum shell_unresponsive_change change;
@@ -59,8 +62,14 @@ shell_unresponsive_step(
 		rule->shown = 0;
 	}
 
-	/* The task watched has run long enough: its question. */
-	if (task != 0U && !rule->shown && milliseconds >= rule->due_ms) {
+	/* The input the question was asked for has been answered: the question goes, the task still counting. */
+	if (rule->shown && !waiting) {
+		rule->shown = 0;
+		change = SHELL_UNRESPONSIVE_HIDE_INPUT;
+	}
+
+	/* The task watched has run long enough, and an input waits for the page: its question. */
+	if (task != 0U && !rule->shown && milliseconds >= rule->due_ms && waiting) {
 		rule->shown = 1;
 		change = SHELL_UNRESPONSIVE_SHOW;
 	}
@@ -69,6 +78,8 @@ shell_unresponsive_step(
 	if (task == 0U) {
 		*timeout = (int)SHELL_UNRESPONSIVE_MS;
 	} else if (rule->shown) {
+		*timeout = (int)SHELL_UNRESPONSIVE_POLL_MS;
+	} else if (milliseconds >= rule->due_ms) {
 		*timeout = (int)SHELL_UNRESPONSIVE_POLL_MS;
 	} else {
 		*timeout = (int)(rule->due_ms - milliseconds);
