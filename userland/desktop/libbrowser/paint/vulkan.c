@@ -1370,7 +1370,7 @@ gpu_stage(
 	return 0;
 }
 
-/* Stages a video: a hole where a layer shows it, a black rectangle where none does. */
+/* Stages a video: a hole where a layer shows it, the picture the CPU holds where there is one, a black rectangle where none does. */
 static int
 gpu_stage_video(
 	struct paint_gpu *gpu,
@@ -1380,8 +1380,10 @@ gpu_stage_video(
 	const struct paint_clip *clip,
 	struct paint_video_state *video)
 {
+	const struct img_bitmap *picture;
 	struct gpu_instance instance;
 	struct paint_item black;
+	struct paint_item shown;
 	size_t index;
 	int first_x;
 	int first_y;
@@ -1389,8 +1391,15 @@ gpu_stage_video(
 	int last_y;
 	int error;
 
-	/* No layer: the video's rectangle in black. */
+	/* No layer: the picture the CPU holds as an image, or the video's rectangle in black. */
 	if (!paint_video_hole(item, scroll_y, clip, video, &first_x, &first_y, &last_x, &last_y)) {
+		picture = paint_video_picture(item, scroll_y, video);
+		if (picture != NULL) {
+			shown = *item;
+			shown.kind = PAINT_IMAGE;
+			shown.image = picture;
+			return gpu_stage_image(gpu, &shown, scroll_y, extent, clip);
+		}
 		black = *item;
 		black.kind = PAINT_RECT;
 		black.color = 0xff000000U;

@@ -2861,6 +2861,11 @@ browser_view_stats(
 		view_stats_put(stats, "video.gpu.hold.count", video_counts.gpu_hold);
 		view_stats_put(stats, "video.gpu.waits.count", video_counts.gpu_waits);
 		view_stats_put(stats, "video.gpu.readback.count", video_counts.gpu_readback);
+		view_stats_put(stats, "video.presented.count", video_counts.presented);
+		view_stats_put(stats, "video.unwanted.count", video_counts.unwanted);
+		view_stats_put(stats, "video.cpu.posted.count", video_counts.cpu_posted);
+		view_stats_put(stats, "video.cpu.replaced.count", video_counts.cpu_replaced);
+		view_stats_put(stats, "video.cpu.scaled.count", video_counts.cpu_scaled);
 	}
 
 	/* The engines' counters (the whole process's): the pictures taken more than 100 ms late, and the waits for sound and for picture with their time. */

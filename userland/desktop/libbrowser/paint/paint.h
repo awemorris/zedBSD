@@ -219,6 +219,12 @@ struct paint_video_layer {
  * hole painted is added to layers, up to capacity of them (an item that
  * does not fit is painted black), and count is how many were.  A drawing
  * given no state paints every video black.
+ *
+ * picture (when set) gives the picture a layer shows that the CPU holds,
+ * scaled to a size in pixels (NULL for none: the layer has no such picture
+ * or it could not be scaled).  A video item whose layer has no hole in the
+ * drawing is painted as an image of it; the bitmap it returns lives until
+ * the drawing ends (and is read by the drawing's thread only).
  */
 struct paint_video_state {
 	const uint32_t *ready;
@@ -226,6 +232,8 @@ struct paint_video_state {
 	struct paint_video_layer *layers;
 	size_t capacity;
 	size_t count;
+	const struct img_bitmap *(*picture)(void *context, uint32_t layer, int width, int height);
+	void *picture_context;
 };
 
 /*
@@ -326,6 +334,7 @@ void paint_bitmap_release(struct paint_bitmap *bitmap);
 int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
+const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);
 

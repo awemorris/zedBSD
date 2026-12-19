@@ -124,9 +124,12 @@ presenter_run(
 /*
  * Hands a picture the presenter took on, by the engine's route.  A picture
  * the GPU holds on the layer route is posted to the layer; one that cannot
- * be shown there is given back and counted as refused.  A picture on a
- * route that does not want it is given back and counted as unwanted: the
- * CPU route has no place to put a picture yet.
+ * be shown there is given back and counted as refused.  A picture in the
+ * CPU's memory is left for the drawing thread, which scales it when it
+ * draws (the board's slot of the layer), and the program is asked to draw.
+ * A picture that has nowhere to go (the GPU's picture on the CPU route,
+ * which cannot be scaled, or a layer the board has no room for or that
+ * ended) is given back and counted as unwanted.
  */
 static void
 presenter_deliver(
@@ -150,7 +153,15 @@ presenter_deliver(
 		return;
 	}
 
-	/* Anything else has nowhere to go yet. */
+	/* A picture in the CPU's memory is the drawing thread's to scale and draw. */
+	if (media_frame_gpu(frame, &described) != 0) {
+		if (view_video_cpu_post(video, work->layer, frame) == 0) {
+			view_video_count(video, VIEW_VIDEO_COUNT_PRESENTED);
+			return;
+		}
+	}
+
+	/* Anything else has nowhere to go. */
 	media_frame_free(&frame);
 	view_video_count(video, VIEW_VIDEO_COUNT_UNWANTED);
 }
