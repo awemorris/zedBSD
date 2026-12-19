@@ -123,18 +123,29 @@ struct environment_performance_list {
 	struct wb_vector entries;
 };
 
-/* An IntersectionObserver or ResizeObserver: its callback and which of the two it is (1 or 2); it watches nothing after its initial report. */
+/*
+ * An IntersectionObserver or ResizeObserver: its callback, its object, which of the two it is (1 or 2), the targets
+ * that wait for their first report, and (an IntersectionObserver) the entries that wait for their task.  It watches
+ * nothing after the first report.  The window lists it while something waits.
+ */
 struct environment_layout_observer {
 	struct vm_cell cell;
 	vm_value callback;
+	struct vm_object *wrapper;
+	struct wb_vector targets;
+	struct wb_vector records;
+	uint64_t sequence;
 	int type;
+	int listed;
 };
 
 static void environment_layout_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int environment_intersection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_resize_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_observe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_layout_unobserve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_disconnect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void environment_layout_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int environment_layout_take_records(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void environment_performance_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void environment_performance_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -325,7 +336,7 @@ static const struct vm_native_operations environment_performance_list_native = {
 
 /* Layout observers keep their callback through this payload of their object. */
 static const struct vm_cell_type environment_layout_observer_type = {
-	"layout-observer", environment_layout_observer_trace, NULL
+	"layout-observer", environment_layout_observer_trace, environment_layout_observer_finalize
 };
 
 /* Only the object a layout observer's constructor made carries this operation identity. */
@@ -333,19 +344,19 @@ static const struct vm_native_operations environment_layout_observer_native = {
 	NULL, NULL, NULL, NULL, NULL
 };
 
-/* IntersectionObserver reports the target once on observe; unobserve and disconnect have nothing to stop. */
+/* IntersectionObserver reports the target once, in the rendering update after observe; unobserve and disconnect stop what has not been reported. */
 static const struct bind_operation environment_intersection_operations[] = {
 	{ "observe", 1, environment_layout_observe },
-	{ "unobserve", 1, environment_layout_disconnect },
+	{ "unobserve", 1, environment_layout_unobserve },
 	{ "disconnect", 0, environment_layout_disconnect },
 	{ "takeRecords", 0, environment_layout_take_records },
 	{ NULL, 0, NULL }
 };
 
-/* ResizeObserver reports the target once on observe, and has no takeRecords. */
+/* ResizeObserver reports the target once, in the rendering update after observe, and has no takeRecords. */
 static const struct bind_operation environment_resize_operations[] = {
 	{ "observe", 1, environment_layout_observe },
-	{ "unobserve", 1, environment_layout_disconnect },
+	{ "unobserve", 1, environment_layout_unobserve },
 	{ "disconnect", 0, environment_layout_disconnect },
 	{ NULL, 0, NULL }
 };
@@ -520,7 +531,6 @@ static int environment_outer_size(struct vm_realm *realm, vm_value this_value, c
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_observer_entry(struct bind_window *window, vm_value target, int type, vm_value *entry);
-static int environment_observer_deliver(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_observer_rect(struct vm_realm *realm, double x, double y, double width, double height, vm_value *result);
 static int environment_observer_size(struct vm_realm *realm, double width, double height, vm_value *result);
 static int environment_base64_value(uint16_t unit);
@@ -533,8 +543,21 @@ bind_environment_trace(
 	struct vm_heap *heap,
 	struct bind_window *window)
 {
+	struct vm_cell **pending;
+	size_t index;
+
 	/* Observers with records or transient registrations to settle belong to the window until the checkpoint. */
 	bind_mutation_trace(heap, window);
+
+	/* The layout observers that wait for a rendering update or for their task, and the task's function. */
+	pending = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++)
+		vm_heap_mark(heap, pending[index]);
+	pending = window->layout_serving.items;
+	for (index = 0; index < window->layout_serving.count; index++)
+		vm_heap_mark(heap, pending[index]);
+	if (window->intersection_notify != NULL)
+		vm_heap_mark(heap, window->intersection_notify);
 
 	/* Succeeded: every pending observer's references are visible. */
 	return;
@@ -547,8 +570,26 @@ void
 bind_environment_disconnect(
 	struct bind_window *window)
 {
+	struct environment_layout_observer *observer;
+	struct vm_cell **pending;
+	size_t index;
+
 	/* Saved observer objects can still inspect or change their backend later, but nothing waits for delivery. */
 	bind_mutation_disconnect(window);
+
+	/* The layout observers lose what they wait for, and no rendering update or task is asked for. */
+	pending = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (struct environment_layout_observer *)pending[index];
+		wb_vector_clear(&observer->targets);
+		wb_vector_clear(&observer->records);
+		observer->listed = 0;
+	}
+	wb_vector_clear(&window->layout_pending);
+	wb_vector_clear(&window->layout_serving);
+	wb_vector_clear(&window->frame_callbacks);
+	window->rendering_requested = 0;
+	window->intersection_task_queued = 0;
 
 	/* Succeeded: there are no pending records to deliver. */
 	return;
@@ -3321,6 +3362,9 @@ bind_environment_release(
 
 	/* The window's list of observers waiting for a checkpoint is C storage; the observers are not read. */
 	bind_mutation_release(window);
+	wb_vector_release(&window->layout_pending);
+	wb_vector_release(&window->layout_serving);
+	wb_vector_release(&window->frame_callbacks);
 }
 
 /*
@@ -3382,87 +3426,50 @@ bind_environment_children_mutation(
 	return 0;
 }
 
-/*
- * Queues an observer's callback as a microtask that calls it as the
- * observers' callbacks are called: with the records or entries and the
- * observer, and the observer as this.
- */
-int
-bind_observer_job(
-	struct vm_realm *realm,
-	vm_value callback,
-	vm_value observer,
-	vm_value argument)
-{
-	struct vm_function *deliver;
-	vm_value pair[2];
-	vm_value data;
-	int status;
-
-	/* The callback and the observer, kept by the job's function. */
-	pair[0] = callback;
-	pair[1] = observer;
-	status = js_builtin_array(realm, pair, 2, &data);
-	if (status != 0)
-		return status;
-	status = js_builtin_function(realm, "deliver", 1, environment_observer_deliver, NULL, &deliver);
-	if (status != 0)
-		return status;
-	deliver->data = data;
-
-	/* The job, with the records or entries. */
-	status = vm_enqueue_job(realm, vm_value_cell(deliver), argument);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the callback is queued. */
-	return 0;
-}
-
-/* Calls an observer's callback from its queued job (environment_observer_job): callback(argument, observer). */
-static int
-environment_observer_deliver(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct vm_function *callee;
-	struct vm_object *data;
-	vm_value arguments[2];
-	int status;
-
-	UNUSED_PARAMETER(this_value);
-
-	/* The callback and the observer the job keeps. */
-	callee = js_builtin_callee(realm);
-	data = (struct vm_object *)vm_value_as_cell(callee->data);
-	arguments[0] = js_argument(args, count, 0);
-	arguments[1] = data->elements[1];
-
-	/* The call; what it throws goes to the checkpoint's report. */
-	status = vm_call(realm, data->elements[0], data->elements[1], arguments, 2, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the callback ran. */
-	return 0;
-}
-
-/* Marks the callback of a layout observer. */
+/* Marks everything a layout observer keeps: its callback, its object, the targets and entries it waits to report. */
 static void
 environment_layout_observer_trace(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
 	struct environment_layout_observer *observer;
+	vm_value *items;
+	size_t index;
 
-	/* The callback is run later, so the observer keeps it. */
+	/* The callback is run later, so the observer keeps it, and the object it is called on. */
 	observer = (struct environment_layout_observer *)cell;
 	vm_heap_mark_value(heap, observer->callback);
+	if (observer->wrapper != NULL)
+		vm_heap_mark(heap, &observer->wrapper->cell);
 
-	/* Succeeded: the observer's callback is reachable. */
+	/* The targets wait for the rendering update, the entries for the task that delivers them. */
+	items = observer->targets.items;
+	for (index = 0; index < observer->targets.count; index++)
+		vm_heap_mark_value(heap, items[index]);
+	items = observer->records.items;
+	for (index = 0; index < observer->records.count; index++)
+		vm_heap_mark_value(heap, items[index]);
+
+	/* Succeeded: the observer's graph is reachable. */
+	return;
+}
+
+/* Frees the C storage of a layout observer. */
+static void
+environment_layout_observer_finalize(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct environment_layout_observer *observer;
+
+	UNUSED_PARAMETER(heap);
+
+	/* No other cell is read. */
+	observer = (struct environment_layout_observer *)cell;
+	wb_vector_release(&observer->targets);
+	wb_vector_release(&observer->records);
+
+	/* Succeeded: the observer's storage is released. */
 	return;
 }
 
@@ -3509,6 +3516,7 @@ environment_layout_construct(
 	vm_value *result)
 {
 	struct environment_layout_observer *observer;
+	struct bind_window *window;
 	struct vm_object *prototype;
 	struct vm_object *wrapper;
 	struct vm_cell *roots[3];
@@ -3535,22 +3543,27 @@ environment_layout_construct(
 	}
 
 	/* The object is an instance of the interface, or of the subclass that was constructed. */
+	window = bind_window_of(realm);
 	if (status == 0) {
 		do {
 			roots[0] = vm_value_as_cell(callback);
-			status = vm_construct_prototype(realm, realm->new_target, bind_window_of(realm)->prototypes[index], &prototype);
+			status = vm_construct_prototype(realm, realm->new_target, window->prototypes[index], &prototype);
 			if (status != 0)
 				break;
 			roots[1] = &prototype->cell;
 
-			/* The payload that keeps the callback. */
+			/* The payload that keeps the callback and what waits to be reported. */
 			observer = vm_heap_alloc(realm->heap, &environment_layout_observer_type, sizeof(*observer));
 			if (observer == NULL) {
 				status = ENOMEM;
 				break;
 			}
+			wb_vector_init(&observer->targets, sizeof(vm_value));
+			wb_vector_init(&observer->records, sizeof(vm_value));
 			observer->callback = callback;
 			observer->type = type;
+			observer->sequence = window->layout_sequence;
+			window->layout_sequence++;
 			roots[2] = &observer->cell;
 
 			/* The object the script holds. */
@@ -3562,6 +3575,7 @@ environment_layout_construct(
 			wrapper->kind = VM_KIND_PLATFORM;
 			wrapper->internal = vm_value_cell(observer);
 			wrapper->native_operations = &environment_layout_observer_native;
+			observer->wrapper = wrapper;
 			*result = vm_value_cell(wrapper);
 		} while (0);
 	}
@@ -3624,7 +3638,67 @@ environment_resize_construct(
 	return 0;
 }
 
-/* Queues the initial report of one target, which is all a layout observer reports. */
+/* Finds the position of a node among an observer's targets; the count when it is not one. */
+static size_t
+environment_layout_find(
+	const struct environment_layout_observer *observer,
+	const struct dom_node *node)
+{
+	const vm_value *targets;
+	size_t index;
+
+	/* A target is the wrapper of its element. */
+	targets = observer->targets.items;
+	for (index = 0; index < observer->targets.count; index++) {
+		if (bind_node_of(targets[index]) == node)
+			break;
+	}
+
+	/* Succeeded: where it is, or past the end. */
+	return index;
+}
+
+/* Gives an observer's target to the observer's window as an element, or throws the error of one that is not. */
+static int
+environment_layout_element(
+	struct vm_realm *realm,
+	vm_value target,
+	struct dom_node **node)
+{
+	/* Observers only accept elements. */
+	*node = bind_node_of(target);
+	if (*node == NULL || (*node)->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "The observation target is not an Element.");
+
+	/* Succeeded: the element. */
+	return 0;
+}
+
+/* Puts an observer on the window's list of the observers that wait to report (once). */
+static int
+environment_layout_list(
+	struct bind_window *window,
+	struct environment_layout_observer *observer)
+{
+	struct vm_cell *cell;
+	int status;
+
+	/* Listed already. */
+	if (observer->listed)
+		return 0;
+
+	/* The list keeps the observer reachable until it has nothing to report. */
+	cell = &observer->cell;
+	status = wb_vector_push(&window->layout_pending, &cell);
+	if (status != 0)
+		return status;
+	observer->listed = 1;
+
+	/* Succeeded: the observer waits on the list. */
+	return 0;
+}
+
+/* Starts watching a target: its entry is made in the next rendering update, which this asks for. */
 static int
 environment_layout_observe(
 	struct vm_realm *realm,
@@ -3635,9 +3709,8 @@ environment_layout_observe(
 {
 	struct environment_layout_observer *observer;
 	struct bind_window *window;
+	struct dom_node *node;
 	vm_value target;
-	vm_value entry;
-	vm_value entries;
 	int status;
 
 	/* Only a layout observer observes. */
@@ -3646,28 +3719,75 @@ environment_layout_observe(
 	if (status != 0)
 		return status;
 
-	/* The initial entry of the target. */
-	window = bind_window_of(realm);
+	/* Only an element is a target. */
 	target = js_argument(args, count, 0);
-	status = environment_observer_entry(window, target, observer->type, &entry);
+	status = environment_layout_element(realm, target, &node);
 	if (status != 0)
 		return status;
 
-	/* The initial entry is the one argument of the ordinary queued callback. */
-	status = js_builtin_array(realm, &entry, 1, &entries);
+	/* A target the observer has already waits for its report. */
+	window = bind_window_of(realm);
+	if (window->detached)
+		return 0;
+	if (environment_layout_find(observer, node) < observer->targets.count)
+		return 0;
+
+	/* The target waits on the observer, which waits on the window. */
+	status = wb_vector_push(&observer->targets, &target);
+	if (status != 0)
+		return status;
+	status = environment_layout_list(window, observer);
 	if (status != 0)
 		return status;
 
-	/* The callback runs as a microtask, given the entries and the observer (its this too). */
-	status = bind_observer_job(realm, observer->callback, this_value, entries);
-	if (status != 0)
-		return status;
+	/* The rendering update that is running reaches it itself; otherwise the next one is asked for. */
+	if (!window->rendering_active) {
+		status = bind_rendering_request(window);
+		if (status != 0)
+			return status;
+	}
 
-	/* Succeeded: the initial callback is queued. */
+	/* Succeeded: the target is reported in a rendering update. */
 	return 0;
 }
 
-/* Stops watching a target; a layout observer keeps no target, so there is nothing to stop. */
+/* Stops watching a target that has not been reported yet. */
+static int
+environment_layout_unobserve(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	struct dom_node *node;
+	vm_value *targets;
+	size_t position;
+	int status;
+
+	/* Only a layout observer unobserves, and only an element is a target. */
+	*result = VM_VALUE_UNDEFINED;
+	status = environment_layout_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+	status = environment_layout_element(realm, js_argument(args, count, 0), &node);
+	if (status != 0)
+		return status;
+
+	/* The target leaves the ones that wait. */
+	position = environment_layout_find(observer, node);
+	if (position < observer->targets.count) {
+		targets = observer->targets.items;
+		memmove(targets + position, targets + position + 1U, (observer->targets.count - position - 1U) * sizeof(*targets));
+		observer->targets.count--;
+	}
+
+	/* Succeeded: the target is not reported. */
+	return 0;
+}
+
+/* Stops watching every target, and drops the entries that wait for their task. */
 static int
 environment_layout_disconnect(
 	struct vm_realm *realm,
@@ -3688,11 +3808,15 @@ environment_layout_disconnect(
 	if (status != 0)
 		return status;
 
+	/* Nothing it watched is reported. */
+	wb_vector_clear(&observer->targets);
+	wb_vector_clear(&observer->records);
+
 	/* Succeeded: nothing is watched. */
 	return 0;
 }
 
-/* Reports the entries not yet delivered, which a layout observer never has. */
+/* Reports the entries not yet delivered, and forgets them. */
 static int
 environment_layout_take_records(
 	struct vm_realm *realm,
@@ -3712,12 +3836,457 @@ environment_layout_take_records(
 	if (status != 0)
 		return status;
 
-	/* An empty sequence. */
-	status = js_builtin_array(realm, NULL, 0, result);
+	/* The entries leave the observer as one array. */
+	status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, result);
+	if (status != 0)
+		return status;
+	wb_vector_clear(&observer->records);
+
+	/* Succeeded: no entries are waiting. */
+	return 0;
+}
+
+/* Orders the observers of a window by the order they were made in. */
+static int
+environment_layout_compare(
+	const void *left,
+	const void *right)
+{
+	const struct environment_layout_observer *first;
+	const struct environment_layout_observer *second;
+
+	/* The older one first. */
+	first = *(struct environment_layout_observer *const *)left;
+	second = *(struct environment_layout_observer *const *)right;
+	if (first->sequence < second->sequence)
+		return -1;
+	if (first->sequence > second->sequence)
+		return 1;
+	return 0;
+}
+
+/*
+ * Lists in the window's serving list, in the order they were made, the observers of a type (1 or 2) that
+ * wait with targets (by_records 0) or with entries (by_records 1).
+ */
+static int
+environment_layout_collect(
+	struct bind_window *window,
+	int type,
+	int by_records)
+{
+	struct environment_layout_observer *observer;
+	struct vm_cell **pending;
+	size_t waiting;
+	size_t index;
+	int status;
+
+	/* Each listed observer of the type that has something to report. */
+	wb_vector_clear(&window->layout_serving);
+	pending = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (struct environment_layout_observer *)pending[index];
+		if (observer->type != type)
+			continue;
+		waiting = by_records ? observer->records.count : observer->targets.count;
+		if (waiting == 0)
+			continue;
+		status = wb_vector_push(&window->layout_serving, &pending[index]);
+		if (status != 0)
+			return status;
+	}
+
+	/* The older observers are served first. */
+	qsort(window->layout_serving.items, window->layout_serving.count, sizeof(struct vm_cell *), environment_layout_compare);
+
+	/* Succeeded: the observers to serve. */
+	return 0;
+}
+
+/* Takes the observers that have nothing left to report off the window's list. */
+static void
+environment_layout_compact(
+	struct bind_window *window)
+{
+	struct environment_layout_observer *observer;
+	struct vm_cell **pending;
+	size_t index;
+	size_t kept;
+
+	/* An observer with no targets and no entries has nothing to wait for. */
+	pending = window->layout_pending.items;
+	kept = 0;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (struct environment_layout_observer *)pending[index];
+		if (observer->targets.count == 0 && observer->records.count == 0) {
+			observer->listed = 0;
+			continue;
+		}
+		pending[kept] = pending[index];
+		kept++;
+	}
+	window->layout_pending.count = kept;
+
+	/* Succeeded: the list holds the observers that wait. */
+	return;
+}
+
+/* Calls an observer's callback with the entries it holds and the observer (its this too), then runs the microtask checkpoint. */
+static int
+environment_layout_deliver(
+	struct bind_window *window,
+	struct environment_layout_observer *observer)
+{
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	vm_value arguments[2];
+	vm_value array;
+	vm_value ignored;
+	int status;
+
+	/* The entries leave the observer as one array. */
+	realm = window->realm;
+	status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
+	if (status != 0)
+		return status;
+	wb_vector_clear(&observer->records);
+	root = vm_value_as_cell(array);
+	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: no entries are waiting. */
+	/* The callback gets the entries and the observer, which is its this. */
+	arguments[0] = array;
+	arguments[1] = vm_value_cell(observer->wrapper);
+	status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
+	vm_heap_remove_root(realm->heap, &root);
+
+	/* What it throws is reported; a task asked to end leaves without its microtasks. */
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	if (status == VM_TERMINATED)
+		bind_window_terminated(window);
+	if (status != 0)
+		return status;
+
+	/* The microtasks the callback queued. */
+	status = bind_checkpoint(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the callback has run. */
+	return 0;
+}
+
+/* Counts the ancestors of a node. */
+static size_t
+environment_layout_depth(
+	const struct dom_node *node)
+{
+	size_t depth;
+
+	/* One for each parent up to the root. */
+	depth = 0;
+	while (node->parent != NULL) {
+		depth++;
+		node = node->parent;
+	}
+
+	/* Succeeded: the depth. */
+	return depth;
+}
+
+/*
+ * Reports the ResizeObservers' targets: each observer's callback gets the targets deeper than the ones
+ * the pass before delivered, and what is left is reported in the next rendering update.
+ */
+static int
+environment_resize_broadcast(
+	struct bind_window *window)
+{
+	struct environment_layout_observer *observer;
+	struct vm_cell **serving;
+	vm_value *targets;
+	vm_value entry;
+	size_t shallowest;
+	size_t lowest;
+	size_t depth;
+	size_t index;
+	size_t target;
+	size_t kept;
+	int limited;
+	int delivered;
+	int skipped;
+	int status;
+
+	/* Each pass delivers only what is deeper than the shallowest target of the pass before. */
+	shallowest = 0;
+	limited = 0;
+	for (;;) {
+		status = environment_layout_collect(window, 2, 0);
+		if (status != 0)
+			return status;
+		delivered = 0;
+		lowest = 0;
+		for (index = 0; index < window->layout_serving.count; index++) {
+			if (window->detached) {
+				wb_vector_clear(&window->layout_serving);
+				return 0;
+			}
+			serving = window->layout_serving.items;
+			observer = (struct environment_layout_observer *)serving[index];
+
+			/* The entries of the targets that are deep enough. */
+			wb_vector_clear(&observer->records);
+			targets = observer->targets.items;
+			for (target = 0; target < observer->targets.count; target++) {
+				depth = environment_layout_depth(bind_node_of(targets[target]));
+				if (limited && depth <= shallowest)
+					continue;
+				status = environment_observer_entry(window, targets[target], 2, &entry);
+				if (status != 0) {
+					wb_vector_clear(&observer->records);
+					return status;
+				}
+				status = wb_vector_push(&observer->records, &entry);
+				if (status != 0) {
+					wb_vector_clear(&observer->records);
+					return status;
+				}
+				if (!delivered || depth < lowest)
+					lowest = depth;
+				delivered = 1;
+			}
+			if (observer->records.count == 0)
+				continue;
+
+			/* The targets that were reported leave the observer, so the callback may watch them again. */
+			targets = observer->targets.items;
+			kept = 0;
+			for (target = 0; target < observer->targets.count; target++) {
+				depth = environment_layout_depth(bind_node_of(targets[target]));
+				if (limited && depth <= shallowest) {
+					targets[kept] = targets[target];
+					kept++;
+				}
+			}
+			observer->targets.count = kept;
+			status = environment_layout_deliver(window, observer);
+			if (status != 0) {
+				wb_vector_clear(&window->layout_serving);
+				return status;
+			}
+		}
+		wb_vector_clear(&window->layout_serving);
+
+		/* No target was deep enough: the pass loop ends. */
+		if (!delivered)
+			break;
+		shallowest = lowest;
+		limited = 1;
+	}
+
+	/* A target that was not deep enough waits for the next rendering update, and the page is told. */
+	skipped = 0;
+	serving = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (struct environment_layout_observer *)serving[index];
+		if (observer->type == 2 && observer->targets.count != 0)
+			skipped = 1;
+	}
+	if (skipped)
+		bind_console(window, BIND_CONSOLE_ERROR, "ResizeObserver loop completed with undelivered notifications.");
+	environment_layout_compact(window);
+
+	/* Succeeded: the targets are reported. */
+	return 0;
+}
+
+/* Delivers the entries the IntersectionObservers made in the rendering update: a task of its own. */
+static int
+environment_intersection_notify(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	struct bind_window *window;
+	struct vm_cell **serving;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window whose observers wait; a window that is gone has none. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	window->intersection_task_queued = 0;
+	if (window->detached)
+		return 0;
+
+	/* Each observer, in the order they were made, takes its entries at its turn. */
+	status = environment_layout_collect(window, 1, 1);
+	for (index = 0; status == 0 && index < window->layout_serving.count; index++) {
+		if (window->detached)
+			break;
+		serving = window->layout_serving.items;
+		observer = (struct environment_layout_observer *)serving[index];
+		if (observer->records.count == 0)
+			continue;
+		status = environment_layout_deliver(window, observer);
+	}
+	wb_vector_clear(&window->layout_serving);
+	if (!window->detached)
+		environment_layout_compact(window);
+
+	/* Report why delivery stopped early. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the entries were delivered. */
+	return 0;
+}
+
+/* Queues the task that delivers the IntersectionObservers' entries (one for all of them) as the next round's. */
+static int
+environment_intersection_schedule(
+	struct bind_window *window)
+{
+	struct vm_function *notify;
+	struct bind_timer task;
+	int status;
+
+	/* One task serves every observer. */
+	if (window->intersection_task_queued)
+		return 0;
+
+	/* The function is made once for the window. */
+	if (window->intersection_notify == NULL) {
+		status = js_builtin_function(window->realm, "notify", 0, environment_intersection_notify, NULL, &notify);
+		if (status != 0)
+			return status;
+		window->intersection_notify = (struct vm_cell *)notify;
+	}
+
+	/* Private identifier zero cannot be canceled by the public positive-id timer API. */
+	memset(&task, 0, sizeof(task));
+	task.id = 0U;
+	task.due = window->now;
+	task.sequence = window->next_sequence;
+	task.callback = vm_value_cell(window->intersection_notify);
+	task.arguments = VM_VALUE_UNDEFINED;
+	status = wb_vector_push(&window->timers, &task);
+	if (status != 0)
+		return status;
+	window->next_sequence++;
+	window->intersection_task_queued = 1;
+
+	/* Succeeded: the entries are delivered by the next round of the timers. */
+	return 0;
+}
+
+/* Makes the IntersectionObservers' entries of the targets they wait for, and queues the task that delivers them. */
+static int
+environment_intersection_update(
+	struct bind_window *window)
+{
+	struct environment_layout_observer *observer;
+	struct vm_cell **serving;
+	vm_value *targets;
+	vm_value entry;
+	size_t index;
+	size_t target;
+	int made;
+	int status;
+
+	/* Each observer's targets become entries of its own, in the order they were made in. */
+	status = environment_layout_collect(window, 1, 0);
+	if (status != 0)
+		return status;
+	made = 0;
+	for (index = 0; index < window->layout_serving.count; index++) {
+		serving = window->layout_serving.items;
+		observer = (struct environment_layout_observer *)serving[index];
+		targets = observer->targets.items;
+		for (target = 0; target < observer->targets.count; target++) {
+			status = environment_observer_entry(window, targets[target], 1, &entry);
+			if (status != 0)
+				break;
+			status = wb_vector_push(&observer->records, &entry);
+			if (status != 0)
+				break;
+			made = 1;
+		}
+		if (status != 0)
+			break;
+		wb_vector_clear(&observer->targets);
+	}
+	wb_vector_clear(&window->layout_serving);
+	if (status != 0)
+		return status;
+
+	/* The entries are delivered in a task, which the next round runs. */
+	if (made) {
+		status = environment_intersection_schedule(window);
+		if (status != 0)
+			return status;
+	}
+	environment_layout_compact(window);
+
+	/* Succeeded: the entries wait for their task. */
+	return 0;
+}
+
+/*
+ * The observers' part of a rendering update, after the animation frame callbacks: the ResizeObservers
+ * report, then the IntersectionObservers make their entries.  A target that was left (the ResizeObserver
+ * depth rule) asks for the next update.
+ */
+int
+bind_environment_rendering(
+	struct bind_window *window)
+{
+	struct environment_layout_observer *observer;
+	struct vm_cell **pending;
+	size_t index;
+	int status;
+
+	/* Nothing waits in a retired window. */
+	if (window->detached)
+		return 0;
+
+	/* The ResizeObservers, then the IntersectionObservers. */
+	status = environment_resize_broadcast(window);
+	if (status != 0)
+		return status;
+	if (window->detached)
+		return 0;
+	status = environment_intersection_update(window);
+	if (status != 0)
+		return status;
+
+	/* What is left waiting is reported in the next update. */
+	pending = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (struct environment_layout_observer *)pending[index];
+		if (observer->targets.count != 0) {
+			status = bind_rendering_request(window);
+			if (status != 0)
+				return status;
+			break;
+		}
+	}
+
+	/* Succeeded: the observers have reported. */
 	return 0;
 }
 

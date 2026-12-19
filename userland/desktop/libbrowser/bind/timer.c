@@ -20,6 +20,7 @@
 #include "base/stats.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The time between two animation frames, in milliseconds (60 frames a second). */
@@ -38,6 +39,9 @@ static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned coun
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct bind_window *window);
+static void timer_frame_set(const struct bind_window *window, struct bind_timer *timer);
+static int timer_run_frame(struct bind_window *window, uint64_t limit, const struct bind_timer *first);
+static int timer_compare_sequence(const void *left, const void *right);
 
 static int timer_waits_frame(const struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_children(struct bind_window *window);
@@ -288,6 +292,12 @@ bind_timers_trace(
 		vm_heap_mark_value(heap, timer->arguments);
 	}
 
+	/* The callbacks of the rendering update that is running. */
+	for (index = 0; index < window->frame_callbacks.count; index++) {
+		timer = wb_vector_at(&window->frame_callbacks, index);
+		vm_heap_mark_value(heap, timer->callback);
+	}
+
 	/* Succeeded: every queued timer participates in this collection. */
 	return;
 }
@@ -382,6 +392,13 @@ bind_clear_timer(
 	/* Truncates the accepted positive number to its ordinary timer identifier. */
 	id = (uint32_t)number;
 
+	/* A callback of the rendering update that is running is cancelled too (it stays in its place, empty). */
+	for (index = 0; index < window->frame_callbacks.count; index++) {
+		timer = wb_vector_at(&window->frame_callbacks, index);
+		if (timer->id == id)
+			timer->callback = VM_VALUE_EMPTY;
+	}
+
 	/* The timer with it goes (the last one takes its place). */
 	for (index = 0; index < window->timers.count; index++) {
 		/* Skips each unrelated timer without modifying the queue. */
@@ -415,8 +432,6 @@ bind_request_animation_frame(
 	struct bind_window *window;
 	struct bind_timer timer;
 	vm_value callback;
-	uint64_t presented;
-	int counted;
 	int callable;
 	int status;
 
@@ -439,17 +454,7 @@ bind_request_animation_frame(
 	memset(&timer, 0, sizeof(timer));
 	timer.id = window->next_timer_id;
 	timer.animation = 1;
-	timer.due = window->now + TIMER_FRAME;
-
-	/* Where frames are presented, the next present instead: due as soon as it comes. */
-	counted = 0;
-	presented = 0;
-	if (window->host.frame_count != NULL)
-		counted = window->host.frame_count(window->host.context, &presented);
-	if (counted) {
-		timer.frame = presented + 1U;
-		timer.due = window->now;
-	}
+	timer_frame_set(window, &timer);
 	timer.sequence = window->next_sequence;
 	timer.callback = callback;
 	timer.arguments = VM_VALUE_UNDEFINED;
@@ -467,6 +472,66 @@ bind_request_animation_frame(
 	*result = vm_value_number((double)timer.id);
 
 	/* Succeeded: the published animation timer has a script-visible identifier. */
+	return 0;
+}
+
+/* Says when an animation frame is due: one frame away, or, where frames are presented, as soon as the next present comes. */
+static void
+timer_frame_set(
+	const struct bind_window *window,
+	struct bind_timer *timer)
+{
+	uint64_t presented;
+	int counted;
+
+	/* One frame away. */
+	timer->due = window->now + TIMER_FRAME;
+
+	/* Where frames are presented, the next present instead: due as soon as it comes. */
+	counted = 0;
+	presented = 0;
+	if (window->host.frame_count != NULL)
+		counted = window->host.frame_count(window->host.context, &presented);
+	if (counted) {
+		timer->frame = presented + 1U;
+		timer->due = window->now;
+	}
+
+	/* Succeeded: the frame's due time. */
+	return;
+}
+
+/*
+ * Asks for a rendering update when none is asked for: a frame without a callback is queued the way
+ * requestAnimationFrame queues one, so the update comes with the next frame (and its present) even when
+ * the page asks for no animation frame.
+ */
+int
+bind_rendering_request(
+	struct bind_window *window)
+{
+	struct bind_timer timer;
+	int status;
+
+	/* Asked for already, or nothing runs in a retired window. */
+	if (window->rendering_requested || window->detached)
+		return 0;
+
+	/* Private identifier zero cannot be canceled by the public positive-id timer API. */
+	memset(&timer, 0, sizeof(timer));
+	timer.id = 0U;
+	timer.animation = 1;
+	timer_frame_set(window, &timer);
+	timer.sequence = window->next_sequence;
+	timer.callback = VM_VALUE_EMPTY;
+	timer.arguments = VM_VALUE_UNDEFINED;
+	status = wb_vector_push(&window->timers, &timer);
+	if (status != 0)
+		return status;
+	window->next_sequence++;
+	window->rendering_requested = 1;
+
+	/* Succeeded: the next frame updates the rendering. */
 	return 0;
 }
 
@@ -566,7 +631,6 @@ timer_run_due(
 	int64_t started;
 	void *unit;
 	size_t index;
-	int rendered;
 	int found;
 	int status;
 
@@ -578,7 +642,6 @@ timer_run_due(
 
 	/* Only the timers made before this round run in it. */
 	limit = window->next_sequence;
-	rendered = 0;
 	started = wb_stats_now_us();
 	for (;;) {
 		/* Chooses the next eligible timer from this round's original generation. */
@@ -600,14 +663,12 @@ timer_run_due(
 			wb_vector_pop(&window->timers);
 		}
 
-		/* The rendering update comes once in the round, before its first animation frame's callback; a unit of work of its own. */
-		if (timer.animation && !rendered) {
-			rendered = 1;
-			if (window->host.rendering != NULL) {
-				unit = bind_unit_begin(window, 0);
-				window->host.rendering(window->host.context);
-				bind_unit_end(unit);
-			}
+		/* An animation frame starts the rendering update (the timer was taken off the queue as the update's first). */
+		if (timer.animation) {
+			status = timer_run_frame(window, limit, &timer);
+			if (status != 0)
+				return status;
+			continue;
 		}
 
 		/* The callback, with its checkpoint: a unit of work of its own (a task of the event loop). */
@@ -625,6 +686,130 @@ timer_run_due(
 	}
 
 	/* Succeeded: no timer made before the round is due. */
+	return 0;
+}
+
+/* Orders the callbacks of a rendering update by the order they were made in. */
+static int
+timer_compare_sequence(
+	const void *left,
+	const void *right)
+{
+	const struct bind_timer *first;
+	const struct bind_timer *second;
+
+	/* The older one first. */
+	first = left;
+	second = right;
+	if (first->sequence < second->sequence)
+		return -1;
+	if (first->sequence > second->sequence)
+		return 1;
+	return 0;
+}
+
+/*
+ * Runs a rendering update, which an animation frame that is due starts: the page's rendering is updated,
+ * the animation frame callbacks made before the round run in the order they were made (each followed by a
+ * checkpoint), then the ResizeObservers report and the IntersectionObservers make their entries.
+ */
+static int
+timer_run_frame(
+	struct bind_window *window,
+	uint64_t limit,
+	const struct bind_timer *first)
+{
+	struct bind_timer *queued;
+	struct bind_timer copy;
+	size_t index;
+	size_t kept;
+	void *unit;
+	int internal;
+	int eligible;
+	int status;
+
+	/* A frame inside a frame's callbacks runs on its own, without a second update. */
+	if (window->rendering_active) {
+		if (first->callback == VM_VALUE_EMPTY)
+			return 0;
+		copy = *first;
+		unit = bind_unit_begin(window, 0);
+		status = timer_run(window, &copy);
+		bind_unit_end(unit);
+		return status;
+	}
+
+	/* The page's rendering is updated first; a unit of work of its own. */
+	if (window->host.rendering != NULL) {
+		unit = bind_unit_begin(window, 0);
+		window->host.rendering(window->host.context);
+		bind_unit_end(unit);
+	}
+
+	/* The callbacks that are due: the first, and the animation frames of this round the present has brought. */
+	wb_vector_clear(&window->frame_callbacks);
+	status = wb_vector_push(&window->frame_callbacks, first);
+	internal = first->id == 0U && first->callback == VM_VALUE_EMPTY;
+	for (index = 0; status == 0 && index < window->timers.count; index++) {
+		queued = wb_vector_at(&window->timers, index);
+		eligible = queued->animation && queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued);
+		if (!eligible)
+			continue;
+		status = wb_vector_push(&window->frame_callbacks, queued);
+		if (queued->id == 0U && queued->callback == VM_VALUE_EMPTY)
+			internal = 1;
+	}
+	if (status != 0) {
+		wb_vector_clear(&window->frame_callbacks);
+		return status;
+	}
+
+	/* They leave the queue, and run in the order they were made. */
+	kept = 0;
+	for (index = 0; index < window->timers.count; index++) {
+		queued = wb_vector_at(&window->timers, index);
+		eligible = queued->animation && queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued);
+		if (eligible)
+			continue;
+		if (kept != index)
+			*(struct bind_timer *)wb_vector_at(&window->timers, kept) = *queued;
+		kept++;
+	}
+	window->timers.count = kept;
+	qsort(window->frame_callbacks.items, window->frame_callbacks.count, sizeof(struct bind_timer), timer_compare_sequence);
+
+	/* The update that was asked for is this one (unless another one's frame is still queued). */
+	if (internal)
+		window->rendering_requested = 0;
+	window->rendering_active = 1;
+
+	/* Each callback runs as a task of its own; a cancelled one is empty. */
+	for (index = 0; status == 0 && index < window->frame_callbacks.count; index++) {
+		queued = wb_vector_at(&window->frame_callbacks, index);
+		if (queued->callback == VM_VALUE_EMPTY)
+			continue;
+		copy = *queued;
+		unit = bind_unit_begin(window, 0);
+		status = timer_run(window, &copy);
+		bind_unit_end(unit);
+		if (window->detached)
+			break;
+	}
+
+	/* Then the observers, in a unit of work of their own. */
+	if (status == 0 && !window->detached) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_environment_rendering(window);
+		bind_unit_end(unit);
+	}
+	window->rendering_active = 0;
+	wb_vector_clear(&window->frame_callbacks);
+
+	/* Report a failure of a callback or of the observers. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rendering update is done. */
 	return 0;
 }
 

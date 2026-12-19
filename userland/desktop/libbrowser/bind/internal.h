@@ -307,6 +307,19 @@ struct bind_window {
 	struct vm_object *console;
 	struct vm_cell *listeners;
 	struct wb_vector timers;
+	/* The animation frame callbacks of the rendering update now running (struct bind_timer, traced); a cancelled one is emptied. */
+	struct wb_vector frame_callbacks;
+	/* The IntersectionObservers and ResizeObservers that wait to report (cells of this window's observers, traced), and the ones being served. */
+	struct wb_vector layout_pending;
+	struct wb_vector layout_serving;
+	/* The count that gives each new layout observer its creation order. */
+	uint64_t layout_sequence;
+	/* A rendering update is asked for (an animation timer without a callback is queued for it), and one is running. */
+	int rendering_requested;
+	int rendering_active;
+	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
+	int intersection_task_queued;
+	struct vm_cell *intersection_notify;
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
@@ -737,7 +750,10 @@ void bind_style_context_release(struct bind_window *window);
 void bind_environment_release(struct bind_window *window);
 void bind_environment_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_environment_disconnect(struct bind_window *window);
-int bind_observer_job(struct vm_realm *realm, vm_value callback, vm_value observer, vm_value argument);
+/* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
+int bind_environment_rendering(struct bind_window *window);
+/* Asks for a rendering update when none is asked for (timer.c). */
+int bind_rendering_request(struct bind_window *window);
 
 /* The registered observer lists, the records and their delivery (mutation.c). */
 void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
