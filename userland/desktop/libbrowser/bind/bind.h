@@ -430,7 +430,7 @@ struct bind_host {
 	int (*computed_style)(void *context, struct dom_element *element, struct css_style *style);
 	int (*cascaded_style)(void *context, struct dom_element *element, struct css_style *style);
 	void (*scroll_to)(void *context, double x, double y);
-	/* An animation frame is about to run its callbacks: the rendering update before them happens (may be NULL). */
+	/* The animation frames of a round of timers are about to run their callbacks: the rendering update before the first of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* How many frames were presented, when the animation frames wait for them: 1 and the count, or 0 when they come by the clock (may be NULL: by the clock). */
 	int (*frame_count)(void *context, uint64_t *count);

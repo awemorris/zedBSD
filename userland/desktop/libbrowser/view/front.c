@@ -51,6 +51,12 @@
 /* How long a task of the script thread runs before it counts as a long one, in microseconds (the threshold of the W3C Long Tasks API). */
 #define FRONT_LONG_TASK_US	50000
 
+/* The time between two frames a view commits at most when no present came (60 frames a second), in microseconds. */
+#define FRONT_FRAME_US		16667
+
+/* How long after a commit the next waits for a present before it is made anyway (two frames), in microseconds. */
+#define FRONT_COMMIT_WAIT_US	(2 * FRONT_FRAME_US)
+
 /* The stack of the script thread: the interpreter's recursion and the collector's scan of it. */
 #define FRONT_STACK_64		(8U * 1024U * 1024U)
 #define FRONT_STACK_32		(2U * 1024U * 1024U)
@@ -193,13 +199,18 @@ struct front_note {
  * held through them for every task) and the settle the program waits for
  * (settling, NULL when none) and what the inputs of the round wait for:
  * input_oldest_us is the oldest stamp of the inputs run since the last
- * committed frame (0 for none) and input_pending how many they are.  The
- * program's thread's alone: shown (the state its getters read, replaced in
+ * committed frame (0 for none) and input_pending how many they are, and
+ * when the latest frame was committed (commit_us, 0 before the first) and
+ * whether a present came since (present_seen, 1 before the first frame:
+ * a frame owed waits for the drawing thread's next present, or for a short
+ * while to pass, and is not made at every round).  The program's thread's
+ * alone: shown (the state its getters read, replaced in
  * browser_view_process) and the copy of the options and callbacks.  The
  * drawing thread's alone, read and written atomically: the frame it drew
  * last (drawn_serial, 0 for none), the time of the oldest input that frame
  * shows for the first time (drawn_input_us, taken by its first present) and
- * the navigation it is of (drawn_nav).
+ * the navigation it is of (drawn_nav), and whether it ever told of a
+ * present (presents: one that does not is not waited for).
  */
 struct view_front {
 	struct browser_view *view;
@@ -234,9 +245,12 @@ struct view_front {
 	struct front_call *settling;
 	int64_t input_oldest_us;
 	int64_t input_pending;
+	int64_t commit_us;
+	int present_seen;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_nav;
+	int presents;
 };
 
 /*
@@ -252,6 +266,8 @@ static void front_loop(struct view_front *front);
 static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height);
+static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
+static void front_commit_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
 static int front_input_kind(int kind);
 static void front_task_noted(struct view_stats *stats, int64_t started_us);
@@ -308,6 +324,7 @@ view_front_create(
 	front->published.progress = -1;
 	front->shown.range_error = ENOENT;
 	front->shown.progress = -1;
+	front->present_seen = 1;
 
 	/* The callbacks the view calls on the script thread, which become notifications. */
 	front->inner.redraw = front_redraw;
@@ -1263,8 +1280,11 @@ view_front_presented(
 	int64_t nav;
 	uint64_t drawn;
 
-	/* The frame drawn last, which a number of 0 stands for. */
+	/* The drawing thread tells of presents: a frame owed may wait for the next. */
 	front = view_front_of(view);
+	__atomic_store_n(&front->presents, 1, __ATOMIC_RELEASE);
+
+	/* The frame drawn last, which a number of 0 stands for. */
 	stats = view_stats_of(view);
 	drawn = __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE);
 	if (serial == 0)
@@ -1573,9 +1593,11 @@ front_loop(
 		vm_agent_task_end(&front->agent);
 		front_task_noted(stats, started);
 
-		/* A present came: the page's animation frames are due in the round. */
-		if (opportunity)
+		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
+		if (opportunity) {
+			front->present_seen = 1;
 			view_frame_opportunity(front->view);
+		}
 
 		/* The view's round (the news, the timers, the images), a task too. */
 		started = wb_stats_now_us();
@@ -1606,6 +1628,7 @@ front_loop(
 		timeout = browser_view_timeout(front->view);
 		if (front->settling != NULL)
 			front_settled(front, &timeout);
+		front_commit_deadline(front, &timeout);
 		view_frames_leave(front->frames);
 	}
 }
@@ -1766,6 +1789,7 @@ front_publish(
 	int64_t length;
 	int changed;
 	int painted;
+	int deferred;
 	int wake;
 	int error;
 
@@ -1781,16 +1805,21 @@ front_publish(
 		return;
 	}
 
-	/* A committed frame at the view's size, when the page changed. */
+	/* A committed frame at the view's size, when the page changed and the drawing thread is ready for one. */
 	painted = 0;
+	deferred = 0;
 	if (front->dirty || front->latest == NULL || front->latest->width != next.width || front->latest->height != next.height) {
-		error = front_commit(front, next.width, next.height);
-		if (error == 0)
-			painted = 1;
+		if (front_commit_allowed(front, &next, started)) {
+			error = front_commit(front, next.width, next.height);
+			if (error == 0)
+				painted = 1;
+		} else {
+			deferred = 1;
+		}
 	}
 
-	/* Inputs that no frame took are counted as such: the page did not change for them. */
-	if (!painted) {
+	/* Inputs that no frame took, and none will (no frame is owed), are counted as such: the page did not change for them. */
+	if (!painted && !deferred) {
 		__atomic_fetch_add(&stats->input_unpainted, front->input_pending, __ATOMIC_RELAXED);
 		front->input_oldest_us = 0;
 		front->input_pending = 0;
@@ -1921,11 +1950,79 @@ front_commit(
 	/* The frame took the inputs that waited; it is counted, and the navigation's marks look at its list. */
 	front->input_oldest_us = 0;
 	front->input_pending = 0;
+	front->commit_us = wb_stats_now_us();
+	front->present_seen = 0;
 	__atomic_fetch_add(&stats->commit_count, 1, __ATOMIC_RELAXED);
 	view_stats_note_list(stats, &scene->list, scroll_y, height);
 
 	/* Succeeded: the drawing thread draws this one next. */
 	return 0;
+}
+
+/*
+ * Tells, on the script thread, whether a frame owed may be committed now
+ * (1) or waits for the drawing thread's next present (0): it may be when
+ * there is none yet, the size changed, it is the navigation's first, the
+ * drawing thread never told of a present (it does not count them), a
+ * present came since the latest commit, or the latest is old enough.
+ */
+static int
+front_commit_allowed(
+	struct view_front *front,
+	const struct view_snapshot *next,
+	int64_t now)
+{
+	struct view_stats *stats;
+	int64_t navigation;
+
+	/* The first frame, and a frame of another size (a resize's present is not delayed). */
+	if (front->latest == NULL)
+		return 1;
+	if (front->latest->width != next->width || front->latest->height != next->height)
+		return 1;
+
+	/* The navigation's first frame (its marks are not delayed). */
+	stats = view_stats_of(front->view);
+	navigation = __atomic_load_n(&stats->nav_count, __ATOMIC_ACQUIRE);
+	if (front->latest->nav != navigation)
+		return 1;
+
+	/* A drawing thread that does not tell of presents gets a frame at every round, as it always did. */
+	if (__atomic_load_n(&front->presents, __ATOMIC_ACQUIRE) == 0)
+		return 1;
+
+	/* The drawing thread presented since the latest frame, or none came for two frames. */
+	if (front->present_seen)
+		return 1;
+	if (now - front->commit_us >= FRONT_COMMIT_WAIT_US)
+		return 1;
+
+	/* Not yet: the next present, or the end of the wait, commits it. */
+	return 0;
+}
+
+/* Bounds the next wait (timeout, -1 for none) by when a frame owed and waiting for a present is committed anyway. */
+static void
+front_commit_deadline(
+	struct view_front *front,
+	int *timeout)
+{
+	int64_t now;
+	int64_t wait;
+
+	/* Only a frame that waits for a present has a deadline. */
+	if (!front->dirty || front->present_seen || front->latest == NULL)
+		return;
+	if (__atomic_load_n(&front->presents, __ATOMIC_ACQUIRE) == 0)
+		return;
+
+	/* The milliseconds left of the wait, rounded up, and the sooner of it and the bound there is. */
+	now = wb_stats_now_us();
+	wait = (front->commit_us + FRONT_COMMIT_WAIT_US - now + 999) / 1000;
+	if (wait < 0)
+		wait = 0;
+	if (*timeout < 0 || wait < *timeout)
+		*timeout = (int)wait;
 }
 
 /*
