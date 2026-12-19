@@ -1735,10 +1735,12 @@ shell_touch_round(
 	struct shell_state *state)
 {
 	struct shell_touch_pointer made;
+	const struct shell_touch_event *input;
 	double largest_x;
 	double largest_y;
 	double scroll;
 	double overscroll;
+	uint32_t modifiers;
 	unsigned index;
 	int moved;
 	int taken;
@@ -1755,9 +1757,21 @@ shell_touch_round(
 	shell_touch_layout(&state->touch, state->page_number, browser_view_scroll_y(state->view), largest_y,
 	    (double)state->height, browser_view_scroll_pending(state->view));
 
-	/* The fingers' events. */
-	for (index = 0; index < state->window.touch_count; index++)
-		shell_touch_event(&state->touch, &state->window.touches[index]);
+	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
+	modifiers = shell_key_modifiers(state->window.modifiers);
+	for (index = 0; index < state->window.touch_count; index++) {
+		input = &state->window.touches[index];
+		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0) {
+			error = browser_view_wheel(state->view, (float)state->window.pointer_x, (float)state->window.pointer_y,
+			    input->x, input->y, modifiers);
+			if (error != 0) {
+				printf("ZBROWSER ERROR input error=%s\n", wb_os_error_text(error));
+				fflush(stdout);
+			}
+			continue;
+		}
+		shell_touch_event(&state->touch, input);
+	}
 
 	/* The queue is empty again: the window fills it from the next read. */
 	state->window.touch_count = 0U;

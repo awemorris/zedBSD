@@ -101,6 +101,7 @@ page_mouse_event(
 	mouse.page_x = (double)pointer->x;
 	mouse.page_y = (double)pointer->y;
 	mouse.button = pointer->button;
+	mouse.buttons = pointer->buttons;
 	mouse.modifiers = pointer->modifiers;
 	input_frame_point(page, target, pointer->x, pointer->y, &mouse);
 	error = bind_fire_mouse_event(input_window_of(page, target), target, type, &mouse, canceled);
@@ -137,6 +138,7 @@ page_wheel_event(
 	mouse.client_y = (double)pointer->client_y;
 	mouse.page_x = (double)pointer->x;
 	mouse.page_y = (double)pointer->y;
+	mouse.buttons = pointer->buttons;
 	mouse.modifiers = pointer->modifiers;
 	mouse.delta_x = pointer->delta_x;
 	mouse.delta_y = pointer->delta_y;

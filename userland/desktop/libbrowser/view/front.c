@@ -2062,6 +2062,10 @@ front_publish(
 	}
 	next.scroll_done = front->scroll_done;
 
+	/* An animation frame waits for a present, which only a committed frame brings. */
+	if (view_animation_waiting(front->view))
+		front->dirty = 1;
+
 	/* A committed frame at the view's size, when the page changed and the drawing thread is ready for one. */
 	painted = 0;
 	deferred = 0;
