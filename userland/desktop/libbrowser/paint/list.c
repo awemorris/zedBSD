@@ -2782,8 +2782,8 @@ list_image_item(
 	if (width <= 0 || height <= 0)
 		return;
 
-	/* The stand-in of a video that a layer may show is a video item. */
-	if (image->layer != 0) {
+	/* The stand-in of a video that a layer shows is a video item. */
+	if (image->layer != 0 && image->pixels == NULL) {
 		list_video_item(walk, box, image, x, y, width, height);
 		return;
 	}
@@ -2801,6 +2801,14 @@ list_image_item(
 	item.width = width;
 	item.height = height;
 	item.image = image;
+
+	/* A video the page draws itself (its picture is in the bitmap) says whether a layer could show it, for the page to decide to ask for one. */
+	if (image->layer != 0) {
+		item.layer = image->layer;
+		item.layer_ok = list_video_eligible(walk, box, width, height);
+		item.video_width = image->width;
+		item.video_height = image->height;
+	}
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
@@ -2896,7 +2904,7 @@ list_video_backdrops(
 
 	for (index = 0; index < list->items.count; index++) {
 		video = wb_vector_at(&list->items, index);
-		if (video->kind != PAINT_VIDEO || !video->layer_ok)
+		if ((video->kind != PAINT_VIDEO && video->kind != PAINT_IMAGE) || video->layer == 0 || !video->layer_ok)
 			continue;
 		for (other = 0; other < list->items.count; other++) {
 			backdrop = wb_vector_at(&list->items, other);
