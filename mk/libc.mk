@@ -67,7 +67,7 @@ LIBC_SOURCES := \
 	src/libc/openbsd-digest.c \
 	src/libc/openbsd-sha2.c \
 	src/libc/posix.c \
-	src/libc/timezone-table.c \
+	src/libc/timezone-data.c \
 	src/libc/aio.c \
 	src/libc/environment.c \
 	src/libc/sysconf.c \

@@ -60,6 +60,7 @@ system provides are compared).
 | [headers.md](headers.md) | Every header of XBD chapter 13: whether it exists, and which of its types, constants, macros and declarations are missing |
 | [syscalls.md](syscalls.md) | System interfaces that the kernel provides |
 | [libc.md](libc.md) | System interfaces implemented in the C library without a dedicated system call |
+| [zone-data.md](zone-data.md) | The text the time zone table of the C library is generated from |
 | [threads-realtime.md](threads-realtime.md) | Threads, synchronization objects, timers, message queues, semaphores and the realtime option groups |
 | [shell.md](shell.md) | The shell command language (XCU chapter 2) and the special built-in utilities |
 | [utilities.md](utilities.md) | The utilities of XCU, including `at`, `batch` and `crontab` |

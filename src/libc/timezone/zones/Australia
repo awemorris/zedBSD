@@ -1,0 +1,40 @@
+ZEDZONE 1
+version 2026.12
+# Zones whose names begin with Australia/.  Times are UTC instants.
+
+zone Australia/Sydney
+	rule  1970-01-01T00:00Z AEST-10
+	fixed 1971-10-30T16:00Z +11:00 AEDT dst
+	rule  1972-01-01T00:00Z AEST-10AEDT,M10.5.0,M2.5.0/3
+	rule  1973-01-01T00:00Z AEST-10AEDT,M10.5.0,M3.1.0/3
+	rule  1982-01-01T00:00Z AEST-10AEDT,M10.5.0,M4.1.0/3
+	rule  1983-01-01T00:00Z AEST-10AEDT,M10.5.0,M3.1.0/3
+	rule  1986-01-01T00:00Z AEST-10AEDT,M10.3.0,M3.3.0/3
+	rule  1987-01-01T00:00Z AEST-10AEDT,M10.5.0,M3.3.0/3
+	rule  1990-01-01T00:00Z AEST-10AEDT,M10.5.0,M3.1.0/3
+	rule  1996-01-01T00:00Z AEST-10AEDT,M10.5.0,M3.5.0/3
+	# Daylight saving time began in August for the Olympic Games.
+	rule  2000-01-01T00:00Z AEST-10AEDT,M8.5.0,M3.5.0/3
+	rule  2001-01-01T00:00Z AEST-10AEDT,M10.5.0,M3.5.0/3
+	rule  2006-01-01T00:00Z AEST-10AEDT,M10.5.0,M4.1.0/3
+	rule  2007-01-01T00:00Z AEST-10AEDT,M10.5.0,M3.5.0/3
+	rule  2008-01-01T00:00Z AEST-10AEDT,M10.1.0,M4.1.0/3
+
+zone Australia/Perth
+	rule  1970-01-01T00:00Z AWST-8
+	fixed 1974-10-26T18:00Z +09:00 AWDT dst
+	fixed 1975-03-01T18:00Z +08:00 AWST
+	fixed 1983-10-29T18:00Z +09:00 AWDT dst
+	fixed 1984-03-03T18:00Z +08:00 AWST
+	fixed 1991-11-16T18:00Z +09:00 AWDT dst
+	fixed 1992-02-29T18:00Z +08:00 AWST
+	fixed 2006-12-02T18:00Z +09:00 AWDT dst
+	fixed 2007-03-24T18:00Z +08:00 AWST
+	fixed 2007-10-27T18:00Z +09:00 AWDT dst
+	fixed 2008-03-29T18:00Z +08:00 AWST
+	fixed 2008-10-25T18:00Z +09:00 AWDT dst
+	rule  2009-03-28T18:00Z AWST-8
+
+alias Australia/NSW Australia/Sydney
+alias Australia/ACT Australia/Sydney
+alias Australia/West Australia/Perth

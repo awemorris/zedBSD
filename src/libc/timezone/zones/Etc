@@ -1,0 +1,20 @@
+ZEDZONE 1
+version 2026.12
+# Zones that name no place: Etc/ and the names without a slash.
+
+zone Etc/UTC
+	rule  1970-01-01T00:00Z UTC0
+
+zone Etc/GMT
+	rule  1970-01-01T00:00Z GMT0
+
+alias UTC Etc/UTC
+alias UCT Etc/UTC
+alias Zulu Etc/UTC
+alias Universal Etc/UTC
+alias Etc/UCT Etc/UTC
+alias Etc/Zulu Etc/UTC
+alias Etc/Universal Etc/UTC
+alias GMT Etc/GMT
+alias Greenwich Etc/GMT
+alias Etc/Greenwich Etc/GMT

@@ -109,16 +109,30 @@ The function returns no value and does not set
 .SH STANDARDS
 POSIX.1-2008.
 .SH NOTES
+The value of
+.B TZ
+may also name a zone, such as
+.B Asia/Tokyo
+or
+.BR :Asia/Tokyo ,
+when the system knows it.
+The library keeps a table of the zones Settings offers and some old names of
+them, with the changes of each since 1970: a time in the past is shown in the
+offset and under the name it had then.
+Before 1970 a zone is taken to be as it was at the start of 1970.
+An unknown name is UTC.
+If
+.B TZ
+is not set, the zone is the one named on the first line of
+.IR /etc/timezone .
 The time zone database files, such as
 .I /etc/localtime
 and
 .IR /usr/share/zoneinfo ,
-are not read, and a value of the form
-.B :name
-is not understood.
-Only the
-.B TZ
-variable decides the zone.
+are not read.
+A value of the form
+.B EST5EDT
+is a POSIX string, not a name of the table.
 .SH SEE ALSO
 .BR ctime (3),
 .BR strftime (3),

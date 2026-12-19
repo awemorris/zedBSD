@@ -179,6 +179,12 @@ static volatile uint32_t timezone_lock;
 /* The longest zone name the file may hold, as Settings and account-admin write it. */
 #define TIMEZONE_NAME_MAX 64
 
+/*
+ * How far from a local time the instants that can name it lie, with a
+ * margin: no offset reaches 25 hours.
+ */
+#define TIMEZONE_PROBE_SPAN 93600
+
 /* How many nanoseconds pass at least between two looks at the file. */
 #define TIMEZONE_CHECK_NS 1000000000LL
 
@@ -227,6 +233,14 @@ struct timezone_snapshot {
 	struct timezone_rule end;
 	char standard[16];
 	char daylight[16];
+
+	/*
+	 * The zone of the table that TZ or the file named, whose changes
+	 * decide the offsets before its rule governs, or NULL when the zone
+	 * is a POSIX TZ string of the user's.  The table is constant, so the
+	 * pointer stays valid whatever another thread does.
+	 */
+	const struct zed_tz_zone *zone;
 };
 
 /*
@@ -343,14 +357,18 @@ static void timezone_acquire(void);
 static void timezone_release(void);
 static void timezone_parse(const char *text);
 static int timezone_posix_valid(const char *text);
-static const char *timezone_resolve(const char *text);
+static const char *timezone_resolve(const char *text, const struct zed_tz_zone **zone);
+static const struct zed_tz_zone *timezone_find(const char *name);
 static int timezone_name_valid(const char *name);
 static void timezone_file_read(char *name);
 static void timezone_file_check(int force, char *name);
-static void timezone_prepare(int force, char *key, const char **text);
+static void timezone_prepare(int force, char *key, const char **text, const struct zed_tz_zone **zone);
 static void timezone_update_locked(const char *key, const char *text);
 static void timezone_capture(struct timezone_snapshot *snapshot);
 static int timezone_is_daylight(const struct timezone_snapshot *snapshot, time_t value);
+static void timezone_offset_at(const struct timezone_snapshot *snapshot, time_t value, long *east, int *isdst, const char **abbr);
+static void timezone_kind_note(long *kind_east, int *kind_dst, int *count, long east, int isdst);
+static time_t timezone_instant_of(const struct timezone_snapshot *snapshot, int64_t local, int hint);
 static struct tm *timezone_localtime(const time_t *value, struct tm *result, const struct timezone_snapshot *snapshot);
 static int timezone_rule_yday(int year, const struct timezone_rule *rule);
 static int calendar_leap_year(int year);
@@ -7255,16 +7273,59 @@ timezone_posix_valid(
 }
 
 /*
- * Tells the POSIX TZ string that the value of TZ stands for.  A value that
- * is one is used as it is.  Otherwise the value is a zone name (a leading
- * ':' is not part of it) that the table of timezone-table.c turns into a
- * string.  An empty value and a name the table does not know are UTC.
+ * Finds a zone of the generated table by its name: the zone, or NULL when
+ * the name is not in the table.  The table is constant, so no lock is
+ * needed.
+ */
+static const struct zed_tz_zone *
+timezone_find(
+	const char *name)
+{
+	unsigned int low;
+	unsigned int high;
+	unsigned int middle;
+	int order;
+
+	low = 0;
+	high = __libc_tz_name_count;
+
+	/* Bisects the names, which the table keeps in byte order. */
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		order = strcmp(name, __libc_tz_text + __libc_tz_name[middle].name);
+
+		/* The name is this one: its zone is the answer. */
+		if (order == 0)
+			return &__libc_tz_zone[__libc_tz_name[middle].zone];
+
+		/* The name sorts before this one: looks in the lower half. */
+		if (order < 0) {
+			high = middle;
+		} else {
+			low = middle + 1U;
+		}
+	}
+
+	/* The name is not in the table. */
+	return NULL;
+}
+
+/*
+ * Tells the POSIX TZ string that the value of TZ stands for, and the zone
+ * of the table it names (NULL for a string of the user's).  A value that is
+ * a POSIX string is used as it is.  Otherwise the value is a zone name (a
+ * leading ':' is not part of it) that the generated table turns into the
+ * rule the zone follows now.  An empty value and a name the table does not
+ * know are UTC.
  */
 static const char *
 timezone_resolve(
-	const char *text)
+	const char *text,
+	const struct zed_tz_zone **zone)
 {
-	const char *found;
+	const struct zed_tz_zone *found;
+
+	*zone = NULL;
 
 	/* An empty value is UTC. */
 	if (*text == '\0')
@@ -7272,14 +7333,15 @@ timezone_resolve(
 
 	/* A value that begins with ':' is a zone name, whatever follows. */
 	if (*text == ':') {
-		found = __libc_timezone_lookup(text + 1);
+		found = timezone_find(text + 1);
 
-		/* Handles a name the table does not know. */
+		/* The table does not know the name: UTC. */
 		if (found == NULL)
 			return "UTC0";
+		*zone = found;
 
-		/* Returns the string of the zone. */
-		return found;
+		/* Returns the rule of the zone. */
+		return __libc_tz_text + found->rule;
 	}
 
 	/* A POSIX TZ string is used as it is. */
@@ -7287,14 +7349,15 @@ timezone_resolve(
 		return text;
 
 	/* Anything else is looked up as a zone name. */
-	found = __libc_timezone_lookup(text);
+	found = timezone_find(text);
 
-	/* Handles a name the table does not know. */
+	/* The table does not know the name: UTC. */
 	if (found == NULL)
 		return "UTC0";
+	*zone = found;
 
-	/* Returns the string of the zone. */
-	return found;
+	/* Returns the rule of the zone. */
+	return __libc_tz_text + found->rule;
 }
 
 /*
@@ -7490,7 +7553,8 @@ timezone_file_check(
 /*
  * Works out, without the lock, where the zone comes from and what it is:
  * the key that tells the source (see timezone_cached, TIMEZONE_CACHE_SIZE
- * bytes) and the POSIX TZ string to parse.  The zone is the one TZ names
+ * bytes), the POSIX TZ string to parse and the zone of the table that
+ * names it (NULL for a string of the user's).  The zone is the one TZ names
  * when TZ is set (UTC when it is empty), and otherwise the one the file
  * names, or UTC when there is none or the table does not know it.  force
  * makes the call look at the file even within a second of the last look.
@@ -7499,18 +7563,20 @@ static void
 timezone_prepare(
 	int force,
 	char *key,
-	const char **text)
+	const char **text,
+	const struct zed_tz_zone **zone)
 {
 	char name[TIMEZONE_NAME_MAX + 1];
 	const char *value;
-	const char *found;
+	const struct zed_tz_zone *found;
 	size_t length;
 
 	value = getenv("TZ");
+	*zone = NULL;
 
 	/* Handles a TZ that is set: it decides, and the file is not looked at. */
 	if (value != NULL) {
-		*text = timezone_resolve(value);
+		*text = timezone_resolve(value, zone);
 		length = strlen(value);
 
 		/* Handles a value too long to be remembered. */
@@ -7533,12 +7599,15 @@ timezone_prepare(
 	}
 	key[0] = 'F';
 	memcpy(key + 1, name, strlen(name) + 1U);
-	found = __libc_timezone_lookup(name);
+	found = timezone_find(name);
 
 	/* Handles a name the table does not know: UTC. */
-	if (found == NULL)
-		found = "UTC0";
-	*text = found;
+	if (found == NULL) {
+		*text = "UTC0";
+		return;
+	}
+	*zone = found;
+	*text = __libc_tz_text + found->rule;
 }
 
 /*
@@ -7568,8 +7637,9 @@ tzset(
 {
 	char key[TIMEZONE_CACHE_SIZE];
 	const char *text;
+	const struct zed_tz_zone *zone;
 
-	timezone_prepare(1, key, &text);
+	timezone_prepare(1, key, &text, &zone);
 	timezone_acquire();
 	timezone_update_locked(key, text);
 	timezone_release();
@@ -7586,8 +7656,9 @@ timezone_capture(
 {
 	char key[TIMEZONE_CACHE_SIZE];
 	const char *text;
+	const struct zed_tz_zone *zone;
 
-	timezone_prepare(0, key, &text);
+	timezone_prepare(0, key, &text, &zone);
 	timezone_acquire();
 	timezone_update_locked(key, text);
 	snapshot->east = timezone_east;
@@ -7599,6 +7670,7 @@ timezone_capture(
 	       sizeof(snapshot->standard));
 	memcpy(snapshot->daylight, timezone_daylight,
 	       sizeof(snapshot->daylight));
+	snapshot->zone = zone;
 	timezone_release();
 }
 
@@ -7658,10 +7730,10 @@ timezone_localtime(
 {
 	time_t local;
 	long offset;
+	int isdst;
+	const char *abbr;
 
-	offset = timezone_is_daylight(snapshot, *value)
-		     ? snapshot->daylight_east
-		     : snapshot->east;
+	timezone_offset_at(snapshot, *value, &offset, &isdst, &abbr);
 
 	/* Checks the current offset. */
 	if ((offset > 0 && *value > INT64_MAX - offset) ||
@@ -7676,17 +7748,25 @@ timezone_localtime(
 	/* Handles a failed gmtime r operation. */
 	if (gmtime_r(&local, result) == NULL)
 		return NULL;
-	result->tm_isdst =
-	    offset == snapshot->daylight_east && snapshot->has_daylight;
+	result->tm_isdst = isdst;
 
 	/*
 	 * The conversion above went through the universal one, which said
 	 * no offset and named that zone; what this conversion actually
-	 * used is recorded here instead.  The name is the library's own
-	 * storage, which tzset rewrites only when TZ changes.
+	 * used is recorded here instead.
 	 */
 	result->tm_gmtoff = offset;
-	result->tm_zone = tzname[result->tm_isdst ? 1 : 0];
+
+	/*
+	 * A zone of the table names its time by a constant string.  A string
+	 * of the user's is named by the library's own storage, which tzset
+	 * rewrites only when TZ changes.
+	 */
+	if (abbr != NULL) {
+		result->tm_zone = abbr;
+	} else {
+		result->tm_zone = tzname[isdst ? 1 : 0];
+	}
 
 	/* Returns the computed result. */
 	return result;
@@ -7737,12 +7817,9 @@ mktime(
 	seconds = days * 86400 + (int64_t)value->tm_hour * 3600 +
 		  (int64_t)value->tm_min * 60 + value->tm_sec;
 	timezone_capture(&snapshot);
-	result = seconds - (value->tm_isdst > 0 ? snapshot.daylight_east
-						: snapshot.east);
 
-	/* Handles a failed timezone is daylight operation. */
-	if (value->tm_isdst < 0 && timezone_is_daylight(&snapshot, result))
-		result = seconds - snapshot.daylight_east;
+	/* Works out the instant the local time names. */
+	result = timezone_instant_of(&snapshot, seconds, value->tm_isdst);
 
 	/* Handles a failed localtime r operation. */
 	if (timezone_localtime(&result, &normalized, &snapshot) == NULL)
@@ -7878,6 +7955,7 @@ strftime_l(
 	int y_local9, w_local10;
 	int hour;
 	long z;
+	const char *zone_name;
 	int h;
 	int wd;
 	char conversion;
@@ -8104,8 +8182,18 @@ strftime_l(
 			break;
 		case 'z':
 
-		z = value->tm_isdst > 0 ? snapshot.daylight_east
-					     : snapshot.east;
+		/*
+		 * A broken-down time that names its zone (one that localtime
+		 * or gmtime made) says its own offset.  One a program built
+		 * by hand has no zone name and is taken in the current zone.
+		 */
+		if (value->tm_zone != NULL) {
+			z = value->tm_gmtoff;
+		} else if (value->tm_isdst > 0) {
+			z = snapshot.daylight_east;
+		} else {
+			z = snapshot.east;
+		}
 		snprintf(b_local, sizeof(b_local), "%c%02ld%02ld",
 			 z < 0 ? '-' : '+', (z < 0 ? -z : z) / 3600,
 			 ((z < 0 ? -z : z) % 3600) / 60);
@@ -8115,15 +8203,20 @@ strftime_l(
 			return 0;
 		break;
 		case 'Z':
-			/* Handles a failed strftime append operation. */
-			if (strftime_append(&output, &remaining,
-					    value->tm_isdst > 0
-						? snapshot.daylight
-						: snapshot.standard))
 
-				/* Reports successful completion. */
-				return 0;
-			break;
+		/* Names the zone the broken-down time says it is in, else the current one. */
+		if (value->tm_zone != NULL) {
+			zone_name = value->tm_zone;
+		} else if (value->tm_isdst > 0) {
+			zone_name = snapshot.daylight;
+		} else {
+			zone_name = snapshot.standard;
+		}
+
+		/* Handles a failed strftime append operation. */
+		if (strftime_append(&output, &remaining, zone_name))
+			return 0;
+		break;
 		case 'D':
 		case 'x':
 
@@ -10117,6 +10210,210 @@ timezone_is_daylight(
 	/* Returns the computed result. */
 	return start < end ? value >= start && value < end
 			   : value >= start || value < end;
+}
+
+/*
+ * Tells the offset east of UTC, the daylight saving flag and the
+ * abbreviation of the local time in force at an instant.  A zone of the
+ * table is read from its changes until its rule governs, and from the rule
+ * after that; the abbreviation is then a constant string.  For a zone of
+ * the user's own TZ string the abbreviation is NULL, and the caller names it
+ * from tzname.  The table is constant, so this takes no lock.
+ */
+static void
+timezone_offset_at(
+	const struct timezone_snapshot *snapshot,
+	time_t value,
+	long *east,
+	int *isdst,
+	const char **abbr)
+{
+	const struct zed_tz_zone *zone;
+	const struct zed_tz_kind *kind;
+	unsigned int low;
+	unsigned int high;
+	unsigned int middle;
+	int daylight_now;
+
+	zone = snapshot->zone;
+	*abbr = NULL;
+
+	/* Reads a zone of the table from its changes until its rule governs. */
+	if (zone != NULL && (int64_t)value < (int64_t)zone->rule_from) {
+		kind = &__libc_tz_kind[zone->first_kind];
+		low = 0;
+		high = zone->count;
+
+		/* Counts the changes at or before the instant, by bisection. */
+		while (low < high) {
+			middle = low + (high - low) / 2U;
+			if ((int64_t)__libc_tz_instant[zone->first + middle] <= (int64_t)value) {
+				low = middle + 1U;
+			} else {
+				high = middle;
+			}
+		}
+
+		/* The last change at or before the instant leads to the kind in force. */
+		if (low > 0U)
+			kind = &__libc_tz_kind[__libc_tz_change[zone->first + low - 1U]];
+		*east = kind->east;
+		*isdst = kind->isdst;
+		*abbr = __libc_tz_text + kind->abbr;
+		return;
+	}
+
+	/* Follows the rule of the zone. */
+	daylight_now = timezone_is_daylight(snapshot, value);
+	if (daylight_now) {
+		*east = snapshot->daylight_east;
+		*isdst = 1;
+	} else {
+		*east = snapshot->east;
+		*isdst = 0;
+	}
+
+	/* A zone of the table names the kind by one of the abbreviations of its rule. */
+	if (zone != NULL) {
+		if (daylight_now) {
+			*abbr = __libc_tz_text + zone->rule_dst;
+		} else {
+			*abbr = __libc_tz_text + zone->rule_std;
+		}
+	}
+}
+
+/*
+ * Adds a kind of local time (an offset and a daylight saving flag) to a list
+ * of at most five, unless the list holds it already.
+ */
+static void
+timezone_kind_note(
+	long *kind_east,
+	int *kind_dst,
+	int *count,
+	long east,
+	int isdst)
+{
+	int i;
+
+	/* Looks for the kind in the list. */
+	for (i = 0; i < *count; i++) {
+		if (kind_east[i] == east && kind_dst[i] == isdst)
+			return;
+	}
+
+	/* A kind the list does not hold yet is appended. */
+	kind_east[*count] = east;
+	kind_dst[*count] = isdst;
+	(*count)++;
+}
+
+/*
+ * Tells the instant a local time (seconds counted as if it were UTC) names.
+ * Every offset the zone has near the time is tried, and an instant is a
+ * candidate when the zone has that offset at it.  A local time that
+ * happens twice (the clock was put back) takes the earlier instant unless
+ * hint, which is tm_isdst, asks for the other.  A local time that never
+ * happens (the clock was put forward) is read with the offset from before
+ * the change, so that it falls after the change.  A hint that the instant
+ * found does not meet is followed when the zone has a kind of local time
+ * near that meets it, and ignored otherwise.
+ */
+static time_t
+timezone_instant_of(
+	const struct timezone_snapshot *snapshot,
+	int64_t local,
+	int hint)
+{
+	long kind_east[5];
+	int kind_dst[5];
+	int kind_count;
+	time_t candidate[5];
+	int candidate_dst[5];
+	int candidate_count;
+	time_t instant;
+	time_t swap_instant;
+	int swap_dst;
+	long east;
+	int isdst;
+	const char *abbr;
+	long before_east;
+	int i;
+	int j;
+
+	kind_count = 0;
+	candidate_count = 0;
+	before_east = 0;
+
+	/* Collects the kinds of local time in force a little before, at and after the time. */
+	for (i = 0; i < 3; i++) {
+		instant = (time_t)(local + (int64_t)(i - 1) * TIMEZONE_PROBE_SPAN);
+		timezone_offset_at(snapshot, instant, &east, &isdst, &abbr);
+		if (i == 0)
+			before_east = east;
+		timezone_kind_note(kind_east, kind_dst, &kind_count, east, isdst);
+	}
+
+	/* The rule of the zone adds its two kinds, which may be far from the time. */
+	if (snapshot->has_daylight) {
+		timezone_kind_note(kind_east, kind_dst, &kind_count, snapshot->east, 0);
+		timezone_kind_note(kind_east, kind_dst, &kind_count, snapshot->daylight_east, 1);
+	}
+
+	/* Keeps each instant at which the zone has the offset it was computed with. */
+	for (i = 0; i < kind_count; i++) {
+		instant = (time_t)(local - kind_east[i]);
+		timezone_offset_at(snapshot, instant, &east, &isdst, &abbr);
+		if (east != kind_east[i])
+			continue;
+
+		/* An instant already kept (two kinds of one offset) is kept once. */
+		for (j = 0; j < candidate_count; j++) {
+			if (candidate[j] == instant)
+				break;
+		}
+		if (j < candidate_count)
+			continue;
+		candidate[candidate_count] = instant;
+		candidate_dst[candidate_count] = isdst;
+		candidate_count++;
+	}
+
+	/* A local time the clock skipped is read with the offset from before the change. */
+	if (candidate_count == 0)
+		return (time_t)(local - before_east);
+
+	/* Puts the candidates in time order. */
+	for (i = 1; i < candidate_count; i++) {
+		for (j = i; j > 0 && candidate[j - 1] > candidate[j]; j--) {
+			swap_instant = candidate[j];
+			candidate[j] = candidate[j - 1];
+			candidate[j - 1] = swap_instant;
+			swap_dst = candidate_dst[j];
+			candidate_dst[j] = candidate_dst[j - 1];
+			candidate_dst[j - 1] = swap_dst;
+		}
+	}
+
+	/* Without a hint, or when the earliest instant meets it, that one is the answer. */
+	if (hint < 0 || (candidate_dst[0] != 0) == (hint != 0))
+		return candidate[0];
+
+	/* A later instant of the time that meets the hint is preferred. */
+	for (i = 1; i < candidate_count; i++) {
+		if ((candidate_dst[i] != 0) == (hint != 0))
+			return candidate[i];
+	}
+
+	/* No instant meets the hint: a kind of local time near that does is used instead. */
+	for (i = 0; i < kind_count; i++) {
+		if ((kind_dst[i] != 0) == (hint != 0))
+			return (time_t)(local - kind_east[i]);
+	}
+
+	/* The zone has no such kind: the hint is ignored. */
+	return candidate[0];
 }
 
 /* Supports the timezone rule yday operation. */

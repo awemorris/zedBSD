@@ -1,0 +1,80 @@
+ZEDZONE 1
+version 2026.12
+# Zones whose names begin with Asia/.  Times are UTC instants.
+
+zone Asia/Tokyo
+	rule  1970-01-01T00:00Z JST-9
+
+zone Asia/Seoul
+	rule  1970-01-01T00:00Z KST-9
+	# Daylight saving time in 1987 and 1988 only.
+	fixed 1987-05-09T17:00Z +10:00 KDT dst
+	fixed 1987-10-10T17:00Z +09:00 KST
+	fixed 1988-05-07T17:00Z +10:00 KDT dst
+	rule  1988-10-08T17:00Z KST-9
+
+zone Asia/Shanghai
+	rule  1970-01-01T00:00Z CST-8
+	# Daylight saving time from 1986 to 1991.
+	fixed 1986-05-03T18:00Z +09:00 CDT dst
+	fixed 1986-09-13T17:00Z +08:00 CST
+	fixed 1987-04-11T18:00Z +09:00 CDT dst
+	fixed 1987-09-12T17:00Z +08:00 CST
+	fixed 1988-04-16T18:00Z +09:00 CDT dst
+	fixed 1988-09-10T17:00Z +08:00 CST
+	fixed 1989-04-15T18:00Z +09:00 CDT dst
+	fixed 1989-09-16T17:00Z +08:00 CST
+	fixed 1990-04-14T18:00Z +09:00 CDT dst
+	fixed 1990-09-15T17:00Z +08:00 CST
+	fixed 1991-04-13T18:00Z +09:00 CDT dst
+	rule  1991-09-14T17:00Z CST-8
+
+zone Asia/Taipei
+	rule  1970-01-01T00:00Z CST-8
+	fixed 1974-03-31T16:00Z +09:00 CDT dst
+	fixed 1974-09-30T15:00Z +08:00 CST
+	fixed 1975-03-31T16:00Z +09:00 CDT dst
+	fixed 1975-09-30T15:00Z +08:00 CST
+	fixed 1979-06-30T16:00Z +09:00 CDT dst
+	rule  1979-09-30T15:00Z CST-8
+
+zone Asia/Hong_Kong
+	rule  1970-01-01T00:00Z HKT-8
+	fixed 1970-04-18T19:30Z +09:00 HKST dst
+	fixed 1970-10-17T18:30Z +08:00 HKT
+	fixed 1971-04-17T19:30Z +09:00 HKST dst
+	fixed 1971-10-16T18:30Z +08:00 HKT
+	fixed 1972-04-15T19:30Z +09:00 HKST dst
+	fixed 1972-10-21T18:30Z +08:00 HKT
+	fixed 1973-04-21T19:30Z +09:00 HKST dst
+	fixed 1973-10-20T18:30Z +08:00 HKT
+	# Daylight saving time was started again in the oil shortage.
+	fixed 1973-12-29T19:30Z +09:00 HKST dst
+	fixed 1974-10-19T18:30Z +08:00 HKT
+	fixed 1975-04-19T19:30Z +09:00 HKST dst
+	fixed 1975-10-18T18:30Z +08:00 HKT
+	fixed 1976-04-17T19:30Z +09:00 HKST dst
+	fixed 1976-10-16T18:30Z +08:00 HKT
+	fixed 1979-05-12T19:30Z +09:00 HKST dst
+	rule  1979-10-20T18:30Z HKT-8
+
+zone Asia/Singapore
+	fixed 1970-01-01T00:00Z +07:30 <+0730>
+	rule  1981-12-31T16:00Z <+08>-8
+
+zone Asia/Bangkok
+	rule  1970-01-01T00:00Z <+07>-7
+
+zone Asia/Kolkata
+	rule  1970-01-01T00:00Z IST-5:30
+
+zone Asia/Dubai
+	rule  1970-01-01T00:00Z <+04>-4
+
+alias Asia/Calcutta Asia/Kolkata
+alias Japan Asia/Tokyo
+alias ROK Asia/Seoul
+alias PRC Asia/Shanghai
+alias ROC Asia/Taipei
+alias Hongkong Asia/Hong_Kong
+alias Singapore Asia/Singapore
