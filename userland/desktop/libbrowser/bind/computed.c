@@ -185,6 +185,8 @@ enum computed_property {
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
 	COMPUTED_TOUCH_ACTION,
+	COMPUTED_FILL,
+	COMPUTED_STROKE,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -273,6 +275,7 @@ static int computed_length(const struct css_length *length, struct wb_units *out
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
+static int computed_paint(int kind, uint32_t color, uint32_t current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
@@ -341,8 +344,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "list-style-image", "none" },
 	{ "empty-cells", "show" },
 	{ "table-layout", "auto" },
-	{ "fill", "rgb(0, 0, 0)" },
-	{ "stroke", "none" },
 	{ "stroke-width", "1px" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
 	{ "caret-color", NULL },
@@ -357,6 +358,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "content", COMPUTED_CONTENT },
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
+	{ "fill", COMPUTED_FILL },
+	{ "stroke", COMPUTED_STROKE },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -2030,6 +2033,12 @@ computed_write_keyword(
 	case COMPUTED_TOUCH_ACTION:
 		error = computed_touch_action(style, out);
 		break;
+	case COMPUTED_FILL:
+		error = computed_paint(style->fill_kind, style->fill_color, style->color, out);
+		break;
+	case COMPUTED_STROKE:
+		error = computed_paint(style->stroke_kind, style->stroke_color, style->color, out);
+		break;
 	case COMPUTED_TEXT_STROKE_WIDTH:
 		error = computed_pixels(style->text_stroke_width, out);
 		break;
@@ -3530,6 +3539,21 @@ computed_name(
 	/* Succeeded: its name. */
 	error = computed_ascii(names[value], out);
 	return error;
+}
+
+/* Writes a fill or stroke: none, its color, or the element's own color for currentcolor. */
+static int
+computed_paint(
+	int kind,
+	uint32_t color,
+	uint32_t current,
+	struct wb_units *out)
+{
+	if (kind == CSS_PAINT_NONE)
+		return computed_ascii("none", out);
+	if (kind == CSS_PAINT_CURRENT)
+		return computed_color(current, out);
+	return computed_color(color, out);
 }
 
 /* Writes touch-action: auto, none or manipulation alone, else the pan-x group, the pan-y group, then pinch-zoom, separated by spaces. */

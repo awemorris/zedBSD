@@ -547,6 +547,13 @@ enum css_text_transform {
 	CSS_TEXT_TRANSFORM_LOWERCASE
 };
 
+/* What a fill or stroke paints: nothing, a color, or currentcolor (kept as such, so that each element resolves it against its own color). */
+enum css_paint_kind {
+	CSS_PAINT_NONE,
+	CSS_PAINT_COLOR,
+	CSS_PAINT_CURRENT
+};
+
 /* The computed keywords of text-overflow retained by each native style. */
 enum css_text_overflow {
 	CSS_TEXT_OVERFLOW_CLIP,
@@ -1053,6 +1060,11 @@ struct css_style {
 	unsigned contain;
 	/* touch-action: the specified keywords as CSS_TOUCH_ACTION_* bits; 0 is auto. Not inherited. */
 	unsigned touch_action;
+	/* fill and stroke (inherited): the color, and whether the paint is none, a color or currentcolor (each user resolves currentcolor against its own color). */
+	uint32_t fill_color;
+	uint32_t stroke_color;
+	int fill_kind;
+	int stroke_kind;
 	/* One inherited sharp text shadow; blur and lists are added by a later phase. */
 	struct css_shadow text_shadow;
 	int text_shadow_set;

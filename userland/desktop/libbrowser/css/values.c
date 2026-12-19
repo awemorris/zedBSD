@@ -303,6 +303,8 @@ static const struct values_name values_names[] = {
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
 	{ "touch-action", CSS_PROP_TOUCH_ACTION },
+	{ "fill", CSS_PROP_FILL },
+	{ "stroke", CSS_PROP_STROKE },
 	{ "filter", CSS_PROP_FILTER },
 	{ "-webkit-filter", CSS_PROP_FILTER },
 	{ "-webkit-backdrop-filter", CSS_PROP_BACKDROP_FILTER },
@@ -2623,6 +2625,20 @@ values_single(
 			return error;
 
 		/* Succeeded: the selected native scalar component was parsed. */
+		return 0;
+	}
+
+	/* fill and stroke take none or a color (currentcolor included); a paint server reference is not supported. */
+	if (property == CSS_PROP_FILL || property == CSS_PROP_STROKE) {
+		if (count == 1U && css_ident_equal(&tokens[0], "none")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_PAINT_NONE;
+			return 0;
+		}
+		error = css_parse_color(tokens, count, &value->color);
+		if (error != 0)
+			return error;
+		value->kind = CSS_VALUE_COLOR;
 		return 0;
 	}
 
