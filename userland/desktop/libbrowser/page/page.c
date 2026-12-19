@@ -1931,10 +1931,10 @@ page_change_scope(
 {
 	struct page *page;
 
-	/* Without an engine, what could be reached is everything below the element and its siblings. */
+	/* Without an engine, what could be reached is everything below the element and its siblings, and the text of generated content. */
 	page = context;
 	if (page->css == NULL)
-		return DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
+		return DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS | DOM_RESTYLE_LAYOUT;
 	return css_engine_change_scope(page->css, element, kind, attribute);
 }
 

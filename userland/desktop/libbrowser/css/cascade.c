@@ -18,6 +18,8 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -146,6 +148,8 @@ struct css_engine {
 	struct wb_vector kept_names;
 	int pseudo_wanted;
 	int pseudo_seen;
+	/* While an element is styled: the sum over the selectors of its pseudo-elements that match it (css_style.pseudo_rules). */
+	uint32_t pseudo_rules_seen;
 	/* The view transition pseudo-element being styled: its name, its classes, and whether selectors' names count. */
 	const struct vm_string *vt_name;
 	const struct vm_string *vt_classes[4];
@@ -350,6 +354,8 @@ static float cascade_calc_pixels(struct css_engine *engine, const struct css_cal
 static void cascade_container(struct css_engine *engine, float *width, float *height);
 static int cascade_container_holds(struct css_engine *engine, const struct css_media *conditions);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
+static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
+static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute);
 static int cascade_selector_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector, size_t index, struct dom_element *anchor);
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
 static int cascade_language(struct dom_element *element, const struct vm_string *range);
@@ -695,6 +701,40 @@ css_engine_names_attribute(
 	}
 
 	/* No sheet names it. */
+	return 0;
+}
+
+/*
+ * Tells whether an attr() of one of the engine's sheets may read an
+ * attribute (an identifier of attr() has the name's text, ASCII letters in
+ * any case).  A NULL name is any attribute: it answers whether any sheet
+ * has an attr().
+ */
+int
+css_engine_names_generated_attribute(
+	const struct css_engine *engine,
+	const struct vm_string *name)
+{
+	const struct cascade_sheet *entry;
+	const struct css_token *token;
+	size_t sheet;
+	size_t index;
+	int same;
+
+	/* Each identifier of each sheet. */
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (name == NULL && entry->sheet->attr_name_count != 0)
+			return 1;
+		for (index = 0; name != NULL && index < entry->sheet->attr_name_count; index++) {
+			token = entry->sheet->attr_names[index];
+			same = cascade_name_same(token, name);
+			if (same)
+				return 1;
+		}
+	}
+
+	/* No sheet's attr() names it. */
 	return 0;
 }
 
@@ -1128,8 +1168,16 @@ css_engine_compute(
 			if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
 				style->custom = cached->style->custom;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
-			if (!same)
+			if (!same) {
+				/*
+				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
+				 * a box only through the properties that use them, which differ then): kept as it is now, without
+				 * telling anyone.  Nothing outside the cascade reads the custom properties of a style.
+				 */
+				if (cascade_style_same_but_custom(cached->style, style))
+					same = 1;
 				*cached->style = *style;
+			}
 			cached->contained = engine->compute_contained;
 			cached->stale = 0;
 		} else {
@@ -1142,6 +1190,27 @@ css_engine_compute(
 
 	/* Succeeded: the style is computed. */
 	return 0;
+}
+
+/* Tells whether two styles are the same in everything but the custom properties (the field is the last one, and is told apart by its offset). */
+static int
+cascade_style_same_but_custom(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	size_t start;
+	size_t end;
+
+	/* Before the field. */
+	start = offsetof(struct css_style, custom);
+	if (memcmp(kept, style, start) != 0)
+		return 0;
+
+	/* After it, if anything is. */
+	end = start + sizeof(style->custom);
+	if (end < sizeof(*style) && memcmp((const char *)kept + end, (const char *)style + end, sizeof(*style) - end) != 0)
+		return 0;
+	return 1;
 }
 
 /*
@@ -1495,10 +1564,13 @@ cascade_compute(
 	wb_arena_init(&scratch, 0);
 	engine->pseudo_wanted = pseudo;
 	engine->pseudo_seen = 0;
+	engine->pseudo_rules_seen = 0U;
 	error = cascade_collect(engine, element, &list, &scratch);
 	engine->pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
-	if (pseudo == CSS_PSEUDO_ELEMENT_NONE)
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE) {
 		style->pseudo_elements = engine->pseudo_seen;
+		style->pseudo_rules = engine->pseudo_rules_seen;
+	}
 	if (error != 0) {
 		wb_vector_release(&list);
 		wb_arena_release(&scratch);
@@ -3656,8 +3728,12 @@ cascade_candidate_matches(
 	engine->pseudo_wanted = pseudo;
 	matches = cascade_selector_matches(engine, element, selector, selector->count - 1U, NULL);
 	engine->pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
-	if (matches)
+	if (matches) {
 		engine->pseudo_seen |= 1 << pseudo;
+
+		/* Which selector it is, added up so that the order they are met in does not matter. */
+		engine->pseudo_rules_seen += (uint32_t)(((uintptr_t)selector >> 3) * 2654435761UL);
+	}
 
 	/* Its declarations are not the element's. */
 	return 0;
@@ -4912,9 +4988,33 @@ cascade_features(
  * selector looks at what is below an element (:has) or counts siblings by a
  * selector (:nth-child(of S)).  An attribute that styles nothing the
  * sheets do not name (aria-*, data-*, role, tabindex) restyles nothing.
+ * With CSS_RESTYLE_LAYOUT in the answer, whatever else it says, the
+ * attribute is one an attr() reads: the text of generated content is made
+ * from it.
  */
 unsigned
 css_engine_change_scope(
+	struct css_engine *engine,
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute)
+{
+	unsigned scope;
+	int generated;
+
+	/* Told before anything else is, so that no early answer leaves it out. */
+	scope = cascade_change_scope(engine, element, kind, attribute);
+	if (kind == DOM_CHANGE_ATTRIBUTE) {
+		generated = css_engine_names_generated_attribute(engine, attribute);
+		if (generated)
+			scope |= CSS_RESTYLE_LAYOUT;
+	}
+	return scope;
+}
+
+/* What a change restyles, without what attr() adds to it (css_engine_change_scope). */
+static unsigned
+cascade_change_scope(
 	struct css_engine *engine,
 	struct dom_element *element,
 	int kind,

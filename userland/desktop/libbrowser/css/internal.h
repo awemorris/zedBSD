@@ -870,6 +870,13 @@ struct css_sheet {
 	const struct css_token **data_names;
 	size_t data_name_count;
 	/*
+	 * The identifiers of the sheet that name an attribute in attr() (whatever the attribute is),
+	 * as the tokens have them (in the arena): a change to such an attribute can change the text
+	 * of generated content.
+	 */
+	const struct css_token **attr_names;
+	size_t attr_name_count;
+	/*
 	 * What the sheet's selectors look at (CASCADE_FEATURE_*, the user agent's
 	 * counting not told apart), found by css_index_build with the index: an
 	 * engine that borrows the sheet adds the features up instead of walking
