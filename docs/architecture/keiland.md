@@ -328,7 +328,7 @@ which gives the window and the input from the system and fills in the rest:
 The layers that exist are in [apps/libkeiland](../../apps/libkeiland/README.md):
 `win32/` (used by the Windows terminal and browser), `android/` (used by the
 Android terminal and the Android display sink) and `linux/` (used by the
-Browser App's Linux build, [apps/browser-linux](../../apps/browser-linux/README.md),
+Browser App's Linux build, [apps/mikuscape-linux](../../apps/mikuscape-linux/README.md),
 which runs the browser on a development machine). An application is therefore
 written once against the API; what it can do on a given system is what that
 system's layer implements, and a program that uses a device area checks the
@@ -515,7 +515,7 @@ socket.
 - [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and how applications reach it through `kl_audio_*`
 - [libkeiland's platform layers](../../apps/libkeiland/README.md): Windows, Android
   and ordinary Wayland on Linux, and what each of them stubs
-- [The Browser App on Linux](../../apps/browser-linux/README.md): libkeiland's Linux
+- [The Browser App on Linux](../../apps/mikuscape-linux/README.md): libkeiland's Linux
   layer and the browser, built on a development machine
 - [Keiland on Linux](../../apps/keiland-linux/README.md) and
   [on FreeBSD](../../apps/keiland-freebsd/README.md): build and launch

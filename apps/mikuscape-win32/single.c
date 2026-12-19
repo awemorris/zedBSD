@@ -6,15 +6,15 @@
  */
 
 /*
- * One OmniGrammaton at a time.  The first start holds the named mutex
- * "Local\OmniGrammaton-SingleInstance" for as long as it runs.  A later
+ * One Mikuscape at a time.  The first start holds the named mutex
+ * "Local\Mikuscape-SingleInstance" for as long as it runs.  A later
  * start finds it held, looks for the first one's window (a libkeiland
- * frame, class "KeilandWindow", with the property "OmniGrammaton") and
+ * frame, class "KeilandWindow", with the property "Mikuscape") and
  * sends it the URLs with WM_COPYDATA (dwData 0x4F474D31: the URLs in
  * UTF-8, each ended by a NUL), brings it to the front, and ends.
  */
 
-#include "apps/browser-win32/single.h"
+#include "apps/mikuscape-win32/single.h"
 
 #include <windows.h>
 
@@ -22,9 +22,9 @@
 #include <string.h>
 
 /* The mutex, the window's class and property, and the data's kind. */
-#define SINGLE_MUTEX		L"Local\\OmniGrammaton-SingleInstance"
+#define SINGLE_MUTEX		L"Local\\Mikuscape-SingleInstance"
 #define SINGLE_CLASS		L"KeilandWindow"
-#define SINGLE_PROPERTY		L"OmniGrammaton"
+#define SINGLE_PROPERTY		L"Mikuscape"
 #define SINGLE_URLS		0x4F474D31U
 
 /* How long a window may take to answer, in milliseconds. */

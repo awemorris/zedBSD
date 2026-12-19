@@ -1,4 +1,4 @@
-# browser-linux
+# mikuscape-linux
 
 ## What this is
 
@@ -23,13 +23,13 @@ directory.
 
 From the repository root:
 
-    make -f apps/browser-linux/Makefile -j8
+    make -f apps/mikuscape-linux/Makefile -j8
 
 Variables:
 
-- `BROWSER_LINUX_BUILD`: the output directory (default `build/browser-linux`).
-- `BROWSER_LINUX_OPT`: the optimisation flags (default `-O2 -g`).
-- `BROWSER_LINUX_SANITIZE`: a sanitizer for the whole build, for example
+- `MIKUSCAPE_LINUX_BUILD`: the output directory (default `build/mikuscape-linux`).
+- `MIKUSCAPE_LINUX_OPT`: the optimisation flags (default `-O2 -g`).
+- `MIKUSCAPE_LINUX_SANITIZE`: a sanitizer for the whole build, for example
   `address` or `address,undefined`.  With clang the sanitizer's runtime is a
   shared library, so it must be found at run time (for example through
   `LD_LIBRARY_PATH`).
@@ -50,7 +50,7 @@ fonts and pages, so the directory must not be moved after the build.
 
 ## Running
 
-    WAYLAND_DISPLAY=<socket> KEILAND_AUDIO=null build/browser-linux/bin/browser \
+    WAYLAND_DISPLAY=<socket> KEILAND_AUDIO=null build/mikuscape-linux/bin/browser \
         [--no-gpu] [--width=N] [--height=N] \
         [--ca-file=/etc/ssl/certs/ca-certificates.crt] URL
 

@@ -27,7 +27,7 @@
  * knows the program by, and the name of its data directory).  A build may
  * replace the ID.
  */
-#define SHELL_PRODUCT_NAME	"OmniGrammaton"
+#define SHELL_PRODUCT_NAME	"Mikuscape"
 #ifndef SHELL_APPLICATION_ID
 #define SHELL_APPLICATION_ID	"browser"
 #endif
@@ -83,7 +83,7 @@ const struct browser_audio *shell_audio(void);
 /*
  * The system's wrapping of the storage backend the instance keeps its
  * records with: on Windows a backend that keeps the cookies encrypted for
- * the user (apps/browser-win32/protect.c), on a POSIX system none (the
+ * the user (apps/mikuscape-win32/protect.c), on a POSIX system none (the
  * backend as it is, main-posix.c).  *calls and *context are replaced by
  * the wrapping backend's, which owns the one given.  Returns 0, or an
  * error after closing the backend given (both NULL).

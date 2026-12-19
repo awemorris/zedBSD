@@ -7,7 +7,7 @@
 
 /*
  * The writer of Windows icon files (ico.c), for the host tool that makes
- * OmniGrammaton.ico from the browser's icon drawn at each size.
+ * Mikuscape.ico from the browser's icon drawn at each size.
  *
  * An .ico file is a directory (ICONDIR: reserved 0, type 1, count) of
  * entries (ICONDIRENTRY: width, height, colours 0, reserved 0, planes 1,
@@ -19,8 +19,8 @@
  * (userland/desktop/picture/png-write.c); no system call.
  */
 
-#ifndef OMNIGRAMMATON_ICO_H
-#define OMNIGRAMMATON_ICO_H
+#ifndef MIKUSCAPE_ICO_H
+#define MIKUSCAPE_ICO_H
 
 #include <stddef.h>
 #include <stdint.h>

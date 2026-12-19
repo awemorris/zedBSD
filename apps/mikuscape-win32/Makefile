@@ -13,7 +13,7 @@ else
 $(error WIN32_ARCH must be x86_64, aarch64, or i386, not '$(WIN32_ARCH)')
 endif
 WIN32_TRIPLE := $(WIN32_ARCH)-w64-mingw32
-BROWSER_WIN32_BUILD ?= build/browser-$(WIN32_NAME)
+MIKUSCAPE_WIN32_BUILD ?= build/mikuscape-$(WIN32_NAME)
 
 # The compiler and the binutils prefix that goes with it.
 ifeq ($(strip $(WIN32_CC)),)
@@ -39,26 +39,26 @@ else
 WIN32_DLLTOOL_MACHINE := arm64
 endif
 
-BROWSER_WIN32_OBJ := $(BROWSER_WIN32_BUILD)/obj
+MIKUSCAPE_WIN32_OBJ := $(MIKUSCAPE_WIN32_BUILD)/obj
 # The directory of the zip's contents (what a user runs).
-BROWSER_WIN32_DIST := $(BROWSER_WIN32_BUILD)/Mikuscape
+MIKUSCAPE_WIN32_DIST := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape
 # Where the fetched tarballs are kept (fetch).
-BROWSER_WIN32_SOURCES ?= $(BROWSER_WIN32_BUILD)/sources
+MIKUSCAPE_WIN32_SOURCES ?= $(MIKUSCAPE_WIN32_BUILD)/sources
 
 WIN32_COMMON_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -MMD -MP \
 	-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE \
 	-I. -Iuserland/desktop/include -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
-	-I$(BROWSER_WIN32_OBJ)/include
+	-I$(MIKUSCAPE_WIN32_OBJ)/include
 WIN32_CFLAGS := $(WIN32_COMMON_CFLAGS) -Wno-unknown-warning-option -Wno-maybe-uninitialized -Werror
 WIN32_COMPAT_CFLAGS := $(WIN32_COMMON_CFLAGS)
 
-WIN32_VULKAN_LDFLAGS := -L$(BROWSER_WIN32_OBJ) -lvulkan-1
+WIN32_VULKAN_LDFLAGS := -L$(MIKUSCAPE_WIN32_OBJ) -lvulkan-1
 WIN32_SYSTEM_LDFLAGS := -lws2_32 -liphlpapi -lbcrypt -lcrypt32 -ldwmapi -lshcore -limm32 -lshell32 -lole32 -luuid \
 	-lgdi32 -luser32 -ladvapi32
 WIN32_PROGRAM_LDFLAGS := -static $(WIN32_VULKAN_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
 
 # The operating-system layers: the Windows files and the files every system shares.
-BROWSER_WIN32_LAYER_SOURCES := \
+MIKUSCAPE_WIN32_LAYER_SOURCES := \
 	userland/desktop/libbrowser/base/os-win32.c \
 	userland/desktop/libbrowser/base/os-system-win32.c \
 	userland/desktop/libbrowser/base/os-file-win32.c \
@@ -78,13 +78,13 @@ BROWSER_WIN32_LAYER_SOURCES := \
 	apps/libkeiland/win32/input.c \
 	apps/libkeiland/win32/cf-html.c
 
-BROWSER_WIN32_LAYER_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(BROWSER_WIN32_LAYER_SOURCES))
+MIKUSCAPE_WIN32_LAYER_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(MIKUSCAPE_WIN32_LAYER_SOURCES))
 
 include userland/desktop/libbrowser/sources.mk
 LIBBROWSER_CORE_EXCLUDED := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_OS_NET_SOURCES)
 LIBBROWSER_CORE_SOURCES := $(filter-out $(LIBBROWSER_CORE_EXCLUDED),$(LIBBROWSER_SOURCES))
-LIBBROWSER_CORE_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(LIBBROWSER_CORE_SOURCES))
+LIBBROWSER_CORE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBBROWSER_CORE_SOURCES))
 
 LIBBROWSER_SCRIPT_WIN32_LAYER := $(LIBBROWSER_DIR)/base/os-win32.c \
 	$(LIBBROWSER_DIR)/base/os-system-win32.c \
@@ -93,14 +93,14 @@ LIBBROWSER_SCRIPT_WIN32_LAYER := $(LIBBROWSER_DIR)/base/os-win32.c \
 	$(LIBBROWSER_DIR)/base/os-zones.c
 WIN32_SOURCES_browser-script := $(filter-out $(LIBBROWSER_OS_SOURCES),$(LIBBROWSER_SCRIPT_SOURCES)) \
 	$(LIBBROWSER_SCRIPT_WIN32_LAYER)
-LIBBROWSER_SCRIPT_ARCHIVE := $(BROWSER_WIN32_OBJ)/libbrowser-script.a
-SCRIPT_CORE_SOURCES := apps/browser-win32/tools/script-core-main.c
-SCRIPT_CORE_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(SCRIPT_CORE_SOURCES))
-SCRIPT_CORE_PROGRAM := $(BROWSER_WIN32_BUILD)/tests/script-core.exe
+LIBBROWSER_SCRIPT_ARCHIVE := $(MIKUSCAPE_WIN32_OBJ)/libbrowser-script.a
+SCRIPT_CORE_SOURCES := apps/mikuscape-win32/tools/script-core-main.c
+SCRIPT_CORE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(SCRIPT_CORE_SOURCES))
+SCRIPT_CORE_PROGRAM := $(MIKUSCAPE_WIN32_BUILD)/tests/script-core.exe
 
 include userland/desktop/libmedia/sources.mk
 LIBMEDIA_CORE_SOURCES := $(filter-out $(LIBMEDIA_OS_SOURCES),$(LIBMEDIA_SOURCES))
-LIBMEDIA_CORE_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(LIBMEDIA_CORE_SOURCES))
+LIBMEDIA_CORE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBMEDIA_CORE_SOURCES))
 
 LIBKEILAND_WIN32_COMMON_SOURCES := \
 	userland/desktop/libkeiland/version.c \
@@ -153,25 +153,25 @@ LIBKEILAND_WIN32_OWN_SOURCES := \
 
 LIBKEILAND_WIN32_CRT_SOURCES := userland/desktop/libkeiland/ui/text.c
 LIBKEILAND_WIN32_STUB_SOURCES := apps/libkeiland/win32/unsupported.c
-LIBKEILAND_WIN32_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(LIBKEILAND_WIN32_COMMON_SOURCES) \
+LIBKEILAND_WIN32_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBKEILAND_WIN32_COMMON_SOURCES) \
 	$(LIBKEILAND_WIN32_CRT_SOURCES) $(LIBKEILAND_WIN32_OWN_SOURCES))
 
 include userland/desktop/browser/sources.mk
 
 BROWSER_UI_SOURCES := $(filter-out $(KEILAND_BROWSER_DIR)/main-posix.c,$(KEILAND_BROWSER_SOURCES)) \
-	apps/browser-win32/protect.c
-BROWSER_UI_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(BROWSER_UI_SOURCES))
+	apps/mikuscape-win32/protect.c
+BROWSER_UI_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(BROWSER_UI_SOURCES))
 WIN32_SOURCES_browser-ui := $(BROWSER_UI_SOURCES)
 $(BROWSER_UI_OBJECTS): WIN32_CFLAGS += -I$(KEILAND_BROWSER_DIR) -DSHELL_APPLICATION_ID=\"Mikuscape\"
 
-include apps/browser-win32/version.mk
-MIKUSCAPE_SOURCES := apps/browser-win32/main.c apps/browser-win32/single.c
-MIKUSCAPE_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(MIKUSCAPE_SOURCES)) \
-	$(BROWSER_WIN32_OBJ)/apps/browser-win32/resources/Mikuscape.res.o
-MIKUSCAPE_PROGRAM := $(BROWSER_WIN32_BUILD)/Mikuscape.exe
+include apps/mikuscape-win32/version.mk
+MIKUSCAPE_SOURCES := apps/mikuscape-win32/main.c apps/mikuscape-win32/single.c
+MIKUSCAPE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(MIKUSCAPE_SOURCES)) \
+	$(MIKUSCAPE_WIN32_OBJ)/apps/mikuscape-win32/resources/Mikuscape.res.o
+MIKUSCAPE_PROGRAM := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape.exe
 
-MIKUSCAPE_FULL := $(BROWSER_WIN32_OBJ)/Mikuscape-full.exe
-MIKUSCAPE_DEBUG := $(BROWSER_WIN32_BUILD)/Mikuscape.dbg
+MIKUSCAPE_FULL := $(MIKUSCAPE_WIN32_OBJ)/Mikuscape-full.exe
+MIKUSCAPE_DEBUG := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape.dbg
 WIN32_OBJCOPY ?= $(WIN32_TOOL_PREFIX)objcopy
 MIKUSCAPE_VERSION_WORDS := $(subst ., ,$(MIKUSCAPE_VERSION))
 WIN32_WINDRES ?= $(WIN32_TOOL_PREFIX)windres
@@ -184,12 +184,12 @@ MIKUSCAPE_SHARE := \
 	browser/start.html=$(KEILAND_BROWSER_DIR)/data/start.html \
 	browser/about.html=$(KEILAND_BROWSER_DIR)/data/about.html \
 	browser/text.html=$(KEILAND_BROWSER_DIR)/data/text.html
-MIKUSCAPE_SHARE_COPIES := $(foreach pair,$(MIKUSCAPE_SHARE),$(BROWSER_WIN32_DIST)/share/$(word 1,$(subst =, ,$(pair))))
+MIKUSCAPE_SHARE_COPIES := $(foreach pair,$(MIKUSCAPE_SHARE),$(MIKUSCAPE_WIN32_DIST)/share/$(word 1,$(subst =, ,$(pair))))
 
 HOST_CC ?= cc
-MIKUSCAPE_ICON := $(BROWSER_WIN32_OBJ)/Mikuscape.ico
-MAKE_ICO := $(BROWSER_WIN32_OBJ)/host/make-ico
-MAKE_ICO_SOURCES = apps/browser-win32/tools/make-ico.c apps/browser-win32/tools/ico.c \
+MIKUSCAPE_ICON := $(MIKUSCAPE_WIN32_OBJ)/Mikuscape.ico
+MAKE_ICO := $(MIKUSCAPE_WIN32_OBJ)/host/make-ico
+MAKE_ICO_SOURCES = apps/mikuscape-win32/tools/make-ico.c apps/mikuscape-win32/tools/ico.c \
 	userland/desktop/wayland/icons.c userland/desktop/picture/png-write.c $(LIBZ_COMPAT_SOURCES)
 
 CA_CERTIFICATES_PACKAGE := userland/base/ca-certificates/Makefile
@@ -199,12 +199,12 @@ CA_CERTIFICATES_SHA256 := $(shell sed -n 's/^CA_CERTIFICATES_SHA256 := //p' $(CA
 ifeq ($(strip $(CA_CERTIFICATES_ARCHIVE)),)
 $(error CA_CERTIFICATES_ARCHIVE is not defined in $(CA_CERTIFICATES_PACKAGE))
 endif
-CA_CERTIFICATES_FILE := $(BROWSER_WIN32_SOURCES)/$(CA_CERTIFICATES_ARCHIVE)
+CA_CERTIFICATES_FILE := $(MIKUSCAPE_WIN32_SOURCES)/$(CA_CERTIFICATES_ARCHIVE)
 
 WIN32_TOOLCHAIN_ROOT := $(abspath $(dir $(shell command -v $(WIN32_CC) 2>/dev/null || echo $(WIN32_CC)))..)
 WIN32_MINGW_LICENSES := $(WIN32_TOOLCHAIN_ROOT)/$(WIN32_TRIPLE)/share/mingw32
 MIKUSCAPE_LICENSES = \
-	README.txt=apps/browser-win32/resources/licenses-README.txt \
+	README.txt=apps/mikuscape-win32/resources/licenses-README.txt \
 	zedBSD-LICENSE.txt=LICENSE \
 	Mahora-LICENSE.txt=userland/desktop/fonts/mahora/LICENSE.txt \
 	JetBrainsMono-OFL.txt=userland/desktop/fonts/jetbrains-mono/LICENSE.txt \
@@ -212,14 +212,14 @@ MIKUSCAPE_LICENSES = \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt
-MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(BROWSER_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
+MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
-MIKUSCAPE_ZIP := $(BROWSER_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip
+MIKUSCAPE_ZIP := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip
 
 WIN32_SOURCES_browser := $(LIBBROWSER_CORE_SOURCES) \
-	$(filter-out $(LIBBROWSER_CORE_SOURCES),$(filter userland/desktop/libbrowser/%,$(BROWSER_WIN32_LAYER_SOURCES)))
-WIN32_SOURCES_media := $(LIBMEDIA_CORE_SOURCES) $(filter userland/desktop/libmedia/%,$(BROWSER_WIN32_LAYER_SOURCES))
-WIN32_SOURCES_keiland := $(LIBKEILAND_WIN32_COMMON_SOURCES) $(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)) \
+	$(filter-out $(LIBBROWSER_CORE_SOURCES),$(filter userland/desktop/libbrowser/%,$(MIKUSCAPE_WIN32_LAYER_SOURCES)))
+WIN32_SOURCES_media := $(LIBMEDIA_CORE_SOURCES) $(filter userland/desktop/libmedia/%,$(MIKUSCAPE_WIN32_LAYER_SOURCES))
+WIN32_SOURCES_keiland := $(LIBKEILAND_WIN32_COMMON_SOURCES) $(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(MIKUSCAPE_WIN32_LAYER_SOURCES)) \
 	$(LIBKEILAND_WIN32_CRT_SOURCES) $(LIBKEILAND_WIN32_OWN_SOURCES) $(LIBKEILAND_WIN32_STUB_SOURCES)
 WIN32_TREE_LIBRARIES := browser-ui browser media keiland
 
@@ -237,67 +237,67 @@ WIN32_SOURCES_gif-compat := $(LIBGIF_COMPAT_SOURCES)
 WIN32_SOURCES_webp-compat := $(LIBWEBP_COMPAT_SOURCES)
 WIN32_SOURCES_z-compat := $(LIBZ_COMPAT_SOURCES)
 WIN32_COMPAT_SOURCES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(WIN32_SOURCES_$(library)))
-WIN32_COMPAT_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(WIN32_COMPAT_SOURCES))
-WIN32_COMPAT_ARCHIVES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(BROWSER_WIN32_OBJ)/lib$(library).a)
-WIN32_TREE_ARCHIVES := $(foreach library,$(WIN32_TREE_LIBRARIES),$(BROWSER_WIN32_OBJ)/lib$(library).a)
+WIN32_COMPAT_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_COMPAT_SOURCES))
+WIN32_COMPAT_ARCHIVES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(MIKUSCAPE_WIN32_OBJ)/lib$(library).a)
+WIN32_TREE_ARCHIVES := $(foreach library,$(WIN32_TREE_LIBRARIES),$(MIKUSCAPE_WIN32_OBJ)/lib$(library).a)
 
 include userland/base/libcrypto-compat/sources.mk
 include userland/base/libssl-compat/sources.mk
 WIN32_TLS_LIBRARIES := ssl-compat crypto-compat
 WIN32_SOURCES_ssl-compat := $(LIBSSL_COMPAT_SOURCES)
 WIN32_SOURCES_crypto-compat := $(LIBCRYPTO_COMPAT_SOURCES) $(LIBCRYPTO_COMPAT_WIN32_SOURCES)
-WIN32_TLS_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(WIN32_SOURCES_ssl-compat) $(WIN32_SOURCES_crypto-compat))
-WIN32_TLS_ARCHIVES := $(foreach library,$(WIN32_TLS_LIBRARIES),$(BROWSER_WIN32_OBJ)/lib$(library).a)
+WIN32_TLS_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_SOURCES_ssl-compat) $(WIN32_SOURCES_crypto-compat))
+WIN32_TLS_ARCHIVES := $(foreach library,$(WIN32_TLS_LIBRARIES),$(MIKUSCAPE_WIN32_OBJ)/lib$(library).a)
 
 WIN32_PROGRAM_ARCHIVES := $(WIN32_TREE_ARCHIVES) $(WIN32_COMPAT_ARCHIVES) $(WIN32_TLS_ARCHIVES)
 
-BROWSER_WIN32_TESTS := $(BROWSER_WIN32_BUILD)/tests
-TEST_PROGRAM_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(TEST_PROGRAM_SOURCES))
+MIKUSCAPE_WIN32_TESTS := $(MIKUSCAPE_WIN32_BUILD)/tests
+TEST_PROGRAM_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(TEST_PROGRAM_SOURCES))
 
 # The compat headers (<compat/zlib/zlib.h> and the others), copied from zedBSD's C library side.
 WIN32_COMPAT_HEADERS := $(wildcard include/libc/compat/*.h include/libc/compat/*/*.h)
-WIN32_COMPAT_HEADER_COPIES := $(patsubst include/libc/%,$(BROWSER_WIN32_OBJ)/include/%,$(WIN32_COMPAT_HEADERS))
+WIN32_COMPAT_HEADER_COPIES := $(patsubst include/libc/%,$(MIKUSCAPE_WIN32_OBJ)/include/%,$(WIN32_COMPAT_HEADERS))
 
 # <uapi/gpu.h> and <vulkan/vulkan_zedbsd.h>, which libmedia's picture and Vulkan video code reads.
 WIN32_UAPI_HEADERS := $(wildcard include/uapi/*.h)
-WIN32_MEDIA_HEADER_COPIES := $(patsubst include/uapi/%,$(BROWSER_WIN32_OBJ)/include/uapi/%,$(WIN32_UAPI_HEADERS)) \
-	$(BROWSER_WIN32_OBJ)/include/vulkan/vulkan_zedbsd.h
+WIN32_MEDIA_HEADER_COPIES := $(patsubst include/uapi/%,$(MIKUSCAPE_WIN32_OBJ)/include/uapi/%,$(WIN32_UAPI_HEADERS)) \
+	$(MIKUSCAPE_WIN32_OBJ)/include/vulkan/vulkan_zedbsd.h
 
 VULKAN_SDK_TAG := vulkan-sdk-1.4.309.0
-VULKAN_HEADERS_TARBALL := $(BROWSER_WIN32_SOURCES)/Vulkan-Headers-$(VULKAN_SDK_TAG).tar.gz
+VULKAN_HEADERS_TARBALL := $(MIKUSCAPE_WIN32_SOURCES)/Vulkan-Headers-$(VULKAN_SDK_TAG).tar.gz
 VULKAN_HEADERS_URL := https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/$(VULKAN_SDK_TAG).tar.gz
 VULKAN_HEADERS_SHA256 := 2bc1b4127950badc80212abf1edfa5c3b5032f3425edf37255863ba7592c1969
-VULKAN_LOADER_TARBALL := $(BROWSER_WIN32_SOURCES)/Vulkan-Loader-$(VULKAN_SDK_TAG).tar.gz
+VULKAN_LOADER_TARBALL := $(MIKUSCAPE_WIN32_SOURCES)/Vulkan-Loader-$(VULKAN_SDK_TAG).tar.gz
 VULKAN_LOADER_URL := https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/$(VULKAN_SDK_TAG).tar.gz
 VULKAN_LOADER_SHA256 := ddfeca84a868899fbb2c7f28b7c8fd1006e34b2b13ce653a63bddfb65cbc8d13
-WIN32_VULKAN_HEADERS := $(BROWSER_WIN32_OBJ)/include/vulkan/vulkan.h
-WIN32_VULKAN_LIBRARY := $(BROWSER_WIN32_OBJ)/libvulkan-1.a
+WIN32_VULKAN_HEADERS := $(MIKUSCAPE_WIN32_OBJ)/include/vulkan/vulkan.h
+WIN32_VULKAN_LIBRARY := $(MIKUSCAPE_WIN32_OBJ)/libvulkan-1.a
 
 .PHONY: zip icon program dist keiland-objects all layers libbrowser-core libbrowser-script script-core libraries vulkan headers tls fetch flags clean test-program
-all: layers libbrowser-core libraries vulkan $(BROWSER_WIN32_OBJ)/toolchain.txt program dist
+all: layers libbrowser-core libraries vulkan $(MIKUSCAPE_WIN32_OBJ)/toolchain.txt program dist
 program: $(MIKUSCAPE_PROGRAM) $(MIKUSCAPE_DEBUG)
-dist: $(BROWSER_WIN32_DIST)/Mikuscape.exe $(MIKUSCAPE_SHARE_COPIES) $(MIKUSCAPE_LICENSE_COPIES) \
-	$(BROWSER_WIN32_DIST)/share/certs/ca-certificates.pem
+dist: $(MIKUSCAPE_WIN32_DIST)/Mikuscape.exe $(MIKUSCAPE_SHARE_COPIES) $(MIKUSCAPE_LICENSE_COPIES) \
+	$(MIKUSCAPE_WIN32_DIST)/share/certs/ca-certificates.pem
 zip: $(MIKUSCAPE_ZIP)
 icon: $(MIKUSCAPE_ICON)
 
-layers: $(BROWSER_WIN32_LAYER_OBJECTS)
+layers: $(MIKUSCAPE_WIN32_LAYER_OBJECTS)
 libbrowser-core: $(LIBBROWSER_CORE_OBJECTS)
 libraries: $(WIN32_PROGRAM_ARCHIVES)
 vulkan: $(WIN32_VULKAN_HEADERS) $(WIN32_VULKAN_LIBRARY)
 tls: $(WIN32_TLS_ARCHIVES)
 headers: $(WIN32_VULKAN_HEADERS) $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_MEDIA_HEADER_COPIES)
 # libkeiland's objects but the stubs (what the stubs' generator reads).
-keiland-objects: $(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)))
+keiland-objects: $(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(MIKUSCAPE_WIN32_LAYER_SOURCES)))
 libbrowser-script: $(LIBBROWSER_SCRIPT_ARCHIVE)
 script-core: $(SCRIPT_CORE_PROGRAM)
 fetch: $(VULKAN_HEADERS_TARBALL) $(VULKAN_LOADER_TARBALL)
 
 test-program:
 	@if [ -z '$(TEST_PROGRAM)' ] || [ -z '$(TEST_PROGRAM_SOURCES)' ]; then echo 'test-program needs TEST_PROGRAM=<name> TEST_PROGRAM_SOURCES="<file>.c ..."'; exit 1; fi
-	@$(MAKE) --no-print-directory -f $(firstword $(MAKEFILE_LIST)) $(BROWSER_WIN32_TESTS)/$(TEST_PROGRAM).exe
+	@$(MAKE) --no-print-directory -f $(firstword $(MAKEFILE_LIST)) $(MIKUSCAPE_WIN32_TESTS)/$(TEST_PROGRAM).exe
 
-$(BROWSER_WIN32_OBJ)/%.o: %.c
+$(MIKUSCAPE_WIN32_OBJ)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(WIN32_CC) $(WIN32_CFLAGS) -c $< -o $@
 
@@ -307,33 +307,33 @@ $(LIBMEDIA_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS) $(WIN32_MEDIA_HEADER_COPIES)
 $(LIBMEDIA_CORE_OBJECTS): WIN32_CFLAGS += -DKERN_UAPI_NATIVE
 
 # libbrowser's video layer names a GPU image's descriptor, so it reads the same <uapi/gpu.h> as libmedia.
-$(BROWSER_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: | $(WIN32_MEDIA_HEADER_COPIES)
-$(BROWSER_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: WIN32_CFLAGS += -DKERN_UAPI_NATIVE
+$(MIKUSCAPE_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: | $(WIN32_MEDIA_HEADER_COPIES)
+$(MIKUSCAPE_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: WIN32_CFLAGS += -DKERN_UAPI_NATIVE
 
 $(WIN32_TLS_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES)
 
-$(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(LIBKEILAND_WIN32_STUB_SOURCES)): | \
+$(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBKEILAND_WIN32_STUB_SOURCES)): | \
 	$(WIN32_COMPAT_HEADER_COPIES) $(WIN32_VULKAN_HEADERS)
 $(SCRIPT_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS)
 
-$(WIN32_COMPAT_OBJECTS): $(BROWSER_WIN32_OBJ)/%.o: %.c | $(WIN32_COMPAT_HEADER_COPIES)
+$(WIN32_COMPAT_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/%.o: %.c | $(WIN32_COMPAT_HEADER_COPIES)
 	@mkdir -p $(dir $@)
 	$(WIN32_CC) $(WIN32_COMPAT_CFLAGS) -c $< -o $@ 2> $@.log || { cat $@.log; exit 1; }
 
-$(BROWSER_WIN32_OBJ)/include/compat/%.h: include/libc/compat/%.h
+$(MIKUSCAPE_WIN32_OBJ)/include/compat/%.h: include/libc/compat/%.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(BROWSER_WIN32_OBJ)/include/uapi/%.h: include/uapi/%.h
+$(MIKUSCAPE_WIN32_OBJ)/include/uapi/%.h: include/uapi/%.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(BROWSER_WIN32_OBJ)/include/vulkan/vulkan_zedbsd.h: include/libc/vulkan/vulkan_zedbsd.h | $(WIN32_VULKAN_HEADERS)
+$(MIKUSCAPE_WIN32_OBJ)/include/vulkan/vulkan_zedbsd.h: include/libc/vulkan/vulkan_zedbsd.h | $(WIN32_VULKAN_HEADERS)
 	@mkdir -p $(dir $@)
 	cp $< $@
 
 define WIN32_STATIC_LIBRARY
-$(BROWSER_WIN32_OBJ)/lib$(1).a: $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(WIN32_SOURCES_$(1)))
+$(MIKUSCAPE_WIN32_OBJ)/lib$(1).a: $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_SOURCES_$(1)))
 	@mkdir -p $$(dir $$@)
 	rm -f $$@.new
 	$(WIN32_AR) qcs $$@.new $$^
@@ -348,7 +348,7 @@ $(1): $(2) $(WIN32_PROGRAM_ARCHIVES) $(WIN32_VULKAN_LIBRARY)
 	mv -f $$@.new $$@
 endef
 ifneq ($(strip $(TEST_PROGRAM)),)
-$(eval $(call WIN32_PROGRAM,$(BROWSER_WIN32_TESTS)/$(TEST_PROGRAM).exe,$(TEST_PROGRAM_OBJECTS),-mconsole $(TEST_PROGRAM_LDFLAGS)))
+$(eval $(call WIN32_PROGRAM,$(MIKUSCAPE_WIN32_TESTS)/$(TEST_PROGRAM).exe,$(TEST_PROGRAM_OBJECTS),-mconsole $(TEST_PROGRAM_LDFLAGS)))
 $(TEST_PROGRAM_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_VULKAN_HEADERS)
 endif
 
@@ -365,32 +365,32 @@ $(MIKUSCAPE_PROGRAM): $(MIKUSCAPE_FULL)
 $(MIKUSCAPE_DEBUG): $(MIKUSCAPE_PROGRAM) ;
 
 # The resources, compiled with the version's numbers and the icon.
-$(BROWSER_WIN32_OBJ)/apps/browser-win32/resources/Mikuscape.res.o: apps/browser-win32/resources/Mikuscape.rc \
-	apps/browser-win32/resources/Mikuscape.manifest apps/browser-win32/version.mk $(MIKUSCAPE_ICON)
+$(MIKUSCAPE_WIN32_OBJ)/apps/mikuscape-win32/resources/Mikuscape.res.o: apps/mikuscape-win32/resources/Mikuscape.rc \
+	apps/mikuscape-win32/resources/Mikuscape.manifest apps/mikuscape-win32/version.mk $(MIKUSCAPE_ICON)
 	@mkdir -p $(dir $@)
-	$(WIN32_WINDRES) -I apps/browser-win32/resources -I $(BROWSER_WIN32_OBJ) \
+	$(WIN32_WINDRES) -I apps/mikuscape-win32/resources -I $(MIKUSCAPE_WIN32_OBJ) \
 		-DMIKUSCAPE_VERSION_MAJOR=$(word 1,$(MIKUSCAPE_VERSION_WORDS)) \
 		-DMIKUSCAPE_VERSION_MINOR=$(word 2,$(MIKUSCAPE_VERSION_WORDS)) \
 		-DMIKUSCAPE_VERSION_PATCH=$(word 3,$(MIKUSCAPE_VERSION_WORDS)) \
 		'-DMIKUSCAPE_VERSION_TEXT=\"$(MIKUSCAPE_VERSION)\"' -i $< -o $@
 
 # The directory a user runs the program from.
-$(BROWSER_WIN32_DIST)/Mikuscape.exe: $(MIKUSCAPE_PROGRAM)
+$(MIKUSCAPE_WIN32_DIST)/Mikuscape.exe: $(MIKUSCAPE_PROGRAM)
 	@mkdir -p $(dir $@)
 	cp $< $@
 define WIN32_SHARE_COPY
-$(BROWSER_WIN32_DIST)/share/$(word 1,$(subst =, ,$(1))): $(word 2,$(subst =, ,$(1)))
+$(MIKUSCAPE_WIN32_DIST)/share/$(word 1,$(subst =, ,$(1))): $(word 2,$(subst =, ,$(1)))
 	@mkdir -p $$(dir $$@)
 	cp $$< $$@
 endef
 $(foreach pair,$(MIKUSCAPE_SHARE),$(eval $(call WIN32_SHARE_COPY,$(pair))))
 define WIN32_LICENSE_COPY
-$(BROWSER_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(1))): $(word 2,$(subst =, ,$(1)))
+$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(1))): $(word 2,$(subst =, ,$(1)))
 	@mkdir -p $$(dir $$@)
 	cp $$< $$@
 endef
 $(foreach pair,$(MIKUSCAPE_LICENSES),$(eval $(call WIN32_LICENSE_COPY,$(pair))))
-$(BROWSER_WIN32_DIST)/share/certs/ca-certificates.pem: $(CA_CERTIFICATES_FILE)
+$(MIKUSCAPE_WIN32_DIST)/share/certs/ca-certificates.pem: $(CA_CERTIFICATES_FILE)
 	@mkdir -p $(dir $@)
 	cp $< $@
 
@@ -405,7 +405,7 @@ $(CA_CERTIFICATES_FILE):
 # The icon's host tool and the icon.  The host tool includes the compat zlib header (the Windows build's copy).
 $(MAKE_ICO): $(MAKE_ICO_SOURCES) | $(WIN32_COMPAT_HEADER_COPIES)
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -I. -I$(BROWSER_WIN32_OBJ)/include -Iuserland/base/libz-compat \
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -I. -I$(MIKUSCAPE_WIN32_OBJ)/include -Iuserland/base/libz-compat \
 		-o $@ $(MAKE_ICO_SOURCES) -lm
 $(MIKUSCAPE_ICON): $(MAKE_ICO)
 	@mkdir -p $(dir $@)
@@ -413,8 +413,8 @@ $(MIKUSCAPE_ICON): $(MAKE_ICO)
 	mv -f $@.new $@
 
 # The zip of the directory (made afresh whenever a file of it is newer).
-$(MIKUSCAPE_ZIP): dist apps/browser-win32/tools/make-zip.py
-	python3 -I apps/browser-win32/tools/make-zip.py $(BROWSER_WIN32_DIST) $@
+$(MIKUSCAPE_ZIP): dist apps/mikuscape-win32/tools/make-zip.py
+	python3 -I apps/mikuscape-win32/tools/make-zip.py $(MIKUSCAPE_WIN32_DIST) $@
 
 # script-core.exe: the script core's library alone, with the system's libraries, no thread library (the
 # core's Windows layer starts no thread) and no Vulkan.
@@ -436,24 +436,24 @@ $(eval $(call WIN32_FETCH,$(VULKAN_LOADER_TARBALL),$(VULKAN_LOADER_URL),$(VULKAN
 
 # include/vulkan and include/vk_video of the headers' tarball.
 $(WIN32_VULKAN_HEADERS): $(VULKAN_HEADERS_TARBALL)
-	@mkdir -p $(BROWSER_WIN32_OBJ)/vulkan-headers $(BROWSER_WIN32_OBJ)/include
-	tar -xzmf $< -C $(BROWSER_WIN32_OBJ)/vulkan-headers --strip-components=1 Vulkan-Headers-$(VULKAN_SDK_TAG)/include
-	cp -R $(BROWSER_WIN32_OBJ)/vulkan-headers/include/vulkan $(BROWSER_WIN32_OBJ)/vulkan-headers/include/vk_video \
-		$(BROWSER_WIN32_OBJ)/include/
+	@mkdir -p $(MIKUSCAPE_WIN32_OBJ)/vulkan-headers $(MIKUSCAPE_WIN32_OBJ)/include
+	tar -xzmf $< -C $(MIKUSCAPE_WIN32_OBJ)/vulkan-headers --strip-components=1 Vulkan-Headers-$(VULKAN_SDK_TAG)/include
+	cp -R $(MIKUSCAPE_WIN32_OBJ)/vulkan-headers/include/vulkan $(MIKUSCAPE_WIN32_OBJ)/vulkan-headers/include/vk_video \
+		$(MIKUSCAPE_WIN32_OBJ)/include/
 	touch $@
 
 # The loader's import library, from the export list in its tarball (loader/vulkan-1.def).
-$(BROWSER_WIN32_OBJ)/vulkan-1.def: $(VULKAN_LOADER_TARBALL)
-	@mkdir -p $(BROWSER_WIN32_OBJ)/vulkan-loader
-	tar -xzmf $< -C $(BROWSER_WIN32_OBJ)/vulkan-loader --strip-components=2 Vulkan-Loader-$(VULKAN_SDK_TAG)/loader/vulkan-1.def
-	cp $(BROWSER_WIN32_OBJ)/vulkan-loader/vulkan-1.def $@
+$(MIKUSCAPE_WIN32_OBJ)/vulkan-1.def: $(VULKAN_LOADER_TARBALL)
+	@mkdir -p $(MIKUSCAPE_WIN32_OBJ)/vulkan-loader
+	tar -xzmf $< -C $(MIKUSCAPE_WIN32_OBJ)/vulkan-loader --strip-components=2 Vulkan-Loader-$(VULKAN_SDK_TAG)/loader/vulkan-1.def
+	cp $(MIKUSCAPE_WIN32_OBJ)/vulkan-loader/vulkan-1.def $@
 
-$(WIN32_VULKAN_LIBRARY): $(BROWSER_WIN32_OBJ)/vulkan-1.def
+$(WIN32_VULKAN_LIBRARY): $(MIKUSCAPE_WIN32_OBJ)/vulkan-1.def
 	$(WIN32_DLLTOOL) -m $(WIN32_DLLTOOL_MACHINE) -d $< -D vulkan-1.dll -l $@
 
 # What compiled this build, for the record of a test, and how many warnings libtruetype and the compat
 # libraries have with it.
-$(BROWSER_WIN32_OBJ)/toolchain.txt: $(WIN32_COMPAT_OBJECTS) FORCE
+$(MIKUSCAPE_WIN32_OBJ)/toolchain.txt: $(WIN32_COMPAT_OBJECTS) FORCE
 	@mkdir -p $(dir $@)
 	@{ echo "arch: $(WIN32_ARCH)"; echo "compiler: $(WIN32_CC)"; $(WIN32_CC) --version | head -1; \
 		echo "compat and libtruetype warnings: $$(cat $(addsuffix .log,$(WIN32_COMPAT_OBJECTS)) | grep -c ': warning: ')"; } > $@.new
@@ -469,17 +469,17 @@ flags:
 	@echo 'WIN32_PROGRAM_ARCHIVES=$(WIN32_PROGRAM_ARCHIVES)'
 	@echo 'LIBBROWSER_CORE_OBJECTS=$(LIBBROWSER_CORE_OBJECTS)'
 	@echo 'LIBKEILAND_WIN32_COMMON_SOURCES=$(LIBKEILAND_WIN32_COMMON_SOURCES)'
-	@echo 'LIBKEILAND_WIN32_OBJECTS=$(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(BROWSER_WIN32_LAYER_SOURCES)))'
+	@echo 'LIBKEILAND_WIN32_OBJECTS=$(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(MIKUSCAPE_WIN32_LAYER_SOURCES)))'
 
 # Removes this build's output only; refuses an output directory that is empty, the root or build itself.
 clean:
-	@case "$(BROWSER_WIN32_BUILD)" in ""|/|.|build|build/|./build) echo "refusing to clean '$(BROWSER_WIN32_BUILD)'"; exit 1;; esac
-	rm -rf -- "$(BROWSER_WIN32_BUILD)"
+	@case "$(MIKUSCAPE_WIN32_BUILD)" in ""|/|.|build|build/|./build) echo "refusing to clean '$(MIKUSCAPE_WIN32_BUILD)'"; exit 1;; esac
+	rm -rf -- "$(MIKUSCAPE_WIN32_BUILD)"
 
 .PHONY: FORCE
 FORCE:
 
--include $(BROWSER_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \
+-include $(MIKUSCAPE_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \
 	$(LIBKEILAND_WIN32_OBJECTS:.o=.d) $(BROWSER_UI_OBJECTS:.o=.d) $(MIKUSCAPE_OBJECTS:.o=.d) \
 	$(WIN32_COMPAT_OBJECTS:.o=.d) $(WIN32_TLS_OBJECTS:.o=.d) \
 	$(TEST_PROGRAM_OBJECTS:.o=.d) $(SCRIPT_CORE_OBJECTS:.o=.d)

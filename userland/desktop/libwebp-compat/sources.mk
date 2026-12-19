@@ -1,4 +1,4 @@
-# The source list of libwebp-compat, read by its Makefile, platform/common/userland-dynamic.mk and apps/browser-win32/Makefile.
+# The source list of libwebp-compat, read by its Makefile, platform/common/userland-dynamic.mk and apps/mikuscape-win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 LIBWEBP_COMPAT_SOURCES := userland/desktop/libwebp-compat/common.c \
 	userland/desktop/libwebp-compat/riff.c \

@@ -179,7 +179,7 @@ The target triple is decided by `ARCHITECTURE` (`x86_64-unknown-zedbsd`, `i386-u
 `aarch64-unknown-zedbsd`, `riscv64-unknown-zedbsd` and `armv7-unknown-zedbsd-eabihf`). `userland.mk` also reads this
 file, and the ports tree uses the same cross environment.
 
-**`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `browser-win32` and
+**`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `mikuscape-win32` and
 `terminal-win32` (Windows). The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
 `apps/keiland-linux/Makefile` and `apps/keiland-freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
 host's packages are sufficient).

@@ -6,7 +6,7 @@
  */
 
 /*
- * A host tool of the Windows build: writes OmniGrammaton.ico, the browser's
+ * A host tool of the Windows build: writes Mikuscape.ico, the browser's
  * picture on its tile as the Keiland desktop draws it (the compositor's
  * icons.c, built into this tool: kwl_icon_tile of the "browser"
  * application), at 16, 20, 24, 32, 40, 48, 64 and 256 pixels.  The 256
@@ -16,7 +16,7 @@
  *   make-ico OUTPUT.ico
  */
 
-#include "apps/browser-win32/tools/ico.h"
+#include "apps/mikuscape-win32/tools/ico.h"
 #include "userland/desktop/picture/png-write.h"
 #include "userland/desktop/wayland/icons.h"
 

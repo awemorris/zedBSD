@@ -9,7 +9,7 @@ library on another operating system.
 - `win32/`: the Windows backend.  It implements the window, input, IME, clipboard,
   drag and drop, title bar and presentation on the Win32 API, and the stubs
   (`unsupported.c`) of what Windows does not have.  It is used by
-  `apps/terminal-win32` (mikuterm for Windows) and `apps/browser-win32`.
+  `apps/terminal-win32` (mikuterm for Windows) and `apps/mikuscape-win32`.
 - `android/`: the Android backend.  It runs a libkeiland program as a
   NativeActivity: the Activity's callbacks and the input queue become libkeiland's
   events (`activity.c`, `app.c`, `input.c`), the one native window is shown as
@@ -22,7 +22,7 @@ library on another operating system.
   `apps/terminal-android` and `apps/displaysink-tv-android`.
 - `linux/`: the layer for an ordinary Wayland compositor on Linux (weston, GNOME,
   KDE, Sway and the like).  It is described in the next section.  It is used by
-  `apps/browser-linux`.
+  `apps/mikuscape-linux`.
 - `cmake/keiland-sources.cmake`: the lists of source files a CMake build reads, as
   paths from the root of the tree.  `KEILAND_COMMON_SOURCES` are the files every
   system shares; `KEILAND_WIN32_SOURCES` are a Windows program's files (the Windows
@@ -32,7 +32,7 @@ library on another operating system.
   `apps/terminal-android/native/CMakeLists.txt` and
   `apps/displaysink-tv-android/native/CMakeLists.txt` include it.
 
-`apps/browser-win32/Makefile` names the same Windows files in its own lists.
+`apps/mikuscape-win32/Makefile` names the same Windows files in its own lists.
 
 ## These layers have no Keiland compositor
 
@@ -52,7 +52,7 @@ The Linux layer below is the one that has a way to play sound.
 
 `linux/` builds libkeiland as a client of an ordinary Wayland compositor on Linux, one
 that has none of Keiland's extensions.  It is a layer for running and testing a libkeiland
-program on a development machine, such as the Browser App in `apps/browser-linux`.  It is
+program on a development machine, such as the Browser App in `apps/mikuscape-linux`.  It is
 not the library that the Keiland compositor's own Linux build uses: that one
 (`apps/keiland-linux`) talks to Keiland's compositor through the extensions, as it does on
 zedBSD.  Both are described in "Where libkeiland runs" of the architecture document.
@@ -110,11 +110,11 @@ does not define is a stub and not a link error:
 
 ### Building
 
-The Linux layer has no build of its own.  `apps/browser-linux/Makefile` includes
-`linux/Makefile.linux`, which makes `lib/libkeiland.so`; `make -f apps/browser-linux/Makefile
+The Linux layer has no build of its own.  `apps/mikuscape-linux/Makefile` includes
+`linux/Makefile.linux`, which makes `lib/libkeiland.so`; `make -f apps/mikuscape-linux/Makefile
 keiland` builds it with `bin/kuidemo` (a demonstration program of the widgets) and the fonts.
 The build needs the host's compiler, GNU make and the Vulkan headers.  See
-`apps/browser-linux/README.md` for the variables, the other targets and how to run
+`apps/mikuscape-linux/README.md` for the variables, the other targets and how to run
 a program.
 
 ### Sound

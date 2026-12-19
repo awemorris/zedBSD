@@ -1,0 +1,49 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Mikuscape.exe's resources: its manifest, its icon (id 1, the first
+ * icon, which the system shows for the program; the build draws it) and
+ * its version.  The version's numbers come from the build
+ * (MIKUSCAPE_VERSION_MAJOR, _MINOR, _PATCH and
+ * MIKUSCAPE_VERSION_TEXT).
+ */
+
+#include <winver.h>
+
+1 24 "Mikuscape.manifest"
+
+1 ICON "Mikuscape.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION MIKUSCAPE_VERSION_MAJOR, MIKUSCAPE_VERSION_MINOR, MIKUSCAPE_VERSION_PATCH, 0
+PRODUCTVERSION MIKUSCAPE_VERSION_MAJOR, MIKUSCAPE_VERSION_MINOR, MIKUSCAPE_VERSION_PATCH, 0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "CompanyName", "Awe Morris"
+			VALUE "FileDescription", "Mikuscape Web Browser"
+			VALUE "FileVersion", MIKUSCAPE_VERSION_TEXT
+			VALUE "InternalName", "Mikuscape"
+			VALUE "LegalCopyright", "(C) 2026 Awe Morris"
+			VALUE "OriginalFilename", "Mikuscape.exe"
+			VALUE "ProductName", "Mikuscape"
+			VALUE "ProductVersion", MIKUSCAPE_VERSION_TEXT
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x0409, 1200
+	END
+END

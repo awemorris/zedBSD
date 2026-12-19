@@ -6,12 +6,12 @@
  */
 
 /*
- * One OmniGrammaton at a time: a second start hands its URLs to the
+ * One Mikuscape at a time: a second start hands its URLs to the
  * window of the first and ends.
  */
 
-#ifndef OMNIGRAMMATON_SINGLE_H
-#define OMNIGRAMMATON_SINGLE_H
+#ifndef MIKUSCAPE_SINGLE_H
+#define MIKUSCAPE_SINGLE_H
 
 /*
  * Takes the program's place, or hands the command line's URLs (the words

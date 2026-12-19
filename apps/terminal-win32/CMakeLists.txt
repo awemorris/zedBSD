@@ -465,8 +465,8 @@ find_package(Python3 COMPONENTS Interpreter)
 set(MIKUTERM_ZIP ${CMAKE_CURRENT_BINARY_DIR}/mikuterm-${PROJECT_VERSION}-${MIKUTERM_ZIP_ARCH}.zip)
 if(Python3_Interpreter_FOUND)
 	add_custom_command(OUTPUT ${MIKUTERM_ZIP}
-		COMMAND ${Python3_EXECUTABLE} -I ${MIKUTERM_ROOT}/apps/browser-win32/tools/make-zip.py ${MIKUTERM_DIST} ${MIKUTERM_ZIP}
-		DEPENDS ${MIKUTERM_DIST_OUTPUTS} ${MIKUTERM_ROOT}/apps/browser-win32/tools/make-zip.py
+		COMMAND ${Python3_EXECUTABLE} -I ${MIKUTERM_ROOT}/apps/mikuscape-win32/tools/make-zip.py ${MIKUTERM_DIST} ${MIKUTERM_ZIP}
+		DEPENDS ${MIKUTERM_DIST_OUTPUTS} ${MIKUTERM_ROOT}/apps/mikuscape-win32/tools/make-zip.py
 		VERBATIM)
 	add_custom_target(zip DEPENDS ${MIKUTERM_ZIP})
 endif()

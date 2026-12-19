@@ -2,11 +2,11 @@
 # zedBSD
 # Copyright (C) 2026 Awe Morris
 # SPDX-License-Identifier: Zlib
-"""Writes the zip of OmniGrammaton for Windows, the same bytes from the same files.
+"""Writes the zip of Mikuscape for Windows, the same bytes from the same files.
 
-    python3 -I apps/browser-win32/tools/make-zip.py DIRECTORY OUTPUT.zip
+    python3 -I apps/mikuscape-win32/tools/make-zip.py DIRECTORY OUTPUT.zip
 
-Every file under DIRECTORY goes in under the directory's own name (OmniGrammaton/...), in the order
+Every file under DIRECTORY goes in under the directory's own name (Mikuscape/...), in the order
 of their names, with the time 1980-01-01 00:00 and the mode 0644 (0755 for an .exe), deflated at
 level 9.  The zip is written to OUTPUT.zip.new and renamed when it is whole.
 """

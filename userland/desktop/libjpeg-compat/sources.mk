@@ -1,4 +1,4 @@
-# The source list of libjpeg-compat, read by its Makefile, Makefile.linux, Makefile.freebsd and apps/browser-win32/Makefile.
+# The source list of libjpeg-compat, read by its Makefile, Makefile.linux, Makefile.freebsd and apps/mikuscape-win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 LIBJPEG_COMPAT_SOURCES := userland/desktop/libjpeg-compat/error.c \
 	userland/desktop/libjpeg-compat/memory.c \

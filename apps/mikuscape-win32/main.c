@@ -6,14 +6,14 @@
  */
 
 /*
- * OmniGrammaton.exe's entry (wWinMain, a program of the Windows
+ * Mikuscape.exe's entry (wWinMain, a program of the Windows
  * subsystem): the DLLs are looked for beside the program and in the
  * system's directory only, the command line is turned into UTF-8, a second
  * start hands its URLs to the first (single.c), and the browser's own
  * entry runs (browser_main, userland/desktop/browser/main.c).
  */
 
-#include "apps/browser-win32/single.h"
+#include "apps/mikuscape-win32/single.h"
 #include "userland/desktop/browser/browser-main.h"
 
 #include <windows.h>

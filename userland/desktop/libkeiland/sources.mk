@@ -1,4 +1,4 @@
-# The source list of libkeiland, read by its Makefile, Makefile.linux and apps/browser-win32/Makefile:
+# The source list of libkeiland, read by its Makefile, Makefile.linux and apps/mikuscape-win32/Makefile:
 # the Keiland extensions, the settings, the system and the audio, then the desktop's shared widgets and
 # controls (WS090; their own library until WS131 p012, named kl_ since p013, <keiland/keiland.h>): the
 # drawing layer, the scroll and the input, the window, the widgets and the file chooser.

@@ -1,11 +1,11 @@
-OmniGrammaton for Windows: the licences of what it is made of
+Mikuscape for Windows: the licences of what it is made of
 ================================================================
 
-OmniGrammaton.exe is one program into which every library below is linked.
+Mikuscape.exe is one program into which every library below is linked.
 This directory holds the licence of each part, as its authors give it.
 
 zedBSD-LICENSE.txt
-    OmniGrammaton and the libraries of the zedBSD tree it is built from
+    Mikuscape and the libraries of the zedBSD tree it is built from
     (the browser's engine, its media, its text and pictures, the Keiland
     toolkit, and its TLS for https, libssl-compat and libcrypto-compat):
     the zlib licence.  Copyright (C) 2026 Awe Morris.

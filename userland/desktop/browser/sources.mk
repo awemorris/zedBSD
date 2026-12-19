@@ -1,4 +1,4 @@
-# The source list of the browser app, read by its Makefile and apps/browser-win32/Makefile.
+# The source list of the browser app, read by its Makefile and apps/mikuscape-win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 KEILAND_BROWSER_DIR := userland/desktop/browser
 

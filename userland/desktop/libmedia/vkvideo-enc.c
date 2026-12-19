@@ -981,7 +981,7 @@ vkenc_setup_session(
 	ps_size = 0U;
 	res = enc->fn.vkGetEncodedVideoSessionParametersKHR(enc->device, &get_info, NULL, &ps_size, NULL);
 	if (res != VK_SUCCESS || ps_size == 0U) {
-		media_log("vkvideo-enc: vkGetEncodedVideoSessionParametersKHR(size) failed (%d, %zu)", (int)res, ps_size);
+		media_log("vkvideo-enc: vkGetEncodedVideoSessionParametersKHR(size) failed (%d, %lu)", (int)res, (unsigned long)ps_size);
 		return EIO;
 	}
 

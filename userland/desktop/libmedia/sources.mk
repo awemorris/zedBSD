@@ -1,4 +1,4 @@
-# The source list of libmedia, read by its Makefile and apps/browser-win32/Makefile.
+# The source list of libmedia, read by its Makefile and apps/mikuscape-win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 # Its operating-system layer on a POSIX system (the Windows build has media-os-win32.c in its place).
 LIBMEDIA_OS_SOURCES := userland/desktop/libmedia/media-os-posix.c
