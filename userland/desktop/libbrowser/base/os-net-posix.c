@@ -62,6 +62,7 @@ struct wb_os_waker {
 };
 
 static int os_net_resolve_error(int status);
+static struct addrinfo *os_net_interleave(struct addrinfo *list);
 static int os_net_socket_error(int code);
 static int os_net_send_error(int code);
 static int os_net_receive_error(int code);
@@ -71,9 +72,80 @@ static int os_net_wait_connected(int descriptor);
 static unsigned os_net_found(unsigned wants, short events);
 
 /*
+ * Reorders a resolver's list so that the families alternate: the first
+ * entry's family, then any other, then the first's again, and so on, each
+ * family's own order kept (a host whose first addresses are all of a family
+ * that cannot be reached still has the other family tried early).  The
+ * entries are relinked in place, so the list is still freed as a whole.
+ */
+static struct addrinfo *
+os_net_interleave(
+	struct addrinfo *list)
+{
+	struct addrinfo *same;
+	struct addrinfo *other;
+	struct addrinfo *same_tail;
+	struct addrinfo *other_tail;
+	struct addrinfo *entry;
+	struct addrinfo *next;
+	struct addrinfo *head;
+	struct addrinfo *tail;
+	int family;
+	int take_same;
+
+	/* Splits the list into the first entry's family and the rest, each in order. */
+	family = list->ai_family;
+	same = NULL;
+	other = NULL;
+	same_tail = NULL;
+	other_tail = NULL;
+	for (entry = list; entry != NULL; entry = next) {
+		next = entry->ai_next;
+		entry->ai_next = NULL;
+		if (entry->ai_family == family) {
+			if (same_tail == NULL)
+				same = entry;
+			else
+				same_tail->ai_next = entry;
+			same_tail = entry;
+		} else {
+			if (other_tail == NULL)
+				other = entry;
+			else
+				other_tail->ai_next = entry;
+			other_tail = entry;
+		}
+	}
+
+	/* Merges them, one of each in turn while both have entries, then what is left. */
+	head = NULL;
+	tail = NULL;
+	take_same = 1;
+	while (same != NULL || other != NULL) {
+		if (same != NULL && (take_same || other == NULL)) {
+			entry = same;
+			same = same->ai_next;
+		} else {
+			entry = other;
+			other = other->ai_next;
+		}
+		take_same = !take_same;
+		entry->ai_next = NULL;
+		if (tail == NULL)
+			head = entry;
+		else
+			tail->ai_next = entry;
+		tail = entry;
+	}
+
+	/* Succeeded: the interleaved list. */
+	return head;
+}
+
+/*
  * Looks up the TCP addresses of a host.
  *
- * The list is kept as the resolver made it and counted once.
+ * The list is the resolver's, with its families alternating, and counted once.
  */
 int
 wb_os_resolve(
@@ -120,6 +192,9 @@ wb_os_resolve(
 	/* Refuses a success that came with no address. */
 	if (list == NULL)
 		return EIO;
+
+	/* The families alternate, so that a family that cannot be reached does not hold up the other. */
+	list = os_net_interleave(list);
 
 	/* Counts the entries of the list. */
 	count = 0;
