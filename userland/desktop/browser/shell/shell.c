@@ -230,7 +230,7 @@ static void shell_script_error(void *context, struct browser_view *view, int err
 static void shell_field(void *context, struct browser_view *view, int error, const float *caret);
 static void shell_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static void shell_touch_round(struct shell_state *state);
-static void shell_touch_pointer(struct shell_state *state, const struct shell_touch_pointer *made);
+static void shell_touch_page(struct shell_state *state, const struct shell_touch_page *made);
 static int shell_open_failure(struct shell_state *state, const char *location, int failure);
 static int shell_failure_shown(const struct shell_state *state);
 static int shell_failure_page(const char *location, const char *reason, struct shell_text *page);
@@ -482,7 +482,7 @@ shell_run(
 		/* The script of input: what is due now, and when it looks again. */
 		autopilot_due = -1;
 		if (state.autopilot != NULL) {
-			autopilot_due = shell_autopilot_round(state.autopilot, state.view, kl_clock_us(), &requests);
+			autopilot_due = shell_autopilot_round(state.autopilot, &state.window, state.view, kl_clock_us(), &requests);
 
 			/* A STATS line the script asked for, and the end of the window it asked for. */
 			if ((requests & SHELL_AUTOPILOT_STATS) != 0U)
@@ -1726,21 +1726,25 @@ shell_string(
 
 /*
  * Runs the fingers for one round (ws081-p006): gives them the page's scroll
- * and range, their events and the time, places the scroll and the
- * overscroll they set, and gives the view the clicks they made.  With no
+ * and range, whether it has a touch-action, the answers it gave for the
+ * fingers, their events and the time, places the scroll and the overscroll
+ * they set, and gives the view the events they made for the page.  With no
  * finger down and nothing gliding there is nothing to do.
  */
 static void
 shell_touch_round(
 	struct shell_state *state)
 {
-	struct shell_touch_pointer made;
+	struct shell_touch_page made;
+	uint32_t contacts[SHELL_TOUCH_FINGERS];
 	const struct shell_touch_event *input;
 	double largest_x;
 	double largest_y;
 	double scroll;
 	double overscroll;
 	uint32_t modifiers;
+	unsigned actions;
+	unsigned count;
 	unsigned index;
 	int moved;
 	int taken;
@@ -1756,6 +1760,14 @@ shell_touch_round(
 		largest_y = 0.0;
 	shell_touch_layout(&state->touch, state->page_number, browser_view_scroll_y(state->view), largest_y,
 	    (double)state->height, browser_view_scroll_pending(state->view));
+
+	/* Whether the page has a touch-action, and what it answered for the fingers it was told of. */
+	shell_touch_page_uses(&state->touch, browser_view_touch_actions_used(state->view));
+	count = shell_touch_unanswered(&state->touch, contacts, SHELL_TOUCH_FINGERS);
+	for (index = 0U; index < count; index++) {
+		if (browser_view_touch_action(state->view, contacts[index], &actions))
+			shell_touch_answer(&state->touch, contacts[index], actions);
+	}
 
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
@@ -1786,41 +1798,56 @@ shell_touch_round(
 		(void)browser_view_set_overscroll(state->view, 0.0, overscroll);
 	}
 
-	/* The pointer's events they made, in order. */
+	/* The events they made for the page, in order. */
 	for (;;) {
-		taken = shell_touch_take_pointer(&state->touch, &made);
+		taken = shell_touch_take_page(&state->touch, &made);
 		if (!taken)
 			break;
-		shell_touch_pointer(state, &made);
+		shell_touch_page(state, &made);
 	}
 }
 
-/* Gives the view one pointer event the fingers made: the pointer moves there, or a button is pressed or let go. */
+/* Gives the view one event the fingers made for the page: a finger's down, move, up or cancel, or a tap. */
 static void
-shell_touch_pointer(
+shell_touch_page(
 	struct shell_state *state,
-	const struct shell_touch_pointer *made)
+	const struct shell_touch_page *made)
 {
 	uint32_t modifiers;
-	int pressed;
+	int kind;
 	int error;
 
 	/* The modifiers held on the keyboard. */
 	modifiers = shell_key_modifiers(state->window.modifiers);
 
-	/* A motion, or a button. */
-	if (made->kind == SHELL_TOUCH_POINTER_MOTION) {
-		error = browser_view_pointer_move(state->view, made->x, made->y, modifiers);
-	} else {
-		pressed = 0;
-		if (made->kind == SHELL_TOUCH_POINTER_PRESS)
-			pressed = 1;
-		error = browser_view_pointer_button(state->view, made->x, made->y, made->button, pressed, modifiers);
+	/* A tap is the mouse's events of a button. */
+	if (made->kind == SHELL_TOUCH_PAGE_TAP) {
+		error = browser_view_touch_tap(state->view, made->contact, made->x, made->y, made->button, modifiers);
+		if (error != 0) {
+			printf("ZBROWSER ERROR touch-click error=%s\n", wb_os_error_text(error));
+			fflush(stdout);
+		}
+		return;
 	}
 
-	/* A failure of the page's scripts or its layout is reported and the window goes on. */
+	/* The finger's event, by the view's number for it. */
+	switch (made->kind) {
+	case SHELL_TOUCH_PAGE_DOWN:
+		kind = BROWSER_TOUCH_DOWN;
+		break;
+	case SHELL_TOUCH_PAGE_MOVE:
+		kind = BROWSER_TOUCH_MOVE;
+		break;
+	case SHELL_TOUCH_PAGE_UP:
+		kind = BROWSER_TOUCH_UP;
+		break;
+	default:
+		kind = BROWSER_TOUCH_CANCEL;
+		break;
+	}
+	error = browser_view_touch(state->view, kind, made->contact, made->x, made->y, modifiers);
 	if (error != 0) {
-		printf("ZBROWSER ERROR touch-click error=%s\n", wb_os_error_text(error));
+		printf("ZBROWSER ERROR touch error=%s\n", wb_os_error_text(error));
 		fflush(stdout);
 	}
 }
