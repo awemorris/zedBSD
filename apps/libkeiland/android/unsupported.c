@@ -4582,3 +4582,88 @@ kl_window_vulkan_surface(
 	/* Nothing is done on Android. */
 	return ENOTSUP;
 }
+
+/* Not on Android. */
+void
+kl_video_close(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
+int
+kl_video_open(
+	struct kl_window *window,
+	struct kl_video **video)
+{
+	(void)window;
+	(void)video;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_video_place(
+	struct kl_video *video,
+	const struct kl_video_place *place,
+	const struct kl_video_picture *picture)
+{
+	(void)video;
+	(void)place;
+	(void)picture;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+void
+kl_video_placed(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
+int
+kl_video_reset(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_video_show(
+	struct kl_video *video,
+	const struct kl_video_picture *picture)
+{
+	(void)video;
+	(void)picture;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_window_video_caps(
+	struct kl_window *window,
+	struct kl_video_caps *caps)
+{
+	(void)window;
+	(void)caps;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}

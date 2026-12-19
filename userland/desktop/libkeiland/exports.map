@@ -618,6 +618,13 @@
 		kl_audio_stream_position;
 		kl_audio_stream_capacity;
 		kl_audio_stream_dispatch;
+		kl_window_video_caps;
+		kl_video_open;
+		kl_video_place;
+		kl_video_placed;
+		kl_video_show;
+		kl_video_reset;
+		kl_video_close;
 	local:
 		*;
 };

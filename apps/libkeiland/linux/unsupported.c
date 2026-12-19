@@ -3078,6 +3078,78 @@ kl_titlebar_set_tabs_options(
 }
 
 /* Not on Linux. */
+void
+kl_video_close(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Nothing is done on Linux. */
+}
+
+/* Not on Linux. */
+int
+kl_video_open(
+	struct kl_window *window,
+	struct kl_video **video)
+{
+	(void)window;
+	(void)video;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
+int
+kl_video_place(
+	struct kl_video *video,
+	const struct kl_video_place *place,
+	const struct kl_video_picture *picture)
+{
+	(void)video;
+	(void)place;
+	(void)picture;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
+void
+kl_video_placed(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Nothing is done on Linux. */
+}
+
+/* Not on Linux. */
+int
+kl_video_reset(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
+int
+kl_video_show(
+	struct kl_video *video,
+	const struct kl_video_picture *picture)
+{
+	(void)video;
+	(void)picture;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
 struct kl_window_menu *
 kl_window_menu_create(
 	struct kl_menu_service *service,

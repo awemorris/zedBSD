@@ -25,6 +25,7 @@
 
 #include "userland/desktop/libwayland/content-type-v1-client-protocol.h"
 #include "userland/desktop/libwayland/fractional-scale-v1-client-protocol.h"
+#include "userland/desktop/libwayland/keiland-gpu-buffer-v1-client-protocol.h"
 #include "userland/desktop/libwayland/viewporter-client-protocol.h"
 #include "window-scale.h"
 
@@ -60,6 +61,12 @@
 
 /* The oldest a compositor's input time may be and still be taken (older is another clock), in milliseconds. */
 #define WINDOW_TOUCH_BEHIND	2000U
+
+/*
+ * The overlay's formats as the compositor's kl_gpu_buffer_v1 tells them
+ * (the display's format bits): NV12 is bit 2.
+ */
+#define WINDOW_OVERLAY_NV12	4U
 
 /* The modifier bits of wl_keyboard.modifiers as the compositor reports them. */
 #define WINDOW_WAYLAND_SHIFT	0x01U
@@ -157,6 +164,8 @@ static void window_traced(void *data, struct wl_callback *callback, uint32_t tim
 static void window_scale_preferred(void *data, struct wp_fractional_scale_v1 *fractional, uint32_t scale);
 static int window_scale_resize(struct kl_window *window);
 static void window_viewport_send(struct kl_window *window);
+static void window_video_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name, uint32_t version);
+static void window_video_caps(void *data, struct kl_gpu_buffer_v1 *factory, uint32_t formats, uint32_t flags, uint32_t max_src_width, uint32_t max_src_height, uint32_t max_dst_width, uint32_t max_dst_height);
 static void window_decoration_configure(void *data, struct zxdg_toplevel_decoration_v1 *decoration, uint32_t mode);
 static void window_decoration_attach(struct kl_window *window);
 static void window_decoration_manager_destroy(struct zxdg_decoration_manager_v1 *manager);
@@ -331,6 +340,11 @@ static const struct wp_fractional_scale_v1_listener fractional_listener = {
 	window_scale_preferred
 };
 
+/* What the compositor's overlay can show (KL_VERSION 119). */
+static const struct kl_gpu_buffer_v1_listener video_listener = {
+	window_video_caps
+};
+
 /* The touch screen's events of versions 1 to 5 (shape and orientation, of version 6, are never called). */
 static const struct wl_touch_listener touch_listener = {
 	window_touch_down, window_touch_up, window_touch_motion, window_touch_frame, window_touch_cancel, NULL, NULL
@@ -456,6 +470,14 @@ kl_window_close(
 		wp_fractional_scale_manager_v1_destroy(window->fractional_manager);
 	if (window->viewporter != NULL)
 		wp_viewporter_destroy(window->viewporter);
+
+	/* The video's factory and sub-compositor (its video was closed before the window). */
+	if (window->video_factory != NULL)
+		kl_gpu_buffer_v1_destroy(window->video_factory);
+	if (window->subcompositor != NULL)
+		wl_subcompositor_destroy(window->subcompositor);
+	if (window->video_lock_open)
+		keiui_lock_close(&window->video_lock);
 
 	/* The roles before the surface, the surface before the globals that made it. */
 	if (window->decoration != NULL)
@@ -1343,6 +1365,44 @@ kl_window_set_content_type(
 	wp_content_type_v1_set_content_type(window->content_type, (uint32_t)type);
 
 	/* Succeeded: told. */
+	return 0;
+}
+
+/*
+ * Tells what the compositor can show of a video under a window (KL_VERSION
+ * 119), as it told last; from any thread.  Returns 0, EINVAL, or ENOTSUP
+ * when the compositor has told nothing.
+ */
+int
+kl_window_video_caps(
+	struct kl_window *window,
+	struct kl_video_caps *caps)
+{
+	int told;
+
+	/* Refuses a call without a window or somewhere to put the answer. */
+	if (window == NULL || caps == NULL)
+		return EINVAL;
+
+	/* A compositor without the overlay's events tells nothing. */
+	if (window->video_factory == NULL)
+		return ENOTSUP;
+
+	/* Copies what the compositor told last, which its events change on another thread. */
+	keiui_lock_take(&window->video_lock);
+
+	told = window->video_told;
+	*caps = window->video_caps;
+
+	keiui_lock_give(&window->video_lock);
+
+	/* Nothing was told yet: no overlay is known. */
+	if (!told) {
+		memset(caps, 0, sizeof(*caps));
+		return ENOTSUP;
+	}
+
+	/* Succeeded: the caps are the compositor's last. */
 	return 0;
 }
 
@@ -2595,6 +2655,20 @@ window_global(
 	match = strcmp(interface, "zxdg_decoration_manager_v1");
 	if (match == 0 && window->decoration_manager == NULL) {
 		window->decoration_manager = wl_registry_bind(registry, name, &window_decoration_manager_interface, 1U);
+		return;
+	}
+
+	/* The buffer factory, whose overlay tells what a video under the window may be (KL_VERSION 119). */
+	match = strcmp(interface, "kl_gpu_buffer_v1");
+	if (match == 0 && window->video_factory == NULL) {
+		window_video_bind(window, registry, name, version);
+		return;
+	}
+
+	/* The sub-compositor, for the surface the video is shown in. */
+	match = strcmp(interface, "wl_subcompositor");
+	if (match == 0 && window->subcompositor == NULL) {
+		window->subcompositor = wl_registry_bind(registry, name, &wl_subcompositor_interface, 1U);
 		return;
 	}
 
@@ -4151,6 +4225,102 @@ window_viewport_send(
 	wp_viewport_set_destination(window->viewport, (int32_t)window->width, (int32_t)window->height);
 	window->viewport_width = window->width;
 	window->viewport_height = window->height;
+}
+
+/*
+ * Binds the buffer factory at the version that tells the overlay (4), when
+ * the compositor has it and the lock for what it tells could be made.
+ */
+static void
+window_video_bind(
+	struct kl_window *window,
+	struct wl_registry *registry,
+	uint32_t name,
+	uint32_t version)
+{
+	struct kl_gpu_buffer_v1 *factory;
+	int status;
+
+	/* An earlier version tells no overlay: the window has no video. */
+	if (version < KL_GPU_BUFFER_V1_OVERLAY_CAPS_SINCE_VERSION)
+		return;
+
+	/* The lock before the factory, whose first event may come at once. */
+	status = keiui_lock_open(&window->video_lock);
+	if (status != 0)
+		return;
+	window->video_lock_open = 1;
+
+	/* The factory, and its overlay events heard. */
+	factory = wl_registry_bind(registry, name, &kl_gpu_buffer_v1_interface, KL_GPU_BUFFER_V1_OVERLAY_CAPS_SINCE_VERSION);
+	if (factory == NULL)
+		return;
+	status = kl_gpu_buffer_v1_add_listener(factory, &video_listener, window);
+	if (status != 0) {
+		kl_gpu_buffer_v1_destroy(factory);
+		return;
+	}
+
+	/* Succeeded: the window hears what the overlay can show. */
+	window->video_factory = factory;
+}
+
+/*
+ * Takes what the compositor's overlay can show a window: the formats and
+ * flags as the video's, and the largest sizes.  A change (the first
+ * time too) is told as KL_WINDOW_VIDEO_CAPS; an NV12 overlay told once is
+ * remembered for good.
+ */
+static void
+window_video_caps(
+	void *data,
+	struct kl_gpu_buffer_v1 *factory,
+	uint32_t formats,
+	uint32_t flags,
+	uint32_t max_src_width,
+	uint32_t max_src_height,
+	uint32_t max_dst_width,
+	uint32_t max_dst_height)
+{
+	struct kl_window_event *event;
+	struct kl_video_caps caps;
+	struct kl_window *window;
+	int different;
+	int changed;
+
+	/* The compositor's words as the video's. */
+	(void)factory;
+	window = data;
+	memset(&caps, 0, sizeof(caps));
+	if ((formats & WINDOW_OVERLAY_NV12) != 0U)
+		caps.formats |= KL_VIDEO_NV12;
+	if ((flags & KL_GPU_BUFFER_V1_OVERLAY_BELOW) != 0U)
+		caps.flags |= KL_VIDEO_BELOW;
+	caps.max_src_width = max_src_width;
+	caps.max_src_height = max_src_height;
+	caps.max_dst_width = max_dst_width;
+	caps.max_dst_height = max_dst_height;
+
+	/* Kept for the threads that ask. */
+	keiui_lock_take(&window->video_lock);
+
+	different = memcmp(&window->video_caps, &caps, sizeof(caps));
+	changed = 0;
+	if (!window->video_told || different != 0)
+		changed = 1;
+	window->video_caps = caps;
+	window->video_told = 1;
+	if ((caps.formats & KL_VIDEO_NV12) != 0U)
+		window->video_ever_nv12 = 1;
+
+	keiui_lock_give(&window->video_lock);
+
+	/* The program hears a change. */
+	if (!changed)
+		return;
+	event = window_push(window, KL_WINDOW_VIDEO_CAPS);
+	if (event != NULL)
+		event->code = caps.formats;
 }
 
 /* Accepts the compositor's decoration mode configure event. */
