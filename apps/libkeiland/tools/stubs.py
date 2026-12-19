@@ -8,7 +8,8 @@ A layer's build (the Windows build's apps/mikuscape-win32/Makefile, the Linux bu
 apps/mikuscape-linux/Makefile) is libkeiland's common files and the layer's own files.  Every public
 function (exports.py --list) that none of them defines, and every function of libkeiland's own that
 they call but none defines (the files left to the Wayland backend), gets a stub here: a function
-returning int returns ENOTSUP, a pointer NULL, another value 0, and a void function does nothing.
+returning int returns ENOTSUP, a pointer NULL, another value 0, and a void function does nothing;
+a function whose value its header's contract fixes (CONTRACT_BODIES below) returns that value.
 The prototypes are read from the public headers and libkeiland's private headers (comments taken out
 by the host's preprocessor).
 
@@ -86,10 +87,22 @@ HEAD = """/*
 /*
  * The functions of libkeiland that its %(system)s backend does not have yet:
  * a function returning int returns ENOTSUP, a pointer NULL, another value
- * 0, and a void function does nothing.  Generated from the headers by%(made_by)s do not edit.
+ * 0, and a void function does nothing; a function whose value its header's
+ * contract fixes returns that value.  Generated from the headers by%(made_by)s do not edit.
  */
 
 """
+
+# The functions whose header's contract fixes the value (a caller reads it without a check): the
+# comment and the statements of the body, which are what libkeiland's own translate.c gives for a
+# program with no catalogs.  The language is "en" before any is read, and a text is its English.
+CONTRACT_BODIES = {
+    "kl_tr_language": ("The language before any catalog is read.", ['\treturn "en";']),
+    "kl_tr": ("The English text itself.",
+              ['\tif (english == NULL)', '\t\treturn "";', '\treturn english;']),
+    "kl_trc": ("The English text itself.",
+               ['\tif (english == NULL)', '\t\treturn "";', '\treturn english;']),
+}
 
 # A Vulkan type in a prototype (VkInstance, PFN_vkVoidFunction, ...).
 VULKAN_TYPE = re.compile(r"\b(Vk[A-Z]\w*|PFN_vk\w*)\b")
@@ -227,10 +240,15 @@ def stub(name, result, parameters, system):
             named.append(given)
     body = []
     for given in named:
+        if name in CONTRACT_BODIES and given == "english":
+            continue
         body.append("\t(void)%s;" % given)
     if body:
         body.append("")
-    if result == "void":
+    if name in CONTRACT_BODIES:
+        body.append("\t/* %s */" % CONTRACT_BODIES[name][0])
+        body.extend(CONTRACT_BODIES[name][1])
+    elif result == "void":
         body.append("\t/* Nothing is done on %s. */" % system)
     elif "*" in result:
         body.append("\t/* Not on %s. */" % system)

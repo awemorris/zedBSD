@@ -8,7 +8,8 @@
 /*
  * The functions of libkeiland that its Linux backend does not have yet:
  * a function returning int returns ENOTSUP, a pointer NULL, another value
- * 0, and a void function does nothing.  Generated from the headers by
+ * 0, and a void function does nothing; a function whose value its header's
+ * contract fixes returns that value.  Generated from the headers by
  * apps/libkeiland/tools/stubs.py; do not edit.
  */
 
