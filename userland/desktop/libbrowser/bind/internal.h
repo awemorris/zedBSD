@@ -310,6 +310,12 @@ struct bind_window {
 	double now;
 	int viewport_width;
 	int viewport_height;
+	/* The size the window's resize event last reported (valid once viewport_reported is set by the first size given). */
+	int viewport_reported;
+	int reported_width;
+	int reported_height;
+	/* The viewport or the color scheme changed since the media query hook last ran. */
+	int media_changed;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme, matchMedia). */
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
@@ -336,6 +342,8 @@ struct bind_window {
 	int top_navigation_replace;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
+	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
+	struct vm_cell *media_query_hook;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives a restricted view of another window (postMessage only), for an opaque origin (NULL until the prelude sets it). */
@@ -785,6 +793,8 @@ int bind_install_prelude(struct bind_window *window);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element);
+int bind_viewport_steps_pending(const struct bind_window *window);
+int bind_viewport_steps(struct bind_window *window);
 int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);

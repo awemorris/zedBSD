@@ -253,6 +253,42 @@ css_media_matches(
 }
 
 /*
+ * Tests a media query list written as text (what matchMedia is given)
+ * against a viewport and the color scheme; *matches is 1 when it holds.
+ * An unreadable list is false.  Returns 0, or ENOMEM.
+ */
+int
+css_media_text_matches(
+	const uint16_t *units,
+	size_t length,
+	float width,
+	float height,
+	int dark,
+	int *matches)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	struct css_media *parsed;
+	size_t count;
+	int error;
+
+	/* The tokens and the list live in a private arena. */
+	*matches = 0;
+	wb_arena_init(&arena, 1024);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error == 0) {
+		/* The end-of-input token is not part of the list. */
+		if (count > 0)
+			count--;
+		error = css_media_parse(&arena, tokens, count, NULL, &parsed);
+	}
+	if (error == 0)
+		*matches = css_media_matches(parsed, width, height, dark);
+	wb_arena_release(&arena);
+	return error;
+}
+
+/*
  * Reads one media query: [not|only] [type] [and (condition)]..., or
  * (condition) [and (condition)]....  Returns EINVAL for an empty one
  * (which the list leaves out) and reads anything it does not understand

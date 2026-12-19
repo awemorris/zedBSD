@@ -80,8 +80,14 @@ bind_next_timer(
 	int waits;
 	int found;
 
-	/* The earliest due time among the timers (an animation frame that waits for a present has none). */
+	/* The steps that follow a change of the viewport are due at once. */
 	found = 0;
+	if (bind_viewport_steps_pending(window)) {
+		*due = window->now;
+		found = 1;
+	}
+
+	/* The earliest due time among the timers (an animation frame that waits for a present has none). */
 	for (index = 0; index < window->timers.count; index++) {
 		/* Resolves the stored timer before comparing its due time. */
 		timer = wb_vector_at(&window->timers, index);
@@ -222,6 +228,14 @@ bind_run_timers(
 		status = vm_heap_add_root(window->realm->heap, &owner);
 		if (status != 0)
 			return status;
+	}
+
+	/* A change of the viewport comes first: the resize event and the media query lists' change events. */
+	status = bind_viewport_steps(window);
+	if (status != 0) {
+		if (owner != NULL)
+			vm_heap_remove_root(window->realm->heap, &owner);
+		return status;
 	}
 
 	/* The frames' timers run first: their documents loaded before this one's load event. */
